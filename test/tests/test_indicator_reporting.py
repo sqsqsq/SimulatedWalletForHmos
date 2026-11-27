@@ -57,8 +57,10 @@ class TheIndicatorIsShaped(unittest.TestCase):
                 self.assertTrue(any("「提交成功率」（detail-submit）缺定义段" in p for p in got), got)
         self.assertEqual([], self.problems(f"- 衡量提交成功的比例。\n\n{TABLE}"))
 
-    def test_not_applicable_is_a_conclusion(self) -> None:
-        self.assertEqual([], self.problems("不涉及：本需求没有需要统计的业务步骤。"))
+    def test_not_applicable_prefix_does_not_exempt_missing_point_table(self) -> None:
+        """S18 R4：不按正文「不涉及：」前缀作语义豁免；无点位表照报结构事实，由独立审查核适用性。"""
+        got = self.problems("不涉及：本需求没有需要统计的业务步骤。")
+        self.assertTrue(any("没有统计点" in p for p in got), got)
 
 
 class ThePointsAreReadOnce(unittest.TestCase):

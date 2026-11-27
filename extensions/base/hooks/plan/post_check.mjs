@@ -65,14 +65,18 @@ function acceptanceRefProblems(inputs, group) {
  */
 function statProblems(inputs, design, contracts, group) {
   const want = designStatPoints(design);
-  if (['none', 'missing', 'external_only'].includes(want.state)) { group.skipped.push({ what: '埋点逐统计点落实', why: want.why }); return; }
+  // 先聚合全部无法解析的归属问题，绝不被其他明细或跳过分支吞掉
   if (want.problems.length) group.problems.push(...want.problems);
+  if (want.state === 'none' || want.state === 'missing') { group.skipped.push({ what: '埋点逐统计点落实', why: want.why }); return; }
   if (want.state === 'unresolved') return;
+  for (const d of want.details) if (!d.lead) group.problems.push(`埋点明细「${d.title}」（${d.id}）缺定义段——由设计负责方在蓝图补齐`);
   if (want.state === 'empty') {
-    group.problems.push(...want.details.flatMap(d => (d.problems.length ? d.problems.map(p => `${p}——不能当作已履行跳过，由设计负责方在蓝图补齐点位表或明确纯外部取数归属`) : [`蓝图埋点明细「${d.title}」（${d.id}）没有表头含「统计点」的点位表——不能当作已履行跳过，由设计负责方补齐`])));
+    group.skipped.push({
+      what: '埋点逐统计点落实（无本端统计点表）',
+      why: `落在本施工单位的埋点明细（${want.details.map(d => d.id).join('、')}）无「统计点」表；机械层不按正文词句豁免，已连同原文与关联缺口交独立审查核实本端观察什么、谁能结算及是否缺设计`,
+    });
     return;
   }
-  group.problems.push(...want.details.flatMap(d => d.problems.map(p => `${p}——由设计负责方在蓝图补齐`)));
   const planText = readTextOrNull(path.join(inputs.dir, 'plan', 'plan.md'));
   if (planText === null) {
     // 埋点义务照样送到审查：它对着契约方法说明与验收逐点核；这里只是 Markdown 逐点表的一致性不适用
@@ -223,7 +227,7 @@ export default guard('plan', async (ctx) => {
   else {
     host.problems.push(...hostChapterProblems(planText, { file: 'plan.md', anchor: '宿主扩展（可选）', judged,
       acceptance: inputs.acceptance, acceptanceSource: hasPhysicalAcceptance(inputs.dir) ? 'acceptance.yaml' : '原生派生验收',
-      events: ['ready', 'empty'].includes(designStatPoints(judged).state) }));
+      events: designStatPoints(judged).state === 'ready' }));
     if (!inputs.acceptance) host.skipped.push({ what: '扩展章引用的验收编号', why: inputs.why });
   }
 

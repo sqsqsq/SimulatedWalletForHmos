@@ -34,10 +34,11 @@ function projectionOf(contract) {
   return appendixChapter(contract)?.projection?.sections ?? {};
 }
 
-/** 一节正文里写出来的「不涉及」结论（须带冒号与具体依据，裸前缀不签适用性）；没有返回 null。 */
-function notApplicableLine(text) {
+/** 一节正文里是否写了实质性说明段（排除标题、机器区标记、纯列表与裸「不涉及。」占位）；不按「不涉及：」口令签业务适用性。 */
+function hasSubstantiveProse(text) {
   return String(text ?? '').split(/\r?\n/).map(l => l.trim())
-    .find(l => /^(本需求)?不涉及[:：]\s*\S/.test(l)) ?? null;
+    .some(l => l && !l.startsWith('#') && !l.startsWith(ZONE_BEGIN) && l !== ZONE_END
+      && !/^[-*+]\s/.test(l) && !/^(?:本需求)?不涉及[。.]?$/.test(l));
 }
 
 /** 附录里承载材料清单的那一节的名字（合同数据，本文件不写业务词）。 */
@@ -207,11 +208,11 @@ export function appendixStructureProblems(ctx, sections, viewOf) {
       const authored = !def || !def.reader && (!(def.h4 ?? []).length || (def.h4 ?? []).some(h => !h.reader));
       const zoned = all.some(l => l.startsWith(ZONE_BEGIN));
       const written = all.some(l => l && !l.startsWith('#') && !l.startsWith(ZONE_BEGIN) && l !== ZONE_END);
-      if (authored ? !written && !zoned : !zoned && !notApplicableLine(body)) {
-        problems.push(`「${appendixDef.title}·${want}」：${authored ? '没有内容' : '没有机器区，也没有「不涉及：<依据>」结论'}`
-          + (authored ? '——这一节由作者按蓝图写，段落、表或列表都可以；本需求不涉及时写一行「不涉及：<依据>」'
-            : '——这一节由 `story-build project` 从蓝图投影；投影为空时不能用列表或裸「不涉及」前缀顶替：'
-              + '涉及而蓝图没设计的回蓝图补设计再投影，确实不涉及写一行「不涉及：<具体依据>」'));
+      if (authored ? !written && !zoned : !zoned && !hasSubstantiveProse(body)) {
+        problems.push(`「${appendixDef.title}·${want}」：${authored ? '没有内容' : '没有机器区，也没有有效正文说明'}`
+          + (authored ? '——这一节由作者按蓝图写，段落、表或列表都可以；本需求不涉及时写一行具体依据'
+            : '——这一节由 `story-build project` 从蓝图投影；蓝图无投影时写清本需求不涉及的具体依据，'
+              + '或按当前蓝图缺口写明已定部分、待定事项与影响（不能用空节、列表或裸「不涉及」前缀顶替）；业务适用性由独立审查核实'));
       }
       // 有小节登记的节（技术契约）：小节按合同的节名认，机器区投在同名小节下
       const h4 = (def?.h4 ?? []).map(h => h.title);

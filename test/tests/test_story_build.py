@@ -3326,50 +3326,165 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         super().setUp()
         self.init_audit()
 
-    def test_bullet_list_and_bare_not_applicable_do_not_bypass_empty_event_projection(self) -> None:
-        # 蓝图没有 event 明细时，附录·埋点没有机器区；写列表或裸「不涉及。」都不能放行，写「不涉及：<依据>」才放行
+    def test_s18_pending_prose_with_real_gap_passes_and_reaches_independent_reader(self) -> None:
+        """S18 R5：退出「不涉及：」口令豁免；裸列表/裸「不涉及。」仍拦；真实蓝图 gap 的待决正文通过结构检查并进入独立读者任务。"""
         base = self.story()
         needle = "### 埋点\n\n不涉及：本需求不新增埋点。\n"
         self.assertIn(needle, base)
+        # 1) 裸列表与裸「不涉及。」仍被拦
         for bad in ("- 待定\n", "不涉及。\n"):
             with self.subTest(bad=bad.strip()):
-                self.story_path.write_text(
-                    base.replace(needle, f"### 埋点\n\n{bad}", 1),
-                    encoding="utf-8",
-                )
+                self.story_path.write_text(base.replace(needle, f"### 埋点\n\n{bad}", 1), encoding="utf-8")
                 code, out = self.check_output()
                 self.assertEqual(1, code, out)
                 self.assertIn("附录·埋点", out)
-                self.assertIn("不能用列表或裸「不涉及」前缀顶替", out)
-        self.story_path.write_text(base, encoding="utf-8")
+                self.assertIn("不能用空节、列表或裸「不涉及」前缀顶替", out)
+
+        # 2) 在蓝图写入真实 discovery.gaps 并按待决正文表达（无「不涉及：」口令）→ project→check→review prepare 全通且独审收到 gap
+        import yaml as _yaml  # noqa: PLC0415
+        bp_path = self.root / "doc" / "features" / FEATURE / "blueprint" / "component-blueprint.yaml"
+        bp_data = _yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+        bp_data.setdefault("discovery", {})["gaps"] = [{
+            "gap_id": "metrics-settlement-owner",
+            "status": "open",
+            "owner": "analytics-team",
+            "needed_by": "component-closure",
+            "unlock_condition": "外部月报结算归属待运营确认，本端当前无新增上报点位",
+            "provenance": bp_data["provenance"],
+        }]
+        bp_path.write_text(_yaml.safe_dump(bp_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        # 同步评审投影使蓝图来源成立（草稿含 open gap 时原生 check 退出码可能非 0，但会照常写出评审投影）
+        subprocess.run(
+            ["npx", "ts-node", "scripts/check-component-blueprint.ts", "--blueprint", FEATURE,
+             "--project-root", str(self.root), "--write-review", "--json"],
+            cwd=str(self.root / "framework" / "harness"), capture_output=True, text=True,
+            encoding="utf-8", check=False, shell=(sys.platform == "win32"),
+        )
+        pending_prose = "当前埋点待定（见蓝图 gap:metrics-settlement-owner）：外部月报结算归属待运营确认，其余已定主链路义务仍有效。\n"
+        self.story_path.write_text(base.replace(needle, f"### 埋点\n\n{pending_prose}", 1), encoding="utf-8")
+        proj = self.run_build("project")
+        self.assertEqual(0, proj.returncode, proj.stdout + proj.stderr)
         code, out = self.check_output()
         self.assertEqual(0, code, out)
+        for rel_cfg in ("skills/story/contracts/story-chapters.json", "rules/story-reader-rules.yaml"):
+            dst = self.root / "doc" / "extensions" / "base" / rel_cfg
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(DEV_EXT / "base" / rel_cfg, dst)
+        prep = subprocess.run(
+            ["node", str(BUILD), "review", "--action", "prepare", "--reader", "task", "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
+        task_text = (self.src / "review" / "task.md").read_text(encoding="utf-8")
+        self.assertIn("gap:metrics-settlement-owner", task_text)
+        self.assertIn("外部月报结算归属待运营确认", task_text)
+        self.assertIn("本端观察什么、谁能结算、哪些部分尚未定", task_text)
+        self.assertIn("无机器投影时结构检查不签适用性", task_text)
 
-    def test_s03_frozen_adopted_link_in_material_list_survives_mutable_rr_edit(self) -> None:
-        """S03 AC01/AC06：材料清单指向本轮采用的冻结稿（.backups/local/...）并通过 check；
-        即使后续修改可变阅读稿 RR/prd.md，Story 材料清单与蓝图仍指回实际采用字节。"""
-        manifest = json.loads((self.src / "materials.json").read_text(encoding="utf-8"))
+    def test_s17_adopted_v1_passes_while_unadopted_v2_and_edited_mutable_rr_fail(self) -> None:
+        """S17 R3：按原生采用版本严格核对固定稿——采用 v1 通过，未采用另版 v2（不同字节）与被改写的可变 RR 均被拒绝。"""
+        fdir = self.root / "doc" / "features" / FEATURE
+        manifest_path = self.src / "materials.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         rr_alias = next(r for r in manifest["files"] if r["path"] == "RR/prd.md" and "reference" in r)
-        frozen_rel = rr_alias["reference"]["path"]
-        frozen_bytes = (self.root / "doc" / "features" / FEATURE / frozen_rel).read_bytes()
-        # 1) skeleton 的「材料与来源」展示本轮采用固定稿
+        frozen_v1 = rr_alias["reference"]["path"]
+        frozen_bytes = (fdir / frozen_v1).read_bytes()
+
+        # 1) 基线 skeleton 展示本轮采用固定稿 v1
         sk_out = self.run_build("skeleton").stdout
         self.assertIn("本轮采用固定稿", sk_out)
-        self.assertIn(Path(frozen_rel).name, sk_out)
-        # 2) Story 材料清单的「材料」列指向冻结采用稿，check 通过
+        self.assertIn(Path(frozen_v1).name, sk_out)
+
+        # 构造同源未采用的 v2（不同字节）写入盘面与 materials.json（bare hex sha256，与 materials.json 同口径）
+        v2_rel = ".backups/local/RR/prd-另一份-v2.md"
+        (fdir / v2_rel).parent.mkdir(parents=True, exist_ok=True)
+        v2_bytes = "# 未采用的产品需求 v2\n\n与采用版不同的正文。\n".encode("utf-8")
+        (fdir / v2_rel).write_bytes(v2_bytes)
+        v2_sha = __import__("hashlib").sha256(v2_bytes).hexdigest()
+        rr_src = next(s for s in manifest["sources"] if s.get("class") == "RR")
+        rr_src["versions"].append({
+            "version": 2, "dir": ".backups/local/RR",
+            "original": {"path": v2_rel, "sha256": v2_sha},
+            "readable": {"path": v2_rel, "sha256": v2_sha},
+        })
+        manifest["files"].append({
+            "path": v2_rel, "source_id": rr_src["source_id"], "version": 2,
+            "kind": rr_src["kind"], "role": "text", "sha256": v2_sha, "dir": ".backups/local/RR",
+        })
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 校验 originRows 只标注采用 v1 为固定稿，不把未采用 v2 列入固定稿
+        src_mod = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story" / "sources.mjs").resolve().as_uri()
+        orig_proc = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             f"import {{ originRows }} from {json.dumps(src_mod)}; "
+             f"console.log(originRows({{ projectRoot: {json.dumps(str(self.root))}, featureRoot: {json.dumps(str(fdir))}, srcDir: {json.dumps(str(self.src))}, args: {{ feature: {json.dumps(FEATURE)} }} }}).join('\\n'));"],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        self.assertIn(Path(frozen_v1).name, orig_proc.stdout)
+        self.assertNotIn(Path(v2_rel).name, orig_proc.stdout)
+
+        # 2) 材料列指向采用 v1 → check 通过
         base = self.story()
         self.assertIn("[prd.md](../RR/prd.md)", base)
         self.story_path.write_text(
-            base.replace("[prd.md](../RR/prd.md)", f"[{Path(frozen_rel).name}](../{frozen_rel})", 1),
+            base.replace("[prd.md](../RR/prd.md)", f"[{Path(frozen_v1).name}](../{frozen_v1})", 1),
             encoding="utf-8",
         )
         code, out = self.check_output()
         self.assertEqual(0, code, out)
-        # 3) 修改可变阅读稿 RR/prd.md 后，冻结采用稿字节不变且 Story 仍指向该冻结稿
-        mutable_rr = self.root / "doc" / "features" / FEATURE / "RR" / "prd.md"
-        mutable_rr.write_text("# 被修改后的可变阅读稿\n\n临时草稿改动。\n", encoding="utf-8")
-        self.assertEqual(frozen_bytes, (self.root / "doc" / "features" / FEATURE / frozen_rel).read_bytes())
-        self.assertIn(f"../{frozen_rel}", self.story())
+
+        # 3) 材料列冒充未采用 v2（不同字节）→ check 必须失败
+        self.story_path.write_text(
+            base.replace("[prd.md](../RR/prd.md)", f"[{Path(v2_rel).name}](../{v2_rel})", 1),
+            encoding="utf-8",
+        )
+        code_v2, out_v2 = self.check_output()
+        self.assertEqual(1, code_v2, out_v2)
+        self.assertIn("不是来源列那几份原件的阅读稿", out_v2)
+
+        # 4) 修改可变阅读稿 RR/prd.md 后，链到可变 RR/prd.md 被拒，链回冻结采用稿 v1 照常通过且字节不变
+        (fdir / "RR" / "prd.md").write_text("# 被修改后的可变阅读稿\n\n临时草稿改动。\n", encoding="utf-8")
+        self.story_path.write_text(base, encoding="utf-8")
+        code_mut, out_mut = self.check_output()
+        self.assertEqual(1, code_mut, out_mut)
+        self.assertIn("不是来源列那几份原件的阅读稿", out_mut)
+
+        self.story_path.write_text(
+            base.replace("[prd.md](../RR/prd.md)", f"[{Path(frozen_v1).name}](../{frozen_v1})", 1),
+            encoding="utf-8",
+        )
+        code_fixed, out_fixed = self.check_output()
+        self.assertEqual(0, code_fixed, out_fixed)
+        self.assertEqual(frozen_bytes, (fdir / frozen_v1).read_bytes())
+
+        # 5) 两种聚合组成：共享同一组件 s1@1，但只有全部组件均属采用集合的聚合稿通过，混入未采用组件 s2@2 的聚合稿被拒绝
+        agg_ok = ".backups/local/RR/agg-v1.md"
+        agg_bad = ".backups/local/RR/agg-mixed-v2.md"
+        agg_ok_bytes = "# 聚合稿 v1\n采用组合。\n".encode("utf-8")
+        agg_bad_bytes = "# 聚合稿 v2\n混入未采用组件。\n".encode("utf-8")
+        (fdir / agg_ok).write_bytes(agg_ok_bytes)
+        (fdir / agg_bad).write_bytes(agg_bad_bytes)
+        agg_ok_sha = __import__("hashlib").sha256(agg_ok_bytes).hexdigest()
+        agg_bad_sha = __import__("hashlib").sha256(agg_bad_bytes).hexdigest()
+        ar_src = next(s for s in manifest["sources"] if s.get("class") == "AR")
+        manifest["drafts"] = {
+            "RR/prd.md": {
+                "versions": [
+                    {"version": 1, "current_sha256": agg_ok_sha, "components": [f"{rr_src['source_id']}@1"],
+                     "readable": {"path": agg_ok, "sha256": agg_ok_sha}, "generated_at": "2026-11-27T00:00:00Z"},
+                    {"version": 2, "current_sha256": agg_bad_sha, "components": [f"{rr_src['source_id']}@1", f"{ar_src['source_id']}@2"],
+                     "readable": {"path": agg_bad, "sha256": agg_bad_sha}, "generated_at": "2026-11-27T00:00:01Z"},
+                ]
+            }
+        }
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.story_path.write_text(base.replace("[prd.md](../RR/prd.md)", f"[agg-v1.md](../{agg_ok})", 1), encoding="utf-8")
+        code_agg_ok, out_agg_ok = self.check_output()
+        self.assertEqual(0, code_agg_ok, out_agg_ok)
+        self.story_path.write_text(base.replace("[prd.md](../RR/prd.md)", f"[agg-mixed-v2.md](../{agg_bad})", 1), encoding="utf-8")
+        code_agg_bad, out_agg_bad = self.check_output()
+        self.assertEqual(1, code_agg_bad, out_agg_bad)
+        self.assertIn("不是来源列那几份原件的阅读稿", out_agg_bad)
 
 
 if __name__ == "__main__":

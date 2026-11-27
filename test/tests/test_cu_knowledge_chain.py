@@ -1311,18 +1311,48 @@ class S05DerivedAcceptanceAndStatPointGuards(ChainCase):
         self.assertIn("无法解析为蓝图设计对象稳定地址", unresolved_out["gate"], unresolved_out["gate"])
         self.assertIn("不能当作无本单位埋点义务跳过", unresolved_out["gate"], unresolved_out["gate"])
 
-        # 3) 蓝图埋点明细归属本 CU 但缺少统计点表（empty）→ Plan 门禁阻断，不得跳过
+        # 3) S18 R4：混合明细（本 CU 无点位表 + 另一条坏引用 lost）→ Plan 门禁必须报出 lost 归属失败，绝不被跳过吞掉
         bp_path.write_bytes(orig_bp)
         cu_yaml.write_bytes(orig_cu)
         bp_obj = orig_bp.decode("utf-8")
         old_sha = sha(bp_path)
-        bp_no_tbl = bp_obj.replace("| 统计点 | 业务动作 | 实际适用结果 |", "说明：暂无点位表").replace("| 余额刷新 / 保存结果 | 返回首页 | 成功、拒绝 |", "说明：待补点位")
-        self.assertNotEqual(bp_obj, bp_no_tbl)
-        bp_path.write_text(bp_no_tbl, encoding="utf-8")
+        bp_data = yaml.safe_load(bp_obj)
+        for d in bp_data.get("story_details") or []:
+            if d.get("kind") == "event":
+                d["body"] = "由行业平台计算并发布。客户端仅展示月报。"
+        bp_data.setdefault("story_details", []).append({
+            "id": "detail-lost",
+            "kind": "event",
+            "title": "未解析埋点",
+            "body": "衡量余额刷新转化。\n\n| 统计点 | 动作 |\n|---|---|\n| 余额刷新 | 点击 |\n",
+            "evidence_refs": ["unknown reference"],
+        })
+        bp_path.write_text(yaml.safe_dump(bp_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
         cu_yaml.write_text(orig_cu.decode("utf-8").replace(old_sha, sha(bp_path)), encoding="utf-8")
-        empty_out = self.probe(fresh=True)
-        self.assertIn("没有统计点", empty_out["gate"], empty_out["gate"])
-        self.assertIn("不能当作已履行跳过", empty_out["gate"], empty_out["gate"])
+        mixed_out = self.probe(fresh=True)
+        self.assertIn("detail-lost", mixed_out["gate"], mixed_out["gate"])
+        self.assertIn("无法解析为蓝图设计对象稳定地址", mixed_out["gate"], mixed_out["gate"])
+
+        # 4) S18 R4：正反无表短句（中性外部 vs 否定“不是纯外部取数”）门禁不按词句豁免或误杀，统一送原文给独审
+        for label, sentence in (
+            ("neutral_external", "由行业平台计算并发布。客户端仅展示月报。"),
+            ("negated_local", "不是纯外部取数；本端仍须上报，但当前还没拆统计点表。"),
+        ):
+            with self.subTest(label=label):
+                bp_path.write_bytes(orig_bp)
+                cu_yaml.write_bytes(orig_cu)
+                cur_sha = sha(bp_path)
+                bp_sub = (bp_obj
+                          .replace("| 统计点 | 业务动作 | 实际适用结果 |", sentence)
+                          .replace("|---|---|---|", "")
+                          .replace("| 余额刷新 / 保存结果 | 返回首页 | 成功、拒绝 |", ""))
+                bp_path.write_text(bp_sub, encoding="utf-8")
+                cu_yaml.write_text(orig_cu.decode("utf-8").replace(cur_sha, sha(bp_path)), encoding="utf-8")
+                out = self.probe(fresh=True)
+                self.assertEqual("", out["gate"], out["gate"])
+                self.assertIn(sentence, out["author"], out["author"])
+                self.assertIn(sentence, out["review"], out["review"])
+                self.assertIn("机械层未签通过、未按词句豁免", out["review"], out["review"])
 
 
 if __name__ == "__main__":

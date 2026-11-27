@@ -305,8 +305,8 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
     def test_a_detail_outside_this_unit_sends_nothing(self) -> None:
         self.assertEqual([], run("m.statDelivery(design, null, null)", design([detail(refs=("view:runtime/flow:other",))])))
 
-    def test_s05_unresolvable_refs_external_only_and_other_cu_are_distinct(self) -> None:
-        """S05 AC04：区分归属他方 CU、纯外部取数、无法解析的自然语言来源标签（不得当作无义务跳过），并用陌生业务题材（图书借阅）验证。"""
+    def test_s18_no_regex_exemption_and_mixed_unresolved_never_swallowed(self) -> None:
+        """S18 R4：退出纯外部词句正则豁免；中性外部与否定反例同报结构事实 empty 并送原文给独审；混合明细里坏引用永不被吞掉。"""
         # 1) 自然语言来源标签（非有效蓝图设计对象地址）→ unresolved，statDelivery 暴露阻塞缺口
         bad = design([{"id": "detail-borrow-rate", "kind": "event", "title": "借阅成功率",
                        "body": "衡量借阅成功比例。\n\n| 统计点 | 动作 |\n|---|---|\n| 借阅提交 | 点击借阅 |",
@@ -326,16 +326,32 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertEqual("missing", other_res["state"], other_res)
         self.assertIn("归属其他施工单位", other_res["why"])
 
-        # 3) 合法纯外部取数（无本端统计点）→ external_only，不硬造点位表，仍向作者/审查展示归属与条件
-        ext = design([{"id": "detail-settlement", "kind": "event", "title": "馆际调拨完成率",
-                       "body": "衡量馆际调拨完成率：纯外部取数，由馆际调度服务端在结算完成时统计，无本端统计点。",
-                       "evidence_refs": ["view:runtime/flow:book-borrow"]}],
-                     scope=["view:runtime/flow:book-borrow"])
-        ext_res = run("m.designStatPoints(design)", ext)
-        self.assertEqual("external_only", ext_res["state"], ext_res)
-        self.assertEqual([], ext_res["details"][0]["problems"])
-        ext_delivered = "\n".join(run("m.statDelivery(design, null, null)", ext))
-        self.assertIn("纯外部取数", ext_delivered)
+        # 3) 正反短句（中性外部 vs 否定“不是纯外部取数”）结构完全等价 → 均为 empty（零正则猜语义），原文均送达独审
+        for label, body in (
+            ("neutral_external", "由行业平台计算并发布。客户端仅展示月报。"),
+            ("negated_local", "不是纯外部取数；本端仍须上报，但当前还没拆统计点表。"),
+        ):
+            with self.subTest(label=label):
+                case = design([{"id": "detail-ind", "kind": "event", "title": "行业月报指标", "body": body,
+                                "evidence_refs": ["view:runtime/flow:book-borrow", "gap:metrics-owner"]}],
+                              scope=["view:runtime/flow:book-borrow"])
+                res = run("m.designStatPoints(design)", case)
+                self.assertEqual("empty", res["state"], res)
+                self.assertEqual(["gap:metrics-owner"], res["details"][0]["gapRefs"])
+                text = "\n".join(run("m.statDelivery(design, null, null)", case))
+                self.assertIn(body, text)
+                self.assertIn("本端观察什么、谁能结算、哪些部分尚未定", text)
+
+        # 4) 混合明细（一条本 CU 无表 + 一条坏引用 lost）→ problems 必保留 lost 归属缺口，绝不被吞
+        mixed = design([
+            {"id": "detail-ext", "kind": "event", "title": "外部月报", "body": "由行业平台计算并发布。客户端仅展示月报。",
+             "evidence_refs": ["view:runtime/flow:book-borrow"]},
+            {"id": "lost", "kind": "event", "title": "lost", "body": "借阅转化。\n\n| 统计点 | 动作 |\n|---|---|\n| 借阅 | 提交 |",
+             "evidence_refs": ["unknown reference"]},
+        ], scope=["view:runtime/flow:book-borrow"])
+        mixed_res = run("m.designStatPoints(design)", mixed)
+        self.assertEqual("empty", mixed_res["state"], mixed_res)
+        self.assertTrue(any("lost" in p and "unknown reference" in p for p in mixed_res["problems"]), mixed_res)
 
 
 if __name__ == "__main__":

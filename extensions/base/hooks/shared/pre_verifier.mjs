@@ -112,10 +112,14 @@ function obligationTable(projectRoot, feature, knowledge, inputs) {
 function statPointTable(projectRoot, feature, inputs) {
   const judged = featureKnowledge(projectRoot, feature, inputs.contracts);
   const design = designStatPoints(judged);
-  if (design.state === 'none' || design.state === 'missing') return [`${design.why}：埋点这一项按本阶段原有要求审，不另立缺口。`];
-  if (design.state === 'unresolved') return ['**埋点归属解析失败（阻塞，不能当作无埋点义务跳过）**：', ...design.problems.map(p => `- ${p}`)];
-  if (design.state === 'external_only') return [design.why, '', ...statDelivery(judged, inputs.contracts, inputs.acceptance), '', '纯外部取数不硬造本端逐点表：核归属方、条件与外部待定边界是否与蓝图及上游来源一致。'];
-  if (design.state === 'empty') return ['**蓝图的埋点明细落在本施工单位却缺统计点表（设计缺口，不能当作已履行跳过）**：', ...design.problems.map(p => `- ${p}`), ...design.details.flatMap(d => d.problems.map(p => `- ${p}`)), '', ...statDelivery(judged, inputs.contracts, inputs.acceptance)];
+  const unresolvedHead = design.problems.length ? ['**埋点归属解析失败（阻塞，不能当作无埋点义务跳过）**：', ...design.problems.map(p => `- ${p}`), ''] : [];
+  if (design.state === 'none' || design.state === 'missing') return [...unresolvedHead, `${design.why}：埋点这一项按本阶段原有要求审，不另立缺口。`];
+  if (design.state === 'unresolved') return unresolvedHead.slice(0, -1);
+  if (design.state === 'empty') {
+    return [...unresolvedHead,
+      '**落在本施工单位的埋点明细无「统计点」表（机械层未签通过、未按词句豁免，须独立审查核实适用性）**：核本端观察什么、谁能结算、哪些部分尚未定——若确属外部结算且本端无上报动作，核归属方、条件与未决边界是否与蓝图一致；若本端实际须上报而漏写点位表，判 FAIL 并指回设计负责方补齐。',
+      '', ...statDelivery(judged, inputs.contracts, inputs.acceptance)];
+  }
   const planText = inputs.dir && readTextOrNull(path.join(inputs.dir, 'plan', 'plan.md'));
   if (planText === null || planText === undefined || planText === '') {
     // 没有 plan.md：逐点表的一致性不适用，埋点义务照样逐点审——对着契约方法说明与验收
