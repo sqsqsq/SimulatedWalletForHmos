@@ -3207,7 +3207,7 @@ class AnAggregateDraftIsCheckedAgainstItsRegisteredOriginals(
         self.assertIn("追不到该版本登记的原件", "；".join(out["problems"]), out)
 
 
-class AClaimedExternalVersionBecomesTheReleaseBaseline(RegisteredCase):
+class _ClaimedExternalVersionCase(RegisteredCase):
     """最近一次非撤回的 documents 轮已按当前 Story 承接的外部版本成为逐件发布基线：
     同一外部变化不再需要 `--reply`，承接之后又被改仍冲突；未完成、materials-only、更晚恢复都不放进基线。
     承接记录、before 原件与回执、投影登记都由真实 `update prepare/close` 产生，不手写产品基线字段。"""
@@ -3283,6 +3283,9 @@ class AClaimedExternalVersionBecomesTheReleaseBaseline(RegisteredCase):
         closed = self.flow("update", "--action", "close")
         self.assertEqual("closed", closed.get("status"), closed)
         return closed
+
+class AClaimedExternalVersionBecomesTheReleaseBaseline(_ClaimedExternalVersionCase):
+    """同组场景拆分（S02 loadscope 调度平衡）：承接闭环、外部变更冲突与同版复发。"""
 
     def test_a_close_without_this_round_registration_stays_open(self) -> None:
         """本轮没有成文登记记下的承接键：close 不补发承接资格，保持 open 且仍按原发布基线比较。"""
@@ -3375,6 +3378,10 @@ class AClaimedExternalVersionBecomesTheReleaseBaseline(RegisteredCase):
         out = self.publish()
         self.assertTrue(out["publishable"], out)
         self.assertEqual("write", self.actions(out)["AR-design.md"])
+
+
+class AClaimedExternalVersionBecomesTheReleaseBaselinePart2(_ClaimedExternalVersionCase):
+    """同组场景拆分（S02 loadscope 调度平衡）：未收口/纯取材/撤回/远端恢复与设计参考附件逐件承接。"""
 
     def test_an_unclosed_round_is_not_a_baseline(self) -> None:
         external = "外部改过、但这一轮没有收口\n".encode("utf-8")
@@ -3710,7 +3717,7 @@ class ABrokenComparisonBasisIsReported(ReviewLifecycleCase):
         self.assertIn(rid, out.get("detail", ""))
 
 
-class AFixedBeforeOriginalIsCheckedNotInferred(ReviewLifecycleCase):
+class _FixedBeforeOriginalCase(ReviewLifecycleCase):
     """R3（S18）：比较依据取这一轮 record 固定下来的清单与摘要，逐件核 before/ 里的实际文件；不按目录非空判存在。
 
     「当前 Story 合法修改」照常派新审；固定 before 的一件丢失或字节改变、已收口轮的 update-notes 丢失时，
@@ -3729,6 +3736,9 @@ class AFixedBeforeOriginalIsCheckedNotInferred(ReviewLifecycleCase):
 
     def before_original(self, rid: str, rel: str = "AR/story.md") -> Path:
         return self.updates / rid / "before" / Path(rel)
+
+class AFixedBeforeOriginalIsCheckedNotInferred(_FixedBeforeOriginalCase):
+    """同组场景拆分（S02 loadscope 调度平衡）：固定前像丢失/改写与未收口轮次边界。"""
 
     def test_a_lost_fixed_original_holds_the_new_review_until_restored(self) -> None:
         rid = self.closed_round()
@@ -3798,6 +3808,10 @@ class AFixedBeforeOriginalIsCheckedNotInferred(ReviewLifecycleCase):
         (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
         self.assertNotEqual(first["material_key"], self.object_facts()["key"], "作者的判断没进审查对象")
         self.assertEqual("subject_stale", self.review_check().get("result"))
+
+
+class AFixedBeforeOriginalIsCheckedNotInferredPart2(_FixedBeforeOriginalCase):
+    """同组场景拆分（S02 loadscope 调度平衡）：合法改稿、外部评审固定前像、对象失败保载体与阶段复核一致。"""
 
     def test_a_legit_story_edit_is_a_new_review_not_a_broken_basis(self) -> None:
         self.closed_round()

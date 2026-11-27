@@ -16,9 +16,95 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "test" / "scripts"))
 import publish_to_demo as pub  # noqa: E402
+import shared_state  # noqa: E402
 from ext_workspace import DEV_SOURCE, ensure_framework, git_init_excluding_framework, link_framework  # noqa: E402
 
 DEMO = REPO_ROOT / "demo"
+
+
+def _legacy_ext_archive(rev: str) -> Path:
+    """只读缓存历史提交的 extensions 树（不含 knowledge/），由各用例复制到自己的临时根。"""
+    import io  # noqa: PLC0415
+    import tarfile  # noqa: PLC0415
+    key = shared_state.digest("legacy-ext-archive-v1", rev)
+
+    def build(work: Path) -> None:
+        work.mkdir(parents=True, exist_ok=True)
+        arc = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "archive", rev, "--", "extensions"],
+            check=True, capture_output=True,
+        )
+        with tarfile.open(fileobj=io.BytesIO(arc.stdout), mode="r:*") as tf:
+            for m in tf.getmembers():
+                if not m.name.startswith("extensions/"):
+                    continue
+                rel = m.name[len("extensions/"):]
+                if not rel or rel.startswith("knowledge/"):
+                    continue
+                dst = work / rel
+                if m.isdir():
+                    dst.mkdir(parents=True, exist_ok=True)
+                elif m.isfile():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(tf.extractfile(m).read())
+
+    return shared_state.shared_tree(f"legacy-ext-{rev[:8]}", key, build)
+
+
+def _legacy_7b11_base_archive() -> Path:
+    """只读缓存 7b117923 的 extensions/base 原树（含旧 examples/ 与 .gitignore），由各用例复制使用。"""
+    import io  # noqa: PLC0415
+    import tarfile  # noqa: PLC0415
+    key = shared_state.digest("legacy-7b11-base-v1", "7b117923")
+
+    def build(work: Path) -> None:
+        work.mkdir(parents=True, exist_ok=True)
+        arc = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "archive", "7b117923", "--", "extensions/base"],
+            check=True, capture_output=True,
+        )
+        with tarfile.open(fileobj=io.BytesIO(arc.stdout), mode="r:*") as tf:
+            for m in tf.getmembers():
+                if not m.name.startswith("extensions/base/"):
+                    continue
+                rel = m.name[len("extensions/"):]
+                dst = work / rel
+                if m.isdir():
+                    dst.mkdir(parents=True, exist_ok=True)
+                elif m.isfile():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(tf.extractfile(m).read())
+
+    return shared_state.shared_tree("legacy-base-7b117923", key, build)
+
+
+def _legacy_198_demo_archive() -> Path:
+    """只读缓存 6735fc79 的 1.9.8 demo 树（不含 framework/），由用例复制到隔离临时根。"""
+    import io  # noqa: PLC0415
+    import tarfile  # noqa: PLC0415
+    key = shared_state.digest("legacy-198-demo-v1", "6735fc79")
+
+    def build(work: Path) -> None:
+        work.mkdir(parents=True, exist_ok=True)
+        arc = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "archive", "6735fc79", "--", "demo"],
+            check=True, capture_output=True,
+        )
+        with tarfile.open(fileobj=io.BytesIO(arc.stdout), mode="r:*") as tf:
+            for m in tf.getmembers():
+                if not m.name.startswith("demo/"):
+                    continue
+                rel = m.name[len("demo/"):]
+                if not rel or rel == "framework" or rel.startswith("framework/"):
+                    continue
+                dst = work / rel
+                if m.isdir():
+                    dst.mkdir(parents=True, exist_ok=True)
+                elif m.isfile():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(tf.extractfile(m).read())
+
+    return shared_state.shared_tree("legacy-demo-6735fc79", key, build)
 
 
 def sha256_file(path: Path) -> str:
@@ -189,8 +275,8 @@ process.stdout.write(JSON.stringify({
             self.assertIn("base/skills/story-knowledge/SKILL.md", data["prompts"][phase], f"{phase} 未收到前置知识入口")
 
 
-class S11InPlaceAdaptAndInitHookTests(unittest.TestCase):
-    """S11：正式 init 钩子到桥、根仓与 repo/apps/pay 子工程就地首装/旧混装升级、脏文件拦截、清理样例与重入。"""
+class _S11InPlaceAdaptBase(unittest.TestCase):
+    """S11 公共夹具基类（无 test_* 方法，供下方场景类共享辅助函数并由 loadscope 并行调度）。"""
 
     def setUp(self) -> None:
         if shutil.which("node") is None or shutil.which("git") is None:
@@ -206,6 +292,108 @@ class S11InPlaceAdaptAndInitHookTests(unittest.TestCase):
              "--project-root", str(project_dir), "--mode", mode],
             cwd=str(harness), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
         )
+
+    def _copy_real_framework(self, proj: Path) -> Path:
+        import design_fixture  # noqa: PLC0415
+        fw_src = design_fixture.framework_under_test()
+        shutil.copytree(fw_src, proj / "framework", ignore=shutil.ignore_patterns("node_modules", "reports"))
+        nm_src = fw_src / "harness" / "node_modules"
+        nm_dst = proj / "framework" / "harness" / "node_modules"
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(nm_dst), str(nm_src)], check=True, capture_output=True)
+        else:
+            nm_dst.symlink_to(nm_src, target_is_directory=True)
+        for doc_rel in ("doc/architecture.md", "doc/module-catalog.yaml", "doc/glossary.yaml"):
+            src_doc = DEMO / doc_rel
+            if src_doc.is_file():
+                dst_doc = proj / doc_rel
+                dst_doc.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_doc, dst_doc)
+        (proj / "doc" / "glossary-seed.txt").write_text("# seed\n", encoding="utf-8")
+        return proj / "framework" / "harness"
+
+    def _run_live_init(self, proj: Path, adapters_csv: str) -> subprocess.CompletedProcess:
+        harness = proj / "framework" / "harness"
+        ts_node = harness / "node_modules" / "ts-node" / "dist" / "bin.js"
+        clean_env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+        cmd = [
+            "node", str(ts_node), "--transpile-only",
+            str(harness / "scripts" / "init-orchestrate.ts"),
+            "--execute", "--smart-auto", "--scope", "project",
+            "--project-root", str(proj),
+            "--materialized-adapters", adapters_csv,
+        ]
+        return subprocess.run(cmd, cwd=str(harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+
+    def _load_extension_via_native_loader(self, proj: Path) -> dict:
+        script = """
+const [root] = process.argv.slice(1);
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const fw = path.join(root, 'framework');
+const req = createRequire(path.join(fw, 'harness', 'package.json'));
+req('ts-node').register({ project: path.join(fw, 'harness', 'tsconfig.json'), transpileOnly: true });
+const { loadInstanceExtensions } = req(path.join(fw, 'harness', 'extension-loader.ts'));
+const loaded = loadInstanceExtensions(root, 'doc/extensions', { frameworkRoot: fw });
+console.log(JSON.stringify({
+  manifestVersion: loaded.manifestVersion,
+  errors: loaded.errors,
+  skills: loaded.skills ?? [],
+  capabilities: Object.keys(loaded.extensionCapabilities ?? {}),
+  mcpActions: Object.keys(loaded.mcpActions ?? {}),
+  specPostCheck: loaded.hooks?.spec?.post_check ?? [],
+  phaseRuleOverlayPaths: loaded.phaseRuleOverlayPaths ?? {},
+  phaseBindings: loaded.phaseBindings ?? {},
+}));
+"""
+        r = subprocess.run(["node", "-e", script, str(proj)], check=True, capture_output=True, text=True, encoding="utf-8")
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def _seed_real_205_repo(self, proj: Path, rev: str = "552f8c90") -> Path:
+        proj.mkdir(parents=True)
+        self._copy_real_framework(proj)
+        cfg = json.loads((DEMO / "framework.config.json").read_text(encoding="utf-8"))
+        cfg["project_name"] = "Biz205S31"
+        cfg["materialized_adapters"] = ["codex", "claude"]
+        (proj / "framework.config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (proj / ".gitignore").write_text("doc/features/**/AR/story-src/drafts/\n", encoding="utf-8")
+        ext = proj / "doc" / "extensions"
+        shared_state.copy_tree(_legacy_ext_archive(rev), ext)
+        (ext / ".ready").unlink(missing_ok=True)
+        (ext / "business").mkdir(parents=True, exist_ok=True)
+        (ext / "business/provider.mjs").write_text("export default () => ({ ok: true });\n", encoding="utf-8")
+        (ext / "hooks/business-observe.mjs").write_text("export default () => ({ ok: true });\n", encoding="utf-8")
+        kf = ext / "knowledge/facts/biz-profile.md"
+        kf.parent.mkdir(parents=True, exist_ok=True)
+        kf.write_text("---\nname: biz-profile\nkind: facts\nform: facets\napplies_when: 核对业务边界时。\n---\n\n## 定位\n\n- 真实 2.0.5 业务事实。\n", encoding="utf-8")
+        mf_205 = yaml.safe_load((ext / "manifest.yaml").read_text(encoding="utf-8"))
+        mf_205["name"] = "biz-205-s31"
+        mf_205["provides"]["knowledge"] = ["knowledge/facts/biz-profile.md"]
+        mf_205["provides"]["hooks"]["spec"]["post_check"].append("hooks/business-observe.mjs")
+        mf_205["provides"]["capabilities"] = {
+            "biz-reconciliation": {"provider": "business/provider.mjs", "severity": "WARN"}
+        }
+        mf_205["provides"]["mcp_actions"] = {
+            "biz-receipt": {
+                "tool": "receipt_lookup",
+                "usage": "Read local business receipt",
+                "required": False,
+                "severity": "MAJOR",
+                "produces": ["doc/features/receipt.json"],
+            }
+        }
+        (ext / "manifest.yaml").write_text(yaml.safe_dump(mf_205, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        (ext / "adaptation.yaml").write_text('adapted_for: "2.0.5"\n', encoding="utf-8")
+        (proj / "doc/usage.json").write_text('{"schema": 1, "requirements": {}}\n', encoding="utf-8")
+        return ext
+
+    def _extract_7b11_base(self, ext_dir: Path) -> None:
+        shared_state.copy_tree(_legacy_7b11_base_archive(), ext_dir)
+        (ext_dir / ".ready").unlink(missing_ok=True)
+
+
+class S11FormalInitHookAndSubprojectTests(_S11InPlaceAdaptBase):
+    """S11 场景组 1：正式 init 钩子到桥与子工程首装/脏文件隔离/重入。"""
 
     def test_formal_init_hook_emits_base_bridges_and_preserves_other_owners(self) -> None:
         proj = self.root / "init-hook-proj"
@@ -353,6 +541,9 @@ process.stdout.write(JSON.stringify(res));
         self.assertEqual(0, same_ver.returncode, same_ver.stdout + same_ver.stderr)
         self.assertIn("已重新核对宿主入口、知识可读与对接状态", same_ver.stdout)
 
+class S11LegacyMixedLayoutUpgradeTests(_S11InPlaceAdaptBase):
+    """S11 场景组 2：旧混装首升、已退出 --package 拒收与外网打包禁例守卫。"""
+
     def test_legacy_mixed_layout_upgrade_preserves_knowledge_and_business_adapters_and_blocks_untracked_overwrite(self) -> None:
         """旧混装首升：先拦未跟踪待删文件；干净后保留业务知识与真实 adapters（迁至 <ext>/adapters/），退出旧目录并原位更新根 manifest。"""
         proj = self.root / "legacy-proj"
@@ -453,6 +644,9 @@ process.stdout.write(JSON.stringify(res));
         self.assertEqual(2, proc.returncode)
         self.assertIn("已退出跨工程 --package", proc.stderr)
 
+class S11LiveInitOrchestratorTests(_S11InPlaceAdaptBase):
+    """S11 场景组 3：真实 framework-init 编排器首装与二次 UPDATE 幂等。"""
+
     def test_live_framework_init_orchestrator_triggers_docs_post_check_and_bridges(self) -> None:
         """真实 `framework-init` 编排器（init-orchestrate.ts --execute --smart-auto --scope project）在首装与 UPDATE 中触发 docs.post_check 并生成指向 base/skills/ 的桥接。"""
         import os  # noqa: PLC0415
@@ -521,37 +715,8 @@ process.stdout.write(JSON.stringify(res));
         self.assertIn("doc/extensions/base/skills/story/SKILL.md",
                       (proj / ".codex/skills/story/SKILL.md").read_text(encoding="utf-8"))
 
-    def _copy_real_framework(self, proj: Path) -> Path:
-        import design_fixture  # noqa: PLC0415
-        fw_src = design_fixture.framework_under_test()
-        shutil.copytree(fw_src, proj / "framework", ignore=shutil.ignore_patterns("node_modules", "reports"))
-        nm_src = fw_src / "harness" / "node_modules"
-        nm_dst = proj / "framework" / "harness" / "node_modules"
-        if os.name == "nt":
-            subprocess.run(["cmd", "/c", "mklink", "/J", str(nm_dst), str(nm_src)], check=True, capture_output=True)
-        else:
-            nm_dst.symlink_to(nm_src, target_is_directory=True)
-        for doc_rel in ("doc/architecture.md", "doc/module-catalog.yaml", "doc/glossary.yaml"):
-            src_doc = DEMO / doc_rel
-            if src_doc.is_file():
-                dst_doc = proj / doc_rel
-                dst_doc.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_doc, dst_doc)
-        (proj / "doc" / "glossary-seed.txt").write_text("# seed\n", encoding="utf-8")
-        return proj / "framework" / "harness"
-
-    def _run_live_init(self, proj: Path, adapters_csv: str) -> subprocess.CompletedProcess:
-        harness = proj / "framework" / "harness"
-        ts_node = harness / "node_modules" / "ts-node" / "dist" / "bin.js"
-        clean_env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
-        cmd = [
-            "node", str(ts_node), "--transpile-only",
-            str(harness / "scripts" / "init-orchestrate.ts"),
-            "--execute", "--smart-auto", "--scope", "project",
-            "--project-root", str(proj),
-            "--materialized-adapters", adapters_csv,
-        ]
-        return subprocess.run(cmd, cwd=str(harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+class S11PackGuardTests(_S11InPlaceAdaptBase):
+    """S11 场景组 2b：S33 外网打包禁例守卫。"""
 
     def test_s33_pack_rejects_reintroduced_examples_or_base_gitignore(self) -> None:
         """S33：外网无样例包若重新混入 base/examples/ 或 base/.gitignore，打包必须拒绝且不输出。"""
@@ -571,6 +736,9 @@ process.stdout.write(JSON.stringify(res));
             pub.pack_external_base(with_gi.parent, self.root / "out-gi")
         self.assertIn(".gitignore", str(cm2.exception))
         self.assertFalse((self.root / "out-gi" / "base").exists())
+
+class S11Legacy205FirstInitAndConflictTests(_S11InPlaceAdaptBase):
+    """S11 场景组 4：2.0.5 首次真实 init 刷新旧桥、他属桥/adapter/旧样例草稿冲突保护。"""
 
     def test_s27_s28_legacy_205_first_init_update_preserves_biz_hook_partial_adapters_and_reaches_adapt(self) -> None:
         """S27 R4 + S28 R5/R6b：真实 2.0.5 旧仓（旧桥 + 业务自定义 hook + 新根已有 story.js、旧根独有 token.js）经导入预置后，
@@ -807,6 +975,9 @@ process.stdout.write(JSON.stringify(mod.default({ feature: '_global', phase: 'do
         self.assertFalse((eext / "base/.gitignore").exists())
         self.assertEqual("2.0.6", yaml.safe_load((eext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
+class S11S29PreflightAndReal198UpgradeTests(_S11InPlaceAdaptBase):
+    """S11 场景组 5：S29 写前保护、2.0.5 绑定退场、stand-in 缺件与 1.9.8 demo 端到端升级。"""
+
     def test_s29_import_preflight_real_205_bindings_inner_hooks_and_standin_file_gate(self) -> None:
         """S29 R1/R2/R3：导入写前保护（脏 base + 未跟踪稿 + 同名他属桥零写入）、真实 2.0.5 六阶段 skill:story-knowledge 绑定退出
         与 hooks/business-observe.mjs 登记及文件双保留、stand-in 缺件仍拦 --check/--mark-adapted/--apply 自动完成。"""
@@ -984,27 +1155,9 @@ req('./scripts/utils/instance-skill-bridge.ts').emitInstanceSkillBridge({
     def test_s29_real_198_demo_isolated_copy_upgrades_end_to_end(self) -> None:
         """S29 R2：用当前仓 1.9.8 demo 原清单与原桥的隔离副本（自固定提交 6735fc79 取出）实跑
         import_external_base → 项目级 framework-init UPDATE → 宿主 /story adapt 全链，验证 13 份知识与替身就位、旧机制退场。"""
-        import io
-        import tarfile
         p = self.root / "s29-real-198-demo"
-        p.mkdir(parents=True)
-        arc = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "archive", "6735fc79", "--", "demo"],
-            check=True, capture_output=True,
-        )
-        with tarfile.open(fileobj=io.BytesIO(arc.stdout), mode="r:*") as tf:
-            for m in tf.getmembers():
-                if not m.name.startswith("demo/"):
-                    continue
-                rel = m.name[len("demo/"):]
-                if not rel or rel == "framework" or rel.startswith("framework/"):
-                    continue
-                dst = p / rel
-                if m.isdir():
-                    dst.mkdir(parents=True, exist_ok=True)
-                elif m.isfile():
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(tf.extractfile(m).read())
+        shared_state.copy_tree(_legacy_198_demo_archive(), p)
+        (p / ".ready").unlink(missing_ok=True)
         from design_fixture import framework_under_test
         fw_src = framework_under_test()
         shutil.copytree(fw_src, p / "framework", ignore=shutil.ignore_patterns("node_modules", "reports", "state"))
@@ -1029,13 +1182,7 @@ req('./scripts/utils/instance-skill-bridge.ts').emitInstanceSkillBridge({
         self.assertEqual("2.0.6", mf["version"])
         self.assertEqual(13, len([x for x in mf["provides"]["knowledge"] if isinstance(x, str)]))
         # 2) 项目级 framework-init UPDATE 刷新宿主桥指向 base/skills
-        clean_env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
-        r_init = subprocess.run(
-            ["npx", "ts-node", "scripts/init-orchestrate.ts", "--scope", "project", "--project-root", str(p),
-             "--execute", "--smart-auto", "--materialized-adapters", "codex,opencode"],
-            cwd=str(p / "framework/harness"), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            shell=os.name == "nt", env=clean_env,
-        )
+        r_init = self._run_live_init(p, "codex,opencode")
         self.assertEqual(0, r_init.returncode, r_init.stdout + r_init.stderr)
         self.assertIn("doc/extensions/base/skills/story/SKILL.md", (p / ".codex/skills/story/SKILL.md").read_text(encoding="utf-8"))
         self.assertIn("doc/extensions/base/skills/story-adaptation/SKILL.md", (p / ".codex/skills/story-adaptation/SKILL.md").read_text(encoding="utf-8"))
@@ -1056,84 +1203,8 @@ req('./scripts/utils/instance-skill-bridge.ts').emitInstanceSkillBridge({
         self.assertEqual(0, r_chk.returncode, r_chk.stdout + r_chk.stderr)
 
 
-    def _load_extension_via_native_loader(self, proj: Path) -> dict:
-        script = """
-const [root] = process.argv.slice(1);
-const path = require('node:path');
-const { createRequire } = require('node:module');
-const fw = path.join(root, 'framework');
-const req = createRequire(path.join(fw, 'harness', 'package.json'));
-req('ts-node').register({ project: path.join(fw, 'harness', 'tsconfig.json'), transpileOnly: true });
-const { loadInstanceExtensions } = req(path.join(fw, 'harness', 'extension-loader.ts'));
-const loaded = loadInstanceExtensions(root, 'doc/extensions', { frameworkRoot: fw });
-console.log(JSON.stringify({
-  manifestVersion: loaded.manifestVersion,
-  errors: loaded.errors,
-  skills: loaded.skills ?? [],
-  capabilities: Object.keys(loaded.extensionCapabilities ?? {}),
-  mcpActions: Object.keys(loaded.mcpActions ?? {}),
-  specPostCheck: loaded.hooks?.spec?.post_check ?? [],
-  phaseRuleOverlayPaths: loaded.phaseRuleOverlayPaths ?? {},
-  phaseBindings: loaded.phaseBindings ?? {},
-}));
-"""
-        r = subprocess.run(["node", "-e", script, str(proj)], check=True, capture_output=True, text=True, encoding="utf-8")
-        return json.loads(r.stdout.strip().splitlines()[-1])
-
-    def _seed_real_205_repo(self, proj: Path, rev: str = "552f8c90") -> Path:
-        import io
-        import tarfile
-        proj.mkdir(parents=True)
-        self._copy_real_framework(proj)
-        cfg = json.loads((DEMO / "framework.config.json").read_text(encoding="utf-8"))
-        cfg["project_name"] = "Biz205S31"
-        cfg["materialized_adapters"] = ["codex", "claude"]
-        (proj / "framework.config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        (proj / ".gitignore").write_text("doc/features/**/AR/story-src/drafts/\n", encoding="utf-8")
-        ext = proj / "doc" / "extensions"
-        arc = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "archive", rev, "--", "extensions"],
-            check=True, capture_output=True,
-        )
-        with tarfile.open(fileobj=io.BytesIO(arc.stdout), mode="r:*") as tf:
-            for m in tf.getmembers():
-                if not m.name.startswith("extensions/"):
-                    continue
-                rel = m.name[len("extensions/"):]
-                if not rel or rel.startswith("knowledge/"):
-                    continue
-                dst = ext / rel
-                if m.isdir():
-                    dst.mkdir(parents=True, exist_ok=True)
-                elif m.isfile():
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(tf.extractfile(m).read())
-        (ext / "business").mkdir(parents=True, exist_ok=True)
-        (ext / "business/provider.mjs").write_text("export default () => ({ ok: true });\n", encoding="utf-8")
-        (ext / "hooks/business-observe.mjs").write_text("export default () => ({ ok: true });\n", encoding="utf-8")
-        kf = ext / "knowledge/facts/biz-profile.md"
-        kf.parent.mkdir(parents=True, exist_ok=True)
-        kf.write_text("---\nname: biz-profile\nkind: facts\nform: facets\napplies_when: 核对业务边界时。\n---\n\n## 定位\n\n- 真实 2.0.5 业务事实。\n", encoding="utf-8")
-        mf_205 = yaml.safe_load((ext / "manifest.yaml").read_text(encoding="utf-8"))
-        mf_205["name"] = "biz-205-s31"
-        mf_205["provides"]["knowledge"] = ["knowledge/facts/biz-profile.md"]
-        mf_205["provides"]["hooks"]["spec"]["post_check"].append("hooks/business-observe.mjs")
-        mf_205["provides"]["capabilities"] = {
-            "biz-reconciliation": {"provider": "business/provider.mjs", "severity": "WARN"}
-        }
-        mf_205["provides"]["mcp_actions"] = {
-            "biz-receipt": {
-                "tool": "receipt_lookup",
-                "usage": "Read local business receipt",
-                "required": False,
-                "severity": "MAJOR",
-                "produces": ["doc/features/receipt.json"],
-            }
-        }
-        (ext / "manifest.yaml").write_text(yaml.safe_dump(mf_205, sort_keys=False, allow_unicode=True), encoding="utf-8")
-        (ext / "adaptation.yaml").write_text('adapted_for: "2.0.5"\n', encoding="utf-8")
-        (proj / "doc/usage.json").write_text('{"schema": 1, "requirements": {}}\n', encoding="utf-8")
-        return ext
+class S11S31AndS34Real205UpgradeTests(_S11InPlaceAdaptBase):
+    """S11 场景组 6：S31/S34 真实 2.0.5 原件升级、业务能力/Skill 保留与写前冲突保护。"""
 
     def test_s31_preserves_capabilities_mcp_actions_and_blocks_modified_or_unknown_legacy_before_write(self) -> None:
         """S31 R1/R2：真实 2.0.5 原件带 capabilities/mcp_actions/业务 hook，导入前、init 后、apply 后均经原生 loader 核通过；
@@ -1275,18 +1346,7 @@ console.log(JSON.stringify({
         p_tr = self.root / "s34-transition-draft"
         make_consumer(p_tr, "TransitionBiz", ["codex"])
         ext_tr = p_tr / "doc/extensions"
-        arc = subprocess.run(["git", "-C", str(REPO_ROOT), "archive", "7b117923", "--", "extensions/base"], check=True, capture_output=True)
-        with tarfile.open(fileobj=io.BytesIO(arc.stdout), mode="r:*") as tf:
-            for m in tf.getmembers():
-                if not m.name.startswith("extensions/base/"):
-                    continue
-                rel = m.name[len("extensions/"):]
-                dst = ext_tr / rel
-                if m.isdir():
-                    dst.mkdir(parents=True, exist_ok=True)
-                elif m.isfile():
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(tf.extractfile(m).read())
+        self._extract_7b11_base(ext_tr)
         init_commit(p_tr)
         draft = ext_tr / "base/examples/local-draft.md"
         draft_body = "# my project notes inside ignored examples\n"
@@ -1306,6 +1366,9 @@ console.log(JSON.stringify({
         self.assertTrue(imp_tr_ok["prepared"], imp_tr_ok["stdout"] + imp_tr_ok["stderr"])
         self.assertFalse((ext_tr / "base/examples").exists())
         self.assertFalse((ext_tr / "base/.gitignore").exists())
+
+class S11S35S38S39RoutingBridgeAndReviewTests(_S11InPlaceAdaptBase):
+    """S11 场景组 7：S35/S38/S39 首屏路由、业务桥保活、旧样例根/子工程保护与缺报告重审门。"""
 
     def test_s35_first_screen_routing_broken_nocursor_and_stale_review_gate(self) -> None:
         """S35 R4：Story 主入口去跨仓文案；--apply 首屏先输出情景与方法再输出跟进 JSON；无游标坏登记保现稿不派首次重写；
@@ -1388,21 +1451,6 @@ console.log(JSON.stringify({
         self.assertIn("不派首次重写", r_broken.stdout)
         self.assertNotIn("首次安装且正式知识为空", r_broken.stdout)
         self.assertEqual(broken_body, kf.read_text(encoding="utf-8"))
-
-    def _extract_7b11_base(self, ext_dir: Path) -> None:
-        import io, tarfile
-        arc = subprocess.run(["git", "-C", str(REPO_ROOT), "archive", "7b117923", "--", "extensions/base"], check=True, capture_output=True)
-        with tarfile.open(fileobj=io.BytesIO(arc.stdout), mode="r:*") as tf:
-            for m in tf.getmembers():
-                if not m.name.startswith("extensions/base/"):
-                    continue
-                rel = m.name[len("extensions/"):]
-                dst = ext_dir / rel
-                if m.isdir():
-                    dst.mkdir(parents=True, exist_ok=True)
-                elif m.isfile():
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(tf.extractfile(m).read())
 
     def test_s38_business_bridge_and_legacy_examples_root_and_subproject_protection(self) -> None:
         """S38：业务 Skill 桥（business-receipts）在导入前、首次正式 init UPDATE 后、独立 --apply 后逐字节保活；

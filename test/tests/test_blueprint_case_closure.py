@@ -537,6 +537,51 @@ EXPLORED = ("02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.e
             "02-Feature/WalletMain/src/main/module.json5", "02-Feature/WalletMain/build-profile.json5", "build-profile.json5")
 
 
+def _pre_accepted_plan_tree() -> Path:
+    """S02 只读前态：蓝图设计完成 + 原生接受施工单位 + EXPLORED 文件就位（严格在任何 prepare-scope/harness/派审/回执之前）。"""
+    import test_cu_knowledge_chain as chain  # noqa: PLC0415
+    key = shared_state.digest(
+        *shared_state.COMMON,
+        shared_state.framework_version(),
+        REPO_ROOT / "test" / "tests" / "test_cu_knowledge_chain.py",
+        "bp-accepted-plan-input-v1",
+    )
+
+    def build(work: Path) -> None:
+        make_project(root=work)
+        private_harness_state(work)
+        chain.design(work, True)
+        blueprint = work / "doc" / "features" / BLUEPRINT
+        unit = blueprint / UNIT
+        artifact = yaml.safe_load((unit / "change-unit.yaml").read_text(encoding="utf-8"))
+        shutil.rmtree(unit)
+        candidates = blueprint / "blueprint" / "change-unit-candidates.json"
+        candidates.write_text(
+            json.dumps([{"providerId": artifact["provenance"]["extraction_method"], "artifact": artifact}],
+                       ensure_ascii=False, default=lambda value: value.isoformat()),
+            encoding="utf-8",
+        )
+        accepted = native_cli(work, "scripts/check-change-unit.ts", "--project-root", str(work), "--blueprint", BLUEPRINT,
+                              "--accept-candidates", candidates.relative_to(work).as_posix(), "--json")
+        assert accepted.returncode == 0, accepted.stdout[-800:]
+        for rel in EXPLORED:
+            (work / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "demo" / rel, work / rel)
+        # 清理共享前态中的 framework 目录，由消费者复制后接自己的 private_harness_state
+        fw = work / "framework"
+        if fw.exists() or fw.is_symlink():
+            for child in list(fw.iterdir()):
+                if child.is_symlink() or design_fixture._is_junction(child):
+                    os.rmdir(child)
+                elif child.is_dir():
+                    for sub in list(child.iterdir()):
+                        if sub.is_symlink() or design_fixture._is_junction(sub):
+                            os.rmdir(sub)
+            shutil.rmtree(fw, ignore_errors=True)
+
+    return shared_state.shared_tree("bp-accepted-unit", key, build)
+
+
 class APlanClosesThroughTheNativeRequest(unittest.TestCase):
     """B01 成功组合：新施工单位经原生接受 → request 只要 Plan → 阶段准备 → 夹具作者补本阶段产物 → 正式 harness 签发审查请求
     → 审查边界用测试替身回复（回显这次的 subject、按任务的必审表写四键）→ 原生 check-receipt 收口 → 终点观测认 phase:plan。
@@ -546,24 +591,12 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        import test_cu_knowledge_chain as chain  # noqa: PLC0415
         cls._tmp = tempfile.TemporaryDirectory()
-        root = cls.root = make_project(root=Path(cls._tmp.name) / "p")
+        root = cls.root = Path(cls._tmp.name) / "p"
+        shared_state.copy_tree(_pre_accepted_plan_tree(), root)
         private_harness_state(root)
-        chain.design(root, True)
         blueprint = root / "doc" / "features" / BLUEPRINT
         unit = cls.unit = blueprint / UNIT
-        artifact = yaml.safe_load((unit / "change-unit.yaml").read_text(encoding="utf-8"))
-        shutil.rmtree(unit)
-        candidates = blueprint / "blueprint" / "change-unit-candidates.json"
-        candidates.write_text(json.dumps([{"providerId": artifact["provenance"]["extraction_method"], "artifact": artifact}],
-                                         ensure_ascii=False, default=lambda value: value.isoformat()), encoding="utf-8")
-        accepted = native_cli(root, "scripts/check-change-unit.ts", "--project-root", str(root), "--blueprint", BLUEPRINT,
-                              "--accept-candidates", candidates.relative_to(root).as_posix(), "--json")
-        assert accepted.returncode == 0, accepted.stdout[-800:]
-        for rel in EXPLORED:
-            (root / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO_ROOT / "demo" / rel, root / rel)
         scope = native_cli(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
                            "--feature", CU, "--prepare-scope", "--completion-target", "request", "--requested-results",
                            "返回首页余额刷新的 Plan", "--requested-phases", "plan", "--requirement-file", REQUIREMENT)
