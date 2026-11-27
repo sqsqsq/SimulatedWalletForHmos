@@ -16,6 +16,7 @@
  *
  * 契约：stdin JSON ctx → stdout JSON result。
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { guard, gate } from '../shared/gate.mjs';
 import { activeKnowledge } from '../shared/knowledge.mjs';
@@ -28,6 +29,8 @@ import { readTextOrNull } from '../shared/paths.mjs';
 import { designStatPoints, planStatRows, planStatTableIssues, pointKey } from '../shared/stat-points.mjs';
 import { acceptanceIds, entityId, phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
 import { reportProblems } from '../shared/verifier-report.mjs';
+
+const hasPhysicalAcceptance = (dir) => Boolean(dir && fs.existsSync(path.join(dir, 'acceptance.yaml')));
 
 /**
  * `use-cases.yaml` 里 `linked_acceptance` 引的编号都要在 `acceptance.yaml` 里存在。
@@ -52,21 +55,24 @@ function acceptanceRefProblems(inputs, group) {
     Object.values(node).forEach(v => walk(v, here));
   };
   walk(cases, '');
-  return [...dangling].map(([ref, at]) => `use-cases.yaml 引了验收 ${ref}（${[...new Set(at)].join('、')}），`
-    + 'acceptance.yaml 里没有这个编号——验收编号取 acceptance.yaml 各列表条目的 id，下游按编号取验收');
+  const src = hasPhysicalAcceptance(inputs.dir) ? 'acceptance.yaml ' : '原生派生验收';
+  return [...dangling].map(([ref, at]) => `use-cases.yaml 引了验收 ${ref}（${[...new Set(at)].join('、')}），${src}里没有这个编号——验收编号取本阶段有效验收各列表条目的 id，下游按编号取验收`);
 }
 
 /**
  * 埋点逐点落实：蓝图落在本单位的每个统计点在 plan.md 的逐点表里有行，每行的责任方法是契约声明的方法。
- * 只核对应与引用；结果、来源、去重与验证写没写到位是语义，归独立审查。
+ * 区分无蓝图、合法无本单位义务（或归属他方 CU）、纯外部取数、归属引用无法解析（阻塞）与有明细却缺点位表（阻塞）。
  */
 function statProblems(inputs, design, contracts, group) {
   const want = designStatPoints(design);
-  if (want.state === 'none' || want.state === 'missing') { group.skipped.push({ what: '埋点逐统计点落实', why: want.why }); return; }
+  if (['none', 'missing', 'external_only'].includes(want.state)) { group.skipped.push({ what: '埋点逐统计点落实', why: want.why }); return; }
+  if (want.problems.length) group.problems.push(...want.problems);
+  if (want.state === 'unresolved') return;
   if (want.state === 'empty') {
-    group.skipped.push({ what: '埋点逐统计点落实', why: `蓝图的埋点明细（${want.details.map(d => d.id).join('、')}）里没有表头含「统计点」的表` });
+    group.problems.push(...want.details.flatMap(d => (d.problems.length ? d.problems.map(p => `${p}——不能当作已履行跳过，由设计负责方在蓝图补齐点位表或明确纯外部取数归属`) : [`蓝图埋点明细「${d.title}」（${d.id}）没有表头含「统计点」的点位表——不能当作已履行跳过，由设计负责方补齐`])));
     return;
   }
+  group.problems.push(...want.details.flatMap(d => d.problems.map(p => `${p}——由设计负责方在蓝图补齐`)));
   const planText = readTextOrNull(path.join(inputs.dir, 'plan', 'plan.md'));
   if (planText === null) {
     // 埋点义务照样送到审查：它对着契约方法说明与验收逐点核；这里只是 Markdown 逐点表的一致性不适用
@@ -216,7 +222,8 @@ export default guard('plan', async (ctx) => {
   else if (!judged) host.skipped.push({ what: '宿主扩展（可选）', why: '激活知识派生失败，承接范围无从确定' });
   else {
     host.problems.push(...hostChapterProblems(planText, { file: 'plan.md', anchor: '宿主扩展（可选）', judged,
-      acceptance: inputs.acceptance, events: !['none', 'missing'].includes(designStatPoints(judged).state) }));
+      acceptance: inputs.acceptance, acceptanceSource: hasPhysicalAcceptance(inputs.dir) ? 'acceptance.yaml' : '原生派生验收',
+      events: ['ready', 'empty'].includes(designStatPoints(judged).state) }));
     if (!inputs.acceptance) host.skipped.push({ what: '扩展章引用的验收编号', why: inputs.why });
   }
 

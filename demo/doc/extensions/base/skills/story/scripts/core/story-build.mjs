@@ -46,7 +46,7 @@ import {
   CommandFailure, createContext, fail, isSystemRequirement, readJson, readText,
 } from './story/context.mjs';
 import { designGaps, projectAppendix } from './story/appendix.mjs';
-import { currentBasis, designSource, termFacts } from './story/design-source.mjs';
+import { currentBasis, designSource, flowMaterials, termFacts } from './story/design-source.mjs';
 import {
   discloseInStory, preparedRecord, prepareReview, reviewResult, reviewStatusBlock, setReader,
 } from './story/independent-review.mjs';
@@ -356,7 +356,7 @@ function skeletonPreflight(ctx) {
   const skipped = [];
   // ① 流程走到位了没有
   const flow = readJson(path.join(ctx.srcDir, 'story-flow.json'), null);
-  const flowGaps = flowProblems(ctx.featureRoot);
+  const flowGaps = flowProblems(ctx.featureRoot, flow ? flowMaterials(ctx) : null);
   if (flowGaps.length) problems.push(...flowGaps);
   else if (!flow) {
     problems.push('AR/story-src/story-flow.json：不存在，本需求还没走过 /story 的 S1–S3'

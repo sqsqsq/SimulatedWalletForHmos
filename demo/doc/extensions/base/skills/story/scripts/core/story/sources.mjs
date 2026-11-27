@@ -140,8 +140,15 @@ export function materialSet(ctx) {
   const { images, gap } = imagesIn(data);
   // 会换版的当前位置 → 此刻对应的稳定文件（相对需求目录）：给人读的是当前位置，设计采用记的是稳定文件
   const current = new Map(data.files.filter(r => r?.reference?.path).map(r => [r.path, r.reference.path]));
-  return { origins: data.origins, pending, images, current, gaps: gap ? [gap] : [] };
+  // 各来源版本留存路径，供采用稿定位与材料清单校验接受冻结原件/冻结阅读稿
+  const versionsBySource = new Map((data.sources ?? []).map(s => [s.source_id, s.versions ?? []]));
+  return { origins: data.origins, pending, images, current, versionsBySource, drafts: data.drafts ?? {}, gaps: gap ? [gap] : [] };
 }
+
+/** 某来源某一版本在 drafts 中合成出的冻结阅读稿路径。 */
+const draftReadables = (set, sid, ver) => Object.values(set?.drafts ?? {})
+  .flatMap(d => d?.versions ?? []).filter(dv => (dv.components ?? []).includes(`${sid}@${ver}`))
+  .map(dv => dv.readable?.path).filter(Boolean);
 
 /** 相对 story 的 markdown 链接串：带空格或括号的路径用 `<…>` 包起来，照抄即可。 */
 function mdLink(rel) {
@@ -191,7 +198,10 @@ export function originRows(ctx, { audience = 'author' } = {}) {
         + `抽出 ${pictures.length} 张（${pictures.map(p => p.split('/').pop()).join('、')}），`
         + (reader ? '已用图核正文承接，未用图仅按疑点回查' : '用了哪几张、不用的理由见图片登记；贡献写采用了哪些视觉信息，全部不用也写理由');
     }
-    return `- 阅读稿 ${g.readable.map(r => `\`${mdLink(r)}\``).join('、') || '（读不到）'}`
+    const frozen = [...new Set(g.items.flatMap(o => (own && cited.get(o.source_id) ? [...cited.get(o.source_id)] : [o.version])
+      .flatMap(ver => [...draftReadables(set, o.source_id, ver), set.versionsBySource?.get(o.source_id)?.find(x => x.version === ver)?.readable?.path].filter(Boolean))))]
+      .filter(p => !g.readable.includes(p));
+    return `- 阅读稿 ${g.readable.map(r => `\`${mdLink(r)}\``).join('、') || '（读不到）'}${frozen.length ? `（本轮采用固定稿：${frozen.map(p => `\`${mdLink(p)}\``).join('、')}）` : ''}`
       + ` ← 来源 ${g.items.map(o => `\`${mdLink(o.path)}\`（${KIND[o.kind] ?? o.kind}，${version(o)}摘要 ${digest(o)}${use(o)}）`).join('、')}`;
   });
   if (!rows.length) rows.push('- （本轮没有可采用的正文来源）');
@@ -367,7 +377,11 @@ export function materialListProblems(ctx, storyText) {
   const gap = set && set.origins === null ? set.gaps[0] : null;
   if (set === null) notes.push('AR/story-src/materials.json：不在，来源覆盖未核——这份索引由 `story_flow.py round` 生成');
   if (gap) problems.push(`${gap}；${where}的来源覆盖按它核`);
-  const origins = new Map((set?.origins ?? []).map(o => [o.path, o]));
+  const origins = new Map();
+  for (const o of set?.origins ?? []) {
+    origins.set(o.path, o);
+    for (const v of set?.versionsBySource?.get(o.source_id) ?? []) if (v?.original?.path && !origins.has(v.original.path)) origins.set(v.original.path, o);
+  }
   const pending = new Set(set?.pending ?? []);
   const generated = new Set([relFromFeature(ctx, ctx.storyPath)]);
   const srcDir = ctx.srcDir ? `${relFromFeature(ctx, ctx.srcDir)}/` : null;
@@ -407,9 +421,13 @@ export function materialListProblems(ctx, storyText) {
       if (l.image || /\.(png|jpe?g|webp|bmp|gif|svg)$/i.test(rel)) {
         problems.push(`${at}：来源列放了图 ${rel}——图不进这张表，图的说明与不用的理由走图片登记`);
       } else if (origins.has(rel)) {
-        if (!rowsOf.has(rel)) rowsOf.set(rel, []);
-        rowsOf.get(rel).push(at);
-        for (const x of origins.get(rel).readable_paths ?? []) readable.add(x);
+        const origin = origins.get(rel);
+        if (!rowsOf.has(origin.path)) rowsOf.set(origin.path, []);
+        rowsOf.get(origin.path).push(at);
+        for (const x of origin.readable_paths ?? []) { readable.add(x); if (set.current?.get(x)) readable.add(set.current.get(x)); }
+        for (const v of set.versionsBySource?.get(origin.source_id) ?? []) {
+          for (const p of [v?.readable?.path, v?.original?.path, ...draftReadables(set, origin.source_id, v.version)]) if (p) readable.add(p);
+        }
       } else if (pending.has(rel)) {
         problems.push(`${at}：${rel} 还在收件箱、没导入——先导入，作者表写一行替代不了导入`);
       } else if (generated.has(rel) || (srcDir && rel.startsWith(srcDir))) {

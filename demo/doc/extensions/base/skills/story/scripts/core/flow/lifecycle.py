@@ -54,14 +54,15 @@ def cmd_material_status(feature_root: Path) -> dict:
     而成文依据的读者（story-build basis 等）装配输入时正是来问这一份，算下一步会绕回它们自己。下一步问 `status`。"""
     contract = load(feature_root)
     if not (contract or {}).get("rounds"):
-        return {"exists": contract is not None, "material_state": None}
+        return {"exists": contract is not None, "material_confirmed": False, "material_state": None}
     manifest = live_materials(feature_root)
     state = material_state(feature_root, contract["rounds"][-1], manifest)
     # 必读人答：期待的导出身份与实际导出是否一致——作者、质询与独审装配输入时读这一份，不各算一套
     from materials import answers  # noqa: PLC0415
     required = answers.required(feature_root, [{**v, "source_id": s["source_id"]} for s in manifest["sources"]
                                                for v in s["versions"]])
-    return {"exists": True, "material_state": {"pending": state["pending"], "changed": state["changed"]},
+    return {"exists": True, "material_confirmed": material_confirmed(contract),
+            "material_state": {"pending": state["pending"], "changed": state["changed"]},
             "required_answers": required, "source_problems": required["problems"]}
 
 

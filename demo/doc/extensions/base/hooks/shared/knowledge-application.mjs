@@ -356,7 +356,7 @@ export function blueprintKnowledge(projectRoot, blueprint, { requireAcceptance =
   // 共同验收：实体上真实存在的 typed acceptance，来源与内容按原生合并核；判适用的条目要有同 source_ref 的 knowledge_refs
   const found = commonAcceptance(native, blueprint, index, problems, label);
   acceptanceProblems(knowledge, active, rows, found, problems, label, requireAcceptance);
-  return { rows, facts, problems };
+  return { rows, facts, problems, addresses: new Set(index.keys()) };
 }
 
 /**

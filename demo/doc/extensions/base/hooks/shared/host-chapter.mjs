@@ -21,7 +21,7 @@ const POINT_TABLE = ['统计点', '责任方法'];
  *   `judged` 是 `featureKnowledge` 的结果；`events` 只有 plan 给（是否承接埋点明细），给了就核逐点表的位置
  * @returns {string[]}
  */
-export function hostChapterProblems(text, { file, anchor, judged, acceptance = null, events = null }) {
+export function hostChapterProblems(text, { file, anchor, judged, acceptance = null, acceptanceSource = 'acceptance.yaml', events = null }) {
   const { applied, selected } = unitDuties(judged);
   const units = new Set(judged.rows.filter(d => d.kind === 'constraints' && d.unit).map(d => d.unit));
   const need = [...(applied.length ? ['规约'] : []), ...(selected.length ? ['设计模式'] : []), ...(events ? ['埋点'] : [])];
@@ -47,7 +47,7 @@ export function hostChapterProblems(text, { file, anchor, judged, acceptance = n
     const ids = acceptanceIds(acceptance);
     const cited = doc.lines.slice(head.at, end).join('\n').match(acceptanceIdRe()) ?? [];
     for (const id of new Set(cited.filter(x => !ids.has(x)))) {
-      problems.push(`${file}「${anchor}」：引用的验收 ${id} 在 acceptance.yaml 里没有`);
+      problems.push(`${file}「${anchor}」：引用的验收 ${id} 在 ${acceptanceSource} 里没有`);
     }
   }
   if (events && !doc.tables.some(x => within(x.line, home) && statTableCols(x.header, POINT_TABLE))) {

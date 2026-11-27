@@ -10,7 +10,13 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { featureRoot } from '../../../../../hooks/shared/paths.mjs';
+
+/** story 需求的物理目录：显式传了直接用，否则按工程配置或默认 `doc/features/<feature>` 解析（不强依赖 hooks/）。 */
+function storyFeatureDir(projectRoot, feature) {
+  let rel = 'doc/features';
+  try { rel = JSON.parse(fs.readFileSync(path.join(projectRoot, 'framework.config.json'), 'utf-8'))?.paths?.features_dir?.trim() || rel; } catch {}
+  return path.join(projectRoot, ...rel.split(/[\\/]/).filter(Boolean), String(feature));
+}
 
 /** 视图持有者：值是需求目录。子调用带着它，就知道这一需求的视图归外层，不自己恢复阅读图。 */
 export const VIEW_OWNER = 'STORY_VIEW_OWNER';
@@ -41,11 +47,12 @@ const PYTHONS = ['python', 'python3'];
  *   `materialsOnly` 只问材料就没就位，不算整条下一步
  * @returns {{data: object|null, error: string|null}} 两者恰有一个非空
  */
-export function queryFlowStatus(projectRoot, feature, { timeoutMs, materialsOnly = false } = {}) {
+export function queryFlowStatus(projectRoot, feature, { timeoutMs, materialsOnly = false, featureDir = null } = {}) {
   // 这是正式读取里的内部查询：视图归调用方持有，status 不在结束时恢复增强 SVG
+  const dir = featureDir ?? storyFeatureDir(projectRoot, feature);
   const r = runPython(FLOW_SCRIPT, ['status', '--feature', feature, '--project-root', projectRoot,
     ...(materialsOnly ? ['--materials'] : [])],
-  { timeoutMs, env: { ...process.env, [VIEW_OWNER]: viewOwnerKey(featureRoot(projectRoot, feature)) } });
+  { timeoutMs, env: { ...process.env, [VIEW_OWNER]: viewOwnerKey(dir) } });
   if (r.error) return { data: null, error: r.error };
   if (r.status !== 0) return { data: null, error: `${r.exe} status 退出码 ${r.status}：${r.output}` };
   return parseStatus(r.stdout);
@@ -99,6 +106,7 @@ function shapeProblem(data) {
   if (!data || typeof data !== 'object') return 'status 的输出不是一个对象';
   if (data.exists === false) return null;
   if (data.exists !== true) return 'status 的输出缺 exists';
+  if (data.material_confirmed !== undefined && typeof data.material_confirmed !== 'boolean') return 'status 的 material_confirmed 形状不对：要 true/false';
   const state = data.material_state;
   if (state === undefined) return 'status 的输出缺 material_state（材料事实）';
   if (state === null) return null;             // 没有轮次：没有基准可比，合法为空
