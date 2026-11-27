@@ -121,9 +121,10 @@ def _normalize_rel(raw: str) -> str:
     return raw.strip().replace("\\", "/").lstrip("./")
 
 
-def _parse_name_status(text: str) -> list[str]:
-    """解析 `git diff --name-status -M` 输出；改名/复制同时保留旧路径与新路径，删除保留旧路径。"""
+def _parse_name_status_detail(text: str) -> tuple[list[str], dict[str, str]]:
+    """解析 `git diff --name-status -M` 输出；返回 (路径列表, 改名映射 old->new)，改名/复制保留新旧路径，删除保留旧路径。"""
     out: list[str] = []
+    renames: dict[str, str] = {}
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -132,11 +133,18 @@ def _parse_name_status(text: str) -> list[str]:
             continue
         status = parts[0].strip()
         if status.startswith(("R", "C")) and len(parts) >= 3:
-            out.append(_normalize_rel(parts[1]))
-            out.append(_normalize_rel(parts[2]))
+            old_p, new_p = _normalize_rel(parts[1]), _normalize_rel(parts[2])
+            out.append(old_p)
+            out.append(new_p)
+            if status.startswith("R"):
+                renames[old_p] = new_p
         else:
             out.append(_normalize_rel(parts[1]))
-    return out
+    return out, renames
+
+
+def _parse_name_status(text: str) -> list[str]:
+    return _parse_name_status_detail(text)[0]
 
 
 def _git_out(args: list[str], cwd: Path | None = None) -> str:
@@ -147,17 +155,22 @@ def _git_out(args: list[str], cwd: Path | None = None) -> str:
     return proc.stdout
 
 
-def collect_changed_paths(base_ref: str | None = None, cwd: Path | None = None) -> list[str]:
-    """收集变更文件（仓根相对 POSIX 路径，去重保序）：
+def collect_changed_detail(base_ref: str | None = None, cwd: Path | None = None) -> tuple[list[str], dict[str, str]]:
+    """收集变更文件与改名映射（仓根相对 POSIX 路径，去重保序）：
     - 未给 base_ref：合并 staged、unstaged、未跟踪文件；改名与删除均保留旧路径。
     - 给定 base_ref：取 <base_ref> 到 HEAD 的差异；改名与删除均保留旧路径。
     """
     paths: list[str] = []
+    renames: dict[str, str] = {}
     if base_ref:
-        paths.extend(_parse_name_status(_git_out(["diff", "--name-status", "-M", base_ref, "HEAD"], cwd=cwd)))
+        p, r = _parse_name_status_detail(_git_out(["diff", "--name-status", "-M", base_ref, "HEAD"], cwd=cwd))
+        paths.extend(p)
+        renames.update(r)
     else:
-        paths.extend(_parse_name_status(_git_out(["diff", "--cached", "--name-status", "-M"], cwd=cwd)))
-        paths.extend(_parse_name_status(_git_out(["diff", "--name-status", "-M"], cwd=cwd)))
+        for args in (["diff", "--cached", "--name-status", "-M"], ["diff", "--name-status", "-M"]):
+            p, r = _parse_name_status_detail(_git_out(args, cwd=cwd))
+            paths.extend(p)
+            renames.update(r)
         untracked = _git_out(["ls-files", "--others", "--exclude-standard"], cwd=cwd)
         paths.extend(_normalize_rel(line) for line in untracked.splitlines() if line.strip())
     seen: set[str] = set()
@@ -166,7 +179,11 @@ def collect_changed_paths(base_ref: str | None = None, cwd: Path | None = None) 
         if p and p not in seen:
             seen.add(p)
             ordered.append(p)
-    return ordered
+    return ordered, renames
+
+
+def collect_changed_paths(base_ref: str | None = None, cwd: Path | None = None) -> list[str]:
+    return collect_changed_detail(base_ref, cwd=cwd)[0]
 
 
 def load_affected_map(path: Path | None = None) -> dict:
@@ -185,16 +202,23 @@ def _path_matches(rel: str, pattern: str) -> bool:
 
 
 def plan_affected_changes(changed_paths: list[str], map_path: Path | None = None,
-                          tests_dir: Path | None = None) -> dict:
-    """按影响面映射计算自动选例方案，不执行任何命令。"""
+                          tests_dir: Path | None = None,
+                          renames: dict[str, str] | None = None) -> dict:
+    """按影响面映射计算自动选例方案，不执行任何命令。
+
+    删除或改名触及测试时，仅在存在可运行接替者（改名后的现存测试或显式规则命中有效目标）时走定向组合；
+    有命中但无有效可执行目标、或规则引用了不存在的测试文件时，记录 invalid_paths 并升级至完整 handback。
+    """
     cfg = load_affected_map(map_path)
     tdir = tests_dir or TESTS
+    rename_map = {_normalize_rel(k): _normalize_rel(v) for k, v in (renames or {}).items()}
     docs_exempt_cfg = cfg.get("docs_exempt") or []
     rules = cfg.get("rules") or []
 
     matched_rules: list[dict] = []
     docs_exempt_paths: list[dict] = []
     unknown_paths: list[str] = []
+    invalid_paths: list[dict] = []
     selected_tests: list[str] = []
     extra_lanes: list[str] = []
     escalated_to: str | None = None
@@ -221,21 +245,32 @@ def plan_affected_changes(changed_paths: list[str], map_path: Path | None = None
     for raw in changed_paths:
         rel = _normalize_rel(raw)
         hit = False
-        # 1. test/tests/test_*.py 自改至少选自身
-        if rel.startswith("test/tests/test_") and rel.endswith(".py"):
+        effective_for_path = False
+
+        # 1. test/tests/test_*.py 自改至少选自身；删除或改名时仅在存在可运行接替者时走定向
+        is_self_test = rel.startswith("test/tests/test_") and rel.endswith(".py")
+        self_deleted_without_successor = False
+        if is_self_test:
             hit = True
             if (tdir / Path(rel).name).exists():
                 add_test(rel)
+                effective_for_path = True
                 matched_rules.append({"path": rel, "rule": "self-test", "targets": [rel], "lanes": []})
             else:
-                # 已删除的测试文件：无需选不存在的自身，记录删除自检
-                matched_rules.append({"path": rel, "rule": "self-test-deleted", "targets": [], "lanes": []})
+                succ = rename_map.get(rel)
+                if succ and succ.startswith("test/tests/test_") and succ.endswith(".py") and (tdir / Path(succ).name).exists():
+                    add_test(succ)
+                    effective_for_path = True
+                    matched_rules.append({"path": rel, "rule": "self-test-renamed", "targets": [succ], "lanes": []})
+                else:
+                    self_deleted_without_successor = True
 
         # 2. 命中显式规则（可多条取并集）
         for rule in rules:
             if any(_path_matches(rel, p) for p in rule.get("paths") or []):
                 hit = True
-                r_tests = []
+                r_tests: list[str] = []
+                r_missing: list[str] = []
                 for t in rule.get("tests") or []:
                     norm = _normalize_rel(t)
                     if not norm.startswith("test/tests/"):
@@ -243,13 +278,27 @@ def plan_affected_changes(changed_paths: list[str], map_path: Path | None = None
                     if (tdir / Path(norm).name).exists():
                         add_test(norm)
                         r_tests.append(norm)
+                    else:
+                        r_missing.append(norm)
                 r_lanes = list(rule.get("extra_lanes") or [])
                 for lane in r_lanes:
                     add_lane(lane)
                 esc = rule.get("escalate")
                 if esc:
                     bump_escalate(esc, f"{rel} 命中公共/升级规则 {rule['id']}（{rule.get('description', '')}）→ {esc}")
+                if r_missing:
+                    invalid_paths.append({"path": rel, "rule": rule["id"], "reason": "missing_rule_target", "missing_targets": r_missing})
+                    bump_escalate("handback", f"规则 {rule['id']}（{rel}）引用的测试不存在：{', '.join(r_missing)} → 升级至完整 handback")
+                if r_tests or r_lanes or esc:
+                    effective_for_path = True
+                elif not r_missing:
+                    invalid_paths.append({"path": rel, "rule": rule["id"], "reason": "matched_without_valid_targets"})
+                    bump_escalate("handback", f"{rel} 命中规则 {rule['id']} 但无任何有效可执行目标 → 升级至完整 handback")
                 matched_rules.append({"path": rel, "rule": rule["id"], "targets": r_tests, "lanes": r_lanes})
+
+        if self_deleted_without_successor and not effective_for_path:
+            invalid_paths.append({"path": rel, "rule": "self-test-deleted", "reason": "deleted_test_without_successor"})
+            bump_escalate("handback", f"测试文件 {rel} 已删除且无有效可运行接替者 → 升级至完整 handback")
 
         if hit:
             continue
@@ -266,13 +315,14 @@ def plan_affected_changes(changed_paths: list[str], map_path: Path | None = None
     if unknown_paths:
         bump_escalate("handback", f"表外未知路径（{len(unknown_paths)} 个）：{', '.join(unknown_paths)} → 升级至完整 handback")
 
-    docs_only = bool(changed_paths) and not matched_rules and not unknown_paths and bool(docs_exempt_paths)
+    docs_only = bool(changed_paths) and not matched_rules and not unknown_paths and not invalid_paths and bool(docs_exempt_paths)
     no_changes = not changed_paths
     return {
         "changed_paths": [_normalize_rel(p) for p in changed_paths],
         "matched_rules": matched_rules,
         "docs_exempt_paths": docs_exempt_paths,
         "unknown_paths": unknown_paths,
+        "invalid_paths": invalid_paths,
         "selected_files": selected_tests,
         "extra_lanes": extra_lanes,
         "escalated_to": escalated_to,
@@ -498,7 +548,7 @@ def parse_failure_modes_counts(text: str) -> dict:
 
 def candidate_identity() -> dict:
     def safe_git(args: list[str]) -> str | None:
-        proc = subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True,
+        proc = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=REPO, capture_output=True, text=True,
                               encoding="utf-8", errors="replace")
         return proc.stdout.strip() if proc.returncode == 0 else None
 
@@ -508,6 +558,19 @@ def candidate_identity() -> dict:
     demo_tree = safe_git(["rev-parse", "HEAD:demo"])
     porcelain = safe_git(["status", "--porcelain"]) or ""
     dirty_lines = [l for l in porcelain.splitlines() if l.strip()]
+    docs_exempt_cfg = []
+    try:
+        docs_exempt_cfg = load_affected_map().get("docs_exempt") or []
+    except SystemExit:
+        docs_exempt_cfg = []
+    dirty_tested_paths: list[str] = []
+    for line in dirty_lines:
+        raw_p = line[3:].strip()
+        if " -> " in raw_p:
+            raw_p = raw_p.split(" -> ", 1)[1].strip()
+        rel_p = _normalize_rel(raw_p.strip('"'))
+        if not any(_path_matches(rel_p, d["prefix"]) for d in docs_exempt_cfg):
+            dirty_tested_paths.append(rel_p)
     pin = None
     try:
         pin = json.loads(FRAMEWORK_PIN.read_text(encoding="utf-8"))
@@ -525,6 +588,8 @@ def candidate_identity() -> dict:
         } if isinstance(pin, dict) else None,
         "dirty": bool(dirty_lines),
         "dirty_files_count": len(dirty_lines),
+        "dirty_tested": bool(dirty_tested_paths),
+        "dirty_tested_paths": sorted(dirty_tested_paths)[:20],
     }
 
 
@@ -592,12 +657,18 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
     )
     slowest = parse_slowest(text) if is_pytest else []
     slowest_classes: list[dict] = []
+    test_files: list[str] = []
     if timing_file and timing_file.is_file():
         try:
             tdata = json.loads(timing_file.read_text(encoding="utf-8"))
             if isinstance(tdata.get("collected"), int) and tdata["collected"] > 0 and "collected" not in counts:
                 counts["collected"] = tdata["collected"]
-            slowest_classes = (tdata.get("classes") or [])[:10]
+            all_cls = tdata.get("classes") or []
+            slowest_classes = all_cls[:10]
+            test_files = sorted({
+                _normalize_target_token(r["class"].split("::", 1)[0])
+                for r in all_cls if isinstance(r.get("class"), str) and "::" in r["class"]
+            })
         except (OSError, ValueError):
             pass
 
@@ -613,6 +684,7 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
         "slowest": slowest,
         "timing_file": timing_file.name if timing_file and timing_file.is_file() else None,
         "slowest_classes": slowest_classes,
+        "test_files": test_files,
         "peak_rss_mb": peak_mb if peak_mb is not None else "unknown",
         "summary_line": line,
     }
@@ -666,7 +738,8 @@ def scenario(args: argparse.Namespace) -> list[list]:
     if args.scenario == "affected" and getattr(args, "changed", False):
         plan = getattr(args, "_affected_plan", None)
         if plan is None:
-            plan = plan_affected_changes(collect_changed_paths(getattr(args, "base", None)))
+            changed_paths, renames = collect_changed_detail(getattr(args, "base", None))
+            plan = plan_affected_changes(changed_paths, renames=renames)
         return _affected_lanes_from_plan(plan, getattr(args, "keyword", None))
     return {
         "affected": [[lambda _: affected_steps(args.targets, args.keyword)]],
@@ -774,15 +847,100 @@ def _executed_count(step: dict | None) -> int | None:
     return sum(parts) if parts else None
 
 
-def compare_runs(dir_a: str, dir_b: str) -> dict:
-    """比较两次 verify 运行的 summary.json，明确标出范围变化、最慢准备、耗时差与不可比原因。"""
+def _normalize_target_token(raw: str) -> str:
+    s = str(raw or "").strip().replace("\\", "/")
+    for marker in ("/test/tests/", "/test/tools/"):
+        if marker in s:
+            return s.split(marker, 1)[1] if marker == "/test/tests/" else "test/tools/" + s.split(marker, 1)[1]
+    if s.endswith("/test/tests") or s == "test/tests":
+        return "test/tests"
+    if s.endswith("/test/tools/cli") or s == "test/tools/cli":
+        return "test/tools/cli"
+    if s.startswith("test/tests/"):
+        return s[len("test/tests/"):]
+    return s
+
+
+def _pytest_argv_signature(argv: list[str] | None) -> dict | None:
+    """从 pytest argv 提取目标文件/目录、-k 过滤与 --deselect 集合（忽略解释器与并发参数）。"""
+    if not argv:
+        return None
+    if not (len(argv) >= 3 and argv[1] == "-m" and argv[2] == "pytest"):
+        return None
+    targets: list[str] = []
+    deselect: list[str] = []
+    keyword: str | None = None
+    skip_next = False
+    i = 3
+    while i < len(argv):
+        tok = str(argv[i])
+        if skip_next:
+            skip_next = False
+            i += 1
+            continue
+        if tok == "-k" and i + 1 < len(argv):
+            keyword = str(argv[i + 1])
+            i += 2
+            continue
+        if tok == "--deselect" and i + 1 < len(argv):
+            deselect.append(_normalize_target_token(argv[i + 1]))
+            i += 2
+            continue
+        if tok in ("-n", "--dist", "--durations", "-p", "-o", "--rootdir", "-c"):
+            skip_next = True
+            i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        targets.append(_normalize_target_token(tok))
+        i += 1
+    if not targets:
+        return None
+    return {"targets": sorted(set(targets)), "keyword": keyword, "deselect": sorted(set(deselect))}
+
+
+def _step_covered_files_and_classes(step: dict | None, run_dir: Path) -> tuple[list[str] | None, list[str] | None]:
+    """从 step.test_files 或同目录 timing_file 读取实际覆盖的测试文件与类集合。"""
+    if not step:
+        return None, None
+    files: set[str] = set()
+    classes: set[str] = set()
+    if isinstance(step.get("test_files"), list) and step["test_files"]:
+        files.update(_normalize_target_token(f) for f in step["test_files"])
+    tf = step.get("timing_file")
+    if tf:
+        p = run_dir / tf
+        if p.is_file():
+            try:
+                tdata = json.loads(p.read_text(encoding="utf-8"))
+                for row in tdata.get("classes") or []:
+                    cls = row.get("class")
+                    if isinstance(cls, str) and cls:
+                        classes.add(_normalize_target_token(cls))
+                        files.add(_normalize_target_token(cls.split("::", 1)[0]))
+            except (OSError, ValueError):
+                pass
+    return (sorted(files) if files else None), (sorted(classes) if classes else None)
+
+
+def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | None = None) -> dict:
+    """比较两次 verify 运行的 summary.json，明确标出范围变化、最慢准备、耗时差与不可比原因。
+
+    除场景、产品树、pin、worker 与数量外，还核：通过状态、通道集合、工作区被测输入是否干净、
+    实际选例/argv 目标与覆盖文件集（支持有证据的同文件类拆分或显式语义映射）。
+    """
     path_a, path_b = _resolve_summary_path(dir_a), _resolve_summary_path(dir_b)
     a = json.loads(path_a.read_text(encoding="utf-8"))
     b = json.loads(path_b.read_text(encoding="utf-8"))
+    run_dir_a, run_dir_b = path_a.parent, path_b.parent
 
     incomparable: list[str] = []
+    coverage_notes: list[str] = []
     if a.get("scenario") != b.get("scenario"):
         incomparable.append(f"场景不同：{a.get('scenario')} vs {b.get('scenario')}")
+    if a.get("ok") is not True or b.get("ok") is not True:
+        incomparable.append(f"运行含失败或未通过：A ok={a.get('ok')} vs B ok={b.get('ok')}")
     ca, cb = a.get("candidate") or {}, b.get("candidate") or {}
     if ca.get("extensions_tree") != cb.get("extensions_tree"):
         incomparable.append(f"产品 extensions 树不同：{ca.get('extensions_tree')} vs {cb.get('extensions_tree')}")
@@ -790,19 +948,56 @@ def compare_runs(dir_a: str, dir_b: str) -> dict:
     pin_b = (cb.get("framework_pin") or {}).get("release_commit")
     if pin_a != pin_b:
         incomparable.append(f"Framework pin 不同：{pin_a} vs {pin_b}")
+    for label, cand in (("A", ca), ("B", cb)):
+        if "dirty_tested" in cand:
+            if cand.get("dirty_tested"):
+                incomparable.append(f"{label} 存在未提交的被测文件改动：{', '.join(cand.get('dirty_tested_paths') or [])}")
+        elif cand.get("dirty") is True:
+            incomparable.append(f"{label} 工作区有未提交改动（旧摘要未区分维护文档与被测文件，干净性未证实）")
     wa = (a.get("resources") or {}).get("workers")
     wb = (b.get("resources") or {}).get("workers")
     if wa != wb:
         incomparable.append(f"并发 worker 数不同：{wa} vs {wb}")
 
+    sel_a = sorted(_normalize_target_token(x) for x in ((a.get("selection") or {}).get("selected_files") or []))
+    sel_b = sorted(_normalize_target_token(x) for x in ((b.get("selection") or {}).get("selected_files") or []))
+    if (sel_a or sel_b) and sel_a != sel_b:
+        incomparable.append(f"所选测试集合不同：A={sel_a} vs B={sel_b}")
+
     steps_a, steps_b = _step_map(a), _step_map(b)
     all_names = list(dict.fromkeys([*steps_a.keys(), *steps_b.keys()]))
     step_deltas = []
+    pytest_step_names = {"full", "affected", "cli-tests", "assembly"}
     for name in all_names:
         sa, sb = steps_a.get(name), steps_b.get(name)
+        if sa is None or sb is None:
+            incomparable.append(f"通道缺失：{name} 仅在 {'B' if sa is None else 'A'} 存在")
         cnt_a, cnt_b = _executed_count(sa), _executed_count(sb)
-        if sa and sb and cnt_a != cnt_b:
-            incomparable.append(f"{name} 覆盖用例数不同：{cnt_a} vs {cnt_b}")
+        if sa and sb:
+            if sa.get("status") != sb.get("status") or sa.get("status") != "passed":
+                incomparable.append(f"{name} 状态异常或不同：{sa.get('status')} vs {sb.get('status')}")
+            if cnt_a != cnt_b:
+                incomparable.append(f"{name} 覆盖用例数不同：{cnt_a} vs {cnt_b}")
+            if name in pytest_step_names:
+                sig_a, sig_b = _pytest_argv_signature(sa.get("argv")), _pytest_argv_signature(sb.get("argv"))
+                files_a, classes_a = _step_covered_files_and_classes(sa, run_dir_a)
+                files_b, classes_b = _step_covered_files_and_classes(sb, run_dir_b)
+                identifiable_a = bool(sig_a or files_a or sel_a)
+                identifiable_b = bool(sig_b or files_b or sel_b)
+                if not (identifiable_a and identifiable_b):
+                    incomparable.append(f"{name} 缺少可识别的覆盖对象（无 argv 目标或覆盖文件清单）")
+                elif sig_a and sig_b and sig_a != sig_b:
+                    incomparable.append(f"{name} 执行目标或过滤参数不同：A={sig_a} vs B={sig_b}")
+                if files_a and files_b:
+                    if files_a != files_b:
+                        incomparable.append(f"{name} 实际覆盖测试文件集合不同：差集 {sorted(set(files_a) ^ set(files_b))[:8]}")
+                    elif classes_a and classes_b and classes_a != classes_b:
+                        if coverage_map:
+                            coverage_notes.append(f"{name}: 同测试文件与用例数，含已声明类拆分映射")
+                        else:
+                            coverage_notes.append(f"{name}: 同测试文件（{len(files_a)} 个）与同用例数（{cnt_a}），存在同文件类拆分")
+                    else:
+                        coverage_notes.append(f"{name}: 实际覆盖文件与类集合一致")
         wall_a = sa.get("wall_seconds") if sa else None
         wall_b = sb.get("wall_seconds") if sb else None
         delta_s = round(wall_b - wall_a, 2) if isinstance(wall_a, (int, float)) and isinstance(wall_b, (int, float)) else None
@@ -851,6 +1046,7 @@ def compare_runs(dir_a: str, dir_b: str) -> dict:
               "resources": b.get("resources"), "selection": b.get("selection")},
         "comparable": not incomparable,
         "incomparable_reasons": incomparable,
+        "coverage_notes": coverage_notes,
         "wall_delta_seconds": total_delta,
         "wall_delta_percent": total_pct,
         "steps": step_deltas,
@@ -1004,7 +1200,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.changed and not args.targets:
             raise SystemExit("[verify] affected 需要指定测试目标，或使用 --changed 自动选例")
         if args.changed:
-            args._affected_plan = plan_affected_changes(collect_changed_paths(args.base))
+            changed_paths, renames = collect_changed_detail(args.base)
+            args._affected_plan = plan_affected_changes(changed_paths, renames=renames)
         else:
             affected_steps(args.targets, args.keyword)   # 找不到的测试先报，不建日志目录
 
@@ -1021,7 +1218,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[verify] 变更 {len(plan['changed_paths'])} 个，选例 {len(plan['selected_files'])} 个文件"
               + (f"，升级至 {plan['escalated_to']}" if plan["escalated_to"] else "")
               + (f"，文档免选 {len(plan['docs_exempt_paths'])} 个" if plan["docs_exempt_paths"] else "")
-              + (f"，未知路径 {len(plan['unknown_paths'])} 个" if plan["unknown_paths"] else ""), flush=True)
+              + (f"，未知路径 {len(plan['unknown_paths'])} 个" if plan["unknown_paths"] else "")
+              + (f"，失效路径 {len(plan.get('invalid_paths') or [])} 个" if plan.get("invalid_paths") else ""), flush=True)
         for reason in plan.get("escalation_reasons") or []:
             print(f"  [升级原因] {reason}", flush=True)
         if plan.get("docs_only"):

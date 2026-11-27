@@ -282,6 +282,121 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
             self.assertIn("不可比", text)
             self.assertIn("test_a::setup", text)
 
+    def test_s16_deleted_test_without_successor_escalates_and_real_git_add_delete_rename(self) -> None:
+        """S16 R1：删除无接替测试或规则指向缺失测试不得静默零选，必须记录失效路径并升级至 handback；真实 Git 增删改名全覆盖。"""
+        import subprocess
+        # 1) 删除无单独归属规则的测试文件 → invalid_paths 非空并升级至 handback
+        plan_del = verify.plan_affected_changes(["test/tests/test_deleted_contract.py"])
+        self.assertEqual("handback", plan_del["escalated_to"], plan_del)
+        self.assertTrue(any(p["path"] == "test/tests/test_deleted_contract.py" for p in plan_del["invalid_paths"]), plan_del)
+
+        # 2) 真实临时 Git 仓库：新增、删除、改名
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            tdir = repo / "test" / "tests"
+            tdir.mkdir(parents=True)
+            cfg_file = repo / "affected-map.yaml"
+            cfg_file.write_text(
+                "schema_version: 1\ndocs_exempt: []\nrules:\n"
+                "  - id: mod-a\n    paths: ['src/a.py']\n    tests: ['test_gone.py']\n",
+                encoding="utf-8",
+            )
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+            git("init")
+            git("config", "user.email", "t@example.com")
+            git("config", "user.name", "t")
+            (tdir / "test_old.py").write_text("def test_one(): pass\n", encoding="utf-8")
+            (tdir / "test_remove.py").write_text("def test_two(): pass\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "init")
+
+            # 改名 test_old -> test_new（可运行接替者存在）+ 新增 test_added.py
+            git("mv", "test/tests/test_old.py", "test/tests/test_new.py")
+            (tdir / "test_added.py").write_text("def test_add(): pass\n", encoding="utf-8")
+            paths, renames = verify.collect_changed_detail(cwd=repo)
+            plan_ren = verify.plan_affected_changes(paths, map_path=cfg_file, tests_dir=tdir, renames=renames)
+            self.assertIsNone(plan_ren["escalated_to"], plan_ren)
+            self.assertEqual([], plan_ren["invalid_paths"], plan_ren)
+            self.assertIn("test/tests/test_new.py", plan_ren["selected_files"])
+            self.assertIn("test/tests/test_added.py", plan_ren["selected_files"])
+
+            # 删除 test_remove.py（无接替者）→ 升级 handback
+            git("rm", "test/tests/test_remove.py")
+            paths2, renames2 = verify.collect_changed_detail(cwd=repo)
+            plan_rm = verify.plan_affected_changes(paths2, map_path=cfg_file, tests_dir=tdir, renames=renames2)
+            self.assertEqual("handback", plan_rm["escalated_to"], plan_rm)
+            self.assertTrue(any(p["path"] == "test/tests/test_remove.py" for p in plan_rm["invalid_paths"]), plan_rm)
+
+            # 规则命中但目标测试已不存在 → 升级 handback
+            plan_stale_rule = verify.plan_affected_changes(["src/a.py"], map_path=cfg_file, tests_dir=tdir)
+            self.assertEqual("handback", plan_stale_rule["escalated_to"], plan_stale_rule)
+            self.assertTrue(any(p["reason"] == "missing_rule_target" for p in plan_stale_rule["invalid_paths"]), plan_stale_rule)
+
+    def test_s16_report_rejects_different_targets_missing_lanes_failed_or_dirty_and_accepts_split_same_files(self) -> None:
+        """S16 R2：同数量不同目标、单方缺通道、失败或脏被测工作区必判不可比；同文件同数量类拆分可判可比。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_cand = {"head": "aaa", "extensions_tree": "ext1", "framework_pin": {"release_commit": "f894"}, "dirty": False, "dirty_tested": False}
+
+            def write_run(name: str, *, scenario: str = "affected", ok: bool = True, cand: dict | None = None,
+                          sel_files: list[str] | None = None, steps: list[dict] | None = None) -> Path:
+                d = root / name
+                d.mkdir()
+                (d / "summary.json").write_text(json.dumps({
+                    "run_id": name, "scenario": scenario, "wall_seconds": 100.0, "ok": ok,
+                    "candidate": cand or base_cand,
+                    "resources": {"workers": 8, "peak_rss_mb": 1000.0},
+                    "selection": {"selected_files": sel_files or []},
+                    "steps": steps or [],
+                }), encoding="utf-8")
+                return d
+
+            # 1) 等量不同所选测试与 argv → 不可比
+            a1 = write_run("a1", sel_files=["test/tests/test_a.py"], steps=[{
+                "name": "affected", "status": "passed", "wall_seconds": 90.0,
+                "argv": ["python", "-m", "pytest", "-q", "test/tests/test_a.py"],
+                "counts": {"collected": 10, "passed": 10}, "test_files": ["test_a.py"],
+            }])
+            b1 = write_run("b1", sel_files=["test/tests/test_b.py"], steps=[{
+                "name": "affected", "status": "passed", "wall_seconds": 80.0,
+                "argv": ["python", "-m", "pytest", "-q", "test/tests/test_b.py"],
+                "counts": {"collected": 10, "passed": 10}, "test_files": ["test_b.py"],
+            }])
+            d1 = verify.compare_runs(str(a1), str(b1))
+            self.assertFalse(d1["comparable"], d1)
+            self.assertTrue(any("所选测试集合不同" in r for r in d1["incomparable_reasons"]), d1)
+
+            # 2) 单方缺通道 → 不可比
+            full_step = {"name": "full", "status": "passed", "wall_seconds": 100.0,
+                         "argv": ["python", "-m", "pytest", "-q", "test/tests"],
+                         "counts": {"collected": 2289, "passed": 2289}, "test_files": ["test_a.py", "test_b.py"]}
+            fm_step = {"name": "failure-modes", "status": "passed", "wall_seconds": 50.0,
+                       "argv": ["python", "check_failure_modes.py"], "counts": {"total": 56, "passed": 48}}
+            a2 = write_run("a2", scenario="handback", steps=[full_step, fm_step])
+            b2 = write_run("b2", scenario="handback", steps=[full_step])
+            d2 = verify.compare_runs(str(a2), str(b2))
+            self.assertFalse(d2["comparable"], d2)
+            self.assertTrue(any("通道缺失" in r for r in d2["incomparable_reasons"]), d2)
+
+            # 3) 脏被测输入或失败运行 → 不可比
+            a3 = write_run("a3", scenario="full", ok=False, steps=[{**full_step, "status": "failed"}])
+            b3 = write_run("b3", scenario="full", ok=True, cand={**base_cand, "dirty": True, "dirty_tested": True, "dirty_tested_paths": ["extensions/base/x.mjs"]}, steps=[full_step])
+            d3 = verify.compare_runs(str(a3), str(b3))
+            self.assertFalse(d3["comparable"], d3)
+            self.assertTrue(any("失败" in r for r in d3["incomparable_reasons"]), d3)
+            self.assertTrue(any("未提交的被测文件" in r for r in d3["incomparable_reasons"]), d3)
+
+            # 4) 同测试文件、同数量、类拆分（timing_file 类名变化）→ 可比且说明类拆分
+            a4 = write_run("a4", scenario="full", steps=[{**full_step, "timing_file": "full-classes.json"}])
+            b4 = write_run("b4", scenario="full", steps=[{**full_step, "timing_file": "full-classes.json"}])
+            (a4 / "full-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_a.py::BigClass"}, {"class": "test/tests/test_b.py::B"}]}), encoding="utf-8")
+            (b4 / "full-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_a.py::Part1"}, {"class": "test/tests/test_a.py::Part2"}, {"class": "test/tests/test_b.py::B"}]}), encoding="utf-8")
+            d4 = verify.compare_runs(str(a4), str(b4))
+            self.assertTrue(d4["comparable"], d4)
+            self.assertTrue(any("类拆分" in n for n in d4["coverage_notes"]), d4)
+
 
 class CasesPlanEveryCase(unittest.TestCase):
     def test_jobs_equal_the_number_of_cases(self) -> None:
