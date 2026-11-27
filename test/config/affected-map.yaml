@@ -1,0 +1,362 @@
+# 变更路径到离线测试范围的显式归属表（test/scripts/verify.py affected --changed 唯一真源）
+#
+# 规则：
+# 1. docs_exempt：仅命中此类纯维护文档时免选测试，并在 summary.json 说明理由；
+#    与代码/配置混合改动时按其余命中规则取并集。
+# 2. rules：按仓根相对路径前缀（带 / 匹配目录前缀，不带 / 匹配精确路径）或 glob 匹配；
+#    一个改动命中多条规则时取并集；escalate 取最高档（none < full < handback）并累加 extra_lanes。
+# 3. test/tests/test_*.py 自改时始终至少选中自身；且所有 test/tests/test_*.py 必须可由本表至少一条规则到达。
+# 4. 未命中任何规则的未知路径触发升级至完整 handback，并在 summary.json 逐条点名 unknown_paths。
+
+schema_version: 1
+
+docs_exempt:
+  - prefix: "doc/spec/"
+    reason: "维护需求规格与历史调查草稿，不直接改变产品或测试代码"
+  - prefix: "doc/plan/"
+    reason: "维护方案、交回与评审文档，不直接改变产品或测试代码"
+  - prefix: "doc/release/"
+    reason: "发布说明与维护操作文档，不直接改变产品或测试代码"
+  - prefix: "doc/archive/"
+    reason: "历史归档文档"
+  - prefix: "doc/diagnosis/"
+    reason: "维护过程诊断报告"
+  - prefix: "doc/project/"
+    reason: "项目协作讨论文档"
+  - prefix: "doc/EVOLUTION.md"
+    reason: "项目演进索引文档"
+  - prefix: "AGENTS.md"
+    reason: "维护契约文档"
+  - prefix: "CLAUDE.md"
+    reason: "维护入口文档"
+  - prefix: "GLOSSARY.md"
+    reason: "维护术语表"
+  - prefix: "README.md"
+    reason: "项目使用说明"
+  - prefix: "test/EVOLUTION.md"
+    reason: "测试演进迁移指针"
+  - prefix: "test/TEST.md"
+    reason: "测试操作协议文档"
+  - prefix: "test/tests/README.md"
+    reason: "测试编写说明"
+  - prefix: "test/cases/README.md"
+    reason: "Case 编写说明"
+  - prefix: "test/golden/README.md"
+    reason: "金样说明文档"
+  - prefix: "test/regression/extension-acceptance.md"
+    reason: "全量评价标准正本"
+  - prefix: "tools/cli/README.md"
+    reason: "CLI 工具说明文档"
+
+rules:
+  - id: framework-pin-and-assembly
+    description: "被测 Framework 固定分发、本地补丁、demo Framework 及装配公共入口"
+    paths:
+      - "test/config/framework-under-test.json"
+      - "test/fixtures/framework-local/"
+      - "demo/framework/"
+      - "demo/framework.config.json"
+      - "demo/.dsh/"
+      - "demo/.opencode/"
+      - "demo/.claude/"
+      - "demo/.codex/"
+      - "demo/.cursor/"
+      - "demo/.cac/"
+      - "demo/.agents/"
+      - "test/scripts/design_fixture.py"
+    escalate: full
+    extra_lanes: [assembly, failure-modes]
+    tests:
+      - test_verifier_chain_in_workspace.py
+      - test_framework_drift.py
+      - test_harness.py
+      - test_harness_selfcheck.py
+
+  - id: shared-contracts-and-manifest
+    description: "扩展包公共清单、路径/YAML/原生访问/门禁与核心契约"
+    paths:
+      - "extensions/base/package-manifest.yaml"
+      - "extensions/base/hooks/shared/paths.mjs"
+      - "extensions/base/hooks/shared/framework-access.mjs"
+      - "extensions/base/hooks/shared/yaml.mjs"
+      - "extensions/base/hooks/shared/contracts.mjs"
+      - "extensions/base/hooks/shared/gate.mjs"
+      - "extensions/base/skills/story/contracts/"
+    escalate: full
+    extra_lanes: [failure-modes]
+    tests:
+      - test_contracts_single_source.py
+      - test_yaml_reader.py
+      - test_product_exports.py
+      - test_features_dir_config.py
+      - test_mechanism_budget.py
+
+  - id: shared-test-infra
+    description: "共享测试设施、进程内 node 宿主与跨进程共享夹具"
+    paths:
+      - "test/tests/conftest.py"
+      - "test/tests/shared_state.py"
+      - "test/tests/designed_fixture.py"
+      - "test/tests/node_host_bridge.py"
+      - "test/tests/node_host.mjs"
+      - "test/tests/node_host_loader.mjs"
+      - "test/tests/ts_transpile_cache.cjs"
+      - "pytest.ini"
+    escalate: full
+    tests:
+      - test_node_host.py
+      - test_shared_state.py
+
+  - id: knowledge-subsystem
+    description: "知识协议、读取器、任务装配、应用校验与入口"
+    paths:
+      - "extensions/base/hooks/shared/knowledge.mjs"
+      - "extensions/base/hooks/shared/knowledge-task.mjs"
+      - "extensions/base/hooks/shared/knowledge-application.mjs"
+      - "extensions/base/hooks/shared/obligations.mjs"
+      - "extensions/base/hooks/shared/probes.mjs"
+      - "extensions/base/hooks/shared/questioning.mjs"
+      - "extensions/base/skills/story-knowledge/"
+      - "extensions/base/skills/story/reference/knowledge/"
+    tests:
+      - test_knowledge_protocol.py
+      - test_knowledge_forms.py
+      - test_knowledge_task.py
+      - test_knowledge_application.py
+      - test_neutral_knowledge.py
+      - test_empty_knowledge_repo.py
+      - test_author_context_entry.py
+      - test_cu_knowledge_chain.py
+
+  - id: blueprint-and-phase-hooks
+    description: "蓝图作者/质询、六阶段钩子、规则 overlay、统计点与宿主扩展"
+    paths:
+      - "extensions/base/hooks/blueprint/"
+      - "extensions/base/hooks/spec/"
+      - "extensions/base/hooks/plan/"
+      - "extensions/base/hooks/coding/"
+      - "extensions/base/hooks/review/"
+      - "extensions/base/hooks/ut/"
+      - "extensions/base/hooks/testing/"
+      - "extensions/base/hooks/shared/stat-points.mjs"
+      - "extensions/base/hooks/shared/host-chapter.mjs"
+      - "extensions/base/hooks/shared/chapters.mjs"
+      - "extensions/base/hooks/shared/pre_verifier.mjs"
+      - "extensions/base/hooks/shared/review-inputs.mjs"
+      - "extensions/base/hooks/shared/verifier-report.mjs"
+      - "extensions/base/hooks/shared/story-view.mjs"
+      - "extensions/base/rules/spec-rules.overlay.yaml"
+      - "extensions/base/rules/plan-rules.overlay.yaml"
+      - "extensions/base/rules/coding-rules.overlay.yaml"
+      - "extensions/base/rules/review-rules.overlay.yaml"
+      - "extensions/base/rules/ut-rules.overlay.yaml"
+      - "extensions/base/rules/testing-rules.overlay.yaml"
+    tests:
+      - test_blueprint_case_closure.py
+      - test_design_handover.py
+      - test_stat_points.py
+      - test_indicator_reporting.py
+      - test_cu_knowledge_chain.py
+      - test_spec_story_gate.py
+      - test_chapter_numbers.py
+      - test_chapter_view.py
+      - test_verifier_report_protocol.py
+      - test_hooks_session.py
+      - test_reports_dir_native.py
+      - test_author_context_entry.py
+
+  - id: flow-materials-and-update
+    description: "流程契约、材料导入/轮次/会议、范围合并、update 与阶段收尾说明"
+    paths:
+      - "extensions/base/skills/story/scripts/core/flow/"
+      - "extensions/base/skills/story/scripts/core/materials/"
+      - "extensions/base/skills/story/scripts/core/story_flow.py"
+      - "extensions/base/skills/story/scripts/core/import_sources.py"
+      - "extensions/base/skills/story/phases/design.md"
+      - "extensions/base/skills/story/phases/meeting-read.md"
+      - "extensions/base/skills/story/phases/update.md"
+      - "extensions/base/skills/story/reference/phase-closure.md"
+      - "extensions/base/skills/story/reference/evidence-rules.md"
+      - "extensions/base/skills/story/templates/"
+    tests:
+      - test_material_rounds.py
+      - test_material_delivery.py
+      - test_meeting_material.py
+      - test_flow_contract_signs.py
+      - test_flow_module_layout.py
+      - test_flow_status_client.py
+      - test_scope_and_merges.py
+      - test_story_inputs.py
+      - test_story_update.py
+      - test_update_checkpoints.py
+      - test_update_dispatch.py
+      - test_requirement_source.py
+      - test_rework_guards.py
+      - test_evidence_delivery.py
+      - test_gate_groups.py
+
+  - id: story-writing-and-review
+    description: "Story 成文、骨架、图文/SVG、独立读者任务与交付门"
+    paths:
+      - "extensions/base/skills/story/scripts/core/story/"
+      - "extensions/base/skills/story/scripts/core/story-build.mjs"
+      - "extensions/base/skills/story/phases/story-write.md"
+      - "extensions/base/skills/story/reference/svg.md"
+      - "extensions/base/hooks/shared/reader-review-task.mjs"
+      - "extensions/base/rules/story-reader-rules.yaml"
+      - "extensions/base/skills/story/SKILL.md"
+    tests:
+      - test_story_build.py
+      - test_writing_flow.py
+      - test_writing_plan.py
+      - test_figure_view.py
+      - test_image_registration.py
+      - test_reading_completion.py
+      - test_recheck_list.py
+      - test_review_closure.py
+      - test_review_task_boundary.py
+      - test_story_inputs.py
+      - test_chapter_numbers.py
+      - test_chapter_view.py
+
+  - id: usage-and-stats
+    description: "使用记录采集与 /story stats 统计"
+    paths:
+      - "extensions/base/hooks/shared/usage.mjs"
+      - "extensions/base/skills/story/scripts/core/usage.py"
+      - "extensions/base/skills/story-stats/"
+    tests:
+      - test_usage.py
+      - test_usage_entries.py
+      - test_usage_stats.py
+
+  - id: adaptation-and-distribution
+    description: "就地适配、包发行、宿主桥物化、demo 扩展与本地需求系统启动"
+    paths:
+      - "extensions/base/skills/story-adaptation/"
+      - "demo/doc/extensions/"
+      - "test/scripts/publish_to_demo.py"
+      - "test/scripts/bootstrap_local_story.py"
+    tests:
+      - test_adapt_ownership.py
+      - test_adapt_source_kinds.py
+      - test_in_place_adapt_and_distribution.py
+      - test_publish_to_demo.py
+      - test_product_exports.py
+      - test_empty_knowledge_repo.py
+      - test_features_dir_config.py
+      - test_requirement_system.py
+
+  - id: cli-orchestration-and-runtime
+    description: "CLI runtime、多 Case 编排、DSH 配置组、终点/状态观测"
+    paths:
+      - "tools/cli/"
+      - "test/tools/cli/"
+      - "test/scripts/run_multi_case.py"
+      - "test/scripts/run_case.py"
+      - "test/scripts/cli_config_group.py"
+      - "test/scripts/observe.py"
+      - "test/scripts/observe_target.mjs"
+      - "test/scripts/phase_state.py"
+      - "test/scripts/end_target.py"
+      - "test/scripts/run_layout.py"
+      - "test/scripts/dsh_session.mjs"
+      - "test/config/test.yaml"
+      - "test/config/dsh-interactive.patch.yml"
+    extra_lanes: [cli-tests, cases]
+    tests:
+      - test_multi_case_cli.py
+      - test_multi_scenario_cases.py
+      - test_cli_config_failover.py
+      - test_cli_registry_snapshot.py
+      - test_conclude.py
+      - test_driver_deadlock.py
+      - test_host_driver.py
+      - test_update_checkpoints.py
+      - test_update_dispatch.py
+      - test_verifier_chain_in_workspace.py
+
+  - id: verify-and-measurement
+    description: "离线验证入口、映射表与运行度量脚本"
+    paths:
+      - "test/scripts/verify.py"
+      - "test/config/affected-map.yaml"
+      - "test/scripts/measure_run.py"
+    tests:
+      - test_verify_entry.py
+      - test_run_measurement.py
+
+  - id: budget-and-drift
+    description: "机制预算计量与 Framework 漂移检查"
+    paths:
+      - "test/scripts/budget_report.py"
+      - "test/regression/mechanism-budget.yaml"
+      - "test/scripts/check_framework_drift.py"
+    tests:
+      - test_budget_report.py
+      - test_mechanism_budget.py
+      - test_framework_drift.py
+
+  - id: failure-modes-and-guards
+    description: "失效形态回归与负面守卫"
+    paths:
+      - "test/scripts/check_failure_modes.py"
+      - "test/regression/failure-modes.yaml"
+      - "test/fixtures/failure-modes/"
+    extra_lanes: [failure-modes]
+    tests:
+      - test_negative_guards.py
+
+  - id: harness-selfcheck-scripts
+    description: "Harness 自检与分支检查脚本"
+    paths:
+      - "test/scripts/run_self_check.mjs"
+      - "test/scripts/check_paraphrase_branches.mjs"
+    tests:
+      - test_harness_selfcheck.py
+      - test_harness.py
+
+  - id: cases-and-assets
+    description: "正式投放 Case 输入与原型素材生成"
+    paths:
+      - "test/cases/"
+      - "test/scripts/make_case_assets.py"
+    extra_lanes: [cases]
+    tests:
+      - test_multi_scenario_cases.py
+      - test_run_measurement.py
+      - test_image_registration.py
+
+  - id: golden-samples
+    description: "已审定金样与参照物"
+    paths:
+      - "test/golden/"
+    tests:
+      - test_golden_sample.py
+      - test_run_measurement.py
+
+  - id: verifier-smoke
+    description: "独立 verifier smoke 测试夹具"
+    paths:
+      - "test/verifier-smoke/"
+    tests:
+      - test_verifier_smoke.py
+
+  - id: demo-app-and-cleanup
+    description: "demo 工程业务代码、非扩展配置与清理范围"
+    paths:
+      - "demo/01-Product/"
+      - "demo/02-Feature/"
+      - "demo/04-BusinessBase/"
+      - "demo/05-SystemBase/"
+      - "demo/AppScope/"
+      - "demo/doc/archives/"
+      - "demo/.cursor/"
+      - "demo/.gitignore"
+      - "demo/AGENTS.md"
+      - "demo/CLAUDE.md"
+      - "demo/README.md"
+    tests:
+      - test_multi_case_cli.py
+      - test_verifier_chain_in_workspace.py
+      - test_publish_to_demo.py

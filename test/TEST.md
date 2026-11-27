@@ -480,14 +480,16 @@ python test/scripts/run_multi_case.py finalize `
 
 | 场景 | 命令 | 什么时候跑 |
 |---|---|---|
-| 改一处 | `python test/scripts/verify.py affected <测试文件…> [-k <关键词>]` | 改动后跑直接覆盖它的用例；步骤收尾时把它所在功能块的几个测试文件一起给 |
-| 全量 | `python test/scripts/verify.py full` | 需要单独看全量结论时；批末交回由 `handback` 一并跑。与交回里的全量同一个 worker 数、同一种共享前态，两轮可逐条对照 |
+| 改一处（手工） | `python test/scripts/verify.py affected <测试文件…> [-k <关键词>]` | 显式指定直接覆盖改动的测试文件 |
+| 改一处（自动） | `python test/scripts/verify.py affected --changed [--base <ref>] [-k <关键词>]` | 批内每步或普通返修：按 [affected-map.yaml](config/affected-map.yaml) 从工作树或 `<ref>..HEAD` 变更自动选例；公共契约/装配升级至 `full`+相关通道，表外未知路径点名并升级至完整 `handback`，纯维护文档明示免选 |
+| 全量 | `python test/scripts/verify.py full [--workers N]` | 需要单独看全量结论时；批末交回由 `handback` 一并跑。与交回里的全量同一个默认 worker 数（8）、同一种共享前态，两轮可逐条对照 |
 | 失效形态 | `python test/scripts/verify.py failure-modes` | 现建装好开发源的模板（与 §1.2 同一装配函数）再跑 §5.4；各条形态按进程并行，结果按台账顺序输出 |
-| 交回 | `python test/scripts/verify.py handback` | 批末最后一步交回前一次（没有批次的任务在交回前一次）：全量、失效形态、其余离线检查（CLI 测试、compileall、validate_clis、每个 `.mjs` 的 `node --check`）三条通道同时跑；各通道的并发上限固定在脚本里（全量 8 个 worker、失效形态 1 个进程、CLI 测试 1 个 worker、compileall 单进程；全量的 8 由 2.0.2 F05 实测定） |
+| 交回 | `python test/scripts/verify.py handback` | 批末最后一步交回、冻结、发布前：全量、失效形态、其余离线检查（CLI 测试、compileall、validate_clis、每个 `.mjs` 的 `node --check`）三条通道同时跑；各通道的并发上限固定在脚本里（全量 8 个 worker、失效形态 1 个进程、CLI 测试 1 个 worker、compileall 单进程） |
 | Case 计划 | `python test/scripts/verify.py cases` | 改了 Case 或多 Case 编排时：全部 Case 出计划，并行数取 Case 数 |
 | 装配专项 | `python test/scripts/verify.py assembly` | 第二次从空目录经同一入口重建工作区模板，身份核对与第一次相同。`test/config/framework-under-test.json`、`test/fixtures/framework-local/` 补丁或 `create_workspace_template` 装配代码相对上次专项证据有变时必跑，交回引用该次 `output/verify/<时刻>-assembly/`；没变时复用上次证据并写明被测 Framework 与补丁的身份。全量只保留一次当前装配与协议核对，不选这一类 |
+| 跨轮对比 | `python test/scripts/verify.py report <运行目录A> <运行目录B> [--json]` | 只读对比两轮 `summary.json` 的候选身份、可比性、范围变化、总/分步墙钟、最慢准备/类与峰值内存 |
 
-每步的完整输出写到 `output/verify/<时刻>-<场景>/<步骤>.log`，控制台按完成先后打印每步的结论行与耗时，多步时最后按固定顺序汇总；有一步失败退出码非 0。
+每步的完整输出写到 `output/verify/<时刻>-<场景>/<步骤>.log`，同时自动写出机器可读 `summary.json`（含候选身份、选例/分母及来源、各通道 argv/退出码/计数/墙钟/最慢项/类计时与峰值内存，准备失败或未执行项如实记录），控制台按完成先后打印每步的结论行与耗时，多步时最后按固定顺序汇总；有一步失败退出码非 0。
 同时跑的前提是各步只写自己的位置：测试与失效形态各用自己的临时目录，跨进程共享的重夹具（`tests/shared_state.py`）有锁、造好再改名。交回与全量开跑前，由脚本（父进程）在计时之内准备一次只读的共享前态，结束时由它清掉：正式装配的模板（交回、全量；失效形态与全量里核装配身份的那一组读它，`STORY_TEST_ASSEMBLY_ROOT` / `STORY_TEST_ASSEMBLY_BOUNDARY`，装配前后 demo 的状态记在边界记录旁的 `assembly-demo.json`）与按原合同正式安装的包（交回、全量；`STORY_TEST_INSTALLED_PACKAGE`）。读者不写、不删它们，要改的用例先复制；第二次从空目录重建从不读共享模板。
 新写的测试或失效形态检查要守这一条；要排查并行带来的问题时，失效形态加 `--jobs 1` 串行对照。
 

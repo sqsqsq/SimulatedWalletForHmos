@@ -83,9 +83,17 @@ def pytest_terminal_summary(terminalreporter):
     dump = os.environ.get("STORY_TEST_TIMING_JSON")
     if dump:      # 给计时拆分用：全部类的用时、条数与子进程数，按用时排序
         import json  # noqa: PLC0415
-        Path(dump).write_text(json.dumps({"wall": round(wall, 1), "classes": [
-            {"class": k, "seconds": round(s, 1), "tests": n, "spawns": p, "host_jobs": h}
-            for k, (s, n, p, h) in sorted(_classes.items(), key=lambda kv: -kv[1][0])]}, ensure_ascii=False, indent=1), encoding="utf-8")
+        collected = getattr(terminalreporter, "_numcollected", None)
+        if not isinstance(collected, int) or collected <= 0:
+            collected = sum(n for _, (_, n, _, _) in _classes.items())
+        Path(dump).write_text(json.dumps({
+            "wall": round(wall, 1),
+            "collected": collected,
+            "classes": [
+                {"class": k, "seconds": round(s, 1), "tests": n, "spawns": p, "host_jobs": h}
+                for k, (s, n, p, h) in sorted(_classes.items(), key=lambda kv: -kv[1][0])
+            ],
+        }, ensure_ascii=False, indent=1), encoding="utf-8")
     slow = sorted(((s, n, p, k) for k, (s, n, p, _h) in _classes.items() if s > CLASS_BUDGET), reverse=True)
     full = len(_classes) > 100
     if not slow and (wall <= SUITE_BUDGET or not full):

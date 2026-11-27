@@ -4,15 +4,18 @@
 
 用法（仓根执行）::
 
-    python test/scripts/verify.py affected <测试文件…> [-k <关键词>]   # 改一处：只跑直接覆盖它的测试
-    python test/scripts/verify.py full                               # 全量 test/tests
-    python test/scripts/verify.py failure-modes                      # 现建装好开发源的模板，跑失效形态
-    python test/scripts/verify.py handback                           # 交回前：全量、失效形态、其余离线检查三条通道同时跑
-    python test/scripts/verify.py cases                              # 多 Case 计划（全部 Case，并行数取 Case 数）
-    python test/scripts/verify.py assembly                           # 装配专项：第二次从空目录重建同一组合（触发条件见 TEST §5）
+    python test/scripts/verify.py affected <测试文件…> [-k <关键词>]    # 改一处：只跑显式指定的测试
+    python test/scripts/verify.py affected --changed [--base <ref>]     # 改一处：从变更自动选例（工作树或 <ref>..HEAD）
+    python test/scripts/verify.py full [--workers N]                    # 全量 test/tests（默认 8 worker）
+    python test/scripts/verify.py failure-modes                         # 现建装好开发源的模板，跑失效形态
+    python test/scripts/verify.py handback                              # 交回前：全量、失效形态、其余离线检查三条通道同时跑
+    python test/scripts/verify.py cases                                 # 多 Case 计划（全部 Case，并行数取 Case 数）
+    python test/scripts/verify.py assembly                              # 装配专项：第二次从空目录重建同一组合（触发条件见 TEST §5）
+    python test/scripts/verify.py report <运行目录A> <运行目录B> [--json]  # 对比两次运行的 summary.json
 
-每一步的完整输出写到 ``output/verify/<时刻>/<步骤>.log``，控制台按完成先后打印每步的结论行与耗时，
-最后按固定顺序汇总一次；有一步失败，退出码非 0。场景与层次的用法见 test/TEST.md §5。
+每一步的完整输出写到 ``output/verify/<时刻>-<场景>/<步骤>.log``，同时落一份机器可读 ``summary.json``；
+控制台按完成先后打印每步的结论行与耗时，最后按固定顺序汇总一次；有一步失败，退出码非 0。
+场景与层次的用法见 test/TEST.md §5。
 
 同时跑的前提是各步不写同一处：pytest 与失效形态各用自己的临时目录；跨进程共享的重夹具
 （``test/tests/shared_state.py``）有锁，先在临时位置造好再改名。
@@ -27,19 +30,26 @@ handback 与 full 由这里（父进程）在计时开始之后准备一次只�
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
+
+import yaml
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 TESTS = REPO / "test" / "tests"
+AFFECTED_MAP = REPO / "test" / "config" / "affected-map.yaml"
+FRAMEWORK_PIN = REPO / "test" / "config" / "framework-under-test.json"
 #: pytest 的并行参数：loadscope 让同一个类的用例落在同一个 worker，类级夹具只建一次
 PARALLEL = ["-n", "auto", "--dist", "loadscope"]
 #: 各通道的固定并发上限：全量 worker 数（full 与 handback 同一个）、失效形态进程数、cli 离线测试 worker 数。
@@ -47,6 +57,9 @@ PARALLEL = ["-n", "auto", "--dist", "loadscope"]
 FULL_WORKERS, FAILURE_JOBS, CLI_WORKERS = 8, 1, 1
 #: 第二次从空目录重建：装配专项，只在被测 Framework 登记、本地补丁或模板装配代码变了时跑；full 不选它
 SECOND_REBUILD = "test/tests/test_verifier_chain_in_workspace.py::ASecondEmptyDirectoryRebuildsTheSameCombination"
+
+_SLOW_RE = re.compile(r"^([\d.]+)s\s+(setup|call|teardown)\s+(\S+)$")
+_ESCALATE_RANK = {None: 0, "full": 1, "handback": 2}
 
 
 def pytest_step(name: str, targets: list[str], extra: list[str] | None = None,
@@ -65,7 +78,10 @@ def affected_steps(targets: list[str], keyword: str | None) -> list[tuple[str, l
         if not path.exists():
             raise SystemExit(f"[verify] 找不到测试 {t}（仓根相对路径或 test/tests 下的文件名）")
         resolved.append(str(path))
-    return [pytest_step("affected", resolved, ["-k", keyword] if keyword else [])]
+    extra = ["--durations", "10"]
+    if keyword:
+        extra.extend(["-k", keyword])
+    return [pytest_step("affected", resolved, extra)]
 
 
 def full_steps(workers: int | None = None) -> list[tuple[str, list[str]]]:
@@ -73,7 +89,7 @@ def full_steps(workers: int | None = None) -> list[tuple[str, list[str]]]:
 
 
 def assembly_steps() -> list[tuple[str, list[str]]]:
-    return [pytest_step("assembly", [SECOND_REBUILD])]
+    return [pytest_step("assembly", [SECOND_REBUILD], ["--durations", "10"])]
 
 
 def failure_mode_steps(template: str, jobs: int | None = None) -> list[tuple[str, list[str]]]:
@@ -95,6 +111,207 @@ def other_offline_steps() -> list[tuple[str, list[str]]]:
 def case_steps() -> list[tuple[str, list[str]]]:
     count = sum(1 for p in (REPO / "test" / "cases").iterdir() if (p / "case.yaml").is_file())
     return [("cases", [sys.executable, str(HERE / "run_multi_case.py"), "plan", "--all", "--jobs", str(count)])]
+
+
+# ---------------------------------------------------------------------------
+# 自动影响面：变更收集与规则归属
+
+
+def _normalize_rel(raw: str) -> str:
+    return raw.strip().replace("\\", "/").lstrip("./")
+
+
+def _parse_name_status(text: str) -> list[str]:
+    """解析 `git diff --name-status -M` 输出；改名/复制同时保留旧路径与新路径，删除保留旧路径。"""
+    out: list[str] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        status = parts[0].strip()
+        if status.startswith(("R", "C")) and len(parts) >= 3:
+            out.append(_normalize_rel(parts[1]))
+            out.append(_normalize_rel(parts[2]))
+        else:
+            out.append(_normalize_rel(parts[1]))
+    return out
+
+
+def _git_out(args: list[str], cwd: Path | None = None) -> str:
+    proc = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=cwd or REPO,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise SystemExit(f"[verify] git {' '.join(args)} 失败：{proc.stderr.strip() or proc.stdout.strip()}")
+    return proc.stdout
+
+
+def collect_changed_paths(base_ref: str | None = None, cwd: Path | None = None) -> list[str]:
+    """收集变更文件（仓根相对 POSIX 路径，去重保序）：
+    - 未给 base_ref：合并 staged、unstaged、未跟踪文件；改名与删除均保留旧路径。
+    - 给定 base_ref：取 <base_ref> 到 HEAD 的差异；改名与删除均保留旧路径。
+    """
+    paths: list[str] = []
+    if base_ref:
+        paths.extend(_parse_name_status(_git_out(["diff", "--name-status", "-M", base_ref, "HEAD"], cwd=cwd)))
+    else:
+        paths.extend(_parse_name_status(_git_out(["diff", "--cached", "--name-status", "-M"], cwd=cwd)))
+        paths.extend(_parse_name_status(_git_out(["diff", "--name-status", "-M"], cwd=cwd)))
+        untracked = _git_out(["ls-files", "--others", "--exclude-standard"], cwd=cwd)
+        paths.extend(_normalize_rel(line) for line in untracked.splitlines() if line.strip())
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for p in paths:
+        if p and p not in seen:
+            seen.add(p)
+            ordered.append(p)
+    return ordered
+
+
+def load_affected_map(path: Path | None = None) -> dict:
+    map_path = path or AFFECTED_MAP
+    data = yaml.safe_load(map_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
+        raise SystemExit(f"[verify] 影响面映射无效：{map_path}")
+    return data
+
+
+def _path_matches(rel: str, pattern: str) -> bool:
+    pat = _normalize_rel(pattern)
+    if pat.endswith("/"):
+        return rel.startswith(pat)
+    return rel == pat
+
+
+def plan_affected_changes(changed_paths: list[str], map_path: Path | None = None,
+                          tests_dir: Path | None = None) -> dict:
+    """按影响面映射计算自动选例方案，不执行任何命令。"""
+    cfg = load_affected_map(map_path)
+    tdir = tests_dir or TESTS
+    docs_exempt_cfg = cfg.get("docs_exempt") or []
+    rules = cfg.get("rules") or []
+
+    matched_rules: list[dict] = []
+    docs_exempt_paths: list[dict] = []
+    unknown_paths: list[str] = []
+    selected_tests: list[str] = []
+    extra_lanes: list[str] = []
+    escalated_to: str | None = None
+    escalation_reasons: list[str] = []
+
+    def add_test(name: str) -> None:
+        norm = _normalize_rel(name)
+        if not norm.startswith("test/tests/"):
+            norm = f"test/tests/{norm}"
+        if norm not in selected_tests:
+            selected_tests.append(norm)
+
+    def add_lane(lane: str) -> None:
+        if lane not in extra_lanes:
+            extra_lanes.append(lane)
+
+    def bump_escalate(level: str | None, reason: str) -> None:
+        nonlocal escalated_to
+        if level and _ESCALATE_RANK.get(level, 0) > _ESCALATE_RANK.get(escalated_to, 0):
+            escalated_to = level
+        if reason and reason not in escalation_reasons:
+            escalation_reasons.append(reason)
+
+    for raw in changed_paths:
+        rel = _normalize_rel(raw)
+        hit = False
+        # 1. test/tests/test_*.py 自改至少选自身
+        if rel.startswith("test/tests/test_") and rel.endswith(".py"):
+            hit = True
+            if (tdir / Path(rel).name).exists():
+                add_test(rel)
+                matched_rules.append({"path": rel, "rule": "self-test", "targets": [rel], "lanes": []})
+            else:
+                # 已删除的测试文件：无需选不存在的自身，记录删除自检
+                matched_rules.append({"path": rel, "rule": "self-test-deleted", "targets": [], "lanes": []})
+
+        # 2. 命中显式规则（可多条取并集）
+        for rule in rules:
+            if any(_path_matches(rel, p) for p in rule.get("paths") or []):
+                hit = True
+                r_tests = []
+                for t in rule.get("tests") or []:
+                    norm = _normalize_rel(t)
+                    if not norm.startswith("test/tests/"):
+                        norm = f"test/tests/{norm}"
+                    if (tdir / Path(norm).name).exists():
+                        add_test(norm)
+                        r_tests.append(norm)
+                r_lanes = list(rule.get("extra_lanes") or [])
+                for lane in r_lanes:
+                    add_lane(lane)
+                esc = rule.get("escalate")
+                if esc:
+                    bump_escalate(esc, f"{rel} 命中公共/升级规则 {rule['id']}（{rule.get('description', '')}）→ {esc}")
+                matched_rules.append({"path": rel, "rule": rule["id"], "targets": r_tests, "lanes": r_lanes})
+
+        if hit:
+            continue
+
+        # 3. 纯维护文档免选
+        exempt = next((d for d in docs_exempt_cfg if _path_matches(rel, d["prefix"])), None)
+        if exempt:
+            docs_exempt_paths.append({"path": rel, "prefix": exempt["prefix"], "reason": exempt["reason"]})
+            continue
+
+        # 4. 表外未知路径 → 扩大到完整 handback 并点名
+        unknown_paths.append(rel)
+
+    if unknown_paths:
+        bump_escalate("handback", f"表外未知路径（{len(unknown_paths)} 个）：{', '.join(unknown_paths)} → 升级至完整 handback")
+
+    docs_only = bool(changed_paths) and not matched_rules and not unknown_paths and bool(docs_exempt_paths)
+    no_changes = not changed_paths
+    return {
+        "changed_paths": [_normalize_rel(p) for p in changed_paths],
+        "matched_rules": matched_rules,
+        "docs_exempt_paths": docs_exempt_paths,
+        "unknown_paths": unknown_paths,
+        "selected_files": selected_tests,
+        "extra_lanes": extra_lanes,
+        "escalated_to": escalated_to,
+        "escalation_reasons": escalation_reasons,
+        "docs_only": docs_only,
+        "no_changes": no_changes,
+    }
+
+
+def _latest_full_denominator(exclude_run: Path | None = None) -> tuple[int | None, str]:
+    """从最近的完整 full/handback summary.json 读取可比全量用例分母；没有时返回 (None, 'unknown')。"""
+    verify_root = REPO / "output" / "verify"
+    if not verify_root.is_dir():
+        return None, "unknown"
+    candidates = sorted((p for p in verify_root.iterdir() if p.is_dir() and p != exclude_run),
+                        key=lambda p: p.name, reverse=True)
+    for run_dir in candidates:
+        sf = run_dir / "summary.json"
+        if not sf.is_file():
+            continue
+        try:
+            data = json.loads(sf.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for step in data.get("steps") or []:
+            if step.get("name") == "full" and step.get("status") in ("passed", "failed"):
+                counts = step.get("counts") or {}
+                total = counts.get("collected")
+                if not isinstance(total, int) or total <= 0:
+                    parts = [counts.get(k, 0) for k in ("passed", "failed", "skipped", "errors")
+                             if isinstance(counts.get(k), int)]
+                    total = sum(parts) if parts else None
+                if isinstance(total, int) and total > 0:
+                    return total, f"output/verify/{run_dir.name}/summary.json"
+    return None, "unknown"
+
+
+# ---------------------------------------------------------------------------
+# 共享前态
 
 
 class Shared:
@@ -143,6 +360,9 @@ class Shared:
             if framework.is_junction() or framework.is_symlink():
                 framework.unlink()          # 指向被测 Framework 的链接先拆掉，别顺着它删
             shutil.rmtree(path, ignore_errors=True)
+        self.cleanup.clear()
+        self.template = None
+        self.env.clear()
 
 
 def demo_state() -> list[str]:
@@ -155,6 +375,157 @@ def demo_state() -> list[str]:
 
 
 SHARED = Shared()
+
+
+# ---------------------------------------------------------------------------
+# Windows 进程树峰值内存采样（无第三方依赖；不可用时退回 None -> "unknown"）
+
+
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint64) for n in (
+        "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+        "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+    )]
+
+
+class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", wintypes.DWORD),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", wintypes.DWORD),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", wintypes.DWORD),
+        ("SchedulingClass", wintypes.DWORD),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+def _run_with_peak_memory(argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str, float | None]:
+    """运行子进程并尽量采样整个进程树的峰值提交内存（MB）；不支持或失败时返回 None。"""
+    if sys.platform != "win32":
+        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", env=env)
+        return proc.returncode, proc.stdout + proc.stderr, None
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", env=env)
+        return proc.returncode, proc.stdout + proc.stderr, None
+
+    peak_mb: float | None = None
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding="utf-8", errors="replace", env=env)
+        assigned = bool(k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(proc._handle))))
+        stdout, stderr = proc.communicate()
+        if assigned:
+            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            ret_len = wintypes.DWORD(0)
+            # JobObjectExtendedLimitInformation == 9
+            ok = k32.QueryInformationJobObject(
+                wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info), ctypes.byref(ret_len)
+            )
+            if ok and info.PeakJobMemoryUsed > 0:
+                peak_mb = round(info.PeakJobMemoryUsed / (1024 * 1024), 1)
+        return proc.returncode, (stdout or "") + (stderr or ""), peak_mb
+    finally:
+        k32.CloseHandle(wintypes.HANDLE(job))
+
+
+# ---------------------------------------------------------------------------
+# 日志解析、候选身份与 summary.json
+
+
+def parse_pytest_counts(text: str) -> dict:
+    """从 pytest 输出提取 passed / failed / skipped / errors / deselected / subtests / duration_s。"""
+    for line in reversed([l.strip() for l in text.splitlines() if l.strip()]):
+        if any(k in line for k in (" passed", " failed", " error", " skipped", " deselected", " no tests ran")):
+            out: dict[str, int | float] = {}
+            for key, pattern in (
+                ("passed", r"(\d+) passed"),
+                ("failed", r"(\d+) failed"),
+                ("skipped", r"(\d+) skipped"),
+                ("errors", r"(\d+) errors?"),
+                ("deselected", r"(\d+) deselected"),
+                ("subtests", r"(\d+) subtests? passed"),
+                ("duration_s", r"in ([\d.]+)s"),
+            ):
+                m = re.search(pattern, line)
+                if m:
+                    out[key] = float(m.group(1)) if key == "duration_s" else int(m.group(1))
+            if out:
+                return out
+    return {}
+
+
+def parse_slowest(text: str, limit: int = 10) -> list[dict]:
+    rows = []
+    for line in text.splitlines():
+        m = _SLOW_RE.match(line.strip())
+        if m:
+            rows.append({"seconds": float(m.group(1)), "phase": m.group(2), "test": m.group(3)})
+    return rows[:limit]
+
+
+def parse_failure_modes_counts(text: str) -> dict:
+    out: dict[str, int] = {}
+    for line in reversed([l.strip() for l in text.splitlines() if l.strip()]):
+        if line.startswith("形态 "):
+            for key, pat in (("total", r"形态\s+(\d+)"), ("passed", r"PASS\s+(\d+)"),
+                             ("failed", r"FAIL\s+(\d+)"), ("skipped", r"SKIP\s+(\d+)"),
+                             ("delegated", r"委派\s+(\d+)")):
+                m = re.search(pat, line)
+                if m:
+                    out[key] = int(m.group(1))
+            break
+    return out
+
+
+def candidate_identity() -> dict:
+    def safe_git(args: list[str]) -> str | None:
+        proc = subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace")
+        return proc.stdout.strip() if proc.returncode == 0 else None
+
+    head = safe_git(["rev-parse", "HEAD"])
+    branch = safe_git(["rev-parse", "--abbrev-ref", "HEAD"])
+    ext_tree = safe_git(["rev-parse", "HEAD:extensions"])
+    demo_tree = safe_git(["rev-parse", "HEAD:demo"])
+    porcelain = safe_git(["status", "--porcelain"]) or ""
+    dirty_lines = [l for l in porcelain.splitlines() if l.strip()]
+    pin = None
+    try:
+        pin = json.loads(FRAMEWORK_PIN.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pin = None
+    return {
+        "head": head,
+        "branch": branch,
+        "extensions_tree": ext_tree,
+        "demo_tree": demo_tree,
+        "framework_pin": {
+            "release_commit": pin.get("release_commit"),
+            "tree_oid": pin.get("tree_oid"),
+            "local_patch": pin.get("local_patch"),
+        } if isinstance(pin, dict) else None,
+        "dirty": bool(dirty_lines),
+        "dirty_files_count": len(dirty_lines),
+    }
 
 
 def summary(name: str, text: str) -> str:
@@ -180,11 +551,21 @@ def summary(name: str, text: str) -> str:
 
 
 _PRINT = threading.Lock()
+_STEP_RECORDS: dict[str, dict] = {}
+_STEP_RECORDS_LOCK = threading.Lock()
 
 
 def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", **SHARED.env}
+    is_pytest = len(argv) >= 3 and argv[1] == "-m" and argv[2] == "pytest"
+    timing_file: Path | None = None
+    if is_pytest and name in ("full", "affected", "assembly"):
+        timing_file = log_dir / f"{name}-classes.json"
+        env["STORY_TEST_TIMING_JSON"] = str(timing_file)
+
     started = time.monotonic()
+    exit_code = 0
+    peak_mb: float | None = None
     if argv[0] == "node-check":
         problems = []
         for path in argv[1:]:
@@ -194,15 +575,84 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
                 problems.append(f"{path}\n{proc.stderr}")
         text = "\n".join(problems) or f"{len(argv) - 1} 个 .mjs 语法通过"
         ok = not problems
+        exit_code = 0 if ok else 1
     else:
-        proc = subprocess.run(argv, cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-        text = proc.stdout + proc.stderr
-        ok = proc.returncode == 0
-    (log_dir / f"{name}.log").write_text(text, encoding="utf-8")
-    line = f"[{'通过' if ok else '失败'}] {name}（{time.monotonic() - started:.0f} 秒）：{summary(name, text)}"
+        exit_code, text, peak_mb = _run_with_peak_memory(argv, REPO, env)
+        ok = exit_code == 0
+
+    wall_s = round(time.monotonic() - started, 2)
+    log_file = log_dir / f"{name}.log"
+    log_file.write_text(text, encoding="utf-8")
+    line = f"[{'通过' if ok else '失败'}] {name}（{wall_s:.0f} 秒）：{summary(name, text)}"
     with _PRINT:
         print(line, flush=True)
+
+    counts = parse_pytest_counts(text) if is_pytest else (
+        parse_failure_modes_counts(text) if name == "failure-modes" else {}
+    )
+    slowest = parse_slowest(text) if is_pytest else []
+    slowest_classes: list[dict] = []
+    if timing_file and timing_file.is_file():
+        try:
+            tdata = json.loads(timing_file.read_text(encoding="utf-8"))
+            if isinstance(tdata.get("collected"), int) and tdata["collected"] > 0 and "collected" not in counts:
+                counts["collected"] = tdata["collected"]
+            slowest_classes = (tdata.get("classes") or [])[:10]
+        except (OSError, ValueError):
+            pass
+
+    rec = {
+        "name": name,
+        "argv": argv,
+        "ok": ok,
+        "exit_code": exit_code,
+        "wall_seconds": wall_s,
+        "status": "passed" if ok else "failed",
+        "log": log_file.name,
+        "counts": counts,
+        "slowest": slowest,
+        "timing_file": timing_file.name if timing_file and timing_file.is_file() else None,
+        "slowest_classes": slowest_classes,
+        "peak_rss_mb": peak_mb if peak_mb is not None else "unknown",
+        "summary_line": line,
+    }
+    with _STEP_RECORDS_LOCK:
+        _STEP_RECORDS[name] = rec
     return name, ok, line
+
+
+def _affected_lanes_from_plan(plan: dict, keyword: str | None) -> list[list]:
+    """根据自动影响面计划构造实际要跑的通道。"""
+    template_steps = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d)))
+    handback_failure = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d), FAILURE_JOBS))
+
+    if plan.get("docs_only") or plan.get("no_changes"):
+        return []
+    if plan.get("escalated_to") == "handback":
+        lanes = [[lambda _: full_steps(FULL_WORKERS)], [handback_failure], [lambda _: other_offline_steps()]]
+        if "assembly" in plan.get("extra_lanes", []):
+            lanes.append([lambda _: assembly_steps()])
+        if "cases" in plan.get("extra_lanes", []):
+            lanes.append([lambda _: case_steps()])
+        return lanes
+
+    lanes: list[list] = []
+    if plan.get("escalated_to") == "full":
+        lanes.append([lambda _: full_steps(FULL_WORKERS)])
+    elif plan.get("selected_files"):
+        selected = list(plan["selected_files"])
+        lanes.append([lambda _d, s=selected: affected_steps(s, keyword)])
+
+    extras = plan.get("extra_lanes") or []
+    if "failure-modes" in extras:
+        lanes.append([handback_failure if plan.get("escalated_to") == "full" else template_steps])
+    if "assembly" in extras:
+        lanes.append([lambda _: assembly_steps()])
+    if "cli-tests" in extras:
+        lanes.append([lambda _: [pytest_step("cli-tests", [str(REPO / "test" / "tools" / "cli")], workers=CLI_WORKERS)]])
+    if "cases" in extras:
+        lanes.append([lambda _: case_steps()])
+    return lanes
 
 
 def scenario(args: argparse.Namespace) -> list[list]:
@@ -212,9 +662,15 @@ def scenario(args: argparse.Namespace) -> list[list]:
     """
     template_steps = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d)))
     handback_failure = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d), FAILURE_JOBS))
+    workers = getattr(args, "workers", None) or FULL_WORKERS
+    if args.scenario == "affected" and getattr(args, "changed", False):
+        plan = getattr(args, "_affected_plan", None)
+        if plan is None:
+            plan = plan_affected_changes(collect_changed_paths(getattr(args, "base", None)))
+        return _affected_lanes_from_plan(plan, getattr(args, "keyword", None))
     return {
         "affected": [[lambda _: affected_steps(args.targets, args.keyword)]],
-        "full": [[lambda _: full_steps(FULL_WORKERS)]],
+        "full": [[lambda _: full_steps(workers)]],
         "failure-modes": [[template_steps]],
         "cases": [[lambda _: case_steps()]],
         "assembly": [[lambda _: assembly_steps()]],
@@ -222,12 +678,22 @@ def scenario(args: argparse.Namespace) -> list[list]:
     }[args.scenario]
 
 
-def prepare_shared(scenario: str, log_dir: Path) -> None:
+def _needs_shared(args_or_scenario) -> bool:
+    if isinstance(args_or_scenario, str):
+        return args_or_scenario in ("handback", "full")
+    if args_or_scenario.scenario in ("handback", "full"):
+        return True
+    if args_or_scenario.scenario == "affected" and getattr(args_or_scenario, "changed", False):
+        plan = getattr(args_or_scenario, "_affected_plan", None) or {}
+        return plan.get("escalated_to") in ("full", "handback")
+    return False
+
+
+def prepare_shared(scenario_or_args, log_dir: Path) -> None:
     """通道开跑之前由父进程准备共享前态（在总计时之内）：full 与 handback 都装一次模板与安装包——
     单独跑的全量与交回里的全量拿到同一种前态，两轮能逐条对照。"""
-    if scenario in ("handback", "full"):
+    if _needs_shared(scenario_or_args):
         SHARED.assembly(log_dir)
-    if scenario in ("handback", "full"):
         SHARED.installed_package()
 
 
@@ -249,55 +715,440 @@ def run_lane(lane: list, log_dir: Path) -> list[tuple[str, bool, str]]:
             if isinstance(exc, KeyboardInterrupt):
                 raise
             label = getattr(group, "label", "准备")
+            wall_s = round(time.monotonic() - started, 2)
             text = f"{type(exc).__name__}: {exc}"
             (log_dir / f"{label}.log").write_text(f"准备失败，步骤没有执行。\n{text}\n", encoding="utf-8")
-            line = f"[失败] {label}（准备，{time.monotonic() - started:.0f} 秒）：{text}——这一组没有执行"
+            line = f"[失败] {label}（准备，{wall_s:.0f} 秒）：{text}——这一组没有执行"
             with _PRINT:
                 print(line, flush=True)
+            with _STEP_RECORDS_LOCK:
+                _STEP_RECORDS[label] = {
+                    "name": label,
+                    "argv": [],
+                    "ok": False,
+                    "exit_code": 1,
+                    "wall_seconds": wall_s,
+                    "status": "prep_failed",
+                    "log": f"{label}.log",
+                    "error": text,
+                    "counts": {},
+                    "slowest": [],
+                    "timing_file": None,
+                    "slowest_classes": [],
+                    "peak_rss_mb": "unknown",
+                    "summary_line": line,
+                }
             out.append((label, False, line))
             continue
         out.extend(run(name, cmd, log_dir) for name, cmd in steps)
     return out
 
 
+# ---------------------------------------------------------------------------
+# 跨轮对比 report <dirA> <dirB>
+
+
+def _resolve_summary_path(raw: str) -> Path:
+    p = Path(raw)
+    if p.is_file():
+        return p
+    if (p / "summary.json").is_file():
+        return p / "summary.json"
+    alt = REPO / "output" / "verify" / raw / "summary.json"
+    if alt.is_file():
+        return alt
+    raise SystemExit(f"[verify] 找不到 summary.json：{raw}")
+
+
+def _step_map(data: dict) -> dict[str, dict]:
+    return {s["name"]: s for s in (data.get("steps") or []) if isinstance(s, dict) and s.get("name")}
+
+
+def _executed_count(step: dict | None) -> int | None:
+    if not step:
+        return None
+    counts = step.get("counts") or {}
+    if isinstance(counts.get("collected"), int) and counts["collected"] > 0:
+        return counts["collected"]
+    parts = [counts.get(k) for k in ("passed", "failed", "skipped", "errors") if isinstance(counts.get(k), int)]
+    return sum(parts) if parts else None
+
+
+def compare_runs(dir_a: str, dir_b: str) -> dict:
+    """比较两次 verify 运行的 summary.json，明确标出范围变化、最慢准备、耗时差与不可比原因。"""
+    path_a, path_b = _resolve_summary_path(dir_a), _resolve_summary_path(dir_b)
+    a = json.loads(path_a.read_text(encoding="utf-8"))
+    b = json.loads(path_b.read_text(encoding="utf-8"))
+
+    incomparable: list[str] = []
+    if a.get("scenario") != b.get("scenario"):
+        incomparable.append(f"场景不同：{a.get('scenario')} vs {b.get('scenario')}")
+    ca, cb = a.get("candidate") or {}, b.get("candidate") or {}
+    if ca.get("extensions_tree") != cb.get("extensions_tree"):
+        incomparable.append(f"产品 extensions 树不同：{ca.get('extensions_tree')} vs {cb.get('extensions_tree')}")
+    pin_a = (ca.get("framework_pin") or {}).get("release_commit")
+    pin_b = (cb.get("framework_pin") or {}).get("release_commit")
+    if pin_a != pin_b:
+        incomparable.append(f"Framework pin 不同：{pin_a} vs {pin_b}")
+    wa = (a.get("resources") or {}).get("workers")
+    wb = (b.get("resources") or {}).get("workers")
+    if wa != wb:
+        incomparable.append(f"并发 worker 数不同：{wa} vs {wb}")
+
+    steps_a, steps_b = _step_map(a), _step_map(b)
+    all_names = list(dict.fromkeys([*steps_a.keys(), *steps_b.keys()]))
+    step_deltas = []
+    for name in all_names:
+        sa, sb = steps_a.get(name), steps_b.get(name)
+        cnt_a, cnt_b = _executed_count(sa), _executed_count(sb)
+        if sa and sb and cnt_a != cnt_b:
+            incomparable.append(f"{name} 覆盖用例数不同：{cnt_a} vs {cnt_b}")
+        wall_a = sa.get("wall_seconds") if sa else None
+        wall_b = sb.get("wall_seconds") if sb else None
+        delta_s = round(wall_b - wall_a, 2) if isinstance(wall_a, (int, float)) and isinstance(wall_b, (int, float)) else None
+        pct = round((wall_b - wall_a) / wall_a * 100, 1) if delta_s is not None and wall_a else None
+        step_deltas.append({
+            "name": name,
+            "a_status": sa.get("status") if sa else "missing",
+            "b_status": sb.get("status") if sb else "missing",
+            "a_wall_seconds": wall_a,
+            "b_wall_seconds": wall_b,
+            "delta_seconds": delta_s,
+            "delta_percent": pct,
+            "a_count": cnt_a,
+            "b_count": cnt_b,
+            "a_peak_rss_mb": sa.get("peak_rss_mb") if sa else "unknown",
+            "b_peak_rss_mb": sb.get("peak_rss_mb") if sb else "unknown",
+        })
+
+    wall_a, wall_b = a.get("wall_seconds"), b.get("wall_seconds")
+    total_delta = round(wall_b - wall_a, 2) if isinstance(wall_a, (int, float)) and isinstance(wall_b, (int, float)) else None
+    total_pct = round((wall_b - wall_a) / wall_a * 100, 1) if total_delta is not None and wall_a else None
+
+    def top_setup(data: dict) -> list[dict]:
+        rows = []
+        for s in data.get("steps") or []:
+            for item in s.get("slowest") or []:
+                if item.get("phase") == "setup":
+                    rows.append({**item, "step": s.get("name")})
+        rows.sort(key=lambda r: -r["seconds"])
+        return rows[:5]
+
+    def top_classes(data: dict) -> list[dict]:
+        rows = []
+        for s in data.get("steps") or []:
+            for item in s.get("slowest_classes") or []:
+                rows.append({**item, "step": s.get("name")})
+        rows.sort(key=lambda r: -r["seconds"])
+        return rows[:5]
+
+    return {
+        "a": {"run_id": a.get("run_id"), "path": str(path_a), "scenario": a.get("scenario"),
+              "wall_seconds": wall_a, "ok": a.get("ok"), "candidate": ca,
+              "resources": a.get("resources"), "selection": a.get("selection")},
+        "b": {"run_id": b.get("run_id"), "path": str(path_b), "scenario": b.get("scenario"),
+              "wall_seconds": wall_b, "ok": b.get("ok"), "candidate": cb,
+              "resources": b.get("resources"), "selection": b.get("selection")},
+        "comparable": not incomparable,
+        "incomparable_reasons": incomparable,
+        "wall_delta_seconds": total_delta,
+        "wall_delta_percent": total_pct,
+        "steps": step_deltas,
+        "slowest_setup": {"a": top_setup(a), "b": top_setup(b)},
+        "slowest_classes": {"a": top_classes(a), "b": top_classes(b)},
+    }
+
+
+def format_report(diff: dict) -> str:
+    a, b = diff["a"], diff["b"]
+    lines = [
+        f"对比：{a['run_id']} ({a['scenario']}) → {b['run_id']} ({b['scenario']})",
+        f"可比性：{'可比' if diff['comparable'] else '不可比（' + '；'.join(diff['incomparable_reasons']) + '）'}",
+        f"总墙钟：{a['wall_seconds']}s → {b['wall_seconds']}s（差 {diff['wall_delta_seconds']}s / {diff['wall_delta_percent']}%）",
+        f"峰值内存（MB）：{(a.get('resources') or {}).get('peak_rss_mb', 'unknown')} → {(b.get('resources') or {}).get('peak_rss_mb', 'unknown')}",
+        "分步变化：",
+    ]
+    for s in diff["steps"]:
+        lines.append(
+            f"  - {s['name']}: {s['a_wall_seconds']}s ({s['a_status']}, n={s['a_count']}) → "
+            f"{s['b_wall_seconds']}s ({s['b_status']}, n={s['b_count']}), 差 {s['delta_seconds']}s ({s['delta_percent']}%)"
+        )
+    if diff["slowest_setup"]["a"] or diff["slowest_setup"]["b"]:
+        lines.append("最慢准备（setup）：")
+        for label in ("a", "b"):
+            top = diff["slowest_setup"][label][:3]
+            desc = "；".join(f"{r['seconds']}s {r['test']}" for r in top) if top else "无"
+            lines.append(f"  - {label.upper()}: {desc}")
+    if diff["slowest_classes"]["a"] or diff["slowest_classes"]["b"]:
+        lines.append("最慢类（loadscope）：")
+        for label in ("a", "b"):
+            top = diff["slowest_classes"][label][:3]
+            desc = "；".join(f"{r['seconds']}s ({r['tests']}条) {r['class']}" for r in top) if top else "无"
+            lines.append(f"  - {label.upper()}: {desc}")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 主入口
+
+
+def _write_summary(log_dir: Path, payload: dict) -> Path:
+    out = log_dir / "summary.json"
+    out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return out
+
+
+def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_records: list[dict]) -> dict:
+    denom, denom_src = _latest_full_denominator(exclude_run=log_dir)
+    if args.scenario == "affected" and getattr(args, "changed", False):
+        plan = getattr(args, "_affected_plan", None) or {}
+        selected_count = None
+        for r in steps_records:
+            if r["name"] in ("affected", "full"):
+                selected_count = _executed_count(r)
+                break
+        ratio = round(selected_count / denom, 4) if isinstance(selected_count, int) and isinstance(denom, int) and denom > 0 else None
+        return {
+            "mode": "changed_range" if getattr(args, "base", None) else "changed_worktree",
+            "base_ref": getattr(args, "base", None),
+            **plan,
+            "selected_count": selected_count if selected_count is not None else "unknown",
+            "full_denominator": denom if denom is not None else "unknown",
+            "full_denominator_source": denom_src,
+            "selected_ratio": ratio if ratio is not None else "unknown",
+        }
+    if args.scenario == "affected":
+        selected_count = None
+        for r in steps_records:
+            if r["name"] == "affected":
+                selected_count = _executed_count(r)
+                break
+        ratio = round(selected_count / denom, 4) if isinstance(selected_count, int) and isinstance(denom, int) and denom > 0 else None
+        return {
+            "mode": "manual",
+            "base_ref": None,
+            "changed_paths": [],
+            "matched_rules": [],
+            "docs_exempt_paths": [],
+            "unknown_paths": [],
+            "selected_files": list(args.targets),
+            "extra_lanes": [],
+            "escalated_to": None,
+            "escalation_reasons": [],
+            "docs_only": False,
+            "no_changes": False,
+            "selected_count": selected_count if selected_count is not None else "unknown",
+            "full_denominator": denom if denom is not None else "unknown",
+            "full_denominator_source": denom_src,
+            "selected_ratio": ratio if ratio is not None else "unknown",
+        }
+    selected_count = None
+    for r in steps_records:
+        if r["name"] in ("full", "assembly", "failure-modes"):
+            selected_count = _executed_count(r)
+            if selected_count is not None:
+                break
+    return {
+        "mode": "scenario",
+        "base_ref": None,
+        "changed_paths": [],
+        "matched_rules": [],
+        "docs_exempt_paths": [],
+        "unknown_paths": [],
+        "selected_files": [],
+        "extra_lanes": [],
+        "escalated_to": None,
+        "escalation_reasons": [],
+        "docs_only": False,
+        "no_changes": False,
+        "selected_count": selected_count if selected_count is not None else "unknown",
+        "full_denominator": selected_count if args.scenario in ("full", "handback") and isinstance(selected_count, int) else (denom if denom is not None else "unknown"),
+        "full_denominator_source": "self" if args.scenario in ("full", "handback") and isinstance(selected_count, int) else denom_src,
+        "selected_ratio": 1.0 if args.scenario in ("full", "handback") and isinstance(selected_count, int) else "unknown",
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="离线验证的固定入口")
     sub = parser.add_subparsers(dest="scenario", required=True)
     affected = sub.add_parser("affected")
-    affected.add_argument("targets", nargs="+")
+    affected.add_argument("targets", nargs="*")
+    affected.add_argument("--changed", action="store_true", help="从 Git 变更自动选例")
+    affected.add_argument("--base", dest="base", help="与 --changed 合用：取 <ref> 到 HEAD 的变更")
     affected.add_argument("-k", dest="keyword")
-    for name in ("full", "failure-modes", "handback", "cases", "assembly"):
+    full_p = sub.add_parser("full")
+    full_p.add_argument("--workers", type=int, default=None, help="覆盖默认 worker 数（仅单变量对照实验用）")
+    for name in ("failure-modes", "handback", "cases", "assembly"):
         sub.add_parser(name)
+    rep = sub.add_parser("report")
+    rep.add_argument("run_a")
+    rep.add_argument("run_b")
+    rep.add_argument("--json", action="store_true", dest="as_json")
+
     args = parser.parse_args(argv)
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+
+    if args.scenario == "report":
+        diff = compare_runs(args.run_a, args.run_b)
+        print(json.dumps(diff, ensure_ascii=False, indent=2) if args.as_json else format_report(diff), flush=True)
+        return 0
 
     if args.scenario == "affected":
-        affected_steps(args.targets, args.keyword)   # 找不到的测试先报，不建日志目录
-    log_dir = REPO / "output" / "verify" / f"{datetime.now():%Y%m%d-%H%M%S}-{args.scenario}"
+        if args.base and not args.changed:
+            raise SystemExit("[verify] --base 只能与 --changed 合用")
+        if args.changed and args.targets:
+            raise SystemExit("[verify] affected --changed 与显式测试目标互斥，不能同时指定")
+        if not args.changed and not args.targets:
+            raise SystemExit("[verify] affected 需要指定测试目标，或使用 --changed 自动选例")
+        if args.changed:
+            args._affected_plan = plan_affected_changes(collect_changed_paths(args.base))
+        else:
+            affected_steps(args.targets, args.keyword)   # 找不到的测试先报，不建日志目录
+
+    started_dt = datetime.now()
+    log_dir = REPO / "output" / "verify" / f"{started_dt:%Y%m%d-%H%M%S}-{args.scenario}"
     log_dir.mkdir(parents=True, exist_ok=True)
     print(f"[verify] {args.scenario}，日志在 {log_dir.relative_to(REPO).as_posix()}", flush=True)
+
+    with _STEP_RECORDS_LOCK:
+        _STEP_RECORDS.clear()
+
+    if args.scenario == "affected" and getattr(args, "changed", False):
+        plan = args._affected_plan
+        print(f"[verify] 变更 {len(plan['changed_paths'])} 个，选例 {len(plan['selected_files'])} 个文件"
+              + (f"，升级至 {plan['escalated_to']}" if plan["escalated_to"] else "")
+              + (f"，文档免选 {len(plan['docs_exempt_paths'])} 个" if plan["docs_exempt_paths"] else "")
+              + (f"，未知路径 {len(plan['unknown_paths'])} 个" if plan["unknown_paths"] else ""), flush=True)
+        for reason in plan.get("escalation_reasons") or []:
+            print(f"  [升级原因] {reason}", flush=True)
+        if plan.get("docs_only"):
+            print("  [免选依据] 仅变更维护文档，无产品或测试代码改动，本次无需执行测试。", flush=True)
+        elif plan.get("no_changes"):
+            print("  [免选依据] 未检测到任何变更文件。", flush=True)
+
     lanes = scenario(args)
     started = time.monotonic()
+    prep_info = {"ok": True, "wall_seconds": 0.0, "error": None, "log": None}
+    results: list[tuple[str, bool, str]] = []
+    exit_code = 0
+
     try:
         try:
-            prepare_shared(args.scenario, log_dir)
+            prep_started = time.monotonic()
+            prepare_shared(args if args.scenario == "affected" and getattr(args, "changed", False) else args.scenario, log_dir)
+            prep_info["wall_seconds"] = round(time.monotonic() - prep_started, 2)
         except BaseException as exc:  # noqa: BLE001 —— 装配守卫用 SystemExit 中止，同样要记进汇总
             if isinstance(exc, KeyboardInterrupt):
                 raise
-            line = f"[失败] 共享前态（准备，{time.monotonic() - started:.0f} 秒）：{type(exc).__name__}: {exc}——各通道没有执行"
+            wall_prep = round(time.monotonic() - started, 2)
+            err = f"{type(exc).__name__}: {exc}"
+            line = f"[失败] 共享前态（准备，{wall_prep:.0f} 秒）：{err}——各通道没有执行"
             (log_dir / "共享前态.log").write_text(f"{line}\n", encoding="utf-8")
             print(line, flush=True)
-            return 1
-        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
-            results = [r for lane in pool.map(lambda lane: run_lane(lane, log_dir), lanes) for r in lane]
+            prep_info = {"ok": False, "wall_seconds": wall_prep, "error": err, "log": "共享前态.log"}
+            exit_code = 1
+            not_run_steps = [
+                {
+                    "name": getattr(group, "label", f"lane-{idx}"),
+                    "lane": idx,
+                    "argv": [],
+                    "ok": False,
+                    "exit_code": None,
+                    "wall_seconds": 0.0,
+                    "status": "not_run",
+                    "log": None,
+                    "counts": {},
+                    "slowest": [],
+                    "timing_file": None,
+                    "slowest_classes": [],
+                    "peak_rss_mb": "unknown",
+                    "summary_line": "共享前态准备失败，未执行",
+                }
+                for idx, lane in enumerate(lanes) for group in lane
+            ]
+            _write_summary(log_dir, {
+                "schema_version": 1,
+                "run_id": log_dir.name,
+                "scenario": args.scenario,
+                "argv": list(argv) if argv is not None else sys.argv[1:],
+                "started_at": started_dt.isoformat(timespec="seconds"),
+                "finished_at": datetime.now().isoformat(timespec="seconds"),
+                "wall_seconds": wall_prep,
+                "exit_code": exit_code,
+                "ok": False,
+                "candidate": candidate_identity(),
+                "selection": _build_selection_block(args, log_dir, not_run_steps),
+                "preparation": prep_info,
+                "steps": not_run_steps,
+                "resources": {
+                    "workers": getattr(args, "workers", None) or (FULL_WORKERS if args.scenario in ("full", "handback") else "auto"),
+                    "peak_rss_mb": "unknown",
+                    "peak_rss_source": "not_run",
+                },
+            })
+            return exit_code
+
+        if lanes:
+            with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+                lane_outputs = list(pool.map(lambda lane: run_lane(lane, log_dir), lanes))
+            results = [r for lane in lane_outputs for r in lane]
     finally:
         SHARED.clear()
+
+    wall_total = round(time.monotonic() - started, 2)
+    exit_code = 0 if all(ok for _, ok, _ in results) else 1
+
+    ordered_steps: list[dict] = []
+    with _STEP_RECORDS_LOCK:
+        for name, ok, line in results:
+            rec = _STEP_RECORDS.get(name) or {
+                "name": name, "argv": [], "ok": ok, "exit_code": 0 if ok else 1,
+                "wall_seconds": 0.0, "status": "passed" if ok else "failed",
+                "log": f"{name}.log", "counts": {}, "slowest": [], "timing_file": None,
+                "slowest_classes": [], "peak_rss_mb": "unknown", "summary_line": line,
+            }
+            ordered_steps.append(rec)
+
+    numeric_rss = [r["peak_rss_mb"] for r in ordered_steps if isinstance(r.get("peak_rss_mb"), (int, float))]
+    peak_rss = max(numeric_rss) if numeric_rss else "unknown"
+    workers_used = (
+        getattr(args, "workers", None) or FULL_WORKERS
+        if args.scenario in ("full", "handback") or (
+            args.scenario == "affected" and getattr(args, "changed", False)
+            and (args._affected_plan.get("escalated_to") in ("full", "handback"))
+        )
+        else "auto"
+    )
+    _write_summary(log_dir, {
+        "schema_version": 1,
+        "run_id": log_dir.name,
+        "scenario": args.scenario,
+        "argv": list(argv) if argv is not None else sys.argv[1:],
+        "started_at": started_dt.isoformat(timespec="seconds"),
+        "finished_at": datetime.now().isoformat(timespec="seconds"),
+        "wall_seconds": wall_total,
+        "exit_code": exit_code,
+        "ok": exit_code == 0,
+        "candidate": candidate_identity(),
+        "selection": _build_selection_block(args, log_dir, ordered_steps),
+        "preparation": prep_info,
+        "steps": ordered_steps,
+        "resources": {
+            "workers": workers_used,
+            "peak_rss_mb": peak_rss,
+            "peak_rss_source": "win32_job_object_peak_commit_mb" if numeric_rss else "unknown",
+        },
+    })
+
     if len(results) > 1:
-        print(f"[verify] 汇总（墙钟 {time.monotonic() - started:.0f} 秒）：", flush=True)
+        print(f"[verify] 汇总（墙钟 {wall_total:.0f} 秒）：", flush=True)
         for _, _, line in results:
             print(f"  {line}", flush=True)
-    return 0 if all(ok for _, ok, _ in results) else 1
+    return exit_code
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
