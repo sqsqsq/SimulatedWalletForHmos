@@ -68,14 +68,12 @@ function tableRows(text, words) {
 
 // 蓝图设计对象稳定地址形态（仅在调用方未传完整蓝图地址集时作为兜底判定）
 const NATIVE_ADDRESS = /^(?:view:[^/]+\/(?:node|flow|component):|contract:|relation:|decision:|gap:|blueprint:)\S+/;
-// 合法纯外部取数声明（有定义与归属、无本端统计点时不硬造逐点表）
-const EXTERNAL_ONLY_RE = /(?:纯外部取数|无本端(?:统计点|埋点|上报点)|本端无(?:统计点|埋点|上报点)|全部(?:由)?外部(?:取数|统计))/;
 
 /**
  * 施工单位承接的统计设计：`{ state, why?, details, unresolved, elsewhere, problems }`。
- * state：`none` 没有蓝图（平铺维护 Feature）、`unresolved` 存在 evidence_refs 无法解析为蓝图设计对象的埋点明细、
- * `missing` 无埋点明细或全部明确归属其他施工单位、`external_only` 合法纯外部取数（无本端点位）、
- * `empty` 本单位有明细但缺统计点表、`ready` 有统计点。`rows` 的第一格是统计点，其余格照原表。
+ * 只按原生结构事实分流（不按正文词句猜纯外部或豁免）：`none` 无蓝图、`unresolved` 存在无法解析的 evidence_refs、
+ * `missing` 无埋点明细或全部明确归属他方、`empty` 落在本单位但无「统计点」表（交独立审查核实是否纯外部或漏设计）、`ready` 有统计点表。
+ * `problems` 始终聚合全部 unresolved 归属缺口，不被其他明细吞掉。
  *
  * @param {{blueprint?: object, scope: Set<string>|null, addresses?: Set<string>|null}} design `featureKnowledge` 的结果
  */
@@ -87,8 +85,8 @@ export function designStatPoints(design) {
   for (const d of (design.blueprint.story_details ?? []).filter(x => x?.kind === 'event')) {
     const refs = (Array.isArray(d.evidence_refs) ? d.evidence_refs : []).map(r => String(r ?? '').trim()).filter(Boolean);
     const rows = tableRows(d.body, ['统计点']).map(({ cells, at }) => [cells[at[0]], ...cells.filter((_, i) => i !== at[0])]);
-    const lead = indicatorLead(d.body), externalOnly = Boolean(lead && !rows.length && EXTERNAL_ONLY_RE.test(String(d.body ?? '')));
-    const item = { id: d.id, title: d.title ?? d.id, body: String(d.body ?? '').trim(), refs, lead, externalOnly, problems: externalOnly ? [] : indicatorShape(d), rows };
+    const lead = indicatorLead(d.body), gapRefs = refs.filter(r => r.startsWith('gap:') && valid(r));
+    const item = { id: d.id, title: d.title ?? d.id, body: String(d.body ?? '').trim(), refs, lead, gapRefs, problems: indicatorShape(d), rows };
     if (!design.scope) { if (refs.length && !refs.some(valid)) unresolved.push(item); mine.push(item); }
     else if (refs.some(r => design.scope.has(r))) mine.push(item);
     else (refs.some(valid) ? elsewhere : unresolved).push(item);
@@ -99,8 +97,7 @@ export function designStatPoints(design) {
     const why = elsewhere.length ? `蓝图 ${design.blueprint.blueprint_id} 的埋点明细均归属其他施工单位（${elsewhere.map(d => d.id).join('、')}），本施工单位无埋点义务` : `蓝图 ${design.blueprint.blueprint_id} 没有落在本施工单位的埋点明细`;
     return { state: 'missing', why, details: [], unresolved: [], elsewhere, problems: [] };
   }
-  const state = mine.some(d => d.rows.length) ? 'ready' : mine.every(d => d.externalOnly) ? 'external_only' : 'empty';
-  return { state, ...(state === 'external_only' ? { why: `蓝图 ${design.blueprint.blueprint_id} 落在本施工单位的埋点明细均为纯外部取数，无本端统计点，不硬造逐点表` } : {}), details: mine, unresolved, elsewhere, problems };
+  return { state: mine.some(d => d.rows.length) ? 'ready' : 'empty', details: mine, unresolved, elsewhere, problems };
 }
 
 /** 明细正文里的有效行：去空行与注释行。 */
@@ -114,17 +111,14 @@ function indicatorLead(body) {
 }
 
 /**
- * 一条埋点明细就是一个指标，它的形状：第一张表之前有定义段，有表头含「统计点」的点位表且至少一行；
- * 说明表不算点位，统计点列不必在第一列。正文以「不涉及：<依据>」起头的不判。只核结构，不核指标名、统计点名与结果写法。
+ * 一条埋点明细的结构形状：第一张表之前有定义段、有表头含「统计点」的点位表且至少一行。
+ * 只报结构事实，不按正文词句（如「纯外部」「不涉及：」）作语义豁免；业务适用性由独立审查核实。
  */
 function indicatorShape(detail) {
   const where = `埋点明细「${detail.title ?? detail.id}」（${detail.id}）`;
-  if (/^(本需求)?不涉及[:：]\s*\S/.test(bodyLines(detail.body)[0] ?? '')) return [];
   const problems = [];
   if (!indicatorLead(detail.body)) problems.push(`${where}缺定义段——第一张表之前的第一行正文按定义段读`);
-  if (!tableRows(detail.body, ['统计点']).length) {
-    problems.push(`${where}没有统计点——统计点取表头含「统计点」的表里非空的那一格，说明表不算`);
-  }
+  if (!tableRows(detail.body, ['统计点']).length) problems.push(`${where}没有统计点——统计点取表头含「统计点」的表里非空的那一格，说明表不算`);
   return problems;
 }
 
@@ -132,25 +126,22 @@ const list = (x) => (Array.isArray(x) ? x : []);
 const value = (v) => (typeof v === 'string' ? v : JSON.stringify(v));
 
 /**
- * 埋点在施工单位的落实处并列送到作者与审查者，都是原文：蓝图埋点明细的完整正文与它的身份、依据地址，
+ * 埋点在施工单位的落实处并列送到作者与审查者，都是原文：蓝图埋点明细的完整正文与它的身份、依据地址、关联 gap，
  * 契约里各方法的说明，验收的完整条目（各字段照录，含验证字段）。
- * 没有 plan.md 时统计点、适用结果与验证方式就写在方法说明（`interfaces[].methods[].description`）与验收里；
- * 哪些相关、对不对得上由作者与审查逐点判，这里只并列。没有落在本单位的埋点明细时为空。
  */
 export function statDelivery(design, contracts, acceptance) {
   const want = designStatPoints(design);
-  if (want.state === 'none' || want.state === 'missing') return [];
+  if (want.state === 'none' || (want.state === 'missing' && !want.problems.length)) return [];
   if (want.state === 'unresolved') return ['埋点明细归属解析失败（阻塞，不能当作无埋点义务跳过）：', ...want.problems.map(p => `- ${p}`)];
   const methods = list(contracts?.interfaces).flatMap(i => list(i?.methods).filter(m => String(m?.description ?? '').trim())
     .map(m => `- \`interfaces.${entityId('interfaces', i)}.${m.name}\`：${String(m.description).trim()}`));
   const cases = ['criteria', 'boundaries', 'performance'].flatMap(k => list(acceptance?.[k]).flatMap(c =>
     [`- ${k} \`${c?.id ?? '（没写 id）'}\``, ...Object.entries(c ?? {}).filter(([key]) => key !== 'id')
       .map(([key, v]) => `  - ${key}：${value(v)}`)]));
-  return ['埋点明细（蓝图 story_details 里的 event，落在本施工单位；正文照录）：',
-    ...(want.state === 'external_only' ? [`- 说明：${want.why}`] : []),
+  return ['埋点明细（蓝图 story_details 里的 event，落在本施工单位；正文照录；本端观察什么、谁能结算、哪些部分尚未定，请指回本轮设计；遇到无法解析的承担对象，指出对应明细）：',
     ...want.problems.map(p => `- 归属缺口：${p}`),
-    ...want.details.flatMap(d => ['', `**${d.title}**（${d.id}；依据 ${d.refs.join('、') || '—'}）`, '', d.body || '（正文为空）',
-      ...d.problems.map(p => `- 形状缺口：${p}——设计负责方在蓝图里补齐`)]),
+    ...want.details.flatMap(d => ['', `**${d.title}**（${d.id}；依据 ${d.refs.join('、') || '—'}${d.gapRefs.length ? `；关联缺口 ${d.gapRefs.join('、')}` : ''}）`, '', d.body || '（正文为空）',
+      ...d.problems.map(p => `- 形状缺口：${p}——设计负责方在蓝图里补齐（若属外部结算无本端点位，须由独立审查核实归属与未决边界）`)]),
     '', '契约方法说明（没有 plan.md 时，统计点、适用结果与验证方式写在这里）：',
     ...(methods.length ? methods : ['- （契约方法都没有说明）']),
     '', '验收条目（完整字段）：', ...(cases.length ? cases : ['- （没有验收条目）'])];

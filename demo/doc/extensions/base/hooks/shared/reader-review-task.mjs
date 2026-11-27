@@ -346,11 +346,15 @@ export function readerReviewTask(projectRoot, feature, object = null) {
 function knowledgeRows(projectRoot, read) {
   if (read?.status !== 'ok' || !read.blueprint) return [];
   const judged = knowledgeJudgmentLines(projectRoot, read.blueprint);
-  return ['', '### 蓝图里的知识判断（定位用，待核）', '',
+  const gaps = (read.blueprint.discovery?.gaps ?? []).filter(g => !['resolved', 'closed'].includes(String(g?.status ?? '').toLowerCase()));
+  const events = (read.blueprint.story_details ?? []).filter(d => d?.kind === 'event');
+  return ['', '### 蓝图里的知识判断与未决缺口（定位用，待核）', '',
     '下面是设计对每份知识的判断与承担对象，适用与不适用都在。核读者应取得的义务与结果在 Story 里有没有落点、不适用的理由与本需求的事实合不合；'
-    + '有疑点回对应的知识原文，不逐份重审全部知识。', '',
+    + '附录核对：本端观察什么、谁能结算、哪些部分尚未定，请指回本轮设计；遇到无法解析的承担对象，指出对应明细；附录要让读者看清哪些义务仍有效（无机器投影时结构检查不签适用性，须核正文是否与蓝图明细/缺口及原件一致）。', '',
     ...(judged.rows.length ? judged.rows : ['蓝图里还没有知识判断。']),
-    ...judged.problems.map(p => `- **设计缺口**：${p}`)];
+    ...judged.problems.map(p => `- **设计缺口**：${p}`),
+    `- 蓝图埋点明细（kind: event）：${events.length ? events.map(e => `${e.id}（${e.title ?? e.id}；依据 ${(e.evidence_refs ?? []).join('、') || '空'}）`).join('；') : '无'}`,
+    ...(gaps.length ? ['蓝图当前未决缺口（discovery.gaps）：', ...gaps.map(g => `- \`gap:${g.gap_id ?? g.id}\`（负责方 ${g.owner ?? '未写'}）：${g.unlock_condition ?? g.summary ?? g.description ?? g.question ?? ''}`)] : ['- 蓝图当前无未决 discovery.gaps。'])];
 }
 
 /** 看图能力裁定的任务行：允许图面延期、不允许延期、取不到三种照实写。 */
