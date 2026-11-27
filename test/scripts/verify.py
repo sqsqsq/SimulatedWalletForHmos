@@ -547,17 +547,19 @@ def parse_failure_modes_counts(text: str) -> dict:
 
 
 def candidate_identity() -> dict:
-    def safe_git(args: list[str]) -> str | None:
+    def safe_git(args: list[str], *, strip: bool = True) -> str | None:
         proc = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=REPO, capture_output=True, text=True,
                               encoding="utf-8", errors="replace")
-        return proc.stdout.strip() if proc.returncode == 0 else None
+        if proc.returncode != 0:
+            return None
+        return proc.stdout.strip() if strip else proc.stdout
 
     head = safe_git(["rev-parse", "HEAD"])
     branch = safe_git(["rev-parse", "--abbrev-ref", "HEAD"])
     ext_tree = safe_git(["rev-parse", "HEAD:extensions"])
     demo_tree = safe_git(["rev-parse", "HEAD:demo"])
-    porcelain = safe_git(["status", "--porcelain"]) or ""
-    dirty_lines = [l for l in porcelain.splitlines() if l.strip()]
+    porcelain = safe_git(["status", "--porcelain"], strip=False) or ""
+    dirty_lines = [l.rstrip("\r\n") for l in porcelain.splitlines() if l.strip()]
     docs_exempt_cfg = []
     try:
         docs_exempt_cfg = load_affected_map().get("docs_exempt") or []

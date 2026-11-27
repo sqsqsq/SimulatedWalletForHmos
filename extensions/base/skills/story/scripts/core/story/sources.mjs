@@ -449,12 +449,20 @@ export function materialListProblems(ctx, storyText) {
         const { origin, version } = origins.get(rel);
         if (!rowsOf.has(origin.path)) rowsOf.set(origin.path, []);
         rowsOf.get(origin.path).push(at);
-        const adoptedVers = own && cited.has(origin.source_id) ? [...cited.get(origin.source_id)] : null;
+        const adoptedVers = own && cited.has(origin.source_id) ? [...cited.get(origin.source_id)] : [];
         const allVers = set.versionsBySource?.get(origin.source_id) ?? [];
-        for (const ver of (adoptedVers ?? [version])) {
+        const vers = [...new Set(rel === origin.path ? [version, ...adoptedVers] : [version])];
+        for (const ver of vers) {
           const v = allVers.find(x => x.version === ver);
-          for (const p of [v?.readable?.path, v?.original?.path]) allow(p);
-          for (const dv of draftMatches(set, origin.source_id, ver, adoptedVers ? adoptedKeys : latestKeys, adoptedVers ? adoptedPaths : null)) {
+          const isAdopted = adoptedVers.includes(ver);
+          const vSha = normSha(v?.readable?.sha256 || v?.original?.sha256);
+          if (vSha) readableShas.add(vSha);
+          for (const p of [v?.readable?.path, v?.original?.path]) {
+            if (!p) continue;
+            if (set.current?.has(p) && vSha && shaOf(p) !== vSha) continue;
+            allow(p);
+          }
+          for (const dv of draftMatches(set, origin.source_id, ver, isAdopted ? adoptedKeys : latestKeys, isAdopted ? adoptedPaths : null)) {
             allow(dv.readable.path);
             if (dv.current_sha256) readableShas.add(normSha(dv.current_sha256));
           }

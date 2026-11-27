@@ -348,7 +348,7 @@ function knowledgeRows(projectRoot, read) {
   const judged = knowledgeJudgmentLines(projectRoot, read.blueprint);
   const gaps = (read.blueprint.discovery?.gaps ?? []).filter(g => !['resolved', 'closed'].includes(String(g?.status ?? '').toLowerCase()));
   const events = (read.blueprint.story_details ?? []).filter(d => d?.kind === 'event');
-  return ['', '### 蓝图里的知识判断与未决缺口（定位用，待核）', '',
+  return ['', '### 蓝图里的知识判断（定位用，待核）', '',
     '下面是设计对每份知识的判断与承担对象，适用与不适用都在。核读者应取得的义务与结果在 Story 里有没有落点、不适用的理由与本需求的事实合不合；'
     + '附录核对：本端观察什么、谁能结算、哪些部分尚未定，请指回本轮设计；遇到无法解析的承担对象，指出对应明细；附录要让读者看清哪些义务仍有效（无机器投影时结构检查不签适用性，须核正文是否与蓝图明细/缺口及原件一致）。', '',
     ...(judged.rows.length ? judged.rows : ['蓝图里还没有知识判断。']),

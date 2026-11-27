@@ -397,6 +397,21 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
             self.assertTrue(d4["comparable"], d4)
             self.assertTrue(any("类拆分" in n for n in d4["coverage_notes"]), d4)
 
+            # 5) candidate_identity 保留 git status --porcelain 首列空格，不截断 doc/plan/... 首字符
+            fake_status = " M doc/plan/2.0.7/00-实施方案.md\n?? doc/spec/draft.md\n"
+            real_run = verify.subprocess.run
+
+            def fake_git(cmd, *args, **kwargs):
+                if isinstance(cmd, list) and "status" in cmd and "--porcelain" in cmd:
+                    return verify.subprocess.CompletedProcess(cmd, 0, stdout=fake_status, stderr="")
+                return real_run(cmd, *args, **kwargs)
+
+            with unittest.mock.patch.object(verify.subprocess, "run", side_effect=fake_git):
+                ident = verify.candidate_identity()
+            self.assertTrue(ident["dirty"])
+            self.assertFalse(ident["dirty_tested"], ident)
+            self.assertEqual([], ident["dirty_tested_paths"])
+
 
 class CasesPlanEveryCase(unittest.TestCase):
     def test_jobs_equal_the_number_of_cases(self) -> None:
