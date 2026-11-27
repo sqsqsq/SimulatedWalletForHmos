@@ -1019,7 +1019,7 @@ class APlanUnderAUseCaseAuthority(StageCase):
         self.variant("use-cases.yaml", yaml.safe_dump(written, allow_unicode=True, sort_keys=False))
         moved = self.stage("plan")
         self.assertEqual([["use_cases:refreshed", "linked_acceptance"]], moved["drift"]["items"])
-        self.assertIn("use-cases.yaml 引了验收 AC-999（refreshed），acceptance.yaml 里没有这个编号", moved["gate"])
+        self.assertIn("use-cases.yaml 引了验收 AC-999（refreshed），原生派生验收里没有这个编号", moved["gate"])
 
 
 class TheMaterializedContractIsReused(ChainCase):
@@ -1273,6 +1273,56 @@ class S22PlanAuthorityMissingStopsAndRoutesToDesignOwner(ChainCase):
         self.assertNotIn("先准备范围（没有候选先走原生 prepare-scope", blocked_preview,
                          "权威缺失时不得继续引导冻结范围")
         self.assertEqual(before_bytes, contracts_file.read_bytes(), "阻断时必须保住已有 contracts.yaml 不动")
+
+
+class S05DerivedAcceptanceAndStatPointGuards(ChainCase):
+    """S05 AC04/AC07：无物理 acceptance.yaml 时知识任务指明原生派生验收（不虚构本地文件）；
+    埋点明细归属无法解析（自然语言标签）或落在本 CU 却缺点位表时，Plan 门禁必须阻断而非跳过。"""
+    STEPS = ("freeze",)
+
+    def test_derived_acceptance_task_and_unresolved_or_empty_stat_block_plan_gate(self) -> None:
+        # 1) 无物理 acceptance.yaml 时，plan 知识任务明示原生派生验收而非虚构本地 acceptance.yaml
+        self.assertFalse((self.unit / "acceptance.yaml").exists())
+        proc = subprocess.run(
+            ["node", str(self.root / "doc/extensions/base/hooks/shared/knowledge-task.mjs"),
+             "--project-root", str(self.root), "--feature", CU, "--action", "plan", "--audience", "author"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+        )
+        self.assertEqual(0, proc.returncode, proc.stderr[-800:])
+        self.assertIn("未单独生成物理 `acceptance.yaml`，有效验收来自原生派生", proc.stdout)
+        self.assertIn("不虚构本地 `acceptance.yaml` 路径", proc.stdout)
+
+        # 2) 蓝图埋点明细使用自然语言来源标签作 evidence_refs → Plan 门禁阻断，不得当作无埋点跳过
+        bp_path = self.root / "doc" / "features" / BLUEPRINT / "blueprint" / "component-blueprint.yaml"
+        orig_bp = bp_path.read_bytes()
+        cu_yaml = self.unit / "change-unit.yaml"
+        orig_cu = cu_yaml.read_bytes()
+
+        def replace_bp(old_sub: str, new_sub: str) -> None:
+            bp_text = orig_bp.decode("utf-8")
+            self.assertIn(old_sub, bp_text)
+            old_sha = sha(bp_path)
+            bp_path.write_text(bp_text.replace(old_sub, new_sub, 1), encoding="utf-8")
+            new_sha = sha(bp_path)
+            cu_yaml.write_text(orig_cu.decode("utf-8").replace(old_sha, new_sha), encoding="utf-8")
+
+        replace_bp(f"- {MODULE}\n", "- RR/prd.md#4.2\n")
+        unresolved_out = self.probe(fresh=True)
+        self.assertIn("无法解析为蓝图设计对象稳定地址", unresolved_out["gate"], unresolved_out["gate"])
+        self.assertIn("不能当作无本单位埋点义务跳过", unresolved_out["gate"], unresolved_out["gate"])
+
+        # 3) 蓝图埋点明细归属本 CU 但缺少统计点表（empty）→ Plan 门禁阻断，不得跳过
+        bp_path.write_bytes(orig_bp)
+        cu_yaml.write_bytes(orig_cu)
+        bp_obj = orig_bp.decode("utf-8")
+        old_sha = sha(bp_path)
+        bp_no_tbl = bp_obj.replace("| 统计点 | 业务动作 | 实际适用结果 |", "说明：暂无点位表").replace("| 余额刷新 / 保存结果 | 返回首页 | 成功、拒绝 |", "说明：待补点位")
+        self.assertNotEqual(bp_obj, bp_no_tbl)
+        bp_path.write_text(bp_no_tbl, encoding="utf-8")
+        cu_yaml.write_text(orig_cu.decode("utf-8").replace(old_sha, sha(bp_path)), encoding="utf-8")
+        empty_out = self.probe(fresh=True)
+        self.assertIn("没有统计点", empty_out["gate"], empty_out["gate"])
+        self.assertIn("不能当作已履行跳过", empty_out["gate"], empty_out["gate"])
 
 
 if __name__ == "__main__":

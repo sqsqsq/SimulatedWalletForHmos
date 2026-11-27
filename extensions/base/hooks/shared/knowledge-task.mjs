@@ -323,6 +323,9 @@ function blueprintTask(root, id, action, knowledge) {
   if (checked) gaps.push(...checked.problems.map(p => `${p}——设计作者处理。`));
   const duties = ['设计阶段还没有施工契约；知识的适用性写成蓝图的原生事实，适用规约的义务与模式角色写在承担它的设计对象上，'
     + '施工义务在施工单位的契约中承接。'];
+  if (action !== 'questioning') {
+    duties.push('先查工程已声明什么、真实入口能做什么，再按当前场景沿「触发 → 实体／参数 → 负责方 → 结果 → 恢复 → 验收」落实决定；现态不能证明某次在途写已结束，不能取到的证据留待决。指标来自 PRD/SE，埋点明细用可解析的蓝图设计对象地址承担归属。');
+  }
   if (action === 'design') {
     duties.push('适用条目要求的可观察行为、统计指标与资源义务，在质询之前写成承担它的设计对象上的验收（knowledge_refs 与 must 列同一条目）、'
       + 'must 与真实的事件明细；共享义务可以在共同承担的契约或节点上写一次验收，由实际引用它的施工单位取得，依赖闭包不等于施工责任；'
@@ -339,8 +342,7 @@ function blueprintTask(root, id, action, knowledge) {
     `原生质询范围，逐项唯一覆盖：${round.scopes.map(([ref, kind]) => `\`${ref}\`（${kind}）`).join('、')}。`,
     '每项回：问题、回答、证据、处置（answered_with_evidence / decided_with_authority / open_decision / blocker / not_applicable）、'
       + '责任方、验证去向，以及未决项与处置建议。',
-    '首次质询逐项对照有效需求、人答、最终设计与验收，以及工程里现有的页面与入口证据核源；设计拟删除或收窄材料明示的行为时，'
-      + '先引原句或裁决，写出影响与兼顾做法，依据不足的保持未决。',
+    '首次质询逐项对照有效需求、人答、最终设计与验收，以及工程里现有的页面与入口证据核源；从原件反向走通至少一条关键业务链（触发 → 实体／参数 → 负责方 → 结果 → 恢复 → 验收），核依据本身而不止核几处文字一致；设计拟删除或收窄材料明示的行为时，先引原句或裁决，写出影响与兼顾做法，依据不足的保持未决。',
     '结果未知的恢复须核真实外部端口说明：无查询能力时不强加查询，查询、回调与原请求幂等重送只在合同成立时使用，不把示例流程号或模拟显示串登记成项目事实。',
     '共同验收逐条核：验收是不是可观察、是否能判断，覆盖这项义务的全部实际承担者没有；共享验收写明它覆盖谁，'
       + '不能只凭全蓝图任意处出现同一 knowledge_ref 就判对象已落实；缺验收、不可观察或来源对不上的，写进对应的原生质询项与责任方，不改写蓝图。',
@@ -568,7 +570,18 @@ function featureTask(root, feature, action, supplied, knowledge) {
     } else {
       duties.push(`本阶段没有可读的施工契约（${source?.state ?? '本阶段不读契约'}）${source?.detail ? `：${source.detail}` : ''}。`);
     }
-    const acceptance = f.spec?.acceptance ?? (f.inputs.acceptance?.state === 'resolved' ? f.inputs.acceptance.value ?? null : null);
+    const accInput = f.inputs.acceptance;
+    const acceptance = f.spec?.acceptance ?? (accInput?.state === 'resolved' ? accInput.value ?? null : null);
+    if (action === 'plan') {
+      const hasPhysical = Boolean(f.feature_path && fs.existsSync(path.join(root, ...String(f.feature_path).split('/'), 'acceptance.yaml')));
+      if (hasPhysical) duties.push('本施工单位的有效验收来自物理文件 `acceptance.yaml`（有 `spec.md` 时一并作为本地规格参考）。');
+      else if (acceptance) {
+        const s = accInput?.binding?.source;
+        const from = s ? `${s.kind}${s.artifact ? ` ${s.artifact}` : s.provider_id ? ` ${s.provider_id}` : ''}` : '蓝图派生';
+        const bp = f.identity.kind === 'cu' && f.identity.blueprintId ? `蓝图 \`${f.identity.blueprintId}\`（评审投影 \`blueprint/component-blueprint.review.md\`）` : '蓝图';
+        duties.push(`本施工单位未单独生成物理 \`acceptance.yaml\`，有效验收来自原生派生（${from}，来源 ${bp}，详见原生 resolved acceptance）：引用真实验收编号与蓝图位置，不虚构本地 \`acceptance.yaml\` 路径。`);
+      }
+    }
     stageView = { ...(f.spec ?? {}), contracts, acceptance };
     if (f.identity.kind === 'cu' && action !== 'spec') {
       duties.push(...statDelivery(judged, contracts, acceptance));

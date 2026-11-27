@@ -3315,5 +3315,62 @@ class UpstreamDiagramsAreCarriedWhereTheDesignSays(StoryBuildCase):
         self.assertEqual(1, out.count("- SR §9.1 #1（"), "同一张图给了两遍")
 
 
+class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
+    """S05 AC04：附录机器投影节为空时，不能靠无序列表或裸「不涉及。」前缀绕过结构检查。"""
+
+    DESIGN = {"details": [
+        '  - id: detail-flag\n    kind: configuration\n    title: "示例开关"\n    body: |\n      默认关闭。\n    evidence_refs:\n      - view:logical/node:wallet-balance\n'
+    ]}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.init_audit()
+
+    def test_bullet_list_and_bare_not_applicable_do_not_bypass_empty_event_projection(self) -> None:
+        # 蓝图没有 event 明细时，附录·埋点没有机器区；写列表或裸「不涉及。」都不能放行，写「不涉及：<依据>」才放行
+        base = self.story()
+        needle = "### 埋点\n\n不涉及：本需求不新增埋点。\n"
+        self.assertIn(needle, base)
+        for bad in ("- 待定\n", "不涉及。\n"):
+            with self.subTest(bad=bad.strip()):
+                self.story_path.write_text(
+                    base.replace(needle, f"### 埋点\n\n{bad}", 1),
+                    encoding="utf-8",
+                )
+                code, out = self.check_output()
+                self.assertEqual(1, code, out)
+                self.assertIn("附录·埋点", out)
+                self.assertIn("不能用列表或裸「不涉及」前缀顶替", out)
+        self.story_path.write_text(base, encoding="utf-8")
+        code, out = self.check_output()
+        self.assertEqual(0, code, out)
+
+    def test_s03_frozen_adopted_link_in_material_list_survives_mutable_rr_edit(self) -> None:
+        """S03 AC01/AC06：材料清单指向本轮采用的冻结稿（.backups/local/...）并通过 check；
+        即使后续修改可变阅读稿 RR/prd.md，Story 材料清单与蓝图仍指回实际采用字节。"""
+        manifest = json.loads((self.src / "materials.json").read_text(encoding="utf-8"))
+        rr_alias = next(r for r in manifest["files"] if r["path"] == "RR/prd.md" and "reference" in r)
+        frozen_rel = rr_alias["reference"]["path"]
+        frozen_bytes = (self.root / "doc" / "features" / FEATURE / frozen_rel).read_bytes()
+        # 1) skeleton 的「材料与来源」展示本轮采用固定稿
+        sk_out = self.run_build("skeleton").stdout
+        self.assertIn("本轮采用固定稿", sk_out)
+        self.assertIn(Path(frozen_rel).name, sk_out)
+        # 2) Story 材料清单的「材料」列指向冻结采用稿，check 通过
+        base = self.story()
+        self.assertIn("[prd.md](../RR/prd.md)", base)
+        self.story_path.write_text(
+            base.replace("[prd.md](../RR/prd.md)", f"[{Path(frozen_rel).name}](../{frozen_rel})", 1),
+            encoding="utf-8",
+        )
+        code, out = self.check_output()
+        self.assertEqual(0, code, out)
+        # 3) 修改可变阅读稿 RR/prd.md 后，冻结采用稿字节不变且 Story 仍指向该冻结稿
+        mutable_rr = self.root / "doc" / "features" / FEATURE / "RR" / "prd.md"
+        mutable_rr.write_text("# 被修改后的可变阅读稿\n\n临时草稿改动。\n", encoding="utf-8")
+        self.assertEqual(frozen_bytes, (self.root / "doc" / "features" / FEATURE / frozen_rel).read_bytes())
+        self.assertIn(f"../{frozen_rel}", self.story())
+
+
 if __name__ == "__main__":
     unittest.main()

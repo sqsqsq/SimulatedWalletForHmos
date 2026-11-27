@@ -10,6 +10,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { queryFlowStatus } from './client.mjs';
 
 /**
  * story 前置流程契约（`AR/story-src/story-flow.json`，规则见 rules/init_analysis.md）。
@@ -76,7 +77,7 @@ const FLOW_STATES = ['gathering', 'story_written'];
 const ANSWER_REQUIRED = ['ask_id', 'item_id', 'question', 'options', 'reply', 'at', 'source_ref'];
 const ANSWER_FORBIDDEN = ['target_ref', 'source_revision', 'mapped_by'];
 
-export function flowProblems(featureRoot) {
+export function flowProblems(featureRoot, materials = null) {
   const { exists, flow, error } = readFlow(featureRoot);
   if (!exists) return [];
   if (error) {
@@ -197,15 +198,12 @@ export function flowProblems(featureRoot) {
   if (!FLOW_STATES.includes(String(flow?.status ?? ''))) {
     problems.push(`AR/story-src/story-flow.json：status 是 ${flow?.status ?? '缺失'}，不是 ${FLOW_STATES.join(' / ')} 之一——契约只由 story_flow.py 写入`);
   }
-  // 成文的前置是**本轮材料已确认**：范围与设计由原生蓝图承载，本地只核材料这一道关。
-  const lastRound = rounds[rounds.length - 1];
-  const lastGates = Array.isArray(lastRound?.gates) ? lastRound.gates : [];
-  const confirmed = lastGates.some(d => d?.gate === MATERIAL_GATE && d?.outcome === 'accepted');
-  if (!confirmed) {
-    problems.push(
-      `AR/story-src/story-flow.json：本轮材料还没确认（没有生效的 material_scope 记录），材料没走完就开始成文——${FLOW_FIX}`
-    );
-  }
+  // 成文的前置是材料已确认：统一消费 Python `state.material_confirmed`（经 `status --materials` 投影），
+  // 退出 JS 只看末轮 gates 的重复判定；独立调用缺材料事实时现查同一入口并照实报故障。
+  const status = materials ?? queryFlowStatus(resolveProjectRoot(featureRoot), path.basename(featureRoot), { timeoutMs: 120000, materialsOnly: true, featureDir: featureRoot });
+  if (status?.error) problems.push(`AR/story-src/story-flow.json：读不出材料确认状态（${status.error}）——材料确认以 story_flow.py status --materials 为准，修好后重试`);
+  else if (typeof status?.data?.material_confirmed !== 'boolean') problems.push('AR/story-src/story-flow.json：story_flow.py status --materials 缺少布尔字段 material_confirmed——协议异常，不假定已确认');
+  else if (!status.data.material_confirmed) problems.push(`AR/story-src/story-flow.json：本轮材料还没确认（没有生效的 material_scope 记录），材料没走完就开始成文——${FLOW_FIX}`);
 
   // 当前问法：材料问法沿用原协议；设计问法要有题号与问题，且不写进 gates。
   const askPath = path.join(featureRoot, ...ASK_FILE);
@@ -233,6 +231,14 @@ export function flowProblems(featureRoot) {
     }
   }
   return problems;
+}
+
+/** 独立调用没传材料事实时按需求目录向上找工程根，再查同一 `status --materials`。 */
+function resolveProjectRoot(featureRoot) {
+  for (let i = 0, cur = path.resolve(featureRoot), p = path.dirname(cur); i < 6 && p !== cur; i++, cur = p, p = path.dirname(cur)) {
+    if (fs.existsSync(path.join(p, 'framework.config.json')) || fs.existsSync(path.join(p, '.git'))) return p;
+  }
+  return path.resolve(featureRoot, '..', '..', '..');
 }
 
 /** 读契约。三种结果各自可辨：没有文件 / 读出来了 / 解析失败并带原因。 */

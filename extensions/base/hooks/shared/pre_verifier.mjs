@@ -113,7 +113,9 @@ function statPointTable(projectRoot, feature, inputs) {
   const judged = featureKnowledge(projectRoot, feature, inputs.contracts);
   const design = designStatPoints(judged);
   if (design.state === 'none' || design.state === 'missing') return [`${design.why}：埋点这一项按本阶段原有要求审，不另立缺口。`];
-  if (design.state === 'empty') return ['蓝图的埋点明细里没有统计点表：统计设计结构待补——按设计缺口判，plan 行无从对齐。'];
+  if (design.state === 'unresolved') return ['**埋点归属解析失败（阻塞，不能当作无埋点义务跳过）**：', ...design.problems.map(p => `- ${p}`)];
+  if (design.state === 'external_only') return [design.why, '', ...statDelivery(judged, inputs.contracts, inputs.acceptance), '', '纯外部取数不硬造本端逐点表：核归属方、条件与外部待定边界是否与蓝图及上游来源一致。'];
+  if (design.state === 'empty') return ['**蓝图的埋点明细落在本施工单位却缺统计点表（设计缺口，不能当作已履行跳过）**：', ...design.problems.map(p => `- ${p}`), ...design.details.flatMap(d => d.problems.map(p => `- ${p}`)), '', ...statDelivery(judged, inputs.contracts, inputs.acceptance)];
   const planText = inputs.dir && readTextOrNull(path.join(inputs.dir, 'plan', 'plan.md'));
   if (planText === null || planText === undefined || planText === '') {
     // 没有 plan.md：逐点表的一致性不适用，埋点义务照样逐点审——对着契约方法说明与验收
@@ -125,7 +127,9 @@ function statPointTable(projectRoot, feature, inputs) {
   const byKey = new Map();
   for (const r of plan) byKey.set(pointKey(r.point), [...(byKey.get(pointKey(r.point)) ?? []), r]);
   const consumed = new Set();
+  const shapeIssues = [...design.problems, ...design.details.flatMap(d => d.problems)];
   const rows = [
+    ...(shapeIssues.length ? [...shapeIssues.map(i => `- **设计侧埋点缺口**：${i}`), ''] : []),
     ...(tableIssues.length || extra.length ? [...tableIssues.map(i => `- **表头结构歧义**：${i}`), ...extra, ''] : []),
     '| 埋点明细 | 设计的这一行 | plan 的结果行 |', '|---|---|---|',
   ];

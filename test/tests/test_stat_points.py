@@ -305,6 +305,38 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
     def test_a_detail_outside_this_unit_sends_nothing(self) -> None:
         self.assertEqual([], run("m.statDelivery(design, null, null)", design([detail(refs=("view:runtime/flow:other",))])))
 
+    def test_s05_unresolvable_refs_external_only_and_other_cu_are_distinct(self) -> None:
+        """S05 AC04：区分归属他方 CU、纯外部取数、无法解析的自然语言来源标签（不得当作无义务跳过），并用陌生业务题材（图书借阅）验证。"""
+        # 1) 自然语言来源标签（非有效蓝图设计对象地址）→ unresolved，statDelivery 暴露阻塞缺口
+        bad = design([{"id": "detail-borrow-rate", "kind": "event", "title": "借阅成功率",
+                       "body": "衡量借阅成功比例。\n\n| 统计点 | 动作 |\n|---|---|\n| 借阅提交 | 点击借阅 |",
+                       "evidence_refs": ["RR/prd.md#4.2"]}],
+                     scope=["view:runtime/flow:book-borrow"])
+        bad_res = run("m.designStatPoints(design)", bad)
+        self.assertEqual("unresolved", bad_res["state"], bad_res)
+        self.assertTrue(any("detail-borrow-rate" in p and "RR/prd.md#4.2" in p for p in bad_res["problems"]), bad_res)
+        delivered = "\n".join(run("m.statDelivery(design, null, null)", bad))
+        self.assertIn("归属解析失败", delivered)
+        self.assertIn("detail-borrow-rate", delivered)
+
+        # 2) 合法可解析但属其他 CU → missing 且明确归属其他施工单位
+        other = design([detail(refs=("view:runtime/flow:other-cu",))], scope=["view:runtime/flow:book-borrow"])
+        other["addresses"] = ["view:runtime/flow:book-borrow", "view:runtime/flow:other-cu"]
+        other_res = run("(() => { design.addresses = new Set(design.addresses); return m.designStatPoints(design); })()", other)
+        self.assertEqual("missing", other_res["state"], other_res)
+        self.assertIn("归属其他施工单位", other_res["why"])
+
+        # 3) 合法纯外部取数（无本端统计点）→ external_only，不硬造点位表，仍向作者/审查展示归属与条件
+        ext = design([{"id": "detail-settlement", "kind": "event", "title": "馆际调拨完成率",
+                       "body": "衡量馆际调拨完成率：纯外部取数，由馆际调度服务端在结算完成时统计，无本端统计点。",
+                       "evidence_refs": ["view:runtime/flow:book-borrow"]}],
+                     scope=["view:runtime/flow:book-borrow"])
+        ext_res = run("m.designStatPoints(design)", ext)
+        self.assertEqual("external_only", ext_res["state"], ext_res)
+        self.assertEqual([], ext_res["details"][0]["problems"])
+        ext_delivered = "\n".join(run("m.statDelivery(design, null, null)", ext))
+        self.assertIn("纯外部取数", ext_delivered)
+
 
 if __name__ == "__main__":
     unittest.main()

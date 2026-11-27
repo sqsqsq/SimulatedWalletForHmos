@@ -165,6 +165,42 @@ class TestTheGateChoicesComeFromTheContract(unittest.TestCase):
         self.edit_flow(add_target)
         self.assertTrue(any("target_ref" in p for p in self.problems()))
 
+    def test_s03_followup_round_with_empty_gates_reuses_accepted_confirmation(self) -> None:
+        """S03 AC01：首轮已 accepted，次轮补证后 gates 为空（[accepted], []）时与 Python state.material_confirmed 一致放行；
+        若次轮重新盘出缺口并记 rejected 则阻断。"""
+        def add_empty_round(data):
+            data["rounds"].append({
+                "round": 2, "materials": {"digest": "d2"},
+                "positioning": {"scope_text": "本 AR 承载提交与回执", "sr_related_ars": []},
+                "gates": [],
+            })
+        self.edit_flow(add_empty_round)
+        self.assertEqual([], self.problems())
+
+        def reopen_rejected(data):
+            data["rounds"][1]["gates"].append({
+                "gate": "material_scope", "chosen": "supplied",
+                "options": [{"key": "supplied"}], "outcome": "rejected",
+                "at": "2026-09-13T00:00:00", "by": "human", "ask_id": "a2", "reply": "补一份图",
+            })
+        self.edit_flow(reopen_rejected)
+        problems = self.problems()
+        self.assertTrue(any("本轮材料还没确认" in p for p in problems), problems)
+
+    def test_s03_broken_materials_status_is_reported_not_assumed_confirmed(self) -> None:
+        """S03：显式传入带错误的材料事实响应时，如实报故障，不假定已确认。"""
+        script = (
+            "import {pathToFileURL} from 'node:url';"
+            "const m=await import(pathToFileURL(process.argv[1]).href);"
+            "console.log(JSON.stringify(m.flowProblems(process.argv[2], {data: null, error: 'python status 失败'})));")
+        proc = subprocess.run(
+            [self.node, "--input-type=module", "-e", script, "--",
+             str(self.skill / "scripts" / "core" / "flow" / "check.mjs"), str(self.feature_root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        problems = json.loads(proc.stdout)
+        self.assertTrue(any("python status 失败" in p for p in problems), problems)
+
 
 if __name__ == "__main__":
     unittest.main()

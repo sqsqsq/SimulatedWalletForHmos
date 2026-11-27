@@ -17,6 +17,7 @@ import {
 import { fail } from './context.mjs';
 import { imageLinks } from './language.mjs';
 import { blueprintAddresses, blueprintKnowledge } from '../../../../../hooks/shared/knowledge-application.mjs';
+import { designStatPoints } from '../../../../../hooks/shared/stat-points.mjs';
 import { designSource } from './design-source.mjs';
 import { READERS } from './appendix-readers.mjs';
 
@@ -33,10 +34,10 @@ function projectionOf(contract) {
   return appendixChapter(contract)?.projection?.sections ?? {};
 }
 
-/** 一节正文里写出来的「不涉及」结论（以「不涉及」起头的一行）——它也是结论，评审者要看到；没有返回 null。 */
+/** 一节正文里写出来的「不涉及」结论（须带冒号与具体依据，裸前缀不签适用性）；没有返回 null。 */
 function notApplicableLine(text) {
   return String(text ?? '').split(/\r?\n/).map(l => l.trim())
-    .find(l => /^不涉及\S/.test(l)) ?? null;
+    .find(l => /^(本需求)?不涉及[:：]\s*\S/.test(l)) ?? null;
 }
 
 /** 附录里承载材料清单的那一节的名字（合同数据，本文件不写业务词）。 */
@@ -74,12 +75,14 @@ function appendixZones(ctx, source, gaps = []) {
 function appendixSourceProblems(ctx) {
   const source = designSource(ctx);
   if (source.problems.length) return source.problems;
-  const { problems } = blueprintKnowledge(ctx.projectRoot, source.blueprint);
+  const { problems, addresses } = blueprintKnowledge(ctx.projectRoot, source.blueprint);
+  const stat = designStatPoints({ blueprint: source.blueprint, scope: null, addresses });
   // 投影适配缺口：蓝图里有、章节合同还没有人读写法的结构，并入这份结论
   const gaps = [];
   appendixZones(ctx, source, gaps);
   return [...problems.map(p => `${p}——知识的适用性与共同验收在设计时写进蓝图（实体上的 must、pattern_roles 与 acceptance），`
       + '附录·规约按它写；由设计职责在 component-design 里修订'),
+    ...stat.problems.map(p => `${p}——由设计负责方在蓝图修正后再投影`),
     ...gaps];
 }
 
@@ -204,12 +207,11 @@ export function appendixStructureProblems(ctx, sections, viewOf) {
       const authored = !def || !def.reader && (!(def.h4 ?? []).length || (def.h4 ?? []).some(h => !h.reader));
       const zoned = all.some(l => l.startsWith(ZONE_BEGIN));
       const written = all.some(l => l && !l.startsWith('#') && !l.startsWith(ZONE_BEGIN) && l !== ZONE_END);
-      const rows = all.some(l => l.startsWith('|') || /^[-*+]\s/.test(l) || /^\d+[.)]\s/.test(l));
-      if (authored ? !written && !zoned : !zoned && !rows && !notApplicableLine(body)) {
-        problems.push(`「${appendixDef.title}·${want}」：${authored ? '没有内容' : '没有机器区，也没有「不涉及」结论'}`
+      if (authored ? !written && !zoned : !zoned && !notApplicableLine(body)) {
+        problems.push(`「${appendixDef.title}·${want}」：${authored ? '没有内容' : '没有机器区，也没有「不涉及：<依据>」结论'}`
           + (authored ? '——这一节由作者按蓝图写，段落、表或列表都可以；本需求不涉及时写一行「不涉及：<依据>」'
-            : '——这一节由 `story-build project` 从蓝图投影；投影为空时按业务材料与适用知识判断本需求涉不涉及：'
-              + '涉及而蓝图没设计的回蓝图补设计再投影，确实不涉及写一行以「不涉及」起头的结论与依据'));
+            : '——这一节由 `story-build project` 从蓝图投影；投影为空时不能用列表或裸「不涉及」前缀顶替：'
+              + '涉及而蓝图没设计的回蓝图补设计再投影，确实不涉及写一行「不涉及：<具体依据>」'));
       }
       // 有小节登记的节（技术契约）：小节按合同的节名认，机器区投在同名小节下
       const h4 = (def?.h4 ?? []).map(h => h.title);
