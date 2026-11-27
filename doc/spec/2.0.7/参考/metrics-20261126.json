@@ -1,0 +1,352 @@
+{
+ "generated_at": "2026-11-26T01:55:03",
+ "source": "output/verify 的既有日志；耗时含机器负载，不是受控基准",
+ "scenario_counts": {
+  "affected": 730,
+  "cases": 30,
+  "handback": 170,
+  "failure-modes": 79,
+  "fm-profile": 1,
+  "fm-compare": 1,
+  "full": 33,
+  "assembly": 20
+ },
+ "scenario_minutes": {
+  "affected": 877.0,
+  "cases": 0.0,
+  "handback": 1103.0,
+  "failure-modes": 247.0,
+  "fm-profile": 0.0,
+  "fm-compare": 2.0,
+  "full": 230.0,
+  "assembly": 16.0
+ },
+ "last_affected": "2026-11-24T19:14:42",
+ "recent_handbacks": [
+  {
+   "dir": "20261124-230205-handback",
+   "start": "2026-11-24T23:02:05",
+   "wall_min": 14.6,
+   "full": {
+    "passed": 2266,
+    "skipped": 4,
+    "duration_s": 812.99
+   }
+  },
+  {
+   "dir": "20261125-023207-handback",
+   "start": "2026-11-25T02:32:07",
+   "wall_min": 15.8,
+   "full": {
+    "passed": 2266,
+    "failed": 1,
+    "skipped": 4,
+    "duration_s": 863.72
+   }
+  },
+  {
+   "dir": "20261125-025037-handback",
+   "start": "2026-11-25T02:50:37",
+   "wall_min": 14.5,
+   "full": {
+    "passed": 2266,
+    "skipped": 4,
+    "duration_s": 805.97
+   }
+  },
+  {
+   "dir": "20261125-035442-handback",
+   "start": "2026-11-25T03:54:42",
+   "wall_min": 13.2,
+   "full": {
+    "passed": 2269,
+    "skipped": 4,
+    "duration_s": 725.55
+   }
+  },
+  {
+   "dir": "20261125-052156-handback",
+   "start": "2026-11-25T05:21:56",
+   "wall_min": 11.1,
+   "full": {
+    "passed": 2262,
+    "failed": 11,
+    "skipped": 4,
+    "duration_s": 632.79
+   }
+  },
+  {
+   "dir": "20261125-054336-handback",
+   "start": "2026-11-25T05:43:36",
+   "wall_min": 10.7,
+   "full": {
+    "passed": 2271,
+    "skipped": 4,
+    "duration_s": 606.39
+   }
+  },
+  {
+   "dir": "20261125-190428-handback",
+   "start": "2026-11-25T19:04:28",
+   "wall_min": 13.1,
+   "full": {
+    "passed": 2270,
+    "failed": 3,
+    "skipped": 4,
+    "duration_s": 750.83
+   }
+  },
+  {
+   "dir": "20261125-192119-handback",
+   "start": "2026-11-25T19:21:19",
+   "wall_min": 13.2,
+   "full": {
+    "passed": 2273,
+    "skipped": 4,
+    "duration_s": 751.94
+   }
+  },
+  {
+   "dir": "20261125-223622-handback",
+   "start": "2026-11-25T22:36:22",
+   "wall_min": 13.9,
+   "full": {
+    "passed": 2274,
+    "skipped": 4,
+    "duration_s": 791.06
+   }
+  },
+  {
+   "dir": "20261126-005214-handback",
+   "start": "2026-11-26T00:52:14",
+   "wall_min": 1.0,
+   "full": {}
+  },
+  {
+   "dir": "20261126-005942-handback",
+   "start": "2026-11-26T00:59:42",
+   "wall_min": 15.4,
+   "full": {
+    "passed": 2276,
+    "skipped": 4,
+    "duration_s": 888.25
+   }
+  },
+  {
+   "dir": "20261126-012257-handback",
+   "start": "2026-11-26T01:22:57",
+   "wall_min": 16.4,
+   "full": {
+    "passed": 2276,
+    "skipped": 4,
+    "duration_s": 950.08
+   }
+  }
+ ],
+ "full_history": [
+  {
+   "dir": "20261030-201253-full",
+   "start": "2026-10-30T20:12:53",
+   "full": {
+    "passed": 1967,
+    "failed": 1,
+    "skipped": 2,
+    "duration_s": 560.61
+   }
+  },
+  {
+   "dir": "20261031-001647-full",
+   "start": "2026-10-31T00:16:47",
+   "full": {}
+  },
+  {
+   "dir": "20261104-110345-full",
+   "start": "2026-11-04T11:03:45",
+   "full": {
+    "passed": 2030,
+    "skipped": 2,
+    "duration_s": 599.21
+   }
+  },
+  {
+   "dir": "20261104-114538-full",
+   "start": "2026-11-04T11:45:38",
+   "full": {
+    "passed": 2029,
+    "failed": 1,
+    "skipped": 2,
+    "duration_s": 595.99
+   }
+  },
+  {
+   "dir": "20261104-135550-full",
+   "start": "2026-11-04T13:55:50",
+   "full": {
+    "passed": 2030,
+    "skipped": 2,
+    "duration_s": 434.0
+   }
+  },
+  {
+   "dir": "20261104-185005-full",
+   "start": "2026-11-04T18:50:05",
+   "full": {
+    "passed": 2029,
+    "failed": 1,
+    "skipped": 2,
+    "duration_s": 467.58
+   }
+  },
+  {
+   "dir": "20261104-185758-full",
+   "start": "2026-11-04T18:57:58",
+   "full": {
+    "passed": 2029,
+    "failed": 1,
+    "skipped": 2,
+    "duration_s": 464.97
+   }
+  },
+  {
+   "dir": "20261105-125407-full",
+   "start": "2026-11-05T12:54:07",
+   "full": {
+    "passed": 2039,
+    "skipped": 12,
+    "duration_s": 813.51
+   }
+  },
+  {
+   "dir": "20261108-142130-full",
+   "start": "2026-11-08T14:21:30",
+   "full": {
+    "passed": 2088,
+    "skipped": 2,
+    "duration_s": 489.28
+   }
+  },
+  {
+   "dir": "20261117-212353-full",
+   "start": "2026-11-17T21:23:53",
+   "full": {
+    "passed": 2048,
+    "skipped": 3,
+    "duration_s": 456.36
+   }
+  }
+ ],
+ "days": {
+  "20261117": {
+   "handback": 3,
+   "handback_min": 31.0,
+   "affected": 14,
+   "full": 1
+  },
+  "20261118": {
+   "handback": 3,
+   "handback_min": 18.0,
+   "affected": 62,
+   "full": 0
+  },
+  "20261119": {
+   "handback": 6,
+   "handback_min": 57.0,
+   "affected": 24,
+   "full": 0
+  },
+  "20261120": {
+   "handback": 1,
+   "handback_min": 11.0,
+   "affected": 8,
+   "full": 0
+  },
+  "20261121": {
+   "handback": 4,
+   "handback_min": 51.0,
+   "affected": 10,
+   "full": 0
+  },
+  "20261122": {
+   "handback": 4,
+   "handback_min": 39.0,
+   "affected": 3,
+   "full": 0
+  },
+  "20261123": {
+   "handback": 3,
+   "handback_min": 29.0,
+   "affected": 0,
+   "full": 0
+  },
+  "20261124": {
+   "handback": 7,
+   "handback_min": 100.0,
+   "affected": 15,
+   "full": 0
+  },
+  "20261125": {
+   "handback": 8,
+   "handback_min": 106.0,
+   "affected": 0,
+   "full": 0
+  },
+  "20261126": {
+   "handback": 3,
+   "handback_min": 33.0,
+   "affected": 0,
+   "full": 0
+  }
+ },
+ "slowest_in_latest_full": [
+  {
+   "seconds": 296.25,
+   "phase": "setup",
+   "test": "test/tests/test_blueprint_case_closure.py::TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority::test_observer_tracks_transferred_cu_without_env_and_rejects_identity_mismatch"
+  },
+  {
+   "seconds": 166.38,
+   "phase": "call",
+   "test": "test/tests/test_in_place_adapt_and_distribution.py::S11InPlaceAdaptAndInitHookTests::test_live_framework_init_orchestrator_triggers_docs_post_check_and_bridges"
+  },
+  {
+   "seconds": 151.2,
+   "phase": "setup",
+   "test": "test/tests/test_blueprint_case_closure.py::APlanClosesThroughTheNativeRequest::test_a_missing_stage_output_is_missing_not_backfilled"
+  },
+  {
+   "seconds": 137.87,
+   "phase": "call",
+   "test": "test/tests/test_in_place_adapt_and_distribution.py::S11InPlaceAdaptAndInitHookTests::test_s34_real_205_closure_tree_business_skill_overlay_conflict_and_ignored_draft"
+  },
+  {
+   "seconds": 125.18,
+   "phase": "call",
+   "test": "test/tests/test_in_place_adapt_and_distribution.py::S11InPlaceAdaptAndInitHookTests::test_s31_preserves_capabilities_mcp_actions_and_blocks_modified_or_unknown_legacy_before_write"
+  },
+  {
+   "seconds": 114.53,
+   "phase": "call",
+   "test": "test/tests/test_in_place_adapt_and_distribution.py::S11InPlaceAdaptAndInitHookTests::test_s29_import_preflight_real_205_bindings_inner_hooks_and_standin_file_gate"
+  },
+  {
+   "seconds": 108.29,
+   "phase": "call",
+   "test": "test/tests/test_in_place_adapt_and_distribution.py::S11InPlaceAdaptAndInitHookTests::test_s38_business_bridge_and_legacy_examples_root_and_subproject_protection"
+  },
+  {
+   "seconds": 100.41,
+   "phase": "setup",
+   "test": "test/tests/test_blueprint_case_closure.py::TheRequestChainFromANewlyAcceptedUnit::test_a_single_phase_request_goes_by_its_own_phase"
+  },
+  {
+   "seconds": 96.24,
+   "phase": "call",
+   "test": "test/tests/test_in_place_adapt_and_distribution.py::S11InPlaceAdaptAndInitHookTests::test_s29_real_198_demo_isolated_copy_upgrades_end_to_end"
+  },
+  {
+   "seconds": 88.43,
+   "phase": "call",
+   "test": "test/tests/test_in_place_adapt_and_distribution.py::S11InPlaceAdaptAndInitHookTests::test_s27_s28_legacy_205_first_init_update_preserves_biz_hook_partial_adapters_and_reaches_adapt"
+  }
+ ]
+}
