@@ -1,9 +1,9 @@
-"""make_case_assets.py — 生成 Case 材料的 docx 与线框示意图。
+"""make_case_assets.py — 从可编辑的高保真视觉设计源（visual-sources/*.png）生成 Case 材料的正式 docx。
 
-只用标准库：PNG 手写 IHDR/IDAT/IEND；docx 是 zip + OOXML，只产出
-`import_sources.py` 解析端认得的元素（outlineLvl 标题、普通段、w:tbl 表格、
-a:blip 内嵌图、w:b 粗体）。材料正文以数据结构形式内联在各 build_* 函数里，
-docx 入库后本脚本保留用于再生。
+只用标准库：docx 是 zip + OOXML，只产出 `import_sources.py` 解析端认得的元素
+（outlineLvl 标题、普通段、w:tbl 表格、a:blip 内嵌图、w:b 粗体）。
+2.0.7 S12 起退出旧的等色矩形线框生成路径，改由 `render_case_visuals.py` 从
+`test/cases/<case>/visual-sources/*.html` 渲染实际高保真设计稿 PNG，本脚本直接嵌入并按 PNG 实际宽高计算 OOXML 尺寸。
 
 用法：python make_case_assets.py <car-key-sharing|auto-topup>
 """
@@ -12,204 +12,92 @@ from __future__ import annotations
 import struct
 import sys
 import zipfile
-import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CASES = HERE.parent / "cases"
 
 # ---------------------------------------------------------------------------
-# PNG：RGB 线框示意图（与既有 Case 示意图同水准的色块布局稿）
+# 高保真设计稿源图读取（取代旧等色矩形占位生成路径）
 
 
-def _png(width: int, height: int, painter) -> bytes:
-    rows = [[(246, 247, 249)] * width for _ in range(height)]
-
-    def rect(x0, y0, x1, y1, color, fill=True, border=None):
-        x0, y0 = max(x0, 0), max(y0, 0)
-        x1, y1 = min(x1, width - 1), min(y1, height - 1)
-        for y in range(y0, y1 + 1):
-            for x in range(x0, x1 + 1):
-                edge = x in (x0, x1) or y in (y0, y1)
-                if fill and not edge:
-                    rows[y][x] = color
-                if edge:
-                    rows[y][x] = border or color
-
-    painter(rect)
-    raw = b"".join(b"\x00" + bytes(v for px in row for v in px) for row in rows)
-
-    def chunk(tag: bytes, body: bytes) -> bytes:
-        return (struct.pack(">I", len(body)) + tag + body
-                + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF))
-
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
-            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+def _load_visual(case_id: str, filename: str) -> bytes:
+    """从 test/cases/<case_id>/visual-sources/<filename> 读取已维护的高保真设计稿 PNG。"""
+    path = CASES / case_id / "visual-sources" / filename
+    if not path.is_file():
+        raise SystemExit(
+            f"缺少高保真视觉源图 {path}：先运行 `python test/scripts/render_case_visuals.py {case_id}`"
+        )
+    data = path.read_bytes()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise SystemExit(f"视觉源图不是合法 PNG：{path}")
+    return data
 
 
-GREY = (229, 231, 235)
-BLUE = (219, 234, 254)
-GREEN = (220, 244, 228)
-ORANGE = (254, 237, 213)
-DARK = (31, 41, 55)
-LINE = (203, 208, 216)
+def _png_extent(blob: bytes, max_width_emu: int = 5486400) -> tuple[int, int]:
+    """按 PNG IHDR 真实像素宽高保持纵横比计算 OOXML wp:extent（EMU）。"""
+    width, height = struct.unpack(">II", blob[16:24])
+    if width <= 0 or height <= 0:
+        return max_width_emu, int(max_width_emu * 0.6)
+    cx = min(max_width_emu, width * 6350)
+    cy = int(cx * height / width)
+    return cx, cy
 
 
 def png_share_setup() -> bytes:
-    """分享设置页：联系人 / 权限 / 有效期三段 + 底部发出按钮。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)                       # 顶栏
-        rect(40, 70, 919, 150, BLUE, border=LINE)       # 联系人段
-        rect(40, 170, 470, 260, GREY, border=LINE)      # 权限：全功能
-        rect(489, 170, 919, 260, GREY, border=LINE)     # 权限：仅解闭锁
-        rect(40, 280, 320, 344, GREY, border=LINE)      # 有效期三档
-        rect(340, 280, 620, 344, GREY, border=LINE)
-        rect(640, 280, 919, 344, GREY, border=LINE)
-        rect(40, 366, 919, 398, ORANGE, border=LINE)    # 协议/提示条
-        rect(300, 420, 660, 470, GREEN, border=LINE)    # 发出按钮
-    return _png(960, 500, paint)
+    return _load_visual("car-key-sharing", "share-setup.png")
 
 
 def png_share_manage() -> bytes:
-    """分享管理页：状态卡 + 分享记录列表。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)
-        rect(40, 66, 919, 140, BLUE, border=LINE)       # 车辆与配额状态卡
-        y = 160
-        for color in (GREEN, GREEN, ORANGE, GREY, GREY):
-            rect(40, y, 919, y + 56, color, border=LINE)  # 每条分享一行
-            y += 66
-    return _png(960, 500, paint)
+    return _load_visual("car-key-sharing", "share-manage.png")
 
 
 def png_key_card_detail() -> bytes:
-    """添加后的钥匙卡片详情：权限范围与有效期区。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)
-        rect(200, 70, 760, 190, GREEN, border=LINE)     # 钥匙卡片
-        rect(200, 210, 760, 266, GREY, border=LINE)     # 权限范围行
-        rect(200, 286, 760, 342, GREY, border=LINE)     # 有效期行
-        rect(200, 362, 760, 418, ORANGE, border=LINE)   # 到期提醒说明
-    return _png(960, 460, paint)
+    return _load_visual("car-key-sharing", "key-card-detail.png")
 
 
 def png_accept_page() -> bytes:
-    """被分享人接受页：车辆信息卡 + 权限/有效期说明 + 添加按钮。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)
-        rect(200, 70, 760, 210, BLUE, border=LINE)      # 车辆信息卡
-        rect(200, 230, 760, 286, GREY, border=LINE)     # 权限范围
-        rect(200, 306, 760, 362, GREY, border=LINE)     # 有效期与来自谁
-        rect(320, 396, 640, 452, GREEN, border=LINE)    # 添加到钱包
-    return _png(960, 500, paint)
+    return _load_visual("car-key-sharing", "accept-page.png")
 
 
 def png_topup_detail_entry() -> bytes:
-    """交通卡详情页：卡片 + 余额 + 「自动充值」入口行。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)
-        rect(120, 70, 840, 230, BLUE, border=LINE)      # 卡片
-        rect(120, 250, 840, 306, GREY, border=LINE)     # 余额行
-        rect(120, 326, 840, 382, GREEN, border=LINE)    # 自动充值入口行
-        rect(120, 402, 840, 458, GREY, border=LINE)     # 充值记录行
-    return _png(960, 500, paint)
+    return _load_visual("auto-topup", "detail-entry.png")
 
 
 def png_topup_signup() -> bytes:
-    """签约页：门限单选 + 面额单选 + 协议勾选 + 开启按钮。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)
-        for i in range(4):                              # 门限四档
-            rect(40 + i * 230, 90, 220 + i * 230, 150, GREY, border=LINE)
-        for i in range(3):                              # 面额三档
-            rect(40 + i * 306, 190, 300 + i * 306, 250, GREY, border=LINE)
-        rect(40, 290, 919, 330, ORANGE, border=LINE)    # 协议勾选条
-        rect(300, 380, 660, 440, GREEN, border=LINE)    # 开启按钮
-    return _png(960, 500, paint)
+    return _load_visual("auto-topup", "signup-page.png")
 
 
 def png_topup_verify() -> bytes:
-    """免密验证页：额度说明 + 验证方式 + 确认。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)
-        rect(160, 80, 800, 190, BLUE, border=LINE)      # 免密额度说明
-        rect(160, 210, 800, 266, GREY, border=LINE)     # 验证方式
-        rect(160, 286, 800, 342, GREY, border=LINE)     # 协议链接
-        rect(330, 380, 630, 440, GREEN, border=LINE)    # 确认
-    return _png(960, 500, paint)
+    return _load_visual("auto-topup", "verify-page.png")
 
 
 def png_topup_manage() -> bytes:
-    """管理页：签约状态卡 + 充值记录列表（含一条失败）。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)
-        rect(40, 66, 919, 150, BLUE, border=LINE)       # 当前签约状态
-        y = 172
-        for color in (GREEN, GREEN, ORANGE, GREY):
-            rect(40, y, 919, y + 60, color, border=LINE)
-            y += 70
-    return _png(960, 500, paint)
+    return _load_visual("auto-topup", "manage-page.png")
 
 
 def png_topup_disabled() -> bytes:
-    """停用态：停用横幅 + 失败原因 + 重新签约按钮。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)
-        rect(40, 66, 919, 130, ORANGE, border=LINE)     # 已停用横幅
-        rect(40, 150, 919, 250, GREY, border=LINE)      # 连续三次失败原因
-        rect(320, 300, 640, 360, GREEN, border=LINE)    # 重新签约
-    return _png(960, 420, paint)
+    return _load_visual("auto-topup", "disabled-state.png")
 
 
 def png_topup_signup_v01() -> bytes:
-    """v0.1 的签约页：门限用输入框，已废弃。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)
-        rect(40, 90, 919, 150, GREY, border=LINE)       # 门限输入框
-        rect(40, 170, 919, 230, GREY, border=LINE)      # 面额输入框
-        rect(300, 280, 660, 340, GREY, border=LINE)     # 提交
-    return _png(960, 400, paint)
+    return _load_visual("auto-topup", "signup-page-v0.1.png")
 
 
 def png_topup_signup_small() -> bytes:
-    """同一张签约页的小屏截图，只作适配参考。"""
-    def paint(rect):
-        rect(0, 0, 639, 40, DARK)
-        for i in range(2):
-            rect(30, 70 + i * 80, 609, 130 + i * 80, GREY, border=LINE)
-        rect(30, 240, 609, 280, ORANGE, border=LINE)
-        rect(180, 310, 460, 360, GREEN, border=LINE)
-    return _png(640, 400, paint)
+    return _load_visual("auto-topup", "signup-page-small.png")
 
 
 def png_topup_competitor() -> bytes:
-    """友商方案截图：三步向导式签约，本需求不采用。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, GREY)
-        for i in range(3):
-            rect(60 + i * 300, 90, 300 + i * 300, 330, BLUE, border=LINE)
-    return _png(960, 400, paint)
+    return _load_visual("auto-topup", "competitor-ref.png")
 
 
 def png_topup_ops_console() -> bytes:
-    """运营管理台的开关配置页：属管理台，不属钱包端。"""
-    def paint(rect):
-        rect(0, 0, 959, 60, GREY, border=LINE)          # 管理台导航条
-        rect(0, 60, 220, 499, GREY, border=LINE)        # 左侧菜单
-        rect(250, 90, 919, 150, BLUE, border=LINE)      # 开关行
-        rect(250, 170, 919, 470, GREY, border=LINE)     # 配置表
-    return _png(960, 500, paint)
+    return _load_visual("auto-topup", "ops-console.png")
 
 
 def png_topup_other_feature() -> bytes:
-    """另一单需求的页面：交通卡余额提醒设置页。"""
-    def paint(rect):
-        rect(0, 0, 959, 46, DARK)
-        rect(40, 70, 919, 160, ORANGE, border=LINE)     # 提醒开关
-        rect(40, 180, 919, 260, GREY, border=LINE)      # 提醒时间
-        rect(40, 280, 919, 360, GREY, border=LINE)      # 提醒方式
-    return _png(960, 420, paint)
+    return _load_visual("auto-topup", "balance-alert.png")
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +181,8 @@ def write_docx(path: Path, blocks: list, images: dict[str, bytes]) -> None:
         elif kind == "t":
             body.append(_table(block[1]))
         elif kind == "img":
-            body.append(_image(rid_of[block[1]], block[1]))
+            cx, cy = _png_extent(images[block[1]])
+            body.append(_image(rid_of[block[1]], block[1], cx=cx, cy=cy))
         else:
             raise ValueError(f"未知块类型: {kind}")
     document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
