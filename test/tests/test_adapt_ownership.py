@@ -1055,38 +1055,47 @@ class S08ScriptMigrationAndS09FeedbackThinEntry(AdaptCase):
 
 
     def test_s29_migrates_real_deps_while_ignoring_comment_and_string_examples(self) -> None:
-        """S29：业务脚本含真实相对依赖与注释/字符串/模板字面量中的示意 import 时可正常迁移执行；移走真实依赖则写前报缺件。"""
+        """S29 & S36：AST 解析迁移真实静态依赖及模板插值 import()，忽略注释、字符串与普通对象属性 `{ from: './...' }`；移走真实依赖则写前报缺件且零写入。"""
         scripts = self.adapters / "scripts"
         if scripts.exists():
             shutil.rmtree(scripts)
-        (self.adapters / "init-env.mjs").write_text("globalThis.__S29_INIT = 'REAL_DEP_OK';\n", encoding="utf-8")
+        (self.adapters / "init-env.mjs").write_text("export default 'TPL_IMPORT_OK';\n", encoding="utf-8")
+        (self.adapters / "helper-a.mjs").write_text("export const tag = 'STATIC_OK';\n", encoding="utf-8")
         (self.adapters / "story.js").write_text(
             "// 示例：import './optional-local-example.mjs';\n"
             "/* 备用：require('./ghost-comment.cjs') */\n"
             "const hint = \"import x from './string-example.mjs'; require('./str2.js')\";\n"
             "const tpl = `import './tpl-example.mjs'`;\n"
-            "import './init-env.mjs';\n"
-            "console.log(globalThis.__S29_INIT || 'MISSING');\n",
+            "const cfg = { from: './optional-local-example.mjs' };\n"
+            "import { tag } from './helper-a.mjs';\n"
+            "const msg = `${tag}:${(await import('./init-env.mjs')).default}:${cfg.from}`;\n"
+            "console.log(msg);\n",
             encoding="utf-8",
         )
         (self.adapters / "token.js").write_text("console.log('tok');\n", encoding="utf-8")
         (self.adapters / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
-        self.commit("s29 comment and string examples with real dep")
+        self.commit("s36 ast object property and template interpolation import")
+        want_out = "STATIC_OK:TPL_IMPORT_OK:./optional-local-example.mjs"
         pre = subprocess.run(["node", str(self.adapters / "story.js")], capture_output=True, text=True, encoding="utf-8", timeout=30)
-        self.assertEqual((0, "REAL_DEP_OK"), (pre.returncode, pre.stdout.strip()))
+        self.assertEqual((0, want_out), (pre.returncode, pre.stdout.strip()))
         ok = self.adapt("--apply")
         self.assertEqual(0, ok.returncode, self.out(ok))
-        self.assertTrue((scripts / "init-env.mjs").is_file())
+        self.assertTrue((scripts / "init-env.mjs").is_file(), "模板插值中的真实 import() 依赖未随迁")
+        self.assertTrue((scripts / "helper-a.mjs").is_file(), "静态 ESM import 依赖未随迁")
         (scripts / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
         post = subprocess.run(["node", str(scripts / "story.js")], capture_output=True, text=True, encoding="utf-8", timeout=30)
-        self.assertEqual((0, "REAL_DEP_OK"), (post.returncode, post.stdout.strip()))
+        self.assertEqual((0, want_out), (post.returncode, post.stdout.strip()))
 
-        # 移走真实依赖 → 写前指出缺件且零写入
+        # 移走模板插值里的真实依赖，保留普通对象属性 `{ from: './optional-local-example.mjs' }` → 仅报缺真实依赖且零写入
         shutil.rmtree(scripts)
         (self.adapters / "story.js").write_text(
-            "// import './optional-local-example.mjs';\nimport './missing-real.mjs';\n", encoding="utf-8")
+            "const cfg = { from: './optional-local-example.mjs' };\n"
+            "const msg = `${(await import('./missing-real.mjs')).default}:${cfg.from}`;\n"
+            "console.log(msg);\n",
+            encoding="utf-8",
+        )
         (self.adapters / "token.js").write_text("console.log('tok');\n", encoding="utf-8")
-        self.commit("s29 missing real dep")
+        self.commit("s36 missing real dep in template interpolation")
         snap_before = sorted(p.relative_to(self.adapters).as_posix() for p in self.adapters.rglob("*"))
         bad = self.adapt("--apply")
         self.assertEqual(2, bad.returncode, self.out(bad))

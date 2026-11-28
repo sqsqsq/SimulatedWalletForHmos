@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import {
   copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseYaml, stringifyYaml } from '../../../hooks/shared/yaml.mjs';
@@ -415,19 +416,26 @@ function adapterGap(ad = adaptersStatus()) {
   return `对接层未就位（${ad.standIn ? 'stand-in/' : ''}${ad.status}，${ad.dir} 缺 ${miss.join('、')}）——补齐对接文件并核验`;
 }
 
-/** 词法级提取 JS/ESM 真实静态相对依赖（跳过注释、模板字面量与普通字符串示例）。 */
-const staticRelativeSpecs = (src, toks = [...src.matchAll(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|`(?:\\[\s\S]|[^`\\])*`|(['"])((?:\\[\s\S]|(?!\1)[^\\\r\n])*)\1|\b(?:require|import|from)\b|[.()=]/g)].flatMap(m => (m[1] ? [{ s: m[2] }] : /^(\/\/|\/\*|`)/.test(m[0]) ? [] : [{ k: m[0] }]))) => toks.flatMap((t, i) => ((t.k === 'require' || t.k === 'import') && toks[i - 1]?.k !== '.' && toks[i + 1]?.k === '(' && toks[i + 2]?.s?.startsWith('.') ? [toks[i + 2].s] : (t.k === 'import' || t.k === 'from') && toks[i - 1]?.k !== '.' && toks[i + 1]?.s?.startsWith('.') ? [toks[i + 1].s] : []));
+let tsParser;
+/** 复用目标 framework/harness 的 TypeScript AST 解析器提取真实 JS/ESM 相对模块依赖（含模板插值 import()，忽略普通属性与注释）。 */
+function relativeModuleSpecs(filePath, src) {
+  const ts = (tsParser ??= createRequire(join(TARGET, 'framework', 'harness', 'package.json'))('typescript')), specs = [];
+  const visit = n => { const s = (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) ? n.moduleSpecifier : (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))) ? n.arguments[0] : null; if (s && ts.isStringLiteralLike(s) && s.text.startsWith('.')) specs.push(s.text); ts.forEachChild(n, visit); };
+  return (visit(ts.createSourceFile(filePath, src, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS)), specs);
+}
 
 /** 仅收平铺 adapters/ 中有迁移依据的需求系统脚本组（入口及其本地相对依赖），不波及未知自有文件或 skills/。 */
 function flatAdapterScripts(dir) {
   const seen = new Set(), q = [], badDeps = [], isFile = f => existsSync(f) && lstatSync(f).isFile();
   const add = r => { const n = r.replace(/\\/g, '/').replace(/^\.\//, ''); if (n && !n.startsWith('..') && !/^(?:scripts|skills|node_modules)\//.test(n) && !seen.has(n) && isFile(join(dir, ...n.split('/')))) { seen.add(n); q.push(n); } };
   KNOWN_ADAPTER_SCRIPTS.forEach(add);
-  for (let cur; (cur = q.shift());) if (/\.[cm]?js$/i.test(cur)) for (const spec of staticRelativeSpecs(read(join(dir, ...cur.split('/'))))) {
-    const hit = ['', '.js', '.mjs', '.cjs', '.json', '/index.js', '/index.mjs'].map(e => `${resolve(dirname(join(dir, ...cur.split('/'))), spec)}${e}`).find(isFile);
-    const r = hit ? rel(dir, hit) : null;
-    if (r && !r.startsWith('..') && !/^(?:scripts|skills|node_modules)\//.test(r)) add(r);
-    else badDeps.push(`${ADAPTERS}/${cur} → ${spec}（静态相对依赖无法随脚本组迁入 ${ADAPTER_SCRIPTS}/）`);
+  for (let cur; (cur = q.shift());) if (/\.[cm]?js$/i.test(cur)) {
+    let specs; try { specs = relativeModuleSpecs(cur, read(join(dir, ...cur.split('/')))); } catch (e) { badDeps.push(`${ADAPTERS}/${cur}（依赖解析器不可用：${e.message}）`); continue; }
+    for (const spec of specs) {
+      const hit = ['', '.js', '.mjs', '.cjs', '.json', '/index.js', '/index.mjs'].map(e => `${resolve(dirname(join(dir, ...cur.split('/'))), spec)}${e}`).find(isFile), r = hit ? rel(dir, hit) : null;
+      if (r && !r.startsWith('..') && !/^(?:scripts|skills|node_modules)\//.test(r)) add(r);
+      else badDeps.push(`${ADAPTERS}/${cur} → ${spec}（静态相对依赖无法随脚本组迁入 ${ADAPTER_SCRIPTS}/）`);
+    }
   }
   return { files: [...seen].sort(), badDeps };
 }

@@ -3551,20 +3551,46 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertEqual(1, c_adj, o_adj)
         self.assertIn("local:other-sr@1", o_adj)
 
-        # 3b) S27：字节完全相同的相邻合成稿（同 SHA 但组件登记为 RR + local:other-sr）→ 仍须优先核组件并失败指出缺 local:other-sr@1
+        # 3b) S27 & S34：字节完全相同的相邻合成稿（v1=[RR,AR]，最新 v3=[RR,other-sr]）
+        # 旧固定稿 v1 通过；新固定稿 v3 与当前聚合稿 RR/prd.md 同判失败（均按注册表当前版本核组件，不再靠旧版同 SHA 放行）
         agg_same_bytes = ".backups/local/RR/agg-same-bytes-v3.md"
         (fdir / agg_same_bytes).write_bytes(both_bytes)
+        (fdir / "RR" / "prd.md").write_bytes(both_bytes)
         manifest["drafts"]["RR/prd.md"]["versions"].append(
             {"version": 3, "current_sha256": both_sha, "components": [f"{rr_src['source_id']}@1", "local:other-sr@1"],
              "readable": {"path": agg_same_bytes, "sha256": both_sha}, "generated_at": "2026-11-27T00:00:02Z"}
         )
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 旧固定稿 v1 仍通过
+        self.story_path.write_text(with_table(
+            f"| 合成需求 [agg-both-v1.md](../{agg_both}) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 固定旧版组件完整 |"
+        ), encoding="utf-8")
+        c_v1, o_v1 = self.check_output()
+        self.assertEqual(0, c_v1, o_v1)
+        # 新固定稿 v3 失败并指出缺 local:other-sr@1
         self.story_path.write_text(with_table(
             f"| 等字节异组合成 [agg-same-bytes-v3.md](../{agg_same_bytes}) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 字节相同但组件不同 |"
         ), encoding="utf-8")
         c_eq, o_eq = self.check_output()
         self.assertEqual(1, c_eq, o_eq)
         self.assertIn("local:other-sr@1", o_eq)
+        # 当前聚合稿 RR/prd.md 与最新注册版 v3 同判失败并指出缺 local:other-sr@1
+        self.story_path.write_text(with_table(
+            f"| 当前合成需求 [prd.md](../RR/prd.md) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 当前聚合稿须按最新版核组件 |"
+        ), encoding="utf-8")
+        c_cur_bad, o_cur_bad = self.check_output()
+        self.assertEqual(1, c_cur_bad, o_cur_bad)
+        self.assertIn("local:other-sr@1", o_cur_bad)
+        # 最新注册版 v4 组件与本行齐全时，当前聚合稿 RR/prd.md 通过
+        agg_v4 = ".backups/local/RR/agg-latest-ok-v4.md"
+        (fdir / agg_v4).write_bytes(both_bytes)
+        manifest["drafts"]["RR/prd.md"]["versions"].append(
+            {"version": 4, "current_sha256": both_sha, "components": [f"{rr_src['source_id']}@1", f"{ar_src['source_id']}@1"],
+             "readable": {"path": agg_v4, "sha256": both_sha}, "generated_at": "2026-11-27T00:00:03Z"}
+        )
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        c_cur_ok, o_cur_ok = self.check_output()
+        self.assertEqual(0, c_cur_ok, o_cur_ok)
 
         # 4) S21 R5 & S27：空壳占位（有序列表、HTML 注释、裸「不涉及：」）全被拦截；同文写成有序/无序列表的真实业务待决说明须放行
         self.story_path.write_text(with_table(

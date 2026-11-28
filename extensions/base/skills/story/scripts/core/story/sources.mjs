@@ -463,22 +463,18 @@ export function materialListProblems(ctx, storyText) {
       else if (generated.has(rel) || (srcDir && rel.startsWith(srcDir))) problems.push(`${at}：${rel} 是本轮生成件，不是来源——来源列只收 materials.json 的 origins`);
       else problems.push(`${at}：${rel} 不在本轮来源集合里——来源列只收 materials.json 的 origins（各来源最新版本的原件：需求系统取得、本地提供、会议留存）`);
     }
-    const compOk = (c) => { const sid = c.slice(0, c.lastIndexOf('@')); return own && cited.has(sid) ? adoptedKeys.has(c) : latestKeys.has(c); };
-    const allDraftVersions = Object.entries(set?.drafts ?? {}).flatMap(([targetPath, d]) => (d?.versions ?? []).map(dv => ({ targetPath, dv })));
-    for (const { targetPath, dv } of allDraftVersions) {
-      const comps = dv?.components ?? [];
-      if (!dv?.readable?.path || !comps.length || !comps.every(c => rowKeys.has(c))) continue;
-      if (!(own && adoptedPaths.has(dv.readable.path) || comps.every(compOk))) continue;
-      allow(dv.readable.path);
-      if (dv.current_sha256) { readableShas.add(normSha(dv.current_sha256)); if (shaOf(targetPath) === normSha(dv.current_sha256)) allow(targetPath); }
+    const compOk = c => { const sid = c.slice(0, c.lastIndexOf('@')); return own && cited.has(sid) ? adoptedKeys.has(c) : latestKeys.has(c); };
+    const draftOk = dv => Boolean(dv?.readable?.path && dv.components?.length && dv.components.every(c => rowKeys.has(c)) && ((own && adoptedPaths.has(dv.readable.path)) || dv.components.every(compOk)));
+    const draftByFixed = new Map(), draftLatest = new Map();
+    for (const [targetPath, d] of Object.entries(set?.drafts ?? {})) {
+      const vers = d?.versions ?? [], latest = vers.at(-1);
+      for (const dv of vers) { if (dv?.readable?.path) draftByFixed.set(dv.readable.path, dv); if (draftOk(dv)) allow(dv.readable.path); }
+      if (latest) { draftLatest.set(targetPath, latest); if (draftOk(latest) && (!latest.current_sha256 || shaOf(targetPath) === normSha(latest.current_sha256))) allow(targetPath); }
     }
     for (const l of mat.links) {
-      const rel = resolve(l);
-      const hit = rel && allDraftVersions.find(({ targetPath, dv }) => dv?.readable?.path === rel || (targetPath === rel && dv?.current_sha256 && shaOf(rel) === normSha(dv.current_sha256)));
-      if (rel && (readable.size || rowKeys.size) && !readable.has(rel) && (hit || !(readableShas.size && readableShas.has(shaOf(rel))))) {
-        const missing = hit ? (hit.dv.components ?? []).filter(c => !rowKeys.has(c)) : [];
-        problems.push(`${at}：材料列链到 ${rel}，不是来源列那几份原件的阅读稿${missing.length ? `（合成稿登记组件 ${hit.dv.components.join('、')}，本行来源列缺少 ${missing.join('、')}）` : `（本轮对应版本：${[...readable].join('、') || '无'}）`}`);
-      }
+      const rel = resolve(l), fixedDv = rel && draftByFixed.get(rel), latestDv = rel && !fixedDv ? draftLatest.get(rel) : null, regDv = fixedDv ?? latestDv;
+      const ok = fixedDv ? draftOk(fixedDv) : latestDv ? draftOk(latestDv) && (!latestDv.current_sha256 || shaOf(rel) === normSha(latestDv.current_sha256)) : readable.has(rel) || Boolean(readableShas.size && readableShas.has(shaOf(rel)));
+      if (rel && (readable.size || rowKeys.size) && !ok) problems.push(`${at}：材料列链到 ${rel}，不是来源列那几份原件的阅读稿${regDv && (regDv.components ?? []).some(c => !rowKeys.has(c)) ? `（合成稿登记组件 ${regDv.components.join('、')}，本行来源列缺少 ${regDv.components.filter(c => !rowKeys.has(c)).join('、')}）` : `（本轮对应版本：${[...readable].join('、') || '无'}）`}`);
     }
   });
   for (const [rel, ats] of rowsOf) {
