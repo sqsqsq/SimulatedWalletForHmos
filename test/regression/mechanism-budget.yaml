@@ -522,6 +522,16 @@ packages:
     confirmations:
       - band: ">150%"
         by: "维护设计者 Codex（受用户委托）"
+        date: "2026-11-28"
+        at_ref: "d6cbeaf5"
+        actual_invested_g: 10683
+        confirmed_overrun_g: 112
+        pending_confirmation_g: 14
+        scope: "2.0.7 实投 G486/X355，超初批 G215。本次确认 G112，累计 G201，余 G14。其他版历史另计。"
+        reason: "R=251.4%。原留审 G98 的旧材料、回件和扫描路径退出，认可本轮 G14/X18；S36 未知输入首升仍失效，本轮对应 G14/X6 留审。"
+        source: "doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/评审意见/2026-11-28-022410-d6cbeaf5联合收口复评.md"
+      - band: ">150%"
+        by: "维护设计者 Codex（受用户委托）"
         date: "2026-11-27"
         at_ref: "58410a68"
         actual_invested_g: 10655
