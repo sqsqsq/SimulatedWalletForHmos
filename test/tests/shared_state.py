@@ -114,8 +114,18 @@ def shared_tree(name: str, key: str, build: Callable[[Path], None]) -> Path:
             shutil.rmtree(work, ignore_errors=True)
             build(work)
             (work / ".ready").write_text("", encoding="utf-8")
-            shutil.rmtree(final, ignore_errors=True)
-            os.replace(work, final)
+            for attempt in range(15):
+                shutil.rmtree(final, ignore_errors=True)
+                try:
+                    os.replace(work, final)
+                    break
+                except PermissionError:
+                    if (final / ".ready").is_file():
+                        shutil.rmtree(work, ignore_errors=True)
+                        break
+                    if attempt == 14:
+                        raise
+                    time.sleep(0.2)
         return final
     finally:
         _drop_lock(lock)
