@@ -992,32 +992,18 @@ def _validate_coverage_map(
 DEMO_CONSUMING_LANES = {"full", "assembly", "failure-modes", "cases"}
 #: 必须具备类级覆盖身份证据（timing_file）的 pytest 通道
 CLASS_TRACKED_STEPS = {"full", "affected", "assembly"}
-#: 静态判定测试文件是否直接或经共享装配夹具消费 demo/
-_DEMO_CONSUMPTION_RE = re.compile(
-    r"\bDEMO_ROOT\b|(?:REPO(?:_ROOT)?|ROOT|root|base|project)\s*/\s*[\"']demo[\"']|"
-    r"(?<![A-Za-z0-9_-])demo/|shared_state|designed_fixture|publish_to_demo|"
-    r"run_multi_case|check_framework_drift|STORY_TEST_ASSEMBLY_ROOT|doc/extensions/adapters"
-)
+#: 经显式核实与 demo/ 装配无关的只读测试目标（仅在两次运行证据全部落在此集合或纯无 demo 通道时，demo_tree 差异才可放行；其余一律保守不可比，绝不扫描当前工作区源码猜测）
+VERIFIED_DEMO_INDEPENDENT_TARGETS = frozenset({
+    "test/tools/cli",
+    "test_budget_report.py",
+})
 
 
-def _target_consumes_demo(target: str) -> bool | None:
-    """判定一个覆盖目标（测试文件或目录）是否消费 demo/；找不到文件或无法核实时返回 None（保守闭口）。"""
+def _is_verified_demo_independent(target: str) -> bool:
     norm = _normalize_target_token(target).split("::", 1)[0]
     if not norm:
-        return None
-    if norm == "test/tools/cli" or norm.startswith("test/tools/cli/"):
         return False
-    candidates = [REPO / norm]
-    if not norm.startswith("test/"):
-        candidates.append(REPO / "test" / "tests" / norm)
-    resolved = next((p for p in candidates if p.is_file()), None)
-    if resolved is None:
-        return None
-    try:
-        text = resolved.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    return bool(_DEMO_CONSUMPTION_RE.search(text))
+    return norm in VERIFIED_DEMO_INDEPENDENT_TARGETS or norm.startswith("test/tools/cli/")
 
 
 def _runs_consume_demo(
@@ -1027,7 +1013,11 @@ def _runs_consume_demo(
     run_dir_a: Path,
     run_dir_b: Path,
 ) -> tuple[bool, list[str], bool]:
-    """判断两次运行是否实际消费 demo/：按通道与实际覆盖测试文件共同判定，缺覆盖依据时保守闭口。"""
+    """仅据两次运行已保存的输入身份与覆盖证据判定 demo 依赖：
+    - 涉及 demo 消费通道直接返回需同 demo_tree；
+    - 其余通道（含 affected）须由运行证据给出明确覆盖目标，且全部属于已核实与 demo 无关的目标集合才放行；
+    - 任何含直接/间接 demo 依赖（如经 make_project / 共享夹具消费 demo）或未证实无关的目标，一律保守判不可比（不读当前工作区源码猜测）。
+    """
     if bool(DEMO_CONSUMING_LANES & set(all_names)) or a.get("scenario") in ("full", "handback", "assembly", "failure-modes", "cases"):
         return True, [], False
     steps_a, steps_b = _step_map(a), _step_map(b)
@@ -1047,15 +1037,8 @@ def _runs_consume_demo(
                 targets.add(t)
     if not targets:
         return True, [], True
-    demo_files: list[str] = []
-    unknown = False
-    for t in sorted(targets):
-        verdict = _target_consumes_demo(t)
-        if verdict is True:
-            demo_files.append(t)
-        elif verdict is None:
-            unknown = True
-    return (bool(demo_files) or unknown), demo_files, unknown
+    unverified_demo_targets = [t for t in sorted(targets) if not _is_verified_demo_independent(t)]
+    return bool(unverified_demo_targets), unverified_demo_targets, False
 
 
 def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | None = None) -> dict:

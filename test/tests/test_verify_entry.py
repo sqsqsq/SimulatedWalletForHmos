@@ -437,48 +437,33 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
             cb_only = write_run("cb_only", scenario="affected", cand={**cand_p1, "demo_tree": "d2"}, steps=[cli_step])
             self.assertTrue(verify.compare_runs(str(ca_only), str(cb_only))["comparable"])
 
-            # 4d) S26：affected 选例实际消费 demo（如 test_adapt_ownership.py 读 demo 接收器）→ 只改 demo 树必判不可比；
-            #     确不消费 demo 的 affected 选例（test_budget_report.py）→ 可比；未知测试文件 → 保守不可比。
-            adapt_step = {
-                "name": "affected", "status": "passed", "wall_seconds": 8.0,
-                "argv": ["python", "-m", "pytest", "-q", "test/tests/test_adapt_ownership.py", "-k", "test_s23_feedback_preserves_verbatim_and_blocks_junction_escape"],
-                "counts": {"collected": 1, "passed": 1}, "test_files": ["test/tests/test_adapt_ownership.py"],
-                "timing_file": "affected-classes.json",
-            }
-            ad_a = write_run("ad_a", scenario="affected", cand={**cand_p1, "demo_tree": "demo-A"}, steps=[adapt_step])
-            ad_b = write_run("ad_b", scenario="affected", cand={**cand_p1, "demo_tree": "demo-B"}, steps=[adapt_step])
-            for d in (ad_a, ad_b):
-                (d / "affected-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_adapt_ownership.py::AdaptTest", "tests": 1}]}), encoding="utf-8")
-            d_adapt = verify.compare_runs(str(ad_a), str(ad_b))
-            self.assertFalse(d_adapt["comparable"], d_adapt)
-            self.assertTrue(any("demo 装配树不同" in r and "test_adapt_ownership.py" in r for r in d_adapt["incomparable_reasons"]), d_adapt)
-
-            pure_step = {
-                "name": "affected", "status": "passed", "wall_seconds": 3.0,
-                "argv": ["python", "-m", "pytest", "-q", "test/tests/test_budget_report.py"],
-                "counts": {"collected": 5, "passed": 5}, "test_files": ["test/tests/test_budget_report.py"],
-                "timing_file": "affected-classes.json",
-            }
-            pr_a = write_run("pr_a", scenario="affected", cand={**cand_p1, "demo_tree": "demo-A"}, steps=[pure_step])
-            pr_b = write_run("pr_b", scenario="affected", cand={**cand_p1, "demo_tree": "demo-B"}, steps=[pure_step])
-            for d in (pr_a, pr_b):
-                (d / "affected-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_budget_report.py::BudgetTest", "tests": 5}]}), encoding="utf-8")
-            d_pure = verify.compare_runs(str(pr_a), str(pr_b))
-            self.assertTrue(d_pure["comparable"], d_pure)
-
-            unk_step = {
-                "name": "affected", "status": "passed", "wall_seconds": 2.0,
-                "argv": ["python", "-m", "pytest", "-q", "test/tests/test_nonexistent_s26.py"],
-                "counts": {"collected": 1, "passed": 1}, "test_files": ["test/tests/test_nonexistent_s26.py"],
-                "timing_file": "affected-classes.json",
-            }
-            uk_a = write_run("uk_a", scenario="affected", cand={**cand_p1, "demo_tree": "demo-A"}, steps=[unk_step])
-            uk_b = write_run("uk_b", scenario="affected", cand={**cand_p1, "demo_tree": "demo-B"}, steps=[unk_step])
-            for d in (uk_a, uk_b):
-                (d / "affected-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_nonexistent_s26.py::Ghost", "tests": 1}]}), encoding="utf-8")
-            d_unk = verify.compare_runs(str(uk_a), str(uk_b))
-            self.assertFalse(d_unk["comparable"], d_unk)
-            self.assertTrue(any("缺少可核实的测试文件消费依据" in r for r in d_unk["incomparable_reasons"]), d_unk)
+            # 4d) S26 & S33：不扫描当前工作区源码猜测；demo_tree 不同时，直接消费 demo（test_adapt_ownership.py）、
+            #     经辅助夹具间接消费 demo（test_cu_knowledge_chain.py）与未知目标均保守判不可比；
+            #     仅已核实与 demo 无关的目标（test_budget_report.py、cli-tests）可放行。
+            for label, tf, cls_name, want_comp in (
+                ("direct_demo", "test/tests/test_adapt_ownership.py", "AdaptTest", False),
+                ("indirect_demo_make_project", "test/tests/test_cu_knowledge_chain.py", "CuChainTest", False),
+                ("unknown_target", "test/tests/test_nonexistent_s26.py", "Ghost", False),
+                ("verified_demo_independent", "test/tests/test_budget_report.py", "BudgetTest", True),
+            ):
+                with self.subTest(demo_dep=label):
+                    step_obj = {
+                        "name": "affected", "status": "passed", "wall_seconds": 3.0,
+                        "argv": ["python", "-m", "pytest", "-q", tf],
+                        "counts": {"collected": 1, "passed": 1}, "test_files": [tf],
+                        "timing_file": "affected-classes.json",
+                    }
+                    ra = write_run(f"s33_{label}_a", scenario="affected", cand={**cand_p1, "demo_tree": "demo-A"}, steps=[step_obj])
+                    rb = write_run(f"s33_{label}_b", scenario="affected", cand={**cand_p1, "demo_tree": "demo-B"}, steps=[step_obj])
+                    for d in (ra, rb):
+                        (d / "affected-classes.json").write_text(json.dumps({"classes": [{"class": f"{tf}::{cls_name}", "tests": 1}]}), encoding="utf-8")
+                    diff = verify.compare_runs(str(ra), str(rb))
+                    self.assertEqual(want_comp, diff["comparable"], diff)
+                    if not want_comp:
+                        self.assertTrue(
+                            any("demo 装配树不同" in r and Path(tf).name in r for r in diff["incomparable_reasons"]),
+                            diff,
+                        )
 
             # 5) candidate_identity 保留 git status --porcelain 首列空格，不截断 doc/plan/... 首字符
             fake_status = " M doc/plan/2.0.7/00-实施方案.md\n?? doc/spec/draft.md\n"
