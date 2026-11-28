@@ -2637,6 +2637,79 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
         self.assertEqual("plan", rt["reopened_items"][0]["phase"])
         self.assertEqual("cu1", rt["reopened_items"][0]["target_object"])
 
+    def test_s39_rework_keys_by_phase_object_cleans_flag_separators_and_excludes_generic_reopen(self) -> None:
+        """S39：返工窗口按 (kind, phase, target_object) 分开闭合，shell 分隔符不污染对象名，多门禁复合不误归因，泛化非零退出不充数重开。"""
+        # 1) CU-A 失败(t=0) -> CU-B 通过(t=1m) -> CU-A 通过(t=2m)：CU-A 返工窗口为 2.0 min（不被 CU-B 通过提前闭合）
+        ev_rework = [
+            {"seq": 1, "timestamp": "2026-11-26T06:00:00Z", "type": "tool", "tool_call_id": "a1",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu-a"}},
+            {"seq": 2, "timestamp": "2026-11-26T06:00:05Z", "type": "tool", "tool_call_id": "a1",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "❌ 脚本 Harness 检查未通过 (1 BLOCKER)\n阻断检查失败：contracts_sidecar_missing"},
+            {"seq": 3, "timestamp": "2026-11-26T06:01:00Z", "type": "tool", "tool_call_id": "b1",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu-b"}},
+            {"seq": 4, "timestamp": "2026-11-26T06:01:05Z", "type": "tool", "tool_call_id": "b1",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "verdict=PASS\nblocker_count=0"},
+            {"seq": 5, "timestamp": "2026-11-26T06:02:00Z", "type": "tool", "tool_call_id": "a2",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu-a"}},
+            {"seq": 6, "timestamp": "2026-11-26T06:02:05Z", "type": "tool", "tool_call_id": "a2",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "verdict=PASS\nblocker_count=0"},
+        ]
+        got_rw = self._measure(ev_rework)
+        self.assertEqual(2.0, got_rw["segments"]["whole"]["rework_min"], got_rw["segments"]["whole"])
+
+        # 2) 单条 shell 串起两个 harness-runner（cu-a; 后接 cu-b）：分号不污染 target_object，且多门禁归 unknown 不把 B 失败归给 A
+        ev_multi = [
+            {"seq": 1, "timestamp": "2026-11-26T06:10:00Z", "type": "tool", "tool_call_id": "m1",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu-a; npx ts-node harness-runner.ts --phase plan --feature cu-b"}},
+            {"seq": 2, "timestamp": "2026-11-26T06:10:10Z", "type": "tool", "tool_call_id": "m1",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "verdict=PASS\nblocker_count=0\n❌ 脚本 Harness 检查未通过 (1 BLOCKER)\n阻断检查失败：b_only_err"},
+            {"seq": 3, "timestamp": "2026-11-26T06:11:00Z", "type": "tool", "tool_call_id": "s1",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu-a; echo done"}},
+            {"seq": 4, "timestamp": "2026-11-26T06:11:05Z", "type": "tool", "tool_call_id": "s1",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "verdict=PASS\nblocker_count=0\ndone"},
+        ]
+        got_m = self._measure(ev_multi)
+        by_id = {it["tool_call_id"]: it for it in got_m["native_blockers"]["items"]}
+        self.assertEqual("unknown", by_id["m1"]["status"], by_id["m1"])
+        self.assertEqual("compound_multi_gate_unattributed", by_id["m1"]["reason"])
+        self.assertTrue(by_id["m1"]["multi_gate_compound"])
+        self.assertIsNone(by_id["m1"]["target_object"], "不同对象的多门禁复合不得把 B 失败归给 A")
+        self.assertEqual("cu-a", by_id["s1"]["target_object"], "shell 分号污染了 target_object")
+
+        # 3) 两次无具体问题 ID 的泛化非零退出夹一次通过：不计入 reopened_count，单列 generic_or_unattributed_failures
+        ev_gen = [
+            {"seq": 1, "timestamp": "2026-11-26T06:20:00Z", "type": "tool", "tool_call_id": "g1",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu-g"}},
+            {"seq": 2, "timestamp": "2026-11-26T06:20:05Z", "type": "tool", "tool_call_id": "g1",
+             "tool_name": "pwsh", "tool_status": "completed", "tool_output": "[exit code: 1]"},
+            {"seq": 3, "timestamp": "2026-11-26T06:21:00Z", "type": "tool", "tool_call_id": "g2",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu-g"}},
+            {"seq": 4, "timestamp": "2026-11-26T06:21:05Z", "type": "tool", "tool_call_id": "g2",
+             "tool_name": "pwsh", "tool_status": "completed", "tool_output": "verdict=PASS\nblocker_count=0"},
+            {"seq": 5, "timestamp": "2026-11-26T06:22:00Z", "type": "tool", "tool_call_id": "g3",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu-g"}},
+            {"seq": 6, "timestamp": "2026-11-26T06:22:05Z", "type": "tool", "tool_call_id": "g3",
+             "tool_name": "pwsh", "tool_status": "completed", "tool_output": "[exit code: 1]"},
+        ]
+        got_g = self._measure(ev_gen)
+        rt_g = got_g["native_blockers"]["reopen_tracking"]
+        self.assertEqual(0, rt_g["reopened_count"], rt_g)
+        self.assertEqual(0, rt_g["tracked_problems"], rt_g)
+        self.assertEqual(2, len(rt_g["generic_or_unattributed_failures"]), rt_g)
+
 
 if __name__ == "__main__":
     unittest.main()

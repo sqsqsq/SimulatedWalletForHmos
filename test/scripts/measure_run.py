@@ -480,11 +480,25 @@ def split_at_checkpoint(events: list[dict], run_dir: Path | None) -> int | None:
     return len(events)
 
 
+def _native_gate_segments(request: str) -> list[tuple[str, str]]:
+    """按命令分段提取所有原生门禁段（含同一命令串起两次同种门禁，如两次 harness-runner）。"""
+    out: list[tuple[str, str]] = []
+    for seg in _split_segments(request):
+        s = seg.strip()
+        if not s:
+            continue
+        for kind, pattern in NATIVE_GATE_PATTERNS:
+            if pattern.search(s):
+                out.append((kind, s))
+                break
+    return out
+
+
 def _native_gate_kinds(call: dict) -> list[str]:
     if call["name"] not in SHELL_TOOLS:
         return []
-    req = _request_text(call["start"])
-    return [kind for kind, pattern in NATIVE_GATE_PATTERNS if pattern.search(req)]
+    req = _command_text(call["start"])
+    return [kind for kind, _seg in _native_gate_segments(req)]
 
 
 def _native_gate_kind(call: dict) -> str | None:
@@ -542,14 +556,26 @@ def _classify_native_gate_call(call: dict, call_index: int | None = None) -> dic
     """统一原生门禁判定单真源：输出 passed / confirmed / confirmed_from_partial_output / unknown，
     并分开标注 pending_independent_review、阶段、对象与具体问题身份，供 native_blockers / gate 统计 / segment_metrics 共用。
     """
-    kinds = _native_gate_kinds(call)
-    kind = kinds[0] if kinds else call.get("kind") or "harness"
     req = _command_text(call["start"])
+    gate_segs = _native_gate_segments(req) if call["name"] in SHELL_TOOLS else []
+    kinds = [k for k, _s in gate_segs]
+    kind = kinds[0] if kinds else call.get("kind") or "harness"
     compound = _is_compound_command(req)
-    multi_gate = len(kinds) > 1
-    phase = _flag(req, "phase") or ("blueprint" if kind in ("blueprint_check", "design_prepare")
-                                    else ("change_unit" if kind == "change_unit_check" else None))
-    target_object = _flag(req, "feature") or _flag(req, "blueprint") or _flag(req, "change-unit")
+    multi_gate = len(gate_segs) > 1
+    if multi_gate:
+        seg_phases = {
+            _flag(seg, "phase") or ("blueprint" if gk in ("blueprint_check", "design_prepare")
+                                    else ("change_unit" if gk == "change_unit_check" else None))
+            for gk, seg in gate_segs
+        }
+        seg_objs = {_flag(seg, "feature") or _flag(seg, "blueprint") or _flag(seg, "change-unit") for _gk, seg in gate_segs}
+        phase = next(iter(seg_phases)) if len(seg_phases) == 1 else None
+        target_object = next(iter(seg_objs)) if len(seg_objs) == 1 else None
+    else:
+        seg_src = gate_segs[0][1] if gate_segs else req
+        phase = _flag(seg_src, "phase") or ("blueprint" if kind in ("blueprint_check", "design_prepare")
+                                            else ("change_unit" if kind == "change_unit_check" else None))
+        target_object = _flag(seg_src, "feature") or _flag(seg_src, "blueprint") or _flag(seg_src, "change-unit")
     raw_out = _output_text(call["end"]) if call["end"] is not None else ""
     exits = [int(m.group(1)) for m in EXIT_CODE_RE.finditer(raw_out)]
     exit_code = exits[-1] if exits else None
@@ -567,7 +593,7 @@ def _classify_native_gate_call(call: dict, call_index: int | None = None) -> dic
         or any(a.startswith("run_verifier") for a in next_actions)
         or bool(PENDING_VERIFIER_RE.search(raw_out))
     )
-    if phase is None and pending_items:
+    if phase is None and pending_items and not multi_gate:
         phase = pending_items[0]["phase"]
 
     base = {
@@ -592,6 +618,9 @@ def _classify_native_gate_call(call: dict, call_index: int | None = None) -> dic
         return {**base, "status": "unknown", "reason": "missing_or_conflicting_result"}
     if BACKGROUND_TIMEOUT_RE.search(raw_out):
         return {**base, "status": "unknown", "reason": "shell_background_timeout"}
+    # 同一 shell 调用串联多个原生门禁（含多次同种门禁）：合并输出无法可靠拆绑到单个阶段/对象，保守记 unknown
+    if multi_gate:
+        return {**base, "status": "unknown", "reason": "compound_multi_gate_unattributed"}
 
     has_fail_verdict = ("FAIL" in verdicts) or any(b > 0 for b in blockers) or bool(banner_fail_counts)
     has_structured_blocker = bool(STRUCTURED_BLOCKER_RE.search(raw_out)) or bool(problems)
@@ -601,7 +630,7 @@ def _classify_native_gate_call(call: dict, call_index: int | None = None) -> dic
     )
     nonzero = (exit_code is not None and exit_code != 0) or (tool_status not in SUCCESS_STATUSES)
 
-    # 明确原生阻断证据（优先于单次普通报错；若同命令串了多个不同门禁且没有门禁专属 FAIL/结构化签名，仍归 unknown）
+    # 明确原生阻断证据（优先于单次普通报错）
     if has_fail_verdict or has_structured_blocker:
         return {
             **base,
@@ -627,8 +656,6 @@ def _classify_native_gate_call(call: dict, call_index: int | None = None) -> dic
         return {**base, "status": "unknown", "reason": "compound_nonzero_unattributed"}
     if call["shortened"]:
         return {**base, "status": "unknown", "reason": "truncated_without_blocker_signature"}
-    if multi_gate:
-        return {**base, "status": "unknown", "reason": "multi_gate_unattributed"}
     return {
         **base,
         "status": "passed",
@@ -638,15 +665,16 @@ def _classify_native_gate_call(call: dict, call_index: int | None = None) -> dic
 
 def _analyze_native_blockers(calls: list[dict]) -> dict:
     """按统一原生判定汇总所有原生门禁调用：分列 confirmed / passed(+pending_independent_review) / unknown，
-    并按 (phase, target_object, problem) 追踪同一具体问题是否解决后重开。
+    并仅对具名具体问题按 (phase, target_object, problem) 追踪重开；无具体问题 ID 的泛化失败单列，不充数重开。
     """
     items: list[dict] = []
     by_kind: Counter[str] = Counter()
     passed_count = 0
     pending_review_count = 0
     unknown_count = 0
-    # 按 (phase, target_object, problem) 追踪重开
+    # 仅按 (phase, target_object, concrete_problem) 追踪重开
     problem_state: dict[tuple[str, str, str], dict] = {}
+    generic_failures: list[dict] = []
 
     for idx, call in enumerate(calls):
         if _native_gate_kind(call) is None:
@@ -658,7 +686,16 @@ def _analyze_native_blockers(calls: list[dict]) -> dict:
         obj_key = verdict["target_object"] or "unknown_object"
         if st in ("confirmed", "confirmed_from_partial_output"):
             by_kind[verdict["kind"]] += 1
-            for prob in verdict["problems"] or [verdict["reason"]]:
+            if not verdict["problems"]:
+                generic_failures.append({
+                    "call_index": idx,
+                    "tool_call_id": verdict["tool_call_id"],
+                    "kind": verdict["kind"],
+                    "phase": phase_key,
+                    "target_object": obj_key,
+                    "reason": verdict["reason"],
+                })
+            for prob in verdict["problems"]:
                 pkey = (phase_key, obj_key, prob)
                 rec = problem_state.get(pkey)
                 if rec is None:
@@ -707,6 +744,7 @@ def _analyze_native_blockers(calls: list[dict]) -> dict:
             "unresolved_count": len(unresolved_items),
             "reopened_items": reopened_items,
             "problems": list(problem_state.values()),
+            "generic_or_unattributed_failures": generic_failures,
         },
     }
 
@@ -733,9 +771,9 @@ BODY_PART_RE = re.compile(r"^- 下面是：(全文|前言与(上篇|下篇))", r
 
 
 def _flag(request: str, name: str) -> str | None:
-    """命令里 `--name value` 或 `--name=value` 的值：不加引号、单引号、双引号三种写法都认，去掉外层引号、保留引号里的空格；
-    没出现、空值或引号没闭合时是 None（判不了），不猜默认值，也不执行或展开命令。"""
-    m = re.search(rf"--{name}(?:=|\s+)(?:'([^']*)'|\"([^\"]*)\"|([^\s'\"]+))", request)
+    """命令里 `--name value` 或 `--name=value` 的值：不加引号、单引号、双引号三种写法都认，去掉外层引号、保留引号里的空格，
+    不加引号时遇 shell 分隔符（`;`/`&`/`|` 等）即止；没出现、空值或引号没闭合时是 None（判不了），不猜默认值。"""
+    m = re.search(rf"--{name}(?:=|\s+)(?:'([^']*)'|\"([^\"]*)\"|([^\s'\";&|()<>]+))", request)
     value = next((g for g in m.groups() if g is not None), None) if m else None
     return value or None
 
@@ -821,7 +859,7 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
     intervals = [(_ts(call["start"].get("timestamp")), _ts((call["end"] or {}).get("timestamp")))
                  for call in mine if call["end"] is not None]
     first = {"harness": None, "story_register": None}
-    failing_since: dict[str, datetime] = {}
+    failing_since: dict[tuple[str, str, str], datetime] = {}
     rework_intervals: list[tuple[datetime, datetime]] = []
     pending_independent_review_rounds = 0
     comparable = False  # 有没有可判的门禁/登记结果：没有时返修是未知，不是「没返修」
@@ -842,6 +880,7 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
             fails = len(verdict["problems"])
             if first[kind] is None:
                 first[kind] = {"fail_count": fails, "status": status}
+            win_key = (kind, verdict["phase"] or "unknown_phase", verdict["target_object"] or "unknown_object")
         else:
             output = _result(call)
             if output is None:
@@ -853,10 +892,11 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
             if first[kind] is None:
                 first[kind] = {"fail_count": fails, "status": status}
             passed = not fails and status in SUCCESS_STATUSES
-        if not passed and kind not in failing_since and ts:
-            failing_since[kind] = ts
-        elif passed and kind in failing_since and ts:
-            rework_intervals.append((failing_since.pop(kind), ts))
+            win_key = (kind, "story", _flag(_command_text(call["start"]), "feature") or "unknown_object")
+        if not passed and win_key not in failing_since and ts:
+            failing_since[win_key] = ts
+        elif passed and win_key in failing_since and ts:
+            rework_intervals.append((failing_since.pop(win_key), ts))
     rework = _union_seconds(rework_intervals)
     if rework is None and comparable:
         rework = 0.0  # 有可判结果、没有未过→通过的窗口：这才是「没返修」
