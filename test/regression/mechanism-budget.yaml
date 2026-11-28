@@ -512,12 +512,34 @@ packages:
         planned_retirement_x: 282
         cumulative_version_estimate: {G: 271, X: 282}
         opening_package_invested: {G: 10197, X: 8792}
+        # 11-27 设计者复评 30bded8e：本版已实投 G306/X178，endpoint G267/X139；已超初批 G35 暂不整体追认。
+        # 已证能力和 S20–S25 分配见本版 01-预算与退场.md，原分母、控制线保持。
         opening_release_endpoint: {G: 7207, X: 5802}
         previous_release_control_g: 5306
         batches: {"01": {G: 0, X: 0}, "02": {G: 132, X: 131}, "03": {G: 74, X: 82}, "04": {G: 65, X: 69}, "05": {G: 0, X: 0}, "06": {G: 0, X: 0}}
         scope: "批准 Plan 修订 1 全部六批，强化交接；S01–S13 按依赖并行，冻结后才进入真实窗口，两个初段均通过才运行同会话 update。实际投入与退出按交回复评。"
         source: "doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/01-预算与退场.md"
     confirmations:
+      - band: ">150%"
+        by: "维护设计者 Codex（受用户委托）"
+        date: "2026-11-27"
+        at_ref: "58410a68"
+        actual_invested_g: 10655
+        confirmed_overrun_g: 14
+        pending_confirmation_g: 98
+        scope: "2.0.7 实投 G458/X331，对照 G271 超 G187；本次确认 G14，累计确认 G89，余 G98 随实际替换复核。"
+        reason: "R=250.7%。本轮 G20/X23 中确认附录、冻结事实送达 G6/X3，并释放上轮对应 G8/X9。来源、回件、迁移仍欠实际退出。"
+        source: "doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/评审意见/2026-11-27-235509-58410a68联合返修与冻结复评.md"
+      - band: ">150%"
+        by: "维护设计者 Codex（受用户委托）"
+        date: "2026-11-27"
+        at_ref: "b95aee50"
+        actual_invested_g: 10635
+        confirmed_overrun_g: 75
+        pending_confirmation_g: 92
+        scope: "2.0.7 实投 G438/X308；相对原批 G271 多 G167，本次确认 G75，G92 留审。其他版历史另计。"
+        reason: "R=250.2%。本轮 G132/X130，认可 G75/X75；合成稿、迁移、附录与读者、空回件四项合计 G57/X55 退修。上次 G35 保留。"
+        source: "doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/评审意见/2026-11-27-205719-b95aee50联合返修与冻结复评.md"
       - band: ">150%"
         by: "维护设计者 Codex（受用户委托）"
         date: "2026-11-26"
