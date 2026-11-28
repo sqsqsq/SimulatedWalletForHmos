@@ -2224,3 +2224,80 @@ class TheTestedObjectIsComparedWithItsOwnBaseline(unittest.TestCase):
         self.assertTrue(got["checked"])
         self.assertFalse(got["clean"])
         self.assertEqual(["manifest.yaml"], [c["path"] for c in got["case_mechanism"]["c"]["changed"]])
+
+
+class S11CleanDemoCopyAndCaseIsolationTest(unittest.TestCase):
+    """S11：模板复制过滤历史报告/锁/备份且不误伤业务同名 state 目录；剥离旧宿主 adapter 与视觉缓存；Case 自建无父起跑仓。"""
+
+    def test_copy_excludes_reports_locks_backups_keeps_business_state_and_strips_vision_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "demo"
+            dst = Path(tmp) / "tpl"
+            files = {
+                "framework/harness/reports/.gitkeep": "",
+                "framework/harness/reports/_global/catalog/summary.json": "{\"old\":true}",
+                "framework/harness/state/.gitkeep": "",
+                "framework/harness/state/.current-phase.json": "{\"phase\":\"plan\"}",
+                "framework/harness/trace/trace.schema.json": "{}",
+                "framework/harness/trace/stale-trace.json": "{}",
+                "doc/usage.json": "{\"entries\":[]}",
+                "doc/usage.json.lock": "stale-lock",
+                "doc/.usage.json.123.tmp": "tmp",
+                ".framework-backup/old.md": "backup",
+                "02-Feature/WalletMain/state/CardState.ets": "export class CardState {}",
+                "framework.local.json": json.dumps({
+                    "agent_adapter": "opencode",
+                    "vision": {"canary": {"adapter": "opencode", "verdict": "tool_read"}},
+                    "toolchain": {"devEcoStudio": {"installPath": "E:/Tools/DevEco Studio"}},
+                }),
+            }
+            for rel, body in files.items():
+                p = src / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding="utf-8")
+            copied = set(run_multi_case._copy_workspace_tree(src, dst))
+            self.assertIn("framework/harness/reports/.gitkeep", copied)
+            self.assertIn("framework/harness/state/.gitkeep", copied)
+            self.assertIn("framework/harness/trace/trace.schema.json", copied)
+            self.assertIn("02-Feature/WalletMain/state/CardState.ets", copied)
+            self.assertIn("doc/usage.json", copied)
+            for forbidden in (
+                "framework/harness/reports/_global/catalog/summary.json",
+                "framework/harness/state/.current-phase.json",
+                "framework/harness/trace/stale-trace.json",
+                "doc/usage.json.lock",
+                "doc/.usage.json.123.tmp",
+                ".framework-backup/old.md",
+            ):
+                self.assertNotIn(forbidden, copied)
+                self.assertFalse((dst / forbidden).exists())
+            stripped = run_multi_case.strip_local_runtime_identity(dst)
+            self.assertEqual(["framework.local.json:agent_adapter", "framework.local.json:vision"], stripped)
+            local = json.loads((dst / "framework.local.json").read_text(encoding="utf-8"))
+            self.assertNotIn("agent_adapter", local)
+            self.assertNotIn("vision", local)
+            self.assertEqual("E:/Tools/DevEco Studio", local["toolchain"]["devEcoStudio"]["installPath"])
+
+    def test_copy_rejects_gitfile_and_ensure_case_git_ignores_outer_git_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / ".git").write_text("gitdir: ../outer/.git\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                run_multi_case._copy_workspace_tree(src, Path(tmp) / "dst")
+            ws = Path(tmp) / "case-ws"
+            ws.mkdir()
+            (ws / "framework.config.json").write_text("{}\n", encoding="utf-8")
+            bundle = Path(tmp) / "bundle"
+            bundle.mkdir()
+            suite = {"bundle_root": str(bundle)}
+            case = {"case": "c1", "feature": "AR1", "workspace": str(ws), "case_seeded": []}
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(Path(tmp) / "fake.git"), "GIT_WORK_TREE": str(tmp)}):
+                res = run_multi_case.ensure_case_git(suite, case)
+            self.assertEqual("ready", res["status"], res)
+            cnt = subprocess.run(["git", "-C", str(ws), "rev-list", "--all", "--count"], capture_output=True, text=True)
+            self.assertEqual("1", cnt.stdout.strip())
+            parents = subprocess.run(["git", "-C", str(ws), "rev-list", "--parents", "-n", "1", "HEAD"], capture_output=True, text=True)
+            self.assertEqual(1, len(parents.stdout.strip().split()), "起跑提交不应有父提交")
+            remotes = subprocess.run(["git", "-C", str(ws), "remote"], capture_output=True, text=True)
+            self.assertEqual("", remotes.stdout.strip())

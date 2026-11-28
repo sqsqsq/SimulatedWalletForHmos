@@ -127,14 +127,27 @@ WORKSPACE_EXCLUDED_DIR_NAMES = {
 }
 #: 维护域的顶层目录：出现在 demo 顶层说明维护材料混进了消费工程，装配直接停，不靠复制时跳过。
 MAINTENANCE_TOP_LEVEL = frozenset({".git", "output", "test", "tools", "scratch", ".bak"})
-#: 按**路径**排除：真实需求不得进被测侧（Case 的需求由播种放入）。
-WORKSPACE_EXCLUDED_DIRS = {"doc/features"}
-# 按**路径**排除的运行态目录：新 workspace 不能带上一轮的阶段状态，否则起跑点不干净。
-# 不用裸目录名排除（曾用 "state"）——裸名会连带误伤任何叫 state 的产品源码目录，
-# 而且会把该目录里**发布件声明的占位文件**一起丢掉，触发 framework_integrity「缺失」。
-WORKSPACE_STATEFUL_DIRS = {"framework/harness/state"}
-# 上述目录里仍须保留的文件：发布清单声明了它们，丢了就会被判 framework 漂移。
-WORKSPACE_STATEFUL_KEEP = {".gitkeep"}
+#: 按**路径**排除：真实需求、备份与编译缓存不得进被测侧（Case 的需求由播种放入；不按裸目录名排除 state/tests）。
+WORKSPACE_EXCLUDED_DIRS = {
+    "doc/features", ".framework-backup", "framework/harness/dist",
+    "doc/catalog-staging", "doc/glossary-staging",
+}
+#: 按**路径**排除的本机运行锁与阶段暂存文件（防止活动锁/上次决策缓存进入模板和 Case）。
+WORKSPACE_EXCLUDED_FILES = {
+    "doc/usage.json.lock",
+    "framework/harness/decision.json",
+    "framework/harness/context.json",
+    "framework/harness/init-decision.json",
+    "framework/harness/init-context.json",
+}
+# 按**路径**排除的运行态目录：新 workspace 不能带上一轮的阶段状态、历史报告或 trace，
+# 同时保留发布清单声明的占位/模板文件，避免触发 framework_integrity「缺失」。
+WORKSPACE_STATEFUL_KEEP = {
+    "framework/harness/state": {".gitkeep"},
+    "framework/harness/reports": {".gitkeep"},
+    "framework/harness/trace": {"trace.schema.json", "gap-notes.template.md"},
+}
+WORKSPACE_STATEFUL_DIRS = set(WORKSPACE_STATEFUL_KEEP)
 #: 工作区里任何一层都不许有的目录（仓库元数据）；维护域目录只核工作区顶层
 WORKSPACE_FORBIDDEN_RUNTIME_DIR_NAMES = {".git"}
 
@@ -192,19 +205,25 @@ def _copy_workspace_tree(source: Path, destination: Path) -> list[str]:
     def visit(current: Path, target: Path) -> None:
         target.mkdir(parents=True, exist_ok=True)
         for child in sorted(current.iterdir(), key=lambda item: item.name):
-            if child.is_symlink():
-                raise SystemExit(f"[multi] 工作区拒绝软链接: {child}")
+            if child.is_symlink() or child.is_junction():
+                raise SystemExit(f"[multi] 工作区拒绝软链接或目录联接: {child}")
+            if child.is_file() and child.name.casefold() == ".git":
+                raise SystemExit(f"[multi] 工作区拒绝指向别仓的 .git 文件: {child}")
             if child.is_dir() and child.name in WORKSPACE_EXCLUDED_DIR_NAMES:
                 continue
             relative = child.relative_to(source).as_posix()
             if child.is_dir() and relative in WORKSPACE_EXCLUDED_DIRS:
                 continue
+            if child.is_file() and (relative in WORKSPACE_EXCLUDED_FILES
+                                    or (relative.startswith("doc/.usage.json.") and relative.endswith(".tmp"))):
+                continue
             if child.is_dir() and relative in WORKSPACE_STATEFUL_DIRS:
-                # 目录本身要建（发布清单声明它存在），内容不带过来，只留占位文件
+                # 目录本身要建（发布清单声明它存在），历史运行内容不带过来，只留发布清单声明的占位/模板文件
+                keep_names = WORKSPACE_STATEFUL_KEEP[relative]
                 keep_target = target / child.name
                 keep_target.mkdir(parents=True, exist_ok=True)
                 for keeper in sorted(child.iterdir(), key=lambda item: item.name):
-                    if keeper.is_file() and keeper.name in WORKSPACE_STATEFUL_KEEP:
+                    if keeper.is_file() and not keeper.is_symlink() and keeper.name in keep_names:
                         shutil.copy2(keeper, keep_target / keeper.name)
                         copied.append(keeper.relative_to(source).as_posix())
                 continue
@@ -617,10 +636,14 @@ def strip_local_runtime_identity(template: Path) -> list[str]:
     if not local_path.is_file():
         return stripped
     local_config = read_json(local_path, {}) or {}
-    if "agent_adapter" in local_config:
-        local_config.pop("agent_adapter")
+    changed = False
+    for key in ("agent_adapter", "vision"):
+        if key in local_config:
+            local_config.pop(key)
+            stripped.append(f"framework.local.json:{key}")
+            changed = True
+    if changed:
         write_json(local_path, local_config)
-        stripped.append("framework.local.json:agent_adapter")
     return stripped
 
 
@@ -906,8 +929,13 @@ CASE_GIT_IDENTITY = ("-c", "user.name=story-suite", "-c", "user.email=story-suit
                      "-c", "commit.gpgsign=false")
 
 
-def _git(workspace: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=str(workspace), capture_output=True, text=True,
+def _git(workspace: Path, *args: str, ceiling: bool = True) -> subprocess.CompletedProcess[str]:
+    clean_env = {k: v for k, v in os.environ.items()
+                 if k.upper() not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                                      "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")}
+    if ceiling:
+        clean_env["GIT_CEILING_DIRECTORIES"] = str(workspace.parent)
+    return subprocess.run(["git", *args], cwd=str(workspace), env=clean_env, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", check=False)
 
 
@@ -948,7 +976,7 @@ def ensure_case_git(suite: dict[str, Any], case: dict[str, Any]) -> dict[str, An
         elif (workspace / ".git").exists():
             problem = "Case 根已有 .git，不是本次装配建的"
         else:
-            inherited = _git(workspace, "rev-parse", "--show-toplevel")
+            inherited = _git(workspace, "rev-parse", "--show-toplevel", ceiling=False)
             result["inherited_toplevel"] = inherited.stdout.strip() if inherited.returncode == 0 else None
             for name, args in (("init", ("init", "-q")), ("add", ("add", "-A")),
                                ("commit", (*CASE_GIT_IDENTITY, "commit", "-q", "--no-verify",

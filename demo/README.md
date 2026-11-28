@@ -15,7 +15,7 @@
 git submodule update --init --recursive
 ```
 
-在 AI agent 中接入或更新 framework 配置：执行 **`/framework-init`**（或阅读 [framework/skills/00-framework-init/SKILL.md](framework/skills/00-framework-init/SKILL.md)）。
+在 AI agent 中接入或更新 framework 配置：执行 **`/framework-init`**（或阅读 [framework/skills/project/framework-init/SKILL.md](framework/skills/project/framework-init/SKILL.md)）。
 
 ---
 
