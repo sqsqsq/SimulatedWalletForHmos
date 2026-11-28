@@ -45,7 +45,7 @@
 
   | Story 中的链接 | 性质 | 仓内权威输入 | 版本或摘要 | 派生方式 |
   |---|---|---|---|---|
-  | `../inbox/数字车钥匙分享.docx` | 原件：补料，产品需求说明 | [supplements/数字车钥匙分享.docx](../../cases/car-key-sharing/supplements/数字车钥匙分享.docx) | v0.4，`86c1ba7ca6579951` | —— |
+  | `../inbox/数字车钥匙分享.docx` | 原件：补料，产品需求说明 | [supplements/数字车钥匙分享.docx](../../cases/car-key-sharing/supplements/数字车钥匙分享.docx) | v0.4，`ff836abe7b0dba80` | —— |
   | `../RR/prd.md` | 导入阅读稿 | 同上一行的产品原件 | `08191c0b44384c12` | 补料交齐后 `import_sources.py --feature ISSUE-206` 按产品需求分类导入：docx 转成正文，图抽到 `assets/` |
   | `../SR/design.md` | 原件：车云同事放进需求目录的系统设计 | [workspace/SR/design.md](../../cases/car-key-sharing/workspace/SR/design.md) | `68ff916dff8a6b00` | —— |
   | `design.md` | 运行中写出的开发需求提取件；Case 与金样都不归档这份文件 | [workspace/AR/detail.json](../../cases/car-key-sharing/workspace/AR/detail.json)（本地问题单登记） | `cb653fff6d3367be` | story 初析读问题单与已交材料、确认整单承载后写出 |

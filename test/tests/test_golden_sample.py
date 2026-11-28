@@ -26,7 +26,7 @@ GOLDEN = REPO_ROOT / "test" / "golden"
 #: 从 `../../../../../test/cases/` 改为 `../../cases/`，只改这一处路径，指纹随之重算。
 #: 2026-10-20 阅读槽展示接线：两份 Story 与两份 README 按 P4 集中复核 §3 认可的差异重登（Story 移出指路句、
 #: 放空阅读槽；README 给独立阅读入口与旧验证记录口径），其余文件身份不变。
-#: 2026-11-27 2.0.7 S12/S31：正式 Case 三份 .docx 视觉素材升级与权限/标牌校准（可编辑 HTML 单真源），两份 README 来源对照表仅刷新对应 3 条 .docx 摘要，所有金样正本正文与图身份不变。
+#: 2026-11-27 2.0.7 S12/S31/S38：正式 Case 三份 .docx 视觉素材升级与权限/标牌/分享设置提示校准（可编辑 HTML 单真源），两份 README 来源对照表仅刷新对应 .docx 摘要，所有金样正本正文与图身份不变。
 REGISTRY = {
     "auto-topup/AR/figures/auto-topup-recovery-boundary.svg": "c49a33b258870a63",
     "auto-topup/AR/review.md": "b5a414978bcb812a",
@@ -48,7 +48,7 @@ REGISTRY = {
     "car-key-sharing/AR/story-src/figures/fig-d087d97f.mmd": "0b4e7f9fa87f45bc",
     "car-key-sharing/AR/story.md": "2f6bf7bfe203e371",
     "car-key-sharing/plan/plan.md": "383c599fda4993e4",
-    "car-key-sharing/README.md": "9fd34cecb346a4f6",
+    "car-key-sharing/README.md": "a2b6d1a874896900",
     "car-key-sharing/spec/spec.md": "a4850d055370a378",
     "car-key-sharing/ux-reference/accept-page.png": "2508945f90164274",
     "car-key-sharing/ux-reference/key-card-detail.png": "87d832fadbce16ad",
