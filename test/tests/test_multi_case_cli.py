@@ -2301,3 +2301,130 @@ class S11CleanDemoCopyAndCaseIsolationTest(unittest.TestCase):
             self.assertEqual(1, len(parents.stdout.strip().split()), "起跑提交不应有父提交")
             remotes = subprocess.run(["git", "-C", str(ws), "remote"], capture_output=True, text=True)
             self.assertEqual("", remotes.stdout.strip())
+
+    def test_s30_pinned_demo_excludes_untracked_hidden_and_state_noise_and_cleans_child_env(self) -> None:
+        """S30：从固定 demo 提交装配模板并仅补明示本机依赖；隔离未登记普通/隐藏宿主/业务state文件；清理外层 GIT 环境并核续跑基线。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            demo = root / "demo"
+            for rel in (
+                "02-Feature/WalletMain/state",
+                "framework/harness/state",
+                "framework/harness/node_modules/pkg",
+                ".opencode/plugin",
+                ".opencode/node_modules/dep",
+                ".DSH",
+                "doc/extensions",
+            ):
+                (demo / rel).mkdir(parents=True, exist_ok=True)
+            (demo / ".gitignore").write_text(
+                "node_modules/\nignored-private.txt\n.DSH/\n02-Feature/WalletMain/state/private.json\n"
+                "framework.local.json\n.opencode/package.json\n",
+                encoding="utf-8",
+            )
+            (demo / "02-Feature/WalletMain/state/CardState.ets").write_text("export class CardState {}\n", encoding="utf-8")
+            (demo / "framework/harness/state/.gitkeep").write_text("", encoding="utf-8")
+            (demo / "framework.config.json").write_text("{}\n", encoding="utf-8")
+            (demo / ".opencode/plugin/p.js").write_text("export {};\n", encoding="utf-8")
+            # 明示本机运行依赖（被 gitignore，但属于白名单，必须带入）
+            (demo / "framework/harness/node_modules/pkg/i.js").write_text("dep", encoding="utf-8")
+            (demo / ".opencode/node_modules/dep/x.js").write_text("op", encoding="utf-8")
+            (demo / ".opencode/package.json").write_text('{"name":"op"}\n', encoding="utf-8")
+            (demo / "framework.local.json").write_text(
+                '{"agent_adapter":"dsh","vision":{"v":1},"toolchain":{"devEcoStudio":{"installPath":"E:/DevEco"}}}',
+                encoding="utf-8",
+            )
+            for cmd in (["init", "-q"], ["add", "-A"],
+                        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"]):
+                subprocess.run(["git", "-C", str(root), *cmd], check=True, capture_output=True)
+            head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+            # 在 git 干净的前提下放入三类被忽略/未登记噪声：普通文件、隐藏宿主文件、业务 state 下的无关文件
+            (demo / "ignored-private.txt").write_text("secret-plain\n", encoding="utf-8")
+            (demo / ".DSH/ignored-private.json").write_text('{"secret":true}\n', encoding="utf-8")
+            (demo / "02-Feature/WalletMain/state/private.json").write_text('{"noise":true}\n', encoding="utf-8")
+
+            tpl = Path(tmp) / "template"
+            copied = set(run_multi_case._copy_workspace_tree(demo, tpl, commit=head))
+            # 三类噪声均不得进入模板
+            for forbidden in (
+                "ignored-private.txt",
+                ".DSH/ignored-private.json",
+                "02-Feature/WalletMain/state/private.json",
+            ):
+                self.assertNotIn(forbidden, copied)
+                self.assertFalse((tpl / forbidden).exists(), forbidden)
+            # 跟踪的合法业务文件与明示本机依赖均应在
+            for required in (
+                "02-Feature/WalletMain/state/CardState.ets",
+                "framework/harness/state/.gitkeep",
+                "framework/harness/node_modules/pkg/i.js",
+                ".opencode/node_modules/dep/x.js",
+                ".opencode/package.json",
+                "framework.local.json",
+            ):
+                self.assertIn(required, copied)
+                self.assertTrue((tpl / required).is_file(), required)
+
+            # 模拟外层存在 GIT_DIR / GIT_WORK_TREE：两案独立单提交无父无 remote，续跑保持同一基线
+            bundle = Path(tmp) / "bundle"
+            bundle.mkdir()
+            suite = {"bundle_root": str(bundle)}
+            heads = {}
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(root / ".git"), "GIT_WORK_TREE": str(root)}):
+                for cid, feat in (("auto-topup", "AR90006"), ("car-key-sharing", "ISSUE-206")):
+                    ws = Path(tmp) / f"ws-{cid}"
+                    shutil.copytree(tpl, ws)
+                    (ws / f"doc/features/{feat}").mkdir(parents=True, exist_ok=True)
+                    (ws / f"doc/features/{feat}/input.md").write_text(f"# {feat}\n", encoding="utf-8")
+                    case = {"case": cid, "feature": feat, "workspace": str(ws), "case_seeded": []}
+                    res1 = run_multi_case.ensure_case_git(suite, case)
+                    self.assertEqual("ready", res1["status"], res1)
+                    heads[cid] = res1["initial_head"]
+                    # 续跑：工作区新增模型产物后再次 ensure_case_git，应保留同一基线提交而不重新 init/commit
+                    (ws / "model-work.txt").write_text("in-progress\n", encoding="utf-8")
+                    res2 = run_multi_case.ensure_case_git(suite, case)
+                    self.assertEqual("ready", res2["status"], res2)
+                    self.assertEqual(heads[cid], res2["initial_head"])
+                    cnt = run_multi_case._git(ws, "rev-list", "--all", "--count").stdout.strip()
+                    self.assertEqual("1", cnt)
+                    parents = run_multi_case._git(ws, "rev-list", "--parents", "-n", "1", "HEAD").stdout.strip().split()
+                    self.assertEqual(1, len(parents))
+                    self.assertEqual("", run_multi_case._git(ws, "remote").stdout.strip())
+                # tools/cli/runner 子进程环境不得继承外层 GIT_DIR/GIT_WORK_TREE
+                repo_str = str(Path(__file__).resolve().parents[2])
+                if repo_str not in sys.path:
+                    sys.path.insert(0, repo_str)
+                from tools.cli import runner as cli_runner  # noqa: E402
+                from tools.cli.models import CliRunRequest  # noqa: E402
+                from tools.cli.run_store import RunStore  # noqa: E402
+                import io
+                captured_env = {}
+
+                class DummyProc:
+                    pid = 99999
+                    returncode = 0
+                    stdout = io.StringIO("")
+                    def poll(self): return 0
+                    def wait(self, timeout=None): return 0
+
+                def fake_popen(cmd, **kwargs):
+                    captured_env.update(kwargs.get("env") or {})
+                    return DummyProc()
+
+                resolved = mock.MagicMock(
+                    cli="dsh", profile="default", adapter="dsh",
+                    executable="dsh", argv=[], cwd=Path(tmp), env={},
+                    soft_timeout_sec=10, hard_timeout_sec=20, stop_grace_sec=5,
+                )
+                reg = mock.MagicMock()
+                reg.build.return_value = resolved
+                store = RunStore(Path(tmp) / "cli-root", "run1")
+                store.create(CliRunRequest(cli="dsh", model="m", prompt="hi", cwd=Path(tmp)))
+                with mock.patch.object(cli_runner.subprocess, "Popen", side_effect=fake_popen), \
+                        mock.patch.object(cli_runner, "WindowsProcessJob") as wpj:
+                    wpj.create.return_value = None
+                    r = cli_runner.CliRunner(registry=reg)
+                    r.execute(store)
+                self.assertNotIn("GIT_DIR", captured_env)
+                self.assertNotIn("GIT_WORK_TREE", captured_env)
+            self.assertNotEqual(heads["auto-topup"], heads["car-key-sharing"])

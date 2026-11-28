@@ -138,8 +138,12 @@ class CliRunner:
             )
             resolved = self.registry.build(request)
             adapter = get_adapter(resolved.adapter)
+            _inherited_git_vars = {
+                "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            }
             env = {
-                **os.environ,
+                **{k: v for k, v in os.environ.items() if k.upper() not in _inherited_git_vars},
                 **resolved.env,
                 # Stable identity for child tools during this CLI execution.
                 # It is runtime metadata and is never added to the model prompt.

@@ -150,6 +150,30 @@ WORKSPACE_STATEFUL_KEEP = {
 WORKSPACE_STATEFUL_DIRS = set(WORKSPACE_STATEFUL_KEEP)
 #: 工作区里任何一层都不许有的目录（仓库元数据）；维护域目录只核工作区顶层
 WORKSPACE_FORBIDDEN_RUNTIME_DIR_NAMES = {".git"}
+#: 固定 demo 提交树之外、允许显式补充的本机运行依赖（按路径白名单，其他未跟踪/忽略文件一律不进模板）
+WORKSPACE_LOCAL_RUNTIME_DEP_DIRS = (
+    "framework/harness/node_modules",
+    ".opencode/node_modules",
+)
+WORKSPACE_LOCAL_RUNTIME_DEP_FILES = (
+    ".opencode/package.json",
+    "framework.local.json",
+)
+#: 子进程清理的外层 Git 环境变量（防模板 init、adapter 播种、Case Git 或 CLI 误落到外层仓库）
+INHERITED_GIT_ENV_VARS = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+})
+
+
+def _clean_subprocess_env(*, ceiling: Path | None = None, drop_node_options: bool = False) -> dict[str, str]:
+    env = {
+        k: v for k, v in os.environ.items()
+        if k.upper() not in INHERITED_GIT_ENV_VARS and (not drop_node_options or k != "NODE_OPTIONS")
+    }
+    if ceiling is not None:
+        env["GIT_CEILING_DIRECTORIES"] = str(ceiling)
+    return env
 
 
 @dataclass(frozen=True)
@@ -198,8 +222,119 @@ WORKSPACE_SEARCH_IGNORE = ".ignore"
 WORKSPACE_SEARCH_RULE = "!*\n"
 
 
-def _copy_workspace_tree(source: Path, destination: Path) -> list[str]:
-    """把消费工程树复制进 Case 工作区，按黑名单排除；相对路径按复制源计算。"""
+def _is_excluded_workspace_rel(relative: str, *, is_dir: bool) -> bool:
+    parts = [p for p in relative.split("/") if p]
+    if any(p.casefold() == ".git" for p in parts):
+        raise SystemExit(f"[multi] 工作区拒绝指向别仓的 .git 路径: {relative}")
+    dir_parts = parts if is_dir else parts[:-1]
+    if any(p in WORKSPACE_EXCLUDED_DIR_NAMES for p in dir_parts):
+        return True
+    if any(relative == d or relative.startswith(f"{d}/") for d in WORKSPACE_EXCLUDED_DIRS):
+        return True
+    if not is_dir and (relative in WORKSPACE_EXCLUDED_FILES
+                       or (relative.startswith("doc/.usage.json.") and relative.endswith(".tmp"))):
+        return True
+    return False
+
+
+def _copy_pinned_demo_tree(source: Path, destination: Path, commit: str) -> list[str]:
+    """从固定 demo Git 提交提取正式跟踪文件，再仅补充明示的本机运行依赖。"""
+    if (source / ".git").exists():
+        raise SystemExit(f"[multi] 工作区拒绝指向别仓的 .git: {source / '.git'}")
+    clean_env = _clean_subprocess_env()
+    meta_proc = subprocess.run(
+        ["git", "-C", str(source), "rev-parse", "--show-toplevel", "--show-prefix"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", env=clean_env, check=False,
+    )
+    meta_lines = meta_proc.stdout.splitlines()
+    if meta_proc.returncode != 0 or not meta_lines:
+        raise SystemExit(f"[multi] 无法定位 demo 在仓内位置与前缀: {meta_proc.stderr.strip()}")
+    toplevel = Path(meta_lines[0].strip())
+    prefix = (meta_lines[1].strip().strip("/") if len(meta_lines) > 1 else "")
+    tree_spec = f"{commit}:{prefix}" if prefix else commit
+    list_proc = subprocess.run(
+        ["git", "-C", str(toplevel), "-c", "core.quotepath=off",
+         "ls-tree", "-r", "--full-tree", "-z", tree_spec],
+        capture_output=True, env=clean_env, check=False,
+    )
+    if list_proc.returncode != 0:
+        raise SystemExit(
+            f"[multi] 无法从固定 demo 提交 {tree_spec} 读取正式树: "
+            f"{list_proc.stderr.decode('utf-8', 'replace').strip()[:400]}"
+        )
+    copied: list[str] = []
+    copied_set: set[str] = set()
+    destination.mkdir(parents=True, exist_ok=True)
+    for stateful_dir in WORKSPACE_STATEFUL_DIRS:
+        if (source / stateful_dir).is_dir():
+            (destination / stateful_dir).mkdir(parents=True, exist_ok=True)
+    for raw_entry in list_proc.stdout.split(b"\0"):
+        if not raw_entry:
+            continue
+        header, _, raw_path = raw_entry.partition(b"\t")
+        mode = header.decode("ascii", "replace").split(" ", 1)[0]
+        relative = raw_path.decode("utf-8", "replace").strip("/")
+        if not relative or relative == ".":
+            continue
+        if relative.startswith("/") or ".." in Path(relative).parts:
+            raise SystemExit(f"[multi] 固定 demo 树出现越界路径: {relative}")
+        if mode == "120000":
+            raise SystemExit(f"[multi] 工作区拒绝软链接: {relative}")
+        if mode == "160000":
+            raise SystemExit(f"[multi] 工作区拒绝嵌套 gitlink/子模块: {relative}")
+        if _is_excluded_workspace_rel(relative, is_dir=False):
+            continue
+        stateful_hit = next(
+            (sdir for sdir in WORKSPACE_STATEFUL_DIRS if relative == sdir or relative.startswith(f"{sdir}/")),
+            None,
+        )
+        if stateful_hit is not None:
+            (destination / stateful_hit).mkdir(parents=True, exist_ok=True)
+            rel_in_stateful = relative[len(stateful_hit) + 1:] if relative.startswith(f"{stateful_hit}/") else ""
+            if not rel_in_stateful or "/" in rel_in_stateful or rel_in_stateful not in WORKSPACE_STATEFUL_KEEP[stateful_hit]:
+                continue
+        src_file = source / relative
+        if src_file.is_symlink() or src_file.is_junction():
+            raise SystemExit(f"[multi] 工作区拒绝软链接或目录联接: {src_file}")
+        if not src_file.is_file():
+            raise SystemExit(f"[multi] 固定 demo 提交 {tree_spec} 登记的文件在工作树缺失: {relative}")
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_file, target)
+        copied.append(relative)
+        copied_set.add(relative)
+    # 仅补充明示的本机运行依赖白名单（未跟踪/被忽略的其他文件一律不得进入模板）
+    for rel_dir in WORKSPACE_LOCAL_RUNTIME_DEP_DIRS:
+        dep_src = source / rel_dir
+        if not dep_src.exists():
+            continue
+        if dep_src.is_symlink() or dep_src.is_junction() or not dep_src.is_dir():
+            raise SystemExit(f"[multi] 明示本机依赖目录非法（软链接或非目录）: {dep_src}")
+        sub_copied = _copy_workspace_tree(dep_src, destination / rel_dir)
+        for sub in sub_copied:
+            full_rel = f"{rel_dir}/{sub}"
+            if full_rel not in copied_set:
+                copied.append(full_rel)
+                copied_set.add(full_rel)
+    for rel_file in WORKSPACE_LOCAL_RUNTIME_DEP_FILES:
+        dep_src = source / rel_file
+        if not dep_src.exists():
+            continue
+        if dep_src.is_symlink() or not dep_src.is_file():
+            raise SystemExit(f"[multi] 明示本机依赖文件非法（软链接或非文件）: {dep_src}")
+        if rel_file not in copied_set:
+            target = destination / rel_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dep_src, target)
+            copied.append(rel_file)
+            copied_set.add(rel_file)
+    return copied
+
+
+def _copy_workspace_tree(source: Path, destination: Path, *, commit: str | None = None) -> list[str]:
+    """把消费工程树复制进 Case 工作区；给定 commit 时从固定 Git 提交树提取并仅补明示本机依赖。"""
+    if commit is not None:
+        return _copy_pinned_demo_tree(source, destination, commit)
     copied: list[str] = []
 
     def visit(current: Path, target: Path) -> None:
@@ -253,7 +388,12 @@ def demo_check() -> str:
         raise SystemExit(f"[multi] demo 的 git 状态查不出，不装配：{exc}") from exc
     if dirty:
         raise SystemExit("[multi] demo 有没提交的改动，不装配（先核对、提交或处理）：" + "；".join(dirty[:10]))
-    head = subprocess.run(["git", "-C", str(DEMO_ROOT), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if (DEMO_ROOT / ".git").exists():
+        raise SystemExit(f"[multi] demo 根出现 .git（维护/外仓指针混入消费工程）: {DEMO_ROOT / '.git'}")
+    head = subprocess.run(
+        ["git", "-C", str(DEMO_ROOT), "rev-parse", "HEAD"],
+        capture_output=True, text=True, env=_clean_subprocess_env(),
+    )
     if head.returncode != 0 or not head.stdout.strip():
         raise SystemExit(f"[multi] demo 的 git 提交查不出，不装配：{head.stderr.strip()}")
     return head.stdout.strip()
@@ -574,7 +714,7 @@ def install_framework_under_test(template: Path, *, strict: bool | None = None) 
         )
     removed_outside_release = _write_framework_release(framework, cfg)
     if cfg.get("patch_path") is not None:
-        env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(template.parent)}
+        env = _clean_subprocess_env(ceiling=template.parent)
         for action in (["--check"], []):
             applied = _git_out("apply", *action, "--directory=framework", str(cfg["patch_path"]), cwd=template, env=env)
             if applied.returncode != 0:
@@ -583,8 +723,8 @@ def install_framework_under_test(template: Path, *, strict: bool | None = None) 
     if adapters != config.get("materialized_adapters"):
         config["materialized_adapters"] = adapters
         config_path.write_bytes((json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-    # 原生 UPDATE 在干净进程环境里跑：维护域给 node 的预加载（如测试的转译缓存）会被 Framework 门禁判为进程注入
-    clean_env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+    # 原生 UPDATE 在干净进程环境里跑：既清 NODE_OPTIONS（防被判进程注入），也清外层 GIT_DIR/GIT_WORK_TREE
+    clean_env = _clean_subprocess_env(ceiling=template.parent, drop_node_options=True)
     init = subprocess.run(
         ["npx", "ts-node", "scripts/init-orchestrate.ts", "--scope", "project", "--project-root", str(template),
          "--execute", "--smart-auto", "--materialized-adapters", ",".join(adapters)],
@@ -662,7 +802,7 @@ def create_workspace_template(suite_root: Path, suite_id: str) -> tuple[Path, Pa
         raise SystemExit(f"[multi] workspace template 已存在，拒绝覆盖: {template}")
     workspace_root.mkdir(parents=True, exist_ok=False)
     template.mkdir(parents=True, exist_ok=False)
-    copied = _copy_workspace_tree(DEMO_ROOT, template)
+    copied = _copy_workspace_tree(DEMO_ROOT, template, commit=demo_head)
     (template / WORKSPACE_SEARCH_IGNORE).write_text(WORKSPACE_SEARCH_RULE, encoding="utf-8")
     (template / "doc/features").mkdir(parents=True, exist_ok=True)
     (template / "framework/harness/state").mkdir(parents=True, exist_ok=True)
@@ -681,7 +821,11 @@ def create_workspace_template(suite_root: Path, suite_id: str) -> tuple[Path, Pa
         raise SystemExit("[multi] 装配前后 demo 的提交变了：装配只应写 template，先查清是谁动了 demo")
     write_json(suite_root / "workspace-boundary.json", {
         "schema_version": 4,
-        "demo": {"head": demo_head},
+        "demo": {"head": demo_head, "source_mode": "pinned_git_tree_plus_explicit_runtime_deps"},
+        "local_runtime_deps_allowlist": {
+            "dirs": list(WORKSPACE_LOCAL_RUNTIME_DEP_DIRS),
+            "files": list(WORKSPACE_LOCAL_RUNTIME_DEP_FILES),
+        },
         "framework": framework,
         "copied": sorted(copied),
         "excluded": sorted(
@@ -906,7 +1050,8 @@ def seed_agent_adapter(suite: dict[str, Any], case: dict[str, Any], cli_name: st
         proc = subprocess.run(
             f'npx ts-node scripts/check-personal-setup.ts --json --ensure --select-adapter {adapter_id} '
             f'--project-root "{workspace}"', cwd=str(workspace / "framework" / "harness"), shell=True,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=_clean_subprocess_env(ceiling=workspace.parent, drop_node_options=True), check=False)
         try:
             payload = json.loads(proc.stdout[proc.stdout.index("{"):])
         except ValueError:
@@ -930,11 +1075,7 @@ CASE_GIT_IDENTITY = ("-c", "user.name=story-suite", "-c", "user.email=story-suit
 
 
 def _git(workspace: Path, *args: str, ceiling: bool = True) -> subprocess.CompletedProcess[str]:
-    clean_env = {k: v for k, v in os.environ.items()
-                 if k.upper() not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-                                      "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")}
-    if ceiling:
-        clean_env["GIT_CEILING_DIRECTORIES"] = str(workspace.parent)
+    clean_env = _clean_subprocess_env(ceiling=workspace.parent if ceiling else None)
     return subprocess.run(["git", *args], cwd=str(workspace), env=clean_env, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", check=False)
 
