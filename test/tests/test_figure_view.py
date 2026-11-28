@@ -240,6 +240,8 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         svg_doc = (DEV_EXT / "base" / "skills" / "story" / "reference" / "svg.md").read_text(encoding="utf-8")
         self.assertIn("独立隔离执行体", svg_doc)
         self.assertNotIn("专用独立只读审查入口", svg_doc)
+        self.assertIn("哪条路径最难追？先核图义", svg_doc)
+        self.assertTrue(self.work()["applicable"])
 
     def test_only_the_figure_itself_makes_it_stale(self) -> None:
         self.ready()

@@ -251,7 +251,7 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
   const carried = [];
   if (plan?.problems.length) {
     rows.push(`NEXT: 先写整篇写作设计 ${planRel}——一级章沿合同，小节标题写成读者找得到的业务对象、状态、条件、责任或关系；`
-      + '先确定读者要判断什么，再看现有图表是否已经讲清，写阅读主线与每章骨架；写完重跑'
+      + '先定读者最易选错的去向，再看现有图表是否已讲清（图表达关系、表答条件、短句或列表补单一事实，同一事实由一个主载体负责），写阅读主线与每章骨架；写完重跑'
       + ` node ${shellArg(ctx.scriptPath)} skeleton --feature ${shellArg(ctx.args.feature)}`
       + ` --project-root ${shellArg(ctx.projectRoot)}`);
     rows.push(`INPUT: ${planRel}；${design}；材料 ${originals}；需求分析 `
@@ -261,7 +261,7 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
     const at = (ctx.contract.chapters ?? []).findIndex(c => normalizeHeading(c.title) === normalizeHeading(title));
     const draft = at < 0 ? draftPath(ctx, 0, title) : draftFor(ctx, ctx.contract.chapters[at]);
     rows.push(`NEXT: 写「${title}」（还剩 ${left.length} 章待写）`
-      + '——一级章沿合同，照草稿骨架写：关系交给图，条件组合交给表，单一理由用短段；图前一段交代场景、参与方与看图目的，图中讲清主关系，图后用简洁列表补图外条件、责任和例外，无额外信息时自然结束；'
+      + '——一级章沿合同，照草稿骨架写：先定读者最易选错的去向；图表达关系、表答条件、短句或列表补单一事实；图前短导读、图后只补图外例外，移走其他段重复叙事，同一事实由一个主载体负责；'
       + `改完草稿跑 node ${shellArg(ctx.scriptPath)} chapter`
       + ` --feature ${shellArg(ctx.args.feature)} --chapter ${shellArg(ctx.contract.chapters[at]?.id ?? title)}`
       + ` --from ${shellArg(draft)} --project-root ${shellArg(ctx.projectRoot)}`);
@@ -272,9 +272,9 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
     carried.push(...carryRows(ctx, plan, ctx.contract.chapters[at]?.id));
   } else {
     const work = readingWork(ctx.featureRoot);
-    rows.push('NEXT: 有效章节都写完了——回看：核一级章沿合同、小节标题清晰可定位、图前后不复述且不丢图外例外，沿「条件→行为→中间态→恢复→验收」核齐同一已定条件在受影响的正文、图和验收中的落点，'
-      + '并逐条处置下面的回看清单（已有设计明确而稿件漏写的直接改草稿提交，依据确实互斥或设计缺口回蓝图负责方，骨架错了改骨架；没问题不改；想再看一次再跑 skeleton）；'
-      + '图源写定后按 doc/extensions/base/skills/story/reference/svg.md「值不值得做」判断每张图，值得的先做完同图增强并过源码审查'
+    rows.push('NEXT: 有效章节都写完了——回看：核一级章沿合同、小节标题清晰可定位、图前短导读且图后只补图外例外、移走其他段重复叙事，沿「条件→行为→中间态→恢复→验收」核齐同一已定条件在受影响的正文、图和验收中的落点，'
+      + '并逐条处置下面的回看清单（已有设计明确而稿件漏写的直接改草稿提交，依据确实互斥或设计缺口回蓝图负责方，附录投影源改在负责的蓝图，骨架错了改骨架；没问题不改；想再看一次再跑 skeleton）；'
+      + '图源写定后逐张问「哪条路径最难追？先核图义，再看分区、泳道或标注是否能帮助读者；值得就用同一 .mmd 身份制作 SVG，并在本轮定稿前完成独审。原图已清楚就保留。」（见 doc/extensions/base/skills/story/reference/svg.md；零已开图审工作不等于已判断全部图）'
       + (work.complete ? '' : `（已开始的还没做完：${work.next}）`)
       + '；处置完 story-build check 通过、准备独立审查（story-build review --action prepare --reader task|unavailable），再跑 python doc/extensions/base/skills/story/scripts/core/story_flow.py story'
       + ` --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)}`);

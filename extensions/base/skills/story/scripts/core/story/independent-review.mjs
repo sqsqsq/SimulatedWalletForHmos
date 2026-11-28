@@ -73,14 +73,15 @@ export function preparedRecord(ctx) {
     + '现场保留未动；恢复它的合法原记录后重跑 prepare，没有可靠的原记录交维护者处理' };
 }
 
-/** 报告开头两行：`material_key: <64 位>`、`conclusion: pass|warn|fail`。不合格返回 `problem`。 */
+/** 报告开头两行：`material_key: <64 位>`、`conclusion: pass|warn|fail`，且之后须有实质正文（拦截两行缩写空壳或截断件）。 */
 function headOf(text) {
-  const [first = '', second = ''] = String(text).replace(/^\uFEFF/, '').split(/\r?\n/);
-  const key = /^material_key: *([0-9a-f]{64}) *$/.exec(first)?.[1];
+  const lines = String(text).replace(/^\uFEFF/, '').split(/\r?\n/);
+  const [first = '', second = ''] = lines, key = /^material_key: *([0-9a-f]{64}) *$/.exec(first)?.[1];
   const conclusion = new RegExp(`^conclusion: *(${CONCLUSIONS.join('|')}) *$`).exec(second)?.[1];
-  if (key && conclusion) return { key, conclusion };
-  return { problem: `报告开头两行要是 \`material_key: <64 位材料键>\` 与 \`conclusion: ${CONCLUSIONS.join('|')}\``
-    + `（现在是「${first.slice(0, 80)}」「${second.slice(0, 80)}」）` };
+  if (key && conclusion && lines.slice(2).join('\n').trim()) return { key, conclusion };
+  return { problem: key && conclusion
+    ? '报告只有开头两行、缺少正文（疑似截断或缩写空壳）——独立读者须写入完整正文并在最终回复原样返回'
+    : `报告开头两行要是 \`material_key: <64 位材料键>\` 与 \`conclusion: ${CONCLUSIONS.join('|')}\`（现在是「${first.slice(0, 80)}」「${second.slice(0, 80)}」）` };
 }
 
 /** 最近一次可消费报告的原件还是接收时那份字节：不是时给出原因。 */
@@ -227,7 +228,7 @@ function dispatchFor(ctx, record, task) {
   } else {
     out.push('## 先首读', '',
       `先只读 \`${story}\` 一遍，记下首读结论之前不读别的文件；之后读审查任务。`
-        + '先说明单凭稿件能读懂的行为，再核它与有效事实、授权和目标的一致性。指出具体错句、影响和修正责任。设计自身的实质冲突给出出处；已审取舍不例行重开。');
+        + '从目录找到一个读者要做的决定，沿主载体查条件、去向、例外与验收；指出妨碍决定的具体位置，查该事实的其他受影响处。蓝图缺设计退回负责方；已审取舍不例行重开。');
   }
   out.push('', `报告开头两行写 \`material_key: ${record.material_key}\` 与 \`conclusion: pass|warn|fail\`，其余见任务「报告怎么写」。`);
   return `${out.join('\n')}\n`;

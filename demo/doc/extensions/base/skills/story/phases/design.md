@@ -117,7 +117,7 @@
 
 ## 四、成文
 
-成文方法见 [`phases/story-write.md`](story-write.md)。Story 按当前蓝图写：草稿的原生问题涉及的业务事实写成待定或限制，不写成已定。
+成文方法见 [`phases/story-write.md`](story-write.md)。正常 init 先完成本轮有效蓝图设计与质询处置再成文，原生准入与业务稿可读分开：草稿的原生问题涉及的业务事实写成待定或限制，不写成已定；业务决定变了先回蓝图再单向同步 Story，不改 Story 后追着重写蓝图，也不凭旧登记或 CU Plan PASS 报最终 Story 有效。
 
 - 附录的配置与埋点由 `story-build project` 从蓝图投影，要改投影内容就回蓝图修订。
 - 附录的端云接口、数据存储与规约由你按蓝图写业务摘要（写法见 `story-write.md` 的附录一行）；写作设计骨架里给这几节写

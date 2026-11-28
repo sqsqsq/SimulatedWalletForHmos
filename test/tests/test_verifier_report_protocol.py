@@ -451,6 +451,7 @@ class TheReportIsCheckedReadOnlyPart3(TheStoryIsReviewedRegisteredAndDeliveredCa
             "结论不是三个词之一": ("pass", lambda t: t.replace("conclusion: pass", "conclusion: ok"), "report_invalid"),
             "结论不在第二行": ("pass", lambda t: t.replace("conclusion: pass\n", "\nconclusion: pass\n"), "report_invalid"),
             "开头多了说明": ("pass", lambda t: "以下是报告。\n" + t, "report_invalid"),
+            "截断或只有两行空壳无正文": ("pass", lambda t: "\n".join(t.splitlines()[:2]) + "\n", "report_invalid"),
             "材料键不是这一份": ("pass", lambda t: t.replace(self.prepared()["material_key"], "0" * 64), "subject_stale"),
             "正文写了 fail 字样、结论行 pass": ("pass", lambda t: t + "\n我差点判 fail。\n", "pass"),
             "正文自由组织": ("advice", lambda t: t.replace("首读结论：", "## 读后\n\n"), "warn"),
@@ -468,7 +469,7 @@ class TheDispatchCarriesTheReviewIdentity(TheStoryIsReviewedRegisteredAndDeliver
         out = self.prepare()
         text = self.dispatch_file().read_text(encoding="utf-8")
         self.assertEqual(text, out["dispatch_text"])
-        for needle in (out["material_key"], out["task"], out["report_file"]):
+        for needle in (out["material_key"], out["task"], out["report_file"], "从目录找到一个读者要做的决定", "蓝图缺设计退回负责方"):
             self.assertIn(needle, text)
         self.assertEqual(64, len(out["material_key"]))
         self.dispatch_file().write_text(text.replace(out["material_key"], out["material_key"][:16]), encoding="utf-8")

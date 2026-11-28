@@ -190,7 +190,7 @@ function objectRows(projectRoot, feature, contract, { rows, problems, alias }) {
  * 任务不随每一轮的原报告变化，情形与原报告路径由派审载体给出。
  */
 const reading = () => ['', '### 怎么读', '',
-  '派审载体写的是哪种情形，就按哪种读：',
+  '派审载体写的是哪种情形，就按哪种读（从目录找到一个读者要做的决定，沿主载体查条件、去向、例外与验收；指出妨碍决定的具体位置，查该事实的其他受影响处；蓝图缺设计退回负责方）：',
   '- **首次阅读**（载体写「先首读」）：先只读 `AR/story.md` 写下首读结论，再按下面步骤核它与有效事实、授权和目标的一致性。',
   '- **复核**（载体写「复核」并给原报告）：通读当前 `AR/story.md`，核原报告的每条问题与本版改动实际涉及的行为和引用，'
   + '仅回查受影响的必读来源与固定原件；未经手原报告或影响扩大（新材料/全局改动）时补足必要核查。',
@@ -263,7 +263,7 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   const work = readingWork(root);
   rows.push('', '### 已有的同图增强（机械事实）', '', ...(work.items.length
     ? work.items.map(i => `- ${i.id}：\`AR/figures/${i.id}.svg\`，图审工作 \`AR/story-src/figures/${i.id}.reading/\`——${i.state}${i.reason ? `（${i.reason}）` : ''}`)
-    : ['没有已开始的同图增强：所有正式图都是 Mermaid。']));
+    : [work.applicable ? '没有已开始的同图增强：正文已有正式图，目前全部为 Mermaid（零已开增强工作不等于作者已逐张判断全部图，按判据核是否漏做值得增强的图）。' : '正文没有正式图，不涉及同图增强。']));
 
   // 写作设计：作者这一版的阅读主线与骨架，是待核的作者判断
   const planText = readOrNull(path.join(src, 'story-template.md'));
