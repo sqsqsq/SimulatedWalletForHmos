@@ -2494,5 +2494,69 @@ class S16IsolationVerdictAndRoundReportAttribution(unittest.TestCase):
         self.assertIn("实际已核报告 1 份", obs_early)
 
 
+class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
+    """S13：复现外层 exit=0 包着原生阻断、复合命令归因与未知、截断部分阻断及 wait/子任务重叠去重。"""
+
+    def _measure(self, events: list[dict]) -> dict:
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            (run / "events.jsonl").write_text(
+                "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n",
+                encoding="utf-8",
+            )
+            return measure_run.measure(run / "events.jsonl", run_dir=run)
+
+    def test_native_blockers_compound_attribution_and_truncated_partial_evidence(self) -> None:
+        events = [
+            # 1) 单条原生命令：tool_status=completed 但输出末尾 [exit code: 1] -> confirmed
+            {"seq": 1, "timestamp": "2026-11-26T03:00:00Z", "type": "tool", "tool_call_id": "c1",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "cd framework/harness; npm run check:component-blueprint -- --blueprint AR1 --json"}},
+            {"seq": 2, "timestamp": "2026-11-26T03:00:04Z", "type": "tool", "tool_call_id": "c1",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": '{"admitted": false}\n[exit code: 1]'},
+            # 2) 复合命令但前段 python 报错、无门禁阻断签名 -> unknown（不误计为 harness 阻断，也不判通过）
+            {"seq": 3, "timestamp": "2026-11-26T03:00:10Z", "type": "tool", "tool_call_id": "c2",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "python prep.py; cd framework/harness; npx ts-node harness-runner.ts --phase plan --feature cu1"}},
+            {"seq": 4, "timestamp": "2026-11-26T03:00:12Z", "type": "tool", "tool_call_id": "c2",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "SyntaxError in prep.py\n[exit code: 1]"},
+            # 3) 复合命令 + 截断但保留段明确出现结构化 BLOCKER -> confirmed_from_partial_output
+            {"seq": 5, "timestamp": "2026-11-26T03:00:20Z", "type": "tool", "tool_call_id": "c3",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "python fix.py; cd framework/harness; npx ts-node harness-runner.ts --phase plan --feature cu1"}},
+            {"seq": 6, "timestamp": "2026-11-26T03:00:35Z", "type": "tool", "tool_call_id": "c3",
+             "tool_name": "pwsh", "tool_status": "completed", "source_truncated": True,
+             "tool_output": '{"severity":"BLOCKER","detail":"阻断检查失败：change_unit_contracts_sidecar_missing"}'},
+            # 4) 普通委派工具不按旧 verifier 工具名误计为 verifier
+            {"seq": 7, "timestamp": "2026-11-26T03:00:40Z", "type": "tool", "tool_call_id": "c4",
+             "tool_name": "subagent", "tool_status": "started",
+             "tool_input": {"description": "普通调研"}},
+            {"seq": 8, "timestamp": "2026-11-26T03:00:50Z", "type": "tool", "tool_call_id": "c4",
+             "tool_name": "subagent", "tool_status": "completed", "tool_output": "done"},
+            # 5) 阻塞等待工具单列进 wait_interval_sec，不混进 parent_tool_work_sec
+            {"seq": 9, "timestamp": "2026-11-26T03:01:00Z", "type": "tool", "tool_call_id": "c5",
+             "tool_name": "wait_agent", "tool_status": "started", "tool_input": {"agent_id": "a1"}},
+            {"seq": 10, "timestamp": "2026-11-26T03:02:00Z", "type": "tool", "tool_call_id": "c5",
+             "tool_name": "wait_agent", "tool_status": "completed", "tool_output": "finished"},
+        ]
+        got = self._measure(events)
+        nb = got["native_blockers"]
+        self.assertEqual(2, nb["confirmed_count"], nb)
+        self.assertEqual(1, nb["unknown_count"], nb)
+        self.assertEqual({"blueprint_check": 1, "harness": 1}, nb["by_kind"])
+        statuses = {it["tool_call_id"]: it["status"] for it in nb["items"]}
+        self.assertEqual("confirmed", statuses["c1"])
+        self.assertEqual("unknown", statuses["c2"])
+        self.assertEqual("confirmed_from_partial_output", statuses["c3"])
+        self.assertEqual(0, got["segments"]["whole"]["verifier_runs"], "普通 subagent 不得计作 stage verifier")
+        tb = got["time_breakdown"]
+        self.assertEqual(1, tb["wait_calls"])
+        self.assertEqual(60.0, tb["wait_interval_sec"])
+        self.assertEqual(31.0, tb["parent_tool_work_sec"])
+        self.assertEqual(91.0, tb["verifiable_union_sec"])
+
+
 if __name__ == "__main__":
     unittest.main()

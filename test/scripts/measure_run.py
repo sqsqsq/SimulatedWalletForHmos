@@ -264,6 +264,22 @@ def _output_text(event: dict) -> str:
 
 #: 宿主的 shell 工具：命令里的读取、门禁与登记都从它们的入参认
 SHELL_TOOLS = {"bash", "pwsh", "shell", "shell_command"}
+#: 阻塞等待子任务的工具：单列等待区间并与子任务区间计算重叠，不与普通父工具混加
+WAIT_TOOLS = {"wait", "wait_agent", "wait_subagent", "sleep"}
+#: 原生门禁与设计准备脚本（除 harness-runner 外）
+NATIVE_GATE_PATTERNS = (
+    ("harness", HARNESS_CMD_RE),
+    ("blueprint_check", re.compile(r"check[:-]component-blueprint")),
+    ("change_unit_check", re.compile(r"check[:-]change-unit")),
+    ("design_prepare", re.compile(r"prepare-blueprint-design")),
+    ("goal_mode_entry", re.compile(r"goal-mode-entry")),
+)
+EXIT_CODE_RE = re.compile(r"\[exit code:\s*(-?\d+)\]", re.IGNORECASE)
+HARNESS_SUMMARY_VERDICT_RE = re.compile(r"(?m)^verdict=(FAIL|PASS|WARN)\b")
+HARNESS_SUMMARY_BLOCKER_RE = re.compile(r"(?m)^blocker_count=(\d+)\b")
+STRUCTURED_BLOCKER_RE = re.compile(
+    r'"severity"\s*:\s*"BLOCKER"|阻断检查失败：|open_finding:[^\s;；]+|blueprint_admission_[a-z_]+|"status"\s*:\s*"FAIL"'
+)
 #: 委派类工具：只有专用 verifier 工具、或 task 指明 subagent_type=verifier 才算独立审查
 DELEGATION_TOOLS = {"task", "subagent", "subagent_fork"}
 AUTHORING_TOOLS = {"write", "edit", "patch", "multiedit"}
@@ -451,16 +467,113 @@ def split_at_checkpoint(events: list[dict], run_dir: Path | None) -> int | None:
     return len(events)
 
 
+def _native_gate_kind(call: dict) -> str | None:
+    if call["name"] not in SHELL_TOOLS:
+        return None
+    req = _request_text(call["start"])
+    for kind, pattern in NATIVE_GATE_PATTERNS:
+        if pattern.search(req):
+            return kind
+    return None
+
+
+def _is_compound_command(request: str) -> bool:
+    """除 cd / 变量赋值 / 管道展示外，含多条独立执行命令时视为复合命令（非零退出不能自动归因给门禁）。"""
+    segs = [s.strip() for s in _split_segments(request) if s.strip()]
+    execs = []
+    for s in segs:
+        low = s.lower()
+        if low.startswith(("cd ", "set-location ", "$", "out-file", "out-string", "select-object", "write-output")):
+            continue
+        execs.append(s)
+    return len(execs) > 1
+
+
+def _analyze_native_blockers(calls: list[dict]) -> dict:
+    """按调用身份归因原生门禁阻断：识别控制台 FAIL、HARNESS_SUMMARY、结构化 BLOCKER 与外层 [exit code: N]。
+
+    复合命令仅在输出中出现可明确归属于门禁的阻断证据时计 confirmed，否则记 unknown；
+    截断输出若保留片段已含明确阻断证据则记 confirmed_from_partial_output，不含证据仍记 unknown（不判通过）。
+    """
+    items: list[dict] = []
+    by_kind: Counter[str] = Counter()
+    unknown_count = 0
+    for idx, call in enumerate(calls):
+        kind = _native_gate_kind(call)
+        if kind is None:
+            continue
+        req = _request_text(call["start"])
+        compound = _is_compound_command(req)
+        raw_out = _output_text(call["end"]) if call["end"] is not None else ""
+        exits = [int(m.group(1)) for m in EXIT_CODE_RE.finditer(raw_out)]
+        exit_code = exits[-1] if exits else None
+        tool_status = str((call["end"] or {}).get("tool_status") or "")
+        check_ids = sorted({m.group(3) for m in CHECK_LINE_RE.finditer(raw_out) if m.group(1) == "FAIL"})
+        verdicts = HARNESS_SUMMARY_VERDICT_RE.findall(raw_out)
+        blockers = [int(x) for x in HARNESS_SUMMARY_BLOCKER_RE.findall(raw_out)]
+        structured = bool(STRUCTURED_BLOCKER_RE.search(raw_out))
+        has_native_error = bool(re.search(r"(?m)^Error:\s+\S|ComponentBlueprintResolutionError|component_blueprint_identity_mismatch", raw_out))
+        attributable = bool(
+            check_ids
+            or ("FAIL" in verdicts)
+            or any(b > 0 for b in blockers)
+            or structured
+            or has_native_error
+        )
+        nonzero = (exit_code is not None and exit_code != 0) or (tool_status not in SUCCESS_STATUSES and call["end"] is not None)
+        if call["end"] is None or call["conflict"]:
+            unknown_count += 1
+            items.append({"call_index": idx, "tool_call_id": call["start"].get("tool_call_id"), "kind": kind,
+                          "status": "unknown", "compound": compound, "exit_code": exit_code, "check_ids": [],
+                          "reason": "missing_or_conflicting_result"})
+            continue
+        if attributable:
+            by_kind[kind] += 1
+            items.append({
+                "call_index": idx, "tool_call_id": call["start"].get("tool_call_id"), "kind": kind,
+                "status": "confirmed_from_partial_output" if call["shortened"] else "confirmed",
+                "compound": compound, "exit_code": exit_code, "check_ids": check_ids,
+                "reason": "native_blocker_evidence",
+            })
+        elif nonzero and not compound and not call["shortened"]:
+            by_kind[kind] += 1
+            items.append({
+                "call_index": idx, "tool_call_id": call["start"].get("tool_call_id"), "kind": kind,
+                "status": "confirmed", "compound": False, "exit_code": exit_code, "check_ids": [],
+                "reason": "nonzero_single_gate_exit",
+            })
+        elif nonzero or call["shortened"]:
+            unknown_count += 1
+            items.append({
+                "call_index": idx, "tool_call_id": call["start"].get("tool_call_id"), "kind": kind,
+                "status": "unknown", "compound": compound, "exit_code": exit_code, "check_ids": [],
+                "reason": "compound_nonzero_unattributed" if (nonzero and compound) else "truncated_without_blocker_signature",
+            })
+    return {
+        "confirmed_count": sum(by_kind.values()),
+        "unknown_count": unknown_count,
+        "by_kind": dict(by_kind),
+        "items": items,
+    }
+
+
 def _gate_failed(call: dict, output: str) -> bool:
-    """一次有结果的门禁调用没过：harness 输出里有 FAIL 行，审查结论是 fail / report_invalid，登记、成文检查或交付门输出报未通过，
+    """一次有结果的门禁调用没过：harness 输出里有 FAIL 行 / HARNESS_SUMMARY FAIL / 非零单命令退出码，审查结论是 fail / report_invalid，登记、成文检查或交付门输出报未通过，
     或命令本身以错误状态结束。"""
     if call["kind"] == "harness":
-        fails = any(m.group(1) == "FAIL" for m in CHECK_LINE_RE.finditer(output))
+        fails = (
+            any(m.group(1) == "FAIL" for m in CHECK_LINE_RE.finditer(output))
+            or ("FAIL" in HARNESS_SUMMARY_VERDICT_RE.findall(output))
+            or any(int(x) > 0 for x in HARNESS_SUMMARY_BLOCKER_RE.findall(output))
+            or bool(STRUCTURED_BLOCKER_RE.search(output))
+        )
     elif call["kind"] == "review_check":
         fails = any(m.group(1) in {"fail", "report_invalid"} for m in REVIEW_RESULT_RE.finditer(output))
     else:
         fails = bool(REGISTER_FAIL_RE.search(output))
-    return fails or str(call["end"].get("tool_status") or "") not in SUCCESS_STATUSES
+    exits = [int(m.group(1)) for m in EXIT_CODE_RE.finditer(output)]
+    nonzero_single = bool(exits and exits[-1] != 0 and not _is_compound_command(_request_text(call["start"])))
+    return fails or nonzero_single or str(call["end"].get("tool_status") or "") not in SUCCESS_STATUSES
 
 
 #: 取知识任务的命令（story-knowledge 的入口）
@@ -718,6 +831,10 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
     # 耗时只报能核实的那几类；区间取并集，交叠部分不重复累加，也不重复扣除。
     tool_intervals = [(_ts(call["start"].get("timestamp")), _ts((call["end"] or {}).get("timestamp")))
                       for call in calls if call["end"] is not None]
+    wait_calls_list = [call for call in calls if call["name"] in WAIT_TOOLS and call["end"] is not None]
+    wait_intervals = [(_ts(call["start"].get("timestamp")), _ts(call["end"].get("timestamp"))) for call in wait_calls_list]
+    work_intervals = [(_ts(call["start"].get("timestamp")), _ts(call["end"].get("timestamp")))
+                      for call in calls if call["name"] not in WAIT_TOOLS and call["end"] is not None]
     delegation_intervals = []
     for start_ms, end_ms in (delegations.get("delegations") or {}).get("observed_intervals") or []:
         try:
@@ -726,13 +843,39 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
         except (TypeError, ValueError, OSError):
             continue
     tool_interval_sec = _union_seconds(tool_intervals)
+    parent_tool_work_sec = _union_seconds(work_intervals)
+    wait_interval_sec = _union_seconds(wait_intervals)
+    wait_sum_sec = round(sum(
+        max(0.0, (_ts(c["end"].get("timestamp")) - _ts(c["start"].get("timestamp"))).total_seconds())
+        for c in wait_calls_list if _ts(c["start"].get("timestamp")) and _ts(c["end"].get("timestamp"))
+    ), 1)
     delegation_interval_sec = _union_seconds(delegation_intervals)
+    wait_delegation_union = _union_seconds([*wait_intervals, *delegation_intervals])
+    wait_delegation_overlap_sec = (
+        round(max(0.0, wait_interval_sec + delegation_interval_sec - wait_delegation_union), 1)
+        if (wait_interval_sec is not None and delegation_interval_sec is not None and wait_delegation_union is not None)
+        else None
+    )
     verifiable = tool_interval_sec or 0.0
     if delegation_interval_sec is not None:
         # 工具与子任务可能并行：加到同一并集里再量，避免「两者都扣一次」。
         verifiable = _union_seconds([*tool_intervals, *delegation_intervals]) or 0.0
     # 子任务收尾可能晚于父会话最后一条事件：可核区间超出墙钟时按 0 计，不扣成负数。
     not_attributed = (max(0.0, round(wall_sec - verifiable, 1)) if wall_sec is not None else None)
+    native_blockers = _analyze_native_blockers(calls)
+    human_info = _human_wait(run_dir or events_path.parent)
+    time_breakdown = {
+        "wall_clock_sec": wall_sec,
+        "human_wait_sec": human_info.get("human_wait_sec"),
+        "parent_tool_work_sec": parent_tool_work_sec,
+        "wait_calls": len(wait_calls_list),
+        "wait_sum_sec": wait_sum_sec,
+        "wait_interval_sec": wait_interval_sec,
+        "delegation_interval_sec": delegation_interval_sec,
+        "wait_delegation_overlap_sec": wait_delegation_overlap_sec,
+        "verifiable_union_sec": verifiable,
+        "not_attributed_sec": not_attributed,
+    }
 
     # 双检查点单：两段各自多少事件、各自多长。混在一起算的话，第二段那几分钟的增量
     # 会被摊进第一段的总量，「这次更新花了多少」就再也分不出来。
@@ -786,6 +929,8 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
         "gate_rounds_with_fail": gate_rounds_with_fail,
         "gate_fail_by_kind": gate_fail_by_kind,
         "gate_unknown_by_kind": gate_unknown_by_kind,
+        "native_blockers": native_blockers,
+        "time_breakdown": time_breakdown,
         "review_results": dict(review_results),
         "story_registration_times": story_regs,
         "isolation_boundary": isolation,
