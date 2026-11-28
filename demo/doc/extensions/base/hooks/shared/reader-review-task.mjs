@@ -354,7 +354,10 @@ function knowledgeRows(projectRoot, read) {
     + '附录核对：本端观察什么、谁能结算、哪些部分尚未定，请指回本轮设计；遇到无法解析的承担对象，指出对应明细；附录要让读者看清哪些义务仍有效（无机器投影时结构检查不签适用性，须核正文是否与蓝图明细/缺口及原件一致）。', '',
     ...(judged.rows.length ? judged.rows : ['蓝图里还没有知识判断。']),
     ...judged.problems.map(p => `- **设计缺口**：${p}`),
-    `- 蓝图埋点明细（kind: event）：${events.length ? events.map(e => `${e.id}（${e.title ?? e.id}；依据 ${(e.evidence_refs ?? []).join('、') || '空'}）`).join('；') : '无'}`,
+    ...(events.length
+      ? ['蓝图埋点明细（kind: event，含冻结口径与取数条件，附录埋点必核）：',
+        ...events.map(e => `- **${e.title ?? e.id}**（${e.id}；依据 ${(e.evidence_refs ?? []).join('、') || '空'}）：${String(e.body ?? '').replace(/\s*\r?\n\s*/g, ' ').trim() || '（正文为空）'}`)]
+      : ['- 蓝图埋点明细（kind: event）：无']),
     ...(gaps.length ? ['蓝图当前未决缺口（discovery / decisions_and_gaps）：', ...gaps.map(g => `- ${formatGapDetail(g)}`)] : ['- 蓝图当前无未决缺口。'])];
 }
 

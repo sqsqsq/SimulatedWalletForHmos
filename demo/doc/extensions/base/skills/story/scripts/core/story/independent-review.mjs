@@ -73,14 +73,16 @@ export function preparedRecord(ctx) {
     + '现场保留未动；恢复它的合法原记录后重跑 prepare，没有可靠的原记录交维护者处理' };
 }
 
-/** 报告开头两行：`material_key: <64 位>`、`conclusion: pass|warn|fail`，且之后须有实质正文（拦截两行缩写空壳或截断件）。 */
+/** 报告开头两行：`material_key: <64 位>`、`conclusion: pass|warn|fail`，且之后须有读者可见正文（拦截纯 HTML 注释、空围栏、分隔线与「OK/pass」类裸外壳；不设字数门槛）。 */
 function headOf(text) {
   const lines = String(text).replace(/^\uFEFF/, '').split(/\r?\n/);
   const [first = '', second = ''] = lines, key = /^material_key: *([0-9a-f]{64}) *$/.exec(first)?.[1];
   const conclusion = new RegExp(`^conclusion: *(${CONCLUSIONS.join('|')}) *$`).exec(second)?.[1];
-  if (key && conclusion && lines.slice(2).join('\n').trim()) return { key, conclusion };
+  const body = lines.slice(2).join('\n').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/).map(l => l.trim())
+    .filter(l => l && !/^(?:`{3,}|~{3,}|[-*_]{3,}$|#+\s*$)/.test(l)).map(l => l.replace(/^(?:>\s*)*(?:(?:[-*+]|\d+[.)、])\s+)?/, '').trim()).filter(Boolean).join(' ');
+  if (key && conclusion && /[a-zA-Z0-9\u4e00-\u9fff]/.test(body) && !/^(?:ok|pass|warn|fail|lgtm|yes|done|none|n\/a|通过|合格|无|无问题|确认|已审)[。.!！]*$/i.test(body)) return { key, conclusion };
   return { problem: key && conclusion
-    ? '报告只有开头两行、缺少正文（疑似截断或缩写空壳）——独立读者须写入完整正文并在最终回复原样返回'
+    ? '报告缺少读者可见正文（仅两行头、纯注释或裸外壳）——请交回原独立读者写入完整正文并在最终回复原样返回'
     : `报告开头两行要是 \`material_key: <64 位材料键>\` 与 \`conclusion: ${CONCLUSIONS.join('|')}\`（现在是「${first.slice(0, 80)}」「${second.slice(0, 80)}」）` };
 }
 

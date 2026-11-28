@@ -3551,7 +3551,22 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertEqual(1, c_adj, o_adj)
         self.assertIn("local:other-sr@1", o_adj)
 
-        # 4) S21 R5：空壳占位（有序列表、HTML 注释、裸「不涉及：」）全被拦截
+        # 3b) S27：字节完全相同的相邻合成稿（同 SHA 但组件登记为 RR + local:other-sr）→ 仍须优先核组件并失败指出缺 local:other-sr@1
+        agg_same_bytes = ".backups/local/RR/agg-same-bytes-v3.md"
+        (fdir / agg_same_bytes).write_bytes(both_bytes)
+        manifest["drafts"]["RR/prd.md"]["versions"].append(
+            {"version": 3, "current_sha256": both_sha, "components": [f"{rr_src['source_id']}@1", "local:other-sr@1"],
+             "readable": {"path": agg_same_bytes, "sha256": both_sha}, "generated_at": "2026-11-27T00:00:02Z"}
+        )
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.story_path.write_text(with_table(
+            f"| 等字节异组合成 [agg-same-bytes-v3.md](../{agg_same_bytes}) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 字节相同但组件不同 |"
+        ), encoding="utf-8")
+        c_eq, o_eq = self.check_output()
+        self.assertEqual(1, c_eq, o_eq)
+        self.assertIn("local:other-sr@1", o_eq)
+
+        # 4) S21 R5 & S27：空壳占位（有序列表、HTML 注释、裸「不涉及：」）全被拦截；同文写成有序/无序列表的真实业务待决说明须放行
         self.story_path.write_text(with_table(
             f"| 合成需求 [agg-both-v1.md](../{agg_both}) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 双源合成采用 |"
         ), encoding="utf-8")
@@ -3568,6 +3583,22 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
                     self.story_path.write_text(mutated, encoding="utf-8")
                     rc_shell, out_shell = self.check_output()
                     self.assertEqual(1, rc_shell, (label, out_shell))
+        for label, good_body in (
+            ("unordered_substantive", "- 核验结算单由运营负责；待供应商确认结算周期，未确认前仅展示本端受理状态。"),
+            ("ordered_substantive", "1. 核验结算单由运营负责；待供应商确认结算周期，未确认前仅展示本端受理状态。"),
+            ("paragraph_substantive", "核验结算单由运营负责；待供应商确认结算周期，未确认前仅展示本端受理状态。"),
+        ):
+            with self.subTest(substantive=label):
+                mutated = __import__("re").sub(
+                    r"(### 埋点\n\n)([\s\S]*?)(?=\n### )",
+                    rf"\g<1>{good_body}\n",
+                    valid_story,
+                    count=1,
+                )
+                if mutated != valid_story:
+                    self.story_path.write_text(mutated, encoding="utf-8")
+                    rc_good, out_good = self.check_output()
+                    self.assertEqual(0, rc_good, (label, out_good))
 
 
 if __name__ == "__main__":

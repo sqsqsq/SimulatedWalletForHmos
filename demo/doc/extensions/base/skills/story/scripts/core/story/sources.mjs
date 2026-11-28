@@ -474,8 +474,8 @@ export function materialListProblems(ctx, storyText) {
     }
     for (const l of mat.links) {
       const rel = resolve(l);
-      if (rel && (readable.size || rowKeys.size) && !readable.has(rel) && !(readableShas.size && readableShas.has(shaOf(rel)))) {
-        const hit = allDraftVersions.find(({ targetPath, dv }) => dv?.readable?.path === rel || (targetPath === rel && dv?.current_sha256 && shaOf(rel) === normSha(dv.current_sha256)));
+      const hit = rel && allDraftVersions.find(({ targetPath, dv }) => dv?.readable?.path === rel || (targetPath === rel && dv?.current_sha256 && shaOf(rel) === normSha(dv.current_sha256)));
+      if (rel && (readable.size || rowKeys.size) && !readable.has(rel) && (hit || !(readableShas.size && readableShas.has(shaOf(rel))))) {
         const missing = hit ? (hit.dv.components ?? []).filter(c => !rowKeys.has(c)) : [];
         problems.push(`${at}：材料列链到 ${rel}，不是来源列那几份原件的阅读稿${missing.length ? `（合成稿登记组件 ${hit.dv.components.join('、')}，本行来源列缺少 ${missing.join('、')}）` : `（本轮对应版本：${[...readable].join('、') || '无'}）`}`);
       }

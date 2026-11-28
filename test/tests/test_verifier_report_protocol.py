@@ -1892,6 +1892,32 @@ class TheAuthorJudgesTheReaderAndAnUnfinishedHandoverIsNotReceived(TheStoryIsRev
         self.assertEqual(first["material_key"], again["material_key"])
         self.assertEqual("report_missing", self.result()["result"])
 
+    def test_s28_invisible_comment_or_bare_shell_report_is_rejected_while_short_prose_passes_registration(self) -> None:
+        """S28：新 material_key 下，仅 HTML 注释或单词 OK 的回件在 prepare/check/story 登记全链被拒；合理简短正文可登记。"""
+        out = self.prepare()
+        report_path = self.root / out["report_file"]
+        key = out["material_key"]
+        for label, body in (("comment_only", "<!-- ok -->\n"), ("bare_ok", "OK\n"), ("bare_pass", "通过。\n")):
+            with self.subTest(shell=label):
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                report_path.write_text(f"material_key: {key}\nconclusion: pass\n\n{body}", encoding="utf-8")
+                self.receive()
+                res = self.result()
+                self.assertEqual("report_invalid", res["result"], (label, res))
+                reg = self.register()
+                self.assertNotEqual(0, reg.returncode, (label, reg.stdout, reg.stderr))
+                # 切到下一份报告位置继续测
+                out = self.prepare()
+                report_path = self.root / out["report_file"]
+                key = out["material_key"]
+        # 合理简短正文（无字数门槛）通过接收、check 与 story 登记
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(f"material_key: {key}\nconclusion: pass\n\n本次通读全稿，核心流程与来源一致，未见阻断发现。\n", encoding="utf-8")
+        self.receive()
+        self.assertEqual("pass", self.result()["result"])
+        ok_reg = self.register()
+        self.assertEqual(0, ok_reg.returncode, ok_reg.stdout + ok_reg.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
