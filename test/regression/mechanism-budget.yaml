@@ -523,6 +523,16 @@ packages:
       - band: ">150%"
         by: "维护设计者 Codex（受用户委托）"
         date: "2026-11-28"
+        at_ref: "247ff954"
+        actual_invested_g: 10691
+        confirmed_overrun_g: 22
+        pending_confirmation_g: 0
+        scope: "2.0.7 实投 G494/X362，比初批 G271 多 G223。本次确认 G22，累计确认 G223；本版留审归零，其他版历史另计。"
+        reason: "R=251.5%。未知模块写前停止并保全，旧入口可运行且完整组可继续升级；批准本轮 G8/X7 并释放旧迁移 G14。离线样卷 S42 归维护域。"
+        source: "doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/评审意见/2026-11-28-070400-247ff954联合复评与冻结核对.md"
+      - band: ">150%"
+        by: "维护设计者 Codex（受用户委托）"
+        date: "2026-11-28"
         at_ref: "d6cbeaf5"
         actual_invested_g: 10683
         confirmed_overrun_g: 112
