@@ -2390,41 +2390,41 @@ class S11CleanDemoCopyAndCaseIsolationTest(unittest.TestCase):
                     parents = run_multi_case._git(ws, "rev-list", "--parents", "-n", "1", "HEAD").stdout.strip().split()
                     self.assertEqual(1, len(parents))
                     self.assertEqual("", run_multi_case._git(ws, "remote").stdout.strip())
-                # tools/cli/runner 子进程环境不得继承外层 GIT_DIR/GIT_WORK_TREE
-                repo_str = str(Path(__file__).resolve().parents[2])
-                if repo_str not in sys.path:
-                    sys.path.insert(0, repo_str)
-                from tools.cli import runner as cli_runner  # noqa: E402
-                from tools.cli.models import CliRunRequest  # noqa: E402
-                from tools.cli.run_store import RunStore  # noqa: E402
-                import io
-                captured_env = {}
-
-                class DummyProc:
-                    pid = 99999
-                    returncode = 0
-                    stdout = io.StringIO("")
-                    def poll(self): return 0
-                    def wait(self, timeout=None): return 0
-
-                def fake_popen(cmd, **kwargs):
-                    captured_env.update(kwargs.get("env") or {})
-                    return DummyProc()
-
-                resolved = mock.MagicMock(
-                    cli="dsh", profile="default", adapter="dsh",
-                    executable="dsh", argv=[], cwd=Path(tmp), env={},
-                    soft_timeout_sec=10, hard_timeout_sec=20, stop_grace_sec=5,
-                )
-                reg = mock.MagicMock()
-                reg.build.return_value = resolved
-                store = RunStore(Path(tmp) / "cli-root", "run1")
-                store.create(CliRunRequest(cli="dsh", model="m", prompt="hi", cwd=Path(tmp)))
-                with mock.patch.object(cli_runner.subprocess, "Popen", side_effect=fake_popen), \
-                        mock.patch.object(cli_runner, "WindowsProcessJob") as wpj:
-                    wpj.create.return_value = None
-                    r = cli_runner.CliRunner(registry=reg)
-                    r.execute(store)
-                self.assertNotIn("GIT_DIR", captured_env)
-                self.assertNotIn("GIT_WORK_TREE", captured_env)
+                # S37：在项目 harness 边界（publish_to_demo.git_dirty、suite_environment、run_case._clean_git_env）
+                # 剥离外层 GIT_DIR/GIT_WORK_TREE，不修改中央 tools/cli/runner.py
+                self.assertEqual([], run_multi_case.publish_to_demo.git_dirty(demo))
+                se = run_multi_case.suite_environment({"bundle_root": str(bundle), "case_states": {}}, None)
+                self.assertNotIn("GIT_DIR", se)
+                self.assertNotIn("GIT_WORK_TREE", se)
+                import run_case as _run_case  # noqa: E402
+                ce = _run_case._clean_git_env()
+                self.assertNotIn("GIT_DIR", ce)
+                self.assertNotIn("GIT_WORK_TREE", ce)
             self.assertNotEqual(heads["auto-topup"], heads["car-key-sharing"])
+
+            # S37：同一路径两版提交（v1 -> v2）且工作树位于 v2 时，按 commit=v1 提取必须得到 v1 原件字节而非工作树 v2
+            (demo / "02-Feature/WalletMain/state/CardState.ets").write_text("export class CardState { v = 2; }\n", encoding="utf-8")
+            for cmd in (["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "v2"]):
+                subprocess.run(["git", "-C", str(root), *cmd], check=True, capture_output=True)
+            head_v2 = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+            tpl_v1 = Path(tmp) / "tpl-v1"
+            tpl_v2 = Path(tmp) / "tpl-v2"
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(Path(tmp) / "foreign.git"), "GIT_WORK_TREE": str(tmp)}):
+                run_multi_case._copy_workspace_tree(demo, tpl_v1, commit=head)
+                run_multi_case._copy_workspace_tree(demo, tpl_v2, commit=head_v2)
+            self.assertEqual("export class CardState {}\n", (tpl_v1 / "02-Feature/WalletMain/state/CardState.ets").read_text(encoding="utf-8"))
+            self.assertEqual("export class CardState { v = 2; }\n", (tpl_v2 / "02-Feature/WalletMain/state/CardState.ets").read_text(encoding="utf-8"))
+
+            # S37：真实 create_workspace_template 在外层注入 GIT_DIR/GIT_WORK_TREE 时仍能通过 demo_check 并完整建出模板
+            foreign_git = Path(tmp) / "foreign-outer"
+            foreign_git.mkdir()
+            subprocess.run(["git", "-C", str(foreign_git), "init", "-q"], check=True, capture_output=True)
+            suite_dir = Path(tmp) / "s37-tpl-suite"
+            suite_dir.mkdir()
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(foreign_git / ".git"), "GIT_WORK_TREE": str(foreign_git)}):
+                actual_tpl, actual_ws_root = run_multi_case.create_workspace_template(suite_dir, f"s37-foreign-{os.getpid()}")
+                try:
+                    self.assertTrue((actual_tpl / "framework.config.json").is_file())
+                    self.assertTrue((actual_tpl / "doc/extensions/manifest.yaml").is_file())
+                finally:
+                    shutil.rmtree(actual_ws_root, onexc=run_multi_case._clear_readonly_and_retry)

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -397,13 +398,24 @@ def install_extension(source: Path, target: Path, *, overlay: Path | None = None
     return InstallResult("installed", version, str(target), planned, completed, warnings=result.get("warnings", []))
 
 
+INHERITED_GIT_ENV_VARS = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+})
+
+
+def _clean_git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k.upper() not in INHERITED_GIT_ENV_VARS}
+
+
 def git_dirty(target: Path) -> list[str]:
+    env = _clean_git_env()
     inside = subprocess.run(["git", "-C", str(target), "rev-parse", "--is-inside-work-tree"],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, env=env)
     if inside.returncode != 0 or inside.stdout.strip() != "true":
         raise InputError([f"查不到目标的 git 状态（rev-parse 退出 {inside.returncode}）：{inside.stderr.strip()}"])
     status = subprocess.run(["git", "-C", str(target), "status", "--porcelain", "-uall", "--", "."],
-                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     if status.returncode != 0:
         raise InputError([f"git 状态查询失败：{status.stderr.strip()}"])
     return [line for line in status.stdout.splitlines() if line.strip()]

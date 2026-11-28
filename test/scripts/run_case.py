@@ -1125,6 +1125,24 @@ def _grant_private_tmp_ownership_rights(private_tmp: Path) -> None:
         print(f"[runner] 警告：私有 tmp 的可继承权限授予失败（{private_tmp}）：{detail}")
 
 
+INHERITED_GIT_ENV_VARS = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+})
+
+
+def _clean_git_env() -> dict[str, str]:
+    """在项目 harness 入口剥离外层继承的 Git 环境变量，避免 Case CLI 或内部子进程误落到外层仓库。"""
+    return {k: v for k, v in os.environ.items() if k.upper() not in INHERITED_GIT_ENV_VARS}
+
+
+def strip_inherited_git_env() -> None:
+    """清理当前 Case 进程继承的外层 Git 环境变量（不修改中央 tools/cli/runner.py）。"""
+    for key in list(os.environ):
+        if key.upper() in INHERITED_GIT_ENV_VARS:
+            os.environ.pop(key, None)
+
+
 def build_cli_env(out_dir: Path, cli_name: str | None = None, model: str | None = None,
                   limit: dict | None = None, *, workspace: Path | None = None) -> dict[str, str]:
     """为被测 CLI 建立每轮独立的可写运行目录。
@@ -2458,7 +2476,7 @@ def cmd_start(case_id: str, start_phase_override: str | None = None,
     try:
         with (out_dir / "worker.log").open("w", encoding="utf-8") as log:
             proc = subprocess.Popen(argv, cwd=str(REPO_ROOT), stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=subprocess.STDOUT, **kwargs)
+                                    stdout=log, stderr=subprocess.STDOUT, env=_clean_git_env(), **kwargs)
     except OSError as exc:
         write_state(out_dir, {"case": case_id, "run_id": run_id,
                               "status": "worker_start_failed", "error": str(exc)})
@@ -3939,6 +3957,7 @@ def cmd_stop(case_id: str, force: bool) -> int:
 
 
 def main() -> int:
+    strip_inherited_git_env()
     ap = argparse.ArgumentParser()
     ap.add_argument("case_id")
     ap.add_argument("command", nargs="?", default="start",

@@ -264,6 +264,7 @@ def _copy_pinned_demo_tree(source: Path, destination: Path, commit: str) -> list
         )
     copied: list[str] = []
     copied_set: set[str] = set()
+    blob_entries: list[tuple[str, str]] = []
     destination.mkdir(parents=True, exist_ok=True)
     for stateful_dir in WORKSPACE_STATEFUL_DIRS:
         if (source / stateful_dir).is_dir():
@@ -272,7 +273,9 @@ def _copy_pinned_demo_tree(source: Path, destination: Path, commit: str) -> list
         if not raw_entry:
             continue
         header, _, raw_path = raw_entry.partition(b"\t")
-        mode = header.decode("ascii", "replace").split(" ", 1)[0]
+        parts = header.decode("ascii", "replace").split()
+        mode = parts[0] if parts else ""
+        oid = parts[2] if len(parts) >= 3 else ""
         relative = raw_path.decode("utf-8", "replace").strip("/")
         if not relative or relative == ".":
             continue
@@ -293,16 +296,39 @@ def _copy_pinned_demo_tree(source: Path, destination: Path, commit: str) -> list
             rel_in_stateful = relative[len(stateful_hit) + 1:] if relative.startswith(f"{stateful_hit}/") else ""
             if not rel_in_stateful or "/" in rel_in_stateful or rel_in_stateful not in WORKSPACE_STATEFUL_KEEP[stateful_hit]:
                 continue
-        src_file = source / relative
-        if src_file.is_symlink() or src_file.is_junction():
-            raise SystemExit(f"[multi] 工作区拒绝软链接或目录联接: {src_file}")
-        if not src_file.is_file():
-            raise SystemExit(f"[multi] 固定 demo 提交 {tree_spec} 登记的文件在工作树缺失: {relative}")
-        target = destination / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src_file, target)
-        copied.append(relative)
-        copied_set.add(relative)
+        if not oid:
+            raise SystemExit(f"[multi] 固定 demo 提交 {tree_spec} 缺少对象 OID: {relative}")
+        blob_entries.append((oid, relative))
+    if blob_entries:
+        reader = subprocess.Popen(
+            ["git", "-C", str(toplevel), "cat-file", "--batch"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=clean_env,
+        )
+        assert reader.stdin is not None and reader.stdout is not None and reader.stderr is not None
+        try:
+            for oid, relative in blob_entries:
+                reader.stdin.write(oid.encode("ascii") + b"\n")
+                reader.stdin.flush()
+                meta = reader.stdout.readline().decode("utf-8", "replace").strip()
+                meta_parts = meta.split()
+                if len(meta_parts) < 3 or meta_parts[1] != "blob":
+                    raise SystemExit(f"[multi] 无法从固定 demo 提交 {tree_spec} 读取对象 {relative} ({oid}): {meta}")
+                size = int(meta_parts[2])
+                body = reader.stdout.read(size)
+                reader.stdout.read(1)
+                if len(body) != size:
+                    raise SystemExit(f"[multi] 固定 demo 提交 {tree_spec} 读取对象 {relative} 字节不完整")
+                target = destination / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(body)
+                copied.append(relative)
+                copied_set.add(relative)
+        finally:
+            reader.stdin.close()
+            reader.wait()
+            if reader.returncode != 0:
+                err = reader.stderr.read().decode("utf-8", "replace").strip()[:400]
+                raise SystemExit(f"[multi] 从固定 demo 提交 {tree_spec} 提取对象失败: {err}")
     # 仅补充明示的本机运行依赖白名单（未跟踪/被忽略的其他文件一律不得进入模板）
     for rel_dir in WORKSPACE_LOCAL_RUNTIME_DEP_DIRS:
         dep_src = source / rel_dir
@@ -439,7 +465,8 @@ def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[st
         if demo_files != tpl_files:
             raise SystemExit(f"[multi] template 与 demo/doc/extensions 文件集不同：多出 {sorted(tpl_files - demo_files)[:5]}、"
                              f"缺少 {sorted(demo_files - tpl_files)[:5]}")
-        demo_diff = [rel for rel in sorted(demo_files) if (demo_ext / rel).read_bytes() != (installed / rel).read_bytes()]
+        demo_diff = [rel for rel in sorted(demo_files)
+                     if (demo_ext / rel).read_bytes().replace(b"\r\n", b"\n") != (installed / rel).read_bytes().replace(b"\r\n", b"\n")]
         if demo_diff:
             raise SystemExit(f"[multi] template 与 demo/doc/extensions 字节不同：{demo_diff[:5]}")
         # 2) 核 template/doc/extensions/base 与无样例 DEV_SOURCE/base 逐字节同源（防未同步开发字节）
@@ -454,15 +481,16 @@ def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[st
         if base_diff:
             raise SystemExit(f"[multi] demo/template 的 base 与开发源字节不同（禁止静默替换，先同步 demo）：{base_diff[:5]}")
         # 3) 在 demo 上执行完整 adapt-scan.mjs --check（含 gitignore/usage/知识/对接），在 template 上执行 entries.mjs --action check 核全部宿主桥
+        clean_env = _clean_subprocess_env()
         demo_scan = demo_ext / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-        chk_demo = subprocess.run(["node", str(demo_scan), "--check"], cwd=str(DEMO_ROOT),
+        chk_demo = subprocess.run(["node", str(demo_scan), "--check"], cwd=str(DEMO_ROOT), env=clean_env,
                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
         if chk_demo.returncode != 0:
             raise SystemExit(f"[multi] demo 扩展核对失败（adapt-scan --check 退出 {chk_demo.returncode}）："
                              f"{(chk_demo.stdout + chk_demo.stderr).strip()[:600]}")
         tpl_entries = tpl_base / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
         chk_tpl = subprocess.run(["node", str(tpl_entries), "--project-root", str(template), "--action", "check"],
-                                 cwd=str(template), capture_output=True, text=True, encoding="utf-8", errors="replace")
+                                 cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if chk_tpl.returncode != 0:
             raise SystemExit(f"[multi] template 宿主入口核对失败（entries --action check 退出 {chk_tpl.returncode}）："
                              f"{(chk_tpl.stdout + chk_tpl.stderr).strip()[:600]}")
@@ -525,7 +553,7 @@ def framework_identity(root: Path) -> dict[str, Any]:
 
 def _git_out(*args: str, cwd: Path = REPO_ROOT, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotepath=off", *args], cwd=str(cwd),
-                          capture_output=True, env=env)
+                          capture_output=True, env=_clean_subprocess_env() if env is None else env)
 
 
 def load_framework_under_test() -> dict[str, Any]:
@@ -657,7 +685,7 @@ def install_framework_under_test(template: Path, *, strict: bool | None = None) 
                     (proot / "framework" / rel).write_bytes(blob.stdout)
             proot.mkdir(parents=True, exist_ok=True)
             chk_p = _git_out("apply", "--directory=framework", str(cfg["patch_path"]), cwd=proot,
-                             env={**os.environ, "GIT_CEILING_DIRECTORIES": str(proot.parent)})
+                             env=_clean_subprocess_env(ceiling=proot.parent))
             if chk_p.returncode != 0:
                 drift_reasons.append(f"本地补丁无法应用到固定发布树：{chk_p.stderr.decode('utf-8', 'replace').strip()[:200]}")
             else:
@@ -2300,7 +2328,7 @@ def invoke_case(case_id: str, command: str, *args: str,
     its control command, and polling concurrency is provided by the suite
     scheduler rather than by shell pipelines.
     """
-    environment = (dict(os.environ) if suite is None
+    environment = (_clean_subprocess_env() if suite is None
                    else suite_environment(suite, case_id))
     run_script = RUN_CASE
     cwd = REPO_ROOT
@@ -2333,7 +2361,7 @@ def invoke_case(case_id: str, command: str, *args: str,
 
 
 def suite_environment(suite: dict[str, Any], case_id: str | None = None) -> dict[str, str]:
-    environment = dict(os.environ)
+    environment = _clean_subprocess_env()
     bundle_root = str(suite.get("bundle_root") or "").strip()
     if bundle_root:
         environment[run_layout.RUN_BUNDLE_ENV] = bundle_root
