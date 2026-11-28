@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { featureRoot, readJsonOrNull, readTextOrNull } from './paths.mjs';
 import { storyReviewVisual } from './framework-access.mjs';
+import { blueprintGaps, formatGapDetail } from './stat-points.mjs';
 import { parseYaml } from './yaml.mjs';
 import { headingEnd, normalizeHeading, parseDocument, storySections, ZONE_BEGIN, ZONE_END, zonesByLine }
   from '../../skills/story/scripts/core/story/document.mjs';
@@ -346,7 +347,7 @@ export function readerReviewTask(projectRoot, feature, object = null) {
 function knowledgeRows(projectRoot, read) {
   if (read?.status !== 'ok' || !read.blueprint) return [];
   const judged = knowledgeJudgmentLines(projectRoot, read.blueprint);
-  const gaps = (read.blueprint.discovery?.gaps ?? []).filter(g => !['resolved', 'closed'].includes(String(g?.status ?? '').toLowerCase()));
+  const gaps = [...blueprintGaps(read.blueprint, true).values()];
   const events = (read.blueprint.story_details ?? []).filter(d => d?.kind === 'event');
   return ['', '### 蓝图里的知识判断（定位用，待核）', '',
     '下面是设计对每份知识的判断与承担对象，适用与不适用都在。核读者应取得的义务与结果在 Story 里有没有落点、不适用的理由与本需求的事实合不合；'
@@ -354,7 +355,7 @@ function knowledgeRows(projectRoot, read) {
     ...(judged.rows.length ? judged.rows : ['蓝图里还没有知识判断。']),
     ...judged.problems.map(p => `- **设计缺口**：${p}`),
     `- 蓝图埋点明细（kind: event）：${events.length ? events.map(e => `${e.id}（${e.title ?? e.id}；依据 ${(e.evidence_refs ?? []).join('、') || '空'}）`).join('；') : '无'}`,
-    ...(gaps.length ? ['蓝图当前未决缺口（discovery.gaps）：', ...gaps.map(g => `- \`gap:${g.gap_id ?? g.id}\`（负责方 ${g.owner ?? '未写'}）：${g.unlock_condition ?? g.summary ?? g.description ?? g.question ?? ''}`)] : ['- 蓝图当前无未决 discovery.gaps。'])];
+    ...(gaps.length ? ['蓝图当前未决缺口（discovery / decisions_and_gaps）：', ...gaps.map(g => `- ${formatGapDetail(g)}`)] : ['- 蓝图当前无未决缺口。'])];
 }
 
 /** 看图能力裁定的任务行：允许图面延期、不允许延期、取不到三种照实写。 */

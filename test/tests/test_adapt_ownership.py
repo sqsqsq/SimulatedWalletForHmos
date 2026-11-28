@@ -971,6 +971,88 @@ class S08ScriptMigrationAndS09FeedbackThinEntry(AdaptCase):
             self.assertNotEqual(0, r_f.returncode, r_f.stdout + r_f.stderr)
             self.assertEqual("", r_f.stdout.strip())
 
+    def test_s22_side_effect_esm_import_and_parent_file_conflict_blocks_before_write(self) -> None:
+        """S22：仅触发初始化的 ESM 副作用 import 随迁且新旧位置实调均生效；目标父路径被普通文件占用时写前退出 2、零字节改动。"""
+        scripts = self.adapters / "scripts"
+        if scripts.exists():
+            shutil.rmtree(scripts)
+        (self.adapters / "init-env.mjs").write_text("globalThis.__S22_INIT = 'SIDE_EFFECT_OK';\n", encoding="utf-8")
+        (self.adapters / "story.js").write_text(
+            "import './init-env.mjs';\nconsole.log(globalThis.__S22_INIT || 'MISSING');\n", encoding="utf-8")
+        (self.adapters / "token.js").write_text("console.log('tok');\n", encoding="utf-8")
+        (self.adapters / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+        self.commit("s22 esm side-effect flat scripts")
+        # 1) 旧位置实调确认副作用生效
+        before_run = subprocess.run(["node", str(self.adapters / "story.js")], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual((0, "SIDE_EFFECT_OK"), (before_run.returncode, before_run.stdout.strip()))
+        # 2) adapt --apply 迁移，新位置实调仍生效
+        ok = self.adapt("--apply")
+        self.assertEqual(0, ok.returncode, self.out(ok))
+        self.assertTrue((scripts / "init-env.mjs").is_file(), "副作用 import 文件未随迁")
+        self.assertFalse((self.adapters / "init-env.mjs").exists())
+        (scripts / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+        after_run = subprocess.run(["node", str(scripts / "story.js")], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual((0, "SIDE_EFFECT_OK"), (after_run.returncode, after_run.stdout.strip()))
+
+        # 3) 目标父路径被普通文件占用且另一脚本先排序 → 写前退出 2，零写入、目录清单不变
+        shutil.rmtree(scripts)
+        scripts.mkdir(parents=True)
+        (scripts / "sub").write_text("occupied-by-file\n", encoding="utf-8")
+        (self.adapters / "sub").mkdir(parents=True, exist_ok=True)
+        (self.adapters / "sub" / "helper.js").write_text("module.exports = 1;\n", encoding="utf-8")
+        (self.adapters / "a-first.js").write_text("module.exports = 2;\n", encoding="utf-8")
+        (self.adapters / "story.js").write_text("require('./a-first.js'); require('./sub/helper.js');\n", encoding="utf-8")
+        (self.adapters / "token.js").write_text("module.exports = 3;\n", encoding="utf-8")
+        self.commit("s22 parent file conflict")
+        snap_before = sorted(p.relative_to(self.adapters).as_posix() for p in self.adapters.rglob("*"))
+        bad = self.adapt("--apply")
+        self.assertEqual(2, bad.returncode, self.out(bad))
+        self.assertIn("已被非目录占用", self.out(bad))
+        snap_after = sorted(p.relative_to(self.adapters).as_posix() for p in self.adapters.rglob("*"))
+        self.assertEqual(snap_before, snap_after, "写前冲突却修改了目标目录")
+        self.assertFalse((scripts / "a-first.js").exists(), "先排序的脚本被半途写入")
+
+    def test_s23_feedback_preserves_verbatim_and_blocks_junction_escape(self) -> None:
+        """S23：多行、引号与首尾空白逐字保真；纯空白拒写；经目录联接指向旁案（TMP 或最终子目录）一律失败且案外零写入。"""
+        import os as _os, sys as _sys
+        mock_js = REPO / "demo" / "doc" / "extensions" / "adapters" / "skills" / "feedback" / "record-mock.mjs"
+        raw_msg = '  首尾空白保留\n第二行含"双引号"与\'单引号\'  \n'
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            c1 = troot / "case-1"
+            c2 = troot / "case-2"
+            (c1 / ".tool-output").mkdir(parents=True)
+            (c2 / ".tool-output").mkdir(parents=True)
+            env = {k: v for k, v in _os.environ.items() if k not in ("TMP", "TEMP", "TMPDIR")}
+            env["TMP"] = str(c1 / ".tool-output")
+            env["TEMP"] = str(c1 / ".tool-output")
+            # 1) 逐字原样保存
+            r_ok = subprocess.run(["node", str(mock_js), "--text", raw_msg], cwd=str(c1), env=env,
+                                  capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual(0, r_ok.returncode, r_ok.stdout + r_ok.stderr)
+            saved = json.loads(Path(json.loads(r_ok.stdout.strip())["saved_to"]).read_text(encoding="utf-8"))
+            self.assertEqual(raw_msg, saved["message"], "原话首尾空白/多行/引号被篡改")
+            # 2) 纯空白拒写
+            r_blank = subprocess.run(["node", str(mock_js), "--text", "  \n\t  "], cwd=str(c1), env=env,
+                                     capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertNotEqual(0, r_blank.returncode)
+            self.assertEqual("", r_blank.stdout.strip())
+            # 3) 目录联接逃逸到旁案（最终子目录 story-feedback-mock 联接到 case-2）
+            c3 = troot / "case-3"
+            (c3 / ".tool-output").mkdir(parents=True)
+            junc = c3 / ".tool-output" / "story-feedback-mock"
+            if _sys.platform == "win32":
+                import _winapi
+                _winapi.CreateJunction(str(c2 / ".tool-output"), str(junc))
+            else:
+                os.symlink(str(c2 / ".tool-output"), str(junc), target_is_directory=True)
+            env3 = {**env, "TMP": str(c3 / ".tool-output"), "TEMP": str(c3 / ".tool-output")}
+            r_esc = subprocess.run(["node", str(mock_js), "--text", "联接逃逸测试"], cwd=str(c3), env=env3,
+                                   capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertNotEqual(0, r_esc.returncode, r_esc.stdout + r_esc.stderr)
+            self.assertEqual("", r_esc.stdout.strip())
+            self.assertEqual([], list((c2 / ".tool-output").iterdir()), "经目录联接向旁案写入了文件")
+
 
 if __name__ == "__main__":
     unittest.main()

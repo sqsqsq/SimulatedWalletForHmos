@@ -902,12 +902,15 @@ def _pytest_argv_signature(argv: list[str] | None) -> dict | None:
     return {"targets": sorted(set(targets)), "keyword": keyword, "deselect": sorted(set(deselect))}
 
 
-def _step_covered_files_and_classes(step: dict | None, run_dir: Path) -> tuple[list[str] | None, list[str] | None]:
-    """从 step.test_files 或同目录 timing_file 读取实际覆盖的测试文件与类集合。"""
+def _step_covered_files_and_classes(
+    step: dict | None, run_dir: Path
+) -> tuple[list[str] | None, list[str] | None, dict[str, int] | None]:
+    """从 step.test_files 与同目录 timing_file 读取实际覆盖的测试文件、类集合及每类用例数。"""
     if not step:
-        return None, None
+        return None, None, None
     files: set[str] = set()
     classes: set[str] = set()
+    class_counts: dict[str, int] = {}
     if isinstance(step.get("test_files"), list) and step["test_files"]:
         files.update(_normalize_target_token(f) for f in step["test_files"])
     tf = step.get("timing_file")
@@ -919,18 +922,84 @@ def _step_covered_files_and_classes(step: dict | None, run_dir: Path) -> tuple[l
                 for row in tdata.get("classes") or []:
                     cls = row.get("class")
                     if isinstance(cls, str) and cls:
-                        classes.add(_normalize_target_token(cls))
+                        norm_cls = _normalize_target_token(cls)
+                        classes.add(norm_cls)
                         files.add(_normalize_target_token(cls.split("::", 1)[0]))
+                        if isinstance(row.get("tests"), int):
+                            class_counts[norm_cls] = row["tests"]
             except (OSError, ValueError):
                 pass
-    return (sorted(files) if files else None), (sorted(classes) if classes else None)
+    return (
+        sorted(files) if files else None,
+        sorted(classes) if classes else None,
+        class_counts if class_counts else None,
+    )
+
+
+def _validate_coverage_map(
+    classes_a: list[str],
+    classes_b: list[str],
+    counts_a: dict[str, int] | None,
+    counts_b: dict[str, int] | None,
+    coverage_map: dict[str, list[str]],
+) -> tuple[bool, list[str], list[str]]:
+    """逐项核实类拆分映射：每个源类须在 A 中、目标类须在 B 中且无重复/遗漏，变换后精确匹配 B，
+    有类级用例数时同时核每组与未拆分类的用例数守恒。"""
+    if not isinstance(coverage_map, dict) or not coverage_map:
+        return False, ["类拆分映射为空或格式无效"], []
+    set_a, set_b = set(classes_a), set(classes_b)
+    norm_map: dict[str, list[str]] = {}
+    errors: list[str] = []
+    seen_targets: set[str] = set()
+    for raw_src, raw_targets in coverage_map.items():
+        src = _normalize_target_token(raw_src)
+        if src not in set_a:
+            errors.append(f"映射源类不在 A 中：{src}")
+            continue
+        if not isinstance(raw_targets, list) or not raw_targets:
+            errors.append(f"映射目标列表为空：{src}")
+            continue
+        targets = [_normalize_target_token(t) for t in raw_targets]
+        for t in targets:
+            if t not in set_b:
+                errors.append(f"映射目标类不在 B 中：{src} -> {t}")
+            if t in seen_targets:
+                errors.append(f"映射目标类重复归属：{t}")
+            seen_targets.add(t)
+        norm_map[src] = targets
+    if errors:
+        return False, errors, []
+    expected_b = (set_a - set(norm_map.keys())) | seen_targets
+    if expected_b != set_b:
+        only_exp = sorted(expected_b - set_b)[:6]
+        only_b = sorted(set_b - expected_b)[:6]
+        return False, [f"映射变换后仍与 B 的实际类集合不符（未对上：A/映射={only_exp}，B 独有={only_b}）"], []
+    if counts_a and counts_b:
+        for src, targets in norm_map.items():
+            if src in counts_a and all(t in counts_b for t in targets):
+                if counts_a[src] != sum(counts_b[t] for t in targets):
+                    errors.append(f"拆分类用例数不守恒：{src}({counts_a[src]}) != {targets}({sum(counts_b[t] for t in targets)})")
+        for cls in sorted(set_a - set(norm_map.keys())):
+            if cls in counts_a and cls in counts_b and counts_a[cls] != counts_b[cls]:
+                errors.append(f"未拆分类用例数变化：{cls}（A={counts_a[cls]} vs B={counts_b[cls]}）")
+    if errors:
+        return False, errors, []
+    notes = [f"{src} -> {', '.join(targets)}" for src, targets in sorted(norm_map.items())]
+    return True, [], notes
+
+
+#: 实际消费 demo 装配的通道；不在此列的纯测试通道不因 demo_tree 差异失去可比性
+DEMO_CONSUMING_LANES = {"full", "assembly", "failure-modes", "cases"}
+#: 必须具备类级覆盖身份证据（timing_file）的 pytest 通道
+CLASS_TRACKED_STEPS = {"full", "affected", "assembly"}
 
 
 def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | None = None) -> dict:
     """比较两次 verify 运行的 summary.json，明确标出范围变化、最慢准备、耗时差与不可比原因。
 
-    除场景、产品树、pin、worker 与数量外，还核：通过状态、通道集合、工作区被测输入是否干净、
-    实际选例/argv 目标与覆盖文件集（支持有证据的同文件类拆分或显式语义映射）。
+    除场景、产品树、pin（含 tree_oid/local_patch）、消费 demo 通道的 demo 装配、worker 与数量外，
+    还核：通过状态、通道集合、工作区被测输入是否干净、实际选例/argv 目标与类级覆盖身份
+    （绝不凭同文件同数量或未校验映射推断类拆分）。
     """
     path_a, path_b = _resolve_summary_path(dir_a), _resolve_summary_path(dir_b)
     a = json.loads(path_a.read_text(encoding="utf-8"))
@@ -946,10 +1015,19 @@ def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | No
     ca, cb = a.get("candidate") or {}, b.get("candidate") or {}
     if ca.get("extensions_tree") != cb.get("extensions_tree"):
         incomparable.append(f"产品 extensions 树不同：{ca.get('extensions_tree')} vs {cb.get('extensions_tree')}")
-    pin_a = (ca.get("framework_pin") or {}).get("release_commit")
-    pin_b = (cb.get("framework_pin") or {}).get("release_commit")
-    if pin_a != pin_b:
-        incomparable.append(f"Framework pin 不同：{pin_a} vs {pin_b}")
+    fpa, fpb = ca.get("framework_pin") or {}, cb.get("framework_pin") or {}
+    if fpa.get("release_commit") != fpb.get("release_commit"):
+        incomparable.append(f"Framework pin 不同：{fpa.get('release_commit')} vs {fpb.get('release_commit')}")
+    else:
+        if fpa.get("tree_oid") != fpb.get("tree_oid"):
+            incomparable.append(f"Framework tree_oid 不同：{fpa.get('tree_oid')} vs {fpb.get('tree_oid')}")
+        if fpa.get("local_patch") != fpb.get("local_patch"):
+            incomparable.append(f"Framework local_patch 不同：{fpa.get('local_patch')} vs {fpb.get('local_patch')}")
+    steps_a, steps_b = _step_map(a), _step_map(b)
+    all_names = list(dict.fromkeys([*steps_a.keys(), *steps_b.keys()]))
+    consumes_demo = bool(DEMO_CONSUMING_LANES & set(all_names)) or a.get("scenario") in ("full", "handback", "assembly", "failure-modes", "cases")
+    if consumes_demo and ca.get("demo_tree") != cb.get("demo_tree"):
+        incomparable.append(f"demo 装配树不同：{ca.get('demo_tree')} vs {cb.get('demo_tree')}")
     for label, cand in (("A", ca), ("B", cb)):
         if "dirty_tested" in cand:
             if cand.get("dirty_tested"):
@@ -966,8 +1044,6 @@ def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | No
     if (sel_a or sel_b) and sel_a != sel_b:
         incomparable.append(f"所选测试集合不同：A={sel_a} vs B={sel_b}")
 
-    steps_a, steps_b = _step_map(a), _step_map(b)
-    all_names = list(dict.fromkeys([*steps_a.keys(), *steps_b.keys()]))
     step_deltas = []
     pytest_step_names = {"full", "affected", "cli-tests", "assembly"}
     for name in all_names:
@@ -982,24 +1058,40 @@ def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | No
                 incomparable.append(f"{name} 覆盖用例数不同：{cnt_a} vs {cnt_b}")
             if name in pytest_step_names:
                 sig_a, sig_b = _pytest_argv_signature(sa.get("argv")), _pytest_argv_signature(sb.get("argv"))
-                files_a, classes_a = _step_covered_files_and_classes(sa, run_dir_a)
-                files_b, classes_b = _step_covered_files_and_classes(sb, run_dir_b)
+                files_a, classes_a, counts_a = _step_covered_files_and_classes(sa, run_dir_a)
+                files_b, classes_b, counts_b = _step_covered_files_and_classes(sb, run_dir_b)
                 identifiable_a = bool(sig_a or files_a or sel_a)
                 identifiable_b = bool(sig_b or files_b or sel_b)
                 if not (identifiable_a and identifiable_b):
                     incomparable.append(f"{name} 缺少可识别的覆盖对象（无 argv 目标或覆盖文件清单）")
                 elif sig_a and sig_b and sig_a != sig_b:
                     incomparable.append(f"{name} 执行目标或过滤参数不同：A={sig_a} vs B={sig_b}")
+                if name in CLASS_TRACKED_STEPS and (classes_a is None or classes_b is None):
+                    missing_sides = [lbl for lbl, c in (("A", classes_a), ("B", classes_b)) if c is None]
+                    incomparable.append(f"{name} 缺少类级覆盖身份证据（{'/'.join(missing_sides)} 的 timing_file 缺失或未记录 classes）")
                 if files_a and files_b:
                     if files_a != files_b:
                         incomparable.append(f"{name} 实际覆盖测试文件集合不同：差集 {sorted(set(files_a) ^ set(files_b))[:8]}")
-                    elif classes_a and classes_b and classes_a != classes_b:
-                        if coverage_map:
-                            coverage_notes.append(f"{name}: 同测试文件与用例数，含已声明类拆分映射")
+                    elif classes_a and classes_b:
+                        if classes_a == classes_b:
+                            if counts_a and counts_b and any(counts_a.get(c) != counts_b.get(c) for c in classes_a if c in counts_a and c in counts_b):
+                                diff_c = [f"{c}(A={counts_a[c]} vs B={counts_b[c]})" for c in classes_a
+                                          if c in counts_a and c in counts_b and counts_a[c] != counts_b[c]][:6]
+                                incomparable.append(f"{name} 同类用例数分布不同：{', '.join(diff_c)}")
+                            else:
+                                coverage_notes.append(f"{name}: 实际覆盖文件与类集合一致（{len(classes_a)} 类）")
+                        elif coverage_map is not None:
+                            ok_map, map_errs, map_notes = _validate_coverage_map(classes_a, classes_b, counts_a, counts_b, coverage_map)
+                            if ok_map:
+                                coverage_notes.append(f"{name}: 已逐项核实类拆分映射（{'; '.join(map_notes)}）")
+                            else:
+                                incomparable.append(f"{name} 类拆分映射核对失败：{'；'.join(map_errs)}")
                         else:
-                            coverage_notes.append(f"{name}: 同测试文件（{len(files_a)} 个）与同用例数（{cnt_a}），存在同文件类拆分")
-                    else:
-                        coverage_notes.append(f"{name}: 实际覆盖文件与类集合一致")
+                            only_a = sorted(set(classes_a) - set(classes_b))[:6]
+                            only_b = sorted(set(classes_b) - set(classes_a))[:6]
+                            incomparable.append(
+                                f"{name} 实际覆盖测试类集合不同且缺少可追溯类拆分映射：A 独有 {only_a}，B 独有 {only_b}"
+                            )
         wall_a = sa.get("wall_seconds") if sa else None
         wall_b = sb.get("wall_seconds") if sb else None
         delta_s = round(wall_b - wall_a, 2) if isinstance(wall_a, (int, float)) and isinstance(wall_b, (int, float)) else None
@@ -1181,6 +1273,7 @@ def main(argv: list[str] | None = None) -> int:
     rep = sub.add_parser("report")
     rep.add_argument("run_a")
     rep.add_argument("run_b")
+    rep.add_argument("--coverage-map", dest="coverage_map", default=None, help="已核类拆分映射 JSON 文件路径")
     rep.add_argument("--json", action="store_true", dest="as_json")
 
     args = parser.parse_args(argv)
@@ -1190,7 +1283,10 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.reconfigure(encoding="utf-8")
 
     if args.scenario == "report":
-        diff = compare_runs(args.run_a, args.run_b)
+        cmap = None
+        if args.coverage_map:
+            cmap = json.loads(Path(args.coverage_map).read_text(encoding="utf-8"))
+        diff = compare_runs(args.run_a, args.run_b, coverage_map=cmap)
         print(json.dumps(diff, ensure_ascii=False, indent=2) if args.as_json else format_report(diff), flush=True)
         return 0
 

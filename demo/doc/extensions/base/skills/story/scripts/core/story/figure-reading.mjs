@@ -197,10 +197,10 @@ export function reviewTask(projectRoot, featureRoot, { request, contents }) {
   const fromRoot = p => path.relative(projectRoot, path.join(featureRoot, ...p.split('/'))).split(path.sep).join('/');
   const { inputs, id } = request;
   return [
-    `增强阅读图验收请求 ${request.request_id}（正式图 ${id}）。作者：用宿主现有的专用独立只读审查入口（如 verifier 子代理）同步调用一次，`
-      + '把下面【交给审查者】一段原样作为完整任务交给它，不附你的结论，取它的最终回复后按【作者收尾】做。'
-      + '不走后台通用子代理、不轮询催收、不另拟报告格式；只收阶段审查请求的入口不能用，也不伪造阶段请求。'
-      + '宿主没有能收这种自足任务并原样返回回复的独立入口时，如实报「独立审查入口缺失」，请求与已做的图保留。',
+    `增强阅读图验收请求 ${request.request_id}（正式图 ${id}）。作者：交给宿主可承载自足只读任务的独立隔离执行体同步调用一次，`
+      + '把下面【交给审查者】一段原样作为完整任务交出，不附你的结论，取最终回复后按【作者收尾】做。'
+      + '不指定已退场的阶段专用角色，也不把只收阶段请求的入口当作图审；不伪造请求、不轮询催收、不另拟报告格式。'
+      + '宿主没有能隔离读源并原样返回完整回复的独立执行体时，如实报「独立审查入口缺失」，请求与已做的图保留。',
     '【交给审查者】',
     `工程根：${projectRoot}；下面的路径都相对工程根。请求文件：${fromRoot(`AR/story-src/figures/${id}.reading/request.json`)}`,
     `这是正式图 ${id} 的增强阅读 SVG：同一张图、同样的事实，只把布局、分组、角色或层次、标注与连线做得更清楚，不追加业务关系。`

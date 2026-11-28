@@ -232,6 +232,14 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         self.assertNotIn("review-check", reviewer, "让只读审查者去跑核对命令")
         self.assertNotIn("reading_gain", out)
         self.assertNotIn("placement", out)
+        # S24：公开图审派审使用宿主可承载自足任务的独立隔离执行体，不指定已退场的阶段专用角色或排除公共子代理
+        self.assertIn("独立隔离执行体", out)
+        self.assertIn("独立审查入口缺失", out)
+        for retired in ("专用独立只读审查入口", "verifier 子代理", "不走后台通用子代理"):
+            self.assertNotIn(retired, out, f"S24 仍残留已退场旧派审说法：{retired}")
+        svg_doc = (DEV_EXT / "base" / "skills" / "story" / "reference" / "svg.md").read_text(encoding="utf-8")
+        self.assertIn("独立隔离执行体", svg_doc)
+        self.assertNotIn("专用独立只读审查入口", svg_doc)
 
     def test_only_the_figure_itself_makes_it_stale(self) -> None:
         self.ready()

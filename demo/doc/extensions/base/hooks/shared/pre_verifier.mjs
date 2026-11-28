@@ -27,7 +27,7 @@ import { knowledgeTask } from './knowledge-task.mjs';
 import { obligationsFromContracts } from './obligations.mjs';
 import { extensionRoot, featureRoot, readTextOrNull, relDisplay } from './paths.mjs';
 import { ensureMermaid } from '../../skills/story/scripts/core/story/figure-view.mjs';
-import { designStatPoints, planStatRows, planStatTableIssues, pointKey, statDelivery } from './stat-points.mjs';
+import { designStatPoints, formatGapDetail, planStatRows, planStatTableIssues, pointKey, statDelivery, statDetailMeta } from './stat-points.mjs';
 import { COVERED_CHECKS, DETAIL_KEYS, inputRows, reviewInputs } from './review-inputs.mjs';
 import { overlayChecks, summaryStructure } from './verifier-report.mjs';
 
@@ -131,8 +131,10 @@ function statPointTable(projectRoot, feature, inputs) {
   const byKey = new Map();
   for (const r of plan) byKey.set(pointKey(r.point), [...(byKey.get(pointKey(r.point)) ?? []), r]);
   const consumed = new Set();
-  const shapeIssues = [...design.problems, ...design.details.flatMap(d => d.problems)];
+  const shapeIssues = design.details.flatMap(d => d.problems), tableless = design.details.filter(d => !d.rows.length);
+  const gapLines = design.details.filter(d => d.gapDetails?.length).map(d => `- **${d.title}**（${d.id}）关联缺口：${d.gapDetails.map(formatGapDetail).join('；')}`);
   const rows = [
+    ...unresolvedHead,
     ...(shapeIssues.length ? [...shapeIssues.map(i => `- **设计侧埋点缺口**：${i}`), ''] : []),
     ...(tableIssues.length || extra.length ? [...tableIssues.map(i => `- **表头结构歧义**：${i}`), ...extra, ''] : []),
     '| 埋点明细 | 设计的这一行 | plan 的结果行 |', '|---|---|---|',
@@ -149,6 +151,8 @@ function statPointTable(projectRoot, feature, inputs) {
   for (const [key, got] of byKey) {
     if (!consumed.has(key)) for (const x of got) rows.push(`| — | （设计没有这个统计点） | ${cell(x.cells.join(' ／ '))} |`);
   }
+  if (tableless.length) rows.push('', '**并存的无统计点表明细（机械层未签通过，须独立审查核实归属与未决边界）**：', ...tableless.map(d => `- ${statDetailMeta(d)}：${cell(d.body) || '（正文为空）'}`));
+  if (gapLines.length) rows.push('', '**埋点关联缺口（含负责方、解锁条件与影响）**：', ...gapLines);
   rows.push('', '并列的每一行按读者含 plan 的那一篇知识核：项目规则算得出的字段是不是具体值，'
     + '那一篇要求的角色在契约里都有承载它的实体与方法。');
   return rows;

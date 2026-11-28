@@ -353,6 +353,31 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertEqual("empty", mixed_res["state"], mixed_res)
         self.assertTrue(any("lost" in p and "unknown reference" in p for p in mixed_res["problems"]), mixed_res)
 
+    def test_s21_single_detail_mixed_bad_ref_and_gap_details_and_tableless_coexistence(self) -> None:
+        """S21 R4：同条明细混入本 CU 有效地址+坏地址+gap 时不吞坏地址；gap 负责方/解锁条件/影响完整送达；有表与无表并存不丢无表项。"""
+        bp_base = design([
+            {"id": "detail-valid-table", "kind": "event", "title": "提交转化",
+             "body": "衡量提交成功转化。\n\n| 统计点 | 动作 |\n|---|---|\n| 提交动作 | 点提交 |",
+             "evidence_refs": ["view:runtime/flow:book-borrow", "contract:ghost-bad", "gap:metrics-owner"]},
+            {"id": "detail-pending-ext", "kind": "event", "title": "外部月报",
+             "body": "月报结算口径待运营确认，当前无本端点位。",
+             "evidence_refs": ["view:runtime/flow:book-borrow", "gap:metrics-owner"]},
+        ], scope=["view:runtime/flow:book-borrow"])
+        bp_base["blueprint"]["decisions_and_gaps"] = {
+            "gaps": [{"gap_id": "metrics-owner", "owner": "analytics-team",
+                      "unlock_condition": "确认月报结算归属方", "impact": "暂不新增客户端点位"}]
+        }
+        bp_base["addresses"] = ["view:runtime/flow:book-borrow", "gap:metrics-owner"]
+        res = run("(() => { design.addresses = new Set(design.addresses); return m.designStatPoints(design); })()", bp_base)
+        self.assertEqual("ready", res["state"], res)
+        self.assertEqual(2, len(res["details"]))
+        self.assertTrue(any("contract:ghost-bad" in p and "detail-valid-table" in p for p in res["problems"]), res["problems"])
+        self.assertEqual(["contract:ghost-bad"], res["details"][0]["badRefs"])
+        self.assertEqual("analytics-team", res["details"][0]["gapDetails"][0]["owner"])
+        delivered = "\n".join(run("(() => { design.addresses = new Set(design.addresses); return m.statDelivery(design, null, null); })()", bp_base))
+        for needle in ("contract:ghost-bad", "analytics-team", "确认月报结算归属方", "暂不新增客户端点位", "外部月报", "提交转化"):
+            self.assertIn(needle, delivered)
+
 
 if __name__ == "__main__":
     unittest.main()

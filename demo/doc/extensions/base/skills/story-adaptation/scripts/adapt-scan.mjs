@@ -417,17 +417,19 @@ function adapterGap(ad = adaptersStatus()) {
 
 /** 仅收平铺 adapters/ 中有迁移依据的需求系统脚本组（入口及其本地相对依赖），不波及未知自有文件或 skills/。 */
 function flatAdapterScripts(dir) {
-  const seen = new Set(), q = [], isFile = f => existsSync(f) && lstatSync(f).isFile();
+  const seen = new Set(), q = [], badDeps = [], isFile = f => existsSync(f) && lstatSync(f).isFile();
   const add = r => { const n = r.replace(/\\/g, '/').replace(/^\.\//, ''); if (n && !n.startsWith('..') && !/^(?:scripts|skills|node_modules)\//.test(n) && !seen.has(n) && isFile(join(dir, ...n.split('/')))) { seen.add(n); q.push(n); } };
   KNOWN_ADAPTER_SCRIPTS.forEach(add);
   for (let cur; (cur = q.shift());) if (/\.[cm]?js$/i.test(cur)) {
     const abs = join(dir, ...cur.split('/'));
-    for (const m of read(abs).matchAll(/(?:require\s*\(|from\s+|import\s*\()\s*['"](\.[^'"]+)['"]/g)) {
-      const hit = ['', '.js', '.mjs', '.cjs', '.json', '/index.js'].map(e => `${resolve(dirname(abs), m[1])}${e}`).find(isFile);
-      if (hit) add(rel(dir, hit));
+    for (const m of read(abs).matchAll(/(?:require\s*\(\s*|import\s*\(\s*|(?:from|import)\s+)['"](\.[^'"]+)['"]/g)) {
+      const hit = ['', '.js', '.mjs', '.cjs', '.json', '/index.js', '/index.mjs'].map(e => `${resolve(dirname(abs), m[1])}${e}`).find(isFile);
+      const r = hit ? rel(dir, hit) : null;
+      if (r && !r.startsWith('..') && !/^(?:scripts|skills|node_modules)\//.test(r)) add(r);
+      else badDeps.push(`${ADAPTERS}/${cur} → ${m[1]}（静态相对依赖无法随脚本组迁入 ${ADAPTER_SCRIPTS}/）`);
     }
   }
-  return [...seen].sort();
+  return { files: [...seen].sort(), badDeps };
 }
 
 function planAdapterMigration() {
@@ -438,16 +440,20 @@ function planAdapterMigration() {
     else if (!eq(prev.srcAbs, srcAbs)) conflicts.push(`${ADAPTER_SCRIPTS}/${p}（两处旧源 ${prev.srcRel} 与 ${srcRel} 内容不同）`);
     else if (isFlat) removeFlat.push(srcRel);
   };
-  const legacy = join(TDIR, ...LEGACY_ADAPTERS.split('/')), flatDir = join(TDIR, ADAPTERS);
+  const legacy = join(TDIR, ...LEGACY_ADAPTERS.split('/')), flatDir = join(TDIR, ADAPTERS), dstRoot = join(TDIR, ...ADAPTER_SCRIPTS.split('/'));
   if (existsSync(legacy) && TARGET_ADAPTATION.doc.adapters !== 'stand-in') walk(legacy).forEach(p => add(p, join(legacy, ...p.split('/')), `${LEGACY_ADAPTERS}/${p}`, false));
-  if (existsSync(flatDir)) flatAdapterScripts(flatDir).forEach(p => add(p, join(flatDir, ...p.split('/')), `${ADAPTERS}/${p}`, true));
+  if (existsSync(flatDir)) { const flat = flatAdapterScripts(flatDir); conflicts.push(...flat.badDeps); flat.files.forEach(p => add(p, join(flatDir, ...p.split('/')), `${ADAPTERS}/${p}`, true)); }
+  const planned = [...byRel.keys()];
   for (const [p, { srcAbs, srcRel, isFlat }] of byRel) {
-    const dst = join(TDIR, ...ADAPTER_SCRIPTS.split('/'), ...p.split('/'));
+    const dst = join(dstRoot, ...p.split('/'));
+    if (planned.some(o => o.startsWith(`${p}/`))) conflicts.push(`${ADAPTER_SCRIPTS}/${p}（与同批子路径目标冲突）`);
+    for (let anc = dirname(dst); anc.length >= flatDir.length; anc = dirname(anc)) if (existsSync(anc) && (lstatSync(anc).isSymbolicLink() || !lstatSync(anc).isDirectory())) conflicts.push(`${ADAPTER_SCRIPTS}/${p}（目标父路径 ${rel(TDIR, anc)} 已被非目录占用）`);
     if (!existsSync(dst)) { copy.push({ rel: p, srcAbs }); if (isFlat) removeFlat.push(srcRel); }
+    else if (lstatSync(dst).isSymbolicLink() || !lstatSync(dst).isFile()) conflicts.push(`${ADAPTER_SCRIPTS}/${p}（目标路径已被非普通文件占用）`);
     else if (eq(srcAbs, dst)) { if (isFlat) removeFlat.push(srcRel); }
     else conflicts.push(`${ADAPTER_SCRIPTS}/${p}（与旧 ${srcRel} 内容不同）`);
   }
-  return { copy, removeFlat, conflicts };
+  return { copy, removeFlat, conflicts: [...new Set(conflicts)] };
 }
 
 function pruneEmpty(dir, dropPycache = false) {

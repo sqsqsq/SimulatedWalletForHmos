@@ -388,14 +388,54 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
             self.assertTrue(any("失败" in r for r in d3["incomparable_reasons"]), d3)
             self.assertTrue(any("未提交的被测文件" in r for r in d3["incomparable_reasons"]), d3)
 
-            # 4) 同测试文件、同数量、类拆分（timing_file 类名变化）→ 可比且说明类拆分
+            # 4) S20：同文件同数量但换了类且无映射 → 不可比；提供经逐项核实的 --coverage-map → 可比
             a4 = write_run("a4", scenario="full", steps=[{**full_step, "timing_file": "full-classes.json"}])
             b4 = write_run("b4", scenario="full", steps=[{**full_step, "timing_file": "full-classes.json"}])
-            (a4 / "full-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_a.py::BigClass"}, {"class": "test/tests/test_b.py::B"}]}), encoding="utf-8")
-            (b4 / "full-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_a.py::Part1"}, {"class": "test/tests/test_a.py::Part2"}, {"class": "test/tests/test_b.py::B"}]}), encoding="utf-8")
-            d4 = verify.compare_runs(str(a4), str(b4))
-            self.assertTrue(d4["comparable"], d4)
-            self.assertTrue(any("类拆分" in n for n in d4["coverage_notes"]), d4)
+            (a4 / "full-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_a.py::BigClass", "tests": 5}, {"class": "test/tests/test_b.py::B", "tests": 2284}]}), encoding="utf-8")
+            (b4 / "full-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_a.py::Part1", "tests": 2}, {"class": "test/tests/test_a.py::Part2", "tests": 3}, {"class": "test/tests/test_b.py::B", "tests": 2284}]}), encoding="utf-8")
+            d4_nomap = verify.compare_runs(str(a4), str(b4))
+            self.assertFalse(d4_nomap["comparable"], d4_nomap)
+            self.assertTrue(any("缺少可追溯类拆分映射" in r for r in d4_nomap["incomparable_reasons"]), d4_nomap)
+            cmap = {"test/tests/test_a.py::BigClass": ["test/tests/test_a.py::Part1", "test/tests/test_a.py::Part2"]}
+            d4_ok = verify.compare_runs(str(a4), str(b4), coverage_map=cmap)
+            self.assertTrue(d4_ok["comparable"], d4_ok)
+            self.assertTrue(any("已逐项核实类拆分映射" in n for n in d4_ok["coverage_notes"]), d4_ok)
+
+            # 4b) S20：同文件等量换无关类（TestTransfer -> TestUnrelated）无映射与假映射均不可比；缺 timing_file 报缺证据
+            swap_step = {"name": "affected", "status": "passed", "wall_seconds": 10.0,
+                         "argv": ["python", "-m", "pytest", "-q", "test/tests/test_a.py"],
+                         "counts": {"collected": 1, "passed": 1}, "test_files": ["test_a.py"], "timing_file": "affected-classes.json"}
+            s_a = write_run("sa", scenario="affected", sel_files=["test/tests/test_a.py"], steps=[swap_step])
+            s_b = write_run("sb", scenario="affected", sel_files=["test/tests/test_a.py"], steps=[swap_step])
+            (s_a / "affected-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_a.py::TestTransfer", "tests": 1}]}), encoding="utf-8")
+            (s_b / "affected-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_a.py::TestUnrelated", "tests": 1}]}), encoding="utf-8")
+            d_swap = verify.compare_runs(str(s_a), str(s_b))
+            self.assertFalse(d_swap["comparable"], d_swap)
+            d_fakemap = verify.compare_runs(str(s_a), str(s_b), coverage_map={"test/tests/test_a.py::Ghost": ["test/tests/test_a.py::TestUnrelated"]})
+            self.assertFalse(d_fakemap["comparable"], d_fakemap)
+            self.assertTrue(any("映射核对失败" in r for r in d_fakemap["incomparable_reasons"]), d_fakemap)
+            m_a = write_run("ma", scenario="full", steps=[full_step])
+            m_b = write_run("mb", scenario="full", steps=[full_step])
+            d_miss = verify.compare_runs(str(m_a), str(m_b))
+            self.assertFalse(d_miss["comparable"], d_miss)
+            self.assertTrue(any("timing_file 缺失" in r for r in d_miss["incomparable_reasons"]), d_miss)
+
+            # 4c) S20：同 release_commit 下不同 tree_oid/local_patch/demo_tree；纯测试通道不因 demo_tree 失可比
+            cand_p1 = {**base_cand, "demo_tree": "demo1", "framework_pin": {"release_commit": "ce0d", "tree_oid": "t1", "local_patch": None}}
+            cand_p2 = {**base_cand, "demo_tree": "demo2", "framework_pin": {"release_commit": "ce0d", "tree_oid": "t2", "local_patch": "x.patch"}}
+            fa = write_run("fa", scenario="full", cand=cand_p1, steps=[{**full_step, "timing_file": "full-classes.json"}])
+            fb = write_run("fb", scenario="full", cand=cand_p2, steps=[{**full_step, "timing_file": "full-classes.json"}])
+            (fa / "full-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_a.py::A", "tests": 1}, {"class": "test/tests/test_b.py::B", "tests": 2288}]}), encoding="utf-8")
+            (fb / "full-classes.json").write_text(json.dumps({"classes": [{"class": "test/tests/test_a.py::A", "tests": 1}, {"class": "test/tests/test_b.py::B", "tests": 2288}]}), encoding="utf-8")
+            d_pin = verify.compare_runs(str(fa), str(fb))
+            self.assertFalse(d_pin["comparable"], d_pin)
+            for needle in ("tree_oid 不同", "local_patch 不同", "demo 装配树不同"):
+                self.assertTrue(any(needle in r for r in d_pin["incomparable_reasons"]), (needle, d_pin["incomparable_reasons"]))
+            cli_step = {"name": "cli-tests", "status": "passed", "wall_seconds": 5.0,
+                        "argv": ["python", "-m", "pytest", "-q", "test/tools/cli"], "counts": {"collected": 78, "passed": 78}}
+            ca_only = write_run("ca_only", scenario="affected", cand={**cand_p1, "demo_tree": "d1"}, steps=[cli_step])
+            cb_only = write_run("cb_only", scenario="affected", cand={**cand_p1, "demo_tree": "d2"}, steps=[cli_step])
+            self.assertTrue(verify.compare_runs(str(ca_only), str(cb_only))["comparable"])
 
             # 5) candidate_identity 保留 git status --porcelain 首列空格，不截断 doc/plan/... 首字符
             fake_status = " M doc/plan/2.0.7/00-实施方案.md\n?? doc/spec/draft.md\n"

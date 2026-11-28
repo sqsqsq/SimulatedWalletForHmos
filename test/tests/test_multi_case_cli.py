@@ -1164,7 +1164,7 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         修好后重试重新播种（失败的播种不当缓存），身份一致时才走到启动 CLI。"""
         suite, case, root = self._seed_workspace(["deepseek-harness", "opencode"])
         (Path(case["workspace"]) / "framework/agents/deepseek-harness/adapter.yaml").write_text(
-            "adapter_name: deepseek-harness\nimage_input: none\n", encoding="utf-8")
+            "adapter_name: deepseek-harness\nimage_input: none\nvisual_provider:\n  readonly_invoke: profile_read_only_patch\n", encoding="utf-8")
         for label, answer in (("播种失败", '{"ok": false, "code": "needs_adapter_choice"}'),
                               ("实际是 opencode", '{"ok": true, "code": "ok", "activeAdapter": "opencode"}')):
             with self.subTest(label):
@@ -1176,7 +1176,13 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         invoke = self._start_dsh(suite, case, '{"ok": true, "code": "ok", "activeAdapter": "deepseek-harness"}')
         invoke.assert_called_once()
         self.assertEqual(("seeded", "deepseek-harness"), (case["adapter_seed"]["status"], case["adapter_seed"]["adapter"]))
-        self.assertEqual("deepseek-harness", case["host_capabilities"]["adapter"])
+        caps = case["host_capabilities"]
+        self.assertEqual("deepseek-harness", caps["adapter"])
+        self.assertEqual("none", caps["declared"]["image_input"])
+        self.assertEqual({"readonly_invoke": "profile_read_only_patch"}, caps["declared"]["visual_provider"])
+        self.assertNotIn("verifier_subagent", caps["declared"])
+        self.assertIn("visual_provider_invocation", caps["verified"])
+        self.assertTrue(caps["visual_review_possible"])
 
     def _session_file(self, path: Path, rows: list[dict]) -> None:
         """用 Node 内置 zstd 写一个两帧的会话文件（dsh 的 session.v4.jsonl.zstd 就是多帧首尾相接）。"""

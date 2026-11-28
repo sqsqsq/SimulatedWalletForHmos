@@ -70,13 +70,9 @@ function statProblems(inputs, design, contracts, group) {
   if (want.state === 'none' || want.state === 'missing') { group.skipped.push({ what: '埋点逐统计点落实', why: want.why }); return; }
   if (want.state === 'unresolved') return;
   for (const d of want.details) if (!d.lead) group.problems.push(`埋点明细「${d.title}」（${d.id}）缺定义段——由设计负责方在蓝图补齐`);
-  if (want.state === 'empty') {
-    group.skipped.push({
-      what: '埋点逐统计点落实（无本端统计点表）',
-      why: `落在本施工单位的埋点明细（${want.details.map(d => d.id).join('、')}）无「统计点」表；机械层不按正文词句豁免，已连同原文与关联缺口交独立审查核实本端观察什么、谁能结算及是否缺设计`,
-    });
-    return;
-  }
+  if (want.state === 'empty') { group.skipped.push({ what: '埋点逐统计点落实（无本端统计点表）', why: `落在本施工单位的埋点明细（${want.details.map(d => d.id).join('、')}）无「统计点」表；机械层不按正文词句豁免，已连同原文与关联缺口交独立审查核实本端观察什么、谁能结算及是否缺设计` }); return; }
+  const tableless = want.details.filter(d => !d.rows.length);
+  if (tableless.length) group.skipped.push({ what: '无统计点表的埋点明细（与有效表并存）', why: `明细（${tableless.map(d => d.id).join('、')}）无「统计点」表，机械层未签适用性，已连同原文与关联缺口交独立审查核实` });
   const planText = readTextOrNull(path.join(inputs.dir, 'plan', 'plan.md'));
   if (planText === null) {
     // 埋点义务照样送到审查：它对着契约方法说明与验收逐点核；这里只是 Markdown 逐点表的一致性不适用

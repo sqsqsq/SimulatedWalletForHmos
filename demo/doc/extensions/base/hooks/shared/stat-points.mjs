@@ -69,34 +69,43 @@ function tableRows(text, words) {
 // 蓝图设计对象稳定地址形态（仅在调用方未传完整蓝图地址集时作为兜底判定）
 const NATIVE_ADDRESS = /^(?:view:[^/]+\/(?:node|flow|component):|contract:|relation:|decision:|gap:|blueprint:)\S+/;
 
+/** 蓝图登记的缺口（合并 decisions_and_gaps 与 discovery，按 gap_id 去重），可选过滤已关闭项。 */
+export function blueprintGaps(bp, openOnly = false) {
+  const out = new Map();
+  for (const g of [...(bp?.decisions_and_gaps?.gaps ?? []), ...(bp?.discovery?.gaps ?? [])]) {
+    const id = g?.gap_id ?? g?.id;
+    if (!id || out.has(`gap:${id}`) || (openOnly && ['resolved', 'closed'].includes(String(g?.status ?? '').toLowerCase()))) continue;
+    out.set(`gap:${id}`, { ref: `gap:${id}`, owner: String(g?.owner ?? '').trim(), unlock: String(g?.unlock_condition ?? g?.summary ?? g?.description ?? g?.question ?? '').trim(), impact: String(g?.impact ?? g?.current_impact ?? '').trim() });
+  }
+  return out;
+}
+export const formatGapDetail = (g) => `${g.ref}（负责方：${g.owner || '未写'}；解锁条件：${g.unlock || '未写'}${g.impact ? `；影响：${g.impact}` : ''}）`;
+export const statDetailMeta = (d) => `**${d.title}**（${d.id}；依据 ${d.refs.join('、') || '—'}${d.badRefs?.length ? `；无效归属 ${d.badRefs.join('、')}` : ''}${d.gapDetails?.length ? `；关联缺口 ${d.gapDetails.map(formatGapDetail).join('；')}` : ''}）`;
+
 /**
  * 施工单位承接的统计设计：`{ state, why?, details, unresolved, elsewhere, problems }`。
- * 只按原生结构事实分流（不按正文词句猜纯外部或豁免）：`none` 无蓝图、`unresolved` 存在无法解析的 evidence_refs、
- * `missing` 无埋点明细或全部明确归属他方、`empty` 落在本单位但无「统计点」表（交独立审查核实是否纯外部或漏设计）、`ready` 有统计点表。
- * `problems` 始终聚合全部 unresolved 归属缺口，不被其他明细吞掉。
- *
- * @param {{blueprint?: object, scope: Set<string>|null, addresses?: Set<string>|null}} design `featureKnowledge` 的结果
+ * 按原生地址类型逐条核实：已解析的本 CU 地址不吞掉同条明细里的无效地址；合法他方与 gap 按各自类型解释。
  */
 export function designStatPoints(design) {
   if (!design?.blueprint) return { state: 'none', why: '没有蓝图，统计设计不从设计取', details: [], unresolved: [], elsewhere: [], problems: [] };
-  const known = design.addresses instanceof Set ? design.addresses : null;
-  const valid = r => (known ? known.has(r) : NATIVE_ADDRESS.test(r) || Boolean(design.scope?.has(r)));
-  const mine = [], elsewhere = [], unresolved = [];
+  const known = design.addresses instanceof Set ? design.addresses : null, valid = r => (known ? known.has(r) : NATIVE_ADDRESS.test(r) || Boolean(design.scope?.has(r))), gapsByRef = blueprintGaps(design.blueprint);
+  const mine = [], elsewhere = [], unresolved = [], problems = [];
   for (const d of (design.blueprint.story_details ?? []).filter(x => x?.kind === 'event')) {
     const refs = (Array.isArray(d.evidence_refs) ? d.evidence_refs : []).map(r => String(r ?? '').trim()).filter(Boolean);
+    const badRefs = refs.filter(r => !valid(r)), validRefs = refs.filter(valid);
+    const gapDetails = validRefs.filter(r => r.startsWith('gap:')).map(r => gapsByRef.get(r) ?? { ref: r, owner: '', unlock: '', impact: '' });
     const rows = tableRows(d.body, ['统计点']).map(({ cells, at }) => [cells[at[0]], ...cells.filter((_, i) => i !== at[0])]);
-    const lead = indicatorLead(d.body), gapRefs = refs.filter(r => r.startsWith('gap:') && valid(r));
-    const item = { id: d.id, title: d.title ?? d.id, body: String(d.body ?? '').trim(), refs, lead, gapRefs, problems: indicatorShape(d), rows };
-    if (!design.scope) { if (refs.length && !refs.some(valid)) unresolved.push(item); mine.push(item); }
-    else if (refs.some(r => design.scope.has(r))) mine.push(item);
-    else (refs.some(valid) ? elsewhere : unresolved).push(item);
+    const item = { id: d.id, title: d.title ?? d.id, body: String(d.body ?? '').trim(), refs, badRefs, lead: indicatorLead(d.body), gapRefs: gapDetails.map(g => g.ref), gapDetails, problems: indicatorShape(d), rows };
+    if (!refs.length || badRefs.length) {
+      unresolved.push(item);
+      problems.push(`埋点明细「${item.title}」（${item.id}）的 evidence_refs 含无法解析为蓝图设计对象稳定地址的项（${badRefs.join('、') || '空'}）——不能当作无本单位埋点义务跳过，也不能因同条存在其他有效引用而忽略；由设计负责方在蓝图 story_details[].evidence_refs 修正为可解析的原生地址`);
+    }
+    if (!design.scope || validRefs.some(r => design.scope.has(r))) mine.push(item);
+    else if (validRefs.length) elsewhere.push(item);
   }
-  const problems = unresolved.map(d => `埋点明细「${d.title}」（${d.id}）的 evidence_refs（${d.refs.join('、') || '空'}）无法解析为蓝图设计对象稳定地址——不能当作无本单位埋点义务跳过；由设计负责方在蓝图 story_details[].evidence_refs 补可解析的设计对象地址（材料出处另写正文或 provenance）`);
-  if (!mine.length) {
-    if (unresolved.length) return { state: 'unresolved', why: problems.join('；'), details: [], unresolved, elsewhere, problems };
-    const why = elsewhere.length ? `蓝图 ${design.blueprint.blueprint_id} 的埋点明细均归属其他施工单位（${elsewhere.map(d => d.id).join('、')}），本施工单位无埋点义务` : `蓝图 ${design.blueprint.blueprint_id} 没有落在本施工单位的埋点明细`;
-    return { state: 'missing', why, details: [], unresolved: [], elsewhere, problems: [] };
-  }
+  if (!mine.length) return unresolved.length
+    ? { state: 'unresolved', why: problems.join('；'), details: [], unresolved, elsewhere, problems }
+    : { state: 'missing', why: elsewhere.length ? `蓝图 ${design.blueprint.blueprint_id} 的埋点明细均归属其他施工单位（${elsewhere.map(d => d.id).join('、')}），本施工单位无埋点义务` : `蓝图 ${design.blueprint.blueprint_id} 没有落在本施工单位的埋点明细`, details: [], unresolved: [], elsewhere, problems: [] };
   return { state: mine.some(d => d.rows.length) ? 'ready' : 'empty', details: mine, unresolved, elsewhere, problems };
 }
 
@@ -104,19 +113,14 @@ export function designStatPoints(design) {
 const bodyLines = (body) => String(body ?? '').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('<!--'));
 
 /** 指标的定义段：第一张表之前的第一行正文；没有为空串。 */
-function indicatorLead(body) {
-  const lines = bodyLines(body);
-  const first = lines.findIndex(l => l.startsWith('|'));
-  return (first < 0 ? lines : lines.slice(0, first))[0] ?? '';
-}
+const indicatorLead = (body) => { const lines = bodyLines(body), i = lines.findIndex(l => l.startsWith('|')); return (i < 0 ? lines : lines.slice(0, i))[0] ?? ''; };
 
 /**
  * 一条埋点明细的结构形状：第一张表之前有定义段、有表头含「统计点」的点位表且至少一行。
  * 只报结构事实，不按正文词句（如「纯外部」「不涉及：」）作语义豁免；业务适用性由独立审查核实。
  */
 function indicatorShape(detail) {
-  const where = `埋点明细「${detail.title ?? detail.id}」（${detail.id}）`;
-  const problems = [];
+  const where = `埋点明细「${detail.title ?? detail.id}」（${detail.id}）`, problems = [];
   if (!indicatorLead(detail.body)) problems.push(`${where}缺定义段——第一张表之前的第一行正文按定义段读`);
   if (!tableRows(detail.body, ['统计点']).length) problems.push(`${where}没有统计点——统计点取表头含「统计点」的表里非空的那一格，说明表不算`);
   return problems;
@@ -133,17 +137,12 @@ export function statDelivery(design, contracts, acceptance) {
   const want = designStatPoints(design);
   if (want.state === 'none' || (want.state === 'missing' && !want.problems.length)) return [];
   if (want.state === 'unresolved') return ['埋点明细归属解析失败（阻塞，不能当作无埋点义务跳过）：', ...want.problems.map(p => `- ${p}`)];
-  const methods = list(contracts?.interfaces).flatMap(i => list(i?.methods).filter(m => String(m?.description ?? '').trim())
-    .map(m => `- \`interfaces.${entityId('interfaces', i)}.${m.name}\`：${String(m.description).trim()}`));
-  const cases = ['criteria', 'boundaries', 'performance'].flatMap(k => list(acceptance?.[k]).flatMap(c =>
-    [`- ${k} \`${c?.id ?? '（没写 id）'}\``, ...Object.entries(c ?? {}).filter(([key]) => key !== 'id')
-      .map(([key, v]) => `  - ${key}：${value(v)}`)]));
+  const methods = list(contracts?.interfaces).flatMap(i => list(i?.methods).filter(m => String(m?.description ?? '').trim()).map(m => `- \`interfaces.${entityId('interfaces', i)}.${m.name}\`：${String(m.description).trim()}`));
+  const cases = ['criteria', 'boundaries', 'performance'].flatMap(k => list(acceptance?.[k]).flatMap(c => [`- ${k} \`${c?.id ?? '（没写 id）'}\``, ...Object.entries(c ?? {}).filter(([key]) => key !== 'id').map(([key, v]) => `  - ${key}：${value(v)}`)]));
   return ['埋点明细（蓝图 story_details 里的 event，落在本施工单位；正文照录；本端观察什么、谁能结算、哪些部分尚未定，请指回本轮设计；遇到无法解析的承担对象，指出对应明细）：',
-    ...want.problems.map(p => `- 归属缺口：${p}`),
-    ...want.details.flatMap(d => ['', `**${d.title}**（${d.id}；依据 ${d.refs.join('、') || '—'}${d.gapRefs.length ? `；关联缺口 ${d.gapRefs.join('、')}` : ''}）`, '', d.body || '（正文为空）',
-      ...d.problems.map(p => `- 形状缺口：${p}——设计负责方在蓝图里补齐（若属外部结算无本端点位，须由独立审查核实归属与未决边界）`)]),
-    '', '契约方法说明（没有 plan.md 时，统计点、适用结果与验证方式写在这里）：',
-    ...(methods.length ? methods : ['- （契约方法都没有说明）']),
+    ...want.problems.map(p => `- **归属缺口**：${p}`),
+    ...want.details.flatMap(d => ['', statDetailMeta(d), '', d.body || '（正文为空）', ...d.problems.map(p => `- 形状缺口：${p}——设计负责方在蓝图里补齐（若属外部结算无本端点位，须由独立审查核实归属与未决边界）`)]),
+    '', '契约方法说明（没有 plan.md 时，统计点、适用结果与验证方式写在这里）：', ...(methods.length ? methods : ['- （契约方法都没有说明）']),
     '', '验收条目（完整字段）：', ...(cases.length ? cases : ['- （没有验收条目）'])];
 }
 

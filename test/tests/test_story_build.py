@@ -3486,6 +3486,89 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertEqual(1, code_agg_bad, out_agg_bad)
         self.assertIn("不是来源列那几份原件的阅读稿", out_agg_bad)
 
+    def test_s25_composite_draft_requires_all_components_on_the_same_row_and_s21_appendix_guards(self) -> None:
+        """S25：合成稿须在本行来源列列齐全部登记组件，移走任一组件移到别行即指出缺件；相邻仅共享一组件的合成稿被拒。
+        S21 R5：附录拒绝有序列表占位、HTML 注释与裸「不涉及：」；phases/design.md 含三条出处指导。"""
+        import hashlib, json
+        design_md = (DEV_EXT / "base" / "skills" / "story" / "phases" / "design.md").read_text(encoding="utf-8")
+        for needle in ("已定义务", "部分待决或外部归属", "确实无关"):
+            self.assertIn(needle, design_md)
+
+        fdir = self.root / "doc" / "features" / FEATURE
+        manifest_path = self.src / "materials.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        rr_src = next(s for s in manifest["sources"] if s.get("class") == "RR")
+        ar_src = next(s for s in manifest["sources"] if s.get("class") == "AR")
+        rr_orig = rr_src["versions"][0]["original"]["path"]
+        ar_orig = ar_src["versions"][0]["original"]["path"]
+
+        agg_both = ".backups/local/RR/agg-both-v1.md"
+        agg_adj = ".backups/local/RR/agg-adj-v1.md"
+        (fdir / agg_both).parent.mkdir(parents=True, exist_ok=True)
+        both_bytes = "# 合成稿（RR+AR）\n双源合成正文。\n".encode("utf-8")
+        adj_bytes = "# 相邻合成稿（RR+SR）\n仅共享 RR。\n".encode("utf-8")
+        (fdir / agg_both).write_bytes(both_bytes)
+        (fdir / agg_adj).write_bytes(adj_bytes)
+        both_sha = hashlib.sha256(both_bytes).hexdigest()
+        adj_sha = hashlib.sha256(adj_bytes).hexdigest()
+        manifest["drafts"] = {
+            "RR/prd.md": {"versions": [
+                {"version": 1, "current_sha256": both_sha, "components": [f"{rr_src['source_id']}@1", f"{ar_src['source_id']}@1"],
+                 "readable": {"path": agg_both, "sha256": both_sha}, "generated_at": "2026-11-27T00:00:00Z"},
+                {"version": 2, "current_sha256": adj_sha, "components": [f"{rr_src['source_id']}@1", "local:other-sr@1"],
+                 "readable": {"path": agg_adj, "sha256": adj_sha}, "generated_at": "2026-11-27T00:00:01Z"},
+            ]}
+        }
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        base = self.story_path.read_text(encoding="utf-8")
+        # 替换材料清单表：1) 同行列齐 RR + AR → 通过
+        sec_head = "### 材料清单"
+        prefix, _, rest = base.partition(sec_head)
+        def with_table(rows_md: str) -> str:
+            return f"{prefix}{sec_head}\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n{rows_md}\n"
+
+        ar_read = ar_src["versions"][0]["readable"]["path"]
+        self.story_path.write_text(with_table(
+            f"| 合成需求 [agg-both-v1.md](../{agg_both}) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 双源合成采用 |"
+        ), encoding="utf-8")
+        c_ok, o_ok = self.check_output()
+        self.assertEqual(0, c_ok, o_ok)
+
+        # 2) 把 AR 移到别行，第一行仅列 RR → 失败并指出缺 AR@1
+        self.story_path.write_text(with_table(
+            f"| 合成需求 [agg-both-v1.md](../{agg_both}) | [rr](../{rr_orig}) | 漏写 AR |\n"
+            f"| 开发需求 [ar](../{ar_read}) | [ar](../{ar_orig}) | 单独成行 |"
+        ), encoding="utf-8")
+        c_miss, o_miss = self.check_output()
+        self.assertEqual(1, c_miss, o_miss)
+        self.assertIn(f"{ar_src['source_id']}@1", o_miss)
+
+        # 3) 仅共享 RR 的相邻合成稿 → 失败并指出缺 local:other-sr@1
+        self.story_path.write_text(with_table(
+            f"| 相邻合成 [agg-adj-v1.md](../{agg_adj}) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 共享单组件 |"
+        ), encoding="utf-8")
+        c_adj, o_adj = self.check_output()
+        self.assertEqual(1, c_adj, o_adj)
+        self.assertIn("local:other-sr@1", o_adj)
+
+        # 4) S21 R5：空壳占位（有序列表、HTML 注释、裸「不涉及：」）全被拦截
+        self.story_path.write_text(with_table(
+            f"| 合成需求 [agg-both-v1.md](../{agg_both}) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 双源合成采用 |"
+        ), encoding="utf-8")
+        valid_story = self.story_path.read_text(encoding="utf-8")
+        for label, bad_body in (("ordered_placeholder", "1. 待定"), ("html_comment", "<!-- todo -->"), ("bare_colon", "不涉及：")):
+            with self.subTest(shell=label):
+                mutated = __import__("re").sub(
+                    r"(### 埋点\n\n)([\s\S]*?)(?=\n### )",
+                    rf"\g<1>{bad_body}\n",
+                    valid_story,
+                    count=1,
+                )
+                if mutated != valid_story:
+                    self.story_path.write_text(mutated, encoding="utf-8")
+                    rc_shell, out_shell = self.check_output()
+                    self.assertEqual(1, rc_shell, (label, out_shell))
+
 
 if __name__ == "__main__":
     unittest.main()

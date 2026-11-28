@@ -34,12 +34,11 @@ function projectionOf(contract) {
   return appendixChapter(contract)?.projection?.sections ?? {};
 }
 
-/** 一节正文里是否写了实质性说明段（排除标题、机器区标记、纯列表与裸「不涉及。」占位）；不按「不涉及：」口令签业务适用性。 */
-function hasSubstantiveProse(text) {
-  return String(text ?? '').split(/\r?\n/).map(l => l.trim())
-    .some(l => l && !l.startsWith('#') && !l.startsWith(ZONE_BEGIN) && l !== ZONE_END
-      && !/^[-*+]\s/.test(l) && !/^(?:本需求)?不涉及[。.]?$/.test(l));
-}
+/** 剥除 HTML 注释后的可见行。 */
+const visibleLines = (text) => String(text ?? '').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/).map(l => l.trim());
+/** 一节正文里是否写了可读的实质性说明段（排除注释、标题、无序/有序列表占位与裸「不涉及：」「待定」空标签）；业务适用性交独立审查。 */
+const hasSubstantiveProse = (text) => visibleLines(text).some(l => l && !l.startsWith('#') && !/^(?:[-*+]\s|\d+[.)、]\s*)/.test(l)
+  && !/^(?:本需求)?(?:不涉及|待定|TBD|无|略|暂定|暂无)(?:\s*[:：])?\s*[。.]?$/i.test(l) && /[a-zA-Z0-9\u4e00-\u9fff]/.test(l));
 
 /** 附录里承载材料清单的那一节的名字（合同数据，本文件不写业务词）。 */
 export function materialSubsectionName(contract) {
@@ -199,15 +198,14 @@ export function appendixStructureProblems(ctx, sections, viewOf) {
       const body = sectionBody(viewOf(appendixSection.title), want);
       if (body === null) {
         problems.push(`「${appendixDef.title}」：缺「${want}」这一节`
-          + '——附录按合同逐节核，不涉及的节留标题并写「不涉及：<依据>」一行');
+          + '——附录按合同逐节核，留标题并按三条出处写明已定义务、待决/外部归属或有据不适用');
         continue;
       }
       const all = body.split(/\r?\n/).map(l => l.trim());
       const def = Object.entries(projectionOf(ctx.contract)).find(([k]) => normalizeHeading(k) === want)?.[1];
-      // 作者写的节（合同里这一节或它的某个小节没有读取器）收自然段、表与列表；只有机器区的节按投影或「不涉及」判
       const authored = !def || !def.reader && (!(def.h4 ?? []).length || (def.h4 ?? []).some(h => !h.reader));
       const zoned = all.some(l => l.startsWith(ZONE_BEGIN));
-      const written = all.some(l => l && !l.startsWith('#') && !l.startsWith(ZONE_BEGIN) && l !== ZONE_END);
+      const written = visibleLines(body).some(l => l && !l.startsWith('#'));
       if (authored ? !written && !zoned : !zoned && !hasSubstantiveProse(body)) {
         problems.push(`「${appendixDef.title}·${want}」：${authored ? '没有内容' : '没有机器区，也没有有效正文说明'}`
           + (authored ? '——这一节由作者按蓝图写，段落、表或列表都可以；本需求不涉及时写一行具体依据'

@@ -3033,24 +3033,29 @@ def create_suite(plans: list[CasePlan], suite_id: str, jobs: int,
 
 
 def host_capabilities(root: Path, adapter_name: str) -> dict[str, Any]:
-    """起跑前的宿主能力：按实际选用的 adapter 读它的声明，与实际调用证据分开记。声明不是能力证明；
-    实际证据要由起跑确认时的真实调用补上。
+    """起跑前的宿主能力：按实际选用的官方 adapter 读声明（区分直接图像输入与视觉 provider 声明），与实际调用证据分开记。
 
     本地阅读的局部验收要渲染、看图与独立执行三样；任何一样没有实际证据，视觉维度按未覆盖交回。
     """
     adapter = root / "framework" / "agents" / adapter_name / "adapter.yaml"
-    declared: dict[str, Any] = {"adapter": adapter_name}
+    declared: dict[str, Any] = {"adapter": adapter_name, "image_input": None, "visual_provider": None}
     try:
-        for line in adapter.read_text(encoding="utf-8").splitlines():
-            key, _, value = line.partition(":")
-            if key.strip() in ("image_input", "verifier_subagent") and value.strip():
-                declared[key.strip()] = value.strip()
-    except OSError as exc:
-        declared = {"unreadable": str(exc)}
-    return {"adapter": adapter_name, "declared": declared,
-            "verified": {"render": None, "image_input": None, "independent_execution": None},
-            "note": "verified 只认起跑确认时的实际调用证据；null 是未核，不是不具备也不是具备",
-            "visual_review_possible": declared.get("image_input") not in (None, "none")}
+        parsed = yaml.safe_load(adapter.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            declared["image_input"] = parsed.get("image_input")
+            vp = parsed.get("visual_provider")
+            declared["visual_provider"] = vp if isinstance(vp, dict) and vp else None
+    except (OSError, yaml.YAMLError) as exc:
+        declared = {"adapter": adapter_name, "unreadable": str(exc)}
+    direct_img = declared.get("image_input") not in (None, "none")
+    has_vp = isinstance(declared.get("visual_provider"), dict)
+    return {
+        "adapter": adapter_name,
+        "declared": declared,
+        "verified": {"render": None, "image_input": None, "visual_provider_invocation": None, "independent_execution": None},
+        "note": "declared 区分直接图像输入与视觉 provider 声明；verified 只认本次实际调用证据，null 是未核",
+        "visual_review_possible": bool(direct_img or has_vp),
+    }
 
 
 def prepare_suite_preflight(path: Path, suite: dict[str, Any]) -> None:
