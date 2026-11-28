@@ -315,7 +315,7 @@ class Installed(GitRepo):
         target = root / "doc" / "extensions" / "base" / "skills" / "story-stats" / "SKILL.md"
         entries = [p for p in root.rglob("*.md") if p.relative_to(root).parts[0] not in ("doc", "framework")
                    and '"bridgeId":"story-stats"' in p.read_text(encoding="utf-8")]
-        self.assertEqual(6, len(entries), [e.relative_to(root).as_posix() for e in entries])
+        self.assertEqual(7, len(entries), [e.relative_to(root).as_posix() for e in entries])
         for entry in entries:
             with self.subTest(entry.relative_to(root).as_posix()):
                 link = re.search(r"\]\(([^)]*story-stats/SKILL\.md)\)", entry.read_text(encoding="utf-8")).group(1)

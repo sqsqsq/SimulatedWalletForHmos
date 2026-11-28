@@ -199,8 +199,8 @@ class TheMethodPageSaysHowToGetItRight(unittest.TestCase):
     def test_it_names_the_wrong_paths(self) -> None:
         phases = DEV_EXT / "base" / "skills" / "story" / "phases"
         closure = (DEV_EXT / "base" / "skills" / "story" / "reference" / "phase-closure.md").read_text(encoding="utf-8").split("## 闭环", 1)[1]
-        for needle in ("verifier_request", "原样全文", "sync-closure",
-                       "semantic_not_reverified", "report_missing", "不要自己拼 subject"):
+        for needle in ("verifier_request", "--execute-verifier", "verifier.report_path", "sync-closure",
+                       "semantic_not_reverified", "不自拼 subject", "父作者不代写报告"):
             self.assertIn(needle, closure, f"闭环一节没说「{needle}」")
         for action in ("run_verifier_then_receipt", "rerun_verifier_with_current_request", "fill_receipt_then_sync_closure",
                        "fix_verifier_findings_then_rerun_harness", "phase_closed_wait_user"):

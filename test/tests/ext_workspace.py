@@ -58,7 +58,7 @@ def link_harness_yaml(root: Path) -> Path:
 
 
 #: 宿主入口所在：各宿主的 Skill 跳板目录与两份入口文件
-HOST_ENTRIES = (".agents", ".cac", ".claude", ".codex", ".cursor", ".opencode", "AGENTS.md", "CLAUDE.md")
+HOST_ENTRIES = (".agents", ".cac", ".claude", ".codex", ".cursor", ".dsh", ".opencode", "AGENTS.md", "CLAUDE.md")
 
 
 def copy_host_entries(source_root: Path, target_root: Path) -> None:

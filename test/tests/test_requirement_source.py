@@ -22,7 +22,7 @@ from ext_workspace import DEV_EXT
 
 REPO = Path(__file__).resolve().parents[2]
 STORY = DEV_EXT / "base" / "skills" / "story"
-STORY_JS = DEV_EXT / "adapters" / "story.js"
+STORY_JS = DEV_EXT / "adapters" / "scripts" / "story.js"
 CORE = STORY / "scripts" / "core"
 CONTEXT = CORE / "story" / "context.mjs"
 

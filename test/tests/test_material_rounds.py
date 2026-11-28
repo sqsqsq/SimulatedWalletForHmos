@@ -1922,7 +1922,7 @@ class OnlyTheManifestModuleHashesMaterial(unittest.TestCase):
     def test_the_data_layer_never_hears_about_the_manifest(self) -> None:
         """对接层的 js 各部署环境自备、不随包交付，不能要求它们跟着改。"""
         for name in ("story.js", "token.js"):
-            text = (DEV_EXT / "adapters" / name).read_text(encoding="utf-8")
+            text = (DEV_EXT / "adapters" / "scripts" / name).read_text(encoding="utf-8")
             for word in ("materials.json", "manifest"):
                 self.assertNotIn(word, text,
                                  "%s 里出现了 %s —— 清单的事不该落到对接层" % (name, word))

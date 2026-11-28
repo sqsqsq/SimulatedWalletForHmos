@@ -2340,7 +2340,7 @@ class TheDeliveryChainRunsThroughTheAdapter(RegisteredCase):
         PublishChecksTheExternalVersion.call, PublishChecksTheExternalVersion.local,
         PublishChecksTheExternalVersion.system_body, PublishChecksTheExternalVersion.publish,
         PublishChecksTheExternalVersion.actions, PublishChecksTheExternalVersion.contract)
-    ADAPTERS = DEV_EXT / "adapters"
+    ADAPTERS = DEV_EXT / "adapters" / "scripts"
     CALL = """
 const [dir, fn, reqNo, out] = process.argv.slice(1, 5);
 const mod = require(require('path').join(dir, fn === 'fetchUpstream' ? 'fetch.js' : fn === 'archiveOne' ? 'archive.js' : 'restore.js'));

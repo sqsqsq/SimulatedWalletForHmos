@@ -701,7 +701,9 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
         self.assertEqual(("PASS", "run_verifier_then_receipt"), (self.before["verdict"], self.before["next_action"]),
                          self.harness.stdout[-1500:])
         for id_ in ("acceptance", "contracts"):
-            self.assertIn(f"### (resolved input {id_})", self.prompt, f"原生主 prompt 没带选中的 {id_}")
+            inlined = f"### (resolved input {id_})" in self.prompt
+            bound_path = f"绑定输入 {id_}" in self.prompt
+            self.assertTrue(inlined or bound_path, f"原生主 prompt 没带选中的 {id_}")
 
     def test_the_required_set_is_the_native_inputs_the_stage_output_and_this_units_knowledge(self) -> None:
         keys = self.required_keys(self.prompt)
