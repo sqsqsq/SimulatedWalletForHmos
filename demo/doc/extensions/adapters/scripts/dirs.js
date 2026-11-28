@@ -2,7 +2,7 @@
  * dirs.js — 目录路径常量与路径函数，所有命令共用。
  *
  * 工程根：命令行带 `--project-root <abs>` 时用它；不带时从本文件上溯查找 `framework.config.json`，
- * 找不到时按默认 `<实例根>/doc/extensions/adapters/` 上溯三级回退。
+ * 找不到时直接报错（退出按旧目录层级上溯三级猜根的回退）。
  *
  * 需求系统内容的备份在需求目录 `.backups/cloud/`：归档覆盖系统正文前从系统取下的那一版，restore 按归档记下的路径从这里取。
  */
@@ -18,7 +18,9 @@ function argValue(name) {
 function findProjectRoot(from) {
   for (let d = path.resolve(from); ; d = path.dirname(d)) {
     if (fs.existsSync(path.join(d, 'framework.config.json'))) return d;
-    if (d === path.dirname(d)) return path.join(__dirname, '..', '..', '..');
+    if (d === path.dirname(d)) {
+      throw new Error(`找不到工程根（未传 --project-root 且自 ${path.resolve(from)} 向上未找到 framework.config.json）：不能按目录层级猜工程根`);
+    }
   }
 }
 

@@ -824,7 +824,7 @@ class TheCoreArchiveEntry(FigureViewCase):
 
     def fake_adapter(self) -> Path:
         """站在合同登记的对接入口位置：被调用就留一个标记文件，回一份成功回执。"""
-        adapter = self.root / "doc" / "extensions" / "adapters" / "story.js"
+        adapter = self.root / "doc" / "extensions" / "adapters" / "scripts" / "story.js"
         adapter.parent.mkdir(parents=True, exist_ok=True)
         marker = self.root / "adapter-called"
         adapter.write_text(

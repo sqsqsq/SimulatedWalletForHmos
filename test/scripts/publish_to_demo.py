@@ -7,7 +7,8 @@
 消费工程安装后形成：
   doc/extensions/base/              通用机制包
   doc/extensions/knowledge/         业务/demo 知识（来自 overlay 或源内已有目录）
-  doc/extensions/adapters/          业务/demo 对接层（story.js、token.js）
+  doc/extensions/adapters/scripts/  业务/demo 需求系统对接脚本（story.js、token.js 及同组模块）
+  doc/extensions/adapters/skills/   业务/demo 可选环境技能（如 feedback/SKILL.md）
   doc/extensions/adaptation.yaml    目标适配状态
   doc/extensions/manifest.yaml      运行时唯一清单（由 base/package-manifest.yaml + 身份 + 业务知识合成）
 

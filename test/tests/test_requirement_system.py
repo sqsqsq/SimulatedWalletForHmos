@@ -18,7 +18,7 @@ from pathlib import Path
 from ext_workspace import DEV_EXT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = DEV_EXT / "adapters"
+SCRIPTS = DEV_EXT / "adapters" / "scripts"
 STORY_JS = SCRIPTS / "story.js"
 
 AR = "AR70001"
@@ -484,8 +484,9 @@ class TheDefaultEntryFindsTheProjectRoot(SystemCase):
 
     def setUp(self) -> None:
         super().setUp()
-        installed = self.project / "doc" / "extensions" / "adapters"
+        installed = self.project / "doc" / "extensions" / "adapters" / "scripts"
         installed.mkdir(parents=True)
+        (self.project / "framework.config.json").write_text('{"paths": {"features_dir": "doc/features"}}\n', encoding="utf-8")
         for source in SCRIPTS.glob("*.js"):
             (installed / source.name).write_bytes(source.read_bytes())
         self.installed = installed / "story.js"
@@ -500,6 +501,15 @@ class TheDefaultEntryFindsTheProjectRoot(SystemCase):
         self.assertTrue((self.feature / "AR" / "story-src" / "fetched.json").is_file(), "回执没落在本工程的需求目录")
         self.assertFalse((self.project / "doc" / "doc").exists(),
                          "默认根少算一级：材料落进了 doc/ 底下的第二层 doc/features/")
+        # S08：退出三级回退猜根——无 framework.config.json 且不传 --project-root 必须明确报错
+        (self.project / "framework.config.json").unlink()
+        no_cfg = subprocess.run(
+            ["node", str(self.installed), "fetch", AR, "token", "--out",
+             f"doc/features/{AR}/inbox/fetch-no-cfg"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60, cwd=self.project, env={**_env(), "STORY_REQUIREMENT_SYSTEM_DIR": str(self.system)})
+        self.assertNotEqual(0, no_cfg.returncode, no_cfg.stdout + no_cfg.stderr)
+        self.assertIn("framework.config.json", no_cfg.stderr + no_cfg.stdout)
 
 
 class TestPublishIdentityAndReceiptRecovery(SystemCase):

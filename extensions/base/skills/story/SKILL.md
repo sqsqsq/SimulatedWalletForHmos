@@ -22,6 +22,7 @@ description: /story 需求流程编排——init 取材、导入并确认材料�
 | `update <编号>` | 「命令入口 · 更新」；要从需求系统取新内容时先读「需求系统 Token」 |
 | `adapt` | 改读 [../story-adaptation/SKILL.md](../story-adaptation/SKILL.md)：在当前业务工程内就地安装、升级、知识适配与校验，与需求流程无关 |
 | `stats` | 改读 [../story-stats/SKILL.md](../story-stats/SKILL.md)：本仓的使用情况统计，与需求流程无关 |
+| `feedback [问题描述]` | 「命令入口 · 使用问题反馈」；不需要单号、token 或 Story 工作区 |
 | `help` | 只输出下面这张表 |
 
 | 顺序 | 命令 | 功能 |
@@ -32,6 +33,7 @@ description: /story 需求流程编排——init 取材、导入并确认材料�
 | 4 | `/story update <编号>` | 上游材料、评审意见或人的新决定变了之后，据它更新已有产物 |
 | — | `/story adapt` | 在当前业务工程内就地安装、升级与适配 Story Extension |
 | — | `/story stats` | 统计本仓需求流程的使用情况 |
+| — | `/story feedback [问题描述]` | 反馈使用 Framework 或 Story Extension 遇到的问题（交当前环境的问题反馈 Skill 办理） |
 | — | `/story help` | 输出本表 |
 
 `init` 之后不需要人再敲命令；中断后用 `python doc/extensions/base/skills/story/scripts/core/story_flow.py status --feature <编号>` 问现在走到哪、下一步做什么。
@@ -152,7 +154,7 @@ S6 授权覆盖时  →  施工单位设计准备 → 各施工单位按原生�
 
 ```
 python doc/extensions/base/skills/story/scripts/core/usage.py --project-root . --feature <AR> --begin --step story   # ⓪ 开始计时
-node doc/extensions/adapters/story.js fetch <AR> <mcp-token> --out doc/features/<AR>/inbox/fetch-<时刻>   # ① 取材
+node doc/extensions/adapters/scripts/story.js fetch <AR> <mcp-token> --out doc/features/<AR>/inbox/fetch-<时刻>   # ① 取材
 python doc/extensions/base/skills/story/scripts/core/story_flow.py init --feature <AR>  # ② 建骨架（唯一写入者，重跑安全）
 ```
 
@@ -195,11 +197,11 @@ node doc/extensions/base/skills/story/scripts/core/story-build.mjs archive --fea
 
 把需求系统上的正文恢复到最近一次 archive 覆盖它之前的那一版；附件与之后的人工意见留在系统上。按这个顺序：
 
-1. `node .../story.js fetch <AR> <mcp-token> --project-root <工程根> --out <本单 inbox/fetch-<时刻>>`：取外部当前内容；
+1. `node doc/extensions/adapters/scripts/story.js fetch <AR> <mcp-token> --project-root <工程根> --out <本单 inbox/fetch-<时刻>>`：取外部当前内容；
 2. `story_flow.py restored --prepare --feature <AR>`：核最近一次覆盖正文前的备份（对接层写正文时记在取材回执里，附件没交完、还没登记归档也算），按「那次覆盖之后的外部正文 / 恢复目标 / 现在的外部正文」三方判——
    现在已是目标只读回；仍是那次覆盖之后的版本就可以写；**都不是，说明之后有人改过，它报冲突、不写**：把差异摆给人，
    人看过仍要恢复时带 `--reply "<原话>"` 再准备（普通恢复请求不等于同意覆盖别人后来的改动）；
-3. `node .../story.js restore <AR> <mcp-token>`：只照准备写正文并读回；远端在准备之后又变了就一字不写，读回不一致报恢复未确认；
+3. `node doc/extensions/adapters/scripts/story.js restore <AR> <mcp-token>`：只照准备写正文并读回；远端在准备之后又变了就一字不写，读回不一致报恢复未确认；
 4. `story_flow.py restored --feature <AR>`：读回成立才记下外部正文现在是恢复后的那一版，报告与本地 Story 的差异。
 
 此后正文与附件分属不同版本，下一次 archive 的发布前核逐件核。没有那次覆盖前的备份就不能恢复。
@@ -222,7 +224,7 @@ node doc/extensions/base/skills/story/scripts/core/story-build.mjs archive --fea
 ```
 python doc/extensions/base/skills/story/scripts/core/usage.py --project-root . --feature <编号> --begin --step "story update"   # ⓪ 开始计时
 python doc/extensions/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action status    # ① 续行状态与本需求的 paths
-node doc/extensions/adapters/story.js fetch <AR> <mcp-token> --project-root "<paths.project_root>" --out "<paths.fetch_batch>"   # ② 取上游（系统需求必做）
+node doc/extensions/adapters/scripts/story.js fetch <AR> <mcp-token> --project-root "<paths.project_root>" --out "<paths.fetch_batch>"   # ② 取上游（系统需求必做）
 python doc/extensions/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action inputs    # ③ 报输入，材料关卡停一次问补料
 python doc/extensions/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action prepare --result <materials|documents>   # ④ 比较并开这一轮
 python doc/extensions/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action feedback  # 评审人对设计提了意见时：核本轮的设计反馈
@@ -243,6 +245,15 @@ python doc/extensions/base/skills/story/scripts/core/story_flow.py update --feat
 
 **人的意见不随撤回退掉**：评审人要改哪、怎么改，逐处在 update-notes 写去向；未获授权或与有效约束冲突的保留原话或写明不采纳理由，
 不以「一律采纳」或「全部重新问」代替判断。
+
+### 使用问题反馈
+
+这是使用 Framework 或 Story Extension 的问题反馈。当前环境有反馈 Skill 就按其说明办理，实际接收结果由它返回；未配置则提示并结束。
+
+- **输入**：用户原话（`[问题描述]`）；不需要需求编号、token 预取或 Story 工作区，也不触发 `/story update`（某一需求的业务评审意见仍走 `/story update`）。
+- **定位与分流**：按当前工程 `framework.config.json > paths.extension_dir`（缺省 `doc/extensions`）检查 `<ext>/adapters/skills/feedback/SKILL.md`：
+  - **存在**：读取该 Skill 并按其说明把用户原话交给它办理，如实返回它的实际接收结果或失败信息；
+  - **不存在**：直接回复「当前环境未配置问题反馈服务」并结束，不写待提交材料、不编造回执。
 
 ## 产物定位
 
@@ -266,7 +277,7 @@ python doc/extensions/base/skills/story/scripts/core/story_flow.py update --feat
 
 `story.js` 的每条命令都要 `<mcp-token>`。按顺序取，取到即用：
 
-1. 跑 `node doc/extensions/adapters/token.js`——exit 0 时 stdout 即 token；
+1. 跑 `node doc/extensions/adapters/scripts/token.js`——exit 0 时 stdout 即 token；
 2. 读 `~/.cac.json` 或 `~/.claude.json`（Windows 在 `%USERPROFILE%\` 下）：先看顶层
    `mcpServers.requirement-mcp.headers.X-MCP-Token`，再看
    `projects.<当前工程路径>.mcpServers.requirement-mcp.headers.X-MCP-Token`；

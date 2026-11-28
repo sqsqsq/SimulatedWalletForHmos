@@ -4,7 +4,8 @@
  *
  * 所有权由目录表达：
  *   `<ext>/base/`              通用机制包（整目录替换；含 `package-manifest.yaml` 与通用机制，不含业务成品样例）
- *   `<ext>/adapters/`          业务侧对接实现，固定入口 `story.js`、`token.js`（脚本不覆盖）
+ *   `<ext>/adapters/scripts/`  业务侧需求系统对接脚本，固定入口 `story.js`、`token.js`（脚本不覆盖）
+ *   `<ext>/adapters/skills/`   业务侧可选环境技能（如 `feedback/SKILL.md`，缺件不阻塞适配）
  *   `<ext>/knowledge/`         业务侧知识（脚本不读不写；适配由模型按方法页从项目实际证据写）
  *   `<ext>/manifest.yaml`      运行时唯一清单：机制登记由 `base/package-manifest.yaml` 合并，`name`/`description`/业务 `provides.knowledge` 归目标
  *   `<ext>/adaptation.yaml`    目标的对接来源与已适配版本 `adapted_for`，归目标
@@ -26,8 +27,8 @@ import { candidateProblems, entryCheck, entryMaterialize, entryPlan } from './en
 
 const MODES = ['--prepare-init', '--check-base', '--apply', '--check', '--mark-adapted', '--status'];
 
-const ADAPTERS = 'adapters';
-const LEGACY_ADAPTERS = 'skills/story/scripts/adapters';
+const ADAPTERS = 'adapters', ADAPTER_SCRIPTS = 'adapters/scripts', ADAPTER_FEEDBACK = 'adapters/skills/feedback/SKILL.md', LEGACY_ADAPTERS = 'skills/story/scripts/adapters';
+const KNOWN_ADAPTER_SCRIPTS = ['story.js', 'token.js', 'fetch.js', 'archive.js', 'restore.js', 'mcp.js', 'dirs.js'];
 const LEGACY_DIRS = ['bridges', 'hooks', 'rules', 'skills'];
 const RETIRED_STORY = new Set([
   'bridges/agents-skill-story.md', 'bridges/cac-command-story.md', 'bridges/claude-command-story.md', 'bridges/codex-skills-story.md', 'bridges/cursor-skill-story.md', 'bridges/opencode-skill-story.md',
@@ -400,11 +401,12 @@ function dirtyPaths(root) {
 }
 
 function adaptersStatus() {
-  const dir = join(TDIR, ADAPTERS);
+  const dir = join(TDIR, ...ADAPTER_SCRIPTS.split('/'));
   const story = existsSync(join(dir, 'story.js')), token = existsSync(join(dir, 'token.js'));
+  const feedback = existsSync(join(TDIR, ...ADAPTER_FEEDBACK.split('/')));
   const standIn = TARGET_ADAPTATION.doc.adapters === 'stand-in';
   const status = story && token ? (standIn ? 'stand_in' : 'present') : story || token ? 'partial' : 'missing';
-  return { dir: `${extDir(TARGET)}/${ADAPTERS}`, story, token, standIn, status };
+  return { dir: `${extDir(TARGET)}/${ADAPTER_SCRIPTS}`, story, token, feedback, standIn, status };
 }
 
 function adapterGap(ad = adaptersStatus()) {
@@ -413,16 +415,39 @@ function adapterGap(ad = adaptersStatus()) {
   return `对接层未就位（${ad.standIn ? 'stand-in/' : ''}${ad.status}，${ad.dir} 缺 ${miss.join('、')}）——补齐对接文件并核验`;
 }
 
-function planAdapterMigration() {
-  const legacy = join(TDIR, ...LEGACY_ADAPTERS.split('/'));
-  if (!existsSync(legacy) || TARGET_ADAPTATION.doc.adapters === 'stand-in') return { copy: [], conflicts: [] };
-  const copy = [], conflicts = [];
-  for (const p of walk(legacy)) {
-    const src = join(legacy, ...p.split('/')), dst = join(TDIR, ADAPTERS, ...p.split('/'));
-    if (!existsSync(dst)) copy.push(p);
-    else if (!readFileSync(src).equals(readFileSync(dst))) conflicts.push(`${ADAPTERS}/${p}（与旧 ${LEGACY_ADAPTERS}/${p} 内容不同）`);
+/** 仅收平铺 adapters/ 中有迁移依据的需求系统脚本组（入口及其本地相对依赖），不波及未知自有文件或 skills/。 */
+function flatAdapterScripts(dir) {
+  const seen = new Set(), q = [], isFile = f => existsSync(f) && lstatSync(f).isFile();
+  const add = r => { const n = r.replace(/\\/g, '/').replace(/^\.\//, ''); if (n && !n.startsWith('..') && !/^(?:scripts|skills|node_modules)\//.test(n) && !seen.has(n) && isFile(join(dir, ...n.split('/')))) { seen.add(n); q.push(n); } };
+  KNOWN_ADAPTER_SCRIPTS.forEach(add);
+  for (let cur; (cur = q.shift());) if (/\.[cm]?js$/i.test(cur)) {
+    const abs = join(dir, ...cur.split('/'));
+    for (const m of read(abs).matchAll(/(?:require\s*\(|from\s+|import\s*\()\s*['"](\.[^'"]+)['"]/g)) {
+      const hit = ['', '.js', '.mjs', '.cjs', '.json', '/index.js'].map(e => `${resolve(dirname(abs), m[1])}${e}`).find(isFile);
+      if (hit) add(rel(dir, hit));
+    }
   }
-  return { copy, conflicts };
+  return [...seen].sort();
+}
+
+function planAdapterMigration() {
+  const copy = [], removeFlat = [], conflicts = [], byRel = new Map(), eq = (a, b) => readFileSync(a).equals(readFileSync(b));
+  const add = (p, srcAbs, srcRel, isFlat) => {
+    const prev = byRel.get(p);
+    if (!prev) byRel.set(p, { srcAbs, srcRel, isFlat });
+    else if (!eq(prev.srcAbs, srcAbs)) conflicts.push(`${ADAPTER_SCRIPTS}/${p}（两处旧源 ${prev.srcRel} 与 ${srcRel} 内容不同）`);
+    else if (isFlat) removeFlat.push(srcRel);
+  };
+  const legacy = join(TDIR, ...LEGACY_ADAPTERS.split('/')), flatDir = join(TDIR, ADAPTERS);
+  if (existsSync(legacy) && TARGET_ADAPTATION.doc.adapters !== 'stand-in') walk(legacy).forEach(p => add(p, join(legacy, ...p.split('/')), `${LEGACY_ADAPTERS}/${p}`, false));
+  if (existsSync(flatDir)) flatAdapterScripts(flatDir).forEach(p => add(p, join(flatDir, ...p.split('/')), `${ADAPTERS}/${p}`, true));
+  for (const [p, { srcAbs, srcRel, isFlat }] of byRel) {
+    const dst = join(TDIR, ...ADAPTER_SCRIPTS.split('/'), ...p.split('/'));
+    if (!existsSync(dst)) { copy.push({ rel: p, srcAbs }); if (isFlat) removeFlat.push(srcRel); }
+    else if (eq(srcAbs, dst)) { if (isFlat) removeFlat.push(srcRel); }
+    else conflicts.push(`${ADAPTER_SCRIPTS}/${p}（与旧 ${srcRel} 内容不同）`);
+  }
+  return { copy, removeFlat, conflicts };
 }
 
 function pruneEmpty(dir, dropPycache = false) {
@@ -728,8 +753,8 @@ if (mode === '--apply' || mode === '--prepare-init') {
   const extRel = extDir(TARGET);
   const { retireOwn: legacyOwn, modifiedOwn, unknownLegacy } = legacyState(tgtDoc, bizRefs);
   const legacyFiles = prep ? [] : legacyOwn.map(p => `${extRel}/${p}`);
-  const adapterPlan = prep ? { copy: [], conflicts: [] } : planAdapterMigration();
-  const writeSurface = new Set(prep ? [...plan.retire] : [...legacyFiles, ...plan.pendingEntries, ...plan.retire, ...plan.pendingBridges]);
+  const adapterPlan = prep ? { copy: [], removeFlat: [], conflicts: [] } : planAdapterMigration();
+  const writeSurface = new Set(prep ? [...plan.retire] : [...legacyFiles, ...adapterPlan.removeFlat.map(p => `${extRel}/${p}`), ...plan.pendingEntries, ...plan.retire, ...plan.pendingBridges]);
   if (existsSync(tgtManifest) && lf(currentManifest) !== lf(composedText)) writeSurface.add(`${extRel}/manifest.yaml`);
   if (TARGET_ADAPTATION.text !== null && existsSync(join(TDIR, ADAPTATION))) writeSurface.add(`${extRel}/${ADAPTATION}`);
   if (!prep && (missingGitignoreLines(TARGET).length || usageBlockedBy(TARGET).startsWith('.gitignore:'))) writeSurface.add('.gitignore');
@@ -798,13 +823,8 @@ if (mode === '--apply' || mode === '--prepare-init') {
       + '已合入 docs.post_check 稳定登记并保留业务登记；可直接执行项目级 framework-init（CREATE/UPDATE）生成／刷新宿主桥');
     process.exit(0);
   }
-  const legacyAdapters = join(TDIR, ...LEGACY_ADAPTERS.split('/'));
-  for (const p of adapterPlan.copy) {
-    const to = join(TDIR, ADAPTERS, ...p.split('/'));
-    mkdirSync(dirname(to), { recursive: true });
-    copyFileSync(join(legacyAdapters, ...p.split('/')), to);
-    written.push(`${ADAPTERS}/${p}`);
-  }
+  for (const item of adapterPlan.copy) { const to = join(TDIR, ...ADAPTER_SCRIPTS.split('/'), ...item.rel.split('/')); mkdirSync(dirname(to), { recursive: true }); copyFileSync(item.srcAbs, to); written.push(`${ADAPTER_SCRIPTS}/${item.rel}`); }
+  for (const p of adapterPlan.removeFlat) { const abs = join(TDIR, ...p.split('/')); if (existsSync(abs)) { rmSync(abs, { force: true }); removed.push(p); } }
   for (const p of legacyOwn) {
     const abs = join(TDIR, ...p.split('/'));
     if (existsSync(abs)) { rmSync(abs, { force: true }); removed.push(p); }

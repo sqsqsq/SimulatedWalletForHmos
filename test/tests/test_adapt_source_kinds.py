@@ -28,7 +28,7 @@ from ext_workspace import (DEV_BASE, REPO_ROOT, change_versions, git_init_exclud
 PKG_ROOT = installed_package()
 PKG_EXT = PKG_ROOT / "doc" / "extensions"
 ENTRIES_REF = DEV_BASE / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
-ADAPTERS = "doc/extensions/adapters"
+ADAPTERS = "doc/extensions/adapters/scripts"
 DEMO = REPO_ROOT / "demo"
 #: 1.9.8 真实 demo 原件所在提交（S30 迁移 demo 到 2.0.6 之前；用它保持 1.x 旧混装升级测试覆盖真实 1.9.8 布局）
 LEGACY_DEMO_COMMIT = "6735fc79"

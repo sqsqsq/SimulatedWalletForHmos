@@ -116,14 +116,16 @@ class TheTargetKeepsWhatIsItsOwn(AdaptCase):
 
     def test_an_upgrade_leaves_the_adapters_untouched(self) -> None:
         mine = "// 这个仓自己实现的\nmodule.exports = {};\n"
+        scripts = self.adapters / "scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
         for name in ("story.js", "token.js"):
-            (self.adapters / name).write_text(mine, encoding="utf-8")
+            (scripts / name).write_text(mine, encoding="utf-8")
         self.commit("目标自己实现对接层")
 
         proc = self.adapt("--apply")
         self.assertEqual(0, proc.returncode, self.out(proc))
         for name in ("story.js", "token.js"):
-            self.assertEqual(mine, (self.adapters / name).read_text(encoding="utf-8"),
+            self.assertEqual(mine, (scripts / name).read_text(encoding="utf-8"),
                              f"升级动了 {name}——那是目标自己实现的")
 
     def test_dependencies_under_the_adapters_dir_are_free(self) -> None:
@@ -587,9 +589,10 @@ class AFreshInstallRunsOutOfTheBox(AdaptCase):
                           "entries": 0, "problems": 0}, json.loads(proc.stdout))
 
     def place_real_adapters(self) -> None:
-        self.adapters.mkdir(parents=True, exist_ok=True)
+        scripts = self.adapters / "scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
         for name in ("story.js", "token.js"):
-            (self.adapters / name).write_text(f"// real {name}\nmodule.exports = {{}};\n", encoding="utf-8")
+            (scripts / name).write_text(f"// real {name}\nmodule.exports = {{}};\n", encoding="utf-8")
 
     def test_a_fresh_install_passes_its_own_check(self) -> None:
         self.assertEqual(0, self.adapt("--apply").returncode)
@@ -685,9 +688,10 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
 
     def test_a_fresh_install_and_a_same_version_rerun_set_it_up(self) -> None:
         self.make_fresh()
-        self.adapters.mkdir(parents=True, exist_ok=True)
+        scripts = self.adapters / "scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
         for name in ("story.js", "token.js"):
-            (self.adapters / name).write_text(f"// real {name}\nmodule.exports = {{}};\n", encoding="utf-8")
+            (scripts / name).write_text(f"// real {name}\nmodule.exports = {{}};\n", encoding="utf-8")
         self.without_record("空仓")
         self.assert_set_up(self.adapt("--apply"))
         self.commit("装好")
@@ -794,7 +798,7 @@ class TheRepairLineRunsAsPrinted(unittest.TestCase):
         config.setdefault("paths", {})["extension_dir"] = "doc/my ext"
         (target / "framework.config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         shutil.copytree(DEV_BASE, target / "doc" / "my ext" / "base", ignore=shutil.ignore_patterns("__pycache__"))
-        ad = target / "doc" / "my ext" / "adapters"
+        ad = target / "doc" / "my ext" / "adapters" / "scripts"
         ad.mkdir(parents=True, exist_ok=True)
         for f in ("story.js", "token.js"):
             (ad / f).write_text(f"// real {f}\nmodule.exports = {{}};\n", encoding="utf-8")
@@ -838,6 +842,134 @@ class TheRepairLineRunsAsPrinted(unittest.TestCase):
 
     def test_posix_shell(self) -> None:
         self.check_shell("bash")
+
+
+class S08ScriptMigrationAndS09FeedbackThinEntry(AdaptCase):
+    """S08 平铺脚本组迁移、未知自有文件/冲突保护与 S09 /story feedback 路由及 demo 模拟隔离。"""
+
+    def test_s08_flat_script_group_migrates_preserving_relative_deps_and_unknown_user_files(self) -> None:
+        import shutil as _sh
+        _sh.rmtree(self.adapters, ignore_errors=True)
+        self.adapters.mkdir(parents=True, exist_ok=True)
+        story_body = "const helper = require('./helper');\nmodule.exports = { helper };\n"
+        helper_body = "module.exports = { ok: true };\n"
+        token_body = "process.stdout.write('biz-token\\n');\n"
+        readme_body = "# target own adapters readme\n"
+        cfg_body = "owner: biz-team\n"
+        skill_body = "---\nname: biz-custom\n---\n# custom skill\n"
+        (self.adapters / "story.js").write_text(story_body, encoding="utf-8")
+        (self.adapters / "helper.js").write_text(helper_body, encoding="utf-8")
+        (self.adapters / "token.js").write_text(token_body, encoding="utf-8")
+        (self.adapters / "README.md").write_text(readme_body, encoding="utf-8")
+        (self.adapters / "custom-config.yaml").write_text(cfg_body, encoding="utf-8")
+        biz_skill = self.adapters / "skills" / "biz-custom" / "SKILL.md"
+        biz_skill.parent.mkdir(parents=True, exist_ok=True)
+        biz_skill.write_text(skill_body, encoding="utf-8")
+        self.commit("flat 2.0.6 adapters + custom assets")
+
+        proc = self.adapt("--apply")
+        self.assertEqual(0, proc.returncode, self.out(proc))
+        scripts = self.adapters / "scripts"
+        self.assertEqual(story_body, (scripts / "story.js").read_text(encoding="utf-8"))
+        self.assertEqual(helper_body, (scripts / "helper.js").read_text(encoding="utf-8"))
+        self.assertEqual(token_body, (scripts / "token.js").read_text(encoding="utf-8"))
+        for moved in ("story.js", "helper.js", "token.js"):
+            self.assertFalse((self.adapters / moved).exists(), f"平铺旧源 {moved} 未退场")
+        # 未知自有文件、配置与 skills/ 原样保留在原位，不被批量塞入 scripts/
+        self.assertEqual(readme_body, (self.adapters / "README.md").read_text(encoding="utf-8"))
+        self.assertEqual(cfg_body, (self.adapters / "custom-config.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(skill_body, biz_skill.read_text(encoding="utf-8"))
+        self.assertFalse((scripts / "README.md").exists())
+        self.assertFalse((scripts / "custom-config.yaml").exists())
+        # 无 feedback Skill 仍可通过 --check
+        self.assertFalse((self.adapters / "skills" / "feedback" / "SKILL.md").exists())
+        self.assertEqual(0, self.adapt("--check").returncode, self.out(self.adapt("--check")))
+
+    def test_s08_dedupes_identical_destination_and_blocks_conflicting_destination(self) -> None:
+        scripts = self.adapters / "scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        same_tok = "// identical token\n"
+        (scripts / "token.js").write_text(same_tok, encoding="utf-8")
+        (self.adapters / "token.js").write_text(same_tok, encoding="utf-8")
+        self.commit("same bytes in flat and scripts")
+        ok = self.adapt("--apply")
+        self.assertEqual(0, ok.returncode, self.out(ok))
+        self.assertFalse((self.adapters / "token.js").exists(), "同内容冗余未清理")
+        self.assertEqual(same_tok, (scripts / "token.js").read_text(encoding="utf-8"))
+
+        # 异内容冲突：两处原样保留并退出 2
+        flat_story = "// flat different story\n"
+        dst_story = (scripts / "story.js").read_text(encoding="utf-8")
+        (self.adapters / "story.js").write_text(flat_story, encoding="utf-8")
+        self.commit("conflicting story.js")
+        bad = self.adapt("--apply")
+        self.assertEqual(2, bad.returncode, self.out(bad))
+        self.assertIn("adapters/scripts/story.js", self.out(bad))
+        self.assertIn("adapters/story.js", self.out(bad))
+        self.assertEqual(flat_story, (self.adapters / "story.js").read_text(encoding="utf-8"))
+        self.assertEqual(dst_story, (scripts / "story.js").read_text(encoding="utf-8"))
+
+    def test_s09_feedback_route_and_isolated_demo_mock_boundaries(self) -> None:
+        import os as _os
+        story_skill = (DEV_BASE / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
+        for needle in (
+            "/story feedback [问题描述]",
+            "这是使用 Framework 或 Story Extension 的问题反馈。当前环境有反馈 Skill 就按其说明办理，实际接收结果由它返回；未配置则提示并结束。",
+            "<ext>/adapters/skills/feedback/SKILL.md",
+            "当前环境未配置问题反馈服务",
+        ):
+            self.assertIn(needle, story_skill)
+        mock_skill = REPO / "demo" / "doc" / "extensions" / "adapters" / "skills" / "feedback" / "SKILL.md"
+        mock_js = mock_skill.parent / "record-mock.mjs"
+        self.assertTrue(mock_skill.is_file() and mock_js.is_file())
+        self.assertIn("模拟反馈（未外发）", mock_skill.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            # 两个隔离 Case 收到相同原话：各自落盘在自己的 .tool-output/story-feedback-mock/，互不覆盖
+            saved_paths = []
+            for cid in ("case-a", "case-b"):
+                cdir = troot / cid
+                (cdir / ".tool-output").mkdir(parents=True)
+                env = {k: v for k, v in _os.environ.items() if k not in ("TMP", "TEMP", "TMPDIR")}
+                env["TMP"] = str(cdir / ".tool-output")
+                env["TEMP"] = str(cdir / ".tool-output")
+                r = subprocess.run(["node", str(mock_js), "--text", "同一个使用问题原话"],
+                                   cwd=str(cdir), env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
+                self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+                data = json.loads(r.stdout.strip())
+                self.assertEqual("模拟反馈（未外发）", data["label"])
+                self.assertEqual("同一个使用问题原话", data["message"])
+                self.assertFalse(data["sent"])
+                p = Path(data["saved_to"])
+                self.assertTrue(p.is_file() and p.is_relative_to(cdir / ".tool-output" / "story-feedback-mock"))
+                saved_paths.append(p)
+            self.assertNotEqual(saved_paths[0], saved_paths[1])
+
+            # 隔离 Case 临时根越界 → 失败退出、零写入
+            c_out = troot / "case-out"
+            (c_out / ".tool-output").mkdir(parents=True)
+            outside = troot / "outside-tmp"
+            outside.mkdir()
+            env_bad = {k: v for k, v in _os.environ.items() if k not in ("TMP", "TEMP", "TMPDIR")}
+            env_bad["TMP"] = str(outside)
+            env_bad["TEMP"] = str(outside)
+            r_bad = subprocess.run(["node", str(mock_js), "--text", "越界测试"],
+                                   cwd=str(c_out), env=env_bad, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertNotEqual(0, r_bad.returncode, r_bad.stdout + r_bad.stderr)
+            self.assertFalse((outside / "story-feedback-mock").exists())
+
+            # 写入失败（目标目录位置被普通文件占据）→ 非零退出、绝不报成功
+            c_fail = troot / "case-fail"
+            (c_fail / ".tool-output").mkdir(parents=True)
+            (c_fail / ".tool-output" / "story-feedback-mock").write_text("blocker", encoding="utf-8")
+            env_f = {k: v for k, v in _os.environ.items() if k not in ("TMP", "TEMP", "TMPDIR")}
+            env_f["TMP"] = str(c_fail / ".tool-output")
+            env_f["TEMP"] = str(c_fail / ".tool-output")
+            r_f = subprocess.run(["node", str(mock_js), "--text", "写失败测试"],
+                                 cwd=str(c_fail), env=env_f, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertNotEqual(0, r_f.returncode, r_f.stdout + r_f.stderr)
+            self.assertEqual("", r_f.stdout.strip())
 
 
 if __name__ == "__main__":

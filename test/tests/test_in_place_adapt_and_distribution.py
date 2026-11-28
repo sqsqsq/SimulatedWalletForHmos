@@ -211,7 +211,7 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
 
     def test_two_round_intranet_import_preserves_adapters_and_business_install_uses_same_release(self) -> None:
         intranet = self.root / "intranet-release"
-        adapters = intranet / "adapters"
+        adapters = intranet / "adapters" / "scripts"
         adapters.mkdir(parents=True)
         (adapters / "story.js").write_text("// intranet story adapter v1\nmodule.exports = { ok: true };\n", encoding="utf-8")
         (adapters / "token.js").write_text("// intranet token adapter v1\nconsole.log('tok');\n", encoding="utf-8")
@@ -234,7 +234,7 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
                               capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         for name in ("story.js", "token.js"):
-            self.assertEqual(before_sha[name], sha256_file(biz / "doc/extensions/adapters" / name))
+            self.assertEqual(before_sha[name], sha256_file(biz / "doc/extensions/adapters/scripts" / name))
 
     def test_formal_framework_loads_full_root_manifest_and_delivers_feature_stage_tasks(self) -> None:
         consumer = self.root / "formal-consumer"
@@ -500,7 +500,7 @@ process.stdout.write(JSON.stringify(res));
         self.assertEqual(2, mark_missing.returncode, mark_missing.stdout + mark_missing.stderr)
         self.assertFalse((pay / "doc/extensions/base/examples").exists())
         # 补齐真实业务对接实现 → 跑 --check 与 --mark-adapted（清样例、保留 .gitignore、最后写 adapted_for）
-        ad_dir = pay / "doc/extensions/adapters"
+        ad_dir = pay / "doc/extensions/adapters/scripts"
         ad_dir.mkdir(parents=True, exist_ok=True)
         (ad_dir / "story.js").write_text("// pay story adapter\nmodule.exports = {};\n", encoding="utf-8")
         (ad_dir / "token.js").write_text("// pay token adapter\nconsole.log('tok');\n", encoding="utf-8")
@@ -517,7 +517,7 @@ process.stdout.write(JSON.stringify(res));
         self.assertFalse((pay / "doc/extensions/base/examples").exists(), "无样例包不应出现 base/examples/")
         self.assertFalse((pay / "doc/extensions/base/.gitignore").exists(), "无样例包不应出现 base/.gitignore")
         adapt_after = yaml.safe_load((pay / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))
-        self.assertEqual("2.0.6", adapt_after["adapted_for"])
+        self.assertEqual("2.0.7", adapt_after["adapted_for"])
 
         # 清理后知识仍可从实际知识任务入口读回
         kt = pay / "doc/extensions/base/hooks/shared/knowledge-task.mjs"
@@ -532,7 +532,7 @@ process.stdout.write(JSON.stringify(res));
         (pay / "doc/extensions/adaptation.yaml").write_text("{}\n", encoding="utf-8")
         reentry = subprocess.run(["node", str(scan), "--mark-adapted"], cwd=str(pay), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, reentry.returncode, reentry.stdout + reentry.stderr)
-        self.assertEqual("2.0.6", yaml.safe_load((pay / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual("2.0.7", yaml.safe_load((pay / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
         # 同版重入 --apply 仍核入口、知识可读与对接状态
         run_git(mono, "add", "-A")
@@ -616,23 +616,25 @@ class S11LegacyMixedLayoutUpgradeTests(_S11InPlaceAdaptBase):
         # 旧机制目录退出
         for old_dir in ("hooks", "rules", "skills"):
             self.assertFalse((ext / old_dir).exists(), f"旧机制目录 {old_dir}/ 未退出")
-        # 业务知识、业务 adapters（已迁至 <ext>/adapters/）和身份原样保留
+        # 业务知识、业务 adapters（已迁至 <ext>/adapters/scripts/）和身份原样保留
         self.assertEqual(kf_text, kf.read_text(encoding="utf-8"))
-        self.assertEqual(biz_story, (ext / "adapters/story.js").read_text(encoding="utf-8"))
-        self.assertEqual(biz_token, (ext / "adapters/token.js").read_text(encoding="utf-8"))
+        self.assertEqual(biz_story, (ext / "adapters/scripts/story.js").read_text(encoding="utf-8"))
+        self.assertEqual(biz_token, (ext / "adapters/scripts/token.js").read_text(encoding="utf-8"))
         mf = yaml.safe_load((ext / "manifest.yaml").read_text(encoding="utf-8"))
         self.assertEqual("legacy-biz", mf["name"])
-        self.assertEqual("2.0.6", mf["version"])
+        self.assertEqual("2.0.7", mf["version"])
         self.assertIn("knowledge/facts/biz-profile.md", mf["provides"]["knowledge"])
         self.assertIn("base/skills/story-adaptation/scripts/entries.mjs", mf["provides"]["hooks"]["docs"]["post_check"])
         self.assertNotIn("skills", mf["provides"])
         # 宿主桥已指向 base/skills/
         self.assertIn("doc/extensions/base/skills/story/SKILL.md",
                       (proj / ".codex/skills/story/SKILL.md").read_text(encoding="utf-8"))
-        # 2.0.5 -> 2.0.6 无新演进条目且知识可读：样例已清理、.gitignore 保留、adapted_for 升至 2.0.6
+        # 2.0.5 -> 2.0.7 含 2.0.7 [对接层] 演进条目：--apply 保留 2.0.5，--mark-adapted 核对后升至 2.0.7
         self.assertFalse((ext / "base/examples").exists())
         self.assertFalse((ext / "base/.gitignore").exists())
-        self.assertEqual("2.0.6", yaml.safe_load((ext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual("2.0.5", yaml.safe_load((ext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual(0, subprocess.run(["node", str(scan), "--mark-adapted"], cwd=str(proj), capture_output=True).returncode)
+        self.assertEqual("2.0.7", yaml.safe_load((ext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
     def test_retired_package_flag_is_refused(self) -> None:
         proj = self.root / "refuse-pkg"
@@ -840,14 +842,15 @@ req('./scripts/utils/instance-skill-bridge.ts').emitInstanceSkillBridge({
         scan = ext / "base/skills/story-adaptation/scripts/adapt-scan.mjs"
         applied = subprocess.run(["node", str(scan), "--apply"], cwd=str(proj), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, applied.returncode, applied.stdout + applied.stderr)
-        self.assertEqual(biz_story, (ext / "adapters/story.js").read_text(encoding="utf-8"))
-        self.assertEqual(biz_token, (ext / "adapters/token.js").read_text(encoding="utf-8"))
+        self.assertEqual(biz_story, (ext / "adapters/scripts/story.js").read_text(encoding="utf-8"))
+        self.assertEqual(biz_token, (ext / "adapters/scripts/token.js").read_text(encoding="utf-8"))
         for old_dir in ("hooks", "rules", "skills"):
             self.assertFalse((ext / old_dir).exists(), f"{old_dir}/ 未退场")
         self.assertEqual(kf_text, kf.read_text(encoding="utf-8"))
         mf_post = yaml.safe_load((ext / "manifest.yaml").read_text(encoding="utf-8"))
         self.assertIn("business/observe.mjs", mf_post["provides"]["hooks"]["spec"]["post_check"])
-        self.assertEqual("2.0.6", yaml.safe_load((ext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual(0, subprocess.run(["node", str(scan), "--mark-adapted"], cwd=str(proj), capture_output=True).returncode)
+        self.assertEqual("2.0.7", yaml.safe_load((ext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
         self.assertFalse((ext / "base/examples").exists())
 
         load_probe = """
@@ -945,9 +948,9 @@ process.stdout.write(JSON.stringify(mod.default({ feature: '_global', phase: 'do
         (eext / "examples/biz-demo.md").write_text("# target own example\n", encoding="utf-8")
         (eproj / ".gitignore").write_text("# target custom rule\ncustom-build/\n", encoding="utf-8")
         pub.pack_external_base(DEV_SOURCE, eext)
-        (eext / "adapters").mkdir(parents=True)
-        (eext / "adapters/story.js").write_text("// real story\n", encoding="utf-8")
-        (eext / "adapters/token.js").write_text("// real token\n", encoding="utf-8")
+        (eext / "adapters/scripts").mkdir(parents=True)
+        (eext / "adapters/scripts/story.js").write_text("// real story\n", encoding="utf-8")
+        (eext / "adapters/scripts/token.js").write_text("// real token\n", encoding="utf-8")
         init_commit(eproj)
         escan = eext / "base/skills/story-adaptation/scripts/adapt-scan.mjs"
         ap_res = subprocess.run(["node", str(escan), "--apply"], cwd=str(eproj), capture_output=True, text=True, encoding="utf-8")
@@ -973,7 +976,7 @@ process.stdout.write(JSON.stringify(mod.default({ feature: '_global', phase: 'do
         self.assertIn("custom-build/", (eproj / ".gitignore").read_text(encoding="utf-8"))
         self.assertFalse((eext / "base/examples").exists())
         self.assertFalse((eext / "base/.gitignore").exists())
-        self.assertEqual("2.0.6", yaml.safe_load((eext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual("2.0.7", yaml.safe_load((eext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
 class S11S29PreflightAndReal198UpgradeTests(_S11InPlaceAdaptBase):
     """S11 场景组 5：S29 写前保护、2.0.5 绑定退场、stand-in 缺件与 1.9.8 demo 端到端升级。"""
@@ -1038,9 +1041,9 @@ req('./scripts/utils/instance-skill-bridge.ts').emitInstanceSkillBridge({
         kf = e2 / "knowledge/facts/biz-profile.md"
         kf.parent.mkdir(parents=True)
         kf.write_text("---\nname: biz-profile\nkind: facts\nform: facets\napplies_when: 核业务边界时。\n---\n\n## 定位\n\n- 2.0.5。\n", encoding="utf-8")
-        (e2 / "adapters").mkdir(parents=True)
-        (e2 / "adapters/story.js").write_text("// real story\n", encoding="utf-8")
-        (e2 / "adapters/token.js").write_text("// real token\n", encoding="utf-8")
+        (e2 / "adapters/scripts").mkdir(parents=True)
+        (e2 / "adapters/scripts/story.js").write_text("// real story\n", encoding="utf-8")
+        (e2 / "adapters/scripts/token.js").write_text("// real token\n", encoding="utf-8")
         # 真实 2.0.5 原清单：含六阶段 phase_bindings skill:story-knowledge 与 hooks/business-observe.mjs
         (e2 / "manifest.yaml").write_text(
             'schema_version: "1.1"\nname: s29-real-205\nversion: "2.0.5"\ndescription: real 2.0.5\n'
@@ -1099,16 +1102,16 @@ req('./scripts/utils/instance-skill-bridge.ts').emitInstanceSkillBridge({
         self.assertEqual(1, subprocess.run(["node", str(scan3), "--check"], cwd=str(p3), capture_output=True).returncode)
         self.assertEqual(2, subprocess.run(["node", str(scan3), "--mark-adapted"], cwd=str(p3), capture_output=True).returncode)
         # 仅补 story.js（缺 token.js）：仍拦
-        (e3 / "adapters").mkdir(parents=True)
-        (e3 / "adapters/story.js").write_text("// stand-in story\n", encoding="utf-8")
+        (e3 / "adapters/scripts").mkdir(parents=True)
+        (e3 / "adapters/scripts/story.js").write_text("// stand-in story\n", encoding="utf-8")
         self.assertEqual(1, subprocess.run(["node", str(scan3), "--check"], cwd=str(p3), capture_output=True).returncode)
         self.assertEqual(2, subprocess.run(["node", str(scan3), "--mark-adapted"], cwd=str(p3), capture_output=True).returncode)
-        # 补齐 token.js：--check 与 --mark-adapted 均通过，清理样例并写 2.0.6
-        (e3 / "adapters/token.js").write_text("// stand-in token\n", encoding="utf-8")
+        # 补齐 token.js：--check 与 --mark-adapted 均通过，清理样例并写 2.0.7
+        (e3 / "adapters/scripts/token.js").write_text("// stand-in token\n", encoding="utf-8")
         self.assertEqual(0, subprocess.run(["node", str(scan3), "--check"], cwd=str(p3), capture_output=True).returncode)
         self.assertEqual(0, subprocess.run(["node", str(scan3), "--mark-adapted"], cwd=str(p3), capture_output=True).returncode)
         self.assertFalse((e3 / "base/examples").exists())
-        self.assertEqual("2.0.6", yaml.safe_load((e3 / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual("2.0.7", yaml.safe_load((e3 / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
         # R1 补充：无 framework.config.json 的空仓 --prepare-init 退出 2 且零写入、提示走最小根登记 / framework-init CREATE
         p_empty = self.root / "s29-empty-no-cfg"
@@ -1179,7 +1182,7 @@ req('./scripts/utils/instance-skill-bridge.ts').emitInstanceSkillBridge({
         ext = p / "doc/extensions"
         mf = yaml.safe_load((ext / "manifest.yaml").read_text(encoding="utf-8"))
         self.assertEqual("wallet-sdk-demo", mf["name"])
-        self.assertEqual("2.0.6", mf["version"])
+        self.assertEqual("2.0.7", mf["version"])
         self.assertEqual(13, len([x for x in mf["provides"]["knowledge"] if isinstance(x, str)]))
         # 2) 项目级 framework-init UPDATE 刷新宿主桥指向 base/skills
         r_init = self._run_live_init(p, "codex,opencode")
@@ -1382,9 +1385,9 @@ class S11S35S38S39RoutingBridgeAndReviewTests(_S11InPlaceAdaptBase):
         make_consumer(p, "S35Biz", ["codex"])
         ext = p / "doc/extensions"
         pub.pack_external_base(DEV_SOURCE, ext)
-        (ext / "adapters").mkdir(parents=True)
-        (ext / "adapters/story.js").write_text("// real story\n", encoding="utf-8")
-        (ext / "adapters/token.js").write_text("// real token\n", encoding="utf-8")
+        (ext / "adapters/scripts").mkdir(parents=True)
+        (ext / "adapters/scripts/story.js").write_text("// real story\n", encoding="utf-8")
+        (ext / "adapters/scripts/token.js").write_text("// real token\n", encoding="utf-8")
         init_commit(p)
         scan = ext / "base/skills/story-adaptation/scripts/adapt-scan.mjs"
         r_fresh = subprocess.run(["node", str(scan), "--apply"], cwd=str(p), capture_output=True, text=True, encoding="utf-8")
@@ -1393,14 +1396,14 @@ class S11S35S38S39RoutingBridgeAndReviewTests(_S11InPlaceAdaptBase):
         self.assertLess(r_fresh.stdout.index("[adapt-scan] 下一步"), r_fresh.stdout.index("[adapt-scan] 按版本跟进："))
         self.assertIn("首次安装且正式知识为空", r_fresh.stdout)
 
-        # 2) 合法正本 + 有效独审 + 游标 2.0.5（无 2.0.6 知识演进条目）→ 合法快路通过并升 2.0.6
+        # 2) 合法正本 + 有效独审 + 游标 2.0.7（无更新演进条目）→ 合法快路通过并保持 2.0.7
         kf = write_sample_knowledge_and_review(p, scan)
-        (ext / "adaptation.yaml").write_text('adapted_for: "2.0.5"\n', encoding="utf-8")
+        (ext / "adaptation.yaml").write_text('adapted_for: "2.0.7"\n', encoding="utf-8")
         run_git(p, "add", "-A")
-        run_git(p, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "valid 205")
+        run_git(p, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "valid 207")
         r_fast = subprocess.run(["node", str(scan), "--apply"], cwd=str(p), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, r_fast.returncode, r_fast.stdout + r_fast.stderr)
-        self.assertEqual("2.0.6", yaml.safe_load((ext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual("2.0.7", yaml.safe_load((ext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
         # 3) 仅改知识一条业务结论（格式仍合法）且退游标回 2.0.5（0 条新演进）→ --status 报 stale，--apply 与 --mark-adapted 均保 2.0.5
         (ext / "adaptation.yaml").write_text('adapted_for: "2.0.5"\n', encoding="utf-8")
@@ -1437,7 +1440,7 @@ class S11S35S38S39RoutingBridgeAndReviewTests(_S11InPlaceAdaptBase):
         )
         r_mark_ok = subprocess.run(["node", str(scan), "--mark-adapted"], cwd=str(p), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, r_mark_ok.returncode, r_mark_ok.stdout + r_mark_ok.stderr)
-        self.assertEqual("2.0.6", yaml.safe_load((ext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual("2.0.7", yaml.safe_load((ext / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
         # 5) 无游标 + 已有知识登记但正文坏（缺 form）→ 保现稿且不派首次重写
         (ext / "adaptation.yaml").write_text("{}\n", encoding="utf-8")
@@ -1616,9 +1619,9 @@ req('./scripts/utils/instance-skill-bridge.ts').emitInstanceSkillBridge({
             make_consumer(proj, f"S39{name}", ["codex"])
             ext = proj / "doc/extensions"
             pub.pack_external_base(DEV_SOURCE, ext)
-            (ext / "adapters").mkdir(parents=True)
-            (ext / "adapters/story.js").write_text("// real story\n", encoding="utf-8")
-            (ext / "adapters/token.js").write_text("// real token\n", encoding="utf-8")
+            (ext / "adapters/scripts").mkdir(parents=True)
+            (ext / "adapters/scripts/story.js").write_text("// real story\n", encoding="utf-8")
+            (ext / "adapters/scripts/token.js").write_text("// real token\n", encoding="utf-8")
             init_commit(proj)
             scan = ext / "base/skills/story-adaptation/scripts/adapt-scan.mjs"
             self.assertEqual(0, subprocess.run(["node", str(scan), "--apply"], cwd=str(proj), capture_output=True).returncode)
@@ -1694,28 +1697,28 @@ req('./scripts/utils/instance-skill-bridge.ts').emitInstanceSkillBridge({
         self.assertEqual(2, r3m.returncode, r3m.stdout + r3m.stderr)
         self.assertEqual("2.0.5", yaml.safe_load((p3m / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
-        # 4) 当前摘要对应有效报告且知识未变（快路）→ 独立运行 --apply 与 --mark-adapted 均升 2.0.6
-        p4a, s4a, _ = seed_case("s39-fast-apply", cursor="2.0.5", edit_body=False, review_mode="valid")
+        # 4) 当前摘要对应有效报告且知识未变（快路）→ 独立运行 --apply（无更新演进）与 --mark-adapted 均写 2.0.7
+        p4a, s4a, _ = seed_case("s39-fast-apply", cursor="2.0.7", edit_body=False, review_mode="valid")
         r4a = subprocess.run(["node", str(s4a), "--apply"], cwd=str(p4a), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, r4a.returncode, r4a.stdout + r4a.stderr)
         self.assertIn("目标已按包的版本适配", r4a.stdout)
-        self.assertEqual("2.0.6", yaml.safe_load((p4a / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual("2.0.7", yaml.safe_load((p4a / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
         p4m, s4m, _ = seed_case("s39-fast-mark", cursor="2.0.5", edit_body=False, review_mode="valid")
         r4m = subprocess.run(["node", str(s4m), "--mark-adapted"], cwd=str(p4m), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, r4m.returncode, r4m.stdout + r4m.stderr)
-        self.assertEqual("2.0.6", yaml.safe_load((p4m / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual("2.0.7", yaml.safe_load((p4m / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
-        # 5) 改稿后补齐当前摘要有效独审报告 → 独立运行 --apply 与 --mark-adapted 均升 2.0.6
-        p5a, s5a, _ = seed_case("s39-recheck-apply", cursor="2.0.5", edit_body=True, review_mode="valid")
+        # 5) 改稿后补齐当前摘要有效独审报告 → 独立运行 --apply（同版无新演进）与 --mark-adapted 均写 2.0.7
+        p5a, s5a, _ = seed_case("s39-recheck-apply", cursor="2.0.7", edit_body=True, review_mode="valid")
         r5a = subprocess.run(["node", str(s5a), "--apply"], cwd=str(p5a), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, r5a.returncode, r5a.stdout + r5a.stderr)
-        self.assertEqual("2.0.6", yaml.safe_load((p5a / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual("2.0.7", yaml.safe_load((p5a / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
         p5m, s5m, _ = seed_case("s39-recheck-mark", cursor="2.0.5", edit_body=True, review_mode="valid")
         r5m = subprocess.run(["node", str(s5m), "--mark-adapted"], cwd=str(p5m), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, r5m.returncode, r5m.stdout + r5m.stderr)
-        self.assertEqual("2.0.6", yaml.safe_load((p5m / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+        self.assertEqual("2.0.7", yaml.safe_load((p5m / "doc/extensions/adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
 
 if __name__ == "__main__":
     unittest.main()

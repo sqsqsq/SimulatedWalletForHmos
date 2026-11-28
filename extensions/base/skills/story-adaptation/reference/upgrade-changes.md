@@ -94,3 +94,7 @@
 - [对接层] 交付回流的取材落点与写前保护：`fetch` 在系统上已发布过 Story（`AR/story-src/story-flow.json` 的 `archived` 与 `.backups/published/story.md` 双证成立）或旧 `AR/story-src/fetched.json` 的 `body_write` 表明正文已真实覆盖且尚未登记恢复（部分发布）时，把系统上的本单正文作为被改交付件，连同评审回稿与历史评审附件写进 `inbox/review/<同一取材批次>/`，该批次另写 `.receipt.json`（逐件给系统身份、来源与摘要）；总回执记 `delivery_return: true` 与 `review_out`，返回对象同名字段是这一批的路径。写前须严格读取已有 `story-flow.json` 与 `fetched.json`：首次无回执属正常，但任一已有 JSON 不可读、发布双证冲突（有 `archived` 无发布备份或反之）或 `body_write` 字段残缺/损坏（须含合法 `target_digest`、`written_at` 与本需求 `.backups/cloud/` 备份区内的现存普通备份文件相对路径，或首次无旧正文时的显式 `null`）时，须在改写总/批次回执与本次文件前报错并保留原件、指回既有归档/恢复责任，不得降级为首次 `role: AR` 或覆盖旧回执里的 `body_write`。仅当未发布且无未恢复正文覆盖时，本单正文作 AR 材料走取材批次。`archive` 只照发布前核对写下的 `delivery` 逐件上传，不再有 review.md 附件；硬编码交付件、或把评审回稿与评审附件仍写回 `AR/story-src/` 的实现按这两条改。核：对未发布、已发布、契约损坏、备份缺失、坏回执、部分发布及恢复后再取七种状态分别运行 `fetch` 与下游 `import`/`update`，核前后文件 SHA、角色与落盘目录。
 
 本版流程契约升到 7。旧版（schema 6）的 `AR/story-src/story-flow.json` 由本版脚本明确拒绝接续：按旧版收口就留在原版，要用本版就为新需求另跑 `/story init`；原件、历史使用记录与已有需求目录都不改写。adapt 只安装机制、知识与对接层，不盘点、不迁移在途需求；更早的主题按历史保留。
+
+## 2.0.7
+
+- [对接层] 需求系统脚本组迁入 `<ext>/adapters/scripts/`（固定入口 `story.js`、`token.js` 及同组相对依赖 `fetch.js`、`archive.js`、`restore.js`、`mcp.js`、`dirs.js`），退出 `<ext>/adapters/` 根下平铺调用；`dirs.js` 须按 `--project-root` 或向上查找 `framework.config.json` 定工程根，退出按目录层级猜根的回退。`/story feedback` 可选读取 `<ext>/adapters/skills/feedback/SKILL.md`（归环境拥有者，缺件不阻塞适配与其他命令）。核：从新路径跑 `token.js` 与 `story.js fetch/archive/restore`，核工程根定位、相对依赖与无反馈 Skill 时提示结束。
