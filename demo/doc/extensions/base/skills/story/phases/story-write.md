@@ -169,8 +169,7 @@ flowchart TD
 图已经把这些讲清时不凑空话。
 Markdown 扩展、HTML、折叠与交互不在本版的载体里。
 图一律先用 Mermaid 写成；登记、审查与归档都在 Mermaid 形态做，`story` 登记时给每张图建好源 `.mmd`。
-哪条路径最难追？先核图义，再看分区、泳道或标注是否能帮助读者；值得就用同一 `.mmd` 身份制作 SVG，并在本轮定稿前完成独审。原图已清楚就保留。
-值得做的按 [`reference/svg.md`](../reference/svg.md) 沿 `view --mode prepare/review-request/review-check/svg` 自己做完，不问人补不补；零个已开始的图审工作不等于已判断全部图，不另造图选型台账。
+逐张按 [`reference/svg.md`](../reference/svg.md)「值不值得做」核图义并决定是否制作同图增强 SVG：值得做的沿 `view --mode prepare/review-request/review-check/svg` 在本轮定稿前自己做完并过独审，不问人补不补；零个已开始的图审工作不等于已判断全部图，不另造图选型台账。
 已开始的增强还差哪一步，以 `story_flow.py status` 的下一步与 `story-build view --mode status` 为准，不靠记忆。
 
 ### 总览、局部与图文的关系

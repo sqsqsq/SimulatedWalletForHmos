@@ -629,12 +629,12 @@ class AWrittenStoryKeepsFixedChaptersAndNumberingThroughRegistration(TheStoryIsR
         self.assertEqual(1, deliver.returncode, deliver.stdout + deliver.stderr)
         self.assertIn("定稿标题字面编号", deliver.stdout + deliver.stderr)
 
-        # 走 prepare 重新定稿补号，生成的审查任务书带入阅读质量判法关键句
+        # 走 prepare 重新定稿补号，生成的审查任务书带入 S07 阅读质量判法关键句
         prep = self.prepare()
         task_text = (self.root / prep["task"]).read_text(encoding="utf-8")
         self.assertIn(
-            "先看目录，定位当前业务条件或责任；沿主载体读出发生了什么、何时失败、怎样恢复。"
-            "指出哪段图前已讲完流程、哪条图后说明只复述箭头，或哪一个图外例外被删掉会让人选错。"
+            "从目录找到一个读者要做的决定，沿主载体查条件、去向、例外与验收；指出妨碍决定的具体位置，查该事实的其他受影响处。蓝图缺设计退回负责方。"
+            "同时指出哪段图前已讲完流程、哪条图后说明只复述箭头、哪处存在其他段重复叙事，或哪一个图外例外被删掉会让人选错。"
             "给出具体位置、读者受到的影响及负责修改的位置。",
             task_text,
         )
@@ -1707,9 +1707,9 @@ class ReviewTaskReachesTheVerifierPart3(ReviewTaskReachesTheVerifierCase):
         self.assertEqual(0, r2.returncode, r2.stderr)
         d2 = json.loads(r2.stdout)
         self.assertNotEqual(d1["key"], d2["key"], "未采用库存阅读稿字节变化必须令 materialKey 失效")
-        # 2. dispatch_text 带 S05 关键句（含拼接行归一化校验）
+        # 2. dispatch_text 带 S07 关键句（含拼接行归一化校验）
         ind = re.sub(r"'\s*\n\s*\+\s*'", "", (DEV_EXT / "base" / "skills/story/scripts/core/story/independent-review.mjs").read_text(encoding="utf-8"))
-        self.assertIn("先说明单凭稿件能读懂的行为，再核它与有效事实、授权和目标的一致性。指出具体错句、影响和修正责任。设计自身的实质冲突给出出处；已审取舍不例行重开。", ind)
+        self.assertIn("从目录找到一个读者要做的决定，沿主载体查条件、去向、例外与验收；指出妨碍决定的具体位置，查该事实的其他受影响处。蓝图缺设计退回负责方；已审取舍不例行重开。", ind)
 
     def test_s21_unused_image_is_check_on_doubt_while_adopted_or_referenced_stays_mandatory_and_byte_bound(self) -> None:
         """S21 R3：未用图保留身份与字节绑定（改真实图字节令旧 PASS 报告 subject_stale），阅读级别标为按问题回查，

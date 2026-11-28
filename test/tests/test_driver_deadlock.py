@@ -79,7 +79,8 @@ class FrameworkIntegrityProvisioning(unittest.TestCase):
         self.assertIn("framework/harness/state", run_multi_case.WORKSPACE_STATEFUL_DIRS)
 
     def test_placeholder_is_kept(self):
-        self.assertIn(".gitkeep", run_multi_case.WORKSPACE_STATEFUL_KEEP)
+        self.assertIn(".gitkeep", run_multi_case.WORKSPACE_STATEFUL_KEEP["framework/harness/state"])
+        self.assertIn(".gitkeep", run_multi_case.WORKSPACE_STATEFUL_KEEP["framework/harness/reports"])
 
 
 class SpecRequirementProvider(unittest.TestCase):
