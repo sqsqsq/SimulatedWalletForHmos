@@ -49,6 +49,7 @@ import { retiredChangeUnitIds } from './component-closure-inputs';
 import { blockerChangeUnitIssues, validateChangeUnit } from './change-unit-validator';
 import {
   ChangeUnitCandidate,
+  type ChangeUnitCandidateInput,
   ChangeUnitCandidateRejected,
   acceptChangeUnitCandidates,
   writeCanonicalChangeUnit,
@@ -150,7 +151,7 @@ export function changeUnitDecompositionFeedback(intake: RequestIntake, current: 
 export function acceptChangeUnitDecomposition(
   projectRoot: string,
   blueprintId: string,
-  candidates: readonly ChangeUnitCandidate[],
+  candidates: readonly ChangeUnitCandidateInput[],
 ): AcceptedDecomposition {
   const { findInitialDesignRun, initialDesignRequestOptions } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
   const frameworkRoot = resolveProbeFrameworkRoot(projectRoot);
@@ -176,6 +177,13 @@ export function acceptChangeUnitDecomposition(
         `候选 ${candidate.artifact.change_unit_id} 归属 ${candidate.artifact.blueprint_id}，与目标工作区 ${blueprintId} 不一致。`,
       );
     }
+  }
+  if (manifest && !enumerateCanonicalChangeUnits(projectRoot, blueprintId).length) {
+    const { readPendingCandidateAcceptanceBasis } = require('./design-repair-unattended') as typeof import('./design-repair-unattended');
+    const { assertPendingCandidateAcceptanceReferences } = require('./change-unit-provider-boundary') as typeof import('./change-unit-provider-boundary');
+    const blueprint = loadCanonicalBlueprint(projectRoot, blueprintId).blueprint;
+    const basis = readPendingCandidateAcceptanceBasis(path.resolve(projectRoot, manifest.report_dir), blueprint);
+    if (basis) assertPendingCandidateAcceptanceReferences(basis.baseline, blueprint, basis.original, candidates);
   }
   const accepted = acceptChangeUnitCandidates(projectRoot, candidates);
   return {

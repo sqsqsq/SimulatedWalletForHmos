@@ -1175,6 +1175,8 @@ export interface AgentInvokeOptions {
    * stdout/stderr 混写一个流会让 stderr 插行破坏 NDJSON（codex 实锤）。
    */
   toolEventCapture?: 'none' | 'structured_events' | 'session_transcript';
+  /** Freeze the original execution input immediately before launching the native process. */
+  beforeSpawn?: () => void;
   /** Called when child spawns — register tree-kill for signal handlers. */
   onActiveChild?: (ctx: { pid: number; kill: () => Promise<KillTreeResult> }) => void;
   onChildExit?: () => void;
@@ -1393,6 +1395,7 @@ async function spawnHeadlessAsync(
       ...(opts.signal?.aborted ? { interrupted: true } : { timed_out: true }) };
   }
   const outputIdleMs = resolveAgentOutputIdleMs(cwd);
+  opts.beforeSpawn?.();
   const child = spawnHeadlessChild(plan, cwd, opts);
   const pid = child.pid ?? 0;
 
@@ -1855,6 +1858,7 @@ export async function invokeAgentHeadless(
       opts = { ...opts, extraEnv: { ...opts?.extraEnv, [MAISON_GOAL_MODEL_PIN_ENV]: plan.modelBinding! } };
       if (['claude', 'codeagent'].includes(pin.adapter) && pin.provider) {
         opts.extraEnv!.CLAUDE_CONFIG_DIR = path.dirname(pin.config_source!);
+        if (pin.adapter === 'codeagent') opts.extraEnv!.CODEAGENT3_CONFIG_DIR = path.dirname(pin.config_source!);
         assertClaudeModelRoute(pin, cwd, buildAgentSpawnEnv(process.env, opts.extraEnv, pin.adapter, plan.readonlyInvocation === true));
         opts.extraEnv!.ANTHROPIC_BASE_URL = pin.provider === 'anthropic' ? 'https://api.anthropic.com' : pin.provider;
       }

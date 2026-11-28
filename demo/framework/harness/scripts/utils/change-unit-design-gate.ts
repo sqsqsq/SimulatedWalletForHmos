@@ -10,7 +10,7 @@ import {
   getId,
   nonEmptyString,
 } from './component-blueprint-model';
-import { resolveComponentBlueprintRef, loadCanonicalBlueprint, sha256Bytes } from './component-blueprint-path';
+import { resolveComponentBlueprintRef, resolveComponentBlueprintRefFromLoaded, loadCanonicalBlueprint, validateComponentBlueprintRefShape, sha256Bytes } from './component-blueprint-path';
 import { asChangeUnitArtifact, createChangeUnitRef, enumerateCanonicalChangeUnits } from './change-unit-path';
 import { deriveBlueprintDesignObligations } from './component-blueprint-obligations';
 import { stableJson } from './blueprint-discovery';
@@ -29,8 +29,8 @@ import {
 
 /** Whole-component ownership, using the same obligations and exact retirement as P3. No reference is written. */
 export function readChangeUnitDesignOwnership(projectRoot: string, blueprintId: string,
-  candidates: readonly ChangeUnitArtifact[] = [], blueprintOverride?: BlueprintRecord): ChangeUnitIssue[] {
-  const loadedBlueprint = loadCanonicalBlueprint(projectRoot, blueprintId);
+  candidates: readonly ChangeUnitArtifact[] = [], blueprintOverride?: BlueprintRecord,
+  loadedBlueprint = loadCanonicalBlueprint(projectRoot, blueprintId)): ChangeUnitIssue[] {
   const units = new Map(enumerateCanonicalChangeUnits(projectRoot, blueprintId).map(loaded =>
     [String(loaded.changeUnit.change_unit_id), { changeUnit: asChangeUnitArtifact(loaded.changeUnit), ref: createChangeUnitRef(loaded) }]));
   for (const candidate of candidates) {
@@ -211,9 +211,16 @@ export function validateChangeUnitDesign(
   const issues: ChangeUnitIssue[] = changeUnitRuntimeRoleIssues(changeUnit);
   const explicitRefs = changeUnitRecords(changeUnit.design_refs) as unknown as ComponentBlueprintRef[];
   const explicitAddresses = explicitRefs.map(blueprintRefAddress);
+  const resolve = options.resolveBlueprintRef ?? resolveComponentBlueprintRef;
+  let snapshot: ReturnType<typeof loadCanonicalBlueprint> | undefined;
   let ownerResolution: ReturnType<typeof resolveComponentBlueprintRef>;
   try {
-    ownerResolution = (options.resolveBlueprintRef ?? resolveComponentBlueprintRef)(projectRoot, changeUnit.component_blueprint_ref);
+    if (options.resolveBlueprintRef) ownerResolution = resolve(projectRoot, changeUnit.component_blueprint_ref);
+    else {
+      const ref = validateComponentBlueprintRefShape(changeUnit.component_blueprint_ref);
+      snapshot = loadCanonicalBlueprint(projectRoot, ref.blueprint_id);
+      ownerResolution = resolveComponentBlueprintRef(projectRoot, ref, snapshot);
+    }
   } catch (error) {
     issues.push(changeUnitIssue(
       'change_unit_blueprint_unresolvable',
@@ -229,7 +236,8 @@ export function validateChangeUnitDesign(
     const ref = explicitRefs[index];
     if (!sameBlueprintIdentity(owner, ref)) continue;
     try {
-      (options.resolveBlueprintRef ?? resolveComponentBlueprintRef)(projectRoot, ref);
+      if (snapshot) resolveComponentBlueprintRefFromLoaded(snapshot, ref);
+      else resolve(projectRoot, ref);
     } catch (error) {
       issues.push(changeUnitIssue(
         'change_unit_design_ref_unresolvable',
@@ -264,23 +272,28 @@ export function validateChangeUnitDesign(
   for (const address of [...required].sort()) {
     const record = addressIndex.get(address);
     if (!record) continue;
+    const ref = targetRef(owner, address);
     if (dispositionBlocks(record)) {
-      issues.push(changeUnitIssue(
+      const issue = changeUnitIssue(
         'change_unit_current_design_unresolved',
         `$.design_refs[${address}]`,
         `${address} 在当前 delta 中仍为 unknown/open decision/blocker。`,
         'BLOCKER',
         'reconcile_blueprint',
-      ));
+      );
+      if (ref) issue.authority = { blueprint_id: ref.blueprint_id, target: ref.target, field: '' };
+      issues.push(issue);
     }
     if (address.startsWith('contract:') && !contractIsAdmitted(record)) {
-      issues.push(changeUnitIssue(
+      const issue = changeUnitIssue(
         'change_unit_contract_not_admitted',
         `$.design_refs[${address}]`,
         `${address} 缺 authoritative provenance，不能进入施工。`,
         'BLOCKER',
         'reconcile_blueprint',
-      ));
+      );
+      if (ref) issue.authority = { blueprint_id: ref.blueprint_id, target: ref.target, field: 'provenance' };
+      issues.push(issue);
     }
   }
 

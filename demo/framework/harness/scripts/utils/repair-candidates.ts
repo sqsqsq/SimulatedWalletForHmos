@@ -20,7 +20,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { inferLegacyProjectRoot, isInsideProjectRoot, resolveDependencyPath } from './project-relative-path';
+import { inferLegacyProjectRoot, isInsideProjectRoot, realProjectPath, resolveDependencyPath, validateProjectRelativePath } from './project-relative-path';
 import { createHash } from 'crypto';
 import { extractTables, getSectionContent, extractDeclaredVerdict, extractReviewVerdict } from './markdown-parser';
 import type { CorrectionCategory } from './correction-routing';
@@ -140,12 +140,70 @@ export interface IssueVerificationEntry {
   invalid_reason?: string;
   /** Existing responsibility field, optional on a current independently-verified issue. No write grant. */
   repair_owner?: string;
+  production_paths?: string[];
 }
 
 const ISSUE_FENCE_RE = new RegExp(
   '```' + ISSUE_VERIFICATION_FENCE + '\\s*\\r?\\n([\\s\\S]*?)```',
-  'i',
+  'ig',
 );
+
+type IssueVerificationRead = {
+  ok: boolean;
+  entries: IssueVerificationEntry[];
+  reason: string;
+  unreadable?: { fragment: string; diagnostics: string[] };
+};
+
+function parseIssueVerificationYaml(fragment: string, normalize?: (rows: Array<Record<string, unknown>>) => unknown[]): IssueVerificationRead {
+  const lineCounter = new YAML.LineCounter();
+  let doc = YAML.parseDocument(fragment, { lineCounter, prettyErrors: false });
+  if (doc.errors.length) {
+    const lines = fragment.split(/\r?\n/);
+    const first = doc.errors[0];
+    const index = lineCounter.linePos(first.pos[0]).line - 1;
+    const evidence = /^( +)(evidence:[ \t]+)([^\s"'|>\[\]{},&*!#?%@`][^\r\n]*)$/.exec(lines[index] ?? '');
+    const continuation = lines[index + 1]?.match(/^( +)\S/)?.[1].length ?? 0;
+    if (!normalize && evidence && continuation <= evidence[1].length
+      && doc.errors.every(error => error.code === 'BLOCK_AS_IMPLICIT_KEY' && lineCounter.linePos(error.pos[0]).line === index + 1)) {
+      // Read an unquoted single-line evidence value with a colon as the literal text it contains.
+      const repaired = [...lines];
+      repaired[index] = evidence[1] + evidence[2] + JSON.stringify(evidence[3]);
+      const parsed = YAML.parseDocument(repaired.join('\n'));
+      if (!parsed.errors.length) doc = parsed;
+    }
+    if (doc.errors.length) return { ok: false, entries: [], reason: `${ISSUE_VERIFICATION_FENCE} YAML不可解析（${doc.errors.length} 项）`,
+      unreadable: { fragment, diagnostics: doc.errors.map(error => {
+        const { line, col } = lineCounter.linePos(error.pos[0]);
+        return `围栏内第 ${line} 行第 ${col} 列 ${error.code}：${error.message}\n${lines[line - 1]?.slice(0, 200) ?? ''}`;
+      }) } };
+  }
+  let rows: unknown;
+  try { rows = doc.toJS(); }
+  catch (error) {
+    const reason = `${ISSUE_VERIFICATION_FENCE} YAML不可解析：${(error as Error).message}`;
+    return { ok: false, entries: [], reason, unreadable: { fragment, diagnostics: [reason] } };
+  }
+  if (!Array.isArray(rows)) return { ok: false, entries: [], reason: `${ISSUE_VERIFICATION_FENCE} 必须是原逐项数组` };
+  const entries: IssueVerificationEntry[] = [];
+  for (const row of normalize ? normalize(rows) : rows) {
+    if (!row || typeof row !== 'object' || typeof row.issue !== 'string' || !row.issue.trim() || typeof row.verdict !== 'string') continue;
+    const raw = row.verdict.toLowerCase();
+    const evidence = typeof row.evidence === 'string' && row.evidence.trim() ? row.evidence.trim() : undefined;
+    const repairOwner = typeof row.repair_owner === 'string' && /^[a-z][a-z0-9_-]*$/.test(row.repair_owner) ? row.repair_owner : undefined;
+    entries.push({
+      issue: row.issue.trim(),
+      verdict: raw === 'confirmed' || raw === 'refuted' ? raw : 'unclear',
+      ...(evidence ? { evidence } : {}),
+      ...(repairOwner ? { repair_owner: repairOwner } : {}),
+      ...(Array.isArray(row.production_paths) && row.production_paths.every((file: unknown) => typeof file === 'string')
+        ? { production_paths: [...new Set<string>(row.production_paths)] } : {}),
+      ...(['confirmed', 'refuted', 'unclear'].includes(raw) ? {} : { invalid_reason: `非法 verdict=${raw}` }),
+    });
+  }
+  if (entries.length === 0) return { ok: false, entries: [], reason: '逐条验证块无合法条目' };
+  return { ok: true, entries, reason: `${entries.length} 条逐条验证` };
+}
 
 /**
  * 从 verifier 报告解析逐条验证块。契约：
@@ -156,34 +214,16 @@ const ISSUE_FENCE_RE = new RegExp(
  * 无块/空块 → ok:false（消费方视为「未逐条验证」，零 candidate——fail-closed）。
  * verdict 非法值按 unclear 处理（不明确不产 candidate）。
  */
-export function parseIssueVerificationBlock(text: string): {
-  ok: boolean;
-  entries: IssueVerificationEntry[];
-  reason: string;
-} {
+export function parseIssueVerificationBlock(text: string): IssueVerificationRead {
   if (!text || !text.trim()) return { ok: false, entries: [], reason: 'verifier 报告为空' };
-  const m = ISSUE_FENCE_RE.exec(text);
-  if (!m) return { ok: false, entries: [], reason: `缺 ${ISSUE_VERIFICATION_FENCE} fenced 块` };
-  const entries: IssueVerificationEntry[] = [];
-  let rows: unknown;
-  try { rows = YAML.parse(m[1]); }
-  catch (error) { return { ok: false, entries: [], reason: `${ISSUE_VERIFICATION_FENCE} YAML不可解析：${(error as Error).message}` }; }
-  if (!Array.isArray(rows)) return { ok: false, entries: [], reason: `${ISSUE_VERIFICATION_FENCE} 必须是原逐项数组` };
-  for (const row of rows) {
-    if (!row || typeof row !== 'object' || typeof row.issue !== 'string' || !row.issue.trim() || typeof row.verdict !== 'string') continue;
-    const raw = row.verdict.toLowerCase();
-    const evidence = typeof row.evidence === 'string' && row.evidence.trim() ? row.evidence.trim() : undefined;
-    const repairOwner = typeof row.repair_owner === 'string' && /^[a-z][a-z0-9_-]*$/.test(row.repair_owner) ? row.repair_owner : undefined;
-    entries.push({
-      issue: row.issue.trim(),
-      verdict: raw === 'confirmed' || raw === 'refuted' ? raw : 'unclear',
-      ...(evidence ? { evidence } : {}),
-      ...(repairOwner ? { repair_owner: repairOwner } : {}),
-      ...(['confirmed', 'refuted', 'unclear'].includes(raw) ? {} : { invalid_reason: `非法 verdict=${raw}` }),
-    });
-  }
-  if (entries.length === 0) return { ok: false, entries: [], reason: '逐条验证块无合法条目' };
-  return { ok: true, entries, reason: `${entries.length} 条逐条验证` };
+  const blocks = [...text.matchAll(ISSUE_FENCE_RE)];
+  if (blocks.length !== 1) return { ok: false, entries: [], reason: `需要唯一 ${ISSUE_VERIFICATION_FENCE} fenced 块` };
+  return parseIssueVerificationYaml(blocks[0][1]);
+}
+
+export function uniqueIssueVerification(entries: readonly IssueVerificationEntry[], issue: string): IssueVerificationEntry | undefined {
+  const rows = entries.filter(row => row.issue === issue);
+  return rows.length === 1 && !rows[0].invalid_reason && !!rows[0].evidence ? rows[0] : undefined;
 }
 
 /** This comparison measures text preservation; only independent current evidence judges the resulting test strength. */
@@ -284,56 +324,168 @@ export interface PhaseRepairIssues {
   independentReviewRows?: readonly string[];
 }
 
-function independentReviewRows(projectRoot: string, feature: string, runId: string | undefined,
-  reportPath: string, reportText: string, rows: readonly ReviewIssueRow[]): string[] | undefined {
-  if (!runId) return undefined;
+function* independentReviewInvocations(projectRoot: string, feature: string, runId: string, reportPath: string) {
   const { featureFilePath } = require('../../config') as typeof import('../../config');
-  const { executionRequestForInvoke } = require('./session-execution-handoff') as typeof import('./session-execution-handoff');
+  const { readExecutionRequestOriginal, acceptedSessionReport, readHandoffMaterial, sessionRunMaterialPath } = require('./session-execution-handoff') as typeof import('./session-execution-handoff');
   const { invocationCompleted } = require('./invocation-completion') as typeof import('./invocation-completion');
   const { workUnitExecutionRole } = require('./goal-phase-executor') as typeof import('./goal-phase-executor');
-  const reportHash = sha256Hex(reportText);
-  const runs = repairDeclineHistory(projectRoot, feature, runId).reverse();
-  const completedOriginal = (file: string): boolean => runs.some(run => {
-    const relative = path.relative(featureFilePath(projectRoot, feature, `goal-runs/${run.run_id}`), path.resolve(projectRoot, file));
-    const parts = relative.split(path.sep);
-    return parts.length >= 4 && parts[0] === 'phases' && run.events.some(event => event.type === 'agent_invoke_end'
-      && event.phase === parts[1] && event.invoke_id === parts[2] && invocationCompleted({ ...event, exitCode: event.exit_code }));
-  });
-  for (const run of runs) {
+  const reportAbs = path.resolve(projectRoot, reportPath);
+  try { realProjectPath(projectRoot, path.relative(projectRoot, reportAbs), 'independent review result'); }
+  catch { return; }
+  for (const run of repairDeclineHistory(projectRoot, feature, runId).reverse()) {
+    const runDir = featureFilePath(projectRoot, feature, 'goal-runs/' + run.run_id);
+    try { realProjectPath(projectRoot, path.relative(projectRoot, runDir), 'independent review run'); }
+    catch { continue; }
     for (const start of [...run.events].reverse()) {
       if (start.type !== 'agent_invoke_start' || start.phase !== 'review' || !start.invoke_id) continue;
-      const original = executionRequestForInvoke(featureFilePath(projectRoot, feature, `goal-runs/${run.run_id}`), start.invoke_id);
-      const request = original?.request;
-      if (!request || request.context.feature !== feature || request.context.runId !== run.run_id
+      let original: ReturnType<typeof readExecutionRequestOriginal>;
+      try { original = readExecutionRequestOriginal(runDir, start.invoke_id, run.events); }
+      catch { continue; }
+      if (!original) continue;
+      const { request } = original;
+      const ctx = request.context;
+      if (ctx.feature !== feature || ctx.runId !== run.run_id || ctx.phase !== start.phase || request.invoke_id !== start.invoke_id
         || workUnitExecutionRole(request.context, request.purpose) !== 'verifier'
-        || !request.write_boundary?.verifierResultPath || !request.pre_snapshot
-        || path.resolve(projectRoot, request.write_boundary.verifierResultPath) !== path.resolve(projectRoot, reportPath)) continue;
+        || !request.write_boundary?.verifierResultPath || !request.pre_snapshot) continue;
+      const sourceRoot = ctx.projectRoot;
+      if (typeof sourceRoot !== 'string' || typeof ctx.runDir !== 'string') continue;
+      const sourcePath = path.win32.isAbsolute(sourceRoot) && !sourceRoot.startsWith('/') ? path.win32 : path.posix;
+      if (!sourcePath.isAbsolute(sourceRoot) || !sourcePath.isAbsolute(ctx.runDir)) continue;
+      const inCurrentRoot = (file: string): string | null => {
+        try {
+          const relative = sourcePath.isAbsolute(file) ? sourcePath.relative(sourceRoot, file) : file;
+          return path.resolve(projectRoot, validateProjectRelativePath(projectRoot, relative, 'independent review evidence'));
+        } catch { return null; }
+      };
+      if (inCurrentRoot(ctx.runDir) !== path.resolve(runDir)
+        || inCurrentRoot(request.write_boundary.verifierResultPath) !== reportAbs) continue;
+      const relocated = path.resolve(sourceRoot) !== path.resolve(projectRoot);
+      if (relocated) {
+        // Only a signed original at the same run-relative location travels with an archived report.
+        const issuer = original.event;
+        const reference = issuer.handoff_request;
+        if (!reference || !ctx.owner || reference.path !== original.reference.path || reference.sha256 !== original.reference.sha256
+          || issuer.phase !== start.phase || issuer.invoke_id !== start.invoke_id
+          || issuer.attempt_id !== ctx.attemptId || issuer.owner_id !== ctx.owner.owner_id || issuer.owner_epoch !== ctx.owner.epoch
+          || ctx.owner.run_id !== run.run_id || request.issued_at !== start.ts
+          || request.write_boundary.executionRole !== 'verifier'
+          || typeof request.write_boundary.projectRoot !== 'string'
+          || sourcePath.relative(sourceRoot, request.write_boundary.projectRoot) !== '') continue;
+      }
       const segment = run.events.slice(run.events.indexOf(start) + 1);
-      const end = segment.find(event => event.type === 'agent_invoke_end' && event.invoke_id === start.invoke_id);
+      const end = segment.find(event => event.type === 'agent_invoke_end' && event.phase === start.phase && event.invoke_id === start.invoke_id);
       if (!end || !invocationCompleted({ ...end, exitCode: end.exit_code })
-        || segment.some(event => event.type === 'phase_write_violation' && event.invoke_id === start.invoke_id)) return undefined;
-      const writes = segment.filter(event => event.type === 'phase_write_observed' && event.invoke_id === start.invoke_id)
+        || segment.some(event => event.type === 'phase_write_violation' && event.invoke_id === start.invoke_id)) continue;
+      const writes = segment.filter(event => event.type === 'phase_write_observed' && event.invoke_id === start.invoke_id
+        && (!relocated || (event as Record<string, unknown>).pre_snapshot === request.pre_snapshot!.sha256))
         .flatMap(event => {
           const observed = event as GoalRunEvent & { owned?: Array<{ path: string; post_sha256?: string | null }>;
             observations?: Array<{ path: string; post_sha256?: string | null }> };
           return [...(observed.owned ?? []), ...(observed.observations ?? [])];
         });
-      const output = writes.filter(write => path.resolve(projectRoot, write.path) === path.resolve(projectRoot, reportPath)).at(-1);
-      if (!output) continue;
-      if (output.post_sha256 !== reportHash) return undefined;
-      const current = (file: string): boolean => {
+      const target = (file: string): boolean => inCurrentRoot(file) === reportAbs;
+      const output = writes.filter(write => target(write.path)).at(-1);
+      let accepted: { post_snapshot?: NonNullable<typeof request.pre_snapshot>; draft_outputs?: Record<string, string> } | undefined;
+      let handedBack: ReturnType<typeof acceptedSessionReport> | undefined;
+      let archivePath: string;
+      const archivedName = 'independent-' + path.basename(reportPath);
+      try {
+        handedBack = end.handoff_report ? acceptedSessionReport(runDir, original, run.events) : undefined;
+        if (handedBack?.event.handoff_report) accepted = readHandoffMaterial(runDir, handedBack.event.handoff_report);
+        archivePath = sessionRunMaterialPath(runDir, path.join(runDir, path.dirname(original.reference.path), archivedName));
+      } catch { continue; }
+      const latestHash = output?.post_sha256 ?? (accepted
+        ? accepted.post_snapshot?.entries.find(item => target(item.path))?.sha256
+        : undefined);
+      if (!latestHash) continue;
+      const entries = new Map(request.pre_snapshot.entries.filter(item => item.kind === 'file')
+        .map(item => [inCurrentRoot(item.path), item.sha256]));
+      const freshness = new Map<string, boolean>();
+      const matchesCurrent = (file: string): boolean => {
+        if (freshness.has(file)) return freshness.get(file)!;
         const absolute = path.resolve(projectRoot, file);
-        if (!isInsideProjectRoot(projectRoot, absolute)) return false;
-        const entry = request.pre_snapshot!.entries.find(item => path.resolve(projectRoot, item.path) === absolute && item.kind === 'file');
-        try { return fs.existsSync(absolute) ? !!entry && sha256Hex(fs.readFileSync(absolute)) === entry.sha256 : !entry; }
-        catch { return false; }
+        let current = false;
+        try {
+          current = isInsideProjectRoot(projectRoot, absolute) && isInsideProjectRoot(fs.realpathSync(projectRoot), fs.realpathSync(absolute))
+            && entries.get(absolute) === sha256Hex(fs.readFileSync(absolute));
+        } catch { /* Missing or unreadable evidence cannot establish freshness. */ }
+        freshness.set(file, current);
+        return current;
       };
-      return rows.filter(row => {
-        const evidence = readableIssueEvidence(projectRoot, row.evidence ?? '', { feature });
-        return row.files.length > 0 && rows.filter(other => other.id === row.id).length === 1
-          && row.files.every(current) && !!row.evidence?.trim() && evidence.every(file => current(file.label) || completedOriginal(file.label));
-      }).map(row => row.id);
+      yield { request, reportHash: latestHash, matchesCurrent, requestPath: path.join(runDir, original.reference.path),
+        archivePath, archived: accepted?.draft_outputs?.[archivedName],
+        attendedArchive: handedBack?.event.handoff_report && path.join(runDir, handedBack.event.handoff_report.path) };
     }
+  }
+}
+
+export function readIssuedAcceptanceReview(text: string, issues: Readonly<Record<string, readonly string[]>>): IssueVerificationRead {
+  const fences = [...text.matchAll(/^ *```issue-verification[ \t]*$/gim)];
+  const titled = [...text.matchAll(/^#{1,6}[ \t]+[^\r\n]*\bissue-verification\b[^\r\n]*\r?\n(?:[ \t]*\r?\n)*[ \t]*```(?:yaml|yml)[ \t]*\r?\n([\s\S]*?)^ *```[ \t]*$/gim)];
+  const isIssued = (issue: unknown): issue is string => typeof issue === 'string' && Object.prototype.hasOwnProperty.call(issues, issue);
+  if (fences.length + titled.length !== 1) return { ok: false, entries: [], reason: '需要唯一的 issue-verification 块' };
+  if (fences.length === 1) {
+    const parsed = parseIssueVerificationBlock(text);
+    const entries = parsed.entries.filter(row => isIssued(row.issue));
+    return { ...parsed, entries, ok: entries.length > 0 };
+  }
+  return parseIssueVerificationYaml(titled[0][1], rows => rows.flatMap(row => {
+      if (row?.issue !== undefined && row.id !== undefined && row.issue !== row.id) {
+        return [row.issue, row.id].filter(isIssued).map(issue => ({ issue, verdict: 'invalid' }));
+      }
+      const issue = row?.issue ?? row?.id;
+      return isIssued(issue) ? [{ ...row, issue }] : [];
+  }));
+}
+
+/** Locate a CU review handback by its existing request, authorized result path and observed digest. */
+export function readIndependentReviewOutputs(projectRoot: string, feature: string, runId: string) {
+  const { resolveFeatureArtifact } = require('../../config') as typeof import('../../config');
+  const report = resolveFeatureArtifact(projectRoot, feature, 'review-report.md');
+  return [...independentReviewInvocations(projectRoot, feature, runId, report.actualPath)].flatMap(invocation => {
+    const work = invocation.request.context.workInput?.material;
+    const material = work?.acceptanceReview;
+    if (!material) return [];
+    const parsed = (bytes: Buffer, file: string) => {
+      const text = bytes.toString('utf8');
+      const result = readIssuedAcceptanceReview(text, material);
+      return { material, signedSegments: work.segments, ...result, matchesCurrent: invocation.matchesCurrent,
+        originals: [invocation.requestPath, file] };
+    };
+    if (invocation.archived && invocation.attendedArchive) {
+      const bytes = Buffer.from(invocation.archived, 'base64');
+      if (sha256Hex(bytes) === invocation.reportHash) return [parsed(bytes, invocation.attendedArchive)];
+    }
+    for (const file of [invocation.archivePath, report.actualPath]) try {
+      const bytes = fs.readFileSync(file);
+      if (sha256Hex(bytes) !== invocation.reportHash) continue;
+      return [parsed(bytes, file)];
+    } catch { /* A replaced or missing original remains unknown. */ }
+    return [];
+  });
+}
+
+function independentReviewRows(projectRoot: string, feature: string, runId: string | undefined,
+  reportPath: string, reportText: string, rows: readonly ReviewIssueRow[]): string[] | undefined {
+  if (!runId) return undefined;
+  const { featureFilePath } = require('../../config') as typeof import('../../config');
+  const { invocationCompleted } = require('./invocation-completion') as typeof import('./invocation-completion');
+  const reportHash = sha256Hex(reportText);
+  const runs = repairDeclineHistory(projectRoot, feature, runId);
+  const completedOriginal = (file: string): boolean => runs.some(run => {
+    const relative = path.relative(featureFilePath(projectRoot, feature, 'goal-runs/' + run.run_id), path.resolve(projectRoot, file));
+    const parts = relative.split(path.sep);
+    return parts.length >= 4 && parts[0] === 'phases' && run.events.some(event => event.type === 'agent_invoke_end'
+      && event.phase === parts[1] && event.invoke_id === parts[2] && invocationCompleted({ ...event, exitCode: event.exit_code }));
+  });
+  for (const invocation of independentReviewInvocations(projectRoot, feature, runId, reportPath)) {
+    if (invocation.reportHash !== reportHash) return undefined;
+    return rows.filter(row => {
+      const evidence = readableIssueEvidence(projectRoot, row.evidence ?? '', { feature });
+      return row.files.length > 0 && rows.filter(other => other.id === row.id).length === 1
+        && row.files.every(invocation.matchesCurrent) && !!row.evidence?.trim()
+        && evidence.every(file => invocation.matchesCurrent(file.label) || completedOriginal(file.label));
+    }).map(row => row.id);
   }
   return undefined;
 }
@@ -672,7 +824,7 @@ export function buildCurrentVerifierDiagnosisContext(input: {
 }
 
 /** 候选生产与失败诊断同一判据；合法 refuted/unclear 不因 verdict 本身被重投。 */
-function reviewIssueDiagnosis(
+export function reviewIssueDiagnosis(
   row: ReviewIssueRow,
   entries: readonly IssueVerificationEntry[],
   context: Pick<ReviewDiagnosisContext, 'declinedFingerprints' | 'declinedIssues' | 'verifierSubjectCurrent' | 'sourcePhase'>,
@@ -903,6 +1055,41 @@ function normalizeVerifierStatusCell(raw: string | undefined): VerifierCheckStat
  */
 function normalizeVerifierIdCell(raw: string | undefined): string {
   return (raw ?? '').replace(/[`*~\s]/g, '');
+}
+
+export interface VerifierSummaryRow {
+  id: string;
+  status: VerifierCheckStatus | 'SKIP';
+  severity: 'BLOCKER' | 'MAJOR' | 'MINOR' | 'INFO';
+  evidence: string;
+  line: number;
+}
+
+/** A readable four-column summary can have missing rows, but ownership of each row must be unique. */
+export function readVerifierSummaryRows(text: string): VerifierSummaryRow[] | null {
+  const tables = extractTables(text).filter(({ headers }) => {
+    const [id, status, severity, evidence] = headers.map(cell => cell.trim().toLowerCase());
+    return headers.length === 4 && id === 'id' && status === 'status' && severity === 'severity'
+      && /^(?:证据|evidence)(?:$|\s|[（(])/.test(evidence);
+  });
+  if (tables.length !== 1) return null;
+
+  const table = tables[0];
+  const rows: VerifierSummaryRow[] = [];
+  const seen = new Set<string>();
+  for (const [index, cells] of table.rows.entries()) {
+    if (cells.length !== 4) return null;
+    const [idCell, statusCell, severityCell, evidence] = cells;
+    const id = normalizeVerifierIdCell(idCell);
+    const status = normalizeVerifierStatusCell(statusCell) ??
+      (statusCell.replace(/[`*_~]/g, '').trim().toUpperCase() === 'SKIP' ? 'SKIP' : null);
+    const severity = severityCell.replace(/[`*_~]/g, '').trim().toUpperCase();
+    if (!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(id) || seen.has(id) || !status
+      || (severity !== 'BLOCKER' && severity !== 'MAJOR' && severity !== 'MINOR' && severity !== 'INFO')) return null;
+    seen.add(id);
+    rows.push({ id, status, severity, evidence, line: table.lineNumber + index + 2 });
+  }
+  return rows;
 }
 
 export function parseVerifierCheckStatus(
@@ -1893,6 +2080,15 @@ export function validateRepairCandidatesShape(value: unknown): string[] {
 /** 允许产出修订输入的来源阶段（写集越界类未注册归属，结构上到不了这里）。 */
 const SCOPE_REVISION_SOURCE_PHASES: ReadonlySet<string> = new Set(['coding', 'review', 'ut', 'testing']);
 
+export function repairCandidateCanReviseScope(candidate: RepairCandidate): boolean {
+  return SCOPE_REVISION_SOURCE_PHASES.has(candidate.source_phase)
+    && (candidate.files.length > 0 || candidate.category === 'coding');
+}
+
+export function scopeRepairReason(owner: string, candidate: RepairCandidate): string {
+  return `需要 ${owner} 裁决：${candidate.summary}`;
+}
+
 /** 候选类别 → 它要求的设计事实种类（review 归因 spec 时是验收定义）。 */
 export const SCOPE_REVISION_FACT_KIND: Readonly<Partial<Record<RepairOwnerCategory, string>>> = Object.freeze({
   plan: 'design-decision',
@@ -1912,16 +2108,13 @@ export interface ScopeRevisionInputContext {
 /**
  * 由已归属候选生成一条范围修订输入；无合格候选、无有效范围或无可核验绑定时返回 null。
  *
- * 幂等：提议里的设计事实按 id（`<kind>:<candidate.id>`）去重，全部已在有效范围内 → 返回 null，
- * 重跑同一阶段不会反复产出同一条提议。
+ * 已登记事实按 id（`<kind>:<candidate.id>`）原位更新。写入前由范围解析器判断是否需要重签。
  */
 export function scopeRevisionInputFromRepairCandidates(
   candidates: readonly RepairCandidate[],
   ctx: ScopeRevisionInputContext,
 ): { input: ExecutionScopeInput; candidateIds: string[] } | null {
-  const owned = candidates.filter(candidate =>
-    SCOPE_REVISION_SOURCE_PHASES.has(candidate.source_phase)
-    && (candidate.files.length > 0 || candidate.category === 'coding'));
+  const owned = candidates.filter(repairCandidateCanReviseScope);
   if (!owned.length) return null;
   const runId = ctx.runId ?? process.env.MAISON_GOAL_RUN_ID?.trim();
   /* eslint-disable @typescript-eslint/no-require-imports */
@@ -1983,7 +2176,7 @@ export function scopeRevisionInputFromRepairCandidates(
     const kind = SCOPE_REVISION_FACT_KIND[responsibility.category ?? candidate.category] ?? kinds[0];
     if (!kind) continue;
     const id = `${kind}:${candidate.id}`;
-    const priorFact = facts.find(fact => fact.id === id);
+    const priorIndex = facts.findIndex(fact => fact.id === id);
     let targets = [...candidate.files];
     let invalidated: string[] = [];
     if (responsibility.category === 'coding') {
@@ -2017,15 +2210,16 @@ export function scopeRevisionInputFromRepairCandidates(
     const resolved = sourceBindings.find(value => value.state === 'resolved' && value.binding.source.kind === 'derive'
       && value.binding.source.provider_id === (responsibility.category === 'verification' && kinds.includes('unit-evidence') ? 'derive.test-targets' : 'derive.codebase'));
     if (!resolved || resolved.state !== 'resolved') continue;
-    if (priorFact) facts.splice(facts.indexOf(priorFact), 1);
     for (const fact of facts) if (scope.obligations.some(obligation => obligation.id === fact.id && invalidated.includes(obligation.owner_phase))) delete fact.satisfied_by;
-    facts.push({
+    const fact = {
       id, kind, applicability: 'required',
       // 语义是「这项发现需要责任阶段裁决」，不是「机器已证明该扩展合理」——
       // OpenSpec 的 scenario 要求 reason 本身说清这一点，不能只转述候选摘要。
-      reason: `需要 ${phase} 裁决：${candidate.summary}`,
+      reason: scopeRepairReason(phase, candidate),
       basis: [resolved.binding],
-    });
+    } satisfies ExecutionScopeInput['facts'][number];
+    if (priorIndex === -1) facts.push(fact);
+    else facts[priorIndex] = fact;
     responsible.push(phase);
     candidateIds.push(candidate.id);
   }

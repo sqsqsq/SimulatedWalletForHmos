@@ -8,24 +8,26 @@ import { loadResolvedProfile } from '../../profile-loader';
 import { tryLoadUtSourceRootResolver } from '../../profile-host-loader';
 import { loadEffectiveExecutionScope, resolveEffectiveScopeSource } from './goal-run-creation';
 import { resolveExecutionScope, findSubtractedRequiredObligations, readScopeRevisionUserControl, applyScopeUserControl, type ExecutionScope, type ExecutionScopeInput } from './execution-scope';
-import { readScopeAcceptance, collectResolvedScopeFacts, recomputeDefinitionFacts, featureTrackDeclPath } from './feature-track';
+import { readScopeAcceptance, collectResolvedScopeFacts, resolveChangeUnitImpactFacts, recomputeDefinitionFacts, featureTrackDeclPath } from './feature-track';
 import { loadGoalManifestFromRun } from './goal-manifest';
-import { asRecord, asRecords, asStrings, getId, type BlueprintRecord } from './component-blueprint-model';
-import { resolveBlueprintTarget } from './blueprint-addressing';
+import { asRecord, asRecords, asStrings, getId, issue, type BlueprintIssue, type BlueprintRecord } from './component-blueprint-model';
+import { resolveBlueprintTarget, stableAddressIndex } from './blueprint-addressing';
 import type { ComponentBlueprintRef } from './component-blueprint-model';
 import type { ChangeUnitArtifact } from './change-unit-model';
 import { componentBlueprintPath, loadCanonicalBlueprint, resolveComponentBlueprintRef, resolveComponentBlueprintRefFromLoaded, resolveBlueprintCandidateRefFromLoaded, validateComponentBlueprintRefShape } from './component-blueprint-path';
 import { parseChangeUnitFeatureId, loadCanonicalChangeUnit, asChangeUnitArtifact, changeUnitPath, BLUEPRINT_REF_STALE_ISSUE } from './change-unit-path';
 import { validateChangeUnitDesign } from './change-unit-design-gate';
+import { blueprintRefAddress } from './change-unit-model';
+import { currentScopeItems, requirementTraceability, resolveCurrentScopeSource } from './blueprint-requirement-traceability';
 import { validateChangeUnit } from './change-unit-validator';
 import { checkChangeUnitFeatureProjection, validateChangeUnitFeatureProjection, changeUnitMappingIssues, deriveModifiableModules } from './change-unit-feature-projection';
 import { projectImplementationModules } from './diff-scope';
 import { loadCatalog } from './catalog-parser';
-import { projectComponentSelections, componentProjectionFindings } from './component-selection-check';
+import { projectComponentSelections, resolveComponentSelectionProjection } from './component-selection-check';
 import { resolveContractFileReferences, findUnplannedContractFileReferences, CONTRACT_FILE_REFERENCE_FIELDS } from './contract-reference-closure';
-import { checkAcceptanceContent, checkAcceptanceUtLayerComplete, checkAcceptanceDeviceFocusPresent, checkAcceptanceLinkedUseCases, extractAcceptanceIdRefs } from './check-acceptance';
+import { acceptanceLinkedUseCaseFailure, checkAcceptanceContent, checkAcceptanceUtLayerComplete, checkAcceptanceDeviceFocusPresent, checkAcceptanceLinkedUseCases, extractAcceptanceIdRefs } from './check-acceptance';
 import { isInsideProjectRoot, existingProjectPathSpelling, inferLegacyProjectRoot, resolveDependencyPath } from './project-relative-path';
-import { evaluateAcceptanceFlowStructure } from './p0-semantic-gates';
+import { evaluateAcceptanceFlowStructure, isP0DeviceInteractive, projectAcceptanceFlows, type AcceptanceCriterion } from './p0-semantic-gates';
 import { SpecLoader, normalizeUseCasePortCalls } from './spec-loader';
 import { inspectTypedConstructionContent } from './design-content-checks';
 import { checkUseCaseSpecSchema } from '../check-ut';
@@ -35,6 +37,7 @@ import { resolveCheckDisposition } from './check-disposition';
 import { createIdentityNeutralDigestReaders, identityNeutralDigest, type IdentityNeutralDigestReaders } from './identity-neutral-digest';
 import { classifyGoalRunsDir } from './fidelity-shared';
 import { ArtifactSchemaError, resolveArtifactContent } from './artifact-content';
+import { blueprintMethodProjection, isBlueprintMethodRef, type BlueprintMethodIssue } from './blueprint-method-projection';
 
 export type BlueprintProjectionKind = 'acceptance' | 'contracts';
 /** Author-produced temporary mapping; canonical identity is filled by the accepting writer. */
@@ -172,6 +175,7 @@ export interface BlueprintSkillProjection {
   codes?: string[];
   /** 仅 invalid（plan 9c3d7e1a t6 codex 第五轮）：B1 原因码在蓝图里的位置——修复只许改这些位置。 */
   locations?: DesignAuthorityLocation[];
+  failures?: Array<{ codes: string[]; detail: string; locations: DesignAuthorityLocation[]; candidateOwned?: boolean }>;
   value?: AcceptanceSpec | ContractsSpec;
   artifacts?: Record<string, unknown>;
 }
@@ -256,7 +260,9 @@ export function designScopeRevisionChecks(ctx: CheckContext, checks: CheckResult
     requirement: runId ? loadGoalManifestFromRun(ctx.projectRoot, runId, { feature: ctx.feature }).requirement : undefined,
     impactInherited: true,
   };
-  let verifiedFacts = collectResolvedScopeFacts(proposal, factsContext);
+  // Budget the same prospective basis as the runtime without changing the stored producer proposal.
+  const sourceBudget = { ...proposal, request: { ...proposal.request } };
+  let verifiedFacts = resolveChangeUnitImpactFacts(sourceBudget, factsContext);
   let reopened = false;
   for (const fact of proposal.facts) {
     if (fact.kind === kind || !['acceptance-context', 'design-context'].includes(fact.kind) || !fact.satisfied_by) continue;
@@ -266,13 +272,14 @@ export function designScopeRevisionChecks(ctx: CheckContext, checks: CheckResult
     if (kept.length) fact.satisfied_by = kept; else delete fact.satisfied_by;
     reopened = true;
   }
-  if (reopened) verifiedFacts = collectResolvedScopeFacts(proposal, factsContext);
+  if (reopened) verifiedFacts = collectResolvedScopeFacts(sourceBudget,
+    sourceBudget.request.impact === proposal.request.impact ? factsContext : { ...factsContext, impactInherited: false });
   // Reading the new proposal still uses the strict binding reader. Dropping a
   // stale proof reopens its owner; it never declares the other definition done.
   const acceptance = ctx.phase === 'spec' && ctx.featureSpec.acceptance
     ? { value: ctx.featureSpec.acceptance, binding: resolved.binding }
     : readScopeAcceptance(ctx.projectRoot, proposal, { feature: ctx.feature, frameworkRoot: ctx.frameworkRoot });
-  const next = applyScopeUserControl(resolveExecutionScope(proposal, workflow, acceptance, verifiedFacts), workflow, control);
+  const next = applyScopeUserControl(resolveExecutionScope(sourceBudget, workflow, acceptance, verifiedFacts), workflow, control);
   if (findSubtractedRequiredObligations(scope, next, control.allowedSubtractions).length) {
     return [{ id: 'design_scope_facts', category: 'structure', severity: 'BLOCKER', status: 'FAIL', description: '设计修订不得静默删除冻结义务', details: '新验收与既有 required 义务冲突；返回 scope owner 澄清，不缩减本 run 责任', suggestion: '回到 scope owner 澄清验收变化，保留已冻结义务；正式需求变化沿既有 correction/successor 处理。' }];
   }
@@ -421,6 +428,80 @@ export class BlueprintContentError extends Error {
   constructor(public readonly code: string, message: string, public readonly locations: DesignAuthorityLocation[] = []) { super(message); }
 }
 
+function methodContentError(issue: BlueprintMethodIssue): never {
+  throw new BlueprintContentError('authority_content_conflict', issue.message, issue.locations);
+}
+
+/** Prove only defects that cannot be resolved by selecting a different CU projection. */
+export function blueprintDeclaredAcceptanceIssues(projectRoot: string, feature: string, blueprint: BlueprintRecord): BlueprintIssue[] {
+  let targets: Iterable<BlueprintRecord>;
+  try { targets = stableAddressIndex(blueprint).values(); }
+  catch { return []; } // The canonical validator owns ambiguous design identities.
+  const criteria: BlueprintRecord[] = [];
+  const boundaries: BlueprintRecord[] = [];
+  const cases: BlueprintRecord[] = [];
+  const chains = new Map<string, unknown>();
+  const ambiguousChains = new Set<string>();
+  for (const target of targets) {
+    const acceptance = asRecord(target.acceptance);
+    criteria.push(...asRecords(acceptance?.criteria));
+    boundaries.push(...asRecords(acceptance?.boundaries));
+    cases.push(...asRecords(asRecord(target.use_cases)?.use_cases));
+    for (const [id, flow] of Object.entries(asRecord(acceptance?.flows) ?? {})) {
+      if (chains.has(id) && canonical(chains.get(id)) !== canonical(flow)) ambiguousChains.add(id);
+      else chains.set(id, flow);
+    }
+  }
+  const useCases = new Map<string, { branches: Array<{ id: string }> }>();
+  for (const row of cases) if (typeof row.id === 'string') {
+    const flow = useCases.get(row.id) ?? { branches: [] };
+    flow.branches.push(...asRecords(row.branches).flatMap(branch => typeof branch.id === 'string' ? [{ id: branch.id }] : []));
+    useCases.set(row.id, flow);
+  }
+  const descriptions = new Set<string>();
+  for (const row of [...criteria, ...boundaries]) {
+    if (!useCases.size || typeof row.id !== 'string' || typeof row.ut_layer !== 'string' || typeof row.linked_flow !== 'string') continue;
+    const failure = acceptanceLinkedUseCaseFailure({ id: row.id, ut_layer: row.ut_layer, linked_flow: row.linked_flow,
+      linked_branch: typeof row.linked_branch === 'string' ? row.linked_branch : undefined }, id => useCases.get(id));
+    if (failure) descriptions.add(failure);
+  }
+  const p0 = evaluateAcceptanceFlowStructure(projectRoot, feature, {
+    criteria: [...new Map(criteria.filter(row => typeof row.id === 'string' && typeof row.ut_layer === 'string')
+      .map(row => [canonical(row), row])).values()],
+    flows: Object.fromEntries([...chains].filter(([id]) => !ambiguousChains.has(id))),
+  }, 'blueprint');
+  for (const check of p0) if (check.status === 'FAIL' && check.details) descriptions.add(check.details);
+  return [...descriptions].map(detail => issue('blueprint_content_incomplete', '$.design_views', detail));
+}
+
+function projectAcceptanceStructure(projectRoot: string, blueprint: BlueprintRecord, selected: readonly BlueprintContentLocation[],
+  acceptance: BlueprintRecord, depend: (file: string) => void): void {
+  const criteria = asRecords(acceptance.criteria);
+  const traced = requirementTraceability(blueprint);
+  const inputs = currentScopeItems(blueprint);
+  for (const row of criteria) {
+    if (typeof row.id !== 'string' || typeof row.ut_layer !== 'string' || !isP0DeviceInteractive(row as unknown as AcceptanceCriterion)) continue;
+    if (row.requirement_ref === undefined) {
+      const addressed = new Set(selected.filter(({ target }) => asRecords(asRecord(target.acceptance)?.criteria).some(ac => ac.id === row.id))
+        .map(({ ref }) => blueprintRefAddress(ref)));
+      const ids = new Set(traced.filter(trace => trace.blueprint_refs.some(ref => addressed.has(ref))).map(trace => trace.item_id));
+      const sources = [...new Set(inputs.filter(item => item.kind === 'requirement' && ids.has(item.item_id)).map(item => item.source_ref))];
+      if (sources.length === 1) {
+        const source = sources[0];
+        const [file] = source.split('#', 1);
+        const known = resolveCurrentScopeSource(projectRoot, source);
+        const text = known.bytes.toString('utf8').replace(/\r\n/g, '\n');
+        const description = typeof row.description === 'string' ? row.description.trim().replace(/\r\n/g, '\n') : '';
+        if (description && text.includes(description)) row.requirement_ref = { source_path: file, snippet: description };
+      }
+    }
+    const file = asRecord(row.requirement_ref)?.source_path;
+    if (typeof file === 'string' && isInsideProjectRoot(projectRoot, path.resolve(projectRoot, file))) depend(path.resolve(projectRoot, file));
+  }
+  const flows = acceptance.flows === undefined && projectAcceptanceFlows(criteria.filter(row => typeof row.id === 'string' && typeof row.ut_layer === 'string') as unknown as AcceptanceCriterion[]);
+  if (flows && Object.keys(flows).length) acceptance.flows = flows;
+}
+
 /** 同一目标被引用即整体继承；数组按原行身份合并，对象只接受完整相等。无 IO/门禁/授权裁决。 */
 export function mergeBlueprintTargetContent(selected: readonly BlueprintContentLocation[], field: 'acceptance' | 'contracts' | 'use_cases', onError?: (error: unknown) => void): BlueprintRecord | undefined {
   const parts = selected.filter(({ target }) => target[field] !== undefined);
@@ -466,9 +547,15 @@ export function mergeBlueprintTargetContent(selected: readonly BlueprintContentL
 
 /** Request designs share typed content with CU projection, without inventing a CU or canonical identity. */
 export function selectBlueprintRequestContent(blueprint: BlueprintRecord): { selected: BlueprintContentLocation[]; acceptance?: BlueprintRecord; contracts?: BlueprintRecord; useCases?: BlueprintRecord } {
+  const methods = blueprintMethodProjection(blueprint);
   const selected: BlueprintContentLocation[] = asRecords(blueprint.design_views).filter(view => view.view_id === 'development')
     .flatMap(view => asRecords(view.nodes).filter(node => node.acceptance !== undefined || node.contracts !== undefined || node.use_cases !== undefined)
-      .map(target => ({ ref: { blueprint_id: String(blueprint.blueprint_id ?? ''), target: { kind: 'node' as const, view_id: 'development', id: String(getId(target, 'node_id') ?? '') } }, target })));
+      .map(node => {
+        const ref = { blueprint_id: String(blueprint.blueprint_id ?? ''), target: { kind: 'node' as const, view_id: 'development', id: String(getId(node, 'node_id') ?? '') } };
+        const target = structuredClone(node);
+        methods.expand(target, blueprintRefAddress(ref), methodContentError);
+        return { ref, target };
+      }));
   return { selected, acceptance: mergeBlueprintTargetContent(selected, 'acceptance'), contracts: mergeBlueprintTargetContent(selected, 'contracts'), useCases: mergeBlueprintTargetContent(selected, 'use_cases') };
 }
 
@@ -491,6 +578,9 @@ export function deriveRequestBlueprintSkillInput(projectRoot: string, request: i
       const criteria = asRecords(acceptance.criteria);
       if (request.blueprint.acceptance_ids.some(id => !criteria.some(item => item.id === id))) throw new Error('request references acceptance IDs absent from the current blueprint');
       acceptance.criteria = criteria.filter(item => request.blueprint!.acceptance_ids.includes(String(item.id)));
+      projectAcceptanceStructure(projectRoot, resolved.blueprint, selected.selected, acceptance, file => {
+        if (!dependencies.some(dep => dep.path === file)) dependencies.push({ path: file, exists: fs.existsSync(file), sha256: fs.existsSync(file) ? digest(file) : null, role: 'artifact' });
+      });
     }
     const contracts = selected.contracts && structuredClone(selected.contracts);
     const artifacts = { ...(acceptance ? { 'acceptance@1': acceptance } : {}), ...(contracts ? { 'contracts@1': contracts } : {}), ...(selected.useCases ? { 'use-cases@1': selected.useCases } : {}) };
@@ -507,9 +597,11 @@ export function selectBlueprintSkillContent(blueprint: BlueprintRecord, cu: Chan
   const attempt = <T>(read: () => T): T | undefined => {
     try { return read(); } catch (error) { if (!onError) throw error; onError(error); return undefined; }
   };
+  const methods = attempt(() => blueprintMethodProjection(blueprint));
   const selected = cu.design_refs.flatMap(ref => {
     const target = attempt(() => structuredClone(resolveBlueprintTarget(blueprint, ref.target)));
     if (!target) return [];
+    methods?.expand(target, blueprintRefAddress(ref), issue => { attempt(() => methodContentError(issue)); });
     return [{ ref, target }];
   });
   const flows = selected.filter(({ ref }) => ref.target.kind === 'flow');
@@ -535,6 +627,10 @@ export function selectBlueprintSkillContent(blueprint: BlueprintRecord, cu: Chan
         else if (canonical(row[key]) !== canonical(value)) throw new BlueprintContentError('authority_content_conflict', `${ref.target.id}: ${field} 期望=${JSON.stringify(value)} 实际=${JSON.stringify(row[key])}`, location(field));
       };
       state.design_ref = structuredClone(ref);
+      const declaredFlow = methods?.index.get(blueprintRefAddress(ref));
+      if (state.ordered_steps === undefined && asStrings(declaredFlow?.ordered_steps).some(isBlueprintMethodRef)) {
+        state.ordered_steps = structuredClone(flow.ordered_steps);
+      }
       fill(state, 'owner_ref', asRecord(flow.state_owner)?.ref);
       const contracts = [...new Set([...asStrings(flow.logical_contract_refs), ...asStrings(flow.external_contract_refs)])];
       if (state.contract_refs !== undefined && canonical([...asStrings(state.contract_refs)].sort()) === canonical([...contracts].sort())) state.contract_refs = contracts;
@@ -577,12 +673,13 @@ export function selectBlueprintSkillContent(blueprint: BlueprintRecord, cu: Chan
  * 蓝图任意深度的 `source_ref`（需求的 current-scope 来源、契约与事实的 provenance、选型证据……）指向的项目内现存文件
  *（绝对路径，按出现顺序去重）。投影的依赖记录与无人值守修复的保护集合共用这一份解析。
  */
-export function blueprintSourceRefFiles(projectRoot: string, blueprint: unknown, includeMissing = false): string[] {
+export function blueprintSourceRefFiles(projectRoot: string, blueprint: unknown, includeMissing = false, includeRef?: (ref: string) => boolean): string[] {
   const files: string[] = [];
   const visit = (value: unknown): void => {
     if (!value || typeof value !== 'object') return;
     for (const [key, child] of Object.entries(value)) {
       if (key === 'source_ref' && typeof child === 'string') {
+        if (includeRef && !includeRef(child)) continue;
         if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(child) && !/^[A-Za-z]:[\\/]/.test(child)) continue;
         const file = path.resolve(projectRoot, child.split('#')[0]);
         const actual = existingProjectPathSpelling(projectRoot, file);
@@ -614,9 +711,13 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
   const codes: string[] = [];
   const messages: string[] = [];
   const locations: DesignAuthorityLocation[] = [];
-  const fail = (failed: string | string[], message: string, at: DesignAuthorityLocation[] = []): void => {
+  const failures: NonNullable<BlueprintSkillProjection['failures']> = [];
+  const fail = (failed: string | string[], message: string, at: DesignAuthorityLocation[] = [], candidateOwned = false): void => {
     for (const code of [failed].flat()) if (!codes.includes(code)) codes.push(code);
-    if (!messages.includes(message)) messages.push(message);
+    if (!messages.includes(message)) {
+      messages.push(message);
+      failures.push({ codes: [failed].flat(), detail: message, locations: at, ...(candidateOwned ? { candidateOwned } : {}) });
+    }
     for (const location of at) if (!locations.some(old => canonical(old) === canonical(location))) locations.push(location);
   };
   const recordError = (error: unknown): void => {
@@ -627,7 +728,7 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
   const attempt = <T>(read: () => T): T | undefined => {
     try { return read(); } catch (error) { recordError(error); return undefined; }
   };
-  const invalid = (): BlueprintSkillProjection => ({ state: 'invalid', dependencies, detail: messages.join('\n'), reason, codes,
+  const invalid = (): BlueprintSkillProjection => ({ state: 'invalid', dependencies, detail: messages.join('\n'), reason, codes, failures,
     ...(locations.length ? { locations } : {}) });
   const sources = new Map<string, ReturnType<typeof loadCanonicalBlueprint>>();
   const checkedSources = new Set<string>();
@@ -667,9 +768,9 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     depend(parent.canonicalPath);
     for (const file of blueprintSourceRefFiles(projectRoot, parent.blueprint)) depend(file);
     const design = validateChangeUnitDesign(projectRoot, loaded.changeUnit, { resolveBlueprintRef: resolveRef });
-    if (design.verdict !== 'constructable') fail(design.issues.map(i => i.id), `component-design: ${design.issues.map(i => i.message).join('; ')}`);
-    for (const ref of cu.design_refs) attempt(() => depend(resolveRef(projectRoot, ref).canonicalPath));
-    const bundle = selectBlueprintSkillContent(parent.blueprint, cu, recordError);
+    for (const issue of design.issues) fail(issue.id, `component-design: ${issue.message}`, issue.authority ? [issue.authority] : []);
+    const usableRefs = cu.design_refs.filter(ref => attempt(() => { depend(resolveRef(projectRoot, ref).canonicalPath); return true; }));
+    const bundle = selectBlueprintSkillContent(parent.blueprint, { ...cu, design_refs: usableRefs }, recordError);
     const selected = bundle.selected;
     if (bundle.contracts) {
       const mapping = attempt(() => constructionMapping(projectRoot, feature, cu, loaded.artifactSha256, selected, authoredMapping, refreshMapping));
@@ -678,8 +779,14 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     }
     const source = `derive.blueprint-${kind}:${loaded.artifactSha256}:${cu.component_blueprint_ref.artifact_sha256}`;
     const acceptance = bundle.acceptance;
-    const construction = kind === 'contracts' && bundle.contracts
-      ? attempt(() => projectComponentSelections(projectRoot, bundle.contracts as unknown as ContractsSpec, cu, resolveRef)) as unknown as BlueprintRecord | undefined : undefined;
+    const staged = kind === 'contracts' ? resolveFeatureArtifact(projectRoot, feature, 'contracts.yaml') : undefined;
+    const stagedContracts = staged?.exists && !authoredMapping
+      ? asRecord(YAML.parse(fs.readFileSync(staged.actualPath, 'utf8'))) : undefined;
+    const stageMapping = asRecord(stagedContracts?.change_unit);
+    const componentProjection = kind === 'contracts' && bundle.contracts
+      ? attempt(() => resolveComponentSelectionProjection(projectRoot, bundle.contracts as unknown as ContractsSpec, cu, resolveRef,
+        stageMapping ? asRecords(stagedContracts?.components) as unknown as ContractsSpec['components'] : [])) : undefined;
+    const construction = componentProjection?.contracts as unknown as BlueprintRecord | undefined;
     const useCases = bundle.useCases;
     for (const [field, value] of [['acceptance', acceptance], ['contracts', bundle.contracts], ['use_cases', useCases]] as const) {
       if (!value && selected.some(({ target }) => target[field] !== undefined)) fail([], `因 ${field} 来源内容不能确定合并，未能检查依赖该内容的投影；其余独立检查继续，不能签为通过。`);
@@ -688,11 +795,17 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     const absent: BlueprintSkillProjection = { state: 'absent', dependencies, detail: `${kind === 'acceptance' ? 'spec' : 'plan'}: 缺精确 ${kind} 内容，design_refs/verification_refs 不等价于设计` };
     if (!acceptance && !construction && !useCases) return messages.length ? invalid() : absent;
     if (raw) { raw.feature = feature; raw.source = source; }
-    if (acceptance) { acceptance.feature = feature; acceptance.source = `derive.blueprint-acceptance:${loaded.artifactSha256}:${cu.component_blueprint_ref.artifact_sha256}`; }
+    if (acceptance) {
+      acceptance.feature = feature;
+      acceptance.source = `derive.blueprint-acceptance:${loaded.artifactSha256}:${cu.component_blueprint_ref.artifact_sha256}`;
+      attempt(() => projectAcceptanceStructure(projectRoot, parent.blueprint, selected, acceptance, depend));
+    }
     if (useCases) { useCases.feature = feature; useCases.source = `derive.blueprint-contracts:${loaded.artifactSha256}:${cu.component_blueprint_ref.artifact_sha256}`; }
     const artifacts: Record<string, unknown> = { ...(acceptance ? { 'acceptance@1': acceptance } : {}), ...(construction ? { 'contracts@1': construction } : {}), ...(useCases ? { 'use-cases@1': useCases } : {}) };
     const parsed = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, { context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] }, phase: 'plan', values: {}, artifacts });
-    if (parsed.shape_issues?.length) fail('authority_projection_shape_invalid', parsed.shape_issues.join('; '));
+    for (const issue of parsed.shape_issues ?? []) {
+      fail('authority_projection_shape_invalid', issue, [], !!authoredMapping && issue.includes('$.change_unit'));
+    }
     const projectionContext = { projectRoot, frameworkRoot, feature, featureSpec: parsed, phaseRule: {} } as CheckContext;
     if (parsed.useCases && !construction) {
       const failures = attempt(() => checkUseCaseSpecSchema(projectionContext).filter(check => check.status === 'FAIL')) ?? [];
@@ -707,7 +820,7 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
       if (unmapped.length) fail('authority_predicate_acceptance_unmapped', 'spec: CU predicate 缺明确验收 ID 映射：' + unmapped.map(predicate => predicate.predicate_id).join(', '));
       const missing = cu.target_predicates.map(predicate => predicate.verification_refs.flatMap(extractAcceptanceIdRefs))
         .filter(refs => refs.length && !refs.some(id => covered.has(id))).flat();
-      if (missing.length) fail('authority_acceptance_content_invalid', 'spec: 蓝图缺少 CU 已引用的验收 ID：' + [...new Set(missing)].join(', '));
+      if (missing.length) fail('authority_acceptance_content_invalid', 'spec: 蓝图缺少 CU 已引用的验收 ID：' + [...new Set(missing)].join(', '), [], true);
       const failures = [
         ...(attempt(() => checkAcceptanceUtLayerComplete(ctx, (_c, _s, id) => id)) ?? []),
         ...(attempt(() => checkAcceptanceDeviceFocusPresent(ctx, (_c, _s, id) => id)) ?? []),
@@ -718,15 +831,20 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     }
     if (construction) {
       const contracts = parsed.contracts!;
-      const staged = resolveFeatureArtifact(projectRoot, feature, 'contracts.yaml');
-      const stageMapping = staged.exists && asRecord(asRecord(YAML.parse(fs.readFileSync(staged.actualPath, 'utf8')))?.change_unit);
       if (contracts.change_unit && (authoredMapping || !stageMapping)) {
         const mappingIssues = changeUnitMappingIssues(projectRoot, contracts.change_unit as unknown as BlueprintRecord, cu, 'plan');
         if (mappingIssues.length) fail(mappingIssues.map(issue => issue.id), 'plan/component-design: ' + mappingIssues.map(issue => issue.message).join('; '));
-        const selections = componentProjectionFindings(projectRoot, contracts, cu, resolveRef, 'blueprint');
-        if (selections.length) fail(selections.map(finding => finding.route === 'reconcile_blueprint'
-          ? 'change_unit_blueprint_reconciliation_required' : 'change_unit_design_mapping_incomplete'),
-        'plan/component-design: ' + selections.map(finding => finding.message).join('; '));
+      }
+      for (const finding of componentProjection?.findings ?? []) {
+        const blueprintOwned = finding.route === 'reconcile_blueprint';
+        if (!blueprintOwned && !authoredMapping && stageMapping) continue;
+        const locations: DesignAuthorityLocation[] = [];
+        const node = /^view:development\/node:(.+)$/.exec(finding.targetAddress ?? '');
+        if (blueprintOwned && node) locations.push({ blueprint_id: cu.blueprint_id,
+          target: { kind: 'node', view_id: 'development', id: node[1] }, field: 'contracts.components' });
+        if (blueprintOwned && finding.decision) locations.push({ blueprint_id: cu.blueprint_id, target: finding.decision, field: 'target_ref' });
+        fail(blueprintOwned ? 'change_unit_blueprint_reconciliation_required' : 'change_unit_design_mapping_incomplete',
+          finding.message, locations, !blueprintOwned);
       }
       const contentIssues = attempt(() => checkTypedConstructionContent(projectionContext).filter(check => check.status === 'FAIL')) ?? [];
       if (contentIssues.length) fail('authority_construction_content_incomplete', 'plan: ' + contentIssues.map(check => check.details).join('; '));
@@ -754,15 +872,35 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
   }
 }
 
+/** Unpublished references and authored mappings can name the wrong target even on an admitted blueprint. */
+export function blueprintCandidateAuthorityFindings(projectRoot: string, blueprintId: string, projection: BlueprintSkillProjection): DesignAuthorityFinding[] {
+  const diagnosed: NonNullable<BlueprintSkillProjection['failures']> = projection.failures
+    ?? [{ codes: projection.codes ?? [], detail: projection.detail ?? '', locations: projection.locations ?? [] }];
+  return diagnosed.flatMap(failure => {
+    if (failure.candidateOwned) return [];
+    const codes = failure.codes.filter(code => (code.startsWith('authority_') || code === 'cu_architecture_impact_not_effective'
+      || code.startsWith('change_unit_runtime_') && code !== 'change_unit_runtime_vertical_role_missing' || code === 'change_unit_use_cases_required'
+      || code === 'change_unit_blueprint_reconciliation_required' || failure.locations.length > 0)
+      && classifyDesignAuthorityCodes([code]).artifacts.includes('blueprint'));
+    if (!codes.length) return [];
+    const verdict = classifyDesignAuthorityCodes(codes);
+    return [{ check: 'authoritative_content_aligned', codes, class: verdict.class, needs: verdict.needs, basis: failure.detail,
+      artifacts: [...new Set([blueprintId, ...failure.locations.map(location => location.blueprint_id)])]
+        .map(id => path.relative(projectRoot, componentBlueprintPath(projectRoot, id)).replace(/\\/g, '/')),
+      ...(failure.locations.length ? { locations: failure.locations } : {}) }];
+  });
+}
+
 /** Current unpublished content diagnostics through the same consumer; never an input binding or publication. */
 export function deriveBlueprintCandidateSkillInput(projectRoot: string, feature: string, frameworkRoot: string, kind: BlueprintProjectionKind,
-  candidate: { blueprint: BlueprintRecord; changeUnit: ChangeUnitArtifact; architecture?: ArchitectureDsl; constructionMapping?: ChangeUnitConstructionMapping }): BlueprintSkillProjection {
+  candidate: { blueprint: BlueprintRecord; changeUnit: ChangeUnitArtifact; architecture?: ArchitectureDsl; constructionMapping?: ChangeUnitConstructionMapping;
+    blueprintSource?: ReturnType<typeof loadCanonicalBlueprint> }): BlueprintSkillProjection {
   const readers = createIdentityNeutralDigestReaders();
   const canonicalPath = changeUnitPath(projectRoot, candidate.changeUnit.blueprint_id, candidate.changeUnit.change_unit_id);
   const bytes = Buffer.from(YAML.stringify(candidate.changeUnit));
   const originalUnit = fs.existsSync(canonicalPath) ? loadCanonicalChangeUnit(projectRoot, candidate.changeUnit.blueprint_id, candidate.changeUnit.change_unit_id)
     : { canonicalPath, bytes, artifactSha256: 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex'), changeUnit: candidate.changeUnit };
-  const originalBlueprint = loadCanonicalBlueprint(projectRoot, candidate.changeUnit.blueprint_id);
+  const originalBlueprint = candidate.blueprintSource ?? loadCanonicalBlueprint(projectRoot, candidate.changeUnit.blueprint_id);
   readers.loadChangeUnit = (root, blueprint, unit) => blueprint === candidate.changeUnit.blueprint_id && unit === candidate.changeUnit.change_unit_id
     ? { ...originalUnit, changeUnit: { ...candidate.changeUnit } } : loadCanonicalChangeUnit(root, blueprint, unit);
   readers.blueprint = (_root, value) => resolveBlueprintCandidateRefFromLoaded(originalBlueprint, candidate.blueprint, value);

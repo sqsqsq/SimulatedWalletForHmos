@@ -8,18 +8,12 @@
 
 | `next_action` | 你做什么 |
 |---|---|
-| `run_verifier_then_receipt`、`rerun_verifier_with_current_request` | 把 summary 的 `verifier_request` 整段交给原生阶段 verifier；它的回复**原样全文**写到 `verifier_report` 指向的文件，再跑 `check-receipt --phase <阶段> --feature <Feature id>` |
+| `run_verifier_then_receipt`、`rerun_verifier_with_current_request` | 按 summary 的 `NEXT:` 运行原生阶段独核（`harness-runner.ts --execute-verifier --phase <阶段> --feature <Feature id>`），由原生执行器消费当前 `verifier_request` 并落盘完整报告，再按 `NEXT:` 跑 `check-receipt --phase <阶段> --feature <Feature id>`；缺模型或运输能力时保留待核与恢复条件，父作者不代写报告 |
 | `fill_receipt_then_sync_closure` | 当前审查证据已可复用，不重派：按 NEXT 跑 `check-receipt` 或 `harness-runner.ts --sync-closure` 收口 |
 | `fix_verifier_findings_then_rerun_harness` | 按下面的处置表修本职责必修项，再按 NEXT 重跑 harness，取新请求复验 |
 | `phase_closed_wait_user` | 本阶段已闭环；按「现在能不能完成」查当前处置，授权覆盖后续阶段时沿原生请求链继续 |
 
-请求与报告的路径都由 summary 给：不要自己拼 subject、不复用上一轮的文件名——
-拿错了 `check-receipt` 判 `report_missing`，退回沿用历史 PASS，表面闭环、实际没审。
-`check-receipt` 采纳回复并收口，回执与物证由它和原生收口生成，你不写 summary、回执或物证清单；
-之后读 summary 核 `verifier_subject_id` 与报告终态块对得上、`readiness_signals` 里没有 `semantic_not_reverified`。
-门禁核这份报告：格式不合、判据缺行重复或取值不合的回复不计结论，按 NEXT 重投同一份 request 拿完整回复。
-回复只原样落盘，不改结论、不补行；同一审查对象只认第一份合规回复（登记在报告目录的 `verifier.conclusions.json`），之后换了内容的回复被拒，材料改过才有新的请求与对象。回执是 harness 的只读投影，`check-receipt` 自己先生成再校验；
-要写备注写 `<阶段>/notes.md`。
+请求与报告路径均由 summary 与原生 `verifier.report_path` / `verifier.verdict` 给，不自拼 subject、不复用旧轮文件。`check-receipt` 校验并收口，回执与物证由原生生成，父作者不手写 summary 或回执，之后核 `verifier_subject_id` 匹配且 `readiness_signals` 无 `semantic_not_reverified`。格式不合或判据缺失按 `NEXT:` 重投同一 request；备注写 `<阶段>/notes.md`。
 
 阶段原生闭环、本轮工作做完后跑 `python doc/extensions/base/skills/story/scripts/core/usage.py --project-root . --feature <Feature id> --finalize --phase <阶段>`，返回 ok 才算记进 `doc/usage.json`；只有原生有效闭环才收尾，失败按它报的原因处理后重跑同一条。
 

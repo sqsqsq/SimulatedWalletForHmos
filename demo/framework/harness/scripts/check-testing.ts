@@ -2,6 +2,7 @@ import { adoptInstallMetadataForExecutionReuse } from '../../profiles/hmos-app/h
 import { resolveManagedGoalInvocation, effectiveForceDevice } from './utils/managed-goal-invocation';
 import { executeCheck } from './utils/check-execution';
 import { resolveArtifactContent } from './utils/artifact-content';
+import { resolveContractFileReferences } from './utils/contract-reference-closure';
 import { DEVICE_SETUP_GUIDANCE, type DeviceSetupObservation } from './utils/device-unlock-helper';
 // ============================================================================
 // Testing 阶段脚本 Harness — check-testing.ts
@@ -43,13 +44,16 @@ import { projectAxisRequiredForRelease } from './utils/quality-axes';
 import { detectRepoLayout } from '../repo-layout';
 import {
   resolveFeatureArtifact,
+  featureDeviceTestPaths,
+  HYLYRE_DERIVED_PLAN_FILENAME,
   relFeatureArtifact,
   relFeatureFile,
+  featureFilePath,
   featurePhaseReportsDir,
   receiptDirPath,
   resolveHylyreToolConfig,
 } from '../config';
-import { extractTopPlanTestCasesForDeriveHint, buildCanonicalDeriveHintPayload, sameDeriveHintInputs, writeCanonicalDeriveHint } from './utils/test-plan-derive-hint';
+import { extractTopPlanTestCasesForDeriveHint, buildCanonicalDeriveHintPayload, writeCanonicalDeriveHint, compareDerivedPlanTcTable, compareDeriveHintSource, type TcFreshnessBaseline, type DerivePlanDifference } from './utils/test-plan-derive-hint';
 import {
   extractDerivedPlanCases,
   extractTcIdsFromPlanTable,
@@ -59,6 +63,7 @@ import {
   loadExplicitSkipTcIds,
   lintDerivedHylyrePlanSteps,
   lintHylyrePlanStepRules,
+  lintDeviceDataReadiness,
   prepareFreshHylyreRunDir,
   type NavLintViolation,
   type StepLintViolation,
@@ -75,7 +80,6 @@ import {
   getColumnValues,
   extractMetadata,
   extractDeclaredVerdict,
-  MdTable,
 } from './utils/markdown-parser';
 import {
   isCapabilitySkipped,
@@ -179,6 +183,7 @@ import { normalizeDeviceTestCases } from './utils/device-test-case-kernel';
 import {
   loadVisualDiffNavConfig,
   loadVisualDiffNavConfigV2,
+  visualDiffNavConfigPath,
   resolveIdentityForTargets,
   toLegacyNavConfig,
   validateNavConfig,
@@ -219,6 +224,7 @@ import {
   evaluateP0SemanticCoverage,
   isCapabilityAbsenceCheck,
   resolveP0DeviceObligations,
+  resolveCheckpointAction,
   loadAcceptanceFlowsDoc,
   parsePlanTcEntries,
 } from './utils/p0-semantic-gates';
@@ -237,9 +243,10 @@ import { injectP0IdentityAssertions } from './utils/p0-identity-injection';
 import { buildCanonicalSelectorIndex, type CanonicalSelectorIndex } from './utils/planned-step-normalizer';
 import { evaluateFailureBoundary, resolveArtifact } from './utils/hylyre-artifact-resolution';
 import {
-  parseRecordedNativeBinding,
+  validateRecordedNativeTraceArtifactBinding,
   validateNativeTraceArtifactBinding,
 } from './utils/native-trace-binding';
+import { isRecordedDeviceBuildResult } from './utils/testing-report-reconcile';
 import {
   evaluateHylyreNativeEvidenceGate,
   parseHylyreTrace,
@@ -2183,7 +2190,7 @@ function collectReportOnlyDerivedPlanStaticIssues(
   // 标题、措辞、版本号的改动不得触发重派生/跑机。
   void derivedPath;
 
-  const staticPlanGates = collectDeviceTestStaticPlanGates(ctx, pick.selected.content, topRaw);
+  const staticPlanGates = collectDeviceTestStaticPlanGates(ctx, pick.selected.content, topRaw, channelDecl.hylyre_tc_ids);
   const stepBlockers = staticPlanGates.stepLint.violations.filter(v => v.severity === 'BLOCKER');
   if (stepBlockers.length > 0) {
     issues.push(...stepBlockers.map(v => `[${v.rule_id}] ${v.tc_id}: ${v.message}`));
@@ -2341,31 +2348,12 @@ function checkReportReconcileOnlyPipeline(
       readyRecord.value,
       releaseManifestVersion,
     );
-    const recordedBinding = parseRecordedNativeBinding(run.value?.artifact_binding);
-    const bindingMissing = [
-      'test_plan_path', 'test_plan_sha256', 'derived_plan_path',
-      'derived_plan_sha256', 'trace_path', 'trace_sha256',
-    ].filter(key => !recordedBinding?.[key as keyof DeviceTestArtifactBinding]);
-    const topPlanPath = resolveFeatureArtifact(ctx.projectRoot, ctx.feature, 'test-plan.md').actualPath;
-    const derivedPlanPath = recordedBinding?.derived_plan_path
-      ?? path.join(path.dirname(tracePath ?? reportsDir), 'test-plan.hylyre.md');
-    const binding = validateNativeTraceArtifactBinding({
+    const binding = validateRecordedNativeTraceArtifactBinding({
       trace,
       expectedFeature: ctx.feature,
       tracePath: tracePath ?? path.join(reportsDir, 'trace.json'),
-      testPlanPath: topPlanPath,
-      derivedPlanPath,
-      expectedTestPlanPath: recordedBinding?.test_plan_path,
-      expectedDerivedPlanPath: recordedBinding?.derived_plan_path,
-      expectedTracePath: recordedBinding?.trace_path,
-      expectedTestPlanSha256: recordedBinding?.test_plan_sha256,
-      expectedDerivedPlanSha256: recordedBinding?.derived_plan_sha256,
-      expectedTraceSha256: recordedBinding?.trace_sha256,
-    });
-    if (bindingMissing.length > 0) {
-      binding.reasons.push(`device-test-run.meta.json 缺 native artifact_binding 字段：${bindingMissing.join(', ')}`);
-      binding.ok = false;
-    }
+      testPlanPath: resolveFeatureArtifact(ctx.projectRoot, ctx.feature, 'test-plan.md').actualPath,
+    }, run.value?.artifact_binding);
     if (binding.ok && binding.binding) holder.nativeArtifactBinding = binding.binding;
     if (!binding.ok) {
       issues.push(...binding.reasons.map(reason => `native artifact binding：${reason}`));
@@ -2405,13 +2393,7 @@ function checkReportReconcileOnlyPipeline(
   const runRecord = run.value;
   const buildHapPath = recordedPathForProject(ctx.projectRoot, buildRecord?.hapPath);
   const installHapPath = recordedPathForProject(ctx.projectRoot, installRecord?.hapPath);
-  const buildValid = buildSkipped || Boolean(
-    buildRecord &&
-    typeof buildRecord.hapPath === 'string' &&
-    buildRecord.hapPath.trim() &&
-    typeof buildRecord.reused === 'boolean' &&
-    buildRecord.hvigorExitCode === 0,
-  );
+  const buildValid = buildSkipped || isRecordedDeviceBuildResult(buildRecord);
   if (!buildValid) {
     issues.push(`缺失或无效的 ${path.basename(buildPath)}${build.error ? `（${build.error}）` : ''}`);
   }
@@ -3641,8 +3623,10 @@ function checkHylyreFailureRouting(
   };
   });
   const subject = ctx.factsContext?.subject;
+  const retestInputs = new Set<string>();
   const retests = readPendingTestingRetests({ projectRoot: ctx.projectRoot, feature: ctx.feature, frameworkRoot: ctx.frameworkRoot,
-    runId: subject && 'run_id' in subject ? subject.run_id : undefined,
+    onCovered: files => files.forEach(file => retestInputs.add(path.relative(ctx.projectRoot, path.resolve(ctx.projectRoot, file)).replace(/\\/g, '/'))),
+    runId: subject && 'run_id' in subject ? subject.run_id : process.env.MAISON_GOAL_RUN_ID?.trim(),
     currentHapSha256: resolveCurrentHapSha256Full(ctx.projectRoot, featurePhaseReportsDir(ctx.projectRoot, ctx.feature, 'testing', ctx.frameworkRoot)) });
   for (const finding of retests) {
     const id = `testing_failure_routing_${failureRouteSlug(finding.route.caseId, finding.route.stepIndex)}`;
@@ -3650,7 +3634,7 @@ function checkHylyreFailureRouting(
     routeResults.push({ id, category: 'structure', description: '原失败行为的适用复验', severity: 'BLOCKER', status: 'FAIL',
       failure_kind: 'plan_contract', repair_owner: 'testing', coding_candidate: false,
       details: `${finding.route.caseId} step ${finding.route.stepIndex} 原失败尚无等价修复后证据：${finding.route.reason}；原触发与预期=${finding.behavior}`,
-      structured: { repair_evidence: { trace_path: path.relative(ctx.projectRoot, finding.tracePath).replace(/\\/g, '/'),
+      structured: { pending_testing_retest: true, repair_evidence: { trace_path: path.relative(ctx.projectRoot, finding.tracePath).replace(/\\/g, '/'),
         case_id: finding.route.caseId, step_index: finding.route.stepIndex,
         derived_plan_path: path.relative(ctx.projectRoot, finding.derivedPlanPath).replace(/\\/g, '/') } },
       suggestion: '保留原失败；按当前适用验收重建覆盖原触发与预期的等价复验，可换编号。当前构建的真实通过原件可关闭；删除/跳过/纯UT声明/同名异断言均不足。' });
@@ -3670,7 +3654,13 @@ function checkHylyreFailureRouting(
     details: `${item.caseId} step ${item.stepIndex}：${item.reason}`,
     suggestion: '这是未尝试的机器阻塞，不产生 failure route 也不投 coding；按能力/工具链处置。',
   }));
-  return [...routeResults, ...dispositionResults];
+  const qualifiedRetest: CheckResult[] = retestInputs.size ? [{
+    id: 'testing_failure_routing_protocol', category: 'structure', severity: 'MINOR', status: 'PASS',
+    description: '旧失败的适用复验已按原件核对',
+    details: '适用复验的原始与当前证据已绑定本次检查。',
+    structured: { source_attempt_dependencies: [...retestInputs].map(file => ({ path: file })) },
+  }] : [];
+  return [...routeResults, ...dispositionResults, ...qualifiedRetest];
 }
 
 function checkHylyreRuntimeSelectorGate(
@@ -3887,6 +3877,7 @@ type DerivePlanDiagnostics = {
     | 'no_derived'
     | 'incomplete'
     | 'stale'
+    | 'runtime_inputs_unavailable'
     | 'extra_in_derived'
     | 'invalid_derived_steps'
     | 'invalid_derived_step_rules';
@@ -3900,6 +3891,8 @@ type DerivePlanDiagnostics = {
   source_plan_mtime_iso?: string;
   selected_derived_mtime_iso?: string;
   lint_violations?: Array<NavLintViolation | StepLintViolation>;
+  difference?: DerivePlanDifference;
+  identity_gaps?: ReturnType<typeof runP0IdentityInjection>['gaps'];
 };
 
 function absToProjectRel(projectRoot: string, abs: string): string {
@@ -3910,10 +3903,10 @@ function absToProjectRel(projectRoot: string, abs: string): string {
  * 派生计划缺失或不满足 SSOT 覆盖时写入 JSON，供 agent 生成/补齐 test-plan.hylyre.md。
  * @returns 绝对路径；写盘失败时返回 null
  */
-function writeDeriveHintFromPlanJson(ctx: CheckContext): string | null {
+function writeDeriveHintFromPlanJson(ctx: CheckContext, current?: ReturnType<typeof buildCanonicalDeriveHintPayload>): string | null {
   try {
     const hintPath = path.join(featurePhaseReportsDir(ctx.projectRoot, ctx.feature, ctx.phase, ctx.frameworkRoot), 'derive-hint-from-plan.json');
-    writeCanonicalDeriveHint(hintPath, buildCanonicalDeriveHintPayload(ctx.projectRoot, ctx.feature));
+    writeCanonicalDeriveHint(hintPath, current ?? buildCanonicalDeriveHintPayload(ctx.projectRoot, ctx.feature));
     return hintPath;
   } catch {
     return null;
@@ -3945,73 +3938,13 @@ function loadExecutionChannelDeclaration(
   return evaluateExecutionChannelDeclaration(raw, opts);
 }
 
-/**
- * 派生计划是否落后于顶层 TC 表。共同字段直接对账；会被翻译成 Hylyre JSON 的「测试步骤」
- * 则与既有 derive-hint-from-plan.json 的源 TC 快照对账，不新增文件/manifest。
- */
-interface TcFreshnessBaseline {
-  test_cases?: ReturnType<typeof extractTopPlanTestCasesForDeriveHint>;
-}
-
 export function derivedPlanStaleByTcTable(
   topRaw: string,
   derivedContent: string,
   baseline?: TcFreshnessBaseline | null,
   derivedAfterHint = true,
 ): boolean {
-  const topSection = getSectionContent(topRaw, '测试用例');
-  const derivedSection = getSectionContent(derivedContent, '测试用例清单') ?? getSectionContent(derivedContent, '测试用例');
-  const topTables = topSection ? extractTables(topSection) : [];
-  const derivedTables = derivedSection ? extractTables(derivedSection) : [];
-  if (topTables.length === 0) return false;
-  if (derivedTables.length === 0) return true;
-  const norm = (s: string): string => s.replace(/\s+/g, ' ').trim();
-  const hasColumns = (table: MdTable, groups: string[][]): boolean =>
-    groups.every(group => group.some(key => table.headers.some(header => header.includes(key))));
-  const sharedColumns = [
-    ['用例编号', '编号'], ['用例名称', '名称'], ['前置条件'], ['测试步骤', '步骤'],
-    ['预期结果'], ['优先级'], ['关联 AC', '关联验收标准', '关联'],
-  ];
-  if (!hasColumns(topTables[0], [...sharedColumns, ['执行通道', 'execution_channel']]) || !hasColumns(derivedTables[0], sharedColumns)) {
-    return true;
-  }
-
-  const top = new Map(extractTopPlanTestCasesForDeriveHint(topRaw).map(row => [row.tc_id, row]));
-  const derived = new Map(extractDerivedPlanCases(derivedContent).map(row => [row.tc_id, row]));
-  for (const [id, topRow] of top) {
-    const derivedRow = derived.get(id);
-    if (!derivedRow) continue; // TC 集合增删由 coverage gate 判
-    const common = [
-      [topRow.name, derivedRow.name],
-      [topRow.precondition, derivedRow.precondition],
-      [topRow.expected, derivedRow.expected],
-      [topRow.priority.toUpperCase(), derivedRow.priority.toUpperCase()],
-      [topRow.ac_ref.toUpperCase(), derivedRow.ac_ref.toUpperCase()],
-    ];
-    if (common.some(([a, b]) => norm(a) !== norm(b))) return true;
-  }
-
-  const source = baseline?.test_cases;
-  if (!Array.isArray(source)) return true; // 步骤已被翻译，缺源 TC 快照就无法比较，fail stale
-  if (!derivedAfterHint) return true; // hint 可刷新，但旧派生不能凭刷新 hint 被洗绿
-  const sourceFields = ['tc_id', 'name', 'precondition', 'steps_natural_language', 'expected', 'priority', 'ac_ref', 'execution_channel'] as const;
-  if (source.some(row => !row || sourceFields.some(key => typeof row[key] !== 'string'))) return true;
-  const sourceById = new Map(source.map(row => [row.tc_id.toUpperCase(), row]));
-  for (const [id, topRow] of top) {
-    const prior = sourceById.get(id);
-    if (!prior) continue; // TC 集合增删由 coverage gate 判
-    const behavior = [
-      [topRow.name, prior.name],
-      [topRow.precondition, prior.precondition],
-      [topRow.steps_natural_language, prior.steps_natural_language],
-      [topRow.expected, prior.expected],
-      [topRow.priority.toUpperCase(), prior.priority.toUpperCase()],
-      [topRow.ac_ref.toUpperCase(), prior.ac_ref.toUpperCase()],
-      [topRow.execution_channel.toLowerCase(), prior.execution_channel.toLowerCase()],
-    ];
-    if (behavior.some(([a, b]) => norm(a) !== norm(b))) return true;
-  }
-  return false;
+  return compareDerivedPlanTcTable(topRaw, derivedContent, baseline, derivedAfterHint) !== null;
 }
 
 /** plan 07a41ec6 T3：feature ui-spec 的 canonical 索引（无 ui-spec 时 by_text 不能映射身份，只认 by_id 字面）。 */
@@ -4083,7 +4016,8 @@ function collectAcceptanceActionBindings(ctx: CheckContext): AcceptanceActionBin
   const doc = loadAcceptanceFlowsDoc(ctx.projectRoot, ctx.feature, ctx.resolvedInputs ? ctx.featureSpec.acceptance ?? null : undefined);
   if (!doc) return [];
   return doc.criteria.flatMap(ac => {
-    const target = ac.checkpoint?.action?.target_element_id;
+    const action = resolveCheckpointAction(ac.checkpoint?.action);
+    const target = action?.kind === 'target' ? action.target : undefined;
     return typeof ac.id === 'string' && ac.id.trim() && typeof target === 'string' && target.trim()
       ? [{ ac_id: ac.id.trim(), target_element_id: target.trim() }]
       : [];
@@ -4094,6 +4028,7 @@ function collectDeviceTestStaticPlanGates(
   ctx: CheckContext,
   derivedContent: string,
   topPlanRaw: string,
+  hylyreTcIds: readonly string[],
 ): {
   stepLint: ReturnType<typeof lintHylyrePlanStepRules>;
   selectorWarnings: ReturnType<typeof lintDerivedPlanSelectorContract>;
@@ -4110,6 +4045,9 @@ function collectDeviceTestStaticPlanGates(
       })
     : [];
   const topCases = extractTopPlanTestCasesForDeriveHint(topPlanRaw);
+  const dataReadiness = lintDeviceDataReadiness(topPlanRaw, derivedContent, hylyreTcIds);
+  stepLint.violations.push(...dataReadiness);
+  stepLint.ok = stepLint.ok && dataReadiness.length === 0;
   const navLint = lintDerivedHylyrePlanSteps(derivedContent, topCases);
   return { stepLint, selectorWarnings, navLint };
 }
@@ -4159,6 +4097,27 @@ function goldenContractIdentity(projectRoot: string): string {
   return sha256File(path.isAbsolute(raw) ? raw : path.resolve(projectRoot, raw))?.slice(0, 16) ?? 'none';
 }
 
+function missingDeviceDerivedPlan(ctx: CheckContext, reportsBase: string, topRaw: string,
+  topStat: fs.Stats | null, rejectedPaths: readonly string[]): CheckResult {
+  const hintPath = writeDeriveHintFromPlanJson(ctx);
+  const channels = loadExecutionChannelDeclaration(ctx, topRaw);
+  const topIds = extractTcIdsFromPlanTable(topRaw);
+  const hintLine = hintPath
+    ? `派生输入基线：${hintPath}；最新覆盖与路径诊断见本 check 的 structured.derive_hint。`
+    : '未能写入 derive-hint-from-plan.json（检查 testing/reports 目录写权限）。';
+  return {
+    id: 'device_test_run', category: 'structure', description: ruleDesc(ctx, 'structure_checks', 'device_test_run'),
+    severity: 'BLOCKER', status: 'FAIL', repair_owner: 'testing',
+    structured: { derive_hint: {
+      coverage_reason: 'no_derived', top_tc_ids: topIds, derived_tc_ids: [],
+      missing_tc_ids: channels.channels_resolved ? channels.hylyre_tc_ids : topIds,
+      extra_tc_ids: [], selected_derived_path: null, rejected_placeholder_paths: rejectedPaths,
+      source_plan_mtime_iso: topStat?.mtime.toISOString(),
+    } },
+    details: `未找到有效的 Hylyre 派生测试计划（已排除烟测占位；期望路径形如 ${path.join(reportsBase, '<timestamp>', 'hylyre')}）。请按 device-testing Step 4.5 落盘 test-plan.hylyre.md 后重试。\n${hintLine}`,
+  };
+}
+
 async function checkDeviceTestRunGate(
   ctx: CheckContext,
   hapHolder: DeviceTestPipelineHolder,
@@ -4193,48 +4152,26 @@ async function checkDeviceTestRunGate(
       ];
     }
 
-    const reportsBase = featurePhaseReportsDir(ctx.projectRoot, ctx.feature, ctx.phase, ctx.frameworkRoot);
-    const expectedDir = path.join(reportsBase, '<timestamp>', 'hylyre');
-    const topResolved = resolveFeatureArtifact(ctx.projectRoot, ctx.feature, 'test-plan.md');
+    const { reportsDir: reportsBase, topPlan: topResolved } = featureDeviceTestPaths(ctx.projectRoot, ctx.feature, ctx.frameworkRoot);
     const topPath = topResolved.actualPath;
     const topRaw = fs.existsSync(topPath) ? fs.readFileSync(topPath, 'utf-8') : '';
     const topIds = extractTcIdsFromPlanTable(topRaw);
     const topStat = fs.existsSync(topPath) ? fs.statSync(topPath) : null;
     const topPlanSha256AtStart = fs.existsSync(topPath) ? sha256File(topPath) : null;
-
     const pick = selectBestNonPlaceholderDerivedPlan(reportsBase);
     const rejectedRel = pick.rejectedPlaceholders.map(p => absToProjectRel(ctx.projectRoot, p));
 
     if (!pick.selected) {
-      const hintPath = writeDeriveHintFromPlanJson(ctx);
-      const hintLine = hintPath
-        ? `派生输入基线：${hintPath}；最新覆盖与路径诊断见本 check 的 structured.derive_hint。`
-        : '未能写入 derive-hint-from-plan.json（检查 testing/reports 目录写权限）。';
-      return [
-        {
-          id,
-          category: 'structure',
-          description: desc,
-          severity: 'BLOCKER',
-          status: 'FAIL',
-          structured: { derive_hint: {
-            coverage_reason: 'no_derived', top_tc_ids: topIds, derived_tc_ids: [],
-            missing_tc_ids: topIds, extra_tc_ids: [], selected_derived_path: null,
-            rejected_placeholder_paths: rejectedRel,
-            source_plan_mtime_iso: topStat ? new Date(topStat.mtimeMs).toISOString() : undefined,
-          } },
-          details: `未找到有效的 Hylyre 派生测试计划（已排除烟测占位；期望路径形如 ${expectedDir}）。请按 device-testing Step 4.5 落盘 test-plan.hylyre.md 后重试。\n${hintLine}`,
-        },
-      ];
+      return [missingDeviceDerivedPlan(ctx, reportsBase, topRaw, topStat, rejectedRel)];
     }
 
+    const runChannelDecl = loadExecutionChannelDeclaration(ctx, topRaw);
     const derivedPath = pick.selected.hylyrePath;
     const derivedContent = pick.selected.content;
     const explicitSkips = loadExplicitSkipTcIds(derivedPath, derivedContent);
     const derivedIds = extractTcIdsFromPlanTable(derivedContent);
     // plan a6c4e9f2 T3：顶层已声明通道时，派生集合必须**恰好等于** channel=hylyre 集合；
     // explicit skip 不再减除缺口（派生器没有 skip 决策权），且新正式派生不得再产出 skip。
-    const runChannelDecl = loadExecutionChannelDeclaration(ctx, topRaw);
     // 只有声明**整体闭合**才按通道口径对账；部分缺值/非法/重复时上游已 SKIP 掉整段设备
     // 流水线，这里保持 legacy 口径仅为不产生第二套矛盾判定。
     const cov = runChannelDecl.channels_resolved
@@ -4282,9 +4219,6 @@ async function checkDeviceTestRunGate(
       tcBaseline = null;
     }
     // 新鲜度按 TC 行行为内容对账；标题/说明/版本等表外散文不参与。
-    const stale = derivedPlanStaleByTcTable(topRaw, derivedContent, tcBaseline, derivedAfterHint) ||
-      !sameDeriveHintInputs(tcBaseline, buildCanonicalDeriveHintPayload(ctx.projectRoot, ctx.feature, topRaw));
-
     const hintBase: DerivePlanDiagnostics = {
       top_tc_ids: topIds,
       derived_tc_ids: derivedIds,
@@ -4328,8 +4262,11 @@ async function checkDeviceTestRunGate(
       ];
     }
 
-    if (stale) {
-      const hintPath = writeDeriveHintFromPlanJson(ctx);
+    const rowDifference = compareDerivedPlanTcTable(topRaw, derivedContent, tcBaseline, derivedAfterHint);
+    const canonicalHint = rowDifference ? undefined : buildCanonicalDeriveHintPayload(ctx.projectRoot, ctx.feature, topRaw);
+    const difference = rowDifference ?? compareDeriveHintSource(tcBaseline, canonicalHint);
+    if (difference) {
+      const hintPath = writeDeriveHintFromPlanJson(ctx, canonicalHint);
       const hintLine = hintPath ? `派生输入基线见 ${hintPath}；最新完整诊断见 structured.derive_hint。` : '';
       return [
         {
@@ -4338,8 +4275,8 @@ async function checkDeviceTestRunGate(
           description: desc,
           severity: 'BLOCKER',
           status: 'FAIL',
-          structured: { derive_hint: { ...hintBase, coverage_reason: 'stale' } },
-          details: `派生计划与顶层 test-plan.md 的 TC 行行为字段不一致，或关键列/源 TC 快照无法比较。请按最新 hint 重新派生后重试。\n${hintLine}`,
+          structured: { derive_hint: { ...hintBase, coverage_reason: 'stale', difference } },
+          details: `派生输入差异 ${difference.tc_id ?? ''} ${difference.field}（${difference.kind}）：顶层=${JSON.stringify(difference.top)}；已选派生=${JSON.stringify(difference.derived)}。按最新 hint 修正有差异的行。\n${hintLine}`,
         },
       ];
     }
@@ -4347,11 +4284,11 @@ async function checkDeviceTestRunGate(
     // t7b（plan e6a3c9f4）：STEP 级静态门禁接入标准派生计划路径（与即席同强度）——
     // 非法根键/选择器形状/wait 误用在门禁层秒级拦下，不再只在真机执行时炸。
     // Static lint/selector/navigation facts are isolated from the runtime holder.
-    const staticPlanGates = collectDeviceTestStaticPlanGates(ctx, derivedContent, topRaw);
+    const staticPlanGates = collectDeviceTestStaticPlanGates(ctx, derivedContent, topRaw, runChannelDecl.hylyre_tc_ids);
     const { stepLint, selectorWarnings, navLint } = staticPlanGates;
     const stepBlockers = stepLint.violations.filter(v => v.severity === 'BLOCKER');
     if (stepBlockers.length > 0) {
-      const hintPath = writeDeriveHintFromPlanJson(ctx);
+      const hintPath = writeDeriveHintFromPlanJson(ctx, canonicalHint);
       const lines = stepBlockers.slice(0, 12).map(
         v => `  - [${v.rule_id}] ${v.tc_id}: ${v.message}${v.suggested_fix ? `（建议：${v.suggested_fix}）` : ''}`,
       );
@@ -4365,7 +4302,7 @@ async function checkDeviceTestRunGate(
           status: 'FAIL',
           structured: { derive_hint: { ...hintBase, coverage_reason: 'invalid_derived_step_rules', lint_violations: stepBlockers } },
           details: [
-            `派生 Hylyre 计划未通过步骤级静态门禁（${stepBlockers.length} 处，当前 lint 支持的规则集 STEP-001~007）：`,
+            `派生 Hylyre 计划未通过步骤级静态门禁（${stepBlockers.length} 处）：`,
             ...lines,
             stepBlockers.length > 12 ? `  …等共 ${stepBlockers.length} 处` : '',
             hintLine,
@@ -4429,6 +4366,15 @@ async function checkDeviceTestRunGate(
     // Static plan facts are independent of build/install/run. Keep this after all
     // static SSOT/lint/selector/nav checks so an install failure cannot hide an
     // already-invalid derived plan behind a whole-gate SKIP.
+    const injectionPreview = runP0IdentityInjection(ctx, derivedContent, topRaw);
+    if (injectionPreview.gaps.length > 0) {
+      return [{ id, category: 'structure', description: desc,
+        severity: 'BLOCKER', status: 'FAIL', failure_kind: 'plan_contract',
+        details: injectionPreview.gaps.map(gap => gap.message).join('\n'),
+        suggestion: '按所列 TC 和验收 ID 修正派生计划中的触发动作、起始屏断言或 selector 绑定，然后重新运行 testing 预检。',
+        structured: { derive_hint: { ...hintBase, coverage_reason: 'invalid_derived_steps', identity_gaps: injectionPreview.gaps } },
+      }];
+    }
     if (!hapHolder.installPassed && !hapHolder.installPending) {
       return [
         {
@@ -4438,7 +4384,8 @@ async function checkDeviceTestRunGate(
           severity: 'BLOCKER',
           status: 'SKIP',
           details: 'device_test.install 未 PASS（或未执行成功），跳过真机自动化执行；静态派生计划已独立校验。',
-          structured: { derive_hint: hintBase },
+          structured: { derive_hint: { ...hintBase, coverage_reason: 'runtime_inputs_unavailable',
+            difference: { kind: 'runtime_inputs', field: 'HAP install', top: '当前构建通过装机或完成有效复用', derived: '当前未通过装机' } } },
         },
       ];
     }
@@ -4474,9 +4421,9 @@ async function checkDeviceTestRunGate(
     // of the legacy runtime telemetry bridge. Only an old provider may enter
     // the bounded bridge path; native 0.4.0 must never be monkey-patched.
     const acceptanceFlows = loadAcceptanceFlowsDoc(ctx.projectRoot, ctx.feature, ctx.resolvedInputs ? ctx.featureSpec.acceptance ?? null : undefined);
-    const runtimeEvidenceRequired = Boolean(
-      resolveP0DeviceObligations(ctx.projectRoot, ctx.feature, acceptanceFlows).device.length > 0,
-    );
+    const obligations = resolveP0DeviceObligations(ctx.projectRoot, ctx.feature, acceptanceFlows);
+    const runtimeEvidenceRequired = obligations.device.length > 0;
+    const nativeReturnRequired = obligations.checkpoints.some(ac => resolveCheckpointAction(ac.checkpoint?.action)?.kind === 'back');
     if (runtimeEvidenceRequired) {
       let resolvedCapability: HylyreEvidenceCapability;
       try {
@@ -4495,7 +4442,7 @@ async function checkDeviceTestRunGate(
         };
       }
       hapHolder.hylyreEvidenceCapability = resolvedCapability;
-      if (resolvedCapability.mode === 'unsupported') {
+      if (resolvedCapability.mode === 'unsupported' || nativeReturnRequired && !resolvedCapability.native) {
         return [{
           id,
           category: 'structure',
@@ -4505,7 +4452,8 @@ async function checkDeviceTestRunGate(
           blocking_class: 'externalBlocked',
           failure_kind: 'capability_missing',
           details:
-            '【DEFERRED_CAPABILITY_MISSING】当前 device_test.run provider/profile 不支持 native CaseResult.steps[] 或受支持的 legacy bridge；' +
+            (nativeReturnRequired ? '【DEFERRED_CAPABILITY_MISSING】系统/边缘返回需要 native CaseResult.steps[]；'
+              : '【DEFERRED_CAPABILITY_MISSING】当前 device_test.run provider/profile 不支持 native CaseResult.steps[] 或受支持的 legacy bridge；') +
             `未启动真机内容执行。${resolvedCapability.reason}`,
           suggestion: '升级 Hylyre 至 native 最低版本并确认 ready meta 版本链一致后重跑 testing。',
         }];
@@ -4526,7 +4474,6 @@ async function checkDeviceTestRunGate(
     const coldRestartEnv = process.env.HARNESS_DEVICE_TEST_COLD_RESTART?.trim();
     const coldRestart =
       coldRestartEnv === '1' ? true : coldRestartEnv === '0' ? false : hylyreCfg.cold_restart_before_run;
-    const injectionPreview = runP0IdentityInjection(ctx, fs.readFileSync(path.resolve(derivedPath), 'utf-8'), topRaw);
     const deviceIdentity = resolveExecutionDeviceIdentity();
     const executionKeyInputs: ExecutionKeyInputs = {
       hap_sha256_full: hapHolder.installPending && hapHolder.hapPath ? computeHapSha256Full(hapHolder.hapPath) : hapHolder.hapSha256Full,
@@ -4630,7 +4577,7 @@ async function checkDeviceTestRunGate(
       }
       const adopted = reusable ?? failedInvocation!;
       hylyreOutDir = adopted.runDir;
-      runPlanPath = path.join(hylyreOutDir, 'test-plan.hylyre.md');
+      runPlanPath = path.join(hylyreOutDir, HYLYRE_DERIVED_PLAN_FILENAME);
       derivedPlanSha256AtStart = sha256File(runPlanPath);
       run = failedInvocation ? frozenFailure! : {
         executed: true,
@@ -4672,6 +4619,7 @@ async function checkDeviceTestRunGate(
       const freshRun = prepareFreshHylyreRunDir({
         reportsBase,
         sourceHylyrePlanAbsPath: path.resolve(derivedPath),
+        expectedSourceContent: derivedContent,
       });
       if (!freshRun.ok) {
         return [
@@ -5139,6 +5087,8 @@ export function runDeviceVisualDiffCapture(
           ? `缺固化 nav 配置：${navTargetIds.length} 个目标屏（P0 ∪ golden 显式目标，含 forbidden 负向屏）须按屏导航到位采集（≥2 屏另防多屏截同一帧）`
           : null);
   if (navGateError) {
+    const navPath = visualDiffNavConfigPath(ctx.projectRoot, ctx.feature);
+    const legacyNav = featureFilePath(ctx.projectRoot, ctx.feature, 'testing/visual-diff-nav.json');
     return [
       {
         id,
@@ -5146,8 +5096,13 @@ export function runDeviceVisualDiffCapture(
         description: 'device_test.run 后 visual_diff 自动截图与骨架采集',
         severity: 'BLOCKER',
         status: 'FAIL',
+        ...(goldenGateErrors.length ? {} : {
+          repair_owner: 'testing',
+          affected_files: [absToProjectRel(ctx.projectRoot, navPath)],
+        }),
         details: `【nav 配置门禁·完备性（档位无关）】${navGateError}\n不静默裸采（防多屏截同一帧）；补齐 device-testing/visual-diff-nav.json（key=屏标识含 overlay、value=touch/wait_for/back 到达步骤）后重跑。真到不了的屏用 unreachable 显式登记（仅限外部阻塞枚举+绑定失败证据），任一 P0 unreachable → run 封顶非成功状态。`,
-        suggestion: '为每个 P0/target 屏（含 overlay）写固化到达步骤；页面结构无变化则复用、不需重生成。',
+        suggestion: '为每个 P0/target 屏（含 overlay）写固化到达步骤。'
+          + (fs.existsSync(legacyNav) ? '旧 testing/visual-diff-nav.json 可作输入；核对屏集与实际导航后在正式路径交回。' : ''),
       },
     ];
   }
@@ -5812,7 +5767,9 @@ export function checkUiEntryCoverage(ctx: CheckContext): CheckResult[] {
     ? buildAcceptanceIdPriorityMap(acceptance)
     : new Map<string, string>();
   const entryPriorities = buildEntryUiPriorityMap(spec, acPriorityMap);
-  const cov = evaluateUiEntryCoverage(spec, pick.selected.content, entryPriorities);
+  const refs = ctx.featureSpec.contracts && resolveContractFileReferences(ctx.projectRoot, ctx.featureSpec.contracts);
+  const sourceFiles = refs ? [...new Set([...refs.planned_files, ...refs.references.map(ref => ref.path)])] : [];
+  const cov = evaluateUiEntryCoverage(spec, pick.selected.content, entryPriorities, { projectRoot: ctx.projectRoot, files: sourceFiles });
 
   const results: CheckResult[] = [];
 
@@ -6135,6 +6092,8 @@ const checker: PhaseChecker = {
         description: '测试计划和测试报告都不存在',
         severity: 'BLOCKER',
         status: 'FAIL',
+        repair_owner: 'testing',
+        affected_files: [relFeatureArtifact(ctx.projectRoot, ctx.feature, 'test-plan.md')],
         details: `未找到 ${relFeatureArtifact(ctx.projectRoot, ctx.feature, 'test-plan.md')} 和 ${relFeatureArtifact(ctx.projectRoot, ctx.feature, 'test-report.md')}。测试阶段至少需要测试计划。`,
         suggestion: '请先运行 device-testing 生成测试计划。',
       };
@@ -6179,7 +6138,9 @@ const checker: PhaseChecker = {
     // 契约错误会在烧掉一次真机 run 之后才被报出来，且期间只跑了合法子集，产出半份 trace。
     // decl.ok=false 时零设备动作，只产结构化 BLOCKER。
     results.push(...executeCheck(ctx, () => checkExecutionChannelDeclaration(ctx, plan), 'testing_execution_channel'));
-    results.push(...executeCheck(ctx, () => checkP0IdentityInjectionStatic(ctx, plan), 'p0_identity_injection'));
+    const identityResults = executeCheck(ctx, () => checkP0IdentityInjectionStatic(ctx, plan), 'p0_identity_injection');
+    results.push(...identityResults);
+    const identityBlocked = identityResults.find(r => isBlockingCheck(r));
     // R8：「TC 仅关联 unit 层 AC」同样是**计划契约错误**（这条 TC 不该存在于真机计划里），
     // 所以与通道声明并列前移到 build/install/device 之前裁决一次——跑完机再提示等于白烧一轮，
     // 而且 AI 会去改 UT / 改标 manual 绕路。分层结果只在这里算一次，后面不再重算。
@@ -6191,7 +6152,7 @@ const checker: PhaseChecker = {
     // 调用，因此照常完整重算——通道迁移的 BLOCKER 已由上面那条 check 独立记账，phase 仍然 FAIL，
     // 不需要顺手把只读重算也关掉（那会让历史 run 连诊断都跑不了）。
     const pipelinePlan = shouldRunDevicePipeline(
-      { ok: channelDeclaration.ok && !unitOnlyTcBlocked },
+      { ok: channelDeclaration.ok && !unitOnlyTcBlocked && !identityBlocked },
       Boolean(ctx.reportReconcileOnly),
     );
     const reportBeforeRebuild = pipelinePlan.reportOnly ? report : null;
@@ -6205,6 +6166,7 @@ const checker: PhaseChecker = {
         severity: 'BLOCKER',
         status: 'SKIP',
         details: [
+          ...(identityBlocked ? [identityBlocked.details] : []),
           ...(unitOnlyTcBlocked
             ? ['测试计划含仅关联 unit 层 AC 的用例，已在设备动作前停下（零设备调用）。\n' + unitOnlyTcBlocked.details]
             : []),
@@ -6213,7 +6175,9 @@ const checker: PhaseChecker = {
             : ['顶层 execution_channel 声明未闭合，已在任何 build/install/device 动作之前停下（零设备调用）。\n' +
                channelDeclaration.detail]),
         ].join('\n\n'),
-        suggestion: unitOnlyTcBlocked
+        ...(identityBlocked ? { structured: { derive_hint: { coverage_reason: 'invalid_derived_steps',
+          identity_gaps: (identityBlocked.structured as { gaps?: unknown } | undefined)?.gaps } } } : {}),
+        suggestion: identityBlocked ? identityBlocked.suggestion : unitOnlyTcBlocked
           ? '先按 plan_references_unit_layer_ac 保留原失败行为并修正覆盖去向；pure-unit 交 business-ut，实际 UI 关联适用验收后复验，再跑 testing。' +
             (channelDeclaration.ok ? '' : `同轮还须修好执行通道声明（${EXECUTION_CHANNEL_DOMAIN}）。`)
           : `先修好顶层 test-plan.md 的执行通道声明（${EXECUTION_CHANNEL_DOMAIN}）再跑 testing；harness 不按用例文字猜通道，也不会只跑"合法子集"。`,
@@ -6335,7 +6299,16 @@ const checker: PhaseChecker = {
     const visualBlock = { start: visualStart, end: results.length };
 
     if (pipelinePlan.reportOnly) {
-      results.push(...checkReportReconcileOnlyPipeline(ctx, deviceTestHapHolder, plan, report, reportBeforeRebuild));
+      const reports = featurePhaseReportsDir(ctx.projectRoot, ctx.feature, ctx.phase, ctx.frameworkRoot);
+      const derived = selectBestNonPlaceholderDerivedPlan(reports);
+      if (plan && channelDeclaration.ok && !unitOnlyTcBlocked && !derived.selected
+        && !isCapabilitySkipped(ctx.resolvedProfile, 'device_test.run') && !isCapabilitySkipped(ctx.resolvedProfile, 'device_test.install')) {
+        const topPath = resolveFeatureArtifact(ctx.projectRoot, ctx.feature, 'test-plan.md').actualPath;
+        results.push(missingDeviceDerivedPlan(ctx, reports, plan, fs.statSync(topPath, { throwIfNoEntry: false }) ?? null,
+          derived.rejectedPlaceholders.map(file => absToProjectRel(ctx.projectRoot, file))));
+      } else {
+        results.push(...checkReportReconcileOnlyPipeline(ctx, deviceTestHapHolder, plan, report, reportBeforeRebuild));
+      }
     }
     // visual 之后只算一次逐 TC channel binding；报告、P0/AC 与义务门共享同一结果。
     const channelEvidenceBindings = resolveChannelEvidenceBindings(

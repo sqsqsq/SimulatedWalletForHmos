@@ -172,9 +172,9 @@ CLI 宿主按 `config/test.yaml > cli.configurations` 的顺序选，配置条�
 原始输出与记录保留在本 suite。重跑是原 suite 内的单 Case attempt，回到相同业务起点后仍等宿主逐关回复。`poll` 快照展示 attempt、
 `cli_config_id`、`failure_kind` 与配置健康状态，宿主不用手工执行重跑。
 
-配置组里有 dsh 时，`start` 在 suite 根写一份 `cli-registry.json`：只含 dsh 一项，启动与续跑都在 `--profile` 后插入
-`--patch {cwd}/.dsh/framework-verifier.patch.yml`，各 Case 的 cwd 仍是自己的工程，其余宿主照用中央 `tools/cli/config/clis.json`。
-这层配置由被测 Framework（固定发布树 + `test/fixtures/framework-local/` 补丁）的原生 UPDATE 物化进工作区模板，不在 demo；模板里没有它时 `start` 在装配后、任何 Case 起跑前停下。
+配置组里有 dsh 时，`start` 在 suite 根写一份 `cli-registry.json`：只含 dsh 一项，启动与续跑都在 `--profile` 后插入同一 runner 侧路径
+`--patch <仓根>/test/config/dsh-interactive.patch.yml`（仅禁用 `tool-goal` 以维持 interactive 边界，不修改用户 profile，也不物化进 demo/template），各 Case 的 cwd 仍是自己的工程，其余宿主照用中央 `tools/cli/config/clis.json`。
+该补丁文件缺失时 `start` 在任何 Case 起跑前停下；DSH 宿主的适配器身份由官方 `deepseek-harness` adapter 承接。
 
 ## 3. 观察与回复
 
@@ -510,20 +510,18 @@ python test/scripts/run_multi_case.py finalize `
 - pytest 缓存由根 `pytest.ini` 放在 `output/scratch/pytest-cache`；需要 `--basetemp` 或临时工作区时用 `output/scratch/<本次任务>/` 下的新目录（§0.4）。
 - 串行只在排障时用，且只串行跑那一条：`python -m unittest discover test/tests`。测试隔离与慢用例的编写纪律见 [tests/README.md](tests/README.md)。
 
-### 5.1 verifier 通道（OpenCode / dsh）
+### 5.1 宿主桥与原生阶段核验通道（OpenCode / DSH）
 
-opencode 的 verifier 子代理定义物化在 `.opencode/agent/verifier.md`；dsh 的是 `.dsh/framework-verifier.patch.yml` 里名为 `verifier` 的只读工具实例，
-启动时经 `--patch` 装载（§2.1）。作者读到的调用指引统一指向宿主登记的专用 verifier 角色，通用研究/开发子 agent 不顶替（[维护操作§2](../doc/release/维护操作.md#2-framework-本地定制)）。
-审查员入口分两种调用：阶段 request 照原生合同，自足只读审查任务（Story 派审载体、阅读图验收）照任务回复；两种都只读，
-派它的 agent 把完成回复原样存盘（阶段报告写到 `summary.verifier_report`，Story 报告写到派审载体给的回复位置）。两条命令都不启动真实 CLI：
+2.0.7 S10 起，仓内对齐官方未打补丁 Framework（`local_patch: null`），阶段独立核验改由官方跨适配器执行器
+`harness-runner.ts --execute-verifier --phase <阶段> --feature <Feature id>` 承接，原 `.opencode/agent/verifier.md`、`.dsh/framework-verifier.patch.yml`、`.claude/agents/verifier.md`、`.cac/agents/verifier.md`、`.codex/agents/verifier.toml` 五个旧本地阶段 verifier 文件已全部退场（[维护操作§2](../doc/release/维护操作.md#2-framework-本地定制)）。
+DSH 宿主入口由官方 `deepseek-harness` adapter 物化到 `.dsh/skills/`，测试域仅在 runner 侧经 `--patch` 装载单项 `tool-goal` 禁用配置 `test/config/dsh-interactive.patch.yml`（§2.1）。Story 独立人读审查、蓝图独立质询与知识独审仍按各自报告合同走宿主可承载自足任务的隔离执行体。两条命令都不启动真实 CLI：
 
 ```powershell
 python -m unittest discover -s test/tests -p "test_verifier_chain_in_workspace.py"
 npx ts-node scripts/check-adapter-catalog-consistency.ts --framework-root <仓根>\demo\framework   # 在 demo/framework/harness 下跑
 ```
 
-第一条核工作区带没带上子代理定义与作者入口、定义是不是当前协议、调用指引是否都指向专用角色，以及五个物化入口（Claude、Codeagent、Codex、OpenCode、dsh）
-都接两种调用、保持只读，Codeagent 与 Claude 同源、Codex 等于原生生成器按 Claude 源渲染的结果；第二条用 `demo/framework/harness/node_modules/ts-node`。
+第一条核工作区是否带齐原生技能桥（`.opencode/skill/story/SKILL.md`、`.dsh/skills/story/SKILL.md`、`.agents/skills/story/SKILL.md`）、五个旧阶段 verifier 文件与私有 `framework/agents/dsh/` 是否已退场、正式未打补丁 Framework 的请求/报告绑定与正常跳过语义是否成立、`test/config/dsh-interactive.patch.yml` 是否仅禁用 `tool-goal` 以及两次空装配是否一致；第二条用 `demo/framework/harness/node_modules/ts-node` 核 adapter 清单一致性。
 
 ### 5.2 verifier smoke（真实 CLI，独立于 Story）
 

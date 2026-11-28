@@ -16,7 +16,7 @@ framework/agents/
 │   ├── adapter.yaml
 │   └── templates/
 │       ├── commands/            ← 每个 slash 一个 *.md 模板
-│       ├── agents/              ← 子 agent 模板（如 verifier.md）
+│       ├── agents/              ← 子 agent 模板（如 phase-executor.md）
 │       ├── settings.json        ← 客户端配置（注册 Stop / PreToolUse hook）
 │       └── hooks/               ← Claude Code hook 脚本（Layer 3 物理拦截）
 ├── cursor/                      ← Cursor adapter（AGENTS.md + .cursor/skills/ 跳板 + .cursor/rules/）
@@ -25,7 +25,6 @@ framework/agents/
 └── codex/                       ← Codex CLI adapter（AGENTS.md + .codex/skills/ 跳板 + .codex/agents/ + goal_capability）
     ├── adapter.yaml
     └── templates/
-        └── agents/              ← 角色 toml（verifier.toml，由 claude verifier.md 渲染，勿手改）
 ├── chrys/                       ← Chrys agent adapter（AGENTS.md + .agents/ bundle + chrys run headless）
 │   ├── adapter.yaml
 │   └── templates/
@@ -62,11 +61,26 @@ framework/agents/
 - 作者始终使用该工作单元专用上下文；原生续接不可用时按当前事实重建并披露，不能回主会话代施工，独核仍独立；
 - 无人值守仍须通过 `external_runner.unattended` preflight。
 
-当前显式声明：Codex/Claude 支持阶段隔离，Codex 另声明原生 resume 与双向 handoff。其它 adapter 保持保守默认；claude/codex/cursor/codeagent/opencode/chrys/generic/deepseek-harness 的可命令会话均使用同一 next/report 请求与结果形状，不虚改 YAML 能力值。不能运行命令或配置无效时准确报告能力缺口。用户界面只显示“有人在场 / 无人值守”。
+Codex、Claude 与 DeepSeek Harness 声明原生 resume、阶段隔离和双向 handoff。八种 adapter 的可命令会话都走同一 `next/report` 请求与结果。用户界面只显示“有人在场 / 无人值守”。
 
 八个 adapter 先消费统一前门的同源外框和用户覆盖：特别简单走直接能力，小型经同协议短蓝图和原 request 完成适用工作，无 CU/独立设计质询/独立评审文件；中型/复杂及已有 CU 的共同入口适用于原始请求初始设计：同一 runtime 派作者、真实独立质询、检查与 CU 准入，再沿 P2 接正常 CU；不先要求主会话完成设计，不强依赖原生 Goal、`in_session_reconcile` 或模型 CLI 原生 resume。原生隔离/续接不可用须重建专用作者上下文并披露，不授权主会话施工；独立质询/verifier仍必需真实独立。后台仍以实际 headless/生存能力与原握手为准，缺能力不得声称已运行；本说明不扩大 adapter YAML 已声明能力。需求/可信授权/显式用户截止从原请求继承，activity如实累计，模板不自选 CU/phase 或把调用退出当任务完成。全部适用CU完成不代签原部件终点；同一root持续必要工作，消费原writer正式closure及真实装配/独核证据。
 
 schema、组合约束与 fallback 以 [`adapter-schema.yaml`](./adapter-schema.yaml) 和 [`goal-adapter-capability.ts`](../harness/scripts/utils/goal-adapter-capability.ts) 为准。
+
+无人值守以真实用户原话或既有确切运输选择为依据。后台握手确认前，观察原请求和进程绑定。确认后台无法启动，且同 adapter 能在当前会话运行已签专用执行命令时，按回执接续会话并维持其存活。原生可执行器、准确模型身份或必要权限缺失时，保留原 run 和签发，待同 adapter 的可用环境接回。各客户端的实际验证关注以下原件。
+
+| Adapter | 核对的入口与原件 |
+| --- | --- |
+| DeepSeek Harness | 精确 `DSH_SESSION_ID` 的真实用户消息和对应 profile。Windows 一次性 `headless` 前台会回收它启动的进程。回执要求保持前台时，程序仍执行原签发，按 `wait_command` 观察。使用具备持久运输的前台时，另核对退出后活性与交回。 |
+| Claude Code | 已配置存储内的准确 Claude 用户消息。用 `claude -p` 核对原生身份和受理，复用原 SID 时使用准确 `--resume`。 |
+| Codex | 精确线程索引下的用户 turn。用 `codex exec` 核对绑定和原生终态，测试命令宿主实际给出的后台生存边界。 |
+| OpenCode | 已物化前台 hook 或准确会话中的用户原件。用 `opencode run` 核对原生绑定和交回，原生续接缺失时由专用执行器重建。 |
+| Cursor | 当前读者能读历史包络。运输选择需有可核实的用户来源或明确启动选择，并在实际 Cursor 环境检查 `cursor-agent` 可用性。 |
+| CodeAgent | 核对 `.cac` 的真实原请求和 `codeagentcli`。原生续接缺失时按当前证据重建专用上下文。 |
+| Chrys | 可信入口传递运输选择，检查实际 `chrys run`、专用任务原件及后台握手。 |
+| generic | 由实际接入方提供可信用户选择及可执行 adapter 配置。按所接入的命令、原签原件和握手确认能力。 |
+
+协议回放检查请求、进程时段和交回。实际客户端的回放记录还须核对用户来源、原生进程、受理与正式终点。
 
 ## 关键设计
 
@@ -108,12 +122,12 @@ schema、组合约束与 fallback 以 [`adapter-schema.yaml`](./adapter-schema.y
 | `adapter_name`（目录名） | 入口文件（`agent_entry_file.target_path`） | 典型额外产物 |
 |--------------------------|--------------------------------------------|--------------|
 | `generic` | `AGENTS.md` | `{paths.agent_bundle_root}/skills/` + `{paths.agent_bundle_root}/rules/`（根目录名由用户指定，如 `.agents`） |
-| `claude` | `CLAUDE.md` | `.claude/commands/*.md`、`.claude/agents/verifier.md`、`.claude/settings.json`、`.claude/hooks/*.mjs` |
+| `claude` | `CLAUDE.md` | `.claude/commands/*.md`、`.claude/agents/phase-executor.md`、`.claude/settings.json`、`.claude/hooks/*.mjs` |
 | `cursor` | `AGENTS.md` | `.cursor/skills/<skill>/SKILL.md`（16 份内置跳板）、`.cursor/rules/framework.mdc` |
-| `codex` | `AGENTS.md` | `.codex/skills/<skill>/SKILL.md`（bridge 跳板）、`.codex/rules/interaction-renderer.md`、`.codex/agents/verifier.toml`（生成物） |
+| `codex` | `AGENTS.md` | `.codex/skills/<skill>/SKILL.md`（bridge 跳板）、`.codex/rules/interaction-renderer.md` |
 | `chrys` | `AGENTS.md` | `.agents/skills/<skill>/SKILL.md`（bridge 跳板）、`.agents/rules/interaction-renderer.md` |
 | `opencode` | `AGENTS.md` | `.opencode/skill/<skill>/SKILL.md`（自有原生目录；bridge 跳板；技能自动注册为 slash）、`.opencode/rules/interaction-renderer.md`、`.opencode/plugins/maison-native-intake.js`（普通前台的来源/写前接线） |
-| `codeagent` | `AGENTS.md` | `.cac/commands/*.md`（自有副本，身份行=codeagent）、`.cac/agents/verifier.md`、`.cac/settings.json`（变量 `${CODEAGENT3_PROJECT_DIR}`）、`.cac/hooks/*.mjs`、`.cac/rules/*.md`（与 claude 共享模板） |
+| `codeagent` | `AGENTS.md` | `.cac/commands/*.md`（自有副本，身份行=codeagent）、`.cac/agents/phase-executor.md`、`.cac/settings.json`（变量 `${CODEAGENT3_PROJECT_DIR}`）、`.cac/hooks/*.mjs`、`.cac/rules/*.md`（与 claude 共享模板） |
 
 > **常见误写**：claude adapter **无** `.claude/commands/skills/` 目录；slash 在 `.claude/commands/`，Skill 正文 SSOT 在 `framework/skills/`。`.cursor/skills/` 式 skill 跳板是 **cursor** 专属。
 
@@ -220,12 +234,12 @@ DeepSeek Harness 使用 `deepseek-harness` adapter、自有 `.dsh/skills` 和共
 | adapter | 入口文件 | slash | skill 跳板 | rules | settings_file | hooks |
 |---------|---------|-------|-----------|-------|---------------|-------|
 | generic | AGENTS.md | — | `{agent_bundle_root}/skills/*`（bridge 薄跳板；inline 已废弃） | `{agent_bundle_root}/rules/*.mdc` | — | — |
-| claude  | CLAUDE.md | `.claude/commands/*.md` + `.claude/agents/verifier.md` | — | `.claude/rules/*.md` | `.claude/settings.json` | `.claude/hooks/*.mjs` |
+| claude  | CLAUDE.md | `.claude/commands/*.md` + `.claude/agents/phase-executor.md` | — | `.claude/rules/*.md` | `.claude/settings.json` | `.claude/hooks/*.mjs` |
 | cursor  | AGENTS.md | — | `.cursor/skills/<skill>/SKILL.md`（模板 SSOT：`shared/agent-bundle/templates/skills-bridge`） | `.cursor/rules/*.mdc` | — | — |
-| codex   | AGENTS.md | —（顶层 `subagents` → `.codex/agents/verifier.toml`，生成物） | `.codex/skills/<skill>/SKILL.md`（bridge 跳板） | `.codex/rules/interaction-renderer.md` | — | `.codex/hooks.json`（结构化 upsert；仅 PreToolUse 编辑守卫） |
+| codex   | AGENTS.md | — | `.codex/skills/<skill>/SKILL.md`（bridge 跳板） | `.codex/rules/interaction-renderer.md` | — | `.codex/hooks.json`（结构化 upsert；仅 PreToolUse 编辑守卫） |
 | chrys   | AGENTS.md | — | `.agents/skills/<skill>/SKILL.md`（bridge 跳板） | `.agents/rules/interaction-renderer.md` | — | — |
 | opencode | AGENTS.md | —（技能自动注册 slash） | `.opencode/skill/<skill>/SKILL.md`（自有原生目录；bridge 跳板） | `.opencode/rules/interaction-renderer.md` | — | `.opencode/plugins/maison-native-intake.js`（普通前台） |
-| codeagent | AGENTS.md | `.cac/commands/*.md`（自有副本）+ `.cac/agents/verifier.md`（共享模板） | — | `.cac/rules/*.md`（共享模板） | `.cac/settings.json` | `.cac/hooks/*.mjs`（共享模板） |
+| codeagent | AGENTS.md | `.cac/commands/*.md`（自有副本）+ `.cac/agents/phase-executor.md`（共享模板） | — | `.cac/rules/*.md`（共享模板） | `.cac/settings.json` | `.cac/hooks/*.mjs`（共享模板） |
 | deepseek-harness | AGENTS.md | —（原生技能入口） | `.dsh/skills/<skill>/SKILL.md`（共享薄跳板） | `.dsh/rules/`（按需引用） | — | — |
 
 ### 前门规则与真实客户端证据
@@ -263,51 +277,11 @@ Layer 3 合作式编辑/Stop 拦截能力（详见 `CLAUDE.md` §5.1；两者共
 - `hooks/check-phase-completion.mjs` 在主 agent 即将结束消息时按 CLAUDE.md §5.1 四条件物理拦截"假完成"；
 - `hooks/guard-framework-write.mjs` 在 PreToolUse 拦截对只读发布件 `framework/` 的编辑类写入。
 
-（verifier 报告的发布 hook 已随 plan d2f7a9c4 删除：报告由调用方写入 `summary.verifier_report`。）
+### 阶段独立核验
 
-### verifier 子代理声明（plan a9d4e7c2 / d2f7a9c4）
+适用性由 profile、workflow 和 evidence policy 决定。模型绑定与运输按实际客户端解析；需要核验但当前无法执行时，保留未完成及恢复条件。完整交付与单阶段入口、request 和报告交回均按[独立阶段核验](../skills/reference/agents-entry-detail.md#独立阶段核验)执行。
 
-verifier 不是每阶段必跑的仪式，而是按 workflow 声明 + evidence policy + **adapter 有没有审查员**
-动态启用的能力。adapter 侧的声明面是 `adapter.yaml` 的布尔 `verifier_subagent`，运行时由
-`resolveVerifierPlan` 解析为 `disabled | enabled` 二态，runner / check-receipt / Skill 指引共享
-同一结果。**三种运行模式（interactive / headless / goal）解析结果完全一致**。
-
-调用与报告协议 **adapter 无关**：
-
-1. runner 在 `summary.verifier_request` 写一份几十行的 request JSON，在 `summary.verifier_report`
-   写好报告落点；
-2. 调用方（phase executor / 主 agent）把那份 JSON **整段**作为 Task prompt 投给
-   `subagent_type: verifier`——共享规则 `framework-agent-execution.mdc` §3 对每个 adapter 都这么要求；
-3. verifier 按 `prompt_path` 自读磁盘原件，回复完整报告，末尾恰好一个终态块（契约写在 7 份
-   `harness/prompts/verify-*.md` 里，随 ai-prompt.md 渲染）；
-4. **调用方**把回复原样全文写入 `summary.verifier_report` 指向的路径，然后跑 check-receipt。
-
-写者只有一个，且不是 verifier 自己：verifier 保持只读工具集。闭环侧只校验三条——文件在、终态块
-回显的 subject 等于 `summary.verifier_subject_id`、verdict 与 blocker_count 一致。
-
-**codex 的审查员人设由 claude 的 `verifier.md` 渲染**（`.codex/agents/verifier.toml`，顶层 `subagents`
-声明 + `auto_overwrite`；`cd harness && npm run sync:codex-agents` 生成，等值由 unit test 守护）；
-其中 `sandbox_mode = "read-only"` **只是角色默认值**——Codex spawn_agent 会用父线程实时权限覆盖
-（goal 父进程为 danger-full-access），不构成隔离保证，不写盘靠正文硬性规则（plan 7b2e9d4c D1/D3）。
-
-**只登记宿主实跑观测过的 adapter**（入册纪律）：claude / codeagent / codex 已登记；
-cursor / opencode / chrys / generic / deepseek-harness 未登记。共享规则文件被物化 **不等于** 运行时会读取——opencode
-明写 `.opencode/rules/*` 不被自动加载，chrys 的 rules 是「引用可达」，generic 是任意外部 CLI。
-虚标会让每个阶段走「report missing → 重跑 → 仍 missing」。
-
-未登记 = 无审查员：plan 判 `disabled / adapter_has_no_reviewer`，**不生成 request、不重跑、不阻断**，
-check-receipt 以 WARN 如实披露 verifier 轴 `not_reviewed`。起不了子代理是环境事实，不是产物缺陷；
-阻断会让整条 full track 在该 adapter 上不可用。
-
-> **已删除（plan d2f7a9c4，不得恢复）**：`verifier_capability`（transport / publisher / modes 矩阵）、
-> SubagentStop hook `record-verifier-report.mjs` 及其在两份 settings.json 的注册、canonical
-> `verifier.report.<subject>.json`、结论指纹、conflict 状态机、bedside 旁路、`blocked` 态与
-> `verifier_provider_unavailable`。它们整体服务于「主 agent 不能伪造 PASS」这一个防篡改目标，
-> 而其 fail-closed 教条把「发布手续失败」判成「检查根本不存在」：宿主 bc-openCard-1 两轮无人值守
-> goal run 在 harness PASS、verifier 真跑且 PASS 的情况下仍 `closure_wall_repeated` 熔断；codex 等
-> 无 hook 的 adapter 自 2026-08-29 起被判 `blocked`、full track 事实不可用。放弃的准确性写在
-> plan d2f7a9c4「一、放弃的准确性」：报告可被伪造或事后修改而不被机器识别，兜底靠下游门禁与人。
-
+由 `framework-init` UPDATE 的 `cleanup-deprecated` 处理已退役受管角色 `.claude/agents/verifier.md`、`.cac/agents/verifier.md` 和 `.codex/agents/verifier.toml`。任务先在 `.framework-backup/<stamp>/` 按原路径备份，再删除该文件；其余角色与用户文件保留。
 
 `cursor` / `generic` adapter 暂无等价物理层，闭环依赖 Layer 1（CLAUDE.md §5.1 + §6.5）+ Layer 2
 （`framework/harness/templates/phase-completion-receipt.md` + `framework/harness/scripts/check-receipt.ts`）

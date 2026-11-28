@@ -9,13 +9,6 @@ agent_entry_file:
 
 commands: null
 
-# 无 slash 面（skill 自动注册为 /<name>），但有原生子 agent 配置 .opencode/agent/<name>.md，在顶层声明。
-# verifier 是协议级子 agent，只读约束写在它自己 frontmatter 的 `permission:` 里（逐工具 deny），不靠调用时另加参数。
-subagents:
-  target_dir: .opencode/agent
-  template_dir: templates/agents
-  update_policy: auto_overwrite                # verifier 为协议级子 agent 配置
-
 skill_bridge:
   target_dir: .opencode/skill
   template_dir: ../shared/agent-bundle/templates/skills-bridge
@@ -68,13 +61,6 @@ goal_capability:
     unattended:
       write_mode: full-access
       approval_mode: never
-
-# verifier 子代理能力（plan d2f7a9c4）：只回答「能不能派发 verifier 子 agent」。调用为 task 工具
-# subagent_type=verifier、prompt = request JSON 整段；报告由调用方原样写入 summary.verifier_report。
-# 入册凭据：宿主 opencode 1.18.26，2026-09-05 实跑观测——主 agent 用 task 工具派出 subagent_type=verifier 的
-# 子会话（sessionId ≠ parentSessionId），子代理读到 ai-prompt.md 并交回带终态块的回复；只读来自 frontmatter 的
-# 逐工具 deny 声明（对照组去掉即可写）。
-verifier_subagent: true
 
 deprecated_artifacts:
   - path: skill/app-component-blueprint/

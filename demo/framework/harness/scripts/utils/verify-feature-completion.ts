@@ -25,7 +25,7 @@ import type { WorkflowSpec } from '../../workflow-loader';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { validateExecutionScope, executionScopeFingerprint, executionCompletionPhases, isExecutionSourceBasis, isEffectivePhasePass, scopeProofHistory, phaseEvidenceIsCurrent, acceptsDefinitionInputProof, type ExecutionScope } from './execution-scope';
+import { validateExecutionScope, executionScopeFingerprint, executionCompletionPhases, isExecutionSourceBasis, isEffectivePhasePass, scopeProofHistory, phaseEvidenceIsCurrent, acceptsDefinitionInputProof, type ExecutionScope, type ScopeHistoryEvent } from './execution-scope';
 import { loadGoalManifestFromRun, manifestIdentityFieldDigest } from './goal-manifest';
 import { assertGoalRunAttachable, loadFrozenExecutionScope, loadEffectiveExecutionScope, resolveEffectiveScopeSource, loadScopeRevisions, loadAuthoritativeRunEvents, eventsWithScopeRevocations, applyScopeRevisions, identityBaseline, normalizeRelatedPath } from './goal-run-creation';
 import { requiredSummaryCheckGaps, isRequiredCheckGap, resolveCurrentDisposition, phaseCompletionProblems, type CurrentDisposition, type CurrentDispositionInput, type CurrentDispositionAxisFact, type CurrentDispositionPhaseFact, type DispositionCheck } from './check-disposition';
@@ -62,7 +62,7 @@ import {
   phaseEvidenceBusinessInputs,
   currentEvidenceEntryHash,
 } from './phase-evidence-manifest';
-import { unrestoredAuthorWrites } from './phase-write-boundary';
+import { phaseWriteConflictProblems } from './phase-write-boundary';
 import { evaluateCompletionProgress, compareRelatedInputSnapshots, nativeCompileDiagnosticRefs, type CompletionEvaluation, type ArtifactSnapshot } from './goal-failure-classifier';
 import { isProviderToolResult } from './codex-terminal-events';
 import { asRecord, blueprintAuthorContent, type BlueprintRecord, type BlueprintIssue } from './component-blueprint-model';
@@ -170,11 +170,14 @@ export function executionScopeEvidenceFindings(projectRoot: string, feature: str
           const source = loadGoalManifestFromRun(projectRoot, ref.run_id, { feature });
           assertGoalRunAttachable(projectRoot, source);
           const isCurrentRun = currentRunId !== undefined && ref.run_id === currentRunId;
-          const terminal = resolveEffectiveRunEnd(loadEventsJsonl(path.join(projectRoot, source.report_dir, 'events.jsonl')));
+          const sourceEvents = loadEventsJsonl(path.join(projectRoot, source.report_dir, 'events.jsonl'));
+          const terminal = resolveEffectiveRunEnd(sourceEvents);
           const terminalOk = isCurrentRun || (!!terminal && ['CHAIN_SLICE_COMPLETED', 'COMPLETED'].includes(String(terminal.status)));
           const fresh = recomputePhaseEvidenceStaleness(projectRoot, feature, [ref.phase], freshnessOpts)[0];
           const identity = resolvePhaseRunIds(projectRoot, feature, [ref.phase]);
-          if (!terminalOk || identity.runIds[ref.phase] !== ref.run_id || !evidence?.integrityOk || evidence.manifest.aggregate_sha256 !== ref.evidence_manifest_aggregate || fresh.verdict !== 'fresh') push(obligation.id, 'reused evidence invalid', 'evidence');
+          const producer = identity.runIds[ref.phase] ?? (isCurrentRun
+            ? currentScopeProofRunId(projectRoot, feature, ref.phase, ref.run_id, sourceEvents, currentPhasePass) : undefined);
+          if (!terminalOk || producer !== ref.run_id || !evidence?.integrityOk || evidence.manifest.aggregate_sha256 !== ref.evidence_manifest_aggregate || fresh.verdict !== 'fresh') push(obligation.id, 'reused evidence invalid', 'evidence');
         } catch { push(obligation.id, 'reused run missing/corrupt', 'evidence'); }
       }
     }
@@ -350,6 +353,15 @@ function readSummaryLattice(
   }
 }
 
+/** An older phase proof may lack an invocation start, but still needs evidence of the current producer. */
+export function currentScopeProofRunId(projectRoot: string, feature: string, phase: string, currentRunId: string,
+  events: readonly ScopeHistoryEvent[], currentPhasePass?: string): string | undefined {
+  const declared = asRecord(readSummaryLattice(projectRoot, feature, phase).raw)?.run_id;
+  if (declared !== undefined) return declared === currentRunId ? currentRunId : undefined;
+  const acceptedHere = currentPhasePass === phase || events.some(event => event.phase === phase && isEffectivePhasePass(event));
+  return acceptedHere ? currentRunId : undefined;
+}
+
 export interface CleanPassOptions {
   /** Same synchronous evidence read, supplied by the gate when it has just collected it. */
   actionableEvidence?: ActionableCollectResult;
@@ -394,14 +406,33 @@ export function applicableCheckFamilies(scope: ExecutionScope | undefined, expli
 }
 
 /** A changed reviewed input needs a fresh request; a newly arrived reply does not rerun its checker. */
-export function hasChangedVerifierMaterialInputs(opts: Pick<CleanPassOptions, 'projectRoot' | 'feature' | 'frameworkRoot' | 'authorityReaders'> & {
-  phase: string; summary: unknown;
+export function hasChangedVerifierMaterialInputs(opts: Pick<CleanPassOptions,
+  'projectRoot' | 'feature' | 'frameworkRoot' | 'authorityReaders' | 'resolvedInputs' | 'runId'> & {
+  phase: string; summary: unknown; factsContext?: import('./context-facts').FactsInvocationContext;
+  /** Disabled verifier policy can retain an old veto; only its reproducible binding is compared here. */
+  checkFiles?: boolean;
 }): boolean {
-  const subject = asRecord(opts.summary)?.verifier_subject_id;
-  if (typeof subject !== 'string') return false;
+  const summary = asRecord(opts.summary);
+  const subject = summary?.verifier_subject_id;
   const material = require('./verifier-material') as typeof import('./verifier-material');
-  const view = material.readVerifierMaterialOrNull(featurePhaseReportsDir(opts.projectRoot, opts.feature, opts.phase, opts.frameworkRoot), subject);
-  return !!view && view.files.some(file => !material.verifierMaterialFileMatchesCurrent({ ...opts, material: view, file: file.path }));
+  const view = typeof subject === 'string'
+    ? material.readVerifierMaterialOrNull(featurePhaseReportsDir(opts.projectRoot, opts.feature, opts.phase, opts.frameworkRoot), subject) : null;
+  const priorPreimageGap = Array.isArray(summary?.blockers) && summary.blockers.some((row: unknown) => {
+    const blocker = asRecord(row);
+    return blocker?.id === 'runner_assemble_ai_prompt_failed' && blocker.classification === 'verification_evidence_gap';
+  });
+  if (!view && !priorPreimageGap) return false;
+  if (priorPreimageGap && opts.checkFiles === false) return true;
+  try {
+    const bindings = material.verifierInputBindingsSha256(opts);
+    if (!view) return priorPreimageGap;
+    if (view.input_bindings_sha256 !== bindings && !material.verifierMaterialsEquivalent({ ...view, files: [] },
+      { ...view, schema: material.VERIFIER_MATERIAL_SCHEMA, files: [], input_bindings_sha256: bindings }, opts.projectRoot, opts.resolvedInputs)) return true;
+  } catch (error) {
+    if (!(error instanceof material.VerifierPreimagesUnavailable)) throw error;
+    return !!view;
+  }
+  return opts.checkFiles !== false && view.files.some(file => !material.verifierMaterialFileMatchesCurrent({ ...opts, material: view, file: file.path }));
 }
 
 /** An existing manifest binds completed raw results even before any phase is closed. */
@@ -433,7 +464,7 @@ export function readReusableCheckResult(opts: Pick<CleanPassOptions, 'projectRoo
       const inputs = new Set(loaded.manifest.inputs.map(entry => path.resolve(opts.projectRoot, entry.path)));
       if (current.dependencies.some(dep => !inputs.has(path.resolve(opts.projectRoot, dep.path)))) return null;
     }
-    return { phase: opts.phase, summary, checks: report.checks };
+    return { phase: opts.phase, summary, checks: report.checks, ...(opts.resolvedInputs ? { resolvedInputs: opts.resolvedInputs } : {}) };
   } catch { return null; }
 }
 
@@ -905,17 +936,24 @@ function blueprintIssueReferences(blueprint: BlueprintRecord | undefined, locati
   } catch { return []; }
 }
 
-export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequestDispositionOptions | CurrentDesignDispositionOptions): CurrentDispositionInput {
+export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequestDispositionOptions | CurrentDesignDispositionOptions):
+  CurrentDispositionInput & { acceptanceStrength?: ReturnType<typeof import('./acceptance-review-strength').readTaggedAcceptanceStrength> } {
   if ('blueprintIssues' in opts) {
     const phase = opts.phase ?? 'component-design';
     const problems: NonNullable<CurrentDispositionInput['additionalProblems']>[number][] = [];
     const providers = new Set(['blueprint_questioning_provider_missing', 'blueprint_required_provider_missing', 'blueprint_conventions_provider_unreadable']);
+    const items = asRecord(asRecord(opts.blueprint?.review_summary)?.questioning)?.items;
+    const unattachedScopes = new Set(opts.blueprintIssues.flatMap(issue => {
+      if (!['blueprint_questioning_scope_invalid', 'blueprint_questioning_scope_duplicate'].includes(issue.id)) return [];
+      const index = /^\$\.review_summary\.questioning\.items\[(\d+)\]\.scope_ref$/.exec(issue.path)?.[1];
+      const item = index !== undefined && Array.isArray(items) ? asRecord(items[Number(index)]) : undefined;
+      return item ? [String(item.scope_ref ?? '')] : [];
+    }));
     for (const issue of opts.blueprintIssues) {
       if (issue.severity !== 'BLOCKER') continue;
       const itemIndex = /^\$\.review_summary\.questioning\.items\[(\d+)\]\.disposition$/.exec(issue.path)?.[1];
-      const items = asRecord(asRecord(opts.blueprint?.review_summary)?.questioning)?.items;
       const item = itemIndex !== undefined && Array.isArray(items) ? asRecord(items[Number(itemIndex)]) : undefined;
-      const realNegative = item?.disposition === 'blocker';
+      const realNegative = item?.disposition === 'blocker' && !unattachedScopes.has(String(item.scope_ref ?? ''));
       // The explicit Q finding below already names this scope; array positions are not another defect.
       if (realNegative && opts.questioningFindings?.some(finding => finding.scope_ref === item.scope_ref)) continue;
       const independentFormat = issue.path.startsWith('$.review_summary.questioning') && !realNegative;
@@ -925,6 +963,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
         evidence: blueprintIssueReferences(opts.blueprint, issue.path) });
     }
     for (const item of opts.questioningFindings ?? []) {
+      if (unattachedScopes.has(String(item.scope_ref ?? ''))) continue;
       const scope = typeof item.scope_ref === 'string' ? item.scope_ref : '';
       problems.push({ phase, id: `open_finding:questioning:${scope}`, action: 'repair', affects: 'completion', severity: 'BLOCKER', owner: phase,
         detail: `独立质询否定 ${scope}：${String(item.question ?? '')}；${String(item.answer ?? '')}`,
@@ -973,6 +1012,23 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
   const { projectRoot, feature, chain } = opts;
   const endpoint = opts.endpoint ?? (opts.executionScope?.completion_target === 'request' ? 'request' : 'feature-completion');
   const additionalProblems: NonNullable<CurrentDispositionInput['additionalProblems']>[number][] = [];
+  const strength = (require('./acceptance-review-strength') as typeof import('./acceptance-review-strength')).readTaggedAcceptanceStrength(opts);
+  for (const outcome of strength) {
+    if (outcome.passed) continue;
+    if ('gap' in outcome) {
+      additionalProblems.push({ phase: 'ut', source_phase: 'ut', id: outcome.issue, affects: 'completion',
+        severity: 'BLOCKER', ...outcome.gap, files: outcome.files });
+      continue;
+    }
+    const verdict = outcome.verdict?.verdict;
+    additionalProblems.push({ phase: 'ut', source_phase: 'ut', id: outcome.issue, affects: 'completion', severity: 'BLOCKER',
+      action: verdict === 'confirmed' ? 'repair' : 'verify',
+      owner: verdict === 'confirmed' || verdict === 'refuted' ? 'ut' : 'review',
+      detail: verdict === 'confirmed' ? outcome.verdict!.evidence!
+        : verdict === 'refuted' ? outcome.acceptance.id + ' 的断言强度已核实，仍需当前测试在真实执行原件中通过。'
+        : outcome.acceptance.id + ' 缺适用的逐项独立断言强度结论。' + (outcome.verdict?.evidence ?? ''),
+      files: outcome.files });
+  }
   const actionableEvidence = applicableCheckFamilies(opts.executionScope, chain).includes('testing') && opts.runId
     ? opts.actionableEvidence ?? readCurrentActionableEvidence(projectRoot, feature, opts.runId, opts.frameworkRoot) : undefined;
   if (actionableEvidence) {
@@ -1035,6 +1091,12 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
   const responsibility = { projectRoot, feature, frameworkRoot: opts.frameworkRoot ?? path.resolve(__dirname, '../../..'),
     runId: opts.runId, workflow: opts.workflow, executionScope: opts.executionScope, authorityReaders: opts.authorityReaders };
   const independent = new Map<string, import('./verifier-evidence').VerifierEvidence | null>();
+  const independentBody = (phase: string, subject: string, evidence: import('./verifier-evidence').VerifierEvidence): string => {
+    const verifier = require('./verifier-evidence') as typeof import('./verifier-evidence');
+    return verifier.verdictReportTextWithOriginals({ projectRoot, feature, phase, frameworkRoot: opts.frameworkRoot,
+      runId: opts.runId, currentSubject: subject, resolvedInputs: opts.currentResults?.find(result => result.phase === phase)?.resolvedInputs
+        ?? (opts.resolvedInputs?.phase === phase ? opts.resolvedInputs : undefined) }, evidence);
+  };
   const independentEvidence = (phase: string, subject: string): import('./verifier-evidence').VerifierEvidence | null => {
     const key = `${phase}:${subject}`;
     if (independent.has(key)) return independent.get(key)!;
@@ -1042,9 +1104,8 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
     const resolvedInputs = opts.currentResults?.find(result => result.phase === phase)?.resolvedInputs
       ?? (opts.resolvedInputs?.phase === phase ? opts.resolvedInputs : undefined);
     const options = { frameworkRoot: opts.frameworkRoot, resolvedInputs };
-    const loaded = verifier.loadVerifierEvidenceForSubject(projectRoot, feature, phase, subject, options);
-    let result = loaded.ok ? loaded.evidence : loaded.code === 'report_missing'
-      ? verifier.findSameMaterialVerifierEvidence(projectRoot, feature, phase, subject, options) : null;
+    const loaded = verifier.loadCurrentVerifierEvidenceForSubject(projectRoot, feature, phase, subject, options);
+    let result = loaded.ok ? loaded.evidence : null;
     if (result) {
       const material = require('./verifier-material') as typeof import('./verifier-material');
       const view = material.readVerifierMaterialOrNull(featurePhaseReportsDir(projectRoot, feature, phase, opts.frameworkRoot), subject);
@@ -1059,10 +1120,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
   const ancestorRuns = readSupersededAncestorRuns({ projectRoot, feature, featuresDir: relFeaturesDir(projectRoot),
     seedTargets: predecessor ? [predecessor] : [], currentEvents: runEvents });
   const repairEvents = [...ancestorRuns.flatMap(run => run.events).sort((a, b) => String(a.ts).localeCompare(String(b.ts))), ...runEvents];
-  for (const [file, before] of unrestoredAuthorWrites(projectRoot, repairEvents)) {
-    additionalProblems.push({ phase: 'scope', id: 'phase_write_violation', action: 'repair', affects: 'completion', severity: 'BLOCKER',
-      detail: `先恢复本单元作者自己尚未恢复的越权写入：${file}；pre_sha256=${before ?? 'missing'}` });
-  }
+  additionalProblems.push(...phaseWriteConflictProblems(projectRoot, repairEvents, { feature, frameworkRoot: opts.frameworkRoot, runId: opts.runId }));
   const runtimeIssues = readRuntimeCompletionIssues(opts);
   let effectiveEvents: typeof repairEvents | undefined;
   const handbacks = new Map<string, boolean>();
@@ -1308,8 +1366,8 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
       }
     }
     const currentVerification = subject ? independentEvidence(source, subject) : null;
-    const responses = currentVerification
-      ? (require('./repair-candidates') as typeof import('./repair-candidates')).parseIssueVerificationBlock(currentVerification.report_text).entries : [];
+    const responses = currentVerification && subject
+      ? (require('./repair-candidates') as typeof import('./repair-candidates')).parseIssueVerificationBlock(independentBody(source, subject, currentVerification)).entries : [];
     return uniqueFindingObjects([...registered, ...diagnostics]).map(finding => {
       const response = responses.find(entry => entry.issue === finding.id && !entry.invalid_reason && entry.evidence?.trim());
       return { ...finding, source_phase: source, ...(response ? { detail: `${finding.detail}；当前独立核验=${response.verdict}；依据原文：${response.evidence}` } : {}) };
@@ -1369,7 +1427,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
       if (evidence !== undefined) check = { ...check, evidence };
       if (check.id === 'coding_existing_test_preserved' && check.affected_files?.length) {
         const { testStrengthVerification, independentReviewTestStrength } = require('./repair-candidates') as typeof import('./repair-candidates');
-        const verification = verified ? testStrengthVerification({ check, verifierReportText: verified.report_text, verifierSubjectCurrent: true })
+        const verification = verified && subject ? testStrengthVerification({ check, verifierReportText: independentBody(phase, subject, verified), verifierSubjectCurrent: true })
           : independentReviewTestStrength({ projectRoot, feature, check,
             runId: opts.runId ?? (typeof asRecord(s.raw)?.run_id === 'string' ? asRecord(s.raw)!.run_id as string : undefined) });
         return { ...check, verification: verification ?? undefined,
@@ -1442,14 +1500,13 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
     if (subject) {
       const summary = asRecord(s.raw);
       const report = typeof summary?.verifier_report === 'string' ? summary.verifier_report : undefined;
-      const signals = summary?.readiness_signals;
-      const diagnosisRequired = Array.isArray(signals) && signals.some(signal =>
-        asRecord(signal)?.id === 'verifier_repair_diagnosis' && asRecord(signal)?.status === 'incomplete');
-      const repairs = require('./repair-candidates') as typeof import('./repair-candidates');
-      // The writer owns applicability; a newly arrived reply satisfies the same body validator without another tool run.
-      const unreadable = verified && diagnosisRequired ? repairs.findUnreadableDiagnosisChecks(phase, verified.report_text,
-        repairs.buildCurrentVerifierDiagnosisContext({ projectRoot, feature, phase, frameworkRoot: opts.frameworkRoot,
-          runId: opts.runId, subjectId: subject, phaseIssues: current?.phaseIssues })) : [];
+      const verifier = require('./verifier-evidence') as typeof import('./verifier-evidence');
+      const diagnosisRequired = verifier.verifierDiagnosisRequired(phase, summary);
+      const unreadable = verified ? verifier.verifierReportItemGaps({ projectRoot, feature, phase, frameworkRoot: opts.frameworkRoot,
+        runId: opts.runId, currentSubject: subject, phaseIssues: current?.phaseIssues, diagnosisRequired,
+        resolvedInputs: current?.resolvedInputs ?? (opts.resolvedInputs?.phase === phase ? opts.resolvedInputs : undefined),
+        unitEvidenceRequired: phase === 'ut' && strength.some(outcome => 'acceptance' in outcome),
+        findings: openFindings.filter(finding => finding.verificationRequired).map(finding => ({ id: finding.id, files: finding.files })) }, verified) : [];
       if (unreadable.length) {
         additionalProblems.push({ phase, id: 'attestation_present', action: 'verify',
           affects: 'completion', severity: 'BLOCKER', owner: phase, ...(report ? { files: [report] } : {}),
@@ -1503,6 +1560,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
   return {
     endpoint,
     phases,
+    acceptanceStrength: strength,
     additionalProblems: [...additionalProblems, ...findings.filter(finding => !phaseNames.includes(finding.source_phase)).map(finding => ({
       phase: finding.source_phase, id: `open_finding:${finding.id}`, action: finding.verificationRequired ? 'verify' as const : 'repair' as const,
       ...('item_fingerprint' in finding && typeof finding.item_fingerprint === 'string' ? { item_fingerprint: finding.item_fingerprint } : {}),

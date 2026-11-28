@@ -221,7 +221,7 @@
     "field_owned": ["AR/story-src/story-flow.json"]
   },
   "local_reading_entry": "切换视图.cmd",
-  "system_archive_entry": "adapters/story.js",
+  "system_archive_entry": "adapters/scripts/story.js",
   "pending_mark": "待写",
   "heading_counters": [
     "种",

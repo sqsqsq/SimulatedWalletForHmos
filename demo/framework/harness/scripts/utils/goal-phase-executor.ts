@@ -20,6 +20,8 @@ export interface WorkUnitInput {
     readonly segments: readonly unknown[];
     readonly repairNotes?: import('./goal-failure-classifier').ArtifactSnapshot;
     readonly designDeclines?: readonly string[];
+    readonly acceptanceReview?: Readonly<Record<string, readonly string[]>>;
+    readonly acceptanceReviewFiles?: readonly string[];
   };
   readonly evaluation?: CompletionEvaluation;
 }
@@ -60,6 +62,8 @@ export interface WorkUnitExecutionContext {
     receiptRequired: boolean;
     resume: boolean;
     successor: boolean;
+    /** The stopped child already designated by the explicit continuation preceding this independent handoff. */
+    externalChildWait?: import('./delivery-origin').DeliveryExternalWait;
   }>;
   readonly childEnv: Readonly<Record<string, string>>;
 }

@@ -1,0 +1,5 @@
+# 2.0.7 测试域单项 DSH 配置层（开工裁定 Q2）：
+# Story 维护范围只承接 interactive 模式，显式关闭 DSH 的 tool-goal 工具插件；
+# 不含任何 verifier preset、专用角色或私有 adapter 覆盖，start 与 resume 共用此路径。
+- id: tool-goal
+  disabled: true

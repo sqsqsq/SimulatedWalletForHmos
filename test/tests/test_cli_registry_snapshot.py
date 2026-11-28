@@ -1,4 +1,4 @@
-"""suite 的调用配置快照：dsh 启动与续跑都装载工程里的审查员配置层，别的宿主照用中央注册表。"""
+"""suite 的调用配置快照：dsh 启动与续跑都装载测试域单项 interactive 配置层（仅禁用 tool-goal），别的宿主照用中央注册表。"""
 from __future__ import annotations
 
 import importlib.util
@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "test" / "scripts"
@@ -19,7 +20,7 @@ from tools.cli import CliClient, CliRunRequest  # noqa: E402
 CENTRAL = json.loads((REPO_ROOT / "tools" / "cli" / "config" / "clis.json").read_text(encoding="utf-8"))
 DSH = {"id": "dsh-flash", "name": "dsh", "model": "m", "profile": "build"}
 OPENCODE = {"id": "oc", "name": "opencode", "model": "m", "profile": "build"}
-LAYER = ".dsh/framework-verifier.patch.yml"
+PATCH = str(cli_config_group.DSH_INTERACTIVE_PATCH.resolve())
 
 
 def load_runner():
@@ -30,7 +31,7 @@ def load_runner():
     return module
 
 
-class TheSnapshotLoadsTheVerifierLayer(unittest.TestCase):
+class TheSnapshotLoadsTheInteractivePatch(unittest.TestCase):
     def test_only_dsh_gets_the_layer_and_every_argv_keeps_its_order(self) -> None:
         self.assertIsNone(cli_config_group.registry_snapshot([OPENCODE], CENTRAL))
         snapshot = cli_config_group.registry_snapshot([OPENCODE, DSH], CENTRAL)
@@ -42,10 +43,10 @@ class TheSnapshotLoadsTheVerifierLayer(unittest.TestCase):
                     before = profile[key]
                     after = snapshot["clis"]["dsh"]["profiles"][name][key]
                     at = before.index("--profile") + 2
-                    self.assertEqual(before[:at] + ["--patch", "{cwd}/" + LAYER] + before[at:], after)
+                    self.assertEqual(before[:at] + ["--patch", PATCH] + before[at:], after)
         self.assertNotIn("--patch", json.dumps(CENTRAL), "中央注册表被改动了")
 
-    def test_start_and_resume_resolve_the_layer_in_each_case_workspace(self) -> None:
+    def test_start_and_resume_reference_the_same_runner_patch_across_workspaces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "cli-registry.json"
             path.write_text(json.dumps(cli_config_group.registry_snapshot([DSH], CENTRAL)), encoding="utf-8")
@@ -58,7 +59,7 @@ class TheSnapshotLoadsTheVerifierLayer(unittest.TestCase):
                         argv = client.describe(CliRunRequest(
                             cli="dsh", model="m", prompt="p", cwd=workspace, session_id=session))["argv"]
                         at = argv.index("--patch")
-                        self.assertEqual(str(workspace.resolve()) + "/" + LAYER, argv[at + 1])
+                        self.assertEqual(PATCH, argv[at + 1])
                         self.assertEqual(1, argv.count("--patch"))
                         self.assertEqual(session is not None, "--session-id" in argv)
 
@@ -93,17 +94,17 @@ class TheSuiteWritesOneSnapshot(unittest.TestCase):
         environment = self.runner.suite_environment({"cli_registry": None})
         self.assertNotIn(cli_config_group.CLI_REGISTRY_ENV, environment)
 
-    def test_dsh_without_the_materialised_layer_stops_before_any_case_starts(self) -> None:
+    def test_dsh_without_the_interactive_patch_stops_before_any_case_starts(self) -> None:
         self.runner.CLI_CONFIGURATIONS = [DSH]
-        with self.assertRaises(SystemExit) as raised:
-            self.runner.write_cli_registry(self.suite_dir, self.workspace)
-        self.assertIn(LAYER, str(raised.exception))
+        missing = self.workspace / "missing-dsh-interactive.patch.yml"
+        with mock.patch.object(self.runner, "DSH_INTERACTIVE_PATCH", missing):
+            with self.assertRaises(SystemExit) as raised:
+                self.runner.write_cli_registry(self.suite_dir, self.workspace)
+        self.assertIn("missing-dsh-interactive.patch.yml", str(raised.exception))
         self.assertFalse((self.suite_dir / "cli-registry.json").exists())
 
-    def test_dsh_with_the_layer_writes_the_snapshot_every_case_receives(self) -> None:
+    def test_dsh_with_the_interactive_patch_writes_the_snapshot_every_case_receives(self) -> None:
         self.runner.CLI_CONFIGURATIONS = [OPENCODE, DSH]
-        (self.workspace / LAYER).parent.mkdir()
-        (self.workspace / LAYER).write_text("- insert: []\n", encoding="utf-8")
         path = self.runner.write_cli_registry(self.suite_dir, self.workspace)
         self.assertEqual(self.suite_dir / "cli-registry.json", path)
         self.assertEqual(cli_config_group.registry_snapshot([DSH], CENTRAL), json.loads(path.read_text(encoding="utf-8")))

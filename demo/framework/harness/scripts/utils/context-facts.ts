@@ -54,8 +54,12 @@ export interface FactsInvocationContext {
   frozen_scope_fingerprint?: string;
 }
 
+function factsBaseline(raw: string): string {
+  return raw.replace(/\r\n/g, '\n').split(/^##\s*phase_delta:/m)[0].trimEnd();
+}
+
 export function factsBaselineFingerprint(raw: string): string {
-  return crypto.createHash('sha256').update(raw.replace(/\r\n/g, '\n').split(/^##\s*phase_delta:/m)[0].trimEnd()).digest('hex');
+  return crypto.createHash('sha256').update(factsBaseline(raw)).digest('hex');
 }
 
 export function isFactsEstablishingPhase(phase: string, context?: FactsInvocationContext): boolean {
@@ -92,12 +96,17 @@ export function findPhaseDeltaSection(body: string, phase: string, merge = false
   return { present: true, content: (m[1] ?? '').trim() };
 }
 
-/** Bind the baseline and this phase's delta, not later append-only investigation. */
-export function factsPhaseFingerprint(raw: string, phase: string): string {
+export function projectFactsForPhase(raw: string, phase: string): { baseline: string; delta: PhaseDeltaSection } {
   const { body, error } = parseContextExploration(raw);
   if (error) throw new Error(error);
+  return { baseline: factsBaseline(raw), delta: findPhaseDeltaSection(body, phase) };
+}
+
+/** Bind the baseline and this phase's delta, not later append-only investigation. */
+export function factsPhaseFingerprint(raw: string, phase: string): string {
+  const { baseline, delta } = projectFactsForPhase(raw, phase);
   return crypto.createHash('sha256').update(JSON.stringify([
-    factsBaselineFingerprint(raw), findPhaseDeltaSection(body, phase),
+    crypto.createHash('sha256').update(baseline).digest('hex'), delta,
   ])).digest('hex');
 }
 
@@ -301,7 +310,8 @@ function checkFactsFile(
         try { hash = crypto.createHash('sha256').update(fs.readFileSync(dep.path)).digest('hex'); } catch { /* stale below */ }
         if (hash !== dep.sha256 || fs.existsSync(dep.path) !== dep.exists) {
           const source = path.relative(projectRoot, dep.path).replace(/\\/g, '/');
-          if (!mayAdvanceSource(source, hash)) issue('context_exploration_facts_source_stale', source);
+          const observed = inheritedSourceHash?.({ path: source, role: 'input', exists: dep.exists, sha256: dep.sha256 }, '');
+          if (!mayAdvanceSource(source, hash) && (!observed || observed.sha256 !== hash)) issue('context_exploration_facts_source_stale', source);
           else {
             ownedSourceDelta = true;
             if (!deltaPaths.includes(source)) ledgerWarn('context_exploration_facts_source_stale', `本阶段授权内源码已变化但未登记精确 delta：${source}；追溯弱一级，不阻断本阶段。`, registrationSuggestion(source));

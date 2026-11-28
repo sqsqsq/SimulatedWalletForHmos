@@ -79,13 +79,12 @@ demo/scripts/build-dependence.ps1                                     # 重建 d
 
 - `demo/framework/` 是 AgentMaison 的 vendored 发布件（只读），版本与构建身份以 `demo/framework/RELEASE-MANIFEST.json` 为准。正式交付落在上游，经 framework-init UPDATE
   进入消费仓；本仓副本只在用户明确授权的单步验证中临时修改，交付时保留上游基线、可复现补丁和临时放行的失效条件。
-- 本仓对 framework 的三组本地定制（opencode 子代理、dsh adapter 与审查员 Preset、专用 verifier 调用文字）的实际文件、接入后恢复与退出条件在
-  [维护操作§2](doc/release/维护操作.md#2-framework-本地定制)维护。它们不含逻辑改动、不交上游，不随 story-adaptation 进目标仓；目标仓的宿主入口
-  由它自己的 Framework 按扩展 manifest 物化。
-- 测试 template 装的被测 Framework 与本地宿主定制只有一份来源：[`test/config/framework-under-test.json`](test/config/framework-under-test.json) 固定发布提交，
-  `test/fixtures/framework-local/` 下的补丁保存相对它的三组定制（opencode 子代理、dsh adapter 与审查员 Preset、专用 verifier 调用文字），装配见 TEST §1.2；
-  demo 正式接入同一发布件时按 §6 用同一补丁内容，不另维护第二份定制。
-- `demo/.opencode/` 同时是 CLI 测试装置（Case 工作区从 demo 复制）：外网实跑用 opencode，内网用 codex。
+- 2.0.7 S10 起本仓对 vendored Framework 保持**零本地补丁**（原 `3.1.0-dsh.patch` 19 个文件与旧本地阶段 verifier 已整体退场，阶段独核改由官方跨适配器执行器
+  `harness-runner.ts --execute-verifier` 与官方 `deepseek-harness` adapter 承接；详见 [维护操作§2](doc/release/维护操作.md#2-framework-本地定制)）。
+  测试域仅保留单项 `tool-goal` 禁用配置 [`test/config/dsh-interactive.patch.yml`](test/config/dsh-interactive.patch.yml)，由 runner 在 DSH 启动/续跑时经 `--patch` 装载，不物化进 `demo/`，不随 `story-adaptation` 进目标仓。
+- 测试 template 装的被测 Framework 只有一份来源：[`test/config/framework-under-test.json`](test/config/framework-under-test.json) 固定官方发布提交（`local_patch: null`），装配见 TEST §1.2；
+  demo 与测试 template 消费同一未打补丁的正式发布件。
+- `demo/.opencode/` 与 `demo/.dsh/` 同时是 CLI 测试装置（Case 工作区从 demo 复制）：当前宿主/模型组合以 `test/config/test.yaml` 及本轮授权命令为准。
 
 ## 3. 不变量
 
@@ -189,12 +188,12 @@ demo/scripts/build-dependence.ps1                                     # 重建 d
 
 1. demo 先干净：`git status --porcelain -- demo` 为空。
 2. 把发布件解压到 demo 根，替换 `demo/framework/`；用 `git diff --stat -- demo/framework` 核改动面与发布件的 `MIGRATION.md` 相符。
-3. 三组本地定制（§2，文件清单见维护操作§2）被发布件覆盖时，在新文件上重新加回定制内容，不整文件回退到旧版；上游已带同义内容的那组不再加回。
-4. 在 demo 根按 [framework-init](demo/framework/skills/project/framework-init/SKILL.md) 做 UPDATE（S1–S4），物化清单按本轮实际选择。
+3. 若本轮存在临时本地定制（见 [维护操作§2](doc/release/维护操作.md#2-framework-本地定制)），核对差异与退出条件；2.0.7 S10 起保持零本地框架补丁，不修改 vendored 源码。
+4. 在 demo 根按 [framework-init](demo/framework/skills/project/framework-init/SKILL.md) 做 UPDATE（S1–S4），物化清单按本轮实际选择（含 `deepseek-harness`、`opencode` 等）。
 5. 宿主入口由 Framework 按已装 Extension 的 manifest 原生物化：UPDATE 后跑
    `node demo/doc/extensions/base/skills/story-adaptation/scripts/entries.mjs --project-root demo --action check`，核入口文件与原生渲染一致、
    每个扩展 Skill 的入口都在；不一致按它点名的项处理，不手改入口文件。
-6. 核消费端宿主资产：按已选宿主检查 demo 内物化的 verifier、配置层和模板是否同源。宿主项目级配置只在消费工程维护，维护仓根退出 OpenCode 副本。
+6. 核消费端宿主资产：按已选宿主检查 demo 内物化的技能桥、插件与规则是否同源，且旧本地阶段 verifier 模板已退场。宿主项目级配置只在消费工程维护，维护仓根退出 OpenCode 副本。
 7. 验证：demo 下 `cd framework/harness && npm test`；`check_framework_drift.py` 结果与本次接入一致；按 [TEST §5](test/TEST.md) 跑与改动相关的离线回归。
 8. 提交 demo，并在 [doc/EVOLUTION.md](doc/EVOLUTION.md) 登记发布件版本、source_commit、定制处理与验证结果。
 

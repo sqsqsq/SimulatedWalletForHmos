@@ -1,5 +1,5 @@
 schema_version: "1.1"
-version: "2.0.6"
+version: "2.0.7"
 provides:
   # 宿主入口由本包 entries.mjs（含 framework-init docs.post_check 钩子）按这份清单调用原生桥生成器物化，
   # 指向 <ext>/base/skills/<id>/SKILL.md；业务根 manifest.yaml 不声明 provides.skills。

@@ -6,7 +6,9 @@ import type { IdentityNeutralDigestReaders } from './identity-neutral-digest';
 import type { PhaseInputContext } from './capability-resolution';
 import { isExecutionSourceBasis, executionCompletionPhases } from './execution-scope';
 import type { FactsInvocationContext } from './context-facts';
-import { loadGoalManifestFromRun } from './goal-manifest';
+import { loadGoalManifestFromRun, resolveRequirementInput } from './goal-manifest';
+import { featureRequirementBinding } from './feature-track';
+import type { WorkflowSpec } from '../../workflow-loader';
 import * as fs from 'fs';
 import { isUnderLayerDir, layerDirPrefixes } from './diff-scope';
 import * as path from 'path';
@@ -23,15 +25,16 @@ import { validateProjectRelativePath, isInsideProjectRoot, inferLegacyProjectRoo
 import { execFileSync } from 'child_process';
 import * as crypto from 'crypto';
 import { stableStringify } from './phase-evidence-manifest';
-import { readRunBoundContracts, projectSourceFileBinding } from './capability-resolution';
+import { readBoundInput, readRunBoundContracts, projectSourceFileBinding } from './capability-resolution';
 import { resolveEffectiveDiffBaseline } from './git-diff';
 import { diffChangedFilesWithStatus } from './git-diff';
 import { loadResolvedProfile } from '../../profile-loader';
+import { dispatchRequestTargetProbe } from '../../capability-registry';
 import { tryLoadDiffExcludeTestPathRegexes, tryLoadProfileCodingHost, tryLoadUtSourceRootResolver } from '../../profile-host-loader';
 import { SpecLoader } from './spec-loader';
 import { computeRequirementShaFromText } from './fidelity-shared';
 import { findUnclosedGuardianBounds } from './goal-containment-reconcile';
-import { resolvePhaseWriteBoundary, resolvePhasePathOwnership, unrestoredAuthorWrites } from './phase-write-boundary';
+import { resolvePhaseWriteBoundary, resolvePhasePathOwnership, unresolvedPhaseWrites } from './phase-write-boundary';
 import { workUnitMayWritePath } from './repair-responsibility';
 import { invocationCompleted } from './invocation-completion';
 import { deriveBlueprintSkillInput } from './blueprint-skill-projection';
@@ -53,6 +56,7 @@ export interface PreparedRequestInput {
   reportDir: string;
   factsPath: string;
   targets: { files: string[]; tests: string[] };
+  test_registrations?: string[];
   baseline: { base?: string; head: string };
   inputs: Record<string, string>;
   allowed_test_writes: string[];
@@ -108,7 +112,8 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   if (raw.intake_context !== undefined) {
     const submitted = object(raw.intake_context, 'intake_context') as unknown as import('./request-intake').RequestIntake;
     const { readRequestIntake } = require('./request-intake') as typeof import('./request-intake');
-    intake = readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: submitted.session_ref, explicitTargets: (raw.targets as { files?: string[] })?.files, previous: submitted });
+    intake = readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: submitted.session_ref,
+      explicitTargets: submitted.explicit_targets ?? (raw.targets as { files?: string[] })?.files, previous: submitted });
     if (intake.user.text !== submitted.user.text || intake.session_id !== submitted.session_id) throw new Error('request用户原文/会话与原件不一致');
   }
   const design = options.phase === 'component-design';
@@ -121,7 +126,10 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     return paths.sort();
   };
   const targetsRaw = object(raw.targets, 'targets'); keys(targetsRaw, ['files', 'tests'], 'targets');
-  const targets = { files: list(targetsRaw.files ?? [], 'targets.files'), tests: list(targetsRaw.tests ?? [], 'targets.tests') };
+  const requestedTargets = { files: list(targetsRaw.files ?? [], 'targets.files'), tests: list(targetsRaw.tests ?? [], 'targets.tests') };
+  const allowed = list(raw.allowed_test_writes ?? [], 'allowed_test_writes');
+  const testSet = new Set([...requestedTargets.tests, ...allowed]);
+  if (intake) requestedTargets.files = [...new Set([...requestedTargets.files, ...intake.targets.filter(file => !testSet.has(file))])].sort();
   const { resolveCurrentScopeSource } = require('./blueprint-requirement-traceability') as typeof import('./blueprint-requirement-traceability');
   if (!Array.isArray(raw.requirement_sources ?? [])) throw new Error('requirement_sources must be a source array');
   const requirementSources = (raw.requirement_sources ?? []) as string[];
@@ -167,12 +175,19 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   }
   if (originRequest && !design && !blueprint && !directOrigin) throw new Error('a design-backed verification request needs its current blueprint binding');
   if (originRequest && !design && JSON.stringify(blueprint) !== JSON.stringify(originBlueprint)) throw new Error('verification blueprint and acceptance IDs must retain the original design binding');
-  const allowed = list(raw.allowed_test_writes ?? [], 'allowed_test_writes');
   if (allowed.length && options.phase !== 'ut') throw new Error('only UT requests may authorize test writes');
-  if (options.phase === 'review' && (!targets.files.length || allowed.length)) throw new Error('review requires source targets and grants no writes');
-  if (options.phase === 'ut' && !targets.files.length && !targets.tests.length) throw new Error('UT requires tests or a behavior source');
-  if (allowed.some(file => !targets.tests.includes(file) || targets.files.includes(file))) throw new Error('allowed_test_writes must name only requested test targets');
+  if (options.phase === 'review' && (!requestedTargets.files.length || allowed.length)) throw new Error('review requires source targets and grants no writes');
+  if (options.phase === 'ut' && !requestedTargets.files.length && !requestedTargets.tests.length) throw new Error('UT requires tests or a behavior source');
+  const probe = options.phase === 'ut' && (requestedTargets.tests.length || allowed.length)
+    ? dispatchRequestTargetProbe(loadResolvedProfile(root, loadFrameworkConfig(root), options.frameworkRoot), options.phase, root, requestedTargets.tests, allowed)
+    : undefined;
+  const registrations = probe?.registrationFiles ?? [];
+  const targets = { files: requestedTargets.files, tests: requestedTargets.tests.filter(file => !registrations.includes(file)) };
+  const denied = allowed.filter(file => targets.files.includes(file) || probe?.rejectedWrites.includes(file) || !targets.tests.includes(file) && !registrations.includes(file));
+  if (denied.length) throw new Error(`allowed_test_writes must name selected test files or their profile-recognized same-module registration: ${denied.join(', ')}${probe?.gaps.length ? '\n' + probe.gaps.join('\n') : ''}`);
   if (allowed.length && !targets.files.length && !Object.keys(object(raw.inputs ?? {}, 'inputs')).length) throw new Error('test writes require a behavior source');
+  const declared = [...new Set([...requestedTargets.files, ...requestedTargets.tests])];
+  const boundTargets = [...new Set([...declared, ...registrations])];
   const reportDir = realRequestPath(root, options.reportDir, 'report-dir');
   const inspectReportLinks = (dir: string): void => {
     if (!fs.existsSync(dir)) return;
@@ -190,7 +205,7 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     if (overlap(reportDir, actual)) throw new Error(`report-dir overlaps protected directory: ${actual}`);
     if (allowed.some(file => isInsideProjectRoot(actual, realRequestPath(root, file, 'test write')))) throw new Error('test write overlaps a protected directory');
   }
-  for (const file of [...((intake || raw.origin_gap) && requestFile === path.join(reportDir, 'request.json') ? [] : [requestFile]), ...[...targets.files, ...targets.tests].map(file => realRequestPath(root, file, 'target'))]) if (overlap(reportDir, file)) throw new Error('report-dir overlaps request/source target');
+  for (const file of [...((intake || raw.origin_gap) && requestFile === path.join(reportDir, 'request.json') ? [] : [requestFile]), ...boundTargets.map(file => realRequestPath(root, file, 'target'))]) if (overlap(reportDir, file)) throw new Error('report-dir overlaps request/source target');
   const catalog = design ? undefined : phaseContractIndex(loadFeatureContracts(options.frameworkRoot)).get(options.phase)?.phase;
   if (!design && !catalog) throw new Error('active phase has no request input contract');
   const inputsRaw = object(raw.inputs ?? {}, 'inputs');
@@ -218,7 +233,7 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   if (intake && (baseline.base !== intake.baseline.base || baseline.head !== 'WORKTREE' || !originRequest && raw.requested_result !== intake.user.text)) throw new Error('自动request的需求/基线必须来自同一原生请求');
   const bindings: PreparedRequest['bindings'] = [];
   const sourceContents: PreparedRequest['sourceContents'] = [];
-  for (const file of [...new Set([...targets.files, ...targets.tests])]) {
+  for (const file of boundTargets) {
     const absolute = realRequestPath(root, file, 'target');
     const exists = fs.existsSync(absolute);
     const historicalReview = options.phase === 'review' && baseline.head !== 'WORKTREE';
@@ -232,7 +247,8 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     }
     const deleted = !exists && intake?.baseline.base && options.phase === 'review' && diffChangedFilesWithStatus({ projectRoot: root, baseRef: intake.baseline.base }).entries.some(entry => entry.path === file && entry.status === 'D');
     const content = bytes?.toString('utf8') ?? (deleted ? '' : undefined);
-    if (content !== undefined) sourceContents.push({ path: file, content, ...(intake?.baseline.preimages?.[file] ? { before: intake.baseline.preimages[file].content } : {}) });
+    const before = intake?.baseline.preimages?.[file]?.content ?? (intake?.baseline.initially_absent?.includes(file) ? '' : undefined);
+    if (content !== undefined) sourceContents.push({ path: file, content, ...(before !== undefined ? { before } : {}) });
     bindings.push({ path: file, exists: bytes !== undefined, sha256: bytes === undefined ? null : crypto.createHash('sha256').update(bytes).digest('hex') });
   }
   const inputBindings = Object.entries(inputs).filter(([id]) => id !== 'review_report').map(([id, file]) => {
@@ -246,22 +262,25 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
       const absolute = realRequestPath(root, file, 'fact source');
       return { path: file, sha256: fs.existsSync(absolute) ? crypto.createHash('sha256').update(fs.readFileSync(absolute)).digest('hex') : null };
     }), policy: intake.policy, content_fingerprint: intake.content_fingerprint } : undefined;
-  const normalized = { schema_version: '1.0', phase: options.phase, requested_result: raw.requested_result.trim(), targets, baseline, inputs: Object.fromEntries(Object.entries(inputs).map(([id, file]) => [id, path.relative(root, file).replace(/\\/g, '/')])), allowed_test_writes: allowed, report_dir: path.relative(root, reportDir).replace(/\\/g, '/'), ...(intakeIdentity ? { intake_context: intakeIdentity } : {}), ...(raw.origin_gap ? { origin_gap: raw.origin_gap } : {}), ...(requirementSources.length ? { requirement_sources: requirementSources.map(file => ({ path: file, sha256: crypto.createHash('sha256').update(fs.readFileSync(realRequestPath(root, file.split('#')[0], 'requirement source'))).digest('hex') })) } : {}), ...(originRequest ? { origin_request: path.relative(root, originRequest).replace(/\\/g, '/') } : {}), ...(blueprint ? { blueprint } : {}) };
-  const request_sha256 = crypto.createHash('sha256').update(stableStringify({ request: normalized, bindings: bindings.filter(binding => !allowed.includes(binding.path)), inputBindings })).digest('hex');
+  const normalized = { schema_version: '1.0', phase: options.phase, requested_result: raw.requested_result.trim(), targets: requestedTargets, baseline, inputs: Object.fromEntries(Object.entries(inputs).map(([id, file]) => [id, path.relative(root, file).replace(/\\/g, '/')])), allowed_test_writes: allowed, report_dir: path.relative(root, reportDir).replace(/\\/g, '/'), ...(intakeIdentity ? { intake_context: intakeIdentity } : {}), ...(raw.origin_gap ? { origin_gap: raw.origin_gap } : {}), ...(requirementSources.length ? { requirement_sources: requirementSources.map(file => ({ path: file, sha256: crypto.createHash('sha256').update(fs.readFileSync(realRequestPath(root, file.split('#')[0], 'requirement source'))).digest('hex') })) } : {}), ...(originRequest ? { origin_request: path.relative(root, originRequest).replace(/\\/g, '/') } : {}), ...(blueprint ? { blueprint } : {}) };
+  // Implicit registration bytes belong to execution bindings, while existing request identities keep their declared targets.
+  const request_sha256 = crypto.createHash('sha256').update(stableStringify({ request: normalized, bindings: bindings.filter(binding => declared.includes(binding.path) && !allowed.includes(binding.path)), inputBindings })).digest('hex');
   for (const name of ['summary.json', 'script-report.json']) {
     const file = path.join(reportDir, name);
     if (fs.existsSync(file)) {
       const prior = JSON.parse(fs.readFileSync(file, 'utf8'));
       const sameLocal = raw.origin_gap && prior.origin_gap === raw.origin_gap && Array.isArray(prior.targets)
-        && JSON.stringify(prior.targets.map((item: { path: string }) => item.path)) === JSON.stringify(bindings.map(item => item.path));
+        && JSON.stringify(prior.targets.map((item: { path: string }) => item.path).filter((file: string) => !registrations.includes(file) || declared.includes(file))) === JSON.stringify(declared);
       if (prior.subject !== 'request' || prior.request_sha256 !== request_sha256 && !sameLocal && (!intake || prior.request_origin !== `${intake.session_id}#${intake.user.id}`)) throw new Error('report-dir belongs to another request/baseline');
     }
   }
   const gaps = [...[...(!design ? [factsPath] : []), ...Object.values(inputs)].filter(file => !fs.existsSync(file)).map(file => path.relative(root, file).replace(/\\/g, '/')), ...bindings.filter(binding => !binding.exists && !design).map(binding => binding.path)];
+  gaps.push(...(probe?.gaps ?? []));
   if (options.phase === 'ut' && !targets.tests.length) gaps.push('targets.tests');
-  if (options.phase === 'testing' && !inputs.cases) gaps.push('inputs.cases');
+  if (options.phase === 'testing' && !blueprint && !inputs.cases) gaps.push('inputs.cases');
+  if (options.phase === 'testing' && blueprint && !inputs.test_plan) gaps.push('inputs.test_plan');
   if (fs.existsSync(factsPath) && (parseContextExploration(fs.readFileSync(factsPath, 'utf8')).fm as Record<string, unknown>).request_sha256 !== request_sha256) gaps.push(path.relative(root, factsPath).replace(/\\/g, '/'));
-  return { schema_version: '1.0', phase: options.phase as PreparedRequestInput['phase'], requested_result: raw.requested_result.trim(), request_sha256, requestFile, reportDir, factsPath, targets, baseline, inputs, allowed_test_writes: allowed, bindings, sourceContents, gaps, requirement_sources: requirementSources, ...(originRequest ? { origin_request: originRequest } : {}), ...(blueprint ? { blueprint } : {}), ...(intake ? { intake_context: intake } : {}), ...(raw.origin_gap ? { origin_gap: raw.origin_gap as string } : {}) };
+  return { schema_version: '1.0', phase: options.phase as PreparedRequestInput['phase'], requested_result: raw.requested_result.trim(), request_sha256, requestFile, reportDir, factsPath, targets, ...(registrations.length ? { test_registrations: registrations } : {}), baseline, inputs, allowed_test_writes: allowed, bindings, sourceContents, gaps, requirement_sources: requirementSources, ...(originRequest ? { origin_request: originRequest } : {}), ...(blueprint ? { blueprint } : {}), ...(intake ? { intake_context: intake } : {}), ...(raw.origin_gap ? { origin_gap: raw.origin_gap as string } : {}) };
 }
 
 /** Existing capability entry keeps its phase contract; design preparation uses the same parser core. */
@@ -272,8 +291,10 @@ export function prepareExplicitRequest(options: { projectRoot: string; framework
 }
 
 export interface CapabilityResolutionEntryInputOptions {
-  /** Current design projection probe; never grants reusable phase facts. */
-  purpose?: 'design-authority-probe' | 'work-unit-author';
+  /** A bound verifier reads the formal check's admission without granting a live tool window. */
+  purpose?: 'design-authority-probe' | 'work-unit-author' | 'bound-verifier';
+  /** Source selection from the current check before it published its own legacy facts proof. */
+  boundCodebaseSourceRefs?: readonly string[];
   authorityReaders?: IdentityNeutralDigestReaders;
   projectRoot: string;
   feature: string;
@@ -293,15 +314,15 @@ type FactsInvocationLookup = {
   authorityReaders?: IdentityNeutralDigestReaders;
 };
 
-/** Current formal-tool observation; it neither changes the old author's research nor persists another context. */
-export function loadFormalFactsObservation(options: FactsInvocationLookup): {
+/** Formal-tool observation against its signed author; it never changes the author's research. */
+export function loadFormalFactsObservation(options: FactsInvocationLookup, returned = false): {
   context: FactsInvocationContext; sources: Map<string, { sha256: string; written: boolean }>;
 } | undefined {
   try {
     if (!options.attemptId) return undefined;
     const tokenAt = process.argv.indexOf('--goal-gate-token');
     const token = `${options.runId}/harness/${options.phase}-${options.attemptId}`;
-    if (tokenAt < 0 || process.argv[tokenAt + 1] !== token) return undefined;
+    if (!returned && (tokenAt < 0 || process.argv[tokenAt + 1] !== token)) return undefined;
     const manifest = loadGoalManifestFromRun(options.projectRoot, options.runId, { feature: options.feature, featuresDir: options.featuresDir });
     const runDir = path.resolve(options.projectRoot, manifest.report_dir);
     const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
@@ -310,18 +331,30 @@ export function loadFormalFactsObservation(options: FactsInvocationLookup): {
       return row.type === 'harness_start' && row.phase === options.phase && row.invoke_id === `${options.phase}-${options.attemptId}`
         && row.process_role === 'harness' && row.run_id === options.runId && row.token === token
         && typeof row.started_at_ms === 'number' && Number.isFinite(row.started_at_ms) && !!row.executable
-        && (row.pid === process.pid || row.pid === process.ppid) ? index : -1;
+        && (returned ? typeof row.pid === 'number' && row.pid > 0 : row.pid === process.pid || row.pid === process.ppid) ? index : -1;
     }).filter(index => index >= 0).pop();
-    if (gateIndex === undefined || events.slice(gateIndex + 1).some(event => event.type === 'harness_end'
-      && event.invoke_id === events[gateIndex].invoke_id)) return undefined;
-    const { readRunControl, assertFencedOwner } = require('./goal-run-control') as typeof import('./goal-run-control');
-    const control = readRunControl(runDir, options.runId), owner = control?.owner;
-    if (!owner || owner.kind === 'session' && (!Number.isFinite(Date.parse(owner.lease_expires_at ?? ''))
-      || Date.parse(owner.lease_expires_at ?? '') <= Date.now())) return undefined;
-    assertFencedOwner(runDir, { run_id: options.runId, owner_id: owner.owner_id, epoch: owner.epoch }, 'formal_facts_observation');
+    if (gateIndex === undefined) return undefined;
+    const gate = events[gateIndex];
+    const later = events.slice(gateIndex + 1);
+    const end = later.find(event => event.type === 'harness_end' && event.invoke_id === gate.invoke_id);
+    if (returned) {
+      if (end?.timed_out !== false || typeof end.exit_code !== 'number' || !end.related_input_snapshot
+        || later.some(event => event.type === 'harness_start' && event.phase === options.phase)) return undefined;
+      const scoped = later.some(event => event.type === 'scope_revised') ? eventsWithScopeRevocations(manifest.execution_scope, events, undefined,
+        { projectRoot: options.projectRoot, feature: options.feature, runId: options.runId }) : events;
+      if (scoped.slice(scoped.indexOf(gate) + 1).some(event => event.type === 'phase_invalidated' && event.phase === options.phase
+        || event.type === 'phase_backtrack_requested' && (event.to_phase === options.phase
+          || ((event as { invalidated_phases?: string[] }).invalidated_phases ?? []).includes(options.phase)))) return undefined;
+    } else {
+      if (end) return undefined;
+      const { readRunControl, assertFencedOwner } = require('./goal-run-control') as typeof import('./goal-run-control');
+      const control = readRunControl(runDir, options.runId), owner = control?.owner;
+      if (!owner || owner.kind === 'session' && (!Number.isFinite(Date.parse(owner.lease_expires_at ?? ''))
+        || Date.parse(owner.lease_expires_at ?? '') <= Date.now())) return undefined;
+      assertFencedOwner(runDir, { run_id: options.runId, owner_id: owner.owner_id, epoch: owner.epoch }, 'formal_facts_observation');
+    }
     const history = events.slice(0, gateIndex);
-    const { unrestoredAuthorWrites } = require('./phase-write-boundary') as typeof import('./phase-write-boundary');
-    if (unrestoredAuthorWrites(options.projectRoot, history).size) return undefined;
+    if (unresolvedPhaseWrites(options.projectRoot, history, { feature: options.feature, frameworkRoot: options.frameworkRoot, runId: options.runId }).size) return undefined;
     const { executionRequestForInvoke } = require('./session-execution-handoff') as typeof import('./session-execution-handoff');
     const { workUnitExecutionRole } = require('./goal-phase-executor') as typeof import('./goal-phase-executor');
     const records = history.flatMap((start, index) => {
@@ -338,12 +371,17 @@ export function loadFormalFactsObservation(options: FactsInvocationLookup): {
     });
     const anchor = records.find(record => record.original.context.attemptId === options.attemptId && record.completed
       && record.original.context.chain.includes(options.phase));
-    if (!anchor) return undefined;
-    if (anchor.start.phase === 'work-unit-author') return completedFactsBaselineFromHistory({ ...options,
-      featuresDir: options.featuresDir ?? relFeaturesDir(options.projectRoot), goalAttemptId: options.attemptId },
-    options.runId, options.frameworkRoot ?? path.resolve(__dirname, '../../..'), manifest, history, false);
+    if (!anchor || returned && anchor.start.phase !== 'work-unit-author') return undefined;
+    if (anchor.start.phase === 'work-unit-author' && !anchor.original.context.factsContext?.baseline) {
+      return completedFactsBaselineFromHistory({ ...options,
+        featuresDir: options.featuresDir ?? relFeaturesDir(options.projectRoot), goalAttemptId: options.attemptId },
+      options.runId, options.frameworkRoot ?? path.resolve(__dirname, '../../..'), manifest, history, false);
+    }
     const facts = fs.readFileSync(resolveFactsAbsPath(options.projectRoot, options.feature), 'utf8');
-    const current = [...records].reverse().filter(record => record.completed)
+    // The formal CU gate uses the author admission it is checking. A stale
+    // predecessor report cannot silently replace that admission with fresh facts.
+    const current = anchor.start.phase === 'work-unit-author' ? anchor.original.context.factsContext
+      : [...records].reverse().filter(record => record.completed)
       .map(record => record.start.facts_context ?? record.original.context.factsContext)
       .find(context => context?.baseline && 'feature' in context.subject && context.subject.feature === options.feature
         && 'run_id' in context.subject && context.subject.run_id === options.runId
@@ -360,10 +398,11 @@ export function loadFormalFactsObservation(options: FactsInvocationLookup): {
     const frameworkRoot = options.frameworkRoot ?? path.resolve(__dirname, '../../..');
     const { createIdentityNeutralDigestReaders } = require('./identity-neutral-digest') as typeof import('./identity-neutral-digest');
     const authorityReaders = options.authorityReaders ?? createIdentityNeutralDigestReaders();
-    const allowed = resolveFactsPhaseOwnedSources({ ...options, frameworkRoot, authorityReaders }, { ...context,
-      source_owners: { ...context.source_owners, ...Object.fromEntries(candidates.map(file => [file, options.phase])) } });
+    const allowed = anchor.start.phase === 'work-unit-author' ? new Set(candidates)
+      : resolveFactsPhaseOwnedSources({ ...options, frameworkRoot, authorityReaders }, { ...context,
+        source_owners: { ...context.source_owners, ...Object.fromEntries(candidates.map(file => [file, options.phase])) } });
     const observed = createObservedSourceHashReader(options.projectRoot, options.feature, { frameworkRoot, runId: options.runId,
-      authorityReaders, ownershipEvents: ownedHistory });
+      authorityReaders, ownershipEvents: ownedHistory, includeAuthorArtifacts: true });
     const sources = new Map<string, { sha256: string; written: boolean }>();
     for (const file of candidates) {
       if (!allowed.has(file)) continue;
@@ -569,7 +608,7 @@ export function loadCompletedFactsObservation(options: CapabilityResolutionEntry
 
 function completedFactsBaselineFromHistory(options: CapabilityResolutionEntryInputOptions, runId: string, frameworkRoot: string,
   manifest: ReturnType<typeof loadGoalManifestFromRun>, events: ReturnType<typeof loadAuthoritativeEvents>, carryUnchangedBaseline: boolean): ReturnType<typeof loadFormalFactsObservation> {
-  if (unrestoredAuthorWrites(options.projectRoot, events).size) return undefined;
+  if (unresolvedPhaseWrites(options.projectRoot, events, { feature: options.feature, frameworkRoot, runId }).size) return undefined;
   // An existing exact start belongs to the original admission/resume path, including legacy records.
   if (events.some(e => e.type === 'agent_invoke_start' && e.invoke_id === `${options.phase}-${options.goalAttemptId}`)) return undefined;
   let fence = -1;
@@ -633,7 +672,7 @@ function completedFactsBaselineFromHistory(options: CapabilityResolutionEntryInp
     }
     partialWrites.set(index, (classified?.allowed ?? []).filter(write => write.roles.some(role => role.kind === 'source')));
   }
-  const starts = events.flatMap((e, i) => {
+  let starts = events.flatMap((e, i) => {
     if (unitContexts.has(i)) return [i];
     if (i <= fence || e.type !== 'agent_invoke_start' || e.phase !== options.phase || typeof e.invoke_id !== 'string'
       || !new RegExp(`^${options.phase}-i\\d+$`).test(e.invoke_id)) return [];
@@ -646,6 +685,9 @@ function completedFactsBaselineFromHistory(options: CapabilityResolutionEntryInp
       && workUnitExecutionRole(request.context, request.purpose) === 'verifier') return [];
     return [i];
   });
+  const latestResearch = starts.map((index, position) => position > 0 && unitContexts.has(index)
+    && !unitContexts.get(index)!.baseline && !!unitContexts.get(starts[position - 1])?.baseline).lastIndexOf(true);
+  if (latestResearch >= 0) starts = starts.slice(latestResearch);
   if (!starts.length) {
     const handoff = events[fence];
     const returningOwner = handoff?.from_phase ?? handoff?.phase;
@@ -683,6 +725,25 @@ function completedFactsBaselineFromHistory(options: CapabilityResolutionEntryInp
     : !establishingRequest || parsed.error || parsed.fm.schema_version !== '1.1' || parsed.fm.feature !== options.feature
       || (parsed.fm as Record<string, unknown>).run_id !== runId || (parsed.fm as Record<string, unknown>).established_by !== context.first_phase
       || context.first_phase !== (manifest.phase_chain?.[0] ?? manifest.execution_scope?.phase_chain[0])) return undefined;
+  if (!context.baseline && establishingRequest?.snapshot_options?.includeFiles?.some(file => path.resolve(options.projectRoot, file) === factsPath)) {
+    const factsRel = path.relative(options.projectRoot, factsPath).replace(/\\/g, '/');
+    let current = establishingRequest.pre_snapshot!.entries.find(entry => entry.path === factsRel)?.sha256 ?? null;
+    let written = false;
+    for (const [index, request] of unitRequests) {
+      if (!unitContexts.has(index) || index < first || !request.write_boundary
+        || !workUnitMayWritePath(request.write_boundary, factsRel)) continue;
+      for (const event of events) {
+        if (event.type !== 'phase_write_observed' || event.invoke_id !== request.invoke_id) continue;
+        for (const row of (event as { owned?: Array<{ path: string; pre_sha256: string | null; post_sha256: string | null }> }).owned ?? []) {
+          if (row.path !== factsRel) continue;
+          if (row.pre_sha256 !== current || row.pre_sha256 === row.post_sha256) return undefined;
+          current = row.post_sha256;
+          written = true;
+        }
+      }
+    }
+    if (current !== sha256File(factsPath) || latestResearch >= 0 && !written) return undefined;
+  }
   const initial = new Map<string, string | null>();
   // A unit establishing fresh facts has no old phase PASS to borrow. Its signed
   // preimage and completed, lawful writes are the original source chain instead.
@@ -798,7 +859,7 @@ function completedFactsBaselineFromHistory(options: CapabilityResolutionEntryInp
   for (const source of written) if (sha256File(path.join(options.projectRoot, source)) !== chain.get(source)) return undefined;
   if (carryUnchangedBaseline && changed.size) return undefined;
   // Reopening a duty revokes its PASS, not the unchanged original admission.
-  if (context.baseline) {
+  if (context.baseline && !establishingRequest) {
     const evidence = loadPhaseEvidenceManifest(options.projectRoot, options.feature, context.baseline.established_by);
     const requirement = options.requirement ?? manifest.requirement;
     const freshness = recomputePhaseEvidenceStaleness(options.projectRoot, options.feature, [context.baseline.established_by], { frameworkRoot, runId, authorityReaders: options.authorityReaders,
@@ -817,9 +878,9 @@ function completedFactsBaselineFromHistory(options: CapabilityResolutionEntryInp
   for (const source of writtenSources)
     if (writeOwners.has(source) && !accepted.source_paths.includes(source)) accepted.source_paths.push(source);
   const sources = new Map<string, { sha256: string; written: boolean }>();
-  if (!context.baseline) for (const dep of businessDependencies) {
+  for (const dep of businessDependencies) {
     const source = path.relative(options.projectRoot, dep.path).replace(/\\/g, '/');
-    if (dep.sha256 && !written.has(source)) sources.set(source, { sha256: dep.sha256, written: false });
+    if (dep.sha256 && !changed.has(source) && !written.has(source)) sources.set(source, { sha256: dep.sha256, written: false });
   }
   for (const source of observedWritten) {
     const sha256 = chain.get(source);
@@ -851,6 +912,38 @@ export function resolveFactsRebuildOwner(options: Pick<CapabilityResolutionEntry
   if (manifest.successor_of !== record.run_id || manifest.phase_chain?.[0] !== options.phase) return original;
   const { isAuditedSuccessor } = require('./feature-execution-scope') as typeof import('./feature-execution-scope');
   return isAuditedSuccessor(options.projectRoot, options.feature, record.run_id, manifest.run_id) ? manifest.phase_chain[0] : original;
+}
+
+/** The direct Spec checker and verifier read the same frozen requirement original. */
+export function resolveFeaturePhaseCapabilityInput(
+  options: CapabilityResolutionEntryInputOptions,
+  workflow: Pick<WorkflowSpec, 'schema_version'>,
+  explicit?: { requirement?: unknown; requirementFile?: unknown },
+): CapabilityResolutionEntryInput {
+  if (options.goalRunId?.trim() && explicit) {
+    throw new Error('Goal harness 的需求权威是已冻结 manifest；不得用 --requirement/--requirement-file 覆盖');
+  }
+  if (options.goalRunId?.trim() || options.phase !== 'spec' || workflow.schema_version !== '1.2') {
+    return resolveCapabilityResolutionEntryInput(options);
+  }
+  const { frameworkRoot, projectRoot, feature } = options;
+  const binding = featureRequirementBinding(projectRoot, feature);
+  const legacyRoot = inferLegacyProjectRoot(projectRoot, binding);
+  const sources = binding.dependencies.filter(dep => dep.exists).map(dep => resolveDependencyPath(projectRoot, dep.path, legacyRoot));
+  if (!explicit && sources.length !== 1) {
+    throw new Error('无 run inline/旧候选无法恢复原始需求正文；请用 --requirement 或 --requirement-file 提供签发时的原始需求。');
+  }
+  const { text, sources: requirementSourceFiles } = resolveRequirementInput(explicit
+    ? { projectRoot, ...explicit } : { projectRoot, requirementFile: sources[0] });
+  if (!text?.trim()) throw new Error('spec 阶段缺少原始需求正文');
+  readBoundInput({
+    frameworkRoot: frameworkRoot ?? path.resolve(__dirname, '../../..'), projectRoot, feature, phase: 'spec', track: 'full',
+    requirement: text,
+    // Legacy/inline candidates bind text only, even when this invocation reads it from a file.
+    requirementSourceFiles: binding.dependencies.length ? requirementSourceFiles : [],
+    inputContext: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] },
+  }, binding, legacyRoot);
+  return resolveCapabilityResolutionEntryInput({ ...options, requirement: text, requirementSourceFiles });
 }
 
 /**
@@ -917,6 +1010,16 @@ export function resolveCapabilityResolutionEntryInput(
         ...(obligation.satisfied_by ?? []).filter(ref => 'input_id' in ref),
       ]);
       const researchPaths = new Set<string>();
+      const testingReports = featurePhaseReportsDir(options.projectRoot, options.feature, 'testing', frameworkRoot);
+      const testingNotes = path.join(receiptDirPath(options.projectRoot, options.feature, 'testing'), 'notes.md');
+      const factsPath = resolveFactsAbsPath(options.projectRoot, options.feature);
+      const isResearchInput = (source: string): boolean => {
+        const absolute = path.resolve(options.projectRoot, source);
+        // Receipt/trace references establish previous checking results.
+        // Current decisions still consume them through their original evidence readers.
+        return absolute !== factsPath && (absolute !== testingNotes && !isInsideProjectRoot(testingReports, absolute)
+          || requirementSourceFiles?.some(file => path.resolve(options.projectRoot, file) === absolute) === true);
+      };
       // §5.1.1a R-target collection: a `design-decision` / `acceptance-definition` derive basis is
       // the historical file that TRIGGERED a revision, not a current target of any phase. Collecting
       // it here re-enters it into `factsContext.source_paths` / `testTargets` and the phase evidence,
@@ -926,7 +1029,8 @@ export function resolveCapabilityResolutionEntryInput(
         .filter(obligation => !REVISION_TRIGGER_KINDS.has(obligation.kind))
         .flatMap(obligation => obligation.basis.flatMap(binding => binding.dependencies
           .filter(dep => dep.role === 'derive' && dep.exists)
-          .map(dep => path.relative(options.projectRoot, resolveDependencyPath(options.projectRoot, dep.path, inferLegacyProjectRoot(options.projectRoot, scope))).replace(/\\/g, '/')))))];
+          .map(dep => path.relative(options.projectRoot, resolveDependencyPath(options.projectRoot, dep.path, inferLegacyProjectRoot(options.projectRoot, scope))).replace(/\\/g, '/'))
+          .filter(isResearchInput))))];
       if (collectsConstructionSources(options) && scope.obligations.some(obligation => obligation.kind === 'implementation' && obligation.applicability === 'required')) {
         // G5：基线走统一来源选择（无 run 时是既有 HARNESS_DIFF_BASE_REF 三态，不是 FAIL）
         const baseline = resolveEffectiveDiffBaseline(options.projectRoot, options.feature, goalRunId);
@@ -950,18 +1054,21 @@ export function resolveCapabilityResolutionEntryInput(
         first_phase: runFirstPhase ?? scope.phase_chain[0],
         source_paths: sourcePaths, required_input_snippets: [],
       };
-      const admitted = goalRunId && options.purpose !== 'design-authority-probe' ? loadFactsInvocationContext({ projectRoot: options.projectRoot, frameworkRoot, feature: options.feature,
-        phase: options.phase, runId: goalRunId, attemptId: options.goalAttemptId, featuresDir: options.featuresDir, authorityReaders: options.authorityReaders })
+      const factsLookup = { projectRoot: options.projectRoot, frameworkRoot, feature: options.feature,
+        phase: options.phase, runId: goalRunId, attemptId: options.goalAttemptId, featuresDir: options.featuresDir, authorityReaders: options.authorityReaders };
+      // A scope revision can revoke a phase proof while the same signed CU author still supplies its next formal check.
+      const returned = goalRunId && options.purpose === 'bound-verifier' ? loadFormalFactsObservation({ ...factsLookup, runId: goalRunId }, true) : undefined;
+      const admitted = goalRunId && options.purpose !== 'design-authority-probe' ? returned?.context
+        ?? loadFactsInvocationContext({ ...factsLookup, runId: goalRunId })
         ?? loadCompletedFactsBaseline(options, goalRunId, frameworkRoot)
         ?? loadSuccessorFactsBaseline(options, goalRunId, frameworkRoot) : undefined;
       if (admitted) {
         Object.assign(factsContext, admitted);
-        for (const source of admitted.source_paths) {
+        for (const source of admitted.source_paths.filter(isResearchInput)) {
           researchPaths.add(source);
           if (!sourcePaths.includes(source)) sourcePaths.push(source);
         }
       }
-      const factsPath = resolveFactsAbsPath(options.projectRoot, options.feature);
       let factsRebuildReason: string | undefined;
       if (options.purpose !== 'design-authority-probe' && !admitted && fs.existsSync(factsPath)) {
         try {
@@ -975,6 +1082,12 @@ export function resolveCapabilityResolutionEntryInput(
         const currentResearch = establishing === options.phase
           && (goalRunId ? record.run_id === goalRunId : record.frozen_scope_fingerprint === executionScopeFingerprint(scope));
         if (currentResearch) {
+          if (goalRunId && unitAuthor) {
+            const run = loadGoalManifestFromRun(options.projectRoot, goalRunId, { feature: options.feature, featuresDir: options.featuresDir });
+            const previous = loadAuthoritativeEvents(path.resolve(options.projectRoot, run.report_dir, 'events.jsonl'))
+              .filter(event => event.type === 'agent_invoke_start' && event.phase === 'work-unit-author' && event.facts_context).at(-1)?.facts_context;
+            if (previous?.baseline) factsRebuildReason = 'The previous signed baseline is no longer reusable. Read the current sources and establish facts again under the current birth owner.';
+          }
           // Current first-phase Research may exist before its first closure manifest; it is not a reusable predecessor baseline.
           const declared = Array.isArray(fm.source_code_paths) ? fm.source_code_paths.filter((source): source is string => typeof source === 'string') : [];
           const normalized = declared.map(source => path.posix.normalize(validateProjectRelativePath(options.projectRoot, source, 'facts source')));
@@ -1007,7 +1120,10 @@ export function resolveCapabilityResolutionEntryInput(
               factsContext.first_phase = establishing;
             }
           } else {
-            const paths = Array.isArray(fm.source_code_paths) ? fm.source_code_paths.filter((p): p is string => typeof p === 'string') : [];
+            const boundSources = options.purpose === 'bound-verifier' && !goalRunId && establishing === options.phase
+              ? options.boundCodebaseSourceRefs?.map(file => path.resolve(options.projectRoot, file)) : undefined;
+            const paths = (Array.isArray(fm.source_code_paths) ? fm.source_code_paths.filter((p): p is string => typeof p === 'string') : [])
+              .filter(file => !boundSources || boundSources.includes(path.resolve(options.projectRoot, file)));
             const observedSourceHash = createObservedSourceHashReader(options.projectRoot, options.feature, semanticOptions);
             factsContext.baseline = { established_by: establishing, fingerprint: factsBaselineFingerprint(raw), dependencies: [...phaseEvidenceBusinessInputs(options.projectRoot, options.feature, evidence.manifest, semanticOptions), ...evidence.manifest.outputs].filter(entry => entry.facts_phase === undefined
               && (paths.includes(entry.path) || (entry.role === 'input' && entry.owner_phase !== options.phase))).map(entry => {
@@ -1174,8 +1290,7 @@ export function resolveCapabilityResolutionEntryInput(
       ));
       const inventory = loadArtifactInventory(frameworkRoot);
       const outputObservation = goalRunId && admitted && ['spec', 'plan'].includes(options.phase)
-        ? loadFormalFactsObservation({ projectRoot: options.projectRoot, frameworkRoot, feature: options.feature, phase: options.phase,
-          runId: goalRunId, attemptId: options.goalAttemptId, featuresDir: options.featuresDir, authorityReaders: options.authorityReaders })
+        ? returned ?? loadFormalFactsObservation({ ...factsLookup, runId: goalRunId })
           ?? loadCompletedFactsObservation(options, goalRunId, frameworkRoot) : undefined;
       const writtenOutputs = indexed.phase.produces.filter(output => (inventory.artifacts.find(artifact => artifact.id === output.artifact)?.paths ?? [])
         .some(name => {
@@ -1213,7 +1328,7 @@ export function resolveCapabilityResolutionEntryInput(
       const establishingResearch = !factsContext.baseline && factsContext.first_phase === options.phase ? sourcePaths : [];
       factsContext.source_paths = [...new Set([
         ...establishingResearch.filter(file => fs.existsSync(path.resolve(options.projectRoot, file))),
-        ...(collectsConstructionSources(options) ? admitted?.source_paths ?? [] : []),
+        ...(collectsConstructionSources(options) ? (admitted?.source_paths ?? []).filter(isResearchInput) : []),
         ...(consumes('derive.codebase') ? codeTargets : []).filter(file => fs.existsSync(path.resolve(options.projectRoot, file))),
         ...(consumes('derive.test-targets') ? testTargets : []).filter(file => fs.existsSync(path.resolve(options.projectRoot, file))),
       ])];

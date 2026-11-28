@@ -47,10 +47,11 @@ def framework_under_test() -> Path:
     framework = building / "framework"
     framework.mkdir(parents=True)
     rmc._write_framework_release(framework, cfg)
-    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(building.parent)}
-    applied = rmc._git_out("apply", "--directory=framework", str(cfg["patch_path"]), cwd=building, env=env)
-    if applied.returncode != 0:
-        raise RuntimeError(f"本地宿主补丁不适用于被测 Framework：{applied.stderr.decode('utf-8', 'replace')[:600]}")
+    if cfg.get("patch_path") is not None:
+        env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(building.parent)}
+        applied = rmc._git_out("apply", "--directory=framework", str(cfg["patch_path"]), cwd=building, env=env)
+        if applied.returncode != 0:
+            raise RuntimeError(f"本地宿主补丁不适用于被测 Framework：{applied.stderr.decode('utf-8', 'replace')[:600]}")
     _link_dir(demo_harness / "node_modules", framework / "harness" / "node_modules")
     try:
         building.rename(final)

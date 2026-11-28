@@ -3,7 +3,7 @@ import { deriveChangeUnitFeatureId } from './change-unit-path';
 import { deriveChangeUnitBlockers } from './change-unit-blockers';
 import { BLUEPRINT_RECONCILE_LOCK_NAME } from './change-unit-design-preparation';
 import { FEATURE_LOCK_NAME } from './goal-run-lock';
-import { readHandoffMaterial, sessionEvents, readExecutionRequestOriginal, sessionExecutionForInvoke, acceptedSessionReport, type HandoffReference } from './session-execution-handoff';
+import { readHandoffMaterial, sessionEvents, sessionRunMaterialPath, readExecutionRequestOriginal, sessionExecutionForInvoke, acceptedSessionReport, readSessionWriteWindows, type HandoffReference } from './session-execution-handoff';
 import { invocationCompleted } from './invocation-completion';
 // ============================================================================
 // design-repair-unattended.ts — 既有两层锁内的设计候选、独立质询与发布事务。
@@ -20,11 +20,11 @@ import * as YAML from 'yaml';
 import { deriveBlueprintAdmission, currentBlueprintSliceId } from './blueprint-admission';
 import { evaluateCompletionProgress, compareRelatedInputSnapshots, type CompletionEvaluation, type ArtifactSnapshot } from './goal-failure-classifier';
 import { reconcileP1DerivedResults } from './blueprint-reconciliation';
-import { renderQuestioningResultInstructions, independentQuestioningBlockers, applyIndependentQuestioningOutput, parseIndependentQuestioningOutput, mergeIndependentQuestioningResult, normalizeQuestioningItems, requiredQuestioningScopes, selectQuestioningScopes, validateBlueprintQuestioning, questioningEvidencePath } from './blueprint-questioning';
+import { describeQuestioningChanges, renderQuestioningResultInstructions, independentQuestioningBlockers, applyIndependentQuestioningOutput, parseIndependentQuestioningOutput, mergeIndependentQuestioningResult, normalizeQuestioningItems, readSignedQuestioningScopes, requiredQuestioningScopes, selectQuestioningScopes, validateBlueprintQuestioning, questioningEvidencePath } from './blueprint-questioning';
 import { resolveBlueprintReaderSource } from './blueprint-reader-guide';
 import { resolveBlueprintTarget } from './blueprint-addressing';
-import { blueprintSourceRefFiles, compareAuthoritativeContent, deriveBlueprintCandidateSkillInput, checkAuthoritativeContentAligned,
-  classifyDesignAuthorityCodes, type BlueprintProjectionKind, type DesignAuthorityFinding, type DesignRepairClass } from './blueprint-skill-projection';
+import { blueprintDeclaredAcceptanceIssues, blueprintCandidateAuthorityFindings, blueprintSourceRefFiles, deriveBlueprintCandidateSkillInput, checkAuthoritativeContentAligned,
+  type BlueprintProjectionKind, type DesignAuthorityFinding, type DesignRepairClass } from './blueprint-skill-projection';
 import {
   HeldFeatureLock,
   acquireBlueprintWriteLocks,
@@ -34,11 +34,11 @@ import {
   acceptChangeUnitDecomposition,
   type ChangeUnitContentRevision,
 } from './change-unit-design-preparation';
-import { changeUnitDirectory, enumerateCanonicalChangeUnits, parseChangeUnitFeatureId, loadCanonicalChangeUnit, createChangeUnitRef, asChangeUnitArtifact, resolveChangeUnitRefFromLoaded } from './change-unit-path';
+import { changeUnitDirectory, changeUnitPath, enumerateCanonicalChangeUnits, parseChangeUnitFeatureId, loadCanonicalChangeUnit, createChangeUnitRef, asChangeUnitArtifact, resolveChangeUnitRefFromLoaded } from './change-unit-path';
 import { LIVENESS_BEACON_FILENAME } from './liveness-beacon';
 import { componentBlueprintPath, loadCanonicalBlueprint, resolveComponentBlueprintRefFromLoaded, resolveBlueprintCandidateRefFromLoaded } from './component-blueprint-path';
 import type { ChangeUnitArtifact, ChangeUnitRef } from './change-unit-model';
-import { ChangeUnitCandidateRejected, type ChangeUnitCandidate } from './change-unit-provider-boundary';
+import { assertPendingCandidateAcceptanceReferences, ChangeUnitCandidateRejected, expandChangeUnitCandidate, type ChangeUnitCandidate, type ChangeUnitCandidateInput } from './change-unit-provider-boundary';
 import type { ComponentBlueprintRef } from './component-blueprint-model';
 import { blueprintIdentityPointers, currentBlueprintIdentity } from './change-unit-blueprint-identity';
 import { validateChangeUnitDesign, readChangeUnitDesignOwnership } from './change-unit-design-gate';
@@ -60,6 +60,10 @@ import {
   capturePhaseInvocationSnapshot,
   workUnitProtectedRecordPaths,
   diffPhaseInvocationSnapshots,
+  readPhaseRecoveryFile,
+  phaseWriteWindows,
+  type PhaseInvocationSnapshot,
+  unresolvedPhaseWrites,
 } from './phase-write-boundary';
 import { stableStringify } from './phase-evidence-manifest';
 import { readableIssueEvidence, verifiedDeclineBasis } from './repair-candidates';
@@ -85,7 +89,24 @@ export const DESIGN_REPAIR_QUESTIONING_PROVIDER = 'design-repair-questioning';
 export type DesignRepairPurpose = 'author' | 'questioning';
 export const designRepairInvokeLabel = (purpose: DesignRepairPurpose): string => `design-repair-${purpose}`;
 
-export interface DesignRepairBriefLike { class: DesignRepairClass; items: DesignAuthorityFinding[] }
+export interface DesignRepairBriefLike { class: DesignRepairClass; items: DesignAuthorityFinding[]; candidateFeedback?: string }
+
+/** Recover the signed input of the initial revision that still owns this pending handoff. */
+export function readPendingCandidateAcceptanceBasis(runDir: string, blueprint: BlueprintRecord): {
+  baseline: BlueprintRecord; original: ChangeUnitCandidate[];
+} | undefined {
+  const events = sessionEvents(runDir).map(event => asRecord(event)!).reverse();
+  const published = events.findIndex(event => event.type === 'design_authority_repair' && event.stage === 'published'
+    && event.phase === 'initial-design' && event.blueprint_id === blueprint.blueprint_id && event.new_revision === blueprint.revision);
+  if (published < 0) return undefined;
+  const attempted = events.slice(published + 1).find(event => event.type === 'design_authority_repair' && event.stage === 'attempted'
+    && event.blueprint_id === blueprint.blueprint_id && event.signature === events[published].signature);
+  if (!attempted?.handoff_context) return undefined;
+  const original = readHandoffMaterial<{ baseline: string; pendingCandidates?: string }>(runDir, attempted.handoff_context as HandoffReference);
+  if (!original.pendingCandidates) return undefined;
+  return { baseline: YAML.parse(Buffer.from(original.baseline, 'base64').toString('utf8')),
+    original: JSON.parse(Buffer.from(original.pendingCandidates, 'base64').toString('utf8')) };
+}
 
 /** The transaction target is an existing design identity; its run carrier may be the raw request. */
 export function designRepairTarget(projectRoot: string, feature: string): ComponentBlueprintRef | ChangeUnitRef {
@@ -194,9 +215,11 @@ export function reusableDesignQuestioning(input: {
   providerId: string; completed: boolean; preSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>;
   postSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; previous?: BlueprintRecord;
   previousBlueprint?: BlueprintRecord; previousSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; source?: string;
+  observedSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>;
   /** Archived legacy write-in-place output, never a postimage sampled from current files. */
   afterBlueprint?: string;
   additionalInputs?: Readonly<Record<string, string>>;
+  signedScopes?: ReturnType<typeof readSignedQuestioningScopes>;
 }): BlueprintRecord | null {
   if (!input.completed || !input.preSnapshot || input.preSnapshot.failureReason) return null;
   try {
@@ -219,10 +242,12 @@ export function reusableDesignQuestioning(input: {
     const changedDependencies = input.previousBlueprint ? questioningDependencyChanges(input.projectRoot, before, input.previousSnapshot,
       input.blueprintPath || componentBlueprintPath(input.projectRoot, String(before.blueprint_id)), input.preSnapshot, input.previous)
       .map(item => isInsideProjectRoot(input.projectRoot, item.path) ? path.relative(input.projectRoot, item.path).replace(/\\/g, '/') : item.path) : [];
-    const selected = selectQuestioningScopes(input.previousBlueprint, before, input.previous, changedDependencies, input.projectRoot);
+    // Replay the work requested in this original. Today's selector governs the next request.
+    const selected = input.signedScopes && input.previous && input.previousBlueprint && input.previousSnapshot ? [...input.signedScopes.keys()]
+      : selectQuestioningScopes(input.previousBlueprint, before, input.previous, changedDependencies, input.projectRoot);
     const result = mergeIndependentQuestioningResult(before, parsed, input.providerId, input.previous, selected,
       input.source ? { path: path.relative(input.projectRoot, input.source).replace(/\\/g, '/'),
-        sha256: sha256Hex(fs.existsSync(input.source) ? fs.readFileSync(input.source) : Buffer.from(input.output)) } : undefined);
+        sha256: sha256Hex(fs.existsSync(input.source) ? fs.readFileSync(input.source) : Buffer.from(input.output)) } : undefined, input.signedScopes);
     const errors = validateBlueprintQuestioning({ ...before, review_summary: { ...review, questioning: result } });
     // Preserve the usable independent items and exact local gaps; the normal validator still denies admission.
     const local = new Set(['blueprint_admission_false_pass', 'blueprint_questioning_scope_invalid', 'blueprint_questioning_scope_duplicate',
@@ -231,11 +256,16 @@ export function reusableDesignQuestioning(input: {
       'blueprint_questioning_unchanged_evidence_unrelated']);
     if (errors.some(issue => !local.has(issue.id) && !issue.path.includes('.items[')) || !asRecords(result.items).length) return null;
     if (independentQuestioningBlockers({ review_summary: { questioning: result } }).length) return result;
-    if (stableStringify(blueprintAuthorContent(before)) !== stableStringify(blueprintAuthorContent(input.blueprint))) return null;
+    if (stableStringify(blueprintAuthorContent(before)) !== stableStringify(blueprintAuthorContent(input.blueprint))
+      && selectQuestioningScopes(before, input.blueprint, result, [], input.projectRoot, false).length) return null;
     for (const file of businessKnowledgeFiles(input.projectRoot, input.blueprint)) {
       const relative = path.relative(input.projectRoot, file).replace(/\\/g, '/');
       const expected = input.preSnapshot.entries.find(entry => entry.path === relative && entry.kind === 'file');
-      if (!expected || !fs.existsSync(file) || sha256Hex(fs.readFileSync(file)) !== expected.sha256) return null;
+      if (!expected) return null;
+      const current = input.observedSnapshot
+        ? input.observedSnapshot.entries.find(entry => entry.path === relative && entry.kind === 'file')?.sha256
+        : fs.existsSync(file) ? sha256Hex(fs.readFileSync(file)) : undefined;
+      if (current !== expected.sha256) return null;
     }
     for (const [file, beforeText] of Object.entries(input.additionalInputs ?? {})) {
       if (compareRelatedInputSnapshots(designWorkSnapshot([file], { [file]: beforeText }), designWorkSnapshot([file])) !== 'unchanged') return null;
@@ -255,8 +285,22 @@ function questioningKnowledgeFiles(projectRoot: string, blueprint: BlueprintReco
 export type QuestioningDependency = Omit<ResolutionDependency, 'exists'> & { exists?: boolean; state?: 'unknown'; detail?: string };
 export function questioningDependencyChanges(projectRoot: string, blueprint: BlueprintRecord, pre?: ReturnType<typeof capturePhaseInvocationSnapshot>, ownPath?: string,
   observed?: ReturnType<typeof capturePhaseInvocationSnapshot>, previous?: BlueprintRecord): QuestioningDependency[] {
+  const observedFiles = [...(pre?.entries ?? []), ...(observed?.entries ?? [])].filter(entry => entry.kind === 'file');
+  const filePaths = new Set(observedFiles.map(entry => entry.path));
+  const isInternal = (ref: string): boolean => {
+    if (ref.includes('#') || ref.includes('\\') || /:|^\/\//.test(ref)) return false;
+    const pointer = ref.startsWith('/') ? ref : '/' + ref;
+    if (!resolveBlueprintReaderSource(blueprint, pointer)) return false;
+    const absolute = path.resolve(projectRoot, ref);
+    if (path.isAbsolute(ref) && !isInsideProjectRoot(projectRoot, absolute)) return true;
+    if (!isInsideProjectRoot(projectRoot, absolute)) return false;
+    const relative = path.relative(projectRoot, absolute).replace(/\\/g, '/');
+    if (filePaths.has(relative)) return false;
+    try { return !fs.statSync(absolute).isFile(); } catch { return true; }
+  };
   const itemFiles = asRecords(previous?.items).flatMap(item => [...asStrings(item.verification_refs), ...asStrings(item.evidence_refs),
     String(asRecord(item.provenance)?.source_ref ?? '')]).flatMap(ref => {
+    if (isInternal(ref)) return [];
     const relative = questioningEvidencePath(ref);
     if (!relative) return [];
     try {
@@ -266,22 +310,21 @@ export function questioningDependencyChanges(projectRoot: string, blueprint: Blu
       if (!isInsideProjectRoot(projectRoot, absolute)) return [absolute];
       const inside = path.isAbsolute(relative) ? path.relative(projectRoot, relative).replace(/\\/g, '/') : relative;
       const file = path.resolve(projectRoot, validateProjectRelativePath(projectRoot, inside, 'questioning evidence input'));
-      const snapshotFiles = pre?.entries.filter(entry => entry.path === inside || entry.path.startsWith(inside + '/')) ?? [];
-      return snapshotFiles.length ? snapshotFiles.map(entry => path.resolve(projectRoot, entry.path))
-        : /\.[A-Za-z0-9]+$/.test(relative) ? [file] : [];
+      const snapshotFiles = filePaths.has(inside) ? [inside] : [...filePaths].filter(file => file.startsWith(inside + '/'));
+      return snapshotFiles.length ? snapshotFiles.map(filePath => path.resolve(projectRoot, filePath))
+        : /\.[A-Za-z0-9]+$/.test(relative) || /#|:(?=\d)/.test(ref) ? [file] : [];
     } catch { return []; }
   });
-  const files = [...blueprintSourceRefFiles(projectRoot, blueprintAuthorContent(blueprint), true), ...questioningKnowledgeFiles(projectRoot, blueprint), ...itemFiles];
+  const files = [...blueprintSourceRefFiles(projectRoot, blueprintAuthorContent(blueprint), true, ref => !isInternal(ref)),
+    ...questioningKnowledgeFiles(projectRoot, blueprint), ...itemFiles];
   return [...new Map(files.map(file => [questioningEvidencePath(file), file])).values()].flatMap<QuestioningDependency>(file => {
     // Both candidate and canonical references identify the blueprint facts already compared by stable scope.
     if (questioningEvidencePath(file) === questioningEvidencePath(componentBlueprintPath(projectRoot, String(blueprint.blueprint_id)))
       || ownPath && questioningEvidencePath(file) === questioningEvidencePath(ownPath)) return [];
     const relative = path.relative(projectRoot, file).replace(/\\/g, '/');
-    // In-document pointers are already compared as design facts; they are not absent host files.
     const inside = path.isAbsolute(file) && isInsideProjectRoot(projectRoot, file);
     if (!inside) return [{ path: file, state: 'unknown' as const, sha256: null, role: 'artifact' as const,
       detail: '仓外、未读取；存在性及内容未知，不据此判为缺失。' }];
-    if (inside && !fs.existsSync(file) && resolveBlueprintReaderSource(blueprint, '/' + relative)) return [];
     const review = path.join(path.dirname(componentBlueprintPath(projectRoot, String(blueprint.blueprint_id))), 'component-blueprint.review.md');
     if (questioningEvidencePath(file) === questioningEvidencePath(review) && fs.existsSync(file)) {
       try {
@@ -350,7 +393,7 @@ export function deriveDesignDeclineFeedback(events: ReadonlyArray<object>, candi
 }
 
 /** `containmentUnresolved`：子进程收容绑定失败且没能证明它已消失——不是普通失败，由运行时走既有 agent_containment_unresolved 处置。 */
-export interface DesignRepairInvokeOutcome { started: boolean; ok: boolean; detail: string; invokeId?: string; output?: string; status?: import('./goal-phase-executor').GoalPhaseExecutorStatus; containmentUnresolved?: boolean; handoff?: boolean; preSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; postSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot> }
+export interface DesignRepairInvokeOutcome { started: boolean; ok: boolean; detail: string; invokeId?: string; output?: string; status?: import('./goal-phase-executor').GoalPhaseExecutorStatus; containmentUnresolved?: boolean; handoff?: boolean; preSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; bindingSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; postSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot> }
 
 /** Locate an original for its before-image; this never grants another execution. */
 function repairRoleStart(events: GoalRunEvent[], purpose: DesignRepairPurpose, afterInvokeId?: string | null): GoalRunEvent | undefined {
@@ -363,14 +406,21 @@ function repairRoleStart(events: GoalRunEvent[], purpose: DesignRepairPurpose, a
 
 /** Same existing invocation material for root, callback and detached role transports. */
 export function recordDesignRepairInvocation(runDir: string, purpose: DesignRepairPurpose, invokeId: string, outcome: DesignRepairInvokeOutcome,
-  initial?: { phase: 'initial-design-questioning'; blueprintPath: string }): void {
+  initial?: { phase: 'initial-design-questioning'; blueprintPath: string; projectRoot: string }): void {
   const outputs: Record<string, string> = {};
+  const archive = (name: string, file: string): void => {
+    if (purpose === 'questioning') {
+      try {
+        const { bytes } = readPhaseRecoveryFile(initial?.projectRoot ?? runDir, file);
+        if (bytes) outputs[name] = bytes.toString('base64');
+      } catch { /* Link or unreadable targets are still visible to the signed snapshot check. */ }
+    } else if (fs.existsSync(file)) outputs[name] = fs.readFileSync(file).toString('base64');
+  };
   if (initial) {
-    if (fs.existsSync(initial.blueprintPath)) outputs['initial-design-blueprint.yaml'] = fs.readFileSync(initial.blueprintPath).toString('base64');
+    archive('initial-design-blueprint.yaml', initial.blueprintPath);
   } else {
     for (const name of ['component-blueprint.yaml', 'change-unit.yaml', 'change-unit-candidates.json', 'architecture.json']) {
-      const file = path.join(runDir, 'design-repair', name);
-      if (fs.existsSync(file)) outputs[name] = fs.readFileSync(file).toString('base64');
+      archive(name, path.join(runDir, 'design-repair', name));
     }
   }
   const recorded = { ...outcome }; delete recorded.invokeId;
@@ -378,20 +428,152 @@ export function recordDesignRepairInvocation(runDir: string, purpose: DesignRepa
     JSON.stringify({ outcome: recorded, draft_outputs: outputs }) + '\n', { flag: 'wx' });
 }
 
-/** Project the existing invocation originals; no Q validity record is written. */
-function questioningOriginal(runDir: string, start: GoalRunEvent, originalEvents?: readonly GoalRunEvent[]): {
+export function readQuestioningBlueprintPreimage(runDir: string, phase: string, invokeId: string): Buffer | undefined {
+  try {
+    return readPhaseRecoveryFile(runDir, path.join(runDir, 'phases', phase, invokeId, 'blueprint-before.yaml')).bytes ?? undefined;
+  } catch { return undefined; }
+}
+
+export function isDesignQuestioningWriteRecovery(event: GoalRunEvent, phase: string, invokeId?: string): boolean {
+  return event.type === 'phase_backtrack_requested' && 'reason' in event && event.reason === 'phase_write_violation'
+    && event.from_phase === phase && event.to_phase === phase && (!invokeId || event.invoke_id === invokeId);
+}
+
+/** Keep the rejected original. Only its fully verified design-input deltas can be reversed. */
+export function restoreRejectedDesignQuestioning(input: {
+  projectRoot: string;
+  phase: string;
+  invokeId: string;
+  events: readonly GoalRunEvent[];
+  pre: PhaseInvocationSnapshot;
+  post: PhaseInvocationSnapshot;
+  windows: ReturnType<typeof phaseWriteWindows>;
+  materials: ReadonlyMap<string, { preimages: readonly (Buffer | undefined)[]; returned: string | undefined }>;
+  emit: (event: Record<string, unknown>) => void;
+}): boolean {
+  const { projectRoot, phase, invokeId, events, pre, post, windows, materials, emit } = input;
+  if (windows.kind !== 'checked' || windows.window !== 'execution_window' || windows.beforeBinding.length || !windows.returned.length) return false;
+  if (events.some(event => isDesignQuestioningWriteRecovery(event, phase)
+    && (event.invoke_id === invokeId || 'fingerprint' in event && event.fingerprint === pre.sha256))) return false;
+  if (!events.some(event => event.type === 'agent_process_settled' && event.invoke_id === invokeId)) return false;
+  const verified: Array<{ change: PhaseInvocationChange; before: Buffer; returned: Buffer | null; actual: string; temporary?: string }> = [];
+  const observations: Array<Record<string, unknown>> = [];
+  try {
+    for (const change of windows.returned) {
+      const material = materials.get(change.path);
+      if (!material || change.how !== 'modified' && change.how !== 'removed') return false;
+      const expected = pre.entries.find(entry => entry.path === change.path && entry.kind === 'file');
+      const after = post.entries.find(entry => entry.path === change.path);
+      const before = material.preimages.find(bytes => bytes && sha256Hex(bytes) === expected?.sha256);
+      const returned = typeof material.returned === 'string' ? Buffer.from(material.returned, 'base64') : null;
+      if (!before || expected?.sha256 !== change.preSha256
+        || (after ? after.kind !== 'file' || !returned || sha256Hex(returned) !== after.sha256 || after.sha256 !== change.postSha256
+          : returned !== null || change.postSha256 !== null)) return false;
+      const live = readPhaseRecoveryFile(projectRoot, path.join(projectRoot, change.path));
+      if (live.bytes ? !returned?.equals(live.bytes) : returned !== null) return false;
+      verified.push({ change, before, returned, actual: live.actual });
+    }
+    for (const item of verified) {
+      item.temporary = `${item.actual}.restore-${crypto.randomUUID()}`;
+      fs.writeFileSync(item.temporary, item.before, { flag: 'wx' });
+    }
+    for (const { change, returned, temporary } of verified) {
+      const live = readPhaseRecoveryFile(projectRoot, path.join(projectRoot, change.path));
+      if (live.bytes ? !returned?.equals(live.bytes) : returned !== null) break;
+      if (live.bytes) fs.renameSync(temporary!, live.actual);
+      else fs.linkSync(temporary!, live.actual);
+      observations.push({ path: change.path, how: live.bytes ? 'modified' : 'added', pre_sha256: change.postSha256,
+        post_sha256: change.preSha256, disposition: 'deferred_to_checker', owner: null, owner_candidates: [], roles: [] });
+    }
+  } catch { /* Unverifiable targets retain their original write conflict. */ }
+  finally {
+    for (const { temporary } of verified) if (temporary) {
+      try { fs.rmSync(temporary, { force: true }); } catch { /* Preserve the result of the original write check. */ }
+    }
+  }
+  if (observations.length) emit({ type: 'phase_write_observed', phase, invoke_id: invokeId, observations, observed_count: observations.length });
+  if (observations.length !== windows.returned.length) return false;
+  emit({ type: 'phase_backtrack_requested', phase, from_phase: phase, to_phase: phase,
+    invoke_id: invokeId, reason: 'phase_write_violation', files: windows.returned.map(change => change.path), fingerprint: pre.sha256 });
+  return true;
+}
+
+function archivedRepairDrafts(runDir: string, start: GoalRunEvent, events: readonly GoalRunEvent[]): Record<string, string> | undefined {
+  if (!start.invoke_id || !start.phase) return undefined;
+  try {
+    const issued = sessionExecutionForInvoke(runDir, start.invoke_id, events);
+    if (issued) {
+      const accepted = acceptedSessionReport(runDir, issued, events);
+      return accepted?.event.handoff_report
+        ? readHandoffMaterial<{ draft_outputs?: Record<string, string> }>(runDir, accepted.event.handoff_report).draft_outputs ?? {} : undefined;
+    }
+    const file = sessionRunMaterialPath(runDir, path.join(runDir, 'phases', start.phase, start.invoke_id, 'design-result.json'));
+    return JSON.parse(fs.readFileSync(file, 'utf8')).draft_outputs;
+  } catch { return undefined; }
+}
+
+function repairQuestioningMaterials(projectRoot: string, runDir: string, start: GoalRunEvent, events: readonly GoalRunEvent[],
+  drafts: readonly string[], readonlyInputs?: ReadonlyMap<string, Buffer>) {
+  const rejected = archivedRepairDrafts(runDir, start, events);
+  if (!rejected || !start.phase || !start.invoke_id) return new Map();
+  const priorAuthor = repairRoleStart(events.slice(0, events.indexOf(start)), 'author');
+  const priorDrafts = priorAuthor && archivedRepairDrafts(runDir, priorAuthor, events);
+  const blueprintBefore = readQuestioningBlueprintPreimage(runDir, start.phase, start.invoke_id);
+  return new Map(drafts.map((file, index) => {
+    const name = path.basename(file);
+    const earlier = priorDrafts?.[name];
+    return [path.relative(projectRoot, file).replace(/\\/g, '/'), {
+      preimages: [readonlyInputs?.get(file), index === 0 ? blueprintBefore : undefined,
+        typeof earlier === 'string' ? Buffer.from(earlier, 'base64') : undefined],
+      returned: rejected[name],
+    }];
+  }));
+}
+
+type QuestioningOriginal = {
   invokeId: string; beforeBlueprint: string; beforeSource: string; beforeDocument?: BlueprintRecord; output: string; source: string; completed: boolean; providerId: string;
   preSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; postSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>;
   afterBlueprint?: string;
   previous?: BlueprintRecord; previousBlueprint?: BlueprintRecord;
   previousSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; additionalInputs: Record<string, string>;
-} | null {
+  signedScopes?: ReturnType<typeof readSignedQuestioningScopes>;
+};
+
+interface QuestioningHistory {
+  events: readonly GoalRunEvent[];
+  before(position: number): QuestioningHistory;
+  read(start: GoalRunEvent): QuestioningOriginal | null;
+}
+
+/** Shares a fixed run history only within one synchronous read of original evidence. */
+export function openDesignQuestioningHistory(runDir: string, events: readonly GoalRunEvent[], projectRoot?: string): QuestioningHistory {
+  const prefixes = new Map<number, QuestioningHistory>();
+  function view(length: number): QuestioningHistory {
+    const existing = prefixes.get(length);
+    if (existing) return existing;
+    const originals = new Map<GoalRunEvent, QuestioningOriginal | null>();
+    const current: QuestioningHistory = {
+      events: length === events.length ? events : events.slice(0, length),
+      before: position => view(position < 0 ? Math.max(0, length + position) : position),
+      read(start) {
+        if (!originals.has(start)) originals.set(start, loadQuestioningOriginal(runDir, start, current, projectRoot));
+        return originals.get(start) ?? null;
+      },
+    };
+    prefixes.set(length, current);
+    return current;
+  }
+  return view(events.length);
+}
+
+/** Project the existing invocation originals; no Q validity record is written. */
+function loadQuestioningOriginal(runDir: string, start: GoalRunEvent, history: QuestioningHistory, projectRoot?: string): QuestioningOriginal | null {
   if (!start.invoke_id) return null;
   try {
     if (start.phase !== designRepairInvokeLabel('questioning') && start.phase !== 'initial-design-questioning') return null;
     const initial = start.phase === 'initial-design-questioning';
     const directory = path.join(runDir, 'phases', start.phase, start.invoke_id);
-    const events = originalEvents ?? sessionEvents(runDir);
+    const events = history.events;
     const session = sessionExecutionForInvoke(runDir, start.invoke_id, events);
     const issued = session ?? readExecutionRequestOriginal(runDir, start.invoke_id, events);
     const accepted = session && acceptedSessionReport(runDir, session, events);
@@ -454,15 +636,30 @@ function questioningOriginal(runDir: string, start: GoalRunEvent, originalEvents
     }
     let previousBlueprint: BlueprintRecord | undefined, previousSnapshot: ReturnType<typeof capturePhaseInvocationSnapshot> | undefined;
     // Only partial returns need the earlier original chain; full legacy results retain their existing cost.
-    const root = issued?.request.write_boundary?.projectRoot;
-    const returned = doc && normalizeQuestioningItems(doc, asRecords(parseIndependentQuestioningOutput(output).items));
+    const root = projectRoot ?? issued?.request.write_boundary?.projectRoot;
+    const signedScopes = issued && issued.event.handoff_request?.sha256 === issued.reference.sha256 && issued.request.purpose === 'questioning'
+      && issued.request.write_boundary?.executionRole === 'verifier'
+      ? readSignedQuestioningScopes(issued.request.context.workInput?.material.segments) : undefined;
+    const returned = doc && normalizeQuestioningItems(doc, asRecords(parseIndependentQuestioningOutput(output).items), signedScopes);
     if (root && doc && returned && [...requiredQuestioningScopes(doc).keys()].some(ref => returned.filter(item => item.scope_ref === ref).length !== 1)) {
-      for (const priorStart of [...events.slice(0, position)].reverse()) {
-        if (priorStart.type !== 'agent_invoke_start' || !['initial-design-questioning', designRepairInvokeLabel('questioning')].includes(String(priorStart.phase))) continue;
-        const prior = questioningOriginal(runDir, priorStart, events);
-        if (!prior?.completed || !prior.beforeDocument || prior.beforeDocument.blueprint_id !== doc.blueprint_id) continue;
-        const result = reusableDesignQuestioning({ ...prior, additionalInputs: {}, projectRoot: root, blueprintPath: '', blueprint: prior.beforeDocument });
-        if (result) { previous = result; previousBlueprint = prior.beforeDocument; previousSnapshot = prior.preSnapshot; break; }
+      const sources = [root === projectRoot ? history.before(position)
+        : openDesignQuestioningHistory(runDir, events.slice(0, position), root)];
+      if (initial && issued) {
+        const { isInitialDesignManifest, loadGoalRunManifestFromRun } = require('./goal-manifest') as typeof import('./goal-manifest');
+        const { readOriginalDeliveryRuns } = require('./delivery-origin') as typeof import('./delivery-origin');
+        const context = issued.request.context;
+        const manifest = loadGoalRunManifestFromRun(root, context.runId, { feature: context.feature });
+        if (isInitialDesignManifest(manifest) && manifest.successor_of) {
+          sources.push(...readOriginalDeliveryRuns(root, manifest).filter(run => isInitialDesignManifest(run.manifest) && run.manifest.run_id !== manifest.run_id)
+            .map(run => openDesignQuestioningHistory(path.resolve(root, run.manifest.report_dir), run.events, root)));
+        }
+      }
+      for (const source of sources) {
+        const { original: prior, result } = latestQuestioningInHistory(source,
+          ['initial-design-questioning', designRepairInvokeLabel('questioning')], root);
+        if (!prior?.beforeDocument || prior.beforeDocument.blueprint_id !== doc.blueprint_id || !result) continue;
+        previous = result; previousBlueprint = prior.beforeDocument; previousSnapshot = prior.preSnapshot;
+        break;
       }
     }
     return { invokeId: start.invoke_id, beforeBlueprint,
@@ -473,28 +670,37 @@ function questioningOriginal(runDir: string, start: GoalRunEvent, originalEvents
       completed: !!ended && invocationCompleted({ ...ended, exitCode: ended.exit_code }),
       providerId: initial ? 'initial-design-questioning' : DESIGN_REPAIR_QUESTIONING_PROVIDER,
       preSnapshot: issued?.request.pre_snapshot ?? (initial ? undefined : outcome?.preSnapshot), postSnapshot: saved.post_snapshot ?? outcome?.postSnapshot,
-      ...(afterBlueprint ? { afterBlueprint } : {}), previous, previousBlueprint, previousSnapshot,
+      ...(afterBlueprint ? { afterBlueprint } : {}), previous, previousBlueprint, previousSnapshot, signedScopes,
       additionalInputs: Object.fromEntries(['change-unit.yaml', 'change-unit-candidates.json', 'architecture.json'].filter(name => typeof outputs[name] === 'string')
         .map(name => [path.join(runDir, 'design-repair', name), Buffer.from(outputs[name], 'base64').toString('utf8')])),
     };
   } catch { return null; }
 }
 
+function questioningOriginal(runDir: string, start: GoalRunEvent, originalEvents?: readonly GoalRunEvent[], projectRoot?: string): QuestioningOriginal | null {
+  try { return openDesignQuestioningHistory(runDir, originalEvents ?? sessionEvents(runDir), projectRoot).read(start); }
+  catch { return null; }
+}
+
 export { questioningOriginal as readDesignQuestioningOriginal };
 
 /** Latest completed usable original, with unavailable returns kept out of public business context. */
-export function latestUsableDesignQuestioning(runDir: string, phases: readonly string[], projectRoot: string, originalEvents?: readonly GoalRunEvent[]): {
-  original: NonNullable<ReturnType<typeof questioningOriginal>> | null; result: BlueprintRecord | null; unavailable: boolean;
+export function latestUsableDesignQuestioning(runDir: string, phases: readonly string[], projectRoot: string, originalEvents?: readonly GoalRunEvent[]) {
+  return latestQuestioningInHistory(openDesignQuestioningHistory(runDir, originalEvents ?? sessionEvents(runDir), projectRoot), phases, projectRoot);
+}
+
+function latestQuestioningInHistory(history: QuestioningHistory, phases: readonly string[], projectRoot: string): {
+  original: QuestioningOriginal | null; result: BlueprintRecord | null; unavailable: boolean;
 } {
   let unavailable = false;
-  const events = originalEvents ?? sessionEvents(runDir);
-  for (const start of [...events].reverse()) {
+  for (const start of [...history.events].reverse()) {
     if (start.type !== 'agent_invoke_start' || !phases.includes(String(start.phase))) continue;
-    const original = questioningOriginal(runDir, start, events);
+    const original = history.read(start);
     if (!original?.completed) continue;
     try {
-      const blueprint = asRecord(YAML.parse(original.beforeBlueprint));
-      const result = blueprint && reusableDesignQuestioning({ ...original, additionalInputs: {}, projectRoot, blueprintPath: '', blueprint });
+      const blueprint = original.beforeDocument;
+      const result = blueprint && reusableDesignQuestioning({ ...original, additionalInputs: {}, observedSnapshot: original.preSnapshot,
+        projectRoot, blueprintPath: '', blueprint });
       if (result) return { original, result, unavailable };
     } catch { /* An unusable return is not a new public Q baseline. */ }
     unavailable = true;
@@ -766,7 +972,9 @@ function authorPrompt(input: UnattendedDesignRepairInput, draftFile: string, can
     ] : []),
     '',
     '## 修复简报',
+    '在验收原条目保留可单独核对的用户义务、预期结果、生产触发和观察通道；具体测试入口、数据前置、可运行用例和断言由原施工/核验职责落实。设计仍须修正实际的产品交接、证据归属和契约冲突。',
     ...input.brief.items.map(item => `- 检查 ${item.check}［${item.codes.join(', ')}］→ 产物 ${item.artifacts.join('、') || '蓝图'}；${input.requirement ? '定位线索' : '只许改的位置'}：${(item.locations ?? []).map(at => `${at.target.kind}:${at.target.view_id ? `${at.target.view_id}/` : ''}${at.target.id}.${at.field}`).join('、') || (input.requirement ? '按原需求和本条证据定位，不扩大产品目标' : '（未定位：本次不能改蓝图）')}；修法：${item.needs.join('；')}；依据：${item.basis}`),
+    ...(input.brief.candidateFeedback ? [`同次准入反馈，待接受候选问题交候选写方继续，上述定位定义本次设计任务。\n${input.brief.candidateFeedback}`] : []),
     '提案与目标冲突或事实不成立时可拒修：仅在草稿既有 decisions_and_gaps.decisions 追加 decision_id=依据中的 repair_candidate:<指纹>、rationale="declined: <依据>"。目标冲突用「」引目标原文；事实误判引用当前 `工程相对路径:行号` 与合法做法。独立质询确认后丢弃草稿，将理由交回原阶段；不得伪造发布成功。',
     '',
     '## 子契约',
@@ -795,17 +1003,12 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
   const selected = selectQuestioningScopes(previous?.beforeDocument, draft, usable.result ?? undefined,
     changedDependencies.map(item => isInsideProjectRoot(input.projectRoot, item.path) ? path.relative(input.projectRoot, item.path).replace(/\\/g, '/') : item.path), input.projectRoot);
   let actualDiff: import('./types').ContextFileEntry[] | null = null;
-  if (previous?.completed && previous.preSnapshot && previous.postSnapshot && diffPhaseInvocationSnapshots(previous.preSnapshot, previous.postSnapshot).kind === 'clean') {
-    try {
-      const before = asRecord(YAML.parse(previous.beforeBlueprint));
-      if (before) {
-        const difference = compareAuthoritativeContent(blueprintAuthorContent(before), blueprintAuthorContent(draft));
-        actualDiff = [{ label: '(actual unpublished design changes)', content: JSON.stringify({ state: difference.state,
-          locations: 'items' in difference ? difference.items.map(item => ({ id: item.id, field: item.field })) : [], before: previous.beforeSource, current: draftFile }) }];
-      }
-    } catch { /* A missing previous input never narrows independent verification. */ }
+  if (previous?.completed && previous.beforeDocument && previous.preSnapshot && previous.postSnapshot
+    && diffPhaseInvocationSnapshots(previous.preSnapshot, previous.postSnapshot).kind === 'clean') {
+    actualDiff = [{ label: '(actual unpublished design changes)',
+      content: describeQuestioningChanges(previous.beforeDocument, draft, previous.beforeSource, draftFile) }];
   }
-  const publicContext = independentVerificationContext({ previousOriginal: previous?.completed && previous.output
+  const publicContext = independentVerificationContext({ designQuestioning: true, previousOriginal: previous?.completed && previous.output
     ? { label: previous.source, kind: 'path', content: '上轮独立原件；只定向读取本轮范围的结论及来源，未变项由机器保留；不继承作者私有上下文。' } : null,
     actualDiff, affectedDependencies: changedDependencies,
     currentEvidence: auxiliaryDrafts.map(file => ({ label: file, kind: 'path', content: '当前真实候选；独立核对受影响的契约与依赖。' })) });
@@ -883,8 +1086,66 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const acceptedRole = issuedRole && acceptedSessionReport(runDir, issuedRole);
     const roleEnded = latestRole?.invoke_id && currentEvents.some(event => event.invoke_id === latestRole.invoke_id
       && ['agent_invoke_end', 'agent_process_settled', 'orphan_reclaimed', 'agent_invoke_recovered'].includes(event.type ?? ''));
-    const roleIncomplete = acceptedRole && !invocationCompleted({ ...acceptedRole.event,
-      status: acceptedRole.report.status, exitCode: acceptedRole.event.exit_code });
+    const roleRepairEnded = latestRole?.phase === designRepairInvokeLabel('questioning')
+      && currentEvents.slice(currentEvents.indexOf(latestRole) + 1).some(event => event.type === 'design_authority_repair'
+      && (event as Record<string, unknown>).blueprint_id === blueprintId && (event as Record<string, unknown>).stage === 'failed'
+      && (event as Record<string, unknown>).failed_step === 'questioning');
+    const roleWriteRejected = roleRepairEnded && currentEvents.some(event => event.type === 'phase_write_violation' && event.invoke_id === latestRole?.invoke_id);
+    const draftDir = path.join(runDir, 'design-repair');
+    const draftFile = path.join(draftDir, 'component-blueprint.yaml');
+    const cuDraftFile = path.join(draftDir, 'change-unit.yaml');
+    const batchDraftFile = (isInitialDesignManifest(manifest) && input.requirement) || changeUnitId ? path.join(draftDir, 'change-unit-candidates.json') : undefined;
+    const architectureDraftFile = path.join(draftDir, 'architecture.json');
+    const lastDesignRound = currentEvents.map(event => event.type === 'agent_invoke_start' && event.phase === designRepairInvokeLabel('author')
+      || event.type === 'design_authority_repair' && 'stage' in event && event.stage === 'attempted').lastIndexOf(true);
+    let returningToQuestioning = !roleRepairEnded
+      && currentEvents.slice(lastDesignRound + 1).some(event => isDesignQuestioningWriteRecovery(event, designRepairInvokeLabel('questioning')));
+    if (!roleRepairEnded && latestRole?.phase === designRepairInvokeLabel('questioning') && latestRole.invoke_id && issuedRole?.request.pre_snapshot
+      && acceptedRole?.event.handoff_report && !currentEvents.some(event => isDesignQuestioningWriteRecovery(event, latestRole.phase!, latestRole.invoke_id))) {
+      const pre = issuedRole.request.pre_snapshot;
+      const { post_snapshot: post } = readHandoffMaterial<{ post_snapshot?: PhaseInvocationSnapshot }>(runDir, acceptedRole.event.handoff_report);
+      const windows = post && readSessionWriteWindows(runDir, issuedRole, post, currentEvents);
+      if (post && windows && windows.kind === 'checked' && (windows.beforeBinding.length || windows.returned.length)) {
+        const changes = [...windows.beforeBinding, ...windows.returned];
+        if (!currentEvents.some(event => event.type === 'phase_write_violation' && event.invoke_id === latestRole.invoke_id)) {
+          input.emit({ type: 'phase_write_violation', phase: latestRole.phase, invoke_id: latestRole.invoke_id,
+            pre_snapshot: pre.sha256, post_snapshot: post.sha256, violations: changes.map(change => ({ path: change.path,
+              violation: windows.beforeBinding.includes(change) ? 'signed_input_drift' : 'outside_authority',
+              window: windows.beforeBinding.includes(change) ? 'before_binding' : windows.window,
+              pre_sha256: change.preSha256, post_sha256: change.postSha256 })) });
+        }
+        const activeAttempt = [...currentEvents].reverse().find(event => event.type === 'design_authority_repair'
+          && 'stage' in event && event.stage === 'attempted' && 'signature' in event && event.signature === input.signature
+          && 'blueprint_id' in event && event.blueprint_id === blueprintId);
+        const drafts = [draftFile, ...(changeUnitId && input.requirement ? [cuDraftFile] : []),
+          ...(batchDraftFile ? [batchDraftFile] : []), ...(input.requirement ? [architectureDraftFile] : [])];
+        if (!activeAttempt || currentEvents.indexOf(latestRole) < currentEvents.indexOf(activeAttempt)
+          || !restoreRejectedDesignQuestioning({ projectRoot, phase: latestRole.phase, invokeId: latestRole.invoke_id,
+            events: currentEvents, pre, post, windows,
+            materials: repairQuestioningMaterials(projectRoot, runDir, latestRole, currentEvents, drafts), emit: input.emit })) {
+          throw new AttemptFailure('questioning', `设计交回不能采信，保全现场并由对应责任方核对：${changes.map(change => change.path).join('、')}`,
+            { changes, preSnapshot: pre.sha256, postSnapshot: post.sha256 });
+        }
+        returningToQuestioning = true;
+      }
+    }
+    const recordedWrites = sessionEvents(runDir);
+    const authority = { feature: input.feature, frameworkRoot, runId: input.runId };
+    const writeConflicts = isInitialDesignManifest(manifest)
+      ? (() => {
+        const { readInitialDesignWriteEvents, resolveInitialDesignWriteRecovery } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+        return resolveInitialDesignWriteRecovery(projectRoot, manifest, readInitialDesignWriteEvents(projectRoot, manifest, recordedWrites), { authority }).conflicts;
+      })()
+      : unresolvedPhaseWrites(projectRoot, recordedWrites, authority);
+    if (writeConflicts.size) {
+      release();
+      return { outcome: 'waiting', step: 'author',
+        reason: `原设计写入冲突仍待核对：${[...writeConflicts.keys()].join('、')}。保全原件，沿原责任恢复后重验。` };
+    }
+    const roleRecovered = latestRole?.invoke_id && latestRole.phase === designRepairInvokeLabel('questioning')
+      && sessionEvents(runDir).some(event => isDesignQuestioningWriteRecovery(event, designRepairInvokeLabel('questioning'), latestRole.invoke_id));
+    const roleIncomplete = !roleRecovered && !roleWriteRejected && acceptedRole && !invocationCompleted({ ...acceptedRole.event,
+      status: acceptedRole.event.status ?? acceptedRole.report.status, exitCode: acceptedRole.event.exit_code });
     const roleEndAt = currentEvents.findIndex(event => event.type === 'agent_invoke_end' && event.invoke_id === latestRole?.invoke_id);
     const continuedRole = roleIncomplete && input.forceResume && roleEndAt >= 0
       && roleEndAt < currentEvents.map(event => event.type === 'run_start').lastIndexOf(true);
@@ -902,10 +1163,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       if (result.handoff) { release(); return { outcome: 'handoff', reason: '原设计请求仍待实际结果；候选与原快照未改写。' }; }
       if (!result.ok) throw new AttemptFailure(purpose, result.detail);
     }
-    const roleRepairEnded = latestRole && currentEvents.slice(currentEvents.indexOf(latestRole) + 1).some(event => event.type === 'design_authority_repair'
-      && (event as Record<string, unknown>).blueprint_id === blueprintId && (event as Record<string, unknown>).stage === 'failed'
-      && (event as Record<string, unknown>).failed_step === 'questioning');
-    if (latestRole?.phase === designRepairInvokeLabel('questioning') && roleEnded && !roleRepairEnded) {
+    if (latestRole?.phase === designRepairInvokeLabel('questioning') && roleEnded && !roleRepairEnded && !roleRecovered) {
       const saved = questioningOriginal(runDir, latestRole, currentEvents);
       if (saved?.preSnapshot && saved.postSnapshot) {
         const diff = diffPhaseInvocationSnapshots(saved.preSnapshot, saved.postSnapshot);
@@ -927,11 +1185,6 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         && (later.stage === 'failed' && (later as Record<string, unknown>).failed_step !== 'no_progress_guard'
           || later.stage === 'published' && !((later as Record<string, unknown>).outcome === 'unrecovered'
             && (later as Record<string, unknown>).failed_step === 'reconcile')))) as Record<string, unknown> | undefined;
-    const draftDir = path.join(runDir, 'design-repair');
-    const draftFile = path.join(draftDir, 'component-blueprint.yaml');
-    const cuDraftFile = path.join(draftDir, 'change-unit.yaml');
-    const batchDraftFile = (isInitialDesignManifest(manifest) && input.requirement) || changeUnitId ? path.join(draftDir, 'change-unit-candidates.json') : undefined;
-    const architectureDraftFile = path.join(draftDir, 'architecture.json');
     const configFile = path.join(projectRoot, 'framework.config.json');
     const pendingCandidatesFile = input.phase === 'initial-design' && !changeUnitId
       ? path.join(path.dirname(canonicalPath), 'change-unit-candidates.json') : undefined;
@@ -1008,39 +1261,49 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const configBaseline = original.config ? Buffer.from(original.config, 'base64') : undefined;
     const originalArchitecture = configBaseline ? JSON.parse(configBaseline.toString('utf8')).architecture : undefined;
     if (batchDraftFile && !fs.existsSync(batchDraftFile)) fs.writeFileSync(batchDraftFile, original.pendingCandidates ? Buffer.from(original.pendingCandidates, 'base64') : '[]\n');
-    const pendingCandidates: ChangeUnitCandidate[] = original.pendingCandidates ? JSON.parse(Buffer.from(original.pendingCandidates, 'base64').toString('utf8')) : [];
-    const pendingIds = new Set(pendingCandidates.map(candidate => candidate.artifact.change_unit_id));
+    const pendingInputs: ChangeUnitCandidateInput[] = original.pendingCandidates ? JSON.parse(Buffer.from(original.pendingCandidates, 'base64').toString('utf8')) : [];
+    const pendingCandidates = pendingInputs.map(expandChangeUnitCandidate);
+    const pendingById = new Map(pendingCandidates.map(candidate => [candidate.artifact.change_unit_id, candidate]));
+    const pendingInputById = new Map(pendingInputs.map(candidate => [candidate.artifact.change_unit_id, candidate]));
+    const pendingIds = new Set(pendingById.keys());
     const auxiliaryDrafts = [...(originalCu ? [cuDraftFile] : []), ...(batchDraftFile ? [batchDraftFile] : []), ...(configBaseline ? [architectureDraftFile] : [])];
     const authorDrafts = [draftFile, ...auxiliaryDrafts];
     const repairWorkFiles = [...authorDrafts, ...knowledgeAssets, ...(original.pendingCandidates && pendingCandidatesFile ? [pendingCandidatesFile] : [])];
     if (input.requirement) context.architecture = JSON.parse(fs.readFileSync(architectureDraftFile, 'utf8')) as ArchitectureDsl;
+    let candidateEditsOutsideBrief = false;
     const readBatchCandidates = (): ChangeUnitCandidate[] => {
       if (!batchDraftFile) return [];
-      const value: unknown = JSON.parse(fs.readFileSync(batchDraftFile, 'utf8'));
+      const value: unknown = fs.existsSync(batchDraftFile) ? JSON.parse(fs.readFileSync(batchDraftFile, 'utf8')) : [];
       if (!Array.isArray(value)) throw new AttemptFailure('author', 'change-unit-candidates.json 必须是既有 ChangeUnitCandidate[]');
-      if ([...pendingIds].some(id => !value.some(item => asRecord(asRecord(item)?.artifact)?.change_unit_id === id))) {
-        throw new AttemptFailure('author_scope', '保留本事务接回的待接受候选；不得通过删除候选绕开其真实投影问题。');
-      }
       const seen = new Set<string>();
-      return value.map(item => {
+      const submitted = value.map(item => {
         const row = asRecord(item), artifact = asRecord(row?.artifact);
         if (!row || typeof row.providerId !== 'string' || !row.providerId.trim() || !artifact
           || artifact.blueprint_id !== blueprintId || typeof artifact.change_unit_id !== 'string'
           || !allChangeUnits.includes(artifact.change_unit_id) && !pendingIds.has(artifact.change_unit_id) || seen.has(artifact.change_unit_id)) {
           throw new AttemptFailure('author_scope', '同批候选必须是本设计单元已存在且已锁定的CU，或本事务接回的待接受候选，且不得重复；主CU仍使用change-unit.yaml');
         }
-        seen.add(artifact.change_unit_id);
-        const loaded = pendingIds.has(artifact.change_unit_id) ? undefined : loadCanonicalChangeUnit(projectRoot, blueprintId, artifact.change_unit_id);
-        const candidate = asChangeUnitArtifact(artifact);
-        if (artifact.change_unit_id === changeUnitId && (!row.construction_mapping
+        const id = artifact.change_unit_id;
+        seen.add(id);
+        const originalPending = pendingById.get(id);
+        const loaded = pendingIds.has(id) ? undefined : loadCanonicalChangeUnit(projectRoot, blueprintId, id);
+        const normalized = expandChangeUnitCandidate(row as unknown as ChangeUnitCandidateInput);
+        const candidate = normalized.artifact;
+        if (originalPending && canon(row) !== canon(pendingInputById.get(id)) && canon(normalized) !== canon(originalPending) && !input.brief.items.some(finding => finding.artifacts.includes(
+          path.relative(projectRoot, changeUnitPath(projectRoot, blueprintId, id)).replace(/\\/g, '/')))) {
+          candidateEditsOutsideBrief = true;
+          return structuredClone(originalPending);
+        }
+        if (artifact.change_unit_id === changeUnitId && (!normalized.construction_mapping
           || changeUnitPublicationContent(candidate) !== changeUnitPublicationContent(asChangeUnitArtifact(YAML.parse(fs.readFileSync(cuDraftFile, 'utf8')))))) {
           throw new AttemptFailure('author_scope', '主CU在批次中只可携带同一cuDraft的construction_mapping，不得重复给出另一套CU内容');
         }
         if (loaded && changeUnitPublicationContent(asChangeUnitArtifact(loaded.changeUnit)) !== changeUnitPublicationContent(candidate)) {
           resolveChangeUnitRefFromLoaded(loaded, { ...createChangeUnitRef(loaded), revision: candidate.revision });
         }
-        return { providerId: row.providerId, artifact: candidate, ...(row.construction_mapping ? { construction_mapping: row.construction_mapping as ChangeUnitCandidate['construction_mapping'] } : {}) };
+        return normalized;
       });
+      return [...submitted, ...pendingCandidates.filter(candidate => !seen.has(candidate.artifact.change_unit_id)).map(candidate => structuredClone(candidate))];
     };
     const prepareCu = (value: ChangeUnitArtifact): ChangeUnitArtifact => {
       const candidate = structuredClone(value);
@@ -1072,7 +1335,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       `本事务真实基线：blueprint_id=${String(baseDoc.blueprint_id)}；revision=${String(baseDoc.revision)}；source_fingerprint=${String(baseDoc.source_fingerprint)}；artifact_sha256=sha256:${sha256Hex(baseline)}。`,
       `本次可写的是本事务当前未发布候选，首轮从基线准备，后续承接已生成候选；相对基线只预留同一个revision=${Number(baseDoc.revision) + 1}，身份由框架维护，作者不自行升版。`,
       ...(originalCu ? ['CU候选的component_blueprint_ref、design_refs和touches.design_ref中的revision/source_fingerprint/artifact_sha256在发布前可仍绑定已核基线；作者须显式选择本单元要交付的目标及其选型决定，依赖闭包只作机器校验、不回写design_refs。待质询通过并发布最终蓝图字节后，才用最终身份统一重绑，再经原CU consumer、调和与readiness严格复验。不得要求作者在发布前伪填未来hash或把候选冒充已可施工。'] : []),
-      ...(batchDraftFile ? [`原设计单元如需同步修订当前已报缺口或provide确受影响的消费者，使用 ${batchDraftFile} 的既有 ChangeUnitCandidate[]（每项 {providerId, artifact, construction_mapping?}）。主CU内容仍在change-unit.yaml；若本次缺实际施工/测试映射，可在同数组交回主CU同内容及同形construction_mapping（不含change_unit_ref）。consumer填真实身份后交原writer，不另叫plan转录，不把映射写进蓝图或canonical CU。只提交同蓝图已存在的真实CU候选，不造新ID、不删除消费者、不虚构依赖或审批；保原承诺与requires，独立Q核对整批真实变化后交原原子consumer事务。没有相关变化时保持空数组。`] : []),
+      ...(batchDraftFile ? [`原设计单元如需同步修订当前已报缺口或provide确受影响的消费者，使用 ${batchDraftFile} 的既有 ChangeUnitCandidate[]（每项 {providerId, artifact, construction_mapping?}）。主CU内容仍在change-unit.yaml；若本次缺实际施工/测试映射，可在同数组交回主CU同内容及同形construction_mapping（不含change_unit_ref）。consumer填真实身份后交原writer，不另叫plan转录，不把映射写进蓝图或canonical CU。只提交同蓝图已锁定的CU或已冻结的待接受候选，不造新ID、不删除消费者、不虚构依赖或审批；保原承诺与requires，独立Q核对整批真实变化后交原原子consumer事务。${pendingIds.size ? `当前草稿预装待接受候选（${[...pendingIds].join('、')}）。按本次简报所列对象修改；若简报仅授蓝图，直接在蓝图增加真实验收，候选引用由原分解方在发布后补齐，预装候选留原样。` : '初始批次为空，没有获准新增项时保持空数组。'}`] : []),
       '质询必须核对正确blueprint_id、稳定target的存在与语义、契约、原需求和真实内容；上述事务时点不豁免错蓝图、错目标、无依据身份或实际内容缺陷，仍可依据具体证据否定。',
     ];
     // 核对范围：本任务的工作区（蓝图工作区：canonical 蓝图、全部 CU、各 run 的 manifest / run-control）不套用通用的运行时目录排除；
@@ -1123,7 +1386,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       // 根在调用前后各列一次：调用里新建的顶层条目也要进差集。
       const resolution = { projectRoot, protectedRoots: snapshotRoots(projectRoot),
         executionRole: purpose === 'questioning' ? 'verifier' as const : 'author' as const,
-        immutableInputPaths };
+        immutableInputPaths: purpose === 'questioning' ? [...immutableInputPaths, relOf(draftDir)] : immutableInputPaths };
       const snapshotOptions = { ownedPrefixes: purpose === 'author' ? owned : workspaceOwned, runtimeExcluded: excluded,
         includeFiles: purpose === 'questioning' ? [...new Set([...referenced, ...repairWorkFiles.map(relOf)])]
           : referenced.filter(file => !authorDrafts.some(draft => path.resolve(projectRoot, file) === path.resolve(draft))) };
@@ -1170,7 +1433,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       // 收容没能证明子进程已消失：它可能还在写，后面的核对与发布都没有意义——交运行时走既有收容停机。
       if (result.containmentUnresolved) throw new AttemptFailure(purpose, `调用的子进程收容失败且未证明已消失：${result.detail}`, undefined, true);
       const post = result.postSnapshot ?? capture();
-      const diff = diffPhaseInvocationSnapshots(pre, post);
+      const windows = phaseWriteWindows(pre, result.bindingSnapshot ?? null, post);
       const eventChanges = restoreEventFiles(eventsBefore, written, projectRoot);
       for (const [relative, encoded] of Object.entries(original.eventOriginals ?? {})) {
         const file = path.join(projectRoot, relative);
@@ -1181,19 +1444,26 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
           fs.writeFileSync(file, Buffer.concat([bytes, current.subarray(bytes.length)]));
         }
       }
-      if (diff.kind === 'unverifiable') {
-        throw new AttemptFailure(purpose, `调用后写归因快照不可核实（不得当作干净继续）：${diff.reason}`, { changes: eventChanges, preSnapshot: pre.sha256, postSnapshot: post.sha256 });
+      if (windows.kind === 'unverifiable') {
+        throw new AttemptFailure(purpose, `设计写入时段不可核实：${windows.reason}`, { changes: eventChanges, preSnapshot: pre.sha256, postSnapshot: post.sha256 });
       }
       const writableAssets = new Set(knowledgeAssets.map(file => path.relative(projectRoot, file).replace(/\\/g, '/')));
-      const snapshotChanges = (diff.kind === 'changed' ? diff.changes : [])
-        .filter(change => !(purpose === 'author' && change.how === 'modified' && writableAssets.has(change.path.replace(/\\/g, '/'))));
+      const snapshotChanges = [...windows.beforeBinding.map(change => ({ ...change, window: 'before_binding', violation: 'signed_input_drift' })),
+        ...windows.returned.filter(change => !(purpose === 'author' && change.how === 'modified' && writableAssets.has(change.path.replace(/\\/g, '/'))))
+          .map(change => ({ ...change, window: windows.window, violation: 'outside_authority' }))];
       const changes = [...snapshotChanges, ...eventChanges];
       if (changes.length) {
         if (started?.invoke_id) input.emit({ type: 'phase_write_violation', run_id: input.runId, phase: started.phase,
           invoke_id: started.invoke_id, pre_snapshot: pre.sha256, post_snapshot: post.sha256,
-          violations: snapshotChanges.map(change => ({ path: change.path, violation: 'outside_authority',
+          violations: snapshotChanges.map(change => ({ path: change.path, violation: change.violation, window: change.window,
             pre_sha256: change.preSha256, post_sha256: change.postSha256 })) });
-        throw new AttemptFailure(purpose, `${purpose === 'author' ? '编写' : '质询'}调用改了草稿之外的文件：${changes.map(change => change.path).slice(0, 20).join('、')}`,
+        if (purpose === 'questioning' && started?.phase && started.invoke_id && !eventChanges.length
+          && restoreRejectedDesignQuestioning({ projectRoot, phase: started.phase, invokeId: started.invoke_id,
+            events: after, pre, post, windows,
+            materials: repairQuestioningMaterials(projectRoot, runDir, started, after, authorDrafts, readonlyInputs ?? undefined), emit: input.emit })) {
+          return guarded(purpose, prompt, referenced, afterInvokeId, material);
+        }
+        throw new AttemptFailure(purpose, `设计交回不能采信，保全现场并由对应责任方核对：${changes.map(change => change.path).slice(0, 20).join('、')}`,
           { changes, preSnapshot: pre.sha256, postSnapshot: post.sha256 });
       }
       if (result.status === 'waiting') throw new AttemptWaiting(purpose, result.detail);
@@ -1210,8 +1480,13 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
           result.output ?? '', DESIGN_REPAIR_QUESTIONING_PROVIDER, projectRoot);
           const doc = readDraft('questioning');
           const errors = validateBlueprintQuestioning({ ...doc, review_summary: { ...reviewOf(doc), questioning } });
-          if (!independentQuestioningBlockers({ review_summary: { questioning } }).length && errors.length) {
-            throw new QuestioningFormatFailure(purpose, errors.map(issue => `${issue.id}@${issue.path}: ${issue.message}`).join('\n'));
+          if (errors.length) {
+            const current = { ...doc, review_summary: { ...reviewOf(doc), questioning } };
+            const { additionalProblems } = readCurrentDispositionInput({ endpoint: 'design', projectRoot, blueprintPath: draftFile,
+              blueprint: current, blueprintIssues: errors, questioningFindings: independentQuestioningBlockers(current) });
+            if (!additionalProblems?.some(problem => problem.action === 'repair')) {
+              throw new QuestioningFormatFailure(purpose, errors.map(issue => `${issue.id}@${issue.path}: ${issue.message}`).join('\n'));
+            }
           }
         }
         catch (error) {
@@ -1257,10 +1532,11 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         return [...consumerKinds].flatMap(kind => {
           let projection = deriveBlueprintCandidateSkillInput(projectRoot, ctx.feature, frameworkRoot, kind, { blueprint: doc, changeUnit: unit, architecture: context.architecture,
             constructionMapping: readBatchCandidates().find(row => row.artifact.change_unit_id === unit.change_unit_id)?.construction_mapping });
-          if (pendingIds.has(unit.change_unit_id) && projection.state === 'invalid' && projection.codes?.length) {
-            const codes = projection.codes.filter(code => classifyDesignAuthorityCodes([code]).artifacts.every(artifact => artifact === 'blueprint'));
-            if (!codes.length) return []; // The unpublished candidate keeps its own remaining work after the authority is repaired.
-            projection = { ...projection, codes, detail: `先修本次蓝图责任；待接受候选的映射仍由原候选作者在新事实下核对，不阻止已修好的蓝图发布。\n${projection.detail ?? ''}` };
+          if (pendingIds.has(unit.change_unit_id) && projection.state === 'invalid') {
+            const findings = blueprintCandidateAuthorityFindings(projectRoot, blueprintId, projection);
+            if (!findings.length) return [];
+            projection = { ...projection, codes: [...new Set(findings.flatMap(finding => finding.codes))],
+              detail: findings.map(finding => finding.basis).join('\n'), locations: findings.flatMap(finding => finding.locations ?? []) };
           }
           return checkAuthoritativeContentAligned(ctx, kind, projection);
         });
@@ -1299,7 +1575,9 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       return checks;
     };
     const evaluationOf = (doc: BlueprintRecord, work: ArtifactSnapshot, completed: boolean, pre?: ReturnType<typeof capturePhaseInvocationSnapshot>, candidateCu?: ChangeUnitArtifact): CompletionEvaluation => {
-      const blueprintIssues = validateComponentBlueprint(doc, context);
+      const blueprintIssues = [...validateComponentBlueprint(doc, context),
+        ...(input.phase === 'initial-design' && !changeUnitId && !pendingIds.size
+          ? blueprintDeclaredAcceptanceIssues(projectRoot, blueprintId, doc) : [])];
       const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design', projectRoot, blueprintPath: canonicalPath,
         blueprint: doc, blueprintIssues, checks: contentChecks(doc, candidateCu), questioningFindings: asRecord(reviewOf(doc).questioning)?.status === 'complete' ? independentQuestioningBlockers(doc) : [],
         phase: 'component-design', providerState: completed ? 'available' : 'unknown' }));
@@ -1314,6 +1592,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       return { acceptanceKey, inputs, disposition, completed: completed && known, checkFamilies: ['component-design'] };
     };
     let previousEvaluation: CompletionEvaluation | undefined;
+    let reviewedBlueprint: BlueprintRecord | undefined;
     const comparableHistory: CompletionEvaluation[] = [];
     const starts = sessionEvents(runDir);
     const transactionAt = starts.map(event => event.type === 'design_authority_repair' && 'stage' in event && event.stage === 'attempted').lastIndexOf(true);
@@ -1354,7 +1633,11 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         const historicalCu = contents[cuDraftFile] ? asChangeUnitArtifact(YAML.parse(contents[cuDraftFile])) : undefined;
         const evaluation = evaluationOf(doc, designWorkSnapshot(repairWorkFiles, contents), true, saved.preSnapshot, historicalCu);
         // The current post-author Q is the evaluation under comparison, not its own feedback baseline.
-        if (evaluation.completed && starts.indexOf(start) < authorAt) { if (previousEvaluation) comparableHistory.push(previousEvaluation); previousEvaluation = evaluation; }
+        if (evaluation.completed && starts.indexOf(start) < authorAt) {
+          if (previousEvaluation) comparableHistory.push(previousEvaluation);
+          previousEvaluation = evaluation;
+          reviewedBlueprint = doc;
+        }
       } catch { /* Missing old originals never become a fabricated comparable result. */ }
       finally { context.architecture = priorArchitecture; }
     }
@@ -1417,15 +1700,43 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       afterQuestioning = repairEvents.slice(0, pausedAt).filter(event => event.type === 'agent_invoke_start' && (event.phase === designRepairInvokeLabel('author') || event.phase === designRepairInvokeLabel('questioning'))).at(-1)?.invoke_id ?? null;
     }
     {
-      authorPreimage = prepareDraft(readDraft('author'));
-      writeDraft(authorPreimage);
+      const resumedEvents = sessionEvents(runDir);
+      const resumedStart = repairRoleStart(resumedEvents, 'author', afterQuestioning);
+      const resumedEnd = resumedStart && [...resumedEvents].reverse().find(event => event.type === 'agent_invoke_end' && event.invoke_id === resumedStart.invoke_id);
+      const resumedComplete = resumedEnd && invocationCompleted({ ...resumedEnd, exitCode: resumedEnd.exit_code });
+      let resumedBefore: BlueprintRecord | undefined;
+      let resumedOutput: BlueprintRecord | undefined;
+      let resumedBeforeBound = false;
+      if (resumedStart?.invoke_id && resumedComplete) {
+        const request = readExecutionRequestOriginal(runDir, resumedStart.invoke_id);
+        const beforeFile = path.join(runDir, 'phases', designRepairInvokeLabel('author'), resumedStart.invoke_id, 'blueprint-before.yaml');
+        if (request?.request.context.runDir === runDir && request.request.context.phase === designRepairInvokeLabel('author')
+          && request.request.context.instruction && fs.existsSync(beforeFile)) {
+          const issued = sessionExecutionForInvoke(runDir, resumedStart.invoke_id);
+          const accepted = issued && acceptedSessionReport(runDir, issued);
+          const resultFile = path.join(runDir, 'phases', designRepairInvokeLabel('author'), resumedStart.invoke_id, 'design-result.json');
+          const saved = accepted?.event.handoff_report
+            ? readHandoffMaterial<{ draft_outputs?: Record<string, string> }>(runDir, accepted.event.handoff_report)
+            : fs.existsSync(resultFile) ? JSON.parse(fs.readFileSync(resultFile, 'utf8')) as { draft_outputs?: Record<string, string> } : undefined;
+          const output = saved?.draft_outputs?.['component-blueprint.yaml'];
+          const beforeText = fs.readFileSync(beforeFile, 'utf8');
+          resumedBefore = asRecord(YAML.parse(beforeText)) ?? undefined;
+          resumedOutput = output ? asRecord(YAML.parse(Buffer.from(output, 'base64').toString('utf8'))) ?? undefined : undefined;
+          const beforeInput = request.request.context.workInput?.evaluation?.inputs[draftFile];
+          const archivedBefore = designWorkSnapshot([draftFile], { [draftFile]: beforeText })[draftFile];
+          resumedBeforeBound = !!accepted && !!beforeInput?.exists && archivedBefore?.contentHash === beforeInput.contentHash;
+        }
+      }
+      const currentDraft = readDraft('author');
+      authorPreimage = prepareDraft(currentDraft);
+      if (!returningToQuestioning) writeDraft(authorPreimage);
       // Re-entry replays prior rounds from their real role archives, never from the author's output as preimage.
       let currentCuInput = originalCu ? asRecord(YAML.parse(fs.readFileSync(cuDraftFile, 'utf8'))) : undefined;
       if (currentCuInput && input.requirement) {
         currentCuInput = prepareCu(asChangeUnitArtifact(currentCuInput)) as unknown as BlueprintRecord;
-        fs.writeFileSync(cuDraftFile, YAML.stringify(currentCuInput));
+        if (!returningToQuestioning) fs.writeFileSync(cuDraftFile, YAML.stringify(currentCuInput));
       }
-      if (batchDraftFile && input.requirement) fs.writeFileSync(batchDraftFile, JSON.stringify(readBatchCandidates()
+      if (!returningToQuestioning && batchDraftFile && input.requirement) fs.writeFileSync(batchDraftFile, JSON.stringify(readBatchCandidates()
         .map(row => ({ ...row, artifact: prepareCu(row.artifact) })), null, 2) + '\n');
       const currentRefs = [...new Set([...baselineRefs, ...blueprintSourceRefFiles(projectRoot, authorPreimage).map(relOf)])];
       const latestQuestion = repairRoleStart(sessionEvents(runDir), 'questioning');
@@ -1437,7 +1748,28 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         try { parseIndependentQuestioningOutput(savedQuestion.output); }
         catch { supplementQuestioningFormat = true; }
       }
-      const preparedDisposition = evaluationOf(authorPreimage, designWorkSnapshot(repairWorkFiles), !!verifiedQuestion, undefined,
+      // A returned author cannot be judged on the inputs of the independent call it repaired.
+      const previousQuestioning = resumedBefore && asRecord(reviewOf(resumedBefore).questioning);
+      const reviewedInput = reviewedBlueprint && canon(reviewOf(reviewedBlueprint).questioning) === canon(previousQuestioning)
+        ? reviewedBlueprint : resumedBefore;
+      const returnedContent = resumedOutput && canon(blueprintAuthorContent(resumedOutput));
+      let preparation = authorPreimage;
+      if (resumedBeforeBound && reviewedInput && resumedOutput && previousQuestioning?.status === 'complete'
+        && returnedContent !== canon(blueprintAuthorContent(reviewedInput))
+        && returnedContent === canon(blueprintAuthorContent(currentDraft))
+        && canon(previousQuestioning) === canon(reviewOf(resumedOutput).questioning)
+        && canon(previousQuestioning) === canon(reviewOf(authorPreimage).questioning)
+        && !(verifiedQuestion && latestQuestion && resumedStart && resumedEvents.findIndex(event => event.type === 'agent_invoke_start'
+          && event.invoke_id === latestQuestion.invoke_id) > resumedEvents.indexOf(resumedStart))) {
+        const changed = new Set(selectQuestioningScopes(reviewedInput, resumedOutput, previousQuestioning, [], projectRoot, false));
+        const items = asRecords(previousQuestioning.items);
+        const currentItems = items.filter(item => item.disposition !== 'blocker' || !changed.has(String(item.scope_ref)));
+        if (currentItems.length !== items.length) {
+          preparation = { ...authorPreimage, review_summary: { ...reviewOf(authorPreimage), questioning: { ...previousQuestioning, items: currentItems } } };
+          writeBackAdmission(preparation, context);
+        }
+      }
+      const preparedDisposition = evaluationOf(preparation, designWorkSnapshot(repairWorkFiles), !!verifiedQuestion, undefined,
         currentCuInput ? asChangeUnitArtifact(currentCuInput) : undefined).disposition;
       const designDeclarations = currentCuInput ? asChangeUnitArtifact(currentCuInput).blockers.filter(blocker => blocker.gate === 'design'
         && blocker.owner === 'component-design' && blocker.observation === 'machine') : [];
@@ -1454,10 +1786,11 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         && !repairRoleStart(sessionEvents(runDir).slice(transactionAt + 1), 'author');
       let preAuthor: ReturnType<typeof capturePhaseInvocationSnapshot>;
       let authorStart: GoalRunEvent | undefined;
-      if (!supplementQuestioningFormat && (preparedDisposition.completionBlocking.some(problem => problem.action === 'repair') || cuNeedsAuthor || verifiedTriggerUndelivered)) {
+      if (!returningToQuestioning && !supplementQuestioningFormat && (preparedDisposition.completionBlocking.some(problem => problem.action === 'repair') || cuNeedsAuthor || verifiedTriggerUndelivered)) {
         const authorBase = authorPrompt(input, draftFile, canonicalRel, authorDrafts, transactionTiming, currentCuInput ?? undefined, knowledgeAssets);
         const authorMaterial = [authorBase,
-          ...preparedDisposition.completionBlocking.map(problem => `${problem.id}: ${problem.detail}\n对象与证据：${(problem.evidence ?? []).join('、')}`), ...authorFeedback];
+          ...preparedDisposition.completionBlocking.map(problem => `${problem.id}: ${problem.detail}\n对象与证据：${(problem.evidence ?? []).join('、')}`), ...authorFeedback,
+          ...(roleWriteRejected ? [`独立质询 ${latestRole?.invoke_id} 的越界回包已拒收，相关写入冲突已解除。基于当前重建的候选完成本次编写，随后由独立质询重新核验。`] : [])];
         const invoked = await guarded('author', authorMaterial.join('\n\n'), currentRefs, afterQuestioning, authorMaterial);
         if ('handoff' in invoked) { release(); return { outcome: 'handoff', reason: 'session execution request committed' }; }
         preAuthor = invoked;
@@ -1471,38 +1804,17 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
           immutableInputPaths }, { ownedPrefixes: owned, runtimeExcluded: excluded, includeFiles: currentRefs });
         if (preAuthor.failureReason) throw new AttemptFailure('author', `机器准备的输入快照不可核实：${preAuthor.failureReason}`);
       }
-      const roleEvents = sessionEvents(runDir);
-      const causalAuthor = authorStart ?? repairRoleStart(roleEvents, 'author', afterQuestioning);
-      const causalAuthorEnd = causalAuthor && [...roleEvents].reverse().find(event => event.type === 'agent_invoke_end' && event.invoke_id === causalAuthor.invoke_id);
-      let causalAuthorOutput: BlueprintRecord | undefined;
-      if (!authorStart && causalAuthor?.invoke_id && causalAuthorEnd
-        && invocationCompleted({ ...causalAuthorEnd, exitCode: causalAuthorEnd.exit_code })) {
-        const request = readExecutionRequestOriginal(runDir, causalAuthor.invoke_id);
-        const beforeFile = path.join(runDir, 'phases', designRepairInvokeLabel('author'), causalAuthor.invoke_id, 'blueprint-before.yaml');
-        if (request?.request.context.runDir === runDir && request.request.context.phase === designRepairInvokeLabel('author')
-          && request.request.context.instruction && fs.existsSync(beforeFile)) {
-          const before = asRecord(YAML.parse(fs.readFileSync(beforeFile, 'utf8')));
-          const issued = sessionExecutionForInvoke(runDir, causalAuthor.invoke_id);
-          const accepted = issued && acceptedSessionReport(runDir, issued);
-          const resultFile = path.join(runDir, 'phases', designRepairInvokeLabel('author'), causalAuthor.invoke_id, 'design-result.json');
-          const saved = accepted?.event.handoff_report
-            ? readHandoffMaterial<{ draft_outputs?: Record<string, string> }>(runDir, accepted.event.handoff_report)
-            : fs.existsSync(resultFile) ? JSON.parse(fs.readFileSync(resultFile, 'utf8')) as { draft_outputs?: Record<string, string> } : undefined;
-          const output = saved?.draft_outputs?.['component-blueprint.yaml'];
-          causalAuthorOutput = output ? asRecord(YAML.parse(Buffer.from(output, 'base64').toString('utf8'))) ?? undefined : undefined;
-          if (before && causalAuthorOutput) {
-            authorStart = causalAuthor;
-            authorPreimage = before;
-            const originalDisposition = evaluationOf(before, {}, false).disposition;
-            feedbackDelivered = originalDisposition.completionBlocking.some(problem => problem.action === 'repair')
-              || !!originalCu && validateChangeUnit(originalCu.changeUnit).some(issue => issue.severity === 'BLOCKER')
-              || authorFeedback.length > 0;
-          }
-        }
+      const causalAuthorOutput = !authorStart ? resumedOutput : undefined;
+      if (!authorStart && resumedBefore && resumedOutput) {
+        authorStart = resumedStart;
+        authorPreimage = resumedBefore;
+        const originalDisposition = evaluationOf(resumedBefore, {}, false).disposition;
+        feedbackDelivered = originalDisposition.completionBlocking.some(problem => problem.action === 'repair')
+          || !!originalCu && validateChangeUnit(originalCu.changeUnit).some(issue => issue.severity === 'BLOCKER')
+          || authorFeedback.length > 0;
       }
       // The current unfinished round keeps its real author/Q cause across transport re-entry.
-      const questioningAfter = authorStart?.invoke_id ?? (causalAuthorEnd && invocationCompleted({ ...causalAuthorEnd, exitCode: causalAuthorEnd.exit_code })
-        ? causalAuthor?.invoke_id : undefined) ?? afterQuestioning;
+      const questioningAfter = authorStart?.invoke_id ?? (resumedComplete ? resumedStart?.invoke_id : undefined) ?? afterQuestioning;
       let authored = readDraft('author');
       for (const field of ['questioning'] as const) {
         if (canon(reviewOf(causalAuthorOutput ?? authored)[field]) !== canon(reviewOf(authorPreimage)[field])) throw new AttemptFailure('self_reported', `编写调用改了 review_summary.${field}（自报，不予采信）`);
@@ -1567,6 +1879,13 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       authored.revision = revision;
       cuCandidate = originalCu ? asChangeUnitArtifact(YAML.parse(fs.readFileSync(cuDraftFile, 'utf8'))) : undefined;
       batchCandidates = readBatchCandidates();
+      if (!returningToQuestioning && batchDraftFile && original.pendingCandidates) {
+        const submitted = fs.existsSync(batchDraftFile) ? JSON.parse(fs.readFileSync(batchDraftFile, 'utf8')) as unknown[] : [];
+        if (submitted.length < batchCandidates.length || candidateEditsOutsideBrief) {
+          fs.writeFileSync(batchDraftFile, canon(batchCandidates) === canon(pendingCandidates) ? Buffer.from(original.pendingCandidates, 'base64')
+            : JSON.stringify(batchCandidates, null, 2) + '\n');
+        }
+      }
       architectureChanged = false;
       if (input.requirement) {
         const architecture = asRecord(JSON.parse(fs.readFileSync(architectureDraftFile, 'utf8')));
@@ -1585,7 +1904,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       } else delete authored.derived_results;
       const invalidated = writeBackAdmission(authored, context);
       evidence.admission_after_invalidation = invalidated.status;
-      writeDraft(authored);
+      if (!returningToQuestioning) writeDraft(authored);
       const beforeQuestioning = readDraft('questioning');
       const auxFiles = auxiliaryDrafts;
       const auxBeforeQuestioning = auxFiles.map(file => fs.readFileSync(file));
@@ -1674,21 +1993,22 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       const revisions: ChangeUnitContentRevision[] = [];
       const unchanged: string[] = [];
       const publishedBlueprint = loadCanonicalBlueprint(projectRoot, blueprintId);
+      const isBaselinePointer = (ref: BlueprintRecord): boolean => ref.artifact === 'component-blueprint@1' && ref.blueprint_id === blueprintId
+        && ref.component_id === baseDoc.component_id && ref.revision === baseDoc.revision && ref.source_fingerprint === baseDoc.source_fingerprint
+        && ref.artifact_sha256 === `sha256:${sha256Hex(baseline)}`;
       const bindMapping = (mapping: ChangeUnitCandidate['construction_mapping']): void => {
         for (const row of mapping?.design_ref_mappings ?? []) {
           const ref = row.design_ref;
-          if (ref.artifact === 'component-blueprint@1' && ref.blueprint_id === blueprintId && ref.component_id === baseDoc.component_id
-            && ref.revision === baseDoc.revision && ref.source_fingerprint === baseDoc.source_fingerprint
-            && ref.artifact_sha256 === `sha256:${sha256Hex(baseline)}`) Object.assign(ref, currentBlueprintIdentity(publishedBlueprint));
+          if (isBaselinePointer(ref as unknown as BlueprintRecord)) Object.assign(ref, currentBlueprintIdentity(publishedBlueprint));
         }
       };
-      const bindPublishedPointers = (candidate: ChangeUnitArtifact): void => {
+      const bindPublishedPointers = (candidate: ChangeUnitArtifact, pending = false): void => {
         for (const ref of blueprintIdentityPointers(candidate as unknown as Record<string, unknown>)) {
-          if (ref) Object.assign(ref, currentBlueprintIdentity(publishedBlueprint));
+          if (ref && (!pending || isBaselinePointer(ref))) Object.assign(ref, currentBlueprintIdentity(publishedBlueprint));
         }
       };
       const bindPublishedCu = (candidate: ChangeUnitArtifact): void => {
-        bindPublishedPointers(candidate);
+        bindPublishedPointers(candidate, pendingIds.has(candidate.change_unit_id));
         candidate.provenance.extraction_method += ';design-repair';
         candidate.provenance.source_revision = `revision-${revision}`;
         candidate.provenance.observed_at = original.startedAt;
@@ -1734,11 +2054,20 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         if (!alreadyAccepted) {
           if (!pendingCandidatesFile || !fs.existsSync(pendingCandidatesFile)
             || !fs.readFileSync(pendingCandidatesFile).equals(Buffer.from(original.pendingCandidates!, 'base64'))) throw new Error('待接受候选已变化；保留当前候选，由原责任方重核，不用旧事务覆盖。');
-          try { acceptChangeUnitDecomposition(projectRoot, blueprintId, pending); }
+          try {
+            assertPendingCandidateAcceptanceReferences(baseDoc, publishedBlueprint.blueprint, pendingCandidates, pending);
+            acceptChangeUnitDecomposition(projectRoot, blueprintId, pending);
+          }
           catch (error) {
             if (!(error instanceof ChangeUnitCandidateRejected) || error.designAuthority?.length) throw error;
             // Original bytes stay in the transaction archive; only the original pending input receives current machine bindings.
-            fs.writeFileSync(pendingCandidatesFile, JSON.stringify(pending, null, 2) + '\n');
+            if (!fs.existsSync(pendingCandidatesFile)
+              || !fs.readFileSync(pendingCandidatesFile).equals(Buffer.from(original.pendingCandidates!, 'base64'))) throw error;
+            const rebound = `${pendingCandidatesFile}.rebind-${process.pid}`;
+            try {
+              fs.writeFileSync(rebound, JSON.stringify(pending, null, 2) + '\n', { flag: 'wx' });
+              fs.renameSync(rebound, pendingCandidatesFile);
+            } finally { if (fs.existsSync(rebound)) fs.unlinkSync(rebound); }
             candidateRemainder = `蓝图责任已修复；保留原候选交既有decompose处理当前仍有效的候选问题：${error.message}`;
           }
         }
@@ -1811,9 +2140,9 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       try { restoreUnpublishedArchitecture?.(); }
       catch (restoreError) { evidence.restore_warning = `未发布的架构恢复失败：${(restoreError as Error).message}`; }
     }
-    release();
     const failure = error instanceof AttemptFailure ? error : new AttemptFailure(published ? 'post_publish' : 'runtime', (error as Error).message);
     if (published) {
+      release();
       // 发布之后的意外：不回滚、不落入草稿失败分支。
       const reason = `已发布 rev ${published.revision}、之后失败：${failure.message}`;
       input.emit({ ...base, stage: 'published', new_revision: published.revision,
@@ -1823,7 +2152,9 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       return { outcome: 'published', recovered: false, step: failure.step, revision: published.revision, reason };
     }
     const files = failure.violation?.changes.slice(0, 50).map(change => ({ path: change.path, how: change.how, pre_sha256: change.preSha256, post_sha256: change.postSha256 }));
-    input.emit({ ...base, stage: 'failed', failed_step: failure.step, reason: failure.message, ...(files?.length ? { files } : {}), ...evidence });
+    try {
+      input.emit({ ...base, stage: 'failed', failed_step: failure.step, reason: failure.message, ...(files?.length ? { files } : {}), ...evidence });
+    } finally { release(); }
     if (failure.containmentUnresolved) return { outcome: 'containment_unresolved', step: failure.step as DesignRepairPurpose, reason: failure.message };
     if (failure.violation) return { outcome: 'violation', step: failure.step as DesignRepairPurpose, reason: failure.message, ...failure.violation };
     return { outcome: 'failed', step: failure.step, reason: failure.message };

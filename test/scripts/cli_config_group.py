@@ -13,9 +13,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-#: Framework 的 dsh adapter 把独立审查员物化成工程里的配置层；dsh 不扫描工程目录，
-#: 启动与续跑都要显式 ``--patch`` 装载它。
-DSH_VERIFIER_OVERLAY = ".dsh/framework-verifier.patch.yml"
+#: 测试域维护的 DSH 单项 interactive 配置层（仅禁用 tool-goal，不含旧 verifier preset）；
+#: start 与 resume 引用同一 runner 侧绝对路径（开工裁定 Q2）。
+DSH_INTERACTIVE_PATCH = (Path(__file__).resolve().parents[1] / "config" / "dsh-interactive.patch.yml").resolve()
 #: suite 生成的调用配置快照；只收需要改调用参数的宿主，其余宿主照用中央注册表。
 CLI_REGISTRY_ENV = "STORY_CLI_REGISTRY"
 #: 中央 CLI 注册表（tools.cli 的默认配置）
@@ -74,20 +74,23 @@ def select_cli(configurations: list[dict[str, str]], config_id: str | None) -> d
 
 
 def registry_snapshot(configurations: list[dict[str, str]],
-                      central: dict[str, Any]) -> dict[str, Any] | None:
-    """本组用到 dsh 时，给出只含 dsh 一项、启动与续跑都装载审查员配置层的调用配置。"""
+                      central: dict[str, Any],
+                      *,
+                      dsh_patch: Path | None = None) -> dict[str, Any] | None:
+    """本组用到 dsh 时，给出只含 dsh 一项、启动与续跑都装载测试域单项 interactive 配置层的调用配置。"""
     if not any(item["name"] == "dsh" for item in configurations):
         return None
     entry = copy.deepcopy((central.get("clis") or {}).get("dsh") or {})
     if not entry.get("profiles"):
         raise SystemExit("[runner] 中央注册表没有 dsh 条目，无法生成 suite 调用配置")
+    patch_arg = str((dsh_patch or DSH_INTERACTIVE_PATCH).resolve())
     for name, profile in entry["profiles"].items():
         for key in ("args", "resume_args"):
             argv = list(profile.get(key) or [])
             if "--profile" not in argv:
                 raise SystemExit(f"[runner] dsh 档位 {name}.{key} 没有 --profile，找不到配置层插入位置")
             at = argv.index("--profile") + 2
-            profile[key] = argv[:at] + ["--patch", "{cwd}/" + DSH_VERIFIER_OVERLAY] + argv[at:]
+            profile[key] = argv[:at] + ["--patch", patch_arg] + argv[at:]
     return {**{key: value for key, value in central.items() if key != "clis"},
             "clis": {"dsh": entry}}
 

@@ -1,6 +1,6 @@
 ---
 name: story-adaptation
-description: /story adapt——在已解包 `<ext>/base/` 的业务工程内就地安装、升级、校验并记录适配版本。所有权由目录表达：机制包在 `<ext>/base/`，对接实现固定在 `<ext>/adapters/story.js` 与 `token.js`，业务知识在 `<ext>/knowledge/`，运行时唯一清单在 `<ext>/manifest.yaml`。
+description: /story adapt——在已解包 `<ext>/base/` 的业务工程内就地安装、升级、校验并记录适配版本。所有权由目录表达：机制包在 `<ext>/base/`，对接实现固定在 `<ext>/adapters/scripts/{story.js,token.js}` 与可选 `<ext>/adapters/skills/feedback/SKILL.md`，业务知识在 `<ext>/knowledge/`，运行时唯一清单在 `<ext>/manifest.yaml`。
 ---
 
 # story adapt — 业务工程内就地安装与升级
@@ -14,7 +14,8 @@ description: /story adapt——在已解包 `<ext>/base/` 的业务工程内就�
 | 位置 | 归谁 | 说明 |
 |---|---|---|
 | `<ext>/base/` | 通用机制包 | 发行包整目录覆盖；含 `package-manifest.yaml`、通用机制脚本、规则与引用，不含业务成品样例 |
-| `<ext>/adapters/story.js`、`token.js` | 业务侧 / 内网发行 | 固定对接入口，adapt 不覆盖；替身与演示样例不进通用机制包 |
+| `<ext>/adapters/scripts/story.js`、`token.js` | 业务侧 / 内网发行 | 固定需求系统脚本入口（同组模块随迁），adapt 不覆盖；替身与演示样例不进通用机制包 |
+| `<ext>/adapters/skills/feedback/SKILL.md` | 业务侧 / 环境拥有者 | 可选使用问题反馈 Skill，adapt 不覆盖；缺件不阻塞适配与其他命令 |
 | `<ext>/knowledge/` | 业务目标仓 | 脚本不读不写；首装与升级按 `reference/knowledge-adaptation.md` 与 `reference/knowledge-topics.md` 从目标仓真实文件取证起草或修订 |
 | `<ext>/manifest.yaml` | 运行时唯一清单 | 机制登记由 `base/package-manifest.yaml` 合并；`name`/`description`、业务 `provides.knowledge` 与合法业务自定义登记归目标 |
 | `<ext>/adaptation.yaml` | 业务目标仓 | 对接标记 `adapters` 与已适配版本 `adapted_for`（只由脚本最后写入） |
@@ -34,7 +35,7 @@ description: /story adapt——在已解包 `<ext>/base/` 的业务工程内就�
 node doc/extensions/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply
 ```
 
-脚本向上找 `framework.config.json` 定位当前业务工程，在写入前核对 Git 写面、原生清单加载、旧包原件归属与宿主桥冲突：保留业务知识、业务自定义登记与真实业务 `adapters/`（旧混装迁至 `<ext>/adapters/`），退出可信旧版机制文件并原位更新根 `manifest.yaml`，物化宿主入口指向 `<ext>/base/skills/<id>/SKILL.md`，确保 `doc/usage.json` 合法且不被 `.gitignore` 挡住。同版重入仍核宿主入口、知识可读性与对接状态。
+脚本向上找 `framework.config.json` 定位当前业务工程，在写入前核对 Git 写面、原生清单加载、旧包原件归属与宿主桥冲突：保留业务知识、业务自定义登记与真实业务 `adapters/`（旧混装或平铺脚本组按原字节迁至 `<ext>/adapters/scripts/`，未知自有文件与 `adapters/skills/` 原样保留），退出可信旧版机制文件并原位更新根 `manifest.yaml`，物化宿主入口指向 `<ext>/base/skills/<id>/SKILL.md`，确保 `doc/usage.json` 合法且不被 `.gitignore` 挡住。同版重入仍核宿主入口、知识可读性与对接状态。
 
 ### 2 知识适配与独立审查（按情景分流）
 
@@ -44,7 +45,7 @@ node doc/extensions/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply
 - **已有正式知识、缺 `adapted_for`**：走 `knowledge-adaptation.md`「无游标已有知识」——从基线逐主题核已有知识与目标仓真源，保留有效原文、编号与人工决定，只补漏、纠错、消重复，不自行推测游标；
 - **已适配、收到版本变更**：走 `knowledge-adaptation.md`「已有知识的升级作者」——按晚于 `adapted_for` 的演进条目与当前加载错误定向修订，无适用变化且可读时允许零新增。
 
-知识改完并自查后，按 `reference/knowledge-review.md` 交独立读者审查，结论原样写进 `<ext>/.adapt/knowledge-review.md`。对接层核 `<ext>/adapters/story.js` 与 `token.js` 在真实环境可用；未就位或未验证的在交回里明示，不以测试替身冒充通过。
+知识改完并自查后，按 `reference/knowledge-review.md` 交独立读者审查，结论原样写进 `<ext>/.adapt/knowledge-review.md`。对接层核 `<ext>/adapters/scripts/story.js` 与 `token.js` 在真实环境可用；未就位或未验证的在交回里明示，不以测试替身冒充通过。
 
 ### 3 校验与记版本
 

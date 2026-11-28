@@ -2,10 +2,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import type { WorkUnitExecutionContext } from './goal-phase-executor';
-import { featureFilePath } from '../../config';
+import { featureFilePath, resolveFeatureArtifact } from '../../config';
+import { resolvePhasePathOwnership } from './phase-write-boundary';
+import { writeFileExclusiveAtomic } from './goal-run-lock';
+import { workUnitMayWritePath } from './repair-responsibility';
 import { assertFencedOwner, readRunControl, setSessionExecutionLease, type RunFenceToken } from './goal-run-control';
 import { loadEventsJsonlStrict, loadAuthoritativeEvents, resolveValidationOnlyEligibility, type GoalRunEvent } from './goal-runner-phase';
-import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, classifyPhaseInvocationChanges,
+import { authorWritePreimages, capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, classifyPhaseInvocationChanges, phaseWriteWindows, readPhaseRecoveryFile,
   type PhaseInvocationSnapshot, type PhaseWriteBoundaryResolution } from './phase-write-boundary';
 import { parseCredentialRef } from './device-credential-store';
 import { readProviderSessionId } from './agent-invoke';
@@ -14,6 +17,7 @@ import { reconcileGuardianOwnership, terminateGuardianProcessOnly, awaitGuardian
 import { defaultProcessProbe } from './device-session';
 import { invocationCompleted, invocationEndFacts } from './invocation-completion';
 import { modelMismatchInEvents } from './adapter-model';
+import { parseVerifierRequestFromInstruction, type VerifierRequest } from './verifier-request';
 
 export interface HandoffReference { path: string; sha256: string }
 export interface SessionExecutionReport { status: 'passed' | 'failed' | 'waiting'; phase: string; details?: string }
@@ -30,6 +34,7 @@ export interface SessionExecutionRequest {
   pre_snapshot: PhaseInvocationSnapshot | null;
   write_boundary: PhaseWriteBoundaryResolution | null;
   snapshot_options?: Parameters<typeof capturePhaseInvocationSnapshot>[1];
+  acceptance_preimage?: string;
 }
 export interface IssuedSessionExecution { request: SessionExecutionRequest; reference: HandoffReference; event: GoalRunEvent }
 export function sessionExecutionDeadlineMs(request: SessionExecutionRequest): number {
@@ -116,16 +121,10 @@ function immutableJson(runDir: string, file: string, value: unknown): HandoffRef
   inside(runDir, file);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const bytes = json(value);
-  if (fs.existsSync(file)) {
+  try { writeFileExclusiveAtomic(file, bytes); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     if (fs.readFileSync(file, 'utf8') !== bytes) throw new Error('[session-handoff] immutable material conflict');
-  } else {
-    const tmp = `${file}.${process.pid}.tmp`;
-    let created = false;
-    try {
-      fs.writeFileSync(tmp, bytes, { encoding: 'utf8', flag: 'wx' });
-      created = true;
-      fs.renameSync(tmp, file);
-    } finally { if (created) fs.rmSync(tmp, { force: true }); }
   }
   return { path: path.relative(runDir, file).replace(/\\/g, '/'), sha256: digest(bytes) };
 }
@@ -141,6 +140,32 @@ export function readHandoffMaterial<T>(runDir: string, ref: HandoffReference): T
   const bytes = fs.readFileSync(file);
   if (digest(bytes) !== ref.sha256) throw new Error('[session-handoff] material digest mismatch');
   return JSON.parse(bytes.toString('utf8')) as T;
+}
+
+const bindingSnapshotPath = (runDir: string, issued: Pick<IssuedSessionExecution, 'reference' | 'request'>): string =>
+  inside(runDir, path.join(runDir, path.dirname(issued.reference.path), `binding-e${issued.request.context.owner.epoch}.json`));
+
+export function phaseBindingStarted(runDir: string, issued: IssuedSessionExecution): boolean {
+  return fs.existsSync(bindingSnapshotPath(runDir, issued));
+}
+
+/** Freeze immediately before the native spawn, then bind the original to its process event. */
+export function capturePhaseBinding(runDir: string, issued: Pick<IssuedSessionExecution, 'reference' | 'request'>): HandoffReference | undefined {
+  const request = issued.request;
+  if (!request.pre_snapshot || !request.write_boundary) return undefined;
+  const snapshot = capturePhaseInvocationSnapshot(request.write_boundary, request.snapshot_options);
+  return immutableJson(runDir, bindingSnapshotPath(runDir, issued), { request_sha256: issued.reference.sha256, snapshot });
+}
+
+export function readPhaseBinding(runDir: string, issued: Pick<IssuedSessionExecution, 'reference' | 'request'>,
+  events: readonly GoalRunEvent[]): PhaseInvocationSnapshot | null {
+  const token = issued.request.context.owner;
+  const match = events.find(event => event.type === 'agent_process_bound' && event.invoke_id === issued.request.invoke_id
+    && event.owner_id === token.owner_id && event.owner_epoch === token.epoch && 'binding_snapshot' in event);
+  if (!match || !('binding_snapshot' in match) || !match.binding_snapshot) return null;
+  const result = readHandoffMaterial<{ request_sha256: string; snapshot: PhaseInvocationSnapshot }>(runDir, match.binding_snapshot as HandoffReference);
+  if (result.request_sha256 !== issued.reference.sha256) throw new Error('[session-handoff] binding snapshot does not match the signed request');
+  return result.snapshot;
 }
 
 /** Only committed session phase_start rows grant execution, never an unreferenced file. */
@@ -191,12 +216,15 @@ export function observeSessionExecution(runDir: string, issued: IssuedSessionExe
       catch { /* Keep the original stream; unstructured or incomplete text is not a tool fact. */ }
     }
   }
-  const postSnapshot = request.pre_snapshot && request.write_boundary
+  const accepted = acceptedSessionReport(runDir, issued, events);
+  const archived = accepted?.event.handoff_report ? readHandoffMaterial<SessionReportMaterial>(runDir, accepted.event.handoff_report) : undefined;
+  const postSnapshot = archived ? archived.post_snapshot : request.pre_snapshot && request.write_boundary
     ? capturePhaseInvocationSnapshot(request.write_boundary, request.snapshot_options) : null;
   const changes = request.pre_snapshot && postSnapshot ? diffPhaseInvocationSnapshots(request.pre_snapshot, postSnapshot) : null;
   return { invoke_id: request.invoke_id,
     provider_session_id: readProviderSessionId(log, request.context.adapter),
     toolEvents, postSnapshot, changes,
+    ...(postSnapshot ? { write_windows: readSessionWriteWindows(runDir, issued, postSnapshot, events) } : {}),
     writes: changes?.kind === 'changed' && request.write_boundary
       ? classifyPhaseInvocationChanges(request.write_boundary, request.context.phase, changes.changes, { events, invokeId: request.invoke_id }) : null,
     invocation: [...events].reverse().find(event => event.invoke_id === request.invoke_id && (event.type === 'agent_invoke_end' || event.type === 'agent_process_settled' || event.type === 'agent_invoke_start')),
@@ -210,6 +238,13 @@ export function readExecutionRequestOriginal(runDir: string, invokeId?: string, 
   if (!start?.invoke_id || !start.phase) return null;
   const signed = sessionExecutionForInvoke(runDir, start.invoke_id, events);
   if (signed) return signed;
+  if (start.handoff_request) {
+    const request = readHandoffMaterial<SessionExecutionRequest>(runDir, start.handoff_request);
+    if (request.invoke_id !== start.invoke_id || request.context.phase !== start.phase) {
+      throw new Error('[session-handoff] execution request identity mismatch');
+    }
+    return { request, event: start, reference: start.handoff_request };
+  }
   const directory = inside(runDir, path.join(runDir, 'phases', start.phase, start.invoke_id, 'request'));
   if (!fs.existsSync(path.dirname(directory))) return null;
   const files = fs.readdirSync(path.dirname(directory)).filter(file => /^request-e\d+\.json$/.test(file)).sort((a, b) => Number(b.match(/\d+/)![0]) - Number(a.match(/\d+/)![0]));
@@ -226,6 +261,92 @@ export function executionRequestForInvoke(runDir: string, invokeId?: string): Is
   if (!original) return null;
   if (original.event.type === 'phase_start' && original.event.handoff_request) return original;
   return path.resolve(original.request.context.runDir) === path.resolve(runDir) ? original : null;
+}
+
+export function stageVerifierDraftPath(runDir: string, phase: string, invokeId: string): string {
+  return path.join(runDir, 'phases', phase + '-verifier-format-repair', invokeId, 'verdict.md');
+}
+
+export const standaloneVerifierRunDir = (reportsDir: string, subject: string): string => path.join(reportsDir, 'verifier-execution', subject);
+
+function stageVerifierDraftRequest(runDir: string, events: readonly GoalRunEvent[], start: GoalRunEvent,
+  current: Pick<VerifierRequest, 'feature' | 'phase' | 'subject_id'>, reportPath: string): SessionExecutionRequest | null {
+  if (start.type !== 'agent_invoke_start' || !start.invoke_id || start.phase !== current.phase + '-verifier-format-repair') return null;
+  const issued = readExecutionRequestOriginal(runDir, start.invoke_id, events);
+  const request = issued?.request;
+  if (!request || request.context.runId !== path.basename(runDir) || request.context.feature !== current.feature
+    || !request.write_boundary?.verifierResultPath
+    || path.resolve(request.context.projectRoot, request.write_boundary.verifierResultPath) !== stageVerifierDraftPath(runDir, current.phase, start.invoke_id)
+    || !request.pre_snapshot || !request.write_boundary.immutableInputPaths?.some(file => path.resolve(request.context.projectRoot, file) === reportPath)
+    || parseVerifierRequestFromInstruction(request.context.instruction)?.subject_id !== current.subject_id) return null;
+  return request;
+}
+
+/** A managed verifier may write its own draft. Only accepted handbacks or the pre-existing public bytes are consumable. */
+export function stageVerifierPublicReportQualified(runDirs: readonly string[], current: Pick<VerifierRequest, 'feature' | 'phase' | 'subject_id'>, reportPath: string, text: string): boolean {
+  const jobStarts = runDirs.flatMap(runDir => {
+    const events = sessionEvents(runDir);
+    const original = events.filter(start => start.type === 'agent_invoke_start' && start.phase === current.phase + '-verifier-format-repair')
+      .map(start => stageVerifierDraftRequest(runDir, events, start, current, reportPath)).find(
+        (request): request is SessionExecutionRequest => request !== null);
+    return original ? [{ runDir, original }] : [];
+  }).sort((a, b) => a.original.issued_at.localeCompare(b.original.issued_at));
+  if (!jobStarts.length) return true;
+  const first = jobStarts[0].original;
+  if (first.pre_snapshot?.entries.some(entry => entry.kind === 'file' && path.resolve(first.context.projectRoot, entry.path) === reportPath
+    && entry.sha256 === digest(text))) return true;
+  return jobStarts.some(({ runDir }) => [...stageVerifierHandbacks(runDir, current, reportPath)]
+    .some(({ bytes }) => bytes.toString('utf8') === text));
+}
+
+/** A stage verifier may return the report through either existing work-unit transport. */
+export function* stageVerifierHandbacks(runDir: string, current: Pick<VerifierRequest, 'feature' | 'phase' | 'subject_id'>, reportPath: string): Generator<{
+    bytes: Buffer; instruction?: string; publicPreimageSha256?: string;
+  }> {
+  const events = sessionEvents(runDir);
+  const rejected = new Set(events.filter(event => event.type === 'phase_write_violation').map(event => event.invoke_id));
+  const phase = `${current.phase}-verifier-format-repair`;
+  for (const end of [...events].reverse()) {
+    if (end.type !== 'agent_invoke_end' || end.phase !== phase || !end.invoke_id || rejected.has(end.invoke_id)
+      || !invocationCompleted({ ...end, exitCode: end.exit_code })) continue;
+    try {
+      const original = readExecutionRequestOriginal(runDir, end.invoke_id, events);
+      if (!original) continue;
+      const { request } = original;
+      const delivered = parseVerifierRequestFromInstruction(request.context.instruction);
+      if (request.purpose !== 'verifier_format_repair' || request.context.feature !== current.feature
+        || request.context.runId !== path.basename(runDir) || !request.pre_snapshot || request.write_boundary?.executionRole !== 'verifier'
+        || delivered?.subject_id !== current.subject_id || !request.write_boundary.verifierResultPath) continue;
+      const result = path.resolve(request.context.projectRoot, request.write_boundary.verifierResultPath);
+      if (result !== reportPath && result !== stageVerifierDraftPath(runDir, current.phase, end.invoke_id)) continue;
+      const name = 'independent-' + path.basename(result);
+      const target = (file: string) => path.resolve(request.context.projectRoot, file) === result;
+      const before = request.pre_snapshot.entries.find(entry => entry.kind === 'file' && target(entry.path));
+      let bytes: Buffer;
+      let observed: string | null | undefined;
+      if (end.handoff_report) {
+        const accepted = acceptedSessionReport(runDir, original, events);
+        if (!accepted?.event.handoff_report) continue;
+        const handback = readHandoffMaterial<SessionReportMaterial>(runDir, accepted.event.handoff_report);
+        const encoded = handback.draft_outputs?.[name];
+        if (!encoded) continue;
+        bytes = Buffer.from(encoded, 'base64');
+        observed = handback.post_snapshot?.entries.find(entry => entry.kind === 'file' && target(entry.path))?.sha256;
+      } else {
+        const write = events.find(event => event.type === 'phase_write_observed' && event.invoke_id === end.invoke_id
+          && !('producer' in event)) as (GoalRunEvent & { owned?: Array<{ path: string; post_sha256?: string | null }>;
+            observations?: Array<{ path: string; post_sha256?: string | null }> }) | undefined;
+        observed = [...write?.owned ?? [], ...write?.observations ?? []].find(entry => target(entry.path))?.post_sha256;
+        if (!observed) continue;
+        bytes = fs.readFileSync(inside(runDir, path.join(runDir, path.dirname(original.reference.path), name)));
+      }
+      const publicPreimage = request.pre_snapshot.entries.find(entry => entry.kind === 'file'
+        && path.resolve(request.context.projectRoot, entry.path) === reportPath);
+      if (observed && observed !== before?.sha256 && digest(bytes) === observed) yield {
+        bytes, instruction: request.context.instruction, publicPreimageSha256: publicPreimage?.sha256,
+      };
+    } catch { /* An unreadable handback leaves the original verifier obligation pending. */ }
+  }
 }
 
 /** Stop only an exact existing native binding. Unknown external executions cannot be force-re-signed. */
@@ -256,8 +377,9 @@ export function stopBoundExecution(runDir: string, issued: IssuedSessionExecutio
   return { stopped: true, completed: false };
 }
 
-export function nativeExecutionCompleted(runDir: string, issued: IssuedSessionExecution): boolean {
-  const settled = [...loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'))].reverse().find(event => event.type === 'agent_process_settled'
+export function nativeExecutionCompleted(runDir: string, issued: IssuedSessionExecution,
+  events: readonly GoalRunEvent[] = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'))): boolean {
+  const settled = [...events].reverse().find(event => event.type === 'agent_process_settled'
     && event.invoke_id === issued.request.invoke_id) as Record<string, unknown> | undefined;
   if (settled) return invocationCompleted({ ...settled, exitCode: settled.exit_code });
   const stream = inside(runDir, path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'));
@@ -316,6 +438,17 @@ export function writePhaseExecutionRequestMaterial(input: PhaseExecutionRequestM
     pre_snapshot: input.preSnapshot, write_boundary: input.writeBoundary,
     ...(input.snapshotOptions ? { snapshot_options: input.snapshotOptions } : {}),
   };
+  if (context.feature.startsWith('cu-') && input.writeBoundary?.executionRole === 'author' && input.preSnapshot) {
+    const artifact = resolveFeatureArtifact(context.projectRoot, context.feature, 'acceptance.yaml');
+    const relative = path.relative(context.projectRoot, artifact.actualPath).replace(/\\/g, '/');
+    const observed = input.preSnapshot.entries.find(entry => entry.path === relative && entry.kind === 'file');
+    if (observed && workUnitMayWritePath(input.writeBoundary, relative) && resolvePhasePathOwnership(input.writeBoundary, relative).owner === 'spec') {
+      try {
+        const bytes = fs.readFileSync(artifact.actualPath);
+        if (digest(bytes) === observed.sha256) request.acceptance_preimage = bytes.toString('base64');
+      } catch { /* Concurrent change prevents attesting this preimage. */ }
+    }
+  }
   const file = path.join(context.runDir, 'phases', context.phase, input.invokeId, `request-e${context.owner.epoch}.json`);
   if (fs.existsSync(file)) {
     const original = JSON.parse(fs.readFileSync(inside(context.runDir, file), 'utf8')) as SessionExecutionRequest;
@@ -375,6 +508,13 @@ interface SessionReportMaterial {
   report: SessionExecutionReport;
   post_snapshot: PhaseInvocationSnapshot | null;
   draft_outputs?: Record<string, string>;
+}
+
+export function readSessionWriteWindows(runDir: string, issued: IssuedSessionExecution, post: PhaseInvocationSnapshot,
+  events: readonly GoalRunEvent[]) {
+  if (!issued.request.pre_snapshot) return null;
+  try { return phaseWriteWindows(issued.request.pre_snapshot, readPhaseBinding(runDir, issued, events), post); }
+  catch (error) { return { kind: 'unverifiable' as const, reason: (error as Error).message }; }
 }
 
 function reportArchivePath(runDir: string, issued: IssuedSessionExecution): string {
@@ -455,38 +595,84 @@ export function acceptSessionExecution(input: {
     } else fs.writeFileSync(acceptedToolEvents, bytes, { flag: 'wx' });
   }
   if (!saved && (issued.request.purpose === 'author' || issued.request.purpose === 'questioning')) {
+    const archiveDraft = (name: string, draft: string): void => {
+      if (issued.request.purpose === 'questioning') {
+        try {
+          const { bytes } = readPhaseRecoveryFile(boundary?.projectRoot ?? runDir, draft);
+          if (bytes) draftOutputs[name] = bytes.toString('base64');
+        } catch { /* Link or unreadable targets are still visible to the signed snapshot check. */ }
+      } else if (fs.existsSync(draft)) draftOutputs[name] = fs.readFileSync(draft).toString('base64');
+    };
     if (issued.request.context.phase.startsWith('initial-design-') && boundary) {
       const blueprint = featureFilePath(boundary.projectRoot, issued.request.context.feature, 'blueprint/component-blueprint.yaml');
-      if (fs.existsSync(blueprint)) draftOutputs['initial-design-blueprint.yaml'] = fs.readFileSync(blueprint).toString('base64');
+      archiveDraft('initial-design-blueprint.yaml', blueprint);
     }
     for (const name of ['component-blueprint.yaml', 'change-unit.yaml', 'change-unit-candidates.json', 'architecture.json']) {
-      const draft = path.join(runDir, 'design-repair', name);
-      if (fs.existsSync(draft)) draftOutputs[name] = fs.readFileSync(draft).toString('base64');
+      archiveDraft(name, path.join(runDir, 'design-repair', name));
+    }
+  }
+  if (!saved && boundary?.verifierResultPath && (issued.request.context.workInput?.material.acceptanceReview
+    || issued.request.purpose === 'verifier_format_repair')) {
+    const actual = path.resolve(boundary.projectRoot, boundary.verifierResultPath);
+    const observed = post?.entries.find(entry => entry.kind === 'file' && path.resolve(boundary.projectRoot, entry.path) === actual);
+    if (observed) {
+      const bytes = fs.readFileSync(actual);
+      if (digest(bytes) === observed.sha256) draftOutputs['independent-' + path.basename(actual)] = bytes.toString('base64');
     }
   }
   // Persist the replay input before any observation can refer to its post-snapshot.
   const archive = saved?.reference ?? immutableJson(runDir, file, { report, post_snapshot: post, ...(Object.keys(draftOutputs).length ? { draft_outputs: draftOutputs } : {}) });
+  let rejectedWrites: string | undefined;
   if (pre && boundary && post) {
-    const diff = diffPhaseInvocationSnapshots(pre, post);
-    if (diff.kind === 'changed') {
-      const writes = classifyPhaseInvocationChanges(boundary, report.phase, diff.changes, { events: sessionEvents(runDir), invokeId: issued.request.invoke_id });
-      const owned = writes.allowed.filter(write => write.roles.some(role => role.kind === 'artifact' || role.kind === 'source'));
-      if ((writes.observed.length || owned.length) && !sessionEvents(runDir).some(event => event.type === 'phase_write_observed'
+    const events = sessionEvents(runDir);
+    const windows = readSessionWriteWindows(runDir, issued, post, events)!;
+    if (windows.kind === 'checked') {
+      const writes = classifyPhaseInvocationChanges(boundary, report.phase, windows.returned, { events, invokeId: issued.request.invoke_id });
+      const permitted = issued.request.snapshot_options?.ownedPrefixes?.map(file => file.replace(/\\/g, '/')) ?? [];
+      const invocationStart = events.map(event => event.type === 'agent_invoke_start' && event.invoke_id === issued.request.invoke_id).lastIndexOf(true);
+      const restorations = authorWritePreimages(invocationStart < 0 ? events : events.slice(0, invocationStart), boundary.projectRoot);
+      const initialQuestioning = report.phase === 'initial-design-questioning' && boundary.executionRole === 'verifier';
+      const outside = report.phase.startsWith('initial-design-') && !initialQuestioning && !boundary.domains.length
+        ? writes.violations.filter(write => !permitted.some(file => write.path === file || write.path.startsWith(file + '/')))
+        : report.phase.startsWith('design-repair-') ? [] : writes.violations;
+      const violations = [...windows.beforeBinding.map(write => ({ ...write, ...resolvePhasePathOwnership(boundary, write.path), violation: 'signed_input_drift', window: 'before_binding' })),
+        ...outside.filter(write => initialQuestioning || !restorations.has(write.path) || restorations.get(write.path) !== write.postSha256)
+          .map(write => ({ ...write, window: windows.window }))];
+      if (violations.length) {
+        rejectedWrites = `签发输入或写界发生变化，原交回不能采信。对应责任方核对文件：${[...new Set(violations.map(write => write.path))].join('、')}`;
+        if (!events.some(event => event.type === 'phase_write_violation' && event.invoke_id === issued.request.invoke_id)) input.emit({
+          type: 'phase_write_violation', phase: report.phase, invoke_id: issued.request.invoke_id,
+          pre_snapshot: pre.sha256, post_snapshot: post.sha256,
+          violations: violations.map(write => ({ path: write.path, how: write.how, violation: write.violation, window: write.window,
+            pre_sha256: write.preSha256, post_sha256: write.postSha256, ...('roles' in write ? { owner: 'owner' in write ? write.owner : undefined, roles: write.roles } : {}) })),
+        });
+      }
+      const signedFiles = new Set((issued.request.snapshot_options?.includeFiles ?? []).map(file => path.resolve(boundary.projectRoot, file)));
+      const signedChanges = rejectedWrites ? [] : writes.allowed.filter(write => write.roles.some(role => role.kind === 'artifact' || role.kind === 'source'
+        || role.kind === 'phase_workspace' && signedFiles.has(path.resolve(boundary.projectRoot, write.path))));
+      const owned = windows.window === 'execution_window' ? signedChanges : [];
+      const observations = windows.window === 'unverified'
+        ? [...writes.observed, ...signedChanges.map(write => ({ ...write, disposition: 'unattributed' as const }))] : writes.observed;
+      if ((observations.length || owned.length) && !sessionEvents(runDir).some(event => event.type === 'phase_write_observed'
         && event.invoke_id === issued.request.invoke_id && !(event as Record<string, unknown>).producer)) input.emit({
         type: 'phase_write_observed', phase: report.phase, invoke_id: issued.request.invoke_id,
         owned: owned.map(write => ({ path: write.path, how: write.how, pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles })),
-        observations: writes.observed.map(write => ({ path: write.path, how: write.how, disposition: write.disposition,
-          owner: write.owner, owner_candidates: write.ownerCandidates, pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles })),
-        observed_count: writes.observed.length, pre_snapshot: pre.sha256, post_snapshot: post.sha256,
+        observations: observations.map(write => ({ path: write.path, how: write.how, disposition: write.disposition,
+          owner: write.owner, owner_candidates: write.ownerCandidates, window: windows.window, pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles })),
+        observed_count: observations.length, pre_snapshot: pre.sha256, post_snapshot: post.sha256,
       });
-    } else if (diff.kind === 'unverifiable') input.emit({ type: 'phase_write_boundary_degraded', phase: report.phase, invoke_id: issued.request.invoke_id, detail: diff.reason });
+    } else {
+      rejectedWrites = `原调用的写入时段不可核实：${windows.reason}`;
+      input.emit({ type: 'phase_write_boundary_degraded', phase: report.phase, invoke_id: issued.request.invoke_id, detail: windows.reason });
+    }
   }
   input.emit({ type: 'agent_invoke_end', phase: report.phase, invoke_id: issued.request.invoke_id,
-    status: report.status,
+    status: rejectedWrites ? 'failed' : report.status,
+    ...(rejectedWrites ? { write_evidence_rejected: rejectedWrites } : {}),
     ...(issued.request.purpose ? { purpose: issued.request.purpose, chain_phase: issued.request.chain_phase } : {}),
     command: 'phase_execute_request',
     ...invocationEndFacts({ ...nativeEnd,
-      exit_code: typeof nativeEnd?.exit_code === 'number' ? nativeEnd.exit_code : report.status === 'failed' || timedOut ? 1 : 0,
+      exit_code: rejectedWrites ? 1 : typeof nativeEnd?.exit_code === 'number' ? nativeEnd.exit_code : report.status === 'failed' || timedOut ? 1 : 0,
       interrupted: input.interrupted || nativeEnd?.interrupted === true ? true : undefined,
       provider_session_id: readProviderSessionId(toolEvents, issued.request.context.adapter), timed_out: timedOut }),
     duration_ms: Math.max(0, nowMs - Date.parse(issued.request.issued_at)),

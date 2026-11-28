@@ -1,12 +1,12 @@
 {
   "schema_version": "1.0",
   "version": "3.1.0",
-  "source_commit": "fd5adea913cd3a8e1e0a78fb974e320bf5da32e0",
-  "built_at": "2026-11-17T11:18:13.091Z",
+  "source_commit": "f9c41f63aaebe5e892ce00214832b4556e824fd4",
+  "built_at": "2026-11-26T04:43:25.848Z",
   "files": [
     {
       "path": "MIGRATION.md",
-      "sha256": "95d17c0af4602f3abe74bf16d05da2fbb06959a3d4da5948eb876d093a997b84"
+      "sha256": "36f3877ed57577960617efb40238abfd4989998bd0f61d93a8a4591bb9d694c1"
     },
     {
       "path": "README.md",
@@ -14,11 +14,11 @@
     },
     {
       "path": "agents/README.md",
-      "sha256": "7bfdc70e8c8f57a3a6b83b6741535ffb8f6b4be1c8baa8462eb42a066e8140d3"
+      "sha256": "aa09f7cb479be633b33dd873d7b9d4d92c266f0dc9cbfad38a6a3022477ac1a9"
     },
     {
       "path": "agents/adapter-schema.yaml",
-      "sha256": "34845f9765582d3109d1372d2cd8783606c4d3dbea8e230fcf79f14edb23ad0b"
+      "sha256": "9d989c3ebac4618a2ce5da895d8ef17ede0b1bc50979ae0cc1ef9cd719c4a5a6"
     },
     {
       "path": "agents/chrys/adapter.yaml",
@@ -30,15 +30,11 @@
     },
     {
       "path": "agents/claude/adapter.yaml",
-      "sha256": "2522c50883f9f22eac926f0a03b24bda09608c5825763742ce7f621b0d737225"
+      "sha256": "727722957cffcf665aacbb3d5a7483b3a60a866067b868c18bd7c3cbbd80690c"
     },
     {
       "path": "agents/claude/templates/agents/phase-executor.md",
       "sha256": "8a042a2f0b73ceea32e548eb8a7b26381a0d90df55f40bdee7be334a334be945"
-    },
-    {
-      "path": "agents/claude/templates/agents/verifier.md",
-      "sha256": "dff60da2e36d81c10ea5892ebba41db9612f9dcb8da5cc609429a22ceae0523c"
     },
     {
       "path": "agents/claude/templates/commands/business-ut.md",
@@ -130,7 +126,7 @@
     },
     {
       "path": "agents/codeagent/adapter.yaml",
-      "sha256": "55b567cd530111090b86ad3c6a2c83df11ac8f5a98590e7e7d8da707c8825b75"
+      "sha256": "97b040c7c1bf58a38d589bff506fd48902a44b9bfb8f8fd4c38373d3c188fa88"
     },
     {
       "path": "agents/codeagent/templates/commands/business-ut.md",
@@ -206,15 +202,11 @@
     },
     {
       "path": "agents/codex/adapter.yaml",
-      "sha256": "7b1c784311954d241958a32dd3a39e44215276597b2fa9b32cb65a5d65f9bf31"
+      "sha256": "3c3664389f9dc912a283c302d50fa919a3574c5bdf95467393dd71f56a3d3c98"
     },
     {
       "path": "agents/codex/hooks/guard-framework-write.mjs",
       "sha256": "3c1bf59d7cbd707a5fc96dc739ff79f6210bb68c9605278f2504bc2f30287c27"
-    },
-    {
-      "path": "agents/codex/templates/agents/verifier.toml",
-      "sha256": "b684eae13fafef694f68e73f8747e21f0a2c3fb7d72b893267e70cb324d4a0fc"
     },
     {
       "path": "agents/codex/templates/goal-condition.md",
@@ -314,7 +306,7 @@
     },
     {
       "path": "agents/deepseek-harness/adapter.yaml",
-      "sha256": "c36af6033070a4acf2a52a8c92a19e39f196c72ac30feb9b6390621d67de118c"
+      "sha256": "b9251597d3b7626b14d2938b9169fe6dcb128cb33347d2f0f80d38760aa8b3f3"
     },
     {
       "path": "agents/deepseek-harness/headless-patch.yaml",
@@ -358,7 +350,7 @@
     },
     {
       "path": "agents/shared/agent-bundle/templates/rules/framework.mdc",
-      "sha256": "8cb66f16bc6a33ffa29af924126540cbfeddfa6b17d205f5deed34ca8520b8f2"
+      "sha256": "7371f3a843583c7ef521504e598ce6e20e8501494dc0ed87c697a7d8c0a1d65d"
     },
     {
       "path": "agents/shared/agent-bundle/templates/skills-bridge/business-ut/SKILL.md",
@@ -426,7 +418,7 @@
     },
     {
       "path": "agents/shared/dsh-native-session.cjs",
-      "sha256": "6fed8db3eca5016f362c3268621cb17b75afc79b3ed9b97a4b8c05c8711d3ddd"
+      "sha256": "be32ac5361ef5d3161dac5fa9c1dc8857f960dab9505d140528e28c0be161628"
     },
     {
       "path": "agents/shared/goal-execution-signal.cjs",
@@ -438,11 +430,11 @@
     },
     {
       "path": "agents/shared/native-request.cjs",
-      "sha256": "faa216a441ebf09f1b665848548a282233d48390ef31ac01504c00b9aa2ed73a"
+      "sha256": "57d8dfe18d1e627011ecc30c08d3cd475e5a0b3a9337f6f2af76f359e9da3fb7"
     },
     {
       "path": "agents/shared/opencode-native-session.cjs",
-      "sha256": "92869238c886dd86a7bd1fc892c026d787f42e38c872f6aefb5d6c6151eb5bc9"
+      "sha256": "3975b54cece8f5b426b6228bb7b246e4b37eb7a87b582649a9ab0e9154c5379c"
     },
     {
       "path": "docs/DOC_INVENTORY.yaml",
@@ -466,11 +458,11 @@
     },
     {
       "path": "docs/concepts/acceptance-layering.md",
-      "sha256": "8b07b74ad6a6dde2856685b256e51d5f8e9ac074d0d98f87eb741ba38447a399"
+      "sha256": "c192b568c4e232aacd1b0bdd2e11a640598edc99c4f84aa82e6fb8e080269ec1"
     },
     {
       "path": "docs/concepts/blueprint-design-inputs.md",
-      "sha256": "3b7f841ede7fcd8862238a832fab7d27e694b1751f6745bee911de3204d66a60"
+      "sha256": "53f8ff3f6fe36cfdbff5a99524cee68261066157ae4d617a70a375dda741390a"
     },
     {
       "path": "docs/concepts/capability-degradation.md",
@@ -510,7 +502,7 @@
     },
     {
       "path": "docs/concepts/terminology-guarding.md",
-      "sha256": "d7248c906c6696e75a7f8609c3fb79f3f5a3878c90f6bc26cc5fd9a47c036e57"
+      "sha256": "345b98acf4fce9a77aeeb6137205629ed54c345e6f7c5a178e34c74d935faaf5"
     },
     {
       "path": "docs/evolution/README.md",
@@ -558,7 +550,7 @@
     },
     {
       "path": "docs/operations/harness-runbook.md",
-      "sha256": "f3df9e4e780d24697013c16ec263f11d0f3c86f1b4d303c95d781b3f37a32844"
+      "sha256": "1101075bfcbd91f57d0d41e577a9745fef610f638e257b235ded957d8fe842e8"
     },
     {
       "path": "docs/operations/layout-oracle-calibration.md",
@@ -566,7 +558,7 @@
     },
     {
       "path": "docs/operations/project-entry.md",
-      "sha256": "3384486720f9abdb23fbb706862b8e05fa7174edc183dbb9af511db390387c0e"
+      "sha256": "bb8ec1f3d79cb64c71cc379413bf8cdac8b869318397e5019a0656d406a28e24"
     },
     {
       "path": "docs/operations/release-checklist.md",
@@ -574,7 +566,7 @@
     },
     {
       "path": "docs/operations/request-harness.md",
-      "sha256": "8f69be9a4e59f4379e9c9c9ac7f805ead171ba347d2e867b737c3d76301b6f37"
+      "sha256": "f1d04dd76378a81dae8a0e2821af94cb8ded639ef66ddd727b1f2e849dd87719"
     },
     {
       "path": "docs/operations/samples/blueprint-review-feedback.invalid-authority.json",
@@ -606,7 +598,7 @@
     },
     {
       "path": "docs/overview.md",
-      "sha256": "26429bc4ea8d6d7d3464539f3eae21a45337876795c81eb71acbd0201167c1c9"
+      "sha256": "89c61e9dd9d588d953017c8f55a6b247e0d57788d72d0041a43f01951d3540ca"
     },
     {
       "path": "docs/profiles/hmos-app-harness-toolchain.md",
@@ -646,7 +638,7 @@
     },
     {
       "path": "harness/capability-registry.ts",
-      "sha256": "e2622611bc349a7ce5d1a748197897fce27e8397b2d1728e34a1d8b044b4ad98"
+      "sha256": "04f3d0503c653624293a93a59ca64e0bee12f463198f84e53c31a131d232debc"
     },
     {
       "path": "harness/code-graph/anchor-hash.ts",
@@ -678,7 +670,7 @@
     },
     {
       "path": "harness/config.ts",
-      "sha256": "4f5abd5d0e5d63f2837883d5b1da060acf0e065cc02d24e33bfb9a58b12d437b"
+      "sha256": "44ca46e570c654d66986e37e4ae2a063bfb7ecc9340b3eb732a96aa88db2e80e"
     },
     {
       "path": "harness/extension-loader.ts",
@@ -690,7 +682,7 @@
     },
     {
       "path": "harness/harness-runner.ts",
-      "sha256": "d5a1ae9308ac54283b0e25e76a58f41d14dafdc79614bbbe5a69913a669c9f1d"
+      "sha256": "0a8aaecf8ed9950616b7675e918bfb11a3b45cf3f4f04cf21671950e9a190c96"
     },
     {
       "path": "harness/hooks-dispatcher.ts",
@@ -698,7 +690,7 @@
     },
     {
       "path": "harness/package.json",
-      "sha256": "cb1974ed821341de6518e5892afb1b39245d84e4f0d1df40e0fbde6c6d30a805"
+      "sha256": "c2e3f5514d5bce98baa2004e6e32f81bef186bddbc0664c4f567226e59ad4057"
     },
     {
       "path": "harness/profile-host-loader.ts",
@@ -714,31 +706,31 @@
     },
     {
       "path": "harness/prompts/verify-coding.md",
-      "sha256": "3184ee3b3b625630e4aa7e2d8a2715659d658fccd3dc00aee6245c72619f25e0"
+      "sha256": "3c5a86acc46907471c7798829045f3dc27e681cd1b0d9530a7ad443c18b8caa2"
     },
     {
       "path": "harness/prompts/verify-extensions.md",
-      "sha256": "d5c42636146f2c9267bd06b9339ae0a01a45c4bf88f04255bd8995e050d3d34f"
+      "sha256": "3d78441ae97dd3dfa486ab6c53a22ccd1b44a2e9b80f94f66ffe6bcb1ceeea17"
     },
     {
       "path": "harness/prompts/verify-plan.md",
-      "sha256": "9311a0089141f5ec6e34ad8c3d59a88f845f0b5b308a9bf88bd297814f30b287"
+      "sha256": "0b5dfe8716741e2a5741a80ce85987ffb6b4b8d0162ceb241dba16ad1459874e"
     },
     {
       "path": "harness/prompts/verify-review.md",
-      "sha256": "7aa9e7b34cb6ac969052a750d957a60761c72a5a816604b96b642a455b5115b2"
+      "sha256": "c53ffcbe6896b33b618f6bb7b547b4df2dceb5e32df046c67756b9713a19a3b5"
     },
     {
       "path": "harness/prompts/verify-spec.md",
-      "sha256": "bfe4137f4d23d194e7d7706a1b0fed80ae2d7caf69310320f2083950d341d6ef"
+      "sha256": "61fd6b523cf07980fd0f4f0eb2247165e6b10bf7f460cfa787b7adfdd252f956"
     },
     {
       "path": "harness/prompts/verify-testing.md",
-      "sha256": "f0638f0fbf44e97fc256b39ef1aae0b4755bd0de85f46bf5103e0da69a47ea1a"
+      "sha256": "09e1d4182c6d9b6a0955ef3b8b460b2645eb06723431df2428352ef3a5bb4c7a"
     },
     {
       "path": "harness/prompts/verify-ut.md",
-      "sha256": "fb2bec67df0238306ef47c7612e70ce99176d3c5426241debc32e890d2766d8f"
+      "sha256": "9bb8ffe1e9daa76daacb7a4cbb38992ddfb8d75265b1ce7993a2e2394b4849bc"
     },
     {
       "path": "harness/repo-layout.ts",
@@ -834,7 +826,7 @@
     },
     {
       "path": "harness/scripts/check-change-unit.ts",
-      "sha256": "f91626ce2d382e21831d7050db7528ea62e521dbbe50f27ebcdfa671f268b85e"
+      "sha256": "e8ade3b205bec4e70d6f340e175c355b682443da1d7c0db43dfce5d01f7b759b"
     },
     {
       "path": "harness/scripts/check-coding.ts",
@@ -842,7 +834,7 @@
     },
     {
       "path": "harness/scripts/check-component-blueprint.ts",
-      "sha256": "ada3e2f7a50c74009e99882d1ac73b30f02316a32516b1ed111db6b1818829f0"
+      "sha256": "b7420b9e9e2a4bcab735878bff9665099bbe56d8a7d3c6c88b83e19026e35bb6"
     },
     {
       "path": "harness/scripts/check-component-closure.ts",
@@ -890,7 +882,7 @@
     },
     {
       "path": "harness/scripts/check-receipt.ts",
-      "sha256": "16de665275b98a2d744cc5778d7b6c69cf18c57d1d47506c609e7deff6b28c8f"
+      "sha256": "d43a9b141fb8b693bd8088fb52b1f166bc95970e85ad389bdf7403f4c875345e"
     },
     {
       "path": "harness/scripts/check-review.ts",
@@ -910,15 +902,15 @@
     },
     {
       "path": "harness/scripts/check-testing.ts",
-      "sha256": "7f465613baec46fb907f3f0a59fba7fdb0b446b6e8e08393b343828bc151ab0f"
+      "sha256": "9915dc87ffcc46676d81392f72a7ee6ddd067a2aa7e1d2da2f5dd492e7ae57cb"
     },
     {
       "path": "harness/scripts/check-ut.ts",
-      "sha256": "67911daaab49b3ba71741459c213da7bc475e1acabae74c76dc15560720bd03d"
+      "sha256": "f35f0030952e94d2f7d2abb0308473573ff515b4c23d284e9b518c04c8c12f3c"
     },
     {
       "path": "harness/scripts/compile.ts",
-      "sha256": "83c74aa505243dfb26281feca3214b83192d9801a70700d56d915dc811595949"
+      "sha256": "88db662e387cb540223229f5bf96e6a1f3112e22ba2edfcd3498273d76ba14ae"
     },
     {
       "path": "harness/scripts/consumer-golden/bc-opencard.golden-contract.json",
@@ -934,7 +926,7 @@
     },
     {
       "path": "harness/scripts/derive-hylyre-plan-hint.ts",
-      "sha256": "c9cd2115f7ec28f585070d8058623468aebad677d22986425d591bb7afbb38f6"
+      "sha256": "1801e65416e380eb6c4b2c9dcebfb422f1a366870bd204194011e9c73ab8ba63"
     },
     {
       "path": "harness/scripts/detect-deveco.ts",
@@ -954,7 +946,7 @@
     },
     {
       "path": "harness/scripts/goal-mode-entry.ts",
-      "sha256": "77bc702a35a9087b4e8915fbd4a79db7cba03de3f783f3b9844d6f978dbb0ddc"
+      "sha256": "a9ff43a7d171e02ba747cccd9b35e57d33ae4b430c4da58f554d6856c3ae560e"
     },
     {
       "path": "harness/scripts/goal-monitor.ts",
@@ -962,7 +954,7 @@
     },
     {
       "path": "harness/scripts/goal-phase-runtime.ts",
-      "sha256": "a7b53db3ca7207015b0ff80702527004337f8c806532496052c9b369b91ec647"
+      "sha256": "b1adbe9786c4f709dea1ecbb4417a3e4c625b360b6e43cad91a1d63371c9d1d5"
     },
     {
       "path": "harness/scripts/goal-runner.ts",
@@ -1037,16 +1029,16 @@
       "sha256": "24bcf606a77fc5f882356c7361a0cf6c8ae3f525ca7989761c58b52983c24f5b"
     },
     {
-      "path": "harness/scripts/sync-codex-agent-templates.ts",
-      "sha256": "3c02878e84a45e2fbc5ee95a93e7d50450b7d2b5c648f2e0dd969ca582d2898e"
-    },
-    {
       "path": "harness/scripts/utils/ac-coverage-report.ts",
-      "sha256": "7a0b8a894d295ed011a4e570231dedfda76ba6be3dbbf0e66dd9bfbf7299ef7d"
+      "sha256": "98c957852264a0ddccae0239f6d85f80f8dd0ead9635cfdf04f78957418004a1"
     },
     {
       "path": "harness/scripts/utils/acceptance-layering.ts",
-      "sha256": "5084ce2b1c9ae904395fd5af7fd856db8500187ebbd1639fbef596d0f7256159"
+      "sha256": "e46f8fbd847135cac835b4139fbf0285ca967600b42a9b7f45f989f373dce658"
+    },
+    {
+      "path": "harness/scripts/utils/acceptance-review-strength.ts",
+      "sha256": "957b709cde51decefc80479037121eb2446475b93e6c4800d6579cb1a57bef47"
     },
     {
       "path": "harness/scripts/utils/actionable-evidence.ts",
@@ -1054,11 +1046,11 @@
     },
     {
       "path": "harness/scripts/utils/adapter-catalog.ts",
-      "sha256": "5cb1b0ad6c4eb0c4926f2fe899f36e2dff3b09e66e683ffa5b58347fb8367b95"
+      "sha256": "a877c1dda60a2d036e8bbbfb431134c1e91588c90f45ca95278de4282b48516c"
     },
     {
       "path": "harness/scripts/utils/adapter-model.ts",
-      "sha256": "aee089aa1513080326d6298a36b3bddd79b54cdbc3a12c0170be287b116af8f3"
+      "sha256": "92eb7cbbd2392bceb33839dd604c6c256713132c48b75d5a66777a357bb8137b"
     },
     {
       "path": "harness/scripts/utils/adhoc-canonical-paths.ts",
@@ -1122,7 +1114,7 @@
     },
     {
       "path": "harness/scripts/utils/agent-invoke.ts",
-      "sha256": "790cd14ce9dc5cc226b426fa9a273c42e6e94a844d169eb63b3d11664821fc5a"
+      "sha256": "3e40810cbb7f18318f9d63d16fc79575fbe005d84aadeab57e99e74ce682fe2a"
     },
     {
       "path": "harness/scripts/utils/app-snapshot-cache-hint.ts",
@@ -1154,7 +1146,7 @@
     },
     {
       "path": "harness/scripts/utils/automatic-request.ts",
-      "sha256": "35d3205286a98cdf65912868fb2e8e3745cad661d6a3038c5661452c55d7e276"
+      "sha256": "99c54b49b76d5f0a22f549085a7114d36c360c4f0971d9754db94f2ce7b84250"
     },
     {
       "path": "harness/scripts/utils/await-confirm-guidance.ts",
@@ -1174,7 +1166,7 @@
     },
     {
       "path": "harness/scripts/utils/blueprint-contracts.ts",
-      "sha256": "34e706e1ba36ef84ca8519c8ccee56e9f6336bf871dca6d6398c0c3ecd679e72"
+      "sha256": "fef70350ec456496a4f93be3114210217286b2205e23165498962b6d2401c251"
     },
     {
       "path": "harness/scripts/utils/blueprint-cross-view.ts",
@@ -1186,7 +1178,7 @@
     },
     {
       "path": "harness/scripts/utils/blueprint-evolution-decisions.ts",
-      "sha256": "102d80b2b807246797a8b18b2a196210a7bce11a2d9dbcdb635e9604adb0e38e"
+      "sha256": "cf5a46bbb8c4ed7065859759c6fc0ee118d6ab6be6f3f645a86825d38f897ee1"
     },
     {
       "path": "harness/scripts/utils/blueprint-graph-generator.ts",
@@ -1195,6 +1187,10 @@
     {
       "path": "harness/scripts/utils/blueprint-host-seams.ts",
       "sha256": "f266a5040cc13c7f303e1c569070a4bb5f127c7745bc7ae211b2ffe6e7a5e243"
+    },
+    {
+      "path": "harness/scripts/utils/blueprint-method-projection.ts",
+      "sha256": "a9e09e71ba278f48544265b2b2819837acccbd7067479415d9093e7476dc5d15"
     },
     {
       "path": "harness/scripts/utils/blueprint-provenance.ts",
@@ -1206,7 +1202,7 @@
     },
     {
       "path": "harness/scripts/utils/blueprint-questioning.ts",
-      "sha256": "b38ca3c3f0366f71f474e0b33f048208644abcf6aeb449b9748076eb69dcd7a1"
+      "sha256": "c275e7b1dcb2799ea87923f385baac5bdb77d2e07d571c2561d9896a616e81cd"
     },
     {
       "path": "harness/scripts/utils/blueprint-reader-guide.ts",
@@ -1222,23 +1218,23 @@
     },
     {
       "path": "harness/scripts/utils/blueprint-review-inputs.ts",
-      "sha256": "5a663a1f9729b3ffc7910ebe0cd679fdb8474f5634e649a1d332431dc89ab0c7"
+      "sha256": "b48355c34d759a3180b5caa294b16709b97a0ded431092d89ef79759fdcf6c53"
     },
     {
       "path": "harness/scripts/utils/blueprint-review-materialization.ts",
-      "sha256": "a2ab2ab31d2d2d942f54f0bd9c1e7d1da7c888f0af3427f447c1437c7f00cdb4"
+      "sha256": "638bf9c2011eb680a44b3d6b0e363dd36ff96df8e7d1417ae99c2da249a27e84"
     },
     {
       "path": "harness/scripts/utils/blueprint-review-projection.ts",
-      "sha256": "9e1c500d23385b736904a625b9368c4f32bd6c8b9cfa8fa52863878e5817ef42"
+      "sha256": "bc869fbfe4ecb82ddc743a598504d3eb2712cecd722621e663f21195301399ac"
     },
     {
       "path": "harness/scripts/utils/blueprint-review-questioning.ts",
-      "sha256": "70f3904f9769eb341492aae7f022944522d8d8e5635d5ba3e738856e0d124290"
+      "sha256": "5097cc95e86f5b43fdf943680bd9a937e4badfec1811d8875477e5ba47d30332"
     },
     {
       "path": "harness/scripts/utils/blueprint-skill-projection.ts",
-      "sha256": "5d155c235eaa96ffc410d1525e3f97241bec4fa2c69b49f0e4d445d8979a2c71"
+      "sha256": "54a65ba3168d1de51fc5387b3d50779aefcf2553975cb7aa6b270d0d2c3c350f"
     },
     {
       "path": "harness/scripts/utils/blueprint-views.ts",
@@ -1258,11 +1254,11 @@
     },
     {
       "path": "harness/scripts/utils/capability-resolution-entry-input.ts",
-      "sha256": "d2c29db4ee7940233d575d6269a28d91db5f49e672351c2fbc6f5839758243f5"
+      "sha256": "bb155f531dc5616e4c195afdc76683bafb71e269f0c0a72b8cf9963c48cec707"
     },
     {
       "path": "harness/scripts/utils/capability-resolution.ts",
-      "sha256": "ef663a2fad7007be9de59b3c8ec4c7b92ec921e66ba140d8ad7d04cd3ac4097a"
+      "sha256": "31d36fe6bb02dee8525073ebfeacb408f7bf6d354d9a4577ddc8de7aa02cf045"
     },
     {
       "path": "harness/scripts/utils/catalog-parser.ts",
@@ -1290,11 +1286,11 @@
     },
     {
       "path": "harness/scripts/utils/change-unit-design-gate.ts",
-      "sha256": "d82cd85be6899395b3168f608f3197805f0b2cb7400a1af89b42d0f5643ecdea"
+      "sha256": "9957a2b507d114093a75d2c01b226eabef7b4f1392398d408e32f6bb2a9c508d"
     },
     {
       "path": "harness/scripts/utils/change-unit-design-preparation.ts",
-      "sha256": "1e51cdbdf2f78de73c5858d166a7525471d73695381a42720ebdb30e35874251"
+      "sha256": "8a2f07127fc5b0545f9c72e80a23e9a19acc9b77c279309168fe349c29f7e0fa"
     },
     {
       "path": "harness/scripts/utils/change-unit-evolution-seam.ts",
@@ -1302,15 +1298,15 @@
     },
     {
       "path": "harness/scripts/utils/change-unit-feature-projection.ts",
-      "sha256": "1a7a3b29a1f14a70cdaf31f5149655f778968f322bfff1f8ae1a92d593621564"
+      "sha256": "0e0b69d1fa6662aeb3b5b6dd338801342ee32fe6b3dfc3cbfcad8196b3486d00"
     },
     {
       "path": "harness/scripts/utils/change-unit-model.ts",
-      "sha256": "b8ffa5089a264c28741580359b2da2b0ae6fcbb28f73433d308f3bd6b190fc21"
+      "sha256": "c53f98a77b98d2609d1ec7ef2fb25dadf81f5a2389afbc91d1607e3c0fd7667c"
     },
     {
       "path": "harness/scripts/utils/change-unit-path.ts",
-      "sha256": "f35c5039c0d799067aee1faaced5db8aa576a9cfc104590d9195da2bda402482"
+      "sha256": "127e248ebdc7d814cd44c07782c6eb54eb2f1f0b60acbd7b424be197079f5a13"
     },
     {
       "path": "harness/scripts/utils/change-unit-progress-loop.ts",
@@ -1318,7 +1314,7 @@
     },
     {
       "path": "harness/scripts/utils/change-unit-provider-boundary.ts",
-      "sha256": "13610ff4c1f9b4b10437734a5d7a0c14d2de896e500dddf2aa27dc4cfb7e36d7"
+      "sha256": "2f657a0be1fd6039cea73986b1ac7a788fe276b517363a08ffbe2021e11c697e"
     },
     {
       "path": "harness/scripts/utils/change-unit-ready-set.ts",
@@ -1338,7 +1334,7 @@
     },
     {
       "path": "harness/scripts/utils/check-acceptance.ts",
-      "sha256": "47718a3640ab6404181cb05955d5bc338d27be03d00c5084fe378efd9bfc233f"
+      "sha256": "966de400a213922b0c6605140eed58d7ddacadc3b4215841829be3fe42107123"
     },
     {
       "path": "harness/scripts/utils/check-disposition.ts",
@@ -1361,16 +1357,12 @@
       "sha256": "5a5f48461876df72151366d94c82a5312ef57c67875517c84403b8622c317208"
     },
     {
-      "path": "harness/scripts/utils/codex-agent-toml.ts",
-      "sha256": "f4e97058e326a9bb03f20e1d6aa605c1f31b62277676b303d7f1676e7e3bad1d"
-    },
-    {
       "path": "harness/scripts/utils/codex-terminal-events.ts",
       "sha256": "c23356914d9c59cbc2c189b40cfc99e9ca86e4d05133dc666713a398b31fa56a"
     },
     {
       "path": "harness/scripts/utils/component-assets.ts",
-      "sha256": "9db7cf92362eb75468e9f3a785ede162aa515a84d0f720df216a98cda80a87b9"
+      "sha256": "66b6234452247144087a2a195a349c2ca310203c2530c345014261b24b35cd20"
     },
     {
       "path": "harness/scripts/utils/component-blueprint-model.ts",
@@ -1386,7 +1378,7 @@
     },
     {
       "path": "harness/scripts/utils/component-blueprint-validator.ts",
-      "sha256": "7b239d4cdb57ceef5424ec28990b5756c9ac96767face810281c41b11a6e6ba4"
+      "sha256": "f9e963e9ea6b4df56081fa1ad76efe7578c41b3598f30b9023fd6311b6716d5b"
     },
     {
       "path": "harness/scripts/utils/component-catalog-check.ts",
@@ -1454,7 +1446,7 @@
     },
     {
       "path": "harness/scripts/utils/component-selection-check.ts",
-      "sha256": "3211b6415b4566b83ce82b6c8c085244e8774ca013af93a78ba0a3d0d454ed70"
+      "sha256": "d217410ef85c65fe5c106d4eaa892242891ce7b2850b43787b7310c2326d59a7"
     },
     {
       "path": "harness/scripts/utils/condition-wait.ts",
@@ -1478,7 +1470,7 @@
     },
     {
       "path": "harness/scripts/utils/content-impact.ts",
-      "sha256": "894473fccf94c9246e4dccda967fc5b8d117c1d0a67dc020403ff2db0c67b1cb"
+      "sha256": "947fda1ad4f2c098fb4ee84dbafa711fe84b9bfa825774b05dbf6fd48f3f0cc6"
     },
     {
       "path": "harness/scripts/utils/context-exploration.ts",
@@ -1486,7 +1478,7 @@
     },
     {
       "path": "harness/scripts/utils/context-facts.ts",
-      "sha256": "2dad69081c9690a0d451a437eae7d6ac6113cb42e442986e7cba615c4d549f5b"
+      "sha256": "9b9eb37f014a274213d69d878ac75b8dffa02076be937c36733230c80ab86b60"
     },
     {
       "path": "harness/scripts/utils/contract-reference-closure.ts",
@@ -1506,7 +1498,7 @@
     },
     {
       "path": "harness/scripts/utils/coverage-evidence.ts",
-      "sha256": "d31ea82e1fcdc1f7316c85722036c0e39c16d2d83c7fb70c5a5fda3a6826d801"
+      "sha256": "fc69a55e99c6a489dc2d505992ded3fbf2214c95d2f47c742b76b54f95817c40"
     },
     {
       "path": "harness/scripts/utils/critic-receipt-producer.ts",
@@ -1514,7 +1506,7 @@
     },
     {
       "path": "harness/scripts/utils/delivery-origin.ts",
-      "sha256": "f4d798b3c35acc76484e4350bf44749c63090740ca167b964d2c6f01062ef0a8"
+      "sha256": "5c18fc3574696904a99f926def5af2781cec45ed857bcddcc505a03f863bbcaa"
     },
     {
       "path": "harness/scripts/utils/derived-conclusion-freshness.ts",
@@ -1522,7 +1514,7 @@
     },
     {
       "path": "harness/scripts/utils/derived-hylyre-plan.ts",
-      "sha256": "719edbbe969fcd7496d7422934d0b80a7c3510b934f66df85b6d1732501fff39"
+      "sha256": "c3b5c583b5ce0cc27c4244740031ec4277986778f4ac88a326d9edf39d96edc0"
     },
     {
       "path": "harness/scripts/utils/design-content-checks.ts",
@@ -1530,11 +1522,11 @@
     },
     {
       "path": "harness/scripts/utils/design-delivery-entry.ts",
-      "sha256": "fdc2d8754134ae19b79ca61c9b214c16211e0331a870e93718aa8100b021b4ff"
+      "sha256": "a111d5c1a367f4c1420cce65a0779797b1571686952856ce5b71ceab8ba43916"
     },
     {
       "path": "harness/scripts/utils/design-repair-unattended.ts",
-      "sha256": "41ee5dc50407bccd2b245f9335f66357c02a4861c2945422c8cc4ec973e316f7"
+      "sha256": "b8f8ef17b5697833a566b26f1730c9d253c71ff79ca0c47a60f34b97a4903755"
     },
     {
       "path": "harness/scripts/utils/device-credential-store.ts",
@@ -1570,7 +1562,7 @@
     },
     {
       "path": "harness/scripts/utils/diff-scope.ts",
-      "sha256": "891ac3797b0868746ab52bb49da413ccd1dea156c269244f528ed6d5fd5e918b"
+      "sha256": "d97639752e15f944d32c110150a717371d05cc298ffa5ad3e74d3ab74cd9dc00"
     },
     {
       "path": "harness/scripts/utils/doc-freshness.ts",
@@ -1594,7 +1586,7 @@
     },
     {
       "path": "harness/scripts/utils/execution-scope.ts",
-      "sha256": "d2f9a038342a06400899a883455c4dd393e0504d7e218594e7bcd8b66e8d7eb7"
+      "sha256": "74e2a2c9cc59c52ed63f028726a126c7385702f339e5fa172d30907c02573935"
     },
     {
       "path": "harness/scripts/utils/exploration-strategy.ts",
@@ -1626,7 +1618,7 @@
     },
     {
       "path": "harness/scripts/utils/feature-execution-scope.ts",
-      "sha256": "0ab7e94b0bc40e04a958b1675aa2bfb0d1bb845dc483d0023cff779e99ed8593"
+      "sha256": "a6a304e51d5f5cb44bedc606a068152ddee4e44860c44dbfb51ee8a013263843"
     },
     {
       "path": "harness/scripts/utils/feature-identity.d.ts",
@@ -1638,7 +1630,7 @@
     },
     {
       "path": "harness/scripts/utils/feature-track.ts",
-      "sha256": "4ee076b8edc04454452037ec4448b8df31f9e165fe5b9c9e927a71728c47db04"
+      "sha256": "cf96ef587fdf47df856d7e7861ea448f7e304ef669c318d47257bb12fa2d9774"
     },
     {
       "path": "harness/scripts/utils/fidelity-lock-shared.ts",
@@ -1674,7 +1666,7 @@
     },
     {
       "path": "harness/scripts/utils/git-diff.ts",
-      "sha256": "4709046fdeeeb6477d8d5af108597fff6f0b01aee04dcb046a1437981042f0a5"
+      "sha256": "23bf769a3a777a45d98076bed6d6b47b31fb84e27d44583464bb32400369ba4b"
     },
     {
       "path": "harness/scripts/utils/glossary-parser.ts",
@@ -1734,11 +1726,11 @@
     },
     {
       "path": "harness/scripts/utils/goal-phase-executor.ts",
-      "sha256": "b680e58fd5a2df9523b774684c858a2317e0fc32ff62230dc6eae3b3d3bfb944"
+      "sha256": "faf16c2e0395f67a8018e066588b152bf7d7d0195b480c8d7b9e28b4de76ca73"
     },
     {
       "path": "harness/scripts/utils/goal-phase-runtime.ts",
-      "sha256": "7041ac59732df894178b5a9cd60513adcd95f6d29bcb5f9918a737d7fac96dee"
+      "sha256": "767933f83a68cd9c33d008abc7975feb70e9bb665f3b138e682e34bbb3e7e204"
     },
     {
       "path": "harness/scripts/utils/goal-phase-snapshot.ts",
@@ -1750,7 +1742,7 @@
     },
     {
       "path": "harness/scripts/utils/goal-progress.ts",
-      "sha256": "673e4520500be6e4be365ada91241019d0186a98d5d9f7eca484c3247a13b470"
+      "sha256": "4e3db880e27fd81440182f36c488f000e8f149ce7bc79a417a124302c06eb4dc"
     },
     {
       "path": "harness/scripts/utils/goal-reconcile-boundary.ts",
@@ -1762,7 +1754,7 @@
     },
     {
       "path": "harness/scripts/utils/goal-report-generator.ts",
-      "sha256": "dce1f03575071e97e88f7f452359a63969648b32d95d0d9c1068778f0d53a75d"
+      "sha256": "26562d00ddbaee811b38c54102f40f863937f66ac56a0a836b934bc4aa0f7790"
     },
     {
       "path": "harness/scripts/utils/goal-run-baseline.ts",
@@ -1778,15 +1770,15 @@
     },
     {
       "path": "harness/scripts/utils/goal-run-lock.ts",
-      "sha256": "669082d002da191548a9ce08bf5d15dea716ae2b45f1dd3b5b7bcbba0f569a20"
+      "sha256": "bf34f423b310c6cf0771c92407a827408b6768e28fee9a7f02ec33d495050714"
     },
     {
       "path": "harness/scripts/utils/goal-runner-phase.ts",
-      "sha256": "e2062d4220416401c7753f10bbd46f27275616939d56965f073e05be0ba32ece"
+      "sha256": "e6de6bbedbb458ad84428e47cf2f0a0c025b090e85fc4a6df6d2d68eeb38ef4d"
     },
     {
       "path": "harness/scripts/utils/goal-status-wait.ts",
-      "sha256": "09c42643c64eddeff21d21cee058fe20076b6341688c88349747383200bd11f1"
+      "sha256": "27b29dd59d6c178ce856f9936f40e32348f0570504da6140eeacbfb048e18177"
     },
     {
       "path": "harness/scripts/utils/goal-supervisor.ts",
@@ -1834,11 +1826,11 @@
     },
     {
       "path": "harness/scripts/utils/hylyre-planned-step-keys.ts",
-      "sha256": "58161c2777a87a57464c68ac579cc784a86a7cf055402e2823313814021c408e"
+      "sha256": "1ea113dfa6f624cc3b8ab580615b9ef4eb459176f787bcd482e3db485a872687"
     },
     {
       "path": "harness/scripts/utils/hylyre-planned-step-lint.ts",
-      "sha256": "99ca921480f8460af5235f23a68effe5b0602f7d86aaef38631c526e45508de7"
+      "sha256": "8de4de3a0bd26e67dd1dcf462a92463e256405e8bb81fb7123d9ed825ea83590"
     },
     {
       "path": "harness/scripts/utils/hylyre-result-protocol.ts",
@@ -1854,7 +1846,7 @@
     },
     {
       "path": "harness/scripts/utils/hylyre-standard-derive-knowledge.ts",
-      "sha256": "eaf621f20bb406fd95513c402ed0e018f23a08e975324b9b10525e3482abf4e3"
+      "sha256": "2eb10a1db7c1054275eda7ac251e9e16cd32261402e4cf07068ab08159e07d14"
     },
     {
       "path": "harness/scripts/utils/hylyre-steps-normalize.ts",
@@ -1886,7 +1878,7 @@
     },
     {
       "path": "harness/scripts/utils/initial-design-delivery.ts",
-      "sha256": "842a5a2cb3be1e71a39a2f2dec653bdeccd1b18d6ab58f1b0897bcef16defa90"
+      "sha256": "95a88fdd3499cb2d5f5c6fc9678562f48e1107326baa566375eafe83a471a79d"
     },
     {
       "path": "harness/scripts/utils/instance-skill-bridge.ts",
@@ -1910,7 +1902,7 @@
     },
     {
       "path": "harness/scripts/utils/knowledge-context.ts",
-      "sha256": "574cf27caf0a6ba8ddbcda37376e7b90bf5bf732af6d32740ad348b7afadba0c"
+      "sha256": "2808f6820591bb5cb1b6e76823a1837e76989c6c34287f1995f998e04dc79121"
     },
     {
       "path": "harness/scripts/utils/legacy-skill-bridge-cleanup.ts",
@@ -1926,7 +1918,7 @@
     },
     {
       "path": "harness/scripts/utils/managed-goal-invocation.ts",
-      "sha256": "1e5813642b47389d765e6305cb25ce4bdf78da48218a6b01da7e4b769d29cb33"
+      "sha256": "8c49664849f3978fe5febf1f37fbd5270ebd5ede388e4c3dc1dd2c384f0098cd"
     },
     {
       "path": "harness/scripts/utils/markdown-parser.ts",
@@ -1958,7 +1950,7 @@
     },
     {
       "path": "harness/scripts/utils/native-trace-binding.ts",
-      "sha256": "d7cb966d967b51668adc0430018a1a8d80266871d78bcb3acac1e968f30f101e"
+      "sha256": "39054ae8c923165855c5aaa433fdc8a64b0ab16fda43f3fa1f48270b817edbbb"
     },
     {
       "path": "harness/scripts/utils/no-numbered-skill-scan.ts",
@@ -1966,11 +1958,11 @@
     },
     {
       "path": "harness/scripts/utils/p0-identity-injection.ts",
-      "sha256": "128d810e84e771ca9b41886d2be810d7c31a653fe5b64f736b08b29f7381d2dd"
+      "sha256": "f0f6d8da40c7f752d8fd7b0046fef61a512b23fd64cafbaf6d557c6112b3d63c"
     },
     {
       "path": "harness/scripts/utils/p0-semantic-gates.ts",
-      "sha256": "3da41baba880faa4178c6ccc86f63dbe290a3823e252b0c8db65d2d5982d755d"
+      "sha256": "7ea4f3bea7f0ca6399b29c8782b2ff0f36aac89106bc3b866320699ca541e596"
     },
     {
       "path": "harness/scripts/utils/pass-snapshot.ts",
@@ -1994,7 +1986,7 @@
     },
     {
       "path": "harness/scripts/utils/phase-closure-finalizer.ts",
-      "sha256": "c944db1efdebd47d418dacfe39890d13a48b43bbafcc40ad2e79ce284ca78daf"
+      "sha256": "8420de5845aadc82af173d8d5936a8ec81f59108a1b337a4eb732035847378d5"
     },
     {
       "path": "harness/scripts/utils/phase-device-requirement.ts",
@@ -2002,7 +1994,7 @@
     },
     {
       "path": "harness/scripts/utils/phase-evidence-manifest.ts",
-      "sha256": "927da4b9df272d8c1cf9bd67377efff7343eaf8bb98929d907db3e0e09581f5d"
+      "sha256": "9bf885e388ea1883f4d7e73d90e48588abbc49ad858f0b437a7c3f5e4ef64aab"
     },
     {
       "path": "harness/scripts/utils/phase-personal-prerequisites.ts",
@@ -2010,7 +2002,7 @@
     },
     {
       "path": "harness/scripts/utils/phase-state.ts",
-      "sha256": "89d8ac41da143c0383fa355d3ac89d2465e0c92e1f26391041d6508d66282784"
+      "sha256": "c1ce5f19404388206c77585b6490f12a5b3c7497f9ad9b5219799ea6ab364f0c"
     },
     {
       "path": "harness/scripts/utils/phase-transition-policy.ts",
@@ -2018,11 +2010,11 @@
     },
     {
       "path": "harness/scripts/utils/phase-write-boundary.ts",
-      "sha256": "441e766f9daa6e53e66c2983fe863ab8087b0b892eb22a53499397d12121b542"
+      "sha256": "33a1efb2dde764697aa885ef4892b81c8fecabafd423320c9a3c55f36008fded"
     },
     {
       "path": "harness/scripts/utils/planned-step-normalizer.ts",
-      "sha256": "af9526894e6651512dfb3ed7c89c421545c1c12ab9777d1d99bf864668486ce2"
+      "sha256": "89e2b14f4966be66e6baf70b4a680727c8b857fc1a4a76c3d90921608aac9d81"
     },
     {
       "path": "harness/scripts/utils/process-integrity.ts",
@@ -2042,7 +2034,7 @@
     },
     {
       "path": "harness/scripts/utils/project-relative-path.ts",
-      "sha256": "17920f9911de3808b95b8999739a13aa2579760bbaee8e1bd9e343f263c161ec"
+      "sha256": "451583feebeb7c177c02af7163d8b750b800b39171b17075842495d7d4bed077"
     },
     {
       "path": "harness/scripts/utils/quality-axes.ts",
@@ -2054,31 +2046,31 @@
     },
     {
       "path": "harness/scripts/utils/receipt-path-reconcile.ts",
-      "sha256": "3e055a02cd652e99d6345e5794d9443be750ff53a964649ca8dbdb95a49519c1"
+      "sha256": "3c8ffeb4816a0f9fbab6053ed82f482421c156df5267574931daf1209ff1900c"
     },
     {
       "path": "harness/scripts/utils/receipt-scaffold.ts",
-      "sha256": "72cd964b3f686bbcdc9146564bde1416d1d98b3e43019bd302ac56333ae867a0"
+      "sha256": "6797572a47eda8d9d5b6ae5338e1882fd5994f457f0564574fa17a25e1238291"
     },
     {
       "path": "harness/scripts/utils/repair-candidates.ts",
-      "sha256": "01125876e7e2688297ab7afe4803842284b7adae4b1491e8ca77012f6305e91d"
+      "sha256": "8b029118c7350f57315142c5e9804da3ab460146690e0f4af03163bfdd54f7d2"
     },
     {
       "path": "harness/scripts/utils/repair-responsibility.ts",
-      "sha256": "b4344b902e93194c0acbee6be951ad137318c39a7e47e434959f4fd015493c9e"
+      "sha256": "6b493354e0e49ee89b2d6ce9e8723406c9849663a39e084eb1920edb6ae4e66b"
     },
     {
       "path": "harness/scripts/utils/report-generator.ts",
-      "sha256": "3ddc5579588da4767ae3925e5d1ded65f3d456a62c7c7512f19cc9ee0025ce8c"
+      "sha256": "eef8ef19f93f9ae484a0982bca6828b3edfcc4a4e673f9bb4e98d68c059c2c4a"
     },
     {
       "path": "harness/scripts/utils/request-intake.ts",
-      "sha256": "6a64038dc6a4728e4c8b721330138a5d57bc0a8e2a20714d0b443198e2cdfcf2"
+      "sha256": "99b23df93325484ce1d3f1d414220b2b6802dfc398a9042a950c39f1cec7c234"
     },
     {
       "path": "harness/scripts/utils/request-phase.ts",
-      "sha256": "975a2b2e463fc665a11183c3f6f7ca3c1b6019a892a949495c392d2cbe333506"
+      "sha256": "7a5691e039de6226c8a63fc63ff257ed9d84c2520e4adbeff8428fb5993853d4"
     },
     {
       "path": "harness/scripts/utils/resolve-skill-path.ts",
@@ -2102,11 +2094,11 @@
     },
     {
       "path": "harness/scripts/utils/runtime-policy.ts",
-      "sha256": "f704388b7f8bb62f1b11549625fe3e9bdeb007881c3d08921b9a9cb358e16c99"
+      "sha256": "fdfacc4c842837f83fb0b4c067821496923dd7d2036fc119b43b8eda2c17c177"
     },
     {
       "path": "harness/scripts/utils/runtime-step-evidence.ts",
-      "sha256": "48d80ffec29bd007b78c704134789806c8c8d58f0ea49e561492c0d52a94fa6e"
+      "sha256": "9edb13cb2018ebae34b3b26c7b81a5633dbfc2fc0e3ceb822c5d12969a97f1b1"
     },
     {
       "path": "harness/scripts/utils/scope-parser.ts",
@@ -2118,7 +2110,7 @@
     },
     {
       "path": "harness/scripts/utils/session-execution-handoff.ts",
-      "sha256": "c7db353048a6b49ac351b05a7a3c802fdf0c8fe7d4fcacb83ab0e5e90314e2a8"
+      "sha256": "f96a7882d160be7a932a86f61fe869d42d4e87bc83b69711acc3f591bb1d01cb"
     },
     {
       "path": "harness/scripts/utils/shape-guards.ts",
@@ -2145,8 +2137,16 @@
       "sha256": "05f7bd928bb0841c8e2a88b8bd37cbbfb360ce57ffc09e7cc8acab54d0fd85e7"
     },
     {
+      "path": "harness/scripts/utils/stage-verifier-execution.ts",
+      "sha256": "af976d4f9a6c87eb2884640d13c460ad2f26b55d29c2d27d1d98fc8b083b1a07"
+    },
+    {
       "path": "harness/scripts/utils/standalone-report-dir.ts",
       "sha256": "bf9fe31608051b2586088b487a32c03a68eba11f0dad5aa42635f2256517e485"
+    },
+    {
+      "path": "harness/scripts/utils/standalone-stage-verifier.ts",
+      "sha256": "5f0422c5ba6773ba4fb000439c317864a7a9e5e295f60a6e804a3b82056b3cf8"
     },
     {
       "path": "harness/scripts/utils/summary-blockers.ts",
@@ -2158,19 +2158,19 @@
     },
     {
       "path": "harness/scripts/utils/test-case-flow.ts",
-      "sha256": "cc1af2da80daf64994d177d4eed8d749839bdfd2c389443ece373a1dd1c3b783"
+      "sha256": "5fbd47453dd5fc014921712a42a1353ef39a072e76364065dcd60a10a2edff1c"
     },
     {
       "path": "harness/scripts/utils/test-plan-derive-hint.ts",
-      "sha256": "a33439c460446de30d6b8d8f1ac4b0ea528016d06812ae9333d2cbffb4498292"
+      "sha256": "5f65dcc483bb87847c0f74002b82e0347ddace22c086f30a9f22e39b26e2cbd8"
     },
     {
       "path": "harness/scripts/utils/testing-report-reconcile.ts",
-      "sha256": "309a126a9fb806db20c02cf7d6459500b494aa9cd44f2569e269e3d6606e8979"
+      "sha256": "7fc29cbc7a5edbdea8bdb606e38bdf41b1371b04ab0ff28426589f9cb4ceb9a3"
     },
     {
       "path": "harness/scripts/utils/testing-trace-gates.ts",
-      "sha256": "cffdb8dc4cfd783e23460ea50b86a67f952b993c7c129ec26da941c6a6f12c0b"
+      "sha256": "7fdd487e7239c99e4366c6c3a5703ccf6ad8a8737f20704d704d023e2690503e"
     },
     {
       "path": "harness/scripts/utils/testing-write-boundary.ts",
@@ -2182,7 +2182,7 @@
     },
     {
       "path": "harness/scripts/utils/types.ts",
-      "sha256": "9e1c8cbb959b1338e43c1bd9c22fdb6688a545b704c0f03f2c2aa3c8d88b34e3"
+      "sha256": "ef9fc64bd98552f513654b20078b41559674303cd1872528e68e5ecf4e0044e1"
     },
     {
       "path": "harness/scripts/utils/ui-scope-gate.ts",
@@ -2214,7 +2214,7 @@
     },
     {
       "path": "harness/scripts/utils/ut-execution-evidence.ts",
-      "sha256": "7e57d3958a433d27ed696d156f85ec34f3c33de66ca4ce69484a7ca15248b546"
+      "sha256": "c4c77f82f25b0491ef09088f392bbdeae4356ac1a02585496d27b26d007dacab"
     },
     {
       "path": "harness/scripts/utils/ut-it-blocks.ts",
@@ -2230,7 +2230,7 @@
     },
     {
       "path": "harness/scripts/utils/ut-target-resolver.ts",
-      "sha256": "c38dfc68d2327fb2537eed92f69af16e8ea84e87de716e947e3de81b17380aad"
+      "sha256": "cb2e641d26d6f53cf7861022f152f6d29334d23c4e9f95dc1414cd25dc3af17e"
     },
     {
       "path": "harness/scripts/utils/ut-template-paths.ts",
@@ -2238,19 +2238,23 @@
     },
     {
       "path": "harness/scripts/utils/verifier-evidence.ts",
-      "sha256": "36f1c73136b7c497106148134f1226081d888f60bb1859d7cf51b09a86aa39b6"
+      "sha256": "9140e08ea084d1bdf035c9390e720aceb368be1596d2a2c8dc65511307070166"
+    },
+    {
+      "path": "harness/scripts/utils/verifier-item-scope.ts",
+      "sha256": "fd9a30e13313f0c163d3fb03453cf17630218dac59c50c987febcec97c032a5e"
     },
     {
       "path": "harness/scripts/utils/verifier-material.ts",
-      "sha256": "bd8db1e077f7692921972fb9d05752d4aeaec33c1bc8f6edff1aaee7e0663a35"
+      "sha256": "908f85f19f079dcdcb31a7b111aeedb34f6d52a8f58892c8850aa6c436f8d7b4"
     },
     {
       "path": "harness/scripts/utils/verifier-plan.ts",
-      "sha256": "4a6ae7cfee38143647ffd57ba5a035567d37b692ad2449c5087b7b8e2546ac54"
+      "sha256": "75eca16ef038c1eee2961fb9d838a0d6da8c31bc519a368f5e5715635fb263f6"
     },
     {
       "path": "harness/scripts/utils/verifier-request.ts",
-      "sha256": "948fe71f0ff2d8c029a31e3ff236f46068e5c780291a1ea86b57d9ae434e1170"
+      "sha256": "7584198a2e786b5f5e3a43806ccac7be471fc802cb3556dd13e5f0ce57054ef0"
     },
     {
       "path": "harness/scripts/utils/verifier-subject.ts",
@@ -2258,7 +2262,7 @@
     },
     {
       "path": "harness/scripts/utils/verify-feature-completion.ts",
-      "sha256": "745afad35e5f0585ae42220f76803fc8baecf624bfcfc1518926d10ac303cb9d"
+      "sha256": "db115e6b9576c7b7bfebe0445ec82ed6f92a17e3bad5712414984876e37f7978"
     },
     {
       "path": "harness/scripts/utils/vision-canary-interactive.ts",
@@ -2322,7 +2326,7 @@
     },
     {
       "path": "harness/templates/phase-completion-receipt.md",
-      "sha256": "3c82e62a57c4676fdb1fe7ad72cc37e2f33a2e0a8c4fb18d773c01a0b28f3c08"
+      "sha256": "68f96b5eaffc875a0e1045f07447d74dd40a77b256d961b959b6b40bb79c8c24"
     },
     {
       "path": "harness/trace/gap-notes.template.md",
@@ -2658,7 +2662,7 @@
     },
     {
       "path": "profiles/hmos-app/harness/component-extractor.ts",
-      "sha256": "f8d2505033be222dc0ca051b9f72d6ad9cc635d6001a8f8ffd7865b81b9bc2f7"
+      "sha256": "f54dd47e029bf3515a66f56dde74af5bd7cdbbc84d436fcad25defbd0c7348e0"
     },
     {
       "path": "profiles/hmos-app/harness/demo/fidelity-fetch-stub.mjs",
@@ -2682,7 +2686,7 @@
     },
     {
       "path": "profiles/hmos-app/harness/device-test-build-reuse.ts",
-      "sha256": "7a2576a98a58c547385b53d065a7c25328c76da9d6d38446cb716bbaf3829d8d"
+      "sha256": "973f2df105b38b9cd8a6b679ddebd0d9c4b8f25ca29fc7f11ea0e693d267a991"
     },
     {
       "path": "profiles/hmos-app/harness/device-test-evidence.ts",
@@ -2730,7 +2734,7 @@
     },
     {
       "path": "profiles/hmos-app/harness/generated-source-classifier.ts",
-      "sha256": "2bda3aeb8792c72f87d71a6d91bc540f0b27c81e4d4161e5d0f350d94ab14ae3"
+      "sha256": "db7fd39d22fabd11cc613590cf7bfdf0a0cac50782571e35174bcd1cf3739ed0"
     },
     {
       "path": "profiles/hmos-app/harness/graph-extractor-host.ts",
@@ -2746,7 +2750,7 @@
     },
     {
       "path": "profiles/hmos-app/harness/hdc-runner.ts",
-      "sha256": "56fcfabe97f3f6d818cc7358d0434a31b13a39d87233fdce39d94dd8a4aea6c7"
+      "sha256": "2daae9bbd4045ebf05e5bd020be0411c38424c18e473b5451cb7f5664f96b8b5"
     },
     {
       "path": "profiles/hmos-app/harness/hmos-graph-extractor.ts",
@@ -2754,7 +2758,7 @@
     },
     {
       "path": "profiles/hmos-app/harness/hvigor-runner.ts",
-      "sha256": "707b074a1a7c182a1e42ea8bfd4f0ada7c7fba24c674b76d910691b7df4450f4"
+      "sha256": "7d942b5426d95b64a4c73c51bc87ae0fd88cf2f9f8c7c1e297b64b17362e1dc0"
     },
     {
       "path": "profiles/hmos-app/harness/hylyre-root-pollution.ts",
@@ -2826,7 +2830,7 @@
     },
     {
       "path": "profiles/hmos-app/harness/prompts/verify-ut.overlay.md",
-      "sha256": "d572393232ceeb1169ca9c8f7a31e3c802fc4924e2419d114b408a84fa5d541c"
+      "sha256": "6e863418afadf6bc5f6c6bc7bab2c599dd6a506459435dfa3a417b160c1b3ec5"
     },
     {
       "path": "profiles/hmos-app/harness/providers/README.md",
@@ -2846,7 +2850,7 @@
     },
     {
       "path": "profiles/hmos-app/harness/providers/device-test-build.ts",
-      "sha256": "20d07637dc8e2efd22b86edafa17b40d3e65e9aec987b430453ba9fbd3c37bc5"
+      "sha256": "178077bfc53ac9a1658d47b949853b6e8c50be8c23e6525199570c0f5e2ca48d"
     },
     {
       "path": "profiles/hmos-app/harness/providers/device-test-install.ts",
@@ -2854,11 +2858,11 @@
     },
     {
       "path": "profiles/hmos-app/harness/providers/device-test-request.ts",
-      "sha256": "d6219e822062c471b47ea414010424e4ab23e77f7ee6ba55588d7085c4f911e2"
+      "sha256": "29959365b2c57acc588bbc5a3a72d434b18151b3c3525b260e2a9c4c7286465e"
     },
     {
       "path": "profiles/hmos-app/harness/providers/device-test-run.ts",
-      "sha256": "b16a476f608f82ff0e809700db1b993e74f9e87ef0415ae2df9558c72c6aa392"
+      "sha256": "bc021e986872f62b06f71d39278621f2175b3b4f9c6fe3f5a006bb8a09a247f7"
     },
     {
       "path": "profiles/hmos-app/harness/providers/device-test-visual-diff.ts",
@@ -2898,7 +2902,7 @@
     },
     {
       "path": "profiles/hmos-app/harness/providers/ut-run.ts",
-      "sha256": "6690069ef5d683fc5a3e6ba572607e4546f28a6c1e00690dedad359265ec87ed"
+      "sha256": "e6143de914751a3c0fbecee5122dbb25e4661c83440bf8b674acdeadb068b9a3"
     },
     {
       "path": "profiles/hmos-app/harness/quiescence-sampling.ts",
@@ -2938,7 +2942,7 @@
     },
     {
       "path": "profiles/hmos-app/harness/structure-ledger.ts",
-      "sha256": "1347297d1fff14292930255aec67dc488fa7d24c994e7cea4bdbd09342fa5f05"
+      "sha256": "429e08f0326f82b289cfac6ec03e376e80c8ac5266d51dc1161e6804d24e34eb"
     },
     {
       "path": "profiles/hmos-app/harness/structured-ref-elements.ts",
@@ -2982,7 +2986,7 @@
     },
     {
       "path": "profiles/hmos-app/harness/ut-host-impl.ts",
-      "sha256": "77f36db67c8d7d11d2d25b12f2721df4f26f7ecb4090d397fc48c6240abc7f51"
+      "sha256": "11cc176a11012e62166d97c276e367dd598da8417070fd1154a8ea3b0672fad3"
     },
     {
       "path": "profiles/hmos-app/harness/ut-hvigor-test-failure.ts",
@@ -3106,7 +3110,7 @@
     },
     {
       "path": "profiles/hmos-app/skills/business-ut/profile-addendum.md",
-      "sha256": "d82fe63f97abada1703b3c3c0160437362cab01607cd7acf511a5412d7dee54b"
+      "sha256": "a8426978a8a5e2187f0360753d7fe3c6216e0c1ba5c9ce2ac25bf6f7f1645d36"
     },
     {
       "path": "profiles/hmos-app/skills/business-ut/templates/characterization-template.md",
@@ -3234,19 +3238,19 @@
     },
     {
       "path": "profiles/hmos-app/skills/device-testing/profile-addendum.md",
-      "sha256": "d74b4f852035e3178a6c4a00132eebd49bdb867a683e65a51b9f3fccd99c907f"
+      "sha256": "46d7c3d2931ab307615f7ca8318d98f267abd6c858992b31aba30bfdbf7bcdc6"
     },
     {
       "path": "profiles/hmos-app/skills/device-testing/reference/hylyre-planned-step-fields.md",
-      "sha256": "81984ada5d88b1f044105e52e81bb6469aee885a4412634727a3110e8aebcc99"
+      "sha256": "7733fa53b78cd843f6f1cbaffa99afc4d79f63af198820af9d9046deb819b027"
     },
     {
       "path": "profiles/hmos-app/skills/device-testing/templates/test-plan-hylyre-template.md",
-      "sha256": "1958e76e2574dd3285537daecccece89350578f6b09c5a4a0600f06b7a2c190a"
+      "sha256": "38cc777fc649bc19386446758c34b814ec642bca255de17e9b5487bab781af1d"
     },
     {
       "path": "profiles/hmos-app/skills/device-testing/templates/test-plan-template.md",
-      "sha256": "1dab1f62d32e5857503398ec3cdec694557bf8de093dab101f81da8f089ea051"
+      "sha256": "b9c049d120f837c6ba41fe29990b4ae3d0149c5dabe0f003ebe898fdda37e8a6"
     },
     {
       "path": "profiles/hmos-app/skills/device-testing/templates/test-report-template.md",
@@ -3326,19 +3330,19 @@
     },
     {
       "path": "profiles/hmos-app/vendor/hylyre/README.md",
-      "sha256": "f2fa591ee16c1eea01315bba564fd6d4eef06a3c314ee67ffa9dae66489a4e57"
+      "sha256": "13b2f30829c566df8e3eda2f31cfc43ee3c59655a05cac6c26c161caf63743e8"
     },
     {
       "path": "profiles/hmos-app/vendor/hylyre/release.manifest.json",
-      "sha256": "2505dde186eaff953174e7803f4f38f8ee589865f37253de02e2627b9575636c"
+      "sha256": "9dd4308fd7fb55b854bf4ed835b8d873c1e6c90af27ee0cdcec0d04c6f31456b"
     },
     {
       "path": "profiles/hmos-app/vendor/hylyre/src/README.md",
-      "sha256": "9c7aebf0f3c6bfea6c4a6a01b5c4cbe997dc53a3bd354395b6ae19d6edfadfa2"
+      "sha256": "5ad89a4b2cffe25d09a00dffa13c4315f2de659ef1dfa8caa9d2cb9394f96f73"
     },
     {
       "path": "profiles/hmos-app/vendor/hylyre/src/hylyre/__init__.py",
-      "sha256": "404e5fb8de79b47b03a00629a70545ee1b792b1a5b2e6ef85791a684ef0be9bd"
+      "sha256": "5d3a266321dbc2ea2024c290ac737b18bb439dad37ca53fe19846ee81f33508c"
     },
     {
       "path": "profiles/hmos-app/vendor/hylyre/src/hylyre/__main__.py",
@@ -3482,7 +3486,7 @@
     },
     {
       "path": "profiles/hmos-app/vendor/hylyre/src/hylyre/cli/commands/session_cmd.py",
-      "sha256": "d3afb1d1b63fe30f676607eafe1a2a87aad3664a867faf8b26c5dd51f47312f4"
+      "sha256": "b4b01429a1d3f7e5983e2be156126c6a1d05c8d52d48e8588be130c203e0fb7d"
     },
     {
       "path": "profiles/hmos-app/vendor/hylyre/src/hylyre/cli/commands/spec_cmd.py",
@@ -4586,7 +4590,7 @@
     },
     {
       "path": "profiles/hmos-app/vendor/hylyre/src/pyproject.toml",
-      "sha256": "16d427253f80beff8cefe9c4717ed7b46656bf10326db6dc294c48899a2328d2"
+      "sha256": "8cbd2349ab4c3699ec5c78411ed0d9c59f0b6387bd1cada807a771b365cc00ee"
     },
     {
       "path": "profiles/hmos-app/vendor/tessdata/chi_sim.traineddata",
@@ -4602,7 +4606,7 @@
     },
     {
       "path": "skills/feature/business-ut/SKILL.md",
-      "sha256": "a93359c238ad57b7389b5db70c7335ac28de6cbb0a0b42b4c2c2d5c8cac4c05d"
+      "sha256": "a9bce7501214a2fff2c50cb5a15cc104ab29c6bf8b03599dc9f6b9fb742f76f2"
     },
     {
       "path": "skills/feature/business-ut/contract.yaml",
@@ -4634,7 +4638,7 @@
     },
     {
       "path": "skills/feature/coding/SKILL.md",
-      "sha256": "4b4651db3bb7f3a6d5eb967371511aa511c60356556a82f68312d879e84bff9c"
+      "sha256": "d02a267bf199b38b53116fe5a25c3d026d6bf0e496f268420f299f53e61b503a"
     },
     {
       "path": "skills/feature/coding/contract.yaml",
@@ -4642,7 +4646,7 @@
     },
     {
       "path": "skills/feature/device-testing/SKILL.md",
-      "sha256": "d5a269b512361c6524b6a22ca988c3cf2612a0524016a6984b2d426ba397a6da"
+      "sha256": "b103eb44e6d5baa7b292296653104136dbdb475459cdb8be2ccbf3a2376072fe"
     },
     {
       "path": "skills/feature/device-testing/contract.yaml",
@@ -4654,7 +4658,7 @@
     },
     {
       "path": "skills/feature/plan/SKILL.md",
-      "sha256": "caa459d91957ec27d698b39b563ca4ce26551fc2e84951a4fb98b4d0a20c2a5f"
+      "sha256": "332396f98dbcbdab27a8e8c9088a1504abe31f00035e0ddfd45b0a47a08d7435"
     },
     {
       "path": "skills/feature/plan/contract.yaml",
@@ -4666,7 +4670,7 @@
     },
     {
       "path": "skills/feature/spec/SKILL.md",
-      "sha256": "9234b7693a3f0c94dd9f77dcafdf83f3514cde0616d23414f4e09b761782eed5"
+      "sha256": "857e2bca90d26a7e81778761963f6867443e8794a29d082a5669ba0051a0f320"
     },
     {
       "path": "skills/feature/spec/contract.yaml",
@@ -4714,7 +4718,7 @@
     },
     {
       "path": "skills/project/component-design/SKILL.md",
-      "sha256": "3fea69cdd311a33279285d1288052b370754e2164857ad7c7f5a14c6c1abd4e8"
+      "sha256": "328db58c08912d2ef7cc3d4424bfdcc2eee44377cf3de0aba0f4b274d052e0f5"
     },
     {
       "path": "skills/project/conventions-bootstrap/SKILL.md",
@@ -4810,7 +4814,7 @@
     },
     {
       "path": "skills/project/goal-mode/SKILL.md",
-      "sha256": "365aeb051975ce9a6d3511d67e3afbbe379258f97843636f1f0f0ac19e2bdf36"
+      "sha256": "64c5a339d5c3eeca8b90874bf088e594739e284fdc0413c10447456a18eeef0a"
     },
     {
       "path": "skills/reference/agent-behavioral-principles.md",
@@ -4818,15 +4822,15 @@
     },
     {
       "path": "skills/reference/agents-entry-detail.md",
-      "sha256": "9fc9df84f7b8bdb26150159168b4b06cae6da5c29a593923ac684fe3ee805712"
+      "sha256": "8b8792de0856176303d89b045dda95c166dae1cbe8f042e26e46be51ee5565fa"
     },
     {
       "path": "skills/reference/app-component-blueprint-workflow.md",
-      "sha256": "498175fcfe0a9805d33037d8273dd7e1a8531dffa46f9b39eb8cab5f1970788c"
+      "sha256": "5db504b35b8eb285491dbded117dc94e478776761328d03b52c85b47c0243353"
     },
     {
       "path": "skills/reference/business-ut-workflow-detail.md",
-      "sha256": "d1736b879d6423418934037c7e439f24b260637c94b5478207666d11e6296788"
+      "sha256": "c3750310c815bb4c7edee87ceff7caa59f09f9032edc7ed0b89efa79ca63516b"
     },
     {
       "path": "skills/reference/catalog-bootstrap-workflow.md",
@@ -4834,7 +4838,7 @@
     },
     {
       "path": "skills/reference/code-review-workflow-detail.md",
-      "sha256": "55277c33c056d79879a9e75a50036ebfbe8c6bfe2250f8ceee130a2291d083da"
+      "sha256": "56d8d6c1ac750153f8a30b087c5879830fdc1201ba535af6ab2e9cedfc869c05"
     },
     {
       "path": "skills/reference/coding-workflow-detail.md",
@@ -4866,11 +4870,11 @@
     },
     {
       "path": "skills/reference/device-testing-workflow-detail.md",
-      "sha256": "55607683764861a77cab5d49e0325aa760191baefc9eeac2123ddf2cfab18fee"
+      "sha256": "58c9b2be188f87117614b4b67db7eaf14198706d25a9a794dd2c2c67d05d2aab"
     },
     {
       "path": "skills/reference/goal-mode-operations.md",
-      "sha256": "ac40f4f81a4d20c492c48f1585a1f7c11ada9fd87f213ba78264e407e002a32e"
+      "sha256": "357e8992999b22802e135889959dedd6f99a5414c7b707233a15394feb5db92f"
     },
     {
       "path": "skills/reference/harness-cli-cwd.md",
@@ -4898,7 +4902,11 @@
     },
     {
       "path": "skills/reference/spec-workflow-detail.md",
-      "sha256": "6023feb54f08c052b8ddcfa11bb7d2b7711b0a3579ba3d7a69632095ad5dfe6f"
+      "sha256": "b605118aaae2b70114fe3030f901d1055d691b0d9bfacc410925bc4aae76fdbb"
+    },
+    {
+      "path": "skills/reference/stage-verifier-model.md",
+      "sha256": "3fefd1c26fde85f826ad71c5f73463f567daabea483178604cb3afcbad845056"
     },
     {
       "path": "skills/reference/user-confirmation-ux.md",
@@ -5030,7 +5038,7 @@
     },
     {
       "path": "specs/phase-rules/init-rules.yaml",
-      "sha256": "23d3954edcab1c08b17d56fad77497ff13dcf795e8b44c25ad3894a3543f270c"
+      "sha256": "98aaa0fc0e61313f806fdc8d53cec66c10032695a678f409753bca590fb3f630"
     },
     {
       "path": "specs/phase-rules/module-graph-rules.yaml",

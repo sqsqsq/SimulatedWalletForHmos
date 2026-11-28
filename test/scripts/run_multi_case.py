@@ -60,7 +60,9 @@ sys.path.insert(0, str(HERE))
 import publish_to_demo  # noqa: E402
 import run_layout  # noqa: E402
 from cli_config_group import (  # noqa: E402
-    CLI_REGISTRY_ENV, DSH_VERIFIER_OVERLAY, load_cli_group, registry_snapshot)
+    CLI_REGISTRY_ENV, DSH_INTERACTIVE_PATCH, load_cli_group, registry_snapshot)
+#: CLI 可执行名到正式 Framework adapter ID 的映射（S10 退出私有 dsh adapter 别名）
+CLI_ADAPTER_MAP = {"dsh": "deepseek-harness"}
 from phase_state import ALL_PHASES, derive_phase_state, phase_rank  # noqa: E402
 import end_target  # noqa: E402
 
@@ -373,8 +375,10 @@ def load_framework_under_test() -> dict[str, Any]:
         cfg = json.loads(FRAMEWORK_UNDER_TEST.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise SystemExit(f"[multi] 读不到被测 Framework 固定输入 {FRAMEWORK_UNDER_TEST}：{exc}") from exc
-    missing = [k for k in ("release_commit", "framework_path", "tree_oid", "local_patch", "materialized_adapters")
+    missing = [k for k in ("release_commit", "framework_path", "tree_oid", "materialized_adapters")
                if not cfg.get(k)]
+    if "local_patch" not in cfg:
+        missing.append("local_patch")
     if missing:
         raise SystemExit(f"[multi] {FRAMEWORK_UNDER_TEST.name} 缺字段 {missing}")
     spec = f"{cfg['release_commit']}:{cfg['framework_path']}"
@@ -383,9 +387,12 @@ def load_framework_under_test() -> dict[str, Any]:
     if tree.returncode != 0 or actual != cfg["tree_oid"]:
         raise SystemExit(f"[multi] 被测 Framework 发布树 {spec} 在本仓{'缺失' if tree.returncode else f'是 {actual}'}，"
                          f"登记为 {cfg['tree_oid']}：先取得该固定发布提交（git fetch）或核对固定输入，不装配")
-    patch = (REPO_ROOT / cfg["local_patch"]).resolve()
+    local_patch = cfg.get("local_patch")
+    if local_patch is None:
+        return {**cfg, "patch_path": None, "patch_sha256": "none"}
+    patch = (REPO_ROOT / str(local_patch)).resolve()
     if not patch.is_file() or not patch.is_relative_to(TEST_ROOT):
-        raise SystemExit(f"[multi] 本地宿主补丁 {cfg['local_patch']} 不在测试域或不存在")
+        raise SystemExit(f"[multi] 本地宿主补丁 {local_patch} 不在测试域或不存在")
     return {**cfg, "patch_path": patch, "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest()}
 
 
@@ -457,8 +464,8 @@ def install_framework_under_test(template: Path, *, strict: bool | None = None) 
         raise SystemExit("[multi] 被测 Framework 的 harness 依赖声明与 demo 已装的不同：先按维护环境准备装好它的依赖，不装配")
     if not (framework / "harness" / "node_modules").is_dir():
         raise SystemExit("[multi] template 没带 framework/harness/node_modules：先按维护环境准备装 harness 依赖")
-    patched = sorted(line[len("+++ b/"):] for line in cfg["patch_path"].read_text(encoding="utf-8").splitlines()
-                     if line.startswith("+++ b/"))
+    patched = (sorted(line[len("+++ b/"):] for line in cfg["patch_path"].read_text(encoding="utf-8").splitlines()
+                      if line.startswith("+++ b/")) if cfg.get("patch_path") is not None else [])
     config_path = template / "framework.config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
     adapters = list(dict.fromkeys([*config.get("materialized_adapters", []), *cfg["materialized_adapters"]]))
@@ -481,23 +488,24 @@ def install_framework_under_test(template: Path, *, strict: bool | None = None) 
             drift_reasons.append("framework/RELEASE-MANIFEST.sha256 与固定发布清单摘要不符")
     if adapters != config.get("materialized_adapters"):
         drift_reasons.append(f"framework.config.json materialized_adapters={config.get('materialized_adapters')} 未包含 {adapters}")
-    with tempfile.TemporaryDirectory(prefix="fw-patch-check-") as ptmp:
-        proot = Path(ptmp)
-        for rel in patched:
-            blob = _git_out("cat-file", "blob", f"{cfg['release_commit']}:{cfg['framework_path']}/{rel}")
-            if blob.returncode == 0:
-                (proot / "framework" / rel).parent.mkdir(parents=True, exist_ok=True)
-                (proot / "framework" / rel).write_bytes(blob.stdout)
-        proot.mkdir(parents=True, exist_ok=True)
-        chk_p = _git_out("apply", "--directory=framework", str(cfg["patch_path"]), cwd=proot,
-                         env={**os.environ, "GIT_CEILING_DIRECTORIES": str(proot.parent)})
-        if chk_p.returncode != 0:
-            drift_reasons.append(f"本地补丁无法应用到固定发布树：{chk_p.stderr.decode('utf-8', 'replace').strip()[:200]}")
-        else:
+    if cfg.get("patch_path") is not None:
+        with tempfile.TemporaryDirectory(prefix="fw-patch-check-") as ptmp:
+            proot = Path(ptmp)
             for rel in patched:
-                tf = framework / rel
-                if not tf.is_file() or tf.read_bytes() != (proot / "framework" / rel).read_bytes():
-                    drift_reasons.append(f"framework/{rel} 与固定发布树+本地补丁不一致")
+                blob = _git_out("cat-file", "blob", f"{cfg['release_commit']}:{cfg['framework_path']}/{rel}")
+                if blob.returncode == 0:
+                    (proot / "framework" / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (proot / "framework" / rel).write_bytes(blob.stdout)
+            proot.mkdir(parents=True, exist_ok=True)
+            chk_p = _git_out("apply", "--directory=framework", str(cfg["patch_path"]), cwd=proot,
+                             env={**os.environ, "GIT_CEILING_DIRECTORIES": str(proot.parent)})
+            if chk_p.returncode != 0:
+                drift_reasons.append(f"本地补丁无法应用到固定发布树：{chk_p.stderr.decode('utf-8', 'replace').strip()[:200]}")
+            else:
+                for rel in patched:
+                    tf = framework / rel
+                    if not tf.is_file() or tf.read_bytes() != (proot / "framework" / rel).read_bytes():
+                        drift_reasons.append(f"framework/{rel} 与固定发布树+本地补丁不一致")
     patched_set = set(patched)
     expected_fw_files = {f["path"] for f in manifest["files"]} | patched_set | {"RELEASE-MANIFEST.json", "RELEASE-MANIFEST.sha256"}
     for f in manifest["files"]:
@@ -546,12 +554,13 @@ def install_framework_under_test(template: Path, *, strict: bool | None = None) 
             + "；".join(drift_reasons[:10])
         )
     removed_outside_release = _write_framework_release(framework, cfg)
-    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(template.parent)}
-    for action in (["--check"], []):
-        applied = _git_out("apply", *action, "--directory=framework", str(cfg["patch_path"]), cwd=template, env=env)
-        if applied.returncode != 0:
-            raise SystemExit(f"[multi] 本地宿主补丁不适用于被测 Framework（git apply {' '.join(action)}）："
-                             f"{applied.stderr.decode('utf-8', 'replace').strip()[:800]}——修补丁或固定输入后从新 template 重建")
+    if cfg.get("patch_path") is not None:
+        env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(template.parent)}
+        for action in (["--check"], []):
+            applied = _git_out("apply", *action, "--directory=framework", str(cfg["patch_path"]), cwd=template, env=env)
+            if applied.returncode != 0:
+                raise SystemExit(f"[multi] 本地宿主补丁不适用于被测 Framework（git apply {' '.join(action)}）："
+                                 f"{applied.stderr.decode('utf-8', 'replace').strip()[:800]}——修补丁或固定输入后从新 template 重建")
     if adapters != config.get("materialized_adapters"):
         config["materialized_adapters"] = adapters
         config_path.write_bytes((json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
@@ -866,12 +875,13 @@ def seed_agent_adapter(suite: dict[str, Any], case: dict[str, Any], cli_name: st
     workspace = Path(str(case["workspace"]))
     config = read_json(workspace / "framework.config.json", {}) or {}
     materialized = config.get("materialized_adapters") or []
-    seed: dict[str, Any] = {"cli": cli_name, "adapter": None, "at": now()}
-    if cli_name not in materialized or not (workspace / "framework" / "agents" / cli_name / "adapter.yaml").is_file():
-        seed.update(status="unmapped", reason=f"CLI {cli_name} 没有已物化的同名 adapter（已物化：{materialized}）")
+    adapter_id = CLI_ADAPTER_MAP.get(cli_name, cli_name)
+    seed: dict[str, Any] = {"cli": cli_name, "adapter": None, "expected_adapter": adapter_id, "at": now()}
+    if adapter_id not in materialized or not (workspace / "framework" / "agents" / adapter_id / "adapter.yaml").is_file():
+        seed.update(status="unmapped", reason=f"CLI {cli_name} 对应的 adapter {adapter_id} 未物化（已物化：{materialized}）")
     else:
         proc = subprocess.run(
-            f'npx ts-node scripts/check-personal-setup.ts --json --ensure --select-adapter {cli_name} '
+            f'npx ts-node scripts/check-personal-setup.ts --json --ensure --select-adapter {adapter_id} '
             f'--project-root "{workspace}"', cwd=str(workspace / "framework" / "harness"), shell=True,
             capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         try:
@@ -880,7 +890,7 @@ def seed_agent_adapter(suite: dict[str, Any], case: dict[str, Any], cli_name: st
             payload = {}
         active = payload.get("activeAdapter")
         seed.update(adapter=active, returncode=proc.returncode, code=payload.get("code"),
-                    status="seeded" if payload.get("ok") and active == cli_name else "failed")
+                    status="seeded" if payload.get("ok") and active == adapter_id else "failed")
         if seed["status"] == "failed":
             seed["reason"] = (proc.stderr or proc.stdout)[-800:]
     case["adapter_seed"] = seed
@@ -2212,17 +2222,18 @@ def start_block_reason(case: dict[str, Any], suite: dict[str, Any]) -> str | Non
 
 
 def dsh_host_problem(cli_name: str, seed: dict[str, Any], capabilities: dict[str, Any]) -> str | None:
-    """固定 DSH 路径的起跑前置（参考14 §4）：所选是 dsh 时，这个 Case 的实际宿主必须就是 dsh——播种成功、activeAdapter 是 dsh、
-    adapter 的必需声明读得出。不满足返回原因，起跑在启动工作进程之前停下；其它宿主不在这里判。"""
+    """固定 DSH 路径的起跑前置：所选 CLI 为 dsh 时，对应正式 Framework adapter 必须为 deepseek-harness——
+    播种成功、activeAdapter 为 deepseek-harness、adapter.yaml 可读；阶段独核改由正式原生执行器承接，不再要求旧 verifier_subagent。"""
     if cli_name != "dsh":
         return None
+    want_adapter = CLI_ADAPTER_MAP.get(cli_name, cli_name)
     if seed.get("status") != "seeded":
-        return f"dsh 的个人 adapter 没播种成功（{seed.get('status') or '没有结果'}）：{str(seed.get('reason') or '').strip()[-300:]}"
-    if seed.get("adapter") != "dsh":
-        return f"所选宿主是 dsh，工程的 activeAdapter 却是 {seed.get('adapter')}：不拿另一个宿主的能力起跑"
+        return f"dsh（{want_adapter}）的个人 adapter 没播种成功（{seed.get('status') or '没有结果'}）：{str(seed.get('reason') or '').strip()[-300:]}"
+    if seed.get("adapter") != want_adapter:
+        return f"所选宿主是 dsh（{want_adapter}），工程的 activeAdapter 却是 {seed.get('adapter')}：不拿另一个宿主的能力起跑"
     declared = capabilities.get("declared") or {}
-    if "unreadable" in declared or "verifier_subagent" not in declared:
-        return f"dsh adapter 的声明读不出或缺 verifier_subagent：{declared.get('unreadable') or declared}"
+    if "unreadable" in declared:
+        return f"{want_adapter} adapter 的声明读不出：{declared.get('unreadable')}"
     return None
 
 
@@ -2892,10 +2903,9 @@ def write_cli_registry(suite_dir: Path, workspace_source: Path) -> Path | None:
     snapshot = registry_snapshot(CLI_CONFIGURATIONS, central)
     if snapshot is None:
         return None
-    if not (workspace_source / DSH_VERIFIER_OVERLAY).is_file():
+    if not DSH_INTERACTIVE_PATCH.is_file():
         raise SystemExit(
-            f"[multi] dsh 需要工程里的审查员配置层 {DSH_VERIFIER_OVERLAY}，"
-            f"{workspace_source} 里没有（工作区模板没物化 dsh adapter：被测 Framework 的本地补丁或原生 UPDATE 物化没装上）")
+            f"[multi] dsh 需要测试域单项 interactive 配置层 {DSH_INTERACTIVE_PATCH}，但文件不存在")
     target = suite_dir / "cli-registry.json"
     target.write_bytes((json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return target
@@ -3050,7 +3060,7 @@ def prepare_suite_preflight(path: Path, suite: dict[str, Any]) -> None:
         "suite_id": suite["suite_id"],
         "cases": [],
         "forbidden_workspace_entries": [*sorted(MAINTENANCE_TOP_LEVEL), "doc/features (history)"],
-        "capabilities": {name: host_capabilities(Path(str(suite.get("workspace_template", ""))), name)
+        "capabilities": {name: host_capabilities(Path(str(suite.get("workspace_template", ""))), CLI_ADAPTER_MAP.get(name, name))
                          for name in sorted({c["name"] for c in suite_cli_configurations(suite)})},
         "checked_at": now(),
     }

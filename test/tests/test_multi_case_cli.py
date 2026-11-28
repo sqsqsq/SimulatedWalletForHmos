@@ -1118,15 +1118,15 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         return {"bundle_root": str(root / "suite")}, {"case": "c1", "workspace": str(ws)}, root
 
     def test_the_known_cli_is_seeded_as_the_active_adapter(self) -> None:
-        """已选 CLI 有同名已物化 adapter：走 Framework 的 --select-adapter，只对这个隔离工程，结果进起跑记录。"""
-        suite, case, root = self._seed_workspace(["generic", "dsh", "opencode"])
-        done = subprocess.CompletedProcess([], 0, stdout='{"ok": true, "code": "ok", "activeAdapter": "dsh"}', stderr="")
+        """已选 CLI 映射或同名命中已物化 adapter：走 Framework 的 --select-adapter，只对这个隔离工程，结果进起跑记录。"""
+        suite, case, root = self._seed_workspace(["generic", "deepseek-harness", "opencode"])
+        done = subprocess.CompletedProcess([], 0, stdout='{"ok": true, "code": "ok", "activeAdapter": "deepseek-harness"}', stderr="")
         with mock.patch.object(run_multi_case.subprocess, "run", return_value=done) as run:
             seed = run_multi_case.seed_agent_adapter(suite, case, "dsh")
         command = run.call_args.args[0]
-        self.assertIn("--select-adapter dsh", command)
+        self.assertIn("--select-adapter deepseek-harness", command)
         self.assertIn(f'--project-root "{case["workspace"]}"', command)
-        self.assertEqual(("seeded", "dsh"), (seed["status"], seed["adapter"]))
+        self.assertEqual(("seeded", "deepseek-harness"), (seed["status"], seed["adapter"]))
         boundary = run_multi_case.read_json(root / "suite" / "workspace-boundary.json", {})
         self.assertEqual("seeded", boundary["adapter_seed"]["c1"]["status"])
 
@@ -1138,7 +1138,7 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertEqual(("unmapped", None), (seed["status"], seed["adapter"]))
 
     def test_a_refused_selection_is_recorded_as_failed(self) -> None:
-        suite, case, _ = self._seed_workspace(["dsh"])
+        suite, case, _ = self._seed_workspace(["deepseek-harness"])
         refused = subprocess.CompletedProcess([], 1, stdout='{"ok": false, "code": "needs_adapter_choice"}', stderr="坏了")
         with mock.patch.object(run_multi_case.subprocess, "run", return_value=refused):
             seed = run_multi_case.seed_agent_adapter(suite, case, "dsh")
@@ -1160,11 +1160,11 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         return invoke
 
     def test_a_dsh_case_starts_only_on_the_dsh_host(self) -> None:
-        """R4：所选 dsh 而播种失败或实际 adapter 不是 dsh：停在 coordinator_start_failed，不启动工作进程；
+        """R4：所选 dsh 而播种失败或实际 adapter 不是 deepseek-harness：停在 coordinator_start_failed，不启动工作进程；
         修好后重试重新播种（失败的播种不当缓存），身份一致时才走到启动 CLI。"""
-        suite, case, root = self._seed_workspace(["dsh", "opencode"])
-        (Path(case["workspace"]) / "framework/agents/dsh/adapter.yaml").write_text(
-            "adapter_name: dsh\nverifier_subagent: true\n", encoding="utf-8")
+        suite, case, root = self._seed_workspace(["deepseek-harness", "opencode"])
+        (Path(case["workspace"]) / "framework/agents/deepseek-harness/adapter.yaml").write_text(
+            "adapter_name: deepseek-harness\nimage_input: none\n", encoding="utf-8")
         for label, answer in (("播种失败", '{"ok": false, "code": "needs_adapter_choice"}'),
                               ("实际是 opencode", '{"ok": true, "code": "ok", "activeAdapter": "opencode"}')):
             with self.subTest(label):
@@ -1173,10 +1173,10 @@ class WorkspaceBoundaryTest(unittest.TestCase):
                 invoke.assert_not_called()
                 self.assertEqual("coordinator_start_failed", case["status"])
                 self.assertIn("adapter_seed", case["last_error"])
-        invoke = self._start_dsh(suite, case, '{"ok": true, "code": "ok", "activeAdapter": "dsh"}')
+        invoke = self._start_dsh(suite, case, '{"ok": true, "code": "ok", "activeAdapter": "deepseek-harness"}')
         invoke.assert_called_once()
-        self.assertEqual(("seeded", "dsh"), (case["adapter_seed"]["status"], case["adapter_seed"]["adapter"]))
-        self.assertEqual("dsh", case["host_capabilities"]["adapter"])
+        self.assertEqual(("seeded", "deepseek-harness"), (case["adapter_seed"]["status"], case["adapter_seed"]["adapter"]))
+        self.assertEqual("deepseek-harness", case["host_capabilities"]["adapter"])
 
     def _session_file(self, path: Path, rows: list[dict]) -> None:
         """用 Node 内置 zstd 写一个两帧的会话文件（dsh 的 session.v4.jsonl.zstd 就是多帧首尾相接）。"""

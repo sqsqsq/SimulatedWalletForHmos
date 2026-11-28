@@ -5,7 +5,9 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { hylyreDerivedPlanPath } from '../../config';
 import { parse as parseYaml } from 'yaml';
+import { prereqsOf, readDeviceDataReadiness } from './test-case-flow';
 import { getSectionContent, extractTables, type MdTable } from './markdown-parser';
 import type { DeriveHintTestCaseRow } from './test-plan-derive-hint';
 import {
@@ -143,7 +145,7 @@ export function listDerivedHylyrePlanFiles(reportsBase: string): DerivedPlanFile
   const out: DerivedPlanFileInfo[] = [];
   for (const ent of fs.readdirSync(reportsBase, { withFileTypes: true })) {
     if (!ent.isDirectory()) continue;
-    const hylyrePath = path.join(reportsBase, ent.name, 'hylyre', 'test-plan.hylyre.md');
+    const hylyrePath = hylyreDerivedPlanPath(reportsBase, ent.name);
     if (!fs.existsSync(hylyrePath)) continue;
     const st = fs.statSync(hylyrePath);
     out.push({
@@ -391,6 +393,7 @@ export type StepLintViolation = {
     | 'STEP-006'
     | 'STEP-007'
     | 'STEP-SETUP'
+    | 'STEP-BACK'
     | 'STEP-WAIT'
     | 'STEP-WAIT-SECONDS';
   severity: 'BLOCKER' | 'WARN';
@@ -491,6 +494,64 @@ function lintResetPreamble(
     );
   }
   return out;
+}
+
+const FIXTURE_PARAMS = /^--ps [A-Za-z_][A-Za-z0-9_]{0,63} [A-Za-z0-9_-]{1,64}$/;
+
+export function lintDeviceDataReadiness(
+  topPlanMd: string,
+  derivedPlanMd: string,
+  hylyreTcIds: readonly string[],
+): StepLintViolation[] {
+  const { cases, issues } = readDeviceDataReadiness(topPlanMd);
+  const violations: StepLintViolation[] = [];
+  const issue = (tc_id: string, message: string): void => {
+    violations.push({ rule_id: 'STEP-003', severity: 'BLOCKER', tc_id, message,
+      suggested_fix: '按顶层 test_case_flow 与 derive hint 重新派生该用例的复位、原生数据断言与动作。' });
+  };
+  for (const { tc_id, message } of issues) issue(tc_id, message);
+  if (!cases.length) return violations;
+  const rows = extractDerivedPlanCases(derivedPlanMd);
+  const order = rows.map(row => row.tc_id);
+  const startsWithParams: Array<[string, string]> = [];
+  const observedSetup = new Set<string>();
+  const byCase = new Map(cases);
+  for (const [index, row] of rows.entries()) {
+    const steps = parsePlannedStepsFromCell(normalizePlannedStepsCell(row.steps_raw));
+    if (!steps.ok) continue; // Existing STEP-001 handles invalid steps.
+    const params = (steps.steps[1]?.start_app as { params?: unknown } | undefined)?.params;
+    if (typeof params === 'string' && params !== '') startsWithParams.push([row.tc_id, params]);
+    const pre = byCase.get(row.tc_id);
+    if (!pre) continue;
+    const wait = steps.steps[2]?.wait_for as Record<string, unknown> | undefined;
+    if (singleRootOf(steps.steps[0]) !== 'stop_app' || singleRootOf(steps.steps[1]) !== 'start_app'
+      || singleRootOf(steps.steps[2]) !== 'wait_for' || !wait
+      || Object.keys(wait).some(key => key !== 'by_id' && key !== 'timeout')
+      || typeof pre.ready_by_id !== 'string' || pre.ready_by_id.trim() === '' || wait.by_id !== pre.ready_by_id) {
+      issue(row.tc_id, '复位后须先通过顶层 ready_by_id 指定的原生数据断言，再执行导航或业务动作。');
+    }
+    if (pre.reset === 'fixture_reset') {
+      if (pre.kind !== 'fresh_app' || typeof params !== 'string' || !FIXTURE_PARAMS.test(params) || observedSetup.has(params)) {
+        issue(row.tc_id, 'fixture_reset 须由准备例首次使用宿主已声明的固定字符串枚举。');
+      } else observedSetup.add(params);
+    } else if (params !== undefined && params !== '') {
+      issue(row.tc_id, '数据读取用例须无准备参数启动。');
+    }
+    if (prereqsOf(pre).some(tc => hylyreTcIds.includes(tc) && !order.slice(0, index).includes(tc))) {
+      issue(row.tc_id, '顶层声明的 Hylyre 前序用例须排在本用例之前。');
+    }
+  }
+  for (const [tc] of cases) {
+    if (!hylyreTcIds.includes(tc) || order.filter(id => id === tc).length !== 1) {
+      issue(tc, '持久数据用例须在派生计划中唯一声明并使用 Hylyre 通道。');
+    }
+  }
+  for (const [tc, params] of startsWithParams) {
+    if (observedSetup.has(params) && byCase.get(tc)?.reset !== 'fixture_reset') {
+      issue(tc, '同一轮仅由声明 fixture_reset 的用例使用该准备参数。');
+    }
+  }
+  return violations;
 }
 
 export type LintHylyrePlanOptions = {
@@ -632,7 +693,7 @@ export function lintHylyrePlanStepRules(
       }
 
       for (const v of validatePlannedStepObject(step, stepIndex)) {
-        if (v.rule_id !== 'STEP-WAIT' && v.rule_id !== 'STEP-WAIT-SECONDS') continue;
+        if (v.rule_id !== 'STEP-WAIT' && v.rule_id !== 'STEP-WAIT-SECONDS' && v.rule_id !== 'STEP-BACK') continue;
         violations.push({
           rule_id: v.rule_id,
           severity: 'BLOCKER',
@@ -909,14 +970,22 @@ export type FreshHylyreRunDirResult =
 export function prepareFreshHylyreRunDir(opts: {
   reportsBase: string;
   sourceHylyrePlanAbsPath: string;
+  expectedSourceContent?: string;
   nowMs?: number;
 }): FreshHylyreRunDirResult {
   const { reportsBase, sourceHylyrePlanAbsPath } = opts;
   if (!fs.existsSync(sourceHylyrePlanAbsPath)) {
     return { ok: false, error: `源派生计划不存在：${sourceHylyrePlanAbsPath}` };
   }
+  let sourceBytes: Buffer;
+  try { sourceBytes = fs.readFileSync(sourceHylyrePlanAbsPath); }
+  catch (error) { return { ok: false, error: `无法读取源派生计划：${(error as Error).message}` }; }
+  if (opts.expectedSourceContent !== undefined && sourceBytes.toString('utf8') !== opts.expectedSourceContent) {
+    return { ok: false, error: `源派生计划在预检后有变更：${sourceHylyrePlanAbsPath}，重新预检后再执行` };
+  }
   const stamp = hylyreRunTimestamp(opts.nowMs);
-  const runDir = path.join(reportsBase, stamp, 'hylyre');
+  const hylyrePlanAbsPath = hylyreDerivedPlanPath(reportsBase, stamp);
+  const runDir = path.dirname(hylyrePlanAbsPath);
   try {
     // 排他式认领：父目录需先存在——reportsBase 由调用方保证（featurePhaseReportsDir 建模）
     fs.mkdirSync(path.dirname(runDir), { recursive: true });
@@ -931,8 +1000,7 @@ export function prepareFreshHylyreRunDir(opts: {
     }
     return { ok: false, error: `无法创建本轮执行目录：${(e as Error).message}` };
   }
-  const hylyrePlanAbsPath = path.join(runDir, 'test-plan.hylyre.md');
-  fs.copyFileSync(sourceHylyrePlanAbsPath, hylyrePlanAbsPath);
+  fs.writeFileSync(hylyrePlanAbsPath, sourceBytes);
 
   // 同目录 derive-manifest.json 若存在一并复制（显式 skip 登记随执行目录走）
   const manifestSrc = path.join(path.dirname(sourceHylyrePlanAbsPath), 'derive-manifest.json');
