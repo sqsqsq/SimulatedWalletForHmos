@@ -992,6 +992,70 @@ def _validate_coverage_map(
 DEMO_CONSUMING_LANES = {"full", "assembly", "failure-modes", "cases"}
 #: 必须具备类级覆盖身份证据（timing_file）的 pytest 通道
 CLASS_TRACKED_STEPS = {"full", "affected", "assembly"}
+#: 静态判定测试文件是否直接或经共享装配夹具消费 demo/
+_DEMO_CONSUMPTION_RE = re.compile(
+    r"\bDEMO_ROOT\b|(?:REPO(?:_ROOT)?|ROOT|root|base|project)\s*/\s*[\"']demo[\"']|"
+    r"(?<![A-Za-z0-9_-])demo/|shared_state|designed_fixture|publish_to_demo|"
+    r"run_multi_case|check_framework_drift|STORY_TEST_ASSEMBLY_ROOT|doc/extensions/adapters"
+)
+
+
+def _target_consumes_demo(target: str) -> bool | None:
+    """判定一个覆盖目标（测试文件或目录）是否消费 demo/；找不到文件或无法核实时返回 None（保守闭口）。"""
+    norm = _normalize_target_token(target).split("::", 1)[0]
+    if not norm:
+        return None
+    if norm == "test/tools/cli" or norm.startswith("test/tools/cli/"):
+        return False
+    candidates = [REPO / norm]
+    if not norm.startswith("test/"):
+        candidates.append(REPO / "test" / "tests" / norm)
+    resolved = next((p for p in candidates if p.is_file()), None)
+    if resolved is None:
+        return None
+    try:
+        text = resolved.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return bool(_DEMO_CONSUMPTION_RE.search(text))
+
+
+def _runs_consume_demo(
+    a: dict,
+    b: dict,
+    all_names: list[str],
+    run_dir_a: Path,
+    run_dir_b: Path,
+) -> tuple[bool, list[str], bool]:
+    """判断两次运行是否实际消费 demo/：按通道与实际覆盖测试文件共同判定，缺覆盖依据时保守闭口。"""
+    if bool(DEMO_CONSUMING_LANES & set(all_names)) or a.get("scenario") in ("full", "handback", "assembly", "failure-modes", "cases"):
+        return True, [], False
+    steps_a, steps_b = _step_map(a), _step_map(b)
+    targets: set[str] = set()
+    for data, steps, run_dir in ((a, steps_a, run_dir_a), (b, steps_b, run_dir_b)):
+        for sf in (data.get("selection") or {}).get("selected_files") or []:
+            targets.add(_normalize_target_token(sf))
+        for name in all_names:
+            st = steps.get(name)
+            if not st:
+                continue
+            files, _classes, _counts = _step_covered_files_and_classes(st, run_dir)
+            for f in files or []:
+                targets.add(f)
+            sig = _pytest_argv_signature(st.get("argv"))
+            for t in (sig.get("targets") if sig else []) or []:
+                targets.add(t)
+    if not targets:
+        return True, [], True
+    demo_files: list[str] = []
+    unknown = False
+    for t in sorted(targets):
+        verdict = _target_consumes_demo(t)
+        if verdict is True:
+            demo_files.append(t)
+        elif verdict is None:
+            unknown = True
+    return (bool(demo_files) or unknown), demo_files, unknown
 
 
 def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | None = None) -> dict:
@@ -1025,9 +1089,18 @@ def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | No
             incomparable.append(f"Framework local_patch 不同：{fpa.get('local_patch')} vs {fpb.get('local_patch')}")
     steps_a, steps_b = _step_map(a), _step_map(b)
     all_names = list(dict.fromkeys([*steps_a.keys(), *steps_b.keys()]))
-    consumes_demo = bool(DEMO_CONSUMING_LANES & set(all_names)) or a.get("scenario") in ("full", "handback", "assembly", "failure-modes", "cases")
+    consumes_demo, demo_files, demo_unknown = _runs_consume_demo(a, b, all_names, run_dir_a, run_dir_b)
     if consumes_demo and ca.get("demo_tree") != cb.get("demo_tree"):
-        incomparable.append(f"demo 装配树不同：{ca.get('demo_tree')} vs {cb.get('demo_tree')}")
+        if demo_files:
+            incomparable.append(
+                f"demo 装配树不同（实际消费 demo 的测试：{', '.join(demo_files[:6])}）：{ca.get('demo_tree')} vs {cb.get('demo_tree')}"
+            )
+        elif demo_unknown:
+            incomparable.append(
+                f"demo 装配树不同（缺少可核实的测试文件消费依据，保守不可比）：{ca.get('demo_tree')} vs {cb.get('demo_tree')}"
+            )
+        else:
+            incomparable.append(f"demo 装配树不同：{ca.get('demo_tree')} vs {cb.get('demo_tree')}")
     for label, cand in (("A", ca), ("B", cb)):
         if "dirty_tested" in cand:
             if cand.get("dirty_tested"):
