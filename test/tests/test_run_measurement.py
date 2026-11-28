@@ -2557,6 +2557,86 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
         self.assertEqual(31.0, tb["parent_tool_work_sec"])
         self.assertEqual(91.0, tb["verifiable_union_sec"])
 
+    def test_s32_unified_native_verdict_pending_review_background_timeout_compound_probes_and_reopen(self) -> None:
+        """S32：PASS+待独核(seq128)、后台超时(seq23)、复合命令非门禁报错/假JSON(s13_probe)、阶段计量统一与同问题重开追踪。"""
+        events = [
+            # 1) seq128 形态：verdict=PASS, blocker_count=0, closure_status=open + NEXT 独核待闭 -> passed + pending_independent_review
+            {"seq": 1, "timestamp": "2026-11-26T05:26:37Z", "type": "tool", "tool_call_id": "seq128",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "python fix.py; cd framework/harness; npx ts-node harness-runner.ts --phase plan --feature cu1"}},
+            {"seq": 2, "timestamp": "2026-11-26T05:26:48Z", "type": "tool", "tool_call_id": "seq128",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": (
+                 "verdict=PASS\nblocker_count=0\nnext_action=run_verifier_for_repair\nclosure_status=open\n"
+                 "END_HARNESS_SUMMARY\nNEXT: [plan] attestation_present；动作=verify；责任=plan；当前独立核验结果待补：abc；"
+                 "[plan] open_finding:design_content_consistency；动作=verify；责任=plan；发现尚待当前独立核实：x"
+             )},
+            # 2) seq23 形态：300s 转后台无终态 -> unknown (shell_background_timeout)
+            {"seq": 3, "timestamp": "2026-11-26T05:45:18Z", "type": "tool", "tool_call_id": "seq23",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "python fix.py; cd framework/harness; npx ts-node harness-runner.ts --phase plan --feature cu1"}},
+            {"seq": 4, "timestamp": "2026-11-26T05:50:18Z", "type": "tool", "tool_call_id": "seq23",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "patched\n[still running after 300000ms; moved to background job pwsh-123]"},
+            # 3) candidate-probes #1：复合命令后续 Get-Item 普通 Error -> unknown，不归门禁
+            {"seq": 5, "timestamp": "2026-11-26T05:51:00Z", "type": "tool", "tool_call_id": "probe1",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "harness-runner.ts --phase blueprint --feature cu1; Get-Item missing-file"}},
+            {"seq": 6, "timestamp": "2026-11-26T05:51:02Z", "type": "tool", "tool_call_id": "probe1",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "Error: Cannot find missing-file\n[exit code: 1]"},
+            # 4) candidate-probes #2：Write-Output 打印 {"status":"FAIL"} -> compound=True，不误计 confirmed
+            {"seq": 7, "timestamp": "2026-11-26T05:51:10Z", "type": "tool", "tool_call_id": "probe2",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npm run check:component-blueprint; Write-Output '{\"status\":\"FAIL\"}'"}},
+            {"seq": 8, "timestamp": "2026-11-26T05:51:12Z", "type": "tool", "tool_call_id": "probe2",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": '{"status":"FAIL"}\n[exit code: 0]'},
+            # 5) 同阶段/对象/具体问题重开：fail(prob_x) -> pass -> fail(prob_x)
+            {"seq": 9, "timestamp": "2026-11-26T05:52:00Z", "type": "tool", "tool_call_id": "re1",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu1"}},
+            {"seq": 10, "timestamp": "2026-11-26T05:52:10Z", "type": "tool", "tool_call_id": "re1",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "❌ 脚本 Harness 检查未通过 (1 BLOCKER)\n阻断检查失败：contracts_sidecar_missing"},
+            {"seq": 11, "timestamp": "2026-11-26T05:53:00Z", "type": "tool", "tool_call_id": "re2",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu1"}},
+            {"seq": 12, "timestamp": "2026-11-26T05:53:10Z", "type": "tool", "tool_call_id": "re2",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "verdict=PASS\nblocker_count=0"},
+            {"seq": 13, "timestamp": "2026-11-26T05:54:00Z", "type": "tool", "tool_call_id": "re3",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": "npx ts-node harness-runner.ts --phase plan --feature cu1"}},
+            {"seq": 14, "timestamp": "2026-11-26T05:54:10Z", "type": "tool", "tool_call_id": "re3",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "❌ 脚本 Harness 检查未通过 (1 BLOCKER)\n阻断检查失败：contracts_sidecar_missing"},
+        ]
+        got = self._measure(events)
+        nb = got["native_blockers"]
+        by_id = {it["tool_call_id"]: it for it in nb["items"]}
+        self.assertEqual("passed", by_id["seq128"]["status"])
+        self.assertTrue(by_id["seq128"]["pending_independent_review"])
+        self.assertEqual("unknown", by_id["seq23"]["status"])
+        self.assertEqual("shell_background_timeout", by_id["seq23"]["reason"])
+        self.assertEqual("unknown", by_id["probe1"]["status"])
+        self.assertEqual("compound_nonzero_unattributed", by_id["probe1"]["reason"])
+        self.assertTrue(by_id["probe2"]["compound"])
+        self.assertNotIn(by_id["probe2"]["status"], ("confirmed", "confirmed_from_partial_output"))
+        self.assertEqual(2, nb["confirmed_count"])
+        self.assertEqual(2, nb["unknown_count"])
+        self.assertEqual(1, nb["pending_independent_review_count"])
+        self.assertEqual(2, got["gate_fail_by_kind"]["harness"])
+        self.assertEqual(2, got["gate_unknown_by_kind"]["harness"])
+        seg = got["segments"]["whole"]
+        self.assertEqual(1, seg["pending_independent_review_rounds"])
+        self.assertEqual(1.0, seg["rework_min"])
+        rt = nb["reopen_tracking"]
+        self.assertEqual(1, rt["reopened_count"])
+        self.assertEqual("contracts_sidecar_missing", rt["reopened_items"][0]["problem"])
+        self.assertEqual("plan", rt["reopened_items"][0]["phase"])
+        self.assertEqual("cu1", rt["reopened_items"][0]["target_object"])
+
 
 if __name__ == "__main__":
     unittest.main()

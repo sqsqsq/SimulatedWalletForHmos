@@ -275,11 +275,24 @@ NATIVE_GATE_PATTERNS = (
     ("goal_mode_entry", re.compile(r"goal-mode-entry")),
 )
 EXIT_CODE_RE = re.compile(r"\[exit code:\s*(-?\d+)\]", re.IGNORECASE)
-HARNESS_SUMMARY_VERDICT_RE = re.compile(r"(?m)^verdict=(FAIL|PASS|WARN)\b")
-HARNESS_SUMMARY_BLOCKER_RE = re.compile(r"(?m)^blocker_count=(\d+)\b")
-STRUCTURED_BLOCKER_RE = re.compile(
-    r'"severity"\s*:\s*"BLOCKER"|阻断检查失败：|open_finding:[^\s;；]+|blueprint_admission_[a-z_]+|"status"\s*:\s*"FAIL"'
+HARNESS_SUMMARY_VERDICT_RE = re.compile(r"(?m)^\s*(?:verdict=|Verdict:\s*)(FAIL|PASS|WARN)\b")
+HARNESS_SUMMARY_BLOCKER_RE = re.compile(r"(?m)^\s*(?:blocker_count=|Blockers:\s*)(\d+)\b")
+HARNESS_FAIL_BANNER_RE = re.compile(r"脚本 Harness 检查未通过\s*\((\d+)\s*BLOCKER\)")
+HARNESS_PASS_BANNER_RE = re.compile(r"脚本 Harness 检查通过")
+HARNESS_CLOSURE_STATUS_RE = re.compile(r"(?m)^\s*closure_status=([a-z_]+)\b")
+HARNESS_NEXT_ACTION_RE = re.compile(r"(?m)^\s*next_action\s*=\s*([A-Za-z0-9_.-]+)")
+BACKGROUND_TIMEOUT_RE = re.compile(r"\[still running after \d+ms;\s*moved to background job\b", re.IGNORECASE)
+NEXT_ITEM_RE = re.compile(
+    r"\[([a-z_*]+)\]\s+([^\s；;]+)；动作=([a-z_]+)；责任=([^；;\n]+)"
 )
+BLOCKER_CHECK_FAIL_RE = re.compile(r"阻断检查失败：([A-Za-z0-9_.:-]+)")
+CAPABILITY_UNREADY_RE = re.compile(r"当前能力输入尚未就绪：([A-Za-z0-9_.:-]+)")
+PENDING_VERIFIER_RE = re.compile(r"当前独立核验结果待补|发现尚待当前独立核实|verifier 已启用|run_verifier")
+STRUCTURED_BLOCKER_RE = re.compile(
+    r'"severity"\s*:\s*"BLOCKER"|阻断检查失败：|当前能力输入尚未就绪：|blueprint_admission_[a-z_]+'
+    r'|ComponentBlueprintResolutionError|component_blueprint_identity_mismatch'
+)
+SINGLE_CMD_ERROR_RE = re.compile(r"(?m)^Error:\s+\S")
 #: 委派类工具：只有专用 verifier 工具、或 task 指明 subagent_type=verifier 才算独立审查
 DELEGATION_TOOLS = {"task", "subagent", "subagent_fork"}
 AUTHORING_TOOLS = {"write", "edit", "patch", "multiedit"}
@@ -467,107 +480,243 @@ def split_at_checkpoint(events: list[dict], run_dir: Path | None) -> int | None:
     return len(events)
 
 
-def _native_gate_kind(call: dict) -> str | None:
+def _native_gate_kinds(call: dict) -> list[str]:
     if call["name"] not in SHELL_TOOLS:
-        return None
+        return []
     req = _request_text(call["start"])
-    for kind, pattern in NATIVE_GATE_PATTERNS:
-        if pattern.search(req):
-            return kind
-    return None
+    return [kind for kind, pattern in NATIVE_GATE_PATTERNS if pattern.search(req)]
+
+
+def _native_gate_kind(call: dict) -> str | None:
+    kinds = _native_gate_kinds(call)
+    return kinds[0] if kinds else None
+
+
+def _command_text(event: dict) -> str:
+    """提取 shell 调用本身的命令串（不把 tool_input.description 等展示说明混作第二条命令）。"""
+    inp = event.get("tool_input")
+    if isinstance(inp, dict):
+        for key in ("command", "cmd", "script"):
+            val = inp.get(key)
+            if isinstance(val, str) and val.strip():
+                return _norm_path(val)
+    return _request_text(event)
 
 
 def _is_compound_command(request: str) -> bool:
-    """除 cd / 变量赋值 / 管道展示外，含多条独立执行命令时视为复合命令（非零退出不能自动归因给门禁）。"""
+    """除 cd / 变量赋值 / 纯输出落盘展示外，含多条独立执行命令时视为复合命令（非零退出或普通报错不能自动归因给门禁）。"""
     segs = [s.strip() for s in _split_segments(request) if s.strip()]
     execs = []
     for s in segs:
         low = s.lower()
-        if low.startswith(("cd ", "set-location ", "$", "out-file", "out-string", "select-object", "write-output")):
+        if low.startswith(("cd ", "set-location ", "$", "out-file", "out-string", "select-object")):
             continue
         execs.append(s)
     return len(execs) > 1
 
 
-def _analyze_native_blockers(calls: list[dict]) -> dict:
-    """按调用身份归因原生门禁阻断：识别控制台 FAIL、HARNESS_SUMMARY、结构化 BLOCKER 与外层 [exit code: N]。
+def _extract_native_problems(raw_out: str, check_ids: list[str]) -> tuple[list[str], list[dict]]:
+    """从原生输出提取两类独立条目：需要修复的阻断问题（problems）与尚待独立核验的待闭项（pending_items）。"""
+    problems: set[str] = set(check_ids)
+    pending_items: list[dict] = []
+    seen_pending: set[tuple[str, str]] = set()
+    for m in BLOCKER_CHECK_FAIL_RE.finditer(raw_out):
+        problems.add(m.group(1))
+    for m in CAPABILITY_UNREADY_RE.finditer(raw_out):
+        problems.add(m.group(1))
+    for m in re.finditer(r"blueprint_admission_[a-z_]+|ComponentBlueprintResolutionError|component_blueprint_identity_mismatch", raw_out):
+        problems.add(m.group(0))
+    for m in NEXT_ITEM_RE.finditer(raw_out):
+        phase_tag, item_id, action, owner = m.group(1), m.group(2), m.group(3), m.group(4).strip()
+        if action == "repair":
+            problems.add(item_id)
+        elif action == "verify" and (item_id == "attestation_present" or item_id.startswith("open_finding:")):
+            key = (phase_tag, item_id)
+            if key not in seen_pending:
+                seen_pending.add(key)
+                pending_items.append({"phase": phase_tag, "check": item_id, "owner": owner, "action": action})
+    return sorted(problems), pending_items
 
-    复合命令仅在输出中出现可明确归属于门禁的阻断证据时计 confirmed，否则记 unknown；
-    截断输出若保留片段已含明确阻断证据则记 confirmed_from_partial_output，不含证据仍记 unknown（不判通过）。
+
+def _classify_native_gate_call(call: dict, call_index: int | None = None) -> dict:
+    """统一原生门禁判定单真源：输出 passed / confirmed / confirmed_from_partial_output / unknown，
+    并分开标注 pending_independent_review、阶段、对象与具体问题身份，供 native_blockers / gate 统计 / segment_metrics 共用。
+    """
+    kinds = _native_gate_kinds(call)
+    kind = kinds[0] if kinds else call.get("kind") or "harness"
+    req = _command_text(call["start"])
+    compound = _is_compound_command(req)
+    multi_gate = len(kinds) > 1
+    phase = _flag(req, "phase") or ("blueprint" if kind in ("blueprint_check", "design_prepare")
+                                    else ("change_unit" if kind == "change_unit_check" else None))
+    target_object = _flag(req, "feature") or _flag(req, "blueprint") or _flag(req, "change-unit")
+    raw_out = _output_text(call["end"]) if call["end"] is not None else ""
+    exits = [int(m.group(1)) for m in EXIT_CODE_RE.finditer(raw_out)]
+    exit_code = exits[-1] if exits else None
+    tool_status = str((call["end"] or {}).get("tool_status") or "")
+    check_ids = sorted({m.group(3) for m in CHECK_LINE_RE.finditer(raw_out) if m.group(1) == "FAIL"})
+    verdicts = HARNESS_SUMMARY_VERDICT_RE.findall(raw_out)
+    blockers = [int(x) for x in HARNESS_SUMMARY_BLOCKER_RE.findall(raw_out)]
+    banner_fail_counts = [int(x) for x in HARNESS_FAIL_BANNER_RE.findall(raw_out)]
+    has_pass_banner = bool(HARNESS_PASS_BANNER_RE.search(raw_out))
+    closure_statuses = HARNESS_CLOSURE_STATUS_RE.findall(raw_out)
+    next_actions = HARNESS_NEXT_ACTION_RE.findall(raw_out)
+    problems, pending_items = _extract_native_problems(raw_out, check_ids)
+    pending_independent_review = bool(
+        pending_items
+        or any(a.startswith("run_verifier") for a in next_actions)
+        or bool(PENDING_VERIFIER_RE.search(raw_out))
+    )
+    if phase is None and pending_items:
+        phase = pending_items[0]["phase"]
+
+    base = {
+        "call_index": call_index,
+        "tool_call_id": call["start"].get("tool_call_id"),
+        "kind": kind,
+        "kinds": kinds,
+        "phase": phase,
+        "target_object": target_object,
+        "compound": compound,
+        "multi_gate_compound": multi_gate,
+        "exit_code": exit_code,
+        "check_ids": check_ids,
+        "problems": problems,
+        "pending_independent_review": pending_independent_review,
+        "pending_items": pending_items,
+        "closure_status": closure_statuses[-1] if closure_statuses else None,
+        "next_action": next_actions[-1] if next_actions else None,
+    }
+
+    if call["end"] is None or call["conflict"]:
+        return {**base, "status": "unknown", "reason": "missing_or_conflicting_result"}
+    if BACKGROUND_TIMEOUT_RE.search(raw_out):
+        return {**base, "status": "unknown", "reason": "shell_background_timeout"}
+
+    has_fail_verdict = ("FAIL" in verdicts) or any(b > 0 for b in blockers) or bool(banner_fail_counts)
+    has_structured_blocker = bool(STRUCTURED_BLOCKER_RE.search(raw_out)) or bool(problems)
+    has_explicit_pass = (
+        (("PASS" in verdicts) and not any(b > 0 for b in blockers) and "FAIL" not in verdicts)
+        or (has_pass_banner and not has_fail_verdict)
+    )
+    nonzero = (exit_code is not None and exit_code != 0) or (tool_status not in SUCCESS_STATUSES)
+
+    # 明确原生阻断证据（优先于单次普通报错；若同命令串了多个不同门禁且没有门禁专属 FAIL/结构化签名，仍归 unknown）
+    if has_fail_verdict or has_structured_blocker:
+        return {
+            **base,
+            "status": "confirmed_from_partial_output" if call["shortened"] else "confirmed",
+            "reason": "native_blocker_evidence",
+        }
+    # 明确原生通过（含 blocker_count=0 且 NEXT 仍有独核待闭的情形：通过与待独核分别记录，不误判阻断）
+    if has_explicit_pass and not nonzero:
+        return {
+            **base,
+            "status": "passed",
+            "reason": "native_pass_pending_independent_review" if pending_independent_review else "native_pass",
+        }
+    # 单命令普通 Error / 非零退出（仅在非复合、非截断时可归因给当前门禁）
+    if not compound and not call["shortened"] and (nonzero or bool(SINGLE_CMD_ERROR_RE.search(raw_out))):
+        return {
+            **base,
+            "status": "confirmed",
+            "reason": "nonzero_single_gate_exit",
+        }
+    # 复合命令含非零退出，或截断且无明确通过/阻断签名 -> unknown
+    if nonzero and compound:
+        return {**base, "status": "unknown", "reason": "compound_nonzero_unattributed"}
+    if call["shortened"]:
+        return {**base, "status": "unknown", "reason": "truncated_without_blocker_signature"}
+    if multi_gate:
+        return {**base, "status": "unknown", "reason": "multi_gate_unattributed"}
+    return {
+        **base,
+        "status": "passed",
+        "reason": "native_pass_pending_independent_review" if pending_independent_review else "completed_without_blocker",
+    }
+
+
+def _analyze_native_blockers(calls: list[dict]) -> dict:
+    """按统一原生判定汇总所有原生门禁调用：分列 confirmed / passed(+pending_independent_review) / unknown，
+    并按 (phase, target_object, problem) 追踪同一具体问题是否解决后重开。
     """
     items: list[dict] = []
     by_kind: Counter[str] = Counter()
+    passed_count = 0
+    pending_review_count = 0
     unknown_count = 0
+    # 按 (phase, target_object, problem) 追踪重开
+    problem_state: dict[tuple[str, str, str], dict] = {}
+
     for idx, call in enumerate(calls):
-        kind = _native_gate_kind(call)
-        if kind is None:
+        if _native_gate_kind(call) is None:
             continue
-        req = _request_text(call["start"])
-        compound = _is_compound_command(req)
-        raw_out = _output_text(call["end"]) if call["end"] is not None else ""
-        exits = [int(m.group(1)) for m in EXIT_CODE_RE.finditer(raw_out)]
-        exit_code = exits[-1] if exits else None
-        tool_status = str((call["end"] or {}).get("tool_status") or "")
-        check_ids = sorted({m.group(3) for m in CHECK_LINE_RE.finditer(raw_out) if m.group(1) == "FAIL"})
-        verdicts = HARNESS_SUMMARY_VERDICT_RE.findall(raw_out)
-        blockers = [int(x) for x in HARNESS_SUMMARY_BLOCKER_RE.findall(raw_out)]
-        structured = bool(STRUCTURED_BLOCKER_RE.search(raw_out))
-        has_native_error = bool(re.search(r"(?m)^Error:\s+\S|ComponentBlueprintResolutionError|component_blueprint_identity_mismatch", raw_out))
-        attributable = bool(
-            check_ids
-            or ("FAIL" in verdicts)
-            or any(b > 0 for b in blockers)
-            or structured
-            or has_native_error
-        )
-        nonzero = (exit_code is not None and exit_code != 0) or (tool_status not in SUCCESS_STATUSES and call["end"] is not None)
-        if call["end"] is None or call["conflict"]:
+        verdict = _classify_native_gate_call(call, idx)
+        items.append(verdict)
+        st = verdict["status"]
+        phase_key = verdict["phase"] or "unknown_phase"
+        obj_key = verdict["target_object"] or "unknown_object"
+        if st in ("confirmed", "confirmed_from_partial_output"):
+            by_kind[verdict["kind"]] += 1
+            for prob in verdict["problems"] or [verdict["reason"]]:
+                pkey = (phase_key, obj_key, prob)
+                rec = problem_state.get(pkey)
+                if rec is None:
+                    problem_state[pkey] = {
+                        "phase": phase_key,
+                        "target_object": obj_key,
+                        "problem": prob,
+                        "first_call_index": idx,
+                        "last_call_index": idx,
+                        "occurrences": 1,
+                        "resolved_before_reopen": False,
+                        "reopened": False,
+                        "currently_open": True,
+                    }
+                else:
+                    rec["occurrences"] += 1
+                    rec["last_call_index"] = idx
+                    if not rec["currently_open"]:
+                        rec["reopened"] = True
+                        rec["resolved_before_reopen"] = True
+                    rec["currently_open"] = True
+        elif st == "passed":
+            passed_count += 1
+            if verdict["pending_independent_review"]:
+                pending_review_count += 1
+            # 同一 (phase, target_object) 通过且未报该问题 -> 标记为已解决
+            for (pk, ok, _prob), rec in problem_state.items():
+                if pk == phase_key and ok == obj_key and rec["currently_open"]:
+                    rec["currently_open"] = False
+                    rec["resolved_at_call_index"] = idx
+        else:
             unknown_count += 1
-            items.append({"call_index": idx, "tool_call_id": call["start"].get("tool_call_id"), "kind": kind,
-                          "status": "unknown", "compound": compound, "exit_code": exit_code, "check_ids": [],
-                          "reason": "missing_or_conflicting_result"})
-            continue
-        if attributable:
-            by_kind[kind] += 1
-            items.append({
-                "call_index": idx, "tool_call_id": call["start"].get("tool_call_id"), "kind": kind,
-                "status": "confirmed_from_partial_output" if call["shortened"] else "confirmed",
-                "compound": compound, "exit_code": exit_code, "check_ids": check_ids,
-                "reason": "native_blocker_evidence",
-            })
-        elif nonzero and not compound and not call["shortened"]:
-            by_kind[kind] += 1
-            items.append({
-                "call_index": idx, "tool_call_id": call["start"].get("tool_call_id"), "kind": kind,
-                "status": "confirmed", "compound": False, "exit_code": exit_code, "check_ids": [],
-                "reason": "nonzero_single_gate_exit",
-            })
-        elif nonzero or call["shortened"]:
-            unknown_count += 1
-            items.append({
-                "call_index": idx, "tool_call_id": call["start"].get("tool_call_id"), "kind": kind,
-                "status": "unknown", "compound": compound, "exit_code": exit_code, "check_ids": [],
-                "reason": "compound_nonzero_unattributed" if (nonzero and compound) else "truncated_without_blocker_signature",
-            })
+
+    reopened_items = [r for r in problem_state.values() if r["reopened"]]
+    unresolved_items = [r for r in problem_state.values() if r["currently_open"]]
     return {
         "confirmed_count": sum(by_kind.values()),
+        "passed_count": passed_count,
+        "pending_independent_review_count": pending_review_count,
         "unknown_count": unknown_count,
         "by_kind": dict(by_kind),
         "items": items,
+        "reopen_tracking": {
+            "tracked_problems": len(problem_state),
+            "reopened_count": len(reopened_items),
+            "unresolved_count": len(unresolved_items),
+            "reopened_items": reopened_items,
+            "problems": list(problem_state.values()),
+        },
     }
 
 
 def _gate_failed(call: dict, output: str) -> bool:
-    """一次有结果的门禁调用没过：harness 输出里有 FAIL 行 / HARNESS_SUMMARY FAIL / 非零单命令退出码，审查结论是 fail / report_invalid，登记、成文检查或交付门输出报未通过，
-    或命令本身以错误状态结束。"""
+    """一次有结果的门禁调用没过：harness 复用统一原生判定，其它门禁按各自结果契约判。"""
     if call["kind"] == "harness":
-        fails = (
-            any(m.group(1) == "FAIL" for m in CHECK_LINE_RE.finditer(output))
-            or ("FAIL" in HARNESS_SUMMARY_VERDICT_RE.findall(output))
-            or any(int(x) > 0 for x in HARNESS_SUMMARY_BLOCKER_RE.findall(output))
-            or bool(STRUCTURED_BLOCKER_RE.search(output))
-        )
-    elif call["kind"] == "review_check":
+        v = _classify_native_gate_call(call)
+        return v["status"] in ("confirmed", "confirmed_from_partial_output")
+    if call["kind"] == "review_check":
         fails = any(m.group(1) in {"fail", "report_invalid"} for m in REVIEW_RESULT_RE.finditer(output))
     else:
         fails = bool(REGISTER_FAIL_RE.search(output))
@@ -674,20 +823,36 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
     first = {"harness": None, "story_register": None}
     failing_since: dict[str, datetime] = {}
     rework_intervals: list[tuple[datetime, datetime]] = []
+    pending_independent_review_rounds = 0
     comparable = False  # 有没有可判的门禁/登记结果：没有时返修是未知，不是「没返修」
     for call in sorted(mine, key=lambda c: c["end_index"] if c["end_index"] is not None else c["start_index"]):
-        kind, output = call["kind"], _result(call)
-        if kind not in first or output is None:
+        kind = call["kind"]
+        if kind not in first:
             continue
-        comparable = True
-        ts = _ts(call["end"].get("timestamp"))
-        status = str(call["end"].get("tool_status") or "")
-        fails = (len({m.group(3) for m in CHECK_LINE_RE.finditer(output) if m.group(1) == "FAIL"})
-                 if kind == "harness" else len(REGISTER_FAIL_RE.findall(output)))
-        if first[kind] is None:
-            first[kind] = {"fail_count": fails, "status": status}
-        # 命令本身报错（error / failed / cancelled）也是没过，不因输出里没有 FAIL 行就当通过
-        passed = not fails and status in SUCCESS_STATUSES
+        if kind == "harness":
+            verdict = _classify_native_gate_call(call)
+            if verdict["status"] == "unknown":
+                continue
+            comparable = True
+            ts = _ts((call["end"] or {}).get("timestamp"))
+            status = str((call["end"] or {}).get("tool_status") or "")
+            passed = verdict["status"] == "passed"
+            if passed and verdict["pending_independent_review"]:
+                pending_independent_review_rounds += 1
+            fails = len(verdict["problems"])
+            if first[kind] is None:
+                first[kind] = {"fail_count": fails, "status": status}
+        else:
+            output = _result(call)
+            if output is None:
+                continue
+            comparable = True
+            ts = _ts(call["end"].get("timestamp"))
+            status = str(call["end"].get("tool_status") or "")
+            fails = len(REGISTER_FAIL_RE.findall(output))
+            if first[kind] is None:
+                first[kind] = {"fail_count": fails, "status": status}
+            passed = not fails and status in SUCCESS_STATUSES
         if not passed and kind not in failing_since and ts:
             failing_since[kind] = ts
         elif passed and kind in failing_since and ts:
@@ -705,6 +870,7 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
         "delegations_unresolved": sum(call["kind"] == "delegation" for call in mine),
         "first_harness": first["harness"],
         "first_story_register": first["story_register"],
+        "pending_independent_review_rounds": pending_independent_review_rounds,
         "rework_min": round(rework / 60, 1) if rework is not None else None,
     }
 
@@ -791,7 +957,13 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
 
     for call in sorted(calls, key=lambda c: c["end_index"] if c["end_index"] is not None else c["start_index"]):
         output = _result(call)
-        if call["kind"] in gate_fail_by_kind:
+        if call["kind"] == "harness":
+            verdict = _classify_native_gate_call(call)
+            if verdict["status"] == "unknown":
+                gate_unknown_by_kind["harness"] += 1
+            elif verdict["status"] in ("confirmed", "confirmed_from_partial_output"):
+                gate_fail_by_kind["harness"] += 1
+        elif call["kind"] in gate_fail_by_kind:
             if output is None:
                 gate_unknown_by_kind[call["kind"]] += 1
             elif _gate_failed(call, output):
