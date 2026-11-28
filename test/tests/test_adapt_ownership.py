@@ -1104,6 +1104,76 @@ class S08ScriptMigrationAndS09FeedbackThinEntry(AdaptCase):
         snap_after = sorted(p.relative_to(self.adapters).as_posix() for p in self.adapters.rglob("*"))
         self.assertEqual(snap_before, snap_after)
 
+    def test_s41_blocks_unresolved_dynamic_import_preserving_flat_scripts_until_owner_moves_group(self) -> None:
+        """S41：旧平铺脚本含无法静态确定的动态 import/require（如按环境变量选本地实现）时，写前退出 2、零写入、原入口依旧可调；
+        对接拥有者将完整脚本组移入 adapters/scripts/ 并移走旧平铺后，--apply 与 --check 通过且新入口可调。"""
+        scripts = self.adapters / "scripts"
+        if scripts.exists():
+            shutil.rmtree(scripts)
+        (self.adapters / "init-env.mjs").write_text("export default 42;\n", encoding="utf-8")
+        story_dyn = (
+            "const target = process.env.STORY_IMPL || './init-env.mjs';\n"
+            "const mod = await import(target);\n"
+            "console.log(mod.default);\n"
+        )
+        (self.adapters / "story.js").write_text(story_dyn, encoding="utf-8")
+        (self.adapters / "token.js").write_text("console.log('tok');\n", encoding="utf-8")
+        (self.adapters / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+        self.commit("s41 runtime-selected flat adapter")
+
+        # 1) 迁前实调输出 42
+        before = subprocess.run(["node", str(self.adapters / "story.js")], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual((0, "42"), (before.returncode, before.stdout.strip()))
+        bytes_before = {
+            p.relative_to(self.adapters).as_posix(): p.read_bytes()
+            for p in self.adapters.rglob("*") if p.is_file()
+        }
+
+        # 2) --apply 遇未决动态依赖：退出 2，指明入口与未决表达式，零字节写入，原入口仍可运行输出 42
+        blocked = self.adapt("--apply")
+        self.assertEqual(2, blocked.returncode, self.out(blocked))
+        self.assertIn("adapters/story.js", self.out(blocked))
+        self.assertIn("target", self.out(blocked))
+        self.assertIn("adapters/scripts/", self.out(blocked))
+        bytes_after = {
+            p.relative_to(self.adapters).as_posix(): p.read_bytes()
+            for p in self.adapters.rglob("*") if p.is_file()
+        }
+        self.assertEqual(bytes_before, bytes_after, "写前拦截却改动了旧平铺脚本组")
+        still_ok = subprocess.run(["node", str(self.adapters / "story.js")], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual((0, "42"), (still_ok.returncode, still_ok.stdout.strip()))
+
+        # 2b) 表达式型 import(env || './init-env.mjs') 与动态 require(name) 同样写前拦截、零写入
+        for label, body in (
+            ("expr_import", "const mod = await import(process.env.STORY_IMPL || './init-env.mjs'); console.log(mod.default);\n"),
+            ("tpl_expr_import", "const k = 'env'; const mod = await import(`./init-${k}.mjs`); console.log(mod.default);\n"),
+            ("dyn_require", "const p = './init-env.mjs'; console.log(require(p));\n"),
+        ):
+            with self.subTest(dynamic=label):
+                (self.adapters / "story.js").write_text(body, encoding="utf-8")
+                self.commit(f"s41 {label}")
+                b_pre = (self.adapters / "story.js").read_bytes()
+                r_blk = self.adapt("--apply")
+                self.assertEqual(2, r_blk.returncode, self.out(r_blk))
+                self.assertFalse(scripts.exists(), f"{label} 拦截前创建了 adapters/scripts/")
+                self.assertEqual(b_pre, (self.adapters / "story.js").read_bytes())
+
+        # 3) 对接拥有者将完整脚本组移入 adapters/scripts/ 并清理旧平铺后，--apply 与 --check 通过且新入口输出 42
+        scripts.mkdir(parents=True, exist_ok=True)
+        (scripts / "story.js").write_text(story_dyn, encoding="utf-8")
+        (scripts / "init-env.mjs").write_text("export default 42;\n", encoding="utf-8")
+        (scripts / "token.js").write_text("console.log('tok');\n", encoding="utf-8")
+        (scripts / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+        for old in ("story.js", "init-env.mjs", "token.js"):
+            (self.adapters / old).unlink(missing_ok=True)
+        self.commit("s41 owner moved full group to adapters/scripts")
+        ok = self.adapt("--apply")
+        self.assertEqual(0, ok.returncode, self.out(ok))
+        chk = self.adapt("--check")
+        self.assertEqual(0, chk.returncode, self.out(chk))
+        after = subprocess.run(["node", str(scripts / "story.js")], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual((0, "42"), (after.returncode, after.stdout.strip()))
+
 
 if __name__ == "__main__":
     unittest.main()

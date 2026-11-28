@@ -417,11 +417,11 @@ function adapterGap(ad = adaptersStatus()) {
 }
 
 let tsParser;
-/** 复用目标 framework/harness 的 TypeScript AST 解析器提取真实 JS/ESM 相对模块依赖（含模板插值 import()，忽略普通属性与注释）。 */
+/** 复用目标 framework/harness 的 TypeScript AST 解析器提取真实 JS/ESM 相对模块依赖与无法静态确定的动态引用。 */
 function relativeModuleSpecs(filePath, src) {
-  const ts = (tsParser ??= createRequire(join(TARGET, 'framework', 'harness', 'package.json'))('typescript')), specs = [];
-  const visit = n => { const s = (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) ? n.moduleSpecifier : (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))) ? n.arguments[0] : null; if (s && ts.isStringLiteralLike(s) && s.text.startsWith('.')) specs.push(s.text); ts.forEachChild(n, visit); };
-  return (visit(ts.createSourceFile(filePath, src, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS)), specs);
+  const ts = (tsParser ??= createRequire(join(TARGET, 'framework', 'harness', 'package.json'))('typescript')), sf = ts.createSourceFile(filePath, src, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS), specs = [], unresolved = [];
+  const visit = n => { const dyn = ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require')); const s = (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) ? n.moduleSpecifier : dyn ? n.arguments[0] : null; if (s && ts.isStringLiteralLike(s)) { if (s.text.startsWith('.')) specs.push(s.text); } else if (dyn) unresolved.push(s ? s.getText(sf).replace(/\s+/g, ' ').slice(0, 80) : '<empty>'); ts.forEachChild(n, visit); };
+  return (visit(sf), { specs, unresolved });
 }
 
 /** 仅收平铺 adapters/ 中有迁移依据的需求系统脚本组（入口及其本地相对依赖），不波及未知自有文件或 skills/。 */
@@ -430,8 +430,9 @@ function flatAdapterScripts(dir) {
   const add = r => { const n = r.replace(/\\/g, '/').replace(/^\.\//, ''); if (n && !n.startsWith('..') && !/^(?:scripts|skills|node_modules)\//.test(n) && !seen.has(n) && isFile(join(dir, ...n.split('/')))) { seen.add(n); q.push(n); } };
   KNOWN_ADAPTER_SCRIPTS.forEach(add);
   for (let cur; (cur = q.shift());) if (/\.[cm]?js$/i.test(cur)) {
-    let specs; try { specs = relativeModuleSpecs(cur, read(join(dir, ...cur.split('/')))); } catch (e) { badDeps.push(`${ADAPTERS}/${cur}（依赖解析器不可用：${e.message}）`); continue; }
-    for (const spec of specs) {
+    let parsed; try { parsed = relativeModuleSpecs(cur, read(join(dir, ...cur.split('/')))); } catch (e) { badDeps.push(`${ADAPTERS}/${cur}（依赖解析器不可用：${e.message}）`); continue; }
+    for (const u of parsed.unresolved) badDeps.push(`${ADAPTERS}/${cur} → ${u}（动态模块引用无法静态确定随迁归属，已保全原件；请由对接拥有者将完整脚本组移入 ${ADAPTER_SCRIPTS}/ 后再升级）`);
+    for (const spec of parsed.specs) {
       const hit = ['', '.js', '.mjs', '.cjs', '.json', '/index.js', '/index.mjs'].map(e => `${resolve(dirname(join(dir, ...cur.split('/'))), spec)}${e}`).find(isFile), r = hit ? rel(dir, hit) : null;
       if (r && !r.startsWith('..') && !/^(?:scripts|skills|node_modules)\//.test(r)) add(r);
       else badDeps.push(`${ADAPTERS}/${cur} → ${spec}（静态相对依赖无法随脚本组迁入 ${ADAPTER_SCRIPTS}/）`);
@@ -788,9 +789,9 @@ if (mode === '--apply' || mode === '--prepare-init') {
     die('请确认去留（归属业务则登记或移至自有目录，无用则删除）再升级。目标一个字节未写', 2);
   }
   if (adapterPlan.conflicts.length) {
-    console.error(`[adapt-scan] 停：对接层存在 ${adapterPlan.conflicts.length} 处同名内容冲突：`);
+    console.error(`[adapt-scan] 停：对接层迁移存在 ${adapterPlan.conflicts.length} 处冲突或未决依赖：`);
     adapterPlan.conflicts.forEach(c => console.error(`  ${c}`));
-    die('先确认保留哪一份再升级。目标一个字节未写', 2);
+    die('先解决冲突或由对接拥有者将完整脚本组移入 adapters/scripts/ 后再升级。目标一个字节未写', 2);
   }
   if (!prep && existsSync(join(TARGET, ...USAGE.record.split('/')))) {
     const u = await usageWriter(BASE_DIR, 'inspect');
