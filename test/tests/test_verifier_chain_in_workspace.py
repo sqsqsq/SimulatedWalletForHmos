@@ -409,6 +409,16 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
 
         scripts = []
         demo_prefix = DEMO.resolve().as_posix() + "/"
+        # 隔离 git worktree 中 REPO_ROOT 位于临时子路径，而 demo/.codex/hooks.json 记录的是主仓提交路径
+        common_git = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        common_demo_prefix = (
+            ((REPO_ROOT / common_git.stdout.strip()).resolve().parent / "demo").as_posix() + "/"
+            if common_git.returncode == 0 and common_git.stdout.strip()
+            else demo_prefix
+        )
         tpl_prefix = self.template.resolve().as_posix() + "/"
         for rel in HOOK_CONFIGS:
             with self.subTest(rel):
@@ -419,8 +429,9 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
                     self.assertNotIn(":\\", command, f"{rel} 还是写死的反斜杠机器路径：{command}")
                     arg = command.split(None, 1)[1].strip().strip('"')
                     if rel == ".codex/hooks.json":
-                        self.assertTrue(arg.startswith(demo_prefix), f"{rel} 未指向 demo 根：{command}")
-                        script = arg[len(demo_prefix):]
+                        matched_prefix = next((p for p in (demo_prefix, common_demo_prefix) if arg.startswith(p)), None)
+                        self.assertIsNotNone(matched_prefix, f"{rel} 未指向 demo 根：{command}")
+                        script = arg[len(matched_prefix):]
                         tpl_cmds = list(commands(json.loads((self.template / rel).read_text(encoding="utf-8"))))
                         self.assertTrue(any(tpl_prefix + script in c for c in tpl_cmds),
                                         f"template/{rel} 未改写为 template 根（仍回指 demo）：{tpl_cmds}")

@@ -813,8 +813,13 @@ def create_workspace_template(suite_root: Path, suite_id: str) -> tuple[Path, Pa
         old_root = DEMO_ROOT.resolve().as_posix()
         new_root = template.resolve().as_posix()
         raw_hooks = codex_hooks.read_text(encoding="utf-8")
-        if old_root in raw_hooks:
-            codex_hooks.write_bytes(raw_hooks.replace(old_root, new_root).encode("utf-8"))
+        rewritten = raw_hooks.replace(old_root, new_root) if old_root in raw_hooks else re.sub(
+            r'"[^"\r\n]+/demo/(framework/[^"\r\n]+)"',
+            lambda m: f'"{new_root}/{m.group(1)}"',
+            raw_hooks,
+        )
+        if rewritten != raw_hooks:
+            codex_hooks.write_bytes(rewritten.encode("utf-8"))
     framework = install_framework_under_test(template)
     installed = install_dev_source(template)
     if demo_check() != demo_head:
