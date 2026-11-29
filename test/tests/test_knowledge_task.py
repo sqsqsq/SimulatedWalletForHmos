@@ -752,11 +752,14 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
                 self.assertIn(f"`view:{view['view_id']}`（view）", proc.stdout)
         for relation in blueprint.get("relations") or []:
             self.assertIn(f"`relation:{relation['relation_id']}`（relation）", proc.stdout)
-        self.assertIn("你只读材料、逐项回复", proc.stdout)
+        full_sha = hashlib.sha256(canonical.read_bytes()).hexdigest()
+        self.assertIn("唯一 reply.md（UTF-8）并在最终回复原样返回同份全文", proc.stdout)
         dispatch = proc.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
         self.assertIn(f"`{base}/reply.md`", dispatch, "派审与留存没单列给主执行者")
+        self.assertIn(f"`{full_sha}`", dispatch, "派审与留存应绑定候选完整 SHA-256")
+        self.assertIn("本轮有效人答绑定", dispatch)
         duties = proc.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
-        self.assertIn("首次质询逐项对照有效需求、人答、最终设计与验收", duties, "核源动作只留了指针")
+        self.assertIn("首次质询先核本轮冻结候选、采用原件与最新有效人答", duties, "核源动作只留了指针")
         self.assertIn("共同验收逐条核", duties)
         self.assertIn("不能只凭全蓝图任意处出现同一 knowledge_ref", duties)
         self.assertIn("同一读者复核修订时", duties)

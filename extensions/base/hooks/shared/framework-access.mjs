@@ -247,12 +247,15 @@ function readQuestioningCandidate(projectRoot, blueprintId, declared) {
   }
   const task = path.join(path.dirname(abs), 'task.md');
   const reply = path.join(path.dirname(abs), 'reply.md');
+  let replySha = null;
   for (const [label, file] of [['任务 task.md', task], ['独立回复 reply.md', reply]]) {
-    let text = null;
-    try { text = fs.readFileSync(file, 'utf-8'); } catch { text = null; }
-    if (text === null || !text.trim()) {
+    let raw = null;
+    try { raw = fs.readFileSync(file); } catch { raw = null; }
+    if (raw === null || !raw.toString('utf-8').trim()) {
       problems.push(`质询候选同目录缺可读的${label}（${path.relative(root, file).split(path.sep).join('/')}）：`
         + '这一轮还没有可核的质询原件，按第 7 块补齐后再交反馈');
+    } else if (file === reply) {
+      replySha = crypto.createHash('sha256').update(raw).digest('hex');
     }
   }
   if (candidate && typeof candidate !== 'object') {
@@ -268,9 +271,10 @@ function readQuestioningCandidate(projectRoot, blueprintId, declared) {
     }
   }
   const info = {
-    round, candidate: rel,
+    round, candidate: rel, candidate_sha256: sha,
     task: path.relative(root, task).split(path.sep).join('/'),
     reply: path.relative(root, reply).split(path.sep).join('/'),
+    reply_sha256: replySha,
     revision: candidate && !Number.isNaN(Number(candidate.revision)) ? Number(candidate.revision) : null,
     blueprint_id: candidate ? String(candidate.blueprint_id ?? '') : null,
     component_id: candidate ? String(candidate.component_id ?? '') : null,

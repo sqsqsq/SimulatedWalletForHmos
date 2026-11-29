@@ -105,7 +105,9 @@ export function designStatPoints(design) {
   }
   if (!mine.length) return unresolved.length
     ? { state: 'unresolved', why: problems.join('；'), details: [], unresolved, elsewhere, problems }
-    : { state: 'missing', why: elsewhere.length ? `蓝图 ${design.blueprint.blueprint_id} 的埋点明细均归属其他施工单位（${elsewhere.map(d => d.id).join('、')}），本施工单位无埋点义务` : `蓝图 ${design.blueprint.blueprint_id} 没有落在本施工单位的埋点明细`, details: [], unresolved: [], elsewhere, problems: [] };
+    : { state: 'missing', why: elsewhere.length
+      ? `蓝图 ${design.blueprint.blueprint_id} 的埋点明细均归属其他施工单位或纯外部缺口（${elsewhere.map(d => d.id).join('、')}），本施工单位无端侧埋点义务`
+      : `蓝图 ${design.blueprint.blueprint_id} 没有落在本施工单位的埋点明细`, details: [], unresolved: [], elsewhere, problems: [] };
   return { state: mine.some(d => d.rows.length) ? 'ready' : 'empty', details: mine, unresolved, elsewhere, problems };
 }
 

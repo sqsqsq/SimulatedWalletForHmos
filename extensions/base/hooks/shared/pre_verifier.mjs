@@ -154,7 +154,8 @@ function statPointTable(projectRoot, feature, inputs) {
   if (tableless.length) rows.push('', '**并存的无统计点表明细（机械层未签通过，须独立审查核实归属与未决边界）**：', ...tableless.map(d => `- ${statDetailMeta(d)}：${cell(d.body) || '（正文为空）'}`));
   if (gapLines.length) rows.push('', '**埋点关联缺口（含负责方、解锁条件与影响）**：', ...gapLines);
   rows.push('', '并列的每一行按读者含 plan 的那一篇知识核：项目规则算得出的字段是不是具体值，'
-    + '那一篇要求的角色在契约里都有承载它的实体与方法。');
+    + '每条结果行是否写清责任方法（接口.方法）、何时算一次（尝试去重与迟到/跨日归属）、允许上报的隐私字段白名单（脱敏展示字段不自动可上报）、上报失败隔离、验证责任与有效验收编号，'
+    + '以及那一篇要求的角色在契约里是否都有承载它的实体与方法。');
   return rows;
 }
 
