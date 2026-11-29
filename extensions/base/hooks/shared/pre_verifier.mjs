@@ -27,7 +27,7 @@ import { knowledgeTask } from './knowledge-task.mjs';
 import { obligationsFromContracts } from './obligations.mjs';
 import { extensionRoot, featureRoot, readTextOrNull, relDisplay } from './paths.mjs';
 import { ensureMermaid } from '../../skills/story/scripts/core/story/figure-view.mjs';
-import { designStatPoints, formatGapDetail, planStatRows, planStatTableIssues, pointKey, statDelivery, statDetailMeta } from './stat-points.mjs';
+import { designStatPoints, externalGapLines, formatGapDetail, planStatRows, planStatTableIssues, pointKey, statDelivery, statDetailMeta } from './stat-points.mjs';
 import { COVERED_CHECKS, DETAIL_KEYS, inputRows, reviewInputs } from './review-inputs.mjs';
 import { overlayChecks, summaryStructure } from './verifier-report.mjs';
 
@@ -113,8 +113,13 @@ function statPointTable(projectRoot, feature, inputs) {
   const judged = featureKnowledge(projectRoot, feature, inputs.contracts);
   const design = designStatPoints(judged);
   const unresolvedHead = design.problems.length ? ['**埋点归属解析失败（阻塞，不能当作无埋点义务跳过）**：', ...design.problems.map(p => `- ${p}`), ''] : [];
-  if (design.state === 'none' || design.state === 'missing') return [...unresolvedHead, `${design.why}：埋点这一项按本阶段原有要求审，不另立缺口。`];
-  if (design.state === 'unresolved') return unresolvedHead.slice(0, -1);
+  if (design.state === 'none' || design.state === 'missing') {
+    const ext = externalGapLines(design.externalGaps);
+    return ext.length
+      ? [...unresolvedHead, `${design.why}：不派生本端上报方法或端侧埋点义务，须独立核对以下外部结算责任、解锁条件与边界：`, '', ...ext]
+      : [...unresolvedHead, `${design.why}：埋点这一项按本阶段原有要求审，不另立缺口。`];
+  }
+  if (design.state === 'unresolved') return [...unresolvedHead.slice(0, -1), ...(design.externalGaps?.length ? ['', ...externalGapLines(design.externalGaps)] : [])];
   if (design.state === 'empty') {
     return [...unresolvedHead,
       '**落在本施工单位的埋点明细无「统计点」表（机械层未签通过、未按词句豁免，须独立审查核实适用性）**：核本端观察什么、谁能结算、哪些部分尚未定——若确属外部结算且本端无上报动作，核归属方、条件与未决边界是否与蓝图一致；若本端实际须上报而漏写点位表，判 FAIL 并指回设计负责方补齐。',
@@ -153,6 +158,7 @@ function statPointTable(projectRoot, feature, inputs) {
   }
   if (tableless.length) rows.push('', '**并存的无统计点表明细（机械层未签通过，须独立审查核实归属与未决边界）**：', ...tableless.map(d => `- ${statDetailMeta(d)}：${cell(d.body) || '（正文为空）'}`));
   if (gapLines.length) rows.push('', '**埋点关联缺口（含负责方、解锁条件与影响）**：', ...gapLines);
+  if (design.externalGaps?.length) rows.push('', ...externalGapLines(design.externalGaps));
   rows.push('', '并列的每一行按读者含 plan 的那一篇知识核：项目规则算得出的字段是不是具体值，'
     + '每条结果行是否写清责任方法（接口.方法）、何时算一次（尝试去重与迟到/跨日归属）、允许上报的隐私字段白名单（脱敏展示字段不自动可上报）、上报失败隔离、验证责任与有效验收编号，'
     + '以及那一篇要求的角色在契约里是否都有承载它的实体与方法。');

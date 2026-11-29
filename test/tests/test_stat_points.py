@@ -378,6 +378,69 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         for needle in ("contract:ghost-bad", "analytics-team", "确认月报结算归属方", "暂不新增客户端点位", "外部月报", "提交转化"):
             self.assertIn(needle, delivered)
 
+    def test_s16_r1_pure_external_gap_and_four_groups_reach_author_and_pre_verifier(self) -> None:
+        """S16 R1：纯外部 gap 结算责任与解锁条件进入作者 statDelivery 与 Plan pre_verifier 实际载体，
+        且不派生虚构端侧方法；同时校验他方独有、本责+纯外部并存、合法+无效混合四组。"""
+        gaps_cfg = {"gaps": [{"gap_id": "cloud", "owner": "数据组", "unlock_condition": "补齐云端终态回执", "impact": "端侧仅展示状态、不上报终态指标"}]}
+        pure_ext = design([{"id": "detail-cloud-settle", "kind": "event", "title": "云端终态转化",
+                            "body": "分子：云端终态成功关系数；分母：已发起关系数；按关系标识去重、跨日按终态归属；数据组结算。",
+                            "evidence_refs": ["gap:cloud"]}], scope=["view:runtime/flow:book-borrow"])
+        pure_ext["blueprint"]["decisions_and_gaps"] = gaps_cfg
+        pure_ext["addresses"] = ["view:runtime/flow:book-borrow", "gap:cloud"]
+
+        # 1) 纯外部 gap：designStatPoints 独立归入 externalGaps，statDelivery 保留负责方与解锁条件且明确不派生端侧义务
+        r_ext = run("(() => { design.addresses = new Set(design.addresses); return m.designStatPoints(design); })()", pure_ext)
+        self.assertEqual("missing", r_ext["state"])
+        self.assertEqual(["detail-cloud-settle"], [x["id"] for x in r_ext["externalGaps"]])
+        self.assertEqual([], r_ext["elsewhere"])
+        d_ext = "\n".join(run("(() => { design.addresses = new Set(design.addresses); return m.statDelivery(design, null, null); })()", pure_ext))
+        for needle in ("gap:cloud", "数据组", "补齐云端终态回执", "不派生本施工单位上报方法或端侧埋点义务", "按关系标识去重"):
+            self.assertIn(needle, d_ext)
+
+        # 2) 他方独有：statDelivery 返回空（不混淆为纯外部 gap）
+        other_only = design([detail(refs=("view:runtime/flow:other-cu",))], scope=["view:runtime/flow:book-borrow"])
+        other_only["addresses"] = ["view:runtime/flow:book-borrow", "view:runtime/flow:other-cu"]
+        r_other = run("(() => { design.addresses = new Set(design.addresses); return m.designStatPoints(design); })()", other_only)
+        self.assertEqual([], r_other["externalGaps"])
+        self.assertEqual(1, len(r_other["elsewhere"]))
+        self.assertEqual([], run("(() => { design.addresses = new Set(design.addresses); return m.statDelivery(design, null, null); })()", other_only))
+
+        # 3) 本责与纯外部并存：statDelivery 同时交付本端点位与纯外部 gap 结算责任
+        coexist = design([
+            detail(refs=("view:runtime/flow:book-borrow",)),
+            {"id": "detail-cloud-settle", "kind": "event", "title": "云端终态转化",
+             "body": "两次尝试去重、迟到跨日按终态归属；数据组结算。", "evidence_refs": ["gap:cloud"]},
+        ], scope=["view:runtime/flow:book-borrow"])
+        coexist["blueprint"]["decisions_and_gaps"] = gaps_cfg
+        coexist["addresses"] = ["view:runtime/flow:book-borrow", "gap:cloud"]
+        d_co = "\n".join(run("(() => { design.addresses = new Set(design.addresses); return m.statDelivery(design, null, null); })()", coexist))
+        for needle in ("开票流程 / 提交", "gap:cloud", "数据组", "补齐云端终态回执", "两次尝试去重"):
+            self.assertIn(needle, d_co)
+
+        # 4) 合法地址加无效地址：依然报 unresolved/problems，不被掩盖
+        bad_mix = design([{"id": "detail-mix", "kind": "event", "title": "混合坏地址",
+                           "body": "定义。\n\n| 统计点 | 动作 |\n|---|---|\n| 点击 | 触发 |",
+                           "evidence_refs": ["gap:cloud", "contract:not-exist"]}], scope=["view:runtime/flow:book-borrow"])
+        bad_mix["blueprint"]["decisions_and_gaps"] = gaps_cfg
+        bad_mix["addresses"] = ["view:runtime/flow:book-borrow", "gap:cloud"]
+        r_bad = run("(() => { design.addresses = new Set(design.addresses); return m.designStatPoints(design); })()", bad_mix)
+        self.assertEqual("unresolved", r_bad["state"])
+        self.assertTrue(any("contract:not-exist" in p for p in r_bad["problems"]), r_bad["problems"])
+
+        # 5) 核实 pre_verifier.mjs 在纯外部与并存两种状态都复用 externalGapLines 透出数据组与解锁条件
+        pv_file = DEV_EXT / "base" / "hooks" / "shared" / "pre_verifier.mjs"
+        pv_check = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             f"import * as sp from {json.dumps(MODULE)};"
+             f"import fs from 'fs'; const src = fs.readFileSync({json.dumps(str(pv_file))}, 'utf8');"
+             f"console.log(JSON.stringify({{usesHelper: src.includes('externalGapLines(design.externalGaps)'), lines: sp.externalGapLines([{json.dumps(r_ext['externalGaps'][0], ensure_ascii=False)}])}}));"],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        pv_out = json.loads(pv_check.stdout)
+        self.assertTrue(pv_out["usesHelper"])
+        self.assertIn("数据组", "\n".join(pv_out["lines"]))
+        self.assertIn("补齐云端终态回执", "\n".join(pv_out["lines"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -361,8 +361,9 @@ class TheRequestChainFromANewlyAcceptedUnit(unittest.TestCase):
                 self.assertEqual(0, proc.returncode, proc.stdout[-1500:] + proc.stderr[-800:])
                 self.assertEqual(expected[phase], last_json(proc.stdout)["phase_chain"])
         method = (DEV_STORY_BUILD.parents[2] / "phases" / "design.md").read_text(encoding="utf-8").split("## 六、", 1)[1]
-        for row in ("| 只要 Spec | 第 1—4 步 | `spec` |", "| 只要 Plan | 第 1—4 步 | `plan` |",
-                    "| 实现方案（到 Plan） | 第 1—4 步 | `spec,plan` |", "原生要求的阶段超出本次授权时，停下照实说明"):
+        for row in ("| 只要 Spec | 第 1—4 步 | `spec`", "| 只要 Plan | 第 1—4 步 | `plan`",
+                    "| 实现方案（到 Plan） | 第 1—4 步 | `spec,plan` 且显式带 `--requested-results plan.md` |",
+                    "原生要求的阶段超出本次授权时，停下照实说明"):
             self.assertIn(row, method)
 
     def test_one_request_declares_the_chain_and_reuses_the_satisfied_spec(self) -> None:

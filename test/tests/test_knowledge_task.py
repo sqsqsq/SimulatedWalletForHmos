@@ -1602,5 +1602,207 @@ class S06AndS08ScopedKnowledgeAndContinuation(unittest.TestCase):
         self.assertNotIn("需求级公共依据（不适用或拒绝", coding_task.stdout)
 
 
+class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
+    """2.0.8 S16 R1 & R2：
+    - R1：纯外部 gap 与本责+外部并存时，实际 Plan 作者（knowledge-task.mjs）与 Plan 独审（pre_verifier.mjs）
+      均真实收到结算负责方、解锁条件与不派生端侧义务边界；
+    - R2：质询缺件、截短保存件、v3 人答替代旧 v2、候选变更使旧同名 PASS 失效的真实入口分流。
+    """
+
+    def test_r1_real_plan_author_and_pre_verifier_receive_pure_external_gap_and_coexistence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_project(root=Path(tmp) / "p")
+            bp_path = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
+            bp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+            sample_prov = dict(bp["decisions_and_gaps"]["decisions"][0]["provenance"])
+            bp.setdefault("decisions_and_gaps", {}).setdefault("gaps", []).append({
+                "gap_id": "cloud-settle",
+                "description": "云端终态关系结算口径",
+                "status": "open_decision",
+                "owner": "数据组",
+                "needed_by": "release",
+                "unlock_condition": "补齐云端终态回执与跨日归属规则",
+                "impact": "端侧不上报终态转化率，仅保留触发事实",
+                "provenance": sample_prov,
+            })
+            # 1) 纯外部 gap：原事件明细替换为仅挂 gap:cloud-settle
+            bp["story_details"] = [{
+                "id": "detail-cloud-settle",
+                "kind": "event",
+                "title": "云端终态转化",
+                "body": "分子：云端终态成功关系数；分母：发起关系数；两次尝试按同一关系去重、跨日按终态日期归属；由数据组结算。",
+                "evidence_refs": ["gap:cloud-settle"],
+            }]
+            bp_path.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            cu_yaml = root / "doc/features" / BLUEPRINT / "balance-refresh/change-unit.yaml"
+            def sync_bp_and_cu() -> None:
+                # 用原生 refreshBlueprintFingerprints 重算 source_fingerprint 并同步到蓝图与 CU 全量引用
+                old_fp = yaml.safe_load(cu_yaml.read_text(encoding="utf-8"))["component_blueprint_ref"]["source_fingerprint"]
+                old_sha = yaml.safe_load(cu_yaml.read_text(encoding="utf-8"))["component_blueprint_ref"]["artifact_sha256"]
+                fp_cmd = subprocess.run(
+                    ["node", "-e",
+                     "const ts=require('ts-node'); ts.register({transpileOnly:true});"
+                     "const fs=require('fs'), y=require('yaml');"
+                     "const u=require('./scripts/utils/design-repair-unattended');"
+                     "const bp=y.parse(fs.readFileSync(process.argv[1],'utf8'));"
+                     "u.refreshBlueprintFingerprints(bp);"
+                     "fs.writeFileSync(process.argv[1], y.stringify(bp), 'utf8');"
+                     "console.log(bp.source_fingerprint);",
+                     str(bp_path)],
+                    cwd=str(root / "framework/harness"),
+                    capture_output=True, text=True, encoding="utf-8", timeout=60,
+                )
+                self.assertEqual(0, fp_cmd.returncode, fp_cmd.stdout + fp_cmd.stderr)
+                new_fp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))["source_fingerprint"]
+                new_sha = "sha256:" + hashlib.sha256(bp_path.read_bytes()).hexdigest()
+                cu_txt = cu_yaml.read_text(encoding="utf-8").replace(old_fp, new_fp).replace(old_sha, new_sha)
+                cu_yaml.write_text(cu_txt, encoding="utf-8")
+            sync_bp_and_cu()
+            # 冻结原生 Plan 执行范围（与真实消费链完全一致）
+            req_file = f"doc/requirements/{BLUEPRINT}.md"
+            for cmd in (
+                ["npx", "ts-node", "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                 "--feature", CU, "--prepare-scope", "--completion-target", "request",
+                 "--requested-phases", "spec,plan", "--requested-results", "plan.md", "--requirement-file", req_file],
+                ["npx", "ts-node", "scripts/prepare-blueprint-design.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                 "--feature", CU, "--phase", "plan"],
+                ["npx", "ts-node", "harness-runner.ts", "--project-root", str(root), "--feature", CU, "--phase", "plan"],
+            ):
+                subprocess.run(cmd, cwd=str(root / "framework/harness"), capture_output=True, text=True, encoding="utf-8",
+                               shell=(sys.platform == "win32"), timeout=120)
+
+            author_proc = subprocess.run(
+                ["node", str(root / "doc/extensions/base/hooks/shared/knowledge-task.mjs"),
+                 "--project-root", str(root), "--feature", CU, "--action", "plan", "--audience", "author"],
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(0, author_proc.returncode, author_proc.stderr)
+            for needle in ("gap:cloud-settle", "数据组", "补齐云端终态回执", "不派生本施工单位上报方法或端侧埋点义务"):
+                self.assertIn(needle, author_proc.stdout)
+
+            pv_uri = (root / "doc/extensions/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
+            def run_pre_verifier() -> str:
+                p = subprocess.run(
+                    ["node", "--input-type=module", "-e",
+                     f"import pv from {json.dumps(pv_uri)};"
+                     "const res = await pv({ projectRoot: process.argv[1], feature: process.argv[2], phase: 'plan', "
+                     "requiredChecks: [{ id: 'knowledge_applied' }] });"
+                     "process.stdout.write((res.promptFragments || []).join('\\n'));",
+                     str(root), CU],
+                    capture_output=True, text=True, encoding="utf-8", timeout=120,
+                )
+                self.assertEqual(0, p.returncode, p.stderr)
+                return p.stdout
+
+            pv_out = run_pre_verifier()
+            for needle in ("gap:cloud-settle", "数据组", "补齐云端终态回执", "不派生本端上报方法或端侧埋点义务"):
+                self.assertIn(needle, pv_out)
+
+            # 2) 本责点位 + 纯外部 gap 并存：Plan 独审同时给出逐点表与外部结算缺口
+            first_view = f"view:{bp['design_views'][0]['view_id']}"
+            bp["story_details"].append({
+                "id": "detail-client-trigger",
+                "kind": "event",
+                "title": "端侧发起记录",
+                "body": "记录端侧发起动作（两次重试按同一请求去重）。\n\n| 统计点 | 时机 | 口径 |\n|---|---|---|\n| 发起动作 | 点击提交 | 仅脱敏摘要 |",
+                "evidence_refs": [first_view],
+            })
+            bp_path.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            sync_bp_and_cu()
+            pv_mix = run_pre_verifier()
+            for needle in ("发起动作", "gap:cloud-settle", "数据组", "补齐云端终态回执"):
+                self.assertIn(needle, pv_mix)
+
+    def test_r2_questioning_missing_truncated_v3_answer_and_candidate_drift_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_project(root=Path(tmp) / "p")
+            flow_py = root / "doc/extensions/base/skills/story/scripts/core/story_flow.py"
+            def run_flow(*args: str) -> dict:
+                p = subprocess.run([sys.executable, str(flow_py), *args, "--feature", BLUEPRINT, "--project-root", str(root)],
+                                   capture_output=True, text=True, encoding="utf-8", timeout=60)
+                self.assertEqual(0, p.returncode, p.stdout + p.stderr)
+                return json.loads(p.stdout) if p.stdout.strip().startswith("{") else {}
+            feat_dir = root / "doc/features" / BLUEPRINT
+            (feat_dir / "SR").mkdir(parents=True, exist_ok=True)
+            (feat_dir / "SR/design.md").write_text("# SR\n车钥匙分享接口说明。\n", encoding="utf-8")
+            run_flow("init")
+            run_flow("round")
+            src_dir = feat_dir / "AR/story-src"
+            design_fixture.write_gaps(src_dir)
+            design_fixture.answer(run_flow, "material_scope", "2")
+            # 更新一轮人答（v2 替代 v1），核 questioning 只绑当轮最新有效人答而不绑旧 v1
+            run_flow("update", "--action", "inputs")
+            design_fixture.write_gaps(src_dir, why="夹具：第二轮更新材料齐了")
+            design_fixture.answer(run_flow, "material_scope", "2")
+            mats = json.loads((src_dir / "materials.json").read_text(encoding="utf-8"))
+            ans_src = next(s for s in mats.get("sources") or [] if s.get("kind") == "answer")
+            latest_ver = ans_src["versions"][-1]["version"]
+            latest_file = next(f for f in mats.get("files") or [] if f.get("source_id") == ans_src["source_id"] and f.get("version") == latest_ver)
+            latest_sha = str(latest_file["sha256"]).removeprefix("sha256:")
+
+            task_proc = subprocess.run(
+                ["node", str(root / "doc/extensions/base/hooks/shared/knowledge-task.mjs"),
+                 "--project-root", str(root), "--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer"],
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(0, task_proc.returncode, task_proc.stderr)
+            self.assertIn(latest_file["path"], task_proc.stdout)
+            self.assertIn(latest_sha[:12], task_proc.stdout)
+            dispatch_block = task_proc.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
+            self.assertIn(latest_file["path"], dispatch_block)
+            self.assertNotIn("v1.md", dispatch_block)
+
+            canonical = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
+            cand_sha_1 = hashlib.sha256(canonical.read_bytes()).hexdigest()
+            q_dir = root / "doc/features" / BLUEPRINT / "blueprint/questioning" / cand_sha_1[:16]
+            q_dir.mkdir(parents=True, exist_ok=True)
+            cand_rel = f"doc/features/{BLUEPRINT}/blueprint/questioning/{cand_sha_1[:16]}/candidate.yaml"
+            (q_dir / "candidate.yaml").write_bytes(canonical.read_bytes())
+            (q_dir / "task.md").write_text(task_proc.stdout, encoding="utf-8")
+            reply_file = q_dir / "reply.md"
+            reply_file.unlink(missing_ok=True)
+
+            fa_script = root / "doc/extensions/base/hooks/shared/framework-access.mjs"
+            fb_doc = json.dumps({"artifact": "blueprint-review-feedback@1", "blueprint_id": BLUEPRINT, "items": []})
+            def check_feedback(c_rel: str) -> dict:
+                p = subprocess.run(
+                    ["node", str(fa_script), "--project-root", str(root), "--action", "feedback",
+                     "--blueprint", BLUEPRINT, "--questioning-candidate", c_rel],
+                    input=fb_doc, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                )
+                return json.loads(p.stdout)
+
+            # 1) 缺回件：feedback 校验直接报 questioning_candidate_invalid（不放行缺件）
+            missing = check_feedback(cand_rel)
+            self.assertEqual("invalid", missing["status"], missing)
+            self.assertTrue(any(i.get("code") == "questioning_candidate_invalid" for i in missing.get("issues") or []), missing)
+
+            # 2) 截短保存件 vs 完整 final：questioning.reply_sha256 严格区分字节，发现截短不一致
+            full_final = "## 独立质询结论\nVERDICT: PASS\n" + ("逐项核验明细。\n" * 60)
+            truncated_saved = full_final[:180]
+            reply_file.write_bytes(truncated_saved.encode("utf-8"))
+            got_short = check_feedback(cand_rel)
+            q_short = got_short.get("questioning") or {}
+            self.assertEqual(cand_sha_1, q_short.get("candidate_sha256"))
+            self.assertEqual(hashlib.sha256(truncated_saved.encode("utf-8")).hexdigest(), q_short.get("reply_sha256"))
+            self.assertNotEqual(hashlib.sha256(full_final.encode("utf-8")).hexdigest(), q_short.get("reply_sha256"))
+
+            # 写入完整 final 后逐字节一致
+            reply_file.write_bytes(full_final.encode("utf-8"))
+            got_full = check_feedback(cand_rel)
+            q_full = got_full.get("questioning") or {}
+            self.assertEqual(hashlib.sha256(full_final.encode("utf-8")).hexdigest(), q_full.get("reply_sha256"))
+
+            # 3) 候选变更后旧同名 PASS 失效：旧 candidate_sha256 不等于新候选摘要，且新候选轮次无 reply.md、旧 feedback 被原生拒收
+            canonical.write_text(canonical.read_text(encoding="utf-8").replace("revision: 4", "revision: 5", 1) + "\n# rev5\n", encoding="utf-8")
+            cand_sha_2 = hashlib.sha256(canonical.read_bytes()).hexdigest()
+            self.assertNotEqual(cand_sha_1, cand_sha_2)
+            stale_pass = check_feedback(cand_rel)
+            self.assertEqual("invalid", stale_pass["status"], stale_pass)
+            self.assertNotEqual(cand_sha_2, (stale_pass.get("questioning") or {}).get("candidate_sha256"))
+            self.assertTrue(any(i.get("id") == "review_feedback_stale_source_revision" for i in stale_pass.get("issues") or []), stale_pass)
+            self.assertFalse((root / "doc/features" / BLUEPRINT / "blueprint/questioning" / cand_sha_2[:16] / "reply.md").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
