@@ -2,7 +2,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import minimist from 'minimist';
-import { execFileSync } from 'child_process';
 import {
   ComponentBlueprintResolutionError, BLUEPRINT_SCHEMA, asRecord, asRecords, type BlueprintRecord,
 } from './utils/component-blueprint-model';
@@ -13,7 +12,7 @@ import {
 } from './utils/component-blueprint-path';
 import { validateComponentBlueprint, isSmallBlueprintRequest, type ComponentBlueprintValidationContext } from './utils/component-blueprint-validator';
 import { profileHasDesignLens } from './utils/blueprint-provider-boundary';
-import { prepareDesignRequest, bindDesignRequestBlueprint, createDesignPreparationWrite, readDesignGoalOrigin, requestTestingScope, type DesignPreparationWrite } from './utils/automatic-request';
+import { prepareDesignRequest, bindDesignRequestBlueprint, createDesignPreparationWrite, readDesignGoalOrigin, requestTestingScope, RequestDesignReviewRequired, type DesignPreparationWrite } from './utils/automatic-request';
 import { enumerateCanonicalChangeUnitIds } from './utils/change-unit-path';
 import { currentScopeItems } from './utils/blueprint-requirement-traceability';
 import { loadEventsJsonlStrict } from './utils/goal-runner-phase';
@@ -24,7 +23,7 @@ import { renderBlueprintReviewMarkdown } from './utils/blueprint-review-projecti
 import { selectBlueprintRequestContent } from './utils/blueprint-skill-projection';
 import type { AcceptanceSpec } from './utils/types';
 import { loadFrameworkConfig } from '../config';
-import { assembleKnowledge, renderKnowledge } from './utils/knowledge-context';
+import { prepareDesignExtensions, renderDesignExtensionPreparation } from './utils/design-extension-preparation';
 import { inspectBlueprintReview, materializeBlueprintReview } from './utils/blueprint-review-materialization';
 import { computeBlueprintReaderGuideSourceDigest, inspectBlueprintReaderGuide } from './utils/blueprint-reader-guide';
 import {
@@ -47,6 +46,9 @@ interface CliArgs {
   'write-review'?: boolean;
   'reader-guide-digest'?: boolean;
   'design-knowledge'?: boolean;
+  'prepare-design'?: boolean;
+  'material-source'?: string | string[];
+  'skip-extension-action'?: string | string[];
   'session-ref'?: string;
   'request-file'?: string;
   'report-dir'?: string;
@@ -174,8 +176,7 @@ function assertBlueprintSourceOwner(projectRoot: string, blueprintId: string, fi
   const request = requestFile && fs.existsSync(requestFile) ? asRecord(JSON.parse(fs.readFileSync(requestFile, 'utf8'))) : undefined;
   const binding = asRecord(asRecord(request?.blueprint)?.ref);
   const prior = asRecord(request?.intake_context);
-  const sameRequest = prior?.session_id === intake.session_id && asRecord(prior?.user)?.id === intake.user.id
-    && asRecord(request?.baseline)?.base === intake.baseline.base;
+  const sameRequest = prior?.session_id === intake.session_id && asRecord(prior?.user)?.id === intake.user.id;
   if (binding && (!sameRequest || binding.blueprint_id !== blueprintId
     || draft.component_id !== undefined && binding.component_id !== draft.component_id)) deny('原 request 绑定的请求或蓝图身份不一致。');
 
@@ -201,15 +202,9 @@ function assertBlueprintSourceOwner(projectRoot: string, blueprintId: string, fi
   }
   if (binding || managedOwner) return binding;
   const relative = path.relative(projectRoot, file).replace(/\\/g, '/');
-  const dirty = intake.baseline.initial_dirty;
-  if (Array.isArray(dirty) && !dirty.some(item => relative === item || relative.startsWith(item.replace(/\/$/, '') + '/')) && intake.baseline.base) {
-    try {
-      const original = execFileSync('git', ['ls-tree', '--full-tree', '--name-only', intake.baseline.base, '--', relative],
-        { windowsHide: true, cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-      if (!original) return undefined;
-    } catch { /* Missing baseline evidence cannot establish ownership of an existing design. */ }
-  }
-  return deny('缺少原 request 绑定或本请求新建/受管设计的来源依据。');
+  if (sameRequest && (request?.design_target === relative || (intake.user_messages ?? [intake.user]).some(message =>
+    message.text.replace(/\\/g, '/').includes(relative)))) return undefined;
+  return deny('缺少原 request 绑定、明确授权的设计路径或受管设计地址。');
 }
 
 /** Explicit source preparation changes only owned machine identity/source fields. */
@@ -248,37 +243,71 @@ export function prepareCanonicalBlueprintSource(projectRoot: string, blueprintId
   return [file];
 }
 
+const argumentList = (value?: string | string[]): string[] | undefined => typeof value === 'string' ? [value] : value;
+
+/** A prepared target locates the first draft before an accepted blueprint ref exists. */
+function preparedDesignBlueprintId(projectRoot: string, request?: BlueprintRecord): string | undefined {
+  const ref = asRecord(request?.blueprint)?.ref;
+  if (ref !== undefined) return validateComponentBlueprintRefShape(ref).blueprint_id;
+  if (typeof request?.design_target !== 'string') return undefined;
+  const target = request.design_target.replace(/\\/g, '/');
+  const blueprintId = target.split('/').at(-3);
+  if (!blueprintId || target !== path.relative(projectRoot, componentBlueprintPath(projectRoot, blueprintId)).replace(/\\/g, '/')) {
+    throw new Error('原 request 的 design_target 必须指向本项目的 canonical 蓝图。');
+  }
+  return blueprintId;
+}
+
 function main(): void {
   const args = minimist<CliArgs>(process.argv.slice(2), {
-    string: ['project-root', 'blueprint', 'ref', 'materialization', 'projection', 'feedback', 'session-ref', 'request-file', 'report-dir', 'framework-root', 'requirement-source', 'target'],
-    boolean: ['json', 'write-review', 'reader-guide-digest', 'design-knowledge', 'prepare-source'],
+    alias: { 'material-source': 'ux-source' },
+    string: ['project-root', 'blueprint', 'ref', 'materialization', 'projection', 'feedback', 'session-ref', 'request-file', 'report-dir', 'framework-root', 'requirement-source', 'target', 'material-source', 'skip-extension-action'],
+    boolean: ['json', 'write-review', 'reader-guide-digest', 'design-knowledge', 'prepare-design', 'prepare-source'],
     default: { 'project-root': process.cwd(), json: false },
   });
-  if (!args.blueprint) {
+  if (!args.blueprint && !(args['prepare-design'] && args['request-file'])) {
     console.error('用法：check-component-blueprint --project-root <root> --blueprint <blueprint-id> [--ref <json>]'
       + ' [--session-ref <native>#<user-id> | --request-file <component-design request>] [--report-dir <host-relative-dir>] [--target <file>] [--requirement-source <file>] [--prepare-source]'
       + ' [--design-knowledge | --reader-guide-digest | --write-review | --materialization <path> | --projection <path> | --feedback <path>] [--json]');
+    console.error('设计前准备：--prepare-design [--blueprint <blueprint-id>] [--request-file <已准备请求>] [--requirement-source <path>] [--material-source <path>] [--skip-extension-action <能力ID:绑定ID>]');
     process.exit(2);
   }
   let prepared: ReturnType<typeof prepareDesignRequest> | undefined;
   let context: ComponentBlueprintValidationContext = {};
   const preparation = createDesignPreparationWrite();
   try {
-    if (args['design-knowledge']) {
+    if (args['design-knowledge'] || args['prepare-design']) {
+      const lookupOnly = Boolean(args['design-knowledge']);
       if (args['write-review'] || args['reader-guide-digest'] || args.materialization || args.projection || args.feedback || args.ref
-        || args['session-ref'] || args['request-file'] || args['prepare-source'] || args['report-dir'] || args['requirement-source'] || args.target) {
-        throw new Error('--design-knowledge 是设计准备的独立只读模式。');
+        || args['session-ref'] || args['prepare-source'] || args['report-dir'] || args.target
+        || lookupOnly && (args['prepare-design'] || args['request-file'] || args['requirement-source'] || args['material-source'] || args['skip-extension-action'])) {
+        throw new Error('--design-knowledge / --prepare-design 是独立模式。');
       }
       const projectRoot = path.resolve(args['project-root']!);
-      const canonicalPath = componentBlueprintPath(projectRoot, args.blueprint);
       const frameworkRoot = args['framework-root'] ?? resolveProbeFrameworkRoot(projectRoot, __dirname);
-      const knowledge = assembleKnowledge({ projectRoot, frameworkRoot, subject: 'component-design', role: 'author' }, 'design-knowledge');
-      console.log(args.json ? JSON.stringify({ canonical_path: canonicalPath, knowledge }, null, 2)
-        : `蓝图位置：${canonicalPath}
-
-${renderKnowledge(knowledge)}`);
+      const requestFile = args['request-file'];
+      const request = requestFile ? asRecord(JSON.parse(fs.readFileSync(realProjectPath(projectRoot, requestFile, 'component-design request'), 'utf8'))) : undefined;
+      const boundId = preparedDesignBlueprintId(projectRoot, request);
+      if (args.blueprint && boundId !== undefined && boundId !== args.blueprint) throw new Error('准备的蓝图 ID 必须与原 request 正式绑定一致。');
+      const blueprintId = args.blueprint ?? boundId;
+      if (!blueprintId) throw new Error('缺少 --blueprint 或原 request 正式绑定的蓝图 ID。');
+      const original = requestFile ? prepareDesignRequest({ projectRoot, frameworkRoot, blueprintId, requestFile, readonly: true }) : undefined;
+      const requirementSources = (argumentList(args['requirement-source']) ?? []).map(source => {
+        const [file, ...fragment] = source.split('#');
+        const absolute = realProjectPath(projectRoot, file, 'requirement source');
+        if (!fs.statSync(absolute).isFile()) throw new Error('需求来源必须是文件：' + file);
+        return [path.relative(projectRoot, absolute).replace(/\\/g, '/'), ...fragment].join('#');
+      });
+      const result = prepareDesignExtensions({ projectRoot, frameworkRoot, blueprintId, lookupOnly, requestFile,
+        requirement: original?.intake?.user.text ?? (typeof request?.requested_result === 'string' ? request.requested_result : undefined),
+        requirementSources: [...original?.sourceRefs ?? [], ...requirementSources],
+        materialSources: argumentList(args['material-source']), skipActions: argumentList(args['skip-extension-action']) });
+      console.log(args.json ? JSON.stringify(result, null, 2)
+        : `蓝图位置：${result.canonical_path}\n\n${renderDesignExtensionPreparation(result)}`);
       return;
     }
+    if (args['material-source'] || args['skip-extension-action']) throw new Error('--material-source / --skip-extension-action 只用于 --prepare-design。');
+    if (!args.blueprint) throw new Error('缺少 --blueprint');
     if (args['reader-guide-digest']) {
       if (args['write-review'] || args.materialization || args.projection || args.feedback || args.ref) throw new Error('--reader-guide-digest 是独立只读模式，不能与其它模式混用。');
       const loaded = loadCanonicalBlueprint(args['project-root']!, args.blueprint);
@@ -320,21 +349,21 @@ ${renderKnowledge(knowledge)}`);
     const wantsContext = Boolean(args['session-ref'] || args['request-file'] || args['prepare-source'] || args['report-dir'] || args.target || shortShaped);
     if (wantsContext) {
       if (!profileHasDesignLens(loadFrameworkConfig(root).project_profile.name)) throw new ComponentBlueprintResolutionError('blueprint_design_lens_unsupported', '当前profile没有已支持的design lens。');
-      const list = (value?: string | string[]): string[] | undefined => typeof value === 'string' ? [value] : value;
       prepared = prepareDesignRequest({ projectRoot: root, frameworkRoot: args['framework-root'] ?? resolveProbeFrameworkRoot(root, __dirname),
         blueprintId: args.blueprint, sessionRef: args['session-ref'], requestFile: args['request-file'], reportDir: args['report-dir'],
-        targets: list(args.target), requirementSources: list(args['requirement-source']), readonly: readonlyDesign,
-        captureDirtyAtPrepare: !readonlyDesign, write: preparation.write });
+        targets: argumentList(args.target), requirementSources: argumentList(args['requirement-source']), readonly: readonlyDesign,
+        write: preparation.write });
       context = { requestIntake: prepared.intake, requestSourceItems: prepared.currentScopeItems };
-      if (args['prepare-source'] && !prepared.originGap) prepareCanonicalBlueprintSource(root, args.blueprint, context,
-        { requestFile: prepared.requestFile, write: preparation.write });
-      else if (!readonlyDesign && !prepared.originGap && isSmallBlueprintRequest(context)) {
-        const file = componentBlueprintPath(root, args.blueprint);
-        if (fs.existsSync(file)) {
-          const blueprint = asRecord(YAML.parse(fs.readFileSync(file, 'utf8')));
-          if (blueprint) assertBlueprintSourceOwner(root, args.blueprint, file, blueprint, context, prepared.requestFile);
+      if (args['prepare-source'] && !prepared.originGap) {
+        if (!fs.existsSync(componentBlueprintPath(root, args.blueprint))) {
+          preparation.commit();
+          if (args.json) console.log(JSON.stringify({ status: 'PREPARED', request_file: path.relative(root, prepared.requestFile).replace(/\\/g, '/'), source_refs: prepared.sourceRefs }, null, 2));
+          else console.log(`原请求来源已准备，请在 ${componentBlueprintPath(root, args.blueprint)} 编写本请求蓝图。`);
+          return;
         }
+        prepareCanonicalBlueprintSource(root, args.blueprint, context, { requestFile: prepared.requestFile, write: preparation.write });
       }
+
     }
     const existingBinding = prepared && fs.existsSync(prepared.requestFile) ? asRecord(asRecord(JSON.parse(fs.readFileSync(prepared.requestFile, 'utf8')))?.blueprint) : undefined;
     if (readonlyDesign && existingBinding?.ref && !prepared?.originGap) resolveCliRefTarget(root, args.blueprint, existingBinding.ref, context);
@@ -348,9 +377,25 @@ ${renderKnowledge(knowledge)}`);
     const seams = checkHostSeamMaterials(args['project-root']!, result, args);
     result.issues.push(...seams.issues);
     const failed = result.issues.some(item => item.severity === 'BLOCKER');
-    const blueprintBinding = small && !failed && prepared && !readonlyDesign && !prepared.originGap
-      ? bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot: args['framework-root'] ?? resolveProbeFrameworkRoot(root, __dirname),
-        requestFile: path.relative(root, prepared.requestFile).replace(/\\/g, '/'), blueprintId: args.blueprint, write: preparation.write }) : existingBinding;
+    if (small && !failed && prepared && !readonlyDesign && !prepared.originGap) {
+      assertBlueprintSourceOwner(root, args.blueprint, result.canonicalPath, result.blueprint, context, prepared.requestFile);
+    }
+    let blueprintBinding = existingBinding;
+    if (small && !failed && prepared && !readonlyDesign && !prepared.originGap) {
+      const requestFile = path.relative(root, prepared.requestFile).replace(/\\/g, '/');
+      try {
+        blueprintBinding = bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot: args['framework-root'] ?? resolveProbeFrameworkRoot(root, __dirname),
+          requestFile, blueprintId: args.blueprint, write: preparation.write });
+      } catch (error) {
+        if (!args['prepare-source'] || !(error instanceof RequestDesignReviewRequired)) throw error;
+        preparation.commit();
+        if (args.json) console.log(JSON.stringify({ status: 'REVIEW_REQUIRED', request_file: requestFile, source_refs: prepared.sourceRefs,
+          current_scope_items: prepared.currentScopeItems, review_required: error.message }, null, 2));
+        else console.error(error.message);
+        process.exitCode = 1;
+        return;
+      }
+    }
     const reviewDocument = shortShaped && !small ? undefined : args['write-review']
       ? materializeBlueprintReview(root, args.blueprint, context) : inspectBlueprintReview(root, args.blueprint, context);
     const reviewFailed = args['write-review'] && reviewDocument?.status === 'failed';
@@ -374,6 +419,7 @@ ${renderKnowledge(knowledge)}`);
         design_scope: small ? 'small-request-design' : 'full-design',
         blueprint_binding: blueprintBinding,
         request_file: prepared ? path.relative(path.resolve(args['project-root']!), prepared.requestFile).replace(/\\/g, '/') : undefined, source_refs: prepared?.sourceRefs, origin_gap: prepared?.originGap,
+        ...(prepared && failed ? { current_scope_items: prepared.currentScopeItems } : {}),
         summary: small && !failed ? renderBlueprintReviewMarkdown(result.blueprint, result.artifactSha256, undefined, context) : undefined,
         content_impact: prepared?.intake ? deriveContentImpact(root, prepared.intake) : undefined,
         ...(device ? { next: device.required ? [{ phase: 'testing', acceptance_ids: device.items.map(item => item.id),

@@ -236,7 +236,7 @@ projection: component-blueprint-review@13
 
 正文按方案摘要、背景/目标/边界、术语、用户旅程与界面、整体方案、关键流程、数据与存储、关键取舍、失败与恢复、质量与安全、施工与上线、验收、待补问题组织。精确字段/类型、接口/存储、完整验收、用例分支、施工映射、需求追溯、质询/稳定地址及 4+1 章节对照留在同文档参考。canonical 蓝图与 CU 仍是唯一设计来源；宿主不必自拼附件或另维护人读真源。外部材料须先由设计 owner 消费形成事实，renderer 不读取需求原文、Feature 的 use-cases.yaml、产品源码或外部 catalog 自行补设计。
 
-参考 G 节的独立质询按本蓝图及已有 CU 的有效调用原件逐 scope 重建：仍为 blocker 的问题与依据、待人决定项直接列出；曾被否定而后续明确关闭的 scope，在两次质询所读作者内容有变化时保留原问题与复核结果，称“改稿后关闭”，只说明先后顺序，不逐题归因到具体改动。作者内容未变即关闭的 scope 仅呈现去重后的撤回数量及相关有效原件相对链接；例行覆盖项留在最近有效原件。漏项、未完成、写界不干净或不可解析的交回不能证明关闭，也不改变正文、计数或链接。完整提示、输出、被审稿和格式错误原文继续保存在原 goal-runs 调用目录，不新增问题台账，不参与准入；无关联 run 时仍展示蓝图已有未决项，并说明缺原件、无法确认历史关闭或撤回。原件发生有效变化后沿同一 `--write-review` 入口刷新，原件差异由既有全文比较提示重建，不升蓝图 revision。
+参考 G 节的独立质询按本蓝图及已有 CU 的有效调用原件逐 scope 重建：仍为 blocker 的问题与依据、待人决定项直接列出；曾被否定而后续明确关闭的 scope，在两次质询所读作者内容有变化时保留原问题与复核结果，称“改稿后关闭”，只说明先后顺序，不逐题归因到具体改动。作者内容未变即关闭的 scope 仅呈现去重后的撤回数量及相关有效原件相对链接；例行覆盖项留在最近有效原件。逐 scope 核对实际独立调用、原报告和当前签发材料。漏项、未完成、失去独立性或不可解析的交回不能证明对应问题关闭。无关并发变动保留为观察。依赖发生变化时，只把相关问题交原责任方重核。完整提示、输出、被审稿和格式错误原文继续保存在原 goal-runs 调用目录，不新增问题台账，不参与准入；无关联 run 时仍展示蓝图已有未决项，并说明缺原件、无法确认历史关闭或撤回。原件发生有效变化后沿同一 `--write-review` 入口刷新，原件差异由既有全文比较提示重建，不升蓝图 revision。
 
 Maison 直接从当前 canonical CU 收集目的、交付、模块/touches、显式依赖、约束和安全中间态，施工拆分保留在正文，精确 supersedes 与文件/谓词映射在参考可查。逐 CU 与生产投影共用纯选取/合并逻辑，保留实际继承范围及冲突；完整 AC/BD/NFR 与 files 在参考只完整展示一次，正文验收主题与 CU 使用来源限定编号/链接，不按裸 AC-1 跨目标去重。目录树合并公共前缀且能还原精确路径，用途只取原组件说明或链接接口明细，目录不扩大授权。身份/准入/来源/机制说明集中参考入口，可读标签与稳定锚点保留；说明缺失/过期提示在文首。readiness/run/完成状态独立，完成情况链接原 closure 投影。
 
@@ -399,8 +399,8 @@ revision N（被评审）
 
 ### 7.1 用 extension 承载三条接缝
 
-Maison 3.1 的 `/extension` 是这三条接缝的静态输入通道，不是插件运行时。宿主把自己的 Story
-能力写成 `doc/extensions/skills/<id>/SKILL.md`，并在 manifest 1.1 的 `provides.skills[]` 声明；
+Maison 3.1 的 `/extension` 管理承载这三条接缝的宿主能力。宿主把自己的 Story
+Skill 写入插件的 `skills/<Skill ID>/SKILL.md`，并在同一包的 `manifest.yaml` 里用 `provides.skills[]` 声明，经 `/extension install` 登记；
 该 Skill 负责按宿主规则调用已经可用的工具、脱敏、落盘，再显式调用 `/component-design`：
 
 ```text
@@ -416,13 +416,14 @@ extension Skill
 
 - manifest 只写 `tool / required / severity / produces / usage`，不写 server、URL、token、command
   或登录配置；工具执行与凭据均归宿主，Maison 只验证仓内产物。
-- `phase_bindings` 只管 Feature phases，**没有** `before_component_design`；设计前置动作由扩展 Skill
-  自身流程承载。设计前知识使用可选 `provides.skill_assets.component-design.knowledge`（如 `knowledge/design-background.md`，相对扩展根安全解析）；`assembleKnowledge` 与根 component-design Skill 在 P1 discovery 前读取。extension 优先于 profile 的 `assets.component-design.knowledge`；均未声明合法，已声明却不可读不静默回退，不新增 audience。
+- 用 `bindings.<绑定ID>` 声明扩展知识和动作。Feature 时机见随包时点表，设计前绑定使用 `component-design.before_discovery@1`。
+- 直接和受管初设在已绑定蓝图 ID、需求来源和写集后准备扩展内容。直接本地材料沿原需求 builder 规范化。宿主需求系统或外部 provider 向蓝图交付正式需求时，仍按 §3.0 物化原件、记录 authority 并经原 checker 核对。本轮 AI 推导的 UX 带实际出处、证据强度和待决项供设计采用，产品裁决沿既有责任链。
 - `/extension inspect` 只在产物实际 `artifact` 被识别且通过既有 validator 后，才把 materialization /
   feedback 标成 `evidenced` 并显示 `/component-design` 与接缝名；`usage` 文本不参与判断。工具可见性
   只标 `agent_self_report`，不冒充完成证据。
 - 最小 manifest 见 [`samples/extension-m7-manifest.yaml`](samples/extension-m7-manifest.yaml)。其中路径与
   tool id 是示例，接入时须替换为真实项目值。
+- 直接安装 [design-notes](samples/design-notes/) 可验证设计前知识和作者动作。[样例清单](samples/design-notes/manifest.yaml)声明指南和生成核对记录的 Skill，安装与自测见 [Extension 接入协议](../evolution/extension-protocol-v1.md)。
 
 ---
 

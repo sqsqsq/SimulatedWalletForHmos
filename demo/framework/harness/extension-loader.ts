@@ -1,12 +1,3 @@
-// ============================================================================
-// Instance extension loader — doc/extensions/manifest.yaml
-// ============================================================================
-//
-// 无 manifest / 无目录 → 空 bundle（零副作用）。
-// manifest 存在但校验失败 → errors[] 非空且不应用 provides（零污染）。
-//
-// ============================================================================
-
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
@@ -14,548 +5,495 @@ import type {
   HarnessResolvedProfile,
   ProfileCapabilitySpec,
   CapabilitySeverityKeyword,
+  ExtensionBinding,
+  ExtensionBindingTiming,
   ExtensionBundle,
-  ExtensionKnowledgeEntry,
+  ExtensionPlugin,
+  ExtensionValidationError,
   ExtensionMcpAction,
-  ExtensionPhaseBinding,
-  ExtensionPhaseBindingSlot,
 } from './scripts/utils/types';
 import { normalizeCapabilityKey, normalizeCapabilitiesMap } from './scripts/utils/capability-alias';
+import { ordinaryFile, ordinaryPath } from './scripts/utils/extension-files';
 import { normalizePhaseId } from './scripts/utils/phase-alias';
-import { validateProjectRelativePath } from './scripts/utils/project-relative-path';
-import { resolveWorkflowSpec } from './workflow-loader';
+import { isInsideProjectRoot, realProjectPath, validateProjectRelativePath } from './scripts/utils/project-relative-path';
+import { loadFrameworkConfig } from './config';
+import { listWorkflowPhases, resolveWorkflowSpec } from './workflow-loader';
 import { workflowFeaturePhases } from './scripts/utils/runtime-policy';
+import { isExtensionActivationOutput, parseExtensionActivation } from './scripts/utils/extension-activation-contract';
 
 export type { ExtensionBundle } from './scripts/utils/types';
 
 const SEVERITY_SET = new Set<CapabilitySeverityKeyword>(['BLOCKER', 'SKIP', 'WARN', 'MAJOR', 'MINOR']);
 const ACTION_SEVERITY_SET = new Set(['MAJOR', 'BLOCKER']);
-const BINDING_SLOTS = new Set<ExtensionPhaseBindingSlot>([
-  'before_phase_work', 'before_phase_verify', 'after_phase_verify_before_close',
-]);
 const SAFE_ID = /^[a-z][a-z0-9_-]*$/;
+const SHA256 = /^[a-f0-9]{64}$/;
+const SAFE_SKILL = /^[a-zA-Z0-9_-]+$/;
+const FRAMEWORK_ROOT = path.resolve(__dirname, '..');
+
+type TimingResource = NonNullable<ExtensionBinding['resource']>;
+export interface ExtensionTiming {
+  id: string;
+  scope: 'project' | 'feature' | 'harness';
+  description: string;
+  resources: TimingResource[];
+  consumer?: string;
+  consumers?: Partial<Record<TimingResource, string>>;
+  event?: string;
+}
+
+export function readExtensionTimings(frameworkRoot = FRAMEWORK_ROOT): Map<string, ExtensionTiming> {
+  const file = path.join(frameworkRoot, 'specs', 'lifecycle-hooks-schema.yaml');
+  const schema = YAML.parse(fs.readFileSync(file, 'utf8')) as {
+    schema_version?: string;
+    hook_events: Array<{ id: string; version: number; description: string }>;
+    hook_contributions: Pick<ExtensionTiming, 'scope' | 'resources' | 'consumers'>;
+    contribution_timings: ExtensionTiming[];
+  };
+  const invalid = () => new Error(`无法读取时点协议 ${file}（需要完整的 lifecycle-hooks schema_version 1.0）`);
+  if (schema?.schema_version !== '1.0' || !Array.isArray(schema.hook_events)
+    || !Array.isArray(schema.contribution_timings) || schema.hook_contributions?.scope !== 'harness') throw invalid();
+  const resourceTypes = new Set<TimingResource>(['hook_markdown', 'hook_script', 'knowledge_file', 'skill', 'mcp']);
+  const timings = new Map<string, ExtensionTiming>();
+  const register = (timing: ExtensionTiming) => {
+    if (!timing || typeof timing.id !== 'string' || !/^[a-z][a-z0-9_.-]*@[1-9]\d*$/.test(timing.id)
+      || timings.has(timing.id) || typeof timing.description !== 'string' || !timing.description.trim()
+      || !['project', 'feature', 'harness'].includes(timing.scope) || !Array.isArray(timing.resources)
+      || !timing.resources.length || timing.resources.some(resource => !resourceTypes.has(resource)
+        || (timing.event ? typeof timing.consumers?.[resource] !== 'string' : typeof timing.consumer !== 'string'))) throw invalid();
+    timings.set(timing.id, timing);
+  };
+  for (const hook of schema.hook_events) {
+    if (!hook || typeof hook.id !== 'string' || !SAFE_ID.test(hook.id) || !Number.isInteger(hook.version) || hook.version < 1) throw invalid();
+    const id = `harness.${hook.id}@${hook.version}`;
+    register({ ...schema.hook_contributions, id, event: hook.id, description: hook.description });
+  }
+  for (const timing of schema.contribution_timings) register(timing);
+  return timings;
+}
+
+
+type LoadOptions = {
+  frameworkRoot?: string;
+  manifestRaw?: unknown;
+  excludedPlugins?: ReadonlyMap<string, string>;
+};
+
+const dict = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
+const has = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
+const own = <T>(record: Record<string, T>, key: string): T | undefined => has(record, key) ? record[key] : undefined;
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const unknownKeys = (value: Record<string, unknown>, allowed: readonly string[]): string[] =>
+  Object.keys(value).filter(key => !allowed.includes(key));
+const optionalString = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value.trim() : undefined;
 
 function emptyBundle(rootDir: string | null): ExtensionBundle {
   return {
     rootDir,
     manifestPath: null,
     manifestVersion: null,
+    manifestUsable: true,
+    bindings: [],
+    activations: dict(),
+    plugins: dict(),
     featurePhases: [],
-    skills: [],
-    knowledgePaths: [],
-    knowledge: [],
-    mcpActions: {},
-    phaseBindings: {},
-    hooks: {},
-    extensionCapabilities: {},
-    phaseRuleOverlayPaths: {},
-    skillAssetAbsPaths: {},
+    manualSkills: [],
+    extensionCapabilities: dict(),
+    phaseRuleOverlayPaths: dict(),
+    skillAssetAbsPaths: dict(),
     errors: [],
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+function diagnostic(code: string, message: string, file?: string): ExtensionValidationError {
+  return { severity: 'MAJOR', code, message, path: file };
 }
 
-function safeResolve(extRoot: string, rel: string): string {
-  return path.resolve(extRoot, validateProjectRelativePath(extRoot, rel.trim().replace(/^\.\/+/, ''), 'extension 引用'));
+function safeResolve(root: string, relative: string): string {
+  return realProjectPath(root, relative.trim(), 'extension 引用');
 }
 
-function safeResolveProject(projectRoot: string, rel: string): string {
-  return path.resolve(projectRoot, validateProjectRelativePath(projectRoot, rel, 'mcp_actions.produces'));
+function existingFile(root: string, relative: string): string {
+  const abs = safeResolve(root, relative);
+  if (!fs.statSync(abs, { throwIfNoEntry: false })?.isFile()) throw new Error(`引用文件不可用：${relative}`);
+  return abs;
 }
 
-function unknownKeys(value: Record<string, unknown>, allowed: readonly string[]): string[] {
-  const set = new Set(allowed);
-  return Object.keys(value).filter(key => !set.has(key));
+function bindingTiming(raw: unknown): ExtensionBindingTiming | undefined {
+  if (!isRecord(raw) || unknownKeys(raw, ['at', 'phase']).length) return undefined;
+  const at = optionalString(raw.at);
+  const phase = optionalString(raw.phase);
+  if (!at || raw.phase !== undefined && !phase) return undefined;
+  return phase ? { at, phase } : { at };
 }
 
-function pushError(bundle: ExtensionBundle, code: string, message: string, p?: string): void {
-  bundle.errors.push({ severity: 'MAJOR', code, message, path: p });
+export function validateExtensionManifestRoot(
+  raw: unknown, manifestPath?: string, expectedKind: 'host' | 'plugin' = 'host',
+): ExtensionValidationError[] {
+  const fail = (code: string, message: string) => [diagnostic(code, message, manifestPath)];
+  if (!isRecord(raw)) return fail('manifest_not_object', 'manifest 根必须是 object');
+  if (raw.kind === undefined && raw.plugins === undefined && ['1.0', '1.1', '2.0', '2.1'].includes(String(raw.schema_version))
+    && ['name', 'provides', 'installations', 'phase_bindings'].some(field => has(raw, field))) {
+    return fail('manifest_legacy_layout', '旧版扩展未加载，请按需手工整理后重新接入。');
+  }
+  if (raw.schema_version !== '2.0') return fail('manifest_schema_version', 'schema_version 必须为字符串 "2.0"');
+  if (raw.kind !== expectedKind) return fail('manifest_kind', `这里必须使用 kind: ${expectedKind} 的清单`);
+
+  const fields = expectedKind === 'host' ? ['schema_version', 'kind', 'plugins']
+    : ['schema_version', 'kind', 'name', 'version', 'description', 'framework_compat', 'provides', 'bindings', 'activation'];
+  const extra = unknownKeys(raw, fields);
+  if (extra.length) return fail('manifest_unknown_field', `manifest 不支持字段：${extra.join(', ')}`);
+  if (expectedKind === 'host') return isRecord(raw.plugins) ? [] : fail('plugins_shape', 'plugins 必须是插件 ID 映射');
+  if (typeof raw.name !== 'string' || !SAFE_ID.test(raw.name)) return fail('manifest_name', '插件 name 必须是小写 slug');
+  if (!optionalString(raw.version)) return fail('manifest_version', '插件 version 必须是非空字符串');
+  for (const name of ['description', 'framework_compat']) {
+    if (raw[name] !== undefined && !optionalString(raw[name])) return fail('manifest_field', `${name} 必须是非空字符串`);
+  }
+  for (const name of ['provides', 'bindings', 'activation']) {
+    if (raw[name] !== undefined && !isRecord(raw[name])) return fail(`${name}_shape`, `${name} 必须是 object`);
+  }
+  return [];
 }
 
-function wipeProvides(b: ExtensionBundle): void {
-  b.skills = [];
-  b.knowledgePaths = [];
-  b.knowledge = [];
-  b.mcpActions = {};
-  b.phaseBindings = {};
-  b.hooks = {};
-  b.extensionCapabilities = {};
-  b.phaseRuleOverlayPaths = {};
-  b.skillAssetAbsPaths = {};
+function readManifest(bundle: ExtensionBundle, root: string, kind: 'host' | 'plugin', options?: LoadOptions, id?: string) {
+  const manifestPath = path.join(root, 'manifest.yaml');
+  let raw: unknown;
+  try {
+    raw = options && has(options, 'manifestRaw')
+      ? options.manifestRaw : YAML.parse(fs.readFileSync(ordinaryFile(root, 'manifest.yaml'), 'utf8'));
+  } catch (error) {
+    bundle.errors.push({ ...diagnostic('manifest_yaml_parse', `无法读取清单：${(error as Error).message}`, manifestPath), ability: id });
+    return undefined;
+  }
+  const errors = validateExtensionManifestRoot(raw, manifestPath, kind);
+  bundle.errors.push(...errors.map(error => ({ ...error, ability: id })));
+  return errors.length ? undefined : raw as Record<string, unknown>;
 }
 
-function finalize(bundle: ExtensionBundle): ExtensionBundle {
-  if (bundle.errors.length > 0) {
-    wipeProvides(bundle);
+type Registration = Pick<ExtensionPlugin, 'source' | 'enabled' | 'bindings' | 'files' | 'binding_overrides' | 'in_place'>;
+
+function registration(raw: unknown, pluginRoot: string): Registration {
+  if (!isRecord(raw) || unknownKeys(raw, ['source', 'enabled', 'bindings', 'binding_overrides', 'files', 'in_place']).length
+    || !optionalString(raw.source) || typeof raw.enabled !== 'boolean' || !isRecord(raw.bindings) || !isRecord(raw.files)
+    || raw.binding_overrides !== undefined && !isRecord(raw.binding_overrides) || raw.in_place !== undefined && raw.in_place !== true
+    || Object.entries(raw.bindings).some(([id, enabled]) => !SAFE_ID.test(id) || typeof enabled !== 'boolean')) {
+    throw new Error('登记须包含 source、enabled、bindings 和 files，绑定选择须为 boolean');
+  }
+  for (const [file, hash] of Object.entries(raw.files)) {
+    if (typeof hash !== 'string' || !SHA256.test(hash) || path.posix.normalize(file) !== file
+      || file === '.' || file.startsWith('./') || file.includes('\\') || file.endsWith('/')
+      || validateProjectRelativePath(pluginRoot, file, 'plugins.files') !== file) {
+      throw new Error(`无效的包内文件归属：${file}`);
+    }
+  }
+  return raw as unknown as Registration;
+}
+
+export function loadInstanceExtensions(projectRoot: string, extensionDirRel?: string, options?: LoadOptions): ExtensionBundle {
+  let root: string;
+  try {
+    const project = fs.realpathSync(projectRoot);
+    root = ordinaryPath(project, extensionDirRel ?? loadFrameworkConfig(projectRoot).paths.extension_dir ?? 'doc/extensions', 'paths.extension_dir');
+    const framework = path.resolve(options?.frameworkRoot ?? FRAMEWORK_ROOT);
+    if (project !== framework && isInsideProjectRoot(framework, root)) throw new Error('paths.extension_dir 必须指向宿主内的独立扩展目录');
+    const stat = fs.statSync(root, { throwIfNoEntry: false });
+    if (!stat && !(options && has(options, 'manifestRaw'))) return emptyBundle(null);
+    if (stat && !stat.isDirectory()) throw new Error('paths.extension_dir 必须指向目录');
+  } catch (error) {
+    const bundle = emptyBundle(null);
+    bundle.manifestUsable = false;
+    bundle.errors.push(diagnostic('extension_dir_path', (error as Error).message));
+    return bundle;
+  }
+
+  const bundle = emptyBundle(root);
+  const manifestPath = path.join(root, 'manifest.yaml');
+  if (!(options && has(options, 'manifestRaw')) && !fs.lstatSync(manifestPath, { throwIfNoEntry: false })) return bundle;
+  bundle.manifestPath = manifestPath;
+  const manifest = readManifest(bundle, root, 'host', options);
+  if (!manifest) {
+    bundle.manifestUsable = false;
+    return bundle;
+  }
+  bundle.manifestVersion = '2.0';
+  const plugins = Object.entries(manifest.plugins as Record<string, unknown>);
+  if (!plugins.length) return bundle;
+  const context = loadContext(projectRoot, options, bundle);
+  for (const [id, selection] of plugins) {
+    try {
+      if (!SAFE_ID.test(id)) throw new Error('插件 ID 须为小写 slug');
+      const pluginRoot = path.join(root, id);
+      const selected = registration(selection, pluginRoot);
+      if (!fs.lstatSync(pluginRoot, { throwIfNoEntry: false })?.isDirectory()) throw new Error('已登记插件缺少独立目录');
+      const raw = readManifest(bundle, pluginRoot, 'plugin', undefined, id);
+      if (raw) readPlugin(bundle, context, pluginRoot, id, raw, selected, options?.excludedPlugins?.get(id));
+    } catch (error) {
+      bundle.errors.push({ ...diagnostic('plugin_registration', `${id}：${(error as Error).message}`, manifestPath), ability: id });
+    }
   }
   return bundle;
 }
 
-/**
- * 扫描实例 extension 目录；manifest 缺失时返回空 bundle。
- */
-export function loadInstanceExtensions(
-  projectRoot: string,
-  extensionDirRel?: string,
-  options?: { frameworkRoot?: string },
-): ExtensionBundle {
-  let rel: string;
+/** 读取可安装的提供方包，绑定使用提供方默认值。 */
+export function loadInstanceExtensionSource(sourceRoot: string, projectRoot: string, options?: LoadOptions): ExtensionBundle {
+  const root = path.resolve(sourceRoot);
+  const bundle = emptyBundle(root);
+  bundle.manifestPath = path.join(root, 'manifest.yaml');
+  const raw = readManifest(bundle, root, 'plugin', options);
+  if (!raw) {
+    bundle.manifestUsable = false;
+    return bundle;
+  }
+  bundle.manifestVersion = '2.0';
+  const id = raw.name as string;
+  readPlugin(bundle, loadContext(projectRoot, options, bundle, true), root, id, raw,
+    { source: id, enabled: true, bindings: {}, files: {} }, undefined, true);
+  return bundle;
+}
+
+function loadContext(projectRoot: string, options: LoadOptions | undefined, bundle: ExtensionBundle, sourceOnly = false) {
+  const frameworkRoot = options?.frameworkRoot ?? FRAMEWORK_ROOT;
+  let harnessPhases = new Set<string>();
+  let timings = new Map<string, ExtensionTiming>();
   try {
-    rel = validateProjectRelativePath(projectRoot, extensionDirRel ?? 'doc/extensions', 'paths.extension_dir');
+    const workflow = resolveWorkflowSpec(projectRoot, { frameworkRoot });
+    bundle.featurePhases = workflowFeaturePhases(workflow, 'full');
+    harnessPhases = new Set(listWorkflowPhases(workflow));
   } catch (error) {
-    const invalid = emptyBundle(null);
-    pushError(invalid, 'extension_dir_path', (error as Error).message);
-    return invalid;
+    bundle.errors.push(diagnostic('manifest_workflow_unresolvable', (error as Error).message, bundle.manifestPath ?? undefined));
   }
-  const extRoot = path.join(projectRoot, ...rel.split('/').filter(Boolean));
-
-  if (!fs.existsSync(extRoot) || !fs.statSync(extRoot).isDirectory()) {
-    return emptyBundle(null);
-  }
-
-  const manifestPath = path.join(extRoot, 'manifest.yaml');
-  if (!fs.existsSync(manifestPath)) {
-    const b = emptyBundle(extRoot);
-    return finalize(b);
-  }
-
-  const bundle = emptyBundle(extRoot);
-  bundle.manifestPath = manifestPath;
-
-  let raw: unknown;
   try {
-    raw = YAML.parse(fs.readFileSync(manifestPath, 'utf-8'));
-  } catch (e) {
-    pushError(bundle, 'manifest_yaml_parse', `无法解析 YAML：${(e as Error).message}`, manifestPath);
-    return finalize(bundle);
+    timings = readExtensionTimings(frameworkRoot);
+  } catch (error) {
+    bundle.errors.push(diagnostic('extension_timings_unavailable', (error as Error).message, bundle.manifestPath ?? undefined));
   }
-
-  if (!isRecord(raw)) {
-    pushError(bundle, 'manifest_not_object', 'manifest 根必须是 object', manifestPath);
-    return finalize(bundle);
-  }
-
-  const sv = raw.schema_version;
-  const schemaVersion = typeof sv === 'string' ? sv.trim() : '';
-  if (!schemaVersion) {
-    pushError(bundle, 'manifest_schema_version', '缺少或非法 schema_version（须为非空字符串）', manifestPath);
-  } else if (schemaVersion !== '1.0' && schemaVersion !== '1.1') {
-    pushError(
-      bundle,
-      'manifest_schema_version_unsupported',
-      `不支持的 schema_version="${schemaVersion}"（当前支持 1.0 / 1.1）`,
-      manifestPath,
-    );
-  }
-
-  const name = raw.name;
-  if (typeof name !== 'string' || !name.trim()) {
-    pushError(bundle, 'manifest_name', 'name 必须为非空字符串', manifestPath);
-  } else if (schemaVersion === '1.1' && !SAFE_ID.test(name.trim())) {
-    pushError(bundle, 'manifest_name', 'manifest 1.1 name 必须是小写 slug', manifestPath);
-  }
-
-  if (bundle.errors.length > 0) {
-    return finalize(bundle);
-  }
-  bundle.manifestVersion = schemaVersion as '1.0' | '1.1';
-  const is11 = bundle.manifestVersion === '1.1';
-  let featurePhases = new Set<string>();
-  if (is11) {
-    try {
-      const workflow = resolveWorkflowSpec(projectRoot, {
-        frameworkRoot: options?.frameworkRoot ?? path.resolve(__dirname, '..'),
-      });
-      featurePhases = new Set([
-        ...workflowFeaturePhases(workflow, 'full'),
-      ]);
-      bundle.featurePhases = [...featurePhases].sort();
-    } catch (error) {
-      pushError(bundle, 'manifest_workflow_unresolvable', (error as Error).message, manifestPath);
-    }
-  }
-  if (is11) {
-    for (const key of unknownKeys(raw, ['schema_version', 'name', 'version', 'description', 'framework_compat', 'provides', 'phase_bindings'])) {
-      pushError(bundle, 'manifest_unknown_field', `manifest 1.1 不支持字段：${key}`, manifestPath);
-    }
-  }
-
-  const provides = raw.provides === undefined && is11 ? {} : raw.provides;
-  if (provides === undefined || provides === null) {
-    if (is11 && provides === null) pushError(bundle, 'provides_not_object', 'manifest 1.1 provides 必须是 object', manifestPath);
-    return finalize(bundle);
-  }
-  if (!isRecord(provides)) {
-    pushError(bundle, 'provides_not_object', 'provides 必须是 object', manifestPath);
-    return finalize(bundle);
-  }
-  if (is11) {
-    for (const key of unknownKeys(provides, ['skills', 'knowledge', 'hooks', 'capabilities', 'skill_assets', 'phase_rules_overlays', 'mcp_actions'])) {
-      pushError(bundle, 'provides_unknown_field', `manifest 1.1 provides 不支持字段：${key}`, manifestPath);
-    }
-  }
-
-  const skillsRaw = provides.skills;
-  if (skillsRaw !== undefined) {
-    if (!Array.isArray(skillsRaw)) {
-      pushError(bundle, 'provides_skills', 'provides.skills 必须是字符串数组', manifestPath);
-    } else {
-      for (const s of skillsRaw) {
-        if (typeof s !== 'string' || !s.trim()) {
-          pushError(bundle, 'provides_skills_item', `非法 skill id：${String(s)}`, manifestPath);
-        } else if (!is11 || SAFE_ID.test(s.trim())) {
-          const id = s.trim();
-          bundle.skills.push(id);
-          if (is11) {
-            const skillPath = safeResolve(extRoot, `skills/${id}/SKILL.md`);
-            if (!fs.existsSync(skillPath) || !fs.statSync(skillPath).isFile()) {
-              pushError(bundle, 'skill_missing', `manifest skill 缺少 skills/${id}/SKILL.md`, skillPath);
-            }
-          }
-        } else {
-          pushError(bundle, 'provides_skills_item', `manifest 1.1 skill id 非法：${s.trim()}`, manifestPath);
-        }
-      }
-    }
-  }
-
-  const knowRaw = provides.knowledge;
-  if (knowRaw !== undefined) {
-    if (!Array.isArray(knowRaw)) {
-      pushError(bundle, 'provides_knowledge', 'provides.knowledge 必须是数组', manifestPath);
-    } else {
-      for (const k of knowRaw) {
-        let entry: ExtensionKnowledgeEntry | null = null;
-        if (typeof k === 'string' && k.trim()) {
-          const itemPath = k.trim();
-          entry = {
-            path: itemPath,
-            absPath: '',
-            summary: '',
-            audience: is11 ? [] : [],
-            legacy: true,
-          };
-        } else if (is11 && isRecord(k)) {
-          const extra = unknownKeys(k, ['path', 'summary', 'audience']);
-          if (extra.length > 0) {
-            pushError(bundle, 'knowledge_unknown_field', `knowledge 条目不支持字段：${extra.join(', ')}`, manifestPath);
-            continue;
-          }
-          const itemPath = typeof k.path === 'string' ? k.path.trim() : '';
-          const summary = typeof k.summary === 'string' ? k.summary.trim() : '';
-          const audienceRaw = k.audience;
-          let audience: 'global' | string[] | null = null;
-          if (audienceRaw === 'global') audience = 'global';
-          else if (Array.isArray(audienceRaw) && audienceRaw.length > 0 && audienceRaw.every(item =>
-            typeof item === 'string' && featurePhases.has(item))) {
-            audience = [...new Set(audienceRaw as string[])];
-          }
-          if (!itemPath || !summary || audience === null) {
-            pushError(bundle, 'provides_knowledge_item', 'knowledge 对象须含 path/summary 与 audience: global|Feature phase[]', manifestPath);
-            continue;
-          }
-          entry = { path: itemPath, absPath: '', summary, audience, legacy: false };
-        } else {
-          pushError(bundle, 'provides_knowledge_item', `非法 knowledge 项：${String(k)}`, manifestPath);
-          continue;
-        }
-        try {
-          const abs = safeResolve(extRoot, entry.path);
-          if (!fs.existsSync(abs) || (is11 && !fs.statSync(abs).isFile())) {
-            pushError(bundle, 'knowledge_missing', `knowledge 文件不存在：${entry.path}`, abs);
-          } else {
-            bundle.knowledgePaths.push(abs);
-            bundle.knowledge.push({ ...entry, absPath: abs });
-          }
-        } catch (e) {
-          pushError(bundle, 'knowledge_resolve', (e as Error).message, manifestPath);
-        }
-      }
-    }
-  }
-
-  if (is11 && provides.mcp_actions !== undefined) {
-    if (!isRecord(provides.mcp_actions)) {
-      pushError(bundle, 'provides_mcp_actions', 'provides.mcp_actions 必须是 object', manifestPath);
-    } else for (const [id, value] of Object.entries(provides.mcp_actions)) {
-      if (!SAFE_ID.test(id) || !isRecord(value)) {
-        pushError(bundle, 'mcp_action_shape', `mcp action 非法：${id}`, manifestPath);
-        continue;
-      }
-      const extra = unknownKeys(value, ['tool', 'required', 'severity', 'produces', 'usage']);
-      if (extra.length > 0) {
-        pushError(bundle, 'mcp_action_forbidden_field', `mcp_actions.${id} 不支持字段：${extra.join(', ')}`, manifestPath);
-        continue;
-      }
-      const tool = typeof value.tool === 'string' ? value.tool.trim() : '';
-      const usage = typeof value.usage === 'string' ? value.usage.trim() : '';
-      const required = value.required;
-      const severity = value.severity ?? 'MAJOR';
-      const produces = Array.isArray(value.produces)
-        ? value.produces.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map(item => item.trim())
-        : [];
-      if (!tool || !usage || typeof required !== 'boolean' || produces.length === 0 || produces.length !== (value.produces as unknown[] | undefined)?.length || !ACTION_SEVERITY_SET.has(String(severity))) {
-        pushError(bundle, 'mcp_action_shape', `mcp_actions.${id} 须含 tool/required/produces/usage，severity 仅 MAJOR|BLOCKER`, manifestPath);
-        continue;
-      }
-      try {
-        const action: ExtensionMcpAction = {
-          id, tool, usage, required, severity: severity as 'MAJOR' | 'BLOCKER', produces,
-          produceAbsPaths: produces.map(item => safeResolveProject(projectRoot, item)),
-        };
-        bundle.mcpActions[id] = action;
-      } catch (error) {
-        pushError(bundle, 'mcp_action_produces_path', (error as Error).message, manifestPath);
-      }
-    }
-  }
-
-  if (is11 && raw.phase_bindings !== undefined) {
-    if (!isRecord(raw.phase_bindings)) {
-      pushError(bundle, 'phase_bindings_shape', 'phase_bindings 必须是 Feature phase -> slot 映射', manifestPath);
-    } else for (const [phase, slotsRaw] of Object.entries(raw.phase_bindings)) {
-      if (!featurePhases.has(phase) || !isRecord(slotsRaw)) {
-        pushError(bundle, 'phase_binding_phase', `phase_bindings 仅接受 Feature phase：${phase}`, manifestPath);
-        continue;
-      }
-      for (const slot of Object.keys(slotsRaw)) {
-        if (!BINDING_SLOTS.has(slot as ExtensionPhaseBindingSlot)) {
-          pushError(bundle, 'phase_binding_slot', `不支持 phase_bindings.${phase}.${slot}`, manifestPath);
-        }
-      }
-      const parsed: Partial<Record<ExtensionPhaseBindingSlot, ExtensionPhaseBinding[]>> = {};
-      for (const slot of BINDING_SLOTS) {
-        const list = slotsRaw[slot];
-        if (list === undefined) continue;
-        if (!Array.isArray(list)) {
-          pushError(bundle, 'phase_binding_items', `phase_bindings.${phase}.${slot} 必须是数组`, manifestPath);
-          continue;
-        }
-        const items: ExtensionPhaseBinding[] = [];
-        for (const value of list) {
-          if (!isRecord(value) || unknownKeys(value, ['kind', 'ref']).length > 0
-            || !['knowledge', 'skill', 'mcp'].includes(String(value.kind))
-            || typeof value.ref !== 'string' || !value.ref.trim()) {
-            pushError(bundle, 'phase_binding_item', `phase_bindings.${phase}.${slot} 条目须为 {kind,ref}`, manifestPath);
-            continue;
-          }
-          items.push({ kind: value.kind as ExtensionPhaseBinding['kind'], ref: value.ref.trim() });
-        }
-        if (items.length > 0) parsed[slot] = items;
-      }
-      bundle.phaseBindings[phase] = parsed;
-    }
-    const knowledgeRefs = new Set(bundle.knowledge.map(item => item.path));
-    for (const [phase, slots] of Object.entries(bundle.phaseBindings)) for (const [slot, items] of Object.entries(slots)) {
-      for (const item of items ?? []) {
-        const exists = item.kind === 'mcp'
-          ? Boolean(bundle.mcpActions[item.ref])
-          : item.kind === 'skill'
-            ? bundle.skills.includes(item.ref)
-            : knowledgeRefs.has(item.ref);
-        if (!exists) pushError(bundle, 'phase_binding_ref_missing', `phase_bindings.${phase}.${slot} 引用不存在：${item.kind}:${item.ref}`, manifestPath);
-      }
-    }
-  }
-
-  const hooksRaw = provides.hooks;
-  if (hooksRaw !== undefined) {
-    if (!isRecord(hooksRaw)) {
-      pushError(bundle, 'provides_hooks', 'provides.hooks 必须是 object', manifestPath);
-    } else {
-      for (const [ph, evMap] of Object.entries(hooksRaw)) {
-        if (!isRecord(evMap)) {
-          pushError(bundle, 'provides_hooks_phase', `hooks.${ph} 必须是 event->paths 映射`, manifestPath);
-          continue;
-        }
-        const byEvent: Record<string, string[]> = {};
-        for (const [ev, pathsList] of Object.entries(evMap)) {
-          if (!Array.isArray(pathsList)) {
-            pushError(bundle, 'provides_hooks_event', `hooks.${ph}.${ev} 必须是路径数组`, manifestPath);
-            continue;
-          }
-          const acc: string[] = [];
-          for (const hp of pathsList) {
-            if (typeof hp !== 'string' || !hp.trim()) {
-              pushError(bundle, 'provides_hooks_path', `非法 hook 路径：${String(hp)}`, manifestPath);
-              continue;
-            }
-            try {
-              const abs = safeResolve(extRoot, hp.trim());
-              if (!fs.existsSync(abs)) {
-                pushError(bundle, 'hook_path_missing', `hook 文件不存在：${hp.trim()}`, abs);
-              } else {
-                acc.push(abs);
-              }
-            } catch (e) {
-              pushError(bundle, 'hook_resolve', (e as Error).message, manifestPath);
-            }
-          }
-          if (acc.length > 0) {
-            byEvent[ev] = acc;
-          }
-        }
-        if (Object.keys(byEvent).length > 0) {
-          const canon = normalizePhaseId(ph, ph as 'spec');
-          if (ph !== canon) {
-            // eslint-disable-next-line no-console
-            console.warn(
-              `[extension-loader] hooks 已弃用 phase key "${ph}"，已规范化为 "${canon}"`,
-            );
-          }
-          bundle.hooks[canon] = { ...(bundle.hooks[canon] ?? {}), ...byEvent };
-        }
-      }
-    }
-  }
-
-  const capsRaw = provides.capabilities;
-  if (capsRaw !== undefined) {
-    if (!isRecord(capsRaw)) {
-      pushError(bundle, 'provides_capabilities', 'provides.capabilities 必须是 object', manifestPath);
-    } else {
-      for (const [capKey, spec] of Object.entries(capsRaw)) {
-        if (!capKey.trim()) continue;
-        if (!isRecord(spec)) {
-          pushError(bundle, 'capability_spec', `capability "${capKey}" 必须是 object`, manifestPath);
-          continue;
-        }
-        const prov = spec.provider;
-        const sev = spec.severity;
-        if (typeof prov !== 'string' || !prov.trim()) {
-          pushError(bundle, 'capability_provider', `capability "${capKey}" 缺少 provider`, manifestPath);
-          continue;
-        }
-        if (typeof sev !== 'string' || !SEVERITY_SET.has(sev as CapabilitySeverityKeyword)) {
-          pushError(
-            bundle,
-            'capability_severity',
-            `capability "${capKey}" severity 非法：${String(sev)}`,
-            manifestPath,
-          );
-          continue;
-        }
-        try {
-          const absProv = safeResolve(extRoot, prov.trim());
-          if (!fs.existsSync(absProv)) {
-            pushError(bundle, 'capability_provider_missing', `provider 文件不存在：${prov.trim()}`, absProv);
-            continue;
-          }
-          const canonKey = normalizeCapabilityKey(capKey.trim());
-          bundle.extensionCapabilities[canonKey] = {
-            provider: absProv,
-            severity: sev as CapabilitySeverityKeyword,
-          };
-        } catch (e) {
-          pushError(bundle, 'capability_resolve', (e as Error).message, manifestPath);
-        }
-      }
-    }
-  }
-
-  const skillAssetsRaw = provides.skill_assets;
-  if (skillAssetsRaw !== undefined) {
-    if (!isRecord(skillAssetsRaw)) {
-      pushError(bundle, 'provides_skill_assets', 'provides.skill_assets 必须是 object', manifestPath);
-    } else {
-      for (const [skillId, bucket] of Object.entries(skillAssetsRaw)) {
-        const sid = skillId.trim();
-        if (!sid) {
-          pushError(bundle, 'skill_assets_skill_id', 'skill_assets skill id 不能为空', manifestPath);
-          continue;
-        }
-        if (!isRecord(bucket)) {
-          pushError(bundle, 'skill_assets_bucket', `skill_assets.${sid} 必须是 assetKey→path 映射`, manifestPath);
-          continue;
-        }
-        const acc: Record<string, string> = {};
-        for (const [assetKey, rel] of Object.entries(bucket)) {
-          const key = assetKey.trim();
-          if (!key || typeof rel !== 'string' || !rel.trim()) {
-            pushError(bundle, 'skill_assets_entry', `skill_assets.${sid}.${assetKey} 非法`, manifestPath);
-            continue;
-          }
-          try {
-            const abs = safeResolve(extRoot, rel.trim());
-            if (!fs.existsSync(abs)) {
-              pushError(bundle, 'skill_assets_missing', `skill_assets 文件不存在：${rel.trim()}`, abs);
-            } else {
-              acc[key] = abs;
-            }
-          } catch (e) {
-            pushError(bundle, 'skill_assets_resolve', (e as Error).message, manifestPath);
-          }
-        }
-        if (Object.keys(acc).length > 0) {
-          bundle.skillAssetAbsPaths[sid] = { ...(bundle.skillAssetAbsPaths[sid] ?? {}), ...acc };
-        }
-      }
-    }
-  }
-
-  const overRaw = provides.phase_rules_overlays;
-  if (overRaw !== undefined) {
-    if (!isRecord(overRaw)) {
-      pushError(bundle, 'provides_overlays', 'provides.phase_rules_overlays 必须是 object', manifestPath);
-    } else {
-      for (const [ph, p] of Object.entries(overRaw)) {
-        if (typeof p !== 'string' || !p.trim()) {
-          pushError(bundle, 'overlay_path', `phase "${ph}" overlay 路径非法`, manifestPath);
-          continue;
-        }
-        try {
-          const abs = safeResolve(extRoot, p.trim());
-          if (!fs.existsSync(abs)) {
-            pushError(bundle, 'overlay_missing', `phase_rules_overlay 文件不存在：${p.trim()}`, abs);
-          } else {
-            const rawPh = ph.trim();
-            const canon = normalizePhaseId(rawPh, rawPh as 'spec');
-            if (rawPh !== canon) {
-              // eslint-disable-next-line no-console
-              console.warn(
-                `[extension-loader] phase_rules_overlays 已弃用 phase key "${rawPh}"，已规范化为 "${canon}"`,
-              );
-            }
-            bundle.phaseRuleOverlayPaths[canon] = abs;
-          }
-        } catch (e) {
-          pushError(bundle, 'overlay_resolve', (e as Error).message, manifestPath);
-        }
-      }
-    }
-  }
-
-  return finalize(bundle);
+  return { projectRoot, harnessPhases, timings, hooksEnabled: sourceOnly || loadFrameworkConfig(projectRoot).lifecycle_hooks_enabled !== false };
 }
 
-/** undefined=无 manifest/合法 1.0 目录驱动；数组=1.1 严格清单或非法 manifest 的空选择。 */
-export function extensionSkillIdsForBridge(bundle: ExtensionBundle): readonly string[] | undefined {
-  if (bundle.errors.length > 0) return [];
-  if (!bundle.manifestPath) return undefined;
-  return bundle.manifestVersion === '1.1' ? bundle.skills : undefined;
+function bindingResource(timing: ExtensionTiming | undefined, binding: ExtensionBinding, actions: unknown): TimingResource | undefined {
+  if (timing?.event) {
+    const ext = path.extname(binding.ref).toLowerCase();
+    if (binding.kind === 'knowledge' && ext === '.md') return 'hook_markdown';
+    if (binding.kind === 'action' && ext === '.mjs') return 'hook_script';
+    return undefined;
+  }
+  if (binding.kind === 'knowledge') return 'knowledge_file';
+  if (binding.kind !== 'action') return undefined;
+  if (isRecord(actions) && has(actions, binding.ref)
+    || timing?.resources.includes('mcp') && !timing.resources.includes('skill')) return 'mcp';
+  return 'skill';
 }
 
-/**
- * 将 extension 合并进已解析的 profile（capabilities：扩展覆盖同名 key；有错则不合并能力）。
- */
-export function applyInstanceExtensions(
-  resolved: HarnessResolvedProfile,
-  projectRoot: string,
-  extensionDirRel?: string,
-): HarnessResolvedProfile {
-  const bundle = loadInstanceExtensions(projectRoot, extensionDirRel);
-  const mergedCaps: Record<string, ProfileCapabilitySpec> = {
-    ...(resolved.capabilities as Record<string, ProfileCapabilitySpec>),
+function readPlugin(
+  bundle: ExtensionBundle, context: ReturnType<typeof loadContext>, rootDir: string, id: string, raw: Record<string, unknown>,
+  selection: Registration, unavailable?: string, sourceOnly = false,
+): void {
+  const manifestPath = path.join(rootDir, 'manifest.yaml');
+  const error = (code: string, message: string, binding?: ExtensionBinding) => {
+    bundle.errors.push({ ...diagnostic(code, `${id}：${message}`, manifestPath), source: selection.source,
+      ability: id, ...(binding ? { bindingId: binding.id, at: binding.at } : {}) });
   };
-  if (bundle.errors.length === 0) {
-    Object.assign(mergedCaps, bundle.extensionCapabilities);
+  if (raw.name !== id) {
+    error('plugin_identity', `目录和已登记 ID 必须与提供方 name ${String(raw.name)} 一致`);
+    return;
   }
+  const plugin: ExtensionPlugin = {
+    ...selection, id, rootDir, manifestPath, version: raw.version as string, skills: [],
+    mcpActions: dict(), capabilities: dict(), phaseRuleOverlayPaths: dict(), skillAssetAbsPaths: dict(),
+  };
+  bundle.plugins[id] = plugin;
+
+  const provides = (raw.provides ?? {}) as Record<string, unknown>;
+  const extra = unknownKeys(provides, ['skills', 'mcp_actions', 'capabilities', 'phase_rules_overlays', 'skill_assets']);
+  if (extra.length) error('provides_unknown_field', `provides 不支持字段：${extra.join(', ')}`);
+  if (raw.activation !== undefined) {
+    try {
+      bundle.activations[id] = parseExtensionActivation(id, raw.activation);
+    } catch (err) {
+      unavailable = (err as Error).message;
+      error('activation_steps', unavailable);
+    }
+  }
+  const steps = bundle.activations[id] ?? [];
+  const relativeRef = (absolute: string) => path.relative(rootDir, absolute).replace(/\\/g, '/');
+  const localSteps = steps.filter(step => step.scope === 'local');
+  const generated = (relative: string) => isExtensionActivationOutput(steps, relativeRef(safeResolve(rootDir, relative)));
+  if (!selection.enabled) unavailable = '插件已停用';
+  if (unavailable && selection.enabled) error('plugin_unavailable', unavailable);
+
+  if (provides.skills !== undefined) {
+    if (!Array.isArray(provides.skills)) error('provides_skills', 'provides.skills 必须是字符串数组');
+    else for (const skillId of new Set(provides.skills)) {
+      try {
+        if (typeof skillId !== 'string' || !SAFE_SKILL.test(skillId)) throw new Error(`非法 Skill ID：${String(skillId)}`);
+        plugin.skills.push({ pluginId: id, skillId, absPath: existingFile(rootDir, `skills/${skillId}/SKILL.md`) });
+      } catch (err) { error('skill_missing', (err as Error).message); }
+    }
+  }
+
+  const readMap = (value: unknown, key: string, read: (key: string, entry: unknown) => void) => {
+    if (value === undefined) return;
+    if (!isRecord(value)) { error('provides_' + key, `${key} 必须是 object`); return; }
+    for (const [name, entry] of Object.entries(value)) {
+      try { read(name, entry); } catch (err) { error(key + '_entry', `${name}：${(err as Error).message}`); }
+    }
+  };
+  readMap(provides.mcp_actions, 'mcp_actions', (name, entry) => {
+    if (!SAFE_ID.test(name) || !isRecord(entry) || unknownKeys(entry, ['tool', 'required', 'severity', 'produces', 'usage']).length) {
+      throw new Error('MCP 动作声明格式非法');
+    }
+    const tool = optionalString(entry.tool);
+    const usage = optionalString(entry.usage);
+    const severity = entry.severity ?? 'MAJOR';
+    if (!tool || !usage || typeof entry.required !== 'boolean' || !ACTION_SEVERITY_SET.has(String(severity))
+      || !Array.isArray(entry.produces) || !entry.produces.length || !entry.produces.every(item => optionalString(item))) {
+      throw new Error('须包含 tool、usage、required、produces，severity 仅支持 MAJOR 或 BLOCKER');
+    }
+    const produces = (entry.produces as string[]).map(item => item.trim());
+    plugin.mcpActions[name] = { id: name, tool, usage, required: entry.required, severity: severity as 'MAJOR' | 'BLOCKER',
+      produces, produceAbsPaths: produces.map(item => realProjectPath(context.projectRoot, item, 'mcp_actions.produces')) };
+  });
+
+  const contributionPath = (relative: string): string => generated(relative) ? safeResolve(rootDir, relative) : existingFile(rootDir, relative);
+  readMap(provides.capabilities, 'capabilities', (name, entry) => {
+    if (!name.trim() || !isRecord(entry) || unknownKeys(entry, ['provider', 'severity']).length
+      || typeof entry.provider !== 'string' || !SEVERITY_SET.has(entry.severity as CapabilitySeverityKeyword)) {
+      throw new Error('能力须含有效 provider 和 severity');
+    }
+    plugin.capabilities[normalizeCapabilityKey(name)] = {
+      provider: contributionPath(entry.provider), severity: entry.severity as CapabilitySeverityKeyword,
+    };
+  });
+  readMap(provides.phase_rules_overlays, 'phase_rules_overlays', (phase, relative) => {
+    const canonical = normalizePhaseId(phase, phase as 'spec');
+    if (!context.harnessPhases.has(canonical) || typeof relative !== 'string') throw new Error('阶段或路径非法');
+    plugin.phaseRuleOverlayPaths[canonical] = contributionPath(relative);
+  });
+  readMap(provides.skill_assets, 'skill_assets', (skillId, assets) => {
+    if (!SAFE_SKILL.test(skillId) || !isRecord(assets)) throw new Error('Skill 资产须是名称到路径的映射');
+    readMap(assets, 'skill_assets', (key, relative) => {
+      if (!SAFE_SKILL.test(key) || typeof relative !== 'string' || skillId === 'component-design' && key === 'knowledge') {
+        throw new Error('Skill 资产声明非法，设计知识使用 knowledge 绑定');
+      }
+      const file = safeResolve(rootDir, relative);
+      if (!fs.existsSync(file) && !generated(relative)) throw new Error(`引用路径不可用：${relative}`);
+      (plugin.skillAssetAbsPaths[skillId] ??= dict())[key] = file;
+    });
+  });
+
+  const bindings = (raw.bindings ?? {}) as Record<string, unknown>;
+  for (const [bindingId, value] of Object.entries(bindings)) {
+    const data = isRecord(value) ? value : {};
+    const at = optionalString(data.at) ?? '';
+    const phase = optionalString(data.phase);
+    const ref = optionalString(data.ref) ?? '';
+    const kind = data.kind === 'knowledge' || data.kind === 'action' ? data.kind : undefined;
+    const summary = optionalString(data.summary);
+    const selected = selection.enabled && (sourceOnly ? data.enabled_by_default === true : own(selection.bindings, bindingId) === true);
+    const binding: ExtensionBinding = { source: selection.source, ability: id, id: bindingId, at, phase, ref, kind, summary, rootDir, selected, enabled: false };
+    const overrides = selection.binding_overrides;
+    const override = overrides ? own(overrides, bindingId) : undefined;
+    if (override !== undefined) {
+      binding.override = bindingTiming(override);
+      if (binding.override) {
+        binding.at = binding.override.at;
+        binding.phase = binding.override.phase;
+      }
+    }
+    const timing = context.timings.get(binding.at);
+    const resource = binding.resource = bindingResource(context.timings.get(at), binding, provides.mcp_actions);
+    binding.hookEvent = timing?.event;
+    binding.timingDescription = timing?.description;
+    binding.consumer = timing?.event && resource ? timing.consumers?.[resource] : timing?.consumer;
+    const action = resource === 'mcp' ? own(plugin.mcpActions, ref) : undefined;
+    const declaredAction = resource === 'mcp' && isRecord(provides.mcp_actions) ? own(provides.mcp_actions, ref) : undefined;
+    binding.action = action;
+    if (data.required === true || isRecord(declaredAction) && declaredAction.required === true) {
+      binding.required = true;
+      binding.severity = isRecord(declaredAction) && declaredAction.severity === 'BLOCKER' ? 'BLOCKER' : 'MAJOR';
+    }
+
+    let code = 'extension_binding_invalid';
+    try {
+      if (!SAFE_ID.test(bindingId) || !at || !kind || !ref
+        || unknownKeys(data, ['at', 'kind', 'ref', 'phase', 'enabled_by_default', 'required', 'summary']).length
+        || data.phase !== undefined && !phase || data.summary !== undefined && (!summary || kind !== 'knowledge')
+        || data.required !== undefined && typeof data.required !== 'boolean'
+        || data.enabled_by_default !== undefined && typeof data.enabled_by_default !== 'boolean') {
+        throw new Error('绑定须含合法 ID、at、kind、ref 和适用的 phase');
+      }
+      if (override !== undefined && !binding.override) throw new Error('宿主时点覆盖须含 at 和适用的 phase');
+      if (!timing) {
+        code = 'extension_binding_unknown_timing';
+        throw new Error(`未知时点或版本：${binding.at}`);
+      }
+      const phases = timing.scope === 'feature' ? bundle.featurePhases : [...context.harnessPhases];
+      if (timing.scope === 'project' ? binding.phase !== undefined : !binding.phase || !phases.includes(binding.phase)) {
+        throw new Error(`时点 ${binding.at} 的 phase 不可用：${binding.phase ?? '未声明'}`);
+      }
+      if (!resource || !timing.resources.includes(resource)) throw new Error(`时点 ${binding.at} 不支持 ${kind}:${ref}`);
+      if (resource === 'mcp') {
+        if (!action) throw new Error(`缺少有效 provides.mcp_actions.${ref} 声明`);
+      } else if (resource === 'skill') {
+        binding.absPath = plugin.skills.find(item => item.skillId === ref)?.absPath;
+        if (!binding.absPath) throw new Error(`缺少已声明的 Skill：${ref}`);
+      } else {
+        binding.absPath = safeResolve(rootDir, ref);
+        const declaredOutput = relativeRef(binding.absPath);
+        if (isExtensionActivationOutput(localSteps, declaredOutput)) binding.localOutput = true;
+        if (binding.at === 'project.entry@1' && binding.localOutput) throw new Error('项目入口索引只能引用随仓知识');
+        if (!fs.statSync(binding.absPath, { throwIfNoEntry: false })?.isFile()) {
+          if (!isExtensionActivationOutput(steps, declaredOutput)) throw new Error(`引用文件不可用：${ref}`);
+          binding.pendingGenerated = true;
+        }
+      }
+    } catch (err) {
+      binding.issue = (err as Error).message;
+      error(override !== undefined ? 'installation_binding_override' : code, `${bindingId} (${binding.at})：${binding.issue}`, binding);
+    }
+    binding.reason = unavailable ?? binding.issue ?? (!selected ? '绑定未启用'
+      : binding.hookEvent && !context.hooksEnabled ? 'lifecycle_hooks_enabled 已关闭'
+      : binding.pendingGenerated ? '引用文件待准备步骤生成' : undefined);
+    binding.enabled = !binding.reason;
+    bundle.bindings.push(binding);
+  }
+  for (const bindingId of new Set([...Object.keys(selection.bindings), ...Object.keys(selection.binding_overrides ?? {})])) {
+    if (!has(bindings, bindingId)) error('installation_binding_selection', `宿主选择找不到绑定 ${bindingId}`);
+  }
+  if (unavailable) return;
+
+  for (const skill of plugin.skills) {
+    const other = bundle.manualSkills.find(item => item.skillId === skill.skillId);
+    if (other) error('plugin_skill_conflict', `Skill ${skill.skillId} 也由 ${other.pluginId} 提供，入口将按现有冲突规则分配`);
+    bundle.manualSkills.push(skill);
+  }
+  for (const map of ['capabilities', 'phaseRuleOverlayPaths'] as const) {
+    const output = map === 'capabilities' ? bundle.extensionCapabilities : bundle.phaseRuleOverlayPaths;
+    for (const key of Object.keys(plugin[map])) {
+      const previous = Object.values(bundle.plugins).find(other => other.id !== id && output[key] !== undefined
+        && other[map][key] === output[key]);
+      if (previous) error('plugin_contribution_conflict', `${map}.${key} 同时由 ${previous.id} 提供，当前使用 ${id}`);
+    }
+    if (map === 'capabilities') Object.assign(bundle.extensionCapabilities, plugin.capabilities);
+    else Object.assign(bundle.phaseRuleOverlayPaths, plugin.phaseRuleOverlayPaths);
+  }
+  for (const [skillId, assets] of Object.entries(plugin.skillAssetAbsPaths)) {
+    const existing = bundle.skillAssetAbsPaths[skillId] ??= dict();
+    for (const [key, file] of Object.entries(assets)) {
+      const previous = Object.values(bundle.plugins).find(other => other.id !== id && existing[key] !== undefined
+        && other.skillAssetAbsPaths[skillId]?.[key] === existing[key]);
+      if (previous) error('plugin_contribution_conflict', `skill_assets.${skillId}.${key} 同时由 ${previous.id} 提供，当前使用 ${id}`);
+      existing[key] = file;
+    }
+  }
+}
+
+export function applyInstanceExtensions(
+  resolved: HarnessResolvedProfile, projectRoot: string, extensionDirRel?: string, options?: LoadOptions,
+): HarnessResolvedProfile {
+  const bundle = loadInstanceExtensions(projectRoot, extensionDirRel, options);
   return {
     ...resolved,
-    capabilities: normalizeCapabilitiesMap(mergedCaps),
+    capabilities: normalizeCapabilitiesMap({ ...resolved.capabilities, ...bundle.extensionCapabilities }),
     extensionBundle: bundle,
   };
 }

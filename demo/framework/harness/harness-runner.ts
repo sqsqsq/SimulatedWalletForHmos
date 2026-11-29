@@ -32,7 +32,7 @@ import { isDeepStrictEqual } from 'util';
 import { spawnSync } from 'child_process';
 import minimist from 'minimist';
 import { decodeTextFile, SpecLoader, FeatureArtifactInspection } from './scripts/utils/spec-loader';
-import { assembleKnowledge, knowledgeContextFiles, renderKnowledge, type KnowledgeAssembly } from './scripts/utils/knowledge-context';
+import { assembleKnowledge, FEATURE_AUTHOR_AT, FEATURE_VERIFY_AT, knowledgeContextFiles, renderKnowledge, type KnowledgeAssembly } from './scripts/utils/knowledge-context';
 import {
   generateScriptReport,
   assembleAIPrompt,
@@ -251,7 +251,7 @@ import {
   type HookEventName,
 } from './hooks-dispatcher';
 import * as YAML from 'yaml';
-import { checkExtensionBindingProduces, checkExtensionManifest } from './scripts/utils/extension-runtime';
+import { checkExtensionBindingProduces, checkExtensionManifest, issueWithExtensionVerifierMaterial, phaseExtensionMaterialFiles, preparePhaseExtensionInputs } from './scripts/utils/extension-runtime';
 import { detectRepoLayout, frameworkAbs, frameworkRelPath, frameworkLogicalRelPath, inferRepoLayout, type RepoLayout } from './repo-layout';
 import { probeAdapterImageInput, collectAuthoritativeImagePaths, resolveContextAdapterImageInput } from './scripts/utils/multimodal-probe';
 import { resolveEffectiveVisionContext } from './scripts/utils/effective-vision-context';
@@ -1024,7 +1024,9 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const resolvedProfile = loadResolvedProfile(projectRoot, fwConfigEarly, resolvedFrameworkRoot);
+  const preparedExtensions = reportReconcileOnly || phase === 'extensions' ? undefined
+    : preparePhaseExtensionInputs(projectRoot, resolvedFrameworkRoot, [phase], 'check');
+  const resolvedProfile = loadResolvedProfile(projectRoot, fwConfigEarly, resolvedFrameworkRoot, preparedExtensions);
 
   // ---------------------------------------------------------------------------
   // verifier 适用性解析（plan a9d4e7c2 T1 / d2f7a9c4）——**一次解析，全员消费**
@@ -1381,13 +1383,13 @@ async function main(): Promise<void> {
       bundle: resolvedProfile.extensionBundle,
       projectRoot,
       phase,
-      slot: 'before_phase_work',
+      at: FEATURE_AUTHOR_AT,
     }));
     checks.push(...checkExtensionBindingProduces({
       bundle: resolvedProfile.extensionBundle,
       projectRoot,
       phase,
-      slot: 'before_phase_verify',
+      at: FEATURE_VERIFY_AT,
     }));
 
     // P0-2（plan d9b4f7e2 复审）：spec-loader 形状留痕升结构化 FAIL——归一化只防崩溃，
@@ -1543,8 +1545,22 @@ async function main(): Promise<void> {
     // Step 4/5 崩栈时 finalReport 已换成致命失败报告，writer 按报告身份核对后自行重算。
     phaseVerdict: scriptPhaseVerdict,
   });
-  if (!phaseIsGlobal) {
-  }
+  const publishCheckEvidence = (summary: HarnessRunSummary) => {
+    try {
+      const runId = process.env.MAISON_GOAL_RUN_ID?.trim() || summary.run_id?.trim();
+      const requirementSha = currentRequirementEvidenceSha({ projectRoot, feature, runId, resolvedInputs });
+      if (runId && requirementSha === null) throw new Error(`当前run无法绑定原始需求血缘（run=${runId}）`);
+      const evidence = resolvePhaseEvidenceManifest({ projectRoot, feature, phase,
+        frameworkRoot: resolvedFrameworkRoot, resolvedInputs, factsContext, deviceTestEvidence: context.deviceTestEvidence,
+        requirementSha, extraInputs: [...executedEvidenceInputs(projectRoot, feature, phase, resolvedFrameworkRoot), ...(nativeUtInputs?.paths ?? [])] });
+      nativeUtInputs?.assertCurrent(evidence.inputs);
+      const published = writePhaseEvidenceManifest(projectRoot, evidence);
+      return { manifestSha256: published.sha256, stablePaths: evidence.inputs.map(entry => entry.path) };
+    } catch (error) {
+      console.warn(`检查原结果已保留；输入/证据绑定未完成，不能复用或据此签完成：${String(error)}`);
+      return undefined;
+    }
+  };
   const closureTrack = resolveFeatureTrack(loadFeatureTrackDecl(projectRoot, feature));
   // adjudicated-repair-loop P0 宿主回放：goal-runner 只有等本 gate 子进程返回后，才能从
   // script-report.json 读取 uncertain/disputed 信号。full track 若在这里先验 receipt 并关环，
@@ -1554,6 +1570,7 @@ async function main(): Promise<void> {
     !phaseIsGlobal &&
     closureTrack === 'full' &&
     hasGoalExecutionSignal();
+  if (!phaseIsGlobal && !deferFullClosureToGoalRunner && baseSummary.verdict === 'PASS') publishCheckEvidence(baseSummary);
   const receiptValidation =
     phaseIsGlobal || deferFullClosureToGoalRunner
       ? null
@@ -1627,24 +1644,9 @@ async function main(): Promise<void> {
       onCurrentDisposition,
     );
   }
-  // Bind real tool results, including FAIL, without requiring a phase receipt or closed state.
-  let authorToolEvidence: { manifestSha256: string; stablePaths: string[] } | undefined;
-  if (!phaseIsGlobal && !closureFinalized) {
-    try {
-      const runId = process.env.MAISON_GOAL_RUN_ID?.trim() || runSummary.run_id?.trim();
-      const requirementSha = currentRequirementEvidenceSha({ projectRoot, feature, runId, resolvedInputs });
-      if (runId && requirementSha === null) throw new Error(`当前run无法绑定原始需求血缘（run=${runId}）`);
-      const evidence = resolvePhaseEvidenceManifest({ projectRoot, feature, phase,
-        frameworkRoot: resolvedFrameworkRoot, resolvedInputs, factsContext, deviceTestEvidence: context.deviceTestEvidence,
-        requirementSha, extraInputs: [...executedEvidenceInputs(projectRoot, feature, phase, resolvedFrameworkRoot), ...(nativeUtInputs?.paths ?? [])] });
-      nativeUtInputs?.assertCurrent(evidence.inputs);
-      const published = writePhaseEvidenceManifest(projectRoot, evidence);
-      if (managedAuthorCheck) {
-        authorToolEvidence = { manifestSha256: published.sha256, stablePaths: evidence.inputs.map(entry => entry.path) };
-      }
-    }
-    catch (error) { console.warn(`检查原结果已保留；输入/证据绑定未完成，不能复用或据此签完成：${String(error)}`); }
-  }
+  // The final open summary remains bound to the result for standalone receipt sync and managed handback.
+  const openCheckEvidence = phaseIsGlobal || closureFinalized ? undefined : publishCheckEvidence(runSummary);
+  const authorToolEvidence = managedAuthorCheck ? openCheckEvidence : undefined;
   if (!phaseIsGlobal) {
     const currentResults = [{ phase, summary: runSummary, checks: finalReport.checks, resolvedInputs }];
     nextDisposition = resolveCurrentDisposition(readCurrentDispositionInput({ projectRoot, frameworkRoot: resolvedFrameworkRoot,
@@ -2253,6 +2255,7 @@ export function writeRunSummaryBase(
         dir,
         report,
         projectRoot,
+        frameworkRoot,
         gateFingerprint: gateFingerprint ?? null,
         sourceCommitSha,
         worktreeDigest,
@@ -2645,12 +2648,18 @@ function issueVerifierRequest(input: {
   dir: string;
   report: ScriptReport;
   projectRoot: string;
+  frameworkRoot: string;
   gateFingerprint: string | null;
   sourceCommitSha: string | null;
   worktreeDigest: string | null;
   material: VerifierMaterialView | null;
   promptAbs?: string;
 }): { subjectId: string; requestRel: string; reportRel: string } | null {
+  return issueWithExtensionVerifierMaterial(input.projectRoot, input.frameworkRoot, input.material?.files ?? [],
+    () => writeVerifierRequest(input));
+}
+
+function writeVerifierRequest(input: Parameters<typeof issueVerifierRequest>[0]) {
   const promptAbs = input.promptAbs ?? path.join(input.dir, 'ai-prompt.md');
   const promptRaw = fs.existsSync(promptAbs) ? readTextOrNull(promptAbs) : null;
   if (promptRaw === null) {
@@ -2700,6 +2709,7 @@ export function refreshVerifierRequestContext(input: {
   const material = readVerifierMaterialOrNull(dir, summary.verifier_subject_id);
   if (!request || !material || request.feature !== input.feature || request.phase !== input.phase
     || request.subject_id !== summary.verifier_subject_id || request.material_sha256 !== material.material_sha256) return null;
+  if (hasChangedVerifierMaterialInputs({ ...input, summary })) return null;
   const context = [...repairDeclineContextFiles(input.projectRoot, input.feature, input.runId, input.frameworkRoot),
     ...(input.additionalContextFiles ?? [])];
   const files = new Map(material.files.map(file => [file.path, file.sha256]));
@@ -2727,7 +2737,7 @@ export function refreshVerifierRequestContext(input: {
   fs.writeFileSync(promptAbs, scopedPrompt + '\n\n## 当前作者论据原件\n'
     + context.map(entry => `### ${entry.label}\n${entry.content}`).join('\n\n') + '\n', 'utf8');
   const report = JSON.parse(fs.readFileSync(path.join(dir, 'script-report.json'), 'utf8')) as ScriptReport;
-  const issued = issueVerifierRequest({ dir, report, projectRoot: input.projectRoot, material: current, promptAbs,
+  const issued = issueVerifierRequest({ dir, report, projectRoot: input.projectRoot, frameworkRoot: input.frameworkRoot, material: current, promptAbs,
     gateFingerprint: request.gate_fingerprint, sourceCommitSha: request.source_commit_sha, worktreeDigest: request.worktree_digest });
   if (!issued) return null;
   const updated = { ...summary, verifier_subject_id: issued.subjectId, verifier_request: issued.requestRel,
@@ -3671,11 +3681,12 @@ export function assembleVerifierPhasePrompt(
   const specContent = YAML.stringify(context.phaseRule);
   const templateText = loadVerifierPromptTemplate(harnessRoot, phase, resolvedProfile, options.verifierPromptRel);
   const extensionInstructions = knowledge.extensionInstructions;
+  const extensionFiles = phaseExtensionMaterialFiles(resolvedProfile.extensionBundle, projectRoot, phase);
   const goalBriefText = options.goalBrief ? renderGoalBrief(options.goalBrief, { requirementInContext: resolvedInputsCarryRequirement(resolvedInputs) }) : '';
   const material = buildVerifierMaterialView({ projectRoot, frameworkRoot, feature, phase, resolvedInputs, factsContext,
     deviceTestEvidence: context.deviceTestEvidence, gateFingerprint: computeGateFingerprint(frameworkRoot, phase),
     phaseRuleText: specContent, templateText, checks: scriptReport.checks, contextFiles, lifecycleFragments, extensionInstructions,
-    goalBriefText, phaseIssues, reviewChanges, runId });
+    extensionFiles, goalBriefText, phaseIssues, reviewChanges, runId });
   const reportDir = relFeaturePhaseReportsDir(projectRoot, feature, phase, frameworkRoot);
   const currentSubject = buildVerifierRequest({
     feature, phase, gate_fingerprint: material.gate_fingerprint, source_commit_sha: null, worktree_digest: null,

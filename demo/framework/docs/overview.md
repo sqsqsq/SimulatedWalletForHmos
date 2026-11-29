@@ -154,7 +154,7 @@ framework 默认 → project_profile → active_workflow YAML → doc/extensions
 | **framework 核心** | `skills/`、`specs/`、`harness/` | 通用阶段流程与脚本门禁 |
 | **profile** | `profiles/<name>/` | 宿主 toolchain（如 hmos-app 的 hvigor/hdc/Hylyre）、phase-rules overlay、Skill addendum |
 | **workflow** | `workflows/*.yaml` | 阶段声明与输入依赖（默认 obligation-driven；旧定义仅供恢复） |
-| **instance extension** | 实例根 `doc/extensions/` | 业务 Skill、audience knowledge、lifecycle hooks、MCP produces 与 Feature phase bindings |
+| **instance extension** | 实例根 `doc/extensions/` | 宿主登记，包内业务 Skill、知识、lifecycle hooks、MCP 产物与时点绑定 |
 
 实现入口：`profile-loader.ts`、`extension-loader.ts`、`capability-registry.ts`。协议 SSOT 见 [`concepts/extensibility.md`](concepts/extensibility.md)。
 
@@ -171,13 +171,13 @@ framework 经历了多波演进。本节只做「为什么这样走」的回溯�
 | **通用化**                | framework 脱耦      | 从原宿主工程剥离出 `framework/` 作为独立资产；架构 DSL 化（分层可配置）；[`agent adapter`](../agents/README.md) 插件化；`framework-init` Skill |
 | **架构文档收窄**          | 边界划清            | `architecture.md` 改为**架构级契约文档**（只记 `dsl_change`/`module_set_change`/`responsibility_rewrite` 三类事件），不再承担 feature 级变更日志       |
 | **UT 分层 v2 → v2.1**     | 刻骨教训            | v2 强制抽 `UseCase` 类 + `Port` 接口 → 简单 feature 翻车；v2.1 回退为**规约驱动**（UseCase 降级为 YAML 规约，代码形态 coding 自选）                   |
-| **v2.2 真实编译/真机（hmos-app）**    | 假 PASS 三道护栏    | `coding_hvigor_build` / `ut_hvigor_build` / `ut_hvigor_test` / `ut_no_src_mutation` 全部 BLOCKER（仅当 profile 注册对应 capability）；UT 期改业务源码一律 FAIL 回 coding，**无授权登记通道**                     |
+| **v2.2 真实编译/真机（hmos-app）**    | 假 PASS 三道护栏    | `coding_hvigor_build` / `ut_hvigor_build` / `ut_hvigor_test`（适用能力下须提供真实构建或执行结果）；源码变化按实际验收与授权影响复核                     |
 | **v2.3 工具链识别（hmos-app）**       | DevEco 适配         | DevEco Studio 路径配置化、`detect-deveco.ts` 自动检测；`ut_hvigor_test` 改用 `genOnDeviceTestHap` + `hdc install` + `hdc shell aa test`                |
 | **v2.4 文档体系**         | 对外材料长期化      | `framework/docs/` 文档树 + `DOC_INVENTORY.yaml` + `--phase docs` 自动检查文档新鲜度（即本目录）                                                       |
 | **弱模型三层闭环**        | 步骤跳过 / 规则幻觉 | Layer 1（实例根全局入口 §4.1 / §5.1 / §6）+ Layer 2（`phase-completion-receipt.md` + `check-receipt.ts`）+ Layer 3（Stop hook，Claude adapter 下发）；[`agents/README.md`](../agents/README.md) |
 | **init 体检脚本化**       | 反 LLM 幻觉         | 10 项 `check-init.ts` 全脚本化；`--phase init --adapter <name>`；init-diff Hallucination Ban |
 | **v2.5 可扩展**           | workflow + 实例扩展 | `workflows/spec-driven.workflow.yaml`；全局 `--phase extensions`；`doc/extensions/` manifest + lifecycle hooks；`render-agents-md` 桥接扩展 Skill |
-| **v3.1 extension 1.1** | 宿主输入通道 | `/extension`；manifest 驱动全 adapter bridge、knowledge audience、三槽位 produces 门禁与 M7 接缝复用 |
+| **v3.1 extension 2.0** | 宿主输入通道 | `/extension` 管理按插件组织的业务 Skill 和时点绑定，负责本地产物准备与 M7 接缝取用 |
 | **Profile 宿主解耦（2.0）** | 根目录中性化        | `profiles/hmos-app` / `generic`；`capability-registry` 按 profile 调度 `coding.compile` / `device_test.*`；宿主模板迁入 profile addendum |
 | **v2.6 compat**           | 升级撞墙过渡        | `doc/features/<feature>/compat.yaml` 可过期降级；`npm run backfill:context`；见 [`evolution/compat-protocol-v1.md`](evolution/compat-protocol-v1.md) |
 | **v2.7 hvigor 加速 + product 自动探测（hmos-app）** | hvigor 命令拼装 BLOCKER 与编译性能 | `profiles/hmos-app/harness/hvigor-runner.ts` 装配 flag；`detectProduct`；详见 [`profiles/hmos-app-harness-toolchain.md`](profiles/hmos-app-harness-toolchain.md) |
@@ -227,7 +227,7 @@ framework 经历了多波演进。本节只做「为什么这样走」的回溯�
 ├── framework.config.json           ← 架构 DSL + project_profile + 路径 + adapter + 工具链
 ├── doc/
 │   ├── architecture.md             ← 架构级 SSOT（只记架构级变更）
-│   ├── extensions/                 ← 可选：实例扩展（manifest / skills / knowledge / hooks / actions / bindings）
+│   ├── extensions/                 ← 可选：实例扩展（宿主登记及插件子目录）
 │   ├── module-catalog.yaml         ← 模块画像 SSOT
 │   ├── glossary.yaml               ← 业务术语 SSOT
 │   └── features/<feature>/         ← 一个需求一个目录（含各 phase 的 reports/）
@@ -439,7 +439,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 - spec 必须声明 `in_scope_modules` / `out_of_scope_modules` / `rationale`
 - plan.md 必须继承 spec scope；扩展走显式"Scope 扩展提议"流程
-- coding 阶段 `diff_within_scope` BLOCKER：git diff 涉及的文件必须全部在 scope 内
+- coding 阶段 `diff_within_scope` BLOCKER：本次实现和实际依赖遵守原请求范围，已证实的越权操作由原责任方处理
 
 落地：[`../harness/scripts/utils/scope-parser.ts`](../harness/scripts/utils/scope-parser.ts) + [`check-coding.ts`](../harness/scripts/check-coding.ts) 的 `checkDiffWithinScope`。
 
@@ -477,7 +477,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 | `coding_hvigor_build` | `check-coding.ts` → **`capability-registry`** → `profiles/<name>/harness/hvigor-runner.ts` | BLOCKER | 对每个业务模块跑 `assembleHap`；解析 ArkTS:ERROR / TSxxxx 即 FAIL；工具链缺失也是 FAIL（不 SKIP）       |
 | `ut_hvigor_build`     | `check-ut.ts` → profile `hvigor-runner.ts`                           | BLOCKER | 对 `<module>@ohosTest` 跑 `assembleHap`；兜底 tsc 漏过的跨文件类型违约                                  |
 | `ut_hvigor_test`      | `check-ut.ts` → profile `hdc-runner.ts`                              | BLOCKER | `genOnDeviceTestHap` + `hdc install` + `hdc shell aa test`；解析 hypium `OHOS_REPORT_RESULT`            |
-| `ut_no_src_mutation`  | `check-ut.ts` + `scripts/utils/closure-attestation.ts`（fallback：`scripts/utils/git-diff.ts`） | BLOCKER | 保留真实写入归因及受检源码变化，按现授权和风险分级复核；同unit作者可合法修实现与测试输入，实际工具/独核不能越权改源码或正式结果。旧版按阶段漂移一律FAIL/回coding的规则已退役 |
+| `ut_no_src_mutation`  | `check-ut.ts` + `scripts/utils/closure-attestation.ts` | 复核提示 | 保留真实写入归因及受检源码变化，按现授权和风险分级复核；同unit作者可合法修实现与测试输入，实际工具/独核不能越权改源码或正式结果。旧版按阶段漂移一律FAIL/回coding的规则已退役 |
 | `device_test_evidence_write`（非门禁） | `check-testing.ts` → profile `device-test-evidence.ts`（plan d9e4b7c1） | —       | goal CLI 按已知装机/run 事实纯组装 holder/proposal；runtime 在正式 gate 后核当前窗口/attempt/device/HAP/trace 再提交 `device-test-evidence.json`（正式 gate 的 `FORCE_INSTALL` 仍由 runtime 注入）（testing→coding 回修的唯一 device 输入；普通模式零变化）。另：testing 写保护对 hvigor 生成的模块根 `BuildProfile.ets` 走生成物分类降级（`testing_generated_file_change` 事件，不 halt） |
 
 **调度模型**：根 `check-coding` / `check-ut` / `check-testing` 只做编排；宿主 toolchain 由 **`project_profile`** 注册 capability（`coding.compile`、`ut.compile`、`ut.run`、`device_test.*`），经 **`capability-registry.ts`** 动态加载 `profiles/<name>/harness/providers/*`。generic profile 可声明 SKIP，脚本层返回 SKIP 而非假 PASS。
@@ -545,7 +545,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 | **Glossary 覆盖**           | 默认沙盒只有 ~15 条术语，真实工程估计需要 50-200 条      | 首轮接入需集中扩充                | catalog-bootstrap `/glossary-bootstrap` 支持增量建档                      |
 | **弱模型吞字防护**          | init 渲染 / adapter 拷贝已脚本化；三分区哨兵与 negation-diff 仍在推进 | UPDATE 模式 narrative 区仍有反转风险 | `render-agents-md.mjs` 首选路径 + `check-init.ts`；三分区 + negation-diff 待落地 |
 | **plan 启发式误报**         | `file_structure_per_module` / `interface_signatures_complete` 用正则启发式 | 偶发误报需人工识别噪声            | 后续替换为 AST 精确分析                                         |
-| **diff 基线**               | 未设 `HARNESS_DIFF_BASE_REF` 时默认为 **working**（工作区 vs `HEAD`）；该 env 只在 **git diff 生效域**有意义（coding/exit 门禁，以及 `ut_no_src_mutation` 在 review 未闭环时的 fallback），goal 信号下一律忽略 | CI 若要扫「区间内已提交」需显式传 `HARNESS_DIFF_BASE_REF`（如 merge-base）；UT 门禁在 review 已闭环时改用内容哈希基线，设它无效 | 见 `coding-rules.yaml` / `git-diff.ts` / `closure-attestation.ts`                                  |
+| **diff 基线**               | 未设 `HARNESS_DIFF_BASE_REF` 时默认为 **working**（工作区 vs `HEAD`）；显式历史比较可以传入 `HARNESS_DIFF_BASE_REF` | CI 若要扫「区间内已提交」需显式传 `HARNESS_DIFF_BASE_REF`（如 merge-base）；UT 使用本次已审材料及实际执行输入 | 见 `coding-rules.yaml` / `git-diff.ts` / `closure-attestation.ts`                                  |
 | **acceptance→test-plan 分层** | SSOT 为 `acceptance.yaml` 的 `ut_layer` + `device_focus`；`device-testing-todo.md` 已废弃 | 存量 feature 若仍引用旧 todo 易误读 | 见 [acceptance-layering.md](concepts/acceptance-layering.md)；`device_ac_delegation` BLOCKER（`device_focus`） |
 | **架构漂移检测**            | 大仓长期 drift 缺 `check-architecture` 类门             | 架构违规靠 code review 兜底       | 纳入后续议题                                                     |
 | **测试执行通道**（3.0.0）   | 值域 `hylyre \| visual \| manual:<gap_class> \| provider:<capability-id>`；known manual gap 与 inactive/SKIP provider 为 `unsupported_gap`，留分母不算 PASS；裸/未知 manual、未登记或 active 无 producer 的 provider 为跑机前 `invalid_test` | 只让机器证明的工具缺口带 gap 完成；写法错误在任何设备动作前失败 | provider 接入真实 per-TC producer 后才转为 executable，不支持任意 active capability 代替执行结果 |
@@ -596,7 +596,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 - `doc/architecture.md` · 架构级契约文档
 - `doc/module-catalog.yaml` · 模块画像 SSOT
 - `doc/glossary.yaml` · 业务术语 SSOT
-- `doc/extensions/` · 可选实例扩展（manifest / skills / audience knowledge / hooks / actions / bindings）
+- `doc/extensions/` · 可选实例扩展（宿主登记及各插件的清单与资源）
 
 ### Skill 正文
 
