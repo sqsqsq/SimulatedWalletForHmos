@@ -32,3 +32,6 @@ doc/archive/story-before-rewrite/19d26cad/** -text whitespace=blank-at-eol,blank
 
 # 被测 Framework 的本地宿主补丁按原字节应用，检出不转换换行。
 test/fixtures/framework-local/*.patch -text
+
+# vendored Framework 发布件按原字节核对 RELEASE-MANIFEST 摘要，检出不转换换行。
+demo/framework/** -text
