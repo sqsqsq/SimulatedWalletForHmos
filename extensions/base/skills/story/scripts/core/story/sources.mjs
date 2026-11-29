@@ -202,6 +202,7 @@ export function originRows(ctx, { audience = 'author' } = {}) {
     return `；设计采用 ${[...v].sort().map(x => `v${x}`).join('、')}，取得的 v${o.version} 未采用`
       + (reader ? '（按本稿疑点或冲突回查）' : '——贡献列写明采用哪一版、为什么不用新版');
   };
+  const diskSha = (rel) => { const b = readBytes(path.join(ctx.featureRoot, ...String(rel).split('/'))); return b ? crypto.createHash('sha256').update(b).digest('hex') : null; };
   const rows = [...groups.values()].map((g) => {
     const pictures = g.items.flatMap(o => o.image_paths ?? []);
     if (pictures.length) {
@@ -210,17 +211,29 @@ export function originRows(ctx, { audience = 'author' } = {}) {
         + `抽出 ${pictures.length} 张（${pictures.map(p => p.split('/').pop()).join('、')}），`
         + (reader ? '已用图核正文承接，未用图仅按疑点回查' : '用了哪几张、不用的理由见图片登记；贡献写采用了哪些视觉信息，全部不用也写理由');
     }
+    const validFixed = (p, expectSha) => {
+      if (!p) return false;
+      const got = diskSha(p);
+      if (!got) return false;
+      const want = normSha(expectSha) || normSha(set.fileSha?.get(p));
+      return !want || got === want;
+    };
     const frozen = [...new Set(g.items.flatMap((o) => {
       if (own && !cited.has(o.source_id)) return [];
       const vers = own ? [...cited.get(o.source_id)] : [o.version];
       const allowed = own ? adoptedKeys : latestKeys;
-      return vers.flatMap(ver => [
-        ...draftReadables(set, o.source_id, ver, allowed, own ? adoptedPaths : null),
-        set.versionsBySource?.get(o.source_id)?.find(x => x.version === ver)?.readable?.path,
-      ].filter(Boolean));
+      return vers.flatMap((ver) => {
+        const v = set.versionsBySource?.get(o.source_id)?.find(x => x.version === ver);
+        const drafts = draftReadables(set, o.source_id, ver, allowed, own ? adoptedPaths : null)
+          .filter(p => validFixed(p, Object.values(set.drafts ?? {}).flatMap(d => d?.versions ?? []).find(dv => dv?.readable?.path === p)?.readable?.sha256));
+        const single = v?.readable?.path && !set.drafts?.[v.readable.path] && validFixed(v.readable.path, v.readable.sha256) ? [v.readable.path] : [];
+        return [...drafts, ...single];
+      });
     }))].filter(p => !g.readable.includes(p));
-    return `- 阅读稿 ${g.readable.map(r => `\`${mdLink(r)}\``).join('、') || '（读不到）'}${frozen.length ? `（本轮采用固定稿：${frozen.map(p => `\`${mdLink(p)}\``).join('、')}）` : ''}`
-      + ` ← 来源 ${g.items.map(o => `\`${mdLink(o.path)}\`（${KIND[o.kind] ?? o.kind}，${version(o)}摘要 ${digest(o)}${use(o)}）`).join('、')}`;
+    const head = frozen.length
+      ? `本轮采用固定稿 ${frozen.map(p => `\`${mdLink(p)}\``).join('、')}${g.readable.length ? `（当前导航，随版本变化：${g.readable.map(r => `\`${mdLink(r)}\``).join('、')}）` : ''}`
+      : `阅读稿 ${g.readable.map(r => `\`${mdLink(r)}\``).join('、') || '（读不到）'}`;
+    return `- ${head} ← 来源 ${g.items.map(o => `\`${mdLink(o.path)}\`（${KIND[o.kind] ?? o.kind}，${version(o)}摘要 ${digest(o)}${use(o)}）`).join('、')}`;
   });
   if (!rows.length) rows.push('- （本轮没有可采用的正文来源）');
   for (const rel of set.pending) rows.push(`- **还没导入**：\`${rel}\`——先按来源导入规则导入，作者表写一行替代不了导入`);
@@ -437,9 +450,21 @@ export function materialListProblems(ctx, storyText) {
       }
       return rel;
     };
-    const readable = new Set(), readableShas = new Set(), rowKeys = new Set();
-    const allow = (p) => { if (!p) return; readable.add(p); const s = normSha(set?.fileSha?.get(p)) || shaOf(p); if (s) readableShas.add(s); };
+    const readable = new Set(), fixedReadable = new Set(), fixedExpectSha = new Map(), readableShas = new Set(), rowKeys = new Set();
+    const diskSha = (rel) => { const b = readBytes(path.join(ctx.featureRoot, ...String(rel).split('/'))); return b ? crypto.createHash('sha256').update(b).digest('hex') : null; };
     const multiCompTarget = (p) => (set?.drafts?.[p]?.versions ?? []).some(dv => (dv?.components?.length ?? 0) > 1);
+    const floatingDraftTarget = (p) => multiCompTarget(p) || (set?.drafts?.[p]?.versions?.length ?? 0) > 1;
+    const allow = (p, { fixed = false, expectSha = '' } = {}) => {
+      if (!p) return;
+      readable.add(p);
+      const want = normSha(expectSha) || normSha(set?.fileSha?.get(p));
+      if (fixed && !floatingDraftTarget(p)) {
+        fixedReadable.add(p);
+        if (want && !fixedExpectSha.has(p)) fixedExpectSha.set(p, want);
+      }
+      const s = want || shaOf(p);
+      if (s) readableShas.add(s);
+    };
     for (const l of src.links) {
       const rel = resolve(l);
       if (!rel || !set || gap) continue;
@@ -455,10 +480,22 @@ export function materialListProblems(ctx, storyText) {
           rowKeys.add(`${origin.source_id}@${ver}`);
           const v = allVers.find(x => x.version === ver), vSha = normSha(v?.readable?.sha256 || v?.original?.sha256);
           if (vSha && !multiCompTarget(v?.readable?.path)) readableShas.add(vSha);
-          for (const p of [v?.readable?.path, v?.original?.path]) if (p && !multiCompTarget(p) && !(set.current?.has(p) && vSha && shaOf(p) !== vSha)) allow(p);
-          if (!v && ver === origin.version) allow(origin.path);
+          for (const [p, pSha] of [[v?.readable?.path, v?.readable?.sha256], [v?.original?.path, v?.original?.sha256]]) {
+            if (p && !multiCompTarget(p) && !(set.current?.has(p) && vSha && shaOf(p) !== vSha)) allow(p, { fixed: !floatingDraftTarget(p), expectSha: pSha || vSha });
+          }
+          if (!v && ver === origin.version) allow(origin.path, { fixed: !floatingDraftTarget(origin.path), expectSha: origin.sha256 });
         }
-        for (const x of origin.readable_paths ?? []) if (!multiCompTarget(x) && (!allVers.length || origin.kind === 'meeting' || (readableShas.size && readableShas.has(shaOf(x))))) allow(x);
+        // 稳定单源原件本身可读（非浮动多版/合成目标且当前字节等于原件摘要）：沿原路径过
+        if (!floatingDraftTarget(origin.path) && (origin.kind === 'direct' || origin.kind === 'meeting'
+            || Boolean((origin.image_paths ?? []).length) || /\.(md|markdown|txt)$/i.test(origin.path))) {
+          const oSha = normSha(origin.sha256);
+          if (!oSha || diskSha(origin.path)?.startsWith(oSha)) allow(origin.path, { fixed: true, expectSha: oSha });
+        }
+        for (const x of origin.readable_paths ?? []) {
+          if (!multiCompTarget(x) && (!allVers.length || origin.kind === 'meeting' || (readableShas.size && readableShas.has(shaOf(x))))) {
+            allow(x, { fixed: !floatingDraftTarget(x) });
+          }
+        }
       } else if (pending.has(rel)) problems.push(`${at}：${rel} 还在收件箱、没导入——先导入，作者表写一行替代不了导入`);
       else if (generated.has(rel) || (srcDir && rel.startsWith(srcDir))) problems.push(`${at}：${rel} 是本轮生成件，不是来源——来源列只收 materials.json 的 origins`);
       else problems.push(`${at}：${rel} 不在本轮来源集合里——来源列只收 materials.json 的 origins（各来源最新版本的原件：需求系统取得、本地提供、会议留存）`);
@@ -468,13 +505,30 @@ export function materialListProblems(ctx, storyText) {
     const draftByFixed = new Map(), draftLatest = new Map();
     for (const [targetPath, d] of Object.entries(set?.drafts ?? {})) {
       const vers = d?.versions ?? [], latest = vers.at(-1);
-      for (const dv of vers) { if (dv?.readable?.path) draftByFixed.set(dv.readable.path, dv); if (draftOk(dv)) allow(dv.readable.path); }
-      if (latest) { draftLatest.set(targetPath, latest); if (draftOk(latest) && (!latest.current_sha256 || shaOf(targetPath) === normSha(latest.current_sha256))) allow(targetPath); }
+      for (const dv of vers) { if (dv?.readable?.path) draftByFixed.set(dv.readable.path, dv); if (draftOk(dv)) allow(dv.readable.path, { fixed: true, expectSha: dv.readable.sha256 }); }
+      if (latest) { draftLatest.set(targetPath, latest); if (draftOk(latest) && (!latest.current_sha256 || shaOf(targetPath) === normSha(latest.current_sha256))) allow(targetPath, { fixed: !floatingDraftTarget(targetPath) }); }
     }
+    let hasFixed = false, matErr = false;
     for (const l of mat.links) {
       const rel = resolve(l), fixedDv = rel && draftByFixed.get(rel), latestDv = rel && !fixedDv ? draftLatest.get(rel) : null, regDv = fixedDv ?? latestDv;
-      const ok = fixedDv ? draftOk(fixedDv) : latestDv ? draftOk(latestDv) && (!latestDv.current_sha256 || shaOf(rel) === normSha(latestDv.current_sha256)) : readable.has(rel) || Boolean(readableShas.size && readableShas.has(shaOf(rel)));
-      if (rel && (readable.size || rowKeys.size) && !ok) problems.push(`${at}：材料列链到 ${rel}，不是来源列那几份原件的阅读稿${regDv && (regDv.components ?? []).some(c => !rowKeys.has(c)) ? `（合成稿登记组件 ${regDv.components.join('、')}，本行来源列缺少 ${regDv.components.filter(c => !rowKeys.has(c)).join('、')}）` : `（本轮对应版本：${[...readable].join('、') || '无'}）`}`);
+      const expectSha = fixedDv ? normSha(fixedDv.readable?.sha256) : fixedExpectSha.get(rel) ?? '';
+      const gotSha = rel ? diskSha(rel) : null;
+      const drifted = Boolean(expectSha && gotSha && gotSha !== expectSha);
+      const ok = !drifted && (fixedDv ? draftOk(fixedDv) : latestDv ? draftOk(latestDv) && (!latestDv.current_sha256 || shaOf(rel) === normSha(latestDv.current_sha256)) : readable.has(rel) || Boolean(readableShas.size && readableShas.has(shaOf(rel))));
+      if (drifted) {
+        matErr = true;
+        problems.push(`${at}：固定阅读件 ${rel} 的实际字节与登记摘要不一致——由导入或版本原件所有者恢复`);
+      } else if (rel && (readable.size || rowKeys.size) && !ok) {
+        matErr = true;
+        problems.push(`${at}：材料列链到 ${rel}，不是来源列那几份原件的阅读稿${regDv && (regDv.components ?? []).some(c => !rowKeys.has(c)) ? `（合成稿登记组件 ${regDv.components.join('、')}，本行来源列缺少 ${regDv.components.filter(c => !rowKeys.has(c)).join('、')}）` : `（本轮对应版本：${[...fixedReadable, ...readable].filter((v, i, a) => a.indexOf(v) === i).join('、') || '无'}）`}`);
+      } else if (rel && (fixedDv || fixedReadable.has(rel))) {
+        hasFixed = true;
+      }
+    }
+    if (mat.links.length && !matErr && set && !gap && (fixedReadable.size || rowKeys.size) && !hasFixed) {
+      const choices = [...fixedReadable].filter(p => !fixedExpectSha.get(p) || diskSha(p) === fixedExpectSha.get(p));
+      problems.push(`${at}：材料列缺少可直达的固定阅读件入口（仅写了随版本变化的当前导航或同字节别名）——至少保留一条直达固定阅读件的链接`
+        + `${choices.length ? `（可替换为：${choices.map(p => mdLink(p)).join('、')}）` : ''}；当前导航可并列附注并标明随版本变化`);
     }
   });
   for (const [rel, ats] of rowsOf) {

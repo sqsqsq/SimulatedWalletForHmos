@@ -235,11 +235,17 @@ def _review_inputs(feature_root: Path) -> list[dict]:
                 entry.update(status="missing", note=f"批次回执里没有这一件：从 {batch} 重新取回或核实")
             else:
                 sha = file_sha256(feature_root / Path(*saved.split("/")))
-                want = str(item.get("sha256") or "").replace("sha256:", "")
-                mate_sha = str(mate.get("sha256") or "").replace("sha256:", "")
-                entry["sha256"] = sha
+                want, mate_sha = str(item.get("sha256") or "").replace("sha256:", ""), str(mate.get("sha256") or "").replace("sha256:", "")
+                pick = lambda d: next((str(d.get(k)).strip() for k in ("review_credential", "return_id", "revision_id", "version_id") if str(d.get(k) or "").strip()), None)
+                item_cred, mate_cred = pick(item), pick(mate)
+                entry.update({k: v for k, v in (("sha256", sha), ("review_credential", item_cred or mate_cred),
+                              ("base_sha256", str(item.get("base_sha256") or mate.get("base_sha256") or "").replace("sha256:", "").strip() or None),
+                              ("base_path", str(item.get("base_path") or mate.get("base_path") or "").strip() or None),
+                              ("base_source", str(item.get("base_source") or mate.get("base_source") or "").strip() or None)) if k == "sha256" or v})
                 if (str(mate.get("saved") or "") != saved or str(mate.get("origin") or "") != str(item.get("origin") or "")):
                     entry.update(status="unreadable", note="批次回执同件的落点或来源与总回执不一致：核实这次取材")
+                elif item_cred and mate_cred and item_cred != mate_cred:
+                    entry.update(status="unreadable", note="总回执与批次回执的回稿凭据不一致：核实这次取材")
                 elif str(mate.get("status") or "") != status:
                     entry.update(status="unreadable",
                                  note=f"总回执记 {status}，批次回执记 {mate.get('status') or '缺失'}：核实这次取材")
@@ -293,27 +299,64 @@ def _local_review_entry(feature_root: Path, path: Path) -> dict:
 
 
 def _review_identity(entry: dict) -> tuple:
-    """一条评审输入的身份：系统件按系统项与完整摘要或状态；本地件按原路径与摘要；回执级问题按批次。
-
-    失败/缺原件没有摘要可比，按系统项与状态算身份——同一件下一次仍失败不算新输入，改变了才算。
-    """
+    """评审输入身份：系统件按系统项、完整摘要与可独立核验的回稿凭据（不用批次号）；本地件按路径与摘要；回执级问题按批次。"""
+    cred = str(entry.get("review_credential") or "").strip()
     if entry.get("system_item"):
         if entry.get("sha256"):
-            return ("system", entry.get("system_item"), entry.get("sha256"))
-        return ("system-state", entry.get("system_item"), entry.get("status"), entry.get("note"))
+            return ("system", entry["system_item"], entry["sha256"], *([cred] if cred else []))
+        return ("system-state", entry["system_item"], entry.get("status"), entry.get("note"))
     if entry.get("path"):
-        return ("local", entry.get("path"), entry.get("sha256"))
+        return ("local", entry["path"], entry.get("sha256"), *([cred] if cred else []))
     return ("batch", entry.get("batch"), entry.get("status"), entry.get("note"))
 
 
 def _review_new_since(records: list[tuple[str, dict]], review_inputs: list[dict]) -> list[dict]:
-    """上次收口以来新出现或变过的评审输入；还没有收口过的轮次列全部（这一轮都要读）。"""
-    seen: set[tuple] = set()
-    for _, rec in reversed(records):
-        if rec.get("status") == "closed" and rec.get("review_inputs") is not None:
-            seen = {_review_identity(e) for e in rec["review_inputs"]}
-            break
+    """上次有效收口以来新出现或变过的评审输入；还没有收口过的轮次列全部（这一轮都要读）。"""
+    seen = next(({_review_identity(e) for e in rec["review_inputs"]} for _, rec in reversed(records)
+                 if rec.get("status") == "closed" and rec.get("kind") != "story_baseline" and rec.get("review_inputs") is not None), set())
     return [e for e in review_inputs if _review_identity(e) not in seen]
+
+
+def _snapshot_comparison_bases(feature_root: Path, contract: dict, entries: list[dict], dest: Path) -> list[dict]:
+    """为本轮需三方比较的人稿 H 定位可核身份的共同底稿 B 并固定到 `before/.base/`；纯意见不虚构 H/B。"""
+    archived, restored, bases = contract.get("archived") or {}, contract.get("restored") or {}, []
+    vdir = feature_root / ".backups" / "published" / "versions"
+    for e in entries:
+        item = str(e.get("system_item") or "")
+        if not ((item in PUBLISHED_LOCAL and e.get("status") in ("fetched", "same") and e.get("sha256"))
+                or e.get("base_sha256") or e.get("base_path")):
+            continue
+        want_sha, want_path, src_note = str(e.get("base_sha256") or "").strip(), str(e.get("base_path") or "").strip(), str(e.get("base_source") or "").strip()
+        cands: list[tuple[Path, str]] = []
+        if want_path and not Path(*want_path.split("/")).is_absolute() and ".." not in Path(*want_path.split("/")).parts:
+            cands.append((feature_root / Path(*want_path.split("/")), f"显式底稿路径 {want_path}"))
+        if want_sha:
+            cands += [(feature_root / Path(*str(info["path"]).split("/")), f"历史发布版本副本（{n}，{h.get('at', '')}）")
+                      for h in reversed(archived.get("history") or []) for n, info in (h.get("items") or {}).items()
+                      if isinstance(info, dict) and info.get("sha256") == want_sha and info.get("path")]
+            cands += [(p, f"发布版本副本 {p.relative_to(feature_root).as_posix()}") for p in (sorted(vdir.glob("*.md")) if vdir.is_dir() else [])]
+            if archived.get("body_backup"):
+                cands.append((feature_root / Path(*str(archived["body_backup"]).split("/")), "覆盖前远端正文备份"))
+        elif item in PUBLISHED_LOCAL:
+            rest_at, pub_at = moment(archived.get("restored_at")) or moment(restored.get("at")), moment(archived.get("at"))
+            backup = archived.get("body_backup") if archived.get("restored_at") else restored.get("backup")
+            if item == "AR-design.md" and rest_at and backup and (pub_at is None or rest_at >= pub_at):
+                cands.append((feature_root / Path(*str(backup).split("/")), f"远端恢复原件（{backup}）"))
+            fixed = (archived.get("fixed_copies") or {}).get(item)
+            if isinstance(fixed, dict) and fixed.get("path"):
+                cands.append((feature_root / Path(*str(fixed["path"]).split("/")), f"归档固定副本（{fixed['path']}，发布于 {archived.get('at', '')}）"))
+            fb = feature_root / ".backups" / "published" / ("story.md" if item == "AR-design.md" else "design-review.md")
+            cands.append((fb, f"最近发布备份（{fb.relative_to(feature_root).as_posix()}）"))
+        hit = next(((c, s, src_note or w) for c, w in cands if c.is_file() and (s := file_sha256(c)) and (not want_sha or s == want_sha)), None)
+        rel = f".base/{Path(item or str(e.get('path') or 'base')).stem}-{hit[1][:16]}.md" if hit else None
+        if hit and rel:
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            if not (dest / rel).is_file() or file_sha256(dest / rel) != hit[1]:
+                shutil.copyfile(hit[0], dest / rel)
+        bases.append({"input_path": e.get("path"), "system_item": e.get("system_item"), "base_path": rel,
+                      "base_sha256": hit[1] if hit else None, "status": "resolved" if hit else "unresolved",
+                      "provenance": hit[2] if hit else f"未找到 {want_sha[:12] + '…' if want_sha else item} 可证明的共同底稿 B（保留 L 与 H 原件，未证实前不裁定合并）"})
+    return bases
 
 
 def _snapshot_review_inputs(feature_root: Path, entries: list[dict], dest: Path) -> int:
@@ -657,7 +700,9 @@ def cmd_update_prepare(feature_root: Path, feature: str, result: str | None) -> 
         rid, rec = _latest(records, None, ACTIVE)
         _set_result(_updates_dir(feature_root) / rid, rec, result)
         gap = _carry_start(feature_root, feature, rid, rec)
-        return {**resumed, "requested_result": rec.get("requested_result"), **({"usage_error": gap} if gap else {})}
+        return {**resumed, "requested_result": rec.get("requested_result"),
+                "comparison_bases": rec.get("comparison_bases") or [],
+                **({"usage_error": gap} if gap else {})}
 
     facts = _collect(feature_root, contract, records)
     if facts["pending"]:
@@ -680,6 +725,7 @@ def cmd_update_prepare(feature_root: Path, feature: str, result: str | None) -> 
     owned = _owned(feature_root)
     mirrored = _mirror(feature_root, owned, before)
     snapshotted = _snapshot_review_inputs(feature_root, review_inputs, before)
+    comparison_bases = _snapshot_comparison_bases(feature_root, contract, review_inputs, before)
 
     base_dir = None
     for prev_id, rec in reversed(records):
@@ -689,7 +735,8 @@ def cmd_update_prepare(feature_root: Path, feature: str, result: str | None) -> 
             break
     diffs = _write_diffs(feature_root, base_dir, diff["added"] + diff["modified"], root / "diff")
 
-    contract["update"] = {"open": rid, "opened_at": now()}
+    prev_closed = _last_valid_closed(records)
+    contract["update"] = {"open": rid, "opened_at": now(), **({"last_closed": prev_closed} if prev_closed else {})}
     save(feature_root, contract)
     # 这一笔是本层自己的记号（路由据它改去向）。镜像里那份一起更新：
     # 不同步的话，每次 restore 都会把流程契约报成「有人在这之后改过」，
@@ -699,6 +746,8 @@ def cmd_update_prepare(feature_root: Path, feature: str, result: str | None) -> 
               "owned_before": owned, "owned_after": None,
               "files": current, "unreadable": unreadable, "comparison": diff, "sources": _sources(feature_root),
               "review_inputs": review_inputs,
+              "review_new_count": len(review_new),
+              "comparison_bases": comparison_bases,
               "materials": {"pending": pending, "changed": facts["materials_changed"],
                             "imported": imported},
               "mirror": {"path": f"AR/story-src/updates/{rid}/before", "files": mirrored,
@@ -741,6 +790,7 @@ def cmd_update_prepare(feature_root: Path, feature: str, result: str | None) -> 
     return {"comparison": kind, "update": rid, "requested_result": result, "changed": changed, "pending": pending,
             "imported": imported, "superseded_hint": facts["superseded_hint"],
             "review_inputs": _review_states(review_inputs),
+            "comparison_bases": comparison_bases,
             "unreadable": unreadable, "baseline": diff["complete"], "diffs": diffs,
             "mirror": record["mirror"]["path"],
             "action": "；".join(lines) + f"。原貌留在 AR/story-src/updates/{rid}/before/，"
@@ -1456,21 +1506,24 @@ def record_story_registration(feature_root: Path, review: dict | None) -> str | 
 PUBLISHED_LOCAL = {"AR-design.md": "/".join(STORY), "design-review.md": "blueprint/component-blueprint.review.md"}
 
 
-def _pending_carries(rec: dict) -> list[dict]:
-    """这一轮 prepare 快照里待承接的系统交付件（正文与设计参考）：收口前要对它们核本轮登记。"""
-    return [e for e in rec.get("review_inputs") or []
-            if e.get("system_item") in PUBLISHED_LOCAL and e.get("path")
-            and e.get("status") in ("fetched", "same") and e.get("sha256")]
+def _pending_carries(feature_root: Path, rec: dict) -> list[dict]:
+    """prepare 快照里待承接的系统交付件：已由前轮有效 documents 承接且同摘要/同凭据的不重复列待承接。"""
+    def _unsettled(e: dict) -> bool:
+        if not (e.get("system_item") in PUBLISHED_LOCAL and e.get("path") and e.get("status") in ("fetched", "same") and e.get("sha256")):
+            return False
+        proof = _carried_proof(feature_root, str(e["system_item"]), allow_open=True)
+        return not (proof and proof[2].get("sha256") == e["sha256"] and str(proof[2].get("review_credential") or "") == str(e.get("review_credential") or ""))
+    return [e for e in rec.get("review_inputs") or [] if _unsettled(e)]
 
 
-def _current_review(feature_root: Path, project_root: Path) -> dict:
-    """当前 Story 的审查结果（只读）：按 `review --action check` 这一次的结果核登记时的材料键。"""
+def _current_review(feature_root: Path, project_root: Path, previous_valid: bool = False) -> dict:
+    """当前 Story 的审查结果（只读）：`previous_valid` 仅用于 close 内部只读预览开轮前有效比较轮。"""
     node = shutil.which("node")
     if node is None:
         raise FlowError("找不到 node：收口前核「这份评审输入有没有随当前 Story 登记」要跑 story-build review --action check")
-    proc = subprocess.run([node, str(CORE_DIR / "story-build.mjs"), "review", "--action", "check",
-                           "--feature", feature_root.name, "--project-root", str(project_root)],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    cmd = [node, str(CORE_DIR / "story-build.mjs"), "review", "--action", "check",
+           "--feature", feature_root.name, "--project-root", str(project_root), *(["--previous-valid"] if previous_valid else [])]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     rows = [line for line in (proc.stdout or "").splitlines() if line.startswith("{")]
     try:
         out = json.loads(rows[-1]) if rows else None
@@ -1529,59 +1582,43 @@ def _before_evidence_problem(feature_root: Path, rec: dict, entry: dict) -> str 
     return None
 
 
-def carried_external(feature_root: Path, name: str) -> tuple[str, str] | None:
-    """最近一次非撤回的 documents 轮已承接这一件外部版本时，给出逐件 B（那一轮实际处理的外部摘要）与来源。
-
-    复用 update 轮的记录与原件，不新增已批准状态或平行基线账本。只看**最近有效 documents 轮**：
-    该轮已 closed、当前没有进行中的 update、该轮晚于这一件最近一次真实发布/远端恢复；
-    系统件以 before 的原件与批次回执核同一件、同一完整摘要；正文的本地版本等于该轮 `owned_after`。
-    设计附件还要求该轮登记过本次只读投影摘要，且当前投影仍是那一份（投影归蓝图保护，不进可撤回文件）。
-    最近一轮不能证明承接该件时返回 None，沿该件真实发布/恢复基线，**不向更早的轮次搜一个能放行的摘要**。
-    """
-    contract = load(feature_root) or {}
-    if (contract.get("update") or {}).get("open"):
+def _carried_proof(feature_root: Path, name: str, allow_open: bool = False) -> tuple[str, str, dict] | None:
+    """最近有效 documents 承接轮（跳过无变化复用与成文基准，不让较新 materials 轮顶替）的逐件证明。"""
+    contract, local_rel = load(feature_root) or {}, PUBLISHED_LOCAL.get(name)
+    if (not allow_open and (contract.get("update") or {}).get("open")) or local_rel is None:
         return None
-    local_rel = PUBLISHED_LOCAL.get(name)
-    if local_rel is None:
+    current_sha = file_sha256(feature_root / Path(*local_rel.split("/")))
+    closed_rounds = [(rid, rec) for rid, rec in _records(feature_root)
+                     if rec.get("status") == "closed" and rec.get("requested_result") == "documents"
+                     and rec.get("kind") != "story_baseline" and rec.get("no_change_reused") is not True]
+    if current_sha is None or not closed_rounds:
         return None
+    rid, rec = closed_rounds[-1]
+    reviewed = rec.get("registered_review") or {}
     events = [at for at in (moment((contract.get("archived") or {}).get("at")),
                             moment((contract.get("archived") or {}).get("restored_at")),
                             moment((contract.get("restored") or {}).get("at"))) if at]
-    current_sha = file_sha256(feature_root / Path(*local_rel.split("/")))
-    if current_sha is None:
-        return None
-    closed_rounds = [(rid, rec) for rid, rec in _records(feature_root)
-                     if rec.get("status") == "closed" and rec.get("requested_result") == "documents"]
-    if not closed_rounds:
-        return None
-    rid, rec = closed_rounds[-1]          # 最近有效 documents 轮；不往更早的轮次找
-    # 收口时核过的本轮登记是承接资格的唯一出处：没有登记键、或那一版未经可消费的独立审查，都不自动承接外部改稿
-    reviewed = rec.get("registered_review") or {}
-    if not str(rec.get("registered_material_key") or "") or str(reviewed.get("result") or "") not in ("pass", "warn"):
-        return None
     closed = moment(rec.get("closed_at"))
-    if closed is None or (events and closed <= max(events)):
-        return None
     entry = next((e for e in rec.get("review_inputs") or []
                   if e.get("system_item") == name and e.get("status") in ("fetched", "same")
                   and e.get("digest") and e.get("path")), None)
-    if not entry:
+    if (not str(rec.get("registered_material_key") or "") or str(reviewed.get("result") or "") not in ("pass", "warn")
+            or closed is None or (events and closed <= max(events)) or not entry
+            or ((rec.get("owned_after") or {}).get(local_rel) != current_sha and name != "design-review.md")
+            or not _before_evidence(feature_root, rec, entry)
+            or file_sha256(feature_root / Path(*str(entry["path"]).split("/"))) != entry.get("sha256")):
         return None
-    if (rec.get("owned_after") or {}).get(local_rel) != current_sha and name != "design-review.md":
-        return None                         # close 之后本地又改过：不用旧承接事实给新稿盖章
-    if not _before_evidence(feature_root, rec, entry):
-        return None                         # 当时的原件或回执不在/对不上：这一版核不了
     if name == "design-review.md":
-        # 投影归蓝图保护、不进可撤回文件：不用 owned_after 判，按随成文登记的这一份只读投影判
-        projection = entry.get("projection") or {}
-        if not projection.get("sha256") or projection.get("path") != str(local_rel):
-            return None                     # 未随成文登记投影摘要：没有可复用的只读身份
-        if file_sha256(feature_root / Path(*local_rel.split("/"))) != projection["sha256"]:
-            return None                     # 当前投影不是登记的那一份
-    original = feature_root / Path(*str(entry["path"]).split("/"))
-    if file_sha256(original) != entry.get("sha256"):
-        return None                         # 原件不在或已变：这一版核不了
-    return str(entry["digest"]), f"update {rid} 已承接受件（{entry.get('path')}）"
+        proj = entry.get("projection") or {}
+        if not proj.get("sha256") or proj.get("path") != str(local_rel) or current_sha != proj["sha256"]:
+            return None
+    return str(entry["digest"]), f"update {rid} 已承接受件（{entry.get('path')}）", entry
+
+
+def carried_external(feature_root: Path, name: str) -> tuple[str, str] | None:
+    """最近有效 documents 承接轮的逐件外部摘要与来源。"""
+    proof = _carried_proof(feature_root, name, allow_open=False)
+    return (proof[0], proof[1]) if proof is not None else None
 
 
 def materials_since_registration(feature_root: Path, contract: dict) -> str | None:
@@ -1656,7 +1693,7 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
 
     # 收口前核本轮登记：有 Story、documents 且含待承接系统交付件时，本轮登记键要与当前可消费的报告键一致，
     # 且已登记的本地 Story 仍是现在这一份；缺登记或键已变都不由 close 补发承接资格。
-    pending_carries = _pending_carries(rec) if result == "documents" and (feature_root / Path(*STORY)).is_file() else []
+    pending_carries = _pending_carries(feature_root, rec) if result == "documents" and (feature_root / Path(*STORY)).is_file() else []
     if pending_carries:
         key = str(rec.get("registered_material_key") or "")
         registered = (rec.get("owned_after") or {}).get("/".join(STORY))
@@ -1675,6 +1712,20 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
         if why:
             raise FlowError("这份评审输入还没随当前 Story 登记。按本轮原件和说明定稿、复核，再运行 story 登记后收口" + why)
 
+    # 真正无变化复用：Story/材料/蓝图均未变、无待承接或新评审输入且本轮未另做登记时，内部以 --previous-valid 只读预检前轮
+    no_change_reused, reused_key = False, None
+    comp, mats = rec.get("comparison") or {}, rec.get("materials") or {}
+    if (result == "documents" and (feature_root / Path(*STORY)).is_file() and contract.get("status") == "story_written"
+            and not touched and not rec.get("registered_material_key") and not pending_carries and not rec.get("review_new_count")
+            and comp.get("complete") is True and not any(comp.get(k) for k in ("added", "modified", "removed"))
+            and not mats.get("imported") and not mats.get("changed") and not rec.get("unreadable")
+            and (feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file()):
+        preview = _current_review(feature_root, project_root, previous_valid=True)
+        if str(preview.get("result") or "") not in ("pass", "warn", "unreviewed") or not str(preview.get("material_key") or ""):
+            raise FlowError(f"无变化复用的前轮审查预检未通过（{preview.get('result')}：{preview.get('detail', '')}），"
+                            "不能沿用原登记：按当前依据重新 `story-build review --action prepare` 并运行 `story_flow.py story` 登记后再收口")
+        no_change_reused, reused_key = True, str(preview["material_key"])
+
     record_owned_after(feature_root)
     rec = dict(_records(feature_root))[rid]
     feedback = _feedback_observed(feature_root, rec["design_feedback"]) if rec.get("design_feedback") else None
@@ -1690,18 +1741,21 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
     stale = stale_units(units)
     contract = load(feature_root) or {}
     gap = _carry_start(feature_root, feature, rid, rec)      # 开轮时没移成的开始时刻，收口前再移一次
-    # 人在这一轮的原话随轮次留档：契约只清「开着的那一轮」（还原同样如此）
+    # 人在这一轮的原话随轮次留档：无变化复用时保留 update.last_closed 指向前一个有效比较轮
+    prev_closed = _last_valid_closed(records)
     rec.update(status="closed", closed_at=now(), files=current, unreadable=unreadable,
                sources=_sources(feature_root),
                review_inputs=carried,
                notes=f"AR/story-src/updates/{rid}/update-notes.md",
                after={"path": f"AR/story-src/updates/{rid}/after", "files": kept},
-               units=units, stale_units=stale)
-    contract["update"] = {"open": None, "last_closed": rid}
+               units=units, stale_units=stale,
+               **({"no_change_reused": True, "reused_material_key": reused_key} if no_change_reused else {}))
+    contract["update"] = ({"open": None, **({"last_closed": prev_closed} if prev_closed else {})}
+                          if no_change_reused else {"open": None, "last_closed": rid})
     save(feature_root, contract)
     (root / "record.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n",
                                       encoding="utf-8")
-    log(f"update {rid} 收口：比较正文留了 {kept} 份")
+    log(f"update {rid} 收口：比较正文留了 {kept} 份" + ("（无变化复用原登记）" if no_change_reused else ""))
     answers_gap = sync_answers(feature_root, "本轮的收口")
     # 收口成立不回滚；本轮还有没做完的工作（如已开始的同图增强）由同一路由说出来，不以 closed 结束整个任务。
     # 算不出来不遮住已写盘的收口（同 cmd_story），命令照常成功、使用记录照常收尾
@@ -1710,11 +1764,14 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
     except FlowError as exc:
         step, follow = "status", f"暂时算不出来（{exc}），修好后跑 `story_flow.py status` 取"
     return {"update": rid, "status": "closed", "requested_result": result, "compared_next_time": kept,
+            **({"no_change_reused": True, "reused_material_key": reused_key, "reused_last_closed": prev_closed} if no_change_reused else {}),
             **({"usage_error": gap} if gap else {}), **({"answers_error": answers_gap} if answers_gap else {}),
             "unreadable": unreadable, "units": units, "stale_units": stale, "design_feedback": feedback,
             "review_inputs": _review_states(carried),
             "review_inputs_not_carried": _review_states(not_carried), "next": step,
-            "action": f"{rid} 已收口。下一轮以此刻的内容为基准；本轮的原貌仍在 before/。"
+            "action": f"{rid} 已收口。"
+                      + ("核对无业务变化，沿用原成文登记与最近有效比较轮；" if no_change_reused else "下一轮以此刻的内容为基准；")
+                      + "本轮的原貌仍在 before/。"
                       + ("本轮终点是取材与澄清：还没有设计或成文，按需求进展接着走。" if result == "materials" else "")
                       + (f"设计反馈 {len(feedback)} 条交蓝图负责方，接受与否待确认（负责方回复记在 update-notes）；施工授权另由人给。"
                          if feedback else "")
@@ -1782,12 +1839,12 @@ def record_baseline(feature_root: Path) -> str | None:
 
 
 def _last_valid_closed(records: list[tuple[str, dict]]) -> str | None:
-    """最近一次仍有效的已收口变更轮：撤回的那一轮不进比较依据，成文基准不算变更轮。
+    """最近一次仍有效的已收口变更轮：撤回轮、成文基准与无变化复用历史不进比较依据。
 
     审查对象与 Plan 审查按它取同一份最近有效依据；还没有这类记录时返回 None（首次 init 不加比较依据）。
     """
     for rid, rec in reversed(records):
-        if rec.get("status") == "closed" and rec.get("kind") != "story_baseline":
+        if rec.get("status") == "closed" and rec.get("kind") != "story_baseline" and rec.get("no_change_reused") is not True:
             return rid
     return None
 

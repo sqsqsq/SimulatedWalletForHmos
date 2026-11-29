@@ -2103,7 +2103,7 @@ class DraftsCarryTheDeterministicWork(RealRunCase):
         self.assertIn("节首可以有一句业务定位", draft, "定位句可写可不写，草稿只给指引")
         self.assertNotIn("{{", draft, "附录草稿里留了要作者填的占位")
         for needle in ("按蓝图契约逐个写接口", "逐类写数据由谁持有", "写影响本需求的规约判定",
-                       "一张表，每行一份外部原件"):
+                       "每份实际阅读稿对应一行"):
             self.assertIn(needle, draft)
         self.assertNotIn("story-build:begin", draft, "机器区进了草稿")
 
@@ -3581,7 +3581,7 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         c_cur_bad, o_cur_bad = self.check_output()
         self.assertEqual(1, c_cur_bad, o_cur_bad)
         self.assertIn("local:other-sr@1", o_cur_bad)
-        # 最新注册版 v4 组件与本行齐全时，当前聚合稿 RR/prd.md 通过
+        # S07 R6：最新注册版 v4 组件与本行齐全时，单独给浮动当前导航 RR/prd.md 必须报缺固定入口，加上 v4 固定链接后通过
         agg_v4 = ".backups/local/RR/agg-latest-ok-v4.md"
         (fdir / agg_v4).write_bytes(both_bytes)
         manifest["drafts"]["RR/prd.md"]["versions"].append(
@@ -3589,8 +3589,24 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
              "readable": {"path": agg_v4, "sha256": both_sha}, "generated_at": "2026-11-27T00:00:03Z"}
         )
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        c_cur_no_fixed, o_cur_no_fixed = self.check_output()
+        self.assertEqual(1, c_cur_no_fixed, o_cur_no_fixed)
+        self.assertIn("缺少可直达的固定阅读件入口", o_cur_no_fixed)
+        self.assertIn("agg-latest-ok-v4.md", o_cur_no_fixed)
+        # 加上当前行对应的 v4 固定链接（并列附注当前导航）后通过
+        self.story_path.write_text(with_table(
+            f"| 当前合成需求 [agg-latest-ok-v4.md](../{agg_v4})（当前导航：[prd.md](../RR/prd.md)） | [rr](../{rr_orig})、[ar](../{ar_orig}) | 固定入口并列当前导航 |"
+        ), encoding="utf-8")
         c_cur_ok, o_cur_ok = self.check_output()
         self.assertEqual(0, c_cur_ok, o_cur_ok)
+        # 改动当前稿 RR/prd.md 后，仅链固定 v1 的旧终稿仍可通过且打开的仍是 v1 字节
+        (fdir / "RR" / "prd.md").write_text("# 新版合成稿 v5\n当前导航已切换。\n", encoding="utf-8")
+        self.story_path.write_text(with_table(
+            f"| 合成需求 [agg-both-v1.md](../{agg_both}) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 切换新版后固定 v1 仍可读 |"
+        ), encoding="utf-8")
+        c_v1_after, o_v1_after = self.check_output()
+        self.assertEqual(0, c_v1_after, o_v1_after)
+        self.assertEqual(both_bytes, (fdir / agg_both).read_bytes())
 
         # 4) S21 R5 & S27：空壳占位（有序列表、HTML 注释、裸「不涉及：」）全被拦截；同文写成有序/无序列表的真实业务待决说明须放行
         self.story_path.write_text(with_table(
@@ -3625,6 +3641,112 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
                     self.story_path.write_text(mutated, encoding="utf-8")
                     rc_good, out_good = self.check_output()
                     self.assertEqual(0, rc_good, (label, out_good))
+
+    def test_s07_r5_preserved_draft_and_appendix_deliver_guidance_without_mutating_bytes(self) -> None:
+        """S07 R5：已有作者内容的章草稿和附录在结构齐全时也只读不改字节，并通过 starts 送达本节指引、旧提示与材料分组。"""
+        import hashlib
+        self.assertEqual(0, self.run_build("skeleton").returncode)
+        plan_path = self.src / "story-template.md"
+        plan_text = plan_path.read_text(encoding="utf-8").replace(
+            "### 01-background\n",
+            "### 01-background\n#### 现状与变化\n- 依据：人工答复-v99 与当前 PRD\n- 待核：核对最新答复口径\n",
+            1,
+        )
+        plan_path.write_text(plan_text, encoding="utf-8")
+        bg_draft = self.src / "drafts" / "01-背景.md"
+        app_draft = self.src / "drafts" / "10-附录.md"
+        bg_content = (
+            "## 背景\n\n### 现状与变化\n\n"
+            "<!-- story-draft:guide 骨架：过时的旧指引文本 -->\n\n"
+            "用户当前需要手动操作，改后由系统自动处理并在本端可见结果。\n"
+        )
+        bg_draft.write_text(bg_content, encoding="utf-8")
+        app_content = (
+            "## 附录\n\n### 技术契约\n\n#### 端云接口\n\n业务提交接口。\n\n"
+            "#### 数据存储\n\n本地状态缓存。\n\n#### 配置项\n\n### 规约\n\n本需求不涉及外部域规约。\n\n"
+            "### 埋点\n\n### 材料清单\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n"
+            "| [prd.md](../RR/prd.md) | [prd.md](../RR/prd.md) | 规则 |\n"
+        )
+        app_draft.write_text(app_content, encoding="utf-8")
+        bg_sha = hashlib.sha256(bg_draft.read_bytes()).hexdigest()
+        app_sha = hashlib.sha256(app_draft.read_bytes()).hexdigest()
+
+        out = self.run_build("skeleton").stdout or ""
+        self.assertEqual(bg_sha, hashlib.sha256(bg_draft.read_bytes()).hexdigest(), "保留草稿字节被改动")
+        self.assertEqual(app_sha, hashlib.sha256(app_draft.read_bytes()).hexdigest(), "保留附录草稿字节被改动")
+        self.assertIn("草稿当前指引：AR/story-src/drafts/01-背景.md（原稿只读未改）", out)
+        self.assertIn("人工答复-v99", out)
+        self.assertIn("旧提示与当前骨架不一致：骨架：过时的旧指引文本", out)
+        self.assertIn("草稿当前指引：AR/story-src/drafts/10-附录.md（原稿只读未改）", out)
+        self.assertIn("当前附录材料分组（对照修订材料清单）：", out)
+
+    def test_s09_selective_svg_restoration_preserves_mixed_view_and_discloses_invalid(self) -> None:
+        """S09：两张均有有效 SVG 的图，一张显示 SVG、一张保留 Mermaid；正式命令后只恢复原 SVG 图，失效图保持 Mermaid 并披露。"""
+        import json
+        fdir = self.root / "doc" / "features" / FEATURE
+        view = lambda *a: subprocess.run(
+            ["node", str(BUILD), "view", *a, "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+        story = self.story()
+        # 在业务流程章放两张正式图
+        two_figs = (
+            "```mermaid\nflowchart TD\n  A[开始] --> B[步骤一]\n```\n\n"
+            "第二张局部流程：\n\n"
+            "```mermaid\nflowchart TD\n  C[分支] --> D[结束]\n```\n"
+        )
+        self.story_path.write_text(
+            __import__("re").sub(r"```mermaid[\s\S]*?```", two_figs, story, count=1),
+            encoding="utf-8",
+        )
+        prep = view("--mode", "prepare")
+        self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
+        st = json.loads(view("--mode", "status").stdout)
+        fids = [f["id"] for f in st.get("figures", [])]
+        self.assertGreaterEqual(len(fids), 2, st)
+        fig_a, fig_b = fids[0], fids[1]
+
+        for fid in (fig_a, fig_b):
+            svg_path = fdir / "AR" / "figures" / f"{fid}.svg"
+            svg_path.parent.mkdir(parents=True, exist_ok=True)
+            svg_path.write_text(
+                f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="50">{fid}</text></svg>\n',
+                encoding="utf-8",
+            )
+            rr = view("--mode", "review-request", "--id", fid)
+            self.assertEqual(0, rr.returncode, rr.stdout + rr.stderr)
+            req = json.loads((self.src / "figures" / f"{fid}.reading" / "request.json").read_text(encoding="utf-8"))
+            report = {
+                "request_id": req["request_id"], "executor": "isolated-test-reader",
+                "checks": [
+                    {"id": "semantic_fidelity", "verdict": "PASS", "evidence": "与图源语义一致"},
+                    {"id": "reading_quality", "verdict": "PASS", "evidence": "增强排版更清晰"},
+                ],
+                "blocking_findings": [], "advisories": [], "unreviewed": [],
+            }
+            (self.src / "figures" / f"{fid}.reading" / "report.json").write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        # 仅切 fig_a 为 SVG，fig_b 保持 Mermaid
+        sw = view("--mode", "svg", "--id", fig_a)
+        self.assertEqual(0, sw.returncode, sw.stdout + sw.stderr)
+        st_before = json.loads(view("--mode", "status").stdout)
+        self.assertEqual([fig_a], st_before["active_svg_ids"])
+        # 正式命令（check）后只恢复 fig_a，fig_b 保持 Mermaid
+        chk = self.run_build("check")
+        self.assertIn(f"![{fig_a}](figures/{fig_a}.svg)", self.story())
+        self.assertNotIn(f"![{fig_b}](figures/{fig_b}.svg)", self.story())
+        st_after = json.loads(view("--mode", "status").stdout)
+        self.assertEqual([fig_a], st_after["active_svg_ids"], chk.stderr)
+        # 使 fig_a 的 SVG 凭据失效后重跑 check：仅 fig_a 保持 Mermaid 并披露
+        (fdir / "AR" / "figures" / f"{fig_a}.svg").write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="50">changed</text></svg>\n',
+            encoding="utf-8",
+        )
+        chk2 = self.run_build("check")
+        self.assertIn(fig_a, chk2.stderr)
+        st_invalid = json.loads(view("--mode", "status").stdout)
+        self.assertEqual([], st_invalid["active_svg_ids"])
 
 
 if __name__ == "__main__":

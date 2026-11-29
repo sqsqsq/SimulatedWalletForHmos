@@ -10,6 +10,7 @@ Story 正文与（系统要求时）设计参考附件还是不是我们上次�
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import shutil
 import subprocess
@@ -324,19 +325,25 @@ def publication_record(feature_root: Path, blueprint_ref: dict | None, previous:
     receipt = read_receipt(feature_root)
     delivered = _delivered(receipt)
     names = [name for name, _, _ in delivered]
-    out = feature_root / Path(*PUBLISHED)
-    out.mkdir(parents=True, exist_ok=True)
+    out, versions_dir = feature_root / Path(*PUBLISHED), feature_root / Path(*PUBLISHED) / "versions"
+    versions_dir.mkdir(parents=True, exist_ok=True)
     copies = {"AR-design.md": "story.md", DESIGN: "design-review.md"}
+    fixed_copies, round_fixed = dict(previous.get("fixed_copies") or {}), {}
     for name, rel, _ in delivered:
-        shutil.copyfile(feature_root / Path(*rel), out / copies[name])
-    digest = short_digest((feature_root / Path(*STORY)).read_bytes())
-    design = DESIGN in names
-    return {"at": now(), "items": names, "story_digest": digest,
-            "design_review_digest": short_digest((feature_root / Path(*DESIGN_REFERENCE)).read_bytes()) if design
-            else previous.get("design_review_digest"),
+        raw = (feature_root / Path(*rel)).read_bytes()
+        full_sha = hashlib.sha256(raw).hexdigest()
+        (out / copies[name]).write_bytes(raw)
+        ver_file = versions_dir / f"{copies[name].removesuffix('.md')}-{full_sha[:16]}.md"
+        if not ver_file.is_file() or hashlib.sha256(ver_file.read_bytes()).hexdigest() != full_sha:
+            ver_file.write_bytes(raw)
+        fixed_copies[name] = round_fixed[name] = {"path": ver_file.relative_to(feature_root).as_posix(), "sha256": full_sha}
+    digest, design, published_at = short_digest((feature_root / Path(*STORY)).read_bytes()), DESIGN in names, now()
+    return {"at": published_at, "items": names, "story_digest": digest,
+            "design_review_digest": short_digest((feature_root / Path(*DESIGN_REFERENCE)).read_bytes()) if design else previous.get("design_review_digest"),
             "design_blueprint_ref": blueprint_ref if design else previous.get("design_blueprint_ref"),
             **({} if design or not previous.get("design_review_digest") else {"design_reference": "上一次交付的版本，这一次没有更新"}),
             "body_backup": (receipt.get("body_write") or {}).get("backup") or previous.get("body_backup"),
+            "fixed_copies": fixed_copies, "history": [*(previous.get("history") or []), {"at": published_at, "items": round_fixed}],
             "external_digest": digest}
 
 

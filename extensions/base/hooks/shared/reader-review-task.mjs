@@ -191,12 +191,11 @@ function objectRows(projectRoot, feature, contract, { rows, problems, alias }) {
  */
 const reading = () => ['', '### 怎么读', '',
   '派审载体写的是哪种情形，就按哪种读（从目录找到一个读者要做的决定，沿主载体查条件、去向、例外与验收；指出妨碍决定的具体位置，查该事实的其他受影响处；蓝图缺设计退回负责方）：',
-  '- **首次阅读**（载体写「先首读」）：先只读 `AR/story.md` 写下首读结论，再按下面步骤核它与有效事实、授权和目标的一致性。',
-  '- **复核**（载体写「复核」并给原报告）：通读当前 `AR/story.md`，核原报告的每条问题与本版改动实际涉及的行为和引用，'
-  + '仅回查受影响的必读来源与固定原件；未经手原报告或影响扩大（新材料/全局改动）时补足必要核查。',
+  '- **首次阅读**（载体写「第一章首答与全篇首次审查」）：先按载体给定的物理行区间限行读完 Story 第一章，将 `## 第一章首答` 写入唯一报告文件并得到写入回执后，再读后九章、本任务和必要原件；完成报告时原样保留首答并另写证据带来的澄清与纠正。',
+  '- **复核**（载体写「复核」并给原报告）：读当前正式稿，核原报告的每项发现与本版影响范围，回查当前固定来源与必要人答，检查同一事实在正文、图、验收与交付处的所有实际落点；更换读者、来源变化或影响范围说不清时补全必要核查。',
   '- **补正**（载体写「补正上一份回复」）：原报告判断充分则照用，只补缺的部分；看不出原审查范围时按首次阅读补足。', '',
-  '1. 先读业务来源与人签：有效人答原件、当轮评审输入/改稿原件、会议原文与本稿直接涉及的必要承诺依据（含设计采用版本与冲突依据）。',
-  '2. 通读待审 Story，核写作逻辑、业务可读性与对已定事实、授权和目标的忠实度；写作设计作作者安排参考。',
+  '1. 先读业务来源与人签：有效人答原件、当轮评审输入/改稿原件（有共同底稿 B 时对照 B/L/H）、会议原文与本稿直接涉及的必要承诺依据（含设计采用版本与冲突依据）。',
+  '2. 通读待审 Story，核写作逻辑、业务可读性、单发 Story 能否独立施工/验收及对已定事实、授权和目标的忠实度；写作设计作作者安排参考。',
   '3. 标「按问题回查」的未采用库存阅读稿、蓝图与它的原生评审投影、接口转写、知识原文和工程文件，仅在正文存在疑点、缺口或明确矛盾时回查固定版本：'
   + '全面核源归蓝图独立质询，这里不例行重开已审设计取舍；偶遇设计自身与有效承诺的明确实质冲突时，回查固定版本并指出出处、影响与设计负责方。',
   '4. 文件一次读不完时分段读全；必读项读不到在回复写明未核与影响。'];
@@ -239,8 +238,25 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   const comparison = object.comparison;
   if (comparison?.rid) {
     rows.push('', `### 有效变更 update ${comparison.rid}：这一版对照有效旧依据`, '',
-      `\`${comparison.before}/\` 是 update ${comparison.rid} 动手前的现场。逐处核：当前稿改掉的旧约束、旧决定与旧验收，改动依据是谁给的、他有没有这个权限；`
+      `\`${comparison.before}/\` 是 update ${comparison.rid} 动手前的只读现场（含开轮本地稿 L、评审输入 H 与共同底稿 B）。`
+      + '逐处核：先核每件改稿对应的共同底稿 B（B→L 与 B→H 异处是否同时保留、同处互斥承诺是否经有权裁定、缺 B 时是否保全两稿并停在待裁定），'
+      + '再核当前稿改掉的旧约束、旧决定与旧验收，改动依据是谁给的、他有没有这个权限；'
       + '与仍有效的旧约束冲突而没经有权人裁定的，记一条阻断发现。update-notes 是作者的判断，按原件与 before 核，不当依据。');
+    const lStory = comparison.files.find(f => f.endsWith('/AR/story.md'));
+    if (lStory) {
+      const lBytes = (() => { try { return fs.readFileSync(path.join(root, ...lStory.split('/'))); } catch { return null; } })();
+      rows.push(`- 开轮本地稿 L：\`${lStory}\`${lBytes ? `（SHA-256：\`${crypto.createHash('sha256').update(lBytes).digest('hex')}\`）` : ''}`);
+    }
+    for (const entry of comparison.inputs ?? []) {
+      const hRel = `${comparison.before}/${entry.path}`;
+      const base = (comparison.bases ?? []).find(b => b.input_path === entry.path || (entry.system_item && b.system_item === entry.system_item));
+      rows.push(`- 评审输入 H：\`${hRel}\`${entry.system_item ? `（系统 ${entry.system_item}）` : '（本地）'}`
+        + `${entry.sha256 ? `（SHA-256：\`${entry.sha256}\`）` : ''}`
+        + `${entry.review_credential ? `；回稿凭据：\`${entry.review_credential}\`` : ''}`
+        + (base ? (base.base_path
+          ? `；共同底稿 B：\`${comparison.before}/${base.base_path}\`（SHA-256：\`${base.base_sha256}\`，出处：${base.provenance || '已核实交付原件'}）`
+          : `；共同底稿 B：未证实（${base.provenance || '缺可核交付底稿'}）`) : ''));
+    }
   }
 
   // 人答原件是必读来源：任务只指向材料表里的原件入口（init 与 update 的完整原话都在导出里），不另拼同义投影
@@ -315,7 +331,8 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   rows.push('', '### 逐章过读者会问的问题', '');
   for (const chapter of planCtx.contract?.chapters ?? []) {
     const note = chapter.reason ? `（骨架标不涉及：${chapter.reason}；核理由是否成立，不删章）` : '';
-    rows.push(`- **${chapter.title}**${note}：${(chapter.questions ?? []).join('；')}`);
+    const guide = chapter.guide ? `［${chapter.guide}］` : '';
+    rows.push(`- **${chapter.title}**${note}${guide}：${(chapter.questions ?? []).join('；')}`);
   }
 
   const dimensions = contract?.verdicts?.chapter_dimensions;
@@ -326,6 +343,9 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   // 图**是什么、用没用、不用的理由**是这一次的数据；「怎么判」在上面的判据原文里。
   const images = imageRows(projectRoot, feature);
   rows.push('', '### 材料里的图（这一次有哪几张）', '',
+    '用本次对象列出的稳定图片自己打开采用图，指出能从图面直接定位的一项事实与它对所审规则、图题或结论的影响。'
+    + '同名不同内容按各自身份判断；截图、设计示意、协议证据分别按用途核。'
+    + '图面取得失败时写清哪份图、试过的正式路径和影响；只有保真合同允许延期的缺口可给 warn。作者描述、图题与 OCR 不能证明你看到了图面。', '',
     '核正文已采用的图与图文配合是否成立；未用图保留位置，仅在本稿存在具体疑点、缺图或实质冲突时回查。', '');
   if (images.gap) {
     rows.push(`**输入有缺口**：${images.gap}。已用图核对未核：在回复里写明这处缺口与未核的范围。`);
@@ -361,15 +381,17 @@ function knowledgeRows(projectRoot, read) {
     ...(gaps.length ? ['蓝图当前未决缺口（discovery / decisions_and_gaps）：', ...gaps.map(g => `- ${formatGapDetail(g)}`)] : ['- 蓝图当前无未决缺口。'])];
 }
 
-/** 看图能力裁定的任务行：允许图面延期、不允许延期、取不到三种照实写。 */
+/** 看图能力与保真延期裁定：静态声明只作延期策略参考，不提前否决独立读者直接调用读图工具，也不自动放行。 */
 function visualRows(v) {
   if (v.status !== 'ok') {
     return [`**本次看图能力裁定取不到**（${(v.issues ?? []).map(i => i.message ?? i.code).join('；') || v.status}）：`
-      + '看不了图就是没读完，在回复里写明未核。'];
+      + '请先尝试宿主直接读图工具；确不可读时在回复里写明未核（不可延期）。'];
   }
-  return [`**本次看图能力**：${v.fact}。`, v.deferral
-    ? '**图面核对可以按能力缺口延期**：按判据里「图面核对可以按能力缺口延期」那一款处理。'
-    : v.capability.has_vision ? '能看图：图面照常核。' : '图面核对不能延期：看不了图就是没读完，在回复里写明未核。'];
+  return [`**本次看图能力与保真策略**：${v.fact}。`,
+    '先由你独立调用宿主当前可用的直接读图工具（如 `read_image`）或合法只读路径打开采用图；仅在实际取得图面失败时按以下保真策略判：'
+      + (v.deferral
+        ? '**图面核对可以按能力缺口延期**（仅非图独有关键事实时按判据记 warn；图独有关键事实缺失仍判 fail）。'
+        : '图面核对不能延期：实际看不了图就是没读完，在回复里写明尝试路径与未核范围，判 fail。')];
 }
 
 /** story 的作者区：机器区（投影）整段换成一行区名。 */

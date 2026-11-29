@@ -3897,3 +3897,165 @@ class AFixedBeforeOriginalIsCheckedNotInferredPart2(_FixedBeforeOriginalCase):
         got = self.input_gaps()
         self.assertEqual(rid, got["update"])
         self.assertTrue([gap for gap in got["gaps"] if rel in gap and "恢复" in gap], got["gaps"])
+
+    def test_s09_first_answer_bounded_ch1_crash_recovery_and_rereview(self) -> None:
+        """S09 R7：首次派审先给第一章物理行区间与报告位置；仅首答暂存时 check 报未收件，重跑 prepare 保留旧原件并另号重派干净首次任务；完成后复核送达复核关键句。"""
+        # 清理初始已审记录以测试干净首次派审
+        review_dir = self.src / "review"
+        if review_dir.exists():
+            shutil.rmtree(review_dir)
+        first = self.review_prepare()
+        self.assertFalse(first["reused"], first)
+        dispatch_text = (self.src / "review" / "dispatch.md").read_text(encoding="utf-8")
+        self.assertIn("限行打开所审 Story 第一章", dispatch_text)
+        self.assertIn("物理行范围：第 ", dispatch_text)
+        self.assertLess(dispatch_text.index("本次报告文件"), dispatch_text.index("审查任务"))
+        # 仅写入 ## 第一章首答 临时文件：check 报 report_unreceived（first_answer_only），不记接收
+        r1 = self.root / first["report_file"]
+        r1.parent.mkdir(parents=True, exist_ok=True)
+        temp_draft = "## 第一章首答\n\n仅据第一章的初步理解，尚缺后续业务细节。\n"
+        r1.write_text(temp_draft, encoding="utf-8")
+        chk_temp = self.review_check()
+        self.assertEqual("report_unreceived", chk_temp.get("result"), chk_temp)
+        self.assertTrue(chk_temp.get("first_answer_only"), chk_temp)
+        # 模拟独立调用已退出：重跑 prepare 保留旧文件并另号分配 review-original.<N+1>.md，干净首次派发不传 prior_report/旧首答
+        first_num = int(re.search(r"review-original\.(\d+)\.md$", first["report_file"]).group(1))
+        retry = self.review_prepare()
+        self.assertEqual(temp_draft, r1.read_text(encoding="utf-8"), "旧首答原件被改动")
+        self.assertNotEqual(first["report_file"], retry["report_file"], "未另号重派")
+        self.assertTrue(retry["report_file"].endswith(f"review-original.{first_num + 1}.md"), retry)
+        retry_dispatch = (self.src / "review" / "dispatch.md").read_text(encoding="utf-8")
+        self.assertIn("限行打开所审 Story 第一章", retry_dispatch)
+        self.assertNotIn("补正上一份回复", retry_dispatch)
+        self.assertNotIn("仅据第一章的初步理解", retry_dispatch)
+        # 写入完整报告（含两行头 + 原样保留 ## 第一章首答）并接收
+        r2 = self.root / retry["report_file"]
+        r2.write_text(
+            f"material_key: {retry['material_key']}\nconclusion: pass\n\n{temp_draft}\n## 证据澄清与全篇发现\n\n核对原文后成立，无阻断发现。\n",
+            encoding="utf-8",
+        )
+        received = self.review_prepare()
+        self.assertEqual(retry["report_file"], received["report_file"])
+        self.assertEqual("pass", self.review_check().get("result"))
+        # 改稿后再次 prepare 进入复核分支并送达复核关键句
+        self.rewrite("复核触发改动一句。")
+        rereview = self.review_prepare()
+        self.assertFalse(rereview["reused"])
+        rr_dispatch = (self.src / "review" / "dispatch.md").read_text(encoding="utf-8")
+        self.assertIn("读当前正式稿，先按原报告的每项发现和这一版影响范围核其结果", rr_dispatch)
+        self.assertIn(f"原报告：`{retry['report_file']}`", rr_dispatch)
+
+
+class ThreeWayBaseAndSameByteClosureTests(_ClaimedExternalVersionCase):
+    """S09 R8：不可变发布副本 B、三方 B/L/H 绑定、同字节回稿凭据换键、无变化复用与 D1/D2/D3 连续轮分流。"""
+
+    def test_s09_immutable_b_three_way_binding_and_same_byte_d1_d2_d3(self) -> None:
+        import hashlib, sys
+        sys.path.insert(0, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"))
+        from flow import publish as pub_mod
+        from flow import update as upd_mod
+
+        # 1) 两次发布：B1 不可变版本副本在 B2 覆写 .backups/published/story.md 后仍保留原字节
+        story_path = self.feature_root / "AR" / "story.md"
+        b1_bytes = story_path.read_bytes()
+        b1_sha = hashlib.sha256(b1_bytes).hexdigest()
+        self.receipt(b1_bytes, attachments={"design-review.md": self.local("design-review.md")})
+        pub1 = self.publish()
+        self.assertTrue(pub1.get("publishable"), pub1)
+        rec1 = pub_mod.publication_record(self.feature_root, None, None)
+        b1_fixed_rel = rec1["fixed_copies"]["AR-design.md"]["path"]
+        self.assertEqual(b1_sha, rec1["fixed_copies"]["AR-design.md"]["sha256"])
+        # 模拟二次发布 B2（保留 fetched.json 中的 delivery 集合）
+        story_path.write_bytes(b1_bytes + "\n第二版追加一句。\n".encode("utf-8"))
+        b2_bytes = story_path.read_bytes()
+        rec2 = pub_mod.publication_record(self.feature_root, None, rec1)
+        self.assertEqual(b1_bytes, (self.feature_root / b1_fixed_rel).read_bytes(), "二次发布覆盖了不可变 B1 副本")
+        self.assertNotEqual(rec1["fixed_copies"]["AR-design.md"]["path"], rec2["fixed_copies"]["AR-design.md"]["path"])
+        # 恢复本地为 B1 再按系统交付态登记 archived，便于后续同字节对照
+        story_path.write_bytes(b1_bytes)
+        contract = json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))
+        contract["archived"] = rec1
+        (self.src / "story-flow.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 2) D1：同字节但带新签发回稿凭据 ret-001，并显式指向 B1 → 绑定 B1、换键、未登记 close 失败、登记后 close 成功
+        def deliver_with_meta(body: bytes, *, batch: str, when: str, cred: str | None = None, base_sha: str | None = None) -> None:
+            folder = self.feature_root / "inbox" / "review" / batch
+            folder.mkdir(parents=True, exist_ok=True)
+            saved = folder / "AR-design.md"
+            saved.write_bytes(body)
+            item = {
+                "name": "AR-design.md", "status": "fetched",
+                "digest": hashlib.sha256(body).hexdigest()[:16],
+                "sha256": hashlib.sha256(body).hexdigest(),
+                "saved": saved.relative_to(self.feature_root).as_posix(),
+                "origin": "system:AR",
+                **({"review_credential": cred} if cred else {}),
+                **({"base_sha256": base_sha} if base_sha else {}),
+            }
+            (folder / ".receipt.json").write_text(json.dumps({"fetchedAt": when, "items": [item]}, ensure_ascii=False), encoding="utf-8")
+            (self.src / "fetched.json").write_text(json.dumps({
+                "fetchedAt": when, "delivery_requirements": {"design_reference": False},
+                "delivery_return": True, "review_out": f"inbox/review/{batch}", "items": [item],
+            }, ensure_ascii=False), encoding="utf-8")
+
+        deliver_with_meta(b1_bytes, batch="fetch-d1", when="2099-02-02T00:00:00+00:00", cred="ret-001", base_sha=b1_sha)
+        self.assertEqual("inputs", self.flow("update", "--action", "inputs")["stage"])
+        write_gaps(self.src)
+        answer(self.flow, "material_scope", "2")
+        d1_prep = self.flow("update", "--action", "prepare", "--result", "documents")
+        d1_id = d1_prep["update"]
+        self.assertTrue(any(b.get("status") == "resolved" and b.get("base_sha256") == b1_sha
+                            for b in d1_prep.get("comparison_bases") or []), d1_prep)
+        (self.updates / d1_id / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        # 同字节但未重新登记前 close 必须失败
+        fail_close = self.flow("update", "--action", "close")
+        self.assertFalse(fail_close.get("success", True), fail_close)
+        # 登记并核任务里列出了 B 与回稿凭据
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        task_md = (self.src / "review" / "task.md").read_text(encoding="utf-8")
+        self.assertIn("ret-001", task_md)
+        self.assertIn("共同底稿 B", task_md)
+        d1_key = json.loads((self.updates / d1_id / "record.json").read_text(encoding="utf-8"))["registered_material_key"]
+        d1_close = self.flow("update", "--action", "close")
+        self.assertEqual("closed", d1_close.get("status"), d1_close)
+
+        # 3) D2：materials 轮（收口成为最近有效比较轮，但不顶替 D1 的 documents 承接证明）
+        deliver_with_meta(b1_bytes, batch="fetch-d2", when="2099-02-03T00:00:00+00:00", cred="ret-001", base_sha=b1_sha)
+        self.assertEqual("inputs", self.flow("update", "--action", "inputs")["stage"])
+        write_gaps(self.src)
+        answer(self.flow, "material_scope", "2")
+        d2_id = self.flow("update", "--action", "prepare", "--result", "materials")["update"]
+        (self.updates / d2_id / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        d2_close = self.flow("update", "--action", "close")
+        self.assertEqual("closed", d2_close.get("status"), d2_close)
+        self.assertEqual(d2_id, json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))["update"]["last_closed"])
+
+        # D2 后按 D2 登记一次使当前 prepared.json 与 D2 比较上下文一致，验证 D3 无变化复用保留 last_closed = D2
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        # 4) D3：仅换拉取批次（同系统项、同字节、同凭据 ret-001，不改人答），documents 无变化复用 → 保留 update.last_closed == D2
+        deliver_with_meta(b1_bytes, batch="fetch-d3", when="2099-02-04T00:00:00+00:00", cred="ret-001", base_sha=b1_sha)
+        d3_id = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        (self.updates / d3_id / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        d3_close = self.flow("update", "--action", "close")
+        self.assertEqual("closed", d3_close.get("status"), d3_close)
+        self.assertTrue(d3_close.get("no_change_reused"), d3_close)
+        self.assertEqual(d2_id, json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))["update"]["last_closed"],
+                         "无变化复用轮 D3 不得覆盖 last_closed=D2")
+        # 5) 比较依据取 D2，逐件交付证明取 D1，D3 只作历史
+        self.assertEqual(d2_id, upd_mod._last_valid_closed(upd_mod._records(self.feature_root)))
+        carried = upd_mod.carried_external(self.feature_root, "AR-design.md")
+        self.assertIsNotNone(carried)
+        self.assertIn(d1_id, carried[1])
+        # 6) 改坏 D1 凭证 → carried_external 不获放行
+        d1_receipt = self.updates / d1_id / "before" / "inbox" / "review" / "fetch-d1" / ".receipt.json"
+        d1_receipt.write_text(json.dumps({"fetchedAt": "2099-02-02T00:00:00+00:00", "items": []}), encoding="utf-8")
+        self.assertIsNone(upd_mod.carried_external(self.feature_root, "AR-design.md"))
+        # 7) 同样字节但新签发回稿凭据 ret-002 → 改变材料键且要求重新登记
+        deliver_with_meta(b1_bytes, batch="fetch-d4", when="2099-02-05T00:00:00+00:00", cred="ret-002", base_sha=b1_sha)
+        d4_id = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        (self.updates / d4_id / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertFalse(self.flow("update", "--action", "close").get("success", True))
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        d4_key = json.loads((self.updates / d4_id / "record.json").read_text(encoding="utf-8"))["registered_material_key"]
+        self.assertNotEqual(d1_key, d4_key, "新签发同字节回稿凭据必须改变材料键")
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))

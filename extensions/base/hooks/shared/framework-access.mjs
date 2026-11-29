@@ -502,7 +502,7 @@ ${Buffer.from(f.bytes).toString('utf8')}`);
     capability: { hasVision, ocrAvailable, reviewVision: hasVision },
   });
   const deferral = !hasVision && routing.effective === 'semantic_layout' && routing.strictness === 'best_effort' && routing.defer === false;
-  const fact = `看图能力：${hasVision ? '能看图' : '看不了图'}（adapter ${probe?.adapter ?? adapter ?? '未配置'}，${probe?.reason ?? '无说明'}；OCR ${ocrAvailable ? '就绪' : '不可用'}）；`
+  const fact = `静态 adapter 参考：${hasVision ? '声明支持图输入' : '声明不支持图输入'}（adapter ${probe?.adapter ?? adapter ?? '未配置'}，${probe?.reason ?? '无说明'}；OCR ${ocrAvailable ? '就绪' : '不可用'}；实际能否读图以当前执行体直接调用正式读图工具的结果为准，静态声明不提前否决也不自动签收）；`
     + `原生保真路由 effective=${routing.effective}、strictness=${routing.strictness}、defer=${routing.defer}（决定 ${routing.decision?.decision_id ?? '—'}）`;
   return { status: 'ok', issues: [], blueprint_ref: ref, sources_sha256: sourcesSha,
     execution_identity: executionIdentity, adapter: adapter ?? null, model_pin: null,

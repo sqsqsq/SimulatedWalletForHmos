@@ -41,24 +41,24 @@ import { flowProblems } from './flow/check.mjs';
 import {
   chapterTag, normalizeHeading, pendingChapters, pendingMark, renumberStory, storySections,
 } from './story/document.mjs';
-import { writeDrafts } from './story/drafts.mjs';
+import { guideLine, writeDrafts } from './story/drafts.mjs';
 import {
   CommandFailure, createContext, fail, isSystemRequirement, readJson, readText,
 } from './story/context.mjs';
-import { designGaps, projectAppendix } from './story/appendix.mjs';
+import { designGaps, materialSubsectionName, projectAppendix } from './story/appendix.mjs';
 import { currentBasis, designSource, flowMaterials, termFacts } from './story/design-source.mjs';
 import {
   discloseInStory, preparedRecord, prepareReview, reviewResult, reviewStatusBlock, setReader,
 } from './story/independent-review.mjs';
 import {
-  fetchBatchDir, latestOf, materialsNotReady, missingSourceLine, relFromFeature, sourceStatus,
+  fetchBatchDir, latestOf, materialsNotReady, missingSourceLine, originRows, relFromFeature, sourceStatus,
 } from './story/sources.mjs';
 import { cmdChapter, nextSteps } from './story/chapter.mjs';
 import { cmdCheck, storyCheck } from './story/check.mjs';
 import { readWritingPlan, useEffectiveChapters, writingPlanShell } from './story/writing-plan.mjs';
 import { storyInputs } from './story/story-inputs.mjs';
 import {
-  ensureMermaid, readingWork, reviewCheck, reviewRequest, switchView, VIEW_MODES, writeLauncher,
+  ensureMermaid, readingWork, reviewCheck, reviewRequest, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
 } from './story/figure-view.mjs';
 import { runPython, VIEW_OWNER, viewOwnerKey } from './flow/client.mjs';
 import { extensionRoot } from '../../../../hooks/shared/paths.mjs';
@@ -75,7 +75,7 @@ const COMMANDS = Object.assign(Object.create(null), {
   basis: { what: '输出这一刻的成文依据（一行 JSON），登记与路由用它' },
   'registration-check': { what: '登记前的组合只读核对：全篇检查（登记口径）→ 独立审查结果 → 成文依据，一个进程按序跑，输出一行 JSON' },
   review: { what: `独立人读审查（--action ${REVIEW_ACTIONS.join('|')}）`, need: ['--action'],
-    opts: ['--reader', '--reader-reason', '--report-dir'] },
+    opts: ['--reader', '--reader-reason', '--report-dir', '--previous-valid'] },
   view: { what: `切换、准备、查看或验收图的形态（--mode ${VIEW_MODES.join('|')}）`, need: ['--mode'], opts: ['--id'] },
   archive: { what: '交付门 → 取外部当前内容 → 发布前核 → 对接层上传与读回 → 核回执 → 登记归档态（只用于需求系统单）',
     need: ['--mcp-token'], opts: ['--reply', '--with-design-reference'] },
@@ -91,6 +91,7 @@ const OPTIONS = Object.assign(Object.create(null), {
   '--json': [null, '机器调用：只输出一行 JSON（成功状态、notes、problems），保留原退出码；普通人读输出仍走不带它的调用'],
   '--action': ['<动作>', '审查动作'],
   '--report-dir': ['<项目相对路径>', '审查报告写到哪个目录（不给时按宿主约定）'],
+  '--previous-valid': [null, '仅用于 review --action check：按流程契约中开轮前的上一有效比较轮做只读核对'],
   '--reader': ['task|unavailable', 'prepare 必需：你按宿主实际工具说明核过的独立读者情况——能读业务材料、能写本次报告、并能取得完整完成回复的隔离读者写 task；缺任一条件写 unavailable'],
   '--reader-reason': ['<原因>', '--reader unavailable 时必需：实际缺什么（缺工具、任务合同不接受、调用被明确拒绝）'],
   '--mode': ['<模式>', '图的形态或动作'],
@@ -100,7 +101,7 @@ const OPTIONS = Object.assign(Object.create(null), {
   '--with-design-reference': [null, '本单已有交付请求要附设计参考时带上；系统要求附时不必带'],
 });
 const KEY = { '--project-root': 'projectRoot', '--mcp-token': 'token', '--report-dir': 'reportDir', '--reader-reason': 'readerReason',
-  '--with-design-reference': 'withDesignReference' };
+  '--with-design-reference': 'withDesignReference', '--previous-valid': 'previousValid' };
 const SCRIPT = 'node doc/extensions/base/skills/story/scripts/core/story-build.mjs';
 
 function usage(command) {
@@ -269,9 +270,10 @@ function cmdBasis(ctx) {
 function cmdReview(ctx) {
   if (!REVIEW_ACTIONS.includes(ctx.args.action)) fail(`review 要 --action ${REVIEW_ACTIONS.join('|')}`);
   if (ctx.args.action === 'check') {
-    cmdReviewCheck(ctx);
+    cmdReviewCheck(ctx, { previousValid: Boolean(ctx.args.previousValid) });
     return;
   }
+  if (ctx.args.previousValid) fail('--previous-valid 只能用于 review --action check（只读核对），不能用于 prepare');
   const reader = readerOf(ctx.args);
   // 准备记录坏了是输入故障：在定稿写盘之前停下，现场不动
   const before = preparedRecord(ctx);
@@ -322,8 +324,8 @@ function cmdReview(ctx) {
 }
 
 /** 这一次的审查结果：一行 JSON（`result`、`detail`），pass / warn / unreviewed 退出 0，其余退出 1；`review --action check` 与登记前核共用。 */
-function cmdReviewCheck(ctx) {
-  const out = reviewResult(ctx);
+function cmdReviewCheck(ctx, { previousValid = false } = {}) {
+  const out = reviewResult(ctx, { previousValid });
   process.stdout.write(`${JSON.stringify(out)}\n`);
   process.exitCode = ['pass', 'warn', 'unreviewed'].includes(out.result) ? 0 : 1;
 }
@@ -396,7 +398,13 @@ function cmdSkeleton(ctx) {
   const { docs, missing } = skeletonPreflight(ctx);
 
   // ---- 内容计算：也在写盘之前 ----
-  const facts = { terms: termFacts(designSource(ctx).blueprint) };
+  const origins = originRows(ctx);
+  const facts = {
+    terms: termFacts(designSource(ctx).blueprint),
+    materialListName: materialSubsectionName(ctx.contract),
+    materialListRows: origins.map(r => guideLine(r, '来源分组')),
+    materialListRaw: origins,
+  };
   const existing = readText(ctx.storyPath);
   const chapterState = existing === null
     ? { hasStory: false, written: new Map(), pending: new Set() }
@@ -445,12 +453,17 @@ function cmdSkeleton(ctx) {
       ...(bare ? [`大标题只有需求编号，还缺需求名：直接改 AR/story.md 第 1 行，写成 \`# ${path.basename(ctx.featureRoot)} <需求名>\`；大标题不在任何章里，不经 chapter 提交`] : [])],
     plan, docs,
   }));
-  for (const { file, rows } of starts) {
-    process.stdout.write(`\n结构起点：${relFromFeature(ctx, file)} 已经动过，没有自动改；`
-      + `写作设计选定、它里面还没有的结构如下，按需贴进去：\n${rows.join('\n')}\n`);
+  for (const { file, guidance, rows, materialRows } of starts) {
+    process.stdout.write(`\n草稿当前指引：${relFromFeature(ctx, file)}（原稿只读未改）\n${guidance.lines.join('\n')}\n`);
+    if (materialRows?.length) {
+      process.stdout.write(`当前附录材料分组（对照修订材料清单）：\n${materialRows.join('\n')}\n`);
+    }
+    if (rows.length) {
+      process.stdout.write(`结构起点：写作设计选定、它里面还没有的结构如下，按需贴进去：\n${rows.join('\n')}\n`);
+    }
   }
   // 成文要用的当前输入在这一刻取：材料、采用来源与蓝图里的图此刻列得出来。
-  process.stdout.write(`\n${storyInputs(ctx).join('\n')}\n`);
+  process.stdout.write(`\n${storyInputs(ctx, { origins }).join('\n')}\n`);
 }
 
 /** `view`：准备正式图、在 Mermaid 与增强 SVG 之间切换，查看或验收它们，结果与缺口原样报出。 */
@@ -554,13 +567,15 @@ function cmdArchive(ctx) {
 }
 
 /**
- * 最外层持有视图：动手前回到正式形态（图块按源的 Mermaid），结束或失败后恢复当前可用的增强 SVG。恢复失败只补视图，
+ * 最外层持有视图：动手前记下原先实际显示增强 SVG 的图 ID 并回到正式形态（Mermaid），
+ * 结束或失败后仅按已记 ID 恢复增强 SVG，其余图保持 Mermaid。恢复失败只补视图，
  * 附在业务结果之后报出来，不遮住原来的错误。同一需求的外层已切入并持有时，子进程不再切入，也不各自恢复。
  */
 async function withView(ctx, body) {
   const key = viewOwnerKey(ctx.featureRoot);
   const before = process.env[VIEW_OWNER];
   const owner = before !== key;
+  const prevSvgIds = owner ? svgFigureIds(ctx.featureRoot) : [];
   if (owner) process.env[VIEW_OWNER] = key;
   try {
     const back = owner ? ensureMermaid(ctx.featureRoot) : { problems: [] };
@@ -570,26 +585,33 @@ async function withView(ctx, body) {
     if (owner) {
       if (before === undefined) delete process.env[VIEW_OWNER];
       else process.env[VIEW_OWNER] = before;
-      restoreView(ctx);
+      restoreView(ctx, prevSvgIds);
     }
   }
 }
 
-function restoreView(ctx) {
-  if (!fs.existsSync(ctx.storyPath)) return;     // 还没有 story：没有可恢复的增强 SVG
-  try {
-    const r = switchView(ctx.featureRoot, 'svg');
-    if (r.problems.length) {
-      process.stderr.write(`[story-build] 增强 SVG 没有恢复，story 保持 Mermaid（业务结果不受影响）：\n  ${r.problems.join('\n  ')}\n`);
-      return;
+function restoreView(ctx, prevSvgIds = []) {
+  if (!prevSvgIds.length || !fs.existsSync(ctx.storyPath)) return;
+  let restored = 0;
+  const kept = [];
+  const problems = [];
+  for (const id of prevSvgIds) {
+    try {
+      const r = switchView(ctx.featureRoot, 'svg', { id });
+      if (r.problems.length) problems.push(...r.problems);
+      else if (r.kept.length) kept.push(...r.kept);
+      else restored += 1;
+    } catch (e) {
+      problems.push(`${id}：${e?.message ?? e}`);
     }
-    if (r.counts.svg) process.stderr.write(`[story-build] 已恢复 ${r.counts.svg} 张图的增强 SVG\n`);
-    if (r.kept.length) {
-      process.stderr.write(`[story-build] ${r.kept.length} 张图保持 Mermaid（增强 SVG 未就绪，业务结果不受影响）：`
-        + `${r.kept.map(k => k.id).join('、')}——逐张原因与动作见 \`story-build view --mode status\`\n`);
-    }
-  } catch (e) {
-    process.stderr.write(`[story-build] 增强 SVG 恢复时出错（${e?.message ?? e}），story 保持 Mermaid；只补视图：\`story-build view --mode svg\`\n`);
+  }
+  if (restored) process.stderr.write(`[story-build] 已恢复 ${restored} 张图的增强 SVG\n`);
+  if (kept.length) {
+    process.stderr.write(`[story-build] ${kept.length} 张图保持 Mermaid（增强 SVG 未就绪，业务结果不受影响）：`
+      + `${kept.map(k => k.id).join('、')}——逐张原因与动作见 \`story-build view --mode status\`\n`);
+  }
+  if (problems.length) {
+    process.stderr.write(`[story-build] 部分增强 SVG 没有恢复，保持 Mermaid（业务结果不受影响）：\n  ${problems.join('\n  ')}\n`);
   }
 }
 

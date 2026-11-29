@@ -41,7 +41,10 @@ function imageSection(projectRoot, feature) {
     rows.push('材料清单里现在没有图片。');
     return rows;
   }
-  rows.push('一张图一项：引用串可以直接粘。下面的命令**按它自己写的条件跑，不是逐张都跑**：'
+  rows.push('**先看图再定选图与图题**：按本轮采用的固定图片实际打开，看图面能直接指认哪个控件、状态、权限或例外，'
+    + '它会改变哪条选择、规则或图题。图片仅表布局或为设计示意时按该身份使用；协议以有效依据为准。'
+    + '直接读图失败时使用现有正式的只读路径，仍无图面就披露缺口，按文字依据写确定内容。', '',
+    '一张图一项：引用串可以直接粘。下面的命令**按它自己写的条件跑，不是逐张都跑**：'
     + '`--unused` 会写进「本需求不用它」，`--used` 会把这条登记撤掉，两条都改状态——'
     + '取舍没变的图什么都不用跑。引用串是相对 `AR/story.md` 的，命令的路径是相对工程根的'
     + '——两个基准不一样，自己换算容易差一层。'
@@ -175,19 +178,20 @@ function designReferenceSection(ctx) {
  *
  * @param {{projectRoot: string, featureRoot: string, contract: object, args: {feature: string}}} ctx
  */
-export function storyInputs(ctx) {
+export function storyInputs(ctx, { origins = null } = {}) {
   // 界面交互说明读当前阅读稿（界面材料的文字说明并在 assets/ux/README.md）；没有当前稿时读各自的阅读稿
   const set = materialSet({ ...ctx, srcDir: ctx.srcDir ?? path.join(ctx.featureRoot, 'AR', 'story-src') });
   const ux = [...new Set((set?.origins ?? []).filter(o => o.class === 'UX').flatMap(o => o.readable_paths ?? []))];
   const status = designStatusLines(designSource(ctx));
+  const originLines = origins ?? originRows({ ...ctx, srcDir: ctx.srcDir ?? path.join(ctx.featureRoot, 'AR', 'story-src') });
   return [
     ...(status.length ? ['## 设计状态', '',
       ...status, '',
       '草稿可以成文：原生问题里涉及的业务事实按问题写成待定或限制，不写成已定；准入与施工准备由设计职责推进。', ''] : []),
     '## 4. 材料与来源', '',
-    '附录材料清单那张「材料 | 来源 | 贡献」表照这里写：一组一行，来源列列齐这一组的全部原件与采用版本'
+    '附录材料清单那张「材料 | 来源 | 贡献」表照这里写：一组一行，材料列至少链到本轮采用版本的可直达固定文件，来源列列齐这一组的全部原件与采用版本'
     + '（有版号或会议版本写它，没有写下面的摘要）；集合由材料清单派生，漏写一行不会让那份原件免于审查。',
-    ...originRows({ ...ctx, srcDir: ctx.srcDir ?? path.join(ctx.featureRoot, 'AR', 'story-src') }), '',
+    ...originLines, '',
     ...(ux.length
       ? [`界面交互说明在 ${ux.map(r => `\`${r}\``).join('、')}：业务流程章有人机交互的小节以它与下面的界面原图为依据，`
         + '写作设计在那一节的「依据」里写明用哪一段、哪几张图；页面流转图与表照它写，它没覆盖的普通交互在已定业务内补齐。', ''] : []),

@@ -28,13 +28,12 @@ import {
 } from './document.mjs';
 import { activeKnowledgeEntries, CommandFailure, fail, readRaw, readText } from './context.mjs';
 import { designSource } from './design-source.mjs';
-import { loadNative } from '../../../../../hooks/shared/framework-access.mjs';
 import { appendixBasisProblems, appendixChapter, projectAppendix } from './appendix.mjs';
 import { adoptedUpstreamTexts, redactMaterialLinks, relFromFeature, sourceStatus, upstreamDocs } from './sources.mjs';
 import { draftFor, draftPath, GUIDE_MARK, shellArg } from './drafts.mjs';
 import { scanBrokenImages, scanLanguageRedline, scanLocalPaths } from './language.mjs';
 import { chapterImageProblems, diagramsOf, diagramTopic } from './images.mjs';
-import { basisSections, carryTargets, readWritingPlan, selectedStructure } from './writing-plan.mjs';
+import { carryTargets, readWritingPlan, sectionGuidance, selectedStructure } from './writing-plan.mjs';
 import { recheckItems, recheckRows } from './recheck.mjs';
 import { readingWork } from './figure-view.mjs';
 
@@ -299,15 +298,13 @@ function designInput(ctx) {
   return `${design}；设计采用的材料版本 ${versions.join('、') || '（没有）'}`;
 }
 
-/** 写作设计里本章各处的依据原文：写了地址的按当前蓝图核，没写地址的标未登记机器关联；一处都没写就如实说。 */
+/** 写作设计里本章各处的依据原文与本轮变动提示：与保留草稿 `starts` 共用 `sectionGuidance` 渲染。 */
 function chapterBasis(ctx, plan, chapterId) {
-  const rows = basisSections(plan).filter(b => b.chapter === chapterId && b.basis.length);
-  if (!rows.length) return [`  本章依据：写作设计「${chapterId}」没有登记依据——按当前设计与来源写，不等于本章不涉及`];
-  const { blueprint } = designSource(ctx);
-  const known = blueprint && loadNative(ctx.projectRoot).module('scripts/utils/blueprint-addressing.ts').stableAddressIndex(blueprint);
-  return rows.map(b => `  本章依据 ${[b.at, b.under].filter(Boolean).join(' / ') || '（整章）'}：${b.basis.join(' ')}`
-    + (!b.refs.length ? '（未登记机器关联）'
-      : b.refs.filter(r => known && !known.has(r)).map(r => `（地址 ${r} 在当前蓝图里没有——回写作设计核对）`).join('')));
+  const g = sectionGuidance(ctx, plan, chapterId);
+  if (!g.basisLines.length) return [`  本章依据：写作设计「${chapterId}」没有登记依据——按当前设计与来源写，不等于本章不涉及`];
+  const extra = g.sections.flatMap(s => [...s.staleVersions.map(v => `  本节待核 ${s.label}：骨架引用的 ${v} 不在本轮采用集合内，先对照本轮原件与答复更新骨架`),
+    ...s.rechecks.map(r => `  本节待核 ${s.label}：${r}`)]);
+  return [...g.basisLines, ...extra];
 }
 
 /** 写作设计登记由这一章承接的上游图：原图全文、原件位置与要落的小节，同一张只给一次（按本次采用的原件现取）。 */

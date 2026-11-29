@@ -192,20 +192,29 @@ export function switchView(featureRoot, mode, { id = '' } = {}) {
 export function readingWork(featureRoot) {
   const v = inspect(featureRoot);
   if (v.raw === null) {
-    return { applicable: false, complete: true, items: [], problems: [], next: null };   // 还没有 story：没有图，也就没有增强
+    return { applicable: false, complete: true, items: [], figures: [], active_svg_ids: [], problems: [], next: null };   // 还没有 story：没有图，也就没有增强
   }
   const problems = [...v.problems, ...v.blocks.filter(b => b.problem).map(b => b.problem)];
-  if (!v.blocks.length && !problems.length) return { applicable: false, complete: true, items: [], problems: [], next: null };
+  const figures = v.blocks.map(b => ({ id: b.id, form: b.form, line: b.from + 1 }));
+  const activeSvgIds = figures.filter(f => f.form === 'svg').map(f => f.id);
+  if (!v.blocks.length && !problems.length) return { applicable: false, complete: true, items: [], figures: [], active_svg_ids: [], problems: [], next: null };
   const items = v.blocks.filter(b => enhanced(featureRoot, b.id)).map((b) => {
     const gap = b.problem ? { state: 'blocked', reason: '图块结构或源有问题，先修（见 problems）' } : evidenceGap(featureRoot, b.id);
-    return { id: b.id, line: b.from + 1, state: gap?.state ?? 'ready', reason: gap?.reason ?? '' };
+    return { id: b.id, line: b.from + 1, form: b.form, state: gap?.state ?? 'ready', reason: gap?.reason ?? '' };
   });
   const complete = !problems.length && items.every(i => i.state === 'ready');
   const rows = [...problems, ...items.filter(i => i.state !== 'ready').map(i => `${i.id}：${i.reason}`)];
-  return { applicable: true, complete, items, problems,
+  return { applicable: true, complete, items, figures, active_svg_ids: activeSvgIds, problems,
     next: complete ? null : `做完已开始的同图增强：${rows.join('；')}`
       + '——按上面给的动作做（缺件的按 `reference/svg.md` 依同 ID 的 .mmd 补齐、交独立审查，改过的按它的恢复表），'
       + '`view --mode review-check` 通过后 `view --mode svg`' };
+}
+
+/** 当前正文中实际处于增强 SVG 形态的正式图 ID 列表（只读，退出恢复只还原这些图）。 */
+export function svgFigureIds(featureRoot) {
+  const v = inspect(featureRoot);
+  if (v.raw === null || v.problems.length) return [];
+  return v.blocks.filter(b => !b.problem && b.form === 'svg').map(b => b.id);
 }
 
 /** 验收对象：只认 story 里现有的正式图块，结构有问题先报。 */

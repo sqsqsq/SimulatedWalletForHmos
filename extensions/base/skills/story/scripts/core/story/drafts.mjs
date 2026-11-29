@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { DIAGRAM_SYNTAXES, normalizeHeading, parseChapter } from './document.mjs';
 import { chapterSeedRows, missingPickedSeeds } from './chapter-contract.mjs';
 import { relFromFeature } from './sources.mjs';
-import { selectedStructure } from './writing-plan.mjs';
+import { selectedStructure, sectionGuidance } from './writing-plan.mjs';
 
 // 章草稿目录。作者在这里写，`chapter --from` 从这里读；登记之后也留着——
 // 它是「这份 story 怎么写出来的」唯一的现场，不进登记指纹，也走不漏到读者手上。
@@ -56,7 +56,7 @@ export function shellArg(value) {
  */
 export const GUIDE_MARK = 'story-draft:guide';
 
-function guideLine(text, label = '') {
+export function guideLine(text, label = '') {
   const one = String(text ?? '').replace(/\r?\n/g, ' ').replace(/-->/g, '--\\>').trim();
   return `<!-- ${GUIDE_MARK} ${label ? `${label}：` : ''}${one} -->`;
 }
@@ -100,10 +100,10 @@ function chapterDraft(ctx, ch, facts) {
   const plan = relFromFeature(ctx, ctx.templatePath);
   return [
     guideLine(`读完这一章，读者要能回答：${(ch.questions ?? []).join('；')}（直接回答，不写本章讲什么）`),
+    ...(ch.guide ? [guideLine(ch.guide, '章指引')] : []),
     guideLine(`完整细则主责：${ch.boundary}。本章仍须保留回答本章读者问题所需的事实、条件与结果；必要重述不是重复，完整细则可引用主责章，不整段照抄`),
-    guideLine('这一步是完成表达：照骨架逐节写——先读这一节要解释什么、依据在哪，再决定列、节点与项目，'
-      + '写成正文。写本章前先读已写章与本章共用的关系，再对照本章要用的原文；'
-      + `设计要改回写作设计 ${plan}，并在 story-src/template-adjustments.md 记下实质调整的原因`),
+    guideLine('看本章问题和本节随骨架送达的依据，先写能回答该问题的业务内容。用图讲难以顺着文字追的变化或交接，用表查条件组合与精确值，用短文说清理由和限制；同一节可组合。'
+      + `选定形式承载不了关系时同步改骨架和草稿，留有据的实际调整；涉及业务事实或承诺的变化回蓝图或有权决定方（写作设计 ${plan}，实质调整记 story-src/template-adjustments.md）`, '铺章'),
     guideLine(`node ${shellArg(ctx.scriptPath)} chapter`
       + ` --feature ${shellArg(ctx.args.feature)}`
       + ` --chapter ${shellArg(ch.id)}`
@@ -145,6 +145,17 @@ const draftText = (ctx, ch, facts) => `${chapterDraft(ctx, ch, facts).join('\n')
  * @returns {{made: string[], seeded: string[], starts: {file: string, rows: string[]}[]}}
  *   新建的草稿、换成带选定结构起点的草稿、动过的草稿还缺的选定结构起点
  */
+/** 草稿是否已含作者写入的实质内容（排除指引注释、纯标题与占位表行）。 */
+function hasAuthorContent(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  return lines.some((l) => {
+    const t = l.trim();
+    if (!t || t.startsWith(`<!-- ${GUIDE_MARK}`) || /^#{1,4}\s+/.test(t)) return false;
+    if (/^\|[\s:|-]+\|$/.test(t) || /\{\{[^}]+\}\}/.test(t)) return false;
+    return true;
+  });
+}
+
 export function writeDrafts(ctx, facts, chapterState, plan) {
   const made = [], seeded = [], starts = [];
   const written = chapterState?.written ?? new Map();
@@ -175,9 +186,13 @@ export function writeDrafts(ctx, facts, chapterState, plan) {
       }
     }
     if (!picked) return;
-    const rows = missingPickedSeeds(planned, parseChapter(fs.readFileSync(file, 'utf-8')),
-      { diagramHint, formHint });
-    if (rows.length) starts.push({ file, rows });
+    const bodyNow = fs.readFileSync(file, 'utf-8');
+    const guidance = sectionGuidance(ctx, plan, ch.id, { draftText: bodyNow, guideMark: GUIDE_MARK });
+    const rows = missingPickedSeeds(planned, parseChapter(bodyNow), { diagramHint, formHint });
+    const authored = done || hasAuthorContent(bodyNow);
+    if (!authored && !rows.length) return;
+    const materialRows = ch.appendix ? (facts?.materialListRaw ?? []) : [];
+    starts.push({ file, chapterId: ch.id, guidance, rows, materialRows });
   });
   return { made, seeded, starts };
 }

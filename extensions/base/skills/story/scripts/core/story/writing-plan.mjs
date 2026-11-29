@@ -15,11 +15,13 @@
  * 本模块不写盘、不输出 stdout；围栏按 document 的规则认，不另写 Markdown 解析。
  */
 import { readText } from './context.mjs';
+import { designSource, flowMaterials } from './design-source.mjs';
 import {
   DIAGRAM_SYNTAXES, fenceRanges, headingPath, nativeAddresses, normalizeHeading, placeholderProblems,
 } from './document.mjs';
 import { diagramsOf } from './images.mjs';
 import { relFromFeature, upstreamDocs } from './sources.mjs';
+import { loadNative } from '../../../../../hooks/shared/framework-access.mjs';
 
 //: 两个必需的二级标题。协议认名字，不管顺序，也不管前面有没有别的说明。
 const PARTS = { story: '阅读主线', skeleton: '骨架' };
@@ -67,8 +69,7 @@ export function writingPlanShell(contract) {
   for (const ch of contract.chapters ?? []) {
     // 附录的小节由合同定、机器区由投影写，写作设计里没有要它安排的东西
     rows.push(`### ${ch.id}`, ch.appendix ? `- ${APPENDIX_NOTE}`
-      : `- {{正文章名：${ch.title}。读完这一章读者要能回答什么；哪个关系必须用图、图后要补哪些图外的条件与结果；`
-        + '其余用表、列表或叙述各讲什么}}', '');
+      : `- {{正文章名：${ch.title}。${ch.guide ? `${ch.guide}；` : ''}按本章问题安排小节、图后要补的图外条件与其余承载形式}}`, '');
   }
   return rows.join('\n');
 }
@@ -301,6 +302,123 @@ export function basisSections(plan) {
     }
   }
   return out;
+}
+
+const FIXED_GUIDE_HEADS = /^(?:读完这一章|章指引[:：]|完整细则主责[:：]|铺章[:：]|提交[:：]|作图[:：]|完成表达[:：]|(?:骨架[:：])?节首可以有一句业务定位|来源分组[:：])/;
+const VERSION_HINT = /(?:人工答复-v\d+|answers\/[^\s，。；、）)`]+|[\w\u4e00-\u9fff]+-v\d+)/g;
+
+/** 合同自带的附录指引集合（按 `(sub, h4)` 归一），避免被误判为草稿旧提示。 */
+function appendixContractGuides(contract, chapterId) {
+  const ch = (contract?.chapters ?? []).find(c => c.id === chapterId);
+  const out = new Set();
+  if (!ch?.appendix) return out;
+  for (const def of Object.values(ch.projection?.sections ?? {})) {
+    if (def?.author_guide) out.add(`骨架：${String(def.author_guide).replace(/\r?\n/g, ' ').replace(/-->/g, '--\\>').trim()}`);
+    for (const h4 of def?.h4 ?? []) {
+      if (h4?.author_guide) out.add(`骨架：${String(h4.author_guide).replace(/\r?\n/g, ' ').replace(/-->/g, '--\\>').trim()}`);
+    }
+  }
+  return out;
+}
+
+/** 提取已有草稿各节（H3/H4）中的旧 `story-draft:guide` 行，供重入对比而不改草稿字节。 */
+function draftGuidesBySection(draftText, guideMark) {
+  const map = new Map();
+  if (!draftText) return map;
+  const lines = String(draftText).split(/\r?\n/);
+  const fenced = new Set(fenceRanges(lines).flatMap(f => lines.slice(f.from, f.to + 1).map((_, k) => f.from + k)));
+  let at = '', under = '';
+  const prefix = `<!-- ${guideMark}`;
+  for (let i = 0; i < lines.length; i++) {
+    if (fenced.has(i)) continue;
+    const t = lines[i].trim();
+    const h = /^(#{3,4})\s+(.+?)\s*$/.exec(t);
+    if (h) {
+      if (h[1] === '###') { at = h[2]; under = ''; } else under = h[2];
+      continue;
+    }
+    if (!t.startsWith(prefix) || !t.endsWith('-->')) continue;
+    const inner = t.slice(prefix.length, -3).trim();
+    if (!inner || FIXED_GUIDE_HEADS.test(inner)) continue;
+    const key = `${normalizeHeading(at)}|${normalizeHeading(under)}`;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(inner);
+  }
+  return map;
+}
+
+/**
+ * 这一章当前小节指引与本轮采用依据 —— `chapterBasis`、保留草稿 `starts` 共用同一份渲染。
+ *
+ * 按 `(chapter, at, under)` 三级定位，区分骨架原存说明与当前采用依据（蓝图 revision、采用材料/人答与已解析地址）；
+ * 无法机械绑定的旧自然语言依据、已换版的显式版本/地址与草稿内过时 `GUIDE_MARK` 一并标出，草稿文件只读不动。
+ */
+export function sectionGuidance(ctx, plan, chapterId, { draftText = null, guideMark = 'story-draft:guide' } = {}) {
+  const sk = plan?.skeletons?.get(chapterId);
+  const src = designSource(ctx);
+  const known = src.blueprint && loadNative(ctx.projectRoot).module('scripts/utils/blueprint-addressing.ts').stableAddressIndex(src.blueprint);
+  const rev = src.ref ? `${src.ref.blueprint_id} r${src.ref.revision}` : '（蓝图未读出）';
+  const adoptedVers = src.adopted?.own?.versions ?? [];
+  const adoptedFiles = (src.adopted?.own?.files ?? []).map(f => f.path);
+  const adoptedAnswers = (src.adopted?.own?.answers ?? []).map(a => a.path);
+  const flowAns = (flowMaterials(ctx).data?.required_answers?.files ?? []).map(a => a.path ?? String(a));
+  const currentPool = [...adoptedVers, ...adoptedFiles, ...adoptedAnswers, ...flowAns];
+  const header = `本轮依据：蓝图 ${rev}；采用版本 ${adoptedVers.join('、') || '（无）'}`
+    + `${adoptedAnswers.length || flowAns.length ? `；人答 ${[...new Set([...adoptedAnswers, ...flowAns])].join('、')}` : ''}`;
+  const oldGuides = draftGuidesBySection(draftText, guideMark);
+  const contractGuides = appendixContractGuides(ctx.contract, chapterId);
+  const nodes = [];
+  if (sk) {
+    nodes.push({ at: '', under: '', notes: sk.notes });
+    for (const s of sk.sections) {
+      nodes.push({ at: s.title, under: '', notes: s.notes });
+      for (const c of s.sections) nodes.push({ at: s.title, under: c.title, notes: c.notes });
+    }
+  }
+  const seenKeys = new Set();
+  const sections = [];
+  for (const n of nodes) {
+    const key = `${normalizeHeading(n.at)}|${normalizeHeading(n.under)}`;
+    seenKeys.add(key);
+    const label = [n.at, n.under].filter(Boolean).join(' / ') || '（整章）';
+    const basis = n.notes.filter(x => /^依据[:：]/.test(x));
+    const rechecks = n.notes.filter(x => /^待核[:：]/.test(x));
+    const refs = nativeAddresses(basis.join('\n'));
+    const staleRefs = known ? refs.filter(r => !known.has(r)) : [];
+    const staleVersions = [...new Set(basis.join('\n').match(VERSION_HINT) ?? [])]
+      .filter(tok => currentPool.length && !currentPool.some(cur => cur.includes(tok)));
+    const expected = new Set([...n.notes.map(x => `骨架：${x.replace(/\r?\n/g, ' ').replace(/-->/g, '--\\>').trim()}`), ...contractGuides]);
+    const staleGuides = (oldGuides.get(key) ?? []).filter(g => !expected.has(g));
+    const basisLine = basis.length
+      ? `  本章依据 ${label}：${basis.join(' ')}`
+        + (!refs.length ? '（未登记机器关联）' : staleRefs.map(r => `（地址 ${r} 在当前蓝图里没有——回写作设计核对）`).join(''))
+      : null;
+    const alerts = [
+      ...staleRefs.map(r => `地址 ${r} 在当前蓝图 ${rev} 里不存在`),
+      ...staleVersions.map(v => `骨架引用的 ${v} 不在本轮采用集合内，先核对最新原件与答复并更新本节骨架`),
+      ...(basis.length && !refs.length ? ['自然语言依据未绑定机器地址，对照本轮实际原件与答复原话复核'] : []),
+      ...rechecks.map(r => r),
+      ...staleGuides.map(g => `旧提示与当前骨架不一致：${g}`),
+    ];
+    if (n.notes.length || alerts.length) sections.push({ at: n.at, under: n.under, label, notes: n.notes, basis, refs, staleRefs, staleVersions, rechecks, staleGuides, basisLine, alerts });
+  }
+  for (const [key, list] of oldGuides) {
+    if (seenKeys.has(key)) continue;
+    const filtered = list.filter(g => !contractGuides.has(g));
+    if (!filtered.length) continue;
+    const [a, u] = key.split('|');
+    const label = [a, u].filter(Boolean).join(' / ') || '（整章）';
+    sections.push({ at: a, under: u, label, notes: [], basis: [], refs: [], staleRefs: [], staleVersions: [], rechecks: [], staleGuides: filtered, basisLine: null,
+      alerts: filtered.map(g => `旧提示（对应骨架节已不在）：${g}`) });
+  }
+  const basisLines = sections.filter(s => s.basisLine).map(s => s.basisLine);
+  const lines = sections.length ? [header, ...sections.map((s) => {
+    const parts = [];
+    if (s.notes.length) parts.push(`骨架说明：${s.notes.join('；')}`);
+    if (s.alerts.length) parts.push(`待核：${s.alerts.join('；')}`);
+    return `  - ${s.label}：${parts.join('｜')}`;
+  })] : [header];
+  return { header, sections, basisLines, lines };
 }
 
 /**

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from contextlib import contextmanager
 import subprocess
@@ -291,36 +292,39 @@ def _next(feature_root: Path, contract: dict) -> dict:
 
 #: 外层持有视图的标记：值是需求目录（小写绝对路径），story_flow 与 story-build 共用；带着同一需求的值进来就是子调用，不各自恢复
 VIEW_OWNER = "STORY_VIEW_OWNER"
+_SVG_BLOCK = re.compile(r"<!-- story-figure:([A-Za-z0-9][\w-]*):begin -->\s*!\[([^\]]+)\]\(figures/([^)]+)\.svg\)\s*<!-- story-figure:\1:end -->")
+
+
+def _svg_figure_ids(story: Path) -> list[str]:
+    """当前 story 里实际显示为增强 SVG 形态的正式图 ID（只读；退出只恢复这几张）。"""
+    return ([m.group(1) for m in _SVG_BLOCK.finditer(story.read_text(encoding="utf-8", errors="replace"))
+             if m.group(2) == m.group(1) and m.group(3) == m.group(1)] if story.is_file() else [])
 
 
 @contextmanager
 def reading_view(feature_root: Path, project_root: Path, outcome: dict):
-    """最外层动作持有视图：动手前回到正式形态（图块按源的 Mermaid），结束或失败后恢复当前可用的增强 SVG。
-
-    被它调起的 story-build 子命令继承 `STORY_VIEW_OWNER`，不再切入，也不各自恢复。恢复失败只补视图，
-    写进 `outcome["view"]`，不遮住原来的结果或错误。
-    """
-    key = os.path.realpath(feature_root).lower()
-    before = os.environ.get(VIEW_OWNER)
+    """最外层动作持有视图：动手前记下原 SVG 图 ID 并回正式形态（Mermaid），结束或失败后仅恢复原 SVG 图。"""
+    key, before, story = os.path.realpath(feature_root).lower(), os.environ.get(VIEW_OWNER), feature_root / Path(*STORY)
     owner = before != key
+    prev_svg_ids = _svg_figure_ids(story) if owner else []
     if owner:
         os.environ[VIEW_OWNER] = key
     try:
-        if owner:       # 同一需求的外层已切入并持有：不再切一遍
+        if owner:
             ensure_mermaid(feature_root, project_root)
         yield
     finally:
         if owner:
-            if before is None:
-                os.environ.pop(VIEW_OWNER, None)
-            else:
-                os.environ[VIEW_OWNER] = before
-            story = feature_root / Path(*STORY)
-            if story.is_file() and _managed(story):
-                try:
-                    outcome["view"] = _view(feature_root, project_root, "svg", "增强 SVG 没有恢复，story 保持 Mermaid")
-                except FlowError as exc:
-                    outcome["view"] = str(exc)
+            os.environ.pop(VIEW_OWNER, None) if before is None else os.environ.__setitem__(VIEW_OWNER, before)
+            if prev_svg_ids and story.is_file() and _managed(story):
+                notes = []
+                for fid in prev_svg_ids:
+                    try:
+                        notes.append(_view(feature_root, project_root, "svg", f"增强 SVG（{fid}）没有恢复，保持 Mermaid", fid))
+                    except FlowError as exc:
+                        notes.append(str(exc))
+                if notes:
+                    outcome["view"] = "\n".join(notes)
 
 
 def _managed(story: Path) -> bool:
@@ -337,14 +341,13 @@ def ensure_mermaid(feature_root: Path, project_root: Path) -> None:
     _view(feature_root, project_root, "mermaid", "读 story 之前要先回到正式形态，回不去")
 
 
-def _view(feature_root: Path, project_root: Path, mode: str, why: str) -> str:
+def _view(feature_root: Path, project_root: Path, mode: str, why: str, fig_id: str | None = None) -> str:
     node = shutil.which("node")
     if node is None:
         raise FlowError(f"找不到 node：{why}（视图切换由 story-build.mjs view 做）")
-    proc = subprocess.run(
-        [node, str(CORE_DIR / "story-build.mjs"), "view", "--mode", mode, "--feature", feature_root.name,
-         "--project-root", str(project_root)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    cmd = [node, str(CORE_DIR / "story-build.mjs"), "view", "--mode", mode, "--feature", feature_root.name,
+           "--project-root", str(project_root), *(["--id", fig_id] if fig_id else [])]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if proc.returncode != 0:
         raise FlowError(f"{why}：\n" + _said(proc))
     return _said(proc)

@@ -51,22 +51,24 @@ export const TASK = ['AR', 'story-src', 'review', 'task.md'];
  * @returns {{rid: string|null, before: string|null, notes: string|null,
  *   files: string[], inputs: {path: string, sha256: string|null, system_item: string|null}[], problems: string[]}}
  */
-export function comparisonContext(projectRoot, feature, flow = null) {
+export function comparisonContext(projectRoot, feature, flow = null, { previousValid = false } = {}) {
   const root = featureRoot(projectRoot, feature);
   const src = path.join(root, 'AR', 'story-src');
   const state = flow ?? readJsonOrNull(path.join(src, 'story-flow.json'));
   const update = (state && typeof state.update === 'object' && state.update) || {};
-  const out = { rid: null, before: null, notes: null, files: [], inputs: [], problems: [] };
-  const rid = update.open ? String(update.open) : update.last_closed ? String(update.last_closed) : null;
+  const out = { rid: null, before: null, notes: null, files: [], inputs: [], bases: [], problems: [] };
+  const rid = previousValid
+    ? (update.last_closed ? String(update.last_closed) : null)
+    : (update.open ? String(update.open) : update.last_closed ? String(update.last_closed) : null);
   if (!rid) return out;
   if (!/^[\w.-]+$/.test(rid)) {
     out.problems.push(`story-flow.json 的 update 轮次 id「${rid}」不是合法的轮次 id`);
     return out;
   }
-  // 撤回留下冲突时这一轮仍开着（restore_conflicted），动手前的现场仍是有效依据
-  const statuses = update.open ? ['open', 'restore_conflicted'] : ['closed'];
+  // 撤回留下冲突时这一轮仍开着（restore_conflicted），动手前的现场仍是有效依据；previousValid 只读已收口的有效比较轮
+  const statuses = (!previousValid && update.open) ? ['open', 'restore_conflicted'] : ['closed'];
   const rec = readJsonOrNull(path.join(src, 'updates', rid, 'record.json'));
-  if (!rec || rec.id !== rid || !statuses.includes(rec.status) || rec.kind === 'story_baseline') {
+  if (!rec || rec.id !== rid || !statuses.includes(rec.status) || rec.kind === 'story_baseline' || rec.no_change_reused === true) {
     out.problems.push(`story-flow.json 记着 update「${rid}」（要 ${statuses.join(' / ')}），但 updates/${rid}/record.json 读不出，`
       + '或它记的 id/状态与它不一致——这一轮缺比较基准，不是没有 update');
     return out;
@@ -110,13 +112,28 @@ export function comparisonContext(projectRoot, feature, flow = null) {
       if (keepsFixed(path0, String(fixed[rel] ?? '').replace(/^sha256:/, ''), '开轮时的这一件原件')) out.files.push(path0);
     }
   }
-  // 评审输入原件：record 里记了摘要的逐件核字节；失败/缺失/系统上没有的件没有固定原件，状态由本轮记录说明
+  // 评审输入原件：record 里记了摘要的逐件核字节；系统件另核批次回执未被篡改；失败/缺失/系统上没有的件没有固定原件
   out.inputs = (Array.isArray(rec.review_inputs) ? rec.review_inputs : []).filter(entry => entry && entry.path)
     .map(entry => ({ path: String(entry.path), sha256: entry.sha256 ? String(entry.sha256) : null,
-      system_item: entry.system_item ? String(entry.system_item) : null }));
+      system_item: entry.system_item ? String(entry.system_item) : null,
+      review_credential: entry.review_credential ? String(entry.review_credential) : null }));
   for (const entry of out.inputs) {
     const want = String(entry.sha256 ?? '').replace(/^sha256:/, '');
     if (want) keepsFixed(`${mirror}/${entry.path}`, want, '评审输入原件');
+  }
+  // 三方比较的共同底稿 B：record.comparison_bases 中已解析的逐件核字节，供对象绑定与读者三方核查
+  out.bases = (Array.isArray(rec.comparison_bases) ? rec.comparison_bases : []).map(b => ({
+    input_path: b?.input_path ? String(b.input_path) : null,
+    system_item: b?.system_item ? String(b.system_item) : null,
+    base_path: b?.base_path ? String(b.base_path) : null,
+    base_sha256: b?.base_sha256 ? String(b.base_sha256) : null,
+    provenance: b?.provenance ? String(b.provenance) : '',
+    status: String(b?.status ?? 'unresolved'),
+  }));
+  for (const b of out.bases) {
+    if (b.base_path && b.base_sha256) {
+      keepsFixed(`${mirror}/${b.base_path}`, String(b.base_sha256).replace(/^sha256:/, ''), '共同底稿 B');
+    }
   }
   if (!out.files.length && !out.problems.length) out.problems.push(`${mirror} 里没有这一轮固定的原件——这一轮缺比较基准`);
   // 已收口的一轮必须有 update-notes（close 的前提）；还开着的一轮可以还没写，不在这里报缺口
@@ -147,7 +164,7 @@ export function comparisonContext(projectRoot, feature, flow = null) {
  *   `read` 是这一次的原生读取结果，任务里的视觉裁定用同一份。`comparison` 是这一次唯一的比较依据
  *   （`comparisonContext` 的结果），读法任务直接用它，不再自己看流程契约的 update 状态。
  */
-export function reviewObject(projectRoot, feature, { withTask = true, source = null } = {}) {
+export function reviewObject(projectRoot, feature, { withTask = true, source = null, previousValid = false } = {}) {
   const root = featureRoot(projectRoot, feature);
   const rel = abs => path.relative(projectRoot, abs).split(path.sep).join('/');
   const rows = [];
@@ -175,7 +192,7 @@ export function reviewObject(projectRoot, feature, { withTask = true, source = n
   }
   // 比较依据只产生一次：审查对象的行与读法任务都取这一份，不再各自看 `flow.update.open`
   const flow = readJsonOrNull(path.join(src, 'story-flow.json'));
-  const comparison = comparisonContext(projectRoot, feature, flow);
+  const comparison = comparisonContext(projectRoot, feature, flow, { previousValid });
   problems.push(...comparison.problems);
   // 最近有效变更轮的评审输入原件（系统回流的交付件与本地意见/改稿）：审查要对着人的这一版核 Story 有没有按它改。
   // 本轮固定的那一份是 update 开轮时 before/ 里的快照（有摘要的已由 comparisonContext 逐件核字节）；收件箱里同名件
@@ -184,8 +201,15 @@ export function reviewObject(projectRoot, feature, { withTask = true, source = n
   if (comparison.rid) {
     for (const entry of comparison.inputs) {
       add(path.join(root, ...comparison.before.split('/'), ...entry.path.split('/')), 'source',
-        `update ${comparison.rid} 的评审输入原件${entry.system_item ? `（系统 ${entry.system_item}）` : '（本地）'}（本轮固定的 before 版）`,
+        `update ${comparison.rid} 的评审输入原件${entry.system_item ? `（系统 ${entry.system_item}）` : '（本地）'}${entry.review_credential ? `（回稿凭据 ${entry.review_credential}）` : ''}（本轮固定的 before 版）`,
         !entry.sha256);
+    }
+    for (const b of comparison.bases ?? []) {
+      if (b.base_path) {
+        add(path.join(root, ...comparison.before.split('/'), ...b.base_path.split('/')), 'source',
+          `update ${comparison.rid} 三方比较的共同底稿 B（对应 ${b.input_path ?? b.system_item ?? '人稿'}；出处：${b.provenance || '已核实交付原件'}）`,
+          false);
+      }
     }
   }
   // 每版会议：原文、纠偏留痕与纠偏后的阅读件，核纠偏有没有改了意思
