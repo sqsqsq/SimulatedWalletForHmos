@@ -58,7 +58,9 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
   const update = (state && typeof state.update === 'object' && state.update) || {};
   const out = { rid: null, before: null, notes: null, files: [], inputs: [], bases: [], problems: [] };
   const rid = previousValid
-    ? (update.last_closed ? String(update.last_closed) : null)
+    ? (Object.prototype.hasOwnProperty.call(flow, 'review_round')
+      ? (flow.review_round ? String(flow.review_round) : null)
+      : (update.last_closed ? String(update.last_closed) : null))
     : (update.open ? String(update.open) : update.last_closed ? String(update.last_closed) : null);
   if (!rid) return out;
   if (!/^[\w.-]+$/.test(rid)) {
@@ -112,16 +114,36 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
       if (keepsFixed(path0, String(fixed[rel] ?? '').replace(/^sha256:/, ''), '开轮时的这一件原件')) out.files.push(path0);
     }
   }
-  // 评审输入原件：record 里记了摘要的逐件核字节；系统件另核批次回执未被篡改；失败/缺失/系统上没有的件没有固定原件
+  // 评审输入原件：record 里记了摘要的逐件核字节；系统件同时核固定批次回执存在、摘要一致且条目吻合
   out.inputs = (Array.isArray(rec.review_inputs) ? rec.review_inputs : []).filter(entry => entry && entry.path)
     .map(entry => ({ path: String(entry.path), sha256: entry.sha256 ? String(entry.sha256) : null,
       system_item: entry.system_item ? String(entry.system_item) : null,
+      batch: entry.batch ? String(entry.batch) : null,
+      receipt: entry.receipt ? String(entry.receipt) : null,
+      receipt_sha256: entry.receipt_sha256 ? String(entry.receipt_sha256) : null,
       review_credential: entry.review_credential ? String(entry.review_credential) : null }));
   for (const entry of out.inputs) {
     const want = String(entry.sha256 ?? '').replace(/^sha256:/, '');
     if (want) keepsFixed(`${mirror}/${entry.path}`, want, '评审输入原件');
+    if (entry.system_item) {
+      const rRel = entry.receipt || `${entry.batch || path.posix.dirname(entry.path)}/.receipt.json`;
+      const rPath = `${mirror}/${rRel}`, rWant = String(entry.receipt_sha256 ?? '').replace(/^sha256:/, '');
+      const rOk = rWant ? keepsFixed(rPath, rWant, '批次回执') : fs.existsSync(at(rPath));
+      if (!rOk) {
+        if (!rWant) out.problems.push(`${rPath} 不在：update ${rid} 固定的系统批次回执缺失；${recover}`);
+      } else {
+        const rDoc = readJsonOrNull(at(rPath));
+        const mate = Array.isArray(rDoc?.items) ? rDoc.items.find(i => i && String(i.name ?? '') === entry.system_item) : null;
+        const mSha = String(mate?.sha256 ?? '').replace(/^sha256:/, '');
+        const mCred = ['review_credential', 'return_id', 'revision_id', 'version_id'].map(k => String(mate?.[k] ?? '').trim()).find(Boolean) || null;
+        if (!mate || (want && mSha !== want) || (mate.saved && String(mate.saved) !== entry.path)
+          || (entry.review_credential && mCred !== entry.review_credential)) {
+          out.problems.push(`${rPath} 的批次回执内容与 update ${rid} 记录的系统项 ${entry.system_item} 不一致或已被替换；${recover}`);
+        }
+      }
+    }
   }
-  // 三方比较的共同底稿 B：record.comparison_bases 中已解析的逐件核字节，供对象绑定与读者三方核查
+  // 三方比较的共同底稿 B：resolved 须路径与摘要齐备且逐字节核对；缺 B 时独立工作可继续，涉及该 H 的合并与交付须等补证
   out.bases = (Array.isArray(rec.comparison_bases) ? rec.comparison_bases : []).map(b => ({
     input_path: b?.input_path ? String(b.input_path) : null,
     system_item: b?.system_item ? String(b.system_item) : null,
@@ -131,8 +153,14 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
     status: String(b?.status ?? 'unresolved'),
   }));
   for (const b of out.bases) {
-    if (b.base_path && b.base_sha256) {
-      keepsFixed(`${mirror}/${b.base_path}`, String(b.base_sha256).replace(/^sha256:/, ''), '共同底稿 B');
+    if (b.status === 'resolved') {
+      if (!b.base_path || !b.base_sha256) {
+        out.problems.push(`update ${rid} 的共同底稿 B（${b.system_item || b.input_path || '未命名'}）标为 resolved 但缺路径或摘要；${recover}`);
+      } else {
+        keepsFixed(`${mirror}/${b.base_path}`, String(b.base_sha256).replace(/^sha256:/, ''), '共同底稿 B');
+      }
+    } else if (b.base_path || b.base_sha256) {
+      out.problems.push(`update ${rid} 的共同底稿 B（${b.system_item || b.input_path || '未命名'}）未证实却带残缺路径或摘要；${recover}`);
     }
   }
   if (!out.files.length && !out.problems.length) out.problems.push(`${mirror} 里没有这一轮固定的原件——这一轮缺比较基准`);

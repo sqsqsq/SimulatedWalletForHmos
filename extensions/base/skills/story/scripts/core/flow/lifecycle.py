@@ -264,13 +264,20 @@ def cmd_story(feature_root: Path, project_root: Path) -> dict:
     wanted = {**result["basis"],
               "materials_digest": live_materials(feature_root).get("digest"),
               "files": {rel: file_sha256(feature_root / Path(*rel.split("/"))) for rel in STORY_REGISTERED}}
+    rev_key = str((result.get("review") or {}).get("material_key") or "")
+    rev_round = (contract.get("update") or {}).get("open") or (contract.get("update") or {}).get("last_closed") or None
     if status == "story_written" and contract.get("story_basis") == wanted:
         log("这一份已经按同样的依据登记过，不改")
+        if rev_key and (contract.get("review_material_key") != rev_key or contract.get("review_round") != rev_round):
+            contract["review_material_key"], contract["review_round"] = rev_key, rev_round
+            save(feature_root, contract)
         record_story_registration(feature_root, result.get("review"))
         return {"status": "story_written", "story": str(story), "registered": False, **_next(feature_root, contract)}
     contract["status"] = "story_written"
     contract["story_written_at"] = now()
     contract["story_basis"] = wanted
+    if rev_key:
+        contract["review_material_key"], contract["review_round"] = rev_key, rev_round
     save(feature_root, contract)
     # 登记是 update 一轮的完成点：可撤回文件的指纹与**本轮承接身份**（登记键、设计参考只读投影）此刻一起记下；
     # 撤回时据前者认「本轮留下的就是这一版」，收口与发布据后者认「这份评审输入随这一版 Story 登记过」。

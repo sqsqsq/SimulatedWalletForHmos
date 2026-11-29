@@ -3749,5 +3749,142 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertEqual([], st_invalid["active_svg_ids"])
 
 
+class S17R3PerVersionSourceOriginalTests(StoryBuildCase):
+    """S17 R3：附录来源列逐版本按真实原件路径与摘要校验，不把最新版原件路径推断成已列齐旧采用组件。"""
+
+    def test_s17_r3_composite_v1_rejects_v2_only_source_links_and_detects_byte_drift_or_missing(self) -> None:
+        import hashlib
+        fdir = self.root / "doc" / "features" / FEATURE
+        manifest_path = self.src / "materials.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        # 保留蓝图真实采用的 v1 原件，为两份来源各追加可打开的 v2 最新原件；挂一份由两份 v1 组成的固定合成阅读稿
+        rr_src = next(s for s in manifest["sources"] if s.get("class") == "RR")
+        ar_src = next(s for s in manifest["sources"] if s.get("class") == "AR")
+        s1_v1_rel = rr_src["versions"][0]["original"]["path"]
+        s2_v1_rel = ar_src["versions"][0]["original"]["path"]
+        s1_v1_bytes = (fdir / s1_v1_rel).read_bytes()
+        s1_v2_rel, s2_v2_rel = ".backups/local/RR/s1-v2.md", ".backups/local/AR/s2-v2.md"
+        agg_v1_rel = ".backups/local/RR/composite-v1.md"
+        new_blobs = {
+            s1_v2_rel: "# S1 v2 最新原件\n".encode("utf-8"),
+            s2_v2_rel: "# S2 v2 最新原件\n".encode("utf-8"),
+            agg_v1_rel: "# 合成阅读稿 v1（来自两份蓝图采用的 v1 原件）\n".encode("utf-8"),
+        }
+        shas = {}
+        for rel, data in new_blobs.items():
+            p = fdir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+            shas[rel] = hashlib.sha256(data).hexdigest()
+
+        rr_src["versions"].append({
+            "version": 2, "dir": ".backups/local/RR/v2",
+            "original": {"path": s1_v2_rel, "sha256": shas[s1_v2_rel]},
+            "readable": {"path": s1_v2_rel, "sha256": shas[s1_v2_rel]},
+        })
+        ar_src["versions"].append({
+            "version": 2, "dir": ".backups/local/AR/v2",
+            "original": {"path": s2_v2_rel, "sha256": shas[s2_v2_rel]},
+            "readable": {"path": s2_v2_rel, "sha256": shas[s2_v2_rel]},
+        })
+        for o in manifest["origins"]:
+            if o.get("source_id") == rr_src["source_id"]:
+                o.update(path=s1_v2_rel, sha256=shas[s1_v2_rel], version=2, readable_paths=[agg_v1_rel])
+            elif o.get("source_id") == ar_src["source_id"]:
+                o.update(path=s2_v2_rel, sha256=shas[s2_v2_rel], version=2, readable_paths=[agg_v1_rel])
+        manifest["drafts"] = {
+            "RR/prd.md": {"versions": [{
+                "version": 1, "current_sha256": shas[agg_v1_rel], "generated_at": "2099-01-01T00:00:00+00:00",
+                "readable": {"path": agg_v1_rel, "sha256": shas[agg_v1_rel]},
+                "components": [f"{rr_src['source_id']}@1", f"{ar_src['source_id']}@1"],
+            }]}
+        }
+        manifest["files"].extend([
+            {"path": rel, "role": "text", "sha256": sha} for rel, sha in shas.items()
+        ])
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 用真实 story-build check（经由 materialListProblems）与 originRows 直查四路分流
+        src_mod = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story" / "sources.mjs").resolve().as_uri()
+        def run_origin_rows() -> list[str]:
+            script = (
+                f"import {{ originRows }} from {json.dumps(src_mod)};"
+                f"const ctx = {{ projectRoot: {json.dumps(str(self.root))}, featureRoot: {json.dumps(str(fdir))}, "
+                f"srcDir: {json.dumps(str(self.src))}, storyPath: {json.dumps(str(self.story_path))}, "
+                f"args: {{ feature: {json.dumps(FEATURE)} }} }};"
+                f"console.log(JSON.stringify(originRows(ctx)));"
+            )
+            p = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+            return json.loads(p.stdout)
+
+        def run_check(story_md: str) -> tuple[int, str]:
+            self.story_path.write_text(story_md, encoding="utf-8")
+            return self.check_output()
+
+        base_story = self.story()
+        def story_with_row(mat_cell: str, src_cell: str) -> str:
+            lines = base_story.splitlines()
+            out, in_tbl, replaced = [], False, False
+            for ln in lines:
+                if "| 材料 |" in ln and "| 来源 |" in ln:
+                    in_tbl = True
+                    out.append(ln)
+                    continue
+                if in_tbl and ln.startswith("|---"):
+                    out.append(ln)
+                    continue
+                if in_tbl and ln.startswith("|"):
+                    if not replaced:
+                        out.append(f"| {mat_cell} | {src_cell} | 采用两份 v1 合成阅读稿 |")
+                        replaced = True
+                    continue
+                if in_tbl and not ln.startswith("|"):
+                    in_tbl = False
+                out.append(ln)
+            return "\n".join(out) + "\n"
+
+        # 1) 来源列只链 v2 最新原件、材料列链 v1 固定合成稿 → 必须失败并指出缺少 v1 组件
+        code_v2, out_v2 = run_check(story_with_row(
+            f"[composite-v1.md](../{agg_v1_rel})",
+            f"[s1-v2.md](../{s1_v2_rel})、[s2-v2.md](../{s2_v2_rel})",
+        ))
+        self.assertEqual(1, code_v2, out_v2)
+        self.assertIn("缺少", out_v2)
+        self.assertIn("@1", out_v2)
+
+        # 2) 来源列正确直达两份 v1 固定原件 → 通过且 originRows 输出 v1 固定原件路径
+        code_v1, out_v1 = run_check(story_with_row(
+            f"[composite-v1.md](../{agg_v1_rel})",
+            f"[{Path(s1_v1_rel).name}](../{s1_v1_rel})、[{Path(s2_v1_rel).name}](../{s2_v1_rel})",
+        ))
+        self.assertEqual(0, code_v1, out_v1)
+        orig_rows = "\n".join(run_origin_rows())
+        self.assertIn(s1_v1_rel, orig_rows)
+        self.assertIn(s2_v1_rel, orig_rows)
+
+        # 3) 修改 v1 源原件字节 → 明确报源原件字节与登记摘要不一致
+        (fdir / s1_v1_rel).write_bytes(b"# tampered s1 v1\n")
+        code_drift, out_drift = run_check(story_with_row(
+            f"[composite-v1.md](../{agg_v1_rel})",
+            f"[{Path(s1_v1_rel).name}](../{s1_v1_rel})、[{Path(s2_v1_rel).name}](../{s2_v1_rel})",
+        ))
+        self.assertEqual(1, code_drift, out_drift)
+        self.assertIn("实际字节与登记摘要不一致", out_drift)
+        self.assertIn("@1", out_drift)
+        (fdir / s1_v1_rel).write_bytes(s1_v1_bytes)
+
+        # 4) 删除 v1 源原件 → 明确报链接点不开
+        (fdir / s1_v1_rel).unlink()
+        code_miss, out_miss = run_check(story_with_row(
+            f"[composite-v1.md](../{agg_v1_rel})",
+            f"[{Path(s1_v1_rel).name}](../{s1_v1_rel})、[{Path(s2_v1_rel).name}](../{s2_v1_rel})",
+        ))
+        self.assertEqual(1, code_miss, out_miss)
+        self.assertIn("链接点不开", out_miss)
+        self.assertIn(Path(s1_v1_rel).name, out_miss)
+        (fdir / s1_v1_rel).write_bytes(s1_v1_bytes)
+
+
 if __name__ == "__main__":
     unittest.main()
