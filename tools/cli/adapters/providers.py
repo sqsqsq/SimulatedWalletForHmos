@@ -317,7 +317,7 @@ class DshAdapter(BaseAdapter):
             if not text:
                 return []
             event_type = "reasoning" if kind == "thinking" else "text"
-            return [AdapterEvent(event_type, content=text)]
+            return [AdapterEvent(event_type, content=text, message_id=_message_id(event))]
         if kind == "tool_call":
             name = str(event.get("tool") or "")
             return [

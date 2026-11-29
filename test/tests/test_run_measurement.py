@@ -1224,11 +1224,15 @@ ZSTD = "const fs = require('fs'); const zlib = require('zlib');" \
        "fs.writeFileSync(process.argv[2], zlib.zstdCompressSync(fs.readFileSync(process.argv[1])));"
 
 
-def _session(path: Path, session_id: str, rows: list[dict], cwd: str = "w") -> None:
+def _session(path: Path, session_id: str, rows: list[dict], cwd: str = "w",
+             parent_session: str | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     plain = path.with_suffix(".plain")
+    header = {"type": "session", "version": 4, "id": session_id, "cwd": cwd}
+    if parent_session is not None:
+        header["parentSession"] = parent_session
     plain.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in
-                                [{"type": "session", "version": 4, "id": session_id, "cwd": cwd}, *rows]) + "\n", encoding="utf-8")
+                                [header, *rows]) + "\n", encoding="utf-8")
     subprocess.run(["node", "-e", ZSTD, str(plain), str(path)], check=True)
     plain.unlink()
 
@@ -2857,7 +2861,7 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
                          "toolCallId": "child_img_1",
                          "content": [{"type": "text", "text": f"<path>{sib_png}</path>\n<type>image</type>\n<content>\nimage/png image, 920x1120 px, 1000 bytes\n</content>"}],
                      }}},
-                 ], cwd=str(self.ws))
+                 ], cwd=str(self.ws), parent_session=parent_sid)
         p = self._write_events(self._img_pair("parent-own", "doc/features/AR90006/ux.png"))
         got = measure_run.measure(p, run_dir=self.run_dir)["isolation_boundary"]
         self.assertTrue(got["contaminated"], got)

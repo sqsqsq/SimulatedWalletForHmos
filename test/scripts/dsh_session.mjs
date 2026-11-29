@@ -53,15 +53,34 @@ try {
       .map(m => ({ childId: m.source.senderSessionId ?? null, time: r.time ?? null, summary: m.source.summary ?? null,
         text: textOf(m.content) })));
   // 父/子各自可数的两件事：assistant 响应（一条 assistant/message 是一次模型回复）与工具调用（按 callId 归并）。
-  // 子会话另由 measure_run 汇总；这里每次只报这一份会话自己的数。
-  const assistantRows = rows.filter(r => r.type === 'assistant/message');
-  const assistantResponses = assistantRows.length;
-  const assistantMessages = assistantRows
-    .map(r => ({
+  // 子会话另由 measure_run 汇总；这里每次只报这一份会话自己的数。同时保留原生消息 id、turn、step 与 seq 供恢复核验。
+  const hasTurnStart = rows.some(r => r.type === 'turn/start');
+  let inferredTurn = 0;
+  let assistantResponses = 0;
+  const assistantMessages = [];
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const r = rows[rowIndex];
+    if (r.type === 'turn/start' || (!hasTurnStart && r.type === 'user/message')) {
+      if (typeof r.data?.turn === 'number') inferredTurn = r.data.turn;
+      else inferredTurn += 1;
+    }
+    if (r.type !== 'assistant/message') continue;
+    assistantResponses += 1;
+    const text = textOf(r.data?.message?.content ?? r.data?.content);
+    if (!text) continue;
+    const msgId = r.data?.message?.id ?? r.data?.messageId ?? r.data?.id ?? r.id ?? null;
+    const explicitTurn = typeof r.data?.turn === 'number' ? r.data.turn : null;
+    assistantMessages.push({
+      id: msgId ? String(msgId) : null,
+      turn: explicitTurn ?? (inferredTurn > 0 ? inferredTurn : null),
+      explicit_turn: explicitTurn,
+      step: typeof r.data?.step === 'number' ? r.data.step : null,
+      seq: r.seq ?? null,
+      row_index: rowIndex,
       time: r.time ?? null,
-      text: textOf(r.data?.message?.content ?? r.data?.content),
-    }))
-    .filter(m => m.text);
+      text,
+    });
+  }
   process.stdout.write(JSON.stringify({
     header, children, calls: [...calls.values()], settled, lines: rows.length,
     assistant_responses: assistantResponses, assistant_messages: assistantMessages, tool_calls: calls.size,

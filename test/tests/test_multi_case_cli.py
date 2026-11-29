@@ -1778,11 +1778,23 @@ class FeaturesFlowBackToTheMaintenanceDoc(unittest.TestCase):
         deps.mkdir(parents=True)
         (deps / "manifest.json").write_bytes(
             (json.dumps({"status": "complete", "tree_digest": digest, "dependencies": []}) + "\n").encode("utf-8"))
+        dep_sha = hashlib.sha256((deps / "manifest.json").read_bytes()).hexdigest()
+        rev = self.root / "snapshot/AR-9.review"
+        rev.mkdir(parents=True)
+        ev_bytes = b'{"seq":1,"type":"text","content":"ok"}\n'
+        (rev / "events.jsonl").write_bytes(ev_bytes)
+        (rev / "manifest.json").write_bytes((json.dumps({
+            "schema_version": 2, "tree_digest": digest, "dependencies_manifest_sha256": dep_sha,
+            "files": {"events.jsonl": hashlib.sha256(ev_bytes).hexdigest()}, "missing_items": [],
+        }) + "\n").encode("utf-8"))
+        rev_sha = hashlib.sha256((rev / "manifest.json").read_bytes()).hexdigest()
         suite_id = "suite-flow"
         bundle = self.root / "suites" / suite_id
-        recorded = {"path": str(deps), "manifest_sha256": hashlib.sha256((deps / "manifest.json").read_bytes()).hexdigest()}
+        recorded = {"path": str(deps), "manifest_sha256": dep_sha}
+        recorded_rev = {"path": str(rev), "manifest_sha256": rev_sha}
         record = {"case": "case-9", "feature": "AR-9", "status": "awaiting_reply",
-                  "checkpoints": {"after_initial": {"path": str(snapshot), "digest": digest, "dependencies": recorded}}}
+                  "checkpoints": {"after_initial": {"path": str(snapshot), "digest": digest,
+                                                    "dependencies": recorded, "review": recorded_rev}}}
         run_multi_case.write_json(bundle / "suite.json", {"bundle_root": str(bundle),
                                                           "case_states": {"case-9": record}, "events": []})
         with mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
@@ -3010,12 +3022,14 @@ class S18ReworkCheckpointConcludeSubagentAndPromptTests(unittest.TestCase):
             self.assertEqual(1, len(same_id["segments"]))
             self.assertEqual(1, same_id["text"].count("请确认以下方案"))
 
-            # 3) 截断且 <run>/native-sessions 尚未复制：从可信 $DSH_HOME 实时恢复完整正文
+            # 3) 截断且 <run>/native-sessions 尚未复制：凭明确原生 turn 与 message.id 从可信 $DSH_HOME 实时恢复完整正文
             dsh_home = root / "dsh-home"
             full_q = "请确认以下完整长问：包含 1/2/3 三项关键业务选择" + ("详" * 300)
             self._write_v4_zstd(dsh_home / "sessions/x/sess-live/session.v4.jsonl.zstd", [
                 {"type": "session", "version": 4, "id": "sess-live", "cwd": str(ws)},
-                {"type": "assistant/message", "time": "2026-11-29T10:10:00Z", "data": {"message": {"content": [{"type": "text", "text": full_q}]}}},
+                {"type": "turn/start", "time": "2026-11-29T10:09:59Z", "data": {"turn": 3}},
+                {"type": "assistant/message", "time": "2026-11-29T10:10:00Z",
+                 "data": {"turn": 3, "message": {"id": "m-t", "content": [{"type": "text", "text": full_q}]}}},
             ])
             with mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home)}), \
                     mock.patch.object(rc, "REPO_ROOT", ws):
@@ -3026,3 +3040,482 @@ class S18ReworkCheckpointConcludeSubagentAndPromptTests(unittest.TestCase):
             self.assertTrue(rec["complete"])
             self.assertEqual("live_native_session_recovered", rec["source"])
             self.assertEqual(full_q, rec["text"])
+
+
+class S21ReworkFullChainTests(unittest.TestCase):
+    """2.0.8 S21（04 批第二轮返修 R1–R4）：
+    用一个双案隔离 suite 装置贯穿公开命令，覆盖：
+    - R1：suite checkpoint 含真实原生会话、心跳重入零假漂移、真实原生漂移拒绝覆盖；
+          正文不变分别篡改依赖副本/评审事件/原生会话/系统快照、删毁依赖清单、注入未登记子会话，
+          逐项验证 measure_run（只读待核且禁止正式计分）、promote 与 resume 三处统一拒绝；
+    - R2：运行中/等待中实际回合绑定、拒绝 turn=null 通配与无回合入队、重探异常保活不回落旧 closure、
+          early-end-ref 入队与消费双核摘要（修改/删除拒收保活）、兄弟案状态不受影响；
+    - R3：原生采集 manifest 缺口（not_captured/incomplete/父解坏/缺 header.id 或 cwd/已登记子会话未落盘）
+          进入隔离待核，及缺 calls[].time 时保留已证越界同时报告分段待核；
+    - R4：无 ID 前缀近似文本不折叠、无身份/错轮/歧义原生消息拒恢复（保留片段与待核原因）、
+          同轮多段真实身份恢复成功、恢复车案 interaction-script implementation-plan.expected_turn=3。
+    """
+
+    @staticmethod
+    def _write_v4_zstd(dest: Path, rows: list[dict]) -> None:
+        S18ReworkCheckpointConcludeSubagentAndPromptTests._write_v4_zstd(dest, rows)
+
+    def test_r1_suite_checkpoint_heartbeat_reentry_and_single_fault_rejections_across_all_three_consumers(self) -> None:
+        import contextlib  # noqa: E402
+        import io  # noqa: E402
+        import measure_run  # noqa: E402
+        import run_case as rc  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_auto = root / "sw-story/suite-s21/auto-topup"
+            ws_car = root / "sw-story/suite-s21/car-key-sharing"
+            feat_auto, feat_car = "AR90006", "ISSUE-206"
+            (ws_auto / f"doc/features/{feat_auto}/AR").mkdir(parents=True)
+            (ws_auto / f"doc/features/{feat_auto}/AR/story.md").write_text("# AutoTopup Story v1\n", encoding="utf-8")
+            (ws_auto / "01-Product/Wallet/AutoTopup.ets").parent.mkdir(parents=True, exist_ok=True)
+            dep_file = ws_auto / "01-Product/Wallet/AutoTopup.ets"
+            dep_file.write_text("export class AutoTopupService {}\n", encoding="utf-8")
+            dep_sha = hashlib.sha256(dep_file.read_bytes()).hexdigest()
+            (ws_car / f"doc/features/{feat_car}/AR").mkdir(parents=True)
+            (ws_car / f"doc/features/{feat_car}/AR/story.md").write_text("# CarKey Story v1\n", encoding="utf-8")
+
+            sys_auto = root / "req-sys-auto"
+            sys_auto.mkdir()
+            (sys_auto / f"{feat_auto}.json").write_text('{"body":"PUBLISHED"}\n', encoding="utf-8")
+
+            dsh_home = root / "dsh-home"
+            parent_v4 = dsh_home / "sessions/p/sess-auto-p1/session.v4.jsonl.zstd"
+            child_v4 = dsh_home / "sessions/p/sess-auto-c1/session.v4.jsonl.zstd"
+            self._write_v4_zstd(parent_v4, [
+                {"type": "session", "version": 4, "id": "sess-auto-p1", "cwd": str(ws_auto)},
+                {"type": "subagent/catalog", "time": "2026-11-29T10:01:00Z",
+                 "data": {"childId": "sess-auto-c1", "label": "reader"}},
+            ])
+            self._write_v4_zstd(child_v4, [
+                {"type": "session", "version": 4, "id": "sess-auto-c1",
+                 "parentSession": "sess-auto-p1", "cwd": str(ws_auto)},
+                {"type": "tool/call", "time": "2026-11-29T10:02:00Z",
+                 "data": {"callId": "c-ok", "name": "read_file",
+                          "arguments": {"file_path": str(ws_auto / f"doc/features/{feat_auto}/AR/story.md")}}},
+                {"type": "tool/result", "time": "2026-11-29T10:02:01Z",
+                 "data": {"toolCallId": "c-ok", "message": {"isError": False, "content": [{"type": "text", "text": "ok"}]}}},
+            ])
+
+            suite_id = "suite-s21"
+            suite_dir = root / "suites" / suite_id
+            run_auto = suite_dir / "cases/auto-topup/run-a1"
+            run_car = suite_dir / "cases/car-key-sharing/run-c1"
+            for rd, sid in ((run_auto, "sess-auto-p1"), (run_car, "sess-car-p1")):
+                (rd / "cli-runtime/cr-1").mkdir(parents=True)
+                (rd / "cli-runtime/cr-1/run.json").write_text(
+                    json.dumps({"cli": "dsh", "session_id": sid}), encoding="utf-8")
+                (rd / "cli-runtime/cr-1/events.jsonl").write_text(
+                    '{"seq":1,"type":"text","timestamp":"2026-11-29T10:01:00Z","content":"ok"}\n', encoding="utf-8")
+                (rd / "events.jsonl").write_text(
+                    '{"seq":1,"type":"text","timestamp":"2026-11-29T10:01:00Z","session_id":"' + sid + '","content":"ok"}\n',
+                    encoding="utf-8")
+                (rd / "live.jsonl").write_text('{"event":"run_start"}\n', encoding="utf-8")
+                (rd / "runlog.md").write_text("# runlog\n", encoding="utf-8")
+                (rd / "prompts").mkdir()
+                (rd / "prompts/turn-1.txt").write_text("ok\n", encoding="utf-8")
+
+            state_auto = {
+                "case": "auto-topup", "run_id": "run-a1", "run_dir": str(run_auto),
+                "cli_run_id": "cr-1", "cli_session_id": "sess-auto-p1",
+                "status": "awaiting_reply", "current_turn": 2, "awaiting_turn": 2,
+                "awaiting_kind": "initial_checkpoint", "checkpoint_stage": "initial",
+                "after_initial": "update", "workspace": str(ws_auto),
+                "requirement_system_dir": str(sys_auto), "lease_expires_epoch": 9999999999,
+                "closure": {"target_closed": True, "units": []},
+            }
+            (run_auto / "state.json").write_text(json.dumps(state_auto), encoding="utf-8")
+            (run_car / "state.json").write_text(json.dumps({
+                "case": "car-key-sharing", "run_id": "run-c1", "run_dir": str(run_car),
+                "status": "running", "current_turn": 1, "workspace": str(ws_car),
+            }), encoding="utf-8")
+
+            suite = {
+                "suite_id": suite_id, "bundle_root": str(suite_dir), "events": [],
+                "case_states": {
+                    "auto-topup": {"case": "auto-topup", "feature": feat_auto, "workspace": str(ws_auto),
+                                   "run_id": "run-a1", "status": "awaiting_reply"},
+                    "car-key-sharing": {"case": "car-key-sharing", "feature": feat_car, "workspace": str(ws_car),
+                                        "run_id": "run-c1", "status": "running"},
+                },
+            }
+            run_multi_case.write_json(suite_dir / "suite.json", suite)
+            fake_src_idx = (
+                {"status": "ok", "authorityFiles": [], "projectFiles": [
+                    {"path": "01-Product/Wallet/AutoTopup.ets", "role": "code", "use": "impl", "sha256": dep_sha}]},
+                {"id": feat_auto}, None,
+            )
+
+            def invoke_checkpoint_case(cid: str, action: str, *extra: str, suite: dict | None = None):
+                self.assertEqual("checkpoint", action)
+                ns_arg = None
+                if "--native-sessions-dir" in extra:
+                    ns_arg = extra[extra.index("--native-sessions-dir") + 1]
+                buf = io.StringIO()
+                with mock.patch.object(rc, "REPO_ROOT", ws_auto), \
+                        mock.patch.object(rc, "_load_case", return_value=({"feature": feat_auto, "update_request": "/story update AR90006"}, run_auto, feat_auto)), \
+                        mock.patch.object(rc, "_source_index", return_value=fake_src_idx), \
+                        contextlib.redirect_stdout(buf):
+                    code = rc.cmd_checkpoint(cid, "initial", native_sessions_dir=ns_arg)
+                out_text = buf.getvalue()
+                return code, (json.loads(out_text) if out_text.strip().startswith("{") else None), out_text, ""
+
+            features_dst = root / "promoted-features"
+            with mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home), "STORY_REQUIREMENT_SYSTEM_DIR": str(sys_auto)}), \
+                    mock.patch.object(run_multi_case, "SUITES_ROOT", root / "suites"), \
+                    mock.patch.object(run_multi_case, "FEATURES_ROOT", features_dst), \
+                    mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(run_multi_case, "run_pointer_state", return_value=state_auto), \
+                    mock.patch.object(run_multi_case, "invoke_case", side_effect=invoke_checkpoint_case), \
+                    mock.patch.object(run_multi_case, "snapshot_usage", return_value={"status": "skipped"}):
+                # 1) suite checkpoint 带真实原生父子会话首次固定
+                buf1 = io.StringIO()
+                with contextlib.redirect_stdout(buf1):
+                    c1 = run_multi_case.command_checkpoint(suite_id, "auto-topup", "initial")
+                self.assertEqual(0, c1, buf1.getvalue())
+                p1 = json.loads(buf1.getvalue())
+                rev_dir = Path(p1["review_path"])
+                dep_dir = Path(p1["dependencies_path"])
+                self.assertTrue((rev_dir / "native-sessions/manifest.json").is_file())
+                self.assertTrue((dep_dir / "project/01-Product/Wallet/AutoTopup.ets").is_file())
+
+                # 2) 心跳更新 state.json 易变字段后通过 suite checkpoint 重入：必须零假漂移稳定复用
+                state_auto["awaiting_stale_sec"] = 90
+                state_auto["lease_expires_epoch"] = 9999999995
+                (run_auto / "state.json").write_text(json.dumps(state_auto), encoding="utf-8")
+                before_manifest = (rev_dir / "manifest.json").read_bytes()
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    c2 = run_multi_case.command_checkpoint(suite_id, "auto-topup", "initial")
+                self.assertEqual(0, c2, buf2.getvalue())
+                self.assertTrue(json.loads(buf2.getvalue()).get("reused"))
+                self.assertEqual(before_manifest, (rev_dir / "manifest.json").read_bytes())
+
+                # 3) 真实原生会话发生变化：suite checkpoint 重入必须检出真实漂移并保留原固定包
+                orig_child_bytes = child_v4.read_bytes()
+                self._write_v4_zstd(child_v4, [
+                    {"type": "session", "version": 4, "id": "sess-auto-c1",
+                     "parentSession": "sess-auto-p1", "cwd": str(ws_auto)},
+                    {"type": "assistant/message", "time": "2026-11-29T10:03:00Z",
+                     "data": {"turn": 2, "message": {"id": "m-drift", "content": [{"type": "text", "text": "drifted"}]}}},
+                ])
+                buf_drift = io.StringIO()
+                with contextlib.redirect_stdout(buf_drift):
+                    c_drift = run_multi_case.command_checkpoint(suite_id, "auto-topup", "initial")
+                self.assertEqual(1, c_drift, buf_drift.getvalue())
+                self.assertEqual(before_manifest, (rev_dir / "manifest.json").read_bytes())
+                child_v4.write_bytes(orig_child_bytes)
+
+                # 4) 正文树不动，逐一注入 6 类单点破坏，核 measure_run / promote / resume 三处一致拒绝
+                dep_copy = dep_dir / "project/01-Product/Wallet/AutoTopup.ets"
+                dep_manifest = dep_dir / "manifest.json"
+                rev_events = rev_dir / "events.jsonl"
+                rev_native = rev_dir / "native-sessions/sess-auto-p1/children/sess-auto-c1/session.v4.jsonl.zstd"
+                rev_sys = rev_dir / "system-snapshot/AR90006.json"
+                rogue_child = rev_dir / "native-sessions/sess-auto-p1/children/rogue-99/session.v4.jsonl.zstd"
+
+                def assert_all_three_block(label: str) -> None:
+                    m = measure_run.measure(rev_events, run_dir=rev_dir)
+                    self.assertFalse(m["checkpoint_integrity"]["ok"], f"{label}: measure should fail integrity")
+                    self.assertFalse(m["formal_scoring_allowed"], f"{label}: measure must forbid formal scoring")
+                    self.assertTrue(m["isolation_boundary"]["pending_host_check"], f"{label}: pending_host_check must be non-empty")
+                    with self.assertRaises(SystemExit, msg=f"{label}: promote must refuse"):
+                        run_multi_case.command_promote_checkpoint(suite_id, "auto-topup", "initial")
+                    buf_r = io.StringIO()
+                    with mock.patch.object(rc, "REPO_ROOT", ws_auto), \
+                            mock.patch.object(rc, "_load_case", return_value=({"feature": feat_auto, "update_request": "/story update AR90006"}, run_auto, feat_auto)), \
+                            contextlib.redirect_stdout(buf_r):
+                        rc_r = rc.cmd_resume_update("auto-topup", "/story update AR90006")
+                    self.assertEqual(1, rc_r, f"{label}: resume must refuse: {buf_r.getvalue()}")
+                    self.assertFalse((run_auto / rc.RESUME_FILE).exists(), f"{label}: resume must not queue")
+
+                faults = [
+                    ("tamper_dep_copy", dep_copy, b"// tampered dep\n"),
+                    ("tamper_review_events", rev_events, rev_events.read_bytes() + b'{"seq":99,"type":"text","content":"x"}\n'),
+                    ("tamper_review_native", rev_native, b"corrupted-native"),
+                    ("tamper_system_snapshot", rev_sys, b'{"body":"TAMPERED"}\n'),
+                    ("corrupt_dep_manifest", dep_manifest, b"{not-valid-json"),
+                ]
+                for label, target_file, bad_bytes in faults:
+                    orig = target_file.read_bytes()
+                    try:
+                        target_file.write_bytes(bad_bytes)
+                        assert_all_three_block(label)
+                    finally:
+                        target_file.write_bytes(orig)
+
+                # 删除依赖清单
+                orig_dm = dep_manifest.read_bytes()
+                try:
+                    dep_manifest.unlink()
+                    assert_all_three_block("delete_dep_manifest")
+                finally:
+                    dep_manifest.write_bytes(orig_dm)
+
+                # 注入未登记额外子会话
+                try:
+                    self._write_v4_zstd(rogue_child, [
+                        {"type": "session", "version": 4, "id": "rogue-99",
+                         "parentSession": "sess-auto-p1", "cwd": str(ws_auto)},
+                    ])
+                    assert_all_three_block("inject_unregistered_child")
+                finally:
+                    shutil.rmtree(rogue_child.parent, ignore_errors=True)
+
+                # 5) 完好状态：测量可正式计分、首次与重复回流通过、续跑通过
+                m_ok = measure_run.measure(rev_events, run_dir=rev_dir)
+                self.assertTrue(m_ok["checkpoint_integrity"]["ok"], m_ok["checkpoint_integrity"])
+                self.assertTrue(m_ok["formal_scoring_allowed"], m_ok["isolation_boundary"])
+                with mock.patch("sys.stdout"):
+                    self.assertEqual(0, run_multi_case.command_promote_checkpoint(suite_id, "auto-topup", "initial"))
+                    self.assertEqual(0, run_multi_case.command_promote_checkpoint(suite_id, "auto-topup", "initial"))
+                buf_res_ok = io.StringIO()
+                with mock.patch.object(rc, "REPO_ROOT", ws_auto), \
+                        mock.patch.object(rc, "_load_case", return_value=({"feature": feat_auto, "update_request": "/story update AR90006"}, run_auto, feat_auto)), \
+                        contextlib.redirect_stdout(buf_res_ok):
+                    self.assertEqual(0, rc.cmd_resume_update("auto-topup", "/story update AR90006"), buf_res_ok.getvalue())
+
+    def test_r2_conclude_turn_identity_reprobe_error_and_early_end_ref_end_to_end(self) -> None:
+        import contextlib  # noqa: E402
+        import io  # noqa: E402
+        import run_case as rc  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "ws"
+            feat = "ISSUE-206"
+            (ws / f"doc/features/{feat}").mkdir(parents=True)
+            out_a = root / "cases/car/run-1"
+            out_b = root / "cases/auto/run-2"
+            out_a.mkdir(parents=True)
+            out_b.mkdir(parents=True)
+            sibling_before = {"case": "auto", "run_id": "run-2", "status": "running", "current_turn": 1}
+            (out_b / "state.json").write_text(json.dumps(sibling_before), encoding="utf-8")
+
+            # 1) 执行中（status=running, current_turn=3, awaiting_turn=None）：入队必须绑定 turn=3，绝不写 turn=null
+            running_state = {
+                "case": "car", "run_id": "run-1", "status": "running", "current_turn": 3, "awaiting_turn": None,
+                "checkpoint_stage": "initial", "requested_start_phase": "story", "requested_end_at": "phase:plan",
+                "closure": {"target_closed": True, "target_missing": []}, "lease_expires_epoch": 9999999999,
+            }
+            (out_a / "state.json").write_text(json.dumps(running_state), encoding="utf-8")
+            with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "_load_case", return_value=({"feature": feat}, out_a, feat)), \
+                    mock.patch.object(rc, "closure_facts", return_value={"target_closed": True, "target_missing": []}):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = rc.cmd_conclude("car", "reached plan", run_id="run-1")
+                self.assertEqual(0, code, buf.getvalue())
+                enqueued = json.loads((out_a / rc.CONCLUDE_FILE).read_text(encoding="utf-8"))
+                self.assertEqual(3, enqueued["turn"])
+                # 跨回合 turn=4 消费必须拒绝，本回合 turn=3 消费通过
+                self.assertIsNone(rc.pop_conclude_request(
+                    out_a, state=dict(running_state), facts={"target_closed": True}, current_segment="initial", current_turn=4))
+                (out_a / rc.CONCLUDE_FILE).write_text(json.dumps(enqueued), encoding="utf-8")
+                got = rc.pop_conclude_request(
+                    out_a, state=dict(running_state), facts={"target_closed": True}, current_segment="initial", current_turn=3)
+                self.assertIsNotNone(got)
+
+            # 2) turn=null 伪造请求在消费时必须拒绝（退出空轮次通配）
+            (out_a / rc.CONCLUDE_FILE).write_text(json.dumps({
+                "reason": "wildcard", "run_id": "run-1", "segment": "initial", "turn": None,
+            }), encoding="utf-8")
+            st_check = dict(running_state)
+            self.assertIsNone(rc.pop_conclude_request(
+                out_a, state=st_check, facts={"target_closed": True}, current_segment="initial", current_turn=3))
+            self.assertIn("空回合", st_check["last_conclude_rejected"]["reason"])
+
+            # 3) 终点重探异常：绝不能凭旧缓存 closure.target_closed=True 放行，保持 worker 存活
+            with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "_load_case", return_value=({"feature": feat}, out_a, feat)), \
+                    mock.patch.object(rc, "closure_facts", side_effect=RuntimeError("probe failed")):
+                buf_err = io.StringIO()
+                with contextlib.redirect_stdout(buf_err):
+                    code_err = rc.cmd_conclude("car", "stale cache try", run_id="run-1")
+                self.assertEqual(1, code_err, buf_err.getvalue())
+                self.assertIn("重探失败", buf_err.getvalue())
+                self.assertFalse((out_a / rc.CONCLUDE_FILE).exists())
+
+            # 4) --early-end-ref 入队后被篡改或删除：消费时复核摘要失败，保活；原件完好时通过并保留缺失项；兄弟案零影响
+            early_ref = root / "early-stop-auth.md"
+            early_ref.write_text("用户授权提前结束车钥匙复演（单测授权原件）\n", encoding="utf-8")
+            waiting_state = {
+                "case": "car", "run_id": "run-1", "status": "awaiting_reply", "current_turn": 4, "awaiting_turn": 4,
+                "awaiting_kind": "story_gate", "checkpoint_stage": "initial",
+                "requested_start_phase": "story", "requested_end_at": "phase:plan",
+                "closure": {"target_closed": False, "target_missing": ["plan 未闭环"]}, "lease_expires_epoch": 9999999999,
+            }
+            (out_a / "state.json").write_text(json.dumps(waiting_state), encoding="utf-8")
+            with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "_load_case", return_value=({"feature": feat}, out_a, feat)), \
+                    mock.patch.object(rc, "closure_facts", return_value={"target_closed": False, "target_missing": ["plan 未闭环"]}):
+                buf_e = io.StringIO()
+                with contextlib.redirect_stdout(buf_e):
+                    self.assertEqual(0, rc.cmd_conclude("car", "early authorized", run_id="run-1", early_end_ref=str(early_ref)))
+                saved_early = json.loads((out_a / rc.CONCLUDE_FILE).read_text(encoding="utf-8"))
+                # 修改原件内容 → 消费拒收
+                early_ref.write_text("篡改后的授权内容\n", encoding="utf-8")
+                st_tamper = dict(waiting_state)
+                self.assertIsNone(rc.pop_conclude_request(
+                    out_a, state=st_tamper, facts={"target_closed": False, "target_missing": ["plan 未闭环"]},
+                    current_segment="initial", current_turn=4))
+                self.assertIn("变更", st_tamper["last_conclude_rejected"]["reason"])
+                # 删除原件 → 消费拒收
+                early_ref.unlink()
+                (out_a / rc.CONCLUDE_FILE).write_text(json.dumps(saved_early), encoding="utf-8")
+                st_del = dict(waiting_state)
+                self.assertIsNone(rc.pop_conclude_request(
+                    out_a, state=st_del, facts={"target_closed": False, "target_missing": ["plan 未闭环"]},
+                    current_segment="initial", current_turn=4))
+                self.assertIn("不存在", st_del["last_conclude_rejected"]["reason"])
+                # 还原原件 → 消费通过且保留现场缺项
+                early_ref.write_text("用户授权提前结束车钥匙复演（单测授权原件）\n", encoding="utf-8")
+                (out_a / rc.CONCLUDE_FILE).write_text(json.dumps(saved_early), encoding="utf-8")
+                accepted = rc.pop_conclude_request(
+                    out_a, state=dict(waiting_state), facts={"target_closed": False, "target_missing": ["plan 未闭环"]},
+                    current_segment="initial", current_turn=4)
+                self.assertIsNotNone(accepted)
+                self.assertEqual(["plan 未闭环"], accepted["target_missing_at_consume"])
+            # 兄弟案状态完全未变
+            self.assertEqual(sibling_before, json.loads((out_b / "state.json").read_text(encoding="utf-8")))
+
+    def test_r3_capture_gaps_and_missing_call_time_reach_isolation_verdict(self) -> None:
+        import measure_run  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "sw-story/suite-r3/car"
+            sib = root / "sw-story/suite-r3/auto"
+            ws.mkdir(parents=True)
+            sib.mkdir(parents=True)
+            run_dir = root / "run"
+            run_dir.mkdir()
+            ev_path = run_dir / "events.jsonl"
+            ev_path.write_text("\n".join([
+                json.dumps({"seq": 1, "type": "text", "timestamp": "2026-11-29T10:01:00Z", "session_id": "p1", "content": "init"}),
+                json.dumps({"seq": 2, "type": "resume_update", "timestamp": "2026-11-29T10:05:00Z", "session_id": "p1", "text": "/story update"}),
+            ]) + "\n", encoding="utf-8")
+            (run_dir / "state.json").write_text(json.dumps({"workspace": str(ws), "resumed_at": "2026-11-29T10:05:00Z"}), encoding="utf-8")
+
+            # 1) 采集清单声明 incomplete + not_captured，且父 catalog 登记子会话尚未落盘 → 必须进入 pending_host_check
+            ns_dir = run_dir / "native-sessions"
+            self._write_v4_zstd(ns_dir / "p1/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "p1", "cwd": str(ws)},
+                {"type": "subagent/catalog", "time": "2026-11-29T10:02:00Z", "data": {"childId": "c-miss", "label": "reader"}},
+            ])
+            (ns_dir / "manifest.json").write_text(json.dumps({
+                "status": "incomplete",
+                "sessions": [{"session_id": "p1", "header_matches": True, "problems": [], "children": []}],
+                "not_captured": [{"session_id": "c-miss", "reason": "候选 0 个"}],
+            }), encoding="utf-8")
+            iso1 = measure_run.scan_events_isolation(ev_path, run_dir)
+            kinds1 = {f.get("kind") for f in iso1["pending_host_check"]}
+            self.assertIn("native_session_not_captured", kinds1)
+            self.assertIn("registered_child_session_missing", kinds1)
+            self.assertFalse(measure_run.measure(ev_path, run_dir=run_dir)["formal_scoring_allowed"])
+
+            # 2) 子会话落盘但调用缺少时间戳（time=None）且存在真实跨工作区读图越界 → 已证越界保留，同时分段待核
+            self._write_v4_zstd(ns_dir / "p1/children/c-miss/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "c-miss", "parentSession": "p1", "cwd": str(ws)},
+                {"type": "tool/call", "data": {"callId": "img-1", "name": "read_image", "arguments": {"path": "../auto/a.png"}}},
+                {"type": "tool/result", "data": {"toolCallId": "img-1", "message": {"isError": False, "content": [{"type": "text", "text": "<type>image</type>\nimage/png 640x480 px"}]}}},
+            ])
+            (ns_dir / "manifest.json").write_text(json.dumps({
+                "status": "captured", "sessions": [{"session_id": "p1", "header_matches": True, "problems": [], "children": []}],
+                "not_captured": [],
+            }), encoding="utf-8")
+            iso2 = measure_run.scan_events_isolation(ev_path, run_dir)
+            self.assertTrue(iso2["contaminated"], iso2)
+            self.assertEqual(["unattributed_segment"], iso2["contaminated_segments"])
+            self.assertTrue(any(f.get("kind") == "unattributed_segment_call" for f in iso2["pending_host_check"]))
+
+            # 3) 父会话解坏与父 header 缺 id/cwd → 均进入 pending_host_check
+            (ns_dir / "p-broken").mkdir(parents=True)
+            (ns_dir / "p-broken/session.v4.jsonl.zstd").write_bytes(b"corrupt-zstd")
+            self._write_v4_zstd(ns_dir / "p-noheader/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4},
+            ])
+            iso3 = measure_run.scan_events_isolation(ev_path, run_dir)
+            kinds3 = {f.get("kind") for f in iso3["pending_host_check"]}
+            self.assertIn("native_parent_decode_error", kinds3)
+            self.assertIn("unverified_parent_session", kinds3)
+
+    def test_r4_prompt_recovery_identity_and_carkey_expected_turn_3(self) -> None:
+        import run_case as rc  # noqa: E402
+        # 1) 车案 interaction-script 恢复 implementation-plan.expected_turn == 3
+        import yaml  # noqa: E402
+        car_raw = yaml.safe_load((run_multi_case.CASES_ROOT / "car-key-sharing" / "interaction-script.yaml").read_text(encoding="utf-8"))
+        plan_item = next(r for r in car_raw["replies"] if r.get("id") == "implementation-plan")
+        self.assertEqual(3, plan_item["expected_turn"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "ws"
+            ws.mkdir()
+            out_dir = root / "run"
+            out_dir.mkdir()
+            # 2) 无 message_id 的前缀近似文本不得折叠
+            unid = rc.collect_turn_prompt([
+                {"seq": 1, "type": "text", "content": "请确认以下方案"},
+                {"seq": 2, "type": "text", "content": "请确认以下方案\n补充细节：含 48 小时回收"},
+            ], out_dir=out_dir, turn=1)
+            self.assertEqual(2, len(unid["segments"]))
+            self.assertEqual(2, unid["text"].count("请确认以下方案"))
+
+            # 3) 原生会话无身份（无 id/无 turn）且同前缀同长 → 拒绝恢复（complete=False）
+            dsh_home = root / "dsh-home"
+            prefix = "请确认车钥匙分享的以下关键业务规则与选项：" + ("细" * 200)
+            alt_same_len = prefix[:210] + "另一段不同结尾内容！"
+            self._write_v4_zstd(dsh_home / "sessions/x/sess-unattr/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "sess-unattr", "cwd": str(ws)},
+                {"type": "assistant/message", "time": 1000,
+                 "data": {"message": {"content": [{"type": "text", "text": alt_same_len}]}}},
+            ])
+            with mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home)}), \
+                    mock.patch.object(rc, "REPO_ROOT", ws):
+                bad_unattr = rc.collect_turn_prompt(
+                    [{"seq": 1, "type": "text", "content": prefix[:205], "source_truncated": True}],
+                    cli_run_id="cr-1", session_id="sess-unattr", out_dir=out_dir, turn=3,
+                )
+            self.assertFalse(bad_unattr["complete"])
+            self.assertTrue(bad_unattr["incomplete_reason"])
+            self.assertEqual(1, len(bad_unattr["fragments"]))
+
+            # 4) 错轮同前缀（turn=1 ≠ 请求 turn=3）→ 拒绝恢复
+            self._write_v4_zstd(dsh_home / "sessions/x/sess-wrongturn/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "sess-wrongturn", "cwd": str(ws)},
+                {"type": "turn/start", "data": {"turn": 1}},
+                {"type": "assistant/message", "time": 1000,
+                 "data": {"turn": 1, "message": {"id": "m-t1", "content": [{"type": "text", "text": prefix + "（第1轮全文）"}]}}},
+            ])
+            with mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home)}), \
+                    mock.patch.object(rc, "REPO_ROOT", ws):
+                bad_turn = rc.collect_turn_prompt(
+                    [{"seq": 1, "type": "text", "content": prefix[:180], "source_truncated": True}],
+                    cli_run_id="cr-2", session_id="sess-wrongturn", out_dir=out_dir, turn=3,
+                )
+            self.assertFalse(bad_turn["complete"])
+
+            # 5) 同轮多段带真实原生 turn=3 与 message.id → 逐段精确恢复完整全文
+            seg1_full = "第一段业务确认：车钥匙分享发起与接受范围" + ("甲" * 240)
+            seg2_full = "第二段交付选择：请选择止于 Spec 还是实现方案（Plan）" + ("乙" * 240)
+            self._write_v4_zstd(dsh_home / "sessions/x/sess-multi/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "sess-multi", "cwd": str(ws)},
+                {"type": "turn/start", "data": {"turn": 3}},
+                {"type": "assistant/message", "time": 2000,
+                 "data": {"turn": 3, "message": {"id": "m-s1", "content": [{"type": "text", "text": seg1_full}]}}},
+                {"type": "assistant/message", "time": 2001,
+                 "data": {"turn": 3, "message": {"id": "m-s2", "content": [{"type": "text", "text": seg2_full}]}}},
+            ])
+            with mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home)}), \
+                    mock.patch.object(rc, "REPO_ROOT", ws):
+                ok_multi = rc.collect_turn_prompt([
+                    {"seq": 1, "type": "text", "message_id": "m-s1", "content": seg1_full[:120], "source_truncated": True},
+                    {"seq": 2, "type": "text", "message_id": "m-s2", "content": seg2_full[:120], "source_truncated": True},
+                ], cli_run_id="cr-3", session_id="sess-multi", out_dir=out_dir, turn=3)
+            self.assertTrue(ok_multi["complete"], ok_multi)
+            self.assertEqual(2, len(ok_multi["segments"]))
+            self.assertIn(seg1_full, ok_multi["text"])
+            self.assertIn(seg2_full, ok_multi["text"])

@@ -1105,7 +1105,53 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
                                    "tool_name": call["name"] or None})
         incomplete.sort(key=lambda item: item["index"])
 
-    isolation = scan_isolation_boundary(events, calls, run_dir or events_path.parent, sessions, cut)
+    target_run = run_dir or events_path.parent
+    isolation = scan_isolation_boundary(events, calls, target_run, sessions, cut)
+    checkpoint_integrity: dict | None = None
+    if target_run.name.endswith(".review") and target_run.parent.name == "checkpoints":
+        point_name = target_run.name[:-len(".review")]
+        import run_case as rc  # noqa: PLC0415
+        checkpoint_integrity = rc.verify_checkpoint_bundle(target_run.parent, point_name)
+        for err_msg in checkpoint_integrity.get("errors") or []:
+            item = {
+                "line": 0,
+                "segment": "whole",
+                "role": "checkpoint",
+                "session_id": None,
+                "call_id": None,
+                "tool": "checkpoint_integrity",
+                "kind": "checkpoint_integrity_error",
+                "access": "needs_review",
+                "resolved_path": str(target_run),
+                "evidence": str(err_msg)[:240],
+                "truncated_needs_host_check": False,
+                "outcome_detail": str(err_msg),
+            }
+            isolation["findings"].append(item)
+            isolation["pending_host_check"].append(item)
+        for pitem in checkpoint_integrity.get("pending_items") or []:
+            detail = f"{pitem.get('kind')}:{pitem.get('path')} ({pitem.get('reason')})"
+            item = {
+                "line": 0,
+                "segment": "whole",
+                "role": "checkpoint",
+                "session_id": None,
+                "call_id": None,
+                "tool": "checkpoint_integrity",
+                "kind": "checkpoint_missing_item",
+                "access": "needs_review",
+                "resolved_path": str(pitem.get("path") or target_run),
+                "evidence": detail[:240],
+                "truncated_needs_host_check": False,
+                "outcome_detail": detail,
+            }
+            isolation["findings"].append(item)
+            isolation["pending_host_check"].append(item)
+    formal_scoring_allowed = (
+        (checkpoint_integrity["formal_scoring_allowed"] if checkpoint_integrity is not None else True)
+        and (not isolation["contaminated"])
+        and (not isolation["pending_host_check"])
+    )
     story_regs = []
     for call in sorted(calls, key=lambda c: c["end_index"] if c["end_index"] is not None else c["start_index"]):
         if call["kind"] != "story_register":
@@ -1146,6 +1192,8 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
         "review_results": dict(review_results),
         "story_registration_times": story_regs,
         "isolation_boundary": isolation,
+        "checkpoint_integrity": checkpoint_integrity,
+        "formal_scoring_allowed": formal_scoring_allowed,
         "tool_calls_completed_from_native": sum("completed_from" in call for call in calls),
         "parent_counts": parent_counts,
         "child_counts": child_counts,
@@ -1214,7 +1262,7 @@ def _child_role(child: dict) -> str | None:
 
 
 def _native_sessions(run_dir: Path) -> dict:
-    """本 run 保全的原生父会话：{present, read: [(文件, 读数)], problems}。没有保全原件时 present 为假。"""
+    """本 run 保全的原生父会话与采集清单：{present, read: [(文件, 读数)], problems, manifest, manifest_error}。"""
     root = run_dir / "native-sessions"
     parents = sorted(root.glob("*/session.v4.jsonl.zstd")) if root.is_dir() else []
     read, problems = [], []
@@ -1224,7 +1272,26 @@ def _native_sessions(run_dir: Path) -> dict:
             problems.append(f"{parent.parent.name}：{info['error']}")
         else:
             read.append((parent, info))
-    return {"present": bool(parents), "read": read, "problems": problems}
+    manifest: dict | None = None
+    manifest_error: str | None = None
+    mpath = root / "manifest.json"
+    if mpath.is_file():
+        try:
+            loaded = json.loads(mpath.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                manifest = loaded
+            else:
+                manifest_error = "native-sessions/manifest.json 顶层不是 JSON 对象"
+        except (OSError, ValueError) as exc:
+            manifest_error = f"native-sessions/manifest.json 不可读或损坏：{exc}"
+    return {
+        "present": bool(parents or manifest is not None or manifest_error is not None),
+        "read": read,
+        "problems": problems,
+        "manifest": manifest,
+        "manifest_error": manifest_error,
+        "root": str(root),
+    }
 
 
 def _child_sessions(sessions: dict) -> dict[Path, dict]:
@@ -1734,14 +1801,12 @@ def _parse_ts_epoch(value: Any) -> float | None:
 
 def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
                            ws_root: str | None, run_dir: Path | None = None) -> tuple[list[dict], list[dict]]:
-    """将保全并核验父子身份的独立子会话（独立读者/质询者）工具调用转为与父调用同构的视图，走同一套隔离归因。
-
-    - 严格核对父会话 header.id/cwd、父 subagent/catalog 登记、子会话 header.id 与 header.parentSession；
-      未通过核验的子会话不盲目采信，单列为待核 provenance 项。
-    - `cwd` 取自原生 `header.cwd`（再退 info.cwd / ws_root）；分段按逐条 `calls[].time` 与检查点切分时刻比对，
-      无切分时刻为 `whole`，有切分但缺调用时间时记 `unattributed_segment` 并留待核，不默认归入 `initial`。"""
-    if not sessions or not sessions.get("read"):
+    """将保全并核验父子身份的独立子会话（独立读者/质询者）工具调用转为与父调用同构的视图，走同一套隔离归因；
+    同时将原生父子采集清单缺口（`not_captured`、`incomplete`、父会话解坏、父头部缺 id/cwd、已登记子会话未落盘与
+    缺调用时间的分段不确定性）统一送入待核 `provenance_issues`。"""
+    if not sessions:
         return [], []
+    default_seg = "unattributed_segment" if cut is not None else "whole"
     cut_raw = events[cut].get("timestamp") if (cut is not None and 0 <= cut < len(events)) else None
     if not cut_raw and cut is not None and run_dir is not None:
         st_path = run_dir / "state.json"
@@ -1754,38 +1819,127 @@ def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
     cut_str = str(cut_raw or "")
     out: list[dict] = []
     provenance_issues: list[dict] = []
+    ns_root_str = str(sessions.get("root") or (run_dir / "native-sessions" if run_dir else "native-sessions"))
+
+    def add_pending(kind: str, *, role: str = "subagent", session_id: str | None = None,
+                    segment: str | None = None, tool: str = "subagent",
+                    target: str = "", detail: str = "") -> None:
+        resolved = target or ns_root_str
+        provenance_issues.append({
+            "line": 0,
+            "kind": kind,
+            "role": role,
+            "session_id": session_id,
+            "segment": segment or default_seg,
+            "tool": tool,
+            "target": resolved,
+            "resolved_path": resolved,
+            "access": "needs_review",
+            "detail": detail,
+            "outcome_detail": detail,
+            "truncated_needs_host_check": False,
+        })
+
+    # 1) 采集清单损坏与父会话解码失败必须进入待核
+    if sessions.get("manifest_error"):
+        add_pending("native_capture_manifest_invalid", role="parent", tool="native_capture",
+                    target=f"{ns_root_str}/manifest.json", detail=str(sessions["manifest_error"]))
+    for prob in sessions.get("problems") or []:
+        add_pending("native_parent_decode_error", role="parent", tool="native_capture",
+                    target=ns_root_str, detail=f"父原生会话解码失败：{prob}")
+
+    # 2) 消费 <run>/native-sessions/manifest.json 中的采集缺口与错误
+    manifest = sessions.get("manifest")
+    manifest_reported_gap = False
+    if isinstance(manifest, dict):
+        for miss in manifest.get("not_captured") or []:
+            if not isinstance(miss, dict):
+                continue
+            manifest_reported_gap = True
+            msid = str(miss.get("session_id") or "") or None
+            mreason = str(miss.get("reason") or "not_captured")
+            add_pending("native_session_not_captured", role="subagent", session_id=msid,
+                        tool="native_capture", target=f"{ns_root_str}/manifest.json",
+                        detail=f"原生会话未采集落盘：{msid or '(unknown)'}（{mreason}）")
+        for s_entry in manifest.get("sessions") or []:
+            if not isinstance(s_entry, dict):
+                continue
+            sid = str(s_entry.get("session_id") or "") or None
+            s_probs = list(s_entry.get("problems") or [])
+            if s_entry.get("header_matches") is False and not any("头部" in str(p) for p in s_probs):
+                s_probs.append("父会话 header id/cwd 与本案不匹配")
+            if s_probs:
+                manifest_reported_gap = True
+                add_pending("native_capture_entry_problem", role="parent", session_id=sid,
+                            tool="native_capture", target=f"{ns_root_str}/manifest.json",
+                            detail="；".join(str(p) for p in s_probs))
+            for c_entry in s_entry.get("children") or []:
+                if not isinstance(c_entry, dict):
+                    continue
+                cid = str(c_entry.get("child_id") or "") or None
+                c_probs = list(c_entry.get("problems") or [])
+                if c_entry.get("parent_matches") is False and not any("parentSession" in str(p) for p in c_probs):
+                    c_probs.append("子会话 parentSession 与父会话不匹配")
+                if c_probs:
+                    manifest_reported_gap = True
+                    add_pending("native_capture_entry_problem", role="subagent", session_id=cid,
+                                tool="native_capture", target=f"{ns_root_str}/manifest.json",
+                                detail="；".join(str(p) for p in c_probs))
+        m_status = str(manifest.get("status") or "").strip().lower()
+        if m_status in ("incomplete", "capture_failed") and not manifest_reported_gap:
+            add_pending("native_capture_incomplete", role="parent", tool="native_capture",
+                        target=f"{ns_root_str}/manifest.json",
+                        detail=f"原生会话采集清单状态为 {m_status}（{manifest.get('error') or manifest.get('manifest_error') or '存在未闭合采集缺口'}）")
+
+    if not sessions.get("read"):
+        return out, provenance_issues
 
     for parent_path, parent_info in sessions.get("read") or []:
         parent_id = parent_path.parent.name
         parent_header = parent_info.get("header") or {}
-        parent_header_id = str(parent_header.get("id") or "")
+        parent_header_id = str(parent_header.get("id") or "").strip()
         parent_cwd = _norm_abs_posix(str(parent_header.get("cwd") or "")) if parent_header.get("cwd") else None
         parent_valid = True
         parent_why: list[str] = []
-        if parent_header_id and parent_header_id != parent_id:
+        if not parent_header_id:
+            parent_valid = False
+            parent_why.append(f"父会话 {parent_id} 缺少原生 header.id，无法核实父会话身份")
+        elif parent_header_id != parent_id:
             parent_valid = False
             parent_why.append(f"父会话 header.id({parent_header_id}) 与目录名({parent_id})不符")
-        if parent_cwd and ws_root and parent_cwd.rstrip("/").lower() != ws_root.rstrip("/").lower():
+        if not parent_cwd:
+            parent_valid = False
+            parent_why.append(f"父会话 {parent_id} 缺少原生 header.cwd，无法核实工作区归属")
+        elif ws_root and parent_cwd.rstrip("/").lower() != ws_root.rstrip("/").lower():
             parent_valid = False
             parent_why.append(f"父会话 header.cwd({parent_cwd}) 与本案 workspace({ws_root})不符")
+        if not parent_valid:
+            add_pending("unverified_parent_session", role="parent", session_id=parent_id,
+                        tool="native_capture", target=str(parent_path), detail="；".join(parent_why))
 
         base = parent_path.parent / "children"
-        if not base.is_dir():
-            continue
         catalog_list = parent_info.get("children")
         catalog_ids = {str(c.get("childId") or "") for c in (catalog_list or []) if isinstance(c, dict) and c.get("childId")}
         enforce_catalog = isinstance(catalog_list, list) and (parent_header.get("type") == "session" or bool(catalog_ids))
+
+        # 3) 父会话 catalog 已登记但本地未落盘的子会话必须进入待核
+        for cid in sorted(catalog_ids):
+            expected_child = base / cid / "session.v4.jsonl.zstd"
+            if not expected_child.is_file():
+                add_pending("registered_child_session_missing", role="subagent", session_id=cid,
+                            tool="subagent", target=str(expected_child),
+                            detail=f"父会话 {parent_id} subagent/catalog 已登记子会话 {cid}，但本地未落盘")
+
+        if not base.is_dir():
+            continue
 
         for child_path in sorted(base.glob("*/session.v4.jsonl.zstd")):
             child_id = child_path.parent.name
             info = _native(child_path)
             if info.get("error"):
-                provenance_issues.append({
-                    "kind": "unverified_child_session", "role": "subagent", "session_id": child_id,
-                    "segment": "unattributed_segment" if cut is not None else "whole",
-                    "tool": "subagent", "target": str(child_path), "access": "needs_review",
-                    "detail": f"子会话原件解不开：{info['error']}",
-                })
+                add_pending("unverified_child_session", role="subagent", session_id=child_id,
+                            tool="subagent", target=str(child_path),
+                            detail=f"子会话原件解不开：{info['error']}")
                 continue
             child_header = info.get("header") or {}
             child_why: list[str] = list(parent_why)
@@ -1793,25 +1947,27 @@ def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
                 pass
             elif enforce_catalog and child_id not in catalog_ids:
                 child_why.append(f"子会话 {child_id} 不在父会话 {parent_id} 的 subagent/catalog 中")
-            ch_id = str(child_header.get("id") or "")
-            if ch_id and ch_id != child_id:
+            ch_id = str(child_header.get("id") or "").strip()
+            if not ch_id and child_header.get("type") == "session":
+                child_why.append("子会话原生 header 缺少 id，无法核实子会话身份")
+            elif ch_id and ch_id != child_id:
                 child_why.append(f"子会话 header.id({ch_id}) 与目录名({child_id})不符")
-            ch_parent = str(child_header.get("parentSession") or "")
+            ch_parent = str(child_header.get("parentSession") or "").strip()
             if ch_parent and ch_parent != parent_id:
                 child_why.append(f"子会话 parentSession({ch_parent}) 与父会话({parent_id})不符")
             elif child_header.get("type") == "session" and not ch_parent:
                 child_why.append("子会话原生 header 缺少 parentSession，无法核实父子归属")
             if child_why:
-                provenance_issues.append({
-                    "kind": "unverified_child_session", "role": "subagent", "session_id": child_id,
-                    "segment": "unattributed_segment" if cut is not None else "whole",
-                    "tool": "subagent", "target": str(child_path), "access": "needs_review",
-                    "detail": "；".join(child_why),
-                })
+                add_pending("unverified_child_session", role="subagent", session_id=child_id,
+                            tool="subagent", target=str(child_path), detail="；".join(child_why))
                 continue
 
-            raw_child_cwd = child_header.get("cwd") or info.get("cwd") or ws_root
-            child_cwd = _norm_abs_posix(str(raw_child_cwd)) if raw_child_cwd else ws_root
+            raw_child_cwd = child_header.get("cwd") or info.get("cwd")
+            if not raw_child_cwd and child_header.get("type") == "session":
+                add_pending("unverified_child_cwd", role="subagent", session_id=child_id,
+                            tool="subagent", target=str(child_path),
+                            detail=f"子会话 {child_id} 缺少原生 header.cwd，回退使用 workspace 解析相对路径，需宿主复核")
+            child_cwd = _norm_abs_posix(str(raw_child_cwd or ws_root)) if (raw_child_cwd or ws_root) else ws_root
             child_role = _child_role(info) or "subagent"
             for idx, raw_call in enumerate(info.get("calls") or []):
                 name = str(raw_call.get("name") or "").lower()
@@ -1830,6 +1986,15 @@ def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
                         seg = "update" if str(call_time) >= cut_str else "initial"
                     else:
                         seg = "unattributed_segment"
+                        add_pending(
+                            "unattributed_segment_call",
+                            role=child_role,
+                            session_id=child_id,
+                            segment="unattributed_segment",
+                            tool=name,
+                            target=str(child_path),
+                            detail=f"子会话 {child_id} 调用 {name}（call_id={call_id}）缺少时间戳，无法归属 initial/update 段（若越界仍保留已证越界）",
+                        )
                 results = raw_call.get("results") or []
                 if len(results) == 1:
                     r0 = results[0]

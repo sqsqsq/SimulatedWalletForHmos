@@ -217,8 +217,8 @@ def pop_resume_request(out_dir: Path) -> dict | None:
     return {"text": text}
 
 
-def _validate_early_end_ref(ref_path: str) -> tuple[dict | None, str | None]:
-    """核验提前收工/逐案强停的授权或外部阻断原件：必须指向可读非空文件，返回路径与完整摘要。"""
+def _validate_early_end_ref(ref_path: str, *, expected_sha256: str | None = None) -> tuple[dict | None, str | None]:
+    """核验提前收工/逐案强停的授权或外部阻断原件：必须指向可读非空文件，消费时可复核与入队同摘要。"""
     text = (ref_path or "").strip()
     if not text:
         return None, "缺少 --early-end-ref 授权或外部阻断原件路径"
@@ -235,24 +235,32 @@ def _validate_early_end_ref(ref_path: str) -> tuple[dict | None, str | None]:
         return None, f"--early-end-ref 原件读不到：{exc}"
     if not raw.strip():
         return None, f"--early-end-ref 原件为空：{text}"
-    return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}, None
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None:
+        want = str(expected_sha256 or "").strip().lower()
+        if len(want) != 64 or any(c not in "0123456789abcdef" for c in want):
+            return None, "--early-end-ref 缺少有效 64 位 sha256 摘要"
+        if actual_sha != want:
+            return None, f"--early-end-ref 原件在入队后已变更（登记 {want[:12]}，当前 {actual_sha[:12]}）"
+    return {"path": str(path), "sha256": actual_sha, "size": len(raw)}, None
 
 
 def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = None,
                         session_id: str | None = None, out_dir: Path | None = None,
                         turn: int | None = None) -> dict:
-    """收齐本轮 CLI 请求的全部助手 text 片段并去重整段重放，保留多段正文与末尾选项，不截断。
+    """收齐本轮 CLI 请求的全部助手 text 片段并按真实消息/轮次身份去重或恢复，保留多段正文与末尾选项，不截断。
 
-    返回 `{text, complete, source, ref, segments, truncated}`：
-    - 若事件流里有 `source_truncated=True`，先尝试从同次 `cli-runtime/<cli_run_id>/events.jsonl`
-      与原生会话原件找唯一未截断正文；仍无法恢复时标 `complete=False, source='source_truncated_incomplete'`。
+    - 仅当两段携带相同的非空 `message_id` 时才允许按流式前缀折叠；无 `message_id` 时不按前缀合并不同片段
+      （仅当出现精确拼接整段重放时避免整段双份），并保留每段身份与未识别标记。
+    - 源截断时先查同次 `cli-runtime/<cli_run_id>/events.jsonl`；再查原生会话时必须凭明确 `message_id` 或
+      明确归属到当前 `turn` 的原生消息逐段唯一恢复，禁止仅凭前 200 字前缀匹配任意无身份/跨轮消息。
     """
     raw_texts = [e for e in turn_events if str(e.get("type") or "") == "text" and str(e.get("content") or "").strip()]
     truncated = any(e.get("source_truncated") is True for e in raw_texts)
 
     def _same_message(m1: Any, m2: Any) -> bool:
         s1, s2 = str(m1 or "").strip(), str(m2 or "").strip()
-        return (not s1 or not s2) or s1 == s2
+        return bool(s1 and s2 and s1 == s2)
 
     def _assemble(items: list[dict]) -> tuple[str, list[dict]]:
         assembled: list[tuple[str | None, str, Any]] = []
@@ -261,22 +269,32 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
             stripped = content.strip()
             if not stripped:
                 continue
-            mid = item.get("message_id")
+            mid = str(item.get("message_id") or "").strip() or None
             seq = item.get("seq")
             if assembled:
                 prev_mid, prev_text, prev_seq = assembled[-1]
                 prev_stripped = prev_text.strip()
-                # DSH 整段重放只发生在同一 message_id（或无 message_id 的同段流式增量）；
-                # 两个不同 message_id 即使存在文本前缀或相同正文关系也绝不折叠。
                 if _same_message(mid, prev_mid):
                     if stripped == prev_stripped:
                         continue
                     if stripped.startswith(prev_stripped) and len(stripped) > len(prev_stripped):
-                        assembled[-1] = (mid or prev_mid, content, seq)
+                        assembled[-1] = (mid, content, seq)
                         continue
                     if prev_stripped.startswith(stripped):
                         continue
-                if all(_same_message(mid, p[0]) for p in assembled):
+                elif mid is None and prev_mid is None:
+                    # 无 message_id 时绝不按前缀折叠近似文本；仅精确相等的整段重放（含多段拼接后的 final 重放）去重。
+                    joined_variants = {
+                        "".join(p[1] for p in assembled).strip(),
+                        "\n".join(p[1].strip() for p in assembled),
+                        "\n\n".join(p[1].strip() for p in assembled),
+                    }
+                    if stripped == prev_stripped:
+                        continue
+                    if len(assembled) >= 2 and all(p[0] is None for p in assembled) and stripped in joined_variants:
+                        assembled = [(None, content, seq)]
+                        continue
+                if mid is not None and all(_same_message(mid, p[0]) for p in assembled):
                     joined_variants = {
                         "".join(p[1] for p in assembled).strip(),
                         "\n".join(p[1].strip() for p in assembled),
@@ -287,14 +305,15 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
                         continue
             assembled.append((mid, content, seq))
         text = "\n\n".join(p[1].strip() for p in assembled)
-        segs = [{"message_id": m, "seq": s, "chars": len(t.strip())} for m, t, s in assembled]
+        segs = [{"message_id": m, "seq": s, "chars": len(t.strip()), "content": t.strip()} for m, t, s in assembled]
         return text, segs
 
     text, segments = _assemble(raw_texts)
     source = "cli_text_events" if text else "unavailable"
     complete = bool(text) and not truncated
+    incomplete_reason: str | None = None
 
-    # 若公共事件被截断，先查同一 cli-runtime 原件 events.jsonl
+    # 若公共事件被截断，先查同一 cli-runtime 原件 events.jsonl（本身已绑定同次 cli_run_id）
     if truncated and out_dir is not None and cli_run_id:
         rt_events_path = out_dir / "cli-runtime" / str(cli_run_id) / "events.jsonl"
         if rt_events_path.is_file():
@@ -314,7 +333,7 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
             except (OSError, ValueError):
                 pass
 
-    # 若仍截断，尝试从保全的原生父会话或当前可信 DSH 会话存储恢复唯一匹配本轮的完整回复
+    # 若仍截断，从保全或可信原生父会话按明确 message_id / turn 身份逐段恢复
     if truncated and session_id:
         reader = Path(__file__).resolve().parent / "dsh_session.mjs"
         native_candidates: list[tuple[Path, bool]] = []
@@ -334,25 +353,83 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
                                       encoding="utf-8", errors="replace", timeout=60)
                 info = json.loads(proc.stdout) if proc.returncode == 0 else {}
                 header = info.get("header") or {}
-                id_ok = not header.get("id") or str(header.get("id")) == str(session_id)
+                id_ok = bool(header.get("id")) and str(header.get("id")) == str(session_id)
                 cwd_ok = (not verify_workspace
-                          or str(header.get("cwd") or "").strip().lower() == str(REPO_ROOT.resolve()).lower())
+                          or (bool(header.get("cwd"))
+                              and str(header.get("cwd") or "").strip().lower() == str(REPO_ROOT.resolve()).lower()))
                 if not info.get("error") and id_ok and cwd_ok:
-                    native_texts = [str(m.get("text") or "").strip() for m in (info.get("assistant_messages") or [])
-                                    if str(m.get("text") or "").strip()]
-                    prefix = text.strip()[:200]
-                    matched = [t for t in native_texts if prefix and t.startswith(prefix)] if prefix else (
-                        [native_texts[-1]] if len(native_texts) == 1 else [])
-                    if len(matched) == 1 and len(matched[0]) >= len(text.strip()):
-                        text = matched[0]
+                    native_msgs = [
+                        m for m in (info.get("assistant_messages") or [])
+                        if isinstance(m, dict) and str(m.get("text") or "").strip()
+                    ]
+                    recovered_segs: list[dict] = []
+                    all_matched = bool(segments)
+                    used_rows: set[int] = set()
+                    for seg in segments:
+                        seg_mid = seg.get("message_id")
+                        seg_text = str(seg.get("content") or "").strip()
+                        seg_prefix = seg_text[:200]
+                        if seg_mid:
+                            pool = [
+                                m for m in native_msgs
+                                if str(m.get("id") or "").strip() == seg_mid
+                                and (turn is None or m.get("turn") is None or int(m["turn"]) == int(turn))
+                            ]
+                            if not pool:
+                                all_matched = False
+                                incomplete_reason = f"原生会话中找不到 message_id={seg_mid}（turn={turn}）对应的完整消息"
+                                break
+                        elif turn is not None:
+                            pool = [
+                                m for m in native_msgs
+                                if m.get("turn") is not None and int(m["turn"]) == int(turn)
+                                and (m.get("row_index") not in used_rows)
+                            ]
+                            if not pool:
+                                all_matched = False
+                                incomplete_reason = f"原生会话缺少归属到 turn={turn} 的消息身份，拒绝按跨轮/无身份前缀恢复"
+                                break
+                        else:
+                            all_matched = False
+                            incomplete_reason = "缺少 message_id 与 turn 身份，无法核实原生恢复归属"
+                            break
+                        matched = [
+                            m for m in pool
+                            if seg_prefix and str(m["text"]).strip().startswith(seg_prefix)
+                            and len(str(m["text"]).strip()) >= len(seg_text)
+                        ]
+                        if len(matched) != 1:
+                            all_matched = False
+                            incomplete_reason = (
+                                f"同身份候选匹配数={len(matched)}（需唯一匹配），拒绝盲目恢复"
+                            )
+                            break
+                        chosen = matched[0]
+                        if chosen.get("row_index") is not None:
+                            used_rows.add(int(chosen["row_index"]))
+                        recovered_segs.append({
+                            "message_id": chosen.get("id") or seg_mid,
+                            "turn": chosen.get("turn"),
+                            "seq": chosen.get("seq") if chosen.get("seq") is not None else seg.get("seq"),
+                            "chars": len(str(chosen["text"]).strip()),
+                            "content": str(chosen["text"]).strip(),
+                        })
+                    if all_matched and recovered_segs:
+                        text = "\n\n".join(s["content"] for s in recovered_segs)
+                        segments = recovered_segs
                         truncated, complete = False, True
+                        incomplete_reason = None
                         source = "live_native_session_recovered" if verify_workspace else "native_session_recovered"
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass
+                elif not incomplete_reason:
+                    incomplete_reason = "原生会话头部 id/cwd 核验未通过或解码失败"
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                incomplete_reason = f"原生会话恢复异常：{exc}"
 
     if truncated:
         complete = False
         source = "source_truncated_incomplete"
+        if not incomplete_reason:
+            incomplete_reason = "事件流发生源截断且未能按同轮/同消息身份恢复完整正文"
 
     ref = None
     if out_dir is not None and text and turn is not None:
@@ -370,37 +447,49 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
         "complete": complete,
         "source": source,
         "ref": ref,
-        "segments": segments,
+        "segments": [{k: v for k, v in s.items() if k != "content"} for s in segments],
+        "fragments": [{"message_id": s.get("message_id"), "seq": s.get("seq"), "text": s.get("content", "")} for s in segments],
         "truncated": truncated,
+        "incomplete_reason": incomplete_reason,
     }
 
 
 def _conclude_allowed(state: dict, facts: dict | None, *, payload: dict | None = None,
                       early_end_ref: Any = None, current_segment: str | None = None,
                       current_turn: int | None = None) -> tuple[bool, str, list[str]]:
-    """统一入队与全部消费出口的收工判据：核 run_id、当前段、当前回合与实时闭环。"""
+    """统一入队与全部消费出口的收工判据：严格核 run_id、当前段、非空当前回合、实时闭环与早停原件摘要。"""
+    actual_run = str(state.get("run_id") or "").strip()
+    actual_seg = str(current_segment or state.get("checkpoint_stage") or "initial").strip()
+    actual_turn = current_turn if current_turn is not None else (
+        state.get("awaiting_turn") if state.get("status") == "awaiting_reply" else (
+            state.get("current_turn") if state.get("current_turn") is not None else state.get("turns")
+        )
+    )
     if isinstance(payload, dict):
         expected_run = str(payload.get("run_id") or "").strip()
-        actual_run = str(state.get("run_id") or "").strip()
-        if expected_run and actual_run and expected_run != actual_run:
-            return False, "conclude 请求属于旧 run_id，与当前运行不匹配", []
+        if not expected_run or not actual_run or expected_run != actual_run:
+            return False, f"conclude 请求缺少有效 run_id 或与当前运行不匹配（请求 {expected_run or '空'} ≠ 当前 {actual_run or '空'}）", []
         expected_seg = str(payload.get("segment") or "").strip()
-        actual_seg = str(current_segment or state.get("checkpoint_stage") or "initial").strip()
-        if expected_seg and actual_seg and expected_seg != actual_seg:
-            return False, f"conclude 请求属于旧段（{expected_seg} ≠ 当前 {actual_seg}），拒绝跨段生效", []
+        if not expected_seg or not actual_seg or expected_seg != actual_seg:
+            return False, f"conclude 请求缺少有效 segment 或属于旧段（{expected_seg or '空'} ≠ 当前 {actual_seg or '空'}），拒绝跨段生效", []
         expected_turn = payload.get("turn")
-        actual_turn = current_turn if current_turn is not None else state.get("awaiting_turn")
-        if expected_turn is not None and actual_turn is not None:
-            try:
-                if int(expected_turn) != int(actual_turn):
-                    return False, f"conclude 请求属于旧回合（turn {expected_turn} ≠ 当前 {actual_turn}），拒绝跨回合生效", []
-            except (TypeError, ValueError):
-                return False, "conclude 请求的 turn 字段无效", []
+        if expected_turn is None or actual_turn is None:
+            return False, f"conclude 请求缺少明确回合身份（请求 turn={expected_turn}，当前 turn={actual_turn}），拒绝空回合通配", []
+        try:
+            if int(expected_turn) != int(actual_turn):
+                return False, f"conclude 请求属于旧回合（turn {expected_turn} ≠ 当前 {actual_turn}），拒绝跨回合生效", []
+        except (TypeError, ValueError):
+            return False, "conclude 请求的 turn 字段无效", []
     early_ref = early_end_ref if early_end_ref is not None else (
         payload.get("early_end_ref") if isinstance(payload, dict) else None
     )
-    if early_ref:
-        return True, "", []
+    if early_ref is not None:
+        if not isinstance(early_ref, dict) or not str(early_ref.get("path") or "").strip() or not str(early_ref.get("sha256") or "").strip():
+            return False, "提前收工缺少完整 --early-end-ref 路径与 sha256 摘要，拒绝生效", list((facts or {}).get("target_missing") or [])
+        verified, err = _validate_early_end_ref(str(early_ref.get("path") or ""), expected_sha256=str(early_ref.get("sha256") or ""))
+        if err or verified is None:
+            return False, f"提前收工原件复核失败（{err}），拒绝收工并保活会话", list((facts or {}).get("target_missing") or [])
+        return True, "", list((facts or {}).get("target_missing") or [])
     if state.get("awaiting_kind") == "initial_checkpoint" and bool(state.get("awaiting_next_segment")):
         return False, "当前处于初段检查点保活等待（有后续 update 段），正常 conclude 拒绝；请先 checkpoint/初段评审，或用 --early-end-ref 放弃续更", []
     if not isinstance(facts, dict) or not bool(facts.get("target_closed")):
@@ -414,7 +503,7 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
                          current_turn: int | None = None) -> dict | None:
     """取走宿主的收工判定（取走即删，同 `pop_pending_reply`）。
 
-    统一复核 run_id、segment、turn 与实时终点闭环；旧段/旧回合/旧 run 或闭环失效的正常收工均拒绝并保活。
+    统一复核 run_id、segment、非空 turn、早停原件实时摘要与实时终点闭环；旧段/旧回合/缺身份/原件漂移/重探异常或闭环失效均拒绝并保活。
     """
     path = out_dir / CONCLUDE_FILE
     try:
@@ -424,7 +513,26 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
     if not isinstance(payload, dict):
         return None
     if state is not None:
-        live_facts = closure_fn() if callable(closure_fn) else facts
+        reprobe_error = None
+        if callable(closure_fn):
+            try:
+                live_facts = closure_fn()
+            except Exception as exc:  # noqa: BLE001
+                reprobe_error = str(exc)
+                live_facts = None
+        else:
+            live_facts = facts
+        if reprobe_error is not None and not payload.get("early_end_ref"):
+            path.unlink(missing_ok=True)
+            state["last_conclude_rejected"] = {
+                "at": now_iso(),
+                "reason": f"消费收工请求时终点重探失败（{reprobe_error}），拒绝凭旧缓存收工并保活",
+                "target_missing": [],
+                "payload_run_id": payload.get("run_id"),
+                "payload_segment": payload.get("segment"),
+                "payload_turn": payload.get("turn"),
+            }
+            return None
         ok, reason, missing = _conclude_allowed(
             state, live_facts, payload=payload,
             current_segment=current_segment, current_turn=current_turn,
@@ -440,6 +548,12 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
                 "payload_turn": payload.get("turn"),
             }
             return None
+        if payload.get("early_end_ref"):
+            payload = {
+                **payload,
+                "target_missing_at_consume": missing,
+                **({"reprobe_error_at_consume": reprobe_error} if reprobe_error else {}),
+            }
     path.unlink(missing_ok=True)
     return payload
 
@@ -2269,7 +2383,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
             while True:
                 turns += 1
                 handle = client.start(request)
-                state.update(cli_run_id=handle.run_id)
+                state.update(cli_run_id=handle.run_id, current_turn=turns, turns=turns)
                 refresh_worker_lease(out_dir, state, force=True, event="cli_run_started",
                                      phase=str(state.get("current_phase") or start_phase))
                 feed.emit("cli_run_started", cli_run_id=handle.run_id, turn=turns)
@@ -2967,7 +3081,7 @@ def _collect_dir_bytes(root: Path, prefix: str) -> dict[str, bytes]:
 
 
 def _verify_signed_review_dir(dest: Path) -> tuple[bool, dict | None, str]:
-    """校验已存在的检查点评审包：manifest 存在且其 files 清单中每份文件字节与摘要完全一致。"""
+    """校验已存在的检查点评审包：manifest 存在、files 清单中每份文件字节与摘要完全一致，且无未登记额外文件。"""
     mpath = dest / "manifest.json"
     if not mpath.is_file():
         return False, None, "缺少 manifest.json"
@@ -2978,14 +3092,225 @@ def _verify_signed_review_dir(dest: Path) -> tuple[bool, dict | None, str]:
     files = manifest.get("files")
     if not isinstance(files, dict):
         return False, None, "manifest.json 缺少 files 摘要表"
+    expected_rels: set[str] = set()
     for rel, want in files.items():
-        fp = dest / Path(*str(rel).split("/"))
+        norm_rel = str(rel).replace("\\", "/").strip("/")
+        expected_rels.add(norm_rel)
+        fp = dest / Path(*norm_rel.split("/"))
         if not fp.is_file():
-            return False, None, f"已签评审包缺失文件：{rel}"
+            return False, None, f"已签评审包缺失文件：{norm_rel}"
         got = hashlib.sha256(fp.read_bytes()).hexdigest()
         if got != str(want):
-            return False, None, f"已签评审包文件摘要漂移：{rel}"
+            return False, None, f"已签评审包文件摘要漂移：{norm_rel}"
+    base = _long(dest)
+    for fp in sorted(base.rglob("*")):
+        if not fp.is_file() or fp.is_symlink():
+            continue
+        rel = fp.relative_to(base).as_posix()
+        if rel == "manifest.json":
+            continue
+        if rel not in expected_rels:
+            return False, None, f"已签评审包存在未登记额外文件：{rel}"
     return True, manifest, ""
+
+
+def _discover_suite_record_for_checkpoints(checkpoints_dir: Path) -> tuple[dict | None, str | None]:
+    """当检查点位于 `<suite>/cases/<case>/<run>/checkpoints` 时自动发现同 suite 的 Case 登记记录。"""
+    try:
+        # checkpoints -> <run> -> <case> -> cases -> <suite_dir>
+        run_dir = checkpoints_dir.parent
+        case_dir = run_dir.parent
+        cases_dir = case_dir.parent
+        suite_dir = cases_dir.parent
+        if cases_dir.name != "cases":
+            return None, None
+        suite_path = suite_dir / "suite.json"
+        if not suite_path.is_file():
+            return None, None
+        suite = json.loads(suite_path.read_text(encoding="utf-8"))
+        case_states = suite.get("case_states") if isinstance(suite, dict) else None
+        if not isinstance(case_states, dict):
+            return None, f"suite.json 缺少 case_states：{suite_path}"
+        rec = case_states.get(case_dir.name)
+        return (rec if isinstance(rec, dict) else None), None
+    except (OSError, ValueError) as exc:
+        return None, f"suite.json 读取或解析失败：{exc}"
+
+
+def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
+                             suite_record: dict | None = None,
+                             require_suite_registration: bool = False,
+                             check_promoted_match: bool = False) -> dict:
+    """测量、回流与续跑共用的检查点整组原件校验器：
+    同时核对正文树、suite 登记、`dependencies/manifest.json` 及其全部依赖副本、`review/manifest.json`
+    及其全部已签原件与无未登记子文件，任何缺失或损坏绝不按空对象放行。
+    """
+    errors: list[str] = []
+    pending_items: list[dict[str, str]] = []
+    discovered_record = suite_record
+    if discovered_record is None:
+        auto_rec, auto_err = _discover_suite_record_for_checkpoints(checkpoints_dir)
+        if auto_err:
+            errors.append(auto_err)
+        discovered_record = auto_rec
+
+    fixed = ((discovered_record or {}).get("checkpoints") or {}).get(point) if isinstance(discovered_record, dict) else None
+    if require_suite_registration and not isinstance(fixed, dict):
+        errors.append(f"suite 登记中缺少 {point} 检查点记录")
+
+    tree_dir = Path(str(fixed["path"])) if (isinstance(fixed, dict) and fixed.get("path")) else (checkpoints_dir / point)
+    dep_reg_path = str(((fixed or {}).get("dependencies") or {}).get("path") or "").strip() if isinstance(fixed, dict) else ""
+    dep_dir = Path(dep_reg_path) if dep_reg_path else (checkpoints_dir / f"{point}.dependencies")
+    rev_reg_path = str(((fixed or {}).get("review") or {}).get("path") or "").strip() if isinstance(fixed, dict) else ""
+    rev_dir = Path(rev_reg_path) if rev_reg_path else (checkpoints_dir / f"{point}.review")
+
+    actual_tree_digest = ""
+    if not tree_dir.is_dir():
+        errors.append(f"缺少固定正文快照目录：{tree_dir}")
+    else:
+        actual_tree_digest = _tree_digest(tree_dir)
+
+    # 1) 核对 suite 登记中的正文树摘要（以及已回流记录）
+    if isinstance(fixed, dict):
+        reg_digest = str(fixed.get("digest") or "").strip()
+        if not reg_digest:
+            errors.append(f"suite 检查点登记缺少正文树 digest（{point}）")
+        elif actual_tree_digest and actual_tree_digest != reg_digest:
+            errors.append(f"固定正文树摘要已漂移，与 suite 登记不一致（登记 {reg_digest[:12]}，当前 {actual_tree_digest[:12]}）")
+        if check_promoted_match:
+            promo = ((discovered_record or {}).get("promotions") or {}).get(point)
+            if isinstance(promo, dict):
+                promo_sha = str(promo.get("sha256") or "").strip()
+                if promo_sha and tree_dir.is_dir():
+                    files_map = {
+                        f.relative_to(_long(tree_dir)).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
+                        for f in sorted(_long(tree_dir).rglob("*"))
+                        if f.is_file() and not f.is_symlink()
+                    }
+                    actual_promo_sha = hashlib.sha256(json.dumps(files_map, sort_keys=True).encode("utf-8")).hexdigest()
+                    want_match = actual_promo_sha if len(promo_sha) == 64 else actual_tree_digest
+                    if want_match and promo_sha != want_match:
+                        errors.append(f"固定正文树摘要与已回流记录不一致（回流 {promo_sha[:12]}，当前 {want_match[:12]}）")
+
+    # 2) 核对 dependencies/manifest.json 与清单内每一份依赖副本（缺失或损坏绝不按空对象跳过）
+    dep_manifest_path = dep_dir / "manifest.json"
+    dep_manifest_sha = ""
+    dep_manifest: dict | None = None
+    if not dep_manifest_path.is_file():
+        errors.append(f"缺少依赖清单：{dep_manifest_path}")
+    else:
+        try:
+            dep_raw = dep_manifest_path.read_bytes()
+            dep_manifest_sha = hashlib.sha256(dep_raw).hexdigest()
+            dep_manifest = json.loads(dep_raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            errors.append(f"依赖清单不可读或 JSON 损坏：{exc}")
+    if isinstance(dep_manifest, dict):
+        dep_tree = str(dep_manifest.get("tree_digest") or "").strip()
+        if not dep_tree:
+            errors.append("依赖清单缺少 tree_digest")
+        elif actual_tree_digest and dep_tree != actual_tree_digest:
+            errors.append(f"依赖清单 tree_digest（{dep_tree[:12]}）与固定正文树（{actual_tree_digest[:12]}）不一致")
+        if str(dep_manifest.get("status") or "") != "complete":
+            pending_items.append({"kind": "dependencies", "path": str(dep_manifest_path),
+                                  "reason": f"status={dep_manifest.get('status') or 'unknown'}"})
+        deps_list = dep_manifest.get("dependencies")
+        if not isinstance(deps_list, list):
+            errors.append("依赖清单缺少 dependencies 数组")
+        else:
+            expected_dep_copies: set[str] = set()
+            for row in deps_list:
+                if not isinstance(row, dict):
+                    errors.append("依赖清单包含非法条目")
+                    continue
+                copy_rel = str(row.get("copy") or "").replace("\\", "/").strip("/")
+                row_status = str(row.get("status") or "")
+                if row_status != "ok":
+                    pending_items.append({"kind": "dependency_entry", "path": str(row.get("path") or copy_rel),
+                                          "reason": f"status={row_status or 'unknown'}"})
+                if copy_rel:
+                    expected_dep_copies.add(copy_rel)
+                    copy_file = dep_dir / Path(*copy_rel.split("/"))
+                    if not copy_file.is_file():
+                        errors.append(f"依赖清单登记的副本缺失：{copy_rel}")
+                    else:
+                        got_sha = hashlib.sha256(copy_file.read_bytes()).hexdigest()
+                        want_sha = str(row.get("actual_sha256") or "").strip()
+                        if not want_sha or got_sha != want_sha:
+                            errors.append(f"依赖副本摘要漂移：{copy_rel}")
+                        exp_sha = str(row.get("expected_sha256") or "").strip()
+                        if exp_sha and got_sha != exp_sha:
+                            errors.append(f"依赖副本与来源索引期望摘要不符：{copy_rel}")
+            proj_dir = dep_dir / "project"
+            if proj_dir.is_dir():
+                for fp in sorted(_long(proj_dir).rglob("*")):
+                    if not fp.is_file() or fp.is_symlink():
+                        continue
+                    rel = "project/" + fp.relative_to(_long(proj_dir)).as_posix()
+                    if rel not in expected_dep_copies:
+                        errors.append(f"依赖目录存在未登记额外文件：{rel}")
+    if isinstance(fixed, dict):
+        reg_deps = fixed.get("dependencies") or {}
+        reg_dep_sha = str(reg_deps.get("manifest_sha256") or "").strip()
+        if not reg_dep_sha:
+            errors.append("suite 登记缺少 dependencies.manifest_sha256")
+        elif dep_manifest_sha and dep_manifest_sha != reg_dep_sha:
+            errors.append(f"依赖清单摘要与 suite 登记不一致（登记 {reg_dep_sha[:12]}，当前 {dep_manifest_sha[:12]}）")
+
+    # 3) 核对 review/manifest.json、全部已签文件、无未登记文件及与正文/依赖摘要的绑定
+    rev_manifest_sha = ""
+    rev_manifest: dict | None = None
+    if not rev_dir.is_dir():
+        errors.append(f"缺少检查点评审包目录：{rev_dir}")
+    else:
+        ok_rev, rev_manifest, rev_why = _verify_signed_review_dir(rev_dir)
+        rev_mpath = rev_dir / "manifest.json"
+        if rev_mpath.is_file():
+            try:
+                rev_manifest_sha = hashlib.sha256(rev_mpath.read_bytes()).hexdigest()
+            except OSError:
+                rev_manifest_sha = ""
+        if not ok_rev or rev_manifest is None:
+            errors.append(f"检查点评审包校验失败：{rev_why}")
+        else:
+            rev_tree = str(rev_manifest.get("tree_digest") or "").strip()
+            if not rev_tree:
+                errors.append("评审包 manifest 缺少 tree_digest")
+            elif actual_tree_digest and rev_tree != actual_tree_digest:
+                errors.append(f"评审包 tree_digest（{rev_tree[:12]}）与固定正文树（{actual_tree_digest[:12]}）不一致")
+            rev_dep_sha = str(rev_manifest.get("dependencies_manifest_sha256") or "").strip()
+            if not rev_dep_sha:
+                errors.append("评审包 manifest 缺少 dependencies_manifest_sha256")
+            elif dep_manifest_sha and rev_dep_sha != dep_manifest_sha:
+                errors.append(f"评审包绑定的依赖清单摘要（{rev_dep_sha[:12]}）与当前依赖清单（{dep_manifest_sha[:12]}）不一致")
+            for mi in rev_manifest.get("missing_items") or []:
+                if isinstance(mi, dict):
+                    pending_items.append({
+                        "kind": str(mi.get("kind") or "review_missing_item"),
+                        "path": str(mi.get("path") or ""),
+                        "reason": str(mi.get("reason") or "missing_at_checkpoint"),
+                    })
+    if isinstance(fixed, dict):
+        reg_rev = fixed.get("review") or {}
+        reg_rev_path = str(reg_rev.get("path") or "").strip()
+        reg_rev_sha = str(reg_rev.get("manifest_sha256") or "").strip()
+        if not reg_rev_path or not reg_rev_sha:
+            errors.append("suite 登记缺少 review.path 或 review.manifest_sha256")
+        elif rev_manifest_sha and rev_manifest_sha != reg_rev_sha:
+            errors.append(f"评审包 manifest 摘要与 suite 登记不一致（登记 {reg_rev_sha[:12]}，当前 {rev_manifest_sha[:12]}）")
+
+    return {
+        "ok": not errors,
+        "formal_scoring_allowed": (not errors) and (not pending_items),
+        "point": point,
+        "checkpoints_dir": str(checkpoints_dir),
+        "suite_registered": isinstance(fixed, dict),
+        "tree_digest": actual_tree_digest or None,
+        "dependencies_manifest_sha256": dep_manifest_sha or None,
+        "review_manifest_sha256": rev_manifest_sha or None,
+        "errors": errors,
+        "pending_items": pending_items,
+    }
 
 
 def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, *,
@@ -3041,10 +3366,26 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
         missing_items.append({"kind": "requirement_system", "path": req_sys, "reason": "system_dir_missing"})
     else:
         missing_items.append({"kind": "requirement_system", "path": "", "reason": "not_configured"})
-    # 5) 原生会话（在签发 manifest 前一并固定并纳入 files 摘要）
+    # 5) 原生会话（在签发 manifest 前一并固定并纳入 files 摘要；manifest.json 归一化为目标相对路径，防临时目录差异造成假漂移）
     ns_root = native_sessions_dir if (native_sessions_dir and native_sessions_dir.is_dir()) else (out_dir / "native-sessions")
     if ns_root.is_dir():
-        snapshots.update(_collect_dir_bytes(ns_root, "native-sessions"))
+        ns_snaps = _collect_dir_bytes(ns_root, "native-sessions")
+        ns_mkey = "native-sessions/manifest.json"
+        if ns_mkey in ns_snaps:
+            try:
+                ns_doc = json.loads(ns_snaps[ns_mkey].decode("utf-8"))
+                if isinstance(ns_doc, dict):
+                    for s_ent in ns_doc.get("sessions") or []:
+                        if isinstance(s_ent, dict):
+                            if s_ent.get("copy_rel"):
+                                s_ent["copy"] = s_ent["copy_rel"]
+                            for c_ent in s_ent.get("children") or []:
+                                if isinstance(c_ent, dict) and c_ent.get("copy_rel"):
+                                    c_ent["copy"] = c_ent["copy_rel"]
+                    ns_snaps[ns_mkey] = (json.dumps(ns_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            except (UnicodeDecodeError, ValueError):
+                pass
+        snapshots.update(ns_snaps)
     else:
         missing_items.append({"kind": "native_sessions", "path": "native-sessions", "reason": "not_captured_at_window"})
 
@@ -4190,29 +4531,11 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
                                                 "没有它，第二段跑完就再也拿不到第一段的样子"},
                          ensure_ascii=False))
         return 1
-    actual_initial_digest = _tree_digest(initial_tree)
-    dep_manifest_path = out_dir / "checkpoints" / "initial.dependencies" / "manifest.json"
-    if dep_manifest_path.is_file():
-        try:
-            dep_manifest = json.loads(dep_manifest_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            dep_manifest = {}
-        dep_tree = str(dep_manifest.get("tree_digest") or "")
-        if dep_tree and dep_tree != actual_initial_digest:
-            print(json.dumps({"ok": False, "error": "第一段固定快照与依赖清单记录的 tree_digest 不一致，拒绝续跑",
-                              "expected_digest": dep_tree, "actual_digest": actual_initial_digest}, ensure_ascii=False))
-            return 1
-    rev_dir = out_dir / "checkpoints" / "initial.review"
-    if rev_dir.is_dir():
-        ok_rev, rev_manifest, rev_why = _verify_signed_review_dir(rev_dir)
-        if not ok_rev or rev_manifest is None:
-            print(json.dumps({"ok": False, "error": f"第一段固定评审包已漂移或不完整（{rev_why}），拒绝续跑"}, ensure_ascii=False))
-            return 1
-        rev_tree = str(rev_manifest.get("tree_digest") or "")
-        if rev_tree and rev_tree != actual_initial_digest:
-            print(json.dumps({"ok": False, "error": "第一段固定快照与评审包记录的 tree_digest 不一致，拒绝续跑",
-                              "expected_digest": rev_tree, "actual_digest": actual_initial_digest}, ensure_ascii=False))
-            return 1
+    cp_check = verify_checkpoint_bundle(out_dir / "checkpoints", "initial", check_promoted_match=True)
+    if not cp_check["ok"]:
+        print(json.dumps({"ok": False, "error": "第一段检查点原件校验失败，拒绝续跑：" + "；".join(cp_check["errors"]),
+                          "checkpoint_integrity": cp_check}, ensure_ascii=False))
+        return 1
     # 先投材料、再排话：反了的话，模型会照着那句话去看一个还不存在的东西。全部输入写前已核完；
     # 执行中途失败不排话、不启动模型，已投与未投照实报。
     try:
@@ -4263,25 +4586,47 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
                           "expected_run_id": run_id, "current_run_id": state.get("run_id")},
                          ensure_ascii=False))
         return 1
-    closure = state.get("closure") or {}
-    if (REPO_ROOT / FEATURES_DIR / feature).is_dir() and state.get("requested_start_phase") and state.get("requested_end_at"):
-        try:
-            closure = closure_facts(
-                feature,
-                str(state["requested_start_phase"]),
-                end_target.parse(str(state["requested_end_at"])),
-                case,
-            )
-        except Exception:  # noqa: BLE001
-            pass
+    live_turn = state.get("awaiting_turn") if status == "awaiting_reply" else (
+        state.get("current_turn") if state.get("current_turn") is not None else state.get("turns")
+    )
+    try:
+        resolved_turn = int(live_turn) if live_turn is not None else None
+    except (TypeError, ValueError):
+        resolved_turn = None
+    if resolved_turn is None or resolved_turn < 1:
+        print(json.dumps({"ok": False, "error": "当前运行缺少有效回合身份（current_turn/awaiting_turn），拒绝无回合收工",
+                          "run_id": state.get("run_id"), "status": status}, ensure_ascii=False))
+        return 1
     early_meta: dict | None = None
     if early_end_ref:
         early_meta, err = _validate_early_end_ref(early_end_ref)
         if err:
             print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
             return 1
+    closure = state.get("closure") or {}
+    reprobe_error: str | None = None
+    if (REPO_ROOT / FEATURES_DIR / feature).is_dir() and state.get("requested_start_phase") and state.get("requested_end_at"):
+        try:
+            closure = closure_facts(
+                feature,
+                str(state["requested_start_phase"]),
+                end_target.parse_end_at(state["requested_end_at"], where="conclude"),
+                case,
+            )
+        except Exception as exc:  # noqa: BLE001
+            reprobe_error = str(exc)
+            closure = {}
+    if reprobe_error is not None and not early_meta:
+        print(json.dumps({
+            "ok": False,
+            "error": f"终点状态实时重探失败，拒绝凭旧缓存 closure 收工并保活当前会话：{reprobe_error}",
+            "reprobe_error": reprobe_error,
+            "run_id": state.get("run_id"),
+            "turn": resolved_turn,
+        }, ensure_ascii=False))
+        return 1
     ok_conclude, conclude_err, conclude_missing = _conclude_allowed(
-        state, closure, early_end_ref=early_meta,
+        state, closure, early_end_ref=early_meta, current_turn=resolved_turn,
     )
     if not ok_conclude:
         out_err = {
@@ -4289,6 +4634,7 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
             "error": conclude_err,
             "target_missing": conclude_missing,
             "run_id": state.get("run_id"),
+            "turn": resolved_turn,
         }
         if state.get("awaiting_kind") == "initial_checkpoint" and bool(state.get("awaiting_next_segment")):
             out_err["suggested_action"] = "checkpoint_and_review"
@@ -4298,16 +4644,19 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
     record = {
         "reason": (reason or "").strip(),
         "run_id": state.get("run_id"),
-        "turn": state.get("awaiting_turn"),
+        "turn": resolved_turn,
         "segment": state.get("checkpoint_stage") or "initial",
         "target_closed_at_request": bool(closure.get("target_closed")),
         "target_missing_at_request": list(closure.get("target_missing") or []),
+        **({"reprobe_error_at_request": reprobe_error} if reprobe_error else {}),
         **({"early_end_ref": early_meta} if early_meta else {}),
         "at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     (out_dir / CONCLUDE_FILE).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({
         "ok": True, "case": case_id, "run_id": state.get("run_id"),
+        "turn": resolved_turn,
+        "segment": record["segment"],
         "reason": (reason or "").strip(),
         "early_end": bool(early_meta),
         **({"early_end_ref": early_meta} if early_meta else {}),
