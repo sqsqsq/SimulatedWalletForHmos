@@ -1511,8 +1511,10 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertTrue((template / "framework/harness/state/.gitkeep").is_file())
         self.assertEqual([], list((template / "doc/features").iterdir()), "template 的需求目录应是空的")
         ext = template / "doc/extensions"
-        for rel in run_multi_case.publish_to_demo.enumerate_source(run_multi_case.DEV_SOURCE):
-            self.assertEqual((run_multi_case.DEV_SOURCE / rel).read_bytes(), (ext / rel).read_bytes(), rel)
+        dev_base = run_multi_case.publish_to_demo.package_base_dir(run_multi_case.DEV_SOURCE)
+        self.assertIsNotNone(dev_base)
+        for rel in run_multi_case.publish_to_demo.enumerate_source(dev_base):
+            self.assertEqual((dev_base / rel).read_bytes(), (ext / "base" / rel).read_bytes(), rel)
         self.assertFalse((ext / "hooks/retired/old.mjs").exists(), "demo 里上一版的机制文件残留在 template")
         self.assertEqual([str(template)] * 2, [call[0] for call in self.entry_calls],
                          "宿主入口没有按「写前核 → 物化」在 template 上各走一次")

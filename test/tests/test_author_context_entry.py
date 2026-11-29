@@ -245,7 +245,7 @@ class ManifestKeepsOneSourceOfTruth(unittest.TestCase):
                 if entry.is_file() and heading in entry.read_text(encoding="utf-8", errors="replace"):
                     hits.append(entry.relative_to(REPO).as_posix())
             with self.subTest(phase=phase):
-                self.assertEqual([f"extensions/base/hooks/{phase}/author.md"], hits,
+                self.assertEqual([f"extensions/devops/base/hooks/{phase}/author.md"], hits,
                                  f"{phase} 的作者内容出现了第二份：{hits}")
 
 

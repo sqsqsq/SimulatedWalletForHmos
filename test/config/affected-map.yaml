@@ -75,13 +75,13 @@ rules:
   - id: shared-contracts-and-manifest
     description: "扩展包公共清单、路径/YAML/原生访问/门禁与核心契约"
     paths:
-      - "extensions/base/package-manifest.yaml"
-      - "extensions/base/hooks/shared/paths.mjs"
-      - "extensions/base/hooks/shared/framework-access.mjs"
-      - "extensions/base/hooks/shared/yaml.mjs"
-      - "extensions/base/hooks/shared/contracts.mjs"
-      - "extensions/base/hooks/shared/gate.mjs"
-      - "extensions/base/skills/story/contracts/"
+      - "extensions/devops/base/package-manifest.yaml"
+      - "extensions/devops/base/hooks/shared/paths.mjs"
+      - "extensions/devops/base/hooks/shared/framework-access.mjs"
+      - "extensions/devops/base/hooks/shared/yaml.mjs"
+      - "extensions/devops/base/hooks/shared/contracts.mjs"
+      - "extensions/devops/base/hooks/shared/gate.mjs"
+      - "extensions/devops/base/skills/story/contracts/"
     escalate: full
     extra_lanes: [failure-modes]
     tests:
@@ -110,14 +110,14 @@ rules:
   - id: knowledge-subsystem
     description: "知识协议、读取器、任务装配、应用校验与入口"
     paths:
-      - "extensions/base/hooks/shared/knowledge.mjs"
-      - "extensions/base/hooks/shared/knowledge-task.mjs"
-      - "extensions/base/hooks/shared/knowledge-application.mjs"
-      - "extensions/base/hooks/shared/obligations.mjs"
-      - "extensions/base/hooks/shared/probes.mjs"
-      - "extensions/base/hooks/shared/questioning.mjs"
-      - "extensions/base/skills/story-knowledge/"
-      - "extensions/base/skills/story/reference/knowledge/"
+      - "extensions/devops/base/hooks/shared/knowledge.mjs"
+      - "extensions/devops/base/hooks/shared/knowledge-task.mjs"
+      - "extensions/devops/base/hooks/shared/knowledge-application.mjs"
+      - "extensions/devops/base/hooks/shared/obligations.mjs"
+      - "extensions/devops/base/hooks/shared/probes.mjs"
+      - "extensions/devops/base/hooks/shared/questioning.mjs"
+      - "extensions/devops/base/skills/story-knowledge/"
+      - "extensions/devops/base/skills/story/reference/knowledge/"
     tests:
       - test_knowledge_protocol.py
       - test_knowledge_forms.py
@@ -131,26 +131,26 @@ rules:
   - id: blueprint-and-phase-hooks
     description: "蓝图作者/质询、六阶段钩子、规则 overlay、统计点与宿主扩展"
     paths:
-      - "extensions/base/hooks/blueprint/"
-      - "extensions/base/hooks/spec/"
-      - "extensions/base/hooks/plan/"
-      - "extensions/base/hooks/coding/"
-      - "extensions/base/hooks/review/"
-      - "extensions/base/hooks/ut/"
-      - "extensions/base/hooks/testing/"
-      - "extensions/base/hooks/shared/stat-points.mjs"
-      - "extensions/base/hooks/shared/host-chapter.mjs"
-      - "extensions/base/hooks/shared/chapters.mjs"
-      - "extensions/base/hooks/shared/pre_verifier.mjs"
-      - "extensions/base/hooks/shared/review-inputs.mjs"
-      - "extensions/base/hooks/shared/verifier-report.mjs"
-      - "extensions/base/hooks/shared/story-view.mjs"
-      - "extensions/base/rules/spec-rules.overlay.yaml"
-      - "extensions/base/rules/plan-rules.overlay.yaml"
-      - "extensions/base/rules/coding-rules.overlay.yaml"
-      - "extensions/base/rules/review-rules.overlay.yaml"
-      - "extensions/base/rules/ut-rules.overlay.yaml"
-      - "extensions/base/rules/testing-rules.overlay.yaml"
+      - "extensions/devops/base/hooks/blueprint/"
+      - "extensions/devops/base/hooks/spec/"
+      - "extensions/devops/base/hooks/plan/"
+      - "extensions/devops/base/hooks/coding/"
+      - "extensions/devops/base/hooks/review/"
+      - "extensions/devops/base/hooks/ut/"
+      - "extensions/devops/base/hooks/testing/"
+      - "extensions/devops/base/hooks/shared/stat-points.mjs"
+      - "extensions/devops/base/hooks/shared/host-chapter.mjs"
+      - "extensions/devops/base/hooks/shared/chapters.mjs"
+      - "extensions/devops/base/hooks/shared/pre_verifier.mjs"
+      - "extensions/devops/base/hooks/shared/review-inputs.mjs"
+      - "extensions/devops/base/hooks/shared/verifier-report.mjs"
+      - "extensions/devops/base/hooks/shared/story-view.mjs"
+      - "extensions/devops/base/rules/spec-rules.overlay.yaml"
+      - "extensions/devops/base/rules/plan-rules.overlay.yaml"
+      - "extensions/devops/base/rules/coding-rules.overlay.yaml"
+      - "extensions/devops/base/rules/review-rules.overlay.yaml"
+      - "extensions/devops/base/rules/ut-rules.overlay.yaml"
+      - "extensions/devops/base/rules/testing-rules.overlay.yaml"
     tests:
       - test_blueprint_case_closure.py
       - test_design_handover.py
@@ -168,16 +168,16 @@ rules:
   - id: flow-materials-and-update
     description: "流程契约、材料导入/轮次/会议、范围合并、update 与阶段收尾说明"
     paths:
-      - "extensions/base/skills/story/scripts/core/flow/"
-      - "extensions/base/skills/story/scripts/core/materials/"
-      - "extensions/base/skills/story/scripts/core/story_flow.py"
-      - "extensions/base/skills/story/scripts/core/import_sources.py"
-      - "extensions/base/skills/story/phases/design.md"
-      - "extensions/base/skills/story/phases/meeting-read.md"
-      - "extensions/base/skills/story/phases/update.md"
-      - "extensions/base/skills/story/reference/phase-closure.md"
-      - "extensions/base/skills/story/reference/evidence-rules.md"
-      - "extensions/base/skills/story/templates/"
+      - "extensions/devops/base/skills/story/scripts/core/flow/"
+      - "extensions/devops/base/skills/story/scripts/core/materials/"
+      - "extensions/devops/base/skills/story/scripts/core/story_flow.py"
+      - "extensions/devops/base/skills/story/scripts/core/import_sources.py"
+      - "extensions/devops/base/skills/story/phases/design.md"
+      - "extensions/devops/base/skills/story/phases/meeting-read.md"
+      - "extensions/devops/base/skills/story/phases/update.md"
+      - "extensions/devops/base/skills/story/reference/phase-closure.md"
+      - "extensions/devops/base/skills/story/reference/evidence-rules.md"
+      - "extensions/devops/base/skills/story/templates/"
     tests:
       - test_material_rounds.py
       - test_material_delivery.py
@@ -198,13 +198,13 @@ rules:
   - id: story-writing-and-review
     description: "Story 成文、骨架、图文/SVG、独立读者任务与交付门"
     paths:
-      - "extensions/base/skills/story/scripts/core/story/"
-      - "extensions/base/skills/story/scripts/core/story-build.mjs"
-      - "extensions/base/skills/story/phases/story-write.md"
-      - "extensions/base/skills/story/reference/svg.md"
-      - "extensions/base/hooks/shared/reader-review-task.mjs"
-      - "extensions/base/rules/story-reader-rules.yaml"
-      - "extensions/base/skills/story/SKILL.md"
+      - "extensions/devops/base/skills/story/scripts/core/story/"
+      - "extensions/devops/base/skills/story/scripts/core/story-build.mjs"
+      - "extensions/devops/base/skills/story/phases/story-write.md"
+      - "extensions/devops/base/skills/story/reference/svg.md"
+      - "extensions/devops/base/hooks/shared/reader-review-task.mjs"
+      - "extensions/devops/base/rules/story-reader-rules.yaml"
+      - "extensions/devops/base/skills/story/SKILL.md"
     tests:
       - test_story_build.py
       - test_writing_flow.py
@@ -222,9 +222,9 @@ rules:
   - id: usage-and-stats
     description: "使用记录采集与 /story stats 统计"
     paths:
-      - "extensions/base/hooks/shared/usage.mjs"
-      - "extensions/base/skills/story/scripts/core/usage.py"
-      - "extensions/base/skills/story-stats/"
+      - "extensions/devops/base/hooks/shared/usage.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/usage.py"
+      - "extensions/devops/base/skills/story-stats/"
     tests:
       - test_usage.py
       - test_usage_entries.py
@@ -233,7 +233,7 @@ rules:
   - id: adaptation-and-distribution
     description: "就地适配、包发行、宿主桥物化、demo 扩展与本地需求系统启动"
     paths:
-      - "extensions/base/skills/story-adaptation/"
+      - "extensions/devops/base/skills/story-adaptation/"
       - "demo/doc/extensions/"
       - "test/scripts/publish_to_demo.py"
       - "test/scripts/bootstrap_local_story.py"

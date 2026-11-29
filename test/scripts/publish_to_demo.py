@@ -103,8 +103,10 @@ def enumerate_source(source: Path) -> list[str]:
 
 
 def package_base_dir(source: Path) -> Path | None:
-    """识别 2.0.6 `base/` 布局，返回包内 `base/` 目录；旧扁平源返回 None。"""
+    """识别 2.0.8 `devops/base/` 与 2.0.6 `base/` 布局，返回包内 `base/` 目录；旧扁平源返回 None。"""
     source = Path(source)
+    if (source / "devops" / "base" / "package-manifest.yaml").is_file():
+        return source / "devops" / "base"
     if (source / "base" / "package-manifest.yaml").is_file():
         return source / "base"
     if (source / "package-manifest.yaml").is_file():
@@ -311,8 +313,9 @@ def compose_extension_files(
     ov = Path(overlay).resolve() if overlay is not None else (DEMO_OVERLAY if DEMO_OVERLAY.is_dir() else None)
     # 源内自带非 base 文件（如测试改写的根 manifest/knowledge）优先，其余从 demo overlay 补齐
     if source != base:
+        base_prefix = f"{base.relative_to(source).as_posix()}/"
         for rel in enumerate_source(source):
-            if not rel.startswith("base/"):
+            if not rel.startswith(base_prefix):
                 mapped[rel] = (source / rel).read_bytes()
     if ov and ov.is_dir():
         for rel in enumerate_source(ov):

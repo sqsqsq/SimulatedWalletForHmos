@@ -723,7 +723,7 @@ class S11PackGuardTests(_S11InPlaceAdaptBase):
     def test_s33_pack_rejects_reintroduced_examples_or_base_gitignore(self) -> None:
         """S33：外网无样例包若重新混入 base/examples/ 或 base/.gitignore，打包必须拒绝且不输出。"""
         with_ex = self.root / "with-ex-src" / "base"
-        shutil.copytree(DEV_SOURCE / "base", with_ex)
+        shutil.copytree(pub.package_base_dir(DEV_SOURCE), with_ex)
         (with_ex / "examples" / "knowledge").mkdir(parents=True)
         (with_ex / "examples" / "knowledge" / "a.md").write_text("# stale\n", encoding="utf-8")
         with self.assertRaises(pub.InputError) as cm:
@@ -732,7 +732,7 @@ class S11PackGuardTests(_S11InPlaceAdaptBase):
         self.assertFalse((self.root / "out-ex" / "base").exists())
 
         with_gi = self.root / "with-gi-src" / "base"
-        shutil.copytree(DEV_SOURCE / "base", with_gi)
+        shutil.copytree(pub.package_base_dir(DEV_SOURCE), with_gi)
         (with_gi / ".gitignore").write_text("/examples/\n", encoding="utf-8")
         with self.assertRaises(pub.InputError) as cm2:
             pub.pack_external_base(with_gi.parent, self.root / "out-gi")
@@ -1035,7 +1035,7 @@ req('./scripts/utils/instance-skill-bridge.ts').emitInstanceSkillBridge({
         e2 = p2 / "doc" / "extensions"
         # 复制完整 2.0.5 旧机制骨架（从当前 base 映射到旧根 + 添加 hooks/business-observe.mjs）
         for sub in ("hooks", "rules", "skills"):
-            shutil.copytree(DEV_SOURCE / "base" / sub, e2 / sub)
+            shutil.copytree(pub.package_base_dir(DEV_SOURCE) / sub, e2 / sub)
         biz_hook_body = "export default () => ({ ok: true, message: 'inner-biz-hook-ok' });\n"
         (e2 / "hooks/business-observe.mjs").write_text(biz_hook_body, encoding="utf-8")
         kf = e2 / "knowledge/facts/biz-profile.md"

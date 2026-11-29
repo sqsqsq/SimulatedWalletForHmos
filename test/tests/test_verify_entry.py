@@ -176,7 +176,7 @@ class TheHandbackRunsInLanes(unittest.TestCase):
 class AutoAffectedSelectionAndReport(unittest.TestCase):
     def test_targeted_knowledge_reader_selects_narrow_subset(self) -> None:
         """局部改一个知识读取器：只选知识相关测试集合，不升级全量。"""
-        plan = verify.plan_affected_changes(["extensions/base/hooks/shared/knowledge.mjs"])
+        plan = verify.plan_affected_changes(["extensions/devops/base/hooks/shared/knowledge.mjs"])
         self.assertIsNone(plan["escalated_to"])
         self.assertEqual([], plan["unknown_paths"])
         self.assertIn("test/tests/test_knowledge_protocol.py", plan["selected_files"])

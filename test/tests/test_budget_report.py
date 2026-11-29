@@ -402,5 +402,48 @@ class DuplicateExitAttribution(unittest.TestCase):
                                   p["files"]["base/hooks/a.mjs"]["X_version_added"]))
 
 
+class DevopsBaseRelocationMetering(unittest.TestCase):
+    """2.0.8 S02：base/ → devops/base/ 纯 1:1 搬迁在 endpoint 与 invested 上均计 G0/X0，真实增改/删除正常进入 G/X。"""
+
+    def test_pure_move_to_devops_base_is_zero_gx_while_edit_and_delete_are_counted(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            run(root, "init", "-q", "-b", "main")
+            write(root, "base/package-manifest.yaml", "schema_version: '1.1'\nname: demo\n")
+            write(root, "base/hooks/a.mjs", "const a = 1;\nconst b = 2;\n")
+            write(root, "base/skills/story/SKILL.md", "# story\nline1\n")
+            write(root, "base/skills/story/scripts/core/b.py", "x = 1\n")
+            run(root, "add", "-A"); run(root, "commit", "-qm", "base_start")
+            start = run(root, "rev-parse", "HEAD")
+
+            # 纯 1:1 搬迁至 devops/base/
+            (root / "extensions" / "devops").mkdir(parents=True)
+            run(root, "mv", "extensions/base", "extensions/devops/base")
+            run(root, "commit", "-qm", "pure_move")
+            moved = run(root, "rev-parse", "HEAD")
+
+            ledger = root / "ledger.yaml"
+            ledger.write_text(yaml.safe_dump({
+                "release": {"id": "2.0.8", "baseline_ref": start, "control_g": 100},
+                "requirement": {"status": "in_progress"},
+                "packages": [{"id": "p", "start_ref": start, "approved_g": 100}],
+            }, allow_unicode=True), encoding="utf-8")
+
+            r_move = br.build(root, ledger, start, moved, "p", None)
+            self.assertEqual(r_move["totals"]["base"]["by_category"], r_move["totals"]["to"]["by_category"])
+            self.assertEqual((0, 0), (r_move["endpoint"]["total"]["G"], r_move["endpoint"]["total"]["X"]))
+            self.assertEqual((0, 0), (r_move["invested"]["total"]["G"], r_move["invested"]["total"]["X"]))
+
+            # 改一条指令并删一个机制文件 → 正常进入 G/X
+            write(root, "devops/base/skills/story/SKILL.md", "# story\nline1\nline2\n")
+            (root / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "b.py").unlink()
+            run(root, "add", "-A"); run(root, "commit", "-qm", "real_edit_and_delete")
+            edited = run(root, "rev-parse", "HEAD")
+
+            r_edit = br.build(root, ledger, start, edited, "p", None)
+            self.assertEqual((1, 1), (r_edit["endpoint"]["total"]["G"], r_edit["endpoint"]["total"]["X"]))
+            self.assertEqual((1, 1), (r_edit["invested"]["total"]["G"], r_edit["invested"]["total"]["X"]))
+
+
 if __name__ == "__main__":
     unittest.main()

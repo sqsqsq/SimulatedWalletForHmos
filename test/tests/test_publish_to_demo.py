@@ -51,6 +51,8 @@ class PublishCase(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.source = self.root / "src"
         shutil.copytree(SOURCE, self.source, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        self.src_base = pub.package_base_dir(self.source)
+        assert self.src_base is not None
         self.target = self.root / "consumer"
         self.target.mkdir()
         config = json.loads((REPO_ROOT / "demo" / "framework.config.json").read_text(encoding="utf-8"))
@@ -58,7 +60,7 @@ class PublishCase(unittest.TestCase):
         (self.target / "framework.config.json").write_text(json.dumps(config), encoding="utf-8")
         link_framework(self.target)
         # 还没装扩展的工程：入口文件由 Framework 按「没有扩展」物化
-        proc = subprocess.run(["node", str(self.source / pub.ENTRIES_SCRIPT), "--project-root", str(self.target),
+        proc = subprocess.run(["node", str(self.src_base / "skills/story-adaptation/scripts/entries.mjs"), "--project-root", str(self.target),
                                "--action", "materialize"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, proc.returncode, proc.stderr)
 
@@ -85,14 +87,16 @@ class PublishCase(unittest.TestCase):
 
 class TheSourceSetIsWhatIsOnDisk(PublishCase):
     def test_untracked_and_modified_files_are_installed_and_runtime_state_is_not(self) -> None:
-        (self.source / "base" / "hooks" / "shared" / "new-probe.mjs").write_text("export const x = 1;\n", encoding="utf-8")
-        skill = self.source / "base" / "skills" / "story" / "SKILL.md"
+        (self.src_base / "hooks" / "shared" / "new-probe.mjs").write_text("export const x = 1;\n", encoding="utf-8")
+        skill = self.src_base / "skills" / "story" / "SKILL.md"
         skill.write_text(skill.read_text(encoding="utf-8") + "\n还没提交的一行。\n", encoding="utf-8")
-        for rel in ("base/node_modules/pkg/i.js", "base/.adapt-1.9.8/plan.json", "adapt/old.md",
-                    "base/skills/story/scripts/core/__pycache__/m.cpython-313.pyc", "base/hooks/stale.pyc"):
-            (self.source / rel).parent.mkdir(parents=True, exist_ok=True)
-            (self.source / rel).write_text("runtime", encoding="utf-8")
-        (self.source / "base" / "rules" / ".keep").write_text("", encoding="utf-8")
+        for rel in ("node_modules/pkg/i.js", ".adapt-1.9.8/plan.json",
+                    "skills/story/scripts/core/__pycache__/m.cpython-313.pyc", "hooks/stale.pyc"):
+            (self.src_base / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.src_base / rel).write_text("runtime", encoding="utf-8")
+        (self.source / "adapt" / "old.md").parent.mkdir(parents=True, exist_ok=True)
+        (self.source / "adapt" / "old.md").write_text("runtime", encoding="utf-8")
+        (self.src_base / "rules" / ".keep").write_text("", encoding="utf-8")
 
         result = self.install()
         self.assertEqual("installed", result.status, result.problems)
@@ -109,8 +113,8 @@ class TheSourceSetIsWhatIsOnDisk(PublishCase):
         result = self.install()
         self.assertEqual("installed", result.status, result.problems)
         ext = self.target / "doc" / "extensions"
-        for rel in pub.enumerate_source(self.source):
-            self.assertEqual((self.source / rel).read_bytes(), (ext / rel).read_bytes(), rel)
+        for rel in pub.enumerate_source(self.src_base):
+            self.assertEqual((self.src_base / rel).read_bytes(), (ext / "base" / rel).read_bytes(), rel)
         for skill in ("story", "story-adaptation", "story-knowledge", "story-stats"):
             for rel in (f".claude/commands/{skill}.md", f".opencode/skill/{skill}/SKILL.md"):
                 text = (self.target / rel).read_text(encoding="utf-8")
@@ -143,7 +147,7 @@ class BadInputWritesNothing(PublishCase):
 
     def test_a_source_whose_manifest_framework_rejects(self) -> None:
         """源包登记了不存在的知识、或把绑定挂在不存在的阶段：替换之前按目标 Framework 核出来，dry-run 同样报。"""
-        pkg = self.source / "base" / "package-manifest.yaml"
+        pkg = self.src_base / "package-manifest.yaml"
         original_pkg = pkg.read_text(encoding="utf-8")
         # 场景 1：根 manifest 引用不存在的知识
         bad_root = pub.compose_root_manifest(original_pkg, name="c", description="d",
@@ -193,9 +197,9 @@ class TheWriteFaceIsExact(PublishCase):
         (ext / "base" / "asset").write_text("旧版是文件", encoding="utf-8")
         (ext / "base" / "sheet" / "inner").mkdir(parents=True)
         (ext / "base" / "sheet" / "inner" / "old.md").write_text("旧版是目录", encoding="utf-8")
-        (self.source / "base" / "asset").mkdir()
-        (self.source / "base" / "asset" / "new.md").write_text("新版是目录", encoding="utf-8")
-        (self.source / "base" / "sheet").write_text("新版是文件", encoding="utf-8")
+        (self.src_base / "asset").mkdir()
+        (self.src_base / "asset" / "new.md").write_text("新版是目录", encoding="utf-8")
+        (self.src_base / "sheet").write_text("新版是文件", encoding="utf-8")
 
         result = self.install()
         self.assertEqual("installed", result.status, result.problems)
@@ -203,7 +207,7 @@ class TheWriteFaceIsExact(PublishCase):
             self.assertFalse((ext / gone).exists(), f"{gone} 没随整体替换退出")
         self.assertEqual("新版是目录", (ext / "base" / "asset" / "new.md").read_text(encoding="utf-8"))
         self.assertEqual("新版是文件", (ext / "base" / "sheet").read_text(encoding="utf-8"))
-        self.assertEqual(sorted(pub.enumerate_source(self.source / "base")), sorted(pub.enumerate_source(ext / "base")))
+        self.assertEqual(sorted(pub.enumerate_source(self.src_base)), sorted(pub.enumerate_source(ext / "base")))
 
     def test_the_entries_match_what_the_installed_adapt_materializes(self) -> None:
         """同一份扩展、同一个 Framework：维护安装与就地 adapt 物化出的技能入口逐字节相同，两边均过 entries check。"""
@@ -230,10 +234,10 @@ class TheWriteFaceIsExact(PublishCase):
 
     def test_a_write_failure_reports_what_was_actually_done(self) -> None:
         """物化中途写不进去：报失败并保留原始错误，此前真实写出或删掉的宿主入口一个不漏，不留安装日志。"""
-        extra = self.source / "base" / "skills" / "extra" / "SKILL.md"
+        extra = self.src_base / "skills" / "extra" / "SKILL.md"
         extra.parent.mkdir(parents=True)
         extra.write_text("---\nname: extra\ndescription: 多一个 Skill\n---\n\n# extra\n", encoding="utf-8")
-        manifest = self.source / "base" / "package-manifest.yaml"
+        manifest = self.src_base / "package-manifest.yaml"
         manifest.write_text(manifest.read_text(encoding="utf-8").replace(
             "    - story-knowledge\n", "    - story-knowledge\n    - extra\n", 1), encoding="utf-8")
         claude = self.target / "CLAUDE.md"

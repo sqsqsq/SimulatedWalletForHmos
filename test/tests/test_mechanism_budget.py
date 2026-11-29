@@ -39,9 +39,11 @@ def classify(path: Path) -> str | None:
 
 
 def canonical_rel(rel: str) -> str:
-    """将 2.0.6 `base/` 布局下的机制路径映射回逻辑相对名，供搬迁对比与统一分类；旧路径保持原样。"""
-    if rel == "base/package-manifest.yaml":
+    """将 2.0.8 `devops/base/` 与 2.0.6 `base/` 布局下的机制路径映射回逻辑相对名，供搬迁对比与统一分类；旧路径保持原样。"""
+    if rel in ("devops/manifest.yaml", "devops/base/package-manifest.yaml", "base/package-manifest.yaml"):
         return "manifest.yaml"
+    if rel.startswith("devops/base/"):
+        return rel[len("devops/base/"):]
     if rel.startswith("base/"):
         return rel[len("base/"):]
     return rel
@@ -57,14 +59,22 @@ def classify_rel(rel: str) -> str | None:
         "base/examples/knowledge/",
         "base/adapters/",
         "base/skills/story/scripts/adapters/",
+        "devops/knowledge/",
+        "devops/adapters/",
+        "devops/base/examples/knowledge/",
+        "devops/base/adapters/",
+        "devops/base/skills/story/scripts/adapters/",
     )):
         return None
     if rel in (
         "skills/story-adaptation/reference/upgrade-changes.md",
         "base/skills/story-adaptation/reference/upgrade-changes.md",
+        "devops/base/skills/story-adaptation/reference/upgrade-changes.md",
+        "devops/adaptation.yaml",
+        "devops/knowledge-review.md",
     ):
         return None
-    if "node_modules" in path.parts or "__pycache__" in path.parts or rel.startswith(("adapt/", "base/adapt/")):
+    if "node_modules" in path.parts or "__pycache__" in path.parts or rel.startswith(("adapt/", "base/adapt/", "devops/adapt/", "devops/base/adapt/")):
         return None
     # 点开头的目录或文件（如 .gitignore、.adapt-* 工作件）不计入机制行
     if any(seg.startswith(".") for seg in rel.split("/")):
