@@ -346,10 +346,11 @@ export function reviewResult(ctx, { previousValid = false } = {}) {
   const altered = lastProblem(ctx, last);
   if (altered) return { result: 'report_invalid', report_file: last.report_file, detail: altered };
   const at = { report_file: was.report_file };
-  if (was.reused) return conclusionOf(last, lastConclusion(ctx, last));
+  const roundMeta = { comparison_round: base.comparison?.rid ?? null };
+  if (was.reused) return { ...conclusionOf(last, lastConclusion(ctx, last)), ...roundMeta };
   const bytes = bytesOf(ctx, was.report_file);
   if (bytes !== null) {
-    if (last?.report_file === was.report_file) return conclusionOf(last, lastConclusion(ctx, last));
+    if (last?.report_file === was.report_file) return { ...conclusionOf(last, lastConclusion(ctx, last)), ...roundMeta };
     const text = bytes.toString('utf-8');
     if (isFirstAnswerDraft(text)) {
       return { result: 'report_unreceived', ...at, first_answer_only: true,

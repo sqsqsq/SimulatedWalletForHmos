@@ -491,10 +491,23 @@ export function materialListProblems(ctx, storyText) {
         problems.push(`${at}：来源列放了图 ${rel}——图不进这张表，图的说明与不用的理由走图片登记`);
       } else if (origins.has(rel)) {
         const cands = origins.get(rel), actualSha = diskSha(rel);
-        const matched = cands.filter(c => { const s = c.checkPath === rel ? actualSha : diskSha(c.checkPath); return !c.origSha || !s || s.startsWith(c.origSha); });
+        const matched = cands.filter(c => {
+          const s = c.checkPath === rel ? actualSha : diskSha(c.checkPath);
+          if (!s) return false;
+          if (c.origSha && !s.startsWith(c.origSha)) return false;
+          if (c.checkPath !== rel && c.origSha && (!actualSha || !actualSha.startsWith(c.origSha))) return false;
+          return true;
+        });
         if (!matched.length) {
-          const cur = diskSha(cands[0].checkPath) || actualSha || '缺失';
-          problems.push(`${at}：来源原件 ${cands[0].checkPath} 的实际字节与登记摘要不一致（登记 ${cands.map(c => `${c.origin.source_id}@${c.version}:${c.origSha.slice(0, 12)}`).join('、')}，当前 ${cur.slice(0, 12)}）——由导入或版本原件所有者恢复`);
+          const c0 = cands[0], fixedSha = c0.checkPath === rel ? actualSha : diskSha(c0.checkPath);
+          const wantDesc = cands.map(c => `${c.origin.source_id}@${c.version}:${c.origSha.slice(0, 12)}`).join('、');
+          if (!fixedSha) {
+            problems.push(`${at}：来源固定原件 ${c0.checkPath}（${wantDesc}）缺失，不能由可变别名 ${rel} 替代——由导入或版本原件所有者恢复固定原件`);
+          } else if (c0.origSha && !fixedSha.startsWith(c0.origSha)) {
+            problems.push(`${at}：来源原件 ${c0.checkPath} 的实际字节与登记摘要不一致（登记 ${wantDesc}，当前 ${fixedSha.slice(0, 12)}）——由导入或版本原件所有者恢复`);
+          } else {
+            problems.push(`${at}：可变别名 ${rel} 已漂移（登记 ${wantDesc}，别名当前 ${(actualSha || '缺失').slice(0, 12)}），请改链或恢复固定原件 ${c0.checkPath}`);
+          }
         }
         for (const { origin, version } of matched) {
           if (!rowsOf.has(origin.path)) rowsOf.set(origin.path, []);

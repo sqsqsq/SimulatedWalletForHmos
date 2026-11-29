@@ -3886,5 +3886,78 @@ class S17R3PerVersionSourceOriginalTests(StoryBuildCase):
         (fdir / s1_v1_rel).write_bytes(s1_v1_bytes)
 
 
+class S20R3FixedOriginalVsAliasTests(StoryBuildCase):
+    """2.0.8 S20 R3：可变直接别名在场不能掩盖固定原件缺失或漂移，materialListProblems 与 story-build check 同判。"""
+
+    def test_s20_r3_direct_alias_does_not_mask_missing_or_drifted_fixed_original(self) -> None:
+        import hashlib
+        fdir = self.root / "doc" / "features" / FEATURE
+        manifest_path = self.src / "materials.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        rr_src = next(s for s in manifest["sources"] if s.get("class") == "RR")
+        rr_orig = next(o for o in manifest["origins"] if o.get("source_id") == rr_src["source_id"])
+        alias_rel = rr_orig["path"]
+        alias_bytes = (fdir / alias_rel).read_bytes()
+        alias_sha = hashlib.sha256(alias_bytes).hexdigest()
+
+        # 把版本固定原件指向独立路径 .backups/local/RR/v1-fixed.md，同时保持可变别名 alias_rel 完好
+        fixed_rel = ".backups/local/RR/v1-fixed.md"
+        (fdir / fixed_rel).parent.mkdir(parents=True, exist_ok=True)
+        (fdir / fixed_rel).write_bytes(alias_bytes)
+        rr_src["versions"][0]["original"] = {"path": fixed_rel, "sha256": alias_sha}
+        rr_orig["sha256"] = alias_sha
+        manifest["files"].append({"path": fixed_rel, "role": "text", "sha256": alias_sha})
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        src_mod = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story" / "sources.mjs").resolve().as_uri()
+        contract_path = DEV_EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json"
+        def run_material_list_problems() -> list[str]:
+            script = (
+                f"import {{ materialListProblems }} from {json.dumps(src_mod)};"
+                f"import fs from 'node:fs';"
+                f"const storyText = fs.readFileSync({json.dumps(str(self.story_path))}, 'utf8');"
+                f"const contract = JSON.parse(fs.readFileSync({json.dumps(str(contract_path))}, 'utf8'));"
+                f"const ctx = {{ projectRoot: {json.dumps(str(self.root))}, featureRoot: {json.dumps(str(fdir))}, "
+                f"srcDir: {json.dumps(str(self.src))}, storyPath: {json.dumps(str(self.story_path))}, "
+                f"contract, args: {{ feature: {json.dumps(FEATURE)} }} }};"
+                f"console.log(JSON.stringify(materialListProblems(ctx, storyText).problems));"
+            )
+            p = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+            return json.loads(p.stdout)
+
+        # 0) 固定原件与别名均完好 → materialListProblems 为空
+        self.assertEqual([], run_material_list_problems())
+
+        # 1) 删除固定原件、保持可变别名 RR/prd.md 完好 → materialListProblems 必须直接报错，story-build check 退出 1
+        (fdir / fixed_rel).unlink()
+        probs_missing = run_material_list_problems()
+        self.assertTrue(probs_missing, "固定原件缺失时 materialListProblems 不得被可变别名掩盖为 []")
+        self.assertTrue(any(fixed_rel in p and "缺失" in p for p in probs_missing), probs_missing)
+        code_m, out_m = self.check_output()
+        self.assertEqual(1, code_m, out_m)
+
+        # 2) 固定原件摘要漂移、别名完好 → 报固定原件字节不一致
+        (fdir / fixed_rel).write_bytes(b"# fixed drifted\n")
+        probs_fdrift = run_material_list_problems()
+        self.assertTrue(any(fixed_rel in p and "不一致" in p for p in probs_fdrift), probs_fdrift)
+        (fdir / fixed_rel).write_bytes(alias_bytes)
+
+        # 3) 固定原件完好、可变别名漂移 → 报别名漂移并指回固定原件
+        (fdir / alias_rel).write_bytes(b"# alias drifted\n")
+        probs_adrift = run_material_list_problems()
+        self.assertTrue(any(alias_rel in p and "漂移" in p and fixed_rel in p for p in probs_adrift), probs_adrift)
+        (fdir / alias_rel).write_bytes(alias_bytes)
+
+        # 4) 固定原件完好并直接链接固定原件（即使删除可变别名）→ 仍合法通过
+        orig_story = self.story()
+        try:
+            self.story_path.write_text(orig_story.replace(f"../{alias_rel}", f"../{fixed_rel}"), encoding="utf-8")
+            (fdir / alias_rel).unlink()
+            self.assertEqual([], run_material_list_problems())
+        finally:
+            (fdir / alias_rel).write_bytes(alias_bytes)
+            self.story_path.write_text(orig_story, encoding="utf-8")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -57,11 +57,27 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
   const state = flow ?? readJsonOrNull(path.join(src, 'story-flow.json'));
   const update = (state && typeof state.update === 'object' && state.update) || {};
   const out = { rid: null, before: null, notes: null, files: [], inputs: [], bases: [], problems: [] };
-  const rid = previousValid
-    ? (Object.prototype.hasOwnProperty.call(flow, 'review_round')
-      ? (flow.review_round ? String(flow.review_round) : null)
-      : (update.last_closed ? String(update.last_closed) : null))
-    : (update.open ? String(update.open) : update.last_closed ? String(update.last_closed) : null);
+  const readRec = id => (id && /^[\w.-]+$/.test(String(id)) ? readJsonOrNull(path.join(src, 'updates', String(id), 'record.json')) : null);
+  const materialRoundChanged = rec => Boolean(
+    rec && ((rec.materials?.imported?.length || 0) > 0 || (rec.materials?.changed?.length || 0) > 0
+      || ['added', 'modified', 'removed'].some(k => (rec.comparison?.[k]?.length || 0) > 0)
+      || Number(rec.review_new_count || 0) > 0),
+  );
+  let rid = null;
+  if (!previousValid && update.open) {
+    rid = String(update.open);
+  } else if (update.last_closed) {
+    const lastId = String(update.last_closed);
+    const lastRec = readRec(lastId);
+    const hasRevRound = Boolean(state && Object.prototype.hasOwnProperty.call(state, 'review_round'));
+    if (lastRec && lastRec.status === 'closed' && lastRec.requested_result === 'materials' && !materialRoundChanged(lastRec) && hasRevRound) {
+      rid = state.review_round ? String(state.review_round) : null;
+    } else {
+      rid = lastId;
+    }
+  } else if (state && state.review_round) {
+    rid = String(state.review_round);
+  }
   if (!rid) return out;
   if (!/^[\w.-]+$/.test(rid)) {
     out.problems.push(`story-flow.json 的 update 轮次 id「${rid}」不是合法的轮次 id`);
@@ -127,17 +143,16 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
     if (want) keepsFixed(`${mirror}/${entry.path}`, want, '评审输入原件');
     if (entry.system_item) {
       const rRel = entry.receipt || `${entry.batch || path.posix.dirname(entry.path)}/.receipt.json`;
-      const rPath = `${mirror}/${rRel}`, rWant = String(entry.receipt_sha256 ?? '').replace(/^sha256:/, '');
-      const rOk = rWant ? keepsFixed(rPath, rWant, '批次回执') : fs.existsSync(at(rPath));
-      if (!rOk) {
-        if (!rWant) out.problems.push(`${rPath} 不在：update ${rid} 固定的系统批次回执缺失；${recover}`);
-      } else {
+      const rPath = `${mirror}/${rRel}`, rWant = String(entry.receipt_sha256 ?? '').replace(/^sha256:/, '').trim();
+      if (!rWant) {
+        out.problems.push(`${rPath} 缺少固定批次回执摘要（receipt_sha256）：update ${rid} 系统项 ${entry.system_item} 无法核验回执身份；${recover}`);
+      } else if (keepsFixed(rPath, rWant, '批次回执')) {
         const rDoc = readJsonOrNull(at(rPath));
         const mate = Array.isArray(rDoc?.items) ? rDoc.items.find(i => i && String(i.name ?? '') === entry.system_item) : null;
         const mSha = String(mate?.sha256 ?? '').replace(/^sha256:/, '');
         const mCred = ['review_credential', 'return_id', 'revision_id', 'version_id'].map(k => String(mate?.[k] ?? '').trim()).find(Boolean) || null;
-        if (!mate || (want && mSha !== want) || (mate.saved && String(mate.saved) !== entry.path)
-          || (entry.review_credential && mCred !== entry.review_credential)) {
+        if (!mate || (want && mSha !== want) || String(mate.saved ?? '') !== entry.path
+          || (mCred || null) !== (entry.review_credential || null)) {
           out.problems.push(`${rPath} 的批次回执内容与 update ${rid} 记录的系统项 ${entry.system_item} 不一致或已被替换；${recover}`);
         }
       }

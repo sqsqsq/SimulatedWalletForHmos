@@ -264,8 +264,10 @@ def cmd_story(feature_root: Path, project_root: Path) -> dict:
     wanted = {**result["basis"],
               "materials_digest": live_materials(feature_root).get("digest"),
               "files": {rel: file_sha256(feature_root / Path(*rel.split("/"))) for rel in STORY_REGISTERED}}
-    rev_key = str((result.get("review") or {}).get("material_key") or "")
-    rev_round = (contract.get("update") or {}).get("open") or (contract.get("update") or {}).get("last_closed") or None
+    rev_info = result.get("review") or {}
+    rev_key = str(rev_info.get("material_key") or "")
+    rev_round = (rev_info.get("comparison_round") if "comparison_round" in rev_info
+                 else ((contract.get("update") or {}).get("open") or (contract.get("update") or {}).get("last_closed") or None))
     if status == "story_written" and contract.get("story_basis") == wanted:
         log("这一份已经按同样的依据登记过，不改")
         if rev_key and (contract.get("review_material_key") != rev_key or contract.get("review_round") != rev_round):
