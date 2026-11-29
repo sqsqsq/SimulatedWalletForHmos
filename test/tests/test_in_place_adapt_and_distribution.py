@@ -460,7 +460,7 @@ process.stdout.write(JSON.stringify(res));
         other.mkdir(parents=True)
         (other / "README.md").write_text("other app\n", encoding="utf-8")
         # 预物化空工程入口
-        entries_src = DEV_SOURCE / "base/skills/story-adaptation/scripts/entries.mjs"
+        entries_src = pub.package_base_dir(DEV_SOURCE) / "skills/story-adaptation/scripts/entries.mjs"
         subprocess.run(["node", str(entries_src), "--project-root", str(pay), "--action", "materialize"],
                        check=True, capture_output=True)
         init_commit(mono, "/apps/pay/framework/")
@@ -550,10 +550,12 @@ class S11LegacyMixedLayoutUpgradeTests(_S11InPlaceAdaptBase):
         make_consumer(proj, "LegacyBiz", ["codex", "claude"])
         ext = proj / "doc" / "extensions"
         # 造旧混装布局（无 base/，真实未改旧 hooks/skills/rules + 业务 knowledge + 业务 adapters + 旧 manifest）
+        dev_base = pub.package_base_dir(DEV_SOURCE)
+        assert dev_base is not None
         (ext / "hooks/spec").mkdir(parents=True)
-        shutil.copy2(DEV_SOURCE / "base/hooks/spec/post_check.mjs", ext / "hooks/spec/post_check.mjs")
+        shutil.copy2(dev_base / "hooks/spec/post_check.mjs", ext / "hooks/spec/post_check.mjs")
         (ext / "rules").mkdir(parents=True)
-        shutil.copy2(DEV_SOURCE / "base/rules/spec-rules.overlay.yaml", ext / "rules/spec-rules.overlay.yaml")
+        shutil.copy2(dev_base / "rules/spec-rules.overlay.yaml", ext / "rules/spec-rules.overlay.yaml")
         old_adapters = ext / "skills/story/scripts/adapters"
         old_adapters.mkdir(parents=True)
         biz_story = "// LegacyBiz real story adapter\nmodule.exports = { real: true };\n"
@@ -561,7 +563,7 @@ class S11LegacyMixedLayoutUpgradeTests(_S11InPlaceAdaptBase):
         (old_adapters / "story.js").write_text(biz_story, encoding="utf-8")
         (old_adapters / "token.js").write_text(biz_token, encoding="utf-8")
         (ext / "skills/story").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(DEV_SOURCE / "base/skills/story/SKILL.md", ext / "skills/story/SKILL.md")
+        shutil.copy2(dev_base / "skills/story/SKILL.md", ext / "skills/story/SKILL.md")
         kf = ext / "knowledge/facts/biz-profile.md"
         kf.parent.mkdir(parents=True)
         kf_text = "---\nname: biz-profile\nkind: facts\nform: facets\napplies_when: 核本业务边界时。\n---\n\n## 定位\n\n- 业务事实。\n"
@@ -593,7 +595,7 @@ class S11LegacyMixedLayoutUpgradeTests(_S11InPlaceAdaptBase):
             encoding="utf-8",
         )
         # 渲染旧布局宿主入口
-        entries_src = DEV_SOURCE / "base/skills/story-adaptation/scripts/entries.mjs"
+        entries_src = dev_base / "skills/story-adaptation/scripts/entries.mjs"
         subprocess.run(["node", str(entries_src), "--project-root", str(proj), "--action", "materialize"],
                        check=True, capture_output=True)
         init_commit(proj)
@@ -755,13 +757,15 @@ class S11Legacy205FirstInitAndConflictTests(_S11InPlaceAdaptBase):
         (proj / ".gitignore").write_text("doc/features/**/AR/story-src/drafts/\n", encoding="utf-8")
 
         ext = proj / "doc" / "extensions"
+        dev_base = pub.package_base_dir(DEV_SOURCE)
+        assert dev_base is not None
         (ext / "hooks/spec").mkdir(parents=True)
-        shutil.copy2(DEV_SOURCE / "base/hooks/spec/post_check.mjs", ext / "hooks/spec/post_check.mjs")
+        shutil.copy2(dev_base / "hooks/spec/post_check.mjs", ext / "hooks/spec/post_check.mjs")
         (ext / "rules").mkdir(parents=True)
-        shutil.copy2(DEV_SOURCE / "base/rules/spec-rules.overlay.yaml", ext / "rules/spec-rules.overlay.yaml")
+        shutil.copy2(dev_base / "rules/spec-rules.overlay.yaml", ext / "rules/spec-rules.overlay.yaml")
         for sid in ("story", "story-adaptation", "story-stats"):
             (ext / f"skills/{sid}").mkdir(parents=True)
-            shutil.copy2(DEV_SOURCE / f"base/skills/{sid}/SKILL.md", ext / f"skills/{sid}/SKILL.md")
+            shutil.copy2(dev_base / f"skills/{sid}/SKILL.md", ext / f"skills/{sid}/SKILL.md")
         (ext / "skills/story-knowledge").mkdir(parents=True)
         sk_205 = subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "552f8c90:extensions/skills/story-knowledge/SKILL.md"],
@@ -1376,7 +1380,9 @@ class S11S35S38S39RoutingBridgeAndReviewTests(_S11InPlaceAdaptBase):
     def test_s35_first_screen_routing_broken_nocursor_and_stale_review_gate(self) -> None:
         """S35 R4：Story 主入口去跨仓文案；--apply 首屏先输出情景与方法再输出跟进 JSON；无游标坏登记保现稿不派首次重写；
         2.0.5->2.0.6 无新演进条目但改了知识正文使独审 stale 时，--apply 与 --mark-adapted 均保旧游标，重审后通过。"""
-        story_skill = (DEV_SOURCE / "base/skills/story/SKILL.md").read_text(encoding="utf-8")
+        dev_base = pub.package_base_dir(DEV_SOURCE)
+        assert dev_base is not None
+        story_skill = (dev_base / "skills/story/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("另一个工程", story_skill)
         self.assertIn("当前业务工程", story_skill)
 
