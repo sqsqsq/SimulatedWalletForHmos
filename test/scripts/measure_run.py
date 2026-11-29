@@ -1195,9 +1195,12 @@ def _native(path: Path) -> dict:
 
 
 def _args(call: dict) -> dict:
+    raw = call.get("args")
+    if isinstance(raw, dict):
+        return raw
     try:
-        value = json.loads(call.get("args") or "{}")
-    except json.JSONDecodeError:
+        value = json.loads(raw or "{}")
+    except (TypeError, json.JSONDecodeError):
         return {}
     return value if isinstance(value, dict) else {}
 
@@ -1416,8 +1419,30 @@ def _inside_root(target: str, root: str) -> bool:
     return t == r or t.startswith(r + "/")
 
 
+def _find_suite_and_case(run_dir: Path | None) -> tuple[Path | None, str | None]:
+    """同时支持标准 run 目录（`<suite>/cases/<case>/<run>`）与检查点评审包（`<suite>/cases/<case>/<run>/checkpoints/<point>.review`）查找 `suite.json` 与 Case 名。"""
+    if run_dir is None:
+        return None, None
+    cur = run_dir
+    for _ in range(6):
+        suite_file = cur / "suite.json"
+        if suite_file.is_file():
+            try:
+                rel = run_dir.relative_to(cur)
+                parts = rel.parts
+                if len(parts) >= 2 and parts[0] == "cases":
+                    return suite_file, parts[1]
+            except ValueError:
+                pass
+            return suite_file, None
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None, None
+
+
 def _workspace_root_for_run(run_dir: Path | None, sessions: dict) -> str | None:
-    """从保全的父会话 header.cwd、state.json 或 suite.json 取得本 Case 隔离工作区根。"""
+    """从保全的父会话 header.cwd、manifest.json、state.json 或 suite.json 取得本 Case 隔离工作区根。"""
     for _parent, info in sessions.get("read") or []:
         cwd = (info.get("header") or {}).get("cwd")
         if cwd:
@@ -1425,22 +1450,21 @@ def _workspace_root_for_run(run_dir: Path | None, sessions: dict) -> str | None:
             if norm:
                 return norm
     if run_dir is not None:
-        state_file = run_dir / "state.json"
-        if state_file.is_file():
-            try:
-                ws = json.loads(state_file.read_text(encoding="utf-8")).get("workspace")
-                if ws:
-                    norm = _norm_abs_posix(str(ws))
-                    if norm:
-                        return norm
-            except (OSError, json.JSONDecodeError):
-                pass
-        # run_dir = <suite>/cases/<case>/<run>
-        suite_file = run_dir.parents[2] / "suite.json" if len(run_dir.parents) >= 3 else None
-        if suite_file and suite_file.is_file():
+        for meta_name, key in (("manifest.json", "workspace_root"), ("state.json", "workspace")):
+            meta_file = run_dir / meta_name
+            if meta_file.is_file():
+                try:
+                    ws = json.loads(meta_file.read_text(encoding="utf-8")).get(key)
+                    if ws:
+                        norm = _norm_abs_posix(str(ws))
+                        if norm:
+                            return norm
+                except (OSError, json.JSONDecodeError):
+                    pass
+        suite_file, case_name = _find_suite_and_case(run_dir)
+        if suite_file and suite_file.is_file() and case_name:
             try:
                 suite = json.loads(suite_file.read_text(encoding="utf-8"))
-                case_name = run_dir.parent.name
                 ws = ((suite.get("case_states") or {}).get(case_name) or {}).get("workspace")
                 if ws:
                     norm = _norm_abs_posix(str(ws))
@@ -1452,8 +1476,8 @@ def _workspace_root_for_run(run_dir: Path | None, sessions: dict) -> str | None:
 
 
 def _allowed_external_roots(run_dir: Path | None, ws_root: str | None) -> list[str]:
-    """本 Case 合法外部路径：仅放行显式登记的专属需求系统副本，或 suite.json 明确证明已 seed 的本 Case 专属副本
-    （按与 run_multi_case.requirement_system_path 同一公式推导唯一路径；无证明时不猜测放行任何 sw-sys 路径）。"""
+    """本 Case 合法外部路径：仅放行显式登记的专属需求系统副本（manifest.json / state.json / suite.json），
+    或 suite.json 明确证明已 seed 的本 Case 专属副本（无证明时不猜测放行任何 sw-sys 路径）。"""
     allowed: list[str] = []
     explicit_found = False
     suite_ws_root: str | None = None
@@ -1461,42 +1485,41 @@ def _allowed_external_roots(run_dir: Path | None, ws_root: str | None) -> list[s
     system_seeded_proven = False
 
     if run_dir is not None:
-        state_file = run_dir / "state.json"
-        if state_file.is_file():
-            try:
-                st = json.loads(state_file.read_text(encoding="utf-8"))
-                for k in ("requirement_system_dir", "system_dir"):
-                    val = str(st.get(k) or "").strip()
-                    if val and val != _NO_REQ_SYS_PLACEHOLDER:
-                        norm = _norm_abs_posix(val)
-                        if norm and norm not in allowed:
-                            allowed.append(norm)
-                            explicit_found = True
-            except (OSError, json.JSONDecodeError):
-                pass
-        if len(run_dir.parents) >= 3:
-            suite_file = run_dir.parents[2] / "suite.json"
-            if suite_file.is_file():
+        for meta_name in ("manifest.json", "state.json"):
+            meta_file = run_dir / meta_name
+            if meta_file.is_file():
                 try:
-                    suite = json.loads(suite_file.read_text(encoding="utf-8"))
-                    case_name = run_dir.parent.name
-                    rec = (suite.get("case_states") or {}).get(case_name) or {}
+                    st = json.loads(meta_file.read_text(encoding="utf-8"))
                     for k in ("requirement_system_dir", "system_dir"):
-                        val = str(rec.get(k) or "").strip()
+                        val = str(st.get(k) or "").strip()
                         if val and val != _NO_REQ_SYS_PLACEHOLDER:
                             norm = _norm_abs_posix(val)
                             if norm and norm not in allowed:
                                 allowed.append(norm)
                                 explicit_found = True
-                    if isinstance(rec.get("system_seeded"), list) and len(rec["system_seeded"]) > 0:
-                        system_seeded_proven = True
-                        case_name_from_suite = case_name
-                        if suite.get("workspace_root"):
-                            suite_ws_root = str(suite["workspace_root"])
-                        elif rec.get("workspace"):
-                            suite_ws_root = str(Path(str(rec["workspace"])).parent)
                 except (OSError, json.JSONDecodeError):
                     pass
+        suite_file, case_name = _find_suite_and_case(run_dir)
+        if suite_file and suite_file.is_file() and case_name:
+            try:
+                suite = json.loads(suite_file.read_text(encoding="utf-8"))
+                rec = (suite.get("case_states") or {}).get(case_name) or {}
+                for k in ("requirement_system_dir", "system_dir"):
+                    val = str(rec.get(k) or "").strip()
+                    if val and val != _NO_REQ_SYS_PLACEHOLDER:
+                        norm = _norm_abs_posix(val)
+                        if norm and norm not in allowed:
+                            allowed.append(norm)
+                            explicit_found = True
+                if isinstance(rec.get("system_seeded"), list) and len(rec["system_seeded"]) > 0:
+                    system_seeded_proven = True
+                    case_name_from_suite = case_name
+                    if suite.get("workspace_root"):
+                        suite_ws_root = str(suite["workspace_root"])
+                    elif rec.get("workspace"):
+                        suite_ws_root = str(Path(str(rec["workspace"])).parent)
+            except (OSError, json.JSONDecodeError):
+                pass
 
     if explicit_found:
         return allowed
@@ -1684,60 +1707,162 @@ def _segment_of(index: int, cut: int | None) -> str:
     return "initial" if index < cut else "update"
 
 
+def _parse_ts_epoch(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        v = float(value)
+        return v / 1000.0 if v > 1e12 else v
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        v = float(text)
+        return v / 1000.0 if v > 1e12 else v
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime, timezone  # noqa: PLC0415
+        norm = text[:-1] + "+00:00" if text.endswith("Z") else text
+        dt = datetime.fromisoformat(norm)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
 def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
-                           ws_root: str | None) -> list[dict]:
-    """将保全的独立子会话（独立读者/质询者）工具调用转为与父调用同构的视图，走同一套隔离归因。"""
+                           ws_root: str | None, run_dir: Path | None = None) -> tuple[list[dict], list[dict]]:
+    """将保全并核验父子身份的独立子会话（独立读者/质询者）工具调用转为与父调用同构的视图，走同一套隔离归因。
+
+    - 严格核对父会话 header.id/cwd、父 subagent/catalog 登记、子会话 header.id 与 header.parentSession；
+      未通过核验的子会话不盲目采信，单列为待核 provenance 项。
+    - `cwd` 取自原生 `header.cwd`（再退 info.cwd / ws_root）；分段按逐条 `calls[].time` 与检查点切分时刻比对，
+      无切分时刻为 `whole`，有切分但缺调用时间时记 `unattributed_segment` 并留待核，不默认归入 `initial`。"""
     if not sessions or not sessions.get("read"):
-        return []
-    cut_ts = str(events[cut].get("timestamp") or "") if (cut is not None and 0 <= cut < len(events)) else ""
+        return [], []
+    cut_raw = events[cut].get("timestamp") if (cut is not None and 0 <= cut < len(events)) else None
+    if not cut_raw and cut is not None and run_dir is not None:
+        st_path = run_dir / "state.json"
+        if st_path.is_file():
+            try:
+                cut_raw = json.loads(st_path.read_text(encoding="utf-8")).get("resumed_at")
+            except (OSError, json.JSONDecodeError):
+                cut_raw = None
+    cut_epoch = _parse_ts_epoch(cut_raw)
+    cut_str = str(cut_raw or "")
     out: list[dict] = []
-    for child_path, info in _child_sessions(sessions).items():
-        if info.get("error"):
+    provenance_issues: list[dict] = []
+
+    for parent_path, parent_info in sessions.get("read") or []:
+        parent_id = parent_path.parent.name
+        parent_header = parent_info.get("header") or {}
+        parent_header_id = str(parent_header.get("id") or "")
+        parent_cwd = _norm_abs_posix(str(parent_header.get("cwd") or "")) if parent_header.get("cwd") else None
+        parent_valid = True
+        parent_why: list[str] = []
+        if parent_header_id and parent_header_id != parent_id:
+            parent_valid = False
+            parent_why.append(f"父会话 header.id({parent_header_id}) 与目录名({parent_id})不符")
+        if parent_cwd and ws_root and parent_cwd.rstrip("/").lower() != ws_root.rstrip("/").lower():
+            parent_valid = False
+            parent_why.append(f"父会话 header.cwd({parent_cwd}) 与本案 workspace({ws_root})不符")
+
+        base = parent_path.parent / "children"
+        if not base.is_dir():
             continue
-        child_id = child_path.parent.name
-        child_cwd = info.get("cwd") or ws_root
-        child_role = _child_role(info) or "subagent"
-        child_ts = str(info.get("created_at") or info.get("started_at") or "")
-        seg = "update" if (cut_ts and child_ts and child_ts >= cut_ts) else "initial"
-        for idx, raw_call in enumerate(info.get("calls") or []):
-            name = str(raw_call.get("name") or "").lower()
-            if not name:
+        catalog_list = parent_info.get("children")
+        catalog_ids = {str(c.get("childId") or "") for c in (catalog_list or []) if isinstance(c, dict) and c.get("childId")}
+        enforce_catalog = isinstance(catalog_list, list) and (parent_header.get("type") == "session" or bool(catalog_ids))
+
+        for child_path in sorted(base.glob("*/session.v4.jsonl.zstd")):
+            child_id = child_path.parent.name
+            info = _native(child_path)
+            if info.get("error"):
+                provenance_issues.append({
+                    "kind": "unverified_child_session", "role": "subagent", "session_id": child_id,
+                    "segment": "unattributed_segment" if cut is not None else "whole",
+                    "tool": "subagent", "target": str(child_path), "access": "needs_review",
+                    "detail": f"子会话原件解不开：{info['error']}",
+                })
                 continue
-            call_id = raw_call.get("callId") or raw_call.get("id")
-            args = _args(raw_call)
-            results = raw_call.get("results") or []
-            if len(results) == 1:
-                r0 = results[0]
-                end = {
-                    "type": "tool",
-                    "tool_call_id": call_id,
-                    "tool_status": "error" if r0.get("isError") else "completed",
-                    "tool_output": r0.get("text"),
-                    "source_truncated": bool(r0.get("truncated")),
-                }
-                conflict = False
-            elif len(results) > 1:
-                end = {"type": "tool", "tool_call_id": call_id, "tool_status": "completed",
-                       "tool_output": "\n".join(str(r.get("text") or "") for r in results), "source_truncated": False}
-                conflict = True
-            else:
-                end = None
-                conflict = False
-            out.append({
-                "name": name,
-                "start": {"type": "tool", "tool_call_id": call_id, "tool_name": name,
-                          "tool_input": args, "cwd": child_cwd, "source_truncated": False},
-                "start_index": idx,
-                "end": end,
-                "end_index": idx if end is not None else None,
-                "indices": [idx],
-                "conflict": conflict,
-                "shortened": bool(end and end.get("source_truncated")),
-                "role": child_role,
-                "session_id": child_id,
-                "segment_override": seg,
-            })
-    return out
+            child_header = info.get("header") or {}
+            child_why: list[str] = list(parent_why)
+            if not parent_valid:
+                pass
+            elif enforce_catalog and child_id not in catalog_ids:
+                child_why.append(f"子会话 {child_id} 不在父会话 {parent_id} 的 subagent/catalog 中")
+            ch_id = str(child_header.get("id") or "")
+            if ch_id and ch_id != child_id:
+                child_why.append(f"子会话 header.id({ch_id}) 与目录名({child_id})不符")
+            ch_parent = str(child_header.get("parentSession") or "")
+            if ch_parent and ch_parent != parent_id:
+                child_why.append(f"子会话 parentSession({ch_parent}) 与父会话({parent_id})不符")
+            elif child_header.get("type") == "session" and not ch_parent:
+                child_why.append("子会话原生 header 缺少 parentSession，无法核实父子归属")
+            if child_why:
+                provenance_issues.append({
+                    "kind": "unverified_child_session", "role": "subagent", "session_id": child_id,
+                    "segment": "unattributed_segment" if cut is not None else "whole",
+                    "tool": "subagent", "target": str(child_path), "access": "needs_review",
+                    "detail": "；".join(child_why),
+                })
+                continue
+
+            raw_child_cwd = child_header.get("cwd") or info.get("cwd") or ws_root
+            child_cwd = _norm_abs_posix(str(raw_child_cwd)) if raw_child_cwd else ws_root
+            child_role = _child_role(info) or "subagent"
+            for idx, raw_call in enumerate(info.get("calls") or []):
+                name = str(raw_call.get("name") or "").lower()
+                if not name:
+                    continue
+                call_id = raw_call.get("callId") or raw_call.get("id")
+                args = _args(raw_call)
+                call_time = raw_call.get("time")
+                if cut is None:
+                    seg = "whole"
+                else:
+                    call_epoch = _parse_ts_epoch(call_time)
+                    if call_epoch is not None and cut_epoch is not None:
+                        seg = "update" if call_epoch >= cut_epoch else "initial"
+                    elif call_time and cut_str:
+                        seg = "update" if str(call_time) >= cut_str else "initial"
+                    else:
+                        seg = "unattributed_segment"
+                results = raw_call.get("results") or []
+                if len(results) == 1:
+                    r0 = results[0]
+                    end = {
+                        "type": "tool",
+                        "tool_call_id": call_id,
+                        "tool_status": "error" if r0.get("isError") else "completed",
+                        "tool_output": r0.get("text"),
+                        "source_truncated": bool(r0.get("truncated")),
+                    }
+                    conflict = False
+                elif len(results) > 1:
+                    end = {"type": "tool", "tool_call_id": call_id, "tool_status": "completed",
+                           "tool_output": "\n".join(str(r.get("text") or "") for r in results), "source_truncated": False}
+                    conflict = True
+                else:
+                    end = None
+                    conflict = False
+                out.append({
+                    "name": name,
+                    "start": {"type": "tool", "tool_call_id": call_id, "tool_name": name,
+                              "tool_input": args, "cwd": child_cwd, "source_truncated": False},
+                    "start_index": idx,
+                    "end": end,
+                    "end_index": idx if end is not None else None,
+                    "indices": [idx],
+                    "conflict": conflict,
+                    "shortened": bool(end and end.get("source_truncated")),
+                    "role": child_role,
+                    "session_id": child_id,
+                    "segment_override": seg,
+                })
+    return out, provenance_issues
 
 
 def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path | None,
@@ -1747,13 +1872,14 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
     仅 confirmed_access 判为受污染（contaminated），失败尝试与待宿主核实项单独列出不触发污染终判。"""
     ws_root = _workspace_root_for_run(run_dir, sessions)
     allowed_ext = _allowed_external_roots(run_dir, ws_root)
-    findings: list[dict] = []
+    child_calls, child_provenance_issues = _child_isolation_calls(sessions, cut, events, ws_root, run_dir=run_dir)
+    findings: list[dict] = list(child_provenance_issues)
     mentions_only: list[dict] = []
     seen: set[tuple[str, str, int, str, str]] = set()
     parent_session_id = next((str(e.get("session_id")) for e in events if e.get("session_id")), None)
     all_calls = [
         *({**c, "role": c.get("role") or "parent", "session_id": c.get("session_id") or parent_session_id} for c in calls),
-        *_child_isolation_calls(sessions, cut, events, ws_root),
+        *child_calls,
     ]
 
     def is_allowed(target: str) -> bool:

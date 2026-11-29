@@ -1771,24 +1771,32 @@ class FeaturesFlowBackToTheMaintenanceDoc(unittest.TestCase):
         snapshot = self.root / "snapshot/AR-9"
         snapshot.mkdir(parents=True)
         (snapshot / "story.md").write_text("第一段", encoding="utf-8")
+        digest = run_multi_case._checkpoint_tree_digest(snapshot)
         deps = self.root / "snapshot/AR-9.dependencies"
         deps.mkdir(parents=True)
-        (deps / "manifest.json").write_text('{"status": "complete", "dependencies": []}\n', encoding="utf-8")
+        (deps / "manifest.json").write_bytes(
+            (json.dumps({"status": "complete", "tree_digest": digest, "dependencies": []}) + "\n").encode("utf-8"))
         suite_id = "suite-flow"
         bundle = self.root / "suites" / suite_id
         recorded = {"path": str(deps), "manifest_sha256": hashlib.sha256((deps / "manifest.json").read_bytes()).hexdigest()}
         record = {"case": "case-9", "feature": "AR-9", "status": "awaiting_reply",
-                  "checkpoints": {"after_initial": {"path": str(snapshot), "dependencies": recorded}}}
+                  "checkpoints": {"after_initial": {"path": str(snapshot), "digest": digest, "dependencies": recorded}}}
         run_multi_case.write_json(bundle / "suite.json", {"bundle_root": str(bundle),
                                                           "case_states": {"case-9": record}, "events": []})
         with mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
                 mock.patch("sys.stdout"):
             first = run_multi_case.command_promote_checkpoint(suite_id, "case-9", "after_initial")
             again = run_multi_case.command_promote_checkpoint(suite_id, "case-9", "after_initial")
-            (snapshot / "story.md").write_text("被改过的快照", encoding="utf-8")
+            # 目的地被改为不同内容时：报 destination_conflict (返回 1) 且保留目的地
+            (self.features / "AR-9/story.md").write_text("目的地人工修改", encoding="utf-8")
             conflict = run_multi_case.command_promote_checkpoint(suite_id, "case-9", "after_initial")
+            # 快照正文被篡改（与登记 digest 漂移）：直接拒绝回流
+            (snapshot / "story.md").write_text("被改过的快照", encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm:
+                run_multi_case.command_promote_checkpoint(suite_id, "case-9", "after_initial")
+            self.assertIn("漂移", str(cm.exception))
         self.assertEqual((0, 0, 1), (first, again, conflict))
-        self.assertEqual("第一段", (self.features / "AR-9/story.md").read_text(encoding="utf-8"))
+        self.assertEqual("目的地人工修改", (self.features / "AR-9/story.md").read_text(encoding="utf-8"))
         self.assertFalse((self.demo / "doc/features").exists(), "检查点快照回流进了 demo")
 
     def test_the_global_usage_is_kept_per_run(self) -> None:
@@ -2724,3 +2732,295 @@ class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
                 self.assertEqual("partial_promotion_conflict", r_conflict["status"])
                 self.assertEqual("manual-edit\n", (demo / "01-Product/app.ets").read_text(encoding="utf-8"))
                 self.assertTrue(any(c.get("reason") == "source_destination_conflict" for c in r_conflict["conflicts"]))
+
+
+class S18ReworkCheckpointConcludeSubagentAndPromptTests(unittest.TestCase):
+    """2.0.8 S18（04 批第一轮返修 R1–R4）：
+    - R1：检查点同窗全量签名（正文树/依赖/runtime/实问/根外CU/独立系统/原生会话）、心跳重入不覆写、首次回流前换正文 A→B 拒签、续跑核验；
+    - R2：conclude 入队与全出口统一核 run_id/segment/turn/实时 closure，旧段/旧回合/未闭环拒绝并保活；
+    - R3：真实 dsh_session.mjs 格式下子会话 header.cwd 与逐调用 calls[].time 分段、父子 catalog/parentSession 核验、实时 refresh 与检查点同义；
+    - R4：实问按 message_id 去重（不同 message_id 前缀不折叠）+ 实时可信 DSH 原件恢复 + 不可恢复拒答。
+    """
+
+    @staticmethod
+    def _write_v4_zstd(dest: Path, rows: list[dict]) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        payload = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
+        js = (
+            "const fs=require('fs'), zlib=require('zlib');"
+            "const buf=zlib.zstdCompressSync(Buffer.from(process.argv[2],'utf8'));"
+            "fs.writeFileSync(process.argv[1], buf);"
+        )
+        proc = subprocess.run(["node", "-e", js, str(dest), payload], capture_output=True, text=True, check=True)
+        assert proc.returncode == 0
+
+    def test_r1_promote_checkpoint_blocks_a_to_b_swap_and_verifies_signed_window(self) -> None:
+        import contextlib  # noqa: E402
+        import io  # noqa: E402
+        import run_case as rc  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "ws"
+            feat = "AR-R1"
+            (ws / "doc/features" / feat / "AR").mkdir(parents=True)
+            (ws / "doc/features" / feat / "AR/story.md").write_text("CONTENT-A\n", encoding="utf-8")
+            # 根外活动 CU 原件 + 独立系统副本
+            cu_dir = ws / "doc/change-units/cu-ext"
+            (cu_dir / "plan/reports").mkdir(parents=True)
+            (cu_dir / "plan/reports/summary.json").write_text('{"status":"PASS"}\n', encoding="utf-8")
+            sys_dir = root / "req-sys"
+            sys_dir.mkdir()
+            (sys_dir / "AR-R1.json").write_text('{"body":"PUBLISHED-A"}\n', encoding="utf-8")
+
+            suite_dir = root / "suite-r1"
+            out_dir = suite_dir / "cases/auto/run-1"
+            out_dir.mkdir(parents=True)
+            (out_dir / "events.jsonl").write_text('{"seq":1,"type":"text","content":"hi"}\n', encoding="utf-8")
+            (out_dir / "live.jsonl").write_text('{"event":"run_start"}\n', encoding="utf-8")
+            (out_dir / "runlog.md").write_text("# log\n", encoding="utf-8")
+            (out_dir / "cli-runtime/cr-1").mkdir(parents=True)
+            (out_dir / "cli-runtime/cr-1/events.jsonl").write_text('{"seq":1,"type":"text","content":"hi"}\n', encoding="utf-8")
+            (out_dir / "prompts").mkdir()
+            (out_dir / "prompts/turn-1.txt").write_text("hi\n", encoding="utf-8")
+            state = {
+                "case": "auto", "run_id": "run-1", "cli_run_id": "cr-1", "cli_session_id": "sess-1",
+                "status": "awaiting_reply", "awaiting_turn": 1, "awaiting_kind": "initial_checkpoint",
+                "checkpoint_stage": "initial", "after_initial": "update", "workspace": str(ws),
+                "requirement_system_dir": str(sys_dir), "lease_expires_epoch": 9999999999,
+                "closure": {"target_closed": True, "units": [{"change_unit_id": "cu-ext", "feature_path": "doc/change-units/cu-ext"}]},
+            }
+            (out_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+            with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "_load_case", return_value=({"feature": feat, "update_request": "/story update AR-R1"}, out_dir, feat)):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code1 = rc.cmd_checkpoint("auto", "initial")
+                self.assertEqual(0, code1, buf.getvalue())
+                p1 = json.loads(buf.getvalue())
+                self.assertTrue(p1["ok"])
+                rev_dir = Path(p1["review_path"])
+                self.assertTrue((rev_dir / "cu-evidence/cu-ext/plan/reports/summary.json").is_file())
+                self.assertTrue((rev_dir / "system-snapshot/AR-R1.json").is_file())
+                self.assertTrue((rev_dir / "cli-runtime/cr-1/events.jsonl").is_file())
+
+                # worker 心跳更新 state.json 易变租约字段，重复 checkpoint 必须复用且不覆盖
+                state["awaiting_stale_sec"] = 45
+                state["lease_expires_epoch"] = 9999999998
+                (out_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                before_manifest = (rev_dir / "manifest.json").read_bytes()
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    code2 = rc.cmd_checkpoint("auto", "initial")
+                self.assertEqual(0, code2, buf2.getvalue())
+                self.assertEqual(before_manifest, (rev_dir / "manifest.json").read_bytes())
+
+                # 构造 suite.json，验证：1) 首次干净回流 A；2) 同件重复回流 already_promoted；3) 首次回流前把快照 A 换成 B（依赖清单不动）必须拒绝
+                features_dst = root / "promoted-features"
+                suite = {
+                    "suite_id": "s-r1", "bundle_root": str(suite_dir),
+                    "case_states": {
+                        "auto": {
+                            "case": "auto", "feature": feat, "workspace": str(ws), "run_id": "run-1",
+                            "checkpoints": {
+                                "initial": {
+                                    "path": p1["path"], "digest": p1["digest"],
+                                    "dependencies": {"path": p1["dependencies_path"], "manifest_sha256": p1["dependencies_manifest_sha256"], "status": p1["dependencies_status"]},
+                                    "review": {"path": p1["review_path"], "manifest_sha256": p1["review_manifest_sha256"]},
+                                },
+                            },
+                        },
+                    },
+                }
+                (suite_dir / "suite.json").write_text(json.dumps(suite), encoding="utf-8")
+                with mock.patch.object(run_multi_case, "load_suite", return_value=(suite_dir, suite)), \
+                        mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                        mock.patch.object(run_multi_case, "FEATURES_ROOT", features_dst):
+                    # 跨批反例：首次回流前偷换正文 A -> B，依赖清单不变 → 必须拒绝且不得把 B 落盘
+                    snap_story = Path(p1["path"]) / "AR/story.md"
+                    snap_story.write_text("CONTENT-B\n", encoding="utf-8")
+                    with self.assertRaises(SystemExit) as cm:
+                        run_multi_case.command_promote_checkpoint("s-r1", "auto", "initial")
+                    self.assertIn("漂移", str(cm.exception))
+                    self.assertFalse((features_dst / feat).exists())
+
+                    # 续跑也要拒绝被篡改的初段快照
+                    buf_res = io.StringIO()
+                    with contextlib.redirect_stdout(buf_res):
+                        rc_res = rc.cmd_resume_update("auto", "/story update AR-R1")
+                    self.assertEqual(1, rc_res)
+                    self.assertIn("tree_digest", buf_res.getvalue())
+
+                    # 恢复原件 A 后：干净首次回流 promoted，同件重复回流 already_promoted
+                    snap_story.write_text("CONTENT-A\n", encoding="utf-8")
+                    buf_ok = io.StringIO()
+                    with contextlib.redirect_stdout(buf_ok):
+                        rc_p1 = run_multi_case.command_promote_checkpoint("s-r1", "auto", "initial")
+                    self.assertEqual(0, rc_p1)
+                    self.assertEqual("CONTENT-A\n", (features_dst / feat / "AR/story.md").read_text(encoding="utf-8"))
+                    buf_ok2 = io.StringIO()
+                    with contextlib.redirect_stdout(buf_ok2):
+                        rc_p2 = run_multi_case.command_promote_checkpoint("s-r1", "auto", "initial")
+                    self.assertEqual(0, rc_p2)
+                    self.assertEqual("already_promoted", json.loads(buf_ok2.getvalue())["status"])
+
+    def test_r2_conclude_rejects_stale_segment_turn_run_and_unclosed_update(self) -> None:
+        import run_case as rc  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            # 1) 旧 initial/turn 2 的正常 conclude，在同 run 的 update/turn 3 且 target_closed=False 时必须被拒并保活
+            (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps({
+                "reason": "old initial done", "run_id": "run-1", "segment": "initial", "turn": 2,
+            }), encoding="utf-8")
+            state = {"run_id": "run-1", "checkpoint_stage": "update", "awaiting_turn": 3, "awaiting_kind": "update_checkpoint",
+                     "closure": {"target_closed": False, "target_missing": ["plan 未闭环"]}}
+            got = rc.pop_conclude_request(out_dir, state=state, facts=state["closure"], current_segment="update", current_turn=3)
+            self.assertIsNone(got)
+            self.assertIn("旧段", state["last_conclude_rejected"]["reason"])
+
+            # 2) 同段同 run 但旧 turn（turn 2 ≠ 3）也必须被拒
+            (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps({
+                "reason": "stale turn", "run_id": "run-1", "segment": "update", "turn": 2,
+            }), encoding="utf-8")
+            got2 = rc.pop_conclude_request(out_dir, state=state, facts={"target_closed": True}, current_segment="update", current_turn=3)
+            self.assertIsNone(got2)
+            self.assertIn("旧回合", state["last_conclude_rejected"]["reason"])
+
+            # 3) update_checkpoint 但实时 closure 为 False（无 early_end_ref）不得豁免，必须被拒
+            (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps({
+                "reason": "update not closed", "run_id": "run-1", "segment": "update", "turn": 3,
+            }), encoding="utf-8")
+            got3 = rc.pop_conclude_request(
+                out_dir, state=state,
+                closure_fn=lambda: {"target_closed": False, "target_missing": ["story 过期"]},
+                current_segment="update", current_turn=3,
+            )
+            self.assertIsNone(got3)
+            self.assertIn("story 过期", state["last_conclude_rejected"]["target_missing"])
+
+            # 4) 当前 update/turn 3 且实时 closure 为 True：正常消费
+            (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps({
+                "reason": "update closed", "run_id": "run-1", "segment": "update", "turn": 3,
+            }), encoding="utf-8")
+            got4 = rc.pop_conclude_request(
+                out_dir, state=state,
+                closure_fn=lambda: {"target_closed": True, "target_missing": []},
+                current_segment="update", current_turn=3,
+            )
+            self.assertIsNotNone(got4)
+            self.assertEqual("update closed", got4["reason"])
+
+    def test_r3_real_dsh_subagent_per_call_segment_header_cwd_catalog_and_realtime_poll(self) -> None:
+        import measure_run  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "sw-story/suite-x/car"
+            ws.mkdir(parents=True)
+            sibling = root / "sw-story/suite-x/auto"
+            sibling.mkdir(parents=True)
+            req_sys = root / "sw-sys/car-sys"
+            req_sys.mkdir(parents=True)
+            dsh_home = root / "dsh-home"
+
+            suite_dir = root / "bundle"
+            run_dir = suite_dir / "cases/car/run-1"
+            run_dir.mkdir(parents=True)
+            (run_dir / "cli-runtime/cr-1").mkdir(parents=True)
+            (run_dir / "cli-runtime/cr-1/run.json").write_text(
+                json.dumps({"cli": "dsh", "session_id": "parent-1"}), encoding="utf-8")
+            (run_dir / "state.json").write_text(json.dumps({
+                "case": "car", "run_id": "run-1", "run_dir": str(run_dir),
+                "workspace": str(ws), "requirement_system_dir": str(req_sys), "status": "running",
+                "resumed_at": "2026-11-29T10:05:00Z",
+            }), encoding="utf-8")
+            # 父事件流含检查点切分（cut 在 2026-11-29T10:05:00Z）
+            ev_lines = [
+                {"seq": 1, "type": "text", "timestamp": "2026-11-29T10:01:00Z", "session_id": "parent-1", "content": "init"},
+                {"seq": 2, "type": "resume_update", "timestamp": "2026-11-29T10:05:00Z", "session_id": "parent-1", "text": "/story update"},
+            ]
+            (run_dir / "events.jsonl").write_text("\n".join(json.dumps(e) for e in ev_lines) + "\n", encoding="utf-8")
+
+            # 真实 dsh_session.mjs v4 父会话 + 常驻子会话（header.cwd=ws, 一次初段合法读系统, 一次 update 段相对路径读兄弟图）
+            parent_file = dsh_home / "sessions/p/parent-1/session.v4.jsonl.zstd"
+            child_file = dsh_home / "sessions/p/child-1/session.v4.jsonl.zstd"
+            self._write_v4_zstd(parent_file, [
+                {"type": "session", "version": 4, "id": "parent-1", "cwd": str(ws)},
+                {"type": "subagent/catalog", "time": "2026-11-29T10:01:30Z", "data": {"childId": "child-1", "label": "reader"}},
+            ])
+            # 第一次 poll：update 段 read_image 仅有 tool/call 无 tool/result（open call）
+            self._write_v4_zstd(child_file, [
+                {"type": "session", "version": 4, "id": "child-1", "parentSession": "parent-1", "cwd": str(ws)},
+                {"type": "tool/call", "time": "2026-11-29T10:02:00Z", "data": {"callId": "c1", "name": "read_file", "arguments": {"file_path": str(req_sys / "AR.json")}}},
+                {"type": "tool/result", "time": "2026-11-29T10:02:01Z", "data": {"toolCallId": "c1", "message": {"isError": False, "content": [{"type": "text", "text": "ok"}]}}},
+                {"type": "tool/call", "time": "2026-11-29T10:06:00Z", "data": {"callId": "c2", "name": "read_image", "arguments": {"path": "../auto/secret.png"}}},
+            ])
+
+            rec = {"case": "car", "run_id": "run-1", "workspace": str(ws)}
+            with mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home)}), \
+                    mock.patch.object(run_multi_case, "run_pointer_state", return_value=json.loads((run_dir / "state.json").read_text(encoding="utf-8"))):
+                r1 = run_multi_case.refresh_record(dict(rec))
+                self.assertFalse(r1["isolation"]["contaminated"])
+                self.assertGreaterEqual(r1["isolation"]["open_calls"], 1)
+
+                # 第二次 poll：c2 返回真实图片结果 → 必须实时检出 update 段污染（而非 initial），且初段读授权系统零误报
+                self._write_v4_zstd(child_file, [
+                    {"type": "session", "version": 4, "id": "child-1", "parentSession": "parent-1", "cwd": str(ws)},
+                    {"type": "tool/call", "time": "2026-11-29T10:02:00Z", "data": {"callId": "c1", "name": "read_file", "arguments": {"file_path": str(req_sys / "AR.json")}}},
+                    {"type": "tool/result", "time": "2026-11-29T10:02:01Z", "data": {"toolCallId": "c1", "message": {"isError": False, "content": [{"type": "text", "text": "ok"}]}}},
+                    {"type": "tool/call", "time": "2026-11-29T10:06:00Z", "data": {"callId": "c2", "name": "read_image", "arguments": {"path": "../auto/secret.png"}}},
+                    {"type": "tool/result", "time": "2026-11-29T10:06:02Z", "data": {"toolCallId": "c2", "message": {"isError": False, "content": [{"type": "text", "text": "<type>image</type>\nimage/png 800x600 px"}]}}},
+                ])
+                r2 = run_multi_case.refresh_record(dict(rec))
+                self.assertTrue(r2["isolation"]["contaminated"])
+                self.assertEqual(["update"], r2["isolation"]["contaminated_segments"])
+
+                # 未登记的伪造子会话（parentSession 不符）不得被盲目信任，必须进 pending_host_check
+                rogue = run_dir / "native-sessions/parent-1/children/rogue-9/session.v4.jsonl.zstd"
+                self._write_v4_zstd(rogue, [
+                    {"type": "session", "version": 4, "id": "rogue-9", "parentSession": "other-parent", "cwd": str(ws)},
+                ])
+                iso_rogue = measure_run.scan_events_isolation(run_dir / "events.jsonl", run_dir)
+                self.assertTrue(any(f.get("kind") == "unverified_child_session" and f.get("session_id") == "rogue-9"
+                                    for f in iso_rogue["pending_host_check"]), iso_rogue["pending_host_check"])
+
+    def test_r4_prompt_dedup_respects_distinct_message_ids_and_recovers_from_live_dsh_session(self) -> None:
+        import run_case as rc  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "ws"
+            ws.mkdir()
+            out_dir = root / "run"
+            out_dir.mkdir()
+            # 1) 两个不同 message_id 且内容有前缀关系：绝不能折叠
+            distinct = rc.collect_turn_prompt([
+                {"seq": 1, "type": "text", "message_id": "msg-1", "content": "请确认以下方案"},
+                {"seq": 2, "type": "text", "message_id": "msg-2", "content": "请确认以下方案\n补充细节：含 48 小时回收"},
+            ], out_dir=out_dir, turn=1)
+            self.assertTrue(distinct["complete"])
+            self.assertEqual(2, len(distinct["segments"]))
+            self.assertEqual(2, distinct["text"].count("请确认以下方案"))
+
+            # 2) 同一 message_id 整段重放：正常去重
+            same_id = rc.collect_turn_prompt([
+                {"seq": 1, "type": "text", "message_id": "msg-9", "content": "请确认以下方案"},
+                {"seq": 2, "type": "text", "message_id": "msg-9", "content": "请确认以下方案\n补充细节：含 48 小时回收"},
+            ], out_dir=out_dir, turn=2)
+            self.assertEqual(1, len(same_id["segments"]))
+            self.assertEqual(1, same_id["text"].count("请确认以下方案"))
+
+            # 3) 截断且 <run>/native-sessions 尚未复制：从可信 $DSH_HOME 实时恢复完整正文
+            dsh_home = root / "dsh-home"
+            full_q = "请确认以下完整长问：包含 1/2/3 三项关键业务选择" + ("详" * 300)
+            self._write_v4_zstd(dsh_home / "sessions/x/sess-live/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "sess-live", "cwd": str(ws)},
+                {"type": "assistant/message", "time": "2026-11-29T10:10:00Z", "data": {"message": {"content": [{"type": "text", "text": full_q}]}}},
+            ])
+            with mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home)}), \
+                    mock.patch.object(rc, "REPO_ROOT", ws):
+                rec = rc.collect_turn_prompt(
+                    [{"seq": 1, "type": "text", "message_id": "m-t", "content": full_q[:120], "source_truncated": True}],
+                    cli_run_id="cr-live", session_id="sess-live", out_dir=out_dir, turn=3,
+                )
+            self.assertTrue(rec["complete"])
+            self.assertEqual("live_native_session_recovered", rec["source"])
+            self.assertEqual(full_q, rec["text"])

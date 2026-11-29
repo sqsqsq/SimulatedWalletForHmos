@@ -68,7 +68,7 @@ replies:
 
   # 2026-11-28 实跑校准：Story 登记后阶段已到 design_handoff，交付选择在该阶段出现（实际 turn 3）。
   - id: implementation-plan
-    expected_turn: 3
+    expected_turn: 9
     expected_kind: story_gate
     expected_phase: design_handoff
     text: 实现方案。

@@ -250,6 +250,10 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
     raw_texts = [e for e in turn_events if str(e.get("type") or "") == "text" and str(e.get("content") or "").strip()]
     truncated = any(e.get("source_truncated") is True for e in raw_texts)
 
+    def _same_message(m1: Any, m2: Any) -> bool:
+        s1, s2 = str(m1 or "").strip(), str(m2 or "").strip()
+        return (not s1 or not s2) or s1 == s2
+
     def _assemble(items: list[dict]) -> tuple[str, list[dict]]:
         assembled: list[tuple[str | None, str, Any]] = []
         for item in items:
@@ -262,23 +266,25 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
             if assembled:
                 prev_mid, prev_text, prev_seq = assembled[-1]
                 prev_stripped = prev_text.strip()
-                # DSH 整段重放：相同正文或新整段完整包含前段（前缀覆写），不拼成双份
-                if stripped == prev_stripped:
-                    continue
-                if stripped.startswith(prev_stripped) and len(stripped) > len(prev_stripped):
-                    assembled[-1] = (mid or prev_mid, content, seq)
-                    continue
-                if prev_stripped.startswith(stripped):
-                    continue
-                # 累计已拼正文被末尾权威整段完整重放时（无论原分段以空串、单换行或双换行拼接），用权威整段取代
-                joined_variants = {
-                    "".join(p[1] for p in assembled).strip(),
-                    "\n".join(p[1].strip() for p in assembled),
-                    "\n\n".join(p[1].strip() for p in assembled),
-                }
-                if any(stripped == v or (v and stripped.startswith(v) and len(stripped) > len(v)) for v in joined_variants):
-                    assembled = [(mid, content, seq)]
-                    continue
+                # DSH 整段重放只发生在同一 message_id（或无 message_id 的同段流式增量）；
+                # 两个不同 message_id 即使存在文本前缀或相同正文关系也绝不折叠。
+                if _same_message(mid, prev_mid):
+                    if stripped == prev_stripped:
+                        continue
+                    if stripped.startswith(prev_stripped) and len(stripped) > len(prev_stripped):
+                        assembled[-1] = (mid or prev_mid, content, seq)
+                        continue
+                    if prev_stripped.startswith(stripped):
+                        continue
+                if all(_same_message(mid, p[0]) for p in assembled):
+                    joined_variants = {
+                        "".join(p[1] for p in assembled).strip(),
+                        "\n".join(p[1].strip() for p in assembled),
+                        "\n\n".join(p[1].strip() for p in assembled),
+                    }
+                    if any(stripped == v or (v and stripped.startswith(v) and len(stripped) > len(v)) for v in joined_variants):
+                        assembled = [(mid, content, seq)]
+                        continue
             assembled.append((mid, content, seq))
         text = "\n\n".join(p[1].strip() for p in assembled)
         segs = [{"message_id": m, "seq": s, "chars": len(t.strip())} for m, t, s in assembled]
@@ -308,24 +314,39 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
             except (OSError, ValueError):
                 pass
 
-    # 若仍截断，尝试从保全的原生父会话恢复唯一匹配本轮的完整回复
-    if truncated and out_dir is not None and session_id:
-        native_dir = out_dir / "native-sessions" / str(session_id)
-        native_file = native_dir / "session.v4.jsonl.zstd"
+    # 若仍截断，尝试从保全的原生父会话或当前可信 DSH 会话存储恢复唯一匹配本轮的完整回复
+    if truncated and session_id:
         reader = Path(__file__).resolve().parent / "dsh_session.mjs"
-        if native_file.is_file() and reader.is_file():
+        native_candidates: list[tuple[Path, bool]] = []
+        if out_dir is not None:
+            saved_native = out_dir / "native-sessions" / str(session_id) / "session.v4.jsonl.zstd"
+            if saved_native.is_file():
+                native_candidates.append((saved_native, False))
+        if not native_candidates:
+            dsh_sessions = Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh") / "sessions"
+            live_found = sorted(dsh_sessions.glob(f"*/{session_id}/session.v4.jsonl.zstd")) if dsh_sessions.is_dir() else []
+            if len(live_found) == 1:
+                native_candidates.append((live_found[0], True))
+        if native_candidates and reader.is_file():
+            native_file, verify_workspace = native_candidates[0]
             try:
                 proc = subprocess.run(["node", str(reader), str(native_file)], capture_output=True, text=True,
                                       encoding="utf-8", errors="replace", timeout=60)
                 info = json.loads(proc.stdout) if proc.returncode == 0 else {}
-                native_texts = [str(m.get("text") or "").strip() for m in (info.get("assistant_messages") or [])
-                                if str(m.get("text") or "").strip()]
-                prefix = text.strip()[:200]
-                matched = [t for t in native_texts if prefix and t.startswith(prefix)] if prefix else (
-                    [native_texts[-1]] if len(native_texts) == 1 else [])
-                if len(matched) == 1 and len(matched[0]) >= len(text.strip()):
-                    text = matched[0]
-                    truncated, complete, source = False, True, "native_session_recovered"
+                header = info.get("header") or {}
+                id_ok = not header.get("id") or str(header.get("id")) == str(session_id)
+                cwd_ok = (not verify_workspace
+                          or str(header.get("cwd") or "").strip().lower() == str(REPO_ROOT.resolve()).lower())
+                if not info.get("error") and id_ok and cwd_ok:
+                    native_texts = [str(m.get("text") or "").strip() for m in (info.get("assistant_messages") or [])
+                                    if str(m.get("text") or "").strip()]
+                    prefix = text.strip()[:200]
+                    matched = [t for t in native_texts if prefix and t.startswith(prefix)] if prefix else (
+                        [native_texts[-1]] if len(native_texts) == 1 else [])
+                    if len(matched) == 1 and len(matched[0]) >= len(text.strip()):
+                        text = matched[0]
+                        truncated, complete = False, True
+                        source = "live_native_session_recovered" if verify_workspace else "native_session_recovered"
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
 
@@ -354,11 +375,46 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
     }
 
 
+def _conclude_allowed(state: dict, facts: dict | None, *, payload: dict | None = None,
+                      early_end_ref: Any = None, current_segment: str | None = None,
+                      current_turn: int | None = None) -> tuple[bool, str, list[str]]:
+    """统一入队与全部消费出口的收工判据：核 run_id、当前段、当前回合与实时闭环。"""
+    if isinstance(payload, dict):
+        expected_run = str(payload.get("run_id") or "").strip()
+        actual_run = str(state.get("run_id") or "").strip()
+        if expected_run and actual_run and expected_run != actual_run:
+            return False, "conclude 请求属于旧 run_id，与当前运行不匹配", []
+        expected_seg = str(payload.get("segment") or "").strip()
+        actual_seg = str(current_segment or state.get("checkpoint_stage") or "initial").strip()
+        if expected_seg and actual_seg and expected_seg != actual_seg:
+            return False, f"conclude 请求属于旧段（{expected_seg} ≠ 当前 {actual_seg}），拒绝跨段生效", []
+        expected_turn = payload.get("turn")
+        actual_turn = current_turn if current_turn is not None else state.get("awaiting_turn")
+        if expected_turn is not None and actual_turn is not None:
+            try:
+                if int(expected_turn) != int(actual_turn):
+                    return False, f"conclude 请求属于旧回合（turn {expected_turn} ≠ 当前 {actual_turn}），拒绝跨回合生效", []
+            except (TypeError, ValueError):
+                return False, "conclude 请求的 turn 字段无效", []
+    early_ref = early_end_ref if early_end_ref is not None else (
+        payload.get("early_end_ref") if isinstance(payload, dict) else None
+    )
+    if early_ref:
+        return True, "", []
+    if state.get("awaiting_kind") == "initial_checkpoint" and bool(state.get("awaiting_next_segment")):
+        return False, "当前处于初段检查点保活等待（有后续 update 段），正常 conclude 拒绝；请先 checkpoint/初段评审，或用 --early-end-ref 放弃续更", []
+    if not isinstance(facts, dict) or not bool(facts.get("target_closed")):
+        return False, "目标终点尚未闭环，拒绝正常 conclude；如确有用户停止授权或外部阻断，请提供 --early-end-ref 原件", list((facts or {}).get("target_missing") or [])
+    return True, "", []
+
+
 def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
-                         facts: dict | None = None) -> dict | None:
+                         facts: dict | None = None, closure_fn=None,
+                         current_segment: str | None = None,
+                         current_turn: int | None = None) -> dict | None:
     """取走宿主的收工判定（取走即删，同 `pop_pending_reply`）。
 
-    复核 run_id 匹配；无 `--early-end-ref` 的正常收工在期间闭环失效时拒绝并保活。
+    统一复核 run_id、segment、turn 与实时终点闭环；旧段/旧回合/旧 run 或闭环失效的正常收工均拒绝并保活。
     """
     path = out_dir / CONCLUDE_FILE
     try:
@@ -368,23 +424,22 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
     if not isinstance(payload, dict):
         return None
     if state is not None:
-        expected_run = str(payload.get("run_id") or "").strip()
-        actual_run = str(state.get("run_id") or "").strip()
-        if expected_run and actual_run and expected_run != actual_run:
+        live_facts = closure_fn() if callable(closure_fn) else facts
+        ok, reason, missing = _conclude_allowed(
+            state, live_facts, payload=payload,
+            current_segment=current_segment, current_turn=current_turn,
+        )
+        if not ok:
             path.unlink(missing_ok=True)
+            state["last_conclude_rejected"] = {
+                "at": now_iso(),
+                "reason": reason,
+                "target_missing": missing,
+                "payload_run_id": payload.get("run_id"),
+                "payload_segment": payload.get("segment"),
+                "payload_turn": payload.get("turn"),
+            }
             return None
-        early_ref = payload.get("early_end_ref")
-        if not early_ref and facts is not None:
-            in_update_done = state.get("awaiting_kind") == "update_checkpoint"
-            if not in_update_done and not bool(facts.get("target_closed")):
-                # 正常 conclude 入队后对象或闭环已变化失效：拒绝收工、继续保活
-                path.unlink(missing_ok=True)
-                state["last_conclude_rejected"] = {
-                    "at": now_iso(),
-                    "reason": "正常收工入队后终点闭环已失效，拒绝收工并保活",
-                    "target_missing": list(facts.get("target_missing") or []),
-                }
-                return None
     path.unlink(missing_ok=True)
     return payload
 
@@ -397,7 +452,8 @@ READING_RECHECK_SEC = 15
 
 def wait_for_human_reply(out_dir: Path, feed, runlog, state: dict, *,
                          turn: int, prompt: str = "", kind: str = "story_gate", recheck=None,
-                         prompt_meta: dict | None = None, synthetic_notice: str | None = None) -> object:
+                         prompt_meta: dict | None = None, synthetic_notice: str | None = None,
+                         closure_fn=None) -> object:
     """交互模式：停下来等宿主回话。**无限等，不设上限。**
     完整保留本轮实问正文（不截断到 4000 字）与完整性/原件引用；合成技术提示单列 `synthetic_notice`。
     """
@@ -436,7 +492,11 @@ def wait_for_human_reply(out_dir: Path, feed, runlog, state: dict, *,
             feed.emit("human_reply", turn=turn, text=observe.shorten(text, 300))
             runlog.event("人回话", text[:200])
             return text
-        if pop_conclude_request(out_dir, state=state, facts=state.get("closure")) is not None:
+        if pop_conclude_request(
+            out_dir, state=state, facts=state.get("closure"),
+            closure_fn=closure_fn, current_turn=turn,
+            current_segment=str(state.get("checkpoint_stage") or "initial"),
+        ) is not None:
             return None
         if recheck is not None and waited >= READING_RECHECK_SEC * (rechecked + 1):
             rechecked += 1
@@ -594,7 +654,7 @@ def update_round(feature: str) -> dict:
 
 def wait_for_resume(out_dir: Path, feed, runlog, state: dict, *, turn: int,
                     pending: str = "", next_segment: bool = True,
-                    prompt_meta: dict | None = None) -> dict | None:
+                    prompt_meta: dict | None = None, closure_fn=None) -> dict | None:
     """第一段到目标之后停在这里 —— **不终止、不覆写、保住 session**。"""
     idle = ("第一段已到目标并闭环，等宿主固定快照、评测、回流，再投续跑请求" if next_segment
             else "已到目标并闭环；本段还有交付选择就回答它，没有就收工")
@@ -628,7 +688,11 @@ def wait_for_resume(out_dir: Path, feed, runlog, state: dict, *, turn: int,
             runlog.event("续跑", request["text"][:200])
             feed.emit("resume_update", turn=turn, text=observe.shorten(request["text"], 300))
             return request
-        if pop_conclude_request(out_dir, state=state, facts=state.get("closure")) is not None:
+        if pop_conclude_request(
+            out_dir, state=state, facts=state.get("closure"),
+            closure_fn=closure_fn, current_turn=turn,
+            current_segment=str(state.get("checkpoint_stage") or "initial"),
+        ) is not None:
             return None
         time.sleep(1)
         waited += 1
@@ -639,7 +703,7 @@ def wait_for_resume(out_dir: Path, feed, runlog, state: dict, *, turn: int,
 
 
 def wait_at_update_checkpoint(out_dir: Path, feed, runlog, state: dict, *,
-                              turn: int, why: str) -> None:
+                              turn: int, why: str, closure_fn=None) -> None:
     """第二段写完之后也停在这里 —— **快照要在停着的时候取**。
 
     上一版这里直接 break，run 以 `finished` 收场，而 `checkpoint` 只认等待态：
@@ -654,7 +718,10 @@ def wait_at_update_checkpoint(out_dir: Path, feed, runlog, state: dict, *,
     feed.emit("update_checkpoint_wait", turn=turn, why=why)
     runlog.event("第二检查点", f"{why}；等宿主固定快照、后评，再 conclude")
     waited = 0
-    while pop_conclude_request(out_dir) is None:
+    while pop_conclude_request(
+        out_dir, state=state, facts=state.get("closure"),
+        closure_fn=closure_fn, current_segment="update", current_turn=turn,
+    ) is None:
         time.sleep(1)
         waited += 1
         refresh_worker_lease(out_dir, state, event="awaiting_update_checkpoint")
@@ -2059,8 +2126,11 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
     (out_dir / REPLY_FILE).unlink(missing_ok=True)
     feed = observe.LiveFeed(out_dir / "live.jsonl")
     runlog = observe.RunLog(out_dir / "runlog.md")
+    req_sys_dir = os.environ.get("STORY_REQUIREMENT_SYSTEM_DIR", "").strip() or None
     state = {"case": case_id, "run_id": resolved_run_id,
              "feature": feature, "pid": os.getpid(), "status": "running",
+             "workspace": str(REPO_ROOT),
+             "requirement_system_dir": req_sys_dir,
              "started_at": time.strftime("%Y-%m-%d %H:%M:%S"), "cli_run_id": None,
              "interactive": interactive, "requested_start_phase": start_phase,
              "requested_end_at": end_target.label(end_at),
@@ -2176,6 +2246,9 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
             # 业务收口时转交过的阅读待办：再收口时与它比，看得出有没有进展
             reading_seen: dict = {}
 
+            def live_closure() -> dict:
+                return publish_closure(out_dir, state, feature, start_phase, end_at, case)
+
             def reading_reply(why: str, recheck=None) -> object:
                 """阅读交宿主：带着模型本轮原话与单独列出的技术待办停等，不把技术待办混成业务原问。"""
                 def probe() -> dict:
@@ -2190,7 +2263,8 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     return facts
                 return wait_for_human_reply(out_dir, feed, runlog, state, turn=turns, kind="local_reading",
                                             prompt=last_text, prompt_meta=turn_prompt_meta,
-                                            synthetic_notice=why, recheck=probe if recheck else None)
+                                            synthetic_notice=why, recheck=probe if recheck else None,
+                                            closure_fn=live_closure)
 
             while True:
                 turns += 1
@@ -2244,7 +2318,11 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                 state["cli_session_id"] = session_id or None
                 refresh_worker_lease(out_dir, state, force=True, event="cli_run_finished")
                 facts = publish_closure(out_dir, state, feature, start_phase, end_at, case)
-                concluded = pop_conclude_request(out_dir, state=state, facts=facts)
+                concluded = pop_conclude_request(
+                    out_dir, state=state, facts=facts,
+                    current_segment=str(state.get("checkpoint_stage") or "initial"),
+                    current_turn=turns,
+                )
                 if concluded is not None:
                     result["stop_reason"] = "host_concluded"
                     result["conclude_reason"] = str(concluded.get("reason") or "")
@@ -2275,7 +2353,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                         break
                     resumed = wait_for_resume(out_dir, feed, runlog, state, turn=turns,
                                               pending=last_text, next_segment=bool(after_initial),
-                                              prompt_meta=turn_prompt_meta)
+                                              prompt_meta=turn_prompt_meta, closure_fn=live_closure)
                     if resumed is None:
                         result["stop_reason"] = "host_concluded"
                         result["conclude_reason"] = "第一检查点等待期间收到收工判定"
@@ -2331,7 +2409,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                                   round=result.get("update_round"),
                                   closure=units_review_closure(facts))
                         wait_at_update_checkpoint(out_dir, feed, runlog, state,
-                                                  turn=turns, why=why)
+                                                  turn=turns, why=why, closure_fn=live_closure)
                         result["conclude_reason"] = "第二检查点评测完成"
                         break
                 if run.get("status") != "succeeded":
@@ -2349,7 +2427,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                 elif interactive:
                     gate_reply = wait_for_human_reply(
                         out_dir, feed, runlog, state, turn=turns, prompt=last_text,
-                        prompt_meta=turn_prompt_meta)
+                        prompt_meta=turn_prompt_meta, closure_fn=live_closure)
                     if gate_reply is None:
                         # 等待期间宿主判了收工
                         result["stop_reason"] = "host_concluded"
@@ -2876,25 +2954,106 @@ def cmd_reply(case_id: str, text: str, deliver: list[str] | None = None,
     return 0
 
 
-def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str) -> dict:
-    """在检查点同窗固定可供只读初评的 run 级事件前缀与状态副本（`checkpoints/<point>.review/`），
-    让 `measure_run.py <dir> --json` 与隔离扫描可在全套 finalize 之前直接运行且不受后续事件污染。"""
+def _collect_dir_bytes(root: Path, prefix: str) -> dict[str, bytes]:
+    """收集目录下全部普通文件的相对路径与原字节（用于同窗固定与摘要绑定）。"""
+    out: dict[str, bytes] = {}
+    if not root.is_dir():
+        return out
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            rel = f"{prefix}/{p.relative_to(root).as_posix()}"
+            out[rel] = p.read_bytes()
+    return out
+
+
+def _verify_signed_review_dir(dest: Path) -> tuple[bool, dict | None, str]:
+    """校验已存在的检查点评审包：manifest 存在且其 files 清单中每份文件字节与摘要完全一致。"""
+    mpath = dest / "manifest.json"
+    if not mpath.is_file():
+        return False, None, "缺少 manifest.json"
+    try:
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return False, None, f"manifest.json 不可读（{exc}）"
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        return False, None, "manifest.json 缺少 files 摘要表"
+    for rel, want in files.items():
+        fp = dest / Path(*str(rel).split("/"))
+        if not fp.is_file():
+            return False, None, f"已签评审包缺失文件：{rel}"
+        got = hashlib.sha256(fp.read_bytes()).hexdigest()
+        if got != str(want):
+            return False, None, f"已签评审包文件摘要漂移：{rel}"
+    return True, manifest, ""
+
+
+def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, *,
+                          feature: str = "", tree_digest: str = "",
+                          dependencies_manifest_sha256: str = "",
+                          native_sessions_dir: Path | None = None) -> dict:
+    """在检查点同窗固定可供只读初评的完整证据包（`checkpoints/<point>.review/`），
+    在签发 manifest 之前将正文树摘要、依赖清单摘要、事件流、runtime 原始事件、提示/投料回执、
+    根外活动 CU 原件、独立系统读回与原生会话一并绑定；重复固化在心跳继续且同窗未变时复用不覆盖，漂移则拒绝。"""
     dest = out_dir / "checkpoints" / f"{point}.review"
     files_to_copy = ("events.jsonl", "live.jsonl", "runlog.md", "state.json")
     snapshots: dict[str, bytes] = {}
+    missing_items: list[dict[str, str]] = []
     for name in files_to_copy:
         src = out_dir / name
         if src.is_file():
             snapshots[name] = src.read_bytes()
+        else:
+            missing_items.append({"kind": "core", "path": name, "reason": "not_present_at_checkpoint"})
     usage_src = REPO_ROOT / "doc" / "usage.json"
-    usage_bytes = usage_src.read_bytes() if usage_src.is_file() else None
+    if usage_src.is_file():
+        snapshots["usage.json"] = usage_src.read_bytes()
+    # 1) runtime 原始事件
+    cli_run_id = str(state.get("cli_run_id") or "").strip()
+    if cli_run_id:
+        rt_ev = out_dir / "cli-runtime" / cli_run_id / "events.jsonl"
+        if rt_ev.is_file():
+            snapshots[f"cli-runtime/{cli_run_id}/events.jsonl"] = rt_ev.read_bytes()
+        else:
+            missing_items.append({"kind": "runtime_events", "path": f"cli-runtime/{cli_run_id}/events.jsonl", "reason": "not_present"})
+    # 2) 本轮实问与投料回执
+    snapshots.update(_collect_dir_bytes(out_dir / "prompts", "prompts"))
+    upd_rec = out_dir / UPDATE_DELIVERY_RECORD
+    if upd_rec.is_file():
+        snapshots[UPDATE_DELIVERY_RECORD] = upd_rec.read_bytes()
+    # 3) 根外活动 CU 的原生证据（request/report/receipt/summary/scope/change-unit）
+    root_prefix = f"{FEATURES_DIR}/{feature}/" if feature else ""
+    for unit in (state.get("closure") or {}).get("units") or []:
+        fpath = str(unit.get("feature_path") or "").replace("\\", "/").strip("/")
+        cid = str(unit.get("change_unit_id") or unit.get("feature_id") or "").strip()
+        if not fpath or not cid or (root_prefix and fpath.startswith(root_prefix)):
+            continue
+        cu_dir = REPO_ROOT / Path(*fpath.split("/"))
+        if cu_dir.is_dir():
+            snapshots.update(_collect_dir_bytes(cu_dir, f"cu-evidence/{cid}"))
+        else:
+            missing_items.append({"kind": "cu_evidence", "path": fpath, "reason": "cu_dir_missing"})
+    # 4) 独立需求系统读回
+    req_sys = str(state.get("requirement_system_dir") or os.environ.get("STORY_REQUIREMENT_SYSTEM_DIR") or "").strip()
+    if req_sys and Path(req_sys).is_dir():
+        snapshots.update(_collect_dir_bytes(Path(req_sys), "system-snapshot"))
+    elif req_sys:
+        missing_items.append({"kind": "requirement_system", "path": req_sys, "reason": "system_dir_missing"})
+    else:
+        missing_items.append({"kind": "requirement_system", "path": "", "reason": "not_configured"})
+    # 5) 原生会话（在签发 manifest 前一并固定并纳入 files 摘要）
+    ns_root = native_sessions_dir if (native_sessions_dir and native_sessions_dir.is_dir()) else (out_dir / "native-sessions")
+    if ns_root.is_dir():
+        snapshots.update(_collect_dir_bytes(ns_root, "native-sessions"))
+    else:
+        missing_items.append({"kind": "native_sessions", "path": "native-sessions", "reason": "not_captured_at_window"})
+
     event_bytes = snapshots.get("events.jsonl") or b""
     event_lines = len(event_bytes.splitlines())
-    file_hashes = {name: hashlib.sha256(data).hexdigest() for name, data in snapshots.items()}
-    if usage_bytes is not None:
-        file_hashes["usage.json"] = hashlib.sha256(usage_bytes).hexdigest()
-    manifest = {
-        "schema_version": 1,
+    file_hashes = {name: hashlib.sha256(data).hexdigest() for name, data in sorted(snapshots.items())}
+    # 忽略仅因 worker 心跳刷新的易变租约字段，保证同一静止窗口重复 checkpoint 可复用且不覆盖
+    non_volatile_files = {k: v for k, v in file_hashes.items() if k != "state.json"}
+    window_identity = {
         "case": case_id,
         "point": point,
         "run_id": state.get("run_id"),
@@ -2902,25 +3061,51 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str) 
         "session_id": state.get("cli_session_id"),
         "turn": state.get("awaiting_turn"),
         "segment": state.get("checkpoint_stage") or point,
+        "tree_digest": tree_digest,
+        "dependencies_manifest_sha256": dependencies_manifest_sha256,
+        "requirement_system_dir": req_sys or None,
         "event_line_count": event_lines,
+        "files": non_volatile_files,
+    }
+    manifest = {
+        "schema_version": 2,
+        "case": case_id,
+        "point": point,
+        "run_id": state.get("run_id"),
+        "cli_run_id": state.get("cli_run_id"),
+        "session_id": state.get("cli_session_id"),
+        "turn": state.get("awaiting_turn"),
+        "segment": state.get("checkpoint_stage") or point,
+        "tree_digest": tree_digest,
+        "dependencies_manifest_sha256": dependencies_manifest_sha256,
+        "requirement_system_dir": req_sys or None,
+        "event_line_count": event_lines,
+        "missing_items": missing_items,
         "files": file_hashes,
+        "window_identity": window_identity,
         "workspace_root": str(REPO_ROOT),
     }
     manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     manifest_sha = hashlib.sha256(manifest_text.encode("utf-8")).hexdigest()
     if dest.exists():
-        same = (dest / "manifest.json").is_file() and (dest / "manifest.json").read_text(encoding="utf-8") == manifest_text
-        return {"ok": same, "path": str(dest), "manifest_sha256": manifest_sha, "event_line_count": event_lines,
-                **({"reused": True} if same else {"error": "检查点评审副本已存在且内容不同，未覆盖"})}
+        ok_signed, prev_manifest, why = _verify_signed_review_dir(dest)
+        if not ok_signed or prev_manifest is None:
+            return {"ok": False, "path": str(dest), "error": f"已签检查点评审包校验失败（{why}），拒绝复用或覆盖"}
+        same_window = prev_manifest.get("window_identity") == window_identity
+        prev_sha = hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest()
+        return {"ok": same_window, "path": str(dest), "manifest_sha256": prev_sha if same_window else manifest_sha,
+                "event_line_count": int(prev_manifest.get("event_line_count") or event_lines),
+                "missing_items": prev_manifest.get("missing_items") or [],
+                **({"reused": True} if same_window else {"error": "检查点评审副本已存在且同窗内容已变化，未覆盖"})}
     building = dest.with_name(dest.name + ".building")
     shutil.rmtree(_long(building), ignore_errors=True)
     try:
         building.mkdir(parents=True, exist_ok=True)
         for name, data in snapshots.items():
-            (building / name).write_bytes(data)
-        if usage_bytes is not None:
-            (building / "usage.json").write_bytes(usage_bytes)
-        (building / "manifest.json").write_text(manifest_text, encoding="utf-8")
+            target = building / Path(*name.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        (building / "manifest.json").write_bytes(manifest_text.encode("utf-8"))
         # 复核窗口期间原件未漂移（除 state.json 可能的租约心跳外，事件流与 runlog 必须静止）
         for name in ("events.jsonl", "runlog.md"):
             src = out_dir / name
@@ -2931,10 +3116,11 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str) 
     except OSError as exc:
         shutil.rmtree(_long(building), ignore_errors=True)
         return {"ok": False, "error": f"固定检查点评审包失败：{exc}"}
-    return {"ok": True, "path": str(dest), "manifest_sha256": manifest_sha, "event_line_count": event_lines}
+    return {"ok": True, "path": str(dest), "manifest_sha256": manifest_sha,
+            "event_line_count": event_lines, "missing_items": missing_items}
 
 
-def cmd_checkpoint(case_id: str, point: str) -> int:
+def cmd_checkpoint(case_id: str, point: str, *, native_sessions_dir: str | None = None) -> int:
     """把这一刻的产物与同窗只读评审证据固定成一份不可变快照 —— **评测看的是它，不是还在动的工作区**。"""
     _, out_dir, feature = _load_case(case_id)
     state = reconcile_worker_state(out_dir, read_state(out_dir))
@@ -2971,13 +3157,19 @@ def cmd_checkpoint(case_id: str, point: str) -> int:
         return 1
     extra.update(dependencies_path=deps["path"], dependencies_manifest_sha256=deps["manifest_sha256"],
                  dependencies_status=deps["status"])
-    rev = _freeze_review_bundle(out_dir, state, case_id, point)
+    ns_dir = Path(native_sessions_dir) if native_sessions_dir else None
+    rev = _freeze_review_bundle(
+        out_dir, state, case_id, point,
+        feature=feature, tree_digest=frozen["digest"],
+        dependencies_manifest_sha256=deps["manifest_sha256"],
+        native_sessions_dir=ns_dir,
+    )
     if not rev["ok"]:
         print(json.dumps({"ok": False, "case": case_id, "point": point, "path": frozen["path"], "review": rev},
                          ensure_ascii=False))
         return 1
     extra.update(review_path=rev["path"], review_manifest_sha256=rev["manifest_sha256"],
-                 event_line_count=rev["event_line_count"])
+                 event_line_count=rev["event_line_count"], review_missing_items=rev.get("missing_items") or [])
     print(json.dumps({"ok": True, "case": case_id, "point": point, "path": frozen["path"],
                       "digest": frozen["digest"], **({"reused": True} if frozen.get("reused") else {}), **extra,
                       "session": state.get("cli_session_id"), "stage": state.get("checkpoint_stage"),
@@ -3066,7 +3258,7 @@ def _freeze_dependencies(case_id: str, feature: str, tree_digest: str, dest: Pat
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(abs_path, target)
         building.mkdir(parents=True, exist_ok=True)
-        (building / "manifest.json").write_text(text, encoding="utf-8")
+        (building / "manifest.json").write_bytes(text.encode("utf-8"))
         changed = [rel for rel, (abs_path, digest) in before.items()
                    if hashlib.sha256(abs_path.read_bytes()).hexdigest() != digest]
         if changed:
@@ -3992,11 +4184,35 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
         print(json.dumps({"ok": False, "error": "这个 Case 没配 after_initial: update，没有第二段："
                                                 "检查点上只能 reply 本段的交付选择或 conclude"}, ensure_ascii=False))
         return 1
-    if not (out_dir / "checkpoints" / "initial").is_dir():
+    initial_tree = out_dir / "checkpoints" / "initial"
+    if not initial_tree.is_dir():
         print(json.dumps({"ok": False, "error": "第一段的快照还没固定：先 checkpoint --point initial。"
                                                 "没有它，第二段跑完就再也拿不到第一段的样子"},
                          ensure_ascii=False))
         return 1
+    actual_initial_digest = _tree_digest(initial_tree)
+    dep_manifest_path = out_dir / "checkpoints" / "initial.dependencies" / "manifest.json"
+    if dep_manifest_path.is_file():
+        try:
+            dep_manifest = json.loads(dep_manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            dep_manifest = {}
+        dep_tree = str(dep_manifest.get("tree_digest") or "")
+        if dep_tree and dep_tree != actual_initial_digest:
+            print(json.dumps({"ok": False, "error": "第一段固定快照与依赖清单记录的 tree_digest 不一致，拒绝续跑",
+                              "expected_digest": dep_tree, "actual_digest": actual_initial_digest}, ensure_ascii=False))
+            return 1
+    rev_dir = out_dir / "checkpoints" / "initial.review"
+    if rev_dir.is_dir():
+        ok_rev, rev_manifest, rev_why = _verify_signed_review_dir(rev_dir)
+        if not ok_rev or rev_manifest is None:
+            print(json.dumps({"ok": False, "error": f"第一段固定评审包已漂移或不完整（{rev_why}），拒绝续跑"}, ensure_ascii=False))
+            return 1
+        rev_tree = str(rev_manifest.get("tree_digest") or "")
+        if rev_tree and rev_tree != actual_initial_digest:
+            print(json.dumps({"ok": False, "error": "第一段固定快照与评审包记录的 tree_digest 不一致，拒绝续跑",
+                              "expected_digest": rev_tree, "actual_digest": actual_initial_digest}, ensure_ascii=False))
+            return 1
     # 先投材料、再排话：反了的话，模型会照着那句话去看一个还不存在的东西。全部输入写前已核完；
     # 执行中途失败不排话、不启动模型，已投与未投照实报。
     try:
@@ -4032,7 +4248,7 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
       配了 `after_initial` 的初段保活等待中；缺项或待续评审时拒绝收工并给出缺项/下一步。
     - 提前结束或放弃待续：必须显式带 `--early-end-ref <授权或外部确阻原件>`，绑定本 run/段与当前缺项。
     """
-    _, out_dir, _ = _load_case(case_id)
+    case, out_dir, feature = _load_case(case_id)
     state = reconcile_worker_state(out_dir, read_state(out_dir))
     status = state.get("status")
     if not status:
@@ -4048,34 +4264,36 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
                          ensure_ascii=False))
         return 1
     closure = state.get("closure") or {}
+    if (REPO_ROOT / FEATURES_DIR / feature).is_dir() and state.get("requested_start_phase") and state.get("requested_end_at"):
+        try:
+            closure = closure_facts(
+                feature,
+                str(state["requested_start_phase"]),
+                end_target.parse(str(state["requested_end_at"])),
+                case,
+            )
+        except Exception:  # noqa: BLE001
+            pass
     early_meta: dict | None = None
     if early_end_ref:
         early_meta, err = _validate_early_end_ref(early_end_ref)
         if err:
             print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
             return 1
-    else:
-        in_update_done = state.get("awaiting_kind") == "update_checkpoint"
-        awaiting_initial_with_next = (
-            state.get("awaiting_kind") == "initial_checkpoint"
-            and bool(state.get("awaiting_next_segment"))
-        )
-        if awaiting_initial_with_next:
-            print(json.dumps({
-                "ok": False,
-                "error": "当前处于初段检查点保活等待（有后续 update 段），正常 conclude 拒绝；请先 checkpoint/初段评审，或用 --early-end-ref 放弃续更",
-                "suggested_action": "checkpoint_and_review",
-                "run_id": state.get("run_id"),
-            }, ensure_ascii=False))
-            return 1
-        if not in_update_done and not bool(closure.get("target_closed")):
-            print(json.dumps({
-                "ok": False,
-                "error": "目标终点尚未闭环，拒绝正常 conclude；如确有用户停止授权或外部阻断，请提供 --early-end-ref 原件",
-                "target_missing": list(closure.get("target_missing") or []),
-                "run_id": state.get("run_id"),
-            }, ensure_ascii=False))
-            return 1
+    ok_conclude, conclude_err, conclude_missing = _conclude_allowed(
+        state, closure, early_end_ref=early_meta,
+    )
+    if not ok_conclude:
+        out_err = {
+            "ok": False,
+            "error": conclude_err,
+            "target_missing": conclude_missing,
+            "run_id": state.get("run_id"),
+        }
+        if state.get("awaiting_kind") == "initial_checkpoint" and bool(state.get("awaiting_next_segment")):
+            out_err["suggested_action"] = "checkpoint_and_review"
+        print(json.dumps(out_err, ensure_ascii=False))
+        return 1
     out_dir.mkdir(parents=True, exist_ok=True)
     record = {
         "reason": (reason or "").strip(),
@@ -4243,6 +4461,8 @@ def main() -> int:
     ap.add_argument("--text", default="", help="reply：以用户身份回的那句话（说人话，别抄选项 key）")
     ap.add_argument("--point", default="initial", choices=("initial", "update"),
                     help="checkpoint：固定哪一段的快照")
+    ap.add_argument("--native-sessions-dir", default=None,
+                    help="内部：checkpoint 签发前已抓取的原生会话目录，一并纳入签名 manifest")
     ap.add_argument("--deliver", action="append", default=[],
                     help="reply：随这句话把 cases/<id>/supplements/ 下的补料放进收件箱，可多次")
     ap.add_argument("--turn", default=None, help="reply：要回的那一问的 turn，与 --run-id 一起核当前等待对象")
@@ -4268,7 +4488,7 @@ def main() -> int:
     if args.command == "conclude":
         return cmd_conclude(args.case_id, args.reason, run_id=args.run_id, early_end_ref=args.early_end_ref)
     if args.command == "checkpoint":
-        return cmd_checkpoint(args.case_id, args.point)
+        return cmd_checkpoint(args.case_id, args.point, native_sessions_dir=args.native_sessions_dir)
     if args.command == "resume-update":
         return cmd_resume_update(args.case_id, args.text, args.deliver, args.review_feedback_file)
     return cmd_stop(args.case_id, args.force, run_id=args.run_id, early_end_ref=args.early_end_ref)

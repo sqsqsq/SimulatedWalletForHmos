@@ -1812,14 +1812,19 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
         }
     if state.get("closure") is not None:
         record["closure"] = state.get("closure")
-    # 实时与终态共用同一只读隔离归因（S11/R3）：含 DSH read_image 与子会话
+    # 实时与终态共用同一只读隔离归因（S11/R3）：先刷新活动 run 的原生会话，再扫描父会话、DSH read_image 与子会话
     run_dir_text = str(state.get("run_dir") or "").strip()
     if run_dir_text:
-        ev_file = Path(run_dir_text) / "events.jsonl"
+        run_dir_path = Path(run_dir_text)
+        ev_file = run_dir_path / "events.jsonl"
         if ev_file.is_file():
             try:
+                _refresh_live_native_sessions(run_dir_path, record)
+            except Exception as exc:  # noqa: BLE001
+                record["live_native_capture_error"] = str(exc)
+            try:
                 import measure_run  # noqa: PLC0415
-                iso = measure_run.scan_events_isolation(ev_file, Path(run_dir_text))
+                iso = measure_run.scan_events_isolation(ev_file, run_dir_path)
                 record["isolation"] = {
                     "contaminated": bool(iso.get("contaminated")),
                     "contaminated_segments": list(iso.get("contaminated_segments") or []),
@@ -4013,25 +4018,74 @@ def command_retry(suite_id: str, case_id: str, reason: str) -> int:
     return 0
 
 
+def _verify_checkpoint_review_integrity(review_dir: Path, expected_manifest_sha: str, expected_tree_digest: str) -> str | None:
+    """校验已签检查点评审包：manifest 摘要、tree_digest 及 files 清单中每份文件字节都须与签发时一致。"""
+    mpath = review_dir / "manifest.json"
+    if not mpath.is_file():
+        return "检查点评审包缺少 manifest.json"
+    raw = mpath.read_bytes()
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if expected_manifest_sha and actual_sha != expected_manifest_sha:
+        return f"检查点评审包 manifest 摘要不一致（记录 {expected_manifest_sha[:12]}，实际 {actual_sha[:12]}）"
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        return f"检查点评审包 manifest 不可解析（{exc}）"
+    rec_tree = str(manifest.get("tree_digest") or "")
+    if expected_tree_digest and rec_tree and rec_tree != expected_tree_digest:
+        return f"检查点评审包记录的 tree_digest（{rec_tree[:12]}）与固定树（{expected_tree_digest[:12]}）不一致"
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        return "检查点评审包 manifest 缺少 files 摘要表"
+    for rel, want in files.items():
+        fp = review_dir / Path(*str(rel).split("/"))
+        if not fp.is_file():
+            return f"检查点评审包缺失已签文件：{rel}"
+        got = hashlib.sha256(fp.read_bytes()).hexdigest()
+        if got != str(want):
+            return f"检查点评审包已签文件被篡改：{rel}"
+    return None
+
+
 def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
-    """把某一段的产物与同窗只读评审证据固定成不可变快照。**worker 必须正停着**，判据在 Case 侧。"""
+    """把某一段的产物与同窗只读评审证据固定成不可变快照。**worker 必须正停着**，判据在 Case 侧。
+
+    原生会话在签发 checkpoint 前抓取到临时目录并交给 `run_case.py checkpoint` 一并纳入签名 manifest；
+    重复调用不覆盖已签包内的原生会话副本。"""
     path, suite = load_suite(suite_id)
     if case_id not in suite["case_states"]:
         raise SystemExit(f"[multi] Case 不在 suite 中: {case_id}")
     record = refresh_record(suite["case_states"][case_id])
-    returncode, payload, stdout, stderr = invoke_case(
-        case_id, "checkpoint", "--point", point, suite=suite)
+    state = run_pointer_state(case_id, record.get("run_id")) or {}
+    run_dir = Path(str(state.get("run_dir") or "")) if state.get("run_dir") else None
+    existing_review = (run_dir / "checkpoints" / f"{point}.review") if run_dir else None
+    native_meta: dict[str, Any] | None = None
+    stage_ns_dir: Path | None = None
+    extra_args: list[str] = []
+    if existing_review is None or not existing_review.exists():
+        if run_dir is not None:
+            stage_ns_dir = run_dir / "checkpoints" / f".{point}.native-stage-{os.getpid()}"
+            shutil.rmtree(_long(stage_ns_dir), ignore_errors=True)
+            try:
+                native_meta = capture_native_sessions(suite, record, dest_root=stage_ns_dir)
+                if stage_ns_dir.is_dir():
+                    extra_args = ["--native-sessions-dir", str(stage_ns_dir)]
+            except Exception as exc:  # noqa: BLE001
+                native_meta = {"status": "capture_failed", "error": str(exc)}
+    else:
+        prior_ns = ((record.get("checkpoints") or {}).get(point) or {}).get("review", {}).get("native_sessions")
+        native_meta = prior_ns if isinstance(prior_ns, dict) else {"status": "reused_existing_review"}
+    try:
+        returncode, payload, stdout, stderr = invoke_case(
+            case_id, "checkpoint", "--point", point, *extra_args, suite=suite)
+    finally:
+        if stage_ns_dir is not None:
+            shutil.rmtree(_long(stage_ns_dir), ignore_errors=True)
     if returncode == 0 and isinstance(payload, dict):
         review_path = payload.get("review_path")
         iso_summary = None
-        native_meta = None
         if review_path:
             rp = Path(str(review_path))
-            if rp.is_dir():
-                try:
-                    native_meta = capture_native_sessions(suite, record, dest_root=rp / "native-sessions")
-                except Exception:  # noqa: BLE001
-                    native_meta = None
             ev_path = rp / "events.jsonl"
             if ev_path.is_file():
                 try:
@@ -4041,9 +4095,10 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
                         "contaminated": bool(iso.get("contaminated")),
                         "contaminated_segments": list(iso.get("contaminated_segments") or []),
                         "confirmed_count": len(iso.get("confirmed_findings") or []),
+                        "pending_host_check_count": len(iso.get("pending_host_check") or []),
                     }
-                except Exception:  # noqa: BLE001
-                    iso_summary = None
+                except Exception as exc:  # noqa: BLE001
+                    iso_summary = {"error": str(exc)}
         record.setdefault("checkpoints", {})[point] = {
             "path": payload.get("path"), "digest": payload.get("digest"),
             "session": payload.get("session"), "run_id": payload.get("run_id") or record.get("run_id"),
@@ -4054,6 +4109,7 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
             "review": {"path": review_path,
                        "manifest_sha256": payload.get("review_manifest_sha256"),
                        "event_line_count": payload.get("event_line_count"),
+                       "missing_items": payload.get("review_missing_items") or [],
                        "native_sessions": native_meta,
                        "isolation": iso_summary},
             "usage": snapshot_usage(suite, record, point)}
@@ -4067,12 +4123,22 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     return returncode
 
 
+def _checkpoint_tree_digest(root: Path) -> str:
+    """与 `run_case._tree_digest` 完全同口径的检查点目录摘要（16 位 hex）。"""
+    parts = []
+    base = _long(root)
+    for f in sorted(base.rglob("*")):
+        if not f.is_file() or f.is_symlink():
+            continue
+        parts.append(f"{f.relative_to(base).as_posix()}:{hashlib.sha256(f.read_bytes()).hexdigest()}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
 def command_promote_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     """把**固定下来的那一份**回流到维护仓 doc/features：第一段按原编号，第二段另名 `<编号>-update`。
 
-    回流的是快照不是工作区：工作区还在跑第二段，拿它回流等于把两段混成一份。
-    目的地已经有内容不同的东西时不覆盖，两边都留着并报冲突——这条复用 finalize 的口径。
-    第一段回流成功之后才允许续跑第二段（Case 侧 `resume-update` 自己也查快照在不在）。
+    回流前严格校验固定树摘要、依赖清单（含 `tree_digest`）与已签评审包（若已记录）均与检查点一致；
+    任一项漂移都拒绝回流，防止初段签过的对象与真正回流的对象不一致。
     """
     path, suite = load_suite(suite_id)
     if case_id not in suite["case_states"]:
@@ -4083,11 +4149,32 @@ def command_promote_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     if not saved or not Path(saved).is_dir():
         raise SystemExit(f"[multi] {case_id} 的 {point} 快照还没固定，先 checkpoint")
     source = Path(saved)
+    expected_digest = str(fixed.get("digest") or "").strip()
+    if not expected_digest:
+        raise SystemExit(f"[multi] {case_id} 的 {point} 检查点缺少固定正文树摘要，拒绝回流")
+    actual_digest = _tree_digest(source) if len(expected_digest) == 64 else _checkpoint_tree_digest(source)
+    if actual_digest != expected_digest:
+        raise SystemExit(
+            f"[multi] {case_id} 的 {point} 快照正文树已漂移（检查点登记 {expected_digest[:12]}，当前 {actual_digest[:12]}）——拒绝回流，请重新核查并固定")
     deps = fixed.get("dependencies") or {}
     manifest = Path(str(deps.get("path") or "")) / "manifest.json"
     if not deps.get("path") or not manifest.is_file() \
             or hashlib.sha256(manifest.read_bytes()).hexdigest() != deps.get("manifest_sha256"):
         raise SystemExit(f"[multi] {case_id} 的 {point} 依赖清单不在或与检查点记的不是同一份——重新 checkpoint 固定这一组")
+    try:
+        dep_data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"[multi] {case_id} 的 {point} 依赖清单不可解析（{exc}），拒绝回流")
+    dep_tree = str(dep_data.get("tree_digest") or "").strip()
+    if dep_tree and dep_tree != expected_digest:
+        raise SystemExit(
+            f"[multi] {case_id} 的 {point} 依赖清单记录的 tree_digest（{dep_tree[:12]}）与检查点摘要（{expected_digest[:12]}）不一致，拒绝回流")
+    rev = fixed.get("review") or {}
+    if rev.get("path"):
+        rev_err = _verify_checkpoint_review_integrity(
+            Path(str(rev["path"])), str(rev.get("manifest_sha256") or ""), expected_digest)
+        if rev_err:
+            raise SystemExit(f"[multi] {case_id} 的 {point} 评审包校验失败：{rev_err}——拒绝回流")
     if is_archive_name(str(record["feature"])):
         raise SystemExit(f"[multi] {case_id} 的需求编号与归档目录 doc/features/archive 同名，拒绝回流")
     # 蓝图与需求同根：需求目录的快照里已经带着它
@@ -4400,21 +4487,21 @@ def _copy_session(source: Path, destination: Path) -> dict[str, Any]:
             "sha256": hashlib.sha256(target.read_bytes()).hexdigest(), "size": target.stat().st_size}
 
 
-def capture_native_sessions(suite: dict[str, Any], record: dict[str, Any], *,
-                            dest_root: Path | None = None) -> dict[str, Any]:
-    """把这次 run 的 dsh 原生会话原件留到 `<run>/native-sessions/<session-id>/`（或检查点评审包的 `native-sessions/`），供维护复核核对原样性与子级工具。
+def _refresh_live_native_sessions(run_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """实时 poll/refresh 时将活动 run 对应的 DSH 父子原生会话同步到 `<run>/native-sessions/`，
+    让实时只读隔离扫描与检查点/终态读取同一份子会话证据。"""
+    workspace = str(record.get("workspace") or "").strip()
+    if not workspace:
+        return {"status": "no_workspace"}
+    ids = sorted({str(rj["session_id"]) for rj in (read_json(p) for p in run_dir.glob("cli-runtime/*/run.json"))
+                  if isinstance(rj, dict) and rj.get("cli") == "dsh" and rj.get("session_id")})
+    if not ids:
+        return {"status": "no_dsh_session"}
+    return _capture_native_sessions_into(run_dir, Path(workspace), run_dir / "native-sessions")
 
-    只按本 run 的 runtime 记录里的 session_id 找 `$DSH_HOME/sessions/*/<id>/`，恰好一个候选才取；
-    先复制原字节、记源路径与摘要，再解析副本，核头部 id 与 cwd；子会话只认父会话 `subagent/catalog`
-    里登记的 childId，并核它的头部 id 与 parentSession。缺失、多候选、复制失败、解不出、身份不符都如实列进
-    `not_captured` 或该会话的 `problems`，任一项都让整体 incomplete——拷到了文件不等于取得了本次可信的原件。
-    父会话头部不是本 run 的，它的 catalog 不当子级来源；已复制的原字节与摘要都留着。不按目录时间猜，不生成业务报告。
-    """
-    state = run_pointer_state(str(record["case"]), record.get("run_id")) or {}
-    run_dir = Path(str(state.get("run_dir") or Path(str(suite["bundle_root"])) / "cases"
-                       / str(record["case"]) / str(record.get("run_id") or "no-run")))
-    target_root = dest_root or (run_dir / "native-sessions")
-    workspace = str(Path(str(record.get("workspace") or "")).resolve()).lower()
+
+def _capture_native_sessions_into(run_dir: Path, workspace_path: Path, target_root: Path) -> dict[str, Any]:
+    workspace = str(workspace_path.resolve()).lower()
     home = Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh") / "sessions"
     ids = sorted({str(rj["session_id"]) for rj in (read_json(p) for p in run_dir.glob("cli-runtime/*/run.json"))
                   if isinstance(rj, dict) and rj.get("cli") == "dsh" and rj.get("session_id")})
@@ -4425,7 +4512,7 @@ def capture_native_sessions(suite: dict[str, Any], record: dict[str, Any], *,
 
     def take(session_id: str, folder: Path) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """找到唯一候选、复制原字节并解析副本；做不到就记未取得。"""
-        found = sorted(home.glob(f"*/{session_id}/session.v4.jsonl.zstd"))
+        found = sorted(home.glob(f"*/{session_id}/session.v4.jsonl.zstd")) if home.is_dir() else []
         if len(found) != 1:
             missed(session_id, f"候选 {len(found)} 个")
             return None
@@ -4478,6 +4565,16 @@ def capture_native_sessions(suite: dict[str, Any], record: dict[str, Any], *,
         except OSError as exc:
             out.update(status="incomplete", manifest_error=str(exc))
     return out
+
+
+def capture_native_sessions(suite: dict[str, Any], record: dict[str, Any], *,
+                            dest_root: Path | None = None) -> dict[str, Any]:
+    """把这次 run 的 dsh 原生会话原件留到 `<run>/native-sessions/<session-id>/`（或检查点评审包的 `native-sessions/`），供维护复核核对原样性与子级工具。"""
+    state = run_pointer_state(str(record["case"]), record.get("run_id")) or {}
+    run_dir = Path(str(state.get("run_dir") or Path(str(suite["bundle_root"])) / "cases"
+                       / str(record["case"]) / str(record.get("run_id") or "no-run")))
+    target_root = dest_root or (run_dir / "native-sessions")
+    return _capture_native_sessions_into(run_dir, Path(str(record.get("workspace") or "")), target_root)
 
 
 #: 允许在具备明确授权原件时回灌源码到 demo 的终点集合（Story/Blueprint/Spec/Plan 均无源码写回权）
