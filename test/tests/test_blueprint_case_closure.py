@@ -48,9 +48,9 @@ SUBMITTED = {"kind": "story", "delivery": "submitted"}
 
 
 def observe(root: Path, end_at: dict, *, feature: str = "REQ-DESIGN", blueprint: str | None = BLUEPRINT,
-            story_build: str = STORY_BUILD, system_dir: Path | None = None) -> dict:
+            story_build: str = STORY_BUILD, system_dir: Path | None = None, start_phase: str = "story") -> dict:
     return end_target.observe(root, "doc/features", feature, end_at, case={"blueprint_id": blueprint} if blueprint else None,
-                              story_build=story_build, system_dir=system_dir)
+                              story_build=story_build, start_phase=start_phase, system_dir=system_dir)
 
 
 #: 原生收口时写阶段物证清单的同一对函数：按本阶段的原生输入与产出落哈希（包括 summary）
@@ -115,7 +115,7 @@ class DesignEndpointsOnTheRealBlueprint(unittest.TestCase):
         self.assertTrue(unit["feature_id"].startswith("cu-"))
 
     def test_a_phase_end_before_freezing_names_the_scope(self) -> None:
-        facts = observe(self.root, {"kind": "phase", "phase": "plan"})
+        facts = observe(self.root, {"kind": "phase", "phase": "plan"}, start_phase="spec")
         self.assertFalse(facts["reached"])
         self.assertEqual([f"施工单位 {UNIT} 的执行范围还没冻结"], facts["missing"])
 
@@ -204,7 +204,7 @@ class ThePhaseEndAfterFreezing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"MAISON_GOAL_RUN_ID": "foreign-cu-run-id"}):
             isolated = observe(self.root, {"kind": "phase", "phase": "spec"})
         self.assertTrue(isolated["reached"], "普通无 run 冻结工程不应被全局 MAISON_GOAL_RUN_ID 污染")
-        plan = observe(self.root, {"kind": "phase", "phase": "plan"})
+        plan = observe(self.root, {"kind": "phase", "phase": "plan"}, start_phase="spec")
         self.assertFalse(plan["reached"])
         self.assertEqual("executed", plan["units"][0]["phases"]["plan"]["native"]["kind"])
 
@@ -393,7 +393,7 @@ class TheRequestChainFromANewlyAcceptedUnit(unittest.TestCase):
         spec = observe(self.root, {"kind": "phase", "phase": "spec"}, feature=BLUEPRINT)
         self.assertTrue(spec["reached"], spec["missing"])
         self.assertEqual("reused", spec["units"][0]["phases"]["spec"]["state"])
-        plan = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT)
+        plan = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
         self.assertFalse(plan["reached"])
         self.assertIn("plan 还没正式收口", plan["missing"][0])
 
@@ -764,7 +764,7 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
     def test_the_receipt_closes_and_the_observer_reaches_the_plan(self) -> None:
         self.assertEqual(0, self.receipt.returncode, self.receipt.stdout[-1500:])
         self.assertEqual(("closed", "phase_closed_wait_user"), (self.after["closure_status"], self.after["next_action"]))
-        facts = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT)
+        facts = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
         self.assertTrue(facts["reached"], facts["missing"])
 
     def test_the_formal_harness_runs_leave_usage_alone(self) -> None:
@@ -1421,7 +1421,7 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
         # 1) 不带 MAISON_GOAL_RUN_ID：逐 CU 读当前转交权威，Spec reused、Plan closed/fresh
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("MAISON_GOAL_RUN_ID", None)
-            facts = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT)
+            facts = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
         self.assertTrue(facts["reached"], facts["missing"])
         phases = facts["units"][0]["phases"]
         self.assertEqual("reused", phases["spec"]["state"])
@@ -1437,7 +1437,7 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
                                 ("移走人读投影", lambda p: p.unlink())):
                 with self.subTest(tag):
                     action(receipt_md)
-                    got = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT)
+                    got = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
                     self.assertTrue(got["reached"], f"{tag} 不应使已正式收口的 Plan 变未到达：{got['missing']}")
                     self.assertEqual(("reused", "closed", "fresh"),
                                      (got["units"][0]["phases"]["spec"]["state"],
@@ -1449,7 +1449,7 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
 
         # 2) 全局 MAISON_GOAL_RUN_ID 指向其他 CU 的 run 时，不覆盖本 CU 自身转交权威
         with mock.patch.dict(os.environ, {"MAISON_GOAL_RUN_ID": "other-cu-run-999"}):
-            isolated = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT)
+            isolated = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
         self.assertTrue(isolated["reached"], isolated["missing"])
 
         # 3) 反例：旧 summary / 错 run_id 串用 / 正式收口失败 → 生产 end_target.observe 拒绝到达
@@ -1466,7 +1466,7 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
                     doc = json.loads(kept_summ.decode("utf-8"))
                     mutate(doc)
                     summ_path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-                    bad = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT)
+                    bad = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
                     self.assertFalse(bad["reached"], f"{tag} 被误判到达")
         finally:
             summ_path.write_bytes(kept_summ)
@@ -1478,12 +1478,12 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
         kept_manifest = manifest_path.read_bytes()
         try:
             facts_md_path.write_bytes(kept_facts_md + b"\n- mutated after closure\n")
-            stale = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT)
+            stale = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
             self.assertFalse(stale["reached"], "阶段产物变化后物证应过期")
             self.assertTrue(any("不再新鲜" in m for m in stale["missing"]), stale["missing"])
             facts_md_path.write_bytes(kept_facts_md)
             manifest_path.unlink()
-            missing_m = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT)
+            missing_m = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
             self.assertFalse(missing_m["reached"], "正式物证清单缺失后不应判到达")
             self.assertTrue(any("不再新鲜" in m for m in missing_m["missing"]), missing_m["missing"])
         finally:
@@ -1497,7 +1497,7 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
             doc = json.loads(kept_scope.decode("utf-8"))
             doc["transfers"][-1]["run_id"] = "20990101T000000Z-missing"
             scope_path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-            bad = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT)
+            bad = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
             self.assertFalse(bad["reached"])
             self.assertTrue(any("执行范围读不出" in m for m in bad["missing"]), bad["missing"])
         finally:
@@ -1519,6 +1519,246 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
         self.assertTrue(got["bindings"]["valid"]["ok"])
         for neg in ("obsolete_pre_revision_acceptance", "foreign_provider", "unrelated_file"):
             self.assertFalse(got["bindings"][neg]["ok"], f"原生未拒绝绑定反例 {neg}: {got['bindings'][neg]}")
+
+
+class TheStoryToPlanTargetAggregatesPlanAndStory(unittest.TestCase):
+    """2.0.8 S06/R1：Story 起手到可交开发 Plan（start_phase=story + end_at=phase:plan）的同一聚合终点。
+
+    在原生接受的新施工单位上显式请求 `--requested-results plan.md`，经正式 harness、测试替身报告与
+    `check-receipt.ts` 收口，核对：
+    1) 正例：Plan 在执行链、requested_results 含 plan.md、plan/plan.md 非空、原生已签 verifier PASS、
+       Spec 合法复用且当前 Story 交付门通过 → reached=True；
+    2) 反例：只冻结 Spec（plan 不在执行链）、多 CU 仅一项 Plan 未关闭、Plan 当前但 Story 交付门失效、
+       plan/plan.md 缺失、已签 verifier 报告 subject 篡改 → 全部 reached=False 且点名缺项；
+    3) 对照：直接从 Framework spec 起手且未请求 plan.md 的泛用请求仍走原分支并可到达。
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory()
+        root = cls.root = Path(cls._tmp.name) / "p"
+        shared_state.copy_tree(_pre_accepted_plan_tree(), root)
+        private_harness_state(root)
+        blueprint = root / "doc" / "features" / BLUEPRINT
+        unit = cls.unit = blueprint / UNIT
+        scope = native_cli(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                           "--feature", CU, "--prepare-scope", "--completion-target", "request",
+                           "--requested-results", "可交开发的实现方案", "--requested-results", "plan.md",
+                           "--requested-phases", "spec,plan", "--requirement-file", REQUIREMENT)
+        assert scope.returncode == 0, scope.stdout[-1200:] + scope.stderr[-600:]
+        prepared = native_cli(root, "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", "plan",
+                              "--project-root", str(root), "--framework-root", str(root / "framework"))
+        assert prepared.returncode == 0, prepared.stdout[-1200:] + prepared.stderr[-600:]
+        (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
+        # 先跑一次 harness 冻结范围，再写本阶段产物（含 plan/plan.md）
+        native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
+        APlanClosesThroughTheNativeRequest.author(root, unit)
+        cls.write_plan_md(unit)
+        cls.harness = native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
+        summ = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+        assert summ.get("verifier_request"), cls.harness.stdout[-2500:] + cls.harness.stderr[-800:]
+        request = json.loads((root / summ["verifier_request"]).read_text(encoding="utf-8"))
+        prompt = (root / request["prompt_path"]).read_text(encoding="utf-8")
+        cls.reply = APlanClosesThroughTheNativeRequest.stand_in(prompt, request["subject_id"])
+        cls.report_path = root / summ["verifier_report"]
+        cls.report_path.write_text(cls.reply, encoding="utf-8")
+        cls.receipt = native_cli(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", CU, "--phase", "plan")
+        assert cls.receipt.returncode == 0, cls.receipt.stdout[-1500:] + cls.receipt.stderr[-600:]
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    @staticmethod
+    def write_plan_md(unit: Path) -> None:
+        cu = yaml.safe_load((unit / "change-unit.yaml").read_text(encoding="utf-8"))
+        pred_ids = [str(p.get("predicate_id")) for p in (cu.get("target_predicates") or []) if p.get("predicate_id")]
+        ac_ref = pred_ids[0] if pred_ids else "无"
+        plan_dir = unit / "plan"
+        plan_dir.mkdir(parents=True, exist_ok=True)
+        (plan_dir / "plan.md").write_text(
+            "# 首页余额刷新实现方案\n\n"
+            "## 1. Scope 声明与继承\n\n"
+            "```yaml\n"
+            "in_scope_modules:\n"
+            "  - WalletMain\n"
+            "out_of_scope_modules: []\n"
+            "rationale: 仅在 WalletMain 内部承接返回首页余额刷新\n"
+            "```\n\n"
+            "### 架构影响声明 (architecture_impact)\n\n"
+            "```yaml\n"
+            "impact: none\n"
+            "summary: 仅在 WalletMain 内部刷新首页余额，不新增跨层边界\n"
+            "```\n\n"
+            "| 模块 | 所属层 | 格式 | 变更类型 |\n"
+            "|---|---|---|---|\n"
+            "| WalletMain | 02-Feature | HSP | 修改 |\n\n"
+            "## 2. 模块架构图\n\n"
+            "```mermaid\n"
+            "flowchart LR\n"
+            "  HomePage --> HomeRepository\n"
+            "  HomeRepository --> CardRepository\n"
+            "```\n\n"
+            "## 3. 目录/文件结构规划\n\n"
+            "### WalletMain\n\n"
+            "```text\n"
+            "02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets\n"
+            "```\n\n"
+            "## 4. 数据模型定义\n\n"
+            "```ts\n"
+            "export interface BalanceRefreshResult {\n"
+            "  balanceCents: number;\n"
+            "  updatedAt: string;\n"
+            "}\n"
+            "```\n\n"
+            "## 5. 页面组件树\n\n"
+            "### HomePage\n\n"
+            "```text\n"
+            "HomePage\n"
+            "  └── BalanceCard\n"
+            "```\n\n"
+            "## 6. 状态管理方案\n\n"
+            "- 使用 `HomeCardState` 保存最近一次成功余额与刷新状态，失败时保留上次值。\n\n"
+            "## 7. 服务层接口定义\n\n"
+            "```ts\n"
+            "export interface IHomeRepository {\n"
+            "  refreshBalance(cardId: string): Promise<BalanceRefreshResult>;\n"
+            "}\n"
+            "```\n\n"
+            "## 8. 路由/导航设计\n\n"
+            "- 无新增页面路由，复用首页返回生命周期触发刷新。\n\n"
+            "## 9. spec 功能映射表\n\n"
+            "| 功能名称 | 优先级 | 实现模块 | 关键文件 | spec 编号 |\n"
+            "|---|---|---|---|---|\n"
+            f"| 返回首页余额刷新 | P0 | WalletMain | HomeRepository.ets | {ac_ref} |\n\n"
+            "## 10. 宿主扩展（可选）\n\n"
+            "### 规约\n\n"
+            "- 在 `HomeRepository.refreshBalance` 落实观测与脱敏要求，日志仅输出脱敏摘要。\n\n"
+            "### 设计模式\n\n"
+            "- 按本单位承接角色在 `HomeRepository.refreshBalance` 与 `HomeCardState` 组织刷新流程。\n\n"
+            "### 埋点\n\n"
+            "| 统计点 | 责任方法 | 结果分支 | 验收编号 |\n"
+            "|---|---|---|---|\n"
+            f"| 余额刷新 / 保存结果 | `HomeRepository.refreshBalance` | 成功/失败脱敏上报，上报异常不阻断主流程 | {ac_ref} |\n",
+            encoding="utf-8",
+        )
+
+    def test_story_to_plan_positive_and_story_or_plan_negatives(self) -> None:
+        # 1) Story 交付门通过 + Plan 完整收口 → reached=True
+        with mock.patch.object(end_target, "story_delivery", return_value=(True, [])):
+            ok = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="story")
+        self.assertTrue(ok["reached"], ok["missing"])
+        self.assertTrue(ok.get("story_plan_target"))
+        self.assertEqual({"ok": True, "kind": "local", "missing": []}, ok.get("delivery"))
+        self.assertEqual("reused", ok["units"][0]["phases"]["spec"]["state"])
+        self.assertEqual("closed", ok["units"][0]["phases"]["plan"]["state"])
+        self.assertTrue(ok["units"][0]["phases"]["plan"]["native"]["verifier"]["ok"])
+        self.assertTrue(ok["units"][0]["phases"]["plan"]["native"]["artifact"]["non_empty"])
+
+        # 2) 反例：Plan 全部当前，但 Story 交付门失效（如登记后改坏 Story）→ reached=False
+        with mock.patch.object(end_target, "story_delivery", return_value=(False, ["AR/story.md 登记后已修改，未重新审查"])):
+            stale_story = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="story")
+        self.assertFalse(stale_story["reached"])
+        self.assertFalse(stale_story["delivery"]["ok"])
+        self.assertTrue(any("当前 Story 交付门未通过" in m and "未重新审查" in m for m in stale_story["missing"]),
+                        stale_story["missing"])
+
+        # 3) 反例：删掉 plan/plan.md → 报缺 Plan 正文
+        plan_md = self.unit / "plan" / "plan.md"
+        kept_plan = plan_md.read_bytes()
+        try:
+            plan_md.unlink()
+            no_plan_md = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="story")
+            with mock.patch.object(end_target, "story_delivery", return_value=(True, [])):
+                no_plan_md = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="story")
+            self.assertFalse(no_plan_md["reached"])
+            self.assertTrue(any("plan.md" in m and "缺失或为空" in m for m in no_plan_md["missing"]), no_plan_md["missing"])
+        finally:
+            plan_md.write_bytes(kept_plan)
+
+        # 4) 反例：篡改已签 verifier 报告的 subject_id → 原生 loadVerifierEvidenceForSubject 拒绝
+        kept_report = self.report_path.read_bytes()
+        try:
+            self.report_path.write_text(
+                kept_report.decode("utf-8").replace("verifier_subject_id: ", "verifier_subject_id: tampered-"),
+                encoding="utf-8",
+            )
+            with mock.patch.object(end_target, "story_delivery", return_value=(True, [])):
+                bad_ver = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="story")
+            self.assertFalse(bad_ver["reached"])
+            self.assertFalse(bad_ver["units"][0]["phases"]["plan"]["native"]["verifier"]["ok"])
+        finally:
+            self.report_path.write_bytes(kept_report)
+
+    def test_spec_only_frozen_and_multi_cu_short_are_rejected_for_story_to_plan(self) -> None:
+        # 1) 只请求 Spec 后冻结（plan 不在 phase_chain，requested_results 无 plan.md）→ 绝不假绿
+        spec_only_native = {
+            "blueprint": {"status": "ok", "admitted": True, "projection": "valid", "issues": []},
+            "problems": [],
+            "units": [{
+                "change_unit_id": "u1", "feature_id": "cu-u1", "feature_path": "doc/features/bp/u1",
+                "design": {"verdict": "constructable", "issues": []},
+                "scope": {"status": "frozen", "source": "feature", "phase_chain": [], "requested_results": ["只要 spec"]},
+                "phases": {
+                    "spec": {"kind": "satisfied", "obligations": ["acceptance-context:candidate"], "unsatisfied": [], "issues": []},
+                    "plan": {"kind": "not_in_scope", "artifact": {"name": "plan.md", "path": "doc/features/bp/u1/plan/plan.md",
+                                                                  "exists": False, "non_empty": False}},
+                },
+            }],
+        }
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
+                mock.patch.object(end_target, "observe_native", return_value=spec_only_native):
+            bad = end_target.observe(Path(tmp), "doc/features", "REQ", {"kind": "phase", "phase": "plan"},
+                                     case={"blueprint_id": "bp"}, story_build=STORY_BUILD, start_phase="story")
+        self.assertFalse(bad["reached"])
+        self.assertTrue(any("不在冻结执行链" in m for m in bad["missing"]), bad["missing"])
+        self.assertTrue(any("requested_results 未包含 plan.md" in m for m in bad["missing"]), bad["missing"])
+        # 对照：直接从 Framework spec 起手的泛用请求（无 plan 义务）仍按原分支判到达
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(end_target, "observe_native", return_value=spec_only_native):
+            generic = end_target.observe(Path(tmp), "doc/features", "REQ", {"kind": "phase", "phase": "plan"},
+                                         case={"blueprint_id": "bp"}, story_build=STORY_BUILD, start_phase="spec")
+        self.assertTrue(generic["reached"], generic["missing"])
+
+        # 2) 多 CU 仅一项 Plan 未关闭 → 整单未达，点名缺口 CU
+        multi_cu_native = {
+            "blueprint": {"status": "ok", "admitted": True, "projection": "valid", "issues": []},
+            "problems": [],
+            "units": [
+                {
+                    "change_unit_id": "u-done", "feature_id": "cu-done", "feature_path": "doc/features/bp/u-done",
+                    "design": {"verdict": "constructable", "issues": []},
+                    "scope": {"status": "frozen", "source": "feature", "phase_chain": ["plan"], "requested_results": ["plan.md"]},
+                    "phases": {
+                        "spec": {"kind": "satisfied", "obligations": ["a"], "unsatisfied": [], "issues": []},
+                        "plan": {"kind": "executed", "completion": {"summary": True, "closure": True, "verdict": "PASS", "missing": []},
+                                 "artifact": {"name": "plan.md", "path": "doc/features/bp/u-done/plan/plan.md", "exists": True, "non_empty": True},
+                                 "verifier": {"ok": True, "subject_id": "sub1", "verdict": "PASS", "blocker_count": 0},
+                                 "freshness": {"verdict": "fresh", "changed_paths": []}},
+                    },
+                },
+                {
+                    "change_unit_id": "u-open", "feature_id": "cu-open", "feature_path": "doc/features/bp/u-open",
+                    "design": {"verdict": "constructable", "issues": []},
+                    "scope": {"status": "frozen", "source": "feature", "phase_chain": ["plan"], "requested_results": ["plan.md"]},
+                    "phases": {
+                        "spec": {"kind": "satisfied", "obligations": ["a"], "unsatisfied": [], "issues": []},
+                        "plan": {"kind": "executed", "completion": {"summary": True, "closure": False, "verdict": "PASS", "missing": ["closure_status"]},
+                                 "artifact": {"name": "plan.md", "path": "doc/features/bp/u-open/plan/plan.md", "exists": True, "non_empty": True},
+                                 "verifier": {"ok": False, "code": "report_missing", "message": "report missing"}},
+                    },
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
+                mock.patch.object(end_target, "observe_native", return_value=multi_cu_native):
+            short = end_target.observe(Path(tmp), "doc/features", "REQ", {"kind": "phase", "phase": "plan"},
+                                       case={"blueprint_id": "bp"}, story_build=STORY_BUILD, start_phase="story")
+        self.assertFalse(short["reached"])
+        self.assertEqual(("u-open", "plan"), end_target.first_open(short))
+        self.assertTrue(any("施工单位 u-open" in m for m in short["missing"]), short["missing"])
 
 
 if __name__ == "__main__":

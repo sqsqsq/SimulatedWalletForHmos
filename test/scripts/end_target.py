@@ -87,11 +87,18 @@ def responsible_phases(end_at: dict, start_phase: str = "story") -> tuple[str, .
     return PHASES[start:end]
 
 
-def observe_native(root: Path, blueprint: str, phases: tuple[str, ...], settle: bool = False) -> dict:
+def is_story_to_plan(end_at: dict, start_phase: str = "story") -> bool:
+    """是否是从 Story 起手、授权到可交开发 Plan 的组合终点。"""
+    return start_phase == "story" and end_at.get("kind") == "phase" and end_at.get("phase") == "plan"
+
+
+def observe_native(root: Path, blueprint: str, phases: tuple[str, ...], settle: bool = False,
+                   *, story_plan: bool = False) -> dict:
     """蓝图、活动施工单位与各阶段的原生事实（只读）。`settle` 时另核执行过的阶段物证仍新鲜（认定到达用，较重）。
     起不来时如实报，不伪造「没有施工单位」。"""
     proc = subprocess.run(["node", str(HERE / "observe_target.mjs"), str(root), blueprint, ",".join(phases),
-                           *(["--settle"] if settle else [])],
+                           *(["--settle"] if settle else []),
+                           *(["--story-plan"] if story_plan else [])],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     if proc.returncode != 0:
         return {"blueprint_id": blueprint, "blueprint": None, "units": [],
@@ -240,6 +247,44 @@ def phase_state(phase: str, native: dict) -> tuple[str, list[str]]:
     return "open", [f"{phase} 没有原生事实（{kind or '未知'}）"]
 
 
+def unit_phase_state(phase: str, unit: dict, *, story_plan: bool = False) -> tuple[str, list[str]]:
+    """逐施工单位逐阶段判据：泛用阶段请求走原 `phase_state`；Story 起手到可交开发 Plan 时，
+    要求 spec 正式关闭或合法复用/明确不适用，且 plan 必须位于冻结执行链、请求了 plan.md、正文存在非空、
+    原生已签 verifier 证据通过并收口。"""
+    native_phase = (unit.get("phases") or {}).get(phase) or {}
+    state, why = phase_state(phase, native_phase)
+    if not story_plan:
+        return state, why
+    if phase == "spec":
+        if state == "not_in_scope":
+            return "open", ["spec 不在冻结执行链，且没有原生合法复用或明确不适用声明"]
+        return state, why
+    if phase != "plan":
+        return state, why
+    extra: list[str] = []
+    scope = unit.get("scope") or {}
+    chain = list(scope.get("phase_chain") or [])
+    if "plan" not in chain:
+        extra.append(f"plan 不在冻结执行链 phase_chain（{chain}）中，未请求可执行 Plan")
+    requested = list(scope.get("requested_results") or [])
+    if not any(Path(str(item)).name == "plan.md" for item in requested):
+        extra.append(f"冻结范围 requested_results 未包含 plan.md（当前：{requested}）")
+    art = native_phase.get("artifact") or {}
+    if not (art.get("exists") and art.get("non_empty")):
+        extra.append(f"Plan 正文 {art.get('path') or 'plan/plan.md'} 缺失或为空")
+    if native_phase.get("kind") == "executed":
+        verifier = native_phase.get("verifier")
+        if not isinstance(verifier, dict) or not verifier.get("ok"):
+            extra.append(str((verifier or {}).get("message")
+                             or "plan 缺少有效已签阶段 verifier 证据（request/subject/material/PASS 报告）"))
+    combined = [*why, *extra]
+    if combined:
+        return "open", combined
+    if state != "closed":
+        return "open", [f"plan 结论为 {state}，未作为本请求阶段正式执行并收口"]
+    return "closed", []
+
+
 def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: dict | None,
             story_build: str, start_phase: str = "story", settle: bool = True,
             system_dir: Path | None = None) -> dict:
@@ -247,7 +292,10 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
 
     `units` 逐个施工单位列身份、设计判定与各阶段结论；有一个没到，整单就没到——不拿其中一个的 PASS 当整单终点。
     阶段终点先用轻量原生事实判；都到了且 `settle` 时再核执行过的阶段物证仍新鲜，才认定到达。
+    Story 起手到 `phase:plan` 时，在同一聚合判定中同时核对当前需求的 Story 交付门（本地，不附加远端送审）
+    与每个活动施工单位的可交开发 Plan 证据。
     """
+    story_plan = is_story_to_plan(end_at, start_phase)
     facts: dict[str, Any] = {"end_at": end_at, "reached": False, "missing": [], "blueprint_id": None,
                              "blueprint": None, "units": []}
     if end_at["kind"] == "story":
@@ -256,15 +304,24 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
             missing = story_submitted(root, features_dir, feature, system_dir)
         facts.update(reached=not missing, missing=missing, delivery={"ok": ok, "kind": end_at["delivery"]})
         return facts
+    story_missing: list[str] = []
+    if story_plan:
+        story_ok, raw_story_missing = story_delivery(root, features_dir, feature, story_build)
+        facts["story_plan_target"] = True
+        facts["delivery"] = {"ok": story_ok, "kind": "local", "missing": list(raw_story_missing)}
+        if not story_ok:
+            story_missing = [f"当前 Story 交付门未通过：{m}" for m in raw_story_missing]
     blueprint = blueprint_of(root, features_dir, feature, case)
     facts["blueprint_id"] = blueprint
     if not blueprint:
-        facts["missing"] = ["需求目录下还没有蓝图（blueprint/component-blueprint.yaml），Case 也没显式给 blueprint_id"]
+        facts["missing"] = ["需求目录下还没有蓝图（blueprint/component-blueprint.yaml），Case 也没显式给 blueprint_id",
+                            *story_missing]
         return facts
     phases = responsible_phases(end_at, start_phase) if end_at["kind"] == "phase" else ()
-    native = observe_native(root, blueprint, phases)
-    if settle and phases and _all_done(native, phases):
-        native = observe_native(root, blueprint, phases, settle=True)
+    native = observe_native(root, blueprint, phases, story_plan=True) if story_plan else observe_native(root, blueprint, phases)
+    if settle and phases and _all_done(native, phases, story_plan=story_plan):
+        native = (observe_native(root, blueprint, phases, settle=True, story_plan=True) if story_plan
+                  else observe_native(root, blueprint, phases, settle=True))
     facts["blueprint"] = native.get("blueprint")
     missing: list[str] = list(native.get("problems") or [])
     bp = native.get("blueprint") or {}
@@ -288,19 +345,21 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
                 missing.append(f"施工单位 {unit['change_unit_id']} 的执行范围"
                                f"{'还没冻结' if scope.get('status') == 'not_frozen' else '读不出：' + str(scope.get('detail'))}")
             for phase in phases if scope.get("status") == "frozen" else ():
-                state, why = phase_state(phase, unit["phases"].get(phase) or {})
+                state, why = unit_phase_state(phase, unit, story_plan=story_plan)
                 row["phases"][phase] = {"state": state, "missing": why, "native": unit["phases"].get(phase)}
                 if state == "open":
                     missing.append(f"施工单位 {unit['change_unit_id']} 的 {'；'.join(why)}")
             facts["units"].append(row)
+    missing.extend(story_missing)
     facts.update(reached=not missing, missing=missing)
     return facts
 
 
-def _all_done(native: dict, phases: tuple[str, ...]) -> bool:
+def _all_done(native: dict, phases: tuple[str, ...], *, story_plan: bool = False) -> bool:
     units = native.get("units") or []
     return bool(units) and all((u.get("scope") or {}).get("status") == "frozen"
-                               and all(phase_state(p, u["phases"].get(p) or {})[0] in DONE for p in phases) for u in units)
+                               and all(unit_phase_state(p, u, story_plan=story_plan)[0] in DONE for p in phases)
+                               for u in units)
 
 
 def first_open(facts: dict) -> tuple[str, str] | None:

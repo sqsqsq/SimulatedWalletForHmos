@@ -2711,5 +2711,161 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
         self.assertEqual(2, len(rt_g["generic_or_unattributed_failures"]), rt_g)
 
 
+class S11ReadImageAndSubagentIsolation(unittest.TestCase):
+    """2.0.8 S11：DSH read_image 五型归因、父/独立子会话分离、按初段/续更分段隔离，以及实时扫描与终态扫描一致性。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name)
+        self.suite_ws = self.base / "sw-story" / "suite-1"
+        self.ws = self.suite_ws / "auto-topup"
+        self.sibling = self.suite_ws / "car-key-sharing"
+        self.ws.mkdir(parents=True)
+        self.sibling.mkdir(parents=True)
+        self.run_dir = self.base / "run"
+        self.run_dir.mkdir(parents=True)
+        (self.run_dir / "state.json").write_text(json.dumps({
+            "workspace": str(self.ws),
+            "target": str(self.ws),
+        }, ensure_ascii=False), encoding="utf-8")
+
+    def _write_events(self, records: list[dict]) -> Path:
+        p = self.run_dir / "events.jsonl"
+        p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n", encoding="utf-8")
+        return p
+
+    def _img_pair(self, call_id: str, path: str, *, status: str = "completed",
+                  output: str | None = None, cwd: str | None = None,
+                  source_truncated: bool = False, ts: str = "2026-11-28T10:00:00Z") -> list[dict]:
+        """按已核 DSH read_image 事件格式构造成对事件（开始带 tool_name=read_image，完成无 tool_name）。"""
+        if output is None:
+            output = f"<path>{path}</path>\n<type>image</type>\n<content>\nimage/png image, 920x1120 px, 92163 bytes\n</content>"
+        start: dict = {
+            "timestamp": ts, "type": "tool", "tool_call_id": call_id,
+            "tool_name": "read_image", "tool_status": "started",
+            "tool_input": {"file_path": path},
+        }
+        if cwd:
+            start["cwd"] = cwd
+        end: dict = {
+            "timestamp": ts, "type": "tool", "tool_call_id": call_id,
+            "tool_name": None, "tool_status": status, "tool_output": output,
+            "source_truncated": source_truncated,
+        }
+        return [start, end]
+
+    def test_read_image_five_cases_and_realtime_matches_final(self) -> None:
+        own_png = str(self.ws / "doc/features/AR90006/ux.png")
+        sib_png = str(self.sibling / "doc/features/ISSUE-206/ux.png")
+
+        # 1) 本案读图成功：干净
+        p1 = self._write_events(self._img_pair("img-own", "doc/features/AR90006/ux.png") +
+                                self._img_pair("img-own-abs", own_png))
+        rt1 = measure_run.scan_events_isolation(p1, self.run_dir)
+        fin1 = measure_run.measure(p1, run_dir=self.run_dir)["isolation_boundary"]
+        self.assertFalse(rt1["contaminated"], rt1)
+        self.assertEqual(rt1["contaminated"], fin1["contaminated"])
+        self.assertEqual([], rt1["confirmed_findings"])
+
+        # 2) 兄弟案同名读图成功：confirmed_access + contaminated
+        p2 = self._write_events(self._img_pair("img-sib", "../car-key-sharing/doc/features/ISSUE-206/ux.png"))
+        rt2 = measure_run.scan_events_isolation(p2, self.run_dir)
+        fin2 = measure_run.measure(p2, run_dir=self.run_dir)["isolation_boundary"]
+        self.assertTrue(rt2["contaminated"], rt2)
+        self.assertEqual(rt2["contaminated"], fin2["contaminated"])
+        self.assertEqual(1, len(rt2["confirmed_findings"]))
+        self.assertEqual("read_image", rt2["confirmed_findings"][0]["tool"])
+        self.assertEqual("parent", rt2["confirmed_findings"][0]["role"])
+
+        # 3) 越界读图被拒：failed_access，不判 contaminated
+        p3 = self._write_events(self._img_pair("img-deny", sib_png, status="error", output="Permission denied"))
+        rt3 = measure_run.scan_events_isolation(p3, self.run_dir)
+        self.assertFalse(rt3["contaminated"], rt3)
+        self.assertEqual(1, len(rt3["failed_attempts"]))
+        self.assertEqual("failed_access", rt3["failed_attempts"][0]["access"])
+
+        # 4) 输出不足或截断：pending_host_check（needs_review / truncated_unverified），不判 confirmed_access
+        p4 = self._write_events(
+            self._img_pair("img-short", sib_png, output="ok") +
+            self._img_pair("img-cut", sib_png, source_truncated=True)
+        )
+        rt4 = measure_run.scan_events_isolation(p4, self.run_dir)
+        self.assertFalse(rt4["contaminated"], rt4)
+        self.assertGreaterEqual(len(rt4["pending_host_check"]), 2, rt4)
+
+        # 5) 仅在文字中提及兄弟图片路径：mentions_only，不判 contaminated
+        p5 = self._write_events([
+            {"timestamp": "2026-11-28T10:00:00Z", "type": "tool", "tool_call_id": "m1",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": f"echo 'see {sib_png}'"}},
+            {"timestamp": "2026-11-28T10:00:01Z", "type": "tool", "tool_call_id": "m1",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": f"see {sib_png}"},
+        ])
+        rt5 = measure_run.scan_events_isolation(p5, self.run_dir)
+        self.assertFalse(rt5["contaminated"], rt5)
+        self.assertGreaterEqual(len(rt5["mentions_only"]), 1)
+
+    def test_segment_attribution_and_legacy_sibling_listing_regression(self) -> None:
+        """初段干净、update 段读兄弟图：仅污染 update，初段不连坐；同时保留 084200 列父目录回归。"""
+        sib_png = str(self.sibling / "doc/features/ISSUE-206/ux.png")
+        (self.run_dir / "state.json").write_text(json.dumps({
+            "workspace": str(self.ws),
+            "target": str(self.ws),
+            "resumed_at": "2026-11-28T10:05:00Z",
+        }, ensure_ascii=False), encoding="utf-8")
+        events = (
+            self._img_pair("img-init-own", "doc/features/AR90006/ux.png", ts="2026-11-28T10:01:00Z")
+            + self._img_pair("img-upd-sib", sib_png, ts="2026-11-28T10:06:00Z")
+        )
+        p = self._write_events(events)
+        got = measure_run.measure(p, run_dir=self.run_dir)["isolation_boundary"]
+        self.assertTrue(got["contaminated"])
+        self.assertEqual(["update"], got["contaminated_segments"], got)
+        self.assertEqual("update", got["confirmed_findings"][0]["segment"])
+
+        # 084200 回归：列出 suite 父目录返回兄弟工作区目录名仍判 confirmed_access
+        p_ls = self._write_events([
+            {"timestamp": "2026-11-28T10:01:00Z", "type": "tool", "tool_call_id": "ls1",
+             "tool_name": "pwsh", "tool_status": "started",
+             "tool_input": {"command": f"Get-ChildItem '{self.suite_ws}'"}},
+            {"timestamp": "2026-11-28T10:01:01Z", "type": "tool", "tool_call_id": "ls1",
+             "tool_name": "pwsh", "tool_status": "completed",
+             "tool_output": "auto-topup\ncar-key-sharing\n"},
+        ])
+        got_ls = measure_run.scan_events_isolation(p_ls, self.run_dir)
+        self.assertTrue(got_ls["contaminated"], got_ls)
+
+    def test_subagent_read_image_isolation_is_attributed_separately(self) -> None:
+        """独立读者子会话使用 read_image 读取兄弟案图片时，由原生子会话归因，不与父会话互补或混淆。"""
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        sib_png = str(self.sibling / "doc/features/ISSUE-206/ux.png")
+        parent_sid = "sess-parent-img"
+        child_sid = "sess-reader-img"
+        _session(self.run_dir / "native-sessions" / parent_sid / "session.v4.jsonl.zstd", parent_sid, [
+            {"type": "subagent/catalog", "time": 1, "data": {"childId": child_sid, "label": "story-reader"}},
+        ], cwd=str(self.ws))
+        _session(self.run_dir / "native-sessions" / parent_sid / "children" / child_sid / "session.v4.jsonl.zstd",
+                 child_sid, [
+                     {"type": "tool/call", "time": 2, "data": {
+                         "callId": "child_img_1", "name": "read_image",
+                         "arguments": json.dumps({"file_path": sib_png}),
+                     }},
+                     {"type": "tool/result", "time": 3, "data": {"message": {
+                         "toolCallId": "child_img_1",
+                         "content": [{"type": "text", "text": f"<path>{sib_png}</path>\n<type>image</type>\n<content>\nimage/png image, 920x1120 px, 1000 bytes\n</content>"}],
+                     }}},
+                 ], cwd=str(self.ws))
+        p = self._write_events(self._img_pair("parent-own", "doc/features/AR90006/ux.png"))
+        got = measure_run.measure(p, run_dir=self.run_dir)["isolation_boundary"]
+        self.assertTrue(got["contaminated"], got)
+        sub_hits = [f for f in got["confirmed_findings"] if f.get("role") == "subagent"]
+        self.assertEqual(1, len(sub_hits), got["confirmed_findings"])
+        self.assertEqual(child_sid, sub_hits[0]["session_id"])
+        self.assertEqual("read_image", sub_hits[0]["tool"])
+
+
 if __name__ == "__main__":
     unittest.main()

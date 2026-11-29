@@ -1480,9 +1480,15 @@ def load_interaction_script(case_id: str) -> tuple[dict[str, Any], ...]:
             raise SystemExit(
                 f"[multi] interaction-script.yaml 第 {index} 项要投的补料未在 case.yaml 声明: "
                 f"{case_id}: {'、'.join(unknown)}")
+        segment = str(item.get("segment") or "initial").strip()
+        if segment not in ("initial", "update"):
+            raise SystemExit(
+                f"[multi] interaction-script.yaml 第 {index} 项 segment 非法: "
+                f"{case_id}: {segment}（可用：initial / update）")
         output.append({
             "id": str(item.get("id") or f"reply-{index}"),
             "text": str(item["text"]).strip(),
+            "segment": segment,
             "expected_turn": int(expected_turn),
             "expected_kind": str(item.get("expected_kind") or "story_gate"),
             "expected_phase": expected_phase,
@@ -1783,25 +1789,49 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
         if state.get(key) is not None:
             record[key] = state.get(key)
     record["awaiting_since"] = state.get("awaiting_since")
+    record["cli_session_id"] = state.get("cli_session_id") or record.get("cli_session_id")
+    if state.get("checkpoint_stage") is not None:
+        record["checkpoint_stage"] = state.get("checkpoint_stage")
     idle = events_idle_sec(state.get("run_dir"))
     record["events_idle_sec"] = idle
-    # 停滞只打标、**不处置**：可能还在想，自动重启会丢掉正在进行的工作。
-    # 处置要人授权（`retry <case>`）——装置报事实，人做决定。
     record["stalled"] = bool(
         idle is not None and idle >= STALL_ALERT_SEC
         and record.get("status") in PHASE_ACTIVE_STATUS)
     if record.get("status") == WAITING_STATUS:
-        # **原话要一起带上**：漏了它，`poll_suite` 刚透传上来的那份就在这里被抹掉，
-        # 宿主拿到的 `question` 于是恒为空——他只能自己去 events.jsonl 尾部捞。
         record["last_awaiting"] = {
             "turn": state.get("awaiting_turn"),
             "kind": state.get("awaiting_kind"),
+            "next_segment": state.get("awaiting_next_segment"),
             "prompt": state.get("awaiting_prompt") or None,
+            "prompt_complete": state.get("awaiting_prompt_complete"),
             "prompt_source": state.get("awaiting_prompt_source") or "unavailable",
+            "prompt_ref": state.get("awaiting_prompt_ref"),
+            "prompt_segments": state.get("awaiting_prompt_segments") or [],
+            "synthetic_notice": state.get("awaiting_synthetic_notice"),
             "waited_sec": state.get("awaiting_stale_sec"),
         }
     if state.get("closure") is not None:
         record["closure"] = state.get("closure")
+    # 实时与终态共用同一只读隔离归因（S11/R3）：含 DSH read_image 与子会话
+    run_dir_text = str(state.get("run_dir") or "").strip()
+    if run_dir_text:
+        ev_file = Path(run_dir_text) / "events.jsonl"
+        if ev_file.is_file():
+            try:
+                import measure_run  # noqa: PLC0415
+                iso = measure_run.scan_events_isolation(ev_file, Path(run_dir_text))
+                record["isolation"] = {
+                    "contaminated": bool(iso.get("contaminated")),
+                    "contaminated_segments": list(iso.get("contaminated_segments") or []),
+                    "confirmed_count": len(iso.get("confirmed_findings") or []),
+                    "pending_host_check_count": len(iso.get("pending_host_check") or []),
+                    "failed_attempts_count": len(iso.get("failed_attempts") or []),
+                    "open_calls": int(iso.get("open_calls") or 0),
+                    "confirmed_findings": list(iso.get("confirmed_findings") or [])[:5],
+                    "pending_host_check": list(iso.get("pending_host_check") or [])[:5],
+                }
+            except Exception:  # noqa: BLE001
+                pass
     record["source_restore_status"] = source_restore_status(state)
     record["execution_status"] = state.get("execution_status") or record.get("status")
     for key in ("failure_kind", "pipeline"):
@@ -2591,16 +2621,34 @@ def step_phase_ready(step: dict[str, Any], record: dict[str, Any]) -> bool:
     return current in ALL_PHASES and phase == current
 
 
-def candidate_steps(record: dict[str, Any]) -> list[dict[str, Any]]:
-    """这一问可能相关的未答规划条目：等待类型一致；当前阶段已知时只列阶段前提成立的，阶段未知时都列、`phase_ready` 为假。
+#: 送达宿主的关键句（2.0.8 S10）
+HOST_POLICY_SENTENCE = (
+    "只回答这一次实际提出且你有权回答的部分；技术改法退回执行者。"
+    "本案尚有终点缺项时继续推进已授权工作；用户明确停止或确有外部阻断时，留授权或阻断原件与实际缺项。"
+)
 
-    候选只说明阶段与类型可能相关，不判断模型问的是不是这件事——那要宿主读完整问题定。
-    """
+
+def current_segment(record: dict[str, Any]) -> str:
+    """本案当前所处的段：仅当配了 `after_initial=update` 且已正式进入 update 续跑时为 `update`，其余均为 `initial`。"""
+    if record.get("after_initial") == "update" and (
+        bool(record.get("resumed_update")) or record.get("checkpoint_stage") == "update"
+    ):
+        return "update"
+    return "initial"
+
+
+def candidate_steps(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """这一问可能相关的未答规划条目：必须同段（initial/update）、等待类型一致；当前阶段已知时只列阶段前提成立的。
+    `expected_turn` 仅作历史读数，不作筛选条件。"""
     awaiting = record.get("last_awaiting") or {}
     answered = set(record.get("answered_steps") or [])
     known = record.get("current_phase") in ALL_PHASES
+    seg = current_segment(record)
     out = []
     for step in record.get("interaction_script") or []:
+        step_seg = str(step.get("segment") or "initial")
+        if step_seg != seg:
+            continue
         kind = step.get("expected_kind")
         if str(step.get("id") or "") in answered or (kind and kind != awaiting.get("kind")):
             continue
@@ -2608,7 +2656,8 @@ def candidate_steps(record: dict[str, Any]) -> list[dict[str, Any]]:
         if known and not ready:
             continue
         out.append({"id": step.get("id"), "text": step.get("text"), "deliver": list(step.get("deliver") or []),
-                    "expected_kind": kind, "expected_phase": step.get("expected_phase") or None, "phase_ready": ready})
+                    "segment": step_seg, "expected_kind": kind,
+                    "expected_phase": step.get("expected_phase") or None, "phase_ready": ready})
     return out
 
 
@@ -2656,16 +2705,19 @@ def request_host_reply(record: dict[str, Any], suite: dict[str, Any]) -> None:
     remaining = index < len(script)
     request = {
         "case": record["case"],
-        # 回复目标：宿主回话时原样交回 `--run-id` 与 `--turn`，回复只落到这一问
         "run_id": record.get("run_id"),
         "turn": awaiting.get("turn"),
+        "segment": current_segment(record),
         "kind": awaiting.get("kind"),
-        # model_prompt 是完整决策原文；question 只是展示摘要，长问题在这里被截断，作答前读完整的那份
         "model_prompt": prompt_text,
+        "prompt_complete": awaiting.get("prompt_complete", bool(prompt_text)),
+        "prompt_source": awaiting.get("prompt_source") or ("cli_text_events" if prompt_text else "unavailable"),
+        "prompt_ref": awaiting.get("prompt_ref"),
+        "synthetic_notice": awaiting.get("synthetic_notice"),
         "question": prompt_text[:QUESTION_CHARS],
         "question_truncated": len(prompt_text) > QUESTION_CHARS,
+        "host_policy": HOST_POLICY_SENTENCE,
         "case_inputs_hint": case_public_inputs(record),
-        # 候选只按阶段与等待类型列出；是不是这一问、立场等不等价由宿主按完整问题判断
         "candidate_steps": candidates,
         "planned_step_id": first.get("id"),
         "planned_intent": str(first.get("text") or "") or None,
@@ -2676,8 +2728,8 @@ def request_host_reply(record: dict[str, Any], suite: dict[str, Any]) -> None:
         "plan_note": ("候选，需按完整问题核立场" if candidates
                       else "规划里没有对应这一问：按 answered 只答所问" if remaining else None),
         "reply": None,
-        # 「规划走完了」和「这个 Case 本来就没写规划」是两回事，分开报。
-        "reason": ("host_reply_required" if candidates
+        "reason": ("full_prompt_missing" if awaiting.get("prompt_complete") is False
+                   else "host_reply_required" if candidates
                    else "host_answer_required" if remaining
                    else "plan_exhausted" if script else "no_plan_for_this_case"),
         "detected_at": now(),
@@ -3329,13 +3381,69 @@ def case_public_inputs(record: dict[str, Any]) -> list[str]:
     return out[:12]
 
 
+#: 宿主当下有可执行步骤的逐案动作集合（await_initial_review / wait_progress / terminal 不唤醒 watch）
+ACTIONABLE_CASE_ACTIONS = frozenset({
+    "preserve_contaminated",
+    "fetch_full_prompt",
+    "answer_question",
+    "capture_checkpoint",
+    "conclude_normal",
+})
+
+
+def derive_case_action(record: dict[str, Any]) -> str:
+    """从单案的真实运行状态、等待类型、聚合终点、隔离边界与检查点派生逐案下一动作。"""
+    status = str(record.get("status") or "")
+    iso = record.get("isolation") or {}
+    seg = current_segment(record)
+    contaminated_here = bool(iso.get("contaminated")) and (
+        not iso.get("contaminated_segments") or seg in (iso.get("contaminated_segments") or [])
+    )
+    if status in TERMINAL_STATUS:
+        return "preserve_contaminated" if contaminated_here and not record.get("contamination_acknowledged") else "terminal"
+    if contaminated_here:
+        return "preserve_contaminated"
+    if status != WAITING_STATUS:
+        return "wait_progress"
+    awaiting = record.get("last_awaiting") or {}
+    kind = str(awaiting.get("kind") or "")
+    checkpoints = record.get("checkpoints") or {}
+    closure = record.get("closure") or {}
+    has_next = record.get("after_initial") == "update"
+    if kind == "initial_checkpoint":
+        if "initial" not in checkpoints:
+            return "capture_checkpoint"
+        if has_next and not record.get("resumed_update"):
+            return "await_initial_review"
+        return "conclude_normal" if closure.get("target_closed") else "answer_question"
+    if kind == "update_checkpoint":
+        if "update" not in checkpoints:
+            return "capture_checkpoint"
+        return "conclude_normal"
+    if awaiting.get("prompt_complete") is False:
+        return "fetch_full_prompt"
+    return "answer_question"
+
+
 def adaptive_requests(suite: dict[str, Any]) -> list[dict[str, Any]]:
-    return [{
-        "case": record.get("case"), "feature": record.get("feature"),
-        "run_id": record.get("run_id"), **(record.get("last_adaptive_request") or {}),
-    } for record in suite.get("case_states", {}).values()
-        if record.get("status") == WAITING_STATUS
-        and record.get("interaction_state") == "adaptive_reply_required"]
+    out = []
+    for record in suite.get("case_states", {}).values():
+        if record.get("status") != WAITING_STATUS:
+            continue
+        action = derive_case_action(record)
+        if action in {"await_initial_review", "capture_checkpoint", "conclude_normal"}:
+            continue
+        if record.get("interaction_state") != "adaptive_reply_required":
+            continue
+        req = record.get("last_adaptive_request") or {}
+        if answered_reply(suite, str(record.get("case") or ""), str(record.get("run_id") or ""),
+                          str((record.get("last_awaiting") or {}).get("turn") or "")):
+            continue
+        out.append({
+            "case": record.get("case"), "feature": record.get("feature"),
+            "run_id": record.get("run_id"), "case_action": action, **req,
+        })
+    return out
 
 
 def settle_scripted_interactions(suite: dict[str, Any], max_chars: int) -> None:
@@ -3402,27 +3510,35 @@ def control_payload(suite: dict[str, Any], *,
     records = list(suite.get("case_states", {}).values())
     terminal = str(suite.get("status") or "") in {"finished", "failed", "stopped"}
     adaptive = adaptive_requests(suite)
-    if terminal:
-        next_action = "finalize"
-    elif adaptive:
-        next_action = "reply_then_poll"
-    else:
-        next_action = "poll_after_interval"
-    # 有 Case 在等回话时一律回到最短间隔：等待期的每一秒都是白等的，
-    # 而 120 秒节奏下「等待出现」与「宿主看到」之间平均差半个周期。
-    any_waiting = any(record.get("status") == WAITING_STATUS for record in records)
-    next_interval_sec = None if terminal else (
-        INTERACTION_INTERVAL_SEC if (any_waiting or adaptive)
-        else (AUTOMATION_INTERVAL_SEC if suite_automation_ready(suite)
-              else INTERACTION_INTERVAL_SEC))
-    stability = suite.get("automation_stability") or {}
-    change_list = changes or []
-    return {
-        "suite_id": suite.get("suite_id"), "suite_status": suite.get("status"),
-        "suite_terminal": terminal, "selected_case_count": len(records),
-        "cases": [{
+    case_views = []
+    any_actionable = False
+    for record in records:
+        action = derive_case_action(record)
+        if action in ACTIONABLE_CASE_ACTIONS:
+            any_actionable = True
+        awaiting = record.get("last_awaiting") or {}
+        closure = record.get("closure") or {}
+        case_views.append({
             "case": record.get("case"), "feature": record.get("feature"),
             "run_id": record.get("run_id"), "status": record.get("status"),
+            "segment": current_segment(record),
+            "action": action,
+            "authorized_end_at": record.get("effective_end_at") or record.get("end_at"),
+            "after_initial": record.get("after_initial"),
+            "session_id": record.get("cli_session_id"),
+            "awaiting_turn": awaiting.get("turn") if record.get("status") == WAITING_STATUS else None,
+            "awaiting_kind": awaiting.get("kind") if record.get("status") == WAITING_STATUS else None,
+            "prompt_complete": awaiting.get("prompt_complete") if record.get("status") == WAITING_STATUS else None,
+            "checkpoints": sorted((record.get("checkpoints") or {}).keys()),
+            "closure": {
+                "end_at": closure.get("end_at"),
+                "target_closed": closure.get("target_closed"),
+                "target_complete": closure.get("target_complete"),
+                "target_missing": list(closure.get("target_missing") or []),
+                "delivery": closure.get("delivery"),
+                "story_plan_target": closure.get("story_plan_target"),
+            } if closure else None,
+            "isolation": record.get("isolation"),
             "attempt": record.get("current_attempt"),
             "cli_config_id": record.get("cli_config_id"),
             "failure_kind": record.get("failure_kind"),
@@ -3439,13 +3555,29 @@ def control_payload(suite: dict[str, Any], *,
             "interaction_state": record.get("interaction_state"),
             "reply_status": record.get("last_reply_status"),
             "observation_count": record.get("observation_count", 0),
-            # 停滞读数必须落在**这个**投影里：`refresh_record` 早就把它算好挂在
-            # record 上，另外两处投影也带着它，唯独 poll 输出的这一份漏了——
-            # 于是「多久没吐字了」这条告警对宿主完全不可见，而那正是它要防的那件事。
             "events_idle_sec": record.get("events_idle_sec"),
             "stalled": record.get("stalled"),
             "last_error": record.get("last_error"),
-        } for record in records],
+        })
+    if terminal:
+        next_action = "finalize"
+    elif adaptive:
+        next_action = "reply_then_poll"
+    elif any_actionable:
+        next_action = "host_action_required"
+    else:
+        next_action = "poll_after_interval"
+    any_waiting = any(v["action"] in ACTIONABLE_CASE_ACTIONS for v in case_views)
+    next_interval_sec = None if terminal else (
+        INTERACTION_INTERVAL_SEC if (any_waiting or adaptive)
+        else (AUTOMATION_INTERVAL_SEC if suite_automation_ready(suite)
+              else INTERACTION_INTERVAL_SEC))
+    stability = suite.get("automation_stability") or {}
+    change_list = changes or []
+    return {
+        "suite_id": suite.get("suite_id"), "suite_status": suite.get("status"),
+        "suite_terminal": terminal, "selected_case_count": len(records),
+        "cases": case_views,
         "interactions": interactions or [],
         "adaptive_reply_requests": adaptive,
         "progress_changed": bool(change_list),
@@ -3522,13 +3654,11 @@ def command_start(plans: list[CasePlan], suite_id: str, jobs: int,
     return 0
 
 
-def command_poll(suite_id: str, wait_sec: int, max_chars: int) -> int:
-    if wait_sec < 0 or max_chars <= 0:
-        raise SystemExit("[multi] --wait-sec 必须 >= 0，--max-chars 必须 > 0")
+def _run_poll_cycle(suite_id: str, wait_sec: int, max_chars: int) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    """`command_poll` 与 `command_watch` 共用的单次推进与投影：只有 `poll_suite` 推进游标与保存观测。"""
     path, suite = load_suite(suite_id)
     if suite.get("status") in {"finished", "failed", "stopped"}:
-        print(json.dumps(control_payload(suite), ensure_ascii=False, indent=2), flush=True)
-        return 0 if suite.get("status") == "finished" else 2
+        return path, suite, control_payload(suite)
     before = progress_snapshot(suite)
     event_cursor = len(suite.get("events", []))
     poll_suite(suite, wait_sec, max_chars)
@@ -3538,9 +3668,16 @@ def command_poll(suite_id: str, wait_sec: int, max_chars: int) -> int:
     events = list(suite.get("events", []))[event_cursor:]
     interactions = interaction_events(events)
     changes = progress_changes(before, suite, interactions)
-    print(json.dumps(control_payload(
-        suite, interactions=interactions, changes=changes),
-        ensure_ascii=False, indent=2), flush=True)
+    return path, suite, control_payload(suite, interactions=interactions, changes=changes)
+
+
+def command_poll(suite_id: str, wait_sec: int, max_chars: int) -> int:
+    if wait_sec < 0 or max_chars <= 0:
+        raise SystemExit("[multi] --wait-sec 必须 >= 0，--max-chars 必须 > 0")
+    _, suite, payload = _run_poll_cycle(suite_id, wait_sec, max_chars)
+    print(json.dumps(payload, ensure_ascii=False, indent=2), flush=True)
+    if suite.get("status") in {"failed", "stopped"}:
+        return 2
     return 0
 
 
@@ -3549,24 +3686,28 @@ WATCH_MAX_FAILURES = 3
 
 
 def watch_exit_reason(payload: dict[str, Any]) -> str | None:
-    """这一次 poll 之后该不该把控制权交回宿主：要回话、要评测收尾、suite 结束。"""
+    """这一次 poll 之后该不该把控制权交回宿主：仅当 suite 终态或有逐案可执行宿主动作时退出。
+    已固定初段快照且保活等待评审的案（`await_initial_review`）不触发退出，避免反复误唤醒。"""
     if payload.get("suite_terminal"):
         return "suite 已结束：finalize"
+    actionable: list[tuple[Any, str]] = []
+    for c in (payload.get("cases") or []):
+        action = c.get("action")
+        if action is None:
+            action = derive_case_action(c)
+        if action in ACTIONABLE_CASE_ACTIONS:
+            actionable.append((c.get("case"), str(action)))
+    if actionable:
+        parts = [f"{name}({act})" for name, act in actionable]
+        return f"要宿主处置：{'、'.join(parts)}"
     if payload.get("adaptive_reply_requests"):
         cases = "、".join(str(r.get("case")) for r in payload["adaptive_reply_requests"])
         return f"要回话：{cases}"
-    for case in payload.get("cases") or []:
-        if case.get("status") == WAITING_STATUS:
-            return f"要宿主处置：{case.get('case')} 在等"
     return None
 
 
 def command_watch(suite_id: str, interval: int, max_chars: int) -> int:
-    """按间隔零等待 poll，直到需要宿主：要回话、要评测收尾、suite 结束，或 poll 连续失败。
-
-    只 poll，不回话：回话仍由宿主按每关一句作答。每次的完整 poll 结果存到
-    `output/story/<suite>/host/last-poll.json`，退出时打印退出原因。
-    """
+    """按间隔委托零等待 poll，直到需要宿主执行具体动作或 suite 终态。"""
     if interval < 1:
         raise SystemExit("[multi] --interval 必须 >= 1")
     path, _ = load_suite(suite_id)
@@ -3575,13 +3716,7 @@ def command_watch(suite_id: str, interval: int, max_chars: int) -> int:
     failures = 0
     while True:
         try:
-            _, suite = load_suite(suite_id)
-            if suite.get("status") not in {"finished", "failed", "stopped"}:
-                poll_suite(suite, 0, max_chars)
-                settle_scripted_interactions(suite, max_chars)
-                suite["status"] = finalize_suite_status(suite)
-                save_suite(path / "suite.json", suite)
-            payload = control_payload(suite)
+            _, _, payload = _run_poll_cycle(suite_id, 0, max_chars)
             write_json(host_dir / "last-poll.json", payload)
             failures = 0
         except Exception as exc:  # noqa: BLE001 —— 失败计数，连续失败才退出
@@ -3683,11 +3818,17 @@ def reply_input_problem(record: dict[str, Any], reply_kind: str, steps: list[str
 
 
 def reply_state_problem(record: dict[str, Any], steps: list[str], deliver: list[str]) -> str | None:
-    """新发送才核的当前条件：step 的等待类型与阶段前提对得上这一问，补料现在可读。"""
+    """新发送才核的当前条件：step 必须属于当前段（initial/update）、等待类型与阶段前提对得上这一问，补料现在可读。"""
     script = {str(s.get("id") or ""): s for s in record.get("interaction_script") or []}
     awaiting = record.get("last_awaiting") or {}
+    if awaiting.get("prompt_complete") is False:
+        return f"当前实问原文截断或不完整（source={awaiting.get('prompt_source')}），请先核实或恢复本轮全文，禁止在缺原话时答复或投料"
+    seg = current_segment(record)
     for step_id in steps:
         step = script[step_id]
+        step_seg = str(step.get("segment") or "initial")
+        if step_seg != seg:
+            return f"条目 {step_id} 属于 {step_seg} 段，当前是 {seg} 段，不允许跨段投递"
         if step.get("expected_kind") and step.get("expected_kind") != awaiting.get("kind"):
             return f"条目 {step_id} 的等待类型是 {step.get('expected_kind')}，这一问是 {awaiting.get('kind')}"
         if not step_phase_ready(step, record):
@@ -3702,7 +3843,10 @@ def reply_state_problem(record: dict[str, Any], steps: list[str], deliver: list[
 
 def answered_reply(suite: dict[str, Any], case_id: str, run_id: str, turn: str) -> dict[str, Any] | None:
     """这一个 run 的这一问已有的成功回复（观测记录里），没有返回 None。"""
-    path = Path(str(suite["bundle_root"])) / "cases" / case_id / "observations.jsonl"
+    bundle_root = suite.get("bundle_root")
+    if not bundle_root or not case_id or not run_id or not turn:
+        return None
+    path = Path(str(bundle_root)) / "cases" / case_id / "observations.jsonl"
     if not path.is_file():
         return None
     hit = None
@@ -3800,6 +3944,8 @@ def command_reply(suite_id: str, case_id: str, text: str,
             stale["path"] = parts.get("tree", payload["superseded_checkpoint"])
             if isinstance(stale.get("dependencies"), dict) and "dependencies" in parts:
                 stale["dependencies"] = {**stale["dependencies"], "path": parts["dependencies"]}
+            if isinstance(stale.get("review"), dict) and "review" in parts:
+                stale["review"] = {**stale["review"], "path": parts["review"]}
             record.setdefault("superseded_checkpoints", []).append({**stale, "superseded_at": now()})
         record["last_replied_turn"] = awaiting.get("turn")
         record["last_human_reply_at"] = now()
@@ -3868,7 +4014,7 @@ def command_retry(suite_id: str, case_id: str, reason: str) -> int:
 
 
 def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
-    """把某一段的产物固定成不可变快照。**worker 必须正停着**，判据在 Case 侧。"""
+    """把某一段的产物与同窗只读评审证据固定成不可变快照。**worker 必须正停着**，判据在 Case 侧。"""
     path, suite = load_suite(suite_id)
     if case_id not in suite["case_states"]:
         raise SystemExit(f"[multi] Case 不在 suite 中: {case_id}")
@@ -3876,13 +4022,40 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     returncode, payload, stdout, stderr = invoke_case(
         case_id, "checkpoint", "--point", point, suite=suite)
     if returncode == 0 and isinstance(payload, dict):
+        review_path = payload.get("review_path")
+        iso_summary = None
+        native_meta = None
+        if review_path:
+            rp = Path(str(review_path))
+            if rp.is_dir():
+                try:
+                    native_meta = capture_native_sessions(suite, record, dest_root=rp / "native-sessions")
+                except Exception:  # noqa: BLE001
+                    native_meta = None
+            ev_path = rp / "events.jsonl"
+            if ev_path.is_file():
+                try:
+                    import measure_run  # noqa: PLC0415
+                    iso = measure_run.scan_events_isolation(ev_path, rp)
+                    iso_summary = {
+                        "contaminated": bool(iso.get("contaminated")),
+                        "contaminated_segments": list(iso.get("contaminated_segments") or []),
+                        "confirmed_count": len(iso.get("confirmed_findings") or []),
+                    }
+                except Exception:  # noqa: BLE001
+                    iso_summary = None
         record.setdefault("checkpoints", {})[point] = {
             "path": payload.get("path"), "digest": payload.get("digest"),
-            "session": payload.get("session"), "at": now(),
-            # 同一时刻固定的根外依赖：清单位置与摘要随检查点记下，回流与复核按它取同一组
+            "session": payload.get("session"), "run_id": payload.get("run_id") or record.get("run_id"),
+            "turn": payload.get("turn"), "at": now(),
             "dependencies": {"path": payload.get("dependencies_path"),
                              "manifest_sha256": payload.get("dependencies_manifest_sha256"),
                              "status": payload.get("dependencies_status")},
+            "review": {"path": review_path,
+                       "manifest_sha256": payload.get("review_manifest_sha256"),
+                       "event_line_count": payload.get("event_line_count"),
+                       "native_sessions": native_meta,
+                       "isolation": iso_summary},
             "usage": snapshot_usage(suite, record, point)}
     else:
         record["last_error"] = {"stdout": stdout[-2000:], "stderr": stderr[-2000:]}
@@ -3992,34 +4165,47 @@ def command_resume_update(suite_id: str, case_id: str, text: str,
     return returncode
 
 
-def command_conclude(suite_id: str, case_id: str, reason: str) -> int:
+def command_conclude(suite_id: str, case_id: str, reason: str, *,
+                     run_id: str = "", early_end_ref: str = "") -> int:
     """宿主判定「这个 Case 本轮到此为止」——**逐 Case，且不杀进程**。
 
-    与 `stop` 两处不同，都是实跑里被咬过的：
-
-    - `stop` 是整 suite 一档，先到终点的那个只能陪着另一个干等（实测空转 18 分钟）；
-      这里按 Case 收工，各走各的。
-    - `stop` 强杀进程树，门禁从不运行、`phase-results/` 不产出，报告是残的；
-      这里只放一个控制文件，worker 自己退出续话循环，照常跑完门禁与收尾。
-
-    终态是 `concluded_by_host`，**不是失败**：目标闭没闭环由 `target_reached` 与
-    `closure.target_missing` 单独说。模型自认为做完了而凭证不齐，那是一条有效观测。
-    """
+    正常收工要求聚合终点闭环且不处于待续初段保活等待；提前结束或放弃待续须显式带 `--early-end-ref`。"""
     path, suite = load_suite(suite_id)
     if case_id not in suite["case_states"]:
         raise SystemExit(f"[multi] Case 不在 suite 中: {case_id}")
     record = refresh_record(suite["case_states"][case_id])
-    args = ["--reason", reason] if reason else []
+    if run_id and str(record.get("run_id") or "") != str(run_id):
+        print(json.dumps({"ok": False, "case": case_id, "error": "conclude 的 --run-id 与当前运行不匹配",
+                          "expected_run_id": run_id, "current_run_id": record.get("run_id")},
+                         ensure_ascii=False, indent=2))
+        return 1
+    args: list[str] = []
+    if reason:
+        args += ["--reason", reason]
+    if run_id:
+        args += ["--run-id", run_id]
+    if early_end_ref:
+        args += ["--early-end-ref", early_end_ref]
     returncode, payload, stdout, stderr = invoke_case(
         case_id, "conclude", *args, suite=suite)
     if returncode != 0:
         record["last_error"] = {"stdout": stdout[-2000:], "stderr": stderr[-2000:]}
     else:
-        record["host_concluded"] = {"reason": reason, "at": now()}
+        record["host_concluded"] = {
+            "reason": reason,
+            "run_id": record.get("run_id"),
+            "segment": current_segment(record),
+            "early_end_ref": (payload or {}).get("early_end_ref"),
+            "target_closed_at_request": bool((record.get("closure") or {}).get("target_closed")),
+            "target_missing_at_request": list((record.get("closure") or {}).get("target_missing") or []),
+            "at": now(),
+        }
     append_event(suite, "case_concluded", case=case_id,
-                 returncode=returncode, reason=reason)
+                 returncode=returncode, reason=reason, early_end=bool(early_end_ref))
     append_case_observation(suite, case_id, {
         "kind": "host_conclude", "reason": reason, "returncode": returncode,
+        "run_id": record.get("run_id"), "segment": current_segment(record),
+        "early_end_ref": (payload or {}).get("early_end_ref"),
         "closure": record.get("closure"),
     })
     save_suite(path / "suite.json", suite)
@@ -4029,11 +4215,50 @@ def command_conclude(suite_id: str, case_id: str, reason: str) -> int:
     return returncode
 
 
-def command_stop(suite_id: str, force: bool) -> int:
+def command_stop(suite_id: str, force: bool, *, case_id: str = "",
+                 run_id: str = "", early_end_ref: str = "") -> int:
+    """强停入口：传 `--case` 时仅停获准的该案该 run（须匹配 `--run-id` 与可读 `--early-end-ref`，
+    不动他案 worker/session/游标）；不传 `--case` 时保持用户授权的整套停止行为。"""
     path, suite = load_suite(suite_id)
+    if case_id:
+        if case_id not in suite["case_states"]:
+            raise SystemExit(f"[multi] Case 不在 suite 中: {case_id}")
+        if not run_id or not early_end_ref:
+            print(json.dumps({"ok": False, "case": case_id,
+                              "error": "逐案强停必须同时提供 --run-id 与 --early-end-ref 授权原件，防止误杀他案或旧 run"},
+                             ensure_ascii=False, indent=2))
+            return 1
+        ref_path = Path(early_end_ref).expanduser()
+        ref_path = ref_path.resolve() if ref_path.is_absolute() else (REPO_ROOT / ref_path).resolve()
+        if not ref_path.is_file() or not ref_path.read_bytes().strip():
+            print(json.dumps({"ok": False, "case": case_id,
+                              "error": f"逐案强停的 --early-end-ref 原件不可读或为空：{early_end_ref}"},
+                             ensure_ascii=False, indent=2))
+            return 1
+        record = refresh_record(suite["case_states"][case_id])
+        if str(record.get("run_id") or "") != str(run_id):
+            print(json.dumps({"ok": False, "case": case_id,
+                              "error": "逐案强停的 --run-id 与当前运行不匹配，未杀任何进程",
+                              "expected_run_id": run_id, "current_run_id": record.get("run_id")},
+                             ensure_ascii=False, indent=2))
+            return 1
+        args = ["--run-id", run_id, "--early-end-ref", str(ref_path), *(["--force"] if force else [])]
+        returncode, payload, stdout, stderr = invoke_case(case_id, "stop", *args, suite=suite)
+        append_event(suite, "case_stop", case=case_id, run_id=run_id, returncode=returncode,
+                     scope="single_case", early_end_ref=str(ref_path))
+        refresh_record(record)
+        record["host_stopped"] = {"run_id": run_id, "early_end_ref": str(ref_path), "at": now(),
+                                  "returncode": returncode, "status": record.get("status")}
+        suite["status"] = finalize_suite_status(suite)
+        save_suite(path / "suite.json", suite)
+        ok = returncode == 0 and record.get("status") in TERMINAL_STATUS
+        print(json.dumps({"ok": ok, "scope": "single_case", "case": case_id, "run_id": run_id,
+                          "status": record.get("status"), "suite_status": suite["status"],
+                          "payload": payload, "early_end_ref": str(ref_path)},
+                         ensure_ascii=False, indent=2))
+        return 0 if ok else 2
+
     errors: list[dict[str, Any]] = []
-    # Stop sequentially.  A stop may restore the shared phase slot or source
-    # transaction, so stopping several workers concurrently would be unsafe.
     for record in suite["case_states"].values():
         refresh_record(record)
         if record.get("status") not in ACTIVE_STATUS:
@@ -4041,7 +4266,7 @@ def command_stop(suite_id: str, force: bool) -> int:
         args = ("--force",) if force else ()
         returncode, payload, stdout, stderr = invoke_case(
             str(record["case"]), "stop", *args, suite=suite)
-        append_event(suite, "case_stop", case=record["case"], returncode=returncode)
+        append_event(suite, "case_stop", case=record["case"], returncode=returncode, scope="suite")
         refresh_record(record)
         if returncode != 0 or record.get("status") not in TERMINAL_STATUS:
             errors.append({"case": record["case"], "returncode": returncode,
@@ -4175,8 +4400,9 @@ def _copy_session(source: Path, destination: Path) -> dict[str, Any]:
             "sha256": hashlib.sha256(target.read_bytes()).hexdigest(), "size": target.stat().st_size}
 
 
-def capture_native_sessions(suite: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-    """把这次 run 的 dsh 原生会话原件留到 `<run>/native-sessions/<session-id>/`，供维护复核核对原样性与子级工具。
+def capture_native_sessions(suite: dict[str, Any], record: dict[str, Any], *,
+                            dest_root: Path | None = None) -> dict[str, Any]:
+    """把这次 run 的 dsh 原生会话原件留到 `<run>/native-sessions/<session-id>/`（或检查点评审包的 `native-sessions/`），供维护复核核对原样性与子级工具。
 
     只按本 run 的 runtime 记录里的 session_id 找 `$DSH_HOME/sessions/*/<id>/`，恰好一个候选才取；
     先复制原字节、记源路径与摘要，再解析副本，核头部 id 与 cwd；子会话只认父会话 `subagent/catalog`
@@ -4187,6 +4413,7 @@ def capture_native_sessions(suite: dict[str, Any], record: dict[str, Any]) -> di
     state = run_pointer_state(str(record["case"]), record.get("run_id")) or {}
     run_dir = Path(str(state.get("run_dir") or Path(str(suite["bundle_root"])) / "cases"
                        / str(record["case"]) / str(record.get("run_id") or "no-run")))
+    target_root = dest_root or (run_dir / "native-sessions")
     workspace = str(Path(str(record.get("workspace") or "")).resolve()).lower()
     home = Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh") / "sessions"
     ids = sorted({str(rj["session_id"]) for rj in (read_json(p) for p in run_dir.glob("cli-runtime/*/run.json"))
@@ -4213,7 +4440,7 @@ def capture_native_sessions(suite: dict[str, Any], record: dict[str, Any]) -> di
         return entry, info
 
     for sid in ids:
-        dest = run_dir / "native-sessions" / sid
+        dest = target_root / sid
         taken = take(sid, dest)
         if taken is None:
             continue
@@ -4247,14 +4474,77 @@ def capture_native_sessions(suite: dict[str, Any], record: dict[str, Any]) -> di
         out["status"] = "incomplete"
     if ids:
         try:
-            write_json(run_dir / "native-sessions" / "manifest.json", out)
+            write_json(target_root / "manifest.json", out)
         except OSError as exc:
             out.update(status="incomplete", manifest_error=str(exc))
     return out
 
 
-def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-    """Archive and promote every terminal Case with a retained workspace."""
+#: 允许在具备明确授权原件时回灌源码到 demo 的终点集合（Story/Blueprint/Spec/Plan 均无源码写回权）
+SOURCE_PROMOTABLE_END_PHASES = frozenset({"coding", "review", "ut", "testing"})
+
+
+def _load_source_promotion_auth(refs: list[str] | None, suite_id: str, case_id: str,
+                                run_id: str | None) -> tuple[dict[str, Any] | None, str]:
+    """解析并核验 `--source-promotion-ref` 原件：必须绑定同一 suite_id、case 与 run_id，返回授权对象或拒绝理由。"""
+    if not refs:
+        return None, "未提供本案本 run 的 --source-promotion-ref 源码回灌授权原件"
+    matched_err: list[str] = []
+    for raw in refs:
+        target_case, sep, ref_str = raw.partition("=") if "=" in raw and not Path(raw).is_file() else ("", "", raw)
+        if sep and target_case.strip() != case_id:
+            continue
+        ref_path = Path(ref_str.strip()).expanduser()
+        ref_path = ref_path.resolve() if ref_path.is_absolute() else (REPO_ROOT / ref_path).resolve()
+        if not ref_path.is_file():
+            matched_err.append(f"授权原件不存在：{ref_str}")
+            continue
+        try:
+            doc = yaml.safe_load(ref_path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            matched_err.append(f"授权原件解析失败：{exc}")
+            continue
+        if not isinstance(doc, dict):
+            matched_err.append(f"授权原件顶层非对象：{ref_path}")
+            continue
+        if str(doc.get("case") or "") != case_id:
+            continue
+        if str(doc.get("suite_id") or "") != suite_id:
+            matched_err.append(f"授权原件 suite_id={doc.get('suite_id')} 与当前 {suite_id} 不符")
+            continue
+        if not run_id or str(doc.get("run_id") or "") != str(run_id):
+            matched_err.append(f"授权原件 run_id={doc.get('run_id')} 与当前 {run_id} 不符")
+            continue
+        allowed_paths = doc.get("allowed_paths")
+        if allowed_paths is not None and (not isinstance(allowed_paths, list) or not all(isinstance(p, str) for p in allowed_paths)):
+            matched_err.append("授权原件 allowed_paths 必须是字符串列表")
+            continue
+        return {
+            "path": str(ref_path),
+            "sha256": hashlib.sha256(ref_path.read_bytes()).hexdigest(),
+            "allowed_paths": [p.replace("\\", "/") for p in allowed_paths] if allowed_paths is not None else None,
+        }, ""
+    return None, ("；".join(matched_err) if matched_err else f"未找到匹配本案 {case_id} / run={run_id} 的 --source-promotion-ref 授权原件")
+
+
+def _end_at_allows_source_promotion(record: dict[str, Any]) -> tuple[bool, str]:
+    raw_end = record.get("effective_end_at") or record.get("end_at")
+    try:
+        parsed = end_target.parse_end_at(raw_end, where="effective_end_at") if raw_end else None
+    except Exception:  # noqa: BLE001
+        parsed = None
+    if parsed and parsed.get("kind") == "phase" and parsed.get("phase") in SOURCE_PROMOTABLE_END_PHASES:
+        return True, ""
+    return False, f"本案授权终点为 {raw_end or '未知'}（非 coding 及之后阶段），无 demo 源码写回权限"
+
+
+def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
+                           *, source_promotion_refs: list[str] | None = None) -> dict[str, Any]:
+    """Archive and promote every terminal Case with a retained workspace.
+
+    文档回流（doc/features）与 demo 源码回灌分开授权：非 coding+ 终点、未达终点、强停/诊断收尾、
+    隔离受污染、或缺少匹配本 run 的 `--source-promotion-ref` 时，源码只留 `source-diff/` 差异，
+    绝不修改 `DEMO_ROOT` 源码，且不阻断文档回流或另一案。"""
     workspace = Path(str(record.get("workspace") or "")).resolve()
     if not workspace.is_dir():
         return {"status": "workspace_missing", "case": record["case"]}
@@ -4290,7 +4580,6 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any]) -> dic
         "copied_evidence": copied_evidence,
         "captured_at": now(),
     }
-    # Story 的独立审查报告在需求目录之外：终态时一并留进本 Case 的证据目录
     reports = workspace / "doc" / "reports" / "story" / str(record["feature"])
     kept_reports = case_root / "story-reports"
     if kept_reports.exists():
@@ -4314,10 +4603,6 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any]) -> dic
     conflicts: list[dict[str, Any]] = []
     already_promoted: list[dict[str, Any]] = []
 
-    # Feature documents are independent Case outputs.  They must not be blocked
-    # by source changes promoted by an earlier Case in the same finalize batch.
-    # 终态回流取本 run 已固定的 artifact 与同一窗口的 artifact.dependencies；没有固定终态（如 worker 丢失）时
-    # 退回工作区里的需求目录，并标明终态配套不完整，不拿后来的业务稿去配旧依赖
     run_dir = Path(str((run_pointer_state(str(record["case"]), record.get("run_id")) or {}).get("run_dir") or ""))
     fixed = run_dir / "artifact" if str(run_dir) not in ("", ".") else None
     terminal: dict[str, Any] = {"status": "incomplete", "reason": "本 run 没有固定的终态 artifact"}
@@ -4328,7 +4613,6 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any]) -> dic
                      "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest()}
                     if manifest.is_file() else {"status": "incomplete", "reason": "终态 artifact 没有依赖清单"})
     feature_source = fixed if fixed is not None and fixed.is_dir() else workspace / "doc" / "features" / str(record["feature"])
-    # 回流身份按实际走到的那一段定：真的续跑过第二段才另名 `-update`；目录名换了不改里面的需求编号
     segment, partial = finalize_segment(record)
     feature_destination = FEATURES_ROOT / promoted_feature_name(str(record["feature"]), segment)
     if feature_source.is_dir() and is_archive_name(feature_destination.name):
@@ -4350,34 +4634,65 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any]) -> dic
             shutil.copytree(_long(feature_source), _long(feature_destination))
             promoted.append(feature_item)
 
-    # Source promotion uses a per-file three-way check.  This accepts the suite
-    # baseline, is idempotent when a prior finalize already wrote the same file,
-    # and rejects only a genuinely divergent destination.
-    main_baseline_files = (suite.get("main_source_baseline") or {}).get("files", {})
-    current_main_files = snapshot_workspace_sources(DEMO_ROOT).get("files", {})
-    for relative in changed:
-        source = workspace / relative
-        if not source.is_file():
-            continue
-        destination = DEMO_ROOT / relative
-        baseline_value = main_baseline_files.get(relative)
-        destination_value = current_main_files.get(relative)
-        source_value = after_files.get(relative)
-        if destination_value == source_value:
-            already_promoted.append({"kind": "source", "relative": relative,
-                                     "destination": str(destination),
-                                     "sha256": source_value.get("sha256")})
-        elif destination_value == baseline_value:
-            _copy_file_with_backup(source, destination, promotion_backup / "source", relative,
-                                   promoted)
-            current_main_files[relative] = source_value
+    # 源码回灌门禁（2.0.8 R4/S10）：有源改动时，逐项核终点授权、终点达成、隔离干净及本 run 授权原件
+    source_promotion: dict[str, Any] = {"status": "no_source_changes", "reason": None, "skipped_paths": []}
+    if changed:
+        scope_ok, scope_why = _end_at_allows_source_promotion(record)
+        closure = record.get("closure") or {}
+        iso = record.get("isolation") or {}
+        if run_dir.is_dir() and (run_dir / "events.jsonl").is_file():
+            try:
+                import measure_run  # noqa: PLC0415
+                iso = measure_run.scan_events_isolation(run_dir / "events.jsonl", run_dir)
+            except Exception:  # noqa: BLE001
+                pass
+        clean_terminal = record.get("status") == "finished" and bool(closure.get("target_closed"))
+        auth_obj, auth_why = _load_source_promotion_auth(
+            source_promotion_refs, str(suite.get("suite_id") or ""), str(record["case"]), record.get("run_id"))
+        if not scope_ok:
+            source_promotion = {"status": "blocked_out_of_scope", "reason": scope_why, "skipped_paths": list(changed)}
+        elif iso.get("contaminated"):
+            source_promotion = {"status": "blocked_contaminated", "reason": "隔离边界已确认越界受污染，禁止回灌源码到 demo",
+                                "skipped_paths": list(changed)}
+        elif not clean_terminal:
+            source_promotion = {"status": "blocked_not_reached",
+                                "reason": f"本案状态为 {record.get('status')}（target_closed={bool(closure.get('target_closed'))}），未干净达成终点，仅保留 source-diff",
+                                "skipped_paths": list(changed)}
+        elif auth_obj is None:
+            source_promotion = {"status": "blocked_no_authorization", "reason": auth_why, "skipped_paths": list(changed)}
         else:
-            conflicts.append({"kind": "source", "relative": relative,
-                              "destination": str(destination),
-                              "reason": "source_destination_conflict",
-                              "baseline": baseline_value,
-                              "destination_state": destination_value,
-                              "case_state": source_value})
+            allowed_set = set(auth_obj["allowed_paths"]) if auth_obj["allowed_paths"] is not None else None
+            main_baseline_files = (suite.get("main_source_baseline") or {}).get("files", {})
+            current_main_files = snapshot_workspace_sources(DEMO_ROOT).get("files", {})
+            skipped_paths: list[str] = []
+            for relative in changed:
+                if allowed_set is not None and relative.replace("\\", "/") not in allowed_set:
+                    skipped_paths.append(relative)
+                    continue
+                source = workspace / relative
+                if not source.is_file():
+                    continue
+                destination = DEMO_ROOT / relative
+                baseline_value = main_baseline_files.get(relative)
+                destination_value = current_main_files.get(relative)
+                source_value = after_files.get(relative)
+                if destination_value == source_value:
+                    already_promoted.append({"kind": "source", "relative": relative,
+                                             "destination": str(destination),
+                                             "sha256": source_value.get("sha256")})
+                elif destination_value == baseline_value:
+                    _copy_file_with_backup(source, destination, promotion_backup / "source", relative,
+                                           promoted)
+                    current_main_files[relative] = source_value
+                else:
+                    conflicts.append({"kind": "source", "relative": relative,
+                                      "destination": str(destination),
+                                      "reason": "source_destination_conflict",
+                                      "baseline": baseline_value,
+                                      "destination_state": destination_value,
+                                      "case_state": source_value})
+            source_promotion = {"status": "authorized", "auth_ref": auth_obj["path"], "auth_sha256": auth_obj["sha256"],
+                                "skipped_paths": skipped_paths}
 
     if conflicts:
         status = "partial_promotion_conflict" if promoted or already_promoted \
@@ -4390,6 +4705,7 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any]) -> dic
               "case_status": record.get("status"),
               "execution_status": record.get("execution_status"),
               "segment": segment, "partial": partial,
+              "source_promotion": source_promotion,
               "usage": snapshot_usage(suite, record, "final"),
               "native_sessions": capture_native_sessions(suite, record),
               **evidence,
@@ -4516,7 +4832,8 @@ def write_case_observation_record(suite: dict[str, Any],
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def command_finalize(suite_id: str, promote: bool, cleanup: bool) -> int:
+def command_finalize(suite_id: str, promote: bool, cleanup: bool, *,
+                     source_promotion_refs: list[str] | None = None) -> int:
     if cleanup:
         raise SystemExit(
             "[multi] finalize --cleanup 已停用；workspace 与 output 保留到下一轮 suite 起跑时清理")
@@ -4529,7 +4846,7 @@ def command_finalize(suite_id: str, promote: bool, cleanup: bool) -> int:
     results = []
     if promote:
         for record in suite["case_states"].values():
-            results.append(promote_case_workspace(suite, record))
+            results.append(promote_case_workspace(suite, record, source_promotion_refs=source_promotion_refs))
     system_captures = [capture_requirement_system(suite, record)
                        for record in suite["case_states"].values()]
     for record in suite["case_states"].values():
@@ -4537,6 +4854,7 @@ def command_finalize(suite_id: str, promote: bool, cleanup: bool) -> int:
     suite["workspace_retention"]["status"] = "retained"
     suite["output_retention"]["status"] = "retained"
     suite["finalization"] = {"promote": promote, "cleanup": False,
+                              "source_promotion_refs": list(source_promotion_refs or []),
                               "results": results,
                               "requirement_system": system_captures, "at": now()}
     save_suite(path / "suite.json", suite)
@@ -4569,6 +4887,10 @@ def main() -> int:
     parser.add_argument("--reply-mode", choices=("scripted", "adaptive", "manual"),
                         default="manual")
     parser.add_argument("--reason", default="")
+    parser.add_argument("--early-end-ref", default="",
+                        help="conclude / stop：提前结束或逐案强停的授权或外部阻断原件路径")
+    parser.add_argument("--source-promotion-ref", action="append", default=[],
+                        help="finalize --promote：逐案授权回灌 demo 源码的原件路径（可重复）")
     parser.add_argument("--step", dest="step_ids", action="append", default=[],
                         help="planned：这一句实际回答了规划里的哪一条（条目 id），可重复；其余回复类型不带")
     parser.add_argument("--run-id", default="", help="reply：要回的那一问所在的 run（取自 adaptive_reply_requests）")
@@ -4619,7 +4941,8 @@ def main() -> int:
     if args.command == "finalize":
         if not args.promote and not args.cleanup:
             raise SystemExit("[multi] finalize 至少需要 --promote 或 --cleanup")
-        return command_finalize(args.suite_id, args.promote, args.cleanup)
+        return command_finalize(args.suite_id, args.promote, args.cleanup,
+                                source_promotion_refs=args.source_promotion_ref)
     if args.command == "poll":
         return command_poll(args.suite_id, args.wait_sec, args.max_chars)
     if args.command == "status":
@@ -4629,7 +4952,8 @@ def main() -> int:
     if args.command == "conclude":
         if not args.reply_case:
             raise SystemExit("[multi] conclude 必须提供 --case（逐 Case 收工，不是整 suite）")
-        return command_conclude(args.suite_id, args.reply_case, args.reason)
+        return command_conclude(args.suite_id, args.reply_case, args.reason,
+                                run_id=args.run_id, early_end_ref=args.early_end_ref)
     if args.command == "checkpoint":
         if not args.reply_case:
             raise SystemExit("[multi] checkpoint 必须提供 --case")
@@ -4655,7 +4979,8 @@ def main() -> int:
         return command_reply(args.suite_id, args.reply_case, args.text,
                              args.reply_mode, args.reason, args.deliver,
                              args.step_ids, args.reply_kind, args.run_id, args.turn)
-    return command_stop(args.suite_id, args.force)
+    return command_stop(args.suite_id, args.force, case_id=args.reply_case,
+                        run_id=args.run_id, early_end_ref=args.early_end_ref)
 
 
 if __name__ == "__main__":

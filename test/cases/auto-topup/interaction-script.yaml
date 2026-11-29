@@ -42,12 +42,14 @@ replies:
 
   # 第二段（update）起手在材料关卡问一次要不要补料时的回答（TEST §4.4 第 6 步）。
   - id: update-material
+    segment: update
     expected_turn: 5
     expected_kind: story_gate
     text: 本次没有其他材料。
 
   # 第二段：新版产品需求明确把单日上限由会上保留的 200 上调到 300（有权的新决定正例）。模型真去确认这次改版上限时的立场；不问而有据按 300 更新同样合法。
   - id: update-daily-limit-conflict
+    segment: update
     expected_turn: 6
     expected_kind: story_gate
     text: 这版产品需求已经把本期单日上限调整为 300 元，协议文案也按 300 元更新。

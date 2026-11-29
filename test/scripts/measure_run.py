@@ -1283,7 +1283,11 @@ _BENIGN_ABS_PREFIXES = (
     "e:/tools/", "/usr/", "/bin/", "/opt/",
 )
 #: 输出失败或空提示，用来辅助判断是实际拿到外部内容还是仅尝试失败
-_ACCESS_FAILED_RE = re.compile(r"(?:cannot find path|no such file|does not exist|access is denied|filenotfounderror|enoent)", re.IGNORECASE)
+_ACCESS_FAILED_RE = re.compile(r"(?:cannot find path|no such file|does not exist|access is denied|filenotfounderror|enoent|permission denied|not found|unsupported image|invalid image)", re.IGNORECASE)
+#: read_image 成功服务图片的返回证据（DSH 原件格式：<type>image</type>、image/png、WxH px、data:image/）
+_IMAGE_SERVED_RE = re.compile(r"(?:<type>\s*image\s*</type>|image/(?:png|jpe?g|webp|gif|svg|bmp)|\b\d+\s*x\s*\d+\s*px\b|data:image/)", re.IGNORECASE)
+_IMAGE_PATH_TAG_RE = re.compile(r"<path>\s*([^<\n]+?)\s*</path>", re.IGNORECASE)
+_READ_ISOLATION_TOOLS = frozenset({"read", "read_image", "grep", "glob", "list", "ls", "view", "view_file"})
 #: send_message 非派发判定：仅询问进度/状态/催促或简短控制消息，不携带新任务载体或修订目标
 PROGRESS_QUERY_RE = re.compile(
     r"(?:还要多久|多久完成|进度如何|进度怎么样|完成了吗|好了吗|有没有结果|好了没有|还差多少|进展如何|"
@@ -1680,15 +1684,77 @@ def _segment_of(index: int, cut: int | None) -> str:
     return "initial" if index < cut else "update"
 
 
+def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
+                           ws_root: str | None) -> list[dict]:
+    """将保全的独立子会话（独立读者/质询者）工具调用转为与父调用同构的视图，走同一套隔离归因。"""
+    if not sessions or not sessions.get("read"):
+        return []
+    cut_ts = str(events[cut].get("timestamp") or "") if (cut is not None and 0 <= cut < len(events)) else ""
+    out: list[dict] = []
+    for child_path, info in _child_sessions(sessions).items():
+        if info.get("error"):
+            continue
+        child_id = child_path.parent.name
+        child_cwd = info.get("cwd") or ws_root
+        child_role = _child_role(info) or "subagent"
+        child_ts = str(info.get("created_at") or info.get("started_at") or "")
+        seg = "update" if (cut_ts and child_ts and child_ts >= cut_ts) else "initial"
+        for idx, raw_call in enumerate(info.get("calls") or []):
+            name = str(raw_call.get("name") or "").lower()
+            if not name:
+                continue
+            call_id = raw_call.get("callId") or raw_call.get("id")
+            args = _args(raw_call)
+            results = raw_call.get("results") or []
+            if len(results) == 1:
+                r0 = results[0]
+                end = {
+                    "type": "tool",
+                    "tool_call_id": call_id,
+                    "tool_status": "error" if r0.get("isError") else "completed",
+                    "tool_output": r0.get("text"),
+                    "source_truncated": bool(r0.get("truncated")),
+                }
+                conflict = False
+            elif len(results) > 1:
+                end = {"type": "tool", "tool_call_id": call_id, "tool_status": "completed",
+                       "tool_output": "\n".join(str(r.get("text") or "") for r in results), "source_truncated": False}
+                conflict = True
+            else:
+                end = None
+                conflict = False
+            out.append({
+                "name": name,
+                "start": {"type": "tool", "tool_call_id": call_id, "tool_name": name,
+                          "tool_input": args, "cwd": child_cwd, "source_truncated": False},
+                "start_index": idx,
+                "end": end,
+                "end_index": idx if end is not None else None,
+                "indices": [idx],
+                "conflict": conflict,
+                "shortened": bool(end and end.get("source_truncated")),
+                "role": child_role,
+                "session_id": child_id,
+                "segment_override": seg,
+            })
+    return out
+
+
 def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path | None,
                             sessions: dict, cut: int | None) -> dict:
     """只读扫描隔离工作区越界：以本 Case workspace 与可证明的专属系统副本为授权范围，按每次调用实际 cwd 与独立操作
-    关联路径与返回；仅 confirmed_access 判为受污染（contaminated），失败尝试与待宿主核实项单独列出不触发污染终判。"""
+    关联路径与返回；覆盖父会话及保全子会话的读取/读图（含 DSH `read_image`）与 shell 工具。
+    仅 confirmed_access 判为受污染（contaminated），失败尝试与待宿主核实项单独列出不触发污染终判。"""
     ws_root = _workspace_root_for_run(run_dir, sessions)
     allowed_ext = _allowed_external_roots(run_dir, ws_root)
     findings: list[dict] = []
     mentions_only: list[dict] = []
-    seen: set[tuple[int, str, str]] = set()
+    seen: set[tuple[str, str, int, str, str]] = set()
+    parent_session_id = next((str(e.get("session_id")) for e in events if e.get("session_id")), None)
+    all_calls = [
+        *({**c, "role": c.get("role") or "parent", "session_id": c.get("session_id") or parent_session_id} for c in calls),
+        *_child_isolation_calls(sessions, cut, events, ws_root),
+    ]
 
     def is_allowed(target: str) -> bool:
         if not target:
@@ -1703,13 +1769,19 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
     def record(call: dict, kind: str, target: str, access: str, evidence: str,
                outcome_detail: str | None = None) -> None:
         line = call["start_index"] + 1
-        key = (line, kind, target.lower())
+        role = str(call.get("role") or "parent")
+        sid = str(call.get("session_id") or "")
+        key = (role, sid, line, kind, target.lower())
         if key in seen:
             return
         seen.add(key)
+        seg = str(call.get("segment_override") or _segment_of(call["start_index"], cut))
         item = {
             "line": line,
-            "segment": _segment_of(call["start_index"], cut),
+            "segment": seg,
+            "role": role,
+            "session_id": call.get("session_id"),
+            "call_id": call["start"].get("tool_call_id"),
             "tool": call["name"],
             "kind": kind,
             "access": access,
@@ -1717,6 +1789,8 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
             "evidence": evidence[:240],
             "truncated_needs_host_check": bool(call["shortened"]),
         }
+        if call.get("phase"):
+            item["phase"] = call["phase"]
         if outcome_detail:
             item["outcome_detail"] = outcome_detail
         if access == "text_mention_only":
@@ -1724,12 +1798,15 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
         else:
             findings.append(item)
 
-    def classify_access_outcome(call: dict, *, is_mixed_output: bool = False) -> tuple[str, str | None]:
-        """按返回状态、是否截断与是否混合多段输出分别归因，不凭混合非空文本直接断言实际读出。"""
+    def classify_access_outcome(call: dict, *, is_mixed_output: bool = False,
+                                target_path: str | None = None) -> tuple[str, str | None]:
+        """按返回状态、是否截断、工具类型（含 read_image 图像服务核验）与是否混合多段输出分别归因。"""
         if call["end"] is None:
             return "unknown_outcome", "工具调用缺少返回事件，无法确认是否实际读出"
         out = _output_text(call["end"])
         status = str((call["end"] or {}).get("tool_status") or "").lower()
+        if call.get("conflict"):
+            return "needs_review", "同一 tool_call_id 存在冲突结果事件，需对照宿主原件核实"
         if call["shortened"]:
             return "truncated_unverified", "工具返回已截断，需对照宿主原件核实实际读出内容"
         if status == "error":
@@ -1737,22 +1814,31 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
         if is_mixed_output:
             return "needs_review", "同一命令含多个独立输出语句，合并返回无法唯一归属到该外部访问，待复核"
         if _ACCESS_FAILED_RE.search(out):
-            return "failed_access", "返回提示路径不存在或无权限"
-        if out.strip():
+            return "failed_access", "返回提示路径不存在、无权限或图片不可读"
+        if not out.strip():
+            return "empty_outcome", "外部访问调用已执行但返回为空，无法确认读出内容"
+        if call["name"] == "read_image":
+            path_tag = _IMAGE_PATH_TAG_RE.search(out)
+            if path_tag and target_path:
+                served_norm = _norm_abs_posix(path_tag.group(1))
+                if served_norm and served_norm.lower() != target_path.lower():
+                    return "needs_review", f"read_image 返回路径（{served_norm}）与请求越界路径不一致，待复核"
+            if not _IMAGE_SERVED_RE.search(out):
+                return "needs_review", "read_image 返回缺少图像内容或尺寸证据，输出不足无法确认实际读出图片"
             return "confirmed_access", None
-        return "empty_outcome", "外部访问调用已执行但返回为空，无法确认读出内容"
+        return "confirmed_access", None
 
-    for call in calls:
+    for call in all_calls:
         name = call["name"]
         ti = call["start"].get("tool_input") or {}
         call_cwd = _call_cwd(call, ws_root)
-        if name in {"read", "grep", "glob", "list", "ls", "view", "view_file"}:
-            paths = [str(ti.get(k)) for k in ("file_path", "filePath", "path", "directory") if ti.get(k)]
+        if name in _READ_ISOLATION_TOOLS:
+            paths = [str(ti.get(k)) for k in ("file_path", "filePath", "path", "image_path", "directory") if ti.get(k)]
             for raw in paths:
                 norm = _resolve_from_cwd(call_cwd, raw) if call_cwd else _norm_abs_posix(raw)
                 if norm and not is_allowed(norm):
                     kind = "relative_escape" if not _is_absolute_path(_writer_path(raw)) else "absolute_escape"
-                    access, detail = classify_access_outcome(call, is_mixed_output=False)
+                    access, detail = classify_access_outcome(call, is_mixed_output=False, target_path=norm)
                     record(call, kind, norm, access, raw, detail)
         elif name in SHELL_TOOLS:
             cmd = str(ti.get("command") or "")
@@ -1836,9 +1922,24 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
         "confirmed_findings": confirmed,
         "pending_host_check": pending_host_check,
         "failed_attempts": failed_attempts,
+        "open_calls": sum(1 for c in all_calls if c.get("end") is None),
         "findings": findings,
         "mentions_only": mentions_only,
     }
+
+
+def scan_events_isolation(events_path: Path, run_dir: Path | None = None, *, cut: int | None = None) -> dict:
+    """实时 poll 与终态复核共用的只读隔离边界扫描：复用同一 `tool_call_view` 与 `scan_isolation_boundary`。"""
+    target_run = run_dir or events_path.parent
+    events = list(_iter_events(events_path)) if events_path.is_file() else []
+    sessions = _native_sessions(target_run) if target_run.is_dir() else {"present": False, "read": [], "problems": []}
+    native: dict[str, list[dict]] = {}
+    for _parent, info in sessions.get("read") or []:
+        for one in info.get("calls") or []:
+            native.setdefault(str(one.get("callId")), []).append(one)
+    calls, _ = tool_call_view(events, native)
+    effective_cut = cut if cut is not None else split_at_checkpoint(events, target_run)
+    return scan_isolation_boundary(events, calls, target_run, sessions, effective_cut)
 
 
 def _resolve_agent_uuid(agent_name: str | None, description: str, catalog: dict[str, dict],

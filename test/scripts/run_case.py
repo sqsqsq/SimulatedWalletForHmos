@@ -217,11 +217,148 @@ def pop_resume_request(out_dir: Path) -> dict | None:
     return {"text": text}
 
 
-def pop_conclude_request(out_dir: Path) -> dict | None:
+def _validate_early_end_ref(ref_path: str) -> tuple[dict | None, str | None]:
+    """核验提前收工/逐案强停的授权或外部阻断原件：必须指向可读非空文件，返回路径与完整摘要。"""
+    text = (ref_path or "").strip()
+    if not text:
+        return None, "缺少 --early-end-ref 授权或外部阻断原件路径"
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        path = (REPO_ROOT / path).resolve()
+    else:
+        path = path.resolve()
+    if not path.is_file():
+        return None, f"--early-end-ref 原件不存在或不是文件：{text}"
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        return None, f"--early-end-ref 原件读不到：{exc}"
+    if not raw.strip():
+        return None, f"--early-end-ref 原件为空：{text}"
+    return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}, None
+
+
+def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = None,
+                        session_id: str | None = None, out_dir: Path | None = None,
+                        turn: int | None = None) -> dict:
+    """收齐本轮 CLI 请求的全部助手 text 片段并去重整段重放，保留多段正文与末尾选项，不截断。
+
+    返回 `{text, complete, source, ref, segments, truncated}`：
+    - 若事件流里有 `source_truncated=True`，先尝试从同次 `cli-runtime/<cli_run_id>/events.jsonl`
+      与原生会话原件找唯一未截断正文；仍无法恢复时标 `complete=False, source='source_truncated_incomplete'`。
+    """
+    raw_texts = [e for e in turn_events if str(e.get("type") or "") == "text" and str(e.get("content") or "").strip()]
+    truncated = any(e.get("source_truncated") is True for e in raw_texts)
+
+    def _assemble(items: list[dict]) -> tuple[str, list[dict]]:
+        assembled: list[tuple[str | None, str, Any]] = []
+        for item in items:
+            content = str(item.get("content") or "")
+            stripped = content.strip()
+            if not stripped:
+                continue
+            mid = item.get("message_id")
+            seq = item.get("seq")
+            if assembled:
+                prev_mid, prev_text, prev_seq = assembled[-1]
+                prev_stripped = prev_text.strip()
+                # DSH 整段重放：相同正文或新整段完整包含前段（前缀覆写），不拼成双份
+                if stripped == prev_stripped:
+                    continue
+                if stripped.startswith(prev_stripped) and len(stripped) > len(prev_stripped):
+                    assembled[-1] = (mid or prev_mid, content, seq)
+                    continue
+                if prev_stripped.startswith(stripped):
+                    continue
+                # 累计已拼正文被末尾权威整段完整重放时（无论原分段以空串、单换行或双换行拼接），用权威整段取代
+                joined_variants = {
+                    "".join(p[1] for p in assembled).strip(),
+                    "\n".join(p[1].strip() for p in assembled),
+                    "\n\n".join(p[1].strip() for p in assembled),
+                }
+                if any(stripped == v or (v and stripped.startswith(v) and len(stripped) > len(v)) for v in joined_variants):
+                    assembled = [(mid, content, seq)]
+                    continue
+            assembled.append((mid, content, seq))
+        text = "\n\n".join(p[1].strip() for p in assembled)
+        segs = [{"message_id": m, "seq": s, "chars": len(t.strip())} for m, t, s in assembled]
+        return text, segs
+
+    text, segments = _assemble(raw_texts)
+    source = "cli_text_events" if text else "unavailable"
+    complete = bool(text) and not truncated
+
+    # 若公共事件被截断，先查同一 cli-runtime 原件 events.jsonl
+    if truncated and out_dir is not None and cli_run_id:
+        rt_events_path = out_dir / "cli-runtime" / str(cli_run_id) / "events.jsonl"
+        if rt_events_path.is_file():
+            try:
+                rt_items = []
+                for line in rt_events_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    ev = json.loads(line)
+                    if str(ev.get("type") or "") == "text" and str(ev.get("content") or "").strip():
+                        rt_items.append(ev)
+                if rt_items and not any(e.get("source_truncated") is True for e in rt_items):
+                    rt_text, rt_segs = _assemble(rt_items)
+                    if rt_text:
+                        text, segments = rt_text, rt_segs
+                        truncated, complete, source = False, True, "cli_runtime_events_recovered"
+            except (OSError, ValueError):
+                pass
+
+    # 若仍截断，尝试从保全的原生父会话恢复唯一匹配本轮的完整回复
+    if truncated and out_dir is not None and session_id:
+        native_dir = out_dir / "native-sessions" / str(session_id)
+        native_file = native_dir / "session.v4.jsonl.zstd"
+        reader = Path(__file__).resolve().parent / "dsh_session.mjs"
+        if native_file.is_file() and reader.is_file():
+            try:
+                proc = subprocess.run(["node", str(reader), str(native_file)], capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace", timeout=60)
+                info = json.loads(proc.stdout) if proc.returncode == 0 else {}
+                native_texts = [str(m.get("text") or "").strip() for m in (info.get("assistant_messages") or [])
+                                if str(m.get("text") or "").strip()]
+                prefix = text.strip()[:200]
+                matched = [t for t in native_texts if prefix and t.startswith(prefix)] if prefix else (
+                    [native_texts[-1]] if len(native_texts) == 1 else [])
+                if len(matched) == 1 and len(matched[0]) >= len(text.strip()):
+                    text = matched[0]
+                    truncated, complete, source = False, True, "native_session_recovered"
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+
+    if truncated:
+        complete = False
+        source = "source_truncated_incomplete"
+
+    ref = None
+    if out_dir is not None and text and turn is not None:
+        try:
+            prompt_dir = out_dir / "prompts"
+            prompt_dir.mkdir(parents=True, exist_ok=True)
+            prompt_file = prompt_dir / f"turn-{turn}.txt"
+            prompt_file.write_text(text, encoding="utf-8")
+            ref = str(prompt_file)
+        except OSError:
+            ref = None
+
+    return {
+        "text": text,
+        "complete": complete,
+        "source": source,
+        "ref": ref,
+        "segments": segments,
+        "truncated": truncated,
+    }
+
+
+def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
+                         facts: dict | None = None) -> dict | None:
     """取走宿主的收工判定（取走即删，同 `pop_pending_reply`）。
 
-    返回的是那条判定本身（含 `reason`），不是布尔——理由要写进终态回执，
-    事后才看得出这一轮为什么停在这里。
+    复核 run_id 匹配；无 `--early-end-ref` 的正常收工在期间闭环失效时拒绝并保活。
     """
     path = out_dir / CONCLUDE_FILE
     try:
@@ -230,6 +367,24 @@ def pop_conclude_request(out_dir: Path) -> dict | None:
         return None
     if not isinstance(payload, dict):
         return None
+    if state is not None:
+        expected_run = str(payload.get("run_id") or "").strip()
+        actual_run = str(state.get("run_id") or "").strip()
+        if expected_run and actual_run and expected_run != actual_run:
+            path.unlink(missing_ok=True)
+            return None
+        early_ref = payload.get("early_end_ref")
+        if not early_ref and facts is not None:
+            in_update_done = state.get("awaiting_kind") == "update_checkpoint"
+            if not in_update_done and not bool(facts.get("target_closed")):
+                # 正常 conclude 入队后对象或闭环已变化失效：拒绝收工、继续保活
+                path.unlink(missing_ok=True)
+                state["last_conclude_rejected"] = {
+                    "at": now_iso(),
+                    "reason": "正常收工入队后终点闭环已失效，拒绝收工并保活",
+                    "target_missing": list(facts.get("target_missing") or []),
+                }
+                return None
     path.unlink(missing_ok=True)
     return payload
 
@@ -241,32 +396,25 @@ READING_RECHECK_SEC = 15
 
 
 def wait_for_human_reply(out_dir: Path, feed, runlog, state: dict, *,
-                         turn: int, prompt: str = "", kind: str = "story_gate", recheck=None) -> object:
+                         turn: int, prompt: str = "", kind: str = "story_gate", recheck=None,
+                         prompt_meta: dict | None = None, synthetic_notice: str | None = None) -> object:
     """交互模式：停下来等宿主回话。**无限等，不设上限。**
-
-    上一版等 `REPLY_WAIT`（1 小时）就 break，结果被折叠成 `target_not_reached`——
-    与「模型真没做完」同一个桶，报告上完全看不出是没人回话。而它等的不是人的键盘，
-    是**宿主**（一个模型）有没有把回复放进来；宿主会被别的事打断、会跨会话。
-    实测两个 Case 分别空等 45 分钟与 33 分钟，距那道线只差 15 分钟。
-
-    所以时限退场：等不到就一直等，每 `REPLY_NUDGE` 秒出一次声。循环里照常续租，
-    无限等**不会**触发 lease 失联。出口有两个——宿主回话，或宿主 conclude。
-
-    `prompt` 是模型本轮最后说的那段话，随停等一起交给宿主：他据它当轮就能回，
-    不必再去 events.jsonl 尾部捞。
-
-    `recheck` 只在阅读状态读不出（技术故障）的停等里传：每隔 `READING_RECHECK_SEC` 秒同步重探一次，
-    恢复成完成或不适用就不等人，返回 `READING_RECHECK_COMPLETE`；变成真实未完成就停止重探、照常等宿主。
-    探针前后先看宿主的回话与收工，它们优先。
-
-    @returns 宿主的回话；`None` 表示宿主判定本轮到此为止（conclude）；`READING_RECHECK_COMPLETE` 表示技术重探已恢复完成。
+    完整保留本轮实问正文（不截断到 4000 字）与完整性/原件引用；合成技术提示单列 `synthetic_notice`。
     """
+    meta = prompt_meta or {}
+    full_text = str(meta.get("text") if meta.get("text") is not None else (prompt or ""))
+    complete = bool(meta.get("complete")) if "complete" in meta else bool(full_text)
+    source = str(meta.get("source") or ("cli_text_events" if full_text else "unavailable"))
     state.update(status="awaiting_reply", awaiting_since=time.strftime("%Y-%m-%d %H:%M:%S"),
                  awaiting_turn=turn, awaiting_kind=kind,
-                 awaiting_prompt=(prompt or "")[:PROMPT_LIMIT],
-                 awaiting_prompt_source="cli_text_event" if prompt else "unavailable")
+                 awaiting_prompt=full_text or None,
+                 awaiting_prompt_complete=complete,
+                 awaiting_prompt_source=source,
+                 awaiting_prompt_ref=meta.get("ref"),
+                 awaiting_prompt_segments=meta.get("segments") or [],
+                 awaiting_synthetic_notice=synthetic_notice)
     refresh_worker_lease(out_dir, state, force=True, event="awaiting_reply")
-    feed.emit("awaiting_reply", turn=turn)
+    feed.emit("awaiting_reply", turn=turn, prompt_complete=complete, prompt_source=source)
     runlog.event("等待回话", f"第 {turn} 轮结束，等宿主回话："
                              f"run_case.py <case> reply --text \"…\"")
     print(f"[live] awaiting reply (turn={turn}) —— "
@@ -278,17 +426,17 @@ def wait_for_human_reply(out_dir: Path, feed, runlog, state: dict, *,
         refresh_worker_lease(out_dir, state)
         text = pop_pending_reply(out_dir)
         if text:
-            # 人工等待单独累计：它与模型耗时性质完全不同，混进总墙钟就再也分不出
-            # 「跑得慢」和「没人回话」。度量侧只读这两个字段，不自己去重建等待区间。
             state["human_wait_sec"] = round(float(state.get("human_wait_sec") or 0.0) + waited, 1)
             state["human_wait_events"] = int(state.get("human_wait_events") or 0) + 1
             state.update(status="running", awaiting_since=None,
-                         awaiting_prompt=None, awaiting_prompt_source=None)
+                         awaiting_prompt=None, awaiting_prompt_complete=None,
+                         awaiting_prompt_source=None, awaiting_prompt_ref=None,
+                         awaiting_prompt_segments=None, awaiting_synthetic_notice=None)
             refresh_worker_lease(out_dir, state, force=True, event="human_reply")
             feed.emit("human_reply", turn=turn, text=observe.shorten(text, 300))
             runlog.event("人回话", text[:200])
             return text
-        if pop_conclude_request(out_dir) is not None:
+        if pop_conclude_request(out_dir, state=state, facts=state.get("closure")) is not None:
             return None
         if recheck is not None and waited >= READING_RECHECK_SEC * (rechecked + 1):
             rechecked += 1
@@ -296,18 +444,19 @@ def wait_for_human_reply(out_dir: Path, feed, runlog, state: dict, *,
             queued = (out_dir / REPLY_FILE).exists() or (out_dir / CONCLUDE_FILE).exists()
             if not queued and facts.get("state") in ("complete", "not_applicable"):
                 state.update(status="running", awaiting_since=None, awaiting_kind=None,
-                             awaiting_prompt=None, awaiting_prompt_source=None)
+                             awaiting_prompt=None, awaiting_prompt_complete=None,
+                             awaiting_prompt_source=None, awaiting_prompt_ref=None,
+                             awaiting_prompt_segments=None, awaiting_synthetic_notice=None)
                 refresh_worker_lease(out_dir, state, force=True, event="reading_recheck_complete")
                 feed.emit("reading_recheck_complete", turn=turn, state=facts.get("state"))
                 runlog.event("阅读状态重探", f"恢复为 {facts.get('state')}，不需要人回话")
                 return READING_RECHECK_COMPLETE
             if facts.get("state") == "pending":
-                recheck = None          # 读得出了、确实没做完：技术等待结束，照常等宿主
+                recheck = None
                 feed.emit("reading_recheck_pending", turn=turn)
                 runlog.event("阅读状态重探", "读得出了，增强确实没做完；停止重探，照常等宿主")
         time.sleep(1.0)
         waited += 1.0
-        # 等久了要出声——「一直等」不等于「没人知道它在等」。
         if REPLY_NUDGE and waited >= REPLY_NUDGE * (nudged + 1):
             nudged += 1
             state["awaiting_stale_sec"] = int(waited)
@@ -444,29 +593,28 @@ def update_round(feature: str) -> dict:
 
 
 def wait_for_resume(out_dir: Path, feed, runlog, state: dict, *, turn: int,
-                    pending: str = "", next_segment: bool = True) -> dict | None:
-    """第一段到目标之后停在这里 —— **不终止、不覆写、保住 session**。
-
-    终止的话，第二段就只能另起一个 run：`events.jsonl` 每次启动都被截断、游标归零，
-    CLI session 也要重新拉起——那是「重启一个新会话冒充续行」，不是同一次对话里的更新。
-    所以这里与等人回话同构：无上限地等，每隔一阵出一次声，租约照常续。
-
-    三个出口：宿主回答检查点上那一问（`reply`，仍在第一段：模型照答复把授权的动作做完，到目标后再停一次），
-    宿主投来续跑请求（第二段开始，只在 `next_segment` 时有），或宿主判收工（这一轮到此为止）。
-
-    模型到目标时最后一句常是一个提问（例如交付门问归档送审还是进入 plan）：它原样留在
-    `pending_question` 里交给宿主，续跑时先答它，不拿装置的文案盖掉。没配第二段的交互用例同样停在这里，
-    宿主答完本段的交付选择或确认无事可做后收工。
-    """
+                    pending: str = "", next_segment: bool = True,
+                    prompt_meta: dict | None = None) -> dict | None:
+    """第一段到目标之后停在这里 —— **不终止、不覆写、保住 session**。"""
     idle = ("第一段已到目标并闭环，等宿主固定快照、评测、回流，再投续跑请求" if next_segment
             else "已到目标并闭环；本段还有交付选择就回答它，没有就收工")
+    meta = prompt_meta or {}
+    full_text = str(meta.get("text") if meta.get("text") is not None else (pending or ""))
+    complete = bool(meta.get("complete")) if "complete" in meta else True
+    source = str(meta.get("source") or ("cli_text_events" if full_text else "checkpoint_idle"))
     state.update(status="awaiting_reply", checkpoint_stage="initial",
                  awaiting_since=time.strftime("%Y-%m-%d %H:%M:%S"), awaiting_turn=turn,
                  awaiting_kind="initial_checkpoint",
-                 awaiting_prompt=pending or idle,
-                 pending_question=pending or None)
+                 awaiting_next_segment=bool(next_segment),
+                 awaiting_prompt=full_text or None,
+                 awaiting_prompt_complete=complete,
+                 awaiting_prompt_source=source,
+                 awaiting_prompt_ref=meta.get("ref"),
+                 awaiting_prompt_segments=meta.get("segments") or [],
+                 awaiting_synthetic_notice=None if full_text else idle,
+                 pending_question=full_text or None)
     refresh_worker_lease(out_dir, state, force=True, event="awaiting_initial_checkpoint")
-    feed.emit("initial_checkpoint", turn=turn, pending_question=observe.shorten(pending, 1200) or None)
+    feed.emit("initial_checkpoint", turn=turn, pending_question=observe.shorten(full_text, 1200) or None)
     runlog.event("第一检查点", "到目标未终止，等宿主评完第一段")
     waited = 0
     while True:
@@ -480,7 +628,7 @@ def wait_for_resume(out_dir: Path, feed, runlog, state: dict, *, turn: int,
             runlog.event("续跑", request["text"][:200])
             feed.emit("resume_update", turn=turn, text=observe.shorten(request["text"], 300))
             return request
-        if pop_conclude_request(out_dir) is not None:
+        if pop_conclude_request(out_dir, state=state, facts=state.get("closure")) is not None:
             return None
         time.sleep(1)
         waited += 1
@@ -610,6 +758,8 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
         "blueprint_id": seen.get("blueprint_id"),
         "blueprint": seen.get("blueprint"),
         "units": seen["units"],
+        **({"delivery": seen["delivery"]} if seen.get("delivery") is not None else {}),
+        **({"story_plan_target": True} if seen.get("story_plan_target") else {}),
         "story_registered": story_registered(feature),
         "beyond_target_evidence": beyond,
         "responsible_phases": list(responsible),
@@ -2027,9 +2177,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
             reading_seen: dict = {}
 
             def reading_reply(why: str, recheck=None) -> object:
-                """阅读交宿主：带着模型本轮原话与阅读证据停等（既有停等，宿主回话或收工；读不出时装置自己重探）。
-
-                重探读得出了就经原发布入口刷新宿主看到的 closure；读到的是真实未完时，等待提示换成这份待办。"""
+                """阅读交宿主：带着模型本轮原话与单独列出的技术待办停等，不把技术待办混成业务原问。"""
                 def probe() -> dict:
                     facts = recheck()
                     if facts.get("state") == "unknown":
@@ -2037,18 +2185,13 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     publish_closure(out_dir, state, feature, start_phase, end_at, case)
                     if facts.get("state") == "pending":
                         said = f"本地阅读读得出了，还没完成：{facts.get('next') or '；'.join(map(str, facts.get('problems') or []))}"
-                        state["awaiting_prompt"] = (f"{last_text}\n\n——{said}" if last_text else said)[:PROMPT_LIMIT]
+                        state["awaiting_synthetic_notice"] = said
                     refresh_worker_lease(out_dir, state, force=True, event="reading_recheck_published")
                     return facts
                 return wait_for_human_reply(out_dir, feed, runlog, state, turn=turns, kind="local_reading",
-                                            prompt=f"{last_text}\n\n——{why}" if last_text else why,
-                                            recheck=probe if recheck else None)
+                                            prompt=last_text, prompt_meta=turn_prompt_meta,
+                                            synthetic_notice=why, recheck=probe if recheck else None)
 
-            # story 是多轮交互流程：材料确认时会停下来等待补料、拆分或进入 spec。
-            # 单轮驱动会把它卡死在那儿（产物一个不产），但那不是 skill 的缺陷——
-            # 真实用户就在那儿回一句。所以驱动器自己回话，而不是逼 skill 别问。
-            # 判据不看菜单文本（格式一变就失效），只看**产物是否齐备**；
-            # 回话也不指定编号，让模型按它自己刚给出的推荐走。
             while True:
                 turns += 1
                 handle = client.start(request)
@@ -2060,22 +2203,20 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                       file=sys.stderr, flush=True)
 
                 cursor = 0
-                # 本轮模型最后说的那段话。停下来等宿主时要把它一起交出去——
-                # 宿主此前只拿得到「它停了」，得自己去 events.jsonl 尾部捞原话，
-                # 一轮观测因此变成两轮。这里顺手记住，零额外 IO。
-                last_text = ""
+                turn_events: list[dict] = []
                 try:
                     while True:
                         page = client.poll(handle.run_id, cursor=cursor, wait_sec=1,
                                            max_events=500, max_chars=200000)
                         cursor = page.next_cursor
                         for event in page.events:
-                            fh.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
+                            ev_dict = event.to_dict()
+                            fh.write(json.dumps(ev_dict, ensure_ascii=False) + "\n")
+                            if event.type == "text":
+                                turn_events.append(ev_dict)
                             described = observe.describe(event)
                             if described:
                                 runlog.event(*described)
-                            if event.type == "text" and str(event.content or "").strip():
-                                last_text = str(event.content)
                             if event.type in {"lifecycle", "error"}:
                                 feed.emit("cli_" + event.type,
                                           content=observe.shorten(event.content, 300))
@@ -2089,7 +2230,6 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                         if run.get("status") in TERMINAL_CLI_STATUS and not page.has_more:
                             break
                 except BaseException:
-                    # 观察通道一旦失败，不允许目标进程继续在后台跑
                     try:
                         client.stop(handle.run_id, force=True)
                     except Exception:
@@ -2097,26 +2237,23 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     raise
 
                 session_id = str(run.get("session_id") or "")
-                # **session 要落盘**：它此前只是局部变量，进程外看不见。第二段续的是
-                # 同一次对话，宿主得看得见它还在；断了也要当场看得出来，而不是
-                # 事后从「为什么模型什么都不记得」里倒推。
+                turn_prompt_meta = collect_turn_prompt(
+                    turn_events, cli_run_id=handle.run_id, session_id=session_id or None,
+                    out_dir=out_dir, turn=turns)
+                last_text = str(turn_prompt_meta.get("text") or "")
                 state["cli_session_id"] = session_id or None
                 refresh_worker_lease(out_dir, state, force=True, event="cli_run_finished")
-                # 每回合把闭环事实刷进 state：宿主是靠它判定「本轮到此为止」的，
-                # 只在终态算一次的话，poll 期间他什么也看不到。
                 facts = publish_closure(out_dir, state, feature, start_phase, end_at, case)
-                # 四条出口，每条各记一个 stop_reason——上一版三种情况共用
-                # `target_not_reached` 一个桶，事后分不出是模型没做完、没人回话、
-                # 还是 CLI 压根没回 session id。
-                concluded = pop_conclude_request(out_dir)
+                concluded = pop_conclude_request(out_dir, state=state, facts=facts)
                 if concluded is not None:
                     result["stop_reason"] = "host_concluded"
                     result["conclude_reason"] = str(concluded.get("reason") or "")
+                    if concluded.get("early_end_ref"):
+                        result["early_end_ref"] = concluded["early_end_ref"]
                     runlog.event("宿主收工", result["conclude_reason"] or "（未写理由）")
                     feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                     break
                 if facts["target_closed"] and state.get("checkpoint_stage") != "update":
-                    # 业务闭环不等于交付完成：阅读待办在就按 reading_turn 续同一段，做完或宿主定了才停
                     follow = reading_turn(feature, start_phase == "story", reading_seen, result, interactive=interactive,
                                           can_continue=run.get("status") == "succeeded" and bool(session_id),
                                           ask=reading_reply)
@@ -2129,19 +2266,16 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                         runlog.event("宿主收工", result["conclude_reason"])
                         feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                         break
-                    # 自动用例到目标即止；交互用例到目标停在第一检查点，宿主先处理本段还没做完的交付选择
-                    #（按公开任务与交互规划回话），做完或无事可做再收工。第二段只在配了 after_initial 时才有。
                     if not after_initial and not interactive:
                         result["stop_reason"] = "target_reached"
                         break
                     if not session_id:
-                        # 没有 session 就续不了同一次对话，本段的交付选择也就做不完。**说清楚是这个原因**，
-                        # 不报成到达目标，也不另起一个 run——那是重启新会话冒充续行。
                         result["stop_reason"] = "cli_session_lost"
                         runlog.event("续跑不了", "到目标，但 CLI 没给回 session id")
                         break
                     resumed = wait_for_resume(out_dir, feed, runlog, state, turn=turns,
-                                              pending=last_text, next_segment=bool(after_initial))
+                                              pending=last_text, next_segment=bool(after_initial),
+                                              prompt_meta=turn_prompt_meta)
                     if resumed is None:
                         result["stop_reason"] = "host_concluded"
                         result["conclude_reason"] = "第一检查点等待期间收到收工判定"
@@ -2214,7 +2348,8 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     runlog.event("人回话", gate_reply[:200])
                 elif interactive:
                     gate_reply = wait_for_human_reply(
-                        out_dir, feed, runlog, state, turn=turns, prompt=last_text)
+                        out_dir, feed, runlog, state, turn=turns, prompt=last_text,
+                        prompt_meta=turn_prompt_meta)
                     if gate_reply is None:
                         # 等待期间宿主判了收工
                         result["stop_reason"] = "host_concluded"
@@ -2557,14 +2692,18 @@ def cmd_poll(case_id: str, cursor: int, model_cursor: int, wait_sec: int, max_ch
             payload = {
                 "ok": True,
                 "run": {
+                    "run_id": state.get("run_id"),
                     "status": status,
                     "cli_run_id": state.get("cli_run_id"),
+                    "cli_session_id": state.get("cli_session_id"),
+                    "checkpoint_stage": state.get("checkpoint_stage"),
                     "last_phase": state.get("last_phase"),
                     "current_phase": state.get("current_phase"),
                     "highest_phase_reached": state.get("highest_phase_reached"),
                     "phase_source": state.get("phase_source"),
                     "phase_observed_at": state.get("phase_observed_at"),
                     "story_done_at": state.get("story_done_at"),
+                    "closure": state.get("closure"),
                     "last_event": state.get("last_event"),
                     "heartbeat_at": state.get("heartbeat_at"),
                     "lease_expires_at": state.get("lease_expires_at"),
@@ -2578,17 +2717,18 @@ def cmd_poll(case_id: str, cursor: int, model_cursor: int, wait_sec: int, max_ch
                     status, has_more, changed, deadline_reached),
                 "events": events, "model": model, "observation": obs,
             }
-            # 等人回话是**要人动手**的状态，必须显式喊出来：只发事件的话，
-            # 轮询者会把它当成一次普通的静默，然后一直等下去。
             if awaiting:
                 payload["awaiting_reply"] = {
                     "since": state.get("awaiting_since"),
                     "turn": state.get("awaiting_turn"),
                     "kind": state.get("awaiting_kind"),
-                    # 模型本轮说了什么——宿主据它当轮就能回。取不到时给 None
-                    # 而不是空串：空串与「模型没说话」同形，那是静默降级。
+                    "next_segment": state.get("awaiting_next_segment"),
                     "prompt": state.get("awaiting_prompt") or None,
+                    "prompt_complete": state.get("awaiting_prompt_complete"),
                     "prompt_source": state.get("awaiting_prompt_source") or "unavailable",
+                    "prompt_ref": state.get("awaiting_prompt_ref"),
+                    "prompt_segments": state.get("awaiting_prompt_segments") or [],
+                    "synthetic_notice": state.get("awaiting_synthetic_notice"),
                     "waited_sec": state.get("awaiting_stale_sec"),
                     "how": f"python test/scripts/run_case.py {case_id} reply --run-id {state.get('run_id')} "
                            f"--turn {state.get('awaiting_turn')} --text \"<以用户身份说的话>\"",
@@ -2689,6 +2829,11 @@ def cmd_reply(case_id: str, text: str, deliver: list[str] | None = None,
                           "current": {"status": status, "run_id": state.get("run_id"),
                                       "turn": state.get("awaiting_turn")}}, ensure_ascii=False))
         return 1
+    if state.get("awaiting_prompt_complete") is False:
+        print(json.dumps({"ok": False, "error": "当前实问原文截断或不完整，无法可靠作答，请先核实或恢复本轮全文",
+                          "prompt_source": state.get("awaiting_prompt_source"),
+                          "prompt_ref": state.get("awaiting_prompt_ref")}, ensure_ascii=False))
+        return 1
     delivered = deliver_supplements(case_id, feature, list(deliver or []))
     out_dir.mkdir(parents=True, exist_ok=True)
     initial = out_dir / "checkpoints" / "initial"
@@ -2697,14 +2842,14 @@ def cmd_reply(case_id: str, text: str, deliver: list[str] | None = None,
     parts: dict[str, str] = {}
     if state.get("awaiting_kind") == "initial_checkpoint" and initial.is_dir():
         # 已固定的第一段快照不再是第一段的终稿：留着作证据，答完之后重新固定。
-        # 快照、同一时刻的审查报告与依赖是一组，一起换成同一个 superseded 名，新 initial 不会撞上旧配套
+        # 快照、同一时刻的审查报告、依赖与同窗评审包是一组，一起换成同一个 superseded 名
         stamp = time.strftime("%Y%m%d-%H%M%S")
         superseded = out_dir / "checkpoints" / f"initial.superseded-{stamp}"
         n = 1
-        while any(superseded.with_name(superseded.name + s).exists() for s in ("", ".reports", ".dependencies")):
+        while any(superseded.with_name(superseded.name + s).exists() for s in ("", ".reports", ".dependencies", ".review")):
             n += 1
             superseded = out_dir / "checkpoints" / f"initial.superseded-{stamp}-{n}"
-        for suffix, part in (("", "tree"), (".reports", "reports"), (".dependencies", "dependencies")):
+        for suffix, part in (("", "tree"), (".reports", "reports"), (".dependencies", "dependencies"), (".review", "review")):
             src = initial.with_name("initial" + suffix)
             if src.exists():
                 dst = superseded.with_name(superseded.name + suffix)
@@ -2731,22 +2876,76 @@ def cmd_reply(case_id: str, text: str, deliver: list[str] | None = None,
     return 0
 
 
+def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str) -> dict:
+    """在检查点同窗固定可供只读初评的 run 级事件前缀与状态副本（`checkpoints/<point>.review/`），
+    让 `measure_run.py <dir> --json` 与隔离扫描可在全套 finalize 之前直接运行且不受后续事件污染。"""
+    dest = out_dir / "checkpoints" / f"{point}.review"
+    files_to_copy = ("events.jsonl", "live.jsonl", "runlog.md", "state.json")
+    snapshots: dict[str, bytes] = {}
+    for name in files_to_copy:
+        src = out_dir / name
+        if src.is_file():
+            snapshots[name] = src.read_bytes()
+    usage_src = REPO_ROOT / "doc" / "usage.json"
+    usage_bytes = usage_src.read_bytes() if usage_src.is_file() else None
+    event_bytes = snapshots.get("events.jsonl") or b""
+    event_lines = len(event_bytes.splitlines())
+    file_hashes = {name: hashlib.sha256(data).hexdigest() for name, data in snapshots.items()}
+    if usage_bytes is not None:
+        file_hashes["usage.json"] = hashlib.sha256(usage_bytes).hexdigest()
+    manifest = {
+        "schema_version": 1,
+        "case": case_id,
+        "point": point,
+        "run_id": state.get("run_id"),
+        "cli_run_id": state.get("cli_run_id"),
+        "session_id": state.get("cli_session_id"),
+        "turn": state.get("awaiting_turn"),
+        "segment": state.get("checkpoint_stage") or point,
+        "event_line_count": event_lines,
+        "files": file_hashes,
+        "workspace_root": str(REPO_ROOT),
+    }
+    manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    manifest_sha = hashlib.sha256(manifest_text.encode("utf-8")).hexdigest()
+    if dest.exists():
+        same = (dest / "manifest.json").is_file() and (dest / "manifest.json").read_text(encoding="utf-8") == manifest_text
+        return {"ok": same, "path": str(dest), "manifest_sha256": manifest_sha, "event_line_count": event_lines,
+                **({"reused": True} if same else {"error": "检查点评审副本已存在且内容不同，未覆盖"})}
+    building = dest.with_name(dest.name + ".building")
+    shutil.rmtree(_long(building), ignore_errors=True)
+    try:
+        building.mkdir(parents=True, exist_ok=True)
+        for name, data in snapshots.items():
+            (building / name).write_bytes(data)
+        if usage_bytes is not None:
+            (building / "usage.json").write_bytes(usage_bytes)
+        (building / "manifest.json").write_text(manifest_text, encoding="utf-8")
+        # 复核窗口期间原件未漂移（除 state.json 可能的租约心跳外，事件流与 runlog 必须静止）
+        for name in ("events.jsonl", "runlog.md"):
+            src = out_dir / name
+            if name in snapshots and (not src.is_file() or src.read_bytes() != snapshots[name]):
+                shutil.rmtree(_long(building), ignore_errors=True)
+                return {"ok": False, "error": f"固定评审包期间 {name} 发生变化，请确认 worker 已静止后重试"}
+        building.rename(dest)
+    except OSError as exc:
+        shutil.rmtree(_long(building), ignore_errors=True)
+        return {"ok": False, "error": f"固定检查点评审包失败：{exc}"}
+    return {"ok": True, "path": str(dest), "manifest_sha256": manifest_sha, "event_line_count": event_lines}
+
+
 def cmd_checkpoint(case_id: str, point: str) -> int:
-    """把这一刻的产物固定成一份不可变快照 —— **评测看的是它，不是还在动的工作区**。
-
-    只在 worker 已经停在检查点上时做：它正等着，没有任何写入者。跑着的时候复制，
-    复制到一半模型又写了一笔，那份快照谁也说不清是哪一刻的。
-
-    **复制前后各取一次目录摘要，不一样就判这次快照失败**——宁可重做一次，
-    也不能拿一份混着两个时刻的证据去评测。同内容重入是幂等的；已经有一份内容不同的，
-    不覆盖、报出来，让人自己看是哪一次的。
-    """
+    """把这一刻的产物与同窗只读评审证据固定成一份不可变快照 —— **评测看的是它，不是还在动的工作区**。"""
     _, out_dir, feature = _load_case(case_id)
     state = reconcile_worker_state(out_dir, read_state(out_dir))
     status = state.get("status")
     if status != "awaiting_reply":
         print(json.dumps({"ok": False, "error": f"worker 不在等待态（{status or '没在跑'}），"
                                                 "这时复制会混进模型正在写的东西"},
+                         ensure_ascii=False))
+        return 1
+    if (out_dir / REPLY_FILE).exists() or (out_dir / RESUME_FILE).exists():
+        print(json.dumps({"ok": False, "error": "已有待取用的回话或续跑请求，窗口不稳定，暂不固定快照"},
                          ensure_ascii=False))
         return 1
     source = REPO_ROOT / FEATURES_DIR / feature
@@ -2758,7 +2957,6 @@ def cmd_checkpoint(case_id: str, point: str) -> int:
         print(json.dumps({"case": case_id, "point": point, **frozen}, ensure_ascii=False))
         return 1
     extra: dict = {}
-    # Story 的独立审查报告在需求目录之外（doc/reports/story/<需求>/）：同一时刻一起固定，评测看得到审查原件
     reports = REPO_ROOT / "doc" / "reports" / "story" / feature
     if reports.is_dir():
         kept = _freeze_tree(reports, out_dir / "checkpoints" / f"{point}.reports")
@@ -2773,9 +2971,17 @@ def cmd_checkpoint(case_id: str, point: str) -> int:
         return 1
     extra.update(dependencies_path=deps["path"], dependencies_manifest_sha256=deps["manifest_sha256"],
                  dependencies_status=deps["status"])
+    rev = _freeze_review_bundle(out_dir, state, case_id, point)
+    if not rev["ok"]:
+        print(json.dumps({"ok": False, "case": case_id, "point": point, "path": frozen["path"], "review": rev},
+                         ensure_ascii=False))
+        return 1
+    extra.update(review_path=rev["path"], review_manifest_sha256=rev["manifest_sha256"],
+                 event_line_count=rev["event_line_count"])
     print(json.dumps({"ok": True, "case": case_id, "point": point, "path": frozen["path"],
                       "digest": frozen["digest"], **({"reused": True} if frozen.get("reused") else {}), **extra,
-                      "session": state.get("cli_session_id"), "stage": state.get("checkpoint_stage")},
+                      "session": state.get("cli_session_id"), "stage": state.get("checkpoint_stage"),
+                      "run_id": state.get("run_id"), "turn": state.get("awaiting_turn")},
                      ensure_ascii=False))
     return 0
 
@@ -3818,17 +4024,13 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
     return 0
 
 
-def cmd_conclude(case_id: str, reason: str) -> int:
+def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
+                 early_end_ref: str = "") -> int:
     """宿主判定「本轮到此为止」——**优雅收工，不杀任何进程**。
 
-    与 `stop` 的区别就是这一条：`stop` 强杀进程树，门禁从不运行、`phase-results/`
-    不产出，拿到的报告是残的；`conclude` 只放一个控制文件，worker 自己退出续话循环，
-    照常跑完门禁、出阶段结果、复制产物、还原源码事务，然后正常终止。
-
-    什么时候用它：目标阶段的凭证还没齐，但模型已经在宣告要进下一阶段——
-    那是它自认为做完了。这时收工，终态记 `concluded_by_host`，
-    `target_reached=false` 与 `closure.target_missing` 会如实写在报告里。
-    **那是一条有效观测（模型自认完成而凭证不齐），不是装置失败。**
+    - 正常收工（不带 `--early-end-ref`）：要求终点已闭环（或已达 `update_checkpoint`），且不处于
+      配了 `after_initial` 的初段保活等待中；缺项或待续评审时拒绝收工并给出缺项/下一步。
+    - 提前结束或放弃待续：必须显式带 `--early-end-ref <授权或外部确阻原件>`，绑定本 run/段与当前缺项。
     """
     _, out_dir, _ = _load_case(case_id)
     state = reconcile_worker_state(out_dir, read_state(out_dir))
@@ -3840,25 +4042,82 @@ def cmd_conclude(case_id: str, reason: str) -> int:
         print(json.dumps({"ok": False, "error": f"运行已终止（{status}），无需收工"},
                          ensure_ascii=False))
         return 1
+    if run_id and str(state.get("run_id") or "") != str(run_id):
+        print(json.dumps({"ok": False, "error": "conclude 的 --run-id 与当前运行不匹配",
+                          "expected_run_id": run_id, "current_run_id": state.get("run_id")},
+                         ensure_ascii=False))
+        return 1
+    closure = state.get("closure") or {}
+    early_meta: dict | None = None
+    if early_end_ref:
+        early_meta, err = _validate_early_end_ref(early_end_ref)
+        if err:
+            print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
+            return 1
+    else:
+        in_update_done = state.get("awaiting_kind") == "update_checkpoint"
+        awaiting_initial_with_next = (
+            state.get("awaiting_kind") == "initial_checkpoint"
+            and bool(state.get("awaiting_next_segment"))
+        )
+        if awaiting_initial_with_next:
+            print(json.dumps({
+                "ok": False,
+                "error": "当前处于初段检查点保活等待（有后续 update 段），正常 conclude 拒绝；请先 checkpoint/初段评审，或用 --early-end-ref 放弃续更",
+                "suggested_action": "checkpoint_and_review",
+                "run_id": state.get("run_id"),
+            }, ensure_ascii=False))
+            return 1
+        if not in_update_done and not bool(closure.get("target_closed")):
+            print(json.dumps({
+                "ok": False,
+                "error": "目标终点尚未闭环，拒绝正常 conclude；如确有用户停止授权或外部阻断，请提供 --early-end-ref 原件",
+                "target_missing": list(closure.get("target_missing") or []),
+                "run_id": state.get("run_id"),
+            }, ensure_ascii=False))
+            return 1
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / CONCLUDE_FILE).write_text(
-        json.dumps({"reason": (reason or "").strip(),
-                    "at": time.strftime("%Y-%m-%d %H:%M:%S")}, ensure_ascii=False),
-        encoding="utf-8")
+    record = {
+        "reason": (reason or "").strip(),
+        "run_id": state.get("run_id"),
+        "turn": state.get("awaiting_turn"),
+        "segment": state.get("checkpoint_stage") or "initial",
+        "target_closed_at_request": bool(closure.get("target_closed")),
+        "target_missing_at_request": list(closure.get("target_missing") or []),
+        **({"early_end_ref": early_meta} if early_meta else {}),
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    (out_dir / CONCLUDE_FILE).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({
-        "ok": True, "case": case_id, "reason": (reason or "").strip(),
+        "ok": True, "case": case_id, "run_id": state.get("run_id"),
+        "reason": (reason or "").strip(),
+        "early_end": bool(early_meta),
+        **({"early_end_ref": early_meta} if early_meta else {}),
         "note": "被测会话本轮结束时收工；门禁与阶段结果照常产出，不杀进程",
     }, ensure_ascii=False, indent=2))
     return 0
 
 
-def cmd_stop(case_id: str, force: bool) -> int:
-    """停止后**必须验证进程树死亡**；无法确认时发布 stop_failed，不伪装成 stopped。"""
+def cmd_stop(case_id: str, force: bool, *, run_id: str | None = None,
+             early_end_ref: str = "") -> int:
+    """停止后**必须验证进程树死亡**；无法确认时发布 stop_failed，不伪装成 stopped。
+    给定 `--run-id` 时必须匹配当前运行，不匹配则拒绝、不杀进程。"""
     _, out_dir, feature = _load_case(case_id)
     state = reconcile_worker_state(out_dir, read_state(out_dir))
     if not state:
         print(json.dumps({"ok": False, "error": "没有可停止的运行"}, ensure_ascii=False))
         return 1
+    if run_id and str(state.get("run_id") or "") != str(run_id):
+        print(json.dumps({"ok": False, "error": "stop 的 --run-id 与当前运行不匹配，不杀进程",
+                          "expected_run_id": run_id, "current_run_id": state.get("run_id")},
+                         ensure_ascii=False))
+        return 1
+    if early_end_ref:
+        early_meta, err = _validate_early_end_ref(early_end_ref)
+        if err:
+            print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
+            return 1
+        state["stop_early_end_ref"] = early_meta
 
     def settle_receipts(state_: dict) -> None:
         """停止也是终态：投放记录此刻能按导入/取材记录核到多少就核多少；核不到记 unknown。"""
@@ -3979,6 +4238,8 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="stop：跳过宽限期直接强杀")
     ap.add_argument("--reason", default="",
                     help="conclude：本轮为什么停在这里（进终态回执）")
+    ap.add_argument("--early-end-ref", default="",
+                    help="conclude / stop：提前结束或逐案强停的授权或外部阻断原件路径")
     ap.add_argument("--text", default="", help="reply：以用户身份回的那句话（说人话，别抄选项 key）")
     ap.add_argument("--point", default="initial", choices=("initial", "update"),
                     help="checkpoint：固定哪一段的快照")
@@ -4005,12 +4266,12 @@ def main() -> int:
     if args.command == "reply":
         return cmd_reply(args.case_id, args.text, args.deliver, args.run_id, args.turn)
     if args.command == "conclude":
-        return cmd_conclude(args.case_id, args.reason)
+        return cmd_conclude(args.case_id, args.reason, run_id=args.run_id, early_end_ref=args.early_end_ref)
     if args.command == "checkpoint":
         return cmd_checkpoint(args.case_id, args.point)
     if args.command == "resume-update":
         return cmd_resume_update(args.case_id, args.text, args.deliver, args.review_feedback_file)
-    return cmd_stop(args.case_id, args.force)
+    return cmd_stop(args.case_id, args.force, run_id=args.run_id, early_end_ref=args.early_end_ref)
 
 
 if __name__ == "__main__":

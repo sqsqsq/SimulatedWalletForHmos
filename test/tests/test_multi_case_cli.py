@@ -762,7 +762,7 @@ class TheReplyLandsOnTheQuestionTheHostSaw(unittest.TestCase):
     def test_same_phase_steps_are_only_candidates(self) -> None:
         got = self.request()
         self.assertEqual([("scope", True), ("priority", True)], [(c["id"], c["phase_ready"]) for c in got["candidate_steps"]])
-        self.assertEqual({"id", "text", "deliver", "expected_kind", "expected_phase", "phase_ready"},
+        self.assertEqual({"id", "text", "deliver", "expected_kind", "expected_phase", "phase_ready", "segment"},
                          set(got["candidate_steps"][0]))
         self.assertEqual(("scope", "候选，需按完整问题核立场"), (got["planned_step_id"], got["plan_note"]))
 
@@ -1645,7 +1645,10 @@ class WorkspaceBoundaryTest(unittest.TestCase):
             self.assertEqual("cli_failed", result["case_status"])
             self.assertTrue((root / "maintenance/doc/features/AR-X/story.md").is_file())
             self.assertFalse((host / "doc/features").exists(), "需求产物回流进了 demo")
-            self.assertTrue((host / "01-Product/new.txt").is_file())
+            # S10 源码回灌保护：失败/非 coding/无授权原件的运行禁止触碰 demo 源码，但保留 source-diff 与阻断说明
+            self.assertFalse((host / "01-Product/new.txt").is_file(), "失败运行不得回灌源码到 demo")
+            self.assertTrue((bundle / "cases/case-x/source-diff/files/01-Product/new.txt").is_file())
+            self.assertTrue(str((result.get("source_promotion") or {}).get("status") or "").startswith("blocked_"))
         finally:
             run_multi_case.DEMO_ROOT = original_repo
             run_multi_case.FEATURES_ROOT = original_features
@@ -1687,8 +1690,13 @@ class WorkspaceBoundaryTest(unittest.TestCase):
             (host / "01-Product").mkdir(parents=True)
             (host / "01-Product/base.txt").write_text("base", encoding="utf-8")
             main_baseline = run_multi_case.snapshot_workspace_sources(host)
-            suite = {"bundle_root": str(bundle),
+            suite = {"suite_id": "suite-batch", "bundle_root": str(bundle),
                      "main_source_baseline": main_baseline}
+            auth_ref = root / "auth-case-1.json"
+            auth_ref.write_text(json.dumps({
+                "suite_id": "suite-batch", "case": "case-1", "run_id": "run-1",
+                "allowed_paths": ["01-Product/base.txt"],
+            }, ensure_ascii=False), encoding="utf-8")
             records = []
             for index in (1, 2):
                 workspace = root / f"workspace-{index}"
@@ -1706,17 +1714,21 @@ class WorkspaceBoundaryTest(unittest.TestCase):
                 run_multi_case.write_json(baseline_path, baseline)
                 records.append({
                     "case": f"case-{index}", "feature": feature,
+                    "run_id": f"run-{index}",
                     "workspace": str(workspace),
                     "workspace_baseline": str(baseline_path),
                     "status": "finished", "execution_status": "finished",
+                    "effective_end_at": {"kind": "phase", "phase": "coding"},
+                    "closure": {"target_closed": True},
+                    "isolation": {"contaminated": False},
                 })
             run_multi_case.DEMO_ROOT = host
             maintenance = root / "maintenance/doc/features"
             run_multi_case.FEATURES_ROOT = maintenance
 
-            first = run_multi_case.promote_case_workspace(suite, records[0])
-            second = run_multi_case.promote_case_workspace(suite, records[1])
-            repeated = run_multi_case.promote_case_workspace(suite, records[0])
+            first = run_multi_case.promote_case_workspace(suite, records[0], source_promotion_refs=[str(auth_ref)])
+            second = run_multi_case.promote_case_workspace(suite, records[1], source_promotion_refs=[str(auth_ref)])
+            repeated = run_multi_case.promote_case_workspace(suite, records[0], source_promotion_refs=[str(auth_ref)])
 
             self.assertEqual("promoted", first["status"])
             self.assertEqual("promoted", second["status"])
@@ -2428,3 +2440,287 @@ class S11CleanDemoCopyAndCaseIsolationTest(unittest.TestCase):
                     self.assertTrue((actual_tpl / "doc/extensions/manifest.yaml").is_file())
                 finally:
                     shutil.rmtree(actual_ws_root, onexc=run_multi_case._clear_readonly_and_retry)
+
+
+class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
+    """2.0.8 S10：实问全文/去重/截断恢复、初段/update 段隔离、watch 不误唤醒已保全初段、
+    正常与有据早停收工、逐案强停不伤兄弟案、检查点评审包先于 finalize 可测与作废联动，以及源码回灌三方保护。"""
+
+    def test_collect_turn_prompt_multi_segment_over_4000_dedup_and_truncated_recovery(self) -> None:
+        import run_case as rc  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            part1 = "背景说明：" + ("甲" * 2600)
+            part2 = "\n问题与选项：\n1. 方案A（止于方案）\n2. 方案B\n" + ("乙" * 1800)
+            # 模拟分段长问 > 4000 字 + DSH 整段重放（连续两次完全相同文本不应被拼成双份）
+            events = [
+                {"seq": 1, "type": "text", "content": part1},
+                {"seq": 2, "type": "text", "content": part2},
+                {"seq": 3, "type": "text", "content": part1 + part2},
+                {"seq": 4, "type": "text", "content": part1 + part2},
+            ]
+            meta = rc.collect_turn_prompt(events, cli_run_id="r1", session_id="s1", out_dir=out_dir, turn=3)
+            self.assertTrue(meta["complete"])
+            self.assertGreater(len(meta["text"]), 4200)
+            self.assertEqual(1, meta["text"].count("方案A（止于方案）"), "DSH 整段重放不得误拼两份")
+            self.assertTrue((out_dir / "prompts/turn-3.txt").is_file())
+
+            # 源截断但 cli-runtime/<id>/events.jsonl 有完整原件：可恢复
+            rt_dir = out_dir / "cli-runtime" / "r2"
+            rt_dir.mkdir(parents=True)
+            (rt_dir / "events.jsonl").write_text(
+                json.dumps({"seq": 1, "type": "text", "content": "完整原问：请确认 48 小时回收时限与选项 1/2"}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            rec = rc.collect_turn_prompt(
+                [{"seq": 1, "type": "text", "content": "完整原问：请确认...", "source_truncated": True}],
+                cli_run_id="r2", session_id="s1", out_dir=out_dir, turn=4,
+            )
+            self.assertTrue(rec["complete"])
+            self.assertIn("48 小时回收时限", rec["text"])
+
+            # 源截断且无原生可恢复原件：标 complete=False，reply_state_problem 拒绝盲答
+            broken = rc.collect_turn_prompt(
+                [{"seq": 1, "type": "text", "content": "被截断...", "source_truncated": True}],
+                cli_run_id="r3", session_id="s1", out_dir=out_dir, turn=5,
+            )
+            self.assertFalse(broken["complete"])
+            err = run_multi_case.reply_state_problem(
+                {"last_awaiting": {"kind": "question", "prompt_complete": False, "prompt_source": broken["source"]}},
+                [], [],
+            )
+            self.assertIsNotNone(err)
+            self.assertIn("截断", err)
+
+    def test_segment_isolation_for_real_auto_and_car_scripts(self) -> None:
+        auto_script = run_multi_case.load_interaction_script(run_multi_case.CASES_ROOT / "auto-topup")
+        car_script = run_multi_case.load_interaction_script(run_multi_case.CASES_ROOT / "car-key-sharing")
+
+        auto_init = {
+            "case": "auto-topup", "after_initial": "update", "resumed_update": None,
+            "current_phase": "story", "interaction_script": auto_script, "answered_steps": [],
+            "last_awaiting": {"kind": "story_gate", "turn": 3},
+        }
+        init_ids = [c["id"] for c in run_multi_case.candidate_steps(auto_init)]
+        self.assertNotIn("update-daily-limit-conflict", init_ids, "auto 初段不得暴露 update 的 300 元立场")
+        self.assertNotIn("update-material", init_ids)
+
+        auto_upd = {**auto_init, "resumed_update": {"at": "2026-11-28T10:00:00"}, "checkpoint_stage": "update"}
+        upd_ids = [c["id"] for c in run_multi_case.candidate_steps(auto_upd)]
+        self.assertIn("update-daily-limit-conflict", upd_ids)
+
+        car_init = {
+            "case": "car-key-sharing", "after_initial": None, "resumed_update": None,
+            "current_phase": "story", "interaction_script": car_script, "answered_steps": [],
+            "last_awaiting": {"kind": "story_gate", "turn": 2},
+        }
+        car_ids = [c["id"] for c in run_multi_case.candidate_steps(car_init)]
+        self.assertNotIn("grace-window-conflict", car_ids, "car 不开 update，36 小时备料永不成为本轮候选")
+
+    def test_watch_ignores_await_initial_review_and_wakes_on_sibling_question(self) -> None:
+        auto_rec = {
+            "case": "auto-topup", "feature": "AR90006", "run_id": "r-auto",
+            "status": run_multi_case.WAITING_STATUS, "after_initial": "update",
+            "resumed_update": None, "checkpoints": {"initial": {"path": "/tmp/init"}},
+            "last_awaiting": {"kind": "initial_checkpoint", "turn": 5, "prompt_complete": True},
+            "closure": {"target_closed": True, "target_missing": []},
+            "isolation": {"contaminated": False},
+        }
+        car_running = {
+            "case": "car-key-sharing", "feature": "ISSUE-206", "run_id": "r-car",
+            "status": "running", "after_initial": None, "checkpoints": {},
+            "closure": {"target_closed": False, "target_missing": ["plan.md 缺失"]},
+            "isolation": {"contaminated": False},
+        }
+        suite = {"suite_id": "s-watch", "status": "running",
+                 "case_states": {"auto-topup": auto_rec, "car-key-sharing": car_running}}
+        payload = run_multi_case.control_payload(suite)
+        self.assertIsNone(run_multi_case.watch_exit_reason(payload), "auto 待评保活不得反复唤醒 watch")
+
+        # car 提出新问时，watch 仅因 car 唤醒
+        car_running.update({
+            "status": run_multi_case.WAITING_STATUS,
+            "interaction_state": "adaptive_reply_required",
+            "last_awaiting": {"kind": "question", "turn": 3, "prompt": "是否需要实现方案", "prompt_complete": True},
+            "last_adaptive_request": {"turn": 3, "kind": "question", "prompt": "是否需要实现方案"},
+        })
+        payload2 = run_multi_case.control_payload(suite)
+        reason = run_multi_case.watch_exit_reason(payload2)
+        self.assertIsNotNone(reason)
+        self.assertIn("car-key-sharing", reason)
+        self.assertNotIn("auto-topup", reason)
+
+    def test_conclude_gate_single_case_stop_and_checkpoint_review_bundle(self) -> None:
+        import run_case as rc  # noqa: E402
+        import measure_run  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "run-1"
+            out_dir.mkdir()
+            ws = root / "ws"
+            (ws / "doc/features/AR90006").mkdir(parents=True)
+            (ws / "doc/features/AR90006/story.md").write_text("# Story\n", encoding="utf-8")
+            (out_dir / "events.jsonl").write_text(
+                json.dumps({"timestamp": "2026-11-28T10:00:00Z", "type": "lifecycle", "content": "start"}) + "\n",
+                encoding="utf-8",
+            )
+            (out_dir / "live.jsonl").write_text(
+                json.dumps({"timestamp": "2026-11-28T10:00:00Z", "type": "cli_run_started", "turn": 1}) + "\n",
+                encoding="utf-8",
+            )
+            (out_dir / "runlog.md").write_text("# log\n", encoding="utf-8")
+            state = {
+                "run_id": "run-1", "case": "auto-topup", "feature": "AR90006",
+                "pid": os.getpid(),
+                "status": "awaiting_reply", "awaiting_kind": "initial_checkpoint",
+                "awaiting_turn": 4, "awaiting_next_segment": True,
+                "cli_session_id": "sess-1", "workspace": str(ws), "target": str(ws),
+                "closure": {"target_closed": False, "target_missing": ["plan.md 缺失"]},
+            }
+            (out_dir / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+            # 1) 未闭环时正常 conclude 拒绝；提供可读 --early-end-ref 才允许
+            case_cfg = {"id": "auto-topup", "feature": "AR90006"}
+            with mock.patch.object(rc, "_load_case", return_value=(case_cfg, out_dir, "AR90006")), \
+                    mock.patch("builtins.print"):
+                self.assertEqual(1, rc.cmd_conclude("auto-topup", "模型自称完成"))
+                self.assertFalse((out_dir / rc.CONCLUDE_FILE).exists())
+
+                ref = root / "early-auth.md"
+                ref.write_text("用户明确授权本案提前收尾\n", encoding="utf-8")
+                self.assertEqual(0, rc.cmd_conclude("auto-topup", "用户授权提前结束",
+                                                    run_id="run-1", early_end_ref=str(ref)))
+                self.assertTrue((out_dir / rc.CONCLUDE_FILE).exists())
+                saved = json.loads((out_dir / rc.CONCLUDE_FILE).read_text(encoding="utf-8"))
+                self.assertEqual(str(ref.resolve()), saved["early_end_ref"]["path"])
+
+            # 2) 初段待续（awaiting_next_segment=True）即使 target_closed=True，正常 conclude 仍拒绝
+            (out_dir / rc.CONCLUDE_FILE).unlink()
+            state_closed_init = {**state, "closure": {"target_closed": True, "target_missing": []}}
+            (out_dir / "state.json").write_text(json.dumps(state_closed_init, ensure_ascii=False), encoding="utf-8")
+            with mock.patch.object(rc, "_load_case", return_value=(case_cfg, out_dir, "AR90006")), \
+                    mock.patch("builtins.print"):
+                self.assertEqual(1, rc.cmd_conclude("auto-topup", "想直接结束"))
+
+            # 3) cmd_checkpoint 固定 initial.review/ 供 measure_run 在 finalize 前直接只读评测，reply 后连同 .review 一并作废
+            with mock.patch.object(rc, "_load_case", return_value=(case_cfg, out_dir, "AR90006")), \
+                    mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "TARGET", ws), \
+                    mock.patch.object(rc, "_freeze_dependencies",
+                                      return_value={"ok": True, "status": "complete", "manifest_sha256": "abc", "path": str(out_dir / "checkpoints/initial.dependencies")}), \
+                    mock.patch("builtins.print") as printed:
+                (out_dir / "checkpoints/initial.dependencies").mkdir(parents=True, exist_ok=True)
+                self.assertEqual(0, rc.cmd_checkpoint("auto-topup", "initial"))
+                cp_out = json.loads(printed.call_args.args[0])
+                rev_dir = Path(cp_out["review_path"])
+                self.assertTrue((rev_dir / "manifest.json").is_file())
+                measured = measure_run.measure(rev_dir / "events.jsonl", run_dir=rev_dir)
+                self.assertIn("isolation_boundary", measured)
+
+            with mock.patch.object(rc, "_load_case", return_value=(case_cfg, out_dir, "AR90006")), \
+                    mock.patch("builtins.print"):
+                self.assertEqual(0, rc.cmd_reply("auto-topup", "执行送审", run_id="run-1", turn="4"))
+                self.assertFalse((out_dir / "checkpoints/initial.review").exists(), "送审回话后旧评审包须一并迁往 superseded")
+                self.assertTrue(any(p.name.endswith(".review") and ".superseded-" in p.name
+                                    for p in (out_dir / "checkpoints").iterdir()))
+
+            # 4) 逐案强停：仅停 car-key-sharing，不碰 auto-topup；错 run-id 拒绝且不杀进程
+            suite_dir = root / "suites" / "s-stop"
+            suite_dir.mkdir(parents=True)
+            suite_data = {
+                "suite_id": "s-stop", "status": "running", "bundle_root": str(suite_dir), "events": [],
+                "case_states": {
+                    "auto-topup": {"case": "auto-topup", "feature": "AR90006", "run_id": "r-auto", "status": "running"},
+                    "car-key-sharing": {"case": "car-key-sharing", "feature": "ISSUE-206", "run_id": "r-car", "status": "running"},
+                },
+            }
+            run_multi_case.save_suite(suite_dir / "suite.json", suite_data)
+            stop_ref = root / "stop-car.md"
+            stop_ref.write_text("用户授权仅强停 car-key-sharing\n", encoding="utf-8")
+            invoked: list[tuple[str, tuple[str, ...]]] = []
+
+            def fake_invoke(cid: str, *args: str, suite=None):
+                invoked.append((cid, args))
+                suite["case_states"][cid]["status"] = "stopped"
+                return 0, {"ok": True, "status": "stopped"}, "", ""
+
+            with mock.patch.dict(os.environ, {}, clear=False), \
+                    mock.patch.object(run_multi_case, "SUITES_ROOT", root / "suites"), \
+                    mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(run_multi_case, "invoke_case", side_effect=fake_invoke), \
+                    mock.patch("builtins.print"):
+                # 错 run-id 被拒且零调用
+                self.assertEqual(1, run_multi_case.command_stop(
+                    "s-stop", False, case_id="car-key-sharing", run_id="wrong-run", early_end_ref=str(stop_ref)))
+                self.assertEqual([], invoked)
+                # 正确 run-id 仅停 car，auto 保持 running
+                self.assertEqual(0, run_multi_case.command_stop(
+                    "s-stop", False, case_id="car-key-sharing", run_id="r-car", early_end_ref=str(stop_ref)))
+                self.assertEqual(["car-key-sharing"], [c for c, _ in invoked])
+                after = run_multi_case.read_json(suite_dir / "suite.json")
+                self.assertEqual("running", after["case_states"]["auto-topup"]["status"])
+                self.assertEqual("stopped", after["case_states"]["car-key-sharing"]["status"])
+
+    def test_source_promotion_blocks_plan_contaminated_and_handles_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demo = root / "demo"
+            bundle = root / "bundle"
+            features = root / "features"
+            (demo / "01-Product").mkdir(parents=True)
+            (demo / "01-Product/app.ets").write_text("base\n", encoding="utf-8")
+            base_snap = run_multi_case.snapshot_workspace_sources(demo)
+            suite = {"suite_id": "s-promo", "bundle_root": str(bundle), "main_source_baseline": base_snap}
+
+            def make_case(cid: str, feat: str, end_at: dict, *, contaminated: bool = False) -> dict:
+                ws = root / f"ws-{cid}"
+                shutil.copytree(demo, ws)
+                (ws / f"doc/features/{feat}").mkdir(parents=True)
+                (ws / f"doc/features/{feat}/story.md").write_text(f"# {feat}\n", encoding="utf-8")
+                ws_base = run_multi_case.snapshot_workspace_sources(ws)
+                (ws / "01-Product/app.ets").write_text(f"changed-by-{cid}\n", encoding="utf-8")
+                bp = bundle / f"cases/{cid}/workspace-baseline.json"
+                bp.parent.mkdir(parents=True, exist_ok=True)
+                run_multi_case.write_json(bp, ws_base)
+                return {
+                    "case": cid, "feature": feat, "run_id": f"r-{cid}", "workspace": str(ws),
+                    "workspace_baseline": str(bp), "status": "finished", "execution_status": "finished",
+                    "effective_end_at": end_at, "closure": {"target_closed": True},
+                    "isolation": {"contaminated": contaminated},
+                }
+
+            plan_rec = make_case("car", "ISSUE-206", {"kind": "phase", "phase": "plan"})
+            contam_rec = make_case("bad-code", "AR-BAD", {"kind": "phase", "phase": "coding"}, contaminated=True)
+            code_rec = make_case("good-code", "AR-OK", {"kind": "phase", "phase": "coding"})
+            auth_ref = root / "auth-good-code.json"
+            auth_ref.write_text(json.dumps({
+                "suite_id": "s-promo", "case": "good-code", "run_id": "r-good-code",
+                "allowed_paths": ["01-Product/app.ets"],
+            }), encoding="utf-8")
+
+            with mock.patch.object(run_multi_case, "DEMO_ROOT", demo), \
+                    mock.patch.object(run_multi_case, "FEATURES_ROOT", features):
+                r_plan = run_multi_case.promote_case_workspace(suite, plan_rec, source_promotion_refs=[str(auth_ref)])
+                self.assertEqual("blocked_out_of_scope", r_plan["source_promotion"]["status"])
+                self.assertEqual("base\n", (demo / "01-Product/app.ets").read_text(encoding="utf-8"))
+                self.assertTrue((features / "ISSUE-206/story.md").is_file())
+
+                r_contam = run_multi_case.promote_case_workspace(suite, contam_rec, source_promotion_refs=[str(auth_ref)])
+                self.assertEqual("blocked_contaminated", r_contam["source_promotion"]["status"])
+                self.assertEqual("base\n", (demo / "01-Product/app.ets").read_text(encoding="utf-8"))
+
+                # 无授权 coding 案被拒；有授权干净 coding 案推广成功且重入幂等
+                r_noauth = run_multi_case.promote_case_workspace(suite, code_rec)
+                self.assertEqual("blocked_no_authorization", r_noauth["source_promotion"]["status"])
+                r_ok = run_multi_case.promote_case_workspace(suite, code_rec, source_promotion_refs=[str(auth_ref)])
+                self.assertEqual("authorized", r_ok["source_promotion"]["status"])
+                self.assertEqual("changed-by-good-code\n", (demo / "01-Product/app.ets").read_text(encoding="utf-8"))
+                r_again = run_multi_case.promote_case_workspace(suite, code_rec, source_promotion_refs=[str(auth_ref)])
+                self.assertEqual("already_promoted", r_again["status"])
+
+                # demo 被人工修改后出现三方冲突：不覆盖人工修改，记 source_destination_conflict
+                (demo / "01-Product/app.ets").write_text("manual-edit\n", encoding="utf-8")
+                r_conflict = run_multi_case.promote_case_workspace(suite, code_rec, source_promotion_refs=[str(auth_ref)])
+                self.assertEqual("partial_promotion_conflict", r_conflict["status"])
+                self.assertEqual("manual-edit\n", (demo / "01-Product/app.ets").read_text(encoding="utf-8"))
+                self.assertTrue(any(c.get("reason") == "source_destination_conflict" for c in r_conflict["conflicts"]))

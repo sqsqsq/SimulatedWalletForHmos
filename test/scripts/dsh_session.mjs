@@ -24,8 +24,8 @@ function decode(file) {
   return Buffer.concat(parts).toString('utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
 
-//: 结果正文要留的工具：派生子会话的与跑命令的（门禁、登记、审查结论都在它们的输出里）
-const KEEP_OUTPUT = new Set(['subagent', 'verifier', 'task', 'subagent_fork', 'pwsh', 'bash', 'shell', 'shell_command']);
+//: 结果正文要留的工具：派生子会话的、跑命令的与看图元信息（门禁、登记、审查结论与读图隔离核验都在它们的输出里）
+const KEEP_OUTPUT = new Set(['subagent', 'verifier', 'task', 'subagent_fork', 'pwsh', 'bash', 'shell', 'shell_command', 'read_image']);
 const textOf = content => (Array.isArray(content) ? content : []).filter(c => c?.type === 'text').map(c => c.text).join('\n');
 
 try {
@@ -54,10 +54,17 @@ try {
         text: textOf(m.content) })));
   // 父/子各自可数的两件事：assistant 响应（一条 assistant/message 是一次模型回复）与工具调用（按 callId 归并）。
   // 子会话另由 measure_run 汇总；这里每次只报这一份会话自己的数。
-  const assistantResponses = rows.filter(r => r.type === 'assistant/message').length;
+  const assistantRows = rows.filter(r => r.type === 'assistant/message');
+  const assistantResponses = assistantRows.length;
+  const assistantMessages = assistantRows
+    .map(r => ({
+      time: r.time ?? null,
+      text: textOf(r.data?.message?.content ?? r.data?.content),
+    }))
+    .filter(m => m.text);
   process.stdout.write(JSON.stringify({
     header, children, calls: [...calls.values()], settled, lines: rows.length,
-    assistant_responses: assistantResponses, tool_calls: calls.size,
+    assistant_responses: assistantResponses, assistant_messages: assistantMessages, tool_calls: calls.size,
   }));
 } catch (e) {
   process.stdout.write(JSON.stringify({ error: String(e?.message ?? e) }));

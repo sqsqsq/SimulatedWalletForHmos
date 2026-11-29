@@ -18,11 +18,16 @@ import * as fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import * as path from 'node:path';
 
-const [root, blueprintId, phaseList = '', flag] = process.argv.slice(2);
-const settle = flag === '--settle';
+const [root, blueprintId, phaseList = '', ...rawFlags] = process.argv.slice(2);
+const flags = new Set(rawFlags);
+const settle = flags.has('--settle');
+const storyPlan = flags.has('--story-plan');
 const phases = phaseList.split(',').map(s => s.trim()).filter(Boolean);
-const baseAccess = path.join(root, 'doc', 'extensions', 'base', 'hooks', 'shared', 'framework-access.mjs');
-const accessPath = fs.existsSync(baseAccess) ? baseAccess : path.join(root, 'doc', 'extensions', 'hooks', 'shared', 'framework-access.mjs');
+const accessPath = [
+  path.join(root, 'doc', 'extensions', 'devops', 'base', 'hooks', 'shared', 'framework-access.mjs'),
+  path.join(root, 'doc', 'extensions', 'base', 'hooks', 'shared', 'framework-access.mjs'),
+  path.join(root, 'doc', 'extensions', 'hooks', 'shared', 'framework-access.mjs'),
+].find(p => fs.existsSync(p)) ?? path.join(root, 'doc', 'extensions', 'base', 'hooks', 'shared', 'framework-access.mjs');
 const access = await import(pathToFileURL(accessPath).href);
 
 const issueText = (issues) => (issues ?? []).map(i => `${i.code ?? i.id ?? '问题'}：${i.message ?? ''}`);
@@ -39,7 +44,7 @@ out.blueprint = { status: read.status, admitted: Boolean(read.admitted), project
  * verdict 只记录，完成不等于通过。半写入、旧 run 串用或读不出按未完成。
  */
 function completionEvidence(featureId, phase, runId) {
-  const res = { summary: false, closure: false, verdict: null };
+  const res = { summary: false, closure: false, verdict: null, verifier_request: null, verifier_report: null, verifier_subject_id: null };
   try {
     const dir = access.phaseReportsDir(root, featureId, phase);
     const file = dir.dir ? path.join(dir.dir, 'summary.json') : null;
@@ -50,11 +55,62 @@ function completionEvidence(featureId, phase, runId) {
       if (typeof doc.verdict === 'string') res.verdict = doc.verdict;
       const receiptOk = doc.receipt_status === undefined || doc.receipt_status === 'passed';
       res.closure = doc.closure_status === 'closed' && receiptOk;
+      if (typeof doc.verifier_request === 'string') res.verifier_request = doc.verifier_request;
+      if (typeof doc.verifier_report === 'string') res.verifier_report = doc.verifier_report;
+      if (typeof doc.verifier_subject_id === 'string') res.verifier_subject_id = doc.verifier_subject_id;
     }
   } catch {
     res.summary = false; res.closure = false; res.verdict = null;
   }
   return { ...res, missing: [...(res.summary ? [] : ['summary']), ...(res.closure ? [] : ['closure_status'])] };
+}
+
+/** 用原生 artifact resolver 检查指定阶段正文（如 plan.md）是否存在且非空（只读）。 */
+function planArtifactEvidence(native, featureId) {
+  try {
+    const { resolveFeatureArtifact } = native.module('config.ts');
+    const resolved = resolveFeatureArtifact(native.root, featureId, 'plan.md', { frameworkRoot: native.frameworkRoot });
+    const rel = path.relative(native.root, resolved.actualPath).replace(/\\/g, '/');
+    const exists = Boolean(resolved.exists && fs.existsSync(resolved.actualPath));
+    const nonEmpty = exists && fs.readFileSync(resolved.actualPath, 'utf-8').trim().length > 0;
+    return { name: 'plan.md', path: rel, exists, non_empty: nonEmpty };
+  } catch (e) {
+    return { name: 'plan.md', path: null, exists: false, non_empty: false, error: String(e?.message ?? e) };
+  }
+}
+
+/** 复用原生 readSignedStageVerifier + loadVerifierEvidenceForSubject 核当前 summary 绑定的阶段独核（只读）。 */
+function signedVerifierEvidence(native, featureId, phase, ev) {
+  try {
+    const { readSignedStageVerifier } = native.module('scripts/utils/stage-verifier-execution.ts');
+    const { loadVerifierEvidenceForSubject } = native.module('scripts/utils/verifier-evidence.ts');
+    const signed = readSignedStageVerifier(
+      { projectRoot: native.root, frameworkRoot: native.frameworkRoot, feature: featureId, phase },
+      ev.summary ? { verifier_request: ev.verifier_request ?? undefined, verifier_report: ev.verifier_report ?? undefined,
+        verifier_subject_id: ev.verifier_subject_id ?? undefined } : undefined,
+    );
+    if (!signed) {
+      return { ok: false, code: 'signed_request_missing_or_invalid',
+        message: `${phase} 缺少有效已签 verifier 请求、材料摘要或 prompt 摘要` };
+    }
+    const loaded = loadVerifierEvidenceForSubject(native.root, featureId, phase, signed.request.subject_id,
+      { frameworkRoot: native.frameworkRoot });
+    if (!loaded.ok) {
+      return { ok: false, code: loaded.code ?? 'report_invalid', subject_id: signed.request.subject_id,
+        message: loaded.message ?? `${phase} 的 verifier 报告未通过原生核验` };
+    }
+    const evidence = loaded.evidence;
+    if (evidence.verdict !== 'PASS' || evidence.blocker_count !== 0) {
+      return { ok: false, code: 'verdict_not_pass', subject_id: signed.request.subject_id,
+        verdict: evidence.verdict, blocker_count: evidence.blocker_count,
+        message: `${phase} 的正式 verifier 结论为 ${evidence.verdict}（blocker=${evidence.blocker_count}）` };
+    }
+    return { ok: true, subject_id: signed.request.subject_id, verdict: evidence.verdict,
+      blocker_count: evidence.blocker_count,
+      request: path.relative(native.root, signed.requestPath).replace(/\\/g, '/'), report: signed.reportRel };
+  } catch (e) {
+    return { ok: false, code: 'verifier_check_error', message: `${phase} 原生 verifier 证据核验失败：${String(e?.message ?? e)}` };
+  }
 }
 
 /** 逐 CU 确定用于 `resolveEffectiveScopeSource` 的 runId：优先本 CU 转交权威，不拿全局 ID 覆盖别的 CU。 */
@@ -73,6 +129,8 @@ function phaseFacts(native, featureId, scope, phase, runId, events) {
     if (verdict && verdict.verdict !== 'PASS') ev.verdict = verdict.verdict;
     const entry = { kind: 'executed', completion: { summary: ev.summary, closure: ev.closure, verdict: ev.verdict ?? null,
       missing: ev.missing ?? [] } };
+    if (phase === 'plan') entry.artifact = planArtifactEvidence(native, featureId);
+    if (storyPlan && phase === 'plan') entry.verifier = signedVerifierEvidence(native, featureId, phase, ev);
     if (settle && ev.summary && ev.closure) {
       const { recomputePhaseEvidenceStaleness } = native.module('scripts/utils/phase-evidence-manifest.ts');
       const { computeRunRequirementSha } = native.module('scripts/utils/fidelity-shared.ts');
@@ -86,13 +144,17 @@ function phaseFacts(native, featureId, scope, phase, runId, events) {
   const reused = (scope.reused_phases ?? []).find(r => r.phase === phase);
   const required = owned.filter(o => o.applicability === 'required');
   if (!required.length && !reused) {
-    return owned.length ? { kind: 'not_applicable', obligations: owned.map(o => o.id) } : { kind: 'not_in_scope' };
+    const base = owned.length ? { kind: 'not_applicable', obligations: owned.map(o => o.id) } : { kind: 'not_in_scope' };
+    if (phase === 'plan') base.artifact = planArtifactEvidence(native, featureId);
+    return base;
   }
   const ids = new Set([...required.map(o => o.id), ...(reused?.obligation_ids ?? [])]);
   const { executionScopeEvidenceIssues } = native.module('scripts/utils/verify-feature-completion.ts');
-  return { kind: 'satisfied', obligations: [...ids],
+  const sat = { kind: 'satisfied', obligations: [...ids],
     unsatisfied: required.filter(o => !o.satisfied_by?.length).map(o => o.id),
     issues: executionScopeEvidenceIssues(native.root, featureId, scope, ids, runId) };
+  if (phase === 'plan') sat.artifact = planArtifactEvidence(native, featureId);
+  return sat;
 }
 
 if (read.status === 'ok' && read.admitted) {
@@ -122,7 +184,8 @@ if (read.status === 'ok' && read.admitted) {
       }
       if (source && !row.scope) {
         row.scope = { status: 'frozen', source: source.source, ...(source.run_id ? { run_id: source.run_id } : {}),
-          phase_chain: source.scope.phase_chain };
+          phase_chain: source.scope.phase_chain,
+          requested_results: Array.isArray(source.scope.requested_results) ? [...source.scope.requested_results] : [] };
         for (const phase of phases) {
           row.phases[phase] = phaseFacts(native, unit.feature_id, source.scope, phase, source.run_id ?? undefined, events);
         }
