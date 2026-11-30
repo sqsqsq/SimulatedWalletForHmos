@@ -485,7 +485,8 @@ def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[st
             raise SystemExit(f"[multi] demo/template 的 base 与开发源字节不同（禁止静默替换，先同步 demo）：{base_diff[:5]}")
         # 3) 在 demo 上执行完整 adapt-scan.mjs --check（含 gitignore/usage/知识/对接），在 template 上执行 entries.mjs --action check 核全部宿主桥
         clean_env = _clean_subprocess_env()
-        demo_scan = demo_ext / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+        demo_base = demo_ext / tpl_base.relative_to(installed)
+        demo_scan = demo_base / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
         chk_demo = subprocess.run(["node", str(demo_scan), "--check"], cwd=str(DEMO_ROOT), env=clean_env,
                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
         if chk_demo.returncode != 0:

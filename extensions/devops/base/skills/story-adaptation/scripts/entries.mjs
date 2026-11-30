@@ -56,9 +56,17 @@ function context(root, skills = null) {
   return { native, raw, adapters, extDir, baseRel, extRoot, wanted, own };
 }
 
-/** 从插件 `devops/manifest.yaml`（优先）或历史 `base/package-manifest.yaml` 读本包声明的 Skill ID 列表。 */
+/** 从插件技能映射或旧包的技能列表读取本包 ID。 */
 function packageSkills(extRoot, YAML) {
-  const raw = read(path.join(extRoot, 'devops', 'manifest.yaml')) ?? read(path.join(extRoot, 'base', 'package-manifest.yaml'));
+  const plugin = read(path.join(extRoot, 'devops', 'manifest.yaml'));
+  if (plugin) {
+    const skills = YAML.parse(plugin.toString('utf8'))?.provides?.skills;
+    if (!skills || typeof skills !== 'object' || Array.isArray(skills)) {
+      throw new Error('devops/manifest.yaml 的 provides.skills 必须是 Skill ID 到包内 SKILL.md 的映射');
+    }
+    return Object.keys(skills);
+  }
+  const raw = read(path.join(extRoot, 'base', 'package-manifest.yaml'));
   const list = raw ? YAML.parse(raw.toString('utf8'))?.provides?.skills : null;
   return Array.isArray(list) ? list.filter(s => typeof s === 'string' && s.trim()) : [];
 }
@@ -238,8 +246,21 @@ export function entryPlan(root, skills = null, { includeEntries = true } = {}) {
 export function entryCheck(root, skills = null) {
   const ctx = context(root, skills);
   const { native, wanted } = ctx;
-  const inspect = native.module('scripts/utils/extension-inspect.ts')
-    .inspectInstanceExtensions(native.root, native.frameworkRoot);
+  const { inspectInstanceExtensions } = native.module('scripts/utils/extension-inspect.ts');
+  if (fs.existsSync(path.join(ctx.extRoot, 'devops', 'manifest.yaml'))) {
+    const inspect = inspectInstanceExtensions(native.root, native.frameworkRoot, { ability: 'devops' });
+    const installation = inspect.installations.find(item => item.ability === 'devops');
+    return {
+      problems: [
+        ...inspect.manifestErrors.map(e => `manifest：${e.code} ${e.message}`),
+        ...(!installation || installation.state !== 'enabled' || installation.pendingUpgrade
+          ? [installation?.pendingUpgrade ?? 'devops 未处于已启用状态'] : []),
+        ...inspect.findings.filter(f => f.code.startsWith('extension_bridge_')).map(f => f.message),
+      ],
+      warnings: [],
+    };
+  }
+  const inspect = inspectInstanceExtensions(native.root, native.frameworkRoot);
   const problems = inspect.manifestErrors.map(e => `manifest：${e.code} ${e.message}`);
   for (const { target, rendered } of renderedEntries(ctx)) {
     const current = read(path.join(native.root, target));

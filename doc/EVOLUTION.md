@@ -4,6 +4,13 @@
 
 ## 项目演进登记
 
+
+### 2026-11-30　从 Maison 源码接入 Skill 路径映射和安装启用步骤
+
+本仓将 Maison main 的 `70249c20` 从源码组装进 demo/framework（资产提交 `779f2b0c`），测试 pin 由 `37f72676` 固定到同一子树 `f7fbbe8d`，本地补丁为空。已核 1,288 个载荷文件与清单，harness 类型检查和 npm test 通过。DevOps 2.0.8 按插件根相对路径声明四个 Skill；隔离工程原生 install、verify 和四个 prepare-skill 成功。同名旧标记或人工改过的桥默认保留；核明归属后，用原生 materialize 的逐文件授权替换可信旧桥。仅看 verify 的退出码不能判断每一份旧桥都已替换。[上游扩展协议](../demo/framework/docs/evolution/extension-protocol-v1.md) · [安装验证](../output/evidence/maison-70249-devops/README.md)
+
+install 默认启用一个已声明的成品包；宿主在启用过程中检查 activation.steps 的 ready，仅对未就绪的步骤执行 run，再复核 ready。首装 --no-enable 暂缓，重装及升版保留已有整包开关。local 适合可重建的包内文件；repo 适合显式授权、具备就绪检查和可重复 undo 的效果。已用带两种步骤的独立样例验证上述行为，包括升版退出旧效果与重新启用。当前 DevOps 清单只声明所供能力和绑定，完整 /story adapt 包含业务知识判断及独立审查，首次仍由作者入口执行。将来若把机械准备纳入 activation，应明确其输出、ready 和退场归属；业务知识、独审报告、usage 及适配游标不能因停用或升版而被清除。[激活样例回执](../output/evidence/maison-70249-activation/results-default.txt) · [DevOps 声明](../extensions/devops/manifest.yaml)
+
 ### 2026-11-28　关闭 2.0.7，遗留转入 2.0.8 调查
 
 用户决定保留 2.0.7 的冻结与真实效果记录，以正式双案差距作为下一版设计输入。S14 未通过、S15 未运行，未授予发布资格。继续在 [2.0.8 遗留与根因分析 draft](spec/2.0.8/draft/2026-11-28-2.0.7遗留问题与根因分析.md) 区分产品问题、宿主与测试现场问题、已定设计和待证原因。[结案依据](spec/2.0.7/00-版本范围.md)。

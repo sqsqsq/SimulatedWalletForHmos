@@ -5,10 +5,10 @@ version: "2.0.8"
 description: Story 需求开发流程、三类知识路由与阶段生命周期钩子插件
 provides:
   skills:
-    - story
-    - story-adaptation
-    - story-knowledge
-    - story-stats
+    story: base/skills/story/SKILL.md
+    story-adaptation: base/skills/story-adaptation/SKILL.md
+    story-knowledge: base/skills/story-knowledge/SKILL.md
+    story-stats: base/skills/story-stats/SKILL.md
   phase_rules_overlays:
     spec: base/rules/spec-rules.overlay.yaml
     plan: base/rules/plan-rules.overlay.yaml

@@ -14,6 +14,8 @@
 
 宿主入口由 `base/skills/story-adaptation/scripts/entries.mjs`（亦挂接 framework-init 的 docs.post_check）按
 `base/package-manifest.yaml > provides.skills` 调 Framework 原生桥生成器物化。
+
+2.0 插件源经 `.extension-install/devops` 进入 Framework 原生 install，目标插件、业务知识和 adapters 由各自所有者维护。
 """
 from __future__ import annotations
 
@@ -339,15 +341,18 @@ def compose_extension_files(
     pkg_text = manifest_file.read_text(encoding="utf-8")
     pkg = yaml.safe_load(pkg_text) or {}
     version = str(pkg.get("version")) if pkg.get("version") is not None else None
-    skills = [s for s in (pkg.get("provides") or {}).get("skills") or [] if isinstance(s, str)]
+    declared_skills = (pkg.get("provides") or {}).get("skills")
     mapped: dict[str, bytes] = {}
     if manifest_file.name == "manifest.yaml":
         # 2.0 插件提供方：映射为 devops/manifest.yaml + devops/base/...（无 1.1 根清单合成）
+        if not isinstance(declared_skills, dict):
+            raise InputError([f"{manifest_file} 的 provides.skills 必须是 Skill ID 到包内 SKILL.md 的映射"])
         mapped["devops/manifest.yaml"] = manifest_file.read_bytes()
         for rel in enumerate_source(base):
             mapped[f"devops/base/{rel}"] = (base / rel).read_bytes()
-        return mapped, version, skills, base / "skills/story-adaptation/scripts/entries.mjs"
+        return mapped, version, list(declared_skills), base / "skills/story-adaptation/scripts/entries.mjs"
 
+    skills = [s for s in declared_skills or [] if isinstance(s, str)]
     for rel in enumerate_source(base):
         mapped[f"base/{rel}"] = (base / rel).read_bytes()
 
@@ -404,13 +409,92 @@ def _plan(source: Path, target: Path, *, overlay: Path | None = None) -> tuple[l
     return writes, version, retire, installed_entries_rel
 
 
+def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool) -> InstallResult:
+    """从同一发行件走 Framework 的原生校验和安装入口。"""
+    version = str(yaml.safe_load(manifest.read_text(encoding="utf-8"))["version"])
+    framework = target / "framework"
+    harness = framework / "harness"
+    node = ["node", "-r", str(harness / "node_modules/ts-node/register")]
+    run_args = dict(cwd=harness, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    install_root = target / ".extension-install"
+    install_source = install_root / "devops"
+    if install_root.is_symlink() or install_root.is_junction() or install_source.is_symlink() or install_source.is_junction():
+        raise InputError([f"安装来源不得经过链接或重解析点：{install_source}"])
+    if not dry_run:
+        install_root.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="story-plugin-", dir=None if dry_run else install_root) as tmp:
+        staged_source = Path(tmp) / "devops"
+        files = pack_external_base(source, staged_source)
+        planned = [f"install devops/{rel}" for rel in files]
+        if install_source.exists() and (
+            not install_source.is_dir() or enumerate_source(install_source) != sorted(files)
+            or {path.relative_to(install_source).as_posix() for path in install_source.rglob("*") if path.is_file()} != set(files)
+            or any((install_source / file).read_bytes() != (staged_source / file).read_bytes() for file in files)
+        ):
+            raise InputError([f"已有不同的安装来源，保留原件：{install_source}"])
+        published = not dry_run and not install_source.exists()
+        if published:
+            staged_source.rename(install_source)
+        native_source = install_source if install_source.exists() else staged_source
+        try:
+            preflight = subprocess.run(
+                node + ["-e", "const [projectRoot, frameworkRoot, source] = process.argv.slice(1); "
+                        "require('./scripts/utils/extension-lifecycle.ts').preflightExtensionInstall({projectRoot, frameworkRoot, source});",
+                        "--", str(target), str(framework), str(native_source)], **run_args,
+            )
+            if preflight.returncode:
+                problem = preflight.stderr.strip() or f"extension preflight 退出 {preflight.returncode}"
+                return InstallResult("preflight_failed", version, str(target), planned, problems=[problem])
+            if dry_run:
+                return InstallResult("planned", version, str(target), planned)
+            proc = subprocess.run(
+                node + ["scripts/extension.ts", "install", "--project-root", str(target), "--source", str(native_source), "--json"],
+                **run_args,
+            )
+        finally:
+            if published:
+                install_source.rename(staged_source)
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return InstallResult("write_failed", version, str(target), planned,
+                             problems=[proc.stderr.strip() or f"extension install 退出 {proc.returncode}"])
+    inspection = data["inspection"]
+    problems = [issue["message"] for issue in inspection["manifestErrors"]]
+    problems.extend(finding["message"] for finding in inspection["findings"]
+                    if finding.get("ability") == "devops" and finding["code"].startswith("extension_bridge_"))
+    installation = next((item for item in inspection["installations"] if item["ability"] == "devops"), None)
+    if installation is None or installation["state"] != "enabled" or installation.get("pendingUpgrade"):
+        reason = installation and installation.get("pendingUpgrade")
+        problems.append(reason or "devops 未处于已启用状态")
+    mutation = data.get("mutation") or {}
+    if proc.returncode:
+        problems.extend(item["message"] for item in mutation.get("outcomes", []) if item.get("message"))
+        if not problems:
+            problems.append(proc.stderr.strip() or mutation.get("message") or f"extension install 退出 {proc.returncode}")
+    materialization = mutation.get("materialization") or {}
+    completed = list(mutation.get("filesWritten", []))
+    completed.extend(f"remove {file}" for file in mutation.get("filesRemoved", []))
+    completed.extend(materialization.get("entryFilesWritten", []))
+    completed.extend(file for bridge in materialization.get("bridges", []) for file in bridge.get("filesWritten", []))
+    status = "write_failed" if problems else "installed"
+    return InstallResult(status, version, str(target), planned, completed, problems=problems)
+
+
 def install_extension(source: Path, target: Path, *, overlay: Path | None = None, dry_run: bool = False) -> InstallResult:
-    """入口写前核通过后，删掉整个目标扩展目录、写组装后的全部文件，再交 Framework 物化宿主入口。"""
+    """安装插件发行包，或用原安装流程装配历史夹具。"""
     source, target = Path(source).resolve(), Path(target).resolve()
     try:
+        manifest = plugin_manifest_path(source)
+        if manifest is not None and manifest.name == "manifest.yaml":
+            if overlay is not None:
+                raise InputError(["2.0 插件通过 Framework 原生安装，业务知识与 adapters 由目标工程维护，不能从 overlay 导入"])
+            return _install_plugin(source, target, manifest, dry_run=dry_run)
         writes, version, retire, entries_rel = _plan(source, target, overlay=overlay)
     except InputError as exc:
         return InstallResult("preflight_failed", None, str(target), problems=exc.problems)
+    except (OSError, yaml.YAMLError) as exc:
+        return InstallResult("preflight_failed", None, str(target), problems=[str(exc)])
     planned = [f"replace {EXTENSION_DIR}/", *(rel for rel, _ in writes),
                *(f"retire {rel}" for rel in retire), "materialize host entries"]
     if dry_run:

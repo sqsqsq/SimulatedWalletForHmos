@@ -66,7 +66,11 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
         doc = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(("2.0", "plugin", "devops", "2.0.8"),
                          (doc["schema_version"], doc["kind"], doc["name"], doc["version"]))
-        self.assertEqual(["story", "story-adaptation", "story-knowledge", "story-stats"], doc["provides"]["skills"])
+        self.assertEqual(
+            {skill: f"base/skills/{skill}/SKILL.md"
+             for skill in ("story", "story-adaptation", "story-knowledge", "story-stats")},
+            doc["provides"]["skills"],
+        )
         self.assertEqual(25, len(doc["bindings"]))
 
         sys.path.insert(0, str(DEV_DEVOPS / "base" / "skills" / "story" / "scripts" / "core"))
@@ -77,6 +81,9 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             dest = Path(td) / "pkg"
             files = publish_to_demo.pack_external_base(DEV_EXT, dest)
             self.assertIn("manifest.yaml", files)
+            for skill_path in doc["provides"]["skills"].values():
+                self.assertIn(skill_path, files)
+                self.assertEqual((DEV_DEVOPS / skill_path).read_bytes(), (dest / skill_path).read_bytes())
             self.assertEqual(["base", "manifest.yaml"], sorted(p.name for p in dest.iterdir()))
             self.assertFalse(any(f.startswith(("knowledge/", "base/knowledge/", "devops/knowledge/", "adapters/", "base/adapters/"))
                                  or f in ("knowledge-review.md", "base/knowledge-review.md") or "/.adapt/" in f"/{f}" for f in files))
@@ -85,6 +92,48 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             self.assertEqual(["story", "story-adaptation", "story-knowledge", "story-stats"], skills)
             self.assertIn("devops/manifest.yaml", mapped)
             self.assertNotIn("manifest.yaml", mapped)
+
+    def test_native_install_bridges_survive_removal_of_staged_source(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="s02-install-") as td:
+            target = Path(td) / "host"
+            _init_git_target(target)
+            config = target / "framework.config.json"
+            settings = json.loads(config.read_text(encoding="utf-8"))
+            settings["materialized_adapters"] = ["opencode"]
+            config.write_text(json.dumps(settings), encoding="utf-8")
+
+            plan = publish_to_demo.install_extension(DEV_EXT, target, dry_run=True)
+            self.assertEqual("planned", plan.status, plan.problems)
+            self.assertFalse((target / ".extension-install").exists())
+            self.assertFalse((target / "doc/extensions").exists())
+
+            install = publish_to_demo.install_extension(DEV_EXT, target)
+            self.assertEqual("installed", install.status, install.problems)
+            self.assertFalse((target / ".extension-install/devops").exists())
+            ext = target / "doc/extensions"
+            host = (ext / "manifest.yaml").read_bytes()
+            self.assertEqual(".extension-install/devops", yaml.safe_load(host)["plugins"]["devops"]["source"])
+            skills = yaml.safe_load((ext / "devops/manifest.yaml").read_text(encoding="utf-8"))["provides"]["skills"]
+            for skill, path in skills.items():
+                bridge = target / ".opencode/skill" / skill / "SKILL.md"
+                self.assertIn(f"doc/extensions/devops/{path}", bridge.read_text(encoding="utf-8"))
+            entries = ext / "devops/base/skills/story-adaptation/scripts/entries.mjs"
+            check = _run(["node", str(entries), "--project-root", str(target), "--action", "check"], target)
+            self.assertEqual(0, check.returncode, check.stdout + check.stderr)
+
+            repeat = publish_to_demo.install_extension(DEV_EXT, target)
+            self.assertEqual("installed", repeat.status, repeat.problems)
+            self.assertEqual([], repeat.completed)
+            self.assertEqual(host, (ext / "manifest.yaml").read_bytes())
+
+            prior_source = target / ".extension-install/devops"
+            prior_source.mkdir()
+            prior_note = prior_source / "keep.txt"
+            prior_note.write_bytes(b"owner material")
+            blocked = publish_to_demo.install_extension(DEV_EXT, target)
+            self.assertEqual("preflight_failed", blocked.status, blocked.problems)
+            self.assertEqual(b"owner material", prior_note.read_bytes())
+            self.assertEqual(host, (ext / "manifest.yaml").read_bytes())
 
 
 class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):

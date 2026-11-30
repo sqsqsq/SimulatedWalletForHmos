@@ -536,10 +536,17 @@ const HOOKS_OFF = config(TARGET)?.lifecycle_hooks_enabled === false
 const PKG_MANIFEST_TEXT = read(pkgManifest);
 const PKG_SKILLS = (() => {
   try {
-    const skills = parseYaml(PKG_MANIFEST_TEXT)?.provides?.skills ?? [];
-    return skills.filter(s => typeof s === 'string');
+    const pkg = parseYaml(PKG_MANIFEST_TEXT);
+    const skills = pkg?.provides?.skills;
+    if (pkg?.kind === 'plugin') {
+      if (!skills || typeof skills !== 'object' || Array.isArray(skills)) {
+        throw new Error('provides.skills 必须是 Skill ID 到包内 SKILL.md 的映射');
+      }
+      return Object.keys(skills);
+    }
+    return (skills ?? []).filter(s => typeof s === 'string');
   } catch (e) {
-    return die(`包的 package-manifest.yaml 读不出（${e.message}）`, 2, 'package');
+    return die(`包的 ${pkgManifest} 读不出（${e.message}）`, 2, 'package');
   }
 })();
 const PKG_VERSION = manifestValue(PKG_MANIFEST_TEXT, 'version');
