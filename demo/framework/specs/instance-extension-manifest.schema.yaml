@@ -64,9 +64,14 @@ $defs:
         description: 手动 Skill 及既有消费者可用的资源。
         properties:
           skills:
-            type: array
-            items: { type: string, pattern: "^[a-zA-Z0-9_-]+$" }
-            description: 手动 Skill ID 列表。每项指向本包的 skills/<Skill ID>/SKILL.md。
+            type: object
+            x-key: <Skill ID>
+            propertyNames: { type: string, pattern: "^[a-zA-Z0-9_-]+$" }
+            description: 手动 Skill ID 到本包入口路径的映射。
+            additionalProperties:
+              type: string
+              pattern: '(^|/)SKILL\.md$'
+              description: 插件根相对路径，须指向随包提供、安全且可读的普通 SKILL.md。
           mcp_actions:
             type: object
             x-key: <动作ID>

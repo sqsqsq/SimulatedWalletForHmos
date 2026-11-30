@@ -44,7 +44,7 @@ export const checker: PhaseChecker = {
       severity: 'MINOR',
       status: 'FAIL',
       details: finding.path ?? finding.message,
-      suggestion: '运行 /extension materialize 刷新桥接，或修正 manifest 与目录声明。',
+      suggestion: finding.suggestion ?? '核对 manifest 与目录声明。',
     });
     return results;
   },

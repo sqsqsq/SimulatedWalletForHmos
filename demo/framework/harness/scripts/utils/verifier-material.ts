@@ -499,7 +499,8 @@ export function verifierInputBindingsSha256(input: Pick<BuildVerifierMaterialInp
 }
 
 /** Bind the actual comparison used to judge the assertion strength. */
-function testStrengthFactSha256(input: BuildVerifierMaterialInput, check: BuildVerifierMaterialInput['checks'][number]): string | null {
+export function testStrengthFactSha256(input: Pick<BuildVerifierMaterialInput, 'projectRoot' | 'feature' | 'runId' | 'factsContext'>,
+  check: { id: string; details?: string; affected_files?: readonly string[] }): string | null {
   if (check.id !== 'coding_existing_test_preserved' || !check.affected_files?.length) return null;
   const { codingTestPreservation } = require('./repair-responsibility') as typeof import('./repair-responsibility');
   const subject = input.factsContext?.subject;
@@ -510,7 +511,7 @@ function testStrengthFactSha256(input: BuildVerifierMaterialInput, check: BuildV
     return { file, preserved: original.preserved, reason: original.reason,
       before_sha256: original.beforeText === undefined ? null : sha256Text(original.beforeText) };
   });
-  return sha256Text(stableStringify({ files, originals }));
+  return sha256Text(stableStringify({ files, originals, details: check.details ?? null }));
 }
 
 export function buildVerifierMaterialView(input: BuildVerifierMaterialInput): VerifierMaterialView {
@@ -727,6 +728,6 @@ export function independentVerificationContext(input: {
   if (!input.designQuestioning) out.push({ label: '(independent acceptance and refusal review)', content:
     '围绕本轮检查项及已签发问题，核验相应验收、真实断言、失败路径及mock与产品真值的关系。来源/覆盖标签和工具绿灯不证明断言充分。对结构化拒修逐项核原依据与反证，以原issue-verification返回confirmed/refuted/unclear；拒修本身不关闭问题。正文中的实质否定不能被总结PASS覆盖。' });
   if (input.testStrengthCheck?.affected_files?.length) out.push({ label: '(current test strength verification)', content: JSON.stringify(input.testStrengthCheck, null, 2)
-    + '\n在原issue-verification块以issue=coding_existing_test_preserved返回逐项裁决，evidence须包含全部当前文件与完整原details（可用YAML block scalar保留多行）。confirmed表示当前删弱/跳过致原验收不足；refuted表示已核实合理加强或真实重签后的期望且覆盖充分，不否认原文本差异；unclear/缺原件保留未知。即使文本原样保留，也须核外部fixture/data/mock是否弱化真值。' });
+    + '\n在原 issue-verification 块用 issue=coding_existing_test_preserved 裁决上述比较。evidence 说明关键用例、前像、当前断言和实际执行依据，可用唯一文件名定位。confirmed 描述实际删弱或跳过的受影响测试；refuted 核实各受影响测试均合理加强或按真实重签后的期望充分覆盖；缺原件时用 unclear 并写明具体缺口。即使文本原样保留，也须核外部 fixture、数据和 mock 是否弱化真值。' });
   return out;
 }

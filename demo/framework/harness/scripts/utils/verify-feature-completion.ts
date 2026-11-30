@@ -31,11 +31,12 @@ import { assertGoalRunAttachable, loadFrozenExecutionScope, loadEffectiveExecuti
 import { requiredSummaryCheckGaps, isRequiredCheckGap, resolveCurrentDisposition, phaseCompletionProblems, type CurrentDisposition, type CurrentDispositionInput, type CurrentDispositionAxisFact, type CurrentDispositionPhaseFact, type DispositionCheck } from './check-disposition';
 import { readFeatureFrozenScope, featureEffectiveScope } from './feature-execution-scope';
 import { inferLegacyProjectRoot, isInsideProjectRoot, resolveDependencyPath } from './project-relative-path';
-import { loadEventsJsonl, resolveEffectiveRunEnd } from './goal-runner-phase';
+import { loadEventsJsonl, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
 import { invocationCompleted } from './invocation-completion';
 import { parseVerifierRequestFromInstruction } from './verifier-request';
 import { readExecutionRequestOriginal } from './session-execution-handoff';
 import { implementationFiles } from './diff-scope';
+import { readCuUtFreshness } from './cu-ut-freshness';
 
 import { featureFilePath, featurePhaseReportsDir, receiptDirPath, resolveFeatureArtifact, relFeaturesDir } from '../../config';
 import {
@@ -508,6 +509,17 @@ function repairDeclineComparisonInputs(opts: Pick<CleanPassOptions, 'projectRoot
   return inputs;
 }
 
+function isUnpublishedUtReturn(events: readonly GoalRunEvent[], start: GoalRunEvent, from: number, to = events.length): boolean {
+  if (start.author_tool_invoke_id) return false;
+  const subsequent = events.slice(from + 1, to);
+  const endAt = subsequent.findIndex(event => event.type === 'harness_end' && event.phase === 'ut' && event.invoke_id === start.invoke_id);
+  if (endAt < 0) return false;
+  const returned = subsequent[endAt];
+  return !returned.related_input_snapshot && returned.timed_out === false
+    && subsequent.slice(endAt + 1).some(event => event.type === 'phase_verdict' && event.phase === 'ut'
+      && event.invoke_id === start.invoke_id && !event.stale_summary && (event.verdict === 'PASS' || event.verdict === 'FAIL'));
+}
+
 /** The original tool start and its bound inputs also govern ordinary public recovery. */
 export function readCurrentCheckObservation(opts: { projectRoot: string; frameworkRoot?: string; feature: string; runId: string; phase: string;
   factsContext?: import('./context-facts').FactsInvocationContext }) {
@@ -515,6 +527,12 @@ export function readCurrentCheckObservation(opts: { projectRoot: string; framewo
   const start = [...events].reverse().find(event => event.type === 'harness_start' && event.phase === opts.phase && event.invoke_id);
   const end = start && events.slice(events.indexOf(start) + 1).find(event => event.type === 'harness_end'
     && event.phase === opts.phase && event.invoke_id === start.invoke_id);
+  const startAt = start ? events.indexOf(start) : -1;
+  const unpublished = opts.phase === 'ut' && !!start && isUnpublishedUtReturn(events, start, startAt);
+  const priorFormal = unpublished ? events.slice(0, startAt).map(event => event.type === 'harness_start'
+    && event.phase === 'ut' && !!event.invoke_id && !event.author_tool_invoke_id).lastIndexOf(true) : -1;
+  const repeatedUnpublished = priorFormal >= 0 && isUnpublishedUtReturn(events, events[priorFormal], priorFormal, startAt)
+    && compareRelatedInputSnapshots(events[priorFormal].related_input_snapshot, start?.related_input_snapshot ?? {}) === 'unchanged';
   const returnedSnapshot = end?.related_input_snapshot;
   const returnedInputs = end?.timed_out === false && typeof end.exit_code === 'number' && returnedSnapshot
     && compareRelatedInputSnapshots(returnedSnapshot, returnedSnapshot) === 'unchanged'
@@ -571,11 +589,14 @@ export function readCurrentCheckObservation(opts: { projectRoot: string; framewo
     return inputs;
   };
   const inputs = snapshot([...currentInputs.values()], current.environment, true);
-  let previous = returnedInputs ?? start?.related_input_snapshot;
+  // UT publishes only executed inputs. The ordinary retry comparison also keeps launch observations.
+  let previous = opts.phase === 'ut' && returnedInputs ? { ...start?.related_input_snapshot, ...returnedInputs }
+    : returnedInputs ?? start?.related_input_snapshot;
   const summary = path.join(featurePhaseReportsDir(opts.projectRoot, opts.feature, opts.phase, opts.frameworkRoot), 'summary.json');
   const bound = loaded?.integrityOk && loaded.manifest.outputs.some(entry => path.resolve(opts.projectRoot, entry.path) === summary
     && entry.sha256 === sha256File(summary));
-  if (bound && loaded) {
+  const publishedInputs = bound && loaded ? snapshot(loaded.manifest.inputs, loaded.manifest.environment) : undefined;
+  if (bound && loaded && !unpublished) {
     const recordedSources = sourceFiles.flatMap(file => { const entry = boundEntries.get(file); return entry ? [entry] : []; });
     const recorded = snapshot([...checkedArtifacts(loaded.manifest), ...recordedSources], loaded.manifest.environment);
     // Actual dependencies discovered by this tool extend the original start view, without replacing its observed environment.
@@ -620,7 +641,8 @@ export function readCurrentCheckObservation(opts: { projectRoot: string; framewo
     .some(event => event.type === 'condition_wait_ready' && event.phase === opts.phase);
   const changed = conditionReady || change === 'changed' || change === 'unknown' && compareRelatedInputSnapshots(previous, previous ?? {}) === 'unchanged'
     && compareRelatedInputSnapshots(inputs, inputs) === 'unchanged' && Object.keys(previous ?? {}).sort().join('\0') !== Object.keys(inputs).sort().join('\0');
-  return { inputs, start, end, change, changed, conditionReady, returned: returnedInputs !== undefined };
+  return { inputs, publishedInputs, start, end, change, changed, conditionReady,
+    returned: returnedInputs !== undefined || unpublished, unpublished, retryUnpublished: unpublished && !repeatedUnpublished };
 }
 
 /** The comparison view uses the same real results and existing manifest bindings. */
@@ -953,7 +975,10 @@ function blueprintIssueReferences(blueprint: BlueprintRecord | undefined, locati
 }
 
 export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequestDispositionOptions | CurrentDesignDispositionOptions):
-  CurrentDispositionInput & { acceptanceStrength?: ReturnType<typeof import('./acceptance-review-strength').readTaggedAcceptanceStrength> } {
+  CurrentDispositionInput & {
+    acceptanceStrength?: ReturnType<typeof import('./acceptance-review-strength').readTaggedAcceptanceStrength>;
+    pendingCuUt?: ReturnType<typeof readCuUtFreshness>;
+  } {
   if ('blueprintIssues' in opts) {
     const phase = opts.phase ?? 'component-design';
     const problems: NonNullable<CurrentDispositionInput['additionalProblems']>[number][] = [];
@@ -1043,7 +1068,21 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
   })() : {};
   const endpoint = opts.endpoint ?? (opts.executionScope?.completion_target === 'request' ? 'request' : 'feature-completion');
   const additionalProblems: NonNullable<CurrentDispositionInput['additionalProblems']>[number][] = [];
-  const strength = (require('./acceptance-review-strength') as typeof import('./acceptance-review-strength')).readTaggedAcceptanceStrength({ ...opts, ...runReaders });
+  const hasUt = applicableCheckFamilies(opts.executionScope, chain).includes('ut');
+  const pendingCuUt = hasUt ? readCuUtFreshness({ ...opts, readHistory: runReaders.readReviewHistory }) : undefined;
+  const latestUt = hasUt && opts.runId
+    ? runEvents.map(event => event.type === 'harness_start' && event.phase === 'ut' && !!event.invoke_id).lastIndexOf(true) : -1;
+  const unpublishedUt = latestUt >= 0 && isUnpublishedUtReturn(runEvents, runEvents[latestUt], latestUt);
+  if (pendingCuUt || unpublishedUt) additionalProblems.push({
+    phase: 'ut', id: 'lineage_fresh', action: 'verify', affects: 'completion', severity: 'BLOCKER', owner: 'ut',
+    detail: unpublishedUt ? '已保留 UT 原结果，本次执行的输入证据未发布。' : pendingCuUt?.snapshotUnverified
+      ? '本 CU 有作者调用的产品源码快照未能核实，需要正式 UT 核验交回后的输入。'
+      : '本 CU 的有效 UT 尚未覆盖作者调用期间变化的模块源码。',
+    files: pendingCuUt?.files,
+  });
+  const strength = (require('./acceptance-review-strength') as typeof import('./acceptance-review-strength')).readTaggedAcceptanceStrength({
+    ...opts, ...runReaders, utFreshness: !pendingCuUt && !unpublishedUt,
+  });
   for (const outcome of strength) {
     if (outcome.passed) continue;
     if ('gap' in outcome) {
@@ -1059,7 +1098,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
       owner: verdict === 'confirmed' || verdict === 'refuted' ? 'ut' : 'review',
       detail: verdict === 'confirmed' ? outcome.verdict!.evidence!
         : verdict === 'refuted' ? outcome.acceptance.id + ' 的断言强度已核实，仍需当前测试在真实执行原件中通过。'
-        : outcome.acceptance.id + ' 缺适用的逐项独立断言强度结论。' + (outcome.verdict?.evidence ?? ''),
+        : outcome.acceptance.id + ' 缺适用的逐项独立断言强度结论。' + (outcome.rejectionReason ?? outcome.verdict?.evidence ?? ''),
       files: outcome.files });
   }
   const actionableEvidence = applicableCheckFamilies(opts.executionScope, chain).includes('testing') && opts.runId
@@ -1282,8 +1321,15 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
       for (const finding of readPendingTestingRetests({ projectRoot, feature, runId: opts.runId, frameworkRoot: opts.frameworkRoot,
         currentHapSha256: resolveCurrentHapSha256Full(projectRoot, reports) })) {
         const id = `testing_failure_routing_${failureRouteSlug(finding.route.caseId, finding.route.stepIndex)}`;
-        if (!registered.some(row => row.id === id)) registered.push({ id, owner: source, verificationRequired: true,
-          detail: `原失败行为须由当前适用证据复验：${finding.route.reason}；触发与预期=${finding.behavior}`,
+        const feedback = finding.reviewCandidates.flatMap(candidate => candidate.rejectionReason
+          ? [`复验 ${candidate.caseId}：${candidate.rejectionReason}`] : []).join('；');
+        const existing = registered.find(row => row.id === id);
+        if (existing) {
+          if (feedback) existing.detail += `；${feedback}`;
+          continue;
+        }
+        registered.push({ id, owner: source, verificationRequired: true,
+          detail: `原失败行为须由当前适用证据复验：${finding.route.reason}；触发与预期=${finding.behavior}${feedback ? `；${feedback}` : ''}`,
           evidence: [path.relative(projectRoot, finding.tracePath).replace(/\\/g, '/'),
             path.relative(projectRoot, finding.derivedPlanPath).replace(/\\/g, '/')] });
       }
@@ -1295,7 +1341,9 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
         readReviewHistory: runReaders.readReviewHistory });
       const verifierReportText = nativeReviewBound ? (require('./verifier-evidence') as typeof import('./verifier-evidence')).loadVerifierReportTextOrNull(
         projectRoot, feature, source, { frameworkRoot: opts.frameworkRoot, subjectId: subject, resolvedInputs: current?.resolvedInputs ?? opts.resolvedInputs }) : null;
-      const native = repairs.readIndependentReviewFindings({ ...responsibility, projectRoot, feature, runId: sourceRunId, verifierReportText });
+      const native = repairs.readIndependentReviewFindings({ ...responsibility, projectRoot, feature, runId: sourceRunId, verifierReportText,
+        phaseIssues: verifierReportText && subject ? repairs.phaseIssuesForVerifierSubject(projectRoot, feature, source, subject,
+          opts.frameworkRoot, phaseIssues, sourceRunId) : phaseIssues });
       for (let index = registered.length - 1; index >= 0; index--) {
         const fp = registered[index].item_fingerprint;
         if (fp && native.closed.has(fp)) registered.splice(index, 1);
@@ -1466,8 +1514,8 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
       if (evidence !== undefined) check = { ...check, evidence };
       if (check.id === 'coding_existing_test_preserved' && check.affected_files?.length) {
         const { testStrengthVerification, independentReviewTestStrength } = require('./repair-candidates') as typeof import('./repair-candidates');
-        const verification = verified && subject ? testStrengthVerification({ check, verifierReportText: independentBody(phase, subject, verified), verifierSubjectCurrent: true })
-          : independentReviewTestStrength({ projectRoot, feature, check,
+        const stageAnswer = verified && subject ? testStrengthVerification({ check, verifierReportText: independentBody(phase, subject, verified), verifierSubjectCurrent: true }) : null;
+        const verification = stageAnswer ?? independentReviewTestStrength({ projectRoot, feature, check,
             runId: opts.runId ?? (typeof asRecord(s.raw)?.run_id === 'string' ? asRecord(s.raw)!.run_id as string : undefined) });
         return { ...check, verification: verification ?? undefined,
           verificationRequired: !verification || verification.verdict === 'unclear' };
@@ -1543,6 +1591,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
       const diagnosisRequired = verifier.verifierDiagnosisRequired(phase, summary);
       const unreadable = verified ? verifier.verifierReportItemGaps({ projectRoot, feature, phase, frameworkRoot: opts.frameworkRoot,
         runId: opts.runId, currentSubject: subject, phaseIssues: current?.phaseIssues, diagnosisRequired,
+        testStrengthCheck: phaseChecks.find(check => check.id === 'coding_existing_test_preserved' && !check.verification),
         resolvedInputs: current?.resolvedInputs ?? (opts.resolvedInputs?.phase === phase ? opts.resolvedInputs : undefined),
         unitEvidenceRequired: phase === 'ut' && strength.some(outcome => 'acceptance' in outcome),
         findings: openFindings.filter(finding => finding.verificationRequired).map(finding => ({ id: finding.id, files: finding.files })) }, verified) : [];
@@ -1599,6 +1648,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
     endpoint,
     phases,
     acceptanceStrength: strength,
+    pendingCuUt,
     additionalProblems: [...additionalProblems, ...findings.filter(finding => !phaseNames.includes(finding.source_phase)).map(finding => ({
       phase: finding.source_phase, id: `open_finding:${finding.id}`, action: finding.verificationRequired ? 'verify' as const : 'repair' as const,
       ...('item_fingerprint' in finding && typeof finding.item_fingerprint === 'string' ? { item_fingerprint: finding.item_fingerprint } : {}),

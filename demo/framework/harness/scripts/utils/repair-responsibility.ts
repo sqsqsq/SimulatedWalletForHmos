@@ -39,9 +39,11 @@ import type { WorkflowSpec } from '../../workflow-loader';
 import type { RepairEvidenceRef } from './repair-candidates';
 import type { CurrentDisposition, CurrentDispositionProblem } from './check-disposition';
 import { extractUtItBlocks } from './ut-it-blocks';
-import { COVERAGE_EVIDENCE_ARTIFACT, coverageEvidenceInventoryPath } from './coverage-evidence';
+import { COVERAGE_EVIDENCE_ARTIFACT, coverageEvidenceInventoryPath, ephemeralFlowDagDir } from './coverage-evidence';
 
 export const COVERAGE_EVIDENCE_PRODUCER = `contract:ut.produces(${COVERAGE_EVIDENCE_ARTIFACT})`;
+const UT_DAG_OUTPUT = 'ut_source_and_dag';
+const UT_DAG_PRODUCER = `contract:ut.produces(${UT_DAG_OUTPUT})`;
 import * as ts from 'typescript';
 
 /** The profile's existing UT ownership also determines when planned files are due. */
@@ -119,10 +121,10 @@ export interface ResolvePhaseWriteBoundaryOptions {
 export function workUnitWriteDomains(domains: readonly PhaseWriteDomain[], scope?: ExecutionScope): PhaseWriteDomain[] {
   const sourceOwners = new Set(scope?.obligations.filter(obligation => obligation.applicability === 'required'
     && (obligation.kind === 'implementation' || obligation.kind === 'unit-evidence')).map(obligation => obligation.owner_phase) ?? []);
-  const ownsCoverageEvidence = scope?.obligations.some(obligation => obligation.applicability === 'required'
+  const ownsUtEvidence = scope?.obligations.some(obligation => obligation.applicability === 'required'
     && obligation.kind === 'unit-evidence' && obligation.owner_phase === 'ut');
   return domains.filter(domain => (domain.kind !== 'source' || sourceOwners.has(domain.owner))
-    && (domain.source !== COVERAGE_EVIDENCE_PRODUCER || ownsCoverageEvidence));
+    && ((domain.source !== COVERAGE_EVIDENCE_PRODUCER && domain.source !== UT_DAG_PRODUCER) || ownsUtEvidence));
 }
 
 /** Existing completion writer locations; only the current run original is inspected. */
@@ -324,6 +326,12 @@ export function readRepairResponsibilityContracts(
     phaseSet.has('ut') &&
     active('ut') &&
     utContract?.produces.some((o) => o.kind === 'source') === true;
+  if (utProducesSource && utContract?.produces.some(output => output.kind === 'source' && output.id === UT_DAG_OUTPUT)) {
+    addDomain(domains, seen, options.projectRoot, {
+      owner: 'ut', kind: 'artifact', match: 'prefix',
+      path: ephemeralFlowDagDir(options.projectRoot, options.feature), source: UT_DAG_PRODUCER,
+    });
+  }
   const utRoots = options.resolveUtSourceRoots
     ? options.resolveUtSourceRoots(options.projectRoot, codingScope.modules)
     : (tryLoadUtSourceRootResolver(options.profileDir)?.(options.projectRoot, codingScope.modules) ?? []);

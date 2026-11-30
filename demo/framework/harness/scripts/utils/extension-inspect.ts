@@ -4,12 +4,9 @@ import * as path from 'path';
 import { loadInstanceExtensions, readExtensionTimings, type ExtensionTiming } from '../../extension-loader';
 import { loadFrameworkConfigWithSources } from '../../config';
 import {
-  loadReservedBridgeIds,
-  inspectInstanceSkillBridgeArtifacts,
-  parseInstanceSkillBridgeFromAdapter,
-  resolveBridgeTargets,
-  resolveSkillStubTargetDir,
-  extensionSkillRows,
+  bridgeMaterializeCommand,
+  inspectInstanceSkillBridge,
+  materializedExtensionAdapters,
 } from './instance-skill-bridge';
 import { inspectExtensionProduce } from './extension-runtime';
 import { inspectExtensionActivation, type ExtensionActivationResult } from './extension-activation';
@@ -27,6 +24,9 @@ export interface ExtensionInspectRow {
   state: ExtensionStrength;
   status: string;
   ability?: string;
+  pluginId?: string;
+  skillId?: string;
+  skillPath?: string;
   bindingId?: string;
   at?: string;
   phase?: string;
@@ -38,6 +38,10 @@ export interface ExtensionReconciliationFinding {
   message: string;
   path?: string;
   ability?: string;
+  pluginId?: string;
+  adapter?: string;
+  overwriteAllowed?: boolean;
+  suggestion?: string;
 }
 
 interface InspectedInstallation {
@@ -62,6 +66,7 @@ export interface ExtensionInspection {
   rows: ExtensionInspectRow[];
   findings: ExtensionReconciliationFinding[];
   manifestErrors: ExtensionValidationError[];
+  overwriteCommand?: string;
 }
 
 export interface ExtensionInspectOptions {
@@ -71,27 +76,6 @@ export interface ExtensionInspectOptions {
 
 function rel(root: string, target: string): string {
   return path.relative(root, target).replace(/\\/g, '/');
-}
-
-function projectAdapters(projectRoot: string): string[] {
-  const raw = loadFrameworkConfigWithSources(projectRoot).projectRaw;
-  if (!Array.isArray(raw?.materialized_adapters)) return [];
-  return [...new Set(raw.materialized_adapters
-    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
-    .map(value => value.trim()))];
-}
-
-function bridgePaths(projectRoot: string, frameworkDir: string, adapter: string, bridgeId: string): string[] {
-  const adapterPath = path.join(frameworkDir, 'agents', adapter, 'adapter.yaml');
-  if (!fs.existsSync(adapterPath)) return [];
-  const config = parseInstanceSkillBridgeFromAdapter(fs.readFileSync(adapterPath, 'utf8'));
-  const out: string[] = [];
-  const stubDir = resolveSkillStubTargetDir(projectRoot, frameworkDir, adapter);
-  if (stubDir) out.push(path.join(projectRoot, ...stubDir.replace(/\\/g, '/').split('/'), bridgeId, 'SKILL.md'));
-  if (config?.commands_target_dir) {
-    out.push(path.join(projectRoot, ...config.commands_target_dir.replace(/\\/g, '/').split('/'), `${bridgeId}.md`));
-  }
-  return out;
 }
 
 export function inspectInstanceExtensions(
@@ -141,8 +125,6 @@ export function inspectInstanceExtensions(
       status: pendingUpgrade ?? (enabled ? 'declared' : '未启用：插件已停用'),
     });
   }
-  const materializedTargets = resolveBridgeTargets(extensionSkillRows(projectRoot, effective.manualSkills),
-    loadReservedBridgeIds(frameworkDir)).targets;
   for (const [id, capability] of Object.entries(effective.extensionCapabilities)) rows.push({
     type: 'capability', source: capability.provider ? rel(projectRoot, capability.provider) : id,
     timing: 'capability resolution', consumer: 'harness capability registry', state: 'scheduled', status: id,
@@ -197,35 +179,44 @@ export function inspectInstanceExtensions(
     });
   }
 
-  for (const adapter of projectAdapters(projectRoot)) {
-    for (const target of materializedTargets) {
-      const paths = bridgePaths(projectRoot, frameworkDir, adapter, target.bridgeId);
-      if (paths.length === 0) findings.push({
-        code: 'extension_bridge_adapter_unsupported', message: `adapter 未声明 extension bridge：${adapter}`, ability: target.sourceSlug,
+  for (const adapter of materializedExtensionAdapters(projectRoot)) {
+    const { supported, targets, artifacts } = inspectInstanceSkillBridge({
+      repoRoot: projectRoot, frameworkDir, agentAdapter: adapter, skills: effective.manualSkills,
+    });
+    if (!supported) for (const { pluginId, sourceSlug } of targets) {
+      findings.push({
+        code: 'extension_bridge_adapter_unsupported', adapter, pluginId, ability: pluginId,
+        message: `adapter 未声明 extension bridge：${adapter} · ${pluginId}/${sourceSlug}`,
+        suggestion: '通过宿主根入口导航读取 Skill，或在项目中接入支持扩展桥的 adapter。',
       });
     }
-    for (const artifact of inspectInstanceSkillBridgeArtifacts({
-      repoRoot: projectRoot, frameworkDir, agentAdapter: adapter,
-      skills: effective.manualSkills,
-    })) {
+    for (const artifact of artifacts) {
+      const { pluginId, skillId, sourceRel, path: target, state, overwriteAllowed } = artifact;
       rows.push({
-        type: 'bridge', source: artifact.path, timing: `adapter=${adapter} 物化`, consumer: `/${artifact.bridgeId}`,
-        state: 'available', status: artifact.state, ability: path.posix.basename(path.posix.dirname(artifact.sourceRel)),
+        type: 'bridge', source: target, timing: `adapter=${adapter} 物化`, consumer: `/${artifact.bridgeId}`,
+        state: 'available', status: state, ability: pluginId, pluginId, skillId, skillPath: sourceRel,
       });
-      if (artifact.state !== 'present') findings.push({
-        code: `extension_bridge_${artifact.state}`,
-        message: `扩展 Skill 桥接 ${artifact.state}：${artifact.path}`,
-        path: artifact.path, ability: path.posix.basename(path.posix.dirname(artifact.sourceRel)),
+      if (state !== 'present') findings.push({
+        code: `extension_bridge_${state}`, message: `扩展 Skill 桥接 ${state}：${target}`,
+        path: target, adapter, pluginId, ability: pluginId, overwriteAllowed,
+        suggestion: overwriteAllowed
+          ? `核对并确认可替换后，从宿主根运行：${bridgeMaterializeCommand(projectRoot, frameworkDir, [target])}`
+          : state === 'missing' || state === 'stale' || state === 'orphan'
+            ? `从宿主根运行：${bridgeMaterializeCommand(projectRoot, frameworkDir)}`
+            : `核对现有文件及其归属，并手工处理 ${target}。`,
       });
     }
   }
 
+  const selectedFindings = options.ability ? findings.filter(item => item.ability === options.ability) : findings;
+  const replacements = selectedFindings.flatMap(item => item.overwriteAllowed && item.path ? [item.path] : []);
   return {
     schemaVersion: '1.0', extensionRoot: bundle.rootDir ? rel(projectRoot, bundle.rootDir) : null,
     manifest: bundle.manifestPath ? rel(projectRoot, bundle.manifestPath) : null,
     ...timingCatalog, installations,
     rows: options.ability ? rows.filter(row => row.ability === options.ability) : rows,
-    findings: options.ability ? findings.filter(item => item.ability === options.ability) : findings,
+    findings: selectedFindings,
+    ...(replacements.length ? { overwriteCommand: bridgeMaterializeCommand(projectRoot, frameworkDir, replacements) } : {}),
     manifestErrors: bundle.errors.filter(error => !options.ability || !error.ability || error.ability === options.ability)
       .map(error => ({ ...error, path: error.path ? rel(projectRoot, error.path) : undefined })),
   };
@@ -265,15 +256,20 @@ export function formatExtensionInspection(inspection: ExtensionInspection): stri
   lines.push('',
     '| 类型 | 来源 | 生效时机 | 消费者 | 强度 | 状态 |',
     '|---|---|---|---|---|---|',
-    ...inspection.rows.map(row =>
-      `| ${row.type} | ${row.source} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`),
+    ...inspection.rows.map(row => {
+      const source = row.pluginId && row.skillId && row.skillPath
+        ? `${row.source} · ${row.pluginId}/${row.skillId}（${row.skillPath}）` : row.source;
+      return `| ${row.type} | ${source} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`;
+    }),
   );
   if (inspection.rows.length === 0) lines.push('| — | — | — | — | — | empty |');
   if (inspection.manifestErrors.length || inspection.findings.length) {
     lines.push('', '对账：');
     for (const item of [...inspection.manifestErrors, ...inspection.findings]) {
       lines.push(`- ${item.code}: ${item.message}${item.path ? ` (${item.path})` : ''}`);
+      if ('suggestion' in item && item.suggestion) lines.push(`  ${item.suggestion}`);
     }
   }
+  if (inspection.overwriteCommand) lines.push('', `确认这些文件可全部替换后，从宿主根运行：${inspection.overwriteCommand}`);
   return lines.join('\n');
 }

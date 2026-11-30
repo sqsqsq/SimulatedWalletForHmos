@@ -24,7 +24,7 @@ import {
   parsePlannedStepsFromCell,
 } from './derived-hylyre-plan';
 import { dispatchHylyreResult, requireV1ForGate } from './hylyre-result-protocol';
-import { getSectionContent, extractTables, extractDeclaredVerdict, type MdTable } from './markdown-parser';
+import { citesFilePath, getSectionContent, extractTables, extractDeclaredVerdict, type MdTable } from './markdown-parser';
 import type { UseCaseDef, UseCasesSpec } from './types';
 import type { DeviceTestTimingDocument } from '../../../profiles/hmos-app/harness/device-test-timings';
 import { normalizePlannedSteps, PLANNED_SELECTOR_DISAMBIGUATION_FIELDS } from './planned-step-normalizer';
@@ -36,7 +36,7 @@ export interface PendingTestingRetest {
   behavior: string;
   acceptance: unknown[];
   candidateEvidence: string[];
-  reviewCandidates: Array<{ caseId: string; tracePath: string; planPath: string; digest: string; answered?: boolean }>;
+  reviewCandidates: Array<{ caseId: string; tracePath: string; planPath: string; digest: string; answered?: boolean; rejectionReason?: string }>;
 }
 
 /** The original request's feature evidence keeps failed behavior alive across plan edits; no new ledger. */
@@ -102,7 +102,8 @@ export function readPendingTestingRetests(input: {
   if (observed.length === 0) return [];
   const pending = new Map<string, PendingTestingRetest>();
   const relative = (file: string): string => path.relative(input.projectRoot, file).replace(/\\/g, '/');
-  const { readIndependentReviewOutputs, uniqueIssueVerification } = require('./repair-candidates') as typeof import('./repair-candidates');
+  const { issueVerificationRejection, latestIssueAnswerIndex, parseIssueVerificationBlock, readIndependentReviewOutputs, uniqueIssueVerification } =
+    require('./repair-candidates') as typeof import('./repair-candidates');
   let review: ReturnType<typeof readIndependentReviewOutputs> | undefined;
   let effectiveScope: import('./execution-scope').ExecutionScope | null | undefined;
   const currentScope = () => {
@@ -128,7 +129,7 @@ export function readPendingTestingRetests(input: {
     return currentAcceptance;
   };
   const { extractAcceptanceIdRefs } = require('./check-acceptance') as typeof import('./check-acceptance');
-  let independent: { issues: Map<string, import('./repair-candidates').IssueVerificationEntry[]>; matchesCurrent(file: string): boolean;
+  let independent: { answers: ReturnType<typeof parseIssueVerificationBlock>; matchesCurrent(file: string): boolean;
     originals: string[] } | null | undefined;
   const independentEvidence = (): typeof independent => {
     if (independent !== undefined) return independent;
@@ -149,10 +150,7 @@ export function readPendingTestingRetests(input: {
         return freshness.get(file)!;
       };
       if (!view.files.every(file => matchesCurrent(file.path))) return null;
-      const { parseIssueVerificationBlock } = require('./repair-candidates') as typeof import('./repair-candidates');
-      const issues = new Map<string, import('./repair-candidates').IssueVerificationEntry[]>();
-      for (const entry of parseIssueVerificationBlock(loaded.evidence.report_text).entries) issues.set(entry.issue, [...issues.get(entry.issue) ?? [], entry]);
-      independent = { issues, matchesCurrent, originals: [loaded.evidence.md_path_rel] };
+      independent = { answers: parseIssueVerificationBlock(loaded.evidence.report_text), matchesCurrent, originals: [loaded.evidence.md_path_rel] };
     } catch { /* A missing or unreadable independent result remains unknown for this read. */ }
     return independent;
   };
@@ -165,24 +163,37 @@ export function readPendingTestingRetests(input: {
     if (finding.reviewCandidates.length) review ??= readIndependentReviewOutputs(input.projectRoot, input.feature, input.runId!);
     return candidates.some(candidate => {
       const requiredRefs = [finding.tracePath, finding.derivedPlanPath, candidate.tracePath, candidate.planPath].map(relative);
-      const qualified = (entry: import('./repair-candidates').IssueVerificationEntry | undefined, refs: string[]) => {
-        if (!entry || entry.verdict !== 'refuted') return entry;
-        const evidence = entry.evidence!.replace(/\\/g, '/');
-        return [...refs, finding.route.caseId, candidate.caseId].every(ref => evidence.includes(ref)) ? entry : undefined;
+      const qualify = (parsed: ReturnType<typeof parseIssueVerificationBlock>, matchesCurrent: (file: string) => boolean, citedPaths: string[]) => {
+        const entry = uniqueIssueVerification(parsed.entries, issue);
+        if (!entry) return { reason: issueVerificationRejection(parsed, issue) };
+        const stale = requiredRefs.filter(file => !matchesCurrent(file));
+        if (stale.length) return { reason: `这些复验原件未绑定本轮签发或内容已变：${stale.join('、')}。` };
+        if (entry.verdict === 'refuted') {
+          const evidence = entry.evidence!.replace(/\\/g, '/');
+          const citedCases = new Set((evidence.match(/\bTC-\d+\b/gi) ?? []).map(id => id.toUpperCase()));
+          const citesPath = (file: string): boolean => [file, path.resolve(input.projectRoot, file).replace(/\\/g, '/')]
+            .some(locator => citesFilePath(evidence, locator));
+          const missing = [...citedPaths.filter(file => !citesPath(file)),
+            ...new Set([finding.route.caseId, candidate.caseId].filter(id => !citedCases.has(id)))];
+          if (missing.length) return { reason: `evidence 缺少这次复验的原件或用例定位：${missing.join('、')}。请补原失败与候选覆盖同一触发和预期的依据。` };
+        }
+        return { entry };
       };
       const current = finding.reviewCandidates.find(item => item.caseId === candidate.caseId
         && item.tracePath === candidate.tracePath && item.planPath === candidate.planPath);
       const issued = current ? review!.filter(output => output.material[issue]?.includes(current.digest)) : [];
-      const answers = issued.map(output => requiredRefs.every(output.matchesCurrent)
-        ? qualified(uniqueIssueVerification(output.entries, issue), requiredRefs) : undefined);
-      const latest = answers[0];
-      if (current) current.answered = !!latest;
-      const phaseAnswer = verification && requiredRefs.every(verification.matchesCurrent)
-        ? qualified(uniqueIssueVerification(verification.issues.get(issue) ?? [], issue), [requiredRefs[0], requiredRefs[2]]) : undefined;
-      const accepted = (latest?.verdict === 'refuted' || phaseAnswer?.verdict === 'refuted')
-        && (!phaseAnswer || phaseAnswer.verdict === 'refuted') && answers.every(answer => !answer || answer.verdict === 'refuted');
+      const answers = issued.map(output => qualify(output, output.matchesCurrent, requiredRefs));
+      const latest = answers[Math.max(0, latestIssueAnswerIndex(issued, issue))];
+      if (current) {
+        current.answered = !!latest?.entry;
+        current.rejectionReason = latest?.reason;
+      }
+      // The verifier's bound view fixes both plans to the cited traces.
+      const phaseAnswer = verification && qualify(verification.answers, verification.matchesCurrent, [requiredRefs[0], requiredRefs[2]]).entry;
+      const accepted = (latest?.entry?.verdict === 'refuted' || phaseAnswer?.verdict === 'refuted')
+        && (!phaseAnswer || phaseAnswer.verdict === 'refuted') && answers.every(answer => !answer.entry || answer.entry.verdict === 'refuted');
       if (accepted) input.onCovered?.([...requiredRefs, prior.keyPath, candidate.next.keyPath,
-        ...issued.flatMap((output, index) => answers[index] ? output.originals : []), ...(phaseAnswer ? verification!.originals : [])]);
+        ...issued.flatMap((output, index) => answers[index].entry ? output.originals : []), ...(phaseAnswer ? verification!.originals : [])]);
       return accepted;
     });
   };

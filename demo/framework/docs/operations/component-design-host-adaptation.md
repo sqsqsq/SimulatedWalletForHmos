@@ -399,9 +399,8 @@ revision N（被评审）
 
 ### 7.1 用 extension 承载三条接缝
 
-Maison 3.1 的 `/extension` 管理承载这三条接缝的宿主能力。宿主把自己的 Story
-Skill 写入插件的 `skills/<Skill ID>/SKILL.md`，并在同一包的 `manifest.yaml` 里用 `provides.skills[]` 声明，经 `/extension install` 登记；
-该 Skill 负责按宿主规则调用已经可用的工具、脱敏、落盘，再显式调用 `/component-design`：
+Maison 3.1 的 `/extension` 管理承载这三条接缝的宿主能力。宿主把自己的 Story Skill 放在插件包内自选目录，在包清单的 `provides.skills` 下将 Skill ID 映射到相对包根的 `SKILL.md` 路径，再经 `/extension install` 登记。
+该 Skill 按宿主规则调用已可用的工具、脱敏并落盘，随后显式调用 `/component-design`。
 
 ```text
 extension Skill

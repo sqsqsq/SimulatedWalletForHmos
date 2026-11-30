@@ -8,7 +8,7 @@ export { collectActionableDefects, resolveCurrentHapSha256Full, validateDeviceTe
 export type { ActionableDefect, UnverifiedDefect, ActionableCollectResult, DeviceTestCollectContext } from './utils/actionable-evidence';
 import { isDesignQuestioningWriteRecovery, pendingPublishedDesignRepair } from './utils/design-repair-unattended';
 import { resolveValidationOnlyEligibility } from './utils/goal-runner-phase';
-import { sessionExecutionDeadlineMs, sessionExecutionTransportInstructionSuffix, issueSessionExecution, writePhaseExecutionRequestMaterial, resignSessionExecution, readSessionExecution, inspectSessionExecutionBeforeRuntime, undeliveredSessionInvocation, executionRequestForInvoke, readExecutionRequestOriginal, sessionExecutionForInvoke, sessionToolEventsLogPath, readHandoffMaterial, acceptedSessionReport, handbackInvocationCompleted, acceptSessionExecution, uncommittedSessionReport, sessionValidationOnlyEligibility, readPhaseBinding, type IssuedSessionExecution, type SessionExecutionReport } from './utils/session-execution-handoff';
+import { sessionExecutionDeadlineMs, sessionExecutionTransportInstructionSuffix, issueSessionExecution, writePhaseExecutionRequestMaterial, resignSessionExecution, readSessionExecution, inspectSessionExecutionBeforeRuntime, undeliveredSessionInvocation, executionRequestForInvoke, readExecutionRequestOriginal, sessionExecutionForInvoke, sessionToolEventsLogPath, readHandoffMaterial, acceptedSessionReport, handbackInvocationCompleted, acceptSessionExecution, uncommittedSessionReport, sessionValidationOnlyEligibility, readPhaseBinding, shouldArchiveVerifierResult, type IssuedSessionExecution, type SessionExecutionReport } from './utils/session-execution-handoff';
 import { AttendedGoalPhaseExecutor, observeWorkUnitProviderSession, authorUnit, workUnitFeedbackDelivered, type WorkUnitInput } from './utils/goal-phase-executor';
 import { changeUnitQuestioningPlanHandoff } from './utils/design-questioning-construction';
 import { archiveIndependentQuestioningOutput, independentQuestioningBlockers } from './utils/blueprint-questioning';
@@ -108,7 +108,7 @@ import {
 import { detectRepoLayout, type RepoLayout } from '../repo-layout';
 import { deleteEnvKeyCaseInsensitive, sanitizeSpawnEnv } from './utils/process-integrity';
 // M5A §4.3：逻辑 featureId → 物理相对路径唯一 SSOT（goal-runs 等路径必须经它展开）
-import { featureRelativePath } from './utils/feature-identity';
+import { featureRelativePath, tryParseCuFeatureId } from './utils/feature-identity';
 // d9e4b7c1 T2：device_test 缺陷进回修环——evidence schema/路径、权威 trace 二次核验、根/级联三分
 import {
   deviceTestEvidencePath,
@@ -210,6 +210,7 @@ import { requiredSummaryCheckGaps, phaseCompletionProblems, renderCurrentDisposi
 import { collectPhaseCompletionIssues, resolveCompletionDisposition, readPhaseChecks, currentCompletionEvaluation, readReusableCheckResult, readCurrentCheckObservation, hasChangedVerifierMaterialInputs,
   completedCheckResultsFromToolEvents, completedCheckResultsFromOutput, completionProgressFromHistory } from './utils/verify-feature-completion';
 import { readCurrentDispositionInput } from './utils/verify-feature-completion';
+import { readCuUtFreshness } from './utils/cu-ut-freshness';
 import { reduceRunState } from './utils/run-state-reducer';
 import { resolveFeatureTrack, LEGACY_FEATURE_PHASE_ORDER } from './utils/runtime-policy';
 import { loadAcceptanceFlowsDoc, resolveP0DeviceObligations } from './utils/p0-semantic-gates';
@@ -571,7 +572,7 @@ import {
   capturePhaseInvocationSnapshot,
   workUnitProtectedRecordPaths,
   classifyPhaseInvocationChanges,
-  phaseWriteWindows, invocationWriteConflicts, affectsInvocationAuthority, hasConfirmedPhaseWriteViolation, readInvocationWritePaths,
+  phaseWriteWindows, invocationWriteConflicts, rejectedAuthorWriteObservations, affectsInvocationAuthority, hasConfirmedPhaseWriteViolation, readInvocationWritePaths,
   readPhaseRecoveryFile,
   diffPhaseInvocationSnapshots,
   renderPhaseWriteBoundaryGuidance,
@@ -1598,6 +1599,8 @@ async function runHarnessPhase(
     if (chunk.length) lastToolOutputAt = Date.now();
     outputTail = (outputTail + chunk.toString()).slice(-8_000);
   };
+  const observeResult = (line: string): boolean =>
+    completedCheckResultsFromOutput(line).some(candidate => candidate.phase === phase);
   const observeStdout = (chunk: Buffer | string): void => {
     if (currentCheckObserved) return;
     stdoutLine += typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk);
@@ -1605,7 +1608,7 @@ async function runHarnessPhase(
     while ((newline = stdoutLine.indexOf('\n')) >= 0) {
       const line = stdoutLine.slice(0, newline);
       stdoutLine = stdoutLine.slice(newline + 1);
-      if (completedCheckResultsFromOutput(line).some(result => result.phase === phase)) {
+      if (observeResult(line)) {
         currentCheckObserved = true;
         stdoutLine = '';
         return;
@@ -1657,8 +1660,7 @@ async function runHarnessPhase(
 
   try {
     const settled = await settleWaiter.promise;
-    if (!currentCheckObserved) currentCheckObserved = completedCheckResultsFromOutput(stdoutLine + stdoutDecoder.end())
-      .some(result => result.phase === phase);
+    if (!currentCheckObserved) currentCheckObserved = observeResult(stdoutLine + stdoutDecoder.end());
     return {
       exitCode: timedOut && settled.exitCode === 0 ? 1 : settled.exitCode,
       timedOut,
@@ -4375,9 +4377,10 @@ export class GoalPhaseRuntime {
         executableVerification = !!request && request.feature === context.feature && request.phase === context.phase
           && request.subject_id === summary?.verifier_subject_id && !!summary.verifier_report;
       } catch { /* Missing originals retain their concrete producer gap. */ }
-      const current = checked || recomputePhaseEvidenceStaleness(context.projectRoot, context.feature, [context.phase], {
-        frameworkRoot: context.frameworkRoot, runId: context.runId,
-      })[0]?.verdict === 'fresh';
+      const current = context.phase === 'ut' ? checked && !readCuUtFreshness(options)
+        : checked || recomputePhaseEvidenceStaleness(context.projectRoot, context.feature, [context.phase], {
+          frameworkRoot: context.frameworkRoot, runId: context.runId,
+        })[0]?.verdict === 'fresh';
       const evidenceWork = context.phase === 'testing' && context.workInput?.material?.purpose === 'testing-evidence'
         && testingEvidenceGaps(disposition).length > 0;
       if (!evidenceWork && ended && current && !executableVerification && problems.length && problems.every(problem => problem.action === 'verify' || problem.action === 'wait')
@@ -7567,7 +7570,7 @@ Goal runner — original request design and construction runtime
       flushProgress(false, false, disposition);
       const independent = independentArtifactRepairs({ projectRoot, frameworkRoot, feature: manifest.feature,
         runId: manifest.run_id, executionScope: input.executionScope, currentDisposition: disposition });
-      const acceptanceReview: Array<{ issue: string; digests: string[]; files: string[]; detail: unknown; conflicting?: true }> = [];
+      const acceptanceReview: Array<{ issue: string; digest: string; files: string[]; detail: unknown; rejectionReason?: string; conflicting?: true }> = [];
       if (input.executionScope?.obligations.some(item => item.owner_phase === 'review' && item.applicability === 'required')
         && !resolvedProfile.phasesDisabled.has('review')) {
         // A source compile repair can invalidate the upcoming review. Other diagnostic
@@ -7582,9 +7585,9 @@ Goal runner — original request design and construction runtime
             if ('gap' in strength || strength.attempted || strength.passed) continue;
             // New questions wait for the native check; an existing independent conflict is already actionable.
             if (!hasCurrentUtCheck && !strength.conflicts?.length) continue;
-          acceptanceReview.push({ issue: strength.issue, digests: [strength.digest], files: [...strength.files, ...strength.priorProduction],
-            ...(strength.conflicts ? { conflicting: true as const } : {}),
-            detail: { acceptance: strength.acceptance, tests: strength.tests, files: strength.files, priorConflicts: strength.conflicts } });
+            acceptanceReview.push({ issue: strength.issue, digest: strength.digest, files: [...strength.files, ...strength.priorProduction],
+              rejectionReason: strength.rejectionReason, ...(strength.conflicts ? { conflicting: true as const } : {}),
+              detail: { acceptance: strength.acceptance, tests: strength.tests, files: strength.files, priorConflicts: strength.conflicts } });
           }
         }
         if (results.some(result => result.phase === 'testing' && result.checks.some(check => asRecord(check.structured)?.pending_testing_retest === true))) {
@@ -7595,20 +7598,22 @@ Goal runner — original request design and construction runtime
           const pending = readPendingTestingRetests({ ...input, currentHapSha256 });
           for (const finding of pending) {
             const issue = 'testing_failure_routing_' + failureRouteSlug(finding.route.caseId, finding.route.stepIndex);
-            const candidates = finding.reviewCandidates.filter(candidate => !candidate.answered);
-            if (!candidates.length) continue;
-            acceptanceReview.push({ issue, digests: candidates.map(candidate => candidate.digest),
-              files: [finding.tracePath, finding.derivedPlanPath, ...candidates.flatMap(candidate => [candidate.tracePath, candidate.planPath])].map(toRelative),
+            for (const candidate of finding.reviewCandidates.filter(candidate => !candidate.answered)) acceptanceReview.push({
+              issue, digest: candidate.digest, rejectionReason: candidate.rejectionReason,
+              files: [finding.tracePath, finding.derivedPlanPath, candidate.tracePath, candidate.planPath].map(toRelative),
               detail: { original: finding.route, acceptance: finding.acceptance, originalTrace: toRelative(finding.tracePath), originalPlan: toRelative(finding.derivedPlanPath),
-                currentHapSha256, retests: candidates.map(candidate => ({ case: candidate.caseId, trace: toRelative(candidate.tracePath), plan: toRelative(candidate.planPath) })) } });
+                currentHapSha256, retest: { case: candidate.caseId, trace: toRelative(candidate.tracePath), plan: toRelative(candidate.planPath) } } });
           }
         }
         if (acceptanceReview.length) {
           const output = resolveFeatureArtifact(projectRoot, manifest.feature, 'review-report.md').actualPath;
           const task = independent.find(item => item.owner === 'review' && item.file === output);
-          const problems = acceptanceReview.map(question => ({ phase: 'review', id: question.issue, action: 'verify' as const,
-            owner: 'review', affects: 'completion' as const, severity: 'BLOCKER' as const,
-            detail: JSON.stringify(question.detail), files: question.files }));
+          const problems = [...new Set(acceptanceReview.map(question => question.issue))].map(issue => {
+            const questions = acceptanceReview.filter(question => question.issue === issue);
+            return { phase: 'review', id: issue, action: 'verify' as const,
+              owner: 'review', affects: 'completion' as const, severity: 'BLOCKER' as const,
+              detail: JSON.stringify(questions.map(question => question.detail)), files: [...new Set(questions.flatMap(question => question.files))] };
+          });
           if (task) task.problems.push(...problems);
           else if (fs.existsSync(output)) independent.push({ owner: 'review', file: output, problems });
         }
@@ -7821,6 +7826,40 @@ Goal runner — original request design and construction runtime
       if (ended < 0 || !handbackInvocationCompleted(runDir, original, history[ended], history)) return [];
       return [{ context: original.request.context, original, evaluation: original.request.context.workInput.evaluation, index, ended }];
     });
+    const { acceptanceReviewConflictInstruction } =
+      require('./utils/acceptance-review-strength') as typeof import('./utils/acceptance-review-strength');
+    const executableReviewQuestions = (task: ReturnType<typeof readWork>['independent'][number],
+      candidates: ReturnType<typeof readWork>['acceptanceReview'], history: readonly GoalRunEvent[]) => {
+      const requested = candidates.filter(question => task.problems.some(problem => question.issue === problem.id));
+      if (!requested.length) return { questions: [], followupQuestions: false, exhausted: [] };
+      const restart = userContinued ? history.map(event => event.type === 'run_start').lastIndexOf(true) : -1;
+      const calls = independentCalls(task, history).reverse();
+      const questionInputs = new Map([...new Set(requested.flatMap(question => question.files))]
+        .map(file => [file, sha256FileFull(path.resolve(projectRoot, file)) ?? '']));
+      const status = requested.map(question => {
+        const nextBinding = new Map<string, string>();
+        const delivered = calls.filter(call => {
+          if (call.index <= restart || !call.context.workInput?.material.acceptanceReview?.[question.issue]?.includes(question.digest)) return false;
+          // A newly declared dependency cannot erase a delivery. Compare prior unsigned calls against the first later binding.
+          for (const file of question.files) {
+            const snapshot = call.evaluation.inputs[file];
+            if (snapshot) nextBinding.set(file, snapshot.contentHash);
+          }
+          return question.files.every(file => !nextBinding.has(file) || nextBinding.get(file) === questionInputs.get(file));
+        });
+        const remaining = question.conflicting ? !delivered.some(call => call.context.workInput?.material.segments
+          .includes(acceptanceReviewConflictInstruction(question.issue, question.digest))) : delivered.length < 2;
+        const retest = asRecord(asRecord(question.detail)?.retest)?.case;
+        const target = question.issue + (typeof retest === 'string' ? `（复验 ${retest}）` : '');
+        const feedback = delivered.length ? `${target}：${question.rejectionReason ?? (question.conflicting
+          ? '同一材料仍有相反结论，补写引用原件的独立裁定依据。'
+          : `当前签发没有可采信的逐项原答。请在 ${path.relative(projectRoot, task.file).replace(/\\/g, '/')} 的 issue-verification 数组中补齐此题的 verdict 与证据。`)}` : undefined;
+        return { question: { ...question, feedback }, remaining };
+      });
+      const questions = status.filter(item => item.remaining).map(item => item.question);
+      return { questions, followupQuestions: questions.length > 0 && questions.every(question => question.feedback),
+        exhausted: status.filter(item => !item.remaining).map(item => item.question) };
+    };
     const feedbackToResponsibleProducers = (work: ReturnType<typeof readWork>, disposition: CurrentDisposition,
       author: ReturnType<typeof lastAuthor>, history: readonly GoalRunEvent[]): boolean => {
       const repairs = disposition.completionBlocking.filter(problem => problem.action === 'repair');
@@ -7854,14 +7893,16 @@ Goal runner — original request design and construction runtime
       });
       const producerReturned = retestReviewReturned || family === 'testing' && ['testing-evidence', 'testing-preparation'].includes(actor?.original?.request.purpose ?? '')
         && authorAt > checkedAt;
-      const writes = actor && authorAt > checkedAt && observation.end?.author_tool_invoke_id !== actor.start.invoke_id
+      const cuUt = family === 'ut' && !!tryParseCuFeatureId(manifest.feature);
+      const writes = !cuUt && actor && authorAt > checkedAt && observation.end?.author_tool_invoke_id !== actor.start.invoke_id
         ? authorWrites(actor).filter(write => write.roles?.some(role => role.kind === 'source')) : [];
       const paths = new Set(writes.map(write => path.resolve(projectRoot, write.path)));
       const evidence = observation.returned && writes.length ? loadPhaseEvidenceManifest(projectRoot, manifest.feature, family) : null;
       const boundSourceChanged = evidence?.integrityOk
         ? [...evidence.manifest.inputs, ...evidence.manifest.outputs].some(entry => paths.has(path.resolve(projectRoot, entry.path))
           && currentEvidenceEntryHash(projectRoot, entry, manifest.feature) !== entry.sha256) : false;
-      const productChanged = boundSourceChanged || work.disposition.completionBlocking.some(problem => (problem.source_phase ?? problem.phase) === family
+      const productChanged = cuUt ? !!work.facts.pendingCuUt?.dispatch
+        : boundSourceChanged || work.disposition.completionBlocking.some(problem => (problem.source_phase ?? problem.phase) === family
         && problem.files?.some(file => paths.has(path.resolve(projectRoot, file))))
         || !hasFindingIdentities(work.disposition, [family]) && writes.some(write => productLayerDirsOf(projectRoot).some(root => {
           const relative = path.relative(path.resolve(projectRoot, root), path.resolve(projectRoot, write.path));
@@ -7893,7 +7934,8 @@ Goal runner — original request design and construction runtime
       && !work.facts.phases.some(result => missingCheckOrigin(result.phase, work)
         || checkWorkConditions(result.phase, work).producerReturned);
     const affectedCheck = (family: string, work: ReturnType<typeof readWork>, conditions = checkWorkConditions(family, work)): boolean => {
-      if (conditions.observation.changed || conditions.productChanged || conditions.scopeChanged || conditions.producerReturned) return true;
+      if (conditions.observation.changed || conditions.observation.retryUnpublished || conditions.productChanged
+        || conditions.scopeChanged || conditions.producerReturned) return true;
       if (missingCheckOrigin(family, work, conditions.observation)) return true;
       if (conditions.observation.returned) return false;
       return work.facts.phases.some(result => result.phase === family && (result.lineage === 'stale' || result.lineage === 'missing'));
@@ -8133,6 +8175,11 @@ Goal runner — original request design and construction runtime
           path: write.path, how: write.how, violation: write.violation, window: write.window, authority_confirmed: write.authority_confirmed,
           pre_sha256: write.preSha256, post_sha256: write.postSha256, ...('roles' in write ? { owner: 'owner' in write ? write.owner : undefined, roles: write.roles } : {}) })) });
       if (writeRejection) {
+        const observations = rejectedAuthorWriteObservations(boundary, label, writes, violations);
+        if (observations.length) goalEvents.emit({
+          type: 'phase_write_observed', phase: label, invoke_id: invokeId, pre_snapshot: pre.sha256, post_snapshot: post.sha256,
+          owned: [], observations, observed_count: observations.length,
+        });
         return { context, result: { ...result, status: 'failed', exitCode: 1, details: writeRejection }, invokeId, rebuild: false };
       }
       if (writes) for (const write of writes.violations) writes.observed.push({ ...write, disposition: 'unattributed' });
@@ -8166,8 +8213,7 @@ Goal runner — original request design and construction runtime
       }
       // Attribute model writes before machine receipts, then observe the complete handback.
       const handedBack = machineEvidenceProcessed ? capturePhaseInvocationSnapshot(boundary, snapshotOptions) : post;
-      if (original && verifierReport && (context.workInput?.material.acceptanceReview || purpose === 'verifier_format_repair')
-        && invocationCompleted(result)) {
+      if (original && verifierReport && shouldArchiveVerifierResult(original.request) && invocationCompleted(result)) {
         const observedReport = handedBack.entries.find(entry => entry.kind === 'file' && path.resolve(projectRoot, entry.path) === verifierReport);
         if (observedReport) {
           const bytes = fs.readFileSync(verifierReport);
@@ -8398,7 +8444,7 @@ Goal runner — original request design and construction runtime
       })) return false;
       const targets = [...(prepared.top ? [topPlan] : []), ...(prepared.derive ? [plan] : []), ...(prepared.nav?.affected_files ?? [])];
       const instruction = [
-        `按 ${phaseSkillPath(frameworkRoot, 'testing')} 完成原 testing 负责的准备工作，使用已批准的当前验收和顶层计划。`,
+        `参考 ${phaseSkillPath(frameworkRoot, 'testing')} 的输入准备方法，使用已批准的当前验收和顶层计划。`,
         ...(prepared.top ? [`依当前验收和适用验证通道在 ${topPlan} 建立正式测试计划，由后续真实执行生成测试报告。`] : []),
         ...(prepared.derive ? [
           `读取 ${topPlan} 与当前正式检查的 derive_hint，派生文件只写 ${plan}。`,
@@ -8409,7 +8455,7 @@ Goal runner — original request design and construction runtime
         ...(prepared.nav ? [
           `只在 ${prepared.nav.affected_files![0]} 交回视觉导航。若 testing/visual-diff-nav.json 有历史配置，先按当前 ui-spec 屏及路径验证，再将仍适用的步骤写到正式位置。保留历史文件。`,
         ] : []),
-        '此调用只准备输入，不修改产品、验收、历史原件或手写执行结果。后续由同一运行器走正式构建、安装及适用复验。',
+        '此次仅写上面点名的输入。其他观察随交回说明。后续由同一运行器完成正式构建、安装及适用复验，并由相应工具生成执行证据。',
       ].join('\n');
       const disposition = { ...work.disposition, problems: prepared.problems, completionBlocking: prepared.problems };
       const invoked = await invokeWork('work-unit-author', instruction, undefined, 'testing-preparation', false,
@@ -8644,7 +8690,7 @@ Goal runner — original request design and construction runtime
           const reconcileTesting = family === 'testing' && needsDevice;
           const actor = summary && reconcileTesting ? lastAuthor() : null;
           const device = end?.author_tool_device;
-          if (summary && original && end && end.verdict === summary.verdict
+          if ((family !== 'ut' || !current.facts.pendingCuUt) && summary && original && end && end.verdict === summary.verdict
             && (!needsDevice || device?.serial && device.target_kind)
             && (!reconcileTesting || toolStart.ts && end.ts && actor?.start.invoke_id === original.request.invoke_id)) {
             if (reconcileTesting && device && actor && !commitVisualJournal(original.request.context.attemptId, actor)) break;
@@ -8670,35 +8716,11 @@ Goal runner — original request design and construction runtime
           }
         }
         const reviewConditions = checkWorkConditions(family, current);
-        const { acceptanceReviewConflictInstruction } =
-          require('./utils/acceptance-review-strength') as typeof import('./utils/acceptance-review-strength');
         let artifactRepair = current.independent.find(task => task.owner === family);
-        let questions = family === 'review' ? current.acceptanceReview : [];
-        let followupQuestions = false;
-        if (artifactRepair && questions.length) {
-          const requested = new Set(questions.map(question => question.issue));
-          const history = loadAuthoritativeEvents(eventsPath);
-          const restart = userContinued ? history.map(event => event.type === 'run_start').lastIndexOf(true) : -1;
-          const calls = independentCalls(artifactRepair, history);
-          const questionInputs = new Map([...new Set(questions.flatMap(question => question.files))]
-            .map(file => [file, sha256FileFull(path.resolve(projectRoot, file)) ?? '']));
-          const deliveries = (question: typeof questions[number], digest: string) => calls.filter(call =>
-            call.index > restart && call.context.workInput?.material.acceptanceReview?.[question.issue]?.includes(digest)
-            && question.files.every(file => call.evaluation.inputs[file]?.contentHash === questionInputs.get(file)));
-          questions = questions.flatMap(question => {
-            const remaining = question.digests.filter(digest => {
-              const delivered = deliveries(question, digest);
-              return question.conflicting ? !delivered.some(call => call.context.workInput?.material.segments
-                .includes(acceptanceReviewConflictInstruction(question.issue, digest))) : delivered.length < 2;
-            });
-            if (!remaining.length) return [];
-            if (remaining.length === question.digests.length) return [question];
-            const detail = asRecord(question.detail);
-            return [{ ...question, digests: remaining, detail: detail && Array.isArray(detail.retests) ? {
-              ...detail, retests: detail.retests.filter((_, index) => remaining.includes(question.digests[index])),
-            } : question.detail }];
-          });
-          followupQuestions = questions.length > 0 && questions.every(question => question.digests.every(digest => deliveries(question, digest).length > 0));
+        const { questions, followupQuestions } = family === 'review' && artifactRepair
+          ? executableReviewQuestions(artifactRepair, current.acceptanceReview, history) : { questions: [], followupQuestions: false };
+        if (family === 'review' && artifactRepair && current.acceptanceReview.length) {
+          const requested = new Set(current.acceptanceReview.map(question => question.issue));
           const problems = artifactRepair.problems.filter(problem => !requested.has(problem.id) || questions.some(question => question.issue === problem.id));
           if (!problems.length) {
             pausedIndependent.add(artifactRepair.file);
@@ -8722,9 +8744,10 @@ Goal runner — original request design and construction runtime
               && problem.files?.length === 1 && path.resolve(projectRoot, problem.files[0]) === independent.file);
           const questionFiles = [...new Set(questions.flatMap(question => question.files))];
           const questionDigests: Record<string, string[]> = {};
-          for (const question of questions) (questionDigests[question.issue] ??= []).push(...question.digests);
-          const conflictInstructions = questions.filter(question => question.conflicting).flatMap(question =>
-            question.digests.map(digest => acceptanceReviewConflictInstruction(question.issue, digest)));
+          for (const question of questions) (questionDigests[question.issue] ??= []).push(question.digest);
+          const conflictInstructions = questions.filter(question => question.conflicting).map(question =>
+            acceptanceReviewConflictInstruction(question.issue, question.digest));
+          const rejectionFeedback = questions.flatMap(question => question.feedback ? [question.feedback] : []);
           const observed = reviewConditions.observation;
           // The report is a checker input, not new work created by its own writer's previous output.
           const writerInputs = Object.fromEntries(Object.entries(observed.inputs).filter(([file]) => file !== reportRel));
@@ -8735,7 +8758,7 @@ Goal runner — original request design and construction runtime
           const history = loadAuthoritativeEvents(eventsPath);
           const calls = independentCalls(independent, history);
           const previous = calls.at(-1);
-          const { collectTestStrengthContext, collectNativeAcceptanceEvidence, independentVerificationContext } =
+          const { collectTestStrengthContext, collectNativeAcceptanceEvidence, independentVerificationContext, testStrengthFactSha256 } =
             require('./utils/verifier-material') as typeof import('./utils/verifier-material');
           const { readIndependentReviewOutputs } = require('./utils/repair-candidates') as typeof import('./utils/repair-candidates');
           const previousReview = family === 'review' && followupQuestions && !conflictInstructions.length
@@ -8748,6 +8771,10 @@ Goal runner — original request design and construction runtime
             && Object.entries(questionDigests).every(([issue, digests]) => digests.every(digest => previousReview.material[issue]?.includes(digest)))
             ? previousReview : undefined;
           const reviewInputs = { ...current.input, phase: family, subjectId: null };
+          const strengthCheck = !formatOnly && family === 'review'
+            && independent.problems.some(problem => problem.id === 'coding_existing_test_preserved')
+            ? current.facts.phases.find(result => result.phase === 'coding')?.checks?.find(check => check.id === 'coding_existing_test_preserved') : undefined;
+          const strengthComparison = strengthCheck ? testStrengthFactSha256(reviewInputs, strengthCheck) : null;
           const strengthTests = [...new Set(questions.filter(question => question.issue.startsWith('acceptance_test_strength_'))
             .flatMap(question => (question.detail as { files: string[] }).files))];
           const evidence = questions.length && !formatRepair ? independentVerificationContext({ actualDiff: null, currentEvidence: [
@@ -8762,6 +8789,7 @@ Goal runner — original request design and construction runtime
             ...formatRepair.unreadable!.diagnostics,
             '把下列原表中已签发的条目重新排成完整 issue-verification YAML 数组，逐项保留 verdict、evidence、production_paths。evidence 使用 YAML 块标量 |，避免反引号和冒号破坏语法。无法无歧义还原时保留该项未决，交真实依据。',
             ...Object.keys(questionDigests).map(issue => `| ${issue} | 原表同 ID 的结论与证据 |`),
+            ...rejectionFeedback,
             '原表片段：',
             formatRepair.unreadable!.fragment,
             '本次只写指定审查报告；facts只读，不追加phase_delta: review。原执行证据由正式检查另核。',
@@ -8774,8 +8802,8 @@ Goal runner — original request design and construction runtime
             `原始请求：${manifest.requirement ?? ''}`,
             `冻结交付目标：${(current.input.executionScope?.requested_results ?? []).join('\n')}`,
             `读取当前 canonical CU、设计来源、实际改动及作者原件；设计与 CU 归属冲突须在问题表列明具体权威文件和依据，交原责任方修订。`,
-            ...(!formatOnly && current.disposition.completionBlocking.some(problem => problem.id === 'coding_existing_test_preserved')
-              ? ['对 coding_existing_test_preserved 对照真实前像、当前断言与实际执行原件独立核实。在本报告使用既有 ```issue-verification 块，issue为该check id，verdict为confirmed/refuted/unclear；evidence包含当前检查完整原文、涉及文件和具体判断依据。不改机器检查，不以UT通过代替断言强度判断。'] : []),
+            ...(strengthCheck ? independentVerificationContext({ actualDiff: null, testStrengthCheck: strengthCheck,
+              currentEvidence: questions.length ? [] : collectTestStrengthContext(reviewInputs) }).map(entry => entry.label + '\n' + entry.content) : []),
             ...(authorResult ? [`作者原件：${path.relative(projectRoot, authorResult).replace(/\\/g, '/')}。完整保留其中的拒修理由并独立核实；原件缺失时如实披露，不猜测作者结论。`] : []),
             ...(questions.length ? [
               '同一次审查逐项回答下表。所有 issue 必须在同一个 issue-verification fenced YAML 数组各出现一次，给 verdict=confirmed/refuted/unclear 与 evidence。遗漏的 ID 仍阻止完成。',
@@ -8784,8 +8812,9 @@ Goal runner — original request design and construction runtime
               `代码围栏语言标记逐字使用 issue-verification，字段逐字使用 issue。范围限下表${findingRechecks.length ? '及本请求列出的原发现复核' : ''}。`,
               '| issue | 当前验收、测试与可用复验原件 |', '| --- | --- |',
               ...Object.keys(questionDigests).map(issue => '| ' + issue + ' | ' + JSON.stringify(questions.filter(question => question.issue === issue).map(question => question.detail)).replace(/\|/g, '&#124;') + ' |'),
+              ...rejectionFeedback,
               ...conflictInstructions,
-              'acceptance_test_strength_ 裁决当前源码的断言强度。evidence 用反引号包裹的仓根相对 path:line 引用测试及实际调用的生产路径，写出准确 it() 名和断言的数据来源。每条同时提供 production_paths 数组，逐个列出该结论实际依赖的已调用生产源码仓根相对路径。仅替身等从未调用生产代码时可给空数组。逐项区分替身和生产真值。refuted 表示确有对应实际断言；confirmed 表示不足，说明具体不足和原修复对象；unclear 表示连当前源码都不能裁定。尚未执行时仍按源码判断断言强度，另如实说明缺执行；框架独立核对执行原件。',
+              'acceptance_test_strength_ 裁决当前源码的断言强度。refuted 的 evidence 写出准确 it() 名和断言的数据来源，并用反引号包裹的仓根相对 path:line 引用至少一个声明的生产源码。production_paths 列出结论实际依赖的生产源码相对路径。仅替身等从未调用生产代码时可给空数组。逐项区分替身和生产真值。refuted 表示确有对应实际断言；confirmed 表示不足，说明具体不足和原修复对象；unclear 表示连当前源码都不能裁定。尚未执行时仍按源码判断断言强度，另如实说明缺执行；框架独立核对执行原件。',
               '验收承诺实际存储时，沿具名用例核对实际业务入口、生产存储驱动、隔离库及真实查询断言。对幂等结果，核对重复操作后的行数和记录身份。用例标签、内存替身、SQL 文本和结果页各只证明实际观察到的内容。',
               ...(questions.some(question => (question.detail as { tests?: Array<{ candidate?: true }> }).tests?.some(test => test.candidate))
                 ? ['candidate: true 的 it() 来自当前共享 DAG。逐条核对本验收实际要求与候选断言，refuted 只点名确能证明该验收的完整 it() 名。']
@@ -8828,7 +8857,8 @@ Goal runner — original request design and construction runtime
           if (!awaitingCheck) {
             const reviewed = await invokeWork(independent.owner, instruction, independent.file, independent.owner, continued,
               { material: { purpose: independent.owner, segments: [instruction, writerInputs, ...conflictInstructions],
-                ...(questions.length ? { acceptanceReview: questionDigests, acceptanceReviewFiles: questionFiles } : {}) }, evaluation });
+                ...(questions.length ? { acceptanceReview: questionDigests, acceptanceReviewFiles: questionFiles } : {}),
+                ...(strengthComparison ? { testStrengthComparisonSha256: strengthComparison } : {}) }, evaluation });
             if (reviewed === 3) return 3;
             if (!reviewed || halted) break;
             if (!semanticRecheck || reviewed.rebuild) continue currentWork;
@@ -8895,6 +8925,8 @@ Goal runner — original request design and construction runtime
               && problem.files?.some(file => path.resolve(projectRoot, file) === pendingReportPath));
             const qualification = { projectRoot, frameworkRoot, feature: manifest.feature, phase: family, runId: manifest.run_id,
               currentSubject: pendingSubject, resolvedInputs: boundVerifierInputs ?? bound.resolvedInputs, phaseIssues: bound.phaseIssues,
+              testStrengthCheck: current.facts.phases.find(result => result.phase === family)?.checks?.find(check =>
+                check.id === 'coding_existing_test_preserved' && !check.verification),
               unitEvidenceRequired: family === 'ut' && current.facts.acceptanceStrength?.some(outcome => 'acceptance' in outcome),
               diagnosisRequired: verifierDiagnosisRequired(family, summary),
               findings: problems.filter(problem => (problem.source_phase ?? problem.phase) === request.phase
@@ -8961,7 +8993,7 @@ Goal runner — original request design and construction runtime
         const conditions = checkWorkConditions(family, current, actor);
         const checkObservation = conditions.observation;
         if (!hasNewWorkConditions({ returned: checkObservation.returned, explicitlyContinued: producerContinued,
-          materialChanged: checkObservation.changed || conditions.producerReturned || verifierInputsChanged,
+          materialChanged: checkObservation.changed || checkObservation.retryUnpublished || conditions.producerReturned || verifierInputsChanged,
           productChanged: conditions.productChanged, scopeChanged: conditions.scopeChanged })) {
           // An unchanged returned check is reusable observation, not an external wait.
           continue;
@@ -8996,6 +9028,7 @@ Goal runner — original request design and construction runtime
         const started = Date.now();
         emitMilestone(`GOAL_WORK event=check family=${family} actor=${actor.start.invoke_id}`);
         progressPhase = family; progressSubstep = 'harness'; flushProgress();
+        const utEvidenceBefore = family === 'ut' ? loadPhaseEvidenceManifest(projectRoot, manifest.feature, 'ut')?.fileSha256 : undefined;
         activeExecutionControls = options.executionControls;
         let checked: HarnessPhaseResult;
         try { checked = await runHarnessPhase(projectRoot, frameworkRoot, family as FeaturePhase, manifest.feature, dryRun, manifest,
@@ -9003,13 +9036,26 @@ Goal runner — original request design and construction runtime
         finally { activeExecutionControls = undefined; }
         const endedAt = Date.now();
         let returnedInputs: ArtifactSnapshot | undefined;
+        let publishedUtVerdict: 'PASS' | 'FAIL' | undefined;
         if (!checked.waitingDetail && !checked.timedOut && checked.currentCheckObserved) {
-          try { returnedInputs = readCurrentCheckObservation({ projectRoot, frameworkRoot, feature: manifest.feature,
-            runId: manifest.run_id, phase: family }).inputs; }
-          catch { /* An unreadable handback cannot replace the original observed inputs. */ }
+          const observation = { projectRoot, frameworkRoot, feature: manifest.feature, runId: manifest.run_id, phase: family };
+          try {
+            if (family === 'ut') {
+              const loaded = loadPhaseEvidenceManifest(projectRoot, manifest.feature, 'ut');
+              if (loaded?.integrityOk && loaded.fileSha256 !== utEvidenceBefore) {
+                const bound = readReusableCheckResult(observation);
+                const boundSummary = asRecord(bound?.summary);
+                if (boundSummary?.run_id === manifest.run_id && (boundSummary.verdict === 'PASS' || boundSummary.verdict === 'FAIL')) {
+                  returnedInputs = readCurrentCheckObservation(observation).publishedInputs;
+                  if (returnedInputs) publishedUtVerdict = boundSummary.verdict;
+                }
+              }
+            } else returnedInputs = readCurrentCheckObservation(observation).inputs;
+          } catch { /* Unreadable handback does not publish an execution result. */ }
         }
         if (!checked.waitingDetail) goalEvents.emit({ type: 'harness_end', phase: family, invoke_id: invokeId, exit_code: checked.exitCode,
           timed_out: checked.timedOut, duration_ms: endedAt - started,
+          ...(publishedUtVerdict ? { verdict: publishedUtVerdict } : {}),
           ...(returnedInputs ? { related_input_snapshot: returnedInputs } : {}) });
         executedCheck = executedCheck || !checked.waitingDetail;
         if (checked.waitingDetail || checked.timedOut) {
@@ -9047,7 +9093,7 @@ Goal runner — original request design and construction runtime
         if (halted) break;
         if (recovered) continue currentWork;
         if (!report) continue;
-        try { finalizePhaseClosure({ projectRoot, frameworkRoot, feature: manifest.feature, phase: family, goalRunId: manifest.run_id,
+        if (family !== 'ut' || publishedUtVerdict) try { finalizePhaseClosure({ projectRoot, frameworkRoot, feature: manifest.feature, phase: family, goalRunId: manifest.run_id,
           goalAttemptId: attemptId, factsContext: actor.original.request.context.factsContext, persistPhaseState: () => undefined }); } catch { /* Current rejection stays in the common view. */ }
         reviseCurrentScope(family);
         if (halted) break;
@@ -9059,9 +9105,11 @@ Goal runner — original request design and construction runtime
       if (rebuildTransport) continue;
       const after = readWork();
       if (workCompleted(after)) break;
-      // An applicable unanswered question can proceed through the same signed writer loop.
-      if (after.independent.some(task => !pausedIndependent.has(task.file) && task.problems.some(problem =>
-        after.acceptanceReview.some(question => question.issue === problem.id)))) continue;
+      // A later checker can make a question executable even if the report writer already paused.
+      const review = after.independent.find(task => task.owner === 'review');
+      const reviewQueue = review && after.acceptanceReview.length
+        ? executableReviewQuestions(review, after.acceptanceReview, loadAuthoritativeEvents(eventsPath)) : undefined;
+      if (reviewQueue?.questions.length) continue;
       const pendingPreparation = testingPreparation(after);
       if (pendingPreparation) {
         const prepared = await prepareTestingInputs(after, pendingPreparation);
@@ -9083,10 +9131,18 @@ Goal runner — original request design and construction runtime
         if (!activeFamilies.includes(result.phase)) return false;
         const conditions = checkWorkConditions(result.phase, after);
         if (conditions.observation.end && !conditions.observation.end.timed_out
-          && (conditions.observation.changed || conditions.productChanged || conditions.scopeChanged)) return true;
+          && (conditions.observation.changed || conditions.observation.retryUnpublished || conditions.productChanged || conditions.scopeChanged)) return true;
         if (after.results.some(bound => bound.phase === result.phase) && result.lineage !== 'stale' && result.lineage !== 'missing') return false;
         return !selectedFamilies.includes(result.phase);
       })) continue;
+      if (activeFamilies.includes('ut')) {
+        const { observation } = checkWorkConditions('ut', after);
+        if (observation.unpublished && !observation.retryUnpublished) {
+          wait('ut', '相同输入下的正式 UT 仍未发布执行证据，保留原结果和未完成项。发布条件或相关输入变化后接回。\n'
+            + renderCurrentDisposition(after.disposition), 'no_progress_guard');
+          break;
+        }
+      }
       if (after.disposition.completionBlocking.some(problem => problem.action === 'repair'
         && !pendingPreparation?.problems.includes(problem))) {
         const paused = after.independent.filter(task => pausedIndependent.has(task.file));
@@ -9121,11 +9177,12 @@ Goal runner — original request design and construction runtime
         wait('testing', `原测试写方已交回同一准备条件下的结果。逐项核实尚缺的用例前置、派生输入或导航，保留本次原件；取得具体输入后沿原 testing 接回。\n${renderCurrentDisposition(after.disposition)}`, 'no_progress_guard');
         break;
       }
-      const unansweredReview = after.independent.find(task => pausedIndependent.has(task.file) && task.problems.some(problem =>
-        after.acceptanceReview.some(question => question.issue === problem.id)));
-      if (unansweredReview) {
-        wait(unansweredReview.owner, '独立核验已交回同一材料，逐项回答仍缺失或无效；已保留有效回答和当前完成差额。相关材料变化或用户明确继续后可接回。\n'
-          + renderCurrentDisposition(after.disposition), 'no_progress_guard');
+      if (reviewQueue?.exhausted.length) {
+        const disposition = renderCurrentDisposition(after.disposition);
+        const uncited = reviewQueue.exhausted.filter(question => !question.rejectionReason || !disposition.includes(question.rejectionReason))
+          .flatMap(question => question.feedback ? [question.feedback] : []);
+        wait('review', '独立核验已用完当前材料的交回次数。相关材料变化或用户明确继续后可接回。\n'
+          + [...uncited, disposition].join('\n'), 'no_progress_guard');
         break;
       }
       wait(after.disposition.completionBlocking[0]?.source_phase ?? after.disposition.completionBlocking[0]?.phase ?? 'work-unit-author',

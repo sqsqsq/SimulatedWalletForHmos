@@ -5,11 +5,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { loadFrameworkConfig } from '../../config';
+import { loadFrameworkConfig, loadFrameworkConfigWithSources } from '../../config';
 import { resolveGenericBundlePathsFromPaths } from './agent-bundle-paths';
 import { posixRelativeFromSkillStubTo } from './materialize-agent-bundle-skills';
 import { isClaudeKernelAdapter, type ExtensionManualSkill } from './types';
-import { extensionTrackedTextEol, ordinaryFile, ordinaryPath, removeExtensionFile, writeExtensionFileAtomic, type ObserveExtensionWrite } from './extension-files';
+import { extensionTrackedTextEol, ordinaryFile, ordinaryPath, relativeExtensionPath, removeExtensionFile, writeExtensionFileAtomic, type ObserveExtensionWrite } from './extension-files';
+
+const MAX_BRIDGE_ID_LENGTH = 120;
 
 export interface ExtensionSkillScanRow {
   pluginId: string;
@@ -32,7 +34,7 @@ export function sanitizeBridgeSlug(slug: string): string {
     .trim()
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 120);
+    .slice(0, MAX_BRIDGE_ID_LENGTH);
   return s.length > 0 ? s : 'skill';
 }
 
@@ -86,10 +88,12 @@ export function resolveBridgeTargets(
     const occupied = used.get(bridgeId.toLowerCase());
     if (occupied) {
       conflict = true;
-      bridgeId = sanitizeBridgeSlug(`ext-${base}`);
+      const alternative = sanitizeBridgeSlug(`ext-${base}`);
+      bridgeId = alternative;
       let i = 2;
       while (used.has(bridgeId.toLowerCase())) {
-        bridgeId = sanitizeBridgeSlug(`ext-${base}-${i}`);
+        const suffix = `-${i}`;
+        bridgeId = alternative.slice(0, MAX_BRIDGE_ID_LENGTH - suffix.length) + suffix;
         i++;
       }
       warnings.push(
@@ -273,9 +277,10 @@ function renderExtensionBridge(
 ): string {
   const { bridgeId, pluginId, skillId, sourceRel } = ownership;
   const harnessRel = path.relative(projectRoot, path.join(frameworkDir, 'harness')).replace(/\\/g, '/');
-  const command = `npm --prefix "${harnessRel}" run extension -- prepare-skill --plugin ${pluginId} --skill ${skillId}`;
+  const skillArgument = skillId.startsWith('-') ? `--skill=${skillId}` : `--skill ${skillId}`;
+  const command = `npm --prefix "${harnessRel}" run extension -- prepare-skill --plugin ${pluginId} ${skillArgument}`;
   const commandBridge = ownership.kind === 'command';
-  const skillRel = posixRelativeFromSkillStubTo(targetRel, sourceRel);
+  const skillRel = posixRelativeFromSkillStubTo(targetRel, sourceRel).replace(/[%?#<>\r\n]/g, encodeURIComponent);
   return [
     '---',
     ...(commandBridge ? [] : [`name: ${bridgeId}`]),
@@ -303,6 +308,7 @@ export interface EmitInstanceSkillBridgeResult {
   filesRemoved: string[];
   driftedFiles: string[];
   untouchedFiles: string[];
+  conflicts: InstanceBridgeConflict[];
 }
 
 type ExtensionBridgeKind = 'skill_stub' | 'command';
@@ -340,7 +346,7 @@ function readOwnership(body: string): ExtensionBridgeOwnership | null {
       return value as ExtensionBridgeOwnership;
     }
   } catch {
-    // 标记损坏按内容漂移处理，绝不接管或删除。
+    // 无法凭损坏的标记证明归属。
   }
   return null;
 }
@@ -358,8 +364,14 @@ function directBridgeCandidates(base: string, kind: ExtensionBridgeKind): string
   if (!fs.lstatSync(base, { throwIfNoEntry: false })?.isDirectory()) return [];
   if (kind === 'command') {
     return fs.readdirSync(base, { withFileTypes: true })
-      .filter(entry => entry.isFile() && entry.name.endsWith('.md'))
-      .map(entry => path.join(base, entry.name));
+      .flatMap(entry => {
+        if (!entry.isFile() || !/\.md$/i.test(entry.name)) return [];
+        const absolute = path.join(base, entry.name);
+        const conventional = absolute.replace(/\.md$/i, '.md');
+        if (absolute === conventional || (fs.lstatSync(conventional, { throwIfNoEntry: false })?.isFile()
+          && fs.realpathSync.native(conventional) === fs.realpathSync.native(absolute))) return [absolute];
+        return [];
+      });
   }
   const out: string[] = [];
   for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
@@ -373,225 +385,265 @@ function directBridgeCandidates(base: string, kind: ExtensionBridgeKind): string
 export interface InstanceBridgeArtifactInspection {
   adapter: string;
   bridgeId: string;
-  sourceRel: string;
+  pluginId?: string;
+  skillId?: string;
+  sourceRel?: string;
   path: string;
-  state: 'present' | 'missing' | 'stale' | 'drifted' | 'unowned' | 'orphan';
+  state: 'present' | 'missing' | 'stale' | 'drifted' | 'unowned' | 'orphan' | 'unsafe';
+  overwriteAllowed: boolean;
 }
 
-export function inspectInstanceSkillBridgeArtifacts(options: {
+interface InstanceBridgeConflict extends Pick<InstanceBridgeArtifactInspection,
+  'adapter' | 'pluginId' | 'path' | 'state' | 'overwriteAllowed'> {
+  written: boolean;
+}
+
+interface InstanceBridgeOptions {
   repoRoot: string;
   frameworkDir: string;
   agentAdapter: string;
   reserved?: Set<string>;
   skills: readonly ExtensionManualSkill[];
-}): InstanceBridgeArtifactInspection[] {
-  const { repoRoot, frameworkDir, agentAdapter } = options;
-  const checkoutEol = extensionTrackedTextEol(repoRoot);
-  const matches = (relative: string, actual: string, canonical: string) => actual === canonical
-    || actual === canonical.replace(/\n/g, '\r\n') && checkoutEol(relative) === 'crlf';
-  const adapterPath = path.join(frameworkDir, 'agents', agentAdapter, 'adapter.yaml');
-  if (!fs.existsSync(adapterPath)) return [];
-  const bridgeCfg = parseInstanceSkillBridgeFromAdapter(fs.readFileSync(adapterPath, 'utf8'));
-  const stubDir = resolveSkillStubTargetDir(repoRoot, frameworkDir, agentAdapter);
-  const targets = resolveBridgeTargets(
-    extensionSkillRows(repoRoot, options.skills),
-    options.reserved ?? loadReservedBridgeIds(frameworkDir),
-  ).targets;
-  const expected = new Map<string, { ownership: ExtensionBridgeOwnership; body: string }>();
-  const roots: Array<{ base: string; kind: ExtensionBridgeKind }> = [];
-  const add = (absPath: string, kind: ExtensionBridgeKind, target: ResolvedBridgeTarget) => {
-    const ownership = { kind, bridgeId: target.bridgeId, pluginId: target.pluginId, skillId: target.sourceSlug, sourceRel: target.skillMdRepoRel };
-    const targetRel = path.relative(repoRoot, absPath).replace(/\\/g, '/');
-    expected.set(absPath, { ownership, body: canonicalOwnedBridge(ownership, targetRel, frameworkDir, repoRoot) });
+}
+
+interface PlannedBridge {
+  artifact: InstanceBridgeArtifactInspection;
+  currentTarget: boolean;
+  write?: { bytes: string; createOnly: boolean };
+  remove?: ExtensionBridgeKind;
+}
+
+export function materializedExtensionAdapters(projectRoot: string): string[] {
+  const raw = loadFrameworkConfigWithSources(projectRoot).projectRaw;
+  if (!Array.isArray(raw?.materialized_adapters)) return [];
+  return [...new Set(raw.materialized_adapters
+    .filter((value): value is string => typeof value === 'string' && /^[a-z0-9_-]+$/.test(value.trim()))
+    .map(value => value.trim()))];
+}
+
+function shellBridgeArg(value: string): string {
+  if (/^[a-zA-Z0-9_./-]+$/.test(value)) return value;
+  if (/^[\p{L}\p{N} ._:/-]+$/u.test(value)) return `"${value}"`;
+  return process.platform === 'win32'
+    ? `'${value.replace(/['‘’]/g, '$&$&')}'` : `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export function bridgeMaterializeCommand(projectRoot: string, frameworkDir: string, overwrite: readonly string[] = []): string {
+  const harness = relativeExtensionPath(projectRoot, path.join(frameworkDir, 'harness'));
+  const args = ['npm', '--prefix', harness, 'run', 'extension', '--', 'materialize'];
+  if (harness !== 'framework/harness' && harness !== 'harness') args.push('--project-root', projectRoot.replace(/\\/g, '/'));
+  for (const target of new Set(overwrite)) args.push('--overwrite', target.startsWith('-') ? `./${target}` : target);
+  return args.map(shellBridgeArg).join(' ');
+}
+
+interface BridgeFileLocation {
+  absolute: string;
+  relative: string;
+  parentForCreate?: string;
+}
+
+function bridgeFileLocator(repoRoot: string) {
+  const realRoot = fs.realpathSync.native(repoRoot);
+  return (relative: string): BridgeFileLocation => {
+    const target = ordinaryFile(repoRoot, relative);
+    let ancestor = target;
+    while (!fs.lstatSync(ancestor, { throwIfNoEntry: false })) {
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) throw new Error(`找不到桥接父目录：${relative}`);
+      ancestor = parent;
+    }
+    const realAncestor = fs.realpathSync.native(ancestor);
+    const absolute = path.join(realAncestor, path.relative(ancestor, target));
+    return {
+      absolute, relative: relativeExtensionPath(realRoot, absolute),
+      parentForCreate: ancestor === target ? undefined : realAncestor,
+    };
   };
-  if (stubDir) {
-    const base = path.join(repoRoot, ...stubDir.replace(/\\/g, '/').split('/').filter(Boolean));
-    try { ordinaryPath(repoRoot, stubDir, 'instance extension bridge'); roots.push({ base, kind: 'skill_stub' }); }
-    catch { /* Linked roots are not owned bridge locations. */ }
-    for (const target of targets) add(path.join(base, target.bridgeId, 'SKILL.md'), 'skill_stub', target);
-  }
-  if (bridgeCfg?.commands_target_dir) {
-    const base = path.join(repoRoot, ...bridgeCfg.commands_target_dir.replace(/\\/g, '/').split('/').filter(Boolean));
-    try { ordinaryPath(repoRoot, bridgeCfg.commands_target_dir, 'instance extension bridge'); roots.push({ base, kind: 'command' }); }
-    catch { /* Linked roots are not owned bridge locations. */ }
-    for (const target of targets) add(path.join(base, `${target.bridgeId}.md`), 'command', target);
-  }
-  const out: InstanceBridgeArtifactInspection[] = [];
-  for (const [absPath, item] of expected) {
-    const targetRel = path.relative(repoRoot, absPath).replace(/\\/g, '/');
-    try { ordinaryFile(repoRoot, targetRel); }
-    catch {
-      out.push({ adapter: agentAdapter, bridgeId: item.ownership.bridgeId, sourceRel: item.ownership.sourceRel, path: targetRel, state: 'unowned' });
-      continue;
-    }
-    if (!fs.existsSync(absPath)) {
-      out.push({ adapter: agentAdapter, bridgeId: item.ownership.bridgeId, sourceRel: item.ownership.sourceRel, path: targetRel, state: 'missing' });
-      continue;
-    }
-    const current = fs.readFileSync(absPath, 'utf8');
-    const ownership = readOwnership(current);
-    const state = matches(targetRel, current, item.body)
-      ? 'present'
-      : !ownership
-        ? (current.includes(OWNERSHIP_PREFIX) ? 'drifted' : 'unowned')
-        : !matches(targetRel, current, canonicalOwnedBridge(ownership, targetRel, frameworkDir, repoRoot))
-          ? 'drifted'
-          : ownership.kind === item.ownership.kind && ownership.bridgeId === item.ownership.bridgeId
-            && ownership.sourceRel === item.ownership.sourceRel && ownership.pluginId === item.ownership.pluginId
-            && ownership.skillId === item.ownership.skillId ? 'present' : 'stale';
-    out.push({ adapter: agentAdapter, bridgeId: item.ownership.bridgeId, sourceRel: item.ownership.sourceRel, path: targetRel, state });
-  }
-  for (const { base, kind } of roots) {
-    for (const absPath of directBridgeCandidates(base, kind)) {
-      if (expected.has(absPath)) continue;
-      const current = fs.readFileSync(absPath, 'utf8');
-      const ownership = readOwnership(current);
-      if (!ownership || ownership.kind !== kind) continue;
-      const targetRel = path.relative(repoRoot, absPath).replace(/\\/g, '/');
-      out.push({
-        adapter: agentAdapter, bridgeId: ownership.bridgeId, sourceRel: ownership.sourceRel, path: targetRel,
-        state: matches(targetRel, current, canonicalOwnedBridge(ownership, targetRel, frameworkDir, repoRoot)) ? 'orphan' : 'drifted',
-      });
-    }
-  }
-  return out.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-export function emitInstanceSkillBridge(options: {
-  repoRoot: string;
-  frameworkDir: string;
-  agentAdapter: string;
-  reserved?: Set<string>;
-  skills: readonly ExtensionManualSkill[];
-  observeWrite?: ObserveExtensionWrite;
-}): EmitInstanceSkillBridgeResult {
+function assertBridgeWritable({ absolute, parentForCreate }: BridgeFileLocation): void {
+  if (!parentForCreate) {
+    if (fs.lstatSync(absolute).nlink !== 1) throw new Error('桥接入口为硬链接');
+    fs.accessSync(absolute, fs.constants.W_OK);
+  }
+  fs.accessSync(parentForCreate ?? path.dirname(absolute), fs.constants.W_OK | fs.constants.X_OK);
+}
+
+function planInstanceSkillBridge(options: InstanceBridgeOptions, locate = bridgeFileLocator(options.repoRoot)) {
   const { repoRoot, frameworkDir, agentAdapter } = options;
+  const warnings: string[] = [];
   const checkoutEol = extensionTrackedTextEol(repoRoot);
   const matches = (relative: string, actual: string, canonical: string) => actual === canonical
     || actual === canonical.replace(/\n/g, '\r\n') && checkoutEol(relative) === 'crlf';
-  const warnings: string[] = [];
-  const filesWritten: string[] = [];
-  const filesRemoved: string[] = [];
-  const driftedFiles: string[] = [];
-  const untouchedFiles: string[] = [];
-
-  const skillStubDir = resolveSkillStubTargetDir(repoRoot, frameworkDir, agentAdapter);
   const adapterPath = path.join(frameworkDir, 'agents', agentAdapter, 'adapter.yaml');
   const bridgeCfg = fs.existsSync(adapterPath)
-    ? parseInstanceSkillBridgeFromAdapter(fs.readFileSync(adapterPath, 'utf8'))
-    : null;
+    ? parseInstanceSkillBridgeFromAdapter(fs.readFileSync(adapterPath, 'utf8')) : null;
+  const dirs = [
+    { directory: resolveSkillStubTargetDir(repoRoot, frameworkDir, agentAdapter), kind: 'skill_stub' },
+    { directory: bridgeCfg?.commands_target_dir, kind: 'command' },
+  ] as const;
+  const supported = dirs.some(item => item.directory);
+  const resolved = resolveBridgeTargets(extensionSkillRows(repoRoot, options.skills), options.reserved ?? loadReservedBridgeIds(frameworkDir));
+  if (supported) warnings.push(...resolved.warnings);
+  else if (agentAdapter === 'generic') warnings.push('[instance-skill-bridge] generic：未配置 paths.agent_bundle_root，跳过扩展 skill 跳板');
 
-  if (!skillStubDir && !bridgeCfg?.commands_target_dir) {
-    if (agentAdapter === 'generic') {
-      warnings.push('[instance-skill-bridge] generic：未配置 paths.agent_bundle_root，跳过扩展 skill 跳板');
-    }
-    return { warnings, filesWritten, filesRemoved, driftedFiles, untouchedFiles };
-  }
-
-  const rows = extensionSkillRows(repoRoot, options.skills);
-  const reserved = options.reserved ?? loadReservedBridgeIds(frameworkDir);
-  const { targets, warnings: rw } = resolveBridgeTargets(rows, reserved);
-  warnings.push(...rw);
-
-  const expected = new Map<string, string>();
-  const candidateRoots: Array<{ base: string; kind: ExtensionBridgeKind }> = [];
-
-  const addExpected = (
-    absPath: string,
-    kind: ExtensionBridgeKind,
-    target: ResolvedBridgeTarget,
-  ) => {
-    const targetRel = path.relative(repoRoot, absPath).replace(/\\/g, '/');
-    expected.set(absPath, canonicalOwnedBridge({
-      kind, bridgeId: target.bridgeId, pluginId: target.pluginId, skillId: target.sourceSlug, sourceRel: target.skillMdRepoRel,
-    }, targetRel, frameworkDir, repoRoot));
-  };
-
-  const safeWrite = (absPath: string, body: string) => {
-    const rel = path.relative(repoRoot, absPath).replace(/\\/g, '/');
-    try { ordinaryFile(repoRoot, rel); }
+  const bridges = new Map<string, PlannedBridge>();
+  const roots: Array<{ base: string; kind: ExtensionBridgeKind }> = [];
+  for (const { directory, kind } of dirs) {
+    if (!directory) continue;
+    const base = path.resolve(repoRoot, directory.replace(/\\/g, '/'));
+    let safe = true;
+    try { ordinaryPath(repoRoot, directory, 'instance extension bridge'); roots.push({ base, kind }); }
     catch {
-      untouchedFiles.push(rel);
-      warnings.push(`[instance-skill-bridge] 保留无法安全物化的路径：${rel}`);
-      return;
+      safe = false;
+      warnings.push(`[instance-skill-bridge] 保留无法安全清理的目录：${directory}`);
     }
-    const exists = fs.existsSync(absPath);
-    if (exists) {
-      const current = fs.readFileSync(absPath, 'utf8');
-      if (matches(rel, current, body)) return;
-      const ownership = readOwnership(current);
-      if (!ownership) {
-        if (current.includes(OWNERSHIP_PREFIX)) {
-          driftedFiles.push(rel);
-          warnings.push(`[instance-skill-bridge] ownership 标记损坏，保留不动：${rel}`);
+    for (const target of resolved.targets) {
+      const abs = kind === 'skill_stub' ? path.join(base, target.bridgeId, 'SKILL.md') : path.join(base, `${target.bridgeId}.md`);
+      const targetRel = relativeExtensionPath(repoRoot, abs);
+      const ownership = { kind, bridgeId: target.bridgeId, pluginId: target.pluginId, skillId: target.sourceSlug, sourceRel: target.skillMdRepoRel };
+      const artifact: InstanceBridgeArtifactInspection = {
+        adapter: agentAdapter, bridgeId: target.bridgeId, pluginId: target.pluginId,
+        skillId: target.sourceSlug, sourceRel: target.skillMdRepoRel,
+        path: targetRel, state: 'unsafe', overwriteAllowed: false,
+      };
+      const planned: PlannedBridge = { artifact, currentTarget: true };
+      if (!safe) {
+        bridges.set(targetRel, planned);
+        continue;
+      }
+      let location: BridgeFileLocation;
+      let current: string | undefined;
+      try {
+        location = locate(targetRel);
+        artifact.path = location.relative;
+        current = location.parentForCreate ? undefined : fs.readFileSync(location.absolute, 'utf8');
+      } catch {
+        bridges.set(artifact.path, planned);
+        continue;
+      }
+      const relative = artifact.path;
+      bridges.set(relative, planned);
+
+      const body = canonicalOwnedBridge(ownership, relative, frameworkDir, repoRoot);
+      if (current === undefined) {
+        try { assertBridgeWritable(location); } catch { continue; }
+        artifact.state = 'missing';
+        planned.write = { bytes: body, createOnly: true };
+      } else if (matches(relative, current, body)) {
+        artifact.state = 'present';
+      } else {
+        const prior = readOwnership(current);
+        if (prior && matches(relative, current, canonicalOwnedBridge(prior, relative, frameworkDir, repoRoot))) {
+          artifact.state = prior.kind === kind && prior.bridgeId === target.bridgeId && prior.pluginId === target.pluginId
+            && prior.skillId === target.sourceSlug && prior.sourceRel === target.skillMdRepoRel ? 'present' : 'stale';
         } else {
-          untouchedFiles.push(rel);
-          warnings.push(`[instance-skill-bridge] 未接管无 ownership 标记的文件：${rel}`);
+          try { assertBridgeWritable(location); } catch { continue; }
+          artifact.state = current.includes(OWNERSHIP_PREFIX) ? 'drifted' : 'unowned';
+          artifact.overwriteAllowed = true;
         }
-        return;
+        planned.write = { bytes: checkoutEol(relative) === 'crlf' ? body.replace(/\n/g, '\r\n') : body, createOnly: false };
       }
-      const canonical = canonicalOwnedBridge(ownership, rel, frameworkDir, repoRoot);
-      if (!matches(rel, current, canonical)) {
-        driftedFiles.push(rel);
-        warnings.push(`[instance-skill-bridge] ownership 文件内容已漂移，保留不动：${rel}`);
-        return;
-      }
-    }
-    const bytes = exists && checkoutEol(rel) === 'crlf' ? body.replace(/\n/g, '\r\n') : body;
-    writeExtensionFileAtomic(absPath, bytes, !exists, options.observeWrite);
-    filesWritten.push(rel);
-  };
-
-  if (skillStubDir) {
-    const base = path.join(repoRoot, ...skillStubDir.replace(/\\/g, '/').split('/').filter(Boolean));
-    try { ordinaryPath(repoRoot, skillStubDir, 'instance extension bridge'); candidateRoots.push({ base, kind: 'skill_stub' }); }
-    catch { warnings.push(`[instance-skill-bridge] 保留无法安全清理的目录：${skillStubDir}`); }
-    for (const t of targets) {
-      const stubPath = path.join(base, t.bridgeId, 'SKILL.md');
-      addExpected(stubPath, 'skill_stub', t);
     }
   }
 
-  if (bridgeCfg?.commands_target_dir) {
-    const base = path.join(repoRoot, ...bridgeCfg.commands_target_dir.replace(/\\/g, '/').split('/').filter(Boolean));
-    try { ordinaryPath(repoRoot, bridgeCfg.commands_target_dir, 'instance extension bridge'); candidateRoots.push({ base, kind: 'command' }); }
-    catch { warnings.push(`[instance-skill-bridge] 保留无法安全清理的目录：${bridgeCfg.commands_target_dir}`); }
-    for (const t of targets) {
-      const cmdPath = path.join(base, `${t.bridgeId}.md`);
-      addExpected(cmdPath, 'command', t);
+  for (const { base, kind } of roots) {
+    let candidates: string[];
+    try { candidates = directBridgeCandidates(base, kind); }
+    catch {
+      warnings.push(`[instance-skill-bridge] 保留无法安全清理的目录：${relativeExtensionPath(repoRoot, base)}`);
+      continue;
     }
-  }
-
-  for (const [absPath, body] of expected) safeWrite(absPath, body);
-
-  for (const { base, kind } of candidateRoots) {
-    for (const absPath of directBridgeCandidates(base, kind)) {
-      if (expected.has(absPath)) continue;
-      const current = fs.readFileSync(absPath, 'utf8');
+    for (const abs of candidates) {
+      let location: BridgeFileLocation;
+      try { location = locate(relativeExtensionPath(repoRoot, abs)); } catch { continue; }
+      const { relative, absolute } = location;
+      if (bridges.has(relative)) continue;
+      const current = fs.readFileSync(absolute, 'utf8');
       const ownership = readOwnership(current);
-      const rel = path.relative(repoRoot, absPath).replace(/\\/g, '/');
-      if (!ownership) {
-        if (current.includes(OWNERSHIP_PREFIX)) {
-          driftedFiles.push(rel);
-          warnings.push(`[instance-skill-bridge] 孤儿 ownership 标记损坏，保留不动：${rel}`);
-        }
-        continue;
-      }
-      if (ownership.kind !== kind) continue;
-      const canonical = canonicalOwnedBridge(ownership, rel, frameworkDir, repoRoot);
-      if (!matches(rel, current, canonical)) {
-        driftedFiles.push(rel);
-        warnings.push(`[instance-skill-bridge] 孤儿 ownership 文件内容已漂移，保留不动：${rel}`);
-        continue;
-      }
-      removeExtensionFile(absPath, options.observeWrite);
-      if (kind === 'skill_stub') {
-        const parent = path.dirname(absPath);
-        if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent);
-      }
-      filesRemoved.push(rel);
+      if (ownership ? ownership.kind !== kind : !current.includes(OWNERSHIP_PREFIX)) continue;
+      const owned = ownership && matches(relative, current, canonicalOwnedBridge(ownership, relative, frameworkDir, repoRoot));
+      const bridgeId = ownership?.bridgeId ?? (kind === 'command' ? path.basename(absolute).replace(/\.md$/i, '') : path.basename(path.dirname(absolute)));
+      bridges.set(relative, { currentTarget: false, artifact: {
+        adapter: agentAdapter, bridgeId, pluginId: ownership?.pluginId, skillId: ownership?.skillId, sourceRel: ownership?.sourceRel,
+        path: relative, state: owned ? 'orphan' : 'drifted', overwriteAllowed: false,
+      }, ...(owned ? { remove: kind } : {}) });
     }
   }
 
-  return { warnings, filesWritten, filesRemoved, driftedFiles, untouchedFiles };
+  return { supported, targets: resolved.targets, warnings, bridges };
+}
+
+export function inspectInstanceSkillBridge(options: InstanceBridgeOptions) {
+  const { supported, targets, bridges } = planInstanceSkillBridge(options);
+  return { supported, targets, artifacts: [...bridges.values()].map(item => item.artifact).sort((a, b) => a.path.localeCompare(b.path)) };
+}
+
+export function inspectInstanceSkillBridgeArtifacts(options: InstanceBridgeOptions): InstanceBridgeArtifactInspection[] {
+  return inspectInstanceSkillBridge(options).artifacts;
+}
+
+export function planInstanceSkillBridgeWrites(
+  options: Omit<InstanceBridgeOptions, 'agentAdapter'> & { adapters: readonly string[] },
+  requestedOverwrites: readonly string[] = [],
+) {
+  const locate = bridgeFileLocator(options.repoRoot);
+  const plans = options.adapters.map(adapter => ({ adapter, ...planInstanceSkillBridge({ ...options, agentAdapter: adapter }, locate) }));
+  const expected = new Map<string, InstanceBridgeArtifactInspection>();
+  for (const { bridges } of plans) for (const { artifact, currentTarget } of bridges.values()) {
+    if (currentTarget && (!expected.has(artifact.path) || artifact.state !== 'unsafe')) expected.set(artifact.path, artifact);
+  }
+  const overwrite = new Set(requestedOverwrites.map(requested => {
+    try {
+      const location = locate(requested);
+      const artifact = expected.get(location.relative);
+      if (!artifact || artifact.state === 'unsafe') throw new Error('不是当前可安全物化的扩展桥');
+      assertBridgeWritable(location);
+      return location.relative;
+    } catch (error) {
+      throw new Error(`--overwrite ${JSON.stringify(requested)}：${(error as Error).message}`);
+    }
+  }));
+  return (observeWrite?: ObserveExtensionWrite) => {
+    const written = new Set<string>();
+    const removed = new Set<string>();
+    return plans.map(({ adapter, bridges, warnings }) => {
+      const result: EmitInstanceSkillBridgeResult = { warnings, filesWritten: [], filesRemoved: [], driftedFiles: [], untouchedFiles: [], conflicts: [] };
+      for (const { artifact, currentTarget, write, remove } of bridges.values()) {
+        const { path: relative, pluginId, state, overwriteAllowed } = artifact;
+        if (!currentTarget && expected.has(relative)) continue;
+        if (write && (!overwriteAllowed || overwrite.has(relative))) {
+          const location = locate(relative);
+          if (!written.has(location.relative)) {
+            if (overwriteAllowed) assertBridgeWritable(location);
+            writeExtensionFileAtomic(location.absolute, write.bytes, write.createOnly, observeWrite);
+            written.add(location.relative);
+            result.filesWritten.push(location.relative);
+          }
+          if (!overwriteAllowed) continue;
+        }
+        if (remove) {
+          if (removed.has(relative)) continue;
+          const absolute = ordinaryFile(options.repoRoot, relative);
+          removeExtensionFile(absolute, observeWrite);
+          if (remove === 'skill_stub' && fs.readdirSync(path.dirname(absolute)).length === 0) fs.rmdirSync(path.dirname(absolute));
+          removed.add(relative);
+          result.filesRemoved.push(relative);
+          continue;
+        }
+        if (state !== 'unsafe' && state !== 'drifted' && state !== 'unowned') continue;
+        const replaced = overwriteAllowed && written.has(relative);
+        result.conflicts.push({ adapter, pluginId, path: relative, state, overwriteAllowed, written: replaced });
+        if (replaced) continue;
+        if (state === 'drifted') result.driftedFiles.push(relative);
+        else result.untouchedFiles.push(relative);
+        warnings.push(`[instance-skill-bridge] ${overwriteAllowed ? '保留入口冲突' : '保留路径，请手工处理'}：${relative}`);
+      }
+      return { adapter, ...result };
+    });
+  };
+}
+
+export function emitInstanceSkillBridge(options: InstanceBridgeOptions & { observeWrite?: ObserveExtensionWrite }): EmitInstanceSkillBridgeResult {
+  return planInstanceSkillBridgeWrites({ ...options, adapters: [options.agentAdapter] })(options.observeWrite)[0];
 }

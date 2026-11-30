@@ -1,6 +1,8 @@
 import { isRequiredCheckGap, requiredSummaryCheckGaps, phaseCompletionProblems, resolveCurrentDisposition, renderCurrentDisposition, type CurrentDisposition } from './scripts/utils/check-disposition';
 import { readCurrentDispositionInput, readReusableCheckResult, applicableCheckFamilies, currentCompletionEvaluation, hasChangedVerifierMaterialInputs } from './scripts/utils/verify-feature-completion';
-import { resolvePhaseEvidenceManifest, writePhaseEvidenceManifest, loadPhaseEvidenceManifest, recomputeManifestAggregate } from './scripts/utils/phase-evidence-manifest';
+import { resolvePhaseEvidenceManifest, writePhaseEvidenceManifest, loadPhaseEvidenceManifest, recomputeManifestAggregate, type EvidenceEntry } from './scripts/utils/phase-evidence-manifest';
+import { readCuUtFreshness } from './scripts/utils/cu-ut-freshness';
+import { retainUtExecutionInputs } from './scripts/utils/ut-execution-evidence';
 import { implementationFiles, readImplementationReviewChanges, type ImplementationReviewChanges } from './scripts/utils/diff-scope';
 import { resolveRepairResponsibility, type RepairResponsibilityContext } from './scripts/utils/repair-responsibility';
 import { createIdentityNeutralDigestReaders } from './scripts/utils/identity-neutral-digest';
@@ -400,6 +402,19 @@ const args = minimist(process.argv.slice(2), {
     v: 'verbose',
   },
 });
+
+/** Retaining a managed author's report also retains the exact inputs it executed against. */
+export function readRetainedManagedAuthorCheck(input: Parameters<typeof readReusableCheckResult>[0] & {
+  frameworkRoot: string; runId: string; device?: Parameters<typeof managedAuthorCheckMatchesEvidence>[0]['device'];
+  executionScope?: Parameters<typeof readCuUtFreshness>[0]['executionScope'];
+}): { report: ScriptReport; utInputs?: EvidenceEntry[] } | undefined {
+  const evidence = loadPhaseEvidenceManifest(input.projectRoot, input.feature, input.phase);
+  if (!evidence?.integrityOk || !managedAuthorCheckMatchesEvidence({ ...input, evidenceSha256: evidence.fileSha256 })
+    || !readReusableCheckResult(input) || input.phase === 'ut' && readCuUtFreshness(input)) return;
+  const reports = featurePhaseReportsDir(input.projectRoot, input.feature, input.phase, input.frameworkRoot);
+  const report = JSON.parse(fs.readFileSync(path.join(reports, 'script-report.json'), 'utf8')) as ScriptReport;
+  return { report, ...(input.phase === 'ut' ? { utInputs: evidence.manifest.inputs } : {}) };
+}
 
 /** Deferred native execution reports its real gate result so the runtime can keep the original condition wait. */
 export async function prepareHarnessDeviceExecution(input: { projectRoot: string; phase: string; deferred?: boolean;
@@ -1225,22 +1240,22 @@ async function main(): Promise<void> {
     } else await prepareDeviceExecution();
   } else if (phase !== 'testing' && phase !== 'ut') await prepareDeviceExecution();
 
+  const formalUtCheck = phase === 'ut' && !!args['goal-gate-token'];
+  let nativeUtInputs: Parameters<NonNullable<CheckContext['bindNativeUtInputs']>>[0] | undefined;
   let retainedAuthorReport: ScriptReport | undefined;
+  let retainedUtInputs: EvidenceEntry[] | undefined;
   if (!phaseIsGlobal && !managedAuthorCheck && !forceDevice && !reportReconcileOnly && !args['skip-ui-spec'] && !args['skip-visual-handoff'] && !args['skip-visual-parity']) {
     const runId = process.env.MAISON_GOAL_RUN_ID?.trim();
     if (runId && args['goal-gate-token'] && ['coding', 'ut'].includes(phase)) {
-      const evidence = loadPhaseEvidenceManifest(projectRoot, feature, phase);
       const device = phaseRequiresDevice(phase, resolvedProfile, devicePreparationScope) ? {
         serial: process.env.HARNESS_HDC_TARGET, targetKind: process.env.MAISON_DEVICE_TARGET_KIND,
       } : undefined;
-      const proof = evidence?.integrityOk && managedAuthorCheckMatchesEvidence({ projectRoot, frameworkRoot: resolvedFrameworkRoot,
-        feature, phase, runId, evidenceSha256: evidence.fileSha256, device });
-      if (proof && readReusableCheckResult({ projectRoot, feature, phase, frameworkRoot: resolvedFrameworkRoot,
-        runId })) {
-        retainedAuthorReport = JSON.parse(fs.readFileSync(path.join(featurePhaseReportsDir(projectRoot, feature, phase, resolvedFrameworkRoot), 'script-report.json'), 'utf8')) as ScriptReport;
-      }
+      const retained = readRetainedManagedAuthorCheck({ projectRoot, frameworkRoot: resolvedFrameworkRoot, feature, phase, runId, device,
+        ...(phase === 'ut' ? { resolvedInputs, factsContext, executionScope: devicePreparationScope } : {}) });
+      retainedAuthorReport = retained?.report;
+      retainedUtInputs = retained?.utInputs;
     }
-    const reused = readReusableCheckResult({ projectRoot, feature, phase, frameworkRoot: resolvedFrameworkRoot,
+    const reused = formalUtCheck ? null : readReusableCheckResult({ projectRoot, feature, phase, frameworkRoot: resolvedFrameworkRoot,
       runId: process.env.MAISON_GOAL_RUN_ID?.trim(), resolvedInputs, factsContext,
       deviceRequired: phaseRequiresDevice(phase, resolvedProfile) || phaseHasNativeExecution(phase, resolvedProfile) });
     if (reused && !hasChangedVerifierMaterialInputs({ projectRoot, feature, phase, resolvedInputs, factsContext,
@@ -1297,10 +1312,9 @@ async function main(): Promise<void> {
     profileDir: resolvedProfile.profileDir,
     phaseIsGlobal,
   });
-  let nativeUtInputs: Parameters<NonNullable<CheckContext['bindNativeUtInputs']>>[0] | undefined;
   const context: CheckContext = {
     gateDeadlineMs: readGoalGateDeadlineMs(),
-    ...(managedAuthorCheck && phase === 'ut' ? {
+    ...(phase === 'ut' ? {
       bindNativeUtInputs: inputs => { nativeUtInputs = inputs; },
     } : {}),
     prepareDeviceExecution: () => prepareDeviceExecution(true),
@@ -1562,8 +1576,10 @@ async function main(): Promise<void> {
       if (runId && requirementSha === null) throw new Error(`当前run无法绑定原始需求血缘（run=${runId}）`);
       const evidence = resolvePhaseEvidenceManifest({ projectRoot, feature, phase,
         frameworkRoot: resolvedFrameworkRoot, resolvedInputs, factsContext, deviceTestEvidence: context.deviceTestEvidence,
-        requirementSha, extraInputs: [...executedEvidenceInputs(projectRoot, feature, phase, resolvedFrameworkRoot), ...(nativeUtInputs?.paths ?? [])] });
-      nativeUtInputs?.assertCurrent(evidence.inputs);
+        requirementSha, extraInputs: retainedUtInputs?.map(entry => entry.path)
+          ?? [...executedEvidenceInputs(projectRoot, feature, phase, resolvedFrameworkRoot), ...(nativeUtInputs?.paths ?? [])] });
+      if (retainedUtInputs) retainUtExecutionInputs(evidence, retainedUtInputs);
+      else nativeUtInputs?.assertCurrent(evidence.inputs);
       const published = writePhaseEvidenceManifest(projectRoot, evidence);
       return { manifestSha256: published.sha256, stablePaths: evidence.inputs.map(entry => entry.path) };
     } catch (error) {
@@ -1580,7 +1596,8 @@ async function main(): Promise<void> {
     !phaseIsGlobal &&
     closureTrack === 'full' &&
     hasGoalExecutionSignal();
-  if (!phaseIsGlobal && !deferFullClosureToGoalRunner && baseSummary.verdict === 'PASS') publishCheckEvidence(baseSummary);
+  const passEvidence = !phaseIsGlobal && !deferFullClosureToGoalRunner && baseSummary.verdict === 'PASS'
+    ? publishCheckEvidence(baseSummary) : undefined;
   const receiptValidation =
     phaseIsGlobal || deferFullClosureToGoalRunner
       ? null
@@ -1592,6 +1609,7 @@ async function main(): Promise<void> {
     !deferFullClosureToGoalRunner &&
     closureTrack === 'full' &&
     baseSummary.verdict === 'PASS' &&
+    (phase !== 'ut' || passEvidence) &&
     receiptValidation?.status === 'passed'
   ) {
     try {
@@ -1726,8 +1744,9 @@ async function main(): Promise<void> {
   const exitCode = nextDisposition ? phaseCompletionProblems(nextDisposition, [phase]).length ? 1 : 0 : runSummary.verdict !== 'PASS' ? 1 : 0;
   if (managedAuthorCheck && authorToolEvidence) {
     const { readCurrentCheckObservation } = require('./scripts/utils/verify-feature-completion') as typeof import('./scripts/utils/verify-feature-completion');
-    const { inputs } = readCurrentCheckObservation({ projectRoot, feature, frameworkRoot: resolvedFrameworkRoot, phase, runId: managedAuthorCheck.actor.run_id });
-    finishManagedAuthorCheck(managedAuthorCheck, { ...authorToolEvidence, exitCode, verdict: runSummary.verdict, inputs, ...(process.env.HARNESS_HDC_TARGET ? {
+    const observation = readCurrentCheckObservation({ projectRoot, feature, frameworkRoot: resolvedFrameworkRoot, phase, runId: managedAuthorCheck.actor.run_id });
+    const inputs = phase === 'ut' ? observation.publishedInputs : observation.inputs;
+    if (inputs) finishManagedAuthorCheck(managedAuthorCheck, { ...authorToolEvidence, exitCode, verdict: runSummary.verdict, inputs, ...(process.env.HARNESS_HDC_TARGET ? {
       device: { serial: process.env.HARNESS_HDC_TARGET ?? null, target_kind: process.env.MAISON_DEVICE_TARGET_KIND ?? null,
         session_id: process.env.MAISON_DEVICE_SESSION_ID ?? null },
     } : {}) });
@@ -2310,6 +2329,7 @@ export function writeRunSummaryBase(
   const unreadableDiagnosisChecks = loadedVerifier?.ok ? verifierReportItemGaps({ projectRoot, feature: report.feature,
     phase: report.phase, frameworkRoot, runId, currentSubject: anchoredSubjectId ?? undefined,
     phaseIssues: verifiedPhaseIssues ?? phaseIssues, resolvedInputs: opts?.resolvedInputs,
+    testStrengthCheck: report.checks.find(check => check.id === 'coding_existing_test_preserved'),
     diagnosisRequired: eligibility.kind === 'repair_diagnosis' || carriedVerifierSubjectId !== null,
     verifierSubjectCurrent: carriedVerifierSubjectId === null }, loadedVerifier.evidence) : [];
   if (unreadableDiagnosisChecks.length > 0) {
@@ -2743,8 +2763,13 @@ export function refreshVerifierRequestContext(input: {
   const itemReview = planVerifierItemReview({ ...input, currentMaterial: current, templateText,
     diagnosisRequired: summary.readiness_signals.some(signal => signal.id === 'verifier_repair_diagnosis' && signal.status === 'incomplete') });
   const scopedPrompt = verifierPrompt ? rebuildVerifierItemReviewPrompt(input.projectRoot, originalPrompt, templateText, itemReview, input.feature) : originalPrompt;
+  const promptWithIssueGuide = scopedPrompt.replace(/^(### \(issue-verification evidence requirements\)\r?\n\r?\n```\r?\n)[\s\S]*?(?=\r?\n```)/m,
+    (section, heading: string) => {
+      const issues = readPhaseRepairIssues(input.projectRoot, input.feature, input.phase, input);
+      return issues?.rows.length ? heading + verifierIssueEvidenceRequirements(input, request.subject_id, issues, current) : section;
+    });
   const promptAbs = path.join(dir, `ai-prompt.${current.material_sha256}.md`);
-  fs.writeFileSync(promptAbs, scopedPrompt + '\n\n## 当前作者论据原件\n'
+  fs.writeFileSync(promptAbs, promptWithIssueGuide + '\n\n## 当前作者论据原件\n'
     + context.map(entry => `### ${entry.label}\n${entry.content}`).join('\n\n') + '\n', 'utf8');
   const report = JSON.parse(fs.readFileSync(path.join(dir, 'script-report.json'), 'utf8')) as ScriptReport;
   const issued = issueVerifierRequest({ dir, report, projectRoot: input.projectRoot, frameworkRoot: input.frameworkRoot, material: current, promptAbs,
@@ -3656,6 +3681,22 @@ function recordStartCommit(
 // 上下文文件收集
 // --------------------------------------------------------------------------
 
+function verifierIssueEvidenceRequirements(input: { projectRoot: string; frameworkRoot: string; feature: string; phase: string; runId?: string },
+  subjectId: string, issues: NonNullable<ReturnType<typeof readPhaseRepairIssues>>, material: VerifierMaterialView): string {
+  const { projectRoot, frameworkRoot, feature, phase, runId } = input;
+  const semantic = phase === 'spec' || phase === 'plan';
+  const signedIds = semantic ? [] : phaseIssuesForVerifierSubject(projectRoot, feature, phase, subjectId,
+    frameworkRoot, issues, runId, undefined, material)?.signedIssueIds ?? [];
+  const remaining = [...new Set(issues.rows.filter(row => !signedIds.includes(row.id)).map(row => row.id))];
+  return [
+    '逐条核对，请在 issue-verification 用原 issue ID，定位真实修复对象，并说明实际触发、查到的事实与修复责任。',
+    ...(signedIds.length ? [`本轮已签发问题原表及相关文件的条目：${signedIds.join('、')}。用 issue ID 定位该行，evidence 给当前事实。`] : []),
+    ...(remaining.length ? [`另须在 evidence 完整引用原问题摘要的条目：${remaining.join('、')}。${semantic
+      ? '用同一交回的 verification_result.checks 对应 details 全文；suggestion 全文来绑定该项。'
+      : '原问题摘要见上述各条的 summary 字段。'}`] : []),
+  ].join('\n');
+}
+
 /** Production Step 4: material is complete even when the verifier only needs to revisit individual checks. */
 export function assembleVerifierPhasePrompt(
   harnessRoot: string,
@@ -3702,6 +3743,8 @@ export function assembleVerifierPhasePrompt(
     feature, phase, gate_fingerprint: material.gate_fingerprint, source_commit_sha: null, worktree_digest: null,
     prompt_path: path.posix.join(reportDir, 'ai-prompt.md'), prompt_sha256: computePromptSha256(''), material_sha256: material.material_sha256,
   }).subject_id;
+  if (phaseIssues?.rows.length) contextFiles.push({ label: '(issue-verification evidence requirements)',
+    content: verifierIssueEvidenceRequirements({ projectRoot, frameworkRoot, feature, phase, runId }, currentSubject, phaseIssues, material) });
   const { planVerifierItemReview } = require('./scripts/utils/verifier-evidence') as typeof import('./scripts/utils/verifier-evidence');
   const itemReview = { ...planVerifierItemReview({ projectRoot, frameworkRoot, feature, phase, runId, currentMaterial: material,
     currentSubject, resolvedInputs, templateText, phaseIssues, diagnosisRequired: !!options.repairDiagnosis }),
@@ -3820,9 +3863,8 @@ export function collectContextFiles(
     runId, factsContext: opts?.factsContext, resolvedInputs, implementationChanges: reviewChanges?.entries ?? null }));
   if (phaseIssues) {
     if (phase !== 'spec' && phase !== 'plan') files.push({ label: phaseIssues.reportPath, content: phaseIssues.reportText, references: ['当前问题清单'] });
-    if (phaseIssues.rows.length) files.push({ label: phase === 'review' ? '(open verification findings)' : '(upstream issues to verify)', content:
-      '逐条读当前问题表与证据；issue-verification 的 evidence 包含责任文件名，并原样复制完整问题/依据＋修复建议，再给事实与责任判断。\n'
-        + JSON.stringify(phaseIssues.rows, null, 2) });
+    if (phaseIssues.rows.length) files.push({ label: phase === 'review' ? '(open verification findings)' : '(upstream issues to verify)',
+      content: JSON.stringify(phaseIssues.rows, null, 2) });
     files.push(...phaseIssues.evidenceFiles.map(file => ({ ...file, references: ['开放发现的直接依据'] })));
     if (phaseIssues.diagnostics?.length) files.push({ label: '(verification reference gaps)', content: phaseIssues.diagnostics.join('\n') });
   }

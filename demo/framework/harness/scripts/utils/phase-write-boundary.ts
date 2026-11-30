@@ -454,6 +454,21 @@ export function classifyPhaseInvocationChanges(
   return { allowed, violations, observed };
 }
 
+/** A rejected handback still observed these bytes within the author's window. */
+export function rejectedAuthorWriteObservations(
+  resolution: PhaseWriteBoundaryResolution,
+  currentPhase: string,
+  writes: ReturnType<typeof classifyPhaseInvocationChanges> | null,
+  conflicts: ReadonlyArray<{ path: string }>,
+): PhaseWriteObservation[] {
+  if (resolution.executionRole !== 'author' || !writes) return [];
+  const pathKey = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
+  const conflicted = new Set(conflicts.map(write => pathKey(write.path)));
+  return [...writes.observed, ...writes.allowed, ...writes.violations]
+    .filter(write => !conflicted.has(pathKey(write.path)))
+    .map(write => ({ ...write, currentPhase, disposition: 'unattributed' }));
+}
+
 /** Match the actual writer's complete hash chain, including any writes before/after it. */
 export function isProducedPhaseChange(projectRoot: string, phase: string, change: PhaseInvocationChange,
   invocation: { events: readonly GoalRunEvent[]; invokeId: string },
@@ -623,17 +638,25 @@ interface RecordedPhaseWriteConflict {
 
 function recordedPhaseWriteConflicts(events: readonly GoalRunEvent[], projectRoot?: string): Map<string, RecordedPhaseWriteConflict> {
   const conflicts = new Map<string, RecordedPhaseWriteConflict>();
+  const rejectedInvokes = new Set<string>();
   const ownRecoveries = new Set((events as readonly Record<string, any>[]).filter(event => event.type === 'phase_backtrack_requested' && event.reason === 'phase_write_violation'
     && typeof event.invoke_id === 'string' && typeof event.from_phase === 'string' && event.from_phase === event.to_phase).map(event => event.invoke_id));
   const starts = new Map<string, GoalRunEvent>();
   for (const event of events as readonly Record<string, any>[]) {
-    if (event.type === 'agent_invoke_start' && event.invoke_id) starts.set(event.invoke_id, event);
+    if (event.type === 'agent_invoke_start' && event.invoke_id) {
+      starts.set(event.invoke_id, event);
+      rejectedInvokes.delete(event.invoke_id);
+    }
     if (event.type === 'phase_write_violation' && Array.isArray(event.violations)) {
       const rows = event.violations as Array<{ path?: unknown; violation?: unknown; pre_sha256?: unknown; post_sha256?: unknown; window?: PhaseWriteWindow; owner?: unknown; authority_confirmed?: boolean }>;
       const start = starts.get(event.invoke_id);
       const purpose = start && 'purpose' in start && typeof start.purpose === 'string' ? start.purpose : undefined;
       const author = !!start?.phase && (require('./goal-phase-executor') as typeof import('./goal-phase-executor'))
         .workUnitExecutionRole({ phase: start.phase }, purpose) === 'author';
+      if (author && event.invoke_id && rows.some(row => row.authority_confirmed === true
+        || row.authority_confirmed === false && row.violation === 'signed_input_drift')) {
+        rejectedInvokes.add(event.invoke_id);
+      }
       const uncertain = new Set(rows.filter(row => row.window !== undefined && row.window !== 'execution_window').map(row => row.path));
       for (const row of rows) {
         if (typeof row.path !== 'string' || row.pre_sha256 !== null && typeof row.pre_sha256 !== 'string') continue;
@@ -661,6 +684,7 @@ function recordedPhaseWriteConflicts(events: readonly GoalRunEvent[], projectRoo
             && typeof row.post_sha256 === 'string' && /^[a-f0-9]{64}$/.test(row.post_sha256)) conflicts.delete(review);
         }
       }
+      if (!event.producer && rejectedInvokes.has(event.invoke_id)) continue;
       const owned = Array.isArray(event.owned) ? event.owned : [];
       for (const row of [...(Array.isArray(event.observations) ? event.observations : []), ...owned]) {
         const conflict = conflicts.get(row.path);

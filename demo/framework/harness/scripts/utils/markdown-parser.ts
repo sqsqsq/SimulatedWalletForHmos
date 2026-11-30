@@ -10,6 +10,24 @@
 // 类型定义
 // --------------------------------------------------------------------------
 
+function continuesFilePath(character: string | undefined): boolean {
+  return !!character && /[\p{L}\p{M}\p{N}_/\\-]/u.test(character) && !/\p{Script=Han}/u.test(character);
+}
+
+/** Match a full prose or Markdown path. A basename shorthand has no explicit ./ prefix. */
+export function citesFilePath(text: string, locator: string, allowDotPrefix = true): boolean {
+  if (!locator) return false;
+  for (let index = text.indexOf(locator); index >= 0; index = text.indexOf(locator, index + locator.length)) {
+    const start = allowDotPrefix && index >= 2 && text.slice(index - 2, index) === './' ? index - 2 : index;
+    const before = text[start - 1];
+    if (before === '.' || continuesFilePath(before)) continue;
+    const suffix = text.slice(index + locator.length).replace(/^:[Ll]?\d+(?:-[Ll]?\d+)?/, '');
+    if (continuesFilePath(suffix[0]) || /^[.:]/.test(suffix) && continuesFilePath(suffix[1])) continue;
+    return true;
+  }
+  return false;
+}
+
 export interface MdHeading {
   level: number;
   text: string;

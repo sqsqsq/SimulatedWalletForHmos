@@ -8,26 +8,18 @@ import * as YAML from 'yaml';
 import { loadFrameworkConfigWithSources } from '../config';
 import { loadInstanceExtensions } from '../extension-loader';
 import { detectRepoLayout } from '../repo-layout';
-import { emitInstanceSkillBridge } from './utils/instance-skill-bridge';
+import { bridgeMaterializeCommand, materializedExtensionAdapters, planInstanceSkillBridgeWrites } from './utils/instance-skill-bridge';
 import { formatExtensionInspection, inspectInstanceExtensions } from './utils/extension-inspect';
 import { inspectExtensionRequest, recordExtensionManagementWrites } from './utils/extension-requests';
 import {
   assertExtensionHostWritable, assertExtensionTargetProtocol, changeExtension, cleanupDeletedExtensionPlugins, extensionLocation,
-  maintainExtensionIgnore, pendingExtensionUpgrades, prepareExtensionPlugins, targetExtensionFrameworkRoot, withExtensionWrite,
+  maintainExtensionIgnore, pendingExtensionUpgrades, preflightExtensionInstall, prepareExtensionPlugins, targetExtensionFrameworkRoot, withExtensionWrite,
 } from './utils/extension-lifecycle';
 import { extensionTrackedTextEol, ordinaryFile, relativeExtensionPath, writeExtensionFileAtomic, type ObserveExtensionWrite } from './utils/extension-files';
 import { assertNoUnreplacedPlaceholders, buildAgentsTemplateVars, renderAgentsTemplate } from './utils/template-renderer';
 
 const ACTIONS = ['init', 'inspect', 'materialize', 'verify', 'install', 'enable', 'disable', 'uninstall', 'prepare-skill'] as const;
 type Action = (typeof ACTIONS)[number];
-
-function adaptersFromProject(projectRoot: string): string[] {
-  const raw = loadFrameworkConfigWithSources(projectRoot).projectRaw;
-  if (!Array.isArray(raw?.materialized_adapters)) return [];
-  return [...new Set(raw.materialized_adapters
-    .filter((value): value is string => typeof value === 'string' && /^[a-z0-9_-]+$/.test(value.trim()))
-    .map(value => value.trim()))];
-}
 
 export function initExtension(projectRoot: string, frameworkDir: string, observeWrite?: ObserveExtensionWrite): string[] {
   assertExtensionTargetProtocol(frameworkDir);
@@ -139,22 +131,30 @@ function materializeEntryFiles(projectRoot: string, frameworkDir: string, adapte
   return { entryFilesWritten, entryFilesRetained };
 }
 
-export function materializeExtensions(projectRoot: string, frameworkDir: string, priorSections?: EntrySections,
-  observeWrite?: ObserveExtensionWrite): Record<string, unknown> {
-  const adapters = adaptersFromProject(projectRoot);
-  if (adapters.length === 0 && priorSections === undefined) throw new Error('framework.config.json.materialized_adapters[] 必须非空');
+function planExtensionMaterialization(projectRoot: string, frameworkDir: string, overwrite: readonly string[], allowEmptyAdapters = false) {
+  const adapters = materializedExtensionAdapters(projectRoot);
+  if (adapters.length === 0 && !allowEmptyAdapters) throw new Error('framework.config.json.materialized_adapters[] 必须非空');
   const extensionDirRel = loadFrameworkConfigWithSources(projectRoot).config.paths?.extension_dir;
   const normal = loadInstanceExtensions(projectRoot, extensionDirRel, { frameworkRoot: frameworkDir });
   const pending = pendingExtensionUpgrades(normal);
   const bundle = pending.size ? loadInstanceExtensions(projectRoot, extensionDirRel, { frameworkRoot: frameworkDir, excludedPlugins: pending }) : normal;
   if (!bundle.manifestUsable) throw new Error(`extension manifest 非法：${bundle.errors.map(error => error.code).join(', ')}`);
-  if (adapters.length === 0) return { adapters, entryFilesWritten: [], entryFilesRetained: [], bridges: [] };
-  const bridges = adapters.map(adapter => ({ adapter, ...emitInstanceSkillBridge({
-    repoRoot: projectRoot, frameworkDir, agentAdapter: adapter,
-    observeWrite,
+  const writeBridges = planInstanceSkillBridgeWrites({
+    repoRoot: projectRoot, frameworkDir, adapters,
     skills: bundle.manualSkills,
-  }) }));
-  return { adapters, ...materializeEntryFiles(projectRoot, frameworkDir, adapters, priorSections, observeWrite), bridges };
+  }, overwrite);
+  return { adapters, writeBridges };
+}
+
+export function materializeExtensions(projectRoot: string, frameworkDir: string, priorSections?: EntrySections,
+  observeWrite?: ObserveExtensionWrite, overwrite: readonly string[] = []): Record<string, unknown> {
+  const { adapters, writeBridges } = planExtensionMaterialization(projectRoot, frameworkDir, overwrite, priorSections !== undefined);
+  if (adapters.length === 0) return { adapters, entryFilesWritten: [], entryFilesRetained: [], bridges: [] };
+  const bridges = writeBridges(observeWrite);
+  const remaining = bridges.flatMap(bridge => bridge.conflicts.filter(item => item.overwriteAllowed && !item.written).map(item => item.path));
+  return { adapters, ...materializeEntryFiles(projectRoot, frameworkDir, adapters, priorSections, observeWrite), bridges,
+    ...(remaining.length ? { overwriteCommand: bridgeMaterializeCommand(projectRoot, frameworkDir, remaining) } : {}),
+  };
 }
 
 function toolVisibility(visible?: string, missing?: string): Record<string, boolean> {
@@ -167,7 +167,7 @@ function main(): void {
   const argv = parseArgs({ options: {
     action: { type: 'string' }, 'project-root': { type: 'string' }, source: { type: 'string' },
     ability: { type: 'string' }, binding: { type: 'string' }, request: { type: 'string' }, json: { type: 'boolean' },
-    plugin: { type: 'string' }, skill: { type: 'string' },
+    plugin: { type: 'string' }, skill: { type: 'string' }, overwrite: { type: 'string', multiple: true },
     'no-enable': { type: 'boolean' }, at: { type: 'string' }, phase: { type: 'string' },
     'tool-visible': { type: 'string' }, 'tool-missing': { type: 'string' },
   }, allowPositionals: true });
@@ -180,7 +180,7 @@ function main(): void {
   const ability = values.ability ?? positional.shift();
   const binding = action === 'enable' || action === 'disable' ? values.binding ?? positional.shift() : values.binding;
   if (positional.length || (action === 'prepare-skill' ? !values.plugin || !values.skill || !!ability : values.plugin || values.skill) || (source && action !== 'install') || (binding && action !== 'enable' && action !== 'disable')
-    || (values['no-enable'] && action !== 'install')
+    || (values['no-enable'] && action !== 'install') || (values.overwrite && action !== 'materialize')
     || ((values.at !== undefined || values.phase !== undefined) && (action !== 'enable' || !binding))
     || (values.request && action !== 'inspect') || (ability && ['init', 'materialize', 'verify'].includes(action))) {
     throw new Error('extension 操作参数与用法不匹配');
@@ -205,11 +205,21 @@ function main(): void {
     if (!prepared) process.exitCode = 1;
     return;
   }
-  const cleaned = cleanupDeletedExtensionPlugins(projectRoot, frameworkDir);
+  const overwrite = values.overwrite ?? [];
+  if (overwrite.length) planExtensionMaterialization(projectRoot, frameworkDir, overwrite);
+  const changeOptions = {
+    projectRoot, frameworkRoot: frameworkDir, source: source ? path.resolve(source) : undefined, ability, binding,
+    noEnable: values['no-enable'], at: values.at, phase: values.phase,
+  };
+  if (action === 'install' && !fs.existsSync(extensionLocation(projectRoot, frameworkDir).root)) preflightExtensionInstall(changeOptions);
+  let cleaned = action === 'install' || overwrite.length ? [] : cleanupDeletedExtensionPlugins(projectRoot, frameworkDir);
   const inspectOptions = { toolVisibility: toolVisibility(values['tool-visible'], values['tool-missing']), ability };
   let mutation: Record<string, unknown> | undefined;
   if (action === 'init') mutation = withExtensionWrite(projectRoot, frameworkDir, () => ({ filesWritten: initExtension(projectRoot, frameworkDir) }));
-  if (action === 'materialize') mutation = withExtensionWrite(projectRoot, frameworkDir, () => materializeExtensions(projectRoot, frameworkDir));
+  if (action === 'materialize') {
+    mutation = withExtensionWrite(projectRoot, frameworkDir, () => materializeExtensions(projectRoot, frameworkDir, undefined, undefined, overwrite));
+    if (overwrite.length) cleaned = cleanupDeletedExtensionPlugins(projectRoot, frameworkDir);
+  }
   if (action === 'install' || action === 'enable' || action === 'disable' || action === 'uninstall') {
     mutation = withExtensionWrite(projectRoot, frameworkDir, () => recordExtensionManagementWrites(projectRoot, observeWrite => {
       const sources = loadFrameworkConfigWithSources(projectRoot);
@@ -218,8 +228,8 @@ function main(): void {
       }) as EntrySections;
       const closedMaterializations: Record<string, unknown>[] = [];
       const result = changeExtension(action, {
-        projectRoot, frameworkRoot: frameworkDir, source: source ? path.resolve(source) : undefined, ability, binding, observeWrite,
-        noEnable: values['no-enable'], at: values.at, phase: values.phase,
+        ...changeOptions, observeWrite,
+        ...(action === 'install' ? { reportDeletedCleanup: (entries: typeof cleaned) => { cleaned = entries; } } : {}),
         closeEntries: () => {
           closedMaterializations.push(materializeExtensions(projectRoot, frameworkDir, priorSections, observeWrite));
         },

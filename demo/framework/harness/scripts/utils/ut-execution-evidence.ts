@@ -3,7 +3,8 @@ import * as path from 'path';
 import type { CheckResult } from './types';
 import { validateProjectRelativePath } from './project-relative-path';
 import { featurePhaseReportsDir } from '../../config';
-import { evidenceEntryMatchesCurrentFile, loadPhaseEvidenceManifest, sha256File } from './phase-evidence-manifest';
+import { evidenceEntryMatchesCurrentFile, loadPhaseEvidenceManifest, recomputeManifestAggregate, sha256File,
+  type EvidenceEntry, type PhaseEvidenceManifest } from './phase-evidence-manifest';
 import type { ScriptReport } from './types';
 import type { IdentityNeutralDigestReaders } from './identity-neutral-digest';
 
@@ -70,4 +71,14 @@ export function readCurrentUtCaseReport(input: { projectRoot: string; feature: s
     const passed = report.checks.filter(check => check.status === 'PASS' && check.description === 'Native UT case execution');
     return { report, current, originals, passed };
   } catch { return null; }
+}
+
+/** Reissuing a managed author's report keeps the exact list and digests it checked. */
+export function retainUtExecutionInputs(evidence: PhaseEvidenceManifest, original: EvidenceEntry[]): void {
+  const before = new Map(original.map(entry => [entry.path, entry.sha256]));
+  const after = new Map(evidence.inputs.map(entry => [entry.path, entry.sha256]));
+  const changed = [...new Set([...before.keys(), ...after.keys()])].filter(file => after.get(file) !== before.get(file));
+  if (changed.length) throw new Error('已验真 UT 的原执行输入发生变化：' + changed.join('、'));
+  evidence.inputs = original;
+  evidence.aggregate_sha256 = recomputeManifestAggregate(evidence);
 }

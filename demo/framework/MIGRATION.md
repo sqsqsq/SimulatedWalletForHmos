@@ -28,9 +28,13 @@
 升级发布件后，原有平铺扩展资料留在磁盘上。相关检视会提示「旧版扩展未加载，请按需手工整理后重新接入」，普通业务可继续。需要接入旧能力时按下列步骤操作：
 
 1. 等依赖旧路径的在途工作交回。保留原扩展根和项目入口供核对。将旧根另行留存后建立干净的新根，或把 `paths.extension_dir` 改为新的项目相对路径。
-2. 由维护者和提供方决定各包的边界。比如把要一起升级的需求核对 Skill 和指南整理到 `design-notes/skills/design-notes/` 与 `design-notes/knowledge/`。该目录根写入 `schema_version: "2.0"`、`kind: plugin`、`name: design-notes` 和 `version`，通过 `provides.skills` 声明手动入口，通过 `bindings.<绑定ID>` 声明需要自动投递的知识或动作。把文件引用改为包内相对路径，按发布件时点表选择投递位置。也可把一份完整的裸 Skill 直接安装为仅供手动取用的包。
+2. 由维护者和提供方决定各包的边界。比如把要一起升级的需求核对 Skill 和指南整理到 `design-notes/skills/design-notes/` 与 `design-notes/knowledge/`。该目录根写入 `schema_version: "2.0"`、`kind: plugin`、`name: design-notes` 和 `version`。在 `provides.skills` 下用 `design-notes: skills/design-notes/SKILL.md` 声明手动入口，提供方可选择任意合规的包内目录。在 `bindings.<绑定ID>` 声明需要自动投递的知识或动作，按发布件时点表选择投递位置。也可把一份完整的裸 Skill 直接安装为仅供手动取用的包。
 3. 调用 `/extension install <来源目录>`，核对回执、宿主登记和生成入口。可加 `--no-enable`，先检视再选择启用。检查项目入口中的手写引用和旧桥，把仍需访问的旧路径按实际情况改到新包。扩展入口由安装或 `/extension materialize` 刷新。框架初始化仍沿普通 `/framework-init` 流程。
 4. 提交宿主清单、插件源码、锁文件、共享产物及扩展根的 `.gitignore`。clone 首次实际使用时按清单准备本地产物，后续就绪时复用。停用、卸载或升级可返回在途请求 ID，待交回后重试回执中的命令。宿主自有材料和已交付业务产物保留。
+
+3.1.0 内测的清单 `2.0` 曾接受 Skill ID 数组。带清单的包由提供方改成 ID 到包内 `SKILL.md` 路径的映射并升版，宿主从同一来源安装新版。裸 Skill 的旧数组清单由旧内测框架生成，重装会提示先卸载再安装。若维护者在已装包内补充过声明，卸载前先留存以便重装后恢复。同源重装已使用路径映射的裸 Skill 可继续保留生效清单。
+
+安装和普通物化会保留同位置的冲突文件。核对内容后，可授权覆盖确认的当前目标文件，例如 `/extension materialize --overwrite .dsh/skills/story/SKILL.md --overwrite .opencode/skill/story/SKILL.md`。回执给出可直接执行的命令，支持按路径选取。没有受管标记的文件无法仅凭文件名判定归属，已退出目标集的历史桥和不安全目标由维护者手工处理。
 
 旧 1.0 发布格式和早期内测布局中的扩展专用知识字段，统一改为新包的显式时点绑定。例如项目常驻指南用 `project.entry@1`，设计前知识用 `component-design.before_discovery@1`。已有 UX 来源可按读稿和补稿分别选择，关闭补稿可执行 `extension disable ux-behavior-spec fill-missing`。协议含完整样例、阶段覆盖、动态准备和退出命令。[Extension 接入协议](docs/evolution/extension-protocol-v1.md)
 
@@ -424,9 +428,9 @@ npx ts-node scripts/goal-status.ts --feature <feature>
   （`summary.merged_report`）照常显示这些警告。不要用"字段缺失就当空清单"来兼容——那会把"已停写"误读成"没有警告"。
   阻断级跳过仍在 `blocking_skips`。
 
-## 3.1.0：Extension manifest 1.1 与 `/extension`
+## 3.1.0 历史内测：Extension manifest 1.1 与 `/extension`
 
-3.1.0 新增 `/extension` 单一管理入口，manifest 1.1 支持 knowledge audience、宿主执行的
+本节记录早期内测语义，当前宿主使用上文的清单 2.0。内测当时新增 `/extension` 单一管理入口，manifest 1.1 支持 knowledge audience、宿主执行的
 `mcp_actions` 与三个 Feature phase binding 槽位。1.0 manifest 继续兼容读取且行为不变；升级不是
 强制迁移。
 

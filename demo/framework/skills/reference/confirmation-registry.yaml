@@ -3,6 +3,25 @@
 schema_version: "2.0"
 
 entries:
+  - id: extension.overwrite_bridges
+    skill: "extension"
+    class: freeform_approval
+    ssot_anchor: "user-confirmation-ux.md §3.5"
+    skill_step: "同名入口处理"
+    portable_menu: "1=覆盖所列文件 2=排除部分文件 3=保留文件"
+    requires_preamble: "先逐条展示 adapter、项目相对路径及原件判断。只有实际可覆盖的冲突可入选。"
+    notes: "授权仅针对具体文件。已有明确授权可直接执行；无人值守且未获授权时保留冲突，其他工作继续。"
+    options:
+      - value: overwrite_all
+        label: "覆盖所列文件"
+        portable: "1=覆盖所列文件"
+      - value: exclude
+        label: "排除部分文件"
+        portable: "2=排除部分文件"
+      - value: keep
+        label: "保留文件"
+        portable: "3=保留文件"
+
   # --- goal mode ---
   - id: goal.run_mode
     skill: "goal-mode"

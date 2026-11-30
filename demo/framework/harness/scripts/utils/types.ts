@@ -1100,7 +1100,7 @@ export interface RequestCheckContext extends Pick<FeatureCheckContext, 'phase' |
 export interface FeatureCheckContext {
   /** Deferred until keyed reuse has been decided; the existing device gate still owns real execution. */
   prepareDeviceExecution?: () => Promise<CheckResult | void>;
-  /** Recheck the actual native UT input set before publishing managed tool evidence. */
+  /** Recheck the actual native UT input set before publishing tool evidence. */
   bindNativeUtInputs?: (inputs: {
     paths: string[];
     assertCurrent: (entries: ReadonlyArray<{ path: string; sha256: string | null }>) => void;

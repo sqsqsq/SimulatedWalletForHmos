@@ -416,7 +416,7 @@ export function renderVerifierItemReviewNotice(projectRoot: string, itemReview?:
   const { scope, previousReport } = itemReview;
   const sections = [ITEM_REVIEW_HEADING, '', `本轮逐项核验 ${scope.reviewIds.map(id => '\`' + id + '\`').join('、')}。`,
     '下方模板只展开这些检查。完整汇总表保留本轮核出的行与下方已有独立依据的行。没有原行且本轮无核验义务的项不补写结论。',
-    '沿用行保留原 status、severity、证据和来源。带原核验引用的旧非 PASS 明细、未决处置和责任由原报告承载，无需复抄。报告终态回显本轮 subject，计入所有有效的 BLOCKER FAIL（包括沿用行）。'];
+    '沿用行保留原 id、status、severity，并简述沿用的依据。下表已将原报告定位绑定到各项，可直接沿用，无需复抄原报告路径和明细。报告终态回显本轮 subject，计入所有有效的 BLOCKER FAIL（包括沿用行）。'];
   if (scope.reusedRows.length && previousReport) {
     const { loadVerifierEvidenceForSubject, readVerifierOriginalReference } = require('./verifier-evidence') as typeof import('./verifier-evidence');
     const originals = new Map<string, VerifierEvidence | null>();

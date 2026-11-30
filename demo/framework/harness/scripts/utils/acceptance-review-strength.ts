@@ -8,12 +8,12 @@ import { inferRepoLayout } from '../../repo-layout';
 import { getLastProfileHarnessLoadError, tryLoadProfileHarnessModule, tryLoadUtHostImpl } from '../../profile-host-loader';
 import { isUnitUtLayer } from './acceptance-layering';
 import { coverageEvidenceRel } from './coverage-evidence';
-import { extractUtItBlocks } from './ut-it-blocks';
+import { extractUtItBlocks, staticUtItNames } from './ut-it-blocks';
 import { hasExactUtScopeTag } from './ut-tag-match';
 import { isInsideProjectRoot, validateProjectRelativePath } from './project-relative-path';
 import { stableStringify } from './phase-evidence-manifest';
 import { readCurrentUtCaseReport } from './ut-execution-evidence';
-import { readIndependentReviewOutputs, readableIssueEvidence, uniqueIssueVerification, type IssueVerificationEntry } from './repair-candidates';
+import { issueVerificationRejection, latestIssueAnswerIndex, readIndependentReviewOutputs, readableIssueEvidence, uniqueIssueVerification, type IssueVerificationEntry } from './repair-candidates';
 import { collectNativeAcceptanceEvidence } from './verifier-material';
 import { partitionConstructionFiles } from './repair-responsibility';
 import { readRunBoundContracts } from './capability-resolution';
@@ -31,6 +31,7 @@ interface AcceptanceReviewInput {
   runId?: string;
   executionScope?: ExecutionScope;
   authorityReaders?: IdentityNeutralDigestReaders;
+  utFreshness?: boolean;
   readGoalBaseline?: () => import('./goal-run-baseline').GoalRunBaseline;
   readReviewHistory?: () => import('./repair-candidates').ReviewRunHistory;
 }
@@ -45,8 +46,31 @@ type StrengthReview = {
   attempted: boolean;
   verdict: IssueVerificationEntry | undefined;
   passed: boolean;
+  rejectionReason?: string;
   conflicts?: Array<{ verdict: string; originals: string[] }>;
 };
+
+function citesTestName(evidence: string, name: string, currentNames: Iterable<string[]>): boolean {
+  const calls = staticUtItNames(evidence);
+  const matchingCalls = calls.filter(call => call.name === name);
+  const literals = matchingCalls.map(call => evidence.slice(call.start, call.end));
+  const otherNames: Array<{ start: number; end: number }> = [];
+  for (const names of currentNames) for (const other of names) {
+    if (other === name || !other.includes(name) && !literals.some(literal => other.includes(literal))) continue;
+    for (let start = evidence.indexOf(other); start !== -1; start = evidence.indexOf(other, start + 1)) {
+      otherNames.push({ start, end: start + other.length });
+    }
+  }
+  const inside = (start: number, end: number, spans: readonly { start: number; end: number }[]) =>
+    spans.some(span => span.start <= start && end <= span.end);
+  if (matchingCalls.some(call => !inside(call.start, call.end, otherNames))) return true;
+  const excluded = [...calls, ...otherNames];
+  // A complete name in prose can contain it('…') as part of its own text.
+  for (let start = evidence.indexOf(name); start !== -1; start = evidence.indexOf(name, start + 1)) {
+    if (!inside(start, start + name.length, excluded)) return true;
+  }
+  return false;
+}
 
 /** Only a signed request that carries the contradiction can supersede both prior answers. */
 export function acceptanceReviewConflictInstruction(issue: string, digest: string): string {
@@ -89,12 +113,12 @@ export function readTaggedAcceptanceStrength(input: AcceptanceReviewInput) {
     const acceptance = [...(scoped.value.criteria ?? []), ...(scoped.value.boundaries ?? []), ...(scoped.value.performance ?? [])]
       .filter(item => isUnitUtLayer(item.ut_layer));
     if (!acceptance.length) return [];
-    const safeFile = (file: string): string | undefined => {
+    const isSafeFile = (file: string): boolean => {
       try {
         const rel = validateProjectRelativePath(projectRoot, file, 'acceptance test evidence');
         const absolute = path.resolve(projectRoot, rel);
-        return !fs.existsSync(absolute) || isInsideProjectRoot(fs.realpathSync(projectRoot), fs.realpathSync(absolute)) ? rel : undefined;
-      } catch { return undefined; }
+        return isInsideProjectRoot(fs.realpathSync(projectRoot), fs.realpathSync(absolute)) && fs.statSync(absolute).isFile();
+      } catch { return false; }
     };
     source = 'plan';
     sourceFiles = [artifact('contracts.yaml')];
@@ -137,7 +161,7 @@ export function readTaggedAcceptanceStrength(input: AcceptanceReviewInput) {
     const readCaseNames = () => caseNames ??= new Map(allUtFiles.map(file => [file.path, extractUtItBlocks(file.content).map(test => test.name)]));
     const parsed = new Map([...new Set(candidates.flatMap(candidate => candidate.cases.map(test => test.file)))].map(file => {
       sourceFiles = [file];
-      if (!safeFile(file)) throw new Error('测试源码越出项目范围 ' + file);
+      if (!isSafeFile(file)) throw new Error('测试源码无法读取或越出项目范围 ' + file);
       const bytes = fs.readFileSync(path.resolve(projectRoot, file));
       if (bytes.toString('utf8') !== discovered.get(file)) throw new Error('测试源码已变化，重新读取 ' + file);
       return [file, createHash('sha256').update(bytes).digest('hex')] as const;
@@ -206,39 +230,49 @@ export function readTaggedAcceptanceStrength(input: AcceptanceReviewInput) {
       const candidateNames = cases.filter(test => 'candidate' in test).map(test => test.file + '#' + test.name).sort();
       const digest = createHash('sha256').update(stableStringify({ item, tests: testFiles.map(file => [file, parsed.get(file)]),
         ...(indirect.length ? { indirect } : {}), ...(candidateNames.length ? { candidates: candidateNames } : {}) })).digest('hex');
-      const signed = answers.filter(answer => answer.material[issue]?.includes(digest));
-      const priorProduction = (signed.map(answer => uniqueIssueVerification(answer.entries, issue)?.production_paths)
-        .find(paths => paths !== undefined) ?? []).map(safeFile).filter((file): file is string => !!file);
-      const verdicts = signed.map(answer => {
+      const issued = answers.filter(answer => answer.material[issue]);
+      const signed = issued.filter(answer => answer.material[issue].includes(digest));
+      const priorProduction = new Set<string>();
+      const evaluated = signed.map(answer => {
+        const reason = issueVerificationRejection(answer, issue);
         const row = uniqueIssueVerification(answer.entries, issue);
-        if (!row || !testFiles.every(answer.matchesCurrent)) return null;
+        if (!row) return { verdict: null, reason };
+        const declared = [...new Set((row.production_paths ?? []).flatMap(raw => {
+          try { return path.posix.normalize(validateProjectRelativePath(projectRoot, raw, 'production_paths')); }
+          catch { return []; }
+        }))];
+        const production = partitionConstructionFiles(projectRoot, profile.profileDir, { ...contracts, files: declared }).implementation
+          .filter(file => !testFiles.includes(file) && /\.(?:[cm]?[jt]sx?|ets)$/.test(file))
+          .filter(file => signed.some(candidate => candidate.includesFile(file)) || isSafeFile(file));
+        for (const file of production) priorProduction.add(file);
+
+        const staleTests = testFiles.filter(file => !answer.matchesCurrent(file));
+        if (staleTests.length) return { verdict: null, reason: `测试文件与该轮签发材料不匹配：${staleTests.join('、')}。` };
+        const missing = production.filter(file => !answer.includesFile(file));
+        if (missing.length) return { verdict: null, reason: `生产依据未纳入该轮签发快照：${missing.join('、')}。` };
+        const stale = production.filter(file => !answer.matchesCurrent(file));
+        if (stale.length) return { verdict: null, reason: `生产依据与该轮签发时的内容不同或已缺失：${stale.join('、')}。` };
+        if (row.verdict !== 'refuted') return { verdict: { row, asserted: [] } };
+
         const evidence = row.evidence!;
-        const paths = readableIssueEvidence(projectRoot, evidence, { feature }).map(ref => ref.label);
-        const production = (row.production_paths ?? []).filter(file => !testFiles.includes(file));
-        const source = partitionConstructionFiles(projectRoot, profile.profileDir, { ...contracts,
-          files: production.filter(file => paths.includes(file)) }).implementation
-          .filter(file => /\.(?:[cm]?[jt]sx?|ets)$/.test(file));
-        const asserted = cases.filter(test => {
-          if (!paths.includes(test.file) || !evidence.includes(test.name)) return false;
-          // Remove mentions of other actual names before deciding whether this candidate was named.
-          let remaining = [evidence];
-          for (const names of readCaseNames().values()) for (const name of names) {
-            if (name !== test.name && name.includes(test.name)) remaining = remaining.flatMap(part => part.split(name));
-          }
-          return remaining.some(part => part.includes(test.name));
-        });
-        const staleSource = source.length !== production.length || !source.every(answer.matchesCurrent)
-          || row.verdict === 'refuted' && (!source.length || !asserted.length);
-        if (staleSource) return null;
-        return { row, source, asserted };
+        const asserted = cases.filter(test => citesTestName(evidence, test.name, readCaseNames().values()));
+        if (!asserted.length) return { verdict: null,
+          reason: `evidence 缺少当前 it() 的准确名称：${cases.map(test => test.name).join('、')}。` };
+        const diagnostics: string[] = [];
+        const paths = new Set(readableIssueEvidence(projectRoot, evidence, { feature, diagnostics }).map(ref => ref.label));
+        if (!production.some(file => paths.has(file))) return { verdict: null,
+          reason: `evidence 至少需要一处已声明生产源码的有效源码行${production.length ? `：${production.join('、')}` : '，请核对 production_paths'}。` + diagnostics.join('；') };
+        return { verdict: { row, asserted } };
       });
-      const { verdict, conflicting } = selectSignedAcceptanceReviewVerdict(verdicts, signed[0], issue, digest);
+      const verdicts = evaluated.map(result => result.verdict);
+      const latest = Math.max(0, latestIssueAnswerIndex(signed, issue));
+      const { verdict, conflicting } = selectSignedAcceptanceReviewVerdict(verdicts.slice(latest), signed[latest], issue, digest);
       const conflicts = conflicting ? signed.flatMap((answer, index) => {
         const observed = verdicts[index];
         return observed ? [{ verdict: observed.row.verdict, originals: answer.originals }] : [];
       }) : undefined;
-      const observed = verdict?.row.verdict === 'refuted' ? currentExecution() : null;
-      const passed = !!observed && verdict!.source.every(observed.current) && verdict!.asserted.every(test => {
+      const observed = input.utFreshness !== false && verdict?.row.verdict === 'refuted' ? currentExecution() : null;
+      const passed = !!observed && verdict!.asserted.every(test => {
         const exact = observed.report.checks.filter(check => check.id === test.name && check.status === 'PASS' && check.affected_files?.includes(test.file));
         if (!observed.current(test.file) || exact.length !== 1) return false;
         const owners = contracts.modules?.filter(candidate => test.file.startsWith(candidate.package_path.replace(/\/$/, '') + '/')) ?? [];
@@ -249,7 +283,12 @@ export function readTaggedAcceptanceStrength(input: AcceptanceReviewInput) {
         if (observed.passed.includes(exact[0]) && observed.originals(exact[0]).length) return true;
         return executions().get(owners[0].name)?.has(test.name) === true;
       });
-      return [{ issue, acceptance: item, tests: cases, files: testFiles, priorProduction, digest, attempted: !!verdict, verdict: verdict?.row, passed,
+      const rejectionReason = !verdict ? evaluated[latest]?.reason ?? (conflicting
+        ? '同一签发材料的独立结论相互冲突，请对照原件重新裁定。'
+        : !signed.length && issued.length
+        ? `该题的已签发输入已变化，请核对当前验收及其测试：${testFiles.join('、')}。` : undefined) : undefined;
+      return [{ issue, acceptance: item, tests: cases, files: testFiles, priorProduction: [...priorProduction], digest, attempted: !!verdict, verdict: verdict?.row, passed,
+        ...(rejectionReason ? { rejectionReason } : {}),
         ...(conflicts ? { conflicts } : {}) }];
     });
   } catch (error) {
@@ -259,4 +298,3 @@ export function readTaggedAcceptanceStrength(input: AcceptanceReviewInput) {
       `当前验收断言强度材料不可读。恢复 ${source} 的原输入后重验：${detail}`)];
   }
 }
-

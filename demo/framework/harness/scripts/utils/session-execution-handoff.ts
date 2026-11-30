@@ -10,6 +10,7 @@ import { assertFencedOwner, readRunControl, setSessionExecutionLease, type RunFe
 import { loadEventsJsonlStrict, loadAuthoritativeEvents, resolveValidationOnlyEligibility, type GoalRunEvent } from './goal-runner-phase';
 import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, classifyPhaseInvocationChanges, phaseWriteWindows, readPhaseRecoveryFile,
   affectsInvocationAuthority, completedInvocationWritePaths, hasConfirmedPhaseWriteViolation, hasSignedPhaseInputDrift, invocationWriteConflicts,
+  rejectedAuthorWriteObservations,
   type PhaseInvocationSnapshot, type PhaseWriteBoundaryResolution } from './phase-write-boundary';
 import { parseCredentialRef } from './device-credential-store';
 import { readProviderSessionId } from './agent-invoke';
@@ -559,6 +560,11 @@ function reportArchivePath(runDir: string, issued: IssuedSessionExecution): stri
   return path.join(runDir, path.dirname(issued.reference.path), `execution-report-e${issued.request.context.owner.epoch}.json`);
 }
 
+export function shouldArchiveVerifierResult(request: SessionExecutionRequest): boolean {
+  return !!request.context.workInput?.material.acceptanceReview || request.purpose === 'verifier_format_repair'
+    || request.context.phase === 'review' && request.purpose === 'review' && request.write_boundary?.executionRole === 'verifier';
+}
+
 /** The one editable report input belongs to this request and fence. */
 export function sessionReportInputPath(runDir: string, issued: IssuedSessionExecution): string {
   return inside(runDir, path.join(runDir, path.dirname(issued.reference.path), `result-e${issued.request.context.owner.epoch}.json`));
@@ -649,8 +655,7 @@ export function acceptSessionExecution(input: {
       archiveDraft(name, path.join(runDir, 'design-repair', name));
     }
   }
-  if (!saved && boundary?.verifierResultPath && (issued.request.context.workInput?.material.acceptanceReview
-    || issued.request.purpose === 'verifier_format_repair')) {
+  if (!saved && boundary?.verifierResultPath && shouldArchiveVerifierResult(issued.request)) {
     const actual = path.resolve(boundary.projectRoot, boundary.verifierResultPath);
     const observed = post?.entries.find(entry => entry.kind === 'file' && path.resolve(boundary.projectRoot, entry.path) === actual);
     if (observed) {
@@ -684,10 +689,12 @@ export function acceptSessionExecution(input: {
       const signedChanges = rejectedWrites ? [] : writes.allowed.filter(write => write.roles.some(role => role.kind === 'artifact' || role.kind === 'source'
         || role.kind === 'phase_workspace' && signedFiles.has(path.resolve(boundary.projectRoot, write.path))));
       const owned = windows.window === 'execution_window' ? signedChanges : [];
-      const observations = [...writes.observed,
-        ...writes.violations.filter(write => !violations.some(conflict => conflict.path === write.path))
-          .map(write => ({ ...write, disposition: 'unattributed' as const })),
-        ...(windows.window === 'unverified' ? signedChanges.map(write => ({ ...write, disposition: 'unattributed' as const })) : [])];
+      const observations = rejectedWrites && boundary.executionRole === 'author'
+        ? rejectedAuthorWriteObservations(boundary, report.phase, writes, violations)
+        : [...writes.observed,
+          ...writes.violations.filter(write => !violations.some(conflict => conflict.path === write.path))
+            .map(write => ({ ...write, disposition: 'unattributed' as const })),
+          ...(windows.window === 'unverified' ? signedChanges.map(write => ({ ...write, disposition: 'unattributed' as const })) : [])];
       if ((observations.length || owned.length) && !sessionEvents(runDir).some(event => event.type === 'phase_write_observed'
         && event.invoke_id === issued.request.invoke_id && !(event as Record<string, unknown>).producer)) input.emit({
         type: 'phase_write_observed', phase: report.phase, invoke_id: issued.request.invoke_id,

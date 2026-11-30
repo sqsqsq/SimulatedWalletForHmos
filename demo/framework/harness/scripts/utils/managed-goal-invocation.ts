@@ -152,6 +152,8 @@ export function managedAuthorCheckMatchesEvidence(input: {
     || input.device.serial !== end.author_tool_device?.serial || input.device.targetKind !== end.author_tool_device?.target_kind)) return false;
   const start = events.find(event => event.type === 'harness_start' && event.invoke_id === end.invoke_id);
   if (!start || !qualifiedManagedAuthorCheck({ ...input, runDir }, start, end, input.evidenceSha256)) return false;
+  // The UT caller verifies the published list against disk and checks the CU author window.
+  if (input.phase === 'ut') return !!end.related_input_snapshot;
   // The same observation determines whether the coordinator must run new machine work.
   const { readCurrentCheckObservation } = require('./verify-feature-completion') as typeof import('./verify-feature-completion');
   const observation = readCurrentCheckObservation(input);

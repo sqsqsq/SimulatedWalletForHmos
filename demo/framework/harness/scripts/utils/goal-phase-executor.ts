@@ -22,6 +22,7 @@ export interface WorkUnitInput {
     readonly designDeclines?: readonly string[];
     readonly acceptanceReview?: Readonly<Record<string, readonly string[]>>;
     readonly acceptanceReviewFiles?: readonly string[];
+    readonly testStrengthComparisonSha256?: string;
   };
   readonly evaluation?: CompletionEvaluation;
 }

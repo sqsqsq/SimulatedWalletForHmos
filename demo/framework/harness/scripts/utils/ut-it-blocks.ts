@@ -1,3 +1,5 @@
+import ts from 'typescript';
+
 /**
  * Extract the coarse `it('<name>', ..., () => { ... })` blocks used by UT gates.
  *
@@ -10,19 +12,36 @@ export interface UtItBlock {
   body: string;
 }
 
+function staticTestName(scanner: ts.Scanner, start: number): { name: string; end: number } | undefined {
+  scanner.setTextPos(start);
+  const token = scanner.scan();
+  if ((token !== ts.SyntaxKind.StringLiteral && token !== ts.SyntaxKind.NoSubstitutionTemplateLiteral) || scanner.isUnterminated()) return;
+  const name = scanner.getTokenValue();
+  return name ? { name, end: scanner.getTextPos() } : undefined;
+}
+
+export function staticUtItNames(content: string): Array<{ name: string; start: number; end: number }> {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, content);
+  const calls: Array<{ name: string; start: number; end: number }> = [];
+  const it = /\bit\s*\(\s*(?=['"`])/g;
+  let match: RegExpExecArray | null;
+  while ((match = it.exec(content)) !== null) {
+    const literal = staticTestName(scanner, it.lastIndex);
+    if (!literal) continue;
+    calls.push({ ...literal, start: match.index });
+    it.lastIndex = literal.end;
+  }
+  return calls;
+}
+
 export function extractUtItBlocks(content: string): UtItBlock[] {
   const blocks: UtItBlock[] = [];
-  const itRe = /it\s*\(\s*['"`]([^'"`]+)['"`]/g;
-  let match: RegExpExecArray | null;
-
-  while ((match = itRe.exec(content)) !== null) {
-    const name = match[1];
-    const startIdx = match.index;
+  for (const { name, end } of staticUtItNames(content)) {
     let braceCount = 0;
     let bodyStart = -1;
     let bodyEnd = -1;
 
-    for (let i = startIdx; i < content.length; i++) {
+    for (let i = end; i < content.length; i++) {
       if (content[i] === '{') {
         if (bodyStart === -1) bodyStart = i;
         braceCount++;
@@ -49,7 +68,7 @@ export function extractUtItBlocks(content: string): UtItBlock[] {
 // **纯按行扫描，不做任何括号配平**：上面那个提取器逐字符数 `{` `}`、不区分字符串/模板字面量/注释，
 // 把作用域继承建在它上面必然误判（第三轮裁决因此取消了 describe 继承）。这里只看「声明行」与
 // 「紧邻它上方的连续 `//` 注释行」，认不全的形态由 request 侧的两道数量对账兜住，不逐形态支持。
-// 既有 `extractUtItBlocks` 的行为**一字未改**（feature 主体共用它）。
+// 名称的字符串字面量规则与 `extractUtItBlocks` 共享（feature 主体共用它）。
 
 // ponytail: 上限＝**不解析字符串字面量与模板字符串**。把 `'/*'` 塞进字符串、或把假声明写进
 // 模板字符串，仍能同时制造「多认一条假的 + 漏认一条真的」，让两道计数对账都相等，未登记的真实
@@ -78,7 +97,7 @@ export interface UtExpectationScan {
 }
 
 /** 行首（忽略缩进）起的 `it(` / `test(`，且名字是同行的字符串字面量。`it.skip(` 等变体**不算**声明。 */
-const DECLARATION_RE = /^\s*(it|test)\s*\(\s*(['"`])([^'"`]*)\2/;
+const DECLARATION_RE = /^\s*(it|test)\s*\(\s*(?=['"`])/;
 /** 行首起的 `it(` / `test(`，但名字**不在同一行**——不静默丢弃，记为「无法分类」。 */
 const DECLARATION_HEAD_RE = /^\s*(it|test)\s*\($/;
 /** 紧邻上方的 `//` 注释行；`/* *\/` 块注释明确不算标注。 */
@@ -131,7 +150,9 @@ export function classifyUtExpectations(content: string): UtExpectationScan {
     }
     const declaration = DECLARATION_RE.exec(lines[index]);
     if (!declaration) continue;
-    const name = declaration[3];
+    const literal = staticTestName(ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, lines[index]), declaration[0].length);
+    if (!literal) continue;
+    const { name } = literal;
     const entry: UtExpectationEntry = { name, form: declaration[1] as 'it' | 'test', class: 'unregistered' };
     // ① 紧邻上方的连续注释行块（中间隔空行或代码即断开）——注释里的来源比名字标签更具体，优先。
     for (let above = index - 1; above >= 0; above -= 1) {

@@ -22,7 +22,7 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { inferLegacyProjectRoot, isInsideProjectRoot, realProjectPath, resolveDependencyPath, validateProjectRelativePath } from './project-relative-path';
 import { createHash } from 'crypto';
-import { extractTables, getSectionContent, extractDeclaredVerdict, extractReviewVerdict } from './markdown-parser';
+import { citesFilePath, extractTables, getSectionContent, extractDeclaredVerdict, extractReviewVerdict } from './markdown-parser';
 import type { CorrectionCategory } from './correction-routing';
 import type { ExecutionScopeInput } from './execution-scope';
 import { deviceTestEvidencePath } from './device-test-evidence-shared';
@@ -188,18 +188,23 @@ function parseIssueVerificationYaml(fragment: string, normalize?: (rows: Array<R
   if (!Array.isArray(rows)) return { ok: false, entries: [], reason: `${ISSUE_VERIFICATION_FENCE} 必须是原逐项数组` };
   const entries: IssueVerificationEntry[] = [];
   for (const row of normalize ? normalize(rows) : rows) {
-    if (!row || typeof row !== 'object' || typeof row.issue !== 'string' || !row.issue.trim() || typeof row.verdict !== 'string') continue;
-    const raw = row.verdict.toLowerCase();
+    if (!row || typeof row !== 'object' || typeof row.issue !== 'string' || !row.issue.trim()) continue;
+    const issue = row.issue.trim();
+    const acceptanceStrength = issue.startsWith('acceptance_test_strength_');
+    if (typeof row.verdict !== 'string' && !acceptanceStrength && !issue.startsWith('testing_failure_routing_')) continue;
+    const raw = typeof row.verdict === 'string' ? row.verdict.toLowerCase() : undefined;
     const evidence = typeof row.evidence === 'string' && row.evidence.trim() ? row.evidence.trim() : undefined;
     const repairOwner = typeof row.repair_owner === 'string' && /^[a-z][a-z0-9_-]*$/.test(row.repair_owner) ? row.repair_owner : undefined;
+    const paths = Array.isArray(row.production_paths) ? row.production_paths.filter((file: unknown) => typeof file === 'string') : undefined;
+    const production = paths && (acceptanceStrength || paths.length === row.production_paths.length) ? paths : undefined;
+    const invalid = raw === undefined ? 'verdict 缺失或不是字符串' : !['confirmed', 'refuted', 'unclear'].includes(raw) ? `非法 verdict=${raw}` : undefined;
     entries.push({
-      issue: row.issue.trim(),
+      issue,
       verdict: raw === 'confirmed' || raw === 'refuted' ? raw : 'unclear',
       ...(evidence ? { evidence } : {}),
       ...(repairOwner ? { repair_owner: repairOwner } : {}),
-      ...(Array.isArray(row.production_paths) && row.production_paths.every((file: unknown) => typeof file === 'string')
-        ? { production_paths: [...new Set<string>(row.production_paths)] } : {}),
-      ...(['confirmed', 'refuted', 'unclear'].includes(raw) ? {} : { invalid_reason: `非法 verdict=${raw}` }),
+      ...(production ? { production_paths: [...new Set<string>(production)] } : {}),
+      ...(invalid ? { invalid_reason: invalid } : {}),
     });
   }
   if (entries.length === 0) return { ok: false, entries: [], reason: '逐条验证块无合法条目' };
@@ -227,19 +232,56 @@ export function uniqueIssueVerification(entries: readonly IssueVerificationEntry
   return rows.length === 1 && !rows[0].invalid_reason && !!rows[0].evidence ? rows[0] : undefined;
 }
 
-/** This comparison measures text preservation; only independent current evidence judges the resulting test strength. */
-export function testStrengthVerification(input: {
-  check: { id: string; details?: string; affected_files?: readonly string[] };
+export function latestIssueAnswerIndex(reports: ReadonlyArray<{ entries: readonly IssueVerificationEntry[] }>, issue: string): number {
+  return reports.findIndex(report => report.entries.some(entry => entry.issue === issue));
+}
+
+/** The same parsed answer determines both eligibility and the next review brief. */
+export function issueVerificationRejection(read: IssueVerificationRead, issue: string): string | undefined {
+  const rows = read.entries.filter(row => row.issue === issue);
+  if (rows.length > 1) return '同题出现多条答复，请保留唯一逐项裁决。';
+  if (rows.length === 1) return rows[0].invalid_reason ?? (rows[0].evidence ? undefined : '缺少具体 evidence，请补该题依据。');
+  return read.unreadable ? `${read.reason}。${read.unreadable.diagnostics[0] ?? ''}`
+    : `缺少该题的逐项答复${read.ok ? '' : `（${read.reason}）`}。`;
+}
+
+type TestStrengthCheck = { id: string; details?: string; affected_files?: readonly string[] };
+
+function citesAffectedFile(evidence: string, file: string, files: readonly string[]): boolean {
+  const basename = path.posix.basename(file);
+  return citesFilePath(evidence, file === basename ? `./${file}` : file)
+    || (files.filter(other => path.posix.basename(other) === basename).length === 1 && citesFilePath(evidence, basename, false));
+}
+
+/** The signed comparison identifies the check. The response supplies its independent judgment. */
+export function readTestStrengthVerification(input: {
+  check: TestStrengthCheck;
   verifierReportText: string | null;
   verifierSubjectCurrent: boolean;
-}): IssueVerificationEntry | null {
-  if (!input.verifierSubjectCurrent || input.check.id !== 'coding_existing_test_preserved' || !input.check.affected_files?.length || !input.check.details?.trim()) return null;
+}): IssueVerificationEntry | string {
+  const { check } = input;
+  if (!input.verifierSubjectCurrent) return '缺当前比较的独立核验原件';
+  if (check.id !== 'coding_existing_test_preserved' || !check.affected_files?.length || !check.details?.trim()) return '缺当前机器比较及涉及测试文件';
   const parsed = parseIssueVerificationBlock(input.verifierReportText ?? '');
-  const entries = parsed.entries.filter(entry => entry.issue === input.check.id);
-  if (!parsed.ok || entries.length !== 1 || entries[0].invalid_reason || !entries[0].evidence) return null;
-  const normalized = (text: string): string => text.replace(/\\/g, '/').replace(/\s+/g, '').toLowerCase();
-  const evidence = normalized(entries[0].evidence);
-  return evidence.includes(normalized(input.check.details)) && input.check.affected_files.every(file => evidence.includes(normalized(file))) ? entries[0] : null;
+  if (!parsed.ok) return parsed.reason ?? '缺可解析的 issue-verification 块';
+  const entries = parsed.entries.filter(entry => entry.issue === check.id);
+  if (entries.length === 0) return `缺 ${check.id} 逐条裁决`;
+  if (entries.length !== 1) return `${check.id} 逐条裁决重复或冲突`;
+  const [entry] = entries;
+  if (entry.invalid_reason) return entry.invalid_reason;
+  if (!entry.evidence?.trim()) return '缺前像、当前断言或证据缺口的具体说明';
+  if (entry.verdict === 'unclear') return entry;
+  const evidence = entry.evidence.replace(/\\/g, '/');
+  const files = normalizeFiles(check.affected_files).map(file => file.replace(/^\.\//, ''));
+  const missing = files.filter(file => !citesAffectedFile(evidence, file, files));
+  if (entry.verdict === 'refuted' && missing.length) return `反证尚未说明这些受影响测试：${missing.join('、')}`;
+  if (missing.length === files.length) return `依据须定位当前受影响测试之一：${files.join('、')}`;
+  return entry;
+}
+
+export function testStrengthVerification(input: Parameters<typeof readTestStrengthVerification>[0]): IssueVerificationEntry | null {
+  const response = readTestStrengthVerification(input);
+  return typeof response === 'string' ? null : response;
 }
 
 // ---------------------------------------------------------------------------
@@ -345,11 +387,14 @@ export interface PhaseRepairIssues {
   diagnostics?: string[];
   /** Derived from an actual independent report invocation, never an authored report flag. */
   independentReviewRows?: readonly string[];
+  /** Unique rows whose report and relevant source bytes match the verifier's signed input. */
+  signedIssueIds?: readonly string[];
 }
 
 export type ReviewRunHistory = ReadonlyArray<{ run_id: string; events: GoalRunEvent[] }>;
 
-function* independentReviewInvocations(projectRoot: string, feature: string, runId: string, reportPath: string, history?: ReviewRunHistory) {
+function* independentReviewInvocations(projectRoot: string, feature: string, runId: string, reportPath: string,
+  history?: ReviewRunHistory, options?: { includeUnanswered?: boolean }) {
   const { featureFilePath } = require('../../config') as typeof import('../../config');
   const { readExecutionRequestOriginal, acceptedSessionReport, handbackInvocationCompleted, readHandoffMaterial, sessionRunMaterialPath } = require('./session-execution-handoff') as typeof import('./session-execution-handoff');
   const { invocationCompleted } = require('./invocation-completion') as typeof import('./invocation-completion');
@@ -369,6 +414,7 @@ function* independentReviewInvocations(projectRoot: string, feature: string, run
       if (!original) continue;
       const { request } = original;
       const ctx = request.context;
+      if (options?.includeUnanswered && !ctx.workInput?.material.acceptanceReview) continue;
       if (ctx.feature !== feature || ctx.runId !== run.run_id || ctx.phase !== start.phase || request.invoke_id !== start.invoke_id
         || workUnitExecutionRole(request.context, request.purpose) !== 'verifier'
         || !request.write_boundary?.verifierResultPath || !request.pre_snapshot) continue;
@@ -419,10 +465,12 @@ function* independentReviewInvocations(projectRoot: string, feature: string, run
         if (handedBack?.event.handoff_report) accepted = readHandoffMaterial(runDir, handedBack.event.handoff_report);
         archivePath = sessionRunMaterialPath(runDir, path.join(runDir, path.dirname(original.reference.path), archivedName));
       } catch { continue; }
-      const latestHash = output?.post_sha256 ?? (accepted
+      const outputHash = output?.post_sha256 ?? (accepted
         ? accepted.post_snapshot?.entries.find(item => target(item.path))?.sha256
         : undefined);
-      if (!latestHash || request.pre_snapshot.entries.some(item => target(item.path) && item.sha256 === latestHash)) continue;
+      const latestHash = outputHash && !request.pre_snapshot.entries.some(item => target(item.path) && item.sha256 === outputHash)
+        ? outputHash : undefined;
+      if (!latestHash && !options?.includeUnanswered) continue;
       const entries = new Map(request.pre_snapshot.entries.filter(item => item.kind === 'file')
         .map(item => [inCurrentRoot(item.path), item.sha256]));
       const freshness = new Map<string, boolean>();
@@ -449,6 +497,7 @@ type IndependentReviewInvocation = ReturnType<typeof independentReviewInvocation
 
 function readIndependentReviewReport(invocation: IndependentReviewInvocation,
   liveReport: string): { text: string; file: string } | undefined {
+  if (!invocation.reportHash) return undefined;
   if (invocation.archived && invocation.attendedArchive) {
     const bytes = Buffer.from(invocation.archived, 'base64');
     if (sha256Hex(bytes) === invocation.reportHash) return { text: bytes.toString('utf8'), file: invocation.attendedArchive };
@@ -468,7 +517,8 @@ export function readIssuedAcceptanceReview(text: string, issues: Readonly<Record
   if (fences.length === 1) {
     const parsed = parseIssueVerificationBlock(text);
     const entries = parsed.entries.filter(row => isIssued(row.issue));
-    return { ...parsed, entries, ok: entries.length > 0 };
+    return { ...parsed, entries, ok: entries.length > 0,
+      reason: parsed.ok && !entries.length ? '逐项答复未包含此轮签发题目' : parsed.reason };
   }
   return parseIssueVerificationYaml(titled[0][1], rows => rows.flatMap(row => {
       if (row?.issue !== undefined && row.id !== undefined && row.issue !== row.id) {
@@ -483,19 +533,23 @@ export function readIssuedAcceptanceReview(text: string, issues: Readonly<Record
 export function readIndependentReviewOutputs(projectRoot: string, feature: string, runId: string, history?: ReviewRunHistory) {
   const { resolveFeatureArtifact } = require('../../config') as typeof import('../../config');
   const report = resolveFeatureArtifact(projectRoot, feature, 'review-report.md');
-  return [...independentReviewInvocations(projectRoot, feature, runId, report.actualPath, history)].flatMap(invocation => {
+  return [...independentReviewInvocations(projectRoot, feature, runId, report.actualPath, history, { includeUnanswered: true })].flatMap(invocation => {
     const work = invocation.request.context.workInput?.material;
     const material = work?.acceptanceReview;
     if (!material) return [];
     const original = readIndependentReviewReport(invocation, report.actualPath);
-    return original ? [{ material, signedSegments: work.segments, ...readIssuedAcceptanceReview(original.text, material),
-      matchesCurrent: invocation.matchesCurrent, originals: [invocation.requestPath, original.file] }] : [];
+    const read: IssueVerificationRead = original ? readIssuedAcceptanceReview(original.text, material)
+      : { ok: false, entries: [], reason: '已签发 Review 未交回可核对的答卷原件' };
+    const signed = new Set(invocation.signedFiles);
+    return [{ material, signedSegments: work.segments, ...read, matchesCurrent: invocation.matchesCurrent,
+      includesFile: (file: string) => signed.has(path.resolve(projectRoot, file)), originals: original ? [invocation.requestPath, original.file] : [] }];
   });
 }
 
 /** File references in a signed diagnosis must resolve in that request's read snapshot. */
-function signedReviewEvidence(projectRoot: string, featureRoot: string, diagnosis: string, signedFiles: readonly string[]): string[] | null {
+function signedReviewEvidence(projectRoot: string, featureRoot: string, diagnosis: string, signedFiles: readonly string[], diagnostics?: string[]): string[] | null {
   const out = new Set<string>();
+  const invalid = (file: string, reason: string): null => { diagnostics?.push(`${file}：${reason}`); return null; };
   const refs = [
     ...Array.from(diagnosis.matchAll(ISSUE_EVIDENCE_LINE_REF), ([, file]) => ({ file, located: true })),
     ...Array.from(diagnosis.matchAll(/`([^\s`():]+\.[A-Za-z0-9]+)`/g), ([, file]) => ({ file, located: false })),
@@ -506,11 +560,11 @@ function signedReviewEvidence(projectRoot: string, featureRoot: string, diagnosi
     const paths = [...new Set([path.resolve(projectRoot, name), path.resolve(featureRoot, name)])];
     const matches = signedFiles.filter(signed => paths.includes(signed));
     if (!matches.length && !name.includes('/')) {
-      if (paths.some(candidate => fs.existsSync(candidate))) return null;
+      if (paths.some(candidate => fs.existsSync(candidate))) return invalid(file, '不属于本轮已签发文件');
       abbreviated.push({ name, required: located });
       continue;
     }
-    if (matches.length !== 1) return null;
+    if (matches.length !== 1) return invalid(file, '无法唯一对应本轮已签文件或该发现的原审查报告');
     out.add(matches[0]);
   }
   for (const { name, required } of abbreviated) {
@@ -519,7 +573,7 @@ function signedReviewEvidence(projectRoot: string, featureRoot: string, diagnosi
     if (matches.length === 1) { out.add(matches[0]); continue; }
     const local = matches.filter(file => [...out].some(anchor => anchor.startsWith(path.dirname(file) + path.sep)));
     const closest = local.filter(file => !local.some(other => path.dirname(other).startsWith(path.dirname(file) + path.sep)));
-    if (closest.length !== 1) return null;
+    if (closest.length !== 1) return invalid(name, '文件名在本轮已签材料中无法唯一定位');
     out.add(closest[0]);
   }
   return [...out];
@@ -568,6 +622,7 @@ type IndependentReviewFinding = { id: string; item_fingerprint: string; owner: s
 /** Project active signed issues from the report originals, with each existing repair-group identity. */
 export function readIndependentReviewFindings(input: RepairResponsibilityContext & {
   projectRoot: string; feature: string; runId: string; verifierReportText?: string | null;
+  phaseIssues?: PhaseRepairIssues | null;
   readReviewHistory?: () => ReviewRunHistory;
 }): { findings: IndependentReviewFinding[]; closed: ReadonlySet<string> } {
   const { resolveFeatureArtifact, featureFilePath } = require('../../config') as typeof import('../../config');
@@ -583,41 +638,73 @@ export function readIndependentReviewFindings(input: RepairResponsibilityContext
   let currentHash: string | undefined;
   try { currentHash = sha256Hex(fs.readFileSync(report.actualPath)); } catch { /* Archived originals may still be available. */ }
   const rechecks = new Map<string, { entry: IssueVerificationEntry; originals: string[] }>();
+  const reviewGaps = new Map<string, string>();
   const rel = (file: string): string => path.relative(projectRoot, file).replace(/\\/g, '/');
-  for (const invocation of independentReviewInvocations(projectRoot, feature, runId, report.actualPath, input.readReviewHistory?.())) {
+  const originals = [...independentReviewInvocations(projectRoot, feature, runId, report.actualPath, input.readReviewHistory?.())].flatMap((invocation, index) => {
     const original = readIndependentReviewReport(invocation, report.actualPath);
-    if (!original) continue;
-    const entries = parseIssueVerificationBlock(original.text).entries;
+    if (!original) return [];
+    const table = getReviewIssueTable(original.text);
+    const verdict = extractReviewVerdict(original.text).verdict;
+    const rows = table && !table.missing.length && verdict ? parseReviewIssueRows(original.text) : [];
+    const findings = rows.filter(row => reviewIssueRequiresRepair({ ...row, state: '' }, fidelity)
+      && rows.filter(other => other.id === row.id).length === 1);
+    return [{ invocation, original, index, verdict, rows, findings }];
+  });
+  const archiveRoot = path.join(featureRoot, 'goal-runs');
+  const archives = new Map(originals.filter(({ original }) => isInsideProjectRoot(archiveRoot, original.file))
+    .map(record => [record.original.file, record]));
+  const isReviewArchive = (file: string): boolean => {
+    const [name, , phase, phases, , runs] = file.split(path.sep).reverse();
+    return runs === 'goal-runs' && phases === 'phases' && phase === 'review'
+      && (name === 'independent-' + path.basename(report.actualPath) || /^execution-report(?:-e\d+)?\.json$/.test(name));
+  };
+  for (const { invocation, original, index, verdict, rows, findings } of originals) {
+    const parsed = parseIssueVerificationBlock(original.text);
     const issued = invocation.request.context.workInput?.evaluation?.disposition.problems.filter(problem =>
       !!problem.item_fingerprint && (problem.source_phase ?? problem.phase) === 'review' && !!problem.files?.length) ?? [];
-    const assigned = new Map<string, IssueVerificationEntry[]>();
-    for (const entry of entries) {
-      const { evidence } = entry;
-      if (!evidence || entry.invalid_reason) continue;
+    const assigned = new Map<string, Array<{ entry: IssueVerificationEntry; problem: typeof issued[number] }>>();
+    const gaps = new Map(issued.map(problem => [problem.item_fingerprint!, parsed.ok ? '缺该发现的逐条裁决' : parsed.reason ?? '缺可解析的逐条裁决']));
+    for (const entry of parsed.entries) {
+      const evidence = entry.evidence ?? '';
       const sameId = issued.filter(problem => reviewIssueId(problem.id) === reviewIssueId(entry.issue));
       const explicitlyCitesFingerprint = /\bitem_fingerprint\s*[:=]\s*`?[0-9a-f]{64}\b/i.test(evidence);
       const named = sameId.filter(problem => evidence.includes(problem.item_fingerprint!));
       const matches = explicitlyCitesFingerprint || named.length ? named : sameId;
-      if (matches.length !== 1 || ![...matches[0].files!, ...entry.production_paths ?? []].every(invocation.matchesCurrent)) continue;
+      if (matches.length !== 1) {
+        for (const problem of sameId) gaps.set(problem.item_fingerprint!, '请用本题 item_fingerprint 区分同号发现或修正不匹配的指纹');
+        continue;
+      }
       const fp = matches[0].item_fingerprint!;
       if (rechecks.has(fp)) continue;
-      assigned.set(fp, [...assigned.get(fp) ?? [], entry]);
+      assigned.set(fp, [...assigned.get(fp) ?? [], { entry, problem: matches[0] }]);
     }
+    const currentFiles = assigned.size ? invocation.signedFiles.filter(file => !isReviewArchive(file)) : [];
     for (const [fp, responses] of assigned) {
-      if (responses.length !== 1) continue;
-      const [entry] = responses;
-      const referenced = signedReviewEvidence(projectRoot, featureRoot, entry.evidence ?? '', invocation.signedFiles);
-      if (referenced?.every(invocation.matchesCurrent)) rechecks.set(fp, { entry, originals: [rel(original.file), ...referenced.map(rel)] });
+      if (responses.length !== 1) { gaps.set(fp, '该发现的逐条裁决重复或冲突'); continue; }
+      const [{ entry, problem }] = responses;
+      if (entry.invalid_reason || !entry.evidence?.trim()) { gaps.set(fp, entry.invalid_reason ?? '缺当前观察与原发现的判断依据'); continue; }
+      const stale = [...problem.files!, ...entry.production_paths ?? []].filter(file => !invocation.matchesCurrent(file));
+      if (stale.length) { gaps.set(fp, `当前文件缺失、变动或未签发：${stale.join('、')}`); continue; }
+      // The signed finding selects the older original. Its output digest is checked separately from current inputs.
+      const historical = new Set((problem.evidence ?? []).map(file => path.resolve(projectRoot, file)).filter(file => {
+        const archive = archives.get(file);
+        return archive && archive.index > index && archive.findings.some(row => row.id === reviewIssueId(problem.id)
+          && problem.files!.every(file => row.files.includes(file)) && itemFingerprintOf(row.id, problem.files!, row.summary) === fp);
+      }));
+      const diagnostics: string[] = [];
+      const referenced = signedReviewEvidence(projectRoot, featureRoot, entry.evidence, [...currentFiles, ...historical], diagnostics);
+      if (!referenced) { gaps.set(fp, diagnostics.join('；')); continue; }
+      const changed = referenced.filter(file => !historical.has(file) && !invocation.matchesCurrent(file));
+      if (changed.length) { gaps.set(fp, `所引当前证据已变动：${changed.map(rel).join('、')}`); continue; }
+      gaps.delete(fp);
+      rechecks.set(fp, { entry, originals: [rel(original.file), ...referenced.map(rel)] });
     }
-    const table = getReviewIssueTable(original.text);
-    if (!table || table.missing.length) continue;
-    const { verdict } = extractReviewVerdict(original.text);
-    if (!verdict) continue;
-    const rows = parseReviewIssueRows(original.text);
-    for (const row of rows) {
-      if (!reviewIssueRequiresRepair({ ...row, state: '' }, fidelity) || rows.filter(other => other.id === row.id).length !== 1) continue;
+    for (const [fp, reason] of gaps) if (!reviewGaps.has(fp)) reviewGaps.set(fp, reason);
+    for (const row of findings) {
       const evidence = nativeReviewRowEvidence(projectRoot, featureRoot, rows, row, invocation);
-      const currentResponse = invocation.reportHash === currentHash && !reviewIssueDiagnosis(row, currentVerification, {})
+      const currentResponse = invocation.reportHash === currentHash && !reviewIssueDiagnosis(row, currentVerification, {
+        signedIssueIds: input.phaseIssues?.reportText === original.text ? input.phaseIssues.signedIssueIds : undefined,
+      })
         ? uniqueIssueVerification(currentVerification, row.id) : undefined;
       for (const { category, files } of issueResponsibilityGroups(row, input, currentResponse?.repair_owner)) {
         const fp = itemFingerprintOf(row.id, files, row.summary);
@@ -635,7 +722,7 @@ export function readIndependentReviewFindings(input: RepairResponsibilityContext
         if (confirmed) seen.add(fp);
         if (!confirmed && out.has(fp)) continue;
         out.set(fp, { id: row.id, item_fingerprint: fp, owner, files,
-          detail: [row.evidence, row.summary, response?.evidence].filter(Boolean).join('；'),
+          detail: [row.evidence, row.summary, response?.evidence, !recheck && reviewGaps.has(fp) ? `上次复核未采用：${reviewGaps.get(fp)}` : undefined].filter(Boolean).join('；'),
           evidence: [...new Set([rel(original.file), ...(evidence ?? []).map(rel), ...recheck?.originals ?? []])],
           ...(!confirmed ? { verificationRequired: true } : {}) });
       }
@@ -647,22 +734,25 @@ export function readIndependentReviewFindings(input: RepairResponsibilityContext
 /** The existing test-strength protocol may be returned by the unit's actual independent reviewer. */
 export function independentReviewTestStrength(input: {
   projectRoot: string; feature: string; runId?: string;
-  check: Parameters<typeof testStrengthVerification>[0]['check'];
+  check: TestStrengthCheck;
 }): IssueVerificationEntry | null {
-  if (input.check.id !== 'coding_existing_test_preserved' || !input.check.affected_files?.length) return null;
+  if (!input.runId || input.check.id !== 'coding_existing_test_preserved' || !input.check.affected_files?.length) return null;
   const { resolveFeatureArtifact } = require('../../config') as typeof import('../../config');
+  const { testStrengthFactSha256 } = require('./verifier-material') as typeof import('./verifier-material');
   const report = resolveFeatureArtifact(input.projectRoot, input.feature, 'review-report.md');
-  if (!report.exists) return null;
-  try {
-    const text = fs.readFileSync(report.actualPath, 'utf8');
-    const result = testStrengthVerification({ check: input.check, verifierReportText: text, verifierSubjectCurrent: true });
-    if (!result) return null;
-    const rows = independentReviewRows(input.projectRoot, input.feature, input.runId,
-      path.relative(input.projectRoot, report.actualPath).replace(/\\/g, '/'), text, [{ id: input.check.id,
-        severity: 'BLOCKER', classification: 'test strength', state: '', files: [...input.check.affected_files],
-        summary: input.check.details ?? '', evidence: result.evidence }]);
-    return rows?.includes(input.check.id) ? result : null;
-  } catch { return null; }
+  const comparison = testStrengthFactSha256(input, input.check);
+  for (const invocation of independentReviewInvocations(input.projectRoot, input.feature, input.runId, report.actualPath)) {
+    if (!input.check.affected_files.every(invocation.matchesCurrent)) continue;
+    const original = readIndependentReviewReport(invocation, report.actualPath);
+    if (!original) continue;
+    const result = testStrengthVerification({ check: input.check, verifierReportText: original.text, verifierSubjectCurrent: true });
+    if (!result) continue;
+    const signed = invocation.request.context.workInput?.material.testStrengthComparisonSha256;
+    if (signed !== comparison) continue;
+    const references = readableIssueEvidence(input.projectRoot, result.evidence ?? '', { feature: input.feature });
+    if (references.every(file => invocation.matchesCurrent(file.label))) return result;
+  }
+  return null;
 }
 
 export function verifierSemanticChecks(reportText: string, phase: string, feature?: string): Record<string, unknown>[] {
@@ -768,6 +858,7 @@ function verifiedRepairOwnerMatches(result: RepairResponsibility, verifiedOwner?
 /** Current project-local evidence; no new evidence protocol or caller-provided freshness flag. */
 export function readableIssueEvidence(projectRoot: string, text: string, context?: { feature?: string; diagnostics?: string[] }): Array<{ label: string; content: string }> {
   const out = new Map<string, string>();
+  const unlocated: Array<{ label: string; detail: string }> = [];
   const refs = [...text.matchAll(ISSUE_EVIDENCE_LINE_REF)];
   if (!refs.length) return [];
   for (const ref of refs) {
@@ -793,10 +884,15 @@ export function readableIssueEvidence(projectRoot: string, text: string, context
       const content = fs.readFileSync(abs, 'utf8');
       const lines = content.split(/\r?\n/);
       const start = Number(ref[2]); const end = Number(ref[3] ?? ref[2]);
-      if (start < 1 || end < start || end > lines.length || !lines.slice(start - 1, end).join('').trim()) { fail('证据行号不存在或内容为空'); continue; }
-      out.set(path.relative(projectRoot, abs).replace(/\\/g, '/'), content);
+      const label = path.relative(projectRoot, abs).replace(/\\/g, '/');
+      if (start < 1 || end < start || end > lines.length || !lines.slice(start - 1, end).join('').trim()) {
+        unlocated.push({ label, detail: `${ref[0]}：证据行号不存在或内容为空` });
+        continue;
+      }
+      out.set(label, content);
     } catch { fail('证据文件不可读取'); }
   }
+  for (const { label, detail } of unlocated) if (!out.has(label)) context?.diagnostics?.push(detail);
   return [...out].map(([label, content]) => ({ label, content }));
 }
 
@@ -878,15 +974,28 @@ export function isDesignAuthorityRepairFile(file: string): boolean {
 export function phaseIssuesForVerifierSubject(projectRoot: string, feature: string, phase: string, subjectId: string | null,
   frameworkRoot?: string, phaseIssues?: PhaseRepairIssues | null, runId = process.env.MAISON_GOAL_RUN_ID?.trim(),
   currentEvidence?: { phaseIssues: PhaseRepairIssues | null; acceptanceEvidence: readonly import('./types').ContextFileEntry[];
-    authorityReaders?: import('./identity-neutral-digest').IdentityNeutralDigestReaders }): PhaseRepairIssues | null {
+    authorityReaders?: import('./identity-neutral-digest').IdentityNeutralDigestReaders },
+  issuedMaterial?: import('./verifier-material').VerifierMaterialView): PhaseRepairIssues | null {
   const semantic = phase === 'spec' || phase === 'plan';
   if (currentEvidence) phaseIssues = currentEvidence.phaseIssues;
   else if (semantic || phaseIssues === undefined) phaseIssues = readPhaseRepairIssues(projectRoot, feature, phase, { ...(semantic ? { subjectId } : {}), frameworkRoot, runId });
-  if (!phaseIssues || phase === 'review') return phaseIssues;
-  if (!subjectId) return null;
+  if (!phaseIssues) return null;
+  if (!subjectId) return phase === 'review' ? phaseIssues : null;
   const { featurePhaseReportsDir } = require('../../config') as typeof import('../../config');
   const { readVerifierMaterialOrNull, collectCurrentAcceptanceEvidence, verifierMaterialFileMatchesCurrent } = require('./verifier-material') as typeof import('./verifier-material');
-  const material = readVerifierMaterialOrNull(featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot), subjectId);
+  const material = issuedMaterial ?? readVerifierMaterialOrNull(featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot), subjectId);
+  if (phase === 'review') {
+    if (!material || !verifierMaterialFileMatchesCurrent({ projectRoot, feature, material, file: phaseIssues.reportPath })) return phaseIssues;
+    const { featureFilePath } = require('../../config') as typeof import('../../config');
+    const featureRoot = featureFilePath(projectRoot, feature, '');
+    const signedFiles = material.files.map(file => path.resolve(projectRoot, file.path));
+    const matches = (file: string) => verifierMaterialFileMatchesCurrent({ projectRoot, feature, material,
+      file: path.relative(projectRoot, path.resolve(projectRoot, file)).replace(/\\/g, '/') });
+    const { rows } = phaseIssues;
+    const signedIssueIds = rows.filter(row => rows.filter(other => other.id === row.id).length === 1 && row.files.every(matches)
+      && signedReviewEvidence(projectRoot, featureRoot, row.evidence ?? '', signedFiles)?.every(matches)).map(row => row.id);
+    return { ...phaseIssues, signedIssueIds };
+  }
   if (!material) return null;
   if (runId && designRepairDeclines(projectRoot, feature, runId).length) {
     const { assembleGoalBrief, renderGoalBrief } = require('./goal-brief') as typeof import('./goal-brief');
@@ -902,37 +1011,23 @@ export function phaseIssuesForVerifierSubject(projectRoot: string, feature: stri
       if (!verifierMaterialFileMatchesCurrent({ projectRoot, feature, material, file, authorityReaders: digestReaders })) return null;
     } catch { return null; }
   }
-  return phaseIssues;
+  return semantic ? phaseIssues : { ...phaseIssues, signedIssueIds: phaseIssues.rows.map(row => row.id) };
 }
 
-/**
- * 证据新鲜度判据（codex 二/三轮冻结项，零新增机制——无 receipt/hash 账本/key/registry）：
- * verifier 的 evidence 必须**同时**绑定当前该 CR 的两件事：
- *   ① 涉及文件（basename 命中；该行无涉及文件时此项不适用）；
- *   ② **完整包含**当前报告该行的修复建议/问题摘要（规范化后逐字包含）。
- *
- * 为什么是"完整包含"而不是片段匹配（codex 三轮判别复现）：模糊匹配挡不住共享通用
- * 短语的不同缺陷——「修复下拉菜单状态机错误」（旧轮）与「修复短信验证状态机错误」
- * （当前）共享「状态机错误」，片段匹配会把旧证据当成当前证据、驱动错误改码。
- * 代价是 verifier 必须**原样复制**该行摘要（prompt 已明文要求）；宁可因没照抄而不产
- * 候选（落回原地 retry），也不让模糊短语驱动改码。evidence 缺失一律不采信。
- */
+/** A signed current issue table identifies each row. Other callers still need to bind its exact summary. */
 function isVerificationEvidenceCurrent(
   evidence: string | undefined,
   row: { files: string[]; summary: string },
+  signedIssueSource?: boolean,
 ): boolean {
   if (!evidence || !evidence.trim()) return false;
-  const ev = evidence.replace(/\s+/g, '').toLowerCase();
-  if (row.files.length > 0) {
-    const fileHit = row.files.some((f) => {
-      const base = f.split('/').pop()?.replace(/\s+/g, '').toLowerCase() ?? '';
-      return base.length > 0 && ev.includes(base);
-    });
-    if (!fileHit) return false; // 文件都对不上 → 必然不是当前证据
-  }
+  const files = normalizeFiles(row.files).map(file => file.replace(/^\.\//, ''));
+  const evidencePaths = evidence.replace(/\\/g, '/');
+  if (files.length && !files.some(file => citesAffectedFile(evidencePaths, file, files))) return false;
+  if (signedIssueSource && files.length) return true;
   const current = row.summary.replace(/\s+/g, '').toLowerCase();
   if (current.length === 0) return false;
-  return ev.includes(current);
+  return evidence.replace(/\s+/g, '').toLowerCase().includes(current);
 }
 
 export type ReviewFidelity = Pick<FidelityIntentSsot, 'effective_fidelity' | 'acceptance_strictness'>;
@@ -967,6 +1062,7 @@ export interface ReviewDiagnosisContext {
   declinedFingerprints?: ReadonlySet<string>;
   declinedIssues?: ReadonlyArray<DeclinedRepairIssue>;
   verifierSubjectCurrent?: boolean;
+  signedIssueIds?: readonly string[];
   diagnostics?: readonly string[];
 }
 
@@ -978,7 +1074,9 @@ export function buildCurrentVerifierDiagnosisContext(input: {
   const issues = input.phaseIssues === undefined ? readPhaseRepairIssues(input.projectRoot, input.feature, input.phase,
     { subjectId: input.subjectId, frameworkRoot: input.frameworkRoot, runId: input.runId }) : input.phaseIssues;
   if (!issues) return undefined;
-  return { reportText: issues.reportText, rows: issues.rows, diagnostics: issues.diagnostics, sourcePhase: input.phase,
+  const signedIssueIds = issues.signedIssueIds ?? (['review', 'coding', 'ut'].includes(input.phase) && input.verifierSubjectCurrent !== false
+    ? phaseIssuesForVerifierSubject(input.projectRoot, input.feature, input.phase, input.subjectId, input.frameworkRoot, issues, input.runId)?.signedIssueIds : undefined);
+  return { reportText: issues.reportText, rows: issues.rows, diagnostics: issues.diagnostics, sourcePhase: input.phase, signedIssueIds,
     ...reviewRepairVerificationContext(input.projectRoot, input.feature, input.runId, input.verifierSubjectCurrent ?? true) };
 }
 
@@ -986,7 +1084,7 @@ export function buildCurrentVerifierDiagnosisContext(input: {
 export function reviewIssueDiagnosis(
   row: ReviewIssueRow,
   entries: readonly IssueVerificationEntry[],
-  context: Pick<ReviewDiagnosisContext, 'declinedFingerprints' | 'declinedIssues' | 'verifierSubjectCurrent' | 'sourcePhase'>,
+  context: Pick<ReviewDiagnosisContext, 'declinedFingerprints' | 'declinedIssues' | 'verifierSubjectCurrent' | 'sourcePhase' | 'signedIssueIds'>,
 ): string | null {
   const matches = entries.filter(entry => entry.issue === row.id);
   if (matches.length === 0) return `${row.id}：缺逐条验证条目`;
@@ -994,7 +1092,10 @@ export function reviewIssueDiagnosis(
   const verified = matches[0];
   if (verified.invalid_reason) return `${row.id}：${verified.invalid_reason}`;
   if (!verified.evidence?.trim()) return `${row.id}：缺 evidence 绑定`;
-  if (!isVerificationEvidenceCurrent(verified.evidence, row)) return `${row.id}：evidence 与当前文件/问题摘要不一致`;
+  const bound = context.verifierSubjectCurrent !== false && context.signedIssueIds?.includes(row.id);
+  if (!isVerificationEvidenceCurrent(verified.evidence, row, bound)) {
+    return `${row.id}：evidence 未定位当前修复对象${bound ? '' : '或未绑定原问题摘要'}，请核对 ${row.files.join('、') || row.summary}`;
+  }
   if (context.verifierSubjectCurrent === false
     && (context.declinedFingerprints?.has(itemFingerprintOf(row.id, row.files, row.summary))
       || context.declinedIssues?.some(issue => sameDeclinedIssue(issue, row, context.sourcePhase)))) {
@@ -1022,7 +1123,8 @@ export function collectReviewRepairCandidates(input: ReviewCandidateInput): Repa
   const out: RepairCandidate[] = [];
   for (const row of openReviewIssues(input.reportText, input.reviewFidelity)) {
     const verified = uniqueIssueVerification(entries, row.id);
-    const current = verified && !reviewIssueDiagnosis(row, entries, input) ? verified : undefined;
+    const current = verified && !reviewIssueDiagnosis(row, entries, { ...input,
+      signedIssueIds: input.phaseIssues?.reportText === input.reportText ? input.phaseIssues.signedIssueIds : undefined }) ? verified : undefined;
     if (current ? current.verdict !== 'confirmed' : !independentlyReviewed.includes(row.id)) continue;
     for (const { category, files } of issueResponsibilityGroups(row, input.responsibility, current?.repair_owner)) out.push({
       id: row.id,
@@ -1069,7 +1171,7 @@ export function verifiedPhaseRepairIssues(input: {
   }
   if (!verification.ok) return [];
   return (input.phaseIssues?.rows ?? []).filter(row => !input.phaseIssues?.diagnostics?.some(message => message.startsWith(`${row.id}：`))
-    && !reviewIssueDiagnosis(row, verification.entries, { ...input, sourcePhase: input.phaseIssues?.phase })
+    && !reviewIssueDiagnosis(row, verification.entries, { ...input, sourcePhase: input.phaseIssues?.phase, signedIssueIds: input.phaseIssues?.signedIssueIds })
     && verification.entries.find(entry => entry.issue === row.id)?.verdict === 'confirmed');
 }
 

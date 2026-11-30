@@ -1,10 +1,11 @@
 schema_version: "2.0"
 kind: plugin
 name: design-notes
-version: "1.0.0"
+version: "1.0.1"
 description: 设计前核对需求与待确认问题。
 provides:
-  skills: [design-notes]
+  skills:
+    design-notes: skills/design-notes/SKILL.md
 bindings:
   guide:
     at: component-design.before_discovery@1

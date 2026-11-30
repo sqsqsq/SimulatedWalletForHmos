@@ -2197,14 +2197,20 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         const decisions = asRecord(declineProof.decisions_and_gaps);
         if (decisions) decisions.decisions = asRecords(decisions.decisions).filter(decision => !declineGates.has(String(decision.decision_id)));
         const invalidProof = blockerIssues(validateComponentBlueprint(declineProof, context));
-        const reasons = declined.map(decision => String(decision.rationale));
-        const confirmed = invalidProof.length === 0 && questioning?.status === 'complete' && reasons.every(reason => {
+        const gaps = invalidProof.map(issue => `${issue.id}@${issue.path}：${issue.message}`);
+        if (questioning?.status !== 'complete') gaps.push('独立质询结果缺 complete 状态');
+        const reasons = declined.map(decision => {
+          const reason = String(decision.rationale);
           const basis = verifiedDeclineBasis(reason, input.requirement ?? '', text => readableIssueEvidence(projectRoot, text).length > 0);
-          return basis !== null && asRecords(questioning.items).some(item => item.disposition === 'answered_with_evidence'
-            && typeof item.answer === 'string' && item.answer.includes(reason)
-            && Array.isArray(item.evidence_refs) && item.evidence_refs.length > 0);
+          const answers = asRecords(questioning?.items).filter(item => typeof item.answer === 'string' && item.answer.includes(reason));
+          const problem = basis === null ? '拒修依据缺可核对的目标原文或当前文件定位'
+            : !answers.length ? '缺与该条完整拒修原件绑定的质询答复'
+              : !answers.some(answer => answer.disposition === 'answered_with_evidence' && Array.isArray(answer.evidence_refs) && answer.evidence_refs.length)
+                ? '缺 answered_with_evidence 裁决或 evidence_refs' : undefined;
+          if (problem) gaps.push(`${decision.decision_id}：${problem}`);
+          return reason;
         });
-        if (!confirmed) throw new AttemptFailure('questioning', '拒修理由未被独立质询依据当前产物确认');
+        if (gaps.length) throw new AttemptFailure('questioning', `拒修复核仍待补证：${gaps.join('；')}`);
         release();
         const reason = reasons.join('；');
         input.emit({ ...base, stage: 'failed', failed_step: 'declined', reason,

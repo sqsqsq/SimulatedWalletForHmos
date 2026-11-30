@@ -4,7 +4,7 @@
 
 ## 1. 包怎么组织，每个字段写了会发生什么？
 
-一个来源目录提供一个插件。插件 ID 与绑定 ID 应随升级保持稳定。安装后，扩展根的 `manifest.yaml` 记录宿主选择；每个 `<插件ID>/manifest.yaml` 保存同名插件的提供方声明。一个包可同时提供多个 Skill。下面是随包可直接安装的 [design-notes](../operations/samples/design-notes/) 示例，含一条知识和一个作者动作。
+一个来源目录提供一个插件。插件 ID、Skill ID 与绑定 ID 应随升级保持稳定。安装后，扩展根的 `manifest.yaml` 记录宿主选择，每个 `<插件ID>/manifest.yaml` 保存同名插件的提供方声明。一个包可同时提供多个 Skill，提供方自行决定包内目录。下面是随包可直接安装的 [design-notes](../operations/samples/design-notes/) 示例，含一条知识和一个作者动作。
 
 ```text
 design-notes/
@@ -23,10 +23,11 @@ design-notes/
 schema_version: "2.0"
 kind: plugin
 name: design-notes
-version: "1.0.0"
+version: "1.0.1"
 description: 设计前核对需求与待确认问题。
 provides:
-  skills: [design-notes]
+  skills:
+    design-notes: skills/design-notes/SKILL.md
 bindings:
   guide:
     at: component-design.before_discovery@1
@@ -63,7 +64,9 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 回读笔记，核对每条约束的来源位置及待确认问题所影响的设计决定。按实际结果在原作者交回中记录产物路径。缺少需求原件或写入授权时记录 `skipped` 及原因。
 ```
 
-`ref` 文件、脚本、`cwd` 和 `outputs` 都以插件根为基准。`MAISON_EXTENSION_ROOT` 指向当前插件目录。宿主的导入指纹以插件相对路径记录，MCP 产物和显式项目级输出以宿主工程根为基准。路径使用 `/` 并须落在声明的边界内。普通 Skill 连同随附资源也可直接安装，裸来源根须有有效 `SKILL.md`，安装时生成包清单并公布手动入口。
+`provides.skills` 可省略。声明时使用 Skill ID 到包内入口路径的映射，例如 `story: base/skills/story/SKILL.md`。每个值须指向随包提供、安全且可读的普通 `SKILL.md`。Skill ID 列表、字符串和对象列表都会报格式错误。物化、调用和动作绑定共同使用该声明。普通 Skill 连同随附资源可直接安装，裸来源根须有有效 `SKILL.md`，安装时导入到 `skills/<Skill ID>/`，生成含实际路径的包清单并公布手动入口。
+
+知识与 Hook 的 `ref`、承载脚本、`cwd` 和 `outputs` 都以插件根为基准。`MAISON_EXTENSION_ROOT` 指向当前插件目录。宿主的导入指纹以插件相对路径记录，MCP 产物和显式 `project_outputs` 以宿主工程根为基准。路径使用 `/` 并须落在声明的边界内。Skill 与 MCP 动作绑定的 `ref` 分别使用对应的 Skill ID 或 MCP 动作 ID。
 
 ### 宿主清单
 
@@ -99,7 +102,8 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `description` | 可选 | — | 面向读者的能力简介。 |
 | `framework_compat` | 可选 | — | 向读者描述适用的框架版本范围。 |
 | `provides` | 可选 | — | 手动 Skill 及既有消费者可用的资源。 |
-| `provides.skills` | 可选 | — | 手动 Skill ID 列表。每项指向本包的 skills/<Skill ID>/SKILL.md。 |
+| `provides.skills` | 可选 | — | 手动 Skill ID 到本包入口路径的映射。 |
+| `provides.skills.<Skill ID>` | 可选 | — | 插件根相对路径，须指向随包提供、安全且可读的普通 SKILL.md。 |
 | `provides.mcp_actions` | 可选 | — | 声明宿主角色调用的 MCP 工具及产物。连接与凭据由宿主管理。 |
 | `provides.mcp_actions.<动作ID>.tool` | 是 | — | 宿主 agent 可见的工具 ID。 |
 | `provides.mcp_actions.<动作ID>.required` | 是 | — | 影响既有消费者是否要求产物。 |
@@ -186,9 +190,24 @@ extension-result: {"ability":"design-notes","binding":"note","status":"generated
 | `disable <插件ID> [绑定ID]` | 停止目标的新投递。整包撤下手动入口并按逆序退出，单条保留其他选择及共用依赖。 |
 | `install <同一来源>` | 同版本、同内容复用并保留选择。同版本来源内容变化时先由提供方升版。升版先预检和退出旧效果，再替换并按原整包开关启用，新绑定等待宿主选择。 |
 | `uninstall <插件ID>` | 停止新投递并退出，按归属和指纹清理受管副本及入口。宿主改写、自有来源及已交付业务产物保留。 |
-| `inspect [插件ID]` | 查看团队选择、磁盘就绪、在途占用和请求证据。此操作可清理已删除包的本地残留。 |
+| `materialize [--overwrite <项目相对路径>]…` | 按项目已接入的 adapter 刷新入口。仅覆盖维护者明确指定且通过预检的冲突文件。 |
+| `inspect [插件ID]` | 查看团队选择、磁盘就绪、按插件归属的桥及提示、在途占用和请求证据。此操作可清理已删除包的本地残留。 |
 
 受管作者仍占用原签发资源时，停用、卸载或升级返回请求 ID 和待清理状态，原资源保留到交回。交回后重试回执中的原命令。安装新版记录提交前的替换失败会尝试恢复旧版，提交后启用失败时保留新版并报告原因。
+
+安装在写入前校验实际生效的清单和文件集合，导入与就地登记采用同一规则。`node_modules`、`.npm-cache` 和 `scope: local` 输出中的文件无法作为随包 Skill 入口。格式、ID、路径越界或入口缺失等问题会定位到提供方清单，附可得的 Skill ID 和声明路径，并以非零状态返回。先修好这些声明再重试。同版本且已有安装副本时，来源内容变化沿用提供方升版规则。宿主不支持的绑定时点仍按绑定单独诊断。
+
+### 按文件处理同名入口
+
+安装、启用和普通物化会继续生成无冲突入口。对同一 adapter 的目标文件，无标记、旧或无法识别的标记、当前标记但正文已改，默认保留并逐条报告 adapter、项目相对路径和写入结果。仅凭文件名无法确认无标记文件的归属。两个启用插件提供同名 Skill 时，仍沿用现有诊断与 `ext-` 改名规则。
+
+维护者核对文件内容后可授权覆盖整批或选择其中几项。物化、安装和启用的回执以及检视会给出可直接执行的覆盖命令。JSON 模式下可读取 `overwriteCommand`，物化结果的 `bridges[].conflicts` 逐条标出 `overwriteAllowed` 与 `written`。从宿主根运行回执命令，或按选定路径调用，例如：
+
+```bash
+npm --prefix framework/harness run extension -- materialize --overwrite .dsh/skills/story/SKILL.md --overwrite .opencode/skill/story/SKILL.md
+```
+
+显式列出的路径必须都在当前 adapter 与启用插件的实际目标集合内，且通过普通文件与链接检查。任何路径未通过时，命令以非零状态返回，整个项目保持原样。通过后，指定的冲突文件换成带现行受管标记的入口，并随插件升级、停用和卸载管理。需要保留的历史入口和不安全目标在回执和正式检查中提示手工处理。缺失入口可普通物化。只有桥冲突且清单和时点表有效时，`verify` 仍以零状态退出。无人值守而未获得覆盖授权时，冲突文件保留，其他工作继续。
 
 ### 逐 clone 的本地准备
 
@@ -256,6 +275,6 @@ npm run check:component-blueprint -- --project-root "<宿主根>" --blueprint de
 
 ## 版本与存量接入
 
-框架 3.1.0 使用按包的 `schema_version: "2.0"`，宿主和插件分别用 `kind: host` 与 `kind: plugin`。扩展清单、workflow DAG 和 lifecycle hooks 的版本各自演进。3.0.0 的平铺 1.0 以及早期内测清单遇到新发布件时提示按需手工接入。维护者自行选择存量资源的插件边界，按 [迁移说明](../../MIGRATION.md) 留存旧入口资料并建立新根。
+框架 3.1.0 使用按包的 `schema_version: "2.0"`，宿主和插件分别用 `kind: host` 与 `kind: plugin`。扩展清单、workflow DAG 和 lifecycle hooks 的版本各自演进。3.0.0 的平铺 1.0 以及早期内测布局按 [迁移说明](../../MIGRATION.md) 手工接入。采用 2.0 旧数组格式的内测包由提供方改为路径映射并升版，宿主从同一来源升级。旧数组裸 Skill 重装会保留现有清单和入口并提示先卸载再安装。
 
 [管理 Skill](../../skills/project/extension/SKILL.md) · [扩展概念](../concepts/extensibility.md)

@@ -29,7 +29,9 @@
 
 若 `device_test.run` 为 BLOCKER 且未 SKIP，须在跑一次 `testing` harness 之前，从顶层 `test-plan.md`（自然语言步骤表）生成 Hylyre 可消费的派生计划。具体 JSON 形态/宿主 CLI/`HYLYRE_APP_STORE_DIR`/即席落盘约定见 profile addendum「真机自动化」与模板 `` `profile-skill-asset:device-testing/test_plan_hylyre_template` ``。
 
-**首次派生入口**：先运行 `cd framework/harness && npm run derive-hylyre-plan-hint -- --feature <feature>`，读本次 stdout 的完整上下文，再写 `test-plan.hylyre.md`，不需要先让 harness 失败一次。canonical testing reports 下的 `derive-hint-from-plan.json`（尊重 `reports_dir_pattern`）是源语义基线：真实 TC/执行语法/reset 输入未变时保持字节、generated_at 和 mtime；stdout 仍含当前缓存/selector 候选并沿用原 generated_at。需要完整当前上下文文件可用 `--out <另一文件>`，该导出不更新或替代 canonical 基线；`--out` 指向 canonical 与默认写入同样幂等。
+**运行器签发 `testing-preparation` 时**：只写本次请求点名的输入位置，派生时读取请求附带的 `derive_hint`。补充观察随交回说明。正式检查、执行与证据产出由签发运行器在接收后继续。
+
+**直接启动 Testing 时的首次派生入口**：先运行 `cd framework/harness && npm run derive-hylyre-plan-hint -- --feature <feature>`，读本次 stdout 的完整上下文，再写 `test-plan.hylyre.md`，不需要先让 harness 失败一次。canonical testing reports 下的 `derive-hint-from-plan.json`（尊重 `reports_dir_pattern`）是源语义基线：真实 TC/执行语法/reset 输入未变时保持字节、generated_at 和 mtime；stdout 仍含当前缓存/selector 候选并沿用原 generated_at。需要完整当前上下文文件可用 `--out <另一文件>`，该导出不更新或替代 canonical 基线；`--out` 指向 canonical 与默认写入同样幂等。
 
 **门禁提示**：`device_test.run` 未 SKIP 时，脚本以顶层 `test-plan.md` 为 SSOT 校验 Hylyre 派生覆盖：派生表 TC 须与顶层 `execution_channel=hylyre` 的**精确集合相等**（缺一条 missing、多一条 extra 均 BLOCKER）。最新 coverage_reason、top/derived/missing/extra TC、选中/拒绝路径、源与派生原 mtime 及完整 lint/suggested_fix 在本轮 `script-report.json` 的 `device_test_run.structured.derive_hint`，NEXT 指向该原报告；不要读不再逐轮改写的 canonical hint 作当前诊断。**正式派生计划登记 `explicit_skip_tc_ids` 本身即 BLOCKER**，skip 也不减除任何缺口。含烟测占位标记的派生文件无效；多目录并存按 `test-plan.hylyre.md` 的 mtime 选最新有效派生。TC/真实派生上下文变化会更新源基线，旧派生仍须晚于基线且通过当前静态与 native 验证；只刷新 hint 或改时间不能证明修好。
 
@@ -98,7 +100,7 @@
 ## Step 5.1 读取 harness 生成的测试报告
 
 1. harness 从同一权威 run 的 trace、timing、meta、视觉证据与 stability 生成完整 `test-report.md`，包含耗时、执行状态、缺陷、统计与逐轴结论；agent 不手工拼表或计算结论。
-2. agent 只读机器报告和 summary 的 blocker/gap；补充观察写 `testing/notes.md`，不改报告、trace 或机器统计来改变裁决。
+2. agent 只读机器报告和 summary 的 blocker/gap。拥有阶段 notes 写权时，补充观察写 `testing/notes.md`；只签发输入准备时，观察随本次交回说明。
 3. known `manual:<gap_class>` / inactive provider 的 `unsupported_gap` 留分母、不算 PASS，披露后可以完成普通开发；裸/未知 manual 与 active 无 producer 等 `invalid_test` 仍需修正。
 
 **报告重算**：run 已有 trace 时，可直接执行 `--report-reconcile-only --phase testing --feature <feature>`，无需 agent 预先写报告。harness 读取既有权威证据，重生成报告、重算 report/static checks、summary 与 quality axes；不调用 hvigor、hdc、Hylyre、设备、视觉采集或 executable lifecycle hook，也不改 trace 字节。

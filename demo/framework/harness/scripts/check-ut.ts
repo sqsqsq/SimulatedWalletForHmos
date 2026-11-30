@@ -75,6 +75,8 @@ import {
   type UtHostImpl,
 } from '../profile-host-loader';
 import { capturePhaseInvocationSnapshot } from './utils/phase-write-boundary';
+import { sha256File } from './utils/phase-evidence-manifest';
+import { isInsideProjectRoot } from './utils/project-relative-path';
 import { compareRelatedInputSnapshots, type ArtifactSnapshot } from './utils/goal-failure-classifier';
 import { resolveUtTemplateRef, type UtTemplateKey } from './utils/ut-template-paths';
 import { isUnitUtLayer, collectUnitScopeIds } from './utils/acceptance-layering';
@@ -2326,8 +2328,14 @@ export function loadUtCoverageTargets(ctx: CheckContext, host: UtHostImpl, goalR
   return { allUtFiles, partition, targetResolution };
 }
 
-function bindNativeUtInputs(ctx: CheckContext, host: UtHostImpl, selected: ReturnType<UtHostImpl['loadUtFiles']>): void {
+export function bindNativeUtInputs(ctx: CheckContext, host: UtHostImpl, selected: ReturnType<UtHostImpl['loadUtFiles']>): void {
   if (!ctx.bindNativeUtInputs) return;
+  const code = ctx.resolvedInputs?.values.code;
+  const framework = path.resolve(ctx.frameworkRoot);
+  const productFiles = (code?.state === 'resolved' ? code.binding.dependencies : code?.attempts.flatMap(attempt => attempt.dependencies) ?? [])
+    .filter(dep => dep.role === 'derive' && isInsideProjectRoot(ctx.projectRoot, dep.path)
+      && !(framework !== path.resolve(ctx.projectRoot) && isInsideProjectRoot(framework, dep.path)))
+    .map(dep => path.relative(ctx.projectRoot, dep.path).split(path.sep).join('/'));
   const read = (files: typeof selected): ArtifactSnapshot => {
     const resolveRoots = tryLoadUtSourceRootResolver(ctx.resolvedProfile.profileDir);
     const roots = resolveRoots?.(ctx.projectRoot, ctx.featureSpec.contracts?.modules ?? []);
@@ -2338,6 +2346,10 @@ function bindNativeUtInputs(ctx: CheckContext, host: UtHostImpl, selected: Retur
     // The profile's chosen files include their pre-compilation bytes. The same
     // source roots also cover helpers imported by the native build.
     return Object.fromEntries([
+      ...productFiles.map(file => {
+        const hash = sha256File(path.resolve(ctx.projectRoot, file));
+        return [file, { exists: hash !== null, contentHash: hash ?? '' }];
+      }),
       ...helpers.entries.map(entry => [entry.path, { exists: true, contentHash: entry.sha256 }]),
       ...files.map(file => [file.path, { exists: true, contentHash: createHash('sha256').update(file.content).digest('hex') }]),
     ]);
@@ -2349,7 +2361,8 @@ function bindNativeUtInputs(ctx: CheckContext, host: UtHostImpl, selected: Retur
     const after = read(host.loadUtFiles(ctx));
     const changed = (Object.keys(before).length > 0 || Object.keys(after).length > 0)
       && compareRelatedInputSnapshots(before, after) !== 'unchanged';
-    if (changed || entries.some(entry => before[entry.path] && before[entry.path].contentHash !== entry.sha256)) {
+    const published = new Map(entries.map(entry => [entry.path, entry.sha256]));
+    if (changed || Object.entries(before).some(([file, input]) => published.get(file) !== (input.exists ? input.contentHash : null))) {
       throw new Error('实际 UT 源码或选集在检查期间变化，需按当前输入重新执行');
     }
   } });

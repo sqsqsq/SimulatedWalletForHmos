@@ -96,10 +96,13 @@ function readCurrentStage(input: StandaloneInput, signed: Signed) {
     factsContext: entry.factsContext, resolvedInputs })) {
     throw new Error('本阶段的已签材料已变化；请重跑原阶段检查与签发。');
   }
-  const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ ...input, chain: [input.phase], resolvedInputs }));
+  const facts = readCurrentDispositionInput({ ...input, chain: [input.phase], resolvedInputs });
+  const disposition = resolveCurrentDisposition(facts);
   const problems = phaseCompletionProblems(disposition, [input.phase]);
   const qualification = { ...input, currentSubject: signed.request.subject_id, resolvedInputs,
     diagnosisRequired: verifierDiagnosisRequired(input.phase, summary),
+    testStrengthCheck: facts.phases.find(result => result.phase === input.phase)?.checks?.find(check =>
+      check.id === 'coding_existing_test_preserved' && !check.verification),
     findings: problems.filter(problem => (problem.source_phase ?? problem.phase) === input.phase
       && problem.action === 'verify' && problem.id.startsWith('open_finding:'))
       .map(problem => ({ id: problem.id.slice('open_finding:'.length), files: problem.files })) };

@@ -5,14 +5,18 @@ import { isDeepStrictEqual } from 'util';
 import * as YAML from 'yaml';
 
 import { loadFrameworkConfig } from '../../config';
-import { loadInstanceExtensions, loadInstanceExtensionSource, readExtensionTimings, validateExtensionManifestRoot } from '../../extension-loader';
+import {
+  EXTENSION_LOCAL_DIRECTORIES, isExtensionLocalPath, loadInstanceExtensions, readExtensionTimings,
+  resolveExtensionSkills, validateExtensionManifestRoot,
+} from '../../extension-loader';
 import { harnessRootFromLayout, inferRepoLayout } from '../../repo-layout';
 import {
-  extensionActivationPathWithin, extensionActivationPathsOverlap, isExtensionActivationOutput, removeDisabledExtensionOutputs,
+  extensionActivationPathWithin, extensionActivationPathsOverlap, removeDisabledExtensionOutputs,
   runExtensionActivation, undoExtensionActivation,
   validateExtensionActivationFiles, type ExtensionActivationContext, type ExtensionActivationPreview,
   type ExtensionActivationResult, type ExtensionActivationStep,
 } from './extension-activation';
+import { parseExtensionActivation } from './extension-activation-contract';
 import { extensionRequestsUsingAbility, extensionRequestsUsingResources, type InactiveExtensionRequest } from './extension-requests';
 import { releaseLock, tryAcquireLock } from './goal-run-lock';
 import { isInsideProjectRoot, validateProjectRelativePath } from './project-relative-path';
@@ -57,7 +61,6 @@ const MANIFEST = 'manifest.yaml';
 const UPGRADES = '.manifest-upgrades';
 const IGNORE_START = '# BEGIN AgentMaison extension management';
 const IGNORE_END = '# END AgentMaison extension management';
-const LOCAL_DIRECTORIES = new Set(['node_modules', '.npm-cache']);
 
 function mapping(value: unknown): Data {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Data : {};
@@ -198,7 +201,7 @@ export function maintainExtensionIgnore(
     rules.set(id, outputs);
   }
   const block = [
-    IGNORE_START, '/.manifest.lock*', '/' + UPGRADES + '/', ...[...LOCAL_DIRECTORIES].map(dir => '**/' + dir + '/'),
+    IGNORE_START, '/.manifest.lock*', '/' + UPGRADES + '/', ...EXTENSION_LOCAL_DIRECTORIES.map(dir => '**/' + dir + '/'),
     ...[...rules].sort(([a], [b]) => a.localeCompare(b)).flatMap(([id, paths]) =>
       ['# plugin: ' + id, ...[...paths].sort().map(output => '/' + id + '/' + output)]), IGNORE_END,
   ].join('\n');
@@ -244,7 +247,7 @@ function cleanupDeleted(projectRoot: string, bundle: ExtensionBundle, observe?: 
         for (const name of fs.readdirSync(root)) {
           const file = path.join(root, name);
           const inside = relativeExtensionPath(dir, file);
-          if ([...outputs].some(output => extensionActivationPathWithin(inside, output)) || LOCAL_DIRECTORIES.has(name)) continue;
+          if ([...outputs].some(output => extensionActivationPathWithin(inside, output)) || isExtensionLocalPath(inside, [])) continue;
           const stat = fs.lstatSync(file);
           if (stat.isDirectory()) visit(file);
           else throw new Error(`仍有非受管资料：${inside}`);
@@ -303,71 +306,127 @@ function readInstallFile(file: string): InstallFile | undefined {
   return { bytes, sha256: digest(bytes) };
 }
 
-function localPath(relative: string, steps: readonly ExtensionActivationStep[]): boolean {
-  return relative.split('/').some(part => LOCAL_DIRECTORIES.has(part))
-    || isExtensionActivationOutput(steps.filter(step => step.scope === 'local'), relative);
+function parseInstallManifest(manifest: InstallFile, manifestPath: string): Data {
+  let raw: unknown;
+  try {
+    raw = YAML.parse(manifest.bytes.toString('utf8'));
+  } catch (error) {
+    throw new Error(`来源清单不可用：${manifestPath}：${(error as Error).message}`);
+  }
+  const errors = validateExtensionManifestRoot(raw, manifestPath, 'plugin');
+  if (errors.length) throw new Error(`来源清单不可用：${manifestPath}：${errors.map(item => item.message).join('；')}`);
+  return raw as Data;
 }
 
-function sourceForInstall(options: ChangeOptions, root: string, before: ExtensionBundle): InstallSource {
+function assertInstallSkills(
+  manifestPath: string, id: string, raw: Data, steps: readonly ExtensionActivationStep[],
+  contains: (relative: string) => boolean, reinstallBare = false,
+): void {
+  const skills = mapping(raw.provides).skills;
+  const { errors } = resolveExtensionSkills(path.dirname(manifestPath), id, skills, steps, contains);
+  if (errors.length) {
+    const recovery = reinstallBare && Array.isArray(skills) ? '；旧数组裸 Skill 请先卸载再安装' : '';
+    throw new Error(`来源 Skill 声明不可用：${errors.map(issue => `${issue.path}：${issue.message}`).join('；')}${recovery}`);
+  }
+}
+
+function sourceForInstall(options: ChangeOptions, root: string, registrations: Data): InstallSource {
   if (!options.source) throw new Error('用法：install <本地目录> [插件ID]');
-  const { projectRoot, frameworkRoot } = options;
+  const { projectRoot } = options;
   const requested = path.resolve(projectRoot, options.source);
   if (!fs.lstatSync(requested, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error('install 来源必须是包含 manifest.yaml 或 SKILL.md 的本地普通目录');
   }
   const sourceRoot = fs.realpathSync(requested);
   if (sourceRoot === root || isInsideProjectRoot(sourceRoot, root)) throw new Error('安装来源不可包含宿主扩展根');
-  const manifest = readInstallFile(ordinaryFile(sourceRoot, MANIFEST));
-  let raw: Data;
-  let id: string;
-  let source: string;
-  let steps: ExtensionActivationStep[] = [];
-  if (manifest) {
-    const bundle = loadInstanceExtensionSource(sourceRoot, projectRoot, { frameworkRoot });
-    const plugin = Object.values(bundle.plugins)[0];
-    const invalidActivation = bundle.errors.find(issue => issue.code.startsWith('activation_'));
-    if (!bundle.manifestUsable || !plugin || invalidActivation) {
-      throw new Error(`来源清单不可用：${bundle.errors.map(item => item.message).join('；') || sourceRoot}`);
-    }
-    raw = manifestData(readManifest(sourceRoot));
-    id = plugin.id;
-    source = isInsideProjectRoot(projectRoot, sourceRoot) ? relativeExtensionPath(projectRoot, sourceRoot) : sourceRoot;
-    steps = bundle.activations[id] ?? [];
-  } else {
+  const sourceManifest = ordinaryFile(sourceRoot, MANIFEST);
+  let manifest = readInstallFile(sourceManifest);
+  const bare = !manifest;
+  let manifestPath = sourceManifest;
+  let bareId: string | undefined;
+  let retainedRoot: string | undefined;
+  let retainedFiles: Data = {};
+  if (!manifest) {
     const skill = readInstallFile(ordinaryFile(sourceRoot, 'SKILL.md'))?.bytes.toString('utf8') ?? '';
     const frontmatter = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(skill);
     const name = frontmatter && mapping(YAML.parse(frontmatter[1])).name;
     if (typeof name !== 'string' || !TOKEN.test(name) || !skill.slice(frontmatter?.[0].length).trim()) {
       throw new Error('裸 Skill 的 SKILL.md 须包含合法的 frontmatter name 和使用说明');
     }
-    id = name;
-    source = 'bare-skill:' + id;
-    const previous = own(before.plugins, id);
-    raw = previous?.source === source
-      ? manifestData(readManifest(previous.rootDir))
-      : { schema_version: '2.0', kind: 'plugin', name: id, version: '0.0.0', provides: { skills: [id] } };
-    steps = previous?.source === source ? before.activations[id] ?? [] : [];
+    bareId = name;
+    const previous = mapping(own(registrations, bareId));
+    if (previous.source === 'bare-skill:' + bareId) {
+      retainedRoot = ordinaryPath(root, bareId, '已安装裸 Skill');
+      retainedFiles = mapping(previous.files);
+      manifestPath = ordinaryFile(retainedRoot, MANIFEST);
+      manifest = readInstallFile(manifestPath);
+      if (!manifest) throw new Error(`已登记裸 Skill ${bareId} 缺少将保留的清单：${manifestPath}`);
+    } else {
+      const bytes = Buffer.from(YAML.stringify({
+        schema_version: '2.0', kind: 'plugin', name: bareId, version: '0.0.0',
+        provides: { skills: { [bareId]: `skills/${bareId}/SKILL.md` } },
+      }));
+      manifest = { bytes, sha256: digest(bytes) };
+    }
   }
+  const raw = parseInstallManifest(manifest, manifestPath);
+  const id = raw.name as string;
+  if (bareId !== undefined && id !== bareId) throw new Error(`已登记裸 Skill ${bareId} 的清单 name 不匹配：${manifestPath}`);
+  const source = bare ? 'bare-skill:' + id
+    : isInsideProjectRoot(projectRoot, sourceRoot) ? relativeExtensionPath(projectRoot, sourceRoot) : sourceRoot;
+  const steps = raw.activation === undefined ? [] : parseExtensionActivation(id, raw.activation);
   if (options.ability && options.ability !== id) throw new Error(`来源没有插件：${options.ability}`);
   const inPlace = sourceRoot === path.join(root, id);
   if (!inPlace && isInsideProjectRoot(root, sourceRoot)) throw new Error('安装来源位于其他插件或扩展管理目录');
-  if (inPlace && !manifest) throw new Error('原地插件须提供包清单');
-  const files = new Map<string, InstallFile>();
+  if (inPlace && bare) throw new Error('原地插件须提供包清单');
+  const files = new Map([[MANIFEST, manifest]]);
+  const unreadable = new Map<string, Error>();
   const scan = (directory: string): void => {
     const parent = directory ? ordinaryPath(sourceRoot, directory, '插件资源') : sourceRoot;
     for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
       const relative = path.posix.join(directory, entry.name);
-      const key = manifest ? relative : path.posix.join('skills', id, relative);
-      if (entry.name.toLowerCase() === '.git' || localPath(key, steps)) continue;
-      if (entry.isDirectory()) scan(relative);
-      else files.set(key, readInstallFile(ordinaryFile(sourceRoot, relative))!);
+      const key = bare ? path.posix.join('skills', id, relative) : relative;
+      const manifestEntry = (process.platform === 'win32' ? key.toLowerCase() : key) === MANIFEST;
+      if (entry.name.toLowerCase() === '.git' || !bare && manifestEntry || isExtensionLocalPath(key, steps)) continue;
+      try {
+        if (entry.isDirectory()) scan(relative);
+        else {
+          const file = readInstallFile(ordinaryFile(sourceRoot, relative));
+          if (file) files.set(key, file);
+        }
+      } catch (error) { unreadable.set(key, error as Error); }
     }
   };
   scan('');
-  if (!manifest) {
-    const bytes = Buffer.from(YAML.stringify(raw));
-    files.set(MANIFEST, { bytes, sha256: digest(bytes) });
-  } else {
+  const retainedMatches = retainedRoot && extensionFingerprintMatcher(retainedRoot);
+  const includedFile = (relative: string): boolean => {
+    const unreadableEntry = [...unreadable].find(([file]) => extensionActivationPathWithin(relative, file));
+    if (unreadableEntry) throw unreadableEntry[1];
+    return files.has(relative);
+  };
+  assertInstallSkills(manifestPath, id, raw, steps, relative => {
+    if (includedFile(relative)) return true;
+    if (!retainedRoot || !retainedMatches) return false;
+    const existing = readInstallFile(ordinaryFile(retainedRoot, relative));
+    const prior = own(retainedFiles, relative);
+    return Boolean(existing && (typeof prior !== 'string' || !retainedMatches(relative, existing.bytes, prior, existing.sha256)));
+  }, retainedRoot !== undefined);
+  if (unreadable.size) throw unreadable.values().next().value;
+  if (!bare) {
+    const previous = mapping(own(registrations, id));
+    const prior = own(mapping(previous.files), MANIFEST);
+    if (!inPlace && previous.source === source && typeof prior === 'string'
+      && extensionFingerprintMatcher(sourceRoot)(MANIFEST, manifest.bytes, prior, manifest.sha256)) {
+      const installedRoot = ordinaryPath(root, id, '已安装插件');
+      const installedPath = ordinaryFile(installedRoot, MANIFEST);
+      const installed = readInstallFile(installedPath);
+      if (installed && !extensionFingerprintMatcher(installedRoot)(MANIFEST, installed.bytes, prior, installed.sha256)) {
+        const retained = parseInstallManifest(installed, installedPath);
+        if (retained.name !== id) throw new Error(`已登记插件 ${id} 的清单 name 不匹配：${installedPath}`);
+        const retainedSteps = retained.activation === undefined ? [] : parseExtensionActivation(id, retained.activation);
+        assertInstallSkills(installedPath, id, retained, retainedSteps, includedFile);
+      }
+    }
     const sourceLocal = steps.filter(step => step.scope === 'local').flatMap(step => step.outputs);
     const tracked = extensionGitPaths(sourceRoot, ['ls-files', '-z', '--', '.']) ?? [];
     if (tracked.some(file => sourceLocal.some(output => extensionActivationPathWithin(file, output)))) {
@@ -378,6 +437,13 @@ function sourceForInstall(options: ChangeOptions, root: string, before: Extensio
   const defaults = Object.fromEntries(Object.entries(mapping(raw.bindings)).map(([key, value]) =>
     [key, mapping(value).enabled_by_default === true]));
   return { id, source, sourceRoot, version: String(raw.version), files, defaults, steps, inPlace };
+}
+
+export function preflightExtensionInstall(options: ChangeOptions): void {
+  const { root } = extensionLocation(options.projectRoot, options.frameworkRoot);
+  assertExtensionTargetProtocol(options.frameworkRoot);
+  assertExtensionHostWritable(root);
+  sourceForInstall(options, root, mapping(manifestData(readManifest(root)).plugins));
 }
 
 function stagedRoot(root: string, id: string): string {
@@ -586,6 +652,7 @@ interface ChangeOptions {
   observeWrite?: ObserveExtensionWrite;
   preview?: (notice: ExtensionActivationPreview) => void;
   closeEntries?: () => void;
+  reportDeletedCleanup?: (cleaned: ExtensionCleanupEntry[]) => void;
 }
 
 interface Replacement {
@@ -707,7 +774,10 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
     result.retained.push({ path: relativeExtensionPath(projectRoot, path.join(dir, file)), reason });
   }
 
-  const incoming = action === 'install' ? sourceForInstall(options, root, bundle) : undefined;
+  const incoming = action === 'install' ? sourceForInstall(options, root, registrations) : undefined;
+  if (incoming && options.reportDeletedCleanup && hasDeletedPluginCandidates(bundle)) {
+    options.reportDeletedCleanup(cleanupDeleted(projectRoot, bundle, observeWrite));
+  }
   const id = incoming?.id ?? options.ability;
   if (!id || !TOKEN.test(id)) throw new Error(`用法：${action} <插件ID>${action === 'uninstall' ? '' : ' [绑定ID]'}`);
   const registered = own(registrations, id);

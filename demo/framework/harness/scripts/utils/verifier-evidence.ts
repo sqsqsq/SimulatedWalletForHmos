@@ -89,6 +89,7 @@ interface VerifierItemReviewInput extends LoadVerifierEvidenceOptions {
   verifierSubjectCurrent?: boolean;
   templateText?: string;
   phaseIssues?: import('./repair-candidates').PhaseRepairIssues | null;
+  testStrengthCheck?: Parameters<typeof import('./repair-candidates').readTestStrengthVerification>[0]['check'];
   /** Current, still unresolved findings handed to this independent reviewer. */
   findings?: readonly { id: string; files?: readonly string[] }[];
 }
@@ -106,8 +107,14 @@ function verifierItemQuestions(input: VerifierItemReviewInput, applicableIds: re
       ? repairs.readPhaseRepairIssues(projectRoot, feature, phase, { frameworkRoot, runId, subjectId: input.currentSubject ?? null }) : input.phaseIssues;
   const requiresDiagnosis = design || input.diagnosisRequired;
   const diagnosisContext = (requiresDiagnosis || input.findings?.length) && report
-    ? repairs.buildCurrentVerifierDiagnosisContext({ ...input, subjectId: input.currentSubject ?? null, phaseIssues: issues }) : undefined;
+    ? repairs.buildCurrentVerifierDiagnosisContext({ ...input, subjectId: report.subject_id, phaseIssues: issues,
+      verifierSubjectCurrent: input.verifierSubjectCurrent ?? report.subject_id === input.currentSubject }) : undefined;
   const diagnostics = requiresDiagnosis && report ? repairs.findUnreadableDiagnosisChecks(phase, text, diagnosisContext) : [];
+  if (report && input.testStrengthCheck?.affected_files?.length) {
+    const judgment = repairs.readTestStrengthVerification({ check: input.testStrengthCheck, verifierReportText: text,
+      verifierSubjectCurrent: input.verifierSubjectCurrent !== false });
+    if (typeof judgment === 'string') diagnostics.push(`${input.testStrengthCheck.id}：${judgment}`);
+  }
   const acceptanceInput = input.resolvedInputs?.values.acceptance;
   const acceptance = acceptanceInput?.state === 'resolved' ? acceptanceInput.value as AcceptanceSpec : undefined;
   const unitCriteria = [...acceptance?.criteria ?? [], ...acceptance?.boundaries ?? [], ...acceptance?.performance ?? []];
@@ -257,7 +264,9 @@ function sameVerifierSummaryRow(expected: import('./repair-candidates').Verifier
   const original = readVerifierOriginalReference(expected.evidence);
   if (!original) return expected.evidence.replace(/\s+/g, ' ').trim() === actual.evidence.replace(/\s+/g, ' ').trim();
   const referenced = readVerifierOriginalReference(actual.evidence);
-  return referenced?.report === original.report && referenced.line === original.line;
+  if (referenced) return referenced.report === original.report && referenced.line === original.line;
+  // The signed scope already associates this unchanged row with the verified original.
+  return !!actual.evidence.trim() && !actual.evidence.includes('[原核验]');
 }
 
 function carriedVerifierDetails(input: VerifierItemReviewInput, evidence: VerifierEvidence,
@@ -267,17 +276,18 @@ function carriedVerifierDetails(input: VerifierItemReviewInput, evidence: Verifi
   const { projectRoot, feature, phase, frameworkRoot } = input;
   const details = new Map<string, Record<string, unknown>>();
   const issues = new Map<string, ReturnType<typeof repairs.parseIssueVerificationBlock>['entries'][number]>();
+  const originalRows = new Map<number, import('./repair-candidates').VerifierSummaryRow>();
   const missing: string[] = [];
-  if (!evidence.report_text.includes('[原核验](')) return { details, issues, missing };
+  if (!expected?.length && !evidence.report_text.includes('[原核验](')) return { details, issues, originalRows, missing };
   const rows = repairs.readVerifierSummaryRows(evidence.report_text) ?? [];
   const originals = new Map<string, LoadVerifierEvidenceResult>();
   const reports = resolveReportsDir(projectRoot, feature, phase, frameworkRoot);
   for (const row of rows) {
-    const link = readVerifierOriginalReference(row.evidence);
+    const issued = expected?.find(item => sameVerifierSummaryRow(item, row));
+    if (expected && !issued) continue;
+    const link = readVerifierOriginalReference(issued?.evidence ?? row.evidence);
     const priorId = link && /^verifier\.report\.([0-9a-f]{64})\.md$/.exec(path.posix.basename(link.report))?.[1];
     if (!link || !priorId || priorId === evidence.subject_id) continue;
-    const issued = expected?.some(item => sameVerifierSummaryRow(item, row));
-    if (expected && !issued) continue;
     if (!originals.has(priorId)) originals.set(priorId, loadVerifierEvidenceForSubject(projectRoot, feature, phase, priorId, { frameworkRoot }));
     const previous = originals.get(priorId)!;
     if (!previous.ok || previous.evidence.md_path_rel !== link.report) {
@@ -291,6 +301,7 @@ function carriedVerifierDetails(input: VerifierItemReviewInput, evidence: Verifi
       continue;
     }
     if (!issued && !carriedVerifierMaterialApplies(input, reports, priorId, original, evidence.subject_id, rows, row.id)) continue;
+    if (issued) originalRows.set(row.line, { ...row, evidence: `${sourceRow.evidence} ${link.marker}` });
     for (const detail of repairs.verifierSemanticChecks(original, phase, feature)) {
       if (detail.id === row.id && detail.status !== 'PASS') details.set(row.id, detail);
     }
@@ -301,7 +312,7 @@ function carriedVerifierDetails(input: VerifierItemReviewInput, evidence: Verifi
       if (referenced && repairs.uniqueIssueVerification(entries, entry.issue)) issues.set(entry.issue, entry);
     }
   }
-  return { details, issues, missing };
+  return { details, issues, originalRows, missing };
 }
 
 function carriedVerifierMaterialApplies(input: VerifierItemReviewInput, reports: string, priorId: string, priorText: string,
@@ -320,8 +331,7 @@ function carriedVerifierMaterialApplies(input: VerifierItemReviewInput, reports:
 
 /** Reuse readable original non-PASS details without making a new reply reproduce them verbatim. */
 export function verdictReportTextWithOriginals(input: VerifierItemReviewInput, evidence: VerifierEvidence): string {
-  if (!evidence.report_text.includes('[原核验](')) return evidence.report_text;
-  const scope = readIssuedVerifierItemScope(input, evidence);
+  const scope = readIssuedVerifierItemScope({ ...input, currentSubject: evidence.subject_id }, evidence);
   return withCarriedVerifierDetails(input, evidence, carriedVerifierDetails(input, evidence, scope?.reusedRows));
 }
 
@@ -329,6 +339,13 @@ function withCarriedVerifierDetails(input: VerifierItemReviewInput, evidence: Ve
   carried: ReturnType<typeof carriedVerifierDetails>): string {
   const repairs = require('./repair-candidates') as typeof import('./repair-candidates');
   let text = evidence.report_text;
+  if (carried.originalRows.size) {
+    const lines = text.split(/\r?\n/);
+    for (const [line, row] of carried.originalRows) {
+      lines[line - 1] = `| ${row.id} | ${row.status} | ${row.severity} | ${row.evidence.replace(/\|/g, '&#124;')} |`;
+    }
+    text = lines.join('\n');
+  }
   if (carried.details.size) {
     const declared = new Set(repairs.verifierSemanticChecks(text, input.phase, input.feature).map(item => item.id));
     const missing = [...carried.details].filter(([id]) => !declared.has(id)).map(([, item]) => item);

@@ -40,11 +40,10 @@ cd <repo-root> && node framework/harness/scripts/render-agents-md.mjs \
 ```
 
 使用 `--all-materialized-adapters` 时只读项目级 `materialized_adapters[]`，为所有 adapter 刷新桥接；
-不读取个人 `agent_adapter`。入口只物化启用且已登记插件的 `provides.skills[]`。与内置 slash/跳板
+不读取个人 `agent_adapter`。入口只物化启用且已登记插件的 `provides.skills` 路径映射。与内置 slash/跳板
 同名时用 **`ext-` 前缀** + stderr 告警。
 
-生成 bridge 带 ownership 标记：规范字节可覆盖/清理，标记件漂移只报告不动，无标记文件不接管。
-旧版无 ownership bridge 与普通用户文件同样保持 unowned/untouched；不会自动接管或纳入后续 orphan cleanup。
+生成的桥带受管标记。内容未变的受管入口可刷新或清理。当前冲突文件默认保留，按 [Extension 接入协议](extension-protocol-v1.md#按文件处理同名入口) 授权后可用 `materialize --overwrite <项目相对路径>` 逐路径替换。至少核对一份无标记、一份旧标记和一份正文已改的入口，核对同批手写内容、非当前目标和不安全目标的保留结果。
 
 ## 4. 时点消费、跨 clone 准备和 M7
 
