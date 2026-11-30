@@ -208,10 +208,31 @@ def _review_inputs(feature_root: Path) -> list[dict]:
                         "从这次取材重新取回该批或恢复回执后再报输入")
 
     out: list[dict] = []
-    claimed: set[str] = set()
+    # 归集所有有效批次（含当前批次）各自明示登记且落在该批次目录内的系统原件路径；不采信总回执未核落点，防止坏总回执把系统原件漏进本地或冒占独立本地件
+    registered: set[str] = set()
+    for batch_dir, payload in batches.items():
+        b_rel = batch_dir.relative_to(feature_root).as_posix()
+        b_real = batch_dir.resolve()
+        for b_item in payload.get("items") or []:
+            if not isinstance(b_item, dict):
+                continue
+            b_saved = b_item.get("saved")
+            if not isinstance(b_saved, str):
+                continue
+            b_norm = b_saved.strip().replace("\\", "/")
+            if not b_norm or ".." in b_norm.split("/") or not b_norm.startswith(f"{b_rel}/"):
+                continue
+            try:
+                if (feature_root / Path(*b_norm.split("/"))).resolve().is_relative_to(b_real):
+                    registered.add(b_norm)
+            except OSError:
+                continue
+
     for item in _review_expected(receipt):
         name = str(item.get("name") or "")
-        saved = str(item.get("saved") or "").strip()
+        raw_saved = item.get("saved")
+        saved_bad = raw_saved is not None and not isinstance(raw_saved, str)
+        saved = raw_saved.strip() if isinstance(raw_saved, str) else ""
         status = str(item.get("status") or "fetched")
         batch = current_rel or ("/".join(saved.split("/")[:3]) if saved.startswith(f"{'/'.join(REVIEW_INBOX)}/") else None)
         entry = {"path": saved or None, "sha256": None, "origin": item.get("origin"), "system_item": name,
@@ -221,6 +242,8 @@ def _review_inputs(feature_root: Path) -> list[dict]:
             entry["note"] = item.get("note")
         elif status == "absent":
             entry["note"] = item.get("note") or "系统上现在没有这一份"
+        elif saved_bad:
+            entry.update(status="unreadable", note="总回执的 saved 不是合法字符串：从这次取材批次重新取回或核实")
         elif not saved:
             entry.update(status="missing", note="总回执说已取得，却没记原件落点：从这次取材批次重新取回或核实")
         elif current is None:
@@ -281,23 +304,12 @@ def _review_inputs(feature_root: Path) -> list[dict]:
                                   ("review_credential", cred), ("credential_status", "verified" if cred else "unprovided_by_producer"),
                                   ("base_sha256", item_bsha or mate_bsha), ("base_path", item_bp or mate_bp),
                                   ("base_source", item_bs or mate_bs)) if k in ("sha256", "credential_status") or v})
-                claimed.add(saved)
-        if saved:
-            claimed.add(saved)
         out.append(entry)
 
-    # 历史批次登记的路径不当成本地新输入；损坏的历史回执只单列它的文件，不把归属推给本地
-    registered: set[str] = set()
-    for batch, payload in batches.items():
-        if current is not None and batch == current:
-            continue
-        for item in payload.get("items") or []:
-            if isinstance(item, dict) and str(item.get("saved") or ""):
-                registered.add(str(item["saved"]))
     if base.is_dir():
         for path in sorted(p for p in base.rglob("*") if p.is_file() and p.name != ".receipt.json"):
             rel = path.relative_to(feature_root).as_posix()
-            if rel in claimed or rel in registered:
+            if rel in registered:
                 continue
             owner = next((b for b in broken if path.is_relative_to(b)), None)
             if owner is not None:

@@ -3,8 +3,8 @@
  *
  * restoreOne(reqNo, mcpToken) → { restored: true, verified: true, backupPath }
  *   恢复准备写在取材回执 `AR/story-src/fetched.json` 的 `restore`：
- *   `{prepared_at, name, local, digest, external, action}`——目标备份（需求目录相对路径）与它的摘要、准备时远端正文的摘要、
- *   这次是只读回（`skip`）还是要写（`write` / `authorized`）。没有准备项、备份字节对不上，或远端正文在准备之后又变了，
+ *   `{prepared_at, name, local, digest, sha256, external, action}`——目标备份（需求目录相对路径）及其短/完整 SHA-256 摘要、准备时远端正文的摘要、
+ *   这次是只读回（`skip`）还是要写（`write` / `authorized`）。没有准备项、缺合法完整 `sha256`、备份字节对不上，或远端正文在准备之后又变了，
  *   一个字都不写。要写时只动正文，不动附件、不再备份；写后读回，读回等于目标才算恢复，
  *   不等或读不回记 failed 与原错误（远端可能已被写过，恢复未确认）。读回结果写进回执正文项的 status / digest / checkedAt。
  *   本地业务文件不动。
@@ -18,6 +18,12 @@ const { featureDir } = require('./dirs');
 
 const RECEIPT = path.join('AR', 'story-src', 'fetched.json');
 const digest = text => `sha256:${crypto.createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
+
+function normSha64(value) {
+  if (typeof value !== 'string') return '';
+  const m = /^(?:sha256:)?([0-9a-fA-F]{64})$/.exec(value.trim());
+  return m ? m[1].toLowerCase() : '';
+}
 
 function log(msg) {
   console.error(`[restore.js] ${msg}`);
@@ -36,17 +42,20 @@ async function restoreOne(reqNo, mcpToken) {
   if (!plan?.local || !plan.digest || !['skip', 'write', 'authorized'].includes(plan.action)) {
     throw new Error('取材回执里没有可执行的恢复准备（restore）：先 fetch 再做恢复准备，它定下恢复哪一版、远端现在是哪一版');
   }
+  const wantFull = normSha64(plan.sha256);
+  if (!wantFull) {
+    throw new Error('恢复准备缺少合法完整摘要（restore.sha256 须为裸 64 位十六进制或单个 sha256: 前缀）：一个字都没写；重新做恢复准备');
+  }
   const file = path.join(root, ...String(plan.local).split('/'));
   if (!fs.existsSync(file)) throw new Error(`恢复目标 ${plan.local} 不在：没有那次覆盖前的备份就不能恢复`);
-  const content = fs.readFileSync(file, 'utf-8');
-  if (digest(content) !== plan.digest) {
+  const rawBuf = fs.readFileSync(file);
+  const full = crypto.createHash('sha256').update(rawBuf).digest('hex');
+  const content = rawBuf.toString('utf-8');
+  if (`sha256:${full.slice(0, 16)}` !== plan.digest) {
     throw new Error(`恢复目标 ${plan.local} 的字节与准备时记的 ${plan.digest} 不同：一个字都没写；重新做恢复准备`);
   }
-  if (plan.sha256) {
-    const full = crypto.createHash('sha256').update(content, 'utf-8').digest('hex');
-    if (full !== String(plan.sha256).replace(/^sha256:/, '').toLowerCase()) {
-      throw new Error(`恢复目标 ${plan.local} 的完整摘要与准备时记的 ${plan.sha256} 不同：一个字都没写；重新做恢复准备`);
-    }
+  if (full !== wantFull) {
+    throw new Error(`恢复目标 ${plan.local} 的完整摘要与准备时记的 ${plan.sha256} 不同：一个字都没写；重新做恢复准备`);
   }
   const current = await callMcp(REQUIREMENT_URL, 'getBody', { reqNo, name: 'design.md' }, mcpToken);
   const now = current === null ? null : digest(current);

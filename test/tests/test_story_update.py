@@ -5366,3 +5366,285 @@ class S29ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
             # 同批合法 H2 保持可处理
             self.assertEqual("fetched", h2_e["status"], f"{label}: 同批合法 H2 必须保持可处理：{h2_e}")
             self.assertEqual(h2_sha, h2_e["sha256"])
+
+
+class S32ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
+    """S32（03 批第六次独立评审 R1–R2 定向返修）全链验证：
+    R1 真实 restore.js 强制写前合法完整 64 位 sha256（缺/空/非串/截短/双前缀/错摘要/换备份/远端已变均零写入）+ 读回不等 + skip 零写 + 正常恢复与下轮底稿；
+    R2 总回执 saved 破损（false/空/错路径/冒指独立本地件）均不让系统原件降级成 local 替身、不抢占独立本地件、不阻断同批合法兄弟件，并核重复拉取无变化与实质变化开轮。
+    """
+
+    def test_s32_r1_restore_js_requires_valid_full_sha256_before_any_remote_write(self) -> None:
+        from flow import publish, update
+        sys_feat = "AR32001"
+        sys_root = self.root / "doc" / "features" / sys_feat
+        sys_src = sys_root / "AR" / "story-src"
+        sys_src.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self.feature_root / "AR" / "story.md", sys_root / "AR" / "story.md")
+        shutil.copy2(self.src / "story-flow.json", sys_src / "story-flow.json")
+        story_bytes = (sys_root / "AR" / "story.md").read_bytes()
+        story_short = f"sha256:{hashlib.sha256(story_bytes).hexdigest()[:16]}"
+
+        remote_orig = "# S32 覆盖前远端原正文\n\n原版内容。\n"
+        remote_orig_bytes = remote_orig.encode("utf-8")
+        remote_orig_sha = hashlib.sha256(remote_orig_bytes).hexdigest()
+        remote_orig_short = f"sha256:{remote_orig_sha[:16]}"
+
+        fetched_path = sys_src / "fetched.json"
+        fetched_path.write_text(json.dumps({
+            "fetchedAt": "2099-01-01T00:00:00Z",
+            "delivery": {
+                "prepared_at": "2099-01-01T00:00:01Z",
+                "items": [{"name": "AR-design.md", "local": "AR/story.md", "digest": story_short}],
+            },
+            "items": [{
+                "name": "AR-design.md", "label": "正文", "ticket": sys_feat,
+                "status": "fetched", "digest": remote_orig_short, "checkedAt": "2099-01-01T00:00:00Z",
+            }],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        adapter_src = REPO_ROOT / "demo" / "doc" / "extensions" / "adapters" / "scripts"
+        with tempfile.TemporaryDirectory(prefix="s32-restore-js-") as atd:
+            ad = Path(atd)
+            for fn in ("archive.js", "restore.js", "dirs.js"):
+                shutil.copy2(adapter_src / fn, ad / fn)
+            state_file = ad / "remote-state.json"
+            state_file.write_text(json.dumps({"body": remote_orig, "puts": 0, "corrupt_readback": False}, ensure_ascii=False), encoding="utf-8")
+            (ad / "mcp.js").write_text(
+                "const fs = require('node:fs');\n"
+                f"const STATE = {json.dumps(str(state_file))};\n"
+                "module.exports = {\n"
+                "  REQUIREMENT_URL: 'mock://req', ATTACHMENT_URL: 'mock://att',\n"
+                "  async callMcp(_u, op, p) {\n"
+                "    const st = JSON.parse(fs.readFileSync(STATE, 'utf8'));\n"
+                "    if (op === 'getBody') return (st.corrupt_readback && st.puts >= 2) ? (st.body + '\\nCORRUPT') : st.body;\n"
+                "    if (op === 'putBody') { st.body = p.content; st.puts += 1; fs.writeFileSync(STATE, JSON.stringify(st)); return { ok: true }; }\n"
+                "    return null;\n"
+                "  },\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            (self.root / "framework.config.json").write_text(
+                json.dumps({"paths": {"features_dir": "doc/features", "extension_dir": "doc/extensions"}}),
+                encoding="utf-8",
+            )
+            node_exe = shutil.which("node")
+            self.assertIsNotNone(node_exe)
+
+            def _run_restore() -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [node_exe, "-e",
+                     f"const {{ restoreOne }} = require({json.dumps(str(ad / 'restore.js'))}); "
+                     f"restoreOne({json.dumps(sys_feat)}, 'tok').then(r => console.log(JSON.stringify(r)));",
+                     "--", "--project-root", str(self.root)],
+                    cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+                )
+
+            # 1) 真实 archive.js 覆盖并生成 body_write.backup_sha256 + 公开 cmd_restored(prepare=True)
+            arc = subprocess.run(
+                [node_exe, "-e",
+                 f"const {{ archiveOne }} = require({json.dumps(str(ad / 'archive.js'))}); "
+                 f"archiveOne({json.dumps(sys_feat)}, 'tok').then(r => console.log(JSON.stringify(r)));",
+                 "--", "--project-root", str(self.root)],
+                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            )
+            self.assertEqual(0, arc.returncode, arc.stdout + arc.stderr)
+            rec = publish.publication_record(sys_root, None, None)
+            c = json.loads((sys_src / "story-flow.json").read_text(encoding="utf-8"))
+            c["archived"] = rec
+            (sys_src / "story-flow.json").write_text(json.dumps(c, ensure_ascii=False, indent=2), encoding="utf-8")
+            r_now = json.loads(fetched_path.read_text(encoding="utf-8"))
+            r_now["items"][0].update(status="same", digest=story_short, checkedAt="2099-02-01T00:00:00Z")
+            fetched_path.write_text(json.dumps(r_now, ensure_ascii=False, indent=2), encoding="utf-8")
+            prep = publish.cmd_restored(sys_root, prepare=True)
+            self.assertTrue(prep["restorable"], prep)
+            valid_receipt = json.loads(fetched_path.read_text(encoding="utf-8"))
+            backup_rel = valid_receipt["restore"]["local"]
+            backup_file = sys_root / Path(*backup_rel.split("/"))
+            self.assertEqual(1, json.loads(state_file.read_text(encoding="utf-8"))["puts"])
+
+            # 2) 单点污染 restore.sha256（缺字段/空/非字符串/截短/双前缀/合法但不同全摘要）→ 每次必须非零且 putBody 零新增！
+            bad_plans = [
+                ("missing_sha256", lambda r: r["restore"].pop("sha256", None)),
+                ("empty_sha256", lambda r: r["restore"].__setitem__("sha256", "   ")),
+                ("non_str_sha256", lambda r: r["restore"].__setitem__("sha256", 123456)),
+                ("short_sha256", lambda r: r["restore"].__setitem__("sha256", remote_orig_short)),
+                ("dup_prefix_sha256", lambda r: r["restore"].__setitem__("sha256", f"sha256:sha256:{remote_orig_sha}")),
+                ("wrong_full_sha256", lambda r: r["restore"].__setitem__("sha256", "b" * 64)),
+            ]
+            for label, mutate in bad_plans:
+                r_bad = json.loads(json.dumps(valid_receipt))
+                mutate(r_bad)
+                fetched_path.write_text(json.dumps(r_bad, ensure_ascii=False, indent=2), encoding="utf-8")
+                proc = _run_restore()
+                self.assertNotEqual(0, proc.returncode, f"{label} 必须失败")
+                st_after = json.loads(state_file.read_text(encoding="utf-8"))
+                self.assertEqual(1, st_after["puts"], f"{label} 绝不得调用 putBody")
+                self.assertEqual(story_bytes.decode("utf-8"), st_after["body"])
+
+            # 远端准备后被改过 → 零写入
+            fetched_path.write_text(json.dumps(valid_receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+            st_chg = json.loads(state_file.read_text(encoding="utf-8"))
+            st_chg["body"] = "# 准备后远端被人改过\n"
+            state_file.write_text(json.dumps(st_chg, ensure_ascii=False), encoding="utf-8")
+            self.assertNotEqual(0, _run_restore().returncode)
+            self.assertEqual(1, json.loads(state_file.read_text(encoding="utf-8"))["puts"])
+
+            # 写后读回不一致 → 非零、记录 failed、保持实际写次数 (+1)
+            state_file.write_text(json.dumps({"body": story_bytes.decode("utf-8"), "puts": 1, "corrupt_readback": True}, ensure_ascii=False), encoding="utf-8")
+            self.assertNotEqual(0, _run_restore().returncode)
+            self.assertEqual(2, json.loads(state_file.read_text(encoding="utf-8"))["puts"])
+            self.assertEqual("failed", json.loads(fetched_path.read_text(encoding="utf-8"))["items"][0]["status"])
+
+            # 3) 正向恢复（带 sha256: 前缀 + 大写十六进制 + 首尾空白，核 _norm_sha64 同口径）→ 写 1 次、读回匹配、登记保全、下轮共同底稿命中
+            state_file.write_text(json.dumps({"body": story_bytes.decode("utf-8"), "puts": 1, "corrupt_readback": False}, ensure_ascii=False), encoding="utf-8")
+            r_upper = json.loads(json.dumps(valid_receipt))
+            r_upper["restore"]["sha256"] = f"  sha256:{remote_orig_sha.upper()}  "
+            fetched_path.write_text(json.dumps(r_upper, ensure_ascii=False, indent=2), encoding="utf-8")
+            ok_proc = _run_restore()
+            self.assertEqual(0, ok_proc.returncode, ok_proc.stdout + ok_proc.stderr)
+            st_ok = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(2, st_ok["puts"])
+            self.assertEqual(remote_orig, st_ok["body"])
+            reg_ok = publish.cmd_restored(sys_root, prepare=False)
+            self.assertEqual(remote_orig_short, reg_ok["external"])
+            c_after = json.loads((sys_src / "story-flow.json").read_text(encoding="utf-8"))
+            self.assertEqual(remote_orig_sha, c_after["archived"]["body_backup_sha256"])
+            base_ok = update._resolve_base(sys_root, c_after, "AR-design.md", remote_orig_sha, backup_rel, "test")
+            self.assertIsNotNone(base_ok)
+
+            # 4) 远端已是原件（skip）→ 零新增 putBody、读回成功
+            r_skip = json.loads(json.dumps(valid_receipt))
+            r_skip["restore"]["action"] = "skip"
+            r_skip["restore"]["external"] = remote_orig_short
+            fetched_path.write_text(json.dumps(r_skip, ensure_ascii=False, indent=2), encoding="utf-8")
+            skip_proc = _run_restore()
+            self.assertEqual(0, skip_proc.returncode, skip_proc.stdout + skip_proc.stderr)
+            self.assertEqual(2, json.loads(state_file.read_text(encoding="utf-8"))["puts"], "skip 分支不得新增写入")
+
+    def test_s32_r2_corrupt_summary_saved_never_creates_local_standin_or_steals_genuine_local(self) -> None:
+        from flow import update
+        story_bytes = (self.feature_root / "AR" / "story.md").read_bytes()
+        story_sha = hashlib.sha256(story_bytes).hexdigest()
+        inbox_root = update.review_inbox(self.feature_root)
+        inbox_rel = inbox_root.relative_to(self.feature_root).as_posix()
+        batch_rel = f"{inbox_rel}/fetch-s32-b1"
+        batch_dir = self.feature_root / Path(*batch_rel.split("/"))
+        batch_dir.mkdir(parents=True, exist_ok=True)
+
+        h1_rel = f"{batch_rel}/review-feedback.md"
+        h2_rel = f"{batch_rel}/design-review.md"
+        local_rel = f"{inbox_rel}/independent-local-note.md"
+        h1_bytes = "# 评审回稿 review-feedback\n\n第 1 条系统意见。\n".encode("utf-8")
+        h2_bytes = "# 评审附件 design-review\n\n合法兄弟意见。\n".encode("utf-8")
+        local_bytes = "# 独立本地评审意见\n\n人工新增本地说明。\n".encode("utf-8")
+        (self.feature_root / Path(*h1_rel.split("/"))).write_bytes(h1_bytes)
+        (self.feature_root / Path(*h2_rel.split("/"))).write_bytes(h2_bytes)
+        (self.feature_root / Path(*local_rel.split("/"))).write_bytes(local_bytes)
+        h1_sha = hashlib.sha256(h1_bytes).hexdigest()
+        h2_sha = hashlib.sha256(h2_bytes).hexdigest()
+        local_sha = hashlib.sha256(local_bytes).hexdigest()
+
+        base_h1 = {
+            "name": "review-feedback.md", "saved": h1_rel, "origin": "sys/review-feedback.md", "status": "fetched",
+            "sha256": f"sha256:{h1_sha}", "return_id": "RET-S32-H1",
+            "base_sha256": f"sha256:{story_sha}", "base_path": "AR/story.md", "base_source": "published",
+        }
+        base_h2 = {
+            "name": "design-review.md", "saved": h2_rel, "origin": "sys/design-review.md", "status": "fetched",
+            "sha256": f"sha256:{h2_sha}", "return_id": "RET-S32-H2",
+            "base_sha256": f"sha256:{story_sha}", "base_path": "AR/story.md", "base_source": "published",
+        }
+        (batch_dir / ".receipt.json").write_text(
+            json.dumps({"batch": batch_rel, "fetchedAt": "2099-01-01T00:00:00Z", "items": [base_h1, base_h2]}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        # 1) 四种总回执 saved 破损：false / 空串 / 错误路径 / 错指独立本地件 → 全结果集与身份均无 H1 的 local 替身，且不抢占独立本地件！
+        for label, bad_saved in (
+            ("saved_false", False),
+            ("saved_empty", ""),
+            ("saved_wrong_str", f"{batch_rel}/nonexistent.md"),
+            ("saved_points_to_local_note", local_rel),
+        ):
+            s_h1 = {**base_h1, "saved": bad_saved}
+            (self.src / "fetched.json").write_text(json.dumps({
+                "fetchedAt": "2099-01-01T00:00:00Z",
+                "review_out": batch_rel,
+                "items": [s_h1, dict(base_h2)],
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            entries = update._review_inputs(self.feature_root)
+            ids = [update._review_identity(e) for e in entries]
+            # 绝不能出现 H1 字节或 H1 路径的 local 身份
+            local_entries = [e for e in entries if e.get("status") == "local"]
+            self.assertFalse(any(e.get("path") == h1_rel or e.get("sha256") == h1_sha for e in local_entries),
+                             f"{label}: H1 绝不能以 local 替身混入：{entries}")
+            self.assertFalse(any(t[0] == "local" and (t[1] == h1_rel or t[2] == h1_sha) for t in ids),
+                             f"{label}: _review_identity 不得出现 H1 本地身份：{ids}")
+            # H1 仍列系统缺口（missing/unreadable），原件字节保全
+            h1_sys = next(e for e in entries if e.get("system_item") == "review-feedback.md")
+            self.assertIn(h1_sys["status"], ("missing", "unreadable"), h1_sys)
+            self.assertIsNone(h1_sys.get("sha256"))
+            self.assertEqual(h1_bytes, (self.feature_root / Path(*h1_rel.split("/"))).read_bytes())
+            # 合法兄弟 H2 保持 fetched，独立本地件保持 local（即便总回执错指它！）
+            h2_sys = next(e for e in entries if e.get("system_item") == "design-review.md")
+            self.assertEqual("fetched", h2_sys["status"])
+            self.assertEqual(h2_sha, h2_sys["sha256"])
+            self.assertTrue(any(e.get("path") == local_rel and e.get("sha256") == local_sha for e in local_entries),
+                            f"{label}: 独立本地件不得被坏总回执吞掉：{local_entries}")
+
+            # 走公开 update inputs + prepare，核 before 快照不含 H1、含 H2 与独立本地件
+            inp_out = self.flow("update", "--action", "inputs")
+            self.assertEqual("inputs", inp_out["stage"])
+            rev_in = inp_out.get("review_inputs") or []
+            self.assertFalse(any(e.get("status") == "local" and e.get("path") == h1_rel for e in rev_in))
+
+        # 2) 恢复双回执后：开轮收口 → H1 只以系统身份承接；相同 H1 重复拉取至新批次无新输入（无变化分支）；追加实质材料变化后产生新审查对象
+        (self.feature_root / Path(*local_rel.split("/"))).unlink()
+        (self.src / "fetched.json").write_text(json.dumps({
+            "fetchedAt": "2099-01-01T00:00:00Z",
+            "review_out": batch_rel,
+            "items": [dict(base_h1), dict(base_h2)],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.assertEqual("inputs", self.flow("update", "--action", "inputs")["stage"])
+        write_gaps(self.src)
+        self.assertEqual("accepted", answer(self.flow, "material_scope", "2")["outcome"])
+        prep1 = self.flow("update", "--action", "prepare", "--result", "documents")
+        rid1 = prep1["update"]
+        rec1 = json.loads((self.updates / rid1 / "record.json").read_text(encoding="utf-8"))
+        rec1_entries = rec1.get("review_inputs") or []
+        self.assertTrue(any(e.get("system_item") == "review-feedback.md" and e.get("sha256") == h1_sha for e in rec1_entries))
+        self.assertFalse(any(e.get("status") == "local" and e.get("sha256") == h1_sha for e in rec1_entries))
+        (self.updates / rid1 / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertTrue(self.register().get("success"))
+        closed1 = self.flow("update", "--action", "close")
+        self.assertEqual("closed", closed1.get("status"), closed1)
+
+        # 同一 H1/H2 重复拉取进第二批次 → 无新输入
+        batch2_rel = f"{inbox_rel}/fetch-s32-b2"
+        batch2_dir = self.feature_root / Path(*batch2_rel.split("/"))
+        batch2_dir.mkdir(parents=True, exist_ok=True)
+        h1_b2 = f"{batch2_rel}/review-feedback.md"
+        h2_b2 = f"{batch2_rel}/design-review.md"
+        (self.feature_root / Path(*h1_b2.split("/"))).write_bytes(h1_bytes)
+        (self.feature_root / Path(*h2_b2.split("/"))).write_bytes(h2_bytes)
+        b2_items = [{**base_h1, "saved": h1_b2}, {**base_h2, "saved": h2_b2}]
+        (batch2_dir / ".receipt.json").write_text(
+            json.dumps({"batch": batch2_rel, "fetchedAt": "2099-01-02T00:00:00Z", "items": b2_items}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (self.src / "fetched.json").write_text(json.dumps({
+            "fetchedAt": "2099-01-02T00:00:00Z",
+            "review_out": batch2_rel,
+            "items": b2_items,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        dup_inp = self.flow("update", "--action", "inputs")
+        self.assertFalse(dup_inp.get("new_review_inputs"), f"同字节同凭据重复拉取不应产生新评审输入：{dup_inp}")
+
+        # 保留同一 H1，追加独立实质材料变化 → 产生新输入并开出新一轮审查对象
+        import_into(self.root, self.feature_root, {"SR/新增业务约束.md": ("# 新增实质约束\n\n本轮业务上限变更。\n".encode("utf-8"), "SR")})
+        mat_inp = self.flow("update", "--action", "inputs")
+        self.assertEqual("inputs", mat_inp["stage"])
+        self.assertTrue(mat_inp.get("materials_changed") or mat_inp.get("changes"), mat_inp)
+
