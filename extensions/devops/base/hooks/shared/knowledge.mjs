@@ -371,17 +371,67 @@ function knowledgeFiles(projectRoot) {
   return knowledgeRegistrations(projectRoot).map(r => r.file);
 }
 
+/** 2.0 私有业务知识清单相对扩展根的路径（`devops/knowledge/manifest.yaml`）。 */
+export const BIZ_KNOWLEDGE_MANIFEST = 'devops/knowledge/manifest.yaml';
+
+function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
+  const raw = readTextOrNull(manifestPath);
+  if (raw === null) {
+    fail(`${relDisplay(projectRoot, manifestPath)}：读不到业务知识清单——请先运行 story adapt 建立或迁移业务知识清单`);
+  }
+  let doc;
+  try { doc = parseYaml(raw); } catch (e) {
+    fail(`${relDisplay(projectRoot, manifestPath)}：业务知识清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`);
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !Array.isArray(doc.entries)) {
+    fail(`${relDisplay(projectRoot, manifestPath)} 须为对象且含 entries 列表（每项 {path, enabled}）`);
+  }
+  const knowRoot = path.join(root, 'devops', 'knowledge');
+  const seen = new Set();
+  const out = [];
+  for (const [idx, item] of doc.entries.entries()) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.path !== 'string' || typeof item.enabled !== 'boolean') {
+      fail(`${relDisplay(projectRoot, manifestPath)} 第 ${idx + 1} 项须为 {path: string, enabled: boolean}`);
+    }
+    const norm = item.path.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!norm || norm.startsWith('/') || /^[A-Za-z]:/.test(norm) || norm.split('/').includes('..') || !norm.endsWith('.md') || norm === 'manifest.yaml') {
+      fail(`${relDisplay(projectRoot, manifestPath)} 第 ${idx + 1} 项路径非法「${item.path}」——须为 devops/knowledge/ 下的普通 Markdown 相对路径`);
+    }
+    const key = norm.toLowerCase();
+    if (seen.has(key)) fail(`${relDisplay(projectRoot, manifestPath)} 重复登记路径「${norm}」`);
+    seen.add(key);
+    if (!item.enabled) continue;
+    const abs = path.join(knowRoot, ...norm.split('/'));
+    if (fs.existsSync(abs)) {
+      const st = fs.lstatSync(abs);
+      if (st.isSymbolicLink() || !st.isFile()) fail(`${relDisplay(projectRoot, manifestPath)} 启用的「${norm}」不是普通文件（拒绝链接或目录）`);
+      const realKnow = fs.realpathSync(knowRoot);
+      const realAbs = fs.realpathSync(abs);
+      if (!realAbs.startsWith(`${realKnow}${path.sep}`)) fail(`${relDisplay(projectRoot, manifestPath)} 启用的「${norm}」越出知识树目录`);
+    }
+    out.push({ file: `devops/knowledge/${norm}`, summary: null, audience: null });
+  }
+  return out;
+}
+
 /**
- * 激活清单的每一行：字符串登记给全部 Feature 阶段；manifest 1.1 的对象登记带 path、summary 与 audience
- * （`global` 或阶段名列表），原样保留。对象缺 path 按写坏了报。
+ * 激活清单的每一行：2.0 插件优先读私有业务清单 `devops/knowledge/manifest.yaml`（`entries: [{path, enabled}]`），
+ * 仅在无 `devops/` 插件目录的历史 1.1 工程回退读根 `manifest.yaml > provides.knowledge`。
  *
  * @returns {{file: string, summary: string|null, audience: 'global'|string[]|null}[]} 按清单顺序
  */
 export function knowledgeRegistrations(projectRoot) {
   const root = extensionRoot(projectRoot);
+  const bizManifest = path.join(root, ...BIZ_KNOWLEDGE_MANIFEST.split('/'));
+  if (fs.existsSync(bizManifest)) {
+    return readBizKnowledgeManifest(projectRoot, root, bizManifest);
+  }
   const manifestPath = path.join(root, MANIFEST_NAME);
   const raw = readTextOrNull(manifestPath);
   if (raw === null) {
+    if (fs.existsSync(path.join(root, 'devops', 'manifest.yaml'))) {
+      return readBizKnowledgeManifest(projectRoot, root, bizManifest);
+    }
     fail(`${relDisplay(projectRoot, manifestPath)}：读不到激活清单——知识只按这份清单登记的文件读取，清单读不到就派生不出任何知识`);
   }
   let manifest;
@@ -389,6 +439,9 @@ export function knowledgeRegistrations(projectRoot) {
     manifest = parseYaml(raw);
   } catch (e) {
     fail(`${relDisplay(projectRoot, manifestPath)}：激活清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`);
+  }
+  if (manifest?.kind === 'host' && fs.existsSync(path.join(root, 'devops', 'manifest.yaml'))) {
+    return readBizKnowledgeManifest(projectRoot, root, bizManifest);
   }
   const declared = manifest?.provides?.knowledge;
   if (declared !== undefined && declared !== null && !Array.isArray(declared)) {
@@ -561,17 +614,20 @@ export function selfCheck(projectRoot, knowledge) {
     });
   }
 
-  // 4. 知识不指向机制：机制目录从 base/ 子目录与扩展根除 knowledge/adapters/base 外的目录实取，加 manifest / package-manifest
+  // 4. 知识不指向机制：机制目录从 base/ 子目录与扩展根除 knowledge/adapters/base/devops 外的目录实取，加 manifest / package-manifest
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let subDirs = [];
   let hasBase = false;
   try {
     const top = fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.')).map(d => d.name);
-    hasBase = top.includes('base');
-    subDirs = top.filter(n => !['knowledge', 'adapters', 'base'].includes(n));
-    if (hasBase) {
-      subDirs.push(...fs.readdirSync(path.join(root, 'base'), { withFileTypes: true })
-        .filter(d => d.isDirectory() && !d.name.startsWith('.')).map(d => d.name));
+    const devBase = path.join(root, 'devops', 'base');
+    hasBase = top.includes('base') || fs.existsSync(devBase);
+    subDirs = top.filter(n => !['knowledge', 'adapters', 'base', 'devops'].includes(n));
+    for (const bd of [path.join(root, 'base'), devBase]) {
+      if (fs.existsSync(bd)) {
+        subDirs.push(...fs.readdirSync(bd, { withFileTypes: true })
+          .filter(d => d.isDirectory() && !d.name.startsWith('.')).map(d => d.name));
+      }
     }
   } catch { /* 扩展根读不到时本项无从判，前面的激活读取已经出声 */ }
   const parts = ['package-manifest\\.yaml', esc(MANIFEST_NAME)];

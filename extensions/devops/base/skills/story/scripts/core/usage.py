@@ -252,7 +252,7 @@ def committed_keys(project_root: Path) -> set[str]:
 
 
 def ext_version() -> str | None:
-    for rel in (BASE_ROOT / "package-manifest.yaml", BASE_ROOT.parent / "manifest.yaml"):
+    for rel in (BASE_ROOT.parent / "manifest.yaml", BASE_ROOT / "package-manifest.yaml"):
         try:
             m = re.search(r'^version:\s*"?([^"\s]+)"?', rel.read_text(encoding="utf-8"), re.M)
             if m:

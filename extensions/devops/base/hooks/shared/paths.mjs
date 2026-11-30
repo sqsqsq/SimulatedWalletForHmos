@@ -23,9 +23,17 @@ export function extensionRoot(projectRoot) {
   return path.join(projectRoot, ...String(rel).split(/[\\/]/).filter(Boolean));
 }
 
-/** 机制包根目录（`<extension_dir>/base`）。 */
+/** DevOps 插件根目录：2.0 布局为 `<extension_dir>/devops`，旧 1.1 历史布局回落 `<extension_dir>`。 */
+export function pluginRoot(projectRoot) {
+  const ext = extensionRoot(projectRoot);
+  const devops = path.join(ext, 'devops');
+  return (fs.existsSync(path.join(devops, 'manifest.yaml')) || fs.existsSync(path.join(devops, 'knowledge', 'manifest.yaml'))
+    || fs.existsSync(path.join(devops, 'base'))) ? devops : ext;
+}
+
+/** 机制包根目录（2.0 `<extension_dir>/devops/base`，旧 1.1 `<extension_dir>/base`）。 */
 export function baseRoot(projectRoot) {
-  return path.join(extensionRoot(projectRoot), 'base');
+  return path.join(pluginRoot(projectRoot), 'base');
 }
 
 //: 原生 `feature-identity.js` 的施工单位前缀：只有带它的身份才编码了蓝图与施工单位

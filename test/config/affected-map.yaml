@@ -75,6 +75,7 @@ rules:
   - id: shared-contracts-and-manifest
     description: "扩展包公共清单、路径/YAML/原生访问/门禁与核心契约"
     paths:
+      - "extensions/devops/manifest.yaml"
       - "extensions/devops/base/package-manifest.yaml"
       - "extensions/devops/base/hooks/shared/paths.mjs"
       - "extensions/devops/base/hooks/shared/framework-access.mjs"

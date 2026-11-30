@@ -438,18 +438,18 @@ def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[st
     strict_mode = _is_formal_repo_demo() if strict is None else strict
     installed = template / "doc" / "extensions"
     demo_ext = DEMO_ROOT / "doc" / "extensions"
-    pkg_file = installed / "base" / "package-manifest.yaml"
-    adapt_file = installed / "adaptation.yaml"
+    pkg_file = installed / "devops" / "manifest.yaml" if (installed / "devops" / "manifest.yaml").is_file() else installed / "base" / "package-manifest.yaml"
+    adapt_file = installed / "devops" / "adaptation.yaml" if (installed / "devops" / "adaptation.yaml").is_file() else installed / "adaptation.yaml"
     if strict_mode or (pkg_file.is_file() and adapt_file.is_file() and demo_ext.is_dir()):
         if not pkg_file.is_file():
-            raise SystemExit(f"[multi] 正式候选缺少 doc/extensions/base/package-manifest.yaml（拒绝回退合成安装）：{pkg_file}")
+            raise SystemExit(f"[multi] 正式候选缺少插件 manifest.yaml / package-manifest.yaml（拒绝回退合成安装）：{pkg_file}")
         if not adapt_file.is_file():
-            raise SystemExit(f"[multi] 正式候选缺少 doc/extensions/adaptation.yaml（拒绝回退合成安装）：{adapt_file}")
+            raise SystemExit(f"[multi] 正式候选缺少 adaptation.yaml（拒绝回退合成安装）：{adapt_file}")
         if not demo_ext.is_dir():
             raise SystemExit(f"[multi] 正式候选缺少 demo 扩展目录：{demo_ext}")
         dev_base = publish_to_demo.package_base_dir(DEV_SOURCE)
         if dev_base is None:
-            raise SystemExit(f"[multi] 开发源缺少 base/package-manifest.yaml：{DEV_SOURCE}")
+            raise SystemExit(f"[multi] 开发源缺少 devops/manifest.yaml 或 base/package-manifest.yaml：{DEV_SOURCE}")
         pkg_version = str((yaml.safe_load(pkg_file.read_text(encoding="utf-8")) or {}).get("version") or "")
         adapt_doc = yaml.safe_load(adapt_file.read_text(encoding="utf-8")) or {}
         adapted_for = str(adapt_doc.get("adapted_for") or "")

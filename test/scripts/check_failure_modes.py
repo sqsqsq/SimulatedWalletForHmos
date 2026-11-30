@@ -68,7 +68,9 @@ def executor_ext() -> Path:
 
 
 def _mech_root(root: Path) -> Path:
-    """机制包根：2.0.6 布局下为 root/base，兼容旧扁平夹具返回 root。"""
+    """机制包根：2.0 布局为 root/devops/base，2.0.6 历史布局为 root/base，旧扁平夹具返回 root。"""
+    if (root / "devops" / "manifest.yaml").is_file() and (root / "devops" / "base").is_dir():
+        return root / "devops" / "base"
     return root / "base" if (root / "base" / "package-manifest.yaml").is_file() else root
 
 

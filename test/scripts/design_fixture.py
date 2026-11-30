@@ -583,7 +583,8 @@ def write_native_evidence(root: Path, feature: str, phases: list[str], access: P
 
 def install_review_mechanism(root: Path, extension: Path) -> None:
     """审查对象里的章节合同与判据取工程里装的那份扩展：只装了部分扩展的测试工程从 `extension` 补这两份。"""
-    src_base = extension / "base" if (extension / "base" / "package-manifest.yaml").is_file() else extension
+    src_base = (extension / "devops" / "base" if (extension / "devops" / "manifest.yaml").is_file() and (extension / "devops" / "base").is_dir()
+                else extension / "base" if (extension / "base" / "package-manifest.yaml").is_file() else extension)
     dst_base = root / "doc" / "extensions" / ("base" if src_base != extension else "")
     for rel in ("skills/story/contracts/story-chapters.json", "rules/story-reader-rules.yaml"):
         target = dst_base / rel

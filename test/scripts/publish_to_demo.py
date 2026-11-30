@@ -102,9 +102,35 @@ def enumerate_source(source: Path) -> list[str]:
     return files
 
 
-def package_base_dir(source: Path) -> Path | None:
-    """识别 2.0.8 `devops/base/` 与 2.0.6 `base/` 布局，返回包内 `base/` 目录；旧扁平源返回 None。"""
+def plugin_manifest_path(source: Path) -> Path | None:
+    """定位 2.0 插件声明 `devops/manifest.yaml` / `manifest.yaml`（kind: plugin）；历史 1.1 源回退 `package-manifest.yaml`。"""
     source = Path(source)
+    for cand in (source / "devops" / "manifest.yaml", source / "manifest.yaml"):
+        if cand.is_file():
+            try:
+                doc = yaml.safe_load(cand.read_text(encoding="utf-8")) or {}
+            except yaml.YAMLError:
+                doc = {}
+            if isinstance(doc, dict) and doc.get("kind") == "plugin":
+                return cand
+    for cand in (source / "devops" / "base" / "package-manifest.yaml", source / "base" / "package-manifest.yaml", source / "package-manifest.yaml"):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def package_base_dir(source: Path) -> Path | None:
+    """识别 2.0.8 `devops/manifest.yaml + devops/base/`、`manifest.yaml(plugin) + base/` 与历史 1.1 `base/package-manifest.yaml`，返回包内 `base/` 目录。"""
+    source = Path(source)
+    if (source / "devops" / "manifest.yaml").is_file() and (source / "devops" / "base").is_dir():
+        return source / "devops" / "base"
+    if (source / "manifest.yaml").is_file() and (source / "base").is_dir():
+        try:
+            doc = yaml.safe_load((source / "manifest.yaml").read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            doc = {}
+        if isinstance(doc, dict) and doc.get("kind") == "plugin":
+            return source / "base"
     if (source / "devops" / "base" / "package-manifest.yaml").is_file():
         return source / "devops" / "base"
     if (source / "base" / "package-manifest.yaml").is_file():
@@ -115,7 +141,7 @@ def package_base_dir(source: Path) -> Path | None:
 
 
 def verify_external_base(base: Path) -> None:
-    """核验外网无样例 base 包边界：零 examples/、零 base/.gitignore、零 demo knowledge/、零替身 adapters。"""
+    """核验外网无样例 base 包边界：零 examples/、零 base/.gitignore、零 demo knowledge/、零替身 adapters、零临时/独审报告。"""
     problems: list[str] = []
     if (base / "examples").exists():
         problems.append(f"外网 base 包不应含已退出的成品样例目录 examples/：{base / 'examples'}")
@@ -124,19 +150,23 @@ def verify_external_base(base: Path) -> None:
     if (base / "knowledge").exists():
         problems.append(f"外网 base 包顶层不应含业务/demo knowledge/：{base / 'knowledge'}")
     for rel in enumerate_source(base):
-        if "adapters/" in rel:
-            problems.append(f"外网 base 包不应含替身 adapters：{rel}")
+        if "adapters/" in rel or rel == "knowledge-review.md" or "/.adapt/" in f"/{rel}":
+            problems.append(f"外网 base 包不应含业务/环境或临时文件：{rel}")
     if problems:
         raise InputError(problems)
 
 
 def pack_external_base(source: Path, dest_root: Path) -> list[str]:
-    """显式按外网无样例发行范围导出 `base/` 目录（不含 examples/、base/.gitignore、demo 知识或替身 adapters）。"""
+    """显式按外网无样例发行范围导出：2.0 插件导出顶层 `manifest.yaml` + `base/`；历史 1.1 源导出 `base/`。"""
     base = package_base_dir(source)
-    if base is None:
-        raise InputError([f"源缺少 base/package-manifest.yaml：{source}"])
+    manifest = plugin_manifest_path(source)
+    if base is None or manifest is None:
+        raise InputError([f"源缺少插件 manifest.yaml 或历史 base/package-manifest.yaml：{source}"])
     verify_external_base(base)
-    dest_base = Path(dest_root) / "base"
+    dest_root = Path(dest_root)
+    dest_root.mkdir(parents=True, exist_ok=True)
+    is_v2_plugin = manifest.name == "manifest.yaml"
+    dest_base = dest_root / "base"
     if dest_base.exists():
         shutil.rmtree(dest_base)
     files = enumerate_source(base)
@@ -144,6 +174,9 @@ def pack_external_base(source: Path, dest_root: Path) -> list[str]:
         dst = dest_base / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(base / rel, dst)
+    if is_v2_plugin:
+        shutil.copy2(manifest, dest_root / "manifest.yaml")
+        return ["manifest.yaml", *(f"base/{r}" for r in files)]
     return files
 
 
@@ -291,10 +324,11 @@ def compose_extension_files(
     overlay: Path | None = None,
     identity: tuple[str, str] = ("wallet-sdk-demo", "实例扩展包（story 需求流程 + 三类知识 + 生命周期钩子）"),
 ) -> tuple[dict[str, bytes], str | None, list[str], Path]:
-    """把 `extensions/base/` + 业务/demo overlay 组装成目标 `doc/extensions/` 的完整文件映射（相对扩展根）。"""
+    """把 `extensions/devops/`（2.0 插件源）或历史 1.1 `base/` 组装成目标文件映射。"""
     source = Path(source).resolve()
     base = package_base_dir(source)
-    if base is None:
+    manifest_file = plugin_manifest_path(source)
+    if base is None or manifest_file is None:
         # 兼容旧扁平夹具源
         files = enumerate_source(source)
         manifest = yaml.safe_load((source / "manifest.yaml").read_text(encoding="utf-8")) or {}
@@ -302,11 +336,18 @@ def compose_extension_files(
         skills = [s for s in (manifest.get("provides") or {}).get("skills") or [] if isinstance(s, str)]
         return {rel: (source / rel).read_bytes() for rel in files}, version, skills, source / LEGACY_ENTRIES_SCRIPT
 
-    pkg_text = (base / "package-manifest.yaml").read_text(encoding="utf-8")
+    pkg_text = manifest_file.read_text(encoding="utf-8")
     pkg = yaml.safe_load(pkg_text) or {}
     version = str(pkg.get("version")) if pkg.get("version") is not None else None
     skills = [s for s in (pkg.get("provides") or {}).get("skills") or [] if isinstance(s, str)]
     mapped: dict[str, bytes] = {}
+    if manifest_file.name == "manifest.yaml":
+        # 2.0 插件提供方：映射为 devops/manifest.yaml + devops/base/...（无 1.1 根清单合成）
+        mapped["devops/manifest.yaml"] = manifest_file.read_bytes()
+        for rel in enumerate_source(base):
+            mapped[f"devops/base/{rel}"] = (base / rel).read_bytes()
+        return mapped, version, skills, base / "skills/story-adaptation/scripts/entries.mjs"
+
     for rel in enumerate_source(base):
         mapped[f"base/{rel}"] = (base / rel).read_bytes()
 

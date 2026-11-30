@@ -56,9 +56,9 @@ function context(root, skills = null) {
   return { native, raw, adapters, extDir, baseRel, extRoot, wanted, own };
 }
 
-/** 从 `<ext>/base/package-manifest.yaml` 读本包声明的 Skill ID 列表。 */
+/** 从插件 `devops/manifest.yaml`（优先）或历史 `base/package-manifest.yaml` 读本包声明的 Skill ID 列表。 */
 function packageSkills(extRoot, YAML) {
-  const raw = read(path.join(extRoot, 'base', 'package-manifest.yaml'));
+  const raw = read(path.join(extRoot, 'devops', 'manifest.yaml')) ?? read(path.join(extRoot, 'base', 'package-manifest.yaml'));
   const list = raw ? YAML.parse(raw.toString('utf8'))?.provides?.skills : null;
   return Array.isArray(list) ? list.filter(s => typeof s === 'string' && s.trim()) : [];
 }
