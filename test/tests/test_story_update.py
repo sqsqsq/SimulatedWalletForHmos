@@ -5648,3 +5648,311 @@ class S32ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
         self.assertEqual("inputs", mat_inp["stage"])
         self.assertTrue(mat_inp.get("materials_changed") or mat_inp.get("changes"), mat_inp)
 
+
+class S35CanonicalReviewPathIdentityTests(RegisteredCase):
+    """S35：统一系统评审原件规范工程相对落点身份，消除等价分隔符绕过，并补齐首轮/重拉无变化/实质变化全末端实证。"""
+
+    register = StoryIsRegisteredAgainAfterChanges.register
+
+    def _run_story_build(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["node", str(self.BUILD), *args, "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+
+    def _review_check(self) -> dict:
+        proc = self._run_story_build("review", "--action", "check")
+        rows = [l for l in (proc.stdout or "").splitlines() if l.startswith("{")]
+        return json.loads(rows[-1]) if rows else {"rc": proc.returncode, "out": proc.stdout + proc.stderr}
+
+    def _deliver_check(self) -> subprocess.CompletedProcess:
+        return self._run_story_build("check", "--deliver", "--json")
+
+    def _import_update(self):
+        core = str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core")
+        if core not in sys.path:
+            sys.path.insert(0, core)
+        from flow import update  # noqa: PLC0415
+        return update
+
+    def _setup_h1_h2_local(self, batch: str = "fetch-s35-probe") -> dict:
+        update = self._import_update()
+        story_bytes = (self.feature_root / "AR" / "story.md").read_bytes()
+        story_sha = hashlib.sha256(story_bytes).hexdigest()
+        inbox_root = update.review_inbox(self.feature_root)
+        inbox_rel = inbox_root.relative_to(self.feature_root).as_posix()
+        batch_rel = f"{inbox_rel}/{batch}"
+        batch_dir = self.feature_root / Path(*batch_rel.split("/"))
+        batch_dir.mkdir(parents=True, exist_ok=True)
+
+        h1_rel = f"{batch_rel}/review-feedback.md"
+        h2_rel = f"{batch_rel}/design-review.md"
+        in_batch_local_rel = f"{batch_rel}/unregistered-in-batch-local.md"
+        indep_local_rel = f"{inbox_rel}/independent-local-note.md"
+
+        h1_bytes = "# 评审回稿 H1\n\n核对支付超时边界。\n".encode("utf-8")
+        h2_bytes = "# 合法兄弟 H2\n\n接口字段命名对齐。\n".encode("utf-8")
+        in_batch_local_bytes = "# 批内未登记真实本地意见\n\n人工顺手放在批目录的备注。\n".encode("utf-8")
+        indep_local_bytes = "# 独立本地意见\n\n本地评审会议纪要。\n".encode("utf-8")
+
+        for rel, body in (
+            (h1_rel, h1_bytes),
+            (h2_rel, h2_bytes),
+            (in_batch_local_rel, in_batch_local_bytes),
+            (indep_local_rel, indep_local_bytes),
+        ):
+            (self.feature_root / Path(*rel.split("/"))).write_bytes(body)
+
+        h1_sha = hashlib.sha256(h1_bytes).hexdigest()
+        h2_sha = hashlib.sha256(h2_bytes).hexdigest()
+        in_batch_sha = hashlib.sha256(in_batch_local_bytes).hexdigest()
+        indep_sha = hashlib.sha256(indep_local_bytes).hexdigest()
+
+        base_h1 = {
+            "name": "review-feedback.md", "saved": h1_rel, "origin": "sys/review-feedback.md", "status": "fetched",
+            "digest": f"sha256:{h1_sha[:16]}", "sha256": f"sha256:{h1_sha}", "return_id": "RET-S35-H1",
+            "base_sha256": f"sha256:{story_sha}", "base_path": "AR/story.md", "base_source": "published",
+        }
+        base_h2 = {
+            "name": "design-review.md", "saved": h2_rel, "origin": "sys/design-review.md", "status": "fetched",
+            "digest": f"sha256:{h2_sha[:16]}", "sha256": f"sha256:{h2_sha}", "return_id": "RET-S35-H2",
+            "base_sha256": f"sha256:{story_sha}", "base_path": "AR/story.md", "base_source": "published",
+        }
+        return {
+            "story_bytes": story_bytes, "story_sha": story_sha,
+            "inbox_rel": inbox_rel, "batch_rel": batch_rel, "batch_dir": batch_dir,
+            "h1_rel": h1_rel, "h2_rel": h2_rel,
+            "in_batch_local_rel": in_batch_local_rel, "indep_local_rel": indep_local_rel,
+            "h1_bytes": h1_bytes, "h2_bytes": h2_bytes,
+            "h1_sha": h1_sha, "h2_sha": h2_sha, "in_batch_sha": in_batch_sha, "indep_sha": indep_sha,
+            "base_h1": base_h1, "base_h2": base_h2,
+        }
+
+    def test_s35_alias_saved_blocked_from_local_and_before_and_dual_alias_single_identity(self) -> None:
+        """对照常规路径 + 总回执 false / 批回执等价分隔符 + 双侧等价分隔符：核 inputs 全集、身份、before 快照与保留项。"""
+        update = self._import_update()
+        ctx = self._setup_h1_h2_local("fetch-s35-probe")
+        alias_double_slash = f"{ctx['batch_rel']}//review-feedback.md"
+        alias_dot = f"{ctx['batch_rel']}/./review-feedback.md"
+
+        # 1) 对照：常规落点
+        (ctx["batch_dir"] / ".receipt.json").write_text(
+            json.dumps({"batch": ctx["batch_rel"], "fetchedAt": "2099-03-01T00:00:00Z",
+                        "items": [ctx["base_h1"], ctx["base_h2"]]}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (self.src / "fetched.json").write_text(
+            json.dumps({"fetchedAt": "2099-03-01T00:00:00Z", "review_out": ctx["batch_rel"],
+                        "items": [ctx["base_h1"], ctx["base_h2"]]}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        ctrl_entries = update._review_inputs(self.feature_root)
+        ctrl_h1 = [e for e in ctrl_entries if e.get("system_item") == "review-feedback.md"]
+        self.assertEqual(1, len(ctrl_h1))
+        self.assertEqual("fetched", ctrl_h1[0]["status"])
+        self.assertFalse(any(e.get("status") == "local" and e.get("path") == ctx["h1_rel"] for e in ctrl_entries))
+        ctrl_locals = {e["path"] for e in ctrl_entries if e.get("status") == "local"}
+        self.assertEqual({ctx["in_batch_local_rel"], ctx["indep_local_rel"]}, ctrl_locals)
+
+        # 2) 总回执 saved=false + 批回执等价分隔符（// 与 /./）→ H1 留系统缺口，绝不以 local 进入 inputs / 身份 / before
+        for label, batch_alias in (("double_slash", alias_double_slash), ("dot_segment", alias_dot)):
+            b_h1 = {**ctx["base_h1"], "saved": batch_alias}
+            s_h1 = {**ctx["base_h1"], "saved": False}
+            (ctx["batch_dir"] / ".receipt.json").write_text(
+                json.dumps({"batch": ctx["batch_rel"], "fetchedAt": "2099-03-01T00:00:00Z",
+                            "items": [b_h1, ctx["base_h2"]]}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            (self.src / "fetched.json").write_text(
+                json.dumps({"fetchedAt": "2099-03-01T00:00:00Z", "review_out": ctx["batch_rel"],
+                            "items": [s_h1, ctx["base_h2"]]}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            entries = update._review_inputs(self.feature_root)
+            ids = [update._review_identity(e) for e in entries]
+            inp_pub = self.flow("update", "--action", "inputs")
+            self.assertEqual("inputs", inp_pub["stage"])
+            pub_rows = inp_pub.get("review_inputs") or []
+
+            # H1 仅存系统 unreadable，绝不出现 local 项
+            self.assertFalse(any(e.get("status") == "local" and (e.get("path") == ctx["h1_rel"] or e.get("sha256") == ctx["h1_sha"]) for e in entries),
+                             f"{label}: H1 混入 local: {entries}")
+            self.assertFalse(any(t[0] == "local" and (t[1] == ctx["h1_rel"] or t[2] == ctx["h1_sha"]) for t in ids),
+                             f"{label}: 身份出现 local H1: {ids}")
+            self.assertFalse(any(e.get("status") == "local" and e.get("path") == ctx["h1_rel"] for e in pub_rows),
+                             f"{label}: 公开 inputs 出现 local H1: {pub_rows}")
+            h1_sys = next(e for e in entries if e.get("system_item") == "review-feedback.md")
+            self.assertEqual("unreadable", h1_sys["status"])
+            self.assertIsNone(h1_sys.get("path"))
+            self.assertIsNone(h1_sys.get("sha256"))
+            # 合法兄弟、独立本地意见、批内未登记真实本地件与原件字节均保全
+            h2_sys = next(e for e in entries if e.get("system_item") == "design-review.md")
+            self.assertEqual(("fetched", ctx["h2_sha"]), (h2_sys["status"], h2_sys["sha256"]))
+            self.assertEqual({ctx["in_batch_local_rel"], ctx["indep_local_rel"]},
+                             {e["path"] for e in entries if e.get("status") == "local"})
+            self.assertEqual(ctx["h1_bytes"], (self.feature_root / Path(*ctx["h1_rel"].split("/"))).read_bytes())
+
+        # 验证 prepare 的 before 快照在 summary=false + batch=// 场景中绝不收录 H1，仅收录 H2 与真实本地件
+        (ctx["batch_dir"] / ".receipt.json").write_text(
+            json.dumps({"batch": ctx["batch_rel"], "fetchedAt": "2099-03-01T00:00:00Z",
+                        "items": [{**ctx["base_h1"], "saved": alias_double_slash}, ctx["base_h2"]]},
+                       ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (self.src / "fetched.json").write_text(
+            json.dumps({"fetchedAt": "2099-03-01T00:00:00Z", "review_out": ctx["batch_rel"],
+                        "items": [{**ctx["base_h1"], "saved": False}, ctx["base_h2"]]},
+                       ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        write_gaps(self.src)
+        self.assertEqual("accepted", answer(self.flow, "material_scope", "2")["outcome"])
+        prep_bad = self.flow("update", "--action", "prepare", "--result", "documents")
+        rid_bad = prep_bad["update"]
+        before_bad = self.updates / rid_bad / "before"
+        self.assertFalse((before_bad / Path(*ctx["h1_rel"].split("/"))).exists(),
+                         "坏总回执 + 批回执等价分隔符下，H1 绝不得进入 before 快照")
+        self.assertTrue((before_bad / Path(*ctx["h2_rel"].split("/"))).is_file())
+        self.assertTrue((before_bad / Path(*ctx["indep_local_rel"].split("/"))).is_file())
+        self.assertTrue((before_bad / Path(*ctx["in_batch_local_rel"].split("/"))).is_file())
+        rec_bad = json.loads((self.updates / rid_bad / "record.json").read_text(encoding="utf-8"))
+        self.assertFalse(any(e.get("status") == "local" and e.get("sha256") == ctx["h1_sha"] for e in rec_bad.get("review_inputs") or []))
+        # 关掉这轮以便同工程续测双侧等价落点
+        (self.updates / rid_bad / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertTrue(self.register().get("success"))
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
+
+        # 3) 双侧等价分隔符（总回执与批回执都写 //）→ 同一原件 H1 至多一条可用身份（系统身份），无重复 local 项
+        both_h1 = {**ctx["base_h1"], "saved": alias_double_slash}
+        (ctx["batch_dir"] / ".receipt.json").write_text(
+            json.dumps({"batch": ctx["batch_rel"], "fetchedAt": "2099-03-01T00:00:00Z",
+                        "items": [both_h1, ctx["base_h2"]]}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (self.src / "fetched.json").write_text(
+            json.dumps({"fetchedAt": "2099-03-01T00:00:00Z", "review_out": ctx["batch_rel"],
+                        "items": [both_h1, ctx["base_h2"]]}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        dual_entries = update._review_inputs(self.feature_root)
+        dual_ids = [update._review_identity(e) for e in dual_entries]
+        h1_matches = [e for e in dual_entries if e.get("sha256") == ctx["h1_sha"]]
+        self.assertEqual(1, len(h1_matches), f"双侧等价落点下同一 H1 至多一条身份：{dual_entries}")
+        self.assertEqual(("review-feedback.md", "fetched"), (h1_matches[0].get("system_item"), h1_matches[0].get("status")))
+        self.assertEqual(1, sum(1 for t in dual_ids if ctx["h1_sha"] in t), dual_ids)
+        self.assertFalse(any(e.get("status") == "local" and e.get("path") == ctx["h1_rel"] for e in dual_entries))
+        prep_dual = self.flow("update", "--action", "prepare", "--result", "documents")
+        rid_dual = prep_dual["update"]
+        before_dual = self.updates / rid_dual / "before"
+        self.assertTrue((before_dual / Path(*ctx["h1_rel"].split("/"))).is_file())
+        rec_dual = json.loads((self.updates / rid_dual / "record.json").read_text(encoding="utf-8"))
+        self.assertEqual(1, sum(1 for e in rec_dual.get("review_inputs") or [] if e.get("sha256") == ctx["h1_sha"]))
+
+    def test_s35_full_terminal_chain_first_close_repeat_no_change_and_substantive_change(self) -> None:
+        """正常 H 首轮实际收口 → 重复拉取相同 H 走无变化末端复用 → 同 H 加实质材料变化形成新审查对象且历史对象不能签收。"""
+        ctx = self._setup_h1_h2_local("fetch-s35-b1")
+        # 清理额外本地件，聚焦系统 H1（review-feedback.md）与兄弟 review.md 全末端
+        (self.feature_root / Path(*ctx["in_batch_local_rel"].split("/"))).unlink()
+        (self.feature_root / Path(*ctx["indep_local_rel"].split("/"))).unlink()
+        (self.feature_root / Path(*ctx["h2_rel"].split("/"))).unlink()
+        h2_rev_rel = f"{ctx['batch_rel']}/review.md"
+        (self.feature_root / Path(*h2_rev_rel.split("/"))).write_bytes(ctx["h2_bytes"])
+        b1_h2 = {**ctx["base_h2"], "name": "review.md", "saved": h2_rev_rel, "origin": "sys/review.md"}
+
+        (ctx["batch_dir"] / ".receipt.json").write_text(
+            json.dumps({"batch": ctx["batch_rel"], "fetchedAt": "2099-04-01T00:00:00Z",
+                        "items": [ctx["base_h1"], b1_h2]}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (self.src / "fetched.json").write_text(
+            json.dumps({"fetchedAt": "2099-04-01T00:00:00Z", "review_out": ctx["batch_rel"],
+                        "items": [ctx["base_h1"], b1_h2]}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        # 1) 首轮正常登记与收口
+        self.assertEqual("inputs", self.flow("update", "--action", "inputs")["stage"])
+        write_gaps(self.src)
+        self.assertEqual("accepted", answer(self.flow, "material_scope", "2")["outcome"])
+        rid1 = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        (self.updates / rid1 / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        d1_key = json.loads((self.updates / rid1 / "record.json").read_text(encoding="utf-8"))["registered_material_key"]
+        c1 = self.flow("update", "--action", "close")
+        self.assertEqual("closed", c1.get("status"), c1)
+        self.assertEqual(("pass", d1_key), (self._review_check().get("result"), self._review_check().get("material_key")))
+        self.assertEqual("run_delivery_gate", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)
+
+        # 2) 同一 H1/H2 重复拉取进第二批次 → 无新输入，走无变化复用末端（no_change_reused=True），复用同一 d1_key
+        b2_rel = f"{ctx['inbox_rel']}/fetch-s35-b2"
+        b2_dir = self.feature_root / Path(*b2_rel.split("/"))
+        b2_dir.mkdir(parents=True, exist_ok=True)
+        h1_b2, h2_b2 = f"{b2_rel}/review-feedback.md", f"{b2_rel}/review.md"
+        (self.feature_root / Path(*h1_b2.split("/"))).write_bytes(ctx["h1_bytes"])
+        (self.feature_root / Path(*h2_b2.split("/"))).write_bytes(ctx["h2_bytes"])
+        b2_items = [{**ctx["base_h1"], "saved": h1_b2}, {**b1_h2, "saved": h2_b2}]
+        (b2_dir / ".receipt.json").write_text(
+            json.dumps({"batch": b2_rel, "fetchedAt": "2099-04-02T00:00:00Z", "items": b2_items}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (self.src / "fetched.json").write_text(
+            json.dumps({"fetchedAt": "2099-04-02T00:00:00Z", "review_out": b2_rel, "items": b2_items}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        prep2 = self.flow("update", "--action", "prepare", "--result", "documents")
+        self.assertFalse(prep2.get("new_review_inputs"), prep2)
+        rid2 = prep2["update"]
+        (self.updates / rid2 / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        c2 = self.flow("update", "--action", "close")
+        self.assertEqual("closed", c2.get("status"), c2)
+        self.assertTrue(c2.get("no_change_reused"), c2)
+        self.assertEqual(("pass", d1_key), (self._review_check().get("result"), self._review_check().get("material_key")))
+        self.assertEqual("run_delivery_gate", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)
+
+        # 3) 保留同一 H1/H2，通过真实 import_sources.py 导入新材料形成实质变化 → 历史对象立刻 subject_stale，不得签发当前结果
+        inbox_new = self.feature_root / "inbox" / "补充业务约束-s35.md"
+        inbox_new.parent.mkdir(parents=True, exist_ok=True)
+        inbox_new.write_text("# 补充业务约束\n\n新增高额风控二次确认阈值。\n", encoding="utf-8")
+        cf = self.feature_root / "inbox" / ".classify.json"
+        classify = json.loads(cf.read_text(encoding="utf-8")) if cf.is_file() else {}
+        classify["补充业务约束-s35.md"] = "RR"
+        cf.write_text(json.dumps(classify, ensure_ascii=False), encoding="utf-8")
+        imp = subprocess.run(
+            [sys.executable, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "import_sources.py"),
+             "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+        self.assertEqual(0, imp.returncode, imp.stdout + imp.stderr)
+        self.flow("round")
+        rid3_mat = self.flow("update", "--action", "prepare", "--result", "materials")["update"]
+        (self.updates / rid3_mat / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
+
+        # 历史对象 d1_key 不能签发当前结果：review check=subject_stale、status=register_story、deliver 拒绝、不重登直接 close 失败
+        self.assertEqual("subject_stale", self._review_check().get("result"))
+        st_stale = self.flow("status")
+        self.assertEqual(("register_story", "needs_sync"), (st_stale.get("next"), st_stale.get("state")), st_stale)
+        self.assertNotEqual(0, self._deliver_check().returncode)
+        rid3_doc = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        (self.updates / rid3_doc / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertFalse(self.flow("update", "--action", "close").get("success", True),
+                         "实质材料变化后未按新对象重登不得直接收口")
+
+        # 同步附录并按新材料重登 → 生成全新 material_key（!= d1_key），通过 review check / status=run_delivery_gate / deliver check
+        story_path = self.feature_root / "AR" / "story.md"
+        st_txt = story_path.read_text(encoding="utf-8")
+        idx = st_txt.find("\n| ", st_txt.find("材料清单"))
+        if idx != -1:
+            eol_after_rule = st_txt.find("\n", st_txt.find("\n", idx + 1) + 1)
+            row = "\n| 补充约束 [补充业务约束-s35.md](../inbox/补充业务约束-s35.md) | [补充业务约束-s35.md](../inbox/补充业务约束-s35.md) | 高额风控二次确认阈值。 |"
+            story_path.write_text(st_txt[:eol_after_rule] + row + st_txt[eol_after_rule:], encoding="utf-8")
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        d3_key = json.loads((self.updates / rid3_doc / "record.json").read_text(encoding="utf-8"))["registered_material_key"]
+        self.assertNotEqual(d1_key, d3_key, "实质变化后必须形成全新的当前审查对象")
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
+        self.assertEqual(("pass", d3_key), (self._review_check().get("result"), self._review_check().get("material_key")))
+        self.assertEqual("run_delivery_gate", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)
+
+

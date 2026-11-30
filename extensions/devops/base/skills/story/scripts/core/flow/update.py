@@ -209,9 +209,9 @@ def _review_inputs(feature_root: Path) -> list[dict]:
 
     out: list[dict] = []
     # 归集所有有效批次（含当前批次）各自明示登记且落在该批次目录内的系统原件路径；不采信总回执未核落点，防止坏总回执把系统原件漏进本地或冒占独立本地件
+    root_real = feature_root.resolve()
     registered: set[str] = set()
     for batch_dir, payload in batches.items():
-        b_rel = batch_dir.relative_to(feature_root).as_posix()
         b_real = batch_dir.resolve()
         for b_item in payload.get("items") or []:
             if not isinstance(b_item, dict):
@@ -220,11 +220,12 @@ def _review_inputs(feature_root: Path) -> list[dict]:
             if not isinstance(b_saved, str):
                 continue
             b_norm = b_saved.strip().replace("\\", "/")
-            if not b_norm or ".." in b_norm.split("/") or not b_norm.startswith(f"{b_rel}/"):
+            if not b_norm or b_norm.startswith("/") or ".." in b_norm.split("/") or Path(b_norm).is_absolute():
                 continue
             try:
-                if (feature_root / Path(*b_norm.split("/"))).resolve().is_relative_to(b_real):
-                    registered.add(b_norm)
+                resolved = (root_real / Path(*b_norm.split("/"))).resolve()
+                if resolved.is_relative_to(b_real):
+                    registered.add(resolved.relative_to(root_real).as_posix())
             except OSError:
                 continue
 
