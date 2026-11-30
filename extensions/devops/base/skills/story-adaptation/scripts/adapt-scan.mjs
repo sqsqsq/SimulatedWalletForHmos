@@ -16,7 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  closeSync, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync, writeSync,
+  closeSync, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
@@ -303,10 +303,13 @@ function parseAdaptation(file) {
   return doc;
 }
 
-function targetAdaptation(tdir, tgtManifestFile) {
-  const file = join(tdir, ADAPTATION);
+function targetAdaptation(ownerDir, tdir, tgtManifestFile, isPlugin20) {
+  const file = join(ownerDir, ADAPTATION);
   const legacy = {};
-  if (existsSync(tgtManifestFile)) {
+  if (isPlugin20 && ownerDir !== tdir && existsSync(join(tdir, ADAPTATION))) {
+    try { Object.assign(legacy, parseAdaptation(join(tdir, ADAPTATION))); } catch (e) { return die(e.message); }
+  }
+  if (!isPlugin20 && existsSync(tgtManifestFile)) {
     for (const k of ADAPTATION_KEYS) {
       const v = manifestValue(read(tgtManifestFile), k);
       if (v !== null) legacy[k] = v;
@@ -315,8 +318,10 @@ function targetAdaptation(tdir, tgtManifestFile) {
   if (existsSync(file)) {
     let doc;
     try { doc = parseAdaptation(file); } catch (e) { return die(e.message); }
-    const clash = ADAPTATION_KEYS.filter(k => legacy[k] !== undefined && doc[k] !== undefined && legacy[k] !== doc[k]);
-    if (clash.length) die(`旧 manifest 与 ${ADAPTATION} 的 ${clash.join('、')} 不一致：先定用哪一个，再升级`);
+    if (!isPlugin20) {
+      const clash = ADAPTATION_KEYS.filter(k => legacy[k] !== undefined && doc[k] !== undefined && legacy[k] !== doc[k]);
+      if (clash.length) die(`旧 manifest 与 ${ADAPTATION} 的 ${clash.join('、')} 不一致：先定用哪一个，再升级`);
+    }
     return { doc, text: null };
   }
   const keys = ADAPTATION_KEYS.filter(k => legacy[k] !== undefined);
@@ -416,12 +421,17 @@ function dirtyPaths(root) {
 }
 
 function adaptersStatus() {
-  const dir = join(TDIR, ...ADAPTER_SCRIPTS.split('/'));
+  const ownScripts = join(OWNER_DIR, ...ADAPTER_SCRIPTS.split('/'));
+  const legScripts = join(TDIR, ...ADAPTER_SCRIPTS.split('/'));
+  const useOwn = !IS_PLUGIN_20 || existsSync(ownScripts) || !existsSync(legScripts);
+  const dir = useOwn ? ownScripts : legScripts;
+  const relDir = useOwn && IS_PLUGIN_20 ? `devops/${ADAPTER_SCRIPTS}` : ADAPTER_SCRIPTS;
   const story = existsSync(join(dir, 'story.js')), token = existsSync(join(dir, 'token.js'));
-  const feedback = existsSync(join(TDIR, ...ADAPTER_FEEDBACK.split('/')));
+  const feedback = existsSync(join(OWNER_DIR, ...ADAPTER_FEEDBACK.split('/')))
+    || (IS_PLUGIN_20 && existsSync(join(TDIR, ...ADAPTER_FEEDBACK.split('/'))));
   const standIn = TARGET_ADAPTATION.doc.adapters === 'stand-in';
   const status = story && token ? (standIn ? 'stand_in' : 'present') : story || token ? 'partial' : 'missing';
-  return { dir: `${extDir(TARGET)}/${ADAPTER_SCRIPTS}`, story, token, feedback, standIn, status };
+  return { dir: `${extDir(TARGET)}/${relDir}`, story, token, feedback, standIn, status };
 }
 
 function adapterGap(ad = adaptersStatus()) {
@@ -536,12 +546,14 @@ const PKG_VERSION = manifestValue(PKG_MANIFEST_TEXT, 'version');
 const tgtManifest = join(TDIR, 'manifest.yaml');
 const devopsManifest = join(TDIR, 'devops', 'manifest.yaml');
 const IS_PLUGIN_20 = existsSync(devopsManifest) && (!existsSync(tgtManifest) || manifestValue(read(tgtManifest), 'kind') === 'host');
+const OWNER_DIR = IS_PLUGIN_20 ? join(TDIR, 'devops') : TDIR;
+const ADAPTATION_REL = IS_PLUGIN_20 ? `devops/${ADAPTATION}` : ADAPTATION;
 const INSTALLED = IS_PLUGIN_20
   ? manifestValue(read(devopsManifest), 'version') ?? '0'
   : (existsSync(tgtManifest) ? manifestValue(read(tgtManifest), 'version') ?? '0' : null);
 const legacyPresent = LEGACY_DIRS.some(d => existsSync(join(TDIR, d)));
 const STATE = IS_PLUGIN_20 ? (legacyPresent ? 'legacy_upgrade' : 'upgrade') : (existsSync(tgtManifest) ? (legacyPresent ? 'legacy_upgrade' : 'upgrade') : 'fresh');
-const TARGET_ADAPTATION = targetAdaptation(TDIR, tgtManifest);
+const TARGET_ADAPTATION = targetAdaptation(OWNER_DIR, TDIR, tgtManifest, IS_PLUGIN_20);
 const CHANGE_ENTRIES = changeEntries();
 
 function changeEntries() {
@@ -711,21 +723,68 @@ function appendGitignoreLines(root, linesToAdd) {
   return linesToAdd;
 }
 
+const KNOWLEDGE_FORMS = { facts: ['facets', 'halves'], constraints: ['entries'], patterns: ['halves'] };
+function isKnowledgeDoc(absPath) {
+  try {
+    const m = read(absPath).match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+    if (!m) return false;
+    const fm = parseYaml(m[1]);
+    if (!fm || typeof fm !== 'object' || Array.isArray(fm)) return false;
+    const kind = String(fm.kind ?? '').trim(), form = String(fm.form ?? '').trim(), when = String(fm.applies_when ?? '').trim();
+    return Boolean(KNOWLEDGE_FORMS[kind]?.includes(form) && when);
+  } catch { return false; }
+}
+
+function writeAtomic(dstFile, text) {
+  mkdirSync(dirname(dstFile), { recursive: true });
+  const tmpFile = join(dirname(dstFile), `.${basename(dstFile)}.${process.pid}.${Date.now()}.tmp`);
+  let fd = null;
+  try {
+    fd = openSync(tmpFile, 'wx');
+    writeSync(fd, text, 'utf8');
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
+    renameSync(tmpFile, dstFile);
+  } finally {
+    if (fd !== null) { try { closeSync(fd); } catch {} }
+    try { if (existsSync(tmpFile)) rmSync(tmpFile, { force: true }); } catch {}
+  }
+}
+
 function syncBizKnowledgeManifest(dryRun = false) {
   const bizRoot = join(TDIR, 'devops', 'knowledge');
   const bizManifest = join(bizRoot, 'manifest.yaml');
-  if (existsSync(bizManifest)) return { created: false, written: [], conflicts: [] };
   const legacyRoot = join(TDIR, KNOWLEDGE);
-  const legacyFiles = walk(legacyRoot).filter(p => p.endsWith('.md'));
-  const existingFiles = walk(bizRoot).filter(p => p.endsWith('.md'));
+  const legacyFiles = walk(legacyRoot).filter(p => p.endsWith('.md') && isKnowledgeDoc(join(legacyRoot, ...p.split('/'))));
+  const existingFiles = walk(bizRoot).filter(p => p.endsWith('.md') && isKnowledgeDoc(join(bizRoot, ...p.split('/'))));
   const conflicts = [];
-  for (const p of legacyFiles) {
-    const dst = join(bizRoot, ...p.split('/'));
-    if (existsSync(dst) && !readFileSync(join(legacyRoot, ...p.split('/'))).equals(readFileSync(dst))) {
-      conflicts.push(`devops/knowledge/${p} 与旧 knowledge/${p} 字节不同，保留双方原件不覆盖`);
+  if (existsSync(bizManifest)) {
+    let parsed;
+    try { parsed = parseYaml(read(bizManifest)); } catch (e) { return { created: false, written: [], conflicts: [`devops/knowledge/manifest.yaml 无法解析：${e.message}`] }; }
+    const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+    const norm = e => String(typeof e === 'string' ? e : e?.path ?? '').trim().replace(/\\/g, '/').replace(/^devops\/knowledge\//, '').replace(/^knowledge\//, '');
+    const known = new Set(entries.map(norm).filter(Boolean));
+    const missing = legacyFiles.filter(p => !known.has(p)).sort();
+    if (!missing.length || dryRun) return { created: false, written: [], conflicts: [] };
+    const written = [];
+    for (const p of missing) {
+      const dst = join(bizRoot, ...p.split('/'));
+      if (!existsSync(dst)) {
+        const pub = publishExclusive(dst, readFileSync(join(legacyRoot, ...p.split('/'))));
+        if (!pub.ok) { conflicts.push(`devops/knowledge/${p} 原子发布失败（${pub.reason}）：保留原件`); return { created: false, written, conflicts }; }
+        written.push(`devops/knowledge/${p}`);
+      }
     }
+    const merged = [
+      ...entries.map(e => (typeof e === 'string' ? { path: norm(e), enabled: true } : { path: norm(e), enabled: e?.enabled !== false })),
+      ...missing.map(p => ({ path: p, enabled: true })),
+    ];
+    const text = `entries:\n${merged.map(e => `  - {path: ${yamlStr(e.path)}, enabled: ${e.enabled ? 'true' : 'false'}}`).join('\n')}\n`;
+    writeAtomic(bizManifest, text);
+    written.push('devops/knowledge/manifest.yaml');
+    return { created: false, written, conflicts: [] };
   }
-  if (conflicts.length) return { created: false, written: [], conflicts };
   const all = new Set([...existingFiles, ...legacyFiles]);
   const legacyReviewFile = join(TDIR, ...LEGACY_REVIEW_REL.split('/'));
   const hintOrder = [];
@@ -744,9 +803,8 @@ function syncBizKnowledgeManifest(dryRun = false) {
   const written = [];
   for (const p of legacyFiles) {
     const dst = join(bizRoot, ...p.split('/'));
-    if (existsSync(dst)) continue;
-    const buf = readFileSync(join(legacyRoot, ...p.split('/')));
-    const pub = publishExclusive(dst, buf);
+    if (existsSync(dst)) continue; // 目标优先：已有文件不覆盖
+    const pub = publishExclusive(dst, readFileSync(join(legacyRoot, ...p.split('/'))));
     if (!pub.ok) { conflicts.push(`devops/knowledge/${p} 原子发布失败（${pub.reason}）：保留原件`); return { created: false, written, conflicts }; }
     written.push(`devops/knowledge/${p}`);
   }
@@ -845,7 +903,8 @@ async function followUp() {
 }
 
 function writeAdaptedFor() {
-  const file = join(TDIR, ADAPTATION);
+  const file = join(OWNER_DIR, ADAPTATION);
+  mkdirSync(dirname(file), { recursive: true });
   const lines = (existsSync(file) ? read(file) : '').split(/\r?\n/).filter(l => l.trim() && l.trim() !== '{}');
   const row = `adapted_for: ${JSON.stringify(PKG_VERSION)}`;
   const at = lines.findIndex(l => /^adapted_for\s*:/.test(l));
@@ -951,7 +1010,12 @@ if (mode === '--apply' || mode === '--prepare-init') {
     if (kSync.conflicts.length) die(`停：业务知识迁移存在冲突：\n  ${kSync.conflicts.join('\n  ')}\n  目标原件已保留`, 2);
     if (dryRun) { console.log('[adapt-scan] 写前预检通过（dry-run，目标零字节写入）'); process.exit(0); }
     const written = [...kSync.written];
-    if (TARGET_ADAPTATION.text !== null) { writeFileSync(join(TDIR, ADAPTATION), TARGET_ADAPTATION.text, 'utf8'); written.push(ADAPTATION); }
+    if (TARGET_ADAPTATION.text !== null) {
+      const adFile = join(OWNER_DIR, ADAPTATION);
+      mkdirSync(dirname(adFile), { recursive: true });
+      writeFileSync(adFile, TARGET_ADAPTATION.text, 'utf8');
+      written.push(ADAPTATION_REL);
+    }
     if (!existsSync(join(TDIR, ...FORMAL_REVIEW_REL.split('/'))) && existsSync(join(TDIR, ...LEGACY_REVIEW_REL.split('/')))) {
       const mig = await migrateKnowledgeReview(false);
       if (mig.action === 'migrated_verbatim') written.push(FORMAL_REVIEW_REL);
@@ -1130,7 +1194,7 @@ if (existsSync(scriptsAt)) {
   }
 }
 if (IS_PLUGIN_20) {
-  if (!existsSync(join(TDIR, ADAPTATION))) bad.push(`② 目标没有 ${ADAPTATION}：跑 --apply 写上`);
+  if (!existsSync(join(OWNER_DIR, ADAPTATION))) bad.push(`② 目标没有 ${ADAPTATION_REL}：跑 --apply 写上`);
 } else if (existsSync(tgtManifest)) {
   const tgtText = read(tgtManifest);
   if (lf(composeManifest(PKG_MANIFEST_TEXT, tgtText, freshIdentity(TARGET))) !== lf(tgtText)) {

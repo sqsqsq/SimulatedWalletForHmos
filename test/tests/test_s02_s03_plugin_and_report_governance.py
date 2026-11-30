@@ -244,7 +244,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertFalse(any((ext / "devops").glob("*.tmp")))
 
             # 3) 无变化幂等重入：第二次 --apply 零写入（关键文件 mtime_ns 与字节不变）
-            watched = [biz_manifest, ext / "devops" / "knowledge-review.md", repo / ".gitignore", ext / "adaptation.yaml"]
+            watched = [biz_manifest, ext / "devops" / "knowledge-review.md", repo / ".gitignore", ext / "devops" / "adaptation.yaml"]
             before_stat = [(p.stat().st_mtime_ns, p.read_bytes()) for p in watched]
             r2 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
             self.assertEqual(0, r2.returncode, r2.stdout + r2.stderr)
@@ -297,13 +297,225 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertEqual("invalid_formal_and_legacy_identical", stale_out["action"])
             self.assertFalse(stale_out["legacy_removable"])
 
-            # 6) 写端提示词已指向 devops/knowledge-review.md
+            # 6) 写端提示词已指向 devops/knowledge-review.md 与 devops/base 路径
             skill_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "SKILL.md").read_text(encoding="utf-8")
             ref_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "reference" / "knowledge-review.md").read_text(encoding="utf-8")
+            adapt_ref_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "reference" / "knowledge-adaptation.md").read_text(encoding="utf-8")
             self.assertIn("<ext>/devops/knowledge-review.md", skill_txt)
             self.assertIn("<ext>/devops/knowledge-review.md", ref_txt)
+            self.assertIn("doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply", skill_txt)
+            self.assertIn("doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --check", adapt_ref_txt)
+            self.assertNotIn("doc/extensions/base/skills/story-adaptation/scripts/adapt-scan.mjs", skill_txt)
+            self.assertNotIn("doc/extensions/base/skills/story-adaptation/scripts/adapt-scan.mjs", adapt_ref_txt)
             self.assertNotIn("结论原样写进 `<ext>/.adapt/knowledge-review.md`", skill_txt)
             self.assertNotIn("原样写进目标扩展目录 `<ext>/.adapt/knowledge-review.md`", ref_txt)
+
+    def test_s03_incremental_merge_plugin_cursor_clean_clone_reinstall_and_real_consumers(self) -> None:
+        """S03 全链复验：已有清单增量合并+内容筛选+目标优先+停用保序 → 蓝图/CU 作者与 pre_verifier 真实消费同一条知识 → 插件私有 adapters/游标 → 干净克隆与二次 install。"""
+        with tempfile.TemporaryDirectory(prefix="s03-e2e-consumers-") as td:
+            td_path = Path(td)
+            repo = td_path / "repo"
+            vendor_devops = td_path / "vendor" / "devops"
+            publish_to_demo.pack_external_base(DEV_EXT, vendor_devops)
+            repo.mkdir()
+            _init_git_target(repo)
+            (repo / "framework.config.json").write_text(
+                json.dumps({
+                    "schema_version": "2.0", "project_name": "S03ConsumerProbe", "profile": "hmos-app", "workflow": "full",
+                    "materialized_adapters": ["opencode", "deepseek-harness"],
+                    "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            (repo / "doc").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "demo" / "doc" / "module-catalog.yaml", repo / "doc" / "module-catalog.yaml")
+            _run(["git", "add", "framework.config.json", "doc/module-catalog.yaml"], repo)
+            _run(["git", "commit", "-m", "config"], repo)
+
+            # 1) 真实原生 extension.ts init + install
+            npx = "npx.cmd" if os.name == "nt" else "npx"
+            r_init = _run([npx, "ts-node", "scripts/extension.ts", "init", "--project-root", str(repo), "--json"], repo / "framework" / "harness")
+            self.assertEqual(0, r_init.returncode, r_init.stdout + r_init.stderr)
+            r_inst = _run([npx, "ts-node", "scripts/extension.ts", "install", "--project-root", str(repo), "--source", str(vendor_devops), "--json"], repo / "framework" / "harness")
+            self.assertEqual(0, r_inst.returncode, r_inst.stdout + r_inst.stderr)
+
+            ext = repo / "doc" / "extensions"
+            # 放入旧 knowledge/ + 无关 README.md
+            shutil.copytree(DEMO_EXT / "knowledge", ext / "knowledge")
+            (ext / "knowledge" / "README.md").write_text("# 非知识说明文档\n\n无 frontmatter。\n", encoding="utf-8")
+            scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+
+            # 2) 首次 --apply：只迁入合法知识（13 条），排除无关 README.md；adaptation.yaml 写进 devops/
+            r1 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
+            biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
+            entries1 = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
+            paths1 = [e["path"] for e in entries1]
+            self.assertEqual(13, len(paths1), paths1)
+            self.assertNotIn("README.md", paths1)
+            self.assertFalse((ext / "devops" / "knowledge" / "README.md").exists())
+            self.assertTrue((ext / "devops" / "adaptation.yaml").is_file())
+            self.assertFalse((ext / "adaptation.yaml").exists(), "2.0 模式不得在宿主根写入 adaptation.yaml")
+
+            # 3) 首次适配后：修改目标知识（目标优先）、停用一条知识、在旧 knowledge/ 新增合法知识与无关 notes.md
+            target_fact = ext / "devops" / "knowledge" / "facts" / "component-profile.md"
+            target_fact.write_text(target_fact.read_text(encoding="utf-8") + "\n<!-- TARGET_FIRST_MARKER -->\n", encoding="utf-8")
+            disabled_path = "constraints/deliverables.md"
+            for e in entries1:
+                if e["path"] == disabled_path:
+                    e["enabled"] = False
+            biz_manifest.write_text(
+                "entries:\n" + "".join(f"  - {{path: {e['path']}, enabled: {'true' if e['enabled'] else 'false'}}}\n" for e in entries1),
+                encoding="utf-8",
+            )
+            late_doc = (
+                "---\n"
+                "name: 增量新增约束\n"
+                "kind: constraints\n"
+                "form: entries\n"
+                "applies_when: 任何新增交互或数据出口：验证增量迁入到真实消费者\n"
+                "domain: LATE\n"
+                "---\n\n"
+                "# 增量新增约束\n\n"
+                "| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证（执行体） | 探针 |\n"
+                "|---|---|---|---|---|---|---|\n"
+                "| LATE-01 | 增量迁入的业务约束必须直达蓝图、阶段作者与独立审查 | 基线 | 存在新增出口 | 在契约挂出 LATE-01 义务 | 模型：核对契约落点 | 无 |\n"
+            )
+            (ext / "knowledge" / "constraints" / "late-added.md").write_text(late_doc, encoding="utf-8")
+            (ext / "knowledge" / "notes.md").write_text("---\ntitle: 杂记\n---\n不是知识\n", encoding="utf-8")
+
+            # 二次 --apply：增量合入 late-added.md，忽略 notes.md，保留目标优先改动、停用与既有顺序
+            r2 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(0, r2.returncode, r2.stdout + r2.stderr)
+            entries2 = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
+            self.assertEqual([*paths1, "constraints/late-added.md"], [e["path"] for e in entries2])
+            self.assertFalse(next(e["enabled"] for e in entries2 if e["path"] == disabled_path))
+            self.assertTrue((ext / "devops" / "knowledge" / "constraints" / "late-added.md").is_file())
+            self.assertFalse((ext / "devops" / "knowledge" / "notes.md").exists())
+            self.assertIn("TARGET_FIRST_MARKER", target_fact.read_text(encoding="utf-8"))
+
+            # 三次 --apply：严格幂等零写
+            mtime_before = biz_manifest.stat().st_mtime_ns
+            r3 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(0, r3.returncode, r3.stdout + r3.stderr)
+            self.assertEqual(mtime_before, biz_manifest.stat().st_mtime_ns)
+
+            # 4) 同一条增量迁入知识（LATE-01）与停用项（deliverables.md）进入真实消费者：蓝图作者、蓝图独审、CU Plan 作者、pre_verifier
+            kt_script = ext / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
+            pv_script = ext / "devops" / "base" / "hooks" / "shared" / "pre_verifier.mjs"
+            req_file = repo / "doc" / "features" / "FT-S03" / "SR" / "design.md"
+            req_file.parent.mkdir(parents=True, exist_ok=True)
+            req_file.write_text("# S03 需求\n\n新增出口，验证知识传递。\n", encoding="utf-8")
+            (repo / "doc" / "features" / "FT-S03" / "contracts.yaml").write_text(
+                "interfaces:\n  - class: S03ExitClient\n    file: 02-Feature/WalletMain/src/main/ets/S03ExitClient.ets\n"
+                "    methods:\n      - name: emit\n        must:\n"
+                "          - text: 增量迁入的业务约束 LATE-01 义务\n"
+                "            source_ref: doc/extensions/devops/knowledge/constraints/late-added.md#LATE-01\n"
+                "            verify: ut\n",
+                encoding="utf-8",
+            )
+            (repo / "doc" / "features" / "FT-S03" / "acceptance.yaml").write_text(
+                "criteria:\n  - id: AC-1\n    knowledge_refs: [doc/extensions/devops/knowledge/constraints/late-added.md#LATE-01]\n"
+                "    description: 增量迁入规约 LATE-01 承接验收\n",
+                encoding="utf-8",
+            )
+            (repo / "doc" / "features" / "FT-S03" / "spec").mkdir(parents=True, exist_ok=True)
+            (repo / "doc" / "features" / "FT-S03" / "spec" / "spec.md").write_text("# FT-S03 Spec\n\n承接 LATE-01。\n", encoding="utf-8")
+
+            r_bp_a = _run(["node", str(kt_script), "--project-root", str(repo), "--action", "discovery", "--audience", "author", "--blueprint", "BP-S03"], repo)
+            self.assertEqual(0, r_bp_a.returncode, r_bp_a.stdout + r_bp_a.stderr)
+            self.assertIn("LATE-01", r_bp_a.stdout)
+            self.assertIn("TARGET_FIRST_MARKER", r_bp_a.stdout)
+            self.assertNotIn("deliverables.md", r_bp_a.stdout)
+
+            r_bp_r = _run(["node", str(kt_script), "--project-root", str(repo), "--action", "discovery", "--audience", "reviewer", "--blueprint", "BP-S03"], repo)
+            self.assertEqual(0, r_bp_r.returncode, r_bp_r.stdout + r_bp_r.stderr)
+            self.assertIn("LATE-01", r_bp_r.stdout)
+            self.assertNotIn("deliverables.md", r_bp_r.stdout)
+
+            r_cu_a = _run(["node", str(kt_script), "--project-root", str(repo), "--action", "plan", "--audience", "author", "--feature", "FT-S03", "--requirement-file", "doc/features/FT-S03/SR/design.md"], repo)
+            self.assertEqual(0, r_cu_a.returncode, r_cu_a.stdout + r_cu_a.stderr)
+            self.assertIn("LATE-01", r_cu_a.stdout)
+            self.assertNotIn("deliverables.md", r_cu_a.stdout)
+
+            pv_proc = subprocess.run(
+                ["node", "--input-type=module", "-e",
+                 "import { pathToFileURL } from 'node:url'; "
+                 "const m = await import(pathToFileURL(process.argv[1]).href); "
+                 "console.log(JSON.stringify(await m.default({ projectRoot: process.argv[2], feature: 'FT-S03', phase: 'plan' })));",
+                 "--", str(pv_script), str(repo)],
+                cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            self.assertEqual(0, pv_proc.returncode, pv_proc.stdout + pv_proc.stderr)
+            pv_out = json.loads(pv_proc.stdout)
+            pv_text = "\n".join(pv_out.get("promptFragments") or [])
+            self.assertIn("LATE-01", pv_text)
+            self.assertNotIn("deliverables.md", pv_text)
+
+            # 5) 仅放 devops/adapters/scripts/{story.js,token.js}（宿主根无 adapters/）+ 有效正式报告 → --mark-adapted 写 devops/adaptation.yaml
+            ad_dir = ext / "devops" / "adapters" / "scripts"
+            ad_dir.mkdir(parents=True, exist_ok=True)
+            (ad_dir / "story.js").write_text("module.exports = {};\n", encoding="utf-8")
+            (ad_dir / "token.js").write_text("module.exports = {};\n", encoding="utf-8")
+            r_st0 = _run(["node", str(scan), "--status", "--target", str(repo)], repo)
+            self.assertEqual(0, r_st0.returncode, r_st0.stdout + r_st0.stderr)
+            st0 = json.loads(r_st0.stdout)
+            self.assertEqual("doc/extensions/devops/adapters/scripts", st0["target"]["adapters"]["dir"])
+            self.assertEqual("present", st0["target"]["adapters"]["status"])
+            k_digest = st0["knowledge"]["digest"]
+            k_files = st0["knowledge"]["files"]
+            self.assertIn("devops/knowledge/constraints/late-added.md", k_files)
+            self.assertNotIn("devops/knowledge/constraints/deliverables.md", k_files)
+
+            # 构造受控有效格式报告专验游标（不冒充独立语义审查）
+            rows_yaml = "".join(
+                f"    - path: {fp}\n"
+                "      granularity: {verdict: PASS, evidence: 核过条目粒度}\n"
+                "      fact_use: {verdict: PASS, evidence: 核过工程事实}\n"
+                "      duplication: {verdict: PASS, evidence: 核过无重复}\n"
+                "      coding_boundary: {verdict: PASS, evidence: 核过不越编码规范边界}\n"
+                for fp in k_files
+            )
+            (ext / "devops" / "knowledge-review.md").write_text(
+                f"# 知识审查报告\n\n```yaml\nknowledge_review:\n  digest: {k_digest}\n  executor: controlled-cursor-standin\n  blocking: []\n  unreviewed: []\n  files:\n{rows_yaml}```\n",
+                encoding="utf-8",
+            )
+            r_mark = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(0, r_mark.returncode, r_mark.stdout + r_mark.stderr)
+            self.assertTrue((ext / "devops" / "adaptation.yaml").is_file())
+            self.assertFalse((ext / "adaptation.yaml").exists(), "--mark-adapted 不得写入宿主根 adaptation.yaml")
+            self.assertEqual("2.0.8", yaml.safe_load((ext / "devops" / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+
+            r_chk = _run(["node", str(scan), "--check", "--target", str(repo)], repo)
+            self.assertEqual(0, r_chk.returncode, r_chk.stdout + r_chk.stderr)
+
+            # 核 .gitignore 规则有效性
+            self.assertEqual(0, _run(["git", "check-ignore", "-q", "--no-index", "doc/extensions/devops/.adapt/probe.tmp"], repo).returncode)
+            self.assertNotEqual(0, _run(["git", "check-ignore", "-q", "--no-index", "doc/extensions/devops/knowledge-review.md"], repo).returncode)
+
+            # 6) 干净克隆普通 --status + 下一次 extension.ts install 保留全部业务资产与游标
+            _run(["git", "add", ".gitignore", "framework.config.json", "doc/module-catalog.yaml", "doc/usage.json", "doc/extensions"], repo)
+            c_res = _run(["git", "commit", "-m", "s03 adapted snapshot"], repo)
+            self.assertEqual(0, c_res.returncode, c_res.stdout + c_res.stderr)
+            clone_dir = td_path / "clean-clone"
+            cl_res = _run(["git", "clone", str(repo), str(clone_dir)], td_path)
+            self.assertEqual(0, cl_res.returncode, cl_res.stdout + cl_res.stderr)
+            _link_fw(clone_dir)
+
+            clone_scan = clone_dir / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+            r_cl_st = _run(["node", str(clone_scan), "--status", "--target", str(clone_dir)], clone_dir)
+            self.assertEqual(0, r_cl_st.returncode, r_cl_st.stdout + r_cl_st.stderr)
+            cl_st = json.loads(r_cl_st.stdout)
+            self.assertEqual("2.0.8", cl_st["target"]["adapted_for"])
+            self.assertEqual("valid", cl_st["knowledge"]["review"]["status"])
+            self.assertEqual("present", cl_st["target"]["adapters"]["status"])
+
+            r_reinst = _run([npx, "ts-node", "scripts/extension.ts", "install", "--project-root", str(clone_dir), "--source", str(vendor_devops), "--json"], clone_dir / "framework" / "harness")
+            self.assertEqual(0, r_reinst.returncode, r_reinst.stdout + r_reinst.stderr)
+            self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "knowledge" / "constraints" / "late-added.md").is_file())
+            self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "knowledge-review.md").is_file())
+            self.assertEqual("2.0.8", yaml.safe_load((clone_dir / "doc" / "extensions" / "devops" / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+            self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "adapters" / "scripts" / "story.js").is_file())
 
 
 if __name__ == "__main__":
