@@ -329,6 +329,7 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
                     rt_text, rt_segs = _assemble(rt_items)
                     if rt_text and segments:
                         used_rt: set[int] = set()
+                        last_idx = -1
                         matched_segs: list[dict] = []
                         rt_ok = True
                         for seg in segments:
@@ -354,6 +355,14 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
                                 )
                                 break
                             idx, chosen = hits[0]
+                            if idx <= last_idx:
+                                rt_ok = False
+                                incomplete_reason = (
+                                    f"同次运行日志候选顺序与已保全片段相对顺序冲突（上一匹配段下标 {last_idx}，当前段下标 {idx}），"
+                                    "拒绝乱序恢复"
+                                )
+                                break
+                            last_idx = idx
                             used_rt.add(idx)
                             matched_segs.append(chosen)
                         if rt_ok and len(matched_segs) == len(segments):
@@ -585,7 +594,7 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
             payload = {
                 **payload,
                 "target_missing_at_consume": missing,
-                **({"reprobe_error_at_consume": reprobe_error} if reprobe_error else {}),
+                **({"reprobe_error_at_consume": reprobe_error, "pending_host_check": True} if reprobe_error else {}),
             }
         state["concluded"] = dict(payload)
     path.unlink(missing_ok=True)
@@ -3253,20 +3262,40 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
         errors.append(f"suite 登记中缺少 {point} 检查点记录")
 
     expected_tree = checkpoints_dir / point
-    if (in_suite_layout or require_suite_registration) and isinstance(fixed, dict):
-        if not fixed.get("path"):
-            errors.append(f"suite 登记的 {point} 快照缺少必需字段 path")
-        else:
+    expected_dep = checkpoints_dir / f"{point}.dependencies"
+    expected_rev = checkpoints_dir / f"{point}.review"
+    if isinstance(fixed, dict):
+        if in_suite_layout or require_suite_registration:
+            if not fixed.get("path"):
+                errors.append(f"suite 登记的 {point} 快照缺少必需字段 path")
+            else:
+                try:
+                    if Path(str(fixed["path"])).resolve() != expected_tree.resolve():
+                        errors.append(f"suite 登记的 {point} 快照路径（{fixed['path']}）与当前检查点路径（{expected_tree}）不一致")
+                except OSError:
+                    errors.append(f"suite 登记的 {point} 快照路径不可解析：{fixed['path']}")
+        dep_reg_path = str((fixed.get("dependencies") or {}).get("path") or "").strip()
+        if dep_reg_path:
             try:
-                if Path(str(fixed["path"])).resolve() != expected_tree.resolve():
-                    errors.append(f"suite 登记的 {point} 快照路径（{fixed['path']}）与当前检查点路径（{expected_tree}）不一致")
+                if Path(dep_reg_path).resolve() != expected_dep.resolve():
+                    errors.append(f"suite 登记的 {point} 依赖包路径（{dep_reg_path}）与当前检查点依赖路径（{expected_dep}）不一致")
             except OSError:
-                errors.append(f"suite 登记的 {point} 快照路径不可解析：{fixed['path']}")
-    tree_dir = Path(str(fixed["path"])) if (isinstance(fixed, dict) and fixed.get("path")) else expected_tree
-    dep_reg_path = str(((fixed or {}).get("dependencies") or {}).get("path") or "").strip() if isinstance(fixed, dict) else ""
-    dep_dir = Path(dep_reg_path) if dep_reg_path else (checkpoints_dir / f"{point}.dependencies")
-    rev_reg_path = str(((fixed or {}).get("review") or {}).get("path") or "").strip() if isinstance(fixed, dict) else ""
-    rev_dir = Path(rev_reg_path) if rev_reg_path else (checkpoints_dir / f"{point}.review")
+                errors.append(f"suite 登记的 {point} 依赖包路径不可解析：{dep_reg_path}")
+        elif (in_suite_layout or require_suite_registration) and isinstance(fixed.get("dependencies"), dict):
+            errors.append(f"suite 登记的 {point} 依赖包缺少必需字段 path")
+        rev_reg_path = str((fixed.get("review") or {}).get("path") or "").strip()
+        if rev_reg_path:
+            try:
+                if Path(rev_reg_path).resolve() != expected_rev.resolve():
+                    errors.append(f"suite 登记的 {point} 评审包路径（{rev_reg_path}）与当前检查点评审路径（{expected_rev}）不一致")
+            except OSError:
+                errors.append(f"suite 登记的 {point} 评审包路径不可解析：{rev_reg_path}")
+        elif (in_suite_layout or require_suite_registration) and isinstance(fixed.get("review"), dict):
+            errors.append(f"suite 登记的 {point} 评审包缺少必需字段 path")
+    # 始终从已锚定的检查点目录读取三组原件，绝不跟随 suite 登记中指向根外副本的路径
+    tree_dir = expected_tree
+    dep_dir = expected_dep
+    rev_dir = expected_rev
 
     actual_tree_digest = ""
     if not tree_dir.is_dir():
@@ -3437,7 +3466,7 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
     usage_src = REPO_ROOT / "doc" / "usage.json"
     if usage_src.is_file():
         snapshots["usage.json"] = usage_src.read_bytes()
-    # 1) runtime 原始事件
+    # 1) runtime 原始事件与运行身份记录（cli-runtime/*/run.json 与 run.json 一并固化进 .review）
     cli_run_id = str(state.get("cli_run_id") or "").strip()
     if cli_run_id:
         rt_ev = out_dir / "cli-runtime" / cli_run_id / "events.jsonl"
@@ -3445,6 +3474,20 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
             snapshots[f"cli-runtime/{cli_run_id}/events.jsonl"] = rt_ev.read_bytes()
         else:
             missing_items.append({"kind": "runtime_events", "path": f"cli-runtime/{cli_run_id}/events.jsonl", "reason": "not_present"})
+    has_dsh_runtime = False
+    for rj_path in sorted(out_dir.glob("cli-runtime/*/run.json")):
+        rel_rj = rj_path.relative_to(out_dir).as_posix()
+        raw_rj = rj_path.read_bytes()
+        snapshots[rel_rj] = raw_rj
+        try:
+            rj_doc = json.loads(raw_rj.decode("utf-8"))
+            if isinstance(rj_doc, dict) and str(rj_doc.get("cli") or rj_doc.get("adapter") or rj_doc.get("provider") or "").strip().lower() == "dsh" and str(rj_doc.get("session_id") or "").strip():
+                has_dsh_runtime = True
+        except (UnicodeDecodeError, ValueError):
+            pass
+    root_run_json = out_dir / "run.json"
+    if root_run_json.is_file():
+        snapshots["run.json"] = root_run_json.read_bytes()
     # 2) 本轮实问与投料回执
     snapshots.update(_collect_dir_bytes(out_dir / "prompts", "prompts"))
     upd_rec = out_dir / UPDATE_DELIVERY_RECORD
@@ -3470,8 +3513,24 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
         missing_items.append({"kind": "requirement_system", "path": req_sys, "reason": "system_dir_missing"})
     else:
         missing_items.append({"kind": "requirement_system", "path": "", "reason": "not_configured"})
-    # 5) 原生会话（在签发 manifest 前一并固定并纳入 files 摘要；manifest.json 归一化为目标相对路径，防临时目录差异造成假漂移）
+    # 5) 原生会话与采集错误标记（在签发 manifest 前一并固定并纳入 files 摘要；manifest.json 归一化为目标相对路径，防临时目录差异造成假漂移）
     ns_root = native_sessions_dir if (native_sessions_dir and native_sessions_dir.is_dir()) else (out_dir / "native-sessions")
+    capture_err_seen = False
+    for err_src in (out_dir / "native-capture-error.json",
+                    (ns_root.parent / "native-capture-error.json") if ns_root is not None else None):
+        if err_src is not None and err_src.is_file():
+            raw_err = err_src.read_bytes()
+            snapshots["native-capture-error.json"] = raw_err
+            capture_err_seen = True
+            err_reason = "manifest_write_failed"
+            try:
+                edoc = json.loads(raw_err.decode("utf-8"))
+                if isinstance(edoc, dict) and edoc.get("manifest_error"):
+                    err_reason = str(edoc["manifest_error"])
+            except (UnicodeDecodeError, ValueError):
+                pass
+            missing_items.append({"kind": "native_capture_manifest_error", "path": "native-sessions/manifest.json", "reason": err_reason})
+            break
     if ns_root.is_dir():
         ns_snaps = _collect_dir_bytes(ns_root, "native-sessions")
         ns_mkey = "native-sessions/manifest.json"
@@ -3489,6 +3548,13 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
                     ns_snaps[ns_mkey] = (json.dumps(ns_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             except (UnicodeDecodeError, ValueError):
                 pass
+        elif not capture_err_seen:
+            cli_tag = str(state.get("cli") or state.get("adapter") or state.get("provider") or "").strip().lower()
+            is_non_dsh = cli_tag in {"opencode", "claude", "codex", "cursor"}
+            has_parent_copies = any(k.endswith("/session.v4.jsonl.zstd") for k in ns_snaps)
+            if not is_non_dsh and (has_dsh_runtime or has_parent_copies or str(state.get("cli_session_id") or "").strip()):
+                missing_items.append({"kind": "native_capture_manifest_missing", "path": "native-sessions/manifest.json",
+                                      "reason": "manifest_missing_at_checkpoint"})
         snapshots.update(ns_snaps)
     else:
         missing_items.append({"kind": "native_sessions", "path": "native-sessions", "reason": "not_captured_at_window"})

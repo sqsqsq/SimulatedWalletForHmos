@@ -4129,10 +4129,11 @@ def command_promote_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     reg_out = str(record.get("out_dir") or "").strip()
     if not reg_run_id:
         raise SystemExit(f"[multi] {case_id} 的 suite 登记缺少 run_id，拒绝回流")
-    # 独立按 suite + case + run_id 确立应读检查点目录，绝不由待校验的 fixed.path 反推
+    # 独立按 suite + case + run_id 确立应读检查点目录，绝不由待校验的 fixed.path 或登记 out_dir 回退反推
     anchored_run_dir = bundle_root / "cases" / case_id / reg_run_id
-    if not anchored_run_dir.is_dir() and reg_out:
-        anchored_run_dir = Path(reg_out)
+    if not anchored_run_dir.is_dir():
+        raise SystemExit(
+            f"[multi] {case_id} 的预期检查点运行目录不存在（{anchored_run_dir}），拒绝回退到未锚定路径并拒绝回流")
     import run_case as rc  # noqa: PLC0415
     cp_check = rc.verify_checkpoint_bundle(
         anchored_run_dir / "checkpoints", point, suite_record=record, require_suite_registration=True,

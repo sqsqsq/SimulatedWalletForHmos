@@ -4222,3 +4222,264 @@ class S27ReworkFullChainTests(S24ReworkFullChainPublicEntryTests):
             self.assertEqual(ok1["text"], ok2["text"])
             self.assertIn("完整第一段", ok1["text"])
             self.assertIn("请选1或2", ok1["text"])
+
+
+class S30ReworkFullChainTests(unittest.TestCase):
+    """S30（S27 第五轮返修）R1–R4：三组原件独立锚定、消费重探待核、固定包保留 DSH 采集失败、多段相对顺序校验。"""
+
+    def test_s30_r1_anchor_dependencies_and_review_and_forbid_promote_out_dir_fallback(self) -> None:
+        import run_case as rc
+        import run_multi_case as rmc
+        with tempfile.TemporaryDirectory(prefix="s30-r1-") as td:
+            root = Path(td)
+            suite_dir = root / "suite"
+            run_dir = suite_dir / "cases" / "car" / "run-01"
+            cp_dir = run_dir / "checkpoints"
+            tree_dir = cp_dir / "initial"
+            dep_dir = cp_dir / "initial.dependencies"
+            rev_dir = cp_dir / "initial.review"
+            tree_dir.mkdir(parents=True)
+            dep_dir.mkdir(parents=True)
+            rev_dir.mkdir(parents=True)
+            (tree_dir / "story.md").write_text("# 车钥匙故事\n", encoding="utf-8")
+            tree_digest = rc._tree_digest(tree_dir)
+
+            dep_file = dep_dir / "dep.txt"
+            dep_file.write_text("dep-body\n", encoding="utf-8")
+            dep_sha = hashlib.sha256(dep_file.read_bytes()).hexdigest()
+            dep_manifest = {
+                "status": "complete",
+                "tree_digest": tree_digest,
+                "dependencies": [{"path": "dep.txt", "copy": "dep.txt", "status": "ok", "actual_sha256": dep_sha}],
+            }
+            dep_m_bytes = (json.dumps(dep_manifest, sort_keys=True) + "\n").encode("utf-8")
+            (dep_dir / "manifest.json").write_bytes(dep_m_bytes)
+            dep_m_sha = hashlib.sha256(dep_m_bytes).hexdigest()
+
+            (rev_dir / "events.jsonl").write_text('{"seq":1,"type":"text","content":"hi"}\n', encoding="utf-8")
+            rev_files = {"events.jsonl": hashlib.sha256((rev_dir / "events.jsonl").read_bytes()).hexdigest()}
+            rev_manifest = {
+                "case": "car", "point": "initial", "run_id": "run-01",
+                "tree_digest": tree_digest, "dependencies_manifest_sha256": dep_m_sha,
+                "files": rev_files, "missing_items": [],
+            }
+            rev_m_bytes = (json.dumps(rev_manifest, sort_keys=True) + "\n").encode("utf-8")
+            (rev_dir / "manifest.json").write_bytes(rev_m_bytes)
+            rev_m_sha = hashlib.sha256(rev_m_bytes).hexdigest()
+
+            record = {
+                "case": "car", "run_id": "run-01", "feature": "ISSUE-206",
+                "checkpoints": {
+                    "initial": {
+                        "path": str(tree_dir), "digest": tree_digest,
+                        "dependencies": {"path": str(dep_dir), "manifest_sha256": dep_m_sha},
+                        "review": {"path": str(rev_dir), "manifest_sha256": rev_m_sha},
+                    }
+                },
+            }
+            (suite_dir / "suite.json").write_text(
+                json.dumps({"suite_id": "s30-r1", "bundle_root": str(suite_dir), "case_states": {"car": record}}),
+                encoding="utf-8",
+            )
+            ok_chk = rc.verify_checkpoint_bundle(cp_dir, "initial", suite_record=record, require_suite_registration=True)
+            self.assertTrue(ok_chk["ok"] and ok_chk["formal_scoring_allowed"], ok_chk)
+
+            # 1) 复制 dependencies 到 suite 外同字节副本，仅把 dependencies.path 改到副本 → 必须拒绝
+            ext_dep = root / "outside-deps"
+            shutil.copytree(dep_dir, ext_dep)
+            bad_dep_rec = json.loads(json.dumps(record))
+            bad_dep_rec["checkpoints"]["initial"]["dependencies"]["path"] = str(ext_dep)
+            bad_dep = rc.verify_checkpoint_bundle(cp_dir, "initial", suite_record=bad_dep_rec, require_suite_registration=True)
+            self.assertFalse(bad_dep["ok"], bad_dep)
+            self.assertFalse(bad_dep["formal_scoring_allowed"], bad_dep)
+            self.assertTrue(any("依赖包路径" in e for e in bad_dep["errors"]), bad_dep["errors"])
+
+            # 2) 复制 review 到 suite 外同字节副本，仅把 review.path 改到副本 → 必须拒绝
+            ext_rev = root / "outside-rev"
+            shutil.copytree(rev_dir, ext_rev)
+            bad_rev_rec = json.loads(json.dumps(record))
+            bad_rev_rec["checkpoints"]["initial"]["review"]["path"] = str(ext_rev)
+            bad_rev = rc.verify_checkpoint_bundle(cp_dir, "initial", suite_record=bad_rev_rec, require_suite_registration=True)
+            self.assertFalse(bad_rev["ok"], bad_rev)
+            self.assertFalse(bad_rev["formal_scoring_allowed"], bad_rev)
+            self.assertTrue(any("评审包路径" in e for e in bad_rev["errors"]), bad_rev["errors"])
+
+            # 3) command_promote_checkpoint 在预期 suite/cases/car/run-01 不存在时不得回退到登记 out_dir
+            ext_run = root / "outside-run"
+            shutil.copytree(run_dir, ext_run)
+            shutil.rmtree(run_dir)
+            bad_promo_rec = json.loads(json.dumps(record))
+            bad_promo_rec["out_dir"] = str(ext_run)
+            bad_promo_rec["checkpoints"]["initial"]["path"] = str(ext_run / "checkpoints" / "initial")
+            suite_obj = {"suite_id": "s30-r1", "bundle_root": str(suite_dir), "case_states": {"car": bad_promo_rec}}
+            with mock.patch.object(rmc, "load_suite", return_value=(suite_dir, suite_obj)), \
+                 mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r):
+                with self.assertRaises(SystemExit) as cm:
+                    rmc.command_promote_checkpoint("s30-r1", "car", "initial")
+                self.assertIn("拒绝回退", str(cm.exception))
+
+    def test_s30_r2_consume_time_reprobe_error_sets_pending_host_check_across_all_exits_and_status(self) -> None:
+        import run_case as rc
+        import run_multi_case as rmc
+        with tempfile.TemporaryDirectory(prefix="s30-r2-") as td:
+            root = Path(td)
+            out_dir = root / "run"
+            out_dir.mkdir(parents=True)
+            auth = root / "early-auth.md"
+            auth.write_text("# 提前收工授权\n", encoding="utf-8")
+            auth_sha = hashlib.sha256(auth.read_bytes()).hexdigest()
+
+            # 1) 模拟真实入队：入队时重探成功 → 请求载荷中不含 pending_host_check
+            req_payload = {
+                "reason": "用户提前收工",
+                "run_id": "run-r2",
+                "turn": 2,
+                "segment": "initial",
+                "target_closed_at_request": False,
+                "target_missing_at_request": ["plan_missing"],
+                "early_end_ref": {"path": str(auth), "sha256": auth_sha},
+            }
+            self.assertNotIn("pending_host_check", req_payload)
+
+            # 2) 消费时注入现场读取失败 → pop_conclude_request 与 _apply_concluded 必须设置 pending_host_check=True
+            for mode_name in ("wait_at_update_checkpoint", "foreground_awaiting_reply", "foreground_initial_checkpoint"):
+                (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps(req_payload, ensure_ascii=False), encoding="utf-8")
+                st = {"case": "car", "run_id": "run-r2", "status": "awaiting_reply", "awaiting_turn": 2, "checkpoint_stage": "initial"}
+                def _fail_closure(_m=mode_name):
+                    raise OSError(f"consume io fail ({_m})")
+                popped = rc.pop_conclude_request(out_dir, state=st, closure_fn=_fail_closure, current_segment="initial", current_turn=2)
+                self.assertIsInstance(popped, dict, mode_name)
+                self.assertTrue(popped.get("pending_host_check"), (mode_name, popped))
+                self.assertIn("consume io fail", str(popped.get("reprobe_error_at_consume") or ""))
+                result: dict = {}
+                rc._apply_concluded(result, st, popped)
+                self.assertTrue(result.get("pending_host_check"), (mode_name, result))
+                self.assertTrue(st.get("pending_host_check"), (mode_name, st))
+                self.assertEqual(auth_sha, (st.get("early_end_ref") or {}).get("sha256"))
+                (out_dir / "state.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+                rec = {"case": "car", "run_id": "run-r2", "out_dir": str(out_dir), "status": "concluded_by_host"}
+                with mock.patch.object(rmc, "run_pointer_state", return_value=st):
+                    refreshed = rmc.refresh_record(dict(rec))
+                    view = rmc.run_view(refreshed)
+                self.assertTrue(refreshed.get("pending_host_check"), refreshed)
+                self.assertTrue(view.get("pending_host_check"), view)
+                self.assertIn("consume io fail", str(view.get("reprobe_error_at_consume") or ""))
+
+            # 3) 对照：消费时重探正常 → pending_host_check 保持空
+            (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps(req_payload, ensure_ascii=False), encoding="utf-8")
+            st_ok = {"case": "car", "run_id": "run-r2", "status": "awaiting_reply", "awaiting_turn": 2, "checkpoint_stage": "initial"}
+            popped_ok = rc.pop_conclude_request(
+                out_dir, state=st_ok,
+                closure_fn=lambda: {"target_closed": False, "target_missing": ["plan_missing"]},
+                current_segment="initial", current_turn=2,
+            )
+            self.assertFalse(bool((popped_ok or {}).get("pending_host_check")), popped_ok)
+
+    def test_s30_r3_dsh_capture_error_and_missing_manifest_persist_into_frozen_review_bundle(self) -> None:
+        import measure_run
+        import run_case as rc
+        with tempfile.TemporaryDirectory(prefix="s30-r3-") as td:
+            root = Path(td)
+            run_dir = root / "run-dsh"
+            rt_dir = run_dir / "cli-runtime" / "cr-1"
+            rt_dir.mkdir(parents=True)
+            (rt_dir / "events.jsonl").write_text('{"seq":1,"type":"text","content":"hello"}\n', encoding="utf-8")
+            (rt_dir / "run.json").write_text(json.dumps({"cli": "dsh", "session_id": "sess-dsh-1"}), encoding="utf-8")
+            (run_dir / "events.jsonl").write_text('{"seq":1,"type":"text","cli":"dsh","session_id":"sess-dsh-1","content":"hello"}\n', encoding="utf-8")
+            (run_dir / "live.jsonl").write_text("", encoding="utf-8")
+            (run_dir / "runlog.md").write_text("# log\n", encoding="utf-8")
+            st = {"case": "car", "run_id": "run-dsh", "cli": "dsh", "cli_run_id": "cr-1", "cli_session_id": "sess-dsh-1"}
+            (run_dir / "state.json").write_text(json.dumps(st), encoding="utf-8")
+            # 模拟已复制父会话但清单写入失败落盘 native-capture-error.json
+            ns_dir = run_dir / "native-sessions" / "sess-dsh-1"
+            ns_dir.mkdir(parents=True)
+            (ns_dir / "session.v4.jsonl.zstd").write_bytes(b"fake-zstd")
+            (run_dir / "native-capture-error.json").write_text(
+                json.dumps({"status": "incomplete", "manifest_error": "disk_full_on_manifest", "session_ids": ["sess-dsh-1"]}),
+                encoding="utf-8",
+            )
+            fake_sessions = {"present": True, "read": [(ns_dir / "session.v4.jsonl.zstd", {"events": []})],
+                             "root": str(run_dir / "native-sessions"), "manifest": None, "problems": []}
+            # 1) 现场运行根测量：formal_scoring_allowed=False
+            with mock.patch.object(measure_run, "_native_sessions", return_value=fake_sessions):
+                live_m = measure_run.measure(run_dir / "events.jsonl", run_dir=run_dir)
+            self.assertFalse(live_m["formal_scoring_allowed"], live_m)
+            self.assertTrue(any(p.get("kind") == "native_capture_manifest_error" for p in live_m["isolation_boundary"]["pending_host_check"]), live_m)
+
+            # 2) 固化到 .review 检查点包：同样必须阻断 formal_scoring_allowed，绝不翻绿
+            frozen = rc._freeze_review_bundle(run_dir, st, "car", "initial", feature="ISSUE-206",
+                                               tree_digest="0" * 16, dependencies_manifest_sha256="1" * 64)
+            rev_dir = Path(frozen["path"])
+            self.assertTrue((rev_dir / "native-capture-error.json").is_file())
+            self.assertTrue((rev_dir / "cli-runtime" / "cr-1" / "run.json").is_file())
+            self.assertTrue(any(m.get("kind") == "native_capture_manifest_error" for m in frozen["missing_items"]), frozen["missing_items"])
+            fake_rev_sessions = {**fake_sessions, "root": str(rev_dir / "native-sessions"),
+                                 "read": [(rev_dir / "native-sessions" / "sess-dsh-1" / "session.v4.jsonl.zstd", {"events": []})]}
+            with mock.patch.object(measure_run, "_native_sessions", return_value=fake_rev_sessions):
+                rev_m = measure_run.measure(rev_dir / "events.jsonl", run_dir=rev_dir)
+            self.assertFalse(rev_m["formal_scoring_allowed"], rev_m)
+            self.assertTrue(any(p.get("kind") == "native_capture_manifest_error" for p in rev_m["isolation_boundary"]["pending_host_check"]), rev_m)
+
+            # 3) 仅缺 manifest.json（无错标文件）但有 DSH cli-runtime 与父件副本 → 同样阻断
+            (run_dir / "native-capture-error.json").unlink()
+            shutil.rmtree(rev_dir)
+            frozen2 = rc._freeze_review_bundle(run_dir, st, "car", "initial", feature="ISSUE-206",
+                                                tree_digest="0" * 16, dependencies_manifest_sha256="1" * 64)
+            self.assertTrue(any(m.get("kind") == "native_capture_manifest_missing" for m in frozen2["missing_items"]), frozen2["missing_items"])
+            rev_dir2 = Path(frozen2["path"])
+            fake_rev_sessions2 = {**fake_sessions, "root": str(rev_dir2 / "native-sessions"),
+                                  "read": [(rev_dir2 / "native-sessions" / "sess-dsh-1" / "session.v4.jsonl.zstd", {"events": []})]}
+            with mock.patch.object(measure_run, "_native_sessions", return_value=fake_rev_sessions2):
+                rev_m2 = measure_run.measure(rev_dir2 / "events.jsonl", run_dir=rev_dir2)
+            self.assertFalse(rev_m2["formal_scoring_allowed"], rev_m2)
+            self.assertTrue(any(p.get("kind") == "native_capture_manifest_missing" for p in rev_m2["isolation_boundary"]["pending_host_check"]), rev_m2)
+
+    def test_s30_r4_collect_turn_prompt_rejects_reordered_segments_in_poll_and_answer(self) -> None:
+        import contextlib
+        import io
+        import run_case as rc
+        with tempfile.TemporaryDirectory(prefix="s30-r4-") as td:
+            out_dir = Path(td)
+            rt_dir = out_dir / "cli-runtime" / "cr-order"
+            rt_dir.mkdir(parents=True)
+            # 交换「先核权限」与「再执行业务」两段顺序并补齐文本 → 必须拒绝恢复
+            (rt_dir / "events.jsonl").write_text(
+                json.dumps({"seq": 1, "type": "text", "message_id": "m-2", "content": "再执行业务：完整后文"}) + "\n"
+                + json.dumps({"seq": 2, "type": "text", "message_id": "m-1", "content": "先核权限：完整前文"}) + "\n",
+                encoding="utf-8",
+            )
+            preserved = [
+                {"seq": 1, "type": "text", "message_id": "m-1", "content": "先核权限", "source_truncated": True},
+                {"seq": 2, "type": "text", "message_id": "m-2", "content": "再执行业务", "source_truncated": True},
+            ]
+            bad = rc.collect_turn_prompt(preserved, cli_run_id="cr-order", session_id=None, out_dir=out_dir, turn=1)
+            self.assertFalse(bad["complete"], bad)
+            self.assertIn("相对顺序冲突", str(bad.get("incomplete_reason") or ""))
+            self.assertLess(bad["text"].index("先核权限"), bad["text"].index("再执行业务"))
+
+            # 公开 poll 与 reply 门禁均拒绝乱序未完整正文
+            (out_dir / "state.json").write_text(json.dumps({
+                "case": "car", "run_id": "run-ord", "status": "awaiting_reply", "awaiting_turn": 1,
+                "awaiting_prompt_complete": False, "awaiting_prompt_source": bad["source"],
+                "awaiting_prompt_text": bad["text"], "lease_expires_epoch": 9999999999,
+            }), encoding="utf-8")
+            with mock.patch.object(rc, "_load_case", return_value=({"feature": "ISSUE-206"}, out_dir, "ISSUE-206")):
+                bp = io.StringIO()
+                with contextlib.redirect_stdout(bp):
+                    rc.cmd_poll("car", 0, 0, 0, 0)
+                self.assertFalse(json.loads(bp.getvalue()).get("awaiting_prompt_complete"))
+                br = io.StringIO()
+                with contextlib.redirect_stdout(br):
+                    self.assertEqual(1, rc.cmd_reply("car", "确认", run_id="run-ord", turn="1"))
+                self.assertFalse((out_dir / rc.REPLY_FILE).exists())
+
+            # 同序合法补齐 → 恢复成功且顺序保持
+            (rt_dir / "events.jsonl").write_text(
+                json.dumps({"seq": 1, "type": "text", "message_id": "m-1", "content": "先核权限：完整前文"}) + "\n"
+                + json.dumps({"seq": 2, "type": "text", "message_id": "m-2", "content": "再执行业务：完整后文"}) + "\n",
+                encoding="utf-8",
+            )
+            ok = rc.collect_turn_prompt(preserved, cli_run_id="cr-order", session_id=None, out_dir=out_dir, turn=1)
+            self.assertTrue(ok["complete"], ok)
+            self.assertEqual("cli_runtime_events_recovered", ok["source"])
+            self.assertLess(ok["text"].index("先核权限：完整前文"), ok["text"].index("再执行业务：完整后文"))
