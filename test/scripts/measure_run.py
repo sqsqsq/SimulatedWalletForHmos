@@ -916,11 +916,53 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
 
 
 def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
+    target_run = run_dir or events_path.parent
+    checkpoint_integrity: dict | None = None
+    if target_run.name.endswith(".review") and target_run.parent.name == "checkpoints":
+        point_name = target_run.name[:-len(".review")]
+        import run_case as rc  # noqa: PLC0415
+        checkpoint_integrity = rc.verify_checkpoint_bundle(target_run.parent, point_name)
+        if not checkpoint_integrity.get("physical_ownership_ok", True):
+            findings = [
+                {
+                    "line": 0,
+                    "segment": "whole",
+                    "role": "checkpoint",
+                    "session_id": None,
+                    "call_id": None,
+                    "tool": "checkpoint_integrity",
+                    "kind": "checkpoint_integrity_error",
+                    "access": "needs_review",
+                    "resolved_path": str(target_run),
+                    "evidence": str(err_msg)[:240],
+                    "truncated_needs_host_check": False,
+                    "outcome_detail": str(err_msg),
+                }
+                for err_msg in checkpoint_integrity.get("errors") or []
+            ]
+            return {
+                "events": 0,
+                "events_read": 0,
+                "duration_min": None,
+                "segments": {},
+                "tool_calls": 0,
+                "tools": [],
+                "incomplete_tool_events": [],
+                "isolation_boundary": {
+                    "contaminated": False,
+                    "findings": findings,
+                    "pending_host_check": list(findings),
+                },
+                "checkpoint_integrity": checkpoint_integrity,
+                "formal_scoring_allowed": False,
+                "aborted_before_first_read": True,
+            }
+
     events = list(_iter_events(events_path))
     if not events:
         raise SystemExit(f"[measure_run] {events_path} 里没有可解析的事件——不是「指标为零」，是读不到数据")
 
-    sessions = _native_sessions(run_dir or events_path.parent)
+    sessions = _native_sessions(target_run)
     native: dict[str, list[dict]] = {}
     for _parent, info in sessions["read"]:
         for one in info.get("calls") or []:
@@ -1105,13 +1147,8 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
                                    "tool_name": call["name"] or None})
         incomplete.sort(key=lambda item: item["index"])
 
-    target_run = run_dir or events_path.parent
     isolation = scan_isolation_boundary(events, calls, target_run, sessions, cut)
-    checkpoint_integrity: dict | None = None
-    if target_run.name.endswith(".review") and target_run.parent.name == "checkpoints":
-        point_name = target_run.name[:-len(".review")]
-        import run_case as rc  # noqa: PLC0415
-        checkpoint_integrity = rc.verify_checkpoint_bundle(target_run.parent, point_name)
+    if checkpoint_integrity is not None:
         for err_msg in checkpoint_integrity.get("errors") or []:
             item = {
                 "line": 0,

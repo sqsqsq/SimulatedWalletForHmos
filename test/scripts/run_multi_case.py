@@ -4125,7 +4125,15 @@ def command_promote_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     if not saved or not Path(saved).is_dir():
         raise SystemExit(f"[multi] {case_id} 的 {point} 快照还没固定，先 checkpoint")
     source = Path(saved)
-    bundle_root = Path(str(suite.get("bundle_root") or path))
+    reg_bundle_root = str(suite.get("bundle_root") or "").strip()
+    if reg_bundle_root:
+        try:
+            if Path(reg_bundle_root).resolve() != path.resolve():
+                raise SystemExit(
+                    f"[multi] suite.json 的 bundle_root（{reg_bundle_root}）与已加载 suite 目录（{path}）不一致，拒绝回流")
+        except OSError as exc:
+            raise SystemExit(f"[multi] suite.json 的 bundle_root 不可解析（{exc}），拒绝回流")
+    bundle_root = path
     reg_run_id = str(record.get("run_id") or "").strip()
     reg_out = str(record.get("out_dir") or "").strip()
     if not reg_run_id:

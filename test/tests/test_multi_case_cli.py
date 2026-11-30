@@ -4698,3 +4698,152 @@ class S33ReworkFullChainTests(unittest.TestCase):
                 self.assertEqual(0, res_ok, buf_ok.getvalue())
                 self.assertTrue((ctx["run_dir"] / rc.RESUME_FILE).is_file())
 
+
+class S36PreReadOwnershipGateTests(unittest.TestCase):
+    """S36（04 批第七次评审返修）：首读前确认检查点物理归属，根链/组件归属失败时零后续组件访问、零事件/会话首读、零回流、零投料。"""
+
+    def test_s36_measure_and_bundle_abort_before_first_read_on_root_chain_and_component_junctions(self) -> None:
+        import contextlib
+        import io
+        import measure_run
+        import run_case as rc
+        import run_multi_case as rmc
+
+        # 1) 根链（run_dir 与 checkpoints）目录联接：verify_checkpoint_bundle 当场终止，零读 suite.json / tree / dep / rev；
+        #    measure_run.measure 零调用 _iter_events / _native_sessions；promote 零调用 _promote_tree；resume 零调用 deliver_update_inputs！
+        for chain_target in ("checkpoints", "run_dir"):
+            with self.subTest(chain_target=chain_target), tempfile.TemporaryDirectory(prefix=f"s36-chain-{chain_target}-") as td:
+                root = Path(td)
+                ctx = S33ReworkFullChainTests._build_complete_suite_checkpoint(root, with_dsh_missing=False)
+                promo_root = root / "promoted"
+                promo_root.mkdir()
+                link_path = ctx["cp_dir"] if chain_target == "checkpoints" else ctx["run_dir"]
+                outside = root / f"outside-{chain_target}"
+                shutil.move(str(link_path), str(outside))
+                S33ReworkFullChainTests._make_junction(link_path, outside)
+                try:
+                    # 1a) verify_checkpoint_bundle 根链失败立即返回：不调用 _discover_suite_record_for_checkpoints / _tree_digest / _verify_signed_review_dir
+                    with mock.patch.object(rc, "_discover_suite_record_for_checkpoints", side_effect=AssertionError("根链失败后绝不得读 suite.json")) as m_disc, \
+                            mock.patch.object(rc, "_tree_digest", side_effect=AssertionError("根链失败后绝不得读正文树")) as m_tree, \
+                            mock.patch.object(rc, "_verify_signed_review_dir", side_effect=AssertionError("根链失败后绝不得读评审包")) as m_rev:
+                        chk = rc.verify_checkpoint_bundle(ctx["cp_dir"], "initial")
+                    self.assertFalse(chk["ok"], chk)
+                    self.assertFalse(chk["formal_scoring_allowed"], chk)
+                    self.assertTrue(chk["errors"], chk)
+                    self.assertEqual(0, m_disc.call_count)
+                    self.assertEqual(0, m_tree.call_count)
+                    self.assertEqual(0, m_rev.call_count)
+
+                    # 1b) measure_run.measure 公开入口：物理归属失败时绝不打开 events.jsonl 或 _native_sessions！
+                    with mock.patch.object(measure_run, "_iter_events", side_effect=AssertionError("归属失败前绝不得读 events.jsonl")) as m_ev, \
+                            mock.patch.object(measure_run, "_native_sessions", side_effect=AssertionError("归属失败前绝不得读原生会话")) as m_ses:
+                        m_res = measure_run.measure(ctx["rev_d"] / "events.jsonl", run_dir=ctx["rev_d"])
+                    self.assertFalse(m_res["checkpoint_integrity"]["ok"])
+                    self.assertFalse(m_res["formal_scoring_allowed"])
+                    self.assertTrue(m_res.get("aborted_before_first_read"))
+                    self.assertEqual(0, m_res.get("events_read"))
+                    self.assertEqual(0, m_ev.call_count)
+                    self.assertEqual(0, m_ses.call_count)
+
+                    # 1c) command_promote_checkpoint：零调用 _promote_tree、零写入 suite.json
+                    suite_before = (ctx["suite_dir"] / "suite.json").read_text(encoding="utf-8")
+                    with mock.patch.object(rmc, "OUT_ROOT", root / "suites"), \
+                            mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
+                            mock.patch.object(rmc, "FEATURES_ROOT", promo_root), \
+                            mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                            mock.patch.object(rmc, "_promote_tree", side_effect=AssertionError("归属失败绝不得调用 _promote_tree")) as m_pt:
+                        with self.assertRaises(SystemExit):
+                            rmc.command_promote_checkpoint(ctx["suite_id"], ctx["case_id"], "initial")
+                    self.assertEqual(0, m_pt.call_count)
+                    self.assertEqual([], list(promo_root.iterdir()))
+                    self.assertEqual(suite_before, (ctx["suite_dir"] / "suite.json").read_text(encoding="utf-8"))
+
+                    # 1d) cmd_resume_update：零调用 deliver_update_inputs、零写入 RESUME_FILE
+                    buf = io.StringIO()
+                    with mock.patch.object(rc, "_load_case", return_value=({"feature": ctx["feature"], "update_request": "/story update"}, ctx["run_dir"], ctx["feature"])), \
+                            mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
+                            mock.patch.object(rc, "deliver_update_inputs", side_effect=AssertionError("归属失败绝不得投料")) as m_del, \
+                            contextlib.redirect_stdout(buf):
+                        res_rc = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206")
+                    self.assertEqual(1, res_rc, buf.getvalue())
+                    self.assertEqual(0, m_del.call_count)
+                    self.assertFalse((ctx["run_dir"] / rc.RESUME_FILE).exists())
+                finally:
+                    S33ReworkFullChainTests._remove_link(link_path)
+                    shutil.move(str(outside), str(link_path))
+
+        # 2) 三组件（initial / initial.dependencies / initial.review）单点联接：measure 同样在首读 events/sessions 前拦截！
+        for comp_key, dir_key in (("tree", "tree_d"), ("dependencies", "dep_d"), ("review", "rev_d")):
+            with self.subTest(component=comp_key), tempfile.TemporaryDirectory(prefix=f"s36-comp-{comp_key}-") as td:
+                root = Path(td)
+                ctx = S33ReworkFullChainTests._build_complete_suite_checkpoint(root, with_dsh_missing=False)
+                outside = root / f"outside-{comp_key}"
+                shutil.move(str(ctx[dir_key]), str(outside))
+                S33ReworkFullChainTests._make_junction(ctx[dir_key], outside)
+                try:
+                    with mock.patch.object(measure_run, "_iter_events", side_effect=AssertionError("组件联接失败前绝不得读 events.jsonl")) as m_ev, \
+                            mock.patch.object(measure_run, "_native_sessions", side_effect=AssertionError("组件联接失败前绝不得读原生会话")) as m_ses:
+                        m_res = measure_run.measure(ctx["rev_d"] / "events.jsonl", run_dir=ctx["rev_d"])
+                    self.assertFalse(m_res["checkpoint_integrity"]["ok"])
+                    self.assertFalse(m_res["formal_scoring_allowed"])
+                    self.assertTrue(m_res.get("aborted_before_first_read"))
+                    self.assertEqual(0, m_ev.call_count)
+                    self.assertEqual(0, m_ses.call_count)
+                finally:
+                    S33ReworkFullChainTests._remove_link(ctx[dir_key])
+                    shutil.move(str(outside), str(ctx[dir_key]))
+
+        # 3) 篡改 suite.json 的 bundle_root 指向外部同形镜像 → command_promote_checkpoint 拒绝，零调用 _promote_tree！
+        with tempfile.TemporaryDirectory(prefix="s36-bundle-root-") as td:
+            root = Path(td)
+            ctx = S33ReworkFullChainTests._build_complete_suite_checkpoint(root, with_dsh_missing=False)
+            decoy_suite = root / "decoy-suite"
+            shutil.copytree(ctx["suite_dir"], decoy_suite)
+            suite_file = ctx["suite_dir"] / "suite.json"
+            s_doc = json.loads(suite_file.read_text(encoding="utf-8"))
+            s_doc["bundle_root"] = str(decoy_suite)
+            suite_file.write_text(json.dumps(s_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            promo_root = root / "promoted"
+            promo_root.mkdir()
+            with mock.patch.object(rmc, "OUT_ROOT", root / "suites"), \
+                    mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
+                    mock.patch.object(rmc, "FEATURES_ROOT", promo_root), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(rmc, "_promote_tree", side_effect=AssertionError("bundle_root 漂移绝不得回流")) as m_pt:
+                with self.assertRaises(SystemExit) as cm:
+                    rmc.command_promote_checkpoint(ctx["suite_id"], ctx["case_id"], "initial")
+            self.assertIn("bundle_root", str(cm.exception))
+            self.assertEqual(0, m_pt.call_count)
+
+        # 4) 正常完整件 + G6 DSH 欠件对照：验证先验物理归属后正常回读 events、并严格区分 integrity.ok 与 formal_scoring_allowed！
+        with tempfile.TemporaryDirectory(prefix="s36-normal-g6-") as td:
+            root = Path(td)
+            ctx_ok = S33ReworkFullChainTests._build_complete_suite_checkpoint(root / "ok", with_dsh_missing=False)
+            call_order: list[str] = []
+            orig_verify = rc.verify_checkpoint_bundle
+            orig_iter = measure_run._iter_events
+
+            def _tracked_verify(*a, **kw):
+                call_order.append("verify_checkpoint_bundle")
+                return orig_verify(*a, **kw)
+
+            def _tracked_iter(*a, **kw):
+                call_order.append("_iter_events")
+                return orig_iter(*a, **kw)
+
+            with mock.patch.object(rc, "verify_checkpoint_bundle", side_effect=_tracked_verify), \
+                    mock.patch.object(measure_run, "_iter_events", side_effect=_tracked_iter):
+                m_ok = measure_run.measure(ctx_ok["rev_d"] / "events.jsonl", run_dir=ctx_ok["rev_d"])
+            self.assertEqual(["verify_checkpoint_bundle", "_iter_events"], call_order,
+                             f"公开测量调用次序必须先 verify_checkpoint_bundle 后 _iter_events：{call_order}")
+            self.assertTrue(m_ok["checkpoint_integrity"]["ok"])
+            self.assertTrue(m_ok["formal_scoring_allowed"])
+            self.assertEqual(1, m_ok["events"])
+
+            ctx_g6 = S33ReworkFullChainTests._build_complete_suite_checkpoint(root / "g6", with_dsh_missing=True)
+            m_g6 = measure_run.measure(ctx_g6["rev_d"] / "events.jsonl", run_dir=ctx_g6["rev_d"])
+            self.assertTrue(m_g6["checkpoint_integrity"]["ok"], "G6 物理归属完整，integrity.ok 应为 True")
+            self.assertFalse(m_g6["formal_scoring_allowed"], "G6 含 DSH 欠件，formal_scoring_allowed 应为 False")
+            self.assertEqual(1, m_g6["events"])
+
+

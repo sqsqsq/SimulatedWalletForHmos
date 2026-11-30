@@ -3201,6 +3201,8 @@ def _discover_suite_record_for_checkpoints(checkpoints_dir: Path) -> tuple[dict 
         if cases_dir.name != "cases":
             return None, None, False
         suite_path = suite_dir / "suite.json"
+        if _is_reparse_link(suite_path):
+            return None, f"suite.json 为符号链接或重定向，物理归属不可信：{suite_path}", True
         if not suite_path.is_file():
             return None, f"suite 布局下的检查点缺少 suite.json 登记：{suite_path}", True
         suite = json.loads(suite_path.read_text(encoding="utf-8"))
@@ -3297,16 +3299,37 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
     """
     errors: list[str] = []
     pending_items: list[dict[str, str]] = []
+    run_dir = checkpoints_dir.parent
+    case_dir = run_dir.parent
+    cases_dir = case_dir.parent
+    in_suite_layout = cases_dir.name == "cases"
+
+    # 0) 首读前根链物理归属校验：禁止 suite→cases→case→run→checkpoints 任意一级通过 Windows 目录联接或符号链接重定向；
+    #    根链无法确认时当场终止，绝不继续读取 suite.json、正文树、依赖包或评审包！
+    run_anchor = cases_dir.parent if in_suite_layout else run_dir
+    cp_chain_err = _verify_chain_no_reparse(run_anchor, checkpoints_dir, "检查点根目录")
+    if cp_chain_err:
+        return {
+            "ok": False,
+            "physical_ownership_ok": False,
+            "formal_scoring_allowed": False,
+            "point": point,
+            "checkpoints_dir": str(checkpoints_dir),
+            "suite_registered": isinstance(suite_record, dict),
+            "tree_digest": None,
+            "dependencies_manifest_sha256": None,
+            "review_manifest_sha256": None,
+            "errors": [cp_chain_err],
+            "pending_items": [],
+        }
+
     discovered_record = suite_record
-    in_suite_layout = checkpoints_dir.parent.parent.parent.name == "cases"
     if discovered_record is None:
         auto_rec, auto_err, in_suite_layout = _discover_suite_record_for_checkpoints(checkpoints_dir)
         if auto_err:
             errors.append(auto_err)
         discovered_record = auto_rec
 
-    run_dir = checkpoints_dir.parent
-    case_dir = run_dir.parent
     if isinstance(discovered_record, dict) and (in_suite_layout or require_suite_registration):
         reg_case = str(discovered_record.get("case") or discovered_record.get("case_id") or "").strip()
         if not reg_case:
@@ -3332,12 +3355,6 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
     fixed = ((discovered_record or {}).get("checkpoints") or {}).get(point) if isinstance(discovered_record, dict) else None
     if (require_suite_registration or in_suite_layout) and not isinstance(fixed, dict):
         errors.append(f"suite 登记中缺少 {point} 检查点记录")
-
-    # 0) 物理归属校验：禁止 suite→cases→case→run→checkpoints 及其下正文/依赖/评审目录通过 Windows 目录联接或符号链接重定向到外部！
-    run_anchor = case_dir.parent.parent if in_suite_layout else run_dir
-    cp_chain_err = _verify_chain_no_reparse(run_anchor, checkpoints_dir, "检查点根目录")
-    if cp_chain_err:
-        errors.append(cp_chain_err)
 
     def _same_anchored_path(reg_p: str, expected_p: Path) -> bool:
         try:
@@ -3399,7 +3416,7 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
             promo = ((discovered_record or {}).get("promotions") or {}).get(point)
             if isinstance(promo, dict):
                 promo_sha = str(promo.get("sha256") or "").strip()
-                if promo_sha and tree_dir.is_dir():
+                if promo_sha and not tree_phys_errs and tree_dir.is_dir():
                     files_map = {
                         f.relative_to(_long(tree_dir)).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                         for f in sorted(_long(tree_dir).rglob("*"))
@@ -3523,6 +3540,7 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
 
     return {
         "ok": not errors,
+        "physical_ownership_ok": not (tree_phys_errs or dep_phys_errs or rev_phys_errs),
         "formal_scoring_allowed": (not errors) and (not pending_items),
         "point": point,
         "checkpoints_dir": str(checkpoints_dir),
