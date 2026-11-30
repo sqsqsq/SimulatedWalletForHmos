@@ -4925,3 +4925,202 @@ class S23ReworkFullChainVerificationTests(_ClaimedExternalVersionCase):
         self.assertTrue(self.register().get("success"), self.outputs[-1])
         self.assertEqual("done", self.flow("status").get("next"))
         self.assertEqual(0, self._deliver_check().returncode)
+
+
+class S26ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
+    """S26 第四轮返修全链路验证：R1 备份防事后补签与重试不可变；R2 两端统一语法/类型/UTF-8 及公开末端（含 status/close/publish/archive 前拦截）。"""
+
+    def test_s26_r1_swapped_backup_not_adopted_retry_immutable_and_short_fallback_retired(self) -> None:
+        sys.path.insert(0, str(FLOW.parent))
+        from flow import publish as flow_publish  # noqa: PLC0415
+        from flow import update as flow_update  # noqa: PLC0415
+
+        # 1) 模拟覆盖正文后、归档登记前替换盘上备份字节（旧生产者未写 capture-bound backup_sha256）
+        orig_backup_bytes = b"# Original Cloud Body Before Overwrite\n"
+        swapped_bytes = b"# Swapped Malicious Backup Before Archive Registration\n"
+        backup_rel = ".backups/cloud/design-s26-r1.md"
+        backup_abs = self.feature_root / backup_rel
+        backup_abs.parent.mkdir(parents=True, exist_ok=True)
+        backup_abs.write_bytes(orig_backup_bytes)
+        swapped_sha = hashlib.sha256(swapped_bytes).hexdigest()
+
+        # 准备有效上传读回，但 body_write 不带 capture-bound backup_sha256
+        story_raw = (self.feature_root / "AR" / "story.md").read_bytes()
+        receipt = {
+            "fetchedAt": "2099-03-01T00:00:00Z",
+            "delivery_requirements": {"design_reference": False},
+            "delivery": {
+                "prepared_at": "2099-03-01T00:00:01Z",
+                "items": [
+                    {"name": "AR-design.md", "local": "AR/story.md", "digest": self.digest(story_raw)},
+                ],
+            },
+            "body_write": {
+                "target_digest": self.digest(story_raw),
+                "backup": backup_rel,
+                "written_at": "2099-03-01T00:00:02Z",
+            },
+            "items": [
+                {"name": "AR-design.md", "status": "fetched", "digest": self.digest(story_raw), "checkedAt": "2099-03-01T00:00:03Z"},
+            ],
+        }
+        (self.src / "fetched.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 归档登记前盘上备份已被替换！
+        backup_abs.write_bytes(swapped_bytes)
+        pub = flow_publish.publication_record(self.feature_root, None, previous=None)
+        self.assertEqual(backup_rel, pub.get("body_backup"))
+        self.assertNotIn("body_backup_sha256", pub, "归档登记绝不得对盘上已可能被替换的备份事后补算权威摘要")
+
+        # _resolve_base 必须拒绝该未绑摘要备份，且已退役的 short_digest 回退也不得放行
+        fake_contract = {"archived": {**pub, "restored_at": "2099-03-01T00:01:00Z", "external_digest": self.digest(swapped_bytes)}}
+        self.assertIsNone(
+            flow_update._resolve_base(self.feature_root, fake_contract, "AR-design.md", "", backup_rel, ""),
+            "未绑定完整 64 位写前摘要的备份不得被认作权威底稿 B（short_digest 回退必须已退役）",
+        )
+        self.assertIsNone(
+            flow_update._resolve_base(self.feature_root, fake_contract, "AR-design.md", swapped_sha, backup_rel, ""),
+            "替换后字节摘要不得被当作原件底稿",
+        )
+
+        # 2) 若写前已绑定权威 backup_sha256，重试/续传携带同一 body_backup 即使篡改字段或盘上文件，也不得改写既有权威摘要
+        orig_sha = hashlib.sha256(orig_backup_bytes).hexdigest()
+        receipt["body_write"]["backup_sha256"] = orig_sha
+        (self.src / "fetched.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+        pub1 = flow_publish.publication_record(self.feature_root, None, previous=None)
+        self.assertEqual(orig_sha, pub1.get("body_backup_sha256"))
+        # 模拟重试时 body_write.backup_sha256 被改为 swapped_sha 且盘上为 swapped_bytes
+        receipt["body_write"]["backup_sha256"] = swapped_sha
+        (self.src / "fetched.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+        pub2 = flow_publish.publication_record(self.feature_root, None, previous=pub1)
+        self.assertEqual(orig_sha, pub2.get("body_backup_sha256"), "同备份重试不得覆盖已记录的权威摘要")
+        # 盘上仍是 swapped_bytes → _resolve_base 严格拒绝
+        self.assertIsNone(flow_update._resolve_base(self.feature_root, {"archived": pub2}, "AR-design.md", "", backup_rel, ""))
+        # 恢复盘上原始字节 → _resolve_base 精确解析成功
+        backup_abs.write_bytes(orig_backup_bytes)
+        hit = flow_update._resolve_base(self.feature_root, {"archived": pub2}, "AR-design.md", "", backup_rel, "")
+        self.assertIsNotNone(hit)
+        self.assertEqual(orig_sha, hit[1])
+
+    def test_s26_r2_unified_sha_type_utf8_across_all_public_consumers_and_pre_archive_gate(self) -> None:
+        sys.path.insert(0, str(FLOW.parent))
+        from flow import update as flow_update  # noqa: PLC0415
+
+        # 建立一轮已收口且带系统回执与回稿凭据的 documents 轮
+        ext_body = "S26 R2 统一回执语法与全末端核验正文\n".encode("utf-8")
+        folder = self.feature_root / "inbox" / "review" / "s26-r2-batch"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "AR-design.md").write_bytes(ext_body)
+        ext_sha = hashlib.sha256(ext_body).hexdigest()
+        item_ok = {
+            "name": "AR-design.md", "status": "fetched", "origin": f"{FEATURE}/design.md",
+            "saved": "inbox/review/s26-r2-batch/AR-design.md", "digest": self.digest(ext_body),
+            "sha256": f"sha256:{ext_sha}", "return_id": "RET-S26-01",
+        }
+        (folder / ".receipt.json").write_text(
+            json.dumps({"fetchedAt": "2099-03-02T00:00:00+00:00", "items": [item_ok]}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (self.src / "fetched.json").write_text(json.dumps({
+            "fetchedAt": "2099-03-02T00:00:00+00:00",
+            "delivery_requirements": {"design_reference": False},
+            "review_out": "inbox/review/s26-r2-batch",
+            "items": [item_ok],
+        }, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual("inputs", self.flow("update", "--action", "inputs")["stage"])
+        write_gaps(self.src)
+        self.assertEqual("accepted", answer(self.flow, "material_scope", "2")["outcome"])
+        rid = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
+
+        # 基线正例（带单一 sha256: 前缀与合法字符串凭据）：全部公开消费者一致通过
+        rec_path = self.updates / rid / "record.json"
+        rec_orig_bytes = rec_path.read_bytes()
+        rec_orig = json.loads(rec_orig_bytes.decode("utf-8"))
+        before_receipt = self.feature_root / rec_orig["mirror"]["path"] / "inbox/review/s26-r2-batch/.receipt.json"
+        receipt_orig_bytes = before_receipt.read_bytes()
+        self.assertEqual("pass", self._review_check().get("result"))
+        self.assertEqual("done", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)
+
+        # 孤立归档替身：仅在公开 publish 交付门通过时才模拟远端写入
+        def guarded_archive_standin() -> tuple[bool, int]:
+            remote_writes = 0
+            pub = self.flow("publish")
+            if not pub.get("publishable"):
+                return False, remote_writes
+            remote_writes += 1
+            return True, remote_writes
+
+        def mutate_fixed_receipt(mutator) -> None:
+            raw = mutator(json.loads(receipt_orig_bytes.decode("utf-8")))
+            raw_bytes = raw if isinstance(raw, bytes) else json.dumps(raw, ensure_ascii=False).encode("utf-8")
+            before_receipt.write_bytes(raw_bytes)
+            rec = json.loads(rec_orig_bytes.decode("utf-8"))
+            rec["review_inputs"][0]["receipt_sha256"] = hashlib.sha256(raw_bytes).hexdigest()
+            rec_path.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        def _review_prepare() -> subprocess.CompletedProcess:
+            return subprocess.run(
+                ["node", str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"),
+                 "review", "--action", "prepare", "--reader", "task", "--feature", FEATURE,
+                 "--project-root", str(self.root)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            )
+
+        # 全部反例：重复前缀、内嵌前缀、截短、非字符串摘要、非字符串凭据、非字符串名、非法 UTF-8
+        negatives = [
+            ("dup_prefix", lambda d: {**d, "items": [{**d["items"][0], "sha256": f"sha256:sha256:{ext_sha}"}]}),
+            ("embedded_prefix", lambda d: {**d, "items": [{**d["items"][0], "sha256": f"{ext_sha[:32]}sha256:{ext_sha[32:]}"}]}),
+            ("truncated_12", lambda d: {**d, "items": [{**d["items"][0], "sha256": ext_sha[:12]}]}),
+            ("non_string_sha", lambda d: {**d, "items": [{**d["items"][0], "sha256": 123456}]}),
+            ("non_string_cred", lambda d: {**d, "items": [{**d["items"][0], "return_id": 9876}]}),
+            ("non_string_name", lambda d: {**d, "items": [{**d["items"][0], "name": ["AR-design.md"]}]}),
+            ("invalid_utf8", lambda _d: b'{"items":[{"name":"AR-design.md","note":"\xff\xfe"}]}'),
+        ]
+        try:
+            for label, fn in negatives:
+                mutate_fixed_receipt(fn)
+                rec_now = json.loads(rec_path.read_text(encoding="utf-8"))
+                self.assertFalse(flow_update._before_evidence(self.feature_root, rec_now, rec_now["review_inputs"][0]),
+                                 f"{label}: Python _before_evidence 必须拒绝")
+                self.assertIsNone(flow_update.carried_external(self.feature_root, "AR-design.md"),
+                                  f"{label}: carried_external 必须拒绝")
+                self.assertIn(self._review_check().get("result"), ("input_invalid", "subject_stale"),
+                              f"{label}: review check 必须拒绝")
+                self.assertNotEqual(0, _review_prepare().returncode,
+                                    f"{label}: review prepare 必须拒绝")
+                st = self.flow("status")
+                self.assertEqual("register_story", st.get("next"),
+                                 f"{label}: 公开 status 必须暴露 register_story 而非 done（实得 {st}）")
+                self.assertNotEqual(0, self._deliver_check().returncode,
+                                    f"{label}: check --deliver 必须拒绝")
+                ok_pub, writes = guarded_archive_standin()
+                self.assertFalse(ok_pub, f"{label}: 公开 publish 必须在远端写入前拦截")
+                self.assertEqual(0, writes, f"{label}: 交付门拦截后远端写入次数必须为 0")
+                arc = self.flow("archived")
+                self.assertFalse(arc.get("success", True), f"{label}: 公开 archived 必须拒绝")
+
+            # 开轮状态下的 update close 同样拒绝重复前缀与非字符串凭据
+            mutate_fixed_receipt(lambda d: {**d, "items": [{**d["items"][0], "sha256": f"sha256:sha256:{ext_sha}"}]})
+            rec_open = json.loads(rec_path.read_text(encoding="utf-8"))
+            rec_open["status"] = "open"
+            rec_path.write_text(json.dumps(rec_open, ensure_ascii=False, indent=2), encoding="utf-8")
+            contract = self.contract()
+            contract["update"] = {**(contract.get("update") or {}), "open": rid}
+            (self.src / "story-flow.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
+            close_res = self.flow("update", "--action", "close")
+            self.assertFalse(close_res.get("success", True), f"open 轮重复前缀回执 close 必须拒绝：{close_res}")
+        finally:
+            before_receipt.write_bytes(receipt_orig_bytes)
+            rec_path.write_bytes(rec_orig_bytes)
+            contract = self.contract()
+            if (contract.get("update") or {}).get("open") == rid:
+                contract["update"]["open"] = None
+                (self.src / "story-flow.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 恢复后全部公开入口再次通过
+        self.assertEqual("pass", self._review_check().get("result"))
+        self.assertEqual("done", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)

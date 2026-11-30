@@ -111,8 +111,18 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
     out.problems.push(`${mirror} 不在——这一轮缺比较基准，不是没有 update；${recover}`);
     return out;
   }
-  // 一件固定原件：before/ 里的字节必须仍是 record 记的那一份（完整 64 位 SHA-256 精确相等，不接受截短前缀）
-  const normSha64 = v => { const s = String(v ?? '').replace(/^sha256:/, '').trim().toLowerCase(); return /^[0-9a-f]{64}$/.test(s) ? s : ''; };
+  // 一件固定原件：before/ 里的字节必须仍是 record 记的那一份（严格字符串、至多一个 sha256: 前缀、完整 64 位十六进制）
+  const normSha64 = v => {
+    if (typeof v !== 'string') return '';
+    const m = /^(?:sha256:)?([0-9a-fA-F]{64})$/.exec(v.trim());
+    return m ? m[1].toLowerCase() : '';
+  };
+  const readStrictJson = abs => {
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(abs)).replace(/^\ufeff/, '');
+      return JSON.parse(text);
+    } catch { return null; }
+  };
   const keepsFixed = (path0, want, what) => {
     const w = normSha64(want);
     const got = digestOf(at(path0));
@@ -135,31 +145,45 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
       if (keepsFixed(path0, fixed[rel], '开轮时的这一件原件')) out.files.push(path0);
     }
   }
-  // 评审输入原件：record 里记了摘要的逐件核字节；系统件同时核固定批次回执存在、完整 64 位摘要一致且条目全字段吻合（与 update.py 同口径）
-  const pickCred = d => (d && typeof d === 'object'
-    ? ['review_credential', 'return_id', 'revision_id', 'version_id'].map(k => String(d[k] ?? '').trim()).find(Boolean) || null
-    : null);
+  // 评审输入原件：record 里记了摘要的逐件核字节；系统件同时核固定批次回执存在、严格 UTF-8、完整 64 位摘要一致且条目字段类型与凭据全吻合（与 update.py 同口径）
+  const strictCred = d => {
+    if (!d || typeof d !== 'object') return { ok: false, val: null };
+    let val = null;
+    for (const k of ['review_credential', 'return_id', 'revision_id', 'version_id']) {
+      const v = d[k];
+      if (v === undefined || v === null) continue;
+      if (typeof v !== 'string') return { ok: false, val: null };
+      if (!val && v.trim()) val = v.trim();
+    }
+    return { ok: true, val };
+  };
   out.inputs = (Array.isArray(rec.review_inputs) ? rec.review_inputs : []).filter(entry => entry && entry.path)
-    .map(entry => ({ path: String(entry.path), sha256: entry.sha256 ? String(entry.sha256) : null,
-      system_item: entry.system_item ? String(entry.system_item) : null,
-      batch: entry.batch ? String(entry.batch) : null,
-      receipt: entry.receipt ? String(entry.receipt) : null,
-      receipt_sha256: entry.receipt_sha256 ? String(entry.receipt_sha256) : null,
-      review_credential: entry.review_credential ? String(entry.review_credential) : null }));
+    .map(entry => ({ path: typeof entry.path === 'string' ? entry.path : null,
+      sha256: entry.sha256 ?? null,
+      system_item: entry.system_item ?? null,
+      batch: typeof entry.batch === 'string' ? entry.batch : null,
+      receipt: typeof entry.receipt === 'string' ? entry.receipt : null,
+      receipt_sha256: entry.receipt_sha256 ?? null,
+      review_credential: entry.review_credential ?? null }));
   for (const entry of out.inputs) {
     const want = normSha64(entry.sha256);
-    if (entry.sha256 || entry.system_item) keepsFixed(`${mirror}/${entry.path}`, entry.sha256, '评审输入原件');
-    if (entry.system_item) {
-      const rRel = entry.receipt || `${entry.batch || path.posix.dirname(entry.path)}/.receipt.json`;
+    if (entry.sha256 !== null || entry.system_item !== null) keepsFixed(`${mirror}/${entry.path}`, entry.sha256, '评审输入原件');
+    if (entry.system_item !== null) {
+      const rRel = entry.receipt || `${entry.batch || path.posix.dirname(entry.path || '')}/.receipt.json`;
       const rPath = `${mirror}/${rRel}`;
-      if (!String(entry.receipt_sha256 ?? '').trim()) {
+      if (typeof entry.receipt_sha256 !== 'string' || !entry.receipt_sha256.trim()) {
         out.problems.push(`${rPath} 缺少固定批次回执摘要（receipt_sha256）：update ${rid} 系统项 ${entry.system_item} 无法核验回执身份；${recover}`);
       } else if (keepsFixed(rPath, entry.receipt_sha256, '批次回执')) {
-        const rDoc = readJsonOrNull(at(rPath));
-        const wantCred = String(entry.review_credential ?? '').trim() || null;
-        const ok = Boolean(want && rDoc && typeof rDoc === 'object' && !Array.isArray(rDoc) && Array.isArray(rDoc.items)
-          && rDoc.items.some(i => i && typeof i === 'object' && String(i.name ?? '') === entry.system_item
-            && String(i.saved ?? '') === entry.path && normSha64(i.sha256) === want && pickCred(i) === wantCred));
+        const rDoc = readStrictJson(at(rPath));
+        const wantCred = strictCred(entry);
+        const ok = Boolean(want && typeof entry.path === 'string' && typeof entry.system_item === 'string' && wantCred.ok
+          && rDoc && typeof rDoc === 'object' && !Array.isArray(rDoc) && Array.isArray(rDoc.items)
+          && rDoc.items.some(i => {
+            if (!i || typeof i !== 'object' || typeof i.name !== 'string' || typeof i.saved !== 'string') return false;
+            const ic = strictCred(i);
+            return ic.ok && i.name === entry.system_item && i.saved === entry.path
+              && normSha64(i.sha256) === want && ic.val === wantCred.val;
+          }));
         if (!ok) {
           out.problems.push(`${rPath} 的批次回执结构异常或与 update ${rid} 记录的系统项 ${entry.system_item} 不一致；${recover}`);
         }
@@ -171,7 +195,7 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
     input_path: b?.input_path ? String(b.input_path) : null,
     system_item: b?.system_item ? String(b.system_item) : null,
     base_path: b?.base_path ? String(b.base_path) : null,
-    base_sha256: b?.base_sha256 ? String(b.base_sha256) : null,
+    base_sha256: b?.base_sha256 ?? null,
     provenance: b?.provenance ? String(b.provenance) : '',
     status: String(b?.status ?? 'unresolved'),
   }));
@@ -180,7 +204,7 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
       if (!b.base_path || !b.base_sha256) {
         out.problems.push(`update ${rid} 的共同底稿 B（${b.system_item || b.input_path || '未命名'}）标为 resolved 但缺路径或摘要；${recover}`);
       } else {
-        keepsFixed(`${mirror}/${b.base_path}`, String(b.base_sha256).replace(/^sha256:/, ''), '共同底稿 B');
+        keepsFixed(`${mirror}/${b.base_path}`, b.base_sha256, '共同底稿 B');
       }
     } else if (b.base_path || b.base_sha256) {
       out.problems.push(`update ${rid} 的共同底稿 B（${b.system_item || b.input_path || '未命名'}）未证实却带残缺路径或摘要；${recover}`);

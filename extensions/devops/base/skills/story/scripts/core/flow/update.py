@@ -322,44 +322,47 @@ def _review_new_since(records: list[tuple[str, dict]], review_inputs: list[dict]
     return [e for e in review_inputs if _review_identity(e) not in seen]
 
 
-_SHA64 = re.compile(r"^[0-9a-f]{64}$")
+_SHA64 = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$")
 
 
 def _norm_sha64(value) -> str:
-    s = str(value or "").replace("sha256:", "").strip().lower()
-    return s if _SHA64.match(s) else ""
+    if not isinstance(value, str):
+        return ""
+    m = _SHA64.match(value.strip())
+    return m.group(1).lower() if m else ""
 
 
 def _resolve_base(feature_root: Path, contract: dict, item: str, want_sha: str, want_path: str, src_note: str) -> tuple[Path, str, str] | None:
     """只凭已核交付谱系（历史/固定发布副本、已证远端恢复备份）解析同系统交付项的共同底稿 B；盘上字节必须与登记摘要一致，拒绝 L 与未登记副本。"""
-    raw_sha, norm_want = str(want_sha or "").replace("sha256:", "").strip().lower(), want_path.replace("\\", "/").strip("/")
-    if (not raw_sha and not norm_want) or (raw_sha and not _SHA64.match(raw_sha)):
+    has_sha = bool(want_sha if not isinstance(want_sha, str) else want_sha.strip())
+    raw_sha, norm_want = _norm_sha64(want_sha), want_path.replace("\\", "/").strip("/")
+    if (not has_sha and not norm_want) or (has_sha and not raw_sha):
         return None
     if norm_want and (norm_want in PUBLISHED_LOCAL.values() or Path(*norm_want.split("/")).is_absolute() or ".." in Path(*norm_want.split("/")).parts):
         return None
     archived, restored = contract.get("archived") or {}, contract.get("restored") or {}
-    owned: list[tuple[Path, str, str, str]] = [
-        (feature_root / Path(*str(info["path"]).split("/")), f"历史发布版本副本（{n}，{h.get('at', '')}）", sha, "")
+    owned: list[tuple[Path, str, str]] = [
+        (feature_root / Path(*str(info["path"]).split("/")), f"历史发布版本副本（{n}，{h.get('at', '')}）", sha)
         for h in reversed(archived.get("history") or []) for n, info in (h.get("items") or {}).items()
         if (not item or n == item) and isinstance(info, dict) and info.get("path") and (sha := _norm_sha64(info.get("sha256")))
     ] + [
-        (feature_root / Path(*str(info["path"]).split("/")), f"归档固定副本（{info['path']}，发布于 {archived.get('at', '')}）", sha, "")
+        (feature_root / Path(*str(info["path"]).split("/")), f"归档固定副本（{info['path']}，发布于 {archived.get('at', '')}）", sha)
         for n, info in (archived.get("fixed_copies") or {}).items()
         if (not item or n == item) and isinstance(info, dict) and info.get("path") and (sha := _norm_sha64(info.get("sha256")))
     ]
     if item == "AR-design.md":
-        for p, full, short in ((archived.get("body_backup"), archived.get("body_backup_sha256"), archived.get("external_digest") if archived.get("restored_at") else ""),
-                               (restored.get("backup"), restored.get("backup_sha256"), restored.get("external_digest"))):
-            if p and (_norm_sha64(full) or short):
-                owned.append((feature_root / Path(*str(p).split("/")), f"远端备份（{p}）", _norm_sha64(full), str(short or "")))
-    for p, w, reg_sha, reg_short in owned:
+        for p, full in ((archived.get("body_backup"), archived.get("body_backup_sha256")),
+                        (restored.get("backup"), restored.get("backup_sha256"))):
+            if p and (sha := _norm_sha64(full)):
+                owned.append((feature_root / Path(*str(p).split("/")), f"远端备份（{p}）", sha))
+    for p, w, reg_sha in owned:
         if not p.is_relative_to(feature_root) or not p.is_file():
             continue
         rel = p.relative_to(feature_root).as_posix()
         if rel in PUBLISHED_LOCAL.values() or (norm_want and rel != norm_want):
             continue
         s = file_sha256(p)
-        if not s or (reg_sha and s != reg_sha) or (not reg_sha and s[:12] != reg_short) or (raw_sha and s != raw_sha):
+        if not s or s != reg_sha or (raw_sha and s != raw_sha):
             continue
         return p, s, src_note or w
     return None
@@ -411,8 +414,8 @@ def _refresh_unresolved_bases(feature_root: Path, contract: dict, root: Path, re
                 self_hit = in_reply or (bool(inp) and inp in scope) or (bool(item) and item_counts.get(item, 0) == 1 and item in scope)
                 if not self_hit or any(o in scope for o in other_inps) or any(o in scope for o in other_items):
                     continue
-            shas = ([str(a["base_sha256"]).replace("sha256:", "").strip().lower()] if a.get("base_sha256") else []) + [
-                m.lower() for m in re.findall(r"(?:sha256:)?([0-9a-fA-F]{64})", rtxt)]
+            shas = ([s] if a.get("base_sha256") and (s := _norm_sha64(a["base_sha256"])) else []) + [
+                m.lower() for m in re.findall(r"(?<![a-zA-Z0-9:])(?:sha256:)?([0-9a-fA-F]{64})(?![0-9a-fA-F])", rtxt)]
             paths = ([str(a["base_path"]).replace("\\", "/").strip("/")] if a.get("base_path") else []) + [
                 p.replace("\\", "/").strip("/") for p in re.findall(r"((?:\.backups|AR|inbox)/[^\s,，。;；)）\"'`]+\.md)", rtxt)
                 if p.replace("\\", "/").strip("/") != inp]
@@ -1623,11 +1626,26 @@ def _current_review(feature_root: Path, project_root: Path, previous_valid: bool
     return out
 
 
+def _strict_cred(d: dict) -> tuple[bool, str | None]:
+    """严格提取回稿凭据：任一凭据键出现非字符串即拒收，与 review-object.mjs 同口径。"""
+    val = None
+    for k in ("review_credential", "return_id", "revision_id", "version_id"):
+        v = d.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, str):
+            return False, None
+        if val is None and v.strip():
+            val = v.strip()
+    return True, val
+
+
 def _before_evidence(feature_root: Path, rec: dict, entry: dict) -> bool:
-    """以本轮 before/ 的原件与固定批次回执核同一系统件、完整 64 位摘要、回执字节摘要与回稿凭据（与 review-object.mjs 同口径）。"""
-    mirror, path, sha = str((rec.get("mirror") or {}).get("path") or ""), str(entry.get("path") or ""), _norm_sha64(entry.get("sha256"))
-    r_want = _norm_sha64(entry.get("receipt_sha256"))
-    if not mirror or not path or not sha or not r_want:
+    """以本轮 before/ 的原件与固定批次回执核同一系统件、严格 UTF-8、完整 64 位摘要、字段类型与回稿凭据（与 review-object.mjs 同口径）。"""
+    mirror, path, item = str((rec.get("mirror") or {}).get("path") or ""), entry.get("path"), entry.get("system_item")
+    sha, r_want = _norm_sha64(entry.get("sha256")), _norm_sha64(entry.get("receipt_sha256"))
+    want_ok, want_cred = _strict_cred(entry)
+    if not mirror or not isinstance(path, str) or not path or not isinstance(item, str) or not item or not sha or not r_want or not want_ok:
         return False
     before = feature_root / Path(*mirror.split("/"))
     r_rel = str(entry.get("receipt") or f"{entry.get('batch') or Path(*path.split('/')).parent.as_posix()}/.receipt.json")
@@ -1636,15 +1654,17 @@ def _before_evidence(feature_root: Path, rec: dict, entry: dict) -> bool:
         return False
     try:
         doc = json.loads(receipt.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError):
         return False
     if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
         return False
-    want_cred = str(entry.get("review_credential") or "").strip() or None
-    pick = lambda d: next((str(d.get(k)).strip() for k in ("review_credential", "return_id", "revision_id", "version_id") if str(d.get(k) or "").strip()), None)
-    return any(isinstance(i, dict) and str(i.get("saved") or "") == path and _norm_sha64(i.get("sha256")) == sha
-               and str(i.get("name") or "") == str(entry.get("system_item") or "") and pick(i) == want_cred
-               for i in doc["items"])
+    for i in doc["items"]:
+        if (isinstance(i, dict) and isinstance(i.get("saved"), str) and i["saved"] == path
+                and isinstance(i.get("name"), str) and i["name"] == item and _norm_sha64(i.get("sha256")) == sha):
+            ic_ok, ic_val = _strict_cred(i)
+            if ic_ok and ic_val == want_cred:
+                return True
+    return False
 
 
 def _before_evidence_problem(feature_root: Path, rec: dict, entry: dict) -> str | None:
@@ -1656,7 +1676,7 @@ def _before_evidence_problem(feature_root: Path, rec: dict, entry: dict) -> str 
     mirror = str((rec.get("mirror") or {}).get("path") or "")
     path = str(entry.get("path") or "")
     original = feature_root / Path(*mirror.split("/")) / Path(*path.split("/"))
-    if not mirror or file_sha256(original) != str(entry.get("sha256") or ""):
+    if not mirror or file_sha256(original) != _norm_sha64(entry.get("sha256")):
         return f"本轮 before/ 里找不到与 prepare 固定摘要一致的这一件原件（{mirror or '没有快照'}/{path}）：prepare 时就缺了原件，或随后把快照移走/改动了，评审输入的身份核不了"
     if entry.get("system_item") and not _before_evidence(feature_root, rec, entry):
         return f"本轮 before/ 里这一件的原件在，但批次回执缺失或核不上同一件、同一完整摘要（{mirror}/{path}）：系统件的身份核不了"
@@ -1687,7 +1707,7 @@ def _carried_proof(feature_root: Path, name: str, allow_open: bool = False) -> t
             or closed is None or (events and closed <= max(events)) or not entry
             or ((rec.get("owned_after") or {}).get(local_rel) != current_sha and name != "design-review.md")
             or not _before_evidence(feature_root, rec, entry)
-            or file_sha256(feature_root / Path(*str(entry["path"]).split("/"))) != entry.get("sha256")):
+            or file_sha256(feature_root / Path(*str(entry["path"]).split("/"))) != _norm_sha64(entry.get("sha256"))):
         return None
     if name == "design-review.md":
         proj = entry.get("projection") or {}

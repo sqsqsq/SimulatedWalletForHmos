@@ -21,7 +21,7 @@ from flow.lifecycle import _not_the_product, _said
 from flow.routing import live_materials, next_step, register_command
 from flow.state import (CORE_DIR, DESIGN_REFERENCE, FlowError, PUBLISHED, STORY, load, log, now, require, save,
                         short_digest, system_requirement)
-from flow.update import carried_external
+from flow.update import _norm_sha64, carried_external
 
 #: 最近一次取材的回执，与 update 读的是同一份
 RECEIPT = ("AR", "story-src", "fetched.json")
@@ -341,10 +341,14 @@ def publication_record(feature_root: Path, blueprint_ref: dict | None, previous:
             ver_file.write_bytes(raw)
         fixed_copies[name] = round_fixed[name] = {"path": ver_file.relative_to(feature_root).as_posix(), "sha256": full_sha}
     digest, design, published_at = short_digest((feature_root / Path(*STORY)).read_bytes()), DESIGN in names, now()
-    body_backup = (receipt.get("body_write") or {}).get("backup") or previous.get("body_backup")
-    body_sha = (hashlib.sha256((feature_root / Path(*str(body_backup).split("/"))).read_bytes()).hexdigest()
-                if body_backup and (receipt.get("body_write") or {}).get("backup") and (feature_root / Path(*str(body_backup).split("/"))).is_file()
-                else previous.get("body_backup_sha256"))
+    bw = receipt.get("body_write") or {}
+    bw_backup = bw.get("backup")
+    body_backup = bw_backup or previous.get("body_backup")
+    prev_same = bool(body_backup and previous.get("body_backup") == body_backup)
+    bw_sha = _norm_sha64(bw.get("backup_sha256"))
+    # 不在归档登记时重算盘上备份字节；仅传递写前已绑定完整摘要，且同一备份重试/续传不改写既有权威摘要
+    body_sha = (previous.get("body_backup_sha256") if prev_same and _norm_sha64(previous.get("body_backup_sha256"))
+                else (bw_sha if bw_backup and bw_sha else (previous.get("body_backup_sha256") if not bw_backup else None)))
     return {"at": published_at, "items": names, "story_digest": digest,
             "design_review_digest": short_digest((feature_root / Path(*DESIGN_REFERENCE)).read_bytes()) if design else previous.get("design_review_digest"),
             "design_blueprint_ref": blueprint_ref if design else previous.get("design_blueprint_ref"),
