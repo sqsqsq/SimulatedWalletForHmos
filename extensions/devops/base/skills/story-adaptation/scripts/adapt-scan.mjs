@@ -16,7 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync,
+  closeSync, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
@@ -534,9 +534,13 @@ const PKG_SKILLS = (() => {
 })();
 const PKG_VERSION = manifestValue(PKG_MANIFEST_TEXT, 'version');
 const tgtManifest = join(TDIR, 'manifest.yaml');
-const INSTALLED = existsSync(tgtManifest) ? manifestValue(read(tgtManifest), 'version') ?? '0' : null;
+const devopsManifest = join(TDIR, 'devops', 'manifest.yaml');
+const IS_PLUGIN_20 = existsSync(devopsManifest) && (!existsSync(tgtManifest) || manifestValue(read(tgtManifest), 'kind') === 'host');
+const INSTALLED = IS_PLUGIN_20
+  ? manifestValue(read(devopsManifest), 'version') ?? '0'
+  : (existsSync(tgtManifest) ? manifestValue(read(tgtManifest), 'version') ?? '0' : null);
 const legacyPresent = LEGACY_DIRS.some(d => existsSync(join(TDIR, d)));
-const STATE = existsSync(tgtManifest) ? (legacyPresent ? 'legacy_upgrade' : 'upgrade') : 'fresh';
+const STATE = IS_PLUGIN_20 ? (legacyPresent ? 'legacy_upgrade' : 'upgrade') : (existsSync(tgtManifest) ? (legacyPresent ? 'legacy_upgrade' : 'upgrade') : 'fresh');
 const TARGET_ADAPTATION = targetAdaptation(TDIR, tgtManifest);
 const CHANGE_ENTRIES = changeEntries();
 
@@ -658,6 +662,101 @@ async function knowledgeReview(digest, files) {
   return { ...res, path: FORMAL_REVIEW_REL, sha256: sha256Buf(readFileSync(file)) };
 }
 
+function publishExclusive(dstFile, buf, expectedSha = sha256Buf(buf)) {
+  mkdirSync(dirname(dstFile), { recursive: true });
+  const tmpFile = join(dirname(dstFile), `.${basename(dstFile)}.${process.pid}.${Date.now()}.tmp`);
+  let fd = null;
+  try {
+    fd = openSync(tmpFile, 'wx');
+    writeSync(fd, buf);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
+    if (sha256Buf(readFileSync(tmpFile)) !== expectedSha) return { ok: false, reason: 'temp_verify_failed' };
+    try {
+      linkSync(tmpFile, dstFile);
+    } catch (e) {
+      if (e?.code === 'EEXIST') return { ok: false, reason: 'target_exists' };
+      return { ok: false, reason: 'publish_unsupported', message: e?.message ?? String(e) };
+    }
+  } finally {
+    if (fd !== null) { try { closeSync(fd); } catch {} }
+    try { if (existsSync(tmpFile)) rmSync(tmpFile, { force: true }); } catch {}
+  }
+  return sha256Buf(readFileSync(dstFile)) === expectedSha ? { ok: true } : { ok: false, reason: 'readback_mismatch' };
+}
+
+function appendGitignoreLines(root, linesToAdd) {
+  if (!linesToAdd.length) return [];
+  const f = join(root, '.gitignore');
+  const body = `${linesToAdd.join('\n')}\n`;
+  let fd = null;
+  try {
+    fd = openSync(f, 'wx');
+    writeSync(fd, body, 'utf8');
+    fsyncSync(fd);
+    return linesToAdd;
+  } catch (e) {
+    if (e?.code !== 'EEXIST') throw e;
+  } finally {
+    if (fd !== null) { try { closeSync(fd); } catch {} fd = null; }
+  }
+  fd = openSync(f, 'a');
+  try {
+    writeSync(fd, `\n${body}`, 'utf8');
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  return linesToAdd;
+}
+
+function syncBizKnowledgeManifest(dryRun = false) {
+  const bizRoot = join(TDIR, 'devops', 'knowledge');
+  const bizManifest = join(bizRoot, 'manifest.yaml');
+  if (existsSync(bizManifest)) return { created: false, written: [], conflicts: [] };
+  const legacyRoot = join(TDIR, KNOWLEDGE);
+  const legacyFiles = walk(legacyRoot).filter(p => p.endsWith('.md'));
+  const existingFiles = walk(bizRoot).filter(p => p.endsWith('.md'));
+  const conflicts = [];
+  for (const p of legacyFiles) {
+    const dst = join(bizRoot, ...p.split('/'));
+    if (existsSync(dst) && !readFileSync(join(legacyRoot, ...p.split('/'))).equals(readFileSync(dst))) {
+      conflicts.push(`devops/knowledge/${p} 与旧 knowledge/${p} 字节不同，保留双方原件不覆盖`);
+    }
+  }
+  if (conflicts.length) return { created: false, written: [], conflicts };
+  const all = new Set([...existingFiles, ...legacyFiles]);
+  const legacyReviewFile = join(TDIR, ...LEGACY_REVIEW_REL.split('/'));
+  const hintOrder = [];
+  if (existsSync(legacyReviewFile)) {
+    for (const m of read(legacyReviewFile).matchAll(/```ya?ml\r?\n([\s\S]*?)```/g)) {
+      try {
+        for (const it of parseYaml(m[1])?.knowledge_review?.files ?? []) {
+          const p = String(it?.path ?? '').replace(/^devops\//, '').replace(/^knowledge\//, '');
+          if (all.has(p) && !hintOrder.includes(p)) hintOrder.push(p);
+        }
+      } catch { /* 忽略无法解析的旧块 */ }
+    }
+  }
+  const ordered = [...hintOrder, ...[...all].filter(p => !hintOrder.includes(p)).sort()];
+  if (dryRun) return { created: false, written: [], conflicts: [] };
+  const written = [];
+  for (const p of legacyFiles) {
+    const dst = join(bizRoot, ...p.split('/'));
+    if (existsSync(dst)) continue;
+    const buf = readFileSync(join(legacyRoot, ...p.split('/')));
+    const pub = publishExclusive(dst, buf);
+    if (!pub.ok) { conflicts.push(`devops/knowledge/${p} 原子发布失败（${pub.reason}）：保留原件`); return { created: false, written, conflicts }; }
+    written.push(`devops/knowledge/${p}`);
+  }
+  const text = ordered.length ? `entries:\n${ordered.map(p => `  - {path: ${yamlStr(p)}, enabled: true}`).join('\n')}\n` : 'entries: []\n';
+  const pub = publishExclusive(bizManifest, Buffer.from(text, 'utf8'));
+  if (!pub.ok) { conflicts.push(`devops/knowledge/manifest.yaml 原子发布失败（${pub.reason}）：保留原件`); return { created: false, written, conflicts }; }
+  written.push('devops/knowledge/manifest.yaml');
+  return { created: true, written, conflicts: [] };
+}
+
 async function migrateKnowledgeReview(applyGitignore = true) {
   const legacyFile = join(TDIR, ...LEGACY_REVIEW_REL.split('/'));
   const formalFile = join(TDIR, ...FORMAL_REVIEW_REL.split('/'));
@@ -669,7 +768,6 @@ async function migrateKnowledgeReview(applyGitignore = true) {
     out.problems.push(...(kc.problems ?? []));
     return out;
   }
-  // 核旧报告按旧对象（当前或旧 knowledge/ 相对路径 + LF 摘要）
   const legacyFiles = kc.files.map(f => (f.startsWith('devops/') ? f.slice('devops/'.length) : f));
   const legacyDigest = knowledgeDigest(legacyFiles.filter(f => existsSync(join(TDIR, ...f.split('/')))));
   if (existsSync(formalFile)) {
@@ -680,14 +778,23 @@ async function migrateKnowledgeReview(applyGitignore = true) {
       const legacyBuf = readFileSync(legacyFile);
       out.legacy_sha256 = sha256Buf(legacyBuf);
       if (out.formal_sha256 === out.legacy_sha256) {
-        out.action = 'already_migrated_identical';
-        out.legacy_removable = true;
+        if (out.formal_review.status === 'valid') {
+          out.action = 'already_migrated_identical';
+          out.legacy_removable = true;
+        } else {
+          out.action = 'invalid_formal_and_legacy_identical';
+          out.legacy_removable = false;
+          out.problems.push(`正式与旧临时报告同字节但未通过校验（${out.formal_review.status}）：保留双方原件，禁止退旧，请按当前知识独立重审`);
+        }
       } else {
         out.action = 'conflict_preserved_target';
         out.problems.push('正式位置已存在异文报告：保留正式位置原件与旧临时原件，不覆盖任何一方');
       }
-    } else {
+    } else if (out.formal_review.status === 'valid') {
       out.action = 'already_formal_clean';
+    } else {
+      out.action = 'formal_review_invalid';
+      out.problems.push(`正式位置报告未通过校验（${out.formal_review.status}）：请按当前知识独立重审`);
     }
   } else if (existsSync(legacyFile)) {
     const legacyBuf = readFileSync(legacyFile);
@@ -701,44 +808,24 @@ async function migrateKnowledgeReview(applyGitignore = true) {
       out.action = 'preserved_unverified_legacy';
       out.problems.push(`旧报告校验未通过（${checkLegacy.status}）：保留原件不静默迁移，请按当前知识独立重审`);
     } else {
-      const tmpDir = join(TDIR, 'devops', '.adapt');
-      mkdirSync(tmpDir, { recursive: true });
-      const tmpFile = join(tmpDir, `.knowledge-review.${process.pid}.tmp`);
-      writeFileSync(tmpFile, legacyBuf);
-      if (sha256Buf(readFileSync(tmpFile)) !== legacySha) {
-        rmSync(tmpFile, { force: true });
-        out.action = 'temp_verify_failed';
-        out.problems.push('临时写回摘要不符，中止迁移');
+      const pub = publishExclusive(formalFile, legacyBuf, legacySha);
+      if (!pub.ok) {
+        out.action = pub.reason;
+        out.legacy_removable = false;
+        out.problems.push(`正式报告原子发布未完成（${pub.reason}${pub.message ? `：${pub.message}` : ''}）：保留双方原件，挂起退旧`);
         return out;
       }
-      mkdirSync(dirname(formalFile), { recursive: true });
-      try {
-        writeFileSync(formalFile, legacyBuf, { flag: 'wx' });
-      } finally {
-        rmSync(tmpFile, { force: true });
-      }
-      const readbackSha = sha256Buf(readFileSync(formalFile));
-      out.formal_sha256 = readbackSha;
-      if (readbackSha !== legacySha) {
-        out.action = 'readback_mismatch';
-        out.problems.push('正式位置读回摘要与原件不一致');
-        return out;
-      }
+      out.formal_sha256 = legacySha;
       out.action = 'migrated_verbatim';
       out.formal_review = await validateReviewContent(read(formalFile), kc.digest, kc.files);
-      out.legacy_removable = true;
+      out.legacy_removable = out.formal_review.status === 'valid';
     }
   } else {
     out.action = 'no_report_present';
   }
   if (applyGitignore && repoInfo(TARGET).ok) {
-    const f = join(TARGET, '.gitignore');
-    const have = existsSync(f) ? read(f) : '';
     const missing = missingGitignoreLines(TARGET);
-    if (missing.length) {
-      writeFileSync(f, `${have.replace(/\n*$/, '\n')}${missing.join('\n')}\n`, 'utf8');
-      out.gitignore_added = missing;
-    }
+    if (missing.length) out.gitignore_added = appendGitignoreLines(TARGET, missing);
     const rBlock = reviewBlockedBy(TARGET);
     if (rBlock) {
       out.review_blocked_by = rBlock;
@@ -777,7 +864,7 @@ function reviewGap(f) {
 async function printFollowUp() {
   const f = await followUp();
   const adGap = adapterGap(f.adapters), rGap = reviewGap(f), kItems = f.items.知识 ?? [], kFiles = f.check.files ?? [];
-  const regBiz = (existsSync(tgtManifest) ? (parseYaml(read(tgtManifest))?.provides?.knowledge ?? []) : [])
+  const regBiz = IS_PLUGIN_20 ? kFiles : (existsSync(tgtManifest) ? (parseYaml(read(tgtManifest))?.provides?.knowledge ?? []) : [])
     .filter(x => { const p = typeof x === 'string' ? x.trim() : String(x?.path ?? '').trim(); return p && p !== KNOWLEDGE_SKILL_ENTRY && p !== 'skills/story-knowledge/SKILL.md'; });
   const kState = f.check.status === 'PASS' && !kItems.length && !rGap && kFiles.length ? '知识可用' : (regBiz.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
   console.log(`[adapt-scan] 状态：机制已安装（${PKG_VERSION}） / ${kState}（登记 ${regBiz.length} 份，可读 ${kFiles.length} 份，校验 ${f.check.status}） / 对接 ${f.adapters.status}`);
@@ -811,17 +898,18 @@ if (mode === '--migrate-report') {
 }
 
 if (mode === '--status') {
-  const ident = key => (existsSync(tgtManifest) ? manifestValue(read(tgtManifest), key) : null);
+  const manifestSrc = IS_PLUGIN_20 ? devopsManifest : tgtManifest;
+  const ident = key => (existsSync(manifestSrc) ? manifestValue(read(manifestSrc), key) : null);
   const out = {
     mode: 'status', package: { version: PKG_VERSION },
     target: {
-      installed: existsSync(tgtManifest), state: STATE, version: INSTALLED,
+      installed: IS_PLUGIN_20 || existsSync(tgtManifest), state: STATE, version: INSTALLED,
       name: ident('name'), description: ident('description'),
       adapters: adaptersStatus(), adapted_for: TARGET_ADAPTATION.doc.adapted_for ?? null,
     },
     history: 'unknown：升级前所装版本与历次已完成的适配读不到，以上次交回为准；items 只按当前游标推导',
   };
-  if (!existsSync(tgtManifest)) {
+  if (!IS_PLUGIN_20 && !existsSync(tgtManifest)) {
     console.log(JSON.stringify({ ...out, state: 'not_installed' }, null, 2));
     process.exit(0);
   }
@@ -833,13 +921,15 @@ if (mode === '--status') {
 }
 
 if (mode === '--mark-adapted') {
-  if (!existsSync(tgtManifest)) die('目标没有 manifest.yaml：还没装过，先 --apply');
+  if (!IS_PLUGIN_20 && !existsSync(tgtManifest)) die('目标没有 manifest.yaml：还没装过，先 --apply');
   if (INSTALLED !== PKG_VERSION) {
     die(`目标机制是 ${INSTALLED}、包是 ${PKG_VERSION}：先 --apply 把机制升到包的版本，再做适配`);
   }
-  let entries;
-  try { entries = entryCheck(TARGET, PKG_SKILLS); } catch (e) { die(`宿主入口核不了（${e.message}）`, 2); }
-  if (entries.problems.length) die(`宿主入口核对不符，adapted_for 不写：\n  ${entries.problems.join('\n  ')}`, 2);
+  if (!IS_PLUGIN_20) {
+    let entries;
+    try { entries = entryCheck(TARGET, PKG_SKILLS); } catch (e) { die(`宿主入口核不了（${e.message}）`, 2); }
+    if (entries.problems.length) die(`宿主入口核对不符，adapted_for 不写：\n  ${entries.problems.join('\n  ')}`, 2);
+  }
   const f = await followUp();
   if (f.check.status !== 'PASS') die(`知识不能按当前协议加载，适配还没做完：\n  ${f.check.problems.join('\n  ')}`, 2);
   const rGap = reviewGap(f);
@@ -855,6 +945,26 @@ if (mode === '--apply' || mode === '--prepare-init') {
   const prep = mode === '--prepare-init', dryRun = argv.includes('--dry-run');
   if (!repoInfo(TARGET).ok) {
     die(`目标不在 git 仓库内：${TARGET}\n  这一次要改写或清理旧机制与宿主入口，没存档的改动被盖掉就找不回来了。`);
+  }
+  if (IS_PLUGIN_20 && !prep) {
+    const kSync = syncBizKnowledgeManifest(dryRun);
+    if (kSync.conflicts.length) die(`停：业务知识迁移存在冲突：\n  ${kSync.conflicts.join('\n  ')}\n  目标原件已保留`, 2);
+    if (dryRun) { console.log('[adapt-scan] 写前预检通过（dry-run，目标零字节写入）'); process.exit(0); }
+    const written = [...kSync.written];
+    if (TARGET_ADAPTATION.text !== null) { writeFileSync(join(TDIR, ADAPTATION), TARGET_ADAPTATION.text, 'utf8'); written.push(ADAPTATION); }
+    if (!existsSync(join(TDIR, ...FORMAL_REVIEW_REL.split('/'))) && existsSync(join(TDIR, ...LEGACY_REVIEW_REL.split('/')))) {
+      const mig = await migrateKnowledgeReview(false);
+      if (mig.action === 'migrated_verbatim') written.push(FORMAL_REVIEW_REL);
+    }
+    const missing = missingGitignoreLines(TARGET);
+    if (usageBlockedBy(TARGET).startsWith('.gitignore:')) missing.push(`!/${USAGE.record}`);
+    if (appendGitignoreLines(TARGET, missing).length) written.push('.gitignore');
+    const usage = await ensureUsage();
+    console.log(written.length ? `[adapt-scan] 2.0 业务适配完成：写入 ${written.length} 个文件（${written.join('、')}）` : '[adapt-scan] 2.0 业务适配无变更（幂等重入，零写入）');
+    usage.lines.forEach(l => console.log(l));
+    if (HOOKS_OFF) console.log(HOOKS_OFF);
+    const followOk = await printFollowUp();
+    process.exit(usage.ok && followOk ? 0 : 1);
   }
   const currentManifest = existsSync(tgtManifest) ? read(tgtManifest) : '';
   const tgtDoc = currentManifest ? (parseYaml(currentManifest) ?? {}) : {};
@@ -973,14 +1083,9 @@ if (mode === '--apply' || mode === '--prepare-init') {
   }
   for (const d of LEGACY_DIRS) pruneEmpty(join(TDIR, d), true);
   {
-    const f = join(TARGET, '.gitignore');
-    const have = existsSync(f) ? read(f) : '';
     const missing = missingGitignoreLines(TARGET);
     if (usageBlockedBy(TARGET).startsWith('.gitignore:')) missing.push(`!/${USAGE.record}`);
-    if (missing.length) {
-      writeFileSync(f, `${have.replace(/\n*$/, '\n')}${missing.join('\n')}\n`, 'utf8');
-      written.push('.gitignore');
-    }
+    if (appendGitignoreLines(TARGET, missing).length) written.push('.gitignore');
   }
   let entries;
   try { entries = entryMaterialize(TARGET, plan.retire, PKG_SKILLS); } catch (e) {
@@ -1024,7 +1129,9 @@ if (existsSync(scriptsAt)) {
     } else bad.push(`① base/skills/story/scripts/ 根下有独立文件：${e.name}`);
   }
 }
-if (existsSync(tgtManifest)) {
+if (IS_PLUGIN_20) {
+  if (!existsSync(join(TDIR, ADAPTATION))) bad.push(`② 目标没有 ${ADAPTATION}：跑 --apply 写上`);
+} else if (existsSync(tgtManifest)) {
   const tgtText = read(tgtManifest);
   if (lf(composeManifest(PKG_MANIFEST_TEXT, tgtText, freshIdentity(TARGET))) !== lf(tgtText)) {
     bad.push('② 根 manifest.yaml 不是由当前 base/package-manifest.yaml 按所有权合成的——跑 --apply 重新合成');
@@ -1033,10 +1140,12 @@ if (existsSync(tgtManifest)) {
 } else {
   bad.push('② 目标没有 manifest.yaml：这个仓还没装过，跑 --apply');
 }
-try {
-  for (const p of entryCheck(TARGET, PKG_SKILLS).problems) bad.push(`③ 宿主入口：${p}——跑 --apply 物化`);
-} catch (e) {
-  bad.push(`③ 宿主入口核不了：${e.message}`);
+if (!IS_PLUGIN_20) {
+  try {
+    for (const p of entryCheck(TARGET, PKG_SKILLS).problems) bad.push(`③ 宿主入口：${p}——跑 --apply 物化`);
+  } catch (e) {
+    bad.push(`③ 宿主入口核不了：${e.message}`);
+  }
 }
 for (const line of missingGitignoreLines(TARGET)) bad.push(`④ 工作件没被 .gitignore 挡住：补一行 ${line}`);
 const blocked = usageBlockedBy(TARGET);

@@ -45,7 +45,7 @@ node doc/extensions/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply
 - **已有正式知识、缺 `adapted_for`**：走 `knowledge-adaptation.md`「无游标已有知识」——从基线逐主题核已有知识与目标仓真源，保留有效原文、编号与人工决定，只补漏、纠错、消重复，不自行推测游标；
 - **已适配、收到版本变更**：走 `knowledge-adaptation.md`「已有知识的升级作者」——按晚于 `adapted_for` 的演进条目与当前加载错误定向修订，无适用变化且可读时允许零新增。
 
-知识改完并自查后，按 `reference/knowledge-review.md` 交独立读者审查，结论原样写进 `<ext>/.adapt/knowledge-review.md`。对接层核 `<ext>/adapters/scripts/story.js` 与 `token.js` 在真实环境可用；未就位或未验证的在交回里明示，不以测试替身冒充通过。
+知识改完并自查后，按 `reference/knowledge-review.md` 交独立读者审查，结论原样写进 `<ext>/devops/knowledge-review.md`（若存在旧临时位置 `<ext>/.adapt/knowledge-review.md`，先按 `--migrate-report` 核验迁移）。对接层核 `<ext>/adapters/scripts/story.js` 与 `token.js` 在真实环境可用；未就位或未验证的在交回里明示，不以测试替身冒充通过。
 
 ### 3 校验与记版本
 

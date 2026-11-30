@@ -207,6 +207,104 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
                 bad = eval_k(f"K.knowledgeRegistrations({json.dumps(str(root))})")
                 self.assertNotEqual(0, bad.returncode, bad_yaml)
 
+    def test_s03_r1_r2_adapt_20_private_manifest_invalid_identical_and_append_only_gitignore(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="s03-r1r2-") as td:
+            repo = Path(td) / "repo"
+            _init_git_target(repo)
+            ext = repo / "doc" / "extensions"
+            ext.mkdir(parents=True, exist_ok=True)
+            # 1) 2.0 host 清单 + 已装 devops 插件 + 仅旧 knowledge/（无 devops/knowledge/manifest.yaml）
+            (ext / "manifest.yaml").write_text(
+                "schema_version: \"2.0\"\nkind: host\nplugins:\n  devops:\n    enabled: true\n    path: devops\n",
+                encoding="utf-8",
+            )
+            shutil.copytree(DEMO_EXT / "knowledge", ext / "knowledge")
+            (ext / ".adapt").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(DEMO_EXT / ".adapt" / "knowledge-review.md", ext / ".adapt" / "knowledge-review.md")
+            publish_to_demo.pack_external_base(DEV_EXT, ext / "devops")
+            # 人手 .gitignore 无末尾换行，验证 append-only 不拼接行、不覆盖手工编辑
+            (repo / ".gitignore").write_text("# human-manual-rule\ncustom-local-dir/", encoding="utf-8")
+            _run(["git", "add", ".gitignore", "doc/extensions"], repo)
+            _run(["git", "commit", "-m", "host-20-with-legacy-knowledge"], repo)
+
+            scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+            # 2) 正常 /story adapt（--apply）建立 devops/knowledge/manifest.yaml、保全旧知识、迁出报告、append-only 更新 .gitignore
+            r1 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
+            biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
+            self.assertTrue(biz_manifest.is_file(), "正常 adapt 未生成私有业务知识清单")
+            entries = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
+            self.assertGreaterEqual(len(entries), 13)
+            self.assertTrue((ext / "knowledge").is_dir() and any((ext / "knowledge").rglob("*.md")), "旧 knowledge/ 须保留原件")
+            self.assertTrue((ext / "devops" / "knowledge-review.md").is_file(), "合法旧报告应逐字节迁入正式位置")
+            gi_text = (repo / ".gitignore").read_text(encoding="utf-8")
+            self.assertIn("custom-local-dir/\n", gi_text, "append-only 须保留无末尾换行的既有手工规则且单独成行")
+            self.assertIn("/doc/extensions/devops/.adapt/\n", gi_text)
+            # 无遗留临时文件
+            self.assertFalse(any((ext / "devops").glob("*.tmp")))
+
+            # 3) 无变化幂等重入：第二次 --apply 零写入（关键文件 mtime_ns 与字节不变）
+            watched = [biz_manifest, ext / "devops" / "knowledge-review.md", repo / ".gitignore", ext / "adaptation.yaml"]
+            before_stat = [(p.stat().st_mtime_ns, p.read_bytes()) for p in watched]
+            r2 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(0, r2.returncode, r2.stdout + r2.stderr)
+            self.assertIn("零写入", r2.stdout)
+            after_stat = [(p.stat().st_mtime_ns, p.read_bytes()) for p in watched]
+            self.assertEqual(before_stat, after_stat, "无变化重入不得重复改写已有文件")
+
+            # 4) R1 反例：同字节无效新旧报告，绝不返回 rc=0 或 legacy_removable=True
+            invalid_bytes = b"# broken review without yaml block\n"
+            (ext / "devops" / "knowledge-review.md").write_bytes(invalid_bytes)
+            (ext / ".adapt" / "knowledge-review.md").write_bytes(invalid_bytes)
+            r_inv = _run(["node", str(scan), "--migrate-report", "--target", str(repo)], repo)
+            self.assertEqual(1, r_inv.returncode, r_inv.stdout)
+            inv_out = json.loads(r_inv.stdout)
+            self.assertEqual("invalid_formal_and_legacy_identical", inv_out["action"])
+            self.assertFalse(inv_out["legacy_removable"])
+            self.assertTrue(inv_out["problems"])
+            self.assertEqual(invalid_bytes, (ext / "devops" / "knowledge-review.md").read_bytes())
+            self.assertEqual(invalid_bytes, (ext / ".adapt" / "knowledge-review.md").read_bytes())
+
+            # 5) 断写残余临时件恢复、目标非普通文件占位保护、并发手工改 .gitignore 保全
+            (ext / "devops" / "knowledge-review.md").unlink()
+            shutil.copy2(DEMO_EXT / ".adapt" / "knowledge-review.md", ext / ".adapt" / "knowledge-review.md")
+            # 模拟上次写临时文件时崩溃遗留的半写临时件：不得被当成正式报告，也不得阻断安全重试
+            orphan_tmp = ext / "devops" / ".knowledge-review.99999.tmp"
+            orphan_tmp.write_bytes(b"half-written-crash")
+            # 重置 .gitignore 到手工内容，并用并发线程在迁移窗口内追加手工规则，核 O_APPEND 不丢人工改动
+            (repo / ".gitignore").write_text("human-before/\n", encoding="utf-8")
+            import threading
+            def _concurrent_human_edit() -> None:
+                with (repo / ".gitignore").open("a", encoding="utf-8") as fh:
+                    fh.write("human-concurrent-edit/\n")
+            t = threading.Thread(target=_concurrent_human_edit)
+            t.start()
+            r_mig = _run(["node", str(scan), "--migrate-report", "--target", str(repo)], repo)
+            t.join()
+            self.assertEqual(0, r_mig.returncode, r_mig.stdout + r_mig.stderr)
+            self.assertEqual("migrated_verbatim", json.loads(r_mig.stdout)["action"])
+            self.assertEqual(EXPECTED_DEMO_REVIEW_SHA,
+                             hashlib.sha256((ext / "devops" / "knowledge-review.md").read_bytes()).hexdigest())
+            gi_after = (repo / ".gitignore").read_text(encoding="utf-8")
+            self.assertIn("human-before/", gi_after)
+            self.assertIn("human-concurrent-edit/", gi_after)
+            self.assertIn("/doc/extensions/devops/.adapt/", gi_after)
+
+            # 同字节但过期（stale）新旧报告：同样不得返回 rc=0 或 legacy_removable=True
+            r_stale = _run(["node", str(scan), "--migrate-report", "--target", str(repo)], repo)
+            self.assertEqual(1, r_stale.returncode, r_stale.stdout)
+            stale_out = json.loads(r_stale.stdout)
+            self.assertEqual("invalid_formal_and_legacy_identical", stale_out["action"])
+            self.assertFalse(stale_out["legacy_removable"])
+
+            # 6) 写端提示词已指向 devops/knowledge-review.md
+            skill_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "SKILL.md").read_text(encoding="utf-8")
+            ref_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "reference" / "knowledge-review.md").read_text(encoding="utf-8")
+            self.assertIn("<ext>/devops/knowledge-review.md", skill_txt)
+            self.assertIn("<ext>/devops/knowledge-review.md", ref_txt)
+            self.assertNotIn("结论原样写进 `<ext>/.adapt/knowledge-review.md`", skill_txt)
+            self.assertNotIn("原样写进目标扩展目录 `<ext>/.adapt/knowledge-review.md`", ref_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

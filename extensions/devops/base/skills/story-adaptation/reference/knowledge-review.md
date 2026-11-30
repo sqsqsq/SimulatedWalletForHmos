@@ -35,7 +35,7 @@
 
 ## 收回
 
-审查结论原样写进目标扩展目录 `<ext>/.adapt/knowledge-review.md`，其中恰好一个 `knowledge_review:` YAML 块（作者只传输，不改写结论）：
+审查结论原样写进目标扩展目录 `<ext>/devops/knowledge-review.md`（受 Git 跟踪的正式报告位置，不再写进被忽略的 `.adapt/`），其中恰好一个 `knowledge_review:` YAML 块（作者只传输，不改写结论）：
 
 ```yaml
 knowledge_review:
