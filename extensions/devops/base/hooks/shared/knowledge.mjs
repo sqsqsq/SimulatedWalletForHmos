@@ -374,7 +374,7 @@ function knowledgeFiles(projectRoot) {
 /** 2.0 私有业务知识清单相对扩展根的路径（`devops/knowledge/manifest.yaml`）。 */
 export const BIZ_KNOWLEDGE_MANIFEST = 'devops/knowledge/manifest.yaml';
 
-function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
+export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(projectRoot), manifestPath = path.join(root, ...BIZ_KNOWLEDGE_MANIFEST.split('/'))) {
   const raw = readTextOrNull(manifestPath);
   if (raw === null) {
     fail(`${relDisplay(projectRoot, manifestPath)}：读不到业务知识清单——请先运行 story adapt 建立或迁移业务知识清单`);
@@ -390,8 +390,15 @@ function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
   const seen = new Set();
   const out = [];
   for (const [idx, item] of doc.entries.entries()) {
-    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.path !== 'string' || typeof item.enabled !== 'boolean') {
-      fail(`${relDisplay(projectRoot, manifestPath)} 第 ${idx + 1} 项须为 {path: string, enabled: boolean}`);
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      fail(`${relDisplay(projectRoot, manifestPath)} 第 ${idx + 1} 项须为 {path: string, enabled: boolean}（读到 ${item === null ? 'null' : Array.isArray(item) ? 'array' : typeof item}）`);
+    }
+    if (typeof item.path !== 'string') {
+      fail(`${relDisplay(projectRoot, manifestPath)} 第 ${idx + 1} 项 path 须为字符串（读到 ${item.path === null ? 'null' : typeof item.path}）`);
+    }
+    if (typeof item.enabled !== 'boolean') {
+      const vt = item.enabled === null ? 'null' : typeof item.enabled;
+      fail(`${relDisplay(projectRoot, manifestPath)} 第 ${idx + 1} 项（${item.path}）的 enabled 须为布尔值 true/false（读到 ${vt}: ${JSON.stringify(item.enabled)}）`);
     }
     const norm = item.path.trim().replace(/\\/g, '/').replace(/^\.\//, '');
     if (!norm || norm.startsWith('/') || /^[A-Za-z]:/.test(norm) || norm.split('/').includes('..') || !norm.endsWith('.md') || norm === 'manifest.yaml') {
@@ -400,18 +407,25 @@ function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
     const key = norm.toLowerCase();
     if (seen.has(key)) fail(`${relDisplay(projectRoot, manifestPath)} 重复登记路径「${norm}」`);
     seen.add(key);
-    if (!item.enabled) continue;
-    const abs = path.join(knowRoot, ...norm.split('/'));
-    if (fs.existsSync(abs)) {
-      const st = fs.lstatSync(abs);
-      if (st.isSymbolicLink() || !st.isFile()) fail(`${relDisplay(projectRoot, manifestPath)} 启用的「${norm}」不是普通文件（拒绝链接或目录）`);
-      const realKnow = fs.realpathSync(knowRoot);
-      const realAbs = fs.realpathSync(abs);
-      if (!realAbs.startsWith(`${realKnow}${path.sep}`)) fail(`${relDisplay(projectRoot, manifestPath)} 启用的「${norm}」越出知识树目录`);
+    if (item.enabled) {
+      const abs = path.join(knowRoot, ...norm.split('/'));
+      if (fs.existsSync(abs)) {
+        const st = fs.lstatSync(abs);
+        if (st.isSymbolicLink() || !st.isFile()) fail(`${relDisplay(projectRoot, manifestPath)} 启用的「${norm}」不是普通文件（拒绝链接或目录）`);
+        const realKnow = fs.realpathSync(knowRoot);
+        const realAbs = fs.realpathSync(abs);
+        if (!realAbs.startsWith(`${realKnow}${path.sep}`)) fail(`${relDisplay(projectRoot, manifestPath)} 启用的「${norm}」越出知识树目录`);
+      }
     }
-    out.push({ file: `devops/knowledge/${norm}`, summary: null, audience: null });
+    out.push({ path: norm, file: `devops/knowledge/${norm}`, enabled: item.enabled });
   }
   return out;
+}
+
+function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
+  return parseBizKnowledgeManifest(projectRoot, root, manifestPath)
+    .filter(e => e.enabled)
+    .map(e => ({ file: e.file, summary: null, audience: null }));
 }
 
 /**

@@ -16,13 +16,13 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  closeSync, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync, writeSync,
+  closeSync, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseYaml, stringifyYaml } from '../../../hooks/shared/yaml.mjs';
-import { KNOWLEDGE_SKILL_ENTRY } from '../../../hooks/shared/knowledge.mjs';
+import { KNOWLEDGE_SKILL_ENTRY, parseBizKnowledgeManifest } from '../../../hooks/shared/knowledge.mjs';
 import { shellArg } from '../../story/scripts/core/story/drafts.mjs';
 import { candidateProblems, entryCheck, entryMaterialize, entryPlan } from './entries.mjs';
 
@@ -724,68 +724,87 @@ function appendGitignoreLines(root, linesToAdd) {
 }
 
 const KNOWLEDGE_FORMS = { facts: ['facets', 'halves'], constraints: ['entries'], patterns: ['halves'] };
-function isKnowledgeDoc(absPath) {
-  try {
-    const m = read(absPath).match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
-    if (!m) return false;
-    const fm = parseYaml(m[1]);
-    if (!fm || typeof fm !== 'object' || Array.isArray(fm)) return false;
-    const kind = String(fm.kind ?? '').trim(), form = String(fm.form ?? '').trim(), when = String(fm.applies_when ?? '').trim();
-    return Boolean(KNOWLEDGE_FORMS[kind]?.includes(form) && when);
-  } catch { return false; }
+function classifyKnowledgeDoc(absPath, rootReal) {
+  const st = lstatSync(absPath);
+  if (st.isSymbolicLink() || !st.isFile()) return { state: 'skip', reason: '非普通文件' };
+  const rp = realpathSync(absPath);
+  if (rootReal && !rp.toLowerCase().startsWith(`${rootReal.toLowerCase()}${sep}`)) return { state: 'skip', reason: '越出目录' };
+  const text = read(absPath);
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+  if (!m) return { state: 'non_knowledge' };
+  let fm;
+  try { fm = parseYaml(m[1]); } catch (e) { return { state: 'bad', reason: `frontmatter YAML 损坏（${e.message}）` }; }
+  if (!fm || typeof fm !== 'object' || Array.isArray(fm)) return { state: 'non_knowledge' };
+  const kind = String(fm.kind ?? '').trim();
+  if (!Object.hasOwn(KNOWLEDGE_FORMS, kind)) return { state: 'non_knowledge' };
+  const form = String(fm.form ?? '').trim(), when = String(fm.applies_when ?? '').trim();
+  if (!KNOWLEDGE_FORMS[kind].includes(form)) return { state: 'bad', reason: `kind=${kind} 与 form=${form || '缺失'} 不合法` };
+  if (!when) return { state: 'bad', reason: '缺少 applies_when' };
+  return { state: 'valid' };
 }
 
-function writeAtomic(dstFile, text) {
-  mkdirSync(dirname(dstFile), { recursive: true });
-  const tmpFile = join(dirname(dstFile), `.${basename(dstFile)}.${process.pid}.${Date.now()}.tmp`);
-  let fd = null;
-  try {
-    fd = openSync(tmpFile, 'wx');
-    writeSync(fd, text, 'utf8');
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = null;
-    renameSync(tmpFile, dstFile);
-  } finally {
-    if (fd !== null) { try { closeSync(fd); } catch {} }
-    try { if (existsSync(tmpFile)) rmSync(tmpFile, { force: true }); } catch {}
+function scanKnowledgeDocs(dir) {
+  const valid = [], bad = [];
+  if (!existsSync(dir) || lstatSync(dir).isSymbolicLink() || !lstatSync(dir).isDirectory()) return { valid, bad };
+  const rootReal = realpathSync(dir);
+  for (const p of walk(dir)) {
+    if (!p.endsWith('.md') || p === 'manifest.yaml') continue;
+    const c = classifyKnowledgeDoc(join(dir, ...p.split('/')), rootReal);
+    if (c.state === 'valid') valid.push(p);
+    else if (c.state === 'bad') bad.push(`${p}（${c.reason}）`);
   }
+  return { valid, bad };
 }
 
 function syncBizKnowledgeManifest(dryRun = false) {
   const bizRoot = join(TDIR, 'devops', 'knowledge');
   const bizManifest = join(bizRoot, 'manifest.yaml');
   const legacyRoot = join(TDIR, KNOWLEDGE);
-  const legacyFiles = walk(legacyRoot).filter(p => p.endsWith('.md') && isKnowledgeDoc(join(legacyRoot, ...p.split('/'))));
-  const existingFiles = walk(bizRoot).filter(p => p.endsWith('.md') && isKnowledgeDoc(join(bizRoot, ...p.split('/'))));
-  const conflicts = [];
-  if (existsSync(bizManifest)) {
-    let parsed;
-    try { parsed = parseYaml(read(bizManifest)); } catch (e) { return { created: false, written: [], conflicts: [`devops/knowledge/manifest.yaml 无法解析：${e.message}`] }; }
-    const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
-    const norm = e => String(typeof e === 'string' ? e : e?.path ?? '').trim().replace(/\\/g, '/').replace(/^devops\/knowledge\//, '').replace(/^knowledge\//, '');
-    const known = new Set(entries.map(norm).filter(Boolean));
-    const missing = legacyFiles.filter(p => !known.has(p)).sort();
-    if (!missing.length || dryRun) return { created: false, written: [], conflicts: [] };
-    const written = [];
-    for (const p of missing) {
+  const legacy = scanKnowledgeDocs(legacyRoot);
+  const existing = scanKnowledgeDocs(bizRoot);
+  const conflicts = [...legacy.bad.map(b => `旧知识格式损坏：knowledge/${b}`)];
+  if (conflicts.length) return { created: false, written: [], reused: [], pending: [], conflicts };
+
+  const publishTargets = (list) => {
+    const written = [], reused = [];
+    for (const p of list) {
       const dst = join(bizRoot, ...p.split('/'));
-      if (!existsSync(dst)) {
-        const pub = publishExclusive(dst, readFileSync(join(legacyRoot, ...p.split('/'))));
-        if (!pub.ok) { conflicts.push(`devops/knowledge/${p} 原子发布失败（${pub.reason}）：保留原件`); return { created: false, written, conflicts }; }
-        written.push(`devops/knowledge/${p}`);
-      }
+      const reuseExisting = () => {
+        const c = classifyKnowledgeDoc(dst, existsSync(bizRoot) ? realpathSync(bizRoot) : null);
+        if (c.state !== 'valid') { conflicts.push(`devops/knowledge/${p} 已有目标件无效或非普通文件（${c.reason ?? c.state}）：保留原件`); return false; }
+        reused.push(`devops/knowledge/${p}`);
+        return true;
+      };
+      if (existsSync(dst)) { if (!reuseExisting()) return { written, reused, ok: false }; continue; }
+      const pub = publishExclusive(dst, readFileSync(join(legacyRoot, ...p.split('/'))));
+      if (pub.ok) written.push(`devops/knowledge/${p}`);
+      else if (pub.reason === 'target_exists') { if (!reuseExisting()) return { written, reused, ok: false }; }
+      else { conflicts.push(`devops/knowledge/${p} 原子发布失败（${pub.reason}）：保留原件`); return { written, reused, ok: false }; }
     }
-    const merged = [
-      ...entries.map(e => (typeof e === 'string' ? { path: norm(e), enabled: true } : { path: norm(e), enabled: e?.enabled !== false })),
-      ...missing.map(p => ({ path: p, enabled: true })),
-    ];
-    const text = `entries:\n${merged.map(e => `  - {path: ${yamlStr(e.path)}, enabled: ${e.enabled ? 'true' : 'false'}}`).join('\n')}\n`;
-    writeAtomic(bizManifest, text);
-    written.push('devops/knowledge/manifest.yaml');
-    return { created: false, written, conflicts: [] };
-  }
-  const all = new Set([...existingFiles, ...legacyFiles]);
+    return { written, reused, ok: true };
+  };
+
+  const handleExisting = () => {
+    let entries;
+    try { entries = parseBizKnowledgeManifest(TARGET, TDIR, bizManifest); } catch (e) {
+      return { created: false, written: [], reused: [], pending: [], conflicts: [e.message] };
+    }
+    const known = new Set(entries.map(e => e.path.toLowerCase()));
+    const missing = legacy.valid.filter(p => !known.has(p.toLowerCase())).sort();
+    if (!missing.length || dryRun) return { created: false, written: [], reused: [], pending: dryRun ? missing : [], conflicts: [] };
+    const pub = publishTargets(missing);
+    if (!pub.ok) return { created: false, written: pub.written, reused: pub.reused, pending: [], conflicts };
+    let fresh;
+    try { fresh = parseBizKnowledgeManifest(TARGET, TDIR, bizManifest); } catch (e) {
+      return { created: false, written: pub.written, reused: pub.reused, pending: [], conflicts: [e.message] };
+    }
+    const freshKnown = new Set(fresh.map(e => e.path.toLowerCase()));
+    const stillMissing = missing.filter(p => !freshKnown.has(p.toLowerCase()));
+    return { created: false, written: pub.written, reused: pub.reused, pending: stillMissing, conflicts: [] };
+  };
+
+  if (existsSync(bizManifest)) return handleExisting();
+  const all = new Set([...existing.valid, ...legacy.valid]);
   const legacyReviewFile = join(TDIR, ...LEGACY_REVIEW_REL.split('/'));
   const hintOrder = [];
   if (existsSync(legacyReviewFile)) {
@@ -799,20 +818,14 @@ function syncBizKnowledgeManifest(dryRun = false) {
     }
   }
   const ordered = [...hintOrder, ...[...all].filter(p => !hintOrder.includes(p)).sort()];
-  if (dryRun) return { created: false, written: [], conflicts: [] };
-  const written = [];
-  for (const p of legacyFiles) {
-    const dst = join(bizRoot, ...p.split('/'));
-    if (existsSync(dst)) continue; // 目标优先：已有文件不覆盖
-    const pub = publishExclusive(dst, readFileSync(join(legacyRoot, ...p.split('/'))));
-    if (!pub.ok) { conflicts.push(`devops/knowledge/${p} 原子发布失败（${pub.reason}）：保留原件`); return { created: false, written, conflicts }; }
-    written.push(`devops/knowledge/${p}`);
-  }
+  if (dryRun) return { created: false, written: [], reused: [], pending: [], conflicts: [] };
+  const pubFiles = publishTargets(legacy.valid);
+  if (!pubFiles.ok) return { created: false, written: pubFiles.written, reused: pubFiles.reused, pending: [], conflicts };
   const text = ordered.length ? `entries:\n${ordered.map(p => `  - {path: ${yamlStr(p)}, enabled: true}`).join('\n')}\n` : 'entries: []\n';
   const pub = publishExclusive(bizManifest, Buffer.from(text, 'utf8'));
-  if (!pub.ok) { conflicts.push(`devops/knowledge/manifest.yaml 原子发布失败（${pub.reason}）：保留原件`); return { created: false, written, conflicts }; }
-  written.push('devops/knowledge/manifest.yaml');
-  return { created: true, written, conflicts: [] };
+  if (pub.reason === 'target_exists') return handleExisting();
+  if (!pub.ok) { conflicts.push(`devops/knowledge/manifest.yaml 原子发布失败（${pub.reason}）：保留原件`); return { created: false, written: pubFiles.written, reused: pubFiles.reused, pending: [], conflicts }; }
+  return { created: true, written: [...pubFiles.written, 'devops/knowledge/manifest.yaml'], reused: pubFiles.reused, pending: [], conflicts: [] };
 }
 
 async function migrateKnowledgeReview(applyGitignore = true) {
@@ -975,6 +988,10 @@ if (mode === '--status') {
   const f = await followUp();
   out.items = f.items;
   out.knowledge = f.check;
+  if (IS_PLUGIN_20 && f.check.status === 'PASS') {
+    const peek = syncBizKnowledgeManifest(true);
+    if (peek.pending.length) out.pending_knowledge_registration = peek.pending;
+  }
   console.log(JSON.stringify(out, null, 2));
   process.exit(f.check.status === 'PASS' ? 0 : 1);
 }
@@ -1007,7 +1024,16 @@ if (mode === '--apply' || mode === '--prepare-init') {
   }
   if (IS_PLUGIN_20 && !prep) {
     const kSync = syncBizKnowledgeManifest(dryRun);
-    if (kSync.conflicts.length) die(`停：业务知识迁移存在冲突：\n  ${kSync.conflicts.join('\n  ')}\n  目标原件已保留`, 2);
+    if (kSync.conflicts.length) die(`停：业务知识清单或待迁文件存在异常：\n  ${kSync.conflicts.join('\n  ')}\n  清单、旧源与目标原件均已保留，游标未改`, 2);
+    if (kSync.pending.length) {
+      const mRel = `${extDir(TARGET)}/devops/knowledge/manifest.yaml`;
+      console.error(`[adapt-scan] 现有业务知识清单 ${mRel} 保持原字节未覆盖，待知识维护者登记 ${kSync.pending.length} 项：`);
+      if (kSync.written.length) console.error(`  已独占发布目标正文：${kSync.written.join('、')}`);
+      if (kSync.reused.length) console.error(`  已保留现有目标正文：${kSync.reused.join('、')}`);
+      console.error('  请在编辑器打开当前清单，保留你的最新顺序与启停决定后按需追加以下条目，再重跑同一 --apply：');
+      kSync.pending.forEach(p => console.error(`    - {path: ${yamlStr(p)}, enabled: true}`));
+      process.exit(1);
+    }
     if (dryRun) { console.log('[adapt-scan] 写前预检通过（dry-run，目标零字节写入）'); process.exit(0); }
     const written = [...kSync.written];
     if (TARGET_ADAPTATION.text !== null) {

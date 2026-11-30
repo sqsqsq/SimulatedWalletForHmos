@@ -35,7 +35,7 @@ description: /story adapt——在已安装 `<ext>/devops/base/` 的业务工程
 node doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply
 ```
 
-脚本向上找 `framework.config.json` 定位当前业务工程：按内容筛选并增量合并缺失的合法旧知识至 `<ext>/devops/knowledge/` 与 `manifest.yaml`（目标优先、保留已有顺序、停用状态与无关文件），校验并原子迁出有效独审报告至 `<ext>/devops/knowledge-review.md`，以追加方式补齐 `.gitignore` 忽略项，并确保 `doc/usage.json` 合法且不被 `.gitignore` 挡住。同态重入零写入，仍核知识可读性与对接状态。
+脚本向上找 `framework.config.json` 定位当前业务工程：首次无清单时按内容筛选并独占发布合法旧知识至 `<ext>/devops/knowledge/` 与 `manifest.yaml`（目标优先、忽略无关 Markdown）；已有清单时先按严格布尔契约校验并保持原字节绝不覆盖，无缺项则零写入，确有待补项则仅独占发布目标正文并列出待追加的 `{path, enabled}` 行交知识维护者在编辑器中保留最新顺序与启停后重跑同一 `--apply`；同时校验并原子迁出有效独审报告至 `<ext>/devops/knowledge-review.md`，以追加方式补齐 `.gitignore` 忽略项，并确保 `doc/usage.json` 合法且不被 `.gitignore` 挡住。
 
 ### 2 知识适配与独立审查（按情景分流）
 

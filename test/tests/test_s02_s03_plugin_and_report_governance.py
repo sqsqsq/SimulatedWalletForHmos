@@ -384,24 +384,64 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             (ext / "knowledge" / "constraints" / "late-added.md").write_text(late_doc, encoding="utf-8")
             (ext / "knowledge" / "notes.md").write_text("---\ntitle: 杂记\n---\n不是知识\n", encoding="utf-8")
 
-            # 二次 --apply：增量合入 late-added.md，忽略 notes.md，保留目标优先改动、停用与既有顺序
+            # 二次 --apply（已有合法清单缺 late-added.md）：独占发布目标正文、清单原字节零覆写、返回 rc=1 给续办行（保护并发人工停用！）
+            manifest_before_r2 = biz_manifest.read_bytes()
             r2 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
-            self.assertEqual(0, r2.returncode, r2.stdout + r2.stderr)
-            entries2 = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
-            self.assertEqual([*paths1, "constraints/late-added.md"], [e["path"] for e in entries2])
-            self.assertFalse(next(e["enabled"] for e in entries2 if e["path"] == disabled_path))
+            self.assertEqual(1, r2.returncode, r2.stdout + r2.stderr)
+            self.assertIn("constraints/late-added.md", r2.stderr)
+            self.assertEqual(manifest_before_r2, biz_manifest.read_bytes(), "已有清单存在缺项时不得无条件覆写清单")
             self.assertTrue((ext / "devops" / "knowledge" / "constraints" / "late-added.md").is_file())
             self.assertFalse((ext / "devops" / "knowledge" / "notes.md").exists())
             self.assertIn("TARGET_FIRST_MARKER", target_fact.read_text(encoding="utf-8"))
 
-            # 三次 --apply：严格幂等零写
+            # 未登记的目标正文不得进入 --status 激活集合，但在 --status 可见 pending_knowledge_registration
+            r_st_pend = _run(["node", str(scan), "--status", "--target", str(repo)], repo)
+            self.assertEqual(0, r_st_pend.returncode, r_st_pend.stdout + r_st_pend.stderr)
+            st_pend = json.loads(r_st_pend.stdout)
+            self.assertIn("constraints/late-added.md", st_pend.get("pending_knowledge_registration") or [])
+            self.assertNotIn("devops/knowledge/constraints/late-added.md", st_pend["knowledge"]["files"])
+
+            # 3b) 第 6 次评审反例：字符串 "false" / 数字 0 / 缺 enabled 均被 --apply、--status、knowledge-task 同口径拒收，零写入且原像保全！
+            kt_script = ext / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
+            ad_before_bad = (ext / "devops" / "adaptation.yaml").read_bytes()
+            for bad_label, bad_val in (("string", '"false"'), ("number", "0"), ("missing", None)):
+                bad_lines = []
+                for e in entries1:
+                    if e["path"] == disabled_path:
+                        bad_lines.append(f"  - {{path: {e['path']}}}\n" if bad_val is None else f"  - {{path: {e['path']}, enabled: {bad_val}}}\n")
+                    else:
+                        bad_lines.append(f"  - {{path: {e['path']}, enabled: {'true' if e['enabled'] else 'false'}}}\n")
+                bad_bytes = ("entries:\n" + "".join(bad_lines)).encode("utf-8")
+                biz_manifest.write_bytes(bad_bytes)
+                rb_apply = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+                self.assertNotEqual(0, rb_apply.returncode, f"{bad_label} 坏清单必须非零退出")
+                self.assertIn(disabled_path, rb_apply.stderr)
+                self.assertEqual(bad_bytes, biz_manifest.read_bytes(), f"{bad_label} 坏清单不得被静默改写")
+                self.assertEqual(ad_before_bad, (ext / "devops" / "adaptation.yaml").read_bytes())
+                rb_status = _run(["node", str(scan), "--status", "--target", str(repo)], repo)
+                self.assertEqual(1, rb_status.returncode, rb_status.stdout)
+                self.assertIn(disabled_path, rb_status.stdout)
+                rb_kt = _run(["node", str(kt_script), "--project-root", str(repo), "--action", "discovery", "--audience", "author", "--blueprint", "BP-S03"], repo)
+                self.assertNotEqual(0, rb_kt.returncode, f"{bad_label} 坏清单不得放行真实作者任务")
+
+            # 3c) 维护者在编辑器修复布尔值 false 并追加 late-added.md（保留原序与停用项），再跑同一 --apply → rc=0 且清单零写入！
+            merged_text = (
+                "entries:\n"
+                + "".join(f"  - {{path: {e['path']}, enabled: {'true' if e['enabled'] else 'false'}}}\n" for e in entries1)
+                + "  - {path: constraints/late-added.md, enabled: true}\n"
+            )
+            biz_manifest.write_text(merged_text, encoding="utf-8")
             mtime_before = biz_manifest.stat().st_mtime_ns
+            bytes_before = biz_manifest.read_bytes()
             r3 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
             self.assertEqual(0, r3.returncode, r3.stdout + r3.stderr)
             self.assertEqual(mtime_before, biz_manifest.stat().st_mtime_ns)
+            self.assertEqual(bytes_before, biz_manifest.read_bytes())
+            entries2 = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
+            self.assertEqual([*paths1, "constraints/late-added.md"], [e["path"] for e in entries2])
+            self.assertFalse(next(e["enabled"] for e in entries2 if e["path"] == disabled_path))
 
             # 4) 同一条增量迁入知识（LATE-01）与停用项（deliverables.md）进入真实消费者：蓝图作者、蓝图独审、CU Plan 作者、pre_verifier
-            kt_script = ext / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
             pv_script = ext / "devops" / "base" / "hooks" / "shared" / "pre_verifier.mjs"
             req_file = repo / "doc" / "features" / "FT-S03" / "SR" / "design.md"
             req_file.parent.mkdir(parents=True, exist_ok=True)
@@ -516,6 +556,63 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "knowledge-review.md").is_file())
             self.assertEqual("2.0.8", yaml.safe_load((clone_dir / "doc" / "extensions" / "devops" / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
             self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "adapters" / "scripts" / "story.js").is_file())
+
+    def test_s03_concurrent_human_disable_and_bad_frontmatter_protection(self) -> None:
+        """S03 并发人工停用保护 + 坏知识 frontmatter 定位报错（无关 Markdown 留原位）。"""
+        with tempfile.TemporaryDirectory(prefix="s03-concurrency-") as td:
+            td_path = Path(td)
+            repo = td_path / "repo"
+            vendor_devops = td_path / "vendor" / "devops"
+            publish_to_demo.pack_external_base(DEV_EXT, vendor_devops)
+            repo.mkdir()
+            _init_git_target(repo)
+            (repo / "framework.config.json").write_text(
+                json.dumps({
+                    "schema_version": "2.0", "project_name": "S03Concurrency", "profile": "hmos-app", "workflow": "full",
+                    "materialized_adapters": ["opencode", "deepseek-harness"],
+                    "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            _run(["git", "add", "framework.config.json"], repo)
+            _run(["git", "commit", "-m", "config"], repo)
+            npx = "npx.cmd" if os.name == "nt" else "npx"
+            self.assertEqual(0, _run([npx, "ts-node", "scripts/extension.ts", "init", "--project-root", str(repo), "--json"], repo / "framework" / "harness").returncode)
+            self.assertEqual(0, _run([npx, "ts-node", "scripts/extension.ts", "install", "--project-root", str(repo), "--source", str(vendor_devops), "--json"], repo / "framework" / "harness").returncode)
+
+            ext = repo / "doc" / "extensions"
+            shutil.copytree(DEMO_EXT / "knowledge", ext / "knowledge")
+            scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+            self.assertEqual(0, _run(["node", str(scan), "--apply", "--target", str(repo)], repo).returncode)
+
+            # 1) 模拟并发人工在编辑器里停用一项，同时旧 knowledge/ 新增一条合法知识 → --apply 绝不把人工停用盖回 true！
+            biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
+            entries = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
+            target_disable = entries[0]["path"]
+            for e in entries:
+                if e["path"] == target_disable:
+                    e["enabled"] = False
+            human_saved = ("entries:\n" + "".join(f"  - {{path: {e['path']}, enabled: {'true' if e['enabled'] else 'false'}}}\n" for e in entries)).encode("utf-8")
+            biz_manifest.write_bytes(human_saved)
+            (ext / "knowledge" / "facts" / "concurrent-new.md").write_text(
+                "---\nname: 并发新增事实\nkind: facts\nform: facets\napplies_when: 验证并发停用保护\n---\n\n## 并发事实面\n\n内容。\n",
+                encoding="utf-8",
+            )
+            r_conc = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(1, r_conc.returncode, r_conc.stdout + r_conc.stderr)
+            self.assertEqual(human_saved, biz_manifest.read_bytes(), "并发停用被 --apply 覆盖")
+            self.assertFalse(yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"][0]["enabled"])
+            self.assertTrue((ext / "devops" / "knowledge" / "facts" / "concurrent-new.md").is_file())
+
+            # 2) 旧 knowledge/ 存在声称属于三类但 form 坏的文件 → 显式报错指出路径与原因，原件保留
+            (ext / "knowledge" / "constraints" / "broken-form.md").write_text(
+                "---\nname: 坏形态规约\nkind: constraints\nform: halves\napplies_when: 测试坏形态\n---\n\n正文\n",
+                encoding="utf-8",
+            )
+            r_bad_fm = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(2, r_bad_fm.returncode, r_bad_fm.stdout + r_bad_fm.stderr)
+            self.assertIn("broken-form.md", r_bad_fm.stderr)
+            self.assertEqual(human_saved, biz_manifest.read_bytes())
 
 
 if __name__ == "__main__":
