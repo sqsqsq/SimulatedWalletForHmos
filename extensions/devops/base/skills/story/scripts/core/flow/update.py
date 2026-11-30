@@ -234,30 +234,53 @@ def _review_inputs(feature_root: Path) -> list[dict]:
             if mate is None:
                 entry.update(status="missing", note=f"批次回执里没有这一件：从 {batch} 重新取回或核实")
             else:
+                def _check_side(d: dict, label: str) -> tuple[str | None, str | None, str | None, str | None, str | None, str | None]:
+                    for fk in ("saved", "origin", "base_path", "base_source", "status"):
+                        if d.get(fk) is not None and not isinstance(d.get(fk), str):
+                            return (None, None, None, None, None, f"{label}的 {fk} 不是合法字符串")
+                    raw_sha, raw_bsha = d.get("sha256"), d.get("base_sha256")
+                    s_val = _norm_sha64(raw_sha) if raw_sha not in (None, "") else ""
+                    if raw_sha not in (None, "") and not s_val:
+                        return (None, None, None, None, None, f"{label}的 sha256 非法（须为单个 sha256: 前缀或裸 64 位十六进制字符串）")
+                    b_val = _norm_sha64(raw_bsha) if raw_bsha not in (None, "") else ""
+                    if raw_bsha not in (None, "") and not b_val:
+                        return (None, None, None, None, None, f"{label}的 base_sha256 非法（须为单个 sha256: 前缀或裸 64 位十六进制字符串）")
+                    c_val = None
+                    for ck in ("review_credential", "return_id", "revision_id", "version_id"):
+                        v = d.get(ck)
+                        if v is not None and not isinstance(v, str):
+                            return (None, None, None, None, None, f"{label}的凭据字段 {ck} 不是合法字符串")
+                        if isinstance(v, str) and v.strip() and c_val is None:
+                            c_val = v.strip()
+                    return (s_val or None, c_val, b_val or None, (d.get("base_path") or "").strip() or None, (d.get("base_source") or "").strip() or None, None)
+
                 sha = file_sha256(feature_root / Path(*saved.split("/")))
-                want, mate_sha = str(item.get("sha256") or "").replace("sha256:", ""), str(mate.get("sha256") or "").replace("sha256:", "")
-                pick = lambda d: next((str(d.get(k)).strip() for k in ("review_credential", "return_id", "revision_id", "version_id") if str(d.get(k) or "").strip()), None)
-                item_cred, mate_cred = pick(item), pick(mate)
-                item_bsha, mate_bsha = (str(d.get("base_sha256") or "").replace("sha256:", "").strip() or None for d in (item, mate))
-                cred = item_cred if item_cred == mate_cred else None
+                want, item_cred, item_bsha, item_bp, item_bs, item_err = _check_side(item, "总回执")
+                mate_sha, mate_cred, mate_bsha, mate_bp, mate_bs, mate_err = _check_side(mate, "批次回执")
                 r_rel = f"{batch}/.receipt.json" if batch else f"{Path(*saved.split('/')).parent.as_posix()}/.receipt.json"
                 r_sha = file_sha256(feature_root / Path(*r_rel.split("/")))
-                entry.update({k: v for k, v in (("sha256", sha), ("receipt", r_rel), ("receipt_sha256", r_sha),
-                              ("review_credential", cred), ("credential_status", "verified" if cred else "unprovided_by_producer"),
-                              ("base_sha256", item_bsha or mate_bsha),
-                              ("base_path", str(item.get("base_path") or mate.get("base_path") or "").strip() or None),
-                              ("base_source", str(item.get("base_source") or mate.get("base_source") or "").strip() or None)) if k in ("sha256", "credential_status") or v})
-                if (str(mate.get("saved") or "") != saved or str(mate.get("origin") or "") != str(item.get("origin") or "")):
-                    entry.update(status="unreadable", note="批次回执同件的落点或来源与总回执不一致：核实这次取材")
-                elif item_cred != mate_cred or (item_bsha and mate_bsha and item_bsha != mate_bsha):
-                    entry.update(status="unreadable", note="总回执与批次回执的回稿凭据或底稿摘要不一致：核实这次取材")
-                elif str(mate.get("status") or "") != status:
-                    entry.update(status="unreadable",
-                                 note=f"总回执记 {status}，批次回执记 {mate.get('status') or '缺失'}：核实这次取材")
+                bad_note = (item_err or mate_err
+                            or ("批次回执同件的落点或来源与总回执不一致：核实这次取材"
+                                if (mate.get("saved") != saved or (mate.get("origin") or "") != (item.get("origin") or "")) else None)
+                            or ("总回执与批次回执的回稿凭据或底稿声明不一致：核实这次取材"
+                                if (item_cred != mate_cred or (item_bsha and mate_bsha and item_bsha != mate_bsha)
+                                    or (item_bp and mate_bp and item_bp != mate_bp) or (item_bs and mate_bs and item_bs != mate_bs)) else None)
+                            or (f"总回执记 {status}，批次回执记 {mate.get('status') or '缺失'}：核实这次取材"
+                                if mate.get("status") != status else None)
+                            or ("总回执与批次回执的件摘要不一致：核实这次取材"
+                                if (want and mate_sha and want != mate_sha) else None))
+                if bad_note:
+                    entry.update(status="unreadable", receipt=r_rel, receipt_sha256=r_sha, note=bad_note)
                 elif sha is None:
-                    entry.update(status="missing", note="批次回执记了原件，但盘上这份原件不在：从该批次恢复原件")
+                    entry.update(status="missing", receipt=r_rel, receipt_sha256=r_sha, note="批次回执记了原件，但盘上这份原件不在：从该批次恢复原件")
                 elif (want and sha != want) or (mate_sha and sha != mate_sha):
-                    entry.update(status="unreadable", note="盘上原件的摘要与回执记的对不上：重新取回或核实")
+                    entry.update(status="unreadable", receipt=r_rel, receipt_sha256=r_sha, note="盘上原件的摘要与回执记的对不上：重新取回或核实")
+                else:
+                    cred = item_cred if item_cred == mate_cred else None
+                    entry.update({k: v for k, v in (("sha256", sha), ("receipt", r_rel), ("receipt_sha256", r_sha),
+                                  ("review_credential", cred), ("credential_status", "verified" if cred else "unprovided_by_producer"),
+                                  ("base_sha256", item_bsha or mate_bsha), ("base_path", item_bp or mate_bp),
+                                  ("base_source", item_bs or mate_bs)) if k in ("sha256", "credential_status") or v})
                 claimed.add(saved)
         if saved:
             claimed.add(saved)

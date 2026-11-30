@@ -2205,9 +2205,10 @@ class PublishChecksTheExternalVersion(RegisteredCase):
         backup.write_bytes(older)
         path = self.src / "fetched.json"
         receipt = json.loads(path.read_text(encoding="utf-8"))
-        # 对接层真写了正文：覆盖关联记在回执顶层（取材与发布前核对都保留它）
+        # 对接层真写了正文：覆盖关联记在回执顶层（取材与发布前核对都保留它），含覆盖前原件完整摘要
         receipt["body_write"] = {"target_digest": self.digest(self.local("AR-design.md")),
                                  "backup": ".backups/cloud/design-20990101000000.md",
+                                 "backup_sha256": f"sha256:{hashlib.sha256(older).hexdigest()}",
                                  "written_at": "2099-01-01T00:00:00+00:00", "verified_at": "2099-01-01T00:00:00+00:00"}
         path.write_text(json.dumps(receipt), encoding="utf-8")
         self.readback("2099-01-01T00:00:00+00:00", AR_design_md=self.local("AR-design.md"),
@@ -2249,6 +2250,7 @@ class PublishChecksTheExternalVersion(RegisteredCase):
         (self.feature_root / rel).parent.mkdir(parents=True, exist_ok=True)
         (self.feature_root / rel).write_bytes(older)
         written = {"target_digest": self.digest(story), "backup": rel,
+                   "backup_sha256": f"sha256:{hashlib.sha256(older).hexdigest()}",
                    "written_at": "2099-01-01T00:00:00+00:00", "verified_at": "2099-01-01T00:00:01+00:00"}
         # 重新取材：外部正文已是本地这一份；对接层取材时原样带着覆盖关联（对接层的保留在 test_requirement_system 核）
         self.receipt(story, status="same", when="2099-01-02T00:00:00+00:00")
@@ -5124,3 +5126,243 @@ class S26ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
         self.assertEqual("pass", self._review_check().get("result"))
         self.assertEqual("done", self.flow("status").get("next"))
         self.assertEqual(0, self._deliver_check().returncode)
+
+
+class S29ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
+    """S29（S26 第五轮返修）R1–R2：实际写前生产者 archive.js 写 backup_sha256 + 恢复防替换改签 + 首次总/批回执严格收件校验。"""
+
+    def test_s29_r1_real_archive_js_produces_backup_sha256_and_restore_blocks_swapped_backup(self) -> None:
+        """从真实 archive.js 生产 body_write.backup_sha256 出发，贯穿 cmd_archived、restore --prepare、restore.js、cmd_restored 与 _resolve_base。"""
+        from flow import publish, state, update
+        # 使用真实系统单编号（AR 开头），确保走真实远端发布与恢复全链
+        sys_feat = "AR29001"
+        sys_root = self.root / "doc" / "features" / sys_feat
+        shutil.copytree(self.feature_root, sys_root)
+        sys_src = sys_root / "AR" / "story-src"
+        story_bytes = (sys_root / "AR" / "story.md").read_bytes()
+        remote_orig = "# 远端原系统正文\n\n覆盖前真实内容。\n"
+        remote_orig_sha = hashlib.sha256(remote_orig.encode("utf-8")).hexdigest()
+        remote_orig_short = f"sha256:{remote_orig_sha[:16]}"
+        story_short = f"sha256:{hashlib.sha256(story_bytes).hexdigest()[:16]}"
+
+        # 先构造合法取材回执与 delivery（只交 Story，模拟覆盖远端原正文）
+        fetched_path = sys_src / "fetched.json"
+        fetched_path.write_text(json.dumps({
+            "fetchedAt": "2099-01-01T00:00:00Z",
+            "delivery": {
+                "prepared_at": "2099-01-01T00:00:01Z",
+                "items": [{"name": "AR-design.md", "local": "AR/story.md", "digest": story_short}],
+            },
+            "items": [{
+                "name": "AR-design.md", "label": "正文", "ticket": sys_feat,
+                "status": "fetched", "digest": remote_orig_short, "checkedAt": "2099-01-01T00:00:00Z",
+            }],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        adapter_src = REPO_ROOT / "demo" / "doc" / "extensions" / "adapters" / "scripts"
+        with tempfile.TemporaryDirectory(prefix="s29-archive-js-") as atd:
+            ad = Path(atd)
+            for fn in ("archive.js", "restore.js", "dirs.js"):
+                shutil.copy2(adapter_src / fn, ad / fn)
+            state_file = ad / "remote-state.json"
+            state_file.write_text(json.dumps({"body": remote_orig, "puts": 0}, ensure_ascii=False), encoding="utf-8")
+            (ad / "mcp.js").write_text(
+                "const fs = require('node:fs');\n"
+                f"const STATE = {json.dumps(str(state_file))};\n"
+                "module.exports = {\n"
+                "  REQUIREMENT_URL: 'mock://req', ATTACHMENT_URL: 'mock://att',\n"
+                "  async callMcp(_u, op, p) {\n"
+                "    const st = JSON.parse(fs.readFileSync(STATE, 'utf8'));\n"
+                "    if (op === 'getBody') return st.body;\n"
+                "    if (op === 'putBody') { st.body = p.content; st.puts += 1; fs.writeFileSync(STATE, JSON.stringify(st)); return { ok: true }; }\n"
+                "    return null;\n"
+                "  },\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            (self.root / "framework.config.json").write_text(
+                json.dumps({"paths": {"features_dir": "doc/features", "extension_dir": "doc/extensions"}}),
+                encoding="utf-8",
+            )
+            node_exe = shutil.which("node")
+            self.assertIsNotNone(node_exe)
+            arc_proc = subprocess.run(
+                [node_exe, "-e",
+                 f"const {{ archiveOne }} = require({json.dumps(str(ad / 'archive.js'))}); "
+                 f"archiveOne({json.dumps(sys_feat)}, 'tok').then(r => console.log(JSON.stringify(r)));",
+                 "--", "--project-root", str(self.root)],
+                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            )
+            self.assertEqual(0, arc_proc.returncode, arc_proc.stdout + arc_proc.stderr)
+            receipt_after = json.loads(fetched_path.read_text(encoding="utf-8"))
+            bw = receipt_after.get("body_write") or {}
+            self.assertEqual(f"sha256:{remote_orig_sha}", bw.get("backup_sha256"), bw)
+            backup_rel = bw["backup"]
+            backup_file = sys_root / Path(*backup_rel.split("/"))
+            self.assertTrue(backup_file.is_file())
+
+            # 2) 登记归档态 → contract.archived.body_backup_sha256 绑定该真实写前摘要
+            rec = publish.publication_record(sys_root, None, None)
+            self.assertEqual(remote_orig_sha, rec.get("body_backup_sha256"))
+            c = json.loads((sys_src / "story-flow.json").read_text(encoding="utf-8"))
+            c["archived"] = rec
+            (sys_src / "story-flow.json").write_text(json.dumps(c, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # 3) 备份文件在 restore --prepare 前被替换 → 必须拒绝准备且不写 restore
+            swapped = "# 被替换的伪备份\n\n不应被认领为共同底稿。\n"
+            backup_file.write_text(swapped, encoding="utf-8")
+            with self.assertRaises(state.FlowError) as cm_pre:
+                publish.cmd_restored(sys_root, prepare=True)
+            self.assertIn("已被替换或改动", str(cm_pre.exception))
+            self.assertNotIn("restore", json.loads(fetched_path.read_text(encoding="utf-8")))
+
+            # 4) 恢复合法备份 → prepare=True 通过；若在 prepare 后、实际 restore.js/登记前替换备份 → restore.js 与 cmd_restored 双重拦截，archived 摘要不变，_resolve_base 不认领替换件
+            backup_file.write_bytes(remote_orig.encode("utf-8"))
+            r_now = json.loads(fetched_path.read_text(encoding="utf-8"))
+            r_now["items"][0].update(status="same", digest=story_short, checkedAt="2099-02-01T00:00:00Z")
+            fetched_path.write_text(json.dumps(r_now, ensure_ascii=False, indent=2), encoding="utf-8")
+            prep = publish.cmd_restored(sys_root, prepare=True)
+            self.assertTrue(prep["restorable"], prep)
+            self.assertEqual(remote_orig_sha, prep["restore"]["sha256"])
+
+            # 准备之后替换备份 → 真实 restore.js 拒写（puts 仍为 1），cmd_restored 亦拒绝登记
+            backup_file.write_text(swapped, encoding="utf-8")
+            rst_bad = subprocess.run(
+                [node_exe, "-e",
+                 f"const {{ restoreOne }} = require({json.dumps(str(ad / 'restore.js'))}); "
+                 f"restoreOne({json.dumps(sys_feat)}, 'tok').then(r => console.log(JSON.stringify(r)));",
+                 "--", "--project-root", str(self.root)],
+                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            )
+            self.assertNotEqual(0, rst_bad.returncode, "restore.js 必须拒绝准备后被替换的备份")
+            self.assertEqual(1, json.loads(state_file.read_text(encoding="utf-8"))["puts"])
+            # 即使伪造读回时间与摘要，cmd_restored 登记端仍拒绝改签
+            r_fake = json.loads(fetched_path.read_text(encoding="utf-8"))
+            r_fake["items"][0].update(status="fetched", digest=f"sha256:{hashlib.sha256(swapped.encode('utf-8')).hexdigest()[:16]}",
+                                      checkedAt="2099-03-01T00:00:00Z")
+            r_fake["restore"]["sha256"] = hashlib.sha256(swapped.encode("utf-8")).hexdigest()
+            r_fake["restore"]["digest"] = r_fake["items"][0]["digest"]
+            fetched_path.write_text(json.dumps(r_fake, ensure_ascii=False, indent=2), encoding="utf-8")
+            with self.assertRaises(state.FlowError):
+                publish.cmd_restored(sys_root, prepare=False)
+            c_after = json.loads((sys_src / "story-flow.json").read_text(encoding="utf-8"))
+            self.assertEqual(remote_orig_sha, c_after["archived"]["body_backup_sha256"])
+            # _resolve_base 绝不把被替换件认作共同底稿
+            swapped_sha = hashlib.sha256(swapped.encode("utf-8")).hexdigest()
+            base_bad = update._resolve_base(sys_root, c_after, "AR-design.md", swapped_sha, backup_rel, "test")
+            self.assertIsNone(base_bad, f"被替换备份不得被 _resolve_base 认领：{base_bad}")
+
+            # 5) 放回真实原备份 → 正常 prepare + 真实 restore.js + cmd_restored 全链通过
+            backup_file.write_bytes(remote_orig.encode("utf-8"))
+            r_clean = json.loads(fetched_path.read_text(encoding="utf-8"))
+            r_clean["items"][0].update(status="same", digest=story_short, checkedAt="2099-04-01T00:00:00Z")
+            r_clean.pop("restore", None)
+            fetched_path.write_text(json.dumps(r_clean, ensure_ascii=False, indent=2), encoding="utf-8")
+            prep_ok = publish.cmd_restored(sys_root, prepare=True)
+            self.assertTrue(prep_ok["restorable"])
+            rst_ok = subprocess.run(
+                [node_exe, "-e",
+                 f"const {{ restoreOne }} = require({json.dumps(str(ad / 'restore.js'))}); "
+                 f"restoreOne({json.dumps(sys_feat)}, 'tok').then(r => console.log(JSON.stringify(r)));",
+                 "--", "--project-root", str(self.root)],
+                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            )
+            self.assertEqual(0, rst_ok.returncode, rst_ok.stdout + rst_ok.stderr)
+            self.assertEqual(remote_orig, json.loads(state_file.read_text(encoding="utf-8"))["body"])
+            reg_ok = publish.cmd_restored(sys_root, prepare=False)
+            self.assertEqual(remote_orig_short, reg_ok["external"])
+            self.assertEqual(remote_orig_sha, json.loads((sys_src / "story-flow.json").read_text(encoding="utf-8"))["archived"]["body_backup_sha256"])
+
+    def test_s29_r2_first_intake_strictly_validates_summary_and_batch_receipts_and_isolates_valid_sibling(self) -> None:
+        """首次收件 _review_inputs 对仅总回执坏、仅批次回执坏、两边声明不符均拒收（不落入可承接/可建底稿/无变化复用），同批其他合法 H 保持可处理。"""
+        from flow import update
+        story_bytes = (self.feature_root / "AR" / "story.md").read_bytes()
+        story_sha = hashlib.sha256(story_bytes).hexdigest()
+        inbox_rel = update.review_inbox(self.feature_root).relative_to(self.feature_root).as_posix()
+        batch_rel = f"{inbox_rel}/batch-s29"
+        batch_dir = self.feature_root / Path(*batch_rel.split("/"))
+        batch_dir.mkdir(parents=True, exist_ok=True)
+
+        h1_rel = f"{batch_rel}/H1.md"
+        h2_rel = f"{batch_rel}/H2.md"
+        h1_bytes = "# 评审回稿 H1\n\n批注一。\n".encode("utf-8")
+        h2_bytes = "# 评审回稿 H2\n\n批注二。\n".encode("utf-8")
+        (self.feature_root / Path(*h1_rel.split("/"))).write_bytes(h1_bytes)
+        (self.feature_root / Path(*h2_rel.split("/"))).write_bytes(h2_bytes)
+        h1_sha = hashlib.sha256(h1_bytes).hexdigest()
+        h2_sha = hashlib.sha256(h2_bytes).hexdigest()
+
+        def _base_items() -> tuple[dict, dict]:
+            i1 = {
+                "name": "H1.md", "saved": h1_rel, "origin": "sys/H1.md", "status": "fetched",
+                "sha256": f"sha256:{h1_sha}", "return_id": "RET-H1",
+                "base_sha256": f"sha256:{story_sha}", "base_path": "AR/story.md", "base_source": "published",
+            }
+            i2 = {
+                "name": "H2.md", "saved": h2_rel, "origin": "sys/H2.md", "status": "fetched",
+                "sha256": f"sha256:{h2_sha}", "return_id": "RET-H2",
+                "base_sha256": f"sha256:{story_sha}", "base_path": "AR/story.md", "base_source": "published",
+            }
+            return i1, i2
+
+        def _write_pair(sum_h1: dict, bat_h1: dict) -> list[dict]:
+            _, i2_sum = _base_items()
+            _, i2_bat = _base_items()
+            (batch_dir / ".receipt.json").write_text(
+                json.dumps({"batch": batch_rel, "items": [bat_h1, i2_bat]}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            receipt = {
+                "fetchedAt": "2099-01-01T00:00:00Z",
+                "review_out": batch_rel,
+                "items": [sum_h1, i2_sum],
+            }
+            (self.src / "fetched.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+            return update._review_inputs(self.feature_root)
+
+        # 1) 合法正例（带凭据 + 无凭据）均通过
+        ok1, _ = _base_items()
+        ok_res = _write_pair(dict(ok1), dict(ok1))
+        by_name = {e["system_item"]: e for e in ok_res}
+        self.assertEqual("fetched", by_name["H1.md"]["status"])
+        self.assertEqual(h1_sha, by_name["H1.md"]["sha256"])
+        self.assertEqual("RET-H1", by_name["H1.md"]["review_credential"])
+        self.assertEqual(story_sha, by_name["H1.md"]["base_sha256"])
+        self.assertEqual("fetched", by_name["H2.md"]["status"])
+
+        no_cred = {k: v for k, v in ok1.items() if k != "return_id"}
+        nc_res = {e["system_item"]: e for e in _write_pair(dict(no_cred), dict(no_cred))}
+        self.assertEqual("fetched", nc_res["H1.md"]["status"])
+        self.assertEqual("unprovided_by_producer", nc_res["H1.md"]["credential_status"])
+
+        # 2) 五类负例：仅总回执坏（重复前缀件摘要 / 合法 return_id + 数字 revision_id / 重复前缀底稿摘要）、仅批次回执坏、两边声明不符
+        b_ok, _ = _base_items()
+        s_dup_sha, _ = _base_items()
+        s_dup_sha["sha256"] = f"sha256:sha256:{h1_sha}"
+        s_num_rev, _ = _base_items()
+        s_num_rev["revision_id"] = 42
+        s_dup_base, _ = _base_items()
+        s_dup_base["base_sha256"] = f"sha256:sha256:{story_sha}"
+        b_dup_sha, _ = _base_items()
+        b_dup_sha["sha256"] = f"sha256:sha256:{h1_sha}"
+        b_mismatch_base, _ = _base_items()
+        b_mismatch_base["base_sha256"] = f"sha256:{'a' * 64}"
+
+        neg_cases = [
+            ("summary_dup_prefix_sha", s_dup_sha, b_ok),
+            ("summary_valid_return_id_plus_numeric_revision_id", s_num_rev, b_ok),
+            ("summary_dup_prefix_base_sha", s_dup_base, b_ok),
+            ("batch_dup_prefix_sha", b_ok, b_dup_sha),
+            ("summary_vs_batch_base_mismatch", b_ok, b_mismatch_base),
+        ]
+        for label, s_item, b_item in neg_cases:
+            res = {e["system_item"]: e for e in _write_pair(dict(s_item), dict(b_item))}
+            h1_e, h2_e = res["H1.md"], res["H2.md"]
+            self.assertEqual("unreadable", h1_e["status"], f"{label}: H1 必须被首次收件拒收：{h1_e}")
+            self.assertIsNone(h1_e.get("base_sha256"), f"{label}: 坏总/批回执不得产出可供底稿选择的 base_sha256")
+            self.assertIsNone(h1_e.get("review_credential"), f"{label}: 坏总/批回执不得产出已核凭据")
+            self.assertIsNone(h1_e.get("sha256"), f"{label}: 坏总/批回执不得通过 _before_evidence")
+            self.assertFalse(update._before_evidence(self.feature_root, {"mirror": {"path": ""}}, h1_e), f"{label}: _before_evidence 必须拒收")
+            # 同批合法 H2 保持可处理
+            self.assertEqual("fetched", h2_e["status"], f"{label}: 同批合法 H2 必须保持可处理：{h2_e}")
+            self.assertEqual(h2_sha, h2_e["sha256"])

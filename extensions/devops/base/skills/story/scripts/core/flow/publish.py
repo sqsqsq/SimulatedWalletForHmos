@@ -268,6 +268,13 @@ def cmd_restored(feature_root: Path, prepare: bool = False, reply: str | None = 
         since = archived.get("restored_at") or archived.get("at")
     if not backup:
         raise FlowError("没有可核的正文覆盖：恢复回退的是某一次覆盖正文前留下的备份，取材回执与归档登记里都没有它——不能恢复")
+    expected_sha = (
+        _norm_sha64(archived.get("body_backup_sha256"))
+        if archived.get("body_backup") == backup and _norm_sha64(archived.get("body_backup_sha256"))
+        else _norm_sha64(write.get("backup_sha256"))
+    )
+    if not expected_sha:
+        raise FlowError(f"{backup} 缺少覆盖前采集的完整原件摘要（backup_sha256），无法核验备份身份：已保全本地两稿，不执行恢复或改签")
     receipt = read_receipt(feature_root)
     if prepare:
         target = feature_root / backup
@@ -275,6 +282,8 @@ def cmd_restored(feature_root: Path, prepare: bool = False, reply: str | None = 
             raise FlowError(f"{backup} 不在：那次覆盖前的系统正文备份没了，不能恢复，也不拿别的旧来源顶替")
         raw_target = target.read_bytes()
         local, full_sha = short_digest(raw_target), hashlib.sha256(raw_target).hexdigest()
+        if full_sha != expected_sha:
+            raise FlowError(f"{backup} 盘上字节摘要（{full_sha[:16]}）与覆盖前记录的原件摘要（{expected_sha[:16]}）不符：备份已被替换或改动，拒绝恢复并保全两稿")
         item = _external(feature_root, since, ("AR-design.md",))["AR-design.md"]
         e = item.get("digest") if item.get("status") != "absent" else None
         granted = contract.get("restore_overrides") or []
@@ -286,7 +295,7 @@ def cmd_restored(feature_root: Path, prepare: bool = False, reply: str | None = 
             contract["restore_overrides"] = granted
             save(feature_root, contract)
             action = "authorized"
-        row = {"name": "AR-design.md", "local": backup, "digest": local, "sha256": full_sha, "external": e, "baseline": b, "action": action}
+        row = {"name": "AR-design.md", "local": backup, "digest": local, "sha256": expected_sha, "external": e, "baseline": b, "action": action}
         if action == "conflict":
             return {"restorable": False, "restore": row,
                     "action": f"需求系统上的正文（{e or '不存在'}）既不是上次覆盖之后的那一版（{b}），也不是恢复目标（{local}）："
@@ -296,6 +305,12 @@ def cmd_restored(feature_root: Path, prepare: bool = False, reply: str | None = 
         return {"restorable": True, "restore": row,
                 "action": "已准备：按恢复授权调对接层 restore，它只动正文并读回；读回成立后再跑 `story_flow.py restored` 登记"}
     r = receipt.get("restore") or {}
+    r_sha = _norm_sha64(r.get("sha256"))
+    if r.get("local") != backup or r_sha != expected_sha:
+        raise FlowError("恢复准备与覆盖前原件身份不符：禁止把替换件登记为已恢复原件，请核实备份后重新准备")
+    target = feature_root / backup
+    if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected_sha:
+        raise FlowError(f"{backup} 盘上字节已偏离覆盖前原件摘要（{expected_sha[:16]}），拒绝登记恢复并保全两稿")
     item = {i.get("name"): i for i in receipt.get("items") or []}.get("AR-design.md") or {}
     checked = str(item.get("checkedAt") or "")
     ok = (r.get("digest") and item.get("status") in ("fetched", "same") and item.get("digest") == r["digest"] and checked
@@ -306,12 +321,10 @@ def cmd_restored(feature_root: Path, prepare: bool = False, reply: str | None = 
                         "对接层报写入失败或读回不一致时远端可能已被写过：重新 fetch、`restored --prepare` 核清现状再续")
     local = short_digest((feature_root / Path(*STORY)).read_bytes())
     if archived.get("body_backup") == r.get("local"):
-        archived.update(external_digest=r["digest"], restored_at=now(),
-                        **({"body_backup_sha256": r["sha256"]} if r.get("sha256") else {}))
+        archived.update(external_digest=r["digest"], restored_at=now(), body_backup_sha256=expected_sha)
         contract["archived"] = archived
     else:                     # 恢复的是还没登记进归档的那次覆盖：外部现状记在恢复记录里，不冒充归档
-        contract["restored"] = {"at": now(), "external_digest": r["digest"], "backup": r.get("local"),
-                                **({"backup_sha256": r["sha256"]} if r.get("sha256") else {})}
+        contract["restored"] = {"at": now(), "external_digest": r["digest"], "backup": r.get("local"), "backup_sha256": expected_sha}
     save(feature_root, contract)
     log(f"已记下远端恢复：外部正文 {r['digest']}，本地 Story {local}")
     return {"external": r["digest"], "local": local, "differs": r["digest"] != local,

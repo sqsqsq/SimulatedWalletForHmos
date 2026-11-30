@@ -42,6 +42,12 @@ async function restoreOne(reqNo, mcpToken) {
   if (digest(content) !== plan.digest) {
     throw new Error(`恢复目标 ${plan.local} 的字节与准备时记的 ${plan.digest} 不同：一个字都没写；重新做恢复准备`);
   }
+  if (plan.sha256) {
+    const full = crypto.createHash('sha256').update(content, 'utf-8').digest('hex');
+    if (full !== String(plan.sha256).replace(/^sha256:/, '').toLowerCase()) {
+      throw new Error(`恢复目标 ${plan.local} 的完整摘要与准备时记的 ${plan.sha256} 不同：一个字都没写；重新做恢复准备`);
+    }
+  }
   const current = await callMcp(REQUIREMENT_URL, 'getBody', { reqNo, name: 'design.md' }, mcpToken);
   const now = current === null ? null : digest(current);
   if (now !== (plan.external ?? null)) {

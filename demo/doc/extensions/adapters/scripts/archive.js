@@ -50,8 +50,9 @@ async function backupBody(reqNo, mcpToken, root) {
   const file = path.join(dir, `design-${timestamp()}.md`);
   fs.writeFileSync(file, current, 'utf-8');
   const rel = path.relative(root, file).split(path.sep).join('/');
+  const sha256 = `sha256:${crypto.createHash('sha256').update(current, 'utf-8').digest('hex')}`;
   log(`系统当前正文已备份：${rel}`);
-  return rel;
+  return { rel, sha256 };
 }
 
 async function archiveOne(reqNo, mcpToken) {
@@ -105,7 +106,8 @@ async function archiveOne(reqNo, mcpToken) {
   }
   receipt.items = items;
   save();
-  const backupPath = current['AR-design.md'] === local['AR-design.md'] ? null : await backupBody(reqNo, mcpToken, root);
+  const backupInfo = current['AR-design.md'] === local['AR-design.md'] ? null : await backupBody(reqNo, mcpToken, root);
+  const backupPath = backupInfo?.rel ?? null;
   for (const item of ITEMS) {
     const at = items.findIndex(i => i.name === item.name);
     const skipped = current[item.name] === local[item.name];
@@ -113,7 +115,12 @@ async function archiveOne(reqNo, mcpToken) {
       if (!skipped) {
         await callMcp(item.url, item.put, { reqNo, name: item.remote, content: local[item.name] }, mcpToken);
         if (item.name === 'AR-design.md') {
-          receipt.body_write = { target_digest: digest(local[item.name]), backup: backupPath, written_at: new Date().toISOString() };
+          receipt.body_write = {
+            target_digest: digest(local[item.name]),
+            backup: backupPath,
+            ...(backupInfo?.sha256 ? { backup_sha256: backupInfo.sha256 } : {}),
+            written_at: new Date().toISOString(),
+          };
           save();
         }
       }
