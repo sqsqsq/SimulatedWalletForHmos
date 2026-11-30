@@ -664,5 +664,193 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertEqual(human_saved, biz_manifest.read_bytes())
 
 
+class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
+    """S34：待登记合法旧知识与 --apply/--status/--check/--mark-adapted 同口径，及组包/派发后变更拒收证据。"""
+
+    @staticmethod
+    def _write_valid_review(ext: Path, digest: str, files: list[str], executor: str = "controlled-s34-standin") -> bytes:
+        rows_yaml = "".join(
+            f"    - path: {fp}\n"
+            "      granularity: {verdict: PASS, evidence: 核过条目粒度}\n"
+            "      fact_use: {verdict: PASS, evidence: 核过工程事实}\n"
+            "      duplication: {verdict: PASS, evidence: 核过无重复}\n"
+            "      coding_boundary: {verdict: PASS, evidence: 核过不越编码规范边界}\n"
+            for fp in files
+        )
+        content = (
+            f"# 知识审查报告\n\n```yaml\nknowledge_review:\n  digest: {digest}\n"
+            f"  executor: {executor}\n  blocking: []\n  unreviewed: []\n  files:\n{rows_yaml}```\n"
+        )
+        p = ext / "devops" / "knowledge-review.md"
+        p.write_text(content, encoding="utf-8")
+        return p.read_bytes()
+
+    def test_s34_pending_legacy_blocks_mark_and_check_preserves_review_and_completes_after_disposition(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="s34-pending-cursor-") as td:
+            td_path = Path(td)
+            repo = td_path / "repo"
+            vendor_devops = td_path / "vendor" / "devops"
+            publish_to_demo.pack_external_base(DEV_EXT, vendor_devops)
+            _init_git_target(repo)
+            (repo / "framework.config.json").write_text(
+                json.dumps({
+                    "schema_version": "2.0", "project_name": "S34PendingProbe", "profile": "hmos-app", "workflow": "full",
+                    "materialized_adapters": ["opencode", "deepseek-harness"],
+                    "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            _run(["git", "add", "framework.config.json"], repo)
+            _run(["git", "commit", "-m", "config"], repo)
+
+            npx = "npx.cmd" if os.name == "nt" else "npx"
+            self.assertEqual(0, _run([npx, "ts-node", "scripts/extension.ts", "init", "--project-root", str(repo), "--json"], repo / "framework" / "harness").returncode)
+            self.assertEqual(0, _run([npx, "ts-node", "scripts/extension.ts", "install", "--project-root", str(repo), "--source", str(vendor_devops), "--json"], repo / "framework" / "harness").returncode)
+
+            ext = repo / "doc" / "extensions"
+            shutil.copytree(DEMO_EXT / "knowledge", ext / "knowledge")
+            ad_dir = ext / "devops" / "adapters" / "scripts"
+            ad_dir.mkdir(parents=True, exist_ok=True)
+            (ad_dir / "story.js").write_text("module.exports = {};\n", encoding="utf-8")
+            (ad_dir / "token.js").write_text("module.exports = {};\n", encoding="utf-8")
+
+            scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+            self.assertEqual(0, _run(["node", str(scan), "--apply", "--target", str(repo)], repo).returncode)
+
+            st0 = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            review_bytes_0 = self._write_valid_review(ext, st0["knowledge"]["digest"], st0["knowledge"]["files"])
+
+            # 首次无游标与旧游标两种前提均测试：先测无游标 {}
+            ad_file = ext / "devops" / "adaptation.yaml"
+            ad_file.write_text("{}\n", encoding="utf-8")
+            ad_bytes_empty = ad_file.read_bytes()
+            biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
+            manifest_bytes_0 = biz_manifest.read_bytes()
+
+            # 只增加原件同名的合法旧知识 facts/review-pending.md
+            pending_doc = (
+                "---\n"
+                "name: 待登记评审事实\n"
+                "kind: facts\n"
+                "form: facets\n"
+                "applies_when: 复验待登记旧知识与游标一致\n"
+                "---\n\n"
+                "## 评审待登记事实\n\n"
+                "S34_PENDING_FACT_MARKER。\n"
+            )
+            (ext / "knowledge" / "facts" / "review-pending.md").write_text(pending_doc, encoding="utf-8")
+
+            # 1) --apply 返回 rc=1、保清单原字节、保有效独审原件、独占发布目标正文
+            r_app = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(1, r_app.returncode, r_app.stdout + r_app.stderr)
+            self.assertIn("facts/review-pending.md", r_app.stderr)
+            self.assertEqual(manifest_bytes_0, biz_manifest.read_bytes())
+            self.assertEqual(review_bytes_0, (ext / "devops" / "knowledge-review.md").read_bytes())
+            self.assertEqual(ad_bytes_empty, ad_file.read_bytes())
+
+            # 2) --status 保留原激活集独审 valid，同时明示 pending 与 adaptation_complete=False
+            r_st = _run(["node", str(scan), "--status", "--target", str(repo)], repo)
+            self.assertEqual(0, r_st.returncode, r_st.stdout + r_st.stderr)
+            st_p = json.loads(r_st.stdout)
+            self.assertEqual(["facts/review-pending.md"], st_p.get("pending_knowledge_registration"))
+            self.assertFalse(st_p.get("adaptation_complete", True))
+            self.assertEqual("PASS", st_p["knowledge"]["status"])
+            self.assertEqual("valid", st_p["knowledge"]["review"]["status"])
+            self.assertEqual(review_bytes_0, (ext / "devops" / "knowledge-review.md").read_bytes())
+
+            # 3) --check 复用同一次只读判定，不得放行
+            r_chk = _run(["node", str(scan), "--check", "--target", str(repo)], repo)
+            self.assertEqual(1, r_chk.returncode, r_chk.stdout + r_chk.stderr)
+            self.assertIn("facts/review-pending.md", r_chk.stderr)
+
+            # 4) --mark-adapted 首次不得写游标；旧游标（2.0.7）与同版再次调用同样拒绝且游标字节不变
+            for prior in (b"{}\n", b'adapted_for: "2.0.7"\n', b'adapted_for: "2.0.8"\n'):
+                ad_file.write_bytes(prior)
+                r_mk = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+                self.assertEqual(2, r_mk.returncode, f"prior={prior!r}: {r_mk.stdout}{r_mk.stderr}")
+                self.assertIn("facts/review-pending.md", r_mk.stderr)
+                self.assertEqual(prior, ad_file.read_bytes(), "存在待登记旧知识时 adaptation.yaml 字节不得变化")
+                self.assertEqual(review_bytes_0, (ext / "devops" / "knowledge-review.md").read_bytes())
+
+            # 5) 处置路径 A：在清单中显式停用（enabled: false）→ 原独审仍有效，apply/check/mark 全部通过
+            ad_file.write_bytes(b"{}\n")
+            biz_manifest.write_text(
+                manifest_bytes_0.decode("utf-8") + "  - {path: facts/review-pending.md, enabled: false}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(0, _run(["node", str(scan), "--apply", "--target", str(repo)], repo).returncode)
+            self.assertEqual(0, _run(["node", str(scan), "--check", "--target", str(repo)], repo).returncode)
+            r_mk_dis = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(0, r_mk_dis.returncode, r_mk_dis.stdout + r_mk_dis.stderr)
+            self.assertEqual("2.0.8", yaml.safe_load(ad_file.read_text(encoding="utf-8"))["adapted_for"])
+
+            # 6) 处置路径 B：改为启用（enabled: true）→ 旧独审立刻失效（stale），mark 拒绝；按新集合重审后通过
+            ad_file.write_bytes(b"{}\n")
+            biz_manifest.write_text(
+                manifest_bytes_0.decode("utf-8") + "  - {path: facts/review-pending.md, enabled: true}\n",
+                encoding="utf-8",
+            )
+            st_en = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            self.assertIsNone(st_en.get("pending_knowledge_registration"))
+            self.assertEqual("stale", st_en["knowledge"]["review"]["status"])
+            self.assertIn("devops/knowledge/facts/review-pending.md", st_en["knowledge"]["files"])
+            self.assertEqual(2, _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo).returncode)
+            self.assertEqual(b"{}\n", ad_file.read_bytes())
+
+            self._write_valid_review(ext, st_en["knowledge"]["digest"], st_en["knowledge"]["files"])
+            self.assertEqual(0, _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo).returncode)
+            self.assertEqual("2.0.8", yaml.safe_load(ad_file.read_text(encoding="utf-8"))["adapted_for"])
+
+            # 7) 干净克隆复验 status / mark / 真实作者与独审从同一身份读取
+            _run(["git", "add", ".gitignore", "doc/usage.json", "doc/extensions"], repo)
+            self.assertEqual(0, _run(["git", "commit", "-m", "s34 adapted"], repo).returncode)
+            clone = td_path / "clean-clone"
+            self.assertEqual(0, _run(["git", "clone", str(repo), str(clone)], td_path).returncode)
+            _link_fw(clone)
+            c_scan = clone / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+            c_st = json.loads(_run(["node", str(c_scan), "--status", "--target", str(clone)], clone).stdout)
+            self.assertEqual("2.0.8", c_st["target"]["adapted_for"])
+            self.assertEqual("valid", c_st["knowledge"]["review"]["status"])
+            self.assertIsNone(c_st.get("pending_knowledge_registration"))
+            self.assertEqual(0, _run(["node", str(c_scan), "--mark-adapted", "--target", str(clone)], clone).returncode)
+
+            c_kt = clone / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
+            for aud in ("author", "reviewer"):
+                r_kt = _run(["node", str(c_kt), "--project-root", str(clone), "--action", "discovery", "--audience", aud, "--blueprint", "BP-S34"], clone)
+                self.assertEqual(0, r_kt.returncode, r_kt.stdout + r_kt.stderr)
+                self.assertIn("S34_PENDING_FACT_MARKER", r_kt.stdout)
+                self.assertIn("doc/extensions/devops/knowledge/facts/review-pending.md", r_kt.stdout)
+
+            # 8) 组包期间与派发后改变：
+            #    8a) 派发后知识内容变化 → 旧知识上下文摘要与旧独审报告均被拒收（同件不可签收新轮）
+            ka_uri = (clone / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "knowledge-application.mjs").resolve().as_uri()
+            ctx_before = json.loads(_run(
+                ["node", "--input-type=module", "-e",
+                 f"import * as KA from {json.dumps(ka_uri)}; console.log(JSON.stringify(KA.knowledgeContext({json.dumps(str(clone))})));"],
+                clone,
+            ).stdout)
+            c_fact = clone / "doc" / "extensions" / "devops" / "knowledge" / "facts" / "review-pending.md"
+            c_fact.write_text(c_fact.read_text(encoding="utf-8") + "\n派发后新增事实变更。\n", encoding="utf-8")
+            ctx_after = json.loads(_run(
+                ["node", "--input-type=module", "-e",
+                 f"import * as KA from {json.dumps(ka_uri)}; console.log(JSON.stringify(KA.knowledgeContext({json.dumps(str(clone))})));"],
+                clone,
+            ).stdout)
+            self.assertNotEqual(ctx_before["digest"], ctx_after["digest"], "派发后变更须改变知识上下文摘要")
+            st_after = json.loads(_run(["node", str(c_scan), "--status", "--target", str(clone)], clone).stdout)
+            self.assertEqual("stale", st_after["knowledge"]["review"]["status"], "旧独审报告在派发后变更时须被判 stale")
+            self.assertEqual(2, _run(["node", str(c_scan), "--mark-adapted", "--target", str(clone)], clone).returncode)
+
+            #    8b) 组包前/期间清单变为无效（非布尔 enabled）→ knowledge-task.mjs 失败且 stdout 零半份输出
+            c_manifest = clone / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
+            c_manifest.write_text(
+                c_manifest.read_text(encoding="utf-8").replace("enabled: true", 'enabled: "true"', 1),
+                encoding="utf-8",
+            )
+            r_mid_fail = _run(["node", str(c_kt), "--project-root", str(clone), "--action", "discovery", "--audience", "author", "--blueprint", "BP-S34"], clone)
+            self.assertNotEqual(0, r_mid_fail.returncode)
+            self.assertEqual("", r_mid_fail.stdout.strip(), "组包异常时不得向 stdout 吐出半份任务")
+
+
 if __name__ == "__main__":
     unittest.main()

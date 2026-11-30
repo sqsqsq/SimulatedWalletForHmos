@@ -835,6 +835,12 @@ function syncBizKnowledgeManifest(dryRun = false) {
   return { created: true, written: [...pubFiles.written, 'devops/knowledge/manifest.yaml'], reused: pubFiles.reused, pending: [], conflicts: [] };
 }
 
+function pendingKnowledgeState() {
+  if (!IS_PLUGIN_20) return { pending: [], conflicts: [] };
+  const { pending, conflicts } = syncBizKnowledgeManifest(true);
+  return { pending, conflicts };
+}
+
 async function migrateKnowledgeReview(applyGitignore = true) {
   const legacyFile = join(TDIR, ...LEGACY_REVIEW_REL.split('/'));
   const formalFile = join(TDIR, ...FORMAL_REVIEW_REL.split('/'));
@@ -942,13 +948,16 @@ function reviewGap(f) {
 
 async function printFollowUp() {
   const f = await followUp();
+  const kMig = pendingKnowledgeState();
   const adGap = adapterGap(f.adapters), rGap = reviewGap(f), kItems = f.items.知识 ?? [], kFiles = f.check.files ?? [];
   const regBiz = IS_PLUGIN_20 ? kFiles : (existsSync(tgtManifest) ? (parseYaml(read(tgtManifest))?.provides?.knowledge ?? []) : [])
     .filter(x => { const p = typeof x === 'string' ? x.trim() : String(x?.path ?? '').trim(); return p && p !== KNOWLEDGE_SKILL_ENTRY && p !== 'skills/story-knowledge/SKILL.md'; });
-  const kState = f.check.status === 'PASS' && !kItems.length && !rGap && kFiles.length ? '知识可用' : (regBiz.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
+  const kState = f.check.status === 'PASS' && !kItems.length && !rGap && !kMig.pending.length && !kMig.conflicts.length && kFiles.length ? '知识可用' : (regBiz.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
   console.log(`[adapt-scan] 状态：机制已安装（${PKG_VERSION}） / ${kState}（登记 ${regBiz.length} 份，可读 ${kFiles.length} 份，校验 ${f.check.status}） / 对接 ${f.adapters.status}`);
-  if (Object.values(f.items).some(list => list.length) || f.check.status !== 'PASS' || adGap || rGap) {
+  if (Object.values(f.items).some(list => list.length) || f.check.status !== 'PASS' || adGap || rGap || kMig.pending.length || kMig.conflicts.length) {
     if (f.check.status !== 'PASS') console.log(`[adapt-scan] 知识加载失败：${f.check.problems.join('；')}`);
+    if (kMig.conflicts.length) console.log(`[adapt-scan] 待迁旧知识或清单异常：${kMig.conflicts.join('；')}`);
+    if (kMig.pending.length) console.log(`[adapt-scan] 仍有 ${kMig.pending.length} 项合法旧知识未登记（${kMig.pending.join('、')}）：先在 devops/knowledge/manifest.yaml 登记或显式停用，再完成适配`);
     if (rGap) console.log(`[adapt-scan] ${rGap}`);
     if (adGap) console.log(`[adapt-scan] 尚欠对接层：${adGap}`);
     const branch = f.since === '0'
@@ -995,9 +1004,15 @@ if (mode === '--status') {
   const f = await followUp();
   out.items = f.items;
   out.knowledge = f.check;
-  if (IS_PLUGIN_20 && f.check.status === 'PASS') {
-    const peek = syncBizKnowledgeManifest(true);
-    if (peek.pending.length) out.pending_knowledge_registration = peek.pending;
+  const kMig = pendingKnowledgeState();
+  if (kMig.pending.length) {
+    out.pending_knowledge_registration = kMig.pending;
+    out.adaptation_complete = false;
+    out.pending_reason = '存在未登记的合法旧知识，保持原已激活集独审原件；需在 devops/knowledge/manifest.yaml 登记（启用后重审）或显式停用后再完成适配';
+  }
+  if (kMig.conflicts.length) {
+    out.knowledge_migration_conflicts = kMig.conflicts;
+    out.adaptation_complete = false;
   }
   console.log(JSON.stringify(out, null, 2));
   process.exit(f.check.status === 'PASS' ? 0 : 1);
@@ -1015,6 +1030,12 @@ if (mode === '--mark-adapted') {
   }
   const f = await followUp();
   if (f.check.status !== 'PASS') die(`知识不能按当前协议加载，适配还没做完：\n  ${f.check.problems.join('\n  ')}`, 2);
+  const kMig = pendingKnowledgeState();
+  if (kMig.conflicts.length) die(`业务知识清单或待迁旧知识存在异常，adapted_for 不写：\n  ${kMig.conflicts.join('\n  ')}`, 2);
+  if (kMig.pending.length) {
+    die(`仍有 ${kMig.pending.length} 项合法旧知识未在 ${extDir(TARGET)}/devops/knowledge/manifest.yaml 登记（${kMig.pending.join('、')}）：`
+      + '原已激活集独审原件已保留；先完成登记（启用后重审）或显式停用，再跑 --mark-adapted，adapted_for 不写', 2);
+  }
   const rGap = reviewGap(f);
   if (rGap) die(`${rGap}\n  机制已经装好，知识适配未完成，adapted_for 不写`, 2);
   const adGap = adapterGap(f.adapters);
@@ -1253,6 +1274,11 @@ const u = await usageWriter(BASE_DIR, 'inspect');
 if (!u.ok) bad.push(`④ 使用记录：${(u.errors ?? []).join('；')}——缺了跑 --apply 建立；坏了修好后重验，不重置成空表`);
 const kc = await knowledgeCheck();
 if (kc.status !== 'PASS') bad.push(`⑤ 目标知识不可读：${kc.problems.join('；')}`);
+const kMig = pendingKnowledgeState();
+if (kMig.conflicts.length) bad.push(`⑤ 待迁旧知识或业务清单异常：${kMig.conflicts.join('；')}`);
+if (kMig.pending.length) {
+  bad.push(`⑤ 仍有 ${kMig.pending.length} 项合法旧知识未在 devops/knowledge/manifest.yaml 登记（${kMig.pending.join('、')}）——完成登记或显式停用后重跑 --apply 与 --check`);
+}
 const ad = adaptersStatus();
 const adGap = adapterGap(ad);
 if (adGap) bad.push(`⑥ ${adGap}`);
@@ -1262,5 +1288,5 @@ if (bad.length) {
   bad.forEach(b => console.error(`  ${b}`));
   process.exit(1);
 }
-console.log(`[adapt-scan] 核对通过：base 布局与根 manifest 一致 / 宿主入口指向 base/skills / 使用记录合法 / `
+console.log(`[adapt-scan] 核对通过（仅核安装结构、知识可读、无待登记旧知识与对接就位；不含独审结论与游标签收）：base 布局与根 manifest 一致 / 宿主入口指向 base/skills / 使用记录合法 / `
   + `知识可读（${kc.files.length} 份） / 对接层 ${ad.status}（${ad.dir}）`);
