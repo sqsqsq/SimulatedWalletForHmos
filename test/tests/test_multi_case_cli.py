@@ -4483,3 +4483,218 @@ class S30ReworkFullChainTests(unittest.TestCase):
             self.assertTrue(ok["complete"], ok)
             self.assertEqual("cli_runtime_events_recovered", ok["source"])
             self.assertLess(ok["text"].index("先核权限：完整前文"), ok["text"].index("再执行业务：完整后文"))
+
+
+class S33ReworkFullChainTests(unittest.TestCase):
+    """S33（04 批第六次独立评审 R1 物理归属定向返修）：
+    校验检查点三组目录（正文/依赖/评审）的物理归属（拒绝 Windows mklink /J 目录联接或符号链接重定向到 suite 外同字节副本），
+    并分别在 measure_run.measure、run_multi_case.command_promote_checkpoint、run_case.cmd_resume_update 三处真实消费者
+    对比正常目录与单点目录联接反例。
+    """
+
+    @staticmethod
+    def _make_junction(link_path: Path, target_path: Path) -> None:
+        if os.name == "nt":
+            p = subprocess.run(["cmd", "/c", "mklink", "/J", str(link_path), str(target_path)],
+                               capture_output=True, text=True, check=False)
+            assert p.returncode == 0, f"mklink /J failed: {p.stdout} {p.stderr}"
+        else:
+            os.symlink(target_path, link_path, target_is_directory=True)
+
+    @staticmethod
+    def _remove_link(link_path: Path) -> None:
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "rmdir", str(link_path)], capture_output=True, check=False)
+        else:
+            link_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _build_complete_suite_checkpoint(root: Path, *, with_dsh_missing: bool = False) -> dict:
+        import run_case as rc
+        suite_id = "suite-s33"
+        suite_dir = root / "suites" / suite_id
+        case_id = "car-key-sharing"
+        feature = "ISSUE-206"
+        run_id = "run-g6-s33"
+        run_dir = suite_dir / "cases" / case_id / run_id
+        cp_dir = run_dir / "checkpoints"
+        tree_d = cp_dir / "initial"
+        dep_d = cp_dir / "initial.dependencies"
+        rev_d = cp_dir / "initial.review"
+        tree_d.mkdir(parents=True, exist_ok=True)
+        dep_d.mkdir(parents=True, exist_ok=True)
+        rev_d.mkdir(parents=True, exist_ok=True)
+
+        (tree_d / "AR").mkdir(parents=True, exist_ok=True)
+        (tree_d / "AR" / "story.md").write_text("# S33 CarKey Story\n", encoding="utf-8")
+        tdig = rc._tree_digest(tree_d)
+
+        (dep_d / "project").mkdir(parents=True, exist_ok=True)
+        (dep_d / "project" / "CardPack.ets").write_text("export class CardPack {}\n", encoding="utf-8")
+        dep_sha = hashlib.sha256((dep_d / "project" / "CardPack.ets").read_bytes()).hexdigest()
+        dep_manifest = {
+            "status": "complete",
+            "tree_digest": tdig,
+            "dependencies": [{"path": "project/CardPack.ets", "copy": "project/CardPack.ets", "status": "ok", "actual_sha256": dep_sha}],
+        }
+        dep_m_bytes = (json.dumps(dep_manifest, sort_keys=True) + "\n").encode("utf-8")
+        (dep_d / "manifest.json").write_bytes(dep_m_bytes)
+        dep_m_sha = hashlib.sha256(dep_m_bytes).hexdigest()
+
+        # 完整已签评审包（支持完整可回流/续跑对照，以及复现 G6 既有 DSH 欠件对照）
+        ev_text = '{"seq":1,"type":"text","timestamp":"2026-11-30T01:00:00Z","content":"ok"}\n'
+        (rev_d / "events.jsonl").write_text(ev_text, encoding="utf-8")
+        (rev_d / "live.jsonl").write_text('{"event":"run_start"}\n', encoding="utf-8")
+        (rev_d / "runlog.md").write_text("# log\n", encoding="utf-8")
+        st_rev = {
+            "case": case_id, "run_id": run_id, "run_dir": str(run_dir),
+            "status": "awaiting_reply", "awaiting_kind": "initial_checkpoint",
+            "after_initial": "update", "checkpoint_stage": "initial",
+            "lease_expires_epoch": 9999999999,
+        }
+        (rev_d / "state.json").write_text(json.dumps(st_rev), encoding="utf-8")
+        (run_dir / "state.json").write_text(json.dumps(st_rev), encoding="utf-8")
+        rev_files: dict[str, str] = {}
+        for fn in ("events.jsonl", "live.jsonl", "runlog.md", "state.json"):
+            b = (rev_d / fn).read_bytes()
+            rev_files[fn] = hashlib.sha256(b).hexdigest()
+        missing_items = ([{"kind": "native_capture_manifest_error", "path": "native-capture-error.json", "reason": "disk_full"}]
+                         if with_dsh_missing else [])
+        rev_manifest = {
+            "schema_version": 1, "case": case_id, "point": "initial", "feature": feature,
+            "tree_digest": tdig, "dependencies_manifest_sha256": dep_m_sha,
+            "files": rev_files, "missing_items": missing_items,
+        }
+        rev_m_bytes = (json.dumps(rev_manifest, sort_keys=True) + "\n").encode("utf-8")
+        (rev_d / "manifest.json").write_bytes(rev_m_bytes)
+        rev_m_sha = hashlib.sha256(rev_m_bytes).hexdigest()
+
+        suite_doc = {
+            "suite_id": suite_id,
+            "bundle_root": str(suite_dir),
+            "events": [],
+            "case_states": {
+                case_id: {
+                    "case": case_id, "feature": feature, "run_id": run_id, "out_dir": str(run_dir),
+                    "checkpoints": {
+                        "initial": {
+                            "path": str(tree_d), "digest": tdig,
+                            "dependencies": {"path": str(dep_d), "manifest_sha256": dep_m_sha},
+                            "review": {"path": str(rev_d), "manifest_sha256": rev_m_sha},
+                        }
+                    },
+                }
+            },
+        }
+        (suite_dir / "suite.json").write_text(json.dumps(suite_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {
+            "suite_id": suite_id, "suite_dir": suite_dir, "case_id": case_id, "feature": feature,
+            "run_id": run_id, "run_dir": run_dir, "cp_dir": cp_dir,
+            "tree_d": tree_d, "dep_d": dep_d, "rev_d": rev_d,
+            "digests": {"tree_digest": tdig, "dep_manifest_sha256": dep_m_sha, "rev_manifest_sha256": rev_m_sha},
+        }
+
+    def test_s33_r1_junction_redirect_rejected_across_measure_promote_and_resume_for_all_three_dirs(self) -> None:
+        import contextlib
+        import io
+        import measure_run
+        import run_case as rc
+        import run_multi_case as rmc
+
+        # 1) 复现评审 G6（自带 DSH 欠件）：正常目录 checkpoint_integrity.ok=True；改 initial.dependencies 为根外目录联接 → checkpoint_integrity.ok=False！
+        with tempfile.TemporaryDirectory(prefix="s33-g6-") as td:
+            root = Path(td)
+            g6 = self._build_complete_suite_checkpoint(root, with_dsh_missing=True)
+            m_norm = measure_run.measure(g6["rev_d"] / "events.jsonl", run_dir=g6["rev_d"])
+            self.assertTrue(m_norm["checkpoint_integrity"]["ok"], m_norm["checkpoint_integrity"])
+            self.assertFalse(m_norm["formal_scoring_allowed"], "G6 自身有 DSH 欠件，整体 formal 应为 False")
+
+            outside_dep = root / "outside-g6-deps"
+            shutil.move(str(g6["dep_d"]), str(outside_dep))
+            self._make_junction(g6["dep_d"], outside_dep)
+            try:
+                m_junc = measure_run.measure(g6["rev_d"] / "events.jsonl", run_dir=g6["rev_d"])
+                self.assertFalse(m_junc["checkpoint_integrity"]["ok"], f"根外联接必须让 checkpoint_integrity.ok=False：{m_junc['checkpoint_integrity']}")
+                self.assertTrue(any("依赖包" in e for e in m_junc["checkpoint_integrity"]["errors"]), m_junc["checkpoint_integrity"]["errors"])
+                self.assertFalse(m_junc["formal_scoring_allowed"])
+            finally:
+                self._remove_link(g6["dep_d"])
+
+        # 2) 材料齐全的完整对照：逐次仅把 正文 / 依赖 / 评审 之一换成根外目录联接，三处真实消费者全部对照正反！
+        for comp_key, comp_label, dir_key in (
+            ("tree", "固定正文快照", "tree_d"),
+            ("dependencies", "依赖包", "dep_d"),
+            ("review", "评审包", "rev_d"),
+        ):
+            with self.subTest(component=comp_key), tempfile.TemporaryDirectory(prefix=f"s33-{comp_key}-") as td:
+                root = Path(td)
+                ctx = self._build_complete_suite_checkpoint(root, with_dsh_missing=False)
+                promo_root = root / "promoted-features"
+                promo_root.mkdir()
+                ws_dir = root / "ws"
+                ws_dir.mkdir()
+
+                # (A) 正常对照：measure.checkpoint_integrity.ok=True、promote 成功、resume 成功
+                m_ok = measure_run.measure(ctx["rev_d"] / "events.jsonl", run_dir=ctx["rev_d"])
+                self.assertTrue(m_ok["checkpoint_integrity"]["ok"], m_ok["checkpoint_integrity"])
+                self.assertTrue(m_ok["formal_scoring_allowed"], m_ok)
+
+                # 先测试联接反例（不污染 promo_root 与 RESUME_FILE）
+                target_d: Path = ctx[dir_key]
+                outside = root / f"outside-{comp_key}"
+                shutil.move(str(target_d), str(outside))
+                self._make_junction(target_d, outside)
+                try:
+                    # 消费者 1：measure_run.measure（对 review 联接直接以原注册路径调用 measure）
+                    m_bad = measure_run.measure(ctx["rev_d"] / "events.jsonl", run_dir=ctx["rev_d"])
+                    self.assertFalse(m_bad["checkpoint_integrity"]["ok"], (comp_key, m_bad["checkpoint_integrity"]))
+                    self.assertTrue(any(comp_label in e for e in m_bad["checkpoint_integrity"]["errors"]),
+                                    (comp_key, m_bad["checkpoint_integrity"]["errors"]))
+                    self.assertFalse(m_bad["formal_scoring_allowed"])
+
+                    # 消费者 2：run_multi_case.command_promote_checkpoint 拒绝，目标树零写入、suite 无 promotions
+                    suite_before = (ctx["suite_dir"] / "suite.json").read_text(encoding="utf-8")
+                    with mock.patch.object(rmc, "OUT_ROOT", root / "suites"), \
+                            mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
+                            mock.patch.object(rmc, "FEATURES_ROOT", promo_root), \
+                            mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r):
+                        with self.assertRaises(SystemExit) as cm_p:
+                            rmc.command_promote_checkpoint(ctx["suite_id"], ctx["case_id"], "initial")
+                        self.assertIn(comp_label, str(cm_p.exception))
+                    self.assertEqual([], list(promo_root.iterdir()), "联接拒绝回流后目标树必须零写入")
+                    self.assertEqual(suite_before, (ctx["suite_dir"] / "suite.json").read_text(encoding="utf-8"))
+
+                    # 消费者 3：run_case.cmd_resume_update 拒绝，RESUME_FILE 零写入
+                    buf = io.StringIO()
+                    with mock.patch.object(rc, "_load_case", return_value=({"feature": ctx["feature"], "update_request": "/story update"}, ctx["run_dir"], ctx["feature"])), \
+                            mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
+                            mock.patch.object(rc, "deliver_update_inputs", return_value=[]), \
+                            contextlib.redirect_stdout(buf):
+                        rc_res = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206")
+                    self.assertEqual(1, rc_res, buf.getvalue())
+                    self.assertIn(comp_label, buf.getvalue())
+                    self.assertFalse((ctx["run_dir"] / rc.RESUME_FILE).exists(), "联接拒绝续跑后不得写入恢复队列")
+                finally:
+                    self._remove_link(target_d)
+                    shutil.move(str(outside), str(target_d))
+
+                # (B) 恢复普通物理目录后：promote 与 resume 均通过！
+                with mock.patch.object(rmc, "OUT_ROOT", root / "suites"), \
+                        mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
+                        mock.patch.object(rmc, "FEATURES_ROOT", promo_root), \
+                        mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r):
+                    pb = io.StringIO()
+                    with contextlib.redirect_stdout(pb):
+                        pr_rc = rmc.command_promote_checkpoint(ctx["suite_id"], ctx["case_id"], "initial")
+                    self.assertEqual(0, pr_rc, pb.getvalue())
+                self.assertTrue((promo_root / ctx["feature"] / "AR" / "story.md").is_file())
+
+                buf_ok = io.StringIO()
+                with mock.patch.object(rc, "_load_case", return_value=({"feature": ctx["feature"], "update_request": "/story update"}, ctx["run_dir"], ctx["feature"])), \
+                        mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
+                        mock.patch.object(rc, "deliver_update_inputs", return_value=[]), \
+                        contextlib.redirect_stdout(buf_ok):
+                    res_ok = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206")
+                self.assertEqual(0, res_ok, buf_ok.getvalue())
+                self.assertTrue((ctx["run_dir"] / rc.RESUME_FILE).is_file())
+

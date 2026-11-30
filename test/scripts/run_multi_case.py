@@ -4147,9 +4147,10 @@ def command_promote_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     deps = fixed.get("dependencies") or {}
     if is_archive_name(str(record["feature"])):
         raise SystemExit(f"[multi] {case_id} 的需求编号与归档目录 doc/features/archive 同名，拒绝回流")
-    # 蓝图与需求同根：需求目录的快照里已经带着它
+    # 蓝图与需求同根：需求目录的快照里已经带着它（始终从已核物理归属的锚定检查点目录回流）
+    anchored_source = anchored_run_dir / "checkpoints" / point
     result: dict[str, Any] = {"case": case_id, "point": point,
-                              **_promote_tree(source, FEATURES_ROOT / promoted_feature_name(str(record["feature"]), point)),
+                              **_promote_tree(anchored_source, FEATURES_ROOT / promoted_feature_name(str(record["feature"]), point)),
                               "dependencies": deps}
     record.setdefault("promotions", {})[point] = {**result, "at": now()}
     append_event(suite, "case_checkpoint_promoted", case=case_id, point=point,

@@ -3215,6 +3215,78 @@ def _discover_suite_record_for_checkpoints(checkpoints_dir: Path) -> tuple[dict 
         return None, f"suite.json 读取或解析失败：{exc}", True
 
 
+def _is_reparse_link(p: Path) -> bool:
+    """判定路径本身是否为符号链接或 Windows 目录联接（junction/reparse point）。"""
+    try:
+        if p.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(str(p)):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _verify_chain_no_reparse(anchor: Path, leaf: Path, label: str) -> str | None:
+    """从可信锚点逐级核到目标路径：禁止任意一级为符号链接或 Windows 目录联接，且物理真路径须落在锚点内。"""
+    try:
+        anchor_abs = Path(os.path.abspath(str(anchor)))
+        leaf_abs = Path(os.path.abspath(str(leaf)))
+        rel = leaf_abs.relative_to(anchor_abs)
+    except ValueError:
+        return f"{label}（{leaf}）不在可信运行锚点（{anchor}）内"
+    if _is_reparse_link(anchor_abs):
+        return f"{label}的可信锚点本身为目录联接或符号链接（{anchor_abs}），物理归属不可信"
+    cur = anchor_abs
+    for part in rel.parts:
+        cur = cur / part
+        if _is_reparse_link(cur):
+            return f"{label}存在目录联接或符号链接重定向（{cur}），物理归属不可信"
+    try:
+        if not leaf_abs.resolve().is_relative_to(anchor_abs.resolve()):
+            return f"{label}物理真路径（{leaf_abs.resolve()}）越出可信锚点（{anchor_abs.resolve()}）"
+    except OSError as exc:
+        return f"{label}物理路径不可解析：{exc}"
+    return None
+
+
+def _verify_dir_physical_ownership(target_dir: Path, anchor_dir: Path, label: str) -> list[str]:
+    """校验检查点子目录及其全部内部目录/文件均物理归属在 anchor_dir 内，拒绝任何目录联接或符号链接重定向。"""
+    chain_err = _verify_chain_no_reparse(anchor_dir, target_dir, label)
+    if chain_err:
+        return [chain_err]
+    if not target_dir.is_dir():
+        return []
+    errs: list[str] = []
+    try:
+        real_target = Path(str(target_dir.resolve()).removeprefix("\\\\?\\"))
+    except OSError as exc:
+        return [f"{label}物理路径不可解析：{exc}"]
+    for dirpath, dirnames, filenames in os.walk(str(_long(target_dir)), followlinks=False):
+        dp = Path(dirpath)
+        keep_dirs: list[str] = []
+        for dn in dirnames:
+            sub = dp / dn
+            if _is_reparse_link(sub):
+                errs.append(f"{label}内部存在目录联接或符号链接：{sub.relative_to(_long(target_dir)).as_posix()}")
+            else:
+                keep_dirs.append(dn)
+        dirnames[:] = keep_dirs
+        for fn in filenames:
+            fp = dp / fn
+            if _is_reparse_link(fp):
+                errs.append(f"{label}内部文件为符号链接或重定向：{fp.relative_to(_long(target_dir)).as_posix()}")
+                continue
+            try:
+                fp_real = Path(str(fp.resolve()).removeprefix("\\\\?\\"))
+                if not fp_real.is_relative_to(real_target):
+                    errs.append(f"{label}内部文件物理真路径越出目录：{fp.relative_to(_long(target_dir)).as_posix()}")
+            except OSError as exc:
+                errs.append(f"{label}内部文件不可解析（{fn}）：{exc}")
+    return errs
+
+
 def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
                              suite_record: dict | None = None,
                              require_suite_registration: bool = False,
@@ -3261,6 +3333,20 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
     if (require_suite_registration or in_suite_layout) and not isinstance(fixed, dict):
         errors.append(f"suite 登记中缺少 {point} 检查点记录")
 
+    # 0) 物理归属校验：禁止 suite→cases→case→run→checkpoints 及其下正文/依赖/评审目录通过 Windows 目录联接或符号链接重定向到外部！
+    run_anchor = case_dir.parent.parent if in_suite_layout else run_dir
+    cp_chain_err = _verify_chain_no_reparse(run_anchor, checkpoints_dir, "检查点根目录")
+    if cp_chain_err:
+        errors.append(cp_chain_err)
+
+    def _same_anchored_path(reg_p: str, expected_p: Path) -> bool:
+        try:
+            a_norm = os.path.normcase(os.path.abspath(reg_p))
+            e_norm = os.path.normcase(os.path.abspath(str(expected_p)))
+            return a_norm == e_norm and Path(reg_p).resolve() == expected_p.resolve()
+        except OSError:
+            return False
+
     expected_tree = checkpoints_dir / point
     expected_dep = checkpoints_dir / f"{point}.dependencies"
     expected_rev = checkpoints_dir / f"{point}.review"
@@ -3268,37 +3354,36 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
         if in_suite_layout or require_suite_registration:
             if not fixed.get("path"):
                 errors.append(f"suite 登记的 {point} 快照缺少必需字段 path")
-            else:
-                try:
-                    if Path(str(fixed["path"])).resolve() != expected_tree.resolve():
-                        errors.append(f"suite 登记的 {point} 快照路径（{fixed['path']}）与当前检查点路径（{expected_tree}）不一致")
-                except OSError:
-                    errors.append(f"suite 登记的 {point} 快照路径不可解析：{fixed['path']}")
+            elif not _same_anchored_path(str(fixed["path"]), expected_tree):
+                errors.append(f"suite 登记的 {point} 快照路径（{fixed['path']}）与当前检查点路径（{expected_tree}）不一致")
         dep_reg_path = str((fixed.get("dependencies") or {}).get("path") or "").strip()
         if dep_reg_path:
-            try:
-                if Path(dep_reg_path).resolve() != expected_dep.resolve():
-                    errors.append(f"suite 登记的 {point} 依赖包路径（{dep_reg_path}）与当前检查点依赖路径（{expected_dep}）不一致")
-            except OSError:
-                errors.append(f"suite 登记的 {point} 依赖包路径不可解析：{dep_reg_path}")
+            if not _same_anchored_path(dep_reg_path, expected_dep):
+                errors.append(f"suite 登记的 {point} 依赖包路径（{dep_reg_path}）与当前检查点依赖路径（{expected_dep}）不一致")
         elif (in_suite_layout or require_suite_registration) and isinstance(fixed.get("dependencies"), dict):
             errors.append(f"suite 登记的 {point} 依赖包缺少必需字段 path")
         rev_reg_path = str((fixed.get("review") or {}).get("path") or "").strip()
         if rev_reg_path:
-            try:
-                if Path(rev_reg_path).resolve() != expected_rev.resolve():
-                    errors.append(f"suite 登记的 {point} 评审包路径（{rev_reg_path}）与当前检查点评审路径（{expected_rev}）不一致")
-            except OSError:
-                errors.append(f"suite 登记的 {point} 评审包路径不可解析：{rev_reg_path}")
+            if not _same_anchored_path(rev_reg_path, expected_rev):
+                errors.append(f"suite 登记的 {point} 评审包路径（{rev_reg_path}）与当前检查点评审路径（{expected_rev}）不一致")
         elif (in_suite_layout or require_suite_registration) and isinstance(fixed.get("review"), dict):
             errors.append(f"suite 登记的 {point} 评审包缺少必需字段 path")
-    # 始终从已锚定的检查点目录读取三组原件，绝不跟随 suite 登记中指向根外副本的路径
+    # 始终从已锚定的检查点目录读取三组原件，先逐组校验物理归属（拒绝目录联接/符号链接），不通过绝不读取
     tree_dir = expected_tree
     dep_dir = expected_dep
     rev_dir = expected_rev
 
+    tree_phys_errs = _verify_dir_physical_ownership(tree_dir, checkpoints_dir, f"检查点 {point} 固定正文快照目录")
+    dep_phys_errs = _verify_dir_physical_ownership(dep_dir, checkpoints_dir, f"检查点 {point} 依赖包目录")
+    rev_phys_errs = _verify_dir_physical_ownership(rev_dir, checkpoints_dir, f"检查点 {point} 评审包目录")
+    errors.extend(tree_phys_errs)
+    errors.extend(dep_phys_errs)
+    errors.extend(rev_phys_errs)
+
     actual_tree_digest = ""
-    if not tree_dir.is_dir():
+    if tree_phys_errs:
+        pass
+    elif not tree_dir.is_dir():
         errors.append(f"缺少固定正文快照目录：{tree_dir}")
     else:
         actual_tree_digest = _tree_digest(tree_dir)
@@ -3325,11 +3410,13 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
                     if want_match and promo_sha != want_match:
                         errors.append(f"固定正文树摘要与已回流记录不一致（回流 {promo_sha[:12]}，当前 {want_match[:12]}）")
 
-    # 2) 核对 dependencies/manifest.json 与清单内每一份依赖副本（缺失或损坏绝不按空对象跳过）
+    # 2) 核对 dependencies/manifest.json 与清单内每一份依赖副本（缺失或损坏绝不按空对象跳过；物理归属不通过绝不读取）
     dep_manifest_path = dep_dir / "manifest.json"
     dep_manifest_sha = ""
     dep_manifest: dict | None = None
-    if not dep_manifest_path.is_file():
+    if dep_phys_errs:
+        pass
+    elif not dep_manifest_path.is_file():
         errors.append(f"缺少依赖清单：{dep_manifest_path}")
     else:
         try:
@@ -3390,10 +3477,12 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
         elif dep_manifest_sha and dep_manifest_sha != reg_dep_sha:
             errors.append(f"依赖清单摘要与 suite 登记不一致（登记 {reg_dep_sha[:12]}，当前 {dep_manifest_sha[:12]}）")
 
-    # 3) 核对 review/manifest.json、全部已签文件、无未登记文件及与正文/依赖摘要的绑定
+    # 3) 核对 review/manifest.json、全部已签文件、无未登记文件及与正文/依赖摘要的绑定（物理归属不通过绝不读取）
     rev_manifest_sha = ""
     rev_manifest: dict | None = None
-    if not rev_dir.is_dir():
+    if rev_phys_errs:
+        pass
+    elif not rev_dir.is_dir():
         errors.append(f"缺少检查点评审包目录：{rev_dir}")
     else:
         ok_rev, rev_manifest, rev_why = _verify_signed_review_dir(rev_dir)
