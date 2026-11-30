@@ -322,42 +322,47 @@ def _review_new_since(records: list[tuple[str, dict]], review_inputs: list[dict]
     return [e for e in review_inputs if _review_identity(e) not in seen]
 
 
+_SHA64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _norm_sha64(value) -> str:
+    s = str(value or "").replace("sha256:", "").strip().lower()
+    return s if _SHA64.match(s) else ""
+
+
 def _resolve_base(feature_root: Path, contract: dict, item: str, want_sha: str, want_path: str, src_note: str) -> tuple[Path, str, str] | None:
-    """只凭已核交付谱系（历史发布副本/固定发布副本/远端或发布备份）解析同系统交付项的共同底稿 B；当前稿 L、未登记副本与跨项一律拒绝。"""
-    if not want_sha and not want_path:
+    """只凭已核交付谱系（历史/固定发布副本、已证远端恢复备份）解析同系统交付项的共同底稿 B；盘上字节必须与登记摘要一致，拒绝 L 与未登记副本。"""
+    raw_sha, norm_want = str(want_sha or "").replace("sha256:", "").strip().lower(), want_path.replace("\\", "/").strip("/")
+    if (not raw_sha and not norm_want) or (raw_sha and not _SHA64.match(raw_sha)):
         return None
-    norm_want = want_path.replace("\\", "/").strip("/")
     if norm_want and (norm_want in PUBLISHED_LOCAL.values() or Path(*norm_want.split("/")).is_absolute() or ".." in Path(*norm_want.split("/")).parts):
         return None
     archived, restored = contract.get("archived") or {}, contract.get("restored") or {}
-    owned: list[tuple[Path, str, str | None]] = [
-        (feature_root / Path(*str(info["path"]).split("/")), f"历史发布版本副本（{n}，{h.get('at', '')}）", info.get("sha256"))
+    owned: list[tuple[Path, str, str, str]] = [
+        (feature_root / Path(*str(info["path"]).split("/")), f"历史发布版本副本（{n}，{h.get('at', '')}）", sha, "")
         for h in reversed(archived.get("history") or []) for n, info in (h.get("items") or {}).items()
-        if (not item or n == item) and isinstance(info, dict) and info.get("path")
-    ]
-    owned += [
-        (feature_root / Path(*str(info["path"]).split("/")), f"归档固定副本（{info['path']}，发布于 {archived.get('at', '')}）", info.get("sha256"))
+        if (not item or n == item) and isinstance(info, dict) and info.get("path") and (sha := _norm_sha64(info.get("sha256")))
+    ] + [
+        (feature_root / Path(*str(info["path"]).split("/")), f"归档固定副本（{info['path']}，发布于 {archived.get('at', '')}）", sha, "")
         for n, info in (archived.get("fixed_copies") or {}).items()
-        if (not item or n == item) and isinstance(info, dict) and info.get("path")
+        if (not item or n == item) and isinstance(info, dict) and info.get("path") and (sha := _norm_sha64(info.get("sha256")))
     ]
     if item == "AR-design.md":
-        owned += [(feature_root / Path(*str(p).split("/")), f"远端备份（{p}）", None) for p in (archived.get("body_backup"), restored.get("backup")) if p]
-    if item in PUBLISHED_LOCAL:
-        fb = feature_root / ".backups" / "published" / ("story.md" if item == "AR-design.md" else "design-review.md")
-        owned.append((fb, f"发布备份（{fb.relative_to(feature_root).as_posix()}）", None))
-    cands: list[tuple[Path, str]] = []
-    for p, w, info_sha in owned:
-        if not p.is_relative_to(feature_root):
+        for p, full, short in ((archived.get("body_backup"), archived.get("body_backup_sha256"), archived.get("external_digest") if archived.get("restored_at") else ""),
+                               (restored.get("backup"), restored.get("backup_sha256"), restored.get("external_digest"))):
+            if p and (_norm_sha64(full) or short):
+                owned.append((feature_root / Path(*str(p).split("/")), f"远端备份（{p}）", _norm_sha64(full), str(short or "")))
+    for p, w, reg_sha, reg_short in owned:
+        if not p.is_relative_to(feature_root) or not p.is_file():
             continue
         rel = p.relative_to(feature_root).as_posix()
-        if rel in PUBLISHED_LOCAL.values():
+        if rel in PUBLISHED_LOCAL.values() or (norm_want and rel != norm_want):
             continue
-        if norm_want and rel != norm_want:
+        s = file_sha256(p)
+        if not s or (reg_sha and s != reg_sha) or (not reg_sha and s[:12] != reg_short) or (raw_sha and s != raw_sha):
             continue
-        if want_sha and info_sha and str(info_sha).replace("sha256:", "") != want_sha:
-            continue
-        cands.append((p, w))
-    return next(((c, s, src_note or w) for c, w in cands if c.is_file() and (s := file_sha256(c)) and (not want_sha or s == want_sha)), None)
+        return p, s, src_note or w
+    return None
 
 
 def _snapshot_comparison_bases(feature_root: Path, contract: dict, entries: list[dict], dest: Path) -> list[dict]:
@@ -382,7 +387,7 @@ def _snapshot_comparison_bases(feature_root: Path, contract: dict, entries: list
 
 
 def _refresh_unresolved_bases(feature_root: Path, contract: dict, root: Path, rec: dict) -> None:
-    """prepare 重入时用开轮后人答补证共同底稿 B：仅从 reply/note 取证据（不取 question），要求明确指认具体 H，同轮冲突保留 unresolved，已固定 B 不可改写并单报冲突。"""
+    """prepare 重入时用开轮后人答补证共同底稿 B：仅从 reply/note 取证据（排除所指 H 路径），同轮冲突保留 unresolved，已固定 B 不可改写并单报冲突。"""
     bases, answers = rec.get("comparison_bases") or [], [*(rec.get("answers") or []), *([inputs_answer(contract)] if inputs_answer(contract) else [])]
     if not answers or not bases:
         return
@@ -401,19 +406,23 @@ def _refresh_unresolved_bases(feature_root: Path, contract: dict, root: Path, re
             if not a_inp and a_item and (a_item != item or (item_counts.get(item, 0) > 1 and (not inp or inp not in f"{qtxt} {rtxt}"))):
                 continue
             if not a_inp and not a_item:
-                scope = f"{qtxt} {rtxt}" if len(bases) == 1 else rtxt
-                self_hit = (bool(inp) and inp in scope) or (bool(item) and item_counts.get(item, 0) == 1 and item in scope)
+                in_reply = (bool(inp) and inp in rtxt) or (bool(item) and item_counts.get(item, 0) == 1 and item in rtxt)
+                scope = rtxt if (in_reply or len(bases) > 1) else f"{qtxt} {rtxt}"
+                self_hit = in_reply or (bool(inp) and inp in scope) or (bool(item) and item_counts.get(item, 0) == 1 and item in scope)
                 if not self_hit or any(o in scope for o in other_inps) or any(o in scope for o in other_items):
                     continue
-            m_sha, m_path = re.search(r"(?:sha256:)?([0-9a-fA-F]{64})", rtxt), re.search(r"((?:\.backups|AR|inbox)/[^\s,，。;；)）\"']+\.md)", rtxt)
-            w_sha = str(a.get("base_sha256") or (m_sha.group(1).lower() if m_sha else "")).replace("sha256:", "").strip()
-            w_path = str(a.get("base_path") or (m_path.group(1) if m_path else "")).strip()
-            if not w_sha and not w_path:
-                continue
-            raw_claims.add((w_sha, w_path))
-            hit = _resolve_base(feature_root, contract, item, w_sha, w_path, f"开轮后人答补证（{a.get('ask_id') or 'update'}/{a.get('item_id') or 'reply'}）")
-            if hit:
-                hits.append(hit)
+            shas = ([str(a["base_sha256"]).replace("sha256:", "").strip().lower()] if a.get("base_sha256") else []) + [
+                m.lower() for m in re.findall(r"(?:sha256:)?([0-9a-fA-F]{64})", rtxt)]
+            paths = ([str(a["base_path"]).replace("\\", "/").strip("/")] if a.get("base_path") else []) + [
+                p.replace("\\", "/").strip("/") for p in re.findall(r"((?:\.backups|AR|inbox)/[^\s,，。;；)）\"'`]+\.md)", rtxt)
+                if p.replace("\\", "/").strip("/") != inp]
+            claims = ([(shas[0], paths[0])] if len(shas) == 1 and len(paths) == 1
+                      else [(s, "") for s in dict.fromkeys(shas)] + [("", p) for p in dict.fromkeys(paths)])
+            src = f"开轮后人答补证（{a.get('ask_id') or 'update'}/{a.get('item_id') or 'reply'}）"
+            for w_sha, w_path in claims:
+                raw_claims.add((w_sha, w_path))
+                if (hit := _resolve_base(feature_root, contract, item, w_sha, w_path, src)):
+                    hits.append(hit)
         if b.get("status") == "resolved":
             extra = sorted({h[1][:12] for h in hits if h[1] != b.get("base_sha256")})
             if extra and b.get("conflict_note") != (note := f"同轮另收到冲突底稿补证（{', '.join(extra)}），已保留原固定 B（{str(b.get('base_sha256') or '')[:12]}）未改写"):
@@ -1615,30 +1624,27 @@ def _current_review(feature_root: Path, project_root: Path, previous_valid: bool
 
 
 def _before_evidence(feature_root: Path, rec: dict, entry: dict) -> bool:
-    """以本轮 before/ 的原件与固定批次回执核同一系统件、完整摘要、回执字节摘要与回稿凭据（与 review-object.mjs 同口径）。"""
-    mirror = str((rec.get("mirror") or {}).get("path") or "")
-    path, sha = str(entry.get("path") or ""), str(entry.get("sha256") or "")
-    if not mirror or not path or not sha:
+    """以本轮 before/ 的原件与固定批次回执核同一系统件、完整 64 位摘要、回执字节摘要与回稿凭据（与 review-object.mjs 同口径）。"""
+    mirror, path, sha = str((rec.get("mirror") or {}).get("path") or ""), str(entry.get("path") or ""), _norm_sha64(entry.get("sha256"))
+    r_want = _norm_sha64(entry.get("receipt_sha256"))
+    if not mirror or not path or not sha or not r_want:
         return False
     before = feature_root / Path(*mirror.split("/"))
-    if not before.is_dir() or file_sha256(before / Path(*path.split("/"))) != sha:
-        return False
     r_rel = str(entry.get("receipt") or f"{entry.get('batch') or Path(*path.split('/')).parent.as_posix()}/.receipt.json")
-    r_want = str(entry.get("receipt_sha256") or "").replace("sha256:", "").strip()
     receipt = before / Path(*r_rel.split("/"))
-    if not receipt.is_file() or not r_want or file_sha256(receipt) != r_want:
+    if not before.is_dir() or file_sha256(before / Path(*path.split("/"))) != sha or file_sha256(receipt) != r_want:
         return False
     try:
         doc = json.loads(receipt.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:
-        raise FlowError(f"{receipt.relative_to(feature_root).as_posix()} 读不出来（{exc}）："
-                        "本轮 before 里的批次回执读不出，就核不了这一件是否被本轮承接；先修好这一轮的原件与回执，"
-                        "或按真实发布/恢复基线重新发布") from exc
+    except (OSError, ValueError):
+        return False
+    if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
+        return False
     want_cred = str(entry.get("review_credential") or "").strip() or None
     pick = lambda d: next((str(d.get(k)).strip() for k in ("review_credential", "return_id", "revision_id", "version_id") if str(d.get(k) or "").strip()), None)
-    return any(isinstance(i, dict) and str(i.get("saved") or "") == path and str(i.get("sha256") or "").replace("sha256:", "") == sha
+    return any(isinstance(i, dict) and str(i.get("saved") or "") == path and _norm_sha64(i.get("sha256")) == sha
                and str(i.get("name") or "") == str(entry.get("system_item") or "") and pick(i) == want_cred
-               for i in doc.get("items") or [])
+               for i in doc["items"])
 
 
 def _before_evidence_problem(feature_root: Path, rec: dict, entry: dict) -> str | None:
@@ -1796,7 +1802,8 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
          and (r.get("registered_material_key") or r.get("reused_material_key"))), "")
     if (result == "documents" and (feature_root / Path(*STORY)).is_file() and contract.get("status") == "story_written"
             and not touched and not rec.get("registered_material_key") and not pending_carries and not rec.get("review_new_count")
-            and comp.get("complete") is True and not any(comp.get(k) for k in ("added", "modified", "removed"))
+            and not rec.get("answers") and comp.get("complete") is True
+            and not any(comp.get(k) for k in ("added", "modified", "removed"))
             and not mats.get("imported") and not mats.get("changed") and not rec.get("unreadable")
             and (prev_key or (feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() or rec.get("review_inputs"))):
         if not prev_key:
@@ -1806,6 +1813,13 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
             raise FlowError(f"无变化复用的前轮审查预检未通过（{preview.get('result')}：{preview.get('detail', '')}，"
                             "或材料键与前次登记键不一致），不能沿用原登记：按当前依据重新 `story-build review --action prepare` 并运行 `story_flow.py story` 登记后再收口")
         no_change_reused, reused_key = True, prev_key
+    elif (result == "documents" and (feature_root / Path(*STORY)).is_file() and contract.get("status") == "story_written"
+          and not pending_carries and ((feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() or contract.get("review_material_key"))):
+        cur_rev = _current_review(feature_root, project_root)
+        reg_key = str(rec.get("registered_material_key") or contract.get("review_material_key") or "")
+        if str(cur_rev.get("result") or "") not in ("pass", "warn", "unreviewed") or (reg_key and str(cur_rev.get("material_key") or "") != reg_key):
+            raise FlowError(f"当前独立审查不可消费（{cur_rev.get('result')}：{cur_rev.get('detail', '')}），不能收口："
+                            "按当前依据重新 `story-build review --action prepare` 复核并运行 `story_flow.py story` 登记后再收口")
 
     record_owned_after(feature_root)
     rec = dict(_records(feature_root))[rid]

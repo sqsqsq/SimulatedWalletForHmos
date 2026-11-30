@@ -59,7 +59,8 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
   const out = { rid: null, before: null, notes: null, files: [], inputs: [], bases: [], problems: [] };
   const readRec = id => (id && /^[\w.-]+$/.test(String(id)) ? readJsonOrNull(path.join(src, 'updates', String(id), 'record.json')) : null);
   const materialRoundChanged = rec => Boolean(
-    rec && ((rec.materials?.imported?.length || 0) > 0 || (rec.materials?.changed?.length || 0) > 0
+    rec && ((rec.materials?.imported?.length || 0) > 0 || Boolean(rec.materials?.changed)
+      || (Array.isArray(rec.answers) && rec.answers.length > 0)
       || ['added', 'modified', 'removed'].some(k => (rec.comparison?.[k]?.length || 0) > 0)
       || Number(rec.review_new_count || 0) > 0),
   );
@@ -110,13 +111,17 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
     out.problems.push(`${mirror} 不在——这一轮缺比较基准，不是没有 update；${recover}`);
     return out;
   }
-  // 一件固定原件：before/ 里的字节必须仍是 record 记的那一份；不在或不同都给出位置、轮次与恢复来源
+  // 一件固定原件：before/ 里的字节必须仍是 record 记的那一份（完整 64 位 SHA-256 精确相等，不接受截短前缀）
+  const normSha64 = v => { const s = String(v ?? '').replace(/^sha256:/, '').trim().toLowerCase(); return /^[0-9a-f]{64}$/.test(s) ? s : ''; };
   const keepsFixed = (path0, want, what) => {
+    const w = normSha64(want);
     const got = digestOf(at(path0));
-    if (got !== null && want && got.startsWith(want)) return true;
+    if (got !== null && w && got === w) return true;
     out.problems.push(got === null
-      ? `${path0} 不在：update ${rid} 固定的${what}缺失（记录摘要 ${want.slice(0, 12)}）；${recover}`
-      : `${path0} 的字节与 update ${rid} 记录的${what}不同（记录 ${want.slice(0, 12)}，现在 ${got.slice(0, 12)}）：本轮动手前的这一版被改过，新稿改掉了什么核不了；${recover}`);
+      ? `${path0} 不在：update ${rid} 固定的${what}缺失（记录摘要 ${String(want ?? '').slice(0, 12) || '缺失'}）；${recover}`
+      : !w
+        ? `${path0} 的记录摘要不是完整 64 位 SHA-256（${String(want ?? '').trim() || '空'}）：update ${rid} 的${what}身份不可核验；${recover}`
+        : `${path0} 的字节与 update ${rid} 记录的${what}不同（记录 ${w.slice(0, 12)}，现在 ${got.slice(0, 12)}）：本轮动手前的这一版被改过，新稿改掉了什么核不了；${recover}`);
     return false;
   };
   // 开轮时固定的清单来自 record，不按目录里还剩什么算；快照生成时合法改写的流程契约不在其中
@@ -127,10 +132,13 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
   } else {
     for (const rel of Object.keys(fixed).sort()) {
       const path0 = `${mirror}/${rel}`;
-      if (keepsFixed(path0, String(fixed[rel] ?? '').replace(/^sha256:/, ''), '开轮时的这一件原件')) out.files.push(path0);
+      if (keepsFixed(path0, fixed[rel], '开轮时的这一件原件')) out.files.push(path0);
     }
   }
-  // 评审输入原件：record 里记了摘要的逐件核字节；系统件同时核固定批次回执存在、摘要一致且条目吻合
+  // 评审输入原件：record 里记了摘要的逐件核字节；系统件同时核固定批次回执存在、完整 64 位摘要一致且条目全字段吻合（与 update.py 同口径）
+  const pickCred = d => (d && typeof d === 'object'
+    ? ['review_credential', 'return_id', 'revision_id', 'version_id'].map(k => String(d[k] ?? '').trim()).find(Boolean) || null
+    : null);
   out.inputs = (Array.isArray(rec.review_inputs) ? rec.review_inputs : []).filter(entry => entry && entry.path)
     .map(entry => ({ path: String(entry.path), sha256: entry.sha256 ? String(entry.sha256) : null,
       system_item: entry.system_item ? String(entry.system_item) : null,
@@ -139,21 +147,21 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
       receipt_sha256: entry.receipt_sha256 ? String(entry.receipt_sha256) : null,
       review_credential: entry.review_credential ? String(entry.review_credential) : null }));
   for (const entry of out.inputs) {
-    const want = String(entry.sha256 ?? '').replace(/^sha256:/, '');
-    if (want) keepsFixed(`${mirror}/${entry.path}`, want, '评审输入原件');
+    const want = normSha64(entry.sha256);
+    if (entry.sha256 || entry.system_item) keepsFixed(`${mirror}/${entry.path}`, entry.sha256, '评审输入原件');
     if (entry.system_item) {
       const rRel = entry.receipt || `${entry.batch || path.posix.dirname(entry.path)}/.receipt.json`;
-      const rPath = `${mirror}/${rRel}`, rWant = String(entry.receipt_sha256 ?? '').replace(/^sha256:/, '').trim();
-      if (!rWant) {
+      const rPath = `${mirror}/${rRel}`;
+      if (!String(entry.receipt_sha256 ?? '').trim()) {
         out.problems.push(`${rPath} 缺少固定批次回执摘要（receipt_sha256）：update ${rid} 系统项 ${entry.system_item} 无法核验回执身份；${recover}`);
-      } else if (keepsFixed(rPath, rWant, '批次回执')) {
+      } else if (keepsFixed(rPath, entry.receipt_sha256, '批次回执')) {
         const rDoc = readJsonOrNull(at(rPath));
-        const mate = Array.isArray(rDoc?.items) ? rDoc.items.find(i => i && String(i.name ?? '') === entry.system_item) : null;
-        const mSha = String(mate?.sha256 ?? '').replace(/^sha256:/, '');
-        const mCred = ['review_credential', 'return_id', 'revision_id', 'version_id'].map(k => String(mate?.[k] ?? '').trim()).find(Boolean) || null;
-        if (!mate || (want && mSha !== want) || String(mate.saved ?? '') !== entry.path
-          || (mCred || null) !== (entry.review_credential || null)) {
-          out.problems.push(`${rPath} 的批次回执内容与 update ${rid} 记录的系统项 ${entry.system_item} 不一致或已被替换；${recover}`);
+        const wantCred = String(entry.review_credential ?? '').trim() || null;
+        const ok = Boolean(want && rDoc && typeof rDoc === 'object' && !Array.isArray(rDoc) && Array.isArray(rDoc.items)
+          && rDoc.items.some(i => i && typeof i === 'object' && String(i.name ?? '') === entry.system_item
+            && String(i.saved ?? '') === entry.path && normSha64(i.sha256) === want && pickCred(i) === wantCred));
+        if (!ok) {
+          out.problems.push(`${rPath} 的批次回执结构异常或与 update ${rid} 记录的系统项 ${entry.system_item} 不一致；${recover}`);
         }
       }
     }

@@ -333,19 +333,34 @@ def update_open_step(feature_root: Path, contract: dict,
             + closed_tail(feature_root, contract, manifest))
 
 
+def _story_build_json(feature_root: Path, *args: str, allow_rc1: bool = False) -> dict | None:
+    node = shutil.which("node")
+    if node is None:
+        raise FlowError(f"找不到 node：跑 story-build {args[0]} 需要 node")
+    proc = subprocess.run([node, str(CORE_DIR / "story-build.mjs"), *args, "--feature", feature_root.name,
+                           "--project-root", str(native.project_root_of(feature_root))],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    out = None
+    try:
+        out = json.loads(proc.stdout)
+    except ValueError:
+        rows = [line for line in (proc.stdout or "").splitlines() if line.startswith("{")]
+        try:
+            out = json.loads(rows[-1]) if rows else None
+        except ValueError:
+            out = None
+    if proc.returncode not in ((0, 1) if allow_rc1 else (0,)) or not isinstance(out, dict):
+        if allow_rc1:
+            return None
+        raise FlowError(f"story-build {args[0]} 读不出来：" + (proc.stderr or proc.stdout or "").strip()[:600])
+    return out
+
+
 def basis_drift(feature_root: Path, contract: dict) -> list[str]:
     """登记之后蓝图或激活知识换了没有：按 `story-build basis` 给出的这一刻的依据比。读不出来照实报。"""
     if contract.get("status") != "story_written":
         return []
-    root = native.project_root_of(feature_root)
-    node = shutil.which("node")
-    if node is None:
-        raise FlowError("找不到 node：核成文依据要跑 story-build basis")
-    proc = subprocess.run([node, str(CORE_DIR / "story-build.mjs"), "basis", "--feature", feature_root.name,
-                           "--project-root", str(root)], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if proc.returncode != 0:
-        raise FlowError("成文依据读不出来：" + (proc.stderr or proc.stdout or "").strip()[:600])
-    now = json.loads(proc.stdout)
+    now = _story_build_json(feature_root, "basis")
     was = (contract.get("story_basis") or {})
     ref, cur = was.get("blueprint_ref") or {}, now.get("blueprint_ref") or {}
     out = []
@@ -358,10 +373,8 @@ def basis_drift(feature_root: Path, contract: dict) -> list[str]:
     return out
 
 
-def registration_step(feature_root: Path, contract: dict) -> tuple[str, str] | None:
-    """story 已写出来之后要不要重新登记：登记之后 story、采用来源、蓝图或知识变了，或还没按当前内容登记
-    （update 里重开范围后、重新登记没过）。不需要返回 None。
-    """
+def registration_step(feature_root: Path, contract: dict, check_review: bool = False) -> tuple[str, str] | None:
+    """story 已写出来之后要不要重新登记：核成文指纹、依据与（交付/归档态的）当前独立审查有效性。"""
     waiting = design_gate(feature_root, contract)
     if waiting:
         return waiting
@@ -369,9 +382,18 @@ def registration_step(feature_root: Path, contract: dict) -> tuple[str, str] | N
         return story_stage_step(feature_root)
     drift = registration_drift(feature_root, contract) + basis_drift(feature_root, contract)
     if drift:
-        return ("register_story", (f"成文登记之后改过 {'、'.join(drift)}：" if drift else "story 还没按当前内容登记：")
-                + "按当前蓝图与来源同步 Story 里受影响的章节，再 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）并交原读者按改动影响复核，"
+        return ("register_story", f"成文登记之后改过 {'、'.join(drift)}："
+                "按当前蓝图与来源同步 Story 里受影响的章节，再 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）并交原读者按改动影响复核，"
                 f"审查通过后跑 `{register_command(feature_root)}` 重新登记")
+    if check_review and ((feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() or contract.get("review_material_key")):
+        rev = _story_build_json(feature_root, "review", "--action", "check", allow_rc1=True) or {}
+        res, reg_key = str(rev.get("result") or "unknown"), str(contract.get("review_material_key") or "")
+        if res not in ("pass", "warn", "unreviewed") or (reg_key and str(rev.get("material_key") or "") != reg_key):
+            why = (f"独立审查结果 {res}：{rev.get('detail') or '不可消费'}" if res not in ("pass", "warn", "unreviewed")
+                   else "当前审查材料键与已登记键不一致")
+            return ("register_story", f"当前独立审查或登记已失效（{why}）："
+                    "按当前依据重新 `story-build review --action prepare` 复核，"
+                    f"审查结果可消费后跑 `{register_command(feature_root)}` 重新登记")
     return None
 
 
@@ -401,7 +423,7 @@ def next_step(feature_root: Path, contract: dict | None,
     if stage == "update_open":
         return update_open_step(feature_root, contract, manifest)
     if stage in ("archived", "story_written"):
-        reregister = registration_step(feature_root, contract)
+        reregister = registration_step(feature_root, contract, check_review=True)
         if reregister:
             return reregister
     reading = (reading_todo(reading if reading is not None else reading_work(feature_root))
@@ -578,16 +600,10 @@ def after_material_step(feature_root: Path, contract: dict) -> tuple[str, str]:
 
 def reading_work(feature_root: Path) -> dict:
     """本地阅读的工作集合：由 `story-build view --mode status` 从 Story 实际内容派生，不另存状态。读不出返回带 error 的结果。"""
-    node = shutil.which("node")
-    if node is None:
-        return {"error": "找不到 node，本地阅读状态读不出"}
-    proc = subprocess.run([node, str(Path(__file__).resolve().parents[1] / "story-build.mjs"), "view", "--mode", "status",
-                           "--feature", feature_root.name, "--project-root", str(importer.project_root_of(feature_root))],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     try:
-        return json.loads(proc.stdout)
-    except ValueError:
-        return {"error": (proc.stderr or proc.stdout).strip() or f"退出码 {proc.returncode}"}
+        return _story_build_json(feature_root, "view", "--mode", "status", allow_rc1=True) or {"error": "本地阅读状态读不出"}
+    except FlowError as exc:
+        return {"error": str(exc)}
 
 
 def reading_todo(work: dict) -> str | None:

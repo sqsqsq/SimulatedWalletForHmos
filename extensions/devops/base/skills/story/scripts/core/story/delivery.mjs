@@ -54,6 +54,10 @@ export async function deliveryProblems(ctx) {
   // 草稿可以业务送审；准入状态与原生问题照实写进交付说明，施工准备前由设计职责走到准入
   const design = source.admitted ? [] : [`设计状态：${designStatusLines(source).join('\n')}——业务送审照常，施工准备前由设计职责走到准入`];
   const review = reviewResult(ctx);
+  if (['pass', 'warn', 'unreviewed'].includes(review.result) && flow.review_material_key && review.material_key
+    && review.material_key !== flow.review_material_key) {
+    return { problems: ['当前独立审查材料键与已登记键不一致：按当前依据重新 prepare 复核并运行 `story_flow.py story` 重新登记'], notes: design };
+  }
   if (review.result === 'pass') return { problems: [], notes: design };
   if (review.result === 'warn') {
     return { problems: [], notes: [`独立审查带非阻断建议通过：${review.detail}`, ...design] };

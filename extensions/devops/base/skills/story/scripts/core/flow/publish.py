@@ -273,7 +273,8 @@ def cmd_restored(feature_root: Path, prepare: bool = False, reply: str | None = 
         target = feature_root / backup
         if not target.is_file():
             raise FlowError(f"{backup} 不在：那次覆盖前的系统正文备份没了，不能恢复，也不拿别的旧来源顶替")
-        local = short_digest(target.read_bytes())
+        raw_target = target.read_bytes()
+        local, full_sha = short_digest(raw_target), hashlib.sha256(raw_target).hexdigest()
         item = _external(feature_root, since, ("AR-design.md",))["AR-design.md"]
         e = item.get("digest") if item.get("status") != "absent" else None
         granted = contract.get("restore_overrides") or []
@@ -285,7 +286,7 @@ def cmd_restored(feature_root: Path, prepare: bool = False, reply: str | None = 
             contract["restore_overrides"] = granted
             save(feature_root, contract)
             action = "authorized"
-        row = {"name": "AR-design.md", "local": backup, "digest": local, "external": e, "baseline": b, "action": action}
+        row = {"name": "AR-design.md", "local": backup, "digest": local, "sha256": full_sha, "external": e, "baseline": b, "action": action}
         if action == "conflict":
             return {"restorable": False, "restore": row,
                     "action": f"需求系统上的正文（{e or '不存在'}）既不是上次覆盖之后的那一版（{b}），也不是恢复目标（{local}）："
@@ -305,10 +306,12 @@ def cmd_restored(feature_root: Path, prepare: bool = False, reply: str | None = 
                         "对接层报写入失败或读回不一致时远端可能已被写过：重新 fetch、`restored --prepare` 核清现状再续")
     local = short_digest((feature_root / Path(*STORY)).read_bytes())
     if archived.get("body_backup") == r.get("local"):
-        archived.update(external_digest=r["digest"], restored_at=now())
+        archived.update(external_digest=r["digest"], restored_at=now(),
+                        **({"body_backup_sha256": r["sha256"]} if r.get("sha256") else {}))
         contract["archived"] = archived
     else:                     # 恢复的是还没登记进归档的那次覆盖：外部现状记在恢复记录里，不冒充归档
-        contract["restored"] = {"at": now(), "external_digest": r["digest"], "backup": r.get("local")}
+        contract["restored"] = {"at": now(), "external_digest": r["digest"], "backup": r.get("local"),
+                                **({"backup_sha256": r["sha256"]} if r.get("sha256") else {})}
     save(feature_root, contract)
     log(f"已记下远端恢复：外部正文 {r['digest']}，本地 Story {local}")
     return {"external": r["digest"], "local": local, "differs": r["digest"] != local,
@@ -338,11 +341,15 @@ def publication_record(feature_root: Path, blueprint_ref: dict | None, previous:
             ver_file.write_bytes(raw)
         fixed_copies[name] = round_fixed[name] = {"path": ver_file.relative_to(feature_root).as_posix(), "sha256": full_sha}
     digest, design, published_at = short_digest((feature_root / Path(*STORY)).read_bytes()), DESIGN in names, now()
+    body_backup = (receipt.get("body_write") or {}).get("backup") or previous.get("body_backup")
+    body_sha = (hashlib.sha256((feature_root / Path(*str(body_backup).split("/"))).read_bytes()).hexdigest()
+                if body_backup and (receipt.get("body_write") or {}).get("backup") and (feature_root / Path(*str(body_backup).split("/"))).is_file()
+                else previous.get("body_backup_sha256"))
     return {"at": published_at, "items": names, "story_digest": digest,
             "design_review_digest": short_digest((feature_root / Path(*DESIGN_REFERENCE)).read_bytes()) if design else previous.get("design_review_digest"),
             "design_blueprint_ref": blueprint_ref if design else previous.get("design_blueprint_ref"),
             **({} if design or not previous.get("design_review_digest") else {"design_reference": "上一次交付的版本，这一次没有更新"}),
-            "body_backup": (receipt.get("body_write") or {}).get("backup") or previous.get("body_backup"),
+            "body_backup": body_backup, **({"body_backup_sha256": body_sha} if body_sha else {}),
             "fixed_copies": fixed_copies, "history": [*(previous.get("history") or []), {"at": published_at, "items": round_fixed}],
             "external_digest": digest}
 

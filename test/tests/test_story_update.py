@@ -4093,13 +4093,23 @@ class S17ReworkBaseReceiptProducerAndNoChangeTests(_ClaimedExternalVersionCase):
         story_path = self.feature_root / "AR" / "story.md"
         b1_bytes = story_path.read_bytes()
         b1_sha = hashlib.sha256(b1_bytes).hexdigest()
-        self.receipt(b1_bytes, attachments={"design-review.md": self.local("design-review.md")})
-        rec1 = pub_mod.publication_record(self.feature_root, None, None)
+        def record_pub(body: bytes, prev: dict | None) -> dict:
+            self.receipt(body, attachments={"design-review.md": self.local("design-review.md")})
+            f_path = self.src / "fetched.json"
+            f_doc = json.loads(f_path.read_text(encoding="utf-8"))
+            f_doc["delivery"] = {"items": [
+                {"name": "AR-design.md", "local": "AR/story.md"},
+                {"name": "design-review.md", "local": "blueprint/component-blueprint.review.md"},
+            ]}
+            f_path.write_text(json.dumps(f_doc, ensure_ascii=False), encoding="utf-8")
+            return pub_mod.publication_record(self.feature_root, None, prev)
+
+        rec1 = record_pub(b1_bytes, None)
 
         # 二次发布 B2（覆盖 rolling .backups/published/story.md，但保留 B1 不可变历史副本）
         b2_bytes = b1_bytes + "\n## 补充说明 B2\n".encode("utf-8")
         story_path.write_bytes(b2_bytes)
-        rec2 = pub_mod.publication_record(self.feature_root, None, rec1)
+        rec2 = record_pub(b2_bytes, rec1)
         story_path.write_bytes(b1_bytes)
         contract = json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))
         contract["archived"] = rec2
@@ -4522,3 +4532,396 @@ class S20ReworkLineageReceiptAndRegistrationTests(S17ReworkBaseReceiptProducerAn
         self.assertEqual(d1_key, c_after_restore.get("review_material_key"))
         # 撤回后 prepared.json 仍留 D4 的旧审查记录，普通 check 必须明确要求重审重登，不静默放行
         self.assertEqual("subject_stale", self._ordinary_review_check().get("result"))
+
+
+class S23ReworkFullChainVerificationTests(_ClaimedExternalVersionCase):
+    """2.0.8 S23（03 批第三轮返修 R1–R3 全链公开入口验真）：
+    - R1：已登记发布副本盘上换字节后仅传路径或传篡改 SHA 均拒；空 archived/restored 下裸 .backups/published/story.md 拒；
+          经真实 status --questions-file + decide 入口提交「先 H 后 B」人答正确解析 B1；多 H 冲突与已固定 B1 后追加 B2 保护；
+    - R2：7 种回执形态（完整/空/截短 12 位/改字节/同字节换凭据/无凭据生产者/异常 JSON 结构）在 check、prepare、story、close、carried_external 五处完全一致；
+    - R3：真实 import_sources.py 产出无实质变化 D2 vs 实质变化 D2、真实人答变化、删正式报告、撤回后失效旧报告，
+          经普通 review --action check、story_flow.py status（核 next/state）、story-build check --deliver、下一轮 close 全链一致。
+    """
+
+    def _deliver_batch(self, body: bytes, *, batch: str, when: str,
+                       item_name: str = "AR-design.md", cred: str | None = None,
+                       base_sha: str | None = None, base_path: str | None = None) -> dict:
+        folder = self.feature_root / "inbox" / "review" / batch
+        folder.mkdir(parents=True, exist_ok=True)
+        saved = folder / item_name
+        saved.write_bytes(body)
+        sha = hashlib.sha256(body).hexdigest()
+        item = {
+            "name": item_name, "status": "fetched", "digest": f"sha256:{sha[:16]}",
+            "sha256": sha, "saved": saved.relative_to(self.feature_root).as_posix(),
+            "origin": f"{FEATURE}/{'design.md' if item_name == 'AR-design.md' else 'attachments/' + item_name}",
+            **({"review_credential": cred} if cred else {}),
+            **({"base_sha256": base_sha} if base_sha else {}),
+            **({"base_path": base_path} if base_path else {}),
+        }
+        (folder / ".receipt.json").write_text(json.dumps({"fetchedAt": when, "items": [item]}, ensure_ascii=False), encoding="utf-8")
+        (self.src / "fetched.json").write_text(json.dumps({
+            "fetchedAt": when, "delivery_requirements": {"design_reference": False},
+            "delivery_return": True, "review_out": f"inbox/review/{batch}", "items": [item],
+        }, ensure_ascii=False), encoding="utf-8")
+        return item
+
+    def _record_pub(self, body: bytes, prev: dict | None = None) -> dict:
+        import sys
+        sys.path.insert(0, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"))
+        from flow import publish as pub_mod
+        self.receipt(body, attachments={"design-review.md": self.local("design-review.md")})
+        f_path = self.src / "fetched.json"
+        f_doc = json.loads(f_path.read_text(encoding="utf-8"))
+        f_doc["delivery"] = {"items": [
+            {"name": "AR-design.md", "local": "AR/story.md"},
+            {"name": "design-review.md", "local": "blueprint/component-blueprint.review.md"},
+        ]}
+        f_path.write_text(json.dumps(f_doc, ensure_ascii=False), encoding="utf-8")
+        return pub_mod.publication_record(self.feature_root, None, prev)
+
+    def _run_story_build(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["node", str(self.BUILD), *args, "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+
+    def _review_check(self) -> dict:
+        proc = self._run_story_build("review", "--action", "check")
+        rows = [l for l in (proc.stdout or "").splitlines() if l.startswith("{")]
+        return json.loads(rows[-1]) if rows else {"rc": proc.returncode, "out": proc.stdout + proc.stderr}
+
+    def _deliver_check(self) -> subprocess.CompletedProcess:
+        return self._run_story_build("check", "--deliver", "--json")
+
+    def _ask_and_decide(self, item_id: str, question: str, reply: str, source_ref: str) -> dict:
+        qf = self.root / f"q-{item_id}.json"
+        qf.write_text(json.dumps({"items": [{
+            "item_id": item_id, "question": question, "options": [],
+            "recommend": "", "reason": "核对评审回稿对应的交付底稿", "source_ref": source_ref,
+        }]}, ensure_ascii=False), encoding="utf-8")
+        st = self.flow("status", "--questions-file", str(qf))
+        ask_id = (st.get("ask") or {}).get("ask_id")
+        self.assertTrue(ask_id, st)
+        return self.flow("decide", "--ask", ask_id, "--item", item_id, "--reply", reply)
+
+    def test_s23_r1_base_registered_digest_real_decide_reply_and_conflicts(self) -> None:
+        import sys
+        sys.path.insert(0, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"))
+        from flow import update as upd_mod
+
+        story_path = self.feature_root / "AR" / "story.md"
+        b1_bytes = story_path.read_bytes()
+        b1_sha = hashlib.sha256(b1_bytes).hexdigest()
+        rec1 = self._record_pub(b1_bytes, None)
+        b1_rel = rec1["fixed_copies"]["AR-design.md"]["path"]
+
+        b2_bytes = b1_bytes + "\n## 第二版已发布 B2\n".encode("utf-8")
+        b2_sha = hashlib.sha256(b2_bytes).hexdigest()
+        story_path.write_bytes(b2_bytes)
+        rec2 = self._record_pub(b2_bytes, rec1)
+        b2_rel = rec2["fixed_copies"]["AR-design.md"]["path"]
+        story_path.write_bytes(b1_bytes)
+
+        c_obj = json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))
+        c_obj["archived"] = rec2
+        (self.src / "story-flow.json").write_text(json.dumps(c_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 1) 已登记路径盘上换字节：仅传路径（无 want_sha）或传被篡改字节的 SHA，均必须被拒
+        b1_disk = self.feature_root / Path(*b1_rel.split("/"))
+        tampered = b1_bytes + b"\nTAMPERED\n"
+        tampered_sha = hashlib.sha256(tampered).hexdigest()
+        b1_disk.write_bytes(tampered)
+        try:
+            self.assertIsNone(upd_mod._resolve_base(self.feature_root, c_obj, "AR-design.md", "", b1_rel, ""))
+            self.assertIsNone(upd_mod._resolve_base(self.feature_root, c_obj, "AR-design.md", tampered_sha, b1_rel, ""))
+        finally:
+            b1_disk.write_bytes(b1_bytes)
+
+        # 2) 空 archived/restored 下，裸 .backups/published/story.md 即使传路径+自身 SHA 也必须被拒
+        pub_bare = self.feature_root / ".backups" / "published" / "story.md"
+        self.assertTrue(pub_bare.is_file())
+        bare_sha = hashlib.sha256(pub_bare.read_bytes()).hexdigest()
+        self.assertIsNone(upd_mod._resolve_base(self.feature_root, {"archived": {}, "restored": {}},
+                                                "AR-design.md", bare_sha, ".backups/published/story.md", ""))
+
+        # 3) 两份 H（AR-design.md 与 design-review.md）同时入轮，走真实 status --questions-file + decide 路径：
+        #    (a) 真实人答「先 H 后 B」：先写 inbox/review/.../AR-design.md，再写固定发布路径 b1_rel → 正确解析 B1！
+        h1_bytes = b1_bytes + "\n人改 AR-design\n".encode("utf-8")
+        h2_bytes = self.local("design-review.md") + "\n人改 design-review\n".encode("utf-8")
+        folder = self.feature_root / "inbox" / "review" / "fetch-s23-r1"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "AR-design.md").write_bytes(h1_bytes)
+        (folder / "design-review.md").write_bytes(h2_bytes)
+        items = [
+            {"name": "AR-design.md", "status": "fetched", "digest": f"sha256:{hashlib.sha256(h1_bytes).hexdigest()[:16]}",
+             "sha256": hashlib.sha256(h1_bytes).hexdigest(), "saved": "inbox/review/fetch-s23-r1/AR-design.md",
+             "origin": f"{FEATURE}/design.md"},
+            {"name": "design-review.md", "status": "fetched", "digest": f"sha256:{hashlib.sha256(h2_bytes).hexdigest()[:16]}",
+             "sha256": hashlib.sha256(h2_bytes).hexdigest(), "saved": "inbox/review/fetch-s23-r1/design-review.md",
+             "origin": f"{FEATURE}/attachments/design-review.md"},
+        ]
+        (folder / ".receipt.json").write_text(json.dumps({"fetchedAt": "2099-07-01T00:00:00+00:00", "items": items}, ensure_ascii=False), encoding="utf-8")
+        (self.src / "fetched.json").write_text(json.dumps({
+            "fetchedAt": "2099-07-01T00:00:00+00:00", "delivery_requirements": {"design_reference": False},
+            "delivery_return": True, "review_out": "inbox/review/fetch-s23-r1", "items": items,
+        }, ensure_ascii=False), encoding="utf-8")
+
+        self.flow("update", "--action", "inputs")
+        write_gaps(self.src)
+        answer(self.flow, "material_scope", "2")
+        prep = self.flow("update", "--action", "prepare", "--result", "documents")
+        rid = prep["update"]
+        self.assertEqual(["unresolved", "unresolved"], [b["status"] for b in prep["comparison_bases"]])
+
+        # 通过公开 status --questions-file + decide 提交「先 H 后 B」答复
+        self._ask_and_decide(
+            "s23_h1_b1",
+            "请确认评审回稿对应的已发布底稿",
+            f"inbox/review/fetch-s23-r1/AR-design.md 对应已发布底稿 {b1_rel}",
+            "inbox/review/fetch-s23-r1/AR-design.md",
+        )
+        # 同时通过公开 decide 给 design-review.md 提交冲突答复（同时提两版路径）与对已固定 B1 再提 B2
+        dr_rel = rec2["fixed_copies"]["design-review.md"]["path"]
+        self._ask_and_decide(
+            "s23_h2_conflict",
+            "请确认设计参考回稿的底稿",
+            f"inbox/review/fetch-s23-r1/design-review.md 可能对应 {dr_rel} 也可能对应 .backups/published/design-review.md",
+            "inbox/review/fetch-s23-r1/design-review.md",
+        )
+        p2 = self.flow("update", "--action", "prepare", "--result", "documents")
+        ar_b = next(b for b in p2["comparison_bases"] if b["system_item"] == "AR-design.md")
+        dr_b = next(b for b in p2["comparison_bases"] if b["system_item"] == "design-review.md")
+        self.assertEqual("resolved", ar_b["status"], ar_b)
+        self.assertEqual(b1_sha, ar_b["base_sha256"])
+        self.assertEqual(b1_bytes, (self.updates / rid / "before" / ar_b["base_path"]).read_bytes())
+        self.assertEqual("unresolved", dr_b["status"], dr_b)
+        self.assertIn("冲突", dr_b["provenance"])
+
+        # 已固定 B1 后再经公开 decide 收到 B2 → 保留原 B1 字节不改写且记录 conflict_note
+        self._ask_and_decide(
+            "s23_h1_b2",
+            "补充确认 AR-design.md 底稿",
+            f"inbox/review/fetch-s23-r1/AR-design.md 后来又说对应 {b2_rel}",
+            "inbox/review/fetch-s23-r1/AR-design.md",
+        )
+        p3 = self.flow("update", "--action", "prepare", "--result", "documents")
+        ar_b3 = next(b for b in p3["comparison_bases"] if b["system_item"] == "AR-design.md")
+        self.assertEqual(b1_sha, ar_b3["base_sha256"])
+        self.assertEqual(b1_bytes, (self.updates / rid / "before" / ar_b3["base_path"]).read_bytes())
+        self.assertIn("冲突", ar_b3.get("conflict_note", ""))
+        # 独立审查端 comparisonContext 核对：无 problems（已固定 B1 字节一致，未证实的 design-review 保持 unresolved）
+        ro_mod = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story" / "review-object.mjs").resolve().as_uri()
+        comp_proc = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             f"import {{ comparisonContext }} from {json.dumps(ro_mod)}; "
+             f"console.log(JSON.stringify(comparisonContext({json.dumps(str(self.root))}, {json.dumps(FEATURE)})));"],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        comp = json.loads(comp_proc.stdout)
+        self.assertEqual([], comp["problems"], comp)
+
+    def test_s23_r2_receipt_seven_variants_across_all_consumers(self) -> None:
+        import sys
+        sys.path.insert(0, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"))
+        from flow import update as upd_mod
+
+        b1_bytes = (self.feature_root / "AR" / "story.md").read_bytes()
+        b1_sha = hashlib.sha256(b1_bytes).hexdigest()
+        c_obj = json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))
+        c_obj["archived"] = self._record_pub(b1_bytes, None)
+        (self.src / "story-flow.json").write_text(json.dumps(c_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # (1) 完整有效回执（带凭据）→ 全部 5 消费者通过
+        self._deliver_batch(b1_bytes, batch="fetch-s23-r2-ok", when="2099-07-02T00:00:00+00:00", cred="ret-s23-1", base_sha=b1_sha)
+        self.flow("update", "--action", "inputs")
+        write_gaps(self.src)
+        answer(self.flow, "material_scope", "2")
+        d1_id = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        (self.updates / d1_id / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
+        self.assertEqual("pass", self._review_check().get("result"))
+        self.assertEqual(0, self._deliver_check().returncode)
+        self.assertIsNotNone(upd_mod.carried_external(self.feature_root, "AR-design.md"))
+
+        d1_rec_path = self.updates / d1_id / "record.json"
+        d1_rcpt_path = self.updates / d1_id / "before" / "inbox" / "review" / "fetch-s23-r2-ok" / ".receipt.json"
+        orig_rec, orig_rcpt = d1_rec_path.read_bytes(), d1_rcpt_path.read_bytes()
+
+        def assert_all_reject(label: str) -> None:
+            self.assertEqual("input_invalid", self._review_check().get("result"), f"{label}: check 应报 input_invalid")
+            prep_p = self._run_story_build("review", "--action", "prepare", "--reader", "task")
+            self.assertNotEqual(0, prep_p.returncode, f"{label}: prepare 应拒绝")
+            st_p = self.flow("story")
+            self.assertFalse(st_p.get("success", True), f"{label}: story 登记应拒绝")
+            self.assertNotEqual(0, self._deliver_check().returncode, f"{label}: check --deliver 应拒绝")
+            self.assertIsNone(upd_mod.carried_external(self.feature_root, "AR-design.md"), f"{label}: carried_external 应返回 None")
+
+        try:
+            # (2) 空 receipt_sha256
+            r_empty = json.loads(orig_rec.decode("utf-8"))
+            r_empty["review_inputs"][0]["receipt_sha256"] = ""
+            d1_rec_path.write_text(json.dumps(r_empty, ensure_ascii=False, indent=2), encoding="utf-8")
+            assert_all_reject("空 receipt_sha256")
+
+            # (3) 截短 12 位 receipt_sha256（原字节与条目全不变）→ 两端必须同拒！
+            r_trunc = json.loads(orig_rec.decode("utf-8"))
+            r_trunc["review_inputs"][0]["receipt_sha256"] = r_trunc["review_inputs"][0]["receipt_sha256"][:12]
+            d1_rec_path.write_text(json.dumps(r_trunc, ensure_ascii=False, indent=2), encoding="utf-8")
+            assert_all_reject("截短 12 位 receipt_sha256")
+
+            # (4) 改回执字节（仅改 fetchedAt）
+            d1_rec_path.write_bytes(orig_rec)
+            m_rcpt = json.loads(orig_rcpt.decode("utf-8"))
+            m_rcpt["fetchedAt"] = "2099-07-02T00:00:59+00:00"
+            d1_rcpt_path.write_text(json.dumps(m_rcpt, ensure_ascii=False), encoding="utf-8")
+            assert_all_reject("回执字节被改")
+
+            # (5) 同字节真实新凭据（回执本身摘要重算匹配，但条目的 review_credential 与登记不同）
+            c_rcpt = json.loads(orig_rcpt.decode("utf-8"))
+            c_rcpt["items"][0]["review_credential"] = "ret-s23-other"
+            c_raw = json.dumps(c_rcpt, ensure_ascii=False).encode("utf-8")
+            d1_rcpt_path.write_bytes(c_raw)
+            r_c = json.loads(orig_rec.decode("utf-8"))
+            r_c["review_inputs"][0]["receipt_sha256"] = hashlib.sha256(c_raw).hexdigest()
+            d1_rec_path.write_text(json.dumps(r_c, ensure_ascii=False, indent=2), encoding="utf-8")
+            assert_all_reject("同字节回执换凭据")
+
+            # (6) 异常回执结构（非对象/缺 items 数组，即使 receipt_sha256 与坏字节匹配）→ 全部拒绝且不崩溃
+            for bad_body in (b"{not-json", b'{"items": "not-a-list"}', b"[]"):
+                d1_rcpt_path.write_bytes(bad_body)
+                r_bad = json.loads(orig_rec.decode("utf-8"))
+                r_bad["review_inputs"][0]["receipt_sha256"] = hashlib.sha256(bad_body).hexdigest()
+                d1_rec_path.write_text(json.dumps(r_bad, ensure_ascii=False, indent=2), encoding="utf-8")
+                assert_all_reject(f"异常回执结构 {bad_body!r}")
+        finally:
+            d1_rcpt_path.write_bytes(orig_rcpt)
+            d1_rec_path.write_bytes(orig_rec)
+
+        # (7) 无凭据生产者（review_credential 双方均缺）→ 正常通过全部消费者
+        self._deliver_batch(b1_bytes, batch="fetch-s23-r2-nocred", when="2099-07-03T00:00:00+00:00", cred=None, base_sha=b1_sha)
+        d2_id = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        (self.updates / d2_id / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
+        self.assertEqual("pass", self._review_check().get("result"))
+        self.assertEqual(0, self._deliver_check().returncode)
+        self.assertIsNotNone(upd_mod.carried_external(self.feature_root, "AR-design.md"))
+
+    def test_s23_r3_real_material_import_status_deliver_close_answer_delete_and_restore(self) -> None:
+        story_path = self.feature_root / "AR" / "story.md"
+        b1_bytes = story_path.read_bytes()
+        b1_sha = hashlib.sha256(b1_bytes).hexdigest()
+        c_obj = json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))
+        c_obj["archived"] = self._record_pub(b1_bytes, None)
+        (self.src / "story-flow.json").write_text(json.dumps(c_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 1) D1 正常登记收口
+        self._deliver_batch(b1_bytes, batch="fetch-s23-r3-d1", when="2099-08-01T00:00:00+00:00", cred="ret-r3-1", base_sha=b1_sha)
+        self.flow("update", "--action", "inputs")
+        write_gaps(self.src)
+        answer(self.flow, "material_scope", "2")
+        d1_id = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        (self.updates / d1_id / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        d1_key = json.loads((self.updates / d1_id / "record.json").read_text(encoding="utf-8"))["registered_material_key"]
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
+
+        # 2) 仅含比较记录的 D2（无材料变化）+ 无变化复用 D3 → check、status(next=done)、check --deliver 全部一致通过
+        self._deliver_batch(b1_bytes, batch="fetch-s23-r3-d2-noop", when="2099-08-02T00:00:00+00:00", cred="ret-r3-1", base_sha=b1_sha)
+        d2a = self.flow("update", "--action", "prepare", "--result", "materials")["update"]
+        (self.updates / d2a / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
+        self.assertEqual(("pass", d1_key), (self._review_check().get("result"), self._review_check().get("material_key")))
+        self.assertEqual("done", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)
+
+        self._deliver_batch(b1_bytes, batch="fetch-s23-r3-d3-reuse", when="2099-08-03T00:00:00+00:00", cred="ret-r3-1", base_sha=b1_sha)
+        d3a = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        (self.updates / d3a / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        c3a = self.flow("update", "--action", "close")
+        self.assertTrue(c3a.get("no_change_reused"), c3a)
+        self.assertEqual(("pass", d1_key), (self._review_check().get("result"), self._review_check().get("material_key")))
+        self.assertEqual("done", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)
+
+        # 3) 真实材料入口（import_sources.py）导入新材料形成实质变化的 D2 →
+        #    收口后普通 check=subject_stale、status next=register_story（绝非 done）、check --deliver 失败、下一轮未重登 close 失败
+        inbox_new = self.feature_root / "inbox" / "补充需求-s23.md"
+        inbox_new.parent.mkdir(parents=True, exist_ok=True)
+        inbox_new.write_text("# 补充需求\n\n新增额度提醒规则。\n", encoding="utf-8")
+        cf = self.feature_root / "inbox" / ".classify.json"
+        classify = json.loads(cf.read_text(encoding="utf-8")) if cf.is_file() else {}
+        classify["补充需求-s23.md"] = "RR"
+        cf.write_text(json.dumps(classify, ensure_ascii=False), encoding="utf-8")
+        imp = subprocess.run(
+            [sys.executable, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "import_sources.py"),
+             "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+        self.assertEqual(0, imp.returncode, imp.stdout + imp.stderr)
+        self.flow("round")
+        d2b = self.flow("update", "--action", "prepare", "--result", "materials")["update"]
+        (self.updates / d2b / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
+
+        self.assertEqual("subject_stale", self._review_check().get("result"))
+        st_b = self.flow("status")
+        self.assertEqual(("register_story", "needs_sync"), (st_b.get("next"), st_b.get("state")), st_b)
+        self.assertNotEqual(0, self._deliver_check().returncode)
+        # 下一轮 documents 未重登尝试 close 必须失败
+        d3b = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        (self.updates / d3b / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertFalse(self.flow("update", "--action", "close").get("success", True))
+        # 正式按新材料同步附录并重登后恢复一致通过
+        st_txt = story_path.read_text(encoding="utf-8")
+        anchor = "| 外部输入 "
+        idx = st_txt.find("\n| ", st_txt.find("材料清单"))
+        if idx != -1:
+            eol_after_rule = st_txt.find("\n", st_txt.find("\n", idx + 1) + 1)
+            row = "\n| 补充需求 [补充需求-s23.md](../inbox/补充需求-s23.md) | [补充需求-s23.md](../inbox/补充需求-s23.md) | 额度提醒规则。 |"
+            story_path.write_text(st_txt[:eol_after_rule] + row + st_txt[eol_after_rule:], encoding="utf-8")
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
+        self.assertEqual("pass", self._review_check().get("result"))
+        self.assertEqual("done", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)
+
+        # 4) 真实人答变化（公开 status --questions-file + decide 导出新人答）→ check=subject_stale、status=register_story、deliver 拒
+        self._ask_and_decide("s23_ans_chg", "是否补充额度提醒？", "确认补充每日提醒。", "AR/story.md")
+        self.assertEqual("subject_stale", self._review_check().get("result"))
+        self.assertEqual("register_story", self.flow("status").get("next"))
+        self.assertNotEqual(0, self._deliver_check().returncode)
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        self.assertEqual("done", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)
+
+        # 5) 删除正式报告 → check=report_invalid、status=register_story（绝非 done）、deliver 拒、下一轮 close 拒
+        prep_doc = json.loads((self.src / "review" / "prepared.json").read_text(encoding="utf-8"))
+        rep_file = self.root / Path(*prep_doc["last_received"]["report_file"].split("/"))
+        saved_rep = rep_file.read_bytes()
+        rep_file.unlink()
+        try:
+            self.assertEqual("report_invalid", self._review_check().get("result"))
+            self.assertEqual("register_story", self.flow("status").get("next"))
+            self.assertNotEqual(0, self._deliver_check().returncode)
+        finally:
+            rep_file.write_bytes(saved_rep)
+        self.assertEqual("done", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)
+
+        # 6) 撤回 D4 后仅留失效旧报告 → check=subject_stale、status=register_story（绝非 done）、deliver 拒
+        cur_story_bytes = story_path.read_bytes()
+        d4 = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
+        story_path.write_bytes(cur_story_bytes + "\n<!-- d4-s23 -->\n".encode("utf-8"))
+        (self.updates / d4 / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        self.assertEqual("restored", self.flow("update", "--action", "restore").get("status"))
+        self.assertEqual("subject_stale", self._review_check().get("result"))
+        self.assertEqual("register_story", self.flow("status").get("next"))
+        self.assertNotEqual(0, self._deliver_check().returncode)
+        # 重登后恢复有效
+        self.assertTrue(self.register().get("success"), self.outputs[-1])
+        self.assertEqual("done", self.flow("status").get("next"))
+        self.assertEqual(0, self._deliver_check().returncode)
