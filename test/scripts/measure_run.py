@@ -1908,7 +1908,26 @@ def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
     _non_dsh = frozenset({"opencode", "claude", "codex", "cursor"})
     cli_name = ""
     exp_sids: list[str] = []
+    has_dsh_runtime_records = False
+    capture_manifest_error = ""
     if run_dir is not None:
+        # 1) 复用采集器同一原始入口：cli-runtime/*/run.json
+        for rj_path in sorted(run_dir.glob("cli-runtime/*/run.json")):
+            try:
+                rj = json.loads(rj_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(rj, dict):
+                continue
+            rc = str(rj.get("cli") or rj.get("adapter") or rj.get("provider") or "").strip().lower()
+            if rc and not cli_name:
+                cli_name = rc
+            rsid = str(rj.get("session_id") or "").strip()
+            if rc == "dsh" and rsid:
+                has_dsh_runtime_records = True
+            if rsid and rsid not in exp_sids:
+                exp_sids.append(rsid)
+        # 2) state.json / run.json（含 run_case.py 登记的 cli_session_id 与持久化采集错标）
         for fname in ("state.json", "run.json"):
             fp = run_dir / fname
             if not fp.is_file():
@@ -1922,10 +1941,26 @@ def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
             c = str(doc.get("cli") or doc.get("adapter") or doc.get("provider") or "").strip().lower()
             if c and not cli_name:
                 cli_name = c
-            for val in (doc.get("session_id"), *(doc.get("session_ids") or [])):
+            for val in (doc.get("cli_session_id"), doc.get("session_id"), *(doc.get("session_ids") or [])):
                 s = str(val or "").strip()
                 if s and s not in exp_sids:
                     exp_sids.append(s)
+            merr = str(doc.get("native_capture_manifest_error") or "").strip()
+            if merr and not capture_manifest_error:
+                capture_manifest_error = merr
+        # 3) 采集器清单写盘失败留下的磁盘标记（单读磁盘下游可观测）
+        ns_root_path = Path(str(sessions["root"])) if sessions.get("root") else None
+        for err_fp in (run_dir / "native-capture-error.json",
+                       (ns_root_path.parent / "native-capture-error.json") if ns_root_path is not None else None):
+            if err_fp is None or not err_fp.is_file():
+                continue
+            try:
+                edoc = json.loads(err_fp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                edoc = {"manifest_error": "native-capture-error.json 损坏"}
+            if isinstance(edoc, dict) and edoc.get("manifest_error"):
+                capture_manifest_error = str(edoc["manifest_error"])
+                break
     for ev in events or []:
         if not isinstance(ev, dict):
             continue
@@ -1935,7 +1970,17 @@ def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
         s = str(ev.get("session_id") or "").strip()
         if s and s not in exp_sids:
             exp_sids.append(s)
+    if capture_manifest_error:
+        add_pending("native_capture_manifest_error", role="parent", tool="native_capture",
+                    target=f"{ns_root_str}/manifest.json",
+                    detail=f"原生会话采集清单写入失败（{capture_manifest_error}），采集未闭合")
     if cli_name not in _non_dsh:
+        if has_dsh_runtime_records and manifest is None and not capture_manifest_error and not any(
+            i.get("kind") == "native_capture_manifest_invalid" for i in provenance_issues
+        ):
+            add_pending("native_capture_manifest_missing", role="parent", tool="native_capture",
+                        target=f"{ns_root_str}/manifest.json",
+                        detail="存在 DSH cli-runtime 父会话记录但缺少 native-sessions/manifest.json，采集完整性未闭合")
         for sid in exp_sids:
             if sid not in captured_parent_ids and not any(
                 i.get("session_id") == sid and i.get("kind") in ("native_parent_decode_error", "manifest_claimed_parent_missing")

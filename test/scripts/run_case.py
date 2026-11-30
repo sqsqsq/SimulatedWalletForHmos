@@ -313,7 +313,7 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
     complete = bool(text) and not truncated
     incomplete_reason: str | None = None
 
-    # 若公共事件被截断，先查同一 cli-runtime 原件 events.jsonl（本身已绑定同次 cli_run_id）
+    # 若公共事件被截断，先查同一 cli-runtime 原件 events.jsonl（逐段核对完整前缀后才允许补齐，冲突保全原文）
     if truncated and out_dir is not None and cli_run_id:
         rt_events_path = out_dir / "cli-runtime" / str(cli_run_id) / "events.jsonl"
         if rt_events_path.is_file():
@@ -327,9 +327,42 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
                         rt_items.append(ev)
                 if rt_items and not any(e.get("source_truncated") is True for e in rt_items):
                     rt_text, rt_segs = _assemble(rt_items)
-                    if rt_text:
-                        text, segments = rt_text, rt_segs
-                        truncated, complete, source = False, True, "cli_runtime_events_recovered"
+                    if rt_text and segments:
+                        used_rt: set[int] = set()
+                        matched_segs: list[dict] = []
+                        rt_ok = True
+                        for seg in segments:
+                            seg_mid = seg.get("message_id")
+                            seg_seq = seg.get("seq")
+                            seg_text = str(seg.get("content") or "").strip()
+                            if seg_mid:
+                                pool = [(i, c) for i, c in enumerate(rt_segs)
+                                        if i not in used_rt and c.get("message_id") == seg_mid]
+                            elif seg_seq is not None:
+                                pool = [(i, c) for i, c in enumerate(rt_segs)
+                                        if i not in used_rt and c.get("seq") == seg_seq]
+                            else:
+                                pool = [(i, c) for i, c in enumerate(rt_segs) if i not in used_rt]
+                            hits = [(i, c) for i, c in pool
+                                    if seg_text and str(c.get("content") or "").strip().startswith(seg_text)
+                                    and len(str(c.get("content") or "").strip()) >= len(seg_text)]
+                            if len(hits) != 1:
+                                rt_ok = False
+                                incomplete_reason = (
+                                    f"同次运行日志候选与已保全片段（{len(seg_text)} 字）完整前缀匹配数={len(hits)}，"
+                                    "拒绝覆盖冲突或遗漏文本"
+                                )
+                                break
+                            idx, chosen = hits[0]
+                            used_rt.add(idx)
+                            matched_segs.append(chosen)
+                        if rt_ok and len(matched_segs) == len(segments):
+                            # 保留全部有序片段（含已匹配段落及同次日志中紧随其后的未截断新增段落）
+                            final_segs = [rt_segs[i] for i in range(len(rt_segs))]
+                            text = "\n\n".join(str(s.get("content") or "").strip() for s in final_segs)
+                            segments = final_segs
+                            truncated, complete, source = False, True, "cli_runtime_events_recovered"
+                            incomplete_reason = None
             except (OSError, ValueError):
                 pass
 
@@ -554,8 +587,38 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
                 "target_missing_at_consume": missing,
                 **({"reprobe_error_at_consume": reprobe_error} if reprobe_error else {}),
             }
+        state["concluded"] = dict(payload)
     path.unlink(missing_ok=True)
     return payload
+
+
+def _apply_concluded(result: dict, state: dict, concluded: dict | None = None, *, default_reason: str = "") -> None:
+    """把实际消费的收工载荷（含授权摘要、轮次/段与重探待核）同步进终态 result 与 state.json。"""
+    payload = (concluded if isinstance(concluded, dict)
+               else state.get("concluded") if isinstance(state.get("concluded"), dict) else {})
+    reason = str(payload.get("reason") or default_reason or "")
+    result["conclude_reason"] = reason
+    if payload:
+        result["concluded"] = dict(payload)
+    for key in ("early_end_ref", "reprobe_error_at_request", "reprobe_error_at_consume",
+                "pending_host_check", "target_missing_at_consume"):
+        if payload.get(key) is not None:
+            result[key] = payload[key]
+    if payload.get("turn") is not None:
+        result["concluded_turn"] = payload["turn"]
+    if payload.get("segment"):
+        result["concluded_segment"] = payload["segment"]
+    state.update(
+        conclude_reason=reason,
+        concluded=dict(payload) if payload else None,
+        early_end_ref=payload.get("early_end_ref"),
+        reprobe_error_at_request=payload.get("reprobe_error_at_request"),
+        reprobe_error_at_consume=payload.get("reprobe_error_at_consume"),
+        pending_host_check=payload.get("pending_host_check"),
+        target_missing_at_consume=payload.get("target_missing_at_consume"),
+        concluded_turn=payload.get("turn"),
+        concluded_segment=payload.get("segment"),
+    )
 
 
 #: 技术重探恢复成完成的结果：既不是宿主回话（str）也不是收工（None）。只在进程内传，不落盘、不算人答
@@ -832,10 +895,13 @@ def wait_at_update_checkpoint(out_dir: Path, feed, runlog, state: dict, *,
     feed.emit("update_checkpoint_wait", turn=turn, why=why)
     runlog.event("第二检查点", f"{why}；等宿主固定快照、后评，再 conclude")
     waited = 0
-    while pop_conclude_request(
-        out_dir, state=state, facts=state.get("closure"),
-        closure_fn=closure_fn, current_segment="update", current_turn=turn,
-    ) is None:
+    while True:
+        concluded = pop_conclude_request(
+            out_dir, state=state, facts=state.get("closure"),
+            closure_fn=closure_fn, current_segment="update", current_turn=turn,
+        )
+        if concluded is not None:
+            return concluded
         time.sleep(1)
         waited += 1
         refresh_worker_lease(out_dir, state, event="awaiting_update_checkpoint")
@@ -2439,9 +2505,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                 )
                 if concluded is not None:
                     result["stop_reason"] = "host_concluded"
-                    result["conclude_reason"] = str(concluded.get("reason") or "")
-                    if concluded.get("early_end_ref"):
-                        result["early_end_ref"] = concluded["early_end_ref"]
+                    _apply_concluded(result, state, concluded)
                     runlog.event("宿主收工", result["conclude_reason"] or "（未写理由）")
                     feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                     break
@@ -2455,6 +2519,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                         request = replace(request, prompt=driver_prompt(follow, interactive), session_id=session_id)
                         continue
                     if result.get("stop_reason") == "host_concluded":
+                        _apply_concluded(result, state, default_reason=str(result.get("conclude_reason") or ""))
                         runlog.event("宿主收工", result["conclude_reason"])
                         feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                         break
@@ -2470,8 +2535,8 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                                               prompt_meta=turn_prompt_meta, closure_fn=live_closure)
                     if resumed is None:
                         result["stop_reason"] = "host_concluded"
-                        result["conclude_reason"] = "第一检查点等待期间收到收工判定"
-                        feed.emit("host_concluded", turn=turns)
+                        _apply_concluded(result, state, default_reason="第一检查点等待期间收到收工判定")
+                        feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                         break
                     if "reply" in resumed:
                         # 答检查点上那一问：仍是第一段，模型做完被授权的动作（如归档）后再停在第一检查点
@@ -2510,6 +2575,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                         request = replace(request, prompt=driver_prompt(follow, interactive), session_id=session_id)
                         continue
                     if result.get("stop_reason") == "host_concluded":
+                        _apply_concluded(result, state, default_reason=str(result.get("conclude_reason") or ""))
                         runlog.event("宿主收工", result["conclude_reason"])
                         feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                         break
@@ -2522,9 +2588,9 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                         feed.emit("update_checkpoint", turn=turns,
                                   round=result.get("update_round"),
                                   closure=units_review_closure(facts))
-                        wait_at_update_checkpoint(out_dir, feed, runlog, state,
-                                                  turn=turns, why=why, closure_fn=live_closure)
-                        result["conclude_reason"] = "第二检查点评测完成"
+                        upd_concluded = wait_at_update_checkpoint(out_dir, feed, runlog, state,
+                                                                  turn=turns, why=why, closure_fn=live_closure)
+                        _apply_concluded(result, state, upd_concluded, default_reason="第二检查点评测完成")
                         break
                 if run.get("status") != "succeeded":
                     result["stop_reason"] = "cli_cannot_continue"
@@ -2545,8 +2611,9 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     if gate_reply is None:
                         # 等待期间宿主判了收工
                         result["stop_reason"] = "host_concluded"
-                        runlog.event("宿主收工", "等待回话期间收到收工判定")
-                        feed.emit("host_concluded", turn=turns)
+                        _apply_concluded(result, state, default_reason="等待回话期间收到收工判定")
+                        runlog.event("宿主收工", result["conclude_reason"])
+                        feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                         break
                 else:
                     # 卡在哪一层，就说哪一层的话：需求没交付是材料与成文关卡（按推荐走即可），
@@ -3159,32 +3226,42 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
 
     run_dir = checkpoints_dir.parent
     case_dir = run_dir.parent
-    if isinstance(discovered_record, dict) and in_suite_layout:
+    if isinstance(discovered_record, dict) and (in_suite_layout or require_suite_registration):
         reg_case = str(discovered_record.get("case") or discovered_record.get("case_id") or "").strip()
-        if reg_case and reg_case != case_dir.name:
+        if not reg_case:
+            errors.append("suite 登记缺少必需字段 case")
+        elif in_suite_layout and reg_case != case_dir.name:
             errors.append(f"suite 登记的 Case（{reg_case}）与检查点目录 Case（{case_dir.name}）不一致")
         reg_run_id = str(discovered_record.get("run_id") or "").strip()
+        if not reg_run_id:
+            errors.append("suite 登记缺少必需字段 run_id")
+        elif run_dir.name != reg_run_id:
+            errors.append(f"suite 登记的 run_id（{reg_run_id}）与当前检查点所属运行（{run_dir.name}）不一致")
+        reg_out_present = "out_dir" in discovered_record
         reg_out = str(discovered_record.get("out_dir") or "").strip()
-        if reg_out:
+        if reg_out_present and not reg_out:
+            errors.append("suite 登记的 out_dir 为空")
+        elif reg_out:
             try:
                 if Path(reg_out).resolve() != run_dir.resolve():
                     errors.append(f"suite 登记的运行目录（{reg_out}）与当前检查点所属运行目录（{run_dir}）不一致")
             except OSError:
                 errors.append(f"suite 登记的运行目录不可解析：{reg_out}")
-        elif reg_run_id and run_dir.name != reg_run_id:
-            errors.append(f"suite 登记的 run_id（{reg_run_id}）与当前检查点所属运行（{run_dir.name}）不一致")
 
     fixed = ((discovered_record or {}).get("checkpoints") or {}).get(point) if isinstance(discovered_record, dict) else None
     if (require_suite_registration or in_suite_layout) and not isinstance(fixed, dict):
         errors.append(f"suite 登记中缺少 {point} 检查点记录")
 
     expected_tree = checkpoints_dir / point
-    if in_suite_layout and isinstance(fixed, dict) and fixed.get("path"):
-        try:
-            if Path(str(fixed["path"])).resolve() != expected_tree.resolve():
-                errors.append(f"suite 登记的 {point} 快照路径（{fixed['path']}）与当前检查点路径（{expected_tree}）不一致")
-        except OSError:
-            errors.append(f"suite 登记的 {point} 快照路径不可解析：{fixed['path']}")
+    if (in_suite_layout or require_suite_registration) and isinstance(fixed, dict):
+        if not fixed.get("path"):
+            errors.append(f"suite 登记的 {point} 快照缺少必需字段 path")
+        else:
+            try:
+                if Path(str(fixed["path"])).resolve() != expected_tree.resolve():
+                    errors.append(f"suite 登记的 {point} 快照路径（{fixed['path']}）与当前检查点路径（{expected_tree}）不一致")
+            except OSError:
+                errors.append(f"suite 登记的 {point} 快照路径不可解析：{fixed['path']}")
     tree_dir = Path(str(fixed["path"])) if (isinstance(fixed, dict) and fixed.get("path")) else expected_tree
     dep_reg_path = str(((fixed or {}).get("dependencies") or {}).get("path") or "").strip() if isinstance(fixed, dict) else ""
     dep_dir = Path(dep_reg_path) if dep_reg_path else (checkpoints_dir / f"{point}.dependencies")

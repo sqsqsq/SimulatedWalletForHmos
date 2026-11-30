@@ -1842,8 +1842,10 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
                 pass
     record["source_restore_status"] = source_restore_status(state)
     record["execution_status"] = state.get("execution_status") or record.get("status")
-    for key in ("failure_kind", "pipeline"):
-        if key in state:
+    for key in ("failure_kind", "pipeline", "conclude_reason", "concluded", "early_end_ref",
+                "reprobe_error_at_request", "reprobe_error_at_consume", "pending_host_check",
+                "target_missing_at_consume", "concluded_turn", "concluded_segment"):
+        if key in state and state.get(key) is not None:
             record[key] = state.get(key)
     if record.get("status") in TERMINAL_STATUS or record.get("status") == "cli_failed":
         current = record.get("current_attempt")
@@ -3753,6 +3755,10 @@ def run_view(record: dict[str, Any]) -> dict[str, Any]:
     run_dir = Path(str(state["run_dir"])) if state.get("run_dir") else None
     view: dict[str, Any] = {"run_id": record.get("run_id"), "run_dir": str(run_dir) if run_dir else None,
                             "cli_run_id": state.get("cli_run_id"), "cli_runs": []}
+    for key in ("conclude_reason", "early_end_ref", "reprobe_error_at_request", "reprobe_error_at_consume",
+                "pending_host_check", "target_missing_at_consume", "concluded_turn", "concluded_segment"):
+        if state.get(key) is not None:
+            view[key] = state[key]
     if run_dir is None:
         view["problem"] = "当前运行目录解析不到"
         return view
@@ -4118,9 +4124,18 @@ def command_promote_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     if not saved or not Path(saved).is_dir():
         raise SystemExit(f"[multi] {case_id} 的 {point} 快照还没固定，先 checkpoint")
     source = Path(saved)
+    bundle_root = Path(str(suite.get("bundle_root") or path))
+    reg_run_id = str(record.get("run_id") or "").strip()
+    reg_out = str(record.get("out_dir") or "").strip()
+    if not reg_run_id:
+        raise SystemExit(f"[multi] {case_id} 的 suite 登记缺少 run_id，拒绝回流")
+    # 独立按 suite + case + run_id 确立应读检查点目录，绝不由待校验的 fixed.path 反推
+    anchored_run_dir = bundle_root / "cases" / case_id / reg_run_id
+    if not anchored_run_dir.is_dir() and reg_out:
+        anchored_run_dir = Path(reg_out)
     import run_case as rc  # noqa: PLC0415
     cp_check = rc.verify_checkpoint_bundle(
-        source.parent, point, suite_record=record, require_suite_registration=True,
+        anchored_run_dir / "checkpoints", point, suite_record=record, require_suite_registration=True,
     )
     if not cp_check["ok"] or not cp_check.get("formal_scoring_allowed"):
         reasons = list(cp_check.get("errors") or []) + [
@@ -4519,10 +4534,22 @@ def _capture_native_sessions_into(run_dir: Path, workspace_path: Path, target_ro
                                   for s in out["sessions"]):
         out["status"] = "incomplete"
     if ids:
+        err_marker = run_dir / "native-capture-error.json"
         try:
             write_json(target_root / "manifest.json", out)
+            err_marker.unlink(missing_ok=True)
         except OSError as exc:
             out.update(status="incomplete", manifest_error=str(exc))
+            try:
+                write_json(err_marker, {
+                    "status": "incomplete",
+                    "manifest_error": str(exc),
+                    "target_root": str(target_root),
+                    "session_ids": ids,
+                    "at": now(),
+                })
+            except OSError:
+                pass
     return out
 
 
