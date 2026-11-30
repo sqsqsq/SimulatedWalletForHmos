@@ -1513,8 +1513,9 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         ext = template / "doc/extensions"
         dev_base = run_multi_case.publish_to_demo.package_base_dir(run_multi_case.DEV_SOURCE)
         self.assertIsNotNone(dev_base)
+        ext_base = ext / "devops" / "base" if (ext / "devops" / "base").is_dir() else ext / "base"
         for rel in run_multi_case.publish_to_demo.enumerate_source(dev_base):
-            self.assertEqual((dev_base / rel).read_bytes(), (ext / "base" / rel).read_bytes(), rel)
+            self.assertEqual((dev_base / rel).read_bytes(), (ext_base / rel).read_bytes(), rel)
         self.assertFalse((ext / "hooks/retired/old.mjs").exists(), "demo 里上一版的机制文件残留在 template")
         self.assertEqual([str(template)] * 2, [call[0] for call in self.entry_calls],
                          "宿主入口没有按「写前核 → 物化」在 template 上各走一次")
@@ -2776,8 +2777,11 @@ class S18ReworkCheckpointConcludeSubagentAndPromptTests(unittest.TestCase):
             root = Path(tmp)
             ws = root / "ws"
             feat = "AR-R1"
-            (ws / "doc/features" / feat / "AR").mkdir(parents=True)
+            (ws / "doc/features" / feat / "AR/story-src").mkdir(parents=True, exist_ok=True)
             (ws / "doc/features" / feat / "AR/story.md").write_text("CONTENT-A\n", encoding="utf-8")
+            (ws / "doc/features" / feat / "AR/story-src/source-index.json").write_text(
+                json.dumps({"schema_version": "1.0", "sources": []}), encoding="utf-8",
+            )
             # 根外活动 CU 原件 + 独立系统副本
             cu_dir = ws / "doc/change-units/cu-ext"
             (cu_dir / "plan/reports").mkdir(parents=True)
@@ -2796,6 +2800,11 @@ class S18ReworkCheckpointConcludeSubagentAndPromptTests(unittest.TestCase):
             (out_dir / "cli-runtime/cr-1/events.jsonl").write_text('{"seq":1,"type":"text","content":"hi"}\n', encoding="utf-8")
             (out_dir / "prompts").mkdir()
             (out_dir / "prompts/turn-1.txt").write_text("hi\n", encoding="utf-8")
+            (out_dir / "native-sessions/sess-1").mkdir(parents=True)
+            (out_dir / "native-sessions/sess-1/session.v4.jsonl.zstd").write_bytes(b"stub-zstd")
+            (out_dir / "native-sessions/manifest.json").write_text(
+                json.dumps({"status": "complete", "sessions": [{"session_id": "sess-1", "header_matches": True}]}), encoding="utf-8",
+            )
             state = {
                 "case": "auto", "run_id": "run-1", "cli_run_id": "cr-1", "cli_session_id": "sess-1",
                 "status": "awaiting_reply", "awaiting_turn": 1, "awaiting_kind": "initial_checkpoint",
@@ -2806,6 +2815,7 @@ class S18ReworkCheckpointConcludeSubagentAndPromptTests(unittest.TestCase):
             (out_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
             with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
                     mock.patch.object(rc, "_load_case", return_value=({"feature": feat, "update_request": "/story update AR-R1"}, out_dir, feat)):
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
@@ -2835,7 +2845,7 @@ class S18ReworkCheckpointConcludeSubagentAndPromptTests(unittest.TestCase):
                     "suite_id": "s-r1", "bundle_root": str(suite_dir),
                     "case_states": {
                         "auto": {
-                            "case": "auto", "feature": feat, "workspace": str(ws), "run_id": "run-1",
+                            "case": "auto", "feature": feat, "workspace": str(ws), "run_id": "run-1", "out_dir": str(out_dir),
                             "checkpoints": {
                                 "initial": {
                                     "path": p1["path"], "digest": p1["digest"],
@@ -3519,3 +3529,338 @@ class S21ReworkFullChainTests(unittest.TestCase):
             self.assertEqual(2, len(ok_multi["segments"]))
             self.assertIn(seg1_full, ok_multi["text"])
             self.assertIn(seg2_full, ok_multi["text"])
+
+
+class S24ReworkFullChainPublicEntryTests(S21ReworkFullChainTests):
+    """2.0.8 S24（04 批第三轮返修 R1–R4 全链公开入口验真）：
+    - R1：已签依赖清单 status=incomplete 或 suite 布局缺 suite.json / 缺 Case 登记 / 错 run_id / 错 path 时，
+          promote、resume_update、measure 三个公开消费入口统一拒绝且零写入；恢复合法登记后干净回流与重复回流通过；
+    - R2：正常 conclude 在现场目录消失或缺少 requested_start_phase/requested_end_at 时绝不凭旧缓存 closure 入队，
+          保持 worker 存活并报确切原因；提前收工（--early-end-ref）记录现场不可读待核项并保护兄弟案；
+    - R3：DSH 运行已登记父 session_id 但整目录 native-sessions/ 缺失、或 manifest 宣称已捕获却缺磁盘文件时，
+          measure_run 统一设 formal_scoring_allowed=False 并记 pending_host_check；合法非 DSH 运行保持原判据；
+    - R4：超过 200 字的已保全片段后段（第 201–230 字）与原生候选冲突时拒绝恢复并保全原片段；
+          无 message_id 路径仅靠计数推断（explicit_turn=None）拒绝恢复，真实 explicit_turn 且完整前缀唯一匹配才恢复。
+    """
+
+    def test_s24_r1_incomplete_checkpoint_and_missing_or_mismatched_suite_reg_blocked_across_all_three_consumers(self) -> None:
+        import contextlib  # noqa: E402
+        import io  # noqa: E402
+        import measure_run  # noqa: E402
+        import run_case as rc  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "ws"
+            feat = "AR-S24"
+            (ws / f"doc/features/{feat}/AR/story-src").mkdir(parents=True)
+            (ws / f"doc/features/{feat}/AR/story.md").write_text("# AR-S24\n", encoding="utf-8")
+            # 1) 构造已签摘要完好但 dependencies/manifest.json status=incomplete（缺 source-index.json 对应来源）的检查点
+            suite_dir = root / "suite-s24"
+            out_dir = suite_dir / "cases/auto/run-s24"
+            out_dir.mkdir(parents=True)
+            (out_dir / "events.jsonl").write_text('{"seq":1,"type":"text","content":"ok"}\n', encoding="utf-8")
+            (out_dir / "live.jsonl").write_text('{"event":"run_start"}\n', encoding="utf-8")
+            (out_dir / "runlog.md").write_text("# log\n", encoding="utf-8")
+            (out_dir / "native-sessions/sess-s24").mkdir(parents=True)
+            self._write_v4_zstd(out_dir / "native-sessions/sess-s24/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "sess-s24", "cwd": str(ws)},
+            ])
+            (out_dir / "native-sessions/manifest.json").write_text(
+                json.dumps({"status": "complete", "sessions": [{"session_id": "sess-s24", "header_matches": True}]}), encoding="utf-8",
+            )
+            sys_dir = root / "req-sys"
+            sys_dir.mkdir()
+            (sys_dir / "AR-S24.json").write_text(json.dumps({"id": "AR-S24", "version": 1}), encoding="utf-8")
+            state = {
+                "case": "auto", "run_id": "run-s24", "cli": "dsh", "session_id": "sess-s24",
+                "status": "awaiting_reply", "awaiting_turn": 1, "awaiting_kind": "initial_checkpoint",
+                "checkpoint_stage": "initial", "after_initial": "update", "workspace": str(ws),
+                "requirement_system_dir": str(sys_dir),
+                "lease_expires_epoch": 9999999999, "closure": {"target_closed": True},
+            }
+            (out_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+            with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "_load_case", return_value=({"feature": feat, "update_request": "/story update AR-S24"}, out_dir, feat)):
+                buf = io.StringIO()
+                with mock.patch.object(rc, "_source_index", return_value=({"status": "error", "problems": ["missing source"]}, None, None)), \
+                        contextlib.redirect_stdout(buf):
+                    self.assertEqual(0, rc.cmd_checkpoint("auto", "initial"))
+                p1 = json.loads(buf.getvalue())
+                # 故意无有效 source-index，依赖清单为 status=incomplete（但已签摘要完好）
+                self.assertEqual("incomplete", p1["dependencies_status"])
+                suite_doc = {
+                    "suite_id": "suite-s24", "bundle_root": str(suite_dir),
+                    "case_states": {
+                        "auto": {
+                            "case": "auto", "feature": feat, "workspace": str(ws), "run_id": "run-s24", "out_dir": str(out_dir),
+                            "checkpoints": {
+                                "initial": {
+                                    "path": p1["path"], "digest": p1["digest"],
+                                    "dependencies": {"path": p1["dependencies_path"], "manifest_sha256": p1["dependencies_manifest_sha256"], "status": p1["dependencies_status"]},
+                                    "review": {"path": p1["review_path"], "manifest_sha256": p1["review_manifest_sha256"]},
+                                },
+                            },
+                        },
+                    },
+                }
+                (suite_dir / "suite.json").write_text(json.dumps(suite_doc), encoding="utf-8")
+                features_dst = root / "promoted"
+
+                # 三个公开消费入口均必须拒绝 incomplete 检查点且零写入
+                with mock.patch.object(run_multi_case, "load_suite", return_value=(suite_dir, suite_doc)), \
+                        mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                        mock.patch.object(run_multi_case, "FEATURES_ROOT", features_dst):
+                    with self.assertRaises(SystemExit) as cm:
+                        run_multi_case.command_promote_checkpoint("suite-s24", "auto", "initial")
+                    self.assertIn("incomplete", str(cm.exception))
+                    self.assertFalse((features_dst / feat).exists())
+
+                buf_res = io.StringIO()
+                with contextlib.redirect_stdout(buf_res):
+                    self.assertEqual(1, rc.cmd_resume_update("auto", "/story update AR-S24"))
+                self.assertFalse((out_dir / rc.RESUME_FILE).exists())
+
+                m_inc = measure_run.measure(Path(p1["review_path"]) / "events.jsonl", run_dir=Path(p1["review_path"]))
+                self.assertFalse(m_inc["formal_scoring_allowed"], m_inc["checkpoint_integrity"])
+
+                # 2) 补齐 source-index.json 重新固定完整检查点（status=complete），再验缺 suite.json / 错 run_id / 恢复通过
+                shutil.rmtree(out_dir / "checkpoints")
+                (ws / f"doc/features/{feat}/AR/story-src/source-index.json").write_text(
+                    json.dumps({"schema_version": "1.0", "sources": []}), encoding="utf-8",
+                )
+                buf2 = io.StringIO()
+                with mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
+                        contextlib.redirect_stdout(buf2):
+                    self.assertEqual(0, rc.cmd_checkpoint("auto", "initial"))
+                p2 = json.loads(buf2.getvalue())
+                self.assertEqual("complete", p2["dependencies_status"])
+                suite_doc["case_states"]["auto"]["checkpoints"]["initial"] = {
+                    "path": p2["path"], "digest": p2["digest"],
+                    "dependencies": {"path": p2["dependencies_path"], "manifest_sha256": p2["dependencies_manifest_sha256"], "status": p2["dependencies_status"]},
+                    "review": {"path": p2["review_path"], "manifest_sha256": p2["review_manifest_sha256"]},
+                }
+
+                # (a) 删掉 suite.json → measure 与 resume_update 必须均拒绝（formal_scoring_allowed=False）
+                (suite_dir / "suite.json").unlink()
+                m_nosuite = measure_run.measure(Path(p2["review_path"]) / "events.jsonl", run_dir=Path(p2["review_path"]))
+                self.assertFalse(m_nosuite["formal_scoring_allowed"])
+                self.assertTrue(any("suite.json" in str(x) for x in m_nosuite["checkpoint_integrity"]["errors"]))
+                buf_nosuite = io.StringIO()
+                with contextlib.redirect_stdout(buf_nosuite):
+                    self.assertEqual(1, rc.cmd_resume_update("auto", "/story update AR-S24"))
+                self.assertFalse((out_dir / rc.RESUME_FILE).exists())
+
+                # (b) suite.json 中 run_id/out_dir 指向另一个 run → 同样拒绝
+                wrong_suite = json.loads(json.dumps(suite_doc))
+                wrong_suite["case_states"]["auto"]["run_id"] = "run-other"
+                wrong_suite["case_states"]["auto"]["out_dir"] = str(suite_dir / "cases/auto/run-other")
+                (suite_dir / "suite.json").write_text(json.dumps(wrong_suite), encoding="utf-8")
+                m_wrong = measure_run.measure(Path(p2["review_path"]) / "events.jsonl", run_dir=Path(p2["review_path"]))
+                self.assertFalse(m_wrong["formal_scoring_allowed"])
+
+                # (c) 恢复正确 suite.json → measure 允许正式分、首次 promote=promoted、重复 promote=already_promoted、resume_update=0
+                (suite_dir / "suite.json").write_text(json.dumps(suite_doc), encoding="utf-8")
+                m_ok = measure_run.measure(Path(p2["review_path"]) / "events.jsonl", run_dir=Path(p2["review_path"]))
+                self.assertTrue(m_ok["formal_scoring_allowed"], m_ok)
+                with mock.patch.object(run_multi_case, "load_suite", return_value=(suite_dir, suite_doc)), \
+                        mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                        mock.patch.object(run_multi_case, "FEATURES_ROOT", features_dst):
+                    b_p1 = io.StringIO()
+                    with contextlib.redirect_stdout(b_p1):
+                        self.assertEqual(0, run_multi_case.command_promote_checkpoint("suite-s24", "auto", "initial"))
+                    self.assertEqual("promoted", json.loads(b_p1.getvalue())["status"])
+                    b_p2 = io.StringIO()
+                    with contextlib.redirect_stdout(b_p2):
+                        self.assertEqual(0, run_multi_case.command_promote_checkpoint("suite-s24", "auto", "initial"))
+                    self.assertEqual("already_promoted", json.loads(b_p2.getvalue())["status"])
+                buf_rok = io.StringIO()
+                with mock.patch.object(rc, "deliver_update_inputs", return_value=[]), \
+                        contextlib.redirect_stdout(buf_rok):
+                    self.assertEqual(0, rc.cmd_resume_update("auto", "/story update AR-S24"))
+                self.assertTrue((out_dir / rc.RESUME_FILE).is_file())
+
+    def test_s24_r2_normal_conclude_forbids_cached_closure_when_feature_dir_or_fields_missing(self) -> None:
+        import contextlib  # noqa: E402
+        import io  # noqa: E402
+        import run_case as rc  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "ws"
+            feat = "ISSUE-206"
+            out_a = root / "cases/car/run-1"
+            out_b = root / "cases/auto/run-2"
+            out_a.mkdir(parents=True)
+            out_b.mkdir(parents=True)
+            sibling = {"case": "auto", "run_id": "run-2", "status": "running", "current_turn": 2}
+            (out_b / "state.json").write_text(json.dumps(sibling), encoding="utf-8")
+
+            base_state = {
+                "case": "car", "run_id": "run-1", "status": "running", "current_turn": 3,
+                "checkpoint_stage": "initial", "requested_start_phase": "story", "requested_end_at": "phase:plan",
+                "closure": {"target_closed": True, "target_missing": []}, "lease_expires_epoch": 9999999999,
+            }
+            (out_a / "state.json").write_text(json.dumps(base_state), encoding="utf-8")
+
+            with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "_load_case", return_value=({"feature": feat}, out_a, feat)):
+                # 1) 现场需求目录不存在 → 绝不凭旧缓存 closure.target_closed=True 放行，不写 conclude.json
+                buf1 = io.StringIO()
+                with contextlib.redirect_stdout(buf1):
+                    self.assertEqual(1, rc.cmd_conclude("car", "missing dir", run_id="run-1"))
+                self.assertFalse((out_a / rc.CONCLUDE_FILE).exists())
+                self.assertIn("不存在", buf1.getvalue())
+
+                # 2) 目录存在但缺少 requested_end_at → 同样拒绝正常收工，不写 conclude.json
+                (ws / f"doc/features/{feat}").mkdir(parents=True)
+                no_end = dict(base_state)
+                no_end.pop("requested_end_at")
+                (out_a / "state.json").write_text(json.dumps(no_end), encoding="utf-8")
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    self.assertEqual(1, rc.cmd_conclude("car", "missing end_at", run_id="run-1"))
+                self.assertFalse((out_a / rc.CONCLUDE_FILE).exists())
+                self.assertIn("requested_end_at", buf2.getvalue())
+
+                # 3) 带合法 --early-end-ref 在现场目录消失时可早停，且写入 reprobe_error 与 pending_host_check，并保护兄弟案
+                shutil.rmtree(ws / f"doc/features/{feat}")
+                (out_a / "state.json").write_text(json.dumps(base_state), encoding="utf-8")
+                auth = root / "early-auth.md"
+                auth.write_text("# 提前收工授权\n\n确认外部阻断。\n", encoding="utf-8")
+                buf3 = io.StringIO()
+                with contextlib.redirect_stdout(buf3):
+                    self.assertEqual(0, rc.cmd_conclude("car", "early stop", run_id="run-1", early_end_ref=str(auth)))
+                req = json.loads((out_a / rc.CONCLUDE_FILE).read_text(encoding="utf-8"))
+                self.assertTrue(req.get("pending_host_check"), req)
+                self.assertTrue(req.get("reprobe_error_at_request"), req)
+                # 授权原件篡改后 worker 消费拒绝
+                auth.write_text("# 篡改后的授权\n", encoding="utf-8")
+                self.assertIsNone(rc.pop_conclude_request(
+                    out_a, state=dict(base_state), facts={"target_closed": False}, current_segment="initial", current_turn=3))
+                self.assertEqual(sibling, json.loads((out_b / "state.json").read_text(encoding="utf-8")))
+
+    def test_s24_r3_reconciles_expected_dsh_parent_missing_dir_and_manifest_claim_vs_non_dsh(self) -> None:
+        import measure_run  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "ws"
+            ws.mkdir()
+
+            # 1) DSH run 有父 session_id 但整个 native-sessions/ 目录缺失 → formal_scoring_allowed=False + expected_native_parent_missing
+            run1 = root / "run-dsh-nodir"
+            run1.mkdir()
+            (run1 / "state.json").write_text(json.dumps({"cli": "dsh", "session_id": "sess-dsh-1", "workspace": str(ws)}), encoding="utf-8")
+            (run1 / "events.jsonl").write_text(json.dumps({"seq": 1, "type": "text", "session_id": "sess-dsh-1", "content": "ok"}) + "\n", encoding="utf-8")
+            m1 = measure_run.measure(run1 / "events.jsonl", run_dir=run1)
+            self.assertFalse(m1["formal_scoring_allowed"], m1["isolation_boundary"])
+            self.assertTrue(any(x["kind"] == "expected_native_parent_missing" for x in m1["isolation_boundary"]["pending_host_check"]))
+
+            # 2) manifest.json 宣称已捕获 sess-dsh-1 但文件不在磁盘 → formal_scoring_allowed=False + manifest_claimed_parent_missing
+            (run1 / "native-sessions").mkdir()
+            (run1 / "native-sessions/manifest.json").write_text(
+                json.dumps({"status": "complete", "sessions": [{"session_id": "sess-dsh-1", "header_matches": True}]}), encoding="utf-8",
+            )
+            m2 = measure_run.measure(run1 / "events.jsonl", run_dir=run1)
+            self.assertFalse(m2["formal_scoring_allowed"], m2["isolation_boundary"])
+            self.assertTrue(any(x["kind"] == "manifest_claimed_parent_missing" for x in m2["isolation_boundary"]["pending_host_check"]))
+
+            # 3) 真实落盘合法父会话 .zstd → formal_scoring_allowed=True
+            self._write_v4_zstd(run1 / "native-sessions/sess-dsh-1/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "sess-dsh-1", "cwd": str(ws)},
+            ])
+            m3 = measure_run.measure(run1 / "events.jsonl", run_dir=run1)
+            self.assertTrue(m3["formal_scoring_allowed"], m3["isolation_boundary"])
+
+            # 4) 合法非 DSH 运行（opencode，无 native-sessions/）→ 不报 DSH 父会话缺失，formal_scoring_allowed=True
+            run_oc = root / "run-opencode"
+            run_oc.mkdir()
+            (run_oc / "state.json").write_text(json.dumps({"cli": "opencode", "session_id": "oc-sess-1", "workspace": str(ws)}), encoding="utf-8")
+            (run_oc / "events.jsonl").write_text(json.dumps({"seq": 1, "type": "text", "session_id": "oc-sess-1", "content": "ok"}) + "\n", encoding="utf-8")
+            m_oc = measure_run.measure(run_oc / "events.jsonl", run_dir=run_oc)
+            self.assertTrue(m_oc["formal_scoring_allowed"], m_oc["isolation_boundary"])
+
+    def test_s24_r4_native_recovery_rejects_post_200_conflict_and_inferred_turn_via_poll_and_answer(self) -> None:
+        import contextlib  # noqa: E402
+        import io  # noqa: E402
+        import run_case as rc  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "ws"
+            ws.mkdir()
+            out_dir = root / "run-r4"
+            out_dir.mkdir()
+            dsh_home = root / "dsh-home"
+
+            # 1) 同 message_id、同 turn，前 200 字相同但第 201–230 字完全冲突 → 必须拒绝恢复并保留已保全片段
+            common_200 = "请确认本次数字车钥匙分享需求中的关键业务决策范围：" + ("甲" * 175)
+            self.assertEqual(200, len(common_200))
+            preserved_230 = common_200 + ("乙" * 30)
+            conflicting_cand = common_200 + ("丙" * 30) + "后续完整选项1与2"
+            self._write_v4_zstd(dsh_home / "sessions/x/sess-230/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "sess-230", "cwd": str(ws)},
+                {"type": "turn/start", "data": {"turn": 2}},
+                {"type": "assistant/message", "time": 1000,
+                 "data": {"turn": 2, "message": {"id": "m-230", "content": [{"type": "text", "text": conflicting_cand}]}}},
+            ])
+            with mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home)}), \
+                    mock.patch.object(rc, "REPO_ROOT", ws):
+                bad_230 = rc.collect_turn_prompt(
+                    [{"seq": 1, "type": "text", "message_id": "m-230", "content": preserved_230, "source_truncated": True}],
+                    cli_run_id="cr-230", session_id="sess-230", out_dir=out_dir, turn=2,
+                )
+            self.assertFalse(bad_230["complete"], bad_230)
+            self.assertEqual(preserved_230, bad_230["text"])
+            self.assertIn("230", bad_230["incomplete_reason"])
+
+            # 通过公开 poll + reply 入口核验：不完整的待答必须拒绝提交答复
+            (out_dir / "state.json").write_text(json.dumps({
+                "case": "car", "run_id": "run-r4", "status": "awaiting_reply", "awaiting_turn": 2,
+                "awaiting_prompt_complete": False, "awaiting_prompt_source": "events_truncated",
+                "awaiting_prompt_incomplete_reason": bad_230["incomplete_reason"],
+                "awaiting_prompt_text": bad_230["text"], "lease_expires_epoch": 9999999999,
+            }), encoding="utf-8")
+            with mock.patch.object(rc, "_load_case", return_value=({"feature": "ISSUE-206"}, out_dir, "ISSUE-206")):
+                b_poll = io.StringIO()
+                with contextlib.redirect_stdout(b_poll):
+                    rc.cmd_poll("car", 0, 0, 0, 0)
+                poll_out = json.loads(b_poll.getvalue())
+                self.assertFalse(poll_out.get("awaiting_prompt_complete"), poll_out)
+                b_ans = io.StringIO()
+                with contextlib.redirect_stdout(b_ans):
+                    self.assertEqual(1, rc.cmd_reply("car", "选方案1", run_id="run-r4", turn="2"))
+                self.assertIn("截断或不完整", b_ans.getvalue())
+                self.assertFalse((out_dir / rc.REPLY_FILE).exists())
+
+            # 2) 无 message_id 且原生消息仅有计数推断（无 explicit_turn）→ 必须拒绝恢复
+            inferred_full = preserved_230 + "——完整末尾选项"
+            self._write_v4_zstd(dsh_home / "sessions/x/sess-inferred/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "sess-inferred", "cwd": str(ws)},
+                {"type": "user/message", "data": {"content": "turn1"}},
+                {"type": "user/message", "data": {"content": "turn2"}},
+                {"type": "assistant/message", "time": 2000,
+                 "data": {"message": {"content": [{"type": "text", "text": inferred_full}]}}},
+            ])
+            with mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home)}), \
+                    mock.patch.object(rc, "REPO_ROOT", ws):
+                bad_inf = rc.collect_turn_prompt(
+                    [{"seq": 1, "type": "text", "content": preserved_230, "source_truncated": True}],
+                    cli_run_id="cr-inf", session_id="sess-inferred", out_dir=out_dir, turn=2,
+                )
+            self.assertFalse(bad_inf["complete"], bad_inf)
+            self.assertIn("explicit_turn", bad_inf["incomplete_reason"])
+
+            # 3) 无 message_id 但具备真实 explicit_turn=2 且完整 230 字前缀唯一匹配 → 恢复成功
+            self._write_v4_zstd(dsh_home / "sessions/x/sess-explicit/session.v4.jsonl.zstd", [
+                {"type": "session", "version": 4, "id": "sess-explicit", "cwd": str(ws)},
+                {"type": "turn/start", "data": {"turn": 2}},
+                {"type": "assistant/message", "time": 3000,
+                 "data": {"turn": 2, "message": {"content": [{"type": "text", "text": inferred_full}]}}},
+            ])
+            with mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home)}), \
+                    mock.patch.object(rc, "REPO_ROOT", ws):
+                ok_exp = rc.collect_turn_prompt(
+                    [{"seq": 1, "type": "text", "content": preserved_230, "source_truncated": True}],
+                    cli_run_id="cr-exp", session_id="sess-explicit", out_dir=out_dir, turn=2,
+                )
+            self.assertTrue(ok_exp["complete"], ok_exp)
+            self.assertEqual(inferred_full, ok_exp["text"])

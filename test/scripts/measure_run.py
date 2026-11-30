@@ -1891,6 +1891,60 @@ def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
                         target=f"{ns_root_str}/manifest.json",
                         detail=f"原生会话采集清单状态为 {m_status}（{manifest.get('error') or manifest.get('manifest_error') or '存在未闭合采集缺口'}）")
 
+    # 3) 对账预期 DSH 父会话与实际落盘原生父会话：整目录缺失、清单宣称已捕获却缺文件、或登记的父 ID 未落盘均进入待核
+    captured_parent_ids = {p.parent.name for p, _ in sessions.get("read") or []}
+    if isinstance(manifest, dict):
+        for s_entry in manifest.get("sessions") or []:
+            if not isinstance(s_entry, dict):
+                continue
+            sid = str(s_entry.get("session_id") or "").strip()
+            if sid and sid not in captured_parent_ids and not any(
+                i.get("session_id") == sid and i.get("kind") in ("native_parent_decode_error", "native_capture_entry_problem")
+                for i in provenance_issues
+            ):
+                add_pending("manifest_claimed_parent_missing", role="parent", session_id=sid,
+                            tool="native_capture", target=f"{ns_root_str}/{sid}/session.v4.jsonl.zstd",
+                            detail=f"采集清单登记了父会话 {sid}，但磁盘原生原件缺失或未解码")
+    _non_dsh = frozenset({"opencode", "claude", "codex", "cursor"})
+    cli_name = ""
+    exp_sids: list[str] = []
+    if run_dir is not None:
+        for fname in ("state.json", "run.json"):
+            fp = run_dir / fname
+            if not fp.is_file():
+                continue
+            try:
+                doc = json.loads(fp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            c = str(doc.get("cli") or doc.get("adapter") or doc.get("provider") or "").strip().lower()
+            if c and not cli_name:
+                cli_name = c
+            for val in (doc.get("session_id"), *(doc.get("session_ids") or [])):
+                s = str(val or "").strip()
+                if s and s not in exp_sids:
+                    exp_sids.append(s)
+    for ev in events or []:
+        if not isinstance(ev, dict):
+            continue
+        ec = str(ev.get("cli") or ev.get("provider") or "").strip().lower()
+        if ec and not cli_name:
+            cli_name = ec
+        s = str(ev.get("session_id") or "").strip()
+        if s and s not in exp_sids:
+            exp_sids.append(s)
+    if cli_name not in _non_dsh:
+        for sid in exp_sids:
+            if sid not in captured_parent_ids and not any(
+                i.get("session_id") == sid and i.get("kind") in ("native_parent_decode_error", "manifest_claimed_parent_missing")
+                for i in provenance_issues
+            ):
+                add_pending("expected_native_parent_missing", role="parent", session_id=sid,
+                            tool="native_capture", target=f"{ns_root_str}/{sid}/session.v4.jsonl.zstd",
+                            detail=f"本轮已登记的 DSH 父会话 {sid} 未在 native-sessions/ 中落盘或解码（目录缺失或采集未完成）")
+
     if not sessions.get("read"):
         return out, provenance_issues
 

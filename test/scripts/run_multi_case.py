@@ -471,8 +471,11 @@ def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[st
             raise SystemExit(f"[multi] template 与 demo/doc/extensions 字节不同：{demo_diff[:5]}")
         # 2) 核 template/doc/extensions/base 与无样例 DEV_SOURCE/base 逐字节同源（防未同步开发字节）
         dev_rel = set(publish_to_demo.enumerate_source(dev_base))
-        tpl_base = installed / "base"
+        tpl_base = installed / "devops" / "base" if (installed / "devops" / "base").is_dir() else installed / "base"
         tpl_base_rel = set(publish_to_demo.enumerate_source(tpl_base))
+        # 过渡态：demo 仍为 1.1 布局时 base/ 内含已退出的 package-manifest.yaml，而开发源已迁至 devops/manifest.yaml
+        if pkg_file.name == "package-manifest.yaml" and (DEV_SOURCE / "devops" / "manifest.yaml").is_file():
+            tpl_base_rel = tpl_base_rel - {"package-manifest.yaml"}
         if dev_rel != tpl_base_rel:
             raise SystemExit(f"[multi] demo/template 的 base 与开发源不同源（禁止静默替换，先同步 demo）："
                              f"多出 {sorted(tpl_base_rel - dev_rel)[:5]}、缺少 {sorted(dev_rel - tpl_base_rel)[:5]}")
@@ -4119,9 +4122,12 @@ def command_promote_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     cp_check = rc.verify_checkpoint_bundle(
         source.parent, point, suite_record=record, require_suite_registration=True,
     )
-    if not cp_check["ok"]:
+    if not cp_check["ok"] or not cp_check.get("formal_scoring_allowed"):
+        reasons = list(cp_check.get("errors") or []) + [
+            f"{p.get('kind')}:{p.get('path')}({p.get('reason')})" for p in cp_check.get("pending_items") or []
+        ]
         raise SystemExit(
-            f"[multi] {case_id} 的 {point} 检查点原件校验失败（{'；'.join(cp_check['errors'])}）——拒绝回流")
+            f"[multi] {case_id} 的 {point} 检查点原件未闭合或存在待核缺项（{'；'.join(reasons)}）——拒绝回流")
     deps = fixed.get("dependencies") or {}
     if is_archive_name(str(record["feature"])):
         raise SystemExit(f"[multi] {case_id} 的需求编号与归档目录 doc/features/archive 同名，拒绝回流")

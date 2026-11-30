@@ -94,15 +94,15 @@ def _install_dev_source() -> Path:
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(data)
     link_harness_yaml(root)
-    return ext
+    return ext / "devops" if (ext / "devops" / "base").is_dir() else ext
 
 
-#: 开发源装在临时消费工程 `doc/extensions` 下的那一份（含 manifest/knowledge/adapters/base）
+#: 开发源装在临时消费工程 `doc/extensions` 下的那一份（2.0 为 `doc/extensions/devops`，含 `manifest.yaml` 与 `base/`）
 DEV_EXT = _install_dev_source()
 #: 开发源机制包目录（`<DEV_EXT>/base`）
 DEV_BASE = DEV_EXT / "base"
 #: 那个临时消费工程的根：按消费相对路径（`doc/extensions/...`）起脚本、读文件时的工作目录
-DEV_ROOT = DEV_EXT.parents[1]
+DEV_ROOT = DEV_EXT.parents[2] if DEV_EXT.name == "devops" else DEV_EXT.parents[1]
 
 
 _INSTALLED: Path | None = None

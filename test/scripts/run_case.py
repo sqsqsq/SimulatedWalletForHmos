@@ -368,12 +368,12 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
                     for seg in segments:
                         seg_mid = seg.get("message_id")
                         seg_text = str(seg.get("content") or "").strip()
-                        seg_prefix = seg_text[:200]
                         if seg_mid:
                             pool = [
                                 m for m in native_msgs
                                 if str(m.get("id") or "").strip() == seg_mid
                                 and (turn is None or m.get("turn") is None or int(m["turn"]) == int(turn))
+                                and (m.get("row_index") not in used_rows)
                             ]
                             if not pool:
                                 all_matched = False
@@ -382,26 +382,26 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
                         elif turn is not None:
                             pool = [
                                 m for m in native_msgs
-                                if m.get("turn") is not None and int(m["turn"]) == int(turn)
+                                if m.get("explicit_turn") is not None and int(m["explicit_turn"]) == int(turn)
                                 and (m.get("row_index") not in used_rows)
                             ]
                             if not pool:
                                 all_matched = False
-                                incomplete_reason = f"原生会话缺少归属到 turn={turn} 的消息身份，拒绝按跨轮/无身份前缀恢复"
+                                incomplete_reason = f"原生会话缺少带显式 explicit_turn={turn} 归属的消息（拒绝凭计数推断或无身份前缀恢复）"
                                 break
                         else:
                             all_matched = False
-                            incomplete_reason = "缺少 message_id 与 turn 身份，无法核实原生恢复归属"
+                            incomplete_reason = "缺少 message_id 与显式 turn 身份，无法核实原生恢复归属"
                             break
                         matched = [
                             m for m in pool
-                            if seg_prefix and str(m["text"]).strip().startswith(seg_prefix)
+                            if seg_text and str(m["text"]).strip().startswith(seg_text)
                             and len(str(m["text"]).strip()) >= len(seg_text)
                         ]
                         if len(matched) != 1:
                             all_matched = False
                             incomplete_reason = (
-                                f"同身份候选匹配数={len(matched)}（需唯一匹配），拒绝盲目恢复"
+                                f"同身份候选完整前缀匹配数={len(matched)}（需唯一且逐字兼容已保全全部 {len(seg_text)} 字），拒绝覆盖冲突文本"
                             )
                             break
                         chosen = matched[0]
@@ -3114,8 +3114,8 @@ def _verify_signed_review_dir(dest: Path) -> tuple[bool, dict | None, str]:
     return True, manifest, ""
 
 
-def _discover_suite_record_for_checkpoints(checkpoints_dir: Path) -> tuple[dict | None, str | None]:
-    """当检查点位于 `<suite>/cases/<case>/<run>/checkpoints` 时自动发现同 suite 的 Case 登记记录。"""
+def _discover_suite_record_for_checkpoints(checkpoints_dir: Path) -> tuple[dict | None, str | None, bool]:
+    """当检查点位于 `<suite>/cases/<case>/<run>/checkpoints` 时自动发现同 suite 的 Case 登记记录并标记 suite 布局。"""
     try:
         # checkpoints -> <run> -> <case> -> cases -> <suite_dir>
         run_dir = checkpoints_dir.parent
@@ -3123,18 +3123,20 @@ def _discover_suite_record_for_checkpoints(checkpoints_dir: Path) -> tuple[dict 
         cases_dir = case_dir.parent
         suite_dir = cases_dir.parent
         if cases_dir.name != "cases":
-            return None, None
+            return None, None, False
         suite_path = suite_dir / "suite.json"
         if not suite_path.is_file():
-            return None, None
+            return None, f"suite 布局下的检查点缺少 suite.json 登记：{suite_path}", True
         suite = json.loads(suite_path.read_text(encoding="utf-8"))
         case_states = suite.get("case_states") if isinstance(suite, dict) else None
         if not isinstance(case_states, dict):
-            return None, f"suite.json 缺少 case_states：{suite_path}"
+            return None, f"suite.json 缺少 case_states：{suite_path}", True
         rec = case_states.get(case_dir.name)
-        return (rec if isinstance(rec, dict) else None), None
+        if not isinstance(rec, dict):
+            return None, f"suite.json 缺少 Case 登记：{case_dir.name}", True
+        return rec, None, True
     except (OSError, ValueError) as exc:
-        return None, f"suite.json 读取或解析失败：{exc}"
+        return None, f"suite.json 读取或解析失败：{exc}", True
 
 
 def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
@@ -3142,23 +3144,48 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
                              require_suite_registration: bool = False,
                              check_promoted_match: bool = False) -> dict:
     """测量、回流与续跑共用的检查点整组原件校验器：
-    同时核对正文树、suite 登记、`dependencies/manifest.json` 及其全部依赖副本、`review/manifest.json`
-    及其全部已签原件与无未登记子文件，任何缺失或损坏绝不按空对象放行。
+    同时核对正文树、suite 登记（含 run/case/point/path 归属）、`dependencies/manifest.json` 及其全部依赖副本、
+    `review/manifest.json` 及其全部已签原件与无未登记子文件，任何缺失或损坏绝不按空对象放行。
     """
     errors: list[str] = []
     pending_items: list[dict[str, str]] = []
     discovered_record = suite_record
+    in_suite_layout = checkpoints_dir.parent.parent.parent.name == "cases"
     if discovered_record is None:
-        auto_rec, auto_err = _discover_suite_record_for_checkpoints(checkpoints_dir)
+        auto_rec, auto_err, in_suite_layout = _discover_suite_record_for_checkpoints(checkpoints_dir)
         if auto_err:
             errors.append(auto_err)
         discovered_record = auto_rec
 
+    run_dir = checkpoints_dir.parent
+    case_dir = run_dir.parent
+    if isinstance(discovered_record, dict) and in_suite_layout:
+        reg_case = str(discovered_record.get("case") or discovered_record.get("case_id") or "").strip()
+        if reg_case and reg_case != case_dir.name:
+            errors.append(f"suite 登记的 Case（{reg_case}）与检查点目录 Case（{case_dir.name}）不一致")
+        reg_run_id = str(discovered_record.get("run_id") or "").strip()
+        reg_out = str(discovered_record.get("out_dir") or "").strip()
+        if reg_out:
+            try:
+                if Path(reg_out).resolve() != run_dir.resolve():
+                    errors.append(f"suite 登记的运行目录（{reg_out}）与当前检查点所属运行目录（{run_dir}）不一致")
+            except OSError:
+                errors.append(f"suite 登记的运行目录不可解析：{reg_out}")
+        elif reg_run_id and run_dir.name != reg_run_id:
+            errors.append(f"suite 登记的 run_id（{reg_run_id}）与当前检查点所属运行（{run_dir.name}）不一致")
+
     fixed = ((discovered_record or {}).get("checkpoints") or {}).get(point) if isinstance(discovered_record, dict) else None
-    if require_suite_registration and not isinstance(fixed, dict):
+    if (require_suite_registration or in_suite_layout) and not isinstance(fixed, dict):
         errors.append(f"suite 登记中缺少 {point} 检查点记录")
 
-    tree_dir = Path(str(fixed["path"])) if (isinstance(fixed, dict) and fixed.get("path")) else (checkpoints_dir / point)
+    expected_tree = checkpoints_dir / point
+    if in_suite_layout and isinstance(fixed, dict) and fixed.get("path"):
+        try:
+            if Path(str(fixed["path"])).resolve() != expected_tree.resolve():
+                errors.append(f"suite 登记的 {point} 快照路径（{fixed['path']}）与当前检查点路径（{expected_tree}）不一致")
+        except OSError:
+            errors.append(f"suite 登记的 {point} 快照路径不可解析：{fixed['path']}")
+    tree_dir = Path(str(fixed["path"])) if (isinstance(fixed, dict) and fixed.get("path")) else expected_tree
     dep_reg_path = str(((fixed or {}).get("dependencies") or {}).get("path") or "").strip() if isinstance(fixed, dict) else ""
     dep_dir = Path(dep_reg_path) if dep_reg_path else (checkpoints_dir / f"{point}.dependencies")
     rev_reg_path = str(((fixed or {}).get("review") or {}).get("path") or "").strip() if isinstance(fixed, dict) else ""
@@ -4532,8 +4559,11 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
                          ensure_ascii=False))
         return 1
     cp_check = verify_checkpoint_bundle(out_dir / "checkpoints", "initial", check_promoted_match=True)
-    if not cp_check["ok"]:
-        print(json.dumps({"ok": False, "error": "第一段检查点原件校验失败，拒绝续跑：" + "；".join(cp_check["errors"]),
+    if not cp_check["ok"] or not cp_check.get("formal_scoring_allowed"):
+        reasons = list(cp_check.get("errors") or []) + [
+            f"{p.get('kind')}:{p.get('path')}({p.get('reason')})" for p in cp_check.get("pending_items") or []
+        ]
+        print(json.dumps({"ok": False, "error": "第一段检查点原件校验失败或存在待核缺项，拒绝续跑：" + "；".join(reasons),
                           "checkpoint_integrity": cp_check}, ensure_ascii=False))
         return 1
     # 先投材料、再排话：反了的话，模型会照着那句话去看一个还不存在的东西。全部输入写前已核完；
@@ -4603,9 +4633,15 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
         if err:
             print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
             return 1
-    closure = state.get("closure") or {}
+    closure: dict = {}
     reprobe_error: str | None = None
-    if (REPO_ROOT / FEATURES_DIR / feature).is_dir() and state.get("requested_start_phase") and state.get("requested_end_at"):
+    feature_dir = REPO_ROOT / FEATURES_DIR / feature
+    if not feature_dir.is_dir():
+        reprobe_error = f"需求现场目录不存在或已移除：{feature_dir}"
+    elif not state.get("requested_start_phase") or not state.get("requested_end_at"):
+        missing_fields = [k for k in ("requested_start_phase", "requested_end_at") if not state.get(k)]
+        reprobe_error = f"运行状态缺少实时重探所需的请求终点字段：{', '.join(missing_fields)}"
+    else:
         try:
             closure = closure_facts(
                 feature,
@@ -4647,8 +4683,10 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
         "turn": resolved_turn,
         "segment": state.get("checkpoint_stage") or "initial",
         "target_closed_at_request": bool(closure.get("target_closed")),
-        "target_missing_at_request": list(closure.get("target_missing") or []),
-        **({"reprobe_error_at_request": reprobe_error} if reprobe_error else {}),
+        "target_missing_at_request": list(closure.get("target_missing") or []) + (
+            [f"reprobe_unavailable:{reprobe_error}"] if reprobe_error else []
+        ),
+        **({"reprobe_error_at_request": reprobe_error, "pending_host_check": True} if reprobe_error else {}),
         **({"early_end_ref": early_meta} if early_meta else {}),
         "at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
