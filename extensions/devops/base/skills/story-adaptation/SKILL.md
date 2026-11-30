@@ -21,9 +21,14 @@ description: /story adapt——在已安装 `<ext>/devops/base/` 的业务工程
 | `<ext>/devops/adaptation.yaml` | 业务目标仓 | 对接标记 `adapters` 与已适配版本 `adapted_for`（只由脚本最后写入） |
 | 宿主入口（Skill 跳板、`AGENTS.md`/`CLAUDE.md`） | Framework | 由 Framework 按插件声明物化，保护其他所有者的有效入口 |
 
-## 安装与升级前的 git 检查
+## 安装、启用后接续与主动维护
 
-执行 `/extension install` 或覆盖机制包之前，先核对目标工程 `git status --porcelain -uall`，确认没有未提交修改会被覆盖；事后运行的 adapt 不能恢复已被手工覆盖的文件。旧仓首次迁移前保全已有 `knowledge/` 与有效独审报告，再按 `/framework-init` → `/extension install` → `/story adapt` 完成切换；后续 2.x 升级只需 `/extension install`（有知识/对接演进条目时再运行 `/story adapt`）。
+执行 `/extension install` 或升级机制包前，先核对目标工程 `git status --porcelain -uall`，确认无未提交修改会被覆盖；旧仓首迁前保全已有 `knowledge/` 与有效独审报告。启用 `devops` 时，Maison 执行清单声明的本地步骤 `prepare-adapt`，仅生成可重建的插件私有输入摘要 `<ext>/devops/.adapt/install-input.json`（含 `plugin_version`、现场状态、待核演进主题与 `adapt_skill_id`），不写共享业务资产。
+
+同会话安装/启用返回后通过 `prepare-skill --plugin devops --skill story-adaptation` 进入本入口时，先读 `<ext>/devops/.adapt/install-input.json` 并重跑 `--status` 核当前真源（不得仅因临时文件出现就在新克隆或重复准备时发起业务写入）：
+- 已适配当前版本、无待登记旧知识/新增演进主题且独审与对接均有效时，直接以现状收口；
+- 需建档、迁出或差异修订时，在本会话直接沿下方三步执行 `--apply`、知识/独审与 `--check` / `--mark-adapted`；待业务事实、桥覆盖授权或独审时保留现场并报告「插件已启用、适配待续」，无需再发命令重装；
+- 独立输入 `/story adapt` 保留用于主动维护与中断恢复。
 
 ## 你要做的三件事
 

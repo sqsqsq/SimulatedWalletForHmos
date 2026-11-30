@@ -26,7 +26,7 @@ import { KNOWLEDGE_SKILL_ENTRY, parseBizKnowledgeManifest } from '../../../hooks
 import { shellArg } from '../../story/scripts/core/story/drafts.mjs';
 import { candidateProblems, entryCheck, entryMaterialize, entryPlan } from './entries.mjs';
 
-const MODES = ['--prepare-init', '--check-base', '--apply', '--check', '--mark-adapted', '--status', '--migrate-report'];
+const MODES = ['--prepare-init', '--check-base', '--apply', '--check', '--mark-adapted', '--status', '--migrate-report', '--prepare-on-enable'];
 
 const ADAPTERS = 'adapters', ADAPTER_SCRIPTS = 'adapters/scripts', ADAPTER_FEEDBACK = 'adapters/skills/feedback/SKILL.md', LEGACY_ADAPTERS = 'skills/story/scripts/adapters';
 const KNOWN_ADAPTER_SCRIPTS = ['story.js', 'token.js', 'fetch.js', 'archive.js', 'restore.js', 'mcp.js', 'dirs.js'];
@@ -1016,6 +1016,51 @@ if (mode === '--status') {
   }
   console.log(JSON.stringify(out, null, 2));
   process.exit(f.check.status === 'PASS' ? 0 : 1);
+}
+
+if (mode === '--prepare-on-enable') {
+  const sameReal = (a, b) => Boolean(a && existsSync(a) && existsSync(b) && realpathSync(a).toLowerCase() === realpathSync(b).toLowerCase());
+  const pluginRoot = join(TDIR, 'devops');
+  if (!IS_PLUGIN_20) die('当前工程未以 2.0 插件形态安装 devops，无法执行 --prepare-on-enable', 2);
+  if (!sameReal(process.env.MAISON_EXTENSION_PROJECT_ROOT, TARGET)) die(`MAISON_EXTENSION_PROJECT_ROOT 与当前工程根不符（期望 ${TARGET}）`, 2);
+  if (!sameReal(process.env.MAISON_EXTENSION_ROOT, pluginRoot)) die(`MAISON_EXTENSION_ROOT 与插件目录不符（期望 ${pluginRoot}）`, 2);
+  if (process.env.MAISON_EXTENSION_VERSION !== PKG_VERSION) die(`MAISON_EXTENSION_VERSION（${process.env.MAISON_EXTENSION_VERSION ?? '缺失'}）与包版本 ${PKG_VERSION} 不符`, 2);
+  const bizManifest = join(pluginRoot, 'knowledge', 'manifest.yaml');
+  const bizManifestExists = existsSync(bizManifest);
+  const f = await followUp();
+  const kMig = pendingKnowledgeState();
+  if (kMig.conflicts.length) die(`待迁旧知识或业务清单异常：${kMig.conflicts.join('；')}`, 2);
+  if (bizManifestExists && f.check.status !== 'PASS') die(`既有业务知识加载失败：${f.check.problems.join('；')}`, 2);
+  const kFiles = bizManifestExists ? (f.check.files ?? []) : [];
+  const legacyPending = bizManifestExists ? kMig.pending : scanKnowledgeDocs(join(TDIR, KNOWLEDGE)).valid;
+  const revStatus = bizManifestExists ? (f.check.review?.status ?? 'missing') : 'missing';
+  const kState = !bizManifestExists ? '待建档'
+    : legacyPending.length ? '待登记旧知识'
+      : revStatus !== 'valid' ? '待独审'
+        : (f.items.知识 ?? []).length ? '待按演进主题核对' : '已就绪';
+  const needsAdapt = Boolean(!bizManifestExists || legacyPending.length || revStatus !== 'valid'
+    || adapterGap(f.adapters) || Object.values(f.items).some(l => l.length) || TARGET_ADAPTATION.doc.adapted_for !== PKG_VERSION);
+  const ed = extDir(TARGET).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const outRel = '.adapt/install-input.json';
+  const outAbs = join(pluginRoot, ...outRel.split('/'));
+  const payload = {
+    schema_version: '1.0', plugin_id: 'devops', plugin_version: PKG_VERSION, adapt_skill_id: 'story-adaptation',
+    state: STATE, adapted_for: TARGET_ADAPTATION.doc.adapted_for ?? null, knowledge_state: kState,
+    knowledge_manifest_exists: bizManifestExists, knowledge_active_count: kFiles.length,
+    knowledge_digest: bizManifestExists ? (f.check.digest ?? null) : null,
+    pending_knowledge_registration: legacyPending, review_status: revStatus,
+    legacy_review_present: existsSync(join(TDIR, ...LEGACY_REVIEW_REL.split('/'))),
+    adapters_status: f.adapters.status, pending_topics: f.items, needs_adapt: needsAdapt,
+    evidence_refs: {
+      host_manifest: `${ed}/manifest.yaml`, plugin_manifest: `${ed}/devops/manifest.yaml`,
+      knowledge_manifest: `${ed}/devops/knowledge/manifest.yaml`, knowledge_review: `${ed}/devops/knowledge-review.md`,
+      adaptation: `${ed}/devops/adaptation.yaml`, adapters_dir: f.adapters.dir,
+    },
+  };
+  mkdirSync(dirname(outAbs), { recursive: true });
+  writeFileSync(outAbs, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  console.log(JSON.stringify({ mode: 'prepare-on-enable', output: `${ed}/devops/${outRel}`, plugin_version: PKG_VERSION, knowledge_state: kState, needs_adapt: needsAdapt }));
+  process.exit(0);
 }
 
 if (mode === '--mark-adapted') {

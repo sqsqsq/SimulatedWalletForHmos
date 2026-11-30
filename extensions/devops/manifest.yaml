@@ -198,3 +198,12 @@ bindings:
     ref: base/hooks/shared/pre_verifier.mjs
     enabled_by_default: true
     required: true
+activation:
+  steps:
+    - id: prepare-adapt
+      scope: local
+      cwd: "."
+      run: [node, base/skills/story-adaptation/scripts/adapt-scan.mjs, --prepare-on-enable]
+      outputs: [.adapt/install-input.json]
+      ready:
+        version_file: .adapt/install-input.json
