@@ -20,7 +20,7 @@ import { inferRepoLayout } from '../../repo-layout';
 import { SpecLoader } from './spec-loader';
 import { featureRelativePath } from './feature-identity';
 import type { FidelityTarget } from './fidelity-shared';
-import { validateChangeUnitFeatureProjection } from './change-unit-feature-projection';
+import { acceptedChangeUnitPlannedOutputPaths, validateChangeUnitFeatureProjection } from './change-unit-feature-projection';
 import { deriveChangeUnitFeatureId, loadCanonicalChangeUnit, parseChangeUnitFeatureId } from './change-unit-path';
 import { loadCanonicalBlueprint } from './component-blueprint-path';
 import { readExecutionRequestOriginal, readHandoffMaterial } from './session-execution-handoff';
@@ -552,17 +552,20 @@ export function resolveChangeUnitImpactFacts(input: ExecutionScopeInput, ctx: Sc
   const facts = collectResolvedScopeFacts(input, ctx);
   const impact = input.request.impact;
   if (!allowRebind || !ctx.feature.startsWith('cu-') || input.request.completion_target !== 'feature'
-    || impact?.user_visible_behavior_change !== true || !facts.impact_targets_available
-    || facts.impact_basis.length && facts.impact_basis.every(entry => entry.ok && entry.related)) return facts;
+    || impact?.user_visible_behavior_change !== true) return facts;
+  const unavailable = priorScope ? { ...facts, inherited_impact_unusable: true as const } : facts;
+  if (!facts.impact_targets_available) return unavailable;
+  const verified = facts.impact_basis.length > 0 && facts.impact_basis.every(entry => entry.ok && entry.related);
+  if (!priorScope && verified) return facts;
 
   let paths: string[];
   const { projectRoot, frameworkRoot, feature } = ctx;
   const constructionContext = { projectRoot, frameworkRoot, feature };
   try {
     const source = candidateInput(constructionContext, 'plan', 'contracts');
-    if (!source) return facts;
+    if (!source) return unavailable;
     const contracts = source.value as ContractsSpec;
-    if (authorityGapOf(ctx, 'contracts', source) || !contracts.change_unit) return facts;
+    if (authorityGapOf(ctx, 'contracts', source) || !contracts.change_unit) return unavailable;
     const normalize = (file: string): string => normalizeContractFilePath(ctx.projectRoot, file, 'CU impact');
     const writeSet = new Set((contracts.files ?? []).map(normalize));
     // A successor renews the exact grounded targets first, including non-UI implementation.
@@ -573,23 +576,23 @@ export function resolveChangeUnitImpactFacts(input: ExecutionScopeInput, ctx: Sc
     const originalPaths = original?.every(binding => binding.source.kind === 'derive' && binding.source.provider_id === 'derive.codebase'
       && binding.dependencies.every(dep => dep.role === 'derive' && dep.exists && /^[0-9a-f]{64}$/.test(dep.sha256 ?? '')))
       ? [...new Set(original.flatMap(binding => binding.dependencies.map(oldPath)))] : [];
-    const renewOriginal = originalPaths.length > 0 && originalPaths.every(file => writeSet.has(file));
-    const priorTargets = new Set(priorScope?.obligations.filter(fact => ['implementation', 'code-review', 'unit-evidence'].includes(fact.kind))
-      .flatMap(fact => fact.basis.flatMap(binding => binding.dependencies.filter(dep => dep.role === 'derive').map(oldPath))) ?? []);
-    if (!renewOriginal && originalPaths.some(file => priorTargets.has(file))) return facts;
-    if (renewOriginal) paths = originalPaths;
-    else {
+    if (priorScope) {
+      const owned = acceptedChangeUnitPlannedOutputPaths(projectRoot, feature, contracts);
+      if (!originalPaths.length || !originalPaths.every(file => owned.has(file) && fs.statSync(path.resolve(projectRoot, file)).isFile())) return unavailable;
+      if (verified) return facts;
+      paths = originalPaths;
+    } else {
       const mapped = mappedCuUiPaths(projectRoot, contracts.change_unit, writeSet);
       paths = [...new Set(mapped)].filter(file => {
         try { return fs.statSync(path.resolve(ctx.projectRoot, file)).isFile(); } catch { return false; }
       }).sort();
     }
-  } catch { return facts; } // The existing scope/plan checks own invalid construction inputs.
+  } catch { return unavailable; } // The existing scope/plan checks own invalid construction inputs.
   const binding = paths.length ? candidateBinding(constructionContext, 'plan', 'codebase', paths) : undefined;
-  if (!binding) return facts;
+  if (!binding || (priorScope && (binding.dependencies.length !== paths.length || binding.dependencies.some(dep => !dep.exists)))) return unavailable;
   const rebound = { ...impact, basis: [binding] };
   const next = collectResolvedScopeFacts({ ...input, request: { ...input.request, impact: rebound } }, { ...ctx, impactInherited: false });
-  if (!next.impact_basis.every(entry => entry.ok && entry.related)) return facts;
+  if (!next.impact_basis.every(entry => entry.ok && entry.related)) return unavailable;
   input.request.impact = rebound;
   return next;
 }
@@ -689,8 +692,10 @@ function deriveDefinitionContext(
   /** plan c4e7a9b2 A1：手写产物与当前设计权威的对齐缺口（人读）；对齐 / 不适用为 undefined。 */
   acceptanceGap?: string; contractsGap?: string;
 } {
-  const contractsInput = candidateInput(ctx, 'plan', 'contracts');
-  const acceptanceInput = candidateInput(ctx, 'ut', 'acceptance');
+  const contractsIssue: { detail?: string } = {};
+  const acceptanceIssue: { detail?: string } = {};
+  const contractsInput = candidateInput(ctx, 'plan', 'contracts', [], contractsIssue);
+  const acceptanceInput = candidateInput(ctx, 'ut', 'acceptance', [], acceptanceIssue);
   const contracts = contractsInput?.binding;
   const acceptance = acceptanceInput?.binding;
   const implementationPhases = workflow.artifacts
@@ -706,8 +711,8 @@ function deriveDefinitionContext(
     contracts, acceptance, writeSet, writeSetBinding, wantsImplementation,
     designAvailable: !!contracts,
     acceptanceAvailable: !!acceptance,
-    acceptanceGap: authorityGapOf(ctx, 'acceptance', acceptanceInput),
-    contractsGap: authorityGapOf(ctx, 'contracts', contractsInput, wantsImplementation || requestedPhases.some(phase => workflow.artifacts.some(artifact => artifact.id === phase && artifact.obligation_provider_id === 'obligations.plan'))),
+    acceptanceGap: authorityGapOf(ctx, 'acceptance', acceptanceInput) ?? acceptanceIssue.detail,
+    contractsGap: authorityGapOf(ctx, 'contracts', contractsInput, wantsImplementation || requestedPhases.some(phase => workflow.artifacts.some(artifact => artifact.id === phase && artifact.obligation_provider_id === 'obligations.plan'))) ?? contractsIssue.detail,
   };
 }
 
@@ -816,6 +821,7 @@ function candidateInput(
   phase: string,
   inputId: string,
   testTargets: string[] = [],
+  invalid?: { detail?: string },
 ): { binding: InputBinding; value: unknown } | undefined {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { resolveCapabilityInputs } = require('./capability-resolution') as typeof import('./capability-resolution');
@@ -828,6 +834,7 @@ function candidateInput(
       ...(ctx.requirementSourceFiles?.length ? { requirementSourceFiles: ctx.requirementSourceFiles } : {}),
       inputContext: { schema_version: '1.1', subject: { feature: ctx.feature }, obligations: {}, required_outputs: [] },
     }).inputs?.values?.[inputId];
+    if (value?.state === 'invalid' && invalid && ctx.feature.startsWith('cu-')) invalid.detail = value.detail;
     return value && value.state === 'resolved' ? { binding: value.binding, value: value.value } : undefined;
   } catch {
     return undefined;
@@ -1078,11 +1085,11 @@ export function buildFeatureScopeCandidate(input: Omit<PrepareScopeCandidateInpu
   if (derived.designAvailable) facts.push({ id: 'design-context:candidate', kind: 'design-context', applicability: 'required', reason: derived.contractsGap ?? '已有设计可用', basis: [contracts!], ...(derived.contractsGap ? {} : { satisfied_by: [contracts!] }) });
   // 缺设计 ≠ 没有设计责任：落一条 unknown 的 design-context（owner=plan），由既有 definition-gap
   // 通路把下游（含 coding）挂进 needed_by，等设计阶段产出 contracts 后再由 D0.3/D2 同 run 补链。
-  else facts.push({ id: 'design-context:pending', kind: 'design-context', applicability: 'unknown', reason: '本 feature 尚无可解析的设计来源（仅有需求）', basis: gapBasis });
+  else facts.push({ id: 'design-context:pending', kind: 'design-context', applicability: 'unknown', reason: derived.contractsGap ?? '本 feature 尚无可解析的设计来源（仅有需求）', basis: gapBasis });
   if (acceptance) facts.push({ id: 'acceptance-context:candidate', kind: 'acceptance-context', applicability: 'required', reason: derived.acceptanceGap ?? '已有验收可用', basis: [acceptance], ...(derived.acceptanceGap ? {} : { satisfied_by: [acceptance] }) });
   // 缺验收 ≠ 没有验收责任：落一条 unknown 的 acceptance-context（resolver 会把它送进
   // unresolved、owner=spec），不静默省略、也不伪造蓝图（需求 D0.2 原文）。
-  else facts.push({ id: 'acceptance-context:pending', kind: 'acceptance-context', applicability: 'unknown', reason: '本 feature 尚无可解析的验收来源', basis: gapBasis });
+  else facts.push({ id: 'acceptance-context:pending', kind: 'acceptance-context', applicability: 'unknown', reason: derived.acceptanceGap ?? '本 feature 尚无可解析的验收来源', basis: gapBasis });
   // 跳过设计时仍需有效契约；没有文件预测不构成设计缺口。
   const designPhases = workflow.artifacts
     .filter(artifact => ['obligations.spec', 'obligations.plan'].includes(artifact.obligation_provider_id ?? ''))
@@ -1389,8 +1396,9 @@ export function resolveScopeRevisionProposal(input: {
   }
   const progress = resolveCurrentScopeView(input);
   const { loadAuthoritativeRunEvents } = require('./goal-run-creation') as typeof import('./goal-run-creation');
+  const runEvents = input.currentRunId ? loadAuthoritativeRunEvents(projectRoot, feature, input.currentRunId) : [];
   const control = readScopeRevisionUserControl(previous, proposal, input.currentRunId ? {
-    projectRoot, feature, runId: input.currentRunId, events: loadAuthoritativeRunEvents(projectRoot, feature, input.currentRunId), completedPhases: input.completedPhases,
+    projectRoot, feature, runId: input.currentRunId, events: runEvents, completedPhases: input.completedPhases,
     failedPhases: new Set((input.currentResults ?? []).filter(result => result.checks.some(check => isBlockingCheck(check)
       && !['externalBlocked', 'framework_internal'].includes(check.blocking_class ?? ''))).map(result => result.phase)),
   } : undefined);
@@ -1445,6 +1453,27 @@ export function resolveScopeRevisionProposal(input: {
   recomputeDefinitionFacts(proposal, { projectRoot, feature, frameworkRoot }, workflow, true);
   const formerImpact = proposal.request.impact;
   let facts = resolveChangeUnitImpactFacts(proposal, ctx, impactInherited);
+  if (!formerImpact && !birth?.request_impact && feature.startsWith('cu-') && input.currentRunId && currentPhasePass === 'plan'
+    && previous.obligations.some(fact => fact.kind === 'design-context' && !fact.satisfied_by?.length)
+    && proposal.facts.some(fact => fact.kind === 'design-context' && fact.satisfied_by?.some(ref => 'input_id' in ref && ref.input_id === 'contracts'))
+    && !runEvents.some(event => event.type === 'scope_revised' && asRecord(asRecord(event)?.execution_scope)?.request_impact)) {
+    const { loadGoalManifestFromRun } = require('./goal-manifest') as typeof import('./goal-manifest');
+    let inherited: ExecutionScope | undefined;
+    try {
+      const successor = loadGoalManifestFromRun(projectRoot, input.currentRunId, { feature });
+      const source = successor.successor_of && loadGoalManifestFromRun(projectRoot, successor.successor_of, { feature });
+      if (source && source.requirement === successor.requirement) inherited = loadEffectiveExecutionScope(projectRoot, feature, source.run_id, frameworkRoot);
+    } catch { /* An unavailable historical judgment must not stop the current owner from re-signing. */ }
+    if (inherited?.request_impact?.user_visible_behavior_change === true) {
+      // Re-signing contracts can make the exact original basis available again within this successor.
+      const retry = { ...proposal, request: { ...proposal.request, impact: structuredClone(inherited.request_impact) } };
+      const rebound = resolveChangeUnitImpactFacts(retry, { ...ctx, impactInherited: false }, true, inherited);
+      if (!rebound.inherited_impact_unusable) {
+        proposal.request.impact = retry.request.impact;
+        facts = rebound;
+      }
+    }
+  }
   const impactRebound = formerImpact !== proposal.request.impact;
   const stale = facts.satisfied_by.filter(entry => !entry.ok
     && !('input_id' in (proposal.facts.find(fact => fact.id === entry.obligation_id)?.satisfied_by?.[entry.ref_index] ?? { input_id: '' })));

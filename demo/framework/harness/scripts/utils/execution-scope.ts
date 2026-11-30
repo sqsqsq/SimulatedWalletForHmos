@@ -24,12 +24,11 @@ export interface DeliveryPolicy {
   recommended: DeliveryScale | 'unknown';
   selected: DeliveryScale | 'unknown';
   source: 'rule' | 'user';
-  unknown: string[];
-  blueprint: 'none' | 'compact' | 'full' | 'shared' | 'unknown';
-  change_units: 'none' | 'single' | 'multiple' | 'unknown';
+  unknown: Array<keyof DeliveryFacts>;
+  blueprint: 'none' | 'compact' | 'full';
 }
 
-/** The outer design frame, independent of check-family names and file counts. */
+/** The prediction determines design depth. Delivery boundaries come from admitted design. */
 export function resolveDeliveryPolicy(facts: DeliveryFacts, userSelection?: DeliveryScale): DeliveryPolicy {
   const value = (key: keyof DeliveryFacts): IntakeTruth => {
     const fact = facts[key];
@@ -48,8 +47,7 @@ export function resolveDeliveryPolicy(facts: DeliveryFacts, userSelection?: Deli
   else recommended = 'small';
   const selected = userSelection ?? recommended;
   return { recommended, selected, source: userSelection ? 'user' : 'rule', unknown,
-    blueprint: ({ trivial: 'none', small: 'compact', medium: 'full', complex: 'shared', unknown: 'unknown' } as const)[selected],
-    change_units: ({ trivial: 'none', small: 'none', medium: 'single', complex: 'multiple', unknown: 'unknown' } as const)[selected] };
+    blueprint: selected === 'trivial' ? 'none' : selected === 'small' ? 'compact' : 'full' };
 }
 export interface ScopeEvidenceRef {
   phase: string;

@@ -331,7 +331,7 @@ export function maybeWriteAssetRequest(ctx: CheckContext): void {
   const lines = [
     `# 素材需求清单 — ${ctx.feature}`,
     '',
-    '> 盲档（模型无视觉能力）下品牌/插画类素材无法可信获取——素材是**输入**不是推断。',
+    `> 当前按盲档执行（${ctx.adapterImageInputSource ?? '视觉能力来源未记录'}），品牌/插画类素材需由可信来源提供。`,
     '> 三个出路：①按下表放置路径提供素材后重跑 spec harness（自动吸收：过 role sanity 即',
     '> source=VERIFIED，源码绑定/设备渲染两态由 coding/testing 检查闭账——文件放了但 UI 仍引用',
     '> 旧占位不会假清偿）；②接受可见语义占位交付（brand-critical 占位时 release 保持 BLOCKED，',
@@ -483,11 +483,12 @@ export function checkVisionOutputCounterevidence(ctx: CheckContext): CheckResult
 export function checkBlindCropProhibition(ctx: CheckContext): CheckResult[] {
   const id = 'blind_crop_prohibition';
   const description = '盲档 crop 左移禁令（禁执行/自证裁剪；可信外部产物按 c1-c3 放行为消费态）';
+  const source = ctx.adapterImageInputSource ?? '视觉能力来源未记录';
   if (ctx.adapterImageInput !== 'none') {
     return [{
       id, category: 'structure', description,
       severity: 'BLOCKER', status: 'PASS',
-      details: `effective_image_input=${ctx.adapterImageInput ?? '未探测'}（非盲档），本门禁不适用。`,
+      details: `effective_image_input=${ctx.adapterImageInput ?? '未探测'}（${source}），本门禁不适用。`,
     }];
   }
   const uiDoc = loadUiSpecFile(uiSpecAbsPath(ctx.projectRoot, ctx.feature));
@@ -499,7 +500,7 @@ export function checkBlindCropProhibition(ctx: CheckContext): CheckResult[] {
     return [{
       id, category: 'structure', description,
       severity: 'BLOCKER', status: 'PASS',
-      details: 'ui-spec 无 acquisition:crop 资产（placeholder/repo_assets 路径不受本门禁约束）。',
+      details: `当前按盲档执行（${source}）。ui-spec 无 acquisition:crop 资产（placeholder/repo_assets 路径不受本门禁约束）。`,
     }];
   }
 
@@ -576,14 +577,14 @@ export function checkBlindCropProhibition(ctx: CheckContext): CheckResult[] {
     return [{
       id, category: 'structure', description,
       severity: 'BLOCKER', status: 'PASS',
-      details: `盲档下 ${admitted.length} 项 crop 资产全部满足可信消费态（c1-c3）：${admitted.slice(0, 10).join(', ')}${admitted.length > 10 ? '…' : ''}`,
+      details: `盲档（${source}）下 ${admitted.length} 项 crop 资产全部满足可信消费态（c1-c3）：${admitted.slice(0, 10).join(', ')}${admitted.length > 10 ? '…' : ''}`,
     }];
   }
   return [{
     id, category: 'structure', description,
     severity: 'BLOCKER', status: 'FAIL',
     details: [
-      `【盲档 crop 禁令】effective_image_input=none：盲模型不能执行/自证裁剪，${violations.length}/${cropAssets.length} 项 crop 资产不满足可信消费态`,
+      `【盲档 crop 禁令】effective_image_input=none（${source}）：裁剪需由可信来源验证，${violations.length}/${cropAssets.length} 项 crop 资产不满足可信消费态`,
       '（bc-openCard 二轮：22 项 crop 全未验真 → coding 物化空白占位 → 设备"假可见"）：',
       ...violations.slice(0, 20),
       violations.length > 20 ? `  …还有 ${violations.length - 20} 项` : null,

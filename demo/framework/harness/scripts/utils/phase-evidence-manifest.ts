@@ -41,6 +41,8 @@ import {
   type FeaturePathOptions,
 } from '../../config';
 import { inferRepoLayout } from '../../repo-layout';
+import { acCoverageReportPath } from './ac-coverage-report';
+import { resolveCoverageEvidencePath } from './coverage-evidence';
 import { computeGateFingerprint } from './gate-fingerprint';
 import {
   collectRequirementSsotPaths, computeRequirementShaFromText, listAuthoritativeGoalRuns, resolveCurrentRequirementSource,
@@ -164,7 +166,7 @@ export const PHASE_OPTIONAL_OUTPUT_RELPATHS_BY_PHASE: Partial<Record<Phase, stri
   // 本表是 PASS 快照 frozen deliverables 的 SSOT 之一，缺登记=该产物漏出冻结面。
   spec: ['spec/ui-spec.yaml', 'spec/ref-elements.yaml', 'spec/asset-manifest.yaml'],
   plan: ['plan/visual-parity.yaml'],
-  ut: ['ut/testability-audit.md', 'ut/mock-plan.yaml', 'ut/reports/ac-coverage.json'],
+  ut: ['ut/testability-audit.md', 'ut/mock-plan.yaml'],
 };
 
 /**
@@ -209,6 +211,18 @@ export interface ResolveManifestOptions {
   requirementSha?: string | null;
   /** 时钟注入（单测确定性） */
   now?: () => Date;
+}
+
+export function phaseOptionalOutputPaths(opts: Pick<ResolveManifestOptions,
+  'projectRoot' | 'feature' | 'phase' | 'resolvedInputs' | 'frameworkRoot' | 'featurePathOpts'>): string[] {
+  const { projectRoot, feature, phase, resolvedInputs, frameworkRoot, featurePathOpts } = opts;
+  const paths = (resolvedInputs ? [] : PHASE_OPTIONAL_OUTPUT_RELPATHS_BY_PHASE[phase] ?? [])
+    .map(file => featureFilePath(projectRoot, feature, file, featurePathOpts));
+  if (phase === 'ut') {
+    paths.push(acCoverageReportPath(projectRoot, feature, featurePathOpts));
+    if (!resolvedInputs) paths.push(resolveCoverageEvidencePath(projectRoot, feature, frameworkRoot, featurePathOpts));
+  }
+  return paths;
 }
 
 export function sha256File(absPath: string): string | null {
@@ -548,9 +562,7 @@ export function resolvePhaseEvidenceManifest(opts: ResolveManifestOptions): Phas
   for (const name of outputNames) {
     addEntry(resolveFeatureArtifact(projectRoot, feature, name, opts.featurePathOpts).actualPath, 'output');
   }
-  // spec 子目录按需产出（存在才纳入）
-  for (const rel of opts.resolvedInputs ? [] : PHASE_OPTIONAL_OUTPUT_RELPATHS_BY_PHASE[phase] ?? []) {
-    const abs = featureFilePath(projectRoot, feature, rel, opts.featurePathOpts);
+  for (const abs of phaseOptionalOutputPaths(opts)) {
     if (fs.existsSync(abs)) addEntry(abs, 'output');
   }
   // reports 产出（summary/verifier/trace 必须在保护面内，存在才纳入）。
@@ -613,7 +625,7 @@ export function resolvePhaseEvidenceManifest(opts: ResolveManifestOptions): Phas
  * 属不属于 manifest 面"，据此做双向核对。表沿用本模块与 spec-loader 的既有 SSOT，
  * 不另立手写表。
  *
- * reports/ 下的运行期产出**不在**集合内：由 `createRuntimeArtifactPredicate` 统一排除——
+ * reports/ 下的运行期产出由 `createRuntimeArtifactPredicate` 统一排除——
  * 与 `buildVerifierMaterialView` 是**同一条**规则，不复制第二份（codex review 三轮 medium）。
  */
 export function phaseEvidenceManifestCandidatePaths(opts: {
@@ -627,12 +639,7 @@ export function phaseEvidenceManifestCandidatePaths(opts: {
 }): Set<string> {
   const { projectRoot, feature, phase } = opts;
   if (opts.resolvedInputs && (!('feature' in opts.resolvedInputs.context.subject) || opts.resolvedInputs.context.subject.feature !== feature || opts.resolvedInputs.phase !== String(phase))) throw new Error('Feature evidence requires matching Feature invocation');
-  const isRuntimeArtifact = createRuntimeArtifactPredicate({
-    projectRoot,
-    feature,
-    phase: String(phase),
-    frameworkRoot: opts.frameworkRoot,
-  });
+  const isRuntimeArtifact = createRuntimeArtifactPredicate(opts);
   const out = new Set<string>();
   const add = (rel: string): void => {
     if (!isRuntimeArtifact(rel)) out.add(rel);
@@ -645,6 +652,10 @@ export function phaseEvidenceManifestCandidatePaths(opts: {
       }
     }
     for (const name of opts.resolvedInputs.context.required_outputs) add(toPosixRel(projectRoot, resolveFeatureArtifact(projectRoot, feature, name, opts.featurePathOpts).actualPath));
+    if (phase === 'ut') {
+      // Once deleted, the mapping is no longer listed among the current required outputs.
+      add(toPosixRel(projectRoot, resolveCoverageEvidencePath(projectRoot, feature, opts.frameworkRoot, opts.featurePathOpts)));
+    }
     if (opts.factsContext && (isFactsEstablishingPhase(String(phase), opts.factsContext) || opts.factsContext.baseline?.established_by === String(phase))) {
       add(toPosixRel(projectRoot, resolveFactsAbsPath(projectRoot, feature, opts.factsContext)));
     }
@@ -660,14 +671,14 @@ export function phaseEvidenceManifestCandidatePaths(opts: {
       add(toPosixRel(projectRoot, abs));
     }
   }
-  for (const rel of PHASE_OPTIONAL_OUTPUT_RELPATHS_BY_PHASE[phase] ?? []) {
-    add(toPosixRel(projectRoot, featureFilePath(projectRoot, feature, rel, opts.featurePathOpts)));
+  for (const abs of phaseOptionalOutputPaths(opts)) {
+    add(toPosixRel(projectRoot, abs));
   }
   return out;
 }
 
 /**
- * manifest 面的**运行期产出排除谓词**：reports 目录（含其下全部文件）与阶段回执不属于 manifest 面。
+ * manifest 面的运行期产出排除谓词。UT 作者登记的覆盖映射属于业务材料。
  *
  * 唯一口径（SSOT）：材料视图的构建侧 `buildVerifierMaterialView`（verifier-material.ts）与
  * 归属判定侧 `phaseEvidenceManifestCandidatePaths` 共用本函数。两边各写一份规则的后果
@@ -683,15 +694,18 @@ export function createRuntimeArtifactPredicate(opts: {
   feature: string;
   phase: string;
   frameworkRoot?: string;
+  featurePathOpts?: FeaturePathOptions;
 }): (relPath: string) => boolean {
   const reportsRel = toPosixRel(
     opts.projectRoot,
     featurePhaseReportsDir(opts.projectRoot, opts.feature, opts.phase, opts.frameworkRoot),
   );
-  return (relPath: string): boolean =>
+  const coverageRel = opts.phase === 'ut' ? toPosixRel(opts.projectRoot,
+    resolveCoverageEvidencePath(opts.projectRoot, opts.feature, opts.frameworkRoot, opts.featurePathOpts)) : undefined;
+  return (relPath: string): boolean => relPath !== coverageRel && (
     relPath === reportsRel ||
     relPath.startsWith(`${reportsRel}/`) ||
-    path.basename(relPath) === 'phase-completion-receipt.md';
+    path.basename(relPath) === 'phase-completion-receipt.md');
 }
 
 export function phaseEvidenceManifestPath(projectRoot: string, feature: string, phase: string): string {

@@ -1,6 +1,6 @@
 # 蓝图设计输入与物化
 
-P3 使用 `derive.blueprint-acceptance` 和 `derive.blueprint-contracts`，返回与 `acceptance@1`、`contracts@1` 相同的 typed 内容。统一外框与来源先按 [项目入口](../operations/project-entry.md) 判定：特别简单无蓝图/CU；小型经同协议短蓝图和原 request 消费 typed 验收，不建 CU；中型/复杂及已有 CU 保留完整设计/准入。短内容可解析、请求设计完成、完整设计 admitted 与产品验收分别报告；独立设计任务不会自动扩展为 coding。
+P3 使用 `derive.blueprint-acceptance` 和 `derive.blueprint-contracts`，返回与 `acceptance@1`、`contracts@1` 相同的 typed 内容。起步深度与来源先按 [项目入口](../operations/project-entry.md) 判定：特别简单无蓝图/CU；小型经同协议短蓝图和原 request 消费 typed 验收，不建 CU；完整设计及已有 CU 保留原准入。短内容可解析、请求设计完成、完整设计 admitted 与产品验收分别报告；独立设计任务不会自动扩展为 coding。
 
 ## 小型请求的首次准备与消费
 
@@ -47,7 +47,7 @@ npm run check:component-blueprint -- --project-root <host> --blueprint <blueprin
 
 无 CU request 由同一蓝图 reader/typed 合并/SpecLoader 读取当前路径、身份和相关验收，原 request 绑定当前 revision/摘要及具体验收 ID；review 得到目标、短设计、最终 diff 与已验结果，UT 逐条引用相应预期。来源路径存在不代表验收语义正确，characterization 不计需求验收；蓝图相关修订只使受影响绑定/断言失效，不以旧报告自动通过。保留原基线、用户覆盖和有效证据，不生成假 Feature、CU、design_refs 或独立验收账本。
 
-中型设计作者在已有临时交回里给出同形施工映射候选，canonical CU 身份由接受后填齐；原 writer 以当前设计 owner/写界校验并发布唯一 `contracts.change_unit`。已明确映射只做确定复制，不开转录 plan；真实缺设计/测试归属才回原责任方。源码/测试结果不在映射候选中产出，失败不半写，读状态不物化。
+完整设计的作者在已有临时交回里给出同形施工映射候选，canonical CU 身份由接受后填齐；原 writer 以当前设计 owner/写界校验并发布唯一 `contracts.change_unit`。已明确映射只做确定复制，不开转录 plan；真实缺设计/测试归属才回原责任方。源码/测试结果不在映射候选中产出，失败不半写，读状态不物化。
 
 ## 来源与责任
 

@@ -26,6 +26,7 @@ import {
   PHASE_OPTIONAL_OUTPUT_RELPATHS_BY_PHASE,
   PHASE_OUTPUT_FILES_BY_PHASE,
 } from './utils/phase-evidence-manifest';
+import { COVERAGE_EVIDENCE_ARTIFACT, coverageEvidenceInventoryPath } from './utils/coverage-evidence';
 
 export interface ContractConsistencyIssue {
   code:
@@ -227,7 +228,10 @@ export function validateContractConsistency(
         continue;
       }
       const inventoryPaths = artifactPathsById?.get(output);
-      if (inventoryPaths && !inventoryPaths.some((relativePath) => phaseOwnsInventoryPath(artifact.id, relativePath))) {
+      const ownsEvidenceOutput = inventoryPaths && (artifact.id === 'ut' && output === COVERAGE_EVIDENCE_ARTIFACT
+        ? !!coverageEvidenceInventoryPath(inventoryPaths)
+        : inventoryPaths.some(relativePath => phaseOwnsInventoryPath(artifact.id, relativePath)));
+      if (inventoryPaths && !ownsEvidenceOutput) {
         issues.push({ code: 'evidence_ownership', message: `${artifact.id}: produced artifact "${output}" 未纳入该 phase evidence outputs` });
       }
     }

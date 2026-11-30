@@ -1,6 +1,7 @@
 import * as YAML from 'yaml';
 import { BlueprintIssue, BlueprintRecord, asRecord, asRecords, asStrings, nonEmptyString } from './component-blueprint-model';
-import { stableAddressIndex } from './blueprint-addressing';
+import { blueprintAcceptanceAddress, blueprintReviewAnchor, stableAddressIndex } from './blueprint-addressing';
+export { blueprintReviewAnchor } from './blueprint-addressing';
 import { validateComponentBlueprintRefShape } from './component-blueprint-path';
 import { currentScopeItems, requirementTraceability } from './blueprint-requirement-traceability';
 import { ownersForAddress } from './change-unit-addressing';
@@ -73,7 +74,6 @@ function contractMeaning(value: unknown, collection: string): string {
   if (!record || record[collection] === undefined) return meaning(value);
   return Object.entries(record).filter(([key]) => !PRESENTATION_METADATA.has(key)).map(([key, entry]) => key === collection ? declaredMeaning(entry) : `${key}：${declaredMeaning(entry)}`).join('；');
 }
-export function blueprintReviewAnchor(address: string): string { return `design-${Buffer.from(address).toString('hex')}`; }
 function anchor(address: string): string { return `<a id="${blueprintReviewAnchor(address)}"></a>`; }
 function designLink(address: string, label = address.split(':').pop()!): string { return `[${cell(label)}](#${blueprintReviewAnchor(address)})`; }
 function enumText(value: unknown, labels: Record<string, string>): string { return labels[String(value)] ?? prose(value); }
@@ -165,7 +165,7 @@ function renderUnit(item: ReviewChangeUnit, blueprint: BlueprintRecord): string[
   if (item.binding === 'pending') lines.push('待指针升版后显示。', '');
   else if (item.binding !== 'bound') lines.push('未绑定，不能列出可靠的合并声明集合。', '');
   else if (bundle) {
-    const inherited = (field: string, key: string): string => bundle.selected.flatMap(({ ref, target }) => asRecords(asRecord(target[field])?.[key]).map(row => designLink(`acceptance:${blueprintRefAddress(ref)}/${key}:${row.id}`, String(row.id)))).join('；');
+    const inherited = (field: string, key: string): string => bundle.selected.flatMap(({ ref, target }) => asRecords(asRecord(target[field])?.[key]).map(row => designLink(blueprintAcceptanceAddress(blueprintRefAddress(ref), key, row.id), String(row.id)))).join('；');
     const exactFiles = asStrings(bundle.contracts?.files).map(file => designLink(`file:${file}`, file.slice(file.lastIndexOf('/') + 1))).join('；');
     lines.push(...table(['内容', '本 CU 整体继承的编号/文件'], [
       ['AC', inherited('acceptance', 'criteria') || '设计期未写入，将由 spec 补'],
@@ -316,7 +316,7 @@ function acceptanceLinksFor(content: Pick<ReviewContent, 'address' | 'value'>[],
   const index = stableAddressIndex(blueprint);
   return value => prose(value).replace(/(?:acceptance:)?\b((?:AC|BD|NFR)-?\d+)\b/g, (raw, id: string) => {
     const matches = content.flatMap(item => ['criteria', 'boundaries', 'performance'].flatMap(key => asRecords(item.value[key]).filter(row => row.id === id).map(() => ({ address: item.address, key }))));
-    return matches.map(match => designLink(`acceptance:${match.address}/${match.key}:${id}`, matches.length > 1 ? `${id}（${String(index.get(match.address)?.label ?? match.address.split(':').pop())}）` : id)).join('、') || raw;
+    return matches.map(match => designLink(blueprintAcceptanceAddress(match.address, match.key, id), matches.length > 1 ? `${id}（${String(index.get(match.address)?.label ?? match.address.split(':').pop())}）` : id)).join('、') || raw;
   });
 }
 function readReviewContent(blueprint: BlueprintRecord, methods: ReturnType<typeof blueprintMethodProjection>, projectRoot?: string): { content: ReviewContent[]; diagnostics: string[] } {
@@ -435,7 +435,7 @@ function renderAcceptance(value: BlueprintRecord, inputs: BlueprintReviewInputs,
   const owners = new Set(ownersForAddress(directReviewUnits(inputs), address));
   const predicates = (id: unknown): string => inputs.units.filter(u => !u.retiredBy && owners.has(u.id)).flatMap(u => asRecords(u.unit?.target_predicates).filter(p => asStrings(p.verification_refs).flatMap(extractAcceptanceIdRefs).includes(String(id).toUpperCase())).map(p => `${u.id}/${p.predicate_id}`)).join('；') || '未登记直接谓词引用';
   const lines = [
-    ...['criteria', 'boundaries', 'performance'].flatMap(key => asRecords(value[key]).map(row => anchor(`acceptance:${address}/${key}:${row.id}`))),
+    ...['criteria', 'boundaries', 'performance'].flatMap(key => asRecords(value[key]).map(row => anchor(blueprintAcceptanceAddress(address, key, row.id)))),
     '功能验收：', '', ...table(['AC', '优先级/功能', '验收标准', '验证步骤（按序）', '预期', '分层/关注点', '已有流程关联', 'CU 谓词直接引用'],
     asRecords(value.criteria).map(c => [c.id, `${prose(c.priority)} / ${prose(c.prd_function ?? '—')}`, c.description, asStrings(c.verification_steps).map((s, i) => `${i + 1}. ${s}`).join('\n'), c.expected_result,
       acceptanceFocus(c), c.linked_flow ? `${c.linked_flow}/${prose(c.linked_branch ?? '—')}` : '未声明；无 UI 依据时由 spec 不冲突补充', predicates(c.id)]))];
@@ -579,7 +579,7 @@ function readerSourceLinks(blueprint: BlueprintRecord, pointer: string): Array<{
     const entries = selectedKeys.flatMap(key => {
       const rows = asRecord(target?.acceptance)?.[key];
       const selected = !Array.isArray(rows) ? [] : parts.length <= offset + 2 ? rows : [rows[Number(parts[offset + 2])]];
-      return selected.map(asRecord).filter((entry): entry is BlueprintRecord => Boolean(entry && nonEmptyString(entry.id))).map(entry => ({ address: `acceptance:${address}/${key}:${entry.id}`, id: String(entry.id), label: `${entry.id}（${target?.label ?? target?.name ?? address!.split(':').pop()}）` }));
+      return selected.map(asRecord).filter((entry): entry is BlueprintRecord => Boolean(entry && nonEmptyString(entry.id))).map(entry => ({ address: blueprintAcceptanceAddress(address!, key, entry.id), id: String(entry.id), label: `${entry.id}（${target?.label ?? target?.name ?? address!.split(':').pop()}）` }));
     });
     if (entries.length) return entries;
   }
@@ -656,7 +656,7 @@ function renderReaderBody(blueprint: BlueprintRecord, inputs: BlueprintReviewInp
     if (section === 'acceptance') for (const item of typed('acceptance')) {
       const target = stableAddressIndex(blueprint).get(item.address); out.push(`### ${text(target?.label ?? target?.name ?? item.address.split(':').pop())}`, '');
       for (const [key, label] of [['criteria', '功能结果'], ['boundaries', '失败与边界'], ['performance', '质量要求']] as const) {
-        const rows = asRecords(item.value[key]); if (rows.length) out.push(`${label}：${rows.map(row => designLink(`acceptance:${item.address}/${key}:${row.id}`, String(row.id))).join('；')}。`, '');
+        const rows = asRecords(item.value[key]); if (rows.length) out.push(`${label}：${rows.map(row => designLink(blueprintAcceptanceAddress(item.address, key, row.id), String(row.id))).join('；')}。`, '');
       }
     }
     if (section === 'questions') {
@@ -700,7 +700,7 @@ function renderReaderBody(blueprint: BlueprintRecord, inputs: BlueprintReviewInp
       for (const image of images) block.push(...imageLines(image));
     }
     if (section === 'summary' && current.length) block.push('施工安排见[施工与上线](#delivery)。', '');
-    if (section === 'recovery') for (const item of typed('acceptance').filter(item => asRecords(item.value.boundaries).length)) block.push(`边界验收：${asRecords(item.value.boundaries).map(boundary => designLink(`acceptance:${item.address}/boundaries:${boundary.id}`, String(boundary.id))).join('；')}。`, '');
+    if (section === 'recovery') for (const item of typed('acceptance').filter(item => asRecords(item.value.boundaries).length)) block.push(`边界验收：${asRecords(item.value.boundaries).map(boundary => designLink(blueprintAcceptanceAddress(item.address, 'boundaries', boundary.id), String(boundary.id))).join('；')}。`, '');
     if (section === 'delivery') {
       if (!current.length && !inputs.sourceGaps.length) block.push('尚未拆分。', '');
       for (const item of current) {
@@ -937,7 +937,7 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
   if (inputs.sourceGaps.length) lines.push('#### CU 来源缺口', '', ...inputs.sourceGaps.map(g => `- ${text(g)}`), '', '以上直接引用与合并声明不能作为完整覆盖证明。', '');
   const lens = asRecord(blueprint.app_lens); if (lens) lines.push('#### App 根问题', '', ...table(['问题', '回答', '裁决', '依据'], Object.entries(APP_QUESTIONS).filter(([key]) => asRecord(lens[key])).map(([key, question]) => [question, meaning(asRecord(lens[key])?.answer), enumText(asRecord(lens[key])?.disposition, DISPOSITIONS), refs(asRecord(lens[key])?.evidence_refs)])));
   lines.push(...renderQuestioningOutcomes(inputs.questioning ?? blueprintQuestioningFallback(blueprint)));
-  lines.push('#### 编号速查', '', ...table(['编号', '类别', '主责来源'], content.flatMap(i => i.field === 'acceptance' ? ['criteria', 'boundaries', 'performance'].flatMap(key => asRecords(i.value[key]).map(row => [row.id, key === 'criteria' ? '功能验收' : key === 'boundaries' ? '边界验收' : '质量阈值', designLink(`acceptance:${i.address}/${key}:${row.id}`, row.id as string)])) : i.field === 'contracts' ? asRecords(i.value.data_models).map(row => [row.name, '领域模型', designLink(`model:${i.address}/${row.name}`, row.name as string)]) : asRecords(i.value.use_cases).map(row => [row.id, '用例', designLink(i.address)]))),
+  lines.push('#### 编号速查', '', ...table(['编号', '类别', '主责来源'], content.flatMap(i => i.field === 'acceptance' ? ['criteria', 'boundaries', 'performance'].flatMap(key => asRecords(i.value[key]).map(row => [row.id, key === 'criteria' ? '功能验收' : key === 'boundaries' ? '边界验收' : '质量阈值', designLink(blueprintAcceptanceAddress(i.address, key, row.id), row.id as string)])) : i.field === 'contracts' ? asRecords(i.value.data_models).map(row => [row.name, '领域模型', designLink(`model:${i.address}/${row.name}`, row.name as string)]) : asRecords(i.value.use_cases).map(row => [row.id, '用例', designLink(i.address)]))),
     '#### 稳定设计地址', '', ...[...stableAddressIndex(blueprint).keys()].map(address => `- ${text(address)}：${designLink(address)}`), '', '通过 /component-design 提出意见。', ...(inputs.closureExists ? ['施工完成情况见 [component closure](component-closure.md)。'] : []), '');
   const bodyLink = (id: string, label: string) => lines.includes(`<a id="${id}"></a>`) ? `[${label}](#${id})` : `${label}（正文无此部分）`;
   lines.push('### H 4+1 与章节对照', '',

@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { AcceptanceSpec } from './types';
 import { isUnitUtLayer } from './acceptance-layering';
-import { featureFilePath } from '../../config';
+import { featureFilePath, type FeaturePathOptions } from '../../config';
 import { hasExactUtBranchTag, hasExactUtScopeTag } from './ut-tag-match';
 
 export interface AcCoverageEntry {
@@ -98,8 +98,8 @@ export function buildAcCoverageReport(
   };
 }
 
-export function acCoverageReportPath(projectRoot: string, feature: string): string {
-  return featureFilePath(projectRoot, feature, path.join('ut', 'reports', 'ac-coverage.json'));
+export function acCoverageReportPath(projectRoot: string, feature: string, opts?: FeaturePathOptions): string {
+  return featureFilePath(projectRoot, feature, path.join('ut', 'reports', 'ac-coverage.json'), opts);
 }
 
 export function loadAcCoverageReport(
@@ -135,9 +135,8 @@ export function writeAcCoverageReport(
   feature: string,
   report: AcCoverageReport,
 ): string {
-  const outDir = featureFilePath(projectRoot, feature, path.join('ut', 'reports'));
-  fs.mkdirSync(outDir, { recursive: true });
-  const outPath = path.join(outDir, 'ac-coverage.json');
+  const outPath = acCoverageReportPath(projectRoot, feature);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
   const existing = loadAcCoverageReport(projectRoot, feature);
   if (existing && typeof existing.generated_at === 'string' && JSON.stringify({ ...existing, generated_at: undefined }) === JSON.stringify({ ...report, generated_at: undefined })) {
     report.generated_at = existing.generated_at;

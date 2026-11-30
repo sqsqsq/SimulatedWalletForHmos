@@ -28,36 +28,12 @@ import {
   uiSpecRelPath,
 } from '../../../harness/scripts/utils/ui-spec-shared';
 import { isGoalHeadlessEnv } from '../../../harness/scripts/utils/phase-state';
-import { resolveEffectiveVisionContext } from '../../../harness/scripts/utils/effective-vision-context';
 
 /** 钳制只由当前执行能力造成；产物质量不会再生成第二种“策略盲”。 */
 function describeClampCause(ctx: CheckContext): string {
-  const noOcr = ctx.fidelityClampReason === 'no_vision_no_ocr';
-  const fallback = noOcr ? '当前宿主无视觉能力且 OCR 不可用' : '当前宿主无视觉能力（OCR 辅助）';
-  try {
-    const vision = resolveEffectiveVisionContext({
-      projectRoot: ctx.projectRoot,
-      feature: ctx.feature,
-      frameworkRoot: ctx.frameworkRoot,
-    });
-    const probed = vision.vision_capability.verdict;
-    if (probed === 'none') {
-      return `${fallback}（能力实测=none）`;
-    }
-    if (probed === 'unknown') {
-      return (
-        '**视觉能力尚未证实（unknown，非"已确认无能力"）→ 保守降级**：' +
-        `${noOcr ? '且 OCR 不可用；' : ''}尚未拿到金丝雀实测结论，故按盲档保守跑——` +
-        '先把能力探出来（goal 模式 `--refresh-vision-probe` 强制重探），' +
-        '探到有视觉即自动回升；此刻**不能**据此断言宿主看不见，也不必先换模型'
-      );
-    }
-    return (
-      `当前能力解析为 ${probed}，与落盘 clamp 不一致；请重新运行 initializer 刷新 capability snapshot。`
-    );
-  } catch {
-    return fallback;
-  }
+  const source = ctx.fidelityClampVisionSource ?? ctx.adapterImageInputSource ?? '视觉能力来源未记录';
+  const ocr = ctx.fidelityClampReason === 'no_vision_no_ocr' ? '且 OCR 不可用' : '，使用 OCR 辅助';
+  return `按盲档执行（${source}）${ocr}`;
 }
 
 function ruleDesc(ctx: CheckContext, id: string): string {
@@ -131,7 +107,7 @@ export function checkFidelityGovernance(ctx: CheckContext, specMarkdown: string)
       // 注意：「能力钳制」四字是**下游消费方契约**（harness-runner 据此产
       // fidelity_capability_clamped readiness signal），不得改写；t5 只改其后的**成因描述**。
       capabilityClamped
-        ? `（能力钳制：desired=${declaredFidelityTarget} 因${describeClampCause(ctx)}钳至 ${fidelityTarget}；` +
+        ? `（能力钳制：desired=${declaredFidelityTarget} 钳至 ${fidelityTarget}，${describeClampCause(ctx)}；` +
           '成因消除后可 ratchet 回升，desired 已保留不受影响）'
         : '',
       `asset_acquisition_mode=${declaredAsset}`,

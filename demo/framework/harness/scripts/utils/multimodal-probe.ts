@@ -13,6 +13,12 @@ import { isClaudeKernelAdapter } from './types';
 import { VISION_CANARY_PROBE_VERSION } from './vision-canary';
 
 export type ImageInputMode = 'none' | 'tool_read' | 'native_attach';
+export type VisionCapabilitySource = 'probe' | 'image_input_override' | 'adapter_declared';
+
+export interface VisionCanaryEvidence {
+  canary_probed_at: string;
+  canary_run_id?: string;
+}
 
 export interface MultimodalProbeResult {
   imageInput: ImageInputMode;
@@ -20,6 +26,8 @@ export interface MultimodalProbeResult {
   supported: boolean;
   adapter: string;
   reason: string;
+  source: VisionCapabilitySource;
+  canaryEvidence?: VisionCanaryEvidence;
   /** I2（plan b7e42d19）：存在该 adapter 的 interactive 金丝雀缓存但已超龄——本结果已回退声明式/heuristic，非采信旧 verdict。 */
   staleInteractiveCanary?: boolean;
 }
@@ -38,7 +46,7 @@ export interface CanaryExecutionIdentity {
 }
 
 /** 显式身份缺省时回退 env（子进程注入链：gateInjectedEnv / agent extraEnv / phase-state child env）。 */
-function resolveCanaryExecutionIdentity(explicit?: CanaryExecutionIdentity): CanaryExecutionIdentity {
+export function resolveCanaryExecutionIdentity(explicit?: CanaryExecutionIdentity): CanaryExecutionIdentity {
   if (explicit) return explicit;
   const runId = process.env.MAISON_GOAL_RUN_ID?.trim();
   const modelPin = process.env[MAISON_GOAL_MODEL_PIN_ENV]?.trim();
@@ -253,12 +261,14 @@ function toProbeResult(
   adapter: string,
   imageInput: ImageInputMode,
   reason: string,
+  source: VisionCapabilitySource = 'adapter_declared',
 ): MultimodalProbeResult {
   return {
     imageInput,
     supported: imageInput === 'tool_read' || imageInput === 'native_attach',
     adapter,
     reason,
+    source,
   };
 }
 
@@ -274,6 +284,49 @@ function tryLoadLocalConfig(projectRoot: string): ReturnType<typeof loadLocalCon
   }
 }
 
+type SelectedVisionInput =
+  | { source: 'image_input_override'; override: ImageInputMode }
+  | { source: 'probe'; canary: FrameworkLocalConfigVisionCanary; evidence: VisionCanaryEvidence }
+  | { source: 'adapter_declared'; rejectedCanary?: FrameworkLocalConfigVisionCanary };
+
+/** 先选实际使用的证据，再由调用方解释 verdict。终签和路由各自保留原有采信条件。 */
+export function selectVisionInputEvidence(
+  projectRoot: string,
+  admitsCanary: (canary: FrameworkLocalConfigVisionCanary) => boolean,
+): SelectedVisionInput {
+  const vision = tryLoadLocalConfig(projectRoot)?.vision;
+  if (vision?.image_input_override) {
+    return { source: 'image_input_override', override: vision.image_input_override };
+  }
+  const canary = vision?.canary;
+  if (canary && admitsCanary(canary)) {
+    return {
+      source: 'probe',
+      canary,
+      evidence: {
+        canary_probed_at: canary.probed_at,
+        ...(canary.run_id ? { canary_run_id: canary.run_id } : {}),
+      },
+    };
+  }
+  return { source: 'adapter_declared', rejectedCanary: canary };
+}
+
+export function describeVisionCapabilitySource(
+  source: string | undefined,
+  evidence?: Partial<VisionCanaryEvidence>,
+  runId?: string,
+): string {
+  if (source === 'probe' && evidence?.canary_probed_at) {
+    if (runId && evidence.canary_run_id === runId) return `本轮实测（金丝雀 ${evidence.canary_probed_at}）`;
+    const run = evidence.canary_run_id ? `run=${evidence.canary_run_id}，` : '';
+    return `沿用金丝雀实测缓存（${run}${evidence.canary_probed_at}）`;
+  }
+  if (source === 'image_input_override') return '用户指定（vision.image_input_override）';
+  if (source === 'adapter_declared') return '本轮未证实，按适配器默认值执行';
+  return '视觉能力来源未记录';
+}
+
 /**
  * E1：解析链最前——本地 image_input_override（用户显式声明，跳过探测）> 新鲜金丝雀实测
  * 缓存（adapter 与缓存一致才算新鲜——adapter 变更即失效）> 原 adapter.yaml 声明/heuristic。
@@ -286,27 +339,30 @@ function resolveBaseImageInput(
   identity?: CanaryExecutionIdentity,
 ): MultimodalProbeResult {
   const adapter = (adapterName ?? 'generic').trim() || 'generic';
-  const local = tryLoadLocalConfig(projectRoot);
-  const override = local?.vision?.image_input_override;
-  if (override) {
+  const execution = resolveCanaryExecutionIdentity(identity);
+  const selected = selectVisionInputEvidence(projectRoot,
+    canary => isFreshCanaryForExecution(canary, adapter, execution));
+  if (selected.source === 'image_input_override') {
     return toProbeResult(
       adapter,
-      override,
-      `framework.local.json vision.image_input_override=${override}（用户显式声明，跳过探测）`,
+      selected.override,
+      `framework.local.json vision.image_input_override=${selected.override}（用户显式声明，跳过探测）`,
+      selected.source,
     );
   }
-  const canary = local?.vision?.canary;
-  // I2：唯一新鲜度判据——超龄 interactive 缓存不再当"新鲜实测"采信（①②），回退声明式/heuristic 并标 stale（③）。
-  // plan d7f3a9c4 t3：旁路消费面规则 `fresh && (!modelPin || canaryAdmissibleForExecution(...))`——
-  // 无 pin 时精确退化为仅 fresh（既有行为逐分支一致）；pin 在场时追加 {runId, modelPin} 全套身份检查。
-  if (isFreshCanaryForExecution(canary, adapter, resolveCanaryExecutionIdentity(identity))) {
-    const cachedImageInput: ImageInputMode = canary!.verdict === 'tool_read' ? 'tool_read' : 'none';
-    return toProbeResult(
-      adapter,
-      cachedImageInput,
-      `金丝雀实测缓存（${canary!.probed_at}，verdict=${canary!.verdict}）${canary!.reason ? '：' + canary!.reason : ''}`,
-    );
+  if (selected.source === 'probe') {
+    const { canary } = selected;
+    return {
+      ...toProbeResult(
+        adapter,
+        canary.verdict === 'tool_read' ? 'tool_read' : 'none',
+        `金丝雀实测缓存（${canary.probed_at}，verdict=${canary.verdict}）${canary.reason ? '：' + canary.reason : ''}`,
+        selected.source,
+      ),
+      canaryEvidence: selected.evidence,
+    };
   }
+  const canary = selected.rejectedCanary;
   if (isStaleInteractiveCanary(canary, adapter)) {
     warnStaleInteractiveCanaryOnce(adapter, canary!.probed_at);
     const base = probeAdapterImageInput(projectRoot, frameworkRoot, adapterName);

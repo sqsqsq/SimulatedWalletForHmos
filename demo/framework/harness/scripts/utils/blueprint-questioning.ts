@@ -8,6 +8,7 @@ import {
   asRecord,
   asRecords,
   asStrings,
+  getId,
   issue,
   nonEmptyString,
   DISPOSITIONS,
@@ -20,11 +21,12 @@ import { validateProvenanceRecord } from './blueprint-provenance';
 import { APP_LENS_QUESTIONS, isApplicableView, isChangedView } from './blueprint-views';
 import { stableStringify } from './phase-evidence-manifest';
 import { resolveBlueprintReaderSource } from './blueprint-reader-guide';
-import { stableAddressIndex } from './blueprint-addressing';
+import { blueprintAcceptanceAddress, blueprintReviewAnchor, stableAddressIndex } from './blueprint-addressing';
 import { evaluateDerivedConclusionFreshness } from './derived-conclusion-freshness';
 import { componentBlueprintPath } from './component-blueprint-path';
 import { blueprintMethodRef } from './blueprint-method-projection';
 import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
+import { isComponentId } from './component-assets';
 
 /** Compare declared evidence paths without opening them or treating a Windows drive as a URI scheme. */
 export function questioningEvidencePath(ref: string, projectRoot?: string): string | undefined {
@@ -96,6 +98,7 @@ function questioningId(kind: unknown, ref: unknown): string {
 
 const QUESTIONING_SCOPE_HEADING = '## 必答范围（每个恰好一项）';
 const QUESTIONING_COUNTEREXAMPLE_RULE = '已签范围以外的 blocker 只用于可复现的新反例。由独立质询判断它是否有确定性正确性、真实授权、硬预算或已承诺完成与自动恢复的后果。在 answer 写清原承诺、可达触发和具体后果，用 verification_refs 标明要核的义务，用 evidence_refs 或 verification_refs 指向具体稳定地址、蓝图字段指针（如 #/design_views/…）、唯一的 acceptance:ID 或已签发文件的路径#L行。';
+export const QUESTIONING_REPAIR_SOURCE_ORDER = '返修复核先独立核源，再读旧裁决和作者修法。先打开本轮原始需求，逐句标出动作、对象、共同约束、各分支特有条件和可观察结果。涉及已有对象且名称近义、同词可能在不同句子转指或动作对象不清时，按当前原件的链接、需求名称或编号定向找到并实际打开可用的同系列前序需求，引用能识别对象的原句位置，并与实际标题、入口链或其它宿主事实互证。两处出现同一个词时分别核它在各自句子里的动作和对象。对每个适用分支独立从真实入口演算共同动作和该分支自己的条件，列出保留与移除的对象及可观察结果，再找能同时满足所有原句的解释。将共同动作限定到某一分支须给出明确的适用条件或有效裁决。先形成能引用原句和宿主依据的结论，再按变更坐标打开旧裁决、改稿、AC 和实现，核对它们各自是否符合这项结论。';
 type SignedQuestioningScopes = ReadonlyMap<string, { kind: string; questionId: string }>;
 
 export function hasQuestioningCounterexampleSourceRule(segments?: readonly unknown[]): boolean {
@@ -281,7 +284,7 @@ function unansweredWriteInteraction(blueprint: BlueprintRecord, item: BlueprintR
   return missing;
 }
 
-/** Both paths lead to the original bytes. The prompt carries only enough of each change to locate it. */
+/** Let the reviewer locate both original documents without previewing the author's conclusions. */
 export function describeQuestioningChanges(before: BlueprintRecord, current: BlueprintRecord, beforeFile: string, currentFile: string): string {
   const old = blueprintAuthorContent(before), next = blueprintAuthorContent(current);
   const addresses = new Map<BlueprintRecord, string>();
@@ -289,15 +292,8 @@ export function describeQuestioningChanges(before: BlueprintRecord, current: Blu
     try { for (const [address, row] of stableAddressIndex(doc)) if (row !== doc) addresses.set(row, address); }
     catch { /* Absolute JSON pointers still locate ambiguous records. */ }
   }
-  const locations: Array<{ at: string; owner?: string; before: string; after: string }> = [];
+  const locations: Array<{ at: string; owner?: string }> = [];
   let truncated = false;
-  const excerpt = (value: unknown): string => {
-    if (value === undefined) return '（无）';
-    if (Array.isArray(value)) return `[${value.length} 项]`;
-    if (asRecord(value)) return '{…}';
-    const text = String(value);
-    return text.length > 96 ? text.slice(0, 96) + '…' : text;
-  };
   const walk = (left: unknown, right: unknown, pointer: string, owner: string, field = ''): void => {
     if (sameQuestioningFact(left, right, field)) return;
     if (locations.length >= 24) { truncated = true; return; }
@@ -312,7 +308,7 @@ export function describeQuestioningChanges(before: BlueprintRecord, current: Blu
         walk(left[index], right[index], `${pointer}/${index}`, address, field);
       }
     } else {
-      locations.push({ at: pointer || '/', ...(address ? { owner: address } : {}), before: excerpt(left), after: excerpt(right) });
+      locations.push({ at: pointer || '/', ...(address ? { owner: address } : {}) });
     }
   };
   walk(old, next, '', '');
@@ -394,6 +390,11 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     return rows;
   };
   const preciseBefore = splitView(old), preciseAfter = splitView(next);
+  const withoutAcceptance = (row: unknown): unknown => {
+    if (!asRecord(row)?.acceptance) return row;
+    const { acceptance: _, ...owner } = asRecord(row)!;
+    return owner;
+  };
   const linkedFacts = (address: string, value: unknown): Map<string, BlueprintRecord> => {
     const row = asRecord(value);
     const facts = new Map<string, BlueprintRecord>();
@@ -412,8 +413,11 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     return facts;
   };
   const knownLinkedFacts = new Set<string>(), changedLinkedFacts = new Set<string>();
+  const acceptanceOwners = new Set<string>();
   for (const ref of new Set([...preciseBefore.keys(), ...preciseAfter.keys()])) {
-    if (!authorityRefs.has(ref) && !sameQuestioningFact(preciseBefore.get(ref), preciseAfter.get(ref))) changedBusiness.add(ref);
+    const beforeRow = preciseBefore.get(ref), afterRow = preciseAfter.get(ref);
+    if (!authorityRefs.has(ref) && !sameQuestioningFact(withoutAcceptance(beforeRow), withoutAcceptance(afterRow))) changedBusiness.add(ref);
+    if (!sameQuestioningFact(asRecord(beforeRow)?.acceptance, asRecord(afterRow)?.acceptance)) acceptanceOwners.add(ref);
     const oldFacts = linkedFacts(ref, preciseBefore.get(ref)), newFacts = linkedFacts(ref, preciseAfter.get(ref));
     for (const id of new Set([...oldFacts.keys(), ...newFacts.keys()])) {
       knownLinkedFacts.add(id);
@@ -535,7 +539,7 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
   for (const item of items) for (const ref of originalRefs(item)) {
     const scope = String(item.scope_ref);
     if (authorityRefs.has(ref)) noteAnswerConsumer(ref, scope);
-    if ([ref, `acceptance:${ref}`, `method:${ref}`].some(id => changedLinkedFacts.has(id))) affected.add(scope);
+    if ([ref, `method:${ref}`].some(id => changedLinkedFacts.has(id) && !id.startsWith('acceptance:'))) affected.add(scope);
     const fragment = ref.indexOf('#/');
     const pointer = fragment === 0 || fragment > 0 && blueprintFile && questioningEvidencePath(ref, projectRoot) === blueprintFile
       ? ref.slice(fragment + 1) : ref;
@@ -556,8 +560,8 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     }
     const oldAddress = asRecord(oldSource.value) && beforeAddresses.get(oldSource.value as BlueprintRecord);
     const newAddress = asRecord(newSource.value) && currentAddresses.get(newSource.value as BlueprintRecord);
-    if (!sameQuestioningFact(oldAddress && preciseBefore.has(oldAddress) ? preciseBefore.get(oldAddress) : oldSource.value,
-      newAddress && preciseAfter.has(newAddress) ? preciseAfter.get(newAddress) : newSource.value, pointer.split('/').at(-1))) {
+    if (!sameQuestioningFact(oldAddress && preciseBefore.has(oldAddress) ? withoutAcceptance(preciseBefore.get(oldAddress)) : oldSource.value,
+      newAddress && preciseAfter.has(newAddress) ? withoutAcceptance(preciseAfter.get(newAddress)) : newSource.value, pointer.split('/').at(-1))) {
       affected.add(scope);
       if (owner && authorityRefs.has(owner)) noteAnswerConsumer(owner, scope);
     }
@@ -637,8 +641,18 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
         }
         local.forEach(ref => refs.add(ref));
       } else if (Array.isArray(input)) input.forEach(child => visit(child, field, depth));
-      else if (asRecord(input)) for (const [key, child] of Object.entries(input as BlueprintRecord)) {
-        if (!key.endsWith('_id')) visit(child, key, depth + 1);
+      else if (asRecord(input)) {
+        const row = input as BlueprintRecord;
+        const provenance = asRecord(row.provenance);
+        const selectedComponentSource = row.kind === 'component_asset_selection' && isComponentId(row.component_ref)
+          && nonEmptyString(provenance?.source_ref) ? provenance.source_ref.split('#')[0] : undefined;
+        for (const [key, child] of Object.entries(row)) {
+          if (key.endsWith('_id')) continue;
+          // A named selection consumes that component. Inventory-wide availability still matters for custom choices.
+          if (key === 'provenance' && selectedComponentSource && preciseSources.size) {
+            visit({ ...provenance, source_ref: `${selectedComponentSource}#${String(row.component_ref)}` }, key, depth + 1);
+          } else visit(child, key, depth + 1);
+        }
       }
     }; visit(value); return refs;
   };
@@ -708,7 +722,29 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
   }
   const businessSeeds = [...identities].filter(([, aliases]) => aliases.some(alias => changedBusiness.has(alias))).map(([ref]) => ref);
   for (const [ref, sources] of preciseRefs) {
-    if ([...changedLinkedFacts].some(id => sources.has(id))) businessSeeds.push(ref);
+    if ([...changedLinkedFacts].some(id => sources.has(id) && !id.startsWith('acceptance:'))) businessSeeds.push(ref);
+  }
+  const changedAcceptance = [...changedLinkedFacts].filter(id => id.startsWith('acceptance:'));
+  const acceptanceAuthorities = [...preciseRefs].filter(([ref, sources]) => authorityRefs.has(ref)
+    && changedAcceptance.some(id => sources.has(id))).map(([ref]) => ref);
+  for (const scope of scopesReached(acceptanceAuthorities)) affected.add(scope);
+  const acceptanceConsumers = [...preciseRefs].filter(([ref, sources]) => {
+    if (authorityRefs.has(ref) || !changedAcceptance.some(id => sources.has(id))) return false;
+    // A view or node can cite a broad verification case without depending on a particular checkpoint.
+    // A precise evidence citation or the changed case's own row identifies that dependency.
+    if (!ref.startsWith('view:') || memberAddress.exec(ref)?.[2] === 'flow') return true;
+    return [preciseBefore.get(ref), preciseAfter.get(ref)].some(row =>
+      changedAcceptance.some(id => asStrings(asRecord(row)?.evidence_refs).includes(id)));
+  }).map(([ref]) => ref);
+  for (const ref of [...acceptanceOwners, ...acceptanceConsumers]) {
+    if (required.has(ref)) affected.add(ref);
+    const member = memberAddress.exec(ref);
+    if (member && required.has(member[1])) affected.add(member[1]);
+    if (member?.[2] === 'flow' && required.has(`flow:${member[3]}`)) affected.add(`flow:${member[3]}`);
+  }
+  for (const item of items) {
+    const evidence = asStrings(item.evidence_refs);
+    if (changedAcceptance.some(ref => evidence.includes(ref) || evidence.includes(ref.slice('acceptance:'.length)))) affected.add(String(item.scope_ref));
   }
   for (const scope of scopesReached(businessSeeds)) affected.add(scope);
   for (const ref of changedBusiness) if (required.has(ref)) affected.add(ref);
@@ -756,11 +792,12 @@ export function renderQuestioningResultInstructions(blueprint: BlueprintRecord, 
     ...(lens.length ? [`首审用这些 App 视角查漏：${lens.join('、')}。相关义务已有独立结论时可省略重复行；发现实际反例仍交回该 scope 及具体依据。`] : []),
     '每个实际复核项都在 evidence_refs 或 verification_refs 引用具体决定、稳定地址或精确字段指针，定位结论所据的义务和事实。',
     '适用视图、流程、关系、具体承诺和未闭合发现逐项实答。通用 app_lens 行用于定位与查漏，相关实际义务已有独立结论时可省略重复行。只交回本轮实际复核的范围；未选中的旧结论沿用原题、原答与原件。同引未变的需求文档不能证明受影响。同一 scope 的仍开放旧反例和独立新反例写在同一条内。用紧凑JSON返回，不写临时结果或复述完整材料。',
-    '用原需求逐项核对预期结果、独立验收 ID 和适用观察通道。以反例判断设计是否允许违反当前已授权行为，例如生产者交出的对象与消费者需要的本次对象不一致。失败返回落点依据原文及既有路由解释；参考图按既有来源核验并保留到施工/视觉验收。',
+    '用原需求逐项核对引文和预期是否指向同一对象、独立验收 ID 和适用观察通道。遇到近义名称或同一词在不同位置可能转指，定向读前序需求、实际页面标题和路由调用，用宿主证据给出对象对应，再逐句核对所有当前适用原文和可观察结果。若认为某句只适用于成功或失败，引用支撑适用条件的原句或裁决。导航先列动作前的实际入口链，再沿栈执行原文要求的移除动作。移除范围包含起始页时，一并移除该页，核其已知前驱能否成为栈顶。确认能兼顾原句且可达时，直接给出带依据的栈顶、保留和移除项，并核该结果分支的其它交接承诺。首审也按这些事实检查你自己提出的修法；返修复核同样检查旧意见及修法直接影响的每个承诺，即使蓝图和 AC 已一起照旧意见改写。证据仍不足或确实找不到兼顾原句的解法时，沿既有未决决定交回具体缺口。参考图按既有来源核验并保留到施工/视觉验收。',
     '当实际写入与清空作用于同一持久状态、分别承担本次用户承诺时，核对操作开始和完成允许的顺序、实际落盘与结果消费者。沿当前 flow 的具体 mutation、对应验收与用例分支，或同一现有合同中的明确顺序保证给出独立裁决。若引用合同，给出能证明有关操作先后的具体原文，并在回执引用两侧各自的 P0 或可定位的验收分支。重复同一操作的幂等与不同操作间的顺序是两项承诺。若两操作不可能冲突，引用各操作和相关验收位置说明约束来源。只核对真实触发或承诺的生命周期；没有正向依据的通用事件由独立方判断是否适用。',
     '同一通道可以承担不同义务。按原需求分别核对输入映射和默认值、生产写入与读回、外部界面与导航、可见时间变化和真实调用次数。逐项核对 P0 的动作和断言，多个 UI 义务可以共用同一动作，各自的预期结果须有可观察的断言。结果页出现可以证明导航；持久状态和调用次数须由能读取实际值的应用内测试承担，应用内测试即使在真机执行也归 unit。不同 CU 的局部同号及多个目标共用同一完整定义可按实际消费范围保留。',
     '当前义务遗漏或混写、证据通道无法观察所承诺的结果、产品设计存在实质矛盾或违反本次授权时，在对应 scope 给 blocker，写清原文或相冲突的设计出处、条目位置与实际后果。核对动作发生时必需的生产者、接收者、触发、交接或清理是否成立。例如选卡页首次进入时若拿不到用户刚选的银行和卡型，就无法列出本行卡片，选卡、同意协议及进入验证码的承诺也无法兑现。该缺口须判 blocker 并交设计作者。当前必须裁决的需求或授权沿既有未决决定与权限处理。',
-    '设计已明确义务、可观察通道及生产行为时，以设计原文完成 answered_with_evidence。例如已明确选卡页首次进入时从路由参数或已签发的只读流程接口取得本次银行和卡型，具体参数名可以交施工。具体测试 API/入口、注入与定位方式、样本数据/隔离/复位前置、用例步骤和断言强度交既有 CU 计划及施工后的独立核验；需要时在答复留一句交接说明。只有这些执行细节未定时不报 blocker 或 open_decision，也不声称测试已执行或义务已验证。远期决定沿原 owner、needed-by 和解除条件记录；其依赖未变时复用原结论。',
+    '指称具体改动越权、无法编译或关键用例无法执行前，逐文件和行为核对本轮材料中的原请求排除、实际发给施工者的签发写界，以及同一材料的范围、编译、注册或运行原件。蓝图或 CU 没逐项列出某文件，只能证明登记漏项。确认已授权且没有可证实的实质后果时，在原答卷给责任方非阻断备注。范围或编译 PASS 仅证明该检查覆盖的事实，仍须逐项判断产品、测试注册和业务实测，引用实际材料支持剩余的否决。',
+    '设计已明确义务、可观察通道及生产行为时，以设计原文完成 answered_with_evidence。例如已明确选卡页首次进入时从路由参数或已签发的只读流程接口取得本次银行和卡型，具体参数名可以交施工。将应交责任 CU 计划的执行细节单独在 answer 另起一行，格式为「施工交接 acceptance:AC-编号：具体前置条件、动作和预期观察」，并把同一个 acceptance:ID 加入 verification_refs。同号验收出现在不同 CU 时，同时在 verification_refs 给该验收条目的精确字段指针。只有具体测试 API、定位或注入方式、数据前置和用例步骤未定时按施工交接处理。若产品承诺本身缺失，仍须否决并由设计作者补回原 AC。可选表达建议保留在答复中。远期决定沿原 owner、needed-by 和解除条件记录；其依赖未变时复用原结论。',
     ...(unchanged.length ? ['', '## verified_unchanged 视图', ...unchanged] : []),
   ];
 }
@@ -965,6 +1002,81 @@ export function applyIndependentQuestioningOutput(
 /** A complete report can still explicitly deny the design; schema success is not acceptance. */
 export function independentQuestioningBlockers(blueprint: BlueprintRecord): BlueprintRecord[] {
   return asRecords(asRecord(asRecord(blueprint.review_summary)?.questioning)?.items).filter(item => item.disposition === 'blocker');
+}
+
+function questioningRowId(value: unknown): string | undefined {
+  const row = asRecord(value);
+  if (!row) return undefined;
+  const named = getId(row, 'id', 'name', 'class');
+  if (named) return named;
+  const keys = Object.keys(row).filter(key => key.endsWith('_id') && nonEmptyString(row[key]));
+  return keys.length === 1 ? getId(row, keys[0]) : undefined;
+}
+
+/** Locate what a denial asks the author to verify, independent of wording or report coordinates. */
+export function questioningRepairTargets(blueprint: BlueprintRecord, projectRoot: string, blueprintPath: string,
+  findings: readonly BlueprintRecord[]): Map<BlueprintRecord, string[]> {
+  const result = new Map<BlueprintRecord, string[]>();
+  if (!findings.length) return result;
+  const content = blueprintAuthorContent(blueprint, false, true);
+  let addresses: ReturnType<typeof stableAddressIndex>;
+  try { addresses = stableAddressIndex(content); } catch { return result; }
+  addresses.delete(`blueprint:${String(content.blueprint_id)}`);
+  const anchors = new Map<unknown, string>([...addresses].map(([address, row]) => [row, address]));
+  const acceptanceTargets = new Map<string, string[]>();
+  for (const [address, row] of addresses) {
+    const acceptance = asRecord(row.acceptance);
+    for (const section of ['criteria', 'boundaries', 'performance']) {
+      const rows = asRecords(acceptance?.[section]);
+      for (const item of rows) {
+        if (!nonEmptyString(item.id)) continue;
+        const target = blueprintAcceptanceAddress(address, section, item.id);
+        for (const ref of [`acceptance:${item.id}`, target, `#${blueprintReviewAnchor(target)}`]) {
+          acceptanceTargets.set(ref, [...(acceptanceTargets.get(ref) ?? []), target]);
+        }
+        if (rows.filter(row => row.id === item.id).length === 1) anchors.set(item, target);
+      }
+    }
+  }
+  const file = questioningEvidencePath(blueprintPath, projectRoot);
+  const reviewFile = questioningEvidencePath(path.join(path.dirname(blueprintPath), 'component-blueprint.review.md'), projectRoot);
+  for (const finding of findings) {
+    const targets = [...asStrings(finding.verification_refs), ...asStrings(finding.evidence_refs)].flatMap(ref => {
+      const reviewFragment = ref.indexOf('#design-');
+      const acceptance = acceptanceTargets.get(reviewFragment > 0 && questioningEvidencePath(ref, projectRoot) === reviewFile
+        ? ref.slice(reviewFragment) : ref);
+      if (acceptance?.length === 1) return acceptance;
+      if (addresses.has(ref)) return [ref];
+      const fragment = ref.indexOf('#/');
+      const pointer = fragment === 0 || fragment > 0 && questioningEvidencePath(ref, projectRoot) === file
+        ? ref.slice(fragment + 1) : ref.replace(/^blueprint:(?=\/)/, '');
+      if (!resolveBlueprintReaderSource(content, pointer) || !pointer) return [];
+      for (let at = pointer; at; at = at.slice(0, at.lastIndexOf('/'))) {
+        let value = resolveBlueprintReaderSource(content, at)?.value;
+        const anchor = anchors.get(value);
+        if (!anchor) continue;
+        const segments = pointer === at ? [] : pointer.slice(at.length + 1).split('/');
+        if (segments.some(field => /^(?:provenance|evidence_refs|verification_refs)$/.test(field))) return [];
+        const stableFields: string[] = [];
+        let prefix = at;
+        for (const segment of segments) {
+          prefix += `/${segment}`;
+          const child = resolveBlueprintReaderSource(content, prefix)?.value;
+          if (Array.isArray(value)) {
+            const id = questioningRowId(child);
+            if (!id || value.filter(row => questioningRowId(row) === id).length !== 1) break;
+            stableFields.push(`@${id.replace(/~/g, '~0').replace(/\//g, '~1')}`);
+          } else stableFields.push(segment);
+          value = child;
+        }
+        return [stableFields.length ? `${anchor}#/${stableFields.join('/')}` : anchor];
+      }
+      return [];
+    });
+    result.set(finding, [...new Set(targets)].filter(target => target !== finding.scope_ref
+      && !(finding.scope_kind === 'flow' && target.endsWith(`/${String(finding.scope_ref)}`))).sort());
+  }
+  return result;
 }
 
 export function validateBlueprintQuestioning(blueprint: BlueprintRecord, projectRoot?: string): BlueprintIssue[] {

@@ -67,6 +67,7 @@ import { evaluateCompletionProgress, compareRelatedInputSnapshots, nativeCompile
 import { isProviderToolResult } from './codex-terminal-events';
 import { asRecord, blueprintAuthorContent, type BlueprintRecord, type BlueprintIssue } from './component-blueprint-model';
 import { stableAddressIndex } from './blueprint-addressing';
+import { questioningRepairTargets } from './blueprint-questioning';
 import { readCurrentActionableEvidence, type ActionableCollectResult } from './actionable-evidence';
 import * as YAML from 'yaml';
 import { assuranceSatisfies, type Assurance, type MinimumAssurance } from './skill-contract';
@@ -977,12 +978,13 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
         detail: `${issue.id} ${issue.path}: ${issue.message}`, files: [path.relative(opts.projectRoot, opts.blueprintPath).replace(/\\/g, '/')],
         evidence: blueprintIssueReferences(opts.blueprint, issue.path) });
     }
+    const targets = opts.blueprint ? questioningRepairTargets(opts.blueprint, opts.projectRoot, opts.blueprintPath, opts.questioningFindings ?? []) : undefined;
     for (const item of opts.questioningFindings ?? []) {
       if (unattachedScopes.has(String(item.scope_ref ?? ''))) continue;
       const scope = typeof item.scope_ref === 'string' ? item.scope_ref : '';
       problems.push({ phase, id: `open_finding:questioning:${scope}`, action: 'repair', affects: 'completion', severity: 'BLOCKER', owner: phase,
         detail: `独立质询否定 ${scope}：${String(item.question ?? '')}；${String(item.answer ?? '')}`,
-        files: [path.relative(opts.projectRoot, opts.blueprintPath).replace(/\\/g, '/')], evidence: scope ? [scope] : [] });
+        files: [path.relative(opts.projectRoot, opts.blueprintPath).replace(/\\/g, '/')], evidence: scope ? [scope, ...(targets?.get(item) ?? [])] : [] });
     }
     if (!opts.blueprint && !problems.length) problems.push({ phase, id: 'verdict_pass', action: 'verify', affects: 'completion', severity: 'BLOCKER', detail: '蓝图事实尚不可读取，不能由空问题集推通过。' });
     return { endpoint: 'request', phases: opts.checks?.length ? [{ phase, summaryPresent: false, verdict: null,

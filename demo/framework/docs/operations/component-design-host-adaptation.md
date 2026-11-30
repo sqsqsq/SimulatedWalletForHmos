@@ -107,7 +107,7 @@ deployment 是否适用依据部件固有的运行拓扑：平台、进程、独
 
 ### 3.0 什么时候必须用这条接缝
 
-先按 [统一前门](project-entry.md) 判断本请求。以下来源物化规则适用于实际进入蓝图设计的请求；特别简单沿自动 request 保留真实用户来源，不因此强造 currentScopeItem 或 provider manifest。小型使用同协议短蓝图、原 request 与验收来源，不建 CU/独立质询/评审文件；中型/复杂及已有 CU 保留完整设计和三条宿主接缝的适用责任。
+先按 [统一前门](project-entry.md) 判断本请求。以下来源物化规则适用于实际进入蓝图设计的请求；特别简单沿自动 request 保留真实用户来源，不因此强造 currentScopeItem 或 provider manifest。小型使用同协议短蓝图、原 request 与验收来源，不建 CU/独立质询/评审文件；完整设计及已有 CU 保留原准入和三条宿主接缝的适用责任。
 
 **单一判据**：每项进入蓝图的当前需求最终必须形成**至少一个合法 `currentScopeItem`**（项目内可解析
 `source_ref` + 原始字节 hash + provenance + authority）。达成方式有两条，**都合法、产出同一

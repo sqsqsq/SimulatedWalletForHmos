@@ -250,7 +250,7 @@ export function readPendingTestingRetests(input: {
       if (owners.length !== modules.length || host.currentUtExecutionBuildSha(input.projectRoot, owners) !== record.inputs.hap_sha256_full
         || !record.inputs.hap_sha256_full) return null;
       const { loadCoverageEvidence } = require('./coverage-evidence') as typeof import('./coverage-evidence');
-      const coverage = loadCoverageEvidence(input.projectRoot, input.feature);
+      const coverage = loadCoverageEvidence(input.projectRoot, input.feature, frameworkRoot);
       if (coverage?.feature !== input.feature) return null;
       const { extractUtItBlocks } = require('./ut-it-blocks') as typeof import('./ut-it-blocks');
       const { hasExactUtScopeTag } = require('./ut-tag-match') as typeof import('./ut-tag-match');

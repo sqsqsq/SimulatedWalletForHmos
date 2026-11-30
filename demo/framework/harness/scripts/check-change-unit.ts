@@ -22,6 +22,7 @@ interface CliArgs {
   precheck?: boolean;
   draft?: string;
   candidates?: string;
+  'pending-decomposition'?: boolean;
   readiness?: boolean;
 }
 
@@ -40,7 +41,7 @@ export function checkCanonicalChangeUnit(projectRoot: string, blueprintId: strin
 function main(): void {
   const args = minimist<CliArgs>(process.argv.slice(2), {
     string: ['project-root', 'blueprint', 'unit', 'accept-candidates', 'draft', 'candidates'],
-    boolean: ['json', 'readiness', 'precheck'],
+    boolean: ['json', 'readiness', 'precheck', 'pending-decomposition'],
     default: { 'project-root': process.cwd(), json: false },
   });
   const acceptsCandidates = Object.prototype.hasOwnProperty.call(args, 'accept-candidates');
@@ -49,21 +50,25 @@ function main(): void {
   const precheckFiles = ['draft', 'candidates'].filter(key => Object.prototype.hasOwnProperty.call(args, key));
   if (!args.blueprint || (preparation && unitGiven) || (args.readiness && acceptsCandidates) || (args.precheck && (preparation || unitGiven))
     || (acceptsCandidates && !args['accept-candidates']) || (!preparation && !args.unit && !args.precheck)
-    || precheckFiles.some(key => !args.precheck || !args[key as 'draft' | 'candidates'])) {
-    console.error('用法：check-change-unit --project-root <root> --blueprint <blueprint-id> (--unit <id> | --accept-candidates <file> | --readiness | --precheck [--draft <file>] [--candidates <file>]) [--json]');
-    process.exit(2);
+    || precheckFiles.some(key => !args.precheck || !args[key as 'draft' | 'candidates'])
+    || (args['pending-decomposition'] && (!args.precheck || !args.draft))) {
+    console.error('用法：check-change-unit --project-root <root> --blueprint <blueprint-id> (--unit <id> | --accept-candidates <file> | --readiness | --precheck [--draft <file>] [--candidates <file>] [--pending-decomposition]) [--json]');
+    process.exitCode = 2;
+    return;
   }
   try {
     if (args.precheck) {
       const result = inspectChangeUnitCandidateBatch({ projectRoot: path.resolve(args['project-root']!), blueprintId: args.blueprint,
-        draftPath: args.draft, candidatesPath: args.candidates });
+        draftPath: args.draft, candidatesPath: args.candidates, pendingDecomposition: args['pending-decomposition'] });
       const status = result.ready_for_questioning ? 'READY_FOR_QUESTIONING' : 'REPAIR';
       if (args.json) console.log(JSON.stringify({ status, ...result }, null, 2));
       else {
         console.log(result.ready_for_questioning ? '机器预检已就绪，正式准入仍需真实独立质询及原接收。' : '机器预检需要原责任方修复：');
         for (const issue of result.issues) console.log(`  [${issue.owner}] ${issue.code}: ${issue.message}`);
+        for (const issue of result.decomposition_followup ?? []) console.log(`  [decompose] ${issue.code}: ${issue.message}`);
       }
-      process.exit(result.ready_for_questioning ? 0 : 1);
+      process.exitCode = result.ready_for_questioning ? 0 : 1;
+      return;
     }
     if (preparation) {
       const projectRoot = path.resolve(args['project-root']!);
@@ -102,7 +107,8 @@ function main(): void {
         payload = { status: 'FAIL', accepted, acceptanceReview, readiness: { ready: false, reason: (error as Error).message }, retry_command: retry };
       }
       console.log(JSON.stringify(payload, null, 2));
-      process.exit(payload.status === 'PASS' ? 0 : 1);
+      process.exitCode = payload.status === 'PASS' ? 0 : 1;
+      return;
     }
     const result = checkCanonicalChangeUnit(args['project-root']!, args.blueprint, args.unit!);
     const failed = result.issues.some(item => item.severity === 'BLOCKER');
@@ -124,13 +130,13 @@ function main(): void {
       console.log(`   component_id=${String(result.changeUnit.component_id)} blueprint_id=${String(result.changeUnit.blueprint_id)}`);
       console.log(`   artifact_sha256=${result.artifactSha256}`);
     }
-    process.exit(failed ? 1 : 0);
+    process.exitCode = failed ? 1 : 0;
   } catch (error) {
     const code = error instanceof ChangeUnitResolutionError || error instanceof ChangeUnitCandidateRejected ? error.code : 'change_unit_check_failed';
     const payload = { status: 'FAIL', issues: [{ id: code, severity: 'BLOCKER', path: '$', message: (error as Error).message }] };
     if (args.json) console.log(JSON.stringify(payload, null, 2));
     else console.error(`❌ ${code}: ${(error as Error).message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 

@@ -937,10 +937,13 @@ export async function runVisualProviderReview(
   let { invocation, invokeId } = call;
 
   if (invocation.outcome !== 'success' || !invocation.body) {
+    const missing = new Set(invocation.missing_image_paths);
+    const affected = targets.filter(t => missing.has(t.refAbs) || missing.has(t.shotAbs)).map(t => t.screen_id);
+    const reason = invocation.reason ?? 'provider 未产出可用正文';
     return {
       kind: 'unusable',
       outcome: invocation.outcome === 'success' ? 'invalid' : invocation.outcome,
-      reason: invocation.reason ?? 'provider 未产出可用正文',
+      reason: affected.length > 0 ? `${reason}；受影响屏：${affected.join(', ')}` : reason,
       invocation,
     };
   }

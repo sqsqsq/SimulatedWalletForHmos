@@ -481,7 +481,7 @@ export function dispatchDeviceTestBuild(
 }
 
 export function dispatchDeviceTestInstall(
-  ctx: CheckContext,
+  ctx: Pick<CheckContext, 'resolvedProfile'>,
   options: Record<string, unknown>,
 ): unknown {
   const fn = requireProviderFunction(ctx.resolvedProfile, 'device_test.install', 'installDeviceTestApp');

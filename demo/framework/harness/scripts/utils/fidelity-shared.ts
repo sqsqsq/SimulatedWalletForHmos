@@ -13,7 +13,7 @@ import { parseVisualHandoffYamlRoot, parseUiChangeFromSpecMarkdown, UI_CHANGE_RE
 import { featureFilePath, relFeaturesDir } from '../../config';
 // M5A §4.3：逻辑 featureId → 物理相对路径唯一 SSOT（fidelity 血缘/ux-reference 路径全链消费）
 import { featureRelativePath } from './feature-identity';
-import { readCanaryOcrCapableSignal } from './multimodal-probe';
+import { readCanaryOcrCapableSignal, type ImageInputMode, type VisionCanaryEvidence } from './multimodal-probe';
 import { inspectGoalRunCreationFiles } from './goal-run-creation';
 
 const requireHarness = createRequire(path.resolve(__dirname, '../../harness-runner.ts'));
@@ -1061,7 +1061,7 @@ export interface CapabilitySnapshot {
   execution_identity: string;
   /** post-impl4 P1-5：与 fidelity-intent SSOT 同批事务标记——pregate 强制两者一致 */
   decision_id?: string;
-  vision: { verdict: boolean; source: string };
+  vision: { verdict: boolean; source: string; image_input?: ImageInputMode; canary?: VisionCanaryEvidence };
   ocr: { verdict: boolean; source: string };
   /**
    * 视觉委托（plan ab072691 t2②）：本 run 冻结的视觉路由三态。
@@ -1115,6 +1115,13 @@ export function loadCapabilitySnapshot(projectRoot: string, feature: string): Ca
       typeof doc?.created_at !== 'string' || !doc.created_at.trim() ||
       !doc.vision.source.trim() || !doc.ocr.source.trim()
     ) return null;
+    const imageInput = doc.vision.image_input;
+    if (imageInput !== undefined && imageInput !== 'none' && imageInput !== 'tool_read' && imageInput !== 'native_attach') return null;
+    const canary = doc.vision.canary;
+    if (canary !== undefined && (
+      typeof canary?.canary_probed_at !== 'string' || !canary.canary_probed_at.trim() ||
+      (canary.canary_run_id !== undefined && typeof canary.canary_run_id !== 'string')
+    )) return null;
     // plan ab072691 t2②：可选键 shape 校验——**在场才校验**（旧快照无键=现状语义，
     // 不得凭空补默认）。形状坏掉的委托记录不能被当成有效委托，整份快照拒收。
     const mode = (doc as { vision_mode?: unknown }).vision_mode;

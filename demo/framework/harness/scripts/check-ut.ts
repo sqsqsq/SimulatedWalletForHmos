@@ -428,8 +428,8 @@ export function checkDagFilesParseable(
   }];
 }
 
-export function inspectCoverageEvidence(ctx: Pick<CheckContext, 'projectRoot' | 'feature'>): CoverageEvidenceObservation {
-  const observed = readCoverageEvidence(ctx.projectRoot, ctx.feature);
+export function inspectCoverageEvidence(ctx: Pick<CheckContext, 'projectRoot' | 'feature'> & Partial<Pick<CheckContext, 'frameworkRoot'>>): CoverageEvidenceObservation {
+  const observed = readCoverageEvidence(ctx.projectRoot, ctx.feature, ctx.frameworkRoot);
   if (observed.status === 'missing') return observed;
   if (observed.status === 'invalid') {
     return {
@@ -442,7 +442,7 @@ export function inspectCoverageEvidence(ctx: Pick<CheckContext, 'projectRoot' | 
 
   const validation = validateCoverageEvidenceContent(observed.raw, observed.absPath);
   const errors = validation.errors.map(e => `${e.field}: ${e.message}`);
-  if (observed.evidence.feature?.trim() && observed.evidence.feature !== ctx.feature) {
+  if (typeof observed.evidence.feature === 'string' && observed.evidence.feature.trim() && observed.evidence.feature !== ctx.feature) {
     errors.push(`feature: 文件声明 ${observed.evidence.feature}，当前 feature 为 ${ctx.feature}`);
   }
   if (errors.length > 0) {

@@ -35,17 +35,20 @@ export const provider: CapabilityProvider = {
   exports: ['installDeviceTestApp'],
 };
 
-export interface DeviceTestInstallOptions {
+export type DeviceTestInstallOptions = {
   /** 工程根（读取 AppScope/app.json5 做版本预检） */
   projectRoot: string;
   harnessRoot: string;
   frameworkRoot?: string;
-  feature: string;
   phase: string;
   hapPath: string;
   skipEnvVar?: string;
   /** 上游 build 是否复用已有 HAP（用于装机复用启发） */
   buildReused?: boolean;
+} & ({ feature: string; reportDir?: never; expectedHapSha256Full?: never } | { reportDir: string; feature?: never; expectedHapSha256Full: string });
+
+function installReportDir(opts: DeviceTestInstallOptions): string {
+  return opts.reportDir === undefined ? featurePhaseReportsDir(opts.projectRoot, opts.feature, opts.phase, opts.frameworkRoot) : opts.reportDir;
 }
 
 export interface DeviceTestInstallResult {
@@ -112,7 +115,7 @@ function writeInstallArtifacts(
   },
 ): string | undefined {
   try {
-    const reportDir = featurePhaseReportsDir(opts.projectRoot, opts.feature, opts.phase, opts.frameworkRoot);
+    const reportDir = installReportDir(opts);
     fs.mkdirSync(reportDir, { recursive: true });
     const logAbs = path.join(reportDir, 'hdc-app-install.log');
     fs.writeFileSync(logAbs, payload.logLines.join('\n\n'), 'utf-8');
@@ -158,7 +161,7 @@ function writeInstallArtifacts(
 
 /** A byte-identical rebuilt HAP changes local stat fields, not the recorded physical installation. */
 export function adoptInstallMetadataForExecutionReuse(opts: DeviceTestInstallOptions, expectedHapSha256Full: string): boolean {
-  const metaPath = path.join(featurePhaseReportsDir(opts.projectRoot, opts.feature, opts.phase, opts.frameworkRoot), 'device-test-install.meta.json');
+  const metaPath = path.join(installReportDir(opts), 'device-test-install.meta.json');
   const temporary = `${metaPath}.${process.pid}.tmp`;
   try {
     if (!/^[a-f0-9]{64}$/i.test(expectedHapSha256Full)) return false;
@@ -243,7 +246,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
   }
 
   const hapFp = hapFileFingerprint(opts.hapPath);
-  const reportDir = featurePhaseReportsDir(opts.projectRoot, opts.feature, opts.phase, opts.frameworkRoot);
+  const reportDir = installReportDir(opts);
   const prevMetaPath = path.join(reportDir, 'device-test-install.meta.json');
   type PrevInstallMeta = {
     hapMtimeMs?: number | null;
@@ -343,6 +346,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
 
   const logLines: string[] = [];
   logLines.push(`[hap] ${opts.hapPath}`);
+  if (opts.reportDir && process.env.HARNESS_HDC_TARGET) logLines.push(`[install target] ${process.env.HARNESS_HDC_TARGET}`);
   logLines.push(`[device] hdcPresent=${probe.hdcPresent} available=${probe.available} targets=${probe.targets.join(',')}`);
   logLines.push(
     `[candidate] bundle=${candidate.bundleName} versionCode=${candVc === null ? '(未声明)' : String(candVc)} versionName=${candidate.versionName ?? '(无)'}`,
@@ -369,6 +373,15 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
   let ok = false;
   let downgradeBlocked = false;
   let hapSha256Full: string | null = null;
+  const installCandidate = (uninstallFirst = false): HdcInstallResult => {
+    hapSha256Full = computeHapSha256Full(opts.hapPath);
+    logLines.push(`[hap_sha256_full_pre_install] ${hapSha256Full ?? '(不可读)'}`);
+    if (opts.expectedHapSha256Full !== undefined && hapSha256Full !== opts.expectedHapSha256Full) {
+      return { ok: false, exitCode: -1, durationMs: 0, output: '待装 HAP 字节与当前构建凭据不符，未执行安装。' };
+    }
+    if (uninstallFirst) runUninstallOnce();
+    return installHap(opts.hapPath);
+  };
 
   if (downgradeDetected && !uninstallBefore) {
     downgradeBlocked = true;
@@ -414,15 +427,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
       errors.push({ message: `${install.diagnosis!.summary}\n修复建议：${install.diagnosis!.suggestion}` });
       logLines.push(install.output);
     } else {
-      if (downgradeDetected && uninstallBefore) {
-        runUninstallOnce();
-      }
-
-      // d9e4b7c1 T2：**首次 hdc install 之前**算完整摘要（TOCTOU 钉死：装入的就是这些字节）
-      hapSha256Full = computeHapSha256Full(opts.hapPath);
-      logLines.push(`[hap_sha256_full_pre_install] ${hapSha256Full ?? '(不可读)'}`);
-
-      install = installHap(opts.hapPath);
+      install = installCandidate(downgradeDetected && uninstallBefore);
 
       // S9：**正式 testing 装机链路**的运行期锁屏恢复。此前只有 UT 侧接了，testing
       // 走的是本文件——手机在 testing 装机前刚锁屏时，这里会直接失败且指引指向"查签名"。
@@ -430,7 +435,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
       if (!install.ok && install.diagnosis?.kind === 'device_locked') {
         const rec = recoverDeviceLockForTesting(opts.projectRoot);
         logLines.push(`[device-recovery/testing-install] ${rec.note}`);
-        if (rec.recovered) install = installHap(opts.hapPath);
+        if (rec.recovered) install = installCandidate();
         else if (rec.systemSetup) install.diagnosis = { kind: 'ability_start_failed', systemSetup: rec.systemSetup, summary: rec.note, suggestion: rec.note };
       }
       logLines.push(install.output);
@@ -439,8 +444,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
       // **恢复失败后仍是 device_locked 时也不得进来**——那说明设备还锁着。
       if (!install.ok && uninstallBefore && !uninstallAttempted
           && install.diagnosis?.kind !== 'device_locked' && !install.diagnosis?.systemSetup) {
-        runUninstallOnce();
-        install = installHap(opts.hapPath);
+        install = installCandidate(true);
         logLines.push(install.output);
       }
 
@@ -448,7 +452,8 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
       if (install && !install.ok) {
         const diagnosis = install.diagnosis;
         errors.push({
-          message: diagnosis
+          message: opts.expectedHapSha256Full !== undefined && hapSha256Full !== opts.expectedHapSha256Full
+            ? install.output : diagnosis
             ? `${diagnosis.summary}\n修复建议：${diagnosis.suggestion}`
             : `hdc install 失败（exit=${install.exitCode}）。`,
         });

@@ -73,7 +73,7 @@ export function formatVisualProviderPrompt(
   const supported = formatVisualProviderSupportList(frameworkRoot);
   if (state.kind === 'absent') {
     return (
-      '本轮主模型无视觉能力。可指定一个**只读**视觉 provider（第二 endpoint，只看图产评审，' +
+      '本轮主执行者的视觉能力尚未判定可用。可指定一个**只读**视觉 provider（第二 endpoint，只看图产评审，' +
       `绝不写工程）。当前支持：${supported}。请选择 adapter 与该 endpoint 的模型标识，` +
       '也可保持未配置；严格视觉需求会由 capability 门禁诚实 defer。'
     );

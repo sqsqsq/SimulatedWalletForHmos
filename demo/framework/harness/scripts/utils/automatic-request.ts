@@ -183,9 +183,10 @@ export function prepareDesignRequest(options: DesignRequestOptions): PreparedDes
     if (intake) originGap = undefined;
   } else if (intake && origin) intake = applyDesignGoalControl(intake, origin.controls);
   const retained = previous?.intake_context as RequestIntake | undefined;
-  if (intake?.policy.selected === 'unknown' && previous?.blueprint && retained?.policy.selected === 'small'
+  if (intake?.policy.selected === 'unknown' && previous?.blueprint && retained?.policy.blueprint === 'compact'
+    && !Object.values(intake.facts).some(fact => fact.value === 'unknown' && fact.sources.length)
     && retained.session_id === intake.session_id && retained.user.id === intake.user.id) {
-    intake = { ...intake, policy: { ...intake.policy, selected: 'small' } };
+    intake = { ...intake, policy: { ...intake.policy, selected: 'small', blueprint: 'compact' } };
   }
   const sourceRefs: string[] = [];
   const sourceGaps: string[] = [];
@@ -393,10 +394,11 @@ export function readDesignVerificationRequest(projectRoot: string, frameworkRoot
     if (options?.compile) return { file, source, intake: nativeIntake, targets: prepared.targets.files, baseline: prepared.baseline, requestedResult: raw.requested_result as string };
     throw new Error(`original design source is not ready: ${source.originGap ?? 'missing native intake'}`);
   }
-  if (!['small', 'trivial'].includes(nativeIntake.policy.selected)) throw new Error('non-small or existing CU work must continue through its original design/Goal responsibility');
-  if (nativeIntake.policy.selected === 'small' && !raw.blueprint) throw new Error('small request must bind its actual current blueprint');
+  const depth = nativeIntake.policy.blueprint;
+  if (depth === 'full') throw new Error('full design must continue through its original design/Goal responsibility');
+  if (depth === 'compact' && !raw.blueprint) throw new Error('small request must bind its actual current blueprint');
   const { resolveComponentBlueprintRef, loadCanonicalBlueprint } = require('./component-blueprint-path') as typeof import('./component-blueprint-path');
-  const signed = nativeIntake.policy.selected === 'small' ? raw.blueprint as NonNullable<PreparedRequest['blueprint']> : undefined;
+  const signed = depth === 'compact' ? raw.blueprint as NonNullable<PreparedRequest['blueprint']> : undefined;
   let binding = signed;
   const loaded = signed && loadCanonicalBlueprint(projectRoot, signed.ref.blueprint_id);
   if (signed && loaded && options?.phase === 'review' && loaded.artifactSha256 !== signed.ref.artifact_sha256) {

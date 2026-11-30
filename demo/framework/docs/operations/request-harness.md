@@ -16,7 +16,7 @@ npm run compile -- --project-root <host> --session-ref '<绝对transcript>#<原�
 
 ## Agent / adapter 执行顺序
 
-1. 首轮核对原请求、验收与实际代码。在正常助手文本给出 Q1/Q2/Q3、依赖结果、跨部件、预期明确、做法唯一的值、理由与当前可读路径。首次能力命令由真实原生 payload 或环境定位用户，已有引用沿同一 `session_ref`。原 request 保留真实用户原话、引用、已核控制与所需的业务输入。
+1. 首轮按[统一前门](project-entry.md)核对原请求、已确认范围、既有归属、验收与实际代码。在正常助手文本给出 Q1/Q2/Q3、依赖结果、跨部件、预期明确、做法唯一的值、理由与当前可读路径。首次能力命令由真实原生 payload 或环境定位用户，已有引用沿同一 `session_ref`。原 request 保留真实用户原话、引用、已核控制与所需的业务输入。
 2. **无 `--request-file` 时自动准备**：现有 writer 在本次 `reportDir/request.json` 写执行派生件，使用同一 parser/provider/报告。显式 `--report-dir` 须位于项目内、framework/.git/features_dir 外；省略默认落 `doc/reports/request/<原生请求身份短哈希>/<phase>`，同请求恢复复用。按实际目标可传重复的 `--target`、`--test-target`、`--allow-test-write`。独立 testing 用 `--cases`，可用 `--test-plan` 绑定现有可执行计划路径。这些参数是本次目标/许可，不是可执行命令字符串。
 3. 首次 UT 写入前完成载体准备，自动路径并入首次能力调用；需要先查看 `gaps` 时带原 `--prepare-request`。直接使用返回的 request 路径、哈希、基线、bindings、reportDir/factsPath 与 allowed writes，不自算身份。模块/载体缺口在既有授权内继续补齐，未覆盖才指出具体缺失授权；不得先写到不可执行目录再探载体。自动 prepare 会落上述派生 request/上下文；**显式 request-file 的旧 prepare 仍只读**。
 4. 按真实目标和实际依赖审查当前字节。普通内容比较用 HEAD，显式选择的历史区间按原值。沿返回上下文准备本阶段 facts（`schema_version: "1.1"`、subject 仅 request_sha256），review 写真实报告，UT/testing 按 allowed_test_writes 准备。保留用户修正和并行工作，独立路径只在终报披露。
@@ -131,4 +131,6 @@ checker/provider 意外程序异常按共同 check-execution 分类保留未执�
 
 UT/testing 按本次实际目标、模块/用例、构建/测试包、设备/显示、步骤/预期、工具版本与 flags 消费既有 execution-key 和冻结原生证据；等价成功只重算派生报告，输入变化、较新失败、证据不全或 fresh 必须真跑。不能借其他用例/Feature 的成功；selected 断言全部成立才通过。request 只证明本请求，无真实 run/attempt 时不制造同轮身份，也不把独立重发当旧 FAIL 重放；完整交付同次调用的真实 FAIL 继续失败。
 
-显式要求重新执行沿现有 `--force-device`，不增加另一 fresh 协议。UT 成功复用限本 request 的独立 reportDir 与实际新构建测试包、选定类、设备、工具一致且冻结原生证据完整。testing 只读核实际已装包摘要；拿不到摘要只禁复用、仍真实执行，不以缺摘要伪造通过。本批开发接线不证明该装机摘要探测已在真实设备验证。
+显式要求重新执行沿现有 `--force-device`。UT 成功复用限本 request 的独立 reportDir 与实际新构建测试包、选定类、设备、工具一致且冻结原生证据完整。
+
+带短蓝图的请求级 testing 先核已有证据。需要实跑时，设备门按环境变量、个人配置、唯一在线设备的顺序选定目标。在门通过后，用它注入的 HARNESS_HDC_TARGET 安装与本请求 compile 或构建结果匹配的 HAP。安装回执和装前完整 SHA-256 随本轮原件保存。用例及预期断言使用同一设备，执行键和终检使用同一包摘要。设备回读为空时可以采信本轮成功的实装；回读明确冲突或观察到中途换包时保留实际用例结果，当前源码对应项欠验。设备门未给出目标时跳过安装，保留当前源码与实际装机包的绑定欠项。缺少当前构建依据时也保留该欠项。普通显式设备检查仍可报告实际观察结果。

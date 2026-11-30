@@ -25,7 +25,7 @@ import { projectImplementationModules } from './diff-scope';
 import { loadCatalog } from './catalog-parser';
 import { projectComponentSelections, resolveComponentSelectionProjection } from './component-selection-check';
 import { resolveContractFileReferences, findUnplannedContractFileReferences, CONTRACT_FILE_REFERENCE_FIELDS } from './contract-reference-closure';
-import { acceptanceLinkedUseCaseFailure, checkAcceptanceContent, checkAcceptanceUtLayerComplete, checkAcceptanceDeviceFocusPresent, checkAcceptanceLinkedUseCases, extractAcceptanceIdRefs } from './check-acceptance';
+import { acceptanceLinkedUseCaseFailure, acceptanceUnitDeviceFocusConflict, checkAcceptanceContent, checkAcceptanceUtLayerComplete, checkAcceptanceDeviceFocusPresent, checkAcceptanceLinkedUseCases, extractAcceptanceIdRefs } from './check-acceptance';
 import { isInsideProjectRoot, existingProjectPathSpelling, inferLegacyProjectRoot, resolveDependencyPath } from './project-relative-path';
 import { evaluateAcceptanceFlowStructure, isP0DeviceInteractive, projectAcceptanceFlows, type AcceptanceCriterion } from './p0-semantic-gates';
 import { SpecLoader, normalizeUseCasePortCalls } from './spec-loader';
@@ -100,7 +100,8 @@ function completeConstructionModules(projectRoot: string, frameworkRoot: string,
 function constructionMapping(projectRoot: string, feature: string, cu: ChangeUnitArtifact,
   sha: string, selected: BlueprintContentTarget[], authored?: ChangeUnitConstructionMapping, refresh?: ProjectionRefresh): ContractsSpec['change_unit'] | undefined {
   const existing = resolveFeatureArtifact(projectRoot, feature, 'contracts.yaml');
-  const stage = existing.exists ? asRecord(asRecord(YAML.parse(fs.readFileSync(existing.actualPath, 'utf8')))?.change_unit) : undefined;
+  const stageArtifact = existing.exists ? asRecord(YAML.parse(fs.readFileSync(existing.actualPath, 'utf8'))) : undefined;
+  const stage = asRecord(stageArtifact?.change_unit);
   const explicit = selected.map(item => asRecord(asRecord(item.target.contracts)?.change_unit)).filter((item): item is BlueprintRecord => {
     if (!item) return false;
     const identity = asRecord(item.change_unit_ref);
@@ -121,14 +122,23 @@ function constructionMapping(projectRoot: string, feature: string, cu: ChangeUni
   const ref = { artifact: 'change-unit@1' as const, component_id: cu.component_id, blueprint_id: cu.blueprint_id,
     change_unit_id: cu.change_unit_id, revision: cu.revision, artifact_sha256: sha };
   const result = structuredClone(raw) as BlueprintRecord;
-  if (refresh && stage && asRecord(result.change_unit_ref)?.artifact_sha256 === refresh.changeUnitSha) {
+  const mapDesignRef = (previous: BlueprintRecord | undefined, prior: ProjectionRefresh): ComponentBlueprintRef | undefined =>
+    previous?.blueprint_id === cu.blueprint_id && previous.component_id === cu.component_id && previous.artifact_sha256 === prior.blueprintSha
+      ? cu.design_refs.find(candidate => canonical(candidate.target) === canonical(previous.target)) : undefined;
+  const stamp = typeof stageArtifact?.source === 'string' && /^derive\.blueprint-contracts:(sha256:[a-f0-9]{64}):(sha256:[a-f0-9]{64})$/.exec(stageArtifact.source);
+  if (!refresh && !authored && !currentStage && raw === stage && stamp && stageArtifact?.feature === feature
+    && stageRef?.artifact === 'change-unit@1' && stageRef.blueprint_id === cu.blueprint_id && stageRef.change_unit_id === cu.change_unit_id
+    && stageRef.component_id === cu.component_id && stageRef.artifact_sha256 === stamp[1]
+    && typeof stageRef.revision === 'number' && stageRef.revision < cu.revision) {
+    const prior = { changeUnitSha: stamp[1], blueprintSha: stamp[2] };
+    // The owner's current design projection can carry forward the same addresses; persisted stage output still needs its own proof or re-signing.
+    if (asRecords(result.design_ref_mappings).every(row => mapDesignRef(asRecord(row.design_ref), prior))) refresh = prior;
+  }
+  if (refresh && raw === stage && asRecord(result.change_unit_ref)?.artifact_sha256 === refresh.changeUnitSha) {
     result.change_unit_ref = ref;
     for (const mapping of asRecords(result.design_ref_mappings)) {
-      const previous = asRecord(mapping.design_ref);
-      if (previous?.blueprint_id === cu.blueprint_id && previous.artifact_sha256 === refresh.blueprintSha) {
-        const current = cu.design_refs.find(candidate => canonical(candidate.target) === canonical(previous.target));
-        if (current) mapping.design_ref = structuredClone(current);
-      }
+      const current = mapDesignRef(asRecord(mapping.design_ref), refresh);
+      if (current) mapping.design_ref = structuredClone(current);
     }
   }
   if (raw !== stage || authored) for (const mapping of asRecords(result.design_ref_mappings)) {
@@ -434,23 +444,50 @@ function methodContentError(issue: BlueprintMethodIssue): never {
 
 /** Prove only defects that cannot be resolved by selecting a different CU projection. */
 export function blueprintDeclaredAcceptanceIssues(projectRoot: string, feature: string, blueprint: BlueprintRecord): BlueprintIssue[] {
-  let targets: Iterable<BlueprintRecord>;
-  try { targets = stableAddressIndex(blueprint).values(); }
+  let targets: Map<string, BlueprintRecord>;
+  try { targets = stableAddressIndex(blueprint); }
   catch { return []; } // The canonical validator owns ambiguous design identities.
   const criteria: BlueprintRecord[] = [];
   const boundaries: BlueprintRecord[] = [];
   const cases: BlueprintRecord[] = [];
   const chains = new Map<string, unknown>();
   const ambiguousChains = new Set<string>();
-  for (const target of targets) {
+  const descriptions = new Set<string>();
+  const unbound = new Map<string, { row: BlueprintRecord; addresses: string[] }>();
+  for (const [address, target] of targets) {
     const acceptance = asRecord(target.acceptance);
-    criteria.push(...asRecords(acceptance?.criteria));
-    boundaries.push(...asRecords(acceptance?.boundaries));
+    const localCriteria = asRecords(acceptance?.criteria);
+    const localBoundaries = asRecords(acceptance?.boundaries);
+    for (const row of [...localCriteria, ...localBoundaries]) {
+      if (typeof row.id !== 'string' || typeof row.ut_layer !== 'string') continue;
+      const conflict = acceptanceUnitDeviceFocusConflict(row.id, row.ut_layer, row.device_focus);
+      if (conflict) descriptions.add(`${address}: ${conflict}`);
+    }
+    for (const row of localCriteria) {
+      if (typeof row.id !== 'string' || typeof row.ut_layer !== 'string' || row.checkpoint === undefined
+        || row.requirement_ref !== undefined || !isP0DeviceInteractive(row as unknown as AcceptanceCriterion)) continue;
+      const key = canonical(row);
+      const occurrences = unbound.get(key) ?? { row, addresses: [] };
+      occurrences.addresses.push(address);
+      unbound.set(key, occurrences);
+    }
+    criteria.push(...localCriteria);
+    boundaries.push(...localBoundaries);
     cases.push(...asRecords(asRecord(target.use_cases)?.use_cases));
     for (const [id, flow] of Object.entries(asRecord(acceptance?.flows) ?? {})) {
       if (chains.has(id) && canonical(chains.get(id)) !== canonical(flow)) ambiguousChains.add(id);
       else chains.set(id, flow);
     }
+  }
+  const traced = requirementTraceability(blueprint);
+  const inputs = currentScopeItems(blueprint);
+  for (const { row, addresses } of unbound.values()) {
+    // Exact mirrors may be selected together. Only the actual CU projection can choose the source for that selection.
+    const derivable = addresses.some(address => {
+      try { return !!deriveAcceptanceRequirementRef(projectRoot, row, new Set([address]), traced, inputs); }
+      catch { return false; }
+    });
+    if (!derivable) descriptions.add(`${addresses.join('、')}: ${row.id} 缺可派生的 requirement_ref{source_path,snippet}`);
   }
   const useCases = new Map<string, { branches: Array<{ id: string }> }>();
   for (const row of cases) if (typeof row.id === 'string') {
@@ -458,7 +495,6 @@ export function blueprintDeclaredAcceptanceIssues(projectRoot: string, feature: 
     flow.branches.push(...asRecords(row.branches).flatMap(branch => typeof branch.id === 'string' ? [{ id: branch.id }] : []));
     useCases.set(row.id, flow);
   }
-  const descriptions = new Set<string>();
   for (const row of [...criteria, ...boundaries]) {
     if (!useCases.size || typeof row.id !== 'string' || typeof row.ut_layer !== 'string' || typeof row.linked_flow !== 'string') continue;
     const failure = acceptanceLinkedUseCaseFailure({ id: row.id, ut_layer: row.ut_layer, linked_flow: row.linked_flow,
@@ -474,6 +510,19 @@ export function blueprintDeclaredAcceptanceIssues(projectRoot: string, feature: 
   return [...descriptions].map(detail => issue('blueprint_content_incomplete', '$.design_views', detail));
 }
 
+function deriveAcceptanceRequirementRef(projectRoot: string, row: BlueprintRecord, addressed: ReadonlySet<string>,
+  traced: ReturnType<typeof requirementTraceability>, inputs: ReturnType<typeof currentScopeItems>): AcceptanceCriterion['requirement_ref'] {
+  const ids = new Set(traced.filter(trace => trace.blueprint_refs.some(ref => addressed.has(ref))).map(trace => trace.item_id));
+  const sources = [...new Set(inputs.filter(item => item.kind === 'requirement' && ids.has(item.item_id)).map(item => item.source_ref))];
+  if (sources.length !== 1) return;
+  const [source] = sources;
+  const [file] = source.split('#', 1);
+  const known = resolveCurrentScopeSource(projectRoot, source);
+  const text = known.bytes.toString('utf8').replace(/\r\n/g, '\n');
+  const description = typeof row.description === 'string' ? row.description.trim().replace(/\r\n/g, '\n') : '';
+  if (description && text.includes(description)) return { source_path: file, snippet: description };
+}
+
 function projectAcceptanceStructure(projectRoot: string, blueprint: BlueprintRecord, selected: readonly BlueprintContentLocation[],
   acceptance: BlueprintRecord, depend: (file: string) => void): void {
   const criteria = asRecords(acceptance.criteria);
@@ -484,16 +533,8 @@ function projectAcceptanceStructure(projectRoot: string, blueprint: BlueprintRec
     if (row.requirement_ref === undefined) {
       const addressed = new Set(selected.filter(({ target }) => asRecords(asRecord(target.acceptance)?.criteria).some(ac => ac.id === row.id))
         .map(({ ref }) => blueprintRefAddress(ref)));
-      const ids = new Set(traced.filter(trace => trace.blueprint_refs.some(ref => addressed.has(ref))).map(trace => trace.item_id));
-      const sources = [...new Set(inputs.filter(item => item.kind === 'requirement' && ids.has(item.item_id)).map(item => item.source_ref))];
-      if (sources.length === 1) {
-        const source = sources[0];
-        const [file] = source.split('#', 1);
-        const known = resolveCurrentScopeSource(projectRoot, source);
-        const text = known.bytes.toString('utf8').replace(/\r\n/g, '\n');
-        const description = typeof row.description === 'string' ? row.description.trim().replace(/\r\n/g, '\n') : '';
-        if (description && text.includes(description)) row.requirement_ref = { source_path: file, snippet: description };
-      }
+      const ref = deriveAcceptanceRequirementRef(projectRoot, row, addressed, traced, inputs);
+      if (ref) row.requirement_ref = ref;
     }
     const file = asRecord(row.requirement_ref)?.source_path;
     if (typeof file === 'string' && isInsideProjectRoot(projectRoot, path.resolve(projectRoot, file))) depend(path.resolve(projectRoot, file));

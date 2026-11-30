@@ -140,6 +140,12 @@ export function checkAcceptanceUtLayerComplete(
   }];
 }
 
+export function acceptanceUnitDeviceFocusConflict(itemId: string, utLayer: string | undefined, deviceFocus: unknown): string | undefined {
+  if (normalizeUtLayer(utLayer) === 'unit' && typeof deviceFocus === 'string' && hasNonEmptyFocus(deviceFocus)) {
+    return `${itemId}: ut_layer=unit 不应填写 device_focus`;
+  }
+}
+
 export function checkAcceptanceDeviceFocusPresent(
   ctx: CheckContext,
   ruleDesc: RuleDescFn,
@@ -167,9 +173,8 @@ export function checkAcceptanceDeviceFocusPresent(
     deviceFocus?: string,
   ) => {
     const layer = normalizeUtLayer(utLayer);
-    if (layer === 'unit' && hasNonEmptyFocus(deviceFocus)) {
-      unitOnlyDeviceFocus.push(`${itemId}: ut_layer=unit 不应填写 device_focus`);
-    }
+    const conflict = acceptanceUnitDeviceFocusConflict(itemId, utLayer, deviceFocus);
+    if (conflict) unitOnlyDeviceFocus.push(conflict);
     if (isDeviceUtLayer(utLayer) && !hasNonEmptyFocus(deviceFocus)) {
       missing.push(`${itemId} (ut_layer=${utLayer ?? '?'})`);
     }

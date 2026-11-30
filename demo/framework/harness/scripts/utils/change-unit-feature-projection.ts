@@ -11,7 +11,7 @@ import {
   asStrings,
   nonEmptyString,
 } from './component-blueprint-model';
-import { resolveComponentBlueprintRef } from './component-blueprint-path';
+import { loadCanonicalBlueprint, resolveComponentBlueprintRef, resolveComponentBlueprintRefFromLoaded } from './component-blueprint-path';
 import {
   ChangeUnitArtifact,
   ChangeUnitRecord,
@@ -34,6 +34,8 @@ import { validateChangeUnitEvolutionSeam } from './change-unit-evolution-seam';
 import { validateChangeUnitDesign } from './change-unit-design-gate';
 import { validateProjectRelativePath } from './project-relative-path';
 import { checkComponentSelections, resolveComponentSelectionProjection } from './component-selection-check';
+import { normalizeContractFilePath } from './contract-reference-closure';
+import { projectImplementationModules } from './diff-scope';
 
 type ProjectionPhase = 'plan' | 'coding' | 'review' | 'ut';
 
@@ -498,6 +500,37 @@ export function deriveModifiableModules(projectRoot: string, cu: ChangeUnitArtif
     modules.add(node!.module as string);
   }
   return [...modules].sort();
+}
+
+/** Product paths listed by both the current contracts and an exact, admitted CU touch. */
+export function acceptedChangeUnitPlannedOutputPaths(projectRoot: string, feature: string, contracts: ContractsSpec): Set<string> {
+  const outputs = new Set<string>();
+  try {
+    const loaded = resolveChangeUnitRef(projectRoot, contracts.change_unit?.change_unit_ref);
+    const cu = asChangeUnitArtifact(loaded.changeUnit);
+    if (deriveChangeUnitFeatureId(cu.blueprint_id, cu.change_unit_id) !== feature) return outputs;
+    const parent = loadCanonicalBlueprint(projectRoot, cu.blueprint_id);
+    if (asRecord(asRecord(parent.blueprint.review_summary)?.admission)?.status !== 'pass') return outputs;
+    resolveComponentBlueprintRefFromLoaded(parent, cu.component_blueprint_ref);
+    const normalize = (file: string) => normalizeContractFilePath(projectRoot, file, 'CU planned output');
+    const files = (contracts.files ?? []).map(normalize);
+    const modules = projectImplementationModules(projectRoot, contracts.modules);
+    const touches = cu.touches.filter(touch => touch.design_ref.target.kind === 'node' && touch.design_ref.target.view_id === 'development');
+    const allowedModules = new Set(deriveModifiableModules(projectRoot, { ...cu, touches }, (_root, ref) => resolveComponentBlueprintRefFromLoaded(parent, ref)));
+    const packages = modules.filter(module => allowedModules.has(module.name)).map(module => module.package_path);
+    for (const touch of touches) {
+      for (const write of touch.write_refs) {
+        const raw = write.replace(/^planned:/, '').split('#')[0];
+        if (raw.includes(':')) continue;
+        const declared = normalize(raw);
+        for (const file of files) {
+          if ((!modules.length || packages.some(pkg => file.startsWith(pkg + '/')))
+            && (file === declared || file.startsWith(declared + '/'))) outputs.add(file);
+        }
+      }
+    }
+  } catch { return new Set(); } // Unresolved identity or paths cannot prove output ownership.
+  return outputs;
 }
 
 const MACHINE_CHECKED_ARCHITECTURE_CHANGES = ['add_module', 'move_module', 'dependency_edge'];

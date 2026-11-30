@@ -46,7 +46,7 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
     if (location.sessionRef) try {
       intake = readRequestIntake({ projectRoot, frameworkRoot, sessionRef: location.sessionRef, explicitTargets: options.targets });
       const original = `doc/reports/request/${intakeIdentity(intake)}/component-design/request.json`;
-      if (intake.policy.selected === 'small' && fs.existsSync(path.resolve(projectRoot, original))) {
+      if (intake.policy.blueprint === 'compact' && fs.existsSync(path.resolve(projectRoot, original))) {
         design = readDesignVerificationRequest(projectRoot, frameworkRoot, original, { targets: options.targets, compile: !options.architectureOnly });
         intake = design.intake;
         intakeGap = design.source.originGap;
@@ -115,7 +115,7 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
     const project = `--project-root ${JSON.stringify(projectRoot)}`;
     const origin = requestFile ? `--request-file ${JSON.stringify(requestFile)}` : `--session-ref ${JSON.stringify(intake.session_ref)}`;
     if (family === 'architecture') return `npm run compile -- ${project} ${origin} --architecture-only`;
-    if (intake.policy.selected === 'small') return `npm run check -- ${project} --phase ${family} ${requestFile ? origin : '--request-file <原 component-design request_file>'} --prepare-request`;
+    if (intake.policy.blueprint === 'compact') return `npm run check -- ${project} --phase ${family} ${requestFile ? origin : '--request-file <原 component-design request_file>'} --prepare-request`;
     return `npm run check:${family} -- ${project} ${origin}`;
   }) : [];
   fs.writeFileSync(reportPath, JSON.stringify({ ...result, architecture_analyzed: architectureAnalyzed,

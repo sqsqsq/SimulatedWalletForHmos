@@ -15,8 +15,6 @@
 //     （三文件分流的纯 events 文件），禁读混合 agent-output.log（stderr 可插进 JSON 行中间）。
 // ============================================================================
 
-import { isClaudeKernelAdapter } from './types';
-
 /** 单行信封解析：非 JSON 行（stderr 插行/人读投影）返回 null，绝不 throw。 */
 export function parseEnvelopeLine(line: string): Record<string, unknown> | null {
   const trimmed = line.trim();
@@ -50,6 +48,10 @@ export function extractClaudeFinalResultText(raw: string, requireErrorFalse = fa
     last = obj.result as string;
   }
   return last;
+}
+
+export function extractCursorFinalResultText(raw: string): string | null {
+  return extractClaudeFinalResultText(raw, true);
 }
 
 /** 首个 init 事件的 model 字段（telemetry 用；无/非法 → null，不 throw）。 */
@@ -102,18 +104,4 @@ export function collectClaudeImageReadPaths(eventsJsonl: string): string[] {
     }
   }
   return [...out];
-}
-
-/**
- * 该 adapter 的本次 invoke stdout 是否为 claude stream-json 信封流。
- * 与 agent-invoke.claudeArgv 同源：Claude/CodeAgent 内核恒使用 stream-json，
- * 与工具审计能力无关；判卷侧据此决定是否先归一投影。
- */
-export function planUsesClaudeStreamJson(
-  adapterName: string,
-  toolEventProvenance?: 'none' | 'structured_events' | 'session_transcript' | null,
-): boolean {
-  // 家族谓词（plan c7a9e2f4）：codeagent=Claude Code 内核 fork，stream-json 信封
-  // 逐字段同构（2026-07-29 宿主实证），与 claudeArgv 注入条件保持同构。
-  return isClaudeKernelAdapter(adapterName);
 }

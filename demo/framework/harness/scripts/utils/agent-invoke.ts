@@ -19,10 +19,13 @@ import {
 import { MAISON_GOAL_HEADLESS_ENV, MAISON_GOAL_MODEL_PIN_ENV, applyGoalModelPinEnv } from './phase-state';
 import { deleteEnvKeyCaseInsensitive, sanitizeSpawnEnv, stripTrustAnchorEnv } from './process-integrity';
 import { createDshUsageCapture, deriveInvokeUsage, type AgentInvokeUsage, type UsageCaptureMethod } from './usage-capture';
-import { parseEnvelopeLine } from './claude-envelope';
+import { extractClaudeFinalResultText, extractCursorFinalResultText, parseEnvelopeLine } from './claude-envelope';
 import { parseAdapterModelBinding, assertModelReplay, dshModelSource, dshModelHome, openCodeModelHome, verifyOpenCodeModelConfig, verifyNativeModelCatalogue, nativeOpenCodeModelMismatch, assertClaudeModelRoute, modelMismatch, observedMainModel, verifyDshModelConfig, nativeDshModelMismatch, nativeCodexSessionFile, nativeCodexModelMismatch } from './adapter-model';
 import {
   createCodexTerminalScanner,
+  extractCodexAgentMessageText,
+  extractDshFinalText,
+  extractOpenCodeFinalText,
   extractProviderSessionId,
   extractProviderFinalText,
   isProviderToolResult,
@@ -288,14 +291,21 @@ export function agentStderrLogPath(outputLogPath: string): string {
 }
 
 /** Prefer pure stdout originals; the mixed log is needed only when the memory tail may be truncated. */
-export function readInvokeFinalText(stdout: string, outputLogPath: string, adapterName?: string): string | null {
+export function readInvokeFinalText(
+  stdout: string,
+  outputLogPath: string,
+  adapterName?: string,
+  decodeStdout?: HeadlessInvokePlan['decodeStdout'],
+): string | null {
   const events = agentEventsLogPath(outputLogPath);
   const raw = fs.existsSync(events) ? fs.readFileSync(events, 'utf8')
     : stdout.length >= INVOKE_OUTPUT_MEMORY_CAP && fs.existsSync(outputLogPath) ? fs.readFileSync(outputLogPath, 'utf8') : stdout;
-  return extractProviderFinalText(raw, adapterName);
+  return decodeStdout ? decodeStdout(raw) : extractProviderFinalText(raw, adapterName);
 }
 
 export interface HeadlessInvokePlan {
+  /** Text delivered by the selected native stdout format. A plain-text transport needs no decoder. */
+  decodeStdout?: (raw: string) => string | null;
   /** Native readonly intent set by the visual plan builder, not a generic verifier request. */
   readonlyInvocation?: true;
   /** Projection of the responsibility's frozen pin, never an independent selection. */
@@ -493,8 +503,7 @@ function attachResolvedBinary(
 // （--dangerously-skip-permissions 于 claude CLI 2026-08-17 本机探针确认存在；
 //   codeagentcli 旗标等价性沿 c7a9e2f4 宿主实证结论，最终以宿主实测为准。）
 function claudeArgv(
-  toolEventProvenance?: 'none' | 'structured_events' | 'session_transcript',
-  binary: string = 'claude',
+  binary: string,
   modelPin?: string,
 ): string[] {
   const argv = [binary, '-p', '--dangerously-skip-permissions'];
@@ -554,6 +563,7 @@ export function cursorHeadlessPlan(
   }
   const base = path.basename(binary);
   return {
+    decodeStdout: extractCursorFinalResultText,
     argv,
     useStdin: true,
     stdin: prompt,
@@ -647,6 +657,7 @@ export function opencodeHeadlessPlan(
   if (pin?.reasoning_effort) argv.push('--variant', pin.reasoning_effort);
   const base = path.basename(binary);
   return {
+    decodeStdout: extractOpenCodeFinalText,
     argv,
     useStdin: true,
     stdin: promptContent,
@@ -720,7 +731,6 @@ export function defaultHeadlessInvokePlan(
   adapterName: string,
   unattended: UnattendedContract,
   promptContent: string,
-  toolEventProvenance?: 'none' | 'structured_events' | 'session_transcript',
   modelPin?: string,
   // plan c4e8a1f7 T1a：session 级 resolved binary 注入（probe/canary/formal invoke 同身份）
   resolvedBinary?: ResolvedHeadlessBinary | null,
@@ -735,28 +745,28 @@ export function defaultHeadlessInvokePlan(
       DEEPSEEK_HARNESS_BINARY_CANDIDATES,
       'dsh --profile headless --patch … (stdin)', resolvedBinary,
     );
-    return { ...plan, adapterName, modelBinding, useStdin: true, stdin: promptContent };
+    return { ...plan, decodeStdout: extractDshFinalText, adapterName, modelBinding, useStdin: true, stdin: promptContent };
   }
   if (adapterName === 'claude') {
-    const argv = claudeArgv(toolEventProvenance, 'claude', modelPin);
+    const argv = claudeArgv('claude', modelPin);
     if (pin?.reasoning_effort) argv.push('--effort', pin.reasoning_effort);
     const plan = attachResolvedBinary(argv, CLAUDE_HEADLESS_BINARY_CANDIDATES, 'claude -p …', resolvedBinary);
-    return { ...plan, adapterName, modelBinding, useStdin: true, stdin: promptContent };
+    return { ...plan, decodeStdout: extractClaudeFinalResultText, adapterName, modelBinding, useStdin: true, stdin: promptContent };
   }
   // codeagent（plan c7a9e2f4）：Claude Code 内核 fork，argv 全套复用（仅二进制名不同）；
   // prompt 走 stdin 同款铁律（codeagentcli 亦为 Windows cmd shim，实证 stdin 喂 prompt 可用）。
   if (adapterName === 'codeagent') {
-    const argv = claudeArgv(toolEventProvenance, 'codeagentcli', modelPin);
+    const argv = claudeArgv('codeagentcli', modelPin);
     if (pin?.reasoning_effort) argv.push('--effort', pin.reasoning_effort);
     const plan = attachResolvedBinary(argv, CODEAGENT_HEADLESS_BINARY_CANDIDATES, 'codeagentcli -p …', resolvedBinary);
-    return { ...plan, adapterName, modelBinding, useStdin: true, stdin: promptContent };
+    return { ...plan, decodeStdout: extractClaudeFinalResultText, adapterName, modelBinding, useStdin: true, stdin: promptContent };
   }
   if (adapterName === 'codex') {
     const argv = codexArgv(modelPin);
     if (pin?.provider) argv.push('-c', `model_provider=${JSON.stringify(pin.provider)}`);
     if (pin?.reasoning_effort) argv.push('-c', `model_reasoning_effort=${JSON.stringify(pin.reasoning_effort)}`);
     const plan = attachResolvedBinary(argv, CODEX_HEADLESS_BINARY_CANDIDATES, 'codex exec …', resolvedBinary);
-    return { ...plan, adapterName, modelBinding, useStdin: true, stdin: promptContent };
+    return { ...plan, decodeStdout: extractCodexAgentMessageText, adapterName, modelBinding, useStdin: true, stdin: promptContent };
   }
   if (adapterName === 'cursor') {
     const resolved = resolvedBinary ?? resolveHeadlessBinary([...CURSOR_HEADLESS_BINARY_CANDIDATES]);
@@ -821,10 +831,9 @@ export function resolveHeadlessInvokePlan(
     return { ...opencodeHeadlessPlan(vars, promptContent, modelPin, resolvedBinary), adapterName, modelBinding: modelPin };
   }
   if (KNOWN_STRUCTURED_ADAPTERS.has(adapterName)) {
-    // t3a：structured_events 声明传导进内建 plan（claude 加 stream-json flags）；
     // d7f3a9c4 t1：显式模型钉随 modelPin 回放；c4e8a1f7 T1a：session binary 复用。
     return defaultHeadlessInvokePlan(
-      adapterName, unattended, promptContent, capability.tool_event_provenance, modelPin, resolvedBinary,
+      adapterName, unattended, promptContent, modelPin, resolvedBinary,
     );
   }
   const custom = capability.external_runner?.headless_invoke?.trim();
@@ -1440,7 +1449,7 @@ async function spawnHeadlessAsync(
   // Known structured protocols share the existing stdout event log; this does not grant tool audit capability.
   const splitStreams =
     (opts.toolEventCapture === 'structured_events'
-      || terminalParser !== 'none' || !!plan.modelBinding || ['codex', 'claude', 'deepseek-harness'].includes(plan.adapterName ?? '')) && opts.outputLogPath
+      || terminalParser !== 'none' || !!plan.decodeStdout || !!plan.modelBinding || ['codex', 'claude', 'deepseek-harness'].includes(plan.adapterName ?? '')) && opts.outputLogPath
       ? {
           eventsFd: fs.openSync(agentEventsLogPath(opts.outputLogPath), 'w'),
           stderr: fs.createWriteStream(agentStderrLogPath(opts.outputLogPath), { flags: 'w', encoding: 'utf-8' }),

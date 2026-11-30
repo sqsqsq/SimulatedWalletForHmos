@@ -28,7 +28,7 @@ description: Create or continue component design using the unified request envel
 
 设计用户入口统一为 `/component-design`。按 `blueprint_id` 和配置的 `paths.features_dir` 读取同一演进工作区的 canonical 蓝图、已有 CU 及其引用；复用既有 resolver，不另建登记或模式字段。先明确用户本次需要的结果，再从尚未完成的步骤继续：
 
-- 新建需要设计的需求：先消费下方统一前门；小型完成同协议短设计到本请求终点，中型/复杂才走完整蓝图、首次 CU 分解与 readiness。
+- 新建需要设计的需求：先消费下方统一前门；短设计沿原请求完成，获准完整交付且需要完整设计时，沿原蓝图准入、首次 CU 分解与 readiness。
 - 已有草稿未 admitted：继续尚未完成的发现、设计与独立质询；用户只要求局部操作时到此结束。
 - 查看、解释、检查或评审：读取当前设计，复用 P1 质询与既有 publication/feedback 接缝。
   **只读请求不修改 canonical 设计**，发现问题先报告；不得因已有蓝图就自动执行调和。
@@ -43,7 +43,7 @@ description: Create or continue component design using the unified request envel
 
 ## 先消费统一前门（第 0 步）
 
-完整规则与判例只在 [project-entry.md](../../../docs/operations/project-entry.md)。所有产品修改先核原始请求、已有预期/设计及实际源码，在首次选路、设计写入或产品写入前，按前门例句把带路径来源的七项事实发在正常可见助手文本，再进入本档准备/准入；中型/复杂的新完整交付先取得 admitted 设计与真实 CU 准入，历史实现和七项说明不代替施工范围。不以“正式需求”标签或 Agent 手填档位决定外框；未知只补影响本次决定的事实，只有真实语义缺口才沿原确认点求解，不把分类本身变成用户停点。
+完整规则与判例只在 [project-entry.md](../../../docs/operations/project-entry.md)。所有产品修改先核原始请求、已确认范围、已有预期/设计及实际源码，在首次选路、设计写入或产品写入前，把七项值、具体理由和可读路径发在正常可见助手文本。起步需要完整设计时，先取得 admitted 设计与真实 CU 准入再施工。未知须说明所缺依据，获准完整开发时沿原入口继续设计准备。只有影响正确交付、查证后仍无法解决的业务决定才沿原确认点求解。
 
 用户明确升/降档、豁免或验证限制优先，须核真实 user 原文与请求关联；保留真实失败、授权及硬预算。无用户固定选择仅凭新依据双向调整，不能改说法或删除 FAIL 降档。特别简单无新增设计文件/CU，转直接 compile/架构及适用 request 能力，本 Skill 不强建蓝图。**小型只写改动点、可检验验收、已知文件及必要局部选择，保留原身份/来源；不建 CU、不派独立设计质询、不产独立评审文件。** 首次授权设计准备与同一 check/request 的核源、inline 稳定原文底稿、只读不落盘边界见 [蓝图设计输入](../../../docs/concepts/blueprint-design-inputs.md#小型请求的首次准备与消费)；首次已有 check 用 `--session-ref` 准备真实 component-design request，只有授权机器来源写入才加 `--prepare-source`，后续 `--request-file` 默认只读重验；短结构通过不冒充完整 admitted。
 
@@ -59,7 +59,7 @@ description: Create or continue component design using the unified request envel
 （Service、Library 等）建蓝图时**明确返回 unsupported / missing design lens 失败**并说明缺什么，
 不得强行送入 App 4+1 后宣称已支持；lens 建设由各自 profile 的独立变更承担。
 
-## 完整路径（中型/复杂及已有 CU；小型按第 0 步到请求设计终点）
+## 完整设计路径
 
 ### 1. 需求源物化（seam：requirement-source-materialization，宿主 → Maison）
 
@@ -97,7 +97,7 @@ current-facts-discovery 前解析 `paths.conventions`（缺失用框架默认值
 
 作者从原始需求提取用户可观察结果；需求指定某个对象时，验收须区分本次对象正确与对象错误却看似成功，并连起产生、交接及消费依据，不在路由/日志暴露敏感完整值。失败返回按原文与既有路由说明本轮边界，原图沿来源交到施工/视觉验收。独立方对照原文用反例核对当前义务、观察通道和产品设计是否自洽，核上下游取得同一本次对象。测试入口、数据前置与断言强度沿既有 CU 和独立验收落实。修订只复核机器按设计变化、来源依赖及仍未关闭的阻断和未决项列出的范围，交回实际评过的条目；机器沿独立原件复用未变项，具体新证据可重开旧结论。checker 由原 owner 执行，评审读 UTF-8 结果与必要证据，不重复运行、转码或写临时结果；格式缺口局部返修，保留其它有效结论及真实否定。
 
-### 3. 中型分解为 1 个、复杂分解为多个 canonical Change Unit（经 P2 设计准备子流程）
+### 3. 按交付边界分解候选（经 P2 设计准备子流程）
 
 仅在用户要求完成设计交接且尚无 canonical CU 时进行首次分解；已有 CU 直接复用并转第 4 步。
 本 Skill 调用 [P2 设计准备段](../change-unit-progression/SKILL.md) 交接设计。设计作者按 [CU 候选输入](../../reference/app-component-blueprint-workflow.md#cu-候选输入)编写 `<features_dir>/<blueprint_id>/blueprint/change-unit-candidates.json`，路径来自 `paths.features_dir`。受管运行经 runtime 接收，直接调用时在 `framework/harness` 执行下列命令。`--accept-candidates` 的相对路径按 `--project-root` 解析，临时件归属见[边界细则](../../reference/consumer-framework-boundary.md#材料归属与临时文件清理)。
@@ -109,15 +109,14 @@ npm run check:change-unit -- --project-root <host> --blueprint <blueprint-id> --
 命令接受成功后立即删除本次候选文件，即使后续 readiness 未就绪或文档物化失败；拒绝时保留供修复，清理失败只提示、不撤销接受结果。已有 CU 或接受成功但未就绪时只用 `--readiness`，不重复接受。结果分别报告 accepted ids/paths、readiness/perUnit/原因、人读文档与 canonical Feature id；readiness 含既有指针调和、确定设计投影/Feature 映射与文档物化副作用；纯 status/authorityGap 仍只读。内部实现见 [`change-unit-design-preparation.ts`](../../../harness/scripts/utils/change-unit-design-preparation.ts)，宿主无需 import TS 或写交接脚本。
 
 1. 入口 = admitted blueprint —— **canonical CU 数量为 0 是合法入口**；
-2. decomposition provider / 设计者只提出**临时候选**（内存 / 临时报告）；
+2. 分解作者依已确认需求与准入设计提出**临时候选**（内存 / 临时报告），按交付事实选择边界，执行候选输入指引的三个问题；
 3. **只有 consumer validator** 可以接受候选：校验 schema、canonical identity、设计闭包、
-   provenance 与来源权威后，**原子**写出中型 1 个、复杂多个 canonical `change-unit@1`。任一候选不通过即
-   整批拒绝、一个字节都不落盘；
+   provenance 与来源权威后，**原子**写出本批实际接受的 canonical `change-unit@1`。任一候选不通过则整批拒绝，定位可判定的契约缺口，交原责任方补据或合并；
 4. 重复接受 **fail-closed**：目标 canonical 路径已存在即拒绝；未完成内容修订使用独立 consumer 接点，资格/恢复见[蓝图设计输入](../../../docs/concepts/blueprint-design-inputs.md#未完成-cu-内容修订)，不直接覆盖；
 5. 派生 design gate / readiness；派生前把 carry-forward 通过且内容未变的 CU 蓝图指针
    原位升到当前 revision，输出 `blueprintRefs.bumped / skipped` 及跳过原因；`blueprintRefs.busy` 有值＝另一执行者正在写入、本次未写也无 readiness 结论，等它结束后重跑，不改设计内容。既有 CU 不先跑 `check:change-unit`、直接派生；它报 `change_unit_blueprint_ref_stale` 即指这次框架自动升版，不是修 CU（不要手改 change-unit.yaml 或抄 sha256）。
 
-一项正式需求只分解出**一个** CU 是正常正向路径，不是退化形态。
+默认先尝试一个 CU。实际独立交付、消费或明确分批验收存在边界时，可以提交多个 CU。
 
 ### 4. Readiness 与后续施工入口（终点）
 
@@ -130,7 +129,7 @@ npm run check:change-unit -- --project-root <host> --blueprint <blueprint-id> --
 
 ### 5. 完整设计的本地人读文档与可选宿主接入
 
-中型/复杂完整设计的评审交付（含仅定稿蓝图、尚无 CU）默认包含同目录 `component-blueprint.review.md`，已有 canonical CU 同页展示拆分与风险验收。**本次改了 canonical 蓝图/CU 内容，结束前必须执行 `check:component-blueprint --write-review --json`**（草稿、质询写回、局部修改、新增/替代同规则）；CU 仍经既有 consumer 接受。
+完整设计的评审交付（含仅定稿蓝图、尚无 CU）默认包含同目录 `component-blueprint.review.md`，已有 canonical CU 同页展示拆分与风险验收。**本次改了 canonical 蓝图/CU 内容，结束前必须执行 `check:component-blueprint --write-review --json`**（草稿、质询写回、局部修改、新增/替代同规则）；CU 仍经既有 consumer 接受。
 
 生成、刷新或检查文档时，按 [P1 工作流 §5](../../reference/app-component-blueprint-workflow.md#5-写作检查与本地交付) 执行写作、摘要、图与截图、独立阅读及失败恢复细则。质询前先渲染，不要求先通过含质询结果的完整准入；checker FAIL 与 `review_document` current/refreshed 分别报告，尚待质询的草稿可读，真实解析/来源 BLOCKER 仍按原规则处理。八问适用缺口须在一轮定向修订中处理，仍未解决就如实报告、不冒称阅读通过；涉及需求明示的数据交接/跳转/清栈须对照原文，无授权偏离列待确认。修订后以正常宽度读成品；无图像仍审 Mermaid 是否按界面步骤或一次跨层交互拆实现时序，总览例外限旅程/角色关系，仅字号/布局/放大未核验。第8/13节导读不遮蔽逐项取舍与当前待确认事实。readiness 与阅读效果分别报告。只读请求不落盘；缺 guide 或过期展示当前事实，生成器不代写/盖摘要。最终链接当前文档，概述变化/未决项与阅读缺口；文档失败说明未交付/过期，仅重试物化，不改变原业务结论。
 
@@ -141,7 +140,7 @@ npm run check:change-unit -- --project-root <host> --blueprint <blueprint-id> --
 
 局部操作完成只报告本次结果及剩余缺口。小型终点为原 request 绑定的四样短设计完成，不标完整设计 admitted；随后仅在原实现授权内继续能力调用。新事实需升级时在同一路径/ID 扩完整设计、独立质询/准入后接受 CU，保留成果/基线/真实 FAIL，用户固定外框不暗中升级。在途用户减少流程/验证须回原范围修订核真实原文，不另建 request 清账。
 
-中型/复杂完整设计交接完成 = **admitted blueprint + 中型已分解 1 个、复杂已分解多个 canonical CU + 每个 CU 建立 `design_refs` 引用 + 后续施工 readiness + 当前人读文档及链接**。
+完整设计交接完成需具备 **admitted blueprint、实际接受的 1..N 个 canonical CU、每个 CU 的 `design_refs`、后续施工 readiness 和当前人读文档及链接**。
 
 **合法 `component-blueprint@1` 的判据不含 CU 数量**。 `admitted blueprint + 0 CU` 可进入设计准备子流程。完整设计交付才要求 CU。
 

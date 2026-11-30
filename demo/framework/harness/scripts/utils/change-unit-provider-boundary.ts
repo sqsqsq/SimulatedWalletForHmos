@@ -6,7 +6,7 @@ import { ChangeUnitArtifact, sameBlueprintIdentity } from './change-unit-model';
 import { asRecord, blueprintAuthorContent, type BlueprintRecord, type ComponentBlueprintRef } from './component-blueprint-model';
 import { stableJson } from './blueprint-discovery';
 import { blueprintIdentityPointers, currentBlueprintIdentity } from './change-unit-blueprint-identity';
-import { changeUnitPath, deriveChangeUnitFeatureId, loadCanonicalChangeUnit, type LoadedChangeUnit } from './change-unit-path';
+import { changeUnitPath, deriveChangeUnitFeatureId, enumerateCanonicalChangeUnitIds, loadCanonicalChangeUnit, type LoadedChangeUnit } from './change-unit-path';
 import { componentBlueprintPath, loadCanonicalBlueprint, resolveBlueprintCandidateRefFromLoaded, resolveComponentBlueprintRef } from './component-blueprint-path';
 import { validateComponentBlueprint, validateComponentBlueprintUpstream } from './component-blueprint-validator';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
@@ -89,6 +89,14 @@ export interface ChangeUnitPrecheckIssue {
   message: string;
   change_unit_id?: string;
   locations?: DesignAuthorityLocation[];
+}
+
+export function samePendingCandidateBatch(submitted: readonly unknown[], original: readonly ChangeUnitCandidateInput[]): boolean {
+  if (stableJson(submitted) === stableJson(original)) return true;
+  try {
+    return stableJson((submitted as ChangeUnitCandidateInput[]).map(expandChangeUnitCandidate))
+      === stableJson(original.map(expandChangeUnitCandidate));
+  } catch { return false; }
 }
 
 interface CandidateAuthority {
@@ -273,7 +281,8 @@ export function validateChangeUnitCandidate(projectRoot: string, candidate: Chan
       `候选 ${artifact.change_unit_id} 未通过 canonical 校验：${(error as Error).message}`,
     );
   }
-  const design = validateChangeUnitDesign(projectRoot, artifact as unknown as Record<string, unknown>, { resolveBlueprintRef: authority?.resolve });
+  const design = validateChangeUnitDesign(projectRoot, artifact as unknown as Record<string, unknown>,
+    { resolveBlueprintRef: authority?.resolve, pendingCandidate: !existing });
   if (design.verdict !== 'constructable') {
     const { blueprintCandidateAuthorityFindings } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
     const failures = design.issues.map(issue => ({ codes: [issue.id], detail: issue.message, locations: issue.authority ? [issue.authority] : [] }));
@@ -285,12 +294,13 @@ export function validateChangeUnitCandidate(projectRoot: string, candidate: Chan
     }
     throw new ChangeUnitCandidateRejected(
       'change_unit_candidate_design_rejected',
-      `候选 ${artifact.change_unit_id} 未通过设计闭包门（${design.verdict}）：${design.issues.map(item => `${item.id}: ${item.message}`).join('；')}`
+      `候选 ${artifact.change_unit_id} 未通过设计闭包门（${design.verdict}）：${design.issues.map(item => `${item.id} ${item.path}: ${item.message}`).join('；')}`
         + (projection.state === 'invalid' ? '\n' + projection.failures?.filter(failure => !failure.codes.some(code => design.issues.some(issue => issue.id === code)))
           .map(failure => failure.detail).join('\n') : ''),
       designAuthority.length ? designAuthority : undefined,
-      [...design.issues.map(issue => ({ owner: issue.route === 'reconcile_blueprint' ? 'blueprint' as const : 'candidate' as const,
-        code: issue.id, message: issue.message, change_unit_id: artifact.change_unit_id, locations: issue.authority ? [issue.authority] : undefined })),
+      [...design.issues.map(issue => ({
+        owner: issue.route === 'reconcile_blueprint' ? 'blueprint' as const : 'candidate' as const,
+        code: issue.id, message: `${issue.path}: ${issue.message}`, change_unit_id: artifact.change_unit_id, locations: issue.authority ? [issue.authority] : undefined })),
       ...projectionIssues(projectRoot, artifact, projection)],
     );
   }
@@ -308,7 +318,8 @@ function projectionIssues(projectRoot: string, artifact: ChangeUnitArtifact, pro
   }));
 }
 
-function candidateAuthority(projectRoot: string, snapshot: ReturnType<typeof loadCanonicalBlueprint>, draft: boolean): {
+function candidateAuthority(projectRoot: string, snapshot: ReturnType<typeof loadCanonicalBlueprint>, draft: boolean,
+  identitySource = snapshot): {
   authority: CandidateAuthority; issues: ChangeUnitPrecheckIssue[]; pendingQuestioning: boolean;
 } {
   const blueprint = draft ? structuredClone(snapshot.blueprint) : snapshot.blueprint;
@@ -319,9 +330,10 @@ function candidateAuthority(projectRoot: string, snapshot: ReturnType<typeof loa
   const context = { projectRoot, canonicalPath: snapshot.canonicalPath, sourceCache: new Map([[path.resolve(snapshot.canonicalPath), blueprint]]) };
   const checks = draft ? validateComponentBlueprintUpstream(blueprint, context) : validateComponentBlueprint(blueprint, context);
   const pendingQuestioning = draft || checks.some(issue => issue.id.startsWith('blueprint_questioning_'));
-  const issues: ChangeUnitPrecheckIssue[] = checks.filter(issue => issue.severity === 'BLOCKER' && !(draft && issue.id.startsWith('blueprint_questioning_')))
+  const issues: ChangeUnitPrecheckIssue[] = checks.filter(issue => issue.severity === 'BLOCKER' && !(draft
+    && (issue.id.startsWith('blueprint_questioning_') || issue.path.startsWith('$.review_summary.questioning.'))))
     .map(issue => ({ owner: 'blueprint', code: issue.id, message: `${issue.path}: ${issue.message}` }));
-  return { authority: { snapshot, blueprint, resolve: (_root, ref) => resolveBlueprintCandidateRefFromLoaded(snapshot, blueprint, ref) }, issues, pendingQuestioning };
+  return { authority: { snapshot: identitySource, blueprint, resolve: (_root, ref) => resolveBlueprintCandidateRefFromLoaded(identitySource, blueprint, ref) }, issues, pendingQuestioning };
 }
 
 interface PreparedCandidateBatch {
@@ -337,6 +349,7 @@ interface PreparedCandidateBatch {
 function prepareCandidateBatch(projectRoot: string, input: readonly ChangeUnitCandidateInput[], options?: {
   snapshot: ReturnType<typeof loadCanonicalBlueprint>;
   draft: boolean;
+  decompositionSource?: ReturnType<typeof loadCanonicalBlueprint>;
 }): PreparedCandidateBatch {
   const prepared: PreparedCandidateBatch = { candidates: [], targets: [], errors: [], issues: [], authorities: new Map(), pendingQuestioning: false };
   const authorityIssues = new Map<string, ChangeUnitPrecheckIssue[]>();
@@ -350,7 +363,7 @@ function prepareCandidateBatch(projectRoot: string, input: readonly ChangeUnitCa
       throw new ChangeUnitCandidateRejected('change_unit_candidate_schema_rejected', issues[0].message, undefined, issues);
     }
     if (snapshot.blueprint.blueprint_id !== blueprintId) throw new ChangeUnitCandidateRejected('change_unit_candidate_blueprint_mismatch', `候选归属 ${blueprintId}，与当前设计 ${String(snapshot.blueprint.blueprint_id)} 不一致。`);
-    const observed = candidateAuthority(projectRoot, snapshot, !!options?.draft);
+    const observed = candidateAuthority(projectRoot, snapshot, !!options?.draft, options?.decompositionSource);
     prepared.issues.push(...observed.issues);
     authorityIssues.set(blueprintId, observed.issues);
     prepared.pendingQuestioning ||= observed.pendingQuestioning;
@@ -410,10 +423,11 @@ function prepareCandidateBatch(projectRoot: string, input: readonly ChangeUnitCa
     if (!candidates.length) continue;
     const ownership = readChangeUnitDesignOwnership(projectRoot, blueprintId, candidates.map(candidate => candidate.artifact), authority.blueprint, authority.snapshot);
     if (!ownership.length) continue;
-    const issues = ownership.map(issue => ({ owner: 'candidate' as const, code: issue.id, message: issue.message }));
+    const issues = ownership.map(issue => ({ owner: options?.decompositionSource && issue.id === 'change_unit_design_closure_incomplete' && !issue.claimTargets?.length
+      ? 'blueprint' as const : 'candidate' as const, code: issue.id, message: issue.message }));
     prepared.issues.push(...issues);
     prepared.errors.push(new ChangeUnitCandidateRejected('change_unit_candidate_design_rejected',
-      ownership.map(issue => `${issue.id}: ${issue.message}`).join('\n'), undefined, issues));
+      issues.map(issue => `${issue.code}: ${issue.message}`).join('\n'), undefined, issues));
   }
   const blueprintIssues = [...authorityIssues.values()].flat();
   if (blueprintIssues.length && !options?.draft) {
@@ -427,8 +441,9 @@ function prepareCandidateBatch(projectRoot: string, input: readonly ChangeUnitCa
 }
 
 export function inspectChangeUnitCandidateBatch(input: {
-  projectRoot: string; blueprintId: string; draftPath?: string; candidatesPath?: string;
+  projectRoot: string; blueprintId: string; draftPath?: string; candidatesPath?: string; pendingDecomposition?: boolean;
 }): { ready_for_questioning: boolean; pending_questioning: boolean; issues: ChangeUnitPrecheckIssue[]; blueprint_identity?: ComponentBlueprintRef;
+  decomposition_followup?: ChangeUnitPrecheckIssue[];
   designAuthority?: ChangeUnitCandidateRejected['designAuthority'] } {
   const { projectRoot, blueprintId } = input;
   let owner: ChangeUnitPrecheckIssue['owner'] = 'blueprint';
@@ -446,12 +461,33 @@ export function inspectChangeUnitCandidateBatch(input: {
     const rootRef = { artifact: 'component-blueprint@1' as const, blueprint_id: blueprintId, component_id: String(snapshot.blueprint.component_id),
       target: { kind: 'blueprint' as const, id: blueprintId }, ...currentBlueprintIdentity(snapshot) };
     owner = 'candidate';
-    const candidates: unknown = input.candidatesPath ? JSON.parse(fs.readFileSync(artifactPath(input.candidatesPath, 'change unit candidates'), 'utf8')) : [];
-    if (!Array.isArray(candidates)) throw new Error('候选文件须为 JSON 数组 [{providerId, artifact, construction_mapping?}]');
-    const result = prepareCandidateBatch(projectRoot, candidates as ChangeUnitCandidateInput[], { snapshot, draft: true });
+    const submitted: unknown = input.candidatesPath ? JSON.parse(fs.readFileSync(artifactPath(input.candidatesPath, 'change unit candidates'), 'utf8')) : [];
+    if (!Array.isArray(submitted)) throw new Error('候选文件须为 JSON 数组 [{providerId, artifact, construction_mapping?}]');
+    const decompositionSource = input.pendingDecomposition ? loadCanonicalBlueprint(projectRoot, blueprintId) : undefined;
+    let candidates = submitted;
+    if (decompositionSource) {
+      if (!input.draftPath || enumerateCanonicalChangeUnitIds(projectRoot, blueprintId).length) throw new Error('原 decompose 候选模式只适用于首次正式接收前的蓝图返修草稿。');
+      const pending: unknown = JSON.parse(fs.readFileSync(path.join(path.dirname(decompositionSource.canonicalPath), 'change-unit-candidates.json'), 'utf8'));
+      if (!Array.isArray(pending) || !pending.length) throw new Error('缺原 decompose 待接受候选。');
+      candidates = pending;
+    }
+    const result = prepareCandidateBatch(projectRoot, candidates as ChangeUnitCandidateInput[], { snapshot, draft: true, decompositionSource });
+    const decompositionFollowup: ChangeUnitPrecheckIssue[] = [];
+    const issues = result.issues.filter(issue => {
+      if (!decompositionSource || issue.owner === 'blueprint') return true;
+      decompositionFollowup.push({ ...issue, message: `交原 decompose 处理。${issue.message}` });
+      return false;
+    });
+    if (decompositionSource && input.candidatesPath && !samePendingCandidateBatch(submitted, candidates as ChangeUnitCandidateInput[])) {
+      const counts = result.candidates.map(({ artifact }) => `${artifact.change_unit_id} 使用原 ${artifact.design_refs.length} 条 design_refs`);
+      decompositionFollowup.unshift({ owner: 'candidate', code: 'change_unit_candidate_outside_author_brief',
+        message: `本轮蓝图作者对待接受候选的修改无效；${counts.join('；')}。候选交原 decompose。` });
+    }
     const findings = result.errors.flatMap(error => error.designAuthority ?? []);
-    return { ready_for_questioning: !result.issues.length, pending_questioning: result.pendingQuestioning,
-      issues: result.issues, blueprint_identity: rootRef, ...(findings.length ? { designAuthority: findings } : {}) };
+    return { ready_for_questioning: !issues.length, pending_questioning: result.pendingQuestioning,
+      issues, blueprint_identity: rootRef,
+      ...(decompositionFollowup.length ? { decomposition_followup: decompositionFollowup } : {}),
+      ...(findings.length ? { designAuthority: findings } : {}) };
   } catch (error) {
     return { ready_for_questioning: false, pending_questioning: true, issues: [
       { owner, code: error instanceof ChangeUnitCandidateRejected ? error.code : 'change_unit_candidate_schema_rejected', message: (error as Error).message },

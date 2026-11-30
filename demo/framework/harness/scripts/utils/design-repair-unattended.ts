@@ -20,8 +20,10 @@ import * as YAML from 'yaml';
 import { deriveBlueprintAdmission, currentBlueprintSliceId } from './blueprint-admission';
 import { evaluateCompletionProgress, compareRelatedInputSnapshots, type CompletionEvaluation, type ArtifactSnapshot } from './goal-failure-classifier';
 import { reconcileP1DerivedResults } from './blueprint-reconciliation';
-import { describeQuestioningChanges, renderQuestioningResultInstructions, independentQuestioningBlockers, applyIndependentQuestioningOutput, parseIndependentQuestioningOutput, mergeIndependentQuestioningResult, normalizeQuestioningItems, readSignedQuestioningScopes, hasQuestioningCounterexampleSourceRule, requiredQuestioningScopes, selectQuestioningScopes, validateBlueprintQuestioning, questioningEvidencePath, type QuestioningDependencyChange } from './blueprint-questioning';
+import { describeQuestioningChanges, renderQuestioningResultInstructions, independentQuestioningBlockers, applyIndependentQuestioningOutput, parseIndependentQuestioningOutput, mergeIndependentQuestioningResult, normalizeQuestioningItems, readSignedQuestioningScopes, hasQuestioningCounterexampleSourceRule, requiredQuestioningScopes, selectQuestioningScopes, validateBlueprintQuestioning, questioningEvidencePath, QUESTIONING_REPAIR_SOURCE_ORDER, type QuestioningDependencyChange } from './blueprint-questioning';
 import { resolveBlueprintReaderSource } from './blueprint-reader-guide';
+import { constructionQuestioningEvidence } from './design-questioning-construction';
+import { predecessorQuestioningSources } from './design-questioning-sources';
 import { resolveBlueprintTarget } from './blueprint-addressing';
 import { blueprintDeclaredAcceptanceIssues, blueprintCandidateAuthorityFindings, blueprintSourceRefFiles, deriveBlueprintCandidateSkillInput, checkAuthoritativeContentAligned,
   type BlueprintProjectionKind, type DesignAuthorityFinding, type DesignRepairClass } from './blueprint-skill-projection';
@@ -34,18 +36,20 @@ import {
   acceptChangeUnitDecomposition,
   type ChangeUnitContentRevision,
 } from './change-unit-design-preparation';
-import { changeUnitDirectory, changeUnitPath, enumerateCanonicalChangeUnitIds, enumerateCanonicalChangeUnits, parseChangeUnitFeatureId, loadCanonicalChangeUnit, createChangeUnitRef, asChangeUnitArtifact, resolveChangeUnitRefFromLoaded } from './change-unit-path';
+import { changeUnitDirectory, changeUnitPath, enumerateCanonicalChangeUnits, parseChangeUnitFeatureId, loadCanonicalChangeUnit, createChangeUnitRef, asChangeUnitArtifact, resolveChangeUnitRefFromLoaded } from './change-unit-path';
 import { LIVENESS_BEACON_FILENAME } from './liveness-beacon';
 import { componentBlueprintPath, loadCanonicalBlueprint, resolveComponentBlueprintRefFromLoaded, resolveBlueprintCandidateRefFromLoaded } from './component-blueprint-path';
 import type { ChangeUnitArtifact, ChangeUnitRef } from './change-unit-model';
-import { assertPendingCandidateAcceptanceReferences, ChangeUnitCandidateRejected, expandChangeUnitCandidate, type ChangeUnitCandidate, type ChangeUnitCandidateInput } from './change-unit-provider-boundary';
+import { assertPendingCandidateAcceptanceReferences, ChangeUnitCandidateRejected, expandChangeUnitCandidate, samePendingCandidateBatch, type ChangeUnitCandidate, type ChangeUnitCandidateInput } from './change-unit-provider-boundary';
 import type { ComponentBlueprintRef } from './component-blueprint-model';
 import { blueprintIdentityPointers, currentBlueprintIdentity } from './change-unit-blueprint-identity';
 import { validateChangeUnitDesign, readChangeUnitDesignOwnership } from './change-unit-design-gate';
 import { evaluateChangeUnitCarryForward } from './change-unit-reconciliation';
 import { validateChangeUnit } from './change-unit-validator';
-import { projectImplementationModules } from './diff-scope';
-import { normalizeContractFilePath } from './contract-reference-closure';
+import { acceptedChangeUnitPlannedOutputPaths } from './change-unit-feature-projection';
+import { resolveCapabilityInputs } from './capability-resolution';
+import { resolveProbeFrameworkRoot } from '../../repo-layout';
+import type { ContractsSpec } from './types';
 import { isComponentId, parseComponentIndex, scanComponentIndex, serializeComponentIndex, type ComponentAsset } from './component-assets';
 import { publishArchitectureRevision } from './init-task-executor';
 import { clearFrameworkConfigCache, validateArchitectureDsl, catalogPath, glossaryPath, architectureMdPath, conventionsPath, componentCatalogPath, componentIndexPath, type ArchitectureDsl } from '../../config';
@@ -381,45 +385,36 @@ function verifiedQuestioningProjection(projectRoot: string, file: string, artifa
 interface QuestioningComparisonBoundary extends Pick<QuestioningOriginal, 'signedBoundary' | 'snapshotOptions'> {
   observedSnapshotBoundary?: QuestioningOriginal['signedBoundary'];
   observedSnapshotOptions?: QuestioningOriginal['snapshotOptions'];
+  publishedInitial?: boolean;
   publishedRepair?: PublishedQuestioningDraft;
   beforeDocument?: BlueprintRecord;
+  frameworkRoot?: string;
 }
 
 /** An admitted and unchanged canonical CU already owns its planned product outputs. */
-function delegatedQuestioningOutputs(projectRoot: string, blueprint: BlueprintRecord, canonicalPath: string,
-  readUnchanged: (file: string) => Buffer | undefined): Set<string> {
+function delegatedQuestioningOutputs(projectRoot: string, frameworkRoot: string, blueprint: BlueprintRecord, canonicalPath: string,
+  readAuthority: (file: string) => Buffer | undefined): Set<string> {
   const files = new Set<string>();
   const blueprintId = String(blueprint.blueprint_id);
   try {
-    const bytes = readUnchanged(canonicalPath);
+    const bytes = readAuthority(canonicalPath);
     if (!bytes) return files;
     const signed = asRecord(YAML.parse(bytes.toString('utf8')));
     if (!signed || asRecord(asRecord(signed.review_summary)?.admission)?.status !== 'pass'
       || stableStringify(blueprintAuthorContent(signed)) !== stableStringify(blueprintAuthorContent(blueprint))
       || signed.revision !== blueprint.revision) return files;
-    const original = { canonicalPath, blueprint: signed, bytes, artifactSha256: 'sha256:' + sha256Hex(bytes) };
     const retired = retiredChangeUnitIds(projectRoot, blueprintId);
-    const modules = projectImplementationModules(projectRoot);
-    for (const id of enumerateCanonicalChangeUnitIds(projectRoot, blueprintId)) {
+    for (const unit of enumerateCanonicalChangeUnits(projectRoot, blueprintId)) {
+      const id = String(unit.changeUnit.change_unit_id);
       if (retired.has(id)) continue;
       try {
-        const canonicalCu = changeUnitPath(projectRoot, blueprintId, id);
-        const signedCu = readUnchanged(canonicalCu);
-        if (!signedCu) continue;
-        const { changeUnit } = loadCanonicalChangeUnit(projectRoot, blueprintId, id, signedCu);
-        if (validateChangeUnit(changeUnit, { projectRoot, canonicalPath: canonicalCu }).some(issue => issue.severity === 'BLOCKER')) continue;
-        resolveComponentBlueprintRefFromLoaded(original, changeUnit.component_blueprint_ref);
-        for (const touch of asChangeUnitArtifact(changeUnit).touches) {
-          const { ref, target } = resolveComponentBlueprintRefFromLoaded(original, touch.design_ref);
-          if (ref.target.kind !== 'node' || ref.target.view_id !== 'development') continue;
-          const module = asRecord(target)?.module;
-          for (const write of touch.write_refs) {
-            const source = write.replace(/^planned:/, '').split('#')[0];
-            if (source.includes(':')) continue;
-            const relative = normalizeContractFilePath(projectRoot, source, 'CU write ref');
-            if (modules.some(item => item.name === module && relative.startsWith(item.package_path + '/'))) files.add(relative);
-          }
-        }
+        if (!(readAuthority(unit.canonicalPath)?.equals(unit.bytes))) continue;
+        const feature = deriveChangeUnitFeatureId(blueprintId, id);
+        const resolved = resolveCapabilityInputs({ projectRoot, frameworkRoot, feature, phase: 'plan', track: 'full',
+          inputContext: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] } });
+        const contracts = resolved.inputs?.values.contracts;
+        if (contracts?.state !== 'resolved') continue;
+        for (const file of acceptedChangeUnitPlannedOutputPaths(projectRoot, feature, contracts.value as ContractsSpec)) files.add(file);
       } catch { /* A CU without a comparable canonical identity cannot delegate source evidence. */ }
     }
   } catch { /* Without an admitted signed parent, keep ordinary questioning. */ }
@@ -429,14 +424,16 @@ function delegatedQuestioningOutputs(projectRoot: string, blueprint: BlueprintRe
 function changedComponentIndexReferences(projectRoot: string, file: string, currentSha: string, originalSha: string,
   refs: readonly string[], originalSourceHash: (file: string) => string | undefined,
   readUnchanged: (file: string) => Buffer | undefined,
-  isDelegatedSource: (file: string, fingerprint: string) => boolean): readonly string[] {
+  isDelegatedSource: (file: string, fingerprint: string) => boolean,
+  wasAbsent: (file: string) => boolean, inventoried: boolean): readonly string[] {
   try {
     const bytes = readPhaseRecoveryFile(projectRoot, file).bytes;
     if (!bytes || sha256Hex(bytes) !== currentSha) return refs;
     const index = parseComponentIndex(projectRoot, YAML.parse(bytes.toString('utf8')));
     // A regenerated inventory often changed only because its items record whole-source hashes.
     // Match the reconstructed bytes to the signed digest before using their other fields.
-    const candidate = { ...index, components: index.components.map(asset => ({
+    const candidate = { ...index, components: index.components.filter(asset => !(wasAbsent(asset.file)
+      && isDelegatedSource(asset.file, asset.source_fingerprint))).map(asset => ({
       ...asset, source_fingerprint: 'sha256:' + originalSourceHash(asset.file),
     })) };
     const inventory = ({ source_fingerprint: _, ...asset }: ComponentAsset) => asset;
@@ -459,7 +456,7 @@ function changedComponentIndexReferences(projectRoot: string, file: string, curr
     };
     return refs.filter(ref => {
       const separator = ref.indexOf('#');
-      if (separator < 0) return true;
+      if (separator < 0) return !inventoried || !exactOriginal;
       const id = ref.slice(separator + 1);
       if (id === 'components') return !exactOriginal; // Exact reconstruction proves identical inventory shape.
       if (!isComponentId(id)) return true;
@@ -545,21 +542,25 @@ export function questioningDependencyChanges(projectRoot: string, blueprint: Blu
   const review = path.join(path.dirname(canonicalPath), 'component-blueprint.review.md');
   const publishedRepair = boundary?.publishedRepair;
   const publishedCu = publishedRepair?.changeUnit;
-  // Code provenance on a discovery fact records the pre-change state. Other occurrences
-  // of the same path still carry their own authority, including unchanged-view evidence.
-  const discovery = asRecord(authorContent.discovery);
-  const authorityContent = { ...authorContent, discovery: { ...discovery,
-    facts: asRecords(discovery?.facts).map(fact => {
-      const { provenance, ...content } = fact;
-      return asRecord(provenance)?.source_kind === 'code' ? content : fact;
-    }),
-  } };
-  const authorRefs = (value: unknown): string[] => {
-    if (Array.isArray(value)) return value.flatMap(authorRefs);
-    return Object.entries(asRecord(value) ?? {}).flatMap(([key, child]) =>
-      ['source_ref', 'current_state_ref'].includes(key) && typeof child === 'string' ? [child]
-        : ['source_refs', 'evidence_refs', 'design_basis_refs', 'verification_refs'].includes(key) ? asStrings(child)
-          : authorRefs(child));
+  const authorRefs = (value: unknown, authorityOnly = false, unchanged = false): string[] => {
+    if (Array.isArray(value)) return value.flatMap(child => authorRefs(child, authorityOnly, unchanged));
+    const row = asRecord(value);
+    return Object.entries(row ?? {}).flatMap(([key, child]) => {
+      if (!authorityOnly && key === 'provenance' && row?.kind === 'component_asset_selection' && isComponentId(row.component_ref)) {
+        const source = asRecord(child)?.source_ref;
+        if (typeof source === 'string' && questioningEvidencePath(source, projectRoot) === questioningEvidencePath(componentIndexPath(projectRoot))) {
+          return [`${source.split('#')[0]}#${String(row.component_ref)}`];
+        }
+      }
+      if (key === 'current_state_ref' && typeof child === 'string') return [child];
+      if (['source_ref', 'source_refs', 'evidence_refs', 'design_basis_refs', 'verification_refs'].includes(key)) {
+        const refs = typeof child === 'string' ? [child] : asStrings(child);
+        if (!authorityOnly || unchanged || ['design_basis_refs', 'source_refs'].includes(key)
+          || key === 'source_ref' && typeof row?.source_kind === 'string' && row.source_kind !== 'code') return refs;
+        return refs.filter(ref => /#|:(?=\d)/.test(ref));
+      }
+      return authorRefs(child, authorityOnly, unchanged || key === 'unchanged_evidence');
+    });
   };
   const entryAt = (entries: typeof beforeFiles, name: string) => {
     const exact = entries.get(name);
@@ -579,10 +580,20 @@ export function questioningDependencyChanges(projectRoot: string, blueprint: Blu
   const delegatedAuthorities = (relative: string): string[] | undefined => {
     if (boundary?.signedBoundary?.executionRole !== 'verifier' || boundary.signedBoundary.feature !== blueprint.blueprint_id
       || !ownPath || path.relative(canonicalPath, ownPath) || !boundary.beforeDocument || !previous) return;
+    const readCurrent = (file: string) => {
+      const bytes = readPhaseRecoveryFile(projectRoot, file).bytes;
+      const observedFile = afterFiles && entryAt(afterFiles, relativePath(file));
+      if (bytes && (!afterFiles || observedFile?.kind === 'file' && observedFile.sha256 === sha256Hex(bytes))) return bytes;
+    };
+    const readPublished = (file: string) => path.resolve(file) === path.resolve(canonicalPath) || !entryAt(beforeFiles, relativePath(file))
+      ? readCurrent(file) : readUnchanged(file);
     delegated ??= stableStringify(blueprintAuthorContent(boundary.beforeDocument)) === stableStringify(authorContent)
-      ? delegatedQuestioningOutputs(projectRoot, blueprint, canonicalPath, readUnchanged) : new Set();
+      ? delegatedQuestioningOutputs(projectRoot, boundary.frameworkRoot ?? resolveProbeFrameworkRoot(projectRoot, __dirname),
+        blueprint, canonicalPath, publishedRepair ? readCurrent : boundary.publishedInitial ? readPublished : readUnchanged) : new Set();
     if (!delegated.has(relative)) return;
-    authorities ??= [...new Set([...knowledge, ...authorRefs(authorityContent)])].flatMap(ref => {
+    // Whole-file code discovery records the design's pre-construction observations. Its planned
+    // implementation may change while explicit current-state, contracts and stable anchors still apply.
+    authorities ??= [...new Set([...knowledge, ...authorRefs(authorContent, true), ...authorRefs(authorContent.contracts)])].flatMap(ref => {
       const file = questioningEvidencePath(ref, projectRoot);
       return file ? [{ ref, relative: relativePath(file) }] : [];
     });
@@ -679,9 +690,10 @@ export function questioningDependencyChanges(projectRoot: string, blueprint: Blu
       && kind === 'file' && sha256 && sha256 === canonicalSha()) return [];
     if (publishedCu?.canonicalPath === file && publishedCuCurrent?.().aligned) return [];
     if (file === componentIndexPath(projectRoot) && old?.kind === 'file' && kind === 'file' && sha256) {
-      const refs = [...new Set([...authorRefs(authorContent), ...knowledge, ...items.flatMap(item => authorRefs(item))]
+      const refs = [...new Set([...authorRefs(authorContent), ...items.flatMap(item => authorRefs(item))]
         .filter(ref => questioningEvidencePath(ref, projectRoot) === questioningEvidencePath(file)))];
-      if (refs.length) {
+      const inventoried = knowledge.includes(file);
+      if (refs.length || inventoried) {
         const references = changedComponentIndexReferences(projectRoot, file, sha256, old.sha256, refs, source => {
           const entry = entryAt(beforeFiles, source);
           return entry?.kind === 'file' ? entry.sha256 : undefined;
@@ -693,7 +705,7 @@ export function questioningDependencyChanges(projectRoot: string, blueprint: Blu
           }
           const bytes = readPhaseRecoveryFile(projectRoot, path.resolve(projectRoot, source)).bytes;
           return !!bytes && 'sha256:' + sha256Hex(bytes) === fingerprint;
-        });
+        }, source => !entryAt(beforeFiles, source) && !!snapshotCovers(source, boundary?.signedBoundary, boundary?.snapshotOptions), inventoried);
         return references.length ? [{ path: file, exists, sha256, role: 'artifact', recorded: true, references }] : [];
       }
     }
@@ -1335,7 +1347,7 @@ function authorPrompt(input: UnattendedDesignRepairInput, draftFile: string, can
   ].join('\n');
 }
 
-function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string, draft: BlueprintRecord, auxiliaryDrafts: readonly string[], transactionTiming: readonly string[], material: unknown[], knowledgeOriginals: Readonly<Record<string, string>>, runInputs: string[]): string {
+function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string, draft: BlueprintRecord, auxiliaryDrafts: readonly string[], transactionTiming: readonly string[], material: unknown[], knowledgeOriginals: Readonly<Record<string, string>>, runInputs: string[], deliveryRuns?: ReturnType<typeof readOriginalDeliveryActivity>): string {
   const runDir = path.resolve(input.projectRoot, input.reportDir);
   const knowledgeAttempt = [...sessionEvents(runDir)].reverse().find(event => event.type === 'design_authority_repair'
     && 'stage' in event && event.stage === 'attempted' && 'signature' in event && event.signature === input.signature);
@@ -1348,7 +1360,7 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
     issues: validateComponentBlueprintUpstream(draft, { projectRoot: input.projectRoot,
       canonicalPath: componentBlueprintPath(input.projectRoot, String(draft.blueprint_id)) }) }) + '\n', { encoding: 'utf8' });
   const { selectedScopes: selected, affectedDependencies: changedDependencies } = assessDesignQuestioning({
-    projectRoot: input.projectRoot, blueprintPath: draftFile, blueprint: draft, beforeDocument: previous?.beforeDocument,
+    projectRoot: input.projectRoot, frameworkRoot: input.frameworkRoot, blueprintPath: draftFile, blueprint: draft, beforeDocument: previous?.beforeDocument,
     beforeSnapshot: previous?.preSnapshot, previous: usable.result ?? undefined,
     signedBoundary: previous?.signedBoundary, snapshotOptions: previous?.snapshotOptions,
   });
@@ -1361,9 +1373,16 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
     ? { label: previous.source, kind: 'path', content: '上轮独立原件；只定向读取本轮范围的结论及来源，未变项由机器保留；不继承作者私有上下文。' } : null,
     actualDiff, affectedDependencies: changedDependencies,
     currentEvidence: auxiliaryDrafts.map(file => ({ label: file, kind: 'path', content: '当前真实候选；独立核对受影响的契约与依赖。' })) });
+  const constructionEvidence = constructionQuestioningEvidence(input.projectRoot, input.frameworkRoot, String(draft.blueprint_id), deliveryRuns?.runs);
+  if (constructionEvidence) runInputs.push(...constructionEvidence.files);
+  const predecessor = predecessorQuestioningSources(input.projectRoot, String(draft.blueprint_id), draft, input.requirement,
+    deliveryRuns?.runs.find(run => run.manifest.feature === draft.blueprint_id)?.manifest.requirement_source_files, previous ? 'excerpts' : 'locations');
+  if (predecessor) runInputs.push(...predecessor.files);
   const parts = [
     '# 蓝图独立质询',
     '你是独立质询方，与蓝图编写方隔离。输入只有：草稿蓝图、下面的结构化证据包，以及蓝图里已登记的外部输入（discovery 事实、需求与契约引用）。',
+    previous ? QUESTIONING_REPAIR_SOURCE_ORDER : '本事务尚无可用的独立质询原件。先核本轮原始需求和相关宿主事实，再对照当前候选及发现。',
+    ...(predecessor ? [predecessor.instruction] : []),
     '',
     `草稿文件：${draftFile}`,
     `机器checker由原owner执行；UTF-8结构化结果：${checkerResultPath}。读结果及必要证据，输入过期才重算；不要自行发现命令、重定向、转码或写临时结果。`,
@@ -1386,6 +1405,7 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
       '逐条独立核对资产新增/改动仅归位既有 decided_with_authority 结论且含义一致，未涉及条目未被改写；新含义或未有原确认覆盖的决定必须保留真实blocker，回原确认点，不因本次写界而放行。',
     ] : []),
     '本次实际只读，不写草稿或工程文件。最终只返回既有questioning形状的JSON对象；框架保留本次原件并在调用完成与只读核对后回填review_summary.questioning。',
+    ...(constructionEvidence ? [constructionEvidence.instruction] : []),
     ...renderQuestioningResultInstructions(draft, DESIGN_REPAIR_QUESTIONING_PROVIDER, selected),
     ...publicContext.map(entry => `${entry.label}\n${entry.content}`),
     ...(usable.unavailable ? ['上次质询未交回可用对象，请按既有格式返回。'] : []),
@@ -1582,6 +1602,9 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const pendingById = new Map(pendingCandidates.map(candidate => [candidate.artifact.change_unit_id, candidate]));
     const pendingInputById = new Map(pendingInputs.map(candidate => [candidate.artifact.change_unit_id, candidate]));
     const pendingIds = new Set(pendingById.keys());
+    const mayEditPending = (id: string) => input.brief.items.some(finding => finding.artifacts.includes(
+      path.relative(projectRoot, changeUnitPath(projectRoot, blueprintId, id)).replace(/\\/g, '/')));
+    const pendingDecomposition = pendingIds.size > 0 && !allChangeUnits.length && [...pendingIds].every(id => !mayEditPending(id));
     const auxiliaryDrafts = [...(originalCu ? [cuDraftFile] : []), ...(batchDraftFile ? [batchDraftFile] : []), ...(configBaseline ? [architectureDraftFile] : [])];
     const authorDrafts = [draftFile, ...auxiliaryDrafts];
     const repairWorkFiles = [...authorDrafts, ...knowledgeAssets, ...(original.pendingCandidates && pendingCandidatesFile ? [pendingCandidatesFile] : [])];
@@ -1591,6 +1614,10 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       if (!batchDraftFile) return [];
       const value: unknown = fs.existsSync(batchDraftFile) ? JSON.parse(fs.readFileSync(batchDraftFile, 'utf8')) : [];
       if (!Array.isArray(value)) throw new AttemptFailure('author', 'change-unit-candidates.json 必须是既有 ChangeUnitCandidate[]');
+      if (pendingDecomposition) {
+        candidateEditsOutsideBrief ||= !samePendingCandidateBatch(value, pendingInputs);
+        return structuredClone(pendingCandidates);
+      }
       const seen = new Set<string>();
       const submitted = value.map(item => {
         const row = asRecord(item), artifact = asRecord(row?.artifact);
@@ -1605,8 +1632,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         const loaded = pendingIds.has(id) ? undefined : loadCanonicalChangeUnit(projectRoot, blueprintId, id);
         const normalized = expandChangeUnitCandidate(row as unknown as ChangeUnitCandidateInput);
         const candidate = normalized.artifact;
-        if (originalPending && canon(row) !== canon(pendingInputById.get(id)) && canon(normalized) !== canon(originalPending) && !input.brief.items.some(finding => finding.artifacts.includes(
-          path.relative(projectRoot, changeUnitPath(projectRoot, blueprintId, id)).replace(/\\/g, '/')))) {
+        if (originalPending && canon(row) !== canon(pendingInputById.get(id)) && canon(normalized) !== canon(originalPending) && !mayEditPending(id)) {
           candidateEditsOutsideBrief = true;
           return structuredClone(originalPending);
         }
@@ -1652,6 +1678,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       `本次可写的是本事务当前未发布候选，首轮从基线准备，后续承接已生成候选；相对基线只预留同一个revision=${Number(baseDoc.revision) + 1}，身份由框架维护，作者不自行升版。`,
       ...(originalCu ? ['CU候选的component_blueprint_ref、design_refs和touches.design_ref中的revision/source_fingerprint/artifact_sha256在发布前可仍绑定已核基线；作者须显式选择本单元要交付的目标及其选型决定，依赖闭包只作机器校验、不回写design_refs。待质询通过并发布最终蓝图字节后，才用最终身份统一重绑，再经原CU consumer、调和与readiness严格复验。不得要求作者在发布前伪填未来hash或把候选冒充已可施工。'] : []),
       ...(batchDraftFile ? [`原设计单元如需同步修订当前已报缺口或provide确受影响的消费者，使用 ${batchDraftFile} 的既有 ChangeUnitCandidate[]（每项 {providerId, artifact, construction_mapping?}）。主CU内容仍在change-unit.yaml；若本次缺实际施工/测试映射，可在同数组交回主CU同内容及同形construction_mapping（不含change_unit_ref）。consumer填真实身份后交原writer，不另叫plan转录，不把映射写进蓝图或canonical CU。只提交同蓝图已锁定的CU或已冻结的待接受候选，不造新ID、不删除消费者、不虚构依赖或审批；保原承诺与requires，独立Q核对整批真实变化后交原原子consumer事务。${pendingIds.size ? `当前草稿预装待接受候选（${[...pendingIds].join('、')}）。按本次简报所列对象修改；若简报仅授蓝图，直接在蓝图增加真实验收，候选引用由原分解方在发布后补齐，预装候选留原样。` : '初始批次为空，没有获准新增项时保持空数组。'}`] : []),
+      ...(pendingDecomposition ? [`本轮待接受候选由原 decompose 持有；作者提交前在 ${frameworkRoot}/harness 运行 npm run check:change-unit -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(blueprintId)} --precheck --draft ${JSON.stringify(draftFile)} --candidates ${JSON.stringify(batchDraftFile)} --pending-decomposition --json。预检和质询均使用原候选；decomposition_followup 中的目标由原 decompose 在发布后认领。`] : []),
       '质询必须核对正确blueprint_id、稳定target的存在与语义、契约、原需求和真实内容；上述事务时点不豁免错蓝图、错目标、无依据身份或实际内容缺陷，仍可依据具体证据否定。',
     ];
     // 核对范围：本任务的工作区（蓝图工作区：canonical 蓝图、全部 CU、各 run 的 manifest / run-control）不套用通用的运行时目录排除；
@@ -1886,7 +1913,8 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       // Before the first decomposition there are no CU candidates to repair; acceptance owns that next boundary.
       const hasUnits = units.size > 0 || enumerateCanonicalChangeUnits(projectRoot, blueprintId)
         .some(unit => !retired.has(String(unit.changeUnit.change_unit_id)));
-      const ownership = hasUnits ? readChangeUnitDesignOwnership(projectRoot, blueprintId, [...units.values()], doc) : [];
+      const ownership = hasUnits ? readChangeUnitDesignOwnership(projectRoot, blueprintId, [...units.values()], doc)
+        .filter(finding => !pendingDecomposition || !finding.claimTargets?.length) : [];
       if (ownership.length) {
         const files = [canonicalPath, ...enumerateCanonicalChangeUnits(projectRoot, blueprintId).map(unit => unit.canonicalPath)];
         const dependencies = files.map(file => ({ path: file, exists: true, sha256: sha256Hex(fs.readFileSync(file)), role: 'artifact' as const }));
@@ -2155,7 +2183,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         const before = structuredClone(authored); delete asRecord(before.review_summary)?.questioning;
         const declineMaterial: unknown[] = [];
         const runInputs: string[] = [];
-        const declinePrompt = questioningPrompt(input, draftFile, authored, auxiliaryDrafts, transactionTiming, declineMaterial, original.knowledgeOriginals ?? {}, runInputs);
+        const declinePrompt = questioningPrompt(input, draftFile, authored, auxiliaryDrafts, transactionTiming, declineMaterial, original.knowledgeOriginals ?? {}, runInputs, family);
         const declineReason = '\n本次作者拒修理由：\n'
           + declined.map(decision => `${decision.decision_id}：${decision.rationale}`).join('\n')
           + '\n逐条读取所引当前产物；依据成立才在既有 questioning.items 中用 answered_with_evidence、answer 原样包含完整 declined: 依据。不要为了发布而改设计。';
@@ -2246,6 +2274,8 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
           `图分级依 ${path.join(input.frameworkRoot, 'skills/reference/app-component-blueprint-workflow.md')} §2：时序图及未声明relation_refs的作者展示图自身stale/input_revision等问题是WARN并如实披露，不单独升级blocker；声明relation_refs的关系结构图真实错误仍是BLOCKER。作者仍负责受影响图的真实content与调用/关系/恢复设计一致，具体源关系、原需求或验收缺失仍可否定，不以换元标签代替重核。`,
         ] : []),
         ...(cuCandidate ? [`CU候选当前身份指针原值（component_blueprint_ref、design_refs、touches.design_ref；发布后才由框架统一重绑，仍须原consumer/readiness校验）：\n${JSON.stringify(blueprintIdentityPointers(cuCandidate as unknown as Record<string, unknown>), null, 2)}`] : []),
+        ...(pendingDecomposition ? readChangeUnitDesignOwnership(projectRoot, blueprintId, batchCandidates.map(candidate => candidate.artifact), authored)
+          .filter(finding => finding.claimTargets?.length).map(finding => `原候选仍有效。此项由原 decompose 在蓝图发布后处理，继续核验设计本身与验收：${finding.message}`) : []),
       ];
 
       // ④ 独立质询：隔离的第二次调用，只许改质询结果。
@@ -2254,7 +2284,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         try {
           const material: unknown[] = [];
           const runInputs: string[] = [];
-          const prompt = questioningPrompt(input, draftFile, readDraft('questioning'), auxiliaryDrafts, [...transactionTiming, ...questioningPreparation], material, original.knowledgeOriginals ?? {}, runInputs);
+          const prompt = questioningPrompt(input, draftFile, readDraft('questioning'), auxiliaryDrafts, [...transactionTiming, ...questioningPreparation], material, original.knowledgeOriginals ?? {}, runInputs, family);
           questioningStep = await guarded('questioning', prompt, [...new Set([...baselineRefs, ...draftRefs, ...runInputs.map(relOf)])], questioningAfter, material);
           break;
         } catch (error) {

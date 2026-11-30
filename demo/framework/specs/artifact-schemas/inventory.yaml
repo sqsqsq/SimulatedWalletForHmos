@@ -24,6 +24,6 @@ artifacts:
   - { id: coding-upstream-issues@1, schema: coding-upstream-issues.schema.yaml, paths: ["coding/upstream-issues.md"] }
   - { id: testability-audit@1, schema: testability-audit.schema.yaml, paths: ["ut/testability-audit.md"] }
   - { id: mock-plan@1, schema: mock-plan.schema.yaml, paths: ["ut/mock-plan.yaml"] }
-  - { id: coverage-evidence@1, schema: coverage-evidence.schema.yaml, paths: ["ut/reports/ac-coverage.json"] }
+  - { id: coverage-evidence@1, schema: coverage-evidence.schema.yaml, paths: ["ut/reports/coverage-evidence.json"] }
   - { id: test-plan@1, schema: test-plan.schema.yaml, paths: ["testing/test-plan.md"] }
   - { id: test-report@1, schema: test-report.schema.yaml, paths: ["testing/test-report.md"] }

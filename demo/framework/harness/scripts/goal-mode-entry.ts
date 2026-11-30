@@ -903,6 +903,7 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
   if ((!modelBinding || modelBinding !== issued.request.context.adapterModel || visualMismatch) && !started) return { ...view(), status: 'waiting',
     detail: '旧请求的模型绑定缺失或已失效；保留已接受成果，通过原任务授权入口补绑并重新签发未执行请求。未启动模型请求。' };
   const original = issued.request.context;
+  const isCanary = issued.request.purpose === 'vision_canary';
   if (original.owner.kind !== 'session') throw new Error('[goal-mode-entry] a process owner already executes its request');
   const lockPath = path.join(actualRunDir, RUN_LOCK_NAME);
   const lock = tryAcquireLock(lockPath, { run_id: original.runId, epoch: original.owner.epoch, report_dir: original.reportDir, run_mode: 'authoritative' });
@@ -935,7 +936,8 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
         const completed = !!settled && invocationCompleted({ ...settled, exitCode: settled.exit_code });
         const raw = path.join(actualRunDir, path.dirname(issued.reference.path), 'agent-events.jsonl');
         report = { status: completed ? 'passed' : settled?.status === 'waiting' || settled?.interrupted === true ? 'waiting' : 'failed', phase: original.phase,
-          details: completed && fs.existsSync(raw) ? extractProviderFinalText(fs.readFileSync(raw, 'utf8'), original.adapter) ?? '原生调用已完成，继续正式核验。'
+          details: completed && fs.existsSync(raw)
+            ? extractProviderFinalText(fs.readFileSync(raw, 'utf8'), original.adapter, isCanary ? 'full-answer' : 'final') ?? '原生调用已完成，继续正式核验。'
             : '上次原生执行已停止；沿原结束事实保留失败或未完成，不从裸终态文本签通过，也不重复启动作者。' };
       } else {
         const directory = path.resolve(actualRunDir, path.dirname(issued.reference.path));
@@ -995,7 +997,9 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
             status: result.status, ...invocationEndFacts(result), kill_attempted: result.kill_attempted });
           const hardFailure = resolveInvokeHardCliFailure(result, { formalInvoke: true });
           report = { status: bindingError ? 'failed' : hardFailure ? 'waiting' : result.status, phase: context.phase,
-            details: bindingError ?? hardFailure ?? result.details ?? readInvokeFinalText(result.stdout, path.join(directory, 'agent-output.log'), context.adapter) ?? `native exit=${result.exitCode}` };
+            details: bindingError ?? hardFailure ?? result.details
+              ?? readInvokeFinalText(result.stdout, path.join(directory, 'agent-output.log'), context.adapter, isCanary ? plan.decodeStdout : undefined)
+              ?? `native exit=${result.exitCode}` };
         } finally { clearInterval(heartbeat); }
       }
       fs.writeFileSync(resultPath, JSON.stringify(report) + '\n');

@@ -2,7 +2,7 @@ import type { GoalRunEvent } from './goal-runner-phase';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { readRepairResponsibilityContracts, normalizeResponsibilityPath, workUnitExtensionControlRoot, workUnitMayWritePath, workUnitWriteDomains } from './repair-responsibility';
+import { COVERAGE_EVIDENCE_PRODUCER, readRepairResponsibilityContracts, normalizeResponsibilityPath, workUnitExtensionControlRoot, workUnitMayWritePath, workUnitWriteDomains } from './repair-responsibility';
 import type { PhaseWriteDomainKind, PhaseWriteBoundaryResolution, ResolvePhaseWriteBoundaryOptions } from './repair-responsibility';
 import type { CurrentDispositionProblem } from './check-disposition';
 import { validateProjectRelativePath } from './project-relative-path';
@@ -118,7 +118,8 @@ export function readPhaseRecoveryFile(projectRoot: string, file: string): { actu
  * 其余位置（别的 feature 的 run）仍按通用规则排除运行时输出；依赖、缓存、构建目录的排除不变。都不给 = 阶段调用的原行为。
  */
 export function capturePhaseInvocationSnapshot(
-  resolution: Pick<PhaseWriteBoundaryResolution, 'projectRoot' | 'protectedRoots' | 'executionRole' | 'immutableInputPaths' | 'verifierResultPath'>,
+  resolution: Pick<PhaseWriteBoundaryResolution, 'projectRoot' | 'protectedRoots' | 'executionRole' | 'immutableInputPaths' | 'verifierResultPath'>
+    & Partial<Pick<PhaseWriteBoundaryResolution, 'domains'>>,
   options: { ownedPrefixes?: readonly string[]; runtimeExcluded?: readonly string[]; includeFiles?: readonly string[];
     wholeProject?: boolean; strictRead?: boolean; onObservedPath?: (relative: string) => void } = {},
 ): PhaseInvocationSnapshot {
@@ -129,8 +130,9 @@ export function capturePhaseInvocationSnapshot(
   const runtimeExcluded = normalizeAll(options.runtimeExcluded);
   const ownedPrefixes = normalizeAll(options.ownedPrefixes);
   const immutableInputs = normalizeAll(resolution.immutableInputPaths);
+  const coverage = resolution.executionRole === 'author' ? resolution.domains?.find(domain => domain.source === COVERAGE_EVIDENCE_PRODUCER)?.path : undefined;
   const included = new Set(normalizeAll([...(options.includeFiles ?? []), ...immutableInputs,
-    ...(resolution.verifierResultPath ? [resolution.verifierResultPath] : [])]));
+    ...(coverage ? [coverage] : []), ...(resolution.verifierResultPath ? [resolution.verifierResultPath] : [])]));
   let runnerPreflightPath: string | undefined;
   if (resolution.executionRole === 'author') {
     const { harnessPreflightPath } = require('./capability-preflight') as typeof import('./capability-preflight');
@@ -579,6 +581,7 @@ export function renderPhaseWriteBoundaryGuidance(
   currentPhase: string,
 ): string[] {
   if (resolution.executionRole) {
+    const coverage = resolution.domains.find(domain => domain.source === COVERAGE_EVIDENCE_PRODUCER);
     return [
       '**Work unit write boundary (recorded around this invocation):**',
       ...(resolution.executionRole === 'verifier'
@@ -588,6 +591,7 @@ export function renderPhaseWriteBoundaryGuidance(
           '- Preserve the original request and acceptance strength. Changes to tests/assertions require independent assessment of coverage and strength; a self-reported PASS is not proof.',
           '- Shared design publication, bound original inputs, framework files, machine state and formal screenshots/logs/results/PASS records are protected. Run the actual checking tools to produce evidence.',
           '- Testing scripts/inputs and test-plan.hylyre.md are editable inputs; adjacent reports, captures and execution results are evidence and cannot be hand-written.',
+          ...(coverage ? [`- UT author coverage mapping: \`${coverage.path}\`.`] : []),
         ]),
       '- Pre-existing dirty bytes are not attributed to this invocation. Legal writes and their pre/post hashes remain available after interruption.',
     ];

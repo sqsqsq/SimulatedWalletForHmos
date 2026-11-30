@@ -36,6 +36,8 @@ coding/review/UT/harness **一律优先读 `contracts.yaml`**，避免与 plan.m
 
 **CU-bound Feature**：从入口绑定解析当前 canonical CU，Feature id 为其确定性派生值。直接消费 typed 设计输入，保留验收、模型、接口和 files；plan 在 Feature contracts.yaml 生成整个 `contracts.change_unit`（精确 ref 与 predicate/provide/design-ref 的 implementation/test 映射），不复制 CU/蓝图定义。投影带 use_cases 或原文件存在时必须写 use-cases.yaml 供业务 UT，不能只因文件尚不存在而省略；缺有效映射仍需 plan。细则见[蓝图设计输入](../../../docs/concepts/blueprint-design-inputs.md)。
 
+从当前 Goal 派发或独立 plan 准备的 `questioning_plan_handoff` 读取本 CU 的施工提醒。按对应验收 ID 将前置条件、操作顺序及观察写入计划与适用用例，再交原验证责任方。遇到原需求或 typed 验收本身缺失，交原设计责任方补齐。
+
 ## 触发条件
 
 "实现计划"、"写 plan"、"模块规划"、"接口草案"，或明确指向一份 spec.md 要求生成实现计划。

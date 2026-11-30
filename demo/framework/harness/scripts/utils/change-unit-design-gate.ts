@@ -4,6 +4,7 @@ import { componentIndexPath } from '../../config';
 import {
   BlueprintRecord,
   ComponentBlueprintRef,
+  ComponentBlueprintResolutionError,
   asRecord,
   asRecords,
   asStrings,
@@ -30,7 +31,7 @@ import {
 /** Whole-component ownership, using the same obligations and exact retirement as P3. No reference is written. */
 export function readChangeUnitDesignOwnership(projectRoot: string, blueprintId: string,
   candidates: readonly ChangeUnitArtifact[] = [], blueprintOverride?: BlueprintRecord,
-  loadedBlueprint = loadCanonicalBlueprint(projectRoot, blueprintId)): ChangeUnitIssue[] {
+  loadedBlueprint = loadCanonicalBlueprint(projectRoot, blueprintId)): Array<ChangeUnitIssue & { claimTargets?: string[] }> {
   const units = new Map(enumerateCanonicalChangeUnits(projectRoot, blueprintId).map(loaded =>
     [String(loaded.changeUnit.change_unit_id), { changeUnit: asChangeUnitArtifact(loaded.changeUnit), ref: createChangeUnitRef(loaded) }]));
   for (const candidate of candidates) {
@@ -52,18 +53,23 @@ export function readChangeUnitDesignOwnership(projectRoot: string, blueprintId: 
   const disputed = new Set(retirementIssues.map(issue => issue.path));
   const currentUnits = [...units.values()].filter(unit => !retired.has(unit.changeUnit.change_unit_id)
     || disputed.has(`change-unit:${unit.changeUnit.change_unit_id}`));
-  const obligations = deriveBlueprintDesignObligations({ blueprint: { ...loadedBlueprint, blueprint: blueprintOverride ?? loadedBlueprint.blueprint }, currentUnits });
+  const blueprint = blueprintOverride ?? loadedBlueprint.blueprint;
+  const obligations = deriveBlueprintDesignObligations({ blueprint: { ...loadedBlueprint, blueprint }, currentUnits });
+  const availableTargets = stableAddressIndex(blueprint);
   const missing = new Map<string, string[]>();
   for (const item of obligations) {
     if (!item.required || item.evidence_level === 'fact' || item.mapping_kind !== 'design' || item.owner_hint_change_unit_ids.length) continue;
     const roots = item.kind.startsWith('source_') ? item.blueprint_refs : item.mapping_id ? [item.mapping_id] : item.blueprint_refs;
-    const targets = [...new Set(roots.map(address => address.replace(/^(view:runtime\/flow:[^/]+)\/.*/, '$1')))].sort();
+    const targets = [...new Set(roots.map(address => address.replace(/^(view:runtime\/flow:[^/]+)\/.*/, '$1')))]
+      .filter(address => availableTargets.has(address)).sort();
     const key = targets.join('、');
     missing.set(key, [...missing.get(key) ?? [], item.obligation_id]);
   }
-  return [...missing].sort(([a], [b]) => a.localeCompare(b)).map(([targets, obligations]) => changeUnitIssue(
+  return [...missing].sort(([a], [b]) => a.localeCompare(b)).map(([targets, obligations]) => ({ ...changeUnitIssue(
     'change_unit_design_closure_incomplete', '$.design_refs',
-    `整批活动CU尚未认领必需设计义务 ${obligations.join('、')}；${targets ? `由设计作者选择一个责任CU，在design_refs显式认领以下承载之一：${targets}` : '没有可认领承载，请先补齐蓝图的需求追溯'}。不要求每个CU重复认领，不把依赖自动写入选择。`));
+    `整批活动CU尚未认领必需设计义务 ${obligations.join('、')}；${targets ? `选择一个责任CU，在design_refs显式认领以下承载之一：${targets}` : '没有可认领承载，请先补齐蓝图的需求追溯'}。不要求每个CU重复认领，不把依赖自动写入选择。`),
+    ...(targets ? { claimTargets: targets.split('、') } : {}),
+  }));
 }
 
 const DIRECT_REF_FIELDS = [
@@ -79,6 +85,7 @@ export type ChangeUnitConstructabilityVerdict = 'constructable' | 'blocked' | 'r
 
 export interface ChangeUnitDesignGateOptions {
   resolveBlueprintRef?: typeof resolveComponentBlueprintRef;
+  pendingCandidate?: boolean;
   blueprintInvalidatingFacts?: string[];
 }
 
@@ -239,12 +246,14 @@ export function validateChangeUnitDesign(
       if (snapshot) resolveComponentBlueprintRefFromLoaded(snapshot, ref);
       else resolve(projectRoot, ref);
     } catch (error) {
+      const missingCandidateTarget = options.pendingCandidate && error instanceof ComponentBlueprintResolutionError
+        && ['component_blueprint_target_missing', 'component_blueprint_target_view_missing'].includes(error.code);
       issues.push(changeUnitIssue(
         'change_unit_design_ref_unresolvable',
         `$.design_refs[${index}]`,
         (error as Error).message,
         'BLOCKER',
-        'reconcile_blueprint',
+        missingCandidateTarget ? 'repair_change_unit' : 'reconcile_blueprint',
       ));
     }
   }

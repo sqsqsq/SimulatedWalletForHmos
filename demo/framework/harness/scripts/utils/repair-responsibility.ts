@@ -39,6 +39,9 @@ import type { WorkflowSpec } from '../../workflow-loader';
 import type { RepairEvidenceRef } from './repair-candidates';
 import type { CurrentDisposition, CurrentDispositionProblem } from './check-disposition';
 import { extractUtItBlocks } from './ut-it-blocks';
+import { COVERAGE_EVIDENCE_ARTIFACT, coverageEvidenceInventoryPath } from './coverage-evidence';
+
+export const COVERAGE_EVIDENCE_PRODUCER = `contract:ut.produces(${COVERAGE_EVIDENCE_ARTIFACT})`;
 import * as ts from 'typescript';
 
 /** The profile's existing UT ownership also determines when planned files are due. */
@@ -116,7 +119,10 @@ export interface ResolvePhaseWriteBoundaryOptions {
 export function workUnitWriteDomains(domains: readonly PhaseWriteDomain[], scope?: ExecutionScope): PhaseWriteDomain[] {
   const sourceOwners = new Set(scope?.obligations.filter(obligation => obligation.applicability === 'required'
     && (obligation.kind === 'implementation' || obligation.kind === 'unit-evidence')).map(obligation => obligation.owner_phase) ?? []);
-  return domains.filter(domain => domain.kind !== 'source' || sourceOwners.has(domain.owner));
+  const ownsCoverageEvidence = scope?.obligations.some(obligation => obligation.applicability === 'required'
+    && obligation.kind === 'unit-evidence' && obligation.owner_phase === 'ut');
+  return domains.filter(domain => (domain.kind !== 'source' || sourceOwners.has(domain.owner))
+    && (domain.source !== COVERAGE_EVIDENCE_PRODUCER || ownsCoverageEvidence));
 }
 
 /** Existing completion writer locations; only the current run original is inspected. */
@@ -267,16 +273,18 @@ export function readRepairResponsibilityContracts(
           diagnostics.push(`artifact ${output.artifact} produced by ${phase} is absent from inventory`);
           continue;
         }
-        for (const registeredPath of registered.paths) {
-          for (const candidate of artifactCandidatePaths(options.projectRoot, options.feature, registeredPath)) {
-            addDomain(domains, seen, options.projectRoot, {
-              owner: phase,
-              kind: 'artifact',
-              match: 'exact',
-              path: candidate,
-              source: `contract:${phase}.produces(${output.artifact})`,
-            });
-          }
+        const mapping = output.artifact === COVERAGE_EVIDENCE_ARTIFACT;
+        const coveragePath = mapping ? coverageEvidenceInventoryPath(registered.paths) : undefined;
+        const paths = mapping ? (coveragePath ? artifactReadCandidatePaths(options.projectRoot, options.feature, coveragePath) : [])
+          : registered.paths.flatMap(registeredPath => artifactCandidatePaths(options.projectRoot, options.feature, registeredPath));
+        for (const candidate of paths) {
+          addDomain(domains, seen, options.projectRoot, {
+            owner: phase,
+            kind: 'artifact',
+            match: 'exact',
+            path: candidate,
+            source: `contract:${phase}.produces(${output.artifact})`,
+          });
         }
       }
     }

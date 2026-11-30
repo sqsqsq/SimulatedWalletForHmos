@@ -39,19 +39,19 @@ export function designDeliveryNextStep(input: {
     if (!isInitialDesignManifest(manifest) && (creation.state === 'complete' || creation.state === 'legacy')) return null;
   }
   if (continuation?.kind === 'hold') return null; // Existing recovery owns this decision.
-  if (intake?.control.exempt || !managed && intake?.policy.selected === 'trivial') return {
+  if (intake?.control.exempt || !managed && intake?.policy.blueprint === 'none') return {
     type: 'direct_change' as const, feature,
     reason: intake.control.exempt ? '真实user已明确豁免本请求，不创建Maison设计/CU/run。' : '同源规则判定为特别简单：直接修改，不创建蓝图、CU或Feature身份。',
     materials: { requirement: intake.user.text, session_ref: intake.session_ref },
-    next: intake.control.exempt ? '沿用户本请求范围继续；不扩大真实授权和硬预算。' : '同一作者继续本请求；修改后调用现有compile，按适用义务调用自动review/UT/testing request。',
+    next: intake.control.exempt ? '沿用户本请求范围继续；不扩大真实授权和硬预算。' : '同一作者继续本请求。先核实不可逆存量变换与真实授权，再执行相应动作；修改后调用现有compile，执行实际影响适用的review、UT、testing及架构检查。',
     steps: intake.control.exempt ? [] : [{ command: `npm run compile -- --project-root ${JSON.stringify(projectRoot)} --session-ref ${JSON.stringify(intake.session_ref)} --json` }],
   };
 
-  if (!managed && intake?.policy.selected === 'small') return {
+  if (!managed && intake?.policy.blueprint === 'compact') return {
     type: 'compact_design_required' as const, feature,
     reason: '同源判定为小型；在同一蓝图完成本请求设计，不创建 CU 或初始设计 Goal。',
     materials: { requirement: intake.user.text, session_ref: intake.session_ref, requirement_source_files: input.requirementSourceFiles ?? [] },
-    next: '沿同一 checker 准备原请求的设计地址与来源；在该地址写目标、验收 ID、已知文件和必要局部选择，续用同一请求的草稿和 checker 校验，后续 review/UT 复用返回的原 request_file。',
+    next: '沿同一 checker 准备原请求的设计地址与来源，在该地址写目标、验收 ID、已知文件和必要局部选择。涉及路由或持久化时，写明实际跳转或重启读回的步骤与预期，并执行适用验证。新事实需要完整设计时，保留原 request、蓝图地址与有效材料，原位补全。',
     steps: [{ skill: 'component-design', command: `npm run check:component-blueprint -- --project-root ${JSON.stringify(projectRoot)} --blueprint <actual-blueprint-id> --session-ref ${JSON.stringify(intake.session_ref)} --prepare-source --json` }],
   };
 
@@ -68,13 +68,14 @@ export function designDeliveryNextStep(input: {
     ? ['--requirement-file', input.requirementSourceFiles[0]]
     : ['--requirement', input.requirement ?? ''];
   const unknown = !managed && intake?.policy.selected === 'unknown'
-    ? '档位未知，按完整设计推进；如属小改，可先核对当前相关来源，把七项按下列例句发在正常可见助手文本，再调用同一入口；勿等最后总结。值和路径须按本请求实际调研替换：“Q1=否，Q2=否，Q3=否，依赖结果=否，跨部件=否，预期明确=是，做法唯一=否。依据：<当前可读需求相对路径>、<当前可读源码相对路径>。”无需等待用户或自动重调。'
+    ? '档位未知，按完整设计推进。待核事实：' + intake.policy.unknown.map(key => intake.facts[key].reason).join('；')
+      + '。启动前可按 framework/docs/operations/project-entry.md 补实际可读依据，发在正常可见助手文本后调用同一入口。无需为档位等待用户或增加判档轮次。'
     : '';
   const transport = intake?.control.transport?.mode ?? 'attended';
   const launch = `npx ts-node scripts/goal-mode-entry.ts --project-root ${JSON.stringify(projectRoot)} --prepare-run --run-mode attended --feature ${JSON.stringify(feature)} --adapter <active-adapter> <requirement-arguments>${intake ? ' --session-ref <session-ref>' : ''}`;
   return {
     type: 'design_preparation_required' as const, feature,
-    reason: unknown + '原始完整交付应先进入同一Goal runtime受管设计；施工仍等待真实蓝图、独立质询与CU准入，候选文件不能代替初始设计。',
+    reason: unknown + '原始完整交付进入同一 Goal runtime 的完整设计，CU 边界待定。设计准入后按真实交付、消费与分批验收边界提出候选，经原接收器接受再施工。',
     materials: { requirement: input.requirement, requirement_source_files: input.requirementSourceFiles ?? [], features_dir: relFeaturesDir(projectRoot),
       ...(intake ? { session_ref: intake.session_ref } : {}) },
     next: transport === 'unattended' ? '按原始用户选择接入无人值守；启动后在本对话执行回执的 wait_command，直到正式终点或真实等待条件。'

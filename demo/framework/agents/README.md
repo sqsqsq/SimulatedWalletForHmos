@@ -63,7 +63,7 @@ framework/agents/
 
 Codex、Claude 与 DeepSeek Harness 声明原生 resume、阶段隔离和双向 handoff。八种 adapter 的可命令会话都走同一 `next/report` 请求与结果。用户界面只显示“有人在场 / 无人值守”。
 
-八个 adapter 先消费统一前门的同源外框和用户覆盖：特别简单走直接能力，小型经同协议短蓝图和原 request 完成适用工作，无 CU/独立设计质询/独立评审文件；中型/复杂及已有 CU 的共同入口适用于原始请求初始设计：同一 runtime 派作者、真实独立质询、检查与 CU 准入，再沿 P2 接正常 CU；不先要求主会话完成设计，不强依赖原生 Goal、`in_session_reconcile` 或模型 CLI 原生 resume。原生隔离/续接不可用须重建专用作者上下文并披露，不授权主会话施工；独立质询/verifier仍必需真实独立。后台仍以实际 headless/生存能力与原握手为准，缺能力不得声称已运行；本说明不扩大 adapter YAML 已声明能力。需求/可信授权/显式用户截止从原请求继承，activity如实累计，模板不自选 CU/phase 或把调用退出当任务完成。全部适用CU完成不代签原部件终点；同一root持续必要工作，消费原writer正式closure及真实装配/独核证据。
+八个 adapter 先消费统一前门的起步深度和用户覆盖：特别简单走直接能力，小型经同协议短蓝图和原 request 完成适用工作，无 CU/独立设计质询/独立评审文件；起步需完整设计的原始交付共用既有入口，设计准入后按实际交付边界提候选：同一 runtime 派作者、真实独立质询、检查与 CU 准入，再沿 P2 接正常 CU；不先要求主会话完成设计，不强依赖原生 Goal、`in_session_reconcile` 或模型 CLI 原生 resume。原生隔离/续接不可用须重建专用作者上下文并披露，不授权主会话施工；独立质询/verifier仍必需真实独立。后台仍以实际 headless/生存能力与原握手为准，缺能力不得声称已运行；本说明不扩大 adapter YAML 已声明能力。需求/可信授权/显式用户截止从原请求继承，activity如实累计，模板不自选 CU/phase 或把调用退出当任务完成。全部适用CU完成不代签原部件终点；同一root持续必要工作，消费原writer正式closure及真实装配/独核证据。
 
 schema、组合约束与 fallback 以 [`adapter-schema.yaml`](./adapter-schema.yaml) 和 [`goal-adapter-capability.ts`](../harness/scripts/utils/goal-adapter-capability.ts) 为准。
 

@@ -2,11 +2,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { isCapabilitySkipped } from '../../capability-registry';
-import { loadFrameworkConfig, relFeatureFile, resolveFeatureArtifact } from '../../config';
+import { loadFrameworkConfig, resolveFeatureArtifact } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
 import { inferRepoLayout } from '../../repo-layout';
 import { getLastProfileHarnessLoadError, tryLoadProfileHarnessModule, tryLoadUtHostImpl } from '../../profile-host-loader';
 import { isUnitUtLayer } from './acceptance-layering';
+import { coverageEvidenceRel } from './coverage-evidence';
 import { extractUtItBlocks } from './ut-it-blocks';
 import { hasExactUtScopeTag } from './ut-tag-match';
 import { isInsideProjectRoot, validateProjectRelativePath } from './project-relative-path';
@@ -110,7 +111,7 @@ export function readTaggedAcceptanceStrength(input: AcceptanceReviewInput) {
       phaseRule: loader.loadPhaseRule('ut'),
       featureSpec: { feature, acceptance: scoped.value, contracts } };
     source = 'ut';
-    sourceFiles = [relFeatureFile(projectRoot, feature, 'ut/reports/coverage-evidence.json')];
+    sourceFiles = [coverageEvidenceRel(projectRoot, feature, frameworkRoot)];
     const { allUtFiles, targetResolution } = ut.loadUtCoverageTargets(ctx, host, runId, input.readGoalBaseline);
     if (targetResolution.mode !== 'cover_feature_change') return [];
     const coverage = ut.inspectCoverageEvidence(ctx);

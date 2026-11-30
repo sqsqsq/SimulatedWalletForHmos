@@ -17,6 +17,12 @@ function findView(blueprint: BlueprintRecord, viewId: string): BlueprintRecord |
   return findById(viewsOf(blueprint), viewId, 'view_id');
 }
 
+export function blueprintAcceptanceAddress(owner: string, section: string, id: unknown): string {
+  return `acceptance:${owner}/${section}:${id}`;
+}
+
+export function blueprintReviewAnchor(address: string): string { return `design-${Buffer.from(address).toString('hex')}`; }
+
 function assertOptionalView(blueprint: BlueprintRecord, viewId: string | undefined, kind: string): void {
   if (viewId && !findView(blueprint, viewId)) {
     throw new ComponentBlueprintResolutionError(

@@ -365,11 +365,23 @@ function main(): void {
       }
 
     }
-    const existingBinding = prepared && fs.existsSync(prepared.requestFile) ? asRecord(asRecord(JSON.parse(fs.readFileSync(prepared.requestFile, 'utf8')))?.blueprint) : undefined;
-    if (readonlyDesign && existingBinding?.ref && !prepared?.originGap) resolveCliRefTarget(root, args.blueprint, existingBinding.ref, context);
+    const existingRequest = prepared && fs.existsSync(prepared.requestFile) ? asRecord(JSON.parse(fs.readFileSync(prepared.requestFile, 'utf8'))) : undefined;
+    const existingBinding = asRecord(existingRequest?.blueprint);
     const result = checkCanonicalComponentBlueprint(root, args.blueprint, context);
     if (prepared?.originGap) result.issues.push({ id: 'component_blueprint_schema_invalid', severity: 'BLOCKER', path: '$.provenance', message: prepared.originGap });
     const small = isSmallBlueprintRequest(context);
+    if (readonlyDesign && existingBinding?.ref && !prepared?.originGap) {
+      const prior = validateComponentBlueprintRefShape(existingBinding.ref);
+      const priorDepth = asRecord(asRecord(existingRequest?.intake_context)?.policy)?.blueprint;
+      const requestSources = context.requestSourceItems ?? [];
+      const currentSources = currentScopeItems(result.blueprint);
+      const fullRevision = priorDepth === 'compact' && context.requestIntake?.policy.blueprint === 'full'
+        && prior.blueprint_id === args.blueprint && prior.component_id === result.blueprint.component_id
+        && Number(result.blueprint.revision) > prior.revision
+        && requestSources.length > 0 && requestSources.every(item => currentSources.some(current =>
+          current.item_id === item.item_id && current.source_ref === item.source_ref && current.source_sha256 === item.source_sha256));
+      if (!fullRevision) resolveCliRefTarget(root, args.blueprint, prior, context);
+    }
     let resolvedTarget: unknown;
     if (args.ref) {
       resolvedTarget = resolveCliRefTarget(root, args.blueprint, JSON.parse(args.ref), context);
@@ -380,7 +392,7 @@ function main(): void {
     if (small && !failed && prepared && !readonlyDesign && !prepared.originGap) {
       assertBlueprintSourceOwner(root, args.blueprint, result.canonicalPath, result.blueprint, context, prepared.requestFile);
     }
-    let blueprintBinding = existingBinding;
+    let blueprintBinding = small ? existingBinding : undefined;
     if (small && !failed && prepared && !readonlyDesign && !prepared.originGap) {
       const requestFile = path.relative(root, prepared.requestFile).replace(/\\/g, '/');
       try {

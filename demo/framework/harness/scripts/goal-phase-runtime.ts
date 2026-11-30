@@ -10,6 +10,7 @@ import { isDesignQuestioningWriteRecovery, pendingPublishedDesignRepair } from '
 import { resolveValidationOnlyEligibility } from './utils/goal-runner-phase';
 import { sessionExecutionDeadlineMs, sessionExecutionTransportInstructionSuffix, issueSessionExecution, writePhaseExecutionRequestMaterial, resignSessionExecution, readSessionExecution, inspectSessionExecutionBeforeRuntime, undeliveredSessionInvocation, executionRequestForInvoke, readExecutionRequestOriginal, sessionExecutionForInvoke, sessionToolEventsLogPath, readHandoffMaterial, acceptedSessionReport, handbackInvocationCompleted, acceptSessionExecution, uncommittedSessionReport, sessionValidationOnlyEligibility, readPhaseBinding, type IssuedSessionExecution, type SessionExecutionReport } from './utils/session-execution-handoff';
 import { AttendedGoalPhaseExecutor, observeWorkUnitProviderSession, authorUnit, workUnitFeedbackDelivered, type WorkUnitInput } from './utils/goal-phase-executor';
+import { changeUnitQuestioningPlanHandoff } from './utils/design-questioning-construction';
 import { archiveIndependentQuestioningOutput, independentQuestioningBlockers } from './utils/blueprint-questioning';
 import { validateComponentBlueprint } from './utils/component-blueprint-validator';
 import {
@@ -3078,6 +3079,7 @@ export function buildPhasePrompt(
     '',
     `Read and follow the phase skill: ${path.relative(frameworkRoot, skillAbs).replace(/\\/g, '/')}`,
     `Skill absolute path: ${skillAbs}`,
+    ...(phase === 'plan' ? changeUnitQuestioningPlanHandoff(projectRoot, manifest.feature) : []),
     // plan a7c3e9d2：作者动笔前的实例扩展输入（d8f4b7e2 自陈的"通用注入"由此落地）；读取指令放这里，formatter 只负责索引与绑定块。
     ...(extensionInputs
       ? ['', "Before writing this phase's artifacts, read the knowledge inputs below that apply to this phase.", '', extensionInputs]
@@ -4670,7 +4672,7 @@ export class GoalPhaseRuntime {
       const questioningObservation = () => {
         try {
           const loaded = loadCanonicalBlueprint(projectRoot, manifest.feature);
-          return { ...readInitialDesignQuestioning(projectRoot, manifest, loaded.canonicalPath, loaded.blueprint), blueprintSha: loaded.artifactSha256 };
+          return { ...readInitialDesignQuestioning(projectRoot, manifest, loaded.canonicalPath, loaded.blueprint, undefined, frameworkRoot), blueprintSha: loaded.artifactSha256 };
         } catch { return undefined; }
       };
       emit({ type: 'run_start', session_started_at: new Date(sessionStart).toISOString(), manifest_identity_fields: computeManifestIdentityFields(manifest), phase_chain: [] });
@@ -8250,6 +8252,7 @@ Goal runner — original request design and construction runtime
       manifest.requirement ?? '',
       `原请求来源：${(manifest.requirement_source_files ?? []).join(', ') || '当前冻结的原始请求'}`,
       `当前适用检查族：${work.input.chain.join(', ')}。这些是工具/方法，不是轮流启动作者的阶段。`,
+      ...(work.input.chain.includes('plan') ? changeUnitQuestioningPlanHandoff(projectRoot, manifest.feature) : []),
       `阅读当前 ${relFeatureFile(projectRoot, manifest.feature, '')} 的权威输入、验收与契约，以及适用的 framework/skills/feature 方法。`,
       '你是本单元持续的专用作者。依真实授权完成设计细化、实现和测试源码，并按需调用框架检查；收到全部反馈后继续原上下文。',
       ...(authorChecks.length ? [

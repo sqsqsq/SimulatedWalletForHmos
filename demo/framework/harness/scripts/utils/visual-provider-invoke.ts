@@ -47,7 +47,8 @@ import {
   type VisualProviderStdoutEnvelope,
 } from './adapter-catalog';
 import { extractClaudeFinalResultText } from './claude-envelope';
-import { extractCodexAgentMessageText, extractProviderFinalText } from './codex-terminal-events';
+import { extractCodexAgentMessageText, extractDshFinalText, extractOpenCodeFinalText } from './codex-terminal-events';
+export { extractOpenCodeFinalText } from './codex-terminal-events';
 import { hasImageReadParser, parseImageReadEventsFor } from './critic-receipt-producer';
 import { resolveHeadlessBinary, shouldUseCrossSpawn } from './headless-binary-resolve';
 import type { AgentInvokeUsage } from './usage-capture';
@@ -69,13 +70,17 @@ export const VISUAL_PROVIDER_DEFAULT_TIMEOUT_MS = 5 * 60_000;
 
 export type VisualProviderPurpose = 'spec_observation' | 'review';
 
-/** 与 visual-diff 侧的 hash 口径一致（sha256 前 16 hex），避免两套截断规则。 */
-export function hashImageFile(absPath: string): string | null {
+function imageContentDigest(absPath: string): string | null {
   try {
-    return createHash('sha256').update(fs.readFileSync(absPath)).digest('hex').slice(0, 16);
+    return createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
   } catch {
     return null;
   }
+}
+
+/** 与 visual-diff 侧的 hash 口径一致（sha256 前 16 hex）。 */
+export function hashImageFile(absPath: string): string | null {
+  return imageContentDigest(absPath)?.slice(0, 16) ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -253,77 +258,6 @@ export function extractJsonFinalResultText(raw: string): string | null {
 }
 
 /**
- * `events_json` 方言（OpenCode `run --format json`）——形状以宿主锁定版 1.18.14 真实
- * 样本钉死（plan ab072691 tasks 7.7 回填）：NDJSON，每行 `{type, timestamp, sessionID, part}`，
- * 正文在 `type==='text'` 行的 `part.text`，终止锚点是 `type==='step_finish'`。
- *
- * 确定性锚点（缺一即 null，不做「尽力凑一段正文」）：
- *  · 出现任何 `type==='error'` 行 → null（API 401/403 等在这里被挡住）；
- *  · 终态必须**绑定最后一段正文**——`step_finish` 只封它自己那条 message 的稿；
- *  · `part.reason` 必须是 `stop`；`tool-calls` 等中间终态不封稿（后面还有内容要来）；
- *  · finish 之后又出现 `step_start` / 新 `text` ⇒ 此前的封稿**失效**（流还没走完）。
- *
- * 为什么不能用「全流见过任意 finish」这种全局判据（评审意见 1 P0，本轮修复）：
- *   text(m1) / step_finish(m1) / text(m2)   ← m2 还在流，尚未 finish
- * 全局判据会把**未完成的 m2** 当终稿返回。方向上这是 fail-closed 的**危险侧**——
- * 把没写完的半截答案当完整评审采信，比整轮判 invalid 严重得多。
- */
-export function extractOpenCodeFinalText(raw: string): string | null {
-  /** 当前正在累积的 message 及其正文分片；`finalized` 只在终态绑定成功时才落。 */
-  let currentId: string | null = null;
-  let currentTexts: string[] = [];
-  let finalized: string | null = null;
-
-  const messageIdOf = (part: Record<string, unknown> | null): string | null =>
-    part && typeof part.messageID === 'string' && part.messageID.trim() ? part.messageID : null;
-
-  for (const line of raw.split(/\r?\n/)) {
-    const s = line.trim();
-    if (!s.startsWith('{')) continue;
-    let doc: Record<string, unknown>;
-    try {
-      doc = JSON.parse(s) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    if (doc.type === 'error') return null;
-    const part = doc.part && typeof doc.part === 'object' && !Array.isArray(doc.part)
-      ? (doc.part as Record<string, unknown>)
-      : null;
-
-    if (doc.type === 'step_start') {
-      // 新步骤开始 ⇒ 之前封的稿不再是终稿（后面还有内容）
-      finalized = null;
-      continue;
-    }
-
-    if (doc.type === 'text' && part && typeof part.text === 'string' && part.text.length > 0) {
-      const id = messageIdOf(part);
-      if (id !== currentId) {
-        currentId = id;
-        currentTexts = [];
-      }
-      currentTexts.push(part.text);
-      // 又来新正文 ⇒ 此前封稿失效（旧 finish 不能替新 message 背书）
-      finalized = null;
-      continue;
-    }
-
-    if (doc.type === 'step_finish' && part) {
-      if (part.reason !== 'stop') continue;            // tool-calls 等中间终态不封稿
-      if (currentTexts.length === 0) continue;         // 没有正文可封
-      const id = messageIdOf(part);
-      // 真实事件两侧都带 messageID 时必须同源；缺失时退回「紧邻顺序」绑定
-      if (id !== null && currentId !== null && id !== currentId) continue;
-      finalized = currentTexts.join('\n');
-    }
-  }
-
-  const body = finalized === null ? null : finalized.trim();
-  return body !== null && body.length > 0 ? body : null;
-}
-
-/**
  * 按声明的信封方言投影正文。
  *
  * `turn_jsonl` 的额外契约（e6 分层复用）：只有 **completion 观测成立且无 terminal
@@ -358,7 +292,7 @@ export function projectVisualProviderBody(
       return body === null ? { body: null, reason: '无确定性 final result（无 step_finish 终态或无终稿文本）' } : { body };
     }
     case 'final_jsonl': {
-      const body = extractProviderFinalText(result.stdout, 'deepseek-harness');
+      const body = extractDshFinalText(result.stdout);
       return body === null ? { body: null, reason: '无完整的最后 final 正文' } : { body };
     }
     default: {
@@ -410,6 +344,8 @@ export interface VisualProviderInvocation {
   body: string | null;
   duration_ms: number;
   image_hashes: string[];
+  /** DSH 缺少成功验读证据的本次请求路径（绝对路径）。 */
+  missing_image_paths?: string[];
   /** invoke 前后工作区是否变脏（变脏即丢弃本轮结果，**不自动 revert**、不 halt） */
   workspace_dirtied: boolean;
   /** 只消费 AgentInvokeResult.usage——本模块不另算用量 */
@@ -451,24 +387,35 @@ function resolveInputProvenance(
   }
 }
 
-/** DSH may exit 0 after a failed image tool; only paired successful reads cover an input. */
-function dshReadImages(raw: string, projectRoot: string, imagePaths: string[]): boolean {
+/** DSH may exit 0 after a failed image tool; only paired successful reads of requested inputs count. */
+function missingDshImageReads(
+  raw: string, projectRoot: string, imageDigests: ReadonlyMap<string, string | null>,
+): string[] {
   const canonical = (file: string): string => {
     const absolute = path.resolve(projectRoot, file);
     return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
   };
-  const calls = new Map<string, string>(), read = new Set<string>();
+  const requested = new Map([...imageDigests].map(([file, digest]) => [canonical(file), digest]));
+  const calls = new Map<string, string>();
+  const readDigests = new Set<string>();
   for (const line of raw.split(/\r?\n/)) {
     let event: Record<string, any>;
     try { event = JSON.parse(line); } catch { continue; }
-    if (!event || typeof event.callId !== 'string') continue;
-    if (event.type === 'tool_call' && event.tool === 'read_image' && typeof event.input?.file_path === 'string') {
-      calls.set(event.callId, canonical(event.input.file_path));
-    } else if (event.type === 'tool_result' && event.status === 'completed' && !event.error) {
-      const image = calls.get(event.callId); if (image) read.add(image);
+    if (!event || typeof event.callId !== 'string' || !event.callId) continue;
+    if (event.type === 'tool_call') {
+      const file = event.input?.file_path;
+      const digest = event.tool === 'read_image' && typeof file === 'string' ? requested.get(canonical(file)) : null;
+      if (digest) calls.set(event.callId, digest);
+      else calls.delete(event.callId);
+    } else if (event.type === 'tool_result') {
+      const digest = calls.get(event.callId);
+      calls.delete(event.callId);
+      if (digest && event.status === 'completed' && !event.error) readDigests.add(digest);
     }
   }
-  return imagePaths.every(file => read.has(canonical(file)));
+  return [...imageDigests]
+    .filter(([, digest]) => digest === null || !readDigests.has(digest))
+    .map(([file]) => file);
 }
 
 /**
@@ -486,12 +433,13 @@ export async function invokeVisualProvider(
 ): Promise<VisualProviderInvocation> {
   const started = Date.now();
   const imageInputs = input.imagePaths.map(p => path.resolve(input.projectRoot, p));
-  const imageHashes = imageInputs.map(hashImageFile);
+  const imageDigests = new Map([...new Set(imageInputs)].map(file => [file, imageContentDigest(file)]));
+  const imageHashes = imageInputs.map(file => imageDigests.get(file)?.slice(0, 16));
   const base = {
     invoke_id: input.invokeId,
     provider: input.provider,
     purpose: input.purpose,
-    image_hashes: imageHashes.filter((hash): hash is string => hash !== null),
+    image_hashes: imageHashes.filter((hash): hash is string => hash !== undefined),
     workspace_dirtied: false,
     // 默认 unverified：没有证据就是没有证据。有解析器且事件确实覆盖本轮图片时才升 verified。
     input_provenance: 'unverified' as const,
@@ -584,12 +532,18 @@ export async function invokeVisualProvider(
   if (projected.body === null || projected.body.trim().length === 0) {
     return fail('invalid', projected.reason ?? 'provider 正文为空', common);
   }
-  if (dsh && !dshReadImages(raw, input.projectRoot, input.imagePaths)) {
-    return fail('invalid', 'DSH 本次输入图片缺少配对的成功 read_image 证据', common);
+  for (const [file, digest] of imageDigests) {
+    if (digest === null || imageContentDigest(file) !== digest) {
+      return fail('invalid', `当前视觉结论的指定图片不可读或在调用期间已变化：${path.relative(input.projectRoot, file)}`, common);
+    }
   }
-  const changedInput = imageInputs.find((file, index) => imageHashes[index] === null || hashImageFile(file) !== imageHashes[index]);
-  if (changedInput) {
-    return fail('invalid', `当前视觉结论的指定图片不可读或在调用期间已变化：${path.relative(input.projectRoot, changedInput)}`, common);
+  if (dsh) {
+    const missing = missingDshImageReads(raw, input.projectRoot, imageDigests);
+    if (missing.length > 0) {
+      const paths = missing.map(file => path.relative(input.projectRoot, file).replace(/\\/g, '/'));
+      return fail('invalid', `DSH 本次输入图片缺少配对的成功 read_image 证据：${paths.join(', ')}`,
+        { ...common, missing_image_paths: missing });
+    }
   }
 
   return {

@@ -156,19 +156,22 @@ export function validateCoverageEvidenceContent(
     return { ok: false, errors, warnings };
   }
 
-  if (!doc?.schema_version) {
+  if (typeof doc?.schema_version !== 'string' || !doc.schema_version.trim()) {
     errors.push(err('schema_version', `${label} 缺少 schema_version`));
   }
-  if (!doc?.feature?.trim()) {
+  if (typeof doc?.feature !== 'string' || !doc.feature.trim()) {
     errors.push(err('feature', `${label} 缺少 feature`));
   }
   if (doc?.primary_evidence_source && !EVIDENCE_SOURCES.has(doc.primary_evidence_source)) {
     errors.push(err('primary_evidence_source', `未知 evidence_source: ${doc.primary_evidence_source}`));
   }
-  for (const m of doc?.mappings ?? []) {
-    if (!m.scope_id?.trim()) errors.push(err('mappings.scope_id', '存在空的 scope_id'));
-    if (!EVIDENCE_SOURCES.has(m.evidence_source)) {
-      errors.push(err('mappings.evidence_source', `未知 evidence_source: ${m.evidence_source}`));
+  if (doc?.mappings !== undefined && !Array.isArray(doc.mappings)) {
+    errors.push(err('mappings', 'mappings 须为数组'));
+  }
+  for (const m of Array.isArray(doc?.mappings) ? doc.mappings : []) {
+    if (typeof m?.scope_id !== 'string' || !m.scope_id.trim()) errors.push(err('mappings.scope_id', '存在空的 scope_id'));
+    if (!EVIDENCE_SOURCES.has(m?.evidence_source)) {
+      errors.push(err('mappings.evidence_source', `未知 evidence_source: ${m?.evidence_source}`));
     }
   }
 

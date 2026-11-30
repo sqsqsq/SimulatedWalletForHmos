@@ -397,8 +397,8 @@ export function writeBlindReviewPending(
     schema_version: '1.0',
     feature,
     note:
-      '盲档（无视觉能力）下自动登记的原图 OCR 未覆盖文本清单——agent 无法辨认其中哪些是' +
-      '噪声（如 logo 被 OCR 误识别的乱码前缀）哪些是需要建模的真文案；required 项保持' +
+      '本轮按盲档执行时自动登记的原图 OCR 未覆盖文本清单。其中的 OCR 噪声' +
+      '（如 logo 被误识别的乱码前缀）与需要建模的真实文案待核对。required 项保持' +
       'UNVERIFIED/capability defer，optional 项仅作 advisory，待有能力的 provider 用当前机器证据重评。',
     entries,
   };
@@ -592,7 +592,7 @@ export function checkCaptureExternalAudit(ctx: CheckContext, specMarkdown: strin
         status: 'WARN',
         details: [
           `【P0-D 盲档降级】原图 OCR 文本 ${uncovered.length}/${totalLines} 行未被 spec 捕获（真分母覆盖率 ${coveragePct}%）——` +
-            `当前 adapter 无视觉能力（adapterImageInput=none），无法逐条辨认噪声/真文本，已自动登记待复核清单：`,
+            `当前按盲档执行（${ctx.adapterImageInputSource ?? '视觉能力来源未记录'}），无法逐条辨认噪声/真文本，已自动登记待复核清单：`,
           `  ${pendingRel}`,
           boundaryNote,
         ].join('\n'),

@@ -45,7 +45,7 @@ export interface ComponentBlueprintValidationContext {
 }
 
 export function isSmallBlueprintRequest(context: ComponentBlueprintValidationContext): boolean {
-  return context.requestIntake?.policy.selected === 'small';
+  return context.requestIntake?.policy.blueprint === 'compact';
 }
 
 

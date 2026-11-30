@@ -360,8 +360,13 @@ export function phaseContractIndex(contracts: readonly SkillContract[]): Map<str
   return index;
 }
 
-export function loadArtifactInventory(frameworkRoot: string): ArtifactInventory {
-  const inventoryPath = path.join(frameworkRoot, 'specs', 'artifact-schemas', 'inventory.yaml');
+function artifactSchemaDirectory(frameworkRoot: string): string {
+  return path.join(frameworkRoot, 'specs', 'artifact-schemas');
+}
+
+/** Read the registered paths without opening the schemas for every artifact. */
+export function readArtifactInventory(frameworkRoot: string): ArtifactInventory {
+  const inventoryPath = path.join(artifactSchemaDirectory(frameworkRoot), 'inventory.yaml');
   const raw = parseYamlCached(inventoryPath, fs.readFileSync(inventoryPath, 'utf8'));
   assertRecord(raw, inventoryPath);
   if (raw.schema_version !== '1.0' || !Array.isArray(raw.artifacts)) {
@@ -374,18 +379,25 @@ export function loadArtifactInventory(frameworkRoot: string): ArtifactInventory 
     if (!Array.isArray(entry.paths) || entry.paths.some((value) => typeof value !== 'string')) {
       throw new Error(`[skill-contract] inventory.artifacts[${index}].paths 非法`);
     }
-    const schemaPath = path.join(path.dirname(inventoryPath), entry.schema);
+    return { id: entry.id, schema: entry.schema, paths: [...entry.paths] } as ArtifactInventoryEntry;
+  });
+  const ids = artifacts.map((entry) => entry.id);
+  if (new Set(ids).size !== ids.length) throw new Error('[skill-contract] artifact inventory id 重复');
+  return { schema_version: '1.0', artifacts };
+}
+
+export function loadArtifactInventory(frameworkRoot: string): ArtifactInventory {
+  const inventory = readArtifactInventory(frameworkRoot);
+  for (const entry of inventory.artifacts) {
+    const schemaPath = path.join(artifactSchemaDirectory(frameworkRoot), entry.schema);
     if (!fs.existsSync(schemaPath)) throw new Error(`[skill-contract] artifact schema 不存在：${schemaPath}`);
     const schemaRaw = parseYamlCached(schemaPath, fs.readFileSync(schemaPath, 'utf8'));
     assertRecord(schemaRaw, schemaPath);
     if (schemaRaw['x-artifact-id'] !== entry.id) {
       throw new Error(`[skill-contract] ${entry.schema} x-artifact-id 与 inventory 不一致`);
     }
-    return { id: entry.id, schema: entry.schema, paths: [...entry.paths] } as ArtifactInventoryEntry;
-  });
-  const ids = artifacts.map((entry) => entry.id);
-  if (new Set(ids).size !== ids.length) throw new Error('[skill-contract] artifact inventory id 重复');
-  return { schema_version: '1.0', artifacts };
+  }
+  return inventory;
 }
 
 export function contractFingerprint(contract: SkillContract): string {

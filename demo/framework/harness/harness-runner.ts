@@ -199,7 +199,6 @@ import {
   readGoalGateDeadlineMs,
   MAISON_GOAL_RUNNER_ENV,
   applyGoalVisualProviderEnv,
-  MAISON_GOAL_MODEL_PIN_ENV,
   mergeAndWritePhaseState,
   syncPhaseStateOnReceiptPassStrict,
   tryValidateReceipt,
@@ -253,25 +252,15 @@ import {
 import * as YAML from 'yaml';
 import { checkExtensionBindingProduces, checkExtensionManifest, issueWithExtensionVerifierMaterial, phaseExtensionMaterialFiles, preparePhaseExtensionInputs } from './scripts/utils/extension-runtime';
 import { detectRepoLayout, frameworkAbs, frameworkRelPath, frameworkLogicalRelPath, inferRepoLayout, type RepoLayout } from './repo-layout';
-import { probeAdapterImageInput, collectAuthoritativeImagePaths, resolveContextAdapterImageInput } from './scripts/utils/multimodal-probe';
+import {
+  collectAuthoritativeImagePaths,
+  describeVisionCapabilitySource,
+  probeAdapterImageInput,
+  resolveCanaryExecutionIdentity,
+  resolveContextAdapterImageInput,
+  type CanaryExecutionIdentity,
+} from './scripts/utils/multimodal-probe';
 import { resolveEffectiveVisionContext } from './scripts/utils/effective-vision-context';
-
-/** capability-snapshot 缺失时的当前执行能力回落；产物文件不参与判定。 */
-function resolveCurrentVisualForHarness(projectRoot: string, feature: string): boolean {
-  try {
-    const goalRunId = process.env.MAISON_GOAL_RUN_ID?.trim();
-    const modelPin = process.env[MAISON_GOAL_MODEL_PIN_ENV]?.trim();
-    const vctx = resolveEffectiveVisionContext({
-      projectRoot,
-      feature,
-      ...(goalRunId ? { runId: goalRunId } : {}),
-      ...(modelPin ? { modelPin } : {}),
-    });
-    return vctx.vision_capability.verdict === 'tool_read' || vctx.vision_capability.verdict === 'native';
-  } catch {
-    return false;
-  }
-}
 
 export type HarnessFidelityContextFields = Pick<
   CheckContext,
@@ -285,6 +274,8 @@ export type HarnessFidelityContextFields = Pick<
   | 'fidelityDeferrals'
   | 'adapterMultimodal'
   | 'adapterImageInput'
+  | 'adapterImageInputSource'
+  | 'fidelityClampVisionSource'
 >;
 
 /**
@@ -299,18 +290,33 @@ export function resolveHarnessFidelityContextFields(input: {
   adapter: string;
   profileDir: string;
   phaseIsGlobal: boolean;
+  execution?: CanaryExecutionIdentity;
 }): HarnessFidelityContextFields {
-  const mmProbe = resolveContextAdapterImageInput(
-    input.projectRoot,
-    input.frameworkRoot,
-    input.adapter,
-  );
+  const execution = resolveCanaryExecutionIdentity(input.execution);
   const intentSsot = input.phaseIsGlobal
     ? null
     : loadFidelityIntentSsot(input.projectRoot, input.feature);
   const capSnap = input.phaseIsGlobal
     ? null
     : loadCapabilitySnapshot(input.projectRoot, input.feature);
+  // 冻结的盲档限制当前图片输入，冻结的视觉档仍取实际执行能力。
+  const mmProbe = capSnap?.vision.verdict === false ? null : resolveContextAdapterImageInput(
+    input.projectRoot, input.frameworkRoot, input.adapter, execution,
+  );
+  // 沿用无快照时的双重判定；只有实时两条链发生分歧时，钳制来源才与图片输入来源不同。
+  const currentAxis = !input.phaseIsGlobal && !capSnap && mmProbe?.supported
+    ? resolveEffectiveVisionContext({ ...input, ...execution }).vision_capability
+    : undefined;
+  const hasVision = capSnap?.vision.verdict ?? (currentAxis?.verdict === 'tool_read' || currentAxis?.verdict === 'native');
+  const frozenVisionSource = capSnap
+    ? describeVisionCapabilitySource(capSnap.vision.source, capSnap.vision.canary, execution.runId)
+    : undefined;
+  const adapterImageInputSource = mmProbe
+    ? describeVisionCapabilitySource(mmProbe.source, mmProbe.canaryEvidence, execution.runId)
+    : frozenVisionSource;
+  const fidelityClampVisionSource = frozenVisionSource ?? (currentAxis && !hasVision
+    ? describeVisionCapabilitySource(currentAxis.source, currentAxis.evidence, execution.runId)
+    : adapterImageInputSource);
   const fidelityCtx = input.phaseIsGlobal
     ? {
         fidelityTarget: 'semantic_layout' as const,
@@ -335,9 +341,7 @@ export function resolveHarnessFidelityContextFields(input: {
             }
           : projection;
         return resolveEffectiveFidelityContext(raw, {
-          hasVision: capSnap
-            ? capSnap.vision.verdict
-            : mmProbe.supported && resolveCurrentVisualForHarness(input.projectRoot, input.feature),
+          hasVision,
           ...(capSnap?.vision_mode
             ? { reviewVision: reviewVisionForMode(capSnap.vision_mode) }
             : {}),
@@ -347,6 +351,7 @@ export function resolveHarnessFidelityContextFields(input: {
                 input.projectRoot,
                 input.profileDir,
                 input.adapter,
+                execution,
               ),
         });
       })();
@@ -359,11 +364,13 @@ export function resolveHarnessFidelityContextFields(input: {
     assetAcquisitionMode: fidelityCtx.assetAcquisitionMode,
     effectiveAssetAcquisitionMode: fidelityCtx.effectiveAssetAcquisitionMode,
     fidelityDeferrals: fidelityCtx.fidelityDeferrals,
-    adapterMultimodal: capSnap ? capSnap.vision.verdict : mmProbe.supported,
+    adapterMultimodal: capSnap?.vision.verdict ?? mmProbe?.supported,
     adapterImageInput: deriveEffectiveAdapterImageInput(
-      capSnap ? capSnap.vision.verdict : null,
-      mmProbe.imageInput,
+      capSnap?.vision.verdict ?? null,
+      mmProbe?.imageInput,
     ),
+    adapterImageInputSource,
+    fidelityClampVisionSource,
   };
 }
 import { workflowForExistingRun } from './workflow-loader';
@@ -891,9 +898,12 @@ async function main(): Promise<void> {
   }
 
   const existingRunId = process.env.MAISON_GOAL_RUN_ID?.trim();
+  let executionAdapter = fwConfigEarly.agent_adapter;
   if (existingRunId && feature) {
     const { loadGoalManifestFromRun } = require('./scripts/utils/goal-manifest') as typeof import('./scripts/utils/goal-manifest');
-    workflowSpec = workflowForExistingRun(workflowSpec, loadGoalManifestFromRun(projectRoot, existingRunId, { feature }), resolvedFrameworkRoot, projectRoot);
+    const manifest = loadGoalManifestFromRun(projectRoot, existingRunId, { feature });
+    executionAdapter = manifest.adapter?.trim() || executionAdapter;
+    workflowSpec = workflowForExistingRun(workflowSpec, manifest, resolvedFrameworkRoot, projectRoot);
   }
   const phaseIds = workflowPhaseIdSet(workflowSpec);
   if (!phaseIds.has(phase)) {
@@ -1283,7 +1293,7 @@ async function main(): Promise<void> {
     projectRoot,
     frameworkRoot: resolvedFrameworkRoot,
     feature,
-    adapter: fwConfig.agent_adapter,
+    adapter: executionAdapter,
     profileDir: resolvedProfile.profileDir,
     phaseIsGlobal,
   });

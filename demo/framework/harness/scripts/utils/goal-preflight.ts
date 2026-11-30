@@ -45,10 +45,10 @@ import {
   buildCanaryPrompt,
   generateRandomCanaryAnswerKey,
   isModelUnsupportedFailure,
+  parseCanaryAnswer,
   renderCanaryImage,
   resolveCanaryCacheDecision,
   resolveCanaryHardCliFailure,
-  resolveCanaryStdoutEnvelope,
   VISION_CANARY_PROBE_VERSION,
 } from './vision-canary';
 
@@ -455,29 +455,16 @@ export async function runVisionCanaryProbe(input: {
     // plan d7f3a9c4 t4：硬失败分类在写盘判卷**之前**——child spawn race 与 CLI/config 参数
     // 不兼容只这两类升 hard_cli_failure（由 goal-runner 在 action==='probe' 真实路径升 BLOCKER）；
     // 其余 invoke 结果（auth/quota/API/无效答卷/超时/静默杀）保持既有非阻断语义。
-    // "无有效 stdout" 复用 parseCanaryAnswer（传 answerKey）——CLI banner 等非答卷不压签名。
-    // plan e6b3f8d2 t1：信封方言按 adapter 解析——claude 家族看 tool_event_provenance，
-    // codex 自 `--json` 接入后恒为 JSONL（不做投影会把作答判成没作答）。
-    const canaryEnvelope = input.executePrompt ? 'none' : resolveCanaryStdoutEnvelope(adapter, cap.capability.tool_event_provenance);
-    const canaryStructuredStdout = canaryEnvelope !== 'none';
-    const hardCli = resolveCanaryHardCliFailure(invoke, {
-      answerKey,
-      structuredStdout: canaryStructuredStdout,
-      ...(canaryStructuredStdout ? { structuredStdoutFormat: canaryEnvelope } : {}),
-    });
+    // 原生 CLI 的计划携带正文投影，执行回调则直接交答卷正文。
+    const answer = parseCanaryAnswer(invoke.stdout, answerKey, plan?.decodeStdout);
+    const hardCli = resolveCanaryHardCliFailure(invoke, answer);
     if (hardCli) {
       return {
         ran: true, outcome: 'hard_cli_failure', error: hardCli,
         ...(isModelUnsupportedFailure(invoke) ? { modelUnsupported: true } : {}),
       };
     }
-    const decision = resolveCanaryCacheDecision({
-      ...invoke,
-      // P0-1（plan 7c4f2e9b）：claude+structured_events 的 stdout 是 NDJSON 信封，
-      // 判卷前须归一投影——与 claudeArgv 注入条件严格同构。
-      structured_stdout: canaryStructuredStdout,
-      ...(canaryStructuredStdout ? { structured_stdout_format: canaryEnvelope } : {}),
-    }, answerKey);
+    const decision = resolveCanaryCacheDecision(invoke, answerKey, answer);
     if (decision.kind !== 'valid') {
       // 明确终态优先；缺席时保留 stderr 尾行供排障，不将其定性为失败原因（plan c3f8a2d7 §3.4）。
       const excerpt = decision.kind === 'invoke_failed' ? invoke.terminal_error_excerpt : undefined;
@@ -670,7 +657,9 @@ export function initializeFidelityRouting(
     vision: {
       // 语义不变：vision.verdict 恒指 **primary** 是否能看图（vision_mode 才是路由三态）。
       verdict: hasVision,
-      source: `probe:${probe.imageInput ?? 'none'}`,
+      source: probe.source,
+      image_input: probe.imageInput,
+      ...(probe.canaryEvidence ? { canary: probe.canaryEvidence } : {}),
     },
     ocr: { verdict: ocrAvailable, source: input.profileDir ? 'profile_probe_or_canary' : 'canary_signal' },
     vision_mode: visionMode,

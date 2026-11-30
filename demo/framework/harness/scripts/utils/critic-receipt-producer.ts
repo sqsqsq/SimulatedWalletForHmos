@@ -340,14 +340,11 @@ export function verifyVlSigningChain(args: {
     ...(process.env.MAISON_GOAL_MODEL_PIN?.trim()
       ? { modelPin: process.env.MAISON_GOAL_MODEL_PIN.trim() } : {}),
   }).vision_capability;
-  const probeSourced = typeof axis.evidence.canary_probed_at === 'string' && !!axis.evidence.canary_probed_at;
-  const axisSource = probeSourced
-    ? 'probe'
-    : axis.scope === 'run_probed' ? 'image_input_override（用户声明）' : 'adapter 声明';
+  const probeSourced = axis.source === 'probe' && !!axis.evidence.canary_probed_at;
   if (!probeSourced || axis.scope !== 'run_probed' || (axis.verdict !== 'tool_read' && axis.verdict !== 'native')) {
     return fail(
       'not_probed',
-      `本 run 无 probe 产生的视觉能力金丝雀（scope=${axis.scope}、verdict=${axis.verdict}、source=${axisSource}；${axis.evidence.reason}）——不可终签`,
+      `本 run 缺少支持视觉终签的金丝雀结果（scope=${axis.scope}、verdict=${axis.verdict}、source=${axis.source}；${axis.evidence.reason}）——不可终签`,
     );
   }
 

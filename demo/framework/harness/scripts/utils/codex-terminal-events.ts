@@ -25,7 +25,7 @@
 // ============================================================================
 
 /** 单行分类结果。'other' = 与终态收口无关（含 item 级错误、thread.started、turn.started…）。 */
-import { classifyResultEnvelope, parseEnvelopeLine, extractClaudeFinalResultText } from './claude-envelope';
+import { classifyResultEnvelope, parseEnvelopeLine, extractClaudeFinalResultText, extractCursorFinalResultText } from './claude-envelope';
 import { isClaudeKernelAdapter } from './types';
 import * as fs from 'fs';
 
@@ -256,65 +256,25 @@ export function resolveTerminalEventParser(adapterName?: string): TerminalEventP
   return adapterName === 'cursor' ? 'cursor_result_jsonl' : 'none';
 }
 
-/**
- * 判卷投影（plan e6b3f8d2 t1 连带修复）：codex `exec --json` 的 stdout 是 JSONL 信封，
- * 行锚 `^KEY=value$` 在其上恒空——金丝雀/inline 判卷若直接扫原始 stdout，会把
- * 「作答了」误判成「没作答」（与 claude stream-json 同一类问题，见
- * claude-envelope.extractClaudeFinalResultText）。
- *
- * 投影规则：按序拼接全部 `item.completed` 的 `agent_message.text`——刻意**不只取最后一条**，
- * 以复现 `--json` 之前纯文本 stdout 的形态（判卷侧 `lastLegalAssignment` 本就取最后一次
- * 合法赋值，早期 echo 不会盖过后来的真答卷）。
- *
- * 返回 null 的唯一情形：**没有 `turn.completed`**（无成功终态即不判卷、不落缓存），
- * 与 claude 侧「无终态 success result → 不判卷」严格同构。
- */
-export function extractCodexAgentMessageText(raw: string): string | null {
-  let sawCompleted = false;
+function readCodexAgentMessages(raw: string): string[] | null {
+  let completed = false;
   const texts: string[] = [];
   for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith('{')) continue;
-    let doc: unknown;
-    try {
-      doc = JSON.parse(trimmed);
-    } catch {
-      continue;
-    }
-    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
-    const record = doc as Record<string, unknown>;
-    if (record.type === 'turn.completed') {
-      sawCompleted = true;
-      continue;
-    }
-    if (record.type !== 'item.completed') continue;
-    const item = record.item as Record<string, unknown> | undefined;
-    if (!item || typeof item !== 'object') continue;
-    if (item.type !== 'agent_message') continue;
-    if (typeof item.text === 'string' && item.text.length > 0) texts.push(item.text);
+    const record = parseEnvelopeLine(line);
+    if (record?.type === 'turn.failed') return null;
+    if (record?.type === 'turn.completed') completed = true;
+    const item = record?.type === 'item.completed' ? record.item as Record<string, unknown> | undefined : undefined;
+    if (item?.type === 'agent_message' && typeof item.text === 'string' && item.text.length > 0) texts.push(item.text);
   }
-  if (!sawCompleted) return null;
-  return texts.join('\n');
+  return completed ? texts : null;
 }
 
-/** Text projection only; callers retain the shared invocation completion decision. */
-export function extractProviderFinalText(raw: string, adapterName?: string): string | null {
-  if (adapterName === 'codex') {
-    let completed = false;
-    let failed = false;
-    let final: string | null = null;
-    for (const line of raw.split(/\r?\n/)) {
-      const record = parseEnvelopeLine(line);
-      if (record?.type === 'turn.completed') completed = true;
-      if (record?.type === 'turn.failed') failed = true;
-      const item = record?.type === 'item.completed' ? record.item as Record<string, unknown> | undefined : undefined;
-      if (item?.type === 'agent_message' && typeof item.text === 'string' && item.text.trim()) final = item.text;
-    }
-    return completed && !failed ? final : null;
-  }
-  if (adapterName && isClaudeKernelAdapter(adapterName)) return extractClaudeFinalResultText(raw);
-  if (adapterName === 'cursor') return extractClaudeFinalResultText(raw, true);
-  if (adapterName !== 'deepseek-harness') return raw.trim() || null;
+/** The canary can distribute assignments over multiple completed assistant messages. */
+export function extractCodexAgentMessageText(raw: string): string | null {
+  return readCodexAgentMessages(raw)?.join('\n') ?? null;
+}
+
+export function extractDshFinalText(raw: string): string | null {
   let final: string | null = null;
   for (const line of raw.split(/\r?\n/)) {
     const record = parseEnvelopeLine(line);
@@ -322,4 +282,84 @@ export function extractProviderFinalText(raw: string, adapterName?: string): str
     else if (!record && line.trimStart().startsWith('{')) final = null;
   }
   return final;
+}
+
+/**
+ * `events_json` 方言（OpenCode `run --format json`）——形状以宿主锁定版 1.18.14 真实
+ * 样本钉死（plan ab072691 tasks 7.7 回填）：NDJSON，每行 `{type, timestamp, sessionID, part}`，
+ * 正文在 `type==='text'` 行的 `part.text`，终止锚点是 `type==='step_finish'`。
+ *
+ * 确定性锚点（缺一即 null，不做「尽力凑一段正文」）：
+ *  · 出现任何 `type==='error'` 行 → null（API 401/403 等在这里被挡住）；
+ *  · 终态必须**绑定最后一段正文**——`step_finish` 只封它自己那条 message 的稿；
+ *  · `part.reason` 必须是 `stop`；`tool-calls` 等中间终态不封稿（后面还有内容要来）；
+ *  · finish 之后又出现 `step_start` / 新 `text` ⇒ 此前的封稿**失效**（流还没走完）。
+ *
+ * 为什么不能用「全流见过任意 finish」这种全局判据（评审意见 1 P0，本轮修复）：
+ *   text(m1) / step_finish(m1) / text(m2)   ← m2 还在流，尚未 finish
+ * 全局判据会把**未完成的 m2** 当终稿返回。方向上这是 fail-closed 的**危险侧**——
+ * 把没写完的半截答案当完整评审采信，比整轮判 invalid 严重得多。
+ */
+export function extractOpenCodeFinalText(raw: string): string | null {
+  /** 当前正在累积的 message 及其正文分片；`finalized` 只在终态绑定成功时才落。 */
+  let currentId: string | null = null;
+  let currentTexts: string[] = [];
+  let finalized: string | null = null;
+
+  const messageIdOf = (part: Record<string, unknown> | null): string | null =>
+    part && typeof part.messageID === 'string' && part.messageID.trim() ? part.messageID : null;
+
+  for (const line of raw.split(/\r?\n/)) {
+    const doc = parseEnvelopeLine(line);
+    if (!doc) continue;
+    if (doc.type === 'error') return null;
+    const part = doc.part && typeof doc.part === 'object' && !Array.isArray(doc.part)
+      ? (doc.part as Record<string, unknown>)
+      : null;
+
+    if (doc.type === 'step_start') {
+      // 新步骤开始 ⇒ 之前封的稿不再是终稿（后面还有内容）
+      finalized = null;
+      continue;
+    }
+
+    if (doc.type === 'text' && part && typeof part.text === 'string' && part.text.length > 0) {
+      const id = messageIdOf(part);
+      if (id !== currentId) {
+        currentId = id;
+        currentTexts = [];
+      }
+      currentTexts.push(part.text);
+      // 又来新正文 ⇒ 此前封稿失效（旧 finish 不能替新 message 背书）
+      finalized = null;
+      continue;
+    }
+
+    if (doc.type === 'step_finish' && part) {
+      if (part.reason !== 'stop') continue;            // tool-calls 等中间终态不封稿
+      if (currentTexts.length === 0) continue;         // 没有正文可封
+      const id = messageIdOf(part);
+      // 真实事件两侧都带 messageID 时必须同源；缺失时退回「紧邻顺序」绑定
+      if (id !== null && currentId !== null && id !== currentId) continue;
+      finalized = currentTexts.join('\n');
+    }
+  }
+
+  const body = finalized === null ? null : finalized.trim();
+  return body !== null && body.length > 0 ? body : null;
+}
+
+/** Text projection only; callers retain the shared invocation completion decision. */
+export function extractProviderFinalText(
+  raw: string,
+  adapterName?: string,
+  scope: 'final' | 'full-answer' = 'final',
+): string | null {
+  if (adapterName === 'codex') return scope === 'full-answer' ? extractCodexAgentMessageText(raw)
+    : readCodexAgentMessages(raw)?.reverse().find(text => text.trim()) ?? null;
+  if (adapterName && isClaudeKernelAdapter(adapterName)) return extractClaudeFinalResultText(raw);
+  if (adapterName === 'cursor') return extractCursorFinalResultText(raw);
+  if (adapterName === 'deepseek-harness') return extractDshFinalText(raw);
+  if (adapterName === 'opencode') return extractOpenCodeFinalText(raw);
+  return raw.trim() || null;
 }

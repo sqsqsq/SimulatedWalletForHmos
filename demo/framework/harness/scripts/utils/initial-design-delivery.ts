@@ -36,7 +36,7 @@ import { loadAuthoritativeEvents, loadEventsJsonlStrict, resolveEffectiveRunEnd,
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, readHandoffMaterial, sessionReportInputPath, sessionExecutionForInvoke, type SessionExecutionReport } from './session-execution-handoff';
 import { readOriginalDeliveryActivity, readOriginalDeliveryRuns, resolveOriginalDeliveryExecution, currentOriginalDelivery, type DeliveryRunFacts } from './delivery-origin';
 import { independentQuestioningBlockers } from './blueprint-questioning';
-import { describeQuestioningChanges, renderQuestioningResultInstructions } from './blueprint-questioning';
+import { describeQuestioningChanges, renderQuestioningResultInstructions, QUESTIONING_REPAIR_SOURCE_ORDER } from './blueprint-questioning';
 import { extractProviderFinalText } from './codex-terminal-events';
 import { invocationCompleted } from './invocation-completion';
 import { dispositionFacts } from './goal-failure-classifier';
@@ -51,6 +51,8 @@ import { validateComponentClosure } from './component-closure-validator';
 import { independentVerificationContext } from './verifier-material';
 import { prepareDesignExtensions, renderDesignExtensionPreparation } from './design-extension-preparation';
 import { ChangeUnitCandidateRejected, inspectChangeUnitCandidateBatch } from './change-unit-provider-boundary';
+import { constructionQuestioningEvidence } from './design-questioning-construction';
+import { predecessorQuestioningSources } from './design-questioning-sources';
 
 /** The caller places this existing writer outside the native invocation's attribution window. */
 export function prepareInitialDesignDraft(input: {
@@ -292,7 +294,7 @@ export interface InitialDesignQuestioning {
 
 /** The current decision and the next signed request use the same verified original and scope comparison. */
 export function readInitialDesignQuestioning(projectRoot: string, manifest: InitialDesignGoalManifest,
-  blueprintPath: string, blueprint: BlueprintRecord, runs: readonly DeliveryRunFacts[] = readOriginalDeliveryRuns(projectRoot, manifest)): InitialDesignQuestioning {
+  blueprintPath: string, blueprint: BlueprintRecord, runs: readonly DeliveryRunFacts[] = readOriginalDeliveryRuns(projectRoot, manifest), frameworkRoot?: string): InitialDesignQuestioning {
   let unavailable = false;
   let usable: (QuestioningHistory & { run: DeliveryRunFacts; publishedRepair?: ReturnType<typeof publishedDesignQuestioning> }) | undefined;
   for (const run of runs.filter(run => isInitialDesignManifest(run.manifest))) {
@@ -319,9 +321,12 @@ export function readInitialDesignQuestioning(projectRoot: string, manifest: Init
       && event.phase === 'initial-design-author' && String(event.ts) > String(answer?.ts)
       && invocationCompleted({ ...event, exitCode: event.exit_code })));
   })();
-  const assessment = original && previous ? assessDesignQuestioning({ projectRoot, blueprintPath, blueprint,
+  // The first accepted CU is born after this original was signed. The canonical blueprint retains its published receipt.
+  const publishedInitial = !denied && original?.providerId === 'initial-design-questioning' && original.completed
+    && stableStringify(asRecord(blueprint.review_summary)?.questioning) === stableStringify(previous);
+  const assessment = original && previous ? assessDesignQuestioning({ projectRoot, frameworkRoot, blueprintPath, blueprint,
     beforeDocument: original.beforeDocument, beforeSnapshot: original.preSnapshot, previous, signedBoundary: original.signedBoundary,
-    snapshotOptions: original.snapshotOptions, revisitFindings: !denied, publishedRepair: usable?.publishedRepair }) : undefined;
+    snapshotOptions: original.snapshotOptions, revisitFindings: !denied, publishedRepair: usable?.publishedRepair, publishedInitial }) : undefined;
   const selectedScopes = assessment?.selectedScopes;
   // A denial is feedback to the author. Ask again once that author has changed its basis.
   const questioningCurrent = !!previous && (denied && !authorReturned || selectedScopes?.length === 0);
@@ -725,7 +730,7 @@ export function initialDesignInvocationLabel(observation: InitialDesignObservati
     : `initial-design-${observation.kind === 'questioning' ? 'questioning' : 'author'}`;
 }
 
-function previousDesignWork(input: { projectRoot: string; manifest: InitialDesignGoalManifest; observation: InitialDesignObservation; deliveryRuns?: readonly DeliveryRunFacts[]; questioningInputs?: string[] }): { lines: string[]; questioned: boolean; formatRepair?: boolean; selectedScopes?: string[] } {
+function previousDesignWork(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation: InitialDesignObservation; deliveryRuns?: readonly DeliveryRunFacts[]; questioningInputs?: string[] }): { lines: string[]; questioned: boolean; formatRepair?: boolean; selectedScopes?: string[] } {
   const directory = path.dirname(input.observation.blueprintPath);
   const files = fs.existsSync(directory) ? fs.readdirSync(directory, { withFileTypes: true })
     .filter(item => item.isFile() && /\.(md|yaml|json)$/.test(item.name)).map(item => path.join(directory, item.name)) : [];
@@ -745,7 +750,7 @@ function previousDesignWork(input: { projectRoot: string; manifest: InitialDesig
     let actualDiff: import('./types').ContextFileEntry[] | null = null;
     try {
       const current = loadCanonicalBlueprint(input.projectRoot, input.manifest.feature).blueprint;
-      questioning ??= readInitialDesignQuestioning(input.projectRoot, input.manifest, input.observation.blueprintPath, current, runs);
+      questioning ??= readInitialDesignQuestioning(input.projectRoot, input.manifest, input.observation.blueprintPath, current, runs, input.frameworkRoot);
       const previous = questioning.original;
       input.questioningInputs?.push(...questioningRunInputs(input.projectRoot, current, questioning.previous ?? undefined));
       if (previous?.beforeDocument) actualDiff = [{ label: '(actual blueprint changes)',
@@ -798,10 +803,12 @@ function questioningReadingInstruction(blueprintPath: string, recheck: boolean, 
   const reference = lines.findIndex(line => line === '## 技术与追溯参考');
   const range = reference > 0 ? `当前正文仅为 ${review} 第1–${reference}行；第${reference + 1}行“技术与追溯参考”起为参考区。`
     : `评审文档：${review}；正文止于“技术与追溯参考”入口。当前未定位到准确截止行，先在该现有文档定位边界，不猜测读取整篇。`;
-  const verification = '正文阅读后再读取以下来源位置、当前YAML/schema及必要源码，实质核验本轮指派的scope。未变且未指派的scope沿用原题原答。本轮涉及gap时，核实其needed_by按真实业务属于当前切片还是受控远期；机器编号不改变原gap.status，仍不明确或原blocker未解除就否定并交作者澄清业务gap。';
+  const verification = (recheck ? '按上述先核源、再对照的顺序使用下列材料。' : '正文阅读后再读取以下来源位置、当前YAML/schema及必要源码。')
+    + '实质核验本轮指派的scope。未变且未指派的scope沿用原题原答。本轮涉及gap时，核实其needed_by按真实业务属于当前切片还是受控远期；机器编号不改变原gap.status，仍不明确或原blocker未解除就否定并交作者澄清业务gap。';
   material.push(review, verification);
+  if (recheck) material.push(QUESTIONING_REPAIR_SOURCE_ORDER);
   return `${range}\n${recheck
-    ? '这是修订后的独立复核：按P1 §4/§5核本轮指定scope所涉既有意见、修法直接影响及相关跨段一致性；按变更位置读相关正文，再定向核原文、事实与精确验收。不重做完整八问、全需求/全源码或架构评审，不仅看diff或凭初稿记忆。'
+    ? `${QUESTIONING_REPAIR_SOURCE_ORDER}\n这是修订后的独立复核。完成定向核源后，按P1 §4/§5读变更位置及相关正文，核本轮指定 scope 所涉旧意见、修法直接影响、精确验收和相关跨段一致性。`
     : '这是首次独立阅读：先只读首屏和上述正文范围，按P1 §5逐题回答八问并定位仍看不懂之处；完成前不读参考区、YAML、需求原文或项目源码，不用作者解释替正文补全含义。'}\n${verification}`;
 }
 
@@ -832,6 +839,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
       `原request：${requestFile}；原始业务来源：${request.prepared.sourceRefs.join('、')}。不得手改request的来源/基线/控制字段。`,
       request.implementation ? `在同一作者窗口实现并验证本请求；当前真实目标：${initialRequestWriteTargets(input.projectRoot, input.frameworkRoot, input.observation).join('、')}。沿原写界，不改framework、原run/其它请求或清理历史。`
         : `只在本请求自己的 ${input.observation.blueprintPath} 完成目标/来源、可执行验收ID、已知文件、必要局部选择四项。保留已有业务内容；不填admission，不要求完整视图、独立Q/CU或评审文档。`,
+      ...(request.frame === 'small' ? ['在适用验收写清触发、先后步骤及可观察结果。涉及持久化或顺序时，写明如何触发真实读回以及逐步检查结果。'] : []),
       ...(designMaterial ? [designMaterial] : []),
       request.frame === 'small' ? `小型校验/重绑：npm run check:component-blueprint -- --project-root ${JSON.stringify(input.projectRoot)} --blueprint ${JSON.stringify(input.manifest.feature)} --request-file ${JSON.stringify(requestFile)} --prepare-source --json` : '特别简单不强制蓝图；保留旧材料，直接实现并调用本请求适用能力。',
       `实际编译：npm run compile -- --project-root ${JSON.stringify(input.projectRoot)} --session-ref ${JSON.stringify(request.prepared.intake?.session_ref ?? '')} --report-dir ${JSON.stringify(reportDir + '/compile')} --json`,
@@ -842,28 +850,55 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
   }
   const questioning = observation.kind === 'questioning';
   const designRole = questioning || observation.kind === 'author';
-  const prior = previousDesignWork(input);
+  const deliveryRuns = input.deliveryRuns ?? (questioning ? readOriginalDeliveryRuns(projectRoot, manifest) : undefined);
+  const prior = previousDesignWork({ ...input, deliveryRuns });
+  const constructionEvidence = questioning ? constructionQuestioningEvidence(projectRoot, frameworkRoot, manifest.feature, deliveryRuns) : undefined;
+  if (constructionEvidence) input.questioningInputs?.push(...constructionEvidence.files);
   const readingMaterial: unknown[] = [];
   const questioningBoundary = '必须在实际独立只读上下文/独立provider执行，不写蓝图/工程文件，不继承作者私有上下文。最终只返回既有questioning形状的JSON对象；框架保留本次原件并在完成与只读核对后回填review_summary.questioning。';
   const questioningInstruction = questioning
     ? `${questioningBoundary}\n${questioningReadingInstruction(observation.blueprintPath, prior.questioned, readingMaterial)}` : undefined;
   if (questioning) readingMaterial.unshift(questioningBoundary);
   let sliceId = `${manifest.feature}:current`;
-  try { sliceId = currentBlueprintSliceId(loadCanonicalBlueprint(input.projectRoot, manifest.feature).blueprint) ?? sliceId; }
+  let blueprint: BlueprintRecord | undefined;
+  try {
+    blueprint = loadCanonicalBlueprint(projectRoot, manifest.feature).blueprint;
+    sliceId = currentBlueprintSliceId(blueprint) ?? sliceId;
+  }
   catch { /* A missing or malformed author draft still receives the machine-allocated ID. */ }
+  const predecessors = questioning && blueprint
+    ? predecessorQuestioningSources(projectRoot, manifest.feature, blueprint, manifest.requirement, manifest.requirement_source_files,
+      prior.questioned ? 'excerpts' : 'locations') : undefined;
+  if (predecessors) input.questioningInputs?.push(...predecessors.files);
   const sources = (manifest.requirement_source_files ?? []).join('、') || `${manifest.report_dir}/manifest.json#requirement`;
+  const decompositionRequest: string[] = [];
+  if (observation.kind === 'decompose') {
+    const options = initialDesignRequestOptions(projectRoot, frameworkRoot, manifest);
+    if (fs.existsSync(path.resolve(projectRoot, options.requestFile))) {
+      try {
+        const { intake } = prepareDesignRequest({ ...options, readonly: true });
+        const nativeUsers = intake?.user_messages ?? (intake ? [intake.user] : []);
+        const acceptedControls = readDesignGoalOrigin(projectRoot, options.originRequest).controls.flatMap(control => control.user ? [control.user] : []);
+        const extraUserText = [...new Set([...nativeUsers, ...acceptedControls].map(user => user.text.trim()))]
+          .filter(text => text && !manifest.requirement?.includes(text));
+        if (extraUserText.length) decompositionRequest.push(`原请求已核用户原话（含关联补充）：\n${extraUserText.join('\n\n')}`);
+      } catch (error) {
+        decompositionRequest.push(`原请求的原生补充当前无法核实：${(error as Error).message}。沿已确认需求与你可核实的来源处理边界。`);
+      }
+    }
+  }
   const schemas = ['app-component-blueprint.schema.json', 'runtime-data-flow.schema.json', 'change-unit.schema.json'];
   const designPrecheck = `npm run check:change-unit -- --project-root ${JSON.stringify(input.projectRoot)} --blueprint ${JSON.stringify(manifest.feature)} --precheck --json`;
   const parts = [
-    ...(questioning ? ['本职终点：完成当前蓝图的真实独立质询；先读评审正文，再核来源与当前设计。'] : [
+    ...(questioning ? [prior.questioned ? '本职终点：先独立核源，再对照当前蓝图和旧意见完成复核。' : '本职终点：完成当前蓝图的真实独立质询；先读评审正文，再核来源与当前设计。'] : [
       `原始正式需求：\n${manifest.requirement}`, `请求终点：${manifest.initial_design.completion_target}；${manifest.initial_design.requested_results.filter(result => result.trim() !== (manifest.requirement ?? '').trim()).join('；') || '完成上述原始需求的全部适用CU正式交付。'}`,
     ]),
-    `需求原件${questioning ? '位置（正文阅读后核源）' : ''}：${sources}`,
+    `需求原件${questioning ? `位置（${prior.questioned ? '复核先读原句' : '正文阅读后核源'}）` : ''}：${sources}`,
     `固定blueprint_id=${manifest.feature}；产品工程根=${input.projectRoot}；框架根=${frameworkRoot}。`,
     ...(questioning ? [] : [renderBlueprintFieldResponsibilities()]),
     ...(observation.kind === 'author' ? [`机器分配的当前切片技术标识=${sliceId}。作者只在业务gap.needed_by引用；admission整块（含current_slice和编号）由runtime维护，作者不得写入。`] : []),
-    `读取 ${path.join(frameworkRoot, 'skills/project/component-design/SKILL.md')} 及其P1工作流；${questioning ? '工程AGENTS、catalog/glossary/architecture和必要源码在正文阅读后按核源步骤读取。' : '执行前读取工程AGENTS、catalog/glossary/architecture和相关真实源码。'}`,
-    `当前准确schema：${schemas.map(name => path.join(frameworkRoot, 'harness/schemas', name)).join('；')}。${questioning ? '正文阅读后核源时' : ''}读取schema原文与相关跨视图检查规则，不猜字段、不复制示例答案。`,
+    `读取 ${path.join(frameworkRoot, 'skills/project/component-design/SKILL.md')} 及其P1工作流；${questioning ? '工程AGENTS、catalog/glossary/architecture和必要源码依本轮阅读顺序使用。' : '执行前读取工程AGENTS、catalog/glossary/architecture和相关真实源码。'}`,
+    `当前准确schema：${schemas.map(name => path.join(frameworkRoot, 'harness/schemas', name)).join('；')}。${questioning ? '按本轮阅读顺序' : ''}读取schema原文与相关跨视图检查规则，不猜字段、不复制示例答案。`,
     ...(input.autonomyAuthorized ? [
       '本次控制入口已核实可信原请求的原范围自主完整交付授权；这不是由运输能力、默认never/goal_mode、历史日志或Agent留痕授予的新权。',
       ...(designRole ? renderDesignAuthorityBoundary(questioning ? 'questioning' : 'author') : []),
@@ -876,7 +911,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
     questioning ? '本次独立质询只读；只通过结果运输返回本次JSON原件，不写蓝图或其它工程文件。'
       : `本次唯一作者写集：${observation.scope?.candidatePath ?? (observation.kind === 'decompose' ? observation.candidatesPath : path.dirname(observation.blueprintPath))}。范围候选仅经现有prepare-scope命令生成。不得写产品源码、测试、framework或其它Feature/CU；不自行签机器准入、receipt、events或完成。`,
     ...(designMaterial ? [designMaterial] : []),
-    ...prior.lines,
+    ...(questioning ? [] : prior.lines),
     ...(observation.kind === 'author' ? [
       `本次必须实际编写或补齐 ${observation.blueprintPath}，不是只调查、写author-findings.md或报告尚未完成。已有发现是中间材料；完成必要定向核实后立即把本次真实设计写进schema蓝图，并按当前机器缺口继续修到本职可交接。`,
       '先完成原需求的当前切片、4+1视图、稳定义务、内部/外部契约与数据/导航/失败恢复闭环；不等另一位作者接手，不以尚待独立质询为停止写蓝图的理由。没有真实授权或必需事实时明确具体缺口，不编答案。',
@@ -892,6 +927,10 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
     ] : []),
     ...(observation.kind === 'decompose' ? ['同一次设计作者交回新 CU 候选。以 artifact.component_blueprint_ref 绑定当前蓝图；在 artifact.design_refs 逐条写 {target: {kind, view_id?, id}, implementation_refs, verification_refs}，工具从每条稳定目标展开原 design_ref_mappings 和精确蓝图身份。touches[].design_ref 可用 {target}。construction_mapping 填 predicate_mappings 与 provide_mappings，引用真实 implementation_refs 和 test_refs。保留旧完整映射时须与显式声明一致。未落盘文件可用 planned:；施工和测试落点按实际证据填写，有歧义交原作者核对。接受方填真实 change_unit_ref，再由原 writer 校验并物化 Feature 契约。保留全部已有 canonical CU、蓝图及有效交付原件；现有 CU 修订交原正式事务。'] : []),
     ...(observation.kind === 'decompose' ? [
+      ...decompositionRequest,
+      '用已准入蓝图、原始正式需求和已确认范围决定交付边界，先尝试用一个 CU 完成当前交付。保留用户明示的单 CU、分批交付和施工禁区，以及全部适用验收。首判档位只决定起步深度，候选数量按真实交付边界确定。',
+      '每多拆出一个 CU，交回前逐个核对并在现有字段写清：通过 purpose、design_refs 和 target_predicates 指出单独交给谁、验收哪个原请求或设计承诺；用 provides、requires 和 verification_refs 说明可观察结果或稳定契约及其实际消费者或可执行验证；用 safe_intermediate_state 说明能否安全单独合入，以及和相邻候选合并会失去哪条交付、消费或分批验收边界。独立结果之间可以没有依赖边。',
+      '若合并仍保留这些边界，先合并再提交。多个页面、实现层、单测或各自的验收 ID 本身不足以证明独立交付。可安全独立合入的技术契约须有实际消费者或可执行验证，且后续交付不会反向推翻其核心设计。只修候选问题时保留蓝图；真实未决设计问题交原设计责任方。',
       '映射到框架 testing 计划时，用候选自己的 blueprint_id 与 change_unit_id 解析长期引用。CU 计划落在自身目录，施工映射只引用长期计划位置。',
       buildChangeUnitTestingLocationHint(input.projectRoot, manifest.feature),
     ] : []),
@@ -903,6 +942,9 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
       : observation.kind === 'author'
         ? '按原始需求与真实工程事实设计当前切片，保留本次必要契约、数据闭环及风险。内部存储契约可direction: internal，不要求制造远程API。不得自写独立questioning；机器admission由runtime派生。'
         : '只在本次签发写集内完成前述候选或范围输入；蓝图设计缺口交原设计责任方，不自行补改蓝图，不扩大当前写集或删除真实义务。',
+    ...(predecessors ? [predecessors.instruction] : []),
+    ...(questioning ? prior.lines : []),
+    ...(constructionEvidence ? [constructionEvidence.instruction] : []),
     ...(observation.kind === 'questioning' ? renderQuestioningResultInstructions(loadCanonicalBlueprint(input.projectRoot, manifest.feature).blueprint, 'initial-design-questioning', prior.selectedScopes) : []),
     `蓝图位置：${observation.blueprintPath}；候选位置：${observation.candidatesPath}。候选形状为[{providerId,artifact,construction_mapping}]；construction_mapping不含change_unit_ref，由接受方填真实身份。已有CU不重复创建。`,
     questioning ? `机器checker由原owner已执行；UTF-8结构化结果：${input.checkerResultPath ?? '本提示当前机器缺口'}。读取该结果及必要证据，不自行重复发现命令、重定向、转码或写临时JSON；输入已变化使结果过期时才定向重算。`

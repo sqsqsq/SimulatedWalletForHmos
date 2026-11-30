@@ -14,8 +14,6 @@
 
 import * as crypto from 'crypto';
 import Jimp from 'jimp';
-import { extractClaudeFinalResultText, planUsesClaudeStreamJson } from './claude-envelope';
-import { extractCodexAgentMessageText } from './codex-terminal-events';
 import { codexTerminalFailureStatus } from './goal-headless-sentinel';
 import { invocationCompleted, type InvocationCompletionFacts } from './invocation-completion';
 
@@ -277,36 +275,6 @@ export interface CanaryInvocationFacts extends InvocationCompletionFacts {
   timed_out?: boolean;
   silent_killed?: boolean;
   skipped?: boolean;
-  /**
-   * P0-1（plan 7c4f2e9b / visual-capability-truth 3.10）：stdout 是**结构化信封流**而非
-   * 纯文本。true 时判卷前先做信封投影——行锚 ^KEY=value$ 在信封上恒空，直接扫原始 stdout
-   * 会把真视觉宿主判成永久盲档。
-   */
-  structured_stdout?: boolean;
-  /**
-   * plan e6b3f8d2 t1：信封**方言**。缺省 `claude_stream_json`（既有语义不变）；
-   * codex 自 `exec --json` 接入后 stdout 亦为 JSONL（`codex_turn_jsonl`），
-   * 投影规则见 codex-terminal-events.extractCodexAgentMessageText。
-   */
-  structured_stdout_format?: CanaryStdoutEnvelope;
-}
-
-/** 判卷前需要投影的 stdout 信封方言（plan e6b3f8d2 t1）。 */
-export type CanaryStdoutEnvelope = 'claude_stream_json' | 'codex_turn_jsonl' | 'cursor_stream_json';
-
-/**
- * adapter → 判卷 stdout 信封方言（'none' = 纯文本，直接扫）。
- * 与各自的 argv 注入条件**严格同构**：
- *   · Claude 家族与 Cursor：`--output-format stream-json` 恒由 adapter argv 注入，独立于工具审计能力；
- *   · codex：`--json` 由 codexArgv **无条件**追加（plan e6b3f8d2 t1），故恒为 JSONL。
- */
-export function resolveCanaryStdoutEnvelope(
-  adapterName: string,
-  toolEventProvenance?: string,
-): 'none' | CanaryStdoutEnvelope {
-  if (adapterName === 'codex') return 'codex_turn_jsonl';
-  if (adapterName === 'cursor') return 'cursor_stream_json';
-  return planUsesClaudeStreamJson(adapterName, toolEventProvenance as never) ? 'claude_stream_json' : 'none';
 }
 
 export type CanaryCacheDecision =
@@ -334,35 +302,22 @@ function lastLegalAssignment(rawOutput: string, key: string): string | null {
  * CLI banner/升级提示/stream 前导不是有效答卷，不能压掉明确的参数错误签名）。
  * 返回：
  *  - `canonicalAnswer`：有效答卷（全键合法赋值 / 独立行 CANNOT_SEE_IMAGE）；缺失=无有效答卷；
- *  - `externalToolSuspected`：从**原始 stdout** 提取（结构化时 tool_use 在信封里，不在投影文本）；
- *  - `structuredProjectedNull`：structured envelope 存在但无终态 success result（区别于普通空输出）。
+ *  - `externalToolSuspected`：从**原始 stdout** 提取（结构化时工具事件可能只在原始输出中）；
+ *  - `missingStructuredText`：无法从结构化 stdout 提取终稿正文（区别于普通空输出）。
  */
 export interface CanaryAnswerParseResult {
   canonicalAnswer: string | null;
   externalToolSuspected: boolean;
-  structuredProjectedNull: boolean;
+  missingStructuredText: boolean;
 }
 
 export function parseCanaryAnswer(
-  invocation: Pick<CanaryInvocationFacts, 'stdout' | 'structured_stdout' | 'structured_stdout_format'>,
+  stdout: string,
   answerKey: CanaryAnswerKey,
+  decodeStdout?: (raw: string) => string | null,
 ): CanaryAnswerParseResult {
-  // P0-1 归一（plan 7c4f2e9b）：structured stdout 先投影为可判卷文本。
-  // plan e6b3f8d2 t1：按信封方言分派（缺省仍是 claude stream-json，既有行为不变）。
-  let raw = invocation.stdout;
-  let structuredProjectedNull = false;
-  if (invocation.structured_stdout) {
-    const projected =
-      invocation.structured_stdout_format === 'codex_turn_jsonl'
-        ? extractCodexAgentMessageText(invocation.stdout)
-        : extractClaudeFinalResultText(invocation.stdout, invocation.structured_stdout_format === 'cursor_stream_json');
-    if (projected === null) {
-      structuredProjectedNull = true;
-      raw = '';
-    } else {
-      raw = projected;
-    }
-  }
+  const projected = decodeStdout ? decodeStdout(stdout) : stdout;
+  const raw = projected ?? '';
   const requiredKeys = [...answerKey.geometry_questions.map(q => q.id), 'TEXT_TOKEN'];
   const finalAnswers = new Map<string, string>();
   for (const k of requiredKeys) {
@@ -377,8 +332,8 @@ export function parseCanaryAnswer(
   }
   return {
     canonicalAnswer,
-    externalToolSuspected: detectExternalToolSuspected(invocation.stdout),
-    structuredProjectedNull,
+    externalToolSuspected: detectExternalToolSuspected(stdout),
+    missingStructuredText: projected === null,
   };
 }
 
@@ -400,6 +355,7 @@ export function resolveCanaryCacheDecision(
   invocation: CanaryInvocationFacts,
   // b7e4d2a9 Todo4：编译期必传（原默认参=固定卷，随机图+固定答案的漏传形态 TS 直接阻止）
   answerKey: CanaryAnswerKey,
+  parsedAnswer?: CanaryAnswerParseResult,
 ): CanaryCacheDecision {
   if (!invocationCompleted(invocation)) {
     const detail = invocation.skipped ? 'invoke 被跳过（dry-run/skipped）'
@@ -412,13 +368,13 @@ export function resolveCanaryCacheDecision(
     return { kind: 'invoke_failed', cache: false, detail };
   }
 
-  const parsed = parseCanaryAnswer(invocation, answerKey);
+  const parsed = parsedAnswer ?? parseCanaryAnswer(invocation.stdout, answerKey);
   if (parsed.canonicalAnswer === null) {
-    if (parsed.structuredProjectedNull) {
+    if (parsed.missingStructuredText) {
       return {
         kind: 'invalid_answer',
         cache: false,
-        detail: 'structured envelope 无终态 success result（残卷/错误 result/断流）——不判卷，不落缓存',
+        detail: '结构化 stdout 无可用终稿（终态缺失、失败或断流）——不判卷，不落缓存',
       };
     }
     const trimmed = invocation.stdout.trim();
@@ -550,14 +506,11 @@ export function isModelUnsupportedFailure(facts: CanaryHardCliFailureFacts): boo
 export function resolveInvokeHardCliFailure(
   facts: CanaryHardCliFailureFacts,
   opts?: {
-    answerKey?: CanaryAnswerKey;
-    structuredStdout?: boolean;
-    /** plan e6b3f8d2 t1：信封方言（缺省 claude stream-json）。 */
-    structuredStdoutFormat?: CanaryStdoutEnvelope;
+    hasValidCanaryAnswer?: boolean;
     /**
      * plan c4e8a1f7 T1a（评审 P1 修复）：正式 phase invoke 无"答卷"概念——
      * stdout 非空（banner/进度行）**不得**充当"有效答卷"压掉明确的参数错误签名；
-     * 金丝雀探测（answerKey 在场或默认）保持"banner 不压签名"的既有语义：
+     * 金丝雀探测用已解析的答卷判断：
      * 有可解析答卷时视为 agent 作答过、不是参数错误。
      */
     formalInvoke?: boolean;
@@ -595,23 +548,9 @@ export function resolveInvokeHardCliFailure(
   }
   // ② CLI/config 参数不兼容——必要条件缺一不可。
   if (facts.exitCode === 0) return null;
-  // 有"有效答卷"不是参数错误：
-  //  · canary 路径（answerKey 在场）：可解析金丝雀答卷才视为作答；banner 不算；
-  //  · 无 answerKey 的 canary 直调（旧语义）：任意非空 stdout 算有效答卷；
-  //  · **formal invoke（formalInvoke=true）**：不存在答卷概念——banner/任意 stdout
-  //    都不压签名（评审 P1 最小复现：exit1 + banner stdout + unknown argument → 必须停机）。
-  const hasValidAnswer = opts?.formalInvoke
-    ? false
-    : opts?.answerKey
-      ? parseCanaryAnswer(
-          {
-            stdout: facts.stdout,
-            ...(opts.structuredStdout ? { structured_stdout: true } : {}),
-            ...(opts.structuredStdoutFormat ? { structured_stdout_format: opts.structuredStdoutFormat } : {}),
-          },
-          opts.answerKey,
-        ).canonicalAnswer !== null
-      : Boolean(facts.stdout && facts.stdout.trim()); // 无 answerKey 时保守沿用旧语义
+  // 旧直调无答卷解析时保留非空 stdout 的判据；正式 phase invoke 不消费答卷。
+  const hasValidAnswer = !opts?.formalInvoke
+    && (opts?.hasValidCanaryAnswer ?? Boolean(facts.stdout?.trim()));
   if (hasValidAnswer) return null; // 有有效答卷不是参数错误
   const lines = facts.stderr.split(/\r?\n/);
   for (const line of lines) {
@@ -632,11 +571,9 @@ export function resolveInvokeHardCliFailure(
  */
 export function resolveCanaryHardCliFailure(
   facts: CanaryHardCliFailureFacts,
-  opts?: {
-    answerKey?: CanaryAnswerKey;
-    structuredStdout?: boolean;
-    structuredStdoutFormat?: CanaryStdoutEnvelope;
-  },
+  parsedAnswer?: CanaryAnswerParseResult,
 ): string | null {
-  return resolveInvokeHardCliFailure(facts, opts);
+  return resolveInvokeHardCliFailure(facts, {
+    hasValidCanaryAnswer: parsedAnswer && parsedAnswer.canonicalAnswer !== null,
+  });
 }

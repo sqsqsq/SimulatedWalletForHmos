@@ -1212,6 +1212,10 @@ export interface FeatureCheckContext {
   adapterMultimodal?: boolean;
   /** adapter 图片输入能力分级（M3）；none | tool_read | native_attach */
   adapterImageInput?: 'none' | 'tool_read' | 'native_attach';
+  /** 实际采用的图片输入能力来源，供检查报告披露。 */
+  adapterImageInputSource?: string;
+  /** 保真钳制所用能力来源；无冻结快照时可由更严格的执行身份判据决定。 */
+  fidelityClampVisionSource?: string;
   /** project profile（framework/profiles）。缺配置时由 config 归一为 hmos-app */
   resolvedProfile: HarnessResolvedProfile;
   /** framework 资产根（standalone = projectRoot；consumer = projectRoot/framework） */

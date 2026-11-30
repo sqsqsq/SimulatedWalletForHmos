@@ -2,9 +2,14 @@
 import fs from 'fs';
 import path from 'path';
 import { acCoverageCoversScope, type AcCoverageReport } from './ac-coverage-report';
-import { featureFilePath, relFeatureFile } from '../../config';
+import { featureFilePath, relFeatureFile, resolveFeatureArtifact, type FeaturePathOptions } from '../../config';
+import { detectRepoLayout, resolveProbeFrameworkRoot } from '../../repo-layout';
 import { isUnitUtLayer } from './acceptance-layering';
+import { loadReleaseManifest } from './framework-integrity';
+import { readArtifactInventory } from './skill-contract';
 import { hasExactUtBranchTag, hasExactUtScopeTag } from './ut-tag-match';
+
+export const COVERAGE_EVIDENCE_ARTIFACT = 'coverage-evidence@1';
 export type EvidenceSourceKind =
   | 'dag_archived'
   | 'dag_ephemeral'
@@ -59,8 +64,8 @@ export function ephemeralFlowDagRel(projectRoot: string, feature: string): strin
   return relFeatureFile(projectRoot, feature, 'ut/reports/flow-dag');
 }
 
-export function coverageEvidenceRel(projectRoot: string, feature: string): string {
-  return relFeatureFile(projectRoot, feature, 'ut/reports/coverage-evidence.json');
+export function coverageEvidenceRel(projectRoot: string, feature: string, frameworkRoot?: string): string {
+  return path.relative(projectRoot, resolveCoverageEvidencePath(projectRoot, feature, frameworkRoot)).replace(/\\/g, '/');
 }
 
 /** Absolute ephemeral flow-dag directory for a feature. */
@@ -68,16 +73,45 @@ export function ephemeralFlowDagDir(projectRoot: string, feature: string): strin
   return featureFilePath(projectRoot, feature, path.join('ut', 'reports', 'flow-dag'));
 }
 
-export function resolveCoverageEvidencePath(projectRoot: string, feature: string): string {
-  return featureFilePath(projectRoot, feature, path.join('ut', 'reports', 'coverage-evidence.json'));
+export function resolveCoverageEvidencePath(
+  projectRoot: string,
+  feature: string,
+  frameworkRoot?: string,
+  opts?: FeaturePathOptions,
+): string {
+  const root = frameworkRoot ?? resolveProbeFrameworkRoot(projectRoot, __dirname);
+  let inventory: ReturnType<typeof readArtifactInventory>;
+  try {
+    inventory = readArtifactInventory(root);
+  } catch (error) {
+    // A read-only probe may find just skills/workflows in the project. A selected runtime or release must supply its own inventory.
+    if (frameworkRoot !== undefined || (error as NodeJS.ErrnoException).code !== 'ENOENT'
+        || fs.existsSync(path.join(root, 'harness', 'harness-runner.ts')) || loadReleaseManifest(root).state !== 'absent') throw error;
+    inventory = readArtifactInventory(detectRepoLayout(__dirname).frameworkRoot);
+  }
+  const registered = inventory.artifacts.find(artifact => artifact.id === COVERAGE_EVIDENCE_ARTIFACT);
+  const registeredPath = coverageEvidenceInventoryPath(registered?.paths);
+  if (!registeredPath) {
+    throw new Error(`[coverage-evidence] ${COVERAGE_EVIDENCE_ARTIFACT} 须登记唯一的 Feature 相对路径`);
+  }
+  return resolveFeatureArtifact(projectRoot, feature, registeredPath, opts).actualPath;
+}
+
+export function coverageEvidenceInventoryPath(paths: readonly string[] | undefined): string | undefined {
+  const name = paths?.length === 1 ? paths[0] : undefined;
+  const normalized = name?.trim().replace(/\\/g, '/');
+  if (normalized && !path.posix.isAbsolute(normalized) && !/^[a-z]:/i.test(normalized)
+      && !normalized.split('/').some(segment => segment === '.' || segment === '..')) return name;
+  return undefined;
 }
 
 export function readCoverageEvidence(
   projectRoot: string,
   feature: string,
+  frameworkRoot?: string,
 ): CoverageEvidenceReadObservation {
-  const absPath = resolveCoverageEvidencePath(projectRoot, feature);
-  const relPath = coverageEvidenceRel(projectRoot, feature);
+  const absPath = resolveCoverageEvidencePath(projectRoot, feature, frameworkRoot);
+  const relPath = path.relative(projectRoot, absPath).replace(/\\/g, '/');
   if (!fs.existsSync(absPath)) return { status: 'missing', absPath, relPath };
   try {
     const raw = fs.readFileSync(absPath, 'utf-8').replace(/^\uFEFF/, '');
@@ -110,19 +144,10 @@ export function readCoverageEvidence(
 export function loadCoverageEvidence(
   projectRoot: string,
   feature: string,
+  frameworkRoot?: string,
 ): CoverageEvidenceFile | null {
-  const observed = readCoverageEvidence(projectRoot, feature);
+  const observed = readCoverageEvidence(projectRoot, feature, frameworkRoot);
   return observed.status === 'loaded' ? observed.evidence : null;
-}
-
-export function writeCoverageEvidence(
-  projectRoot: string,
-  feature: string,
-  doc: CoverageEvidenceFile,
-): void {
-  const abs = resolveCoverageEvidencePath(projectRoot, feature);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, `${JSON.stringify(doc, null, 2)}\n`, 'utf-8');
 }
 
 export function highestEvidenceSource(

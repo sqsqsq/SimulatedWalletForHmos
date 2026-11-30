@@ -10,11 +10,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { featureDir, loadFrameworkConfig } from '../../config';
 import { inferRepoLayout } from '../../repo-layout';
-import { loadLocalConfig } from './framework-local-config';
 import {
   canaryAdmissibleForExecution,
   isVisionCanaryFresh,
   probeAdapterImageInput,
+  selectVisionInputEvidence,
+  type VisionCapabilitySource,
 } from './multimodal-probe';
 
 export type VisionCapabilityVerdict = 'tool_read' | 'native' | 'none' | 'unknown';
@@ -23,8 +24,9 @@ export type VisionCapabilityScope = 'adapter_declared' | 'run_probed';
 export interface VisionCapabilityAxis {
   verdict: VisionCapabilityVerdict;
   scope: VisionCapabilityScope;
+  source: VisionCapabilitySource;
   evidence: {
-    /** 只有 canary 分支写它——它同时是「本 axis 来源为 probe」的唯一判据（plan 8d2b4f60 D1）。 */
+    /** 只有获采信的 canary 分支写它，终签需要此实测证据。 */
     canary_probed_at?: string;
     canary_run_id?: string;
     reason: string;
@@ -68,35 +70,27 @@ function resolveAdapter(args: ResolveVisionContextArgs): string {
 
 function resolveCapabilityAxis(args: ResolveVisionContextArgs): VisionCapabilityAxis {
   const adapter = resolveAdapter(args);
-
-  let local: ReturnType<typeof loadLocalConfig> = null;
-  try {
-    local = loadLocalConfig(args.projectRoot);
-  } catch {
-    local = null;
-  }
-
-  const override = local?.vision?.image_input_override;
-  if (override) {
+  const selected = selectVisionInputEvidence(args.projectRoot, canary =>
+    isVisionCanaryFresh(canary, adapter) &&
+    canaryAdmissibleForExecution(canary, { runId: args.runId, modelPin: args.modelPin }));
+  if (selected.source === 'image_input_override') {
+    const { override } = selected;
     return {
       verdict: override === 'none' ? 'none' : override === 'native_attach' ? 'native' : 'tool_read',
       scope: 'run_probed',
+      source: selected.source,
       evidence: { reason: `vision.image_input_override=${override}（用户显式声明）` },
     };
   }
-
-  const canary = local?.vision?.canary;
-  if (
-    isVisionCanaryFresh(canary, adapter) &&
-    canaryAdmissibleForExecution(canary, { runId: args.runId, modelPin: args.modelPin })
-  ) {
+  if (selected.source === 'probe') {
+    const { canary } = selected;
     return {
-      verdict: canary!.verdict === 'tool_read' ? 'tool_read' : canary!.verdict === 'none' ? 'none' : 'unknown',
+      verdict: canary.verdict === 'tool_read' ? 'tool_read' : canary.verdict === 'none' ? 'none' : 'unknown',
       scope: 'run_probed',
+      source: selected.source,
       evidence: {
-        canary_probed_at: canary!.probed_at,
-        ...(canary!.run_id ? { canary_run_id: canary!.run_id } : {}),
-        reason: `canary ${canary!.verdict}（${canary!.probed_via ?? 'goal'}${canary!.model ? `，model=${canary!.model}` : ''}）`,
+        ...selected.evidence,
+        reason: `canary ${canary.verdict}（${canary.probed_via ?? 'goal'}${canary.model ? `，model=${canary.model}` : ''}）`,
       },
     };
   }
@@ -107,12 +101,14 @@ function resolveCapabilityAxis(args: ResolveVisionContextArgs): VisionCapability
     return {
       verdict: probe.imageInput === 'none' ? 'none' : probe.imageInput === 'native_attach' ? 'native' : 'tool_read',
       scope: 'adapter_declared',
+      source: probe.source,
       evidence: { reason: `adapter 声明（${probe.reason}）——未经实测，仅表示可尝试` },
     };
   } catch (error) {
     return {
       verdict: 'unknown',
       scope: 'adapter_declared',
+      source: selected.source,
       evidence: { reason: `adapter 声明不可读（${(error as Error).message}）` },
     };
   }

@@ -20,7 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { createRuntimeArtifactPredicate, resolvePhaseEvidenceManifest, loadPhaseEvidenceManifest, evidenceEntryMatchesCurrentFile, identityNeutralEvidenceDigest,
-  PHASE_OUTPUT_FILES_BY_PHASE, PHASE_OPTIONAL_OUTPUT_FILES_BY_PHASE, PHASE_OPTIONAL_OUTPUT_RELPATHS_BY_PHASE } from './phase-evidence-manifest';
+  PHASE_OUTPUT_FILES_BY_PHASE, PHASE_OPTIONAL_OUTPUT_FILES_BY_PHASE, phaseOptionalOutputPaths } from './phase-evidence-manifest';
 import { GLOBAL_FEATURE_SENTINEL, type ContextFileEntry, type Phase } from './types';
 import { readImplementationReviewChanges, implementationReviewReferences, type ImplementationReviewChanges } from './diff-scope';
 import type { StatusDiffEntry } from './git-diff';
@@ -84,7 +84,7 @@ export function collectTestStrengthContext(input: CurrentAcceptanceEvidenceInput
     const changes = verifierUsesImplementationChanges(input.phase) ? input.implementationChanges : null;
     const references = changes === undefined ? implementationReviewReferences(input.projectRoot, input.feature, { featureSpec: spec }) : [];
     const planned = implementationFiles(input.projectRoot, input.feature, contracts, runId, changes, references);
-    const coverage = loadCoverageEvidence(input.projectRoot, input.feature);
+    const coverage = loadCoverageEvidence(input.projectRoot, input.feature, input.frameworkRoot);
     const manifest = loadPhaseEvidenceManifest(input.projectRoot, input.feature, 'ut');
     const explicitTests = Object.values(input.resolvedInputs?.values ?? {}).flatMap(value => value.state === 'resolved'
       && value.binding.source.kind === 'derive' && value.binding.source.provider_id === 'derive.test-targets' ? value.binding.source_refs : []);
@@ -162,7 +162,7 @@ export function collectNativeAcceptanceEvidence(input: CurrentAcceptanceEvidence
       label, kind: 'path', content: 'Read this current native execution original for the signed test sources and exact case names.',
     }));
   }
-  const { featurePhaseReportsDir, featureFilePath, artifactReadCandidatePaths, loadFrameworkConfig } = require('../../config') as typeof import('../../config');
+  const { featurePhaseReportsDir, artifactReadCandidatePaths, loadFrameworkConfig } = require('../../config') as typeof import('../../config');
   const reports = featurePhaseReportsDir(projectRoot, feature, phase, input.frameworkRoot);
   let subject = input.subjectId;
   if (subject === undefined) {
@@ -231,7 +231,7 @@ export function collectNativeAcceptanceEvidence(input: CurrentAcceptanceEvidence
     const ownedArtifacts = new Set([
       ...[...PHASE_OUTPUT_FILES_BY_PHASE[phase as Phase] ?? [], ...PHASE_OPTIONAL_OUTPUT_FILES_BY_PHASE[phase as Phase] ?? []]
         .flatMap(name => artifactReadCandidatePaths(projectRoot, feature, name)).map(file => toPosixRel(projectRoot, file)),
-      ...(PHASE_OPTIONAL_OUTPUT_RELPATHS_BY_PHASE[phase as Phase] ?? []).map(file => toPosixRel(projectRoot, featureFilePath(projectRoot, feature, file))),
+      ...phaseOptionalOutputPaths({ projectRoot, feature, phase: phase as Phase, frameworkRoot: input.frameworkRoot }).map(file => toPosixRel(projectRoot, file)),
     ]);
     const anchoredSourcePaths = new Set(host.utAcceptanceSourcePaths(material?.files.map(file => file.path) ?? []));
     const anchoredSources = material?.files.filter(file => anchoredSourcePaths.has(file.path) && !file.path.startsWith(nativePrefix)
@@ -273,7 +273,7 @@ export function collectNativeAcceptanceEvidence(input: CurrentAcceptanceEvidence
     if (!manifest?.integrityOk) return fallback();
     const bound = [...manifest.manifest.inputs, ...manifest.manifest.outputs];
     const { loadCoverageEvidence } = require('./coverage-evidence') as typeof import('./coverage-evidence');
-    const coverage = loadCoverageEvidence(projectRoot, feature);
+    const coverage = loadCoverageEvidence(projectRoot, feature, input.frameworkRoot);
     const tests = input.testSources?.length ? [...input.testSources] : scopeIds.size ? coverage?.feature === feature ? [...new Set((coverage.mappings ?? [])
       .filter(mapping => scopeIds.has(mapping.scope_id) && mapping.evidence_source === 'ut_tags')
       .map(mapping => mapping.evidence_ref).filter((file): file is string => !!file))] : []
