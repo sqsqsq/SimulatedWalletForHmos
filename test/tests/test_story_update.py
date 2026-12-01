@@ -1724,7 +1724,7 @@ class TheRegistrationSaysWhatRan(StoryIsRegisteredAgainAfterChangesCase):
             with self.subTest(name):
                 error = self.archived_with(outcome, node=node)
                 self.assertIn(why, error)
-                self.assertIn("只补登记：`python doc/extensions/base/skills/story/scripts/core/story_flow.py archived", error)
+                self.assertIn("只补登记：`python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py archived", error)
                 self.assertIn("不要重新上传", error)
                 self.assertNotIn("重新归档", error)
                 self.assertNotIn("不合格", error)

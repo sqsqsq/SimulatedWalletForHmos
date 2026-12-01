@@ -2384,11 +2384,20 @@ def _chain_resolves(root: Path, src: Path, ref: str) -> bool:
     if not ref:
         return True
     cands = [root / ref]
+    if ref.startswith("doc/extensions/devops/adapters/"):
+        return True  # 2.0 业务侧对接实现归目标仓，不随通用机制包交付
     if ref.startswith("doc/extensions/adapters/"):
-        return True  # 业务侧对接实现归目标仓，不随通用机制包交付
+        return not (root / "devops" / "base").is_dir()  # 2.0 布局不再放行旧 1.x adapters 路径
     if ref.startswith("doc/extensions/"):
         tail = ref[len("doc/extensions/"):]
-        cands.extend([root / tail, _mech_root(root) / tail.removeprefix("base/")])
+        if (root / "devops" / "base").is_dir():
+            # 2.0 插件布局严格要求 doc/extensions/devops/...，不再静默放行旧 1.x doc/extensions/base/ 路径
+            if tail.startswith("devops/base/"):
+                cands.append(_mech_root(root) / tail[len("devops/base/"):])
+            elif tail.startswith("devops/"):
+                cands.append(root / tail)
+        else:
+            cands.extend([root / tail, _mech_root(root) / tail.removeprefix("base/")])
     cur = src.parent
     while True:
         cands.append(cur / ref)

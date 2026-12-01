@@ -815,6 +815,74 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             p_ins_un, _ = _ext_cli(repo, "inspect")
             self.assertEqual(0, p_ins_un.returncode, p_ins_un.stdout + p_ins_un.stderr)
 
+    def test_s41_r2_live_story_bridge_commands_and_all_routes(self) -> None:
+        """S41 R2：从已装唯一 Story 桥打开正文，按正文原命令执行本地需求计时、init 与 status，并核全量 2.0 路由落点。"""
+        import re
+        with tempfile.TemporaryDirectory(prefix="s41-r2-story-live-") as td:
+            root = Path(td)
+            pkg = root / "pkg-2.0.8"
+            publish_to_demo.pack_external_base(DEV_EXT, pkg)
+            repo = root / "consumer"
+            _init_repo(repo, adapters=["codex", "opencode", "deepseek-harness"])
+            self.assertEqual(0, _ext_cli(repo, "init")[0].returncode)
+            p_in, _ = _ext_cli(repo, "install", "--source", str(pkg))
+            self.assertEqual(0, p_in.returncode, p_in.stdout + p_in.stderr)
+
+            # 1) 从真实物化的 Codex 桥解析 sourceRel 并打开正文
+            bridge = repo / ".codex" / "skills" / "story" / "SKILL.md"
+            self.assertTrue(bridge.is_file())
+            b_txt = bridge.read_text(encoding="utf-8")
+            m_src = re.search(r'"sourceRel"\s*:\s*"([^"]+)"', b_txt)
+            self.assertIsNotNone(m_src, b_txt)
+            source_rel = m_src.group(1)
+            self.assertEqual("doc/extensions/devops/base/skills/story/SKILL.md", source_rel)
+            skill_doc = repo / Path(*source_rel.split("/"))
+            self.assertTrue(skill_doc.is_file())
+            skill_txt = skill_doc.read_text(encoding="utf-8")
+            self.assertNotIn("doc/extensions/base/", skill_txt)
+            self.assertNotIn("doc/extensions/adapters/", skill_txt)
+
+            # 2) 从正文原样提取计时、init、status 三条命令并实际执行（本地需求 LOCAL-R2）
+            m_begin = re.search(r"(python\s+doc/extensions/devops/base/skills/story/scripts/core/usage\.py\s+--project-root\s+\.\s+--feature\s+<AR>\s+--begin\s+--step\s+story)", skill_txt)
+            m_init = re.search(r"(python\s+doc/extensions/devops/base/skills/story/scripts/core/story_flow\.py\s+init\s+--feature\s+<AR>)", skill_txt)
+            m_status = re.search(r"(python\s+doc/extensions/devops/base/skills/story/scripts/core/story_flow\.py\s+status\s+--feature\s+<编号>)", skill_txt)
+            self.assertTrue(m_begin and m_init and m_status, "正文缺少计时/init/status 原命令")
+
+            cmd_begin = m_begin.group(1).replace("<AR>", "LOCAL-R2").split()
+            cmd_init = m_init.group(1).replace("<AR>", "LOCAL-R2").split()
+            cmd_status = m_status.group(1).replace("<编号>", "LOCAL-R2").split()
+            for idx, cmd in enumerate((cmd_begin, cmd_init, cmd_status)):
+                cmd[0] = sys.executable
+                r = _run(cmd, repo)
+                self.assertEqual(0, r.returncode, f"step={idx} cmd={cmd}: {r.stdout}{r.stderr}")
+                if idx == 2:
+                    st_out = json.loads(r.stdout)
+                    self.assertEqual("LOCAL-R2", st_out.get("feature"), st_out)
+                    self.assertNotIn("doc/extensions/base/", r.stdout)
+
+            self.assertTrue((repo / "doc" / "features" / "LOCAL-R2" / "AR" / "story-src" / "story-flow.json").is_file())
+            self.assertTrue((repo / "doc" / "usage.json").is_file())
+            self.assertFalse((repo / "doc" / "extensions" / "devops" / ".adapt").exists(), "普通 /story 起步不得创建 .adapt/")
+
+            # 3) 核对正文与子路由（update / archive / stats / knowledge / phases / rules）引用的全部 doc/extensions/devops/base/ 路径均落到真实文件
+            base_root = repo / "doc" / "extensions" / "devops" / "base"
+            for doc_p in list(base_root.rglob("*.md")) + list(base_root.rglob("*.yaml")):
+                if doc_p.name == "upgrade-changes.md":
+                    continue
+                txt = doc_p.read_text(encoding="utf-8")
+                self.assertNotIn("doc/extensions/base/", txt, f"残留旧 1.x 路径: {doc_p}")
+                self.assertNotIn("doc/extensions/adapters/", txt, f"残留旧 1.x adapters 路径: {doc_p}")
+                for ref in re.findall(r"doc/extensions/devops/base/[A-Za-z0-9_./-]+", txt):
+                    if "<" in ref:
+                        continue
+                    self.assertTrue((repo / Path(*ref.split("/"))).exists(), f"{doc_p.name} 引用不存在: {ref}")
+
+            # 4) 核 update --action status 与 story-stats/SKILL.md 实跑命令
+            r_upd = _run([sys.executable, "doc/extensions/devops/base/skills/story/scripts/core/story_flow.py", "update", "--feature", "LOCAL-R2", "--action", "status"], repo)
+            self.assertEqual(0, r_upd.returncode, r_upd.stdout + r_upd.stderr)
+            r_stats = _run([sys.executable, "doc/extensions/devops/base/skills/story-stats/scripts/stats.py", "collect", "--project-root", "."], repo)
+            self.assertEqual(0, r_stats.returncode, r_stats.stdout + r_stats.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

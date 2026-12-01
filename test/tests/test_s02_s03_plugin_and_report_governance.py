@@ -346,55 +346,134 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertEqual(before_b, biz_manifest.read_bytes())
             swap.unlink()
             lock = ext / "devops" / ".adapt" / ".knowledge-manifest.lock"
-            lock.write_text("99999\n", encoding="utf-8")
+            lock.write_text('{"pid":999999,"startedAt":"2026-12-01T00:00:00.000Z","target":"devops/knowledge/manifest.yaml","origBackup":"devops/knowledge/.manifest.yaml.orig.999999"}\n', encoding="utf-8")
             r_lck = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
             self.assertEqual(1, r_lck.returncode, r_lck.stdout + r_lck.stderr)
+            self.assertIn("pid=999999", r_lck.stderr)
+            self.assertIn("删除该锁文件", r_lck.stderr)
             self.assertEqual(before_b, biz_manifest.read_bytes())
+            # 模拟强杀导致 manifest 缺失而原像仍在：残锁提示须指出原像恢复路径
+            stale_orig = kdir / ".manifest.yaml.orig.999999"
+            stale_orig.write_bytes(before_b)
+            biz_manifest.unlink()
+            r_lck_rec = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(1, r_lck_rec.returncode, r_lck_rec.stdout + r_lck_rec.stderr)
+            self.assertIn("manifest.yaml.orig.999999", r_lck_rec.stderr)
+            biz_manifest.write_bytes(before_b)
+            stale_orig.unlink()
             lock.unlink()
 
-            # (b) 真实 preload 注入：在提交瞬间模拟外部编辑器保存新注释 → --mark-adapted 返回非 0、人工新注释被保留且未写入游标
-            biz_manifest.write_text(m_v1, encoding="utf-8")
-            preload_race = root / "inject-race.cjs"
-            preload_race.write_text(
-                "const fs = require('node:fs');\n"
-                "const orig = fs.renameSync;\n"
-                "let fired = false;\n"
-                "fs.renameSync = function(a, b) {\n"
-                "  if (!fired && String(b).endsWith('manifest.yaml')) {\n"
-                "    fired = true;\n"
-                "    fs.writeFileSync(b, fs.readFileSync(b, 'utf8') + '# external-editor-save\\n', 'utf8');\n"
-                "  }\n"
-                "  return orig.call(this, a, b);\n"
-                "};\n",
-                encoding="utf-8",
-            )
-            r_race = _run(["node", "--require", str(preload_race), str(scan), "--mark-adapted", "--target", str(repo)], repo)
-            self.assertEqual(1, r_race.returncode, r_race.stdout + r_race.stderr)
-            race_txt = biz_manifest.read_text(encoding="utf-8")
-            self.assertIn("# external-editor-save", race_txt, "并发保存的新人工注释不得被覆盖丢失")
-            self.assertNotIn("adapted_for:", race_txt, "检测到并发保存时不得写入游标")
-            self.assertFalse(lock.exists(), "并发中止后不得残留写锁")
+            # (b) 真实 preload 注入（R1 完整矩阵）：原位并发保存 + 临时件原子 rename（move 前 / link 前 / link 后）→ 全部返回 1、完整保留人工字节且未写入两项游标
+            for mode_name, hook_js, marker in (
+                (
+                    "in_place_before_move",
+                    "const fs = require('node:fs');\n"
+                    "const orig = fs.renameSync;\n"
+                    "let fired = false;\n"
+                    "fs.renameSync = function(a, b) {\n"
+                    "  if (!fired && String(a).endsWith('manifest.yaml')) {\n"
+                    "    fired = true;\n"
+                    "    fs.writeFileSync(a, fs.readFileSync(a, 'utf8') + '# editor-inplace-save\\n', 'utf8');\n"
+                    "  }\n"
+                    "  return orig.call(this, a, b);\n"
+                    "};\n",
+                    "# editor-inplace-save",
+                ),
+                (
+                    "atomic_rename_before_move",
+                    "const fs = require('node:fs'); const path = require('node:path');\n"
+                    "const orig = fs.renameSync;\n"
+                    "let fired = false;\n"
+                    "fs.renameSync = function(a, b) {\n"
+                    "  if (!fired && String(a).endsWith('manifest.yaml')) {\n"
+                    "    fired = true;\n"
+                    "    const ed = path.join(path.dirname(String(a)), '.editor-atomic-1.tmp');\n"
+                    "    fs.writeFileSync(ed, fs.readFileSync(a, 'utf8') + '# editor-atomic-before-move\\n', 'utf8');\n"
+                    "    orig.call(fs, ed, a);\n"
+                    "  }\n"
+                    "  return orig.call(this, a, b);\n"
+                    "};\n",
+                    "# editor-atomic-before-move",
+                ),
+                (
+                    "atomic_rename_before_link",
+                    "const fs = require('node:fs'); const path = require('node:path');\n"
+                    "const origLink = fs.linkSync;\n"
+                    "let fired = false;\n"
+                    "fs.linkSync = function(a, b) {\n"
+                    "  if (!fired && String(b).endsWith('manifest.yaml')) {\n"
+                    "    fired = true;\n"
+                    "    const ed = path.join(path.dirname(String(b)), '.editor-atomic-2.tmp');\n"
+                    "    fs.writeFileSync(ed, 'entries: []\\n# editor-atomic-before-link\\n', 'utf8');\n"
+                    "    fs.renameSync(ed, b);\n"
+                    "  }\n"
+                    "  return origLink.call(this, a, b);\n"
+                    "};\n",
+                    "# editor-atomic-before-link",
+                ),
+                (
+                    "atomic_rename_after_link",
+                    "const fs = require('node:fs'); const path = require('node:path');\n"
+                    "const origLink = fs.linkSync;\n"
+                    "let fired = false;\n"
+                    "fs.linkSync = function(a, b) {\n"
+                    "  const res = origLink.call(this, a, b);\n"
+                    "  if (!fired && String(b).endsWith('manifest.yaml')) {\n"
+                    "    fired = true;\n"
+                    "    const ed = path.join(path.dirname(String(b)), '.editor-atomic-3.tmp');\n"
+                    "    fs.writeFileSync(ed, 'entries: []\\n# editor-atomic-after-link\\n', 'utf8');\n"
+                    "    fs.renameSync(ed, b);\n"
+                    "  }\n"
+                    "  return res;\n"
+                    "};\n",
+                    "# editor-atomic-after-link",
+                ),
+            ):
+                biz_manifest.write_bytes(m_v1.encode("utf-8"))
+                preload_race = root / f"inject-race-{mode_name}.cjs"
+                preload_race.write_text(hook_js, encoding="utf-8")
+                r_race = _run(["node", "--require", str(preload_race), str(scan), "--mark-adapted", "--target", str(repo)], repo)
+                self.assertEqual(1, r_race.returncode, f"{mode_name}: {r_race.stdout}{r_race.stderr}")
+                race_txt = biz_manifest.read_text(encoding="utf-8")
+                self.assertIn(marker, race_txt, f"{mode_name}: 并发保存的新人工注释不得丢失")
+                self.assertNotIn("adapted_for:", race_txt, f"{mode_name}: 检测到并发保存时不得写入 adapted_for")
+                self.assertNotIn("reviewed_knowledge_digest:", race_txt, f"{mode_name}: 检测到并发保存时不得写入 reviewed_knowledge_digest")
+                self.assertFalse(lock.exists(), f"{mode_name}: 并发中止后不得残留写锁")
+                self.assertEqual([], [p.name for p in kdir.glob(".manifest.yaml.*")], f"{mode_name}: 不得残留临时/原像文件")
 
-            # (c) 真实 preload 注入：写临时件后强制 process.exit(99) → 原清单完好非空且不残留写锁与临时件
-            biz_manifest.write_text(m_v1, encoding="utf-8")
-            orig_bytes = biz_manifest.read_bytes()
-            preload_crash = root / "inject-crash.cjs"
-            preload_crash.write_text(
-                "const fs = require('node:fs');\n"
-                "const orig = fs.fsyncSync;\n"
-                "let fired = false;\n"
-                "fs.fsyncSync = function(fd) {\n"
-                "  const res = orig.call(this, fd);\n"
-                "  if (!fired) { fired = true; process.exit(99); }\n"
-                "  return res;\n"
-                "};\n",
-                encoding="utf-8",
-            )
-            r_crash = _run(["node", "--require", str(preload_crash), str(scan), "--mark-adapted", "--target", str(repo)], repo)
-            self.assertEqual(99, r_crash.returncode, r_crash.stdout + r_crash.stderr)
-            self.assertEqual(orig_bytes, biz_manifest.read_bytes(), "中途崩溃后清单原件必须保持完整非零字节")
-            self.assertFalse(lock.exists(), "崩溃退出后不得残留写锁")
-            self.assertEqual([], [p.name for p in kdir.glob(".manifest.yaml.*")], "崩溃退出后不得残留临时文件")
+            # (c) 真实 preload 注入：fsync 后及 move→link 间隙强制 process.exit(99) → 原清单完好且零残件
+            for crash_name, crash_js in (
+                (
+                    "after_fsync",
+                    "const fs = require('node:fs');\n"
+                    "const orig = fs.fsyncSync;\n"
+                    "let fired = false;\n"
+                    "fs.fsyncSync = function(fd) {\n"
+                    "  const res = orig.call(this, fd);\n"
+                    "  if (!fired) { fired = true; process.exit(99); }\n"
+                    "  return res;\n"
+                    "};\n",
+                ),
+                (
+                    "between_move_and_link",
+                    "const fs = require('node:fs');\n"
+                    "const origLink = fs.linkSync;\n"
+                    "let fired = false;\n"
+                    "fs.linkSync = function(a, b) {\n"
+                    "  if (!fired && String(b).endsWith('manifest.yaml')) { fired = true; process.exit(99); }\n"
+                    "  return origLink.call(this, a, b);\n"
+                    "};\n",
+                ),
+            ):
+                biz_manifest.write_bytes(m_v1.encode("utf-8"))
+                orig_bytes = biz_manifest.read_bytes()
+                preload_crash = root / f"inject-crash-{crash_name}.cjs"
+                preload_crash.write_text(crash_js, encoding="utf-8")
+                r_crash = _run(["node", "--require", str(preload_crash), str(scan), "--mark-adapted", "--target", str(repo)], repo)
+                self.assertEqual(99, r_crash.returncode, f"{crash_name}: {r_crash.stdout}{r_crash.stderr}")
+                self.assertEqual(orig_bytes, biz_manifest.read_bytes(), f"{crash_name}: 崩溃后清单原件必须保持完整字节")
+                self.assertFalse(lock.exists(), f"{crash_name}: 崩溃退出后不得残留写锁")
+                self.assertEqual([], [p.name for p in kdir.glob(".manifest.yaml.*")], f"{crash_name}: 崩溃退出后不得残留临时/原像文件")
 
             # (d) R2：缺失或篡改宿主桥时 --mark-adapted 拒绝写游标且清单字节不变；恢复后正常写入
             opencode_bridge = repo / ".opencode" / "skill" / "story" / "SKILL.md"
