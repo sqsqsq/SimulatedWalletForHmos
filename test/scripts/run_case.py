@@ -3385,6 +3385,22 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
                 errors.append(f"suite 登记的 {point} 评审包路径（{rev_reg_path}）与当前检查点评审路径（{expected_rev}）不一致")
         elif (in_suite_layout or require_suite_registration) and isinstance(fixed.get("review"), dict):
             errors.append(f"suite 登记的 {point} 评审包缺少必需字段 path")
+    # 0b) suite 登记物理归属或必需运行身份（case/run_id/out_dir/checkpoint/path）任一未确认时，
+    #     当场在首读前终止，绝不继续打开正文树、依赖包、评审包或事件流/原生会话！
+    if errors:
+        return {
+            "ok": False,
+            "physical_ownership_ok": False,
+            "formal_scoring_allowed": False,
+            "point": point,
+            "checkpoints_dir": str(checkpoints_dir),
+            "suite_registered": isinstance(fixed, dict),
+            "tree_digest": None,
+            "dependencies_manifest_sha256": None,
+            "review_manifest_sha256": None,
+            "errors": errors,
+            "pending_items": [],
+        }
     # 始终从已锚定的检查点目录读取三组原件，先逐组校验物理归属（拒绝目录联接/符号链接），不通过绝不读取
     tree_dir = expected_tree
     dep_dir = expected_dep

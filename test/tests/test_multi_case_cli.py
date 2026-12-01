@@ -4846,4 +4846,124 @@ class S36PreReadOwnershipGateTests(unittest.TestCase):
             self.assertFalse(m_g6["formal_scoring_allowed"], "G6 含 DSH 欠件，formal_scoring_allowed 应为 False")
             self.assertEqual(1, m_g6["events"])
 
+    def test_s36_suite_registration_ownership_and_identity_failures_abort_before_first_read(self) -> None:
+        """S36 第八次评审 R1 余项：suite 登记缺失/链接重定向/运行身份错配在首读前即终止，同时保持合法独立 run 可读。"""
+        import contextlib
+        import io
+        import measure_run
+        import run_case as rc
+        import run_multi_case as rmc
+
+        # 1) 合法独立运行（非 cases/ suite 布局、无 suite.json）→ 允许正常进入事件读取（不误杀独立 run）
+        with tempfile.TemporaryDirectory(prefix="s36-standalone-") as td:
+            root = Path(td)
+            run_dir = root / "standalone-run"
+            cp_dir = run_dir / "checkpoints"
+            tree_d, dep_d, rev_d = cp_dir / "initial", cp_dir / "initial.dependencies", cp_dir / "initial.review"
+            (tree_d / "AR").mkdir(parents=True)
+            (tree_d / "AR" / "story.md").write_text("# Standalone Story\n", encoding="utf-8")
+            tdig = rc._tree_digest(tree_d)
+            dep_d.mkdir(parents=True)
+            dep_mb = (json.dumps({"status": "complete", "tree_digest": tdig, "dependencies": []}, sort_keys=True) + "\n").encode("utf-8")
+            (dep_d / "manifest.json").write_bytes(dep_mb)
+            dep_sha = hashlib.sha256(dep_mb).hexdigest()
+            rev_d.mkdir(parents=True)
+            (rev_d / "events.jsonl").write_text('{"seq":1,"type":"text","timestamp":"2026-11-30T01:00:00Z","content":"ok"}\n', encoding="utf-8")
+            (rev_d / "live.jsonl").write_text('{"event":"run_start"}\n', encoding="utf-8")
+            (rev_d / "runlog.md").write_text("# log\n", encoding="utf-8")
+            (rev_d / "state.json").write_text(json.dumps({"case": "standalone", "run_id": "standalone-run"}), encoding="utf-8")
+            rfiles = {fn: hashlib.sha256((rev_d / fn).read_bytes()).hexdigest() for fn in ("events.jsonl", "live.jsonl", "runlog.md", "state.json")}
+            (rev_d / "manifest.json").write_bytes((json.dumps({
+                "schema_version": 1, "case": "standalone", "point": "initial", "feature": "ISSUE-1",
+                "tree_digest": tdig, "dependencies_manifest_sha256": dep_sha, "files": rfiles, "missing_items": [],
+            }, sort_keys=True) + "\n").encode("utf-8"))
+            m_indep = measure_run.measure(rev_d / "events.jsonl", run_dir=rev_d)
+            self.assertTrue(m_indep["checkpoint_integrity"]["ok"], m_indep["checkpoint_integrity"])
+            self.assertTrue(m_indep["formal_scoring_allowed"], m_indep)
+            self.assertEqual(1, m_indep["events"])
+
+        # 2) 同一 suite 布局下的单点登记归属/身份失败 → verify_checkpoint_bundle 零读组件、measure 零读事件/会话、promote 零复制、resume 零投料
+        fault_cases = [
+            ("suite_json_missing", lambda c, r: (c["suite_dir"] / "suite.json").unlink()),
+            ("suite_json_corrupt", lambda c, r: (c["suite_dir"] / "suite.json").write_text("{broken-json", encoding="utf-8")),
+            ("reg_case_mismatch", lambda c, r: _mutate_suite(c["suite_dir"] / "suite.json", lambda d: d["case_states"][c["case_id"]].__setitem__("case", "wrong-case"))),
+            ("reg_run_id_mismatch", lambda c, r: _mutate_suite(c["suite_dir"] / "suite.json", lambda d: d["case_states"][c["case_id"]].__setitem__("run_id", "wrong-run"))),
+            ("reg_out_dir_mismatch", lambda c, r: _mutate_suite(c["suite_dir"] / "suite.json", lambda d: d["case_states"][c["case_id"]].__setitem__("out_dir", str(r / "other-run")))),
+            ("missing_checkpoint_record", lambda c, r: _mutate_suite(c["suite_dir"] / "suite.json", lambda d: d["case_states"][c["case_id"]]["checkpoints"].pop("initial"))),
+            ("checkpoint_path_mismatch", lambda c, r: _mutate_suite(c["suite_dir"] / "suite.json", lambda d: d["case_states"][c["case_id"]]["checkpoints"]["initial"].__setitem__("path", str(r / "other-tree")))),
+        ]
+
+        def _mutate_suite(path: Path, fn) -> None:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            fn(doc)
+            path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        for label, inject_fault in fault_cases:
+            with self.subTest(fault=label), tempfile.TemporaryDirectory(prefix=f"s36-id-{label}-") as td:
+                root = Path(td)
+                ctx = S33ReworkFullChainTests._build_complete_suite_checkpoint(root, with_dsh_missing=False)
+                promo_root = root / "promoted"
+                promo_root.mkdir()
+                inject_fault(ctx, root)
+
+                # (a) verify_checkpoint_bundle 零读正文/依赖/评审组件
+                with mock.patch.object(rc, "_tree_digest", side_effect=AssertionError(f"{label}: 登记身份失败绝不得读正文树")) as m_tree, \
+                        mock.patch.object(rc, "_verify_signed_review_dir", side_effect=AssertionError(f"{label}: 登记身份失败绝不得读评审包")) as m_rev:
+                    chk = rc.verify_checkpoint_bundle(ctx["cp_dir"], "initial")
+                self.assertFalse(chk["ok"], (label, chk))
+                self.assertFalse(chk["physical_ownership_ok"], (label, chk))
+                self.assertFalse(chk["formal_scoring_allowed"], (label, chk))
+                self.assertTrue(chk["errors"], (label, chk))
+                self.assertEqual(0, m_tree.call_count)
+                self.assertEqual(0, m_rev.call_count)
+
+                # (b) measure_run.measure 零读 events.jsonl 与 _native_sessions
+                with mock.patch.object(measure_run, "_iter_events", side_effect=AssertionError(f"{label}: 绝不得首读 events.jsonl")) as m_ev, \
+                        mock.patch.object(measure_run, "_native_sessions", side_effect=AssertionError(f"{label}: 绝不得首读原生会话")) as m_ses:
+                    m_res = measure_run.measure(ctx["rev_d"] / "events.jsonl", run_dir=ctx["rev_d"])
+                self.assertFalse(m_res["checkpoint_integrity"]["ok"])
+                self.assertFalse(m_res["formal_scoring_allowed"])
+                self.assertTrue(m_res.get("aborted_before_first_read"))
+                self.assertEqual(0, m_ev.call_count)
+                self.assertEqual(0, m_ses.call_count)
+
+                # (c) command_promote_checkpoint 零调用 _promote_tree（适用于仍可加载 suite.json 的分支）
+                if label not in ("suite_json_missing", "suite_json_corrupt"):
+                    with mock.patch.object(rmc, "OUT_ROOT", root / "suites"), \
+                            mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
+                            mock.patch.object(rmc, "FEATURES_ROOT", promo_root), \
+                            mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                            mock.patch.object(rmc, "_promote_tree", side_effect=AssertionError(f"{label}: 绝不得回流")) as m_pt:
+                        with self.assertRaises(SystemExit):
+                            rmc.command_promote_checkpoint(ctx["suite_id"], ctx["case_id"], "initial")
+                    self.assertEqual(0, m_pt.call_count)
+
+                # (d) cmd_resume_update 零调用 deliver_update_inputs、零写 RESUME_FILE
+                buf = io.StringIO()
+                with mock.patch.object(rc, "_load_case", return_value=({"feature": ctx["feature"], "update_request": "/story update"}, ctx["run_dir"], ctx["feature"])), \
+                        mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
+                        mock.patch.object(rc, "deliver_update_inputs", side_effect=AssertionError(f"{label}: 绝不得投料")) as m_del, \
+                        contextlib.redirect_stdout(buf):
+                    res_rc = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206")
+                self.assertEqual(1, res_rc, buf.getvalue())
+                self.assertEqual(0, m_del.call_count)
+                self.assertFalse((ctx["run_dir"] / rc.RESUME_FILE).exists())
+
+        # 3) suite.json 本身被替换为外部联接/符号链接（或 _is_reparse_link 命中）→ 同走首读前零读取拦截
+        with tempfile.TemporaryDirectory(prefix="s36-suite-reparse-") as td:
+            root = Path(td)
+            ctx = S33ReworkFullChainTests._build_complete_suite_checkpoint(root, with_dsh_missing=False)
+            suite_p = ctx["suite_dir"] / "suite.json"
+            orig_reparse = rc._is_reparse_link
+            with mock.patch.object(rc, "_is_reparse_link", side_effect=lambda p: True if Path(p).resolve() == suite_p.resolve() else orig_reparse(p)), \
+                    mock.patch.object(measure_run, "_iter_events", side_effect=AssertionError("suite.json 重定向绝不得首读 events")) as m_ev, \
+                    mock.patch.object(measure_run, "_native_sessions", side_effect=AssertionError("suite.json 重定向绝不得首读会话")) as m_ses:
+                m_rep = measure_run.measure(ctx["rev_d"] / "events.jsonl", run_dir=ctx["rev_d"])
+            self.assertFalse(m_rep["checkpoint_integrity"]["ok"])
+            self.assertTrue(m_rep.get("aborted_before_first_read"))
+            self.assertFalse(m_rep["formal_scoring_allowed"])
+            self.assertEqual(0, m_ev.call_count)
+            self.assertEqual(0, m_ses.call_count)
+
+
 
