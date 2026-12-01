@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -95,52 +96,50 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
     def test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s37-lifecycle-") as td:
             root = Path(td)
-            pkg_208 = root / "pkg-2.0.8"
-            publish_to_demo.pack_external_base(DEV_EXT, pkg_208)
+            pkg_209 = root / "pkg-2.0.9"
+            publish_to_demo.pack_external_base(DEV_EXT, pkg_209)
+            self.assertFalse((pkg_209 / ".adapt").exists())
+            self.assertFalse((pkg_209 / ".gitignore").exists())
 
-            # 1) 首装默认启用 → 自动运行 prepare-adapt，生成 .adapt/install-input.json（待建档），零写共享业务文件，prepare-skill 返回真实路径
+            # 1) S41 证据组 1：新包首装默认启用 → 无 activation、无 .adapt/、无 install-input.json；
+            #    prepare-skill 仅打开唯一顶层 story，3 个多余顶层桥退场，零写共享业务文件
             repo_a = root / "repo-fresh"
             _init_repo(repo_a)
             p_init, _ = _ext_cli(repo_a, "init")
             self.assertEqual(0, p_init.returncode, p_init.stdout + p_init.stderr)
-            p_inst, d_inst = _ext_cli(repo_a, "install", "--source", str(pkg_208))
+            p_inst, d_inst = _ext_cli(repo_a, "install", "--source", str(pkg_209))
             self.assertEqual(0, p_inst.returncode, p_inst.stdout + p_inst.stderr)
 
             ext_a = repo_a / "doc" / "extensions"
-            inp_file = ext_a / "devops" / ".adapt" / "install-input.json"
-            self.assertTrue(inp_file.is_file(), f"默认安装启用未生成 .adapt/install-input.json: {d_inst}")
-            inp_doc = json.loads(inp_file.read_text(encoding="utf-8"))
-            self.assertEqual("2.0.8", inp_doc["plugin_version"])
-            self.assertEqual("story-adaptation", inp_doc["adapt_skill_id"])
-            self.assertEqual("待建档", inp_doc["knowledge_state"])
-            self.assertTrue(inp_doc["needs_adapt"])
-            self.assertFalse((ext_a / "devops" / "knowledge" / "manifest.yaml").exists(), "local prepare 不得越界写业务知识清单")
-            self.assertFalse((ext_a / "devops" / "adaptation.yaml").exists(), "local prepare 不得越界写游标")
-            self.assertFalse((repo_a / "doc" / "usage.json").exists(), "local prepare 不得越界写 usage.json")
+            self.assertFalse((ext_a / "devops" / ".adapt").exists(), f"S41 首装不得生成 .adapt/ 或 install-input.json: {d_inst}")
+            self.assertFalse((ext_a / "devops" / "knowledge" / "manifest.yaml").exists())
+            self.assertFalse((ext_a / "devops" / "adaptation.yaml").exists())
+            self.assertFalse((repo_a / "doc" / "usage.json").exists())
 
-            p_ps, d_ps = _ext_cli(repo_a, "prepare-skill", "--plugin", "devops", "--skill", "story-adaptation")
+            p_ps, d_ps = _ext_cli(repo_a, "prepare-skill", "--plugin", "devops", "--skill", "story")
             self.assertEqual(0, p_ps.returncode, p_ps.stdout + p_ps.stderr)
             ps_path = str(d_ps.get("path") or (d_ps.get("skill") or {}).get("path") or "")
-            self.assertTrue(ps_path.endswith("base/skills/story-adaptation/SKILL.md"), d_ps)
-            for sid in ("story", "story-adaptation", "story-knowledge", "story-stats"):
-                self.assertTrue((repo_a / ".opencode" / "skill" / sid / "SKILL.md").is_file(), sid)
-                self.assertTrue((repo_a / ".dsh" / "skills" / sid / "SKILL.md").is_file(), sid)
+            self.assertTrue(ps_path.endswith("base/skills/story/SKILL.md"), d_ps)
+            self.assertFalse((ext_a / "devops" / ".adapt").exists(), "prepare-skill 不得创建 .adapt/")
+            self.assertTrue((repo_a / ".opencode" / "skill" / "story" / "SKILL.md").is_file())
+            self.assertTrue((repo_a / ".dsh" / "skills" / "story" / "SKILL.md").is_file())
+            for retired_sid in ("story-adaptation", "story-knowledge", "story-stats"):
+                self.assertFalse((repo_a / ".opencode" / "skill" / retired_sid).exists(), retired_sid)
+                self.assertFalse((repo_a / ".dsh" / "skills" / retired_sid).exists(), retired_sid)
+                self.assertNotEqual(0, _ext_cli(repo_a, "prepare-skill", "--plugin", "devops", "--skill", retired_sid)[0].returncode)
 
-            # 2) 首装 --no-enable → 不触发 prepare-adapt；显式 enable 后触发
+            # 2) 首装 --no-enable 与显式 enable 均零 .adapt/ 与零业务写
             repo_b = root / "repo-no-enable"
             _init_repo(repo_b)
             self.assertEqual(0, _ext_cli(repo_b, "init")[0].returncode)
-            p_noen, _ = _ext_cli(repo_b, "install", "--source", str(pkg_208), "--no-enable")
+            p_noen, _ = _ext_cli(repo_b, "install", "--source", str(pkg_209), "--no-enable")
             self.assertEqual(0, p_noen.returncode, p_noen.stdout + p_noen.stderr)
-            inp_b = repo_b / "doc" / "extensions" / "devops" / ".adapt" / "install-input.json"
-            self.assertFalse(inp_b.exists(), "--no-enable 安装时不得执行 prepare-adapt")
-
+            self.assertFalse((repo_b / "doc" / "extensions" / "devops" / ".adapt").exists())
             p_en, _ = _ext_cli(repo_b, "enable", "devops")
             self.assertEqual(0, p_en.returncode, p_en.stdout + p_en.stderr)
-            self.assertTrue(inp_b.is_file(), "显式 enable 后必须生成 .adapt/install-input.json")
-            self.assertEqual("2.0.8", json.loads(inp_b.read_text(encoding="utf-8"))["plugin_version"])
+            self.assertFalse((repo_b / "doc" / "extensions" / "devops" / ".adapt").exists())
 
-            # 3) 在 repo_a 完成真实适配（知识清单 + 有效独审 + 私有对接 + 游标 2.0.8）
+            # 3) 在 repo_a 显式 adapt（--apply 按需创建 .adapt/.gitignore="*\n" + 独审 + 对接 + 游标 2.0.9）
             shutil.copytree(REPO_ROOT / "test" / "fixtures" / "demo-extension" / "knowledge", ext_a / "knowledge")
             ad_dir = ext_a / "devops" / "adapters" / "scripts"
             ad_dir.mkdir(parents=True, exist_ok=True)
@@ -148,9 +147,19 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             (ad_dir / "token.js").write_text("module.exports = { token: 'ok' };\n", encoding="utf-8")
             scan_a = ext_a / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
             self.assertEqual(0, _run(["node", str(scan_a), "--apply", "--target", str(repo_a)], repo_a).returncode)
+            adapt_gi = ext_a / "devops" / ".adapt" / ".gitignore"
+            self.assertEqual(b"*\n", adapt_gi.read_bytes())
+            ci_a = _run(["git", "check-ignore", "-v", "--no-index", "doc/extensions/devops/.adapt/knowledge-review.md"], repo_a)
+            self.assertEqual(0, ci_a.returncode, ci_a.stdout + ci_a.stderr)
+            self.assertIn("doc/extensions/devops/.adapt/.gitignore:1:*", ci_a.stdout)
             st_a = json.loads(_run(["node", str(scan_a), "--status", "--target", str(repo_a)], repo_a).stdout)
             _write_valid_review(ext_a, st_a["knowledge"]["digest"], st_a["knowledge"]["files"])
             self.assertEqual(0, _run(["node", str(scan_a), "--mark-adapted", "--target", str(repo_a)], repo_a).returncode)
+
+            # 固定 .adapt/ 测试工作件字节供组 4 升版/停用/卸载保留边界验证
+            work_note = ext_a / "devops" / ".adapt" / "work-note.tmp"
+            work_bytes = b"adapt-temp-work-note-v1\n"
+            work_note.write_bytes(work_bytes)
 
             watched = [
                 ext_a / "devops" / "knowledge" / "manifest.yaml",
@@ -161,73 +170,51 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertFalse((ext_a / "devops" / "adaptation.yaml").exists())
             self.assertTrue((ext_a / "devops" / ".adapt" / "knowledge-review.md").is_file())
 
-            # 4) 同版同源重装 → ready 复用，全部业务资产零覆盖
-            p_re, _ = _ext_cli(repo_a, "install", "--source", str(pkg_208))
+            # 4) 同版同源重装 → 全部业务资产与 .adapt/ 工作件原字节保留
+            p_re, _ = _ext_cli(repo_a, "install", "--source", str(pkg_209))
             self.assertEqual(0, p_re.returncode, p_re.stdout + p_re.stderr)
             self.assertEqual(snap_bytes, [p.read_bytes() for p in watched])
-            self.assertTrue(inp_file.is_file())
+            self.assertEqual(work_bytes, work_note.read_bytes())
 
-            # 5) 干净克隆 + prepare-skill → 无本机临时报告仍判已就绪（needs_adapt=False），仅生成 .adapt/install-input.json，业务资产零改动
+            # 5) S41 证据组 1：干净克隆 + prepare-skill + 只读 --status → 零 .adapt/ 创建，已就绪且零脏文件
             _run(["git", "add", ".gitignore", "doc/usage.json", "doc/extensions", ".opencode", ".dsh"], repo_a)
-            self.assertEqual(0, _run(["git", "commit", "-m", "adapted 2.0.8"], repo_a).returncode)
+            self.assertEqual(0, _run(["git", "commit", "-m", "adapted 2.0.9"], repo_a).returncode)
             clone_a = root / "clone-a"
             self.assertEqual(0, _run(["git", "clone", str(repo_a), str(clone_a)], root).returncode)
             _link_fw(clone_a)
-            clone_inp = clone_a / "doc" / "extensions" / "devops" / ".adapt" / "install-input.json"
-            self.assertFalse(clone_inp.exists(), "干净克隆中 .adapt/ 不应入库")
-            self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt" / "knowledge-review.md").exists(), "临时独审报告不应入库")
-            p_cl_ps, _ = _ext_cli(clone_a, "prepare-skill", "--plugin", "devops", "--skill", "story-adaptation")
+            self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists(), "干净克隆中 .adapt/ 不应入库")
+            p_cl_ps, _ = _ext_cli(clone_a, "prepare-skill", "--plugin", "devops", "--skill", "story")
             self.assertEqual(0, p_cl_ps.returncode, p_cl_ps.stdout + p_cl_ps.stderr)
-            self.assertTrue(clone_inp.is_file())
-            cl_doc = json.loads(clone_inp.read_text(encoding="utf-8"))
-            self.assertEqual("2.0.8", cl_doc["plugin_version"])
-            self.assertEqual("已就绪", cl_doc["knowledge_state"])
-            self.assertEqual("persisted", cl_doc["review_source"])
-            self.assertFalse(cl_doc["needs_adapt"])
+            self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists(), "干净克隆 prepare-skill 不得创建 .adapt/")
+            cl_scan = clone_a / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+            cl_st = json.loads(_run(["node", str(cl_scan), "--status", "--target", str(clone_a)], clone_a).stdout)
+            self.assertTrue(cl_st["adaptation_complete"])
+            self.assertEqual("persisted", cl_st["knowledge"]["review"]["source"])
+            self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists(), "只读 --status 不得创建 .adapt/")
             dirty_non_fw = [l for l in _run(["git", "status", "--porcelain"], clone_a).stdout.splitlines() if l.strip() != "?? framework/"]
-            self.assertEqual([], dirty_non_fw, f"干净克隆 local 准备不得修改或新增非忽略文件：{dirty_non_fw}")
+            self.assertEqual([], dirty_non_fw, f"干净克隆运行后不得产生非忽略改动：{dirty_non_fw}")
 
-            # 6) 停用 → 清理声明目录 .adapt（含临时报告），全部业务资产（含 manifest.yaml 游标与摘要）原字节保全；停用态升版 2.0.9 仍停用
+            # 6) S41 证据组 4（全新 2.0.9 → 2.0.10 升版 → 停用 → 卸载 + inspect）：无 activation 时 .adapt/ 与业务资产均保留（手工清理边界）
+            m_src = pkg_209 / "manifest.yaml"
+            m_src.write_text(m_src.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
+
+            p_up_en, _ = _ext_cli(repo_a, "install", "--source", str(pkg_209))
+            self.assertEqual(0, p_up_en.returncode, p_up_en.stdout + p_up_en.stderr)
+            self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "2.0.9->2.0.10 升版不得覆盖任何业务资产")
+            self.assertEqual(work_bytes, work_note.read_bytes(), "2.0.9->2.0.10 升版不得清理非 activation 的 .adapt/ 工作件")
+            self.assertEqual(b"*\n", adapt_gi.read_bytes())
+
             p_dis, _ = _ext_cli(repo_a, "disable", "devops")
             self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
-            self.assertFalse((ext_a / "devops" / ".adapt").exists(), "disable 后必须清理声明输出目录 .adapt")
-            self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "disable 不得破坏任何业务资产")
-
-            m_src = pkg_208 / "manifest.yaml"
-            m_src.write_text(m_src.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
-
-            p_up_dis, _ = _ext_cli(repo_a, "install", "--source", str(pkg_208))
-            self.assertEqual(0, p_up_dis.returncode, p_up_dis.stdout + p_up_dis.stderr)
-            self.assertFalse(inp_file.exists(), "停用态升级必须保持停用，不得运行 prepare-adapt")
             self.assertEqual(snap_bytes, [p.read_bytes() for p in watched])
+            self.assertEqual(work_bytes, work_note.read_bytes(), "S41 无 local 声明后 disable 保留 .adapt/ 工作件供手工清理")
 
-            # 7a) 停用态升版后重新启用 2.0.9 → 生成新版 .adapt/install-input.json（needs_adapt=True），业务资产原字节保全
-            p_en_209, _ = _ext_cli(repo_a, "enable", "devops")
-            self.assertEqual(0, p_en_209.returncode, p_en_209.stdout + p_en_209.stderr)
-            self.assertTrue(inp_file.is_file())
-            doc_209 = json.loads(inp_file.read_text(encoding="utf-8"))
-            self.assertEqual("2.0.9", doc_209["plugin_version"])
-            self.assertTrue(doc_209["needs_adapt"], "升级至 2.0.9 后 adapted_for 仍为 2.0.8，needs_adapt 应为 True")
-            self.assertEqual("2.0.8", doc_209["adapted_for"])
-            self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "升版不得覆盖任何业务资产")
-
-            # 7b) 启用态直接升版（repo_b 当前已启用 2.0.8 → 直接从同源 install 2.0.9）→ 自动重跑 prepare-adapt 并刷新 plugin_version=2.0.9
-            p_up_en, _ = _ext_cli(repo_b, "install", "--source", str(pkg_208))
-            self.assertEqual(0, p_up_en.returncode, p_up_en.stdout + p_up_en.stderr)
-            self.assertTrue(inp_b.is_file())
-            self.assertEqual("2.0.9", json.loads(inp_b.read_text(encoding="utf-8"))["plugin_version"])
-
-            # 8) 正常卸载（clone_a）→ 清理 .adapt，不删除目标业务成果（knowledge/manifest.yaml 游标与摘要 / adapters / usage）
-            cl_watched = [
-                clone_a / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml",
-                clone_a / "doc" / "extensions" / "devops" / "adapters" / "scripts" / "story.js",
-                clone_a / "doc" / "usage.json",
-            ]
-            cl_snap = [p.read_bytes() for p in cl_watched]
-            p_un, _ = _ext_cli(clone_a, "uninstall", "devops")
+            p_un, _ = _ext_cli(repo_a, "uninstall", "devops")
             self.assertEqual(0, p_un.returncode, p_un.stdout + p_un.stderr)
-            self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists(), "uninstall 必须退出 .adapt 目录")
-            self.assertEqual(cl_snap, [p.read_bytes() for p in cl_watched], "正常卸载绝不得删除业务成果")
+            p_insp, _ = _ext_cli(repo_a, "inspect")
+            self.assertEqual(0, p_insp.returncode)
+            self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "正常卸载绝不得删除业务成果")
+            self.assertEqual(work_bytes, work_note.read_bytes(), "正常卸载保留非受管 .adapt/ 工作件，明确手工清理边界")
 
     def test_s37_negative_env_mismatch_readiness_failure_bad_source_and_bridge_conflict(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s37-neg-") as td:
@@ -235,7 +222,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             pkg = root / "pkg"
             publish_to_demo.pack_external_base(DEV_EXT, pkg)
             repo = root / "repo"
-            _init_repo(repo, adapters=["opencode"])
+            _init_repo(repo, adapters=["opencode", "deepseek-harness"])
             self.assertEqual(0, _ext_cli(repo, "init")[0].returncode)
 
             # 1) 坏源包（缺 manifest.yaml）在安装前拒绝，宿主零污染
@@ -246,7 +233,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertNotEqual(0, p_bad.returncode)
             self.assertFalse((repo / "doc" / "extensions" / "devops").exists())
 
-            # 2) 手写桥冲突保护：无 --overwrite 保留手写文件，显式 --overwrite 仅替换授权路径
+            # 2) 手写桥冲突保护：无 --overwrite 保留手写文件，显式 --overwrite 仅替换授权路径，且 3 个多余顶层桥不物化
             hand_bridge = repo / ".opencode" / "skill" / "story" / "SKILL.md"
             hand_bridge.parent.mkdir(parents=True, exist_ok=True)
             hand_bytes = b"# hand-written custom story skill\n"
@@ -254,40 +241,28 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             p_inst, _ = _ext_cli(repo, "install", "--source", str(pkg))
             self.assertEqual(0, p_inst.returncode, p_inst.stdout + p_inst.stderr)
             self.assertEqual(hand_bytes, hand_bridge.read_bytes(), "未授权 --overwrite 时必须保留手写桥")
-            self.assertTrue((repo / ".opencode" / "skill" / "story-adaptation" / "SKILL.md").is_file(),
-                            "其余无冲突桥应照常物化")
+            self.assertTrue((repo / ".dsh" / "skills" / "story" / "SKILL.md").is_file(),
+                            "其余无冲突宿主的 /story 桥应照常物化")
+            for retired_sid in ("story-adaptation", "story-knowledge", "story-stats"):
+                self.assertFalse((repo / ".opencode" / "skill" / retired_sid).exists(), retired_sid)
             p_ow, _ = _ext_cli(repo, "materialize", "--overwrite", ".opencode/skill/story/SKILL.md")
             self.assertEqual(0, p_ow.returncode, p_ow.stdout + p_ow.stderr)
             self.assertIn("doc/extensions/devops/base/skills/story/SKILL.md", hand_bridge.read_text(encoding="utf-8"))
 
-            # 3) --prepare-on-enable 环境变量核对：缺项/版本不符/工程根不符均非零失败且不落盘
+            # 3) S41：--prepare-on-enable 已退场，且损坏既有业务知识清单不影响普通 enable / prepare-skill（业务检查仅在显式 adapt / --status 时触发）
             ext = repo / "doc" / "extensions"
-            inp_file = ext / "devops" / ".adapt" / "install-input.json"
             scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-            base_env = {
-                **os.environ,
-                "MAISON_EXTENSION_PROJECT_ROOT": str(repo),
-                "MAISON_EXTENSION_ROOT": str(ext / "devops"),
-                "MAISON_EXTENSION_VERSION": "2.0.8",
-            }
-            for bad_env in (
-                {**base_env, "MAISON_EXTENSION_VERSION": "9.9.9"},
-                {**base_env, "MAISON_EXTENSION_PROJECT_ROOT": str(root)},
-                {**base_env, "MAISON_EXTENSION_ROOT": str(ext)},
-            ):
-                inp_file.unlink(missing_ok=True)
-                proc = _run(["node", str(scan), "--prepare-on-enable"], ext / "devops", env=bad_env)
-                self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
-                self.assertFalse(inp_file.exists(), "环境不符时绝不得写出 .adapt/install-input.json")
-
-            # 4) 真实读取错误（既有业务知识清单损坏）导致 enable readiness 失败，不留下假 ready 文件
+            self.assertEqual(2, _run(["node", str(scan), "--prepare-on-enable", "--target", str(repo)], repo).returncode)
             self.assertEqual(0, _ext_cli(repo, "disable", "devops")[0].returncode)
             bad_km = ext / "devops" / "knowledge" / "manifest.yaml"
             bad_km.parent.mkdir(parents=True, exist_ok=True)
             bad_km.write_text('entries:\n  - {path: a.md, enabled: "false"}\n', encoding="utf-8")
-            p_fail_en, _ = _ext_cli(repo, "enable", "devops")
-            self.assertNotEqual(0, p_fail_en.returncode, p_fail_en.stdout + p_fail_en.stderr)
-            self.assertFalse(inp_file.exists(), "真实读取错误时不得留下 .adapt/install-input.json")
+            p_en_ok, _ = _ext_cli(repo, "enable", "devops")
+            self.assertEqual(0, p_en_ok.returncode, "S41 业务知识清单待修不得阻断插件普通启用")
+            self.assertFalse((ext / "devops" / ".adapt").exists())
+            p_ps_ok, _ = _ext_cli(repo, "prepare-skill", "--plugin", "devops", "--skill", "story")
+            self.assertEqual(0, p_ps_ok.returncode, "S41 缺适配临时目录或待审知识不得阻断普通 /story prepare-skill")
+            self.assertEqual(1, _run(["node", str(scan), "--status", "--target", str(repo)], repo).returncode)
 
     def test_s37_real_old_demo_copy_four_step_host_bridge_overwrite_and_prompt_choices(self) -> None:
         """真实旧 demo（保留基线提交 860cf4e2）副本按用户场景 B 四步升级：清旧保 knowledge → 手建三行 2.0 host → framework-init → install → 逐项授权覆盖旧桥 + 可控前台「稍后 / 现在适配」双选择。"""
@@ -383,7 +358,10 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             authorized_paths = sorted({
                 str(f.get("file") or f.get("path") or "").replace("\\", "/")
                 for f in drifted
-                if str(f.get("file") or f.get("path") or "").replace("\\", "/").startswith((".opencode/skill/story", ".dsh/skills/story"))
+                if str(f.get("file") or f.get("path") or "").replace("\\", "/") in {
+                    ".opencode/skill/story/SKILL.md",
+                    ".dsh/skills/story/SKILL.md",
+                }
             })
             self.assertTrue(authorized_paths, drifted)
             # 仅覆盖已授权的 .opencode/skill/story* 与 .dsh/skills/story*，未授权的自定义桥与其余未列路径原字节保留
@@ -406,20 +384,22 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual("later", res_later["choice"])
             self.assertFalse(res_later["prepare_skill_called"])
             self.assertFalse(res_later["apply_called"])
-            self.assertEqual("待建档", seen_prompts[0]["knowledge_state"])
+            self.assertEqual("2.0.9", seen_prompts[0]["plugin_version"])
+            self.assertFalse((ext / "devops" / ".adapt").exists(), "选择稍后绝不得创建 .adapt/")
             self.assertFalse((ext / "devops" / "knowledge" / "manifest.yaml").exists(), "选择稍后绝不得写业务知识清单")
             self.assertFalse((ext / "devops" / "adaptation.yaml").exists(), "选择稍后绝不得写游标")
 
-            # 步骤 5b：用户选择「现在适配（now）」：同会话调用 prepare-skill 取得真实 SKILL.md 并执行已装 --apply，迁移 13 份知识且保留外层旧源与无关文件
+            # 步骤 5b：用户选择「现在适配（now）」：同会话调用 prepare-skill 取得真实 /story 入口并执行已装 --apply，迁移 13 份知识且按需创建 .adapt/.gitignore
             res_now = publish_to_demo.run_post_install_adapt_prompt(
                 d_inst, repo, choice_provider=lambda _p: "now",
             )
             self.assertEqual("adapt_pending_followup", res_now["status"], res_now)
             self.assertTrue(any(r.startswith("knowledge_review:") for r in res_now["pending_reasons"]), res_now["pending_reasons"])
             self.assertTrue(res_now["prepare_skill_called"])
-            self.assertTrue(str(res_now["prepare_skill_path"]).endswith("base/skills/story-adaptation/SKILL.md"))
+            self.assertTrue(str(res_now["prepare_skill_path"]).endswith("base/skills/story/SKILL.md"))
             self.assertTrue(res_now["apply_called"])
             self.assertEqual(0, res_now["apply_returncode"])
+            self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
             biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
             self.assertTrue(biz_manifest.is_file())
             entries = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
@@ -439,12 +419,14 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
         """内网包（含 adapters）同源升级自动覆盖受管 adapters，外网包保全业务自有 adapters，未归属同名文件触发冲突保护。"""
         with tempfile.TemporaryDirectory(prefix="s37-pkg-kinds-") as td:
             root = Path(td)
-            # 1) 内网包：base + adapters + manifest.yaml
+            # 1) 内网包：base + adapters + manifest.yaml（排除 .adapt 与顶层 .gitignore）
             intra_pkg = root / "pkg-intranet"
             publish_to_demo.pack_external_base(DEV_EXT, intra_pkg)
             (intra_pkg / "adapters" / "scripts").mkdir(parents=True)
-            (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.8-intra' };\n", encoding="utf-8")
-            (intra_pkg / "adapters" / "scripts" / "token.js").write_text("module.exports = { token: '2.0.8-intra' };\n", encoding="utf-8")
+            (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.9-intra' };\n", encoding="utf-8")
+            (intra_pkg / "adapters" / "scripts" / "token.js").write_text("module.exports = { token: '2.0.9-intra' };\n", encoding="utf-8")
+            self.assertFalse((intra_pkg / ".adapt").exists())
+            self.assertFalse((intra_pkg / ".gitignore").exists())
 
             repo_in = root / "repo-intranet"
             _init_repo(repo_in, adapters=["opencode"])
@@ -452,28 +434,30 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             p_i1, d_i1 = _ext_cli(repo_in, "install", "--source", str(intra_pkg))
             self.assertEqual(0, p_i1.returncode, p_i1.stdout + p_i1.stderr)
             ext_in = repo_in / "doc" / "extensions"
-            self.assertIn("2.0.8-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
+            self.assertIn("2.0.9-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
+            self.assertFalse((ext_in / "devops" / ".adapt").exists())
 
-            # 前台选择稍后 → 零写业务资产；选择现在 → 正常走 prepare-skill 与 --apply（因尚无知识独审与游标，真实报 adapt_pending_followup）
+            # 前台选择稍后 → 零写业务资产与零 .adapt/；选择现在 → 正常走 prepare-skill(story) 与 --apply
             r_lat = publish_to_demo.run_post_install_adapt_prompt(d_i1, repo_in, choice_provider=lambda _p: "later")
             self.assertEqual("deferred_by_user", r_lat["status"])
             self.assertFalse((ext_in / "devops" / "knowledge" / "manifest.yaml").exists())
+            self.assertFalse((ext_in / "devops" / ".adapt").exists())
             r_now = publish_to_demo.run_post_install_adapt_prompt(d_i1, repo_in, choice_provider=lambda _p: "now")
             self.assertEqual("adapt_pending_followup", r_now["status"], r_now)
             self.assertTrue(r_now["prepare_skill_called"] and r_now["apply_called"])
             km_bytes = (ext_in / "devops" / "knowledge" / "manifest.yaml").read_bytes()
             self.assertFalse((ext_in / "devops" / "adaptation.yaml").exists())
 
-            # 同源内网包升级至 2.0.9（更新受管 adapters/scripts/story.js）→ 自动覆盖 adapters，保全知识清单与游标
+            # 同源内网包升级至 2.0.10（更新受管 adapters/scripts/story.js）→ 自动覆盖 adapters，保全知识清单与游标
             m_in = intra_pkg / "manifest.yaml"
-            m_in.write_text(m_in.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
-            (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.9-intra' };\n", encoding="utf-8")
+            m_in.write_text(m_in.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
+            (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.10-intra' };\n", encoding="utf-8")
             p_i2, _ = _ext_cli(repo_in, "install", "--source", str(intra_pkg))
             self.assertEqual(0, p_i2.returncode, p_i2.stdout + p_i2.stderr)
-            self.assertIn("2.0.9-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
+            self.assertIn("2.0.10-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
             self.assertEqual(km_bytes, (ext_in / "devops" / "knowledge" / "manifest.yaml").read_bytes())
 
-            # 2) 外网包（无 adapters）+ 业务自有 devops/adapters/ → 同源升级至 2.0.9 保全自有 adapters；
+            # 2) 外网包（无 adapters）+ 业务自有 devops/adapters/ → 同源升级至 2.0.10 保全自有 adapters；
             #    若同源后续突然新增同名受管 adapters/scripts/story.js，则触发「已有文件无本次安装归属」冲突保护！
             inter_pkg = root / "pkg-internet"
             publish_to_demo.pack_external_base(DEV_EXT, inter_pkg)
@@ -487,21 +471,23 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             biz_story.write_bytes(biz_bytes)
 
             m_out = inter_pkg / "manifest.yaml"
-            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
+            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
             p_o2, _ = _ext_cli(repo_out, "install", "--source", str(inter_pkg))
             self.assertEqual(0, p_o2.returncode, p_o2.stdout + p_o2.stderr)
             self.assertEqual(biz_bytes, biz_story.read_bytes(), "外网包升版绝不得触碰业务自有 adapters")
 
-            # 同源升版 2.0.10 且携带与未归属业务文件同名的 adapters/scripts/story.js → 冲突保护拒绝覆写
-            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
+            # 同源升版 2.0.11 且携带与未归属业务文件同名的 adapters/scripts/story.js → 冲突保护拒绝覆写
+            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.10"', 'version: "2.0.11"', 1), encoding="utf-8")
             (inter_pkg / "adapters" / "scripts").mkdir(parents=True)
-            (inter_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.10-conflict' };\n", encoding="utf-8")
+            (inter_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.11-conflict' };\n", encoding="utf-8")
             p_o3, _ = _ext_cli(repo_out, "install", "--source", str(inter_pkg))
             self.assertNotEqual(0, p_o3.returncode, p_o3.stdout + p_o3.stderr)
             self.assertEqual(biz_bytes, biz_story.read_bytes(), "未归属同名文件发生升级冲突时必须保留原字节")
 
     def test_s39_maintainer_cli_real_terminal_choices_and_negative_guards(self) -> None:
-        """S39：公开维护者命令 publish_to_demo.py 接真实终端输入（now/later/cancel/非交互/dry-run），两份独立初态各走真实安装与选择，并区分已就绪与待独审/对接，以及缺步骤/错工程/旧版本/状态失败拦截。"""
+        """S39/S41：公开维护者命令 publish_to_demo.py 接真实终端/管道选择（now/later/cancel/非交互/EOF无换行/dry-run），
+        两份独立初态验证 later 零业务与零 .adapt/ 写、now 走 prepare-skill(story) + --apply 按需建立 .adapt/.gitignore="*\n"，
+        以及失败回执/错工程/旧版本/状态失败拦截。"""
         cli_script = REPO_ROOT / "test" / "scripts" / "publish_to_demo.py"
         fixture_k = REPO_ROOT / "test" / "fixtures" / "demo-extension" / "knowledge"
         fixture_a = REPO_ROOT / "test" / "fixtures" / "demo-extension" / "adapters"
@@ -528,7 +514,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="s39-cli-") as td:
             root = Path(td)
-            # 1) 独立初态 A：维护者真实输入 later\n → stderr 有提示、stdout 含新鲜 install_receipt 与 deferred_by_user、零业务写、插件保持 enabled
+            # 1) S41 证据组 2：独立初态 A 真实输入 later\n → 零业务写且零 .adapt/ 创建，插件保持 enabled
             repo_later = root / "target-later"
             _make_clean_target(repo_later)
             p_lat, d_lat = _run_pub(repo_later, stdin_text="later\n")
@@ -543,11 +529,12 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual("later", af_lat["raw_choice"])
             self.assertFalse(af_lat["prepare_skill_called"])
             self.assertFalse(af_lat["apply_called"])
+            self.assertFalse((repo_later / "doc/extensions/devops/.adapt").exists(), "选择 later 绝不得创建 .adapt/")
             self.assertFalse((repo_later / "doc/extensions/devops/knowledge/manifest.yaml").exists())
             self.assertFalse((repo_later / "doc/extensions/devops/adaptation.yaml").exists())
             self.assertTrue((repo_later / "doc/extensions/knowledge/README-keep.md").is_file())
 
-            # 2) 独立初态 B（与 A 相同初态）：维护者真实输入 now\n → 同会话 prepare-skill + --apply 迁入 13 份知识，且因缺独审/对接/游标真实返回 adapt_pending_followup（绝不凭 apply_rc=0 报完成）
+            # 2) S41 证据组 2：独立初态 B 真实输入 now\n → prepare-skill(story) + --apply 按需建立 .adapt/.gitignore="*\n"，git check-ignore 命中目录内 .gitignore，git archive 不含工作件
             repo_now = root / "target-now"
             _make_clean_target(repo_now)
             p_now, d_now = _run_pub(repo_now, stdin_text="now\n")
@@ -558,17 +545,20 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual("adapt_pending_followup", af_now["status"], af_now)
             self.assertEqual("pipe", af_now["choice_source"])
             self.assertTrue(af_now["prepare_skill_called"])
-            self.assertTrue(str(af_now["prepare_skill_path"]).endswith("base/skills/story-adaptation/SKILL.md"))
+            self.assertTrue(str(af_now["prepare_skill_path"]).endswith("base/skills/story/SKILL.md"))
             self.assertTrue(af_now["apply_called"])
             self.assertTrue(any(r.startswith("knowledge_review:missing") for r in af_now["pending_reasons"]), af_now["pending_reasons"])
             self.assertTrue(any(r.startswith("adapters:missing") for r in af_now["pending_reasons"]), af_now["pending_reasons"])
             self.assertEqual(13, len(yaml.safe_load((repo_now / "doc/extensions/devops/knowledge/manifest.yaml").read_text(encoding="utf-8"))["entries"]))
+            self.assertEqual(b"*\n", (repo_now / "doc/extensions/devops/.adapt/.gitignore").read_bytes())
+            ci_now = _run(["git", "check-ignore", "-v", "--no-index", "doc/extensions/devops/.adapt/knowledge-review.md"], repo_now)
+            self.assertEqual(0, ci_now.returncode, ci_now.stdout + ci_now.stderr)
+            self.assertIn("doc/extensions/devops/.adapt/.gitignore:1:*", ci_now.stdout)
             self.assertTrue((repo_now / "doc/extensions/knowledge/README-keep.md").is_file())
 
-            # 3) 已就绪实例（知识 + 有效独审 + 对接 + adapted_for=2.0.8）：重跑公开命令并选 now → 识别 already_adapted 并返回 adapted_complete（零待办）
+            # 3) 已就绪实例（知识 + 有效独审 + 对接 + adapted_for=2.0.9）：重跑公开命令并选 now → 识别 already_adapted 并返回 adapted_complete，git archive 不含 .adapt/
             ext_now = repo_now / "doc" / "extensions"
             shutil.copytree(fixture_a, ext_now / "devops" / "adapters", dirs_exist_ok=True)
-            # 先迁出已迁完的外层旧知识并放行独审与游标
             shutil.rmtree(ext_now / "knowledge")
             scan_now = ext_now / "devops/base/skills/story-adaptation/scripts/adapt-scan.mjs"
             st_ready = json.loads(_run(["node", str(scan_now), "--status", "--target", str(repo_now)], repo_now).stdout)
@@ -576,17 +566,19 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             p_mk = _run(["node", str(scan_now), "--mark-adapted", "--target", str(repo_now)], repo_now)
             self.assertEqual(0, p_mk.returncode, p_mk.stdout + p_mk.stderr)
             _run(["git", "add", "."], repo_now)
-            _run(["git", "commit", "-m", "fully adapted 2.0.8"], repo_now)
+            _run(["git", "commit", "-m", "fully adapted 2.0.9"], repo_now)
+            arch_list = _run(["git", "ls-tree", "-r", "--name-only", "HEAD"], repo_now).stdout.splitlines()
+            self.assertFalse(any(".adapt/" in p for p in arch_list), f"git 归档不得包含 .adapt/: {arch_list}")
 
             p_ready, d_ready = _run_pub(repo_now, stdin_text="now\n")
             self.assertEqual(0, p_ready.returncode, p_ready.stdout + p_ready.stderr)
             af_ready = d_ready["adapt_followup"]
-            self.assertEqual("already_adapted", af_ready["prompt"]["readiness"], af_ready["prompt"])
+            self.assertEqual("already_adapted", af_ready["live_before_eval"]["readiness"], af_ready)
             self.assertEqual("adapted_complete", af_ready["status"], af_ready)
             self.assertEqual([], af_ready["pending_reasons"])
             self.assertTrue(af_ready["live_after_eval"]["complete"])
 
-            # 4) --dry-run、非交互空 EOF、取消 cancel 对照（均零业务写、不阻塞）
+            # 4) --dry-run、非交互空 EOF、空闲/半行未关闭管道、EOF 无换行尾行与 cancel 对照
             repo_ctrl = root / "target-ctrl"
             _make_clean_target(repo_ctrl)
             p_dry, d_dry = _run_pub(repo_ctrl, "--dry-run", stdin_text="")
@@ -599,9 +591,9 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual(0, p_eof.returncode, p_eof.stdout + p_eof.stderr)
             self.assertEqual("non_interactive_pending", d_eof["adapt_followup"]["status"])
             self.assertFalse(d_eof["adapt_followup"]["prepare_skill_called"])
+            self.assertFalse((repo_ctrl / "doc/extensions/devops/.adapt").exists())
             self.assertFalse((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").exists())
 
-            # 空闲未关闭继承管道 + 半行无换行未关闭管道（R1）：均必须在数秒内返回 non_interactive_pending 绝不阻塞
             _run(["git", "add", "."], repo_ctrl)
             _run(["git", "commit", "-m", "after eof install"], repo_ctrl)
             for pipe_payload in (b"", b"now"):
@@ -621,9 +613,10 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
                 d_idle = json.loads(p_idle.stdout)
                 self.assertEqual("non_interactive_pending", d_idle["adapt_followup"]["status"], pipe_payload)
                 self.assertFalse(d_idle["adapt_followup"]["prepare_skill_called"])
+                self.assertFalse((repo_ctrl / "doc/extensions/devops/.adapt").exists())
                 self.assertFalse((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").exists())
 
-            # R1 EOF 无换行合法尾行（写端关闭后）：later 零业务写返回 deferred_by_user；now 经原生 prepare-skill 与 --apply 接续
+            # R1 EOF 无换行合法尾行（写端关闭后）：later 零业务与零 .adapt/ 写；now 经原生 prepare-skill(story) 与 --apply 接续
             for eof_bytes, exp_status, exp_apply in ((b"later", "deferred_by_user", False), (b"now", "adapt_pending_followup", True)):
                 r_fd, w_fd = os.pipe()
                 try:
@@ -647,28 +640,30 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
                 self.assertEqual(exp_apply, af_tail["prepare_skill_called"], af_tail)
                 self.assertEqual(exp_apply, af_tail["apply_called"], af_tail)
                 if not exp_apply:
+                    self.assertFalse((repo_ctrl / "doc/extensions/devops/.adapt").exists())
                     self.assertFalse((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").exists())
                 else:
                     self.assertTrue((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").is_file())
+                    self.assertEqual(b"*\n", (repo_ctrl / "doc/extensions/devops/.adapt/.gitignore").read_bytes())
 
-            # 重置回无业务清单态供后续 cancel 对照
             repo_can = root / "target-cancel"
             _make_clean_target(repo_can)
             p_can, d_can = _run_pub(repo_can, stdin_text="cancel\n")
             self.assertEqual(0, p_can.returncode, p_can.stdout + p_can.stderr)
             self.assertEqual("cancelled_by_user", d_can["adapt_followup"]["status"])
             self.assertFalse(d_can["adapt_followup"]["prepare_skill_called"])
+            self.assertFalse((repo_can / "doc/extensions/devops/.adapt").exists())
             self.assertFalse((repo_can / "doc/extensions/devops/knowledge/manifest.yaml").exists())
             repo_ctrl = repo_can
 
-            # 5) 负向门禁：缺 prepare-adapt 步骤、错工程回执、旧版本回执、实时 --status 失败均绝不进入提示或 now
+            # 5) 负向门禁：停用/失败回执、错工程回执、旧版本回执、选 now 时损坏清单 live_status_failed 均严格拦截
             fresh_receipt = d_can["install_receipt"]
-            # (a) 缺 prepare-adapt 步骤
-            no_prep = json.loads(json.dumps(fresh_receipt))
-            no_prep["mutation"]["outcomes"][0]["activation"]["steps"] = []
-            r_noprep = publish_to_demo.run_post_install_adapt_prompt(no_prep, repo_ctrl, choice_provider=lambda _p: "now")
-            self.assertEqual("prepare_not_ready", r_noprep["status"])
-            self.assertFalse(r_noprep["prompted"] or r_noprep["prepare_skill_called"] or r_noprep["apply_called"])
+            # (a) 停用/在途/失败回执
+            bad_state = json.loads(json.dumps(fresh_receipt))
+            bad_state["mutation"]["outcomes"][0]["state"] = "failed"
+            r_bad_state = publish_to_demo.run_post_install_adapt_prompt(bad_state, repo_ctrl, choice_provider=lambda _p: "now")
+            self.assertEqual("not_enabled", r_bad_state["status"])
+            self.assertFalse(r_bad_state["prompted"] or r_bad_state["prepare_skill_called"] or r_bad_state["apply_called"])
 
             # (b) 错工程回执（拿 repo_later 的回执去跑 repo_ctrl）
             r_wrong_proj = publish_to_demo.run_post_install_adapt_prompt(
@@ -679,49 +674,144 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
 
             # (c) 旧版本回执
             r_wrong_ver = publish_to_demo.run_post_install_adapt_prompt(
-                fresh_receipt, repo_ctrl, expected_version="2.0.9", choice_provider=lambda _p: "now",
+                fresh_receipt, repo_ctrl, expected_version="2.0.10", choice_provider=lambda _p: "now",
             )
             self.assertEqual("receipt_version_mismatch", r_wrong_ver["status"])
             self.assertFalse(r_wrong_ver["prompted"] or r_wrong_ver["prepare_skill_called"])
 
-            # (d) R3：同版本但篡改 plugin_id / adapt_skill_id / evidence_refs 的 install-input.json 均被拒收
-            inp_ctrl = repo_ctrl / "doc/extensions/devops/.adapt/install-input.json"
-            orig_inp = json.loads(inp_ctrl.read_text(encoding="utf-8"))
-            for field, bad_val in (
-                ("plugin_id", "evil-plugin"),
-                ("adapt_skill_id", "evil-skill"),
-                ("evidence_refs", {**orig_inp["evidence_refs"], "knowledge_manifest": "other/manifest.yaml"}),
-            ):
-                bad_doc = json.loads(json.dumps(orig_inp))
-                bad_doc[field] = bad_val
-                inp_ctrl.write_text(json.dumps(bad_doc, indent=2) + "\n", encoding="utf-8")
-                r_bad_inp = publish_to_demo.run_post_install_adapt_prompt(
-                    fresh_receipt, repo_ctrl, choice_provider=lambda _p: "now",
-                )
-                self.assertEqual("install_input_identity_mismatch", r_bad_inp["status"], f"{field}: {r_bad_inp}")
-                self.assertFalse(r_bad_inp["prompted"] or r_bad_inp["prepare_skill_called"] or r_bad_inp["apply_called"])
-
-            # (e) R3：install-input.json 含陈旧 pending_knowledge_registration 时，提示严格以实时 --status 为准，绝不回落安装快照
-            stale_inp = json.loads(json.dumps(orig_inp))
-            stale_inp["pending_knowledge_registration"] = ["facts/stale-snapshot-only.md"]
-            inp_ctrl.write_text(json.dumps(stale_inp, indent=2) + "\n", encoding="utf-8")
-            seen_live_only: list[dict] = []
-            r_live_only = publish_to_demo.run_post_install_adapt_prompt(
-                fresh_receipt, repo_ctrl, choice_provider=lambda p: (seen_live_only.append(p), "later")[1],
-            )
-            self.assertEqual("deferred_by_user", r_live_only["status"], r_live_only)
-            self.assertEqual([], seen_live_only[0]["pending_knowledge_registration"], "不得回落到 install-input.json 的陈旧 pending 列表")
-            inp_ctrl.write_text(json.dumps(orig_inp, indent=2) + "\n", encoding="utf-8")
-
-            # (f) 实时 --status 失败（损坏既有 devops/knowledge/manifest.yaml）→ 严格拦截，绝不进入提示或 now
+            # (d) 损坏既有 devops/knowledge/manifest.yaml → 选 later 零阻塞零写入，选 now 经实时 --status 严格拦截不调 --apply
             km_bad = repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml"
             km_bad.parent.mkdir(parents=True, exist_ok=True)
             km_bad.write_text("schema_version: '2.0'\nentries: not-a-list\n", encoding="utf-8")
+            r_lat_bad = publish_to_demo.run_post_install_adapt_prompt(
+                fresh_receipt, repo_ctrl, choice_provider=lambda _p: "later",
+            )
+            self.assertEqual("deferred_by_user", r_lat_bad["status"])
+            self.assertFalse(r_lat_bad["prepare_skill_called"] or r_lat_bad["apply_called"])
             r_bad_st = publish_to_demo.run_post_install_adapt_prompt(
                 fresh_receipt, repo_ctrl, choice_provider=lambda _p: "now",
             )
             self.assertEqual("live_status_failed", r_bad_st["status"], r_bad_st)
-            self.assertFalse(r_bad_st["prompted"] or r_bad_st["prepare_skill_called"] or r_bad_st["apply_called"])
+            self.assertFalse(r_bad_st["apply_called"])
+
+    def test_s41_migrated_history_208_to_209_to_210_teardown_and_lifecycle(self) -> None:
+        """S41 证据组 3 + 证据组 4（从 2.0.8 升级后的历史）：真实 2.0.8→2.0.9 退场旧 activation/三桥 + 显式 --apply 按需建 .adapt/.gitignore + 2.0.9→2.0.10 升级保全与 disable/uninstall/inspect。"""
+        with tempfile.TemporaryDirectory(prefix="s41-migrated-history-") as td:
+            root = Path(td)
+            repo = root / "repo-208"
+            _init_repo(repo, adapters=["opencode", "deepseek-harness"])
+            self.assertEqual(0, _ext_cli(repo, "init")[0].returncode)
+
+            # 1) 从真实历史提交 ec77fa22 导出 2.0.8 源包（带旧 activation.steps[prepare-adapt] + 4 桥）并同源安装
+            pkg_src = repo / ".vendor-pkg" / "devops"
+            tar_208 = root / "devops-208.tar"
+            r_arch = _run(["git", "archive", "--format=tar", "-o", str(tar_208), "ec77fa22", "extensions/devops"], REPO_ROOT)
+            self.assertEqual(0, r_arch.returncode, r_arch.stderr)
+            extract_208 = root / "extract-208"
+            extract_208.mkdir()
+            with tarfile.open(tar_208, "r") as tf:
+                tf.extractall(extract_208, filter="data")
+            shutil.copytree(extract_208 / "extensions" / "devops", pkg_src)
+            self.assertEqual("2.0.8", yaml.safe_load((pkg_src / "manifest.yaml").read_text(encoding="utf-8"))["version"])
+
+            p_208, d_208 = _ext_cli(repo, "install", "--source", str(pkg_src))
+            self.assertEqual(0, p_208.returncode, p_208.stdout + p_208.stderr)
+            ext = repo / "doc" / "extensions"
+            self.assertTrue((ext / "devops" / ".adapt" / "install-input.json").is_file(), "2.0.8 基线应由旧 activation 生成 install-input.json")
+            self.assertTrue((repo / ".opencode" / "skill" / "story-adaptation" / "SKILL.md").is_file(), "2.0.8 基线含旧 story-adaptation 桥")
+            # 模拟 2.0.8 下已存在业务资产与 .adapt/knowledge-review.md（升级前备份到扩展外）
+            (ext / "devops" / "knowledge").mkdir(parents=True, exist_ok=True)
+            (ext / "devops" / "knowledge" / "facts").mkdir(parents=True, exist_ok=True)
+            (ext / "devops" / "knowledge" / "facts" / "f.md").write_text(
+                "---\nname: 事实\nkind: facts\nform: facets\napplies_when: 通用\n---\n\n## 概览\n\n业务事实。\n",
+                encoding="utf-8",
+            )
+            (ext / "devops" / "knowledge" / "manifest.yaml").write_text(
+                "entries:\n  - {path: facts/f.md, enabled: true}\nadapted_for: \"2.0.8\"\n",
+                encoding="utf-8",
+            )
+            (ext / "devops" / "adapters" / "scripts").mkdir(parents=True, exist_ok=True)
+            (ext / "devops" / "adapters" / "scripts" / "story.js").write_text("module.exports = {};\n", encoding="utf-8")
+            (ext / "devops" / "adapters" / "scripts" / "token.js").write_text("module.exports = {};\n", encoding="utf-8")
+            rev_208_bytes = b"# preserved review from 2.0.8\n"
+            (ext / "devops" / ".adapt" / "knowledge-review.md").write_bytes(rev_208_bytes)
+            rev_backup = root / "backup-review.md"
+            shutil.copy2(ext / "devops" / ".adapt" / "knowledge-review.md", rev_backup)
+
+            # 2) 同源升级到 2.0.9（无 activation，仅暴露 /story 单桥）
+            shutil.rmtree(pkg_src)
+            publish_to_demo.pack_external_base(DEV_EXT, pkg_src)
+            p_209, d_209 = _ext_cli(repo, "install", "--source", str(pkg_src))
+            self.assertEqual(0, p_209.returncode, p_209.stdout + p_209.stderr)
+            self.assertEqual("2.0.9", yaml.safe_load((ext / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["version"])
+            self.assertFalse((ext / "devops" / ".adapt" / "install-input.json").exists(), "升级到 2.0.9 后旧 install-input.json 应已退场")
+            self.assertTrue((repo / ".opencode" / "skill" / "story" / "SKILL.md").is_file())
+            for retired in ("story-adaptation", "story-knowledge", "story-stats"):
+                self.assertFalse((repo / ".opencode" / "skill" / retired / "SKILL.md").exists(), f"旧顶层桥 {retired} 应已退场")
+                self.assertFalse((repo / ".dsh" / "skills" / retired / "SKILL.md").exists(), f"旧顶层桥 {retired} 应已退场")
+            # 旧 --prepare-on-enable 参数明确报错退场
+            scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+            r_old_flag = _run(["node", str(scan), "--prepare-on-enable", "--target", str(repo)], repo)
+            self.assertNotEqual(0, r_old_flag.returncode)
+
+            # 3) 显式 --apply 在升级后的仓按需创建 devops/.adapt/.gitignore（*\n），写入工作文件并校验 git check-ignore 与 git archive
+            r_app = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(0, r_app.returncode, r_app.stdout + r_app.stderr)
+            self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
+            (ext / "devops" / ".adapt" / "knowledge-review.md").write_bytes(rev_backup.read_bytes())
+            r_ign = _run(["git", "check-ignore", "-v", "--no-index", "doc/extensions/devops/.adapt/knowledge-review.md"], repo)
+            self.assertEqual(0, r_ign.returncode, r_ign.stdout + r_ign.stderr)
+            ign_out = r_ign.stdout.replace("\\", "/")
+            # 实测 2.0.8→2.0.9 升级后 Maison 保留历史 doc/extensions/.gitignore 中的 /devops/.adapt 段（若不存在则直接命中 devops/.adapt/.gitignore:1:*）
+            self.assertTrue(
+                "doc/extensions/devops/.adapt/.gitignore:1:*" in ign_out
+                or "doc/extensions/.gitignore:" in ign_out,
+                ign_out,
+            )
+            # 若移除历史 <ext>/.gitignore，单靠 devops/.adapt/.gitignore（*\n）自身仍独立忽略
+            ext_gi = ext / ".gitignore"
+            saved_ext_gi = ext_gi.read_bytes() if ext_gi.is_file() else None
+            if saved_ext_gi is not None:
+                ext_gi.unlink()
+            try:
+                r_ign_self = _run(["git", "check-ignore", "-v", "--no-index", "doc/extensions/devops/.adapt/knowledge-review.md"], repo)
+                self.assertEqual(0, r_ign_self.returncode, r_ign_self.stdout + r_ign_self.stderr)
+                self.assertIn("doc/extensions/devops/.adapt/.gitignore:1:*", r_ign_self.stdout.replace("\\", "/"))
+            finally:
+                if saved_ext_gi is not None:
+                    ext_gi.write_bytes(saved_ext_gi)
+
+            _run(["git", "add", "."], repo)
+            _run(["git", "commit", "-m", "migrated 2.0.9"], repo)
+            arch_209 = root / "migrated-209.tar"
+            self.assertEqual(0, _run(["git", "archive", "--format=tar", "-o", str(arch_209), "HEAD"], repo).returncode)
+            with tarfile.open(arch_209, "r") as tf:
+                self.assertEqual([], [n for n in tf.getnames() if "/.adapt" in f"/{n}"])
+
+            # 4) 从 2.0.9 同源升级到 2.0.10：核对 devops/.adapt/（含 .gitignore 与本地工作文件）、knowledge/manifest.yaml、adapters/ 全部保全
+            m_210 = pkg_src / "manifest.yaml"
+            m_210.write_text(m_210.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
+            p_210, _ = _ext_cli(repo, "install", "--source", str(pkg_src))
+            self.assertEqual(0, p_210.returncode, p_210.stdout + p_210.stderr)
+            self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
+            self.assertEqual(rev_208_bytes, (ext / "devops" / ".adapt" / "knowledge-review.md").read_bytes())
+            self.assertTrue((ext / "devops" / "knowledge" / "manifest.yaml").is_file())
+            self.assertTrue((ext / "devops" / "adapters" / "scripts" / "story.js").is_file())
+
+            # 5) disable / inspect / uninstall 边界：保留 .adapt/ 且不报未知/脏文件阻断
+            p_dis, _ = _ext_cli(repo, "disable", "devops")
+            self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
+            self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
+            self.assertEqual(rev_208_bytes, (ext / "devops" / ".adapt" / "knowledge-review.md").read_bytes())
+            p_ins_dis, _ = _ext_cli(repo, "inspect")
+            self.assertEqual(0, p_ins_dis.returncode, p_ins_dis.stdout + p_ins_dis.stderr)
+
+            p_un, _ = _ext_cli(repo, "uninstall", "devops")
+            self.assertEqual(0, p_un.returncode, p_un.stdout + p_un.stderr)
+            self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
+            self.assertEqual(rev_208_bytes, (ext / "devops" / ".adapt" / "knowledge-review.md").read_bytes())
+            p_ins_un, _ = _ext_cli(repo, "inspect")
+            self.assertEqual(0, p_ins_un.returncode, p_ins_un.stdout + p_ins_un.stderr)
 
 
 if __name__ == "__main__":

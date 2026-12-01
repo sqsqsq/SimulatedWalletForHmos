@@ -395,15 +395,17 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
         self.assertNotIn("dsh", on_disk)
 
     def test_the_two_agents_entries_follow_their_owners(self) -> None:
-        """demo 与 template 均装着 2.0.8：四个 Skill 入口都由 Framework 按插件清单物化，带归属标记、
-        指向 doc/extensions/devops/base/skills/<id>/SKILL.md，且 demo 与 template 一致。"""
-        for skill in ("story", "story-adaptation", "story-knowledge", "story-stats"):
-            with self.subTest(skill=skill):
-                demo_text = (DEMO / f".agents/skills/{skill}/SKILL.md").read_text(encoding="utf-8")
-                tpl_text = (self.template / f".agents/skills/{skill}/SKILL.md").read_text(encoding="utf-8")
-                self.assertEqual(demo_text, tpl_text)
-                self.assertIn("agent-maison:instance-extension-bridge", tpl_text)
-                self.assertIn(f"doc/extensions/devops/base/skills/{skill}/SKILL.md", tpl_text)
+        """demo 与 template 均装着 2.0.8：对外仅物化唯一顶层 /story 入口（由 /story adapt、/story stats 路由，
+        story-knowledge 经 6 阶段绑定内部生效），带归属标记且 demo 与 template 一致，不再残留多余顶层桥。"""
+        demo_text = (DEMO / ".agents/skills/story/SKILL.md").read_text(encoding="utf-8")
+        tpl_text = (self.template / ".agents/skills/story/SKILL.md").read_text(encoding="utf-8")
+        self.assertEqual(demo_text, tpl_text)
+        self.assertIn("agent-maison:instance-extension-bridge", tpl_text)
+        self.assertIn("doc/extensions/devops/base/skills/story/SKILL.md", tpl_text)
+        for retired in ("story-adaptation", "story-knowledge", "story-stats"):
+            with self.subTest(retired_bridge=retired):
+                self.assertFalse((DEMO / f".agents/skills/{retired}").exists(), f"demo 仍残留已退场顶层桥 {retired}")
+                self.assertFalse((self.template / f".agents/skills/{retired}").exists(), f"template 仍残留已退场顶层桥 {retired}")
 
     def test_hook_configs_live_in_the_consumer_and_resolve_from_its_root(self) -> None:
         """四份钩子配置只在消费工程里；其中每条命令都从消费根（含带空格的 workspace）找得到脚本。"""
