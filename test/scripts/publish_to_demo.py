@@ -551,8 +551,34 @@ def _normalize_user_choice(raw: str) -> str:
     return token
 
 
+def _non_tty_stdin_readable(stdin) -> bool:
+    """非 TTY 管道在读前做非阻塞探测：有待读数据或已关闭(EOF)返回 True；空闲未关闭继承管道返回 False 以防阻塞自动化调用。"""
+    try:
+        fd = stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return True  # StringIO 等内存流直接可读
+    if os.name == "nt":
+        try:
+            import ctypes
+            import msvcrt
+            handle = msvcrt.get_osfhandle(fd)
+            if ctypes.windll.kernel32.GetFileType(handle) != 3:  # 3 = FILE_TYPE_PIPE
+                return True
+            avail = ctypes.c_ulong(0)
+            ok = ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None)
+            return True if not ok else avail.value > 0
+        except OSError:
+            return False
+    try:
+        import select
+        ready, _, _ = select.select([fd], [], [], 0.05)
+        return bool(ready)
+    except (OSError, ValueError):
+        return True
+
+
 def _prompt_maintainer_choice(prompt_payload: dict, *, stdin, stderr) -> tuple[str, str, str]:
-    """向维护者终端 stderr 展示真实安装后适配提示并从 stdin 读取选择；非交互/EOF 不阻塞。"""
+    """向维护者终端 stderr 展示真实安装后适配提示并从 stdin 读取选择；非交互/EOF/空闲继承管道不阻塞。"""
     bridge_note = (
         f"（另有 {prompt_payload['bridge_drifted_count']} 处旧宿主桥漂移，须另行逐路径授权 materialize --overwrite，选择适配不等于覆盖授权）"
         if prompt_payload.get("bridge_drifted_count") else ""
@@ -576,6 +602,8 @@ def _prompt_maintainer_choice(prompt_payload: dict, *, stdin, stderr) -> tuple[s
         is_tty = bool(stdin.isatty())
     except (OSError, ValueError):
         is_tty = False
+    if not is_tty and not _non_tty_stdin_readable(stdin):
+        return "", "non_interactive", prompt_text
     try:
         raw_line = stdin.readline()
     except (EOFError, KeyboardInterrupt):

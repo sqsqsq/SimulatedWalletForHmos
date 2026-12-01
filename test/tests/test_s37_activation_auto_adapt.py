@@ -600,8 +600,24 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertFalse(d_eof["adapt_followup"]["prepare_skill_called"])
             self.assertFalse((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").exists())
 
+            # 空闲未关闭继承管道（模拟自动化运行器继承父管道）：必须在数秒内返回 non_interactive_pending 绝不阻塞
             _run(["git", "add", "."], repo_ctrl)
             _run(["git", "commit", "-m", "after eof install"], repo_ctrl)
+            r_fd, w_fd = os.pipe()
+            try:
+                p_idle = subprocess.run(
+                    [sys.executable, str(cli_script), "--source", str(DEV_EXT), "--target", str(repo_ctrl)],
+                    cwd=str(REPO_ROOT), stdin=r_fd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=60, check=False,
+                )
+            finally:
+                os.close(r_fd)
+                os.close(w_fd)
+            self.assertEqual(0, p_idle.returncode, p_idle.stdout + p_idle.stderr)
+            d_idle = json.loads(p_idle.stdout)
+            self.assertEqual("non_interactive_pending", d_idle["adapt_followup"]["status"])
+            self.assertFalse(d_idle["adapt_followup"]["prepare_skill_called"])
+
             p_can, d_can = _run_pub(repo_ctrl, stdin_text="cancel\n")
             self.assertEqual(0, p_can.returncode, p_can.stdout + p_can.stderr)
             self.assertEqual("cancelled_by_user", d_can["adapt_followup"]["status"])
