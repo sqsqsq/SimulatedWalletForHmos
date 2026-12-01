@@ -146,7 +146,7 @@ plugins:
             base/skills/story-adaptation/reference/knowledge-review.md: 8395fdd67cf257c2e9fbbd2ce3b56c7d20f7a4d0edc957d65678cd631fe5f49c,
             base/skills/story-adaptation/reference/knowledge-topics.md: 8784e2a1bc0ad70de114fb4c94f3313518120d6e2d99e425a4ea3ddd755dc9e2,
             base/skills/story-adaptation/reference/upgrade-changes.md: b7ecf8c793c13ff8d74fce91f57b0c33c5153bf5dae0331a874f9c5076450bfd,
-            base/skills/story-adaptation/scripts/adapt-scan.mjs: fd943eadc45ebd9b0dc0a14223d80d6ea7fedb1868178fda614547486531a4f6,
+            base/skills/story-adaptation/scripts/adapt-scan.mjs: d0a417d47055c5db19c1d785605ab6b2a5c11c3739f08f1dda18d3240fa4f4f1,
             base/skills/story-adaptation/scripts/entries.mjs: 01d182220adf10e652be495d05a7203375df07f41e78d121b613d43ae782fb1f,
             base/skills/story-adaptation/SKILL.md: 247d9b611e84ba7472b9152349cf23dd1fca19ee6a48ee925675277d3b178695,
             base/skills/story-knowledge/SKILL.md: fdf2e2974689f7bcfb331a146805b078322c99f22a1f08609e6ecf08ff978fb3,
