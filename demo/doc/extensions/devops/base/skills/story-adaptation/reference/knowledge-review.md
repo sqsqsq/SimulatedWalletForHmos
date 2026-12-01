@@ -35,7 +35,7 @@
 
 ## 收回
 
-审查结论原样写进本机忽略目录 `<ext>/devops/.adapt/knowledge-review.md`（由插件激活清单 `outputs: [.adapt]` 交 Framework 自动写入 `<ext>/.gitignore`，一次性适配产物不入 Git），其中恰好一个 `knowledge_review:` YAML 块（作者只传输，不改写结论）：
+审查结论原样写进本机忽略目录 `<ext>/devops/.adapt/knowledge-review.md`（由 `adapt-scan.mjs` 在显式适配时按需写入 `<ext>/devops/.adapt/.gitignore`，一次性适配产物不入 Git），其中恰好一个 `knowledge_review:` YAML 块（作者只传输，不改写结论）：
 
 ```yaml
 knowledge_review:

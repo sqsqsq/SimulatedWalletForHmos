@@ -47,4 +47,4 @@ semantic_checks:
 # 字符串就是那份原则页的仓内相对路径，逐字一致。
 exploration_thresholds:
   phase_input_snippets_extra:
-    - doc/extensions/base/hooks/spec/author.md
+    - doc/extensions/devops/base/hooks/spec/author.md

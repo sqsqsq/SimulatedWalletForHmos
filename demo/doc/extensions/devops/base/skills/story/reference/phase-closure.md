@@ -15,7 +15,7 @@
 
 请求与报告路径均由 summary 与原生 `verifier.report_path` / `verifier.verdict` 给，不自拼 subject、不复用旧轮文件。`check-receipt` 校验并收口，回执与物证由原生生成，父作者不手写 summary 或回执，之后核 `verifier_subject_id` 匹配且 `readiness_signals` 无 `semantic_not_reverified`。格式不合或判据缺失按 `NEXT:` 重投同一 request；备注写 `<阶段>/notes.md`。
 
-阶段原生闭环、本轮工作做完后跑 `python doc/extensions/base/skills/story/scripts/core/usage.py --project-root . --feature <Feature id> --finalize --phase <阶段>`，返回 ok 才算记进 `doc/usage.json`；只有原生有效闭环才收尾，失败按它报的原因处理后重跑同一条。
+阶段原生闭环、本轮工作做完后跑 `python doc/extensions/devops/base/skills/story/scripts/core/usage.py --project-root . --feature <Feature id> --finalize --phase <阶段>`，返回 ok 才算记进 `doc/usage.json`；只有原生有效闭环才收尾，失败按它报的原因处理后重跑同一条。
 
 **报告回来之后怎么处置，全扩展只有这一张表**：
 
@@ -36,7 +36,7 @@
 summary 的闭环是历史事实，不等于此刻还能完成或发布。说「做完了」「可以交付」之前，查原生的当前处置：
 
 ```
-node doc/extensions/base/hooks/shared/framework-access.mjs --project-root . --action disposition --feature <Feature id> --phases <本次负责的阶段，按顺序>
+node doc/extensions/devops/base/hooks/shared/framework-access.mjs --project-root . --action disposition --feature <Feature id> --phases <本次负责的阶段，按顺序>
 ```
 
 | 返回 | 含义与去处 |

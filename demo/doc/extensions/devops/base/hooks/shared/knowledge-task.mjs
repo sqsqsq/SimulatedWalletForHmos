@@ -2,7 +2,7 @@
 /**
  * 当前动作的知识任务：动笔或审查之前，把这一次要用的知识原文、已成立的判断与义务、完成条件和缺口一次交给模型。
  *
- *   node doc/extensions/base/hooks/shared/knowledge-task.mjs --project-root <根> --action <动作> --audience author|reviewer
+ *   node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --action <动作> --audience author|reviewer
  *        （--blueprint <蓝图 id> | --feature <原生 Feature id> [--requirement-file <文件> | --requirement <原文>]）
  *
  * 蓝图动作：discovery（蓝图可以还不存在）/ design / questioning（要有可读的草稿）。
@@ -152,7 +152,7 @@ function knowledgeBlock(root, action, knowledge, related, starter = false, cuCom
   const indexed = cuCompact && related !== null ? ordered.filter(k => related.has(k.file)) : ordered;
   const where = k => relDisplay(root, path.join(extensionRoot(root), ...k.file.split('/')));
   if (cuCompact && related !== null) {
-    rows.push(`本单位相关知识 ${indexed.length} / ${ordered.length} 份（受众含 ${action} 的 ${sent.length} 份正文在下）；其余激活知识总入口见 \`doc/extensions/manifest.yaml\`，按需回查（形态见 \`${relDisplay(root, protocol)}\`）。`, '');
+    rows.push(`本单位相关知识 ${indexed.length} / ${ordered.length} 份（受众含 ${action} 的 ${sent.length} 份正文在下）；其余激活知识总入口见 \`doc/extensions/devops/knowledge/manifest.yaml\`，按需回查（形态见 \`${relDisplay(root, protocol)}\`）。`, '');
   } else {
   rows.push(`激活 ${ordered.length} 份，按激活顺序；各列与形态怎么读见 \`${relDisplay(root, protocol)}\`。`
     + (starter ? `本 Feature 还没有知识判断：受众里有 ${action} 的 ${sent.length} 份正文都在下面，相关与否、适用与否由你判断，写进契约的 knowledge_facts。`
@@ -170,7 +170,7 @@ function knowledgeBlock(root, action, knowledge, related, starter = false, cuCom
   if (related !== null && !sent.length && !gaps.length) {
     rows.push(DESIGN_SIDE.has(action)
       ? '已有有效的 discovery 知识判断且当前无新增、变更、争议或待落实项：正文按索引位置按需回查。'
-      : '本施工单位没有承接或判过的知识，契约与验收也没有引用知识：正文不送；其余激活知识见 `doc/extensions/manifest.yaml`，发现设计漏判交设计负责方。', '');
+      : '本施工单位没有承接或判过的知识，契约与验收也没有引用知识：正文不送；其余激活知识见 `doc/extensions/devops/knowledge/manifest.yaml`，发现设计漏判交设计负责方。', '');
   }
   const documents = [];
   for (const k of sent) {
@@ -360,7 +360,7 @@ function blueprintTask(root, id, action, knowledge) {
         gaps.push(`${boundary.problem}：首读不成立，技术质询照本任务继续，回复披露这一点；原生投影的形状变了，交设计者核原生变更。`);
       }
       dispatch.push('下面的首读载体只用于首次独立阅读：原样作为宿主隔离子代理的任务交出，不增删、不附本任务正文、来源或作者判断。'
-        + '复核修订时沿用本块的原件位置，按 `doc/extensions/base/skills/story/phases/design.md`「独立质询」给原读者发复核消息，不转发首读载体：', '',
+        + '复核修订时沿用本块的原件位置，按 `doc/extensions/devops/base/skills/story/phases/design.md`「独立质询」给原读者发复核消息，不转发首读载体：', '',
         '````markdown', firstReadCarrier({ draft: bp.projection.path, task: round.task, reply: round.reply,
           questions: nativeEightQuestions(loadNative(root)), boundary }), '````');
     } else {

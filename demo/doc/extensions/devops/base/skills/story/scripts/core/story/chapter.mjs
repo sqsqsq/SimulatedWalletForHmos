@@ -242,7 +242,7 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
   const left = pendingChapters(storyText);
   const storyRel = relFromFeature(ctx, ctx.storyPath);
   const planRel = relFromFeature(ctx, ctx.templatePath);
-  const guide = 'doc/extensions/base/skills/story/phases/story-write.md';
+  const guide = 'doc/extensions/devops/base/skills/story/phases/story-write.md';
   const design = designInput(ctx);
   const originals = (docs ?? sourceStatus(ctx).docs).map(d => d.rel).join('、');
   const rows = [];
@@ -273,9 +273,9 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
     const work = readingWork(ctx.featureRoot);
     rows.push('NEXT: 有效章节都写完了——回看：核一级章沿合同、小节标题清晰可定位、图前短导读且图后只补图外例外、移走其他段重复叙事，沿「条件→行为→中间态→恢复→验收」核齐同一已定条件在受影响的正文、图和验收中的落点，'
       + '并逐条处置下面的回看清单（已有设计明确而稿件漏写的直接改草稿提交，依据确实互斥或设计缺口回蓝图负责方，附录投影源改在负责的蓝图，骨架错了改骨架；没问题不改；想再看一次再跑 skeleton）；'
-      + '图源写定后逐张按 doc/extensions/base/skills/story/reference/svg.md「值不值得做」核图义并决定是否制作同图增强 SVG，值得做就在本轮定稿前过独审，原图已清楚就保留（零已开图审工作不等于已判断全部图）'
+      + '图源写定后逐张按 doc/extensions/devops/base/skills/story/reference/svg.md「值不值得做」核图义并决定是否制作同图增强 SVG，值得做就在本轮定稿前过独审，原图已清楚就保留（零已开图审工作不等于已判断全部图）'
       + (work.complete ? '' : `（已开始的还没做完：${work.next}）`)
-      + '；处置完 story-build check 通过、准备独立审查（story-build review --action prepare --reader task|unavailable），再跑 python doc/extensions/base/skills/story/scripts/core/story_flow.py story'
+      + '；处置完 story-build check 通过、准备独立审查（story-build review --action prepare --reader task|unavailable），再跑 python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py story'
       + ` --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)}`);
     rows.push(`INPUT: 回看清单（本输出下方）；当前 ${storyRel} 全文；写作设计 ${planRel}；${design}；材料 ${originals}；来源初筛 `
       + `${relFromFeature(ctx, path.join(ctx.srcDir, 'init-analysis.md'))}；草稿目录 `

@@ -24,7 +24,7 @@
 2. **报告输入**：
 
    ```text
-   python doc/extensions/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action inputs
+   python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action inputs
    ```
 
    它只报告、不建任何东西：哪些上游来源与交付件跟上次已处理的版本不一样、读不到的、来源收件箱里还没导入的件

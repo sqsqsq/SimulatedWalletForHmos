@@ -9,9 +9,9 @@ description: 进入一个 Feature 阶段或蓝图设计动作之前，取当前�
 
 | 场景 | 命令 |
 |---|---|
-| Feature 阶段（spec / plan / coding / review / ut / testing） | `node doc/extensions/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --feature <当前 Feature id> --action <当前阶段> --audience author` |
-| 蓝图来源发现与设计 | `node doc/extensions/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action discovery --audience author`（写设计时 `--action design`） |
-| 蓝图独立质询（主执行者取并存好，派首读载体） | `node doc/extensions/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action questioning --audience reviewer` |
+| Feature 阶段（spec / plan / coding / review / ut / testing） | `node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --feature <当前 Feature id> --action <当前阶段> --audience author` |
+| 蓝图来源发现与设计 | `node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action discovery --audience author`（写设计时 `--action design`） |
+| 蓝图独立质询（主执行者取并存好，派首读载体） | `node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action questioning --audience reviewer` |
 
 Feature id 与阶段取当前阶段上下文里 Framework 给出的原生值，蓝图 id 取本次设计请求里的值。
 
