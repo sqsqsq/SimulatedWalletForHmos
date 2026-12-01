@@ -492,6 +492,18 @@ def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[st
         if chk_demo.returncode != 0:
             raise SystemExit(f"[multi] demo 扩展核对失败（adapt-scan --check 退出 {chk_demo.returncode}）："
                              f"{(chk_demo.stdout + chk_demo.stderr).strip()[:600]}")
+        # 2.0 干净检出模板尚未生成受忽略的本机 .adapt/install-input.json：按原生契约先执行一次 prepare-skill 就绪本机激活产物
+        if pkg_file.name == "manifest.yaml":
+            tpl_harness = template / "framework" / "harness"
+            npx = "npx.cmd" if os.name == "nt" else "npx"
+            ps_tpl = subprocess.run(
+                [npx, "ts-node", "scripts/extension.ts", "prepare-skill", "--plugin", "devops", "--skill", "story",
+                 "--project-root", str(template), "--json"],
+                cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            if ps_tpl.returncode != 0:
+                raise SystemExit(f"[multi] template 2.0 本机激活准备失败（prepare-skill 退出 {ps_tpl.returncode}）："
+                                 f"{(ps_tpl.stdout + ps_tpl.stderr).strip()[:600]}")
         tpl_entries = tpl_base / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
         chk_tpl = subprocess.run(["node", str(tpl_entries), "--project-root", str(template), "--action", "check"],
                                  cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
