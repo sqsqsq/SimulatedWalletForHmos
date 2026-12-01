@@ -158,83 +158,224 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
 
 
 class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
-    def test_report_migration_gitignore_conflict_corrupt_and_clean_clone(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="s03-mig-") as td:
-            tmp = Path(td)
-            repo = tmp / "repo"
+    @staticmethod
+    def _make_review_md(digest: str, files: list[str], *, executor: str = "controlled-s40-standin",
+                        verdict: str = "PASS", blocking: list[str] | None = None) -> str:
+        rows_yaml = "".join(
+            f"    - path: {fp}\n"
+            f"      granularity: {{verdict: {verdict}, evidence: 核过条目粒度}}\n"
+            f"      fact_use: {{verdict: {verdict}, evidence: 核过工程事实}}\n"
+            f"      duplication: {{verdict: {verdict}, evidence: 核过无重复}}\n"
+            f"      coding_boundary: {{verdict: {verdict}, evidence: 核过不越编码规范边界}}\n"
+            for fp in files
+        )
+        files_block = f"\n{rows_yaml}" if rows_yaml else " []\n"
+        blk = json.dumps(blocking or [], ensure_ascii=False)
+        return (
+            f"# 知识审查报告\n\n```yaml\nknowledge_review:\n  digest: {digest}\n"
+            f"  executor: {executor}\n  blocking: {blk}\n  unreviewed: []\n  files:{files_block}```\n"
+        )
+
+    def test_s40_plugin_ignore_empty_manifest_digest_invariants_and_cursor_safety(self) -> None:
+        """S40：插件自有 .adapt 托管忽略、空清单确定摘要、跨类换序/关闭正文/注释不变性、本地报告覆盖/旧对象回退、原位安全写回与并发保护。"""
+        with tempfile.TemporaryDirectory(prefix="s40-cursor-") as td:
+            root = Path(td)
+            vendor_devops = root / "vendor" / "devops"
+            publish_to_demo.pack_external_base(DEV_EXT, vendor_devops)
+            repo = root / "repo"
             _init_git_target(repo)
-            shutil.copytree(DEMO_EXT / "knowledge", repo / "doc" / "extensions" / "knowledge")
-            (repo / "doc" / "extensions" / ".adapt").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(DEMO_EXT / ".adapt" / "knowledge-review.md", repo / "doc" / "extensions" / ".adapt" / "knowledge-review.md")
-            shutil.copy2(DEMO_EXT / "manifest.yaml", repo / "doc" / "extensions" / "manifest.yaml")
-            publish_to_demo.pack_external_base(DEV_EXT, repo / "doc" / "extensions" / "devops")
-            _run(["git", "add", "doc/extensions"], repo)
-            _run(["git", "commit", "-m", "old tracked review"], repo)
+            (repo / "framework.config.json").write_text(
+                json.dumps({
+                    "schema_version": "2.0", "project_name": "S40Target", "profile": "hmos-app", "workflow": "full",
+                    "materialized_adapters": ["opencode"],
+                    "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            _run(["git", "add", "framework.config.json"], repo)
+            _run(["git", "commit", "-m", "config"], repo)
+            npx = "npx.cmd" if os.name == "nt" else "npx"
+            self.assertEqual(0, _run([npx, "ts-node", "scripts/extension.ts", "init", "--project-root", str(repo), "--json"], repo / "framework" / "harness").returncode)
 
-            repo_scan = repo / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-            # 1) 正常迁移：核旧报告摘要、逐字节迁移到 devops/knowledge-review.md、写双目录忽略规则
-            res = _run(["node", str(repo_scan), "--migrate-report", "--target", str(repo)], repo)
-            self.assertEqual(0, res.returncode, res.stdout + res.stderr)
-            payload = json.loads(res.stdout)
-            self.assertEqual("migrated_verbatim", payload["action"])
-            self.assertEqual(EXPECTED_DEMO_REVIEW_SHA, payload["legacy_sha256"])
-            self.assertEqual(EXPECTED_DEMO_REVIEW_SHA, payload["formal_sha256"])
-            self.assertTrue(payload["legacy_removable"])
+            # 1) 任意无手补 .gitignore 工程执行 install --no-enable：Maison 按插件 outputs: [.adapt] 自动生成 <ext>/.gitignore 托管段
+            self.assertFalse((repo / ".gitignore").exists())
+            r_noen = _run([npx, "ts-node", "scripts/extension.ts", "install", "--source", str(vendor_devops), "--no-enable", "--project-root", str(repo), "--json"], repo / "framework" / "harness")
+            self.assertEqual(0, r_noen.returncode, r_noen.stdout + r_noen.stderr)
+            ext = repo / "doc" / "extensions"
+            ext_gi = ext / ".gitignore"
+            self.assertTrue(ext_gi.is_file(), "install --no-enable 须由 Maison 自动生成 <ext>/.gitignore")
+            gi_txt = ext_gi.read_text(encoding="utf-8")
+            self.assertIn("# plugin: devops", gi_txt)
+            self.assertIn("/devops/.adapt", gi_txt)
+            ci = _run(["git", "check-ignore", "-v", "--no-index", "doc/extensions/devops/.adapt/knowledge-review.md"], repo)
+            self.assertEqual(0, ci.returncode, ci.stdout + ci.stderr)
+            self.assertIn("doc/extensions/.gitignore", ci.stdout)
+            self.assertFalse((ext / "devops" / ".adapt" / "install-input.json").exists())
 
-            # 2) 验证 git check-ignore：新旧 .adapt/ 均忽略，正式报告可正常暂存
-            self.assertEqual(0, _run(["git", "check-ignore", "-v", "--no-index", "doc/extensions/devops/.adapt/a.tmp"], repo).returncode)
-            self.assertEqual(0, _run(["git", "check-ignore", "-v", "--no-index", "doc/extensions/.adapt/a.tmp"], repo).returncode)
-            self.assertNotEqual(0, _run(["git", "check-ignore", "-v", "--no-index", "doc/extensions/devops/knowledge-review.md"], repo).returncode)
+            # 2) enable 后仅生成 .adapt/install-input.json（无 knowledge-review.md / adaptation.yaml）
+            r_en = _run([npx, "ts-node", "scripts/extension.ts", "enable", "devops", "--project-root", str(repo), "--json"], repo / "framework" / "harness")
+            self.assertEqual(0, r_en.returncode, r_en.stdout + r_en.stderr)
+            self.assertEqual(["install-input.json"], sorted(p.name for p in (ext / "devops" / ".adapt").iterdir()))
+            self.assertFalse((ext / "devops" / "adaptation.yaml").exists())
 
-            # 3) 撤旧跟踪、提交新正本 → 核 git ls-files、git archive 与洁净克隆读回
-            _run(["git", "add", ".gitignore", "doc/extensions/devops/knowledge-review.md"], repo)
-            _run(["git", "rm", "--cached", "doc/extensions/.adapt/knowledge-review.md"], repo)
-            _run(["git", "commit", "-m", "switch formal review"], repo)
-            tracked = _run(["git", "ls-files", "doc/extensions"], repo).stdout.splitlines()
-            self.assertIn("doc/extensions/devops/knowledge-review.md", tracked)
-            self.assertNotIn("doc/extensions/.adapt/knowledge-review.md", tracked)
+            # --migrate-report 已正式退场
+            scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+            r_ret = _run(["node", str(scan), "--migrate-report", "--target", str(repo)], repo)
+            self.assertEqual(2, r_ret.returncode)
 
-            arc = tmp / "head.tar"
-            _run(["git", "archive", "--format=tar", "-o", str(arc), "HEAD"], repo)
-            with tarfile.open(arc, "r") as tf:
-                names = tf.getnames()
-                self.assertIn("doc/extensions/devops/knowledge-review.md", names)
-                self.assertFalse(any("/.adapt/" in f"/{n}" for n in names))
-                self.assertEqual(EXPECTED_DEMO_REVIEW_SHA,
-                                 hashlib.sha256(tf.extractfile("doc/extensions/devops/knowledge-review.md").read()).hexdigest())
+            # 3) 合法空清单 entries: []：仅空表不足以完成；写含 files: [] 与真实执行引用的本机报告后 --mark-adapted 原位落盘，仓根 .gitignore 不含 devops/.adapt
+            ad_dir = ext / "devops" / "adapters" / "scripts"
+            ad_dir.mkdir(parents=True, exist_ok=True)
+            (ad_dir / "story.js").write_text("module.exports = {};\n", encoding="utf-8")
+            (ad_dir / "token.js").write_text("module.exports = {};\n", encoding="utf-8")
+            self.assertEqual(0, _run(["node", str(scan), "--apply", "--target", str(repo)], repo).returncode)
+            self.assertNotIn("devops/.adapt", (repo / ".gitignore").read_text(encoding="utf-8"), "仓根 .gitignore 不应硬编码 DevOps 临时目录")
+            self.assertFalse((ext / "devops" / "adaptation.yaml").exists())
+            biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
+            self.assertEqual("entries: []\n", biz_manifest.read_text(encoding="utf-8"))
 
-            clone = tmp / "clone"
-            _run(["git", "clone", "-c", "core.autocrlf=false", str(repo), str(clone)], tmp)
-            _link_fw(clone)
-            clone_scan = clone / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-            self.assertFalse((clone / "doc" / "extensions" / ".adapt").exists())
-            self.assertFalse((clone / "doc" / "extensions" / "devops" / ".adapt").exists())
-            st = _run(["node", str(clone_scan), "--status", "--target", str(clone)], clone)
-            self.assertEqual(0, st.returncode, st.stdout + st.stderr)
-            self.assertEqual("valid", json.loads(st.stdout)["knowledge"]["review"]["status"])
-            rep = json.loads(_run(["node", str(clone_scan), "--migrate-report", "--target", str(clone)], clone).stdout)
-            self.assertEqual("already_formal_clean", rep["action"])
+            st_empty = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            self.assertEqual("PASS", st_empty["knowledge"]["status"])
+            self.assertEqual([], st_empty["knowledge"]["files"])
+            self.assertFalse(st_empty["adaptation_complete"], "仅空表未独审不足以完成适配")
+            empty_digest = st_empty["knowledge"]["digest"]
+            self.assertRegex(empty_digest, r"^sha256:[a-f0-9]{16}$")
+            self.assertEqual(2, _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo).returncode)
 
-            # 4) 知识变更后克隆仓的正式报告自动暴露 stale
-            k0 = next((clone / "doc" / "extensions" / "knowledge").rglob("*.md"))
-            k0.write_text(k0.read_text(encoding="utf-8") + "\n补充变更。\n", encoding="utf-8")
-            st_stale = json.loads(_run(["node", str(clone_scan), "--status", "--target", str(clone)], clone).stdout)
-            self.assertEqual("stale", st_stale["knowledge"]["review"]["status"])
+            local_rev = ext / "devops" / ".adapt" / "knowledge-review.md"
+            local_rev.write_text(self._make_review_md(empty_digest, []), encoding="utf-8")
+            r_mk_empty = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(0, r_mk_empty.returncode, r_mk_empty.stdout + r_mk_empty.stderr)
+            doc_empty = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
+            self.assertEqual("2.0.8", doc_empty["adapted_for"])
+            self.assertEqual(empty_digest, doc_empty["reviewed_knowledge_digest"])
 
-            # 5) 冲突与坏旧报告保护：目标已有异文不覆盖；坏旧报告保留原件不迁移
-            (clone / "doc" / "extensions" / ".adapt").mkdir(parents=True, exist_ok=True)
-            (clone / "doc" / "extensions" / ".adapt" / "knowledge-review.md").write_text("# other legacy\n", encoding="utf-8")
-            conf = _run(["node", str(clone_scan), "--migrate-report", "--target", str(clone)], clone)
-            self.assertEqual(1, conf.returncode)
-            self.assertEqual("conflict_preserved_target", json.loads(conf.stdout)["action"])
-            self.assertEqual(EXPECTED_DEMO_REVIEW_SHA,
-                             hashlib.sha256((clone / "doc" / "extensions" / "devops" / "knowledge-review.md").read_bytes()).hexdigest())
+            # 4) 摘要与元数据边界：跨类换序改摘要、关闭项改正文不改摘要、改注释/格式/adapters: stand-in/元字段不改摘要、重复键与坏元字段拒绝
+            kdir = ext / "devops" / "knowledge"
+            (kdir / "facts").mkdir(parents=True, exist_ok=True)
+            (kdir / "constraints").mkdir(parents=True, exist_ok=True)
+            (kdir / "facts" / "f1.md").write_text("---\nname: F1\nkind: facts\nform: facets\napplies_when: 事实1\n---\n\n## 面一\n\n事实内容。\n", encoding="utf-8")
+            (kdir / "constraints" / "c1.md").write_text(
+                "---\nname: C1\nkind: constraints\nform: entries\napplies_when: 约束1\ndomain: TST\n---\n\n# 约束1\n\n"
+                "| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证（执行体） | 探针 |\n"
+                "|---|---|---|---|---|---|---|\n"
+                "| TST-01 | 示例约束 | 基线 | 触发 | 落实 | 模型：核对 | 无 |\n",
+                encoding="utf-8",
+            )
+            (kdir / "facts" / "off.md").write_text("disabled raw text v1\n", encoding="utf-8")
+            m_v1 = (
+                "# keep-human-comment\n"
+                "adapters: stand-in\n"
+                "entries:\n"
+                "  - {path: facts/f1.md, enabled: true}\n"
+                "  - {path: constraints/c1.md, enabled: true}\n"
+                "  - {path: facts/off.md, enabled: false}\n"
+            )
+            biz_manifest.write_text(m_v1, encoding="utf-8")
+            st1 = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            d1 = st1["knowledge"]["digest"]
+            self.assertEqual(["devops/knowledge/facts/f1.md", "devops/knowledge/constraints/c1.md"], st1["knowledge"]["files"])
+            self.assertEqual("stand_in", st1["target"]["adapters"]["status"])
+            self.assertTrue(st1["target"]["adapters"]["standIn"])
 
-            (clone / "doc" / "extensions" / "devops" / "knowledge-review.md").unlink()
-            bad = _run(["node", str(clone_scan), "--migrate-report", "--target", str(clone)], clone)
-            self.assertEqual(1, bad.returncode)
-            self.assertEqual("preserved_unverified_legacy", json.loads(bad.stdout)["action"])
-            self.assertFalse((clone / "doc" / "extensions" / "devops" / "knowledge-review.md").exists())
+            # 关闭正文编辑不改摘要；CRLF 换行等价不改摘要；注释/格式不改摘要
+            (kdir / "facts" / "off.md").write_text("disabled raw text v2 completely different!\n", encoding="utf-8")
+            (kdir / "facts" / "f1.md").write_bytes((kdir / "facts" / "f1.md").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+            biz_manifest.write_text("# another comment\n" + m_v1, encoding="utf-8")
+            self.assertEqual(d1, json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)["knowledge"]["digest"])
+
+            # 跨类重排（constraints 移到 facts 前）必须改变摘要
+            biz_manifest.write_text(
+                "# keep-human-comment\nadapters: stand-in\nentries:\n"
+                "  - {path: constraints/c1.md, enabled: true}\n"
+                "  - {path: facts/f1.md, enabled: true}\n"
+                "  - {path: facts/off.md, enabled: false}\n",
+                encoding="utf-8",
+            )
+            d_reordered = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)["knowledge"]["digest"]
+            self.assertNotEqual(d1, d_reordered, "跨类重排必须改变知识摘要")
+
+            # 恢复 m_v1，完成本机独审并 --mark-adapted，核原位保注释/保 adapters: stand-in/重复执行零写入
+            biz_manifest.write_text(m_v1, encoding="utf-8")
+            local_rev.write_text(self._make_review_md(d1, st1["knowledge"]["files"]), encoding="utf-8")
+            self.assertEqual(0, _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo).returncode)
+            marked_txt = biz_manifest.read_text(encoding="utf-8")
+            self.assertIn("# keep-human-comment", marked_txt)
+            self.assertIn("adapters: stand-in", marked_txt)
+            self.assertIn('adapted_for: "2.0.8"', marked_txt)
+            self.assertIn(f'reviewed_knowledge_digest: "{d1}"', marked_txt)
+
+            # 同版同摘要重复 --mark-adapted（有效本机报告仍在）→ 零写入
+            before_mt, before_b = biz_manifest.stat().st_mtime_ns, biz_manifest.read_bytes()
+            r_idem = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(0, r_idem.returncode, r_idem.stdout + r_idem.stderr)
+            self.assertIn("零写入", r_idem.stdout)
+            self.assertEqual((before_mt, before_b), (biz_manifest.stat().st_mtime_ns, biz_manifest.read_bytes()))
+
+            # 5) 保守并发保护：存在编辑器交换文件或写锁时拒绝写入且原字节不变
+            swap = kdir / ".manifest.yaml.swp"
+            swap.write_bytes(b"vim-swap")
+            r_swp = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(1, r_swp.returncode, r_swp.stdout + r_swp.stderr)
+            self.assertEqual(before_b, biz_manifest.read_bytes())
+            swap.unlink()
+            lock = ext / "devops" / ".adapt" / ".knowledge-manifest.lock"
+            lock.write_text("99999\n", encoding="utf-8")
+            r_lck = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(1, r_lck.returncode, r_lck.stdout + r_lck.stderr)
+            self.assertEqual(before_b, biz_manifest.read_bytes())
+            lock.unlink()
+
+            # 6) 本地报告缺席/旧摘要/当前 FAIL 与持久摘要的交互边界
+            # (a) 删除本机临时报告 → --status 靠持久摘要仍判已适配；但 --mark-adapted 拒绝（持久摘要不替本机报告）
+            local_rev.unlink()
+            st_pers = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            self.assertEqual("valid", st_pers["knowledge"]["review"]["status"])
+            self.assertEqual("persisted", st_pers["knowledge"]["review"]["source"])
+            self.assertTrue(st_pers["adaptation_complete"])
+            self.assertEqual(2, _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo).returncode)
+
+            # (b) 本机残留属于已知旧摘要的报告 + 当前有有效持久证明 → --status 显式说明旧对象并按持久摘要判 valid；--mark-adapted 仍拒绝
+            local_rev.write_text(self._make_review_md(empty_digest, []), encoding="utf-8")
+            st_old = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            self.assertEqual("valid", st_old["knowledge"]["review"]["status"])
+            self.assertEqual("persisted", st_old["knowledge"]["review"]["source"])
+            self.assertEqual("stale_old_object", st_old["knowledge"]["review"]["local_status"])
+            self.assertEqual(2, _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo).returncode)
+
+            # (c) 本机报告针对当前摘要判 FAIL / blocking 或格式损坏 → 绝不被持久摘要遮盖
+            local_rev.write_text(self._make_review_md(d1, st1["knowledge"]["files"], verdict="FAIL", blocking=["fact mismatch"]), encoding="utf-8")
+            st_fail = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            self.assertEqual("incomplete", st_fail["knowledge"]["review"]["status"])
+            self.assertFalse(st_fail["adaptation_complete"])
+            local_rev.write_text("# broken yaml\n", encoding="utf-8")
+            st_bad = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            self.assertEqual("invalid", st_bad["knowledge"]["review"]["status"])
+            self.assertFalse(st_bad["adaptation_complete"])
+            local_rev.unlink()
+
+            # (d) 坏元字段（重复键 / 非法 adapted_for / 非法 reviewed_knowledge_digest / 非法 adapters）均被严格解析拒绝
+            for bad_m in (
+                m_v1 + 'adapted_for: "not-a-ver"\n',
+                m_v1 + 'reviewed_knowledge_digest: "sha256:ZZZZ"\n',
+                m_v1.replace("adapters: stand-in", "adapters: custom"),
+                m_v1 + 'adapted_for: "2.0.8"\nadapted_for: "2.0.8"\n',
+            ):
+                biz_manifest.write_text(bad_m, encoding="utf-8")
+                self.assertEqual(1, _run(["node", str(scan), "--status", "--target", str(repo)], repo).returncode, bad_m)
+            biz_manifest.write_bytes(before_b)
+
+            # 7) 写端提示词已对齐 S40 新落点且退出旧报告迁移描述
+            skill_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "SKILL.md").read_text(encoding="utf-8")
+            ref_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "reference" / "knowledge-review.md").read_text(encoding="utf-8")
+            adapt_ref_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "reference" / "knowledge-adaptation.md").read_text(encoding="utf-8")
+            self.assertIn("<ext>/devops/.adapt/knowledge-review.md", skill_txt)
+            self.assertIn("<ext>/devops/.adapt/knowledge-review.md", ref_txt)
+            self.assertIn("reviewed_knowledge_digest", skill_txt)
+            self.assertIn("reviewed_knowledge_digest", adapt_ref_txt)
+            self.assertNotIn("--migrate-report", skill_txt)
+            self.assertNotIn("devops/adaptation.yaml", skill_txt)
+            self.assertNotIn("<ext>/devops/knowledge-review.md", ref_txt)
 
     def test_private_business_knowledge_manifest_order_toggle_and_validation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s03-kmanifest-") as td:
@@ -262,12 +403,10 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             ok = eval_k(f"K.knowledgeRegistrations({json.dumps(str(root))}).map(x => x.file)")
             self.assertEqual(0, ok.returncode, ok.stderr)
             self.assertEqual(["devops/knowledge/b.md", "devops/knowledge/a.md"], json.loads(ok.stdout))
-            # 停用项正文不合规也不会阻断加载
             act = eval_k(f"K.activeKnowledge({json.dumps(str(root))}).facts.map(x => x.file)")
             self.assertEqual(0, act.returncode, act.stderr)
             self.assertEqual(["devops/knowledge/b.md", "devops/knowledge/a.md"], json.loads(act.stdout))
 
-            # 反例：重复路径、越界路径、坏 YAML 均抛错
             for bad_yaml in (
                 "entries:\n  - {path: a.md, enabled: true}\n  - {path: ./a.md, enabled: true}\n",
                 "entries:\n  - {path: ../escape.md, enabled: true}\n",
@@ -276,109 +415,6 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
                 (kdir / "manifest.yaml").write_text(bad_yaml, encoding="utf-8")
                 bad = eval_k(f"K.knowledgeRegistrations({json.dumps(str(root))})")
                 self.assertNotEqual(0, bad.returncode, bad_yaml)
-
-    def test_s03_r1_r2_adapt_20_private_manifest_invalid_identical_and_append_only_gitignore(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="s03-r1r2-") as td:
-            repo = Path(td) / "repo"
-            _init_git_target(repo)
-            ext = repo / "doc" / "extensions"
-            ext.mkdir(parents=True, exist_ok=True)
-            # 1) 2.0 host 清单 + 已装 devops 插件 + 仅旧 knowledge/（无 devops/knowledge/manifest.yaml）
-            (ext / "manifest.yaml").write_text(
-                "schema_version: \"2.0\"\nkind: host\nplugins:\n  devops:\n    enabled: true\n    path: devops\n",
-                encoding="utf-8",
-            )
-            shutil.copytree(DEMO_EXT / "knowledge", ext / "knowledge")
-            (ext / ".adapt").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(DEMO_EXT / ".adapt" / "knowledge-review.md", ext / ".adapt" / "knowledge-review.md")
-            publish_to_demo.pack_external_base(DEV_EXT, ext / "devops")
-            # 人手 .gitignore 无末尾换行，验证 append-only 不拼接行、不覆盖手工编辑
-            (repo / ".gitignore").write_text("# human-manual-rule\ncustom-local-dir/", encoding="utf-8")
-            _run(["git", "add", ".gitignore", "doc/extensions"], repo)
-            _run(["git", "commit", "-m", "host-20-with-legacy-knowledge"], repo)
-
-            scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-            # 2) 正常 /story adapt（--apply）建立 devops/knowledge/manifest.yaml、保全旧知识、迁出报告、append-only 更新 .gitignore
-            r1 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
-            self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
-            biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
-            self.assertTrue(biz_manifest.is_file(), "正常 adapt 未生成私有业务知识清单")
-            entries = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
-            self.assertGreaterEqual(len(entries), 13)
-            self.assertTrue((ext / "knowledge").is_dir() and any((ext / "knowledge").rglob("*.md")), "旧 knowledge/ 须保留原件")
-            self.assertTrue((ext / "devops" / "knowledge-review.md").is_file(), "合法旧报告应逐字节迁入正式位置")
-            gi_text = (repo / ".gitignore").read_text(encoding="utf-8")
-            self.assertIn("custom-local-dir/\n", gi_text, "append-only 须保留无末尾换行的既有手工规则且单独成行")
-            self.assertIn("/doc/extensions/devops/.adapt/\n", gi_text)
-            # 无遗留临时文件
-            self.assertFalse(any((ext / "devops").glob("*.tmp")))
-
-            # 3) 无变化幂等重入：第二次 --apply 零写入（关键文件 mtime_ns 与字节不变）
-            watched = [biz_manifest, ext / "devops" / "knowledge-review.md", repo / ".gitignore", ext / "devops" / "adaptation.yaml"]
-            before_stat = [(p.stat().st_mtime_ns, p.read_bytes()) for p in watched]
-            r2 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
-            self.assertEqual(0, r2.returncode, r2.stdout + r2.stderr)
-            self.assertIn("零写入", r2.stdout)
-            after_stat = [(p.stat().st_mtime_ns, p.read_bytes()) for p in watched]
-            self.assertEqual(before_stat, after_stat, "无变化重入不得重复改写已有文件")
-
-            # 4) R1 反例：同字节无效新旧报告，绝不返回 rc=0 或 legacy_removable=True
-            invalid_bytes = b"# broken review without yaml block\n"
-            (ext / "devops" / "knowledge-review.md").write_bytes(invalid_bytes)
-            (ext / ".adapt" / "knowledge-review.md").write_bytes(invalid_bytes)
-            r_inv = _run(["node", str(scan), "--migrate-report", "--target", str(repo)], repo)
-            self.assertEqual(1, r_inv.returncode, r_inv.stdout)
-            inv_out = json.loads(r_inv.stdout)
-            self.assertEqual("invalid_formal_and_legacy_identical", inv_out["action"])
-            self.assertFalse(inv_out["legacy_removable"])
-            self.assertTrue(inv_out["problems"])
-            self.assertEqual(invalid_bytes, (ext / "devops" / "knowledge-review.md").read_bytes())
-            self.assertEqual(invalid_bytes, (ext / ".adapt" / "knowledge-review.md").read_bytes())
-
-            # 5) 断写残余临时件恢复、目标非普通文件占位保护、并发手工改 .gitignore 保全
-            (ext / "devops" / "knowledge-review.md").unlink()
-            shutil.copy2(DEMO_EXT / ".adapt" / "knowledge-review.md", ext / ".adapt" / "knowledge-review.md")
-            # 模拟上次写临时文件时崩溃遗留的半写临时件：不得被当成正式报告，也不得阻断安全重试
-            orphan_tmp = ext / "devops" / ".knowledge-review.99999.tmp"
-            orphan_tmp.write_bytes(b"half-written-crash")
-            # 重置 .gitignore 到手工内容，并用并发线程在迁移窗口内追加手工规则，核 O_APPEND 不丢人工改动
-            (repo / ".gitignore").write_text("human-before/\n", encoding="utf-8")
-            import threading
-            def _concurrent_human_edit() -> None:
-                with (repo / ".gitignore").open("a", encoding="utf-8") as fh:
-                    fh.write("human-concurrent-edit/\n")
-            t = threading.Thread(target=_concurrent_human_edit)
-            t.start()
-            r_mig = _run(["node", str(scan), "--migrate-report", "--target", str(repo)], repo)
-            t.join()
-            self.assertEqual(0, r_mig.returncode, r_mig.stdout + r_mig.stderr)
-            self.assertEqual("migrated_verbatim", json.loads(r_mig.stdout)["action"])
-            self.assertEqual(EXPECTED_DEMO_REVIEW_SHA,
-                             hashlib.sha256((ext / "devops" / "knowledge-review.md").read_bytes()).hexdigest())
-            gi_after = (repo / ".gitignore").read_text(encoding="utf-8")
-            self.assertIn("human-before/", gi_after)
-            self.assertIn("human-concurrent-edit/", gi_after)
-            self.assertIn("/doc/extensions/devops/.adapt/", gi_after)
-
-            # 同字节但过期（stale）新旧报告：同样不得返回 rc=0 或 legacy_removable=True
-            r_stale = _run(["node", str(scan), "--migrate-report", "--target", str(repo)], repo)
-            self.assertEqual(1, r_stale.returncode, r_stale.stdout)
-            stale_out = json.loads(r_stale.stdout)
-            self.assertEqual("invalid_formal_and_legacy_identical", stale_out["action"])
-            self.assertFalse(stale_out["legacy_removable"])
-
-            # 6) 写端提示词已指向 devops/knowledge-review.md 与 devops/base 路径
-            skill_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "SKILL.md").read_text(encoding="utf-8")
-            ref_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "reference" / "knowledge-review.md").read_text(encoding="utf-8")
-            adapt_ref_txt = (DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "reference" / "knowledge-adaptation.md").read_text(encoding="utf-8")
-            self.assertIn("<ext>/devops/knowledge-review.md", skill_txt)
-            self.assertIn("<ext>/devops/knowledge-review.md", ref_txt)
-            self.assertIn("doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply", skill_txt)
-            self.assertIn("doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --check", adapt_ref_txt)
-            self.assertNotIn("doc/extensions/base/skills/story-adaptation/scripts/adapt-scan.mjs", skill_txt)
-            self.assertNotIn("doc/extensions/base/skills/story-adaptation/scripts/adapt-scan.mjs", adapt_ref_txt)
-            self.assertNotIn("结论原样写进 `<ext>/.adapt/knowledge-review.md`", skill_txt)
-            self.assertNotIn("原样写进目标扩展目录 `<ext>/.adapt/knowledge-review.md`", ref_txt)
 
     def test_s03_incremental_merge_plugin_cursor_clean_clone_reinstall_and_real_consumers(self) -> None:
         """S03 全链复验：已有清单增量合并+内容筛选+目标优先+停用保序 → 蓝图/CU 作者与 pre_verifier 真实消费同一条知识 → 插件私有 adapters/游标 → 干净克隆与二次 install。"""
@@ -415,7 +451,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             (ext / "knowledge" / "README.md").write_text("# 非知识说明文档\n\n无 frontmatter。\n", encoding="utf-8")
             scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
 
-            # 2) 首次 --apply：只迁入合法知识（13 条），排除无关 README.md；adaptation.yaml 写进 devops/
+            # 2) 首次 --apply：只迁入合法知识（13 条），排除无关 README.md；不写 devops/adaptation.yaml
             r1 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
             self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
             biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
@@ -424,7 +460,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertEqual(13, len(paths1), paths1)
             self.assertNotIn("README.md", paths1)
             self.assertFalse((ext / "devops" / "knowledge" / "README.md").exists())
-            self.assertTrue((ext / "devops" / "adaptation.yaml").is_file())
+            self.assertFalse((ext / "devops" / "adaptation.yaml").exists(), "S40 不得再写独立 devops/adaptation.yaml")
             self.assertFalse((ext / "adaptation.yaml").exists(), "2.0 模式不得在宿主根写入 adaptation.yaml")
 
             # 3) 首次适配后：修改目标知识（目标优先）、停用一条知识、在旧 knowledge/ 新增合法知识与无关 notes.md
@@ -473,7 +509,6 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
 
             # 3b) 第 6 次评审反例：字符串 "false" / 数字 0 / 缺 enabled 均被 --apply、--status、knowledge-task 同口径拒收，零写入且原像保全！
             kt_script = ext / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
-            ad_before_bad = (ext / "devops" / "adaptation.yaml").read_bytes()
             for bad_label, bad_val in (("string", '"false"'), ("number", "0"), ("missing", None)):
                 bad_lines = []
                 for e in entries1:
@@ -487,7 +522,6 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
                 self.assertNotEqual(0, rb_apply.returncode, f"{bad_label} 坏清单必须非零退出")
                 self.assertIn(disabled_path, rb_apply.stderr)
                 self.assertEqual(bad_bytes, biz_manifest.read_bytes(), f"{bad_label} 坏清单不得被静默改写")
-                self.assertEqual(ad_before_bad, (ext / "devops" / "adaptation.yaml").read_bytes())
                 rb_status = _run(["node", str(scan), "--status", "--target", str(repo)], repo)
                 self.assertEqual(1, rb_status.returncode, rb_status.stdout)
                 self.assertIn(disabled_path, rb_status.stdout)
@@ -562,7 +596,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertIn("LATE-01", pv_text)
             self.assertNotIn("deliverables.md", pv_text)
 
-            # 5) 仅放 devops/adapters/scripts/{story.js,token.js}（宿主根无 adapters/）+ 有效正式报告 → --mark-adapted 写 devops/adaptation.yaml
+            # 5) 仅放 devops/adapters/scripts/{story.js,token.js}（宿主根无 adapters/）+ 本机临时报告 → --mark-adapted 原位写 devops/knowledge/manifest.yaml
             ad_dir = ext / "devops" / "adapters" / "scripts"
             ad_dir.mkdir(parents=True, exist_ok=True)
             (ad_dir / "story.js").write_text("module.exports = {};\n", encoding="utf-8")
@@ -578,32 +612,24 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertNotIn("devops/knowledge/constraints/deliverables.md", k_files)
 
             # 构造受控有效格式报告专验游标（不冒充独立语义审查）
-            rows_yaml = "".join(
-                f"    - path: {fp}\n"
-                "      granularity: {verdict: PASS, evidence: 核过条目粒度}\n"
-                "      fact_use: {verdict: PASS, evidence: 核过工程事实}\n"
-                "      duplication: {verdict: PASS, evidence: 核过无重复}\n"
-                "      coding_boundary: {verdict: PASS, evidence: 核过不越编码规范边界}\n"
-                for fp in k_files
-            )
-            (ext / "devops" / "knowledge-review.md").write_text(
-                f"# 知识审查报告\n\n```yaml\nknowledge_review:\n  digest: {k_digest}\n  executor: controlled-cursor-standin\n  blocking: []\n  unreviewed: []\n  files:\n{rows_yaml}```\n",
-                encoding="utf-8",
-            )
+            local_rev = ext / "devops" / ".adapt" / "knowledge-review.md"
+            local_rev.parent.mkdir(parents=True, exist_ok=True)
+            local_rev.write_text(self._make_review_md(k_digest, k_files, executor="controlled-cursor-standin"), encoding="utf-8")
             r_mark = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
             self.assertEqual(0, r_mark.returncode, r_mark.stdout + r_mark.stderr)
-            self.assertTrue((ext / "devops" / "adaptation.yaml").is_file())
+            self.assertFalse((ext / "devops" / "adaptation.yaml").exists(), "S40 不得写独立 devops/adaptation.yaml")
             self.assertFalse((ext / "adaptation.yaml").exists(), "--mark-adapted 不得写入宿主根 adaptation.yaml")
-            self.assertEqual("2.0.8", yaml.safe_load((ext / "devops" / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+            km_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
+            self.assertEqual("2.0.8", km_doc["adapted_for"])
+            self.assertEqual(k_digest, km_doc["reviewed_knowledge_digest"])
 
             r_chk = _run(["node", str(scan), "--check", "--target", str(repo)], repo)
             self.assertEqual(0, r_chk.returncode, r_chk.stdout + r_chk.stderr)
 
-            # 核 .gitignore 规则有效性
-            self.assertEqual(0, _run(["git", "check-ignore", "-q", "--no-index", "doc/extensions/devops/.adapt/probe.tmp"], repo).returncode)
-            self.assertNotEqual(0, _run(["git", "check-ignore", "-q", "--no-index", "doc/extensions/devops/knowledge-review.md"], repo).returncode)
+            # 核 .gitignore 规则有效性：插件托管段忽略 devops/.adapt/knowledge-review.md
+            self.assertEqual(0, _run(["git", "check-ignore", "-q", "--no-index", "doc/extensions/devops/.adapt/knowledge-review.md"], repo).returncode)
 
-            # 6) 干净克隆普通 --status + 下一次 extension.ts install 保留全部业务资产与游标
+            # 6) 干净克隆普通 --status（无本机临时报告，凭持久摘要仍已适配）+ 下一次 extension.ts install 保留全部业务资产与游标
             _run(["git", "add", ".gitignore", "framework.config.json", "doc/module-catalog.yaml", "doc/usage.json", "doc/extensions"], repo)
             c_res = _run(["git", "commit", "-m", "s03 adapted snapshot"], repo)
             self.assertEqual(0, c_res.returncode, c_res.stdout + c_res.stderr)
@@ -611,20 +637,25 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             cl_res = _run(["git", "clone", str(repo), str(clone_dir)], td_path)
             self.assertEqual(0, cl_res.returncode, cl_res.stdout + cl_res.stderr)
             _link_fw(clone_dir)
+            self.assertFalse((clone_dir / "doc" / "extensions" / "devops" / ".adapt" / "knowledge-review.md").exists(), "临时独审报告不应入 Git")
 
             clone_scan = clone_dir / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
             r_cl_st = _run(["node", str(clone_scan), "--status", "--target", str(clone_dir)], clone_dir)
             self.assertEqual(0, r_cl_st.returncode, r_cl_st.stdout + r_cl_st.stderr)
             cl_st = json.loads(r_cl_st.stdout)
             self.assertEqual("2.0.8", cl_st["target"]["adapted_for"])
+            self.assertEqual(k_digest, cl_st["target"]["reviewed_knowledge_digest"])
             self.assertEqual("valid", cl_st["knowledge"]["review"]["status"])
+            self.assertEqual("persisted", cl_st["knowledge"]["review"]["source"])
+            self.assertTrue(cl_st["adaptation_complete"])
             self.assertEqual("present", cl_st["target"]["adapters"]["status"])
 
             r_reinst = _run([npx, "ts-node", "scripts/extension.ts", "install", "--project-root", str(clone_dir), "--source", str(vendor_devops), "--json"], clone_dir / "framework" / "harness")
             self.assertEqual(0, r_reinst.returncode, r_reinst.stdout + r_reinst.stderr)
             self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "knowledge" / "constraints" / "late-added.md").is_file())
-            self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "knowledge-review.md").is_file())
-            self.assertEqual("2.0.8", yaml.safe_load((clone_dir / "doc" / "extensions" / "devops" / "adaptation.yaml").read_text(encoding="utf-8"))["adapted_for"])
+            cl_km = yaml.safe_load((clone_dir / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml").read_text(encoding="utf-8"))
+            self.assertEqual("2.0.8", cl_km["adapted_for"])
+            self.assertEqual(k_digest, cl_km["reviewed_knowledge_digest"])
             self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "adapters" / "scripts" / "story.js").is_file())
 
     def test_s03_concurrent_human_disable_and_bad_frontmatter_protection(self) -> None:
@@ -702,7 +733,8 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             f"# 知识审查报告\n\n```yaml\nknowledge_review:\n  digest: {digest}\n"
             f"  executor: {executor}\n  blocking: []\n  unreviewed: []\n  files:\n{rows_yaml}```\n"
         )
-        p = ext / "devops" / "knowledge-review.md"
+        p = ext / "devops" / ".adapt" / "knowledge-review.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
         return p.read_bytes()
 
@@ -741,12 +773,9 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             st0 = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
             review_bytes_0 = self._write_valid_review(ext, st0["knowledge"]["digest"], st0["knowledge"]["files"])
 
-            # 首次无游标与旧游标两种前提均测试：先测无游标 {}
-            ad_file = ext / "devops" / "adaptation.yaml"
-            ad_file.write_text("{}\n", encoding="utf-8")
-            ad_bytes_empty = ad_file.read_bytes()
             biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
             manifest_bytes_0 = biz_manifest.read_bytes()
+            rev_path = ext / "devops" / ".adapt" / "knowledge-review.md"
 
             # 只增加原件同名的合法旧知识 facts/review-pending.md
             pending_doc = (
@@ -766,8 +795,7 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             self.assertEqual(1, r_app.returncode, r_app.stdout + r_app.stderr)
             self.assertIn("facts/review-pending.md", r_app.stderr)
             self.assertEqual(manifest_bytes_0, biz_manifest.read_bytes())
-            self.assertEqual(review_bytes_0, (ext / "devops" / "knowledge-review.md").read_bytes())
-            self.assertEqual(ad_bytes_empty, ad_file.read_bytes())
+            self.assertEqual(review_bytes_0, rev_path.read_bytes())
 
             # 2) --status 保留原激活集独审 valid，同时明示 pending 与 adaptation_complete=False
             r_st = _run(["node", str(scan), "--status", "--target", str(repo)], repo)
@@ -777,36 +805,41 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             self.assertFalse(st_p.get("adaptation_complete", True))
             self.assertEqual("PASS", st_p["knowledge"]["status"])
             self.assertEqual("valid", st_p["knowledge"]["review"]["status"])
-            self.assertEqual(review_bytes_0, (ext / "devops" / "knowledge-review.md").read_bytes())
+            self.assertEqual(review_bytes_0, rev_path.read_bytes())
 
             # 3) --check 复用同一次只读判定，不得放行
             r_chk = _run(["node", str(scan), "--check", "--target", str(repo)], repo)
             self.assertEqual(1, r_chk.returncode, r_chk.stdout + r_chk.stderr)
             self.assertIn("facts/review-pending.md", r_chk.stderr)
 
-            # 4) --mark-adapted 首次不得写游标；旧游标（2.0.7）与同版再次调用同样拒绝且游标字节不变
-            for prior in (b"{}\n", b'adapted_for: "2.0.7"\n', b'adapted_for: "2.0.8"\n'):
-                ad_file.write_bytes(prior)
+            # 4) --mark-adapted 首次/旧游标（2.0.7）/同版均拒绝且业务清单原字节不变
+            for extra_meta in ("", 'adapted_for: "2.0.7"\n', 'adapted_for: "2.0.8"\n'):
+                prior = manifest_bytes_0 + extra_meta.encode("utf-8")
+                biz_manifest.write_bytes(prior)
                 r_mk = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
-                self.assertEqual(2, r_mk.returncode, f"prior={prior!r}: {r_mk.stdout}{r_mk.stderr}")
+                self.assertEqual(2, r_mk.returncode, f"extra={extra_meta!r}: {r_mk.stdout}{r_mk.stderr}")
                 self.assertIn("facts/review-pending.md", r_mk.stderr)
-                self.assertEqual(prior, ad_file.read_bytes(), "存在待登记旧知识时 adaptation.yaml 字节不得变化")
-                self.assertEqual(review_bytes_0, (ext / "devops" / "knowledge-review.md").read_bytes())
+                self.assertEqual(prior, biz_manifest.read_bytes(), "存在待登记旧知识时业务清单字节不得变化")
+                self.assertEqual(review_bytes_0, rev_path.read_bytes())
 
-            # 5) 处置路径 A：在清单中显式停用（enabled: false）→ 原独审仍有效，apply/check/mark 全部通过
-            ad_file.write_bytes(b"{}\n")
+            # 5) 处置路径 A：在清单中显式停用（enabled: false）→ S40 登记集变化故摘要更新，需按新登记摘要重审后通过
             biz_manifest.write_text(
                 manifest_bytes_0.decode("utf-8") + "  - {path: facts/review-pending.md, enabled: false}\n",
                 encoding="utf-8",
             )
             self.assertEqual(0, _run(["node", str(scan), "--apply", "--target", str(repo)], repo).returncode)
             self.assertEqual(0, _run(["node", str(scan), "--check", "--target", str(repo)], repo).returncode)
+            st_dis = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            self.assertEqual("stale", st_dis["knowledge"]["review"]["status"], "S40 新增停用登记项后摘要变化，旧报告须失效")
+            self.assertEqual(2, _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo).returncode)
+            self._write_valid_review(ext, st_dis["knowledge"]["digest"], st_dis["knowledge"]["files"])
             r_mk_dis = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
             self.assertEqual(0, r_mk_dis.returncode, r_mk_dis.stdout + r_mk_dis.stderr)
-            self.assertEqual("2.0.8", yaml.safe_load(ad_file.read_text(encoding="utf-8"))["adapted_for"])
+            dis_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
+            self.assertEqual("2.0.8", dis_doc["adapted_for"])
+            self.assertEqual(st_dis["knowledge"]["digest"], dis_doc["reviewed_knowledge_digest"])
 
             # 6) 处置路径 B：改为启用（enabled: true）→ 旧独审立刻失效（stale），mark 拒绝；按新集合重审后通过
-            ad_file.write_bytes(b"{}\n")
             biz_manifest.write_text(
                 manifest_bytes_0.decode("utf-8") + "  - {path: facts/review-pending.md, enabled: true}\n",
                 encoding="utf-8",
@@ -816,24 +849,29 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             self.assertEqual("stale", st_en["knowledge"]["review"]["status"])
             self.assertIn("devops/knowledge/facts/review-pending.md", st_en["knowledge"]["files"])
             self.assertEqual(2, _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo).returncode)
-            self.assertEqual(b"{}\n", ad_file.read_bytes())
 
             self._write_valid_review(ext, st_en["knowledge"]["digest"], st_en["knowledge"]["files"])
             self.assertEqual(0, _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo).returncode)
-            self.assertEqual("2.0.8", yaml.safe_load(ad_file.read_text(encoding="utf-8"))["adapted_for"])
+            en_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
+            self.assertEqual("2.0.8", en_doc["adapted_for"])
+            self.assertEqual(st_en["knowledge"]["digest"], en_doc["reviewed_knowledge_digest"])
 
-            # 7) 干净克隆复验 status / mark / 真实作者与独审从同一身份读取
+            # 7) 干净克隆复验：无本机临时报告仍由持久摘要判已适配（--mark-adapted 无本机报告拒绝，--status 放行）
             _run(["git", "add", ".gitignore", "doc/usage.json", "doc/extensions"], repo)
             self.assertEqual(0, _run(["git", "commit", "-m", "s34 adapted"], repo).returncode)
             clone = td_path / "clean-clone"
             self.assertEqual(0, _run(["git", "clone", str(repo), str(clone)], td_path).returncode)
             _link_fw(clone)
+            self.assertFalse((clone / "doc" / "extensions" / "devops" / ".adapt" / "knowledge-review.md").exists())
             c_scan = clone / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
             c_st = json.loads(_run(["node", str(c_scan), "--status", "--target", str(clone)], clone).stdout)
             self.assertEqual("2.0.8", c_st["target"]["adapted_for"])
+            self.assertEqual(st_en["knowledge"]["digest"], c_st["target"]["reviewed_knowledge_digest"])
             self.assertEqual("valid", c_st["knowledge"]["review"]["status"])
+            self.assertEqual("persisted", c_st["knowledge"]["review"]["source"])
+            self.assertTrue(c_st["adaptation_complete"])
             self.assertIsNone(c_st.get("pending_knowledge_registration"))
-            self.assertEqual(0, _run(["node", str(c_scan), "--mark-adapted", "--target", str(clone)], clone).returncode)
+            self.assertEqual(2, _run(["node", str(c_scan), "--mark-adapted", "--target", str(clone)], clone).returncode)
 
             c_kt = clone / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
             for aud in ("author", "reviewer"):
@@ -843,7 +881,6 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
                 self.assertIn("doc/extensions/devops/knowledge/facts/review-pending.md", r_kt.stdout)
 
             # 8) 组包期间与派发后改变：
-            #    8a) 派发后知识内容变化 → 旧知识上下文摘要与旧独审报告均被拒收（同件不可签收新轮）
             ka_uri = (clone / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "knowledge-application.mjs").resolve().as_uri()
             ctx_before = json.loads(_run(
                 ["node", "--input-type=module", "-e",
@@ -859,7 +896,8 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             ).stdout)
             self.assertNotEqual(ctx_before["digest"], ctx_after["digest"], "派发后变更须改变知识上下文摘要")
             st_after = json.loads(_run(["node", str(c_scan), "--status", "--target", str(clone)], clone).stdout)
-            self.assertEqual("stale", st_after["knowledge"]["review"]["status"], "旧独审报告在派发后变更时须被判 stale")
+            self.assertEqual("missing", st_after["knowledge"]["review"]["status"], "持久摘要失配且无新本机报告时须要求重审")
+            self.assertFalse(st_after["adaptation_complete"])
             self.assertEqual(2, _run(["node", str(c_scan), "--mark-adapted", "--target", str(clone)], clone).returncode)
 
             #    8b) 组包前/期间清单变为无效（非布尔 enabled）→ knowledge-task.mjs 失败且 stdout 零半份输出

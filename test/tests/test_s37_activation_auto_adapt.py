@@ -78,7 +78,8 @@ def _write_valid_review(ext: Path, digest: str, files: list[str]) -> bytes:
         "      coding_boundary: {verdict: PASS, evidence: 核过不越编码规范边界}\n"
         for fp in files
     )
-    p = ext / "devops" / "knowledge-review.md"
+    p = ext / "devops" / ".adapt" / "knowledge-review.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(
         f"# 知识审查报告\n\n```yaml\nknowledge_review:\n  digest: {digest}\n"
         f"  executor: controlled-s37-standin\n  blocking: []\n  unreviewed: []\n  files:\n{rows}```\n",
@@ -152,12 +153,12 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
 
             watched = [
                 ext_a / "devops" / "knowledge" / "manifest.yaml",
-                ext_a / "devops" / "knowledge-review.md",
-                ext_a / "devops" / "adaptation.yaml",
                 ad_dir / "story.js",
                 repo_a / "doc" / "usage.json",
             ]
             snap_bytes = [p.read_bytes() for p in watched]
+            self.assertFalse((ext_a / "devops" / "adaptation.yaml").exists())
+            self.assertTrue((ext_a / "devops" / ".adapt" / "knowledge-review.md").is_file())
 
             # 4) 同版同源重装 → ready 复用，全部业务资产零覆盖
             p_re, _ = _ext_cli(repo_a, "install", "--source", str(pkg_208))
@@ -165,7 +166,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual(snap_bytes, [p.read_bytes() for p in watched])
             self.assertTrue(inp_file.is_file())
 
-            # 5) 干净克隆 + prepare-skill → 仅生成 .adapt/install-input.json（needs_adapt=False，已就绪），业务资产零改动
+            # 5) 干净克隆 + prepare-skill → 无本机临时报告仍判已就绪（needs_adapt=False），仅生成 .adapt/install-input.json，业务资产零改动
             _run(["git", "add", ".gitignore", "doc/usage.json", "doc/extensions", ".opencode", ".dsh"], repo_a)
             self.assertEqual(0, _run(["git", "commit", "-m", "adapted 2.0.8"], repo_a).returncode)
             clone_a = root / "clone-a"
@@ -173,20 +174,22 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             _link_fw(clone_a)
             clone_inp = clone_a / "doc" / "extensions" / "devops" / ".adapt" / "install-input.json"
             self.assertFalse(clone_inp.exists(), "干净克隆中 .adapt/ 不应入库")
+            self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt" / "knowledge-review.md").exists(), "临时独审报告不应入库")
             p_cl_ps, _ = _ext_cli(clone_a, "prepare-skill", "--plugin", "devops", "--skill", "story-adaptation")
             self.assertEqual(0, p_cl_ps.returncode, p_cl_ps.stdout + p_cl_ps.stderr)
             self.assertTrue(clone_inp.is_file())
             cl_doc = json.loads(clone_inp.read_text(encoding="utf-8"))
             self.assertEqual("2.0.8", cl_doc["plugin_version"])
             self.assertEqual("已就绪", cl_doc["knowledge_state"])
+            self.assertEqual("persisted", cl_doc["review_source"])
             self.assertFalse(cl_doc["needs_adapt"])
             dirty_non_fw = [l for l in _run(["git", "status", "--porcelain"], clone_a).stdout.splitlines() if l.strip() != "?? framework/"]
             self.assertEqual([], dirty_non_fw, f"干净克隆 local 准备不得修改或新增非忽略文件：{dirty_non_fw}")
 
-            # 6) 停用 → 清理 .adapt/install-input.json，全部业务资产原字节保全；停用状态下从同源升级至真实 2.0.9 仍保持停用
+            # 6) 停用 → 清理声明目录 .adapt（含临时报告），全部业务资产（含 manifest.yaml 游标与摘要）原字节保全；停用态升版 2.0.9 仍停用
             p_dis, _ = _ext_cli(repo_a, "disable", "devops")
             self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
-            self.assertFalse(inp_file.exists(), "disable 后必须退出 local 步骤产物 .adapt/install-input.json")
+            self.assertFalse((ext_a / "devops" / ".adapt").exists(), "disable 后必须清理声明输出目录 .adapt")
             self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "disable 不得破坏任何业务资产")
 
             m_src = pkg_208 / "manifest.yaml"
@@ -213,18 +216,16 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertTrue(inp_b.is_file())
             self.assertEqual("2.0.9", json.loads(inp_b.read_text(encoding="utf-8"))["plugin_version"])
 
-            # 8) 正常卸载（clone_a）→ 退出 .adapt/install-input.json，不删除目标业务成果（knowledge / review / adapters / adaptation / usage）
+            # 8) 正常卸载（clone_a）→ 清理 .adapt，不删除目标业务成果（knowledge/manifest.yaml 游标与摘要 / adapters / usage）
             cl_watched = [
                 clone_a / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml",
-                clone_a / "doc" / "extensions" / "devops" / "knowledge-review.md",
-                clone_a / "doc" / "extensions" / "devops" / "adaptation.yaml",
                 clone_a / "doc" / "extensions" / "devops" / "adapters" / "scripts" / "story.js",
                 clone_a / "doc" / "usage.json",
             ]
             cl_snap = [p.read_bytes() for p in cl_watched]
             p_un, _ = _ext_cli(clone_a, "uninstall", "devops")
             self.assertEqual(0, p_un.returncode, p_un.stdout + p_un.stderr)
-            self.assertFalse(clone_inp.exists(), "uninstall 必须退出 .adapt/install-input.json")
+            self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists(), "uninstall 必须退出 .adapt 目录")
             self.assertEqual(cl_snap, [p.read_bytes() for p in cl_watched], "正常卸载绝不得删除业务成果")
 
     def test_s37_negative_env_mismatch_readiness_failure_bad_source_and_bridge_conflict(self) -> None:
@@ -460,7 +461,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual("adapt_pending_followup", r_now["status"], r_now)
             self.assertTrue(r_now["prepare_skill_called"] and r_now["apply_called"])
             km_bytes = (ext_in / "devops" / "knowledge" / "manifest.yaml").read_bytes()
-            ad_bytes = (ext_in / "devops" / "adaptation.yaml").read_bytes()
+            self.assertFalse((ext_in / "devops" / "adaptation.yaml").exists())
 
             # 同源内网包升级至 2.0.9（更新受管 adapters/scripts/story.js）→ 自动覆盖 adapters，保全知识清单与游标
             m_in = intra_pkg / "manifest.yaml"
@@ -470,7 +471,6 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual(0, p_i2.returncode, p_i2.stdout + p_i2.stderr)
             self.assertIn("2.0.9-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
             self.assertEqual(km_bytes, (ext_in / "devops" / "knowledge" / "manifest.yaml").read_bytes())
-            self.assertEqual(ad_bytes, (ext_in / "devops" / "adaptation.yaml").read_bytes())
 
             # 2) 外网包（无 adapters）+ 业务自有 devops/adapters/ → 同源升级至 2.0.9 保全自有 adapters；
             #    若同源后续突然新增同名受管 adapters/scripts/story.js，则触发「已有文件无本次安装归属」冲突保护！
@@ -600,23 +600,27 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertFalse(d_eof["adapt_followup"]["prepare_skill_called"])
             self.assertFalse((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").exists())
 
-            # 空闲未关闭继承管道（模拟自动化运行器继承父管道）：必须在数秒内返回 non_interactive_pending 绝不阻塞
+            # 空闲未关闭继承管道 + 半行无换行未关闭管道（R1）：均必须在数秒内返回 non_interactive_pending 绝不阻塞
             _run(["git", "add", "."], repo_ctrl)
             _run(["git", "commit", "-m", "after eof install"], repo_ctrl)
-            r_fd, w_fd = os.pipe()
-            try:
-                p_idle = subprocess.run(
-                    [sys.executable, str(cli_script), "--source", str(DEV_EXT), "--target", str(repo_ctrl)],
-                    cwd=str(REPO_ROOT), stdin=r_fd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                    timeout=60, check=False,
-                )
-            finally:
-                os.close(r_fd)
-                os.close(w_fd)
-            self.assertEqual(0, p_idle.returncode, p_idle.stdout + p_idle.stderr)
-            d_idle = json.loads(p_idle.stdout)
-            self.assertEqual("non_interactive_pending", d_idle["adapt_followup"]["status"])
-            self.assertFalse(d_idle["adapt_followup"]["prepare_skill_called"])
+            for pipe_payload in (b"", b"now"):
+                r_fd, w_fd = os.pipe()
+                try:
+                    if pipe_payload:
+                        os.write(w_fd, pipe_payload)
+                    p_idle = subprocess.run(
+                        [sys.executable, str(cli_script), "--source", str(DEV_EXT), "--target", str(repo_ctrl)],
+                        cwd=str(REPO_ROOT), stdin=r_fd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=60, check=False,
+                    )
+                finally:
+                    os.close(r_fd)
+                    os.close(w_fd)
+                self.assertEqual(0, p_idle.returncode, f"payload={pipe_payload!r}: {p_idle.stdout}{p_idle.stderr}")
+                d_idle = json.loads(p_idle.stdout)
+                self.assertEqual("non_interactive_pending", d_idle["adapt_followup"]["status"], pipe_payload)
+                self.assertFalse(d_idle["adapt_followup"]["prepare_skill_called"])
+                self.assertFalse((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").exists())
 
             p_can, d_can = _run_pub(repo_ctrl, stdin_text="cancel\n")
             self.assertEqual(0, p_can.returncode, p_can.stdout + p_can.stderr)
@@ -647,7 +651,36 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual("receipt_version_mismatch", r_wrong_ver["status"])
             self.assertFalse(r_wrong_ver["prompted"] or r_wrong_ver["prepare_skill_called"])
 
-            # (d) 实时 --status 失败（损坏既有 devops/knowledge/manifest.yaml）→ 严格拦截，绝不进入提示或 now
+            # (d) R3：同版本但篡改 plugin_id / adapt_skill_id / evidence_refs 的 install-input.json 均被拒收
+            inp_ctrl = repo_ctrl / "doc/extensions/devops/.adapt/install-input.json"
+            orig_inp = json.loads(inp_ctrl.read_text(encoding="utf-8"))
+            for field, bad_val in (
+                ("plugin_id", "evil-plugin"),
+                ("adapt_skill_id", "evil-skill"),
+                ("evidence_refs", {**orig_inp["evidence_refs"], "knowledge_manifest": "other/manifest.yaml"}),
+            ):
+                bad_doc = json.loads(json.dumps(orig_inp))
+                bad_doc[field] = bad_val
+                inp_ctrl.write_text(json.dumps(bad_doc, indent=2) + "\n", encoding="utf-8")
+                r_bad_inp = publish_to_demo.run_post_install_adapt_prompt(
+                    fresh_receipt, repo_ctrl, choice_provider=lambda _p: "now",
+                )
+                self.assertEqual("install_input_identity_mismatch", r_bad_inp["status"], f"{field}: {r_bad_inp}")
+                self.assertFalse(r_bad_inp["prompted"] or r_bad_inp["prepare_skill_called"] or r_bad_inp["apply_called"])
+
+            # (e) R3：install-input.json 含陈旧 pending_knowledge_registration 时，提示严格以实时 --status 为准，绝不回落安装快照
+            stale_inp = json.loads(json.dumps(orig_inp))
+            stale_inp["pending_knowledge_registration"] = ["facts/stale-snapshot-only.md"]
+            inp_ctrl.write_text(json.dumps(stale_inp, indent=2) + "\n", encoding="utf-8")
+            seen_live_only: list[dict] = []
+            r_live_only = publish_to_demo.run_post_install_adapt_prompt(
+                fresh_receipt, repo_ctrl, choice_provider=lambda p: (seen_live_only.append(p), "later")[1],
+            )
+            self.assertEqual("deferred_by_user", r_live_only["status"], r_live_only)
+            self.assertEqual([], seen_live_only[0]["pending_knowledge_registration"], "不得回落到 install-input.json 的陈旧 pending 列表")
+            inp_ctrl.write_text(json.dumps(orig_inp, indent=2) + "\n", encoding="utf-8")
+
+            # (f) 实时 --status 失败（损坏既有 devops/knowledge/manifest.yaml）→ 严格拦截，绝不进入提示或 now
             km_bad = repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml"
             km_bad.parent.mkdir(parents=True, exist_ok=True)
             km_bad.write_text("schema_version: '2.0'\nentries: not-a-list\n", encoding="utf-8")

@@ -489,12 +489,16 @@ def _evaluate_live_adapt_state(live_status: dict, plugin_version: str) -> dict:
     know = live_status.get("knowledge") or {}
     review = know.get("review") or {}
     adapters = tgt.get("adapters") or {}
+    items = live_status.get("items") or {}
     pending_k = list(live_status.get("pending_knowledge_registration") or [])
     conflicts_k = list(live_status.get("knowledge_migration_conflicts") or [])
     know_status = str(know.get("status") or "unknown")
+    know_digest = know.get("digest")
     review_status = str(review.get("status") or "missing")
+    review_source = str(review.get("source") or "none")
     adapters_status = str(adapters.get("status") or "missing")
     adapted_for = tgt.get("adapted_for")
+    persisted_digest = tgt.get("reviewed_knowledge_digest")
     pending_reasons: list[str] = []
     next_actions: list[str] = []
     if know_status != "PASS":
@@ -508,17 +512,23 @@ def _evaluate_live_adapt_state(live_status: dict, plugin_version: str) -> dict:
         next_actions.append("登记或显式停用待迁旧知识，再重新独立审查")
     if review_status != "valid":
         pending_reasons.append(f"knowledge_review:{review_status}")
-        next_actions.append("按 story-adaptation/reference/knowledge-review.md 完成独立知识审查并落盘 devops/knowledge-review.md")
-    if adapters_status not in ("ok", "present", "ready"):
+        next_actions.append("按 story-adaptation/reference/knowledge-review.md 完成独立知识审查并落盘 devops/.adapt/knowledge-review.md")
+    if adapters_status not in ("ok", "present", "ready", "stand_in"):
         pending_reasons.append(f"adapters:{adapters_status}")
         next_actions.append("补齐 devops/adapters/scripts/{story.js,token.js} 环境对接脚本")
     if adapted_for != plugin_version:
         pending_reasons.append(f"adapted_for:{adapted_for}!={plugin_version}")
-        next_actions.append("完成知识审查与对接核验后执行 adapt-scan.mjs --mark-adapted 写入当前版本游标")
+        next_actions.append("完成知识审查与对接核验后执行 adapt-scan.mjs --mark-adapted 写入当前版本游标与持久摘要")
+    elif know_digest and persisted_digest != know_digest:
+        pending_reasons.append(f"reviewed_knowledge_digest:{persisted_digest}!={know_digest}")
+        next_actions.append("完成当前知识独立审查后执行 adapt-scan.mjs --mark-adapted 更新 reviewed_knowledge_digest")
+    if any(items.values()):
+        pending_reasons.append("pending_upgrade_topics")
+        next_actions.append("核对晚于当前游标的升级演进主题")
     if not pending_reasons:
         readiness = "already_adapted"
         label = "已就绪（当前版本已适配且无待办）"
-    elif know_status != "PASS" or pending_k or not (know.get("files") or []):
+    elif know_status != "PASS" or pending_k:
         readiness = "needs_initial_or_migration"
         label = "需建档/迁移知识并完成独立审查"
     else:
@@ -529,9 +539,11 @@ def _evaluate_live_adapt_state(live_status: dict, plugin_version: str) -> dict:
         "readiness": readiness,
         "readiness_label": label,
         "knowledge_status": know_status,
-        "knowledge_digest": know.get("digest"),
+        "knowledge_digest": know_digest,
         "knowledge_files_count": len(know.get("files") or []),
         "review_status": review_status,
+        "review_source": review_source,
+        "reviewed_knowledge_digest": persisted_digest,
         "adapters_status": adapters_status,
         "adapted_for": adapted_for,
         "pending_knowledge_registration": pending_k,
@@ -551,34 +563,109 @@ def _normalize_user_choice(raw: str) -> str:
     return token
 
 
-def _non_tty_stdin_readable(stdin) -> bool:
-    """非 TTY 管道在读前做非阻塞探测：有待读数据或已关闭(EOF)返回 True；空闲未关闭继承管道返回 False 以防阻塞自动化调用。"""
+def _read_non_tty_line(stdin) -> tuple[str, str]:
+    """非 TTY 管道在读前做非阻塞完整行探测：
+    - 内存流（无 fileno）或常规文件重定向直接 readline；
+    - 管道存在完整行（含换行）或写端已关闭（EOF）时无阻塞读回；
+    - 空闲未关闭管道、或仅收到半行无换行且写端仍保持打开时立即返回 non_interactive，绝不阻塞。
+    """
     try:
         fd = stdin.fileno()
     except (AttributeError, OSError, ValueError):
-        return True  # StringIO 等内存流直接可读
+        try:
+            line = stdin.readline()
+        except (OSError, ValueError):
+            return "", "non_interactive"
+        return (line.strip(), "pipe") if line else ("", "non_interactive")
+
     if os.name == "nt":
         try:
             import ctypes
             import msvcrt
+            import time
             handle = msvcrt.get_osfhandle(fd)
             if ctypes.windll.kernel32.GetFileType(handle) != 3:  # 3 = FILE_TYPE_PIPE
-                return True
-            avail = ctypes.c_ulong(0)
-            ok = ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None)
-            return True if not ok else avail.value > 0
+                line = stdin.readline()
+                return (line.strip(), "pipe") if line else ("", "non_interactive")
+            deadline = time.monotonic() + 0.08
+            while True:
+                buf = ctypes.create_string_buffer(4096)
+                read_n = ctypes.c_ulong(0)
+                avail = ctypes.c_ulong(0)
+                ok = ctypes.windll.kernel32.PeekNamedPipe(
+                    handle, buf, len(buf), ctypes.byref(read_n), ctypes.byref(avail), None,
+                )
+                if not ok:
+                    return "", "non_interactive"  # 写端已关闭且缓冲区空（EOF）
+                if avail.value == 0:
+                    return "", "non_interactive"  # 空闲未关闭继承管道
+                peeked = buf.raw[:read_n.value]
+                nl = peeked.find(b"\n")
+                if nl >= 0:
+                    raw = os.read(fd, nl + 1)
+                    return raw.decode("utf-8", errors="replace").strip(), "pipe"
+                # 已有部分字节但尚未出现换行：短暂等待以区分「printf 无换行后立即关闭」与「半行保持打开」
+                if time.monotonic() >= deadline:
+                    return "", "non_interactive"
+                time.sleep(0.015)
+                # 若写端在等待期间关闭，PeekNamedPipe 仍可能返回 ok=True 且 avail 不变，无法直接靠 Peek 判断关闭；
+                # 当且仅当写端已关闭时，再次 Peek 检查字节未增加且下轮超时前探到关闭（Windows 下 EOF 需读完缓冲区）
+                ok2 = ctypes.windll.kernel32.PeekNamedPipe(
+                    handle, buf, len(buf), ctypes.byref(read_n), ctypes.byref(avail), None,
+                )
+                if not ok2:
+                    raw = os.read(fd, len(peeked)) if peeked else b""
+                    text = raw.decode("utf-8", errors="replace").strip()
+                    return (text, "pipe") if text else ("", "non_interactive")
         except OSError:
-            return False
+            return "", "non_interactive"
+
     try:
         import select
-        ready, _, _ = select.select([fd], [], [], 0.05)
-        return bool(ready)
+        import stat
+        import time
+        mode = os.fstat(fd).st_mode
+        if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+            line = stdin.readline()
+            return (line.strip(), "pipe") if line else ("", "non_interactive")
+        prev_blocking = os.get_blocking(fd)
+        os.set_blocking(fd, False)
+        chunks = bytearray()
+        deadline = time.monotonic() + 0.08
+        try:
+            while True:
+                rem = max(0.0, deadline - time.monotonic())
+                ready, _, _ = select.select([fd], [], [], min(0.02, rem))
+                if not ready:
+                    if not chunks or time.monotonic() >= deadline:
+                        return "", "non_interactive"
+                    continue
+                try:
+                    data = os.read(fd, 4096)
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        return "", "non_interactive"
+                    continue
+                if data == b"":
+                    text = chunks.decode("utf-8", errors="replace").strip()
+                    return (text, "pipe") if text else ("", "non_interactive")
+                chunks.extend(data)
+                if b"\n" in chunks:
+                    line_bytes = bytes(chunks).split(b"\n", 1)[0]
+                    return line_bytes.decode("utf-8", errors="replace").strip(), "pipe"
+                if time.monotonic() >= deadline:
+                    return "", "non_interactive"
+        finally:
+            try:
+                os.set_blocking(fd, prev_blocking)
+            except OSError:
+                pass
     except (OSError, ValueError):
-        return True
+        return "", "non_interactive"
 
 
 def _prompt_maintainer_choice(prompt_payload: dict, *, stdin, stderr) -> tuple[str, str, str]:
-    """向维护者终端 stderr 展示真实安装后适配提示并从 stdin 读取选择；非交互/EOF/空闲继承管道不阻塞。"""
+    """向维护者终端 stderr 展示真实安装后适配提示并从 stdin 读取选择；非交互/EOF/空闲或半行未关闭管道不阻塞。"""
     bridge_note = (
         f"（另有 {prompt_payload['bridge_drifted_count']} 处旧宿主桥漂移，须另行逐路径授权 materialize --overwrite，选择适配不等于覆盖授权）"
         if prompt_payload.get("bridge_drifted_count") else ""
@@ -602,8 +689,9 @@ def _prompt_maintainer_choice(prompt_payload: dict, *, stdin, stderr) -> tuple[s
         is_tty = bool(stdin.isatty())
     except (OSError, ValueError):
         is_tty = False
-    if not is_tty and not _non_tty_stdin_readable(stdin):
-        return "", "non_interactive", prompt_text
+    if not is_tty:
+        raw_choice, src = _read_non_tty_line(stdin)
+        return raw_choice, src, prompt_text
     try:
         raw_line = stdin.readline()
     except (EOFError, KeyboardInterrupt):
@@ -611,8 +699,8 @@ def _prompt_maintainer_choice(prompt_payload: dict, *, stdin, stderr) -> tuple[s
     except (OSError, ValueError):
         return "", "non_interactive", prompt_text
     if raw_line == "":
-        return "", ("eof" if is_tty else "non_interactive"), prompt_text
-    return raw_line.strip(), ("tty" if is_tty else "pipe"), prompt_text
+        return "", "eof", prompt_text
+    return raw_line.strip(), "tty", prompt_text
 
 
 def run_post_install_adapt_prompt(
@@ -716,8 +804,8 @@ def run_post_install_adapt_prompt(
 
     act_steps = ((outcome.get("activation") or {}).get("steps") or [])
     prep_step = next((s for s in act_steps if s.get("id") == "prepare-adapt"), None)
-    prep_outputs = [str(x).replace("\\", "/") for x in ((prep_step or {}).get("outputs") or [])]
-    if prep_step is None or prep_step.get("status") not in ("applied", "ready") or ".adapt/install-input.json" not in prep_outputs:
+    prep_outputs = [str(x).replace("\\", "/").rstrip("/") for x in ((prep_step or {}).get("outputs") or [])]
+    if prep_step is None or prep_step.get("status") not in ("applied", "ready") or ".adapt" not in prep_outputs:
         return {
             "status": "prepare_not_ready",
             "plugin_id": plugin_id,
@@ -727,7 +815,7 @@ def run_post_install_adapt_prompt(
             "apply_called": False,
             "bridge_drifted": bridge_drifted,
             "prepare_step": prep_step,
-            "reason": "本次安装回执缺少就绪的 prepare-adapt 步骤或 .adapt/install-input.json 输出声明",
+            "reason": "本次安装回执缺少就绪的 prepare-adapt 步骤或 .adapt 目录输出声明",
         }
 
     cfg_path = target / "framework.config.json"
@@ -809,7 +897,25 @@ def run_post_install_adapt_prompt(
             "bridge_drifted": bridge_drifted,
             "reason": str(exc),
         }
-    if not isinstance(install_input, dict) or str(install_input.get("plugin_version") or "") != inst_version:
+    ext_rel_norm = ext_rel.replace("\\", "/").strip("/")
+    expected_refs = {
+        "host_manifest": f"{ext_rel_norm}/manifest.yaml",
+        "plugin_manifest": f"{ext_rel_norm}/{plugin_id}/manifest.yaml",
+        "knowledge_manifest": f"{ext_rel_norm}/{plugin_id}/knowledge/manifest.yaml",
+        "knowledge_review": f"{ext_rel_norm}/{plugin_id}/.adapt/knowledge-review.md",
+    }
+    ev_refs = install_input.get("evidence_refs") if isinstance(install_input, dict) else None
+    refs_ok = (
+        isinstance(ev_refs, dict)
+        and all(str(ev_refs.get(k) or "").replace("\\", "/") == v for k, v in expected_refs.items())
+    )
+    if (
+        not isinstance(install_input, dict)
+        or str(install_input.get("plugin_id") or "") != plugin_id
+        or str(install_input.get("plugin_version") or "") != inst_version
+        or str(install_input.get("adapt_skill_id") or "") != skill_id
+        or not refs_ok
+    ):
         return {
             "status": "install_input_identity_mismatch",
             "plugin_id": plugin_id,
@@ -818,7 +924,13 @@ def run_post_install_adapt_prompt(
             "prepare_skill_called": False,
             "apply_called": False,
             "bridge_drifted": bridge_drifted,
-            "reason": f".adapt/install-input.json 版本 {install_input.get('plugin_version') if isinstance(install_input, dict) else None} 与已装版本 {inst_version} 不一致",
+            "reason": (
+                f".adapt/install-input.json 身份与本实例不匹配"
+                f"（plugin_id={install_input.get('plugin_id') if isinstance(install_input, dict) else None}, "
+                f"plugin_version={install_input.get('plugin_version') if isinstance(install_input, dict) else None}, "
+                f"adapt_skill_id={install_input.get('adapt_skill_id') if isinstance(install_input, dict) else None}, "
+                f"refs_ok={refs_ok}）"
+            ),
         }
 
     scan_js = plugin_root / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
@@ -863,7 +975,7 @@ def run_post_install_adapt_prompt(
     prompt_payload = {
         "plugin_id": plugin_id,
         "plugin_version": inst_version,
-        "adapt_skill_id": install_input.get("adapt_skill_id") or skill_id,
+        "adapt_skill_id": skill_id,
         "knowledge_state": install_input.get("knowledge_state"),
         "install_snapshot_needs_adapt": bool(install_input.get("needs_adapt")),
         "needs_adapt": not live_before_eval["complete"],
@@ -871,9 +983,11 @@ def run_post_install_adapt_prompt(
         "readiness_label": live_before_eval["readiness_label"],
         "live_knowledge_status": live_before_eval["knowledge_status"],
         "live_review_status": live_before_eval["review_status"],
+        "live_review_source": live_before_eval["review_source"],
+        "live_reviewed_knowledge_digest": live_before_eval["reviewed_knowledge_digest"],
         "live_adapters_status": live_before_eval["adapters_status"],
         "live_adapted_for": live_before_eval["adapted_for"],
-        "pending_knowledge_registration": live_before_eval["pending_knowledge_registration"] or (install_input.get("pending_knowledge_registration") or []),
+        "pending_knowledge_registration": list(live_before_eval["pending_knowledge_registration"]),
         "options": ["now", "later", "cancel"],
         "bridge_drifted_count": len(bridge_drifted),
     }
