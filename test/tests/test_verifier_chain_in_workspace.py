@@ -358,7 +358,7 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
           inconsistentEv: { ok: inconsistentEv.ok, code: inconsistentEv.ok ? null : inconsistentEv.code },
         }));
         """
-        access = self.template / "doc/extensions/base/hooks/shared/framework-access.mjs"
+        access = self.template / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
         proc = subprocess.run(
             ["node", "--input-type=module", "-e", probe, access.resolve().as_uri(), str(self.template)],
             capture_output=True, encoding="utf-8", errors="replace", timeout=120)
@@ -373,8 +373,8 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
         self.assertEqual({"ok": False, "code": "verdict_inconsistent"}, got["inconsistentEv"])
 
     def test_phase_closure_and_skill_bridges_use_official_native_verifier_entry(self) -> None:
-        """phase-closure.md 指向官方 --execute-verifier 与原生字段，不残留旧手工派发口令；DSH/OpenCode 技能桥指向 base。"""
-        closure = (self.template / "doc/extensions/base/skills/story/reference/phase-closure.md").read_text(encoding="utf-8")
+        """phase-closure.md 指向官方 --execute-verifier 与原生字段，不残留旧手工派发口令；DSH/OpenCode 技能桥指向 devops/base。"""
+        closure = (self.template / "doc/extensions/devops/base/skills/story/reference/phase-closure.md").read_text(encoding="utf-8")
         self.assertIn("--execute-verifier", closure)
         self.assertIn("verifier.report_path", closure)
         self.assertIn("verifier.verdict", closure)
@@ -383,7 +383,7 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
         for bridge in (Path(".dsh/skills/story/SKILL.md"), Path(".opencode/skill/story/SKILL.md")):
             with self.subTest(bridge=str(bridge)):
                 text = (self.template / bridge).read_text(encoding="utf-8")
-                self.assertIn("doc/extensions/base/skills/story/SKILL.md", text)
+                self.assertIn("doc/extensions/devops/base/skills/story/SKILL.md", text)
 
     def test_the_init_registry_offers_exactly_the_adapters_on_disk(self) -> None:
         """framework-init 的物化选项与 framework/agents 下的官方 adapter 双向对上。"""
@@ -397,15 +397,15 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
         self.assertNotIn("dsh", on_disk)
 
     def test_the_two_agents_entries_follow_their_owners(self) -> None:
-        """demo 与 template 均装着 2.0.7：四个 Skill 入口都由 Framework 按 manifest 物化，带归属标记、
-        指向 doc/extensions/base/skills/<id>/SKILL.md，且 demo 与 template 逐字节一致。"""
+        """demo 与 template 均装着 2.0.8：四个 Skill 入口都由 Framework 按插件清单物化，带归属标记、
+        指向 doc/extensions/devops/base/skills/<id>/SKILL.md，且 demo 与 template 一致。"""
         for skill in ("story", "story-adaptation", "story-knowledge", "story-stats"):
             with self.subTest(skill=skill):
                 demo_text = (DEMO / f".agents/skills/{skill}/SKILL.md").read_text(encoding="utf-8")
                 tpl_text = (self.template / f".agents/skills/{skill}/SKILL.md").read_text(encoding="utf-8")
                 self.assertEqual(demo_text, tpl_text)
                 self.assertIn("agent-maison:instance-extension-bridge", tpl_text)
-                self.assertIn(f"doc/extensions/base/skills/{skill}/SKILL.md", tpl_text)
+                self.assertIn(f"doc/extensions/devops/base/skills/{skill}/SKILL.md", tpl_text)
 
     def test_hook_configs_live_in_the_consumer_and_resolve_from_its_root(self) -> None:
         """四份钩子配置只在消费工程里；其中每条命令都从消费根（含带空格的 workspace）找得到脚本。"""
