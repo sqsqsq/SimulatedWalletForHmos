@@ -136,7 +136,7 @@
 - 功能需求产物目录：[doc/features](doc/features)
 - catalog-bootstrap 全局阶段命令（无 `--feature`）：`cd framework/harness && npx ts-node harness-runner.ts --phase catalog`（或 `--phase glossary`）
 
-<!-- agent-maison:instance-extension:EXTENSION_SKILL_SECTION 4e12567b857c9ea4032144f73ec557bd81c1fbdeb085c143d028e289f3ea24b2 -->
+<!-- agent-maison:instance-extension:EXTENSION_SKILL_SECTION e55752bc5b65320ba0268eca17ffb02afe679634fa887605958e6ae5df9f60fa -->
 ### 实例扩展 Skill
 
 调用对应桥接入口先准备本工作区，再读取插件 Skill。
@@ -144,7 +144,4 @@
 | 标识 | 插件 | Skill 路径 |
 |------|------|-----------|
 | `story` | devops | doc/extensions/devops/base/skills/story/SKILL.md |
-| `story-adaptation` | devops | doc/extensions/devops/base/skills/story-adaptation/SKILL.md |
-| `story-knowledge` | devops | doc/extensions/devops/base/skills/story-knowledge/SKILL.md |
-| `story-stats` | devops | doc/extensions/devops/base/skills/story-stats/SKILL.md |
 <!-- /agent-maison:instance-extension:EXTENSION_SKILL_SECTION -->

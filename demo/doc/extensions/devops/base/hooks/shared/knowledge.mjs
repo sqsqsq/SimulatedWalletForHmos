@@ -395,8 +395,8 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
   if (doc.reviewed_knowledge_digest !== undefined && (typeof doc.reviewed_knowledge_digest !== 'string' || !BIZ_DIGEST_RE.test(doc.reviewed_knowledge_digest))) {
     fail(`${disp} 的 reviewed_knowledge_digest 须为 sha256:<16位小写十六进制>，读到 ${JSON.stringify(doc.reviewed_knowledge_digest)}`);
   }
-  if (doc.adapters !== undefined && doc.adapters !== 'stand-in') {
-    fail(`${disp} 的 adapters 仅允许 "stand-in"，读到 ${JSON.stringify(doc.adapters)}`);
+  if (doc.adapters !== undefined) {
+    fail(`${disp} 不再支持已退场的 adapters 字段，请从业务知识清单移除（读到 ${JSON.stringify(doc.adapters)}）`);
   }
   const knowRoot = path.join(root, 'devops', 'knowledge');
   const seen = new Set();
@@ -435,7 +435,6 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
     entries: out,
     adapted_for: doc.adapted_for ?? null,
     reviewed_knowledge_digest: doc.reviewed_knowledge_digest ?? null,
-    adapters: doc.adapters ?? null,
   };
 }
 
