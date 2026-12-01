@@ -481,6 +481,161 @@ def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool
     return InstallResult(status, version, str(target), planned, completed, problems=problems)
 
 
+def run_post_install_adapt_prompt(
+    install_receipt: dict,
+    target: Path,
+    *,
+    choice_provider,
+    plugin_id: str = "devops",
+    skill_id: str = "story-adaptation",
+) -> dict:
+    """可控前台安装后提示与选择消费入口（S37 17:27 口径）：
+    从真实 extension.ts install --json 回执识别本次已启用实例与 prepare-adapt 输出、
+    重查已装 adapt-scan.mjs --status、向用户展示「现在适配 / 稍后」选择；
+    仅当用户选择 now 时在同一会话调用 extension.ts prepare-skill 并执行已装 --apply，
+    选择 later 时保留已装插件且零业务写入；桥漂移候选单列，不与业务 adapt 混为一谈。
+    """
+    target = Path(target).resolve()
+    inspection = install_receipt.get("inspection") or {}
+    mutation = install_receipt.get("mutation") or {}
+    inst = next((x for x in inspection.get("installations") or [] if x.get("ability") == plugin_id), None)
+    outcome = next((x for x in mutation.get("outcomes") or [] if x.get("ability") == plugin_id), None)
+    bridge_drifted = [
+        f for f in inspection.get("findings") or []
+        if f.get("ability") == plugin_id and str(f.get("code") or "").startswith("extension_bridge_")
+    ]
+    if not inst or inst.get("state") != "enabled" or inst.get("pendingUpgrade"):
+        return {
+            "status": "not_enabled",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "reason": (inst or {}).get("pendingUpgrade") or f"{plugin_id} 未处于 enabled 状态",
+        }
+    act_steps = ((outcome or {}).get("activation") or {}).get("steps") or []
+    prep_step = next((s for s in act_steps if s.get("id") == "prepare-adapt"), None)
+    prep_status = (prep_step or {}).get("status")
+    if prep_step is not None and prep_status not in ("applied", "ready"):
+        return {
+            "status": "prepare_not_ready",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "prepare_step": prep_step,
+        }
+
+    cfg = json.loads((target / "framework.config.json").read_text(encoding="utf-8"))
+    ext_rel = (cfg.get("paths") or {}).get("extension_dir") or EXTENSION_DIR
+    plugin_root = target / Path(*ext_rel.split("/")) / plugin_id
+    input_file = plugin_root / ".adapt" / "install-input.json"
+    if not input_file.is_file():
+        return {
+            "status": "missing_install_input",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+        }
+    install_input = json.loads(input_file.read_text(encoding="utf-8"))
+    scan_js = plugin_root / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+    st_proc = subprocess.run(
+        ["node", str(scan_js), "--status", "--target", str(target)],
+        cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    live_status = json.loads(st_proc.stdout) if st_proc.stdout.strip().startswith("{") else {"raw": st_proc.stdout}
+
+    prompt_payload = {
+        "plugin_id": plugin_id,
+        "plugin_version": install_input.get("plugin_version"),
+        "adapt_skill_id": install_input.get("adapt_skill_id") or skill_id,
+        "knowledge_state": install_input.get("knowledge_state"),
+        "needs_adapt": bool(install_input.get("needs_adapt")),
+        "live_adapted_for": (live_status.get("target") or {}).get("adapted_for"),
+        "pending_knowledge_registration": install_input.get("pending_knowledge_registration") or [],
+        "options": ["now", "later"],
+        "bridge_drifted_count": len(bridge_drifted),
+    }
+    choice = str(choice_provider(prompt_payload) or "").strip().lower()
+    if choice not in ("now", "later"):
+        return {
+            "status": "invalid_choice",
+            "plugin_id": plugin_id,
+            "prompted": True,
+            "prompt": prompt_payload,
+            "choice": choice,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+        }
+    if choice == "later":
+        return {
+            "status": "deferred_by_user",
+            "plugin_id": plugin_id,
+            "prompted": True,
+            "prompt": prompt_payload,
+            "choice": "later",
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+        }
+
+    harness = target / "framework" / "harness"
+    node_ts = ["node", "-r", str(harness / "node_modules/ts-node/register")]
+    ps_proc = subprocess.run(
+        node_ts + ["scripts/extension.ts", "prepare-skill", "--plugin", plugin_id,
+                   "--skill", prompt_payload["adapt_skill_id"], "--project-root", str(target), "--json"],
+        cwd=str(harness), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    ps_data = json.loads(ps_proc.stdout) if ps_proc.stdout.strip().startswith("{") else {"raw": ps_proc.stdout}
+    skill_path_str = str(ps_data.get("path") or (ps_data.get("skill") or {}).get("path") or "")
+    skill_abs = (target / Path(*skill_path_str.replace("\\", "/").split("/"))) if skill_path_str and not Path(skill_path_str).is_absolute() else (Path(skill_path_str) if skill_path_str else None)
+    if ps_proc.returncode != 0 or skill_abs is None or not skill_abs.is_file():
+        return {
+            "status": "prepare_skill_failed",
+            "plugin_id": plugin_id,
+            "prompted": True,
+            "prompt": prompt_payload,
+            "choice": "now",
+            "prepare_skill_called": True,
+            "prepare_skill_receipt": ps_data,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+        }
+    skill_head = skill_abs.read_text(encoding="utf-8").splitlines()[:3]
+    apply_proc = subprocess.run(
+        ["node", str(scan_js), "--apply", "--target", str(target)],
+        cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    st_after_proc = subprocess.run(
+        ["node", str(scan_js), "--status", "--target", str(target)],
+        cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    live_after = json.loads(st_after_proc.stdout) if st_after_proc.stdout.strip().startswith("{") else {"raw": st_after_proc.stdout}
+    return {
+        "status": "continued_in_session" if apply_proc.returncode == 0 else "adapt_pending_followup",
+        "plugin_id": plugin_id,
+        "prompted": True,
+        "prompt": prompt_payload,
+        "choice": "now",
+        "prepare_skill_called": True,
+        "prepare_skill_path": skill_path_str,
+        "skill_head": skill_head,
+        "apply_called": True,
+        "apply_returncode": apply_proc.returncode,
+        "apply_stdout_tail": apply_proc.stdout.splitlines()[-5:],
+        "live_status_after": live_after,
+        "bridge_drifted": bridge_drifted,
+    }
+
+
 def install_extension(source: Path, target: Path, *, overlay: Path | None = None, dry_run: bool = False) -> InstallResult:
     """安装插件发行包，或用原安装流程装配历史夹具。"""
     source, target = Path(source).resolve(), Path(target).resolve()

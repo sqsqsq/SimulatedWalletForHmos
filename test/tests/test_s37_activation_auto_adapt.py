@@ -287,6 +287,207 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertNotEqual(0, p_fail_en.returncode, p_fail_en.stdout + p_fail_en.stderr)
             self.assertFalse(inp_file.exists(), "真实读取错误时不得留下 .adapt/install-input.json")
 
+    def test_s37_real_old_demo_copy_four_step_host_bridge_overwrite_and_prompt_choices(self) -> None:
+        """真实旧 demo 副本按用户场景 B 四步升级：清旧保 knowledge → 手建三行 2.0 host → framework-init → install → 逐项授权覆盖旧桥 + 可控前台「稍后 / 现在适配」双选择。"""
+        demo_root = REPO_ROOT / "demo"
+        with tempfile.TemporaryDirectory(prefix="s37-old-demo-copy-") as td:
+            root = Path(td)
+            repo = root / "demo-copy"
+            shutil.copytree(
+                demo_root, repo,
+                ignore=shutil.ignore_patterns("framework", "oh_modules", ".hvigor", "build", "framework.local.json", "node_modules"),
+            )
+            # 隔离复制 framework（仅 node_modules 联接，避免 init-orchestrate 报告落进仓内 demo/framework/harness/reports）
+            shutil.copytree(FW_SRC, repo / "framework", ignore=shutil.ignore_patterns("node_modules", "reports"))
+            nm_dst = repo / "framework" / "harness" / "node_modules"
+            nm_src = FW_SRC / "harness" / "node_modules"
+            if os.name == "nt":
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(nm_dst), str(nm_src)], check=True, capture_output=True)
+            else:
+                nm_dst.symlink_to(nm_src, target_is_directory=True)
+            # 放入无关文件与自定义手写桥，验证绝不被误删/误登记/未经授权覆盖
+            unrelated_md = repo / "doc" / "extensions" / "knowledge" / "README-keep.md"
+            unrelated_md.write_text("# 无关说明\n\n非三类知识，应原样保留。\n", encoding="utf-8")
+            custom_bridge = repo / ".opencode" / "skill" / "custom-team" / "SKILL.md"
+            custom_bridge.parent.mkdir(parents=True, exist_ok=True)
+            custom_bridge_bytes = b"# team custom skill\n"
+            custom_bridge.write_bytes(custom_bridge_bytes)
+            _run(["git", "init", "-b", "main"], repo)
+            _run(["git", "config", "core.autocrlf", "false"], repo)
+            _run(["git", "config", "user.email", "t@example.local"], repo)
+            _run(["git", "config", "user.name", "Test"], repo)
+            _run(["git", "add", "."], repo)
+            _run(["git", "commit", "-m", "legacy demo 1.x snapshot"], repo)
+
+            ext = repo / "doc" / "extensions"
+            # 步骤 1：先将旧独审报告备份到扩展根外（同时 Git 历史仍保全），删除 doc/extensions 下除 knowledge/ 外的所有文件与目录
+            backup_review = root / "backup-old-knowledge-review.md"
+            shutil.copy2(ext / ".adapt" / "knowledge-review.md", backup_review)
+            for child in list(ext.iterdir()):
+                if child.name == "knowledge":
+                    continue
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+            self.assertEqual(["knowledge"], sorted(p.name for p in ext.iterdir()))
+
+            # 步骤 2：手动在 doc/extensions/ 新建三行 2.0 host manifest.yaml
+            (ext / "manifest.yaml").write_text('schema_version: "2.0"\nkind: host\nplugins: {}\n', encoding="utf-8")
+
+            # 写入本地活动 adapter 配置（generic 对应 .agents/，与仓内 demo 默认一致），供 catalog 全局门禁确定当前个人 adapter
+            (repo / "framework.local.json").write_text(
+                json.dumps({"schema_version": "1.0", "agent_adapter": "generic"}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            # 步骤 3：执行真实项目级 framework-init UPDATE（剥离 pytest conftest 注入的 NODE_OPTIONS 预载，还原真实开发者 shell 环境，避免误触 P0-7 防篡改门禁）
+            clean_env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+            demo_adapters = ",".join(json.loads((repo / "framework.config.json").read_text(encoding="utf-8")).get("materialized_adapters") or ["opencode", "deepseek-harness"])
+            p_finit = _run(
+                [NPX, "ts-node", "scripts/init-orchestrate.ts", "--execute", "--smart-auto", "--scope", "project",
+                 "--project-root", str(repo), "--materialized-adapters", demo_adapters, "--adapter", "generic"],
+                repo / "framework" / "harness",
+                env=clean_env,
+            )
+            if p_finit.returncode != 0:
+                extra = []
+                for rp in sorted((repo / "framework" / "harness" / "reports").rglob("*.json")):
+                    extra.append(f"=== {rp.relative_to(repo)} ===\n{rp.read_text(encoding='utf-8', errors='replace')[:1500]}")
+                self.fail(f"init-orchestrate rc={p_finit.returncode}\nSTDOUT:\n{p_finit.stdout}\nSTDERR:\n{p_finit.stderr}\n" + "\n".join(extra))
+
+            # 步骤 4：准备项目相对来源（含外网包）并执行原生 extension.ts install + verify
+            rel_pkg = repo / ".vendor-pkg" / "devops"
+            publish_to_demo.pack_external_base(DEV_EXT, rel_pkg)
+            p_inst, d_inst = _ext_cli(repo, "install", "--source", str(rel_pkg))
+            self.assertEqual(0, p_inst.returncode, p_inst.stdout + p_inst.stderr)
+            host_doc = yaml.safe_load((ext / "manifest.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(".vendor-pkg/devops", (host_doc.get("plugins") or {}).get("devops", {}).get("source"))
+            p_ver, d_ver = _ext_cli(repo, "verify")
+            self.assertEqual(0, p_ver.returncode, p_ver.stdout + p_ver.stderr)
+
+            # 核对旧桥漂移回执：存在 extension_bridge_drifted 时，先回读再仅对授权的旧 Story 桥执行 materialize --overwrite
+            drifted = [f for f in (d_inst.get("inspection") or {}).get("findings") or []
+                       if str(f.get("code") or "") == "extension_bridge_drifted"]
+            self.assertTrue(len(drifted) > 0, f"真实旧 demo 应检出旧桥漂移：{d_inst.get('inspection')}")
+            authorized_paths = sorted({
+                str(f.get("file") or f.get("path") or "").replace("\\", "/")
+                for f in drifted
+                if str(f.get("file") or f.get("path") or "").replace("\\", "/").startswith((".opencode/skill/story", ".dsh/skills/story"))
+            })
+            self.assertTrue(authorized_paths, drifted)
+            # 仅覆盖已授权的 .opencode/skill/story* 与 .dsh/skills/story*，未授权的自定义桥与其余未列路径原字节保留
+            ow_args = ["materialize"]
+            for ap in authorized_paths:
+                ow_args.extend(["--overwrite", ap])
+            p_ow, _ = _ext_cli(repo, *ow_args)
+            self.assertEqual(0, p_ow.returncode, p_ow.stdout + p_ow.stderr)
+            for ap in authorized_paths:
+                self.assertIn("doc/extensions/devops/base/skills/", (repo / Path(*ap.split("/"))).read_text(encoding="utf-8"))
+            self.assertEqual(custom_bridge_bytes, custom_bridge.read_bytes(), "未授权自定义桥绝不得被覆盖")
+
+            # 步骤 5a：可控前台安装后提示——用户选择「稍后（later）」：零调 prepare-skill、零业务写入、插件保持 enabled
+            seen_prompts: list[dict] = []
+            res_later = publish_to_demo.run_post_install_adapt_prompt(
+                d_inst, repo, choice_provider=lambda p: (seen_prompts.append(p), "later")[1],
+            )
+            self.assertEqual("deferred_by_user", res_later["status"], res_later)
+            self.assertTrue(res_later["prompted"])
+            self.assertEqual("later", res_later["choice"])
+            self.assertFalse(res_later["prepare_skill_called"])
+            self.assertFalse(res_later["apply_called"])
+            self.assertEqual("待建档", seen_prompts[0]["knowledge_state"])
+            self.assertFalse((ext / "devops" / "knowledge" / "manifest.yaml").exists(), "选择稍后绝不得写业务知识清单")
+            self.assertFalse((ext / "devops" / "adaptation.yaml").exists(), "选择稍后绝不得写游标")
+
+            # 步骤 5b：用户选择「现在适配（now）」：同会话调用 prepare-skill 取得真实 SKILL.md 并执行已装 --apply，迁移 13 份知识且保留外层旧源与无关文件
+            res_now = publish_to_demo.run_post_install_adapt_prompt(
+                d_inst, repo, choice_provider=lambda _p: "now",
+            )
+            self.assertEqual("continued_in_session", res_now["status"], res_now)
+            self.assertTrue(res_now["prepare_skill_called"])
+            self.assertTrue(str(res_now["prepare_skill_path"]).endswith("base/skills/story-adaptation/SKILL.md"))
+            self.assertTrue(res_now["apply_called"])
+            self.assertEqual(0, res_now["apply_returncode"])
+            biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
+            self.assertTrue(biz_manifest.is_file())
+            entries = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
+            self.assertEqual(13, len(entries), entries)
+            self.assertNotIn("README-keep.md", [e["path"] for e in entries])
+            self.assertFalse((ext / "devops" / "knowledge" / "README-keep.md").exists())
+            self.assertTrue(unrelated_md.is_file(), "外层无关文件必须保留")
+            self.assertEqual(13, len([p for p in (ext / "knowledge").rglob("*.md") if p.name != "README-keep.md"]))
+            for e in entries:
+                self.assertEqual(
+                    (ext / "knowledge" / Path(*e["path"].split("/"))).read_bytes(),
+                    (ext / "devops" / "knowledge" / Path(*e["path"].split("/"))).read_bytes(),
+                )
+            self.assertTrue(backup_review.is_file())
+
+    def test_s37_intranet_vs_internet_adapter_upgrade_and_unmanaged_conflict_protection(self) -> None:
+        """内网包（含 adapters）同源升级自动覆盖受管 adapters，外网包保全业务自有 adapters，未归属同名文件触发冲突保护。"""
+        with tempfile.TemporaryDirectory(prefix="s37-pkg-kinds-") as td:
+            root = Path(td)
+            # 1) 内网包：base + adapters + manifest.yaml
+            intra_pkg = root / "pkg-intranet"
+            publish_to_demo.pack_external_base(DEV_EXT, intra_pkg)
+            (intra_pkg / "adapters" / "scripts").mkdir(parents=True)
+            (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.8-intra' };\n", encoding="utf-8")
+            (intra_pkg / "adapters" / "scripts" / "token.js").write_text("module.exports = { token: '2.0.8-intra' };\n", encoding="utf-8")
+
+            repo_in = root / "repo-intranet"
+            _init_repo(repo_in, adapters=["opencode"])
+            self.assertEqual(0, _ext_cli(repo_in, "init")[0].returncode)
+            p_i1, d_i1 = _ext_cli(repo_in, "install", "--source", str(intra_pkg))
+            self.assertEqual(0, p_i1.returncode, p_i1.stdout + p_i1.stderr)
+            ext_in = repo_in / "doc" / "extensions"
+            self.assertIn("2.0.8-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
+
+            # 前台选择稍后 → 零写业务资产；选择现在 → 正常走 prepare-skill 与 --apply
+            r_lat = publish_to_demo.run_post_install_adapt_prompt(d_i1, repo_in, choice_provider=lambda _p: "later")
+            self.assertEqual("deferred_by_user", r_lat["status"])
+            self.assertFalse((ext_in / "devops" / "knowledge" / "manifest.yaml").exists())
+            r_now = publish_to_demo.run_post_install_adapt_prompt(d_i1, repo_in, choice_provider=lambda _p: "now")
+            self.assertEqual("continued_in_session", r_now["status"], r_now)
+            km_bytes = (ext_in / "devops" / "knowledge" / "manifest.yaml").read_bytes()
+            ad_bytes = (ext_in / "devops" / "adaptation.yaml").read_bytes()
+
+            # 同源内网包升级至 2.0.9（更新受管 adapters/scripts/story.js）→ 自动覆盖 adapters，保全知识清单与游标
+            m_in = intra_pkg / "manifest.yaml"
+            m_in.write_text(m_in.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
+            (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.9-intra' };\n", encoding="utf-8")
+            p_i2, _ = _ext_cli(repo_in, "install", "--source", str(intra_pkg))
+            self.assertEqual(0, p_i2.returncode, p_i2.stdout + p_i2.stderr)
+            self.assertIn("2.0.9-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
+            self.assertEqual(km_bytes, (ext_in / "devops" / "knowledge" / "manifest.yaml").read_bytes())
+            self.assertEqual(ad_bytes, (ext_in / "devops" / "adaptation.yaml").read_bytes())
+
+            # 2) 外网包（无 adapters）+ 业务自有 devops/adapters/ → 同源升级至 2.0.9 保全自有 adapters；
+            #    若同源后续突然新增同名受管 adapters/scripts/story.js，则触发「已有文件无本次安装归属」冲突保护！
+            inter_pkg = root / "pkg-internet"
+            publish_to_demo.pack_external_base(DEV_EXT, inter_pkg)
+            repo_out = root / "repo-internet"
+            _init_repo(repo_out, adapters=["opencode"])
+            self.assertEqual(0, _ext_cli(repo_out, "init")[0].returncode)
+            self.assertEqual(0, _ext_cli(repo_out, "install", "--source", str(inter_pkg))[0].returncode)
+            biz_story = repo_out / "doc" / "extensions" / "devops" / "adapters" / "scripts" / "story.js"
+            biz_story.parent.mkdir(parents=True, exist_ok=True)
+            biz_bytes = b"module.exports = { owner: 'business-custom' };\n"
+            biz_story.write_bytes(biz_bytes)
+
+            m_out = inter_pkg / "manifest.yaml"
+            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
+            p_o2, _ = _ext_cli(repo_out, "install", "--source", str(inter_pkg))
+            self.assertEqual(0, p_o2.returncode, p_o2.stdout + p_o2.stderr)
+            self.assertEqual(biz_bytes, biz_story.read_bytes(), "外网包升版绝不得触碰业务自有 adapters")
+
+            # 同源升版 2.0.10 且携带与未归属业务文件同名的 adapters/scripts/story.js → 冲突保护拒绝覆写
+            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
+            (inter_pkg / "adapters" / "scripts").mkdir(parents=True)
+            (inter_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.10-conflict' };\n", encoding="utf-8")
+            p_o3, _ = _ext_cli(repo_out, "install", "--source", str(inter_pkg))
+            self.assertNotEqual(0, p_o3.returncode, p_o3.stdout + p_o3.stderr)
+            self.assertEqual(biz_bytes, biz_story.read_bytes(), "未归属同名文件发生升级冲突时必须保留原字节")
+
 
 if __name__ == "__main__":
     unittest.main()
