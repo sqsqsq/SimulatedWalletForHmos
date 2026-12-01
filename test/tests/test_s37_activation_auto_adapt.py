@@ -139,7 +139,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual("2.0.8", json.loads(inp_b.read_text(encoding="utf-8"))["plugin_version"])
 
             # 3) 在 repo_a 完成真实适配（知识清单 + 有效独审 + 私有对接 + 游标 2.0.8）
-            shutil.copytree(DEMO_EXT / "knowledge", ext_a / "knowledge")
+            shutil.copytree(REPO_ROOT / "test" / "fixtures" / "demo-extension" / "knowledge", ext_a / "knowledge")
             ad_dir = ext_a / "devops" / "adapters" / "scripts"
             ad_dir.mkdir(parents=True, exist_ok=True)
             (ad_dir / "story.js").write_text("module.exports = { ok: true };\n", encoding="utf-8")
@@ -302,9 +302,9 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             with tarfile.open(tar_path, "r") as tf:
                 members = [
                     m for m in tf.getmembers()
-                    if not m.name.startswith("demo/framework/") and "/node_modules/" not in m.name
+                    if m.name != "demo/framework" and not m.name.startswith("demo/framework/") and "/node_modules/" not in m.name
                 ]
-                tf.extractall(extract_root, members=members)
+                tf.extractall(extract_root, members=members, filter="data")
             shutil.move(str(extract_root / "demo"), str(repo))
             # 隔离复制当前 framework（仅 node_modules 联接，避免 init-orchestrate 报告落进仓内 demo/framework/harness/reports）
             shutil.copytree(FW_SRC, repo / "framework", ignore=shutil.ignore_patterns("node_modules", "reports"))

@@ -178,23 +178,30 @@ class AssembledFromTheFixedInputs:
         publish = self.runner.publish_to_demo
         demo_ext = DEMO / "doc/extensions"
         tpl_ext = self.template / "doc/extensions"
-        demo_files = sorted(publish.enumerate_source(demo_ext))
-        self.assertEqual(demo_files, sorted(publish.enumerate_source(tpl_ext)))
+        demo_files = sorted(r for r in publish.enumerate_source(demo_ext) if not r.startswith(("devops/.adapt/", ".adapt/")))
+        tpl_files = sorted(r for r in publish.enumerate_source(tpl_ext) if not r.startswith(("devops/.adapt/", ".adapt/")))
+        self.assertEqual(demo_files, tpl_files)
         for rel in demo_files:
             with self.subTest(demo_vs_template=rel):
-                self.assertEqual((demo_ext / rel).read_bytes(), (tpl_ext / rel).read_bytes())
+                self.assertEqual(
+                    (demo_ext / rel).read_bytes().replace(b"\r\n", b"\n"),
+                    (tpl_ext / rel).read_bytes().replace(b"\r\n", b"\n"),
+                )
         dev_base = publish.package_base_dir(self.runner.DEV_SOURCE)
+        tpl_base = tpl_ext / "devops" / "base" if (tpl_ext / "devops" / "base").is_dir() else tpl_ext / "base"
         dev_non_examples = sorted(r for r in publish.enumerate_source(dev_base)
                                   if not (r == "examples" or r.startswith("examples/")))
-        self.assertEqual(dev_non_examples, sorted(publish.enumerate_source(tpl_ext / "base")))
+        self.assertEqual(dev_non_examples, sorted(publish.enumerate_source(tpl_base)))
         for rel in dev_non_examples:
             with self.subTest(dev_base=rel):
                 self.assertEqual((dev_base / rel).read_bytes().replace(b"\r\n", b"\n"),
-                                 (tpl_ext / "base" / rel).read_bytes().replace(b"\r\n", b"\n"))
-        self.assertFalse((tpl_ext / "base/examples").exists(), "template 残留已退出的 base/examples/")
-        self.assertFalse((tpl_ext / "base/.gitignore").exists(), "template 残留已退出的 base/.gitignore")
-        pkg_ver = str(yaml.safe_load((tpl_ext / "base/package-manifest.yaml").read_text(encoding="utf-8"))["version"])
-        ad = yaml.safe_load((tpl_ext / "adaptation.yaml").read_text(encoding="utf-8"))
+                                 (tpl_base / rel).read_bytes().replace(b"\r\n", b"\n"))
+        self.assertFalse((tpl_base / "examples").exists(), "template 残留已退出的 base/examples/")
+        self.assertFalse((tpl_base / ".gitignore").exists(), "template 残留已退出的 base/.gitignore")
+        pkg_manifest = tpl_ext / "devops" / "manifest.yaml" if (tpl_ext / "devops" / "manifest.yaml").is_file() else tpl_ext / "base/package-manifest.yaml"
+        adapt_file = tpl_ext / "devops" / "adaptation.yaml" if (tpl_ext / "devops" / "adaptation.yaml").is_file() else tpl_ext / "adaptation.yaml"
+        pkg_ver = str(yaml.safe_load(pkg_manifest.read_text(encoding="utf-8"))["version"])
+        ad = yaml.safe_load(adapt_file.read_text(encoding="utf-8"))
         self.assertEqual(pkg_ver, ad.get("adapted_for"), "template 丢失了已适配游标 adapted_for")
         boundary = json.loads((self.suite_root / "workspace-boundary.json").read_text(encoding="utf-8"))
         ident = boundary["identity"]

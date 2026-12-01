@@ -537,10 +537,13 @@ FRAMEWORK_RUNTIME_KEEP = ("harness/node_modules/", "harness/package-lock.json", 
 
 
 def tree_identity(root: Path) -> dict[str, Any]:
-    """一棵 Extension 树的身份：按正式安装的源枚举规则逐文件取 sha256，再合成一个摘要。读不到的如实记。"""
+    """一棵 Extension 树的身份：按正式安装的源枚举规则逐文件取 sha256（排除受忽略的本机 .adapt/ 运行态并统一 LF 换行），再合成一个摘要。读不到的如实记。"""
     try:
-        files = {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest()
-                 for rel in publish_to_demo.enumerate_source(root)}
+        files = {
+            rel: hashlib.sha256((root / rel).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            for rel in publish_to_demo.enumerate_source(root)
+            if not rel.startswith(("devops/.adapt/", ".adapt/"))
+        }
     except Exception as exc:  # noqa: BLE001
         return {"readable": False, "reason": str(exc)}
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
