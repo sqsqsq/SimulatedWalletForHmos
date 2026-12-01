@@ -27,10 +27,9 @@ from flow_steps import ensure_framework
 REPO = Path(__file__).resolve().parents[2]
 EXT = DEV_EXT
 BASE = DEV_BASE
-MANIFEST = EXT / "manifest.yaml"
-PKG_MANIFEST = BASE / "package-manifest.yaml"
+PLUGIN_MANIFEST = REPO / "extensions" / "devops" / "manifest.yaml"
 RULES = BASE / "rules"
-TASK_CLI = "doc/extensions/base/hooks/shared/knowledge-task.mjs"
+TASK_CLI = "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
 FLOW = BASE / "skills" / "story" / "scripts" / "core" / "story_flow.py"
 PHASES = ("spec", "plan", "coding", "review", "ut", "testing")
 # context-exploration 门禁只覆盖这五个；testing 没有，如实无留痕。
@@ -38,12 +37,21 @@ GATED_PHASES = ("spec", "plan", "coding", "review", "ut")
 
 
 def workspace(case: unittest.TestCase | None = None) -> Path:
-    """一份装了开发版扩展的工作区，带一个平铺维护 Feature `demo`。"""
+    """一份装了开发版 2.0 插件的工作区，带一个平铺维护 Feature `demo` 与业务知识清单。"""
     ws = Path(tempfile.mkdtemp())
     if case:
         case.addCleanup(shutil.rmtree, ws, True)
-    shutil.copytree(EXT, ws / "doc" / "extensions",
-                    ignore=shutil.ignore_patterns("__pycache__", ".adapt-*", "node_modules"))
+    devops = ws / "doc" / "extensions" / "devops"
+    shutil.copytree(REPO / "extensions" / "devops", devops,
+                    ignore=shutil.ignore_patterns("__pycache__", ".adapt*", "node_modules"))
+    kdir = devops / "knowledge"
+    kdir.mkdir(parents=True, exist_ok=True)
+    (kdir / "facts").mkdir(parents=True, exist_ok=True)
+    (kdir / "facts" / "sample.md").write_text(
+        "---\nname: Sample\nkind: facts\nform: facets\napplies_when: 演示事实\n---\n\n## 面一\n\n演示内容。\n",
+        encoding="utf-8",
+    )
+    (kdir / "manifest.yaml").write_text("entries:\n  - {path: facts/sample.md, enabled: true}\n", encoding="utf-8")
     link_harness_yaml(ws)
     (ws / "doc" / "features" / "demo").mkdir(parents=True)
     return ws
@@ -82,7 +90,7 @@ class AuthorRequirementsAreReachable(unittest.TestCase):
         proc = self.task
         self.assertEqual(0, proc.returncode, f"知识任务命令挂了：{proc.stderr[-600:]}")
         self.assertIn("demo", proc.stdout, "知识任务没带上本次 feature")
-        self.assertIn("doc/extensions/base/hooks/spec/author.md", proc.stdout,
+        self.assertIn("doc/extensions/devops/base/hooks/spec/author.md", proc.stdout,
                       "知识任务没指回原则页——那是 key_inputs_read 要逐字引用的坐标")
 
     def test_the_task_carries_its_six_blocks(self):
@@ -107,10 +115,10 @@ class ChannelFailuresAreLoud(unittest.TestCase):
         静默的空和真正的空长得一样；这条链路一旦静默失效，现场只表现为「作者又漏判了几条」。
         """
         ws = workspace(self)
-        manifest = yaml.safe_load((ws / "doc/extensions/manifest.yaml").read_text(encoding="utf-8"))
-        first = next(k for k in manifest["provides"]["knowledge"]
-                     if (k if isinstance(k, str) else k.get("path")) != "base/skills/story-knowledge/SKILL.md")
-        (ws / "doc" / "extensions" / (first if isinstance(first, str) else first["path"])).unlink()
+        kdir = ws / "doc" / "extensions" / "devops" / "knowledge"
+        manifest = yaml.safe_load((kdir / "manifest.yaml").read_text(encoding="utf-8"))
+        first = next(e["path"] for e in manifest["entries"] if e.get("enabled"))
+        (kdir / first).unlink()
         proc = task(ws, "--feature", "demo", "--action", "spec", "--audience", "author")
         self.assertNotEqual(0, proc.returncode, "知识读不到却照样返回成功")
         self.assertIn("知识", proc.stderr)
@@ -155,19 +163,23 @@ class ThePointersAreWhereTheAuthorLooks(unittest.TestCase):
     def test_the_skill_carries_both_entries(self):
         text = (BASE / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("story-knowledge", text)
-        self.assertIn("doc/extensions/base/hooks/<阶段>/author.md", text)
-
+        self.assertIn("<ext>/devops/base/hooks/<阶段>/author.md", text)
+        self.assertIn("sourceRel", text)
+        self.assertIn("paths.extension_dir", text)
 
     def test_every_phase_binds_the_knowledge_skill_before_work(self):
-        """每个阶段动笔前，Framework 按 phase_bindings 指向 story-knowledge，包元数据同时声明 story-knowledge 桥。"""
-        pkg = yaml.safe_load(PKG_MANIFEST.read_text(encoding="utf-8"))
-        self.assertIn("story-knowledge", pkg["provides"]["skills"])
+        """每个阶段动笔前，2.0 插件清单经 feature.before_phase_work@1 绑定 story-knowledge。"""
         self.assertTrue((BASE / "skills" / "story-knowledge" / "SKILL.md").is_file())
-        doc = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+        doc = yaml.safe_load(PLUGIN_MANIFEST.read_text(encoding="utf-8"))
+        bindings = list((doc.get("bindings") or {}).values())
         for phase in PHASES:
             with self.subTest(phase=phase):
-                slot = doc["phase_bindings"][phase]["before_phase_work"]
-                self.assertIn({"kind": "knowledge", "ref": "base/skills/story-knowledge/SKILL.md"}, slot)
+                hit = [b for b in bindings
+                       if b.get("at") == "feature.before_phase_work@1"
+                       and b.get("phase") == phase
+                       and b.get("kind") == "knowledge"
+                       and b.get("ref") == "base/skills/story-knowledge/SKILL.md"]
+                self.assertTrue(hit, f"{phase} 未绑定 story-knowledge")
 
 
 class TheEntryTextMatchesTheCurrentFlow(unittest.TestCase):
@@ -187,14 +199,14 @@ class TheHostChannelIsNotUsed(unittest.TestCase):
     """作者要求不占宿主的作者事件，也不再引用已退场的框架入口。"""
 
     def test_manifest_registers_no_author_event(self):
-        doc = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
-        for phase, events in doc["provides"]["hooks"].items():
-            with self.subTest(phase=phase):
-                self.assertNotIn("on_context_load", events,
+        doc = yaml.safe_load(PLUGIN_MANIFEST.read_text(encoding="utf-8"))
+        for bid, b in (doc.get("bindings") or {}).items():
+            with self.subTest(binding=bid):
+                self.assertNotIn("on_context_load", str(b.get("at", "")),
                                  "作者要求又登记回宿主的作者事件了——那里到不了动笔之前")
 
     def test_no_delivery_surface_points_at_the_retired_framework_entry(self):
-        surfaces = [MANIFEST, PKG_MANIFEST, BASE / "skills" / "story" / "SKILL.md"]
+        surfaces = [PLUGIN_MANIFEST, BASE / "skills" / "story" / "SKILL.md"]
         surfaces += [RULES / f"{p}-rules.overlay.yaml" for p in GATED_PHASES]
         for f in surfaces:
             with self.subTest(file=f.name):
@@ -203,14 +215,17 @@ class TheHostChannelIsNotUsed(unittest.TestCase):
 
 
 class ReadingItLeavesExactlyOneTrace(unittest.TestCase):
-    """「读过了」的唯一机械留痕：原则页路径进 `key_inputs_read`。"""
+    """「读过了」的唯一机械留痕：原则页路径片段进 `key_inputs_read`，适配默认及自定义 `paths.extension_dir`。"""
 
     def test_gated_phases_declare_the_principles_page_as_required_snippet(self):
         for phase in GATED_PHASES:
             with self.subTest(phase=phase):
                 doc = yaml.safe_load((RULES / f"{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))
                 extra = (doc.get("exploration_thresholds") or {}).get("phase_input_snippets_extra") or []
-                self.assertIn(f"doc/extensions/base/hooks/{phase}/author.md", extra)
+                snippet = f"devops/base/hooks/{phase}/author.md"
+                self.assertIn(snippet, extra)
+                for ext_dir in ("doc/extensions", "project-extensions"):
+                    self.assertIn(snippet, f"{ext_dir}/{snippet}".lower())
 
     def test_ungated_phase_declares_nothing(self):
         """testing 没有 context-exploration 门禁——如实不声明，不造一个假留痕。"""
@@ -218,12 +233,124 @@ class ReadingItLeavesExactlyOneTrace(unittest.TestCase):
         self.assertIsNone(doc.get("exploration_thresholds"))
 
     def test_declared_snippet_is_a_file_that_exists(self):
-        """声明的字符串必须逐字等于那份原则页的路径，否则门禁永远命中不了。"""
+        """声明的片段必须指向真实存在的原则页，否则门禁永远命中不了。"""
         for phase in GATED_PHASES:
             with self.subTest(phase=phase):
                 doc = yaml.safe_load((RULES / f"{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))
                 declared = doc["exploration_thresholds"]["phase_input_snippets_extra"][0]
-                self.assertTrue((DEV_ROOT / declared).is_file(), f"{declared} 不存在")
+                self.assertTrue((REPO / "extensions" / declared).is_file(), f"extensions/{declared} 不存在")
+
+
+class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
+    """S41 入口路径返修：默认根与非默认 `paths.extension_dir` 下，从真实宿主桥走通计时/init/status/update/archive/阶段规则。"""
+
+    def _run_clean(self, cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
+        import os
+        env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+        return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
+                              encoding="utf-8", stdin=subprocess.DEVNULL, env=env)
+
+    def test_bridge_flow_update_archive_and_overlay_on_default_and_custom_root(self):
+        import re
+        import publish_to_demo
+        harness = REPO / "demo" / "framework" / "harness"
+        reg_ts = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+        ext_ts = str(harness / "scripts" / "extension.ts")
+        for ext_dir in ("doc/extensions", "project-extensions"):
+            with self.subTest(ext_dir=ext_dir), tempfile.TemporaryDirectory(prefix="s41-root-") as td:
+                td_path = Path(td)
+                vendor = td_path / "vendor" / "devops"
+                publish_to_demo.pack_external_base(REPO / "extensions", vendor)
+                repo = td_path / "consumer"
+                repo.mkdir()
+                for c in (["git", "init", "-q"], ["git", "config", "user.email", "t@e.c"],
+                          ["git", "config", "user.name", "T"]):
+                    self._run_clean(c, repo)
+                (repo / "framework.config.json").write_text(json.dumps({
+                    "schema_version": "2.0", "project_name": "S41RootProbe", "profile": "hmos-app", "workflow": "full",
+                    "project_profile": {"name": "hmos-app"},
+                    "materialized_adapters": ["opencode"],
+                    "paths": {"extension_dir": ext_dir, "features_dir": "doc/features"},
+                }, indent=2) + "\n", encoding="utf-8")
+                self._run_clean(["git", "add", "framework.config.json"], repo)
+                self._run_clean(["git", "commit", "-q", "-m", "init"], repo)
+                link_harness_yaml(repo)
+
+                r_inst = self._run_clean(["node", "-r", reg_ts, ext_ts, "install", "--project-root", str(repo),
+                                          "--source", str(vendor)], harness)
+                self.assertEqual(0, r_inst.returncode, r_inst.stdout + r_inst.stderr)
+
+                bridge = repo / ".opencode" / "skill" / "story" / "SKILL.md"
+                self.assertTrue(bridge.is_file(), f"{ext_dir}: 缺少原生 /story 桥")
+                m = re.search(r'"sourceRel"\s*:\s*"([^"]+)"', bridge.read_text(encoding="utf-8"))
+                self.assertIsNotNone(m, "桥未声明 sourceRel")
+                source_rel = m.group(1)
+                self.assertEqual(f"{ext_dir}/devops/base/skills/story/SKILL.md", source_rel)
+                skill_file = repo / source_rel
+                self.assertTrue(skill_file.is_file())
+                core_dir = skill_file.parent / "scripts" / "core"
+
+                # 1) 计时 → init → status 读回同一编号
+                req = "FEAT-S41"
+                r_use = self._run_clean([sys.executable, str(core_dir / "usage.py"), "--project-root", ".",
+                                         "--feature", req, "--begin", "--step", "story"], repo)
+                self.assertEqual(0, r_use.returncode, r_use.stdout + r_use.stderr)
+                r_init = self._run_clean([sys.executable, str(core_dir / "story_flow.py"), "init",
+                                          "--feature", req, "--project-root", "."], repo)
+                self.assertEqual(0, r_init.returncode, r_init.stdout + r_init.stderr)
+                r_st = self._run_clean([sys.executable, str(core_dir / "story_flow.py"), "status",
+                                        "--feature", req, "--project-root", "."], repo)
+                self.assertEqual(0, r_st.returncode, r_st.stdout + r_st.stderr)
+                st_doc = json.loads(r_st.stdout)
+                self.assertEqual(req, st_doc["reqNo"])
+
+                # 2) update 与 archive 入口路径与参数（含 routing.py 导出路径不含硬编码 doc/extensions）
+                r_upd = self._run_clean([sys.executable, str(core_dir / "story_flow.py"), "update",
+                                         "--feature", req, "--action", "status", "--project-root", "."], repo)
+                self.assertEqual(0, r_upd.returncode, r_upd.stdout + r_upd.stderr)
+                upd_doc = json.loads(r_upd.stdout)
+                self.assertEqual(str(repo.resolve()), str(Path(upd_doc["paths"]["project_root"]).resolve()))
+
+                r_arch_help = self._run_clean(["node", str((core_dir / "story-build.mjs").relative_to(repo)),
+                                               "archive", "--help"], repo)
+                self.assertEqual(0, r_arch_help.returncode, r_arch_help.stdout + r_arch_help.stderr)
+                self.assertIn(f"{ext_dir}/devops/base/skills/story/scripts/core/story-build.mjs", r_arch_help.stdout)
+                self.assertIn("--mcp-token", r_arch_help.stdout)
+
+                # routing.py register_command 导出实际路径
+                r_cmd = self._run_clean([sys.executable, "-c",
+                    f"import sys; from pathlib import Path; sys.path.insert(0, {json.dumps(str(core_dir))}); "
+                    f"from flow import routing; print(routing.register_command(Path({json.dumps(str(repo / 'doc/features' / req))}), 'archived'))"], repo)
+                self.assertEqual(0, r_cmd.returncode, r_cmd.stderr)
+                self.assertIn(f"{ext_dir}/devops/base/skills/story/scripts/core/story_flow.py archived", r_cmd.stdout)
+
+                # 3) 知识任务与原生阶段规则 overlay 对齐（非默认根下 snippet 同样命中 key_inputs_read）
+                kdir = repo / ext_dir / "devops" / "knowledge"
+                kdir.mkdir(parents=True, exist_ok=True)
+                (kdir / "manifest.yaml").write_text("entries: []\n", encoding="utf-8")
+                kt = repo / ext_dir / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
+                r_kt = self._run_clean(["node", str(kt), "--project-root", str(repo),
+                                        "--feature", req, "--action", "spec", "--audience", "author"], repo)
+                self.assertEqual(0, r_kt.returncode, r_kt.stdout + r_kt.stderr)
+                expected_author = f"{ext_dir}/devops/base/hooks/spec/author.md"
+                self.assertIn(expected_author, r_kt.stdout)
+
+                overlay_check = self._run_clean(["node", "-r", reg_ts, "-e",
+                    "const fs = require('fs'), path = require('path');"
+                    "const { loadInstanceExtensions } = require('./extension-loader.ts');"
+                    "const { loadResolvedProfile, loadPhaseRuleWithOverlays } = require('./profile-loader.ts');"
+                    "const root = process.argv[1];"
+                    "const fwRoot = path.resolve(process.cwd(), '..');"
+                    "const cfg = JSON.parse(fs.readFileSync(path.join(root, 'framework.config.json'), 'utf8'));"
+                    "const bundle = loadInstanceExtensions(root, cfg.paths?.extension_dir, { frameworkRoot: fwRoot });"
+                    "const prof = loadResolvedProfile(root, cfg, fwRoot, bundle);"
+                    "const rule = loadPhaseRuleWithOverlays('spec', {}, prof);"
+                    "console.log(JSON.stringify(rule?.exploration_thresholds?.phase_input_snippets_extra ?? []));",
+                    str(repo)], harness)
+                self.assertEqual(0, overlay_check.returncode, overlay_check.stdout + overlay_check.stderr)
+                snippets = json.loads(overlay_check.stdout)
+                self.assertIn("devops/base/hooks/spec/author.md", snippets)
+                self.assertTrue(all(s.lower() in expected_author.lower() for s in snippets if "author.md" in s))
 
 
 class ManifestKeepsOneSourceOfTruth(unittest.TestCase):

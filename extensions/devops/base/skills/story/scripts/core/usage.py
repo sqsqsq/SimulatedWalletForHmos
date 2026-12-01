@@ -160,8 +160,9 @@ def parse(raw: bytes, name: str) -> dict:
     if old:
         raise UsageError(f"{name} 是{OLD}")
     if bad:
+        contract = (Path(__file__).resolve().parents[2] / "contracts" / "usage.json").as_posix()
         raise UsageError(f"{name} 的节点不合合同（{'；'.join(bad[:5])}{' 等' if len(bad) > 5 else ''}）："
-                         "字段合同见 doc/extensions/devops/base/skills/story/contracts/usage.json，修好后重跑，原文件不改写")
+                         f"字段合同见 {contract}，修好后重跑，原文件不改写")
     return data
 
 

@@ -52,7 +52,7 @@
 **读 `.docx` 用预览，不要自己写解析**：
 
 ```
-python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py --preview <docx 路径>
+python <ext>/devops/base/skills/story/scripts/core/import_sources.py --preview <docx 路径>
 ```
 
 它输出正文与图清单、**不落盘任何东西**，用的是导入那一步同一个解析器——预览看到的正文，就是导入会写进去的正文。
@@ -61,7 +61,7 @@ python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py --
 
 1. 人工放进来的件写进 `doc/features/<AR>/inbox/.classify.json`，内容 `{"<相对收件箱的路径>":"RR|SR|AR|UX|IMAGES|MEETING", ...}`
    （键用 `/` 分隔；平铺在收件箱时就是文件名）；取材批次里回执列着的件不写；
-2. `python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py --feature <AR>`
+2. `python <ext>/devops/base/skills/story/scripts/core/import_sources.py --feature <AR>`
 
 **为什么写文件而不是当参数传**：JSON 全是引号，而任何 shell 都要对参数再解析一遍——同一条命令在有的宿主下原样送达、
 在有的宿主下双引号被吞掉。写文件不过 shell，哪都一样。这条对本 Skill 的所有脚本一致：**结构化数据走文件，参数只放标量**。
@@ -85,7 +85,7 @@ python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py --
 **新原件取代旧原件**：确是取代时，先退掉旧原件，新原件再放进来：
 
 ```
-python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py --feature <需求名> --retire <旧原件相对收件箱的路径>
+python <ext>/devops/base/skills/story/scripts/core/import_sources.py --feature <需求名> --retire <旧原件相对收件箱的路径>
 ```
 
 它把旧原件移到 `.backups/local/inbox/<原相对目录>/<主名>.<内容摘要><扩展名>` 并删掉它的归类键；路径不对、归类件读不出、
@@ -108,14 +108,14 @@ docx 里的图混着流程图与界面图。判据以**图在正文中的上下�
 **每张图都要有一句说明**——它是什么，界面图、流程图、时序图、状态机都一样：
 
 ```
-python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py --feature <需求名>   --caption-image <导入打印的图片路径> --caption "<这张图是什么>"
+python <ext>/devops/base/skills/story/scripts/core/import_sources.py --feature <需求名>   --caption-image <导入打印的图片路径> --caption "<这张图是什么>"
 ```
 
 这张图不属于本需求（废弃的对照稿、别的单据的页面）时，在同一处登记不用它的理由；后来又要用它，撤掉理由：
 
 ```
-python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py --feature <需求名>   --caption-image <图片路径> --unused "<为什么它不属于本需求>"
-python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py --feature <需求名>   --caption-image <图片路径> --used
+python <ext>/devops/base/skills/story/scripts/core/import_sources.py --feature <需求名>   --caption-image <图片路径> --unused "<为什么它不属于本需求>"
+python <ext>/devops/base/skills/story/scripts/core/import_sources.py --feature <需求名>   --caption-image <图片路径> --used
 ```
 
 说明按图片内容记在材料索引里，同一张图出现在几个版本里也只写一次。那句说明不是可选的：成文时作者面上关于这张图的全部信息就是路径与它，

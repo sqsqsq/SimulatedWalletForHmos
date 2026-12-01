@@ -3,8 +3,8 @@
 读者：按 component-design 写蓝图的设计作者。时机：来源发现之前取一次知识任务，写设计时再取一次。
 
 ```
-node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action discovery --audience author
-node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action design --audience author
+node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action discovery --audience author
+node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action design --audience author
 ```
 
 ## 共同设计要讲清的关系
@@ -23,9 +23,9 @@ node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <
 ## 知识怎样进蓝图
 
 - **项目事实**：设计用到的现有模块、能力、字段与上报渠道，按事实原文写进来源发现的事实，保留出处；缺的事实写明向谁取得。
-  现状怎么取、结论怎么写见 `doc/extensions/devops/base/skills/story/reference/evidence-rules.md`，来源发现之前读。
+  现状怎么取、结论怎么写见 `<ext>/devops/base/skills/story/reference/evidence-rules.md`，来源发现之前读。
 - **规约**：每份规约是一个域。与本需求相关的域逐条判断：适用的写明落在哪个设计对象上，不适用的写出使它不适用的需求条件；整域都碰不到写一条域级的不涉及与理由。有争议、要豁免或定不下来的，登记成原生决定或缺口（豁免要有真实授权、理由与补偿），条目指向它。
-- **设计模式**：单元怎么切、信号从哪来按 `doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md`「设计模式」。只在业务单元出现了这个模式的候选信号时判断：选中写条件与理由，并在承担每个角色的设计对象上写角色；有信号却不用写反证；没有候选信号的模式不判。
+- **设计模式**：单元怎么切、信号从哪来按 `<ext>/devops/base/skills/story/reference/knowledge/protocol.md`「设计模式」。只在业务单元出现了这个模式的候选信号时判断：选中写条件与理由，并在承担每个角色的设计对象上写角色；有信号却不用写反证；没有候选信号的模式不判。
 - **判断的来源**：你依据材料作出的判断保持推断来源；人签过的裁决引用人的原话与记录位置。
 - **设计对象的出处**：设计对象的 `provenance.source_ref` 指它所依据的登记材料、有效人答或工程文件；本次授权内形成的设计记录放在蓝图目录（`blueprint/`）下，设计对象可以引它。承载 typed 内容、被原生要求设计权威的那个对象，按真实依据声明 `evidence_strength`，其余对象保持原来的来源与强度；设计对象之间的关系写成原生的 design_refs、关系与决定。外部接口与上游保证仍以原件和负责方确认为准。
 - **施工义务**：适用的规约落到真正承担它的设计对象或契约实体上；每个施工单位的契约再把它承担的义务写到实体上，知识正文留在知识文件里。设计覆盖实际要改的每个业务与宿主模块；在宿主模块里只加一条路由或入口也是改动，写进改动边界。
@@ -36,7 +36,7 @@ node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <
 
 ## 知识在蓝图里的写法
 
-形态以 `doc/extensions/devops/base/skills/story/contracts/knowledge-application.schema.json` 为准。
+形态以 `<ext>/devops/base/skills/story/contracts/knowledge-application.schema.json` 为准。
 
 **知识输入身份**：知识任务第 3 块给出这一轮的 `knowledge_context`，原样写进 `discovery.inputs.knowledge_context`。它记设计收到的是哪一版知识；知识之后增删或改了，重取任务，核受影响的事实与设计对象，原生修订后换成新的一份。
 
@@ -51,15 +51,15 @@ node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <
       - {unit: RET-01, outcome: applied, rationale: 本需求在处理过程中保存临时记录，处理完成后清除, target_refs: [view:logical/node:record-store]}
       - {units: [RET-02, RET-04], outcome: not_applicable, rationale: 本需求不导出也不跨端同步记录}
       - {unit: RET-03, outcome: pending, rationale: 保留期限等运营定, target_refs: [view:logical/node:record-store, decision:retention-period]}
-  provenance: {source_kind: knowledge, source_ref: doc/extensions/devops/knowledge/constraints/<规约文件>.md, observed_at: 2026-10-30T08:00:00Z, evidence_strength: inferred, extraction_method: read_and_apply}
+  provenance: {source_kind: knowledge, source_ref: <ext>/devops/knowledge/constraints/<规约文件>.md, observed_at: 2026-10-30T08:00:00Z, evidence_strength: inferred, extraction_method: read_and_apply}
 - fact_id: knowledge-export
   subject: knowledge:export
   value: {knowledge_kind: constraints, outcome: not_applicable, rationale: 本需求没有任何对外导出}
-  provenance: {source_kind: knowledge, source_ref: doc/extensions/devops/knowledge/constraints/<另一份规约>.md, observed_at: 2026-10-30T08:00:00Z, evidence_strength: inferred, extraction_method: read_and_apply}
+  provenance: {source_kind: knowledge, source_ref: <ext>/devops/knowledge/constraints/<另一份规约>.md, observed_at: 2026-10-30T08:00:00Z, evidence_strength: inferred, extraction_method: read_and_apply}
 - fact_id: knowledge-branching
   subject: knowledge:branching
   value: {knowledge_kind: patterns, outcome: selected, rationale: 刷新有三条以上互斥分支，各分支的前置检查不同}
-  provenance: {source_kind: knowledge, source_ref: doc/extensions/devops/knowledge/design-patterns/<模式文件>.md, observed_at: 2026-10-30T08:00:00Z, evidence_strength: inferred, extraction_method: read_and_apply}
+  provenance: {source_kind: knowledge, source_ref: <ext>/devops/knowledge/design-patterns/<模式文件>.md, observed_at: 2026-10-30T08:00:00Z, evidence_strength: inferred, extraction_method: read_and_apply}
 ```
 
 - 相关域的 `items` 覆盖这份规约的每条：`applied` 的 `target_refs` 列承担它的设计对象地址；`not_applicable` 的理由写本需求哪个条件不成立，同一域内多条因同一事实不适用时可用互斥组项 `{units: [...], outcome: not_applicable, rationale: ...}`（省略 `target_refs` 或写 `[]`，不可与单项 `unit` 混写、不可重复或遮蔽例外）；`pending` 指向登记它的原生决定或缺口，已知受影响的设计对象一并列上——施工单位按设计对象接收它；只列决定或缺口表示承担对象还没定，每个施工单位都收到它去核。`rationale` 写本需求的具体事实，不抄规约原文。
@@ -71,9 +71,9 @@ node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <
 nodes:
   - node_id: record-store
     must:
-      - {text: 处理完成后清除临时记录, source_ref: "doc/extensions/devops/knowledge/constraints/<规约文件>.md#RET-01", verify: ut}
+      - {text: 处理完成后清除临时记录, source_ref: "<ext>/devops/knowledge/constraints/<规约文件>.md#RET-01", verify: ut}
     pattern_roles:
-      - {pattern_ref: doc/extensions/devops/knowledge/design-patterns/<模式文件>.md, role: 协调者}
+      - {pattern_ref: <ext>/devops/knowledge/design-patterns/<模式文件>.md, role: 协调者}
 ```
 
 `must.source_ref` 指适用的那一条规约条目，`text` 写这个对象在本需求里具体做什么，`verify` 按规约声明的执行体定；`pattern_roles.role` 取模式声明的角色。
@@ -97,4 +97,4 @@ story_details:
 原生字段已经表达的不重复写进 `body`。埋点（`event`）一项明细是一个指标：`title` 写指标名，`evidence_refs` 写承担它的可解析蓝图设计对象地址，`body` 按 PRD/SE 与激活的上报知识写定义、分子与分母（适用时）、观察窗口、结算时机、取数方、随事件带什么与去重责任，再接表头含「统计点」的统计点表（合法纯外部取数写清归属与条件，无本端点位不硬造表）；外部待定单列，已定义务仍落位。没有统计需求、也没有适用的上报义务时不写埋点明细。配置与埋点投进 Story 附录；数据策略与专项设计由成文作者按读者要回答的问题组织，精确值、来源、关系与业务语义与这里一致。还没形成施工值的写明由哪个阶段定。
 
 ## 端云接口的转写与独立质询
-SE 文档里的接口设计格式不固定：读懂采用的 SR 原文，转写成 `blueprint/contracts/se-interfaces.yaml`，本部件的字段映射写同目录 `mappings.yaml`，蓝图契约用 `source_ref` 指向它们。来源包括采用的 SR 原文和接口负责方有记录的逐项确认；来源没给的登记缺口。转写的权威来自原文，映射是本部件的设计，蓝图是共同设计；三者对不上时先回原文判哪一侧错，再改错的那一侧。写法与改法见 `doc/extensions/devops/base/skills/story/reference/evidence-rules.md`「5. 端云接口转写成契约来源」。候选写好后交主执行者派独立质询，按质询回复修订；登记质询时原回答与你的修订分开写，改了设计内容的交质询方复核修后对象。
+SE 文档里的接口设计格式不固定：读懂采用的 SR 原文，转写成 `blueprint/contracts/se-interfaces.yaml`，本部件的字段映射写同目录 `mappings.yaml`，蓝图契约用 `source_ref` 指向它们。来源包括采用的 SR 原文和接口负责方有记录的逐项确认；来源没给的登记缺口。转写的权威来自原文，映射是本部件的设计，蓝图是共同设计；三者对不上时先回原文判哪一侧错，再改错的那一侧。写法与改法见 `<ext>/devops/base/skills/story/reference/evidence-rules.md`「5. 端云接口转写成契约来源」。候选写好后交主执行者派独立质询，按质询回复修订；登记质询时原回答与你的修订分开写，改了设计内容的交质询方复核修后对象。

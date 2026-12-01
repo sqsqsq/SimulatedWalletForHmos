@@ -61,7 +61,7 @@ import {
   ensureMermaid, readingWork, reviewCheck, reviewRequest, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
 } from './story/figure-view.mjs';
 import { runPython, VIEW_OWNER, viewOwnerKey } from './flow/client.mjs';
-import { extensionRoot } from '../../../../hooks/shared/paths.mjs';
+import { baseRoot, relDisplay } from '../../../../hooks/shared/paths.mjs';
 
 const REVIEW_ACTIONS = ['prepare', 'check'];
 /** 命令与它做什么、要哪些命令参数（必需的写在 need）；解析与帮助读同一张表。无原型：只认表里自己的键。 */
@@ -102,7 +102,9 @@ const OPTIONS = Object.assign(Object.create(null), {
 });
 const KEY = { '--project-root': 'projectRoot', '--mcp-token': 'token', '--report-dir': 'reportDir', '--reader-reason': 'readerReason',
   '--with-design-reference': 'withDesignReference', '--previous-valid': 'previousValid' };
-const SCRIPT = 'node doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs';
+const SELF_FILE = fileURLToPath(import.meta.url);
+const SELF_REL = path.relative(process.cwd(), SELF_FILE).replace(/\\/g, '/');
+const SCRIPT = `node ${SELF_REL && !SELF_REL.startsWith('..') && !path.isAbsolute(SELF_REL) ? SELF_REL : SELF_FILE}`;
 
 function usage(command) {
   if (!COMMANDS[command]) {
@@ -519,8 +521,8 @@ function cmdArchive(ctx) {
   const hide = (text) => String(text ?? '').split(token).join('<token>');
   const gate = child([ctx.scriptPath, 'check', '--deliver', '--feature', feature, '--project-root', ctx.projectRoot]);
   if (gate.status !== 0) fail(`交付门没过，没有调用需求系统：\n${gate.out}`);
-  // 对接层入口登记在章节合同（相对扩展根），core 只按归档协议调它
-  const adapter = path.join(extensionRoot(ctx.projectRoot), ...String(ctx.contract.system_archive_entry ?? '').split('/'));
+  // 对接层入口登记在章节合同（相对插件根），core 按当前插件根调它
+  const adapter = path.join(path.dirname(baseRoot(ctx.projectRoot)), ...String(ctx.contract.system_archive_entry ?? '').split('/'));
   if (!ctx.contract.system_archive_entry || !fs.existsSync(adapter)) fail(`章节合同登记的归档对接入口读不到（${adapter}）：对接层由目标仓按所有权维护`);
   const got = child([adapter, 'fetch', feature, token, '--project-root', ctx.projectRoot, '--out', fetchBatchDir(ctx.featureRoot)]);
   const fetched = jsonIn(got.out);
@@ -548,7 +550,7 @@ function cmdArchive(ctx) {
   const reg = runPython(flow, ['archived', ...base]);
   if (reg.error || reg.status !== 0) {
     fail('需求系统已经写入并读回核验通过，本地归档态登记失败——不要重新上传；修好原因后只补登记：'
-      + `\`python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py archived --feature ${feature}\`\n`
+      + `\`python ${relDisplay(ctx.projectRoot, flow)} archived --feature ${feature}\`\n`
       + (reg.error ?? reg.output));
   }
   process.stdout.write(`[story-build archive] 已归档并登记：${feature}（${plan.items.map(r => r.item).join('、')} 上传并读回核验成立；`

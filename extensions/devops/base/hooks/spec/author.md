@@ -23,7 +23,7 @@ criteria:
   - id: AC-012
     scenario: 处理完成后
     expected: 临时记录已清除，重新打开页面看不到上一次的内容
-    knowledge_refs: ["doc/extensions/devops/knowledge/constraints/<规约文件>.md#RET-01"]
+    knowledge_refs: ["<ext>/devops/knowledge/constraints/<规约文件>.md#RET-01"]
 ```
 
 - `knowledge_refs` 照抄知识任务第 3 块列的条目引用（`<知识文件>#<编号>`）：同编号的规约可能来自不同文件，下游按文件与编号一起认。

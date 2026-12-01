@@ -5,6 +5,7 @@
  * `story-build skeleton` 起手与恢复时打印它：上游正文取设计采用的那一版材料，缺席按合同与单据身份说。
  */
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { blueprintKnowledge } from '../../../../../hooks/shared/knowledge-application.mjs';
 import { featureRoot, readJsonOrNull, relDisplay } from '../../../../../hooks/shared/paths.mjs';
 import { SHELL, shellArg } from './drafts.mjs';
@@ -80,7 +81,7 @@ function imageSection(projectRoot, feature) {
       // 整条一行，不续行：续行的反斜杠在模板串里要写两个、渲染出来是一个，
       // 数错一次 shell 就把它当字面参数，而续行不换来任何东西。
       // 围栏按宿主 shell 标注，参数按同一个 shell 的规则引。
-      '  python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py'
+      `  python ${relDisplay(projectRoot, path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'import_sources.py'))}`
         + ` --feature ${shellArg(feature)} --caption-image ${shellArg(`${featureDir}/${main}`)}`
         + (unused ? ' --used' : ' --unused "<为什么它不属于本需求>"'),
       '  ```',

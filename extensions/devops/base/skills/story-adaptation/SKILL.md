@@ -37,14 +37,14 @@ description: /story adapt——在已安装 `<ext>/devops/base/` 的业务工程
 在业务工程（仓根或仓内子工程）内直接运行：
 
 ```
-node doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply
+node <ext>/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply
 ```
 
 脚本向上找 `framework.config.json` 定位当前业务工程：首次无清单时按内容筛选并独占发布合法旧知识至 `<ext>/devops/knowledge/` 与 `manifest.yaml`（目标优先、忽略无关 Markdown）；已有清单时先按严格布尔契约校验并保持原字节绝不覆盖，无缺项则零写入，确有待补项则仅独占发布目标正文并列出待追加的 `{path, enabled}` 行交知识维护者在编辑器中保留最新顺序与启停后重跑同一 `--apply`；以追加方式补齐 Story 运行期 `.gitignore` 项，并确保 `doc/usage.json` 合法且不被 `.gitignore` 挡住。
 
 ### 2 知识适配与独立审查（按情景分流）
 
-写或改任何知识前，先读 `doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md`（四格语法与下游引用合同），再按 `--apply` 返回的状态只进入 `doc/extensions/devops/base/skills/story-adaptation/reference/knowledge-adaptation.md` 对应分支，按需查阅 `reference/knowledge-topics.md`：
+写或改任何知识前，先读 `<ext>/devops/base/skills/story/reference/knowledge/protocol.md`（四格语法与下游引用合同），再按 `--apply` 返回的状态只进入 `<ext>/devops/base/skills/story-adaptation/reference/knowledge-adaptation.md` 对应分支，按需查阅 `reference/knowledge-topics.md`：
 
 - **首次（正式知识为空）**：走 `knowledge-adaptation.md`「首次安装作者」——从工程配置、入口和一个真实常规业务操作起手，取证、用主题页查漏、一次范围确认后按四格起草起步知识并登记进 `<ext>/devops/knowledge/manifest.yaml`；
 - **已有正式知识、缺 `adapted_for`**：走 `knowledge-adaptation.md`「无游标已有知识」——从基线逐主题核已有知识与目标仓真源，保留有效原文、编号与人工决定，只补漏、纠错、消重复，不自行推测游标；
@@ -55,13 +55,13 @@ node doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs -
 ### 3 校验与记版本
 
 ```
-node doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --check
-node doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --mark-adapted
+node <ext>/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --check
+node <ext>/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --mark-adapted
 ```
 
 - `--check` 只读核 `base/` 布局、`<ext>/devops/knowledge/manifest.yaml`、忽略规则与 `doc/usage.json`、知识加载可读性与对接状态；
 - `--mark-adapted` 每次均核当次本机普通文件 `<ext>/devops/.adapt/knowledge-review.md`、目标知识读回、宿主入口、待登记与对接就位（持久摘要不替代当次本机报告），全部通过后在写锁与原像保护下原子更新 `<ext>/devops/knowledge/manifest.yaml` 的 `adapted_for` 与 `reviewed_knowledge_digest`（保留顺序、启停与注释；若编辑器正在修改则保守停止，先保存关闭编辑器再重跑）；
-- 另起会话查看当前状态跑 `node doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --status`（只读）。
+- 另起会话查看当前状态跑 `node <ext>/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --status`（只读）。
 
 ## 不做的事
 

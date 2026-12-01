@@ -2364,8 +2364,8 @@ def g02_mechanism_points_at_assets(root: Path, ctx: Ctx) -> Outcome:
     return Outcome(True, f"机制层不指向任何验证资产（词表 {len(VERIFICATION_ASSET_WORDS)} 项，反例可命中）")
 
 _CHAIN_LINK = re.compile(r"\]\(([^)\s]+)\)")
-_CHAIN_SCRIPT = re.compile(r"`([A-Za-z0-9_./-]+\.(?:mjs|py|js))`")
-_CHAIN_OWNED = ("scripts/", "doc/extensions/")
+_CHAIN_SCRIPT = re.compile(r"`((?:<ext>/)?[A-Za-z0-9_./-]+\.(?:mjs|py|js))`")
+_CHAIN_OWNED = ("scripts/", "doc/extensions/", "<ext>/")
 
 
 def _chain_files(root: Path):
@@ -2383,6 +2383,8 @@ def _chain_resolves(root: Path, src: Path, ref: str) -> bool:
     ref = ref.split("#")[0]
     if not ref:
         return True
+    if ref.startswith("<ext>/"):
+        ref = "doc/extensions/" + ref[len("<ext>/"):]
     cands = [root / ref]
     if ref.startswith("doc/extensions/devops/adapters/"):
         return True  # 2.0 业务侧对接实现归目标仓，不随通用机制包交付

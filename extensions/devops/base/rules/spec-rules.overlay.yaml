@@ -44,7 +44,7 @@ semantic_checks:
 # 除非作者把来源坐标写进 framework `context-exploration` 的 `key_inputs_read`。
 # 这里把那条路径声明为本阶段的必需片段，既有门禁 `context_exploration_inputs_coverage`
 # 就会在没写时 FAIL。**不新增门禁、状态或字段**，只是给既有门禁多一个必需项。
-# 字符串就是那份原则页的仓内相对路径，逐字一致。
+# 字符串就是那份原则页从插件根起的相对路径片段，适配任意 paths.extension_dir 下的 key_inputs_read。
 exploration_thresholds:
   phase_input_snippets_extra:
-    - doc/extensions/devops/base/hooks/spec/author.md
+    - devops/base/hooks/spec/author.md
