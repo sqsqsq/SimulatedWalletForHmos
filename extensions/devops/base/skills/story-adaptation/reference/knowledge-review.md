@@ -16,7 +16,7 @@
 |---|---|
 | 目标根路径、激活清单与当前摘要 | `adapt-scan --status` 的 `knowledge.digest` |
 | 已定适配范围、按主题三态盘点与本次演进主题 | `knowledge-adaptation.md` 盘点、`--status` 的 `items.知识` |
-| 激活知识文件与对应源码/规范位置 | 根 `manifest.yaml > provides.knowledge` 与取证记录 |
+| 激活知识文件与对应源码/规范位置 | `<ext>/devops/knowledge/manifest.yaml` 与取证记录 |
 | 本次正常检查需求（及条件变化的邻近需求） | 作者走读所用需求 |
 | 质量标准与同用途候选 | `knowledge-adaptation.md` 四格标准、`knowledge-topics.md`、`protocol.md`、`--status` 的 `knowledge.sameUse` |
 
@@ -35,14 +35,14 @@
 
 ## 收回
 
-审查结论原样写进目标扩展目录 `<ext>/devops/knowledge-review.md`（受 Git 跟踪的正式报告位置，不再写进被忽略的 `.adapt/`），其中恰好一个 `knowledge_review:` YAML 块（作者只传输，不改写结论）：
+审查结论原样写进本机忽略目录 `<ext>/devops/.adapt/knowledge-review.md`（由插件激活清单 `outputs: [.adapt]` 交 Framework 自动写入 `<ext>/.gitignore`，一次性适配产物不入 Git），其中恰好一个 `knowledge_review:` YAML 块（作者只传输，不改写结论）：
 
 ```yaml
 knowledge_review:
   digest: <审查时 --status 给的 knowledge.digest>
   executor: <宿主返回的独立执行或会话引用>
-  files:                       # 激活清单里每份一项
-    - path: knowledge/<类>/<文件>.md
+  files:                       # 激活清单里每份一项；空知识清单（entries: []）写 files: []
+    - path: devops/knowledge/<类>/<文件>.md
       granularity: {verdict: PASS, evidence: <核过什么、证据位置>}
       fact_use: {verdict: PASS, evidence: …}
       duplication: {verdict: PASS, evidence: …}
@@ -51,4 +51,4 @@ knowledge_review:
   unreviewed: []               # 未核到的知识或维度及原因
 ```
 
-`--status` 的 `knowledge.review` 只读核缺失、摘要过期、漏审、FAIL 与 `blocking`/`unreviewed`；知识改过后按新摘要重审受影响文件，旧结论自动失效。无独立执行能力时机制照常装好，交回写明知识适配未完成，不写 `adapted_for`。
+`--status` 的 `knowledge.review` 只读核本机报告与持久 `reviewed_knowledge_digest`；当前摘要的 FAIL、阻断或格式无效都会显式报出。`--mark-adapted` 每次均核验当次本机普通审查报告，通过后在 `<ext>/devops/knowledge/manifest.yaml` 原位写入 `adapted_for` 与 `reviewed_knowledge_digest`；干净克隆缺失本机临时报告时，若持久摘要与当前知识一致且游标齐平，仍判已适配。无独立执行能力时机制照常装好，交回写明知识适配未完成，不写游标。
