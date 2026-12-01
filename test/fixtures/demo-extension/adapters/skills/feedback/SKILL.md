@@ -12,7 +12,7 @@ description: demo 环境的 /story feedback 模拟实现：将用户使用问题
 收到 `/story feedback [问题描述]` 传入的用户原话后，直接运行同目录的模拟收件脚本，把用户原话通过 `--text`（或 stdin）原样传入：
 
 ```bash
-node doc/extensions/adapters/skills/feedback/record-mock.mjs --text "<用户原话>"
+node doc/extensions/devops/adapters/skills/feedback/record-mock.mjs --text "<用户原话>"
 ```
 
 ## 输出与边界

@@ -1,9 +1,15 @@
 ---
-# agent-maison:instance-extension-bridge {"kind":"skill_stub","adapter":"opencode","bridgeId":"story","sourceRel":"doc/extensions/base/skills/story/SKILL.md"}
+# agent-maison:instance-extension-bridge {"kind":"skill_stub","bridgeId":"story","pluginId":"devops","skillId":"story","sourceRel":"doc/extensions/devops/base/skills/story/SKILL.md"}
 name: story
 description: 实例扩展 Skill：story
 ---
 
-# 跳板文件
+# /story 实例扩展
 
-完整 Skill 定义请阅读：**[doc/extensions/base/skills/story/SKILL.md](../../../doc/extensions/base/skills/story/SKILL.md)**
+从项目根执行准备命令。
+
+~~~shell
+npm --prefix "framework/harness" run extension -- prepare-skill --plugin devops --skill story
+~~~
+
+仅在命令成功后，完整读取 [doc/extensions/devops/base/skills/story/SKILL.md](<../../../doc/extensions/devops/base/skills/story/SKILL.md>) 并按其步骤执行。准备失败时报告命令输出并停止调用此 Skill。

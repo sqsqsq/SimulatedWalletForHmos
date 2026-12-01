@@ -89,3 +89,6 @@ framework/harness/trace/*
 !framework/harness/state/
 /doc/usage.json.lock
 /doc/.usage.json.*.tmp
+
+/doc/extensions/devops/.adapt/
+/doc/extensions/.adapt/

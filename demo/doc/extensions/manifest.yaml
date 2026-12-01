@@ -1,97 +1,158 @@
-schema_version: "1.1"
-name: wallet-sdk-demo
-version: "2.0.7"
-description: 实例扩展包（story 需求流程 + 三类知识 + 生命周期钩子）
-provides:
-  skill_assets:
-    component-design:
-      knowledge: base/hooks/blueprint/author.md
-  knowledge:
-    - path: base/skills/story-knowledge/SKILL.md
-      summary: 进入 Feature 阶段动笔前，先按 story-knowledge 取当前动作的知识任务（激活知识、已成立判断、义务与完成条件）
-      audience: [spec, plan, coding, review, ut, testing]
-    - knowledge/facts/component-profile.md
-    - knowledge/facts/engineering-capabilities.md
-    - knowledge/facts/event-tracking.md
-    - knowledge/constraints/ux-consistency.md
-    - knowledge/constraints/security-privacy.md
-    - knowledge/constraints/dfx-baseline.md
-    - knowledge/constraints/observability.md
-    - knowledge/constraints/resource-usage.md
-    - knowledge/constraints/compatibility-checklist.md
-    - knowledge/constraints/env-exceptions.md
-    - knowledge/constraints/deliverables.md
-    - knowledge/design-patterns/decision-tree.md
-    - knowledge/design-patterns/page-interaction.md
-  hooks:
-    docs:
-      post_check:
-        - base/skills/story-adaptation/scripts/entries.mjs
-    spec:
-      pre_phase:
-        - base/hooks/shared/story-view.mjs
-      post_check:
-        - base/hooks/spec/post_check.mjs
-      pre_verifier:
-        - base/hooks/shared/pre_verifier.mjs
-    plan:
-      pre_phase:
-        - base/hooks/shared/story-view.mjs
-      post_check:
-        - base/hooks/plan/post_check.mjs
-      pre_verifier:
-        - base/hooks/shared/pre_verifier.mjs
-    coding:
-      pre_phase:
-        - base/hooks/shared/story-view.mjs
-      post_check:
-        - base/hooks/coding/post_check.mjs
-      pre_verifier:
-        - base/hooks/shared/pre_verifier.mjs
-    review:
-      pre_phase:
-        - base/hooks/shared/story-view.mjs
-      post_check:
-        - base/hooks/review/post_check.mjs
-      pre_verifier:
-        - base/hooks/shared/pre_verifier.mjs
-    ut:
-      pre_phase:
-        - base/hooks/shared/story-view.mjs
-      post_check:
-        - base/hooks/ut/post_check.mjs
-      pre_verifier:
-        - base/hooks/shared/pre_verifier.mjs
-    testing:
-      pre_phase:
-        - base/hooks/shared/story-view.mjs
-      post_check:
-        - base/hooks/testing/post_check.mjs
-      pre_verifier:
-        - base/hooks/shared/pre_verifier.mjs
-  phase_rules_overlays:
-    spec: base/rules/spec-rules.overlay.yaml
-    plan: base/rules/plan-rules.overlay.yaml
-    coding: base/rules/coding-rules.overlay.yaml
-    review: base/rules/review-rules.overlay.yaml
-    ut: base/rules/ut-rules.overlay.yaml
-    testing: base/rules/testing-rules.overlay.yaml
-phase_bindings:
-  spec:
-    before_phase_work:
-      - {kind: knowledge, ref: base/skills/story-knowledge/SKILL.md}
-  plan:
-    before_phase_work:
-      - {kind: knowledge, ref: base/skills/story-knowledge/SKILL.md}
-  coding:
-    before_phase_work:
-      - {kind: knowledge, ref: base/skills/story-knowledge/SKILL.md}
-  review:
-    before_phase_work:
-      - {kind: knowledge, ref: base/skills/story-knowledge/SKILL.md}
-  ut:
-    before_phase_work:
-      - {kind: knowledge, ref: base/skills/story-knowledge/SKILL.md}
-  testing:
-    before_phase_work:
-      - {kind: knowledge, ref: base/skills/story-knowledge/SKILL.md}
+schema_version: "2.0"
+kind: host
+plugins:
+  {
+    devops:
+      {
+        source: .extension-install/devops,
+        enabled: true,
+        bindings:
+          {
+            blueprint-knowledge: true,
+            spec-author-knowledge: true,
+            plan-author-knowledge: true,
+            coding-author-knowledge: true,
+            review-author-knowledge: true,
+            ut-author-knowledge: true,
+            testing-author-knowledge: true,
+            spec-story-view: true,
+            plan-story-view: true,
+            coding-story-view: true,
+            review-story-view: true,
+            ut-story-view: true,
+            testing-story-view: true,
+            spec-checks: true,
+            plan-checks: true,
+            coding-checks: true,
+            review-checks: true,
+            ut-checks: true,
+            testing-checks: true,
+            spec-verifier-knowledge: true,
+            plan-verifier-knowledge: true,
+            coding-verifier-knowledge: true,
+            review-verifier-knowledge: true,
+            ut-verifier-knowledge: true,
+            testing-verifier-knowledge: true
+          },
+        files:
+          {
+            manifest.yaml: 56fd68bc391ad4fef3df813abf307d62163714e7459dcc783d0b2bd0c7b2a766,
+            base/hooks/blueprint/author.md: 117f2e600312f0b5832576231d3c3dbcfe5f16bd223be9d42ed9ba8a85da9cd8,
+            base/hooks/blueprint/reviewer.md: eb3810fd71491987ce8f6d35ed4a624840dc8a0951255568424ec4d5650446d0,
+            base/hooks/coding/author.md: 52ce9f59459b572de4ed8e35fbcf44c0a22792ffdda357784ed55b4d2a91f9f5,
+            base/hooks/coding/post_check.mjs: b43aa3d1f94babd545347a3be4b2fedf14203f71c012eebfa12f9d14d7e70b69,
+            base/hooks/plan/author.md: 9390c7a95656a0c09adb2f87ec9265c58f8b7df927cb6e12cd0be8fbdad77378,
+            base/hooks/plan/post_check.mjs: 2bece43e9085611737557380bec27ff10f76f1556612d51a18d886721dae850c,
+            base/hooks/review/author.md: 81e529745a3f2a963a33e51b5dc1c3402d5f391575ceb3e5974791cfe7b184ec,
+            base/hooks/review/post_check.mjs: c68cea5c644500856c56d10b82a4be068c8beda82c68b387c9f2bde647218a9a,
+            base/hooks/shared/chapters.mjs: c08c2437bed830c25c1ebc81d175e990c36eb541efb65cde9dd83b4abe287d3f,
+            base/hooks/shared/contracts.mjs: 8b79bffd8a8ad70193b4cac916486ca57dd70d03dc5f61b8b537a71b5a36080e,
+            base/hooks/shared/framework-access.mjs: 9f2d359c3f920b7ca18ccc759b084d44a19aa38af51d6ff77614e2a9f9a96d66,
+            base/hooks/shared/gate.mjs: dd8c32eb2bc44617513f4ffae58adf6cf035d74e2795ce2899485c2be2324ee5,
+            base/hooks/shared/host-chapter.mjs: 3d5750ee12b3ff2c2a059350010f97a3aeedf741a9dc5f4b728bd40bdf9caf47,
+            base/hooks/shared/knowledge-application.mjs: 0633c1997c6cb8582a3432eed21257cf1ce19db16d90160a0b35c6f382c16448,
+            base/hooks/shared/knowledge-task.mjs: 12b9ffacc4e2961bcece545c18b15352096962c31e35579caced4002d26f9cd9,
+            base/hooks/shared/knowledge.mjs: 2bcff9e562b506d44a18dc1d336e795d1e1eaaf919bd25907ea1ac0d0fc27f6d,
+            base/hooks/shared/obligations.mjs: b2654026c13c757fa228bc05defa00fe69e73ddcd918705cdb0a1413a16a7100,
+            base/hooks/shared/paths.mjs: 684390927890679bf127a6f7e8a6976e5577eab67e62da30661ead279ef97f48,
+            base/hooks/shared/pre_verifier.mjs: da8ef737493281459258c34c65476056fd8faefa7238d781f3b605e39fdb6230,
+            base/hooks/shared/probes.mjs: 4079f22bcef2a72e388470c2a9707edb6aa884736ee463fe2c4b82fba49a2a87,
+            base/hooks/shared/questioning.mjs: 524549e66b1efd806756be17dc2720e3b6adc7bf3e56354f6e6c8c0e559858c3,
+            base/hooks/shared/reader-review-task.mjs: 9093c22cd73c5fc20626cdb0c189c56c0a7ffb2381245d98846bfc01b67cee48,
+            base/hooks/shared/review-inputs.mjs: 0014fd29e95fdc6b0870fca38324b5e1bec4f1af70f7dbfd02f292a83d4a23bc,
+            base/hooks/shared/stat-points.mjs: 94a7e67a716de29cd794217c9ba634b1fc751ad290b34c9500d2aed1e968fe16,
+            base/hooks/shared/story-view.mjs: 77cba2a7c7fe45b3c43d1fd9eae36c141de63679e621a983b495250a37c61381,
+            base/hooks/shared/usage.mjs: 992384c972e82df5982623813badb0da274d0017e8ed62cff20c0fccc5d179a8,
+            base/hooks/shared/verifier-report.mjs: b1209d03d967b8d5297e7acc5948efb01def031368f4938404742550fb090c0a,
+            base/hooks/shared/yaml.mjs: c2de653a0849f71566cf8fcd65d7d6c3114f424d9d79b709958a064fe094b76b,
+            base/hooks/spec/author.md: 85a7d6268ed93b2f55f1655eab4f2f579a429b2c39dd647f3d0a3862ce04bfb3,
+            base/hooks/spec/post_check.mjs: 72b08caff6f366c031374dc6c5a87f2b6e69c2058c4b46cf9ff4829bf9b86628,
+            base/hooks/testing/author.md: f3a95d603ac19a863189b49b23bba4579fa31bdc229d7c61bc8c9c3a08d34c9e,
+            base/hooks/testing/post_check.mjs: deeb87d25f5eb51773e1458531037e5d6131de28c6dc3eb5d6437e270f4b765a,
+            base/hooks/ut/author.md: 3e617417e31f97f69d26685a0bda5c53cb497bf9399494fb36db061acf7cbc07,
+            base/hooks/ut/post_check.mjs: 1d31edc89102d886fb158ccf0576a5a7ea3a55a8fbdd07ac1cc3848d481a3fb5,
+            base/rules/coding-rules.overlay.yaml: d83a4754bda29ed06babaec70fce1cf71a5b517487bb78c9c1617d7145235cc7,
+            base/rules/plan-rules.overlay.yaml: 7258bb3523d30ce163584e7552db6de8d77c9d88f9a7e5cf5711a48cb26e1730,
+            base/rules/review-rules.overlay.yaml: 3509ed731d9920004e345e3c9440830bf087d325b41edadf7433a836772c301e,
+            base/rules/spec-rules.overlay.yaml: 729e12ba3b3ef7a68ab68ff185420c14eaa1c95e3f1a93219d2ea0f386fd47e9,
+            base/rules/story-reader-rules.yaml: 48f878d3213c48f55d253823eccada0c03f78782afe9e39af158e4161cc931b8,
+            base/rules/testing-rules.overlay.yaml: be6865350d36b75fa168c5288a2f57db10b47e40d1062556007075416c0e2e07,
+            base/rules/ut-rules.overlay.yaml: 213dac56ce3632ebee8ba59c5d2f1413d3fdc13490c81e9b5f2059fee6bb2d2e,
+            base/skills/story/contracts/knowledge-application.schema.json: f86c897bcc2af4c65ab64bbd1a1acb715dc5335207016e7334faa55942f2a976,
+            base/skills/story/contracts/story-chapters.json: 3f9d122132f7f241c4e10e61599ad70e8f687592ab527d90fb48d3b50ab04a49,
+            base/skills/story/contracts/usage.json: 7ece3f60343d0bdd6e92754a3c97801fe81c6c58a2491bc46ca46e02f1943baf,
+            base/skills/story/phases/design.md: 705925148ce19888d39526c90e63478ecc7bc4a5af1e82de8ea98c5aabc8ca7a,
+            base/skills/story/phases/meeting-read.md: e6dbacd3c524829c459eb507890820def2ea04ea9f82b9125aeb7793af16b3e2,
+            base/skills/story/phases/story-write.md: 452673093ddaabc8f3da66161017b443fe585346296d48dc36031fadd3102bc9,
+            base/skills/story/phases/update.md: 5a625610140fd51de97ca1248a367ca1c08dba897949b3a38f2369966c1d36b8,
+            base/skills/story/reference/evidence-rules.md: 03be2dd2bffeb0a9a155a7134890a248dcffe992726eb2521b047ca56a75fd04,
+            base/skills/story/reference/knowledge/protocol.md: 68a29fe734783122af1d4d186612a98b882300181a319f50d82c2191af6968de,
+            base/skills/story/reference/phase-closure.md: 7708b1b389b8122fb9c67c6a121c21de9bab5caaac4fd4721e3e1d92ba9cb836,
+            base/skills/story/reference/svg.md: 1ac0793095cc0ab6635f4d8653f7fcbd981f93563c4977eafa8b5b586d1db80c,
+            base/skills/story/rules/inbox_import.md: 94c6be2ae35104af20cce52868d34ab52727d78d57a442682797ec0491407ece,
+            base/skills/story/rules/init_analysis.md: facbd5cff5a544f3e56c2a3811b2f57081073c522c2a921100b427c8255a11bb,
+            base/skills/story/scripts/core/flow/asks.py: d07d068690f4d5ba6c772f9e7ab41d66c97e7ea967e1e3a5b327ad41bf14fc80,
+            base/skills/story/scripts/core/flow/check.mjs: 56035563835a3e47771e8e5abeaf87b6086d52db5af665a8f0235328544e8ef3,
+            base/skills/story/scripts/core/flow/client.mjs: c960f49675831c39dcc9c99cf413e6e1da19049eaa07b8ee71754a72a5e6d694,
+            base/skills/story/scripts/core/flow/decisions.py: a53573eea7be9c3cd9a72c60b93c739f0bfe66af12cbcef824c45f7e4bf75452,
+            base/skills/story/scripts/core/flow/inputs.py: f85f1e64199804208b7aa58645f40a346e6746bd308d56b0ef9d6d36c2f94683,
+            base/skills/story/scripts/core/flow/lifecycle.py: 517b949ed2db00fb05eb9482e9f97f06b0e8d226f288385b8374c8134ed60434,
+            base/skills/story/scripts/core/flow/meetings.py: c905d33624547aee5dfcd22457ac7fd6a626eba52ca0f449bb8d02a9fdb3ffd4,
+            base/skills/story/scripts/core/flow/native.py: 67c6e42f44ce36ee0391ce3c9d9fcc059a9cd5a785c3cfb4953ebef6bf7e9ecf,
+            base/skills/story/scripts/core/flow/phase_facts.py: 8dd458aee5434649cd76158ce82e5b27fdfdfc8bb34f6c9c7f936772ede239ff,
+            base/skills/story/scripts/core/flow/publish.py: 376f26252cdadb5abbcc02ca93f7a20292e98a922aea66a08c49c8329ded31be,
+            base/skills/story/scripts/core/flow/rounds.py: 63d2c28f8413f530485710791ca8b82f6113cc162ba79bb807332331ffeeef3b,
+            base/skills/story/scripts/core/flow/routing.py: 02928f4203a4a771e96666b84e9466f2ed9f173fd1053680a5b4308e37b036db,
+            base/skills/story/scripts/core/flow/state.py: 3a55a6809833622a0564cb5373cbedad5af529638f6b15402b6d59eb65309c1c,
+            base/skills/story/scripts/core/flow/update.py: 810e25982b09c6f443af0304dd8e0fcc6586b5d9beedf9c41722f374c296e966,
+            base/skills/story/scripts/core/flow/__init__.py: 272cf6eb3853d03592851591059365c68d89005b647997798a7e591b3cd8f77f,
+            base/skills/story/scripts/core/import_sources.py: fb3f775fea47a14546116621c27589387eeae2290fe9d2901681e3ca6d58c26e,
+            base/skills/story/scripts/core/materials/answers.py: 901ad810574d74ab1d2105b5b461ea52aa196f31e988b7542c520ad68a3cdccf,
+            base/skills/story/scripts/core/materials/importer.py: a452f377f3073317a63b96672fc93ab23abe7cd35ca5917861576be3cd230073,
+            base/skills/story/scripts/core/materials/meeting.py: 24680902a5e5522c94668649cfb1856c32934af9bc8fa4ea0b33b879dc22e99a,
+            base/skills/story/scripts/core/materials/registry.py: 69c84ada8477895609b496c0a58bb532d009d676ee3591c1ac1e95b7f9c9296d,
+            base/skills/story/scripts/core/materials/scope.py: eb9ed47e2b899d53eba07109055777c33d193c2d52d1c195047566c96e1b6da0,
+            base/skills/story/scripts/core/materials/__init__.py: 81a7806aa62fd1995cb48fb68d2db84ea40a81ffc561a5229c95d8c68b103863,
+            base/skills/story/scripts/core/story/appendix-readers.mjs: fad9e6b684127e445d3519f1c25025b746c62364dd4ad670c87d5ae7a99f5fe7,
+            base/skills/story/scripts/core/story/appendix.mjs: 26a9e800d4d1dbd647e154032e2573e9474635840b037149410f40e9b9064da8,
+            base/skills/story/scripts/core/story/chapter-contract.mjs: d3c6763d63ddd35dbfd4ac4412bab3ed73c7534d43e1132154aec9cd987f8feb,
+            base/skills/story/scripts/core/story/chapter.mjs: 108aa72681e2a071cdf53974ceb5827da5bf46653fdc37ed46303b5e87ea2dad,
+            base/skills/story/scripts/core/story/check.mjs: 3653025166ebadc17c0150228804556970fe08ad9c073c8ab1242b9113fa0ebd,
+            base/skills/story/scripts/core/story/context.mjs: 3a493efea07cd5514844e59f4db2696074387c1d9c79897b104f417418bb1ab8,
+            base/skills/story/scripts/core/story/delivery.mjs: 79a6f8dd97ab1ed21514cdb296a1cd4319bc36ebb22c5ceb831a2480c00effd5,
+            base/skills/story/scripts/core/story/design-source.mjs: 8e4c8e177aff46d52a2a8152143486170f010a6c234b1832a41923d5b65a316a,
+            base/skills/story/scripts/core/story/document.mjs: 515eaf947a797dd5fd85b187da9f96bb0ae36fb983fca6afe183df21f164e0c9,
+            base/skills/story/scripts/core/story/drafts.mjs: 5c347c470b60a17e055898a4399f2c90dbb399a54afffe974f1a0e79cb284a34,
+            base/skills/story/scripts/core/story/figure-check.py: cdf978430e2905e2c23d43edb9385d46eeeb2d6de241027cf61fbeef84b0d706,
+            base/skills/story/scripts/core/story/figure-reading.mjs: d694a8db1ae7eaa23ae5cab566669357a0d4749f6e37a07426c9f54e8d7d23ce,
+            base/skills/story/scripts/core/story/figure-view.mjs: 151cde03ee250c1354380f8c2fabd4adaba752b907643e5f1cca7693e35cdfc3,
+            base/skills/story/scripts/core/story/images.mjs: 09048ad8c053244ec357308b2ac884807cc798a7035f7cfe56861f15c1101457,
+            base/skills/story/scripts/core/story/independent-review.mjs: 4d3acbc65e1e7b0b313e5b39c6d97123f78a9ce34ca564e6ab6353328c2a44c8,
+            base/skills/story/scripts/core/story/language.mjs: f25f1b3a9e5abe9027d898615ae1ac58b10d0011425e82d46f925bace25dd1d1,
+            base/skills/story/scripts/core/story/markdown-links.mjs: cdf3364b5cf02fb201526c66a31f343fb706f6ccaa3288b83ad3a5e960773c5c,
+            base/skills/story/scripts/core/story/recheck.mjs: a3fe9af49de5d9a2f4f8535302a2f03b59733d9564d0f0eef044afca5160bf43,
+            base/skills/story/scripts/core/story/review-object.mjs: 457e73b752fd7d8c19aaf1ccb47ed7a85bc7b607ea250442e20ed07db3d47d2b,
+            base/skills/story/scripts/core/story/review-report-contract.mjs: b1b4349cc1a06e818b7350061a1de5a40a13acf38e5e47c7b390d5ca9a2ce611,
+            base/skills/story/scripts/core/story/sources.mjs: d803f4d7cdbca5c58cb28dd1a6dadb803d4aa997d8c8b9f16f6f1a18e596a706,
+            base/skills/story/scripts/core/story/story-inputs.mjs: ab324e471b72be30977e019d214eface7b12a374176d7b377bd636b5732ced74,
+            base/skills/story/scripts/core/story/writing-plan.mjs: d20540ac101a1e7641a3c58d1171a5e4bfcffbb85dbb53fbb8dfc8ef9c33406f,
+            base/skills/story/scripts/core/story-build.mjs: f3eb7801027edcc04aed5821db8ce82afcb94a0945e4317afe6a2159395a8736,
+            base/skills/story/scripts/core/story_flow.py: 441ed572f3a6d10c9bd0057acb9506f21f90065906866a4badb97d1a3d506b07,
+            base/skills/story/scripts/core/usage.py: d0d57023e80b962f35b3308576cc6225f7b43d74b9b5bb28006ef7baddd1e03a,
+            base/skills/story/SKILL.md: 117219a2ac3416a33287478a64315d4ffaf7d3cea47a14efc4148a87c676b280,
+            base/skills/story/templates/inbox-readme.md: d7e559191672c8c3f50973a84759ce3454f2a03997f54ab1e2c61808fc604765,
+            base/skills/story-adaptation/contracts/legacy-preimages.json: c44b9e2511069732f5ea2a46793fb7d156c833d525b35c9433b17c63255fb8a8,
+            base/skills/story-adaptation/reference/knowledge-adaptation.md: 24ece5c7a8080dfdad8d6c3bcb29cc79cda159f4abeb9a611b8c5928a592b085,
+            base/skills/story-adaptation/reference/knowledge-review.md: f3523b953db1763b03e7d0bfb6aa69225ad52c2f969c1e4ce58b4fabebba17ff,
+            base/skills/story-adaptation/reference/knowledge-topics.md: 8784e2a1bc0ad70de114fb4c94f3313518120d6e2d99e425a4ea3ddd755dc9e2,
+            base/skills/story-adaptation/reference/upgrade-changes.md: b7ecf8c793c13ff8d74fce91f57b0c33c5153bf5dae0331a874f9c5076450bfd,
+            base/skills/story-adaptation/scripts/adapt-scan.mjs: e74055cb35874a62648fd0a6ec3a84467923abbc4d8b166c1b0ae139e7f511df,
+            base/skills/story-adaptation/scripts/entries.mjs: 01d182220adf10e652be495d05a7203375df07f41e78d121b613d43ae782fb1f,
+            base/skills/story-adaptation/SKILL.md: ec434f9731e2e1cbf45014505f724334ad48cf034c19505d28ef23f66abda2da,
+            base/skills/story-knowledge/SKILL.md: 3afd014e5ce08d2c41604c14fae347ccf0dc43a0ae210a7a986c275eac74fbe4,
+            base/skills/story-stats/scripts/stats.py: 5ef64842d857d1903a82a05a3019266419f7fa5b52bbd09e4a6402a8f2abd8de,
+            base/skills/story-stats/SKILL.md: b7bca686d00d7495f18cfde559bfdb0cbcc03090d079136c43de795e545aa028,
+            base/skills/story-stats/templates/report.md: 506091d2e1ededd40353ab9a1ebce695b3263d2cf9f77e2f7925badd014b8efe
+          }
+      }
+  }

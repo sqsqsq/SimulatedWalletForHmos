@@ -1,0 +1,209 @@
+schema_version: "2.0"
+kind: plugin
+name: devops
+version: "2.0.8"
+description: Story 需求开发流程、三类知识路由与阶段生命周期钩子插件
+provides:
+  skills:
+    story: base/skills/story/SKILL.md
+    story-adaptation: base/skills/story-adaptation/SKILL.md
+    story-knowledge: base/skills/story-knowledge/SKILL.md
+    story-stats: base/skills/story-stats/SKILL.md
+  phase_rules_overlays:
+    spec: base/rules/spec-rules.overlay.yaml
+    plan: base/rules/plan-rules.overlay.yaml
+    coding: base/rules/coding-rules.overlay.yaml
+    review: base/rules/review-rules.overlay.yaml
+    ut: base/rules/ut-rules.overlay.yaml
+    testing: base/rules/testing-rules.overlay.yaml
+bindings:
+  blueprint-knowledge:
+    at: component-design.before_discovery@1
+    kind: knowledge
+    ref: base/hooks/blueprint/author.md
+    summary: 蓝图 P1 发现与设计动笔前取当前蓝图的知识任务（激活知识、已成立判断、规约义务与模式角色）
+    enabled_by_default: true
+    required: true
+  spec-author-knowledge:
+    at: feature.before_phase_work@1
+    phase: spec
+    kind: knowledge
+    ref: base/skills/story-knowledge/SKILL.md
+    summary: 进入 spec 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    enabled_by_default: true
+    required: true
+  plan-author-knowledge:
+    at: feature.before_phase_work@1
+    phase: plan
+    kind: knowledge
+    ref: base/skills/story-knowledge/SKILL.md
+    summary: 进入 plan 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    enabled_by_default: true
+    required: true
+  coding-author-knowledge:
+    at: feature.before_phase_work@1
+    phase: coding
+    kind: knowledge
+    ref: base/skills/story-knowledge/SKILL.md
+    summary: 进入 coding 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    enabled_by_default: true
+    required: true
+  review-author-knowledge:
+    at: feature.before_phase_work@1
+    phase: review
+    kind: knowledge
+    ref: base/skills/story-knowledge/SKILL.md
+    summary: 进入 review 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    enabled_by_default: true
+    required: true
+  ut-author-knowledge:
+    at: feature.before_phase_work@1
+    phase: ut
+    kind: knowledge
+    ref: base/skills/story-knowledge/SKILL.md
+    summary: 进入 ut 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    enabled_by_default: true
+    required: true
+  testing-author-knowledge:
+    at: feature.before_phase_work@1
+    phase: testing
+    kind: knowledge
+    ref: base/skills/story-knowledge/SKILL.md
+    summary: 进入 testing 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    enabled_by_default: true
+    required: true
+  spec-story-view:
+    at: harness.pre_phase@1
+    phase: spec
+    kind: action
+    ref: base/hooks/shared/story-view.mjs
+    enabled_by_default: true
+    required: true
+  plan-story-view:
+    at: harness.pre_phase@1
+    phase: plan
+    kind: action
+    ref: base/hooks/shared/story-view.mjs
+    enabled_by_default: true
+    required: true
+  coding-story-view:
+    at: harness.pre_phase@1
+    phase: coding
+    kind: action
+    ref: base/hooks/shared/story-view.mjs
+    enabled_by_default: true
+    required: true
+  review-story-view:
+    at: harness.pre_phase@1
+    phase: review
+    kind: action
+    ref: base/hooks/shared/story-view.mjs
+    enabled_by_default: true
+    required: true
+  ut-story-view:
+    at: harness.pre_phase@1
+    phase: ut
+    kind: action
+    ref: base/hooks/shared/story-view.mjs
+    enabled_by_default: true
+    required: true
+  testing-story-view:
+    at: harness.pre_phase@1
+    phase: testing
+    kind: action
+    ref: base/hooks/shared/story-view.mjs
+    enabled_by_default: true
+    required: true
+  spec-checks:
+    at: harness.post_check@1
+    phase: spec
+    kind: action
+    ref: base/hooks/spec/post_check.mjs
+    enabled_by_default: true
+    required: true
+  plan-checks:
+    at: harness.post_check@1
+    phase: plan
+    kind: action
+    ref: base/hooks/plan/post_check.mjs
+    enabled_by_default: true
+    required: true
+  coding-checks:
+    at: harness.post_check@1
+    phase: coding
+    kind: action
+    ref: base/hooks/coding/post_check.mjs
+    enabled_by_default: true
+    required: true
+  review-checks:
+    at: harness.post_check@1
+    phase: review
+    kind: action
+    ref: base/hooks/review/post_check.mjs
+    enabled_by_default: true
+    required: true
+  ut-checks:
+    at: harness.post_check@1
+    phase: ut
+    kind: action
+    ref: base/hooks/ut/post_check.mjs
+    enabled_by_default: true
+    required: true
+  testing-checks:
+    at: harness.post_check@1
+    phase: testing
+    kind: action
+    ref: base/hooks/testing/post_check.mjs
+    enabled_by_default: true
+    required: true
+  spec-verifier-knowledge:
+    at: harness.pre_verifier@1
+    phase: spec
+    kind: action
+    ref: base/hooks/shared/pre_verifier.mjs
+    enabled_by_default: true
+    required: true
+  plan-verifier-knowledge:
+    at: harness.pre_verifier@1
+    phase: plan
+    kind: action
+    ref: base/hooks/shared/pre_verifier.mjs
+    enabled_by_default: true
+    required: true
+  coding-verifier-knowledge:
+    at: harness.pre_verifier@1
+    phase: coding
+    kind: action
+    ref: base/hooks/shared/pre_verifier.mjs
+    enabled_by_default: true
+    required: true
+  review-verifier-knowledge:
+    at: harness.pre_verifier@1
+    phase: review
+    kind: action
+    ref: base/hooks/shared/pre_verifier.mjs
+    enabled_by_default: true
+    required: true
+  ut-verifier-knowledge:
+    at: harness.pre_verifier@1
+    phase: ut
+    kind: action
+    ref: base/hooks/shared/pre_verifier.mjs
+    enabled_by_default: true
+    required: true
+  testing-verifier-knowledge:
+    at: harness.pre_verifier@1
+    phase: testing
+    kind: action
+    ref: base/hooks/shared/pre_verifier.mjs
+    enabled_by_default: true
+    required: true
+activation:
+  steps:
+    - id: prepare-adapt
+      scope: local
+      cwd: "."
+      run: [node, base/skills/story-adaptation/scripts/adapt-scan.mjs, --prepare-on-enable]
+      outputs: [.adapt/install-input.json]
+      ready:
+        version_file: .adapt/install-input.json

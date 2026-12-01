@@ -1,0 +1,14 @@
+entries:
+  - {path: constraints/compatibility-checklist.md, enabled: true}
+  - {path: constraints/deliverables.md, enabled: true}
+  - {path: constraints/dfx-baseline.md, enabled: true}
+  - {path: constraints/env-exceptions.md, enabled: true}
+  - {path: constraints/observability.md, enabled: true}
+  - {path: constraints/resource-usage.md, enabled: true}
+  - {path: constraints/security-privacy.md, enabled: true}
+  - {path: constraints/ux-consistency.md, enabled: true}
+  - {path: design-patterns/decision-tree.md, enabled: true}
+  - {path: design-patterns/page-interaction.md, enabled: true}
+  - {path: facts/component-profile.md, enabled: true}
+  - {path: facts/engineering-capabilities.md, enabled: true}
+  - {path: facts/event-tracking.md, enabled: true}

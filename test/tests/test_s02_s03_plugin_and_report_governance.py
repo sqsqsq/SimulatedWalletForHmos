@@ -1,7 +1,9 @@
 """S02 插件提供方交付物与 S02/S03 临时目录/正式独审报告/业务知识清单独立治理测试。"""
 from __future__ import annotations
 
+import atexit
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -23,8 +25,27 @@ DEV_DEVOPS = DEV_EXT / "devops"
 FW_SRC = REPO_ROOT / "demo" / "framework"
 SCAN_JS = DEV_DEVOPS / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
 KNOWLEDGE_JS = DEV_DEVOPS / "base" / "hooks" / "shared" / "knowledge.mjs"
-DEMO_EXT = REPO_ROOT / "demo" / "doc" / "extensions"
+LEGACY_DEMO_COMMIT = "860cf4e2"
 EXPECTED_DEMO_REVIEW_SHA = "8f226859f10bc621f37b69e583bbe8090b065a1646b5fb81d52e3384c2104bec"
+_LEGACY_DEMO_TMP = tempfile.TemporaryDirectory(prefix="s03-legacy-demo-ext-")
+atexit.register(_LEGACY_DEMO_TMP.cleanup)
+
+
+def _extract_legacy_demo_ext() -> Path:
+    """从保留的历史 1.x 基线提交 860cf4e2 提取 demo/doc/extensions，仓内 demo 切 2.0 后旧布局回归仍恒测真实旧对象。"""
+    dest = Path(_LEGACY_DEMO_TMP.name) / "demo" / "doc" / "extensions"
+    if dest.is_dir():
+        return dest
+    raw = subprocess.check_output(
+        ["git", "archive", "--format=tar", LEGACY_DEMO_COMMIT, "demo/doc/extensions"],
+        cwd=str(REPO_ROOT),
+    )
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+        tf.extractall(_LEGACY_DEMO_TMP.name)
+    return dest
+
+
+DEMO_EXT = _extract_legacy_demo_ext()
 
 
 def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:

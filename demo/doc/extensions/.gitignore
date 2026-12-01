@@ -1,0 +1,8 @@
+# BEGIN AgentMaison extension management
+/.manifest.lock*
+/.manifest-upgrades/
+**/node_modules/
+**/.npm-cache/
+# plugin: devops
+/devops/.adapt/install-input.json
+# END AgentMaison extension management
