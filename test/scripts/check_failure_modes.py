@@ -1459,25 +1459,6 @@ def _link_framework(tree: Path) -> None:
         os.symlink(source, link, target_is_directory=True)
 
 
-def _run_adapt_check(target: Path) -> subprocess.CompletedProcess:
-    """在就地目标工程上施加 ``after/`` 的变更后跑真实 ``adapt-scan.mjs --check``。"""
-    script = executor_base() / ADAPT_SCRIPT
-    _git(target, "init", "-q")
-    (target / ".git" / "info" / "exclude").write_text("/framework/\n", encoding="utf-8")
-    _git(target, "add", "-A")
-    _git(target, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "baseline")
-    after = target.parent / "after"
-    if after.exists():
-        for src in sorted(after.rglob("*")):
-            if src.is_file():
-                dst = target / src.relative_to(after)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes(src.read_bytes())
-    return subprocess.run(
-        ["node", str(script), "--check", "--target", str(target)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(REPO_ROOT))
-
-
 def _install_clean_20_target(tmp: Path, pkg_src: Path) -> Path:
     """用原生 extension.ts init + install 搭建合法已装 2.0 目标（含知识、对接与使用记录），用于验证 adapt --check 区分力。"""
     target = tmp / "target-20"

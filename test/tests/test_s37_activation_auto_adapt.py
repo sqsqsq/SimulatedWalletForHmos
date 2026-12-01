@@ -194,27 +194,40 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             dirty_non_fw = [l for l in _run(["git", "status", "--porcelain"], clone_a).stdout.splitlines() if l.strip() != "?? framework/"]
             self.assertEqual([], dirty_non_fw, f"干净克隆运行后不得产生非忽略改动：{dirty_non_fw}")
 
-            # 6) S41 证据组 4（全新 2.0.8 → 2.0.9 升版 → 停用 → 卸载 + inspect）：无 activation 时 .adapt/ 与业务资产均保留（手工清理边界）
-            m_src = pkg_209 / "manifest.yaml"
-            m_src.write_text(m_src.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
+            # 6) S41/S44 共用后继升版→停用→卸载→inspect 校验（全新历史）
+            self._assert_post_adapt_upgrade_disable_uninstall_lifecycle(
+                repo_a, pkg_209, watched, snap_bytes, work_note, work_bytes, adapt_gi,
+            )
 
-            p_up_en, _ = _ext_cli(repo_a, "install", "--source", str(pkg_209))
-            self.assertEqual(0, p_up_en.returncode, p_up_en.stdout + p_up_en.stderr)
-            self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "2.0.8->2.0.9 升版不得覆盖任何业务资产")
-            self.assertEqual(work_bytes, work_note.read_bytes(), "2.0.8->2.0.9 升版不得清理非 activation 的 .adapt/ 工作件")
-            self.assertEqual(b"*\n", adapt_gi.read_bytes())
+    def _assert_post_adapt_upgrade_disable_uninstall_lifecycle(
+        self, repo: Path, pkg_src: Path, watched: list[Path], snap_bytes: list[bytes],
+        work_file: Path, work_bytes: bytes, adapt_gi: Path,
+    ) -> None:
+        """S44 合并新装与旧版迁入共用的后继同源升版（2.0.8→2.0.9）、停用、卸载与 inspect 资产保全断言。"""
+        m_src = pkg_src / "manifest.yaml"
+        m_src.write_text(m_src.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
 
-            p_dis, _ = _ext_cli(repo_a, "disable", "devops")
-            self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
-            self.assertEqual(snap_bytes, [p.read_bytes() for p in watched])
-            self.assertEqual(work_bytes, work_note.read_bytes(), "S41 无 local 声明后 disable 保留 .adapt/ 工作件供手工清理")
+        p_up, _ = _ext_cli(repo, "install", "--source", str(pkg_src))
+        self.assertEqual(0, p_up.returncode, p_up.stdout + p_up.stderr)
+        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "2.0.8->2.0.9 升版不得覆盖任何业务资产")
+        self.assertEqual(work_bytes, work_file.read_bytes(), "2.0.8->2.0.9 升版不得清理非 activation 的 .adapt/ 工作件")
+        self.assertEqual(b"*\n", adapt_gi.read_bytes())
 
-            p_un, _ = _ext_cli(repo_a, "uninstall", "devops")
-            self.assertEqual(0, p_un.returncode, p_un.stdout + p_un.stderr)
-            p_insp, _ = _ext_cli(repo_a, "inspect")
-            self.assertEqual(0, p_insp.returncode)
-            self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "正常卸载绝不得删除业务成果")
-            self.assertEqual(work_bytes, work_note.read_bytes(), "正常卸载保留非受管 .adapt/ 工作件，明确手工清理边界")
+        p_dis, _ = _ext_cli(repo, "disable", "devops")
+        self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
+        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched])
+        self.assertEqual(work_bytes, work_file.read_bytes(), "S41 无 local 声明后 disable 保留 .adapt/ 工作件供手工清理")
+        self.assertEqual(b"*\n", adapt_gi.read_bytes())
+        p_ins_dis, _ = _ext_cli(repo, "inspect")
+        self.assertEqual(0, p_ins_dis.returncode, p_ins_dis.stdout + p_ins_dis.stderr)
+
+        p_un, _ = _ext_cli(repo, "uninstall", "devops")
+        self.assertEqual(0, p_un.returncode, p_un.stdout + p_un.stderr)
+        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "正常卸载绝不得删除业务成果")
+        self.assertEqual(work_bytes, work_file.read_bytes(), "正常卸载保留非受管 .adapt/ 工作件，明确手工清理边界")
+        self.assertEqual(b"*\n", adapt_gi.read_bytes())
+        p_ins_un, _ = _ext_cli(repo, "inspect")
+        self.assertEqual(0, p_ins_un.returncode, p_ins_un.stdout + p_ins_un.stderr)
 
     def test_s37_negative_env_mismatch_readiness_failure_bad_source_and_bridge_conflict(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s37-neg-") as td:
@@ -790,30 +803,13 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             with tarfile.open(arch_209, "r") as tf:
                 self.assertEqual([], [n for n in tf.getnames() if "/.adapt" in f"/{n}"])
 
-            # 4) 从 2.0.8 同源升级到 2.0.9：核对 devops/.adapt/（含 .gitignore 与本地工作文件）、knowledge/manifest.yaml、adapters/ 全部保全
-            m_210 = pkg_src / "manifest.yaml"
-            m_210.write_text(m_210.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
-            p_210, _ = _ext_cli(repo, "install", "--source", str(pkg_src))
-            self.assertEqual(0, p_210.returncode, p_210.stdout + p_210.stderr)
-            self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
-            self.assertEqual(rev_208_bytes, (ext / "devops" / ".adapt" / "knowledge-review.md").read_bytes())
-            self.assertTrue((ext / "devops" / "knowledge" / "manifest.yaml").is_file())
-            self.assertTrue((ext / "devops" / "adapters" / "scripts" / "story.js").is_file())
-
-            # 5) disable / inspect / uninstall 边界：保留 .adapt/ 且不报未知/脏文件阻断
-            p_dis, _ = _ext_cli(repo, "disable", "devops")
-            self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
-            self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
-            self.assertEqual(rev_208_bytes, (ext / "devops" / ".adapt" / "knowledge-review.md").read_bytes())
-            p_ins_dis, _ = _ext_cli(repo, "inspect")
-            self.assertEqual(0, p_ins_dis.returncode, p_ins_dis.stdout + p_ins_dis.stderr)
-
-            p_un, _ = _ext_cli(repo, "uninstall", "devops")
-            self.assertEqual(0, p_un.returncode, p_un.stdout + p_un.stderr)
-            self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
-            self.assertEqual(rev_208_bytes, (ext / "devops" / ".adapt" / "knowledge-review.md").read_bytes())
-            p_ins_un, _ = _ext_cli(repo, "inspect")
-            self.assertEqual(0, p_ins_un.returncode, p_ins_un.stdout + p_ins_un.stderr)
+            # 4–5) S44 共用后继同源升版（2.0.8→2.0.9）、disable、uninstall 与 inspect 资产保全校验（旧 activation 迁入历史）
+            watched_mig = [ext / "devops" / "knowledge" / "manifest.yaml", ext / "devops" / "adapters" / "scripts" / "story.js"]
+            self._assert_post_adapt_upgrade_disable_uninstall_lifecycle(
+                repo, pkg_src, watched_mig, [p.read_bytes() for p in watched_mig],
+                ext / "devops" / ".adapt" / "knowledge-review.md", rev_208_bytes,
+                ext / "devops" / ".adapt" / ".gitignore",
+            )
 
     def test_s41_r2_live_story_bridge_commands_and_all_routes(self) -> None:
         """S41 R2：从已装唯一 Story 桥打开正文，按正文原命令执行本地需求计时、init 与 status，并核全量 2.0 路由落点。"""

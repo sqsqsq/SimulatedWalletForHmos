@@ -4341,29 +4341,28 @@ class S30ReworkFullChainTests(unittest.TestCase):
             }
             self.assertNotIn("pending_host_check", req_payload)
 
-            # 2) 消费时注入现场读取失败 → pop_conclude_request 与 _apply_concluded 必须设置 pending_host_check=True
-            for mode_name in ("wait_at_update_checkpoint", "foreground_awaiting_reply", "foreground_initial_checkpoint"):
-                (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps(req_payload, ensure_ascii=False), encoding="utf-8")
-                st = {"case": "car", "run_id": "run-r2", "status": "awaiting_reply", "awaiting_turn": 2, "checkpoint_stage": "initial"}
-                def _fail_closure(_m=mode_name):
-                    raise OSError(f"consume io fail ({_m})")
-                popped = rc.pop_conclude_request(out_dir, state=st, closure_fn=_fail_closure, current_segment="initial", current_turn=2)
-                self.assertIsInstance(popped, dict, mode_name)
-                self.assertTrue(popped.get("pending_host_check"), (mode_name, popped))
-                self.assertIn("consume io fail", str(popped.get("reprobe_error_at_consume") or ""))
-                result: dict = {}
-                rc._apply_concluded(result, st, popped)
-                self.assertTrue(result.get("pending_host_check"), (mode_name, result))
-                self.assertTrue(st.get("pending_host_check"), (mode_name, st))
-                self.assertEqual(auth_sha, (st.get("early_end_ref") or {}).get("sha256"))
-                (out_dir / "state.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
-                rec = {"case": "car", "run_id": "run-r2", "out_dir": str(out_dir), "status": "concluded_by_host"}
-                with mock.patch.object(rmc, "run_pointer_state", return_value=st):
-                    refreshed = rmc.refresh_record(dict(rec))
-                    view = rmc.run_view(refreshed)
-                self.assertTrue(refreshed.get("pending_host_check"), refreshed)
-                self.assertTrue(view.get("pending_host_check"), view)
-                self.assertIn("consume io fail", str(view.get("reprobe_error_at_consume") or ""))
+            # 2) 消费时注入现场读取失败 → 同一组 pop_conclude_request / _apply_concluded / refresh_record / run_view 必须设置 pending_host_check=True（去重三模式重复循环）
+            (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps(req_payload, ensure_ascii=False), encoding="utf-8")
+            st = {"case": "car", "run_id": "run-r2", "status": "awaiting_reply", "awaiting_turn": 2, "checkpoint_stage": "initial"}
+            def _fail_closure():
+                raise OSError("consume io fail")
+            popped = rc.pop_conclude_request(out_dir, state=st, closure_fn=_fail_closure, current_segment="initial", current_turn=2)
+            self.assertIsInstance(popped, dict)
+            self.assertTrue(popped.get("pending_host_check"), popped)
+            self.assertIn("consume io fail", str(popped.get("reprobe_error_at_consume") or ""))
+            result: dict = {}
+            rc._apply_concluded(result, st, popped)
+            self.assertTrue(result.get("pending_host_check"), result)
+            self.assertTrue(st.get("pending_host_check"), st)
+            self.assertEqual(auth_sha, (st.get("early_end_ref") or {}).get("sha256"))
+            (out_dir / "state.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+            rec = {"case": "car", "run_id": "run-r2", "out_dir": str(out_dir), "status": "concluded_by_host"}
+            with mock.patch.object(rmc, "run_pointer_state", return_value=st):
+                refreshed = rmc.refresh_record(dict(rec))
+                view = rmc.run_view(refreshed)
+            self.assertTrue(refreshed.get("pending_host_check"), refreshed)
+            self.assertTrue(view.get("pending_host_check"), view)
+            self.assertIn("consume io fail", str(view.get("reprobe_error_at_consume") or ""))
 
             # 3) 对照：消费时重探正常 → pending_host_check 保持空
             (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps(req_payload, ensure_ascii=False), encoding="utf-8")
@@ -4645,12 +4644,17 @@ class S33ReworkFullChainTests(unittest.TestCase):
                 shutil.move(str(target_d), str(outside))
                 self._make_junction(target_d, outside)
                 try:
-                    # 消费者 1：measure_run.measure（对 review 联接直接以原注册路径调用 measure）
-                    m_bad = measure_run.measure(ctx["rev_d"] / "events.jsonl", run_dir=ctx["rev_d"])
+                    # 消费者 1（合并 S33/S36 同一夹具）：measure_run.measure 在首读 events.jsonl / _native_sessions 之前即拦截并拒绝评分
+                    with mock.patch.object(measure_run, "_iter_events", side_effect=AssertionError("组件联接失败前绝不得读 events.jsonl")) as m_ev, \
+                            mock.patch.object(measure_run, "_native_sessions", side_effect=AssertionError("组件联接失败前绝不得读原生会话")) as m_ses:
+                        m_bad = measure_run.measure(ctx["rev_d"] / "events.jsonl", run_dir=ctx["rev_d"])
                     self.assertFalse(m_bad["checkpoint_integrity"]["ok"], (comp_key, m_bad["checkpoint_integrity"]))
                     self.assertTrue(any(comp_label in e for e in m_bad["checkpoint_integrity"]["errors"]),
                                     (comp_key, m_bad["checkpoint_integrity"]["errors"]))
                     self.assertFalse(m_bad["formal_scoring_allowed"])
+                    self.assertTrue(m_bad.get("aborted_before_first_read"), (comp_key, m_bad))
+                    self.assertEqual(0, m_ev.call_count)
+                    self.assertEqual(0, m_ses.call_count)
 
                     # 消费者 2：run_multi_case.command_promote_checkpoint 拒绝，目标树零写入、suite 无 promotions
                     suite_before = (ctx["suite_dir"] / "suite.json").read_text(encoding="utf-8")
@@ -4772,26 +4776,7 @@ class S36PreReadOwnershipGateTests(unittest.TestCase):
                     S33ReworkFullChainTests._remove_link(link_path)
                     shutil.move(str(outside), str(link_path))
 
-        # 2) 三组件（initial / initial.dependencies / initial.review）单点联接：measure 同样在首读 events/sessions 前拦截！
-        for comp_key, dir_key in (("tree", "tree_d"), ("dependencies", "dep_d"), ("review", "rev_d")):
-            with self.subTest(component=comp_key), tempfile.TemporaryDirectory(prefix=f"s36-comp-{comp_key}-") as td:
-                root = Path(td)
-                ctx = S33ReworkFullChainTests._build_complete_suite_checkpoint(root, with_dsh_missing=False)
-                outside = root / f"outside-{comp_key}"
-                shutil.move(str(ctx[dir_key]), str(outside))
-                S33ReworkFullChainTests._make_junction(ctx[dir_key], outside)
-                try:
-                    with mock.patch.object(measure_run, "_iter_events", side_effect=AssertionError("组件联接失败前绝不得读 events.jsonl")) as m_ev, \
-                            mock.patch.object(measure_run, "_native_sessions", side_effect=AssertionError("组件联接失败前绝不得读原生会话")) as m_ses:
-                        m_res = measure_run.measure(ctx["rev_d"] / "events.jsonl", run_dir=ctx["rev_d"])
-                    self.assertFalse(m_res["checkpoint_integrity"]["ok"])
-                    self.assertFalse(m_res["formal_scoring_allowed"])
-                    self.assertTrue(m_res.get("aborted_before_first_read"))
-                    self.assertEqual(0, m_ev.call_count)
-                    self.assertEqual(0, m_ses.call_count)
-                finally:
-                    S33ReworkFullChainTests._remove_link(ctx[dir_key])
-                    shutil.move(str(outside), str(ctx[dir_key]))
+        # 2) 三组件（initial / initial.dependencies / initial.review）单点联接首读前拦截已并入 S33ReworkFullChainTests 同夹具复用（S44 去重）
 
         # 3) 篡改 suite.json 的 bundle_root 指向外部同形镜像 → command_promote_checkpoint 拒绝，零调用 _promote_tree！
         with tempfile.TemporaryDirectory(prefix="s36-bundle-root-") as td:
