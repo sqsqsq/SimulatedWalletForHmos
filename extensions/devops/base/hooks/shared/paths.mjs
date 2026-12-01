@@ -24,7 +24,7 @@ export function extensionRoot(projectRoot) {
 }
 
 /** DevOps 插件根目录：2.0 布局为 `<extension_dir>/devops`，旧 1.1 历史布局回落 `<extension_dir>`。 */
-export function pluginRoot(projectRoot) {
+function pluginRoot(projectRoot) {
   const ext = extensionRoot(projectRoot);
   const devops = path.join(ext, 'devops');
   return (fs.existsSync(path.join(devops, 'manifest.yaml')) || fs.existsSync(path.join(devops, 'knowledge', 'manifest.yaml'))

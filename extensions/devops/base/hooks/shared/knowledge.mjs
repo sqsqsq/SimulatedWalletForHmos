@@ -396,7 +396,7 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
     fail(`${disp} 的 reviewed_knowledge_digest 须为 sha256:<16位小写十六进制>，读到 ${JSON.stringify(doc.reviewed_knowledge_digest)}`);
   }
   if (doc.adapters !== undefined) {
-    fail(`${disp} 不再支持已退场的 adapters 字段，请从业务知识清单移除（读到 ${JSON.stringify(doc.adapters)}）`);
+    fail(`${disp} 不允许顶层字段 adapters（业务知识清单仅支持 entries、adapted_for、reviewed_knowledge_digest；读到 ${JSON.stringify(doc.adapters)}）`);
   }
   const knowRoot = path.join(root, 'devops', 'knowledge');
   const seen = new Set();
