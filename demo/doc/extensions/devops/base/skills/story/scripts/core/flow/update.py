@@ -1676,31 +1676,35 @@ def _strict_cred(d: dict) -> tuple[bool, str | None]:
     return True, val
 
 
-def _before_evidence(feature_root: Path, rec: dict, entry: dict) -> bool:
+def _before_evidence_detail(feature_root: Path, rec: dict, entry: dict) -> tuple[bool, str]:
     """以本轮 before/ 的原件与固定批次回执核同一系统件、严格 UTF-8、完整 64 位摘要、字段类型与回稿凭据（与 review-object.mjs 同口径）。"""
     mirror, path, item = str((rec.get("mirror") or {}).get("path") or ""), entry.get("path"), entry.get("system_item")
     sha, r_want = _norm_sha64(entry.get("sha256")), _norm_sha64(entry.get("receipt_sha256"))
     want_ok, want_cred = _strict_cred(entry)
     if not mirror or not isinstance(path, str) or not path or not isinstance(item, str) or not item or not sha or not r_want or not want_ok:
-        return False
+        return False, "批次回执字段或摘要不完整"
     before = feature_root / Path(*mirror.split("/"))
     r_rel = str(entry.get("receipt") or f"{entry.get('batch') or Path(*path.split('/')).parent.as_posix()}/.receipt.json")
     receipt = before / Path(*r_rel.split("/"))
     if not before.is_dir() or file_sha256(before / Path(*path.split("/"))) != sha or file_sha256(receipt) != r_want:
-        return False
+        return False, "批次回执缺失或与固定摘要不一致"
     try:
         doc = json.loads(receipt.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeDecodeError, ValueError):
-        return False
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return False, f"批次回执解析失败（{exc}）"
     if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
-        return False
+        return False, "批次回执结构无效（缺少 items 列表）"
     for i in doc["items"]:
         if (isinstance(i, dict) and isinstance(i.get("saved"), str) and i["saved"] == path
                 and isinstance(i.get("name"), str) and i["name"] == item and _norm_sha64(i.get("sha256")) == sha):
             ic_ok, ic_val = _strict_cred(i)
             if ic_ok and ic_val == want_cred:
-                return True
-    return False
+                return True, ""
+    return False, "批次回执中未匹配到同一系统件、完整摘要与回稿凭据"
+
+
+def _before_evidence(feature_root: Path, rec: dict, entry: dict) -> bool:
+    return _before_evidence_detail(feature_root, rec, entry)[0]
 
 
 def _before_evidence_problem(feature_root: Path, rec: dict, entry: dict) -> str | None:
@@ -1714,8 +1718,10 @@ def _before_evidence_problem(feature_root: Path, rec: dict, entry: dict) -> str 
     original = feature_root / Path(*mirror.split("/")) / Path(*path.split("/"))
     if not mirror or file_sha256(original) != _norm_sha64(entry.get("sha256")):
         return f"本轮 before/ 里找不到与 prepare 固定摘要一致的这一件原件（{mirror or '没有快照'}/{path}）：prepare 时就缺了原件，或随后把快照移走/改动了，评审输入的身份核不了"
-    if entry.get("system_item") and not _before_evidence(feature_root, rec, entry):
-        return f"本轮 before/ 里这一件的原件在，但批次回执缺失或核不上同一件、同一完整摘要（{mirror}/{path}）：系统件的身份核不了"
+    if entry.get("system_item"):
+        ok, detail = _before_evidence_detail(feature_root, rec, entry)
+        if not ok:
+            return f"本轮 before/ 里这一件的原件在，但{detail}（{mirror}/{path}）：系统件的身份核不了"
     return None
 
 

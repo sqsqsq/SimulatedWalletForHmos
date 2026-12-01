@@ -204,6 +204,6 @@ activation:
       scope: local
       cwd: "."
       run: [node, base/skills/story-adaptation/scripts/adapt-scan.mjs, --prepare-on-enable]
-      outputs: [.adapt/install-input.json]
+      outputs: [.adapt]
       ready:
         version_file: .adapt/install-input.json

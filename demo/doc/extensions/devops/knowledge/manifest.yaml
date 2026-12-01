@@ -1,3 +1,4 @@
+adapters: stand-in
 entries:
   - {path: constraints/compatibility-checklist.md, enabled: true}
   - {path: constraints/deliverables.md, enabled: true}
@@ -12,3 +13,5 @@ entries:
   - {path: facts/component-profile.md, enabled: true}
   - {path: facts/engineering-capabilities.md, enabled: true}
   - {path: facts/event-tracking.md, enabled: true}
+adapted_for: "2.0.8"
+reviewed_knowledge_digest: "sha256:5740680fc8930eb2"
