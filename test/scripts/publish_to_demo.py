@@ -1,21 +1,19 @@
-"""把一份 Story Extension 源装进消费工程：测试装一次性 template，发布时装 demo。
+"""把一份 Story Extension 2.0 插件源装进消费工程：维护者发布 CLI 与测试装配共用入口。
 
-    python test/scripts/publish_to_demo.py --source <扩展源码目录> --target <消费工程目录> [--dry-run]
+    python test/scripts/publish_to_demo.py --source <插件源目录，如 extensions/devops> --target <消费工程目录> [--dry-run]
 
-2.0.6 目录布局：`extensions/base/` 为外网交付机制包（含 `package-manifest.yaml` 与通用机制，不含业务成品样例或 `base/.gitignore`），
-测试用 demo 示范知识与替身 adapters 位于 `test/fixtures/demo-extension/`（不进外网 `base/` 包）。
-消费工程安装后形成：
-  doc/extensions/base/              通用机制包
-  doc/extensions/knowledge/         业务/demo 知识（来自 overlay 或源内已有目录）
-  doc/extensions/adapters/scripts/  业务/demo 需求系统对接脚本（story.js、token.js 及同组模块）
-  doc/extensions/adapters/skills/   业务/demo 可选环境技能（如 feedback/SKILL.md）
-  doc/extensions/adaptation.yaml    目标适配状态
-  doc/extensions/manifest.yaml      运行时唯一清单（由 base/package-manifest.yaml + 身份 + 业务知识合成）
+2.0 插件布局：`extensions/devops/`（含 `manifest.yaml` 与 `base/`）经 `.extension-install/devops` 进入 Framework 原生
+`extension.ts install`；消费工程安装后形成：
+  doc/extensions/manifest.yaml                       Framework 宿主根清单（schema_version: "2.0", kind: host）
+  doc/extensions/.gitignore                          由插件 activation.steps[prepare-adapt].outputs=[.adapt] 自动写入 /devops/.adapt
+  doc/extensions/devops/manifest.yaml                受管插件清单
+  doc/extensions/devops/base/                        受管通用机制包
+  doc/extensions/devops/knowledge/manifest.yaml      目标自有业务知识登记、adapted_for 游标与 reviewed_knowledge_digest
+  doc/extensions/devops/adapters/scripts/            目标自有（或内网包受管）需求系统对接脚本
+  doc/extensions/devops/.adapt/                      本机临时工作目录（install-input.json 与一次性 knowledge-review.md，不入 Git）
 
-宿主入口由 `base/skills/story-adaptation/scripts/entries.mjs`（亦挂接 framework-init 的 docs.post_check）按
-`base/package-manifest.yaml > provides.skills` 调 Framework 原生桥生成器物化。
-
-2.0 插件源经 `.extension-install/devops` 进入 Framework 原生 install，目标插件、业务知识和 adapters 由各自所有者维护。
+宿主入口由 Framework 原生桥生成器按 `devops/manifest.yaml > provides.skills` 物化与核验；
+安装完成后本入口基于本次新鲜 `install --json` 回执与实时 `adapt-scan.mjs --status` 提供交互/管道选择（`now` / `later` / `cancel`）。
 """
 from __future__ import annotations
 
@@ -588,6 +586,7 @@ def _read_non_tty_line(stdin) -> tuple[str, str]:
                 line = stdin.readline()
                 return (line.strip(), "pipe") if line else ("", "non_interactive")
             deadline = time.monotonic() + 0.08
+            collected = bytearray()
             while True:
                 buf = ctypes.create_string_buffer(4096)
                 read_n = ctypes.c_ulong(0)
@@ -596,27 +595,27 @@ def _read_non_tty_line(stdin) -> tuple[str, str]:
                     handle, buf, len(buf), ctypes.byref(read_n), ctypes.byref(avail), None,
                 )
                 if not ok:
-                    return "", "non_interactive"  # 写端已关闭且缓冲区空（EOF）
-                if avail.value == 0:
-                    return "", "non_interactive"  # 空闲未关闭继承管道
-                peeked = buf.raw[:read_n.value]
-                nl = peeked.find(b"\n")
-                if nl >= 0:
-                    raw = os.read(fd, nl + 1)
-                    return raw.decode("utf-8", errors="replace").strip(), "pipe"
-                # 已有部分字节但尚未出现换行：短暂等待以区分「printf 无换行后立即关闭」与「半行保持打开」
+                    text = collected.decode("utf-8", errors="replace").strip()
+                    return (text, "pipe") if text else ("", "non_interactive")
+                if avail.value > 0:
+                    peeked = buf.raw[:read_n.value]
+                    nl = peeked.find(b"\n")
+                    if nl >= 0:
+                        raw = os.read(fd, nl + 1)
+                        collected.extend(raw)
+                        text = collected.decode("utf-8", errors="replace").strip()
+                        return (text, "pipe") if text else ("", "non_interactive")
+                    chunk = os.read(fd, min(avail.value, 4096))
+                    if chunk:
+                        collected.extend(chunk)
+                        if len(collected) > 4096:
+                            return "", "non_interactive"
+                        continue
+                if not collected:
+                    return "", "non_interactive"
                 if time.monotonic() >= deadline:
                     return "", "non_interactive"
-                time.sleep(0.015)
-                # 若写端在等待期间关闭，PeekNamedPipe 仍可能返回 ok=True 且 avail 不变，无法直接靠 Peek 判断关闭；
-                # 当且仅当写端已关闭时，再次 Peek 检查字节未增加且下轮超时前探到关闭（Windows 下 EOF 需读完缓冲区）
-                ok2 = ctypes.windll.kernel32.PeekNamedPipe(
-                    handle, buf, len(buf), ctypes.byref(read_n), ctypes.byref(avail), None,
-                )
-                if not ok2:
-                    raw = os.read(fd, len(peeked)) if peeked else b""
-                    text = raw.decode("utf-8", errors="replace").strip()
-                    return (text, "pipe") if text else ("", "non_interactive")
+                time.sleep(0.01)
         except OSError:
             return "", "non_interactive"
 

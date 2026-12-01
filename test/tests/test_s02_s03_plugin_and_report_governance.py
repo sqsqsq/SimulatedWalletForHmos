@@ -317,7 +317,8 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertIn("零写入", r_idem.stdout)
             self.assertEqual((before_mt, before_b), (biz_manifest.stat().st_mtime_ns, biz_manifest.read_bytes()))
 
-            # 5) 保守并发保护：存在编辑器交换文件或写锁时拒绝写入且原字节不变
+            # 5) 保守并发保护与崩溃安全（R1）：
+            # (a) 存在编辑器交换文件或写锁时拒绝写入且原字节不变
             swap = kdir / ".manifest.yaml.swp"
             swap.write_bytes(b"vim-swap")
             r_swp = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
@@ -330,6 +331,67 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertEqual(1, r_lck.returncode, r_lck.stdout + r_lck.stderr)
             self.assertEqual(before_b, biz_manifest.read_bytes())
             lock.unlink()
+
+            # (b) 真实 preload 注入：在提交瞬间模拟外部编辑器保存新注释 → --mark-adapted 返回非 0、人工新注释被保留且未写入游标
+            biz_manifest.write_text(m_v1, encoding="utf-8")
+            preload_race = root / "inject-race.cjs"
+            preload_race.write_text(
+                "const fs = require('node:fs');\n"
+                "const orig = fs.renameSync;\n"
+                "let fired = false;\n"
+                "fs.renameSync = function(a, b) {\n"
+                "  if (!fired && String(b).endsWith('manifest.yaml')) {\n"
+                "    fired = true;\n"
+                "    fs.writeFileSync(b, fs.readFileSync(b, 'utf8') + '# external-editor-save\\n', 'utf8');\n"
+                "  }\n"
+                "  return orig.call(this, a, b);\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            r_race = _run(["node", "--require", str(preload_race), str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(1, r_race.returncode, r_race.stdout + r_race.stderr)
+            race_txt = biz_manifest.read_text(encoding="utf-8")
+            self.assertIn("# external-editor-save", race_txt, "并发保存的新人工注释不得被覆盖丢失")
+            self.assertNotIn("adapted_for:", race_txt, "检测到并发保存时不得写入游标")
+            self.assertFalse(lock.exists(), "并发中止后不得残留写锁")
+
+            # (c) 真实 preload 注入：写临时件后强制 process.exit(99) → 原清单完好非空且不残留写锁与临时件
+            biz_manifest.write_text(m_v1, encoding="utf-8")
+            orig_bytes = biz_manifest.read_bytes()
+            preload_crash = root / "inject-crash.cjs"
+            preload_crash.write_text(
+                "const fs = require('node:fs');\n"
+                "const orig = fs.fsyncSync;\n"
+                "let fired = false;\n"
+                "fs.fsyncSync = function(fd) {\n"
+                "  const res = orig.call(this, fd);\n"
+                "  if (!fired) { fired = true; process.exit(99); }\n"
+                "  return res;\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            r_crash = _run(["node", "--require", str(preload_crash), str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(99, r_crash.returncode, r_crash.stdout + r_crash.stderr)
+            self.assertEqual(orig_bytes, biz_manifest.read_bytes(), "中途崩溃后清单原件必须保持完整非零字节")
+            self.assertFalse(lock.exists(), "崩溃退出后不得残留写锁")
+            self.assertEqual([], [p.name for p in kdir.glob(".manifest.yaml.*")], "崩溃退出后不得残留临时文件")
+
+            # (d) R2：缺失或篡改宿主桥时 --mark-adapted 拒绝写游标且清单字节不变；恢复后正常写入
+            opencode_bridge = repo / ".opencode" / "skill" / "story" / "SKILL.md"
+            self.assertTrue(opencode_bridge.is_file(), "安装后应存在原生 opencode 宿主桥")
+            saved_bridge = opencode_bridge.read_bytes()
+            opencode_bridge.unlink()
+            r_miss_bridge = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(2, r_miss_bridge.returncode, r_miss_bridge.stdout + r_miss_bridge.stderr)
+            self.assertEqual(orig_bytes, biz_manifest.read_bytes(), "缺宿主桥时不得写游标")
+            opencode_bridge.write_text("# drifted-bridge\n", encoding="utf-8")
+            r_drift_bridge = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(2, r_drift_bridge.returncode, r_drift_bridge.stdout + r_drift_bridge.stderr)
+            self.assertEqual(orig_bytes, biz_manifest.read_bytes(), "宿主桥过期/漂移时不得写游标")
+            opencode_bridge.write_bytes(saved_bridge)
+            r_ok_again = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+            self.assertEqual(0, r_ok_again.returncode, r_ok_again.stdout + r_ok_again.stderr)
+            self.assertIn('adapted_for: "2.0.8"', biz_manifest.read_text(encoding="utf-8"))
 
             # 6) 本地报告缺席/旧摘要/当前 FAIL 与持久摘要的交互边界
             # (a) 删除本机临时报告 → --status 靠持久摘要仍判已适配；但 --mark-adapted 拒绝（持久摘要不替本机报告）

@@ -172,8 +172,9 @@ class AssembledFromTheFixedInputs:
         self.assertTrue((self.template / "framework/agents/deepseek-harness/adapter.yaml").is_file())
 
     def test_the_dev_source_is_installed_byte_for_byte(self) -> None:
-        """template 消费已提交的 demo 候选：与 demo/doc/extensions 逐字节一致，base（剔除已清理 examples/）与开发源同源，
-        保留已适配游标 adapted_for 与清理后的 examples 状态，boundary 分开记录发行包与已安装态身份。"""
+        """template 消费已提交的 demo 候选：与 demo/doc/extensions 按文本 LF 归一化 / 二进制逐字节同源一致，
+        base（剔除已清理 examples/）与开发源同源，保留已适配游标 adapted_for 与清理后的 examples 状态，
+        boundary 分开记录发行包与已安装态身份。"""
         import yaml
         publish = self.runner.publish_to_demo
         demo_ext = DEMO / "doc/extensions"
@@ -183,10 +184,7 @@ class AssembledFromTheFixedInputs:
         self.assertEqual(demo_files, tpl_files)
         for rel in demo_files:
             with self.subTest(demo_vs_template=rel):
-                self.assertEqual(
-                    (demo_ext / rel).read_bytes().replace(b"\r\n", b"\n"),
-                    (tpl_ext / rel).read_bytes().replace(b"\r\n", b"\n"),
-                )
+                self.assertTrue(self.runner._files_equal_text_lf_or_binary(demo_ext / rel, tpl_ext / rel))
         dev_base = self.runner.DEV_SOURCE / "devops" / "base"
         tpl_base = tpl_ext / "devops" / "base"
         self.assertTrue(tpl_base.is_dir(), "正式 2.0 模板必须使用 devops/base，不得回退旧 base/")

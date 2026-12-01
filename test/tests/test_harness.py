@@ -973,6 +973,18 @@ class HumanReplyTest(unittest.TestCase):
         self.assertFalse(rc.is_interactive({"id": "x", "ar": "AR-FIXTURE"}))
         self.assertTrue(rc.is_interactive({"interactive": True}))
 
+    @staticmethod
+    def _bounded_wait_sleep(limit: int = 5):
+        calls = 0
+
+        def _sleep(_sec: float) -> None:
+            nonlocal calls
+            calls += 1
+            if calls > limit:
+                raise RuntimeError(f"wait_for_human_reply 超过 {limit} 次轮询仍未退出（防止收工合同变化导致无限等待）")
+
+        return _sleep
+
     def test_waiting_has_no_time_limit_and_only_conclude_ends_it(self) -> None:
         """等宿主回话**不设上限**，唯一的另一个出口是宿主判定收工。
 
@@ -987,8 +999,9 @@ class HumanReplyTest(unittest.TestCase):
         (self.tmp / rc.CONCLUDE_FILE).write_text(
             json.dumps({"reason": "目标已到位", "run_id": "run-wait-1", "segment": "initial", "turn": 1}),
             encoding="utf-8")
-        got = rc.wait_for_human_reply(self.tmp, feed, runlog, state, turn=1,
-                                      prompt="要进 plan 了")
+        with unittest.mock.patch.object(rc.time, "sleep", side_effect=self._bounded_wait_sleep()):
+            got = rc.wait_for_human_reply(self.tmp, feed, runlog, state, turn=1,
+                                          prompt="要进 plan 了")
         runlog.close()
         self.assertIsNone(got, "收工判定应当让它返回 None，而不是一句回话")
         self.assertFalse((self.tmp / rc.CONCLUDE_FILE).exists(), "收工判定要取走即删")
@@ -999,7 +1012,7 @@ class HumanReplyTest(unittest.TestCase):
         self.assertNotIn("awaiting_reply_timeout", kinds, "超时语义已退场")
 
     def test_waiting_publishes_the_model_words_for_the_poller(self) -> None:
-        """状态要能被轮询看到，且**带上模型说了什么**。
+        """状态要能被轮询看到，且**带上模型说了什么**与完整来源元数据；技术提示单走 synthetic_notice。
 
         此前宿主只拿得到「它停了」，原话得自己去 events.jsonl 尾部捞——
         一轮观测因此变成两轮。
@@ -1010,13 +1023,19 @@ class HumanReplyTest(unittest.TestCase):
         (self.tmp / rc.CONCLUDE_FILE).write_text(
             json.dumps({"reason": "x", "run_id": "run-wait-2", "segment": "initial", "turn": 1}),
             encoding="utf-8")
-        rc.wait_for_human_reply(self.tmp, feed, runlog, state, turn=1,
-                                prompt="术语我列好了，请确认")
+        with unittest.mock.patch.object(rc.time, "sleep", side_effect=self._bounded_wait_sleep()):
+            got = rc.wait_for_human_reply(self.tmp, feed, runlog, state, turn=1,
+                                          prompt="术语我列好了，请确认",
+                                          synthetic_notice="等待技术复核")
         runlog.close()
+        self.assertIsNone(got)
+        self.assertFalse((self.tmp / rc.CONCLUDE_FILE).exists())
         state = rc.read_state(self.tmp)
         self.assertEqual(state.get("status"), "awaiting_reply")
         self.assertEqual(state.get("awaiting_prompt"), "术语我列好了，请确认")
-        self.assertEqual(state.get("awaiting_prompt_source"), "cli_text_event")
+        self.assertTrue(state.get("awaiting_prompt_complete"))
+        self.assertEqual(state.get("awaiting_prompt_source"), "cli_text_events")
+        self.assertEqual(state.get("awaiting_synthetic_notice"), "等待技术复核")
 
     def test_missing_model_words_are_named_not_blanked(self) -> None:
         """取不到原话时要说「取不到」，不能给空串——空串与「模型没说话」同形。"""
@@ -1026,9 +1045,14 @@ class HumanReplyTest(unittest.TestCase):
         (self.tmp / rc.CONCLUDE_FILE).write_text(
             json.dumps({"reason": "x", "run_id": "run-wait-3", "segment": "initial", "turn": 1}),
             encoding="utf-8")
-        rc.wait_for_human_reply(self.tmp, feed, runlog, state, turn=1, prompt="")
+        with unittest.mock.patch.object(rc.time, "sleep", side_effect=self._bounded_wait_sleep()):
+            got = rc.wait_for_human_reply(self.tmp, feed, runlog, state, turn=1, prompt="")
         runlog.close()
-        self.assertEqual(rc.read_state(self.tmp).get("awaiting_prompt_source"), "unavailable")
+        self.assertIsNone(got)
+        saved = rc.read_state(self.tmp)
+        self.assertIsNone(saved.get("awaiting_prompt"))
+        self.assertFalse(saved.get("awaiting_prompt_complete"))
+        self.assertEqual(saved.get("awaiting_prompt_source"), "unavailable")
 
     def test_replying_to_nothing_is_refused(self) -> None:
         """没人在跑就别回「已入队」。

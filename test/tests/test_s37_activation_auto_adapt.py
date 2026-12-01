@@ -623,11 +623,43 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
                 self.assertFalse(d_idle["adapt_followup"]["prepare_skill_called"])
                 self.assertFalse((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").exists())
 
-            p_can, d_can = _run_pub(repo_ctrl, stdin_text="cancel\n")
+            # R1 EOF 无换行合法尾行（写端关闭后）：later 零业务写返回 deferred_by_user；now 经原生 prepare-skill 与 --apply 接续
+            for eof_bytes, exp_status, exp_apply in ((b"later", "deferred_by_user", False), (b"now", "adapt_pending_followup", True)):
+                r_fd, w_fd = os.pipe()
+                try:
+                    os.write(w_fd, eof_bytes)
+                    os.close(w_fd)
+                    w_fd = -1
+                    p_eof_tail = subprocess.run(
+                        [sys.executable, str(cli_script), "--source", str(DEV_EXT), "--target", str(repo_ctrl)],
+                        cwd=str(REPO_ROOT), stdin=r_fd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=60, check=False,
+                    )
+                finally:
+                    os.close(r_fd)
+                    if w_fd >= 0:
+                        os.close(w_fd)
+                self.assertEqual(0, p_eof_tail.returncode, f"eof_bytes={eof_bytes!r}: {p_eof_tail.stdout}{p_eof_tail.stderr}")
+                d_eof_tail = json.loads(p_eof_tail.stdout)
+                af_tail = d_eof_tail["adapt_followup"]
+                self.assertEqual(exp_status, af_tail["status"], af_tail)
+                self.assertEqual("pipe", af_tail["choice_source"], af_tail)
+                self.assertEqual(exp_apply, af_tail["prepare_skill_called"], af_tail)
+                self.assertEqual(exp_apply, af_tail["apply_called"], af_tail)
+                if not exp_apply:
+                    self.assertFalse((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").exists())
+                else:
+                    self.assertTrue((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").is_file())
+
+            # 重置回无业务清单态供后续 cancel 对照
+            repo_can = root / "target-cancel"
+            _make_clean_target(repo_can)
+            p_can, d_can = _run_pub(repo_can, stdin_text="cancel\n")
             self.assertEqual(0, p_can.returncode, p_can.stdout + p_can.stderr)
             self.assertEqual("cancelled_by_user", d_can["adapt_followup"]["status"])
             self.assertFalse(d_can["adapt_followup"]["prepare_skill_called"])
-            self.assertFalse((repo_ctrl / "doc/extensions/devops/knowledge/manifest.yaml").exists())
+            self.assertFalse((repo_can / "doc/extensions/devops/knowledge/manifest.yaml").exists())
+            repo_ctrl = repo_can
 
             # 5) 负向门禁：缺 prepare-adapt 步骤、错工程回执、旧版本回执、实时 --status 失败均绝不进入提示或 now
             fresh_receipt = d_can["install_receipt"]

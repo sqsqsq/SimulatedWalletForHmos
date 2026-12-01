@@ -42,7 +42,8 @@ class FakeClient:
         return SimpleNamespace(run_id=f"r{len(self.prompts)}")
 
     def poll(self, run_id, **_):
-        event = SimpleNamespace(type="text", content=self.said, session_id=None, to_dict=lambda: {"type": "text"})
+        event = SimpleNamespace(type="text", content=self.said, session_id=None,
+                                to_dict=lambda: {"type": "text", "content": self.said})
         return SimpleNamespace(events=[event], next_cursor=1, has_more=False,
                                run={"status": self.status, "session_id": self.session})
 
@@ -62,10 +63,11 @@ class TheWorkerFinishesTheReading(unittest.TestCase):
         out = Path(tmp.name) / "run"
         client = self.client = client or FakeClient()
         answers = list(host or [])
-        self.asked: list[tuple[int, str, str]] = []
+        self.asked: list[tuple[int, str, str, str | None, dict | None]] = []
 
-        def ask(*_, prompt: str = "", kind: str = "story_gate", recheck=None, **__):
-            self.asked.append((len(client.prompts), kind, prompt))
+        def ask(*_, prompt: str = "", prompt_meta: dict | None = None,
+                synthetic_notice: str | None = None, kind: str = "story_gate", recheck=None, **__):
+            self.asked.append((len(client.prompts), kind, prompt, synthetic_notice, prompt_meta))
             answer = answers.pop(0) if answers else None
             if answer == "RECHECK":
                 self.assertIsNotNone(recheck, "读不出的停等没给重探回调")
@@ -154,10 +156,12 @@ class TheWorkerFinishesTheReading(unittest.TestCase):
         """待办没变不等于没在干：转交后没有可见变化就交宿主，宿主说继续就继续，做完照常完成。"""
         state = self.drive([pending("no-svg"), pending("no-svg"), DONE], host=["接着画，渲染图还在生成"])
         self.assertEqual(1, len(self.asked))
-        at, kind, prompt = self.asked[0]
+        at, kind, prompt, notice, meta = self.asked[0]
         self.assertEqual((2, "local_reading"), (at, kind))
         self.assertIn("这一轮做完了", prompt, "交宿主时丢了模型原话")
-        self.assertIn("没有可见变化", prompt)
+        self.assertEqual("cli_text_events", (meta or {}).get("source"))
+        self.assertIn("没有可见变化", notice or "", "技术待办应通过 synthetic_notice 单独转交")
+        self.assertNotIn("没有可见变化", prompt, "技术待办不得混入模型原话 prompt")
         self.assertEqual("接着画，渲染图还在生成", self.client.prompts[2])
         self.assertEqual("completed_at_requested_end", state["pipeline"]["status"])
 
@@ -166,6 +170,8 @@ class TheWorkerFinishesTheReading(unittest.TestCase):
         state = self.drive([pending("no-report")], host=[None], client=client)
         self.assertEqual(2, len(client.prompts), "交了宿主却还在自动续")
         self.assertIn("我看不了图片", self.asked[0][2])
+        self.assertEqual("cli_text_events", (self.asked[0][4] or {}).get("source"))
+        self.assertIn("没有可见变化", self.asked[0][3] or "")
         self.assertEqual("business_closed_reading_incomplete", state["pipeline"]["status"])
         self.assertEqual("finished", state["status"], "进程收场照常记 finished，任务目标另说")
 
@@ -175,12 +181,15 @@ class TheWorkerFinishesTheReading(unittest.TestCase):
         state = self.drive([pending("no-svg"), DONE], interactive=True, host=["拆成两张"], client=client)
         self.assertEqual((1, "local_reading"), self.asked[0][:2])
         self.assertIn("要不要拆成两张", self.asked[0][2])
+        self.assertEqual("cli_text_events", (self.asked[0][4] or {}).get("source"))
+        self.assertIn("fig-a no-svg", self.asked[0][3] or "")
         self.assertEqual("拆成两张", client.prompts[1])
         self.assertEqual("completed_at_requested_end", state["pipeline"]["status"])
 
     def test_an_unreadable_status_goes_to_the_host_not_to_not_applicable(self) -> None:
         state = self.drive([UNKNOWN], host=[None])
-        self.assertIn("判不了", self.asked[0][2])
+        self.assertIn("这一轮做完了", self.asked[0][2], "读不出停等仍应保留模型本轮原话")
+        self.assertIn("判不了", self.asked[0][3] or "", "读不出的技术说明应走 synthetic_notice")
         self.assertEqual("business_closed_reading_incomplete", state["pipeline"]["status"])
 
     def test_a_recovered_unreadable_status_needs_no_human_reply(self) -> None:
@@ -197,12 +206,13 @@ class TheWorkerFinishesTheReading(unittest.TestCase):
         self.assertEqual(0, int(state.get("human_wait_events") or 0), "技术恢复被记成了人答")
 
     def test_a_pending_probe_is_published_to_the_host(self) -> None:
-        """重探读得出了、但确实没做完：宿主看到的 closure 与等待提示换成这份真实待办，不再是读不出。"""
+        """重探读得出了、但确实没做完：宿主看到的 closure 与技术提示换成这份真实待办，不再是读不出，且不覆写模型原问。"""
         self.rechecking = False
         self.drive([], interactive=True, after_initial="update", host=["RECHECK"],
                    facts=lambda *_a, **_k: pending("no-report") if self.rechecking else UNKNOWN)
         self.assertEqual("pending", self.published["closure"]["reading"]["state"], "宿主看到的 closure 没跟上重探")
-        self.assertIn("fig-a no-report", self.published["awaiting_prompt"], "等待提示还是读不出，没换成真实待办")
+        self.assertIn("fig-a no-report", self.published.get("awaiting_synthetic_notice") or "",
+                      "技术等待提示还是读不出，没换成真实待办")
 
     def test_a_pending_status_is_not_rechecked_into_completion(self) -> None:
         """读得出、确实没做完：不给重探回调，照常交宿主；装置不替产品宣布完成。"""
