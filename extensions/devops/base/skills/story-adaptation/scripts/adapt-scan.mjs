@@ -913,14 +913,37 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
   if (swapHit) die(`检测到编辑器锁/交换文件 ${swapHit}：已停止写入 ${BIZ_KNOWLEDGE_MANIFEST}，请先保存并关闭编辑器后重跑 --mark-adapted`, 1);
   ensureAdaptDir();
   const lockFile = join(TDIR, 'devops', '.adapt', '.knowledge-manifest.lock');
-  let lockFd = null, tmpPath = null, bakPath = null;
+  const tag = `${process.pid}.${Date.now()}`;
+  const origPath = join(mDir, `.${mBase}.orig.${tag}`);
+  let lockFd = null, tmpPath = null, movedPath = null;
   const cleanup = () => {
-    for (const p of [tmpPath, bakPath]) if (p) try { if (existsSync(p)) rmSync(p, { force: true }); } catch {}
+    if (movedPath && existsSync(movedPath)) {
+      if (!existsSync(BIZ_MANIFEST)) { try { linkSync(movedPath, BIZ_MANIFEST); } catch {} }
+      if (existsSync(BIZ_MANIFEST)) { try { rmSync(movedPath, { force: true }); } catch {} }
+      movedPath = null;
+    }
+    if (tmpPath) { try { if (existsSync(tmpPath)) rmSync(tmpPath, { force: true }); } catch {} tmpPath = null; }
     if (lockFd !== null) { try { closeSync(lockFd); } catch {} lockFd = null; }
     try { if (existsSync(lockFile)) rmSync(lockFile, { force: true }); } catch {}
   };
-  try { lockFd = openSync(lockFile, 'wx'); writeSync(lockFd, `${process.pid}\n`, 'utf8'); } catch (e) {
-    if (e?.code === 'EEXIST') die(`检测到适配写锁 ${rel(TDIR, lockFile)}：已停止写入，请确认关闭编辑器与其他适配进程后重试`, 1);
+  try {
+    lockFd = openSync(lockFile, 'wx');
+    writeSync(lockFd, `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), target: BIZ_KNOWLEDGE_MANIFEST, origBackup: rel(TDIR, origPath) })}\n`, 'utf8');
+  } catch (e) {
+    if (e?.code === 'EEXIST') {
+      let info = '', rec = '';
+      try {
+        const raw = read(lockFile).trim(), meta = raw.startsWith('{') ? JSON.parse(raw) : { pid: Number(raw) };
+        const pid = Number(meta?.pid);
+        let alive = null;
+        if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 0); alive = true; } catch (pe) { alive = pe?.code === 'EPERM'; } }
+        info = `（pid=${pid || '未知'}${meta?.startedAt ? `，开始=${meta.startedAt}` : ''}${alive === false ? '，进程已退出，疑似强杀残锁' : alive === true ? '，进程仍在运行' : ''}）`;
+        if (meta?.origBackup && !existsSync(BIZ_MANIFEST) && existsSync(join(TDIR, ...String(meta.origBackup).split('/')))) {
+          rec = `；检测到 ${BIZ_KNOWLEDGE_MANIFEST} 缺失而原像备份 ${meta.origBackup} 仍在，请先核对并将该原像移回 ${BIZ_KNOWLEDGE_MANIFEST}`;
+        }
+      } catch {}
+      die(`检测到适配写锁 ${rel(TDIR, lockFile)}${info}：已停止写入${rec}。确认无编辑器或其他适配进程运行后，删除该锁文件再重跑 --mark-adapted`, 1);
+    }
     throw e;
   }
   process.once('exit', cleanup);
@@ -935,16 +958,7 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
     if (fp.conflicts.length || fp.pending.length) die('写前复核发现新的待登记旧知识或清单冲突：已停止写入', 1);
     if (fresh.adapted_for === PKG_VERSION && fresh.reviewed_knowledge_digest === expectedDigest) return { changed: false };
     const nextBuf = Buffer.from(patchBizManifestFields(nowBuf.toString('utf8'), { adapted_for: PKG_VERSION, reviewed_knowledge_digest: expectedDigest }), 'utf8');
-    const tag = `${process.pid}.${Date.now()}`;
-    bakPath = join(mDir, `.${mBase}.bak.${tag}`);
-    try { linkSync(BIZ_MANIFEST, bakPath); } catch (e) {
-      bakPath = null;
-      die(`当前文件系统无法建立原子原像硬链保护（${e.code ?? e.message}）：已保留 ${BIZ_KNOWLEDGE_MANIFEST} 原件并停止写入`, 1);
-    }
-    const bakIno = lstatSync(bakPath, { bigint: true }).ino;
-    if (lstatSync(BIZ_MANIFEST, { bigint: true }).ino !== bakIno || sha256Buf(readFileSync(bakPath)) !== preSha) {
-      die(`写前原像快照核对发现 ${BIZ_KNOWLEDGE_MANIFEST} 已被并发修改：已停止写入，请先保存关闭编辑器后重跑`, 1);
-    }
+    const nextSha = sha256Buf(nextBuf);
     tmpPath = join(mDir, `.${mBase}.tmp.${tag}`);
     let tfd = null;
     try {
@@ -952,18 +966,42 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
       writeSync(tfd, nextBuf, 0, nextBuf.length, 0);
       fsyncSync(tfd);
     } finally { if (tfd !== null) closeSync(tfd); }
-    if (lstatSync(BIZ_MANIFEST, { bigint: true }).ino !== bakIno || sha256Buf(ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST)) !== preSha) {
+    const probePath = join(mDir, `.${mBase}.probe.${tag}`);
+    try { linkSync(tmpPath, probePath); rmSync(probePath, { force: true }); } catch (e) {
+      try { if (existsSync(probePath)) rmSync(probePath, { force: true }); } catch {}
+      die(`当前文件系统无法建立原子硬链保护（${e.code ?? e.message}）：已保留 ${BIZ_KNOWLEDGE_MANIFEST} 原件并停止写入`, 1);
+    }
+    if (sha256Buf(ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST)) !== preSha) {
       die(`提交前复核发现 ${BIZ_KNOWLEDGE_MANIFEST} 已被并发修改：已停止写入并保留原件，请先保存关闭编辑器后重跑`, 1);
     }
-    renameSync(tmpPath, BIZ_MANIFEST);
-    tmpPath = null;
-    if (sha256Buf(readFileSync(bakPath)) !== preSha) {
-      renameSync(bakPath, BIZ_MANIFEST);
-      bakPath = null;
+    renameSync(BIZ_MANIFEST, origPath);
+    movedPath = origPath;
+    if (sha256Buf(readFileSync(movedPath)) !== preSha) {
+      try { linkSync(movedPath, BIZ_MANIFEST); } catch (le) { if (le?.code !== 'EEXIST') throw le; }
+      rmSync(movedPath, { force: true }); movedPath = null;
       die(`提交瞬间检测到外部并发保存 ${BIZ_KNOWLEDGE_MANIFEST}：已还原最新人工修改且未写入游标，请先保存关闭编辑器后重跑`, 1);
     }
-    rmSync(bakPath, { force: true });
-    bakPath = null;
+    try {
+      linkSync(tmpPath, BIZ_MANIFEST);
+    } catch (e) {
+      if (e?.code === 'EEXIST') {
+        rmSync(movedPath, { force: true }); movedPath = null;
+        die(`提交瞬间检测到外部原子替换保存 ${BIZ_KNOWLEDGE_MANIFEST}：已保留最新人工修改且未写入游标，请先保存关闭编辑器后重跑`, 1);
+      }
+      try { linkSync(movedPath, BIZ_MANIFEST); } catch {}
+      throw e;
+    }
+    if (sha256Buf(readFileSync(movedPath)) !== preSha) {
+      if (existsSync(BIZ_MANIFEST) && sha256Buf(readFileSync(BIZ_MANIFEST)) === nextSha) renameSync(movedPath, BIZ_MANIFEST);
+      else rmSync(movedPath, { force: true });
+      movedPath = null;
+      die(`提交瞬间检测到外部原位并发保存 ${BIZ_KNOWLEDGE_MANIFEST}：已还原最新人工修改且未写入游标，请先保存关闭编辑器后重跑`, 1);
+    }
+    rmSync(movedPath, { force: true }); movedPath = null;
+    rmSync(tmpPath, { force: true }); tmpPath = null;
+    if (sha256Buf(ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST)) !== nextSha) {
+      die(`提交后复核发现 ${BIZ_KNOWLEDGE_MANIFEST} 已被外部并发保存：已保留最新人工修改且未确认游标，请保存关闭编辑器后重跑 --status / --mark-adapted`, 1);
+    }
     const rb = parseBizKnowledgeManifest(TARGET, TDIR, BIZ_MANIFEST);
     if (rb.adapted_for !== PKG_VERSION || rb.reviewed_knowledge_digest !== expectedDigest || knowledgeDigest(rb.entries) !== expectedDigest) die(`写回读回校验失败：${BIZ_KNOWLEDGE_MANIFEST} 内容与预期不一致`, 1);
     return { changed: true };
