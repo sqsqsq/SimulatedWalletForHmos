@@ -905,6 +905,22 @@ function ensureAdaptDir() {
   return true;
 }
 
+const MANIFEST_LOCK = join(TDIR, 'devops', '.adapt', '.knowledge-manifest.lock');
+function failOnManifestLock(lockFile = MANIFEST_LOCK) {
+  let info = '', rec = '';
+  try {
+    const raw = read(lockFile).trim(), meta = raw.startsWith('{') ? JSON.parse(raw) : { pid: Number(raw) };
+    const pid = Number(meta?.pid);
+    let alive = null;
+    if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 0); alive = true; } catch (pe) { alive = pe?.code === 'EPERM'; } }
+    info = `（pid=${pid || '未知'}${meta?.startedAt ? `，开始=${meta.startedAt}` : ''}${alive === false ? '，进程已退出，疑似强杀残锁' : alive === true ? '，进程仍在运行' : ''}）`;
+    if (meta?.origBackup && !existsSync(BIZ_MANIFEST) && existsSync(join(TDIR, ...String(meta.origBackup).split('/')))) {
+      rec = `；检测到 ${BIZ_KNOWLEDGE_MANIFEST} 缺失而原像备份 ${meta.origBackup} 仍在，请先核对并将该原像移回 ${BIZ_KNOWLEDGE_MANIFEST}`;
+    }
+  } catch {}
+  die(`检测到适配写锁 ${rel(TDIR, lockFile)}${info}：已停止写入${rec}。确认无编辑器或其他适配进程运行后，删除该锁文件再重跑 --mark-adapted`, 1);
+}
+
 function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
   const reviewFile = join(TDIR, ...REVIEW_REL.split('/'));
   const preSha = sha256Buf(preManifestBuf), preRevSha = sha256Buf(preReviewBuf);
@@ -912,7 +928,7 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
   const swapHit = [`.${mBase}.swp`, `.${mBase}.swo`, `.#${mBase}`].find(n => existsSync(join(mDir, n)));
   if (swapHit) die(`检测到编辑器锁/交换文件 ${swapHit}：已停止写入 ${BIZ_KNOWLEDGE_MANIFEST}，请先保存并关闭编辑器后重跑 --mark-adapted`, 1);
   ensureAdaptDir();
-  const lockFile = join(TDIR, 'devops', '.adapt', '.knowledge-manifest.lock');
+  const lockFile = MANIFEST_LOCK;
   const tag = `${process.pid}.${Date.now()}`;
   const origPath = join(mDir, `.${mBase}.orig.${tag}`);
   let lockFd = null, tmpPath = null, movedPath = null;
@@ -930,20 +946,7 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
     lockFd = openSync(lockFile, 'wx');
     writeSync(lockFd, `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), target: BIZ_KNOWLEDGE_MANIFEST, origBackup: rel(TDIR, origPath) })}\n`, 'utf8');
   } catch (e) {
-    if (e?.code === 'EEXIST') {
-      let info = '', rec = '';
-      try {
-        const raw = read(lockFile).trim(), meta = raw.startsWith('{') ? JSON.parse(raw) : { pid: Number(raw) };
-        const pid = Number(meta?.pid);
-        let alive = null;
-        if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 0); alive = true; } catch (pe) { alive = pe?.code === 'EPERM'; } }
-        info = `（pid=${pid || '未知'}${meta?.startedAt ? `，开始=${meta.startedAt}` : ''}${alive === false ? '，进程已退出，疑似强杀残锁' : alive === true ? '，进程仍在运行' : ''}）`;
-        if (meta?.origBackup && !existsSync(BIZ_MANIFEST) && existsSync(join(TDIR, ...String(meta.origBackup).split('/')))) {
-          rec = `；检测到 ${BIZ_KNOWLEDGE_MANIFEST} 缺失而原像备份 ${meta.origBackup} 仍在，请先核对并将该原像移回 ${BIZ_KNOWLEDGE_MANIFEST}`;
-        }
-      } catch {}
-      die(`检测到适配写锁 ${rel(TDIR, lockFile)}${info}：已停止写入${rec}。确认无编辑器或其他适配进程运行后，删除该锁文件再重跑 --mark-adapted`, 1);
-    }
+    if (e?.code === 'EEXIST') failOnManifestLock(lockFile);
     throw e;
   }
   process.once('exit', cleanup);
@@ -1112,6 +1115,7 @@ if (mode === '--mark-adapted') {
   }
   let preManifestBuf = null, preReviewBuf = null;
   if (IS_PLUGIN_20) {
+    if (existsSync(MANIFEST_LOCK)) failOnManifestLock();
     const entryProblems = pluginEntryProblems();
     if (entryProblems.length) die(`宿主入口核对不符，adapted_for 不写：\n  ${entryProblems.join('\n  ')}`, 2);
     preManifestBuf = ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST, `目标没有 ${BIZ_KNOWLEDGE_MANIFEST}：先 --apply 建立业务知识清单`, 2);
@@ -1155,6 +1159,7 @@ if (mode === '--apply' || mode === '--prepare-init') {
     die(`目标不在 git 仓库内：${TARGET}\n  这一次要改写或清理旧机制与宿主入口，没存档的改动被盖掉就找不回来了。`);
   }
   if (IS_PLUGIN_20 && !prep) {
+    if (existsSync(MANIFEST_LOCK)) failOnManifestLock();
     const kSync = syncBizKnowledgeManifest(dryRun);
     if (kSync.conflicts.length) die(`停：业务知识清单或待迁文件存在异常：\n  ${kSync.conflicts.join('\n  ')}\n  清单、旧源与目标原件均已保留，游标未改`, 2);
     if (kSync.pending.length) {
