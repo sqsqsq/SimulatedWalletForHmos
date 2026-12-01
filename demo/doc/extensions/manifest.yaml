@@ -36,7 +36,7 @@ plugins:
           },
         files:
           {
-            manifest.yaml: d8493c61bc11fce1e79f5a706cbbd63c3f7d749130fd3f43df47e76c8ab43b0e,
+            manifest.yaml: 55b58e018bb75ab06ff51c4b2b7699b1efeea44f31a45ec6303b8f427370fcc1,
             base/hooks/blueprint/author.md: 117f2e600312f0b5832576231d3c3dbcfe5f16bd223be9d42ed9ba8a85da9cd8,
             base/hooks/blueprint/reviewer.md: eb3810fd71491987ce8f6d35ed4a624840dc8a0951255568424ec4d5650446d0,
             base/hooks/coding/author.md: 52ce9f59459b572de4ed8e35fbcf44c0a22792ffdda357784ed55b4d2a91f9f5,
