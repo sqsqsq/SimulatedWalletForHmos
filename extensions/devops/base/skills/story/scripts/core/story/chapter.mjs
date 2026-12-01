@@ -305,8 +305,7 @@ function designInput(ctx) {
 function chapterBasis(ctx, plan, chapterId) {
   const g = sectionGuidance(ctx, plan, chapterId);
   if (!g.basisLines.length) return [`  本章依据：写作设计「${chapterId}」没有登记依据——按当前设计与来源写，不等于本章不涉及`];
-  const extra = g.sections.flatMap(s => [...s.staleVersions.map(v => `  本节待核 ${s.label}：骨架引用的 ${v} 不在本轮采用集合内，先对照本轮原件与答复更新骨架`),
-    ...s.rechecks.map(r => `  本节待核 ${s.label}：${r}`)]);
+  const extra = g.sections.flatMap(s => s.rechecks.map(r => `  本节待核 ${s.label}：${r}`));
   return [...g.basisLines, ...extra];
 }
 

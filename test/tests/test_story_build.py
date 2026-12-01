@@ -3643,13 +3643,15 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
                     self.assertEqual(0, rc_good, (label, out_good))
 
     def test_s07_r5_preserved_draft_and_appendix_deliver_guidance_without_mutating_bytes(self) -> None:
-        """S07 R5：已有作者内容的章草稿和附录在结构齐全时也只读不改字节，并通过 starts 送达本节指引、旧提示与材料分组。"""
+        """S07/S43：保留人工草稿零改字节并送达本节指引、真实失效地址告警与附录材料分组；v1/v10 合法文本不误判过期，提交后剥离维护注释。"""
         import hashlib
         self.assertEqual(0, self.run_build("skeleton").returncode)
         plan_path = self.src / "story-template.md"
         plan_text = plan_path.read_text(encoding="utf-8").replace(
             "### 01-background\n",
-            "### 01-background\n#### 现状与变化\n- 依据：人工答复-v99 与当前 PRD\n- 待核：核对最新答复口径\n",
+            "### 01-background\n#### 现状与变化\n"
+            "- 依据：协议 v1 与兼容方案 v10 及无效地址 `interface:NonExistent.missing`\n"
+            "- 待核：核对最新答复口径\n",
             1,
         )
         plan_path.write_text(plan_text, encoding="utf-8")
@@ -3657,7 +3659,7 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         app_draft = self.src / "drafts" / "10-附录.md"
         bg_content = (
             "## 背景\n\n### 现状与变化\n\n"
-            "<!-- story-draft:guide 骨架：过时的旧指引文本 -->\n\n"
+            "<!-- story-draft:guide 骨架：历史指引文本 -->\n\n"
             "用户当前需要手动操作，改后由系统自动处理并在本端可见结果。\n"
         )
         bg_draft.write_text(bg_content, encoding="utf-8")
@@ -3675,10 +3677,20 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertEqual(bg_sha, hashlib.sha256(bg_draft.read_bytes()).hexdigest(), "保留草稿字节被改动")
         self.assertEqual(app_sha, hashlib.sha256(app_draft.read_bytes()).hexdigest(), "保留附录草稿字节被改动")
         self.assertIn("草稿当前指引：AR/story-src/drafts/01-背景.md（原稿只读未改）", out)
-        self.assertIn("人工答复-v99", out)
-        self.assertIn("旧提示与当前骨架不一致：骨架：过时的旧指引文本", out)
+        self.assertIn("interface:NonExistent.missing", out)
+        self.assertNotIn("不在本轮采用集合内", out, "S43 不得再按 v1/v10 字面版本名误判过期")
+        self.assertNotIn("旧提示与当前骨架不一致", out, "S43 退出逐节反解析旧 GUIDE_MARK 差分")
         self.assertIn("草稿当前指引：AR/story-src/drafts/10-附录.md（原稿只读未改）", out)
         self.assertIn("当前附录材料分组（对照修订材料清单）：", out)
+
+        # 作者修改后通过 chapter 提交，交付正文不得残留 story-draft:guide 维护注释
+        r_ch = subprocess.run(
+            ["node", str(BUILD), "chapter", "--chapter", "01-background", "--from", str(bg_draft),
+             "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+        self.assertEqual(0, r_ch.returncode, r_ch.stdout + r_ch.stderr)
+        self.assertNotIn("story-draft:guide", self.story_path.read_text(encoding="utf-8"))
 
     def test_s09_selective_svg_restoration_preserves_mixed_view_and_discloses_invalid(self) -> None:
         """S09：两张均有有效 SVG 的图，一张显示 SVG、一张保留 Mermaid；正式命令后只恢复原 SVG 图，失效图保持 Mermaid 并披露。"""

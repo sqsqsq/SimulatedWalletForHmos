@@ -187,7 +187,7 @@ export function writeDrafts(ctx, facts, chapterState, plan) {
     }
     if (!picked) return;
     const bodyNow = fs.readFileSync(file, 'utf-8');
-    const guidance = sectionGuidance(ctx, plan, ch.id, { draftText: bodyNow, guideMark: GUIDE_MARK });
+    const guidance = sectionGuidance(ctx, plan, ch.id);
     const rows = missingPickedSeeds(planned, parseChapter(bodyNow), { diagramHint, formHint });
     const authored = done || hasAuthorContent(bodyNow);
     if (!authored && !rows.length) return;
