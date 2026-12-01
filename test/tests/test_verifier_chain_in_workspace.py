@@ -187,22 +187,30 @@ class AssembledFromTheFixedInputs:
                     (demo_ext / rel).read_bytes().replace(b"\r\n", b"\n"),
                     (tpl_ext / rel).read_bytes().replace(b"\r\n", b"\n"),
                 )
-        dev_base = publish.package_base_dir(self.runner.DEV_SOURCE)
-        tpl_base = tpl_ext / "devops" / "base" if (tpl_ext / "devops" / "base").is_dir() else tpl_ext / "base"
+        dev_base = self.runner.DEV_SOURCE / "devops" / "base"
+        tpl_base = tpl_ext / "devops" / "base"
+        self.assertTrue(tpl_base.is_dir(), "正式 2.0 模板必须使用 devops/base，不得回退旧 base/")
+        self.assertFalse((tpl_ext / "base").exists(), "正式 2.0 模板不得残留旧外层 base/")
+        self.assertFalse((tpl_ext / "adaptation.yaml").exists(), "正式 2.0 模板不得残留旧 adaptation.yaml")
+        self.assertFalse((tpl_ext / "devops" / "adaptation.yaml").exists(), "S40 后正式模板不得残留 devops/adaptation.yaml")
+        self.assertFalse((tpl_ext / "devops" / "knowledge-review.md").exists(), "S40 后正式模板不得跟踪 devops/knowledge-review.md")
         dev_non_examples = sorted(r for r in publish.enumerate_source(dev_base)
                                   if not (r == "examples" or r.startswith("examples/")))
         self.assertEqual(dev_non_examples, sorted(publish.enumerate_source(tpl_base)))
         for rel in dev_non_examples:
             with self.subTest(dev_base=rel):
-                self.assertEqual((dev_base / rel).read_bytes().replace(b"\r\n", b"\n"),
-                                 (tpl_base / rel).read_bytes().replace(b"\r\n", b"\n"))
+                self.assertTrue(self.runner._files_equal_text_lf_or_binary(dev_base / rel, tpl_base / rel))
         self.assertFalse((tpl_base / "examples").exists(), "template 残留已退出的 base/examples/")
         self.assertFalse((tpl_base / ".gitignore").exists(), "template 残留已退出的 base/.gitignore")
-        pkg_manifest = tpl_ext / "devops" / "manifest.yaml" if (tpl_ext / "devops" / "manifest.yaml").is_file() else tpl_ext / "base/package-manifest.yaml"
-        adapt_file = tpl_ext / "devops" / "adaptation.yaml" if (tpl_ext / "devops" / "adaptation.yaml").is_file() else tpl_ext / "adaptation.yaml"
+        pkg_manifest = tpl_ext / "devops" / "manifest.yaml"
+        self.assertTrue(pkg_manifest.is_file(), "正式 2.0 模板必须包含 devops/manifest.yaml")
+        self.assertTrue(self.runner._files_equal_text_lf_or_binary(self.runner.DEV_SOURCE / "devops" / "manifest.yaml", pkg_manifest))
+        biz_manifest = tpl_ext / "devops" / "knowledge" / "manifest.yaml"
+        self.assertTrue(biz_manifest.is_file(), "S40 正式模板必须包含 devops/knowledge/manifest.yaml")
         pkg_ver = str(yaml.safe_load(pkg_manifest.read_text(encoding="utf-8"))["version"])
-        ad = yaml.safe_load(adapt_file.read_text(encoding="utf-8"))
-        self.assertEqual(pkg_ver, ad.get("adapted_for"), "template 丢失了已适配游标 adapted_for")
+        biz_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
+        self.assertEqual(pkg_ver, biz_doc.get("adapted_for"), "template 丢失了已适配游标 adapted_for")
+        self.assertRegex(str(biz_doc.get("reviewed_knowledge_digest") or ""), r"^sha256:[a-f0-9]{16}$")
         boundary = json.loads((self.suite_root / "workspace-boundary.json").read_text(encoding="utf-8"))
         ident = boundary["identity"]
         self.assertEqual(ident["demo_installed"]["digest"], ident["template_extension"]["digest"])
@@ -559,13 +567,23 @@ class StrictCandidateAssemblyRejectsDrift(unittest.TestCase):
             self.assertFalse(sidecar.exists(), "严格模式缺侧车却写回恢复了 RELEASE-MANIFEST.sha256")
             sidecar.write_bytes(orig_sidecar)
 
-            # 3) 缺失 adaptation.yaml → 停止并指出 adaptation.yaml，不回退到 install_extension 合成安装
-            adapt_yaml = tpl / "doc" / "extensions" / "adaptation.yaml"
-            adapt_yaml.unlink()
+            # 3) S12 R2 / S40：缺失 devops/knowledge/manifest.yaml 或出现旧布局/新旧混搭残留均严格拒绝，绝不回退合成安装
+            biz_yaml = tpl / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
+            orig_biz = biz_yaml.read_bytes()
+            biz_yaml.unlink()
             with self.assertRaises(SystemExit) as cm_dev:
                 runner.install_dev_source(tpl, strict=True)
-            self.assertIn("adaptation.yaml", str(cm_dev.exception))
-            self.assertFalse(adapt_yaml.exists(), "严格模式缺 adaptation.yaml 却回退合成写回文件")
+            self.assertIn("devops/knowledge/manifest.yaml", str(cm_dev.exception))
+            self.assertFalse(biz_yaml.exists(), "严格模式缺 devops/knowledge/manifest.yaml 却回退合成写回文件")
+            biz_yaml.write_bytes(orig_biz)
+
+            for bad_rel in ("adaptation.yaml", "devops/adaptation.yaml", "devops/knowledge-review.md"):
+                bad_p = tpl / "doc" / "extensions" / Path(*bad_rel.split("/"))
+                bad_p.write_text("# legacy residue\n", encoding="utf-8")
+                with self.assertRaises(SystemExit) as cm_mix:
+                    runner.install_dev_source(tpl, strict=True)
+                self.assertIn(bad_rel, str(cm_mix.exception))
+                bad_p.unlink()
 
 
 if __name__ == "__main__":

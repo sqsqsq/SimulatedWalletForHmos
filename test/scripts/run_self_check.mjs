@@ -20,8 +20,11 @@ if (process.argv.length < 4) {
 }
 const projectRoot = path.resolve(process.argv[2]);
 const extArg = path.resolve(process.argv[3]);
+const devopsBaseCandidate = path.join(extArg, 'devops', 'base', 'hooks', 'shared', 'knowledge.mjs');
 const baseCandidate = path.join(extArg, 'base', 'hooks', 'shared', 'knowledge.mjs');
-const modulePath = fs.existsSync(baseCandidate) ? baseCandidate : path.join(extArg, 'hooks', 'shared', 'knowledge.mjs');
+const modulePath = fs.existsSync(devopsBaseCandidate)
+  ? devopsBaseCandidate
+  : (fs.existsSync(baseCandidate) ? baseCandidate : path.join(extArg, 'hooks', 'shared', 'knowledge.mjs'));
 
 const { activeKnowledge, selfCheck } = await import(pathToFileURL(modulePath).href);
 

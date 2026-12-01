@@ -1371,6 +1371,15 @@ ADAPT_SCRIPT = "skills/story-adaptation/scripts/adapt-scan.mjs"
 
 def manifest_hook_phases(root: Path) -> list[str]:
     """扩展登记了哪几个阶段钩子——阶段名的真源是 manifest，不是 ``hooks/`` 的目录长相。"""
+    plugin_mf = root / "devops" / "manifest.yaml"
+    if plugin_mf.is_file():
+        doc = yaml.safe_load(read_text(plugin_mf)) or {}
+        if doc.get("kind") == "plugin" and isinstance(doc.get("bindings"), dict):
+            phases: list[str] = []
+            for b in doc["bindings"].values():
+                if isinstance(b, dict) and isinstance(b.get("phase"), str) and b["phase"] not in phases:
+                    phases.append(b["phase"])
+            return phases
     mf = root / "manifest.yaml"
     if not mf.is_file():
         mf = root / "base" / "package-manifest.yaml"
@@ -1469,6 +1478,54 @@ def _run_adapt_check(target: Path) -> subprocess.CompletedProcess:
         capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(REPO_ROOT))
 
 
+def _install_clean_20_target(tmp: Path, pkg_src: Path) -> Path:
+    """用原生 extension.ts init + install 搭建合法已装 2.0 目标（含知识、对接与使用记录），用于验证 adapt --check 区分力。"""
+    target = tmp / "target-20"
+    target.mkdir(parents=True, exist_ok=True)
+    _link_framework(target)
+    (target / "framework.config.json").write_text(
+        json.dumps({
+            "schema_version": "2.0", "project_name": "A02Probe", "profile": "hmos-app", "workflow": "full",
+            "materialized_adapters": ["opencode"],
+            "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
+        }, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    _git(target, "init", "-q", "-b", "main")
+    (target / ".git" / "info" / "exclude").write_text("/framework/\n", encoding="utf-8")
+    _git(target, "config", "core.autocrlf", "false")
+    _git(target, "add", "framework.config.json")
+    _git(target, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+    npx = "npx.cmd" if sys.platform == "win32" else "npx"
+    harness = target / "framework" / "harness"
+    env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+    for cmd in (
+        [npx, "ts-node", "scripts/extension.ts", "init", "--project-root", str(target), "--json"],
+        [npx, "ts-node", "scripts/extension.ts", "install", "--source", str(pkg_src), "--project-root", str(target), "--json"],
+    ):
+        p = subprocess.run(cmd, cwd=str(harness), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        if p.returncode != 0:
+            raise RuntimeError(f"原生安装失败（{' '.join(cmd[:5])}）：{(p.stdout + p.stderr).strip()[:300]}")
+    ext = target / "doc" / "extensions"
+    kdir = ext / "devops" / "knowledge"
+    (kdir / "facts").mkdir(parents=True, exist_ok=True)
+    (kdir / "facts" / "sample.md").write_text(
+        "---\nname: 样例事实\nkind: facts\nform: facets\napplies_when: 任何需求查模块归属\n---\n\n## 部件职责\n\n样例说明。\n",
+        encoding="utf-8",
+    )
+    (kdir / "manifest.yaml").write_text("entries:\n  - {path: facts/sample.md, enabled: true}\n", encoding="utf-8")
+    ad = ext / "devops" / "adapters" / "scripts"
+    ad.mkdir(parents=True, exist_ok=True)
+    (ad / "story.js").write_text("module.exports = {};\n", encoding="utf-8")
+    (ad / "token.js").write_text("module.exports = {};\n", encoding="utf-8")
+    scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+    p_app = subprocess.run(["node", str(scan), "--apply", "--target", str(target)],
+                           cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+    if p_app.returncode != 0:
+        raise RuntimeError(f"2.0 目标 --apply 失败：{(p_app.stdout + p_app.stderr).strip()[:300]}")
+    return target
+
+
 @checker
 def a02_adapt_check_blind(root: Path, ctx: Ctx) -> Outcome:
     """适配后的核对判不出已知违规（核对形同虚设）。"""
@@ -1477,50 +1534,51 @@ def a02_adapt_check_blind(root: Path, ctx: Ctx) -> Outcome:
     if not (executor_base() / ADAPT_SCRIPT).exists():
         return Outcome(True, "无 adapt 辅助脚本（能力未建）")
 
+    pkg_src = REPO_ROOT / "extensions" / "devops"
+    if not (pkg_src / "manifest.yaml").is_file():
+        return Outcome(False, f"缺 2.0 插件源目录：{pkg_src}")
+
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        if (root / "target").exists():
-            shutil.copytree(root, tmp / "case")
-            target = tmp / "case" / "target"
-            _link_framework(target)
-            tgt_base = target / "doc" / "extensions" / "base"
-            if tgt_base.is_dir():
-                for rel in ("hooks", "skills/story/contracts", "skills/story/scripts/core"):
-                    src = executor_base() / rel
-                    dst = tgt_base / rel
-                    if not src.exists():
-                        continue
-                    if not dst.exists():
-                        shutil.copytree(src, dst)
-                    else:
-                        for f in src.rglob("*"):
-                            if f.is_file():
-                                to = dst / f.relative_to(src)
-                                if not to.exists():
-                                    to.parent.mkdir(parents=True, exist_ok=True)
-                                    shutil.copy2(f, to)
-            entries = executor_base() / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
-            made = subprocess.run(["node", str(entries), "--project-root", str(target),
-                                   "--action", "materialize"], capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace", cwd=str(REPO_ROOT))
-            if made.returncode != 0:
-                return Outcome(False, "夹具目标的宿主入口物化失败：" + (made.stdout + made.stderr).strip()[:300])
-            proc = _run_adapt_check(target)
-        else:
-            src = REPO_ROOT / "test" / "fixtures" / "adapt" / "target-prior"
-            if not src.exists():
-                return Outcome(False, "缺未适配目标树夹具，真实目标无法取证")
-            shutil.copytree(src, tmp / "target")
-            _link_framework(tmp / "target")
-            shutil.copytree(executor_base(), tmp / "target" / "doc" / "extensions" / "base")
-            proc = _run_adapt_check(tmp / "target")
-        out = (proc.stdout + proc.stderr).strip()
+        try:
+            target = _install_clean_20_target(tmp, pkg_src)
+        except RuntimeError as exc:
+            return Outcome(False, f"合法已装 2.0 初态准备失败：{exc}")
+        scan = target / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+        env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
 
-    if (root / "target").exists():
-        return Outcome(proc.returncode == 0, out[:400] if proc.returncode else "核对通过")
-    if proc.returncode == 0:
-        return Outcome(False, "对未适配的目标树判了通过——核对失效")
-    return Outcome(True, "当前包对未适配目标树判得出差异：" + out.splitlines()[0][:160])
+        if (root / "target").exists():
+            # 夹具自检：good 无 after/ 必须放行；bad 的 after/ 施加单点违规（如扩展根残留旧机制文件）必须被目标规则拒绝
+            after = root / "after"
+            if after.exists():
+                for src in sorted(after.rglob("*")):
+                    if not src.is_file():
+                        continue
+                    rel_p = src.relative_to(after).as_posix()
+                    if rel_p == "doc/extensions/manifest.yaml" or rel_p.startswith(".claude/"):
+                        continue
+                    dst = target / Path(*rel_p.split("/"))
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(src.read_bytes())
+            proc = subprocess.run(["node", str(scan), "--check", "--target", str(target)],
+                                  cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+            out = (proc.stdout + proc.stderr).strip()
+            return Outcome(proc.returncode == 0, out[:400] if proc.returncode else "核对通过")
+
+        # 真实目标：同一合法已装 2.0 初态先验干净放行，再验单点漂移（删除业务知识清单）由目标规则拒绝
+        p_clean = subprocess.run(["node", str(scan), "--check", "--target", str(target)],
+                                 cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        if p_clean.returncode != 0:
+            return Outcome(False, f"合法已装 2.0 初态 --check 未放行：{(p_clean.stdout + p_clean.stderr).strip()[:300]}")
+        (target / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml").unlink()
+        p_drift = subprocess.run(["node", str(scan), "--check", "--target", str(target)],
+                                 cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        drift_out = (p_drift.stdout + p_drift.stderr).strip()
+        if p_drift.returncode == 0:
+            return Outcome(False, "删除 devops/knowledge/manifest.yaml 后 --check 仍判通过——核对失效")
+        if "devops/knowledge/manifest.yaml" not in drift_out:
+            return Outcome(False, f"--check 非零但未命中目标规则（期望指出 devops/knowledge/manifest.yaml）：{drift_out[:240]}")
+        return Outcome(True, "已装 2.0 干净目标核对通过，单点漂移被目标规则拒绝：" + drift_out.splitlines()[0][:160])
 
 
 # --------------------------------------------------------------------------- #
@@ -1567,12 +1625,39 @@ def a05_author_knowledge_unbound(root: Path, ctx: Ctx) -> Outcome:
     """
     manifest = root / "manifest.yaml"
     is_pkg = False
-    if not manifest.is_file() and (root / "base" / "package-manifest.yaml").is_file():
+    plugin_root = root
+    if not manifest.is_file() and (root / "devops" / "manifest.yaml").is_file():
+        manifest = root / "devops" / "manifest.yaml"
+        plugin_root = root / "devops"
+        is_pkg = True
+    elif not manifest.is_file() and (root / "base" / "package-manifest.yaml").is_file():
         manifest = root / "base" / "package-manifest.yaml"
         is_pkg = True
     if not manifest.is_file():
         return Outcome(False, f"没有 manifest.yaml：{manifest}")
     doc = yaml.safe_load(read_text(manifest)) or {}
+    if doc.get("kind") == "plugin" and isinstance(doc.get("bindings"), dict):
+        bindings = [b for b in doc["bindings"].values() if isinstance(b, dict)]
+        phases = list(dict.fromkeys(
+            str(b["phase"]) for b in bindings
+            if str(b.get("at") or "").startswith("harness.") and b.get("phase") and b.get("phase") != "docs"
+        ))
+        if not phases:
+            return Outcome(True, "没有登记钩子的 Feature 阶段（该形态未启用）")
+        missing_20: list[str] = []
+        for phase in phases:
+            slot = [b for b in bindings if b.get("at") == "feature.before_phase_work@1" and b.get("phase") == phase]
+            ok_know = any(
+                b.get("kind") == "knowledge" and isinstance(b.get("ref"), str)
+                and (plugin_root / Path(*str(b["ref"]).split("/"))).is_file()
+                for b in slot
+            )
+            if not ok_know:
+                refs = [f"{b.get('kind')}:{b.get('ref')}" for b in slot]
+                missing_20.append(f"{phase}（挂的绑定：{refs or '无'}）")
+        if missing_20:
+            return Outcome(False, "这些阶段动笔前没挂上可用的知识 Skill：" + "；".join(missing_20))
+        return Outcome(True, f"{len(phases)} 个阶段动笔前都挂着已声明的知识 Skill")
     provides = doc.get("provides") or {}
     declared_skills = set(provides.get("skills") or [])
     declared_knowledge = {

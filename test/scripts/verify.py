@@ -695,7 +695,7 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
     return name, ok, line
 
 
-def _affected_lanes_from_plan(plan: dict, keyword: str | None) -> list[list]:
+def _affected_lanes_from_plan(plan: dict, keyword: str | None, workers: int = FULL_WORKERS) -> list[list]:
     """根据自动影响面计划构造实际要跑的通道。"""
     template_steps = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d)))
     handback_failure = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d), FAILURE_JOBS))
@@ -703,7 +703,7 @@ def _affected_lanes_from_plan(plan: dict, keyword: str | None) -> list[list]:
     if plan.get("docs_only") or plan.get("no_changes"):
         return []
     if plan.get("escalated_to") == "handback":
-        lanes = [[lambda _: full_steps(FULL_WORKERS)], [handback_failure], [lambda _: other_offline_steps()]]
+        lanes = [[lambda _: full_steps(workers)], [handback_failure], [lambda _: other_offline_steps()]]
         if "assembly" in plan.get("extra_lanes", []):
             lanes.append([lambda _: assembly_steps()])
         if "cases" in plan.get("extra_lanes", []):
@@ -712,7 +712,7 @@ def _affected_lanes_from_plan(plan: dict, keyword: str | None) -> list[list]:
 
     lanes: list[list] = []
     if plan.get("escalated_to") == "full":
-        lanes.append([lambda _: full_steps(FULL_WORKERS)])
+        lanes.append([lambda _: full_steps(workers)])
     elif plan.get("selected_files"):
         selected = list(plan["selected_files"])
         lanes.append([lambda _d, s=selected: affected_steps(s, keyword)])
@@ -742,14 +742,14 @@ def scenario(args: argparse.Namespace) -> list[list]:
         if plan is None:
             changed_paths, renames = collect_changed_detail(getattr(args, "base", None))
             plan = plan_affected_changes(changed_paths, renames=renames)
-        return _affected_lanes_from_plan(plan, getattr(args, "keyword", None))
+        return _affected_lanes_from_plan(plan, getattr(args, "keyword", None), workers=workers)
     return {
         "affected": [[lambda _: affected_steps(args.targets, args.keyword)]],
         "full": [[lambda _: full_steps(workers)]],
         "failure-modes": [[template_steps]],
         "cases": [[lambda _: case_steps()]],
         "assembly": [[lambda _: assembly_steps()]],
-        "handback": [[lambda _: full_steps(FULL_WORKERS)], [handback_failure], [lambda _: other_offline_steps()]],
+        "handback": [[lambda _: full_steps(workers)], [handback_failure], [lambda _: other_offline_steps()]],
     }[args.scenario]
 
 
@@ -1322,10 +1322,13 @@ def main(argv: list[str] | None = None) -> int:
     affected.add_argument("--changed", action="store_true", help="从 Git 变更自动选例")
     affected.add_argument("--base", dest="base", help="与 --changed 合用：取 <ref> 到 HEAD 的变更")
     affected.add_argument("-k", dest="keyword")
+    affected.add_argument("--workers", type=int, default=None, help="覆盖升级到 full/handback 时的 pytest worker 数")
     full_p = sub.add_parser("full")
-    full_p.add_argument("--workers", type=int, default=None, help="覆盖默认 worker 数（仅单变量对照实验用）")
+    full_p.add_argument("--workers", type=int, default=None, help="覆盖默认 worker 数（如内存紧张时传 --workers 2）")
     for name in ("failure-modes", "handback", "cases", "assembly"):
-        sub.add_parser(name)
+        sp = sub.add_parser(name)
+        if name == "handback":
+            sp.add_argument("--workers", type=int, default=None, help="覆盖全量 pytest worker 数；<=2 时通道顺序执行以控内存")
     rep = sub.add_parser("report")
     rep.add_argument("run_a")
     rep.add_argument("run_b")
@@ -1444,7 +1447,9 @@ def main(argv: list[str] | None = None) -> int:
             return exit_code
 
         if lanes:
-            with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+            eff_workers = getattr(args, "workers", None) or FULL_WORKERS
+            lane_concurrency = 1 if eff_workers <= 2 else len(lanes)
+            with ThreadPoolExecutor(max_workers=lane_concurrency) as pool:
                 lane_outputs = list(pool.map(lambda lane: run_lane(lane, log_dir), lanes))
             results = [r for lane in lane_outputs for r in lane]
     finally:
