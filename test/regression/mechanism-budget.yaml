@@ -326,11 +326,11 @@ frozen_commit: "a1026080"
 
 # 整版控制：endpoint G 对 control_g；baseline_ref 是正式发布提交 P。
 release:
-  id: "2.0.7"
+  id: "2.0.8"
   baseline_ref: "1806aa596beb1057c54b367ec227bf4de1e5b804"
-  control_g: 7478
-  approved_by: 用户 2026-11-26 批准 2.0.7 整版 Plan 修订 1 与 G271/X282，见 doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/01-预算与退场.md
-  reason: 原控制线 5306；本版起点 endpoint G7207，按批准增量 G271 取保守上界 7478。既往差额 1901 和 2.0.5 遗留 G138 沿原历史归责。
+  control_g: 8533
+  approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
+  reason: 本版起点 endpoint G7451，按批准增量 G1082 取保守上界 8533。原 2.0.7 控制线 7478；此前各版投入和退场沿原包核算。
 
 packages:
   - id: 2.0.0-完整实施
@@ -519,6 +519,22 @@ packages:
         batches: {"01": {G: 0, X: 0}, "02": {G: 132, X: 131}, "03": {G: 74, X: 82}, "04": {G: 65, X: 69}, "05": {G: 0, X: 0}, "06": {G: 0, X: 0}}
         scope: "批准 Plan 修订 1 全部六批，强化交接；S01–S13 按依赖并行，冻结后才进入真实窗口，两个初段均通过才运行同会话 update。实际投入与退出按交回复评。"
         source: "doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/01-预算与退场.md"
+      - release: "2.0.8"
+        plan_revision: 2
+        date: "2026-11-28"
+        by: "用户"
+        at_ref: "9ea602d33c95eef728e0d1dde1deec450adeca78"
+        plan_set_sha256: "6ee69a881415472a535dc456951253b3365a370cb2429f9c137a695c21f5901d"
+        approved_increment_g: 1082
+        planned_retirement_x: 1340
+        opening_package_invested: {G: 10691, X: 9154}
+        opening_release_endpoint: {G: 7451, X: 5914}
+        previous_release_control_g: 7478
+        forecast_peak: 20551
+        forecast_final: 19211
+        batches: {"01": [606, 1012], "02": [108, 50], "03": [368, 278], "04": [0, 0], "05": [0, 0], "06": [0, 0]}
+        scope: "六批实施按有效依赖领取；01 批全未发生时，其余批估 G476/X328。联合签收按 11 月 29 日用户澄清，以固定 Maison 源码集成并验证原生接点为前置，退场按实际复核。真实 CLI 按独立授权窗口实施。"
+        source: "doc/plan/2.0.8/2026-11-28-Extension全场景交付与Story十章技术方案/01-计量与退场.md"
     confirmations:
       - band: ">150%"
         by: "维护设计者 Codex（受用户委托）"
@@ -1031,39 +1047,39 @@ requirement:
 categories:
   scripts_mjs:
     description: skills/**.mjs（story-build、lint、review-render、flow-check、headings、adapt-scan、entries）
-    interim_ceiling: 5932
-    target: 5847
-    approved_by: 用户 2026-11-26 批准 2.0.7 整版 Plan 修订 1 与 G271/X282，见 doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/01-预算与退场.md
-    reason: 2.0.7 按步级 G/X 分摊：预计完成 5847、先增后退上界 5932；上一控制 target 5567、interim_ceiling 6944。
+    interim_ceiling: 6368
+    target: 5478
+    approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
+    reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 5932、期末 5847。
   scripts_py:
     description: skills/**.py（story_flow、import_sources、materials）
-    interim_ceiling: 6074
-    target: 6055
-    approved_by: 用户 2026-11-26 批准 2.0.7 整版 Plan 修订 1 与 G271/X282，见 doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/01-预算与退场.md
-    reason: 2.0.7 按步级 G/X 分摊：预计完成 6055、先增后退上界 6074；上一控制 target 5387、interim_ceiling 6128。
+    interim_ceiling: 6125
+    target: 6100
+    approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
+    reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 6074、期末 6055。
   hooks_mjs:
     description: hooks/**.mjs（六阶段 post_check + shared）
-    interim_ceiling: 4734
-    target: 4678
-    approved_by: 用户 2026-11-26 批准 2.0.7 整版 Plan 修订 1 与 G271/X282，见 doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/01-预算与退场.md
-    reason: 2.0.7 按步级 G/X 分摊：预计完成 4678、先增后退上界 4734；上一控制 target 4454、interim_ceiling 5049。
+    interim_ceiling: 4922
+    target: 4817
+    approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
+    reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 4734、期末 4678。
   prompts_md:
     description: 所有 .md（SKILL、phases、rules、templates、hooks/*/author.md、AGENTS.section）
-    interim_ceiling: 2165
-    target: 2044
-    approved_by: 用户 2026-11-26 批准 2.0.7 整版 Plan 修订 1 与 G271/X282，见 doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/01-预算与退场.md
-    reason: 2.0.7 按步级 G/X 分摊：预计完成 2044、先增后退上界 2165；上一控制 target 2265、interim_ceiling 3112。
+    interim_ceiling: 2298
+    target: 2078
+    approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
+    reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 2165、期末 2044。
   data:
     description: contracts/*.json、rules/*.yaml、manifest.yaml、adaptation.yaml
-    interim_ceiling: 703
-    target: 702
-    approved_by: 用户 2026-11-26 批准 2.0.7 整版 Plan 修订 1 与 G271/X282，见 doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/01-预算与退场.md
-    reason: 2.0.7 按步级 G/X 分摊：预计完成 702、先增后退上界 703；上一控制 target 737、interim_ceiling 949。
+    interim_ceiling: 838
+    target: 738
+    approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
+    reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 703、期末 702。
 total:
-  interim_ceiling: 19608
-  target: 19326
-  approved_by: 用户 2026-11-26 批准 2.0.7 整版 Plan 修订 1 与 G271/X282，见 doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/01-预算与退场.md
-  reason: 2.0.7 从 19337 起计，+271−282=19326，先增后退峰值 19608；之前 target 18410、interim_ceiling 22182。
+  interim_ceiling: 20551
+  target: 19211
+  approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
+  reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 19608、期末 19326。
 
 semantic_proxy:
   pattern: "similarity|paraphrase|levenshtein|jaccard|min_quote_chars|回声"

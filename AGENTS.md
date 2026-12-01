@@ -82,7 +82,7 @@ demo/scripts/build-dependence.ps1                                     # 重建 d
 - 2.0.7 S10 起本仓对 vendored Framework 保持**零本地补丁**（原 `3.1.0-dsh.patch` 19 个文件与旧本地阶段 verifier 已整体退场，阶段独核改由官方跨适配器执行器
   `harness-runner.ts --execute-verifier` 与官方 `deepseek-harness` adapter 承接；详见 [维护操作§2](doc/release/维护操作.md#2-framework-本地定制)）。
   测试域仅保留单项 `tool-goal` 禁用配置 [`test/config/dsh-interactive.patch.yml`](test/config/dsh-interactive.patch.yml)，由 runner 在 DSH 启动/续跑时经 `--patch` 装载，不物化进 `demo/`，不随 `story-adaptation` 进目标仓。
-- 测试 template 装的被测 Framework 只有一份来源：[`test/config/framework-under-test.json`](test/config/framework-under-test.json) 固定官方发布提交（`local_patch: null`），装配见 TEST §1.2；
+- 测试 template 装的被测 Framework 只有一份来源：[`test/config/framework-under-test.json`](test/config/framework-under-test.json) 固定本仓集成提交及其 Framework 子树（`local_patch: null`），装配见 TEST §1.2；
   demo 与测试 template 消费同一未打补丁的正式发布件。
 - `demo/.opencode/` 与 `demo/.dsh/` 同时是 CLI 测试装置（Case 工作区从 demo 复制）：当前宿主/模型组合以 `test/config/test.yaml` 及本轮授权命令为准。
 
@@ -183,11 +183,11 @@ demo/scripts/build-dependence.ps1                                     # 重建 d
 
 ## 6. framework 接入
 
-输入是 Maison 的已验证发布件（zip），版本与构建身份看其中 `framework/RELEASE-MANIFEST.json`。
+输入是固定的 Maison 源码提交。按该提交的装配规则生成 Framework 子树，直接集成；无需等待 Maison 发布版本。以 RELEASE-MANIFEST.json 核 source_commit、文件摘要，另记本仓集成提交和子树 OID。
 `python test/scripts/check_framework_drift.py` 比较 main 与 demo 接入的版本：退出 0 相同，1 不同，2 读取失败。
 
 1. demo 先干净：`git status --porcelain -- demo` 为空。
-2. 把发布件解压到 demo 根，替换 `demo/framework/`；用 `git diff --stat -- demo/framework` 核改动面与发布件的 `MIGRATION.md` 相符。
+2. 将上述源码生成并验证的 Framework 树同步至 `demo/framework/`；用 `git diff --stat -- demo/framework` 核改动面与发布件的 `MIGRATION.md` 相符。
 3. 若本轮存在临时本地定制（见 [维护操作§2](doc/release/维护操作.md#2-framework-本地定制)），核对差异与退出条件；2.0.7 S10 起保持零本地框架补丁，不修改 vendored 源码。
 4. 在 demo 根按 [framework-init](demo/framework/skills/project/framework-init/SKILL.md) 做 UPDATE（S1–S4），物化清单按本轮实际选择（含 `deepseek-harness`、`opencode` 等）。
 5. 宿主入口由 Framework 按已装 Extension 的 manifest 原生物化：UPDATE 后跑
@@ -203,7 +203,7 @@ demo/scripts/build-dependence.ps1                                     # 重建 d
 
 **外网开发与发布顺序。** 本仓 `extensions/` 是独立于业务的完整交付源，demo 在 `demo/doc/extensions/` 持有自己的正式知识及测试对接。每轮真实 CLI 起跑前执行者将候选更新到当前仓内 demo，运行 framework-init → /story adapt，提交并固定身份。测试发现问题、修改交付内容后，在复测前再次更新 demo。用户批准发布时，直接发布最后通过 CLI 的同一份外网交付件；发布阶段核身份，不再同步 demo。
 
-- **Framework**：demo 与测试 pin 取本项目 main 上正在适配的同一正式分发，按 §6 核发布树、本地定制和物化结果。
+- **Framework**：demo 与测试 pin 取本项目正在适配的同一源码集成树，按 §6 核发布树、本地定制和物化结果。
 - **旧版首升**：先核真实目标的旧根 manifest、已有桥、知识、对接和 usage，写前保护用户资产并原位合并启动登记。新布局保留业务根 manifest、knowledge、adapters；执行项目级 init，由实际生成的 Story 桥进入 adapt，核从目标工程取证生成或按差异适配的正式知识、测试对接和游标。
 - **测试**：正式 Case 在一次性工作区运行。维护者按 [TEST §1.2](test/TEST.md) 保存已核 demo、模板、Case 所消费的组合与预期隔离差异。测试运行本身不更新 demo 安装；需求产物按 TEST 回流。
 - **版本号**：新布局的包版本由 `extensions/base/package-manifest.yaml` 声明，经就地升级同步根清单；实际完成适配时再写 `adapted_for`。

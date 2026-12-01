@@ -111,7 +111,7 @@ CLI 测试一律以非沙箱启动（用户长期授权，每轮不必重新征�
 
 每轮正式 CLI 前由执行者按当版方案同步仓内 demo；若 CLI 后修订交付物，复测前同步新候选，发布复用最后通过的同一候选。模板按固定顺序装配：核 demo（结构、没有 `doc/features`、git 干净、记下提交）→ 复制 demo（排除 `doc/features`、Framework 活动状态、
 `oh_modules`、`build`、`.hvigor`、`__pycache__` 等运行态，业务模块自己的单测目录照常带上）→ 换上被测 Framework：按
-[`test/config/framework-under-test.json`](config/framework-under-test.json) 从维护仓 Git 的固定官方发布提交取 framework 子树原始字节（当前保持零本地补丁 `local_patch: null`，核树 OID 与发布清单，
+[`test/config/framework-under-test.json`](config/framework-under-test.json) 从维护仓 Git 的固定集成提交按 framework_path 取同一源码候选的子树原始字节（当前保持零本地补丁 `local_patch: null`，核树 OID 与发布清单，
 只留 harness 依赖、锁文件、运行报告与状态等运行态，依赖声明变了就停），在干净进程环境里跑原生 UPDATE 物化已配置的官方 `materialized_adapters`（含官方 `deepseek-harness`） → 把根 `extensions/` 的当前开发源
 （含未提交改动）装进模板的 `doc/extensions/`、按原生物化写宿主入口 → 核模板与开发源逐字节同源 → 再核 demo 提交与干净状态未变。任一步
 不成立，模板作废、不建 Case、不起跑，修好后重新装配。各 Case 工作区从模板复制，
@@ -292,7 +292,7 @@ Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `l
 
 蓝图取需求流程契约里的设计关联；直接走 Framework 的 Case 在 `case.yaml` 显式写 `blueprint_id`。有一个施工单位没到，整单就没到。
 `end_at` 决定驱动器的推进目标、跑哪几个 gate（需求交付门，加每个施工单位每个负责阶段的 `harness_<阶段>@<施工单位>`）。
-终点到了装置自己停；没到而宿主判断本轮已到位时用 `conclude`（§4.2），逐 Case 生效。
+终点到了装置自己停；未到终点而确有用户提前停止授权或外部确阻时，必须显式带 `--early-end-ref` 原件有据早停 `conclude`（§4.2），逐 Case 生效。
 
 交互 Case（`interactive: true`）目标闭环后不立即终止，停在第一检查点（`awaiting_kind: initial_checkpoint`），模型最后那一问在 `pending_question`：
 它是本段的交付选择（系统单交付门的交付选择，如送审）时，按该 Case 公开任务与 `interaction-script.yaml` 的立场 `reply`，模型做完被授权的动作
