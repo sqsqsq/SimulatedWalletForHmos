@@ -120,11 +120,18 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             self.assertFalse((dest / ".adapt").exists(), "S41 新包不得包含 .adapt/")
             self.assertFalse(any(f.startswith(("knowledge/", "base/knowledge/", "devops/knowledge/", "adapters/", "base/adapters/"))
                                  or f in ("knowledge-review.md", "base/knowledge-review.md", ".gitignore") or "/.adapt/" in f"/{f}" for f in files))
-            mapped, ver, skills, _ = publish_to_demo.compose_extension_files(DEV_EXT)
-            self.assertEqual("2.0.8", ver)
-            self.assertEqual(["story"], skills)
-            self.assertIn("devops/manifest.yaml", mapped)
-            self.assertNotIn("manifest.yaml", mapped)
+            # S42：缺失插件清单、旧 1.1 源、混合 --overlay 均在写入前拒收且零字节写入
+            bad_src = Path(td) / "bad-src"
+            (bad_src / "base").mkdir(parents=True)
+            (bad_src / "base" / "package-manifest.yaml").write_text("schema_version: '1.1'\nversion: '2.0.7'\n", encoding="utf-8")
+            bad_tgt = Path(td) / "bad-tgt"
+            bad_tgt.mkdir()
+            r_bad = publish_to_demo.install_extension(bad_src, bad_tgt)
+            self.assertEqual("preflight_failed", r_bad.status)
+            self.assertEqual([], list(bad_tgt.iterdir()), "无效来源拒绝后不得写目标")
+            r_ov = publish_to_demo.install_extension(DEV_EXT, bad_tgt, overlay=bad_src)
+            self.assertEqual("preflight_failed", r_ov.status)
+            self.assertEqual([], list(bad_tgt.iterdir()), "混用 overlay 拒绝后不得写目标")
 
     def test_native_install_bridges_survive_removal_of_staged_source(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s02-install-") as td:

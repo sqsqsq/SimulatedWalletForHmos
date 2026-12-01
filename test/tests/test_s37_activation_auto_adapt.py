@@ -842,15 +842,16 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertNotIn("doc/extensions/base/", skill_txt)
             self.assertNotIn("doc/extensions/adapters/", skill_txt)
 
-            # 2) 从正文原样提取计时、init、status 三条命令并实际执行（本地需求 LOCAL-R2）
-            m_begin = re.search(r"(python\s+doc/extensions/devops/base/skills/story/scripts/core/usage\.py\s+--project-root\s+\.\s+--feature\s+<AR>\s+--begin\s+--step\s+story)", skill_txt)
-            m_init = re.search(r"(python\s+doc/extensions/devops/base/skills/story/scripts/core/story_flow\.py\s+init\s+--feature\s+<AR>)", skill_txt)
-            m_status = re.search(r"(python\s+doc/extensions/devops/base/skills/story/scripts/core/story_flow\.py\s+status\s+--feature\s+<编号>)", skill_txt)
+            # 2) 从正文原样提取计时、init、status 三条命令，按 paths.extension_dir 代入 <ext> 并实际执行（本地需求 LOCAL-R2）
+            m_begin = re.search(r"(python\s+<ext>/devops/base/skills/story/scripts/core/usage\.py\s+--project-root\s+\.\s+--feature\s+<AR>\s+--begin\s+--step\s+story)", skill_txt)
+            m_init = re.search(r"(python\s+<ext>/devops/base/skills/story/scripts/core/story_flow\.py\s+init\s+--feature\s+<AR>)", skill_txt)
+            m_status = re.search(r"(python\s+<ext>/devops/base/skills/story/scripts/core/story_flow\.py\s+status\s+--feature\s+<编号>)", skill_txt)
             self.assertTrue(m_begin and m_init and m_status, "正文缺少计时/init/status 原命令")
 
-            cmd_begin = m_begin.group(1).replace("<AR>", "LOCAL-R2").split()
-            cmd_init = m_init.group(1).replace("<AR>", "LOCAL-R2").split()
-            cmd_status = m_status.group(1).replace("<编号>", "LOCAL-R2").split()
+            ext_dir = json.loads((repo / "framework.config.json").read_text(encoding="utf-8")).get("paths", {}).get("extension_dir") or "doc/extensions"
+            cmd_begin = m_begin.group(1).replace("<ext>", ext_dir).replace("<AR>", "LOCAL-R2").split()
+            cmd_init = m_init.group(1).replace("<ext>", ext_dir).replace("<AR>", "LOCAL-R2").split()
+            cmd_status = m_status.group(1).replace("<ext>", ext_dir).replace("<编号>", "LOCAL-R2").split()
             for idx, cmd in enumerate((cmd_begin, cmd_init, cmd_status)):
                 cmd[0] = sys.executable
                 r = _run(cmd, repo)
@@ -867,7 +868,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertTrue((repo / "doc" / "usage.json").is_file())
             self.assertFalse((repo / "doc" / "extensions" / "devops" / ".adapt").exists(), "普通 /story 起步不得创建 .adapt/")
 
-            # 3) 核对正文与子路由（update / archive / stats / knowledge / phases / rules）引用的全部 doc/extensions/devops/base/ 路径均落到真实文件
+            # 3) 核对正文与子路由（update / archive / stats / knowledge / phases / rules）引用的全部 <ext>/devops/base/ 路径均落到真实文件
             base_root = repo / "doc" / "extensions" / "devops" / "base"
             for doc_p in list(base_root.rglob("*.md")) + list(base_root.rglob("*.yaml")):
                 if doc_p.name == "upgrade-changes.md":
@@ -875,10 +876,11 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
                 txt = doc_p.read_text(encoding="utf-8")
                 self.assertNotIn("doc/extensions/base/", txt, f"残留旧 1.x 路径: {doc_p}")
                 self.assertNotIn("doc/extensions/adapters/", txt, f"残留旧 1.x adapters 路径: {doc_p}")
-                for ref in re.findall(r"doc/extensions/devops/base/[A-Za-z0-9_./-]+", txt):
-                    if "<" in ref:
+                for ref in re.findall(r"(?:<ext>|doc/extensions)/devops/base/[A-Za-z0-9_./-]+", txt):
+                    resolved = ref.replace("<ext>", ext_dir)
+                    if "<" in resolved:
                         continue
-                    self.assertTrue((repo / Path(*ref.split("/"))).exists(), f"{doc_p.name} 引用不存在: {ref}")
+                    self.assertTrue((repo / Path(*resolved.split("/"))).exists(), f"{doc_p.name} 引用不存在: {ref}")
 
             # 4) 核 update --action status 与 story-stats/SKILL.md 实跑命令
             r_upd = _run([sys.executable, "doc/extensions/devops/base/skills/story/scripts/core/story_flow.py", "update", "--feature", "LOCAL-R2", "--action", "status"], repo)

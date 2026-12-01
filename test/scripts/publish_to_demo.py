@@ -105,7 +105,7 @@ def enumerate_source(source: Path) -> list[str]:
 
 
 def plugin_manifest_path(source: Path) -> Path | None:
-    """定位 2.0 插件声明 `devops/manifest.yaml` / `manifest.yaml`（kind: plugin）；历史 1.1 源回退 `package-manifest.yaml`。"""
+    """定位 2.0 正式插件声明 `devops/manifest.yaml` 或 `manifest.yaml`（须声明 `kind: plugin`）。"""
     source = Path(source)
     for cand in (source / "devops" / "manifest.yaml", source / "manifest.yaml"):
         if cand.is_file():
@@ -115,31 +115,17 @@ def plugin_manifest_path(source: Path) -> Path | None:
                 doc = {}
             if isinstance(doc, dict) and doc.get("kind") == "plugin":
                 return cand
-    for cand in (source / "devops" / "base" / "package-manifest.yaml", source / "base" / "package-manifest.yaml", source / "package-manifest.yaml"):
-        if cand.is_file():
-            return cand
     return None
 
 
 def package_base_dir(source: Path) -> Path | None:
-    """识别 2.0.8 `devops/manifest.yaml + devops/base/`、`manifest.yaml(plugin) + base/` 与历史 1.1 `base/package-manifest.yaml`，返回包内 `base/` 目录。"""
+    """识别 2.0 插件源（`devops/manifest.yaml + devops/base/` 或 `manifest.yaml(plugin) + base/`），返回包内 `base/` 目录。"""
     source = Path(source)
-    if (source / "devops" / "manifest.yaml").is_file() and (source / "devops" / "base").is_dir():
-        return source / "devops" / "base"
-    if (source / "manifest.yaml").is_file() and (source / "base").is_dir():
-        try:
-            doc = yaml.safe_load((source / "manifest.yaml").read_text(encoding="utf-8")) or {}
-        except yaml.YAMLError:
-            doc = {}
-        if isinstance(doc, dict) and doc.get("kind") == "plugin":
-            return source / "base"
-    if (source / "devops" / "base" / "package-manifest.yaml").is_file():
-        return source / "devops" / "base"
-    if (source / "base" / "package-manifest.yaml").is_file():
-        return source / "base"
-    if (source / "package-manifest.yaml").is_file():
-        return source
-    return None
+    manifest = plugin_manifest_path(source)
+    if manifest is None:
+        return None
+    base = manifest.parent / "base"
+    return base if base.is_dir() else None
 
 
 def verify_external_base(base: Path) -> None:
@@ -151,6 +137,8 @@ def verify_external_base(base: Path) -> None:
         problems.append(f"外网 base 包不应含已退出的 .gitignore：{base / '.gitignore'}")
     if (base / "knowledge").exists():
         problems.append(f"外网 base 包顶层不应含业务/demo knowledge/：{base / 'knowledge'}")
+    if (base / "package-manifest.yaml").exists():
+        problems.append(f"2.0 插件包不应含已退出的 1.x package-manifest.yaml：{base / 'package-manifest.yaml'}")
     for rel in enumerate_source(base):
         if "adapters/" in rel or rel == "knowledge-review.md" or "/.adapt/" in f"/{rel}":
             problems.append(f"外网 base 包不应含业务/环境或临时文件：{rel}")
@@ -159,15 +147,17 @@ def verify_external_base(base: Path) -> None:
 
 
 def pack_external_base(source: Path, dest_root: Path) -> list[str]:
-    """显式按外网无样例发行范围导出：2.0 插件导出顶层 `manifest.yaml` + `base/`；历史 1.1 源导出 `base/`。"""
-    base = package_base_dir(source)
+    """显式按外网无样例发行范围导出 2.0 插件：顶层 `manifest.yaml` + `base/`。"""
+    source = Path(source)
     manifest = plugin_manifest_path(source)
-    if base is None or manifest is None:
-        raise InputError([f"源缺少插件 manifest.yaml 或历史 base/package-manifest.yaml：{source}"])
+    base = package_base_dir(source)
+    if manifest is None or base is None:
+        raise InputError([f"源缺少 2.0 正式插件清单（kind: plugin）或 base/ 目录（旧 1.x 源已退出）：{source}"])
+    if (source / "base" / "package-manifest.yaml").is_file() or (source / "package-manifest.yaml").is_file():
+        raise InputError([f"检测到混合或旧 1.x package-manifest.yaml 来源，拒绝打包：{source}"])
     verify_external_base(base)
     dest_root = Path(dest_root)
     dest_root.mkdir(parents=True, exist_ok=True)
-    is_v2_plugin = manifest.name == "manifest.yaml"
     dest_base = dest_root / "base"
     if dest_base.exists():
         shutil.rmtree(dest_base)
@@ -176,237 +166,8 @@ def pack_external_base(source: Path, dest_root: Path) -> list[str]:
         dst = dest_base / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(base / rel, dst)
-    if is_v2_plugin:
-        shutil.copy2(manifest, dest_root / "manifest.yaml")
-        return ["manifest.yaml", *(f"base/{r}" for r in files)]
-    return files
-
-
-def import_external_base(source: Path, target: Path, *, prepare_init: bool = True) -> dict:
-    """发行导入入口：先在隔离暂存区核新包与目标写面/旧清单/桥归属（零写入），全过后再解包 base/ 并预置根清单。"""
-    target = Path(target).resolve()
-    cfg_path = target / "framework.config.json"
-    if not cfg_path.is_file():
-        return {"files": [], "prepared": False, "returncode": 2, "stdout": "",
-                "stderr": f"[import] 找不到 {cfg_path}：空仓首次接入请先执行 framework-init CREATE 或按最小根清单登记 docs.post_check"}
-    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    ext_dir = (cfg.get("paths") or {}).get("extension_dir") or EXTENSION_DIR
-    ext_root = target / ext_dir
-    with tempfile.TemporaryDirectory(prefix="story-import-stage-") as td:
-        stage_root = Path(td)
-        try:
-            files = pack_external_base(source, stage_root)
-        except InputError as exc:
-            return {"files": [], "prepared": False, "returncode": 2, "stdout": "", "stderr": f"[import] {exc}"}
-        staged_base = stage_root / "base"
-        # 1) 写前核统一交由暂存区新版 adapt-scan.mjs 执行：
-        #    prepare_init=True 走完整 --prepare-init --dry-run；
-        #    prepare_init=False 且目标已有 base/ 时走 --check-base，同样不能绕过 Git 写面与旧 base/examples 文件保护。
-        existing_base = ext_root / "base"
-        staged_scan = staged_base / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-        if prepare_init:
-            shutil.copy2(cfg_path, stage_root / "framework.config.json")
-            fw_src = target / "framework"
-            fw_dst = stage_root / "framework"
-            if fw_src.is_dir() and not fw_dst.exists():
-                import os
-                if os.name == "nt":
-                    subprocess.run(["cmd", "/c", "mklink", "/J", str(fw_dst), str(fw_src)], check=True, capture_output=True)
-                else:
-                    fw_dst.symlink_to(fw_src, target_is_directory=True)
-            pre = subprocess.run(
-                ["node", str(staged_scan), "--prepare-init", "--target", str(target),
-                 "--source-base", str(staged_base), "--dry-run"],
-                cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            )
-            if pre.returncode != 0:
-                return {"files": [], "prepared": False, "returncode": pre.returncode,
-                        "stdout": pre.stdout, "stderr": pre.stderr}
-        elif existing_base.exists() or existing_base.is_symlink():
-            pre = subprocess.run(
-                ["node", str(staged_scan), "--check-base", "--target", str(target),
-                 "--source-base", str(staged_base)],
-                cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            )
-            if pre.returncode != 0:
-                return {"files": [], "prepared": False, "returncode": pre.returncode,
-                        "stdout": pre.stdout, "stderr": pre.stderr}
-        # 3) 写前核全部通过后再写入目标 base/ 与原位根清单
-        pack_external_base(stage_root, ext_root)
-    if not prepare_init:
-        return {"files": files, "prepared": False, "returncode": 0, "stdout": "", "stderr": ""}
-    scan = ext_root / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-    proc = subprocess.run(["node", str(scan), "--prepare-init"], cwd=str(target),
-                          capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return {"files": files, "prepared": proc.returncode == 0, "returncode": proc.returncode,
-            "stdout": proc.stdout, "stderr": proc.stderr}
-
-
-def _yaml_str(value: str) -> str:
-    import re
-    s = str(value)
-    return s if re.fullmatch(r"[A-Za-z0-9_./-]+", s) and s not in {"true", "false", "null"} else json.dumps(s, ensure_ascii=False)
-
-
-def compose_root_manifest(pkg_manifest_text: str, *, name: str, description: str, knowledge_items: list) -> str:
-    """与 `adapt-scan.mjs::composeManifest` 同构：把 `base/package-manifest.yaml` 合成为运行时唯一根 `manifest.yaml`。"""
-    pkg = yaml.safe_load(pkg_manifest_text) or {}
-    provides = pkg.get("provides") or {}
-    entry = provides.get("knowledge_entry") or {}
-    biz = []
-    for item in knowledge_items:
-        p = item.strip() if isinstance(item, str) else str((item or {}).get("path", "")).strip()
-        if p and p != KNOWLEDGE_SKILL_ENTRY:
-            biz.append(item)
-    out = [
-        f'schema_version: {json.dumps(str(pkg.get("schema_version", "1.1")), ensure_ascii=False)}',
-        f"name: {name}",
-        f'version: {json.dumps(str(pkg.get("version", "")), ensure_ascii=False)}',
-        f"description: {description}",
-        "provides:",
-    ]
-    if provides.get("skill_assets"):
-        out.append("  skill_assets:")
-        for sid, assets in provides["skill_assets"].items():
-            out.append(f"    {sid}:")
-            for k, v in (assets or {}).items():
-                out.append(f"      {k}: {v}")
-    out.append("  knowledge:")
-    if entry.get("path"):
-        out.append(f"    - path: {entry['path']}")
-        out.append(f"      summary: {entry['summary']}")
-        out.append(f"      audience: [{', '.join(entry.get('audience') or [])}]")
-    for item in biz:
-        if isinstance(item, str):
-            out.append(f"    - {item.strip()}")
-        elif isinstance(item, dict):
-            out.append(f"    - path: {str(item['path']).strip()}")
-            if "summary" in item:
-                out.append(f"      summary: {_yaml_str(item['summary'])}")
-            aud = item.get("audience")
-            if isinstance(aud, list):
-                out.append(f"      audience: [{', '.join(aud)}]")
-            elif aud:
-                out.append(f"      audience: {aud}")
-    if provides.get("hooks"):
-        out.append("  hooks:")
-        for phase, events in provides["hooks"].items():
-            out.append(f"    {phase}:")
-            for ev, paths in (events or {}).items():
-                out.append(f"      {ev}:")
-                for p in paths or []:
-                    out.append(f"        - {p}")
-    if provides.get("phase_rules_overlays"):
-        out.append("  phase_rules_overlays:")
-        for phase, p in provides["phase_rules_overlays"].items():
-            out.append(f"    {phase}: {p}")
-    if pkg.get("phase_bindings"):
-        out.append("phase_bindings:")
-        for phase, slots in pkg["phase_bindings"].items():
-            out.append(f"  {phase}:")
-            for slot, items in (slots or {}).items():
-                out.append(f"    {slot}:")
-                for b in items or []:
-                    out.append(f"      - {{kind: {b['kind']}, ref: {b['ref']}}}")
-    return "\n".join(out) + "\n"
-
-
-def _entries(script: Path, target: Path, *args: str) -> tuple[int, dict]:
-    proc = subprocess.run(["node", str(script), "--project-root", str(target), *args],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace")
-    try:
-        return proc.returncode, json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return proc.returncode, {"error": proc.stderr.strip() or f"entries.mjs 退出 {proc.returncode}、无输出"}
-
-
-def compose_extension_files(
-    source: Path,
-    *,
-    overlay: Path | None = None,
-    identity: tuple[str, str] = ("wallet-sdk-demo", "实例扩展包（story 需求流程 + 三类知识 + 生命周期钩子）"),
-) -> tuple[dict[str, bytes], str | None, list[str], Path]:
-    """把 `extensions/devops/`（2.0 插件源）或历史 1.1 `base/` 组装成目标文件映射。"""
-    source = Path(source).resolve()
-    base = package_base_dir(source)
-    manifest_file = plugin_manifest_path(source)
-    if base is None or manifest_file is None:
-        # 兼容旧扁平夹具源
-        files = enumerate_source(source)
-        manifest = yaml.safe_load((source / "manifest.yaml").read_text(encoding="utf-8")) or {}
-        version = str(manifest.get("version")) if manifest.get("version") is not None else None
-        skills = [s for s in (manifest.get("provides") or {}).get("skills") or [] if isinstance(s, str)]
-        return {rel: (source / rel).read_bytes() for rel in files}, version, skills, source / LEGACY_ENTRIES_SCRIPT
-
-    pkg_text = manifest_file.read_text(encoding="utf-8")
-    pkg = yaml.safe_load(pkg_text) or {}
-    version = str(pkg.get("version")) if pkg.get("version") is not None else None
-    declared_skills = (pkg.get("provides") or {}).get("skills")
-    mapped: dict[str, bytes] = {}
-    if manifest_file.name == "manifest.yaml":
-        # 2.0 插件提供方：映射为 devops/manifest.yaml + devops/base/...（无 1.1 根清单合成）
-        if not isinstance(declared_skills, dict):
-            raise InputError([f"{manifest_file} 的 provides.skills 必须是 Skill ID 到包内 SKILL.md 的映射"])
-        mapped["devops/manifest.yaml"] = manifest_file.read_bytes()
-        for rel in enumerate_source(base):
-            mapped[f"devops/base/{rel}"] = (base / rel).read_bytes()
-        return mapped, version, list(declared_skills), base / "skills/story-adaptation/scripts/entries.mjs"
-
-    skills = [s for s in declared_skills or [] if isinstance(s, str)]
-    for rel in enumerate_source(base):
-        mapped[f"base/{rel}"] = (base / rel).read_bytes()
-
-    ov = Path(overlay).resolve() if overlay is not None else (DEMO_OVERLAY if DEMO_OVERLAY.is_dir() else None)
-    # 源内自带非 base 文件（如测试改写的根 manifest/knowledge）优先，其余从 demo overlay 补齐
-    if source != base:
-        base_prefix = f"{base.relative_to(source).as_posix()}/"
-        for rel in enumerate_source(source):
-            if not rel.startswith(base_prefix):
-                mapped[rel] = (source / rel).read_bytes()
-    if ov and ov.is_dir():
-        for rel in enumerate_source(ov):
-            if rel not in mapped:
-                mapped[rel] = (ov / rel).read_bytes()
-
-    if "manifest.yaml" not in mapped:
-        knowledge_items = sorted(p for p in mapped if p.startswith("knowledge/") and p.endswith(".md"))
-        mapped["manifest.yaml"] = compose_root_manifest(
-            pkg_text, name=identity[0], description=identity[1], knowledge_items=knowledge_items
-        ).encode("utf-8")
-    return mapped, version, skills, base / "skills/story-adaptation/scripts/entries.mjs"
-
-
-def _plan(source: Path, target: Path, *, overlay: Path | None = None) -> tuple[list[tuple[str, bytes]], str | None, list[str], str]:
-    problems: list[str] = []
-    if not source.is_dir() or not target.is_dir():
-        raise InputError([f"扩展源或目标不是目录：{source} / {target}"])
-    mapped: dict[str, bytes] = {}
-    version, skills, entries_script = None, [], source / BASE_ENTRIES_SCRIPT
-    try:
-        mapped, version, skills, entries_script = compose_extension_files(source, overlay=overlay)
-    except (InputError, OSError, yaml.YAMLError) as exc:
-        problems += exc.problems if isinstance(exc, InputError) else [f"扩展源读不出：{exc}"]
-    writes = [(f"{EXTENSION_DIR}/{rel}", data) for rel, data in sorted(mapped.items())]
-    installed_entries_rel = BASE_ENTRIES_SCRIPT if f"base/skills/story-adaptation/scripts/entries.mjs" in mapped else LEGACY_ENTRIES_SCRIPT
-    if not problems:
-        with tempfile.TemporaryDirectory(prefix="story-stage-") as tmp:
-            stage = Path(tmp)
-            for rel, data in mapped.items():
-                dst = stage / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes(data)
-            code, plan = _entries(entries_script, target, "--action", "plan", "--skills", ",".join(skills),
-                                  "--candidate", str(stage))
-        if "error" in plan:
-            problems.append(f"宿主入口核不了：{plan['error']}")
-        problems += plan.get("problems", [])
-        problems += [f"宿主入口冲突：{c}" for c in plan.get("conflicts", [])]
-        retire = plan.get("retire", [])
-    else:
-        retire = []
-    if problems:
-        raise InputError(problems)
-    return writes, version, retire, installed_entries_rel
+    shutil.copy2(manifest, dest_root / "manifest.yaml")
+    return ["manifest.yaml", *(f"base/{r}" for r in files)]
 
 
 def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool) -> InstallResult:
@@ -481,69 +242,35 @@ def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool
     return InstallResult(status, version, str(target), planned, completed, problems=problems, install_receipt=data)
 
 
-def _evaluate_live_adapt_state(live_status: dict, plugin_version: str) -> dict:
-    """从已装 adapt-scan.mjs --status 真实输出判定当前业务适配完成态或具体待办项。"""
+def _evaluate_live_adapt_state(live_status: dict) -> dict:
+    """直接消费产品 `adapt-scan.mjs --status` 给出的 `adaptation_complete`、缺项与下一步，不在维护前台重算。"""
     tgt = live_status.get("target") or {}
     know = live_status.get("knowledge") or {}
     review = know.get("review") or {}
     adapters = tgt.get("adapters") or {}
-    items = live_status.get("items") or {}
     pending_k = list(live_status.get("pending_knowledge_registration") or [])
-    conflicts_k = list(live_status.get("knowledge_migration_conflicts") or [])
+    pending_reasons = list(live_status.get("pending_reasons") or [])
+    next_actions = list(live_status.get("next_actions") or [])
+    complete = live_status.get("adaptation_complete") is True and not pending_reasons
     know_status = str(know.get("status") or "unknown")
-    know_digest = know.get("digest")
-    review_status = str(review.get("status") or "missing")
-    review_source = str(review.get("source") or "none")
-    adapters_status = str(adapters.get("status") or "missing")
-    adapted_for = tgt.get("adapted_for")
-    persisted_digest = tgt.get("reviewed_knowledge_digest")
-    pending_reasons: list[str] = []
-    next_actions: list[str] = []
-    if know_status != "PASS":
-        pending_reasons.append(f"knowledge_check:{know_status}")
-        next_actions.append("补齐或修正 devops/knowledge/ 私有知识清单与知识正文并重跑 --check")
-    if conflicts_k:
-        pending_reasons.append(f"knowledge_migration_conflicts:{len(conflicts_k)}")
-        next_actions.append("先解决外层旧知识与 devops/knowledge 的冲突项")
-    if pending_k:
-        pending_reasons.append(f"pending_knowledge_registration:{len(pending_k)}")
-        next_actions.append("登记或显式停用待迁旧知识，再重新独立审查")
-    if review_status != "valid":
-        pending_reasons.append(f"knowledge_review:{review_status}")
-        next_actions.append("按 story-adaptation/reference/knowledge-review.md 完成独立知识审查并落盘 devops/.adapt/knowledge-review.md")
-    if adapters_status not in ("ok", "present", "ready"):
-        pending_reasons.append(f"adapters:{adapters_status}")
-        next_actions.append("补齐 devops/adapters/scripts/{story.js,token.js} 环境对接脚本")
-    if adapted_for != plugin_version:
-        pending_reasons.append(f"adapted_for:{adapted_for}!={plugin_version}")
-        next_actions.append("完成知识审查与对接核验后执行 adapt-scan.mjs --mark-adapted 写入当前版本游标与持久摘要")
-    elif know_digest and persisted_digest != know_digest:
-        pending_reasons.append(f"reviewed_knowledge_digest:{persisted_digest}!={know_digest}")
-        next_actions.append("完成当前知识独立审查后执行 adapt-scan.mjs --mark-adapted 更新 reviewed_knowledge_digest")
-    if any(items.values()):
-        pending_reasons.append("pending_upgrade_topics")
-        next_actions.append("核对晚于当前游标的升级演进主题")
-    if not pending_reasons:
-        readiness = "already_adapted"
-        label = "已就绪（当前版本已适配且无待办）"
+    if complete:
+        readiness, label = "already_adapted", "已就绪（当前版本已适配且无待办）"
     elif know_status != "PASS" or pending_k:
-        readiness = "needs_initial_or_migration"
-        label = "需建档/迁移知识并完成独立审查"
+        readiness, label = "needs_initial_or_migration", "需建档/迁移知识并完成独立审查"
     else:
-        readiness = "needs_review_or_adapters"
-        label = "待独立知识审查/对接核验或记录游标"
+        readiness, label = "needs_review_or_adapters", "待独立知识审查/对接核验或记录游标"
     return {
-        "complete": not pending_reasons,
+        "complete": complete,
         "readiness": readiness,
         "readiness_label": label,
         "knowledge_status": know_status,
-        "knowledge_digest": know_digest,
+        "knowledge_digest": know.get("digest"),
         "knowledge_files_count": len(know.get("files") or []),
-        "review_status": review_status,
-        "review_source": review_source,
-        "reviewed_knowledge_digest": persisted_digest,
-        "adapters_status": adapters_status,
-        "adapted_for": adapted_for,
+        "review_status": str(review.get("status") or "missing"),
+        "review_source": str(review.get("source") or "none"),
+        "reviewed_knowledge_digest": tgt.get("reviewed_knowledge_digest"),
+        "adapters_status": str(adapters.get("status") or "missing"),
+        "adapted_for": tgt.get("adapted_for"),
         "pending_knowledge_registration": pending_k,
         "pending_reasons": pending_reasons,
         "next_actions": next_actions,
@@ -1019,7 +746,7 @@ def run_post_install_adapt_prompt(
                 or st_proc.stdout.strip()
             ),
         }
-    live_before_eval = _evaluate_live_adapt_state(live_before, inst_version)
+    live_before_eval = _evaluate_live_adapt_state(live_before)
 
     apply_proc = subprocess.run(
         ["node", str(scan_js), "--apply", "--target", str(target)],
@@ -1054,7 +781,7 @@ def run_post_install_adapt_prompt(
             "live_status_after": live_after,
             "bridge_drifted": bridge_drifted,
         }
-    live_after_eval = _evaluate_live_adapt_state(live_after, inst_version)
+    live_after_eval = _evaluate_live_adapt_state(live_after)
     final_status = "adapted_complete" if (apply_proc.returncode == 0 and live_after_eval["complete"]) else "adapt_pending_followup"
     return {
         "status": final_status,
@@ -1082,48 +809,22 @@ def run_post_install_adapt_prompt(
 
 
 def install_extension(source: Path, target: Path, *, overlay: Path | None = None, dry_run: bool = False) -> InstallResult:
-    """安装插件发行包，或用原安装流程装配历史夹具。"""
+    """只通过 Framework 原生 `extension.ts install` 安装 2.0 正式插件发行包（旧 1.x 合成/覆盖安装已退出）。"""
     source, target = Path(source).resolve(), Path(target).resolve()
     try:
+        if not source.is_dir() or not target.is_dir():
+            raise InputError([f"扩展源或目标不是目录：{source} / {target}"])
+        if overlay is not None:
+            raise InputError(["2.0 插件通过 Framework 原生安装，业务知识与 adapters 由目标工程维护，不能从 overlay 导入"])
         manifest = plugin_manifest_path(source)
-        if manifest is not None and manifest.name == "manifest.yaml":
-            if overlay is not None:
-                raise InputError(["2.0 插件通过 Framework 原生安装，业务知识与 adapters 由目标工程维护，不能从 overlay 导入"])
-            return _install_plugin(source, target, manifest, dry_run=dry_run)
-        writes, version, retire, entries_rel = _plan(source, target, overlay=overlay)
+        base = package_base_dir(source)
+        if manifest is None or base is None:
+            raise InputError([f"源缺少 2.0 正式插件清单（kind: plugin）或 base/ 目录（旧 1.x 覆盖安装已退出）：{source}"])
+        return _install_plugin(source, target, manifest, dry_run=dry_run)
     except InputError as exc:
         return InstallResult("preflight_failed", None, str(target), problems=exc.problems)
     except (OSError, yaml.YAMLError) as exc:
         return InstallResult("preflight_failed", None, str(target), problems=[str(exc)])
-    planned = [f"replace {EXTENSION_DIR}/", *(rel for rel, _ in writes),
-               *(f"retire {rel}" for rel in retire), "materialize host entries"]
-    if dry_run:
-        return InstallResult("planned", version, str(target), planned=planned)
-    completed: list[str] = []
-    try:
-        if (target / EXTENSION_DIR).exists():
-            shutil.rmtree(target / EXTENSION_DIR)
-    except OSError as exc:
-        return InstallResult("write_failed", version, str(target), planned, completed,
-                             [f"{EXTENSION_DIR}/"], [f"删除旧的 {EXTENSION_DIR} 失败：{exc}"])
-    completed.append(f"{EXTENSION_DIR}/")
-    for rel, data in writes:
-        dst = target / rel
-        try:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(data)
-        except OSError as exc:
-            return InstallResult("write_failed", version, str(target), planned, completed,
-                                 [rel], [f"写 {rel} 失败：{exc}"])
-        completed.append(rel)
-    code, result = _entries(target / EXTENSION_DIR / entries_rel, target,
-                            "--action", "materialize", "--retire", ",".join(retire))
-    completed += result.get("written", []) + [f"remove {rel}" for rel in result.get("removed", [])]
-    problems = ([result["error"]] if "error" in result else []) + result.get("problems", [])
-    if code != 0 or problems:
-        return InstallResult("write_failed", version, str(target), planned, completed,
-                             ["materialize host entries"], problems, result.get("warnings", []))
-    return InstallResult("installed", version, str(target), planned, completed, warnings=result.get("warnings", []))
 
 
 INHERITED_GIT_ENV_VARS = frozenset({

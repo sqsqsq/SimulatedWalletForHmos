@@ -455,118 +455,100 @@ def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[st
     pkg_file = installed / "devops" / "manifest.yaml"
     biz_manifest = installed / "devops" / "knowledge" / "manifest.yaml"
     tpl_base = installed / "devops" / "base"
-    if strict_mode or (pkg_file.is_file() and biz_manifest.is_file() and demo_ext.is_dir()):
-        # 严格校验 2.0 联合切换布局，拒绝仅旧布局与新旧混搭
-        legacy_forbidden = [
-            installed / "base",
-            installed / "adaptation.yaml",
-            installed / "knowledge",
-            installed / "devops" / "adaptation.yaml",
-            installed / "devops" / "knowledge-review.md",
-            tpl_base / "package-manifest.yaml",
-            tpl_base / "examples",
-            tpl_base / ".gitignore",
-        ]
-        found_legacy = [p.relative_to(installed).as_posix() for p in legacy_forbidden if p.exists()]
-        if found_legacy:
-            raise SystemExit(f"[multi] 正式 2.0 候选拒绝旧布局或新旧混搭残留：{found_legacy}")
-        if not host_file.is_file():
-            raise SystemExit(f"[multi] 正式 2.0 候选缺少 host 根清单：{host_file}")
-        host_doc = yaml.safe_load(host_file.read_text(encoding="utf-8")) or {}
-        host_devops = (host_doc.get("plugins") or {}).get("devops") or {}
-        if str(host_doc.get("schema_version") or "") != "2.0" or host_doc.get("kind") != "host" or host_devops.get("enabled") is not True:
-            raise SystemExit(f"[multi] 正式 2.0 候选 host 根清单登记异常（须 schema_version=2.0, kind=host, plugins.devops.enabled=true）：{host_file}")
-        if not pkg_file.is_file():
-            raise SystemExit(f"[multi] 正式 2.0 候选缺少插件清单 devops/manifest.yaml（拒绝回退旧布局或合成安装）：{pkg_file}")
-        if not tpl_base.is_dir():
-            raise SystemExit(f"[multi] 正式 2.0 候选缺少 devops/base 目录：{tpl_base}")
-        if not biz_manifest.is_file():
-            raise SystemExit(f"[multi] 正式 2.0 候选缺少业务知识清单与游标 devops/knowledge/manifest.yaml（拒绝回退合成安装）：{biz_manifest}")
-        if not demo_ext.is_dir():
-            raise SystemExit(f"[multi] 正式候选缺少 demo 扩展目录：{demo_ext}")
-        dev_pkg_file = DEV_SOURCE / "devops" / "manifest.yaml"
-        dev_base = DEV_SOURCE / "devops" / "base"
-        if not dev_pkg_file.is_file() or not dev_base.is_dir():
-            raise SystemExit(f"[multi] 开发源缺少 2.0 插件 manifest.yaml 或 devops/base：{DEV_SOURCE}")
-        if not _files_equal_text_lf_or_binary(dev_pkg_file, pkg_file):
-            raise SystemExit("[multi] demo/template 的 devops/manifest.yaml 与开发源不同源（禁止静默替换，先同步 demo）")
-        pkg_version = str((yaml.safe_load(pkg_file.read_text(encoding="utf-8")) or {}).get("version") or "")
-        biz_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8")) or {}
-        adapted_for = str(biz_doc.get("adapted_for") or "")
-        reviewed_digest = str(biz_doc.get("reviewed_knowledge_digest") or "")
-        if adapted_for != pkg_version:
-            raise SystemExit(f"[multi] template 适配游标不符：adapted_for={adapted_for!r} != package={pkg_version!r}")
-        if not re.fullmatch(r"sha256:[a-f0-9]{16}", reviewed_digest):
-            raise SystemExit(f"[multi] template 缺少有效持久审查摘要 reviewed_knowledge_digest：{reviewed_digest!r}")
-        # 1) 核 template/doc/extensions 与已提交 demo/doc/extensions 同源（文本 LF 规范化、非文本原字节；排除本机 .adapt/ 运行态）
-        demo_files = {r for r in publish_to_demo.enumerate_source(demo_ext) if not r.startswith(("devops/.adapt/", ".adapt/"))}
-        tpl_files = {r for r in publish_to_demo.enumerate_source(installed) if not r.startswith(("devops/.adapt/", ".adapt/"))}
-        if demo_files != tpl_files:
-            raise SystemExit(f"[multi] template 与 demo/doc/extensions 文件集不同：多出 {sorted(tpl_files - demo_files)[:5]}、"
-                             f"缺少 {sorted(demo_files - tpl_files)[:5]}")
-        demo_diff = [rel for rel in sorted(demo_files) if not _files_equal_text_lf_or_binary(demo_ext / rel, installed / rel)]
-        if demo_diff:
-            raise SystemExit(f"[multi] template 与 demo/doc/extensions 内容不同（文本按 LF 规范化、非文本按原字节）：{demo_diff[:5]}")
-        # 2) 核 template/doc/extensions/devops/base 与开发源 extensions/devops/base 同源
-        dev_rel = set(publish_to_demo.enumerate_source(dev_base))
-        tpl_base_rel = set(publish_to_demo.enumerate_source(tpl_base))
-        if dev_rel != tpl_base_rel:
-            raise SystemExit(f"[multi] demo/template 的 devops/base 与开发源不同源（禁止静默替换，先同步 demo）："
-                             f"多出 {sorted(tpl_base_rel - dev_rel)[:5]}、缺少 {sorted(dev_rel - tpl_base_rel)[:5]}")
-        base_diff = [rel for rel in sorted(dev_rel) if not _files_equal_text_lf_or_binary(dev_base / rel, tpl_base / rel)]
-        if base_diff:
-            raise SystemExit(f"[multi] demo/template 的 devops/base 与开发源内容不同（禁止静默替换，先同步 demo）：{base_diff[:5]}")
-        # 3) 在 demo 上执行完整 adapt-scan.mjs --check，在干净 template 上执行 prepare-skill、--status（持久摘要）与 entries --action check
-        clean_env = _clean_subprocess_env()
-        demo_scan = demo_ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-        chk_demo = subprocess.run(["node", str(demo_scan), "--check"], cwd=str(DEMO_ROOT), env=clean_env,
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if chk_demo.returncode != 0:
-            raise SystemExit(f"[multi] demo 扩展核对失败（adapt-scan --check 退出 {chk_demo.returncode}）："
-                             f"{(chk_demo.stdout + chk_demo.stderr).strip()[:600]}")
-        tpl_harness = template / "framework" / "harness"
-        ts_reg = str(tpl_harness / "node_modules" / "ts-node" / "register" / "transpile-only")
-        ps_tpl = subprocess.run(
-            ["node", "-r", ts_reg, "scripts/extension.ts", "prepare-skill", "--plugin", "devops", "--skill", "story",
-             "--project-root", str(template), "--json"],
-            cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        )
-        if ps_tpl.returncode != 0:
-            raise SystemExit(f"[multi] template 2.0 本机激活准备失败（prepare-skill 退出 {ps_tpl.returncode}）："
-                             f"{(ps_tpl.stdout + ps_tpl.stderr).strip()[:600]}")
-        tpl_scan = tpl_base / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-        st_tpl = subprocess.run(["node", str(tpl_scan), "--status", "--target", str(template)],
-                                cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if st_tpl.returncode != 0:
-            raise SystemExit(f"[multi] template 洁净态 --status 失败：{(st_tpl.stdout + st_tpl.stderr).strip()[:600]}")
-        st_tpl_doc = json.loads(st_tpl.stdout)
-        if not st_tpl_doc.get("adaptation_complete"):
-            raise SystemExit(f"[multi] template 洁净态未达已适配（reviewed_knowledge_digest 与当前知识须匹配）：{st_tpl.stdout[:600]}")
-        tpl_entries = tpl_base / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
-        chk_tpl = subprocess.run(["node", str(tpl_entries), "--project-root", str(template), "--action", "check"],
-                                 cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if chk_tpl.returncode != 0:
-            raise SystemExit(f"[multi] template 宿主入口核对失败（entries --action check 退出 {chk_tpl.returncode}）："
-                             f"{(chk_tpl.stdout + chk_tpl.stderr).strip()[:600]}")
-        return {
-            "status": "verified_demo_candidate", "source_version": pkg_version,
-            "adapted_for": adapted_for, "reviewed_knowledge_digest": reviewed_digest,
-            "comparison_mode": "text_lf_normalized_binary_exact",
-            "base_examples_cleaned": True, "base_examples_absent": True,
-            "demo_template_equal": True, "base_matches_dev_source": True, "changed": 0,
-        }
-
-    result = publish_to_demo.install_extension(DEV_SOURCE, template)
-    if result.status != "installed":
-        raise SystemExit(f"[multi] template 装开发源失败（{result.status}）：{result.problems}"
-                         "——template 作废，不建 Case，从 demo 重新装配")
-    expected, _, _, _ = publish_to_demo.compose_extension_files(DEV_SOURCE)
-    mismatch = [rel for rel, data in expected.items()
-                if not (installed / rel).is_file() or (installed / rel).read_bytes() != data]
-    extra = sorted(set(publish_to_demo.enumerate_source(installed)) - set(expected))
-    if mismatch or extra:
-        raise SystemExit(f"[multi] template 与开发源不同源：内容不同 {mismatch[:5]}、多出 {extra[:5]}")
-    return {"status": result.status, "source_version": result.source_version, "changed": len(result.completed)}
+    # 严格校验 2.0 联合切换布局，拒绝仅旧布局与新旧混搭（已退出旧 compose_extension_files 合成安装分支）
+    legacy_forbidden = [
+        installed / "base",
+        installed / "adaptation.yaml",
+        installed / "knowledge",
+        installed / "devops" / "adaptation.yaml",
+        installed / "devops" / "knowledge-review.md",
+        tpl_base / "package-manifest.yaml",
+        tpl_base / "examples",
+        tpl_base / ".gitignore",
+    ]
+    found_legacy = [p.relative_to(installed).as_posix() for p in legacy_forbidden if p.exists()]
+    if found_legacy:
+        raise SystemExit(f"[multi] 正式 2.0 候选拒绝旧布局或新旧混搭残留：{found_legacy}")
+    if not host_file.is_file():
+        raise SystemExit(f"[multi] 正式 2.0 候选缺少 host 根清单：{host_file}")
+    host_doc = yaml.safe_load(host_file.read_text(encoding="utf-8")) or {}
+    host_devops = (host_doc.get("plugins") or {}).get("devops") or {}
+    if str(host_doc.get("schema_version") or "") != "2.0" or host_doc.get("kind") != "host" or host_devops.get("enabled") is not True:
+        raise SystemExit(f"[multi] 正式 2.0 候选 host 根清单登记异常（须 schema_version=2.0, kind=host, plugins.devops.enabled=true）：{host_file}")
+    if not pkg_file.is_file():
+        raise SystemExit(f"[multi] 正式 2.0 候选缺少插件清单 devops/manifest.yaml（拒绝回退旧布局或合成安装）：{pkg_file}")
+    if not tpl_base.is_dir():
+        raise SystemExit(f"[multi] 正式 2.0 候选缺少 devops/base 目录：{tpl_base}")
+    if not biz_manifest.is_file():
+        raise SystemExit(f"[multi] 正式 2.0 候选缺少业务知识清单与游标 devops/knowledge/manifest.yaml（拒绝回退合成安装）：{biz_manifest}")
+    if not demo_ext.is_dir():
+        raise SystemExit(f"[multi] 正式候选缺少 demo 扩展目录：{demo_ext}")
+    dev_pkg_file = DEV_SOURCE / "devops" / "manifest.yaml"
+    dev_base = DEV_SOURCE / "devops" / "base"
+    if not dev_pkg_file.is_file() or not dev_base.is_dir():
+        raise SystemExit(f"[multi] 开发源缺少 2.0 插件 manifest.yaml 或 devops/base：{DEV_SOURCE}")
+    if not _files_equal_text_lf_or_binary(dev_pkg_file, pkg_file):
+        raise SystemExit("[multi] demo/template 的 devops/manifest.yaml 与开发源不同源（禁止静默替换，先同步 demo）")
+    pkg_version = str((yaml.safe_load(pkg_file.read_text(encoding="utf-8")) or {}).get("version") or "")
+    # 1) 核 template/doc/extensions 与已提交 demo/doc/extensions 同源（文本 LF 规范化、非文本原字节；排除本机 .adapt/ 运行态）
+    demo_files = {r for r in publish_to_demo.enumerate_source(demo_ext) if not r.startswith(("devops/.adapt/", ".adapt/"))}
+    tpl_files = {r for r in publish_to_demo.enumerate_source(installed) if not r.startswith(("devops/.adapt/", ".adapt/"))}
+    if demo_files != tpl_files:
+        raise SystemExit(f"[multi] template 与 demo/doc/extensions 文件集不同：多出 {sorted(tpl_files - demo_files)[:5]}、"
+                         f"缺少 {sorted(demo_files - tpl_files)[:5]}")
+    demo_diff = [rel for rel in sorted(demo_files) if not _files_equal_text_lf_or_binary(demo_ext / rel, installed / rel)]
+    if demo_diff:
+        raise SystemExit(f"[multi] template 与 demo/doc/extensions 内容不同（文本按 LF 规范化、非文本按原字节）：{demo_diff[:5]}")
+    # 2) 核 template/doc/extensions/devops/base 与开发源 extensions/devops/base 同源
+    dev_rel = set(publish_to_demo.enumerate_source(dev_base))
+    tpl_base_rel = set(publish_to_demo.enumerate_source(tpl_base))
+    if dev_rel != tpl_base_rel:
+        raise SystemExit(f"[multi] demo/template 的 devops/base 与开发源不同源（禁止静默替换，先同步 demo）："
+                         f"多出 {sorted(tpl_base_rel - dev_rel)[:5]}、缺少 {sorted(dev_rel - tpl_base_rel)[:5]}")
+    base_diff = [rel for rel in sorted(dev_rel) if not _files_equal_text_lf_or_binary(dev_base / rel, tpl_base / rel)]
+    if base_diff:
+        raise SystemExit(f"[multi] demo/template 的 devops/base 与开发源内容不同（禁止静默替换，先同步 demo）：{base_diff[:5]}")
+    # 3) 在 demo 上执行完整 adapt-scan.mjs --check，在干净 template 上执行 prepare-skill、--status（唯一完成真源 adaptation_complete）与 entries --action check
+    clean_env = _clean_subprocess_env()
+    demo_scan = demo_ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+    chk_demo = subprocess.run(["node", str(demo_scan), "--check"], cwd=str(DEMO_ROOT), env=clean_env,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if chk_demo.returncode != 0:
+        raise SystemExit(f"[multi] demo 扩展核对失败（adapt-scan --check 退出 {chk_demo.returncode}）："
+                         f"{(chk_demo.stdout + chk_demo.stderr).strip()[:600]}")
+    tpl_harness = template / "framework" / "harness"
+    ts_reg = str(tpl_harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+    ps_tpl = subprocess.run(
+        ["node", "-r", ts_reg, "scripts/extension.ts", "prepare-skill", "--plugin", "devops", "--skill", "story",
+         "--project-root", str(template), "--json"],
+        cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if ps_tpl.returncode != 0:
+        raise SystemExit(f"[multi] template 2.0 本机激活准备失败（prepare-skill 退出 {ps_tpl.returncode}）："
+                         f"{(ps_tpl.stdout + ps_tpl.stderr).strip()[:600]}")
+    tpl_scan = tpl_base / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+    st_tpl = subprocess.run(["node", str(tpl_scan), "--status", "--target", str(template)],
+                            cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if st_tpl.returncode != 0:
+        raise SystemExit(f"[multi] template 洁净态 --status 失败：{(st_tpl.stdout + st_tpl.stderr).strip()[:600]}")
+    st_tpl_doc = json.loads(st_tpl.stdout)
+    if st_tpl_doc.get("adaptation_complete") is not True:
+        raise SystemExit(f"[multi] template 洁净态未达已适配（产品 adaptation_complete!=true，缺项={st_tpl_doc.get('pending_reasons')}）：{st_tpl.stdout[:600]}")
+    tpl_entries = tpl_base / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
+    chk_tpl = subprocess.run(["node", str(tpl_entries), "--project-root", str(template), "--action", "check"],
+                             cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if chk_tpl.returncode != 0:
+        raise SystemExit(f"[multi] template 宿主入口核对失败（entries --action check 退出 {chk_tpl.returncode}）："
+                         f"{(chk_tpl.stdout + chk_tpl.stderr).strip()[:600]}")
+    st_target = st_tpl_doc.get("target") or {}
+    return {
+        "status": "verified_demo_candidate", "source_version": pkg_version,
+        "adapted_for": str(st_target.get("adapted_for") or ""),
+        "reviewed_knowledge_digest": str(st_target.get("reviewed_knowledge_digest") or ""),
+        "comparison_mode": "text_lf_normalized_binary_exact",
+        "base_examples_cleaned": True, "base_examples_absent": True,
+        "demo_template_equal": True, "base_matches_dev_source": True, "changed": 0,
+    }
 
 
 #: 本轮被测 Framework 组合的固定输入：发布提交里的 framework 子树、树 OID、相对它的本地宿主补丁、须纳入物化的 adapter。
