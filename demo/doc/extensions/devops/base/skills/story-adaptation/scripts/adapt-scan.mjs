@@ -16,11 +16,12 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  closeSync, copyFileSync, existsSync, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, rmSync, writeFileSync, writeSync,
+  closeSync, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { loadNative } from '../../../hooks/shared/framework-access.mjs';
 import { parseYaml, stringifyYaml } from '../../../hooks/shared/yaml.mjs';
 import { BIZ_KNOWLEDGE_MANIFEST, KNOWLEDGE_SKILL_ENTRY, parseBizKnowledgeManifest } from '../../../hooks/shared/knowledge.mjs';
 import { shellArg } from '../../story/scripts/core/story/drafts.mjs';
@@ -870,6 +871,22 @@ function patchBizManifestFields(rawText, updates) {
   return `${out.join(eol)}${eol}`;
 }
 
+function pluginEntryProblems() {
+  let native;
+  try { native = loadNative(TARGET); } catch (e) { return [`宿主入口核不了（${e.message}）`]; }
+  const { inspectInstanceExtensions } = native.module('scripts/utils/extension-inspect.ts');
+  const insp = inspectInstanceExtensions(TARGET, native.frameworkRoot, { ability: 'devops' });
+  const errs = (insp.manifestErrors ?? []).map(e => e.message ?? String(e));
+  const bridges = (insp.findings ?? [])
+    .filter(f => f.code?.startsWith('extension_bridge_') && f.code !== 'extension_bridge_adapter_unsupported')
+    .map(f => `${f.message}${f.suggestion ? `（${f.suggestion}）` : ''}`);
+  const hasBridge = (insp.rows ?? []).some(r => r.type === 'bridge' && r.ability === 'devops');
+  if (!errs.length && !bridges.length && !hasBridge) {
+    return ['未检测到已物化的 devops 宿主入口桥（请确认 materialized_adapters 并执行 extension.ts materialize）'];
+  }
+  return [...errs, ...bridges];
+}
+
 function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
   const reviewFile = join(TDIR, ...REVIEW_REL.split('/'));
   const preSha = sha256Buf(preManifestBuf), preRevSha = sha256Buf(preReviewBuf);
@@ -878,11 +895,17 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
   if (swapHit) die(`检测到编辑器锁/交换文件 ${swapHit}：已停止写入 ${BIZ_KNOWLEDGE_MANIFEST}，请先保存并关闭编辑器后重跑 --mark-adapted`, 1);
   const lockFile = join(TDIR, 'devops', '.adapt', '.knowledge-manifest.lock');
   mkdirSync(dirname(lockFile), { recursive: true });
-  let lockFd = null;
+  let lockFd = null, tmpPath = null, bakPath = null;
+  const cleanup = () => {
+    for (const p of [tmpPath, bakPath]) if (p) try { if (existsSync(p)) rmSync(p, { force: true }); } catch {}
+    if (lockFd !== null) { try { closeSync(lockFd); } catch {} lockFd = null; }
+    try { if (existsSync(lockFile)) rmSync(lockFile, { force: true }); } catch {}
+  };
   try { lockFd = openSync(lockFile, 'wx'); writeSync(lockFd, `${process.pid}\n`, 'utf8'); } catch (e) {
     if (e?.code === 'EEXIST') die(`检测到适配写锁 ${rel(TDIR, lockFile)}：已停止写入，请确认关闭编辑器与其他适配进程后重试`, 1);
     throw e;
   }
+  process.once('exit', cleanup);
   try {
     const nowBuf = ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST);
     const revBuf = ordinaryFileBuf(reviewFile, REVIEW_REL);
@@ -894,20 +917,41 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
     if (fp.conflicts.length || fp.pending.length) die('写前复核发现新的待登记旧知识或清单冲突：已停止写入', 1);
     if (fresh.adapted_for === PKG_VERSION && fresh.reviewed_knowledge_digest === expectedDigest) return { changed: false };
     const nextBuf = Buffer.from(patchBizManifestFields(nowBuf.toString('utf8'), { adapted_for: PKG_VERSION, reviewed_knowledge_digest: expectedDigest }), 'utf8');
-    let fd = null;
+    const tag = `${process.pid}.${Date.now()}`;
+    bakPath = join(mDir, `.${mBase}.bak.${tag}`);
+    try { linkSync(BIZ_MANIFEST, bakPath); } catch (e) {
+      bakPath = null;
+      die(`当前文件系统无法建立原子原像硬链保护（${e.code ?? e.message}）：已保留 ${BIZ_KNOWLEDGE_MANIFEST} 原件并停止写入`, 1);
+    }
+    const bakIno = lstatSync(bakPath, { bigint: true }).ino;
+    if (lstatSync(BIZ_MANIFEST, { bigint: true }).ino !== bakIno || sha256Buf(readFileSync(bakPath)) !== preSha) {
+      die(`写前原像快照核对发现 ${BIZ_KNOWLEDGE_MANIFEST} 已被并发修改：已停止写入，请先保存关闭编辑器后重跑`, 1);
+    }
+    tmpPath = join(mDir, `.${mBase}.tmp.${tag}`);
+    let tfd = null;
     try {
-      fd = openSync(BIZ_MANIFEST, 'r+');
-      const sz = fstatSync(fd).size, fdBuf = Buffer.alloc(sz);
-      if (sz > 0) readSync(fd, fdBuf, 0, sz, 0);
-      if (sha256Buf(fdBuf) !== preSha) die(`写入打开前 ${BIZ_KNOWLEDGE_MANIFEST} 发生并发变更：已停止写入，请先保存关闭编辑器后重跑`, 1);
-      ftruncateSync(fd, 0); writeSync(fd, nextBuf, 0, nextBuf.length, 0); fsyncSync(fd);
-    } finally { if (fd !== null) closeSync(fd); }
+      tfd = openSync(tmpPath, 'wx');
+      writeSync(tfd, nextBuf, 0, nextBuf.length, 0);
+      fsyncSync(tfd);
+    } finally { if (tfd !== null) closeSync(tfd); }
+    if (lstatSync(BIZ_MANIFEST, { bigint: true }).ino !== bakIno || sha256Buf(ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST)) !== preSha) {
+      die(`提交前复核发现 ${BIZ_KNOWLEDGE_MANIFEST} 已被并发修改：已停止写入并保留原件，请先保存关闭编辑器后重跑`, 1);
+    }
+    renameSync(tmpPath, BIZ_MANIFEST);
+    tmpPath = null;
+    if (sha256Buf(readFileSync(bakPath)) !== preSha) {
+      renameSync(bakPath, BIZ_MANIFEST);
+      bakPath = null;
+      die(`提交瞬间检测到外部并发保存 ${BIZ_KNOWLEDGE_MANIFEST}：已还原最新人工修改且未写入游标，请先保存关闭编辑器后重跑`, 1);
+    }
+    rmSync(bakPath, { force: true });
+    bakPath = null;
     const rb = parseBizKnowledgeManifest(TARGET, TDIR, BIZ_MANIFEST);
     if (rb.adapted_for !== PKG_VERSION || rb.reviewed_knowledge_digest !== expectedDigest || knowledgeDigest(rb.entries) !== expectedDigest) die(`写回读回校验失败：${BIZ_KNOWLEDGE_MANIFEST} 内容与预期不一致`, 1);
     return { changed: true };
   } finally {
-    if (lockFd !== null) { try { closeSync(lockFd); } catch {} }
-    try { if (existsSync(lockFile)) rmSync(lockFile, { force: true }); } catch {}
+    process.off('exit', cleanup);
+    cleanup();
   }
 }
 
@@ -1059,6 +1103,8 @@ if (mode === '--mark-adapted') {
   }
   let preManifestBuf = null, preReviewBuf = null;
   if (IS_PLUGIN_20) {
+    const entryProblems = pluginEntryProblems();
+    if (entryProblems.length) die(`宿主入口核对不符，adapted_for 不写：\n  ${entryProblems.join('\n  ')}`, 2);
     preManifestBuf = ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST, `目标没有 ${BIZ_KNOWLEDGE_MANIFEST}：先 --apply 建立业务知识清单`, 2);
     preReviewBuf = ordinaryFileBuf(join(TDIR, ...REVIEW_REL.split('/')), REVIEW_REL, `${REVIEW_REL} 不存在：--mark-adapted 每次必须核验当次本机独立审查报告，持久摘要不能替代本机报告`, 2);
   } else {
@@ -1298,7 +1344,9 @@ if (IS_PLUGIN_20) {
 } else {
   bad.push('② 目标没有 manifest.yaml：这个仓还没装过，跑 --apply');
 }
-if (!IS_PLUGIN_20) {
+if (IS_PLUGIN_20) {
+  for (const p of pluginEntryProblems()) bad.push(`③ 宿主入口：${p}`);
+} else {
   try {
     for (const p of entryCheck(TARGET, PKG_SKILLS).problems) bad.push(`③ 宿主入口：${p}——跑 --apply 物化`);
   } catch (e) {
