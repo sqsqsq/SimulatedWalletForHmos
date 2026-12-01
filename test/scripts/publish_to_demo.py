@@ -56,6 +56,8 @@ class InstallResult:
     failed: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    install_receipt: dict | None = None
+    adapt_followup: dict | None = None
 
 
 class InputError(Exception):
@@ -478,33 +480,189 @@ def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool
     completed.extend(materialization.get("entryFilesWritten", []))
     completed.extend(file for bridge in materialization.get("bridges", []) for file in bridge.get("filesWritten", []))
     status = "write_failed" if problems else "installed"
-    return InstallResult(status, version, str(target), planned, completed, problems=problems)
+    return InstallResult(status, version, str(target), planned, completed, problems=problems, install_receipt=data)
+
+
+def _evaluate_live_adapt_state(live_status: dict, plugin_version: str) -> dict:
+    """从已装 adapt-scan.mjs --status 真实输出判定当前业务适配完成态或具体待办项。"""
+    tgt = live_status.get("target") or {}
+    know = live_status.get("knowledge") or {}
+    review = know.get("review") or {}
+    adapters = tgt.get("adapters") or {}
+    pending_k = list(live_status.get("pending_knowledge_registration") or [])
+    conflicts_k = list(live_status.get("knowledge_migration_conflicts") or [])
+    know_status = str(know.get("status") or "unknown")
+    review_status = str(review.get("status") or "missing")
+    adapters_status = str(adapters.get("status") or "missing")
+    adapted_for = tgt.get("adapted_for")
+    pending_reasons: list[str] = []
+    next_actions: list[str] = []
+    if know_status != "PASS":
+        pending_reasons.append(f"knowledge_check:{know_status}")
+        next_actions.append("补齐或修正 devops/knowledge/ 私有知识清单与知识正文并重跑 --check")
+    if conflicts_k:
+        pending_reasons.append(f"knowledge_migration_conflicts:{len(conflicts_k)}")
+        next_actions.append("先解决外层旧知识与 devops/knowledge 的冲突项")
+    if pending_k:
+        pending_reasons.append(f"pending_knowledge_registration:{len(pending_k)}")
+        next_actions.append("登记或显式停用待迁旧知识，再重新独立审查")
+    if review_status != "valid":
+        pending_reasons.append(f"knowledge_review:{review_status}")
+        next_actions.append("按 story-adaptation/reference/knowledge-review.md 完成独立知识审查并落盘 devops/knowledge-review.md")
+    if adapters_status not in ("ok", "present", "ready"):
+        pending_reasons.append(f"adapters:{adapters_status}")
+        next_actions.append("补齐 devops/adapters/scripts/{story.js,token.js} 环境对接脚本")
+    if adapted_for != plugin_version:
+        pending_reasons.append(f"adapted_for:{adapted_for}!={plugin_version}")
+        next_actions.append("完成知识审查与对接核验后执行 adapt-scan.mjs --mark-adapted 写入当前版本游标")
+    if not pending_reasons:
+        readiness = "already_adapted"
+        label = "已就绪（当前版本已适配且无待办）"
+    elif know_status != "PASS" or pending_k or not (know.get("files") or []):
+        readiness = "needs_initial_or_migration"
+        label = "需建档/迁移知识并完成独立审查"
+    else:
+        readiness = "needs_review_or_adapters"
+        label = "待独立知识审查/对接核验或记录游标"
+    return {
+        "complete": not pending_reasons,
+        "readiness": readiness,
+        "readiness_label": label,
+        "knowledge_status": know_status,
+        "knowledge_digest": know.get("digest"),
+        "knowledge_files_count": len(know.get("files") or []),
+        "review_status": review_status,
+        "adapters_status": adapters_status,
+        "adapted_for": adapted_for,
+        "pending_knowledge_registration": pending_k,
+        "pending_reasons": pending_reasons,
+        "next_actions": next_actions,
+    }
+
+
+def _normalize_user_choice(raw: str) -> str:
+    token = raw.strip().lower()
+    if token in ("now", "y", "yes", "1", "现在", "现在适配", "立即适配"):
+        return "now"
+    if token in ("later", "n", "no", "2", "稍后", "以后", "暂不"):
+        return "later"
+    if token in ("cancel", "c", "q", "quit", "取消"):
+        return "cancel"
+    return token
+
+
+def _prompt_maintainer_choice(prompt_payload: dict, *, stdin, stderr) -> tuple[str, str, str]:
+    """向维护者终端 stderr 展示真实安装后适配提示并从 stdin 读取选择；非交互/EOF 不阻塞。"""
+    bridge_note = (
+        f"（另有 {prompt_payload['bridge_drifted_count']} 处旧宿主桥漂移，须另行逐路径授权 materialize --overwrite，选择适配不等于覆盖授权）"
+        if prompt_payload.get("bridge_drifted_count") else ""
+    )
+    prompt_text = (
+        f"[publish] DevOps 插件 {prompt_payload['plugin_id']}@{prompt_payload['plugin_version']} 已安装并启用；"
+        f"当前实时状态：{prompt_payload['readiness_label']}（知识={prompt_payload['live_knowledge_status']}，"
+        f"独审={prompt_payload['live_review_status']}，对接={prompt_payload['live_adapters_status']}，"
+        f"游标={prompt_payload['live_adapted_for']}，待登记={len(prompt_payload['pending_knowledge_registration'])}）{bridge_note}\n"
+        f"[publish] 是否现在进入 Story 适配（{prompt_payload['adapt_skill_id']}）？输入 now（现在适配） / later（稍后） / cancel（取消）："
+    )
+    if stderr is not None:
+        try:
+            stderr.write(prompt_text + "\n")
+            stderr.flush()
+        except OSError:
+            pass
+    if stdin is None or getattr(stdin, "closed", False):
+        return "", "non_interactive", prompt_text
+    try:
+        is_tty = bool(stdin.isatty())
+    except (OSError, ValueError):
+        is_tty = False
+    try:
+        raw_line = stdin.readline()
+    except (EOFError, KeyboardInterrupt):
+        return "cancel", "cancelled", prompt_text
+    except (OSError, ValueError):
+        return "", "non_interactive", prompt_text
+    if raw_line == "":
+        return "", ("eof" if is_tty else "non_interactive"), prompt_text
+    return raw_line.strip(), ("tty" if is_tty else "pipe"), prompt_text
 
 
 def run_post_install_adapt_prompt(
     install_receipt: dict,
     target: Path,
     *,
-    choice_provider,
+    choice_provider=None,
     plugin_id: str = "devops",
     skill_id: str = "story-adaptation",
+    expected_version: str | None = None,
+    stdin=None,
+    stderr=None,
 ) -> dict:
-    """可控前台安装后提示与选择消费入口（S37 17:27 口径）：
-    从真实 extension.ts install --json 回执识别本次已启用实例与 prepare-adapt 输出、
-    重查已装 adapt-scan.mjs --status、向用户展示「现在适配 / 稍后」选择；
-    仅当用户选择 now 时在同一会话调用 extension.ts prepare-skill 并执行已装 --apply，
-    选择 later 时保留已装插件且零业务写入；桥漂移候选单列，不与业务 adapt 混为一谈。
+    """维护者可控前台安装后提示与选择消费入口（S37/S39）：
+    严格校验本次新鲜 install --json 回执、目标工程身份、host 登记、版本、启用态与 prepare-adapt 步骤输出，
+    在展示选择前实时重跑已装 adapt-scan.mjs --status；
+    支持真实交互终端（stderr 提示 + stdin 读取）与回调；
+    later/取消/非交互零业务写；now 调用原生 prepare-skill 与已装 --apply，并以事后实时 --status 判定完成或待续。
     """
     target = Path(target).resolve()
+    if not isinstance(install_receipt, dict) or install_receipt.get("action") != "install":
+        return {
+            "status": "invalid_install_receipt",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "reason": "缺少有效的本次 install 回执",
+        }
     inspection = install_receipt.get("inspection") or {}
     mutation = install_receipt.get("mutation") or {}
-    inst = next((x for x in inspection.get("installations") or [] if x.get("ability") == plugin_id), None)
-    outcome = next((x for x in mutation.get("outcomes") or [] if x.get("ability") == plugin_id), None)
     bridge_drifted = [
         f for f in inspection.get("findings") or []
         if f.get("ability") == plugin_id and str(f.get("code") or "").startswith("extension_bridge_")
     ]
-    if not inst or inst.get("state") != "enabled" or inst.get("pendingUpgrade"):
+    manifest_errors = list(inspection.get("manifestErrors") or [])
+    if manifest_errors:
+        return {
+            "status": "install_manifest_errors",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "manifest_errors": manifest_errors,
+        }
+    tfw = inspection.get("targetFramework")
+    if tfw:
+        try:
+            tfw_norm = Path(os.path.normcase(os.path.normpath(os.path.abspath(str(tfw)))))
+            tgt_norm = Path(os.path.normcase(os.path.normpath(os.path.abspath(str(target)))))
+            if tgt_norm != tfw_norm and tgt_norm not in tfw_norm.parents:
+                return {
+                    "status": "receipt_project_mismatch",
+                    "plugin_id": plugin_id,
+                    "prompted": False,
+                    "choice": None,
+                    "prepare_skill_called": False,
+                    "apply_called": False,
+                    "bridge_drifted": bridge_drifted,
+                    "reason": f"安装回执目标框架 {tfw_norm} 不属于当前工程 {tgt_norm}",
+                }
+        except OSError:
+            return {
+                "status": "receipt_project_mismatch",
+                "plugin_id": plugin_id,
+                "prompted": False,
+                "choice": None,
+                "prepare_skill_called": False,
+                "apply_called": False,
+                "bridge_drifted": bridge_drifted,
+            }
+
+    inst = next((x for x in inspection.get("installations") or [] if x.get("ability") == plugin_id), None)
+    outcome = next((x for x in mutation.get("outcomes") or [] if x.get("ability") == plugin_id), None)
+    if not inst or inst.get("state") != "enabled" or inst.get("pendingUpgrade") or not outcome or outcome.get("state") != "enabled":
         return {
             "status": "not_enabled",
             "plugin_id": plugin_id,
@@ -513,12 +671,25 @@ def run_post_install_adapt_prompt(
             "prepare_skill_called": False,
             "apply_called": False,
             "bridge_drifted": bridge_drifted,
-            "reason": (inst or {}).get("pendingUpgrade") or f"{plugin_id} 未处于 enabled 状态",
+            "reason": (inst or {}).get("pendingUpgrade") or f"{plugin_id} 未处于本次已启用状态",
         }
-    act_steps = ((outcome or {}).get("activation") or {}).get("steps") or []
+    inst_version = str(inst.get("version") or "")
+    if expected_version and inst_version != str(expected_version):
+        return {
+            "status": "receipt_version_mismatch",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "reason": f"回执版本 {inst_version} 与本次安装包版本 {expected_version} 不符",
+        }
+
+    act_steps = ((outcome.get("activation") or {}).get("steps") or [])
     prep_step = next((s for s in act_steps if s.get("id") == "prepare-adapt"), None)
-    prep_status = (prep_step or {}).get("status")
-    if prep_step is not None and prep_status not in ("applied", "ready"):
+    prep_outputs = [str(x).replace("\\", "/") for x in ((prep_step or {}).get("outputs") or [])]
+    if prep_step is None or prep_step.get("status") not in ("applied", "ready") or ".adapt/install-input.json" not in prep_outputs:
         return {
             "status": "prepare_not_ready",
             "plugin_id": plugin_id,
@@ -528,11 +699,64 @@ def run_post_install_adapt_prompt(
             "apply_called": False,
             "bridge_drifted": bridge_drifted,
             "prepare_step": prep_step,
+            "reason": "本次安装回执缺少就绪的 prepare-adapt 步骤或 .adapt/install-input.json 输出声明",
         }
 
-    cfg = json.loads((target / "framework.config.json").read_text(encoding="utf-8"))
+    cfg_path = target / "framework.config.json"
+    if not cfg_path.is_file():
+        return {
+            "status": "missing_project_config",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+        }
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     ext_rel = (cfg.get("paths") or {}).get("extension_dir") or EXTENSION_DIR
-    plugin_root = target / Path(*ext_rel.split("/")) / plugin_id
+    ext_root = target / Path(*ext_rel.split("/"))
+    host_manifest_path = ext_root / "manifest.yaml"
+    plugin_root = ext_root / plugin_id
+    plugin_manifest_file = plugin_root / "manifest.yaml"
+    if not host_manifest_path.is_file() or not plugin_manifest_file.is_file():
+        return {
+            "status": "missing_installed_manifests",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+        }
+    try:
+        host_doc = yaml.safe_load(host_manifest_path.read_text(encoding="utf-8")) or {}
+        plug_doc = yaml.safe_load(plugin_manifest_file.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        return {
+            "status": "invalid_installed_manifests",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "reason": str(exc),
+        }
+    host_entry = (host_doc.get("plugins") or {}).get(plugin_id) or {}
+    host_enabled = (host_entry.get("enabled") is True) or (host_entry.get("state") == "enabled")
+    if not host_enabled or not host_entry.get("source") or str(plug_doc.get("version") or "") != inst_version:
+        return {
+            "status": "installed_identity_mismatch",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "reason": f"host/plugin 实际登记与回执版本 {inst_version} 不一致",
+        }
+
     input_file = plugin_root / ".adapt" / "install-input.json"
     if not input_file.is_file():
         return {
@@ -544,32 +768,137 @@ def run_post_install_adapt_prompt(
             "apply_called": False,
             "bridge_drifted": bridge_drifted,
         }
-    install_input = json.loads(input_file.read_text(encoding="utf-8"))
+    try:
+        install_input = json.loads(input_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {
+            "status": "invalid_install_input",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "reason": str(exc),
+        }
+    if not isinstance(install_input, dict) or str(install_input.get("plugin_version") or "") != inst_version:
+        return {
+            "status": "install_input_identity_mismatch",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "reason": f".adapt/install-input.json 版本 {install_input.get('plugin_version') if isinstance(install_input, dict) else None} 与已装版本 {inst_version} 不一致",
+        }
+
     scan_js = plugin_root / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
     st_proc = subprocess.run(
         ["node", str(scan_js), "--status", "--target", str(target)],
         cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )
-    live_status = json.loads(st_proc.stdout) if st_proc.stdout.strip().startswith("{") else {"raw": st_proc.stdout}
+    try:
+        live_status = json.loads(st_proc.stdout) if st_proc.stdout.strip().startswith("{") else None
+    except ValueError:
+        live_status = None
+    biz_manifest_exists = (plugin_root / "knowledge" / "manifest.yaml").is_file()
+    live_know_fail_with_manifest = biz_manifest_exists and ((live_status or {}).get("knowledge") or {}).get("status") != "PASS"
+    live_conflicts = list((live_status or {}).get("knowledge_migration_conflicts") or []) if isinstance(live_status, dict) else []
+    if (
+        st_proc.returncode not in (0, 1)
+        or not isinstance(live_status, dict)
+        or live_status.get("mode") != "status"
+        or live_status.get("error")
+        or live_know_fail_with_manifest
+        or live_conflicts
+    ):
+        return {
+            "status": "live_status_failed",
+            "plugin_id": plugin_id,
+            "prompted": False,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "live_status_returncode": st_proc.returncode,
+            "live_status_error": (
+                (live_status or {}).get("error")
+                or (f"既有业务知识清单异常：{((live_status or {}).get('knowledge') or {}).get('problems')}" if live_know_fail_with_manifest else None)
+                or (f"待迁知识冲突：{live_conflicts}" if live_conflicts else None)
+                or st_proc.stderr.strip()
+                or st_proc.stdout.strip()
+            ),
+        }
 
+    live_before_eval = _evaluate_live_adapt_state(live_status, inst_version)
     prompt_payload = {
         "plugin_id": plugin_id,
-        "plugin_version": install_input.get("plugin_version"),
+        "plugin_version": inst_version,
         "adapt_skill_id": install_input.get("adapt_skill_id") or skill_id,
         "knowledge_state": install_input.get("knowledge_state"),
-        "needs_adapt": bool(install_input.get("needs_adapt")),
-        "live_adapted_for": (live_status.get("target") or {}).get("adapted_for"),
-        "pending_knowledge_registration": install_input.get("pending_knowledge_registration") or [],
-        "options": ["now", "later"],
+        "install_snapshot_needs_adapt": bool(install_input.get("needs_adapt")),
+        "needs_adapt": not live_before_eval["complete"],
+        "readiness": live_before_eval["readiness"],
+        "readiness_label": live_before_eval["readiness_label"],
+        "live_knowledge_status": live_before_eval["knowledge_status"],
+        "live_review_status": live_before_eval["review_status"],
+        "live_adapters_status": live_before_eval["adapters_status"],
+        "live_adapted_for": live_before_eval["adapted_for"],
+        "pending_knowledge_registration": live_before_eval["pending_knowledge_registration"] or (install_input.get("pending_knowledge_registration") or []),
+        "options": ["now", "later", "cancel"],
         "bridge_drifted_count": len(bridge_drifted),
     }
-    choice = str(choice_provider(prompt_payload) or "").strip().lower()
+    prompt_text: str | None = None
+    if choice_provider is not None:
+        raw_choice = str(choice_provider(prompt_payload) or "")
+        choice_source = "callback"
+    else:
+        raw_choice, choice_source, prompt_text = _prompt_maintainer_choice(
+            prompt_payload,
+            stdin=sys.stdin if stdin is None else stdin,
+            stderr=sys.stderr if stderr is None else stderr,
+        )
+    if choice_source in ("non_interactive", "eof") and not raw_choice.strip():
+        return {
+            "status": "non_interactive_pending",
+            "plugin_id": plugin_id,
+            "prompted": True,
+            "prompt_text": prompt_text,
+            "prompt": prompt_payload,
+            "raw_choice": raw_choice,
+            "choice_source": choice_source,
+            "choice": None,
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "next_actions": ["在交互终端重新确认，或于目标工程运行 /story adapt 继续适配"],
+        }
+    choice = _normalize_user_choice(raw_choice)
+    if choice == "cancel" or choice_source == "cancelled":
+        return {
+            "status": "cancelled_by_user",
+            "plugin_id": plugin_id,
+            "prompted": True,
+            "prompt_text": prompt_text,
+            "prompt": prompt_payload,
+            "raw_choice": raw_choice,
+            "choice_source": choice_source,
+            "choice": "cancel",
+            "prepare_skill_called": False,
+            "apply_called": False,
+            "bridge_drifted": bridge_drifted,
+            "next_actions": ["插件已保持启用，稍后可随时运行 /story adapt"],
+        }
     if choice not in ("now", "later"):
         return {
             "status": "invalid_choice",
             "plugin_id": plugin_id,
             "prompted": True,
+            "prompt_text": prompt_text,
             "prompt": prompt_payload,
+            "raw_choice": raw_choice,
+            "choice_source": choice_source,
             "choice": choice,
             "prepare_skill_called": False,
             "apply_called": False,
@@ -580,11 +909,15 @@ def run_post_install_adapt_prompt(
             "status": "deferred_by_user",
             "plugin_id": plugin_id,
             "prompted": True,
+            "prompt_text": prompt_text,
             "prompt": prompt_payload,
+            "raw_choice": raw_choice,
+            "choice_source": choice_source,
             "choice": "later",
             "prepare_skill_called": False,
             "apply_called": False,
             "bridge_drifted": bridge_drifted,
+            "next_actions": ["已保留已装 devops 插件，零业务写入；后续随时执行 /story adapt 继续"],
         }
 
     harness = target / "framework" / "harness"
@@ -594,15 +927,22 @@ def run_post_install_adapt_prompt(
                    "--skill", prompt_payload["adapt_skill_id"], "--project-root", str(target), "--json"],
         cwd=str(harness), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )
-    ps_data = json.loads(ps_proc.stdout) if ps_proc.stdout.strip().startswith("{") else {"raw": ps_proc.stdout}
+    try:
+        ps_data = json.loads(ps_proc.stdout) if ps_proc.stdout.strip().startswith("{") else {"raw": ps_proc.stdout}
+    except ValueError:
+        ps_data = {"raw": ps_proc.stdout}
     skill_path_str = str(ps_data.get("path") or (ps_data.get("skill") or {}).get("path") or "")
     skill_abs = (target / Path(*skill_path_str.replace("\\", "/").split("/"))) if skill_path_str and not Path(skill_path_str).is_absolute() else (Path(skill_path_str) if skill_path_str else None)
-    if ps_proc.returncode != 0 or skill_abs is None or not skill_abs.is_file():
+    expected_skill_abs = (plugin_root / "base" / "skills" / prompt_payload["adapt_skill_id"] / "SKILL.md").resolve()
+    if ps_proc.returncode != 0 or skill_abs is None or not skill_abs.is_file() or skill_abs.resolve() != expected_skill_abs:
         return {
             "status": "prepare_skill_failed",
             "plugin_id": plugin_id,
             "prompted": True,
+            "prompt_text": prompt_text,
             "prompt": prompt_payload,
+            "raw_choice": raw_choice,
+            "choice_source": choice_source,
             "choice": "now",
             "prepare_skill_called": True,
             "prepare_skill_receipt": ps_data,
@@ -618,20 +958,53 @@ def run_post_install_adapt_prompt(
         ["node", str(scan_js), "--status", "--target", str(target)],
         cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )
-    live_after = json.loads(st_after_proc.stdout) if st_after_proc.stdout.strip().startswith("{") else {"raw": st_after_proc.stdout}
+    try:
+        live_after = json.loads(st_after_proc.stdout) if st_after_proc.stdout.strip().startswith("{") else None
+    except ValueError:
+        live_after = None
+    if st_after_proc.returncode not in (0, 1) or not isinstance(live_after, dict) or live_after.get("mode") != "status" or live_after.get("error"):
+        return {
+            "status": "post_apply_status_failed",
+            "plugin_id": plugin_id,
+            "prompted": True,
+            "prompt_text": prompt_text,
+            "prompt": prompt_payload,
+            "raw_choice": raw_choice,
+            "choice_source": choice_source,
+            "choice": "now",
+            "prepare_skill_called": True,
+            "prepare_skill_path": skill_path_str,
+            "prepare_skill_receipt": ps_data,
+            "skill_head": skill_head,
+            "apply_called": True,
+            "apply_returncode": apply_proc.returncode,
+            "apply_stdout_tail": apply_proc.stdout.splitlines()[-5:],
+            "live_status_after_returncode": st_after_proc.returncode,
+            "live_status_after": live_after,
+            "bridge_drifted": bridge_drifted,
+        }
+    live_after_eval = _evaluate_live_adapt_state(live_after, inst_version)
+    final_status = "adapted_complete" if (apply_proc.returncode == 0 and live_after_eval["complete"]) else "adapt_pending_followup"
     return {
-        "status": "continued_in_session" if apply_proc.returncode == 0 else "adapt_pending_followup",
+        "status": final_status,
         "plugin_id": plugin_id,
         "prompted": True,
+        "prompt_text": prompt_text,
         "prompt": prompt_payload,
+        "raw_choice": raw_choice,
+        "choice_source": choice_source,
         "choice": "now",
         "prepare_skill_called": True,
         "prepare_skill_path": skill_path_str,
+        "prepare_skill_receipt": ps_data,
         "skill_head": skill_head,
         "apply_called": True,
         "apply_returncode": apply_proc.returncode,
         "apply_stdout_tail": apply_proc.stdout.splitlines()[-5:],
+        "live_after_eval": live_after_eval,
         "live_status_after": live_after,
+        "pending_reasons": live_after_eval["pending_reasons"],
+        "next_actions": live_after_eval["next_actions"],
         "bridge_drifted": bridge_drifted,
     }
 
@@ -721,6 +1094,14 @@ def main(argv: list[str] | None = None) -> int:
         result = install_extension(Path(args.source), target,
                                    overlay=Path(args.overlay) if args.overlay else None,
                                    dry_run=args.dry_run)
+        if not args.dry_run and result.status == "installed" and result.install_receipt is not None:
+            result.adapt_followup = run_post_install_adapt_prompt(
+                result.install_receipt,
+                target,
+                expected_version=result.source_version,
+                stdin=sys.stdin,
+                stderr=sys.stderr,
+            )
     except (InputError, OSError, yaml.YAMLError) as exc:
         problems = exc.problems if isinstance(exc, InputError) else [f"扩展源读不出：{exc}"]
         result = InstallResult("preflight_failed", None, str(target), problems=problems)
