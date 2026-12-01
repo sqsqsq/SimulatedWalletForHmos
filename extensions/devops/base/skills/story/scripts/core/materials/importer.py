@@ -88,7 +88,7 @@ def now() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-#: 默认工程根。本扩展装在 `<工程>/doc/extensions/base/` 下，向上找 `framework.config.json`（缺失回退八级父目录）。
+#: 默认工程根。本扩展装在 `<工程>/doc/extensions/devops/base/` 下，向上找 `framework.config.json`（缺失回退八级父目录）。
 DEFAULT_PROJECT_ROOT = next(
     (p for p in Path(__file__).resolve().parents if (p / "framework.config.json").is_file()),
     Path(__file__).resolve().parents[8],

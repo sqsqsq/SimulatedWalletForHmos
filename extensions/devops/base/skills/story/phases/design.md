@@ -111,7 +111,7 @@
   Story 审查不补全套技术复审。
 
 蓝图读不出、需求条目与设计依据都没有引用本需求登记的材料、引用了没登记的文件，或投影与当前 revision 对不上时，`status` 停在等设计，成文不起手。蓝图是草稿、未准入不挡成文：准入状态与原生问题由 `skeleton`、独立审查任务与交付门照实带出。只查看、重入或改表达不产生新的设计 revision。
-单独核蓝图状态用 `node doc/extensions/base/hooks/shared/framework-access.mjs --project-root <根> --action blueprint --blueprint <需求> --purpose draft --consume <需求> --summary`：
+单独核蓝图状态用 `node doc/extensions/devops/base/hooks/shared/framework-access.mjs --project-root <根> --action blueprint --blueprint <需求> --purpose draft --consume <需求> --summary`：
 同一次完整读取与校验，返回准入、引用、问题、投影与消费结果，不带蓝图正文；设计内容读 canonical 蓝图或评审投影。
 
 ## 四、成文

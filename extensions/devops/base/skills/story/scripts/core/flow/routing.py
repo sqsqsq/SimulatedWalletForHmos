@@ -91,7 +91,7 @@ def pending_import_step(state: dict) -> tuple[str, str] | None:
     more = f" 等 {len(state['pending'])} 件" if len(state["pending"]) > 3 else ""
     return ("import_materials",
             "收件箱里有还没导入的件（或直接改过的当前阅读稿），先导入："
-            "`python doc/extensions/base/skills/story/scripts/core/import_sources.py --feature <名>`"
+            "`python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py --feature <名>`"
             f"（{'、'.join(state['pending'][:3])}{more}），导完重跑 `round` 盘点")
 
 
@@ -109,7 +109,7 @@ def register_command(feature_root: Path, mode: str = "story") -> str:
     def arg(value) -> str:
         text = str(value)
         return "'" + (text.replace("'", "'\\''") if posix else text.replace("'", "''")) + "'"
-    return (f"python doc/extensions/base/skills/story/scripts/core/story_flow.py {mode}"
+    return (f"python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py {mode}"
             f" --feature {arg(feature_root.name)} --project-root {arg(importer.project_root_of(feature_root))}")
 
 

@@ -80,7 +80,7 @@ function imageSection(projectRoot, feature) {
       // 整条一行，不续行：续行的反斜杠在模板串里要写两个、渲染出来是一个，
       // 数错一次 shell 就把它当字面参数，而续行不换来任何东西。
       // 围栏按宿主 shell 标注，参数按同一个 shell 的规则引。
-      '  python doc/extensions/base/skills/story/scripts/core/import_sources.py'
+      '  python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py'
         + ` --feature ${shellArg(feature)} --caption-image ${shellArg(`${featureDir}/${main}`)}`
         + (unused ? ' --used' : ' --unused "<为什么它不属于本需求>"'),
       '  ```',

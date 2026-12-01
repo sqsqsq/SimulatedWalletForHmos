@@ -37,7 +37,7 @@
 写完用下面的命令出阅读件 `evidence.md`：
 
 ```
-python doc/extensions/base/skills/story/scripts/core/story_flow.py meeting-refresh --feature <AR> --meeting <主名>@<sha8>
+python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py meeting-refresh --feature <AR> --meeting <主名>@<sha8>
 ```
 
 它按差异生成 `evidence.md`：行号与 `raw.md` 一一对应，没改的行逐字保留。行号错、原文对不上、
