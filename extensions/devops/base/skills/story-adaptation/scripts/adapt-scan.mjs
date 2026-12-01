@@ -907,18 +907,15 @@ function ensureAdaptDir() {
 
 const MANIFEST_LOCK = join(TDIR, 'devops', '.adapt', '.knowledge-manifest.lock');
 function failOnManifestLock(lockFile = MANIFEST_LOCK) {
-  let info = '', rec = '';
+  let info = '';
   try {
     const raw = read(lockFile).trim(), meta = raw.startsWith('{') ? JSON.parse(raw) : { pid: Number(raw) };
     const pid = Number(meta?.pid);
     let alive = null;
     if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 0); alive = true; } catch (pe) { alive = pe?.code === 'EPERM'; } }
     info = `（pid=${pid || '未知'}${meta?.startedAt ? `，开始=${meta.startedAt}` : ''}${alive === false ? '，进程已退出，疑似强杀残锁' : alive === true ? '，进程仍在运行' : ''}）`;
-    if (meta?.origBackup && !existsSync(BIZ_MANIFEST) && existsSync(join(TDIR, ...String(meta.origBackup).split('/')))) {
-      rec = `；检测到 ${BIZ_KNOWLEDGE_MANIFEST} 缺失而原像备份 ${meta.origBackup} 仍在，请先核对并将该原像移回 ${BIZ_KNOWLEDGE_MANIFEST}`;
-    }
   } catch {}
-  die(`检测到适配写锁 ${rel(TDIR, lockFile)}${info}：已停止写入${rec}。确认无编辑器或其他适配进程运行后，删除该锁文件再重跑 --mark-adapted`, 1);
+  die(`检测到适配写锁 ${rel(TDIR, lockFile)}${info}：已停止写入。确认无编辑器或其他适配进程运行后，删除该锁文件再重跑 --mark-adapted`, 1);
 }
 
 function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
@@ -930,37 +927,35 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
   ensureAdaptDir();
   const lockFile = MANIFEST_LOCK;
   const tag = `${process.pid}.${Date.now()}`;
-  const origPath = join(mDir, `.${mBase}.orig.${tag}`);
-  let lockFd = null, tmpPath = null, movedPath = null;
+  let lockFd = null, tmpPath = null;
   const cleanup = () => {
-    if (movedPath && existsSync(movedPath)) {
-      if (!existsSync(BIZ_MANIFEST)) { try { linkSync(movedPath, BIZ_MANIFEST); } catch {} }
-      if (existsSync(BIZ_MANIFEST)) { try { rmSync(movedPath, { force: true }); } catch {} }
-      movedPath = null;
-    }
     if (tmpPath) { try { if (existsSync(tmpPath)) rmSync(tmpPath, { force: true }); } catch {} tmpPath = null; }
     if (lockFd !== null) { try { closeSync(lockFd); } catch {} lockFd = null; }
     try { if (existsSync(lockFile)) rmSync(lockFile, { force: true }); } catch {}
   };
   try {
     lockFd = openSync(lockFile, 'wx');
-    writeSync(lockFd, `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), target: BIZ_KNOWLEDGE_MANIFEST, origBackup: rel(TDIR, origPath) })}\n`, 'utf8');
+    writeSync(lockFd, `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), target: BIZ_KNOWLEDGE_MANIFEST })}\n`, 'utf8');
   } catch (e) {
     if (e?.code === 'EEXIST') failOnManifestLock(lockFile);
     throw e;
   }
+  const verifyUnchanged = (phase) => {
+    const curBuf = ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST);
+    const curRev = ordinaryFileBuf(reviewFile, REVIEW_REL);
+    if (sha256Buf(curBuf) !== preSha) die(`${phase}复核发现 ${BIZ_KNOWLEDGE_MANIFEST} 已被修改：已停止写入并保留原件，请重新读取后重试`, 1);
+    if (sha256Buf(curRev) !== preRevSha) die(`${phase}复核发现本机独审报告 ${REVIEW_REL} 已变更：已停止写入，请重跑 --status / --mark-adapted`, 1);
+    const parsed = parseBizKnowledgeManifest(TARGET, TDIR, BIZ_MANIFEST);
+    if (knowledgeDigest(parsed.entries) !== expectedDigest) die(`${phase}复核发现知识正文或登记摘要已变化：已停止写入，请重新核对并独审`, 1);
+    return { curBuf, parsed };
+  };
   process.once('exit', cleanup);
   try {
-    const nowBuf = ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST);
-    const revBuf = ordinaryFileBuf(reviewFile, REVIEW_REL);
-    if (sha256Buf(nowBuf) !== preSha) die(`写前复核发现 ${BIZ_KNOWLEDGE_MANIFEST} 已被修改：已停止写入，请先保存并关闭编辑器，再重新进入适配`, 1);
-    if (sha256Buf(revBuf) !== preRevSha) die(`写前复核发现本机独审报告 ${REVIEW_REL} 已变更：已停止写入，请重跑 --status / --mark-adapted`, 1);
-    const fresh = parseBizKnowledgeManifest(TARGET, TDIR, BIZ_MANIFEST);
-    if (knowledgeDigest(fresh.entries) !== expectedDigest) die('写前复核发现知识正文或登记摘要已变化：已停止写入，请重新核对并独审', 1);
+    const { curBuf, parsed: fresh } = verifyUnchanged('写前');
     const fp = pendingKnowledgeState();
     if (fp.conflicts.length || fp.pending.length) die('写前复核发现新的待登记旧知识或清单冲突：已停止写入', 1);
     if (fresh.adapted_for === PKG_VERSION && fresh.reviewed_knowledge_digest === expectedDigest) return { changed: false };
-    const nextBuf = Buffer.from(patchBizManifestFields(nowBuf.toString('utf8'), { adapted_for: PKG_VERSION, reviewed_knowledge_digest: expectedDigest }), 'utf8');
+    const nextBuf = Buffer.from(patchBizManifestFields(curBuf.toString('utf8'), { adapted_for: PKG_VERSION, reviewed_knowledge_digest: expectedDigest }), 'utf8');
     const nextSha = sha256Buf(nextBuf);
     tmpPath = join(mDir, `.${mBase}.tmp.${tag}`);
     let tfd = null;
@@ -969,44 +964,16 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
       writeSync(tfd, nextBuf, 0, nextBuf.length, 0);
       fsyncSync(tfd);
     } finally { if (tfd !== null) closeSync(tfd); }
-    const probePath = join(mDir, `.${mBase}.probe.${tag}`);
-    try { linkSync(tmpPath, probePath); rmSync(probePath, { force: true }); } catch (e) {
-      try { if (existsSync(probePath)) rmSync(probePath, { force: true }); } catch {}
-      die(`当前文件系统无法建立原子硬链保护（${e.code ?? e.message}）：已保留 ${BIZ_KNOWLEDGE_MANIFEST} 原件并停止写入`, 1);
-    }
-    if (sha256Buf(ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST)) !== preSha) {
-      die(`提交前复核发现 ${BIZ_KNOWLEDGE_MANIFEST} 已被并发修改：已停止写入并保留原件，请先保存关闭编辑器后重跑`, 1);
-    }
-    renameSync(BIZ_MANIFEST, origPath);
-    movedPath = origPath;
-    if (sha256Buf(readFileSync(movedPath)) !== preSha) {
-      try { linkSync(movedPath, BIZ_MANIFEST); } catch (le) { if (le?.code !== 'EEXIST') throw le; }
-      rmSync(movedPath, { force: true }); movedPath = null;
-      die(`提交瞬间检测到外部并发保存 ${BIZ_KNOWLEDGE_MANIFEST}：已还原最新人工修改且未写入游标，请先保存关闭编辑器后重跑`, 1);
-    }
-    try {
-      linkSync(tmpPath, BIZ_MANIFEST);
-    } catch (e) {
-      if (e?.code === 'EEXIST') {
-        rmSync(movedPath, { force: true }); movedPath = null;
-        die(`提交瞬间检测到外部原子替换保存 ${BIZ_KNOWLEDGE_MANIFEST}：已保留最新人工修改且未写入游标，请先保存关闭编辑器后重跑`, 1);
-      }
-      try { linkSync(movedPath, BIZ_MANIFEST); } catch {}
-      throw e;
-    }
-    if (sha256Buf(readFileSync(movedPath)) !== preSha) {
-      if (existsSync(BIZ_MANIFEST) && sha256Buf(readFileSync(BIZ_MANIFEST)) === nextSha) renameSync(movedPath, BIZ_MANIFEST);
-      else rmSync(movedPath, { force: true });
-      movedPath = null;
-      die(`提交瞬间检测到外部原位并发保存 ${BIZ_KNOWLEDGE_MANIFEST}：已还原最新人工修改且未写入游标，请先保存关闭编辑器后重跑`, 1);
-    }
-    rmSync(movedPath, { force: true }); movedPath = null;
-    rmSync(tmpPath, { force: true }); tmpPath = null;
+    verifyUnchanged('替换前');
+    renameSync(tmpPath, BIZ_MANIFEST);
+    tmpPath = null;
     if (sha256Buf(ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST)) !== nextSha) {
-      die(`提交后复核发现 ${BIZ_KNOWLEDGE_MANIFEST} 已被外部并发保存：已保留最新人工修改且未确认游标，请保存关闭编辑器后重跑 --status / --mark-adapted`, 1);
+      die(`提交后复核发现 ${BIZ_KNOWLEDGE_MANIFEST} 内容与刚写入的游标不一致：请重新核对后重跑 --status / --mark-adapted`, 1);
     }
     const rb = parseBizKnowledgeManifest(TARGET, TDIR, BIZ_MANIFEST);
-    if (rb.adapted_for !== PKG_VERSION || rb.reviewed_knowledge_digest !== expectedDigest || knowledgeDigest(rb.entries) !== expectedDigest) die(`写回读回校验失败：${BIZ_KNOWLEDGE_MANIFEST} 内容与预期不一致`, 1);
+    if (rb.adapted_for !== PKG_VERSION || rb.reviewed_knowledge_digest !== expectedDigest || knowledgeDigest(rb.entries) !== expectedDigest) {
+      die(`写回读回校验失败：${BIZ_KNOWLEDGE_MANIFEST} 内容与预期不一致`, 1);
+    }
     return { changed: true };
   } finally {
     process.off('exit', cleanup);
