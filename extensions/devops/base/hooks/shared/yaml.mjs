@@ -66,7 +66,3 @@ function ensureYaml() {
 export function parseYaml(text) {
   return ensureYaml().parse(String(text ?? '')) ?? {};
 }
-
-export function stringifyYaml(value) {
-  return ensureYaml().stringify(value, { lineWidth: 0 });
-}

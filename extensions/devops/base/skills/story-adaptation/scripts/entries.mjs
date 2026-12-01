@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { loadNative } from '../../../hooks/shared/framework-access.mjs';
 
 /** 写后只读核验：devops 插件处于已启用、无待升状态，且原生宿主桥全部有效。 */
-export function entryCheck(root) {
+function entryCheck(root) {
   const native = loadNative(root);
   const { loadFrameworkConfigWithSources } = native.module('config.ts');
   const extDir = loadFrameworkConfigWithSources(native.root).config.paths?.extension_dir ?? 'doc/extensions';
