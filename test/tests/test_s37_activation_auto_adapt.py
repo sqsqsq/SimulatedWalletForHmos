@@ -96,7 +96,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
     def test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s37-lifecycle-") as td:
             root = Path(td)
-            pkg_209 = root / "pkg-2.0.9"
+            pkg_209 = root / "pkg-2.0.8"
             publish_to_demo.pack_external_base(DEV_EXT, pkg_209)
             self.assertFalse((pkg_209 / ".adapt").exists())
             self.assertFalse((pkg_209 / ".gitignore").exists())
@@ -139,7 +139,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual(0, p_en.returncode, p_en.stdout + p_en.stderr)
             self.assertFalse((repo_b / "doc" / "extensions" / "devops" / ".adapt").exists())
 
-            # 3) 在 repo_a 显式 adapt（--apply 按需创建 .adapt/.gitignore="*\n" + 独审 + 对接 + 游标 2.0.9）
+            # 3) 在 repo_a 显式 adapt（--apply 按需创建 .adapt/.gitignore="*\n" + 独审 + 对接 + 游标 2.0.8）
             shutil.copytree(REPO_ROOT / "test" / "fixtures" / "demo-extension" / "knowledge", ext_a / "knowledge")
             ad_dir = ext_a / "devops" / "adapters" / "scripts"
             ad_dir.mkdir(parents=True, exist_ok=True)
@@ -178,7 +178,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
 
             # 5) S41 证据组 1：干净克隆 + prepare-skill + 只读 --status → 零 .adapt/ 创建，已就绪且零脏文件
             _run(["git", "add", ".gitignore", "doc/usage.json", "doc/extensions", ".opencode", ".dsh"], repo_a)
-            self.assertEqual(0, _run(["git", "commit", "-m", "adapted 2.0.9"], repo_a).returncode)
+            self.assertEqual(0, _run(["git", "commit", "-m", "adapted 2.0.8"], repo_a).returncode)
             clone_a = root / "clone-a"
             self.assertEqual(0, _run(["git", "clone", str(repo_a), str(clone_a)], root).returncode)
             _link_fw(clone_a)
@@ -194,14 +194,14 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             dirty_non_fw = [l for l in _run(["git", "status", "--porcelain"], clone_a).stdout.splitlines() if l.strip() != "?? framework/"]
             self.assertEqual([], dirty_non_fw, f"干净克隆运行后不得产生非忽略改动：{dirty_non_fw}")
 
-            # 6) S41 证据组 4（全新 2.0.9 → 2.0.10 升版 → 停用 → 卸载 + inspect）：无 activation 时 .adapt/ 与业务资产均保留（手工清理边界）
+            # 6) S41 证据组 4（全新 2.0.8 → 2.0.9 升版 → 停用 → 卸载 + inspect）：无 activation 时 .adapt/ 与业务资产均保留（手工清理边界）
             m_src = pkg_209 / "manifest.yaml"
-            m_src.write_text(m_src.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
+            m_src.write_text(m_src.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
 
             p_up_en, _ = _ext_cli(repo_a, "install", "--source", str(pkg_209))
             self.assertEqual(0, p_up_en.returncode, p_up_en.stdout + p_up_en.stderr)
-            self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "2.0.9->2.0.10 升版不得覆盖任何业务资产")
-            self.assertEqual(work_bytes, work_note.read_bytes(), "2.0.9->2.0.10 升版不得清理非 activation 的 .adapt/ 工作件")
+            self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "2.0.8->2.0.9 升版不得覆盖任何业务资产")
+            self.assertEqual(work_bytes, work_note.read_bytes(), "2.0.8->2.0.9 升版不得清理非 activation 的 .adapt/ 工作件")
             self.assertEqual(b"*\n", adapt_gi.read_bytes())
 
             p_dis, _ = _ext_cli(repo_a, "disable", "devops")
@@ -384,7 +384,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual("later", res_later["choice"])
             self.assertFalse(res_later["prepare_skill_called"])
             self.assertFalse(res_later["apply_called"])
-            self.assertEqual("2.0.9", seen_prompts[0]["plugin_version"])
+            self.assertEqual("2.0.8", seen_prompts[0]["plugin_version"])
             self.assertFalse((ext / "devops" / ".adapt").exists(), "选择稍后绝不得创建 .adapt/")
             self.assertFalse((ext / "devops" / "knowledge" / "manifest.yaml").exists(), "选择稍后绝不得写业务知识清单")
             self.assertFalse((ext / "devops" / "adaptation.yaml").exists(), "选择稍后绝不得写游标")
@@ -423,8 +423,8 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             intra_pkg = root / "pkg-intranet"
             publish_to_demo.pack_external_base(DEV_EXT, intra_pkg)
             (intra_pkg / "adapters" / "scripts").mkdir(parents=True)
-            (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.9-intra' };\n", encoding="utf-8")
-            (intra_pkg / "adapters" / "scripts" / "token.js").write_text("module.exports = { token: '2.0.9-intra' };\n", encoding="utf-8")
+            (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.8-intra' };\n", encoding="utf-8")
+            (intra_pkg / "adapters" / "scripts" / "token.js").write_text("module.exports = { token: '2.0.8-intra' };\n", encoding="utf-8")
             self.assertFalse((intra_pkg / ".adapt").exists())
             self.assertFalse((intra_pkg / ".gitignore").exists())
 
@@ -434,7 +434,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             p_i1, d_i1 = _ext_cli(repo_in, "install", "--source", str(intra_pkg))
             self.assertEqual(0, p_i1.returncode, p_i1.stdout + p_i1.stderr)
             ext_in = repo_in / "doc" / "extensions"
-            self.assertIn("2.0.9-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
+            self.assertIn("2.0.8-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
             self.assertFalse((ext_in / "devops" / ".adapt").exists())
 
             # 前台选择稍后 → 零写业务资产与零 .adapt/；选择现在 → 正常走 prepare-skill(story) 与 --apply
@@ -448,16 +448,16 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             km_bytes = (ext_in / "devops" / "knowledge" / "manifest.yaml").read_bytes()
             self.assertFalse((ext_in / "devops" / "adaptation.yaml").exists())
 
-            # 同源内网包升级至 2.0.10（更新受管 adapters/scripts/story.js）→ 自动覆盖 adapters，保全知识清单与游标
+            # 同源内网包升级至 2.0.9（更新受管 adapters/scripts/story.js）→ 自动覆盖 adapters，保全知识清单与游标
             m_in = intra_pkg / "manifest.yaml"
-            m_in.write_text(m_in.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
-            (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.10-intra' };\n", encoding="utf-8")
+            m_in.write_text(m_in.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
+            (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.9-intra' };\n", encoding="utf-8")
             p_i2, _ = _ext_cli(repo_in, "install", "--source", str(intra_pkg))
             self.assertEqual(0, p_i2.returncode, p_i2.stdout + p_i2.stderr)
-            self.assertIn("2.0.10-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
+            self.assertIn("2.0.9-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
             self.assertEqual(km_bytes, (ext_in / "devops" / "knowledge" / "manifest.yaml").read_bytes())
 
-            # 2) 外网包（无 adapters）+ 业务自有 devops/adapters/ → 同源升级至 2.0.10 保全自有 adapters；
+            # 2) 外网包（无 adapters）+ 业务自有 devops/adapters/ → 同源升级至 2.0.9 保全自有 adapters；
             #    若同源后续突然新增同名受管 adapters/scripts/story.js，则触发「已有文件无本次安装归属」冲突保护！
             inter_pkg = root / "pkg-internet"
             publish_to_demo.pack_external_base(DEV_EXT, inter_pkg)
@@ -471,15 +471,15 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             biz_story.write_bytes(biz_bytes)
 
             m_out = inter_pkg / "manifest.yaml"
-            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
+            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
             p_o2, _ = _ext_cli(repo_out, "install", "--source", str(inter_pkg))
             self.assertEqual(0, p_o2.returncode, p_o2.stdout + p_o2.stderr)
             self.assertEqual(biz_bytes, biz_story.read_bytes(), "外网包升版绝不得触碰业务自有 adapters")
 
-            # 同源升版 2.0.11 且携带与未归属业务文件同名的 adapters/scripts/story.js → 冲突保护拒绝覆写
-            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.10"', 'version: "2.0.11"', 1), encoding="utf-8")
+            # 同源升版 2.0.10 且携带与未归属业务文件同名的 adapters/scripts/story.js → 冲突保护拒绝覆写
+            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
             (inter_pkg / "adapters" / "scripts").mkdir(parents=True)
-            (inter_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.11-conflict' };\n", encoding="utf-8")
+            (inter_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.10-conflict' };\n", encoding="utf-8")
             p_o3, _ = _ext_cli(repo_out, "install", "--source", str(inter_pkg))
             self.assertNotEqual(0, p_o3.returncode, p_o3.stdout + p_o3.stderr)
             self.assertEqual(biz_bytes, biz_story.read_bytes(), "未归属同名文件发生升级冲突时必须保留原字节")
@@ -556,7 +556,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertIn("doc/extensions/devops/.adapt/.gitignore:1:*", ci_now.stdout)
             self.assertTrue((repo_now / "doc/extensions/knowledge/README-keep.md").is_file())
 
-            # 3) 已就绪实例（知识 + 有效独审 + 对接 + adapted_for=2.0.9）：重跑公开命令并选 now → 识别 already_adapted 并返回 adapted_complete，git archive 不含 .adapt/
+            # 3) 已就绪实例（知识 + 有效独审 + 对接 + adapted_for=2.0.8）：重跑公开命令并选 now → 识别 already_adapted 并返回 adapted_complete，git archive 不含 .adapt/
             ext_now = repo_now / "doc" / "extensions"
             shutil.copytree(fixture_a, ext_now / "devops" / "adapters", dirs_exist_ok=True)
             shutil.rmtree(ext_now / "knowledge")
@@ -566,7 +566,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             p_mk = _run(["node", str(scan_now), "--mark-adapted", "--target", str(repo_now)], repo_now)
             self.assertEqual(0, p_mk.returncode, p_mk.stdout + p_mk.stderr)
             _run(["git", "add", "."], repo_now)
-            _run(["git", "commit", "-m", "fully adapted 2.0.9"], repo_now)
+            _run(["git", "commit", "-m", "fully adapted 2.0.8"], repo_now)
             arch_list = _run(["git", "ls-tree", "-r", "--name-only", "HEAD"], repo_now).stdout.splitlines()
             self.assertFalse(any(".adapt/" in p for p in arch_list), f"git 归档不得包含 .adapt/: {arch_list}")
 
@@ -674,7 +674,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
 
             # (c) 旧版本回执
             r_wrong_ver = publish_to_demo.run_post_install_adapt_prompt(
-                fresh_receipt, repo_ctrl, expected_version="2.0.10", choice_provider=lambda _p: "now",
+                fresh_receipt, repo_ctrl, expected_version="2.0.9", choice_provider=lambda _p: "now",
             )
             self.assertEqual("receipt_version_mismatch", r_wrong_ver["status"])
             self.assertFalse(r_wrong_ver["prompted"] or r_wrong_ver["prepare_skill_called"])
@@ -694,8 +694,8 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual("live_status_failed", r_bad_st["status"], r_bad_st)
             self.assertFalse(r_bad_st["apply_called"])
 
-    def test_s41_migrated_history_208_to_209_to_210_teardown_and_lifecycle(self) -> None:
-        """S41 证据组 3 + 证据组 4（从 2.0.8 升级后的历史）：真实 2.0.8→2.0.9 退场旧 activation/三桥 + 显式 --apply 按需建 .adapt/.gitignore + 2.0.9→2.0.10 升级保全与 disable/uninstall/inspect。"""
+    def test_s41_migrated_history_legacy_activation_to_208_to_209_teardown_and_lifecycle(self) -> None:
+        """S41 证据组 3 + 证据组 4（从旧 activation 历史升级）：真实 ec77fa22（标 2.0.7 模拟旧版）→ 2.0.8 退场旧 activation/三桥 + 显式 --apply 按需建 .adapt/.gitignore + 2.0.8→2.0.9 升级保全与 disable/uninstall/inspect。"""
         with tempfile.TemporaryDirectory(prefix="s41-migrated-history-") as td:
             root = Path(td)
             repo = root / "repo-208"
@@ -712,7 +712,9 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             with tarfile.open(tar_208, "r") as tf:
                 tf.extractall(extract_208, filter="data")
             shutil.copytree(extract_208 / "extensions" / "devops", pkg_src)
-            self.assertEqual("2.0.8", yaml.safe_load((pkg_src / "manifest.yaml").read_text(encoding="utf-8"))["version"])
+            legacy_mf = pkg_src / "manifest.yaml"
+            legacy_mf.write_text(legacy_mf.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.7"', 1), encoding="utf-8")
+            self.assertEqual("2.0.7", yaml.safe_load(legacy_mf.read_text(encoding="utf-8"))["version"])
 
             p_208, d_208 = _ext_cli(repo, "install", "--source", str(pkg_src))
             self.assertEqual(0, p_208.returncode, p_208.stdout + p_208.stderr)
@@ -727,7 +729,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (ext / "devops" / "knowledge" / "manifest.yaml").write_text(
-                "entries:\n  - {path: facts/f.md, enabled: true}\nadapted_for: \"2.0.8\"\n",
+                "entries:\n  - {path: facts/f.md, enabled: true}\nadapted_for: \"2.0.7\"\n",
                 encoding="utf-8",
             )
             (ext / "devops" / "adapters" / "scripts").mkdir(parents=True, exist_ok=True)
@@ -738,13 +740,13 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             rev_backup = root / "backup-review.md"
             shutil.copy2(ext / "devops" / ".adapt" / "knowledge-review.md", rev_backup)
 
-            # 2) 同源升级到 2.0.9（无 activation，仅暴露 /story 单桥）
+            # 2) 同源升级到 2.0.8（无 activation，仅暴露 /story 单桥）
             shutil.rmtree(pkg_src)
             publish_to_demo.pack_external_base(DEV_EXT, pkg_src)
             p_209, d_209 = _ext_cli(repo, "install", "--source", str(pkg_src))
             self.assertEqual(0, p_209.returncode, p_209.stdout + p_209.stderr)
-            self.assertEqual("2.0.9", yaml.safe_load((ext / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["version"])
-            self.assertFalse((ext / "devops" / ".adapt" / "install-input.json").exists(), "升级到 2.0.9 后旧 install-input.json 应已退场")
+            self.assertEqual("2.0.8", yaml.safe_load((ext / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["version"])
+            self.assertFalse((ext / "devops" / ".adapt" / "install-input.json").exists(), "升级到 2.0.8 后旧 install-input.json 应已退场")
             self.assertTrue((repo / ".opencode" / "skill" / "story" / "SKILL.md").is_file())
             for retired in ("story-adaptation", "story-knowledge", "story-stats"):
                 self.assertFalse((repo / ".opencode" / "skill" / retired / "SKILL.md").exists(), f"旧顶层桥 {retired} 应已退场")
@@ -762,7 +764,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             r_ign = _run(["git", "check-ignore", "-v", "--no-index", "doc/extensions/devops/.adapt/knowledge-review.md"], repo)
             self.assertEqual(0, r_ign.returncode, r_ign.stdout + r_ign.stderr)
             ign_out = r_ign.stdout.replace("\\", "/")
-            # 实测 2.0.8→2.0.9 升级后 Maison 保留历史 doc/extensions/.gitignore 中的 /devops/.adapt 段（若不存在则直接命中 devops/.adapt/.gitignore:1:*）
+            # 实测 2.0.8→2.0.8 升级后 Maison 保留历史 doc/extensions/.gitignore 中的 /devops/.adapt 段（若不存在则直接命中 devops/.adapt/.gitignore:1:*）
             self.assertTrue(
                 "doc/extensions/devops/.adapt/.gitignore:1:*" in ign_out
                 or "doc/extensions/.gitignore:" in ign_out,
@@ -782,15 +784,15 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
                     ext_gi.write_bytes(saved_ext_gi)
 
             _run(["git", "add", "."], repo)
-            _run(["git", "commit", "-m", "migrated 2.0.9"], repo)
+            _run(["git", "commit", "-m", "migrated 2.0.8"], repo)
             arch_209 = root / "migrated-209.tar"
             self.assertEqual(0, _run(["git", "archive", "--format=tar", "-o", str(arch_209), "HEAD"], repo).returncode)
             with tarfile.open(arch_209, "r") as tf:
                 self.assertEqual([], [n for n in tf.getnames() if "/.adapt" in f"/{n}"])
 
-            # 4) 从 2.0.9 同源升级到 2.0.10：核对 devops/.adapt/（含 .gitignore 与本地工作文件）、knowledge/manifest.yaml、adapters/ 全部保全
+            # 4) 从 2.0.8 同源升级到 2.0.9：核对 devops/.adapt/（含 .gitignore 与本地工作文件）、knowledge/manifest.yaml、adapters/ 全部保全
             m_210 = pkg_src / "manifest.yaml"
-            m_210.write_text(m_210.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
+            m_210.write_text(m_210.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
             p_210, _ = _ext_cli(repo, "install", "--source", str(pkg_src))
             self.assertEqual(0, p_210.returncode, p_210.stdout + p_210.stderr)
             self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
