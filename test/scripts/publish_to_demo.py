@@ -416,7 +416,7 @@ def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool
     version = str(yaml.safe_load(manifest.read_text(encoding="utf-8"))["version"])
     framework = target / "framework"
     harness = framework / "harness"
-    node = ["node", "-r", str(harness / "node_modules/ts-node/register")]
+    node = ["node", "-r", str(harness / "node_modules/ts-node/register/transpile-only")]
     run_args = dict(cwd=harness, capture_output=True, text=True, encoding="utf-8", errors="replace")
     install_root = target / ".extension-install"
     install_source = install_root / "devops"
@@ -1063,7 +1063,7 @@ def run_post_install_adapt_prompt(
         }
 
     harness = target / "framework" / "harness"
-    node_ts = ["node", "-r", str(harness / "node_modules/ts-node/register")]
+    node_ts = ["node", "-r", str(harness / "node_modules/ts-node/register/transpile-only")]
     ps_proc = subprocess.run(
         node_ts + ["scripts/extension.ts", "prepare-skill", "--plugin", plugin_id,
                    "--skill", prompt_payload["adapt_skill_id"], "--project-root", str(target), "--json"],

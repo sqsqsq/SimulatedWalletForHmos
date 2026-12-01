@@ -983,9 +983,10 @@ class HumanReplyTest(unittest.TestCase):
         """
         feed = observe.LiveFeed(self.tmp / "live.jsonl")
         runlog = observe.RunLog(self.tmp / "runlog.md")
+        state: dict = {"run_id": "run-wait-1", "checkpoint_stage": "initial", "closure": {"target_closed": True}}
         (self.tmp / rc.CONCLUDE_FILE).write_text(
-            json.dumps({"reason": "目标已到位"}), encoding="utf-8")
-        state: dict = {}
+            json.dumps({"reason": "目标已到位", "run_id": "run-wait-1", "segment": "initial", "turn": 1}),
+            encoding="utf-8")
         got = rc.wait_for_human_reply(self.tmp, feed, runlog, state, turn=1,
                                       prompt="要进 plan 了")
         runlog.close()
@@ -1005,8 +1006,11 @@ class HumanReplyTest(unittest.TestCase):
         """
         feed = observe.LiveFeed(self.tmp / "live.jsonl")
         runlog = observe.RunLog(self.tmp / "runlog.md")
-        (self.tmp / rc.CONCLUDE_FILE).write_text(json.dumps({"reason": "x"}), encoding="utf-8")
-        rc.wait_for_human_reply(self.tmp, feed, runlog, {}, turn=1,
+        state: dict = {"run_id": "run-wait-2", "checkpoint_stage": "initial", "closure": {"target_closed": True}}
+        (self.tmp / rc.CONCLUDE_FILE).write_text(
+            json.dumps({"reason": "x", "run_id": "run-wait-2", "segment": "initial", "turn": 1}),
+            encoding="utf-8")
+        rc.wait_for_human_reply(self.tmp, feed, runlog, state, turn=1,
                                 prompt="术语我列好了，请确认")
         runlog.close()
         state = rc.read_state(self.tmp)
@@ -1018,8 +1022,11 @@ class HumanReplyTest(unittest.TestCase):
         """取不到原话时要说「取不到」，不能给空串——空串与「模型没说话」同形。"""
         feed = observe.LiveFeed(self.tmp / "live.jsonl")
         runlog = observe.RunLog(self.tmp / "runlog.md")
-        (self.tmp / rc.CONCLUDE_FILE).write_text(json.dumps({"reason": "x"}), encoding="utf-8")
-        rc.wait_for_human_reply(self.tmp, feed, runlog, {}, turn=1, prompt="")
+        state: dict = {"run_id": "run-wait-3", "checkpoint_stage": "initial", "closure": {"target_closed": True}}
+        (self.tmp / rc.CONCLUDE_FILE).write_text(
+            json.dumps({"reason": "x", "run_id": "run-wait-3", "segment": "initial", "turn": 1}),
+            encoding="utf-8")
+        rc.wait_for_human_reply(self.tmp, feed, runlog, state, turn=1, prompt="")
         runlog.close()
         self.assertEqual(rc.read_state(self.tmp).get("awaiting_prompt_source"), "unavailable")
 

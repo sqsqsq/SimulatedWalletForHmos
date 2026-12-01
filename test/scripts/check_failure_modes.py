@@ -1496,12 +1496,12 @@ def _install_clean_20_target(tmp: Path, pkg_src: Path) -> Path:
     _git(target, "config", "core.autocrlf", "false")
     _git(target, "add", "framework.config.json")
     _git(target, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
-    npx = "npx.cmd" if sys.platform == "win32" else "npx"
     harness = target / "framework" / "harness"
+    ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
     env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
     for cmd in (
-        [npx, "ts-node", "scripts/extension.ts", "init", "--project-root", str(target), "--json"],
-        [npx, "ts-node", "scripts/extension.ts", "install", "--source", str(pkg_src), "--project-root", str(target), "--json"],
+        ["node", "-r", ts_reg, "scripts/extension.ts", "init", "--project-root", str(target), "--json"],
+        ["node", "-r", ts_reg, "scripts/extension.ts", "install", "--source", str(pkg_src), "--project-root", str(target), "--json"],
     ):
         p = subprocess.run(cmd, cwd=str(harness), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
         if p.returncode != 0:

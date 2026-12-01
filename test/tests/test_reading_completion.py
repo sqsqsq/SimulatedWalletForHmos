@@ -294,7 +294,7 @@ class TheTechnicalWaitRechecks(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name)
-        state: dict = {}
+        state: dict = {"run_id": "run-reading-1", "checkpoint_stage": "initial", "closure": {"target_closed": True}}
         events: list[str] = []
         feed = SimpleNamespace(emit=lambda name, **_: events.append(name))
         runlog = SimpleNamespace(event=lambda *_: None)
@@ -306,7 +306,12 @@ class TheTechnicalWaitRechecks(unittest.TestCase):
         def sleep(_s):
             slept.append(1)
             if conclude_after and len(slept) == conclude_after:
-                (out / rc.CONCLUDE_FILE).write_text(json.dumps({"reason": "够了"}), encoding="utf-8")
+                (out / rc.CONCLUDE_FILE).write_text(
+                    json.dumps({"reason": "够了", "run_id": "run-reading-1", "segment": "initial", "turn": 3}),
+                    encoding="utf-8",
+                )
+            if len(slept) > 200:
+                raise RuntimeError("wait_for_human_reply 超过 200 次模拟轮询仍未退出（防止死循环与内存暴涨）")
         with p(rc, "refresh_worker_lease", return_value=None), p(rc.time, "sleep", side_effect=sleep), \
                 p(rc, "READING_RECHECK_SEC", 1), unittest.mock.patch("sys.stderr", new=io.StringIO()):
             got = rc.wait_for_human_reply(out, feed, runlog, state, turn=3, kind="local_reading", recheck=recheck)

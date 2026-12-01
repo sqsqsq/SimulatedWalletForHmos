@@ -525,9 +525,9 @@ def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[st
             raise SystemExit(f"[multi] demo 扩展核对失败（adapt-scan --check 退出 {chk_demo.returncode}）："
                              f"{(chk_demo.stdout + chk_demo.stderr).strip()[:600]}")
         tpl_harness = template / "framework" / "harness"
-        npx = "npx.cmd" if os.name == "nt" else "npx"
+        ts_reg = str(tpl_harness / "node_modules" / "ts-node" / "register" / "transpile-only")
         ps_tpl = subprocess.run(
-            [npx, "ts-node", "scripts/extension.ts", "prepare-skill", "--plugin", "devops", "--skill", "story",
+            ["node", "-r", ts_reg, "scripts/extension.ts", "prepare-skill", "--plugin", "devops", "--skill", "story",
              "--project-root", str(template), "--json"],
             cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )

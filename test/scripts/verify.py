@@ -1448,10 +1448,24 @@ def main(argv: list[str] | None = None) -> int:
 
         if lanes:
             eff_workers = getattr(args, "workers", None) or FULL_WORKERS
-            lane_concurrency = 1 if eff_workers <= 2 else len(lanes)
-            with ThreadPoolExecutor(max_workers=lane_concurrency) as pool:
-                lane_outputs = list(pool.map(lambda lane: run_lane(lane, log_dir), lanes))
-            results = [r for lane in lane_outputs for r in lane]
+            # full（高并发 pytest）与 assembly/failure-modes 错峰执行，避免多条重通道同时叠加峰值内存导致 OOM；
+            # full 本身保持满额 workers（默认 8）不降速，其余轻量/辅助通道随后并发收尾（workers<=2 时全串行）。
+            if len(lanes) > 1 and (
+                args.scenario == "handback"
+                or (args.scenario == "affected" and getattr(args, "changed", False)
+                    and (args._affected_plan.get("escalated_to") in ("full", "handback")))
+            ):
+                primary, secondary = lanes[0], lanes[1:]
+                results = list(run_lane(primary, log_dir))
+                sec_concurrency = 1 if eff_workers <= 2 else len(secondary)
+                with ThreadPoolExecutor(max_workers=sec_concurrency) as pool:
+                    sec_outputs = list(pool.map(lambda lane: run_lane(lane, log_dir), secondary))
+                results.extend(r for lane in sec_outputs for r in lane)
+            else:
+                lane_concurrency = 1 if eff_workers <= 2 else len(lanes)
+                with ThreadPoolExecutor(max_workers=lane_concurrency) as pool:
+                    lane_outputs = list(pool.map(lambda lane: run_lane(lane, log_dir), lanes))
+                results = [r for lane in lane_outputs for r in lane]
     finally:
         SHARED.clear()
 

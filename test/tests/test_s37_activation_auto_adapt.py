@@ -58,8 +58,9 @@ def _init_repo(root: Path, adapters: list[str] | None = None) -> None:
 
 
 def _ext_cli(repo: Path, *args: str) -> tuple[subprocess.CompletedProcess, dict]:
-    proc = _run([NPX, "ts-node", "scripts/extension.ts", *args, "--project-root", str(repo), "--json"],
-                repo / "framework" / "harness")
+    harness = repo / "framework" / "harness"
+    ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+    proc = _run(["node", "-r", ts_reg, "scripts/extension.ts", *args, "--project-root", str(repo), "--json"], harness)
     data = {}
     if proc.stdout.strip():
         try:

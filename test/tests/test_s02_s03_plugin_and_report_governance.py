@@ -52,6 +52,12 @@ def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
 
 
+def _ext_run(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    harness = repo / "framework" / "harness"
+    ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+    return _run(["node", "-r", ts_reg, "scripts/extension.ts", *args, "--project-root", str(repo), "--json"], harness)
+
+
 def _link_fw(target: Path) -> None:
     dst = target / "framework"
     if dst.exists():
@@ -194,12 +200,11 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             )
             _run(["git", "add", "framework.config.json"], repo)
             _run(["git", "commit", "-m", "config"], repo)
-            npx = "npx.cmd" if os.name == "nt" else "npx"
-            self.assertEqual(0, _run([npx, "ts-node", "scripts/extension.ts", "init", "--project-root", str(repo), "--json"], repo / "framework" / "harness").returncode)
+            self.assertEqual(0, _ext_run(repo, "init").returncode)
 
             # 1) 任意无手补 .gitignore 工程执行 install --no-enable：Maison 按插件 outputs: [.adapt] 自动生成 <ext>/.gitignore 托管段
             self.assertFalse((repo / ".gitignore").exists())
-            r_noen = _run([npx, "ts-node", "scripts/extension.ts", "install", "--source", str(vendor_devops), "--no-enable", "--project-root", str(repo), "--json"], repo / "framework" / "harness")
+            r_noen = _ext_run(repo, "install", "--source", str(vendor_devops), "--no-enable")
             self.assertEqual(0, r_noen.returncode, r_noen.stdout + r_noen.stderr)
             ext = repo / "doc" / "extensions"
             ext_gi = ext / ".gitignore"
@@ -213,7 +218,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertFalse((ext / "devops" / ".adapt" / "install-input.json").exists())
 
             # 2) enable 后仅生成 .adapt/install-input.json（无 knowledge-review.md / adaptation.yaml）
-            r_en = _run([npx, "ts-node", "scripts/extension.ts", "enable", "devops", "--project-root", str(repo), "--json"], repo / "framework" / "harness")
+            r_en = _ext_run(repo, "enable", "devops")
             self.assertEqual(0, r_en.returncode, r_en.stdout + r_en.stderr)
             self.assertEqual(["install-input.json"], sorted(p.name for p in (ext / "devops" / ".adapt").iterdir()))
             self.assertFalse((ext / "devops" / "adaptation.yaml").exists())
@@ -439,10 +444,9 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             _run(["git", "commit", "-m", "config"], repo)
 
             # 1) 真实原生 extension.ts init + install
-            npx = "npx.cmd" if os.name == "nt" else "npx"
-            r_init = _run([npx, "ts-node", "scripts/extension.ts", "init", "--project-root", str(repo), "--json"], repo / "framework" / "harness")
+            r_init = _ext_run(repo, "init")
             self.assertEqual(0, r_init.returncode, r_init.stdout + r_init.stderr)
-            r_inst = _run([npx, "ts-node", "scripts/extension.ts", "install", "--project-root", str(repo), "--source", str(vendor_devops), "--json"], repo / "framework" / "harness")
+            r_inst = _ext_run(repo, "install", "--source", str(vendor_devops))
             self.assertEqual(0, r_inst.returncode, r_inst.stdout + r_inst.stderr)
 
             ext = repo / "doc" / "extensions"
@@ -650,7 +654,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertTrue(cl_st["adaptation_complete"])
             self.assertEqual("present", cl_st["target"]["adapters"]["status"])
 
-            r_reinst = _run([npx, "ts-node", "scripts/extension.ts", "install", "--project-root", str(clone_dir), "--source", str(vendor_devops), "--json"], clone_dir / "framework" / "harness")
+            r_reinst = _ext_run(clone_dir, "install", "--source", str(vendor_devops))
             self.assertEqual(0, r_reinst.returncode, r_reinst.stdout + r_reinst.stderr)
             self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "knowledge" / "constraints" / "late-added.md").is_file())
             cl_km = yaml.safe_load((clone_dir / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml").read_text(encoding="utf-8"))
@@ -677,9 +681,8 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             )
             _run(["git", "add", "framework.config.json"], repo)
             _run(["git", "commit", "-m", "config"], repo)
-            npx = "npx.cmd" if os.name == "nt" else "npx"
-            self.assertEqual(0, _run([npx, "ts-node", "scripts/extension.ts", "init", "--project-root", str(repo), "--json"], repo / "framework" / "harness").returncode)
-            self.assertEqual(0, _run([npx, "ts-node", "scripts/extension.ts", "install", "--project-root", str(repo), "--source", str(vendor_devops), "--json"], repo / "framework" / "harness").returncode)
+            self.assertEqual(0, _ext_run(repo, "init").returncode)
+            self.assertEqual(0, _ext_run(repo, "install", "--source", str(vendor_devops)).returncode)
 
             ext = repo / "doc" / "extensions"
             shutil.copytree(DEMO_EXT / "knowledge", ext / "knowledge")
@@ -756,9 +759,8 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             _run(["git", "add", "framework.config.json"], repo)
             _run(["git", "commit", "-m", "config"], repo)
 
-            npx = "npx.cmd" if os.name == "nt" else "npx"
-            self.assertEqual(0, _run([npx, "ts-node", "scripts/extension.ts", "init", "--project-root", str(repo), "--json"], repo / "framework" / "harness").returncode)
-            self.assertEqual(0, _run([npx, "ts-node", "scripts/extension.ts", "install", "--project-root", str(repo), "--source", str(vendor_devops), "--json"], repo / "framework" / "harness").returncode)
+            self.assertEqual(0, _ext_run(repo, "init").returncode)
+            self.assertEqual(0, _ext_run(repo, "install", "--source", str(vendor_devops)).returncode)
 
             ext = repo / "doc" / "extensions"
             shutil.copytree(DEMO_EXT / "knowledge", ext / "knowledge")
