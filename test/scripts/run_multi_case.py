@@ -459,9 +459,9 @@ def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[st
             raise SystemExit("[multi] template 残留已退出的 base/examples/")
         if (installed / "base" / ".gitignore").exists():
             raise SystemExit("[multi] template 残留已退出的 base/.gitignore")
-        # 1) 核 template/doc/extensions 与已提交 demo/doc/extensions 逐字节一致（防不同 overlay 替换）
-        demo_files = set(publish_to_demo.enumerate_source(demo_ext))
-        tpl_files = set(publish_to_demo.enumerate_source(installed))
+        # 1) 核 template/doc/extensions 与已提交 demo/doc/extensions 逐字节一致（防不同 overlay 替换；排除被 gitignore 的本机 .adapt/ 运行态）
+        demo_files = {r for r in publish_to_demo.enumerate_source(demo_ext) if not r.startswith(("devops/.adapt/", ".adapt/"))}
+        tpl_files = {r for r in publish_to_demo.enumerate_source(installed) if not r.startswith(("devops/.adapt/", ".adapt/"))}
         if demo_files != tpl_files:
             raise SystemExit(f"[multi] template 与 demo/doc/extensions 文件集不同：多出 {sorted(tpl_files - demo_files)[:5]}、"
                              f"缺少 {sorted(demo_files - tpl_files)[:5]}")
