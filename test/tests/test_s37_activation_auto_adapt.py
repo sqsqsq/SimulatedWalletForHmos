@@ -857,10 +857,13 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
                 self.assertEqual(0, r.returncode, f"step={idx} cmd={cmd}: {r.stdout}{r.stderr}")
                 if idx == 2:
                     st_out = json.loads(r.stdout)
-                    self.assertEqual("LOCAL-R2", st_out.get("feature"), st_out)
+                    self.assertEqual("LOCAL-R2", st_out.get("reqNo"), st_out)
+                    self.assertTrue(st_out.get("success"), st_out)
                     self.assertNotIn("doc/extensions/base/", r.stdout)
 
-            self.assertTrue((repo / "doc" / "features" / "LOCAL-R2" / "AR" / "story-src" / "story-flow.json").is_file())
+            self.assertTrue((repo / "doc" / "features" / "LOCAL-R2" / "AR" / "story-src" / "materials.json").is_file())
+            self.assertTrue((repo / "doc" / "features" / "LOCAL-R2" / "inbox" / "README.md").is_file())
+            self.assertTrue((repo / "doc" / "features" / "LOCAL-R2" / ".usage-id").is_file())
             self.assertTrue((repo / "doc" / "usage.json").is_file())
             self.assertFalse((repo / "doc" / "extensions" / "devops" / ".adapt").exists(), "普通 /story 起步不得创建 .adapt/")
 
