@@ -109,7 +109,7 @@ CLI 测试一律以非沙箱启动（用户长期授权，每轮不必重新征�
 活动 PID、有效 lease、路径越界、链接风险或无法可靠枚举进程时，保留现场并在第 5 步之前停止。
 `sw-story/` 只放可丢弃的临时现场，要长期保留的东西不放在那里。
 
-每轮正式 CLI 前由执行者按当版方案同步仓内 demo；若 CLI 后修订交付物，复测前同步新候选，发布复用最后通过的同一候选。模板按固定顺序装配：核 demo（结构、没有 `doc/features`、git 干净、记下提交）→ 复制 demo（排除 `doc/features`、Framework 活动状态、
+每轮正式 CLI 前由执行者按当版方案同步仓内 demo；若 CLI 后修订交付物，复测前同步新候选，正式 CLI 使用冻结的 RC，获准发布时以最后通过的 RC 为输入仅提升插件版本号（见仓根 AGENTS §7）。模板按固定顺序装配：核 demo（结构、没有 `doc/features`、git 干净、记下提交）→ 复制 demo（排除 `doc/features`、Framework 活动状态、
 `oh_modules`、`build`、`.hvigor`、`__pycache__` 等运行态，业务模块自己的单测目录照常带上）→ 换上被测 Framework：按
 [`test/config/framework-under-test.json`](config/framework-under-test.json) 从维护仓 Git 的固定集成提交按 framework_path 取同一源码候选的子树原始字节（当前保持零本地补丁 `local_patch: null`，核树 OID 与发布清单，
 只留 harness 依赖、锁文件、运行报告与状态等运行态，依赖声明变了就停），在干净进程环境里跑原生 UPDATE 物化已配置的官方 `materialized_adapters`（含官方 `deepseek-harness`） → 把根 `extensions/` 的当前开发源
