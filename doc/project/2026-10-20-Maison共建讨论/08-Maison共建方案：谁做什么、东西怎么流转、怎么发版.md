@@ -1,12 +1,12 @@
 # Maison 共建方案：谁做什么、东西怎么流转、怎么发版
 
-2026-11-05。当前有效方案，接替 [07](07-Maison内外网共建协作方案.md)。人员任命、内网建仓和需要外网配合的能力尚未落实，见 §1 的状态表和 §11。方案的来源与修订依据见 §13。
+2026-12-01 修订，接替 [07](07-Maison内外网共建协作方案.md)。四仓分工与两条版本线沿用原决定。本次按 Maison 源码和 DevOps 实装结果更新 2.x 发布与安装流程；内网落地情况见 §1，核验依据见 §13.3。
 
 ## 1. 一页总览
 
 **目标**：鸿蒙、Web、Android 的业务团队在内网用上验证过的同一套 Maison。Framework、Extensions、各平台独立演进，每个组合都有人负责验证和发布，稳定版与新特性版可以同时维护。
 
-内网发布仓汇集所有部件的源码，由它负责验证、打包，产出 Maison 完整发行包：
+发布负责人在内网发布仓集成源码并构建完整发行包，在代表业务工程安装候选、验证首装与升级。业务维护者收到的是这套已验证的组合。
 
 ```mermaid
 flowchart LR
@@ -19,7 +19,8 @@ flowchart LR
         WEB["Web 仓（高云云）"]
         AND["Android 仓（钟玉生）"]
         ADP["对接层仓（待定）"]
-        BIZ["业务工程"]
+        TEST["内网代表业务工程<br/>安装候选并验证"]
+        BIZ["使用方业务工程"]
     end
     FW -- Framework 源码快照 --> DIST
     EXT -- Extensions 源码快照 --> DIST
@@ -28,33 +29,33 @@ flowchart LR
     WEB -- Profile tag --> DIST
     AND -- Profile tag --> DIST
     ADP -- 对接层 tag --> DIST
-    DIST -- Maison 发行包 --> BIZ
+    DIST -- 候选包 --> TEST
+    TEST -- 测试结果 --> DIST
+    DIST -- 已验证发行包 --> BIZ
     BIZ -. 问题由人转述 .-> FW
 ```
 
-- 内网四个仓都分 `1.x`（稳定）、`2.x`（新特性）两条线。每条线每轮发版走四步：
-  1. 导入 Framework 源码，打包并跑基准测试；
-  2. 导入 Extensions 源码，跑基准测试；
-  3. 收 Web、Android、对接层的 tag，做合入检查；
-  4. 打候选包，全功能测试后发布。
-- 发布仓汇集源码、负责验证和打包。特性改动在各部件自己的源码仓里进行。
-- 平台仓和 Framework 的协作方式，与 Extensions 和 Framework 的协作方式相同：先装好发布仓打出的 Framework 包，再在上面开发自己的部分。
-- 业务工程装的是一个 Maison 发行包。升级方式和 Framework 一致：替换包，再重新初始化（Framework 跑 init，Extensions 跑 adapt）。
-- 有几项需要外网配合才能就绪：Web、Android 进入正式支持，以及 Extensions 2.x 的新目录（§10）。
+内网四个仓各自维护 `1.x` 稳定线和 `2.x` 新特性线。每轮由一位发布负责人跟进四步（§7）：
 
-| 状态 | 内容 |
+1. 从固定 Maison 源码提交构建 Framework，给平台作者提供基线包，在代表工程跑平台基准。
+2. 导入本线 Extensions 源码，在代表工程核配套关系。1.x 走既有安装与适配流程，2.x 导入 DevOps 提供方清单和 `base/`，沿用已选内网对接层。
+3. 收 Web、Android Profile 和内网对接层的 tag，按各自目录归属合入源码。
+4. 从同一发布提交打完整候选包。各维护者在代表工程验证同一候选，发布负责人收齐结果后发版。
+
+发布仓日常做源码合入与构建；`/extension install` 在代表工程和实际业务工程中运行。版本号约束发生在发行件进入已安装的业务工程时，见 §6。
+
+| 状态（截至 2026-12-01） | 已知事实与适用范围 |
 |---|---|
-| 已在用 | Framework、Extensions 在外网开发发布；鸿蒙业务手工拷贝发布件使用 |
-| 代码可见、内网未跑过 | Framework 打包（`release:pack`）和 init；Extensions adapt |
-| 本方案新增 | 内网四个仓和两条线、发布仓的导入与打包流程、基准和全功能场景集、Maison 发行包 |
-| 需外网配合 | 见 §10 |
+| 已核源码和外网实装 | 2026-12-01 核验时 Maison main 与外网 demo 内 Framework `3.1.0` 的源提交均为 `70249c20`。2026-12-01 的 RC2 装配快照 `1c1b8047` 使用 DevOps 源 `6701be84`，116 份受管文件与源码相符，13 份业务知识保留。现行候选与正式 CLI 状态见[版本规划](../../spec/版本规划.md)。 |
+| 内网待验 | 四仓、两条线和完整包是共建设计。内网实际建仓、打包环境、真实对接层及业务工程首装／升级，须由本轮负责人现场验证。 |
+| 平台支持 | 该固定 Maison 提交提供 generic、hmos-app；Web、Android 的 Profile 接入和真实代表工程结果仍待确认，具体支持范围按发行说明。 |
 
 ## 2. 人和责任
 
 | 角色 | 人 | 负责 |
 |---|---|---|
-| Framework 维护者 | 盛强 | 外网开发、发版；把发布提交的源码快照带入内网，附升级说明；处理平台提出的公共能力诉求 |
-| Extensions 维护者 | 王义康 | Extensions 适配、发版（`story-1.0` 对应 1.x，`story` 对应 2.x）；把发布提交的源码快照带入内网，说明配哪个 Framework |
+| Framework 维护者 | 盛强 | 提供所选 Maison 源码提交和升级说明，处理各平台提出的公共能力诉求 |
+| Extensions 维护者 | 王义康 | 提供本线扩展源码提交及配套的 Framework 基线；1.x 取 `story-1.0`，2.x 取 `story` 分支的 DevOps |
 | Web 维护者 | 高云云 | `maison-web` 两条线的开发、测试、打 tag；参与全功能测试中 Web 部分 |
 | Android 维护者 | 钟玉生 | `maison-android`，职责同上 |
 | 对接层维护者 | 待定 | `maison-adapters`：内网需求系统对接层的开发、在真实需求系统上验证、打 tag |
@@ -81,11 +82,11 @@ flowchart LR
 
 | 部件 | 负责人 | 源码仓 | 在发布仓的位置 | 怎样进入发布仓 |
 |---|---|---|---|---|
-| Framework | 盛强 | 外网 Maison 源码仓 | `framework/` | 发布提交的源码快照（如 `git archive` 打出的文件），导入后快照文件不保存 |
+| Framework | 盛强 | 外网 Maison 源码仓 | `framework/` | 导入固定源码提交，在发布仓按该提交的规则构建，记录上游与内网构建提交 |
 | Web Profile | 高云云 | 内网 `maison-web` | `framework/profiles/web-app/` | 平台 tag |
 | Android Profile | 钟玉生 | 内网 `maison-android` | `framework/profiles/android-app/` | 平台 tag |
-| Extensions | 王义康 | 外网 `SimulatedWalletForHmos` | `extensions/base/`（含临时适配样例） | 发布提交的源码快照 |
-| 需求系统对接层 | 待定 | 内网 `maison-adapters` | `extensions/adapters/` | 对接层 tag |
+| DevOps（2.x Extension） | 王义康 | 外网 `SimulatedWalletForHmos` | `extensions/devops/manifest.yaml`、`extensions/devops/base/` | 固定外网 DevOps 源码提交，记其插件版本与配套 Framework |
+| 需求系统对接层 | 待定 | 内网 `maison-adapters` | `extensions/devops/adapters/`（2.x） | 按内网 tag 导入，不随外网 DevOps 导入被覆盖 |
 
 Profile 随 Framework 一起打包；Extensions 和对接层随 Maison 发行包一起交付。业务拿到的是一个发行包。Profile 名 `web-app`、`android-app` 是暂定名，正式名由盛强定。
 
@@ -94,13 +95,15 @@ Profile 随 Framework 一起打包；Extensions 和对接层随 Maison 发行包
 | Maison 线 | Framework | Extensions | 内网四个仓的分支 |
 |---|---|---|---|
 | 1.x 稳定 | 3.0.x（外网 3.0 的维护补丁） | 1.x（`story-1.0` 分支） | `1.x` |
-| 2.x 新特性 | 3.1 及以后（Demo main） | 2.x（`story` 分支） | `2.x` |
+| 2.x 新特性 | 3.1 起，具体取本轮固定的 Maison 源码提交 | DevOps 2.x（`story` 分支） | `2.x` |
 
 这一对应关系依据此前的用户说明（`story-1.0` 对应 Framework 3.0，`story` 跟随 Demo main），开线前由盛强、王义康确认。2.x 稳定、业务迁完后，1.x 停止维护；以后开 3.x，按同样方式加一条线。
 
 ## 5. 仓库
 
 ### 5.1 发布仓 `maison-distribution`
+
+以下展示 2.x 线的源码布局。1.x 线保留与其 Framework 配套的原有扩展结构。
 
 ```text
 maison-distribution/                       分支 1.x、2.x
@@ -114,14 +117,16 @@ maison-distribution/                       分支 1.x、2.x
 │  │  └─ android-app/                      来自 maison-android 的 tag
 │  └─ dist/                                打包输出，不入库
 ├─ extensions/
-│  ├─ base/                                Extensions 包，与业务工程 doc/extensions/base/ 同构，随外网快照
-│  └─ adapters/                            来自 maison-adapters 的 tag
+│  └─ devops/
+│     ├─ manifest.yaml                     提供方清单，声明插件版本、能力与绑定
+│     ├─ base/                             固定外网 DevOps 提交的通用机制
+│     └─ adapters/                         固定内网 maison-adapters tag 的对接实现
 ├─ 打包/
 │  ├─ pack-maison.ps1（或 .sh）             从当前提交打出 Maison 发行包
 │  └─ 模板/安装与升级说明.md
 ├─ 验证/
 │  ├─ 代表工程/hmos-sample/、web-sample/、android-sample/   真实业务代码的副本，测试时复制到 .work/ 并 git init
-│  ├─ 场景/基准.md                          每个平台最核心的流程：安装 → init → adapt → 走一个小需求到 UT 通过
+│  ├─ 场景/基准.md                          代表工程初始化 Framework、安装 DevOps、适配并走一个小需求到 UT
 │  ├─ 场景/全功能.md                        三个平台的主要功能、首装、升级、Extensions 全流程
 │  └─ 结果/maison-2.1.0-rc.1/              按候选存放：每个场景谁测、结果、日志或截图位置
 ├─ 发布/
@@ -130,32 +135,27 @@ maison-distribution/                       分支 1.x、2.x
 └─ .work/                                  不入库：测试现场
 ```
 
-`来源.md` 示例：
+2.x 的 `来源.md` 由发布负责人随导入提交更新。以下字段由实际执行者按选定输入和最终构建物填写。
 
-```text
-线：2.x        本轮：maison-2.1.0，进行到第 3 步
-framework/                        Maison 源码仓 3.2.0，外网提交 a1b2c3d
-framework/profiles/web-app        maison-web  web-2.0.3
-framework/profiles/android-app    maison-android  android-2.0.1（沿用上一版）
-extensions/base/                 SimulatedWalletForHmos 2.1.0，外网提交 e4f5a6b，配 Framework 3.2.0
-extensions/adapters/              maison-adapters  adapters-2.0.2
-```
+| 记录项 | 应记的身份 |
+|---|---|
+| Maison 整包 | 本线候选号或正式 tag、发布仓构建提交、最终 ZIP 的 SHA-256 |
+| Framework | 上游版本及源码提交；内网构建提交、发布存储位置、Framework ZIP 和 sidecar 的 SHA-256 |
+| DevOps | 上游 `extensions/devops/` 源码提交和版本、内网实际打入包的 `manifest.version` |
+| 对接与平台 | `maison-adapters` 的 tag／提交；各平台本轮采用的 Profile tag 和所依赖的 Framework 基线 |
 
-更新按目录归属进行。每次导入或收 tag 单独提交，提交信息写明来源和版本：
-
-| 动作 | 整份替换 | 保留不动 |
+| 动作 | 在发布仓更新 | 同次合入保留 |
 |---|---|---|
-| 导入 Framework | `framework/` | `framework/profiles/web-app/`、`android-app/` |
-| 导入 Extensions | 只替换 `extensions/base/` | 内网 `extensions/adapters/` 保留原样；发布仓不设项目 knowledge |
-| 收平台 tag | `framework/profiles/<名>/` | — |
-| 收对接层 tag | `extensions/adapters/` | — |
+| 导入 Framework | 固定外网提交对应的源码 | 本线已选内网 Profile 的来源与内容 |
+| 导入 DevOps | `extensions/devops/manifest.yaml` 和 `base/` | `extensions/devops/adapters/` 及其已选 tag |
+| 收平台 tag | 对应的 `framework/profiles/<名>/` | 其他已选平台与 DevOps |
+| 收对接层 tag | `extensions/devops/adapters/` | 已选外网 DevOps 机制及其来源记录 |
 
-打包步骤写进 `pack-maison` 脚本，只在 rc 或正式 tag 上执行：
+发布仓拟用 `pack-maison` 组织以下操作。源码导入可以连续提交，冻结候选时才固定本轮发行件。
 
-1. 在 `framework/` 下安装打包依赖，执行 `npm run release:pack`，在 `framework/dist/` 得到 `framework-<版本>.zip` 和 `.manifest.json`；再执行 `npm run release:verify` 核对。打包按目录收集文件，Web、Android 随之进入包内的校验清单。
-2. 建目录 `maison-<版本>/`，放入 Framework 包和整个 `extensions/`。
-3. 从 `来源.md` 生成版本清单，按模板填写安装说明，附上发布说明。
-4. 压成 `maison-<版本>.zip`，计算 sha256，存到团队发布存储。
+1. 本线首次构建，或本轮 Framework 源码、随包 Profile 有变化时，从固定的发布仓提交做干净 checkout，确认选定的 Framework 源码和 Profile 均已提交，依所选版本的规则安装打包依赖和 `harness/` 类型检查依赖。在 `framework/` 运行一次 `npm run release:pack`，取得 `dist/framework-<版本>.zip` 及对应的 `.manifest.json`。用同一份文件执行 `npm run release:verify -- --zip "dist/framework-<版本>.zip" --manifest "dist/framework-<版本>.manifest.json"`，核本轮选择的 Profile 已进入包内清单。记录这次构建的提交、ZIP 与 sidecar 的 SHA-256。
+2. Framework 输入未变化且已有验证过的构建时，从原发布存储取回那份 ZIP 与 sidecar，核对已记录的摘要。只改 DevOps、只改 adapters 和仅将插件候选转正时，均可按此方式复用。ZIP 和 sidecar 的指纹应与代表工程已验证的那一份一致。
+3. 从冻结的发布仓提交取本线配套的 Extensions 源码，与步骤 1 或 2 的原样 Framework 文件按 §6 组装。2.x 记录实际插件号、对接层 tag 和指纹。将完整候选交代表工程验证，再从整包内核对 Framework 文件指纹。正式包及校验值存入团队发布存储。
 
 ### 5.2 平台仓 `maison-web`、`maison-android`
 
@@ -202,28 +202,15 @@ maison-adapters/                           分支 1.x、2.x
 
 ## 6. 发布物与安装
 
-### 6.1 Extensions 的包形态
+### 6.1 外网源码、内网插件包与版本
 
-业务工程的扩展根为 `doc/extensions/`，2.0.6 起各项归属如下：
+外网 DevOps 提交提供 `extensions/devops/manifest.yaml` 和 `base/`；外网 demo 中的知识及模拟对接用于开发验证。内网发布仓把外网源码和本线的 `adapters/` 一起打成可供 Maison 安装的插件。每个业务项目维护自己的知识，发行包只带通用适配方法。
 
-| 目录 | 归谁 | 内容 | 升级时 |
-|---|---|---|---|
-| `base/` | 外网 Extension | 通用机制与知识识别方法 | 整份替换 |
-| `manifest.yaml` | 业务工程根清单 | 机制登记、项目身份与知识激活清单 | 保留原位，adapt 就地合并 |
-| `knowledge/` | 业务工程 | 项目正式知识 | 由本工程 adapt 按需适配 |
-| `adapters/` | 内网对接层维护者 | 发行包选定的需求系统对接实现 | 业务项目随 base 一起替换 |
-| `adaptation.yaml` | 业务 | 已适配版本等状态 | 由 adapt 写 |
+**合入源码按提交；安装联验按包编号。** 发布负责人在组候选时核对上次实际分发的内网插件包。只更新其他部件时可沿用原 DevOps 包。DevOps 包内容变了（包括只换内网 adapters）且需装入现有工程联验时，由发布负责人给变更后的插件使用新的版本号，如本轮的下一个 `-rc.N`，将实发号写入提供方 `manifest.yaml`，在版本清单中保留外网来源版本和对接层 tag。单改 Maison 外层 ZIP 名称不能使同源同插件号的不同内容通过升级。相同插件包重装沿用原号。
 
-- 外网仓持有完整、业务无关的 `extensions/` 交付源（当前仅含 base）。外网 demo 单独持有知识与测试对接，每轮 CLI 前安装候选；修订后复测前更新。发布从通过 CLI 的同一提交取交付源，核身份即可。
-- 内网发布仓的 Extensions 部分只有 `base/` 和 `adapters/`。导入外网版本时只换 base；对接层独立接收内网 tag。内网发行包把这两个目录一起交给业务工程。
-- 业务工程的 `paths.extension_dir` 保持 `doc/extensions`，原知识登记继续相对根 manifest 解析。
-- demo 维护本项目正式知识并校准方法。发布仓只交付通用方法；首次使用的业务仓由 /story adapt 从该项目证据生成知识，升级按版本演进定向适配。
+例如内网已经分发 DevOps `2.0.8`，外网 `base/` 保持原提交，本轮仅更换 adapters tag，可以测试 `2.0.9-rc.1`，获准后转为 `2.0.9`。发布负责人按实际分发历史选择仍可转正的目标号，来源记录继续保留原外网提交。
 
-这一目录是 Extensions 2.x 的整改目标，由王义康在 Extensions 2.x 的 Spec 里设计并实施，前提见 §10。主要改动有三项：
-
-- 拆出 `base/`、`knowledge/`、`adapters/` 三个目录；
-- Extensions 的脚本从 `../adapters/` 加载对接层；
-- 业务工程替换 base 和 adapters 后沿已有 Story 入口就地执行 adapt，由它按新版登记刷新宿主跳板。
+正式 CLI 使用冻结的 RC。需要修交付内容时，在所属仓修复，发布仓重新集成、递增相应候选号并复测。获准发布时，以上一份通过的 RC 为输入，DevOps 包只将提供方清单的版本字段转为正式号，核其余文件集合和字节一致，并从已测 RC 验证正式包的安装与游标读回。保留被测 RC、正式包两份身份及其对应关系。
 
 **1.x 线的过渡做法**：
 
@@ -233,79 +220,72 @@ maison-adapters/                           分支 1.x、2.x
 
 ### 6.2 Maison 发行包
 
+下面是 2.x 的建议发行布局。尖括号取本轮实际版本；支持的 Profile 以已构建的 Framework 清单和本轮验证结果为准。
+
 ```text
-maison-2.1.0.zip（另附 maison-2.1.0.zip.sha256）
-└─ maison-2.1.0/
-   ├─ 安装与升级说明.md                首装、升级步骤（§6.4）
-   ├─ 发布说明.md                     支持范围、已知问题、相对上一版的变化
-   ├─ 版本清单.md                     发布仓 tag 和提交；每个部件的来源和版本
-   ├─ framework-3.2.0.zip            发布仓打出的 Framework 包，含 web-app、android-app
-   ├─ framework-3.2.0.manifest.json
-   └─ extensions/
-      ├─ base/                        外网机制包，含适配方法，无成品知识
-      └─ adapters/                    内网对接层，首装和升级均随 base 交付
+maison-<整包版本>.zip                     另附整包 SHA-256
+└─ maison-<整包版本>/
+   ├─ 安装与升级说明.md
+   ├─ 发布说明.md、版本清单.md
+   ├─ framework-<Framework版本>.zip
+   ├─ framework-<Framework版本>.manifest.json
+   └─ extensions/devops/                 可直接作为插件来源的目录
+      ├─ manifest.yaml                   kind: plugin，实际交付的 devops 版本
+      ├─ base/                           外网机制
+      └─ adapters/                       内网需求系统对接实现
 ```
 
 ### 6.3 装好后的业务工程（2.x）
 
 ```text
-<业务工程>/                                 可位于 Git 根或仓内子目录
-├─ framework/                               解压 framework-3.2.0.zip 得到
-│  └─ harness/node_modules/                 init 时 npm install 生成，不入库
-├─ framework.config.json                    init 生成：项目名、project_profile、架构分层；paths.extension_dir 指向 doc/extensions
-├─ framework.local.json                     个人工具链路径，不入库
-├─ AGENTS.md、CLAUDE.md 等                   init 生成宿主入口；adapt 写 Extensions 标记区
-└─ doc/
-   ├─ architecture.md、module-catalog.yaml   init 生成骨架，业务填写
-   ├─ usage.json                            使用记录
-   └─ extensions/
-      ├─ manifest.yaml               留在扩展根
+<业务工程>/
+├─ framework/                            选定的 Framework 构建物
+├─ framework.config.json                 项目配置，paths.extension_dir 指定扩展根
+├─ .extension-install/devops/            示例：项目内稳定的插件来源目录
+├─ <所选宿主的 Story 桥>                  Framework 按提供方声明物化
+└─ doc/extensions/                       以下为默认扩展根，实际取工程配置
+   ├─ manifest.yaml                      kind: host，记录来源、启停、绑定选择及受管文件指纹
+   └─ devops/
+      ├─ manifest.yaml                   kind: plugin，已安装的提供方清单
       ├─ base/
-      ├─ knowledge/
       ├─ adapters/
-      └─ adaptation.yaml
+      ├─ knowledge/                      业务工程维护的知识正文
+      │  └─ manifest.yaml                登记路径、启停、次序、adapted_for 和已审摘要
+      └─ .adapt/                         显式适配按需创建，本机临时件由目录内 .gitignore 忽略
 ```
+
+业务知识及独审报告不随插件发行。空扩展根首次原生安装可建立宿主清单；用户选择的宿主获得同一个 `/story` 入口，`/story adapt` 是其子命令。
 
 ### 6.4 首装与升级
 
-首装，在业务工程的接入分支上进行：
+以下操作由业务维护者在接入分支执行，内网验证时由发布负责人在代表工程副本走同一流程。先核发行包 SHA-256 与本轮支持范围。将发行包里的 `extensions/devops/` 放在工程内稳定的来源目录，例如 `.extension-install/devops/`；后续用相同目录提供新版。
 
-1. 从发布说明确认要装的版本和支持范围，核对发行包的 sha256。
-2. 把 `framework-<版本>.zip` 解压到工程根，得到 `framework/`。
-3. 先将同一内网包的 base、adapters 完整放入业务扩展根。首次在原位根 manifest 做最小登记；已有合法业务登记随项目保留。
-4. 在业务工程运行 framework-init 并选定宿主，确认 Story 桥指向 base 内唯一源。
-5. 从已生成的入口执行 /story adapt。知识为空时基于目标生成并登记，已有知识则据已适配版本分析演进，允许无需新增。成功后读回正式知识并记版本。
-6. 在 `framework.local.json` 里填写个人工具链路径。
-7. 按安装说明里的接入验收项确认可用，再合入业务主线。
-
-首次物化的有效结果是宿主能从新会话进入 base 中的 Story。
-
-升级：
-
-1. 若本轮同时更新 Framework，替换其发行文件；把同一内网发行包的 base、adapters 替换到业务工程。
-2. 每次更新 Extension 都执行 framework-init，取得指向新版 base 的宿主入口后，执行 `/story adapt`，按新版包完成业务适配。
-3. 上述目录替换保留项目知识、根 manifest、适配游标和业务配置；adapt 按实际事项更新知识及登记。
-4. 2.x 不接续 1.x 的在途需求：在途需求在 1.x 工程上做完，新需求进 2.x。
+| 现场 | 操作 | 验到哪里 |
+|---|---|---|
+| 新业务仓接入 | 解压 Framework，执行 `/framework-init`，选定宿主并填本机必要配置。执行 `/extension install .extension-install/devops`，随后从生成的桥进入 `/story adapt` 完成首次知识和对接适配。 | 从实际宿主打开 Story，核其指向已装插件。适配完成后从业务知识清单读回版本、启停与已审摘要。 |
+| 1.x 首次迁入 2.x | 先提交接入基线或备份旧扩展根和旧宿主桥，保全知识、业务规则、对接实现及在途需求所需文件；确认旧资产可以从原线或备份取回后，清理旧扩展根，仅留 `knowledge/`。业务自有规则仍放业务职责位置。发行包已带同名 adapters 时，由内网对接层维护者比较旧实现与发行件，按其仓的正常修订流程处理仍需保留的差异。按当前迁移约定在保留知识的根下建立初始宿主清单（三行字段分别为 `schema_version: "2.0"`、`kind: host`、`plugins: {}`），更新 Framework 并运行 `/framework-init`。再从稳定来源执行原生安装；旧桥若报归属冲突，只对核实的旧路径授权替换。执行 `/story adapt` 迁入符合 DevOps 定义的知识。 | 同名桥到达新插件，核迁入知识正文、登记与读回结果。1.x 在途需求仍在原线做完。 |
+| 既有 2.x 只更新 DevOps | 把完整新插件包解到已登记的来源位置，移去来源中已退出的旧包文件，执行同一条 `/extension install .extension-install/devops`。Maison 按文件归属升级机制与随包对接并刷新桥；遇本地改写冲突按回执处理。需要处理适配待办或推进业务游标时，进入 `/story adapt`。 | 核已装插件号、对接脚本、业务知识和宿主选择。仅版本待更新且本机有同摘要有效报告时复用报告、读回新游标。 |
+| 同轮也更新 Framework | 先换本轮 Framework，执行 `/framework-init` 的 UPDATE，再按本轮 DevOps 是否变更执行相应步骤。 | 代表工程用本次配套组合从真实宿主进入需求流程。 |
 
 ## 7. 一轮发版的四步
 
 ```mermaid
 sequenceDiagram
-    participant 盛强
-    participant 王义康
-    participant 发布负责人
-    participant 部件作者 as 平台作者 / 对接层维护者
-    盛强->>发布负责人: ① Framework 源码快照＋升级说明
-    发布负责人->>发布负责人: 导入、打包、跑基准测试
-    发布负责人->>部件作者: 基准结果和 Framework 包
-    发布负责人->>王义康: 基准结果
-    王义康->>发布负责人: ② Extensions 源码快照（或说明旧版兼容）
-    发布负责人->>发布负责人: 导入、跑基准测试
-    部件作者->>发布负责人: ③ tag
-    发布负责人->>发布负责人: 收 tag、合入检查
-    发布负责人->>部件作者: ④ rc 候选包，按场景分工测试
-    部件作者->>发布负责人: 测试结果
-    发布负责人->>发布负责人: 汇总，通过后发版
+    participant FW as 盛强／Maison 源码仓
+    participant EXT as 王义康／DevOps 源码仓
+    participant DIST as 发布负责人／内网发布仓
+    participant COMP as 平台和对接层作者／各部件仓
+    participant TEST as 代表业务工程
+    participant BIZ as 业务维护者
+    FW->>DIST: ① 固定 Framework 源码提交与升级说明
+    DIST->>TEST: 构建 Framework，验证本线平台基准
+    DIST->>COMP: 提供本轮 Framework 基线包
+    EXT->>DIST: ② 固定本线 Extensions 源码提交与配套基线
+    DIST->>TEST: 按本线入口验证 Framework 和 Extensions 组合
+    COMP->>DIST: ③ Profile 与 adapters 的 tag、依赖与自测结果
+    DIST->>TEST: ④ 冻结发布提交，组装完整候选包
+    TEST-->>DIST: 各作者交首装、升级、业务场景结果及候选身份
+    DIST->>BIZ: 获准发布的完整包、版本清单与安装说明
 ```
 
 ### 第 1 步：导入 Framework，作为本轮起点
@@ -314,7 +294,7 @@ sequenceDiagram
 |---|---|
 | 谁 | 盛强带入快照，发布负责人执行 |
 | 在哪 | 发布仓对应的线：3.0.x 进 `1.x`，3.1 起进 `2.x` |
-| 做什么 | 按 §5.1 的规则导入 `framework/`，更新 `来源.md` 并提交；打出 Framework 包；装进代表工程，跑**基准场景集** |
+| 做什么 | 导入固定 Maison 源码提交并记录上游身份，按 §5.1 构建、校验 Framework。把同一份构建物交代表工程运行平台基准，保留内网构建提交、Profile 和结果 |
 | 产出 | 基准结果（哪些通过；哪些因 Extensions、Profile 还没适配而失败，各归谁）；本线的 Framework 包 |
 | 交给谁 | Framework 包和基准结果交平台作者、对接层维护者，用于同步；基准结果交王义康 |
 | 完成 | 本线已切到新 Framework，基准结果已记录并通知到人 |
@@ -323,9 +303,9 @@ sequenceDiagram
 
 | 项 | 内容 |
 |---|---|
-| 谁 | 王义康在外网适配发布并带入快照，发布负责人执行 |
+| 谁 | 王义康交付已适配的固定源码提交及配套基线，发布负责人导入 |
 | 在哪 | 外网对应分支（`story-1.0` 或 `story`）→ 发布仓同一条线 |
-| 做什么 | 只导入 `extensions/base/`，保留内网 adapters，更新 `来源.md`，重跑基准场景集。旧版 Extensions 兼容新 Framework 时，由王义康写明，本步沿用第 1 步的结果 |
+| 做什么 | 1.x 导入原有 Extensions 布局，用已经安装 Extensions 的代表工程走本线既有适配流程，核 Story 入口与 Framework 基线。2.x 导入提供方清单和 `base/`，保留已选内网 `adapters/`，在代表工程运行原生安装并核配套结果。两线都更新来源记录；组合和验证对象相同时可引用第 1 步结果 |
 | 产出 | 第二份基准结果 |
 | 完成 | 本线的 Framework 和 Extensions 组合已确定，基准结果已记录 |
 
@@ -344,10 +324,10 @@ sequenceDiagram
 | 项 | 内容 |
 |---|---|
 | 谁 | 发布负责人组织；平台作者测各自平台，发布负责人测鸿蒙、首装和升级 |
-| 做什么 | 打 rc tag（如 `maison-2.1.0-rc.1`），冻结输入；用 `pack-maison` 打出候选包；所有人用同一个候选包，在代表工程上跑**全功能场景集**，包括三个平台的主要功能、从候选包首装、从业务在用的旧版本升级、Extensions 全流程；结果存进 `验证/结果/<候选>/` |
-| 失败 | 交给对应负责人修复，修好后出新候选；只重跑受影响的场景，部件版本相同的场景沿用原结果 |
-| 产出 | 正式 tag（如 `maison-2.1.0`）、Maison 发行包、发布说明 |
-| 完成 | 全功能场景集在同一个候选包上通过；发行包和发布说明已存档，并通知业务 |
+| 做什么 | 冻结本轮输入并标记发布仓候选提交。发布负责人按 §5.1 组装完整包，交各维护者在代表工程按本线入口验证。两线均在声明支持的平台验证主要业务场景、适用的首次接入与在用版本升级。2.x 的正式 CLI 使用冻结的 RC，覆盖 DevOps 流程。结果与候选指纹一起入 `验证/结果/` |
+| 失败 | 按归属修复。交付内容变更则新建候选并复验受影响场景；同件重跑沿用原号，已验且输入相同的结果可引用 |
+| 产出 | 发布负责人从最后通过的组合转正。2.x DevOps 按 §6.1 核仅版本字段变化并验证升级，记录被测 RC 与正式插件号。两线都沿用经过验证的 Framework ZIP 与 sidecar，记录发布仓提交、Framework 构建与部件来源，打 Maison 正式 tag 并记录正式包 SHA-256 |
+| 完成 | 发布负责人将已核正式包、支持范围和升级说明交业务维护者，能由版本清单追溯到同一候选的代表工程结果 |
 
 ### 从哪步开始
 
@@ -358,11 +338,18 @@ sequenceDiagram
 | 只有 Web、Android 或对接层的功能或修复 | 第 3 步 |
 | 只有打包或安装说明出错 | 第 4 步（§9.2） |
 
-一轮还没走完又来了新 Framework：候选还没冻结的，由发布负责人决定本轮换用新版（回到第 1 步）还是留到下一轮；候选已冻结的，留到下一轮。
+以下两条操作以 2.x 为例。
+
+**外网只更新 DevOps。** 王义康交新源码提交，发布负责人从第 2 步导入 `manifest.yaml` 和 `base/`，核原内网 adapters tag 和文件未变；按 §5.1 取用原 Framework ZIP 与 sidecar，核摘要后从本轮发布提交组装候选包。在已装旧插件的代表工程同源安装，核新版 Story 能调用原对接、业务知识仍可读。第 4 步通过后，业务维护者按 §6.4 用正式包升级。
+
+**内网只更新 adapters。** 对接层维护者交新 tag，发布负责人从第 3 步更新 `adapters/`，沿用并记录原外网 DevOps 提交与 Framework 构建。按 §5.1 取用原 Framework ZIP 与 sidecar 并核摘要。按 §6.1 选可转正版本，给实际变化的插件包分配候选号。在代表工程用原来源运行 `/extension install`，核新对接已生效，业务知识正文、启停和次序保留；涉及真实内网服务的场景由内网验证。发布后，已装业务仓从同一来源升级到新的正式插件号。
+
+一轮还没走完又来了新 Framework：候选尚未冻结时，由发布负责人决定回第 1 步还是留到下一轮；已冻结时留到下一轮。
 
 ## 8. 并行
 
 ### 8.1 1.x 和 2.x 同时进行
+以下版本号用于说明两条线如何并行。
 
 ```mermaid
 flowchart TB
@@ -390,7 +377,7 @@ flowchart TB
 
 1. 平台作者写文字需求：要支持什么、为什么、做到什么程度算可用。内容只写需求，不带内网代码。
 2. 由内外网都能访问的人交给盛强，排进 Framework 的版本计划，在外网实现并用外网示例工程验证。Android 的工程拓扑能力就是一例（§10）。
-3. 新 Framework 发版后，从第 1 步进入对应的线。
+3. 公共能力有可验证的固定源码提交后，从第 1 步进入对应线，记录验证基线。
 4. 等待期间，平台作者先做不依赖新能力的部分；依赖新能力的功能，留到新能力就绪后再写进支持范围。
 
 ### 9.2 发行包或安装说明本身出错
@@ -407,10 +394,10 @@ flowchart TB
 |---|---|---|
 | 业务自己的知识、规则、配置 | 业务团队修改 | — |
 | Web、Android Profile 或对接层 | 部件作者在对应仓、对应线修复，打新 tag | 第 3 步 |
-| Framework 或 Extensions | 内网分析的人写清现象、复现条件和期望，交给盛强或王义康；外网发版后导入 | 第 1 步或第 2 步 |
+| Framework 或 Extensions | 内网分析的人写清现象、复现条件和期望，交给盛强或王义康；按外网修复提交重新导入并验证 | 第 1 步或第 2 步 |
 | 发行包、安装说明 | 发布负责人修正 | 第 4 步 |
 
-定位清楚之前，业务工程里的 `framework/` 和 `doc/extensions/base/` 保持发行包原样。只有该业务的配置和在途需求能在上一个版本上继续时，才回退到上一个版本；否则保持现场，等修复版本。
+定位期间保全业务工程中的 Framework 与 DevOps 已装文件、业务知识和运行现场。只有配置和在途需求能在上一版继续时才回退，否则保持现场并等待已验证的修复版本。
 
 ### 9.5 某个部件赶不上本轮
 
@@ -424,16 +411,13 @@ flowchart TB
 
 | 事项 | 现状与依据 | 谁做 |
 |---|---|---|
-| init 能选到 Web、Android | init 的工程类型菜单只有 generic、hmos-app（Maison `skills/reference/confirmation-registry.yaml`） | 盛强 |
-| Web、Android 的 fixture 能在源码测试中运行 | fixture 扫描根只登记了 hmos-app、generic（Maison `harness/tests/run-tests.ts`）；发布件里的 `npm test` 是 `check:global`，不跑 fixture | 盛强 |
-| 发布仓能直接执行 `release:pack`、`release:verify` | 打包按目录收集文件（Maison `scripts/release-pack-rules.mjs`）；这套命令在发布仓里能否跑通、打包依赖能否在内网安装，需要核实 | 盛强核实，需要时说明发布仓里的打包方式 |
-| Android 多仓、二进制依赖的工程结构 | 需要 Framework 新增核心能力；Maison 的 Android 适配计划排在 3.2.0，只能进 2.x 线 | 盛强按版本计划交付 |
-| Extensions 2.x 目录整改 | 2.0.6 保留扩展根 manifest 和现有知识登记；须核机制迁入 base 后的 Story 宿主入口与升级组合（§6.1） | 王义康 |
+| Web、Android 的 Profile 接入 | 固定源码提供 generic、hmos-app；待平台作者交 Profile tag 后，在代表工程确认 init 可选、宿主入口和阶段规则可用 | 盛强与平台维护者 |
+| 平台测试是否实际执行 | 核本线 Framework 源码测试是否发现所交 Profile 的 fixture，并在结果中列明平台与用例；代表工程另验真实工具链 | 发布负责人、平台维护者；公共测试入口问题交盛强 |
+| 内网 Framework 构建 | 外网源码提供 `release:pack` 与 `release:verify`。内网依赖获取、选定 Profile 进包和代表工程验证需在发布仓现场完成 | 发布负责人；公共打包能力问题找盛强 |
+| Android 工程拓扑与平台能力 | 对照 Android 代表工程核多仓及二进制依赖；支持时间以实际 Framework 提交和场景验证为准 | 平台维护者与盛强 |
+| DevOps 与内网对接 | 2.x 插件布局及原生安装已在外网 demo 验证；内网需从自己的 adapters tag 打完整包并联调真实需求系统 | 王义康、内网对接层维护者与发布负责人 |
 
-这些就绪之前：
-
-- Web、Android 只在代表工程里试验，发布说明的支持范围暂不列入；
-- Extensions 2.x 保持现有目录。
+Web、Android 在各自代表工程取得本轮组合结果后，由发布负责人列入对应发行版支持范围。
 
 ## 11. 先做的事
 
@@ -443,8 +427,8 @@ flowchart TB
 | 2 | 核 §10 各项 | 盛强、王义康 | 写明哪个版本提供、就绪前怎么试 |
 | 3 | 建四个仓和 `1.x`／`2.x` 线；迁入 Web、Android 现有源码和历史；从已接通的业务工程提取对接层 | 高云云、钟玉生、对接层维护者 | 每个部件都能在自己的 demo 或工程上跑通 |
 | 4 | 发布仓 1.x 线导入内网当前在用的 Framework、Extensions 源码；在发布仓跑通 `release:pack`；写 `pack-maison`；建鸿蒙代表工程和基准场景集；跑第一次基准测试 | 发布负责人；盛强、王义康带入快照 | 1.x 有了第一份基准结果和第一个 Framework 包 |
-| 5 | 1.x 出第一个 Maison 发行包，在一个真实鸿蒙业务工程上首装 | 发布负责人 | 第一个正式版本和发布说明 |
-| 6 | Extensions 2.x 目录整改完成后，2.x 线开始第一轮 | 王义康；发布负责人 | 2.x 完成第 1、2 步 |
+| 5 | 1.x 出第一个 Maison 发行包，在一个真实鸿蒙业务工程验证本线既有接入与适配，发行包独立安装能力按 §6.1 核实 | 发布负责人 | 第一个正式版本和发布说明 |
+| 6 | 2.x 线选定 Framework 与 DevOps 固定源码基线，保留内网 adapters，开始第 1、2 步，筹备代表工程以核原生安装、同源升级与适配 | 王义康；发布负责人 | 有来源记录、构建物和首轮组合基准；内网待验项有负责方 |
 
 ## 12. 还没定的事
 
@@ -453,7 +437,7 @@ flowchart TB
 | 首轮发布负责人 | 团队 |
 | 对接层维护者，以及从哪个业务工程提取首个版本 | 团队 |
 | Web、Android Profile 的正式名称 | 盛强 |
-| Extensions 2.0.6 目录调整后的宿主入口与升级组合验证 | 王义康 |
+| 首个内网 DevOps 组合采用的 adapters tag、候选提交与真实需求系统验收结果 | 对接层维护者、发布负责人与业务验收人 |
 | 基准场景集、全功能场景集的具体内容 | 首轮发布负责人与部件作者 |
 | 1.x 何时停止维护 | 需求方与发布负责人，看业务迁移进度 |
 | 黄志强、潘雨晨的分工；做公共能力需要外网和强模型条件 | 团队 |
@@ -470,8 +454,9 @@ flowchart TB
 | 11-04 | 当前讨论"缺少一个让人看懂的描述"，"有些设计没有考虑真实情况，过于理想化"；内网体系、发布流程太重，Profile 被当成插件；内网现状是手工把发布件拷进业务仓 | 新写替代 07 的方案，读者是共建成员，开头放一页总览 |
 | 11-05 | "你设计的走向了过于简单的极端，没有充分考虑实际场景的复杂度"；必须覆盖：fwk 新版本更新发布仓并基准测试、ext 适配合入并基准测试、profile 从发布仓取 fwk 开发后提交、发布仓全功能测试并发布，"上述 1-4 可能同时并行发生在 maison 的 1.x（稳定发布分支）、2.x（新特性开发分支）" | 分仓、两条线、四步发版（§4、§7、§8） |
 | 11-05 | "发布仓不应该归档 zip 实体，而是源码，要发布还是走发布仓的打包流程"；"发布仓是一个聚合态的 Maision 全功能代码仓，它本身不直接演进特性，但是要提供源码管理、功能验证、打包发布的能力"；profile 与 framework 的协作"类似当前 story 跟 framework 的协作"；story 后续也同步源码到发布仓；对接层作为内网部件随包发布 | 发布仓聚合源码并打包（§5.1）；平台仓带 demo（§5.2）；对接层仓（§5.3） |
-| 11-05 | 改造 Extensions 为 knowledge、adapters、base，"以后只替换 base"；"story 的发布包结构，不是应该跟业务仓的 Extensions 里的结构一样吗"；base 里的样例"会提交到业务代码仓，这个有点问题" | 发布包与业务工程同构，升级为替换 base 后执行 adapt，样例留在包里（§6） |
-| 11-23 | 外网包只交 base，内网发布仓导入时保留 adapters；业务项目替换 base 和 adapters，再执行 adapt | 本轮裁定更新 11-05 的范围。现行流程见 §6，样例随 base，业务 manifest 保持原位 |
+| 11-05 | 改造 Extensions 为 knowledge、adapters、base，明确可替换的交付内容以及业务资产归属 | 当时讨论目录归属；业务安装方式现按 §6 的插件协议 |
+| 11-23 | 外网交机制，内网导入时保留 adapters；业务仓接收同一内网发行的机制和对接 | 归属继续有效，DevOps 2.x 的提供方清单、安装与适配分工按 §6 |
+| 12-01 | 内网发布仓集成源码并从自己的提交发布。正式 CLI 使用冻结的 RC，正式号留给发布流程 | §5–7 区分源码集成、代表工程安装与业务升级，并记录整包、插件和部件各自的身份 |
 | 11-05 | "文档里不要叫 story 吧，应该是 extensions"；"文档有多轮迭代的打补丁问题，请重新整理" | 部件统称 Extensions；本文整体重写 |
 
 ### 13.2 被更正的判断
@@ -486,26 +471,25 @@ flowchart TB
 | 固定一位发布负责人 | 用户原话："这个不是关键，理论上共建团队的任何人都可以轮值负责" | 每条线每轮指定一人，交接靠发布仓里的记录（§2、§9.3） |
 | 发布仓归档上游 Framework ZIP 和 Demo | 用户要求发布仓放源码，并由它自己打包 | §5.1 |
 | 平台从上游 ZIP 手工组装自测工程 | 与 Extensions 已在用的协作方式不一致 | 平台仓带 demo，按发布仓打出的包同步（§5.2） |
-| Extensions 以正式 Demo 作为发布形态 | Demo 是开发测试工程 | 发布 `base/`，随 Maison 发行包交付（§6.1） |
-| 业务仓首次如何生成知识 | 已选择不发整套 demo 样例 | adapt 依据目标仓生成；demo 仅作维护校准，方法与真实效果验收见 2.0.6 S33。 |
-| 迁移 manifest 导致知识越出扩展根 | 2.0.6 已确定 manifest 保持原位 | 原知识登记有效，待验的是机制搬迁后的 Skill 入口（§10） |
+| Extensions 以正式 Demo 作为发布形态 | Demo 用于集成验证 | 从外网固定提交取提供方清单和 base，内网加入选定对接层后交付（§6.1） |
+| 业务仓首次如何生成知识 | 项目知识需反映真实工程 | 首次 adapt 从目标证据起步，业务维护者持有正文和登记 |
+| 机制、开关和知识共用根 manifest | 2.x 各有所有者 | host 清单记插件选择，devops 清单声明能力，业务知识清单记启停、游标与摘要（§6.3） |
 
 ### 13.3 核到的事实
 
-以下来自本地源码的只读核对，没有在内网运行过。
+2026-12-01 按 Maison 远端 main 固定提交 `70249c2039279e6d440b51a427572a2dda3f6600`、本仓 RC2 装配快照 `1c1b8047` 及当时规范核对。外网实装和内网方案分别留证。
 
 | 事实 | 来源 |
 |---|---|
 | Profile 位于 `framework/profiles/<id>/`，由 profile.yaml、规则 overlay、harness provider 和 Skill 补充组成 | Maison `profiles/README.md`、`profiles/hmos-app/` |
-| init 菜单为 `1=generic 2=hmos-app` | Maison `skills/reference/confirmation-registry.yaml` |
-| fixture 扫描根只登记了 hmos-app、generic；发布件里的 `npm test` 是 `check:global` | Maison `harness/tests/run-tests.ts`、`demo/framework/README.md` |
+| 此次固定提交含 generic、hmos-app 两个 Profile 实现；Web、Android 的正式接入仍需取得版本与代表工程结果 | [Maison profiles（固定提交）](https://github.com/sqsqsq/agent-maison/tree/70249c2039279e6d440b51a427572a2dda3f6600/profiles) |
 | Framework 打包按目录收集文件；版本取自 `package.json`，构建标识取打包所在仓的 HEAD；输出到 `dist/` | Maison `scripts/pack-release.mjs`、`scripts/release-pack-rules.mjs` |
 | 发布件带逐文件校验清单；`framework/harness/node_modules` 不随包，由 framework-init 安装 | Maison `harness/scripts/utils/framework-integrity.ts`、`demo/framework/README.md` |
-| Android 适配要新增工程拓扑核心维度和 init 问询，计划在 3.2.0 | Maison `.cursor/plans/android_工程适配_5e3400c3.plan.md` |
-| Framework 在扩展根读 manifest，技能入口固定在扩展根 `skills/`，知识清单在 manifest 里；引用路径不得含 `..`、必须落在扩展根内 | Maison `harness/extension-loader.ts`、`harness/scripts/utils/instance-skill-bridge.ts`、`harness/scripts/utils/project-relative-path.ts` |
-| 本仓 Extensions 与 Framework 的协作：`demo/framework/` 只读，经解压加 framework-init UPDATE 同步；在 `extensions/` 开发；测试时装入一次性工程 | 本仓 `AGENTS.md` |
-| adapt 按目录归属替换包的内容、合成 manifest、按演进记录适配目标；来源目前须是带 `framework.config.json` 的工程，目标须是 Git 根 | `extensions/skills/story-adaptation/SKILL.md`、`scripts/adapt-scan.mjs` |
-| 当前 `adaptation.yaml`、`knowledge/`、`skills/story/scripts/adapters/` 归目标 | `extensions/adaptation.yaml`、`extensions/skills/story-adaptation/SKILL.md` |
+| demo 内 Framework 版本为 3.1.0，source_commit 与当日 Maison main 相符；原生扩展协议支持 host／plugin 两层清单及按声明物化桥 | [Framework 身份](../../../demo/framework/RELEASE-MANIFEST.json) · [原生协议](../../../demo/framework/docs/evolution/extension-protocol-v1.md) |
+| RC2 装配快照 `1c1b8047` 的 demo 从稳定来源装入源提交 `6701be84` 的 DevOps 2.0.8-rc.2，知识游标与已审摘要随适配读回 | 在固定快照查 `extensions/devops/manifest.yaml`、`demo/doc/extensions/manifest.yaml` 与 `demo/doc/extensions/devops/knowledge/manifest.yaml`；现行候选见[版本规划](../../spec/版本规划.md) |
+| 仓内隔离用例分别覆盖复制布局下的两轮外网导入保留 adapters，以及业务原生同源安装升级与资产保全。内网发布仓组包、代表工程从实际发行物安装及真实需求系统调用均待现场验收 | [组合回归](../../../test/tests/test_in_place_adapt_and_distribution.py) · [维护操作 §3](../../release/维护操作.md) |
+
+本次流程修订依据[内网发布流程独立评审](评审意见/2026-12-01-08内网发布流程独立评审.md)，覆盖同一 Framework 构建复用、只更新 adapters 的转正规则和两条版本线的安装入口。
 
 ### 13.4 与 07 的取舍
 
