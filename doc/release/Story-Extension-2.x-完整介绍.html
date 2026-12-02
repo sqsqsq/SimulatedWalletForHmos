@@ -552,8 +552,8 @@ td code {
     <div class="brand-box">
       <h1 class="brand-title">Story Extension 2.x</h1>
       <div class="brand-meta">
-        AgentMaison Framework 3.1.0<br>
-        基线 <code class="mono">9213cb10</code> · 候选 <code class="mono">d6cbeaf5</code>
+        AgentMaison Framework 3.1<br>
+        <a href="../spec/版本规划.md">版本规划</a>
       </div>
     </div>
     <nav class="toc-nav" id="toc">
@@ -567,7 +567,7 @@ td code {
       <a class="toc-link" href="#sec-5">5. 业务叙事与视图切换</a>
       <a class="toc-link" href="#sec-6">6. 项目知识行动闭环</a>
       <a class="toc-link" href="#sec-7">7. 三方发行与增量合并</a>
-      <a class="toc-link" href="#sec-8">8. 验证体系与现状差距</a>
+      <a class="toc-link" href="#sec-8">8. 验证体系与版本依据</a>
       <a class="toc-link toc-sub" href="#sec-8-3">核心权威依据基线</a>
     </nav>
     <button type="button" class="theme-btn" id="themeToggle" aria-label="切换浅色或深色主题" title="切换浅色/深色主题">
@@ -583,40 +583,34 @@ td code {
     <div class="read-container">
       <header class="doc-header">
         <h1>Story Extension 2.x 完整介绍</h1>
-        <p class="doc-lead">Story Extension 2.x 是构建于 <strong>AgentMaison Framework 3.1.0</strong>（通用 AI 研发阶段引擎）之上的需求扩展套件。它将业务需求收敛为“蓝图单源设计、十章 Story 叙事、按授权施工”流水线，分离通用机制、环境适配与业务知识，对底座保持零本地补丁。</p>
+        <p class="doc-lead">Story Extension 2.x 是构建于 <strong>AgentMaison Framework 3.1</strong>（通用 AI 研发阶段引擎）之上的需求扩展套件。它将业务需求收敛为“蓝图单源设计、十章 Story 叙事、按授权施工”流水线，分离通用机制、环境适配与业务知识，对底座保持零本地补丁。</p>
         <div class="meta-pills">
-          <span class="meta-pill">锚定基线 <code class="tabular">9213cb10</code> / 候选 <code class="tabular">d6cbeaf5</code></span>
-          <span class="meta-pill">工作区最新 <code class="tabular">78bfb925</code> / <code class="tabular">@41 247ff954</code></span>
-          <span class="meta-pill">底座 <code class="tabular">Framework 3.1.0 (f9c41f63)</code></span>
+          <span class="meta-pill"><a href="../spec/版本规划.md">发布与候选进度</a></span>
+          <span class="meta-pill"><a href="../../demo/framework/RELEASE-MANIFEST.json">Framework 发布清单</a></span>
           <span class="meta-pill"><span class="badge badge-ok">✓ 零本地补丁</span></span>
         </div>
       </header>
 
-      <section class="kpi-strip" aria-label="关键质量基线指标">
+      <section class="kpi-strip" aria-label="版本与质量证据入口">
         <div class="kpi-card">
-          <span class="kpi-label">离线全量用例 (<code>handback</code>)</span>
-          <span class="kpi-val tabular">2,304</span>
-          <span class="badge badge-ok">✓ 已实现 · 全通过</span>
+          <span class="kpi-label">发布与候选</span>
+          <span class="kpi-val"><a href="../spec/版本规划.md">版本规划</a></span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">失败模式校验 (<code>failure-modes</code>)</span>
-          <span class="kpi-val tabular">56</span>
-          <span class="badge badge-ok">✓ 0 失败</span>
+          <span class="kpi-label">Framework 发布来源</span>
+          <span class="kpi-val"><a href="../../demo/framework/RELEASE-MANIFEST.json">发布清单</a></span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">运行器离线单测 (<code>cli-tests</code>)</span>
-          <span class="kpi-val tabular">78</span>
-          <span class="badge badge-ok">✓ 已实现 · 全通过</span>
+          <span class="kpi-label">被测 Framework</span>
+          <span class="kpi-val"><a href="../../test/config/framework-under-test.json">锁定配置</a></span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">底层底座本地补丁</span>
-          <span class="kpi-val tabular">0</span>
-          <span class="badge badge-ok">✓ 19 补丁已退场</span>
+          <span class="kpi-label">已装 DevOps 身份</span>
+          <span class="kpi-val"><a href="../../demo/doc/extensions/devops/manifest.yaml">插件清单</a></span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">真实 CLI 双案与内网联调</span>
-          <span class="kpi-val tabular">待启动</span>
-          <span class="badge badge-warn">○ 未验证</span>
+          <span class="kpi-label">离线与行为验收</span>
+          <span class="kpi-val"><a href="#sec-8">质量证据</a></span>
         </div>
       </section>
 
@@ -728,14 +722,14 @@ td code {
 
         <h3>2.1 分层架构与扩展接点</h3>
         <figure class="diagram-card">
-          <svg viewBox="0 0 960 365" role="img" aria-label="AgentMaison Framework 3.1.0、Story Extension 2.x 与目标业务工程三层架构图">
+          <svg viewBox="0 0 960 365" role="img" aria-label="AgentMaison Framework 3.1、Story Extension 2.x 与目标业务工程三层架构图">
             <defs>
               <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
                 <path d="M0,1 L9,5 L0,9 z" fill="var(--accent)"></path>
               </marker>
             </defs>
             <rect class="svg-zone" x="16" y="14" width="928" height="92" rx="8"></rect>
-            <text class="svg-title" x="32" y="36">AgentMaison Framework 3.1.0（通用引擎底座 · 上游 f9c41f63）</text>
+            <text class="svg-title" x="32" y="36">AgentMaison Framework 3.1（通用引擎底座）</text>
             <rect class="svg-box" x="32" y="48" width="290" height="44" rx="6"></rect>
             <text class="svg-label" x="46" y="67">阶段引擎</text>
             <text class="svg-sub" x="46" y="83">component-design + spec → testing 六阶段</text>
@@ -748,7 +742,7 @@ td code {
 
             <path class="svg-line-accent" d="M480,106 L480,140" marker-end="url(#arr2)"></path>
             <rect class="svg-zone-accent" x="150" y="116" width="660" height="26" rx="6"></rect>
-            <text class="svg-accent" x="480" y="133" text-anchor="middle">公共扩展点：package-manifest hooks · phase_bindings · rules overlays</text>
+            <text class="svg-accent" x="480" y="133" text-anchor="middle">公共扩展点：插件 manifest.yaml · bindings · phase_rules_overlays</text>
 
             <rect class="svg-zone-accent" x="16" y="148" width="928" height="92" rx="8"></rect>
             <text class="svg-title" x="32" y="170">Story Extension 2.x（需求编排与知识扩展层 · 严禁复制影子阶段调度器）</text>
@@ -769,9 +763,9 @@ td code {
             <rect class="svg-zone-ok" x="16" y="274" width="928" height="78" rx="8"></rect>
             <text class="svg-title" x="32" y="295">目标业务工程（消费仓私有空间）</text>
             <rect class="svg-box" x="32" y="305" width="290" height="36" rx="6"></rect>
-            <text class="svg-sub" x="46" y="327">&lt;ext&gt;/knowledge/ 与根 manifest.yaml</text>
+            <text class="svg-sub" x="46" y="327">&lt;ext&gt;/devops/knowledge/ 与业务清单</text>
             <rect class="svg-box" x="336" y="305" width="290" height="36" rx="6"></rect>
-            <text class="svg-sub" x="350" y="327">&lt;ext&gt;/adapters/（scripts &amp; skills）</text>
+            <text class="svg-sub" x="350" y="327">&lt;ext&gt;/devops/adapters/（scripts &amp; skills）</text>
             <rect class="svg-box" x="640" y="305" width="288" height="36" rx="6"></rect>
             <text class="svg-sub" x="654" y="327">业务源码 · doc/features/ · doc/usage.json</text>
           </svg>
@@ -788,7 +782,7 @@ td code {
             </thead>
             <tbody>
               <tr>
-                <td><strong>Framework 3.1.0</strong></td>
+                <td><strong>Framework 3.1</strong></td>
                 <td><ul class="cell-list"><li>通用阶段状态机调度</li><li>宿主桥物化与编码惯例</li><li>独立验证器执行引擎</li></ul></td>
                 <td><ul class="cell-list"><li>需求系统拉取与归档</li><li>业务十章叙事合同</li><li>项目三类业务知识</li></ul></td>
                 <td>必须回上游底座仓库修改</td>
@@ -823,39 +817,39 @@ td code {
               </marker>
             </defs>
             <rect class="svg-zone-accent" x="16" y="14" width="464" height="260" rx="8"></rect>
-            <text class="svg-title" x="32" y="36">&lt;ext&gt;/base/（通用机制包）</text>
+            <text class="svg-title" x="32" y="36">&lt;ext&gt;/devops/（插件声明与机制）</text>
             <rect class="svg-box" x="32" y="50" width="432" height="44" rx="6"></rect>
-            <text class="svg-mono" x="46" y="69">package-manifest.yaml</text>
-            <text class="svg-sub" x="46" y="85">统一注册 4 Skill · 6 阶段 hooks · phase_bindings · overlays</text>
+            <text class="svg-mono" x="46" y="69">manifest.yaml（2.0 插件清单）</text>
+            <text class="svg-sub" x="46" y="85">注册 /story · 阶段 bindings · overlays</text>
 
             <rect class="svg-box" x="32" y="106" width="208" height="74" rx="6"></rect>
-            <text class="svg-label" x="46" y="126">skills/（4 大入口）</text>
+            <text class="svg-label" x="46" y="126">base/skills/（单 Story 入口）</text>
             <text class="svg-mono" x="46" y="144">story · story-adaptation</text>
-            <text class="svg-mono" x="46" y="162">story-knowledge · stats</text>
+            <text class="svg-mono" x="46" y="162">story-knowledge · story-stats</text>
 
             <rect class="svg-box" x="256" y="106" width="208" height="74" rx="6"></rect>
-            <text class="svg-label" x="270" y="126">rules/（阶段规则叠加）</text>
+            <text class="svg-label" x="270" y="126">base/rules/（阶段规则叠加）</text>
             <text class="svg-mono" x="270" y="144">*.overlay.yaml（六阶段）</text>
             <text class="svg-mono" x="270" y="162">story-reader-rules.yaml</text>
 
             <rect class="svg-box" x="32" y="192" width="432" height="68" rx="6"></rect>
-            <text class="svg-label" x="46" y="213">hooks/（阶段钩子与共享核心）</text>
+            <text class="svg-label" x="46" y="213">base/hooks/（阶段钩子与共享核心）</text>
             <text class="svg-sub" x="46" y="231">blueprint + 六阶段 author/post_check · pre_verifier</text>
             <text class="svg-mono" x="46" y="248">shared/: knowledge-task · gate · story-view · contracts</text>
 
             <rect class="svg-zone" x="514" y="14" width="430" height="126" rx="8"></rect>
-            <text class="svg-title" x="530" y="36">&lt;ext&gt;/adapters/（环境适配层）</text>
+            <text class="svg-title" x="530" y="36">&lt;ext&gt;/devops/adapters/（环境适配层）</text>
             <rect class="svg-box" x="530" y="48" width="234" height="78" rx="6"></rect>
             <text class="svg-label" x="542" y="68">scripts/（需求系统通信）</text>
-            <text class="svg-mono" x="542" y="86">story.js · token.js · fetch.js</text>
-            <text class="svg-mono" x="542" y="104">archive.js · restore.js · mcp.js</text>
+            <text class="svg-mono" x="542" y="86">story.js · token.js</text>
+            <text class="svg-mono" x="542" y="104">取材、归档与恢复</text>
             <rect class="svg-box" x="776" y="48" width="152" height="78" rx="6"></rect>
             <text class="svg-label" x="788" y="68">skills/feedback/</text>
             <text class="svg-sub" x="788" y="88">环境专属问题反馈</text>
             <text class="svg-sub" x="788" y="106">薄路由透传原话</text>
 
             <rect class="svg-zone-ok" x="514" y="156" width="430" height="118" rx="8"></rect>
-            <text class="svg-title" x="530" y="178">&lt;ext&gt;/knowledge/（目标业务仓私有）</text>
+            <text class="svg-title" x="530" y="178">&lt;ext&gt;/devops/knowledge/（目标业务仓私有）</text>
             <rect class="svg-box" x="530" y="192" width="126" height="68" rx="6"></rect>
             <text class="svg-label" x="542" y="214">facts/</text>
             <text class="svg-sub" x="542" y="234">项目能力与用法</text>
@@ -871,7 +865,7 @@ td code {
           </svg>
         </figure>
         <div class="fact-strip single">
-          <div class="fact-item"><strong>环境脚本差异</strong>：内网完整对接脚本包含入口、命令、通信与公共工具共 <span class="tabular">12</span> 个模块，外网演示环境采用精简等效脚本组。</div>
+          <div class="fact-item"><strong>环境对接</strong>。内网发行方维护需求系统及反馈对接。外网 Demo 使用独立的测试替身，<a href="内网adapters架构描述.md">1.9.5 对接模块清单</a>仅供历史追溯。</div>
         </div>
 
         <h3 id="sec-3-2">3.2 命令入口与能力矩阵</h3>
@@ -907,9 +901,9 @@ td code {
               </tr>
               <tr>
                 <td><code>/story adapt</code></td>
-                <td>就地安装、升级与知识适配</td>
-                <td>首装接入或机制包升级</td>
-                <td><ul class="cell-list"><li><code>manifest.yaml</code> 与宿主入口</li><li><code>adaptation.yaml</code> 版本游标</li></ul></td>
+                <td>适配业务知识并核验环境对接</td>
+                <td>已安装插件后按需运行</td>
+                <td><ul class="cell-list"><li><code>knowledge/manifest.yaml</code> 的启停清单、<code>adapted_for</code> 与 <code>reviewed_knowledge_digest</code></li><li><code>.adapt/knowledge-review.md</code> 本机临时独审</li></ul></td>
               </tr>
               <tr>
                 <td><code>/story stats</code></td>
@@ -945,7 +939,7 @@ td code {
           </article>
           <article class="info-card">
             <div class="info-card-head"><h4 class="info-card-title">Knowledge（知识）</h4><span class="badge badge-ok">工程资产</span></div>
-            <p><code>&lt;ext&gt;/knowledge/</code>：跨模块事实、规约与模式；编码规范不入知识，归属底座惯例。</p>
+            <p><code>&lt;ext&gt;/devops/knowledge/</code>：跨模块事实、规约与模式；编码规范不入知识，归属底座惯例。</p>
           </article>
           <article class="info-card">
             <div class="info-card-head"><h4 class="info-card-title">CU（施工单位）</h4><span class="badge">代码交付</span></div>
@@ -1126,9 +1120,9 @@ td code {
             </defs>
             <rect class="svg-zone-ok" x="16" y="24" width="224" height="108" rx="8"></rect>
             <text class="svg-ok" x="28" y="48">1. 看到（激活与送达）</text>
-            <text class="svg-mono" x="28" y="70">manifest: provides.knowledge</text>
-            <text class="svg-sub" x="28" y="90">knowledge-task.mjs 按需提取</text>
-            <text class="svg-sub" x="28" y="108">动作前强制送达上下文</text>
+            <text class="svg-mono" x="28" y="70">knowledge/manifest.yaml</text>
+            <text class="svg-sub" x="28" y="90">entries 按 path、enabled 与顺序装配</text>
+            <text class="svg-sub" x="28" y="108">适用知识送达作者与审查</text>
 
             <path class="svg-line-accent" d="M240,78 L262,78" marker-end="url(#arr6)"></path>
             <rect class="svg-zone-accent" x="266" y="24" width="206" height="108" rx="8"></rect>
@@ -1147,7 +1141,7 @@ td code {
             <path class="svg-line-accent" d="M708,78 L730,78" marker-end="url(#arr6)"></path>
             <rect class="svg-box" x="734" y="24" width="210" height="108" rx="8"></rect>
             <text class="svg-label" x="746" y="48">4. 传递（六阶段落实）</text>
-            <text class="svg-mono" x="746" y="70">phase_bindings 注入</text>
+            <text class="svg-mono" x="746" y="70">阶段 bindings 注入</text>
             <text class="svg-sub" x="746" y="90">CU 契约实体承接义务</text>
             <text class="svg-sub" x="746" y="108">post_check + pre_verifier 核实</text>
 
@@ -1214,45 +1208,45 @@ td code {
 
         <h3>7.1 三方目录与首装适配</h3>
         <figure class="diagram-card">
-          <svg viewBox="0 0 960 236" role="img" aria-label="外网开发源、内网发行仓与业务工程三方目录所有权及首装流转图">
+          <svg viewBox="0 0 960 236" role="img" aria-label="外网开发源、内网联合发行与业务工程三方目录所有权及首装流转图">
             <defs>
               <marker id="arr7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
                 <path d="M0,1 L9,5 L0,9 z" fill="var(--accent)"></path>
               </marker>
             </defs>
             <rect class="svg-zone-accent" x="16" y="20" width="236" height="196" rx="8"></rect>
-            <text class="svg-title" x="30" y="44">外网开发源 (extensions/)</text>
+            <text class="svg-title" x="30" y="44">外网发行输入</text>
             <rect class="svg-box" x="30" y="60" width="208" height="140" rx="6"></rect>
-            <text class="svg-mono" x="42" y="84">extensions/base/</text>
-            <text class="svg-sub" x="42" y="106">通用机制 hooks / rules / skills</text>
+            <text class="svg-mono" x="42" y="84">extensions/devops/</text>
+            <text class="svg-sub" x="42" y="106">manifest.yaml + base/</text>
             <text class="svg-sub" x="42" y="126">不含成品 demo 知识</text>
             <text class="svg-sub" x="42" y="146">不含演示模拟替身脚本</text>
 
             <path class="svg-line-accent" d="M252,118 L296,118" marker-end="url(#arr7)"></path>
             <rect class="svg-zone" x="300" y="20" width="248" height="196" rx="8"></rect>
-            <text class="svg-title" x="314" y="44">内网发行仓</text>
+            <text class="svg-title" x="314" y="44">内网联合发行</text>
             <rect class="svg-box" x="314" y="60" width="220" height="68" rx="6"></rect>
-            <text class="svg-mono" x="326" y="82">base/（外网整目录覆盖）</text>
-            <text class="svg-sub" x="326" y="104">随通用包版本同步更新</text>
+            <text class="svg-mono" x="326" y="82">同源 manifest.yaml + base/</text>
+            <text class="svg-sub" x="326" y="104">沿用同一插件身份</text>
             <rect class="svg-box" x="314" y="140" width="220" height="60" rx="6"></rect>
             <text class="svg-mono" x="326" y="162">adapters/（内网自维护）</text>
             <text class="svg-sub" x="326" y="182">保留内网需求系统与反馈</text>
 
             <path class="svg-line-accent" d="M548,118 L592,118" marker-end="url(#arr7)"></path>
             <rect class="svg-zone-ok" x="596" y="20" width="348" height="196" rx="8"></rect>
-            <text class="svg-title" x="610" y="44">目标业务工程 &lt;ext&gt;/</text>
+            <text class="svg-title" x="610" y="44">目标业务工程</text>
             <rect class="svg-box" x="610" y="60" width="320" height="50" rx="6"></rect>
-            <text class="svg-mono" x="622" y="80">&lt;ext&gt;/base/ + adapters/（整目录替换）</text>
-            <text class="svg-sub" x="622" y="98">adapt-scan.mjs --apply 升级宿主入口</text>
+            <text class="svg-mono" x="622" y="80">/extension install</text>
+            <text class="svg-sub" x="622" y="98">登记插件并物化 /story</text>
             <rect class="svg-box" x="610" y="120" width="320" height="80" rx="6"></rect>
-            <text class="svg-ok" x="622" y="140">&lt;ext&gt;/knowledge/（永久自留 · 保护手写区）</text>
-            <text class="svg-sub" x="622" y="160">首装空知识：真实配置取证起草 + 一次范围确认</text>
-            <text class="svg-mono" x="622" y="180">manifest.yaml + adaptation.yaml (adapted_for)</text>
+            <text class="svg-ok" x="622" y="140">&lt;ext&gt;/devops/knowledge/</text>
+            <text class="svg-sub" x="622" y="160">业务知识、启停清单与持久游标</text>
+            <text class="svg-mono" x="622" y="180">按需运行 /story adapt</text>
           </svg>
         </figure>
         <div class="fact-strip">
-          <div class="fact-item"><strong>无样例首装起步</strong>：检测到正式 <code>knowledge/</code> 为空时，<code>/story adapt</code> 直接从目标仓真实配置、模块入口与常规操作取证起草，经一次范围确认与独立审查后写入版本游标。</div>
-          <div class="fact-item"><strong>升级与入口保护</strong>：无游标已有知识按基线核对补漏，已适配知识按演进条目定向修订（可零新增）；物化 <code>AGENTS.md</code> / <code>CLAUDE.md</code> 时逐字节保护业务手写区。</div>
+          <div class="fact-item"><strong>安装入口</strong>。<code>&lt;ext&gt;</code> 由目标工程的 <code>framework.config.json</code> 中 <code>paths.extension_dir</code> 指定，缺省为 <code>doc/extensions</code>。目标工程首次接入 Framework 时运行 <code>/framework-init</code>，Framework 换版时使用其 UPDATE。仅安装或升级 DevOps 时，在已接入兼容 Framework 的工程中直接运行 <code>/extension install .extension-install/devops</code>，指向解包后的稳定目录。斜杠命令在宿主会话输入，维护脚本从相应工程根按当前 shell 的引号规则执行。</div>
+          <div class="fact-item"><strong>适配与首升</strong>。原生安装启用后可使用 <code>/story</code>，需要适配时执行 <code>/story adapt</code>。首装空知识从目标仓盘点取证，经范围确认和独审后登记。旧布局首升先保护原知识与人工文件，依据现行方案处理旧清单和宿主桥，再由适配动作迁入新版知识位置。已适配知识按版本演进定向修订。</div>
         </div>
 
         <h3>7.2 评审回流与三方合并</h3>
@@ -1302,14 +1296,14 @@ td code {
 
       <!-- Section 8 -->
       <section class="section-block" id="sec-8">
-        <h2>8. 验证体系与现状差距</h2>
+        <h2>8. 验证体系与版本依据</h2>
 
         <h3>8.1 三层质量证据边界</h3>
         <div class="card-grid-3">
           <article class="info-card">
-            <div class="info-card-head"><h4 class="info-card-title">1. 确定性门禁与离线测试</h4><span class="badge badge-ok">✓ 全绿</span></div>
-            <p><strong>工具</strong>：<code>post_check.mjs</code>、<code>story-build check</code>、<code>adapt-scan --check</code>、<code>assembly</code>（<span class="tabular">267</span> 子项）、<code>handback</code>（<span class="tabular">2,304</span> 用例 / <span class="tabular">56</span> 失败模式 / <span class="tabular">78</span> CLI 单测）。</p>
-            <p><strong>能证明</strong>：布局与十章完整、SHA 与 AST 迁移、运行器无死锁。<br><strong>不能代替</strong>：大模型读懂业务或设计正确。</p>
+            <div class="info-card-head"><h4 class="info-card-title">1. 确定性门禁与离线测试</h4></div>
+            <p><strong>工具</strong>：<code>post_check.mjs</code>、<code>story-build check</code>、<code>adapt-scan --check</code>、<code>assembly</code>、<code>handback</code>、<code>failure-modes</code> 与 <code>cli-tests</code>。</p>
+            <p><strong>能证明</strong>：布局与十章完整、SHA 与 AST 迁移、已覆盖的运行器回归与终点判断。<br><strong>不能代替</strong>：大模型读懂业务或设计正确。</p>
           </article>
           <article class="info-card">
             <div class="info-card-head"><h4 class="info-card-title">2. 独立语义审查</h4><span class="badge badge-accent">上下文隔离</span></div>
@@ -1317,72 +1311,33 @@ td code {
             <p><strong>能证明</strong>：叙事自洽与忠于原件、知识落实实体 <code>must</code>/角色、图文一致。<br><strong>不能代替</strong>：单阶段通过不等于端到端成功。</p>
           </article>
           <article class="info-card">
-            <div class="info-card-head"><h4 class="info-card-title">3. 隔离真实 CLI 实测</h4><span class="badge badge-warn">○ 未验证</span></div>
+            <div class="info-card-head"><h4 class="info-card-title">3. 隔离真实 CLI 实测</h4></div>
             <p><strong>工具</strong>：隔离工作区跑指定宿主与模型，覆盖系统单送审归档、<code>update</code> 与施工 Plan。</p>
             <p><strong>能证明</strong>：真实模型端到端停等次数、耗时与增量闭环。<br><strong>不能代替</strong>：外网替身不代替内网真实系统。</p>
           </article>
         </div>
 
-        <h3>8.2 候选状态与差距清单</h3>
+        <h3>8.2 版本与验收依据</h3>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>能力域 / 版本项</th><th>状态</th><th>现状与差距要点</th><th>仓内依据</th></tr>
+              <tr><th>查询事项</th><th>记录内容</th><th>仓内依据</th></tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>2.0.7 核心机制与联合返修</strong></td>
-                <td><span class="badge badge-ok">已实现</span></td>
-                <td><ul class="cell-list"><li><code>d6cbeaf5</code> 离线全过（<span class="tabular">2,304 / 56 / 78</span>）</li><li><code>78bfb925</code> 补齐平铺迁移拦截</li></ul></td>
-                <td><code>doc/plan/2.0.7/.../交回</code>（<code>@40</code> / <code>@41 247ff954</code>）</td>
+                <td><strong>发布与候选</strong></td>
+                <td>当前发布版、冻结候选、正式 CLI 验收进度和后续版本范围</td>
+                <td><a href="../spec/版本规划.md">版本规划</a></td>
               </tr>
               <tr>
-                <td><strong>底座零补丁与官方验证器</strong></td>
-                <td><span class="badge badge-ok">已实现</span></td>
-                <td><ul class="cell-list"><li>撤除 <span class="tabular">19</span> 个本地补丁与旧验证器</li><li>仅测试运行器留单参数禁用目标模式</li></ul></td>
-                <td><code>AGENTS.md</code> · <code>RELEASE-MANIFEST.json</code> · <code>dsh-interactive.patch.yml</code></td>
-              </tr>
-              <tr>
-                <td><strong>根级宿主入口极简导航</strong></td>
-                <td><span class="badge badge-warn">在途</span></td>
-                <td><ul class="cell-list"><li>收窄至 <span class="tabular">0–2</span> 条已定案</li><li>随附 <code>ce0da85d</code> 底座待上游合入</li></ul></td>
-                <td><code>doc/spec/2.0.7/2026-11-26-Story交付质量与环境对接.md</code>（K13）</td>
-              </tr>
-              <tr>
-                <td><strong>代码冻结与真实 CLI 双案</strong></td>
-                <td><span class="badge badge-warn">未验证</span></td>
-                <td><ul class="cell-list"><li>最终候选冻结签收尚未完成</li><li>双案初段与同会话 <code>update</code> 未启动</li></ul></td>
-                <td><code>doc/spec/2.0.7/2026-11-26-Story交付质量与环境对接.md</code>（T02）</td>
+                <td><strong>Framework 与 DevOps 组合</strong></td>
+                <td>Framework 发布来源、被测集成身份、本地补丁状态和已装 DevOps 版本</td>
+                <td><a href="../../demo/framework/RELEASE-MANIFEST.json">Framework 发布清单</a> · <a href="../../test/config/framework-under-test.json">被测 Framework 锁定配置</a> · <a href="../../demo/doc/extensions/devops/manifest.yaml">Demo 插件清单</a></td>
               </tr>
               <tr>
                 <td><strong>内网实网与反馈服务联调</strong></td>
-                <td><span class="badge badge-warn">未验证</span></td>
-                <td><ul class="cell-list"><li>外网 CLI 闭环后方可同步内网</li><li>内网反馈 Skill 与真实系统待联调</li></ul></td>
-                <td><code>doc/release/内网adapters架构描述.md</code></td>
-              </tr>
-              <tr>
-                <td><strong>根文档与旧流程说明同步</strong></td>
-                <td><span class="badge badge-warn">在途</span></td>
-                <td><ul class="cell-list"><li>根 README 仍留 <code>1.9.9</code> 与 <code>AR/review.md</code> 旧口径</li><li>待真实 CLI 获准发版后统一刷新</li></ul></td>
-                <td><code>README.md</code> · <code>doc/release/需求交付流程.md</code></td>
-              </tr>
-              <tr>
-                <td><strong>2.0.6 历史候选处置</strong></td>
-                <td><span class="badge">历史</span></td>
-                <td><ul class="cell-list"><li>候选 <code>44467510</code> 未发布收口</li><li>遗留问题已全部移交 2.0.7</li></ul></td>
-                <td><code>doc/spec/版本规划.md</code></td>
-              </tr>
-              <tr>
-                <td><strong>2.0.8 联合包与知识迁移</strong></td>
-                <td><span class="badge badge-warn">在途</span></td>
-                <td><ul class="cell-list"><li>已立项草案定义多扩展与迁桥</li><li>待上游新包发布后实测</li></ul></td>
-                <td><code>doc/spec/2.0.8/draft/2026-11-27-DevOps扩展联合安装与知识迁移.md</code></td>
-              </tr>
-              <tr>
-                <td><strong>2.5.0 后续独立规划</strong></td>
-                <td><span class="badge">未开始</span></td>
-                <td>独立版本规划，未纳入当前范围</td>
-                <td><code>doc/spec/版本规划.md</code></td>
+                <td>内网发行、实际需求系统与反馈接入由对应责任方验收</td>
+                <td><a href="../project/2026-10-20-Maison共建讨论/08-Maison共建方案：谁做什么、东西怎么流转、怎么发版.md">内外网共建方案</a></td>
               </tr>
             </tbody>
           </table>
@@ -1392,21 +1347,19 @@ td code {
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>优先级</th><th>仓内原件路径</th><th>SHA256 前 16 位</th><th>支撑章节</th></tr>
+              <tr><th>优先级</th><th>仓内原件路径</th><th>依据标识</th><th>支撑章节</th></tr>
             </thead>
             <tbody>
-              <tr><td>P1</td><td><code>doc/spec/2.0.7/2026-11-26-Story交付质量与环境对接.md</code></td><td class="tabular"><code>180ab3eed222e1f3</code></td><td>全链需求与差距</td></tr>
-              <tr><td>P1</td><td><code>doc/spec/2.0.6/2026-11-23-目录调整与适配.md</code></td><td class="tabular"><code>7efbd8d8a3b5301d</code></td><td>投影、十章与三方发行</td></tr>
-              <tr><td>P1</td><td><code>doc/spec/2.0.5/2026-11-12-蓝图下的人工确认与范围收敛.md</code></td><td class="tabular"><code>7254db844129a8bb</code></td><td>退出旧件与合稿</td></tr>
-              <tr><td>P2</td><td><code>extensions/base/package-manifest.yaml</code></td><td class="tabular"><code>df55e03c60c91c5b</code></td><td>包注册与阶段 hooks</td></tr>
-              <tr><td>P2</td><td><code>extensions/base/skills/story/SKILL.md</code></td><td class="tabular"><code>117219a2ac3416a3</code></td><td>命令路由与停等真值表</td></tr>
-              <tr><td>P2</td><td><code>extensions/base/skills/story/phases/story-write.md</code></td><td class="tabular"><code>25361fe037105be2</code></td><td>十章结构与图文分工</td></tr>
-              <tr><td>P2</td><td><code>extensions/base/skills/story/reference/svg.md</code></td><td class="tabular"><code>1ac0793095cc0ab6</code></td><td>同 ID 增强 SVG 切换</td></tr>
-              <tr><td>P2</td><td><code>extensions/base/skills/story/reference/knowledge/protocol.md</code></td><td class="tabular"><code>68a29fe734783122</code></td><td>四格形态与实体投影</td></tr>
-              <tr><td>P2</td><td><code>extensions/base/skills/story-adaptation/SKILL.md</code></td><td class="tabular"><code>3160157fc7ea3b4a</code></td><td>就地安装升级与首装</td></tr>
-              <tr><td>P2</td><td><code>demo/framework/RELEASE-MANIFEST.json</code></td><td class="tabular"><code>3301d31f067227bb</code></td><td>Framework 3.1.0 身份</td></tr>
-              <tr><td>P3</td><td><code>doc/plan/2.0.7/.../2026-11-28-013600-S33-S39联合返修与@40基线交回.md</code></td><td class="tabular"><code>c1b216c7a1d12de6</code></td><td><code>d6cbeaf5</code> 离线验证</td></tr>
-              <tr><td>P4</td><td><code>AGENTS.md</code> · <code>GLOSSARY.md</code> · <code>test/TEST.md</code></td><td class="tabular"><code>34b2bba7e2ac469e</code></td><td>零补丁与三层证据边界</td></tr>
+              <tr><td>P1</td><td><a href="../spec/2.0.8/2026-11-28-Extension全场景交付与Story十章技术方案.md"><code>2026-11-28-Extension全场景交付与Story十章技术方案.md</code></a></td><td class="tabular">现行规格</td><td>全链需求与候选范围</td></tr>
+              <tr><td>P1</td><td><a href="../spec/版本规划.md"><code>版本规划.md</code></a></td><td class="tabular">持续更新</td><td>发布、候选与历史结案</td></tr>
+              <tr><td>P2</td><td><a href="../../extensions/devops/manifest.yaml"><code>extensions/devops/manifest.yaml</code></a></td><td class="tabular"><code>a39e4cfb8543a1f4</code></td><td>插件注册与阶段 bindings</td></tr>
+              <tr><td>P2</td><td><a href="../../extensions/devops/base/skills/story/SKILL.md"><code>extensions/devops/base/skills/story/SKILL.md</code></a></td><td class="tabular"><code>95ece1bf7f0a78f9</code></td><td>命令路由与停等真值表</td></tr>
+              <tr><td>P2</td><td><a href="../../extensions/devops/base/skills/story/phases/story-write.md"><code>extensions/devops/base/skills/story/phases/story-write.md</code></a></td><td class="tabular"><code>452673093ddaabc8</code></td><td>十章结构与图文分工</td></tr>
+              <tr><td>P2</td><td><a href="../../extensions/devops/base/skills/story/reference/svg.md"><code>extensions/devops/base/skills/story/reference/svg.md</code></a></td><td class="tabular"><code>951fbf4e54ae3fa4</code></td><td>同 ID 增强 SVG 切换</td></tr>
+              <tr><td>P2</td><td><a href="../../extensions/devops/base/skills/story/reference/knowledge/protocol.md"><code>extensions/devops/base/skills/story/reference/knowledge/protocol.md</code></a></td><td class="tabular"><code>68a29fe734783122</code></td><td>知识清单、四格形态与实体投影</td></tr>
+              <tr><td>P2</td><td><a href="../../extensions/devops/base/skills/story-adaptation/SKILL.md"><code>extensions/devops/base/skills/story-adaptation/SKILL.md</code></a></td><td class="tabular"><code>8a21cd620063d4f2</code></td><td>按需适配与独审</td></tr>
+              <tr><td>P2</td><td><a href="../../demo/framework/RELEASE-MANIFEST.json"><code>demo/framework/RELEASE-MANIFEST.json</code></a></td><td class="tabular">发布来源</td><td>Framework 发布版本与来源</td></tr>
+              <tr><td>P2</td><td><a href="../../test/config/framework-under-test.json"><code>test/config/framework-under-test.json</code></a></td><td class="tabular">测试锁定配置</td><td>集成提交与零本地补丁</td></tr>
             </tbody>
           </table>
         </div>

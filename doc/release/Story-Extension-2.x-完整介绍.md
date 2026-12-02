@@ -2,9 +2,9 @@
 
 **结论与基线速览**
 
-Story Extension 2.x 是构建于 **AgentMaison Framework 3.1.0**（通用 AI 研发阶段引擎）之上的需求扩展套件。它将业务需求收敛为“蓝图单源设计、十章 Story 叙事、按授权施工”流水线，分离通用机制、环境适配与业务知识，对底座保持零本地补丁。
+Story Extension 2.x 是构建于 **AgentMaison Framework 3.1**（通用 AI 研发阶段引擎）之上的需求扩展套件。它将业务需求收敛为“蓝图单源设计、十章 Story 叙事、按授权施工”流水线，分离通用机制、环境适配与业务知识，对底座保持零本地补丁。
 
-截至基线 `9213cb10`（候选 `d6cbeaf5`；工作区最新 `78bfb925` / `@41` 候选 `247ff954`）：离线 `2,304` 用例、`56` 失败模式与 `78` 运行器单测全过；真实 CLI 双案与内网联调**未验证**，根导航精简**在途**。
+本文介绍 2.x 的产品架构与交付流程。正式发布、验收候选与后续安排以[版本规划](../spec/版本规划.md)为准。
 
 ---
 
@@ -42,7 +42,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  subgraph FW["AgentMaison Framework 3.1.0（通用底座 · 上游 f9c41f63）"]
+  subgraph FW["AgentMaison Framework 3.1（通用底座）"]
     F1["阶段引擎：component-design + spec/plan/coding/review/ut/testing"]
     F2["宿主桥物化与编码惯例：framework-init + doc/conventions.md"]
     F3["官方独立验证器：harness-runner.ts --execute-verifier"]
@@ -55,13 +55,13 @@ flowchart TB
   end
 
   subgraph PRJ["目标业务工程（消费仓私有空间）"]
-    P1["业务知识：&lt;ext&gt;/knowledge/ 与扩展根 manifest.yaml"]
-    P2["环境适配：&lt;ext&gt;/adapters/（scripts & skills）"]
+    P1["业务知识：&lt;ext&gt;/devops/knowledge/ 与业务知识清单"]
+    P2["环境适配：&lt;ext&gt;/devops/adapters/（scripts & skills）"]
     P3["工程产出：doc/features/ 需求区、业务源码与 doc/usage.json"]
   end
 
-  FW <-->|"package-manifest hooks · phase_bindings · rules overlays"| EXT
-  EXT -->|"按 applies_when 按需装载"| P1
+  FW <-->|"插件 manifest.yaml · bindings · phase_rules_overlays"| EXT
+  EXT -->|"按清单启停、次序和 applies_when 装载"| P1
   EXT -->|"渲染命令行调用，读取 JSON 回执"| P2
   P2 -->|"取材与归档回流"| P3
 ```
@@ -72,7 +72,7 @@ flowchart TB
 
 | 层级 | 负责职责 | 明确不负责 | 变更归属 |
 |---|---|---|---|
-| **Framework 3.1.0** | • 通用阶段状态机调度<br>• 宿主桥物化与编码惯例<br>• 独立验证器执行引擎 | • 需求系统拉取与归档<br>• 业务十章叙事合同<br>• 项目三类业务知识 | 必须回上游底座仓库修改 |
+| **Framework 3.1** | • 通用阶段状态机调度<br>• 宿主桥物化与编码惯例<br>• 独立验证器执行引擎 | • 需求系统拉取与归档<br>• 业务十章叙事合同<br>• 项目三类业务知识 | 必须回上游底座仓库修改 |
 | **Story Extension** | • 需求生命周期与停等门<br>• 蓝图与十章 Story 投影<br>• 知识按阶段自动注入 | • 复制影子阶段引擎<br>• 硬编码业务模块专名<br>• 修改业务工程源代码 | 在扩展通用包源码迭代 |
 | **目标业务工程** | • 维护三类项目业务知识<br>• 维护环境脚本与反馈接口<br>• 业务代码与用例实现 | • 手改通用机制脚本<br>• 手工修改生成的宿主跳板 | 由业务仓维护团队自主维护 |
 
@@ -84,19 +84,19 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-  subgraph BASE["&lt;ext&gt;/base/（通用机制包）"]
-    M["package-manifest.yaml<br/>声明 4 Skill · 6 阶段 hooks · overlays"]
-    S["skills/<br/>story · story-adaptation<br/>story-knowledge · story-stats"]
-    H["hooks/<br/>blueprint + 六阶段 author/post_check<br/>shared/*（knowledge-task · gate · story-view）"]
-    R["rules/<br/>六阶段 *.overlay.yaml<br/>story-reader-rules.yaml"]
+  subgraph BASE["&lt;ext&gt;/devops/（插件声明与机制）"]
+    M["manifest.yaml（2.0 插件清单）<br/>声明 /story · 阶段 bindings · overlays"]
+    S["base/skills/<br/>story · story-adaptation<br/>story-knowledge · story-stats"]
+    H["base/hooks/<br/>blueprint + 六阶段 author/post_check<br/>shared/*（knowledge-task · gate · story-view）"]
+    R["base/rules/<br/>六阶段 *.overlay.yaml<br/>story-reader-rules.yaml"]
   end
 
-  subgraph ADP["&lt;ext&gt;/adapters/（环境对接）"]
-    AS["scripts/（story · token · fetch<br/>archive · restore · mcp · dirs）"]
+  subgraph ADP["&lt;ext&gt;/devops/adapters/（环境对接）"]
+    AS["scripts/story.js · scripts/token.js<br/>取材、归档与恢复"]
     AK["skills/feedback/SKILL.md"]
   end
 
-  subgraph KNW["&lt;ext&gt;/knowledge/（业务知识库）"]
+  subgraph KNW["&lt;ext&gt;/devops/knowledge/（业务知识库）"]
     KF["facts/ · constraints/ · design-patterns/"]
   end
 
@@ -107,7 +107,7 @@ flowchart LR
   H -->|"读取清单按需装配"| KNW
 ```
 
-- **环境脚本差异**：内网完整对接脚本包含入口、命令、通信与公共工具共 12 个模块，外网演示环境采用精简等效脚本组。
+- **环境对接**：内网发行方维护需求系统及反馈对接。外网 Demo 使用独立的测试替身，[1.9.5 对接模块清单](内网adapters架构描述.md)仅供历史追溯。
 
 ### 3.2 命令入口与能力矩阵
 
@@ -117,7 +117,7 @@ flowchart LR
 | `/story archive <AR>` | 校门禁并上传需求系统 | 系统需求单定稿送审归档 | • 远端正文与可选设计参考<br>• 读回校验与发布登记 |
 | `/story restore <AR>` | 回退远端 Story 至上次覆盖前 | 归档后需撤销线上正文覆盖 | • 远端正文恢复并读回<br>• 差异报告（不动本地文件） |
 | `/story update <单号>` | 承接新料、评审与新决定 | 评审退回或上游变更更新 | • `before/` 三方备份留底<br>• 蓝图与受影响 Story 段落 |
-| `/story adapt` | 就地安装、升级与知识适配 | 首装接入或机制包升级 | • `manifest.yaml` 与宿主入口<br>• `adaptation.yaml` 版本游标 |
+| `/story adapt` | 适配业务知识并核验环境对接 | 已安装插件后按需运行 | • `knowledge/manifest.yaml` 的启停清单、`adapted_for` 与 `reviewed_knowledge_digest`<br>• `.adapt/knowledge-review.md` 本机临时独审 |
 | `/story stats` | 汇总需求耗时与提交统计 | 度量流程效率与遗漏缺口 | • 临时目录下的统计报告<br>• 依据 `doc/usage.json` 与 Git |
 | `/story feedback [描述]` | 问题反馈薄导航入口 | 使用工具或底座遇到异常 | • 原话转交环境反馈 Skill<br>• 未配置时明示后直接结束 |
 | `/story help` | 打印全部子命令速查表 | 快速检索可用入口 | • 标准化命令路由表 |
@@ -128,7 +128,7 @@ flowchart LR
 |---|---|---|
 | **`Blueprint`（蓝图）** | `blueprint/component-blueprint.yaml`<br>• 共同设计、决定与待决真源 | 替代独立 `decisions.json` 决策账 |
 | **`AR/story.md`（Story）** | `AR/story.md`（固定十章十号）<br>• 面向业务评审的唯一交付件 | 旧人类表态件 `AR/review.md` 已退出 |
-| **`Knowledge`（知识）** | `<ext>/knowledge/` 三类资产<br>• 跨模块事实、规约与模式 | 编码规范不入知识，归属底座惯例 |
+| **`Knowledge`（知识）** | `<ext>/devops/knowledge/` 三类资产<br>• 跨模块事实、规约与模式 | 编码规范不入知识，归属底座惯例 |
 | **`CU`（施工单位）** | 蓝图拆出的代码交付单元<br>• 走底座六阶段完成实现验证 | 纯业务送审需求允许零施工单位 |
 | **人类（需求方/评审人）** | 仅在停等真值表节点拍板<br>• 确认材料、裁决冲突与选交付 | 退出范围切分与会议逐条表态关卡 |
 | **作者与独立审查者** | 主作者与不共享上下文的独审<br>• 独审蓝图、Story 与六阶段产出 | 严禁父作者改写、截断或代签独审 |
@@ -216,9 +216,9 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  K["&lt;ext&gt;/knowledge/<br/>manifest.yaml > provides.knowledge"] -->|"knowledge-task.mjs"| BP["蓝图阶段<br/>判断适用性并写进 discovery.facts"]
+  K["&lt;ext&gt;/devops/knowledge/<br/>manifest.yaml 的 entries<br/>path · enabled · 清单顺序"] -->|"knowledge-task.mjs"| BP["蓝图阶段<br/>判断适用性并写进 discovery.facts"]
   BP -->|"规约挂 must · 模式挂 pattern_roles"| SB["Story 阶段<br/>正文写影响 · 附录出规约表"]
-  BP -->|"phase_bindings 自动注入"| CU["CU 六阶段（spec→testing）<br/>按设计对象与施工契约实体落实"]
+  BP -->|"阶段 bindings 自动注入"| CU["CU 六阶段（spec→testing）<br/>按设计对象与施工契约实体落实"]
   CU -->|"post_check + pre_verifier"| EV["独立验证核对实际落点"]
 ```
 
@@ -248,30 +248,30 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  subgraph SRC["外网开发源（extensions/）"]
-    SBase["extensions/base/<br/>通用机制（不含成品 demo 知识）"]
+  subgraph SRC["外网发行输入（来自 extensions/devops/）"]
+    SBase["manifest.yaml + base/<br/>通用机制"]
   end
 
-  subgraph INT["内网发行仓"]
-    IBase["base/（整目录覆盖）"]
-    IAdp["adapters/（内网自维护）"]
+  subgraph INT["内网联合发行"]
+    IBase["同源 manifest.yaml + base/"]
+    IAdp["adapters/（内网维护）"]
   end
 
-  subgraph PRJ["目标业务工程 &lt;ext&gt;/"]
-    PBase["&lt;ext&gt;/base/（整目录替换）"]
-    PAdp["&lt;ext&gt;/adapters/（整目录替换）"]
-    PKnow["&lt;ext&gt;/knowledge/（永久自留）"]
-    PMan["manifest.yaml + adaptation.yaml"]
+  subgraph PRJ["目标业务工程"]
+    PBase["原生 /extension install<br/>登记插件并物化 /story"]
+    PKnow["&lt;ext&gt;/devops/knowledge/<br/>业务知识及私有清单"]
+    PAdapt["按需执行 /story adapt<br/>核知识与对接，完成后登记游标"]
   end
 
-  SRC -->|"覆盖 base/ · 保留内网 adapters/"| INT
-  INT -->|"同步替换 base/ 与 adapters/"| PRJ
-  PBase -.->|"framework-init → /story adapt"| PKnow
-  PMan -.->|"物化宿主入口（保护业务手写区）"| PRJ
+  SBase --> IBase
+  IBase --> PBase
+  IAdp --> PBase
+  PBase --> PAdapt
+  PAdapt --> PKnow
 ```
 
-- **无样例首装起步**：检测到正式 `knowledge/` 为空时，`/story adapt` 直接从目标仓真实配置、模块入口与常规操作取证起草，经一次范围确认与独立审查后写入版本游标。
-- **升级三分支处理**：无游标已有知识按基线核对补漏；已适配知识按版本演进条目定向修订，可零新增。
+- **安装入口**：`<ext>` 由目标工程的 `framework.config.json` 中 `paths.extension_dir` 指定，缺省为 `doc/extensions`。目标工程首次接入 Framework 时运行 `/framework-init`，Framework 换版时使用其 UPDATE。仅安装或升级 DevOps 时，在已接入兼容 Framework 的工程中直接运行 `/extension install .extension-install/devops`，指向解包后的稳定目录。斜杠命令在宿主会话输入，维护脚本从相应工程根按当前 shell 的引号规则执行。
+- **适配与首升**：原生安装启用后可使用 `/story`，需要适配时执行 `/story adapt`。首装空知识从目标仓盘点取证，经范围确认和独审后登记。旧布局首升先保护原知识与人工文件，依据现行方案处理旧清单和宿主桥，再由适配动作迁入新版知识位置。已适配知识按版本演进定向修订。
 
 ### 7.2 评审回流与三方合并
 
@@ -288,26 +288,20 @@ flowchart TD
 
 ---
 
-## 8. 验证体系与现状差距
+## 8. 验证体系与版本依据
 
 ### 8.1 三层质量证据边界
 
 | 证据层 | 承担机制与测试套件 | 能证明什么 | 不能代替什么 |
 |---|---|---|---|
-| **1. 确定性门禁与离线测试** | • 运行门禁：`post_check.mjs`<br>• 构建核验：`story-build check`<br>• 适配核验：`adapt-scan.mjs --check`<br>• `assembly`（267 子项）<br>• `handback`（`2,304` 用例）<br>• `failure-modes`（`56` 项）<br>• `cli-tests`（`78` 单测） | • 文件布局与十章合同完整<br>• 材料 SHA 与 AST 依赖迁移<br>• 运行器无死锁与防退化 | 不能证明模型读懂业务或设计正确 |
+| **1. 确定性门禁与离线测试** | • 运行门禁：`post_check.mjs`<br>• 构建核验：`story-build check`<br>• 适配核验：`adapt-scan.mjs --check`<br>• `assembly`、`handback`、`failure-modes` 与 `cli-tests` | • 文件布局与十章合同完整<br>• 材料 SHA 与 AST 依赖迁移<br>• 已覆盖的运行器回归与终点判断 | 不能证明模型读懂业务或设计正确 |
 | **2. 独立语义审查** | • 蓝图独立质询<br>• Story 独立读者（含看图）<br>• 官方 `harness-runner.ts` 验证器 | • 业务叙事自洽与忠于原件<br>• 知识落实到实体 `must`/角色<br>• 图文与设计一致性 | 单一阶段通过不代表端到端成功 |
 | **3. 隔离真实 CLI 实测** | • 隔离区跑指定宿主与模型<br>• 覆盖送审、`update` 与施工 Plan | • 真实模型端到端停等次数<br>• 真实耗时与增量闭环表现 | 外网模拟替身不代替内网真实系统 |
 
-### 8.2 候选状态与差距清单
+### 8.2 版本与验收依据
 
-| 能力域 / 版本项 | 状态 | 现状与差距要点 | 仓内依据 |
-|---|---|---|---|
-| **2.0.7 核心机制与联合返修** | `已实现` | • `d6cbeaf5` 离线全过<br>• `2,304` 用例 / `56` 失败模式 / `78` 单测<br>• `78bfb925`（`@41` 候选 `247ff954`）补齐平铺迁移拦截 | `doc/plan/2.0.7/2026-11-26-Story交付质量与环境对接/` 交回 |
-| **底座零补丁与官方验证器** | `已实现` | • 撤除 19 个本地补丁与旧验证器<br>• 仅测试运行器留单参数禁用目标模式 | `AGENTS.md`、`RELEASE-MANIFEST.json`、`dsh-interactive.patch.yml` |
-| **根级宿主入口极简导航** | `在途` | • 收窄至 0–2 条已定案<br>• 随附 `ce0da85d` 底座待上游合入 | `2026-11-26-Story交付质量与环境对接.md`（K13） |
-| **代码冻结与真实 CLI 双案** | `未验证` | • 最终候选冻结签收尚未完成<br>• 双案初段与同会话 `update` 未启动 | `2026-11-26-Story交付质量与环境对接.md`（T02） |
-| **内网实网与反馈服务联调** | `未验证` | • 外网 CLI 闭环后方可同步内网<br>• 内网反馈 Skill 与真实系统待联调 | `doc/release/内网adapters架构描述.md` |
-| **根文档与旧流程说明同步** | `在途` | • 根 `README.md` 仍留 `1.9.9` 与 `AR/review.md` 旧口径<br>• 待真实 CLI 获准发版时随发布说明统一刷新 | `README.md`、`doc/release/需求交付流程.md` |
-| **2.0.6 历史候选处置** | `历史` | • 候选 `44467510` 未发布收口，遗留问题已移交 2.0.7 | `doc/spec/版本规划.md` |
-| **2.0.8 联合包与知识迁移** | `在途` | • 已立项草案规划多扩展布局与迁桥，待上游包实测 | `doc/spec/2.0.8/draft/2026-11-27-DevOps扩展联合安装与知识迁移.md` |
-| **2.5.0 后续独立规划** | `未开始` | • 独立版本规划，未纳入当前交付范围 | `doc/spec/版本规划.md` |
+| 查询事项 | 记录内容 | 仓内依据 |
+|---|---|---|
+| **发布与候选** | 当前发布版、冻结候选、正式 CLI 验收进度和后续版本范围 | [版本规划](../spec/版本规划.md) |
+| **Framework 与 DevOps 组合** | Framework 发布来源、被测集成身份、本地补丁状态和已装 DevOps 版本 | [Framework 发布清单](../../demo/framework/RELEASE-MANIFEST.json) · [被测 Framework 锁定配置](../../test/config/framework-under-test.json) · [Demo 插件清单](../../demo/doc/extensions/devops/manifest.yaml) |
+| **内网实网与反馈服务联调** | 内网发行、实际需求系统与反馈接入由对应责任方验收 | [内外网共建方案](../project/2026-10-20-Maison共建讨论/08-Maison共建方案：谁做什么、东西怎么流转、怎么发版.md) |
