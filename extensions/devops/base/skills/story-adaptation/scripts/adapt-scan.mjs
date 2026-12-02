@@ -21,7 +21,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadNative } from '../../../hooks/shared/framework-access.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
-import { BIZ_KNOWLEDGE_MANIFEST, parseBizKnowledgeManifest } from '../../../hooks/shared/knowledge.mjs';
+import { BIZ_KNOWLEDGE_MANIFEST, comparePackageVersions, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
 import { shellArg } from '../../story/scripts/core/story/drafts.mjs';
 
 const MODES = ['--apply', '--check', '--mark-adapted', '--status'];
@@ -156,7 +156,9 @@ if (existsSync(tgtManifest) && manifestValue(read(tgtManifest), 'kind') !== 'hos
 }
 
 const PKG_VERSION = String(PKG_DOC.version ?? '');
-if (!PKG_VERSION) die(`插件清单缺少 version：${devopsManifest}`, 2, 'package');
+if (!parsePackageVersion(PKG_VERSION)) {
+  die(`插件清单 version 非法（须为数字版本或 -rc.N，如 2.0.8、2.0.8-rc.1）：${JSON.stringify(PKG_VERSION)}（${devopsManifest}）`, 2, 'package');
+}
 const OWNER_DIR = join(TDIR, 'devops');
 const BIZ_MANIFEST = join(TDIR, ...BIZ_KNOWLEDGE_MANIFEST.split('/'));
 const REVIEW_REL = 'devops/.adapt/knowledge-review.md';
@@ -188,8 +190,14 @@ function changeEntries() {
   const out = [];
   let version = null;
   read(file).split(/\r?\n/).forEach((line, i) => {
-    const head = line.match(/^##\s+(\d+(?:\.\d+)+)\s*$/);
-    if (head) { version = head[1]; return; }
+    const head = line.match(/^##\s+(.+?)\s*$/);
+    if (head) {
+      if (!parsePackageVersion(head[1])) {
+        die(`${CHANGES} 第 ${i + 1} 行版本标题无法识别「${head[1]}」：须为数字版本或 -rc.N（如 2.0.8、2.0.8-rc.1）`, 2, 'package');
+      }
+      version = head[1];
+      return;
+    }
     if (version && /^\s+-\s/.test(line)) die(`${CHANGES} 第 ${i + 1} 行是缩进的子项：演进记录每条一行、不用子项`, 2, 'package');
     if (!version || !/^-\s+\S/.test(line)) return;
     const m = line.match(/^-\s+\[([^\]]+)\]\s*(.+)$/);
@@ -201,13 +209,6 @@ function changeEntries() {
 
 const TARGET_ADAPTATION = targetAdaptation();
 const CHANGE_ENTRIES = changeEntries();
-const newer = (a, b) => {
-  const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
-  for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
-    if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
-  }
-  return false;
-};
 
 function missingGitignoreLines(root) {
   const fd = featuresDir(root);
@@ -537,12 +538,16 @@ function pendingKnowledgeState() {
 }
 
 async function followUp() {
-  const since = TARGET_ADAPTATION.doc.adapted_for ?? '0';
+  const since = TARGET_ADAPTATION.doc.adapted_for ?? null;
   const items = Object.fromEntries(BLOCKS.map(b => [b, []]));
   for (const e of CHANGE_ENTRIES) {
-    if (newer(e.version, since) && items[e.block]) items[e.block].push(`${e.version}：${e.text}`);
+    if ((since === null || comparePackageVersions(e.version, since) > 0)
+        && comparePackageVersions(e.version, PKG_VERSION) <= 0
+        && items[e.block]) {
+      items[e.block].push(`${e.version}：${e.text}`);
+    }
   }
-  return { since, installed: PKG_VERSION, items, adapters: adaptersStatus(), check: await knowledgeCheck() };
+  return { since: since ?? '0', installed: PKG_VERSION, items, adapters: adaptersStatus(), check: await knowledgeCheck() };
 }
 
 function evaluateCompletion(f, kMig) {

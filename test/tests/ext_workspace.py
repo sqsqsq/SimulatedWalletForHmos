@@ -157,7 +157,7 @@ def change_versions(ext: Path, block: str) -> list[str]:
         cand = ext / "skills" / "story-adaptation" / "reference" / "upgrade-changes.md"
     text = cand.read_text(encoding="utf-8")
     for line in text.splitlines():
-        head = re.match(r"^##\s+(\d+(?:\.\d+)+)\s*$", line)
+        head = re.match(r"^##\s+(\d+(?:\.\d+)+(?:-rc\.[1-9]\d*)?)\s*$", line)
         if head:
             version = head.group(1)
         elif version and line.startswith(f"- [{block}]") and version not in seen:

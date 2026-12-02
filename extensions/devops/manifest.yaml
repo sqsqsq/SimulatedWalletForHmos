@@ -1,7 +1,7 @@
 schema_version: "2.0"
 kind: plugin
 name: devops
-version: "2.0.8"
+version: "2.0.8-rc.1"
 description: Story 需求开发流程、三类知识路由与阶段生命周期钩子插件
 provides:
   skills:

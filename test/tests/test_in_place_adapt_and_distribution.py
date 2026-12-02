@@ -197,6 +197,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(unittest.TestCase):
         ext = repo / "doc" / "extensions"
         legacy_knowledge = sorted(p.relative_to(ext / "knowledge").as_posix()
                                   for p in (ext / "knowledge").rglob("*.md"))
+        legacy_knowledge_sha = {rel: sha256_file(ext / "knowledge" / rel) for rel in legacy_knowledge}
         self.assertGreaterEqual(len(legacy_knowledge), 10)
         cfg = json.loads((repo / "framework.config.json").read_text(encoding="utf-8"))
         cfg["materialized_adapters"] = ["opencode", "claude"]
@@ -240,6 +241,10 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(unittest.TestCase):
         biz_mf = ext / "devops/knowledge/manifest.yaml"
         entries = yaml.safe_load(biz_mf.read_text(encoding="utf-8"))["entries"]
         self.assertEqual(sorted(legacy_knowledge), sorted(e["path"] for e in entries))
+        for rel, orig_sha in legacy_knowledge_sha.items():
+            migrated = ext / "devops/knowledge" / rel
+            self.assertTrue(migrated.is_file(), f"旧知识未迁入：{rel}")
+            self.assertEqual(orig_sha, sha256_file(migrated), f"旧知识迁入后正文字节被改写：{rel}")
         for n, h in ad_sha.items():
             self.assertEqual(h, sha256_file(biz_adapters / n))
 
@@ -262,10 +267,12 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(unittest.TestCase):
         self.assertFalse(st_pend["adaptation_complete"])
         self.assertTrue(any(r.startswith("pending_knowledge_registration:") for r in st_pend.get("pending_reasons") or []))
 
-        # 5) 同一来源 2.0.8 → 2.0.9 原生续升：业务知识清单与对接脚本逐字节保留
+        # 5) 同一来源原生续升至 2.0.9：业务知识清单与对接脚本逐字节保留
+        import re as _re
         mf_before = biz_mf.read_bytes()
         v_mf = vendor / "manifest.yaml"
-        v_mf.write_text(v_mf.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
+        v_mf.write_text(_re.sub(r'^version:\s*".*"$', 'version: "2.0.9"', v_mf.read_text(encoding="utf-8"), count=1, flags=_re.M),
+                        encoding="utf-8")
         r_up = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
                           "--source", str(vendor)], HARNESS)
         self.assertEqual(0, r_up.returncode, r_up.stdout + r_up.stderr)
@@ -280,3 +287,148 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(unittest.TestCase):
             self.assertEqual(2, p_ret.returncode, f"{retired}: {p_ret.stdout}{p_ret.stderr}")
             self.assertIn("已退出", p_ret.stderr)
         self.assertEqual(mf_before, biz_mf.read_bytes())
+
+    def test_s45_rc_version_comparison_evolution_same_source_reinstall_and_promotion(self) -> None:
+        """S45：统一 RC 版本解析/两位数比较、演进标题严格定位、同号同件重装/同号异件拒绝、相邻 RC 升级与仅改 version 转正。"""
+        import re as _re
+        repo = self.root / "s45-rc-consumer"
+        repo.mkdir()
+        link_framework(repo)
+        (repo / "framework.config.json").write_text(json.dumps({
+            "schema_version": "2.0", "project_name": "S45RcProbe", "profile": "hmos-app", "workflow": "full",
+            "project_profile": {"name": "hmos-app"},
+            "materialized_adapters": ["opencode"],
+            "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
+        }, indent=2) + "\n", encoding="utf-8")
+        (repo / ".gitignore").write_text(
+            "doc/features/**/AR/story-src/drafts/\ndoc/features/**/.usage-input.json\ndoc/features/.usage-stats/\n"
+            "doc/features/.usage-state.json*\n/doc/usage.json.lock\n/doc/.usage.json.*.tmp\n",
+            encoding="utf-8",
+        )
+        init_commit(repo)
+
+        # 1) 打包 2.0.8-rc.1 并放到稳定项目相对来源 .extension-install/devops
+        vendor = repo / ".extension-install" / "devops"
+        pub.pack_external_base(DEV_SOURCE, vendor)
+        v_mf = vendor / "manifest.yaml"
+        v_mf.write_text(_re.sub(r'^version:\s*".*"$', 'version: "2.0.8-rc.1"', v_mf.read_text(encoding="utf-8"), count=1, flags=_re.M),
+                        encoding="utf-8")
+        r_inst1 = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
+                             "--source", str(vendor)], HARNESS)
+        self.assertEqual(0, r_inst1.returncode, r_inst1.stdout + r_inst1.stderr)
+
+        # 2) 直接核 knowledge.mjs 版本解析与两位数 RC 比较（rc.1 < rc.2 < rc.10 < 2.0.8 < 2.0.9；非法格式返回 null）
+        kmjs = (repo / "doc/extensions/devops/base/hooks/shared/knowledge.mjs").resolve().as_uri()
+        cmp_js = (
+            "const { parsePackageVersion, comparePackageVersions } = await import(process.argv[1]);"
+            "const bad = ['2.0.8-rc', '2.0.8-rc.0', '2.0.8-rc.01', '2.0.8-alpha.1', '2.0.8-rc.1.2', 'v2.0.8'];"
+            "for (const b of bad) if (parsePackageVersion(b) !== null) throw new Error('accepted bad: ' + b);"
+            "const chain = ['2.0.7', '2.0.8-rc.1', '2.0.8-rc.2', '2.0.8-rc.10', '2.0.8', '2.0.9'];"
+            "for (let i = 0; i < chain.length - 1; i++) {"
+            "  if (!(comparePackageVersions(chain[i], chain[i + 1]) < 0)) throw new Error('order fail: ' + chain[i] + ' vs ' + chain[i+1]);"
+            "  if (!(comparePackageVersions(chain[i + 1], chain[i]) > 0)) throw new Error('rev fail: ' + chain[i+1]);"
+            "}"
+            "if (comparePackageVersions('2.0.8-rc.10', '2.0.8-rc.10') !== 0) throw new Error('eq fail');"
+            "console.log('RC_COMPARE_OK');"
+        )
+        r_cmp = run_clean(["node", "--input-type=module", "-e", cmp_js, kmjs], repo)
+        self.assertEqual(0, r_cmp.returncode, r_cmp.stdout + r_cmp.stderr)
+        self.assertIn("RC_COMPARE_OK", r_cmp.stdout)
+
+        # 3) 同号同件重装允许；同号异件被 Maison 拒绝且保旧字节
+        r_same = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
+                            "--source", str(vendor)], HARNESS)
+        self.assertEqual(0, r_same.returncode, r_same.stdout + r_same.stderr)
+
+        vendor_readme = vendor / "base" / "skills" / "story" / "SKILL.md"
+        orig_vendor_skill = vendor_readme.read_bytes()
+        installed_skill = repo / "doc/extensions/devops/base/skills/story/SKILL.md"
+        orig_inst_skill = installed_skill.read_bytes()
+        vendor_readme.write_bytes(orig_vendor_skill + b"\n<!-- mutated same rc.1 -->\n")
+        r_diff_same_ver = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
+                                     "--source", str(vendor)], HARNESS)
+        self.assertNotEqual(0, r_diff_same_ver.returncode, "同号异件必须被 Maison 拒绝")
+        self.assertEqual(orig_inst_skill, installed_skill.read_bytes(), "拒绝后不得改写已装字节")
+        vendor_readme.write_bytes(orig_vendor_skill)
+
+        # 4) 放入业务知识与对接，显式 --apply + 独审 + --mark-adapted，核 adapted_for=2.0.8-rc.1 与读回
+        ext = repo / "doc/extensions"
+        shutil.copytree(REPO_ROOT / "demo/doc/extensions/devops/knowledge", ext / "devops/knowledge", dirs_exist_ok=True)
+        shutil.copytree(REPO_ROOT / "demo/doc/extensions/devops/adapters", ext / "devops/adapters", dirs_exist_ok=True)
+        biz_mf = ext / "devops/knowledge/manifest.yaml"
+        biz_doc = yaml.safe_load(biz_mf.read_text(encoding="utf-8"))
+        biz_doc.pop("adapted_for", None)
+        biz_doc.pop("reviewed_knowledge_digest", None)
+        biz_mf.write_text(yaml.safe_dump(biz_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+        scan = ext / "devops/base/skills/story-adaptation/scripts/adapt-scan.mjs"
+        self.assertEqual(0, run_clean(["node", str(scan), "--apply", "--target", str(repo)], repo).returncode)
+
+        def write_valid_review() -> str:
+            st = json.loads(run_clean(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            k = st["knowledge"]
+            dims = "".join(f"      {d}: {{verdict: PASS, evidence: ok}}\n"
+                           for d in ("granularity", "fact_use", "duplication", "coding_boundary"))
+            rows = "".join(f"    - path: {f}\n{dims}" for f in k["files"])
+            rev = ext / "devops/.adapt/knowledge-review.md"
+            rev.parent.mkdir(parents=True, exist_ok=True)
+            rev.write_text(f"# 独审\n\n```yaml\nknowledge_review:\n  digest: \"{k['digest']}\"\n  executor: s45-test\n  files:\n{rows}  blocking: []\n  unreviewed: []\n```\n", encoding="utf-8")
+            return k["digest"]
+
+        dig = write_valid_review()
+        r_m1 = run_clean(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+        self.assertEqual(0, r_m1.returncode, r_m1.stdout + r_m1.stderr)
+        st1 = json.loads(run_clean(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+        self.assertEqual("2.0.8-rc.1", st1["target"]["adapted_for"])
+        self.assertEqual(dig, st1["target"]["reviewed_knowledge_digest"])
+        self.assertTrue(st1["adaptation_complete"], st1)
+
+        # 5) 演进标题不可识别时给出精确行号定位，不静默继承前一节
+        changes_inst = ext / "devops/base/skills/story-adaptation/reference/upgrade-changes.md"
+        orig_changes_bytes = changes_inst.read_bytes()
+        changes_inst.write_bytes(orig_changes_bytes + "\n## 2.0.8-alpha.1\n\n- [知识] 非法标题测试\n".encode("utf-8"))
+        r_bad_head = run_clean(["node", str(scan), "--status", "--target", str(repo)], repo)
+        self.assertEqual(2, r_bad_head.returncode, r_bad_head.stdout + r_bad_head.stderr)
+        self.assertIn("版本标题无法识别", r_bad_head.stdout + r_bad_head.stderr)
+        self.assertIn("2.0.8-alpha.1", r_bad_head.stdout + r_bad_head.stderr)
+        changes_inst.write_bytes(orig_changes_bytes)
+
+        # 6) 相邻 RC 升级：2.0.8-rc.1 → 2.0.8-rc.2（仅列出 > rc.1 且 <= rc.2 的主题，未来 rc.3 主题不得漏出）
+        vendor_changes = vendor / "base/skills/story-adaptation/reference/upgrade-changes.md"
+        orig_vendor_changes = vendor_changes.read_text(encoding="utf-8")
+        vendor_changes.write_text(
+            orig_vendor_changes
+            + "\n## 2.0.8-rc.2\n\n- [知识] RC2 新增核对主题：仅测试相邻 RC 筛选。\n"
+            + "\n## 2.0.8-rc.3\n\n- [知识] RC3 未来主题：不得在 rc.2 列出。\n",
+            encoding="utf-8",
+        )
+        v_mf.write_text(_re.sub(r'^version:\s*".*"$', 'version: "2.0.8-rc.2"', v_mf.read_text(encoding="utf-8"), count=1, flags=_re.M),
+                        encoding="utf-8")
+        r_inst2 = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
+                             "--source", str(vendor)], HARNESS)
+        self.assertEqual(0, r_inst2.returncode, r_inst2.stdout + r_inst2.stderr)
+        st2_pre = json.loads(run_clean(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+        self.assertFalse(st2_pre["adaptation_complete"])
+        k_items = st2_pre["items"]["知识"]
+        self.assertTrue(any("2.0.8-rc.2：RC2 新增核对主题" in x for x in k_items), k_items)
+        self.assertFalse(any("2.0.8-rc.3" in x for x in k_items), k_items)
+        r_m2 = run_clean(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+        self.assertEqual(0, r_m2.returncode, r_m2.stdout + r_m2.stderr)
+        st2 = json.loads(run_clean(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+        self.assertEqual("2.0.8-rc.2", st2["target"]["adapted_for"])
+        self.assertTrue(st2["adaptation_complete"], st2)
+
+        # 7) 转正：仅改 manifest.yaml version 为 2.0.8（去掉未来 rc.3，保持其他文件集与字节一致），无重复主题，游标可落 2.0.8
+        vendor_changes.write_text(orig_vendor_changes + "\n## 2.0.8-rc.2\n\n- [知识] RC2 新增核对主题：仅测试相邻 RC 筛选。\n", encoding="utf-8")
+        v_mf.write_text(_re.sub(r'^version:\s*".*"$', 'version: "2.0.8"', v_mf.read_text(encoding="utf-8"), count=1, flags=_re.M),
+                        encoding="utf-8")
+        r_inst3 = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
+                             "--source", str(vendor)], HARNESS)
+        self.assertEqual(0, r_inst3.returncode, r_inst3.stdout + r_inst3.stderr)
+        st3_pre = json.loads(run_clean(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+        self.assertEqual([], st3_pre["items"]["知识"], "转正不应重抄已在 rc.2 处理过的主题")
+        r_m3 = run_clean(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
+        self.assertEqual(0, r_m3.returncode, r_m3.stdout + r_m3.stderr)
+        st3 = json.loads(run_clean(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+        self.assertEqual("2.0.8", st3["target"]["adapted_for"])
+        self.assertTrue(st3["adaptation_complete"], st3)
