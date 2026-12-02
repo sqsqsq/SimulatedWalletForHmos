@@ -565,6 +565,7 @@ function evaluateCompletion(f, kMig) {
     nextActions.push('登记或显式停用待迁旧知识，再重新独立审查');
   }
   const revStatus = f.check.review?.status ?? 'missing';
+  const localReviewValid = f.check.review?.source === 'local' && revStatus === 'valid';
   if (revStatus !== 'valid') {
     pendingReasons.push(`knowledge_review:${revStatus}`);
     nextActions.push('按 story-adaptation/reference/knowledge-review.md 完成独立知识审查并落盘 devops/.adapt/knowledge-review.md');
@@ -573,18 +574,26 @@ function evaluateCompletion(f, kMig) {
     pendingReasons.push(`adapters:${f.adapters.status}`);
     nextActions.push('补齐 devops/adapters/scripts/{story.js,token.js} 环境对接脚本');
   }
+  const hasTopics = Object.values(f.items).some(l => l.length);
+  let reuseLocalReview = false;
   if (TARGET_ADAPTATION.doc.adapted_for !== PKG_VERSION) {
+    reuseLocalReview = !pendingReasons.length && !hasTopics && TARGET_ADAPTATION.doc.adapted_for != null && localReviewValid;
     pendingReasons.push(`adapted_for:${TARGET_ADAPTATION.doc.adapted_for ?? null}!=${PKG_VERSION}`);
-    nextActions.push('完成知识审查与对接核验后执行 adapt-scan.mjs --mark-adapted 写入当前版本游标与持久摘要');
+    nextActions.push(reuseLocalReview
+      ? `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；直接执行 adapt-scan.mjs --check 与 --mark-adapted 更新游标至 ${PKG_VERSION}`
+      : '完成知识审查与对接核验后执行 adapt-scan.mjs --mark-adapted 写入当前版本游标与持久摘要');
   } else if (f.check.digest && TARGET_ADAPTATION.doc.reviewed_knowledge_digest !== f.check.digest) {
+    reuseLocalReview = !pendingReasons.length && !hasTopics && localReviewValid;
     pendingReasons.push(`reviewed_knowledge_digest:${TARGET_ADAPTATION.doc.reviewed_knowledge_digest ?? null}!=${f.check.digest}`);
-    nextActions.push('完成当前知识独立审查后执行 adapt-scan.mjs --mark-adapted 更新 reviewed_knowledge_digest');
+    nextActions.push(reuseLocalReview
+      ? `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；直接执行 adapt-scan.mjs --check 与 --mark-adapted 更新 reviewed_knowledge_digest`
+      : '完成当前知识独立审查后执行 adapt-scan.mjs --mark-adapted 更新 reviewed_knowledge_digest');
   }
-  if (Object.values(f.items).some(l => l.length)) {
+  if (hasTopics) {
     pendingReasons.push('pending_upgrade_topics');
     nextActions.push('核对晚于当前游标的升级演进主题');
   }
-  return { complete: pendingReasons.length === 0, pendingReasons, nextActions };
+  return { complete: pendingReasons.length === 0, pendingReasons, nextActions, reuseLocalReview, localReviewValid };
 }
 
 function ordinaryFileBuf(f, label, missingMsg = null, code = 1) {
@@ -729,7 +738,7 @@ async function printFollowUp() {
   const kMig = pendingKnowledgeState();
   const adGap = adapterGap(f.adapters), rGap = reviewGap(f), kItems = f.items.知识 ?? [], kFiles = f.check.files ?? [];
   const evalRes = evaluateCompletion(f, kMig);
-  const kState = evalRes.complete ? '知识可用' : (kFiles.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
+  const kState = (evalRes.complete || evalRes.reuseLocalReview) ? '知识可用' : (kFiles.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
   console.log(`[adapt-scan] 状态：机制已安装（${PKG_VERSION}） / ${kState}（登记 ${kFiles.length} 份，可读 ${kFiles.length} 份，校验 ${f.check.status}） / 对接 ${f.adapters.status}`);
   if (!evalRes.complete) {
     if (f.check.status !== 'PASS') console.log(`[adapt-scan] 知识加载失败：${f.check.problems.join('；')}`);
@@ -737,17 +746,23 @@ async function printFollowUp() {
     if (kMig.pending.length) console.log(`[adapt-scan] 仍有 ${kMig.pending.length} 项合法旧知识未登记（${kMig.pending.join('、')}）：先在 devops/knowledge/manifest.yaml 登记或显式停用，再完成适配`);
     if (rGap) console.log(`[adapt-scan] ${rGap}`);
     if (adGap) console.log(`[adapt-scan] 尚欠对接层：${adGap}`);
-    const branch = f.since === '0'
-      ? (!kFiles.length
-        ? '首次安装且正式知识为空：先从仓内一个常规业务操作起手，走 knowledge-adaptation.md「首次安装作者」与 knowledge-topics.md 取证起草（下方演进条目作查漏清单）'
-        : f.check.status === 'PASS'
-          ? '无游标但已有正式知识可读：走 knowledge-adaptation.md「无游标已有知识」，从基线核覆盖并保留有效原文与编号，不自行推测游标'
-          : '无游标且已有知识登记但加载失败：先按上面错误修好已有知识或登记并保住现稿，不派首次重写')
-      : (!kItems.length
-        ? `已有知识缺少有效独审报告或持久摘要未落盘：保留游标 ${f.since}，先用 --status 获取当前摘要并按 reference/knowledge-review.md 交独立审查后执行 --mark-adapted`
-        : `已适配 ${f.since}，只看晚于游标的变更：走 knowledge-adaptation.md「已有知识的升级作者」定向修订`);
-    console.log(`[adapt-scan] 下一步（条目是待判断的适配主题，不表示目标仓已采用）：${branch}；按块摆出来，停一次问人「现在做这些适配吗」；`
-      + '选稍后就不写任何东西；选中的知识（含独审）与对接适配交回后跑 --mark-adapted 记 adapted_for 与 reviewed_knowledge_digest');
+    if (evalRes.reuseLocalReview) {
+      console.log(`[adapt-scan] 下一步：仅游标或持久摘要待同步（当前 ${f.since} → ${PKG_VERSION}），无晚于游标的演进主题，且本机 ${REVIEW_REL} 与当前知识摘要（${f.check.digest}）一致且有效——直接复用该本机独审报告，无需重审；确认后执行 --check 与 --mark-adapted 更新 adapted_for 与 reviewed_knowledge_digest`);
+    } else {
+      const branch = f.since === '0'
+        ? (!kFiles.length
+          ? '首次安装且正式知识为空：先从仓内一个常规业务操作起手，走 knowledge-adaptation.md「首次安装作者」与 knowledge-topics.md 取证起草（下方演进条目作查漏清单）'
+          : f.check.status === 'PASS'
+            ? '无游标但已有正式知识可读：走 knowledge-adaptation.md「无游标已有知识」，从基线核覆盖并保留有效原文与编号，不自行推测游标'
+            : '无游标且已有知识登记但加载失败：先按上面错误修好已有知识或登记并保住现稿，不派首次重写')
+        : (!kItems.length
+          ? (evalRes.localReviewValid
+            ? `已适配 ${f.since}，无新增知识主题且本机 ${REVIEW_REL} 与当前摘要一致且有效（可复用，无需重审）：完成其余待办后执行 --check 与 --mark-adapted`
+            : `已有知识缺少可复用的同摘要本机有效独审报告：保留游标 ${f.since}，先用 --status 获取当前摘要并按 reference/knowledge-review.md 交独立审查后执行 --mark-adapted`)
+          : `已适配 ${f.since}，只看晚于游标的变更：走 knowledge-adaptation.md「已有知识的升级作者」定向修订`);
+      console.log(`[adapt-scan] 下一步（条目是待判断的适配主题，不表示目标仓已采用）：${branch}；按块摆出来，停一次问人「现在做这些适配吗」；`
+        + '选稍后就不写任何东西；选中的知识（含独审）与对接适配交回后跑 --mark-adapted 记 adapted_for 与 reviewed_knowledge_digest');
+    }
   } else {
     console.log(`[adapt-scan] 目标已按包的版本适配，入口、知识与对接（${f.adapters.status}）已核，adapted_for 已为 ${PKG_VERSION}`);
   }

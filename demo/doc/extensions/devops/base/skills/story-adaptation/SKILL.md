@@ -48,9 +48,9 @@ node <ext>/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply
 
 - **首次（正式知识为空）**：走 `knowledge-adaptation.md`「首次安装作者」——从工程配置、入口和一个真实常规业务操作起手，取证、用主题页查漏、一次范围确认后按四格起草起步知识并登记进 `<ext>/devops/knowledge/manifest.yaml`；
 - **已有正式知识、缺 `adapted_for`**：走 `knowledge-adaptation.md`「无游标已有知识」——从基线逐主题核已有知识与目标仓真源，保留有效原文、编号与人工决定，只补漏、纠错、消重复，不自行推测游标；
-- **已适配、收到版本变更**：走 `knowledge-adaptation.md`「已有知识的升级作者」——按晚于 `adapted_for` 的演进条目与当前加载错误定向修订，无适用变化且可读时允许零新增。
+- **已适配、收到版本变更**：走 `knowledge-adaptation.md`「已有知识的升级作者」——按晚于 `adapted_for` 的演进条目与当前加载错误定向修订，无适用变化且可读时允许零新增；若仅游标落后、无新增演进主题且本机 `<ext>/devops/.adapt/knowledge-review.md` 与当前知识摘要一致且有效，直接复用该本机独审报告、无需重审，经 `--check` 与 `--mark-adapted` 更新游标。
 
-知识改完并自查后，按 `reference/knowledge-review.md` 交独立读者审查，结论原样写进本机忽略目录 `<ext>/devops/.adapt/knowledge-review.md`（一次性适配产物，不入 Git）。对接层核 `<ext>/devops/adapters/scripts/story.js` 与 `token.js` 在真实环境可用；未就位或未验证的在交回里明示，不以测试替身冒充通过。
+知识改完并自查后（若仅版本落后且已具备同摘要有效本机独审报告则直接复用，无需重审），按 `reference/knowledge-review.md` 交独立读者审查，结论原样写进本机忽略目录 `<ext>/devops/.adapt/knowledge-review.md`（一次性适配产物，不入 Git）。对接层核 `<ext>/devops/adapters/scripts/story.js` 与 `token.js` 在真实环境可用；未就位或未验证的在交回里明示，不以测试替身冒充通过。
 
 ### 3 校验与记版本
 
