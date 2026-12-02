@@ -447,7 +447,7 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
         if (!realAbs.startsWith(`${realKnow}${path.sep}`)) fail(`${disp} 启用的「${norm}」越出知识树目录`);
       }
     }
-    out.push({ path: norm, file: `devops/knowledge/${norm}`, enabled: item.enabled, summary: item.summary ?? null, audience: item.audience ?? null });
+    out.push({ path: norm, file: `devops/knowledge/${norm}`, enabled: item.enabled });
   }
   return {
     entries: out,
@@ -459,7 +459,7 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
 function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
   return parseBizKnowledgeManifest(projectRoot, root, manifestPath).entries
     .filter(e => e.enabled)
-    .map(e => ({ file: e.file, summary: e.summary ?? null, audience: e.audience ?? null }));
+    .map(e => ({ file: e.file, summary: null, audience: null }));
 }
 
 /**
