@@ -83,9 +83,17 @@ def _init_repo(root: Path, adapters: list[str] | None = None) -> None:
 
 
 def _ext_cli(repo: Path, *args: str) -> tuple[subprocess.CompletedProcess, dict]:
+    import time  # noqa: PLC0415
     harness = repo / "framework" / "harness"
     ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
-    proc = _run(["node", "-r", ts_reg, "scripts/extension.ts", *args, "--project-root", str(repo), "--json"], harness)
+    cmd = ["node", "-r", ts_reg, "scripts/extension.ts", *args, "--project-root", str(repo), "--json"]
+    proc = _run(cmd, harness)
+    # Windows 并发测试下 Defender/索引器偶发短暂锁定新建的 .manifest-upgrades/.incomplete-* 目录导致 EPERM rename；仅对 OS 级瞬时 rename 锁重试
+    for _ in range(3):
+        if proc.returncode == 0 or os.name != "nt" or "EPERM: operation not permitted, rename" not in (proc.stderr or ""):
+            break
+        time.sleep(0.4)
+        proc = _run(cmd, harness)
     data = {}
     if proc.stdout.strip():
         try:

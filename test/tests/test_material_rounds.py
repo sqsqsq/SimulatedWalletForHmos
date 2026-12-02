@@ -983,8 +983,8 @@ class StopsAreNotDelegated(unittest.TestCase):
 
     def test_no_delegated_choice_path_remains(self) -> None:
         """代选路径整个退场——它就是材料环节被跳过的那条路。"""
-        for rel in ("doc/extensions/base/skills/story/rules/init_analysis.md",
-                    "doc/extensions/base/skills/story/SKILL.md"):
+        for rel in ("doc/extensions/devops/base/skills/story/rules/init_analysis.md",
+                    "doc/extensions/devops/base/skills/story/SKILL.md"):
             text = (DEV_ROOT / rel).read_text(encoding="utf-8")
             for gone in ('by:"ai"', "AI 代选", "代选永远不选"):
                 self.assertNotIn(gone, text, "%s 里还留着代选路径：%s" % (rel, gone))
