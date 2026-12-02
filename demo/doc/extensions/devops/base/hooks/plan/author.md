@@ -38,7 +38,7 @@ interfaces:
       - name: finishProcess
         must:
           - text: 处理完成时清除本次写入的临时记录
-            source_ref: "doc/extensions/devops/knowledge/constraints/<规约文件>.md#RET-01"
+            source_ref: "<ext>/devops/knowledge/constraints/<规约文件>.md#RET-01"
             verify: ut
 ```
 

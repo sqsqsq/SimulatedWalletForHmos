@@ -36,6 +36,7 @@ import { chapterImageProblems, diagramsOf, diagramTopic } from './images.mjs';
 import { carryTargets, readWritingPlan, sectionGuidance, selectedStructure } from './writing-plan.mjs';
 import { recheckItems, recheckRows } from './recheck.mjs';
 import { readingWork } from './figure-view.mjs';
+import { baseRoot, relDisplay } from '../../../../../hooks/shared/paths.mjs';
 
 /**
  * 草稿 → 本章正文：剥掉指导行、开头属于本章自己的标题与末尾空白，同时记下留下的每一行在草稿里是第几行。
@@ -242,7 +243,9 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
   const left = pendingChapters(storyText);
   const storyRel = relFromFeature(ctx, ctx.storyPath);
   const planRel = relFromFeature(ctx, ctx.templatePath);
-  const guide = 'doc/extensions/devops/base/skills/story/phases/story-write.md';
+  const guide = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'phases', 'story-write.md'));
+  const svgRef = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'reference', 'svg.md'));
+  const flowRel = relDisplay(ctx.projectRoot, path.join(path.dirname(ctx.scriptPath), 'story_flow.py'));
   const design = designInput(ctx);
   const originals = (docs ?? sourceStatus(ctx).docs).map(d => d.rel).join('、');
   const rows = [];
@@ -273,9 +276,9 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
     const work = readingWork(ctx.featureRoot);
     rows.push('NEXT: 有效章节都写完了——回看：核一级章沿合同、小节标题清晰可定位、图前短导读且图后只补图外例外、移走其他段重复叙事，沿「条件→行为→中间态→恢复→验收」核齐同一已定条件在受影响的正文、图和验收中的落点，'
       + '并逐条处置下面的回看清单（已有设计明确而稿件漏写的直接改草稿提交，依据确实互斥或设计缺口回蓝图负责方，附录投影源改在负责的蓝图，骨架错了改骨架；没问题不改；想再看一次再跑 skeleton）；'
-      + '图源写定后逐张按 doc/extensions/devops/base/skills/story/reference/svg.md「值不值得做」核图义并决定是否制作同图增强 SVG，值得做就在本轮定稿前过独审，原图已清楚就保留（零已开图审工作不等于已判断全部图）'
+      + `图源写定后逐张按 ${svgRef}「值不值得做」核图义并决定是否制作同图增强 SVG，值得做就在本轮定稿前过独审，原图已清楚就保留（零已开图审工作不等于已判断全部图）`
       + (work.complete ? '' : `（已开始的还没做完：${work.next}）`)
-      + '；处置完 story-build check 通过、准备独立审查（story-build review --action prepare --reader task|unavailable），再跑 python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py story'
+      + `；处置完 story-build check 通过、准备独立审查（story-build review --action prepare --reader task|unavailable），再跑 python ${shellArg(flowRel)} story`
       + ` --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)}`);
     rows.push(`INPUT: 回看清单（本输出下方）；当前 ${storyRel} 全文；写作设计 ${planRel}；${design}；材料 ${originals}；来源初筛 `
       + `${relFromFeature(ctx, path.join(ctx.srcDir, 'init-analysis.md'))}；草稿目录 `
@@ -295,16 +298,20 @@ function designInput(ctx) {
   const design = src.ref ? `当前设计投影 ${src.projection}（蓝图 ${src.ref.blueprint_id} r${src.ref.revision}，本体 ${src.canonical}）`
     : `当前设计读不出（${src.problems.join('；')}）`;
   const versions = src.adopted?.own?.versions ?? [];
-  return `${design}；设计采用的材料版本 ${versions.join('、') || '（没有）'}`;
+  const answers = [...new Set([
+    ...(src.adopted?.answers ?? src.answers?.files ?? []).map(a => a.path),
+    ...(src.adopted?.own?.answers ?? []).map(a => a.path),
+  ].filter(Boolean))];
+  return `${design}；设计采用的材料版本 ${versions.join('、') || '（没有）'}${answers.length ? `；人答 ${answers.join('、')}` : ''}`;
 }
 
 /** 写作设计里本章各处的依据原文与本轮变动提示：与保留草稿 `starts` 共用 `sectionGuidance` 渲染。 */
 function chapterBasis(ctx, plan, chapterId) {
   const g = sectionGuidance(ctx, plan, chapterId);
-  if (!g.basisLines.length) return [`  本章依据：写作设计「${chapterId}」没有登记依据——按当前设计与来源写，不等于本章不涉及`];
-  const extra = g.sections.flatMap(s => [...s.staleVersions.map(v => `  本节待核 ${s.label}：骨架引用的 ${v} 不在本轮采用集合内，先对照本轮原件与答复更新骨架`),
-    ...s.rechecks.map(r => `  本节待核 ${s.label}：${r}`)]);
-  return [...g.basisLines, ...extra];
+  const head = [`  ${g.header}`];
+  if (!g.basisLines.length) return [...head, `  本章依据：写作设计「${chapterId}」没有登记依据——按当前设计与来源写，不等于本章不涉及`];
+  const extra = g.sections.flatMap(s => s.rechecks.map(r => `  本节待核 ${s.label}：${r}`));
+  return [...head, ...g.basisLines, ...extra];
 }
 
 /** 写作设计登记由这一章承接的上游图：原图全文、原件位置与要落的小节，同一张只给一次（按本次采用的原件现取）。 */

@@ -39,12 +39,10 @@ semantic_checks:
       几处说法是否一致、按设计走不走得通。不一致时分开写两件事：对本单位交付的影响定结论（上面三档），修复责任写回哪一处、由谁修。
       没有关联 Story 时只对设计核。details 写具体位置与依据，作者说「已同步」不算依据。
 
-# 作者起手内容的读没读过：唯一的机械留痕。
-# 本阶段的作者要求由作者动笔前自己取（入口见 story-knowledge Skill），取到之后没有任何东西能证明它被读了——
-# 除非作者把来源坐标写进 framework `context-exploration` 的 `key_inputs_read`。
-# 这里把那条路径声明为本阶段的必需片段，既有门禁 `context_exploration_inputs_coverage`
-# 就会在没写时 FAIL。**不新增门禁、状态或字段**，只是给既有门禁多一个必需项。
-# 字符串就是那份原则页的仓内相对路径，逐字一致。
+# 作者起手内容披露片段：本阶段的作者要求由作者动笔前经 story-knowledge Skill 取得，
+# 并在 framework `context-exploration` 的 `key_inputs_read` 中记录实际读取坐标。
+# 这里声明从插件根起的相对路径片段（适配任意 paths.extension_dir），供原生 `context_exploration_inputs_coverage`
+# 核查与披露（当前框架 3.1.0 将该项归为披露，不替代阶段独立审查，本扩展不另建机械门）。
 exploration_thresholds:
   phase_input_snippets_extra:
-    - doc/extensions/devops/base/hooks/spec/author.md
+    - devops/base/hooks/spec/author.md

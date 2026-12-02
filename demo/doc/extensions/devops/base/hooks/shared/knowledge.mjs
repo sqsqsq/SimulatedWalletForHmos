@@ -373,8 +373,26 @@ function knowledgeFiles(projectRoot) {
 
 /** 2.0 私有业务知识清单相对扩展根的路径（`devops/knowledge/manifest.yaml`）。 */
 export const BIZ_KNOWLEDGE_MANIFEST = 'devops/knowledge/manifest.yaml';
-const BIZ_VERSION_RE = /^\d+(?:\.\d+)+$/;
+const PKG_VERSION_RE = /^(\d+(?:\.\d+)+)(?:-rc\.([1-9]\d*))?$/;
 const BIZ_DIGEST_RE = /^sha256:[a-f0-9]{16}$/;
+
+/** 解析数字扩展版本或 `-rc.N` 联验版本；非法格式返回 null。 */
+export function parsePackageVersion(value) {
+  if (typeof value !== 'string') return null;
+  const m = PKG_VERSION_RE.exec(value);
+  return m ? { core: m[1].split('.').map(Number), rc: m[2] ? Number(m[2]) : null } : null;
+}
+
+/** 按数值段与 RC 序号比较两个有效扩展版本：同一主版本线 `rc.2 < rc.10 < 正式号`。 */
+export function comparePackageVersions(a, b) {
+  const pa = parsePackageVersion(a), pb = parsePackageVersion(b);
+  if (!pa || !pb) throw new Error(`无效扩展版本号比较：${JSON.stringify(a)} vs ${JSON.stringify(b)}`);
+  for (let i = 0; i < Math.max(pa.core.length, pb.core.length); i += 1) {
+    const d = (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return pa.rc === pb.rc ? 0 : pa.rc === null ? 1 : pb.rc === null ? -1 : pa.rc - pb.rc;
+}
 
 export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(projectRoot), manifestPath = path.join(root, ...BIZ_KNOWLEDGE_MANIFEST.split('/'))) {
   const raw = readTextOrNull(manifestPath);
@@ -389,8 +407,8 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
     fail(`${relDisplay(projectRoot, manifestPath)} 须为对象且含 entries 列表（每项 {path, enabled}）`);
   }
   const disp = relDisplay(projectRoot, manifestPath);
-  if (doc.adapted_for !== undefined && (typeof doc.adapted_for !== 'string' || !BIZ_VERSION_RE.test(doc.adapted_for))) {
-    fail(`${disp} 的 adapted_for 须为有效版本字符串（如 "2.0.8"），读到 ${JSON.stringify(doc.adapted_for)}`);
+  if (doc.adapted_for !== undefined && !parsePackageVersion(doc.adapted_for)) {
+    fail(`${disp} 的 adapted_for 须为有效版本字符串（如 "2.0.8" 或 "2.0.8-rc.1"），读到 ${JSON.stringify(doc.adapted_for)}`);
   }
   if (doc.reviewed_knowledge_digest !== undefined && (typeof doc.reviewed_knowledge_digest !== 'string' || !BIZ_DIGEST_RE.test(doc.reviewed_knowledge_digest))) {
     fail(`${disp} 的 reviewed_knowledge_digest 须为 sha256:<16位小写十六进制>，读到 ${JSON.stringify(doc.reviewed_knowledge_digest)}`);

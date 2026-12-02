@@ -38,7 +38,7 @@
 1. 按 `AR/story-src/figures/<ID>.mmd` 做，根元素是带 `xmlns="http://www.w3.org/2000/svg"` 的 `<svg>`，资源用内嵌或 `AR/` 下的本地文件
    （样式里的 `url(...)`、`@import` 也算），`viewBox` 写四个有限数。手边有能出 SVG 的现成工具可以先生成再整理；没有就按源手写。
    把 `.mmd` 改个后缀不是 SVG，Mermaid 文本也不是增强。
-2. **结构检查**：`python doc/extensions/devops/base/skills/story/scripts/core/story/figure-check.py AR/figures/<ID>.svg --id <ID>`。
+2. **结构检查**：`python <ext>/devops/base/skills/story/scripts/core/story/figure-check.py AR/figures/<ID>.svg --id <ID>`。
    它只核 XML、根元素、viewBox、文件名与引用（href 与样式里的 `url(...)`、`@import`，递归跟进），不判可读。
 3. **验收请求**：`story-build view --mode review-request --id <ID>` 绑定这张图的 `.mmd` 内容、SVG、它用到的本地资源与审查方法生成请求，
    并给出交给独立审查者的任务（图源原文放进任务，SVG 与资源给路径由审查者自己打开）。不需要渲染图。

@@ -36,5 +36,5 @@
 
 ## 确认与交回
 
-- 校验命令：`node doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --check`（知识、入口、使用记录与对接层全量只读核）与 `--status`（读 `knowledge.digest`、`knowledge.sameUse`、`knowledge.review`）。
+- 校验命令：`node <ext>/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --check`（知识、入口、使用记录与对接层全量只读核）与 `--status`（读 `knowledge.digest`、`knowledge.sameUse`、`knowledge.review`）。
 - 交回必报：本次情景与范围确认结果、按主题三态盘点、新建/修订清单、独审执行体与发现处理、未入首批的重要义务与缺口（含影响及补证方）、对接层真实环境验证结果；仅在机制、知识读回、本机独审有效与对接全部过关后跑 `--mark-adapted` 将 `adapted_for` 与 `reviewed_knowledge_digest` 原位写入 `<ext>/devops/knowledge/manifest.yaml`。

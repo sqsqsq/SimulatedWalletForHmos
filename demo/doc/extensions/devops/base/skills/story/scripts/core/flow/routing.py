@@ -80,7 +80,26 @@ def material_state(feature_root: Path, current: dict, manifest: dict | None = No
             "changed": manifest["digest"] != (current.get("materials") or {}).get("digest")}
 
 
-def pending_import_step(state: dict) -> tuple[str, str] | None:
+def _shell_arg(value) -> str:
+    posix = bool(os.environ.get("SHELL")) or sys.platform != "win32"
+    text = str(value)
+    return "'" + (text.replace("'", "'\\''") if posix else text.replace("'", "''")) + "'"
+
+
+def _core_rel(feature_root: Path | None, script: str) -> str:
+    target = (CORE_DIR / script).resolve()
+    if feature_root is not None:
+        root = importer.project_root_of(feature_root).resolve()
+        try:
+            rel = target.relative_to(root).as_posix()
+            return _shell_arg(rel) if re.search(r"[\s'\"$&|;()<>]", rel) else rel
+        except ValueError:
+            pass
+    text = target.as_posix()
+    return _shell_arg(text) if re.search(r"[\s'\"$&|;()<>]", text) else text
+
+
+def pending_import_step(state: dict, feature_root: Path | None = None) -> tuple[str, str] | None:
     """收件箱里还躺着原件时的下一步 —— **收口前后同一句**：先导入。
 
     登记新基准不等于原件已经导入：`round` 刷新之后「材料变了」这条判据不再响，
@@ -91,7 +110,7 @@ def pending_import_step(state: dict) -> tuple[str, str] | None:
     more = f" 等 {len(state['pending'])} 件" if len(state["pending"]) > 3 else ""
     return ("import_materials",
             "收件箱里有还没导入的件（或直接改过的当前阅读稿），先导入："
-            "`python doc/extensions/devops/base/skills/story/scripts/core/import_sources.py --feature <名>`"
+            f"`python {_core_rel(feature_root, 'import_sources.py')} --feature <名>`"
             f"（{'、'.join(state['pending'][:3])}{more}），导完重跑 `round` 盘点")
 
 
@@ -105,12 +124,8 @@ STORY_STAGE_ORDER = (
 
 def register_command(feature_root: Path, mode: str = "story") -> str:
     """这张单的登记命令（成文 story / 归档 archived），复制即可运行：参数包法与 story-build 的 `shellArg` 同一规则。"""
-    posix = bool(os.environ.get("SHELL")) or sys.platform != "win32"
-    def arg(value) -> str:
-        text = str(value)
-        return "'" + (text.replace("'", "'\\''") if posix else text.replace("'", "''")) + "'"
-    return (f"python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py {mode}"
-            f" --feature {arg(feature_root.name)} --project-root {arg(importer.project_root_of(feature_root))}")
+    return (f"python {_core_rel(feature_root, 'story_flow.py')} {mode}"
+            f" --feature {_shell_arg(feature_root.name)} --project-root {_shell_arg(importer.project_root_of(feature_root))}")
 
 
 def pending_chapters(feature_root: Path) -> int:
@@ -296,7 +311,7 @@ def update_inputs_step(feature_root: Path, contract: dict,
     if answer is None or answer.get("outcome") != "accepted":
         return material_step(feature_root, always=True)
     state = material_state(feature_root, contract["rounds"][-1], manifest)
-    pending = pending_import_step(state)
+    pending = pending_import_step(state, feature_root)
     if pending:
         return pending
     if state["changed"]:
@@ -314,7 +329,7 @@ def update_open_step(feature_root: Path, contract: dict,
     """
     rid = contract["update"]["open"]
     state = material_state(feature_root, contract["rounds"][-1], manifest)
-    pending = pending_import_step(state)
+    pending = pending_import_step(state, feature_root)
     if pending:
         return pending
     if state["changed"]:
@@ -464,7 +479,7 @@ def next_step(feature_root: Path, contract: dict | None,
         state = material_state(feature_root, current, manifest)
         # 未导入的原件先导入：它不会因为登记了新基准就并进正文，而此后没有任何
         # 判据会再提到它——那份材料从此没人知道。这一句与收口前共用同一处。
-        pending = pending_import_step(state)
+        pending = pending_import_step(state, feature_root)
         if pending:
             return pending          # 尾巴说的就是同一件事，不再追加一遍
         base = (current.get("materials") or {}).get("digest")
@@ -490,7 +505,7 @@ def next_step(feature_root: Path, contract: dict | None,
     # 表态与导入互不挡路：第一级的 `decide` 看的是「这一级定没定」，不看这里给的是什么。
     # 设计开始之后不走这条——那时材料再变登记到本轮，见上面 `closed` 那支。
     state = material_state(feature_root, current, manifest)
-    pending = pending_import_step(state)
+    pending = pending_import_step(state, feature_root)
     if pending:
         return pending
     if state["changed"]:

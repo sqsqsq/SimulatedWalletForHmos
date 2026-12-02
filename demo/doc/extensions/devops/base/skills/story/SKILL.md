@@ -10,6 +10,8 @@ description: /story 需求流程编排——init 取材、导入并确认材料�
 本文件只讲**链条怎么走、在哪停、产物各是什么**。各步的作业规则在 `rules/` 与 `phases/`，
 命令由脚本自己打印，不在这里复述第二遍。
 
+> **路径定位（读一次，以下通用）**：宿主桥 `sourceRel` 指向当前已安装的本文件，同目录 `scripts/` 即当前 Story 脚本目录；当前工程的扩展根 `<ext>` 取自 `framework.config.json > paths.extension_dir`（缺省 `doc/extensions`），同一插件下的机制包为 `<ext>/devops/base/`、业务对接为 `<ext>/devops/adapters/`、业务知识为 `<ext>/devops/knowledge/`。执行下文命令时将 `<ext>` 代入实际路径并按当前 shell 引号规则执行。
+
 ## 命令路由
 
 `/story <命令> [参数]` 按命令只读本文的所需章节：
@@ -36,7 +38,7 @@ description: /story 需求流程编排——init 取材、导入并确认材料�
 | — | `/story feedback [问题描述]` | 反馈使用 Framework 或 Story Extension 遇到的问题（交当前环境的问题反馈 Skill 办理） |
 | — | `/story help` | 输出本表 |
 
-`init` 之后不需要人再敲命令；中断后用 `python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py status --feature <编号>` 问现在走到哪、下一步做什么。
+`init` 之后不需要人再敲命令；中断后用 `python <ext>/devops/base/skills/story/scripts/core/story_flow.py status --feature <编号>` 问现在走到哪、下一步做什么。
 
 ## 链条
 
@@ -69,7 +71,7 @@ S6 授权覆盖时  →  施工单位设计准备 → 各施工单位按原生�
 | 成文：写作设计、按章写与回看 | [phases/story-write.md](phases/story-write.md) |
 | 产物更新 | [phases/update.md](phases/update.md) |
 
-**作者要求怎么取**：原则页是 `doc/extensions/devops/base/hooks/<阶段>/author.md`（蓝图设计与六个施工阶段各一份）；
+**作者要求怎么取**：原则页是 `<ext>/devops/base/hooks/<阶段>/author.md`（蓝图设计与六个施工阶段各一份）；
 这一次的知识、承接的判断与缺口由 story-knowledge Skill 的知识任务给出，动笔前取。
 
 ## 推进契约
@@ -153,9 +155,9 @@ S6 授权覆盖时  →  施工单位设计准备 → 各施工单位按原生�
 - **输出**：`doc/features/<AR>/` 下的收件箱 `inbox/`（带说明）、`AR/` 与骨架文件
 
 ```
-python doc/extensions/devops/base/skills/story/scripts/core/usage.py --project-root . --feature <AR> --begin --step story   # ⓪ 开始计时
-node doc/extensions/devops/adapters/scripts/story.js fetch <AR> <mcp-token> --out doc/features/<AR>/inbox/fetch-<时刻>   # ① 取材
-python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py init --feature <AR>  # ② 建骨架（唯一写入者，重跑安全）
+python <ext>/devops/base/skills/story/scripts/core/usage.py --project-root . --feature <AR> --begin --step story   # ⓪ 开始计时
+node <ext>/devops/adapters/scripts/story.js fetch <AR> <mcp-token> --out doc/features/<AR>/inbox/fetch-<时刻>   # ① 取材
+python <ext>/devops/base/skills/story/scripts/core/story_flow.py init --feature <AR>  # ② 建骨架（唯一写入者，重跑安全）
 ```
 
 ⓪ 在取 token、取材之前跑：它记下 Story 这一轮的开始，耗时从这一刻算到 `story` 登记成功；重跑保留最早的。成文后回头返修，动手前再跑它开新一轮，多轮累计。漏了它，② 只记「开始了、起点不可核」，那一轮成功后记为耗时缺口。① 失败就停下，报出它的 `error`，不建骨架。
@@ -177,7 +179,7 @@ python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py init -
 - **archive 不改业务正文**：上传只写取材回执里交付各件的读回，工作区其余文件不动；全程按正式形态上传（图块是 Mermaid，增强 SVG 不上传），结束后恢复可用的增强 SVG
 
 ```
-node doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs archive --feature <AR> --mcp-token <token> [--reply "<人确认覆盖外部改动的原话>"] [--with-design-reference]
+node <ext>/devops/base/skills/story/scripts/core/story-build.mjs archive --feature <AR> --mcp-token <token> [--reply "<人确认覆盖外部改动的原话>"] [--with-design-reference]
 ```
 
 一条命令依次走完：交付门 → 取外部当前内容 → 发布前核（定下交付集合） → 按 正文 →（设计参考附件）的顺序逐件写入并读回 → 核回执 → 登记发布记录（不可逆）。
@@ -197,11 +199,11 @@ node doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs archiv
 
 把需求系统上的正文恢复到最近一次 archive 覆盖它之前的那一版；附件与之后的人工意见留在系统上。按这个顺序：
 
-1. `node doc/extensions/devops/adapters/scripts/story.js fetch <AR> <mcp-token> --project-root <工程根> --out <本单 inbox/fetch-<时刻>>`：取外部当前内容；
+1. `node <ext>/devops/adapters/scripts/story.js fetch <AR> <mcp-token> --project-root <工程根> --out <本单 inbox/fetch-<时刻>>`：取外部当前内容；
 2. `story_flow.py restored --prepare --feature <AR>`：核最近一次覆盖正文前的备份（对接层写正文时记在取材回执里，附件没交完、还没登记归档也算），按「那次覆盖之后的外部正文 / 恢复目标 / 现在的外部正文」三方判——
    现在已是目标只读回；仍是那次覆盖之后的版本就可以写；**都不是，说明之后有人改过，它报冲突、不写**：把差异摆给人，
    人看过仍要恢复时带 `--reply "<原话>"` 再准备（普通恢复请求不等于同意覆盖别人后来的改动）；
-3. `node doc/extensions/devops/adapters/scripts/story.js restore <AR> <mcp-token>`：只照准备写正文并读回；远端在准备之后又变了就一字不写，读回不一致报恢复未确认；
+3. `node <ext>/devops/adapters/scripts/story.js restore <AR> <mcp-token>`：只照准备写正文并读回；远端在准备之后又变了就一字不写，读回不一致报恢复未确认；
 4. `story_flow.py restored --feature <AR>`：读回成立才记下外部正文现在是恢复后的那一版，报告与本地 Story 的差异。
 
 此后正文与附件分属不同版本，下一次 archive 的发布前核逐件核。没有那次覆盖前的备份就不能恢复。
@@ -222,13 +224,13 @@ node doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs archiv
 - **取材不写业务文件**：取回的只往本单来源收件箱的批次目录与评审用途区放；原样保存人的改稿，首次改写 Story 前按 `phases/update.md` 输入阶段的三方方法核共同底稿与两边变化，不采纳的原话留在只读 `before/`、处置写进 `update-notes.md`，不能整章按蓝图重生成覆盖人的版本
 
 ```
-python doc/extensions/devops/base/skills/story/scripts/core/usage.py --project-root . --feature <编号> --begin --step "story update"   # ⓪ 开始计时
-python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action status    # ① 续行状态与本需求的 paths
-node doc/extensions/devops/adapters/scripts/story.js fetch <AR> <mcp-token> --project-root "<paths.project_root>" --out "<paths.fetch_batch>"   # ② 取上游（系统需求必做）
-python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action inputs    # ③ 报输入，材料关卡停一次问补料
-python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action prepare --result <materials|documents>   # ④ 比较并开这一轮
-python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action feedback  # 评审人对设计提了意见时：核本轮的设计反馈
-python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action close     # ⑤ 写好 update-notes.md 后收口
+python <ext>/devops/base/skills/story/scripts/core/usage.py --project-root . --feature <编号> --begin --step "story update"   # ⓪ 开始计时
+python <ext>/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action status    # ① 续行状态与本需求的 paths
+node <ext>/devops/adapters/scripts/story.js fetch <AR> <mcp-token> --project-root "<paths.project_root>" --out "<paths.fetch_batch>"   # ② 取上游（系统需求必做）
+python <ext>/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action inputs    # ③ 报输入，材料关卡停一次问补料
+python <ext>/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action prepare --result <materials|documents>   # ④ 比较并开这一轮
+python <ext>/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action feedback  # 评审人对设计提了意见时：核本轮的设计反馈
+python <ext>/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action close     # ⑤ 写好 update-notes.md 后收口
 ```
 
 - **⓪** 用户要求更新时先跑，再查状态、取材；这一轮的耗时从这一刻算，④ 开轮时记进这一轮。已开着的轮次重跑不换开始时刻。
@@ -277,7 +279,7 @@ python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py update
 
 `story.js` 的每条命令都要 `<mcp-token>`。按顺序取，取到即用：
 
-1. 跑 `node doc/extensions/devops/adapters/scripts/token.js`——exit 0 时 stdout 即 token；
+1. 跑 `node <ext>/devops/adapters/scripts/token.js`——exit 0 时 stdout 即 token；
 2. 读 `~/.cac.json` 或 `~/.claude.json`（Windows 在 `%USERPROFILE%\` 下）：先看顶层
    `mcpServers.requirement-mcp.headers.X-MCP-Token`，再看
    `projects.<当前工程路径>.mcpServers.requirement-mcp.headers.X-MCP-Token`；

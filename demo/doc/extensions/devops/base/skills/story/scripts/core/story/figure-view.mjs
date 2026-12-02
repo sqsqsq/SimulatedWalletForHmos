@@ -295,7 +295,7 @@ const LAUNCHER = [
     + 'while(!fs.existsSync(p.join(d,\'framework.config.json\'))){const u=p.dirname(d);if(u===d){console.error(\'找不到 framework.config.json：入口要放在接入了 framework 的工程里\');process.exit(2)}d=u}'
     + 'let c;try{c=JSON.parse(fs.readFileSync(p.join(d,\'framework.config.json\'),\'utf8\')).paths??{}}catch(e){console.error(\'framework.config.json 读不出：\'+e.message);process.exit(2)}'
     + 'const f=p.dirname(ar);if(p.resolve(d,c.features_dir??\'doc/features\')!==p.dirname(f)){console.error(\'这个需求不在工程配置的需求目录下：\'+f);process.exit(2)}'
-    + 'const s=p.join(d,c.extension_dir??\'doc/extensions\',\'base\',\'skills\',\'story\',\'scripts\',\'core\',\'story-build.mjs\');'
+    + 'const s=p.join(d,c.extension_dir??\'doc/extensions\',\'devops\',\'base\',\'skills\',\'story\',\'scripts\',\'core\',\'story-build.mjs\');'
     + 'const r=cp.spawnSync(process.execPath,[s,\'view\',\'--mode\',\'toggle\',\'--feature\',p.basename(f),\'--project-root\',d],{stdio:\'inherit\'});'
     + 'process.exit(r.status??2)" "%~dp0."',
   'pause',

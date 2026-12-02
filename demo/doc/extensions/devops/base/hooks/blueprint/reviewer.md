@@ -4,7 +4,7 @@
 复核修订，你按设计方的复核消息通读当前正文之后，按原问题与修订影响回查。任务由下面的命令生成，给出被评候选、采用来源、原生质询范围与回复要求。
 
 ```
-node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action questioning --audience reviewer
+node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action questioning --audience reviewer
 ```
 
 你只写本轮指派的唯一 `reply.md`（UTF-8，不改换行），并在最终回复里原样返回同一份完整正文；蓝图、原件、人答、投影及其他所有文件一律只读。任务第 3 块列的原生质询范围逐项都要有一条：问题、回答、证据、处置、责任方、验证去向；

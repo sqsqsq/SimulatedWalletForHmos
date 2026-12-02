@@ -9,7 +9,7 @@ description: 本仓 Framework + Extension 使用情况统计（/story stats）�
 
 ## 步骤
 
-1. **取事实**：在工程根跑 `python doc/extensions/devops/base/skills/story-stats/scripts/stats.py collect --project-root .`。
+1. **取事实**：`<ext>` 取工程 `framework.config.json > paths.extension_dir`（缺省 `doc/extensions`），在工程根跑 `python <ext>/devops/base/skills/story-stats/scripts/stats.py collect --project-root .`。
    - `ok: true`：`facts` 是这次的事实文件，`report` 是报告要写到的位置，`template` 是报告模板。
    - `ok: false`：把 `error` 原话转告用户（坏记录、旧合同记录、不是 Git 仓、写不进去等），不出报告。
 2. **写报告**：读 `facts` 与 `template`，按模板写到 `report`。每个数字都照抄 `facts`，不补算、不推断、不引入 facts 之外的数字；

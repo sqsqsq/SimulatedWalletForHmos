@@ -1676,7 +1676,7 @@ def _strict_cred(d: dict) -> tuple[bool, str | None]:
     return True, val
 
 
-def _before_evidence_detail(feature_root: Path, rec: dict, entry: dict) -> tuple[bool, str]:
+def _before_evidence_detail(feature_root: Path, rec: dict, entry: dict, *, original_sha: str | None = None) -> tuple[bool, str]:
     """以本轮 before/ 的原件与固定批次回执核同一系统件、严格 UTF-8、完整 64 位摘要、字段类型与回稿凭据（与 review-object.mjs 同口径）。"""
     mirror, path, item = str((rec.get("mirror") or {}).get("path") or ""), entry.get("path"), entry.get("system_item")
     sha, r_want = _norm_sha64(entry.get("sha256")), _norm_sha64(entry.get("receipt_sha256"))
@@ -1686,7 +1686,8 @@ def _before_evidence_detail(feature_root: Path, rec: dict, entry: dict) -> tuple
     before = feature_root / Path(*mirror.split("/"))
     r_rel = str(entry.get("receipt") or f"{entry.get('batch') or Path(*path.split('/')).parent.as_posix()}/.receipt.json")
     receipt = before / Path(*r_rel.split("/"))
-    if not before.is_dir() or file_sha256(before / Path(*path.split("/"))) != sha or file_sha256(receipt) != r_want:
+    orig_sha = original_sha if original_sha is not None else file_sha256(before / Path(*path.split("/")))
+    if not before.is_dir() or orig_sha != sha or file_sha256(receipt) != r_want:
         return False, "批次回执缺失或与固定摘要不一致"
     try:
         doc = json.loads(receipt.read_text(encoding="utf-8-sig"))
@@ -1716,10 +1717,11 @@ def _before_evidence_problem(feature_root: Path, rec: dict, entry: dict) -> str 
     mirror = str((rec.get("mirror") or {}).get("path") or "")
     path = str(entry.get("path") or "")
     original = feature_root / Path(*mirror.split("/")) / Path(*path.split("/"))
-    if not mirror or file_sha256(original) != _norm_sha64(entry.get("sha256")):
+    orig_sha = file_sha256(original) if mirror else None
+    if not mirror or orig_sha != _norm_sha64(entry.get("sha256")):
         return f"本轮 before/ 里找不到与 prepare 固定摘要一致的这一件原件（{mirror or '没有快照'}/{path}）：prepare 时就缺了原件，或随后把快照移走/改动了，评审输入的身份核不了"
     if entry.get("system_item"):
-        ok, detail = _before_evidence_detail(feature_root, rec, entry)
+        ok, detail = _before_evidence_detail(feature_root, rec, entry, original_sha=orig_sha)
         if not ok:
             return f"本轮 before/ 里这一件的原件在，但{detail}（{mirror}/{path}）：系统件的身份核不了"
     return None
