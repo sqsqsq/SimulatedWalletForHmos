@@ -35,9 +35,9 @@ const FORMS = { facts: ['facets', 'halves'], constraints: ['entries'], patterns:
 export const HALVES = ['上篇', '下篇'];
 
 /** 读写规则与适配方法的位置（相对扩展根）：知识任务、审查与报错都指向这里。 */
-const PROTOCOL_DOC = 'base/skills/story/reference/knowledge/protocol.md';
+const PROTOCOL_DOC = 'devops/base/skills/story/reference/knowledge/protocol.md';
 /** 机制自有的阶段前置知识绑定入口（挂在 provides.knowledge 供 phase_bindings 引用，不属业务三类知识）。 */
-export const KNOWLEDGE_SKILL_ENTRY = 'base/skills/story-knowledge/SKILL.md';
+const KNOWLEDGE_SKILL_ENTRY = 'base/skills/story-knowledge/SKILL.md';
 
 /** 激活清单文件名（相对扩展根）。 */
 const MANIFEST_NAME = 'manifest.yaml';
@@ -447,7 +447,7 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
         if (!realAbs.startsWith(`${realKnow}${path.sep}`)) fail(`${disp} 启用的「${norm}」越出知识树目录`);
       }
     }
-    out.push({ path: norm, file: `devops/knowledge/${norm}`, enabled: item.enabled });
+    out.push({ path: norm, file: `devops/knowledge/${norm}`, enabled: item.enabled, summary: item.summary ?? null, audience: item.audience ?? null });
   }
   return {
     entries: out,
@@ -459,7 +459,7 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
 function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
   return parseBizKnowledgeManifest(projectRoot, root, manifestPath).entries
     .filter(e => e.enabled)
-    .map(e => ({ file: e.file, summary: null, audience: null }));
+    .map(e => ({ file: e.file, summary: e.summary ?? null, audience: e.audience ?? null }));
 }
 
 /**

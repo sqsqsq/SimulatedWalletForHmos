@@ -55,7 +55,7 @@ function loadKnowledge(root) {
   try {
     return activeKnowledge(root);
   } catch (e) {
-    return stop('扩展 manifest 的知识激活清单', e.message, '目标工程的知识维护者（按 base/skills/story/reference/knowledge/protocol.md 修正登记或文件）');
+    return stop('扩展 manifest 的知识激活清单', e.message, '目标工程的知识维护者（按 devops/base/skills/story/reference/knowledge/protocol.md 修正登记或文件）');
   }
 }
 
