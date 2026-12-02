@@ -602,7 +602,7 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        entry = self.tmp / "doc" / "extensions" / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
+        entry = self.tmp / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
         entry.parent.mkdir(parents=True)
         entry.write_text("// 替身\n", encoding="utf-8")
         self.feature = self.tmp / "doc" / "features" / "AR1"
@@ -662,7 +662,7 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
         """正文、侧车、检查器实现、与需求同根的蓝图变了都重跑——旧 PASS 不沿用。"""
         (self.feature / "blueprint").mkdir(parents=True, exist_ok=True)
         for rel in ("doc/features/AR1/AR/story.md", "doc/features/AR1/AR/story-src/story-template.md",
-                    "doc/extensions/base/skills/story/scripts/core/story-build.mjs",
+                    "doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs",
                     "doc/features/AR1/blueprint/component-blueprint.yaml"):
             with self.subTest(rel=rel):
                 self.run_gates()
@@ -672,6 +672,13 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
                                   + "改了一行\n", encoding="utf-8")
                 self.run_gates()
                 self.assertEqual(before + 1, self.calls, f"{rel} 变了却复用了旧结果")
+
+    def test_configured_story_build_exists_in_demo(self) -> None:
+        """test/config/test.yaml 登记的 gates.story_build 必须真实指向 demo 已安装的 2.0 脚本路径。"""
+        rel = str(rc.CFG.get("gates", {}).get("story_build") or "")
+        self.assertTrue(rel.startswith("doc/extensions/devops/base/"), f"gates.story_build 仍指向旧路径：{rel}")
+        repo_root = Path(__file__).resolve().parents[2]
+        self.assertTrue((repo_root / "demo" / rel).is_file(), f"demo 中不存在 gates.story_build：{rel}")
 
     def test_a_run_that_did_not_finish_is_checked_again(self) -> None:
         """没跑成那次不是业务结论，不缓存：环境恢复后下一次调用真的重查、拿到新结论。"""
