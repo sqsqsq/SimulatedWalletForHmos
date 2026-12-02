@@ -48,7 +48,7 @@ applies_when: 设计出口核对时：怎样一步步核出口
 def load(root: Path) -> tuple[dict | None, str]:
     """按工作区加载激活知识：成功返回解析结果，失败返回错误文本。"""
     proc = nk.node("--input-type=module", "-e",
-                   f"const k = await import({nk.as_url(root / 'doc/extensions/base/hooks/shared/knowledge.mjs')});"
+                   f"const k = await import({nk.as_url(root / 'doc/extensions/devops/base/hooks/shared/knowledge.mjs')});"
                    f"try {{ process.stdout.write(JSON.stringify(k.activeKnowledge({json.dumps(root.as_posix())}))); }}"
                    " catch (e) { process.stdout.write('ERR' + e.message); }")
     if proc.returncode != 0:
@@ -74,10 +74,10 @@ class MethodCase(nk.NeutralKnowledgeCase):
         self.add("facts/neutral-method.md", METHOD)
 
     def add(self, rel: str, text: str) -> None:
-        (self.ext / "knowledge" / rel).write_text(text, encoding="utf-8")
-        manifest = self.ext / "manifest.yaml"
+        (self.ext / "devops" / "knowledge" / rel).write_text(text, encoding="utf-8")
+        manifest = self.ext / "devops" / "knowledge" / "manifest.yaml"
         body = manifest.read_text(encoding="utf-8")
-        manifest.write_text(body.replace("  knowledge:\n", f"  knowledge:\n    - knowledge/{rel}\n", 1),
+        manifest.write_text(body.replace("entries:\n", f"entries:\n  - {{path: {rel}, enabled: true}}\n", 1),
                             encoding="utf-8")
 
     def plan_task(self) -> str:
@@ -104,13 +104,13 @@ class TheFormIsDeclaredAndChecked(MethodCase):
         for rel, text in files.items():
             self.add(rel, text)
         _, err = load(self.root)
-        for needle in ("knowledge/facts/no-form.md 的 frontmatter 缺 form",
-                       "knowledge/facts/odd-form.md 的 kind: facts 与 form: tree 不是合法组合",
-                       "knowledge/facts/bad-cell.md 的 kind: facts 与 form: entries 不是合法组合",
+        for needle in ("devops/knowledge/facts/no-form.md 的 frontmatter 缺 form",
+                       "devops/knowledge/facts/odd-form.md 的 kind: facts 与 form: tree 不是合法组合",
+                       "devops/knowledge/facts/bad-cell.md 的 kind: facts 与 form: entries 不是合法组合",
                        "facts 可用的形态：facets / halves",
-                       "knowledge/facts/facets-halves.md 声明 form: facets，正文却分了上下篇",
-                       "knowledge/facts/one-half.md 声明 form: halves，却缺一级标题 「# 下篇 · …」",
-                       "knowledge/facts/empty-half.md 的「下篇」下没有二级标题"):
+                       "devops/knowledge/facts/facets-halves.md 声明 form: facets，正文却分了上下篇",
+                       "devops/knowledge/facts/one-half.md 声明 form: halves，却缺一级标题 「# 下篇 · …」",
+                       "devops/knowledge/facts/empty-half.md 的「下篇」下没有二级标题"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, err)
 
@@ -131,10 +131,10 @@ class TheUnitFollowsTheForm(MethodCase):
     def test_a_wrong_half_is_named_as_a_half(self) -> None:
         """事实引用上下篇知识的某一篇：篇名按形态核，写错的篇点名。"""
         read = {"fact_id": "f-method", "subject": "method:neutral", "value": {"observation": "出口逐个列出、逐行核对"},
-                "provenance": {"source_kind": "knowledge", "source_ref": "doc/extensions/knowledge/facts/neutral-method.md#中篇",
+                "provenance": {"source_kind": "knowledge", "source_ref": "doc/extensions/devops/knowledge/facts/neutral-method.md#中篇",
                                "observed_at": "2026-10-30T00:00:00Z", "evidence_strength": "observed", "extraction_method": "read"}}
         self.write_contracts(facts=self.judged() + [read])
-        self.assertIn("单元 中篇 不在 knowledge/facts/neutral-method.md 里", self.hook("spec"))
+        self.assertIn("单元 中篇 不在 devops/knowledge/facts/neutral-method.md 里", self.hook("spec"))
 
 
 class ThePlanTaskPointsAtTheLowerHalf(MethodCase):
@@ -143,33 +143,33 @@ class ThePlanTaskPointsAtTheLowerHalf(MethodCase):
     def use_method(self) -> None:
         """契约里写一条引用这份方法的事实：这份知识与本 Feature 相关。"""
         used = {"fact_id": "k-neutral-method", "subject": "knowledge:neutral-method", "value": {"knowledge_kind": "facts", "used": "出口核对"},
-                "provenance": {"source_kind": "knowledge", "source_ref": "doc/extensions/knowledge/facts/neutral-method.md",
+                "provenance": {"source_kind": "knowledge", "source_ref": "doc/extensions/devops/knowledge/facts/neutral-method.md",
                                "observed_at": "2026-10-30T00:00:00Z", "evidence_strength": "inferred", "extraction_method": "read_and_apply"}}
         self.write_contracts(facts=[*self.judged(), used])
 
     def test_the_plan_task_carries_the_lower_half(self) -> None:
         start = self.plan_task()
         self.assertIn("本 Feature 还没有知识判断", start)
-        self.assertIn("### neutral-method（facts，halves）", start, "还没判断时起步正文没送")
+        self.assertIn("### neutral-method（knowledge，halves）", start, "还没判断时起步正文没送")
         self.write_contracts()
         judged = self.plan_task()
-        self.assertNotIn("### neutral-method（facts，halves）", judged, "已有判断但没用到的知识也送了正文")
-        self.assertIn("knowledge/facts/neutral-method.md` · neutral-method", judged, "索引里没列这份知识")
+        self.assertNotIn("### neutral-method（knowledge，halves）", judged, "已有判断但没用到的知识也送了正文")
+        self.assertIn("devops/knowledge/facts/neutral-method.md` · neutral-method", judged, "索引里没列这份知识")
         self.use_method()
-        block = self.plan_task().split("### neutral-method（facts，halves）", 1)[1].split("\n### ", 1)[0]
+        block = self.plan_task().split("### neutral-method（knowledge，halves）", 1)[1].split("\n### ", 1)[0]
         self.assertIn("- 下面是：前言与下篇（另一篇按位置读原文）", block)
         self.assertIn("每个出口写一行：出口名、核对人、核对时机。", block)
         self.assertNotIn("先把出口逐个列出来。", block, "上篇也整篇送了")
 
     def test_knowledge_changes_leave_the_mechanism_untouched(self) -> None:
-        body = (self.ext / "knowledge/facts/neutral-method.md").read_text(encoding="utf-8")
-        (self.ext / "knowledge/facts/neutral-method.md").write_text(
+        body = (self.ext / "devops/knowledge/facts/neutral-method.md").read_text(encoding="utf-8")
+        (self.ext / "devops/knowledge/facts/neutral-method.md").write_text(
             body.replace("## 甲步", "## 随便一个节名").replace("## 乙步", "## 另一个节名"), encoding="utf-8")
         self.add("facts/neutral-extra.md", "---\nname: neutral-extra\nkind: facts\nform: facets\n"
                  "applies_when: 设计存档时：存档放在哪\n---\n\n# 存档\n\n## 存档位置\n\n中性存档区。\n")
-        manifest = self.ext / "manifest.yaml"
+        manifest = self.ext / "devops" / "knowledge" / "manifest.yaml"
         manifest.write_text(manifest.read_text(encoding="utf-8").replace(
-            "    - knowledge/facts/event-tracking.md\n", ""), encoding="utf-8")
+            "  - {path: facts/event-tracking.md, enabled: true}\n", ""), encoding="utf-8")
         _, err = load(self.root)
         self.assertEqual("", err)
         self.use_method()
@@ -184,7 +184,7 @@ class ThePlanTaskPointsAtTheLowerHalf(MethodCase):
 
     def run_hook(self, hook: str, phase: str) -> str:
         proc = nk.node("--input-type=module", "-e",
-                       f"const m = (await import({nk.as_url(self.ext / 'base' / 'hooks' / hook)})).default;"
+                       f"const m = (await import({nk.as_url(self.ext / 'devops' / 'base' / 'hooks' / hook)})).default;"
                        f"const out = await m({{ phase: '{phase}', feature: {json.dumps(nk.FEATURE)},"
                        f" projectRoot: {json.dumps(self.root.as_posix())} }});"
                        "process.stdout.write(JSON.stringify(out));")

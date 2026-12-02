@@ -68,7 +68,7 @@ JUDGED = {
 
 #: 中性域与另一域的规约文件：条目引用写 `<文件>#<编号>`
 REF = nk.REF
-OTHER = "doc/extensions/knowledge/constraints/neutral-other.md"
+OTHER = "doc/extensions/devops/knowledge/constraints/neutral-other.md"
 
 
 def landing(rule: str, text: str, verify: str, source: str = REF, indent: int = 10) -> str:
@@ -96,7 +96,7 @@ class ProtocolCase(nk.NeutralKnowledgeCase):
         self.put("facts/neutral-facts.md", FACT)
 
     def put(self, rel: str, text: str) -> None:
-        (self.ext / "knowledge" / rel).write_text(text, encoding="utf-8")
+        (self.ext / "devops" / "knowledge" / rel).write_text(text, encoding="utf-8")
 
     def edit(self, path: Path, old: str, new: str) -> None:
         body = path.read_text(encoding="utf-8")
@@ -104,7 +104,7 @@ class ProtocolCase(nk.NeutralKnowledgeCase):
         path.write_text(body.replace(old, new), encoding="utf-8")
 
     def edit_knowledge(self, rel: str, old: str, new: str) -> None:
-        self.edit(self.ext / "knowledge" / rel, old, new)
+        self.edit(self.ext / "devops" / "knowledge" / rel, old, new)
 
     def load_error(self) -> str:
         proc = nk.node("--input-type=module", "-e",
@@ -116,7 +116,7 @@ class ProtocolCase(nk.NeutralKnowledgeCase):
 
     def hook_result(self, phase: str) -> dict:
         proc = nk.node("--input-type=module", "-e",
-                       f"const hook = (await import({nk.as_url(self.ext / 'base' / 'hooks' / phase / 'post_check.mjs')})).default;"
+                       f"const hook = (await import({nk.as_url(self.ext / 'devops' / 'base' / 'hooks' / phase / 'post_check.mjs')})).default;"
                        f"const out = await hook({{ phase: '{phase}', feature: {json.dumps(nk.FEATURE)},"
                        f" projectRoot: {json.dumps(self.root.as_posix())} }});"
                        "process.stdout.write(JSON.stringify(out));")
@@ -157,7 +157,7 @@ class KnowledgeDescribesItself(ProtocolCase):
         got = self.loaded()
         fact = next(f for f in got["facts"] if f["name"] == "neutral-facts")
         self.assertEqual("设计出口与重试时：本工程已有的出口登记与重试入口", fact["appliesWhen"])
-        self.assertIn("- `doc/extensions/knowledge/facts/neutral-facts.md` —— 设计出口与重试时：本工程已有的出口登记与重试入口",
+        self.assertIn("- `doc/extensions/devops/knowledge/facts/neutral-facts.md` —— 设计出口与重试时：本工程已有的出口登记与重试入口",
                       got["guide"])
         self.assertTrue(any("protocol.md" in line for line in got["guide"]))
 
@@ -172,10 +172,10 @@ class KnowledgeDescribesItself(ProtocolCase):
             "折叠": ("applies_when: >\n  设计出口时：\n  出口登记在哪\n", "设计出口时： 出口登记在哪"),
             "保留换行": ("applies_when: |\n  设计出口时：\n  出口登记在哪\n", "设计出口时：\n出口登记在哪"),
         }
-        before = self.ext.joinpath("knowledge/facts/neutral-facts.md").read_text(encoding="utf-8")
+        before = self.ext.joinpath("devops/knowledge/facts/neutral-facts.md").read_text(encoding="utf-8")
         for form, (value, want) in cases.items():
             with self.subTest(form=form):
-                self.ext.joinpath("knowledge/facts/neutral-facts.md").write_text(before, encoding="utf-8")
+                self.ext.joinpath("devops/knowledge/facts/neutral-facts.md").write_text(before, encoding="utf-8")
                 self.describe(value)
                 got = self.loaded()
                 fact = next(f for f in got["facts"] if f["name"] == "neutral-facts")
@@ -183,51 +183,51 @@ class KnowledgeDescribesItself(ProtocolCase):
                 self.assertIn("—— " + want.replace("\n", "\n  "), "\n".join(got["guide"]))
 
     def test_an_empty_or_non_text_description_is_named(self) -> None:
-        before = self.ext.joinpath("knowledge/facts/neutral-facts.md").read_text(encoding="utf-8")
+        before = self.ext.joinpath("devops/knowledge/facts/neutral-facts.md").read_text(encoding="utf-8")
         for value, needle in (('applies_when: ""\n', "applies_when 是空的"),
                               ("applies_when: '   '\n", "applies_when 是空的"),
                               ("applies_when:\n", "缺 applies_when"),
                               ("applies_when: [a, b]\n", "applies_when 不是文字"),
                               ("applies_when: 1\n", "applies_when 不是文字")):
             with self.subTest(value=value):
-                self.ext.joinpath("knowledge/facts/neutral-facts.md").write_text(before, encoding="utf-8")
+                self.ext.joinpath("devops/knowledge/facts/neutral-facts.md").write_text(before, encoding="utf-8")
                 self.describe(value)
-                self.assertIn(f"knowledge/facts/neutral-facts.md 的 {'frontmatter ' if needle.startswith('缺') else ''}{needle}",
+                self.assertIn(f"devops/knowledge/facts/neutral-facts.md 的 {'frontmatter ' if needle.startswith('缺') else ''}{needle}",
                               self.load_error())
 
     def test_every_file_problem_is_reported_in_one_load(self) -> None:
         """缺文件、缺 kind、缺 applies_when、kind 不在三类里、frontmatter 读不出，与合法文件混在一起：一次报全。"""
-        facts = self.ext / "knowledge" / "facts"
+        facts = self.ext / "devops" / "knowledge" / "facts"
         (facts / "no-kind.md").write_text("---\nname: x\n---\n\n# x\n", encoding="utf-8")
         (facts / "no-use.md").write_text("---\nname: y\nkind: facts\nform: facets\n---\n\n# y\n", encoding="utf-8")
         (facts / "odd-kind.md").write_text("---\nname: z\nkind: index\napplies_when: 说明\n---\n\n# z\n", encoding="utf-8")
         (facts / "bad-yaml.md").write_text("---\nname: w\nkind: facts\napplies_when: 何时: 回答: 什么\n---\n\n# w\n",
                                            encoding="utf-8")
-        manifest = self.ext / "manifest.yaml"
-        self.edit(manifest, "  knowledge:\n",
-                  "  knowledge:\n    - knowledge/facts/missing.md\n    - knowledge/facts/no-kind.md\n"
-                  "    - knowledge/facts/no-use.md\n    - knowledge/facts/odd-kind.md\n"
-                  "    - knowledge/facts/bad-yaml.md\n")
+        manifest = self.ext / "devops" / "knowledge" / "manifest.yaml"
+        self.edit(manifest, "entries:\n",
+                  "entries:\n  - {path: facts/missing.md, enabled: true}\n  - {path: facts/no-kind.md, enabled: true}\n"
+                  "  - {path: facts/no-use.md, enabled: true}\n  - {path: facts/odd-kind.md, enabled: true}\n"
+                  "  - {path: facts/bad-yaml.md, enabled: true}\n")
         message = self.load_error()
-        for needle in ("读不到 —— knowledge/facts/missing.md", "knowledge/facts/no-kind.md 的 frontmatter 缺 kind",
-                       "knowledge/facts/no-use.md 的 frontmatter 缺 applies_when",
-                       'knowledge/facts/odd-kind.md 的 kind="index" 不在封闭集合里',
-                       "knowledge/facts/bad-yaml.md 的 frontmatter 不是合法 YAML"):
+        for needle in ("读不到 —— devops/knowledge/facts/missing.md", "devops/knowledge/facts/no-kind.md 的 frontmatter 缺 kind",
+                       "devops/knowledge/facts/no-use.md 的 frontmatter 缺 applies_when",
+                       'devops/knowledge/facts/odd-kind.md 的 kind="index" 不在封闭集合里',
+                       "devops/knowledge/facts/bad-yaml.md 的 frontmatter 不是合法 YAML"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, message)
 
     def test_renaming_or_splitting_knowledge_touches_only_knowledge_and_manifest(self) -> None:
         """维护知识只动知识文件与清单：改名并拆成两份之后照常加载，机制一行不改。"""
-        facts = self.ext / "knowledge" / "facts"
+        facts = self.ext / "devops" / "knowledge" / "facts"
         body = (facts / "neutral-facts.md").read_text(encoding="utf-8")
         (facts / "neutral-facts.md").unlink()
         (facts / "exit-registry.md").write_text(body.replace("name: neutral-facts", "name: exit-registry"),
                                                encoding="utf-8")
         (facts / "retry-entry.md").write_text("---\nname: retry-entry\nkind: facts\nform: facets\napplies_when: 设计重试时：重试从哪进\n"
                                               "---\n\n# 重试\n\n## 重试入口\n\n中性调度器。\n", encoding="utf-8")
-        manifest = self.ext / "manifest.yaml"
-        self.edit(manifest, "knowledge/facts/neutral-facts.md",
-                  "knowledge/facts/exit-registry.md\n    - knowledge/facts/retry-entry.md")
+        manifest = self.ext / "devops" / "knowledge" / "manifest.yaml"
+        self.edit(manifest, "  - {path: facts/neutral-facts.md, enabled: true}",
+                  "  - {path: facts/exit-registry.md, enabled: true}\n  - {path: facts/retry-entry.md, enabled: true}")
         self.assertEqual("", self.load_error())
         names = sorted(f["name"] for f in self.loaded()["facts"])
         self.assertIn("exit-registry", names)
@@ -267,7 +267,7 @@ class TheJudgementSeesTheEntry(ProtocolCase):
         self.write_contracts()
         proc = self.knowledge_task("plan")
         self.assertEqual(0, proc.returncode, proc.stderr)
-        block = proc.stdout.split("- 位置：`doc/extensions/knowledge/constraints/neutral-domain.md`", 1)[1]
+        block = proc.stdout.split("- 位置：`doc/extensions/devops/knowledge/constraints/neutral-domain.md`", 1)[1]
         self.assertIn("- 单元：NEU-01、NEU-02、NEU-03、NEU-04", block)
         self.assertIn("| NEU-02 | 重复触发时复用同一个标识 | 红线 | 有重试路径 |", block, "原文连强制力与命中条件一起送到")
 
@@ -385,7 +385,7 @@ class TheReviewTableIsOneRowPerLanding(ProtocolCase):
 
     def test_a_role_carried_pattern_needs_its_own_row(self) -> None:
         """实体承担已选模式的角色：复核表没有这个模式的行就点名，rule 列写它的 pattern_ref 就过。"""
-        pattern = "doc/extensions/knowledge/design-patterns/neutral-pattern.md"
+        pattern = "doc/extensions/devops/knowledge/design-patterns/neutral-pattern.md"
         self.judged()
         self.facts = self.facts + [self.fact("neutral-pattern", {"knowledge_kind": "patterns", "outcome": "selected",
                                                                   "rationale": "标识由入口生成、被后续两步只读消费"})]
@@ -540,8 +540,8 @@ class TheSameIdFromTwoSourcesIsProbedEach(ProtocolCase):
         self.edit_knowledge("constraints/neutral-domain.md", "| 红线 | 有新增出口 | 字段名用中性词",
                             "| 基线 | 有新增出口 | 字段名用中性词")
         self.put("constraints/neutral-other.md", OTHER_SAME_ID)
-        self.edit(self.ext / "manifest.yaml", "    - knowledge/constraints/neutral-domain.md\n",
-                  "    - knowledge/constraints/neutral-domain.md\n    - knowledge/constraints/neutral-other.md\n")
+        self.edit(self.ext / "devops" / "knowledge" / "manifest.yaml", "  - {path: constraints/neutral-domain.md, enabled: true}\n",
+                  "  - {path: constraints/neutral-domain.md, enabled: true}\n  - {path: constraints/neutral-other.md, enabled: true}\n")
         self.judged()
         other = self.fact("neutral-other", {"knowledge_kind": "constraints",
                                             "items": [self.item("NEU-03", "applied", "对外约定也要求字段不用方向词")]})
@@ -576,7 +576,7 @@ class TheNativeInputProblemIsNeverDropped(ProtocolCase):
 
     def run_hook(self, phase: str, feature: str) -> dict:
         proc = nk.node("--input-type=module", "-e",
-                       f"const hook = (await import({nk.as_url(self.ext / 'base' / 'hooks' / phase / 'post_check.mjs')})).default;"
+                       f"const hook = (await import({nk.as_url(self.ext / 'devops' / 'base' / 'hooks' / phase / 'post_check.mjs')})).default;"
                        f"const out = await hook({{ phase: '{phase}', feature: {json.dumps(feature)},"
                        f" projectRoot: {json.dumps(self.root.as_posix())} }});"
                        "process.stdout.write(JSON.stringify(out));")

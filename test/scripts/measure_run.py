@@ -90,10 +90,10 @@ RULE_PATH_RE = re.compile(r"(framework/|doc/extensions/)")
 _SOURCE_DIRS = (
     r"(?<=[\s/])framework"
     r"|framework/(?:[\w-]+/)*harness(?:/(?!(?:prompts|reports|state|templates|schemas)\b)[\w-]+)*"
-    r"|doc/extensions/(?:base/)?hooks(?:/[\w-]+)*"
-    r"|doc/extensions/(?:base/)?skills(?:/[\w-]+)?"
-    r"|doc/extensions/(?:base/)?skills(?:/[\w-]+)*/scripts(?:/[\w-]+)*")
-SOURCE_FILE_RE = re.compile(r"framework/[\w/.*-]+\.ts\b|doc/extensions/(?:base/)?[\w/.*-]+\.(?:mjs|py)\b")
+    r"|doc/extensions/(?:(?:devops/)?base/)?hooks(?:/[\w-]+)*"
+    r"|doc/extensions/(?:(?:devops/)?base/)?skills(?:/[\w-]+)?"
+    r"|doc/extensions/(?:(?:devops/)?base/)?skills(?:/[\w-]+)*/scripts(?:/[\w-]+)*")
+SOURCE_FILE_RE = re.compile(r"framework/[\w/.*-]+\.ts\b|doc/extensions/(?:(?:devops/)?base/)?[\w/.*-]+\.(?:mjs|py)\b")
 CHECKER_PATH_RE = re.compile(rf"{SOURCE_FILE_RE.pattern}|(?:{_SOURCE_DIRS})/?(?=[\s|;)]|$)")
 
 #: 从 bash 命令里认出「在读文件」——bash 常被当成第二套 Read。

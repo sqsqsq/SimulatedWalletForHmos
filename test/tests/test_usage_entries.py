@@ -28,7 +28,7 @@ from test_story_update import NOTES, UpdateCase  # noqa: E402
 from test_usage import CORE, USAGE  # noqa: E402
 sys.path.insert(0, str(CORE))           # 进程内注入失败的用例要和产品入口用同一个记录器模块
 from test_story_build import FEATURE  # noqa: E402
-from ext_workspace import DEV_EXT  # noqa: E402
+from ext_workspace import DEV_EXT, DEV_EXT_ROOT  # noqa: E402
 from design_fixture import framework_under_test  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -281,7 +281,7 @@ class TheRealHarnessRecordsUse(unittest.TestCase):
             shutil.copytree(DEMO / name, root / name)
         for name in ("AGENTS.md", "CLAUDE.md"):
             shutil.copy2(DEMO / name, root / name)
-        shutil.copytree(DEV_EXT, root / "doc" / "extensions")
+        shutil.copytree(DEV_EXT_ROOT, root / "doc" / "extensions")
         (root / "framework.local.json").write_text(json.dumps({
             "schema_version": "1.0", "agent_adapter": "opencode", "toolchain": demo_toolchain()}), encoding="utf-8")
         cls.fr = root / "doc" / "features" / cls.FEATURE

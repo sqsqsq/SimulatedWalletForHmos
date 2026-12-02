@@ -60,8 +60,8 @@ class UpdateKeepsProactiveInputAndAskInOrder(unittest.TestCase):
 
     def test_the_three_way_merge_steps_are_in_the_edit_instructions(self) -> None:
         update = read("phases/update.md")
-        for needle in ("同时取齐", "相对共同底稿分别查变化", "异段", "同段", "只有意见文档",
-                       "缺共同基准", "原话与理由留在 `update-notes.md`"):
+        for needle in ("取齐并固定共同底稿 B", "相对 B 分别查 B→L 与 B→H", "异段", "同段", "只有意见无改稿",
+                       "缺 B 时", "原话与理由留 `update-notes.md`"):
             self.assertIn(needle, update, f"三方合并少了「{needle}」")
         self.assertIn("不靠文字相似度判采纳", update)
         # S36-A：主入口、update 输入阶段与 prepare 提示统一为三方核底稿，退场旧「编辑底稿/以人的为准」

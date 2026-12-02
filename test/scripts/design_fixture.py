@@ -189,7 +189,8 @@ process.stdout.write(JSON.stringify([...k.constraints.map(c => ({ kind: 'constra
 
 def active_constraints(root: Path, access: Path) -> list[dict]:
     """工程激活的规约与模式（扩展根相对路径、类别、单元）；没有激活清单就没有。"""
-    if not (root / "doc" / "extensions" / "manifest.yaml").is_file():
+    if not (root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml").is_file() \
+            and not (root / "doc" / "extensions" / "manifest.yaml").is_file():
         return []
     proc = subprocess.run(["node", "--input-type=module", "-e", ACTIVE_CONSTRAINTS, str(root),
                            str(Path(access).parent / "knowledge.mjs"), str(Path(access).parent / "obligations.mjs")],
@@ -587,10 +588,7 @@ def install_review_mechanism(root: Path, extension: Path) -> None:
                 else extension / "base" if (extension / "base").is_dir() else extension)
     ext_root = root / "doc" / "extensions"
     devops = ext_root / "devops"
-    dst_base = (devops / "base" if ((devops / "manifest.yaml").is_file()
-                                    or (devops / "knowledge" / "manifest.yaml").is_file()
-                                    or (devops / "base").is_dir())
-                else ext_root / "base")
+    dst_base = devops / "base"
     for rel in ("skills/story/contracts/story-chapters.json", "rules/story-reader-rules.yaml"):
         target = dst_base / rel
         if not target.is_file():

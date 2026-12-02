@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ext_workspace import DEV_EXT, link_harness_yaml
+from ext_workspace import DEV_EXT, DEV_EXT_ROOT, link_harness_yaml
 
 CORE = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
 BUILD = CORE / "story-build.mjs"
@@ -134,7 +134,7 @@ class OneFigureTwoForms(FigureViewCase):
     def test_no_figure_is_not_applicable_and_the_views_change_nothing(self) -> None:
         self.story.write_text(STORY.replace("```mermaid\n" + FLOW_SRC + "```\n\n", ""), encoding="utf-8")
         self.ok("prepare")
-        self.assertEqual({"applicable": False, "complete": True, "items": [], "problems": [], "next": None}, self.work())
+        self.assertEqual({"applicable": False, "complete": True, "items": [], "figures": [], "active_svg_ids": [], "problems": [], "next": None}, self.work())
         before = self.story.read_bytes()
         for mode in ("svg", "mermaid"):
             self.ok(mode)
@@ -146,8 +146,11 @@ class OneFigureTwoForms(FigureViewCase):
         """不是每张图都要做：只有 Mermaid 的图不进工作集合；放了 SVG 或开了图审工作就是本轮要做完的工作。"""
         self.ok("prepare")
         fid = self.fig_id()
-        self.assertEqual({"applicable": True, "complete": True, "items": [], "problems": [], "next": None}, self.work(),
+        work0 = self.work()
+        self.assertEqual((True, True, [], [], None, []),
+                         (work0["applicable"], work0["complete"], work0["items"], work0["problems"], work0["next"], work0["active_svg_ids"]),
                          "普通 Mermaid 图被当成了待办")
+        self.assertEqual([fid], [f["id"] for f in work0["figures"]])
         self.put_svg()
         work = self.work()
         self.assertEqual((False, [(fid, "no-request")]), (work["complete"], [(i["id"], i["state"]) for i in work["items"]]))
@@ -477,7 +480,7 @@ class OldReadingSlotsAreRefused(FigureViewCase):
         (self.fr / "AR" / "story-src" / "materials.json").write_text(
             json.dumps({"origins": [{"path": "AR/figures/shot.png"}]}), encoding="utf-8")
         self.edit("取消后退款。", f"取消后退款。\n\n![旧图](figures/{fid}.svg)\n\n![截图](figures/shot.png)\n\n[旧链接]: figures/old.svg")
-        shutil.copytree(DEV_EXT, self.root / "doc" / "extensions", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(DEV_EXT_ROOT, self.root / "doc" / "extensions", ignore=shutil.ignore_patterns("__pycache__"))
         self.ok("svg")
         proc = self.build("check")
         self.assertEqual(1, proc.returncode)
@@ -527,10 +530,12 @@ class TheFormalFormIsMermaid(FigureViewCase):
         self.put_svg(flow)
         self.make_ready(flow)
         self.put_svg(seq)                                                   # 已开始、还没审
-        self.ok("svg")
+        svg_proc = self.ok("svg")
+        self.assertIn(f"{seq}：", svg_proc.stdout)
+        self.assertIn("保持 Mermaid", svg_proc.stdout)
         proc = self.build("number")
         self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn(f"1 张图保持 Mermaid（增强 SVG 未就绪，业务结果不受影响）：{seq}", proc.stderr)
+        self.assertIn("已恢复 1 张图的增强 SVG", proc.stderr)
         self.assertTrue(self.shown(flow))
         self.assertEqual("```mermaid", self.block(seq)[0])
 
@@ -544,11 +549,18 @@ class TheFormalFormIsMermaid(FigureViewCase):
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertFalse(self.shown(), "内部查询把正式读取的 story 换成了阅读形态")
+        # 2.0.8：退出仅恢复调用前原本处于 SVG 形态的图；原本在 Mermaid 时 status 保持 Mermaid
+        proc0 = subprocess.run([sys.executable, str(FLOW), "status", "--feature", FEATURE, "--project-root", str(self.root)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        out0 = json.loads(proc0.stdout[proc0.stdout.index("{"):])
+        self.assertNotIn("view", out0)
+        self.assertFalse(self.shown(), "原本是 Mermaid 时 status 不该强行切成 SVG")
+        self.ok("svg")
         proc = subprocess.run([sys.executable, str(FLOW), "status", "--feature", FEATURE, "--project-root", str(self.root)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
         out = json.loads(proc.stdout[proc.stdout.index("{"):])
-        self.assertIn("view", out, "story_flow 没有交回视图的去向")
-        self.assertTrue(self.shown(), "用户直接跑 status 没恢复 SVG")
+        self.assertIn("view", out, "原本显示 SVG 时 story_flow 没有交回视图的去向")
+        self.assertTrue(self.shown(), "用户直接跑 status 没恢复原先显示的 SVG")
 
     def test_a_started_enhancement_is_finished_before_the_usual_next_step(self) -> None:
         """没做增强：登记之后、归档后照常是交付门 / 已归档，不挂阅读待办。已开始的增强没做完：下一步先把它做完（不是 done 加附注），
@@ -607,7 +619,10 @@ class TheFormalFormIsMermaid(FigureViewCase):
         self.build("check")
         self.assertNotIn("D[提示稍后重试]", self.text(), "独立调用没有先回到正式形态")
         self.assertEqual(FLOW_SRC, self.src(fid).read_text(encoding="utf-8"), "切换把正文改动写回了源")
-        self.assertTrue(self.shown(), "独立调用结束没有恢复 SVG")
+        self.assertFalse(self.shown(), "调用前已是 Mermaid，独立调用结束不应强行切到 SVG")
+        self.ok("svg")
+        self.build("check")
+        self.assertTrue(self.shown(), "调用前是 SVG，独立调用结束没有恢复 SVG")
 
 class TheReadingTodoNeverHidesAProblem(unittest.TestCase):
     def test_only_a_consistent_finish_is_done(self) -> None:
@@ -762,9 +777,9 @@ class TheCheckCommandRunsAsPrinted(unittest.TestCase):
         if ext_dir:
             (project / "framework.config.json").write_text(json.dumps({"paths": {"extension_dir": ext_dir}}), encoding="utf-8")
         ext = project / (ext_dir or "doc/extensions")
-        shutil.copytree(DEV_EXT, ext, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(DEV_EXT_ROOT, ext, ignore=shutil.ignore_patterns("__pycache__"))
         (fr / "AR" / "story.md").write_text(STORY, encoding="utf-8")
-        build = ext / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
+        build = ext / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
         run = lambda *a: subprocess.run(["node", str(build), "view", *a, "--feature", FEATURE, "--project-root", str(project)],  # noqa: E731
                                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, run("--mode", "prepare").returncode)
@@ -813,10 +828,10 @@ class TheOneClickEntry(FigureViewCase):
         import shutil  # noqa: PLC0415
         moved = Path(self._tmp.name) / "带 空格 (副本)" / "work"
         (moved / "doc").mkdir(parents=True)
-        shutil.copytree(DEV_EXT, moved / "doc" / "extensions")
+        shutil.copytree(DEV_EXT_ROOT, moved / "doc" / "extensions")
         shutil.copytree(self.fr, moved / "doc" / "features" / FEATURE)
         link_harness_yaml(moved)
-        build = moved / "doc/extensions/base/skills/story/scripts/core/story-build.mjs"
+        build = moved / "doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs"
         subprocess.run(["node", str(build), "view", "--mode", "prepare", "--feature", FEATURE, "--project-root", str(moved)],
                        capture_output=True, timeout=120)
         entry = moved / "doc" / "features" / FEATURE / "AR" / self.NAME
@@ -904,7 +919,7 @@ class OneVerdictEverywhere(FigureViewCase):
         ext = self.root / "doc" / "extensions"
         if not ext.exists():
             import shutil  # noqa: PLC0415
-            shutil.copytree(DEV_EXT, ext, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(DEV_EXT_ROOT, ext, ignore=shutil.ignore_patterns("__pycache__"))
         from unittest import mock  # noqa: PLC0415
         with mock.patch.object(rc, "REPO_ROOT", self.root):
             return rc.reading_facts(self.fr)

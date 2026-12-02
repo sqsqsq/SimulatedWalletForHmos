@@ -747,7 +747,7 @@ class TheExpressionScaffolding(PlanCase):
         code, out = self.cmd("skeleton")
         shell = self.plan.read_text(encoding="utf-8")
         self.assertIn("读者是谁、读完要做什么决定、最易选错哪条去向；按责任边界 → 整体协作与关键取舍 → 状态与分支 → 验收与待决", shell)
-        self.assertIn("读完这一章读者要能回答什么；哪个关系必须用图、图后要补哪些图外的条件与结果", shell)
+        self.assertIn("按本章问题安排小节、图后要补的图外条件与其余承载形式", shell)
         self.assertIn("- 附录的接口、数据、规约与材料取舍由你写", shell)
         self.assertIn("没有就不写", shell, "待核只在有时写")
 

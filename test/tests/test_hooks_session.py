@@ -56,11 +56,12 @@ def _make_project(tmp: Path, *, ran_harness: bool, spawned_verifier: bool = Fals
         },
         "state_machine": {"grace_period_minutes": 5, "ttl_hours": 12},
     }), encoding="utf-8")
-    # 未盖章（无 session_id）、刚写下（在 grace 窗口内）、未闭环
+    # Framework 3.4.0 原生会话绑定：state.session_id 与当前会话一致时视作同一会话未闭环请求
     from datetime import datetime, timezone
     (tmp / "framework" / "harness" / "state" / ".current-phase.json").write_text(json.dumps({
         "feature": FEATURE,
         "phase": PHASE,
+        "session_id": "sess-under-test" if ran_harness else "other-session",
         "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "harness": {"verdict": "PASS"},
     }), encoding="utf-8")

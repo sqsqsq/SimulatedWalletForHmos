@@ -26,7 +26,7 @@ import unittest
 from pathlib import Path
 from flow_steps import ensure_framework, walk_to_complete
 import design_kit  # noqa: E402
-from ext_workspace import link_harness_yaml, DEV_EXT
+from ext_workspace import link_harness_yaml, DEV_EXT, DEV_EXT_ROOT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXT = DEV_EXT
@@ -90,7 +90,7 @@ class WorkspaceCase(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "work"
         (self.root / "doc").mkdir(parents=True)
-        shutil.copytree(EXT, self.root / "doc" / "extensions")
+        shutil.copytree(DEV_EXT_ROOT, self.root / "doc" / "extensions")
         link_harness_yaml(self.root)
         self.feature_root = self.root / "doc" / "features" / FEATURE
         (self.feature_root / "AR" / "story-src").mkdir(parents=True)
@@ -103,7 +103,7 @@ class WorkspaceCase(unittest.TestCase):
             (inbox / rel).write_bytes(body)
         (inbox / ".classify.json").write_text(
             json.dumps({rel: cls for rel, (_, cls) in files.items()}, ensure_ascii=False), encoding="utf-8")
-        proc = run(sys.executable, "doc/extensions/base/skills/story/scripts/core/import_sources.py",
+        proc = run(sys.executable, "doc/extensions/devops/base/skills/story/scripts/core/import_sources.py",
                    "--feature", FEATURE, cwd=self.root)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
@@ -118,7 +118,7 @@ class WorkspaceCase(unittest.TestCase):
 
     def inputs(self, feature: str = FEATURE) -> str:
         """`story-build skeleton` 打印的成文输入：同一个函数、同一份来源状态，不必先把骨架的前置条件全摆齐。"""
-        core = self.root / "doc" / "extensions" / "base" / "skills" / "story" / "scripts" / "core" / "story"
+        core = self.root / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story"
         proc = run("node", "--input-type=module", "-e",
                    f"const c = await import({as_url(core / 'context.mjs')});"
                    f"const i = await import({as_url(core / 'story-inputs.mjs')});"
@@ -391,7 +391,7 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
     def seed_two_images(self) -> None:
         """两张图：带空格的那张写了说明、还要用，另一张已登记不用。"""
         one, spaced = self.put_two_images()
-        proc = run(sys.executable, "doc/extensions/base/skills/story/scripts/core/import_sources.py",
+        proc = run(sys.executable, "doc/extensions/devops/base/skills/story/scripts/core/import_sources.py",
                    "--feature", FEATURE, "--caption-image", f"doc/features/{FEATURE}/{spaced}",
                    "--caption", "签约页", cwd=self.root)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
@@ -437,7 +437,7 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
     def register_unused(self, rel: str, reason: str) -> None:
         """按真脚本登记「本需求不用这张图」——状态由它写，测试不手改台账。"""
         proc = run(sys.executable,
-                   "doc/extensions/base/skills/story/scripts/core/import_sources.py",
+                   "doc/extensions/devops/base/skills/story/scripts/core/import_sources.py",
                    "--feature", FEATURE, "--caption-image",
                    f"doc/features/{FEATURE}/{rel}", "--unused", reason, cwd=self.root)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
@@ -547,7 +547,7 @@ class StatusAnswersWhereYouAre(WorkspaceCase):
     """位置与文件形状由 `status` 回答，一处真源。"""
 
     def status(self) -> dict:
-        proc = run(sys.executable, "doc/extensions/base/skills/story/scripts/core/story_flow.py",
+        proc = run(sys.executable, "doc/extensions/devops/base/skills/story/scripts/core/story_flow.py",
                    "status", "--feature", FEATURE, cwd=self.root)
         self.assertEqual(0, proc.returncode, proc.stderr)
         return json.loads(proc.stdout)
@@ -615,7 +615,7 @@ class ChapterFileCarriesOnlyBody(WorkspaceCase):
     """章文件带了本章标题时命令自己剥掉——两跑都为标题重复重建过骨架。"""
 
     def build(self, *args: str) -> subprocess.CompletedProcess:
-        return run("node", "doc/extensions/base/skills/story/scripts/core/story-build.mjs",
+        return run("node", "doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs",
                    *args, "--feature", FEATURE, cwd=self.root)
 
     def setUp(self) -> None:

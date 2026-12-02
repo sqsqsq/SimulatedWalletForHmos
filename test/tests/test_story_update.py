@@ -959,7 +959,7 @@ class ConstructionFactsComeFromTheUnits(unittest.TestCase):
         watched = [self.root / "doc" / "features", self.root / "framework" / "harness" / "state"]
         snapshot = lambda: {p: p.read_bytes() for d in watched if d.is_dir() for p in d.rglob("*") if p.is_file()}  # noqa: E731
         before = snapshot()
-        proc = subprocess.run(["node", str(self.root / "doc/extensions/base/hooks/shared/framework-access.mjs"), "--project-root",
+        proc = subprocess.run(["node", str(self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"), "--project-root",
                                str(self.root), "--action", "disposition", "--feature", self.status()["units"][0]["feature_id"],
                                "--phases", "spec"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertIn(proc.returncode, (0, 1), proc.stderr)
@@ -1618,8 +1618,12 @@ class TheRegistrationSaysWhatRan(StoryIsRegisteredAgainAfterChangesCase):
             lifecycle.cmd_story(self.feature_root, self.root)
         names = [c[2] for c in checks]
         self.assertEqual(1, names.count("registration-check"), checks)
-        self.assertFalse({"check", "review"} & set(names), f"三项核对又各起了进程：{names}")
+        self.assertNotIn("check", names, f"三项核对又各起了 check 进程：{names}")
         self.assertEqual("registration-check", names[0], "登记之后的路由（下一步）之前先跑登记前核")
+        # 登记完成后的 _next() 路由可调用一次只读 review --action check 核当前审查状态，但不应在 registration-check 之前
+        for c in checks[1:]:
+            if c[2] == "review":
+                self.assertIn("check", c, f"登记后路由调用了非只读 review：{c}")
 
     def test_registering_unchanged_content_again_keeps_the_registration_time(self) -> None:
         """同内容重新登记仍跑完整核对，登记时刻与依据不换；内容变了、重新审过再登记才换。"""
@@ -1724,7 +1728,8 @@ class TheRegistrationSaysWhatRan(StoryIsRegisteredAgainAfterChangesCase):
             with self.subTest(name):
                 error = self.archived_with(outcome, node=node)
                 self.assertIn(why, error)
-                self.assertIn("只补登记：`python doc/extensions/devops/base/skills/story/scripts/core/story_flow.py archived", error)
+                self.assertIn("只补登记：`python ", error)
+                self.assertIn("doc/extensions/devops/base/skills/story/scripts/core/story_flow.py archived", error)
                 self.assertIn("不要重新上传", error)
                 self.assertNotIn("重新归档", error)
                 self.assertNotIn("不合格", error)
@@ -1746,6 +1751,7 @@ class ARegisteredStoryGoesThroughTheRealEntries(SameNamedOriginalSteps, StoryIsR
         self.assertIn(row, text)
         story.write_bytes(text.replace(row, f"| 甲需求 [甲需求.md](../inbox/{self.NAME}) | [甲需求.md](../inbox/{self.NAME}) | 单日上限。 |\n" + row)
                           .encode("utf-8"))
+        (self.updates / rid / "update-notes.md").write_text(self.NOTES, encoding="utf-8")
         self.assertTrue(self.register().get("success"), self.outputs[-1])
         self.close(rid)
         self.mark_archived()
@@ -5159,7 +5165,7 @@ class S29ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
             }],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        adapter_src = REPO_ROOT / "demo" / "doc" / "extensions" / "adapters" / "scripts"
+        adapter_src = REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "adapters" / "scripts"
         with tempfile.TemporaryDirectory(prefix="s29-archive-js-") as atd:
             ad = Path(atd)
             for fn in ("archive.js", "restore.js", "dirs.js"):
@@ -5403,7 +5409,7 @@ class S32ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
             }],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        adapter_src = REPO_ROOT / "demo" / "doc" / "extensions" / "adapters" / "scripts"
+        adapter_src = REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "adapters" / "scripts"
         with tempfile.TemporaryDirectory(prefix="s32-restore-js-") as atd:
             ad = Path(atd)
             for fn in ("archive.js", "restore.js", "dirs.js"):

@@ -124,7 +124,25 @@ class TheOrderIsSnapshotThenPromoteThenResume(unittest.TestCase):
         """没配 after_initial 的交互用例也停在第一检查点，但那里只能答本段的交付选择或收工，不投第二段。"""
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            (out / "checkpoints" / "initial").mkdir(parents=True)
+            cp_dir = out / "checkpoints"
+            (cp_dir / "initial").mkdir(parents=True)
+            deps_dir = cp_dir / "initial.dependencies"
+            deps_dir.mkdir(parents=True)
+            tree_digest = rc._tree_digest(cp_dir / "initial")
+            dep_manifest = deps_dir / "manifest.json"
+            dep_manifest.write_bytes((json.dumps({
+                "schema_version": 1, "status": "complete", "tree_digest": tree_digest, "dependencies": [],
+            }) + "\n").encode("utf-8"))
+            dep_sha = hashlib.sha256(dep_manifest.read_bytes()).hexdigest()
+            rev_dir = cp_dir / "initial.review"
+            rev_dir.mkdir(parents=True)
+            (rev_dir / "manifest.json").write_bytes((json.dumps({
+                "schema_version": 2,
+                "tree_digest": tree_digest,
+                "dependencies_manifest_sha256": dep_sha,
+                "files": {},
+                "missing_items": [],
+            }) + "\n").encode("utf-8"))
             for after, ok in ((None, False), ("update", True)):
                 with self.subTest(after_initial=after), \
                         unittest.mock.patch.object(rc, "_load_case", return_value=(None, out, "AR1")), \
@@ -150,7 +168,7 @@ class TheOrderIsSnapshotThenPromoteThenResume(unittest.TestCase):
         src = (SCRIPTS / "run_multi_case.py").read_text(encoding="utf-8")
         body = src.split("def command_promote_checkpoint", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("checkpoints", body)
-        self.assertIn("_promote_tree(source", body, "回流没走保留两边的那条路")
+        self.assertIn("_promote_tree(anchored_source", body, "回流没走保留两边的那条路")
         tree = src.split("def _promote_tree", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("destination_conflict", tree, "目的地有不同内容时没有保留两边")
 
@@ -290,12 +308,17 @@ class EachPointKeepsItsOwnDependencies(unittest.TestCase):
 
     def test_promotion_takes_the_dependency_set_the_checkpoint_recorded(self) -> None:
         self.freeze(self.index())
-        snapshot = Path(self._tmp.name) / "out" / "initial"
+        bundle = Path(self._tmp.name)
+        cp_dir = bundle / "cases" / "c" / "run-1" / "checkpoints"
+        snapshot = cp_dir / "initial"
         snapshot.mkdir(parents=True)
-        record = {"case": "c", "feature": "AR1", "checkpoints": {"initial": {
-            "path": str(snapshot), "dependencies": {"path": str(self.dest), "manifest_sha256": "0" * 64}}}}
+        shutil.copytree(self.dest, cp_dir / "initial.dependencies")
+        record = {"case": "c", "run_id": "run-1", "feature": "AR1", "checkpoints": {"initial": {
+            "path": str(snapshot),
+            "digest": rc._tree_digest(snapshot),
+            "dependencies": {"path": str(cp_dir / "initial.dependencies"), "manifest_sha256": "0" * 64}}}}
         suite = {"case_states": {"c": record}}
-        with unittest.mock.patch.object(rmc, "load_suite", return_value=(Path(self._tmp.name), suite)), \
+        with unittest.mock.patch.object(rmc, "load_suite", return_value=(bundle, suite)), \
                 unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r):
             with self.assertRaises(SystemExit) as stop:
                 rmc.command_promote_checkpoint("s", "c", "initial")

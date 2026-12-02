@@ -29,11 +29,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_knowledge_task import BLUEPRINT, CU, cu_id, make_project, prepare  # noqa: E402  —— 它把 test/scripts 放进导入路径
 import design_kit  # noqa: E402
 
-OBS = "doc/extensions/knowledge/constraints/observability.md"
+OBS = "doc/extensions/devops/knowledge/constraints/observability.md"
 #: 本施工单位承接的那条适用规约条目
 KNOWLEDGE_REF = f"{OBS}#OBS-02"
 #: 决策树模式：有候选信号时选中，声明的必需角色都有承担者：节点表落在本施工单位的设计对象上，其余落在别处
-DECISION_TREE = "knowledge/design-patterns/decision-tree.md"
+DECISION_TREE = "devops/knowledge/design-patterns/decision-tree.md"
 PATTERN_REF = f"doc/extensions/{DECISION_TREE}"
 MODULE = "view:development/node:wallet-main-module"
 #: 运行视图里的设计对象：由承担运行视图的另一个施工单位负责
@@ -59,7 +59,7 @@ DECISION = "decision:balance-refresh-policy"
 UNOWNED = f"{OBS}#OBS-03"
 PENDING_ELSEWHERE = f"{OBS}#OBS-07"
 #: 交付物规约里标「（评审动作）」的条目：只要归档动作与留痕，不产生代码要求
-DELIVERABLES = "doc/extensions/knowledge/constraints/deliverables.md"
+DELIVERABLES = "doc/extensions/devops/knowledge/constraints/deliverables.md"
 REVIEW_REF = f"{DELIVERABLES}#DLV-02"
 
 
@@ -195,7 +195,7 @@ USE_CASES = """        use_cases:
 
 def with_facts(text: str) -> str:
     """两条项目事实与模块节点上的引用：验证引用里整项写 fact-10 与裸验收编号 AC-001，fact-1 只在正文里被提到。"""
-    provenance = {"source_kind": "facts", "source_ref": "doc/extensions/knowledge/facts/event-tracking.md",
+    provenance = {"source_kind": "facts", "source_ref": "doc/extensions/devops/knowledge/facts/event-tracking.md",
                   "observed_at": "2026-09-30T00:00:00Z", "evidence_strength": "observed", "extraction_method": "read_and_apply"}
     rows = "".join(f"    - fact_id: {fid}\n      subject: {subject}\n"
                    f"      value: {json.dumps({'observation': subject}, ensure_ascii=False)}\n"
@@ -229,7 +229,7 @@ STAT_DETAIL = f"""story_details:
 PROBE = """
 import { pathToFileURL } from 'node:url';
 const [root, feature] = process.argv.slice(1);
-const base = pathToFileURL(root + '/doc/extensions/base/hooks/').href;
+const base = pathToFileURL(root + '/doc/extensions/devops/base/hooks/').href;
 const c = await import(base + 'shared/contracts.mjs');
 const plan = (await import(base + 'plan/post_check.mjs')).default;
 const pre = (await import(base + 'shared/pre_verifier.mjs')).default;
@@ -251,7 +251,7 @@ process.stdout.write(JSON.stringify({ must: i.methods?.[0]?.must ?? null, roles:
 SPEC_PROBE = """
 import { pathToFileURL } from 'node:url';
 const [root, feature] = process.argv.slice(1);
-const base = pathToFileURL(root + '/doc/extensions/base/hooks/').href;
+const base = pathToFileURL(root + '/doc/extensions/devops/base/hooks/').href;
 const spec = (await import(base + 'spec/post_check.mjs')).default;
 const pre = (await import(base + 'shared/pre_verifier.mjs')).default;
 const gate = await spec({ phase: 'spec', feature, projectRoot: root });
@@ -536,14 +536,14 @@ class NoPatternIsACandidate(ChainCase):
         self.assertIn(f"`{KNOWLEDGE_REF}`", duties)
         self.assertNotIn("模式 `", duties)
         knowledge = out["author"].split("## 4. 激活知识：索引与本动作的原文", 1)[1]
-        self.assertIn("doc/extensions/manifest.yaml", knowledge, "未选中的模式不再在 CU 阶段铺全量索引，但保留 manifest.yaml 按需回查入口")
+        self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", knowledge, "未选中的模式不再在 CU 阶段铺全量索引，但保留 devops/knowledge/manifest.yaml 按需回查入口")
         self.assertNotIn(PATTERN_REF, knowledge, "未涉及的模式不应在 CU 阶段重复列进精简索引")
 
 
 FACT_PROBE = """
 import { pathToFileURL } from 'node:url';
 const [root, feature] = process.argv.slice(1);
-const k = await import(pathToFileURL(root + '/doc/extensions/base/hooks/shared/knowledge-application.mjs').href);
+const k = await import(pathToFileURL(root + '/doc/extensions/devops/base/hooks/shared/knowledge-application.mjs').href);
 const j = k.featureKnowledge(root, feature, null);
 const c = k.unitContext(j);
 process.stdout.write(JSON.stringify({ facts: c.facts.map(f => f.fact_id), located: c.located.map(f => f.fact_id), refs: j.scope.refs() }));
@@ -582,7 +582,7 @@ class FactsBelongByTheirReferences(ChainCase):
 SIBLING_PROBE = """
 import { pathToFileURL } from 'node:url';
 const [root, ...features] = process.argv.slice(1);
-const base = pathToFileURL(root + '/doc/extensions/base/hooks/').href;
+const base = pathToFileURL(root + '/doc/extensions/devops/base/hooks/').href;
 const k = await import(base + 'shared/knowledge-application.mjs');
 const kt = await import(base + 'shared/knowledge-task.mjs');
 const pre = (await import(base + 'shared/pre_verifier.mjs')).default;
@@ -647,14 +647,14 @@ class SiblingUnitsInOneBlueprint(ChainCase):
         正文只送本单位判过、承接或待核的知识（spec 送上下篇的上篇），需求级的整域不涉及不重复进 CU 索引。"""
         import re  # noqa: PLC0415
         out, second = self.sibling()
-        registered = yaml.safe_load((self.root / "doc/extensions/manifest.yaml").read_text(encoding="utf-8"))["provides"]["knowledge"]
+        registered = [e["path"] for e in yaml.safe_load((self.root / "doc/extensions/devops/knowledge/manifest.yaml").read_text(encoding="utf-8"))["entries"] if e.get("enabled")]
         for f in (CU, second):
             with self.subTest(unit=f):
                 author = out[f]["author"]
                 part = author.split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("## 5. 本次完成条件", 1)[0]
-                index = [line for line in part.splitlines() if line.startswith("- `doc/extensions/knowledge/")]
-                self.assertIn("doc/extensions/manifest.yaml", part, "精简索引缺少按需回查总入口")
-                sent = set(re.findall(r"^- 位置：`doc/extensions/(knowledge/[^`]+)`", part, re.M))
+                index = [line for line in part.splitlines() if line.startswith("- `doc/extensions/devops/knowledge/")]
+                self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", part, "精简索引缺少按需回查总入口")
+                sent = set(re.findall(r"^- 位置：`doc/extensions/(devops/knowledge/[^`]+)`", part, re.M))
                 self.assertEqual(len(sent), len(index), "CU 阶段索引应只列本单位相关项")
                 self.assertIn(OBS.removeprefix("doc/extensions/"), sent, "本单位承接与待核的规约没有正文")
                 self.assertIn(DECISION_TREE, sent, "本单位承担角色的模式没有正文")
@@ -668,14 +668,16 @@ class SiblingUnitsInOneBlueprint(ChainCase):
 
     def test_a_unit_text_kept_out_by_its_audience_is_named(self) -> None:
         """本单位承接的规约被登记的受众挡在本阶段之外：报登记与消费者冲突，不静默少送。"""
-        manifest = self.root / "doc/extensions/manifest.yaml"
+        manifest = self.root / "doc/extensions/devops/knowledge/manifest.yaml"
         original = manifest.read_bytes()
         self.addCleanup(manifest.write_bytes, original)
         rel = OBS.removeprefix("doc/extensions/")
+        biz_rel = rel.removeprefix("devops/knowledge/")
         text = original.decode("utf-8")
-        self.assertIn(f"    - {rel}\n", text)
-        manifest.write_bytes(text.replace(f"    - {rel}\n", f"    - {{path: {rel}, audience: [coding]}}\n", 1).encode("utf-8"))
-        proc = subprocess.run(["node", str(self.root / "doc/extensions/base/hooks/shared/knowledge-task.mjs"), "--project-root", str(self.root),
+        old_line = f"  - {{path: {biz_rel}, enabled: true}}\n"
+        self.assertIn(old_line, text)
+        manifest.write_bytes(text.replace(old_line, f"  - {{path: {biz_rel}, enabled: true, audience: [coding]}}\n", 1).encode("utf-8"))
+        proc = subprocess.run(["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"), "--project-root", str(self.root),
                                "--feature", CU, "--action", "spec", "--audience", "author"],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         gaps = proc.stdout.split("## 6. 缺口与责任", 1)[1]
@@ -735,11 +737,11 @@ class SiblingUnitsInOneBlueprint(ChainCase):
         2) 无主待定（OBS-05）在双单位全 6 阶段均可见；
         3) 全部 6 阶段第 4 块只列本单位相关知识（2 / 13 份）与 manifest.yaml 总入口，不再每阶段重复全量 13 份索引。"""
         second = cu_id(BLUEPRINT, self.SECOND)
-        registered = yaml.safe_load((self.root / "doc/extensions/manifest.yaml").read_text(encoding="utf-8"))["provides"]["knowledge"]
+        registered = [e["path"] for e in yaml.safe_load((self.root / "doc/extensions/devops/knowledge/manifest.yaml").read_text(encoding="utf-8"))["entries"] if e.get("enabled")]
         probe_6 = """
 import { pathToFileURL } from 'node:url';
 const [root, cuA, cuB] = process.argv.slice(1);
-const kt = await import(pathToFileURL(root + '/doc/extensions/base/hooks/shared/knowledge-task.mjs').href);
+const kt = await import(pathToFileURL(root + '/doc/extensions/devops/base/hooks/shared/knowledge-task.mjs').href);
 const out = {};
 for (const action of ['spec', 'plan', 'coding', 'review', 'ut', 'testing']) {
   out[action] = {
@@ -764,8 +766,8 @@ process.stdout.write(JSON.stringify(out));
                 for txt in (a_txt, b_txt):
                     self.assertIn(f"`{UNOWNED}`", txt, f"{stage} 丢了无主公共待定 OBS-05")
                     part = txt.split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("## 5. 本次完成条件", 1)[0]
-                    self.assertIn("doc/extensions/manifest.yaml", part)
-                    idx = [l for l in part.splitlines() if l.startswith("- `doc/extensions/knowledge/")]
+                    self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", part)
+                    idx = [l for l in part.splitlines() if l.startswith("- `doc/extensions/devops/knowledge/")]
                     self.assertLess(len(idx), len(registered), f"{stage} 不应重复全量 {len(registered)} 份索引")
                     self.assertEqual(2, len(idx), f"{stage} 应只列本单位相关的 2 份知识")
                 # 后 4 阶段退出本单位无关不适用（OBS-06）与需求级排除清单重复铺陈，仍保 OBS-07 待定
@@ -860,7 +862,7 @@ class APlanWithoutAProjectionWritesItsOwnContract(ChainCase):
 STAGE_PROBE = """
 import { pathToFileURL } from 'node:url';
 const [root, feature, phase] = process.argv.slice(1);
-const base = pathToFileURL(root + '/doc/extensions/base/hooks/').href;
+const base = pathToFileURL(root + '/doc/extensions/devops/base/hooks/').href;
 const access = await import(base + 'shared/framework-access.mjs');
 const gate = await (await import(base + phase + '/post_check.mjs')).default({ phase, feature, projectRoot: root });
 const view = f => ({ status: f.status, issues: f.issues, inputs: Object.fromEntries(Object.entries(f.inputs).map(([k, v]) => [k, [v.state, v.binding?.source ?? null]])) });
@@ -906,7 +908,7 @@ class ThePlanChecksTheSelectedAcceptanceWhenTheSpecIsReused(StageCase):
 ACCEPTANCE_CHECK = """
 import { pathToFileURL } from 'node:url';
 const [root, feature, acceptanceJson] = process.argv.slice(1);
-const base = pathToFileURL(root + '/doc/extensions/base/hooks/').href;
+const base = pathToFileURL(root + '/doc/extensions/devops/base/hooks/').href;
 const ka = await import(base + 'shared/knowledge-application.mjs');
 const knowledge = (await import(base + 'shared/knowledge.mjs')).activeKnowledge(root);
 const active = ka.activation(root, knowledge);
@@ -929,7 +931,7 @@ class TheAcceptanceOwnershipIsCheckedPerReference(ChainCase):
         return json.loads(proc.stdout)
 
     def test_each_kind_of_wrong_reference_is_named(self) -> None:
-        stray = "doc/extensions/knowledge/constraints/not-active.md#X-01"
+        stray = "doc/extensions/devops/knowledge/constraints/not-active.md#X-01"
         problems = self.check([{"id": "AC-1", "knowledge_refs": [KNOWLEDGE_REF]}, {"id": "AC-2", "knowledge_refs": [KNOWLEDGE_REF]},
                                {"id": "AC-3", "knowledge_refs": [stray]},
                                {"id": "AC-4", "knowledge_refs": [ELSEWHERE_REF]}, {"id": "AC-5", "knowledge_refs": [ELSEWHERE_REF]}])
@@ -1151,7 +1153,7 @@ class S19PlanDirectEntryPreparesUseCasesAndKeepsAuthorization(ChainCase):
 
     def _run_task(self, action: str) -> str:
         proc = subprocess.run(
-            ["node", str(self.root / "doc/extensions/base/hooks/shared/knowledge-task.mjs"),
+            ["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
              "--project-root", str(self.root), "--feature", CU, "--action", action, "--audience", "author"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
         )
@@ -1219,7 +1221,7 @@ class S22PlanAuthorityMissingStopsAndRoutesToDesignOwner(ChainCase):
 
     def _run_task(self, action: str) -> str:
         proc = subprocess.run(
-            ["node", str(self.root / "doc/extensions/base/hooks/shared/knowledge-task.mjs"),
+            ["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
              "--project-root", str(self.root), "--feature", CU, "--action", action, "--audience", "author"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
         )
@@ -1284,7 +1286,7 @@ class S05DerivedAcceptanceAndStatPointGuards(ChainCase):
         # 1) 无物理 acceptance.yaml 时，plan 知识任务明示原生派生验收而非虚构本地 acceptance.yaml
         self.assertFalse((self.unit / "acceptance.yaml").exists())
         proc = subprocess.run(
-            ["node", str(self.root / "doc/extensions/base/hooks/shared/knowledge-task.mjs"),
+            ["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
              "--project-root", str(self.root), "--feature", CU, "--action", "plan", "--audience", "author"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
         )

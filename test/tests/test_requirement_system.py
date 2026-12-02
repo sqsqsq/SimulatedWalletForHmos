@@ -382,8 +382,11 @@ class TestRestore(SystemCase):
         """恢复准备（`story_flow.py restored --prepare` 写进取材回执的 restore）：目标是归档留下的备份，远端是刚取回的那一版。"""
         path = self.feature / "AR" / "story-src" / "fetched.json"
         receipt = json.loads(path.read_text(encoding="utf-8"))
+        backup_file = self.feature / self.backup
         receipt["restore"] = {"prepared_at": "2099-01-01T00:00:00+00:00", "name": "AR-design.md", "local": self.backup,
-                              "digest": short(self.feature / self.backup), "external": short(self.system / AR / "design.md"),
+                              "digest": short(backup_file),
+                              "sha256": hashlib.sha256(backup_file.read_bytes()).hexdigest(),
+                              "external": short(self.system / AR / "design.md"),
                               "action": action}
         path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
 

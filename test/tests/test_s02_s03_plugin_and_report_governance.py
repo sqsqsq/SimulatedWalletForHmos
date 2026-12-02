@@ -108,8 +108,14 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
         for phase in ("spec", "plan", "coding", "review", "ut", "testing"):
             self.assertEqual("base/skills/story-knowledge/SKILL.md", doc["bindings"][f"{phase}-author-knowledge"]["ref"])
 
-        sys.path.insert(0, str(DEV_DEVOPS / "base" / "skills" / "story" / "scripts" / "core"))
-        import usage as usage_mod  # noqa: E402
+        import importlib.util  # noqa: E402
+        usage_spec = importlib.util.spec_from_file_location(
+            "s02_dev_usage_mod",
+            DEV_DEVOPS / "base" / "skills" / "story" / "scripts" / "core" / "usage.py",
+        )
+        assert usage_spec is not None and usage_spec.loader is not None
+        usage_mod = importlib.util.module_from_spec(usage_spec)
+        usage_spec.loader.exec_module(usage_mod)
         self.assertEqual(dev_ver, usage_mod.ext_version())
 
         with tempfile.TemporaryDirectory(prefix="s02-pack-") as td:

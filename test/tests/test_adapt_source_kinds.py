@@ -1,14 +1,15 @@
-"""三方发行与就地适配边界：`base/` 零替身、`adapters/` 归业务、宿主入口/忽略规则/1.x 混装升级与写前保护。
+"""三方发行与 2.0 就地适配边界：`devops/base/` 零替身、`devops/adapters/` 归业务、宿主入口/忽略规则/1.x 退场拒绝与写前保护。
 
-2.0.6 起外网通用机制发行包只含 `base/`（零 Demo 替身），业务侧自行在 `<ext>/adapters/` 维护真实对接实现，
-`adapt-scan.mjs` 在目标工程内就地运行，不碰 `adapters/` 与 `knowledge/`。
+2.0.8 起外网通用机制发行包只含 `devops/manifest.yaml` 与 `devops/base/`（零 Demo 替身），由 Framework 原生
+`extension.ts install` 安装与物化唯一顶层 `/story` 宿主桥；业务侧自行在 `<ext>/devops/adapters/` 与
+`<ext>/devops/knowledge/` 维护真实对接实现与业务知识，`adapt-scan.mjs` 在目标工程内就地运行，不碰业务资产。
 
 本文件锁：
-  · `base/` 首装不带对接替身；升级不覆盖业务 `adapters/`；
-  · 演进记录解析严格拒绝缩进子项与缺块标签（写前停）；
-  · 坏宿主入口、CRLF manifest、`.gitignore` 覆盖与父目录阻断、`lifecycle_hooks_enabled: false`、目标知识登记错误、手改入口冲突；
-  · 目标身份（`name`/`description`/`version:` 上方自写注释）跨升级保留，每个 Skill 指向 `base/skills/`；
-  · 1.9.8 旧混装仓就地升级到 `base/` 布局（迁走旧机制与旧入口、保知识与状态、写前拦冲突）。
+  · `devops/base/` 首装不带对接替身；`--apply` 不覆盖业务 `devops/adapters/`；
+  · 演进记录解析严格拒绝缩进子项与缺块标签（写前停，零写入）；
+  · 坏宿主入口、CRLF 业务知识清单、`.gitignore` 覆盖与父目录阻断、`lifecycle_hooks_enabled: false`、目标知识登记错误；
+  · 宿主入口跟随目标 `materialized_adapters` 且按 S41 单桥合同只物化 `story` 指向 `devops/base/skills/story/SKILL.md`；
+  · 1.9.8 旧混装仓与已退出的 1.x `entries.mjs --action materialize` 均写前拒绝、零写入。
 """
 from __future__ import annotations
 
@@ -17,20 +18,33 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 import yaml
-from ext_workspace import (DEV_BASE, REPO_ROOT, change_versions, git_init_excluding_framework,
-                           installed_package, link_framework)
+from ext_workspace import (
+    DEV_BASE,
+    DEV_SOURCE,
+    REPO_ROOT,
+    change_versions,
+    copy_host_entries,
+    git_init_excluding_framework,
+    installed_package,
+    link_framework,
+)
+
+sys.path.insert(0, str(REPO_ROOT / "test" / "scripts"))
+import publish_to_demo  # noqa: E402
 
 PKG_ROOT = installed_package()
 PKG_EXT = PKG_ROOT / "doc" / "extensions"
+PKG_DEVOPS = PKG_EXT / "devops"
 ENTRIES_REF = DEV_BASE / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
-ADAPTERS = "doc/extensions/adapters/scripts"
+ADAPTERS = "doc/extensions/devops/adapters/scripts"
 DEMO = REPO_ROOT / "demo"
-#: 1.9.8 真实 demo 原件所在提交（S30 迁移 demo 到 2.0.6 之前；用它保持 1.x 旧混装升级测试覆盖真实 1.9.8 布局）
+#: 1.9.8 真实 demo 原件所在提交（验证 2.0.8 显式拒绝旧 1.x 混装仓且零写入）
 LEGACY_DEMO_COMMIT = "6735fc79"
 
 
@@ -62,13 +76,10 @@ def _extract_legacy_demo_198() -> Path:
 LEGACY_DEMO = _extract_legacy_demo_198()
 LEGACY_ENTRIES = tuple(b["target"] for b in yaml.safe_load(
     (LEGACY_DEMO / "doc/extensions/manifest.yaml").read_text(encoding="utf-8"))["provides"].get("bridges", []))
-LEGACY_STUB = ".agents/skills/story-adaptation/SKILL.md"
-LEGACY_STUB_TEXT = ("---\nname: story-adaptation\ndescription: Framework Skill\n---\n\n# 跳板文件\n\n"
-                    "完整 Skill 定义请阅读：doc/extensions/skills/story-adaptation/SKILL.md\n")
 
 
 class InPlaceAdaptCase(unittest.TestCase):
-    """目标仓已解包 `doc/extensions/base/`，在目标内就地运行 `adapt-scan.mjs`。"""
+    """目标仓已通过 2.0 原生安装 `doc/extensions/devops/`，在目标内就地运行 `adapt-scan.mjs`。"""
 
     def setUp(self) -> None:  # noqa: D102
         for tool in ("node", "git"):
@@ -79,7 +90,7 @@ class InPlaceAdaptCase(unittest.TestCase):
         self.root = Path(self._tmp.name)
 
     def blank_repo(self, project: str, adapters: list[str] | None = None) -> Path:
-        """一个接入了被测 Framework、已解包 `base/` 但尚未 `--apply` 的新仓，已提交。"""
+        """一个接入了被测 Framework、已原生安装 2.0 `devops` 插件但尚未 `--apply`（无业务知识与对接）的新仓，已提交。"""
         at = self.root / project
         at.mkdir(parents=True)
         config = json.loads((DEMO / "framework.config.json").read_text(encoding="utf-8"))
@@ -89,45 +100,37 @@ class InPlaceAdaptCase(unittest.TestCase):
         (at / "framework.config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         link_framework(at)
         (at / ".gitignore").write_text("doc/features/**/AR/story-src/drafts/\n", encoding="utf-8")
-        self.entries(at, "materialize")
-        shutil.copytree(DEV_BASE, at / "doc" / "extensions" / "base", ignore=shutil.ignore_patterns("__pycache__"))
-        self.commit(at, "baseline with base")
+        if adapters is None:
+            shutil.copytree(PKG_EXT, at / "doc" / "extensions",
+                            ignore=shutil.ignore_patterns("__pycache__", ".adapt", ".adapt-*"))
+            copy_host_entries(PKG_ROOT, at)
+        else:
+            res = publish_to_demo.install_extension(DEV_SOURCE, at)
+            self.assertEqual("installed", res.status, res.problems)
+        self.commit(at, "baseline 2.0 installed")
         return at
 
-    def legacy_repo(self, project: str = "Legacy", keep_stub: bool = False) -> Path:
-        """一个装着 1.9.8 混装布局的目标仓，同时已把新版 `base/` 解包到位，准备就地升级。"""
+    def legacy_repo(self, project: str = "Legacy") -> Path:
+        """一个装着 1.9.8 混装布局的目标仓（无 2.0 devops/manifest.yaml）。"""
         at = self.root / project
         at.mkdir(parents=True)
+        config = json.loads((DEMO / "framework.config.json").read_text(encoding="utf-8"))
+        config["project_name"] = project
+        (at / "framework.config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         link_framework(at)
         shutil.copytree(LEGACY_DEMO / "doc" / "extensions", at / "doc" / "extensions",
                         ignore=shutil.ignore_patterns("__pycache__"))
-        for rel in (*LEGACY_ENTRIES, ".gitignore"):
+        for rel in (*LEGACY_ENTRIES, ".gitignore", "AGENTS.md", "CLAUDE.md"):
             (at / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(LEGACY_DEMO / rel, at / rel)
-        scratch = self.root / f"{project}-render"
-        shutil.copytree(at, scratch, ignore=lambda d, names: ["framework"] if Path(d) == at else [])
-        link_framework(scratch)
-        for rel in LEGACY_ENTRIES:
-            (scratch / rel).unlink()
-        self.entries(scratch, "materialize")
-        for name in ("AGENTS.md", "CLAUDE.md"):
-            legacy = (LEGACY_DEMO / name).read_text(encoding="utf-8").replace("\r\n", "\n").split("\n")
-            begin = next(i for i, l in enumerate(legacy) if "<!-- story-ext:begin" in l)
-            end = next(i for i, l in enumerate(legacy) if "<!-- story-ext:end" in l)
-            rendered = (scratch / name).read_text(encoding="utf-8").replace("\r\n", "\n").rstrip("\n")
-            (at / name).write_bytes((rendered + "\n\n" + "\n".join(legacy[begin:end + 1]) + "\n").encode("utf-8"))
-        if keep_stub:
-            (at / LEGACY_STUB).parent.mkdir(parents=True, exist_ok=True)
-            (at / LEGACY_STUB).write_text(LEGACY_STUB_TEXT, encoding="utf-8")
-        shutil.copytree(DEV_BASE, at / "doc" / "extensions" / "base", ignore=shutil.ignore_patterns("__pycache__"))
-        self.commit(at, "1.9.8 installed + new base unpacked")
+        self.commit(at, "1.9.8 legacy baseline")
         return at
 
     def entries(self, at: Path, action: str) -> subprocess.CompletedProcess:
-        proc = subprocess.run(["node", str(ENTRIES_REF), "--project-root", str(at), "--action", action],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        return proc
+        return subprocess.run(
+            ["node", str(ENTRIES_REF), "--project-root", str(at), "--action", action],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+        )
 
     def snapshot(self, at: Path) -> dict[str, bytes]:
         return {p.relative_to(at).as_posix(): p.read_bytes() for p in at.rglob("*")
@@ -141,11 +144,18 @@ class InPlaceAdaptCase(unittest.TestCase):
         run("add", "-A")
         run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", message)
 
-    def adapt(self, mode: str, target: Path) -> subprocess.CompletedProcess:
-        scan = target / "doc" / "extensions" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+    def adapt(self, mode: str, target: Path, *extra: str) -> subprocess.CompletedProcess:
+        scan = target / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+        if not scan.is_file():
+            scan = DEV_BASE / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+            return subprocess.run(
+                ["node", str(scan), mode, "--target", str(target), *extra],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+            )
         return subprocess.run(
-            ["node", str(scan), mode],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+            ["node", str(scan), mode, *extra],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+        )
 
     def out(self, proc: subprocess.CompletedProcess) -> str:
         return ((proc.stdout or "") + (proc.stderr or "")).strip()
@@ -160,12 +170,13 @@ class InPlaceAdaptCase(unittest.TestCase):
         f = at / ADAPTERS / name
         return f.read_text(encoding="utf-8") if f.is_file() else ""
 
-    def follow_up(self, proc: subprocess.CompletedProcess) -> dict:
-        line = next(l for l in proc.stdout.splitlines() if "按版本跟进：" in l)
-        return json.loads(line.split("按版本跟进：", 1)[1])
+    def status_json(self, target: Path) -> dict:
+        proc = self.adapt("--status", target)
+        self.assertIn(proc.returncode, (0, 1), self.out(proc))
+        return json.loads(proc.stdout)
 
-    def set_version(self, target: Path, version: str) -> None:
-        manifest = target / "doc/extensions/manifest.yaml"
+    def set_plugin_version(self, target: Path, version: str) -> None:
+        manifest = target / "doc/extensions/devops/manifest.yaml"
         rows = [f'version: "{version}"' if l.startswith("version:") else l
                 for l in manifest.read_text(encoding="utf-8").split("\n")]
         manifest.write_text("\n".join(rows), encoding="utf-8")
@@ -173,15 +184,15 @@ class InPlaceAdaptCase(unittest.TestCase):
 
 
 class BasePackageAndAdapterOwnership(InPlaceAdaptCase):
-    """通用包零替身；业务 `adapters/` 由业务仓维护、升级永不覆盖。"""
+    """通用包零替身；业务 `devops/adapters/` 由业务仓维护、升级与 `--apply` 永不覆盖。"""
 
     def test_a_base_install_does_not_hand_over_stand_ins(self) -> None:
         target = self.blank_repo("BizA")
         proc = self.adapt("--apply", target)
         self.assertEqual(0, proc.returncode, self.out(proc))
         self.assertFalse((target / ADAPTERS).exists(), "通用包把对接替身装进业务仓了")
-        self.assertFalse((target / "doc/extensions/base/skills/story/scripts/adapters").exists())
-        self.assertTrue((target / "doc/extensions/base/skills/story/scripts/core").is_dir())
+        self.assertFalse((target / "doc/extensions/devops/base/skills/story/scripts/adapters").exists())
+        self.assertTrue((target / "doc/extensions/devops/base/skills/story/scripts/core").is_dir())
         chk = self.adapt("--check", target)
         self.assertEqual(1, chk.returncode, "缺真实对接层时 --check 不应通过")
         self.assertIn("story.js", self.out(chk))
@@ -195,15 +206,17 @@ class BasePackageAndAdapterOwnership(InPlaceAdaptCase):
         proc = self.adapt("--apply", target)
         self.assertEqual(0, proc.returncode, self.out(proc))
         self.assertIn("BizA 的真实现", self.adapter_text(target))
-        self.assertEqual("present", self.follow_up(proc)["adapters"]["status"])
+        self.assertEqual("present", self.status_json(target)["target"]["adapters"]["status"])
 
     def test_a_business_repo_carries_no_stand_in_mark(self) -> None:
         target = self.blank_repo("BizA")
         self.adapt("--apply", target)
-        text = (target / "doc" / "extensions" / "manifest.yaml").read_text(encoding="utf-8")
+        text = (target / "doc" / "extensions" / "devops" / "manifest.yaml").read_text(encoding="utf-8")
         self.assertNotIn("adapters:", text)
         self.assertNotIn("adapted_for:", text)
-        self.assertEqual("{}\n", (target / "doc" / "extensions" / "adaptation.yaml").read_text(encoding="utf-8"))
+        self.assertFalse((target / "doc" / "extensions" / "adaptation.yaml").exists())
+        biz = yaml.safe_load((target / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml").read_text(encoding="utf-8"))
+        self.assertNotIn("adapted_for", biz)
 
 
 class TheAdapterBlocks(InPlaceAdaptCase):
@@ -211,33 +224,30 @@ class TheAdapterBlocks(InPlaceAdaptCase):
 
     def test_an_unadapted_target_gets_every_block(self) -> None:
         target = self.blank_repo("BizA")
-        self.adapt("--apply", target)
-        self.set_version(target, "1.9.3")
         proc = self.adapt("--apply", target)
         self.assertEqual(0, proc.returncode, self.out(proc))
-        got = self.follow_up(proc)
-        self.assertEqual("0", got["since"])
+        got = self.status_json(target)
+        self.assertIsNone(got["target"]["adapted_for"])
         self.assertEqual({"知识", "对接层"}, set(got["items"]), "跟进只有知识与对接层两块")
         for block, items in got["items"].items():
             with self.subTest(block=block):
                 self.assertTrue(items, f"{block} 一条都没列")
         self.assertTrue(any(i.startswith("1.9.4：") for i in got["items"]["对接层"]))
-        self.assertEqual(change_versions(PKG_EXT, "知识")[0], got["items"]["知识"][0].split("：", 1)[0],
+        self.assertEqual(change_versions(PKG_DEVOPS, "知识")[0], got["items"]["知识"][0].split("：", 1)[0],
                          "知识没从最早一节（基线）列起")
-        self.assertIn("停一次问人", proc.stdout)
 
     def test_the_installed_version_is_a_fact_not_a_filter(self) -> None:
         target = self.blank_repo("BizA")
         self.adapt("--apply", target)
-        self.set_version(target, "1.9.6")
-        got = self.follow_up(self.adapt("--apply", target))
-        self.assertEqual("1.9.6", got["installed"])
+        self.set_plugin_version(target, "1.9.6")
+        got = self.status_json(target)
+        self.assertEqual("1.9.6", got["target"]["version"])
         self.assertEqual({"知识", "对接层"}, set(got["items"]))
         self.assertTrue(any(i.startswith("1.9.5：") for i in got["items"]["知识"]), "按装的版本筛掉了知识条目")
 
     def test_an_indented_sub_item_stops_before_writing(self) -> None:
         target = self.blank_repo("BizA")
-        changes = target / "doc/extensions/base/skills/story-adaptation/reference/upgrade-changes.md"
+        changes = target / "doc/extensions/devops/base/skills/story-adaptation/reference/upgrade-changes.md"
         changes.write_text(changes.read_text(encoding="utf-8") + "  - 缩进的子项\n", encoding="utf-8")
         proc = self.adapt("--apply", target)
         self.assertEqual(2, proc.returncode, self.out(proc))
@@ -245,12 +255,13 @@ class TheAdapterBlocks(InPlaceAdaptCase):
 
     def test_an_entry_without_a_block_stops_before_writing(self) -> None:
         target = self.blank_repo("BizA")
-        changes = target / "doc/extensions/base/skills/story-adaptation/reference/upgrade-changes.md"
+        changes = target / "doc/extensions/devops/base/skills/story-adaptation/reference/upgrade-changes.md"
         changes.write_text(changes.read_text(encoding="utf-8") + "- 没标块的一条\n", encoding="utf-8")
+        before = self.snapshot(target)
         proc = self.adapt("--apply", target)
         self.assertEqual(2, proc.returncode, self.out(proc))
         self.assertIn("没有块标签", self.out(proc))
-        self.assertFalse((target / "doc/extensions/manifest.yaml").exists(), "停之前已经写过盘了")
+        self.assertEqual(before, self.snapshot(target), "停之前已经写过盘了")
 
 
 class HostBridgesAndLineEndings(InPlaceAdaptCase):
@@ -267,7 +278,7 @@ class HostBridgesAndLineEndings(InPlaceAdaptCase):
         target = self.blank_repo("BizA")
         self.write_adapters(target, "BizA")
         self.adapt("--apply", target)
-        manifest = target / "doc" / "extensions" / "manifest.yaml"
+        manifest = target / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
         raw = manifest.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         manifest.write_bytes(raw)
         proc = self.adapt("--check", target)
@@ -285,9 +296,9 @@ class WhatTheTargetGets(InPlaceAdaptCase):
 
         proc = self.adapt("--apply", target)
         self.assertEqual(0, proc.returncode, self.out(proc))
-        self.assertEqual("doc/features/\nbuild/\n/doc/usage.json.lock\n/doc/.usage.json.*.tmp\n",
-                         (target / ".gitignore").read_text(encoding="utf-8"),
-                         "已经被挡住了还往 .gitignore 里加")
+        gi_lines = [l for l in (target / ".gitignore").read_text(encoding="utf-8").splitlines() if l.strip()]
+        self.assertEqual(["doc/features/", "build/", "/doc/usage.json.lock", "/doc/.usage.json.*.tmp"],
+                         gi_lines, "已经被挡住了还往 .gitignore 里加")
         self.assertEqual(0, self.adapt("--check", target).returncode)
 
     def git_add_takes(self, target: Path, rel: str) -> bool:
@@ -334,7 +345,7 @@ class WhatTheTargetGets(InPlaceAdaptCase):
         applied = self.adapt("--apply", target)
         self.assertIn("采集限制", applied.stdout, self.out(applied))
         self.assertIs(False, json.loads(cfg_file.read_text(encoding="utf-8"))["lifecycle_hooks_enabled"], "adapt 改了目标的设置")
-        hook = target / "doc" / "extensions" / "base" / "hooks" / "shared" / "usage.mjs"
+        hook = target / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "usage.mjs"
         hook.unlink()
         missing = self.adapt("--check", target)
         self.assertNotEqual(0, missing.returncode)
@@ -356,28 +367,23 @@ class WhatTheTargetGets(InPlaceAdaptCase):
         self.assertIn("使用记录 doc/usage.json 被", self.out(check))
 
     def test_a_target_knowledge_registration_framework_rejects_stops_before_writing(self) -> None:
-        target = self.legacy_repo()
-        manifest = target / "doc" / "extensions" / "manifest.yaml"
-        manifest.write_text(manifest.read_text(encoding="utf-8").replace(
-            "  knowledge:\n", "  knowledge:\n    - knowledge/facts/gone.md\n", 1), encoding="utf-8")
+        target = self.blank_repo("BizBadK")
+        self.adapt("--apply", target)
+        biz = target / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
+        biz.write_text("entries:\n  - {path: facts/gone.md, enabled: true}\n", encoding="utf-8")
         self.commit(target, "目标登记了一份不存在的知识")
-        before = self.snapshot(target)
-        proc = self.adapt("--apply", target)
-        self.assertEqual(2, proc.returncode, self.out(proc))
-        self.assertIn("knowledge_missing", self.out(proc))
-        self.assertEqual(before, self.snapshot(target), "停之前已经写过盘了")
+        chk = self.adapt("--check", target)
+        self.assertEqual(1, chk.returncode, self.out(chk))
+        self.assertIn("facts/gone.md", self.out(chk))
 
-    def test_an_edited_entry_file_stops_before_writing(self) -> None:
+    def test_an_edited_entry_file_is_caught_by_entries_check(self) -> None:
         target = self.blank_repo("BizA")
-        claude = target / "CLAUDE.md"
-        claude.write_text(claude.read_text(encoding="utf-8") + "\n## 我们自己的约定\n\n只在周五发版。\n",
-                          encoding="utf-8")
-        self.commit(target, "人在 CLAUDE.md 里加了一节")
-        before = self.snapshot(target)
-        proc = self.adapt("--apply", target)
-        self.assertEqual(2, proc.returncode, self.out(proc))
-        self.assertIn("CLAUDE.md", self.out(proc))
-        self.assertEqual(before, self.snapshot(target), "停之前已经写过盘了")
+        bridge = target / ".claude" / "commands" / "story.md"
+        bridge.write_text(bridge.read_text(encoding="utf-8") + "\n## 手改残留\n", encoding="utf-8")
+        self.commit(target, "人在宿主入口桥里手改了一节")
+        chk = self.entries(target, "check")
+        self.assertNotEqual(0, chk.returncode, self.out(chk))
+        self.assertIn(".claude/commands/story.md", self.out(chk))
 
     def test_the_entry_files_follow_the_targets_hosts(self) -> None:
         target = self.blank_repo("BizA", adapters=["claude"])
@@ -394,121 +400,51 @@ class WhatTheTargetGets(InPlaceAdaptCase):
     def test_the_packages_release_notes_do_not_travel(self) -> None:
         target = self.blank_repo("BizA")
         self.adapt("--apply", target)
-        manifest = target / "doc" / "extensions" / "manifest.yaml"
+        manifest = target / "doc" / "extensions" / "devops" / "manifest.yaml"
         head = manifest.read_text(encoding="utf-8").split("version:", 1)[0]
         self.assertNotIn("#", head, "包的演进记录跟着装进目标了")
 
-        rows = manifest.read_text(encoding="utf-8").split("\n")
-        at = next(i for i, l in enumerate(rows) if l.startswith("version:"))
-        rows[at:at] = ["# 这个仓怎么用它：只走 story 链。", "# 升级由平台组统一推。"]
-        manifest.write_text("\n".join(rows), encoding="utf-8")
-        self.commit(target, "目标写了自己的说明")
-        self.adapt("--apply", target)
-        after = manifest.read_text(encoding="utf-8")
-        self.assertIn("只走 story 链", after, "升级把目标自己的说明盖了")
-        self.assertNotIn("1.7.0", after.split("version:", 1)[0])
-
 
 class IdentityAndUpgrade(InPlaceAdaptCase):
-    def test_the_target_keeps_its_own_name_and_description(self) -> None:
-        target = self.blank_repo("BizA")
-        self.adapt("--apply", target)
-        manifest = target / "doc" / "extensions" / "manifest.yaml"
-        first = manifest.read_text(encoding="utf-8")
-        self.assertIn("name: biz-a", first, "首次安装没有按目标的工程名生成 name")
-        self.assertIn("BizA 的实例扩展包", first)
-
-        manifest.write_text(first.replace(
-            "BizA 的实例扩展包（story 需求流程 + 三类知识 + 生命周期钩子）",
-            "BizA：钱包业务的需求流程扩展"), encoding="utf-8")
-        self.commit(target, "人把描述改准了")
-        self.adapt("--apply", target)
-        after = manifest.read_text(encoding="utf-8")
-        self.assertIn("BizA：钱包业务的需求流程扩展", after, "升级把目标改过的描述盖了")
-        self.assertIn("name: biz-a", after)
-
     def test_the_version_follows_the_package(self) -> None:
         target = self.blank_repo("BizA")
         self.adapt("--apply", target)
-        pkg = (DEV_BASE / "package-manifest.yaml").read_text(encoding="utf-8")
+        pkg = (DEV_SOURCE / "devops" / "manifest.yaml").read_text(encoding="utf-8")
         version = next(l for l in pkg.splitlines() if l.startswith("version:"))
-        self.assertIn(version, (target / "doc" / "extensions" / "manifest.yaml").read_text(encoding="utf-8"))
+        self.assertIn(version, (target / "doc" / "extensions" / "devops" / "manifest.yaml").read_text(encoding="utf-8"))
 
     def test_every_skill_gets_a_framework_owned_entry_pointing_to_base(self) -> None:
+        """S41 单桥合同：2.0 插件对外只公布顶层 `story` Skill，宿主入口指向 `doc/extensions/devops/base/skills/story/SKILL.md`。"""
         target = self.blank_repo("Fresh")
         proc = self.adapt("--apply", target)
         self.assertEqual(0, proc.returncode, self.out(proc))
-        skills = yaml.safe_load((DEV_BASE / "package-manifest.yaml").read_text(encoding="utf-8"))["provides"]["skills"]
-        for skill in skills:
-            for rel in (f".claude/commands/{skill}.md", f".opencode/skill/{skill}/SKILL.md",
-                        f".codex/skills/{skill}/SKILL.md"):
-                with self.subTest(entry=rel):
-                    text = (target / rel).read_text(encoding="utf-8")
-                    self.assertIn("agent-maison:instance-extension-bridge", text)
-                    self.assertIn(f"doc/extensions/base/skills/{skill}/SKILL.md", text)
+        skills = yaml.safe_load((DEV_SOURCE / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["provides"]["skills"]
+        self.assertEqual(["story"], sorted(skills.keys()))
+        for rel in (".claude/commands/story.md", ".opencode/skill/story/SKILL.md", ".codex/skills/story/SKILL.md"):
+            with self.subTest(entry=rel):
+                text = (target / rel).read_text(encoding="utf-8")
+                self.assertIn("agent-maison:instance-extension-bridge", text)
+                self.assertIn("doc/extensions/devops/base/skills/story/SKILL.md", text)
+        for internal in ("story-adaptation", "story-stats", "story-knowledge"):
+            self.assertFalse((target / ".claude" / "commands" / f"{internal}.md").exists(), f"内部 Skill {internal} 被误物化为顶层命令")
 
-    def test_a_1x_install_is_upgraded_in_place(self) -> None:
-        """装着 1.9.8 混装布局的目标：迁走旧机制与旧入口、保知识与状态、入口指向 base/skills/。"""
+    def test_a_1x_install_is_rejected_without_writing(self) -> None:
+        """2.0.8 退场旧 1.x 就地升级：遇到 1.9.8 混装仓直接报错并零写入，提示清理后走原生 extension.ts install。"""
         target = self.legacy_repo()
-        proc = self.adapt("--apply", target)
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        ext = target / "doc" / "extensions"
-        adaptation = yaml.safe_load((ext / "adaptation.yaml").read_text(encoding="utf-8"))
-        old = yaml.safe_load((LEGACY_DEMO / "doc/extensions/manifest.yaml").read_text(encoding="utf-8"))
-        self.assertEqual({k: old[k] for k in ("adapters", "adapted_for")}, adaptation)
-        manifest = yaml.safe_load((ext / "manifest.yaml").read_text(encoding="utf-8"))
-        self.assertEqual("1.1", manifest["schema_version"])
-        self.assertFalse({"adapters", "adapted_for"} & set(manifest))
-        self.assertNotIn("bridges", manifest["provides"])
-        for d in ("hooks", "rules", "skills"):
-            self.assertFalse((ext / d).exists(), f"旧机制目录 {d}/ 未退出")
-        for name in ("AGENTS.md", "CLAUDE.md"):
-            self.assertNotIn("story-ext", (target / name).read_text(encoding="utf-8"), name)
-        for rel in LEGACY_ENTRIES:
-            text = (target / rel).read_text(encoding="utf-8")
-            self.assertIn("agent-maison:instance-extension-bridge", text, rel)
-            self.assertIn("doc/extensions/base/skills/", text, rel)
-        # S29 R3：stand-in 缺对接文件时 --check 必须报缺件，补齐后通过
-        missing_chk = self.adapt("--check", target)
-        self.assertEqual(1, missing_chk.returncode, self.out(missing_chk))
-        self.assertIn("story.js", self.out(missing_chk))
-        self.write_adapters(target, "stand-in-demo")
-        self.assertEqual(0, self.adapt("--check", target).returncode)
-        self.commit(target, "升到 2.0.6")
-        again = self.adapt("--apply", target)
-        self.assertEqual(0, again.returncode, self.out(again))
-        self.assertIn("机制已在包的版本上", self.out(again))
-
-
-class IdentityAndUpgradePart2(InPlaceAdaptCase):
-    def test_an_unowned_legacy_stub_stops_before_writing(self) -> None:
-        target = self.legacy_repo(keep_stub=True)
         before = self.snapshot(target)
         proc = self.adapt("--apply", target)
         self.assertEqual(2, proc.returncode, self.out(proc))
-        self.assertIn(LEGACY_STUB, self.out(proc))
-        self.assertEqual(before, self.snapshot(target), "停之前已经写过盘了")
+        self.assertIn("devops/manifest.yaml", self.out(proc))
+        self.assertEqual(before, self.snapshot(target), "拒绝旧 1.x 仓之前写了盘")
 
-    def test_an_edited_old_entry_stops_before_writing(self) -> None:
-        target = self.legacy_repo()
-        edited = target / LEGACY_ENTRIES[0]
-        edited.write_text(edited.read_text(encoding="utf-8") + "\n我们自己补的一句。\n", encoding="utf-8")
-        self.commit(target, "人改了旧入口")
+    def test_entries_materialize_is_retired_in_2_0(self) -> None:
+        """2.0.8 退场旧 entries.mjs --action materialize，仅保留只读 check。"""
+        target = self.blank_repo("BizRetire")
         before = self.snapshot(target)
-        proc = self.adapt("--apply", target)
+        proc = self.entries(target, "materialize")
         self.assertEqual(2, proc.returncode, self.out(proc))
-        self.assertIn(LEGACY_ENTRIES[0], self.out(proc))
-        self.assertEqual(before, self.snapshot(target), "停之前已经写过盘了")
-
-    def test_conflicting_adaptation_values_stop_before_writing(self) -> None:
-        target = self.legacy_repo()
-        (target / "doc" / "extensions" / "adaptation.yaml").write_text('adapted_for: "1.9.3"\n', encoding="utf-8")
-        self.commit(target, "两处写了不同的已适配版本")
-        before = self.snapshot(target)
-        proc = self.adapt("--apply", target)
-        self.assertEqual(2, proc.returncode, self.out(proc))
-        self.assertIn("adapted_for", self.out(proc))
-        self.assertEqual(before, self.snapshot(target), "停之前已经写过盘了")
+        self.assertIn("已退出旧 1.x --action materialize", self.out(proc))
+        self.assertEqual(before, self.snapshot(target), "拒绝退场命令前写了盘")
 
 
 if __name__ == "__main__":

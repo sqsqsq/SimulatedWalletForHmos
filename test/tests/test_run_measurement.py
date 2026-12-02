@@ -1629,15 +1629,15 @@ class KnowledgeDeliveriesAreReadFromTheTaskOutput(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.root = kt.make_project(root=Path(cls._tmp.name) / "p")
         (cls.root / "doc" / "features" / "flat-start").mkdir(parents=True)
-        cls.cmd = (f"node doc/extensions/base/hooks/shared/knowledge-task.mjs --project-root {cls.root.as_posix()} "
+        cls.cmd = (f"node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs --project-root {cls.root.as_posix()} "
                    "--feature flat-start --action plan --audience reviewer")
-        proc = subprocess.run(["node", str(cls.root / "doc/extensions/base/hooks/shared/knowledge-task.mjs"), "--project-root",
+        proc = subprocess.run(["node", str(cls.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"), "--project-root",
                                str(cls.root), "--feature", "flat-start", "--action", "plan", "--audience", "reviewer"],
                               capture_output=True, timeout=300)
         assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")[-600:]
         cls.output = proc.stdout.decode("utf-8")
-        manifest = yaml.safe_load((cls.root / "doc/extensions/manifest.yaml").read_text(encoding="utf-8"))
-        cls.registered = manifest["provides"]["knowledge"]
+        manifest = yaml.safe_load((cls.root / "doc/extensions/devops/knowledge/manifest.yaml").read_text(encoding="utf-8"))
+        cls.registered = [f"devops/knowledge/{e['path']}" for e in manifest["entries"] if e.get("enabled")]
 
     @classmethod
     def tearDownClass(cls) -> None:

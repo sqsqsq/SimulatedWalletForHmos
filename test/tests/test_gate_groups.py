@@ -48,7 +48,7 @@ class SpecProblemsShowUpTogether(kp.ProtocolCase):
         (self.feature_root / "acceptance.yaml").write_text("criteria:\n  - id: AC-1\n    description: x\n", encoding="utf-8")
         message = self.hook("spec")
         self.assertIn("相关域没有逐条判断 NEU-04", message)
-        self.assertIn("判定适用的 NEU-02（knowledge/constraints/neutral-domain.md）由本施工单位承接，没有验收条目承接", message,
+        self.assertIn("判定适用的 NEU-02（devops/knowledge/constraints/neutral-domain.md）由本施工单位承接，没有验收条目承接", message,
                       "设计缺口屏蔽了承接组")
 
     def test_a_clean_spec_passes(self) -> None:

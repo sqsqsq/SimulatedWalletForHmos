@@ -80,46 +80,45 @@ def git_init_excluding_framework(root: Path) -> None:
     exclude.write_text("/framework/\n", encoding="utf-8")
 
 
-def _install_dev_source() -> Path:
-    """开发源（`extensions/devops/base` + `test/fixtures/demo-extension` + 运行时根 manifest）暂存进临时消费工程的 `doc/extensions`。
+def _install_dev_source() -> tuple[Path, Path]:
+    """开发源（`extensions/devops/{manifest.yaml,base/}` + `demo` 2.0 业务知识/对接 + 宿主根 `manifest.yaml`）
+    暂存进临时消费工程的 `doc/extensions`（完整 2.0 目录布局）。
 
-    只做单测暂存：不装宿主入口，也不证明安装正确——那些归 publish_to_demo 与 S11 端到端测试。
+    只做单测暂存：不装宿主入口，也不证明安装正确——那些归 publish_to_demo 与 S37/S42 端到端测试。
+    返回 `(ext_root, devops_dir)`。
     """
     root = Path(tempfile.mkdtemp(prefix="story-dev-ext-")) / "consumer"
     atexit.register(shutil.rmtree, root.parent, True)
-    ext = root / "doc" / "extensions"
+    ext_root = root / "doc" / "extensions"
+    devops = ext_root / "devops"
     base = publish_to_demo.package_base_dir(DEV_SOURCE)
     if base is None:
         raise RuntimeError(f"开发源缺少 base/：{DEV_SOURCE}")
     for rel in publish_to_demo.enumerate_source(base):
-        dst = ext / "base" / rel
+        dst = devops / "base" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes((base / rel).read_bytes())
-    if publish_to_demo.DEMO_OVERLAY.is_dir():
-        for rel in publish_to_demo.enumerate_source(publish_to_demo.DEMO_OVERLAY):
-            dst = ext / rel
-            if not dst.exists():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes((publish_to_demo.DEMO_OVERLAY / rel).read_bytes())
-    demo_manifest = REPO_ROOT / "demo" / "doc" / "extensions" / "manifest.yaml"
-    if demo_manifest.is_file():
-        manifest_text = demo_manifest.read_text(encoding="utf-8")
-        dev_manifest = publish_to_demo.plugin_manifest_path(DEV_SOURCE)
-        if dev_manifest is not None:
-            m = re.search(r'^version:\s*(.+)$', dev_manifest.read_text(encoding="utf-8"), re.M)
-            if m:
-                manifest_text = re.sub(r'^version:\s*.+$', f"version: {m.group(1)}", manifest_text, count=1, flags=re.M)
-        (ext / "manifest.yaml").write_text(manifest_text, encoding="utf-8")
+    dev_manifest = publish_to_demo.plugin_manifest_path(DEV_SOURCE)
+    if dev_manifest is not None:
+        (devops / "manifest.yaml").write_bytes(dev_manifest.read_bytes())
+    demo_devops = REPO_ROOT / "demo" / "doc" / "extensions" / "devops"
+    for sub in ("knowledge", "adapters"):
+        src_sub = demo_devops / sub
+        if src_sub.is_dir():
+            shutil.copytree(src_sub, devops / sub, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    demo_host_manifest = REPO_ROOT / "demo" / "doc" / "extensions" / "manifest.yaml"
+    if demo_host_manifest.is_file():
+        (ext_root / "manifest.yaml").write_bytes(demo_host_manifest.read_bytes())
     link_harness_yaml(root)
-    return ext
+    return ext_root, devops
 
 
-#: 开发源装在临时消费工程 `doc/extensions` 下的那一份（含 `base/`、demo 知识夹具与消费根 `manifest.yaml`）
-DEV_EXT = _install_dev_source()
+#: 临时消费工程的扩展根（`<DEV_ROOT>/doc/extensions`，含宿主 `manifest.yaml` 与 `devops/`）
+DEV_EXT_ROOT, DEV_EXT = _install_dev_source()
 #: 开发源机制包目录（`<DEV_EXT>/base`）
 DEV_BASE = DEV_EXT / "base"
 #: 那个临时消费工程的根：按消费相对路径（`doc/extensions/...`）起脚本、读文件时的工作目录
-DEV_ROOT = DEV_EXT.parents[1]
+DEV_ROOT = DEV_EXT_ROOT.parents[1]
 
 
 _INSTALLED: Path | None = None

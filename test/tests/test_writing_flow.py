@@ -58,8 +58,8 @@ class TestFinalPassIsInTheFlow(unittest.TestCase):
         """回看的对象是脚本枚举的清单，动作是撞两问、处置回真源；旧的「三项工作」散文退场。"""
         guide = read("phases/story-write.md")
         body = section(guide, "回看")
-        for needle in ("回看清单", "初筛疑点", "骨架待核", "这句话材料里有吗", "材料给的靠得住吗",
-                       "处置回真源，不写台账", "没有问题不制造改动", "对着读", "指着文档说话", "承接"):
+        for needle in ("回看清单", "初筛疑点", "骨架待核", "材料里有吗", "材料靠得住吗",
+                       "不建常驻台账", "不凑改动数", "按最早责任处置", "指着文档说话"):
             self.assertIn(needle, body, f"回看那一节少了「{needle}」")
         for gone in ("三项工作", "从来源核实际覆盖", "推演关系与决定", "核组织和表达"):
             self.assertNotIn(gone, guide, f"旧整稿方法「{gone}」还和回看并存")
@@ -75,8 +75,8 @@ class TestFinalPassIsInTheFlow(unittest.TestCase):
         body = section(guide, "回看")
         self.assertNotIn("有就删掉一处", body,
                          "「逐字相同就删一处」是无条件删除，与必要重现相反")
-        for needle in ("独有用途", "完整复述", "互补", "验收独立判"):
-            self.assertIn(needle, body, f"动作一没给出判断依据「{needle}」")
+        for needle in ("共享条款在判断需要处必要重现", "完整规则在主责章讲透", "移走其他段重复叙事"):
+            self.assertIn(needle, body, f"回看重现规则少了「{needle}」")
 
     def test_the_guide_says_two_steps(self) -> None:
         """两处说同一件事时先问该由谁说——步数只在开头声明一次，别处引用它。"""
@@ -144,7 +144,7 @@ class WritingAChapterUsesTheDesignAndTheSources(unittest.TestCase):
             self.assertIn(needle, design, f"关系作业少了「{needle}」")
         for needle in ("说了「稍后问」就要真问", "操作开始不等于状态迁移完成"):
             self.assertEqual(1, guide.count(needle), f"「{needle}」又在别处抄了一份")
-        self.assertIn("第四节第 4 步", section(guide, "回看：各章写完后逐条处置回看清单"))
+        self.assertIn("按最早责任处置", section(guide, "回看"))
         # 图怎么选归「表达选择」一节，写章这里只说落盘；两处并存过一轮（可改画 / 一律原样搬入），
         # 作者读到哪句走哪条，car 那一轮的时序图就这么被改画成流程图、丢了失败责任。
         picks = section(guide, "表达选择：先选用途，再选载体")
@@ -432,7 +432,7 @@ class NumbersAndSourcesAreOneDuty(unittest.TestCase):
 
     def test_the_guide_states_the_duty_once(self) -> None:
         for needle in ("连同单位、适用对象与条件", "对得回原值与原口径", "回查不到的泛称不算来源", "模板残文",
-                       "不按事件数推指标数"):
+                       "统计事件明细只在附录机器区投影一次"):
             self.assertEqual(1, self.GUIDE.count(needle), f"作者页里「{needle}」不是恰好一处")
         for gone in ("单位表", "单位白名单"):
             self.assertNotIn(gone, self.GUIDE)

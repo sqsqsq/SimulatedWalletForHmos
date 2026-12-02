@@ -21,7 +21,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from ext_workspace import link_framework, link_harness_yaml, DEV_EXT, DEV_ROOT
+from ext_workspace import link_framework, link_harness_yaml, DEV_EXT, DEV_EXT_ROOT, DEV_ROOT
 import design_kit  # noqa: E402
 import shared_state  # noqa: E402
 from designed_fixture import FIXTURE_JUDGEMENTS, REAL_RUN_DESIGN, designed_copy, ensure_flow_state, skeleton_copy  # noqa: E402
@@ -863,9 +863,9 @@ class TestNumberingIsAFixedPoint(unittest.TestCase):
     def renumber(self, text: str) -> str:
         script = (
             "import * as fs from 'node:fs';"
-            "import { renumberStory } from './doc/extensions/base/skills/story/scripts/core/story/document.mjs';"
+            "import { renumberStory } from './doc/extensions/devops/base/skills/story/scripts/core/story/document.mjs';"
             "const c = JSON.parse(fs.readFileSync("
-            "'doc/extensions/base/skills/story/contracts/story-chapters.json','utf-8'));"
+            "'doc/extensions/devops/base/skills/story/contracts/story-chapters.json','utf-8'));"
             "let s=''; process.stdin.on('data',d=>s+=d).on('end',()=>"
             "process.stdout.write(renumberStory(s, c.chapters)));"
         )
@@ -938,7 +938,7 @@ class TestRetiredThings(unittest.TestCase):
         self.assertFalse((self.EXT / "bridges").exists(), "包里还带着自己的宿主跳板")
         self.assertFalse((self.EXT / "base" / "skills/story/AGENTS.section.md").exists(), "包里还带着入口文件的扩展段")
         manifest = (self.EXT / "manifest.yaml").read_text(encoding="utf-8")
-        self.assertIn('schema_version: "1.1"', manifest)
+        self.assertIn('schema_version: "2.0"', manifest)
         self.assertNotIn("bridges:", manifest)
         for key in ("adapters:", "adapted_for:"):
             self.assertFalse(any(l.startswith(key) for l in manifest.splitlines()),
@@ -951,12 +951,14 @@ class TestRetiredThings(unittest.TestCase):
         开发中高于发布版、正式发布之后两者同号，都是合法状态。新版本第一次改动就升号，由提交评审核，这一条静态比较代替不了。
         """
         def version(text: str) -> str | None:
-            m = re.search(r'^version: "(\d+\.\d+\.\d+)"$', text, re.M)
+            m = re.search(r'^version: "(\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?)"$', text, re.M)
             return m.group(1) if m else None
         source, released = version(source_manifest), version(released_manifest)
         if not source or not released:
-            return [f"版本号不是 X.Y.Z：开发源 {source or '读不出'}，发布版 {released or '读不出'}"]
-        as_tuple = lambda v: tuple(int(x) for x in v.split("."))  # noqa: E731
+            return [f"版本号不是 X.Y.Z(-rc.N)：开发源 {source or '读不出'}，发布版 {released or '读不出'}"]
+        def as_tuple(v: str) -> tuple:
+            base_v, _, rc = v.partition("-rc.")
+            return (*[int(x) for x in base_v.split(".")], 0 if rc else 1, int(rc) if rc else 0)
         return [f"开发源 {source} 低于 demo 里的发布版 {released}"] if as_tuple(source) < as_tuple(released) else []
 
     def test_the_version_rule_accepts_development_and_release_states(self) -> None:
@@ -968,7 +970,7 @@ class TestRetiredThings(unittest.TestCase):
 
     def test_the_manifest_version_is_not_behind_the_release(self) -> None:
         manifest = (self.EXT / "manifest.yaml").read_text(encoding="utf-8")
-        released = (REPO_ROOT / "demo/doc/extensions/manifest.yaml").read_text(encoding="utf-8")
+        released = (REPO_ROOT / "demo/doc/extensions/devops/manifest.yaml").read_text(encoding="utf-8")
         self.assertEqual([], self.version_problems(manifest, released))
         # 包不在 manifest 里记自己的演进：`version:` 上面那一段归装它的工程（那里写的是
         # 「我们这个仓怎么用它」），每一版改了什么在 doc/release/ 的发布说明里。
@@ -1289,7 +1291,7 @@ class AWriteThatLandedIsNeverReportedAsFailed(unittest.TestCase):
         self.root = Path(self._tmp.name) / "work"
         (self.root / "doc").mkdir(parents=True)
         self.mech = self.root / "doc" / "extensions"
-        shutil.copytree(DEV_EXT, self.mech)
+        shutil.copytree(DEV_EXT_ROOT, self.mech)
         link_harness_yaml(self.mech.parents[1])
         self.feature_root = self.root / "doc" / "features" / FEATURE
         (self.feature_root / "AR" / "story-src").mkdir(parents=True)
@@ -1302,10 +1304,10 @@ class AWriteThatLandedIsNeverReportedAsFailed(unittest.TestCase):
             rows += ["## " + t, "", "<!-- 待写：" + t + " -->", ""]
         self.story_path.write_text("\n".join(rows), encoding="utf-8")
         shutil.copy2(PLAN_FIXTURE, self.feature_root / "AR" / "story-src" / "story-template.md")
-        self.build = self.mech / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
+        self.build = self.mech / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
 
     def break_next_steps(self) -> None:
-        f = self.mech / "base" / "skills" / "story" / "scripts" / "core" / "story" / "chapter.mjs"
+        f = self.mech / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story" / "chapter.mjs"
         text = f.read_text(encoding="utf-8")
         hit = ("export function nextSteps(ctx, storyText, result,"
                " { warnings = [], plan = null, docs = null } = {}) {")
@@ -1352,11 +1354,11 @@ class ABrokenIdShapeIsObservable(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.mech = Path(self._tmp.name) / "doc" / "extensions"
-        shutil.copytree(DEV_EXT, self.mech)
+        shutil.copytree(DEV_EXT_ROOT, self.mech)
         link_harness_yaml(self.mech.parents[1])
-        self.contract = (self.mech / "base" / "skills" / "story" / "contracts"
+        self.contract = (self.mech / "devops" / "base" / "skills" / "story" / "contracts"
                          / "story-chapters.json")
-        self.build = (self.mech / "base" / "skills" / "story" / "scripts" / "core"
+        self.build = (self.mech / "devops" / "base" / "skills" / "story" / "scripts" / "core"
                       / "story-build.mjs")
         # 专项夹具：交给设计、蓝图已准入的 REQ-DEMO 工作区，用副本机制的入口跑 check
         self.ws = Path(self._tmp.name) / "work"
@@ -1390,7 +1392,7 @@ class ABrokenIdShapeIsObservable(unittest.TestCase):
         self.contract.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         out = self.check()
         self.assertEqual(1, out.count(self.BAD.format("drop", "S(\\d+")), "同一条坏配置报了不止一次")
-        core = self.mech / "base" / "skills" / "story" / "scripts" / "core" / "story"
+        core = self.mech / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story"
         compiled = [f.name for f in sorted(core.glob("*.mjs"))
                     if "new RegExp(shape" in f.read_text(encoding="utf-8")]
         self.assertEqual(["context.mjs"], compiled,
@@ -1823,10 +1825,7 @@ def real_with_knowledge(real: Path) -> Path:
         base = Path(tempfile.mkdtemp(prefix="story-real-run-")) / "work"
         atexit.register(shutil.rmtree, base.parent, True)
         shutil.copytree(real, base / "doc" / "features" / real.name)
-        ext = base / "doc" / "extensions"
-        ext.mkdir(parents=True)
-        shutil.copy2(DEV_EXT / "manifest.yaml", ext / "manifest.yaml")
-        shutil.copytree(DEV_EXT / "knowledge", ext / "knowledge")
+        shutil.copytree(DEV_EXT_ROOT, base / "doc" / "extensions")
         _REAL_WITH_KNOWLEDGE[real] = base
     return _REAL_WITH_KNOWLEDGE[real]
 
@@ -3447,10 +3446,10 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.story_path.write_text(base, encoding="utf-8")
         code_mut, out_mut = self.check_output()
         self.assertEqual(1, code_mut, out_mut)
-        self.assertIn("不是来源列那几份原件的阅读稿", out_mut)
+        self.assertIn("可变别名 RR/prd.md 已漂移", out_mut)
 
         self.story_path.write_text(
-            base.replace("[prd.md](../RR/prd.md)", f"[{Path(frozen_v1).name}](../{frozen_v1})", 1),
+            base.replace("[prd.md](../RR/prd.md)", f"[{Path(frozen_v1).name}](../{frozen_v1})"),
             encoding="utf-8",
         )
         code_fixed, out_fixed = self.check_output()
@@ -3478,10 +3477,11 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
             }
         }
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        self.story_path.write_text(base.replace("[prd.md](../RR/prd.md)", f"[agg-v1.md](../{agg_ok})", 1), encoding="utf-8")
+        fixed_base = base.replace("[prd.md](../RR/prd.md)", f"[{Path(frozen_v1).name}](../{frozen_v1})")
+        self.story_path.write_text(fixed_base.replace(f"[{Path(frozen_v1).name}](../{frozen_v1})", f"[agg-v1.md](../{agg_ok})", 1), encoding="utf-8")
         code_agg_ok, out_agg_ok = self.check_output()
         self.assertEqual(0, code_agg_ok, out_agg_ok)
-        self.story_path.write_text(base.replace("[prd.md](../RR/prd.md)", f"[agg-mixed-v2.md](../{agg_bad})", 1), encoding="utf-8")
+        self.story_path.write_text(fixed_base.replace(f"[{Path(frozen_v1).name}](../{frozen_v1})", f"[agg-mixed-v2.md](../{agg_bad})", 1), encoding="utf-8")
         code_agg_bad, out_agg_bad = self.check_output()
         self.assertEqual(1, code_agg_bad, out_agg_bad)
         self.assertIn("不是来源列那几份原件的阅读稿", out_agg_bad)

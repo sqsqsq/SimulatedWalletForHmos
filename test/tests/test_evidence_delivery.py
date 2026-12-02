@@ -39,7 +39,7 @@ class DeliveryCase(kp.ProtocolCase):
 
     def pre_verifier(self, phase: str) -> str:
         proc = nk.node("--input-type=module", "-e",
-                       f"const m = (await import({nk.as_url(self.ext / 'base/hooks/shared/pre_verifier.mjs')})).default;"
+                       f"const m = (await import({nk.as_url(self.ext / 'devops/base/hooks/shared/pre_verifier.mjs')})).default;"
                        f"const out = await m({{ phase: '{phase}', feature: {json.dumps(nk.FEATURE)},"
                        f" projectRoot: {json.dumps(self.root.as_posix())} }});"
                        "process.stdout.write((out.promptFragments ?? []).join('\\n\\n'));")
@@ -48,7 +48,7 @@ class DeliveryCase(kp.ProtocolCase):
 
     def reader_task(self) -> str:
         proc = nk.node("--input-type=module", "-e",
-                       f"const m = await import({nk.as_url(self.ext / 'base/hooks/shared/reader-review-task.mjs')});"
+                       f"const m = await import({nk.as_url(self.ext / 'devops/base/hooks/shared/reader-review-task.mjs')});"
                        f"process.stdout.write(m.readerReviewTask({json.dumps(self.root.as_posix())},"
                        f" {json.dumps(nk.FEATURE)}));")
         self.assertEqual(0, proc.returncode, proc.stderr)
@@ -73,9 +73,9 @@ class KnowledgeGuideReachesEveryReader(DeliveryCase):
         outputs["plan 审查"] = self.pre_verifier("plan")
         for who, text in outputs.items():
             with self.subTest(who=who):
-                self.assertIn("`doc/extensions/knowledge/facts/neutral-facts.md`", text)
+                self.assertIn("`doc/extensions/devops/knowledge/facts/neutral-facts.md`", text)
                 self.assertIn("设计出口与重试时：本工程已有的出口登记与重试入口", text)
-                self.assertIn("doc/extensions/base/skills/story/reference/knowledge/protocol.md", text)
+                self.assertIn("doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md", text)
 
 
 class NotesReachTheJudgement(DeliveryCase):
@@ -85,7 +85,7 @@ class NotesReachTheJudgement(DeliveryCase):
         self.write_contracts()
         proc = self.knowledge_task("plan")
         self.assertEqual(0, proc.returncode, proc.stderr)
-        block = proc.stdout.split("- 位置：`doc/extensions/knowledge/constraints/neutral-domain.md`", 1)[1]
+        block = proc.stdout.split("- 位置：`doc/extensions/devops/knowledge/constraints/neutral-domain.md`", 1)[1]
         self.assertIn("- **NEU-02**：重试指同一次操作的再次提交。", block)
         self.assertIn("- 出口按用户视角切", block)
 
@@ -204,7 +204,7 @@ class TheTaskBookCarriesTheOriginal(DeliveryCase):
             "## 3. 协作\n\n```mermaid\nflowchart TD\n  甲 --> 乙\n  乙 -->|失败| 丙\n```\n\n"
             "## 4. 恢复\n\n```mermaid\nflowchart TD\n  丁 --> 戊\n```\n", encoding="utf-8")
         (inbox / ".classify.json").write_text('{"SR/design.md": "SR"}', encoding="utf-8")
-        proc = subprocess.run([sys.executable, str(self.ext / "base/skills/story/scripts/core/import_sources.py"),
+        proc = subprocess.run([sys.executable, str(self.ext / "devops/base/skills/story/scripts/core/import_sources.py"),
                                "--feature", nk.FEATURE, "--project-root", str(self.root)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
@@ -232,7 +232,7 @@ class TheTaskBookCarriesTheOriginal(DeliveryCase):
         (self.feature_root / "AR" / "story.md").write_text("# NK90001 中性需求\n\n## 背景\n\n正文。\n", encoding="utf-8")
         text = self.reader_task()
         report = text.split("### 报告怎么写", 1)[1]
-        for needle in ("完成调用前", "UTF-8 写到派审载体指定的报告文件", "最终回复原样返回同一正文",
+        for needle in ("完成调用前", "UTF-8 写到派审载体指定的唯一报告文件", "最终回复原样返回同一正文",
                        "其他材料只读", "写入失败时回复写入失败及位置", "不额外包代码围栏"):
             self.assertIn(needle, report)
         for gone in ("主执行者把它原样写到", "你只读材料，不写任何文件", "它只此一份"):

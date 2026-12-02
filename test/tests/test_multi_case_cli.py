@@ -1431,19 +1431,20 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertIn("下一轮 suite 起跑时清理", str(caught.exception))
 
     def fake_demo(self, root: Path) -> Path:
-        """一个最小但完整的消费工程：业务、framework、配置、入口文件、宿主目录与依赖。"""
+        """一个最小但完整的 2.0 消费工程：业务、framework、配置、入口文件、宿主目录、2.0 扩展与依赖。"""
+        from ext_workspace import DEV_EXT_ROOT  # noqa: PLC0415
         demo = root / "demo"
         for relative in ("01-Product/src/main", "01-Product/src/test", "framework/harness/state",
-                         ".opencode/plugin", "framework/harness/node_modules/pkg",
-                         "doc/extensions/hooks/retired"):
+                         ".opencode/plugin", "framework/harness/node_modules/pkg"):
             (demo / relative).mkdir(parents=True, exist_ok=True)
+        shutil.copytree(DEV_EXT_ROOT, demo / "doc" / "extensions",
+                        ignore=shutil.ignore_patterns("__pycache__", ".adapt"))
         (demo / "01-Product/src/main/main.ets").write_text("product", encoding="utf-8")
         (demo / "01-Product/src/test/Case.test.ets").write_text("业务单测", encoding="utf-8")
         (demo / "framework/harness/state/phase.json").write_text("state", encoding="utf-8")
         (demo / "framework/harness/state/.gitkeep").write_text("", encoding="utf-8")
         (demo / ".opencode/plugin/publish.js").write_text("x", encoding="utf-8")
         (demo / "framework/harness/node_modules/pkg/i.js").write_text("dep", encoding="utf-8")
-        (demo / "doc/extensions/hooks/retired/old.mjs").write_text("上一版的机制", encoding="utf-8")
         (demo / "framework.config.json").write_text("{}", encoding="utf-8")
         (demo / "framework.local.json").write_text(
             '{"schema_version": "1.0", "agent_adapter": "opencode",'
@@ -1460,21 +1461,8 @@ class WorkspaceBoundaryTest(unittest.TestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        # 宿主入口的核与物化走 Framework 原生能力，已由 test_publish_to_demo 在真 Framework 上测过；
-        # 这里的假 demo 没有 Framework，只替换那一步，测装配本身（复制边界、同源核对、失败即作废）。
-        self.entry_calls: list[tuple[str, str]] = []
-        self.entry_results = {"plan": (0, {"retire": [], "conflicts": [], "entries": []}),
-                              "materialize": (0, {"written": [], "removed": [], "problems": []})}
-
-        def fake_entries(script, target, *args):
-            action = args[args.index("--action") + 1]
-            self.entry_calls.append((str(target), action))
-            return self.entry_results[action]
-
-        patcher = mock.patch.object(run_multi_case.publish_to_demo, "_entries", fake_entries)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        # 换被测 Framework 与原生物化同理：真发布树上的装配由 test_verifier_chain_in_workspace 从空目录建两次核过
+        # 换被测 Framework 与原生物化由 test_verifier_chain_in_workspace 从空目录建两次核过；
+        # 这里的假 demo 没有真 Framework，替换 install_framework_under_test 测装配边界、2.0 同源核对与失败作废。
         self.framework_calls: list[str] = []
 
         def fake_framework(template):
@@ -1484,6 +1472,22 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         framework_patcher = mock.patch.object(run_multi_case, "install_framework_under_test", fake_framework)
         framework_patcher.start()
         self.addCleanup(framework_patcher.stop)
+        real_run = subprocess.run
+        def fake_node_checks(cmd, *a, **k):
+            if cmd and cmd[0] == "node":
+                joined = " ".join(str(x) for x in cmd)
+                if "adapt-scan.mjs" in joined and "--status" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps({"adaptation_complete": True}), "")
+                if "adapt-scan.mjs" in joined and "--check" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, "[adapt-scan] 核对通过\n", "")
+                if "extension.ts" in joined and "prepare-skill" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps({"ok": True}), "")
+                if "entries.mjs" in joined and "--action check" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, "[entries] check ok\n", "")
+            return real_run(cmd, *a, **k)
+        node_patcher = mock.patch.object(run_multi_case.subprocess, "run", side_effect=fake_node_checks)
+        node_patcher.start()
+        self.addCleanup(node_patcher.stop)
 
     def build_template(self, demo: Path, suite_id: str) -> Path:
         root = demo.parent
@@ -1515,15 +1519,14 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertIsNotNone(dev_base)
         ext_base = ext / "devops" / "base" if (ext / "devops" / "base").is_dir() else ext / "base"
         for rel in run_multi_case.publish_to_demo.enumerate_source(dev_base):
-            self.assertEqual((dev_base / rel).read_bytes(), (ext_base / rel).read_bytes(), rel)
-        self.assertFalse((ext / "hooks/retired/old.mjs").exists(), "demo 里上一版的机制文件残留在 template")
-        self.assertEqual([str(template)] * 2, [call[0] for call in self.entry_calls],
-                         "宿主入口没有按「写前核 → 物化」在 template 上各走一次")
+            self.assertTrue(run_multi_case._files_equal_text_lf_or_binary(dev_base / rel, ext_base / rel), rel)
+        self.assertFalse((ext / "base").exists(), "template 出现旧 1.x doc/extensions/base 混装")
+        self.assertTrue((ext / "devops" / "knowledge" / "manifest.yaml").is_file(), "2.0 业务知识清单缺失")
         self.assertEqual([str(template)], self.framework_calls, "被测 Framework 没有装进 template")
         after = {p.relative_to(demo).as_posix(): p.read_bytes() for p in demo.rglob("*") if p.is_file()}
         self.assertEqual(snapshot, after, "装配写了 demo")
         boundary = run_multi_case.read_json(root / "suite" / "workspace-boundary.json")
-        self.assertEqual("installed", boundary["installed"]["status"])
+        self.assertEqual("verified_demo_candidate", boundary["installed"]["status"])
         self.assertTrue(boundary["demo"]["head"], "没记下装配所用的 demo 提交")
         local_identity = run_multi_case.read_json(template / "framework.local.json")
         self.assertNotIn("agent_adapter", local_identity, "demo 的按工作区运行身份漏进了 template")
@@ -1609,10 +1612,14 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="story-multi-install-"))
         self.addCleanup(shutil.rmtree, root, True)
         demo = self.fake_demo(root)
-        self.entry_results["plan"] = (1, {"retire": [], "conflicts": ["AGENTS.md：有原生生成之外的内容"], "entries": []})
+        # 制造 demo 侧旧布局残留并提交：install_dev_source 必须直接拒绝并中止装配
+        (demo / "doc" / "extensions" / "base").mkdir(parents=True, exist_ok=True)
+        (demo / "doc" / "extensions" / "base" / "legacy.txt").write_text("old", encoding="utf-8")
+        for cmd in (["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "legacy drift"]):
+            subprocess.run(["git", "-C", str(root), *cmd], check=True, capture_output=True)
         with self.assertRaises(SystemExit) as caught:
             self.build_template(demo, f"install-fail-{os.getpid()}")
-        self.assertIn("template 作废", str(caught.exception))
+        self.assertIn("拒绝旧布局", str(caught.exception))
 
     def test_failed_terminal_case_promotes_document_and_source_with_labels(self) -> None:
         root = Path(tempfile.mkdtemp(prefix="story-promotion-"))
@@ -1771,16 +1778,19 @@ class FeaturesFlowBackToTheMaintenanceDoc(unittest.TestCase):
         return workspace
 
     def test_the_checkpoint_snapshot_lands_in_the_maintenance_doc(self) -> None:
-        snapshot = self.root / "snapshot/AR-9"
+        suite_id = "suite-flow"
+        bundle = self.root / "suites" / suite_id
+        cp_dir = bundle / "cases" / "case-9" / "run-9" / "checkpoints"
+        snapshot = cp_dir / "after_initial"
         snapshot.mkdir(parents=True)
         (snapshot / "story.md").write_text("第一段", encoding="utf-8")
         digest = run_multi_case._checkpoint_tree_digest(snapshot)
-        deps = self.root / "snapshot/AR-9.dependencies"
+        deps = cp_dir / "after_initial.dependencies"
         deps.mkdir(parents=True)
         (deps / "manifest.json").write_bytes(
             (json.dumps({"status": "complete", "tree_digest": digest, "dependencies": []}) + "\n").encode("utf-8"))
         dep_sha = hashlib.sha256((deps / "manifest.json").read_bytes()).hexdigest()
-        rev = self.root / "snapshot/AR-9.review"
+        rev = cp_dir / "after_initial.review"
         rev.mkdir(parents=True)
         ev_bytes = b'{"seq":1,"type":"text","content":"ok"}\n'
         (rev / "events.jsonl").write_bytes(ev_bytes)
@@ -1789,11 +1799,9 @@ class FeaturesFlowBackToTheMaintenanceDoc(unittest.TestCase):
             "files": {"events.jsonl": hashlib.sha256(ev_bytes).hexdigest()}, "missing_items": [],
         }) + "\n").encode("utf-8"))
         rev_sha = hashlib.sha256((rev / "manifest.json").read_bytes()).hexdigest()
-        suite_id = "suite-flow"
-        bundle = self.root / "suites" / suite_id
         recorded = {"path": str(deps), "manifest_sha256": dep_sha}
         recorded_rev = {"path": str(rev), "manifest_sha256": rev_sha}
-        record = {"case": "case-9", "feature": "AR-9", "status": "awaiting_reply",
+        record = {"case": "case-9", "run_id": "run-9", "feature": "AR-9", "status": "awaiting_reply",
                   "checkpoints": {"after_initial": {"path": str(snapshot), "digest": digest,
                                                     "dependencies": recorded, "review": recorded_rev}}}
         run_multi_case.write_json(bundle / "suite.json", {"bundle_root": str(bundle),
@@ -2496,7 +2504,7 @@ class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
                 encoding="utf-8",
             )
             rec = rc.collect_turn_prompt(
-                [{"seq": 1, "type": "text", "content": "完整原问：请确认...", "source_truncated": True}],
+                [{"seq": 1, "type": "text", "content": "完整原问：请确认", "source_truncated": True}],
                 cli_run_id="r2", session_id="s1", out_dir=out_dir, turn=4,
             )
             self.assertTrue(rec["complete"])

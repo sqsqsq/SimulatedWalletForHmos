@@ -247,6 +247,8 @@ rules:
       - test_empty_knowledge_repo.py
       - test_features_dir_config.py
       - test_requirement_system.py
+      - test_s02_s03_plugin_and_report_governance.py
+      - test_s37_activation_auto_adapt.py
 
   - id: cli-orchestration-and-runtime
     description: "CLI runtime、多 Case 编排、DSH 配置组、终点/状态观测"

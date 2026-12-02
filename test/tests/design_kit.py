@@ -30,10 +30,14 @@ def hand_over_state(root: Path, feature: str, contract: dict, *, with_blueprint:
     registry, _, _, importer = _core_modules()
     feature_root = root / features_dir(root) / feature
     manifest_file = root / "doc" / "extensions" / "manifest.yaml"
+    biz_manifest = root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
     if not manifest_file.is_file():
-        # 成文依据要算激活知识的摘要：没装扩展的测试工程放一份空的激活清单
+        # 成文依据要算激活知识的摘要：没装扩展的测试工程放一份空的 2.0 宿主与业务知识清单
         manifest_file.parent.mkdir(parents=True, exist_ok=True)
-        manifest_file.write_text("provides:\n  knowledge: []\n", encoding="utf-8")
+        manifest_file.write_text('schema_version: "2.0"\nkind: host\nplugins: {}\n', encoding="utf-8")
+    if not biz_manifest.is_file():
+        biz_manifest.parent.mkdir(parents=True, exist_ok=True)
+        biz_manifest.write_text("entries: []\n", encoding="utf-8")
     manifest = registry.build(feature_root)
     if not any(m["kind"] == "doc" and m.get("sha256") for m in manifest["materials"]):
         # 设计至少要采用一份原件：没有正文材料的测试工程导入一份最小的需求正文，本轮材料基准随之更新

@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from ext_workspace import link_harness_yaml, DEV_EXT
+from ext_workspace import link_harness_yaml, DEV_EXT, DEV_EXT_ROOT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXT = DEV_EXT
@@ -45,19 +45,15 @@ class EmptyKnowledgeRepo(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "work"
         (self.root / "doc").mkdir(parents=True)
-        shutil.copytree(EXT, self.root / "doc" / "extensions")
+        shutil.copytree(DEV_EXT_ROOT, self.root / "doc" / "extensions")
         link_harness_yaml(self.root)
         self.ext = self.root / "doc" / "extensions"
         (self.root / "framework.config.json").write_text(
             json.dumps({"paths": {"extension_dir": "doc/extensions"}}), encoding="utf-8")
 
-        # 清单清空：只去掉业务 knowledge/* 条目（保留 base/skills/story-knowledge/SKILL.md 入口）或置空
-        manifest = self.ext / "manifest.yaml"
-        text = manifest.read_text(encoding="utf-8")
-        text = re.sub(r"(?m)^    - (?:path: )?knowledge/.*\n(?:      .*\n)*", "", text)
-        text = re.sub(r"(?m)^    - path: base/skills/story-knowledge/SKILL\.md\n(?:      .*\n)*", "", text)
-        text = text.replace("  knowledge:\n", "  knowledge: []\n")
-        manifest.write_text(text, encoding="utf-8")
+        # 2.0 业务知识清单置空（entries: []）
+        manifest = self.ext / "devops" / "knowledge" / "manifest.yaml"
+        manifest.write_text("entries: []\n", encoding="utf-8")
         self.manifest = manifest
 
         self.feature_root = self.root / "doc" / "features" / FEATURE
@@ -66,7 +62,7 @@ class EmptyKnowledgeRepo(unittest.TestCase):
     # ---- 驱动 ----
 
     def module(self, name: str) -> Path:
-        return self.ext / "base" / "hooks" / "shared" / name
+        return self.ext / "devops" / "base" / "hooks" / "shared" / name
 
     def derive(self, expr: str) -> subprocess.CompletedProcess:
         """在这个仓上跑一段用知识派生的表达式，回传 stdout / stderr / 退出码。"""
@@ -95,10 +91,8 @@ class EmptyKnowledgeRepo(unittest.TestCase):
 
     def test_a_registered_file_that_cannot_be_read_still_fails_loudly(self) -> None:
         """登记了却读不到仍然报错——那是读取失败被吞成空，与「还没配置」是两件事。"""
-        text = self.manifest.read_text(encoding="utf-8")
         self.manifest.write_text(
-            text.replace("  knowledge: []\n",
-                         "  knowledge:\n    - knowledge/facts/not-there.md\n"),
+            "entries:\n  - {path: facts/not-there.md, enabled: true}\n",
             encoding="utf-8")
         proc = self.derive("JSON.stringify(k.activeKnowledge(root))")
         self.assertNotEqual(0, proc.returncode, "登记的文件读不到却过了——那正是静默失效")
@@ -118,7 +112,7 @@ class EmptyKnowledgeRepo(unittest.TestCase):
         """没有激活规约就没有要判的条目：契约里一条判断都不写，spec 门禁不报漏判。"""
         (self.feature_root / "contracts.yaml").write_text("interfaces: []\n", encoding="utf-8")
         proc = node("--input-type=module", "-e",
-                    f"const hook = (await import({as_url(self.ext / 'base' / 'hooks' / 'spec' / 'post_check.mjs')})).default;"
+                    f"const hook = (await import({as_url(self.ext / 'devops' / 'base' / 'hooks' / 'spec' / 'post_check.mjs')})).default;"
                     f"const out = await hook({{ phase: 'spec', feature: {json.dumps(FEATURE)},"
                     f" projectRoot: {json.dumps(self.root.as_posix())} }});"
                     "process.stdout.write(JSON.stringify(out));")
