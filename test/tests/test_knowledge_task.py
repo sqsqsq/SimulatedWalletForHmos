@@ -51,6 +51,9 @@ def make_project(features_dir: str = "doc/features", root: Path | None = None) -
     result = publish_to_demo.install_extension(DEV_SOURCE, root)
     if result.status != "installed":
         raise RuntimeError(f"开发版装不进临时工程：{result.problems}")
+    demo_k = REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "knowledge"
+    if demo_k.is_dir():
+        shutil.copytree(demo_k, root / "doc" / "extensions" / "devops" / "knowledge", dirs_exist_ok=True)
     shutil.copytree(FIXTURE / "doc" / "features", root / features_dir, dirs_exist_ok=True)
     if features_dir != "doc/features":
         # 夹具施工单位的来源路径按默认需求目录写；换目录时来源路径随之换，身份与引用不变
@@ -75,7 +78,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 const [root, feature, action, basis, REQUIREMENT] = process.argv.slice(1);
-const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/base/hooks/shared/framework-access.mjs')).href);
+const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);
 const native = loadNative(root);
 if (action === 'materialize') {
   native.module('scripts/utils/blueprint-skill-projection.ts').materializeBlueprintSkillInputs(root, feature, native.frameworkRoot);
@@ -171,7 +174,7 @@ class NativeCase(unittest.TestCase):
 
     @property
     def ext(self) -> Path:
-        return self.root / "doc" / "extensions"
+        return self.root / "doc" / "extensions" / "devops"
 
     def node(self, script: str, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(["node", str(self.ext / script), "--project-root", str(root or self.root), *args],
@@ -306,7 +309,7 @@ class ACustomFeaturesDirIsFollowed(unittest.TestCase):
         root = make_project("work/features")
         self.addCleanup(shutil.rmtree, root.parent, True)
         self.assertFalse((root / "doc" / "features").exists())
-        script = root / "doc/extensions/base/hooks/shared/framework-access.mjs"
+        script = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
         run = lambda *a: subprocess.run(["node", str(script), "--project-root", str(root), *a],
                                         capture_output=True, text=True, encoding="utf-8")
         blueprint = json.loads(run("--action", "blueprint", "--blueprint", BLUEPRINT).stdout)
@@ -329,7 +332,7 @@ class FreshProject(unittest.TestCase):
         self.root = prepared_project(steps, requirement)
 
     def run_script(self, script: str, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["node", str(self.root / "doc/extensions/base/hooks/shared" / script), "--project-root", str(self.root), *args],
+        return subprocess.run(["node", str(self.root / "doc/extensions/devops/base/hooks/shared" / script), "--project-root", str(self.root), *args],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
 
     def feature(self, phase: str) -> tuple[int, dict]:
@@ -413,7 +416,7 @@ class PhaseInputsFromMaterializedContracts(FreshProject):
         probe = ("const m = (await import(process.argv[1])).default;"
                  "const out = await m({ phase: 'review', feature: process.argv[2], projectRoot: process.argv[3] });"
                  "process.stdout.write(out.promptFragments.join('\\n\\n'));")
-        module = (self.root / "doc/extensions/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
+        module = (self.root / "doc/extensions/devops/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
         proc = subprocess.run(["node", "--input-type=module", "-e", probe, module, CU, str(self.root)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(0, proc.returncode, proc.stderr)
@@ -428,7 +431,7 @@ NATIVE_SPEC = """
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [root, feature, explicit] = process.argv.slice(1);
-const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/base/hooks/shared/framework-access.mjs')).href);
+const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);
 const n = loadNative(root);
 const binding = n.module('scripts/utils/feature-track.ts').featureRequirementBinding(root, feature);
 const rel = n.module('scripts/utils/project-relative-path.ts');
@@ -517,7 +520,7 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
 
     def test_the_formal_author_task_begins_once_and_the_rest_do_not(self) -> None:
         self.use("freeze")
-        module = (self.root / "doc/extensions/base/hooks/shared/knowledge-task.mjs").resolve().as_uri()
+        module = (self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs").resolve().as_uri()
         imported = subprocess.run(["node", "--input-type=module", "-e",
                                    "await import(process.argv[1]); process.stdout.write('imported');", module],
                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
@@ -533,7 +536,7 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
         """需求的共同工作记在需求节点；施工单位的阶段按它的原生身份记在自己的节点（身份件在它的原生目录），
         不用完整 run：取正式任务即开始，原生闭环后收尾即结算。需求节点不出这一阶段的行。"""
         self.use("freeze")
-        core = self.root / "doc/extensions/base/skills/story/scripts/core"
+        core = self.root / "doc/extensions/devops/base/skills/story/scripts/core"
         usage = lambda *a: subprocess.run([sys.executable, str(core / "usage.py"), "--project-root", str(self.root), *a],  # noqa: E731
                                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         begun = usage("--feature", BLUEPRINT, "--begin", "--step", "story")
@@ -553,7 +556,7 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
             "verdict": "PASS", "closure_status": "closed", "gate_fingerprint": "3.1.0:e88e81fec381",
             "closure_commit": {"schema_version": "1.0", "committed_at": datetime.now(timezone.utc).isoformat()}}),
             encoding="utf-8")
-        design_fixture.write_native_evidence(self.root, CU, ["spec"], self.root / "doc/extensions/base/hooks/shared/framework-access.mjs")
+        design_fixture.write_native_evidence(self.root, CU, ["spec"], self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
         done = usage("--feature", CU, "--finalize", "--phase", "spec")
         self.assertEqual(0, done.returncode, done.stdout + done.stderr)
         nodes = json.loads((self.root / "doc/usage.json").read_text(encoding="utf-8"))["requirements"]
@@ -615,7 +618,7 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
         probe = ("const m = (await import(process.argv[1])).default;"
                  "const out = await m({ phase: 'spec', feature: process.argv[2], projectRoot: process.argv[3] });"
                  "process.stdout.write(out.promptFragments.join('\\n\\n'));")
-        module = (self.root / "doc/extensions/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
+        module = (self.root / "doc/extensions/devops/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
         proc = subprocess.run(["node", "--input-type=module", "-e", probe, module, CU, str(self.root)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(0, proc.returncode, proc.stderr)
@@ -663,7 +666,7 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
         task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
         self.assertEqual(0, task.returncode, task.stderr)
         self.assertIn("预览，执行范围未冻结", task.stdout.splitlines()[0])
-        skill = (self.root / "doc/extensions/base/skills/story-knowledge/SKILL.md").read_text(encoding="utf-8")
+        skill = (self.root / "doc/extensions/devops/base/skills/story-knowledge/SKILL.md").read_text(encoding="utf-8")
         command = re.search(r"```\s*\n\s*(node -e .+?)\s*\n\s*```", skill, re.S).group(1)
         script = shlex.split(command.replace("<工程根> <Feature id>", ""))[2]
         harness = self.root / "framework" / "harness"
@@ -686,13 +689,8 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
               "## 4. 激活知识：索引与本动作的原文", "## 5. 本次完成条件", "## 6. 缺口与责任")
 
     def registered(self) -> list[str]:
-        raw = yaml.safe_load((self.ext / "manifest.yaml").read_text(encoding="utf-8"))["provides"]["knowledge"]
-        out = []
-        for item in raw:
-            p = item if isinstance(item, str) else item.get("path", "")
-            if p and p != "base/skills/story-knowledge/SKILL.md":
-                out.append(p)
-        return out
+        raw = yaml.safe_load((self.ext / "knowledge" / "manifest.yaml").read_text(encoding="utf-8"))["entries"]
+        return [f"devops/knowledge/{item['path']}" for item in raw if item.get("enabled")]
 
     def test_discovery_before_the_blueprint_exists(self) -> None:
         proc = self.task("--blueprint", "new-thing", "--action", "discovery", "--audience", "author")
@@ -708,7 +706,7 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         at = [proc.stdout.index(f"`doc/extensions/{rel}`") for rel in self.registered()]
         self.assertEqual(sorted(at), at, "知识没有按激活顺序给")
         for rel in self.registered():
-            body = (self.ext / rel).read_text(encoding="utf-8").split("\n---\n", 1)[1].strip()
+            body = (self.root / "doc" / "extensions" / rel).read_text(encoding="utf-8").split("\n---\n", 1)[1].strip()
             self.assertIn(body.splitlines()[0], proc.stdout, f"{rel} 的原文没到")
 
     def test_the_design_author_gets_the_knowledge_context_to_record(self) -> None:
@@ -768,12 +766,12 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         """首读载体只交给首次质询；复核修订沿用同一组原件位置，按阶段页「独立质询」给原读者发复核消息。"""
         import design_kit  # noqa: PLC0415
         draft = self.root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.review.md"
-        design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/base/hooks/shared/framework-access.mjs")
+        design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
         self.addCleanup(draft.unlink, True)
         out = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer").stdout
         dispatch = out.split("## 7. 派审与留存（主执行者）", 1)[1].split("# 蓝图独立质询 · 派审", 1)[0]
         self.assertIn("只用于首次独立阅读", dispatch)
-        page = "doc/extensions/base/skills/story/phases/design.md"
+        page = "doc/extensions/devops/base/skills/story/phases/design.md"
         self.assertIn(f"`{page}`「独立质询」", dispatch)
         method = (self.root / page).read_text(encoding="utf-8")
         self.assertIn("**独立质询**", method)
@@ -792,7 +790,7 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         self.assertIn("还没生成", out.split("## 6. 缺口与责任", 1)[1])
         self.assertIn(f"`{base}/task.md`", out)
         import design_kit  # noqa: PLC0415
-        design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/base/hooks/shared/framework-access.mjs")
+        design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
         self.addCleanup(draft.unlink, True)
         out = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer").stdout
         carrier = out.split("# 蓝图独立质询 · 派审", 1)[1].split("````", 1)[0]
@@ -809,7 +807,7 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         """首读载体给出的正文行范围取自原生投影本身：末行之后紧接的是原生参考区入口与标题。"""
         import design_kit  # noqa: PLC0415
         draft = self.root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.review.md"
-        design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/base/hooks/shared/framework-access.mjs")
+        design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
         self.addCleanup(draft.unlink, True)
         out = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer").stdout
         carrier = out.split("# 蓝图独立质询 · 派审", 1)[1].split("````", 1)[0]
@@ -824,7 +822,7 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
 
     def test_a_draft_without_one_reference_entry_has_no_first_read_boundary(self) -> None:
         """参考区入口缺失或不唯一时不猜边界：给出问题，载体照实写首读未成立。"""
-        module = (self.root / "doc/extensions/base/hooks/shared/questioning.mjs").resolve().as_uri()
+        module = (self.root / "doc/extensions/devops/base/hooks/shared/questioning.mjs").resolve().as_uri()
         probe = ("const m = await import(process.argv[1]);"
                  "const b = m.firstReadBoundary(process.argv[2], process.argv[3]);"
                  "const c = m.firstReadCarrier({ draft: process.argv[3], task: 't.md', reply: 'r.md', questions: ['q'], boundary: b });"
@@ -872,11 +870,11 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         self.assertEqual(0, out.returncode, out.stderr)
         part = out.stdout.split("## 4. 激活知识：索引与本动作的原文", 1)[1]
         self.assertIn("本 Feature 还没有知识判断", part)
-        self.assertEqual(len(self.registered()), part.count("- 位置：`doc/extensions/knowledge/"), "起步判断拿不到正文")
+        self.assertEqual(len(self.registered()), part.count("- 位置：`doc/extensions/devops/knowledge/"), "起步判断拿不到正文")
         self.assertNotIn("本施工单位没有承接或判过的知识", part)
         unit = self.task("--feature", CU, "--action", "plan", "--audience", "reviewer").stdout
         unit_part = unit.split("## 4. 激活知识：索引与本动作的原文", 1)[1]
-        self.assertEqual(0, unit_part.count("- 位置：`doc/extensions/knowledge/"), "夹具前提变了：本单位作用域里有知识判断")
+        self.assertEqual(0, unit_part.count("- 位置：`doc/extensions/devops/knowledge/"), "夹具前提变了：本单位作用域里有知识判断")
         self.assertIn("本施工单位没有承接或判过的知识", unit_part)
 
     def test_the_maintenance_plan_author_gets_the_knowledge_context_to_record(self) -> None:
@@ -912,51 +910,40 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
                 self.assertEqual(2, self.task(*args).returncode)
 
     def test_an_empty_list_is_zero_and_a_broken_one_names_the_file(self) -> None:
-        manifest = self.ext / "manifest.yaml"
+        manifest = self.ext / "knowledge" / "manifest.yaml"
         original = manifest.read_bytes()
         self.addCleanup(manifest.write_bytes, original)
-        text = original.decode("utf-8")
-        start = text.index("  knowledge:\n")
-        end = text.index("\n  hooks:", start)
-        manifest.write_bytes((text[:start] + "  knowledge: []" + text[end:]).encode("utf-8"))
+        manifest.write_text("entries: []\n", encoding="utf-8")
         proc = self.task("--blueprint", BLUEPRINT, "--action", "design", "--audience", "author")
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("零项", proc.stdout)
-        manifest.write_bytes((text[:start] + "  knowledge:\n    - knowledge/facts/gone.md" + text[end:]).encode("utf-8"))
+        manifest.write_text("entries:\n  - path: facts/gone.md\n    enabled: true\n", encoding="utf-8")
         proc = self.task("--blueprint", BLUEPRINT, "--action", "design", "--audience", "author")
         self.assertEqual((1, ""), (proc.returncode, proc.stdout))
-        self.assertIn("knowledge/facts/gone.md", proc.stderr)
-
+        self.assertIn("facts/gone.md", proc.stderr)
 
     def test_object_registrations_keep_their_audience(self) -> None:
-        """manifest 1.1 的对象登记：蓝图全量索引按登记给出受众与摘要；施工单位原生入口只列本单位相关项与 manifest.yaml 总入口，
-        且 Feature 阶段的正文只送受众里有它的那几份（受众挡住本单位相关项时在缺口里报冲突）。"""
-        manifest = self.ext / "manifest.yaml"
+        """2.0 业务知识清单的启停与顺序：蓝图设计只看启用项且按清单序送达，停用项不送达；施工单位精简索引带回查入口。"""
+        manifest = self.ext / "knowledge" / "manifest.yaml"
         original = manifest.read_bytes()
         self.addCleanup(manifest.write_bytes, original)
-        text = original.decode("utf-8")
-        start = text.index("  knowledge:\n")
-        end = text.index("\n  hooks:", start)
-        first, second = self.registered()[:2]
-        objects = ("  knowledge:\n"
-                   f"    - {{path: {first}, summary: 部件是谁, audience: global}}\n"
-                   f"    - {{path: {second}, summary: 已有能力, audience: [spec]}}")
-        manifest.write_bytes((text[:start] + objects + text[end:]).encode("utf-8"))
+        doc = yaml.safe_load(original.decode("utf-8"))
+        first_path = doc["entries"][0]["path"]
+        second_path = doc["entries"][1]["path"]
+        manifest.write_text(
+            f"entries:\n  - path: {first_path}\n    enabled: true\n  - path: {second_path}\n    enabled: false\n",
+            encoding="utf-8",
+        )
         plan = self.task("--feature", CU, "--action", "plan", "--audience", "author")
         self.assertEqual(0, plan.returncode, plan.stderr)
         index = plan.stdout.split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("\n### ", 1)[0]
-        self.assertIn("doc/extensions/manifest.yaml", index, "施工单位精简索引缺少按需回查总入口")
-        self.assertLess(sum(1 for l in index.splitlines() if l.startswith("- `doc/extensions/")),
-                        len(self.registered()), "施工单位 plan 阶段不应重复铺陈全量无关知识索引")
-        self.assertNotIn(f"- 位置：`doc/extensions/{second}`", plan.stdout, "受众只有 spec 的知识正文送进了 plan")
+        self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", index, "施工单位精简索引缺少按需回查业务清单入口")
+        self.assertNotIn(f"`doc/extensions/devops/knowledge/{second_path}`", plan.stdout, "已停用的知识不应送进 plan")
         design = self.task("--blueprint", BLUEPRINT, "--action", "design", "--audience", "author").stdout
         design_index = design.split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("\n### ", 1)[0]
-        self.assertIn(f"`doc/extensions/{first}`", design_index)
-        self.assertIn('登记：受众 "global"，摘要「部件是谁」', design_index)
-        self.assertIn(f"`doc/extensions/{second}`", design_index, "蓝图设计要看全部登记的知识")
-        self.assertIn('登记：受众 ["spec"]，摘要「已有能力」', design_index)
-        self.assertEqual(len(self.registered()),
-                         sum(1 for l in design_index.splitlines() if l.startswith("- `doc/extensions/")))
+        self.assertIn(f"`doc/extensions/devops/knowledge/{first_path}`", design_index)
+        self.assertNotIn(f"`doc/extensions/devops/knowledge/{second_path}`", design_index)
+        self.assertEqual(1, sum(1 for l in design_index.splitlines() if l.startswith("- `doc/extensions/")))
 
 
 class TheBlueprintAuthorGetsTheCommonAcceptanceGap(unittest.TestCase):
@@ -1672,7 +1659,7 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
                                shell=(sys.platform == "win32"), timeout=120)
 
             author_proc = subprocess.run(
-                ["node", str(root / "doc/extensions/base/hooks/shared/knowledge-task.mjs"),
+                ["node", str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
                  "--project-root", str(root), "--feature", CU, "--action", "plan", "--audience", "author"],
                 capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
@@ -1680,7 +1667,7 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             for needle in ("gap:cloud-settle", "数据组", "补齐云端终态回执", "不派生本施工单位上报方法或端侧埋点义务"):
                 self.assertIn(needle, author_proc.stdout)
 
-            pv_uri = (root / "doc/extensions/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
+            pv_uri = (root / "doc/extensions/devops/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
             def run_pre_verifier() -> str:
                 p = subprocess.run(
                     ["node", "--input-type=module", "-e",
@@ -1716,7 +1703,7 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
     def test_r2_questioning_missing_truncated_v3_answer_and_candidate_drift_replay(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = make_project(root=Path(tmp) / "p")
-            flow_py = root / "doc/extensions/base/skills/story/scripts/core/story_flow.py"
+            flow_py = root / "doc/extensions/devops/base/skills/story/scripts/core/story_flow.py"
             def run_flow(*args: str) -> dict:
                 p = subprocess.run([sys.executable, str(flow_py), *args, "--feature", BLUEPRINT, "--project-root", str(root)],
                                    capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -1741,7 +1728,7 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             latest_sha = str(latest_file["sha256"]).removeprefix("sha256:")
 
             task_proc = subprocess.run(
-                ["node", str(root / "doc/extensions/base/hooks/shared/knowledge-task.mjs"),
+                ["node", str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
                  "--project-root", str(root), "--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer"],
                 capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
@@ -1762,7 +1749,7 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             reply_file = q_dir / "reply.md"
             reply_file.unlink(missing_ok=True)
 
-            fa_script = root / "doc/extensions/base/hooks/shared/framework-access.mjs"
+            fa_script = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
             fb_doc = json.dumps({"artifact": "blueprint-review-feedback@1", "blueprint_id": BLUEPRINT, "items": []})
             def check_feedback(c_rel: str) -> dict:
                 p = subprocess.run(

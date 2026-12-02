@@ -102,7 +102,13 @@ class ClosureCase(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "work"
         (self.root / "doc").mkdir(parents=True)
-        shutil.copytree(EXT, self.root / "doc" / "extensions")
+        shutil.copytree(REPO_ROOT / "extensions" / "devops", self.root / "doc" / "extensions" / "devops",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy2(REPO_ROOT / "demo" / "doc" / "extensions" / "manifest.yaml",
+                     self.root / "doc" / "extensions" / "manifest.yaml")
+        demo_k = REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "knowledge"
+        if demo_k.is_dir():
+            shutil.copytree(demo_k, self.root / "doc" / "extensions" / "devops" / "knowledge", dirs_exist_ok=True)
         link_harness_yaml(self.root)
         self.fr = self.root / "doc" / "features" / FEATURE
         shutil.copytree(REAL, self.fr)
@@ -116,7 +122,7 @@ class ClosureCase(unittest.TestCase):
     def gate(self, phase: str = "spec") -> str:
         proc = subprocess.run(
             ["node", str(self.root / "drive.mjs"),
-             str(self.root / f"doc/extensions/base/hooks/{'spec/post_check' if phase == 'spec' else 'shared/pre_verifier'}.mjs"),
+             str(self.root / f"doc/extensions/devops/base/hooks/{'spec/post_check' if phase == 'spec' else 'shared/pre_verifier'}.mjs"),
              "spec", FEATURE, str(self.root)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, proc.returncode, proc.stderr[-800:])
@@ -201,7 +207,7 @@ class TheNativeReportDirectoryIsRead(ClosureCase):
 
     def direct(self, *features: str) -> dict:
         (self.root / "direct.mjs").write_text(DIRECT, encoding="utf-8")
-        proc = subprocess.run(["node", str(self.root / "direct.mjs"), str(self.root / "doc" / "extensions"), str(self.root),
+        proc = subprocess.run(["node", str(self.root / "direct.mjs"), str(self.root / "doc" / "extensions" / "devops"), str(self.root),
                                "spec", *features], capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=120)
         self.assertEqual(0, proc.returncode, proc.stderr[-800:])
@@ -354,7 +360,7 @@ class ThePlanReviewUsesTheSameCoverageContract(ClosureCase):
               "process.stdout.write(JSON.stringify(reportProblems(process.argv[2], process.argv[3], 'plan')));")
 
     def problems(self) -> list[str]:
-        module = (self.root / "doc/extensions/base/hooks/shared/verifier-report.mjs").resolve().as_uri()
+        module = (self.root / "doc/extensions/devops/base/hooks/shared/verifier-report.mjs").resolve().as_uri()
         proc = subprocess.run(["node", "--input-type=module", "-e", self.DRIVER, module, str(self.root), FEATURE],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, proc.returncode, proc.stderr[-800:])
@@ -384,7 +390,7 @@ class ThePlanReviewUsesTheSameCoverageContract(ClosureCase):
         self.assertTrue(any("YAML 明细里没有 knowledge_obligation_substance 这一条" in p for p in got), got)
 
     def test_a_skipped_required_input_is_refused(self) -> None:
-        knowledge = next(k for k in self.required() if k.startswith("doc/extensions/knowledge/"))
+        knowledge = next(k for k in self.required() if k.startswith("doc/extensions/devops/knowledge/"))
         got = self.plan_report(self.covered(drop=knowledge))
         self.assertTrue(any("必审输入既没出现在 examined_inputs 也没列进 unreviewed" in p and knowledge in p for p in got), got)
 
