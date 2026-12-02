@@ -667,7 +667,7 @@ class SiblingUnitsInOneBlueprint(ChainCase):
                 self.assertIn("- 下面是：前言与上篇（另一篇按位置读原文）", pattern)
 
     def test_a_unit_text_kept_out_by_its_audience_is_named(self) -> None:
-        """本单位承接的规约被登记的受众挡在本阶段之外：报登记与消费者冲突，不静默少送。"""
+        """S03 2.0 业务清单合同：仅按 enabled 与本单位实际关联决定是否送达正文，额外旧元字段（audience/summary）不改变投递结果。"""
         manifest = self.root / "doc/extensions/devops/knowledge/manifest.yaml"
         original = manifest.read_bytes()
         self.addCleanup(manifest.write_bytes, original)
@@ -676,13 +676,44 @@ class SiblingUnitsInOneBlueprint(ChainCase):
         text = original.decode("utf-8")
         old_line = f"  - {{path: {biz_rel}, enabled: true}}\n"
         self.assertIn(old_line, text)
-        manifest.write_bytes(text.replace(old_line, f"  - {{path: {biz_rel}, enabled: true, audience: [coding]}}\n", 1).encode("utf-8"))
-        proc = subprocess.run(["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"), "--project-root", str(self.root),
-                               "--feature", CU, "--action", "spec", "--audience", "author"],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        gaps = proc.stdout.split("## 6. 缺口与责任", 1)[1]
-        self.assertIn(f"`{rel}`", gaps)
-        self.assertIn("登记与消费者冲突", gaps)
+
+        def fetch_task(audience_role: str) -> str:
+            proc = subprocess.run(
+                ["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
+                 "--project-root", str(self.root), "--feature", CU, "--action", "spec", "--audience", audience_role],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+            )
+            self.assertEqual(0, proc.returncode, proc.stderr[-800:])
+            return proc.stdout
+
+        # 1) 启用且关联（含附加旧 audience/summary 字段）：作者与独审均收到真实路径与正文，不触发旧受众拦截
+        for label, line in (
+            ("enabled", old_line),
+            ("enabled_with_legacy_meta", f'  - {{path: {biz_rel}, enabled: true, audience: [coding], summary: "旧摘要"}}\n'),
+        ):
+            manifest.write_bytes(text.replace(old_line, line, 1).encode("utf-8"))
+            for role in ("author", "reviewer"):
+                with self.subTest(case=label, role=role):
+                    out = fetch_task(role)
+                    self.assertIn(f"- 位置：`{OBS}`", out)
+                    self.assertIn("# 可观测性", out)
+                    self.assertIn("| OBS-02 |", out)
+                    self.assertNotIn("登记与消费者冲突", out)
+                    self.assertNotIn("旧摘要", out)
+
+        # 2) 停用（即使附带旧 audience: [spec]）：作者与独审均不收到该正文
+        for label, line in (
+            ("disabled", f"  - {{path: {biz_rel}, enabled: false}}\n"),
+            ("disabled_with_legacy_meta", f'  - {{path: {biz_rel}, enabled: false, audience: [spec], summary: "旧摘要"}}\n'),
+        ):
+            manifest.write_bytes(text.replace(old_line, line, 1).encode("utf-8"))
+            for role in ("author", "reviewer"):
+                with self.subTest(case=label, role=role):
+                    out = fetch_task(role)
+                    self.assertNotIn(f"- 位置：`{OBS}`", out)
+                    self.assertNotIn("# 可观测性", out)
+                    self.assertNotIn("| OBS-02 |", out)
+                    self.assertNotIn("登记与消费者冲突", out)
 
     def test_another_units_judgement_stays_with_it(self) -> None:
         """B 独有的判断不进 A 的作者任务与审查任务；B 自己的审查判断表里有它。"""

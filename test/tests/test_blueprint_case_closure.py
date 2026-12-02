@@ -731,23 +731,52 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
         self.assertTrue(any("必审输入既没出现在 examined_inputs 也没列进 unreviewed" in p and "acceptance" in p for p in got), got)
 
     def test_related_knowledge_the_audience_keeps_out_is_a_gap(self) -> None:
-        """契约 must 引的规约受众含 plan：没有登记冲突的缺口。把它的受众改成只有 spec：必审缺口点名这份知识，
-        四键齐全的 PASS 回复以「缺口没有清零」拒收。"""
-        conflict = "登记与消费者冲突"
-        self.assertFalse([g for g in review_inputs(self.root)["gaps"] if conflict in g])
+        """S03 2.0 业务清单合同：启用且关联时即使带旧 audience/summary 字段，作者与独审均照常收到路径和正文且收口通过；停用时不发送，旧字段不改变结论。"""
+        obs_path = "doc/extensions/devops/knowledge/constraints/observability.md"
         manifest = self.root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
         kept = manifest.read_bytes()
         line = "  - {path: constraints/observability.md, enabled: true}\n"
         self.assertEqual(1, kept.decode("utf-8").count(line), "夹具变了：激活清单里找不到 observability 那一行")
+
+        def fetch_task(role: str) -> str:
+            proc = subprocess.run(
+                ["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
+                 "--project-root", str(self.root), "--feature", CU, "--action", "plan", "--audience", role],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+            )
+            self.assertEqual(0, proc.returncode, proc.stderr[-800:])
+            return proc.stdout
+
         try:
+            # 1) 启用 + 旧 audience/summary 元字段：作者与独审均收到真实路径与正文，必审输入包含它且无受众冲突
             manifest.write_bytes(kept.decode("utf-8").replace(
-                line, "  - {path: constraints/observability.md, enabled: true, audience: [spec]}\n").encode("utf-8"))
-            gaps = review_inputs(self.root)["gaps"]
-            got = self.check_report(self.root)
+                line, '  - {path: constraints/observability.md, enabled: true, audience: [spec], summary: "旧摘要"}\n').encode("utf-8"))
+            for role in ("author", "reviewer"):
+                out = fetch_task(role)
+                self.assertIn(f"- 位置：`{obs_path}`", out)
+                self.assertIn("# 可观测性", out)
+                self.assertIn("| OBS-02 |", out)
+                self.assertNotIn("登记与消费者冲突", out)
+                self.assertNotIn("旧摘要", out)
+            ri_on = review_inputs(self.root)
+            self.assertIn(obs_path, [it["key"] for it in ri_on["inputs"]])
+            self.assertFalse([g for g in ri_on["gaps"] if "登记与消费者冲突" in g], ri_on["gaps"])
+            self.assertEqual([], self.check_report(self.root))
+
+            # 2) 停用（即使附带旧 audience: [plan]）：作者与独审均不发送该正文，且必审输入不包含该已停用知识
+            manifest.write_bytes(kept.decode("utf-8").replace(
+                line, '  - {path: constraints/observability.md, enabled: false, audience: [plan], summary: "旧摘要"}\n').encode("utf-8"))
+            for role in ("author", "reviewer"):
+                out = fetch_task(role)
+                self.assertNotIn(f"- 位置：`{obs_path}`", out)
+                self.assertNotIn("# 可观测性", out)
+                self.assertNotIn("| OBS-02 |", out)
+                self.assertNotIn("登记与消费者冲突", out)
+            ri_off = review_inputs(self.root)
+            self.assertNotIn(obs_path, [it["key"] for it in ri_off["inputs"]])
+            self.assertFalse([g for g in ri_off["gaps"] if "登记与消费者冲突" in g], ri_off["gaps"])
         finally:
             manifest.write_bytes(kept)
-        self.assertTrue(any(conflict in g and "knowledge/constraints/observability.md" in g for g in gaps), gaps)
-        self.assertTrue(any("必审输入还有缺口没有清零" in p and "observability.md" in p for p in got), got)
 
     def test_a_missing_stage_output_is_missing_not_backfilled(self) -> None:
         """本阶段要交的 contracts.yaml 不在：它照样必审、记缺，缺口点名；不拿原生选中的契约输入顶上。"""
