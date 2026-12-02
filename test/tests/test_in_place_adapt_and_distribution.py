@@ -59,9 +59,20 @@ def sha256_file(path: Path) -> str:
 
 
 def run_clean(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    import time  # noqa: PLC0415
     env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
-    return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
+    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, env=env)
+    # Windows 并发测试下偶发 .manifest-upgrades/.incomplete-* 目录瞬时 rename EPERM；仅对该 OS 瞬时错误重试，仍核最终退出码与业务资产
+    if os.name == "nt" and EXT_TS in cmd:
+        for _ in range(3):
+            out_err = (proc.stdout or "") + (proc.stderr or "")
+            if proc.returncode == 0 or "EPERM: operation not permitted, rename" not in out_err:
+                break
+            time.sleep(0.4)
+            proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, env=env)
+    return proc
 
 
 def init_commit(repo_root: Path) -> None:
