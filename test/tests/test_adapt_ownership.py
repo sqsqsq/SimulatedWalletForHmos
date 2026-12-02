@@ -113,10 +113,10 @@ class AdaptCase(unittest.TestCase):
         self.git("add", "-A")
         self.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", message)
 
-    def adapt(self, mode: str, *extra: str) -> subprocess.CompletedProcess:
+    def adapt(self, mode: str, *extra: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["node", str(self.scan), mode, *extra],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, env=env,
         )
 
     def out(self, proc: subprocess.CompletedProcess) -> str:
@@ -601,19 +601,25 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
         self.assertIn("未解决前适配不算完成", proc.stdout)
 
     def test_a_record_that_cannot_be_written_gives_the_one_repair(self) -> None:
+        shell = _pick_runnable_shell()
+        env = dict(os.environ)
+        if shell == "powershell":
+            env.pop("SHELL", None)
+        else:
+            env.setdefault("SHELL", "/bin/bash")
         self.without_record()
         lock = self.target / "doc" / "usage.json.lock"
         lock.mkdir()
-        proc = self.adapt("--apply")
+        proc = self.adapt("--apply", env=env)
         self.assertEqual(1, proc.returncode, self.out(proc))
         self.assertIn("没有建立", proc.stdout)
         self.assertFalse(self.record.exists())
         lock.rmdir()
         line = repair_line(proc.stdout)
-        done = run_in_shell(line, cwd=PKG_ROOT)
+        done = run_in_shell(line, cwd=PKG_ROOT, shell=shell)
         self.assertEqual(0, done.returncode, done.stdout + done.stderr)
         self.assertEqual(self.EMPTY, json.loads(self.record.read_text(encoding="utf-8")))
-        self.assertEqual(0, self.adapt("--check").returncode, self.out(self.adapt("--check")))
+        self.assertEqual(0, self.adapt("--check", env=env).returncode, self.out(self.adapt("--check", env=env)))
 
 
 def repair_line(stdout: str) -> str:
@@ -623,9 +629,29 @@ def repair_line(stdout: str) -> str:
     return lines[at + 1].strip()
 
 
+def _shell_works(shell: str) -> bool:
+    if shutil.which(shell) is None:
+        return False
+    probe = ["powershell", "-NoProfile", "-Command", "exit 0"] if shell == "powershell" else ["bash", "-c", "true"]
+    try:
+        return subprocess.run(probe, capture_output=True, timeout=15).returncode == 0
+    except OSError:
+        return False
+
+
+def _pick_runnable_shell() -> str:
+    if os.environ.get("SHELL") and _shell_works("bash"):
+        return "bash"
+    if _shell_works("powershell"):
+        return "powershell"
+    if _shell_works("bash"):
+        return "bash"
+    return "powershell" if os.name == "nt" else "bash"
+
+
 def run_in_shell(line: str, *, cwd: Path, shell: str | None = None) -> subprocess.CompletedProcess:
     """按命令打印时所针对的宿主 shell 原样执行，不拆参数。"""
-    shell = shell or ("bash" if os.environ.get("SHELL") else "powershell")
+    shell = shell or _pick_runnable_shell()
     argv = ["powershell", "-NoProfile", "-Command", line] if shell == "powershell" else ["bash", "-c", line]
     return subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
 
@@ -668,8 +694,8 @@ class TheRepairLineRunsAsPrinted(unittest.TestCase):
         )
 
     def check_shell(self, shell: str) -> None:
-        if shutil.which(shell) is None:
-            self.skipTest(f"环境里没有 {shell}")
+        if not _shell_works(shell):
+            self.skipTest(f"环境里没有可用的 {shell}")
         env = dict(os.environ)
         if shell == "powershell":
             env.pop("SHELL", None)

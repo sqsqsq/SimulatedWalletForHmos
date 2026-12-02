@@ -402,12 +402,18 @@ class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
             emitted_cmd = m.group(1)
             self.assertIn(f"'{ext_dir}/devops/base/skills/story/scripts/core/story_flow.py'", emitted_cmd)
 
-            # 在 PowerShell（Windows）或 sh（POSIX）里原样执行该命令：Python 必须正确打开 story_flow.py，不得拆断空格路径
+            # 在 PowerShell（Windows）或 sh（POSIX）里原样执行该命令：Python 必须正确打开 story_flow.py 并返回结构化业务结果，不得拆断空格路径
             shell_cmd = ["powershell", "-NoProfile", "-Command", emitted_cmd] if os.name == "nt" else ["sh", "-c", emitted_cmd]
             r_exec = self._run_clean(shell_cmd, repo)
             combined = r_exec.stdout + r_exec.stderr
             self.assertNotIn("can't open file", combined, f"空格路径被 shell 拆断：{combined}")
-            self.assertIn("story_flow", combined + emitted_cmd)
+            try:
+                payload = json.loads(r_exec.stdout)
+            except json.JSONDecodeError as exc:
+                self.fail(f"原样命令未返回 story_flow.py 的 JSON 业务结果：{exc}\nstdout={r_exec.stdout!r}\nstderr={r_exec.stderr!r}")
+            self.assertEqual("story", payload.get("mode"), combined)
+            self.assertEqual("LOCAL-SPACE", payload.get("reqNo"), combined)
+            self.assertTrue(payload.get("error"), f"隔离空夹具应返回缺失契约/轮次的业务提示：{payload}")
             # 静态核对 story-build.mjs 归档补登记命令同样使用 shellArg 包裹脚本路径与 feature
             sb_text = (core_dir / "story-build.mjs").read_text(encoding="utf-8")
             self.assertIn("python ${shellArg(relDisplay(ctx.projectRoot, flow))} archived --feature ${shellArg(feature)}", sb_text)

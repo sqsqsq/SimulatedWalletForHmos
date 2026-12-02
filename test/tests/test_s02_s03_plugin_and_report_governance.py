@@ -84,6 +84,10 @@ def _init_git_target(root: Path) -> None:
     _run(["git", "commit", "-m", "init"], root)
 
 
+def _dev_version() -> str:
+    return str(yaml.safe_load((DEV_DEVOPS / "manifest.yaml").read_text(encoding="utf-8"))["version"])
+
+
 class S02ProviderAndPackagingTests(unittest.TestCase):
     def test_provider_manifest_is_sole_source_and_external_pack_is_clean(self) -> None:
         manifest_path = DEV_DEVOPS / "manifest.yaml"
@@ -91,7 +95,9 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
         self.assertFalse((DEV_DEVOPS / "base" / "package-manifest.yaml").exists(),
                          "不应在 devops/base/ 保留双真源 package-manifest.yaml")
         doc = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        self.assertEqual(("2.0", "plugin", "devops", "2.0.8"),
+        dev_ver = _dev_version()
+        self.assertRegex(dev_ver, r"^\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$")
+        self.assertEqual(("2.0", "plugin", "devops", dev_ver),
                          (doc["schema_version"], doc["kind"], doc["name"], doc["version"]))
         self.assertNotIn("activation", doc, "S41 退出插件 activation / prepare-adapt 声明")
         self.assertEqual(
@@ -104,7 +110,7 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
 
         sys.path.insert(0, str(DEV_DEVOPS / "base" / "skills" / "story" / "scripts" / "core"))
         import usage as usage_mod  # noqa: E402
-        self.assertEqual("2.0.8", usage_mod.ext_version())
+        self.assertEqual(dev_ver, usage_mod.ext_version())
 
         with tempfile.TemporaryDirectory(prefix="s02-pack-") as td:
             dest = Path(td) / "pkg"
@@ -167,7 +173,7 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             self.assertEqual(host, (ext / "manifest.yaml").read_bytes())
 
             prior_source = target / ".extension-install/devops"
-            prior_source.mkdir()
+            prior_source.mkdir(parents=True)
             prior_note = prior_source / "keep.txt"
             prior_note.write_bytes(b"owner material")
             blocked = publish_to_demo.install_extension(DEV_EXT, target)
@@ -268,8 +274,9 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             local_rev.write_text(self._make_review_md(empty_digest, []), encoding="utf-8")
             r_mk_empty = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
             self.assertEqual(0, r_mk_empty.returncode, r_mk_empty.stdout + r_mk_empty.stderr)
+            dev_ver = _dev_version()
             doc_empty = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
-            self.assertEqual("2.0.8", doc_empty["adapted_for"])
+            self.assertEqual(dev_ver, doc_empty["adapted_for"])
             self.assertEqual(empty_digest, doc_empty["reviewed_knowledge_digest"])
 
             # 4) 摘要与元数据边界：跨类换序改摘要、关闭项改正文不改摘要、改注释/格式/adapters: stand-in/元字段不改摘要、重复键与坏元字段拒绝
@@ -334,7 +341,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             marked_txt = biz_manifest.read_text(encoding="utf-8")
             self.assertIn("# keep-human-comment", marked_txt)
             self.assertNotIn("adapters:", marked_txt)
-            self.assertIn('adapted_for: "2.0.8"', marked_txt)
+            self.assertIn(f'adapted_for: "{dev_ver}"', marked_txt)
             self.assertIn(f'reviewed_knowledge_digest: "{d1}"', marked_txt)
 
             # 同版同摘要重复 --mark-adapted（有效本机报告仍在）→ 零写入
@@ -410,7 +417,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertEqual([], [p.name for p in kdir.glob(".manifest.yaml.*")], "失败退出后不得残留临时文件")
             r_reenter = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
             self.assertEqual(0, r_reenter.returncode, r_reenter.stdout + r_reenter.stderr)
-            self.assertIn('adapted_for: "2.0.8"', biz_manifest.read_text(encoding="utf-8"))
+            self.assertIn(f'adapted_for: "{dev_ver}"', biz_manifest.read_text(encoding="utf-8"))
             biz_manifest.write_bytes(orig_bytes)
 
             # (d) R2：缺失或篡改宿主桥时 --mark-adapted 拒绝写游标且清单字节不变；恢复后正常写入
@@ -428,7 +435,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             opencode_bridge.write_bytes(saved_bridge)
             r_ok_again = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
             self.assertEqual(0, r_ok_again.returncode, r_ok_again.stdout + r_ok_again.stderr)
-            self.assertIn('adapted_for: "2.0.8"', biz_manifest.read_text(encoding="utf-8"))
+            self.assertIn(f'adapted_for: "{dev_ver}"', biz_manifest.read_text(encoding="utf-8"))
 
             # 6) 本地报告缺席/旧摘要/当前 FAIL 与持久摘要的交互边界
             # (a) 删除本机临时报告 → --status 靠持久摘要仍判已适配；但 --mark-adapted 拒绝（持久摘要不替本机报告）
@@ -723,8 +730,9 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertEqual(0, r_mark.returncode, r_mark.stdout + r_mark.stderr)
             self.assertFalse((ext / "devops" / "adaptation.yaml").exists(), "S40 不得写独立 devops/adaptation.yaml")
             self.assertFalse((ext / "adaptation.yaml").exists(), "--mark-adapted 不得写入宿主根 adaptation.yaml")
+            dev_ver = _dev_version()
             km_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
-            self.assertEqual("2.0.8", km_doc["adapted_for"])
+            self.assertEqual(dev_ver, km_doc["adapted_for"])
             self.assertEqual(k_digest, km_doc["reviewed_knowledge_digest"])
 
             r_chk = _run(["node", str(scan), "--check", "--target", str(repo)], repo)
@@ -747,7 +755,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             r_cl_st = _run(["node", str(clone_scan), "--status", "--target", str(clone_dir)], clone_dir)
             self.assertEqual(0, r_cl_st.returncode, r_cl_st.stdout + r_cl_st.stderr)
             cl_st = json.loads(r_cl_st.stdout)
-            self.assertEqual("2.0.8", cl_st["target"]["adapted_for"])
+            self.assertEqual(dev_ver, cl_st["target"]["adapted_for"])
             self.assertEqual(k_digest, cl_st["target"]["reviewed_knowledge_digest"])
             self.assertEqual("valid", cl_st["knowledge"]["review"]["status"])
             self.assertEqual("persisted", cl_st["knowledge"]["review"]["source"])
@@ -760,7 +768,7 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
             self.assertFalse((clone_dir / "doc" / "extensions" / "devops" / ".adapt").exists(), "干净克隆二次 install 不得创建 .adapt/")
             self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "knowledge" / "constraints" / "late-added.md").is_file())
             cl_km = yaml.safe_load((clone_dir / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml").read_text(encoding="utf-8"))
-            self.assertEqual("2.0.8", cl_km["adapted_for"])
+            self.assertEqual(dev_ver, cl_km["adapted_for"])
             self.assertEqual(k_digest, cl_km["reviewed_knowledge_digest"])
             self.assertTrue((clone_dir / "doc" / "extensions" / "devops" / "adapters" / "scripts" / "story.js").is_file())
 
@@ -917,7 +925,8 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             self.assertIn("facts/review-pending.md", r_chk.stderr)
 
             # 4) --mark-adapted 首次/旧游标（2.0.7）/同版均拒绝且业务清单原字节不变
-            for extra_meta in ("", 'adapted_for: "2.0.7"\n', 'adapted_for: "2.0.8"\n'):
+            dev_ver = _dev_version()
+            for extra_meta in ("", 'adapted_for: "2.0.7"\n', f'adapted_for: "{dev_ver}"\n'):
                 prior = manifest_bytes_0 + extra_meta.encode("utf-8")
                 biz_manifest.write_bytes(prior)
                 r_mk = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
@@ -940,7 +949,7 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             r_mk_dis = _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo)
             self.assertEqual(0, r_mk_dis.returncode, r_mk_dis.stdout + r_mk_dis.stderr)
             dis_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
-            self.assertEqual("2.0.8", dis_doc["adapted_for"])
+            self.assertEqual(dev_ver, dis_doc["adapted_for"])
             self.assertEqual(st_dis["knowledge"]["digest"], dis_doc["reviewed_knowledge_digest"])
 
             # 6) 处置路径 B：改为启用（enabled: true）→ 旧独审立刻失效（stale），mark 拒绝；按新集合重审后通过
@@ -957,7 +966,7 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             self._write_valid_review(ext, st_en["knowledge"]["digest"], st_en["knowledge"]["files"])
             self.assertEqual(0, _run(["node", str(scan), "--mark-adapted", "--target", str(repo)], repo).returncode)
             en_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
-            self.assertEqual("2.0.8", en_doc["adapted_for"])
+            self.assertEqual(dev_ver, en_doc["adapted_for"])
             self.assertEqual(st_en["knowledge"]["digest"], en_doc["reviewed_knowledge_digest"])
 
             # 7) 干净克隆复验：无本机临时报告仍由持久摘要判已适配（--mark-adapted 无本机报告拒绝，--status 放行）
@@ -969,7 +978,7 @@ class S34PendingKnowledgeCursorConsistencyTests(unittest.TestCase):
             self.assertFalse((clone / "doc" / "extensions" / "devops" / ".adapt" / "knowledge-review.md").exists())
             c_scan = clone / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
             c_st = json.loads(_run(["node", str(c_scan), "--status", "--target", str(clone)], clone).stdout)
-            self.assertEqual("2.0.8", c_st["target"]["adapted_for"])
+            self.assertEqual(dev_ver, c_st["target"]["adapted_for"])
             self.assertEqual(st_en["knowledge"]["digest"], c_st["target"]["reviewed_knowledge_digest"])
             self.assertEqual("valid", c_st["knowledge"]["review"]["status"])
             self.assertEqual("persisted", c_st["knowledge"]["review"]["source"])

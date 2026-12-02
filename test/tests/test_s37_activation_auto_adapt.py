@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,29 @@ DEV_EXT = REPO_ROOT / "extensions"
 DEMO_EXT = REPO_ROOT / "demo" / "doc" / "extensions"
 FW_SRC = REPO_ROOT / "demo" / "framework"
 NPX = "npx.cmd" if os.name == "nt" else "npx"
+
+
+def _receipt_version(receipt: dict) -> str:
+    return next(i["version"] for i in receipt["inspection"]["installations"] if i["ability"] == "devops")
+
+
+def _dev_version() -> str:
+    return str(yaml.safe_load((DEV_EXT / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["version"])
+
+
+def _set_manifest_version(manifest_path: Path, new_ver: str) -> str:
+    raw = manifest_path.read_text(encoding="utf-8")
+    old_ver = str(yaml.safe_load(raw)["version"])
+    if old_ver == new_ver:
+        raise AssertionError(f"模拟升版前后版本相同（{old_ver}），无法证明真实升版")
+    updated, count = re.subn(r'^version:\s*".*"$', f'version: "{new_ver}"', raw, count=1, flags=re.M)
+    if count != 1:
+        raise AssertionError(f"未在 {manifest_path} 替换到唯一 version 行（count={count}）")
+    manifest_path.write_text(updated, encoding="utf-8")
+    actual = str(yaml.safe_load(manifest_path.read_text(encoding="utf-8"))["version"])
+    if actual != new_ver:
+        raise AssertionError(f"写回版本校验失败：{actual!r} != {new_ver!r}")
+    return old_ver
 
 
 def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
@@ -203,14 +227,22 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
         self, repo: Path, pkg_src: Path, watched: list[Path], snap_bytes: list[bytes],
         work_file: Path, work_bytes: bytes, adapt_gi: Path,
     ) -> None:
-        """S44 合并新装与旧版迁入共用的后继同源升版（2.0.8→2.0.9）、停用、卸载与 inspect 资产保全断言。"""
+        """S44 合并新装与旧版迁入共用的后继同源升版（当前候选→2.0.9）、停用、卸载与 inspect 资产保全断言。"""
+        installed_mf = repo / "doc" / "extensions" / "devops" / "manifest.yaml"
+        before_ver = str(yaml.safe_load(installed_mf.read_text(encoding="utf-8"))["version"])
         m_src = pkg_src / "manifest.yaml"
-        m_src.write_text(m_src.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
+        next_ver = "2.0.9"
+        old_src_ver = _set_manifest_version(m_src, next_ver)
+        self.assertEqual(before_ver, old_src_ver)
+        self.assertNotEqual(before_ver, next_ver)
 
-        p_up, _ = _ext_cli(repo, "install", "--source", str(pkg_src))
+        p_up, d_up = _ext_cli(repo, "install", "--source", str(pkg_src))
         self.assertEqual(0, p_up.returncode, p_up.stdout + p_up.stderr)
-        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "2.0.8->2.0.9 升版不得覆盖任何业务资产")
-        self.assertEqual(work_bytes, work_file.read_bytes(), "2.0.8->2.0.9 升版不得清理非 activation 的 .adapt/ 工作件")
+        self.assertEqual(next_ver, _receipt_version(d_up), d_up)
+        self.assertTrue(d_up["mutation"]["changed"], d_up)
+        self.assertEqual(next_ver, yaml.safe_load(installed_mf.read_text(encoding="utf-8"))["version"])
+        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], f"{before_ver}->{next_ver} 升版不得覆盖任何业务资产")
+        self.assertEqual(work_bytes, work_file.read_bytes(), f"{before_ver}->{next_ver} 升版不得清理非 activation 的 .adapt/ 工作件")
         self.assertEqual(b"*\n", adapt_gi.read_bytes())
 
         p_dis, _ = _ext_cli(repo, "disable", "devops")
@@ -397,7 +429,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual("later", res_later["choice"])
             self.assertFalse(res_later["prepare_skill_called"])
             self.assertFalse(res_later["apply_called"])
-            self.assertEqual("2.0.8", seen_prompts[0]["plugin_version"])
+            self.assertEqual(_dev_version(), seen_prompts[0]["plugin_version"])
             self.assertFalse((ext / "devops" / ".adapt").exists(), "选择稍后绝不得创建 .adapt/")
             self.assertFalse((ext / "devops" / "knowledge" / "manifest.yaml").exists(), "选择稍后绝不得写业务知识清单")
             self.assertFalse((ext / "devops" / "adaptation.yaml").exists(), "选择稍后绝不得写游标")
@@ -463,10 +495,14 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
 
             # 同源内网包升级至 2.0.9（更新受管 adapters/scripts/story.js）→ 自动覆盖 adapters，保全知识清单与游标
             m_in = intra_pkg / "manifest.yaml"
-            m_in.write_text(m_in.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
+            old_in_ver = _set_manifest_version(m_in, "2.0.9")
+            self.assertEqual(_dev_version(), old_in_ver)
             (intra_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.9-intra' };\n", encoding="utf-8")
-            p_i2, _ = _ext_cli(repo_in, "install", "--source", str(intra_pkg))
+            p_i2, d_i2 = _ext_cli(repo_in, "install", "--source", str(intra_pkg))
             self.assertEqual(0, p_i2.returncode, p_i2.stdout + p_i2.stderr)
+            self.assertEqual("2.0.9", _receipt_version(d_i2), d_i2)
+            self.assertTrue(d_i2["mutation"]["changed"], d_i2)
+            self.assertEqual("2.0.9", yaml.safe_load((ext_in / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["version"])
             self.assertIn("2.0.9-intra", (ext_in / "devops" / "adapters" / "scripts" / "story.js").read_text(encoding="utf-8"))
             self.assertEqual(km_bytes, (ext_in / "devops" / "knowledge" / "manifest.yaml").read_bytes())
 
@@ -484,13 +520,17 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             biz_story.write_bytes(biz_bytes)
 
             m_out = inter_pkg / "manifest.yaml"
-            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.8"', 'version: "2.0.9"', 1), encoding="utf-8")
-            p_o2, _ = _ext_cli(repo_out, "install", "--source", str(inter_pkg))
+            old_out_ver = _set_manifest_version(m_out, "2.0.9")
+            self.assertEqual(_dev_version(), old_out_ver)
+            p_o2, d_o2 = _ext_cli(repo_out, "install", "--source", str(inter_pkg))
             self.assertEqual(0, p_o2.returncode, p_o2.stdout + p_o2.stderr)
+            self.assertEqual("2.0.9", _receipt_version(d_o2), d_o2)
+            self.assertTrue(d_o2["mutation"]["changed"], d_o2)
+            self.assertEqual("2.0.9", yaml.safe_load((repo_out / "doc" / "extensions" / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["version"])
             self.assertEqual(biz_bytes, biz_story.read_bytes(), "外网包升版绝不得触碰业务自有 adapters")
 
             # 同源升版 2.0.10 且携带与未归属业务文件同名的 adapters/scripts/story.js → 冲突保护拒绝覆写
-            m_out.write_text(m_out.read_text(encoding="utf-8").replace('version: "2.0.9"', 'version: "2.0.10"', 1), encoding="utf-8")
+            _set_manifest_version(m_out, "2.0.10")
             (inter_pkg / "adapters" / "scripts").mkdir(parents=True)
             (inter_pkg / "adapters" / "scripts" / "story.js").write_text("module.exports = { ver: '2.0.10-conflict' };\n", encoding="utf-8")
             p_o3, _ = _ext_cli(repo_out, "install", "--source", str(inter_pkg))
@@ -758,7 +798,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             publish_to_demo.pack_external_base(DEV_EXT, pkg_src)
             p_209, d_209 = _ext_cli(repo, "install", "--source", str(pkg_src))
             self.assertEqual(0, p_209.returncode, p_209.stdout + p_209.stderr)
-            self.assertEqual("2.0.8", yaml.safe_load((ext / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["version"])
+            self.assertEqual(_dev_version(), yaml.safe_load((ext / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["version"])
             self.assertFalse((ext / "devops" / ".adapt" / "install-input.json").exists(), "升级到 2.0.8 后旧 install-input.json 应已退场")
             self.assertTrue((repo / ".opencode" / "skill" / "story" / "SKILL.md").is_file())
             for retired in ("story-adaptation", "story-knowledge", "story-stats"):

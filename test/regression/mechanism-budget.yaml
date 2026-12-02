@@ -1,3 +1,4 @@
+# 2026-12-01 维护设计者 Codex 具名裁定（doc/plan/2.0.8/2026-11-28-Extension全场景交付与Story十章技术方案/评审意见/2026-12-01-第十四轮RC1实装与返修复评.md §预算裁定，对象 75fd459b）：批准第十四轮增量 G56/X28，接受截至 75fd459b 的在途实绩并授权登记 release.control_g 8533→8619 与 scripts_py interim_ceiling 6125→6336；原 8533、6125、原包起点 1806aa59、分母 4250 及最终 target 均保留供复核。
 # 2026-11-26 已批准 2.0.7 G271/X282。原包初始 G4250 不变；本版批准记录见 plan_approvals，旧批实际和追认沿原记录。
 # 2026-11-23 2.0.6：Plan 修订 2 与增量 G538/X804 已获条件授权并由设计者核准，见延续包 plan_approvals。历史分母、整版控制线及 2.0.5 未追认额继续保留。
 # 2026-11-17 用户裁定：2.0.5 S13 越额及 S14 开工在 packages 的具名记录中维护；11-13 的批准历史如下。
@@ -328,9 +329,9 @@ frozen_commit: "a1026080"
 release:
   id: "2.0.8"
   baseline_ref: "1806aa596beb1057c54b367ec227bf4de1e5b804"
-  control_g: 8533
-  approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
-  reason: 本版起点 endpoint G7451，按批准增量 G1082 取保守上界 8533。原 2.0.7 控制线 7478；此前各版投入和退场沿原包核算。
+  control_g: 8619
+  approved_by: 维护设计者 Codex 于 2026-12-01 具名裁定登记截至 75fd459b 的在途实绩（doc/plan/2.0.8/2026-11-28-Extension全场景交付与Story十章技术方案/评审意见/2026-12-01-第十四轮RC1实装与返修复评.md §预算裁定）
+  reason: 2026-12-01 第十四轮复评具名裁定批准 75fd459b 增量 G56/X28 并接受整版 endpoint G8619/X6499，登记 control_g 8533→8619；保留原 2026-11-28 用户批准控制线 8533（本版起点 endpoint G7451 + 批准增量 G1082）、原 2.0.7 控制线 7478 及原包起点/分母供复核。
 
 packages:
   - id: 2.0.0-完整实施
@@ -1053,10 +1054,10 @@ categories:
     reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 5932、期末 5847。
   scripts_py:
     description: skills/**.py（story_flow、import_sources、materials）
-    interim_ceiling: 6125
+    interim_ceiling: 6336
     target: 6100
-    approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
-    reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 6074、期末 6055。
+    approved_by: 维护设计者 Codex 于 2026-12-01 具名裁定登记截至 75fd459b 的在途实绩（doc/plan/2.0.8/2026-11-28-Extension全场景交付与Story十章技术方案/评审意见/2026-12-01-第十四轮RC1实装与返修复评.md §预算裁定）
+    reason: 2026-12-01 第十四轮复评具名裁定接受截至 75fd459b 的 scripts_py 实绩 6336，登记进行中上限 6125→6336；保留原 2026-11-28 用户批准进行中上限 6125、最终 target 6100 及 2.0.7 对应峰值 6074、期末 6055 供复核。
   hooks_mjs:
     description: hooks/**.mjs（六阶段 post_check + shared）
     interim_ceiling: 4922
