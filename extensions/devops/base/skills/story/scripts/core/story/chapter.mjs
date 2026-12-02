@@ -298,15 +298,20 @@ function designInput(ctx) {
   const design = src.ref ? `当前设计投影 ${src.projection}（蓝图 ${src.ref.blueprint_id} r${src.ref.revision}，本体 ${src.canonical}）`
     : `当前设计读不出（${src.problems.join('；')}）`;
   const versions = src.adopted?.own?.versions ?? [];
-  return `${design}；设计采用的材料版本 ${versions.join('、') || '（没有）'}`;
+  const answers = [...new Set([
+    ...(src.adopted?.answers ?? src.answers?.files ?? []).map(a => a.path),
+    ...(src.adopted?.own?.answers ?? []).map(a => a.path),
+  ].filter(Boolean))];
+  return `${design}；设计采用的材料版本 ${versions.join('、') || '（没有）'}${answers.length ? `；人答 ${answers.join('、')}` : ''}`;
 }
 
 /** 写作设计里本章各处的依据原文与本轮变动提示：与保留草稿 `starts` 共用 `sectionGuidance` 渲染。 */
 function chapterBasis(ctx, plan, chapterId) {
   const g = sectionGuidance(ctx, plan, chapterId);
-  if (!g.basisLines.length) return [`  本章依据：写作设计「${chapterId}」没有登记依据——按当前设计与来源写，不等于本章不涉及`];
+  const head = [`  ${g.header}`];
+  if (!g.basisLines.length) return [...head, `  本章依据：写作设计「${chapterId}」没有登记依据——按当前设计与来源写，不等于本章不涉及`];
   const extra = g.sections.flatMap(s => s.rechecks.map(r => `  本节待核 ${s.label}：${r}`));
-  return [...g.basisLines, ...extra];
+  return [...head, ...g.basisLines, ...extra];
 }
 
 /** 写作设计登记由这一章承接的上游图：原图全文、原件位置与要落的小节，同一张只给一次（按本次采用的原件现取）。 */

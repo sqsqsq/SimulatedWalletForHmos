@@ -3673,17 +3673,62 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         bg_sha = hashlib.sha256(bg_draft.read_bytes()).hexdigest()
         app_sha = hashlib.sha256(app_draft.read_bytes()).hexdigest()
 
+        # R1：真实登记人答 A1 → 替换为 A2，核 skeleton 与 chapter 均定位到最新人答 A2 及采用原件
+        import json, sys
+        flow_py = BUILD.parent / "story_flow.py"
+        def run_flow(*args: str) -> dict:
+            r = subprocess.run(
+                [sys.executable, str(flow_py), *args, "--feature", FEATURE, "--project-root", str(self.root)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+            )
+            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+            return json.loads(r.stdout)
+
+        def record_answer(item_id: str, question: str, reply: str) -> str:
+            qf = self.root / f"{item_id}.json"
+            qf.write_text(json.dumps({"items": [{
+                "item_id": item_id, "question": question, "options": [reply, "其他"],
+                "recommend": reply, "reason": "阻断当前写作口径",
+                "source_ref": f"doc/features/{FEATURE}/AR/story.md",
+            }]}, ensure_ascii=False), encoding="utf-8")
+            built = run_flow("status", "--questions-file", str(qf))
+            run_flow("decide", "--ask", built["ask"]["ask_id"], "--item", item_id, "--reply", reply)
+            mat = run_flow("status", "--materials")
+            files = mat["required_answers"]["exported"]["files"]
+            self.assertTrue(files, mat)
+            return f"doc/features/{FEATURE}/{files[-1]['path']}"
+
+        ans_a1 = record_answer("Q1", "口径一如何处理？", "按 A1 执行")
+        out_a1 = self.run_build("skeleton").stdout or ""
+        self.assertIn(ans_a1, out_a1, out_a1)
+        self.assertIn("采用原件 ", out_a1, out_a1)
+
+        ans_a2 = record_answer("Q2", "口径二如何收口？", "按 A2 修订")
+        self.assertNotEqual(ans_a1, ans_a2)
+
         out = self.run_build("skeleton").stdout or ""
         self.assertEqual(bg_sha, hashlib.sha256(bg_draft.read_bytes()).hexdigest(), "保留草稿字节被改动")
         self.assertEqual(app_sha, hashlib.sha256(app_draft.read_bytes()).hexdigest(), "保留附录草稿字节被改动")
         self.assertIn("草稿当前指引：AR/story-src/drafts/01-背景.md（原稿只读未改）", out)
+        self.assertIn(ans_a2, out, out)
+        self.assertNotIn(ans_a1, out, out)
+        self.assertIn("采用原件 ", out, out)
         self.assertIn("interface:NonExistent.missing", out)
         self.assertNotIn("不在本轮采用集合内", out, "S43 不得再按 v1/v10 字面版本名误判过期")
         self.assertNotIn("旧提示与当前骨架不一致", out, "S43 退出逐节反解析旧 GUIDE_MARK 差分")
         self.assertIn("草稿当前指引：AR/story-src/drafts/10-附录.md（原稿只读未改）", out)
         self.assertIn("当前附录材料分组（对照修订材料清单）：", out)
 
-        # 作者修改后通过 chapter 提交，交付正文不得残留 story-draft:guide 维护注释
+        # 留出下一章待写标记，核 chapter 提交后给下一章作者的接续输出同样带本轮依据头（定位 A2 与采用原件）
+        contract_json = json.loads((BUILD.parent.parent.parent / "contracts" / "story-chapters.json").read_text(encoding="utf-8"))
+        pending_mark = contract_json["pending_mark"]
+        ch2_title = contract_json["chapters"][1]["title"]
+        story_now = self.story_path.read_text(encoding="utf-8")
+        self.story_path.write_text(
+            story_now.replace(f"## {ch2_title}\n", f"## {ch2_title}\n\n<!-- {pending_mark}：{ch2_title} -->\n", 1),
+            encoding="utf-8",
+        )
+        # 作者修改后通过 chapter 提交：交付正文剥离 story-draft:guide，且下一章接续头同样定位到 A2 与采用原件
         r_ch = subprocess.run(
             ["node", str(BUILD), "chapter", "--chapter", "01-background", "--from", str(bg_draft),
              "--feature", FEATURE, "--project-root", str(self.root)],
@@ -3691,6 +3736,10 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         )
         self.assertEqual(0, r_ch.returncode, r_ch.stdout + r_ch.stderr)
         self.assertNotIn("story-draft:guide", self.story_path.read_text(encoding="utf-8"))
+        self.assertIn("本轮依据：", r_ch.stdout, r_ch.stdout)
+        self.assertIn(ans_a2, r_ch.stdout, r_ch.stdout)
+        self.assertNotIn(ans_a1, r_ch.stdout, r_ch.stdout)
+        self.assertIn("采用原件 ", r_ch.stdout, r_ch.stdout)
 
     def test_s09_selective_svg_restoration_preserves_mixed_view_and_discloses_invalid(self) -> None:
         """S09：两张均有有效 SVG 的图，一张显示 SVG、一张保留 Mermaid；正式命令后只恢复原 SVG 图，失效图保持 Mermaid 并披露。"""

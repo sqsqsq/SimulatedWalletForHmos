@@ -15,7 +15,7 @@
  * 本模块不写盘、不输出 stdout；围栏按 document 的规则认，不另写 Markdown 解析。
  */
 import { readText } from './context.mjs';
-import { designSource, flowMaterials } from './design-source.mjs';
+import { designSource } from './design-source.mjs';
 import {
   DIAGRAM_SYNTAXES, fenceRanges, headingPath, nativeAddresses, normalizeHeading, placeholderProblems,
 } from './document.mjs';
@@ -316,10 +316,14 @@ export function sectionGuidance(ctx, plan, chapterId) {
   const known = src.blueprint && loadNative(ctx.projectRoot).module('scripts/utils/blueprint-addressing.ts').stableAddressIndex(src.blueprint);
   const rev = src.ref ? `${src.ref.blueprint_id} r${src.ref.revision}` : '（蓝图未读出）';
   const adoptedVers = src.adopted?.own?.versions ?? [];
-  const adoptedAnswers = (src.adopted?.own?.answers ?? []).map(a => a.path);
-  const flowAns = (flowMaterials(ctx).data?.required_answers?.files ?? []).map(a => a.path ?? String(a));
+  const adoptedFiles = [...new Set((src.adopted?.own?.files ?? []).map(f => f.path).filter(Boolean))];
+  const answers = [...new Set([
+    ...(src.adopted?.answers ?? src.answers?.files ?? []).map(a => a.path),
+    ...(src.adopted?.own?.answers ?? []).map(a => a.path),
+  ].filter(Boolean))];
   const header = `本轮依据：蓝图 ${rev}；采用版本 ${adoptedVers.join('、') || '（无）'}`
-    + `${adoptedAnswers.length || flowAns.length ? `；人答 ${[...new Set([...adoptedAnswers, ...flowAns])].join('、')}` : ''}`;
+    + `${adoptedFiles.length ? `；采用原件 ${adoptedFiles.join('、')}` : ''}`
+    + `${answers.length ? `；人答 ${answers.join('、')}` : ''}`;
   const nodes = [];
   if (sk) {
     nodes.push({ at: '', under: '', notes: sk.notes });
