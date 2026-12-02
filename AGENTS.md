@@ -7,7 +7,7 @@
 | 对象/任务 | 权威位置及读取时机 |
 |---|---|
 | `extensions/` | Story Extension 开发源（机制、知识样板；宿主入口由 Framework 按 manifest 物化） |
-| `demo/` | 完整消费工程：业务代码/文档、`framework/` 发布件、消费配置、宿主物化与已装 Extension（发布版） |
+| `demo/` | 完整消费工程：业务代码/文档、`framework/` 发布件、消费配置、宿主物化与已装 Extension（候选或正式版，查插件清单） |
 | `doc/` | `spec/` 需求与版本范围，`plan/` 方案、评审与交回，`release/` 版本发布说明（只写本版增量）与维护操作；`features/` 为 CLI 测试回流产物（不入库） |
 | `doc/archive/` | 旧轮次维护资料；追溯旧设计、评审和未完成项从[归档入口](doc/archive/README.md)查找，当前任务仍从 `doc/spec/`、`doc/plan/` 进入 |
 | `README.md` | 项目说明与使用指南，只写当前状态；维护者据此分发给使用者 |
@@ -80,7 +80,7 @@
   | 规约 | 什么条件下必须做或禁止做什么 | 一条一个可独立判断的要求，写清命中条件、边界与例外；实现专名引用项目事实 |
   | 设计模式 | 什么情形适用、由哪些角色协作、怎样验证 | 适用与不适用条件、角色、骨架和验证清单；目标仓是否采用由具体需求决定 |
 
-  只收跨模块复用或全项目约束，单一业务模块与编码规范不入知识（编码规范归 Framework）。同一知识只在一个面登记；`manifest.yaml > provides.knowledge` 是激活清单唯一来源（只登记路径），正文以 frontmatter `kind`/`form`/`applies_when` 自描述，框架派生为空即报错，机制只维护消费时机和产物出口。
+  只收跨模块复用或全项目约束，单一业务模块与编码规范不入知识（编码规范归 Framework）。业务知识由目标仓在 `doc/extensions/devops/knowledge/manifest.yaml` 的 `entries` 登记并启用，同一知识只登记一次。正文以 frontmatter `kind`/`form`/`applies_when` 自描述，机制只维护消费时机与产物出口。
 - **知识不含维护信息，定位只写一处**：正文只写给消费模型（概念、事实、规范、方法步骤、依据、参考例与完成判断）；阶段路由、读写时机与命令归机制（读写规则见 `skills/story/reference/knowledge/protocol.md`，适配方法见 `skills/story-adaptation/reference/knowledge-adaptation.md`）。归属按「什么变了它才变」判。
 - **知识链**：验收「看到 → 理解 → 应用 → 传递」：看到（进入正确执行体输入）、理解（结合需求判断适用/不适用/冲突）、应用（改变产物/设计/契约实体并有可指认业务落点）、传递（下游读取上游判断与义务并落实或说明不适用）。项目事实自蓝图设计起使用（错则回真源），规约命中挂设计对象契约实体并由施工 Plan 定落点与验证，设计模式由蓝图选型并落承担实体、Plan 落实结构。判断在受其影响的设计前形成；增删改知识时通用机制不增域名、编号、文件名或特例。
 - **示例即形状**：知识示例按目标形状编写；机制在作者写该节前送达所需形状。
@@ -123,8 +123,8 @@
 
 **外网开发与发布顺序。** 本仓 `extensions/` 是独立于业务的完整交付源，demo 在 `demo/doc/extensions/` 持有正式知识及测试对接。每轮真实 CLI 起跑前执行者将候选更新到仓内 demo，运行 `framework-init` → `/story adapt`，提交并固定身份；复测前再次更新 demo。使用 RC 时，正式 CLI 测冻结的 RC，修复后递增 RC 复测。用户批准发布时，从最后通过的 RC 只提升插件清单版本为正式号，核其余交付内容一致，并保留已测 demo 的提交身份。
 
-- **Framework 与旧版首升**：demo 与测试 pin 取同源集成树（按 §6 核发布树、本地定制与物化）。首升先核旧根 manifest、已有桥、知识、对接与 usage，写前保护用户资产并原位合并启动登记；新布局保留业务根 manifest、knowledge、adapters，经项目级 init 与生成的 Story 桥进入 adapt，核目标取证或定向适配的知识、对接与游标。
+- **Framework 与旧版首升**：demo 与测试 pin 取同源集成树（按 §6 核发布树、本地定制与物化）。业务原生安装、维护前台与旧版迁移入口见[维护操作 §3](doc/release/维护操作.md#3-维护者本地安装与适配接续入口)。
 - **测试**：正式 Case 在一次性工作区运行，按 [TEST §1.2](test/TEST.md) 保存已核身份；测试运行不更新 demo 安装。
-- **版本号**：DevOps 包版本由 `extensions/devops/manifest.yaml` 声明（同源安装由 Maison 登记包身份；实际完成适配时再写 `adapted_for`）。
+- **三份清单**：目标仓的 `doc/extensions/manifest.yaml` 是宿主登记，记录插件启用状态、绑定与安装文件身份。插件清单在开发源为 `extensions/devops/manifest.yaml`，装入目标后为 `doc/extensions/devops/manifest.yaml`，声明 DevOps 包版本、公开能力与绑定。目标自有的 `doc/extensions/devops/knowledge/manifest.yaml` 登记业务知识与适配游标，实际完成适配时才写 `adapted_for`。
 - **正式发布**：从通过 CLI 的候选提交取完整 `extensions/`，核通用发行物、已测 demo 身份、已装机制同源、目标知识来源与适配结果，分别引用已测 RC 与正式包指纹（除晋升版本外内容有变即回候选测试）；跑 `python test/scripts/check_failure_modes.py`，提交带上 `doc/release/<版本>.md`、同步现状的 [README](README.md)（版本变化只写本版发布说明）及 [doc/EVOLUTION.md](doc/EVOLUTION.md) 登记。安装失败退出码 `1/2` 排障见[维护操作§6](doc/release/维护操作.md#6-安装与发布失败退出码及恢复)。
 - **内网交接**：内网 Maison 接收外网完整交付，覆盖 `base`，保留内网 `adapters`（内网发行目录只有这两者）；业务工程整体接收同一内网发行的 `base` 和 `adapters`，保留自身根清单、`knowledge` 与适配状态，执行 `framework-init` → `/story adapt`（空知识从项目事实生成，已有知识按版本差异定向适配）。详见[共建方案 §6](doc/project/2026-10-20-Maison共建讨论/08-Maison共建方案：谁做什么、东西怎么流转、怎么发版.md#6-发布物与安装)。
