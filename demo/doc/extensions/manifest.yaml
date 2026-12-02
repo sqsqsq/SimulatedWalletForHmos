@@ -36,7 +36,7 @@ plugins:
           },
         files:
           {
-            manifest.yaml: 077e2ded289d5e8cdd97c2a5df4de75c6a7022d10178f238f37b6120076b587e,
+            manifest.yaml: a39e4cfb8543a1f45132792c08d9d19a58419caaced05bae0b5b68e6dc608bdf,
             base/hooks/blueprint/author.md: 04c552fe29949af7c0bef34157fd50b36449049bbf6e121777ab06a6c441cd07,
             base/hooks/blueprint/reviewer.md: af818e9a5fd6c0ff088bd52d9329750804304497f01a23e8d38433a64032e4bf,
             base/hooks/coding/author.md: 27170760aee5faa43525e06d9f86a3e38b561374e23ffab9eeee1d2733931a32,
@@ -52,7 +52,7 @@ plugins:
             base/hooks/shared/host-chapter.mjs: 3d5750ee12b3ff2c2a059350010f97a3aeedf741a9dc5f4b728bd40bdf9caf47,
             base/hooks/shared/knowledge-application.mjs: 0633c1997c6cb8582a3432eed21257cf1ce19db16d90160a0b35c6f382c16448,
             base/hooks/shared/knowledge-task.mjs: fda43e5b3f2289d835e8fe164e8540cdcccb04dfae624b09904c6ea8cbf94816,
-            base/hooks/shared/knowledge.mjs: fa67fb704f5dd07a07dde75da83f1ef185bb4e285076cbce46b75a0fbdaf1661,
+            base/hooks/shared/knowledge.mjs: c08da5591391a395e7573ff0e9a20ce78fbcef0b16f4cd344a78fb86e0e5da2b,
             base/hooks/shared/obligations.mjs: b2654026c13c757fa228bc05defa00fe69e73ddcd918705cdb0a1413a16a7100,
             base/hooks/shared/paths.mjs: d03b93a62915531cc60822d8d57a654285c817622d363135880dc6ce0be581cc,
             base/hooks/shared/pre_verifier.mjs: da8ef737493281459258c34c65476056fd8faefa7238d781f3b605e39fdb6230,
