@@ -269,7 +269,7 @@ code, pre, .mono { font-family: var(--font-mono); }
 
 .kpi-strip {
   width: 100%;
-  margin: 0 0 36px 0;
+  margin: 0 0 40px 0;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
@@ -303,14 +303,14 @@ code, pre, .mono { font-family: var(--font-mono); }
 }
 .section-block h2 {
   width: 100%;
-  margin: 0 0 14px 0;
+  margin: 0 0 16px 0;
   font-size: 21px;
   line-height: 1.35;
   color: var(--text);
 }
 .section-block h3 {
   width: 100%;
-  margin: 26px 0 10px 0;
+  margin: 28px 0 12px 0;
   font-size: 16px;
   line-height: 1.4;
   color: var(--text);
@@ -318,23 +318,35 @@ code, pre, .mono { font-family: var(--font-mono); }
   align-items: center;
   gap: 8px;
 }
-.lead-note {
-  width: 100%;
-  margin: 0 0 14px 0;
-  color: var(--text-muted);
-  font-size: 14.5px;
-  line-height: 1.7;
-}
-.boundary-note {
+
+.fact-strip {
   width: 100%;
   margin: 12px 0 0 0;
-  padding: 10px 14px;
-  background: var(--bg-subtle);
+  background: var(--bg-surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-ctl);
+  border-radius: var(--radius-panel);
+  padding: 12px 16px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 20px;
+}
+.fact-strip.single {
+  grid-template-columns: 1fr;
+}
+.fact-item {
   font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+.fact-item strong {
   color: var(--text);
-  line-height: 1.65;
+}
+.fact-item code {
+  font-size: 12.5px;
+  background: var(--bg-subtle);
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--text);
 }
 
 .card-grid-2 {
@@ -389,29 +401,21 @@ code, pre, .mono { font-family: var(--font-mono); }
 
 .diagram-card {
   width: 100%;
-  margin: 14px 0 16px 0;
+  margin: 12px 0 14px 0;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
-  padding: 18px 20px 14px;
+  padding: 18px 20px;
 }
 .diagram-card svg {
   width: 100%;
   height: auto;
   display: block;
 }
-.diagram-card figcaption {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-  font-size: 12.5px;
-  color: var(--text-muted);
-  line-height: 1.55;
-}
 
 .table-wrap {
   width: 100%;
-  margin: 14px 0 16px 0;
+  margin: 12px 0 14px 0;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
@@ -482,26 +486,6 @@ td code {
   line-height: 1.55;
 }
 
-details.appendix-details {
-  width: 100%;
-  margin: 20px 0 0 0;
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-  padding: 14px 18px;
-}
-details.appendix-details summary {
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 14.5px;
-  color: var(--text);
-}
-details.appendix-details[open] summary {
-  margin-bottom: 14px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
-}
-
 /* SVG shared typography & classes */
 .svg-title { font-family: var(--font-sans); font-size: 13px; font-weight: 700; fill: var(--text); }
 .svg-label { font-family: var(--font-sans); font-size: 12px; font-weight: 600; fill: var(--text); }
@@ -553,12 +537,12 @@ details.appendix-details[open] summary {
   .theme-btn { width: auto; padding: 0 12px; }
   .main-area { padding: 20px 16px 48px; }
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .card-grid-2, .card-grid-3, .step-chain { grid-template-columns: 1fr; }
+  .card-grid-2, .card-grid-3, .step-chain, .fact-strip { grid-template-columns: 1fr; }
 }
 @media print {
   .sidebar { display: none; }
   .main-area { padding: 0; }
-  .diagram-card, .table-wrap, .info-card { break-inside: avoid; }
+  .diagram-card, .table-wrap, .info-card, .fact-strip { break-inside: avoid; }
 }
 </style>
 </head>
@@ -584,6 +568,7 @@ details.appendix-details[open] summary {
       <a class="toc-link" href="#sec-6">6. 项目知识行动闭环</a>
       <a class="toc-link" href="#sec-7">7. 三方发行与增量合并</a>
       <a class="toc-link" href="#sec-8">8. 验证体系与现状差距</a>
+      <a class="toc-link toc-sub" href="#sec-8-3">核心权威依据基线</a>
     </nav>
     <button type="button" class="theme-btn" id="themeToggle" aria-label="切换浅色或深色主题" title="切换浅色/深色主题">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -609,17 +594,17 @@ details.appendix-details[open] summary {
 
       <section class="kpi-strip" aria-label="关键质量基线指标">
         <div class="kpi-card">
-          <span class="kpi-label">离线全量用例 (`handback`)</span>
+          <span class="kpi-label">离线全量用例 (<code>handback</code>)</span>
           <span class="kpi-val tabular">2,304</span>
           <span class="badge badge-ok">✓ 已实现 · 全通过</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">失败模式校验 (`failure-modes`)</span>
+          <span class="kpi-label">失败模式校验 (<code>failure-modes</code>)</span>
           <span class="kpi-val tabular">56</span>
           <span class="badge badge-ok">✓ 0 失败</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">运行器离线单测 (`cli-tests`)</span>
+          <span class="kpi-label">运行器离线单测 (<code>cli-tests</code>)</span>
           <span class="kpi-val tabular">78</span>
           <span class="badge badge-ok">✓ 已实现 · 全通过</span>
         </div>
@@ -638,7 +623,6 @@ details.appendix-details[open] summary {
       <!-- Section 1 -->
       <section class="section-block" id="sec-1">
         <h2>1. 产品定位与设计理念</h2>
-        <p class="lead-note">传统交付中产品文档、系统设计与代码各自割裂，工程规范靠人肉核对；Story Extension 2.x 让模型接管结构化设计与成文，人类只保留关键裁决。</p>
 
         <h3 id="sec-1-2">1.1 四项核心设计理念</h3>
         <div class="card-grid-2">
@@ -704,7 +688,6 @@ details.appendix-details[open] summary {
             <text class="svg-sub" x="728" y="124">知识自动入阶段且不靠记忆</text>
             <text class="svg-sub" x="728" y="142">门禁报错自动修 · 少打断人</text>
           </svg>
-          <figcaption>四项设计理念分别锁定真源唯一性、人机职责边界、知识可落地点与底座可升级性。</figcaption>
         </figure>
 
         <h3>1.2 交付范式前后对比</h3>
@@ -716,7 +699,7 @@ details.appendix-details[open] summary {
             <tbody>
               <tr>
                 <td><strong>设计与叙事真源</strong></td>
-                <td>多份文档并存且口径易漂移</td>
+                <td>需求、设计、代码与用例各自割裂，口径易漂移</td>
                 <td><ul class="cell-list"><li>蓝图单源定设计</li><li>十章 Story 单向投影</li></ul></td>
               </tr>
               <tr>
@@ -742,7 +725,6 @@ details.appendix-details[open] summary {
       <!-- Section 2 -->
       <section class="section-block" id="sec-2">
         <h2>2. 底座协同与扩展边界</h2>
-        <p class="lead-note">Extension 挂接于 Framework 3.1.0 通用引擎之上，同时与目标业务工程的私有知识及环境脚本划清物理边界。</p>
 
         <h3>2.1 分层架构与扩展接点</h3>
         <figure class="diagram-card">
@@ -752,7 +734,6 @@ details.appendix-details[open] summary {
                 <path d="M0,1 L9,5 L0,9 z" fill="var(--accent)"></path>
               </marker>
             </defs>
-            <!-- Layer 1: Framework -->
             <rect class="svg-zone" x="16" y="14" width="928" height="92" rx="8"></rect>
             <text class="svg-title" x="32" y="36">AgentMaison Framework 3.1.0（通用引擎底座 · 上游 f9c41f63）</text>
             <rect class="svg-box" x="32" y="48" width="290" height="44" rx="6"></rect>
@@ -765,14 +746,12 @@ details.appendix-details[open] summary {
             <text class="svg-label" x="654" y="67">官方独立验证器</text>
             <text class="svg-sub" x="654" y="83">harness-runner.ts --execute-verifier</text>
 
-            <!-- Bridge -->
             <path class="svg-line-accent" d="M480,106 L480,140" marker-end="url(#arr2)"></path>
             <rect class="svg-zone-accent" x="150" y="116" width="660" height="26" rx="6"></rect>
             <text class="svg-accent" x="480" y="133" text-anchor="middle">公共扩展点：package-manifest hooks · phase_bindings · rules overlays</text>
 
-            <!-- Layer 2: Extension -->
             <rect class="svg-zone-accent" x="16" y="148" width="928" height="92" rx="8"></rect>
-            <text class="svg-title" x="32" y="170">Story Extension 2.x（需求编排与知识扩展层）</text>
+            <text class="svg-title" x="32" y="170">Story Extension 2.x（需求编排与知识扩展层 · 严禁复制影子阶段调度器）</text>
             <rect class="svg-box" x="32" y="182" width="290" height="44" rx="6"></rect>
             <text class="svg-label" x="46" y="201">/story 命令生命周期</text>
             <text class="svg-sub" x="46" y="217">init · archive · restore · update · adapt · stats</text>
@@ -783,12 +762,10 @@ details.appendix-details[open] summary {
             <text class="svg-label" x="654" y="201">知识路由与义务投影</text>
             <text class="svg-sub" x="654" y="217">story-knowledge + knowledge-task.mjs</text>
 
-            <!-- Links to Business Project -->
             <path class="svg-line-accent" d="M176,240 L176,272" marker-end="url(#arr2)"></path>
             <path class="svg-line-accent" d="M480,240 L480,272" marker-end="url(#arr2)"></path>
             <path class="svg-line-accent" d="M784,240 L784,272" marker-end="url(#arr2)"></path>
 
-            <!-- Layer 3: Business Engineering -->
             <rect class="svg-zone-ok" x="16" y="274" width="928" height="78" rx="8"></rect>
             <text class="svg-title" x="32" y="295">目标业务工程（消费仓私有空间）</text>
             <rect class="svg-box" x="32" y="305" width="290" height="36" rx="6"></rect>
@@ -798,9 +775,10 @@ details.appendix-details[open] summary {
             <rect class="svg-box" x="640" y="305" width="288" height="36" rx="6"></rect>
             <text class="svg-sub" x="654" y="327">业务源码 · doc/features/ · doc/usage.json</text>
           </svg>
-          <figcaption>三层严格按公共扩展点、CLI 回执与清单路径解耦，严禁在扩展层复制影子阶段调度器。</figcaption>
         </figure>
-        <div class="boundary-note"><strong>图外边界</strong>：测试运行器仅在启动测试宿主时通过命令行参数禁用目标模式（goal-mode），该测试配置不进入业务工程。</div>
+        <div class="fact-strip single">
+          <div class="fact-item"><strong>测试宿主隔离参数</strong>：测试运行器仅在启动测试宿主时通过命令行参数禁用目标模式（<code>goal-mode</code>），该配置不进入业务工程。</div>
+        </div>
 
         <h3>2.2 职责边界与变更归属</h3>
         <div class="table-wrap">
@@ -835,7 +813,6 @@ details.appendix-details[open] summary {
       <!-- Section 3 -->
       <section class="section-block" id="sec-3">
         <h2>3. 内部架构与功能全景</h2>
-        <p class="lead-note">扩展包由通用机制、环境适配与业务知识三大模块协同运转，面向开发者统一暴露 8 个 <code>/story</code> 命令与 6 个核心领域载体。</p>
 
         <h3>3.1 核心包模块架构</h3>
         <figure class="diagram-card">
@@ -845,7 +822,6 @@ details.appendix-details[open] summary {
                 <path d="M0,1 L9,5 L0,9 z" fill="var(--accent)"></path>
               </marker>
             </defs>
-            <!-- BASE -->
             <rect class="svg-zone-accent" x="16" y="14" width="464" height="260" rx="8"></rect>
             <text class="svg-title" x="32" y="36">&lt;ext&gt;/base/（通用机制包）</text>
             <rect class="svg-box" x="32" y="50" width="432" height="44" rx="6"></rect>
@@ -867,7 +843,6 @@ details.appendix-details[open] summary {
             <text class="svg-sub" x="46" y="231">blueprint + 六阶段 author/post_check · pre_verifier</text>
             <text class="svg-mono" x="46" y="248">shared/: knowledge-task · gate · story-view · contracts</text>
 
-            <!-- ADAPTERS -->
             <rect class="svg-zone" x="514" y="14" width="430" height="126" rx="8"></rect>
             <text class="svg-title" x="530" y="36">&lt;ext&gt;/adapters/（环境适配层）</text>
             <rect class="svg-box" x="530" y="48" width="234" height="78" rx="6"></rect>
@@ -879,7 +854,6 @@ details.appendix-details[open] summary {
             <text class="svg-sub" x="788" y="88">环境专属问题反馈</text>
             <text class="svg-sub" x="788" y="106">薄路由透传原话</text>
 
-            <!-- KNOWLEDGE -->
             <rect class="svg-zone-ok" x="514" y="156" width="430" height="118" rx="8"></rect>
             <text class="svg-title" x="530" y="178">&lt;ext&gt;/knowledge/（目标业务仓私有）</text>
             <rect class="svg-box" x="530" y="192" width="126" height="68" rx="6"></rect>
@@ -892,12 +866,13 @@ details.appendix-details[open] summary {
             <text class="svg-label" x="816" y="214">design-patterns/</text>
             <text class="svg-sub" x="816" y="234">跨模块模式骨架</text>
 
-            <!-- Arrows -->
             <path class="svg-line-accent" d="M480,126 L514,96" marker-end="url(#arr3)"></path>
             <path class="svg-line-accent" d="M480,224 L514,224" marker-end="url(#arr3)"></path>
           </svg>
-          <figcaption>内网完整对接脚本含入口、命令、通信与公共工具共 12 个模块，外网演示环境采用精简等效脚本组。</figcaption>
         </figure>
+        <div class="fact-strip single">
+          <div class="fact-item"><strong>环境脚本差异</strong>：内网完整对接脚本包含入口、命令、通信与公共工具共 <span class="tabular">12</span> 个模块，外网演示环境采用精简等效脚本组。</div>
+        </div>
 
         <h3 id="sec-3-2">3.2 命令入口与能力矩阵</h3>
         <div class="table-wrap">
@@ -990,7 +965,6 @@ details.appendix-details[open] summary {
       <!-- Section 4 -->
       <section class="section-block" id="sec-4">
         <h2>4. 端到端需求流转</h2>
-        <p class="lead-note">入口按单号前缀分流系统单与本地单，随后在材料关卡合流进入同一状态机与质量门禁。</p>
 
         <h3>4.1 系统单与本地单链路</h3>
         <figure class="diagram-card">
@@ -1000,7 +974,6 @@ details.appendix-details[open] summary {
                 <path d="M0,1 L9,5 L0,9 z" fill="var(--accent)"></path>
               </marker>
             </defs>
-            <!-- Row 1: Entry & Branch -->
             <rect class="svg-zone-accent" x="20" y="16" width="166" height="44" rx="6"></rect>
             <text class="svg-label" x="103" y="42" text-anchor="middle">/story init &lt;编号&gt;</text>
 
@@ -1008,7 +981,6 @@ details.appendix-details[open] summary {
             <rect class="svg-box" x="228" y="16" width="120" height="44" rx="6"></rect>
             <text class="svg-label" x="288" y="42" text-anchor="middle">单号前缀分流</text>
 
-            <!-- Branch AR vs Local -->
             <path class="svg-line-accent" d="M348,28 L392,28" marker-end="url(#arr4)"></path>
             <rect class="svg-box" x="396" y="8" width="268" height="42" rx="6"></rect>
             <text class="svg-label" x="410" y="26">AR 开头（系统单）</text>
@@ -1019,14 +991,12 @@ details.appendix-details[open] summary {
             <text class="svg-label" x="410" y="76">非 AR（本地单）</text>
             <text class="svg-sub" x="410" y="92">跳过鉴权 · 材料放入 inbox/ 或 upstream.md</text>
 
-            <!-- Merge to Mat & Gate1 -->
             <path class="svg-line-accent" d="M664,29 L704,50" marker-end="url(#arr4)"></path>
             <path class="svg-line-accent" d="M664,79 L704,58" marker-end="url(#arr4)"></path>
             <rect class="svg-zone-warn" x="708" y="24" width="232" height="58" rx="6"></rect>
             <text class="svg-warn" x="722" y="46">⏸ 材料关卡（material_scope）</text>
             <text class="svg-sub" x="722" y="66">导入并确认补料或按现有全部继续</text>
 
-            <!-- Row 2: Blueprint & Story -->
             <path class="svg-line-accent" d="M824,82 L824,116 L240,116 L240,136" marker-end="url(#arr4)"></path>
 
             <rect class="svg-box" x="20" y="140" width="276" height="58" rx="6"></rect>
@@ -1043,7 +1013,6 @@ details.appendix-details[open] summary {
             <text class="svg-label" x="642" y="164">十章骨架成文与独立读者审查</text>
             <text class="svg-sub" x="642" y="183">story-build skeleton → 登记 → 交付门</text>
 
-            <!-- Row 3: Delivery Gate & Archive/Update -->
             <path class="svg-line-accent" d="M784,198 L784,226 L180,226 L180,248" marker-end="url(#arr4)"></path>
 
             <rect class="svg-zone-warn" x="20" y="252" width="246" height="58" rx="6"></rect>
@@ -1066,8 +1035,11 @@ details.appendix-details[open] summary {
             <text class="svg-sub" x="664" y="284">评审批注 / 新料 → ⏸ 补料确认</text>
             <text class="svg-sub" x="664" y="302">三方合并 → 先改蓝图 → 重投影 Story</text>
           </svg>
-          <figcaption>两类单据共用同一工作区目录与十章合同；系统单凭据由 <code>token.js</code> 或本地宿主配置读取（缺失时向用户索取，取材失败即停），本地单止于仓内 Story 或施工阶段。</figcaption>
         </figure>
+        <div class="fact-strip">
+          <div class="fact-item"><strong>共用目录与十章合同</strong>：系统单与本地单共用同一工作区目录与十章结构合同。</div>
+          <div class="fact-item"><strong>鉴权与终点差异</strong>：系统单凭据由 <code>token.js</code> 或本地宿主配置读取（缺失时向用户索取，取材失败即停）；本地单无远端系统，止于仓内 Story 或施工阶段。</div>
+        </div>
 
         <h3 id="sec-4-2">4.2 人工停等真值表</h3>
         <div class="table-wrap">
@@ -1087,14 +1059,16 @@ details.appendix-details[open] summary {
             </tbody>
           </table>
         </div>
+        <div class="fact-strip single">
+          <div class="fact-item"><strong>表外自修原则</strong>：真值表之外的门禁报错或自查修稿均由模型按契约自动修复，不打断人工。</div>
+        </div>
       </section>
 
       <!-- Section 5 -->
       <section class="section-block" id="sec-5">
         <h2>5. 业务叙事与视图切换</h2>
-        <p class="lead-note">业务交付件遵循“蓝图单向投影 + 固定十章十号 + 同 ID 增强 SVG 切换”，让未读过代码的评审人一文看懂。</p>
 
-        <h3>5.1 蓝图投影与十章契约</h3>
+        <h3>5.1 蓝图投影、十章契约与视图切换</h3>
         <figure class="diagram-card">
           <svg viewBox="0 0 960 218" role="img" aria-label="Blueprint 向固定十章十号与同 ID 增强 SVG 投影切换链">
             <defs>
@@ -1102,14 +1076,12 @@ details.appendix-details[open] summary {
                 <path d="M0,1 L9,5 L0,9 z" fill="var(--accent)"></path>
               </marker>
             </defs>
-            <!-- Blueprint -->
             <rect class="svg-zone-accent" x="16" y="20" width="210" height="86" rx="8"></rect>
             <text class="svg-title" x="30" y="46">Blueprint 唯一真源</text>
             <text class="svg-sub" x="30" y="66">需求 · 对象 · 决定 · 埋点</text>
             <text class="svg-sub" x="30" y="84">严禁跳过蓝图直接改 Story</text>
 
             <path class="svg-line-accent" d="M226,63 L264,63" marker-end="url(#arr5)"></path>
-            <!-- Ten Chapters -->
             <rect class="svg-box" x="268" y="14" width="676" height="98" rx="8"></rect>
             <text class="svg-title" x="284" y="38">AR/story.md 固定十章十号（不适用保留章号写依据 · 主叙事零工程标识）</text>
             <rect class="svg-zone" x="284" y="48" width="122" height="24" rx="4"></rect><text class="svg-sub" x="292" y="64">1.背景 · 2.术语</text>
@@ -1119,7 +1091,6 @@ details.appendix-details[open] summary {
             <rect class="svg-zone-accent" x="816" y="48" width="114" height="24" rx="4"></rect><text class="svg-accent" x="824" y="64">9.交付 · 10.附录</text>
             <text class="svg-sub" x="284" y="96">正文：业务语言 + 图表优先 ｜ 附录：精确接口、脱敏口径、点位表、规约与材料清单</text>
 
-            <!-- SVG Toggle Row -->
             <rect class="svg-box" x="16" y="136" width="286" height="66" rx="6"></rect>
             <text class="svg-label" x="30" y="160">正式图源（.mmd）</text>
             <text class="svg-mono" x="30" y="182">AR/story-src/figures/&lt;ID&gt;.mmd</text>
@@ -1134,14 +1105,16 @@ details.appendix-details[open] summary {
             <text class="svg-label" x="684" y="160">切换视图.cmd ↔ /story archive</text>
             <text class="svg-sub" x="684" y="182">归档临时切回 .mmd 上传，完毕恢复 SVG</text>
           </svg>
-          <figcaption>修改图意必须回改 <code>.mmd</code> 与对应业务依据；独立读者具备看图能力时必核增强 SVG，不具备时显式跳过识图并说明原因。</figcaption>
         </figure>
+        <div class="fact-strip">
+          <div class="fact-item"><strong>图源唯一与章号规则</strong>：修改图意必须回改 <code>.mmd</code> 与对应业务依据，禁从正文或 SVG 反向改源；不适用章节保留章号并写明依据，禁止删号或跳号。</div>
+          <div class="fact-item"><strong>独立视觉核查</strong>：增强图须经独立读者在具备真实看图能力时对照原图核查；不具备看图能力时显式跳过识图并说明原因。</div>
+        </div>
       </section>
 
       <!-- Section 6 -->
       <section class="section-block" id="sec-6">
         <h2>6. 项目知识行动闭环</h2>
-        <p class="lead-note">项目知识通过「看到 → 理解 → 应用 → 传递」四步闭环穿透全链，禁止仅在文档列“声明表”而不落进设计与施工实体。</p>
 
         <h3>6.1 三类知识与四步闭环</h3>
         <figure class="diagram-card">
@@ -1181,7 +1154,6 @@ details.appendix-details[open] summary {
             <rect class="svg-zone-warn" x="16" y="150" width="928" height="48" rx="6"></rect>
             <text class="svg-warn" x="32" y="179">门禁红线：仅列出适用规范清单而不挂接蓝图设计对象与施工契约实体的“声明表”，判定为无效应用。</text>
           </svg>
-          <figcaption>知识覆盖蓝图、Story 与施工六阶段全链路，由 <code>phase_bindings</code> 与 <code>knowledge-task.mjs</code> 强制送达。</figcaption>
         </figure>
 
         <h3>6.2 知识形态与落点矩阵</h3>
@@ -1212,6 +1184,9 @@ details.appendix-details[open] summary {
             </tbody>
           </table>
         </div>
+        <div class="fact-strip single">
+          <div class="fact-item"><strong>解析分派依据</strong>：框架按 frontmatter 的 <code>kind × form</code> 四种合法形态自动分派解析器，不从正文猜结构。</div>
+        </div>
 
         <h3>6.3 运营指标追踪链</h3>
         <div class="step-chain">
@@ -1236,7 +1211,6 @@ details.appendix-details[open] summary {
       <!-- Section 7 -->
       <section class="section-block" id="sec-7">
         <h2>7. 三方发行与增量合并</h2>
-        <p class="lead-note">外网、内网与业务工程按物理目录划清所有权；评审回流通过三份活稿留底保护人工修订与蓝图真源。</p>
 
         <h3>7.1 三方目录与首装适配</h3>
         <figure class="diagram-card">
@@ -1275,8 +1249,11 @@ details.appendix-details[open] summary {
             <text class="svg-sub" x="622" y="160">首装空知识：真实配置取证起草 + 一次范围确认</text>
             <text class="svg-mono" x="622" y="180">manifest.yaml + adaptation.yaml (adapted_for)</text>
           </svg>
-          <figcaption>已有知识升级按游标定向修订（可零新增）；物化业务根入口文件（<code>AGENTS.md</code> / <code>CLAUDE.md</code>）时逐字节保护业务手写区。</figcaption>
         </figure>
+        <div class="fact-strip">
+          <div class="fact-item"><strong>无样例首装起步</strong>：检测到正式 <code>knowledge/</code> 为空时，<code>/story adapt</code> 直接从目标仓真实配置、模块入口与常规操作取证起草，经一次范围确认与独立审查后写入版本游标。</div>
+          <div class="fact-item"><strong>升级与入口保护</strong>：无游标已有知识按基线核对补漏，已适配知识按演进条目定向修订（可零新增）；物化 <code>AGENTS.md</code> / <code>CLAUDE.md</code> 时逐字节保护业务手写区。</div>
+        </div>
 
         <h3>7.2 评审回流与三方合并</h3>
         <figure class="diagram-card">
@@ -1317,20 +1294,21 @@ details.appendix-details[open] summary {
             <text class="svg-warn" x="656" y="160">同段互斥业务承诺</text>
             <text class="svg-sub" x="656" y="178">权威调和 · 仍互斥则 ⏸ 交人裁决或记 gap</text>
           </svg>
-          <figcaption>不满意本轮更新时可通过 <code>update --action restore</code> 退回开轮前快照；远端覆盖冲突未获授权绝不覆写。</figcaption>
         </figure>
+        <div class="fact-strip single">
+          <div class="fact-item"><strong>回滚与覆盖保护</strong>：不满意本轮更新结果时可通过 <code>update --action restore</code> 退回开轮前备份快照；远端覆盖冲突未获授权前绝不覆写。</div>
+        </div>
       </section>
 
       <!-- Section 8 -->
       <section class="section-block" id="sec-8">
         <h2>8. 验证体系与现状差距</h2>
-        <p class="lead-note">质量结论严格拆分为三层独立记账，禁止以静态代码绿测冒充真实模型能力或线上联调通过。</p>
 
         <h3>8.1 三层质量证据边界</h3>
         <div class="card-grid-3">
           <article class="info-card">
             <div class="info-card-head"><h4 class="info-card-title">1. 确定性门禁与离线测试</h4><span class="badge badge-ok">✓ 全绿</span></div>
-            <p><strong>工具</strong>：<code>post_check.mjs</code>、<code>story-build check</code>、<code>adapt-scan --check</code>、<code>assembly</code>（267 子项）、<code>handback</code>（<span class="tabular">2,304</span> 用例 / <span class="tabular">56</span> 失败模式 / <span class="tabular">78</span> CLI 单测）。</p>
+            <p><strong>工具</strong>：<code>post_check.mjs</code>、<code>story-build check</code>、<code>adapt-scan --check</code>、<code>assembly</code>（<span class="tabular">267</span> 子项）、<code>handback</code>（<span class="tabular">2,304</span> 用例 / <span class="tabular">56</span> 失败模式 / <span class="tabular">78</span> CLI 单测）。</p>
             <p><strong>能证明</strong>：布局与十章完整、SHA 与 AST 迁移、运行器无死锁。<br><strong>不能代替</strong>：大模型读懂业务或设计正确。</p>
           </article>
           <article class="info-card">
@@ -1346,7 +1324,6 @@ details.appendix-details[open] summary {
         </div>
 
         <h3>8.2 候选状态与差距清单</h3>
-        <p class="lead-note">下表以基线 <code>9213cb10</code>（候选 <code>d6cbeaf5</code>）披露全量状态，并同步记录最新工作区 <code>78bfb925</code>（<code>@41</code> 候选 <code>247ff954</code>）。</p>
         <div class="table-wrap">
           <table>
             <thead>
@@ -1362,13 +1339,13 @@ details.appendix-details[open] summary {
               <tr>
                 <td><strong>底座零补丁与官方验证器</strong></td>
                 <td><span class="badge badge-ok">已实现</span></td>
-                <td><ul class="cell-list"><li>撤除 19 个本地补丁与旧验证器</li><li>仅测试运行器留单参数禁用目标模式</li></ul></td>
+                <td><ul class="cell-list"><li>撤除 <span class="tabular">19</span> 个本地补丁与旧验证器</li><li>仅测试运行器留单参数禁用目标模式</li></ul></td>
                 <td><code>AGENTS.md</code> · <code>RELEASE-MANIFEST.json</code> · <code>dsh-interactive.patch.yml</code></td>
               </tr>
               <tr>
                 <td><strong>根级宿主入口极简导航</strong></td>
                 <td><span class="badge badge-warn">在途</span></td>
-                <td><ul class="cell-list"><li>收窄至 0–2 条已定案</li><li>随附 <code>ce0da85d</code> 底座待上游合入</li></ul></td>
+                <td><ul class="cell-list"><li>收窄至 <span class="tabular">0–2</span> 条已定案</li><li>随附 <code>ce0da85d</code> 底座待上游合入</li></ul></td>
                 <td><code>doc/spec/2.0.7/2026-11-26-Story交付质量与环境对接.md</code>（K13）</td>
               </tr>
               <tr>
@@ -1386,7 +1363,7 @@ details.appendix-details[open] summary {
               <tr>
                 <td><strong>根文档与旧流程说明同步</strong></td>
                 <td><span class="badge badge-warn">在途</span></td>
-                <td><ul class="cell-list"><li>根 README 仍留 <code>1.9.9</code> 旧口径</li><li>待真实 CLI 获准发版后统一刷新</li></ul></td>
+                <td><ul class="cell-list"><li>根 README 仍留 <code>1.9.9</code> 与 <code>AR/review.md</code> 旧口径</li><li>待真实 CLI 获准发版后统一刷新</li></ul></td>
                 <td><code>README.md</code> · <code>doc/release/需求交付流程.md</code></td>
               </tr>
               <tr>
@@ -1411,30 +1388,28 @@ details.appendix-details[open] summary {
           </table>
         </div>
 
-        <details class="appendix-details">
-          <summary>来源权威清单与 SHA256 核验基线（按需展开查阅）</summary>
-          <div class="table-wrap" style="margin:0;">
-            <table>
-              <thead>
-                <tr><th>优先级</th><th>仓内原件路径</th><th>SHA256 前 16 位</th><th>支撑章节</th></tr>
-              </thead>
-              <tbody>
-                <tr><td>P1</td><td><code>doc/spec/2.0.7/2026-11-26-Story交付质量与环境对接.md</code></td><td><code>180ab3eed222e1f3</code></td><td>全链需求与差距</td></tr>
-                <tr><td>P1</td><td><code>doc/spec/2.0.6/2026-11-23-目录调整与适配.md</code></td><td><code>7efbd8d8a3b5301d</code></td><td>投影、十章与三方发行</td></tr>
-                <tr><td>P1</td><td><code>doc/spec/2.0.5/2026-11-12-蓝图下的人工确认与范围收敛.md</code></td><td><code>7254db844129a8bb</code></td><td>退出旧件与合稿</td></tr>
-                <tr><td>P2</td><td><code>extensions/base/package-manifest.yaml</code></td><td><code>df55e03c60c91c5b</code></td><td>包注册与阶段 hooks</td></tr>
-                <tr><td>P2</td><td><code>extensions/base/skills/story/SKILL.md</code></td><td><code>117219a2ac3416a3</code></td><td>命令路由与停等真值表</td></tr>
-                <tr><td>P2</td><td><code>extensions/base/skills/story/phases/story-write.md</code></td><td><code>25361fe037105be2</code></td><td>十章结构与图文分工</td></tr>
-                <tr><td>P2</td><td><code>extensions/base/skills/story/reference/svg.md</code></td><td><code>1ac0793095cc0ab6</code></td><td>同 ID 增强 SVG 切换</td></tr>
-                <tr><td>P2</td><td><code>extensions/base/skills/story/reference/knowledge/protocol.md</code></td><td><code>68a29fe734783122</code></td><td>四格形态与实体投影</td></tr>
-                <tr><td>P2</td><td><code>extensions/base/skills/story-adaptation/SKILL.md</code></td><td><code>3160157fc7ea3b4a</code></td><td>就地安装升级与首装</td></tr>
-                <tr><td>P2</td><td><code>demo/framework/RELEASE-MANIFEST.json</code></td><td><code>3301d31f067227bb</code></td><td>Framework 3.1.0 身份</td></tr>
-                <tr><td>P3</td><td><code>doc/plan/2.0.7/.../2026-11-28-013600-S33-S39联合返修与@40基线交回.md</code></td><td><code>c1b216c7a1d12de6</code></td><td><code>d6cbeaf5</code> 离线验证</td></tr>
-                <tr><td>P4</td><td><code>AGENTS.md</code> · <code>GLOSSARY.md</code> · <code>test/TEST.md</code></td><td><code>34b2bba7e2ac469e</code></td><td>零补丁与三层证据边界</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </details>
+        <h3 id="sec-8-3">8.3 核心权威依据基线</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>优先级</th><th>仓内原件路径</th><th>SHA256 前 16 位</th><th>支撑章节</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>P1</td><td><code>doc/spec/2.0.7/2026-11-26-Story交付质量与环境对接.md</code></td><td class="tabular"><code>180ab3eed222e1f3</code></td><td>全链需求与差距</td></tr>
+              <tr><td>P1</td><td><code>doc/spec/2.0.6/2026-11-23-目录调整与适配.md</code></td><td class="tabular"><code>7efbd8d8a3b5301d</code></td><td>投影、十章与三方发行</td></tr>
+              <tr><td>P1</td><td><code>doc/spec/2.0.5/2026-11-12-蓝图下的人工确认与范围收敛.md</code></td><td class="tabular"><code>7254db844129a8bb</code></td><td>退出旧件与合稿</td></tr>
+              <tr><td>P2</td><td><code>extensions/base/package-manifest.yaml</code></td><td class="tabular"><code>df55e03c60c91c5b</code></td><td>包注册与阶段 hooks</td></tr>
+              <tr><td>P2</td><td><code>extensions/base/skills/story/SKILL.md</code></td><td class="tabular"><code>117219a2ac3416a3</code></td><td>命令路由与停等真值表</td></tr>
+              <tr><td>P2</td><td><code>extensions/base/skills/story/phases/story-write.md</code></td><td class="tabular"><code>25361fe037105be2</code></td><td>十章结构与图文分工</td></tr>
+              <tr><td>P2</td><td><code>extensions/base/skills/story/reference/svg.md</code></td><td class="tabular"><code>1ac0793095cc0ab6</code></td><td>同 ID 增强 SVG 切换</td></tr>
+              <tr><td>P2</td><td><code>extensions/base/skills/story/reference/knowledge/protocol.md</code></td><td class="tabular"><code>68a29fe734783122</code></td><td>四格形态与实体投影</td></tr>
+              <tr><td>P2</td><td><code>extensions/base/skills/story-adaptation/SKILL.md</code></td><td class="tabular"><code>3160157fc7ea3b4a</code></td><td>就地安装升级与首装</td></tr>
+              <tr><td>P2</td><td><code>demo/framework/RELEASE-MANIFEST.json</code></td><td class="tabular"><code>3301d31f067227bb</code></td><td>Framework 3.1.0 身份</td></tr>
+              <tr><td>P3</td><td><code>doc/plan/2.0.7/.../2026-11-28-013600-S33-S39联合返修与@40基线交回.md</code></td><td class="tabular"><code>c1b216c7a1d12de6</code></td><td><code>d6cbeaf5</code> 离线验证</td></tr>
+              <tr><td>P4</td><td><code>AGENTS.md</code> · <code>GLOSSARY.md</code> · <code>test/TEST.md</code></td><td class="tabular"><code>34b2bba7e2ac469e</code></td><td>零补丁与三层证据边界</td></tr>
+            </tbody>
+          </table>
+        </div>
       </section>
     </div>
   </main>
