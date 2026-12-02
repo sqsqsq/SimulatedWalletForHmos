@@ -153,7 +153,12 @@ def pack_external_base(source: Path, dest_root: Path) -> list[str]:
     base = package_base_dir(source)
     if manifest is None or base is None:
         raise InputError([f"源缺少 2.0 正式插件清单（kind: plugin）或 base/ 目录（旧 1.x 源已退出）：{source}"])
-    if (source / "base" / "package-manifest.yaml").is_file() or (source / "package-manifest.yaml").is_file():
+    if any(p.is_file() for p in (
+        source / "base" / "package-manifest.yaml",
+        source / "package-manifest.yaml",
+        base / "package-manifest.yaml",
+        manifest.parent / "package-manifest.yaml",
+    )):
         raise InputError([f"检测到混合或旧 1.x package-manifest.yaml 来源，拒绝打包：{source}"])
     verify_external_base(base)
     dest_root = Path(dest_root)
@@ -181,10 +186,9 @@ def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool
     install_source = install_root / "devops"
     if install_root.is_symlink() or install_root.is_junction() or install_source.is_symlink() or install_source.is_junction():
         raise InputError([f"安装来源不得经过链接或重解析点：{install_source}"])
-    if not dry_run:
-        install_root.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="story-plugin-", dir=None if dry_run else install_root) as tmp:
+    with tempfile.TemporaryDirectory(prefix="story-plugin-") as tmp:
         staged_source = Path(tmp) / "devops"
+        # 先在系统临时目录完成 2.0 包边界校验与打包；混合来源或非法包在此直接拒绝，目标零写（不建 .extension-install）
         files = pack_external_base(source, staged_source)
         planned = [f"install devops/{rel}" for rel in files]
         if install_source.exists() and (
@@ -193,9 +197,11 @@ def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool
             or any((install_source / file).read_bytes() != (staged_source / file).read_bytes() for file in files)
         ):
             raise InputError([f"已有不同的安装来源，保留原件：{install_source}"])
+        created_install_root = not dry_run and not install_root.exists()
         published = not dry_run and not install_source.exists()
         if published:
-            staged_source.rename(install_source)
+            install_root.mkdir(exist_ok=True)
+            shutil.copytree(staged_source, install_source)
         native_source = install_source if install_source.exists() else staged_source
         try:
             preflight = subprocess.run(
@@ -213,8 +219,10 @@ def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool
                 **run_args,
             )
         finally:
-            if published:
-                install_source.rename(staged_source)
+            if published and install_source.exists():
+                shutil.rmtree(install_source, ignore_errors=True)
+            if created_install_root and install_root.is_dir() and not any(install_root.iterdir()):
+                install_root.rmdir()
     try:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError:

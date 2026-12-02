@@ -141,12 +141,27 @@ class BadInputWritesNothing(PublishCase):
         self.assertEqual("preflight_failed", r_ov.status)
         self.assertEqual(before, self.snapshot(), "混用 overlay 不得写目标")
 
-        # 插件清单指向不存在的 Skill 文件 → 原生 preflight 拒收、目标零写
+        # R2：正式 manifest.yaml 与旧 package-manifest.yaml 混放来源在目标写入前即拒绝，且目标树零新增（含不留空 .extension-install）
+        mixed = self.root / "mixed-20-1x"
+        shutil.copytree(self.source, mixed)
+        (mixed / "devops" / "base" / "package-manifest.yaml").write_text("schema_version: '1.1'\nversion: '2.0.7'\n", encoding="utf-8")
+        dirs_before = sorted(p.relative_to(self.target).as_posix() for p in self.target.rglob("*")
+                             if ".git" not in p.parts and "framework" not in p.parts)
+        r_mix = pub.install_extension(mixed, self.target)
+        self.assertEqual("preflight_failed", r_mix.status, r_mix)
+        self.assertFalse((self.target / ".extension-install").exists(), "预检失败后目标不得残留 .extension-install")
+        dirs_after = sorted(p.relative_to(self.target).as_posix() for p in self.target.rglob("*")
+                            if ".git" not in p.parts and "framework" not in p.parts)
+        self.assertEqual(dirs_before, dirs_after, "混合来源拒绝后目标目录树发生变化")
+        self.assertEqual(before, self.snapshot())
+
+        # 插件清单指向不存在的 Skill 文件 → 原生 preflight 拒收、目标零写（且不留空 .extension-install）
         mf = self.source / "devops" / "manifest.yaml"
         mf.write_text(mf.read_text(encoding="utf-8").replace("base/skills/story/SKILL.md", "base/skills/missing/SKILL.md"), encoding="utf-8")
         for dry in (True, False):
             r_bad = self.install(dry_run=dry)
             self.assertEqual("preflight_failed", r_bad.status, r_bad)
+        self.assertFalse((self.target / ".extension-install").exists(), "原生 preflight 失败后目标不得残留 .extension-install")
         self.assertEqual(before, self.snapshot(), "坏插件清单不得写目标")
 
 
