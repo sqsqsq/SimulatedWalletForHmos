@@ -41,7 +41,7 @@ import { flowProblems } from './flow/check.mjs';
 import {
   chapterTag, normalizeHeading, pendingChapters, pendingMark, renumberStory, storySections,
 } from './story/document.mjs';
-import { guideLine, writeDrafts } from './story/drafts.mjs';
+import { guideLine, shellArg, writeDrafts } from './story/drafts.mjs';
 import {
   CommandFailure, createContext, fail, isSystemRequirement, readJson, readText,
 } from './story/context.mjs';
@@ -550,7 +550,7 @@ function cmdArchive(ctx) {
   const reg = runPython(flow, ['archived', ...base]);
   if (reg.error || reg.status !== 0) {
     fail('需求系统已经写入并读回核验通过，本地归档态登记失败——不要重新上传；修好原因后只补登记：'
-      + `\`python ${relDisplay(ctx.projectRoot, flow)} archived --feature ${feature}\`\n`
+      + `\`python ${shellArg(relDisplay(ctx.projectRoot, flow))} archived --feature ${shellArg(feature)}\`\n`
       + (reg.error ?? reg.output));
   }
   process.stdout.write(`[story-build archive] 已归档并登记：${feature}（${plan.items.map(r => r.item).join('、')} 上传并读回核验成立；`

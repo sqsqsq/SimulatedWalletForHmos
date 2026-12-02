@@ -352,6 +352,66 @@ class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
                 self.assertIn("devops/base/hooks/spec/author.md", snippets)
                 self.assertTrue(all(s.lower() in expected_author.lower() for s in snippets if "author.md" in s))
 
+    def test_space_containing_root_emitted_commands_are_shell_quoted_and_executable(self):
+        """R3（S41）：含空格扩展根生成的完稿登记续行命令必须带 shell 引号，PowerShell 原样执行能直接抵达 story_flow.py。"""
+        import os, re
+        import publish_to_demo
+        harness = REPO / "demo" / "framework" / "harness"
+        reg_ts = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+        ext_ts = str(harness / "scripts" / "extension.ts")
+        ext_dir = "project addons"
+        with tempfile.TemporaryDirectory(prefix="s41-space-") as td:
+            td_path = Path(td)
+            vendor = td_path / "vendor" / "devops"
+            publish_to_demo.pack_external_base(REPO / "extensions", vendor)
+            repo = td_path / "ws space"
+            repo.mkdir()
+            for c in (["git", "init", "-q"], ["git", "config", "user.email", "t@e.c"],
+                      ["git", "config", "user.name", "T"]):
+                self._run_clean(c, repo)
+            (repo / "framework.config.json").write_text(json.dumps({
+                "schema_version": "2.0", "project_name": "S41SpaceProbe", "profile": "hmos-app", "workflow": "full",
+                "project_profile": {"name": "hmos-app"},
+                "materialized_adapters": ["opencode"],
+                "paths": {"extension_dir": ext_dir, "features_dir": "doc/features"},
+            }, indent=2) + "\n", encoding="utf-8")
+            self._run_clean(["git", "add", "framework.config.json"], repo)
+            self._run_clean(["git", "commit", "-q", "-m", "init"], repo)
+            link_harness_yaml(repo)
+            r_inst = self._run_clean(["node", "-r", reg_ts, ext_ts, "install", "--project-root", str(repo),
+                                      "--source", str(vendor)], harness)
+            self.assertEqual(0, r_inst.returncode, r_inst.stdout + r_inst.stderr)
+
+            core_dir = repo / ext_dir / "devops" / "base" / "skills" / "story" / "scripts" / "core"
+            chap_uri = (core_dir / "story" / "chapter.mjs").resolve().as_uri()
+            probe_js = (
+                "import * as path from 'node:path';"
+                "const { nextSteps } = await import(process.argv[1]);"
+                "const root = process.argv[2], extDir = process.argv[3];"
+                "const scriptPath = path.join(root, extDir, 'devops', 'base', 'skills', 'story', 'scripts', 'core', 'story-build.mjs');"
+                "const feat = path.join(root, 'doc', 'features', 'LOCAL-SPACE');"
+                "const ctx = { projectRoot: root, featureRoot: feat, srcDir: path.join(feat, 'AR', 'story-src'), "
+                "storyPath: path.join(feat, 'AR', 'story.md'), templatePath: path.join(feat, 'AR', 'story-src', 'story-template.md'), "
+                "scriptPath, args: { feature: 'LOCAL-SPACE' }, contract: { chapters: [] } };"
+                "process.stdout.write(nextSteps(ctx, '## 背景\\n内容\\n', '「背景」已落盘', { plan: { problems: [], carry: [], skeletons: new Map() }, docs: [] }));"
+            )
+            r_emit = self._run_clean(["node", "--input-type=module", "-e", probe_js, chap_uri, str(repo), ext_dir], repo)
+            self.assertEqual(0, r_emit.returncode, r_emit.stdout + r_emit.stderr)
+            m = re.search(r"再跑 (python '[^']+' story --feature '[^']+' --project-root '[^']+')", r_emit.stdout)
+            self.assertIsNotNone(m, f"未生成带 shell 引号的续行命令：\n{r_emit.stdout}")
+            emitted_cmd = m.group(1)
+            self.assertIn(f"'{ext_dir}/devops/base/skills/story/scripts/core/story_flow.py'", emitted_cmd)
+
+            # 在 PowerShell（Windows）或 sh（POSIX）里原样执行该命令：Python 必须正确打开 story_flow.py，不得拆断空格路径
+            shell_cmd = ["powershell", "-NoProfile", "-Command", emitted_cmd] if os.name == "nt" else ["sh", "-c", emitted_cmd]
+            r_exec = self._run_clean(shell_cmd, repo)
+            combined = r_exec.stdout + r_exec.stderr
+            self.assertNotIn("can't open file", combined, f"空格路径被 shell 拆断：{combined}")
+            self.assertIn("story_flow", combined + emitted_cmd)
+            # 静态核对 story-build.mjs 归档补登记命令同样使用 shellArg 包裹脚本路径与 feature
+            sb_text = (core_dir / "story-build.mjs").read_text(encoding="utf-8")
+            self.assertIn("python ${shellArg(relDisplay(ctx.projectRoot, flow))} archived --feature ${shellArg(feature)}", sb_text)
+
 
 class ManifestKeepsOneSourceOfTruth(unittest.TestCase):
     def test_author_content_is_not_duplicated_anywhere(self):
