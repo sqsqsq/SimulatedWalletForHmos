@@ -1920,10 +1920,10 @@ class TheAuthorJudgesTheReaderAndAnUnfinishedHandoverIsNotReceived(TheStoryIsRev
                 out = self.prepare()
                 report_path = self.root / out["report_file"]
                 key = out["material_key"]
-        # 合理简短正文（含 Markdown 加粗、无字数门槛）通过接收、check 与 story 登记
+        # 合理简短正文（含 Markdown 加粗、带非空首答、无字数门槛）通过接收、check 与 story 登记
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(
-            f"material_key: {key}\nconclusion: pass\n\n**核对第 4 章与附录一致，未见阻断发现。**\n",
+            f"material_key: {key}\nconclusion: pass\n\n## 第一章首答\n\n**核对第 4 章与附录一致，未见阻断发现。**\n",
             encoding="utf-8",
         )
         self.receive()
