@@ -24,7 +24,7 @@ from materials import meeting
 
 
 #: 等设计的几步、分析阶段的几步与成文的几步（路由给出），派生状态按它们归类
-DESIGN_STEPS = ("design_blueprint", "fix_blueprint", "design_projection", "await_questions")
+DESIGN_STEPS = ("design_blueprint", "fix_blueprint", "design_projection", "question_blueprint", "await_questions")
 ANALYSIS_STEPS = ("inventory_materials", "fix_material_gaps", "read_meeting", "refresh_meeting",
                   "fix_meeting", "run_analysis", "await_gate:material_scope")
 WRITING_STEPS = ("story_skeleton", "story_chapters", "register_story")

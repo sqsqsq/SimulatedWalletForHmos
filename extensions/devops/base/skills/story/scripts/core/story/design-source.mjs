@@ -83,6 +83,7 @@ export function designSource(ctx) {
     out.projection = read.projection.path;
     out.canonical = read.canonical_path;
     out.admitted = read.admitted === true;
+    out.storyGaps = read.story_gaps ?? [];
     out.nativeIssues = (read.issues ?? []).map(i => `${i.code ?? i.id ?? 'issue'}${i.path ? ` @${i.path}` : ''}：${i.message ?? ''}`);
     out.adopted = { ...adopted, own: adopted.requirements[0] ?? null, answers: answers.files };
   }

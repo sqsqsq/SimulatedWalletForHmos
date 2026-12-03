@@ -1351,5 +1351,134 @@ class RegistrationRunsTheRealChecker(HandoverCase):
         self.assertEqual("gathering", self.contract()["status"], "检查没通过却记了成文态")
 
 
+class StoryQuestioningGateAndClarificationGuards(HandoverCase):
+    """2.0.9 S02：蓝图独立质询成文门、未登记手写人答拦截、自建设计记录降权与交付分流定句。"""
+
+    def _mutate_blueprint(self, mutate) -> None:
+        import yaml  # noqa: PLC0415
+        bp_path = self.feature_root / "blueprint" / "component-blueprint.yaml"
+        doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+        mutate(doc)
+        bp_path.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        design_kit.render_projection(self.root, self.feature, ACCESS)
+
+    def _skeleton(self) -> subprocess.CompletedProcess:
+        for rel, body in [
+            ("doc/extensions/manifest.yaml", 'schema_version: "2.0"\nkind: host\nplugins: {}\n'),
+            ("doc/extensions/devops/manifest.yaml", 'schema_version: "2.0"\nkind: plugin\nname: devops\nversion: "2.0.9"\n'),
+            ("doc/extensions/devops/knowledge/manifest.yaml", "entries: []\n"),
+        ]:
+            p = self.root / rel
+            if not p.is_file():
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding="utf-8")
+        return subprocess.run(
+            ["node", str(STORY_SCRIPTS / "story-build.mjs"), "skeleton",
+             "--feature", self.feature, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+
+    def test_zero_questioning_blueprint_is_blocked_at_status_and_skeleton(self) -> None:
+        self.ready()
+        design_kit.install_blueprint(self.root, self.feature, ACCESS)
+        self._mutate_blueprint(lambda d: d["review_summary"].pop("questioning", None))
+        status = self.ok("status")
+        self.assertEqual(("waiting_for_design", "question_blueprint"), (status["state"], status["next"]))
+        self.assertIn("独立质询", status["action"])
+        proc = self._skeleton()
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("独立质询", proc.stdout + proc.stderr)
+
+    def test_self_asserted_root_questions_complete_with_blocker_is_blocked(self) -> None:
+        self.ready()
+        design_kit.install_blueprint(self.root, self.feature, ACCESS)
+        def add_blocker(d: dict) -> None:
+            d["review_summary"]["admission"]["root_questions_complete"] = True
+            d["review_summary"]["questioning"]["items"][0]["disposition"] = "blocker"
+            d["review_summary"]["questioning"]["items"][0]["answer"] = "写操作三态混同"
+        self._mutate_blueprint(add_blocker)
+        status = self.ok("status")
+        self.assertEqual(("waiting_for_design", "question_blueprint"), (status["state"], status["next"]))
+        self.assertIn("blocker", status["action"])
+        proc = self._skeleton()
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("blocker", proc.stdout + proc.stderr)
+
+    def test_questioned_blueprint_with_external_open_decision_passes_to_skeleton(self) -> None:
+        self.ready()
+        design_kit.install_blueprint(self.root, self.feature, ACCESS)
+        def add_open_decision(d: dict) -> None:
+            d["review_summary"]["admission"]["status"] = "blocker"
+            d["decisions_and_gaps"]["gaps"].append({
+                "gap_id": "gap-ext-push", "title": "外部推送接口待提供", "status": "open_decision",
+                "knowledge_state": "unknown", "owner": "cloud-team", "needed_by": "future-release",
+                "unlock_condition": "云侧提供正式推送协议",
+                "provenance": d["provenance"], "verification_refs": ["verify:gap-ext-push"],
+            })
+            d["review_summary"]["questioning"]["items"][0]["disposition"] = "open_decision"
+        self._mutate_blueprint(add_open_decision)
+        status = self.ok("status")
+        self.assertEqual(("ready_to_write", "story_skeleton"), (status["state"], status["next"]))
+        proc = self._skeleton()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+
+    def test_handwritten_answer_file_is_rejected_at_materials_and_skeleton(self) -> None:
+        self.ready()
+        design_kit.install_blueprint(self.root, self.feature, ACCESS)
+        stray = self.feature_root / "AR" / "story-src" / "answers" / "人工答复-v2.md"
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        stray.write_text("# 私自手写人答\n", encoding="utf-8")
+        mat = self.ok("status", "--materials")
+        self.assertFalse(mat["required_answers"]["in_sync"])
+        self.assertTrue(any("人工答复-v2.md" in p for p in mat["required_answers"]["problems"]))
+        proc = self._skeleton()
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("人工答复-v2.md", proc.stdout + proc.stderr)
+
+    def test_unregistered_design_file_cannot_claim_human_or_authoritative(self) -> None:
+        self.ready()
+        design_kit.install_blueprint(self.root, self.feature, ACCESS)
+        note = self.feature_root / "blueprint" / "decisions" / "ruling.md"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text("# 自建设计笔记\n", encoding="utf-8")
+        rel = f"doc/features/{self.feature}/blueprint/decisions/ruling.md"
+        for kind, strength in [("human", "observed"), ("design_note", "authoritative")]:
+            with self.subTest(source_kind=kind, evidence_strength=strength):
+                def set_ref(d: dict, k=kind, s=strength) -> None:
+                    d["decisions_and_gaps"]["decisions"][0]["provenance"] = {
+                        "source_kind": k, "source_ref": rel,
+                        "observed_at": "2026-12-02T10:00:00+08:00",
+                        "evidence_strength": s, "extraction_method": "design-note",
+                    }
+                self._mutate_blueprint(set_ref)
+                status = self.ok("status")
+                self.assertEqual("design_blueprint", status["next"])
+                self.assertIn("observed", status["action"])
+
+    def test_locked_prompt_sentences_and_delivery_output(self) -> None:
+        for rel in ["hooks/blueprint/reviewer.md", "hooks/blueprint/author.md"]:
+            text = (DEV_EXT / "base" / rel).read_text(encoding="utf-8")
+            self.assertIn("质询处置分界", text)
+            self.assertIn("open_decision", text)
+            self.assertIn("blocker", text)
+        for rel in ["skills/story/SKILL.md", "skills/story/phases/design.md"]:
+            text = (DEV_EXT / "base" / rel).read_text(encoding="utf-8")
+            self.assertIn("统一转入 `/story update`", text)
+        probe = (
+            "const [mod, root, feat] = process.argv.slice(1);"
+            "const { deliveryNextSteps } = await import(mod);"
+            "const path = await import('node:path');"
+            "const ctx = { args: { feature: feat }, featureRoot: path.join(root, 'doc', 'features', feat), "
+            "flowPath: path.join(root, 'doc', 'features', feat, 'AR', 'story-src', 'story-flow.json') };"
+            "process.stdout.write(deliveryNextSteps(ctx));"
+        )
+        self.ready()
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", probe,
+             (STORY_SCRIPTS / "story" / "delivery.mjs").resolve().as_uri(), str(self.root), self.feature],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("统一转入 /story update", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

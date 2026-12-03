@@ -386,9 +386,13 @@ function skeletonPreflight(ctx) {
   } else if (blocking.length) {
     problems.push(`必备来源缺失：${blocking.map(m => missingSourceLine(m)).join('；')}`);
   }
-  // ④ 设计来源成立：蓝图、有效的评审投影、需求条目采用了本需求的材料版本
+  // ④ 设计来源成立：蓝图、有效的评审投影、需求条目采用了本需求的材料版本且完成独立质询
   const gaps = designGaps(ctx);
   if (gaps.length) problems.push(`设计来源或附录投影还不成立：\n  · ${gaps.join('\n  · ')}`);
+  else {
+    const sg = designSource(ctx).storyGaps ?? [];
+    if (sg.length) problems.push(`蓝图尚未满足成文前置（按 phases/design.md「三、设计」完成独立质询、清零本端 blocker 并重渲投影）：\n  · ${sg.join('\n  · ')}`);
+  }
   if (problems.length) {
     fail(`起手预检没过，骨架没起，Story、草稿与写作设计都没写：\n${problems.map((p, i) => `${i + 1}. ${p}`).join('\n')}`
       + (skipped.length ? `\n没判（依赖上面的缺口，补齐后重跑 skeleton 再核）：\n${skipped.map(s => `  · ${s}`).join('\n')}` : ''));

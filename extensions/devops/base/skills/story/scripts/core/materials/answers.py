@@ -182,6 +182,12 @@ def required(feature_root: Path, records: list[dict]) -> dict:
         out["in_sync"] = False
         out["problems"].append("人答原件还没导出成来源版本（导出落后于流程记录）："
                                "跑 `story_flow.py round` 重试派生；答复本身已经记下，不要重答")
+    ans_dir = feature_root / Path(*ANSWERS)
+    allowed = {"/".join((*ANSWERS, "design-feedback.json")), *{r[k]["path"] for r in mine for k in ("original", "readable") if r.get(k)}}
+    strays = sorted(p.relative_to(feature_root).as_posix() for p in (ans_dir.rglob("*") if ans_dir.is_dir() else ()) if p.is_file() and p.relative_to(feature_root).as_posix() not in allowed)
+    if strays:
+        out["in_sync"] = False
+        out["problems"].append(f"发现未登记手写人答文件（{', '.join(strays)}）：成文前走 status --questions-file 与 decide --ask，成文后新决定转 /story update")
     return out
 
 

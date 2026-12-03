@@ -121,6 +121,28 @@ function scopeConsumption(projectRoot, adopted, requirement) {
  * 已准入时列出活动施工单位 `units`（原生枚举、去掉已被取代的）：身份、Feature 标识与原生目录（工程相对）；
  * 给了 `reportPhases` 时每个单位另带 `phase_reports: [{phase, dir}|{phase, error}]`（phaseReportsDir 的原生结果）。
  */
+/** 蓝图是否满足进入 Story 成文的最小就绪条件（不要求施工级准入，但不放行零质询、空心视图流或含本端 blocker 的草稿）。 */
+function storyGaps(blueprint, issues) {
+  const gaps = (issues ?? []).filter(i => /^(?:blueprint_questioning_|app_lens_|blueprint_admission_self_asserted|blueprint_view_nodes_empty|blueprint_evolution_impact_no_changed_view|blueprint_runtime_|runtime_flow_)/.test(String(i?.id ?? i?.code ?? '')))
+    .map(i => `${i.id ?? i.code}${i.path ? ` @${i.path}` : ''}：${i.message ?? ''}`);
+  const views = Array.isArray(blueprint?.design_views) ? blueprint.design_views : [];
+  if (!views.some(v => Array.isArray(v?.nodes) && v.nodes.length > 0)) {
+    gaps.push('核心组件视图节点为空：先在蓝图补齐核心视图节点后再成文');
+  }
+  const rt = views.find(v => v?.view_id === 'runtime');
+  if (rt?.evolution_impact === 'changed' && !(Array.isArray(rt?.runtime_data_flows) && rt.runtime_data_flows.length > 0)) {
+    gaps.push('核心业务运行流为空：runtime 视图已声明演进变化但 runtime_data_flows 为空，先补齐核心业务流后再成文');
+  }
+  const q = blueprint?.review_summary?.questioning;
+  if (q?.status !== 'complete') {
+    gaps.push('尚未完成原生蓝图独立质询（review_summary.questioning.status 不是 complete）：按 phases/design.md 派发独立质询并登记回复后再成文');
+  }
+  for (const it of (Array.isArray(q?.items) ? q.items : []).filter(x => x?.disposition === 'blocker')) {
+    gaps.push(`蓝图独立质询存在未清零 blocker（${it.question_id ?? it.scope_ref ?? '未编号'}）：${String(it.answer ?? it.question ?? '存在未清零阻断项').split(/\r?\n/)[0]}`);
+  }
+  return gaps;
+}
+
 export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consume = null, reportPhases = null) {
   const native = loadNative(projectRoot);
   const paths = native.module('scripts/utils/component-blueprint-path.ts');
@@ -160,6 +182,7 @@ export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consu
     blueprint_ref: blueprintRef(checked, blueprintId), admitted, issues: checked.issues ?? [],
     projection: readProjection(native, checked, blueprintId), units: admitted ? activeUnits(native, projectRoot, blueprintId, reportPhases) : [],
     source_index: sourceIndex,
+    ...(purpose === 'draft' && consume ? { story_gaps: storyGaps(checked.blueprint, checked.issues ?? []) } : {}),
     ...(consume ? { consumption: scopeConsumption(projectRoot, sourceIndex, consume) } : {}),
   };
   if (purpose === 'delivery' && !admitted) out.status = 'not_admitted';
@@ -787,7 +810,15 @@ function sourcesOf(native, blueprint, requirement, checked) {
     for (const r of list) {
       const file = fileAt(r.path);
       const record = designRecord(r, file) && !registered(file);
-      if (record) design.add(r);
+      if (record) {
+        design.add(r);
+        const badKind = r.provenance?.source_kind === 'human';
+        const badStrength = r.provenance?.evidence_strength === 'authoritative';
+        if (badKind || badStrength) {
+          out.problems.push(`${r.where} 引用的未登记设计记录 ${file} 不得声明 ${badKind ? 'source_kind=human' : 'evidence_strength=authoritative'}：`
+            + '本需求自建设计记录最高仅认 observed，人工裁决须走正式人答或 /story update');
+        }
+      }
       if (!file || withScheme(r.path)) continue;
       if (!exists(file)) {
         // 需求目录里别的文件由下面按材料索引核；设计记录与需求目录以外的工程文件在这里报
