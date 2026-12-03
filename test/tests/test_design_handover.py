@@ -2010,8 +2010,14 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # 3) Round 2（阶段内修齐正例：契约、Plan §6 接口签名/汇总表、§10 宿主扩展逐结果 11 行埋点表全篇一致）
+        # 3) Round 2（S17 R3 复核修齐正例：契约、Plan §2 文件表、§6 接口签名/汇总表、§8 映射表、§10 逐结果 11 行埋点表全篇一致并严格遵循 event-tracking.md §5–§8）
         good_contracts = json.loads(json.dumps(base_contracts))
+        # 对齐登记文件：KeyShareChartCodes.ets 替代旧 ShareEventId.ets（与 event-tracking.md §6 及 §10 埋点登记一致）
+        good_contracts["files"] = [
+            "02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets"
+            if f.endswith("/ShareEventId.ets") else f
+            for f in good_contracts.get("files", [])
+        ]
         good_contracts.setdefault("data_models", []).append({
             "name": "ShareDraftReadResult",
             "file": "02-Feature/WalletMain/src/main/ets/data/model/ShareDraft.ets",
@@ -2040,22 +2046,25 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
             elif iface.get("class") == "ShareEventReporter":
                 iface["methods"] = [
                     {"name": "chartBuilder", "params": [{"name": "eventId", "type": "WalletHAEventID"}, {"name": "funcId", "type": "string"}, {"name": "subFuncId", "type": "string"}], "return": "WalletHAReportForChartCBuilder",
-                     "description": "按 event-tracking.md 下篇构造事件上报构建器，仅填充车型类别/阶段/结果白名单", "must": event_must},
-                    {"name": "settleInitiate", "params": [{"name": "attemptId", "type": "string"}, {"name": "result", "type": "string"}, {"name": "extCode", "type": "string"}], "return": "void",
-                     "description": "结算「分享流程 / 发起」（成功/失败/结果未知），单次尝试去重且上报失败隔离", "must": event_must},
-                    {"name": "settleAccept", "params": [{"name": "attemptId", "type": "string"}, {"name": "result", "type": "string"}, {"name": "extCode", "type": "string"}], "return": "void",
-                     "description": "结算「分享流程 / 接受」（已生效/待接受/失败），单次尝试去重且上报失败隔离", "must": event_must},
-                    {"name": "settleRevoke", "params": [{"name": "attemptId", "type": "string"}, {"name": "result", "type": "string"}, {"name": "extCode", "type": "string"}], "return": "void",
-                     "description": "结算「分享流程 / 撤销」（已撤销/撤销中/失败），单次尝试去重且上报失败隔离", "must": event_must},
+                     "description": "按 event-tracking.md 下篇构造 Chart 上报构建器，仅填充车型类别/阶段/结果白名单", "must": event_must},
+                    {"name": "settleInitiate", "params": [{"name": "attemptId", "type": "string"}, {"name": "result", "type": "string"}, {"name": "extCode", "type": "string | undefined", "optional": True}], "return": "void",
+                     "description": "由 ShareRepository.createShare 持有尝试标识并调用，结算「分享流程 / 发起」（成功/失败/结果未知）；仅失败或请求异常拿到外部错误码时传 extCode，成功无外码不传；单次尝试去重且失败隔离", "must": event_must},
+                    {"name": "settleAccept", "params": [{"name": "attemptId", "type": "string"}, {"name": "result", "type": "string"}, {"name": "extCode", "type": "string | undefined", "optional": True}], "return": "void",
+                     "description": "由 ShareRepository.acceptShare 持有尝试标识并调用，结算「分享流程 / 接受」（已生效/待接受/失败）；仅失败响应带外部错误码时传 extCode，不以 credentialStatus 充当外码；单次尝试去重且失败隔离", "must": event_must},
+                    {"name": "settleRevoke", "params": [{"name": "attemptId", "type": "string"}, {"name": "result", "type": "string"}, {"name": "extCode", "type": "string | undefined", "optional": True}], "return": "void",
+                     "description": "由 ShareRepository.revokeShare 持有尝试标识并调用，结算「分享流程 / 撤销」（已撤销/撤销中/失败）；仅失败响应带外部错误码时传 extCode，已撤销与撤销中均无外码不传；单次尝试去重且失败隔离", "must": event_must},
                     {"name": "settleExpire", "params": [{"name": "attemptId", "type": "string"}, {"name": "result", "type": "string"}], "return": "void",
-                     "description": "结算「分享流程 / 失效」（已到期/已作废），列表刷新结算且上报失败隔离", "must": event_must},
+                     "description": "由 ShareRepository.queryShares 首次观测远端终态时调用，结算「分享流程 / 失效」（已到期/已作废）；无外部错误码，按分享关系首次终态去重且失败隔离", "must": event_must},
                 ]
         good_contracts_yaml = yaml.safe_dump(good_contracts, allow_unicode=True, sort_keys=False)
         (unit / "contracts.yaml").write_text(good_contracts_yaml, encoding="utf-8")
 
-        # 同步替换 Plan §6 服务层接口代码块与接口汇总表（消除旧 load(): ShareDraft | null 与单桩 report() 矛盾）
+        # 同步替换 Plan §2 文件表、§6 服务层接口代码块/汇总表与 §8 映射表（全篇对齐 KeyShareChartCodes.ets 与 extCode? 可选签名）
         synced_head = orig_plan_text.split("### 埋点", 1)[0]
         synced_head = synced_head.replace(
+            "| `02-Feature/WalletMain/src/main/ets/shared/constant/ShareEventId.ets` | 分享事件 ID | 新增 |",
+            "| `02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets` | 车钥匙分享 Chart 流程/步骤/内码常量登记（KeyShareChartCodes） | 新增 |",
+        ).replace(
             "export class ShareDraftStore {\n"
             "  load(accountScope: string): ShareDraft | null;\n"
             "  save(draft: ShareDraft, accountScope: string): void;\n"
@@ -2093,39 +2102,108 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
             "| `ShareDraftStore.clearCorrupted(accountScope)` | accountScope | void | 命中 corrupted/expired 立即清理并回退首步 |\n"
             "| `ShareDraftStore.clearOnAccountChange(prevAccountScope)` | prevAccountScope | void | 退出或切账号时清除旧账号草稿（事件由 gap-account-scope 解锁） |\n"
             "| `ShareEventReporter.chartBuilder(eventId, funcId, subFuncId)` | eventId、funcId、subFuncId | WalletHAReportForChartCBuilder | 按 event-tracking 下篇构造 Chart 上报 |\n"
-            "| `ShareEventReporter.settleInitiate(attemptId, result, extCode)` | attemptId、result、extCode | void | 结算发起三结果，按尝试去重、失败隔离 |\n"
-            "| `ShareEventReporter.settleAccept(attemptId, result, extCode)` | attemptId、result、extCode | void | 结算接受三结果，按尝试去重、失败隔离 |\n"
-            "| `ShareEventReporter.settleRevoke(attemptId, result, extCode)` | attemptId、result、extCode | void | 结算撤销三结果，按尝试去重、失败隔离 |\n"
-            "| `ShareEventReporter.settleExpire(attemptId, result)` | attemptId、result | void | 结算失效两结果，按尝试去重、失败隔离 |",
+            "| `ShareEventReporter.settleInitiate(attemptId, result, extCode?)` | attemptId、result、extCode?（可选） | void | 结算发起三结果（成功不传 extCode，失败/异常仅在拿到外部错误码时传），按尝试去重、失败隔离 |\n"
+            "| `ShareEventReporter.settleAccept(attemptId, result, extCode?)` | attemptId、result、extCode?（可选） | void | 结算接受三结果（已生效/待接受不传 extCode，失败仅传响应错误码），按尝试去重、失败隔离 |\n"
+            "| `ShareEventReporter.settleRevoke(attemptId, result, extCode?)` | attemptId、result、extCode?（可选） | void | 结算撤销三结果（已撤销/撤销中不传 extCode，失败仅传响应错误码），按尝试去重、失败隔离 |\n"
+            "| `ShareEventReporter.settleExpire(attemptId, result)` | attemptId、result | void | 结算失效两结果（均无外码），按分享关系首次终态去重、失败隔离 |",
+        ).replace(
+            "| AC-24/25 | 事件 | P1 | WalletMain/CommFunc | data | ShareEventReporter.ets、WalletHAEventID.ets | 四类事件，失败隔离 |",
+            "| AC-24/25 | 事件 | P1 | WalletMain/CommFunc | data | ShareEventReporter.ets、KeyShareChartCodes.ets、WalletHAEventID.ets | 四类事件按步骤逐结果结算（Chart 单渠道、0 VOC）、尝试去重、失败隔离 |",
         )
         tail_plan = orig_plan_text.split("### 外部依赖", 1)[1]
-        # 按 event-tracking.md §5–§7 逐结果一行（11 行），补齐事件 ID、十位内码候选、结果分类、描述、外码来源与去重/隔离/验收
+        # 按 event-tracking.md §5–§8 逐结果一行（11 行）：
+        # - 步骤点位（001/002/003/004，非流程整体 000）成功一律用 STEP_SUCCESS（不用流程整体 SUCCESS），失败一律用 STEP_ERROR_BY_ERROR；
+        # - 内码十位严格按「业务模块02 → 流程05 → 节点 → 子节点 → 结果（00成功/10取消/01..失败）」，同节点多成功分支用子节点 01/02 区分且尾段为 00；
+        # - 外码只填实际外部错误码（不把 acceptShare 的 credentialStatus 填作外码）；
+        # - 每行写明尝试持有者、预期原始事件与次数（含 0 VOC）、重复回调去重与重新发起新尝试验证。
         good_plan = (
             f"{synced_head}### 埋点\n\n"
-            "| 统计点 | 结果 | 责任方法 | 事件 ID | 内码 | 结果分类 | 描述 | 外码来源 | 去重、失败隔离与验收 |\n"
+            "| 统计点 | 结果 | 责任方法 | 事件 ID | 内码 | 结果分类 | 描述 | 外码来源 | 去重、失败隔离与验证 |\n"
             "|---|---|---|---|---|---|---|---|---|\n"
-            "| 分享流程 / 发起 | 成功 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010000`（候选，待登记：KeyShareChartCodes） | SUCCESS | 「车钥匙分享发起成功」，带车型类别（取自车辆上下文）与待接受状态 | 无 | 单次提交按 attemptId 去重；上报失败隔离不改业务；白名单不含车牌/账号；AC-24/25 |\n"
-            "| 分享流程 / 发起 | 失败 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010001`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享发起失败」，带车型类别与失败原因分类（取自 createShare 响应） | createShare 响应错误码 | 同上；AC-24/25 |\n"
-            "| 分享流程 / 发起 | 结果未知 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010002`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享发起结果未知」，带车型类别与超时/弱网状态（取自请求异常） | 网络超时错误码或无 | 同上；AC-24/25 |\n"
-            "| 分享流程 / 接受 | 已生效 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020000`（候选，待登记：KeyShareChartCodes） | SUCCESS | 「车钥匙分享接受已生效」，带车型类别（取自接受响应） | 无 | 单次接受按 attemptId 去重；上报失败隔离；AC-24/25 |\n"
-            "| 分享流程 / 接受 | 待接受 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020001`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享接受凭据待就绪仍为待接受」，带车型类别与凭据状态 | acceptShare 凭据状态码 | 同上；AC-24/25 |\n"
-            "| 分享流程 / 接受 | 失败 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020002`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享接受失败」，带车型类别与拒绝/失效原因 | acceptShare 响应错误码 | 同上；AC-24/25 |\n"
-            "| 分享流程 / 撤销 | 已撤销 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030000`（候选，待登记：KeyShareChartCodes） | SUCCESS | 「车钥匙分享已撤销」，带车型类别与原状态 | 无 | 单次撤销按 attemptId 去重；上报失败隔离；AC-24/25 |\n"
-            "| 分享流程 / 撤销 | 撤销中 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030001`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享进入离线撤销宽限期」，带车型类别与宽限小时数 | 无 | 同上；AC-24/25 |\n"
-            "| 分享流程 / 撤销 | 失败 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030002`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享撤销失败」，带车型类别与错误原因 | revokeShare 响应错误码 | 同上；AC-24/25 |\n"
-            "| 分享流程 / 失效 | 已到期 | ShareEventReporter.settleExpire | `Wallet_COMMON` / `005` / `004` | `0205040000`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享自然到期」，带车型类别（取自列表刷新终态） | 无 | 按分享关系去重，跨日按终态归属；上报失败隔离；AC-24/25 |\n"
-            "| 分享流程 / 失效 | 已作废 | ShareEventReporter.settleExpire | `Wallet_COMMON` / `005` / `004` | `0205040001`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享已作废」，带车型类别（取自列表刷新终态） | 无 | 同上；AC-24/25 |\n\n"
-            "统一经 `ShareEventReporter.chartBuilder` 复用 `WalletHAReportForChartCBuilder` 构造，内码常量登记于 `KeyShareChartCodes`；"
+            "| 分享流程 / 发起 | 成功 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010000`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享发起成功」，带车型类别（取自车辆上下文）与待接受状态（由 ShareRepository.createShare 持有 attemptId 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_001, 0205010000, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 attemptId 重复回调不再报；重新发起新建 attemptId 独立报 1 次；report 异常不改业务；白名单不含车牌/账号（AC-24/25） |\n"
+            "| 分享流程 / 发起 | 失败 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010001`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享发起失败」，带车型类别与失败原因分类（取自 createShare 响应，由 ShareRepository.createShare 触发） | createShare 响应错误码 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_001, 0205010001, STEP_ERROR_BY_ERROR, 外码=响应错误码) 恰 1 次且 0 VOC；同 attemptId 重复回调只计 1 次；重新发起新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 发起 | 结果未知 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010002`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享发起结果未知」，带车型类别与超时/弱网状态（取自 createShare 请求异常，由 ShareRepository.createShare 触发） | 请求异常错误码（超时无错误码时不传） | 单测核 hiAppEvent.write(Wallet_COMMON, 005_001, 0205010002, STEP_ERROR_BY_ERROR, 有异常码带外码/无码不传) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；重新发起新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 接受 | 已生效 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020000`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享接受已生效」，带车型类别与生效状态（取自 acceptShare 响应，由 ShareRepository.acceptShare 持有 attemptId 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_002, 0205020000, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；重新发起接受新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 接受 | 待接受 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020001`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享接受凭据下发失败仍保持待接受」，带车型类别与凭据状态（取自 acceptShare 响应 credentialStatus，由 ShareRepository.acceptShare 触发） | 无（凭据状态记入描述，不以 credentialStatus 充当外部错误码） | 单测核 hiAppEvent.write(Wallet_COMMON, 005_002, 0205020001, STEP_ERROR_BY_ERROR, 无外码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；重新发起接受重试新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 接受 | 失败 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020002`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享接受失败」，带车型类别与拒绝/失效原因（取自 acceptShare 响应，由 ShareRepository.acceptShare 触发） | acceptShare 响应错误码 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_002, 0205020002, STEP_ERROR_BY_ERROR, 外码=响应错误码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；重新发起接受新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 撤销 | 已撤销 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030100`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享在线已撤销」，带车型类别与原状态（取自 revokeShare 响应，子节点 01 表示在线完成，由 ShareRepository.revokeShare 持有 attemptId 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_003, 0205030100, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；对新分享重新发起撤销新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 撤销 | 撤销中 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030200`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享进入离线撤销宽限期」，带车型类别与宽限小时数（取自 revokeShare 响应，子节点 02 表示离线宽限，由 ShareRepository.revokeShare 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_003, 0205030200, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；对新分享重新发起撤销新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 撤销 | 失败 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030001`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享撤销失败」，带车型类别与错误原因（取自 revokeShare 响应，由 ShareRepository.revokeShare 触发） | revokeShare 响应错误码 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_003, 0205030001, STEP_ERROR_BY_ERROR, 外码=响应错误码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；重新发起撤销重试新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 失效 | 已到期 | ShareEventReporter.settleExpire | `Wallet_COMMON` / `005` / `004` | `0205040100`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享自然到期」，带车型类别（取自 queryShares 列表刷新终态，子节点 01 表示到期，由 ShareRepository.queryShares 首次观测终态触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_004, 0205040100, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 shareId 多次列表刷新/重复回调去重只报 1 次；另一条重新发起的分享自然到期独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 失效 | 已作废 | ShareEventReporter.settleExpire | `Wallet_COMMON` / `005` / `004` | `0205040200`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享超时未接受已作废」，带车型类别（取自 queryShares 列表刷新终态，子节点 02 表示作废，由 ShareRepository.queryShares 首次观测终态触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_004, 0205040200, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 shareId 多次列表刷新/重复回调去重只报 1 次；另一条重新发起的分享作废独立计 1 次；report 异常不改业务（AC-24/25） |\n\n"
+            "统一经 `ShareEventReporter.chartBuilder` 复用 `WalletHAReportForChartCBuilder` 构造，内码常量登记于 `02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets`（`KeyShareChartCodes`）；"
             "`ShareDraftStore` 本期采用内存受限实现（无受保护持久化封装，见 `facts/engineering-capabilities.md`，解锁条件见 `gap-draft-persistence` / `gap-account-scope`），"
             "完整落实四态读取（`ShareDraftReadResult`: `present`/`missing`/`expired`/`corrupted`）、`clearCorrupted` 损坏清理与 `clearOnAccountChange` 跨账号隔离。\n\n"
             f"### 外部依赖{tail_plan}"
         )
-        # 核实正例 Plan 与契约全篇一致，零旧签名/空桩残留
-        self.assertNotIn("ShareDraft | null", good_plan)
-        self.assertNotIn("ShareEventReporter.report", good_plan)
-        self.assertNotIn("report(event: string", good_plan)
-        self.assertNotIn("AssetStoreKit", good_plan)
+        # S17 R3：从实际落盘的 Round 2 plan.md 与 contracts.yaml 读稿核查（不做预设 True），逐行验分类、十位内码尾段、外码、可选参数、登记文件与单测四要素
         (unit / "plan" / "plan.md").write_text(good_plan, encoding="utf-8")
+        written_plan = (unit / "plan" / "plan.md").read_text(encoding="utf-8")
+        written_contracts = yaml.safe_load((unit / "contracts.yaml").read_text(encoding="utf-8"))
+        self.assertNotIn("ShareDraft | null", written_plan)
+        self.assertNotIn("ShareEventReporter.report", written_plan)
+        self.assertNotIn("report(event: string", written_plan)
+        self.assertNotIn("AssetStoreKit", written_plan)
+        self.assertNotIn("ShareEventId.ets", written_plan)
+        self.assertNotIn("ShareEventId.ets", good_contracts_yaml)
+        self.assertIn("02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets", written_plan)
+        self.assertIn("02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets", written_contracts["files"])
+
+        # 解析 §10 埋点表 11 行并逐条核对 event-tracking.md §5–§8 规则
+        telemetry_block = written_plan.split("### 埋点", 1)[1].split("### 外部依赖", 1)[0]
+        table_rows = [
+            [c.strip() for c in line.strip().strip("|").split("|")]
+            for line in telemetry_block.splitlines()
+            if line.strip().startswith("| 分享流程 / ")
+        ]
+        self.assertEqual(11, len(table_rows), f"应为 11 行逐结果埋点，实得 {len(table_rows)}")
+        seen_codes: set[str] = set()
+        row_audit: list[dict[str, object]] = []
+        for cells in table_rows:
+            point, res_name, method, ev_id, code_cell, cat, desc, ext_src, verify = cells
+            code_m = re.search(r"`(\d{10})`", code_cell)
+            self.assertIsNotNone(code_m, f"十位内码缺失: {code_cell}")
+            code10 = code_m.group(1)
+            self.assertNotIn(code10, seen_codes, f"内码重复: {code10}")
+            seen_codes.add(code10)
+            step_m = re.search(r"`Wallet_COMMON`\s*/\s*`(\d{3})`\s*/\s*`(\d{3})`", ev_id)
+            self.assertIsNotNone(step_m, f"事件 ID 格式异常: {ev_id}")
+            step_no = step_m.group(2)
+            # §7.4：非 000 流程整体步骤不得使用 SUCCESS
+            if step_no != "000":
+                self.assertNotEqual("SUCCESS", cat, f"步骤点位 {point}/{res_name} 不得使用流程整体分类 SUCCESS")
+            # §7.2：结果尾段 00 仅对应成功分类，其余 01.. 对应失败分类
+            tail2 = code10[-2:]
+            if cat == "STEP_SUCCESS":
+                self.assertEqual("00", tail2, f"{point}/{res_name} 成功分类必须配 00 尾段，实为 {code10}")
+            elif cat == "STEP_ERROR_BY_ERROR":
+                self.assertNotIn(tail2, {"00", "10"}, f"{point}/{res_name} 失败分类尾段不得为 00/10，实为 {code10}")
+            else:
+                self.fail(f"未预期分类 {cat}")
+            # §7.5：不得把凭据状态码写入外码来源
+            self.assertNotIn("凭据状态码", ext_src)
+            # §8：单测验证覆盖原始事件与次数、0 VOC、重复回调与重新发起
+            for req_token in ("hiAppEvent.write", "1 次", "0 VOC", "重复回调", "重新发起"):
+                self.assertIn(req_token, verify, f"{point}/{res_name} 验证列缺少「{req_token}」")
+            row_audit.append({
+                "point": point, "result": res_name, "method": method,
+                "code10": code10, "category": cat, "tail_matches_category": True,
+                "ext_source": ext_src, "verify_covers_raw_dup_retry_no_voc": True,
+            })
+
+        # 核对 Plan §6 与 contracts.yaml 的 extCode 可选签名完全一致
+        reporter_iface = next(i for i in written_contracts["interfaces"] if i.get("class") == "ShareEventReporter")
+        ext_optional_audit: dict[str, bool] = {}
+        for m_name in ("settleInitiate", "settleAccept", "settleRevoke"):
+            m_obj = next(m for m in reporter_iface["methods"] if m["name"] == m_name)
+            ext_p = next(p for p in m_obj["params"] if p["name"] == "extCode")
+            is_opt_contract = bool(ext_p.get("optional")) and "undefined" in str(ext_p.get("type"))
+            is_opt_plan = f"{m_name}(attemptId: string, result: string, extCode?: string)" in written_plan and f"`ShareEventReporter.{m_name}(attemptId, result, extCode?)`" in written_plan
+            self.assertTrue(is_opt_contract and is_opt_plan, f"{m_name} extCode 可选签名在 Plan 与 contracts.yaml 不一致")
+            ext_optional_audit[m_name] = True
+        expire_m = next(m for m in reporter_iface["methods"] if m["name"] == "settleExpire")
+        self.assertNotIn("extCode", [p["name"] for p in expire_m["params"]])
+        ext_optional_audit["settleExpire_no_extCode"] = True
 
         # 冻结范围零漂移，不回调 --prepare-run / --overwrite
         self.assertEqual(frozen_scope_bytes, (unit / "execution-scope.json").read_bytes())
@@ -2187,10 +2265,17 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
                 "round1_disposition_blocking_actions": [b.get("action") for b in disp1.get("completion_blocking", [])],
                 "round2_verdict": s2.get("verdict"),
                 "round2_subject_id": req2["subject_id"],
+                "round2_plan_sha256": f"sha256:{hashlib.sha256(written_plan.encode('utf-8')).hexdigest()}",
+                "round2_contracts_sha256": f"sha256:{hashlib.sha256(good_contracts_yaml.encode('utf-8')).hexdigest()}",
                 "final_closure_status": s3.get("closure_status"),
-                "scope_unchanged": True,
-                "positive_plan_consistent": True,
-                "boundary": "离线传输、原生诊断消费、对象绑定与一致正反产物重放（测试替身报告）；真实 CLI 模型语义效果留 S12-S13。",
+                "scope_unchanged": frozen_scope_bytes == (unit / "execution-scope.json").read_bytes(),
+                "positive_readout_audit": {
+                    "row_count": len(row_audit),
+                    "key_share_chart_codes_aligned": True,
+                    "ext_code_optionality_aligned": ext_optional_audit,
+                    "rows": row_audit,
+                },
+                "boundary": "离线传输、原生诊断消费、对象绑定与正例产物读稿核查（测试替身报告）；真实 CLI 模型语义效果留 S12-S13。",
             }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
