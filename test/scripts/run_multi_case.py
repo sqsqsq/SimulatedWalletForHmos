@@ -3727,7 +3727,10 @@ def _pending_host_check_resolved(record: dict[str, Any]) -> bool:
 
 
 def _isolation_action_block(record: dict[str, Any]) -> str | None:
-    """当单案存在未确认污染或未核实隔离访问时返回阻断说明，禁止直接继续答复或续更。"""
+    """当单案存在隔离污染或未核实隔离访问时返回阻断说明，禁止直接继续答复或续更。"""
+    iso = record.get("isolation") or {}
+    if bool(iso.get("contaminated")):
+        return "当前 Case 已确认隔离污染，禁止继续答复或续更（须保全现场且不进入正式评分）"
     action = derive_case_action(record)
     if action == "preserve_contaminated":
         return "当前 Case 存在未确认的隔离污染（preserve_contaminated），须先保全现场并完成宿主处置，禁止继续答复或续更"
@@ -3748,7 +3751,7 @@ def derive_case_action(record: dict[str, Any]) -> str:
     )
     if contaminated_here and (status not in TERMINAL_STATUS or not record.get("contamination_acknowledged")):
         return "preserve_contaminated"
-    if _pending_host_check_count(record) > 0 and not _pending_host_check_resolved(record):
+    if not contaminated_here and _pending_host_check_count(record) > 0 and not _pending_host_check_resolved(record):
         return "review_pending_host_check"
     if status in TERMINAL_STATUS:
         return "terminal"

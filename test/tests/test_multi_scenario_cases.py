@@ -894,12 +894,12 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertIn("65", str(len_err.exception))
 
         # 2) R4：在真实 233800 suite.json 副本上验证 clear_pending / 新事件再触发 / acknowledge_contaminated / reply 历史幂等
-        snap = ROOT / "output" / "story" / "suites" / "20261130-233800" / "suite.json"
+        snap = ROOT / "output" / "story" / "story-suite-20261201-233800" / "suite.json"
         if snap.is_file():
             orig_bytes = snap.read_bytes()
             suite_copy = copy.deepcopy(json.loads(orig_bytes.decode("utf-8")))
             with tempfile.TemporaryDirectory() as td:
-                s_dir = Path(td) / "20261130-233800"
+                s_dir = Path(td) / "story-suite-20261201-233800"
                 s_dir.mkdir(parents=True)
                 s_json = s_dir / "suite.json"
                 s_json.write_text(json.dumps(suite_copy, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -912,7 +912,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     # 2a) auto-topup 登记 clear_pending 后解除待核阻塞
                     with mock.patch("sys.stdout", new_callable=io.StringIO) as out_clear:
                         ret_c = rmc.command_resolve_isolation(
-                            "20261130-233800", "auto-topup", "clear_pending",
+                            "story-suite-20261201-233800", "auto-topup", "clear_pending",
                             "核实为工具读系统临时目录且无外部仓访问")
                     self.assertEqual(0, ret_c, out_clear.getvalue())
                     res_c = json.loads(out_clear.getvalue())
@@ -931,13 +931,13 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     # 2c) car-key-sharing 已确认污染：禁止 clear_pending；acknowledge_contaminated 保留污染且禁止正式评分
                     with mock.patch("sys.stdout", new_callable=io.StringIO) as out_bad_c:
                         ret_bad_c = rmc.command_resolve_isolation(
-                            "20261130-233800", "car-key-sharing", "clear_pending", "尝试误清除")
+                            "story-suite-20261201-233800", "car-key-sharing", "clear_pending", "尝试误清除")
                     self.assertEqual(1, ret_bad_c)
                     self.assertIn("禁止", out_bad_c.getvalue())
 
                     with mock.patch("sys.stdout", new_callable=io.StringIO) as out_ack:
                         ret_ack = rmc.command_resolve_isolation(
-                            "20261130-233800", "car-key-sharing", "acknowledge_contaminated",
+                            "story-suite-20261201-233800", "car-key-sharing", "acknowledge_contaminated",
                             "已保全受污染现场，不进入正式评分")
                     self.assertEqual(0, ret_ack, out_ack.getvalue())
                     res_ack = json.loads(out_ack.getvalue())
@@ -947,6 +947,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
 
                     # 2d) 历史已发相同 reply 幂等只读返回 already_sent=True（exit 0），新发送仍被阻断（exit 1）
                     hist_suite = json.loads(s_json.read_text(encoding="utf-8"))
+                    hist_suite["bundle_root"] = str(s_dir)
                     auto_rec = hist_suite["case_states"]["auto-topup"]
                     auto_rec["host_isolation_resolution"] = None
                     auto_rec["status"] = rmc.WAITING_STATUS
@@ -954,23 +955,26 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     auto_rec["last_awaiting"] = {"kind": "story_gate", "turn": 3, "prompt_complete": True}
                     auto_rec["interaction_state"] = "adaptive_reply_required"
                     auto_rec["last_adaptive_request"] = {"turn": 3, "kind": "story_gate", "prompt": "请确认"}
-                    auto_rec["adaptive_replies"] = [{
-                        "run_id": "r-hist-01", "turn": 3, "text": "同意该术语定义",
-                        "kind": "answered", "steps": [], "delivered": [], "at": "2026-12-03T00:00:00",
-                    }]
+                    obs_file = s_dir / "cases" / "auto-topup" / "observations.jsonl"
+                    obs_file.parent.mkdir(parents=True, exist_ok=True)
+                    obs_file.write_text(json.dumps({
+                        "kind": "interaction_reply", "result": "accepted",
+                        "run_id": "r-hist-01", "turn": "3", "text": "同意该术语定义",
+                        "deliver": [], "covered_steps": [], "at": "2026-12-03T00:00:00",
+                    }, ensure_ascii=False) + "\n", encoding="utf-8")
                     s_json.write_text(json.dumps(hist_suite, ensure_ascii=False, indent=2), encoding="utf-8")
                     with mock.patch.object(rmc, "invoke_case") as inv_mock:
                         with mock.patch("sys.stdout", new_callable=io.StringIO) as out_dup:
                             ret_dup = rmc.command_reply(
-                                "20261130-233800", "auto-topup", "同意该术语定义",
+                                "story-suite-20261201-233800", "auto-topup", "同意该术语定义",
                                 reply_kind="answered", run_id="r-hist-01", turn="3")
                         self.assertEqual(0, ret_dup, out_dup.getvalue())
                         self.assertTrue(json.loads(out_dup.getvalue()).get("already_sent"))
 
                         with mock.patch("sys.stdout", new_callable=io.StringIO) as out_new:
                             ret_new = rmc.command_reply(
-                                "20261130-233800", "auto-topup", "新的待发回复",
-                                reply_kind="answered", run_id="r-hist-01", turn="3")
+                                "story-suite-20261201-233800", "auto-topup", "新的待发回复",
+                                reply_kind="answered", run_id="r-hist-01", turn="4")
                         self.assertEqual(1, ret_new, out_new.getvalue())
                         self.assertIn("review_pending_host_check", out_new.getvalue())
                         inv_mock.assert_not_called()
