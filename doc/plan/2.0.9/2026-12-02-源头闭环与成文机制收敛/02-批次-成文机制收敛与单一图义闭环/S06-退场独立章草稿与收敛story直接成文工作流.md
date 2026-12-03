@@ -32,6 +32,8 @@
 
 ## 4. 文件动作
 
+- `extensions/devops/base/skills/story/contracts/story-chapters.json`：在本步退出草稿写入方时，同次移除 `update_files.editable` 的 `AR/story-src/drafts/**`，以现有 update 回归核直接成文后的快照与撤回。
+
 - `extensions/devops/base/skills/story/scripts/core/story/context.mjs`：迁入并导出 `SHELL`、`shellArg`。
 - `extensions/devops/base/skills/story/scripts/core/story/{figure-reading.mjs,story-inputs.mjs}`：将 `shellArg` 导入源改为 `./context.mjs`，`story-inputs.mjs` 去除草稿路径依赖。
 - **删除** `extensions/devops/base/skills/story/scripts/core/story/drafts.mjs`。
