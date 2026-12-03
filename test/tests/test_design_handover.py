@@ -2111,32 +2111,33 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
             "| AC-24/25 | 事件 | P1 | WalletMain/CommFunc | data | ShareEventReporter.ets、KeyShareChartCodes.ets、WalletHAEventID.ets | 四类事件按步骤逐结果结算（Chart 单渠道、0 VOC）、尝试去重、失败隔离 |",
         )
         tail_plan = orig_plan_text.split("### 外部依赖", 1)[1]
-        # 按 event-tracking.md §5–§8 逐结果一行（11 行）：
-        # - 步骤点位（001/002/003/004，非流程整体 000）成功一律用 STEP_SUCCESS（不用流程整体 SUCCESS），失败一律用 STEP_ERROR_BY_ERROR；
+        # 按 event-tracking.md §5–§8 与原案 SR §6 白名单逐结果一行（11 行）：
+        # - 步骤点位（001/002/003/004，非流程整体 000）成功一律用 STEP_SUCCESS，失败一律用 STEP_ERROR_BY_ERROR；
         # - 内码十位严格按「业务模块02 → 流程05 → 节点 → 子节点 → 结果（00成功/10取消/01..失败）」，同节点多成功分支用子节点 01/02 区分且尾段为 00；
         # - 外码只填实际外部错误码（不把 acceptShare 的 credentialStatus 填作外码）；
-        # - 每行写明尝试持有者、预期原始事件与次数（含 0 VOC）、重复回调去重与重新发起新尝试验证。
+        # - WalletEventDesc 经 hiAppEvent.write 实际外发：固定分支文案 + 仅拼白名单车型类别，绝不把 credentialStatus、graceHours、原状态、响应详细原因或个人数据拼入描述（仅本地分支判定与脱敏 Logger 使用）；
+        # - 每行写明尝试持有者、预期原始事件 params 与次数（含 0 VOC 与描述白名单断言）、重复回调去重与重新发起新尝试验证。
         good_plan = (
             f"{synced_head}### 埋点\n\n"
-            "| 统计点 | 结果 | 责任方法 | 事件 ID | 内码 | 结果分类 | 描述 | 外码来源 | 去重、失败隔离与验证 |\n"
+            "| 统计点 | 结果 | 责任方法 | 事件 ID | 内码 | 结果分类 | 描述（WalletEventDesc，仅固定分支文案 + 白名单车型类别） | 外码来源 | 去重、白名单、失败隔离与验证 |\n"
             "|---|---|---|---|---|---|---|---|---|\n"
-            "| 分享流程 / 发起 | 成功 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010000`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享发起成功」，带车型类别（取自车辆上下文）与待接受状态（由 ShareRepository.createShare 持有 attemptId 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_001, 0205010000, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 attemptId 重复回调不再报；重新发起新建 attemptId 独立报 1 次；report 异常不改业务；白名单不含车牌/账号（AC-24/25） |\n"
-            "| 分享流程 / 发起 | 失败 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010001`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享发起失败」，带车型类别与失败原因分类（取自 createShare 响应，由 ShareRepository.createShare 触发） | createShare 响应错误码 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_001, 0205010001, STEP_ERROR_BY_ERROR, 外码=响应错误码) 恰 1 次且 0 VOC；同 attemptId 重复回调只计 1 次；重新发起新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
-            "| 分享流程 / 发起 | 结果未知 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010002`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享发起结果未知」，带车型类别与超时/弱网状态（取自 createShare 请求异常，由 ShareRepository.createShare 触发） | 请求异常错误码（超时无错误码时不传） | 单测核 hiAppEvent.write(Wallet_COMMON, 005_001, 0205010002, STEP_ERROR_BY_ERROR, 有异常码带外码/无码不传) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；重新发起新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
-            "| 分享流程 / 接受 | 已生效 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020000`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享接受已生效」，带车型类别与生效状态（取自 acceptShare 响应，由 ShareRepository.acceptShare 持有 attemptId 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_002, 0205020000, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；重新发起接受新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
-            "| 分享流程 / 接受 | 待接受 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020001`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享接受凭据下发失败仍保持待接受」，带车型类别与凭据状态（取自 acceptShare 响应 credentialStatus，由 ShareRepository.acceptShare 触发） | 无（凭据状态记入描述，不以 credentialStatus 充当外部错误码） | 单测核 hiAppEvent.write(Wallet_COMMON, 005_002, 0205020001, STEP_ERROR_BY_ERROR, 无外码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；重新发起接受重试新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
-            "| 分享流程 / 接受 | 失败 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020002`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享接受失败」，带车型类别与拒绝/失效原因（取自 acceptShare 响应，由 ShareRepository.acceptShare 触发） | acceptShare 响应错误码 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_002, 0205020002, STEP_ERROR_BY_ERROR, 外码=响应错误码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；重新发起接受新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
-            "| 分享流程 / 撤销 | 已撤销 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030100`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享在线已撤销」，带车型类别与原状态（取自 revokeShare 响应，子节点 01 表示在线完成，由 ShareRepository.revokeShare 持有 attemptId 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_003, 0205030100, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；对新分享重新发起撤销新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
-            "| 分享流程 / 撤销 | 撤销中 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030200`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享进入离线撤销宽限期」，带车型类别与宽限小时数（取自 revokeShare 响应，子节点 02 表示离线宽限，由 ShareRepository.revokeShare 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_003, 0205030200, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；对新分享重新发起撤销新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
-            "| 分享流程 / 撤销 | 失败 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030001`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「车钥匙分享撤销失败」，带车型类别与错误原因（取自 revokeShare 响应，由 ShareRepository.revokeShare 触发） | revokeShare 响应错误码 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_003, 0205030001, STEP_ERROR_BY_ERROR, 外码=响应错误码) 恰 1 次且 0 VOC；同 attemptId 重复回调去重；重新发起撤销重试新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
-            "| 分享流程 / 失效 | 已到期 | ShareEventReporter.settleExpire | `Wallet_COMMON` / `005` / `004` | `0205040100`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享自然到期」，带车型类别（取自 queryShares 列表刷新终态，子节点 01 表示到期，由 ShareRepository.queryShares 首次观测终态触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_004, 0205040100, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 shareId 多次列表刷新/重复回调去重只报 1 次；另一条重新发起的分享自然到期独立计 1 次；report 异常不改业务（AC-24/25） |\n"
-            "| 分享流程 / 失效 | 已作废 | ShareEventReporter.settleExpire | `Wallet_COMMON` / `005` / `004` | `0205040200`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「车钥匙分享超时未接受已作废」，带车型类别（取自 queryShares 列表刷新终态，子节点 02 表示作废，由 ShareRepository.queryShares 首次观测终态触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_004, 0205040200, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；同 shareId 多次列表刷新/重复回调去重只报 1 次；另一条重新发起的分享作废独立计 1 次；report 异常不改业务（AC-24/25） |\n\n"
-            "统一经 `ShareEventReporter.chartBuilder` 复用 `WalletHAReportForChartCBuilder` 构造，内码常量登记于 `02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets`（`KeyShareChartCodes`）；"
+            "| 分享流程 / 发起 | 成功 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010000`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「分享发起成功」，仅拼白名单车型类别（取自车辆上下文）；不拼业务响应原值、车牌、账号或位置（由 ShareRepository.createShare 持有 attemptId 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_001, 0205010000, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；核 WalletEventDesc 仅含固定文案与车型类别，不含响应原值/车牌/账号/位置；同 attemptId 重复回调不再报；重新发起新建 attemptId 独立报 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 发起 | 失败 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010001`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「分享发起失败」，仅拼白名单车型类别（取自车辆上下文）；createShare 响应详细原因仅本地分支判定与 Logger 记录，不拼入 WalletEventDesc（由 ShareRepository.createShare 触发） | createShare 响应错误码 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_001, 0205010001, STEP_ERROR_BY_ERROR, 外码=响应错误码) 恰 1 次且 0 VOC；核 WalletEventDesc 仅含固定文案与车型类别，不含响应原值/车牌/账号/位置；同 attemptId 重复回调只计 1 次；重新发起新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 发起 | 结果未知 | ShareEventReporter.settleInitiate | `Wallet_COMMON` / `005` / `001` | `0205010002`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「分享发起结果未知」，仅拼白名单车型类别（取自车辆上下文）；请求异常详情仅本地判定与 Logger 记录，不拼入 WalletEventDesc（由 ShareRepository.createShare 触发） | 请求异常错误码（超时无错误码时不传） | 单测核 hiAppEvent.write(Wallet_COMMON, 005_001, 0205010002, STEP_ERROR_BY_ERROR, 有异常码带外码/无码不传) 恰 1 次且 0 VOC；核 WalletEventDesc 仅含固定文案与车型类别，不含异常原文/车牌/账号/位置；同 attemptId 重复回调去重；重新发起新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 接受 | 已生效 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020000`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「分享接受已生效」，仅拼白名单车型类别（取自车辆上下文）；acceptShare 的 credentialStatus 仅本地判定，不拼入 WalletEventDesc（由 ShareRepository.acceptShare 持有 attemptId 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_002, 0205020000, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；核 WalletEventDesc 仅含固定文案与车型类别，不含 credentialStatus/车牌/账号/位置；同 attemptId 重复回调去重；重新发起接受新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 接受 | 待接受 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020001`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「分享接受凭据待就绪保持待接受」，仅拼白名单车型类别（取自车辆上下文）；acceptShare 的 credentialStatus 仅用于本地分支判定与 Logger，不拼入 WalletEventDesc（由 ShareRepository.acceptShare 触发） | 无（不以 credentialStatus 充当外部错误码） | 单测核 hiAppEvent.write(Wallet_COMMON, 005_002, 0205020001, STEP_ERROR_BY_ERROR, 无外码) 恰 1 次且 0 VOC；核 WalletEventDesc 与 params 不含 credentialStatus 响应原值及车牌/账号/位置；同 attemptId 重复回调去重；重新发起接受重试新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 接受 | 失败 | ShareEventReporter.settleAccept | `Wallet_COMMON` / `005` / `002` | `0205020002`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「分享接受失败」，仅拼白名单车型类别（取自车辆上下文）；acceptShare 响应详细原因与 credentialStatus 仅本地判定，不拼入 WalletEventDesc（由 ShareRepository.acceptShare 触发） | acceptShare 响应错误码 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_002, 0205020002, STEP_ERROR_BY_ERROR, 外码=响应错误码) 恰 1 次且 0 VOC；核 WalletEventDesc 仅含固定文案与车型类别，不含 credentialStatus/响应原文/车牌/账号/位置；同 attemptId 重复回调去重；重新发起接受新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 撤销 | 已撤销 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030100`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「分享在线撤销完成」，仅拼白名单车型类别（取自车辆上下文）；子节点 01 区分在线完成，不拼原状态或 graceHours 响应原值入 WalletEventDesc（由 ShareRepository.revokeShare 持有 attemptId 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_003, 0205030100, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；核 WalletEventDesc 仅含固定文案与车型类别，不含原状态/graceHours/车牌/账号/位置；同 attemptId 重复回调去重；对新分享重新发起撤销新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 撤销 | 撤销中 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030200`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「分享进入离线撤销中」，仅拼白名单车型类别（取自车辆上下文）；子节点 02 区分离线宽限分支，revokeShare 的 graceHours 仅用于本地展示与状态判定，不拼入 WalletEventDesc（由 ShareRepository.revokeShare 触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_003, 0205030200, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；核 WalletEventDesc 与 params 不含 graceHours 响应原值及车牌/账号/位置；同 attemptId 重复回调去重；对新分享重新发起撤销新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 撤销 | 失败 | ShareEventReporter.settleRevoke | `Wallet_COMMON` / `005` / `003` | `0205030001`（候选，待登记：KeyShareChartCodes） | STEP_ERROR_BY_ERROR | 「分享撤销失败」，仅拼白名单车型类别（取自车辆上下文）；revokeShare 响应详细原因与 graceHours 仅本地判定，不拼入 WalletEventDesc（由 ShareRepository.revokeShare 触发） | revokeShare 响应错误码 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_003, 0205030001, STEP_ERROR_BY_ERROR, 外码=响应错误码) 恰 1 次且 0 VOC；核 WalletEventDesc 仅含固定文案与车型类别，不含 graceHours/响应原文/车牌/账号/位置；同 attemptId 重复回调去重；重新发起撤销重试新建 attemptId 独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 失效 | 已到期 | ShareEventReporter.settleExpire | `Wallet_COMMON` / `005` / `004` | `0205040100`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「分享自然到期」，仅拼白名单车型类别（取自车辆上下文）；子节点 01 区分自然到期，不拼分享标识或其余响应原值入 WalletEventDesc（由 ShareRepository.queryShares 首次观测终态触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_004, 0205040100, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；核 WalletEventDesc 仅含固定文案与车型类别，不含 shareId/车牌/账号/位置；同 shareId 多次列表刷新/重复回调去重只报 1 次；另一条重新发起的分享自然到期独立计 1 次；report 异常不改业务（AC-24/25） |\n"
+            "| 分享流程 / 失效 | 已作废 | ShareEventReporter.settleExpire | `Wallet_COMMON` / `005` / `004` | `0205040200`（候选，待登记：KeyShareChartCodes） | STEP_SUCCESS | 「分享超时未接受已作废」，仅拼白名单车型类别（取自车辆上下文）；子节点 02 区分超时作废，不拼分享标识或其余响应原值入 WalletEventDesc（由 ShareRepository.queryShares 首次观测终态触发） | 无 | 单测核 hiAppEvent.write(Wallet_COMMON, 005_004, 0205040200, STEP_SUCCESS, 无外码) 恰 1 次且 0 VOC；核 WalletEventDesc 仅含固定文案与车型类别，不含 shareId/车牌/账号/位置；同 shareId 多次列表刷新/重复回调去重只报 1 次；另一条重新发起的分享作废独立计 1 次；report 异常不改业务（AC-24/25） |\n\n"
+            "统一经 `ShareEventReporter.chartBuilder` 复用 `WalletHAReportForChartCBuilder` 构造（`WalletEventDesc` 经 `setWalletEventDesc` 进入 `hiAppEvent.write` 上报参数，严格遵守 SR §6 白名单：仅固定分支文案 + 车型类别，不携带 `credentialStatus`、`graceHours`、原状态、分享标识、车牌、账号或位置），内码常量登记于 `02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets`（`KeyShareChartCodes`）；"
             "`ShareDraftStore` 本期采用内存受限实现（无受保护持久化封装，见 `facts/engineering-capabilities.md`，解锁条件见 `gap-draft-persistence` / `gap-account-scope`），"
             "完整落实四态读取（`ShareDraftReadResult`: `present`/`missing`/`expired`/`corrupted`）、`clearCorrupted` 损坏清理与 `clearOnAccountChange` 跨账号隔离。\n\n"
             f"### 外部依赖{tail_plan}"
         )
-        # S17 R3：从实际落盘的 Round 2 plan.md 与 contracts.yaml 读稿核查（不做预设 True），逐行验分类、十位内码尾段、外码、可选参数、登记文件与单测四要素
+        # S17/S19：从实际落盘的 Round 2 plan.md 与 contracts.yaml 读稿核查（不做预设 True），逐行验分类、十位内码尾段、外码、WalletEventDesc 白名单、可选参数、登记文件与单测要素
         (unit / "plan" / "plan.md").write_text(good_plan, encoding="utf-8")
         written_plan = (unit / "plan" / "plan.md").read_text(encoding="utf-8")
         written_contracts = yaml.safe_load((unit / "contracts.yaml").read_text(encoding="utf-8"))
@@ -2149,7 +2150,7 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         self.assertIn("02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets", written_plan)
         self.assertIn("02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets", written_contracts["files"])
 
-        # 解析 §10 埋点表 11 行并逐条核对 event-tracking.md §5–§8 规则
+        # 解析 §10 埋点表 11 行并逐条核对 event-tracking.md §5–§8 及 SR §6 外发白名单规则
         telemetry_block = written_plan.split("### 埋点", 1)[1].split("### 外部依赖", 1)[0]
         table_rows = [
             [c.strip() for c in line.strip().strip("|").split("|")]
@@ -2159,6 +2160,11 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         self.assertEqual(11, len(table_rows), f"应为 11 行逐结果埋点，实得 {len(table_rows)}")
         seen_codes: set[str] = set()
         row_audit: list[dict[str, object]] = []
+        forbidden_desc_snippets = (
+            "带车型类别与凭据状态", "带车型类别与宽限小时数", "带车型类别与原状态",
+            "带车型类别与失败原因分类", "带车型类别与超时/弱网状态", "带车型类别与拒绝/失效原因",
+            "带车型类别与错误原因", "凭据状态记入描述",
+        )
         for cells in table_rows:
             point, res_name, method, ev_id, code_cell, cat, desc, ext_src, verify = cells
             code_m = re.search(r"`(\d{10})`", code_cell)
@@ -2182,13 +2188,19 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
                 self.fail(f"未预期分类 {cat}")
             # §7.5：不得把凭据状态码写入外码来源
             self.assertNotIn("凭据状态码", ext_src)
-            # §8：单测验证覆盖原始事件与次数、0 VOC、重复回调与重新发起
-            for req_token in ("hiAppEvent.write", "1 次", "0 VOC", "重复回调", "重新发起"):
+            # S19 R2（SR §6 白名单）：WalletEventDesc 仅含固定分支文案与白名单车型类别，不携带未获准响应原值
+            self.assertIn("仅拼白名单车型类别", desc, f"{point}/{res_name} 描述未限定白名单车型类别")
+            for bad_s in forbidden_desc_snippets:
+                self.assertNotIn(bad_s, desc, f"{point}/{res_name} 描述夹带未获准业务字段「{bad_s}」")
+                self.assertNotIn(bad_s, ext_src, f"{point}/{res_name} 外码列夹带「{bad_s}」")
+            # §8 + S19 R2：单测验证覆盖原始事件与次数、0 VOC、描述白名单、重复回调与重新发起
+            for req_token in ("hiAppEvent.write", "1 次", "0 VOC", "WalletEventDesc", "重复回调", "重新发起"):
                 self.assertIn(req_token, verify, f"{point}/{res_name} 验证列缺少「{req_token}」")
             row_audit.append({
                 "point": point, "result": res_name, "method": method,
                 "code10": code10, "category": cat, "tail_matches_category": True,
-                "ext_source": ext_src, "verify_covers_raw_dup_retry_no_voc": True,
+                "desc_whitelist_only": True,
+                "ext_source": ext_src, "verify_covers_raw_whitelist_dup_retry_no_voc": True,
             })
 
         # 核对 Plan §6 与 contracts.yaml 的 extCode 可选签名完全一致
