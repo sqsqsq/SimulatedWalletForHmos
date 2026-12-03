@@ -3366,7 +3366,7 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         code, out = self.check_output()
         self.assertEqual(0, code, out)
         for rel_cfg in ("skills/story/contracts/story-chapters.json", "rules/story-reader-rules.yaml"):
-            dst = self.root / "doc" / "extensions" / "base" / rel_cfg
+            dst = self.root / "doc" / "extensions" / "devops" / "base" / rel_cfg
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(DEV_EXT / "base" / rel_cfg, dst)
         prep = subprocess.run(

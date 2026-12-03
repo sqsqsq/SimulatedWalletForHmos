@@ -342,7 +342,7 @@ ALL_SUFFIXES = CODE_SUFFIXES + TEXT_SUFFIXES
 #: - ``adapt``：``story adapt`` 在目标工程就地生成的工作目录（两棵树清单、备份、方案、
 #:   安装记录）。它按定义会照录目标工程的知识标识、层名与绝对路径，扫它等于把运行产物
 #:   当交付件判；SKILL 明写「包不交付它」，机制类文件也不会落在这里。
-NON_MECHANISM_DIRS = ("knowledge", "_knowledge", "adapt", "examples", "base/examples", "adapters")
+NON_MECHANISM_DIRS = ("knowledge", "devops/knowledge", "_knowledge", "adapt", "examples", "base/examples", "devops/base/examples", "adapters", "devops/adapters")
 
 
 #: 占位前缀：刻意表示「任意域」的示例编号，不是硬编码（`XXX-01` 这类）。
@@ -350,38 +350,38 @@ PLACEHOLDER_PREFIX_RE = re.compile(r"^(X{2,}|N{2,}|A{2,}|YYY|ZZZ)$")
 
 
 def activation_names(root: Path) -> dict:
-    """从 manifest 的激活清单派生「真实存在的知识标识」集合。
+    """从 2.0 业务知识清单（``devops/knowledge/manifest.yaml``）派生「真实存在的知识标识」集合。
 
     这是判「硬编码」与「悬空引用」的基准：**能在清单里查到的就是真实标识**，
     机制层写它就是把知识内容抄了一份；**查不到却长得像的**是死判据，更糟。
 
     自己也从清单派生——写死一份清单来查「有没有写死清单」，那就滑稽了。
-
-    清单只有一份（``provides.knowledge``）；文件属于哪类由它自己 frontmatter 的
-    ``kind`` 决定。本函数只需要「有哪些文件、哪些条目」，不关心分类。
     """
-    base_dir = root
-    manifest = root / "manifest.yaml"
-    if not manifest.exists() and (root / "base" / "package-manifest.yaml").is_file():
-        if (executor_ext() / "manifest.yaml").is_file():
-            base_dir = executor_ext()
-            manifest = base_dir / "manifest.yaml"
-    if not manifest.exists():
+    know_root = root / "devops" / "knowledge"
+    manifest = know_root / "manifest.yaml"
+    if not manifest.is_file() and (root / "devops" / "manifest.yaml").is_file():
+        cand = executor_ext() / "devops" / "knowledge"
+        if (cand / "manifest.yaml").is_file():
+            know_root = cand
+            manifest = cand / "manifest.yaml"
+    if not manifest.is_file():
         return {"entries": set(), "prefixes": set(), "slugs": set(), "derived": False}
     try:
         data = yaml.safe_load(read_text(manifest)) or {}
     except yaml.YAMLError:
         return {"entries": set(), "prefixes": set(), "slugs": set(), "derived": False}
-    listed = (data.get("provides") or {}).get("knowledge") or []
+    listed = data.get("entries") or []
     slugs, entries, prefixes = set(), set(), set()
     for item in listed:
-        rel = (item.get("path", "") if isinstance(item, dict) else str(item)).replace("\\", "/")
-        if not rel or rel == "base/skills/story-knowledge/SKILL.md":
+        if isinstance(item, dict) and item.get("enabled") is False:
+            continue
+        rel = (item.get("path", "") if isinstance(item, dict) else str(item)).replace("\\", "/").lstrip("./")
+        if not rel:
             continue
         slug = rel.rsplit("/", 1)[-1].removesuffix(".md")
         if slug.lower() not in ("readme", "index"):
             slugs.add(slug)
-        f = base_dir / rel
+        f = know_root / rel
         if not f.exists():
             continue
         text = read_text(f)
@@ -419,7 +419,7 @@ def m01_hardcoded_domain_prefix(root: Path, ctx: Ctx) -> Outcome:
     hits = []
     for path in iter_files(root, ALL_SUFFIXES, NON_MECHANISM_DIRS):
         rel = path.relative_to(root).as_posix()
-        if rel == "manifest.yaml":
+        if rel in ("manifest.yaml", "devops/manifest.yaml"):
             continue   # 激活清单**就是**登记文件名的地方，它不是「抄了一份」
         for n, line in enumerate(split_lines(read_text(path)), start=1):
             if negation.search(line):
@@ -469,9 +469,10 @@ def m17_dangling_knowledge_reference(root: Path, ctx: Ctx) -> Outcome:
                     continue
                 if eid.split("-")[0] in names["prefixes"] and eid not in names["entries"]:
                     hits.append(f"{rel}:{n} 编号 `{eid}` 在激活清单里不存在（死判据）")
-            # b) 显式的知识文件路径引用：写出来了就必须真的在册。取整个路径，扩展根下 knowledge/ 起头的才是知识
+            # b) 显式的知识文件路径引用：写出来了就必须真的在册。取整个路径，扩展根下 knowledge/ 或 devops/knowledge/ 起头的才是知识
             for pm in re.finditer(r"[\w./-]*knowledge/[\w./-]+\.md", line):
-                if not pm.group(0).removeprefix("doc/extensions/").startswith("knowledge/"):
+                norm_p = pm.group(0).removeprefix("doc/extensions/").removeprefix("devops/")
+                if not norm_p.startswith("knowledge/"):
                     continue
                 slug = pm.group(0).rsplit("/", 1)[-1].removesuffix(".md")
                 if slug not in names["slugs"] and slug != "README":
@@ -1607,7 +1608,7 @@ def a05_author_knowledge_unbound(root: Path, ctx: Ctx) -> Outcome:
     manifest = root / "manifest.yaml"
     is_pkg = False
     plugin_root = root
-    if not manifest.is_file() and (root / "devops" / "manifest.yaml").is_file():
+    if (root / "devops" / "manifest.yaml").is_file():
         manifest = root / "devops" / "manifest.yaml"
         plugin_root = root / "devops"
         is_pkg = True

@@ -1,0 +1,4 @@
+entries:
+  - {path: facts/sample-facts.md, enabled: true}
+  - {path: constraints/sample-domain.md, enabled: true}
+  - {path: design-patterns/sample-pattern.md, enabled: true}

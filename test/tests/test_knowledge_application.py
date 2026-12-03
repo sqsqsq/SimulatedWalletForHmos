@@ -32,8 +32,8 @@ const other = bp.design_views.flatMap(v => v.nodes ?? []).find(n => n.node_id ==
 new Function('bp', 'rules', 'node', 'other', mutate)(bp, rules, node, other);
 process.stdout.write(JSON.stringify(blueprintKnowledge(root, bp).problems));
 """
-RULES = "doc/extensions/knowledge/constraints/sample-domain.md"
-PATTERN = "doc/extensions/knowledge/design-patterns/sample-pattern.md"
+RULES = "doc/extensions/devops/knowledge/constraints/sample-domain.md"
+PATTERN = "doc/extensions/devops/knowledge/design-patterns/sample-pattern.md"
 NODE = "view:logical/node:wallet-balance"
 OTHER = "view:development/node:wallet-main-module"
 
@@ -94,12 +94,12 @@ class KnowledgeApplicationsAreCheckedAgainstTheRealObjects(unittest.TestCase):
         self.assertEqual([], self.problems(ok))
 
     def test_a_source_under_the_extension_must_be_active_knowledge(self) -> None:
-        out = self.problems("rules.provenance = {...rules.provenance, source_ref: 'doc/extensions/knowledge/constraints/retired.md'};")
+        out = self.problems("rules.provenance = {...rules.provenance, source_ref: 'doc/extensions/devops/knowledge/constraints/retired.md'};")
         self.assertTrue(any("不是这一轮激活的知识文件" in p for p in out), out)
 
     def test_a_project_fact_cites_its_file_and_a_real_unit(self) -> None:
         fact = ("bp.discovery.facts.push({fact_id: 'f-from-knowledge', subject: 'module:WalletMain', value: {observation: '钱包主模块'},"
-                " provenance: {source_kind: 'knowledge', source_ref: 'doc/extensions/knowledge/facts/sample-facts.md#UNIT',"
+                " provenance: {source_kind: 'knowledge', source_ref: 'doc/extensions/devops/knowledge/facts/sample-facts.md#UNIT',"
                 " observed_at: '2026-10-02T00:00:00Z', evidence_strength: 'observed', extraction_method: 'read'}});")
         bad = self.problems(fact.replace("UNIT", "没有这一面"))
         self.assertTrue(any("f-from-knowledge" in p and "没有这一面" in p for p in bad), bad)
@@ -178,7 +178,7 @@ class KnowledgeApplicationsAreCheckedAgainstTheRealObjects(unittest.TestCase):
 
     def test_acceptance_refs_name_active_applied_entries_and_typed_errors_stay_native(self) -> None:
         """未知/未激活引用、非适用引用分别报对象与条目；原生 typed 内容/来源错误原样保留，不当成空集合成功。"""
-        stray = "doc/extensions/knowledge/constraints/retired.md#SMP-99"
+        stray = "doc/extensions/devops/knowledge/constraints/retired.md#SMP-99"
         unknown = self.problems(f"other.acceptance.criteria[1].knowledge_refs = ['{stray}'];")
         self.assertTrue(any("view:development/node:wallet-main-module" in p and stray in p and "不是这一轮激活规约的条目" in p
                             for p in unknown), unknown)
@@ -238,6 +238,68 @@ class KnowledgeApplicationsAreCheckedAgainstTheRealObjects(unittest.TestCase):
                      "{units: ['SMP-02', 'SMP-99'], outcome: 'not_applicable', rationale: '含未知项'}"
                      "];")
         self.assertTrue(any("SMP-99 不在" in p for p in self.problems(unknown_u)))
+
+
+class S09FailureMode20ActivationAndFallbackRetirement(unittest.TestCase):
+    """S09：2.0 业务知识清单激活派生恢复 M01/M17 真实检出，且 knowledge.mjs 已完整退场 1.1 回退分支。"""
+
+    def test_m01_and_m17_derive_non_empty_20_names_and_catch_injected_violations(self) -> None:
+        import importlib.util  # noqa: PLC0415
+        import sys  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from ext_workspace import REPO_ROOT  # noqa: PLC0415
+
+        cfm_path = REPO_ROOT / "test" / "scripts" / "check_failure_modes.py"
+        spec = importlib.util.spec_from_file_location("check_failure_modes_s09", cfm_path)
+        cfm = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = cfm
+        spec.loader.exec_module(cfm)
+
+        # 1) 对真实开发源 extensions/，从 demo 2.0 业务清单真实派生非空条目/前缀/文件集
+        names = cfm.activation_names(REPO_ROOT / "extensions")
+        self.assertTrue(names["derived"], names)
+        self.assertTrue(names["entries"] and names["prefixes"] and names["slugs"], names)
+        sample_entry = sorted(names["entries"])[0]
+        sample_prefix = sample_entry.split("-")[0]
+        dangling_entry = f"{sample_prefix}-99"
+        self.assertNotIn(dangling_entry, names["entries"])
+
+        # 2) 向临时 2.0 机制树注入真实条目（M01）与悬空编号（M17），二者必须立即 FAIL
+        with tempfile.TemporaryDirectory() as td:
+            tmp_ext = Path(td) / "ext"
+            (tmp_ext / "devops" / "base" / "hooks" / "spec").mkdir(parents=True)
+            (tmp_ext / "devops" / "manifest.yaml").write_text(
+                'schema_version: "2.0"\nkind: plugin\nname: devops\nversion: "2.0.9"\n',
+                encoding="utf-8",
+            )
+            (tmp_ext / "devops" / "base" / "hooks" / "spec" / "bad.md").write_text(
+                f"机制硬编码 {sample_entry} 且引用悬空 {dangling_entry}。\n",
+                encoding="utf-8",
+            )
+            ctx = cfm.Ctx(project_root=REPO_ROOT / "demo")
+            o_m01 = cfm.m01_hardcoded_domain_prefix(tmp_ext, ctx)
+            o_m17 = cfm.m17_dangling_knowledge_reference(tmp_ext, ctx)
+            self.assertFalse(o_m01.ok, f"M01 应抓出注入的 {sample_entry}：{o_m01}")
+            self.assertIn(sample_entry, o_m01.evidence)
+            self.assertFalse(o_m17.ok, f"M17 应抓出注入的 {dangling_entry}：{o_m17}")
+            self.assertIn(dangling_entry, o_m17.evidence)
+
+        # 3) knowledge.mjs 拒绝历史 1.1 provides.knowledge 清单（不再静默回退）
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td)
+            (proj / "framework.config.json").write_text('{"paths": {"extension_dir": "doc/extensions"}}', encoding="utf-8")
+            ext = proj / "doc" / "extensions"
+            ext.mkdir(parents=True)
+            (ext / "manifest.yaml").write_text('schema_version: "1.1"\nprovides:\n  knowledge: []\n', encoding="utf-8")
+            know_mjs = (DEV_EXT / "base" / "hooks" / "shared" / "knowledge.mjs").resolve().as_uri()
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e",
+                 f"const k = await import({json.dumps(know_mjs)}); k.knowledgeRegistrations(process.argv[1]);",
+                 str(proj)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self.assertNotEqual(0, proc.returncode, "1.1 旧清单不应再被 knowledge.mjs 静默放行")
+            self.assertIn("devops/knowledge/manifest.yaml", proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

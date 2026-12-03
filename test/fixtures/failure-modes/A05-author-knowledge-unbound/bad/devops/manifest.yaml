@@ -1,0 +1,20 @@
+schema_version: "2.0"
+kind: plugin
+name: devops
+version: "2.0.9"
+bindings:
+  spec-checks:
+    at: harness.post_check@1
+    phase: spec
+    kind: action
+    ref: base/hooks/spec/post_check.mjs
+  plan-checks:
+    at: harness.post_check@1
+    phase: plan
+    kind: action
+    ref: base/hooks/plan/post_check.mjs
+  spec-author-knowledge:
+    at: feature.before_phase_work@1
+    phase: spec
+    kind: knowledge
+    ref: base/skills/story-knowledge/SKILL.md

@@ -1008,7 +1008,7 @@ class TheBlueprintAuthorGetsTheCommonAcceptanceGap(unittest.TestCase):
         self.assertIn("适用条目 SMP-01", gaps)
         self.assertIn("view:logical/node:wallet-balance", gaps)
         self.assertIn("蓝图里没有共同验收承接它", gaps)
-        self.assertIn("knowledge_refs 列 doc/extensions/knowledge/constraints/sample-domain.md#SMP-01", gaps)
+        self.assertIn("knowledge_refs 列 doc/extensions/devops/knowledge/constraints/sample-domain.md#SMP-01", gaps)
         self.assertIn("设计作者处理", gaps)
         self.canonical.write_bytes(self.original)
         import design_kit  # noqa: PLC0415
@@ -1092,7 +1092,7 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         ref = cls.node("const r = fa.readBlueprint(root, process.argv[3], 'draft'); out(r.blueprint_ref);", cls.BLUEPRINT)
         cls.unit_dir, cls.unit = place_unit(cls.root, cls.BLUEPRINT, ref)
         # 夹具工程只装了知识与清单：阶段判据 overlay 从本次扩展补进来，审查侧的片段才按真实判据装配
-        shutil.copytree(DEV_EXT / "base" / "rules", cls.root / "doc" / "extensions" / "base" / "rules", dirs_exist_ok=True)
+        shutil.copytree(DEV_EXT / "base" / "rules", cls.root / "doc" / "extensions" / "devops" / "base" / "rules", dirs_exist_ok=True)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -1269,7 +1269,7 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
                     "out((await pre({ phase: process.argv[5], feature: process.argv[3], projectRoot: root })).promptFragments);",
                     self.unit, (self.ext / "base" / "hooks" / "shared" / "pre_verifier.mjs").resolve().as_uri(), phase)
                 self.assertIn("`design_content_consistency`（BLOCKER）", "\n".join(fragments))
-                rule = yaml.safe_load((self.root / "doc" / "extensions" / "base" / "rules" / f"{phase}-rules.overlay.yaml")
+                rule = yaml.safe_load((self.root / "doc" / "extensions" / "devops" / "base" / "rules" / f"{phase}-rules.overlay.yaml")
                                       .read_text(encoding="utf-8"))["semantic_checks"]["design_content_consistency"]["description"]
                 for words in ("共同设计错了或缺了", "FAIL，回设计负责方", "「错在上游」不降级", "只有 Story 的表达与有效设计矛盾", "人读交付还没同步"):
                     self.assertIn(words, rule)
@@ -1553,23 +1553,23 @@ class S06AndS08ScopedKnowledgeAndContinuation(unittest.TestCase):
             self.assertEqual(0, p.returncode, p.stderr)
 
         # discovery 与首次 questioning（Q3 选 A）都全量展开 3 份知识正文
-        self.assertEqual(3, disc.stdout.count("- 位置：`doc/extensions/knowledge/"))
-        self.assertEqual(3, ques.stdout.count("- 位置：`doc/extensions/knowledge/"))
+        self.assertEqual(3, disc.stdout.count("- 位置：`doc/extensions/devops/knowledge/"))
+        self.assertEqual(3, ques.stdout.count("- 位置：`doc/extensions/devops/knowledge/"))
         # questioning 任务带入 S07 真实恢复合同核验句
         self.assertIn("无查询能力时不强加查询", ques.stdout)
 
         # design 承接有效 discovery 判断：索引仍在，但只展开适用/引用的 sample-domain.md（未选中的 sample-pattern.md 与未引用的 sample-facts.md 不重复展正文）
-        self.assertIn("`doc/extensions/knowledge/design-patterns/sample-pattern.md`", des.stdout)
-        self.assertIn("- 位置：`doc/extensions/knowledge/constraints/sample-domain.md`", des.stdout)
-        self.assertNotIn("- 位置：`doc/extensions/knowledge/design-patterns/sample-pattern.md`", des.stdout)
-        self.assertNotIn("- 位置：`doc/extensions/knowledge/facts/sample-facts.md`", des.stdout)
+        self.assertIn("`doc/extensions/devops/knowledge/design-patterns/sample-pattern.md`", des.stdout)
+        self.assertIn("- 位置：`doc/extensions/devops/knowledge/constraints/sample-domain.md`", des.stdout)
+        self.assertNotIn("- 位置：`doc/extensions/devops/knowledge/design-patterns/sample-pattern.md`", des.stdout)
+        self.assertNotIn("- 位置：`doc/extensions/devops/knowledge/facts/sample-facts.md`", des.stdout)
 
         # 知识原文发生变更后，design 自动重新展开变更那份知识的正文
-        facts_file = self.root / "doc/extensions/knowledge/facts/sample-facts.md"
+        facts_file = self.root / "doc/extensions/devops/knowledge/facts/sample-facts.md"
         facts_file.write_text(facts_file.read_text(encoding="utf-8") + "\n补充变更事实。\n", encoding="utf-8")
         des_changed = self.run_task("--blueprint", self.FEATURE, "--action", "design", "--audience", "author")
         self.assertEqual(0, des_changed.returncode, des_changed.stderr)
-        self.assertIn("- 位置：`doc/extensions/knowledge/facts/sample-facts.md`", des_changed.stdout)
+        self.assertIn("- 位置：`doc/extensions/devops/knowledge/facts/sample-facts.md`", des_changed.stdout)
 
     def test_feature_author_receives_s06_and_s08_key_sentences(self) -> None:
         ref = json.loads(subprocess.run(

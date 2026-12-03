@@ -1013,7 +1013,7 @@ class S21InapplicableDraftReasonAndHeadingChapterName(PlanCase):
 
     def test_three_groups_from_skeleton_to_deliver_and_heading_jump_names_chapter(self) -> None:
         for rel in ("base/skills/story/contracts/story-chapters.json", "base/rules/story-reader-rules.yaml"):
-            dst = self.root / "doc" / "extensions" / rel
+            dst = self.root / "doc" / "extensions" / "devops" / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(DEV_EXT / rel, dst)
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))

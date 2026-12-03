@@ -2,4 +2,4 @@ criteria:
   - id: AC-1
     scenario: 正常提交
     expected: 提交后能看到受理结果，重试时受理单编号不变
-    knowledge_refs: [doc/extensions/knowledge/constraints/sample-domain.md#SMP-01]
+    knowledge_refs: [doc/extensions/devops/knowledge/constraints/sample-domain.md#SMP-01]

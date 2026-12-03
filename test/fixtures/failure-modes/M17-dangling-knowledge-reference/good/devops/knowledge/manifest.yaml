@@ -1,0 +1,4 @@
+entries:
+  - {path: sample-profile.md, enabled: true}
+  - {path: sample-domain.md, enabled: true}
+  - {path: sample-pattern.md, enabled: true}
