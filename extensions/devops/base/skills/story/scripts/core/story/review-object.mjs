@@ -260,10 +260,9 @@ export function reviewObject(projectRoot, feature, { withTask = true, source = n
   };
   const src = path.join(root, 'AR', 'story-src');
   add(path.join(root, 'AR', 'story.md'), 'object', '待审的 Story');
-  add(path.join(src, 'story-template.md'), 'source', '作者的写作设计（待核的作者判断）');
-  for (const name of ['doc-refresh.md', 'template-adjustments.md', 'meeting-notes.json']) {
-    add(path.join(src, name), 'source', name === 'doc-refresh.md' ? '会议之后的当前结果'
-      : name === 'meeting-notes.json' ? '会议判断' : '写作设计的调整记录', false);
+  add(path.join(src, 'story-template.md'), 'source', '作者的表达与映射卡（待核的作者判断）');
+  for (const name of ['doc-refresh.md', 'meeting-notes.json']) {
+    add(path.join(src, name), 'source', name === 'doc-refresh.md' ? '会议之后的当前结果' : '会议判断', false);
   }
   // 比较依据只产生一次：审查对象的行与读法任务都取这一份，不再各自看 `flow.update.open`
   const flow = readJsonOrNull(path.join(src, 'story-flow.json'));

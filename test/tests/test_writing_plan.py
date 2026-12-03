@@ -195,7 +195,9 @@ class TheSkeletonIsReadInOnePlace(unittest.TestCase):
     def test_each_broken_shape_is_located(self) -> None:
         cases = {
             "未知章 ID": (BASE.replace("### 03-scope", "### 03-范围"),
-                       ["「### 03-范围」不是章节合同里的章 ID", "缺「### 03-scope」"]),
+                       ["「### 03-范围」不是章节合同里的章 ID"]),
+            "空骨架": ("# 表达与映射卡\n\n## 阅读主线\n\n主线说明。\n\n## 骨架\n\n",
+                    ["没有登记任何章"]),
             "重复章 ID": (BASE.replace("### 03-scope", "### 02-terms\n- 又一段\n\n### 03-scope"),
                        ["「### 02-terms」出现了两次"]),
             "没有骨架": (with_chapter("02-terms", ""), ["「### 02-terms」没有骨架"]),
@@ -321,8 +323,9 @@ class TheFirstSkeletonAsksForTheDesign(PlanCase):
         self.assertNotIn("还留着模板占位符", out, "刚建的空壳不该逐条报占位——下一步就是写它")
         shell = self.plan.read_text(encoding="utf-8")
         self.assertIn("## 骨架", shell)
-        for ch in json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["chapters"]:
-            self.assertIn(f"### {ch['id']}", shell)
+        self.assertLessEqual(len(shell.splitlines()), 50, "空壳应保持紧凑轻量映射卡")
+        for cid in ("05-flow", "06-features", "10-appendix"):
+            self.assertIn(f"### {cid}", shell)
 
     def test_the_current_inputs_come_with_the_skeleton(self) -> None:
         """成文要用的输入在起手这一刻给：材料里的图、采用来源与蓝图里的图；设计事实来自蓝图，不再有 spec 的图。"""
@@ -746,19 +749,30 @@ class TheExpressionScaffolding(PlanCase):
     def test_the_shell_asks_three_questions_and_spares_the_appendix(self) -> None:
         code, out = self.cmd("skeleton")
         shell = self.plan.read_text(encoding="utf-8")
-        self.assertIn("读者是谁、读完要做什么决定、最易选错哪条去向；按责任边界 → 整体协作与关键取舍 → 状态与分支 → 验收与待决", shell)
-        self.assertIn("按本章问题安排小节、图后要补的图外条件与其余承载形式", shell)
+        self.assertLessEqual(len(shell.splitlines()), 50)
+        self.assertIn("首章定位", shell)
+        self.assertIn("主讲分工", shell)
         self.assertIn("- 附录的接口、数据、规约与材料取舍由你写", shell)
         self.assertIn("没有就不写", shell, "待核只在有时写")
 
-    def test_missing_appendix_in_filled_skeleton_is_reported(self) -> None:
-        text = BASE
-        start = text.index("### 10-appendix\n")
-        nxt = text.find("\n### ", start + 1)
-        self.write_plan(text[:start] + (text[nxt + 1:] if nxt >= 0 else ""))
+    def test_compact_mapping_card_omitting_unchanged_chapters_is_accepted(self) -> None:
+        compact = (
+            "# 表达与映射卡\n\n"
+            "## 阅读主线\n\n"
+            "- 首章定位：说明谁原来受影响、哪一步变化及目标口径。\n"
+            "- 主讲分工：范围讲边界，方案讲选型与权威，流程讲交接，功能讲规则，异常讲恢复。\n\n"
+            "## 骨架\n\n"
+            "### 05-flow\n"
+            "#### 受理流程\n"
+            "形式：时序图\n"
+            "- 描述：提交到回执的三方交接\n"
+            "- 依据：view:runtime/flow:submit\n"
+        )
+        self.write_plan(compact)
         code, out = self.cmd("skeleton")
-        self.assertIn("缺「### 10-appendix」", out, out[-800:])
-        self.assertNotIn("NEXT: 写第一章", out, "缺 10-appendix 的已填骨架不得放行到写章")
+        self.assertEqual(0, code, out)
+        self.assertTrue(out.startswith("NEXT: 写「背景」"), out[:200])
+        self.assertNotIn("缺「###", out)
 
     def test_orphan_h4_heading_jump_is_blocked_in_check_and_prepare_while_valid_hierarchy_passes(self) -> None:
         self.write_plan(BASE)
@@ -1075,6 +1089,136 @@ class S21InapplicableDraftReasonAndHeadingChapterName(PlanCase):
         code, out = self.cmd("check", "--registering")
         self.assertEqual(1, code, out)
         self.assertIn("「功能说明」标题层级跳级", out)
+
+
+class S05LightweightMappingCardAndOneWayCheck(PlanCase):
+    """S05：轻量 30–50 行表达映射卡、单向可解析核验、正文增补子节放行、悬空映射报错及下游接口/退场验证。"""
+
+    def test_s05_inputs_a_and_b_downstream_interfaces_and_retirements(self) -> None:
+        # 1) 全仓 extensions/ 下 template-adjustments 零命中；29 量词与 drafts/** 保留（留到 S06 退场）
+        hits = [
+            str(p.relative_to(REPO_ROOT))
+            for p in (REPO_ROOT / "extensions").rglob("*")
+            if p.is_file() and "template-adjustments" in p.read_text(encoding="utf-8", errors="ignore")
+        ]
+        self.assertEqual([], hits, f"extensions/ 仍残留 template-adjustments 引用：{hits}")
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(29, len(contract["heading_counters"]))
+        self.assertIn("AR/story-src/drafts/**", contract["update_files"]["editable"])
+
+        # 2) 通过真实导入路径引入含 1 张图的上游 SR，写 30–50 行以内轻量映射卡（仅登记关键章，不预写 10 章）
+        inbox = self.src.parents[1] / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / "design.md").write_text(
+            "## 5. 业务流程\n\n### 5.1 签约\n\n```mermaid\nsequenceDiagram\n  用户->>系统: 发起签约\n  系统-->>用户: 返回结果\n```\n",
+            encoding="utf-8",
+        )
+        (inbox / ".classify.json").write_text('{"design.md": "SR"}', encoding="utf-8")
+        proc_imp = subprocess.run(
+            [sys.executable, str(BUILD.parent / "import_sources.py"), "--feature", FEATURE,
+             "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, proc_imp.returncode, proc_imp.stdout + proc_imp.stderr)
+        proc_rnd = subprocess.run(
+            [sys.executable, str(FLOW), "round", "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, proc_rnd.returncode, proc_rnd.stdout + proc_rnd.stderr)
+        mat = json.loads((self.src / "materials.json").read_text(encoding="utf-8"))
+        sr_src = next(s for s in mat["sources"] if s.get("class") == "SR")
+        sr_rel = sr_src["versions"][-1]["readable"]["path"]
+        bp_path = self.src.parent.parent / "blueprint" / "component-blueprint.yaml"
+        import yaml  # noqa: PLC0415
+        bp_doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+        sr_ver = sr_src["versions"][-1]["readable"]
+        base_item = dict(bp_doc["discovery"]["inputs"]["current_scope_items"][0])
+        base_item.update({
+            "id": "sr-design",
+            "title": "系统设计签约流程",
+            "source_ref": f"doc/features/{FEATURE}/{sr_rel}",
+            "summary": "上游签约时序设计",
+        })
+        for k in ("source_sha256", "sha256", "digest"):
+            if k in base_item:
+                base_item[k] = f"sha256:{sr_ver['sha256']}"
+        bp_doc["discovery"]["inputs"]["current_scope_items"].append(base_item)
+        bp_path.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        design_kit.render_projection(self.root, FEATURE, design_kit.ACCESS)
+
+        card = (
+            "# 表达与映射卡\n\n"
+            "## 阅读主线\n\n"
+            "- 首章定位：说明受影响用户、签约前痛点与本次变化及成功口径。\n"
+            "- 主讲分工：范围讲跨方边界，业务方案讲选型与权威，流程讲交接，功能讲规则，异常讲恢复。\n\n"
+            "## 骨架\n\n"
+            "### 05-flow\n"
+            "#### 签约流程\n"
+            "形式：时序图\n"
+            "- 描述：用户、前端与签约服务的调用与超时边界（拟增强 SVG）\n"
+            "- 承接上游图：SR §5.1 #1\n"
+            "- 依据：view:runtime/flow:signup-flow\n"
+            "- 待核：跨日结果确认的查询时效\n"
+        )
+        self.assertLessEqual(len(card.splitlines()), 50)
+        self.write_plan(card)
+        code, out = self.cmd("skeleton")
+        self.assertEqual(0, code, out)
+
+        # 3) 输入 A（合法深化）：正文写登记的 ### 签约流程（含时序图），并额外增补未登记的 #### 跨日结果确认 表格
+        flow_body = (
+            "### 签约流程\n\n"
+            "用户发起签约后由前端送达签约服务并返回结果：\n\n"
+            "```mermaid\nsequenceDiagram\n  用户->>服务: 提交签约\n  服务-->>用户: 签约结果\n```\n\n"
+            "- 明确拒绝时留在签约页展示原因。\n\n"
+            "#### 跨日结果确认\n\n"
+            "| 状态 | 用户看到 | 下一步 |\n|---|---|---|\n"
+            "| 确认中 | 签约结果确认中 | 稍后查询 |\n"
+        )
+        code, out = self.put("05-flow", flow_body)
+        self.assertEqual(0, code, f"合法增补未登记子节应放行：{out}")
+
+        # 校验下游接口：carryTargets (diagramPairRows 数据源)、basisSections (storyExpression 地址源) 与 recheckItems
+        probe = (
+            "import {pathToFileURL} from 'node:url'; import * as fs from 'node:fs'; import * as path from 'node:path';"
+            "const wp = await import(pathToFileURL(process.argv[1]).href);"
+            "const rr = await import(pathToFileURL(process.argv[2]).href);"
+            "const root = process.argv[3]; const feature = process.argv[4];"
+            "const contract = JSON.parse(fs.readFileSync(process.argv[5], 'utf-8'));"
+            "const fr = path.join(root, 'doc', 'features', feature);"
+            "const ctx = {contract, projectRoot: root, args: {feature}, featureRoot: fr,"
+            " srcDir: path.join(fr, 'AR', 'story-src'), storyPath: path.join(fr, 'AR', 'story.md'),"
+            " templatePath: path.join(fr, 'AR', 'story-src', 'story-template.md')};"
+            "const plan = wp.readWritingPlan(ctx);"
+            "const story = fs.readFileSync(ctx.storyPath, 'utf-8');"
+            "const targets = wp.carryTargets(plan, story);"
+            "const basis = wp.basisSections(plan).filter(b => b.refs.length);"
+            "const task = rr.readerReviewTask(root, feature);"
+            "process.stdout.write(JSON.stringify({problems: plan.problems, targets, basis, rechecks: plan.rechecks, hasPair: task.includes('承接它的「业务流程 > 签约流程」'), hasAdjust: task.includes('template-adjustments')}));"
+        )
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", probe, "--",
+             str(PLAN_MODULE), str(DEV_EXT / "base" / "hooks" / "shared" / "reader-review-task.mjs"),
+             str(self.root), FEATURE, str(CONTRACT_PATH)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=str(REPO_ROOT),
+        )
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        got = json.loads(proc.stdout)
+        self.assertEqual([], got["problems"])
+        self.assertEqual(1, len(got["targets"]))
+        self.assertIsNone(got["targets"][0]["problem"])
+        self.assertEqual(["view:runtime/flow:signup-flow"], got["basis"][0]["refs"])
+        self.assertEqual("跨日结果确认的查询时效", got["rechecks"][0]["text"])
+        self.assertTrue(got["hasPair"], "独审任务未渲染 diagramPairRows 并排承接段")
+        self.assertFalse(got["hasAdjust"], "独审任务仍残留 template-adjustments")
+
+        # 4) 输入 B（映射悬空）：删掉正文里的 ### 签约流程，单向可解析核验必须指明悬空映射项
+        story = self.story_path.read_text(encoding="utf-8")
+        self.story_path.write_text(story.replace("### 签约流程", "### 其他名称"), encoding="utf-8")
+        code, out = self.cmd("check")
+        self.assertEqual(1, code, out)
+        self.assertIn("签约流程", out)
+        self.assertIn("SR §5.1 #1", out)
 
 
 if __name__ == "__main__":

@@ -267,7 +267,7 @@ python <ext>/devops/base/skills/story/scripts/core/story_flow.py update --featur
 | `assets/` | 文档内嵌图（按原件分目录）与界面材料 `assets/ux/` |
 | `.backups/local/` | 每个版本的原件字节与阅读稿留存、当前稿覆盖前的备份（外部输入的历史，不改） |
 | `AR/story-src/init-analysis.md` | 材料确认与需求分析的支撑、来源初筛（**非交付件**；设计与成文从它的来源初筛起步） |
-| `AR/story-src/story-template.md` | 本需求的整篇写作设计：阅读主线与每章骨架（作者写，成文登记时随稿记指纹） |
+| `AR/story-src/story-template.md` | 本需求的 30–50 行轻量表达与映射卡：阅读主线、关键载体/拟增强 SVG、上游图承接与蓝图地址映射（作者写，成文登记时随稿记指纹） |
 | `AR/story-src/materials.json` | 材料索引：版本关系的唯一登记——每个来源取得过哪些版本、各自的完整摘要与留存位置，当前阅读稿由哪几版合成，图片说明与取舍，还有什么没导入 |
 | `AR/story-src/story-flow.json` | init→归档的流程契约：每轮的材料版本、导入与决策（谁、何时、依据） |
 | `AR/story-src/updates/<轮次>/` | 一轮 update 的原貌（before/）、说明与收口时的比较正文；评审输入原件与回执也在 before/ |

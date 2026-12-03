@@ -281,13 +281,13 @@ export function readerReviewTask(projectRoot, feature, object = null) {
     ? work.items.map(i => `- ${i.id}：\`AR/figures/${i.id}.svg\`，图审工作 \`AR/story-src/figures/${i.id}.reading/\`——${i.state}${i.reason ? `（${i.reason}）` : ''}`)
     : [work.applicable ? '没有已开始的同图增强：正文已有正式图，目前全部为 Mermaid（零已开增强工作不等于作者已逐张判断全部图，按判据核是否漏做值得增强的图）。' : '正文没有正式图，不涉及同图增强。']));
 
-  // 写作设计：作者这一版的阅读主线与骨架，是待核的作者判断
+  // 表达与映射卡：作者这一版的阅读主线与关键小节映射，是待核的作者判断
   const planText = readOrNull(path.join(src, 'story-template.md'));
-  rows.push('', '### 作者的写作设计：`AR/story-src/story-template.md`', '',
+  rows.push('', '### 作者的表达与映射卡：`AR/story-src/story-template.md`', '',
     ...(planText === null || !planText.trim()
-      ? ['**写作设计缺口**：`AR/story-src/story-template.md` 读不到或是空的。照原材料与范围审正文，'
-        + '记一条发现：没有可核的写作设计。']
-      : ['（作者对本需求的阅读主线与每章骨架，是待核的作者判断，不是审查标准）', '',
+      ? ['**表达与映射卡缺口**：`AR/story-src/story-template.md` 读不到或是空的。照原材料与范围审正文，'
+        + '记一条发现：没有可核的表达与映射卡。']
+      : ['（作者对本需求的阅读主线、关键载体选型与上游/蓝图映射，是待核的作者判断，不是审查标准）', '',
         ...readingRows('AR/story-src/story-template.md', planText)]));
 
   // 回看清单：作者各章写完后逐条处置的同一张清单，这里核每一条的去向成不成立。
@@ -320,13 +320,6 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   }
 
   rows.push('', '### 上游图与 story 里承接它的小节', '', ...diagramPairRows(planCtx, plan, story));
-
-  // 作者对已用于写章的安排做过实质调整时才有这份：它是解释材料，不是事实真源
-  if (fs.existsSync(path.join(src, 'template-adjustments.md'))) {
-    rows.push('', '### 写作设计的调整记录', '',
-      '- `AR/story-src/template-adjustments.md` —— 作者改掉了原来的安排与原因。'
-      + '核改动之后原来要解释的关系有没有丢；理由写了不等于成立，按正文与原材料判。');
-  }
 
   rows.push('', '### 逐章过读者会问的问题', '');
   for (const chapter of planCtx.contract?.chapters ?? []) {

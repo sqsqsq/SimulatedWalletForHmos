@@ -50,28 +50,27 @@ const formWords = (named = {}) => `${[...Object.keys(FORMS), ...Object.keys(name
   + `（任一种图），或点名一种：${Object.values(DIAGRAM_SYNTAXES).map(v => v.name).join('、')}`;
 
 /**
-  * 空壳：阅读主线一格、每章一个章 ID 与一行占位。
-  *
-  * 写法只印一次（骨架那一段的开头），每章的占位只说这一章要填什么——
-  * 十章各印一遍整套写法，读的人第二遍就开始跳过它。
-  */
+ * 轻量表达与映射卡空壳（约 30–50 行）：阅读主线交代首章定位与各章主讲分工，
+ * 骨架仅按需登记关键业务小节的载体/拟增强 SVG、上游图承接与蓝图地址映射，不要求预写全部十章。
+ */
 export function writingPlanShell(contract) {
-  const rows = ['# 写作设计', '',
-    `<!-- 骨架按章节合同固定十章顺序（一级章沿合同，不换名、不重排、不删章）：正文小节写 \`#### 标题\`（写成读者找得到的业务对象、状态、条件、责任或关系），`
-    + '下面用 `- 答：` 写理解问题、`- 依据：` 写依据、`- 待核：` 写未决疑点（没有就不写）；'
-    + `承载形式写 \`形式：<${formWords(contract.named_tables)}>\`，配 \`- 描述：\` 说明对象、关系与边界（列/节点写章时按原文定）；`
-    + '先定读者最易选错的去向：图表达关系、表答条件、短句或列表补单一事实；图前短导读、图后只补图外例外；同一事实由一个主载体负责，从其他段移走重复叙事；附录投影源改在负责的蓝图，非投影内容由作者组织；'
-    + '本章不涉及写 `- 不涉及：<理由>`（正文保留该章并简述本需求依据，不强造表图）；'
-    + '承接上游图按需写 `- 承接上游图：<skeleton 列出的图身份>`。方法见 story-write.md 第四节 -->', '',
+  const ids = (contract.chapters ?? []).map(c => c.id).join(' / ');
+  return [
+    '# 表达与映射卡', '',
+    `<!-- 30–50 行轻量映射卡：按合同章序（${ids}）仅登记需要明示载体、拟增强 SVG、上游图承接或蓝图地址映射的关键章与小节，不要求预写全部十章或全部子节；`
+      + `载体写 \`形式：<${formWords(contract.named_tables)}>\`，配 \`- 描述：\`、\`- 依据：<蓝图原生地址如 view:runtime/flow:<id> / contract:<id>>\`、`
+      + '`- 承接上游图：<skeleton 列出的图身份>`、`- 待核：…`（没有就不写）或整章 `- 不涉及：<理由>`。单向核验：已登记项须在正文存在，正文允许有依据地增补子节。方法见 story-write.md 第四节 -->', '',
     `## ${PARTS.story}`, '',
-    '{{读者是谁、读完要做什么决定、最易选错哪条去向；按责任边界 → 整体协作与关键取舍 → 状态与分支 → 验收与待决，'
-    + '哪几件事最容易误解、读者先理解哪一件才能理解后文；依据在哪、哪些未决限制后文}}', '', `## ${PARTS.skeleton}`, ''];
-  for (const ch of contract.chapters ?? []) {
-    // 附录的小节由合同定、机器区由投影写，写作设计里没有要它安排的东西
-    rows.push(`### ${ch.id}`, ch.appendix ? `- ${APPENDIX_NOTE}`
-      : `- {{正文章名：${ch.title}。${ch.guide ? `${ch.guide}；` : ''}按本章问题安排小节、图后要补的图外条件与其余承载形式}}`, '');
-  }
-  return rows.join('\n');
+    '- **首章定位**：{{读者是谁、读完要做什么决定、最易选错哪条去向；第 1 章如何交代原处境、变化动作与目标口径}}',
+    '- **主讲分工**：{{按责任边界 → 选型与权威 → 跨角色交接流 → 单能力规则 → 失败与未知恢复 → 验收与待决，写明各章谁主讲不复述及限制后文的未决}}', '',
+    `## ${PARTS.skeleton}`, '',
+    '### 05-flow',
+    '- {{按需登记关键业务小节的载体选型/拟增强 SVG、- 承接上游图：<来源> <身份> 与 - 依据：<蓝图原生地址>}}', '',
+    '### 06-features',
+    '- {{按需登记关键功能小节的载体选型与蓝图原生地址（如 contract:<id>）；不涉及的章写 - 不涉及：<理由>}}', '',
+    '### 10-appendix',
+    `- ${APPENDIX_NOTE}`, '',
+  ].join('\n');
 }
 
 /**
@@ -254,13 +253,13 @@ function readSkeleton(plan, lines, range, fenced, say) {
       if (shown) say(`的「### ${ch.id}」写了已退出的「展示标题：${shown[1].trim()}」——Story 固定十章名与章序由章节合同定，不得改名、换序或省章`);
     }
   }
-  for (const id of known.keys()) {
-    if (!plan.skeletons.has(id)) say(`的「## ${PARTS.skeleton}」缺「### ${id}」——骨架按合同固定十章逐章核，每章一段`);
+  if (!plan.skeletons.size) {
+    say(`的「## ${PARTS.skeleton}」没有登记任何章——按合同章序至少登记需要明示载体、上游图承接或蓝图地址映射的关键章`);
   }
   for (const sk of plan.skeletons.values()) {
     const listed = sk.sections.length + sk.forms.length;
     if (!listed && !sk.notes.length && !known.get(sk.id).appendix) {
-      say(`的「### ${sk.id}」没有骨架——每章的骨架按小节、形式或说明行判，不涉及的章写一行 - 不涉及：<理由>`);
+      say(`的「### ${sk.id}」没有骨架——已列出的章按小节、形式或说明行判，不涉及的章写一行 - 不涉及：<理由>，无需登记的章可直接省略`);
     }
     if (sk.notApplicable !== null && listed) say(`的「### ${sk.id}」写了不涉及，却还留着小节或形式——两个声明冲突，章提交无法按骨架核这一章`);
     const contractCh = known.get(sk.id);

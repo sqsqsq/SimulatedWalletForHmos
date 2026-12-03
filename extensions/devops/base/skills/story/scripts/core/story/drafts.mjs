@@ -103,7 +103,7 @@ function chapterDraft(ctx, ch, facts) {
     ...(ch.guide ? [guideLine(ch.guide, '章指引')] : []),
     guideLine(`完整细则主责：${ch.boundary}。本章仍须保留回答本章读者问题所需的事实、条件与结果；必要重述不是重复，完整细则可引用主责章，不整段照抄`),
     guideLine('看本章问题和本节随骨架送达的依据，先写能回答该问题的业务内容。用图讲难以顺着文字追的变化或交接，用表查条件组合与精确值，用短文说清理由和限制；同一节可组合。'
-      + `选定形式承载不了关系时同步改骨架和草稿，留有据的实际调整；涉及业务事实或承诺的变化回蓝图或有权决定方（写作设计 ${plan}，实质调整记 story-src/template-adjustments.md）`, '铺章'),
+      + `选定形式承载不了关系时同步更新映射卡和草稿，留有据的实际调整；涉及业务事实或承诺的变化回蓝图或有权决定方（映射卡 ${plan}）`, '铺章'),
     guideLine(`node ${shellArg(ctx.scriptPath)} chapter`
       + ` --feature ${shellArg(ctx.args.feature)}`
       + ` --chapter ${shellArg(ch.id)}`
