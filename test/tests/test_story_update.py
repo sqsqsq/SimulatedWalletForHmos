@@ -1685,7 +1685,7 @@ class TheRegistrationSaysWhatRan(StoryIsRegisteredAgainAfterChangesCase):
         error, calls = self.registration_returning((2, json.dumps({"ok": False, "steps": steps, "review": {"result": "pass"}})))
         self.assertIn("story-build basis 没有正常结束", error)
         self.assertIn("已完成：全篇检查通过；独立审查结果可消费", error)
-        self.assertIn("不要为它改真源或草稿", error)
+        self.assertIn("不要为它改真源或正文", error)
         self.assertIn("扩展维护者", error)
         self.assertNotIn("按下面的报告处理", error)
         self.assertIn("注入的故障", error, "原始输出没带出来")
