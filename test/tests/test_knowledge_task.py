@@ -661,17 +661,15 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
     # 首阶段：先原生准备范围，再重取任务动笔。
 
     def test_the_first_phase_is_prepared_natively_before_the_task_is_used(self) -> None:
-        """首阶段：候选有了、范围未冻结时任务只是预览；照 story-knowledge Skill 给的原生准备命令冻结后，重取得到真实输入。"""
+        """首阶段：候选有了、范围未冻结时任务只是预览；照 story-knowledge Skill 给的 --freeze-scope 冻结后，重取得到真实输入。"""
         self.use("candidate")
         task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
         self.assertEqual(0, task.returncode, task.stderr)
         self.assertIn("预览，执行范围未冻结", task.stdout.splitlines()[0])
         skill = (self.root / "doc/extensions/devops/base/skills/story-knowledge/SKILL.md").read_text(encoding="utf-8")
-        command = re.search(r"```\s*\n\s*(node -e .+?)\s*\n\s*```", skill, re.S).group(1)
-        script = shlex.split(command.replace("<工程根> <Feature id>", ""))[2]
-        harness = self.root / "framework" / "harness"
-        frozen = subprocess.run(["node", "-e", script, str(self.root), CU], cwd=harness,
-                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        self.assertNotIn("node -e ", skill)
+        self.assertIn("--freeze-scope", skill)
+        frozen = self.run_script("knowledge-task.mjs", "--feature", CU, "--freeze-scope")
         self.assertEqual(0, frozen.returncode, frozen.stdout + frozen.stderr)
         self.assertEqual("frozen", json.loads(frozen.stdout)["status"])
         for phase in ("spec", "plan"):
@@ -682,6 +680,17 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
                 self.assertEqual(0, task.returncode, task.stderr)
                 self.assertNotIn("预览", task.stdout.splitlines()[0])
         self.assertIn("契约来自 derive", task.stdout)
+        out_rel = ".tmp/plan-task.md"
+        saved = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author", "--out", out_rel)
+        self.assertEqual(0, saved.returncode, saved.stderr)
+        self.assertIn(out_rel, saved.stdout)
+        self.assertEqual(task.stdout, (self.root / out_rel).read_text(encoding="utf-8"))
+        for bad in ("../outside.md", str(self.root.parent / "abs-outside.md")):
+            with self.subTest(bad_out=bad):
+                rej = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author", "--out", bad)
+                self.assertNotEqual(0, rej.returncode)
+                self.assertFalse((self.root.parent / "outside.md").exists())
+                self.assertFalse((self.root.parent / "abs-outside.md").exists())
 
 
 class TheKnowledgeTaskHasSixBlocks(NativeCase):
@@ -1789,6 +1798,145 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             self.assertNotEqual(cand_sha_2, (stale_pass.get("questioning") or {}).get("candidate_sha256"))
             self.assertTrue(any(i.get("id") == "review_feedback_stale_source_revision" for i in stale_pass.get("issues") or []), stale_pass)
             self.assertFalse((root / "doc/features" / BLUEPRINT / "blueprint/questioning" / cand_sha_2[:16] / "reply.md").exists())
+
+
+class CuFormalKnowledgeDeliveryAndR2Contrasts(BeforeTheScopeIsFrozen):
+    """2.0.9 S03（修订 3 R2）：正式 CU 任务双端送达分面事实与本 CU 归属的上下篇下篇，并验证路由对照边界。"""
+
+    FACET_RENAMED = (
+        "---\nname: custom-eng-facts\nkind: facts\nform: facets\napplies_when: 设计与编码核对本项目共享能力\n---\n\n"
+        "# 自定义工程事实\n\n## 1. 共享能力\n\n- 公共存储入口：CustomStorageHub\n"
+    )
+    HALVES_EVENT = (
+        "---\nname: custom-telemetry\nkind: facts\nform: halves\napplies_when: 埋点设计与代码落实\n---\n\n"
+        "# 统计上报\n\n# 上篇 · 指标设计\n\n## 1. 指标口径\n\n上篇内容标记 UPPER_HALF_MARKER。\n\n"
+        "# 下篇 · 端侧落地\n\n## 1. 结算协议\n\n下篇内容标记 LOWER_HALF_MARKER。\n"
+    )
+    DISABLED_FACET = (
+        "---\nname: disabled-facts\nkind: facts\nform: facets\napplies_when: 已禁用\n---\n\n"
+        "# 禁用事实\n\n## 1. 不可见\n\nDISABLED_FACT_MARKER。\n"
+    )
+
+    def _seed_knowledge(self) -> None:
+        kdir = self.root / "doc/extensions/devops/knowledge"
+        (kdir / "facts").mkdir(parents=True, exist_ok=True)
+        (kdir / "facts/custom-eng-facts.md").write_text(self.FACET_RENAMED, encoding="utf-8")
+        (kdir / "facts/custom-telemetry.md").write_text(self.HALVES_EVENT, encoding="utf-8")
+        (kdir / "facts/disabled-facts.md").write_text(self.DISABLED_FACET, encoding="utf-8")
+        (kdir / "manifest.yaml").write_text(
+            "entries:\n"
+            "  - {path: facts/custom-eng-facts.md, enabled: true}\n"
+            "  - {path: facts/custom-telemetry.md, enabled: true}\n"
+            "  - {path: facts/disabled-facts.md, enabled: false}\n",
+            encoding="utf-8",
+        )
+
+    def _set_blueprint(self, mutate) -> None:
+        import yaml  # noqa: PLC0415
+        bp_path = self.root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
+        cu_path = self.root / "doc/features" / BLUEPRINT / "balance-refresh/change-unit.yaml"
+        old_cu = yaml.safe_load(cu_path.read_text(encoding="utf-8"))["component_blueprint_ref"]
+        doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+        mutate(doc)
+        bp_path.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        fp_cmd = subprocess.run(
+            ["node", "-e",
+             "const ts=require('ts-node'); ts.register({transpileOnly:true});"
+             "const fs=require('fs'), y=require('yaml');"
+             "const u=require('./scripts/utils/design-repair-unattended');"
+             "const bp=y.parse(fs.readFileSync(process.argv[1],'utf8'));"
+             "u.refreshBlueprintFingerprints(bp);"
+             "fs.writeFileSync(process.argv[1], y.stringify(bp), 'utf8');",
+             str(bp_path)],
+            cwd=str(self.root / "framework/harness"),
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        self.assertEqual(0, fp_cmd.returncode, fp_cmd.stdout + fp_cmd.stderr)
+        new_fp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))["source_fingerprint"]
+        new_sha = f"sha256:{hashlib.sha256(bp_path.read_bytes()).hexdigest()}"
+        for p in (self.root / "doc/features" / BLUEPRINT / "balance-refresh").rglob("*"):
+            if p.is_file() and p.suffix in (".yaml", ".json"):
+                txt = p.read_text(encoding="utf-8")
+                updated = txt.replace(old_cu["source_fingerprint"], new_fp).replace(old_cu["artifact_sha256"], new_sha)
+                if updated != txt:
+                    p.write_text(updated, encoding="utf-8")
+
+    def _review_inputs(self) -> dict:
+        probe = (
+            "const [mod, root, feat] = process.argv.slice(1);"
+            "const { reviewInputs } = await import(mod);"
+            "const r = reviewInputs(root, feat, 'plan');"
+            "process.stdout.write(JSON.stringify({ inputs: r.inputs, docs: r.knowledgeTask?.documents ?? [], text: r.knowledgeTask?.text ?? '' }));"
+        )
+        p = subprocess.run(
+            ["node", "--input-type=module", "-e", probe,
+             (self.root / "doc/extensions/devops/base/hooks/shared/review-inputs.mjs").resolve().as_uri(),
+             str(self.root), CU],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, p.returncode, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_dual_delivery_renamed_facets_and_cu_owned_halves_lower_half(self) -> None:
+        self.use("candidate")
+        self._seed_knowledge()
+        self._set_blueprint(lambda d: d.__setitem__("story_details", [{
+            "id": "detail-stat-own", "kind": "event", "title": "余额刷新成功率",
+            "evidence_refs": ["view:logical/node:wallet-balance"],
+            "body": "定义：刷新成功率。\n\n| 统计点 | 触发 |\n|---|---|\n| 首页余额刷新 | 返回首页 |\n",
+        }]))
+        # 未冻结预览不扩充 formal CU 事实
+        preview = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
+        self.assertEqual(0, preview.returncode, preview.stderr)
+        self.assertIn("预览", preview.stdout.splitlines()[0])
+        self.assertNotIn("CustomStorageHub", preview.stdout)
+        # 冻结后作者与 Verifier 双端均含改名分面事实与下篇，且禁用事实不出现
+        fr = self.run_script("knowledge-task.mjs", "--feature", CU, "--freeze-scope")
+        self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
+        author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
+        self.assertEqual(0, author.returncode, author.stderr)
+        self.assertIn("CustomStorageHub", author.stdout)
+        self.assertIn("LOWER_HALF_MARKER", author.stdout)
+        self.assertNotIn("UPPER_HALF_MARKER", author.stdout)
+        self.assertNotIn("DISABLED_FACT_MARKER", author.stdout)
+        # Verifier 同源任务正文与派生必审项
+        ri = self._review_inputs()
+        self.assertIn("CustomStorageHub", ri["text"])
+        self.assertIn("LOWER_HALF_MARKER", ri["text"])
+        self.assertNotIn("DISABLED_FACT_MARKER", ri["text"])
+        by_path = {d["path"]: d["part"] for d in ri["docs"]}
+        self.assertEqual("全文", by_path.get("doc/extensions/devops/knowledge/facts/custom-eng-facts.md"))
+        self.assertEqual("下篇", by_path.get("doc/extensions/devops/knowledge/facts/custom-telemetry.md"))
+        purpose_by_key = {i["key"]: i["purpose"] for i in ri["inputs"]}
+        self.assertIn("下篇", purpose_by_key.get("doc/extensions/devops/knowledge/facts/custom-telemetry.md", ""))
+        # spec 动作仍不自动补送下篇
+        spec_author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
+        self.assertEqual(0, spec_author.returncode, spec_author.stderr)
+        self.assertIn("CustomStorageHub", spec_author.stdout)
+        self.assertNotIn("LOWER_HALF_MARKER", spec_author.stdout)
+
+    def test_external_gap_only_event_does_not_inject_halves_lower_half(self) -> None:
+        self.use("frozen")
+        self._seed_knowledge()
+        def set_ext(doc: dict) -> None:
+            doc["decisions_and_gaps"]["gaps"] = [{
+                "gap_id": "gap-ext-stat", "title": "云侧外部结算", "status": "open_decision",
+                "knowledge_state": "unknown", "owner": "bi-team", "needed_by": "future",
+                "unlock_condition": "数仓提供口径", "provenance": doc["provenance"],
+                "verification_refs": ["verify:gap-ext-stat"],
+            }]
+            doc["story_details"] = [{
+                "id": "detail-stat-ext", "kind": "event", "title": "月活转化率",
+                "evidence_refs": ["gap:gap-ext-stat"],
+                "body": "纯外部结算指标，本端无上报动作。",
+            }]
+        self._set_blueprint(set_ext)
+        author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
+        self.assertEqual(0, author.returncode, author.stderr)
+        self.assertIn("CustomStorageHub", author.stdout)
+        self.assertNotIn("LOWER_HALF_MARKER", author.stdout)
+        ri = self._review_inputs()
+        self.assertNotIn("LOWER_HALF_MARKER", ri["text"])
 
 
 if __name__ == "__main__":

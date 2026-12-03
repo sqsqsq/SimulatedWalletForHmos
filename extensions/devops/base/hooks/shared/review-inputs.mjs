@@ -70,6 +70,7 @@ function flowProjection(flow) {
  * 只认本层已有的事实，不另扫一轮 update 目录、不复制第二个状态源。
  */
 function updateInputs(projectRoot, feature, root, flow, add, gaps) {
+  if (!flow?.update?.open) return null;
   const basis = comparisonContext(projectRoot, feature, flow);
   gaps.push(...basis.problems);
   if (!basis.rid) return null;

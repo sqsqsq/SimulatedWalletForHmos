@@ -201,11 +201,12 @@
    用户原话选择「实现方案（到 Plan）」或明确要求可交开发的 Plan/Spec 正文时，必须按上表显式加 `--requested-results plan.md`（Spec 是 `spec.md`）：原生只在某一项恰好是该文件名时把正文列为本阶段要交的产物；只要原生机器阶段结果时不加，范围始终以用户原话为准。
    要执行哪些阶段、哪些由已有依据复用，照它返回的 `phase_chain` 与 `obligations`：不先单做 Spec 再换范围，不补跑复用的阶段，也不删链上的阶段。
    原生要求的阶段超出本次授权时，停下照实说明，不自行扩大请求。
-3. **按 `phase_chain` 逐阶段做完**：每个阶段 P 依次
-   - `npx ts-node scripts/prepare-blueprint-design.ts --feature <FID> --phase P --project-root <根> --framework-root <根>/framework`（仅查看预览不冻结范围）：Spec 只准备 `acceptance.yaml`，Plan 只准备 `contracts.yaml` 与 `use-cases.yaml`；原生权威要求 `use-cases.yaml` 或 `contracts.yaml` 而投影缺失时不得解释成“已复用”或外称 Framework 缺陷，先回设计负责方补齐再准备；
-   - 按原生 Spec / Plan Skill 与 `hooks/<阶段>/author.md` 完成本阶段产物（动笔前取知识任务）。准备结果标为 absent 的由本阶段写；标为 invalid 或与共同设计冲突的交回设计负责方（第 5 步），本阶段不改共同设计；**只到 Plan 时不得修改业务源码**，组件缺陷与验证方案写入 Plan；
-   - `npx ts-node harness-runner.ts --project-root <根> --phase P --feature <FID>`：首次正式运行冻结执行范围，之后复用；
-     审查与收口照它末尾的 `NEXT:`，按 [`reference/phase-closure.md`](../reference/phase-closure.md)「闭环」那张 `next_action` 表做。
+3. **按 `phase_chain` 逐阶段做完**：
+   **施工单位动笔前唯一顺序**：先运行 `prepare-blueprint-design` 核对候选范围，确认就绪后执行正式范围冻结命令锁定 `execution-scope.json`，随后调用 `knowledge-task.mjs --action <阶段> --feature <CU> --out <工程内临时或工作路径>` 取得含完整第 3 块契约/统计义务与第 4 块相关知识原文（含上下篇对应的下篇）的正式任务包，读毕再动笔编写本阶段产物。
+   - 准备：`npx ts-node scripts/prepare-blueprint-design.ts --feature <FID> --phase P --project-root <根> --framework-root <根>/framework`（Spec 准备 `acceptance.yaml`，Plan 准备 `contracts.yaml` 与 `use-cases.yaml`；原生权威要求但投影缺失时回设计负责方补齐，不解释成“已复用”）；
+   - 冻结：`node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --freeze-scope`（返回 `frozen`/`reused` 后继续，失败交回责任方）；
+   - 取任务并写作：按原生 Spec / Plan Skill 与 `hooks/<阶段>/author.md` 完成本阶段产物（准备结果标 `absent` 的由本阶段写，标 `invalid` 或与共同设计冲突的交回设计负责方；**只到 Plan 时不得修改业务源码**，组件缺陷与验证方案写入 Plan）；
+   - 核验闭环：`npx ts-node harness-runner.ts --project-root <根> --phase P --feature <FID>`，审查与收口照末尾 `NEXT:` 按 [`reference/phase-closure.md`](../reference/phase-closure.md)「闭环」表执行。
    本阶段收口了才进下一阶段；NEXT 要求回到前一阶段时先回去做。
 4. **最后交接**：授权范围内的施工单位都做完后再跑一次 `story-build check --deliver`，通过才交回结果；报依据变了按第 5 步处理。
 5. **共同设计在这一段变了**（失败处置顺序）：先取 `feature.yaml`、原需求、scope、CU 投影与当前报告对齐同一逻辑身份，再分清受影响施工单位的冻结状态——**未冻结**且已授权时由设计负责方修订并走原生准入、`change-unit-revise`、`--readiness` 与本阶段原生准备，再按第 2—4 步普通接续；

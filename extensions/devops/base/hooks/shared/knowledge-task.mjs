@@ -24,7 +24,7 @@ import { loadNative, readBlueprint, readFeature, readSourceFiles } from './frame
 import { activeKnowledge, HALVES, knowledgeRegistrations, selfCheck } from './knowledge.mjs';
 import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } from './obligations.mjs';
 import { firstReadBoundary, firstReadCarrier, nativeEightQuestions, questioningRound } from './questioning.mjs';
-import { statDelivery } from './stat-points.mjs';
+import { designStatPoints, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { recordUsage } from './usage.mjs';
 import { requiredAnswers, unitSources } from '../../skills/story/scripts/core/story/design-source.mjs';
@@ -100,12 +100,12 @@ function designRelatedFiles(root, bp, checked, knowledge) {
  * 需求级的评审动作与归属未定的判断，以及本阶段契约与验收实际引用的知识。蓝图动作由 `designRelatedFiles` 按动作定。
  * 平铺维护 Feature 没有承接范围，送它判过的全部；它还一条判断都没有时由作者起步判断，同样返回 null。
  */
-function relatedFiles(root, action, judged, spec, kind) {
+function relatedFiles(root, action, judged, spec, kind, knowledge = null, preview = false) {
   if (DESIGN_SIDE.has(action)) return null;
   if (kind !== 'cu' && judged && !judged.rows.length && !judged.facts.length) return null;
   const files = new Set();
   if (!judged) return files;
-  const active = activation(root);
+  const active = activation(root, knowledge);
   const add = ref => { const source = ref ? knowledgeSource(active, ref) : null; if (source) files.add(source.file); };
   const context = unitContext(judged);
   for (const d of context.mine) files.add(d.file);
@@ -115,9 +115,12 @@ function relatedFiles(root, action, judged, spec, kind) {
   for (const f of context.facts) add(f.provenance?.source_ref);
   for (const m of obligationsFromContracts(spec?.contracts ?? null)) add(m.sourceRef);
   for (const r of patternRolesFromContracts(spec?.contracts ?? null)) add(r.patternRef);
-  const acceptance = spec?.acceptance ?? null;
-  for (const c of [...(acceptance?.criteria ?? []), ...(acceptance?.boundaries ?? [])]) {
+  for (const c of [...(spec?.acceptance?.criteria ?? []), ...(spec?.acceptance?.boundaries ?? [])]) {
     for (const ref of Array.isArray(c?.knowledge_refs) ? c.knowledge_refs : []) add(ref);
+  }
+  if (kind === 'cu' && !preview && knowledge) {
+    const needHalves = !UPPER_HALF.has(action) && designStatPoints(judged).details.length > 0;
+    for (const k of knowledge.facts) if (k.form === 'facets' || (needHalves && k.form === 'halves')) files.add(k.file);
   }
   return files;
 }
@@ -550,8 +553,7 @@ function featureTask(root, feature, action, supplied, knowledge) {
   if (f.scope === 'not_frozen') {
     duties.push('本阶段的原生输入还没有确定（执行范围未冻结），本任务只是预览，不作为动笔依据。');
     const prep = stagePreparation(root, f, feature, action);
-    gaps.push(prep?.blocked ?? `执行范围未冻结：已获准开始本阶段的主模型按 story-knowledge Skill 的「范围未冻结时」${prep ?? ''}先准备范围`
-      + '（没有候选先走原生 prepare-scope，再由原生 ensureFeatureExecutionScopeFrozen 冻结），返回 frozen 或 reused 后重取本任务再动笔；原生失败按它的报错交回责任方。');
+    gaps.push(prep?.blocked ?? `执行范围未冻结：已获准开始本阶段的主模型按 story-knowledge Skill 的「范围未冻结时」${prep ?? ''}先准备范围，再跑 \`--freeze-scope\` 冻结，返回 frozen 或 reused 后重取本任务再动笔；原生失败交回责任方。`);
   } else {
     // 契约与验收：本阶段的产物以原生 SpecLoader 读出的为准；产物还没写出时，按原生选中的输入列义务，并写明它还是输入
     const source = f.inputs.contracts;
@@ -598,7 +600,7 @@ function featureTask(root, feature, action, supplied, knowledge) {
   }
   return {
     object: `Feature \`${feature}\`，${kind}，位置 \`${f.feature_path}\``, facts, duties, gaps, page: `hooks/${action}/author.md`,
-    preview: f.scope === 'not_frozen', related: relatedFiles(root, action, judged, stageView, f.identity.kind),
+    preview: f.scope === 'not_frozen', related: relatedFiles(root, action, judged, stageView, f.identity.kind, knowledge, f.scope === 'not_frozen'),
     starter: f.identity.kind !== 'cu' && Boolean(judged) && !judged.rows.length && !judged.facts.length,
     cuCompact: f.identity.kind === 'cu',
   };
@@ -646,32 +648,34 @@ export function knowledgeTaskData(root, { action, audience, blueprint, feature, 
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const argv = process.argv.slice(2);
-  const opt = k => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
-  const args = { action: opt('--action'), audience: opt('--audience'), blueprint: opt('--blueprint'), feature: opt('--feature'),
-    requirement: opt('--requirement'), requirementFile: opt('--requirement-file') };
-  const root = opt('--project-root');
-  const legal = root && AUDIENCES.includes(args.audience) && !!args.blueprint !== !!args.feature
-    && (args.blueprint ? BLUEPRINT_ACTIONS : FEATURE_ACTIONS).includes(args.action);
-  if (!legal) {
-    process.stderr.write('用法：--project-root <根> --action <动作> --audience author|reviewer'
-      + '（--blueprint <id> | --feature <id> [--requirement-file <文件> | --requirement <原文>]）\n'
-      + `  蓝图动作：${BLUEPRINT_ACTIONS.join(' / ')}；Feature 动作：${FEATURE_ACTIONS.join(' / ')}\n`);
-    process.exit(2);
+  const argv = process.argv.slice(2), opt = k => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
+  const root = opt('--project-root'), feature = opt('--feature'), outArg = opt('--out'), absRoot = root ? path.resolve(root) : '';
+  if (argv.includes('--freeze-scope')) {
+    if (!root || !feature) { process.stderr.write('用法：--project-root <根> --feature <id> --freeze-scope\n'); process.exit(2); }
+    try {
+      const n = loadNative(absRoot), r = n.module('scripts/utils/feature-execution-scope.ts').ensureFeatureExecutionScopeFrozen({ projectRoot: n.root, frameworkRoot: n.frameworkRoot, feature });
+      process.stdout.write(`${JSON.stringify(r, null, 1)}\n`); process.exit(['frozen', 'reused'].includes(r?.status) ? 0 : 1);
+    } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(2); }
+  }
+  const args = { action: opt('--action'), audience: opt('--audience'), blueprint: opt('--blueprint'), feature, requirement: opt('--requirement'), requirementFile: opt('--requirement-file') };
+  if (!root || !AUDIENCES.includes(args.audience) || !!args.blueprint === !!args.feature || !(args.blueprint ? BLUEPRINT_ACTIONS : FEATURE_ACTIONS).includes(args.action)) {
+    process.stderr.write(`用法：--project-root <根> --action <动作> --audience author|reviewer（--blueprint <id> | --feature <id> [--requirement-file <文件> | --requirement <原文>]）[--out <工程内相对路径>]\n  蓝图动作：${BLUEPRINT_ACTIONS.join(' / ')}；Feature 动作：${FEATURE_ACTIONS.join(' / ')}\n`); process.exit(2);
   }
   try {
-    const task = knowledgeTaskData(path.resolve(root), args);
-    process.stdout.write(task.text);
-    // 作者取正式的阶段任务就是开始这一阶段：先有任务、再记起点；预览与审查者不算开始
-    if (args.audience === 'author' && args.feature && !task.preview) {
-      const begun = recordUsage(path.resolve(root), 'begin', { feature: args.feature, step: args.action });
-      if (!begun.ok) {
-        process.stderr.write(`[usage] ${args.action} 阶段的开始没有记上（任务照常给出）：${(begun.errors ?? []).join('；')}`
-          + '——修好原因后重跑本命令补记\n');
-      }
+    let outTarget = null;
+    if (argv.includes('--out')) {
+      const target = outArg ? path.resolve(absRoot, outArg) : '', rel = target ? path.relative(absRoot, target) : '';
+      if (!outArg || path.isAbsolute(outArg) || !rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error(`--out 必须是工程内相对路径（收到 ${outArg ?? '(空)'}）`);
+      outTarget = target;
     }
-  } catch (e) {
-    process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`);
-    process.exit(e instanceof TaskError ? 1 : 2);
-  }
+    const task = knowledgeTaskData(absRoot, args);
+    if (outTarget) {
+      fs.mkdirSync(path.dirname(outTarget), { recursive: true }); fs.writeFileSync(outTarget, task.text, 'utf8');
+      process.stdout.write(`已写入 ${relDisplay(absRoot, outTarget)}（${Buffer.byteLength(task.text, 'utf8')} 字节）\n`);
+    } else process.stdout.write(task.text);
+    if (args.audience === 'author' && args.feature && !task.preview) {
+      const begun = recordUsage(absRoot, 'begin', { feature: args.feature, step: args.action });
+      if (!begun.ok) process.stderr.write(`[usage] ${args.action} 阶段的开始没有记上（任务照常给出）：${(begun.errors ?? []).join('；')}——修好原因后重跑本命令补记\n`);
+    }
+  } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }
 }

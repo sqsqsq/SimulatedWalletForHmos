@@ -452,27 +452,24 @@ class ThePlanReviewUsesTheSameUpdateBasis(ClosureCase):
         from ext_workspace import required_inputs  # noqa: PLC0415
         return [key for key in required_inputs(self.root, FEATURE, "plan") if "updates/" in key]
 
-    def test_the_closed_round_keeps_the_same_required_inputs(self) -> None:
-        """收口只改状态：同一轮待 Plan 审查的 before 原件与 update-notes 不因此移出必审集合。"""
+    def test_closed_round_is_excluded_from_cu_plan_inputs_while_open_stays(self) -> None:
+        """2.0.9 S03：开着的 update 照常进 Plan 必审集合；已 closed 吸收进当前蓝图/Story 的历史 update 退出后续 CU 必审集合。"""
         body = "# 人的改稿\n\n按这一版改。\n".encode("utf-8")
         self.make_round(self.RID, "open", inputs={self.INPUT: body})
         self.update_contract({"open": self.RID})
         opened = self.keys()
+        self.assertIn(f"doc/features/{FEATURE}/AR/story-src/updates/{self.RID}/before/{self.INPUT}", opened)
+        self.assertIn(f"doc/features/{FEATURE}/AR/story-src/updates/{self.RID}/update-notes.md", opened)
         self.update_contract({"open": None, "last_closed": self.RID})
         self.make_round(self.RID, "closed", inputs={self.INPUT: body})
-        closed = self.keys()
-        self.assertEqual(opened, closed)
-        self.assertIn(f"doc/features/{FEATURE}/AR/story-src/updates/{self.RID}/before/{self.INPUT}", closed)
-        self.assertIn(f"doc/features/{FEATURE}/AR/story-src/updates/{self.RID}/update-notes.md", closed)
+        self.assertEqual([], self.keys())
 
     def test_a_withdrawn_round_is_not_the_comparison_basis(self) -> None:
-        """撤回的那一轮不进同一审查上下文：比较依据取仍有效的上一轮（撤回时由 update 侧写回 last_closed）。"""
+        """已撤回与已收口的历史轮次均不再塞入后续 CU Plan 必审集合。"""
         self.make_round(self.RID, "closed", inputs={self.INPUT: "# 上一轮\n".encode("utf-8")})
         self.make_round(self.LATER, "restored", inputs={self.INPUT: "# 撤回的一轮\n".encode("utf-8")})
         self.update_contract({"open": None, "last_restored": self.LATER, "last_closed": self.RID})
-        keys = self.keys()
-        self.assertIn(f"doc/features/{FEATURE}/AR/story-src/updates/{self.RID}/before/{self.INPUT}", keys)
-        self.assertFalse([key for key in keys if self.LATER in key], keys)
+        self.assertEqual([], self.keys())
 
 
 if __name__ == "__main__":

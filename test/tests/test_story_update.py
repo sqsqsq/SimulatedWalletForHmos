@@ -3897,14 +3897,20 @@ class AFixedBeforeOriginalIsCheckedNotInferredPart2(_FixedBeforeOriginalCase):
         original.write_bytes(saved)
         self.assertTrue(self.review_prepare()["reused"], "恢复固定件后没有回到原对象")
 
-    def test_the_stage_review_reaches_the_same_conclusion(self) -> None:
-        rid = self.closed_round()
+    def test_the_stage_review_checks_open_update_and_drops_closed_update(self) -> None:
+        rid, _ = self.open_round()
         path = self.before_original(rid)
         rel = path.relative_to(self.feature_root).as_posix()
+        saved = path.read_bytes()
         path.unlink()
-        got = self.input_gaps()
-        self.assertEqual(rid, got["update"])
-        self.assertTrue([gap for gap in got["gaps"] if rel in gap and "恢复" in gap], got["gaps"])
+        got_open = self.input_gaps()
+        self.assertEqual(rid, got_open["update"])
+        self.assertTrue([gap for gap in got_open["gaps"] if rel in gap and "恢复" in gap], got_open["gaps"])
+        path.write_bytes(saved)
+        self.register_round()
+        self.assertEqual("closed", self.update("--action", "close").get("status"))
+        got_closed = self.input_gaps()
+        self.assertIsNone(got_closed["update"])
 
     def test_s09_first_answer_bounded_ch1_crash_recovery_and_rereview(self) -> None:
         """S09 R7：首次派审先给第一章物理行区间与报告位置；仅首答暂存时 check 报未收件，重跑 prepare 保留旧原件并另号重派干净首次任务；完成后复核送达复核关键句。"""
