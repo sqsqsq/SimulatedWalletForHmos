@@ -20,7 +20,7 @@
    - `story-build project`（`cmdProject`）：对已存在的 `AR/story.md` 按序幂等执行 `switchView(featureRoot, 'prepare')`（为正式 Mermaid 图块建源 ID）→ `projectAppendix`（重投第 10 章机器区并守 `zoneHandEdited`）→ `renumberStory`（重编标题与图题序号，容忍未动笔章节保留 `<!-- 待写 -->`）；`number` 子命令保留兼容现有调用与幂等单测；
    - `story-build check`（纯只读检查）：新增可选布尔参数 `--draft`——当传 `--draft` 时，允许尚未动笔的章节保留初始 `<!-- 待写 -->` 占位，仅对已动笔章节做完整章内结构、语言红线、图片与附录机器区检查；**不传 `--draft` 的默认 `story-build check`、`review --action prepare`、`registration-check` 与 `check --deliver` 100% 阻断任何残留 `<!-- 待写 -->`**。
 3. **`language.mjs` 与 `appendix.mjs` 精准退火（守住 `S05`/`P07`/`P08`/`S06`）**：
-   - `story/language.mjs`：原封保留激活规约编号（如 `SEC-01`）、纯代码驼峰/蛇形标识符（如 `applicationId`、`user_id`）、仓内文件路径（除附录材料清单外）与未归档内部坐标拦截；放宽纯中文及自然业务短语反引号（如 `` `待接受` ``、`` `充值中` ``），删除 5 个硬编码括号标签词表；
+   - `story/language.mjs`：原封保留激活规约编号（如 `SEC-01`）、真实工程代码标识符（如 `applicationId`、`user_id`、`ShareDraftStore`、方法调用 `load()`、成员引用 `WalletHAManager.chartBuilder`）、仓内文件路径（除附录材料清单外）与未归档内部坐标拦截；放宽纯中文、自然业务短语、合法业务产品名与版本号反引号（如 `` `待接受` ``、`` `充值中` ``、`` `iPhone` ``、`` `HarmonyOS` ``、`` `3.6.0` `` — S21 纠偏口径，交付实现由 [S27](S27-直写续写图义保全与独审回件修复.md) 计量一次），删除 5 个硬编码括号标签词表；
    - `story/appendix.mjs`：保留空节与 `{{...}}` 模板占位符拦截（守 `S06`），删除 `TBD/略/待补充` 有限枚举词表（敷衍待定交 Story 独立读者语义阻断）。
 4. **关键提示词定句（写入 `phases/story-write.md` 顶部与第五节，不改语义）**：
    > **直接成文与断点续写**：`story-build skeleton` 在 `AR/story.md` 铺好固定十章标题、`<!-- 待写 -->` 续写标记与第 10 章附录机器区。写完 `story-template.md` 映射卡后，直接在 `AR/story.md` 按业务关系替换对应章节的 `<!-- 待写 -->`（不动附录 `<!-- story-build:... -->` 机器注释区）。撰写中途随时运行 `story-build project` 幂等同步正式图块编号、附录机器投影与章节序号，并用 `story-build check --draft` 检查已写章节；十章全部写完并完成回看后，运行不带 `--draft` 的 `story-build check` 与 `review --action prepare` 定稿。
