@@ -858,17 +858,25 @@ def strip_local_runtime_identity(template: Path) -> list[str]:
 
 
 NEUTRAL_PROJECT_DIR = "wallet"
+NEUTRAL_WORKSPACE_MAX_LEN = 65
 FORBIDDEN_WORKSPACE_TOKENS = ("sw-story", "story-suite", "template", "auto-topup", "car-key-sharing")
 
 
 def _allocate_neutral_workspace(*, exclude_parents: set[Path] = frozenset()) -> tuple[Path, Path]:
-    """分配互不共父的短随机全中性工作区（`<temp_root>/<8位随机token>/wallet`，总长 < 65）。"""
+    """分配互不共父的短随机全中性工作区（`<temp_root>/<8位随机token>/wallet`，返回前强制核总长 < 65）。"""
     temp_root = Path(tempfile.gettempdir()).resolve()
+    sample_len = len(str((temp_root / "00000000" / NEUTRAL_PROJECT_DIR).resolve()))
+    if sample_len >= NEUTRAL_WORKSPACE_MAX_LEN:
+        raise SystemExit(
+            f"[multi] 系统临时根过长，无法分配 < {NEUTRAL_WORKSPACE_MAX_LEN} 字符的中性工作区"
+            f"（预计 {sample_len} 字符，temp_root={temp_root}）")
     for _ in range(64):
         token = uuid.uuid4().hex[:8]
         parent = (temp_root / token).resolve()
         ws = (parent / NEUTRAL_PROJECT_DIR).resolve()
         if parent in exclude_parents or parent.exists():
+            continue
+        if len(str(ws)) >= NEUTRAL_WORKSPACE_MAX_LEN:
             continue
         low = str(ws).lower()
         if any(tok in low for tok in FORBIDDEN_WORKSPACE_TOKENS):
@@ -1266,12 +1274,58 @@ def _complete_current_attempt(record: dict[str, Any], *, status: str,
             return
 
 
+def _resolve_case_neutral_ownership(suite: dict[str, Any], record: dict[str, Any], *,
+                                    temp_root: Path | None = None,
+                                    require_exists: bool = True) -> tuple[Path | None, Path | None, str | None]:
+    """调用、重跑与下轮预检共用的中性工作区归属核验：核 workspace_parent 与 workspace 确为父子归属、
+    直落系统临时根、非软链接、非主仓/输出根、且不与模板或兄弟案共父。"""
+    t_root = (temp_root or Path(tempfile.gettempdir())).resolve()
+    parent_text = str(record.get("workspace_parent") or "").strip()
+    ws_text = str(record.get("workspace") or "").strip()
+    if not parent_text:
+        return None, None, None
+    if not ws_text:
+        return None, None, f"Case {record.get('case')} 登记了 workspace_parent 却缺少 workspace 归属"
+    raw_parent = Path(parent_text)
+    raw_ws = Path(ws_text)
+    if raw_parent.is_symlink() or raw_ws.is_symlink():
+        return None, None, f"拒绝软链接工作区或父目录: {raw_parent} / {raw_ws}"
+    parent = raw_parent.resolve()
+    ws = raw_ws.resolve()
+    if ws.parent != parent:
+        return None, None, f"workspace_parent（{parent}）与 Case 实际工作区（{ws}）无父子归属关系"
+    if (parent.parent != t_root or parent == t_root
+            or parent.is_relative_to(REPO_ROOT) or parent.is_relative_to(OUT_ROOT.resolve())):
+        return None, None, f"workspace_parent 越出受控临时根: {parent}"
+    tpl_text = str(suite.get("workspace_template") or "").strip()
+    ws_root_text = str(suite.get("workspace_root") or "").strip()
+    if tpl_text and parent == Path(tpl_text).resolve().parent:
+        return None, None, f"Case workspace 与模板共父: {ws}"
+    if ws_root_text and parent == Path(ws_root_text).resolve():
+        return None, None, f"Case workspace 与 suite 模板父目录共父: {ws}"
+    my_case = str(record.get("case") or "")
+    for other_id, other in (suite.get("case_states") or {}).items():
+        if other_id == my_case or not isinstance(other, dict):
+            continue
+        op = str(other.get("workspace_parent") or "").strip()
+        if op and Path(op).resolve() == parent:
+            return None, None, f"Case {my_case} 与兄弟案 {other_id} 共用父目录: {parent}"
+    if require_exists and not ws.is_dir():
+        return None, None, f"非法 Case workspace: {ws}"
+    return ws, parent, None
+
+
 def _validated_case_workspace(suite: dict[str, Any], record: dict[str, Any]) -> Path:
     """统一校验本 suite 已登记的 Case 工作区：支持互不共父的中性目录与历史 sw-story 布局，
     严禁落入主仓、严禁软链接、严禁脱离已登记受控父目录。"""
     workspace_text = str(record.get("workspace") or "").strip()
     if not workspace_text:
         raise SystemExit(f"[multi] Case 缺少已登记 workspace: {record.get('case')}")
+    if str(record.get("workspace_parent") or "").strip():
+        ws, _, err = _resolve_case_neutral_ownership(suite, record, require_exists=True)
+        if err or ws is None:
+            raise SystemExit(f"[multi] {err or f'非法 Case workspace: {workspace_text}'}")
+        return ws
     raw_ws = Path(workspace_text)
     if raw_ws.is_symlink():
         raise SystemExit(f"[multi] 拒绝软链接 Case workspace: {raw_ws}")
@@ -1280,21 +1334,6 @@ def _validated_case_workspace(suite: dict[str, Any], record: dict[str, Any]) -> 
         raise SystemExit(f"[multi] 非法 Case workspace: {workspace}")
     if workspace.is_relative_to(REPO_ROOT):
         raise SystemExit(f"[multi] Case workspace 落在主仓里，拒绝调用: {workspace}")
-    temp_root = Path(tempfile.gettempdir()).resolve()
-    parent_text = str(record.get("workspace_parent") or "").strip()
-    if parent_text:
-        raw_parent = Path(parent_text)
-        if raw_parent.is_symlink():
-            raise SystemExit(f"[multi] 拒绝软链接 Case workspace_parent: {raw_parent}")
-        expected_parent = raw_parent.resolve()
-        if expected_parent == temp_root or not expected_parent.is_relative_to(temp_root):
-            raise SystemExit(f"[multi] Case workspace_parent 越界: {expected_parent}")
-        tpl_text = str(suite.get("workspace_template") or "").strip()
-        if tpl_text and expected_parent == Path(tpl_text).resolve().parent:
-            raise SystemExit(f"[multi] Case workspace 与模板共父，拒绝调用: {workspace}")
-        if workspace.parent != expected_parent:
-            raise SystemExit(f"[multi] 非法 Case workspace: {workspace}")
-        return workspace
     expected_root = Path(str(suite.get("workspace_root") or workspace.parent)).resolve()
     if not workspace.is_relative_to(expected_root):
         raise SystemExit(f"[multi] 非法 Case workspace: {workspace}")
@@ -1307,13 +1346,9 @@ def prepare_case_retry(suite: dict[str, Any], record: dict[str, Any]) -> None:
     temp_root = Path(tempfile.gettempdir()).resolve()
     parent_text = str(record.get("workspace_parent") or "").strip()
     if parent_text:
-        raw_parent = Path(parent_text)
-        if raw_parent.is_symlink():
-            raise RuntimeError(f"重跑拒绝软链接 workspace_parent: {raw_parent}")
-        old_parent = raw_parent.resolve()
-        if (old_parent == temp_root or not old_parent.is_relative_to(temp_root)
-                or old_parent == workspace_root or old_parent.is_relative_to(REPO_ROOT)):
-            raise RuntimeError(f"重跑 workspace_parent 越界: {old_parent}")
+        _, old_parent, err = _resolve_case_neutral_ownership(suite, record, temp_root=temp_root, require_exists=False)
+        if err or old_parent is None:
+            raise RuntimeError(f"重跑归属校验失败，保留现场：{err}")
         if old_parent.exists():
             shutil.rmtree(old_parent, onexc=_clear_readonly_and_retry)
     else:
@@ -2322,44 +2357,65 @@ def _state_evidence(output_path: Path) -> list[dict[str, Any]]:
 
 def _registered_neutral_cleanup_paths(suite: dict[str, Any], temp_root: Path,
                                       legacy_parent: Path) -> tuple[list[Path], list[str]]:
-    """收集一个已在 suite.json 登记的中性临时目录集合（模板父目录 + 各 Case 独立父目录 + 需求系统副本）。
-    仅收集真实存在且位于 temp_root 下的受控目录；越界或软链接记录在 boundary_errors 中由预检阻断。"""
-    raw_candidates: list[Path] = []
+    """收集一个已在 suite.json 登记的中性临时目录集合（模板父目录 + 各 Case 经归属核验的独立父目录 + 需求系统副本）。
+    仅收集归属关系成立且位于 temp_root 下的受控目录；父子归属不成立、越界或软链接均记入 boundary_errors 阻断并保留现场。"""
+    existing: list[Path] = []
+    seen: set[str] = set()
+    boundary_errors: list[str] = []
+
+    def _add_if_existing(raw: Path) -> None:
+        key = str(raw).casefold()
+        if key in seen:
+            return
+        seen.add(key)
+        is_link = raw.is_symlink()
+        if not is_link and not raw.exists():
+            return
+        resolved = raw.resolve()
+        if not is_link and resolved.is_relative_to(legacy_parent):
+            return
+        if (is_link or resolved.parent != temp_root or resolved == temp_root
+                or resolved.is_relative_to(REPO_ROOT) or resolved.is_relative_to(OUT_ROOT.resolve())):
+            boundary_errors.append(f"link or path boundary: {raw}")
+            return
+        existing.append(resolved)
+
     ws_root_text = str(suite.get("workspace_root") or "").strip()
+    tpl_text = str(suite.get("workspace_template") or "").strip()
     if ws_root_text:
-        raw_candidates.append(Path(ws_root_text))
+        raw_root = Path(ws_root_text)
+        if raw_root.is_symlink() or raw_root.exists():
+            if not raw_root.is_symlink() and raw_root.resolve().is_relative_to(legacy_parent):
+                pass
+            elif tpl_text:
+                raw_tpl = Path(tpl_text)
+                if raw_tpl.is_symlink() or raw_tpl.resolve().parent != raw_root.resolve():
+                    boundary_errors.append(f"template ownership mismatch: {ws_root_text} vs {tpl_text}")
+                else:
+                    _add_if_existing(raw_root)
+            else:
+                _add_if_existing(raw_root)
+
     for rec in (suite.get("case_states") or {}).values():
         if not isinstance(rec, dict):
             continue
         p_text = str(rec.get("workspace_parent") or "").strip()
         if p_text:
-            raw_candidates.append(Path(p_text))
+            raw_p = Path(p_text)
+            if not raw_p.is_symlink() and not raw_p.exists():
+                continue
+            _, parent, err = _resolve_case_neutral_ownership(suite, rec, temp_root=temp_root, require_exists=False)
+            if err or parent is None:
+                boundary_errors.append(err or f"case ownership mismatch: {p_text}")
+                continue
+            _add_if_existing(parent)
         else:
             w_text = str(rec.get("workspace") or "").strip()
             if w_text:
                 wp = Path(w_text)
-                if wp.name == NEUTRAL_PROJECT_DIR:
-                    raw_candidates.append(wp.parent)
-    existing: list[Path] = []
-    seen: set[str] = set()
-    boundary_errors: list[str] = []
-    for raw in raw_candidates:
-        key = str(raw).casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        is_link = raw.is_symlink()
-        if not is_link and not raw.exists():
-            continue
-        resolved = raw.resolve()
-        # 归属 legacy sw-story 的由旧分支统一扫描处理，不重复记账
-        if not is_link and resolved.is_relative_to(legacy_parent):
-            continue
-        if (is_link or resolved.parent != temp_root or resolved == temp_root
-                or resolved.is_relative_to(REPO_ROOT) or resolved.is_relative_to(OUT_ROOT.resolve())):
-            boundary_errors.append(f"link or path boundary: {raw}")
-            continue
-        existing.append(resolved)
+                if wp.name == NEUTRAL_PROJECT_DIR and (wp.parent.is_symlink() or wp.parent.exists()):
+                    _add_if_existing(wp.parent)
+
     if existing and ws_root_text:
         sys_root = requirement_system_root(Path(ws_root_text))
         if sys_root.is_dir() and not sys_root.is_symlink():
@@ -3643,6 +3699,33 @@ def _pending_host_check_count(record: dict[str, Any]) -> int:
     return max(len(pending_checks), int(iso.get("pending_host_check_count") or 0))
 
 
+def _pending_host_check_signature(record: dict[str, Any]) -> str:
+    """将当前待核隔离事件集编码为稳定摘要，确保宿主核实结论只对当前事件生效，新增事件自动重新触发待核。"""
+    iso = record.get("isolation") or {}
+    pending_checks = list(iso.get("pending_host_check") or [])
+    cnt = max(len(pending_checks), int(iso.get("pending_host_check_count") or 0))
+    sample = [
+        [item.get("line"), item.get("resolved_path"), item.get("access"), item.get("tool")]
+        for item in pending_checks[:5]
+    ]
+    raw = json.dumps({"run_id": str(record.get("run_id") or ""), "count": cnt, "sample": sample},
+                     ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _pending_host_check_resolved(record: dict[str, Any]) -> bool:
+    """当前 pending_host_check 是否已被宿主针对同一 run 与同一事件集明确核实放行。"""
+    if record.get("pending_host_check_acknowledged"):
+        return True
+    res = record.get("host_isolation_resolution")
+    if not isinstance(res, dict) or res.get("disposition") != "cleared":
+        return False
+    return (
+        str(res.get("run_id") or "") == str(record.get("run_id") or "")
+        and str(res.get("pending_signature") or "") == _pending_host_check_signature(record)
+    )
+
+
 def _isolation_action_block(record: dict[str, Any]) -> str | None:
     """当单案存在未确认污染或未核实隔离访问时返回阻断说明，禁止直接继续答复或续更。"""
     action = derive_case_action(record)
@@ -3665,7 +3748,7 @@ def derive_case_action(record: dict[str, Any]) -> str:
     )
     if contaminated_here and (status not in TERMINAL_STATUS or not record.get("contamination_acknowledged")):
         return "preserve_contaminated"
-    if _pending_host_check_count(record) > 0 and not record.get("pending_host_check_acknowledged"):
+    if _pending_host_check_count(record) > 0 and not _pending_host_check_resolved(record):
         return "review_pending_host_check"
     if status in TERMINAL_STATUS:
         return "terminal"
@@ -4164,13 +4247,6 @@ def command_reply(suite_id: str, case_id: str, text: str,
         print(json.dumps({"ok": False, "case": case_id, "run_id": run_id, "turn": turn, "error": error, **more},
                          ensure_ascii=False, indent=2))
         return 1
-    iso_block = _isolation_action_block(record)
-    if iso_block:
-        return refuse(iso_block, action=derive_case_action(record))
-    if (record.get("promotions") or {}).get("initial") and not record.get("resumed_update"):
-        # 第一段已经回流成终稿：再在第一段里继续会让工作区与回流的那一份分叉
-        return refuse("第一段已回流，不再在第一段里继续；要进第二段用 resume-update")
-
     problem = reply_input_problem(record, reply_kind, steps, names)
     if problem:
         return refuse(problem)
@@ -4183,6 +4259,12 @@ def command_reply(suite_id: str, case_id: str, text: str,
         print(json.dumps({"ok": True, "case": case_id, "already_sent": True, "run_id": run_id, "turn": turn,
                           "at": done.get("at")}, ensure_ascii=False, indent=2))
         return 0
+    iso_block = _isolation_action_block(record)
+    if iso_block:
+        return refuse(iso_block, action=derive_case_action(record))
+    if (record.get("promotions") or {}).get("initial") and not record.get("resumed_update"):
+        # 第一段已经回流成终稿：再在第一段里继续会让工作区与回流的那一份分叉
+        return refuse("第一段已回流，不再在第一段里继续；要进第二段用 resume-update")
     problem = reply_state_problem(record, steps, names)
     if problem:
         return refuse(problem)
@@ -4404,11 +4486,16 @@ def command_promote_checkpoint(suite_id: str, case_id: str, point: str) -> int:
         except OSError as exc:
             raise SystemExit(f"[multi] suite.json 的 bundle_root 不可解析（{exc}），拒绝回流")
     bundle_root = path
-    reg_run_id = str(record.get("run_id") or "").strip()
+    reg_run_id = str(
+        fixed.get("run_id")
+        or (record.get("initial_run_id") if point == "initial" else "")
+        or record.get("run_id")
+        or ""
+    ).strip()
     reg_out = str(record.get("out_dir") or "").strip()
     if not reg_run_id:
-        raise SystemExit(f"[multi] {case_id} 的 suite 登记缺少 run_id，拒绝回流")
-    # 独立按 suite + case + run_id 确立应读检查点目录，绝不由待校验的 fixed.path 或登记 out_dir 回退反推
+        raise SystemExit(f"[multi] {case_id} 的 suite 登记缺少 {point} run_id，拒绝回流")
+    # 独立按 suite + case + 检查点所属 run_id 确立应读检查点目录，绝不由待校验的 fixed.path 或登记 out_dir 回退反推
     anchored_run_dir = bundle_root / "cases" / case_id / reg_run_id
     if not anchored_run_dir.is_dir():
         raise SystemExit(
@@ -4465,9 +4552,95 @@ def record_answered(record: dict[str, Any], steps: list[str]) -> None:
     record["interaction_state"] = "complete" if record["interaction_index"] >= len(script) else "waiting"
 
 
+def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, reason: str = "") -> int:
+    """宿主登记对当前隔离待核事件或已确认污染的核实/保全结论。
+
+    - `clear_pending`：仅在未确认污染且存在待核事件时适用；按当前 run_id 与待核事件摘要绑定，
+      之后若产生新待核事件会自动重新触发 `review_pending_host_check`；
+    - `confirm_contaminated`：将当前待核事件升级为已确认污染并保全（不进入正式评分）；
+    - `acknowledge_contaminated`：仅在已确认污染时适用；确认已保全现场并禁止进入正式评分，
+      绝不清除 `contaminated` 标记，仅解除控制面死循环。
+    """
+    if disposition not in ("clear_pending", "confirm_contaminated", "acknowledge_contaminated"):
+        raise SystemExit(f"[multi] 非法 --disposition: {disposition}")
+    if not str(reason or "").strip():
+        raise SystemExit("[multi] resolve-isolation 必须提供非空 --reason 说明核实/保全依据")
+    path, suite = load_suite(suite_id)
+    if case_id not in suite["case_states"]:
+        raise SystemExit(f"[multi] Case 不在 suite 中: {case_id}")
+    record = refresh_record(suite["case_states"][case_id])
+    iso = record.setdefault("isolation", {"contaminated": False, "contaminated_segments": [], "pending_host_check": []})
+    pending_count = _pending_host_check_count(record)
+    contaminated = bool(iso.get("contaminated"))
+
+    if disposition == "clear_pending":
+        if contaminated:
+            print(json.dumps({"ok": False, "case": case_id,
+                              "error": "该 Case 已确认隔离污染，禁止用 clear_pending 清除；须用 acknowledge_contaminated 保全且不进入评分"},
+                             ensure_ascii=False, indent=2))
+            return 1
+        if pending_count <= 0:
+            print(json.dumps({"ok": False, "case": case_id, "error": "当前没有待核实的 pending_host_check 事件"},
+                             ensure_ascii=False, indent=2))
+            return 1
+        sig = _pending_host_check_signature(record)
+        resolution = {
+            "disposition": "cleared",
+            "run_id": record.get("run_id"),
+            "pending_signature": sig,
+            "pending_count": pending_count,
+            "reason": reason.strip(),
+            "at": now(),
+        }
+        record["host_isolation_resolution"] = resolution
+    elif disposition == "confirm_contaminated":
+        segs = list(iso.get("contaminated_segments") or [])
+        seg = current_segment(record)
+        if "whole" not in segs and seg not in segs:
+            segs.append(seg)
+        iso["contaminated"] = True
+        iso["contaminated_segments"] = segs
+        record["contamination_acknowledged"] = False
+        resolution = {
+            "disposition": "confirmed_contaminated",
+            "formal_scoring_allowed": False,
+            "run_id": record.get("run_id"),
+            "pending_count": pending_count,
+            "reason": reason.strip(),
+            "at": now(),
+        }
+        record["host_isolation_resolution"] = resolution
+    else:  # acknowledge_contaminated
+        if not contaminated:
+            print(json.dumps({"ok": False, "case": case_id,
+                              "error": "该 Case 未确认隔离污染，无需 acknowledge_contaminated"},
+                             ensure_ascii=False, indent=2))
+            return 1
+        record["contamination_acknowledged"] = True
+        resolution = {
+            "disposition": "preserved_contaminated",
+            "formal_scoring_allowed": False,
+            "run_id": record.get("run_id"),
+            "pending_count": pending_count,
+            "reason": reason.strip(),
+            "at": now(),
+        }
+        record["host_isolation_resolution"] = resolution
+
+    append_event(suite, "case_isolation_resolved", case=case_id, disposition=disposition, reason=reason.strip())
+    save_suite(path / "suite.json", suite)
+    print(json.dumps({
+        "ok": True, "case": case_id, "disposition": disposition,
+        "action_after": derive_case_action(record),
+        "contaminated": bool(iso.get("contaminated")),
+        "resolution": resolution,
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
 def command_resume_update(suite_id: str, case_id: str, text: str,
                           deliver: list[str] | None = None, review_feedback_file: str = "") -> int:
-    """第一段评完、回流完，把第二段的业务请求投进去（同一次对话）。
+    """第一段评完、回流完，把第二段的业务请求投进去（同会话或基于已核干净 initial 快照的独立接续）。
 
     检查点是终点真正到了之后才停的（交付选择已在关卡上答过），这里只投第二段请求，不替模型答别的。
     `review_feedback_file` 是宿主读过初段 Review 后准备的人工区意见（每条静态意见对到一个真实 D 身份），
@@ -4486,6 +4659,10 @@ def command_resume_update(suite_id: str, case_id: str, text: str,
             in ("promoted", "already_promoted"):
         raise SystemExit(f"[multi] {case_id} 的第一段还没回流，先 promote-checkpoint —— "
                          "回流之前续跑的话，第一段的产物就只剩快照里那一份了")
+    initial_cp = (record.get("checkpoints") or {}).get("initial") or {}
+    source_run_id = str(
+        initial_cp.get("run_id") or record.get("initial_run_id") or record.get("run_id") or ""
+    ).strip()
     args = ["--text", text]
     for name in deliver or []:
         args += ["--deliver", name]
@@ -4494,24 +4671,38 @@ def command_resume_update(suite_id: str, case_id: str, text: str,
         if not feedback.is_file():
             raise SystemExit(f"[multi] --review-feedback-file 读不到: {feedback}")
         args += ["--review-feedback-file", str(feedback)]
+    if source_run_id:
+        args += ["--source-run-id", source_run_id]
     returncode, payload, stdout, stderr = invoke_case(case_id, "resume-update", *args, suite=suite)
     if returncode == 0:
         mode = str((payload or {}).get("mode") or "same_session")
         new_run_id = (payload or {}).get("run_id")
         if mode == "independent_from_initial" and new_run_id:
-            record["initial_run_id"] = record.get("run_id")
+            if not record.get("initial_run_id"):
+                record["initial_run_id"] = source_run_id or record.get("run_id")
+            if isinstance(initial_cp, dict) and not initial_cp.get("run_id"):
+                initial_cp["run_id"] = record["initial_run_id"]
             record["run_id"] = new_run_id
+            run_dir_val = (payload or {}).get("run_dir")
+            if run_dir_val:
+                record["out_dir"] = str(Path(str(run_dir_val)).resolve())
+            elif path.is_dir():
+                record["out_dir"] = str((path / "cases" / case_id / str(new_run_id)).resolve())
             if (payload or {}).get("worker_pid"):
                 record["worker_pid"] = (payload or {}).get("worker_pid")
             record["status"] = str((payload or {}).get("status") or "starting")
             record["cursor"] = 0
             record["model_cursor"] = 0
+            record["last_awaiting"] = None
+            record["last_adaptive_request"] = None
+            record["closure"] = {}
         record["resumed_update"] = {
             "mode": mode,
             "run_id": new_run_id or record.get("run_id"),
             "source_run_id": (payload or {}).get("source_run_id") or record.get("initial_run_id") or record.get("run_id"),
             "text": text[:400], "delivered": list(deliver or []), "at": now(),
         }
+        suite["status"] = finalize_suite_status(suite)
     else:
         record["last_error"] = {"stdout": stdout[-2000:], "stderr": stderr[-2000:]}
     append_event(suite, "case_resumed_update", case=case_id, returncode=returncode)
@@ -5251,6 +5442,7 @@ def main() -> int:
     parser.add_argument("command", choices=("plan", "start", "poll", "status", "watch",
                                             "reply", "conclude", "retry", "stop",
                                             "checkpoint", "promote-checkpoint",
+                                            "resolve-isolation",
                                             "resume-update", "finalize"))
     parser.add_argument("case_ids", nargs="*")
     parser.add_argument("--all", action="store_true")
@@ -5271,6 +5463,9 @@ def main() -> int:
     parser.add_argument("--reply-mode", choices=("scripted", "adaptive", "manual"),
                         default="manual")
     parser.add_argument("--reason", default="")
+    parser.add_argument("--disposition", default="",
+                        choices=("", "clear_pending", "confirm_contaminated", "acknowledge_contaminated"),
+                        help="resolve-isolation：宿主核实/保全结论")
     parser.add_argument("--early-end-ref", default="",
                         help="conclude / stop：提前结束或逐案强停的授权或外部阻断原件路径")
     parser.add_argument("--source-promotion-ref", action="append", default=[],
@@ -5346,6 +5541,10 @@ def main() -> int:
         if not args.reply_case:
             raise SystemExit("[multi] promote-checkpoint 必须提供 --case")
         return command_promote_checkpoint(args.suite_id, args.reply_case, args.point)
+    if args.command == "resolve-isolation":
+        if not args.reply_case or not args.disposition:
+            raise SystemExit("[multi] resolve-isolation 必须提供 --case 与 --disposition")
+        return command_resolve_isolation(args.suite_id, args.reply_case, args.disposition, args.reason)
     if args.command == "resume-update":
         if not args.reply_case:
             raise SystemExit("[multi] resume-update 必须提供 --case（第二段请求取 case.yaml 的 update_request）")

@@ -3371,29 +3371,34 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
             errors.append(auto_err)
         discovered_record = auto_rec
 
+    fixed = ((discovered_record or {}).get("checkpoints") or {}).get(point) if isinstance(discovered_record, dict) else None
     if isinstance(discovered_record, dict) and (in_suite_layout or require_suite_registration):
         reg_case = str(discovered_record.get("case") or discovered_record.get("case_id") or "").strip()
         if not reg_case:
             errors.append("suite 登记缺少必需字段 case")
         elif in_suite_layout and reg_case != case_dir.name:
             errors.append(f"suite 登记的 Case（{reg_case}）与检查点目录 Case（{case_dir.name}）不一致")
-        reg_run_id = str(discovered_record.get("run_id") or "").strip()
-        if not reg_run_id:
+        current_run_id = str(discovered_record.get("run_id") or "").strip()
+        fixed_run_id = str(fixed.get("run_id") or "").strip() if isinstance(fixed, dict) else ""
+        init_run_id = str(discovered_record.get("initial_run_id") or "").strip() if point == "initial" else ""
+        expected_run_id = fixed_run_id or init_run_id or current_run_id
+        if not expected_run_id:
             errors.append("suite 登记缺少必需字段 run_id")
-        elif run_dir.name != reg_run_id:
-            errors.append(f"suite 登记的 run_id（{reg_run_id}）与当前检查点所属运行（{run_dir.name}）不一致")
-        reg_out_present = "out_dir" in discovered_record
-        reg_out = str(discovered_record.get("out_dir") or "").strip()
-        if reg_out_present and not reg_out:
-            errors.append("suite 登记的 out_dir 为空")
-        elif reg_out:
-            try:
-                if Path(reg_out).resolve() != run_dir.resolve():
-                    errors.append(f"suite 登记的运行目录（{reg_out}）与当前检查点所属运行目录（{run_dir}）不一致")
-            except OSError:
-                errors.append(f"suite 登记的运行目录不可解析：{reg_out}")
+        elif run_dir.name != expected_run_id:
+            errors.append(f"suite 登记的 {point} run_id（{expected_run_id}）与当前检查点所属运行（{run_dir.name}）不一致")
+        # 仅当该检查点归属当前 run 时按 out_dir 核对；独立续更切换 run 后，initial 由自身登记 run_id 与三组绝对路径严格锚定
+        if not current_run_id or expected_run_id == current_run_id:
+            reg_out_present = "out_dir" in discovered_record
+            reg_out = str(discovered_record.get("out_dir") or "").strip()
+            if reg_out_present and not reg_out:
+                errors.append("suite 登记的 out_dir 为空")
+            elif reg_out:
+                try:
+                    if Path(reg_out).resolve() != run_dir.resolve():
+                        errors.append(f"suite 登记的运行目录（{reg_out}）与当前检查点所属运行目录（{run_dir}）不一致")
+                except OSError:
+                    errors.append(f"suite 登记的运行目录不可解析：{reg_out}")
 
-    fixed = ((discovered_record or {}).get("checkpoints") or {}).get(point) if isinstance(discovered_record, dict) else None
     if (require_suite_registration or in_suite_layout) and not isinstance(fixed, dict):
         errors.append(f"suite 登记中缺少 {point} 检查点记录")
 
@@ -4835,14 +4840,29 @@ def _system_target(feature: str, item: dict) -> tuple[Path, str]:
     return target, rel
 
 
-def _initial_checkpoint_isolation_error(initial_checkpoints_dir: Path) -> str | None:
-    """独立续更前核查已固定 initial 评审包的隔离记录：存在已确认污染或未核实待核项时拒绝续更。"""
-    ev_path = initial_checkpoints_dir / "initial.reports" / "events.jsonl"
-    if not ev_path.is_file():
-        return None
+def _pending_isolation_signature(run_id: str, pending_count: int, pending_items: list[dict[str, Any]]) -> str:
+    """与 run_multi_case 同口径的待核隔离事件摘要，确保宿主核实结论只绑定到当前这批事件。"""
+    sample = [
+        [item.get("line"), item.get("resolved_path"), item.get("access"), item.get("tool")]
+        for item in (pending_items or [])[:5]
+    ]
+    raw = json.dumps({"run_id": str(run_id or ""), "count": int(pending_count or 0), "sample": sample},
+                     ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _initial_checkpoint_isolation_error(initial_checkpoints_dir: Path, *,
+                                        source_run_id: str = "",
+                                        suite_record: dict[str, Any] | None = None) -> str | None:
+    """独立续更前核查已绑定真实评审包（`initial.review/events.jsonl`）：缺件拒放行、污染拒放行、
+    未获宿主对当前事件集核实放行的 pending_host_check 拒放行。"""
+    rev_dir = initial_checkpoints_dir / "initial.review"
+    ev_path = rev_dir / "events.jsonl"
+    if not rev_dir.is_dir() or not ev_path.is_file():
+        return f"initial 真实评审包缺少 events.jsonl（{ev_path}），无法确认隔离干净，拒绝独立续更"
     try:
         import measure_run  # noqa: PLC0415
-        iso = measure_run.scan_events_isolation(ev_path, ev_path.parent)
+        iso = measure_run.scan_events_isolation(ev_path, rev_dir)
     except Exception as exc:  # noqa: BLE001
         return f"读取 initial 评审包隔离记录失败: {exc}"
     if iso.get("contaminated"):
@@ -4850,20 +4870,48 @@ def _initial_checkpoint_isolation_error(initial_checkpoints_dir: Path) -> str | 
         return f"initial 检查点存在已确认隔离污染（段：{segs}），拒绝独立续更"
     pending = list(iso.get("pending_host_check") or [])
     if pending:
-        return f"initial 检查点存在 {len(pending)} 项未核实隔离访问（pending_host_check），拒绝独立续更"
+        rec = suite_record
+        if rec is None:
+            auto_rec, _, _ = _discover_suite_record_for_checkpoints(initial_checkpoints_dir)
+            rec = auto_rec
+        res = (rec or {}).get("host_isolation_resolution") if isinstance(rec, dict) else None
+        sig = _pending_isolation_signature(source_run_id, len(pending), pending)
+        resolved = (
+            isinstance(res, dict)
+            and res.get("disposition") == "cleared"
+            and str(res.get("run_id") or "") == str(source_run_id or "")
+            and str(res.get("pending_signature") or "") == sig
+        )
+        if not resolved:
+            return f"initial 检查点存在 {len(pending)} 项未核实隔离访问（pending_host_check），须先经宿主核实处置后再独立续更"
     return None
 
 
+def _clear_active_pointer_if_matches(case_id: str, expected_run_id: str) -> None:
+    """独立续更投料/拉起失败时只清掉失败新 run 的 active 指针，绝不覆写 latest 指向的原有效 initial 源 run。"""
+    try:
+        active_path = run_layout.control_dir(OUT_ROOT, case_id) / "active.json"
+        if not active_path.is_file():
+            return
+        doc = json.loads(active_path.read_text(encoding="utf-8"))
+        if str(doc.get("run_id") or "") == str(expected_run_id):
+            active_path.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
 def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
-                      review_feedback: str | None = None) -> int:
+                      review_feedback: str | None = None,
+                      source_run_id: str | None = None) -> int:
     """评完第一段，把第二段的业务请求投进 update 段。
 
     支持两条正式接续路径：
     1. 同会话续更：原 worker 仍停在 `awaiting_kind == initial_checkpoint`，写 `resume.json` 唤醒原会话；
-    2. 独立快照续更：原 run 已终态结束（如 S12 已收工），基于已验干净且与回流一致的 `checkpoints/initial`
-       恢复工作区 feature 树、投放更新输入，并独立拉起新 run 进入 update 段（不依赖原 worker 存活）。
+    2. 独立快照续更：原 run 已终态结束（如 S12 已收工），基于已登记 initial 源 run 与真实评审包
+       `checkpoints/initial.review/` 校验干净且与回流一致后，恢复工作区 feature 树、投放更新输入，
+       并独立拉起新 run 进入 update 段（失败时不覆写 latest，保留原有效源端可供重试）。
     """
-    case, out_dir, feature = _load_case(case_id)
+    case, out_dir, feature = _load_case(case_id, source_run_id or None)
     text = (text or "").strip() or str((case or {}).get("update_request") or "").strip()
     if not text:
         print(json.dumps({"ok": False, "error": "case.yaml 没有 update_request，也没给 --text"}, ensure_ascii=False))
@@ -4896,10 +4944,12 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
         print(json.dumps({"ok": False, "error": "第一段检查点原件校验失败或存在待核缺项，拒绝续跑：" + "；".join(reasons),
                           "checkpoint_integrity": cp_check}, ensure_ascii=False))
         return 1
-    iso_err = _initial_checkpoint_isolation_error(out_dir / "checkpoints")
-    if iso_err:
-        print(json.dumps({"ok": False, "error": iso_err}, ensure_ascii=False))
-        return 1
+    resolved_source_run_id = str(source_run_id or state.get("run_id") or out_dir.name)
+    if not same_session:
+        iso_err = _initial_checkpoint_isolation_error(out_dir / "checkpoints", source_run_id=resolved_source_run_id)
+        if iso_err:
+            print(json.dumps({"ok": False, "error": iso_err}, ensure_ascii=False))
+            return 1
 
     if same_session:
         try:
@@ -4932,7 +4982,7 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
         active_dir, _ = run_layout.resolve_run(OUT_ROOT, case_id, str(active["run_id"]))
         prev = reconcile_worker_state(active_dir, read_state(active_dir))
         if prev.get("status") in TERMINAL_STATUS:
-            run_layout.publish_latest(OUT_ROOT, case_id, str(active["run_id"]), str(prev["status"]))
+            _clear_active_pointer_if_matches(case_id, str(active["run_id"]))
         else:
             print(json.dumps({"ok": False, "error": f"存在未结束的活动 run {active['run_id']}（status={prev.get('status')}），拒绝并发独立续更"},
                              ensure_ascii=False))
@@ -4949,16 +4999,20 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
         delivered = deliver_update_inputs(case_id, feature, new_out_dir,
                                           Path(review_feedback) if review_feedback else None, list(deliver or []))
     except UpdateDeliveryError as exc:
-        run_layout.publish_latest(OUT_ROOT, case_id, new_run_id, "update_delivery_failed")
+        write_state(new_out_dir, {
+            "case": case_id, "run_id": new_run_id, "feature": feature,
+            "status": "update_delivery_failed", "error": exc.error,
+            "resumed_from_initial_run_id": resolved_source_run_id,
+        })
+        _clear_active_pointer_if_matches(case_id, new_run_id)
         print(json.dumps({"ok": False, "error": exc.error, "delivered": exc.done, "failed": exc.failed,
-                          "not_delivered": exc.pending}, ensure_ascii=False))
+                          "not_delivered": exc.pending, "source_run_id": resolved_source_run_id}, ensure_ascii=False))
         return 1
     queued_at = time.strftime("%Y-%m-%d %H:%M:%S")
-    source_run_id = str(state.get("run_id") or out_dir.name)
     (new_out_dir / RESUME_FILE).write_text(
         json.dumps({
             "text": text, "at": queued_at, "mode": "independent_from_initial",
-            "source_run_id": source_run_id, "initial_checkpoint": str(initial_tree),
+            "source_run_id": resolved_source_run_id, "initial_checkpoint": str(initial_tree),
             "initial_digest": cp_check.get("tree_digest"),
         }, ensure_ascii=False),
         encoding="utf-8",
@@ -4966,7 +5020,7 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
     record_path = new_out_dir / UPDATE_DELIVERY_RECORD
     try:
         payload = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
-        payload.update(request=text, queued_at=queued_at, mode="independent_from_initial", source_run_id=source_run_id)
+        payload.update(request=text, queued_at=queued_at, mode="independent_from_initial", source_run_id=resolved_source_run_id)
         _atomic_write(record_path, json.dumps(payload, ensure_ascii=False, indent=2))
     except (OSError, ValueError):
         pass
@@ -4975,7 +5029,7 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
         "status": "starting", "started_at": queued_at,
         "requested_start_phase": "story", "requested_end_at": state.get("requested_end_at"),
         "after_initial": "update", "checkpoint_stage": "update",
-        "resumed_from_initial_run_id": source_run_id, "cli_config_id": cli_config["id"],
+        "resumed_from_initial_run_id": resolved_source_run_id, "cli_config_id": cli_config["id"],
     }
     refresh_worker_lease(new_out_dir, new_state, force=True, event="worker_starting_independent_update")
     argv = [sys.executable, str(HERE / "run_case.py"), case_id, "run", "--prepared",
@@ -4991,8 +5045,9 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
                                     stdout=log, stderr=subprocess.STDOUT, env=_clean_git_env(), **kwargs)
     except OSError as exc:
         write_state(new_out_dir, {**new_state, "status": "worker_start_failed", "error": str(exc)})
-        run_layout.publish_latest(OUT_ROOT, case_id, new_run_id, "worker_start_failed")
-        print(json.dumps({"ok": False, "status": "worker_start_failed", "error": str(exc)}, ensure_ascii=False))
+        _clear_active_pointer_if_matches(case_id, new_run_id)
+        print(json.dumps({"ok": False, "status": "worker_start_failed", "error": str(exc),
+                          "source_run_id": resolved_source_run_id}, ensure_ascii=False))
         return 1
     new_state = read_state(new_out_dir) or new_state
     if new_state.get("status") == "starting" and not new_state.get("pid"):
@@ -5000,7 +5055,7 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
         refresh_worker_lease(new_out_dir, new_state, force=True, event="worker_spawned_independent_update")
     print(json.dumps({
         "ok": True, "mode": "independent_from_initial", "case": case_id,
-        "run_id": new_run_id, "source_run_id": source_run_id,
+        "run_id": new_run_id, "run_dir": str(new_out_dir), "source_run_id": resolved_source_run_id,
         "worker_pid": proc.pid, "status": new_state.get("status", "starting"),
         "initial_digest": cp_check.get("tree_digest"),
         "queued": text[:200], "delivered": delivered,
@@ -5271,6 +5326,8 @@ def main() -> int:
     ap.add_argument("--turn", default=None, help="reply：要回的那一问的 turn，与 --run-id 一起核当前等待对象")
     ap.add_argument("--review-feedback-file", default=None,
                     help="resume-update：人工区意见（每条 source_item / decision_id / verdict / opinion）")
+    ap.add_argument("--source-run-id", default=None,
+                    help="resume-update：独立续更时显式锚定已登记 initial 检查点所属源 run_id")
     ap.add_argument("--resume-update-from-initial", action="store_true",
                     help="内部：从已核 initial 快照独立拉起 update 段（不依赖原 worker 存活）")
     args = ap.parse_args()
@@ -5296,7 +5353,8 @@ def main() -> int:
     if args.command == "checkpoint":
         return cmd_checkpoint(args.case_id, args.point, native_sessions_dir=args.native_sessions_dir)
     if args.command == "resume-update":
-        return cmd_resume_update(args.case_id, args.text, args.deliver, args.review_feedback_file)
+        return cmd_resume_update(args.case_id, args.text, args.deliver, args.review_feedback_file,
+                                 source_run_id=args.source_run_id)
     return cmd_stop(args.case_id, args.force, run_id=args.run_id, early_end_ref=args.early_end_ref)
 
 

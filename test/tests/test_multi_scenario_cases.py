@@ -698,8 +698,8 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
             init_cp = old_run / "checkpoints" / "initial"
             (init_cp / "AR").mkdir(parents=True)
             (init_cp / "AR" / "story.md").write_text("# AR90006 初段干净稿\n", encoding="utf-8")
-            (old_run / "checkpoints" / "initial.reports").mkdir(parents=True)
-            (old_run / "checkpoints" / "initial.reports" / "events.jsonl").write_text("", encoding="utf-8")
+            (old_run / "checkpoints" / "initial.review").mkdir(parents=True)
+            (old_run / "checkpoints" / "initial.review" / "events.jsonl").write_text("", encoding="utf-8")
             finished_state = {
                 "case": "auto-topup", "run_id": "run-init-01", "feature": "AR90006",
                 "status": "finished", "after_initial": "update", "cli_config_id": "codex-default",
@@ -795,6 +795,385 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     self.assertEqual(tc["applies_to"], cand.get("applies_to"))
                     self.assertEqual(tc["exclude_when"], cand.get("exclude_when"))
                     self.assertEqual(tc["non_business_fallback"], cand.get("non_business_fallback"))
+
+    def test_s20_ownership_isolation_resolution_and_independent_resume_closure(self) -> None:
+        """S20：统一归属与短路径、宿主隔离处置/历史答复幂等、真实 initial 评审包独立续更到下次 poll 闭环。"""
+        import copy  # noqa: PLC0415
+        import io  # noqa: PLC0415
+        import sys  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+
+        sys.path.insert(0, str(ROOT / "test" / "scripts"))
+        import run_case as rc  # noqa: PLC0415
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        # 1) R3：统一归属校验阻断越界 retry 与上轮清理，且替身观测删除边界与保护无关目录；过长 tempdir 拒绝
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            temp_root = base / "t"
+            temp_root.mkdir()
+            unrelated = base / "unrelated-precious-dir"
+            unrelated.mkdir()
+            (unrelated / "keep.txt").write_text("precious", encoding="utf-8")
+
+            ws_root = temp_root / "hm_ws_root"
+            tpl_dir = ws_root / "tpl"
+            tpl_dir.mkdir(parents=True)
+            bad_ws = unrelated / "ws"
+            bad_ws.mkdir()
+
+            bad_suite = {
+                "suite_id": "20261203-010000",
+                "status": "finished",
+                "workspace_root": str(ws_root),
+                "workspace_template": str(tpl_dir),
+                "case_states": {
+                    "auto-topup": {
+                        "case": "auto-topup",
+                        "workspace_parent": str(unrelated),
+                        "workspace": str(bad_ws),
+                    }
+                },
+            }
+            deleted: list[str] = []
+            out_root_r3 = base / "out_r3"
+            bad_suite_dir = out_root_r3 / "20261203-010000"
+            bad_suite_dir.mkdir(parents=True)
+            (bad_suite_dir / "suite.json").write_text(json.dumps(bad_suite, ensure_ascii=False), encoding="utf-8")
+            with mock.patch.object(rmc.tempfile, "gettempdir", return_value=str(temp_root)), \
+                    mock.patch.object(rmc, "OUT_ROOT", out_root_r3), \
+                    mock.patch.object(rmc, "_remove_tree_with_recovery",
+                                      side_effect=lambda p: (deleted.append(str(Path(p).resolve())), {"removed": True, "attempts": [], "error": None})[1]), \
+                    mock.patch.object(rmc.shutil, "rmtree", side_effect=lambda p, **kw: deleted.append(str(Path(p).resolve()))):
+                with self.assertRaises(RuntimeError) as retry_err:
+                    rmc.prepare_case_retry(bad_suite, bad_suite["case_states"]["auto-topup"])
+                self.assertIn("归属", str(retry_err.exception))
+                self.assertEqual([], deleted)
+
+                existing, errs = rmc._registered_neutral_cleanup_paths(bad_suite, temp_root, temp_root / "sw-story")
+                self.assertTrue(errs, "越界父子归属必须产生 boundary_errors")
+                self.assertNotIn(unrelated, existing)
+
+                new_bundle = out_root_r3 / "20261203-010100"
+                new_bundle.mkdir(parents=True)
+                with self.assertRaises(SystemExit) as cleanup_err:
+                    rmc.cleanup_previous_test_runs(new_bundle, "20261203-010100")
+                self.assertEqual([], deleted, "归属越界阻断后不得调用删除")
+                self.assertTrue((unrelated / "keep.txt").is_file(), "无关目录不得被触碰")
+
+                # 合法终态中性 suite：清理仅命中已登记受控目录（模板父目录 + 合法案父目录），绝不触碰无关目录
+                good_parent = temp_root / "a1b2c3d4"
+                good_ws = good_parent / rmc.NEUTRAL_PROJECT_DIR
+                good_ws.mkdir(parents=True)
+                good_suite = {
+                    "suite_id": "20261203-010000",
+                    "status": "finished",
+                    "workspace_root": str(ws_root),
+                    "workspace_template": str(tpl_dir),
+                    "case_states": {
+                        "auto-topup": {
+                            "case": "auto-topup",
+                            "status": "finished",
+                            "workspace_parent": str(good_parent),
+                            "workspace": str(good_ws),
+                        }
+                    },
+                }
+                (bad_suite_dir / "suite.json").write_text(json.dumps(good_suite, ensure_ascii=False), encoding="utf-8")
+                rmc.cleanup_previous_test_runs(new_bundle, "20261203-010100")
+                self.assertEqual({str(ws_root), str(good_parent)}, set(deleted))
+                self.assertTrue((unrelated / "keep.txt").is_file(), "合法清理同样不得触碰无关目录")
+
+            # 过长 temp_root 必须在分配时直接拒绝，而非返回 >= 65 字符路径
+            long_root = base / ("a" * 58)
+            long_root.mkdir()
+            with mock.patch.object(rmc.tempfile, "gettempdir", return_value=str(long_root)):
+                with self.assertRaises(SystemExit) as len_err:
+                    rmc._allocate_neutral_workspace()
+                self.assertIn("65", str(len_err.exception))
+
+        # 2) R4：在真实 233800 suite.json 副本上验证 clear_pending / 新事件再触发 / acknowledge_contaminated / reply 历史幂等
+        snap = ROOT / "output" / "story" / "suites" / "20261130-233800" / "suite.json"
+        if snap.is_file():
+            orig_bytes = snap.read_bytes()
+            suite_copy = copy.deepcopy(json.loads(orig_bytes.decode("utf-8")))
+            with tempfile.TemporaryDirectory() as td:
+                s_dir = Path(td) / "20261130-233800"
+                s_dir.mkdir(parents=True)
+                s_json = s_dir / "suite.json"
+                s_json.write_text(json.dumps(suite_copy, ensure_ascii=False, indent=2), encoding="utf-8")
+
+                def _load_copy(_sid: str):
+                    return s_dir, json.loads(s_json.read_text(encoding="utf-8"))
+
+                with mock.patch.object(rmc, "load_suite", side_effect=_load_copy), \
+                        mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r):
+                    # 2a) auto-topup 登记 clear_pending 后解除待核阻塞
+                    with mock.patch("sys.stdout", new_callable=io.StringIO) as out_clear:
+                        ret_c = rmc.command_resolve_isolation(
+                            "20261130-233800", "auto-topup", "clear_pending",
+                            "核实为工具读系统临时目录且无外部仓访问")
+                    self.assertEqual(0, ret_c, out_clear.getvalue())
+                    res_c = json.loads(out_clear.getvalue())
+                    self.assertEqual("terminal", res_c["action_after"])
+
+                    # 2b) 同一案一旦出现新的 pending_host_check 事件，必须重新触发 review_pending_host_check
+                    st_after = json.loads(s_json.read_text(encoding="utf-8"))
+                    auto_iso = st_after["case_states"]["auto-topup"]["isolation"]
+                    auto_iso["pending_host_check_count"] = int(auto_iso.get("pending_host_check_count") or 0) + 1
+                    auto_iso["pending_host_check"] = list(auto_iso.get("pending_host_check") or []) + [
+                        {"line": 9999, "tool": "read", "access": "needs_review", "resolved_path": "c:/new-suspect"}
+                    ]
+                    self.assertEqual("review_pending_host_check",
+                                     rmc.derive_case_action(st_after["case_states"]["auto-topup"]))
+
+                    # 2c) car-key-sharing 已确认污染：禁止 clear_pending；acknowledge_contaminated 保留污染且禁止正式评分
+                    with mock.patch("sys.stdout", new_callable=io.StringIO) as out_bad_c:
+                        ret_bad_c = rmc.command_resolve_isolation(
+                            "20261130-233800", "car-key-sharing", "clear_pending", "尝试误清除")
+                    self.assertEqual(1, ret_bad_c)
+                    self.assertIn("禁止", out_bad_c.getvalue())
+
+                    with mock.patch("sys.stdout", new_callable=io.StringIO) as out_ack:
+                        ret_ack = rmc.command_resolve_isolation(
+                            "20261130-233800", "car-key-sharing", "acknowledge_contaminated",
+                            "已保全受污染现场，不进入正式评分")
+                    self.assertEqual(0, ret_ack, out_ack.getvalue())
+                    res_ack = json.loads(out_ack.getvalue())
+                    self.assertTrue(res_ack["contaminated"])
+                    self.assertFalse(res_ack["resolution"]["formal_scoring_allowed"])
+                    self.assertEqual("terminal", res_ack["action_after"])
+
+                    # 2d) 历史已发相同 reply 幂等只读返回 already_sent=True（exit 0），新发送仍被阻断（exit 1）
+                    hist_suite = json.loads(s_json.read_text(encoding="utf-8"))
+                    auto_rec = hist_suite["case_states"]["auto-topup"]
+                    auto_rec["host_isolation_resolution"] = None
+                    auto_rec["status"] = rmc.WAITING_STATUS
+                    auto_rec["run_id"] = "r-hist-01"
+                    auto_rec["last_awaiting"] = {"kind": "story_gate", "turn": 3, "prompt_complete": True}
+                    auto_rec["interaction_state"] = "adaptive_reply_required"
+                    auto_rec["last_adaptive_request"] = {"turn": 3, "kind": "story_gate", "prompt": "请确认"}
+                    auto_rec["adaptive_replies"] = [{
+                        "run_id": "r-hist-01", "turn": 3, "text": "同意该术语定义",
+                        "kind": "answered", "steps": [], "delivered": [], "at": "2026-12-03T00:00:00",
+                    }]
+                    s_json.write_text(json.dumps(hist_suite, ensure_ascii=False, indent=2), encoding="utf-8")
+                    with mock.patch.object(rmc, "invoke_case") as inv_mock:
+                        with mock.patch("sys.stdout", new_callable=io.StringIO) as out_dup:
+                            ret_dup = rmc.command_reply(
+                                "20261130-233800", "auto-topup", "同意该术语定义",
+                                reply_kind="answered", run_id="r-hist-01", turn="3")
+                        self.assertEqual(0, ret_dup, out_dup.getvalue())
+                        self.assertTrue(json.loads(out_dup.getvalue()).get("already_sent"))
+
+                        with mock.patch("sys.stdout", new_callable=io.StringIO) as out_new:
+                            ret_new = rmc.command_reply(
+                                "20261130-233800", "auto-topup", "新的待发回复",
+                                reply_kind="answered", run_id="r-hist-01", turn="3")
+                        self.assertEqual(1, ret_new, out_new.getvalue())
+                        self.assertIn("review_pending_host_check", out_new.getvalue())
+                        inv_mock.assert_not_called()
+
+                self.assertEqual(orig_bytes, snap.read_bytes(), "原始 233800 suite.json 必须一字不动")
+
+        # 3) R5：从真实签名 initial 检查点（含 initial.review/events.jsonl）经 checkpoint → promote-checkpoint → resume-update → 下一次 poll 闭环
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            ws = base / "ws_auto"
+            suite_id = "20261203-010500"
+            s_dir = base / "suites" / suite_id
+            s_dir.mkdir(parents=True)
+            req_sys = base / "req_sys"
+            req_sys.mkdir()
+            (req_sys / "AR90006.json").write_text(json.dumps({"id": "AR90006"}), encoding="utf-8")
+            old_run_id = "run-init-clean-01"
+            old_run = s_dir / "cases" / "auto-topup" / old_run_id
+            (ws / "doc" / "features" / "AR90006" / "AR").mkdir(parents=True)
+            (ws / "doc" / "features" / "AR90006" / "AR" / "story.md").write_text("# AR90006 干净初段\n", encoding="utf-8")
+            (ws / "doc" / "features" / "AR90006" / ".story-runtime").mkdir(parents=True)
+            (ws / "doc" / "features" / "AR90006" / ".story-runtime" / "state.json").write_text("{}", encoding="utf-8")
+            old_run.mkdir(parents=True)
+            (old_run / "events.jsonl").write_text(
+                json.dumps({"type": "text", "text": "clean initial run"}) + "\n", encoding="utf-8")
+            (old_run / "live.jsonl").write_text("", encoding="utf-8")
+            (old_run / "runlog.md").write_text("# runlog\n", encoding="utf-8")
+            (old_run / "native-sessions").mkdir()
+            (old_run / "native-sessions" / "manifest.json").write_text(
+                json.dumps({"sessions": []}, ensure_ascii=False), encoding="utf-8")
+            state_doc = {
+                "case": "auto-topup", "run_id": old_run_id, "feature": "AR90006",
+                "status": "awaiting_reply", "after_initial": "update", "cli_config_id": "codex-default",
+                "requested_end_at": "story", "awaiting_turn": 3, "checkpoint_stage": "initial",
+                "requirement_system_dir": str(req_sys),
+            }
+            (old_run / "state.json").write_text(json.dumps(state_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            (old_run / "run.json").write_text(json.dumps(state_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            sibling_init = {
+                "case": "car-key-sharing", "feature": "ISSUE-206", "run_id": "run-car-01",
+                "status": "finished", "after_initial": None,
+                "isolation": {"contaminated": False, "contaminated_segments": [], "pending_host_check": []},
+            }
+            suite_obj = {
+                "suite_id": suite_id,
+                "bundle_root": str(s_dir),
+                "jobs": 2,
+                "status": "running",
+                "case_states": {
+                    "auto-topup": {
+                        "case": "auto-topup", "feature": "AR90006", "run_id": old_run_id,
+                        "out_dir": str(old_run), "workspace": str(ws),
+                        "status": rmc.WAITING_STATUS, "after_initial": "update", "resumed_update": None,
+                        "checkpoints": {},
+                        "promotions": {},
+                        "isolation": {"contaminated": False, "contaminated_segments": [], "pending_host_check": []},
+                    },
+                    "car-key-sharing": copy.deepcopy(sibling_init),
+                },
+                "events": [],
+            }
+            s_json = s_dir / "suite.json"
+            s_json.write_text(json.dumps(suite_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+            bundle_env = {rc.run_layout.RUN_BUNDLE_ENV: str(s_dir)}
+            with mock.patch.dict(rmc.os.environ, bundle_env):
+                rc.run_layout.publish_latest(s_dir, "auto-topup", old_run_id, "awaiting_reply")
+
+            def _load_s(_sid: str):
+                return s_dir, json.loads(s_json.read_text(encoding="utf-8"))
+
+            case_def = {"case": "auto-topup", "feature": "AR90006", "after_initial": "update",
+                        "update_request": "/story update AR90006"}
+            spawned_cmds: list[list[str]] = []
+            polled_runs: list[str] = []
+            fail_once = {"flag": True}
+
+            def fake_popen(argv, **kwargs):
+                if fail_once["flag"]:
+                    fail_once["flag"] = False
+                    raise OSError("simulated spawn failure")
+                spawned_cmds.append(list(argv))
+                return mock.Mock(pid=51515)
+
+            cases_root = s_dir
+
+            def fake_invoke(cid: str, subcmd: str, *sub_args: str, suite=None):
+                if subcmd == "checkpoint":
+                    buf = io.StringIO()
+                    with mock.patch.object(rc, "REPO_ROOT", ws), \
+                            mock.patch.object(rc, "OUT_ROOT", cases_root), \
+                            mock.patch.dict(rc.CFG["output"], {"dir": str(cases_root)}), \
+                            mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _d, st: st), \
+                            mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
+                            mock.patch("sys.stdout", buf):
+                        code = rc.cmd_checkpoint(cid, "initial")
+                    out_s = buf.getvalue()
+                    return code, (json.loads(out_s) if out_s.strip() else None), out_s, ""
+                if subcmd == "resume-update":
+                    src_id = ""
+                    if "--source-run-id" in sub_args:
+                        src_id = sub_args[sub_args.index("--source-run-id") + 1]
+                    buf = io.StringIO()
+                    with mock.patch.object(rc, "REPO_ROOT", ws), \
+                            mock.patch.object(rc, "OUT_ROOT", cases_root), \
+                            mock.patch.dict(rc.CFG["output"], {"dir": str(cases_root)}), \
+                            mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _d, st: st), \
+                            mock.patch.object(rc, "select_cli", return_value={"id": "codex-default", "name": "codex"}), \
+                            mock.patch.object(rc, "deliver_update_inputs", return_value=[{"file": "update.docx"}]), \
+                            mock.patch.object(rc.subprocess, "Popen", side_effect=fake_popen), \
+                            mock.patch("sys.stdout", buf):
+                        code = rc.cmd_resume_update(cid, "/story update AR90006", source_run_id=src_id or None)
+                    out_s = buf.getvalue()
+                    return code, (json.loads(out_s) if out_s.strip() else None), out_s, ""
+                if subcmd == "poll":
+                    cur_suite = json.loads(s_json.read_text(encoding="utf-8"))
+                    cur_run_id = cur_suite["case_states"][cid]["run_id"]
+                    polled_runs.append(f"{cid}:{cur_run_id}")
+                    return 0, {
+                        "run": {"status": "running", "current_phase": "story", "last_phase": "story"},
+                        "next_cursor": 1, "next_model_cursor": 0, "events": [], "model": [],
+                        "awaiting_reply": None, "has_more": False,
+                    }, "", ""
+                raise AssertionError(f"unexpected invoke_case: {cid} {subcmd}")
+
+            promoted_dir = base / "promoted_features"
+            promoted_dir.mkdir()
+            with mock.patch.dict(rmc.os.environ, bundle_env), \
+                    mock.patch.object(rmc, "OUT_ROOT", s_dir), \
+                    mock.patch.object(rmc, "load_suite", side_effect=_load_s), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(rmc, "FEATURES_ROOT", promoted_dir), \
+                    mock.patch.object(rmc, "invoke_case", side_effect=fake_invoke):
+                # 3a) 真实 checkpoint 生成带签名 initial + initial.dependencies + initial.review/events.jsonl
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_cp:
+                    self.assertEqual(0, rmc.command_checkpoint(suite_id, "auto-topup", "initial"), out_cp.getvalue())
+                self.assertTrue((old_run / "checkpoints" / "initial.review" / "events.jsonl").is_file())
+
+                # 缺 initial.review/events.jsonl 必须 fail-closed 拒收
+                review_ev = old_run / "checkpoints" / "initial.review" / "events.jsonl"
+                ev_backup = review_ev.read_text(encoding="utf-8")
+                review_ev.unlink()
+                self.assertIsNotNone(rc._initial_checkpoint_isolation_error(old_run, suite_record={}))
+                review_ev.write_text(ev_backup, encoding="utf-8")
+
+                # 3b) 真实 promote-checkpoint 回流并核对签名
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_pr:
+                    self.assertEqual(0, rmc.command_promote_checkpoint(suite_id, "auto-topup", "initial"), out_pr.getvalue())
+
+                # 模拟初段 worker 退出且整个 suite 进入终态 finished
+                state_doc["status"] = "finished"
+                (old_run / "state.json").write_text(json.dumps(state_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+                st_fin = json.loads(s_json.read_text(encoding="utf-8"))
+                st_fin["status"] = "finished"
+                st_fin["case_states"]["auto-topup"]["status"] = "finished"
+                s_json.write_text(json.dumps(st_fin, ensure_ascii=False, indent=2), encoding="utf-8")
+
+                # 3c) 首次 Popen 失败不得覆盖 latest.json 或 suite record.run_id；随后重试沿同一 initial 成功
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_fail:
+                    ret_fail = rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006")
+                self.assertEqual(1, ret_fail, out_fail.getvalue())
+                latest_after_fail = rc.run_layout.read_pointer(s_dir, "auto-topup", "latest") or {}
+                self.assertEqual(old_run_id, latest_after_fail.get("run_id"), "失败不得覆盖 latest.json")
+                st_fail = json.loads(s_json.read_text(encoding="utf-8"))
+                self.assertEqual(old_run_id, st_fail["case_states"]["auto-topup"]["run_id"])
+
+                # 立即重试成功，且终态 suite 恢复为 running
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_ok:
+                    ret_ok = rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006")
+                self.assertEqual(0, ret_ok, out_ok.getvalue())
+                res_ok = json.loads(out_ok.getvalue())
+                new_run_id = res_ok["run_id"]
+                self.assertEqual("independent_from_initial", res_ok["mode"])
+                self.assertEqual(old_run_id, res_ok["source_run_id"])
+                self.assertNotEqual(old_run_id, new_run_id)
+                self.assertEqual(1, len(spawned_cmds))
+
+                st_resumed = json.loads(s_json.read_text(encoding="utf-8"))
+                self.assertEqual("running", st_resumed["status"], "终态 suite 续更后必须恢复为 running")
+                self.assertEqual(new_run_id, st_resumed["case_states"]["auto-topup"]["run_id"])
+                self.assertEqual(old_run_id, st_resumed["case_states"]["auto-topup"]["initial_run_id"])
+                self.assertEqual(sibling_init, st_resumed["case_states"]["car-key-sharing"], "兄弟案状态不得被篡改")
+
+                # 3d) 衔接下一次正式 command_poll：真实拉起新 run 的子案 poll，且 watch_exit_reason 不误报 finalize
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_poll:
+                    ret_poll = rmc.command_poll(suite_id, 0, 20000)
+                self.assertEqual(0, ret_poll, out_poll.getvalue())
+                self.assertEqual([f"auto-topup:{new_run_id}"], polled_runs)
+                poll_payload = json.loads(out_poll.getvalue())
+                self.assertEqual("running", poll_payload["suite_status"])
+                self.assertFalse(poll_payload["suite_terminal"])
+                w_reason = rmc.watch_exit_reason(poll_payload) or ""
+                self.assertNotIn("finalize", w_reason)
+
+                # 3e) 切换新 run 后，再次 verify_checkpoint_bundle 核验原 initial 检查点仍须通过
+                st_final = json.loads(s_json.read_text(encoding="utf-8"))
+                v_res = rc.verify_checkpoint_bundle(
+                    old_run / "checkpoints", "initial",
+                    suite_record=st_final["case_states"]["auto-topup"],
+                    require_suite_registration=True,
+                )
+                self.assertTrue(v_res["ok"], v_res)
+                self.assertTrue(v_res["formal_scoring_allowed"], v_res)
 
 
 if __name__ == "__main__":
