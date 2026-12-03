@@ -794,7 +794,7 @@ function sourcesOf(native, blueprint, requirement, checked) {
   const registered = file => Boolean(index?.files?.some(x => `${root}/${x.path}` === file));
   const refs = refsOf(blueprint);
   for (const r of [...refs.support, ...refs.conflicts]) {
-    const file = fileAt(r.path), badKind = r.provenance?.source_kind === 'human', badStrength = r.provenance?.evidence_strength === 'authoritative';
+    const file = fileAt(r.path) ?? authorityFile(native, r.path), badKind = r.provenance?.source_kind === 'human', badStrength = r.provenance?.evidence_strength === 'authoritative';
     if (inRoot(file) && !registered(file) && (badKind || badStrength)) {
       out.problems.push(`${r.where} 引用的未登记本地文件 ${file} 不得声明 ${badKind ? 'source_kind=human' : 'evidence_strength=authoritative'}：本需求未登记自建记录最高仅认 observed，人工裁决须走正式人答或 /story update`);
     }

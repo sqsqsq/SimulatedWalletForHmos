@@ -162,13 +162,28 @@ def _mine(records: list[dict]) -> list[dict]:
     return sorted((r for r in records if r.get("source_id") == SOURCE_ID), key=lambda r: r["version"])
 
 
+def _pending(feature_root: Path, last: dict | None):
+    ans = collect(feature_root)
+    body = _body(ans) if ans and ans["records"] else None
+    sha = importer.digest(body) if body else None
+    if not body or (last and last["original"]["sha256"] == sha):
+        return None
+    n = (last or {}).get("version", 0) + 1
+    return n, f"{'/'.join(ANSWERS)}/{LABEL}-v{n}", body, sha, _render(ans).encode("utf-8")
+
+
 def unregistered_problem(feature_root: Path, entries: list[dict]) -> str | None:
     ans_dir = feature_root / Path(*ANSWERS)
     if not ans_dir.is_dir():
         return None
-    mine = [v for e in entries for v in (e["versions"] if "versions" in e else [e]) if e.get("source_id") == SOURCE_ID]
+    mine = sorted((v for e in entries for v in (e["versions"] if "versions" in e else [e]) if e.get("source_id") == SOURCE_ID), key=lambda r: r["version"])
     allowed = {"/".join((*ANSWERS, "design-feedback.json")), *{r[k]["path"] for r in mine for k in ("original", "readable") if r.get(k)}}
-    strays = sorted(p.relative_to(feature_root).as_posix() for p in ans_dir.rglob("*") if p.is_file() and p.relative_to(feature_root).as_posix() not in allowed)
+    try:
+        pend = _pending(feature_root, mine[-1] if mine else None)
+    except AnswerError:
+        pend = None
+    resumable = {f"{pend[1]}.json": pend[2], f"{pend[1]}.md": pend[4]} if pend else {}
+    strays = sorted(rel for p in ans_dir.rglob("*") if p.is_file() and (rel := p.relative_to(feature_root).as_posix()) not in allowed and (rel not in resumable or p.read_bytes() != resumable[rel]))
     return f"发现未登记手写人答文件（{', '.join(strays)}）：成文前走 status --questions-file 与 decide --ask，成文后新决定转 /story update" if strays else None
 
 
@@ -179,22 +194,18 @@ def required(feature_root: Path, records: list[dict]) -> dict:
         answers = collect(feature_root)
     except AnswerError as exc:
         return {**out, "in_sync": False, "problems": [str(exc)]}
-    if answers and answers["records"]:
-        out["expected_sha256"] = importer.digest(_body(answers))
+    out["expected_sha256"] = importer.digest(_body(answers)) if answers and answers["records"] else None
     mine = _mine(records)
     if mine:
         last = mine[-1]
         out["exported"] = {"dir": last["dir"], "files": [
             {"path": last["original"]["path"], "sha256": last["original"]["sha256"], "role": "answer_record"},
             {"path": last["readable"]["path"], "sha256": last["readable"]["sha256"], "role": "answer"}]}
-    exported = mine[-1]["original"]["sha256"] if mine else None
-    if out["expected_sha256"] and exported != out["expected_sha256"]:
-        out["in_sync"] = False
-        out["problems"].append("人答原件还没导出成来源版本（导出落后于流程记录）："
-                               "跑 `story_flow.py round` 重试派生；答复本身已经记下，不要重答")
+    if out["expected_sha256"] and (mine[-1]["original"]["sha256"] if mine else None) != out["expected_sha256"]:
+        out["problems"].append("人答原件还没导出成来源版本（导出落后于流程记录）：跑 `story_flow.py round` 重试派生；答复本身已经记下，不要重答")
     if err := unregistered_problem(feature_root, mine):
-        out["in_sync"] = False
         out["problems"].append(err)
+    out["in_sync"] = not out["problems"]
     return out
 
 
@@ -202,17 +213,10 @@ def export(feature_root: Path, stored: dict) -> str | None:
     """有效人答与最新导出版本不同就写一个新版本并登记进 `stored`（材料索引的登记部分），返回阅读件位置（相对需求目录）；
     相同或没有人答返回 None。版本存在 `AR/story-src/answers/人工答复-v<N>.json|.md`，按内容只增不改。"""
     from materials import registry  # noqa: PLC0415 —— registry 引用本模块
-    answers = collect(feature_root)
-    if not answers or not answers["records"]:
+    pend = _pending(feature_root, registry.latest(stored, SOURCE_ID))
+    if not pend:
         return None
-    body = _body(answers)
-    sha = importer.digest(body)
-    last = registry.latest(stored, SOURCE_ID)
-    if last and last["original"]["sha256"] == sha:
-        return None
-    number = (last or {}).get("version", 0) + 1
-    base = f"{'/'.join(ANSWERS)}/{LABEL}-v{number}"
-    text = _render(answers).encode("utf-8")
+    number, base, body, sha, text = pend
     importer.write_once(feature_root, f"{base}.json", body)
     importer.write_once(feature_root, f"{base}.md", text)
     registry.add_version(stored, {"source_id": SOURCE_ID, "kind": "answer", "class": "ANSWER",
