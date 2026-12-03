@@ -643,7 +643,7 @@ class TheReadingTodoNeverHidesAProblem(unittest.TestCase):
 
 
 class TheSourceOwnsTheMeaning(FigureViewCase):
-    """`.mmd` 是唯一真源，正文块只按它派生（R01）：改源能刷新，重建不回退源，手改块按源恢复并说明。"""
+    """`AR/story.md` 正式 Mermaid 围栏是唯一图义编辑面，`.mmd` 是只读派生镜像：完好图块绝不被旧镜像覆盖，坏块才按 `--id` 从备份重建。"""
 
     def test_prepare_wraps_the_figure_writes_its_source_and_is_idempotent(self) -> None:
         self.ok("prepare")
@@ -667,14 +667,22 @@ class TheSourceOwnsTheMeaning(FigureViewCase):
         self.assertEqual("stale", self.work()["items"][0]["state"], "更新 .mmd 后旧 SVG 未自动失效")
         self.assertIn("图后：回执超时由服务端重试。", self.text(), "块外正文被动了")
 
-    def test_prepare_id_never_puts_the_old_body_back_into_the_source(self) -> None:
+    def test_prepare_id_preserves_intact_story_mermaid_and_only_rebuilds_broken_block(self) -> None:
+        """S27 R2：完好 Mermaid 图块调 prepare --id 保全正文并同步镜像，不被旧 .mmd 反盖；仅块结构损坏时从备份重建。"""
         self.ok("prepare")
         fid = self.fig_id()
-        changed = FLOW_SRC.replace("提示重试", "转人工")
-        self.src(fid).write_text(changed, encoding="utf-8")
-        self.ok("prepare", "--id", fid)
-        self.assertEqual(changed, self.src(fid).read_text(encoding="utf-8"), "prepare --id 拿正文覆盖了备份镜像")
-        self.assertIn("转人工", self.text())
+        self.edit("提示重试", "改写正文节点")
+        proc = self.ok("prepare", "--id", fid)
+        self.assertIn("改写正文节点", self.text(), "prepare --id 拿旧镜像反盖了完好正文")
+        self.assertIn("改写正文节点", self.src(fid).read_text(encoding="utf-8"), "完好图块未同步镜像")
+        self.assertIn("图块完整", proc.stdout)
+        # 块结构坏了时，prepare --id 仍从备份 .mmd 恢复
+        self.edit(f"```\n\n<!-- story-figure:{fid}:end -->",
+                  f"```\n夹带损坏正文\n<!-- story-figure:{fid}:end -->")
+        rebuilt = self.ok("prepare", "--id", fid)
+        self.assertIn("改写正文节点", self.text())
+        self.assertNotIn("夹带损坏正文", self.text())
+        self.assertIn("已从备份镜像", rebuilt.stdout)
 
     def test_mermaid_mode_preserves_story_mermaid_edit_and_syncs_mirror(self) -> None:
         self.ok("prepare")
@@ -1141,3 +1149,88 @@ class S07SingleDiagramTruthAndZeroWriteTests(unittest.TestCase):
                 # 验证 status 返回不含漂移告警
                 st_json = json.loads(self._flow("status").stdout)
                 self.assertEqual("registered", st_json.get("state"), st_json)
+
+    def test_s27_r2_svg_and_toggle_preserve_story_mermaid_edit_and_stale_old_svg(self) -> None:
+        """S27 R2：已审 SVG 图的正文 Mermaid 被修改后，直接跑 view --mode svg 或 toggle 均先保全正文并同步 .mmd、
+        旧 SVG 随源 stale 不覆盖正文；切回 mermaid 仍保留正文改动。"""
+        import re  # noqa: PLC0415
+        st0 = json.loads(self._build("view", "--mode", "status").stdout)
+        fid = st0["figures"][0]["id"]
+        self._make_ready_svg(fid)
+        for mode in ("svg", "toggle"):
+            with self.subTest(mode=mode):
+                self.assertEqual(0, self._build("view", "--mode", "mermaid").returncode)
+                self._make_ready_svg(fid)
+                marker = f"新增节点_{mode}"
+                raw = self.story.read_text(encoding="utf-8")
+                m = re.search(rf"(<!-- story-figure:{re.escape(fid)}:begin -->\s*```mermaid\n[\s\S]*?)(\n```\s*<!-- story-figure:{re.escape(fid)}:end -->)", raw)
+                self.assertIsNotNone(m, raw)
+                edited = raw[:m.start()] + m.group(1) + f"\n  A --> Z[{marker}]" + m.group(2) + raw[m.end():]
+                self.assertIn(marker, edited)
+                self.story.write_text(edited, encoding="utf-8")
+                proc = self._build("view", "--mode", mode)
+                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+                after = self.story.read_text(encoding="utf-8")
+                self.assertIn(marker, after, f"{mode} 模式下正文 Mermaid 改动被旧 SVG 覆盖")
+                self.assertNotIn(f"![{fid}](figures/{fid}.svg)", after, f"{mode} 模式不应展示已陈旧的旧 SVG")
+                mmd_text = (self.src_dir / "figures" / f"{fid}.mmd").read_text(encoding="utf-8")
+                self.assertIn(marker, mmd_text, f"{mode} 模式未同步更新派生镜像 .mmd")
+                st = json.loads(self._build("view", "--mode", "status").stdout)
+                self.assertEqual("stale", st["items"][0]["state"], f"{mode} 后旧 SVG 图审未随源失效")
+                self.assertEqual(0, self._build("view", "--mode", "mermaid").returncode)
+                self.assertIn(marker, self.story.read_text(encoding="utf-8"))
+
+    def test_s27_r3_asymmetric_fence_lf_crlf_hash_parity_and_cross_chapter_coords(self) -> None:
+        """S27 R3：① 四反引号开/五反引号关的合法样例围栏在 SVG 图之前，LF 与 CRLF 下 Python/Node 同 SHA-256 且零写盘；
+        ② 跨章双图（第 4 章长图切 SVG 后第 5 章第二图）在 SVG 视图态下任务章名准确、review check 不误报 subject_stale、零写盘；
+        ③ 仅有图审目录无 SVG 文件时任务不自相矛盾声称“已有 SVG”。"""
+        import hashlib  # noqa: PLC0415
+        sys.path.insert(0, str(CORE))
+        try:
+            from flow import state as flow_state  # noqa: PLC0415
+        finally:
+            sys.path.remove(str(CORE))
+        long_mmd = "\n".join(["```mermaid", "flowchart TD"] + [f"  N{i}[步骤{i}] --> N{i + 1}[步骤{i + 1}]" for i in range(1, 21)] + ["```"])
+        asym_fence = "````markdown\n示例围栏\n```mermaid\nflowchart TD\n  Z1 --> Z2\n```\n`````"
+        raw = self.story.read_text(encoding="utf-8")
+        raw = raw.replace("## 4. 业务方案\n", f"## 4. 业务方案\n\n{asym_fence}\n\n图前：第 4 章长图。\n\n{long_mmd}\n\n图后：第 4 章补充。\n", 1)
+        self.story.write_text(raw, encoding="utf-8")
+        self.assertEqual(0, self._build("project").returncode)
+        st0 = json.loads(self._build("view", "--mode", "status").stdout)
+        self.assertEqual(2, len(st0["figures"]), st0)
+        fid1, fid2 = st0["figures"][0]["id"], st0["figures"][1]["id"]
+        self._make_ready_svg(fid1)
+        (self.src_dir / "figures" / f"{fid2}.reading").mkdir(parents=True, exist_ok=True)
+        (self.src_dir / "figures" / f"{fid2}.reading" / "request.json").write_text("{}", encoding="utf-8")
+
+        for label, eol in (("LF", "\n"), ("CRLF", "\r\n")):
+            with self.subTest(eol=label):
+                self.assertEqual(0, self._build("view", "--mode", "mermaid").returncode)
+                txt = self.story.read_text(encoding="utf-8").replace("\r\n", "\n")
+                self.story.write_bytes(txt.replace("\n", eol).encode("utf-8"))
+                self._register_story()
+                reg_sha = hashlib.sha256(self.story.read_bytes()).hexdigest()
+
+                sw = self._build("view", "--mode", "svg", "--id", fid1)
+                self.assertEqual(0, sw.returncode, sw.stdout + sw.stderr)
+                svg_bytes = self.story.read_bytes()
+                mtime_before = self.story.stat().st_mtime_ns
+                self.assertIn(f"![{fid1}](figures/{fid1}.svg)".encode("utf-8"), svg_bytes)
+
+                self.assertEqual(reg_sha, flow_state.story_sha256(self.fr, self.story), f"{label}: Python 围栏解析偏移")
+                contract = json.loads((self.src_dir / "story-flow.json").read_text(encoding="utf-8"))
+                self.assertEqual([], flow_state.registration_drift(self.fr, contract))
+
+                rc_rev = self._build("review", "--action", "check")
+                self.assertEqual(0, rc_rev.returncode, f"{label}: SVG 视图态 review check 误报: {rc_rev.stdout}{rc_rev.stderr}")
+                self.assertNotIn("subject_stale", rc_rev.stdout + rc_rev.stderr)
+                for proc in (self._flow("status"), self._build("check"), self._build("registration-check")):
+                    self.assertEqual(0, proc.returncode, (label, proc.stdout + proc.stderr))
+                self.assertEqual(svg_bytes, self.story.read_bytes(), f"{label}: 只读命令改写了磁盘字节")
+                self.assertEqual(mtime_before, self.story.stat().st_mtime_ns, f"{label}: 只读命令改写了磁盘 mtime")
+
+                task_text = (self.src_dir / "review" / "task.md").read_text(encoding="utf-8")
+                self.assertIn(f"`{fid1}`（所在章「4. 业务方案」）", task_text)
+                self.assertIn(f"`{fid2}`（所在章「5. 业务流程」）", task_text)
+                self.assertIn(f"`{fid2}`（所在章「5. 业务流程」）：尚未生成 `AR/figures/{fid2}.svg`", task_text)
+                self.assertNotIn(f"`{fid2}`（所在章「5. 业务流程」）：已有 `AR/figures/{fid2}.svg`", task_text)

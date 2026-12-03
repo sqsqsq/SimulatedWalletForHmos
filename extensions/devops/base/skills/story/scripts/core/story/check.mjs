@@ -18,8 +18,8 @@ import {
 } from './context.mjs';
 import { deliveryNextSteps, deliveryProblems } from './delivery.mjs';
 import {
-  headingNumberProblems, normalizeHeading, parseChapter, pendingChapters, placeholderProblems, storySections,
-  tableCells, zonesByLine,
+  headingNumberProblems, isUnwrittenChapter, normalizeHeading, parseChapter, pendingChapters, placeholderProblems,
+  storySections, tableCells, zonesByLine,
 } from './document.mjs';
 import { canonicalStoryBytes, strayReadingLinks } from './figure-view.mjs';
 import { imageProblems } from './images.mjs';
@@ -66,8 +66,7 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
 
   const sections = storySections(storyText);
   const sectionText = new Map(sections.map(s2 => [s2.title, s2.text]));
-  const pendingSet = draft ? new Set(pendingChapters(storyText).map(normalizeHeading)) : new Set();
-  const isPending = (title) => draft && pendingSet.has(normalizeHeading(title));
+  const isUnwritten = (ch) => Boolean(draft && ch && isUnwrittenChapter(sectionText.get(ch.title) ?? '', { appendix: Boolean(ch.appendix) }));
   const parsed = new Map();
   const viewOf = (title) => {
     if (!parsed.has(title)) parsed.set(title, parseChapter(sectionText.get(title) ?? ''));
@@ -127,7 +126,7 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
   const acceptanceSec = acceptanceChapter
     ? sections.find(s => normalizeHeading(s.title) === normalizeHeading(acceptanceChapter.title)) : null;
   const keep = ctx.idShapes?.keep ?? [];
-  if (!isPending(acceptanceChapter?.title ?? '')) {
+  if (!isUnwritten(acceptanceChapter)) {
     if (keep.length && !keep.some(re => [...storyText.matchAll(re)].length)) {
       notes.push(`story.md：没有合同 id_shapes.keep 形态（${keep.map(re => re.source).join('、')}）的验收编号，验收编号全集这一条没有可核对象`
         + '——上游用别的编号写法时，原始验收是否逐条承接由独立审查对照采用的原文判');
@@ -210,16 +209,18 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
   for (const ch of ctx.contract.chapters ?? []) {
     const text = sectionText.get(ch.title);
     if (text === undefined) continue;
-    if (isPending(ch.title)) continue;
+    if (isUnwritten(ch)) continue;
     const planned = plan ? { ...ch, structure: selectedStructure(plan, ch.id) } : ch;
     const head = sections.find(s2 => s2.title === ch.title)?.at ?? 0;
     problems.push(...chapterProblems(ctx, planned, text, () => viewOf(ch.title),
       n => `story.md「${ch.title}」第 ${head + 1 + n} 行`));
   }
-  problems.push(...placeholderProblems(storyText.split(/\n##\s/)[0], 'story.md 大标题一段'));
+  const preamble = storyText.split(/\r?\n##\s/)[0];
+  problems.push(...placeholderProblems(preamble, 'story.md 大标题一段'));
+  if (pendingChapters(preamble).length) problems.push('story.md 大标题一段：还带着待写 marker——正文之前不能留待写记号');
 
   mark('⑫ 附录结构');
-  if (!appendix || !isPending(appendix.title)) {
+  if (!appendix || !isUnwritten(appendix)) {
     problems.push(...appendixStructureProblems(ctx, sections, viewOf));
     if (plan) problems.push(...appendixBasisProblems(ctx, plan));
   }
@@ -228,16 +229,16 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
   problems.push(...appendixZoneProblems(ctx, storyText));
 
   mark('⑫c 材料清单');
-  if (!appendix || !isPending(appendix.title)) {
+  if (!appendix || !isUnwritten(appendix)) {
     const out = materialListProblems(ctx, storyText);
     problems.push(...out.problems);
     notes.push(...out.notes);
   }
 
   mark('⑫d 上游图承接');
-  const titleById = new Map((ctx.contract.chapters ?? []).map(c => [c.id, c.title]));
+  const chById = new Map((ctx.contract.chapters ?? []).map(c => [c.id, c]));
   for (const c of plan ? carryTargets(plan, storyText) : []) {
-    if (draft && isPending(titleById.get(c.chapter) ?? c.chapter)) continue;
+    if (isUnwritten(chById.get(c.chapter))) continue;
     if (c.problem) problems.push(`写作设计登记 ${c.source} 由「${c.where}」承接：${c.problem}——这一节要讲出那张图的关系（正文、表或图都可以），或在写作设计里改登记位置`);
   }
 

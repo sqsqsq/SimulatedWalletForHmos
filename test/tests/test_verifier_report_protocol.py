@@ -456,7 +456,7 @@ class TheReportIsCheckedReadOnlyPart3(TheStoryIsReviewedRegisteredAndDeliveredCa
             "截断或只有两行空壳无正文": ("pass", lambda t: "\n".join(t.splitlines()[:2]) + "\n", "report_invalid"),
             "材料键不是这一份": ("pass", lambda t: t.replace(self.prepared()["material_key"], "0" * 64), "subject_stale"),
             "正文写了 fail 字样、结论行 pass": ("pass", lambda t: t + "\n我差点判 fail。\n", "pass"),
-            "正文自由组织": ("advice", lambda t: t.replace("首读结论：", "## 读后\n\n"), "warn"),
+            "正文自由组织": ("advice", lambda t: t.replace("这次做的是首次阅读：", "## 读后\n\n"), "warn"),
         }
         self.replies(cases)
 
@@ -1945,17 +1945,19 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
                     hits.append(str(p))
         self.assertEqual([], hits, f"extensions/ 仍残留 isFirstAnswerDraft：{hits}")
 
-        # 2) story-reader-rules.yaml 含三项 MAJOR 阻断与 B2@9 合法重现豁免，且不再把图前讲完/图后复述放在 MINOR
+        # 2) story-reader-rules.yaml 含三项 MAJOR 阻断与 B2@9 合法重现豁免（S21/S27 校准：按读者能否还原责任与去向判，不再按参与方个数机械判）
         rules = (DEV_EXT / "base" / "rules" / "story-reader-rules.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("三方及以上", rules, "story-reader-rules.yaml 不应保留参与方个数机械门槛")
         for needle in (
             "表达与载体阻断项（`MAJOR`，结论须判 `fail`）",
-            "涉及三方及以上交接、跨端异步时序或多状态迁移的规则只堆砌长段落文字而不给图或决策表",
+            "读者仅凭文字难以一眼还原责任与去向的规则只堆砌长段落文字而不给图或决策表",
+            "不按参与方个数机械判",
             "图前把图中主流程整段讲完，或图后逐箭头机械复述图中已有连线",
             "仅靠基础 Mermaid 仍让读者难以一眼分清责任边界或回退去向，却未按 `reference/svg.md` 制作同 ID 增强 SVG",
             "合法重现豁免（不判阻断、不报冗余）",
             "B2@9",
         ):
-            self.assertIn(needle, rules, f"story-reader-rules.yaml 缺少 S08 锁定句：{needle}")
+            self.assertIn(needle, rules, f"story-reader-rules.yaml 缺少 S08/S27 锁定句：{needle}")
         minor_sec = rules.split("**建议**（MINOR / INFO", 1)[1].split("**缺失与看图能力**", 1)[0]
         self.assertNotIn("图前已讲完流程", minor_sec)
         self.assertNotIn("图后只复述箭头", minor_sec)
@@ -1981,6 +1983,65 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
             "核对十章、附录投影与正文正式图均清晰自足，无阻断发现。\n",
             encoding="utf-8",
         )
+        self.receive()
+        self.assertEqual("pass", self.result()["result"])
+        self.assertEqual(0, self.register().returncode)
+        self.assertEqual(0, self.check("--deliver").returncode)
+
+    def test_s27_r4_initial_and_repair_require_non_empty_first_answer_while_followup_allows_scoped_review(self) -> None:
+        """S27 R4：首次审查及其格式补正缺 `## 第一章首答` 或为空时按 report_invalid 拒收并阻断登记交付；
+        首份通过/失败接收后的正常复核按变化范围写，不强制再写 `## 第一章首答`。"""
+        out = self.prepare()
+        key = out["material_key"]
+        report1 = self.root / out["report_file"]
+        report1.parent.mkdir(parents=True, exist_ok=True)
+        # 1) 首次报告有普通正文发现但缺 `## 第一章首答` → check 判 report_invalid，不可登记/交付
+        report1.write_text(
+            f"material_key: {key}\nconclusion: pass\n\n## 全篇发现\n\n已通读十章，业务闭环完整。\n",
+            encoding="utf-8",
+        )
+        r1 = self.result()
+        self.assertEqual("report_invalid", r1["result"], r1)
+        self.assertIn("## 第一章首答", r1["detail"])
+        self.assertNotEqual(0, self.register().returncode)
+        self.assertNotEqual(0, self.check("--deliver").returncode)
+
+        # 2) 重跑 prepare 进入首次格式补正，不记 last_received；补正仍只给空 `## 第一章首答` 同样拒收
+        out2 = self.prepare()
+        self.assertNotIn("last_received", self.prepared())
+        self.assertIn("## 第一章首答", out2["dispatch_text"])
+        report2 = self.root / out2["report_file"]
+        report2.write_text(
+            f"material_key: {key}\nconclusion: pass\n\n## 第一章首答\n\n<!-- 仅注释 -->\n\n## 全篇发现\n\n通读无问题。\n",
+            encoding="utf-8",
+        )
+        r2 = self.result()
+        self.assertEqual("report_invalid", r2["result"], r2)
+        self.assertIn("## 第一章首答", r2["detail"])
+
+        # 3) 首次格式补正给出非空 `## 第一章首答`（结论 fail）→ 成功接收并记录 last_received
+        out3 = self.prepare()
+        report3 = self.root / out3["report_file"]
+        report3.write_text(
+            f"material_key: {key}\nconclusion: fail\n\n## 第一章首答\n\n首章交代了业务目标与受影响用户，尚缺超时口径。\n\n## 发现\n\n- 第 7 章漏写超时恢复。\n",
+            encoding="utf-8",
+        )
+        self.assertEqual("report_unreceived", self.result()["result"])
+        self.receive()
+        self.assertEqual("fail", self.result()["result"])
+
+        # 4) 作者修订后进入正常复核（已有 last_received）→ 复核报告按变化范围写，不带 `## 第一章首答` 正常接收并通过
+        story_p = self.root / "doc" / "features" / "REQ-DEMO" / "AR" / "story.md"
+        story_p.write_text(story_p.read_text(encoding="utf-8") + "\n<!-- 复核修订标记 -->\n", encoding="utf-8")
+        out4 = self.prepare()
+        self.assertIn("## 复核", out4["dispatch_text"])
+        report4 = self.root / out4["report_file"]
+        report4.parent.mkdir(parents=True, exist_ok=True)
+        report4.write_text(
+            f"material_key: {out4['material_key']}\nconclusion: pass\n\n## 复核结论\n\n已核实第 7 章超时恢复补齐，原阻断发现关闭。\n",
+            encoding="utf-8",
+        )
+        self.assertEqual("report_unreceived", self.result()["result"])
         self.receive()
         self.assertEqual("pass", self.result()["result"])
         self.assertEqual(0, self.register().returncode)

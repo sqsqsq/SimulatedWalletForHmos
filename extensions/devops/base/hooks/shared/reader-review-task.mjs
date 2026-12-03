@@ -275,8 +275,8 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   const story = (canonicalStoryBytes(root).text ?? readOrNull(storyPath) ?? '').replace(/^\uFEFF/, '');
   rows.push('', '### 审查对象：当前 `AR/story.md`（按下面的段落顺序读盘上原文）', '',
     ...(story.trim() ? readingRows('AR/story.md', authorZone(story)) : ['`AR/story.md` 读不到或是空的：在回复里写明没有可审的 Story，结论 fail。']));
-  // 正文全部正式图及其同图增强状态（机械事实，即使零已开 SVG 也逐张给出 ID 与所在章节，便于读者逐张判可读性）
-  const work = readingWork(root);
+  // 正文全部正式图及其同图增强状态（机械事实，统一按还原后的正式 Mermaid 坐标定位所在章，避免与盘上 SVG 视图行号错位）
+  const work = readingWork(root, story);
   const secs = storySections(story);
   const chapterOfLine = (line1) => {
     let hit = '（章前）';
@@ -289,7 +289,7 @@ export function readerReviewTask(projectRoot, feature, object = null) {
       const ch = chapterOfLine(f.line);
       const item = enhancedById.get(f.id);
       return item
-        ? `- \`${f.id}\`（所在章「${ch}」）：已有 \`AR/figures/${f.id}.svg\`，图审工作 \`AR/story-src/figures/${f.id}.reading/\`——${item.state}${item.reason ? `（${item.reason}）` : ''}`
+        ? `- \`${f.id}\`（所在章「${ch}」）：${item.state === 'no-svg' ? `尚未生成 \`AR/figures/${f.id}.svg\`` : `已有 \`AR/figures/${f.id}.svg\``}，图审工作 \`AR/story-src/figures/${f.id}.reading/\`——${item.state}${item.reason ? `（${item.reason}）` : ''}`
         : `- \`${f.id}\`（所在章「${ch}」）：仅 Mermaid，未做同图增强 SVG——按判据核是否属于多角色/异步/双计时复杂图且须补做同 ID 增强 SVG`;
     })
     : ['正文没有正式图，不涉及同图增强。']));

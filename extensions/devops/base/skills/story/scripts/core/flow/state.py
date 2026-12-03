@@ -201,7 +201,7 @@ def closed(feature_root: Path, contract: dict) -> bool:
 
 
 FENCE_OR_SVG = re.compile(
-    r"(?m)^(?P<f>`{3,}|~{3,})[^\n]*\r?\n[\s\S]*?(?:\r?\n(?P=f)[ \t]*(?=\r?\n|\Z)|\Z)"
+    r"(?m)^[ \t]*(?P<fc>`|~)(?P<fr>(?P=fc){2,})[^\n]*(?:\r?\n(?:[\s\S]*?\r?\n)?[ \t]*(?P=fc)(?P=fr)(?P=fc)*[ \t]*(?=\r?\n|\Z)|[\s\S]*\Z)"
     r"|^<!-- story-figure:(?P<id>[A-Za-z0-9][\w-]*):begin -->(?P<e>\r?\n)[ \t\r\n]*!\[(?P=id)\]\(figures/(?P=id)\.svg\)[ \t\r\n]*<!-- story-figure:(?P=id):end -->")
 
 

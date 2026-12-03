@@ -64,20 +64,21 @@ function localPathRe(projectRoot) {
 // 问题在于**它们不能打断面向人的主叙述**，所以它们的落点是附录。文档坐标与之不同：
 // 指向不随归档的文件，放在哪里读者都打不开，作用域是全篇。
 
-/** 代码标识符的两种形态——它们几乎不会是产品名，可以无条件判。 */
-const CAMEL_CASE_RE = /\b[a-z][a-z0-9]*(?:[A-Z][a-zA-Z0-9]*)+\b/g;
+/** 代码标识符的两种形态——避开 `iPhone`/`macOS` 这类单字母或 `OS` 尾产品名，仅判典型工程驼峰与下划线标识。 */
+const CAMEL_CASE_RE = /\b[a-z]{2,}[a-z0-9]*(?:[A-Z][a-z0-9]+)+\b/g;
 const SNAKE_CASE_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}\b/g;
 
-/** 行内代码：仅拦反引号内的代码标识符/路径/调用，放宽纯中文与自然业务短语反引号。 */
+/** 行内代码：仅拦真实工程引用形态（驼峰/三段式类名/下划线/方法调用/成员访问/路径），放行中文短语、产品名与版本号（如 `iPhone`、`HarmonyOS`、`3.6.0`）。 */
 const INLINE_CODE_RE = /`([^`\n]+)`/g;
 const isCodeLikeInline = (inner) => {
   const s = String(inner ?? '').trim();
   if (!s) return false;
-  return /[a-z][a-z0-9]*[A-Z][a-zA-Z0-9]*/.test(s)
-    || /\b[A-Z][a-z0-9]+[A-Z][a-zA-Z0-9]*\b/.test(s)
-    || /[A-Za-z0-9]+_[A-Za-z0-9]+/.test(s)
-    || /[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+|\/[A-Za-z0-9_.-]+|\(\)|::[A-Za-z0-9_]+)/.test(s)
-    || (/^[A-Za-z][A-Za-z0-9_./:-]*$/.test(s) && /[a-z]/.test(s));
+  return /\b[a-z]{2,}[a-z0-9]*(?:[A-Z][a-z0-9]+)+\b/.test(s)
+    || /\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+|[A-Z]+(?=[A-Z][a-z])){2,}\b/.test(s)
+    || /\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b/.test(s)
+    || /[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|::[A-Za-z_][A-Za-z0-9_]*|\([^)]*\))/.test(s)
+    || /(?=[A-Za-z0-9_./-]*[A-Za-z])(?:[A-Za-z0-9_-]+\/){2,}[A-Za-z0-9_.-]+/.test(s)
+    || /[A-Za-z_][A-Za-z0-9_-]*\/[A-Za-z0-9_.-]+\.[A-Za-z]{2,5}\b/.test(s);
 };
 
 /**

@@ -626,6 +626,7 @@ def review_text(root: Path, feature: str, kind: str, material_key: str) -> str:
     overall = "fail" if severe else "warn" if issues else "pass"
     return "\n".join([
         f"material_key: {material_key}", f"conclusion: {overall}", "",
+        "## 第一章首答", "",
         "首读结论：只读 Story 能读出要做什么、为什么做和怎么算对。", "",
         "这次做的是首次阅读：对着业务来源与人签通读了 Story 与 Review。", "",
         *([f"- {a}（{b}）`{story}`：{c}。修正：{d}。" for a, b, c, d in issues] or ["没有发现。"]), ""])

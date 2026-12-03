@@ -3621,6 +3621,57 @@ class S06DirectStoryWorkflowAndDraftCheckTests(StoryBuildCase):
             self.assertEqual(1, rc, (cmd, out))
             self.assertIn("机器区", out)
 
+    def test_s27_r1_draft_vs_final_pending_marker_and_r5_business_names_versions(self) -> None:
+        """S27 R1 & R5：已动笔章残留待写标记不被 --draft 跳过，裸 `<!-- 待写 -->` 在默认/定稿/登记门必拦；
+        反引号合法业务产品名与版本号（`iPhone`、`HarmonyOS`、`3.6.0`、`v3.6.0`、`20/50/100`）放行，工程标识仍拦。"""
+        # 1) R5：第 1-5 章含合法业务名与版本号反引号，第 6-9 章为纯未写空壳 → check --draft 通过
+        for title, extra in (
+            ("背景", "面向`iPhone`、`iOS`、`macOS`、`HarmonyOS`、`WeChat`、`Alipay`与`3.6.0`/`v3.6.0`用户，面额`20/50/100`元，`A/B`方案。"),
+            ("术语", "核心术语说明。"),
+            ("范围", "本需求仅覆盖自动充值主路径。"),
+            ("业务方案", "单笔按签约面额（20/50/100 元）发起，日累计上限 200 元。"),
+            ("业务流程", "主流程与回执状态如下。"),
+        ):
+            self._set_chapter(title, minimal_body(title, extra))
+        self.assertEqual(0, self._run("project")[0])
+        rc_ok, out_ok = self._run("check", "--draft")
+        self.assertEqual(0, rc_ok, out_ok)
+
+        # 2) R1：第 5 章已有正文却残留原章待写标记 + 工程标识违规 → check --draft 不得跳过，必须同时报出标记与违规
+        with_mixed = self.story()
+        self._set_chapter("业务流程", "<!-- 待写：业务流程 -->\n\n" + minimal_body("业务流程", "调用`WalletHAManager.chartBuilder`落库。"))
+        rc_mix, out_mix = self._run("check", "--draft")
+        self.assertEqual(1, rc_mix, out_mix)
+        self.assertIn("待写 marker", out_mix)
+        self.assertIn("WalletHAManager.chartBuilder", out_mix)
+
+        # 3) R1：完整十章合格稿中混入裸 `<!-- 待写 -->` → 默认 check、review prepare、registration-check 全部拒绝
+        self.story_path.write_text(with_mixed, encoding="utf-8")
+        for title in ("功能说明", "异常与恢复", "验收", "交付与上线"):
+            self._set_chapter(title, minimal_body(title, f"{title}正文。"))
+        # 清除附录待写标记并补齐材料清单
+        app_txt = self.story().replace("<!-- 待写：附录 -->", "", 1)
+        self.story_path.write_text(app_txt, encoding="utf-8")
+        self.assertEqual(0, self._run("project")[0])
+        # 补上需求名使默认 check 通过
+        first_line = self.story().split("\n", 1)[0]
+        if first_line.strip() == f"# {FEATURE}":
+            self.story_path.write_text(self.story().replace(first_line, f"# {FEATURE} 示例需求", 1), encoding="utf-8")
+        clean_story = self.story()
+        # 往第 5 章加裸 `<!-- 待写 -->`
+        self.story_path.write_text(clean_story.replace("主流程与回执状态如下。", "主流程与回执状态如下。\n\n<!-- 待写 -->", 1), encoding="utf-8")
+        for cmd in (("check",), ("review", "--action", "prepare", "--reader", "task"), ("registration-check",)):
+            rc_b, out_b = self._run(*cmd)
+            self.assertEqual(1, rc_b, (cmd, out_b))
+            self.assertIn("待写", out_b)
+        # 往大标题一段加裸 `<!-- 待写 -->` 同样被默认 check 拦
+        h1_line = clean_story.split("\n", 1)[0]
+        self.story_path.write_text(clean_story.replace(h1_line, f"{h1_line}\n\n<!-- 待写 -->", 1), encoding="utf-8")
+        self.assertIn("<!-- 待写 -->", self.story())
+        rc_pre, out_pre = self._run("check")
+        self.assertEqual(1, rc_pre, out_pre)
+        self.assertIn("待写", out_pre)
+
 
 if __name__ == "__main__":
     unittest.main()

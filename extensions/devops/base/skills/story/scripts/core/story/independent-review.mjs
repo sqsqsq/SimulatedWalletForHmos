@@ -28,7 +28,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readerReviewTask } from '../../../../../hooks/shared/reader-review-task.mjs';
 import { readJson, readText, replaceFile } from './context.mjs';
-import { chapterSpan, normalizeHeading, storySections, zoneBlock, zoneSpan } from './document.mjs';
+import { chapterSpan, headingEnd, normalizeHeading, parseDocument, storySections, zoneBlock, zoneSpan } from './document.mjs';
+import { canonicalStoryBytes } from './figure-view.mjs';
 import { TASK, materialKey, reviewObject, withTaskRow } from './review-object.mjs';
 import { designSource } from './design-source.mjs';
 import { CONCLUSIONS } from './review-report-contract.mjs';
@@ -37,10 +38,11 @@ const reply = n => `review-original.${n}.md`;
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 const CHAPTER_ANCHOR = /^<!--\s*story-build:chapter\s+/;
 
-/** 正式 Story 第一章（按合同首章或首个 H2）的 1-based 物理行区间：从首章 H2 到下一章锚之前。 */
+/** 正式 Story 第一章（按合同首章或首个 H2）的 1-based 物理行区间：始终按正式 Mermaid 形态算，从首章 H2 到下一章锚之前。 */
 function chapterOneRange(ctx) {
-  const text = readText(ctx.storyPath);
-  if (text === null) return null;
+  const raw = canonicalStoryBytes(ctx.featureRoot).text ?? readText(ctx.storyPath);
+  if (raw === null) return null;
+  const text = raw.replace(/^\uFEFF/, '');
   const lines = text.split(/\r?\n/);
   const sections = storySections(text);
   if (!sections.length) return null;
@@ -91,17 +93,37 @@ export function preparedRecord(ctx) {
     + '现场保留未动；恢复它的合法原记录后重跑 prepare，没有可靠的原记录交维护者处理' };
 }
 
-/** 报告开头两行：`material_key: <64 位>`、`conclusion: pass|warn|fail`，且剥离注释与 Markdown 装饰后须有可见正文（不设字数门槛、不代判审查质量）。 */
-function headOf(text) {
+const visibleBody = (lines) => lines.join('\n').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/).map(l => l.trim())
+  .filter(l => l && !/^(?:`{3,}|~{3,}|[-*_]{3,}$)/.test(l))
+  .map(l => l.replace(/^(?:>\s*)*(?:#+\s*|(?:[-*+]|\d+[.)、])\s+)?/, '').replace(/(\*{1,3}|_{1,3}|~~|`+)/g, '').trim())
+  .filter(Boolean).join(' ');
+
+const hasSubstantiveText = (body) => /[a-zA-Z0-9\u4e00-\u9fff]/.test(body) && !/^(?:ok|pass|warn|fail|通过)[。.!！]*$/i.test(body);
+
+/** 首次审查（及其格式补正）须含非空的 `## 第一章首答` 章节：脚本只判结构与非空，不代判首读顺序与回答质量。 */
+function hasFirstAnswer(bodyLines) {
+  const doc = parseDocument(bodyLines.join('\n'));
+  const sec = doc.headings.find(h => h.level === 2 && h.name === '第一章首答');
+  if (!sec) return false;
+  return hasSubstantiveText(visibleBody(doc.lines.slice(sec.at + 1, headingEnd(doc, sec))));
+}
+
+/** 报告开头两行：`material_key: <64 位>`、`conclusion: pass|warn|fail`，剥离注释与装饰后须有可见正文；首次及其补正另核非空 `## 第一章首答`。 */
+function headOf(text, { requireFirstAnswer = false } = {}) {
   const lines = String(text).replace(/^\uFEFF/, '').split(/\r?\n/);
   const [first = '', second = ''] = lines, key = /^material_key: *([0-9a-f]{64}) *$/.exec(first)?.[1];
   const conclusion = new RegExp(`^conclusion: *(${CONCLUSIONS.join('|')}) *$`).exec(second)?.[1];
-  const body = lines.slice(2).join('\n').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/).map(l => l.trim())
-    .filter(l => l && !/^(?:`{3,}|~{3,}|[-*_]{3,}$)/.test(l)).map(l => l.replace(/^(?:>\s*)*(?:#+\s*|(?:[-*+]|\d+[.)、])\s+)?/, '').replace(/(\*{1,3}|_{1,3}|~~|`+)/g, '').trim()).filter(Boolean).join(' ');
-  if (key && conclusion && /[a-zA-Z0-9\u4e00-\u9fff]/.test(body) && !/^(?:ok|pass|warn|fail|通过)[。.!！]*$/i.test(body)) return { key, conclusion };
-  return { problem: key && conclusion
-    ? '报告缺少读者可见正文（仅两行头、纯注释或裸结论回显）——请交回原独立读者写入完整正文并在最终回复原样返回'
-    : `报告开头两行要是 \`material_key: <64 位材料键>\` 与 \`conclusion: ${CONCLUSIONS.join('|')}\`（现在是「${first.slice(0, 80)}」「${second.slice(0, 80)}」）` };
+  const rest = lines.slice(2);
+  if (!key || !conclusion) {
+    return { problem: `报告开头两行要是 \`material_key: <64 位材料键>\` 与 \`conclusion: ${CONCLUSIONS.join('|')}\`（现在是「${first.slice(0, 80)}」「${second.slice(0, 80)}」）` };
+  }
+  if (!hasSubstantiveText(visibleBody(rest))) {
+    return { problem: '报告缺少读者可见正文（仅两行头、纯注释或裸结论回显）——请交回原独立读者写入完整正文并在最终回复原样返回' };
+  }
+  if (requireFirstAnswer && !hasFirstAnswer(rest)) {
+    return { problem: '首次审查（及其格式补正）报告缺少非空的 `## 第一章首答` 章节——请交回原独立读者补写非空 `## 第一章首答` 并在完整报告中一并写入' };
+  }
+  return { key, conclusion };
 }
 
 /** 最近一次可消费报告的原件还是接收时那份字节：不是时给出原因。 */
@@ -129,7 +151,7 @@ function receive(ctx, was) {
   const bytes = bytesOf(ctx, was.report_file);
   if (bytes === null) return { last, invalid: null };
   const text = bytes.toString('utf-8');
-  const head = headOf(text);
+  const head = headOf(text, { requireFirstAnswer: !last });
   const problem = head.problem
     ?? (head.key !== was.material_key ? `报告写的材料键 ${head.key.slice(0, 16)}… 不是派审时的 ${was.material_key.slice(0, 16)}…` : null);
   if (problem) return { last, invalid: { material_key: was.material_key, report_file: was.report_file, problem } };
@@ -338,7 +360,7 @@ export function reviewResult(ctx, { previousValid = false } = {}) {
   if (bytes !== null) {
     if (last?.report_file === was.report_file) return { ...conclusionOf(last, lastConclusion(ctx, last)), ...roundMeta };
     const text = bytes.toString('utf-8');
-    const head = headOf(text);
+    const head = headOf(text, { requireFirstAnswer: !last });
     if (head.problem) {
       return { result: 'report_invalid', ...at, detail: `${head.problem}。这份报告留在原处；重跑 prepare，按它这次给出的报告位置`
         + '与新载体交原读者补一份完整报告' };

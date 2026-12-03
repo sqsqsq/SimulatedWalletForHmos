@@ -665,17 +665,38 @@ const PENDING_MARK = (() => {
   }
 })();
 const PENDING_RE = new RegExp(`<!--\\s*${PENDING_MARK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`
-  + '[:：]\\s*([^>]*?)\\s*-->', 'g');
+  + '(?:\\s*[:：]\\s*([^>]*?))?\\s*-->', 'g');
+
+function pendingMarksIn(text) {
+  const doc = parseDocument(text);
+  const out = [];
+  doc.lines.forEach((line, i) => {
+    if (doc.fenced.has(i)) return;
+    for (const m of line.matchAll(PENDING_RE)) out.push((m[1] ?? '').trim());
+  });
+  return out;
+}
 
 export function pendingMark(title) {
   return `<!-- ${PENDING_MARK}：${title} -->`;
 }
 
-/** story 里还带着待写 marker 的章名。 */
+/** story 或单章正文里仍带待写 marker 的章名（整篇按实际所在章认，支持裸 `<!-- 待写 -->` 与 `<!-- 待写：章名 -->`）。 */
 export function pendingChapters(storyText) {
-  const out = [];
-  for (const m of String(storyText ?? '').matchAll(PENDING_RE)) out.push(m[1]);
-  return out;
+  const secs = storySections(storyText);
+  if (secs.length) return secs.filter(s => pendingMarksIn(s.text).length).map(s => s.title);
+  return pendingMarksIn(storyText);
+}
+
+/** 这一章是不是尚未动笔的纯空壳：带待写 marker，且除注释、机器区与附录空骨架标题外没有作者正文。 */
+export function isUnwrittenChapter(sectionText, { appendix = false } = {}) {
+  if (!pendingMarksIn(sectionText).length) return false;
+  const doc = parseDocument(authoredText(sectionText));
+  return doc.lines.every((line, i) => {
+    if (doc.fenced.has(i)) return false;
+    const stripped = line.trim().replace(/<!--[\s\S]*?-->/g, '').trim();
+    return !stripped || (appendix && /^#{3,4}\s+\S/.test(stripped));
+  });
 }
 
 /**
