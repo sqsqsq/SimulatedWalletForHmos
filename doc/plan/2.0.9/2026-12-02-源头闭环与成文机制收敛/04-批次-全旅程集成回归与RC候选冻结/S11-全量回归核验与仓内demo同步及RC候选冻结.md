@@ -15,7 +15,7 @@
    - 通过维护前台 `python test/scripts/publish_to_demo.py --source extensions/devops --target demo` 将 `2.0.9-rc.1` 装入仓内 `demo`，完成 `framework-init` 与 `/story adapt`（更新 `demo/doc/extensions/devops/knowledge/manifest.yaml` 的 `adapted_for` 游标，核实 `demo/doc/extensions/devops/.adapt/` 临时报告未入 Git、业务知识正文与宿主根受管段无意外漂移）。
 2. **更新预算台账并做全量门禁冻结核验（`AGENTS.md §5`）**：
    - 凭用户对本 Plan 的预算批准与设计者对 `>150%` 延续包的具名复核，在 `test/regression/mechanism-budget.yaml` 更新 `release.id: "2.0.9"`、实测 `release.control_g` 及 `plan_approvals`/`confirmations` 记录（保留 `1806aa59` 起点与 `G4250` 原始分母不重置，不放宽任何分类 `interim_ceiling`）；
-   - 执行全量离线 `pytest`、62 条 `check_failure_modes.py`、`check_framework_drift.py`、`entries.mjs --project-root demo --action check` 与 `budget_report.py`，全部保存证据至 `output/evidence/2.0.9-rc1-freeze/`，提交并固定唯一受测 Git SHA。
+   - 执行全量离线 `pytest`、全量 `check_failure_modes.py`、`check_framework_drift.py`、`entries.mjs --project-root demo --action check` 与 `budget_report.py`，全部保存证据至 `output/evidence/2.0.9-rc1-freeze/`，提交并固定唯一受测 Git SHA。
 
 ## 3. 实现设计落点
 
@@ -35,7 +35,7 @@
 ## 6. 完成条件
 
 1. `entries.mjs --project-root demo --action check` 与 `check_framework_drift.py` 均退出 `0`；
-2. 全量离线 `pytest` 0 失败、`check_failure_modes.py` 62 条 0 FAIL、`test_mechanism_budget.py` 通过且总有效行较 `2.0.8` tag（`3c034cf8`，`20,067` 行）实质净减；
+2. 全量离线 `pytest` 0 失败、`check_failure_modes.py` 台账全部有效条目 0 FAIL，委派项单列、`test_mechanism_budget.py` 通过且总有效行较 `2.0.8` tag（`3c034cf8`，`20,067` 行）实质净减；
 3. `extensions/` 与 `demo/` 已提交固定，工作区 `git status --porcelain` 干净。
 
 ## 7. 验证入口
