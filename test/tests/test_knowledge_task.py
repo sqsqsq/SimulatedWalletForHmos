@@ -1938,6 +1938,108 @@ class CuFormalKnowledgeDeliveryAndR2Contrasts(BeforeTheScopeIsFrozen):
         ri = self._review_inputs()
         self.assertNotIn("LOWER_HALF_MARKER", ri["text"])
 
+    def test_s14_r4_canonical_cu_reads_parent_requirement_open_update_and_preserves_story_e5(self) -> None:
+        """S14 R4：canonical CU 派审时从父需求目录读开放 update 与 before/notes；父需求收口后卸下，Story 历史语义不变。"""
+        self.use("frozen")
+        parent_root = self.root / "doc/features" / BLUEPRINT
+        rid = "20260101-000000"
+        before_rel = f"AR/story-src/updates/{rid}/before"
+        notes_rel = f"AR/story-src/updates/{rid}/update-notes.md"
+        review_file = parent_root / before_rel / "inbox/review/fetch-1/review.md"
+        review_file.parent.mkdir(parents=True, exist_ok=True)
+        review_file.write_text("# 评审意见\n补齐恢复路径。\n", encoding="utf-8")
+        notes_file = parent_root / notes_rel
+        notes_file.parent.mkdir(parents=True, exist_ok=True)
+        notes_file.write_text("# update notes\n本轮按评审意见补齐。\n", encoding="utf-8")
+        rev_sha = f"sha256:{hashlib.sha256(review_file.read_bytes()).hexdigest()}"
+        rec_path = parent_root / f"AR/story-src/updates/{rid}/record.json"
+        rec_doc = {
+            "id": rid, "status": "open", "mirror": {"path": before_rel}, "owned_before": {},
+            "review_inputs": [{"path": "inbox/review/fetch-1/review.md", "sha256": rev_sha}],
+        }
+        rec_path.write_text(json.dumps(rec_doc, ensure_ascii=False), encoding="utf-8")
+        flow_path = parent_root / "AR/story-src/story-flow.json"
+        flow_path.parent.mkdir(parents=True, exist_ok=True)
+        flow_doc = {"schema": 7, "reqNo": BLUEPRINT, "status": "story_written", "rounds": [], "update": {"open": rid}}
+        flow_path.write_text(json.dumps(flow_doc, ensure_ascii=False), encoding="utf-8")
+        # 1) 父需求 update 开放 → canonical CU reviewInputs 命中父需求轮次与两份必审输入
+        ri_open = self._review_inputs()
+        keys_open = {i["key"] for i in ri_open["inputs"]}
+        self.assertIn(f"doc/features/{BLUEPRINT}/{before_rel}/inbox/review/fetch-1/review.md", keys_open)
+        self.assertIn(f"doc/features/{BLUEPRINT}/{notes_rel}", keys_open)
+        # 2) 父需求 update 收口 → canonical CU reviewInputs 卸下，但父需求 Story comparisonContext 仍可读（E5@4）
+        flow_doc["update"] = {"open": None, "last_closed": rid}
+        rec_doc["status"] = "closed"
+        rec_path.write_text(json.dumps(rec_doc, ensure_ascii=False), encoding="utf-8")
+        flow_path.write_text(json.dumps(flow_doc, ensure_ascii=False), encoding="utf-8")
+        ri_closed = self._review_inputs()
+        keys_closed = {i["key"] for i in ri_closed["inputs"]}
+        self.assertNotIn(f"doc/features/{BLUEPRINT}/{notes_rel}", keys_closed)
+        cc_probe = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const [mod, root, feat, flowPath] = process.argv.slice(1);"
+             "const fs = await import('node:fs');"
+             "const { comparisonContext } = await import(mod);"
+             "process.stdout.write(JSON.stringify(comparisonContext(root, feat, JSON.parse(fs.readFileSync(flowPath,'utf8')))));",
+             (self.root / "doc/extensions/devops/base/skills/story/scripts/core/story/review-object.mjs").resolve().as_uri(),
+             str(self.root), BLUEPRINT, str(flow_path)],
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        self.assertEqual(0, cc_probe.returncode, cc_probe.stderr)
+        self.assertEqual(rid, json.loads(cc_probe.stdout)["rid"])
+
+    def test_s14_r5_and_r6_materialized_commands_execute_and_out_blocks_link_escape(self) -> None:
+        """S14 R5/R6：从实际物化的 SKILL.md 与 design.md 提取取包命令可执行且 spec/plan 篇别正确；--out 经原生 realProjectPath 拦链接逃逸。"""
+        import os  # noqa: PLC0415
+        import re  # noqa: PLC0415
+        self.use("frozen")
+        self._seed_knowledge()
+        self._set_blueprint(lambda d: d.__setitem__("story_details", [{
+            "id": "detail-stat-own", "kind": "event", "title": "余额刷新成功率",
+            "evidence_refs": ["view:logical/node:wallet-balance"],
+            "body": "定义：刷新成功率。\n\n| 统计点 | 触发 |\n|---|---|\n| 首页余额刷新 | 返回首页 |\n",
+        }]))
+        # R5：从 SKILL.md 与 design.md 实际正文提取命令模板并原样代换参数执行
+        pat = re.compile(r"node <ext>/devops/base/hooks/shared/knowledge-task\.mjs [^\n`]+--out <工程内相对路径>")
+        for rel, phase, expect_in, expect_out in [
+            ("doc/extensions/devops/base/skills/story-knowledge/SKILL.md", "plan", "LOWER_HALF_MARKER", "UPPER_HALF_MARKER"),
+            ("doc/extensions/devops/base/skills/story/phases/design.md", "spec", "CustomStorageHub", "LOWER_HALF_MARKER"),
+        ]:
+            with self.subTest(doc=rel, phase=phase):
+                txt = (self.root / rel).read_text(encoding="utf-8")
+                scope_txt = txt.split("## 范围未冻结时", 1)[1] if "## 范围未冻结时" in txt else txt
+                m = pat.search(scope_txt)
+                self.assertIsNotNone(m, f"{rel} 缺少完整可执行 knowledge-task.mjs --out 命令")
+                out_rel = f"doc/features/{BLUEPRINT}/balance-refresh/{phase}/materialized-task.md"
+                cmd_str = (m.group(0)
+                           .replace("<ext>", "doc/extensions")
+                           .replace("<工程根>", str(self.root)).replace("<根>", str(self.root))
+                           .replace("<Feature id>", CU).replace("<FID>", CU)
+                           .replace("<阶段>", phase).replace(" --action P ", f" --action {phase} ")
+                           .replace("<工程内相对路径>", out_rel))
+                proc = subprocess.run(cmd_str.split(), cwd=str(self.root), capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace", timeout=120)
+                self.assertEqual(0, proc.returncode, f"cmd={cmd_str}\n{proc.stdout}\n{proc.stderr}")
+                body = (self.root / out_rel).read_text(encoding="utf-8")
+                self.assertIn(expect_in, body)
+                self.assertNotIn(expect_out, body)
+
+        # R6：工程内目录链接指向工程外时，--out 必须拒绝写入且工程外无文件落盘
+        outside = Path(tempfile.mkdtemp(prefix="story-r6-outside-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        link_dir = self.root / "doc/features/link-escape"
+        link_dir.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            mk = subprocess.run(["cmd", "/c", "mklink", "/J", str(link_dir), str(outside)],
+                                capture_output=True, text=True, check=False)
+            self.assertEqual(0, mk.returncode, mk.stdout + mk.stderr)
+        else:
+            os.symlink(outside, link_dir)
+        esc = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan",
+                              "--audience", "author", "--out", "doc/features/link-escape/sub/task.md")
+        self.assertEqual(2, esc.returncode, esc.stdout + esc.stderr)
+        self.assertFalse((outside / "sub" / "task.md").exists(), "链接逃逸写出了工程外文件")
+
 
 if __name__ == "__main__":
     unittest.main()

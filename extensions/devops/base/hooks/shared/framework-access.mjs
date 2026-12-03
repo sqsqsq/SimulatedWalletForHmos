@@ -129,10 +129,6 @@ function storyGaps(blueprint, issues) {
   if (!views.some(v => Array.isArray(v?.nodes) && v.nodes.length > 0)) {
     gaps.push('核心组件视图节点为空：先在蓝图补齐核心视图节点后再成文');
   }
-  const rt = views.find(v => v?.view_id === 'runtime');
-  if (rt?.evolution_impact === 'changed' && !(Array.isArray(rt?.runtime_data_flows) && rt.runtime_data_flows.length > 0)) {
-    gaps.push('核心业务运行流为空：runtime 视图已声明演进变化但 runtime_data_flows 为空，先补齐核心业务流后再成文');
-  }
   const q = blueprint?.review_summary?.questioning;
   if (q?.status !== 'complete') {
     gaps.push('尚未完成原生蓝图独立质询（review_summary.questioning.status 不是 complete）：按 phases/design.md 派发独立质询并登记回复后再成文');
@@ -793,32 +789,30 @@ function sourcesOf(native, blueprint, requirement, checked) {
     }
     return true;
   };
+  const inRoot = (file) => file && file.startsWith(`${root}/`);
+  const index = requirementIndex(native, root);
+  const registered = file => Boolean(index?.files?.some(x => `${root}/${x.path}` === file));
   const refs = refsOf(blueprint);
+  for (const r of [...refs.support, ...refs.conflicts]) {
+    const file = fileAt(r.path), badKind = r.provenance?.source_kind === 'human', badStrength = r.provenance?.evidence_strength === 'authoritative';
+    if (inRoot(file) && !registered(file) && (badKind || badStrength)) {
+      out.problems.push(`${r.where} 引用的未登记本地文件 ${file} 不得声明 ${badKind ? 'source_kind=human' : 'evidence_strength=authoritative'}：本需求未登记自建记录最高仅认 observed，人工裁决须走正式人答或 /story update`);
+    }
+  }
   const support = refs.support.filter(notAuthority);
   const conflicts = refs.conflicts.filter(notAuthority);
   out.support = support;
   out.conflicts = conflicts;
   out.authorityFiles = [...authority.files.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const inRoot = (file) => file && file.startsWith(`${root}/`);
   // 支撑与冲突引用按原生来源解析：片段要在文件里；需求目录以外的现存工程文件读出摘要，进来源身份
   const resolve = native.module('scripts/utils/blueprint-requirement-traceability.ts').resolveCurrentScopeSource;
   const exists = (file) => { try { return fs.statSync(path.join(native.root, ...file.split('/'))).isFile(); } catch { return false; } };
-  const index = requirementIndex(native, root);
-  const registered = file => Boolean(index?.files?.some(x => `${root}/${x.path}` === file));
   const design = new Set();
   for (const [use, list] of [['support', support], ['conflict', conflicts]]) {
     for (const r of list) {
       const file = fileAt(r.path);
       const record = designRecord(r, file) && !registered(file);
-      if (record) {
-        design.add(r);
-        const badKind = r.provenance?.source_kind === 'human';
-        const badStrength = r.provenance?.evidence_strength === 'authoritative';
-        if (badKind || badStrength) {
-          out.problems.push(`${r.where} 引用的未登记设计记录 ${file} 不得声明 ${badKind ? 'source_kind=human' : 'evidence_strength=authoritative'}：`
-            + '本需求自建设计记录最高仅认 observed，人工裁决须走正式人答或 /story update');
-        }
-      }
+      if (record) design.add(r);
       if (!file || withScheme(r.path)) continue;
       if (!exists(file)) {
         // 需求目录里别的文件由下面按材料索引核；设计记录与需求目录以外的工程文件在这里报

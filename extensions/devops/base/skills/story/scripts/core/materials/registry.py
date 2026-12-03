@@ -455,6 +455,8 @@ def refresh(feature_root: Path) -> dict:
     """算一遍并落盘 —— 机制层命令唯一该调的入口。有效人答有变化时先导出新版本；直接给在 RR/SR/AR 的原文第一次见到时登记。"""
     stored = load(feature_root)
     verify(feature_root, stored)
+    if err := answers.unregistered_problem(feature_root, stored["sources"]):
+        raise MaterialError(err)
     try:
         importer.register_direct(feature_root, stored)
         answers.export(feature_root, stored)

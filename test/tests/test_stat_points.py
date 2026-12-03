@@ -471,6 +471,47 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         pc_src = (DEV_EXT / "base" / "hooks" / "plan" / "post_check.mjs").read_text(encoding="utf-8")
         self.assertIn("显式「结果」列为空", pc_src)
 
+    def test_s14_r8_shared_method_uses_point_key_and_single_method_only(self) -> None:
+        """S14 R8：同一统计点不同空格写法（按 pointKey 归一）与多方法行均不误报共用责任方法；真正不同点位同单方法才提示并保留原显示名。"""
+        probe = (
+            f"const sp = await import({json.dumps(MODULE)});"
+            "const plan = process.argv[1];"
+            "const rows = sp.planStatRows(plan);"
+            "const shared = new Map();"
+            "for (const r of rows) if (r.methods.length === 1) {"
+            "  const m = r.methods[0], map = shared.get(m) ?? new Map();"
+            "  if (!map.has(sp.pointKey(r.point))) map.set(sp.pointKey(r.point), r.point);"
+            "  shared.set(m, map);"
+            "}"
+            "const hits = [...shared].filter(([, pts]) => pts.size > 1).map(([m, pts]) => ({ m, pts: [...pts.values()] }));"
+            "process.stdout.write(JSON.stringify(hits));"
+        )
+        same_point_variants = (
+            "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+            "| 开票流程 / 提交 | 成功 | InvoiceService.submit |\n"
+            "| 开票流程/提交 | 失败 | InvoiceService.submit |\n"
+            "| 开票流程 / 撤销 | 成功 | InvoiceService.submit, AuditLogger.log |\n"
+            "| 开票流程 / 冲红 | 成功 | InvoiceService.submit, AuditLogger.log |\n"
+        )
+        p1 = subprocess.run(["node", "--input-type=module", "-e", probe, same_point_variants],
+                            capture_output=True, text=True, encoding="utf-8", check=True)
+        self.assertEqual([], json.loads(p1.stdout), "同点位等价写法及多方法行不得误报共用单方法")
+
+        distinct_points = (
+            "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+            "| 开票流程 / 提交 | 成功 | AnalyticsReporter.report |\n"
+            "| 开票流程 / 回执 | 成功 | AnalyticsReporter.report |\n"
+        )
+        p2 = subprocess.run(["node", "--input-type=module", "-e", probe, distinct_points],
+                            capture_output=True, text=True, encoding="utf-8", check=True)
+        self.assertEqual([{"m": "AnalyticsReporter.report", "pts": ["开票流程 / 提交", "开票流程 / 回执"]}],
+                         json.loads(p2.stdout))
+        pv_src = (DEV_EXT / "base" / "hooks" / "shared" / "pre_verifier.mjs").read_text(encoding="utf-8")
+        self.assertIn("r.methods.length === 1", pv_src)
+        self.assertIn("pointKey(r.point)", pv_src)
+
 
 if __name__ == "__main__":
     unittest.main()

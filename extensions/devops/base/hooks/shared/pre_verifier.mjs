@@ -139,8 +139,8 @@ function statPointTable(projectRoot, feature, inputs) {
   const shapeIssues = design.details.flatMap(d => d.problems), tableless = design.details.filter(d => !d.rows.length);
   const gapLines = design.details.filter(d => d.gapDetails?.length).map(d => `- **${d.title}**（${d.id}）关联缺口：${d.gapDetails.map(formatGapDetail).join('；')}`);
   const shared = new Map();
-  for (const r of plan) for (const m of r.methods) shared.set(m, new Set([...(shared.get(m) ?? []), r.point]));
-  const sharedLines = [...shared].filter(([, pts]) => pts.size > 1).map(([m, pts]) => `- 共用责任方法 \`${m}\` 关联多个统计点（${[...pts].join('、')}）：核实各点结果分发与结算责任是否完整可定位，而非笼统单桩`);
+  for (const r of plan) if (r.methods.length === 1) { const m = r.methods[0], map = shared.get(m) ?? new Map(); if (!map.has(pointKey(r.point))) map.set(pointKey(r.point), r.point); shared.set(m, map); }
+  const sharedLines = [...shared].filter(([, pts]) => pts.size > 1).map(([m, pts]) => `- 共用责任方法 \`${m}\` 关联多个统计点（${[...pts.values()].join('、')}）：核实各点结果分发与结算责任是否完整可定位，而非笼统单桩`);
   const rows = [
     ...unresolvedHead,
     ...(sharedLines.length ? ['**多点共用同一责任方法（提请独立审查核实逐结果分发与结算）**：', ...sharedLines, ''] : []),

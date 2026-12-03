@@ -15,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from materials import importer, meeting, registry
+from materials import answers, importer, meeting, registry
 
 from flow.state import (
     CORE_DIR, FlowError, STORY_CONTRACT, blueprint_exists, closed, last_gate,
@@ -406,6 +406,8 @@ def next_step(feature_root: Path, contract: dict | None,
     """
     if contract is None or not contract.get("rounds"):
         return "run_round", "初析已生成的话，跑 `story_flow.py round` 登记本轮"
+    if manifest is not None and (err := answers.unregistered_problem(feature_root, manifest.get("sources", []))):
+        return "fix_material_gaps", err
     stage = stage_of(contract)
     if stage == "update_inputs":
         return update_inputs_step(feature_root, contract, manifest)

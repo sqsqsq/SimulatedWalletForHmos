@@ -16,7 +16,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { featureRoot, readJsonOrNull, relDisplay } from './paths.mjs';
-import { loadNative, readFeature } from './framework-access.mjs';
+import { featureIdentity, loadNative, readFeature } from './framework-access.mjs';
 import { knowledgeTaskData } from './knowledge-task.mjs';
 import { comparisonContext } from '../../skills/story/scripts/core/story/review-object.mjs';
 
@@ -104,11 +104,14 @@ const sourceText = s => (s ? `${s.kind}${s.artifact ? ` ${s.artifact}` : s.provi
  */
 export function reviewInputs(projectRoot, feature, purpose = 'plan') {
   const root = featureRoot(projectRoot, feature);
+  const id = (() => { try { return featureIdentity(projectRoot, feature); } catch { return null; } })();
+  const ownerFeature = id?.kind === 'cu' && id.blueprintId ? id.blueprintId : feature;
+  const ownerRoot = ownerFeature === feature ? root : featureRoot(projectRoot, ownerFeature);
   const inputs = [];
   const gaps = [];
   const alias = new Map();
   const visual = null;
-  const at = rel => path.join(root, ...rel.split('/'));
+  const at = rel => path.join(ownerRoot, ...rel.split('/'));
   const add = (abs, why, { identity = true, text = null, required = true, output = false } = {}) => {
     const p = relDisplay(projectRoot, abs);
     const seen = inputs.find(x => x.key === p);
@@ -142,7 +145,7 @@ export function reviewInputs(projectRoot, feature, purpose = 'plan') {
   } catch (e) {
     gaps.push(`审查者知识任务取不到（${String(e?.message ?? e).split(/\r?\n/)[0]}）——相关知识的正文未取得`);
   }
-  const update = updateInputs(projectRoot, feature, root, flow, add, gaps);
+  const update = updateInputs(projectRoot, ownerFeature, ownerRoot, flow, add, gaps);
   return { inputs, update, gaps, alias, visual, native, knowledgeTask };
 }
 

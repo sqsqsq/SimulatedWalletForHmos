@@ -22,7 +22,7 @@ Feature id 与阶段取当前阶段上下文里 Framework 给出的原生值，�
 
 ## 范围未冻结时
 
-**施工单位动笔前唯一顺序**：先运行 `prepare-blueprint-design` 核对候选范围，确认就绪后执行正式范围冻结命令锁定 `execution-scope.json`，随后调用 `knowledge-task.mjs --action <阶段> --feature <CU> --out <工程内临时或工作路径>` 取得含完整第 3 块契约/统计义务与第 4 块相关知识原文（含上下篇对应的下篇）的正式任务包，读毕再动笔编写本阶段产物。
+**施工单位动笔前唯一顺序**：按当前阶段与是否需要投影/冻结依次执行——仅 `spec`/`plan` 缺本阶段投影时跑 `prepare-blueprint-design` 核对并投影，范围未冻结时执行 `--freeze-scope` 锁定 `execution-scope.json`，随后调用 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --feature <Feature id> --action <阶段> --audience author --out <工程内相对路径>` 取得含完整第 3 块义务与第 4 块相关知识原文（`spec` 取上篇，实现侧按本 CU 归属取下篇）的正式任务包，打开输出文件读毕再动笔；范围已冻结及 `coding`/`review`/`ut`/`testing` 沿同一完整命令直接取正式任务。
 
 标题带「预览，执行范围未冻结」的任务不作为动笔依据；已获准开始本阶段时依次执行：
 

@@ -1031,6 +1031,20 @@ class ContractSectionsReadTheirAuthority(SourceIndexCase):
         self.assertEqual({"contracts[c-sign].operation", "discovery.facts[f-op]"}, {r["where"] for r in row["refs"]})
         self.assertTrue(any(re.fullmatch(r"design(-[0-9a-f]{6})?-v1", v) for v in got["versions"]), "合同自身的原始出处没再采用")
 
+    def test_s14_r3_contract_authority_section_cannot_claim_human_or_authoritative(self) -> None:
+        """S14 R3：合同段内容与本地转写一致时，未登记本地转写仍不得声明 human 或 authoritative（合法 observed/system_design 照常放行）。"""
+        ref = f"{self.file}#/operations/sign/operation"
+        for kind, strength in [("human", "observed"), ("system_design", "authoritative")]:
+            with self.subTest(source_kind=kind, evidence_strength=strength):
+                bp = self.with_contract("/operations/sign/operation", fact_ref=ref)
+                bp["discovery"]["facts"][0]["provenance"] = {
+                    "source_kind": kind, "source_ref": ref,
+                    "observed_at": "2026-12-02T10:00:00+08:00",
+                    "evidence_strength": strength, "extraction_method": "design-note",
+                }
+                got = self.collect(bp)
+                self.assertTrue(any("observed" in p and "sign.yaml" in p for p in got["problems"]), got["problems"])
+
     def test_a_pointer_the_authority_does_not_have_is_the_native_finding(self) -> None:
         got = self.collect(self.with_contract("/operations/refund/operation"))
         self.assertEqual("incomplete", got["status"])
@@ -1421,18 +1435,83 @@ class StoryQuestioningGateAndClarificationGuards(HandoverCase):
         proc = self._skeleton()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
-    def test_handwritten_answer_file_is_rejected_at_materials_and_skeleton(self) -> None:
+    def test_handwritten_answer_file_is_rejected_at_round_status_materials_and_skeleton(self) -> None:
         self.ready()
         design_kit.install_blueprint(self.root, self.feature, ACCESS)
+        # 先经正式 decide 记一笔合法回答并导出 v1，确认合法导出与补导出照常工作
+        materials_before = (self.feature_root / "AR" / "story-src" / "materials.json").read_bytes()
         stray = self.feature_root / "AR" / "story-src" / "answers" / "人工答复-v2.md"
         stray.parent.mkdir(parents=True, exist_ok=True)
         stray.write_text("# 私自手写人答\n", encoding="utf-8")
+        # R2：round 写入前即拦截，不改写 materials.json
+        rnd = self.flow("round")
+        self.assertEqual(1, rnd.returncode, rnd.stdout + rnd.stderr)
+        self.assertIn("人工答复-v2.md", rnd.stdout + rnd.stderr)
+        self.assertEqual(materials_before, (self.feature_root / "AR" / "story-src" / "materials.json").read_bytes())
+        # R2：普通 status（不带 --materials）同样拦截，不放行 story_skeleton
+        plain = self.ok("status")
+        self.assertEqual("fix_material_gaps", plain["next"], plain)
+        self.assertIn("人工答复-v2.md", plain["action"])
         mat = self.ok("status", "--materials")
         self.assertFalse(mat["required_answers"]["in_sync"])
         self.assertTrue(any("人工答复-v2.md" in p for p in mat["required_answers"]["problems"]))
         proc = self._skeleton()
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         self.assertIn("人工答复-v2.md", proc.stdout + proc.stderr)
+        # 移除手写文件后 round 与 status 正常恢复
+        stray.unlink()
+        self.ok("round")
+        recovered = self.ok("status")
+        self.assertEqual(("ready_to_write", "story_skeleton"), (recovered["state"], recovered["next"]))
+
+    def test_s14_r1_runtime_changed_not_applicable_passes_and_missing_required_flow_blocks(self) -> None:
+        """S14 R1：runtime=changed 时复用原生触发/豁免判断——六项均不适用且有合法 not_applicable 证据放行；触发却缺流阻断。"""
+        self.ready()
+        design_kit.install_blueprint(self.root, self.feature, ACCESS)
+        triggers = (
+            "persistent_or_remote_ui", "multiple_consumers",
+            "background_system_external_scheduled_write", "cold_start_resume_mount_account_switch",
+            "user_mutation_refreshes_other_consumers", "cache_sync_freshness_consistency_process_recreation",
+        )
+        # 1) 合法不适用：六项均为 applies=false + 有效 not_applicable disposition → 放行进 story_skeleton
+        def make_na(d: dict) -> None:
+            src_ref = d["discovery"]["inputs"]["current_scope_items"][0]["source_ref"]
+            rt = next(v for v in d["design_views"] if v["view_id"] == "runtime")
+            rt["applicability"] = "applicable"
+            rt["evolution_impact"] = "changed"
+            rt["target_state"] = "HomeRepository loads data on page mount and on visible."
+            rt["delta"] = "Trigger refresh when home becomes visible."
+            rt.pop("unchanged_evidence", None)
+            if not rt.get("nodes"):
+                base_node = dict(d["design_views"][0]["nodes"][0])
+                base_node["node_id"] = "rt-entry"
+                base_node["design_basis_refs"] = ["view:logical/node:wallet-balance"]
+                rt["nodes"] = [base_node]
+            rt["runtime_data_flows"] = []
+            rt["runtime_data_flow_disposition"] = {
+                "status": "not_applicable",
+                "evidence_refs": [src_ref],
+                "retrigger_condition": "新增持久化缓存或跨页共享状态时重评",
+            }
+            d.setdefault("app_lens", {})["runtime_flow_trigger_assessment"] = {
+                k: {"applies": False, "evidence_refs": [src_ref]} for k in triggers
+            }
+        self._mutate_blueprint(make_na)
+        st_ok = self.ok("status")
+        self.assertEqual(("ready_to_write", "story_skeleton"), (st_ok["state"], st_ok["next"]), st_ok)
+        sk_ok = self._skeleton()
+        self.assertEqual(0, sk_ok.returncode, sk_ok.stdout + sk_ok.stderr)
+
+        # 2) 应有流却缺流：一项 applies=true 且 runtime_data_flows 为空 → 原生 runtime_flow_required 阻断
+        def make_required_missing(d: dict) -> None:
+            d["app_lens"]["runtime_flow_trigger_assessment"]["persistent_or_remote_ui"]["applies"] = True
+        self._mutate_blueprint(make_required_missing)
+        st_bad = self.ok("status")
+        self.assertEqual(("waiting_for_design", "question_blueprint"), (st_bad["state"], st_bad["next"]), st_bad)
+        self.assertIn("runtime_flow_required", st_bad["action"])
+        sk_bad = self._skeleton()
+        self.assertEqual(1, sk_bad.returncode, sk_bad.stdout + sk_bad.stderr)
+        self.assertIn("runtime_flow_required", sk_bad.stdout + sk_bad.stderr)
 
     def test_unregistered_design_file_cannot_claim_human_or_authoritative(self) -> None:
         self.ready()
@@ -1692,6 +1771,259 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         self.assertEqual("closed", s3.get("closure_status"), s3)
         self.assertEqual("PASS", s3.get("verdict"), s3)
         self.assertEqual(scope_bytes_frozen, (unit / "execution-scope.json").read_bytes(), "阶段内修复全程不得漂移冻结范围")
+
+    def test_s14_r7_carkey_original_blueprint_cu_first_diagnosis_repair_and_closed(self) -> None:
+        """S14 R7：车钥匙原需求、原生准入蓝图（ISSUE-206 r1）与活动 CU（cu-wallet-key-sharing）离线全链回放：
+        未冻结态 → --prepare-scope → prepare-blueprint-design → --freeze-scope → 双端取包（工程能力事实 + 埋点下篇）→
+        首次含缺陷/单桩/虚构 AssetStoreKit Plan 触发原生 run_verifier_for_repair（req1）→
+        按首轮 NEXT 对 req1 落盘绑定诊断报告（非跳过首轮诊断）→
+        阶段内修齐（内存受限 ShareDraftStore + 四态读取/损坏清理/跨账号隔离 + 四类事件 chartBuilder/settle<结果>，不重跑 --prepare-run/--overwrite、冻结零漂移）→
+        重跑 harness 签发新绑定 req2 → 替身 PASS 回件 → check-receipt 收口 closed。
+        （说明：测试替身报告仅证明请求运输、双端送达与对象绑定，不代替真实模型独立语义审查。）
+        """
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        car_src = (
+            REPO_ROOT / "output" / "story" / "story-suite-20261201-233800" / "cases"
+            / "car-key-sharing" / "20261201-233912-13760-1806d63f" / "artifact"
+        )
+        if not car_src.is_dir():
+            self.skipTest("缺少归档车案原件（output/story/story-suite-20261201-233800/...）")
+        import os  # noqa: PLC0415
+        import yaml  # noqa: PLC0415
+        import design_fixture  # noqa: PLC0415
+        import test_blueprint_case_closure as bcc  # noqa: PLC0415
+
+        fid = "cu-SVNTVUUtMjA2AGN1LXdhbGxldC1rZXktc2hhcmluZw"
+        req_rel = "doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md"
+        tmp = tempfile.TemporaryDirectory(prefix="story-s14-r7-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "p"
+        shutil.copytree(
+            REPO_ROOT / "demo", root,
+            ignore=lambda d, names: [n for n in names if n in {"build", "oh_modules", ".hvigor", ".preview", "node_modules"}
+                                     or (Path(d) == REPO_ROOT / "demo" and n in {"framework", ".git"})
+                                     or (Path(d) == REPO_ROOT / "demo" / "doc" and n in {"features", "extensions"})],
+        )
+        design_fixture.link_framework(root)
+        ext_dst = root / "doc" / "extensions"
+        shutil.copytree(
+            REPO_ROOT / "demo" / "doc" / "extensions", ext_dst,
+            ignore=lambda d, names: ["base"] if Path(d) == REPO_ROOT / "demo" / "doc" / "extensions" / "devops" else [],
+        )
+        shutil.copytree(DEV_EXT / "base", ext_dst / "devops" / "base")
+        car_dst = root / "doc" / "features" / "ISSUE-206"
+        shutil.copytree(
+            car_src, car_dst,
+            ignore=lambda d, names: [n for n in names if n in {"execution-scope.json", "feature.yaml", "reports", ".usage-id", "contracts.yaml", "use-cases.yaml"}],
+        )
+        unit = car_dst / "cu-wallet-key-sharing"
+        (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
+        self.assertFalse((unit / "execution-scope.json").exists())
+
+        # 1) 原需求范围准备 + prepare-blueprint-design + 唯一冻结入口 + 双端知识取包
+        sc = bcc.native_cli(
+            root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
+            "--framework-root", str(root / "framework"), "--feature", fid,
+            "--prepare-scope", "--completion-target", "request",
+            "--requested-results", "可交开发的实现方案", "--requested-results", "plan.md",
+            "--requested-phases", "spec,plan", "--requirement-file", req_rel,
+        )
+        self.assertEqual(0, sc.returncode, sc.stdout[-1200:] + sc.stderr[-600:])
+        prep = bcc.native_cli(
+            root, "scripts/prepare-blueprint-design.ts", "--feature", fid, "--phase", "plan",
+            "--project-root", str(root), "--framework-root", str(root / "framework"),
+        )
+        self.assertEqual(0, prep.returncode, prep.stdout[-1200:] + prep.stderr[-600:])
+        kt_script = str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs")
+        fr = subprocess.run(["node", kt_script, "--project-root", str(root), "--feature", fid, "--freeze-scope"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
+        frozen_scope_bytes = (unit / "execution-scope.json").read_bytes()
+        fp_proc = subprocess.run(["node", "--input-type=module", "-e", bcc.FINGERPRINT, str(root), str(unit / "execution-scope.json")],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(0, fp_proc.returncode, fp_proc.stderr)
+        frozen_fp = fp_proc.stdout.strip()
+
+        kt_out_rel = "doc/features/ISSUE-206/cu-wallet-key-sharing/plan/knowledge-task.md"
+        ka = subprocess.run(["node", kt_script, "--project-root", str(root), "--feature", fid,
+                             "--action", "plan", "--audience", "author", "--out", kt_out_rel],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        self.assertEqual(0, ka.returncode, ka.stdout + ka.stderr)
+        kr = subprocess.run(["node", kt_script, "--project-root", str(root), "--feature", fid,
+                             "--action", "plan", "--audience", "reviewer"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        self.assertEqual(0, kr.returncode, kr.stdout + kr.stderr)
+        author_kt = (root / kt_out_rel).read_text(encoding="utf-8")
+        for text_side in (author_kt, kr.stdout):
+            self.assertIn("facts/engineering-capabilities.md", text_side)
+            self.assertIn("facts/event-tracking.md", text_side)
+            self.assertIn("WalletHAReportForChartCBuilder", text_side)
+
+        # 绑定无 run facts.md 到当前冻结指纹
+        facts_p = unit / "context" / "facts.md"
+        ftxt = facts_p.read_text(encoding="utf-8")
+        if "frozen_scope_fingerprint:" in ftxt:
+            ftxt = re.sub(r"(?m)^frozen_scope_fingerprint:.*$", f'frozen_scope_fingerprint: "{frozen_fp}"', ftxt)
+        else:
+            ftxt = ftxt.replace("established_by: plan\n", f'established_by: plan\nfrozen_scope_fingerprint: "{frozen_fp}"\n')
+        facts_p.write_text(ftxt, encoding="utf-8")
+
+        # 合并原生新准备的 source 头与原车案契约/用例骨架
+        fresh_contracts = yaml.safe_load((unit / "contracts.yaml").read_text(encoding="utf-8"))
+        orig_contracts = yaml.safe_load((car_src / "cu-wallet-key-sharing" / "contracts.yaml").read_text(encoding="utf-8"))
+        base_contracts = {**orig_contracts, "feature": fresh_contracts["feature"], "source": fresh_contracts["source"]}
+        fresh_uc = yaml.safe_load((unit / "use-cases.yaml").read_text(encoding="utf-8"))
+        orig_uc = yaml.safe_load((car_src / "cu-wallet-key-sharing" / "use-cases.yaml").read_text(encoding="utf-8"))
+        (unit / "use-cases.yaml").write_text(
+            yaml.safe_dump({**orig_uc, "source": fresh_uc["source"]}, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        orig_plan_text = (car_src / "cu-wallet-key-sharing" / "plan" / "plan.md").read_text(encoding="utf-8")
+
+        # 2) Round 1（反例输入：虚构 AssetStoreKit + 空壳三方法 ShareDraftStore 缺四态清理/账号隔离 + 单桩 report() + 显式结果列留空）
+        bad_contracts = json.loads(json.dumps(base_contracts))
+        for iface in bad_contracts["interfaces"]:
+            if iface.get("class") == "ShareDraftStore":
+                iface["methods"][0]["description"] = "直接调用 AssetStoreKit 读写持久化草稿（虚构未引入能力且缺四态损坏清理）"
+        (unit / "contracts.yaml").write_text(yaml.safe_dump(bad_contracts, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        bad_plan = orig_plan_text.replace(
+            "| 分享流程 / 发起 | ShareEventReporter.report | 成功 / 失败 / 未知 |",
+            "| 分享流程 / 发起 | ShareEventReporter.report |  |",
+        ) + "\n> 反例草稿：拟调用 AssetStoreKit 持久化 ShareDraftStore。\n"
+        (unit / "plan" / "plan.md").write_text(bad_plan, encoding="utf-8")
+
+        h1 = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", fid)
+        s1 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual("FAIL", s1.get("verdict"), h1.stdout[-1500:])
+        self.assertEqual("run_verifier_for_repair", s1.get("next_action"), s1)
+        self.assertIn("显式「结果」列为空", h1.stdout + h1.stderr)
+        req1 = json.loads((root / s1["verifier_request"]).read_text(encoding="utf-8"))
+        prompt1 = (root / req1["prompt_path"]).read_text(encoding="utf-8")
+        for needle in ("多点共用同一责任方法", "ShareEventReporter.report", "分享流程 / 发起", "分享流程 / 接受",
+                       "分享流程 / 撤销", "分享流程 / 失效", "facts/engineering-capabilities.md", "facts/event-tracking.md"):
+            self.assertIn(needle, prompt1)
+
+        # 按首轮 NEXT 对 req1 落盘绑定诊断报告（记录反例问题，不跳过首轮诊断；YAML 语法严格合规）
+        diag_findings = [
+            "ShareDraftStore 虚构未引入的 AssetStoreKit，违反 SEC-01 与工程事实边界，且缺少四态读取（present/missing/expired/corrupted）、损坏清理与跨账号隔离",
+            "ShareEventReporter 四类事件仅塞入单个 report() 空桩且首行显式结果列留空，未按 event-tracking.md 下篇落实 chartBuilder 与逐结果 settle 方法",
+        ]
+        diag_report = (
+            bcc.APlanClosesThroughTheNativeRequest.stand_in(prompt1, req1["subject_id"])
+            .replace("| knowledge_obligation_substance | PASS | BLOCKER |", "| knowledge_obligation_substance | FAIL | BLOCKER |", 1)
+            .replace("      status: PASS\n", "      status: FAIL\n", 1)
+            .replace("blocking_findings: []", f"blocking_findings: {json.dumps(diag_findings, ensure_ascii=False)}", 1)
+            .replace("verdict: PASS\nblocker_count: 0", "verdict: FAIL\nblocker_count: 1", 1)
+        )
+        rep1_path = root / s1["verifier_report"]
+        rep1_path.write_text(diag_report, encoding="utf-8")
+        self.assertIn(req1["subject_id"], rep1_path.read_text(encoding="utf-8"))
+        self.assertIn("verdict: FAIL", rep1_path.read_text(encoding="utf-8"))
+        # 按 phase-closure.md 在 plan/notes.md 记下首轮诊断报告（subject 前 8 位 + 判据编号）的返修处置
+        (unit / "plan" / "notes.md").write_text(
+            f"- `knowledge_obligation_substance`（{req1['subject_id'][:8]}）：已按首轮诊断移除虚构 AssetStoreKit，补齐内存受限 ShareDraftStore 四态/清理/跨账号隔离及 ShareEventReporter 逐结果 settle 方法。\n",
+            encoding="utf-8",
+        )
+
+        # 3) Round 2（阶段内修齐正例：内存受限 ShareDraftStore + 外部解锁条件 + 四态读取/损坏清理/跨账号隔离 + chartBuilder/逐结果 settle 方法）
+        good_contracts = json.loads(json.dumps(base_contracts))
+        draft_must = next(i for i in good_contracts["interfaces"] if i.get("class") == "ShareDraftStore")["methods"][0]["must"]
+        event_must = next(i for i in good_contracts["interfaces"] if i.get("class") == "ShareEventReporter")["methods"][0]["must"]
+        for iface in good_contracts["interfaces"]:
+            if iface.get("class") == "ShareDraftStore":
+                iface["methods"] = [
+                    {"name": "load", "params": [{"name": "accountScope", "type": "string"}], "return": "ShareDraftReadResult",
+                     "description": "本期内存受限实现（无受保护持久化封装，见 facts/engineering-capabilities.md；解锁条件见 gap-draft-persistence），显式返回四态 present/missing/expired/corrupted",
+                     "must": draft_must},
+                    {"name": "save", "params": [{"name": "draft", "type": "ShareDraft"}, {"name": "accountScope", "type": "string"}], "return": "void",
+                     "description": "按 accountScope 隔离写入内存草稿，禁止明文落盘，不编造外部安全存储 API", "must": draft_must},
+                    {"name": "clear", "params": [{"name": "accountScope", "type": "string"}], "return": "void",
+                     "description": "发送成功、用户取消或明确清空时清除当前账号草稿", "must": draft_must},
+                    {"name": "clearCorrupted", "params": [{"name": "accountScope", "type": "string"}], "return": "void",
+                     "description": "读取命中 corrupted/expired 态时立即清理坏草稿并回退设置页首步", "must": draft_must},
+                    {"name": "clearOnAccountChange", "params": [{"name": "prevAccountScope", "type": "string"}], "return": "void",
+                     "description": "退出登录或账号切换时清除旧账号草稿，确保跨账号零串读（稳定账号事件由 gap-account-scope 解锁）", "must": draft_must},
+                ]
+            elif iface.get("class") == "ShareEventReporter":
+                iface["methods"] = [
+                    {"name": "chartBuilder", "params": [{"name": "eventId", "type": "WalletHAEventID"}], "return": "WalletHAReportForChartCBuilder",
+                     "description": "按 event-tracking.md 下篇构造事件上报构建器，仅填充车型类别/阶段/结果白名单", "must": event_must},
+                    {"name": "settleInitiate", "params": [{"name": "result", "type": "string"}], "return": "void",
+                     "description": "结算「分享流程 / 发起」（成功/失败/结果未知），单次尝试去重且上报失败隔离", "must": event_must},
+                    {"name": "settleAccept", "params": [{"name": "result", "type": "string"}], "return": "void",
+                     "description": "结算「分享流程 / 接受」（已生效/待接受/失败），单次尝试去重且上报失败隔离", "must": event_must},
+                    {"name": "settleRevoke", "params": [{"name": "result", "type": "string"}], "return": "void",
+                     "description": "结算「分享流程 / 撤销」（已撤销/撤销中/失败），单次尝试去重且上报失败隔离", "must": event_must},
+                    {"name": "settleExpire", "params": [{"name": "result", "type": "string"}], "return": "void",
+                     "description": "结算「分享流程 / 失效」（已到期/已作废），列表刷新结算且上报失败隔离", "must": event_must},
+                ]
+        (unit / "contracts.yaml").write_text(yaml.safe_dump(good_contracts, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+        head_plan = orig_plan_text.split("### 埋点", 1)[0]
+        tail_plan = orig_plan_text.split("### 外部依赖", 1)[1]
+        good_plan = (
+            f"{head_plan}### 埋点\n\n"
+            "| 统计点 | 责任方法 | 结果 | 本端获知时机 | 字段白名单 | 失败隔离 | 验证 |\n"
+            "|---|---|---|---|---|---|---|\n"
+            "| 分享流程 / 发起 | ShareEventReporter.settleInitiate | 成功 / 失败 / 结果未知 | 创建响应或超时 | 车型类别、阶段、结果分类 | 上报失败不改业务 | AC-24/25 |\n"
+            "| 分享流程 / 接受 | ShareEventReporter.settleAccept | 已生效 / 待接受 / 失败 | 接受响应 | 车型类别、阶段、结果分类 | 上报失败不改业务 | AC-24/25 |\n"
+            "| 分享流程 / 撤销 | ShareEventReporter.settleRevoke | 已撤销 / 撤销中 / 失败 | 撤销响应 | 车型类别、阶段、结果分类 | 上报失败不改业务 | AC-24/25 |\n"
+            "| 分享流程 / 失效 | ShareEventReporter.settleExpire | 已到期 / 已作废 | 列表刷新 | 车型类别、阶段、结果分类 | 上报失败不改业务 | AC-24/25 |\n\n"
+            "统一经 `ShareEventReporter.chartBuilder` 复用 `WalletHAReportForChartCBuilder` 构造，按单次尝试去重；"
+            "`ShareDraftStore` 本期采用内存受限实现（无受保护持久化封装，解锁条件见 `gap-draft-persistence` / `gap-account-scope`），"
+            "完整落实四态读取（`present`/`missing`/`expired`/`corrupted`）、`clearCorrupted` 损坏清理与 `clearOnAccountChange` 跨账号隔离。\n\n"
+            f"### 外部依赖{tail_plan}"
+        )
+        (unit / "plan" / "plan.md").write_text(good_plan, encoding="utf-8")
+
+        # 冻结范围零漂移，不回调 --prepare-run / --overwrite
+        self.assertEqual(frozen_scope_bytes, (unit / "execution-scope.json").read_bytes())
+        h2 = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", fid)
+        s2 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual("PASS", s2.get("verdict"), h2.stdout[-1500:])
+        self.assertEqual(0, s2.get("blocker_count"), s2)
+        req2 = json.loads((root / s2["verifier_request"]).read_text(encoding="utf-8"))
+        self.assertNotEqual(req1["subject_id"], req2["subject_id"], "修订后必须签发新绑定 request")
+        prompt2 = (root / req2["prompt_path"]).read_text(encoding="utf-8")
+        self.assertNotIn("多点共用同一责任方法", prompt2)
+        self.assertNotIn("AssetStoreKit", prompt2)
+        for needle in ("ShareEventReporter.settleInitiate", "ShareEventReporter.settleAccept",
+                       "ShareEventReporter.settleRevoke", "ShareEventReporter.settleExpire"):
+            self.assertIn(needle, prompt2)
+
+        rep2_path = root / s2["verifier_report"]
+        rep2_path.write_text(bcc.APlanClosesThroughTheNativeRequest.stand_in(prompt2, req2["subject_id"]), encoding="utf-8")
+        receipt = bcc.native_cli(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", fid, "--phase", "plan")
+        self.assertEqual(0, receipt.returncode, receipt.stdout[-1500:] + receipt.stderr[-600:])
+        s3 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual("closed", s3.get("closure_status"), s3)
+        self.assertEqual("PASS", s3.get("verdict"), s3)
+        self.assertEqual(frozen_scope_bytes, (unit / "execution-scope.json").read_bytes())
+        self.assertTrue(rep1_path.is_file() and rep2_path.is_file() and rep1_path != rep2_path)
+
+        if os.environ.get("S14_SAVE_R7_EVIDENCE") == "1":
+            ev_dir = REPO_ROOT / "output" / "evidence" / "2.0.9-batch01" / "r7-carkey-plan-replay"
+            ev_dir.mkdir(parents=True, exist_ok=True)
+            (ev_dir / "replay-summary.json").write_text(json.dumps({
+                "blueprint_id": "ISSUE-206",
+                "blueprint_sha256": f"sha256:{hashlib.sha256((car_src / 'blueprint/component-blueprint.yaml').read_bytes()).hexdigest()}",
+                "change_unit_id": "cu-wallet-key-sharing",
+                "feature_id": fid,
+                "change_unit_sha256": f"sha256:{hashlib.sha256((car_src / 'cu-wallet-key-sharing/change-unit.yaml').read_bytes()).hexdigest()}",
+                "requirement_file": req_rel,
+                "requirement_sha256": f"sha256:{hashlib.sha256((car_src / '.backups/local/RR/prd-聚合-v1.md').read_bytes()).hexdigest()}",
+                "frozen_scope_fingerprint": frozen_fp,
+                "round1_next_action": s1.get("next_action"),
+                "round1_verdict": s1.get("verdict"),
+                "round1_subject_id": req1["subject_id"],
+                "round1_report_verdict": "FAIL (diagnostic stand-in bound to req1)",
+                "round2_verdict": s2.get("verdict"),
+                "round2_subject_id": req2["subject_id"],
+                "final_closure_status": s3.get("closure_status"),
+                "scope_unchanged": True,
+                "boundary": "离线传输/对象绑定与正反产物重放（测试替身报告）；真实 CLI 模型语义效果留 S12-S13。",
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

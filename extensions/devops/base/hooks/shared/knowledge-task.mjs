@@ -662,12 +662,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.stderr.write(`用法：--project-root <根> --action <动作> --audience author|reviewer（--blueprint <id> | --feature <id> [--requirement-file <文件> | --requirement <原文>]）[--out <工程内相对路径>]\n  蓝图动作：${BLUEPRINT_ACTIONS.join(' / ')}；Feature 动作：${FEATURE_ACTIONS.join(' / ')}\n`); process.exit(2);
   }
   try {
-    let outTarget = null;
-    if (argv.includes('--out')) {
-      const target = outArg ? path.resolve(absRoot, outArg) : '', rel = target ? path.relative(absRoot, target) : '';
-      if (!outArg || path.isAbsolute(outArg) || !rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error(`--out 必须是工程内相对路径（收到 ${outArg ?? '(空)'}）`);
-      outTarget = target;
-    }
+    const outTarget = argv.includes('--out')
+      ? loadNative(absRoot).module('scripts/utils/project-relative-path.ts').realProjectPath(absRoot, outArg ?? '', '--out')
+      : null;
     const task = knowledgeTaskData(absRoot, args);
     if (outTarget) {
       fs.mkdirSync(path.dirname(outTarget), { recursive: true }); fs.writeFileSync(outTarget, task.text, 'utf8');
