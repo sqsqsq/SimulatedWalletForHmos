@@ -1491,8 +1491,20 @@ def tool_output_root(workspace: Path | None = None) -> Path:
     return target
 
 
+PRIVATE_TMP_DIR = ".tmp"
+
+
+def case_tmp_root(workspace: Path | None = None) -> Path:
+    """模型子进程的独立临时目录：`<workspace>/.tmp`（与 `.tool-output` 分离，防逃往系统 Temp）。"""
+    root = Path(workspace or REPO_ROOT).resolve()
+    target = (root / PRIVATE_TMP_DIR).resolve()
+    if target.parent != root:
+        raise SystemExit(f"[runner] 私有临时目录越出 Case 工作区: {target}（工作区 {root}）")
+    return target
+
+
 def _exclude_tool_output_from_case_git(workspace: Path) -> None:
-    """把工具输出目录写进 Case 自己的 `.git/info/exclude`，模型的 `git status` 不被溢出文件污染。
+    """把工具输出与私有临时目录写进 Case 自己的 `.git/info/exclude`，模型的 `git status` 不被污染。
 
     只动本次 Case 隔离仓库的本地排除文件，不碰消费工程的 `.gitignore`；没有 `.git`（单测/
     非 Git 工作区）时跳过。重复调用幂等。
@@ -1500,13 +1512,14 @@ def _exclude_tool_output_from_case_git(workspace: Path) -> None:
     exclude = workspace / ".git" / "info" / "exclude"
     if not exclude.parent.is_dir():
         return
-    entry = f"{TOOL_OUTPUT_DIR}/"
+    entries = (f"{TOOL_OUTPUT_DIR}/", f"{PRIVATE_TMP_DIR}/")
     try:
         text = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
         lines = text.splitlines()
-        if entry in lines:
+        missing = [e for e in entries if e not in lines]
+        if not missing:
             return
-        exclude.write_text("\n".join([*lines, entry]) + "\n", encoding="utf-8")
+        exclude.write_text("\n".join([*lines, *missing]) + "\n", encoding="utf-8")
     except OSError:
         # 排除项写不进只影响模型看到的未跟踪文件，不影响运输边界；照常起跑。
         return
@@ -1571,7 +1584,8 @@ def build_cli_env(out_dir: Path, cli_name: str | None = None, model: str | None 
     # 历史轮次的会话数据（story-ar90006-docx、handoff-story），还据此推断流程走法；
     # 指向工作区外时，它读自己的溢出输出也会越出 Case。这里落在当次工作区内。
     if workspace is not None:
-        private_tmp = tool_output_root(workspace)
+        private_tmp = case_tmp_root(workspace)
+        tool_output_root(workspace).mkdir(parents=True, exist_ok=True)
         _exclude_tool_output_from_case_git(Path(workspace).resolve())
     else:
         # 直接跑 run_case（调试用）没有隔离工作区：退到本轮结果目录，不写 demo 发布基线。

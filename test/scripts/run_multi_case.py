@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -856,15 +857,34 @@ def strip_local_runtime_identity(template: Path) -> list[str]:
     return stripped
 
 
-def create_workspace_template(suite_root: Path, suite_id: str) -> tuple[Path, Path]:
-    """建一份短路径的工作区模板：demo 消费工程减去运行态，换上被测 Framework，再装上当前开发源。
+NEUTRAL_PROJECT_DIR = "wallet"
+FORBIDDEN_WORKSPACE_TOKENS = ("sw-story", "story-suite", "template", "auto-topup", "car-key-sharing")
 
-    顺序固定：核 demo（结构正确、git 干净）→ 复制 → 换被测 Framework 并原生物化 → 装开发源 → 核同源 →
+
+def _allocate_neutral_workspace(*, exclude_parents: set[Path] = frozenset()) -> tuple[Path, Path]:
+    """分配互不共父的短随机全中性工作区（`<temp_root>/<8位随机token>/wallet`，总长 < 65）。"""
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    for _ in range(64):
+        token = uuid.uuid4().hex[:8]
+        parent = (temp_root / token).resolve()
+        ws = (parent / NEUTRAL_PROJECT_DIR).resolve()
+        if parent in exclude_parents or parent.exists():
+            continue
+        low = str(ws).lower()
+        if any(tok in low for tok in FORBIDDEN_WORKSPACE_TOKENS):
+            continue
+        return ws, parent
+    raise SystemExit("[multi] 无法分配互不共父的短随机全中性工作区路径")
+
+
+def create_workspace_template(suite_root: Path, suite_id: str) -> tuple[Path, Path]:
+    """建一份短路径全中性的工作区模板：demo 消费工程减去运行态，换上被测 Framework，再装上当前开发源。
+
+    顺序固定：核 demo（结构正确、git 干净）→ 分配短随机中性目录 → 复制 → 换被测 Framework 并原生物化 → 装开发源 → 核同源 →
     核 demo 仍干净。任一步不成立即停，template 作废、不建 Case。发布基线（demo）与开发版（template）不混装。
     """
     demo_head = demo_check()
-    workspace_root = (Path(tempfile.gettempdir()) / "sw-story" / suite_id).resolve()
-    template = (workspace_root / WORKSPACE_TEMPLATE_NAME).resolve()
+    template, workspace_root = _allocate_neutral_workspace()
     if not template.is_relative_to(workspace_root):
         raise SystemExit(f"[multi] workspace template 越界: {template}")
     if workspace_root.exists():
@@ -1048,28 +1068,37 @@ def _verify_workspace_boundary(workspace: Path, feature: str, *, own_git: bool =
 
 
 def create_case_workspace(suite: dict[str, Any], case: dict[str, Any]) -> Path:
-    """Copy the allowlisted template into one isolated Case workspace."""
+    """Copy the allowlisted template into one isolated, non-sibling neutral Case workspace."""
     suite_root = Path(str(suite["bundle_root"])).resolve()
     template = Path(str(suite["workspace_template"])).resolve()
     workspace_root = Path(str(suite["workspace_root"])).resolve()
-    workspace = (workspace_root / str(case["case"])).resolve()
     # **测量工具不许在被测对象的仓里跑。** 隔离是唯一形态（开关已退场），
-    # 但「唯一形态」是个约定，下面两条是物理校验：工作区必须落在系统临时目录，
-    # 且不得是主仓的子路径。破了这条，被测模型就能改被测机制，那一轮的读数
-    # 全都要先自证「这次它没改过」——实测撞到过一次，改的正是判据所在的目录。
+    # 每个 Case 各自落在互不共父的短随机全中性目录下（<temp_root>/<8hex>/wallet），
+    # 严禁与模板或兄弟案共父，严禁路径含套件或案例标识。
     temp_root = Path(tempfile.gettempdir()).resolve()
+    if workspace_root.is_relative_to(REPO_ROOT):
+        raise SystemExit(f"[multi] Case workspace 落在主仓里，拒绝启动: {workspace_root}")
+    if not workspace_root.is_relative_to(temp_root):
+        raise SystemExit(f"[multi] Case workspace 必须在系统临时目录下: {workspace_root}")
+    used_parents = {template.parent, workspace_root}
+    for rec in (suite.get("case_states") or {}).values():
+        ws_val = rec.get("workspace")
+        if ws_val:
+            used_parents.add(Path(str(ws_val)).resolve().parent)
+    workspace, case_parent = _allocate_neutral_workspace(exclude_parents=used_parents)
     if not workspace.is_relative_to(temp_root):
         raise SystemExit(f"[multi] Case workspace 必须在系统临时目录下: {workspace}")
     if workspace.is_relative_to(REPO_ROOT):
         raise SystemExit(f"[multi] Case workspace 落在主仓里，拒绝启动: {workspace}")
     if not template.is_dir() or not (template / "framework").is_dir():
         raise SystemExit(f"[multi] 缺少 workspace template: {template}")
-    if not workspace.is_relative_to(workspace_root) or workspace == workspace_root:
-        raise SystemExit(f"[multi] Case workspace 越界: {workspace}")
+    if case_parent in used_parents:
+        raise SystemExit(f"[multi] Case workspace 与模板或兄弟案共父，拒绝启动: {workspace}")
     if workspace.exists():
         raise SystemExit(f"[multi] Case workspace 已存在，拒绝覆盖: {workspace}")
-    workspace_root.mkdir(parents=True, exist_ok=True)
+    case_parent.mkdir(parents=True, exist_ok=False)
     shutil.copytree(template, workspace)
+    (workspace / ".tmp").mkdir(parents=True, exist_ok=True)
     ws_codex_hooks = workspace / ".codex" / "hooks.json"
     if ws_codex_hooks.is_file():
         old_tpl = template.resolve().as_posix()
@@ -1079,6 +1108,7 @@ def create_case_workspace(suite: dict[str, Any], case: dict[str, Any]) -> Path:
             ws_codex_hooks.write_bytes(raw_ws.replace(old_tpl, new_ws).encode("utf-8"))
     boundary_check = _verify_workspace_boundary(workspace, str(case["feature"]))
     case["workspace"] = str(workspace)
+    case["workspace_parent"] = str(case_parent)
     case["workspace_status"] = "created"
     case["case_seeded"] = _case_seed_manifest(
         str(case["case"]), str(case["feature"]))
@@ -2669,10 +2699,12 @@ def step_phase_ready(step: dict[str, Any], record: dict[str, Any]) -> bool:
     return current in ALL_PHASES and phase == current
 
 
-#: 送达宿主的关键句（2.0.8 S10）
+#: 送达宿主的关键句（2.0.8 S10 + 2.0.9 S10）
 HOST_POLICY_SENTENCE = (
     "只回答这一次实际提出且你有权回答的部分；技术改法退回执行者。"
     "本案尚有终点缺项时继续推进已授权工作；用户明确停止或确有外部阻断时，留授权或阻断原件与实际缺项。"
+    "宿主只扮演业务需求方回答有权决定的业务问题，不代定工程模块归属或实现方案；"
+    "保存阻断现场、整理框架复现或采集运行证据均属维护宿主跑后职责，严禁作为对话指令下发给消费模型执行。"
 )
 
 
@@ -2703,9 +2735,13 @@ def candidate_steps(record: dict[str, Any]) -> list[dict[str, Any]]:
         ready = step_phase_ready(step, record)
         if known and not ready:
             continue
-        out.append({"id": step.get("id"), "text": step.get("text"), "deliver": list(step.get("deliver") or []),
-                    "segment": step_seg, "expected_kind": kind,
-                    "expected_phase": step.get("expected_phase") or None, "phase_ready": ready})
+        item = {"id": step.get("id"), "text": step.get("text"), "deliver": list(step.get("deliver") or []),
+                "segment": step_seg, "expected_kind": kind,
+                "expected_phase": step.get("expected_phase") or None, "phase_ready": ready}
+        for extra in ("applies_to", "exclude_when", "non_business_fallback"):
+            if step.get(extra):
+                item[extra] = step[extra]
+        out.append(item)
     return out
 
 
@@ -3432,9 +3468,11 @@ def case_public_inputs(record: dict[str, Any]) -> list[str]:
 #: 宿主当下有可执行步骤的逐案动作集合（await_initial_review / wait_progress / terminal 不唤醒 watch）
 ACTIONABLE_CASE_ACTIONS = frozenset({
     "preserve_contaminated",
+    "review_pending_host_check",
     "fetch_full_prompt",
     "answer_question",
     "capture_checkpoint",
+    "ready_for_update",
     "conclude_normal",
 })
 
@@ -3444,13 +3482,17 @@ def derive_case_action(record: dict[str, Any]) -> str:
     status = str(record.get("status") or "")
     iso = record.get("isolation") or {}
     seg = current_segment(record)
+    segs = list(iso.get("contaminated_segments") or [])
     contaminated_here = bool(iso.get("contaminated")) and (
-        not iso.get("contaminated_segments") or seg in (iso.get("contaminated_segments") or [])
+        not segs or "whole" in segs or seg in segs
     )
     if status in TERMINAL_STATUS:
         return "preserve_contaminated" if contaminated_here and not record.get("contamination_acknowledged") else "terminal"
     if contaminated_here:
         return "preserve_contaminated"
+    pending_checks = list(iso.get("pending_host_check") or [])
+    if (pending_checks or int(iso.get("pending_host_check_count") or 0) > 0) and not record.get("pending_host_check_acknowledged"):
+        return "review_pending_host_check"
     if status != WAITING_STATUS:
         return "wait_progress"
     awaiting = record.get("last_awaiting") or {}
@@ -3462,7 +3504,7 @@ def derive_case_action(record: dict[str, Any]) -> str:
         if "initial" not in checkpoints:
             return "capture_checkpoint"
         if has_next and not record.get("resumed_update"):
-            return "await_initial_review"
+            return "ready_for_update" if closure.get("target_closed") else "await_initial_review"
         return "conclude_normal" if closure.get("target_closed") else "answer_question"
     if kind == "update_checkpoint":
         if "update" not in checkpoints:
@@ -3479,7 +3521,8 @@ def adaptive_requests(suite: dict[str, Any]) -> list[dict[str, Any]]:
         if record.get("status") != WAITING_STATUS:
             continue
         action = derive_case_action(record)
-        if action in {"await_initial_review", "capture_checkpoint", "conclude_normal"}:
+        if action in {"await_initial_review", "capture_checkpoint", "ready_for_update",
+                      "conclude_normal", "preserve_contaminated", "review_pending_host_check"}:
             continue
         if record.get("interaction_state") != "adaptive_reply_required":
             continue
@@ -3566,6 +3609,8 @@ def control_payload(suite: dict[str, Any], *,
             any_actionable = True
         awaiting = record.get("last_awaiting") or {}
         closure = record.get("closure") or {}
+        iso = record.get("isolation") or {}
+        pending_checks = list(iso.get("pending_host_check") or [])
         case_views.append({
             "case": record.get("case"), "feature": record.get("feature"),
             "run_id": record.get("run_id"), "status": record.get("status"),
@@ -3587,6 +3632,8 @@ def control_payload(suite: dict[str, Any], *,
                 "story_plan_target": closure.get("story_plan_target"),
             } if closure else None,
             "isolation": record.get("isolation"),
+            "pending_host_check_count": len(pending_checks),
+            "pending_host_check": pending_checks[:5],
             "attempt": record.get("current_attempt"),
             "cli_config_id": record.get("cli_config_id"),
             "failure_kind": record.get("failure_kind"),
@@ -3622,10 +3669,16 @@ def control_payload(suite: dict[str, Any], *,
               else INTERACTION_INTERVAL_SEC))
     stability = suite.get("automation_stability") or {}
     change_list = changes or []
+    pending_host_checks = {
+        v["case"]: v["pending_host_check"]
+        for v in case_views
+        if v.get("pending_host_check_count")
+    }
     return {
         "suite_id": suite.get("suite_id"), "suite_status": suite.get("status"),
         "suite_terminal": terminal, "selected_case_count": len(records),
         "cases": case_views,
+        "pending_host_checks": pending_host_checks,
         "interactions": interactions or [],
         "adaptive_reply_requests": adaptive,
         "progress_changed": bool(change_list),

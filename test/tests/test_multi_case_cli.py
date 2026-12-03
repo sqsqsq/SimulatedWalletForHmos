@@ -1496,8 +1496,8 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         original = run_multi_case.DEMO_ROOT
         run_multi_case.DEMO_ROOT = demo
         self.addCleanup(setattr, run_multi_case, "DEMO_ROOT", original)
-        self.addCleanup(shutil.rmtree, Path(tempfile.gettempdir()) / "sw-story" / suite_id, True)
-        template, _ = run_multi_case.create_workspace_template(suite_root, suite_id)
+        template, ws_root = run_multi_case.create_workspace_template(suite_root, suite_id)
+        self.addCleanup(shutil.rmtree, ws_root, True)
         return template
 
     def test_the_template_is_demo_plus_the_dev_source(self) -> None:
@@ -2554,7 +2554,7 @@ class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
             "status": run_multi_case.WAITING_STATUS, "after_initial": "update",
             "resumed_update": None, "checkpoints": {"initial": {"path": "/tmp/init"}},
             "last_awaiting": {"kind": "initial_checkpoint", "turn": 5, "prompt_complete": True},
-            "closure": {"target_closed": True, "target_missing": []},
+            "closure": {"target_closed": False, "target_missing": ["待人工复核"]},
             "isolation": {"contaminated": False},
         }
         car_running = {
@@ -2566,7 +2566,17 @@ class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
         suite = {"suite_id": "s-watch", "status": "running",
                  "case_states": {"auto-topup": auto_rec, "car-key-sharing": car_running}}
         payload = run_multi_case.control_payload(suite)
-        self.assertIsNone(run_multi_case.watch_exit_reason(payload), "auto 待评保活不得反复唤醒 watch")
+        self.assertIsNone(run_multi_case.watch_exit_reason(payload), "auto 未闭环待评保活不得反复唤醒 watch")
+
+        # auto 初段干净且 target_closed=True 时，无需等待 car 结束即可直接唤醒 ready_for_update（S10 解耦）
+        auto_ready = {**auto_rec, "closure": {"target_closed": True, "target_missing": []}}
+        payload_ready = run_multi_case.control_payload({
+            "suite_id": "s-watch", "status": "running",
+            "case_states": {"auto-topup": auto_ready, "car-key-sharing": car_running},
+        })
+        reason_ready = run_multi_case.watch_exit_reason(payload_ready)
+        self.assertIsNotNone(reason_ready)
+        self.assertIn("auto-topup(ready_for_update)", reason_ready)
 
         # car 提出新问时，watch 仅因 car 唤醒
         car_running.update({

@@ -367,10 +367,11 @@ class TheModelTempIsInsideTheCaseWorkspace(unittest.TestCase):
             out_dir.mkdir(parents=True)
             workspace = self.make_workspace(root)
             env = rc.build_cli_env(out_dir, "dsh", workspace=workspace)
-            expected = (workspace / rc.TOOL_OUTPUT_DIR).resolve()
+            expected = rc.case_tmp_root(workspace)
             self.assertEqual(str(expected), env["TMP"])
             self.assertEqual(env["TMP"], env["TEMP"])
-            self.assertTrue(expected.is_dir(), "工具输出目录没建")
+            self.assertTrue(expected.is_dir(), "私有临时目录 .tmp 没建")
+            self.assertTrue((workspace / rc.TOOL_OUTPUT_DIR).is_dir(), "工具输出目录没建")
             self.assertFalse(expected.is_relative_to(out_dir.resolve()), "模型临时目录落回了宿主结果目录")
             self.assertTrue(expected.is_relative_to(workspace.resolve()))
             # 宿主结果目录里没有模型临时目录的残留（旧 cli-tmp 不会再被创建）。
