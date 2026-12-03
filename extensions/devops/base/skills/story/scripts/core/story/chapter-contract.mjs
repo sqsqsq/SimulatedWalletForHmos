@@ -148,6 +148,11 @@ export function chapterStructureProblems(ch, view) {
     if (subs === null) continue;              // 父节缺席由上面那条报
     if (!subs.has(normalizeHeading(want.title))) {
       problems.push(`「${ch.title}·${want.parent}」缺「${want.title}」这一小节（####）${SKELETON_EXITS}`);
+      continue;
+    }
+    const span = scopeSpan(view, want.parent, want.title);
+    if (!span || !view.lines.slice(span.from, span.to).join('\n').trim()) {
+      problems.push(`「${ch.title}·${want.parent}」的「${want.title}」这一小节（####）下面没有正文${SKELETON_EXITS}`);
     }
   }
   for (const slot of requiredTables(ch)) {

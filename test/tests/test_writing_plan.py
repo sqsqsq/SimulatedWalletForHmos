@@ -188,6 +188,9 @@ class TheSkeletonIsReadInOnePlace(unittest.TestCase):
                                 str(PLAN_MODULE), str(CONTRACT_PATH)],
                                capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
         self.assertIn("## 骨架", shell)
+        self.assertGreaterEqual(len(shell.splitlines()), 30, "空壳应为 30–50 行可填写映射卡")
+        self.assertLessEqual(len(shell.splitlines()), 50, "空壳应保持 30–50 行紧凑轻量映射卡")
+        self.assertNotIn("### 01-background", shell, "空壳不应预列 10 章模板")
         problems = read_plan(shell)["problems"]
         self.assertTrue(problems, "空壳被当成了已经写好的设计")
         self.assertTrue(all("模板占位符" in p for p in problems), problems)
@@ -323,8 +326,9 @@ class TheFirstSkeletonAsksForTheDesign(PlanCase):
         self.assertNotIn("还留着模板占位符", out, "刚建的空壳不该逐条报占位——下一步就是写它")
         shell = self.plan.read_text(encoding="utf-8")
         self.assertIn("## 骨架", shell)
-        self.assertLessEqual(len(shell.splitlines()), 50, "空壳应保持紧凑轻量映射卡")
-        for cid in ("05-flow", "06-features", "10-appendix"):
+        self.assertGreaterEqual(len(shell.splitlines()), 30, "空壳应为 30–50 行可填写映射卡")
+        self.assertLessEqual(len(shell.splitlines()), 50, "空壳应保持 30–50 行紧凑轻量映射卡")
+        for cid in ("04-solution", "05-flow", "06-features", "10-appendix"):
             self.assertIn(f"### {cid}", shell)
 
     def test_the_current_inputs_come_with_the_skeleton(self) -> None:
@@ -1219,6 +1223,88 @@ class S05LightweightMappingCardAndOneWayCheck(PlanCase):
         self.assertEqual(1, code, out)
         self.assertIn("签约流程", out)
         self.assertIn("SR §5.1 #1", out)
+
+    def test_s16_empty_registered_h4_rejected_and_shell_is_compact_fillable(self) -> None:
+        """S16 (R1 & R2)：空壳为 30–50 行可填写映射卡、清理「每章骨架」旧口径；已登记 #### 仅剩空标题时 chapter 与 check 均拒绝，补齐后放行且允许额外未登记子节。"""
+        ev_dir = REPO_ROOT / "output" / "evidence" / "2.0.9-s16"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+
+        # R2-a: skeleton 生成的空壳为 30–50 行可填写映射卡（无 10 章预列，含阅读主线/关键章/载体/拟增强/依据/不涉及）
+        code, out = self.cmd("skeleton")
+        self.assertEqual(0, code, out)
+        shell = self.plan.read_text(encoding="utf-8")
+        (ev_dir / "shell-generated.md").write_text(shell, encoding="utf-8")
+        self.assertGreaterEqual(len(shell.splitlines()), 30)
+        self.assertLessEqual(len(shell.splitlines()), 50)
+        self.assertNotIn("### 01-background", shell)
+        for needle in ("## 阅读主线", "## 骨架", "### 04-solution", "### 05-flow", "### 06-features", "### 10-appendix", "- 依据：", "- 不涉及："):
+            self.assertIn(needle, shell)
+
+        # R2-b: 清理旧口径「每章骨架」
+        for rel in (
+            "extensions/devops/base/skills/story/scripts/core/flow/routing.py",
+            "extensions/devops/base/skills/story/scripts/core/story/chapter.mjs",
+            "extensions/devops/base/skills/story/scripts/core/story/writing-plan.mjs",
+        ):
+            content = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("每章骨架", content, f"{rel} 仍残留旧口径「每章骨架」")
+
+        # R1: 登记带 - 依据： 的 ##### 失败分支，在 story 中仅写空标题 #### 失败分支 时 chapter 与 check 均拒绝
+        card = (
+            "# 表达与映射卡\n\n"
+            "## 阅读主线\n\n"
+            "- 首章定位：交代凭据办理背景与边界。\n"
+            "- 主讲分工：功能章按场景拆规则，失败分支讲降级策略。\n\n"
+            "## 骨架\n\n"
+            "### 06-features\n"
+            "#### 凭据提交\n"
+            "- 依据：view:runtime/flow:submit-credential\n"
+            "##### 失败分支\n"
+            "- 依据：view:runtime/flow:submit-credential-fail\n"
+        )
+        self.write_plan(card)
+        code, out = self.cmd("skeleton")
+        self.assertEqual(0, code, out)
+
+        empty_h4_body = (
+            "### 凭据提交\n\n"
+            "用户点击提交后由受理服务校验参数并返回凭据号。\n\n"
+            "#### 失败分支\n"
+        )
+        before = self.story_path.read_text(encoding="utf-8")
+        code, out = self.put("06-features", empty_h4_body)
+        self.assertEqual(1, code, f"已登记 #### 仅剩空标题时 chapter 应拒绝：{out}")
+        self.assertIn("失败分支", out)
+        self.assertIn("没有正文", out)
+        self.assertEqual(before, self.story_path.read_text(encoding="utf-8"), "空标题子节被拒却改写了 story.md")
+
+        # 模拟外部篡改成空标题后，全篇 check 同样拦截
+        self.story_path.write_text(
+            before.replace("<!-- 待写：功能说明 -->", empty_h4_body, 1),
+            encoding="utf-8",
+        )
+        code_chk, out_chk = self.cmd("check")
+        (ev_dir / "story-empty-h4-check.txt").write_text(
+            f"[chapter exit={code}]\n{out}\n\n[check exit={code_chk}]\n{out_chk}\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(1, code_chk, out_chk)
+        self.assertIn("失败分支", out_chk)
+        self.assertIn("没有正文", out_chk)
+
+        # 补齐 #### 失败分支 正文并额外增补未登记的 #### 人工复核 后，chapter 与 check 均通过
+        self.story_path.write_text(before, encoding="utf-8")
+        filled_body = (
+            "### 凭据提交\n\n"
+            "用户点击提交后由受理服务校验参数并返回凭据号。\n\n"
+            "#### 失败分支\n\n"
+            "网络超时或服务拒绝时停留在当前页面，展示错误原因并保留用户输入供重试。\n\n"
+            "#### 人工复核\n\n"
+            "风控触发时转入人工复核队列，不自动重试。\n"
+        )
+        code_ok, out_ok = self.put("06-features", filled_body)
+        (ev_dir / "story-valid-h4-check.txt").write_text(f"[chapter exit={code_ok}]\n{out_ok}\n", encoding="utf-8")
+        self.assertEqual(0, code_ok, f"补齐已登记子节正文并增补未登记子节应放行：{out_ok}")
 
 
 if __name__ == "__main__":

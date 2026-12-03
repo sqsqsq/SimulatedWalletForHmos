@@ -465,6 +465,7 @@ function storyExpression(root, feature, judged) {
       continue;
     }
     const story = src.documents.get(s.story);
+    const lines = story.split(/\r?\n/);
     const chapters = s.ctx.contract?.chapters ?? [];
     const taken = [];
     for (const b of basisSections(plan).filter(x => x.refs.length)) {
@@ -478,20 +479,23 @@ function storyExpression(root, feature, judged) {
           + `${span ? `认不开（${span.ambiguous.join('、')}）` : '找不到对应的章节'}——需求作者让骨架与正文同名`);
         continue;
       }
+      const text = lines.slice(span.start + 1, span.end).join('\n').trim();
+      if (!text) {
+        gaps.push(`关联 Story：需求 ${s.requirement} 映射卡「${where.join(' / ')}」在 ${s.story} 里没有正文——需求作者补齐该节正文或修正映射卡`);
+        continue;
+      }
       if (taken.some(x => x.start <= span.start && span.end <= x.end)) continue;
       for (let k = taken.length - 1; k >= 0; k--) if (span.start <= taken[k].start && taken[k].end <= span.end) taken.splice(k, 1);
-      taken.push({ ...span, where: where.map(normalizeHeading).join(' / ') });
+      taken.push({ ...span, text, where: where.map(normalizeHeading).join(' / ') });
     }
     if (!taken.length) {
       rows.push(`- 需求 \`${s.requirement}\` 的 Story（\`${s.story}\`）里，写作设计的依据没有落在本施工单位设计责任内的蓝图地址：`
         + '该表达与本单位未形成可确定的复用关联，按原生设计输入施工。');
       continue;
     }
-    const lines = story.split(/\r?\n/);
     for (const x of taken.sort((p, q) => p.start - q.start)) {
-      const text = lines.slice(x.start + 1, x.end).join('\n').trim();
-      rows.push(`- 需求 \`${s.requirement}\` · \`${s.story}\` · ${x.where}：内容摘要 sha256:${crypto.createHash('sha256').update(text).digest('hex')}`,
-        '', ...verbatim(text), '');
+      rows.push(`- 需求 \`${s.requirement}\` · \`${s.story}\` · ${x.where}：内容摘要 sha256:${crypto.createHash('sha256').update(x.text).digest('hex')}`,
+        '', ...verbatim(x.text), '');
     }
   }
   return { rows, gaps };

@@ -116,7 +116,7 @@ def pending_import_step(state: dict, feature_root: Path | None = None) -> tuple[
 
 #: 成文这一段的顺序，几个分支共用一句。
 STORY_STAGE_ORDER = (
-    "顺序：story-build skeleton → 写整篇写作设计（阅读主线与每章骨架）→ 再跑 skeleton → 逐章 chapter → "
+    "顺序：story-build skeleton → 写整篇写作设计（30–50 行表达与映射卡：阅读主线与关键小节映射）→ 再跑 skeleton → 逐章 chapter → "
     "回看清单逐条处置 → 图源写定后按 `reference/svg.md` 判断哪些图值得做同图增强 → "
     "`story-build review --action prepare --reader task|unavailable` 定稿（重投附录、编号、全篇检查）"
     "并准备独立审查 → 派审 → 读者调用结束且 final 与所配文件一致后重跑 prepare 接收（否则补齐/披露并停在未接收）→ `story-build review --action check` → `story_flow.py story` 登记 → 交付门 → 交付选择")

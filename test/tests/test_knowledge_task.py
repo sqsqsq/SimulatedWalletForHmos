@@ -1284,6 +1284,50 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         self.assertNotIn("回执迟到", out)
         self.assertIn(self.selected_body(), self.section(out), "有地址的那一节照旧交")
 
+    def test_s16_empty_registered_h4_produces_gap_and_valid_h4_delivers_expression(self) -> None:
+        """S16 R1：映射卡登记了蓝图依据的四级小节在正文只剩空标题时，真实 CU 不送空片段/空摘要而报明确缺口；补齐正文后送出非空片段并留回执。"""
+        ev_dir = REPO_ROOT / "output" / "evidence" / "2.0.9-s16"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        plan = self.plan_file.read_bytes().decode("utf-8")
+        h4_plan = plan.replace(
+            "### 06-features\n#### 提交与回执\n- 依据：蓝图 `view:development/node:wallet-main-module`、`contract:nope`\n",
+            "### 06-features\n#### 提交与回执\n##### 受理单编号归属\n- 依据：蓝图 `view:development/node:wallet-main-module`\n",
+            1,
+        )
+        self.assertIn("##### 受理单编号归属", h4_plan)
+        self.plan_file.write_bytes(h4_plan.encode("utf-8"))
+
+        # 1) 空四级小节反例：只留空标题 #### 受理单编号归属
+        story = self.story_file.read_bytes().decode("utf-8")
+        empty_story = story.replace(
+            "### 6.1 提交与回执\n",
+            "### 6.1 提交与回执\n\n#### 受理单编号归属\n\n#### 额外补充说明\n\n未登记补充内容。\n",
+            1,
+        )
+        self.story_file.write_bytes(empty_story.encode("utf-8"))
+        self.register()
+        out_empty = self.task()
+        (ev_dir / "cu-empty-mapping.txt").write_text(out_empty, encoding="utf-8")
+        self.assertNotIn("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", out_empty,
+                         "空四级小节不应作为空串摘要送入 CU 已定表达")
+        self.assertIn("受理单编号归属", out_empty)
+        self.assertIn("没有正文", out_empty)
+
+        # 2) 正例：补齐 #### 受理单编号归属 真实正文，同时保留未登记 #### 额外补充说明
+        filled_story = empty_story.replace(
+            "#### 受理单编号归属\n\n",
+            "#### 受理单编号归属\n\n钱包主模块在提交入口生成唯一受理单编号并透传至回执查询。\n\n",
+            1,
+        )
+        self.story_file.write_bytes(filled_story.encode("utf-8"))
+        self.register()
+        out_valid = self.task()
+        (ev_dir / "cu-valid-mapping.txt").write_text(out_valid, encoding="utf-8")
+        sec = self.section(out_valid)
+        self.assertNotIn("没有正文", out_valid)
+        self.assertIn("钱包主模块在提交入口生成唯一受理单编号并透传至回执查询", sec)
+        self.assertNotIn("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", sec)
+
     # ---- 不是当前那一份：旧表达或缺口 ----
 
     def test_story_or_design_changed_after_registration_is_old_expression(self) -> None:

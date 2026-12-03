@@ -252,8 +252,8 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
   const basis = [];
   const carried = [];
   if (plan?.problems.length) {
-    rows.push(`NEXT: 先写整篇写作设计 ${planRel}——一级章沿合同，小节标题写成读者找得到的业务对象、状态、条件、责任或关系；`
-      + '先定读者最易选错的去向，再看现有图表是否已讲清（图表达关系、表答条件、短句或列表补单一事实，同一事实由一个主载体负责），写阅读主线与每章骨架；写完重跑'
+    rows.push(`NEXT: 先写整篇写作设计 ${planRel}——30–50 行表达与映射卡，一级章沿合同，只登记关键小节的载体/拟增强图、上游图承接与蓝图地址映射（不要求逐章预写）；`
+      + '先定读者最易选错的去向，再看现有图表是否已讲清（图表达关系、表答条件、短句或列表补单一事实，同一事实由一个主载体负责），写阅读主线与关键小节映射；写完重跑'
       + ` node ${shellArg(ctx.scriptPath)} skeleton --feature ${shellArg(ctx.args.feature)}`
       + ` --project-root ${shellArg(ctx.projectRoot)}`);
     rows.push(`INPUT: ${planRel}；${design}；材料 ${originals}；需求分析 `
