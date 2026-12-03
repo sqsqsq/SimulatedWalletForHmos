@@ -256,11 +256,11 @@ heartbeat 绑定 suite-id，每次唤醒只执行一次 `poll --wait-sec 0`：
 
 - 按返回的 `next_interval_sec` 更新同一个 heartbeat，不创建第二个任务。poll 在全部 Case 连续两轮稳定处于需求成文登记之后时给 120 秒，
   有可执行动作、阶段回退或状态异常时回到 15 秒。
-- `next_action=reply_then_poll`：按 §3.2 当轮回复并立即再 poll；`finalize`：执行 §4.5 回灌、输出逐 Case 汇总并暂停 heartbeat。
+- `next_action=reply_then_poll`：先逐案核 `case_action`（遇到 `preserve_contaminated` / `review_pending_host_check` 先按 `resolve-isolation` 处置，不跳过直接答复），再按 §3.2 当轮回复并立即再 poll；`finalize`：执行 §4.5 回灌、输出逐 Case 汇总并暂停 heartbeat。
 - 命令失败时诊断并重试一次，仍失败则保持 15 秒并报告。
 - 只在 suite 终态、装置或 CLI 故障、需要用户拍板时向用户说话。
 
-`watch` 是敲门器，按间隔委托一次零等待 `poll` 并把结果存到 `output/story/<suite>/host/last-poll.json`，仅在 `suite_terminal`、存在可执行逐案动作（`answer_question` / `fetch_full_prompt` / `capture_checkpoint` / `conclude_normal` / `preserve_contaminated`）或 poll 连续失败三次时退出并打印原因。已固定初段快照且保活等待评审的 Case（`action: await_initial_review`）**不触发** `watch` 退出，避免阻断或干扰同批另一 Case 的正常提问；`watch` 也不按静默时长自动停止或重跑。
+`watch` 是敲门器，按间隔委托一次零等待 `poll` 并把结果存到 `output/story/<suite>/host/last-poll.json`，仅在 `suite_terminal`、存在可执行逐案动作（`answer_question` / `fetch_full_prompt` / `capture_checkpoint` / `conclude_normal` / `preserve_contaminated` / `review_pending_host_check`）或 poll 连续失败三次时退出并打印原因。已固定初段快照且保活等待评审的 Case（`action: await_initial_review`）**不触发** `watch` 退出，避免阻断或干扰同批另一 Case 的正常提问；`watch` 也不按静默时长自动停止或重跑。
 
 ```powershell
 python test/scripts/run_multi_case.py watch --suite-id story-suite-20260822-140000 --interval 60
@@ -292,7 +292,7 @@ Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `l
 
 蓝图取需求流程契约里的设计关联；直接走 Framework 的 Case 在 `case.yaml` 显式写 `blueprint_id`。有一个施工单位没到，整单就没到。
 `end_at` 决定驱动器的推进目标、跑哪几个 gate（需求交付门，加每个施工单位每个负责阶段的 `harness_<阶段>@<施工单位>`）。
-终点到了装置自己停；未到终点而确有用户提前停止授权或外部确阻时，必须显式带 `--early-end-ref` 原件有据早停 `conclude`（§4.2），逐 Case 生效。
+自动 Case（`interactive: false`）到达终点后装置自己停；未到终点而确有用户提前停止授权或外部确阻时，必须显式带 `--early-end-ref` 原件有据早停 `conclude`（§4.2），逐 Case 生效。判断是否“已核干净”（能否回流、续更或进入正式评分）必须同时满足 `isolation.contaminated == false`（含无同 run 宿主确认污染登记）与 `pending_host_check_count == 0`（或当前事件集已由宿主经 `resolve-isolation --disposition clear_pending` 核清）；宿主经 `resolve-isolation --disposition confirm_contaminated` / `acknowledge_contaminated` 确认污染后，该裁定在同一 run 后续正常刷新中持续生效，禁止新回复、禁止续更且无正式评分资格。
 
 交互 Case（`interactive: true`）目标闭环后不立即终止，停在第一检查点（`awaiting_kind: initial_checkpoint`），模型最后那一问在 `pending_question`：
 它是本段的交付选择（系统单交付门的交付选择，如送审）时，按该 Case 公开任务与 `interaction-script.yaml` 的立场 `reply`，模型做完被授权的动作

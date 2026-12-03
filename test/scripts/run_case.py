@@ -3600,6 +3600,14 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
         elif rev_manifest_sha and rev_manifest_sha != reg_rev_sha:
             errors.append(f"评审包 manifest 摘要与 suite 登记不一致（登记 {reg_rev_sha[:12]}，当前 {rev_manifest_sha[:12]}）")
 
+    if isinstance(discovered_record, dict):
+        res = discovered_record.get("host_isolation_resolution")
+        if isinstance(res, dict) and str(res.get("run_id") or "") == run_dir.name and (
+            res.get("disposition") in ("confirmed_contaminated", "preserved_contaminated")
+            or res.get("formal_scoring_allowed") is False
+        ):
+            errors.append(f"该 run（{run_dir.name}）已被宿主确认隔离污染，禁止进入正式评分或续更")
+
     return {
         "ok": not errors,
         "physical_ownership_ok": not (tree_phys_errs or dep_phys_errs or rev_phys_errs),
@@ -4865,16 +4873,21 @@ def _initial_checkpoint_isolation_error(initial_checkpoints_dir: Path, *,
         iso = measure_run.scan_events_isolation(ev_path, rev_dir)
     except Exception as exc:  # noqa: BLE001
         return f"读取 initial 评审包隔离记录失败: {exc}"
+    rec = suite_record
+    if rec is None:
+        auto_rec, _, _ = _discover_suite_record_for_checkpoints(initial_checkpoints_dir)
+        rec = auto_rec
+    res = (rec or {}).get("host_isolation_resolution") if isinstance(rec, dict) else None
+    if isinstance(res, dict) and str(res.get("run_id") or "") == str(source_run_id or "") and (
+        res.get("disposition") in ("confirmed_contaminated", "preserved_contaminated")
+        or res.get("formal_scoring_allowed") is False
+    ):
+        return f"initial 检查点所属 run（{source_run_id}）已被宿主确认隔离污染，拒绝独立续更"
     if iso.get("contaminated"):
         segs = "、".join(iso.get("contaminated_segments") or ["whole"])
         return f"initial 检查点存在已确认隔离污染（段：{segs}），拒绝独立续更"
     pending = list(iso.get("pending_host_check") or [])
     if pending:
-        rec = suite_record
-        if rec is None:
-            auto_rec, _, _ = _discover_suite_record_for_checkpoints(initial_checkpoints_dir)
-            rec = auto_rec
-        res = (rec or {}).get("host_isolation_resolution") if isinstance(rec, dict) else None
         sig = _pending_isolation_signature(source_run_id, len(pending), pending)
         resolved = (
             isinstance(res, dict)

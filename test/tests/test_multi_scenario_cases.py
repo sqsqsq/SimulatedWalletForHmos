@@ -1179,6 +1179,191 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertTrue(v_res["ok"], v_res)
                 self.assertTrue(v_res["formal_scoring_allowed"], v_res)
 
+    def test_s28_host_confirmed_contamination_persists_across_real_refresh(self) -> None:
+        """S28 R6：同 run 经宿主 confirm_contaminated / acknowledge_contaminated 后，
+        下一次真实 refresh_record（仅替换扫描器与外部状态 I/O，保留真实 refresh_record 与消费入口）
+        必须保持 contaminated=True、preserve_contaminated/禁发/禁续更/禁正式评分；
+        同时保持 clear_pending、新待核再触发、不同 run 独立、历史已发回复只读幂等。"""
+        import copy  # noqa: PLC0415
+        import io  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+        import measure_run  # noqa: PLC0415
+        import run_case as rc  # noqa: PLC0415
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        snap = ROOT / "output" / "story" / "story-suite-20261201-233800" / "suite.json"
+        if not snap.is_file():
+            self.skipTest("缺少 233800 原快照")
+        orig_bytes = snap.read_bytes()
+        suite_copy = copy.deepcopy(json.loads(orig_bytes.decode("utf-8")))
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            s_dir = base / "story-suite-20261201-233800"
+            s_dir.mkdir(parents=True)
+            s_json = s_dir / "suite.json"
+            auto_rec = suite_copy["case_states"]["auto-topup"]
+            run_id = str(auto_rec.get("run_id") or "run-233800-auto")
+            auto_rec["run_id"] = run_id
+            auto_rec["status"] = rmc.WAITING_STATUS
+            auto_rec["last_awaiting"] = {"kind": "story_gate", "turn": 3, "prompt_complete": True}
+            auto_rec["interaction_state"] = "adaptive_reply_required"
+            auto_rec["last_adaptive_request"] = {"turn": 3, "kind": "story_gate", "prompt": "请确认"}
+            auto_rec["host_isolation_resolution"] = None
+            fake_run = s_dir / "cases" / "auto-topup" / run_id
+            fake_run.mkdir(parents=True)
+            (fake_run / "events.jsonl").write_text('{"type":"text","text":"probe"}\n', encoding="utf-8")
+            auto_rec["out_dir"] = str(fake_run)
+            suite_copy["bundle_root"] = str(s_dir)
+
+            # 写入一条已成功发送的历史回复，核确认污染+真实刷新后历史幂等仍可读、新发送被拦
+            obs_file = s_dir / "cases" / "auto-topup" / "observations.jsonl"
+            obs_file.write_text(json.dumps({
+                "kind": "interaction_reply", "result": "accepted",
+                "run_id": run_id, "turn": "3", "text": "同意业务定义",
+                "deliver": [], "covered_steps": [], "at": "2026-12-03T00:00:00",
+            }, ensure_ascii=False) + "\n", encoding="utf-8")
+            s_json.write_text(json.dumps(suite_copy, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            pending_scan = {
+                "contaminated": False,
+                "contaminated_segments": [],
+                "confirmed_findings": [],
+                "pending_host_check": list((auto_rec.get("isolation") or {}).get("pending_host_check") or [
+                    {"line": 12, "tool": "read", "access": "needs_review", "resolved_path": "c:/tmp/p1"},
+                    {"line": 24, "tool": "read", "access": "needs_review", "resolved_path": "c:/tmp/p2"},
+                ]),
+                "failed_attempts": [],
+                "open_calls": 0,
+            }
+
+            def _load_copy(_sid: str):
+                return s_dir, json.loads(s_json.read_text(encoding="utf-8"))
+
+            def _fake_state(_case: str, _rid: str | None = None):
+                return {
+                    "run_dir": str(fake_run),
+                    "run_id": _rid or run_id,
+                    "status": rmc.WAITING_STATUS,
+                    "awaiting_turn": 3,
+                    "awaiting_kind": "story_gate",
+                    "awaiting_prompt_complete": True,
+                }
+
+            # 仅替换扫描器与外部状态读取，保留真实 rmc.refresh_record 及全部消费入口！
+            with mock.patch.object(rmc, "load_suite", side_effect=_load_copy), \
+                    mock.patch.object(rmc, "run_pointer_state", side_effect=_fake_state), \
+                    mock.patch.object(rmc, "_refresh_live_native_sessions", return_value=None), \
+                    mock.patch.object(measure_run, "scan_events_isolation", return_value=pending_scan):
+
+                # 1) 初始刷新：pending_host_check -> review_pending_host_check
+                st0 = json.loads(s_json.read_text(encoding="utf-8"))
+                rec0 = rmc.refresh_record(st0["case_states"]["auto-topup"])
+                self.assertEqual("review_pending_host_check", rmc.derive_case_action(rec0))
+                self.assertFalse(bool((rec0.get("isolation") or {}).get("contaminated")))
+
+                # 2) 宿主 confirm_contaminated
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_cf:
+                    rc_cf = rmc.command_resolve_isolation(
+                        "story-suite-20261201-233800", "auto-topup", "confirm_contaminated",
+                        "核实该待核事件实际读取了工作区外路径")
+                self.assertEqual(0, rc_cf, out_cf.getvalue())
+                res_cf = json.loads(out_cf.getvalue())
+                self.assertEqual("preserve_contaminated", res_cf["action_after"])
+                self.assertTrue(res_cf["contaminated"])
+                self.assertFalse(res_cf["resolution"]["formal_scoring_allowed"])
+
+                # 3) 关键复现：再跑真实 refresh_record（同一扫描结果 contaminated=False, pending=2）
+                st1 = json.loads(s_json.read_text(encoding="utf-8"))
+                rec1 = rmc.refresh_record(st1["case_states"]["auto-topup"])
+                self.assertTrue(bool((rec1.get("isolation") or {}).get("contaminated")), "真实 refresh_record 冲掉了宿主已确认污染")
+                self.assertEqual("preserve_contaminated", rmc.derive_case_action(rec1), "真实刷新后动作退回 review_pending_host_check")
+                self.assertFalse(bool((rec1.get("isolation") or {}).get("formal_scoring_allowed", True)))
+                self.assertIsNotNone(rmc._isolation_action_block(rec1))
+
+                # 4) 真实刷新后消费入口：新回复被拒、续更被拒、历史同问同文幂等只读返回 already_sent=True
+                with mock.patch.object(rmc, "invoke_case") as inv_mock:
+                    with mock.patch("sys.stdout", new_callable=io.StringIO) as out_dup:
+                        rc_dup = rmc.command_reply(
+                            "story-suite-20261201-233800", "auto-topup", "同意业务定义",
+                            reply_kind="answered", run_id=run_id, turn="3")
+                    self.assertEqual(0, rc_dup, out_dup.getvalue())
+                    self.assertTrue(json.loads(out_dup.getvalue()).get("already_sent"))
+
+                    with mock.patch("sys.stdout", new_callable=io.StringIO) as out_new:
+                        rc_new = rmc.command_reply(
+                            "story-suite-20261201-233800", "auto-topup", "新的答复",
+                            reply_kind="answered", run_id=run_id, turn="4")
+                    self.assertEqual(1, rc_new, out_new.getvalue())
+                    self.assertIn("污染", out_new.getvalue())
+
+                    with mock.patch("sys.stdout", new_callable=io.StringIO) as out_res:
+                        rc_res = rmc.command_resume_update(
+                            "story-suite-20261201-233800", "auto-topup", "/story update AR90006")
+                    self.assertEqual(1, rc_res, out_res.getvalue())
+                    self.assertIn("污染", out_res.getvalue())
+                    inv_mock.assert_not_called()
+
+                # 5) 评分与独立续更门禁：verify_checkpoint_bundle 与 _initial_checkpoint_isolation_error 均拒绝宿主确认污染的同 run
+                cp_dir = fake_run / "checkpoints"
+                rev_dir = cp_dir / "initial.review"
+                rev_dir.mkdir(parents=True)
+                (rev_dir / "events.jsonl").write_text('{"type":"text","text":"probe"}\n', encoding="utf-8")
+                iso_err = rc._initial_checkpoint_isolation_error(cp_dir, source_run_id=run_id, suite_record=rec1)
+                self.assertIsNotNone(iso_err)
+                self.assertIn("宿主确认隔离污染", iso_err)
+
+                # 6) acknowledge_contaminated 后再次真实刷新：保持 contaminated=True、formal_scoring_allowed=False、仍禁新发与续更
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_ack:
+                    rc_ack = rmc.command_resolve_isolation(
+                        "story-suite-20261201-233800", "auto-topup", "acknowledge_contaminated",
+                        "已保全现场，停止正式评分")
+                self.assertEqual(0, rc_ack, out_ack.getvalue())
+                st2 = json.loads(s_json.read_text(encoding="utf-8"))
+                rec2 = rmc.refresh_record(st2["case_states"]["auto-topup"])
+                self.assertTrue(bool((rec2.get("isolation") or {}).get("contaminated")))
+                self.assertFalse(bool((rec2.get("isolation") or {}).get("formal_scoring_allowed", True)))
+                self.assertIsNotNone(rmc._isolation_action_block(rec2))
+
+                # 7) 不同 run 保持独立：切到新 run_id 后不受旧 run 的宿主确认污染影响
+                rec_new_run = copy.deepcopy(rec2)
+                rec_new_run["run_id"] = "run-fresh-independent-02"
+                clean_scan = {**pending_scan, "pending_host_check": []}
+                with mock.patch.object(measure_run, "scan_events_isolation", return_value=clean_scan):
+                    rec_new_run = rmc.refresh_record(rec_new_run)
+                self.assertFalse(bool((rec_new_run.get("isolation") or {}).get("contaminated")))
+                self.assertIsNone(rmc._isolation_action_block(rec_new_run))
+
+                # 8) 合法 clear_pending + 真实刷新保持已核清；出现新待核事件重新触发 review_pending_host_check
+                st_clr = copy.deepcopy(suite_copy)
+                st_clr["case_states"]["auto-topup"]["host_isolation_resolution"] = None
+                st_clr["case_states"]["auto-topup"]["isolation"] = {
+                    "contaminated": False, "contaminated_segments": [],
+                    "pending_host_check_count": len(pending_scan["pending_host_check"]),
+                    "pending_host_check": pending_scan["pending_host_check"],
+                }
+                s_json.write_text(json.dumps(st_clr, ensure_ascii=False, indent=2), encoding="utf-8")
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_cl:
+                    rc_cl = rmc.command_resolve_isolation(
+                        "story-suite-20261201-233800", "auto-topup", "clear_pending",
+                        "核实仅触达临时路径，无越界")
+                self.assertEqual(0, rc_cl, out_cl.getvalue())
+                st_cl1 = json.loads(s_json.read_text(encoding="utf-8"))
+                rec_cl1 = rmc.refresh_record(st_cl1["case_states"]["auto-topup"])
+                self.assertNotEqual("review_pending_host_check", rmc.derive_case_action(rec_cl1))
+                new_pending_scan = {
+                    **pending_scan,
+                    "pending_host_check": pending_scan["pending_host_check"] + [
+                        {"line": 99, "tool": "read", "access": "needs_review", "resolved_path": "c:/tmp/p3"}
+                    ],
+                }
+                with mock.patch.object(measure_run, "scan_events_isolation", return_value=new_pending_scan):
+                    rec_cl2 = rmc.refresh_record(rec_cl1)
+                self.assertEqual("review_pending_host_check", rmc.derive_case_action(rec_cl2))
+
+        self.assertEqual(orig_bytes, snap.read_bytes(), "原始 233800 suite.json 必须一字不动")
+
 
 if __name__ == "__main__":
     unittest.main()

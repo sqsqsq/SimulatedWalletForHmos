@@ -1995,6 +1995,7 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
                     "confirmed_findings": list(iso.get("confirmed_findings") or [])[:5],
                     "pending_host_check": list(iso.get("pending_host_check") or [])[:5],
                 }
+                record["isolation"] = _effective_isolation(record)
             except Exception:  # noqa: BLE001
                 pass
     record["source_restore_status"] = source_restore_status(state)
@@ -3726,9 +3727,39 @@ def _pending_host_check_resolved(record: dict[str, Any]) -> bool:
     )
 
 
+def _host_confirmed_contaminated(record: dict[str, Any], *, run_id: str | None = None) -> dict[str, Any] | None:
+    """若同一 run 已由宿主登记确认污染（confirmed_contaminated / preserved_contaminated），返回该登记。"""
+    res = record.get("host_isolation_resolution")
+    if not isinstance(res, dict):
+        return None
+    target_run = str(record.get("run_id") or "") if run_id is None else str(run_id or "")
+    if str(res.get("run_id") or "") != target_run or not target_run:
+        return None
+    if res.get("disposition") in ("confirmed_contaminated", "preserved_contaminated") or res.get("formal_scoring_allowed") is False:
+        return res
+    return None
+
+
+def _effective_isolation(record: dict[str, Any], *, base_iso: dict[str, Any] | None = None,
+                         run_id: str | None = None) -> dict[str, Any]:
+    """合并同一 run 的实时/回放扫描结果与宿主已确认污染登记，防止后续正常刷新冲掉宿主裁定。"""
+    iso = dict(base_iso if base_iso is not None else (record.get("isolation") or {}))
+    res = _host_confirmed_contaminated(record, run_id=run_id)
+    if res:
+        segs = list(iso.get("contaminated_segments") or [])
+        for seg in list(res.get("contaminated_segments") or []) or [current_segment(record)]:
+            if seg and seg not in segs:
+                segs.append(seg)
+        iso["contaminated"] = True
+        iso["contaminated_segments"] = segs
+        iso["host_confirmed_contaminated"] = True
+        iso["formal_scoring_allowed"] = False
+    return iso
+
+
 def _isolation_action_block(record: dict[str, Any]) -> str | None:
     """当单案存在隔离污染或未核实隔离访问时返回阻断说明，禁止直接继续答复或续更。"""
-    iso = record.get("isolation") or {}
+    iso = _effective_isolation(record)
     if bool(iso.get("contaminated")):
         return "当前 Case 已确认隔离污染，禁止继续答复或续更（须保全现场且不进入正式评分）"
     action = derive_case_action(record)
@@ -3743,7 +3774,7 @@ def _isolation_action_block(record: dict[str, Any]) -> str | None:
 def derive_case_action(record: dict[str, Any]) -> str:
     """从单案的真实运行状态、等待类型、聚合终点、隔离边界与检查点派生逐案下一动作。"""
     status = str(record.get("status") or "")
-    iso = record.get("isolation") or {}
+    iso = _effective_isolation(record)
     seg = current_segment(record)
     segs = list(iso.get("contaminated_segments") or [])
     contaminated_here = bool(iso.get("contaminated")) and (
@@ -4422,12 +4453,12 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
                 try:
                     import measure_run  # noqa: PLC0415
                     iso = measure_run.scan_events_isolation(ev_path, rp)
-                    iso_summary = {
+                    iso_summary = _effective_isolation(record, base_iso={
                         "contaminated": bool(iso.get("contaminated")),
                         "contaminated_segments": list(iso.get("contaminated_segments") or []),
                         "confirmed_count": len(iso.get("confirmed_findings") or []),
                         "pending_host_check_count": len(iso.get("pending_host_check") or []),
-                    }
+                    }, run_id=str(payload.get("run_id") or record.get("run_id") or ""))
                 except Exception as exc:  # noqa: BLE001
                     iso_summary = {"error": str(exc)}
         record.setdefault("checkpoints", {})[point] = {
@@ -4572,7 +4603,8 @@ def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, rea
     if case_id not in suite["case_states"]:
         raise SystemExit(f"[multi] Case 不在 suite 中: {case_id}")
     record = refresh_record(suite["case_states"][case_id])
-    iso = record.setdefault("isolation", {"contaminated": False, "contaminated_segments": [], "pending_host_check": []})
+    iso = _effective_isolation(record)
+    record["isolation"] = iso
     pending_count = _pending_host_check_count(record)
     contaminated = bool(iso.get("contaminated"))
 
@@ -4601,34 +4633,39 @@ def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, rea
         seg = current_segment(record)
         if "whole" not in segs and seg not in segs:
             segs.append(seg)
-        iso["contaminated"] = True
-        iso["contaminated_segments"] = segs
         record["contamination_acknowledged"] = False
         resolution = {
             "disposition": "confirmed_contaminated",
             "formal_scoring_allowed": False,
             "run_id": record.get("run_id"),
+            "contaminated_segments": list(segs),
             "pending_count": pending_count,
             "reason": reason.strip(),
             "at": now(),
         }
         record["host_isolation_resolution"] = resolution
+        iso = _effective_isolation(record)
+        record["isolation"] = iso
     else:  # acknowledge_contaminated
         if not contaminated:
             print(json.dumps({"ok": False, "case": case_id,
                               "error": "该 Case 未确认隔离污染，无需 acknowledge_contaminated"},
                              ensure_ascii=False, indent=2))
             return 1
+        segs = list(iso.get("contaminated_segments") or []) or [current_segment(record)]
         record["contamination_acknowledged"] = True
         resolution = {
             "disposition": "preserved_contaminated",
             "formal_scoring_allowed": False,
             "run_id": record.get("run_id"),
+            "contaminated_segments": list(segs),
             "pending_count": pending_count,
             "reason": reason.strip(),
             "at": now(),
         }
         record["host_isolation_resolution"] = resolution
+        iso = _effective_isolation(record)
+        record["isolation"] = iso
 
     append_event(suite, "case_isolation_resolved", case=case_id, disposition=disposition, reason=reason.strip())
     save_suite(path / "suite.json", suite)
@@ -5360,7 +5397,7 @@ def write_case_observation_record(suite: dict[str, Any],
         try:
             import measure_run  # noqa: PLC0415
             m = measure_run.measure(run_events, run_dir=run_events.parent)
-            iso = m.get("isolation_boundary") or {}
+            iso = _effective_isolation(record, base_iso=m.get("isolation_boundary") or {}, run_id=str(run_id))
             lines.extend(["", "## 隔离边界与审阅观测（只读回放）", ""])
             if iso.get("contaminated"):
                 segs = "、".join(iso.get("contaminated_segments") or [])
@@ -5368,12 +5405,14 @@ def write_case_observation_record(suite: dict[str, Any],
                 pending = iso.get("pending_host_check") or []
                 failed = iso.get("failed_attempts") or []
                 extra = []
+                if iso.get("host_confirmed_contaminated"):
+                    extra.append("含宿主确认污染（禁止正式评分）")
                 if pending:
                     extra.append(f"待宿主核实 {len(pending)} 处")
                 if failed:
                     extra.append(f"失败尝试 {len(failed)} 处")
                 extra_txt = f"；{'，'.join(extra)}" if extra else ""
-                lines.append(f"- **隔离越界**：检测到 {len(confirmed)} 处已确认外部访问（受污染段：`{segs}`{extra_txt}；仅路径文字 {len(iso.get('mentions_only') or [])} 条）；{iso.get('policy_note')}")
+                lines.append(f"- **隔离越界**：检测到 {len(confirmed)} 处已确认外部访问（受污染段：`{segs}`{extra_txt}；仅路径文字 {len(iso.get('mentions_only') or [])} 条）；{iso.get('policy_note') or '已触发受污染停评保全'}")
                 for f in (iso.get("findings") or [])[:10]:
                     detail = f" — {f['outcome_detail']}" if f.get("outcome_detail") else ""
                     lines.append(f"  - L{f['line']} [{f['segment']}] `{f['tool']}` {f['kind']}（{f['access']}）→ `{f['resolved_path']}`{detail}")

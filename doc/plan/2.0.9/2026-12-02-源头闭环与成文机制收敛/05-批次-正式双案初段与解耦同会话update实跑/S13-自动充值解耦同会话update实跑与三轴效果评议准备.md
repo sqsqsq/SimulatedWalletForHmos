@@ -10,7 +10,7 @@
 ## 2. 已定决定
 
 1. **解耦执行 `auto-topup` 同会话 `/story update`**：
-   - 只要 S12 中 `auto-topup` 初段 `contaminated == false` 且 `initial` 检查点已保全，不等待 `car-key-sharing` 是否跑完，直接在 `auto-topup` 原会话（同一 `--patch test/config/dsh-interactive.patch.yml` 配置）投放获准的 `update` 请求与改版评审输入（200→300 元改版及人工改稿）；
+   - 只要 S12 中 `auto-topup` 初段已核干净（同时满足 `isolation.contaminated == false`、无宿主确认污染登记，且 `pending_host_check_count == 0` 或当前事件集已由宿主 `resolve-isolation --disposition clear_pending` 核清）并完成 `checkpoint` → `promote-checkpoint` 保全，不等待 `car-key-sharing` 是否跑完，直接在 `auto-topup` 原会话（同一 `--patch test/config/dsh-interactive.patch.yml` 配置）投放获准的 `update` 请求与改版评审输入（200→300 元改版及人工改稿）；
    - 核实完整行为链：取材与 `inputs` 补料确认 → `prepare --result documents` 建立 `before/` 快照与共同底稿 `B` → 业务规则变更先修订蓝图升 revision 再三方合并 `AR/story.md`（保住人工有效改动）→ 写齐含「不变项与理由」表的 `update-notes.md`（`AC15`）→ 按影响独立复核 → `story` 重新登记、系统送审同件读回与 `update --action close` 收口（另在隔离副本核 `restore` 本地撤回保护）。
 2. **整理三轴评分原始事实与 1.9.9 金样并排对照材料**：
    - 在各 run 的 `evaluation/scorecard.md` 按 `story-init-score@1` 采集完整时间拆分、轮次、工具/子代理调用、图片与 SVG 审阅原件、知识四段链路证据，并与 [1.9.9 金样](../../../../../test/golden/README.md) 及 2.0.8 `233800` 上一轮逐维并排（标明新转正、新退步、持续缺失或不可比），交维护设计者独立复评并向用户提交建议分（未经用户确认不宣称达到评分目标）。
@@ -31,7 +31,7 @@
 
 ## 6. 完成条件
 
-1. `auto-topup` `update` 段在零越界污染下完成蓝图先改、三方合并、独审复核、重新归档读回与 `closed` 收口；
+1. `auto-topup` `update` 段在已核干净（`isolation.contaminated == false` 且 `pending_host_check_count == 0` 或当前事件集已核清、无宿主确认污染登记）下完成蓝图先改、三方合并、独审复核、重新归档读回与 `closed` 收口；
 2. 两案 `scorecard.md` 与 `@43` 59 项证据表齐备。
 
 ## 7. 验证入口
