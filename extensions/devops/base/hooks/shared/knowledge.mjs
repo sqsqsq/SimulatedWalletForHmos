@@ -1,7 +1,7 @@
 /**
  * 知识激活清单派生 —— 三类知识的唯一读取入口。
  *
- * **确定性激活**：只读 `manifest.yaml > provides.knowledge` 列出的文件，
+ * **确定性激活**：只读 `devops/knowledge/manifest.yaml` 的 `entries` 列出的启用文件，
  * 不扫描知识目录、不读未启用文件。目录里放一个未登记的知识文件，阶段读不到它。
  * 每个文件属于哪类知识，由它自己 frontmatter 的 `kind` 决定——清单只有一份。
  *
@@ -357,7 +357,7 @@ function parseFactFile(body, fm, rel, form, bad) {
  * 路径保持清单顺序与重复项（重复由激活派生出声），不扫描知识目录、不去重。
  *
  * 清单文件本身必须可读：读不到或解析失败都抛错，不当作「没有知识」。
- * 在可读的清单里，`provides.knowledge` 整条不写或为合法空列表，表示这个仓
+ * 在可读的清单里，`entries` 整条不写或为合法空列表，表示这个仓
  * 没有激活知识，返回空数组。至于登记了却读不到文件，由各消费者按职责出声。
  * 「写错了」是相反的处境：`knowledge:` 写成字符串或映射说明有人想登记什么但写坏了，
  * 都降成空集的话，一个填错的清单会安静地表现成一个什么都没登记的仓，
@@ -488,7 +488,7 @@ export function knowledgeRegistrations(projectRoot) {
 /**
  * 读激活清单并派生知识。
  *
- * **清单只有一份**（`provides.knowledge`）；「这个文件属于哪类」写在文件自己的
+ * **清单只有一份**（`devops/knowledge/manifest.yaml` 的 `entries`）；「这个文件属于哪类」写在文件自己的
  * frontmatter `kind` 里。清单里再按类分一次组就成了两份，那意味着新增一个知识文件
  * 要在两处登记，改一处忘另一处就是静默漂移，而它们本来就是同一件事。
  *

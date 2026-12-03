@@ -2288,7 +2288,8 @@ def run_gates(feature: str, out_dir: Path, facts: dict, *,
 def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                cli_config_id: str | None = None,
                start_phase_override: str | None = None,
-               end_at_override: str | None = None) -> int:
+               end_at_override: str | None = None,
+               resume_update_from_initial: bool = False) -> int:
     if run_id:
         case, out_dir, feature = _load_case(case_id, run_id)
         resolved_run_id = run_id
@@ -2364,7 +2365,30 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
     phase_slot_restored = False
     result["end_at"] = end_target.label(end_at)
     result["start_phase"] = start_phase
-    if should_migrate_feature_history(start_phase):
+    resume_initial_doc: dict[str, Any] | None = None
+    if resume_update_from_initial:
+        rp = out_dir / RESUME_FILE
+        if not rp.is_file():
+            raise SystemExit(f"[runner] --resume-update-from-initial 缺少 {RESUME_FILE}: {rp}")
+        try:
+            resume_initial_doc = json.loads(rp.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"[runner] 读取 {RESUME_FILE} 失败: {exc}") from None
+        rp.unlink(missing_ok=True)
+        entry = update_round(feature)
+        state.update(
+            checkpoint_stage="update",
+            update_entry_round=entry.get("last_closed"),
+            resumed_from_initial_run_id=resume_initial_doc.get("source_run_id"),
+            resumed_at=now_iso(),
+        )
+        refresh_worker_lease(out_dir, state, force=True, event="resume_update_independent", phase=start_phase)
+        feed.emit("resume_update_independent",
+                  source_run_id=resume_initial_doc.get("source_run_id"),
+                  initial_digest=resume_initial_doc.get("initial_digest"),
+                  text=observe.shorten(str(resume_initial_doc.get("text") or ""), 300))
+        runlog.event("独立续更", f"从已核 initial 快照（{resume_initial_doc.get('source_run_id')}）进入 update 段")
+    elif should_migrate_feature_history(start_phase):
         result["feature_history"] = migrate_feature_history(feature, start_phase, out_dir, resolved_run_id)
         feed.emit("feature_history_migrated", **result["feature_history"])
         result["workspace_seeded"] = seed_case_workspace(case_id, feature)
@@ -2426,16 +2450,19 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                 digest=source_manifest["pre_fingerprint"]["digest"][:16],
                 source_dirs=source_manifest["source_dirs"])
         with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
+            initial_prompt = (
+                str(resume_initial_doc["text"]).strip()
+                if resume_initial_doc is not None
+                else (case["prompt"].strip() if start_phase == "story"
+                      else resume_prompt(feature, start_phase, end_at,
+                                         [u["change_unit_id"] for u in observe_target(feature, end_at, case, start_phase)["units"]]))
+            )
             request = CliRunRequest(
                 cli=cli_config["name"], model=cli_config["model"],
                 profile=cli_config["profile"],
                 # 续跑不能复用用例的起手 prompt——那句「执行 /story init …」会让模型
                 # 重跑一遍已完成并闭环的上游阶段。
-                prompt=driver_prompt(
-                    case["prompt"].strip() if start_phase == "story"
-                    else resume_prompt(feature, start_phase, end_at,
-                                       [u["change_unit_id"] for u in observe_target(feature, end_at, case, start_phase)["units"]]),
-                    interactive),
+                prompt=driver_prompt(initial_prompt, interactive),
                 cwd=TARGET, soft_timeout_sec=NO_TIME_LIMIT, hard_timeout_sec=NO_TIME_LIMIT,
                 stop_grace_sec=STOP_GRACE, env=build_cli_env(
                     out_dir, cli_config["name"], cli_config["model"], cli_config.get("limit"),
@@ -4808,27 +4835,50 @@ def _system_target(feature: str, item: dict) -> tuple[Path, str]:
     return target, rel
 
 
+def _initial_checkpoint_isolation_error(initial_checkpoints_dir: Path) -> str | None:
+    """独立续更前核查已固定 initial 评审包的隔离记录：存在已确认污染或未核实待核项时拒绝续更。"""
+    ev_path = initial_checkpoints_dir / "initial.reports" / "events.jsonl"
+    if not ev_path.is_file():
+        return None
+    try:
+        import measure_run  # noqa: PLC0415
+        iso = measure_run.scan_events_isolation(ev_path, ev_path.parent)
+    except Exception as exc:  # noqa: BLE001
+        return f"读取 initial 评审包隔离记录失败: {exc}"
+    if iso.get("contaminated"):
+        segs = "、".join(iso.get("contaminated_segments") or ["whole"])
+        return f"initial 检查点存在已确认隔离污染（段：{segs}），拒绝独立续更"
+    pending = list(iso.get("pending_host_check") or [])
+    if pending:
+        return f"initial 检查点存在 {len(pending)} 项未核实隔离访问（pending_host_check），拒绝独立续更"
+    return None
+
+
 def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
                       review_feedback: str | None = None) -> int:
-    """评完第一段，把第二段的业务请求投给还停着的那个 worker。
+    """评完第一段，把第二段的业务请求投进 update 段。
 
-    投的是**一句正常的业务话**（`/story update <编号>`），不是测试控制语句——
-    被测模型看到的必须与真实使用时一模一样。不给 `--text` 时取 case.yaml 的 `update_request`，与第一段的 `prompt`
-    同一条路：从文件读出原文、按参数列表交给 CLI，中间不经 shell（Git Bash 会把命令行里以 `/` 开头的参数改写成 Windows 路径）。
-    `--deliver` 的顺序与 reply 一致：先把材料放进去，再排这句话；反了的话，模型会照着话去看一个还不存在的东西。
+    支持两条正式接续路径：
+    1. 同会话续更：原 worker 仍停在 `awaiting_kind == initial_checkpoint`，写 `resume.json` 唤醒原会话；
+    2. 独立快照续更：原 run 已终态结束（如 S12 已收工），基于已验干净且与回流一致的 `checkpoints/initial`
+       恢复工作区 feature 树、投放更新输入，并独立拉起新 run 进入 update 段（不依赖原 worker 存活）。
     """
     case, out_dir, feature = _load_case(case_id)
-    text = (text or "").strip() or str(case.get("update_request") or "").strip()
+    text = (text or "").strip() or str((case or {}).get("update_request") or "").strip()
     if not text:
         print(json.dumps({"ok": False, "error": "case.yaml 没有 update_request，也没给 --text"}, ensure_ascii=False))
         return 1
     state = reconcile_worker_state(out_dir, read_state(out_dir))
+    same_session = True
     if state.get("awaiting_kind") != "initial_checkpoint":
-        print(json.dumps({"ok": False, "error": "worker 没有停在第一检查点上"
-                                                f"（现在 {state.get('awaiting_kind') or state.get('status') or '没在跑'}）"},
-                         ensure_ascii=False))
-        return 1
-    if state.get("after_initial") != "update":
+        same_session = False
+        if state.get("status") not in TERMINAL_STATUS:
+            print(json.dumps({"ok": False, "error": "worker 没有停在第一检查点上，也未进入可独立续更的终态"
+                                                    f"（现在 {state.get('awaiting_kind') or state.get('status') or '没在跑'}）"},
+                             ensure_ascii=False))
+            return 1
+    after_initial = str(state.get("after_initial") or (case or {}).get("after_initial") or "").strip()
+    if after_initial != "update":
         print(json.dumps({"ok": False, "error": "这个 Case 没配 after_initial: update，没有第二段："
                                                 "检查点上只能 reply 本段的交付选择或 conclude"}, ensure_ascii=False))
         return 1
@@ -4846,30 +4896,116 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
         print(json.dumps({"ok": False, "error": "第一段检查点原件校验失败或存在待核缺项，拒绝续跑：" + "；".join(reasons),
                           "checkpoint_integrity": cp_check}, ensure_ascii=False))
         return 1
-    # 先投材料、再排话：反了的话，模型会照着那句话去看一个还不存在的东西。全部输入写前已核完；
-    # 执行中途失败不排话、不启动模型，已投与未投照实报。
+    iso_err = _initial_checkpoint_isolation_error(out_dir / "checkpoints")
+    if iso_err:
+        print(json.dumps({"ok": False, "error": iso_err}, ensure_ascii=False))
+        return 1
+
+    if same_session:
+        try:
+            delivered = deliver_update_inputs(case_id, feature, out_dir,
+                                              Path(review_feedback) if review_feedback else None, list(deliver or []))
+        except UpdateDeliveryError as exc:
+            print(json.dumps({"ok": False, "error": exc.error, "delivered": exc.done, "failed": exc.failed,
+                              "not_delivered": exc.pending}, ensure_ascii=False))
+            return 1
+        out_dir.mkdir(parents=True, exist_ok=True)
+        queued_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        (out_dir / RESUME_FILE).write_text(
+            json.dumps({"text": text, "at": queued_at, "mode": "same_session"}, ensure_ascii=False),
+            encoding="utf-8")
+        record_path = out_dir / UPDATE_DELIVERY_RECORD
+        try:
+            payload = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
+            payload.update(request=text, queued_at=queued_at)
+            _atomic_write(record_path, json.dumps(payload, ensure_ascii=False, indent=2))
+        except (OSError, ValueError):
+            pass
+        print(json.dumps({"ok": True, "mode": "same_session", "case": case_id, "run_id": state.get("run_id"),
+                          "queued": text[:200], "delivered": delivered,
+                          "delivery_record": str(record_path)}, ensure_ascii=False))
+        return 0
+
+    # 独立快照续更路径：确认无并发活动 run → 以已核 initial 快照恢复工作区 feature 树 → 建新 run → 投更新材料 → 拉起 worker
+    active = run_layout.read_pointer(OUT_ROOT, case_id, "active")
+    if active:
+        active_dir, _ = run_layout.resolve_run(OUT_ROOT, case_id, str(active["run_id"]))
+        prev = reconcile_worker_state(active_dir, read_state(active_dir))
+        if prev.get("status") in TERMINAL_STATUS:
+            run_layout.publish_latest(OUT_ROOT, case_id, str(active["run_id"]), str(prev["status"]))
+        else:
+            print(json.dumps({"ok": False, "error": f"存在未结束的活动 run {active['run_id']}（status={prev.get('status')}），拒绝并发独立续更"},
+                             ensure_ascii=False))
+            return 1
+    feature_dst = REPO_ROOT / "doc" / "features" / feature
+    if feature_dst.exists():
+        shutil.rmtree(_long(feature_dst))
+    feature_dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(_long(initial_tree), _long(feature_dst))
+
+    cli_config = select_cli(CLI_CONFIGURATIONS, state.get("cli_config_id"))
+    new_out_dir, new_run_id = run_layout.create_run(OUT_ROOT, case_id)
     try:
-        delivered = deliver_update_inputs(case_id, feature, out_dir,
+        delivered = deliver_update_inputs(case_id, feature, new_out_dir,
                                           Path(review_feedback) if review_feedback else None, list(deliver or []))
     except UpdateDeliveryError as exc:
+        run_layout.publish_latest(OUT_ROOT, case_id, new_run_id, "update_delivery_failed")
         print(json.dumps({"ok": False, "error": exc.error, "delivered": exc.done, "failed": exc.failed,
                           "not_delivered": exc.pending}, ensure_ascii=False))
         return 1
-    out_dir.mkdir(parents=True, exist_ok=True)
     queued_at = time.strftime("%Y-%m-%d %H:%M:%S")
-    (out_dir / RESUME_FILE).write_text(
-        json.dumps({"text": text, "at": queued_at}, ensure_ascii=False),
-        encoding="utf-8")
-    # 投放记录同一处补上第二段请求与排队时刻；收到按各件来源核（见 reconcile_update_receipts），不在这里补。
-    record_path = out_dir / UPDATE_DELIVERY_RECORD
+    source_run_id = str(state.get("run_id") or out_dir.name)
+    (new_out_dir / RESUME_FILE).write_text(
+        json.dumps({
+            "text": text, "at": queued_at, "mode": "independent_from_initial",
+            "source_run_id": source_run_id, "initial_checkpoint": str(initial_tree),
+            "initial_digest": cp_check.get("tree_digest"),
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    record_path = new_out_dir / UPDATE_DELIVERY_RECORD
     try:
         payload = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
-        payload.update(request=text, queued_at=queued_at)
+        payload.update(request=text, queued_at=queued_at, mode="independent_from_initial", source_run_id=source_run_id)
         _atomic_write(record_path, json.dumps(payload, ensure_ascii=False, indent=2))
     except (OSError, ValueError):
         pass
-    print(json.dumps({"ok": True, "case": case_id, "queued": text[:200], "delivered": delivered,
-                      "delivery_record": str(record_path)}, ensure_ascii=False))
+    new_state = {
+        "case": case_id, "run_id": new_run_id, "feature": feature, "pid": None,
+        "status": "starting", "started_at": queued_at,
+        "requested_start_phase": "story", "requested_end_at": state.get("requested_end_at"),
+        "after_initial": "update", "checkpoint_stage": "update",
+        "resumed_from_initial_run_id": source_run_id, "cli_config_id": cli_config["id"],
+    }
+    refresh_worker_lease(new_out_dir, new_state, force=True, event="worker_starting_independent_update")
+    argv = [sys.executable, str(HERE / "run_case.py"), case_id, "run", "--prepared",
+            "--run-id", new_run_id, "--cli-config", cli_config["id"], "--resume-update-from-initial"]
+    if state.get("requested_end_at"):
+        argv.extend(("--end-at", str(state["requested_end_at"])))
+    kwargs: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+                               | subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW}
+                              if sys.platform == "win32" else {"start_new_session": True})
+    try:
+        with (new_out_dir / "worker.log").open("w", encoding="utf-8") as log:
+            proc = subprocess.Popen(argv, cwd=str(REPO_ROOT), stdin=subprocess.DEVNULL,
+                                    stdout=log, stderr=subprocess.STDOUT, env=_clean_git_env(), **kwargs)
+    except OSError as exc:
+        write_state(new_out_dir, {**new_state, "status": "worker_start_failed", "error": str(exc)})
+        run_layout.publish_latest(OUT_ROOT, case_id, new_run_id, "worker_start_failed")
+        print(json.dumps({"ok": False, "status": "worker_start_failed", "error": str(exc)}, ensure_ascii=False))
+        return 1
+    new_state = read_state(new_out_dir) or new_state
+    if new_state.get("status") == "starting" and not new_state.get("pid"):
+        new_state["pid"] = proc.pid
+        refresh_worker_lease(new_out_dir, new_state, force=True, event="worker_spawned_independent_update")
+    print(json.dumps({
+        "ok": True, "mode": "independent_from_initial", "case": case_id,
+        "run_id": new_run_id, "source_run_id": source_run_id,
+        "worker_pid": proc.pid, "status": new_state.get("status", "starting"),
+        "initial_digest": cp_check.get("tree_digest"),
+        "queued": text[:200], "delivered": delivered,
+        "delivery_record": str(record_path),
+    }, ensure_ascii=False))
     return 0
 
 
@@ -5135,13 +5271,16 @@ def main() -> int:
     ap.add_argument("--turn", default=None, help="reply：要回的那一问的 turn，与 --run-id 一起核当前等待对象")
     ap.add_argument("--review-feedback-file", default=None,
                     help="resume-update：人工区意见（每条 source_item / decision_id / verdict / opinion）")
+    ap.add_argument("--resume-update-from-initial", action="store_true",
+                    help="内部：从已核 initial 快照独立拉起 update 段（不依赖原 worker 存活）")
     args = ap.parse_args()
 
     if args.command == "run":
         return foreground(args.case_id, prepared=args.prepared, run_id=args.run_id,
                           cli_config_id=args.cli_config,
                           start_phase_override=args.start_phase,
-                          end_at_override=args.end_at)
+                          end_at_override=args.end_at,
+                          resume_update_from_initial=args.resume_update_from_initial)
     if args.command == "start":
         return cmd_start(args.case_id, args.start_phase, args.end_at,
                          args.cli_config)

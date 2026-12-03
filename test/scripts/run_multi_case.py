@@ -1266,16 +1266,65 @@ def _complete_current_attempt(record: dict[str, Any], *, status: str,
             return
 
 
+def _validated_case_workspace(suite: dict[str, Any], record: dict[str, Any]) -> Path:
+    """统一校验本 suite 已登记的 Case 工作区：支持互不共父的中性目录与历史 sw-story 布局，
+    严禁落入主仓、严禁软链接、严禁脱离已登记受控父目录。"""
+    workspace_text = str(record.get("workspace") or "").strip()
+    if not workspace_text:
+        raise SystemExit(f"[multi] Case 缺少已登记 workspace: {record.get('case')}")
+    raw_ws = Path(workspace_text)
+    if raw_ws.is_symlink():
+        raise SystemExit(f"[multi] 拒绝软链接 Case workspace: {raw_ws}")
+    workspace = raw_ws.resolve()
+    if not workspace.is_dir():
+        raise SystemExit(f"[multi] 非法 Case workspace: {workspace}")
+    if workspace.is_relative_to(REPO_ROOT):
+        raise SystemExit(f"[multi] Case workspace 落在主仓里，拒绝调用: {workspace}")
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    parent_text = str(record.get("workspace_parent") or "").strip()
+    if parent_text:
+        raw_parent = Path(parent_text)
+        if raw_parent.is_symlink():
+            raise SystemExit(f"[multi] 拒绝软链接 Case workspace_parent: {raw_parent}")
+        expected_parent = raw_parent.resolve()
+        if expected_parent == temp_root or not expected_parent.is_relative_to(temp_root):
+            raise SystemExit(f"[multi] Case workspace_parent 越界: {expected_parent}")
+        tpl_text = str(suite.get("workspace_template") or "").strip()
+        if tpl_text and expected_parent == Path(tpl_text).resolve().parent:
+            raise SystemExit(f"[multi] Case workspace 与模板共父，拒绝调用: {workspace}")
+        if workspace.parent != expected_parent:
+            raise SystemExit(f"[multi] 非法 Case workspace: {workspace}")
+        return workspace
+    expected_root = Path(str(suite.get("workspace_root") or workspace.parent)).resolve()
+    if not workspace.is_relative_to(expected_root):
+        raise SystemExit(f"[multi] 非法 Case workspace: {workspace}")
+    return workspace
+
+
 def prepare_case_retry(suite: dict[str, Any], record: dict[str, Any]) -> None:
     """Recreate one isolated Case from the suite's immutable inputs."""
     workspace_root = Path(str(suite["workspace_root"])).resolve()
-    workspace = (workspace_root / str(record["case"])).resolve()
-    if workspace == workspace_root or not workspace.is_relative_to(workspace_root):
-        raise RuntimeError(f"重跑 workspace 越界: {workspace}")
-    if workspace.is_symlink():
-        raise RuntimeError(f"重跑拒绝软链接 workspace: {workspace}")
-    if workspace.exists():
-        shutil.rmtree(workspace, onexc=_clear_readonly_and_retry)
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    parent_text = str(record.get("workspace_parent") or "").strip()
+    if parent_text:
+        raw_parent = Path(parent_text)
+        if raw_parent.is_symlink():
+            raise RuntimeError(f"重跑拒绝软链接 workspace_parent: {raw_parent}")
+        old_parent = raw_parent.resolve()
+        if (old_parent == temp_root or not old_parent.is_relative_to(temp_root)
+                or old_parent == workspace_root or old_parent.is_relative_to(REPO_ROOT)):
+            raise RuntimeError(f"重跑 workspace_parent 越界: {old_parent}")
+        if old_parent.exists():
+            shutil.rmtree(old_parent, onexc=_clear_readonly_and_retry)
+    else:
+        raw_ws_text = str(record.get("workspace") or "").strip()
+        workspace = Path(raw_ws_text).resolve() if raw_ws_text else (workspace_root / str(record["case"])).resolve()
+        if workspace == workspace_root or not workspace.is_relative_to(workspace_root):
+            raise RuntimeError(f"重跑 workspace 越界: {workspace}")
+        if workspace.is_symlink():
+            raise RuntimeError(f"重跑拒绝软链接 workspace: {workspace}")
+        if workspace.exists():
+            shutil.rmtree(workspace, onexc=_clear_readonly_and_retry)
 
     system = requirement_system_path(workspace_root, str(record["case"])).resolve()
     system_root = (Path(tempfile.gettempdir()) / REQUIREMENT_SYSTEM_SIBLING).resolve()
@@ -1287,7 +1336,7 @@ def prepare_case_retry(suite: dict[str, Any], record: dict[str, Any]) -> None:
         shutil.rmtree(system, onexc=_clear_readonly_and_retry)
 
     record.update({
-        "workspace": None, "workspace_status": "recreating", "adapter_seed": None, "git_boundary": None,
+        "workspace": None, "workspace_parent": None, "workspace_status": "recreating", "adapter_seed": None, "git_boundary": None,
         "run_id": None, "worker_pid": None, "cursor": 0, "model_cursor": 0,
         "last_phase": None, "current_phase": None,
         "highest_phase_reached": None, "phase_source": None,
@@ -1556,7 +1605,7 @@ def load_interaction_script(case_id: str) -> tuple[dict[str, Any], ...]:
             raise SystemExit(
                 f"[multi] interaction-script.yaml 第 {index} 项 segment 非法: "
                 f"{case_id}: {segment}（可用：initial / update）")
-        output.append({
+        entry: dict[str, Any] = {
             "id": str(item.get("id") or f"reply-{index}"),
             "text": str(item["text"]).strip(),
             "segment": segment,
@@ -1564,7 +1613,12 @@ def load_interaction_script(case_id: str) -> tuple[dict[str, Any], ...]:
             "expected_kind": str(item.get("expected_kind") or "story_gate"),
             "expected_phase": expected_phase,
             "deliver": deliver,
-        })
+        }
+        for extra in ("applies_to", "exclude_when", "non_business_fallback"):
+            val = str(item.get(extra) or "").strip()
+            if val:
+                entry[extra] = val
+        output.append(entry)
     return tuple(output)
 
 
@@ -2266,33 +2320,83 @@ def _state_evidence(output_path: Path) -> list[dict[str, Any]]:
     return evidence
 
 
-def cleanup_previous_test_runs(new_bundle_root: Path, new_suite_id: str) -> dict[str, Any]:
-    """起跑前清理本机临时根 `sw-story/` 下的旧现场：旧 Case 工作区、离线模板，不论名字。
+def _registered_neutral_cleanup_paths(suite: dict[str, Any], temp_root: Path,
+                                      legacy_parent: Path) -> tuple[list[Path], list[str]]:
+    """收集一个已在 suite.json 登记的中性临时目录集合（模板父目录 + 各 Case 独立父目录 + 需求系统副本）。
+    仅收集真实存在且位于 temp_root 下的受控目录；越界或软链接记录在 boundary_errors 中由预检阻断。"""
+    raw_candidates: list[Path] = []
+    ws_root_text = str(suite.get("workspace_root") or "").strip()
+    if ws_root_text:
+        raw_candidates.append(Path(ws_root_text))
+    for rec in (suite.get("case_states") or {}).values():
+        if not isinstance(rec, dict):
+            continue
+        p_text = str(rec.get("workspace_parent") or "").strip()
+        if p_text:
+            raw_candidates.append(Path(p_text))
+        else:
+            w_text = str(rec.get("workspace") or "").strip()
+            if w_text:
+                wp = Path(w_text)
+                if wp.name == NEUTRAL_PROJECT_DIR:
+                    raw_candidates.append(wp.parent)
+    existing: list[Path] = []
+    seen: set[str] = set()
+    boundary_errors: list[str] = []
+    for raw in raw_candidates:
+        key = str(raw).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        is_link = raw.is_symlink()
+        if not is_link and not raw.exists():
+            continue
+        resolved = raw.resolve()
+        # 归属 legacy sw-story 的由旧分支统一扫描处理，不重复记账
+        if not is_link and resolved.is_relative_to(legacy_parent):
+            continue
+        if (is_link or resolved.parent != temp_root or resolved == temp_root
+                or resolved.is_relative_to(REPO_ROOT) or resolved.is_relative_to(OUT_ROOT.resolve())):
+            boundary_errors.append(f"link or path boundary: {raw}")
+            continue
+        existing.append(resolved)
+    if existing and ws_root_text:
+        sys_root = requirement_system_root(Path(ws_root_text))
+        if sys_root.is_dir() and not sys_root.is_symlink():
+            existing.append(sys_root.resolve())
+    return existing, boundary_errors
 
-    每个子目录先核：在临时根内、不是链接；`output/story/<名>/suite.json` 在的，按它核终态与 worker；
-    不在的，进程清单里不能有引用它的命令；任何 state/lease 仍活动的保留现场并在删除前停下。
-    全部安全才删；它的需求系统副本按 `requirement_system_root` 由同一工作区根算出确切位置一并删。
-    某项删不掉记 warning，其它照删，本次照常继续。`output/` 下的运行证据不删。
+
+def cleanup_previous_test_runs(new_bundle_root: Path, new_suite_id: str) -> dict[str, Any]:
+    """起跑前清理旧现场：既覆盖历史临时根 `sw-story/`，也覆盖 `output/story/*/suite.json` 中已登记的
+    中性受控临时目录（模板父目录、各 Case 独立父目录及其需求系统副本）；不碰无关临时目录与 `output/` 证据。
+
+    每个目标先核：在受控临时根内、不是链接；有 `suite.json` 的按它核终态与 worker；
+    不在的（仅限 `sw-story/` 孤儿）核进程清单无引用；任何 state/lease 仍活动的保留现场并在删除前停下。
+    全部安全才删；某项删不掉记 warning，其它照删，本次照常继续。`output/` 下的运行证据永不删。
     """
     output_root = OUT_ROOT.resolve()
-    workspace_parent = (Path(tempfile.gettempdir()) / "sw-story").resolve()
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    workspace_parent = (temp_root / "sw-story").resolve()
     new_bundle_root = new_bundle_root.resolve()
     inventory_ok, processes, inventory_error = _process_inventory()
     names = sorted(path.name for path in workspace_parent.iterdir()
                    if path.is_dir() and path.name != new_suite_id) if workspace_parent.is_dir() else []
     report: dict[str, Any] = {
-        "schema_version": 1, "new_suite_id": new_suite_id, "workspace_root": str(workspace_parent),
+        "schema_version": 2, "new_suite_id": new_suite_id, "workspace_root": str(workspace_parent),
         "process_inventory_ok": inventory_ok,
         "process_inventory_error": inventory_error,
         "targets": [], "status": "preflight", "started_at": now(),
     }
     blockers: list[str] = []
+    seen_suites: set[str] = set()
     for name in names:
+        seen_suites.add(name)
         raw_workspace = workspace_parent / name
         workspace_path = raw_workspace.resolve()
         output_path = output_root / name
         suite = read_json(output_path / "suite.json")
-        target = {"suite_id": name, "workspace": str(workspace_path),
+        target = {"suite_id": name, "workspace": str(workspace_path), "layout": "legacy_sw_story",
                   "has_suite_json": isinstance(suite, dict), "status": "checked"}
         report["targets"].append(target)
         if raw_workspace.is_symlink() or workspace_path.parent != workspace_parent:
@@ -2326,10 +2430,6 @@ def cleanup_previous_test_runs(new_bundle_root: Path, new_suite_id: str) -> dict
             target.update({"suite_status": suite.get("status"),
                            "case_statuses": statuses, "worker_pids": pids,
                            "live_worker_pids": live_pids})
-            # `harness_contaminated` 也是终态：它是在**全部 Case 都终态之后**才算出来的
-            # （见 finalize_suite_status），说的是「跑完了，但跑的过程中机制面被人改过」。
-            # 漏掉它的代价不是少清一次：那一轮 suite 会永远挡住之后每一次起跑，
-            # 而它早就结束了、一个活进程都没有。
             terminal_suite = str(suite.get("status")) in {
                 "finished", "failed", "stopped", "harness_contaminated"}
             if not terminal_suite or live_pids:
@@ -2350,6 +2450,67 @@ def cleanup_previous_test_runs(new_bundle_root: Path, new_suite_id: str) -> dict
                 blockers.append(f"{name}: orphan process")
                 continue
         target["status"] = "ready_to_delete"
+
+    # 扫描 output/story/*/suite.json 中登记的 2.0.9 分案中性临时目录（只清已登记受控路径，绝不扫无关临时目录）
+    if output_root.is_dir():
+        for suite_dir in sorted(p for p in output_root.iterdir() if p.is_dir()):
+            name = suite_dir.name
+            if name == new_suite_id or name in seen_suites:
+                continue
+            suite = read_json(suite_dir / "suite.json")
+            if not isinstance(suite, dict):
+                continue
+            cleanup_paths, boundary_errs = _registered_neutral_cleanup_paths(suite, temp_root, workspace_parent)
+            if not cleanup_paths and not boundary_errs:
+                continue
+            target = {
+                "suite_id": name,
+                "workspace": str(suite.get("workspace_root") or (cleanup_paths[0] if cleanup_paths else "")),
+                "cleanup_paths": [str(p) for p in cleanup_paths],
+                "layout": "registered_neutral",
+                "has_suite_json": True,
+                "status": "checked",
+            }
+            report["targets"].append(target)
+            if boundary_errs:
+                target["status"] = "blocked_path_boundary"
+                target["boundary_errors"] = boundary_errs
+                blockers.append(f"{name}: {'; '.join(boundary_errs)}")
+                continue
+            states = _state_evidence(suite_dir)
+            target["state_evidence"] = states
+            if any(item["active"] for item in states):
+                target["status"] = "blocked_active_state_or_lease"
+                blockers.append(f"{name}: active state, pid or lease")
+                continue
+            if str(suite.get("suite_id") or "") != name:
+                target["status"] = "blocked_suite_id_mismatch"
+                blockers.append(f"{name}: suite id mismatch")
+                continue
+            statuses = [str(item.get("status")) for item in
+                        (suite.get("case_states") or {}).values()
+                        if isinstance(item, dict)]
+            pids = [int(item.get("worker_pid")) for item in
+                    (suite.get("case_states") or {}).values()
+                    if isinstance(item, dict) and item.get("worker_pid")]
+            live_pids = [
+                int(item["worker_pid"]) for item in
+                (suite.get("case_states") or {}).values()
+                if isinstance(item, dict) and item.get("worker_pid")
+                and str(item.get("status")) not in TERMINAL_STATUS
+                and _pid_alive(int(item["worker_pid"]), item.get("started_at"))
+            ]
+            target.update({"suite_status": suite.get("status"),
+                           "case_statuses": statuses, "worker_pids": pids,
+                           "live_worker_pids": live_pids})
+            terminal_suite = str(suite.get("status")) in {
+                "finished", "failed", "stopped", "harness_contaminated"}
+            if not terminal_suite or live_pids:
+                target["status"] = "blocked_active_suite"
+                blockers.append(f"{name}: active suite or worker")
+                continue
+            target["status"] = "ready_to_delete"
+
     if blockers:
         report["status"] = "blocked"
         report["blockers"] = blockers
@@ -2362,8 +2523,11 @@ def cleanup_previous_test_runs(new_bundle_root: Path, new_suite_id: str) -> dict
     for target in report["targets"]:
         removed: list[str] = []
         target["deletion_attempts"] = []
-        workspace_path = Path(target["workspace"])
-        paths = [p for p in (workspace_path, requirement_system_root(workspace_path)) if p.is_dir()]
+        if target.get("layout") == "registered_neutral":
+            paths = [Path(p) for p in (target.get("cleanup_paths") or []) if Path(p).is_dir()]
+        else:
+            workspace_path = Path(target["workspace"])
+            paths = [p for p in (workspace_path, requirement_system_root(workspace_path)) if p.is_dir()]
         failure = None
         for target_path in paths:
             # 每一次删除的全部尝试先进报告，再看成没成：失败不能把已有的尝试记录一起带走
@@ -2442,13 +2606,8 @@ def invoke_case(case_id: str, command: str, *args: str,
     cwd = REPO_ROOT
     if suite is not None:
         case = suite.get("case_states", {}).get(case_id) or {}
-        workspace_text = str(case.get("workspace") or "").strip()
-        if workspace_text:
-            workspace = Path(workspace_text).resolve()
-            expected_root = Path(str(suite.get("workspace_root") or workspace.parent)).resolve()
-            if not workspace.is_relative_to(expected_root) or not workspace.is_dir():
-                raise SystemExit(f"[multi] 非法 Case workspace: {workspace}")
-            cwd = workspace
+        if str(case.get("workspace") or "").strip():
+            cwd = _validated_case_workspace(suite, case)
     result = subprocess.run(
         [sys.executable, str(run_script), case_id, command, *args],
         cwd=str(cwd), capture_output=True, text=True,
@@ -3477,6 +3636,24 @@ ACTIONABLE_CASE_ACTIONS = frozenset({
 })
 
 
+def _pending_host_check_count(record: dict[str, Any]) -> int:
+    """返回隔离待核实事件真实总数（兼容样本列表截断与历史完整计数）。"""
+    iso = record.get("isolation") or {}
+    pending_checks = list(iso.get("pending_host_check") or [])
+    return max(len(pending_checks), int(iso.get("pending_host_check_count") or 0))
+
+
+def _isolation_action_block(record: dict[str, Any]) -> str | None:
+    """当单案存在未确认污染或未核实隔离访问时返回阻断说明，禁止直接继续答复或续更。"""
+    action = derive_case_action(record)
+    if action == "preserve_contaminated":
+        return "当前 Case 存在未确认的隔离污染（preserve_contaminated），须先保全现场并完成宿主处置，禁止继续答复或续更"
+    if action == "review_pending_host_check":
+        cnt = _pending_host_check_count(record)
+        return f"当前 Case 存在 {cnt} 项未核实隔离访问（review_pending_host_check），须先核实处置，禁止继续答复或续更"
+    return None
+
+
 def derive_case_action(record: dict[str, Any]) -> str:
     """从单案的真实运行状态、等待类型、聚合终点、隔离边界与检查点派生逐案下一动作。"""
     status = str(record.get("status") or "")
@@ -3486,13 +3663,12 @@ def derive_case_action(record: dict[str, Any]) -> str:
     contaminated_here = bool(iso.get("contaminated")) and (
         not segs or "whole" in segs or seg in segs
     )
-    if status in TERMINAL_STATUS:
-        return "preserve_contaminated" if contaminated_here and not record.get("contamination_acknowledged") else "terminal"
-    if contaminated_here:
+    if contaminated_here and (status not in TERMINAL_STATUS or not record.get("contamination_acknowledged")):
         return "preserve_contaminated"
-    pending_checks = list(iso.get("pending_host_check") or [])
-    if (pending_checks or int(iso.get("pending_host_check_count") or 0) > 0) and not record.get("pending_host_check_acknowledged"):
+    if _pending_host_check_count(record) > 0 and not record.get("pending_host_check_acknowledged"):
         return "review_pending_host_check"
+    if status in TERMINAL_STATUS:
+        return "terminal"
     if status != WAITING_STATUS:
         return "wait_progress"
     awaiting = record.get("last_awaiting") or {}
@@ -3611,6 +3787,7 @@ def control_payload(suite: dict[str, Any], *,
         closure = record.get("closure") or {}
         iso = record.get("isolation") or {}
         pending_checks = list(iso.get("pending_host_check") or [])
+        pending_count = _pending_host_check_count(record)
         case_views.append({
             "case": record.get("case"), "feature": record.get("feature"),
             "run_id": record.get("run_id"), "status": record.get("status"),
@@ -3632,7 +3809,7 @@ def control_payload(suite: dict[str, Any], *,
                 "story_plan_target": closure.get("story_plan_target"),
             } if closure else None,
             "isolation": record.get("isolation"),
-            "pending_host_check_count": len(pending_checks),
+            "pending_host_check_count": pending_count,
             "pending_host_check": pending_checks[:5],
             "attempt": record.get("current_attempt"),
             "cli_config_id": record.get("cli_config_id"),
@@ -3654,12 +3831,12 @@ def control_payload(suite: dict[str, Any], *,
             "stalled": record.get("stalled"),
             "last_error": record.get("last_error"),
         })
-    if terminal:
-        next_action = "finalize"
-    elif adaptive:
+    if adaptive and not terminal:
         next_action = "reply_then_poll"
     elif any_actionable:
         next_action = "host_action_required"
+    elif terminal:
+        next_action = "finalize"
     else:
         next_action = "poll_after_interval"
     any_waiting = any(v["action"] in ACTIONABLE_CASE_ACTIONS for v in case_views)
@@ -3787,10 +3964,8 @@ WATCH_MAX_FAILURES = 3
 
 
 def watch_exit_reason(payload: dict[str, Any]) -> str | None:
-    """这一次 poll 之后该不该把控制权交回宿主：仅当 suite 终态或有逐案可执行宿主动作时退出。
-    已固定初段快照且保活等待评审的案（`await_initial_review`）不触发退出，避免反复误唤醒。"""
-    if payload.get("suite_terminal"):
-        return "suite 已结束：finalize"
+    """这一次 poll 之后该不该把控制权交回宿主：先检查逐案可执行宿主动作（含终态下未核实的待核/未确认污染），
+    再判 suite 终态 finalize；已固定初段快照且保活等待评审的案（`await_initial_review`）不触发退出。"""
     actionable: list[tuple[Any, str]] = []
     for c in (payload.get("cases") or []):
         action = c.get("action")
@@ -3801,6 +3976,8 @@ def watch_exit_reason(payload: dict[str, Any]) -> str | None:
     if actionable:
         parts = [f"{name}({act})" for name, act in actionable]
         return f"要宿主处置：{'、'.join(parts)}"
+    if payload.get("suite_terminal"):
+        return "suite 已结束：finalize"
     if payload.get("adaptive_reply_requests"):
         cases = "、".join(str(r.get("case")) for r in payload["adaptive_reply_requests"])
         return f"要回话：{cases}"
@@ -3987,6 +4164,9 @@ def command_reply(suite_id: str, case_id: str, text: str,
         print(json.dumps({"ok": False, "case": case_id, "run_id": run_id, "turn": turn, "error": error, **more},
                          ensure_ascii=False, indent=2))
         return 1
+    iso_block = _isolation_action_block(record)
+    if iso_block:
+        return refuse(iso_block, action=derive_case_action(record))
     if (record.get("promotions") or {}).get("initial") and not record.get("resumed_update"):
         # 第一段已经回流成终稿：再在第一段里继续会让工作区与回流的那一份分叉
         return refuse("第一段已回流，不再在第一段里继续；要进第二段用 resume-update")
@@ -4297,6 +4477,11 @@ def command_resume_update(suite_id: str, case_id: str, text: str,
     if case_id not in suite["case_states"]:
         raise SystemExit(f"[multi] Case 不在 suite 中: {case_id}")
     record = refresh_record(suite["case_states"][case_id])
+    iso_block = _isolation_action_block(record)
+    if iso_block:
+        print(json.dumps({"ok": False, "case": case_id, "action": derive_case_action(record), "error": iso_block},
+                         ensure_ascii=False, indent=2))
+        return 1
     if not ((record.get("promotions") or {}).get("initial") or {}).get("status") \
             in ("promoted", "already_promoted"):
         raise SystemExit(f"[multi] {case_id} 的第一段还没回流，先 promote-checkpoint —— "
@@ -4311,7 +4496,22 @@ def command_resume_update(suite_id: str, case_id: str, text: str,
         args += ["--review-feedback-file", str(feedback)]
     returncode, payload, stdout, stderr = invoke_case(case_id, "resume-update", *args, suite=suite)
     if returncode == 0:
-        record["resumed_update"] = {"text": text[:400], "delivered": list(deliver or []), "at": now()}
+        mode = str((payload or {}).get("mode") or "same_session")
+        new_run_id = (payload or {}).get("run_id")
+        if mode == "independent_from_initial" and new_run_id:
+            record["initial_run_id"] = record.get("run_id")
+            record["run_id"] = new_run_id
+            if (payload or {}).get("worker_pid"):
+                record["worker_pid"] = (payload or {}).get("worker_pid")
+            record["status"] = str((payload or {}).get("status") or "starting")
+            record["cursor"] = 0
+            record["model_cursor"] = 0
+        record["resumed_update"] = {
+            "mode": mode,
+            "run_id": new_run_id or record.get("run_id"),
+            "source_run_id": (payload or {}).get("source_run_id") or record.get("initial_run_id") or record.get("run_id"),
+            "text": text[:400], "delivered": list(deliver or []), "at": now(),
+        }
     else:
         record["last_error"] = {"stdout": stdout[-2000:], "stderr": stderr[-2000:]}
     append_event(suite, "case_resumed_update", case=case_id, returncode=returncode)

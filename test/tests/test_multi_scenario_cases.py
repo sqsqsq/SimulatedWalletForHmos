@@ -468,12 +468,14 @@ class NarrativeFixtureTest(unittest.TestCase):
 
 
 class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
-    """S10：互不共父短随机全中性工作区 + <ws>/.tmp + 233800 whole 污染/pending_host_check 重放 + 解耦 update + 宿主策略校准。"""
+    """S10/S18：互不共父短随机全中性工作区全链（create/invoke/retry/cleanup）+ 233800 原样快照动作/总数/watch/操作阻断 + 独立 initial 续更 + 正式 loader 问答链。"""
 
-    def test_neutral_non_sibling_workspaces_and_private_tmp(self) -> None:
+    def test_neutral_non_sibling_workspaces_invoke_retry_and_cleanup(self) -> None:
+        import json  # noqa: PLC0415
         import shutil  # noqa: PLC0415
         import sys  # noqa: PLC0415
         import tempfile  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
         sys.path.insert(0, str(ROOT / "test" / "scripts"))
         import run_case as rc  # noqa: PLC0415
         import run_multi_case as rmc  # noqa: PLC0415
@@ -485,26 +487,29 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
         (tpl / "doc" / "features").mkdir(parents=True)
 
         with tempfile.TemporaryDirectory() as td:
-            suite_root = Path(td)
+            out_root = Path(td) / "output" / "story"
+            suite_root = out_root / "story-suite-s18-test"
+            suite_root.mkdir(parents=True)
             suite = {
-                "suite_id": "story-suite-s10-test",
+                "suite_id": "story-suite-s18-test",
+                "status": "finished",
                 "bundle_root": str(suite_root),
                 "workspace_template": str(tpl),
                 "workspace_root": str(tpl_root),
                 "case_states": {
-                    "auto-topup": {"case": "auto-topup", "feature": "AR90006", "supplements": []},
-                    "car-key-sharing": {"case": "car-key-sharing", "feature": "ISSUE-206", "supplements": []},
+                    "auto-topup": {"case": "auto-topup", "feature": "AR90006", "status": "finished", "supplements": []},
+                    "car-key-sharing": {"case": "car-key-sharing", "feature": "ISSUE-206", "status": "finished", "supplements": []},
                 },
             }
             ws1 = rmc.create_case_workspace(suite, suite["case_states"]["auto-topup"])
             self.addCleanup(shutil.rmtree, ws1.parent, True)
             ws2 = rmc.create_case_workspace(suite, suite["case_states"]["car-key-sharing"])
             self.addCleanup(shutil.rmtree, ws2.parent, True)
-            self.addCleanup(shutil.rmtree, rmc.requirement_system_root(tpl_root), True)
+            sys_root = rmc.requirement_system_root(tpl_root)
+            self.addCleanup(shutil.rmtree, sys_root, True)
 
-            # 1) 模板与两案互不共父
+            # 1) 模板与两案互不共父，路径全中性且长度 < 65，含预建 <ws>/.tmp 与私有 TMP/TEMP
             self.assertEqual(3, len({tpl.parent.resolve(), ws1.parent.resolve(), ws2.parent.resolve()}))
-            # 2) 完整路径全中性、不含套件或案例特征且长度 < 65
             for p in (tpl, ws1, ws2):
                 s = str(p)
                 self.assertLess(len(s), 65, f"工作区路径过长（>=65）：{s}")
@@ -520,10 +525,81 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     excl = (p / ".git" / "info" / "exclude").read_text(encoding="utf-8")
                     self.assertIn(".tmp/", excl)
 
-    def test_233800_whole_contamination_pending_host_check_and_decoupled_update(self) -> None:
+            # 2) R5：公开入口 invoke_case 接受互不共父的合法中性 Case 工作区（在子进程边界用替身，验证子进程确被调用且 cwd/env 指向该案）
+            called: list[dict] = []
+
+            def fake_run(cmd, **kwargs):
+                called.append({"cmd": cmd, "cwd": kwargs.get("cwd"), "env": kwargs.get("env")})
+                return mock.Mock(returncode=0, stdout='{"ok": true}', stderr="")
+
+            with mock.patch.object(rmc.subprocess, "run", side_effect=fake_run):
+                code, payload, _, _ = rmc.invoke_case("auto-topup", "poll", suite=suite)
+            self.assertEqual(0, code)
+            self.assertEqual({"ok": True}, payload)
+            self.assertEqual(1, len(called), "合法中性工作区应到达子进程调用")
+            self.assertEqual(str(ws1.resolve()), called[0]["cwd"])
+            self.assertEqual(str(ws1.resolve()), called[0]["env"]["STORY_WORKSPACE_ROOT"])
+
+            # 负例：越界工作区（落入主仓）仍被 invoke_case 拒绝
+            bad_suite = json.loads(json.dumps(suite))
+            bad_suite["case_states"]["auto-topup"]["workspace"] = str(ROOT / "demo")
+            with self.assertRaises(SystemExit):
+                rmc.invoke_case("auto-topup", "poll", suite=bad_suite)
+
+            # 3) R5：prepare_case_retry 清理旧中性父目录并重分配新互不共父中性目录，且新工作区可直接 invoke_case
+            old_ws1_parent = ws1.parent.resolve()
+            rmc.prepare_case_retry(suite, suite["case_states"]["auto-topup"])
+            ws1_new = Path(suite["case_states"]["auto-topup"]["workspace"]).resolve()
+            self.addCleanup(shutil.rmtree, ws1_new.parent, True)
+            self.assertFalse(old_ws1_parent.exists(), "重跑应清掉旧中性父目录")
+            self.assertNotEqual(old_ws1_parent, ws1_new.parent)
+            self.assertLess(len(str(ws1_new)), 65)
+            self.assertEqual(3, len({tpl.parent.resolve(), ws1_new.parent.resolve(), ws2.parent.resolve()}))
+            with mock.patch.object(rmc.subprocess, "run", side_effect=fake_run):
+                code2, _, _, _ = rmc.invoke_case("auto-topup", "start", suite=suite)
+            self.assertEqual(0, code2)
+            self.assertEqual(str(ws1_new), called[-1]["cwd"])
+
+            # 4) R5：下轮预检 cleanup_previous_test_runs 仅清理 suite.json 已登记的终态中性目录与需求系统副本，
+            #    不碰无关临时目录、不碰 output/story/ 永久证据；活动套件在删除前阻断
+            suite["case_states"]["auto-topup"]["status"] = "finished"
+            rmc.write_json(suite_root / "suite.json", suite)
+            unrelated = Path(tempfile.gettempdir()).resolve() / f"s18-unrelated-{ws1_new.parent.name}"
+            unrelated.mkdir(parents=True, exist_ok=True)
+            self.addCleanup(shutil.rmtree, unrelated, True)
+            new_bundle = out_root / "story-suite-s18-next"
+            new_bundle.mkdir(parents=True)
+
+            # 先验证活动套件阻断且不删除任何目录
+            active_suite = dict(suite, status="running")
+            rmc.write_json(suite_root / "suite.json", active_suite)
+            with mock.patch.object(rmc, "OUT_ROOT", out_root), \
+                    mock.patch.object(rmc, "_process_inventory", return_value=(True, [], None)), \
+                    self.assertRaises(SystemExit):
+                rmc.cleanup_previous_test_runs(new_bundle, "story-suite-s18-next")
+            self.assertTrue(ws1_new.parent.is_dir() and ws2.parent.is_dir() and tpl_root.is_dir())
+
+            # 恢复终态后再清：已登记中性目录与 sw-sys 全部清理，无关目录与 output/story/ 完整保留
+            rmc.write_json(suite_root / "suite.json", suite)
+            with mock.patch.object(rmc, "OUT_ROOT", out_root), \
+                    mock.patch.object(rmc, "_process_inventory", return_value=(True, [], None)):
+                rep = rmc.cleanup_previous_test_runs(new_bundle, "story-suite-s18-next")
+            self.assertEqual("completed", rep["status"])
+            self.assertFalse(tpl_root.exists(), "已登记模板父目录未清理")
+            self.assertFalse(ws1_new.parent.exists(), "已登记 auto-topup 中性父目录未清理")
+            self.assertFalse(ws2.parent.exists(), "已登记 car-key-sharing 中性父目录未清理")
+            self.assertFalse(sys_root.exists(), "已登记需求系统副本未清理")
+            self.assertTrue(unrelated.is_dir(), "误删了未登记的无关临时目录")
+            self.assertTrue((suite_root / "suite.json").is_file(), "误删了 output/story 永久证据")
+
+    def test_233800_untouched_snapshot_actions_counts_guards_and_independent_initial_resume(self) -> None:
+        import io  # noqa: PLC0415
         import json  # noqa: PLC0415
         import sys  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
         sys.path.insert(0, str(ROOT / "test" / "scripts"))
+        import run_case as rc  # noqa: PLC0415
         import run_multi_case as rmc  # noqa: PLC0415
 
         # 1) 输入 A：whole 污染在任意段/任意状态均派生 preserve_contaminated
@@ -536,38 +612,64 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
             }
             self.assertEqual("preserve_contaminated", rmc.derive_case_action(rec), status)
 
-        # 若本机存在真实 233800 快照，直接对真实快照重放核验
+        # 2) R6：原样只读重放真实 233800 suite.json（严禁改写 auto-topup 的 finished 状态或任何字段）
         snap = ROOT / "output" / "story" / "story-suite-20261201-233800" / "suite.json"
         if snap.is_file():
-            data = json.loads(snap.read_text(encoding="utf-8"))
-            car = dict(data["case_states"]["car-key-sharing"])
-            car.pop("contamination_acknowledged", None)
-            self.assertEqual("preserve_contaminated", rmc.derive_case_action(car))
-            auto = dict(data["case_states"]["auto-topup"])
-            auto["status"] = rmc.WAITING_STATUS
-            auto.pop("pending_host_check_acknowledged", None)
-            self.assertEqual("review_pending_host_check", rmc.derive_case_action(auto))
+            raw_bytes = snap.read_bytes()
+            data = json.loads(raw_bytes.decode("utf-8"))
+            payload = rmc.control_payload(data, read_only=True)
+            by_case = {c["case"]: c for c in payload["cases"]}
+            self.assertEqual("finished", by_case["auto-topup"]["status"])
+            self.assertEqual("review_pending_host_check", by_case["auto-topup"]["action"])
+            self.assertEqual(2, by_case["auto-topup"]["pending_host_check_count"])
+            self.assertEqual("preserve_contaminated", by_case["car-key-sharing"]["action"])
+            self.assertEqual(27, by_case["car-key-sharing"]["pending_host_check_count"], "总数不能取 5 条样本长度")
+            self.assertEqual(5, len(by_case["car-key-sharing"]["pending_host_check"]))
+            self.assertEqual("host_action_required", payload["next_action"])
+            reason = rmc.watch_exit_reason(payload) or ""
+            self.assertIn("auto-topup(review_pending_host_check)", reason)
+            self.assertIn("car-key-sharing(preserve_contaminated)", reason)
+            self.assertNotIn("finalize", reason)
+            self.assertEqual(raw_bytes, snap.read_bytes(), "只读重放不得改动原始 233800 快照")
 
-        # 2) pending_host_check 未清时作为可行动项唤醒宿主并顶层透出
+            ev_dir = ROOT / "output" / "evidence" / "2.0.9-s18"
+            ev_dir.mkdir(parents=True, exist_ok=True)
+            (ev_dir / "host-probes-233800.json").write_text(json.dumps({
+                "suite": data.get("suite_id"),
+                "next_action": payload["next_action"],
+                "watch": reason,
+                "cases": [
+                    {"case": c["case"], "status": c["status"], "action": c["action"],
+                     "pending_host_check_count": c["pending_host_check_count"],
+                     "sample_len": len(c["pending_host_check"])}
+                    for c in payload["cases"]
+                ],
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 3) R6：存在未核 pending_host_check 或未确认污染时，command_reply 与 command_resume_update 实际发送入口均拒收
         pending_rec = {
             "case": "auto-topup", "feature": "AR90006", "run_id": "r1",
             "status": rmc.WAITING_STATUS, "after_initial": "update",
+            "promotions": {"initial": {"status": "promoted"}},
             "isolation": {"contaminated": False, "contaminated_segments": [],
-                          "pending_host_check_count": 1,
+                          "pending_host_check_count": 2,
                           "pending_host_check": [{"line": 109, "access": "needs_review", "resolved_path": "c:/tmp/x"}]},
             "last_awaiting": {"kind": "story_gate", "turn": 2, "prompt_complete": True},
             "interaction_state": "adaptive_reply_required",
             "last_adaptive_request": {"turn": 2, "kind": "story_gate", "prompt": "请确认"},
         }
-        self.assertEqual("review_pending_host_check", rmc.derive_case_action(pending_rec))
-        self.assertIn("review_pending_host_check", rmc.ACTIONABLE_CASE_ACTIONS)
-        p_payload = rmc.control_payload({"suite_id": "s-p", "status": "running", "case_states": {"auto-topup": pending_rec}})
-        self.assertEqual(1, p_payload["cases"][0]["pending_host_check_count"])
-        self.assertIn("auto-topup", p_payload["pending_host_checks"])
-        self.assertEqual([], p_payload["adaptive_reply_requests"], "存在未核 pending_host_check 时不得先跳过核查直接答复")
-        self.assertIn("review_pending_host_check", rmc.watch_exit_reason(p_payload) or "")
+        p_suite = {"suite_id": "s-p", "status": "running", "case_states": {"auto-topup": pending_rec}}
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(rmc, "load_suite", return_value=(Path(td), p_suite)), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(rmc, "invoke_case") as invoke, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out_buf:
+                self.assertEqual(1, rmc.command_reply("s-p", "auto-topup", "继续", run_id="r1", turn="2"))
+                self.assertIn("review_pending_host_check", out_buf.getvalue())
+                self.assertEqual(1, rmc.command_resume_update("s-p", "auto-topup", "/story update AR90006"))
+            invoke.assert_not_called()
 
-        # 3) 输入 B：auto-topup 初段干净且 target_closed=True + initial 快照完成，car 仍在跑 plan -> auto 直接 ready_for_update
+        # 4) 输入 B：干净初段 checkpoint→续更，且兄弟案仍在跑 plan 时 auto 直接 ready_for_update
         auto_clean = {
             "case": "auto-topup", "feature": "AR90006", "run_id": "r-auto",
             "status": rmc.WAITING_STATUS, "after_initial": "update", "resumed_update": None,
@@ -587,8 +689,73 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                                          "case_states": {"auto-topup": auto_clean, "car-key-sharing": car_plan}})
         self.assertIn("auto-topup(ready_for_update)", rmc.watch_exit_reason(u_payload) or "")
 
-    def test_host_policy_sentence_and_terms_confirmed_scope(self) -> None:
+        # 5) R6：已核干净 initial 快照的独立接续路径（原 worker 已 finished 退出，无需原会话存活）
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            ws = base / "ws"
+            out_root = base / "out"
+            old_run = out_root / "cases" / "auto-topup" / "run-init-01"
+            init_cp = old_run / "checkpoints" / "initial"
+            (init_cp / "AR").mkdir(parents=True)
+            (init_cp / "AR" / "story.md").write_text("# AR90006 初段干净稿\n", encoding="utf-8")
+            (old_run / "checkpoints" / "initial.reports").mkdir(parents=True)
+            (old_run / "checkpoints" / "initial.reports" / "events.jsonl").write_text("", encoding="utf-8")
+            finished_state = {
+                "case": "auto-topup", "run_id": "run-init-01", "feature": "AR90006",
+                "status": "finished", "after_initial": "update", "cli_config_id": "codex-default",
+                "requested_end_at": "story",
+            }
+            case_def = {"case": "auto-topup", "feature": "AR90006", "after_initial": "update",
+                        "update_request": "/story update AR90006"}
+            spawned: list[list[str]] = []
+
+            def fake_popen(argv, **kwargs):
+                spawned.append(list(argv))
+                return mock.Mock(pid=42424)
+
+            with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "OUT_ROOT", out_root), \
+                    mock.patch.object(rc, "_load_case", return_value=(case_def, old_run, "AR90006")), \
+                    mock.patch.object(rc, "reconcile_worker_state", return_value=finished_state), \
+                    mock.patch.object(rc, "verify_checkpoint_bundle",
+                                      return_value={"ok": True, "formal_scoring_allowed": True,
+                                                    "tree_digest": "abc1234567890def", "errors": [], "pending_items": []}), \
+                    mock.patch.object(rc, "select_cli", return_value={"id": "codex-default", "name": "codex"}), \
+                    mock.patch.object(rc, "deliver_update_inputs", return_value=[{"file": "update.docx"}]), \
+                    mock.patch.object(rc.subprocess, "Popen", side_effect=fake_popen), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out_buf:
+                ret = rc.cmd_resume_update("auto-topup", "/story update AR90006")
+            self.assertEqual(0, ret, out_buf.getvalue())
+            res_json = json.loads(out_buf.getvalue())
+            self.assertEqual("independent_from_initial", res_json["mode"])
+            self.assertEqual("run-init-01", res_json["source_run_id"])
+            self.assertNotEqual("run-init-01", res_json["run_id"])
+            self.assertEqual(1, len(spawned))
+            self.assertIn("--resume-update-from-initial", spawned[0])
+            self.assertTrue((ws / "doc" / "features" / "AR90006" / "AR" / "story.md").is_file(),
+                            "独立续更应将已核 initial 快照恢复进工作区")
+
+            # 负例：若 initial 评审包存在污染，独立续更必须拒绝且不拉起子进程
+            spawned_bad: list[list[str]] = []
+            with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "OUT_ROOT", out_root), \
+                    mock.patch.object(rc, "_load_case", return_value=(case_def, old_run, "AR90006")), \
+                    mock.patch.object(rc, "reconcile_worker_state", return_value=finished_state), \
+                    mock.patch.object(rc, "verify_checkpoint_bundle",
+                                      return_value={"ok": True, "formal_scoring_allowed": True,
+                                                    "tree_digest": "abc1234567890def", "errors": [], "pending_items": []}), \
+                    mock.patch.object(rc, "_initial_checkpoint_isolation_error",
+                                      return_value="initial 检查点存在已确认隔离污染（段：whole），拒绝独立续更"), \
+                    mock.patch.object(rc.subprocess, "Popen", side_effect=lambda a, **k: spawned_bad.append(list(a))), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out_bad:
+                ret_bad = rc.cmd_resume_update("auto-topup", "/story update AR90006")
+            self.assertEqual(1, ret_bad)
+            self.assertIn("隔离污染", out_bad.getvalue())
+            self.assertEqual([], spawned_bad)
+
+    def test_host_policy_sentence_and_formal_loader_to_host_reply_chain(self) -> None:
         import sys  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
         sys.path.insert(0, str(ROOT / "test" / "scripts"))
         import run_multi_case as rmc  # noqa: PLC0415
 
@@ -597,19 +764,37 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
             "保存阻断现场、整理框架复现或采集运行证据均属维护宿主跑后职责，严禁作为对话指令下发给消费模型执行。"
         )
         self.assertIn(locked, rmc.HOST_POLICY_SENTENCE)
-        for case_id in ("auto-topup", "car-key-sharing"):
-            script = yaml.safe_load((CASES / case_id / "interaction-script.yaml").read_text(encoding="utf-8"))["replies"]
-            tc = next(r for r in script if r["id"] == "terms-confirmed")
-            self.assertIn("业务术语", tc.get("applies_to", ""), case_id)
-            self.assertIn("工程模块归属", tc.get("exclude_when", ""), case_id)
-            self.assertIn("严禁", tc.get("exclude_when", ""), case_id)
-            self.assertTrue(tc.get("non_business_fallback"), case_id)
-            rec = {
-                "case": case_id, "current_phase": "story", "interaction_script": script,
-                "answered_steps": [], "last_awaiting": {"kind": "story_gate", "turn": 2},
-            }
-            cand = next(c for c in rmc.candidate_steps(rec) if c["id"] == "terms-confirmed")
-            self.assertEqual(tc["exclude_when"], cand.get("exclude_when"))
+        with tempfile.TemporaryDirectory() as td:
+            for case_id in ("auto-topup", "car-key-sharing"):
+                plan = rmc.load_case_plan(case_id)
+                loaded_script = list(plan.interaction_script)
+                tc = next(r for r in loaded_script if r["id"] == "terms-confirmed")
+                # R7：正式 loader 必须保留 applies_to / exclude_when / non_business_fallback
+                self.assertIn("业务术语", tc.get("applies_to", ""), case_id)
+                self.assertIn("工程模块归属", tc.get("exclude_when", ""), case_id)
+                self.assertIn("严禁", tc.get("exclude_when", ""), case_id)
+                self.assertTrue(tc.get("non_business_fallback"), case_id)
+
+                # 从正式装载链重放 T2/T5/T7 原问直至 request_host_reply 交付宿主看到的候选与处置
+                for prompt_kind, prompt_text in (
+                    ("T2-业务术语确认", "请确认以上业务术语表（配额、待接受、撤销中）的含义是否准确？"),
+                    ("T5/T7-工程归属与架构切分", "请确认车钥匙分享模块应归属 WalletMain 还是新建 HAR 模块，以及类结构如何切分？"),
+                ):
+                    rec = {
+                        "case": case_id, "feature": plan.feature, "run_id": f"r-{case_id}",
+                        "status": rmc.WAITING_STATUS, "current_phase": "story",
+                        "interaction_script": loaded_script, "answered_steps": [],
+                        "supplements": list(plan.supplements), "supplements_delivered": [],
+                        "last_awaiting": {"kind": "story_gate", "turn": 3, "prompt": prompt_text, "prompt_complete": True},
+                    }
+                    suite = {"suite_id": "s-r7", "bundle_root": td, "events": [], "case_states": {case_id: rec}}
+                    rmc.request_host_reply(rec, suite)
+                    req = rec.get("last_adaptive_request") or {}
+                    self.assertIn(locked, req.get("host_policy", ""), (case_id, prompt_kind))
+                    cand = next(c for c in req.get("candidate_steps", []) if c["id"] == "terms-confirmed")
+                    self.assertEqual(tc["applies_to"], cand.get("applies_to"))
+                    self.assertEqual(tc["exclude_when"], cand.get("exclude_when"))
+                    self.assertEqual(tc["non_business_fallback"], cand.get("non_business_fallback"))
 
 
 if __name__ == "__main__":

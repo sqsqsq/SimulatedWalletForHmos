@@ -365,23 +365,26 @@ def activation_names(root: Path) -> dict:
             know_root = cand
             manifest = cand / "manifest.yaml"
     if not manifest.is_file():
-        return {"entries": set(), "prefixes": set(), "slugs": set(), "derived": False}
+        return {"entries": set(), "prefixes": set(), "slugs": set(), "paths": set(), "derived": False}
     try:
         data = yaml.safe_load(read_text(manifest)) or {}
     except yaml.YAMLError:
-        return {"entries": set(), "prefixes": set(), "slugs": set(), "derived": False}
+        return {"entries": set(), "prefixes": set(), "slugs": set(), "paths": set(), "derived": False}
+    import posixpath
     listed = data.get("entries") or []
-    slugs, entries, prefixes = set(), set(), set()
+    slugs, entries, prefixes, paths = set(), set(), set(), set()
     for item in listed:
         if isinstance(item, dict) and item.get("enabled") is False:
             continue
         rel = (item.get("path", "") if isinstance(item, dict) else str(item)).replace("\\", "/").lstrip("./")
         if not rel:
             continue
-        slug = rel.rsplit("/", 1)[-1].removesuffix(".md")
+        norm_rel = posixpath.normpath(rel).lstrip("./")
+        paths.add(norm_rel)
+        slug = norm_rel.rsplit("/", 1)[-1].removesuffix(".md")
         if slug.lower() not in ("readme", "index"):
             slugs.add(slug)
-        f = know_root / rel
+        f = know_root / norm_rel
         if not f.exists():
             continue
         text = read_text(f)
@@ -393,7 +396,7 @@ def activation_names(root: Path) -> dict:
             if ENTRY_ID_RE.fullmatch(eid):
                 entries.add(eid)
                 prefixes.add(eid.split("-")[0])
-    return {"entries": entries, "prefixes": prefixes, "slugs": slugs, "derived": bool(slugs)}
+    return {"entries": entries, "prefixes": prefixes, "slugs": slugs, "paths": paths, "derived": bool(slugs)}
 
 
 @checker
@@ -469,14 +472,19 @@ def m17_dangling_knowledge_reference(root: Path, ctx: Ctx) -> Outcome:
                     continue
                 if eid.split("-")[0] in names["prefixes"] and eid not in names["entries"]:
                     hits.append(f"{rel}:{n} 编号 `{eid}` 在激活清单里不存在（死判据）")
-            # b) 显式的知识文件路径引用：写出来了就必须真的在册。取整个路径，扩展根下 knowledge/ 或 devops/knowledge/ 起头的才是知识
+            # b) 显式的知识文件路径引用：写出来了就必须按完整规范化相对路径真的在册（同名不同目录仍拦截）。
+            #    取整个路径，扩展根下 knowledge/ 或 devops/knowledge/ 起头的才是业务知识文件。
+            import posixpath
             for pm in re.finditer(r"[\w./-]*knowledge/[\w./-]+\.md", line):
-                norm_p = pm.group(0).removeprefix("doc/extensions/").removeprefix("devops/")
+                raw_p = pm.group(0).replace("\\", "/")
+                norm_p = raw_p.lstrip("./").removeprefix("doc/extensions/").removeprefix("devops/")
                 if not norm_p.startswith("knowledge/"):
                     continue
-                slug = pm.group(0).rsplit("/", 1)[-1].removesuffix(".md")
-                if slug not in names["slugs"] and slug != "README":
-                    hits.append(f"{rel}:{n} 知识路径 `{pm.group(0)}` 不在激活清单")
+                rel_under_know = posixpath.normpath(norm_p[len("knowledge/"):]).lstrip("./")
+                if rel_under_know == "README.md":
+                    continue
+                if rel_under_know not in names["paths"]:
+                    hits.append(f"{rel}:{n} 知识路径 `{pm.group(0)}` 不在激活清单（规范路径 `{rel_under_know}`）")
     if hits:
         return Outcome(False, "引用了不存在的知识标识：" + "；".join(hits[:6]))
     return Outcome(True, "机制层引用的知识标识全部在册")

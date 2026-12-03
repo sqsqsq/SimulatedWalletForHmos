@@ -255,16 +255,25 @@ class S09FailureMode20ActivationAndFallbackRetirement(unittest.TestCase):
         sys.modules[spec.name] = cfm
         spec.loader.exec_module(cfm)
 
-        # 1) 对真实开发源 extensions/，从 demo 2.0 业务清单真实派生非空条目/前缀/文件集
+        # 1) 对真实开发源 extensions/，零 provides.knowledge 残留，且从 demo 2.0 业务清单真实派生非空条目/前缀/文件/完整路径集
+        stale_hits = [
+            str(p.relative_to(REPO_ROOT))
+            for p in (REPO_ROOT / "extensions").rglob("*")
+            if p.is_file() and "provides.knowledge" in p.read_text(encoding="utf-8", errors="ignore")
+        ]
+        self.assertEqual([], stale_hits, f"extensions/ 仍残留旧 1.1 provides.knowledge 引用：{stale_hits}")
         names = cfm.activation_names(REPO_ROOT / "extensions")
         self.assertTrue(names["derived"], names)
-        self.assertTrue(names["entries"] and names["prefixes"] and names["slugs"], names)
+        self.assertTrue(names["entries"] and names["prefixes"] and names["slugs"] and names["paths"], names)
         sample_entry = sorted(names["entries"])[0]
         sample_prefix = sample_entry.split("-")[0]
         dangling_entry = f"{sample_prefix}-99"
         self.assertNotIn(dangling_entry, names["entries"])
+        sample_path = next(p for p in sorted(names["paths"]) if "/" in p)
+        same_name_wrong_dir = f"wrong-dir/{sample_path.rsplit('/', 1)[-1]}"
+        self.assertNotIn(same_name_wrong_dir, names["paths"])
 
-        # 2) 向临时 2.0 机制树注入真实条目（M01）与悬空编号（M17），二者必须立即 FAIL
+        # 2) 向临时 2.0 机制树注入真实条目（M01）、悬空编号（M17）与同名异目录显式路径（M17），必须全部 FAIL；合法在册完整路径 PASS
         with tempfile.TemporaryDirectory() as td:
             tmp_ext = Path(td) / "ext"
             (tmp_ext / "devops" / "base" / "hooks" / "spec").mkdir(parents=True)
@@ -272,7 +281,8 @@ class S09FailureMode20ActivationAndFallbackRetirement(unittest.TestCase):
                 'schema_version: "2.0"\nkind: plugin\nname: devops\nversion: "2.0.9"\n',
                 encoding="utf-8",
             )
-            (tmp_ext / "devops" / "base" / "hooks" / "spec" / "bad.md").write_text(
+            bad_md = tmp_ext / "devops" / "base" / "hooks" / "spec" / "bad.md"
+            bad_md.write_text(
                 f"机制硬编码 {sample_entry} 且引用悬空 {dangling_entry}。\n",
                 encoding="utf-8",
             )
@@ -283,6 +293,16 @@ class S09FailureMode20ActivationAndFallbackRetirement(unittest.TestCase):
             self.assertIn(sample_entry, o_m01.evidence)
             self.assertFalse(o_m17.ok, f"M17 应抓出注入的 {dangling_entry}：{o_m17}")
             self.assertIn(dangling_entry, o_m17.evidence)
+
+            # 同名不同目录的显式知识路径必须被 M17 拦截，已登记完整路径则通过
+            bad_md.write_text(f"参考 `devops/knowledge/{same_name_wrong_dir}`。\n", encoding="utf-8")
+            o_wrong_dir = cfm.m17_dangling_knowledge_reference(tmp_ext, ctx)
+            self.assertFalse(o_wrong_dir.ok, f"M17 应拦截同名不同目录路径 {same_name_wrong_dir}：{o_wrong_dir}")
+            self.assertIn(same_name_wrong_dir, o_wrong_dir.evidence)
+
+            bad_md.write_text(f"参考 `devops/knowledge/{sample_path}`。\n", encoding="utf-8")
+            o_exact = cfm.m17_dangling_knowledge_reference(tmp_ext, ctx)
+            self.assertTrue(o_exact.ok, f"M17 应放行在册完整路径 {sample_path}：{o_exact}")
 
         # 3) knowledge.mjs 拒绝历史 1.1 provides.knowledge 清单（不再静默回退）
         with tempfile.TemporaryDirectory() as td:
