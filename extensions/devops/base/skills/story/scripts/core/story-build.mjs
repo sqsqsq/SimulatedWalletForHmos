@@ -602,7 +602,7 @@ async function main() {
   if (args.command === 'view') return cmdView(ctx);
   // 成文命令按章节合同的固定十章工作，并附带写作设计的不涉及理由；设计还读不了就按合同默认章表
   useEffectiveChapters(ctx);
-  return withView(ctx, async () => {
+  const run = async () => {
     if (args.command === 'skeleton') cmdSkeleton(ctx);
     else if (args.command === 'project') cmdProject(ctx);
     else if (args.command === 'basis') cmdBasis(ctx);
@@ -611,7 +611,10 @@ async function main() {
     else if (args.command === 'check') await cmdCheck(ctx);
     else if (args.command === 'number') cmdNumber(ctx);
     else if (args.command === 'archive') cmdArchive(ctx);
-  });
+  };
+  const readOnly = ['check', 'basis', 'registration-check'].includes(args.command)
+    || (args.command === 'review' && args.action === 'check');
+  return readOnly ? run() : withView(ctx, run);
 }
 
 // 直接跑才执行命令；被 import 时只导出判定函数（正面校准要拿句边界判把一份文档

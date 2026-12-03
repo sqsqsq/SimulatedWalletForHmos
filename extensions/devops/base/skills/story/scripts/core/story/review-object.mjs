@@ -22,6 +22,7 @@ import { baseRoot, extensionRoot, featureRoot, readJsonOrNull } from '../../../.
 import { materialSet } from './sources.mjs';
 import { requiredAnswers } from './design-source.mjs';
 import { requirementContext } from './context.mjs';
+import { canonicalStoryBytes } from './figure-view.mjs';
 
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -466,8 +467,15 @@ export function withTaskRow(projectRoot, feature, object) {
  * 用来选这一次的报告目录、判重入；它不是原生请求的身份（那由原生 prepare 给出）。
  */
 export function materialKey(projectRoot, rows) {
-  const files = rows.map(r => [r.path, crypto.createHash('sha256')
-    .update(fs.readFileSync(path.join(projectRoot, ...r.path.split('/')))).digest('hex')])
+  const bytesFor = (r) => {
+    const abs = path.join(projectRoot, ...r.path.split('/'));
+    if (r.role === 'object' && r.path.endsWith('/AR/story.md')) {
+      const canon = canonicalStoryBytes(path.dirname(path.dirname(abs)));
+      if (canon.bytes !== null) return canon.bytes;
+    }
+    return fs.readFileSync(abs);
+  };
+  const files = rows.map(r => [r.path, crypto.createHash('sha256').update(bytesFor(r)).digest('hex')])
     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return crypto.createHash('sha256').update(JSON.stringify(files)).digest('hex');
 }

@@ -22,7 +22,7 @@ import { diagramsOf, diagramTopic, imagesIn, readablePaths }
 import { originRows, sourceStatus, upstreamDocs } from '../../skills/story/scripts/core/story/sources.mjs';
 import { recheckItems, recheckRows } from '../../skills/story/scripts/core/story/recheck.mjs';
 import { carryTargets, useEffectiveChapters } from '../../skills/story/scripts/core/story/writing-plan.mjs';
-import { readingWork } from '../../skills/story/scripts/core/story/figure-view.mjs';
+import { canonicalStoryBytes, readingWork } from '../../skills/story/scripts/core/story/figure-view.mjs';
 import { reviewObject } from '../../skills/story/scripts/core/story/review-object.mjs';
 import { reportFormat } from '../../skills/story/scripts/core/story/review-report-contract.mjs';
 import { knowledgeJudgmentLines } from '../../skills/story/scripts/core/story/story-inputs.mjs';
@@ -272,7 +272,7 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   // 摘要只算作者区（机器区整段换成区名）：投影刷新不换审查对象，作者改一个字就换。准备审查时 story 已回到
   // 正式形态（正式图块都是按源的 Mermaid），盘上读到的就是被审的那一份。
   const storyPath = path.join(root, 'AR', 'story.md');
-  const story = readOrNull(storyPath) ?? '';
+  const story = (canonicalStoryBytes(root).text ?? readOrNull(storyPath) ?? '').replace(/^\uFEFF/, '');
   rows.push('', '### 审查对象：当前 `AR/story.md`（按下面的段落顺序读盘上原文）', '',
     ...(story.trim() ? readingRows('AR/story.md', authorZone(story)) : ['`AR/story.md` 读不到或是空的：在回复里写明没有可审的 Story，结论 fail。']));
   // 已有的同图增强只给机械事实（哪几张、文件在哪、核到哪一步）；值不值得做、做得好不好按判据看图与 SVG 源码

@@ -3304,19 +3304,23 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertEqual(0, sw.returncode, sw.stdout + sw.stderr)
         st_before = json.loads(view("--mode", "status").stdout)
         self.assertEqual([fig_a], st_before["active_svg_ids"])
-        # 正式命令（check）后只恢复 fig_a，fig_b 保持 Mermaid
+        # 只读 check 零写盘，盘上仍保持仅 fig_a 为 SVG、fig_b 为 Mermaid；写盘命令 project 退出后同样只恢复 fig_a
+        before_chk = self.story_path.read_bytes()
         chk = self.run_build("check")
+        self.assertEqual(before_chk, self.story_path.read_bytes(), "只读 check 改写了盘上 AR/story.md")
+        proj = self.run_build("project")
+        self.assertEqual(0, proj.returncode, proj.stdout + proj.stderr)
         self.assertIn(f"![{fig_a}](figures/{fig_a}.svg)", self.story())
         self.assertNotIn(f"![{fig_b}](figures/{fig_b}.svg)", self.story())
         st_after = json.loads(view("--mode", "status").stdout)
-        self.assertEqual([fig_a], st_after["active_svg_ids"], chk.stderr)
-        # 使 fig_a 的 SVG 凭据失效后重跑 check：仅 fig_a 保持 Mermaid 并披露
+        self.assertEqual([fig_a], st_after["active_svg_ids"], proj.stderr)
+        # 使 fig_a 的 SVG 凭据失效后重跑写盘命令 project：仅 fig_a 保持 Mermaid 并披露
         (fdir / "AR" / "figures" / f"{fig_a}.svg").write_text(
             f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="50">changed</text></svg>\n',
             encoding="utf-8",
         )
-        chk2 = self.run_build("check")
-        self.assertIn(fig_a, chk2.stderr)
+        proj2 = self.run_build("project")
+        self.assertIn(fig_a, proj2.stderr)
         st_invalid = json.loads(view("--mode", "status").stdout)
         self.assertEqual([], st_invalid["active_svg_ids"])
 

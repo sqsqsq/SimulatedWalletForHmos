@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activeKnowledge } from '../../../../../hooks/shared/knowledge.mjs';
 import { featureRoot } from '../../../../../hooks/shared/paths.mjs';
+import { canonicalStoryBytes } from './figure-view.mjs';
 
 /**
  * `AR/` 根下允许的独立文件 —— 交付文档与本单取得的开发需求原文（`design.md`，导入生成或直接给的）。
@@ -211,7 +212,15 @@ export function ledgerDigestProblems(ctx) {
   for (const [rel, want2] of Object.entries(digests)) {
     const file = path.join(ctx.featureRoot, ...rel.split('/'));
     if (want2 === null && !fs.existsSync(file)) continue;
-    if (want2 !== digestOf(file)) {
+    let actual;
+    if (rel === 'AR/story.md') {
+      const canon = canonicalStoryBytes(ctx.featureRoot);
+      if (canon.problems.length) { problems.push(...canon.problems); continue; }
+      actual = canon.bytes ? crypto.createHash('sha256').update(canon.bytes).digest('hex') : null;
+    } else {
+      actual = digestOf(file);
+    }
+    if (want2 !== actual) {
       problems.push(`${rel} 在成文登记之后改过（与登记记下的指纹不同）——改完先 \`story-build review --action prepare\` 定稿并重新审查，`
         + '审查通过后跑 `story_flow.py story --feature <名>` 重新登记');
     }

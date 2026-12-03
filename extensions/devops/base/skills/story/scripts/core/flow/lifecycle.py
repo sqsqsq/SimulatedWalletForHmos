@@ -6,14 +6,13 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 from contextlib import contextmanager
 import subprocess
 from pathlib import Path
 
 from flow.state import (
-    CORE_DIR, FlowError, STORY, STORY_REGISTERED, blueprint_exists, file_sha256, load, log,
+    CORE_DIR, FENCE_OR_SVG, FlowError, STORY, STORY_REGISTERED, blueprint_exists, file_sha256, load, log,
     material_confirmed, now, require, round_gates, save, stage_of)
 from flow.routing import (QUESTIONS_USAGE, live_materials, material_state, next_step, reading_work,
                           register_command, sidecar_shape)
@@ -230,9 +229,9 @@ def cmd_story(feature_root: Path, project_root: Path) -> dict:
     except ValueError:
         result = None
     if proc.returncode not in (0, 1, 2) or not isinstance(result, dict) or not isinstance(result.get("steps"), list):
+        why_env = "这是 story-build 自身异常，归扩展维护者处理" if proc.returncode == 2 else "进程被中断或运行环境出错"
         raise FlowError(f"story-build registration-check 没有正常结束（退出码 {proc.returncode}），成文没有登记。"
-                        f"这不是业务稿的问题，不要为它改真源或草稿：{_not_the_product(proc.returncode)}，"
-                        f"修好后{rerun}。原始输出：\n" + _said(proc))
+                        f"这不是业务稿的问题，不要为它改真源或正文：{why_env}，修好后{rerun}。原始输出：\n" + _said(proc))
     by = {s.get("name"): s for s in result["steps"]}
     done: list[str] = []
     for i, (key, name, effect) in enumerate(steps):
@@ -243,15 +242,13 @@ def cmd_story(feature_root: Path, project_root: Path) -> dict:
         detail = str(step.get("detail") or "").strip() or "没有任何输出"
         if key == "review" and step.get("status") == "failed":
             review = result.get("review") or {}
-            raise FlowError(f"这一份的独立审查还不能消费（{review.get('result', '读不到结果')}）："
-                            f"{review.get('detail', detail[:600])}"
+            raise FlowError(f"这一份的独立审查还不能消费（{review.get('result', '读不到结果')}）：{review.get('detail', detail[:600])}"
                             f"——按 `phases/design.md`「五、独立审查、登记与交付」处置，审查结果可消费后{rerun}")
         if step.get("status") == "failed":
             raise FlowError(f"story-build {name} 没通过，成文没有登记，已有的登记原样保留。已完成：{'；'.join(done) or '无'}。"
-                            f"没跑：{'、'.join(s[1] for s in steps[i + 1:]) or '无'}。按下面的报告处理它点名的真源、草稿或环境"
-                            f"（正文经 chapter 提交），{rerun}：\n" + detail)
+                            f"没跑：{'、'.join(s[1] for s in steps[i + 1:]) or '无'}。按下面的报告处理它点名的真源、AR/story.md 或环境，{rerun}：\n" + detail)
         raise FlowError(f"story-build {name} 没有正常结束，成文没有登记。已完成：{'；'.join(done) or '无'}。"
-                        f"这不是业务稿的问题，不要为它改真源或草稿：{_not_the_product(2)}，修好后{rerun}。原始输出：\n" + detail)
+                        f"这不是业务稿的问题，不要为它改真源或正文：这是 story-build 自身异常，归扩展维护者处理，修好后{rerun}。原始输出：\n" + detail)
 
     # 登记记下 Story 与它据以成文的写作设计此刻的指纹：之后 `story-build check`
     # 与流程路由拿它核「登记之后改过没有」，改过就重新审查、重新登记。
@@ -301,13 +298,12 @@ def _next(feature_root: Path, contract: dict) -> dict:
 
 #: 外层持有视图的标记：值是需求目录（小写绝对路径），story_flow 与 story-build 共用；带着同一需求的值进来就是子调用，不各自恢复
 VIEW_OWNER = "STORY_VIEW_OWNER"
-_SVG_BLOCK = re.compile(r"<!-- story-figure:([A-Za-z0-9][\w-]*):begin -->\s*!\[([^\]]+)\]\(figures/([^)]+)\.svg\)\s*<!-- story-figure:\1:end -->")
 
 
 def _svg_figure_ids(story: Path) -> list[str]:
     """当前 story 里实际显示为增强 SVG 形态的正式图 ID（只读；退出只恢复这几张）。"""
-    return ([m.group(1) for m in _SVG_BLOCK.finditer(story.read_text(encoding="utf-8", errors="replace"))
-             if m.group(2) == m.group(1) and m.group(3) == m.group(1)] if story.is_file() else [])
+    if not story.is_file(): return []
+    return [m.group("id") for m in FENCE_OR_SVG.finditer(story.read_text(encoding="utf-8", errors="replace")) if m.group("id")]
 
 
 @contextmanager
@@ -316,28 +312,22 @@ def reading_view(feature_root: Path, project_root: Path, outcome: dict):
     key, before, story = os.path.realpath(feature_root).lower(), os.environ.get(VIEW_OWNER), feature_root / Path(*STORY)
     owner = before != key
     prev_svg_ids = _svg_figure_ids(story) if owner else []
-    if owner:
-        os.environ[VIEW_OWNER] = key
+    if owner: os.environ[VIEW_OWNER] = key
     try:
-        if owner:
-            ensure_mermaid(feature_root, project_root)
+        if owner: ensure_mermaid(feature_root, project_root)
         yield
     finally:
         if owner:
             os.environ.pop(VIEW_OWNER, None) if before is None else os.environ.__setitem__(VIEW_OWNER, before)
-            if prev_svg_ids and story.is_file() and _managed(story):
+            if prev_svg_ids and story.is_file() and _has_marks(story):
                 notes = []
                 for fid in prev_svg_ids:
-                    try:
-                        notes.append(_view(feature_root, project_root, "svg", f"增强 SVG（{fid}）没有恢复，保持 Mermaid", fid))
-                    except FlowError as exc:
-                        notes.append(str(exc))
-                if notes:
-                    outcome["view"] = "\n".join(notes)
+                    try: notes.append(_view(feature_root, project_root, "svg", f"增强 SVG（{fid}）没有恢复，保持 Mermaid", fid))
+                    except FlowError as exc: notes.append(str(exc))
+                if notes: outcome["view"] = "\n".join(notes)
 
 
-def _managed(story: Path) -> bool:
-    """story 里有没有脚本管理区：正式图块要经视图处理；旧版阅读槽也送去视图，由它报出来。"""
+def _has_marks(story: Path) -> bool:
     text = story.read_text(encoding="utf-8", errors="replace")
     return "<!-- story-figure:" in text or "<!-- story-reading:" in text
 
@@ -345,29 +335,23 @@ def _managed(story: Path) -> bool:
 def ensure_mermaid(feature_root: Path, project_root: Path) -> None:
     """story 里有管理区时先回到正式形态：比较、登记与归档只认图块按源 Mermaid 的文本。没有管理区不起进程。"""
     story = feature_root / Path(*STORY)
-    if not story.is_file() or not _managed(story):
-        return
-    _view(feature_root, project_root, "mermaid", "读 story 之前要先回到正式形态，回不去")
+    if story.is_file() and _has_marks(story):
+        _view(feature_root, project_root, "mermaid", "读 story 之前要先回到正式形态，回不去")
 
 
 def _view(feature_root: Path, project_root: Path, mode: str, why: str, fig_id: str | None = None) -> str:
     node = shutil.which("node")
-    if node is None:
-        raise FlowError(f"找不到 node：{why}（视图切换由 story-build.mjs view 做）")
+    if node is None: raise FlowError(f"找不到 node：{why}（视图切换由 story-build.mjs view 做）")
     cmd = [node, str(CORE_DIR / "story-build.mjs"), "view", "--mode", mode, "--feature", feature_root.name,
            "--project-root", str(project_root), *(["--id", fig_id] if fig_id else [])]
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
-    if proc.returncode != 0:
-        raise FlowError(f"{why}：\n" + _said(proc))
+    if proc.returncode != 0: raise FlowError(f"{why}：\n" + _said(proc))
     return _said(proc)
 
 
 def _not_the_product(code: int) -> str:
-    """story-build 退出码既不是 0 也不是 1：归谁处理。"""
     return "这是 story-build 自身异常，归扩展维护者处理" if code == 2 else "进程被中断或运行环境出错"
 
 
 def _said(proc: subprocess.CompletedProcess) -> str:
-    """子进程的两路输出原样带回：问题清单常在一路、恢复入口在另一路，只取一路就丢了一半。"""
-    return "\n".join(x.strip() for x in (proc.stdout, proc.stderr) if x and x.strip()) \
-        or f"退出码 {proc.returncode}，没有任何输出"
+    return "\n".join(x.strip() for x in (proc.stdout, proc.stderr) if x and x.strip()) or f"退出码 {proc.returncode}，没有任何输出"

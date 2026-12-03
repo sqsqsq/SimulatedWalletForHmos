@@ -84,8 +84,8 @@ from flow.update import (cmd_update_close, cmd_update_feedback, cmd_update_input
 
 
 # ---------------------------------------------------------------------------
-#: 会读、比较或登记 story 的动作：最外层持有视图——动手前回到正式形态，结束或失败后恢复可用的增强 SVG
-VIEW_READERS = {"status", "story", "publish", "archived", "restored", "update", "round"}
+#: 会写或登记 story 的动作：最外层持有视图——动手前回到正式形态，结束或失败后恢复可用的增强 SVG（只读 status 走内存还原，零写盘）
+VIEW_READERS = {"story", "publish", "archived", "restored", "update", "round"}
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="story 需求流程契约的唯一写入者")

@@ -34,9 +34,9 @@ import { enhanced, lf, mermaidBody, readOr, readingRequest, readingState, review
 export const VIEW_MODES = ['prepare', 'mermaid', 'svg', 'toggle', 'status', 'review-request', 'review-check'];
 const ID = /^[A-Za-z0-9][\w-]*$/;
 const OLD_SLOT = /^<!-- story-reading:[A-Za-z0-9][\w-]*:(begin|end) -->$/;
-const RECOVER = '改图义改 AR/story-src/figures/<ID>.mmd，它是唯一真源，正文管理块按它重铺；'
-  + '管理块结构坏了而边界还认得出、源还在，跑 `story-build view --mode prepare --id <ID>` 从源重建这一块；'
-  + '源丢了从备份或真实依据恢复 .mmd，不从正文反写。管理块是脚本管理区，不要手改';
+const RECOVER = 'AR/story.md 里的正式 Mermaid 围栏是图义的唯一编辑位置，AR/story-src/figures/<ID>.mmd 是只读派生镜像；'
+  + '当前为 SVG 视图时先跑 `story-build view --mode mermaid` 切回正式 Mermaid 形态，直接修改 AR/story.md 后跑 `story-build project` 同步图源；'
+  + '管理块结构坏了而边界还认得出、备份 .mmd 还在时，跑 `story-build view --mode prepare --id <ID>` 从备份重建这一块';
 
 const rowsOf = x => Array.from({ length: x.to - x.from + 1 }, (_, k) => x.from + k);
 const refLine = id => `![${id}](figures/${id}.svg)`;
@@ -53,8 +53,8 @@ function formOf(block) {
 }
 
 /** story 里正式图块的结构事实，一次读出。切换、阅读状态与正式入口都消费这一份。 */
-function inspect(featureRoot) {
-  const raw = readOr(path.join(featureRoot, 'AR', 'story.md'));
+function inspect(featureRoot, rawOverride = undefined) {
+  const raw = rawOverride !== undefined ? rawOverride : readOr(path.join(featureRoot, 'AR', 'story.md'));
   if (raw === null) return { raw };
   const lines = raw.split(/\r?\n/);
   const { spans: blocks, problems } = markPairs(lines, FIGURE_MARK, '图块');
@@ -68,10 +68,36 @@ function inspect(featureRoot) {
     b.form = formOf(b);
     b.src = lf(readOr(srcPath(featureRoot, b.id)));
     const at = `图块 ${b.id}（第 ${b.from + 1}–${b.to + 1} 行）`;
-    b.problem = b.src === null ? `${at} 的源 AR/story-src/figures/${b.id}.mmd 不在：从备份或真实依据恢复源，不从正文反写`
+    b.problem = b.src === null ? `${at} 的源 AR/story-src/figures/${b.id}.mmd 不在：从备份或真实依据恢复源`
       : b.form ? null : `${at} 里不是一个 Mermaid 围栏，也不是 ${refLine(b.id)} 这一行`;
   }
   return { raw, lines, blocks, problems };
+}
+
+/**
+ * 纯内存还原正式 Mermaid 形态的 AR/story.md 字节与文本（零写盘）：
+ * 盘上不含 `form === 'svg'` 图块时原样返回文件 Buffer；含合法 SVG 图块时按原文件换行符（CRLF/LF）与 `separateMarks`
+ * 规则替换为对应 `<ID>.mmd` 的 Mermaid 围栏；坏图块或缺失 `.mmd` 时返回明确 problems。
+ */
+export function canonicalStoryBytes(featureRoot) {
+  const storyPath = path.join(featureRoot, 'AR', 'story.md');
+  let buf;
+  try { buf = fs.readFileSync(storyPath); } catch { return { bytes: null, text: null, problems: [] }; }
+  const raw = buf.toString('utf-8');
+  if (!/<!-- story-(figure|reading):/.test(raw)) return { bytes: buf, text: raw, problems: [] };
+  const v = inspect(featureRoot, raw);
+  const broken = [...v.problems, ...v.blocks.filter(b => b.problem).map(b => b.problem)];
+  if (broken.length) return { bytes: null, text: null, problems: broken.map(p => `AR/story.md：${p}——${RECOVER}`) };
+  const svgBlocks = v.blocks.filter(b => b.form === 'svg');
+  if (!svgBlocks.length) return { bytes: buf, text: raw, problems: [] };
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  let next = [...v.lines];
+  for (const b of svgBlocks.sort((a, c) => c.from - a.from)) {
+    next.splice(b.from + 1, b.to - b.from - 1, ...mermaidBody(b.src));
+  }
+  next = separateMarks(next);
+  const after = next.join(eol);
+  return { bytes: Buffer.from(after, 'utf-8'), text: after, problems: [] };
 }
 
 /** SVG 本身立不立得住：在不在、结构检查过没过。没有缺口返回 null。 */
@@ -123,8 +149,15 @@ export function switchView(featureRoot, mode, { id = '' } = {}) {
   const mine = v.blocks.filter(b => !id || b.id === id);
   if (mode === 'prepare' && id) {
     body(mine[0], mermaidBody(mine[0].src));
-    out.notes.push(`${id}：已从源 ${id}.mmd 重建这一块`);
+    out.notes.push(`${id}：已从备份镜像 ${id}.mmd 重建这一块`);
   } else if (mode === 'prepare') {
+    for (const b of v.blocks) {
+      if (b.form !== 'mermaid') continue;
+      if (mermaidBody(b.src).join('\n') !== b.body.join('\n')) {
+        writes.push([srcPath(featureRoot, b.id), `${b.body.slice(1, -1).join('\n')}\n`]);
+        out.notes.push(`${b.id}：正文 Mermaid 已更新，已同步派生镜像 ${b.id}.mmd（已有同图 SVG 需重新审查）`);
+      }
+    }
     const managed = new Set(v.blocks.flatMap(rowsOf));
     const used = new Set(v.blocks.map(x => x.id));
     for (const f of fenceRanges(v.lines)) {
@@ -143,11 +176,14 @@ export function switchView(featureRoot, mode, { id = '' } = {}) {
     }
     if (out.problems.length) return out;
   } else if (mode === 'mermaid') {
-    //: 合法的 Mermaid 块与源文字不同：不猜是谁改的，按源重铺并说出来，不静默丢掉差异
+    //: 正文 Mermaid 围栏是唯一图义编辑面：SVG 形态按镜像还原，Mermaid 形态有改动则同步更新派生镜像 `.mmd`
     for (const b of mine) {
-      const drift = b.form === 'mermaid' && mermaidBody(b.src).join('\n') !== b.body.join('\n');
-      if (b.form === 'svg' || drift) body(b, mermaidBody(b.src));
-      if (drift) out.notes.push(`${b.id}：正文里的图与源 ${b.id}.mmd 不同，已按源刷新——正文块里的改动没有保留，改图义改 .mmd`);
+      if (b.form === 'svg') {
+        body(b, mermaidBody(b.src));
+      } else if (b.form === 'mermaid' && mermaidBody(b.src).join('\n') !== b.body.join('\n')) {
+        writes.push([srcPath(featureRoot, b.id), `${b.body.slice(1, -1).join('\n')}\n`]);
+        out.notes.push(`${b.id}：正文 Mermaid 与派生镜像 ${b.id}.mmd 不同，已按正文同步镜像（保留正文改动，已有同图 SVG 需重新审查）`);
+      }
     }
   } else if (mode === 'svg') {
     for (const b of mine) {

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -199,21 +200,40 @@ def closed(feature_root: Path, contract: dict) -> bool:
     return contract.get("status") == "story_written" or (material_confirmed(contract) and blueprint_exists(feature_root))
 
 
-def registration_drift(feature_root: Path, contract: dict) -> list[str]:
-    """已登记的成文之后又变了什么：Story 与写作设计的指纹。没登记过返回空。
+FENCE_OR_SVG = re.compile(
+    r"(?m)^(?P<f>`{3,}|~{3,})[^\n]*\r?\n[\s\S]*?(?:\r?\n(?P=f)[ \t]*(?=\r?\n|\Z)|\Z)"
+    r"|^<!-- story-figure:(?P<id>[A-Za-z0-9][\w-]*):begin -->(?P<e>\r?\n)[ \t\r\n]*!\[(?P=id)\]\(figures/(?P=id)\.svg\)[ \t\r\n]*<!-- story-figure:(?P=id):end -->")
 
-    与 `story/context.mjs` 的 `ledgerDigestProblems` 是同一件事的两处读者：
-    流程路由与 update 收口在这里问，成文检查在那边问，指纹都由 `file_sha256` 口径算。
-    蓝图、采用来源与知识换没换要读原生对象，由路由经 `story-build basis` 另问。
-    """
-    if contract.get("status") != "story_written":
-        return []
+
+def story_sha256(feature_root: Path, path: Path) -> str | None:
+    """Story 正式形态（SVG 图块按原换行符在内存还原为 Mermaid）的 SHA-256，零写盘；与 `figure-view.mjs::canonicalStoryBytes` 同口径。"""
+    raw_bytes = path.read_bytes() if path.is_file() else None
+    if not raw_bytes or b"<!-- story-figure:" not in raw_bytes:
+        return None if raw_bytes is None else sha256(raw_bytes).hexdigest()
+    raw, missing = raw_bytes.decode("utf-8"), False
+    eol = "\r\n" if "\r\n" in raw else "\n"
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal missing
+        fid = m.group("id")
+        if not fid: return m.group(0)
+        src_p = feature_root / "AR" / "story-src" / "figures" / f"{fid}.mmd"
+        if not src_p.is_file(): missing = True; return ""
+        src = src_p.read_text(encoding="utf-8").replace("\r\n", "\n")
+        body = (src[:-1] if src.endswith("\n") else src).replace("\n", eol)
+        return f"<!-- story-figure:{fid}:begin -->{eol}{eol}```mermaid{eol}{body}{eol}```{eol}{eol}<!-- story-figure:{fid}:end -->"
+    restored = FENCE_OR_SVG.sub(_repl, raw)
+    return None if missing else sha256(restored.encode("utf-8")).hexdigest()
+
+
+def registration_drift(feature_root: Path, contract: dict) -> list[str]:
+    """已登记的成文之后又变了什么：Story 与写作设计的指纹（AR/story.md 处 SVG 视图态时纯内存还原正式 Mermaid 后算哈希，零写盘）。"""
+    if contract.get("status") != "story_written": return []
     basis = contract.get("story_basis")
     if not isinstance(basis, dict) or not isinstance(basis.get("files"), dict):
-        raise FlowError("流程契约记着已成文登记，却没有成文依据 story_basis：契约不完整。"
-                        "跑 `story_flow.py story` 按当前内容重新登记")
+        raise FlowError("流程契约记着已成文登记，却没有成文依据 story_basis：契约不完整。跑 `story_flow.py story` 按当前内容重新登记")
     return [rel for rel in STORY_REGISTERED
-            if basis["files"].get(rel) != file_sha256(feature_root / Path(*rel.split("/")))]
+            if basis["files"].get(rel) != (story_sha256(feature_root, feature_root / Path(*rel.split("/")))
+                                           if rel == "AR/story.md" else file_sha256(feature_root / Path(*rel.split("/"))))]
 
 
 def round_gates(contract: dict) -> list[dict]:

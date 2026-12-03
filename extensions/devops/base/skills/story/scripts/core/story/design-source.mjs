@@ -13,6 +13,7 @@ import { readBlueprint, readSourceFiles, relatedStories, sourcesIdentity } from 
 import { knowledgeRegistrations } from '../../../../../hooks/shared/knowledge.mjs';
 import { extensionRoot } from '../../../../../hooks/shared/paths.mjs';
 import { ledgerDigestProblems, readJson, readText, requirementContext } from './context.mjs';
+import { canonicalStoryBytes } from './figure-view.mjs';
 import { queryFlowStatus } from '../flow/client.mjs';
 
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
@@ -224,8 +225,11 @@ export function unitSources(projectRoot, feature, known = null) {
     const entry = { ...r, ctx, story: `${r.root}/AR/story.md`, ...storyCurrency(ctx) };
     out.stories.push(entry);
     if (entry.state === 'broken') out.problems.push(...entry.why.map(w => `关联需求 ${r.requirement}：${w}`));
-    if (entry.state === 'current') out.documents.set(entry.story, readText(ctx.storyPath) ?? '');
-    else out.excluded.set(entry.story, entry.why.join('；'));
+    if (entry.state === 'current') {
+      out.documents.set(entry.story, (canonicalStoryBytes(ctx.featureRoot).text ?? readText(ctx.storyPath) ?? '').replace(/^\uFEFF/, ''));
+    } else {
+      out.excluded.set(entry.story, entry.why.join('；'));
+    }
   }
   return out;
 }

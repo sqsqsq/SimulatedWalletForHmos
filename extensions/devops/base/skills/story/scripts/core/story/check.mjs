@@ -21,7 +21,7 @@ import {
   headingNumberProblems, normalizeHeading, parseChapter, pendingChapters, placeholderProblems, storySections,
   tableCells, zonesByLine,
 } from './document.mjs';
-import { strayReadingLinks } from './figure-view.mjs';
+import { canonicalStoryBytes, strayReadingLinks } from './figure-view.mjs';
 import { imageProblems } from './images.mjs';
 import { materialListProblems, redactMaterialLinks, sourceProblems } from './sources.mjs';
 import {
@@ -59,7 +59,9 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
   const mark = (label) => marks.push({ from: problems.length, label });
   // 记一笔但不拦：定稿之后材料继续演化是正常的，读者该知道，但它不是错。
   const notes = [];
-  const storyText = readText(ctx.storyPath);
+  const canon = canonicalStoryBytes(ctx.featureRoot);
+  if (canon.problems.length) fail(`读 story 之前要先还原正式形态（图块按源的 Mermaid），还原不了：\n  ${canon.problems.join('\n  ')}`);
+  const storyText = canon.text === null ? null : canon.text.replace(/^\uFEFF/, '');
   if (storyText === null) fail(`读不到 ${ctx.storyPath}`);
 
   const sections = storySections(storyText);
