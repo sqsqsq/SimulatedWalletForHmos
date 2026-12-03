@@ -48,7 +48,7 @@ def section(guide: str, name: str) -> str:
 class TestFinalPassIsInTheFlow(unittest.TestCase):
     def test_phase_order_lists_it(self) -> None:
         order = read("phases/design.md").split("## 一、顺序", 1)[1].split("\n## ", 1)[0]
-        self.assertLess(order.index("逐章 chapter"), order.index("回看"), "回看在按章写之后")
+        self.assertLess(order.index("直接在 AR/story.md 成文"), order.index("回看"), "回看在直接成文之后")
         self.assertLess(order.index("回看"), order.index("独立审查"), "回看在独立审查之前")
         self.assertLess(order.index("独立审查"), order.index("story 登记"),
                         "回看与审查在登记之前——登记那一步会渲染 review，"
@@ -78,11 +78,13 @@ class TestFinalPassIsInTheFlow(unittest.TestCase):
         for needle in ("共享条款在判断需要处必要重现", "完整规则在主责章讲透", "移走其他段重复叙事"):
             self.assertIn(needle, body, f"回看重现规则少了「{needle}」")
 
-    def test_the_guide_says_two_steps(self) -> None:
-        """两处说同一件事时先问该由谁说——步数只在开头声明一次，别处引用它。"""
+    def test_the_guide_says_direct_story_workflow(self) -> None:
+        """S06：直接成文与断点续写工作流定句，不再保留独立章草稿与 `chapter` 串行提交。"""
         guide = read("phases/story-write.md")
-        self.assertNotIn("成文分三步", guide)
-        self.assertIn("成文分两步", guide)
+        self.assertNotIn("AR/story-src/drafts/", guide)
+        self.assertNotIn("story-build chapter", guide)
+        for needle in ("**直接成文与断点续写**", "story-build project", "story-build check --draft"):
+            self.assertIn(needle, guide, f"作业书少了「{needle}」")
 
 
 class TheWholeDesignComesBeforeTheChapters(unittest.TestCase):
@@ -110,10 +112,10 @@ class TheWholeDesignComesBeforeTheChapters(unittest.TestCase):
 
     def test_the_phase_order_puts_the_design_between_skeleton_and_chapters(self) -> None:
         order = read("phases/design.md").split("## 一、顺序", 1)[1].split("\n## ", 1)[0]
-        self.assertLess(order.index("story-build skeleton"), order.index("写作设计"))
-        self.assertLess(order.index("写作设计"), order.index("逐章 chapter"))
+        self.assertLess(order.index("story-build skeleton"), order.index("写映射卡"))
+        self.assertLess(order.index("写映射卡"), order.index("直接在 AR/story.md 成文"))
         route = read("scripts/core/flow/routing.py")
-        self.assertIn("写整篇写作设计", route, "流程路由的顺序里没有写作设计")
+        self.assertIn("写映射卡", route, "流程路由的顺序里没有写映射卡")
         self.assertNotIn("先重取一次任务包", route, "当前输入已由 skeleton 给出，路由不该再让作者重取任务包")
 
     def test_the_analysis_keeps_its_source_screening_for_later(self) -> None:
@@ -132,11 +134,11 @@ class WritingAChapterUsesTheDesignAndTheSources(unittest.TestCase):
 
     def test_the_chapter_method_consumes_the_design(self) -> None:
         guide = read("phases/story-write.md")
-        body = section(guide, "照骨架写一章")
-        for needle in ("先答骨架里的问题，再补骨架没列的", "骨架已铺在里面", "写着写着认识变了",
-                       "改变了业务规则回蓝图改", "依赖它的行为不能同时写成已定",
+        body = section(guide, "直接成文与断点续写")
+        for needle in ("先答映射卡里的问题，再补映射卡没列的", "story-build project", "story-build check --draft",
+                       "写着写着认识变了", "改变了业务规则回蓝图改", "依赖它的行为不能同时写成已定",
                        "不写成默认可重试、已开放或本期不做", "「先认出关系」那份作业"):
-            self.assertIn(needle, body, f"写一章那一节少了「{needle}」")
+            self.assertIn(needle, body, f"直接成文那一节少了「{needle}」")
         # 关系作业只在第四节写一份，写章与回看引用它，不各抄一遍
         design = section(guide, "动笔前：先设计表达")
         for needle in ("说了「稍后问」就要真问", "操作开始不等于状态迁移完成", "不授权其中任何一个备选",
@@ -221,7 +223,8 @@ class TheFinalPassLandsThroughChapterSubmit(unittest.TestCase):
     def test_the_guide_sends_the_changed_chapter_back_through_submit(self) -> None:
         guide = read("phases/story-write.md")
         body = section(guide, "回看")
-        self.assertIn("chapter", body, "改完的章要说明怎么落盘")
+        self.assertIn("AR/story.md", body, "改完的章要说明直接修订 AR/story.md 并同步检查")
+        self.assertIn("story-build project", body)
         self.assertNotIn("copyedit", body, "七行自证已退场，作业书不该还要它")
         self.assertNotIn("恰好七行", body)
 

@@ -116,10 +116,9 @@ def pending_import_step(state: dict, feature_root: Path | None = None) -> tuple[
 
 #: 成文这一段的顺序，几个分支共用一句。
 STORY_STAGE_ORDER = (
-    "顺序：story-build skeleton → 写整篇写作设计（30–50 行表达与映射卡：阅读主线与关键小节映射）→ 再跑 skeleton → 逐章 chapter → "
-    "回看清单逐条处置 → 图源写定后按 `reference/svg.md` 判断哪些图值得做同图增强 → "
-    "`story-build review --action prepare --reader task|unavailable` 定稿（重投附录、编号、全篇检查）"
-    "并准备独立审查 → 派审 → 读者调用结束且 final 与所配文件一致后重跑 prepare 接收（否则补齐/披露并停在未接收）→ `story-build review --action check` → `story_flow.py story` 登记 → 交付门 → 交付选择")
+    "顺序：story-build skeleton → 写映射卡 → 直接在 AR/story.md 替换待写章 → 随时 story-build project 同步与 check --draft 增量检查 → "
+    "回看并按 `reference/svg.md` 判同图增强 → `story-build review --action prepare --reader task|unavailable` 定稿并派审 → "
+    "核齐后重跑 prepare 接收 → `review --action check` → `story_flow.py story` 登记 → 交付门 → 交付选择")
 
 
 def register_command(feature_root: Path, mode: str = "story") -> str:
@@ -172,24 +171,18 @@ def story_stage_step(feature_root: Path) -> tuple[str, str]:
     """蓝图可读、投影有效之后，成文做到哪儿了——按磁盘上有什么说清。"""
     if not (feature_root / "AR" / "story.md").is_file():
         return ("story_skeleton",
-                "蓝图可读、评审投影有效。跑 `story-build skeleton`：它给出成文要用的当前输入，建写作设计空壳与章草稿，"
-                "并告诉你先写整篇设计还是先写哪一章。" + STORY_STAGE_ORDER)
+                "蓝图可读、评审投影有效。跑 `story-build skeleton` 建映射卡空壳与固定十章 `AR/story.md`（含附录机器区）并取当前输入。" + STORY_STAGE_ORDER)
     left = pending_chapters(feature_root)
     if left:
         return ("story_chapters",
-                f"story.md 已在，还有 {left} 章带着待写标记。"
-                "先跑 `story-build skeleton` 取回当前输入与下一步（写作设计还没写好时它先让你写设计）；"
-                "逐章在草稿上写、`story-build chapter --from <草稿>` 落盘——"
-                "每次落盘先核这一章能确定的那几条，判不过时盘上什么都不变；"
-                "落盘之后它会给出下一章。" + STORY_STAGE_ORDER)
+                f"AR/story.md 还有 {left} 章带待写标记。跑 `story-build skeleton` 取当前输入，写好映射卡后直接在 `AR/story.md` 替换待写标记，"
+                "中途用 `story-build project` 同步并用 `story-build check --draft` 检查已写章节。" + STORY_STAGE_ORDER)
     reading = reading_todo(reading_work(feature_root))
     return ("register_story",
-            "本需求的有效章节都写完了。先跑 `story-build skeleton` 取回看清单，逐条撞两问、处置回真源"
-            "（业务结论回设计，骨架改写作设计，正文改草稿再 chapter 提交）；"
-            "图源写定后按 `reference/svg.md`「值不值得做」判断每张图，值得的先做完同图增强并过源码审查"
-            + (f"（已开始的还没做完：{reading}）" if reading else "") +
-            "；之后按实际可用的独立读者准备审查（`story-build review --action prepare --reader task|unavailable` 定稿时跑全篇检查，见 phases/design.md「五」）并派审，"
-            f"审查结果可消费之后跑 `{register_command(feature_root)}` 登记成文。" + STORY_STAGE_ORDER)
+            "十章均已写完。跑 `story-build skeleton` 取回看清单处置回真源，图源写定后按 `reference/svg.md` 判同图增强"
+            + (f"（已开未完：{reading}）" if reading else "") +
+            "，再用 `story-build review --action prepare --reader task|unavailable` 定稿派审，核齐后跑 "
+            f"`{register_command(feature_root)}` 登记成文。" + STORY_STAGE_ORDER)
 
 
 #: 材料关卡的回话方式：问法由 `status` 的 `ask` 给出，人回话后按它记。

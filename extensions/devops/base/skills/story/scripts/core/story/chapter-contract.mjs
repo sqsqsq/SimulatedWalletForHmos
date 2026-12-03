@@ -1,34 +1,23 @@
 /**
- * 章节合同的最小必要结构 —— 必要 H3、必要表、图与起始种子的唯一解释。
+ * 章节合同的最小必要结构 —— 必要 H3、必要表、图与映射卡结构的唯一解释。
  *
- * 合同（story-chapters.json）每章给 `structure`：`h3` 是机器要定位的小节（给表定范围的
- * 那种与附录各节），`tables` 是必须出现的表（`header` 全列供打底、`anchors` 最低锚列、
- * `at` 所属小节），`diagram: true` 表示这一章要有一张真正的图。
- * 哪些章要什么全部是合同数据，这里不写死任何章名或表头——加一条必要结构改合同，代码不动。
- * 写作设计骨架里的小节、形式与图由 `writing-plan.selectedStructure` 并进同一个 `structure`
- * （小节带 `selected`，图在 `diagrams`，表与列表的存在性要求在 `forms`），这里按同一套解释
- * 打底与核对。**表的列不由模板定**：固定合同那几张按锚列核，模板选的表只核那个位置真有一张表。
- *
- * **标题名不是内容判据**：分工讲没讲清、回退措施有没有依据，读的是内容，由读者问题、
- * 章级维度与独立语义审查判；按标题名判会把「用业务名起了另一个标题」说成缺了这件事。
- *
- * 同一份解释供三处用：`chapterSeedRows` 打底、`chapterStructureProblems` 核对、
- * `missingPickedSeeds` 给已有草稿补起点。**打底与核对必须同位置**：否则作者第一次知道
- * 「这一章要有哪个小节」是在报错里。
+ * 合同（story-chapters.json）每章给 `structure`：`h3` 是机器要定位的小节，`tables` 是必须出现的表
+ * （`anchors` 最低锚列、`at` 所属小节），`diagram: true` 表示这一章要有一张真正的图。
+ * 写作设计映射卡里的小节、形式与图由 `writing-plan.selectedStructure` 并进同一个 `structure`，
+ * 这里按同一套解释核对。**表的列不由模板定**：固定合同那几张按锚列核，映射卡选的表只核那个位置真有一张表。
  *
  * 边界：**只判，不切文**。围栏、小节、表头由 `document.parseChapter` 解析一次，
- * 这里读它的结果；源图对应、全局编号、投影完整性、图片身份、语义质量都不在这里。
- * 本模块不读磁盘、不写文件、不输出 stdout，也不导入 story-build 入口。
+ * 这里读它的结果；本模块不读磁盘、不写文件、不输出 stdout，也不导入 story-build 入口。
  */
 import {
   ambiguousSection, DIAGRAM_SYNTAXES, hasDiagram, hasList, hasTable, norm,
   normalizeHeading, scopeSpan, sectionBody, subsectionNames, tablesIn,
 } from './document.mjs';
 
-//: 骨架里定的表图缺了时，报错多说这一句：它不是合同要求，改主意就改骨架。
-const PICKED = '——这是写作设计骨架里定的结构，章提交按骨架核';
-//: 骨架里列的小节缺了时的两个出口。
-const SKELETON_EXITS = '——写作设计骨架里列了它，章提交按骨架核';
+//: 映射卡里定的表图缺了时，报错多说这一句：它不是合同要求，改主意就改映射卡。
+const PICKED = '——这是写作设计映射卡里定的结构，检查按映射卡核';
+//: 映射卡里列的小节缺了时的出口。
+const SKELETON_EXITS = '——写作设计映射卡里列了它，检查按映射卡核';
 
 /** 一处选定形式叫什么：给人看的那半句。 */
 const formName = (form) => (form.header ? `「${form.name}」（表头 ${form.header.join(' | ')}）`
@@ -71,12 +60,6 @@ const diagramName = (slot) => (slot.syntax
   ? `${DIAGRAM_SYNTAXES[slot.syntax].name}（mermaid 围栏里首个声明是 `
     + `${DIAGRAM_SYNTAXES[slot.syntax].heads.join(' 或 ')}，别的图不能顶替）`
   : '图（画图语言的围栏）');
-
-/** 渲染一张 markdown 表：表头 + 分隔行 + 数据行。 */
-function renderTable(header, rows) {
-  return [`| ${header.join(' | ')} |`, `|${header.map(() => '---').join('|')}|`,
-    ...rows.map(r => `| ${r.join(' | ')} |`)];
-}
 
 /** 这一章要定位的必要 H3（给表定范围的那种、附录各节，与写作设计选定的小节）。 */
 function requiredH3(ch) {
@@ -175,129 +158,4 @@ export function chapterStructureProblems(ch, view) {
     if (problem) problems.push(problem);
   }
   return problems;
-}
-
-/**
- * 这一章从真源打的底 —— **打完就归作者**，位置与核对处同一份解释。
- *
- * 按骨架铺：骨架的小节标题树、每节的说明行（`guide` 由草稿生产者给出它的指引行格式）、
- * 表头与作图提示放在骨架写的位置；合同另有、骨架没列的必要小节接在后面；
- * 骨架写「不涉及」的章只放那一句。术语行/材料清单行来自输入（facts 已解析），这里
- * 不重读源文件。附录不预填机器正文——机器区归投影，作者改的是真源。
- * 图不生成节点：只铺图三件套的三行指引（`diagramHint`）。
- *
- * @param {object} ch 合同章（可已并入写作设计骨架）
- * @param {object} facts 入口解析好的当前输入：terms
- * @param {{diagramHint?: (at: string, syntax?: string) => string[], guide?: (note: string) => string}} [options]
- * @returns {string[]} markdown 行
- */
-export function chapterSeedRows(ch, facts, { diagramHint, formHint, guide } = {}) {
-  const sk = ch.structure?.skeleton;
-  const notes = (n) => (guide && n?.notes?.length ? [...n.notes.map(guide), ''] : []);
-  if (ch.appendix) return [...notes(sk), ...appendixSeedRows(ch, facts, guide)];
-  if (sk && sk.notApplicable !== null) return [...notes(sk), sk.notApplicable.trim() ? `本需求不涉及：${sk.notApplicable.trim().replace(/[。.]$/, '')}。` : '本需求不涉及：{{写明本需求不适用的具体依据}}'];
-  const same = (a, b) => normalizeHeading(a ?? '') === normalizeHeading(b ?? '');
-  // 一个位置可以有几种形式：图各留一行作图提示，表与列表各留一行「这里要完成什么」。
-  // 两者都不生成内容——列、节点与项目由写章的人按原文定。
-  const hint = (at, under = '') => [
-    ...(ch.structure?.diagrams ?? []).filter(d => same(d.at, at) && same(d.under, under))
-      .flatMap(d => (diagramHint ? [...diagramHint(under || at, d.syntax), ''] : [])),
-    ...(ch.structure?.forms ?? []).filter(f => same(f.at, at) && same(f.under, under))
-      .flatMap(f => (formHint ? [formHint(under || at, f), ...(f.header ? renderTable(f.header, []) : []), ''] : [])),
-  ];
-  // 合同没指定位置的章级表，模板在某一节选了表格时就铺在那一节：同一用途只播一张，
-  // 章头与小节各铺一张的话作者要删一张，而锚列按整章核，放哪一张都过。指定了 `at` 的表留在原位。
-  const picked = (ch.structure?.forms ?? []).find(f => f.kind === 'table');
-  const place = (t) => (t.at || !picked ? [t.at, t.under] : [picked.at, picked.under]);
-  const seeds = (at, under = '') => requiredTables(ch)
-    .filter(t => t.seed && same(place(t)[0], at) && same(place(t)[1], under))
-    .flatMap(t => [...tableSeed(t, facts), '']);
-  const rows = [...notes(sk), ...hint(''), ...seeds('')];
-  const done = new Set();
-  for (const s of sk?.sections ?? []) {
-    done.add(normalizeHeading(s.title));
-    rows.push(`### ${s.title}`, '', ...notes(s), ...hint(s.title), ...seeds(s.title));
-    for (const c of s.sections) {
-      rows.push(`#### ${c.title}`, '', ...notes(c), ...hint(s.title, c.title), ...seeds(s.title, c.title));
-    }
-  }
-  for (const h of requiredH3(ch).filter(x => !done.has(normalizeHeading(x.title)))) {
-    rows.push(`### ${h.title}`, '', ...hint(h.title), ...seeds(h.title));
-  }
-  return rows;
-}
-
-/**
- * 已有草稿里还没有的**选定**结构 —— 给作者按需贴进去的起点，不改他的草稿。
- *
- * 只看写作设计选定的那几项：合同的必要结构缺了，提交时的核对会报。
- *
- * @returns {string[]} markdown 行；什么都不缺时为空
- */
-export function missingPickedSeeds(ch, view, { diagramHint, formHint } = {}) {
-  //: **按小节归堆，不按种类**。一节同时要状态图与表是正常安排（状态图讲转移、表讲每个状态
-  //  允许什么）；按种类排的话，图在图那一轮、表在表那一轮，中间隔着别的小节的标题——
-  //  这一节的表就排在了上一节标题下面，而这段文字是给作者「按需贴进去」的。
-  const groups = new Map();
-  const push = (at, added) => {
-    const key = normalizeHeading(at ?? '');
-    if (!groups.has(key)) {
-      groups.set(key, at && sectionBody(view, at) === null ? [`### ${at}`, ''] : []);
-    }
-    groups.get(key).push(...added);
-  };
-  // 合同的表：模板在同范围选了表格时给起点——那一处的形式要求由这张合同表接替
-  const wanted = (t) => (ch.structure?.forms ?? []).some(f => contractCovers(ch, f)
-    && normalizeHeading(f.at ?? '') === normalizeHeading(t.at ?? ''));
-  for (const t of requiredTables(ch).filter(wanted)) {
-    if (tablesIn(view, t.at) !== null && !tableProblem(ch, view, t)) continue;
-    push(t.at ?? '', [...tableSeed(t, {}), '']);
-  }
-  for (const d of (ch.structure?.diagrams ?? []).filter(x => x.selected)) {
-    if (hasDiagram(view, d.at, d.syntax, d.under ?? '') === true) continue;
-    push(d.at, diagramHint ? [...diagramHint(d.under || d.at, d.syntax), ''] : []);
-  }
-  for (const f of ch.structure?.forms ?? []) {
-    if (contractCovers(ch, f)) continue;         // 起点由上面那张合同表给，一处只给一次
-    // 那一节还没有：起点给标题，也给这一处要完成什么——只补标题的话，作者不知道这里要做什么
-    const span = scopeSpan(view, f.at ?? '', f.under ?? '');
-    if (span && !formProblem(ch, view, f)) continue;
-    push(f.at ?? '', formHint ? [formHint(f.under || f.at, f), ''] : []);
-  }
-  for (const h of requiredH3(ch).filter(x => x.selected)) push(h.title, []);
-  for (const h of ch.structure?.h4 ?? []) {
-    const subs = subsectionNames(view, h.parent);
-    if (subs?.has(normalizeHeading(h.title))) continue;
-    push(h.parent, [`#### ${h.title}`, '']);
-  }
-  return [...groups.values()].flat();
-}
-
-/** 一张必要表的起始形态：术语行来自真源，其余给占位行让作者往下填。 */
-function tableSeed(t, facts) {
-  const cells = String(t.header).split('|');
-  const terms = facts?.terms ?? [];
-  if (t.seed === 'terms') {
-    return terms.length ? renderTable(cells, terms) : [];
-  }
-  return renderTable(cells, [cells.map(c => `{{${c || '　'}}}`)]);
-}
-
-/** 附录：各节标题（节首可以有一句业务定位，写草稿时给一行指引）；有 H4 的节铺出 H4 标题；作者写的那几处给合同里的写法指引，材料清单铺来源行。 */
-function appendixSeedRows(ch, facts, guide) {
-  const out = [];
-  const authored = def => (guide && def?.author_guide ? [guide(def.author_guide), ''] : []);
-  for (const name of ch.subsections ?? []) {
-    const def = ch.projection?.sections?.[name];
-    out.push(`### ${name}`, '');
-    if (guide) out.push(guide('节首可以有一句业务定位：这一节能查到哪些东西的精确名称'), '');
-    out.push(...authored(def));
-    // 机器区由 `project` 投在 H4 标题下，草稿里不放——放了他就要在两处维护同一张表。
-    for (const h4 of def?.h4 ?? []) out.push(`#### ${h4.title}`, '', ...authored(h4));
-    // 材料清单的行归作者：来源集合由材料事实派生，采用了什么、版本与贡献只有他知道。
-    if (normalizeHeading(name) === normalizeHeading(facts?.materialListName ?? '')) {
-      out.push(...(facts?.materialListRows ?? []), '');
-    }
-  }
-  return out;
 }

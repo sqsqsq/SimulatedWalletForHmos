@@ -11,7 +11,7 @@
  * 脚本在这里只做确定的事：建空壳、指出协议缺了什么、把骨架换成章节合同能消费的结构。
  * 骨架讲得合不合理、正文照没照它把问题答清，归回看与独立审查。
  *
- * skeleton、章提交、全篇 check 与回看清单读同一份解析结果。
+ * skeleton、全篇 check 与回看清单读同一份解析结果。
  * 本模块不写盘、不输出 stdout；围栏按 document 的规则认，不另写 Markdown 解析。
  */
 import { readText } from './context.mjs';
@@ -105,7 +105,7 @@ export function readWritingPlan(ctx) {
   const text = readText(ctx.templatePath);
   if (text === null || !text.trim()) {
     say(`${text === null ? '不在' : '是空的'}——空壳由 skeleton 建；阅读主线与关键小节表达映射由作者对照原材料、需求分析里的来源初筛、`
-      + '当前蓝图与记下的原话写成，章提交按映射卡单向核对');
+      + '当前蓝图与记下的原话写成，全篇检查按映射卡单向核对');
     return plan;
   }
   plan.text = text;
@@ -275,7 +275,7 @@ function readSkeleton(plan, lines, range, fenced, say) {
     if (!listed && !sk.notes.length && !known.get(sk.id).appendix) {
       say(`的「### ${sk.id}」没有骨架——已列出的章按小节、形式或说明行判，不涉及的章写一行 - 不涉及：<理由>，无需登记的章可直接省略`);
     }
-    if (sk.notApplicable !== null && listed) say(`的「### ${sk.id}」写了不涉及，却还留着小节或形式——两个声明冲突，章提交无法按骨架核这一章`);
+    if (sk.notApplicable !== null && listed) say(`的「### ${sk.id}」写了不涉及，却还留着小节或形式——两个声明冲突，无法按映射卡核这一章`);
     const contractCh = known.get(sk.id);
     const subs = contractCh.subsections ?? [];
     for (const s of contractCh.appendix ? sk.sections : []) {

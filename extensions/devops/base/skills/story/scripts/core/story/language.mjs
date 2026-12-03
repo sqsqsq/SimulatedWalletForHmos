@@ -68,8 +68,17 @@ function localPathRe(projectRoot) {
 const CAMEL_CASE_RE = /\b[a-z][a-z0-9]*(?:[A-Z][a-zA-Z0-9]*)+\b/g;
 const SNAKE_CASE_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}\b/g;
 
-/** 行内代码：主叙事里出现反引号，包的多半就是标识符。 */
+/** 行内代码：仅拦反引号内的代码标识符/路径/调用，放宽纯中文与自然业务短语反引号。 */
 const INLINE_CODE_RE = /`([^`\n]+)`/g;
+const isCodeLikeInline = (inner) => {
+  const s = String(inner ?? '').trim();
+  if (!s) return false;
+  return /[a-z][a-z0-9]*[A-Z][a-zA-Z0-9]*/.test(s)
+    || /\b[A-Z][a-z0-9]+[A-Z][a-zA-Z0-9]*\b/.test(s)
+    || /[A-Za-z0-9]+_[A-Za-z0-9]+/.test(s)
+    || /[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+|\/[A-Za-z0-9_.-]+|\(\)|::[A-Za-z0-9_]+)/.test(s)
+    || (/^[A-Za-z][A-Za-z0-9_./:-]*$/.test(s) && /[a-z]/.test(s));
+};
 
 /**
  * 文档坐标：指向**不随归档**的文件或会随重编号漂移的位置。一行命中几种也只报一条。
@@ -116,10 +125,9 @@ function knowledgeFileNames(projectRoot) {
 
 const FORMS = {
   repo_identifier: { label: '工程标识',
-    hint: '主叙事给评审人读，工程标识只在附录合法：反引号里的文字、驼峰与多段下划线形态的词都按工程标识判' },
+    hint: '主叙事给评审人读，工程标识只在附录合法：反引号里的代码标识符、驼峰与下划线形态的词都按工程标识判' },
   rule_id: { label: '规约编号', hint: '主叙事给评审人读，规约编号只在附录的规约表里合法' },
   doc_coordinate: { label: '文档坐标', hint: DOC_COORDINATE_HEAD.hint },
-  source_tag: { label: '来源括注', hint: '以合同登记词起头的括号按来源括注判：它打断主叙事的阅读，这条只在附录之外判' },
 };
 
 /** 合同里写字符串 = 默认作用域（附录之外），写 `{kind, scope}` = 按它说的。 */
@@ -149,25 +157,20 @@ function commentLines(lines) {
 /**
  * 扫描语言红线。一行一类只报一条，命中的几处词一起列出。
  *
- * **规则全部是数据或形态**：类别与作用域来自合同，规约编号来自激活清单，来源括注的词来自合同；
- * 驼峰、下划线、行内代码、文档坐标是形态本身——不从材料里切词表去猜。
+ * **规则全部是数据或形态**：类别与作用域来自合同，规约编号来自激活清单；
+ * 驼峰、下划线、代码行内反引号、文档坐标是形态本身——不从材料里切词表去猜。
  *
  * @param {string} text 全文
  * @param {object} [opts]
  * @param {(string|{kind:string, scope?:string})[]} opts.kinds 合同登记的类别与作用域
  * @param {string} [opts.appendixTitle] 附录章标题（作用域边界）
  * @param {string[]} [opts.ruleIds] 激活清单里的规约编号
- * @param {string[]} [opts.sourceTags] 来源括注的词（合同数据）
  * @param {string} [opts.projectRoot] 工程根：给出则把激活知识的文件名纳入文档坐标
  * @returns {{line:number, kind:string, label:string, hits:string[], hint:string, why:string, text:string}[]}
- *   `why` 是这一行按什么形态判中的（如「写在反引号里」），没有专门形态时为空
  */
 export function scanLanguageRedline(text, opts = {}) {
   const scopes = redlineScopes(opts.kinds);
   const ruleIds = (opts.ruleIds ?? []).filter(id => typeof id === 'string' && id.trim());
-  const tags = (opts.sourceTags ?? []).filter(t => typeof t === 'string' && t.trim());
-  // 来源括注只认括号里以登记词起头的那种：插在句子中间打断阅读的是它
-  const sourceTagRe = tags.length ? new RegExp(`（\\s*(?:${tags.map(escapeRe).join('|')})[^）]*）`, 'g') : null;
   const coordinateForms = scopes.has('doc_coordinate') ? docCoordinateForms(opts.projectRoot) : [];
   const doc = parseDocument(text);
   const appendix = opts.appendixTitle
@@ -187,16 +190,14 @@ export function scanLanguageRedline(text, opts = {}) {
       if (why) f.whys.add(why);
       found.set(kind, f);
     };
-    for (const m of raw.matchAll(INLINE_CODE_RE)) add('repo_identifier', m[1], undefined, '写在反引号里');
+    for (const m of raw.matchAll(INLINE_CODE_RE)) {
+      if (isCodeLikeInline(m[1])) add('repo_identifier', m[1], undefined, '写在反引号里');
+    }
     const outsideCode = raw.replace(INLINE_CODE_RE, ' ');
     for (const re of [CAMEL_CASE_RE, SNAKE_CASE_RE]) {
       for (const m of outsideCode.matchAll(re)) add('repo_identifier', m[0], undefined, '驼峰或下划线形态');
     }
     for (const id of ruleIds) if (raw.includes(id)) add('rule_id', id);
-    // 来源括注在**表格里不判**：表格的一格里「谁定的」是结构化事实，不构成打断。
-    if (sourceTagRe && !raw.trim().startsWith('|')) {
-      for (const m of raw.matchAll(sourceTagRe)) add('source_tag', m[0]);
-    }
     for (const { re, hint } of coordinateForms) {
       for (const m of raw.matchAll(re)) add('doc_coordinate', m[0].trim(), hint);
     }

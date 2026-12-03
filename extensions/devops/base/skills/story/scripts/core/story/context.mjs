@@ -52,14 +52,18 @@ export function readJson(file, fallback) {
 }
 
 /**
- * **原样读** —— 不剥 BOM、不动行尾。要按原文坐标替换的地方读它。
- *
- * `readText` 为了让判据不必处理 BOM 而剥掉它，那对「读一份文档来判」是对的；
- * 但章提交是**按区间把原文拼回去**，读进来少一个字节，写回去就少一个字节，
- * 而「其余章一个字节未动」这句话就不成立了。两种读法各有其用，不合成一个。
+ * 宿主的命令行，取自运行环境：有 `SHELL` 的是 POSIX shell，Windows 上没有它的是 PowerShell。
+ * 命令围栏按它标注，参数按它引。
  */
-export function readRaw(file) {
-  try { return fs.readFileSync(file, 'utf-8'); } catch { return null; }
+export const SHELL = (process.env.SHELL || process.platform !== 'win32') ? 'bash' : 'powershell';
+
+/**
+ * 一个参数交给 shell 之前包起来。两种 shell 都用单引号：里面不做任何展开，`$`、反引号、
+ * 双引号都是字面。参数自身的单引号，PowerShell 写两遍，POSIX shell 先闭合再转义再打开。
+ */
+export function shellArg(value) {
+  const text = String(value);
+  return SHELL === 'powershell' ? `'${text.replace(/'/g, "''")}'` : `'${text.replace(/'/g, "'\\''")}'`;
 }
 
 /**

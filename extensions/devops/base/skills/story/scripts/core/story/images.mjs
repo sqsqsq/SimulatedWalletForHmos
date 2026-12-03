@@ -102,7 +102,7 @@ export function chapterImageProblems(ctx, text, where) {
  * 图片身份里要读全篇才判得了的那几条：同一张图引了不止一次、两个路径指同一张、
  * 登记的每一张在全篇有没有去处。本章能判的（alt、在不在登记、登记成不用却引了）在提交本章时判。
  */
-export function imageProblems(ctx, storyText) {
+export function imageProblems(ctx, storyText, { allowUncited = false } = {}) {
   const problems = [];
   const notes = [];
   const seen = new Map();              // 引用写法 → 那一张
@@ -136,16 +136,17 @@ export function imageProblems(ctx, storyText) {
     problems.push(`story.md：同一张图被两个路径引用：${srcs.join('、')}`
       + `（材料里登记为 ${registered[idx].paths.join('、')}）——图按材料登记的内容认，同一张图只在一处引`);
   }
-  // 每张图都有去处：要么正文引了，要么在材料清单里登记了为什么不用。判的是**去处**不是义务：
-  // 图可以不用；不正当的是它在材料里而去向没人说过。理由成不成立由读者审查判，这里只报缺口。
-  for (const [i, m] of registered.map((m2, i2) => [i2, m2])) {
-    if (usedBy.has(i) || String(m.unused ?? '').trim()) continue;
-    problems.push(`AR/story-src/materials.json 登记的图「${m.paths[0]}」${m.caption ? `（${m.caption}）` : ''}`
-      + '：在 story 里没被引用，也没登记为什么不用——每张登记的图按有没有去处判：'
-      + '讲它的那一章有引用，或材料清单里有不用的理由'
-      + '（登记由 `import_sources.py --feature <名> --caption-image '
-      + path.relative(ctx.projectRoot, path.join(ctx.featureRoot, m.paths[0])).split(path.sep).join('/')
-      + ' --unused "<理由>"` 写入，图的路径相对工程根）');
+  // 每张图都有去处：要么正文引了，要么在材料清单里登记了为什么不用。`--draft` 撰写中不提前拦未引用的图。
+  if (!allowUncited) {
+    for (const [i, m] of registered.map((m2, i2) => [i2, m2])) {
+      if (usedBy.has(i) || String(m.unused ?? '').trim()) continue;
+      problems.push(`AR/story-src/materials.json 登记的图「${m.paths[0]}」${m.caption ? `（${m.caption}）` : ''}`
+        + '：在 story 里没被引用，也没登记为什么不用——每张登记的图按有没有去处判：'
+        + '讲它的那一章有引用，或材料清单里有不用的理由'
+        + '（登记由 `import_sources.py --feature <名> --caption-image '
+        + path.relative(ctx.projectRoot, path.join(ctx.featureRoot, m.paths[0])).split(path.sep).join('/')
+        + ' --unused "<理由>"` 写入，图的路径相对工程根）');
+    }
   }
   return { problems, notes };
 }

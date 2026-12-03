@@ -468,11 +468,13 @@ function storyExpression(root, feature, judged) {
     const lines = story.split(/\r?\n/);
     const chapters = s.ctx.contract?.chapters ?? [];
     const taken = [];
+    let matched = 0;
     for (const b of basisSections(plan).filter(x => x.refs.length)) {
       const where = [chapters.find(c => c.id === b.chapter)?.title ?? b.chapter, b.at, b.under].filter(Boolean);
       const bad = b.refs.filter(r => !addresses.has(r));
       if (bad.length) gaps.push(`关联 Story：需求 ${s.requirement} 写作设计「${where.join(' / ')}」的依据 ${bad.join('、')} 在蓝图里解析不了——需求作者核对`);
       if (!b.refs.some(r => addresses.has(r) && judged.scope.has(r))) continue;
+      matched += 1;
       const span = storySpan(story, where[0], b.at, b.under);
       if (!span || span.ambiguous) {
         gaps.push(`关联 Story：需求 ${s.requirement} 写作设计「${where.join(' / ')}」在 ${s.story} 里`
@@ -489,8 +491,10 @@ function storyExpression(root, feature, judged) {
       taken.push({ ...span, text, where: where.map(normalizeHeading).join(' / ') });
     }
     if (!taken.length) {
-      rows.push(`- 需求 \`${s.requirement}\` 的 Story（\`${s.story}\`）里，写作设计的依据没有落在本施工单位设计责任内的蓝图地址：`
-        + '该表达与本单位未形成可确定的复用关联，按原生设计输入施工。');
+      rows.push(matched > 0
+        ? `- 需求 \`${s.requirement}\` 的 Story（\`${s.story}\`）映射卡虽指向本施工单位蓝图地址，但对应小节在正文缺失或为空（详见第 6 节缺口），按原生设计输入施工。`
+        : `- 需求 \`${s.requirement}\` 的 Story（\`${s.story}\`）里，写作设计的依据没有落在本施工单位设计责任内的蓝图地址：`
+          + '该表达与本单位未形成可确定的复用关联，按原生设计输入施工。');
       continue;
     }
     for (const x of taken.sort((p, q) => p.start - q.start)) {

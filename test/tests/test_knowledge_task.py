@@ -1180,7 +1180,7 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
     def test_a_section_outside_the_scope_is_not_given(self) -> None:
         """业务流程章的依据是运行视图，不在本单位的设计责任里：不交。"""
         story = self.story_file.read_bytes().decode("utf-8")
-        flow_text = story.split("## 业务流程", 1)[1].split("\n## ", 1)[0].strip().splitlines()[0]
+        flow_text = re.split(r"(?m)^## (?:\d+\.\s*)?业务流程\s*$", story, maxsplit=1)[1].split("\n## ", 1)[0].strip().splitlines()[0]
         self.assertNotIn(flow_text, self.section())
 
     def test_another_unit_split_gets_only_what_it_carries(self) -> None:
@@ -1207,7 +1207,7 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
         self.assertEqual(0, proc.returncode, proc.stderr[-800:])
         story = self.story_file.read_bytes().decode("utf-8")
-        flow_text = story.split("## 业务流程", 1)[1].split("\n## ", 1)[0].strip().splitlines()[0]
+        flow_text = re.split(r"(?m)^## (?:\d+\.\s*)?业务流程\s*$", story, maxsplit=1)[1].split("\n## ", 1)[0].strip().splitlines()[0]
         self.assertIn(flow_text, self.section(proc.stdout), "承担运行视图的单位没拿到依据运行视图的那一节")
         self.assertNotIn(flow_text, self.section(), "运行视图那一节交给了不承担它的单位")
         self.assertIn(self.selected_body(), self.section(), "原来的单位仍取得到它承担的那一节")
@@ -1312,6 +1312,9 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
                          "空四级小节不应作为空串摘要送入 CU 已定表达")
         self.assertIn("受理单编号归属", out_empty)
         self.assertIn("没有正文", out_empty)
+        self.assertIn("映射卡虽指向本施工单位蓝图地址，但对应小节在正文缺失或为空", out_empty)
+        self.assertNotIn("没有落在本施工单位设计责任内的蓝图地址", out_empty,
+                         "S06 R1：已匹配本 CU 蓝图地址但正文为空时不得再输出「没有落在本施工单位」自相矛盾提示")
 
         # 2) 正例：补齐 #### 受理单编号归属 真实正文，同时保留未登记 #### 额外补充说明
         filled_story = empty_story.replace(

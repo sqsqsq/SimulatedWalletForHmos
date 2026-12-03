@@ -180,15 +180,7 @@
       {
         "kind": "doc_coordinate",
         "scope": "all"
-      },
-      "source_tag"
-    ],
-    "source_tags": [
-      "本工程设定",
-      "工程设定",
-      "上游约束",
-      "上游已定",
-      "本文设定"
+      }
     ]
   },
   "verdicts": {
@@ -217,7 +209,7 @@
   },
   "update_files": {
     "editable": ["AR/story.md", "AR/story-src/story-template.md", "AR/story-src/doc-refresh.md",
-      "AR/story-src/drafts/**", "AR/story-src/figures/**"],
+      "AR/story-src/figures/**"],
     "regenerate": ["AR/story-src/materials.json"],
     "protected": ["inbox/**", "RR/**", "SR/**", "AR/design.md", "AR/story-src/upstream.md", "AR/story-src/answers/**",
       "assets/**", "blueprint/**",

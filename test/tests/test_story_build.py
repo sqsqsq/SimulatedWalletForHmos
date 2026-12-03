@@ -225,8 +225,8 @@ class TestArchiveRedlines(StoryBuildCase):
 
     def test_repo_path_in_story_is_named(self) -> None:
         self.init_audit()
-        self.rewrite_story("## 背景\n\n提交后等待回执期间需保持可见等待态，避免重复提交。",
-                           "## 背景\n\n详见 doc/features/REQ-DEMO/AR/design.md。")
+        self.rewrite_story("提交后等待回执期间需保持可见等待态，避免重复提交。",
+                           "详见 doc/features/REQ-DEMO/AR/design.md。")
         self.assert_check_names("仓内路径")
 
 
@@ -285,9 +285,10 @@ class TestRedlineScope(StoryBuildCase):
 
     def _put_in_appendix(self, line: str) -> None:
         """作者说明写在规约一节末尾：作者区，机器区之外。"""
-        anchor = "### 埋点"
-        self.assertIn(anchor, self.story())
-        self.rewrite_story(anchor, line + "\n\n" + anchor)
+        text = self.story()
+        m = re.search(r"(?m)^### (?:\d+\.\d+\s+)?埋点", text)
+        self.assertIsNotNone(m, "未找到附录埋点小节")
+        self.story_path.write_text(text[:m.start()] + line + "\n\n" + text[m.start():], encoding="utf-8")
 
     def test_a_doc_coordinate_in_the_appendix_is_named(self) -> None:
         """附录里作者写的那部分同样随归档走：指向不随归档的文件，放在哪里读者都打不开。"""
@@ -630,8 +631,9 @@ class TestFormLints(StoryBuildCase):
 
     def put_features(self, body: str) -> None:
         text = self.story()
-        head = "## 功能说明\n\n"
-        start = text.index(head) + len(head)
+        m = re.search(r"(?m)^## (?:\d+\.\s*)?功能说明\n\n", text)
+        self.assertIsNotNone(m, "未找到功能说明章")
+        start = m.end()
         end = text.index("\n## ", start)
         self.story_path.write_text(text[:start] + body + text[end:], encoding="utf-8")
 
@@ -786,8 +788,9 @@ class TestNumbering(StoryBuildCase):
 
     def put_features(self, body: str) -> None:
         text = self.story()
-        head = "## 功能说明\n\n"
-        start = text.index(head) + len(head)
+        m = re.search(r"(?m)^## (?:\d+\.\s*)?功能说明\n\n", text)
+        self.assertIsNotNone(m, "未找到功能说明章")
+        start = m.end()
         end = text.index("\n## ", start)
         self.story_path.write_text(text[:start] + body + text[end:], encoding="utf-8")
 
@@ -845,7 +848,10 @@ class TestNumbering(StoryBuildCase):
 
     def test_a_chapter_outside_the_contract_is_left_alone(self) -> None:
         """合同里没有的章原样留着：那是 check ① 要点名的事，不是编号该悄悄接受的。"""
-        self.rewrite_story("## 功能说明", "## " + CHAPTER_OUT_OF_CONTRACT)
+        text = self.story()
+        updated, n = re.subn(r"(?m)^## (?:\d+\.\s*)?功能说明$", "## " + CHAPTER_OUT_OF_CONTRACT, text, count=1)
+        self.assertEqual(1, n, "未找到功能说明章")
+        self.story_path.write_text(updated, encoding="utf-8")
         text = self.number()
         self.assertIn("## " + CHAPTER_OUT_OF_CONTRACT, text)
 
@@ -1127,8 +1133,10 @@ class TestUxReferenceNeedsNoReadme(Step8Case):
         """不拦不等于放弃判据：④ 图片身份照旧按 materials.json 认图。"""
         self.round_now()
         self.init_audit()
-        self.rewrite_story("## 业务方案",
-                           "![图 1 签约页](../ux-reference/signup.png)\n\n## 业务方案")
+        text = self.story()
+        m = re.search(r"(?m)^## (?:\d+\.\s*)?业务方案", text)
+        self.assertIsNotNone(m)
+        self.story_path.write_text(text[:m.start()] + "![图 1 签约页](../ux-reference/signup.png)\n\n" + text[m.start():], encoding="utf-8")
         _, out = self.check_output()
         self.assertNotIn("不在材料的图片登记里", out, "清单里有的图被判成没登记")
 
@@ -1150,7 +1158,10 @@ class TestImageIdentityComesFromTheManifest(Step8Case):
 
     def put_image_ref(self, *refs: str) -> None:
         block = "\n\n".join(f"![图 {i + 1} 上游页面示意]({ref})" for i, ref in enumerate(refs))
-        self.rewrite_story("## 业务方案", block + "\n\n## 业务方案")
+        text = self.story()
+        m = re.search(r"(?m)^## (?:\d+\.\s*)?业务方案", text)
+        self.assertIsNotNone(m)
+        self.story_path.write_text(text[:m.start()] + block + "\n\n" + text[m.start():], encoding="utf-8")
 
     def test_a_reference_to_a_registered_image_passes(self) -> None:
         self.put_image_ref(self.registered)
@@ -1219,25 +1230,30 @@ class TestNonPlaceholderChecksOnlyTwoThings(Step8Case):
 
     def test_a_chapter_with_only_a_title_is_named(self) -> None:
         text = self.story()
-        marker = "## 背景\n"
-        start = text.index(marker) + len(marker)
-        end = text.index("## 术语")
-        self.story_path.write_text(text[:start] + "\n" + text[end:], encoding="utf-8")
+        m1 = re.search(r"(?m)^## (?:\d+\.\s*)?背景\n", text)
+        m2 = re.search(r"(?m)^## (?:\d+\.\s*)?术语", text)
+        self.assertIsNotNone(m1)
+        self.assertIsNotNone(m2)
+        self.story_path.write_text(text[:m1.end()] + "\n" + text[m2.start():], encoding="utf-8")
         self.assert_check_names("只有标题没有正文")
 
     def test_a_leftover_template_placeholder_is_named(self) -> None:
-        self.rewrite_story("## 术语", "## 术语\n\n{{在这里写本需求的术语}}\n")
+        text = self.story()
+        m = re.search(r"(?m)^## (?:\d+\.\s*)?术语", text)
+        self.assertIsNotNone(m)
+        self.story_path.write_text(text[:m.end()] + "\n\n{{在这里写本需求的术语}}\n" + text[m.end():], encoding="utf-8")
         out = self.assert_check_names("模板占位符")
         self.assertIn("{{在这里写本需求的术语}}", out)
 
     def test_one_sentence_in_a_chapter_is_enough(self) -> None:
         """最短正例：某章只有一句合法内容，不因为「太短」被拦。"""
         text = self.story()
-        marker = "## 背景\n"
-        start = text.index(marker) + len(marker)
-        end = text.index("## 术语")
+        m1 = re.search(r"(?m)^## (?:\d+\.\s*)?背景\n", text)
+        m2 = re.search(r"(?m)^## (?:\d+\.\s*)?术语", text)
+        self.assertIsNotNone(m1)
+        self.assertIsNotNone(m2)
         self.story_path.write_text(
-            text[:start] + "\n本需求把提交回执的等待态补齐。\n\n" + text[end:],
+            text[:m1.end()] + "\n本需求把提交回执的等待态补齐。\n\n" + text[m2.start():],
             encoding="utf-8")
         _, out = self.check_output()
         self.assertNotIn("只有标题没有正文", out)
@@ -1248,13 +1264,25 @@ class TestNonPlaceholderChecksOnlyTwoThings(Step8Case):
 def minimal_body(title: str, text: str) -> str:
     """这一章的**最小合法正文**：一句话 + 合同点名要定位的那几样。
 
-    章提交现在写前先核（Q5），一句「第 N 章的正文」对有必要结构的章本来就不合法。
     这里按合同派生，不抄一份结构清单——合同改了，夹具跟着改。
     """
     contract = json.loads(
         (DEV_EXT / "base" / "skills/story/contracts/story-chapters.json")
         .read_text(encoding="utf-8"))
     ch = next((c for c in contract["chapters"] if c["title"] == title), None)
+    if ch and ch.get("appendix"):
+        return (
+            f"{text}\n\n"
+            "### 技术契约\n\n"
+            "#### 端云接口\n\n不涉及：本需求复用既有接口。\n\n"
+            "#### 数据存储\n\n不涉及：本需求不新增持久化数据。\n\n"
+            "#### 配置项\n\n不涉及：本需求不新增配置项。\n\n"
+            "### 规约\n\n本需求已完成规约适用性说明。\n\n"
+            "### 埋点\n\n不涉及：本需求不新增埋点。\n\n"
+            "### 材料清单\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n"
+            "| 甲需求 PRD [prd.md](../RR/prd.md) | [prd.md](../RR/prd.md) | 产品需求规则 |\n"
+            "| 开发需求 [design.md](design.md) | [design.md](design.md) | 开发需求范围 |\n"
+        )
     st = (ch or {}).get("structure") or {}
     rows = [text]
     if st.get("diagram"):
@@ -1274,72 +1302,6 @@ def minimal_body(title: str, text: str) -> str:
         rows += extra
     return "\n".join(rows) + "\n"
 
-
-class AWriteThatLandedIsNeverReportedAsFailed(unittest.TestCase):
-    """落盘成立之后，接续算不出来也不冒充写入失败。
-
-    说失败他会把这一章重写一遍，而盘上已经是新的了——重写的那一份会盖掉刚落盘的，
-    或者他先去「修」一个根本没坏的东西。**故障注入在副本树上做**：
-    把接续那一步换成抛异常，写入那一步一个字没改。
-    """
-
-    def setUp(self) -> None:
-        if shutil.which("node") is None:
-            self.skipTest("环境里没有 node")
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name) / "work"
-        (self.root / "doc").mkdir(parents=True)
-        self.mech = self.root / "doc" / "extensions"
-        shutil.copytree(DEV_EXT_ROOT, self.mech)
-        link_harness_yaml(self.mech.parents[1])
-        self.feature_root = self.root / "doc" / "features" / FEATURE
-        (self.feature_root / "AR" / "story-src").mkdir(parents=True)
-        self.story_path = self.feature_root / "AR" / "story.md"
-        titles = [c["title"] for c in json.loads(
-            (DEV_EXT / "base" / "skills/story/contracts/story-chapters.json")
-            .read_text(encoding="utf-8"))["chapters"]]
-        rows = ["# " + FEATURE + " 夹具", ""]
-        for t in titles:
-            rows += ["## " + t, "", "<!-- 待写：" + t + " -->", ""]
-        self.story_path.write_text("\n".join(rows), encoding="utf-8")
-        shutil.copy2(PLAN_FIXTURE, self.feature_root / "AR" / "story-src" / "story-template.md")
-        self.build = self.mech / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
-
-    def break_next_steps(self) -> None:
-        f = self.mech / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story" / "chapter.mjs"
-        text = f.read_text(encoding="utf-8")
-        hit = ("export function nextSteps(ctx, storyText, result,"
-               " { warnings = [], plan = null, docs = null } = {}) {")
-        self.assertIn(hit, text, "接续函数的签名变了，故障注入点要跟着改")
-        f.write_text(text.replace(
-            hit, hit + "\n  throw new Error('夹具注入：接续算不出来');", 1), encoding="utf-8")
-
-    def submit(self, title: str, body: str) -> subprocess.CompletedProcess:
-        src = self.root / "chapter.md"
-        src.write_text(body, encoding="utf-8")
-        return subprocess.run(
-            ["node", str(self.build), "chapter", "--feature", FEATURE,
-             "--project-root", str(self.root), "--chapter", title, "--from", str(src)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-
-    def test_the_write_stands_and_the_recovery_command_is_given(self) -> None:
-        self.break_next_steps()
-        proc = self.submit("背景", "本章正文。\n")
-        out = (proc.stderr or "") + (proc.stdout or "")
-        self.assertEqual(0, proc.returncode, "写入成立却按失败退出——他会把这一章重写一遍：" + out)
-        self.assertIn("本章正文。", self.story_path.read_text(encoding="utf-8"),
-                      "说已落盘，盘上却没有")
-        self.assertIn("已落盘", out)
-        self.assertIn("不要重交", out)
-        self.assertIn("skeleton", out, "没给取回定位的命令")
-
-    def test_a_real_write_failure_still_fails(self) -> None:
-        """只兜住写入之后那一段；写入本身失败仍然失败。"""
-        self.story_path.unlink()
-        self.story_path.mkdir()           # 落点变成目录：写入必然失败
-        proc = self.submit("背景", "本章正文。\n")
-        self.assertNotEqual(0, proc.returncode, "写不进去却报成功")
 
 class ABrokenIdShapeIsObservable(unittest.TestCase):
     """合同里写错一条形态正则：从前每个消费处各 catch 掉就跳过——那一条静默不判，
@@ -1405,154 +1367,52 @@ class ABrokenIdShapeIsObservable(unittest.TestCase):
         self.assertIn(self.BAD.format("keep", "AC-[0-9"), self.check(), "坏配置静默吞掉了")
 
 
-class TheCandidateKeepsWhatIsNotOurs(Step8Case):
-    """清洗只剥草稿生产者自己写的那几行，别的原样留着。
-
-    从前是「像注释就删」：作者自己的备注、围栏里的注释示例、来源标记都会在落盘那一刻
-    静默消失，而他不知道——下一次他只会再写一遍。
-    """
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.story_path.unlink()
-        self.assertEqual(0, self.run_build("skeleton").returncode)
-
-    def put(self, title: str, body: str) -> subprocess.CompletedProcess:
-        src = self.root / "chapter.md"
-        src.write_text(body, encoding="utf-8")
-        return subprocess.run(
-            ["node", str(BUILD), "chapter", "--feature", FEATURE,
-             "--project-root", str(self.root), "--chapter", title, "--from", str(src)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-
-    def test_only_the_generators_own_guide_lines_are_stripped(self) -> None:
-        body = ("<!-- story-draft:guide 读完这一章，读者要能回答：这一章要回答什么 -->\n\n"
-                "本章正文。\n\n"
-                "<!-- 作者自己的备注：这段等确认后再改 -->\n\n"
-                "```markdown\n<!-- story-draft:guide 举例：长这样 -->\n```\n")
-        proc = self.put("背景", body)
-        self.assertEqual(0, proc.returncode, (proc.stderr or "") + (proc.stdout or ""))
-        story = self.story_path.read_text(encoding="utf-8")
-        self.assertNotIn("读者要能回答：这一章要回答什么", story, "自有指导没剥掉")
-        self.assertIn("作者自己的备注", story, "作者写的注释被当成指导删掉了")
-        self.assertIn("举例：长这样", story, "围栏里的样例被按指导清洗了")
-
-
-class TheBytesOutsideTheChapterAreBytes(Step8Case):
-    """「其余章一个字节未动」按**字节**核，不按读出来的文本核。
-
-    读取时剥掉 BOM 对「读一份文档来判」是对的，对「按区间把原文拼回去」是错的：
-    读进来少一个字节，写回去就少一个字节，而这句声明随之不成立。
-    """
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.story_path.unlink()
-        self.assertEqual(0, self.run_build("skeleton").returncode)
-
-    def put(self, title: str, body: str) -> subprocess.CompletedProcess:
-        src = self.root / "chapter.md"
-        src.write_text(body, encoding="utf-8")
-        return subprocess.run(
-            ["node", str(BUILD), "chapter", "--feature", FEATURE,
-             "--project-root", str(self.root), "--chapter", title, "--from", str(src)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-
-    def rewrite_as(self, text: str) -> None:
-        self.story_path.write_bytes(text.encode("utf-8"))
-
-    def test_a_bom_and_crlf_story_keeps_every_byte_outside_the_target(self) -> None:
-        plain = self.story_path.read_text(encoding="utf-8")
-        self.rewrite_as("\ufeff" + plain.replace("\n", "\r\n"))
-        before = self.story_path.read_bytes()
-        title = "背景"
-        start = before.index(("## " + title).encode("utf-8"))
-        end = before.index(b"\r\n## ", start) + 2
-        proc = self.put(title, "本章正文。\n")
-        self.assertEqual(0, proc.returncode, (proc.stderr or "") + (proc.stdout or ""))
-        after = self.story_path.read_bytes()
-        self.assertEqual(before[:start], after[:start],
-                         "目标章之前的字节变了（BOM 很可能没了）")
-        self.assertEqual(before[end:], after[len(after) - len(before[end:]):],
-                         "目标章之后的字节变了（CRLF 很可能被改写了）")
-        self.assertTrue(after.startswith(b"\xef\xbb\xbf"), "BOM 没了")
-
-    def test_the_appendix_keeps_the_bytes_outside_it_too(self) -> None:
-        """附录那一章落盘时还要投影机器区——投影只许动它自己那一段。"""
-        plain = self.story_path.read_text(encoding="utf-8")
-        self.rewrite_as("\ufeff" + plain.replace("\n", "\r\n"))
-        before = self.story_path.read_bytes()
-        cut = before.index(b"\r\n## \xe9\x99\x84\xe5\xbd\x95")      # 「## 附录」之前
-        proc = self.put("附录", "本章正文。\n")
-        self.assertEqual(0, proc.returncode, (proc.stderr or "") + (proc.stdout or ""))
-        after = self.story_path.read_bytes()
-        self.assertEqual(before[:cut], after[:cut], "附录之前的字节变了")
-
-
 class TheChapterIsCheckedBeforeItLandsCase(Step8Case):
-    """写前核对：坏候选不进 story.md，作者手上只有一份要改的东西（草稿）。
-
-    从前判据只在全篇 check 那一步跑，于是坏的那一章先落盘、再被报出来——
-    作者得同时改草稿与已经写进去的正文，而两者哪个是准的没人说得清。
-    """
+    """直接在 AR/story.md 写各章后，经 `check --draft` 核对已写章（单章与全篇共用同一套章内判据）。"""
 
     def prepare(self) -> None:
-        # 删掉 story.md 再起骨架：这一段同一组输入只真实跑一次，本例从起好的骨架开始
         skeleton_copy(FIXTURE, FEATURE, self.root, self.DESIGN, variant="story-removed", owner=Path(__file__),
                       before=_without_story)
 
+    def write_chapter(self, title: str, body: str) -> None:
+        text = self.story_path.read_text(encoding="utf-8")
+        m = re.search(rf"(?m)^## (?:\d+\.\s*)?{re.escape(title)}\n.*?(?=\n<!-- story-build:chapter |\n## |\Z)", text, re.S)
+        self.assertIsNotNone(m, f"未在 story.md 找到章节「{title}」")
+        self.story_path.write_text(text[:m.start()] + f"## {title}\n\n{body.strip()}\n" + text[m.end():], encoding="utf-8")
+
     def put(self, title: str, body: str) -> subprocess.CompletedProcess:
-        src = self.root / "chapter.md"
-        src.write_text(body, encoding="utf-8")
+        self.write_chapter(title, body)
         return subprocess.run(
-            ["node", str(BUILD), "chapter", "--feature", FEATURE,
-             "--project-root", str(self.root), "--chapter", title, "--from", str(src)],
+            ["node", str(BUILD), "check", "--draft", "--feature", FEATURE, "--project-root", str(self.root)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
 
     def out(self, proc) -> str:
         return (proc.stderr or "") + (proc.stdout or "")
 
 
-
 class TheChapterIsCheckedBeforeItLands(TheChapterIsCheckedBeforeItLandsCase):
-    def test_a_bad_chapter_changes_nothing_on_disk(self) -> None:
-        before = self.story_path.read_text(encoding="utf-8")
+    def test_a_bad_chapter_is_caught_by_draft_check(self) -> None:
         proc = self.put("术语", "只有一句话，没有那张表。\n")
         self.assertEqual(1, proc.returncode, self.out(proc))
         self.assertIn("术语", self.out(proc))
-        self.assertEqual(before, self.story_path.read_text(encoding="utf-8"),
-                         "判不过却已经写盘了——作者要改的东西变成两份")
 
     def test_the_same_bad_chapter_is_named_by_the_whole_check_too(self) -> None:
-        """单章与全篇同一个实现：一处过一处不过，作者只能把差别当成运气。"""
+        """`check --draft` 与全篇 `check` 共用同一套章内判据。"""
         bad = "只有一句话，没有那张表。\n"
         self.assertEqual(1, self.put("术语", bad).returncode)
-        text = self.story_path.read_text(encoding="utf-8")
-        start = text.index("## 术语")
-        end = text.index("\n## ", start) + 1
-        self.story_path.write_text(text[:start] + "## 术语\n\n" + bad + "\n" + text[end:],
-                                   encoding="utf-8")
         self.init_audit()
         self.assert_check_names("术语")
 
-    def test_a_legal_chapter_lands_in_one_go(self) -> None:
+    def test_a_legal_chapter_passes_draft_check(self) -> None:
         proc = self.put("术语", minimal_body("术语", "本需求用到的词。"))
         self.assertEqual(0, proc.returncode, self.out(proc))
         self.assertIn("本需求用到的词。", self.story_path.read_text(encoding="utf-8"))
 
-    def test_a_second_anchor_with_the_same_name_is_refused(self) -> None:
-        """两处同名章锚：替换只替得掉第一处，另一处仍是旧的而读者读到两遍。"""
-        text = self.story_path.read_text(encoding="utf-8")
-        self.story_path.write_text(text + "\n## 术语\n\n又一处。\n", encoding="utf-8")
-        proc = self.put("术语", minimal_body("术语", "本需求用到的词。"))
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("章锚", self.out(proc))
-
-    def test_a_foreign_heading_at_the_top_is_refused(self) -> None:
-        """开头是别的章的标题：从前静默留在正文里，于是多出一个章锚。"""
-        proc = self.put("术语", "## 背景\n\n" + minimal_body("术语", "本需求用到的词。"))
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("背景", self.out(proc))
+    def test_an_extra_chapter_heading_is_refused(self) -> None:
+        """正文里多出合同外章级标题：被 ① 章标题与顺序拦截。"""
+        proc = self.put("背景", "本章有效正文。\n\n## 额外一章\n\n非法新增章。\n")
+        self.assertEqual(1, proc.returncode, self.out(proc))
+        self.assertIn("章节标题与合同不一致", self.out(proc))
 
     def test_an_unclosed_fence_is_refused(self) -> None:
         """围栏没关上，它之后的正文全被当成围栏里的东西——判据看不见，读者看见一坨代码。"""
@@ -1569,30 +1429,6 @@ class TheChapterIsCheckedBeforeItLands(TheChapterIsCheckedBeforeItLandsCase):
         proc2 = self.put("业务流程", body.replace("```mermaid", "```text"))
         self.assertEqual(1, proc2.returncode, "围栏外的仓内编号仍要拦")
 
-    def test_blank_lines_inside_a_fence_survive(self) -> None:
-        """清洗只去掉自有指导，**不顺手压空行**：围栏里的原文连着几个空行就是几个。
-
-        从前末尾挂着一句 `.replace(/\n{3,}/g, '\n\n')`，对整份候选生效——
-        源图标签与原文摘录里的空行都会被它改写，而那不是清洗的职责。
-        """
-        body = ("<!-- story-draft:guide 提交：跑那条命令 -->\n\n正文一句。\n\n"
-                "```text\nfirst\n\n\nsecond\n```\n")
-        proc = self.put("背景", body)
-        self.assertEqual(0, proc.returncode, (proc.stderr or "") + (proc.stdout or ""))
-        story = self.story_path.read_text(encoding="utf-8")
-        self.assertIn("first\n\n\nsecond", story, "围栏里的空行被压掉了")
-        self.assertNotIn("提交：跑那条命令", story, "自有指导没剥掉")
-
-    def test_a_second_chapter_heading_after_the_body_is_refused(self) -> None:
-        """H2 写在正文之后：从前重新切出来的「这一章」只到它为止，写前核对看不见后半段，
-        而整段仍然落了盘——story 里于是多出一个章锚。"""
-        before = self.story_path.read_text(encoding="utf-8")
-        proc = self.put("背景", "本章有效正文。\n## 术语\n非法新增章。\n")
-        self.assertEqual(1, proc.returncode, self.out(proc))
-        self.assertIn("章级标题", self.out(proc))
-        self.assertEqual(before, self.story_path.read_text(encoding="utf-8"),
-                         "拒绝了却已经写盘")
-        self.assertEqual(1, before.count("## 术语"))
 
 class TheChapterIsCheckedBeforeItLandsPart2(TheChapterIsCheckedBeforeItLandsCase):
     def test_a_heading_inside_a_fence_is_fine(self) -> None:
@@ -1601,7 +1437,7 @@ class TheChapterIsCheckedBeforeItLandsPart2(TheChapterIsCheckedBeforeItLandsCase
         self.assertEqual(0, proc.returncode, self.out(proc))
 
     def test_a_work_id_in_a_diagram_passes_the_whole_check_too(self) -> None:
-        """单章放行而全篇报同一条，就是新旧判据并存——作者只能把差别当成运气。"""
+        """`check --draft` 与全篇 `check` 对图内编号一致放行。"""
         body = "讲这一段流程。\n\n```mermaid\ngraph TD\nS1 --> S2\n```\n"
         self.assertEqual(0, self.put("业务流程", body).returncode)
         self.init_audit()
@@ -1640,22 +1476,22 @@ class TheChapterIsCheckedBeforeItLandsPart2(TheChapterIsCheckedBeforeItLandsCase
         self.assertIn("F4", self.out(proc))
 
     def test_the_first_three_lines_say_what_to_do_next(self) -> None:
-        """首屏前三行固定 NEXT / INPUT / RESULT：当前动作、动作要读的东西、刚才做了什么。"""
-        proc = self.put("术语", minimal_body("术语", "本需求用到的词。"))
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        head = (proc.stdout or "").split("\n")[:3]
+        """首屏前三行固定 NEXT / INPUT / RESULT：当前动作、动作要读的东西、刚才做了什么（指向 AR/story.md 而非 drafts/）。"""
+        out = self.run_build("skeleton").stdout or ""
+        head = out.split("\n")[:3]
         self.assertTrue(head[0].startswith("NEXT: "), head)
         self.assertTrue(head[1].startswith("INPUT: "), head)
         self.assertTrue(head[2].startswith("RESULT: "), head)
-        self.assertIn("术语", head[2], "RESULT 要写刚才真做过的那件事")
-        self.assertIn("drafts/", head[1], "INPUT 要给出下一章的草稿在哪")
+        self.assertIn("AR/story.md", head[0])
+        self.assertNotIn("drafts/", out)
 
     def test_the_skeleton_never_claims_a_chapter_was_submitted(self) -> None:
-        """skeleton 的 RESULT 只写它做过的事——说成「提交过一章」，作者会以为写过了。"""
+        """skeleton 的 RESULT 只写它做过的事，且不再创建或提及草稿目录。"""
         out = self.run_build("skeleton").stdout or ""
         result = next(l for l in out.split("\n") if l.startswith("RESULT: "))
         self.assertNotIn("已落盘", result)
-        self.assertIn("草稿", result)
+        self.assertNotIn("草稿", result)
+        self.assertFalse((self.src / "drafts").exists())
 
 
 class TheChapterTaskCarriesItsBasis(TheChapterIsCheckedBeforeItLandsCase):
@@ -1680,7 +1516,8 @@ class TheChapterTaskCarriesItsBasis(TheChapterIsCheckedBeforeItLandsCase):
         plan.write_bytes(text.encode("utf-8"))
 
     def test_the_next_chapter_gets_the_design_and_its_basis_verbatim(self) -> None:
-        proc = self.put("背景", minimal_body("背景", "本章有效正文。"))
+        self.assertEqual(0, self.put("背景", minimal_body("背景", "本章有效正文。")).returncode)
+        proc = self.run_build("skeleton")
         self.assertEqual(0, proc.returncode, self.out(proc))
         lines = proc.stdout.split("\n")
         self.assertIn("当前设计投影 doc/features/REQ-DEMO/blueprint/component-blueprint.review.md（蓝图 REQ-DEMO r", lines[1])
@@ -1700,15 +1537,9 @@ class TheChapterTaskCarriesItsBasis(TheChapterIsCheckedBeforeItLandsCase):
 
 
 class ChaptersLandOneAtATime(Step8Case):
-    """落盘只有一条路：一次一章，其余字节不动。
-
-    作者拿编辑工具直接改整篇时，「已完成的章一个字节没动」只是期望；经这条命令落盘，
-    它是机械事实。统稿也走它——要改第五章就替换第五章，不重新输出整篇：
-    整篇重出是全有或全无，中途断了磁盘上什么都没有。
-    """
+    """直接在 AR/story.md 逐章替换待写标记：skeleton 不覆盖已有稿、不建 drafts/、断点续写报剩余章、不产生旧逐单元台账。"""
 
     def prepare(self) -> None:
-        # 删掉 story.md 再起骨架：这一段同一组输入只真实跑一次，本例从起好的骨架开始
         skeleton_copy(FIXTURE, FEATURE, self.root, self.DESIGN, variant="story-removed", owner=Path(__file__),
                       before=_without_story)
 
@@ -1717,96 +1548,56 @@ class ChaptersLandOneAtATime(Step8Case):
             (DEV_EXT / "base" / "skills/story/contracts/story-chapters.json")
             .read_text(encoding="utf-8"))["chapters"]]
 
-    def put_chapter(self, title: str, body: str) -> subprocess.CompletedProcess:
-        src = self.root / "chapter.md"
-        src.write_text(body, encoding="utf-8")
-        return subprocess.run(
-            ["node", str(BUILD), "chapter", "--feature", FEATURE,
-             "--project-root", str(self.root), "--chapter", title, "--from", str(src)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    def write_chapter(self, title: str, body: str) -> None:
+        text = self.story()
+        m = re.search(rf"(?m)^## (?:\d+\.\s*)?{re.escape(title)}\n.*?(?=\n<!-- story-build:chapter |\n## |\Z)", text, re.S)
+        self.assertIsNotNone(m, f"未找到章节 {title}")
+        self.story_path.write_text(text[:m.start()] + f"## {title}\n\n{body.strip()}\n" + text[m.end():], encoding="utf-8")
 
     def chapter_text(self, title: str) -> str:
         text = self.story()
-        start = text.index(f"## {title}")
-        rest = text[start + 3:]
-        nxt = rest.find("\n## ")
-        return rest if nxt < 0 else rest[:nxt]
+        m = re.search(rf"(?m)^## (?:\d+\.\s*)?{re.escape(title)}\n(.*?)(?=\n<!-- story-build:chapter |\n## |\Z)", text, re.S)
+        self.assertIsNotNone(m, f"未找到章节 {title}")
+        return m.group(1)
 
     def test_the_skeleton_has_every_chapter_and_a_pending_mark(self) -> None:
         text = self.story()
         for title in self.titles():
             self.assertIn(f"## {title}", text)
             self.assertIn(f"<!-- 待写：{title} -->", text)
+        self.assertFalse((self.src / "drafts").exists(), "S06 起 skeleton 不得再创建 drafts/ 目录")
 
     def test_the_skeleton_never_overwrites_an_existing_story(self) -> None:
         """骨架命令重跑不能把写过的内容抹掉——它是起手动作，不是重置键。"""
-        self.put_chapter("背景", "用户现在拿不到凭据。\n")
+        self.write_chapter("背景", "用户现在拿不到凭据。\n")
         before = self.story_path.read_bytes()
         self.assertEqual(0, self.run_build("skeleton").returncode)
         self.assertEqual(before, self.story_path.read_bytes())
 
-    def test_writing_one_chapter_leaves_the_others_byte_identical(self) -> None:
-        others_before = {t: self.chapter_text(t) for t in self.titles() if t != "背景"}
-        self.assertEqual(0, self.put_chapter("背景", "用户现在拿不到凭据。\n").returncode)
-        self.assertIn("用户现在拿不到凭据。", self.chapter_text("背景"))
-        for title, before in others_before.items():
-            with self.subTest(chapter=title):
-                self.assertEqual(before, self.chapter_text(title))
-
-    def test_an_interrupted_run_only_writes_what_is_still_pending(self) -> None:
-        """第 4 章中断：恢复时前三章逐字节不变，只写仍带 marker 的那几章。"""
+    def test_an_interrupted_run_reports_remaining_pending_chapters(self) -> None:
+        """第 4 章中断：skeleton 准确报出剩余待写章，已写章节不动。"""
         titles = self.titles()
-        for i, title in enumerate(titles[:3]):
-            self.assertEqual(0, self.put_chapter(title, minimal_body(title, f"第 {i + 1} 章的正文。")).returncode)
-        done = {t: self.chapter_text(t) for t in titles[:3]}
-        proc = self.put_chapter(titles[3], "第 4 章的正文。\n")
-        self.assertEqual(0, proc.returncode)
+        for i, title in enumerate(titles[:4]):
+            self.write_chapter(title, minimal_body(title, f"第 {i + 1} 章的正文。"))
+        done = {t: self.chapter_text(t) for t in titles[:4]}
+        proc = self.run_build("skeleton")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         out = (proc.stderr or "") + (proc.stdout or "")
-        self.assertIn("还剩 6 章待写", out, "剩几章要报出来，恢复时才知道从哪续")
+        self.assertIn("还剩 6 章带待写标记", out, "剩几章要报出来，恢复时才知道从哪续")
         for title, before in done.items():
             with self.subTest(chapter=title):
                 self.assertEqual(before, self.chapter_text(title), "已完成的章被动过了")
 
-    def test_ten_chapters_land_without_ledgers_and_a_copyedit_replaces_one(self) -> None:
-        """一条生命周期：从骨架写满十章，每一章之后都没有逐单元台账（逐单元系统退场的机械证据）；
-        写满后统稿只改第 5 章，其余九章字节相同；全篇检查之后台账仍不出现。"""
+    def test_ten_chapters_land_without_ledgers(self) -> None:
+        """写满十章后跑 project 与 check，不产生旧逐单元台账。"""
         gone = ("source-units.json", "audit.json", "story-verdicts.md")
         titles = self.titles()
         for i, title in enumerate(titles):
-            self.assertEqual(0, self.put_chapter(title, minimal_body(title, f"第 {i + 1} 章的正文。")).returncode)
-            for name in gone:
-                self.assertFalse((self.src / name).exists(), f"第 {i + 1} 章之后冒出了 {name}")
-        before = {t: self.chapter_text(t) for t in titles}
-        self.assertEqual(0, self.put_chapter(titles[4], minimal_body(titles[4], "统稿之后的第 5 章。")).returncode)
-        for title in titles:
-            with self.subTest(chapter=title):
-                if title == titles[4]:
-                    self.assertIn("统稿之后的第 5 章。", self.chapter_text(title))
-                else:
-                    self.assertEqual(before[title], self.chapter_text(title))
+            self.write_chapter(title, minimal_body(title, f"第 {i + 1} 章的正文。"))
+        self.assertEqual(0, self.run_build("project").returncode)
         self.check_output()
         for name in gone:
             self.assertFalse((self.src / name).exists(), f"check 之后冒出了 {name}")
-
-    def test_an_unknown_chapter_is_refused(self) -> None:
-        proc = self.put_chapter("并不存在的章", "随便写点。\n")
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("合同里没有", (proc.stderr or "") + (proc.stdout or ""))
-
-    def test_an_empty_body_is_refused(self) -> None:
-        """章按正文判：真的不涉及时那句话本身就是结论。"""
-        proc = self.put_chapter("背景", "   \n")
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("章按正文判", (proc.stderr or "") + (proc.stdout or ""))
-
-    def test_the_content_goes_through_a_file_not_an_argument(self) -> None:
-        """正文走文件：它带换行、引号与 markdown，任何 shell 都会再解析一遍。"""
-        proc = subprocess.run(
-            ["node", str(BUILD), "chapter", "--feature", FEATURE,
-             "--project-root", str(self.root), "--chapter", "背景"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("--from", (proc.stderr or "") + (proc.stdout or ""))
 
     def test_check_names_the_chapters_still_pending(self) -> None:
         """骨架当成品交，要被点名——marker 是明确记号，判它不用读懂任何一句话。"""
@@ -1889,36 +1680,38 @@ class RealRunCase(unittest.TestCase):
         proc = self.build_raw("check")
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
-    def draft(self, name: str) -> Path:
-        return self.drafts / name
+    def check_draft_output(self) -> tuple[int, str]:
+        proc = self.build_raw("check", "--draft")
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
-    def fill(self, draft: Path) -> Path:
-        """把草稿里的 `{{…}}` 填掉再提交。
-
-        它们是种子留给作者替换的位置，提交时机制会拦住没填的——夹具照抄未填的草稿，
-        测的就不是这条判据要测的东西了。
-        """
-        text = re.sub(r"\{\{([^}]*)\}\}", lambda m: f"{m.group(1)}（夹具）",
-                      draft.read_text(encoding="utf-8"))
-        draft.write_text(text, encoding="utf-8")
-        return draft
+    def write_chapter(self, title: str, body: str) -> None:
+        text = self.story()
+        m = re.search(rf"(?m)^## (?:\d+\.\s*)?{re.escape(title)}\n.*?(?=\n<!-- story-build:chapter |\n## |\Z)", text, re.S)
+        self.assertIsNotNone(m, f"未在 story.md 找到章节「{title}」")
+        self.story_path.write_text(text[:m.start()] + f"## {title}\n\n{body.strip()}\n" + text[m.end():], encoding="utf-8")
 
     def story(self) -> str:
         return self.story_path.read_text(encoding="utf-8")
 
     def land_appendix(self) -> str:
-        """作者写完附录里属于他的那几节（接口、数据、规约与材料清单），提交附录。"""
-        draft = self.draft("10-附录.md")
-        text = (draft.read_text(encoding="utf-8")
-                .replace("### 技术契约\n\n", "### 技术契约\n\n服务端返回的受理状态决定后续处理路径。\n\n", 1)
-                .replace("#### 端云接口\n\n", "#### 端云接口\n\n不涉及：本需求复用既有接口，接口约定见设计参考。\n\n", 1)
-                .replace("#### 数据存储\n\n", "#### 数据存储\n\n不涉及：本需求不新增持久化数据。\n\n", 1)
-                .replace("### 规约\n\n", "### 规约\n\n| 规约 | 判定 | 本需求的理由 |\n|---|---|---|\n"
-                         "| 可观测 | 适用 | 本需求新增提交入口 |\n\n", 1)
-                .replace("### 材料清单\n\n", "### 材料清单\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n"
-                         "| [产品需求](../RR/prd.md) | 需求目录 | 产品需求给出了业务规则。 |\n\n", 1))
-        draft.write_text(text, encoding="utf-8")
-        self.build("chapter", "--chapter", "附录", "--from", str(self.fill(draft)))
+        """作者直接在 AR/story.md 写完附录里属于他的那几节（接口、数据、规约与材料清单），跑 project 同步机器区与编号。"""
+        text = self.story()
+        m = re.search(r"(?m)^## (?:\d+\.\s*)?附录\n", text)
+        self.assertIsNotNone(m, "未找到附录章")
+        app = text[m.start():]
+        app = re.sub(r"(?m)^<!-- 待写：附录 -->\n*", "", app)
+        app = re.sub(r"(?m)^(### (?:\d+\.\d+\s+)?技术契约\n)\n*",
+                     r"\1\n服务端返回的受理状态决定后续处理路径。\n\n", app, count=1)
+        app = re.sub(r"(?m)^(#### (?:\d+\.\d+\.\d+\s+)?端云接口\n)\n*",
+                     r"\1\n不涉及：本需求复用既有接口，接口约定见设计参考。\n\n", app, count=1)
+        app = re.sub(r"(?m)^(#### (?:\d+\.\d+\.\d+\s+)?数据存储\n)\n*",
+                     r"\1\n不涉及：本需求不新增持久化数据。\n\n", app, count=1)
+        app = re.sub(r"(?m)^(### (?:\d+\.\d+\s+)?规约\n)\n*",
+                     r"\1\n| 规约 | 判定 | 本需求的理由 |\n|---|---|---|\n| 可观测 | 适用 | 本需求新增提交入口 |\n\n", app, count=1)
+        app = re.sub(r"(?m)^(### (?:\d+\.\d+\s+)?材料清单\n)\n*",
+                     r"\1\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n| [产品需求](../RR/prd.md) | [prd.md](../RR/prd.md) | 产品需求给出了业务规则。 |\n| [系统设计](../SR/design.md) | [design.md](../SR/design.md) | 系统设计给出了接口与流程。 |\n\n", app, count=1)
+        self.story_path.write_text(text[:m.start()] + app, encoding="utf-8")
+        self.build("project")
         return self.story()
 
 
@@ -1978,216 +1771,54 @@ class MetricsAreNumberedSubsections(RealRunCase):
         self.refused(" 签约成功率\n", " 签约达成率\n")
 
 class OneChapterIsJudgedWhenItIsSubmitted(RealRunCase):
-    """只看本章正文就判得了的，提交这一章时判（10 §3.2）：位置是正在改的草稿与行，
-    报错写问题与机制、不替作者选修法；整篇检查只留要读别的章才判得了的。"""
+    """直接写进 AR/story.md 后经 `check --draft` 核已写章：代码标识符/文档坐标/未登记图片即刻拦截，
+    纯中文业务短语反引号放行，跨章未引用图片留给默认全篇 `check`。"""
 
-    def submit(self, name: str, title: str, extra: str) -> subprocess.CompletedProcess:
+    def submit_chapter(self, title: str, body: str) -> subprocess.CompletedProcess:
         self.build("skeleton")
-        draft = self.fill(self.draft(name))
-        draft.write_text(draft.read_text(encoding="utf-8").replace("agreementNo", "免密协议号")
-                         + "\n" + extra + "\n", encoding="utf-8")
-        return self.build_raw("chapter", "--chapter", title, "--from", str(draft))
+        self.write_chapter(title, body)
+        return self.build_raw("check", "--draft")
 
-    def test_a_backtick_name_is_caught_in_the_draft(self) -> None:
+    def test_code_backtick_is_caught_while_chinese_phrase_backtick_passes(self) -> None:
+        proc_ok = self.submit_chapter("范围", "签约结果停留在`充值结果确认中`状态，等待云侧回执。")
+        self.assertEqual(0, proc_ok.returncode, proc_ok.stdout + proc_ok.stderr)
+
+        proc_bad = self.submit_chapter("范围", "签约结果写进`ShareDraftStore`。")
+        out = proc_bad.stdout + proc_bad.stderr
+        self.assertEqual(1, proc_bad.returncode, out)
+        self.assertRegex(out, r"story\.md「范围」第 \d+ 行")
+        self.assertIn("ShareDraftStore", out)
+
+    def test_the_same_sentence_twice_points_at_the_one_with_the_code_backtick(self) -> None:
+        proc = self.submit_chapter("范围", "签约结果写进本地存储。\n\n签约结果写进`applicationId`。")
+        out = proc.stdout + proc.stderr
+        self.assertEqual(1, proc.returncode, out)
+        lines = self.story().split("\n")
+        want = next(i for i, l in enumerate(lines, 1) if "`applicationId`" in l)
+        self.assertIn(f"story.md「范围」第 {want} 行：工程标识「applicationId」", out)
+
+    def test_an_appendix_doc_coordinate_is_caught(self) -> None:
         self.build("skeleton")
-        before = self.story()
-        proc = self.submit("03-范围.md", "范围", "签约结果写进`自动充值签约缓存`。")
-        out = proc.stdout + proc.stderr
-        self.assertEqual(1, proc.returncode, out)
-        self.assertEqual(before, self.story(), "判不过却落了盘")
-        self.assertRegex(out, r"草稿 AR/story-src/drafts/03-范围\.md 第 \d+ 行")
-        self.assertIn("「自动充值签约缓存」写在反引号里", out)
-        self.assertIn("反引号里的文字", out, "没说这条规则怎么判")
-
-    def test_the_same_sentence_twice_points_at_the_one_with_the_backtick(self) -> None:
-        """位置取剥离时记下的草稿行号，不按文字认：同一句出现两次、第二处带反引号，报第二处的草稿行。"""
-        proc = self.submit("03-范围.md", "范围",
-                           "签约结果写进自动充值签约缓存。\n\n签约结果写进`自动充值签约缓存`。")
-        out = proc.stdout + proc.stderr
-        self.assertEqual(1, proc.returncode, out)
-        lines = self.draft("03-范围.md").read_text(encoding="utf-8").split("\n")
-        want = next(i for i, l in enumerate(lines, 1) if "`自动充值签约缓存`" in l)
-        self.assertIn(f"草稿 AR/story-src/drafts/03-范围.md 第 {want} 行：工程标识「自动充值签约缓存」", out)
-
-    def test_an_appendix_line_after_a_machine_zone_points_at_the_draft(self) -> None:
-        """附录的逐行判据判投影机器区之前的作者正文：机器区之后的作者行出错，报草稿行。"""
-        proc = self.submit("10-附录.md", "附录", "口径见 spec §5.1。")
-        out = proc.stdout + proc.stderr
-        self.assertEqual(1, proc.returncode, out)
-        lines = self.draft("10-附录.md").read_text(encoding="utf-8").split("\n")
-        want = next(i for i, l in enumerate(lines, 1) if "spec §5.1" in l)
-        self.assertIn(f"草稿 AR/story-src/drafts/10-附录.md 第 {want} 行：文档坐标「spec §5.1」", out)
+        story = self.land_appendix()
+        self.story_path.write_text(story + "\n口径见 spec §5.1。\n", encoding="utf-8")
+        code, out = self.check_draft_output()
+        self.assertEqual(1, code, out)
+        self.assertIn("文档坐标「spec §5.1」", out)
         self.assertNotIn("由真源投影", out)
 
     def test_an_image_reference_is_checked_against_the_registered_one(self) -> None:
-        proc = self.submit("03-范围.md", "范围", "![签约页](../assets/auto-topup-signup-page.png)")
+        proc = self.submit_chapter("范围", "![签约页](../assets/auto-topup-signup-page.png)")
         out = proc.stdout + proc.stderr
         self.assertEqual(1, proc.returncode, out)
         self.assertIn("story 里的图按登记的引用认", out)
         self.assertRegex(out, r"`\.\./assets/ux/auto-topup-signup-page\.[0-9a-f]{16}\.png`", "没给出登记的引用")
 
-    def test_a_direct_edit_of_story_md_is_named_by_chapter(self) -> None:
-        self.build("skeleton")
-        story = self.story()
-        head = "## 范围\n"
-        self.assertIn(head, story)
-        self.story_path.write_text(story.replace(head, head + "\n签约结果写进`自动充值签约缓存`。\n", 1),
-                                   encoding="utf-8")
-        _, out = self.check_output()
-        self.assertRegex(out, r"story\.md「范围」第 \d+ 行：工程标识「自动充值签约缓存」写在反引号里")
-        self.assertIn("改哪一章就改它的草稿，再用 chapter 提交", out)
-
     def test_a_registered_image_nobody_uses_is_left_to_the_whole_check(self) -> None:
-        proc = self.submit("03-范围.md", "范围", "")
-        self.assertNotIn("没被引用", proc.stdout + proc.stderr, "跨章判据进了单章提交")
+        proc = self.submit_chapter("范围", "本需求只覆盖免密签约与余额触发自动充值。")
+        self.assertNotIn("没被引用", proc.stdout + proc.stderr, "跨章未引用图片不该阻断 --draft")
         _, out = self.check_output()
         self.assertIn("在 story 里没被引用", out)
 
-
-class DraftsCarryTheDeterministicWork(RealRunCase):
-    """作者拿到的不是白纸：形态、槽位表、术语起始行、流程图都已经在草稿里。
-
-    这几样都是确定性工作，脚本在他动笔前做完；他填的是语义。
-    草稿是作者区——`chapter --from` 消费它，story.md 的骨架只有章锚。
-    """
-
-    def test_a_draft_per_chapter(self) -> None:
-        self.build("skeleton")
-        made = sorted(p.name for p in self.drafts.glob("*.md"))
-        self.assertEqual(10, len(made), made)
-        self.assertTrue(made[0].startswith("01-"))
-
-    def test_the_skeleton_itself_holds_no_seed(self) -> None:
-        """种子只在草稿里：留在骨架里，作者就要把它们搬进自己的章文件。"""
-        self.build("skeleton")
-        story = self.story()
-        self.assertNotIn("```mermaid", story, "流程图不该留在骨架里")
-        self.assertNotIn("| 术语 |", story, "术语起始行不该留在骨架里")
-        self.assertIn("<!-- 待写：术语 -->", story)
-
-    def test_the_terms_seed_comes_from_the_blueprint_terms(self) -> None:
-        """术语起始行是蓝图里确认过的术语，一词一行，带着它的来源；意思由作者按来源的定义写，不拿模块名代替。"""
-        self.build("skeleton")
-        draft = self.draft("02-术语.md").read_text(encoding="utf-8")
-        rows = [l for l in draft.split("\n") if l.startswith("|") and "---" not in l][1:]
-        self.assertEqual([f"| {t} | {{{{按 doc/module-catalog.yaml 的定义写}}}} |" for t in ("自动充值", "免密签约", "充值上限")], rows)
-        self.assertNotIn("WalletMain", draft, "模块名顶替了解释")
-
-    def test_no_diagram_is_preplaced_in_the_flow_draft(self) -> None:
-        """图不预放：上游的图逐张送到任务包，放哪一章由作者按内容定。
-
-        预放一张「第一张图」是另一条路径——它和「逐张送达、作者归位」并存，
-        同一件事就有两个说法，作者不知道该照哪个来。
-        """
-        self.build("skeleton")
-        draft = self.draft("05-业务流程.md").read_text(encoding="utf-8")
-        self.assertNotIn("```mermaid", draft, "草稿又预放了一张图")
-        self.assertIn("读者要能回答", draft, "章头指引还得在：这一章要一张作者自己画的图")
-
-    def test_optional_form_quota_branches_are_gone(self) -> None:
-        """可选形式（prose/list/labels/页面状态表）不再由草稿预置或机器核——
-        形式由作者按内容的关系定（08 §3）。保留的只有验收/交付两张表。
-        """
-        self.build("skeleton")
-        solution = self.draft("04-业务方案.md").read_text(encoding="utf-8")
-        self.assertNotIn("| 参与方 |", solution, "强制参与方表该退了")
-        self.assertNotIn("| 否了什么 |", solution, "取舍必须成表该退了")
-        exceptions = self.draft("07-异常与恢复.md").read_text(encoding="utf-8")
-        self.assertNotIn("### 设计内的受限结果", exceptions, "固定两个 H3 该退了")
-        self.assertNotIn("| 受限情形 |", exceptions, "固定两张表该退了")
-
-    def test_the_appendix_draft_only_asks_for_what_is_his(self) -> None:
-        """附录的机器区由投影写，草稿里不放；作者写的几节给合同里的写法指引。"""
-        draft = (self.build("skeleton"), self.draft("10-附录.md").read_text(encoding="utf-8"))[1]
-        self.assertIn("节首可以有一句业务定位", draft, "定位句可写可不写，草稿只给指引")
-        self.assertNotIn("{{", draft, "附录草稿里留了要作者填的占位")
-        for needle in ("按蓝图契约逐个写接口", "逐类写数据由谁持有", "写影响本需求的规约判定",
-                       "每份实际阅读稿对应一行"):
-            self.assertIn(needle, draft)
-        self.assertNotIn("story-build:begin", draft, "机器区进了草稿")
-
-    def test_the_draft_head_carries_the_contract_questions(self) -> None:
-        """章头是读者要能回答的问题与别章分工的唯一送达面——合同改了它跟着变。"""
-        self.build("skeleton")
-        draft = self.draft("04-业务方案.md").read_text(encoding="utf-8")
-        self.assertIn("<!-- story-draft:guide 读完这一章，读者要能回答：", draft)
-        contract = json.loads((DEV_EXT / "base" / "skills/story/contracts"
-                               / "story-chapters.json").read_text(encoding="utf-8"))
-        ch = next(c for c in contract["chapters"] if c["title"] == "业务方案")
-        self.assertIn(ch["questions"][0], draft, "章头没从合同渲染读者问题")
-        self.assertIn(f"完整细则主责：{ch['boundary']}。本章仍须保留回答本章读者问题所需的事实、条件与结果", draft, "章头没从合同渲染细则主责")
-        self.assertNotIn("这里不重复", draft, "章头还在发笼统的禁写")
-
-    def test_a_written_chapter_gets_its_draft_back_from_the_current_story(self) -> None:
-        """返修要有落点：成文登记删掉草稿目录，之后 verifier 报了阻断问题，
-        作者手上就没有可改的东西了。补回来的必须是**现稿**——补起点等于把成品换掉，
-        而他下一次落盘就把成品覆盖了。
-        """
-        self.build("skeleton")
-        draft = self.draft("02-术语.md")
-        mine = "| 术语 | 在本需求里的意思 |\n|---|---|\n| 自动充值 | 余额低于阈值时自动补 |\n"
-        draft.write_text(mine, encoding="utf-8")
-        self.build("chapter", "--chapter", "术语", "--from", str(self.fill(draft)))
-
-        shutil.rmtree(self.drafts)          # 成文登记做的就是这件事
-        self.build("skeleton")
-
-        back = self.draft("02-术语.md").read_text(encoding="utf-8")
-        self.assertIn("自动充值", back, "补回来的是起点，不是现稿——作者改完会把成品覆盖掉")
-        self.assertNotIn("<!-- 待写", back)
-        # 恒等：原样再落一次盘，story 一个字节不变
-        before = self.story()
-        self.build("chapter", "--chapter", "术语", "--from", str(self.fill(self.draft("02-术语.md"))))
-        self.assertEqual(before, self.story(), "按现稿补回的草稿再落盘却改动了 story")
-
-    def test_a_pending_chapter_still_gets_the_seed(self) -> None:
-        """还没写的章补的仍是起点：必要表头与章头指引都在里面。"""
-        self.build("skeleton")
-        shutil.rmtree(self.drafts)
-        self.build("skeleton")
-        self.assertIn("| 编号 | 验收点 | 可观察的通过条件 |",
-                      self.draft("08-验收.md").read_text(encoding="utf-8"))
-
-    def test_existing_drafts_are_never_overwritten(self) -> None:
-        """中断恢复：缺哪章补哪章，写过的一个字节不动。"""
-        self.build("skeleton")
-        mine = self.draft("02-术语.md")
-        mine.write_text("## 术语\n\n我写到一半的内容\n", encoding="utf-8")
-        self.draft("03-范围.md").unlink()
-        self.build("skeleton")
-        self.assertEqual("## 术语\n\n我写到一半的内容\n", mine.read_text(encoding="utf-8"))
-        self.assertTrue(self.draft("03-范围.md").exists(), "缺的那份没补回来")
-
-
-class TheContractCarriesTheKeptSeeds(RealRunCase):
-    """保留的种子照旧打底：验收、交付两张表在草稿里就搭好。"""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.build("skeleton")
-
-    def test_the_acceptance_seed_is_a_table(self) -> None:
-        draft = self.draft("08-验收.md").read_text(encoding="utf-8")
-        self.assertIn("| 编号 | 验收点 | 可观察的通过条件 |", draft)
-
-    def test_the_deliverables_section_is_a_table(self) -> None:
-        """只写「交什么」，评审者读不出谁在等、拿去做什么、缺了会卡谁。"""
-        draft = self.draft("09-交付与上线.md").read_text(encoding="utf-8")
-        self.assertIn("| 交付物 | 给谁 | 做什么用 | 什么时候要 |", draft)
-
-    def test_the_located_section_is_seeded_where_the_table_is_checked(self) -> None:
-        """机器要定位的那一节进草稿，表打在它下面——打底与核对同一个位置。
-
-        两处不同位置的话，作者第一次知道「这张表该在哪一节」是在报错里，而报错不是
-        首次交付规则的渠道。内容目标那类小节不预置标题：名字由作者按业务起。
-        """
-        rollout = self.draft("09-交付与上线.md").read_text(encoding="utf-8")
-        self.assertIn("### 交付物", rollout)
-        self.assertIn("| 交付物 | 给谁 | 做什么用 | 什么时候要 |",
-                      rollout.split("### 交付物", 1)[1], "表没打在它该在的那一节下面")
-        self.assertNotIn("### 回退设计", rollout, "内容目标不靠预置标题，名字由作者起")
-        scope = self.draft("03-范围.md").read_text(encoding="utf-8")
-        self.assertNotIn("### ", scope, "范围章没有要机器定位的小节，不预置标题")
 
 class TheMachineZoneComesFromTheSource(RealRunCase):
     """附录的机器区每次都从当前真源（当前蓝图）重算，不读旧 story、不含占位。
@@ -2198,7 +1829,7 @@ class TheMachineZoneComesFromTheSource(RealRunCase):
     def test_landing_the_appendix_projects_every_zone_the_blueprint_has(self) -> None:
         """蓝图里有埋点明细：埋点一区；接口、数据、规约与材料清单归作者。"""
         self.build("skeleton")
-        appendix = self.land_appendix().split("## 附录", 1)[1]
+        appendix = re.split(r"(?m)^## (?:\d+\.\s*)?附录", self.land_appendix(), maxsplit=1)[1]
         self.assertIn("story-build:begin 埋点 ", appendix)
         for name in ("技术契约·端云接口", "技术契约·数据存储", "规约 ", "材料清单"):
             self.assertNotIn(f"story-build:begin {name}", appendix, f"{name} 又成了机器区")
@@ -2207,7 +1838,7 @@ class TheMachineZoneComesFromTheSource(RealRunCase):
 
     def test_the_machine_zone_holds_no_placeholder(self) -> None:
         self.build("skeleton")
-        appendix = self.land_appendix().split("## 附录", 1)[1]
+        appendix = re.split(r"(?m)^## (?:\d+\.\s*)?附录", self.land_appendix(), maxsplit=1)[1]
         for zone in appendix.split("<!-- story-build:begin ")[1:]:
             body = zone.split("<!-- story-build:end -->", 1)[0]
             self.assertNotIn("{{", body, "机器区里有作者要填的占位")
@@ -2224,54 +1855,21 @@ class TheMachineZoneComesFromTheSource(RealRunCase):
         self.assertIn("产品需求给出了业务规则。", story)
 
     def test_the_appendix_basis_points_at_real_blueprint_objects(self) -> None:
-        """写作设计里附录各节的「依据」引用的原生地址要在当前蓝图里；指不到的点名，附录不落盘。"""
+        """写作设计里附录各节的「依据」引用的原生地址要在当前蓝图里；指不到的点名，check --draft 拦截。"""
         self.build("skeleton")
+        self.land_appendix()
         plan = self.feature / "AR" / "story-src" / "story-template.md"
         base = plan.read_text(encoding="utf-8")
         head = base[:base.index("### 10-appendix")] + "### 10-appendix\n"
         skeleton = "#### 技术契约\n\n##### 端云接口\n\n- 依据：蓝图 r1 `{ref}`\n"
         plan.write_text(head + skeleton.format(ref="contract:not-in-blueprint"), encoding="utf-8")
-        before = self.story_path.read_bytes()
-        draft = self.draft("10-附录.md")
-        proc = self.build_raw("chapter", "--chapter", "附录", "--from", str(self.fill(draft)))
-        self.assertNotEqual(0, proc.returncode, "指不到的依据地址没被拦")
-        self.assertIn("contract:not-in-blueprint", proc.stdout + proc.stderr)
-        self.assertEqual(before, self.story_path.read_bytes(), "拦下了却改了 Story")
+        code, out = self.check_draft_output()
+        self.assertNotEqual(0, code, "指不到的依据地址没被拦")
+        self.assertIn("contract:not-in-blueprint", out)
         plan.write_text(head + skeleton.format(ref="view:development/node:wallet-main-module"), encoding="utf-8")
-        self.land_appendix()
+        code_ok, out_ok = self.check_draft_output()
+        self.assertEqual(0, code_ok, out_ok)
 
-
-class WhatTheAuthorLandsIsCleanAndLinkable(RealRunCase):
-    """草稿原样落盘之后，story.md 里不该留下写给作者的东西，链接也要点得开。
-
-    作者按指引「在草稿上写、写完 chapter --from 草稿」，那么草稿里的一切都会进
-    story.md：形态说明里的「spec §0」被语言红线判成工程坐标，待写标记让写完的章
-    仍被数成待写，材料链接差一层 `AR/` 点不开。三样都是脚本给他的，算对是脚本的事。
-    """
-
-    def landed(self, name: str, title: str) -> str:
-        draft = self.fill(self.draft(name))
-        # 术语章的起始行照抄 spec §0 的说明列，那里的接口字段名是作者要改写的正文，
-        # 章提交按语言红线当场判（本组测的是脚本给的东西，不是这一处）
-        draft.write_text(draft.read_text(encoding="utf-8").replace("agreementNo", "免密协议号"), encoding="utf-8")
-        self.build("chapter", "--chapter", title, "--from", str(draft))
-        return self.story()
-
-    def test_guidance_never_reaches_the_archive(self) -> None:
-        self.build("skeleton")
-        story = self.landed("02-术语.md", "术语")
-        body = story.split("## 术语", 1)[1].split("## 范围", 1)[0]
-        # 章锚（`<!-- story-build:chapter <ID> -->`）是工具定位用的隐藏注释，不是写给作者的指引
-        body = "\n".join(line for line in body.splitlines() if not line.startswith("<!-- story-build:chapter "))
-        self.assertNotIn("<!--", body, "写给作者的注释进了归档件")
-        self.assertIn("| 术语 |", body, "术语表本身该留下")
-
-    def test_a_landed_chapter_is_no_longer_pending(self) -> None:
-        """待写标记只在骨架里：它跟着草稿进正文，写完的章会一直被数成待写。"""
-        self.build("skeleton")
-        story = self.landed("02-术语.md", "术语")
-        self.assertNotIn("待写：术语", story)
-        self.assertIn("待写：范围", story, "别的章的待写标记该还在")
 
 class ProjectionRefusesToInventContent(RealRunCase):
     """机器区宁可停下也不写占位——作者改不了它，挂着就永远不会被填。"""
@@ -2294,39 +1892,18 @@ class ProjectionRefusesToInventContent(RealRunCase):
     def test_a_zone_outside_the_contract_belongs_to_an_older_version(self) -> None:
         """本版章合同不再投影的机器区来自旧版本：不删不改，说清旧单在旧版收口或用本版重新起单。"""
         self.build("skeleton")
-        draft = self.draft("10-附录.md")
-        draft.write_text(draft.read_text(encoding="utf-8")
-                         + "\n\n<!-- story-build:begin 技术契约·端云接口 · 由蓝图 contracts 生成，改它请改真源 -->\n"
-                         + "| 旧 |\n|---|\n| 行 |\n<!-- story-build:end -->\n",
-                         encoding="utf-8")
+        story = self.land_appendix()
+        self.story_path.write_text(
+            story + "\n\n<!-- story-build:begin 技术契约·端云接口 · 由蓝图 contracts 生成，改它请改真源 -->\n"
+            + "| 旧 |\n|---|\n| 行 |\n<!-- story-build:end -->\n",
+            encoding="utf-8")
         before = self.story_path.read_bytes()
-        proc = self.build_raw("chapter", "--chapter", "附录", "--from", str(self.fill(draft)))
+        proc = self.build_raw("project")
         self.assertNotEqual(0, proc.returncode, "旧版机器区被静默处理了")
         out = proc.stdout + proc.stderr
         self.assertIn("技术契约·端云接口", out)
         self.assertIn("重新 `/story init`", out)
         self.assertEqual(before, self.story_path.read_bytes())
-
-
-class DraftsFollowWhatIsAlreadyWritten(RealRunCase):
-    """恢复时缺哪章补哪章，但**已落盘的章补的是现稿**，不是起点。
-
-    补起点等于把成品换回白纸，作者下一次落盘就把成品覆盖了。补现稿是恒等：
-    不动它什么也不变，动了改的正是他要改的那一章。
-    """
-
-    def test_a_landed_chapter_comes_back_as_the_current_story_not_the_seed(self) -> None:
-        self.build("skeleton")
-        draft = self.draft("02-术语.md")
-        draft.write_text("| 术语 | 在本需求里的意思 |\n|---|---|\n| 甲词 | 甲词的意思 |\n",
-                         encoding="utf-8")
-        self.build("chapter", "--chapter", "术语", "--from", str(self.fill(draft)))
-        draft.unlink()
-        self.build("skeleton")
-        back = draft.read_text(encoding="utf-8")
-        self.assertIn("甲词", back, "补回来的是起点，成品丢了")
-        self.assertNotIn("<!-- 待写", back)
-        self.assertTrue(self.draft("03-范围.md").exists(), "还没写的章该有草稿")
 
 
 class TheProjectedBytesBelongToTheProjection(RealRunCase):
@@ -2592,7 +2169,9 @@ class TheMaterialListNamesThisRoundsInputs(SkeletonPreflightCase):
         """材料清单那一节写两段说明不误拦——段数配额（`proseBlocks`）已随 Q7 退场。"""
         story = self.feature_root() / "AR" / "story.md"
         text = story.read_text(encoding="utf-8")
-        at = text.index("### 材料清单") + len("### 材料清单")
+        m = re.search(r"(?m)^### (?:\d+\.\d+\s+)?材料清单", text)
+        self.assertIsNotNone(m, "未找到材料清单小节")
+        at = m.end()
         story.write_text(text[:at] + "\n\n这一节回答据哪几份材料写成。\n\n"
                          + "缺的那几份在上面的记一笔里说过。\n" + text[at:], encoding="utf-8")
         code, out = self.check_output()
@@ -2671,7 +2250,7 @@ class TestNothingIsWrittenBeforeThePreflightPasses(SkeletonPreflightCase):
     def test_a_judgement_on_old_knowledge_text_blocks(self) -> None:
         """蓝图记着当时的知识输入身份：原文之后改了，蓝图待同步，起手停下。"""
         design_kit.install_blueprint(self.root, FEATURE, ACCESS, judgements=FIXTURE_JUDGEMENTS)
-        rules = next((self.root / "doc" / "extensions" / "knowledge" / "constraints").glob("*.md"))
+        rules = next((self.root / "doc" / "extensions" / "devops" / "knowledge" / "constraints").glob("*.md"))
         rules.write_text(rules.read_text(encoding="utf-8") + "\n补一句说明。\n", encoding="utf-8")
         code, out = self.skeleton()
         self.assertEqual(1, code, out)
@@ -2682,44 +2261,6 @@ class TestNothingIsWrittenBeforeThePreflightPasses(SkeletonPreflightCase):
         code, out = self.skeleton()
         self.assertEqual(0, code, out)
         self.assertTrue(self.story_path.is_file(), out)
-
-
-class TestTheSubmitCommandRunsAsWritten(StoryBuildCase):
-    """草稿里那条提交命令**原样跑得通**——带上真实的工程根，参数按当前 shell 引用。
-
-    只断言命令里有 `chapter` 的话，两种错法都看不见：少了 `--project-root`，
-    作者在另一个仓里照抄就落到脚本自己的默认仓；引用规则写错，
-    路径里的空格与 `$` 会被 shell 吃掉或展开。
-    """
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        # 工程根带空格与 `$`：两样都是 shell 会动手脚的字符
-        self.root = Path(self._tmp.name) / "work space $x"
-        designed_copy(FIXTURE, FEATURE, self.root)
-        self.addCleanup(self._tmp.cleanup)
-        self.src = self.root / "doc" / "features" / FEATURE / "AR" / "story-src"
-        self.story_path = self.root / "doc" / "features" / FEATURE / "AR" / "story.md"
-
-    def submit_command(self) -> str:
-        self.story_path.unlink(missing_ok=True)
-        proc = self.run_build("skeleton")
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        draft = next(p for p in sorted((self.src / "drafts").glob("*.md"))
-                     if "术语" in p.name)
-        line = next(l for l in draft.read_text(encoding="utf-8").split("\n")
-                    if "提交：" in l)
-        return line.split("提交：", 1)[1].rsplit("-->", 1)[0].strip()
-
-    def test_the_rendered_command_lands_the_chapter(self) -> None:
-        command = self.submit_command()
-        self.assertIn("--project-root", command, "命令没带工程根")
-        draft = next(p for p in (self.src / "drafts").glob("*术语*.md"))
-        draft.write_text("| 术语 | 在本需求里的意思 |\n|---|---|\n| 受理单编号 | 云侧受理后给的编号 |\n",
-                         encoding="utf-8")
-        proc = run_in_shell(command, cwd=self.root.parent)
-        self.assertEqual(0, proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
-        self.assertIn("受理单编号", self.story_path.read_text(encoding="utf-8"))
 
 
 class TestRequiredStructureIsMinimalButReal(StoryBuildCase):
@@ -2737,7 +2278,7 @@ class TestRequiredStructureIsMinimalButReal(StoryBuildCase):
     def set_chapter(self, title: str, body: str) -> None:
         text = self.story()
         updated, n = re.subn(
-            rf"(?ms)^## {re.escape(title)}\n.*?(?=\n## |\Z)",
+            rf"(?ms)^## (?:\d+\.\s*)?{re.escape(title)}\n.*?(?=\n<!-- story-build:chapter |\n## |\Z)",
             f"## {title}\n\n{body.strip()}\n",
             text,
             count=1,
@@ -3016,28 +2557,31 @@ class TheCommandLineIsCheckedFirst(SkeletonPreflightCase):
 
     def test_help_answers_without_acting(self) -> None:
         before = self.files_now()
-        for argv in (["--help"], ["skeleton", "--help"], ["chapter", *self.common(), "-h"]):
+        for argv in (["--help"], ["skeleton", "--help"], ["check", *self.common(), "-h"]):
             with self.subTest(argv=argv[:2]):
                 code, out = self.run_build(*argv)
                 self.assertEqual(0, code, out)
                 self.assertIn("用法", out)
-        code, out = self.run_build("chapter", "--help")
-        self.assertIn("--chapter <章 ID 或章名>  必需", out)
-        self.assertIn("--from <文件>", out)
+        code, out = self.run_build("check", "--help")
+        self.assertIn("--draft", out)
+        self.assertIn("--deliver", out)
         self.assertNotIn("--omit", out)
+        code_top, out_top = self.run_build("--help")
+        self.assertEqual(0, code_top, out_top)
+        self.assertNotIn("  chapter", out_top, "S06 退场后顶层帮助不得再出现 chapter 子命令")
         self.assert_wrote_nothing(before)
 
     def test_bad_usage_stops_before_anything_runs(self) -> None:
         before = self.files_now()
         cases = {
             "不认识的选项 --form": ["skeleton", *self.common(), "--form", "x.md"],
-            "不认识的选项 --omit": ["chapter", *self.common(), "--chapter", "02-terms", "--omit"],
+            "不认识的命令": ["chapter", *self.common()],
             "不认识的选项 --delvier": ["check", *self.common(), "--delvier"],
-            "--from 后面缺值": ["chapter", *self.common(), "--chapter", "背景", "--from"],
-            "--from 后面缺值（": ["chapter", *self.common(), "--from", "--chapter", "背景"],
+            "--action 后面缺值": ["review", *self.common(), "--action"],
+            "--action 后面缺值（": ["review", *self.common(), "--action", "--reader", "task"],
             "--feature 给了两次": ["check", *self.common(), "--feature", FEATURE],
             "--deliver 不用于 review": ["review", *self.common(), "--deliver"],
-            "缺 --from": ["chapter", *self.common(), "--chapter", "背景"],
+            "缺 --action": ["review", *self.common()],
             "不认识的命令": ["chek", *self.common()],
         }
         for expected, argv in cases.items():
@@ -3093,10 +2637,10 @@ class TheCommandLineIsCheckedFirst(SkeletonPreflightCase):
                 self.assertNotIn(self.SECRET, out)
 
     def test_a_value_that_starts_with_dashes_uses_the_explicit_form(self) -> None:
-        code, out = self.run_build("chapter", *self.common(), "--chapter", "背景", "--from=--背景.md")
+        code, out = self.run_build("check", "--feature=--bogus", "--project-root", str(self.root))
         self.assertNotIn("后面缺值", out)
         self.assertNotIn("不认识的选项", out)
-        self.assertIn("--背景.md", out, "显式写法的值没有原样交给命令")
+        self.assertIn("--bogus", out, "显式写法的值没有原样交给命令")
 
 
 class TheMachineZoneStandsApart(StoryBuildCase):
@@ -3294,7 +2838,10 @@ class UpstreamDiagramsAreCarriedWhereTheDesignSays(StoryBuildCase):
     def test_same_named_sections_are_not_guessed(self) -> None:
         plan = self.plan.read_text(encoding="utf-8").replace("### 05-flow\n", "### 05-flow\n#### 甲\n- 答：x\n", 1)
         self.design(with_carry(plan, ["SR §9.1 #1", "SR §9.2 #1"], section="甲"))
-        self.rewrite_story("## 功能说明", "### 甲\n\n第一处。\n\n### 甲\n\n第二处。\n\n## 功能说明")
+        text = self.story()
+        m = re.search(r"(?m)^## (?:\d+\.\s*)?功能说明", text)
+        self.assertIsNotNone(m)
+        self.story_path.write_text(text[:m.start()] + "### 甲\n\n第一处。\n\n### 甲\n\n第二处。\n\n" + text[m.start():], encoding="utf-8")
         self.assertIn("「甲」有 2 处同名", self.assert_check_names("承接"))
 
     def test_the_chapter_input_carries_the_original_diagram(self) -> None:
@@ -3304,18 +2851,18 @@ class UpstreamDiagramsAreCarriedWhereTheDesignSays(StoryBuildCase):
         self.design(plan.replace(last, last + "#### 甲\n- 答：x\n- 承接上游图：SR §9.1 #1\n", 1))
         mark = json.loads((DEV_EXT / "base" / "skills/story/contracts/story-chapters.json").read_text(encoding="utf-8"))["pending_mark"]
         text = self.story()
-        head, rest = text.split("## 业务流程\n", 1)
-        body, tail = rest.split("\n## ", 1)
-        self.story_path.write_text(f"{head}## 业务流程\n\n<!-- {mark}：业务流程 -->\n\n## {tail}", encoding="utf-8")
+        m = re.search(r"(?m)^## (?:\d+\.\s*)?业务流程\n.*?(?=\n<!-- story-build:chapter |\n## |\Z)", text, re.S)
+        self.assertIsNotNone(m)
+        self.story_path.write_text(text[:m.start()] + f"## 业务流程\n\n<!-- {mark}：业务流程 -->\n" + text[m.end():], encoding="utf-8")
         out = self.run_build("skeleton").stdout
-        self.assertIn("NEXT: 写「业务流程」", out)
+        self.assertIn("NEXT: 直接在 AR/story.md 写「业务流程」", out)
         self.assertIn("本章登记承接的上游图", out)
         self.assertIn("A[提交] --> B[受理]", out)
         self.assertEqual(1, out.count("- SR §9.1 #1（"), "同一张图给了两遍")
 
 
 class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
-    """S05 AC04：附录机器投影节为空时，不能靠无序列表或裸「不涉及。」前缀绕过结构检查。"""
+    """S05 AC04：附录机器投影节为空时，不能靠空壳占位或裸「不涉及。」前缀绕过结构检查。"""
 
     DESIGN = {"details": [
         '  - id: detail-flag\n    kind: configuration\n    title: "示例开关"\n    body: |\n      默认关闭。\n    evidence_refs:\n      - view:logical/node:wallet-balance\n'
@@ -3326,14 +2873,15 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.init_audit()
 
     def test_s18_pending_prose_with_real_gap_passes_and_reaches_independent_reader(self) -> None:
-        """S18 R5：退出「不涉及：」口令豁免；裸列表/裸「不涉及。」仍拦；真实蓝图 gap 的待决正文通过结构检查并进入独立读者任务。"""
+        """S18 R5 & S06：退场 TBD/待定 有限枚举词表，保留空节/{{...}}与裸「不涉及。」拦截；真实蓝图 gap 的待决正文通过结构检查并进入独立读者任务。"""
         base = self.story()
-        needle = "### 埋点\n\n不涉及：本需求不新增埋点。\n"
-        self.assertIn(needle, base)
-        # 1) 裸列表与裸「不涉及。」仍被拦
-        for bad in ("- 待定\n", "不涉及。\n"):
+        m = re.search(r"(?m)^(### (?:\d+\.\d+\s+)?埋点\n\n)不涉及：本需求不新增埋点。\n", base)
+        self.assertIsNotNone(m, "未找到附录埋点小节")
+        head = m.group(1)
+        # 1) 模板占位与裸「不涉及。」仍被拦
+        for bad in ("{{待补充}}\n", "不涉及。\n"):
             with self.subTest(bad=bad.strip()):
-                self.story_path.write_text(base.replace(needle, f"### 埋点\n\n{bad}", 1), encoding="utf-8")
+                self.story_path.write_text(base[:m.start()] + head + bad + base[m.end():], encoding="utf-8")
                 code, out = self.check_output()
                 self.assertEqual(1, code, out)
                 self.assertIn("附录·埋点", out)
@@ -3360,7 +2908,7 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
             encoding="utf-8", check=False, shell=(sys.platform == "win32"),
         )
         pending_prose = "当前埋点待定（见蓝图 gap:metrics-settlement-owner）：外部月报结算归属待运营确认，其余已定主链路义务仍有效。\n"
-        self.story_path.write_text(base.replace(needle, f"### 埋点\n\n{pending_prose}", 1), encoding="utf-8")
+        self.story_path.write_text(base[:m.start()] + head + pending_prose + base[m.end():], encoding="utf-8")
         proj = self.run_build("project")
         self.assertEqual(0, proj.returncode, proj.stdout + proj.stderr)
         code, out = self.check_output()
@@ -3522,8 +3070,9 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         base = self.story_path.read_text(encoding="utf-8")
         # 替换材料清单表：1) 同行列齐 RR + AR → 通过
-        sec_head = "### 材料清单"
-        prefix, _, rest = base.partition(sec_head)
+        m_mat = re.search(r"(?m)^### (?:\d+\.\d+\s+)?材料清单", base)
+        self.assertIsNotNone(m_mat, "未找到材料清单小节")
+        prefix, sec_head = base[:m_mat.start()], m_mat.group(0)
         def with_table(rows_md: str) -> str:
             return f"{prefix}{sec_head}\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n{rows_md}\n"
 
@@ -3608,44 +3157,45 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertEqual(0, c_v1_after, o_v1_after)
         self.assertEqual(both_bytes, (fdir / agg_both).read_bytes())
 
-        # 4) S21 R5 & S27：空壳占位（有序列表、HTML 注释、裸「不涉及：」）全被拦截；同文写成有序/无序列表的真实业务待决说明须放行
+        # 4) S21 R5 & S06：空壳占位（{{...}}模板占位、HTML 注释、裸「不涉及：」）全被拦截；同文写成有序/无序列表的真实业务待决说明须放行
         self.story_path.write_text(with_table(
             f"| 合成需求 [agg-both-v1.md](../{agg_both}) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 双源合成采用 |"
         ), encoding="utf-8")
         valid_story = self.story_path.read_text(encoding="utf-8")
-        for label, bad_body in (("ordered_placeholder", "1. 待定"), ("html_comment", "<!-- todo -->"), ("bare_colon", "不涉及：")):
+        for label, bad_body in (("template_placeholder", "{{待补}}"), ("html_comment", "<!-- todo -->"), ("bare_colon", "不涉及：")):
             with self.subTest(shell=label):
-                mutated = __import__("re").sub(
-                    r"(### 埋点\n\n)([\s\S]*?)(?=\n### )",
+                mutated = re.sub(
+                    r"(?m)^(### (?:\d+\.\d+\s+)?埋点\n\n)([\s\S]*?)(?=\n### )",
                     rf"\g<1>{bad_body}\n",
                     valid_story,
                     count=1,
                 )
-                if mutated != valid_story:
-                    self.story_path.write_text(mutated, encoding="utf-8")
-                    rc_shell, out_shell = self.check_output()
-                    self.assertEqual(1, rc_shell, (label, out_shell))
+                self.assertNotEqual(mutated, valid_story)
+                self.story_path.write_text(mutated, encoding="utf-8")
+                rc_shell, out_shell = self.check_output()
+                self.assertEqual(1, rc_shell, (label, out_shell))
         for label, good_body in (
             ("unordered_substantive", "- 核验结算单由运营负责；待供应商确认结算周期，未确认前仅展示本端受理状态。"),
             ("ordered_substantive", "1. 核验结算单由运营负责；待供应商确认结算周期，未确认前仅展示本端受理状态。"),
             ("paragraph_substantive", "核验结算单由运营负责；待供应商确认结算周期，未确认前仅展示本端受理状态。"),
         ):
             with self.subTest(substantive=label):
-                mutated = __import__("re").sub(
-                    r"(### 埋点\n\n)([\s\S]*?)(?=\n### )",
+                mutated = re.sub(
+                    r"(?m)^(### (?:\d+\.\d+\s+)?埋点\n\n)([\s\S]*?)(?=\n### )",
                     rf"\g<1>{good_body}\n",
                     valid_story,
                     count=1,
                 )
-                if mutated != valid_story:
-                    self.story_path.write_text(mutated, encoding="utf-8")
-                    rc_good, out_good = self.check_output()
-                    self.assertEqual(0, rc_good, (label, out_good))
+                self.assertNotEqual(mutated, valid_story)
+                self.story_path.write_text(mutated, encoding="utf-8")
+                rc_good, out_good = self.check_output()
+                self.assertEqual(0, rc_good, (label, out_good))
 
-    def test_s07_r5_preserved_draft_and_appendix_deliver_guidance_without_mutating_bytes(self) -> None:
-        """S07/S43：保留人工草稿零改字节并送达本节指引、真实失效地址告警与附录材料分组；v1/v10 合法文本不误判过期，提交后剥离维护注释。"""
-        import hashlib
+    def test_s07_r5_direct_skeleton_delivers_latest_answers_and_invalid_ref_warning(self) -> None:
+        """S07/S43 & S06：直写模式下 skeleton 零建 drafts/，送达最新人答、采用原件与真实失效地址告警；v1/v10 不误判过期。"""
+        import hashlib, json, sys
         self.assertEqual(0, self.run_build("skeleton").returncode)
+        self.assertFalse((self.src / "drafts").exists(), "S06 不得生成 drafts/")
         plan_path = self.src / "story-template.md"
         plan_text = plan_path.read_text(encoding="utf-8").replace(
             "### 01-background\n",
@@ -3655,26 +3205,13 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
             1,
         )
         plan_path.write_text(plan_text, encoding="utf-8")
-        bg_draft = self.src / "drafts" / "01-背景.md"
-        app_draft = self.src / "drafts" / "10-附录.md"
-        bg_content = (
-            "## 背景\n\n### 现状与变化\n\n"
-            "<!-- story-draft:guide 骨架：历史指引文本 -->\n\n"
-            "用户当前需要手动操作，改后由系统自动处理并在本端可见结果。\n"
-        )
-        bg_draft.write_text(bg_content, encoding="utf-8")
-        app_content = (
-            "## 附录\n\n### 技术契约\n\n#### 端云接口\n\n业务提交接口。\n\n"
-            "#### 数据存储\n\n本地状态缓存。\n\n#### 配置项\n\n### 规约\n\n本需求不涉及外部域规约。\n\n"
-            "### 埋点\n\n### 材料清单\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n"
-            "| [prd.md](../RR/prd.md) | [prd.md](../RR/prd.md) | 规则 |\n"
-        )
-        app_draft.write_text(app_content, encoding="utf-8")
-        bg_sha = hashlib.sha256(bg_draft.read_bytes()).hexdigest()
-        app_sha = hashlib.sha256(app_draft.read_bytes()).hexdigest()
+        # 让第 1 章回到待写，以便 skeleton 聚焦 01-background 并输出本章依据与失效地址告警
+        story_text = self.story()
+        m1 = re.search(r"(?m)^## (?:\d+\.\s*)?背景\n.*?(?=\n<!-- story-build:chapter |\n## |\Z)", story_text, re.S)
+        self.assertIsNotNone(m1)
+        self.story_path.write_text(story_text[:m1.start()] + "## 背景\n\n<!-- 待写：背景 -->\n" + story_text[m1.end():], encoding="utf-8")
+        story_sha = hashlib.sha256(self.story_path.read_bytes()).hexdigest()
 
-        # R1：真实登记人答 A1 → 替换为 A2，核 skeleton 与 chapter 均定位到最新人答 A2 及采用原件
-        import json, sys
         flow_py = BUILD.parent / "story_flow.py"
         def run_flow(*args: str) -> dict:
             r = subprocess.run(
@@ -3707,39 +3244,13 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertNotEqual(ans_a1, ans_a2)
 
         out = self.run_build("skeleton").stdout or ""
-        self.assertEqual(bg_sha, hashlib.sha256(bg_draft.read_bytes()).hexdigest(), "保留草稿字节被改动")
-        self.assertEqual(app_sha, hashlib.sha256(app_draft.read_bytes()).hexdigest(), "保留附录草稿字节被改动")
-        self.assertIn("草稿当前指引：AR/story-src/drafts/01-背景.md（原稿只读未改）", out)
+        self.assertEqual(story_sha, hashlib.sha256(self.story_path.read_bytes()).hexdigest(), "已有 AR/story.md 被 skeleton 改动")
         self.assertIn(ans_a2, out, out)
         self.assertNotIn(ans_a1, out, out)
         self.assertIn("采用原件 ", out, out)
         self.assertIn("interface:NonExistent.missing", out)
         self.assertNotIn("不在本轮采用集合内", out, "S43 不得再按 v1/v10 字面版本名误判过期")
-        self.assertNotIn("旧提示与当前骨架不一致", out, "S43 退出逐节反解析旧 GUIDE_MARK 差分")
-        self.assertIn("草稿当前指引：AR/story-src/drafts/10-附录.md（原稿只读未改）", out)
-        self.assertIn("当前附录材料分组（对照修订材料清单）：", out)
-
-        # 留出下一章待写标记，核 chapter 提交后给下一章作者的接续输出同样带本轮依据头（定位 A2 与采用原件）
-        contract_json = json.loads((BUILD.parent.parent.parent / "contracts" / "story-chapters.json").read_text(encoding="utf-8"))
-        pending_mark = contract_json["pending_mark"]
-        ch2_title = contract_json["chapters"][1]["title"]
-        story_now = self.story_path.read_text(encoding="utf-8")
-        self.story_path.write_text(
-            story_now.replace(f"## {ch2_title}\n", f"## {ch2_title}\n\n<!-- {pending_mark}：{ch2_title} -->\n", 1),
-            encoding="utf-8",
-        )
-        # 作者修改后通过 chapter 提交：交付正文剥离 story-draft:guide，且下一章接续头同样定位到 A2 与采用原件
-        r_ch = subprocess.run(
-            ["node", str(BUILD), "chapter", "--chapter", "01-background", "--from", str(bg_draft),
-             "--feature", FEATURE, "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
-        )
-        self.assertEqual(0, r_ch.returncode, r_ch.stdout + r_ch.stderr)
-        self.assertNotIn("story-draft:guide", self.story_path.read_text(encoding="utf-8"))
-        self.assertIn("本轮依据：", r_ch.stdout, r_ch.stdout)
-        self.assertIn(ans_a2, r_ch.stdout, r_ch.stdout)
-        self.assertNotIn(ans_a1, r_ch.stdout, r_ch.stdout)
-        self.assertIn("采用原件 ", r_ch.stdout, r_ch.stdout)
+        self.assertNotIn("drafts/", out)
 
     def test_s09_selective_svg_restoration_preserves_mixed_view_and_discloses_invalid(self) -> None:
         """S09：两张均有有效 SVG 的图，一张显示 SVG、一张保留 Mermaid；正式命令后只恢复原 SVG 图，失效图保持 Mermaid 并披露。"""
@@ -3757,7 +3268,7 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
             "```mermaid\nflowchart TD\n  C[分支] --> D[结束]\n```\n"
         )
         self.story_path.write_text(
-            __import__("re").sub(r"```mermaid[\s\S]*?```", two_figs, story, count=1),
+            re.sub(r"(?:<!-- story-figure:[^>]+:begin -->\s*)?```mermaid[\s\S]*?```(?:\s*<!-- story-figure:[^>]+:end -->)?", two_figs, story, count=1),
             encoding="utf-8",
         )
         prep = view("--mode", "prepare")
@@ -4018,6 +3529,93 @@ class S20R3FixedOriginalVsAliasTests(StoryBuildCase):
         finally:
             (fdir / alias_rel).write_bytes(alias_bytes)
             self.story_path.write_text(orig_story, encoding="utf-8")
+
+
+class S06DirectStoryWorkflowAndDraftCheckTests(StoryBuildCase):
+    """2.0.9 S06 §2.5 合法输入分流对：输入 A（撰写中增量检查）与输入 B（红线违规及机器区手改）。"""
+
+    DESIGN = ZONE_DESIGN
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.story_path.unlink(missing_ok=True)
+        proc = self.run_build("skeleton")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertFalse((self.src / "drafts").exists(), "S06 不得生成 drafts/")
+        # 补上需求名以便默认 check 与 review prepare 聚焦待写分流
+        text = self.story()
+        self.story_path.write_text(text.replace(f"# {FEATURE}\n", f"# {FEATURE} 甲需求\n", 1), encoding="utf-8")
+
+    def _set_chapter(self, title: str, body: str) -> None:
+        text = self.story()
+        m = re.search(rf"(?m)^## (?:\d+\.\s*)?{re.escape(title)}\n.*?(?=\n<!-- story-build:chapter |\n## |\Z)", text, re.S)
+        self.assertIsNotNone(m, title)
+        self.story_path.write_text(text[:m.start()] + f"## {title}\n\n{body.strip()}\n" + text[m.end():], encoding="utf-8")
+
+    def _run(self, *args: str) -> tuple[int, str]:
+        p = subprocess.run(["node", str(BUILD), *args, "--feature", FEATURE, "--project-root", str(self.root)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+    def test_s06_input_a_mid_draft_and_input_b_redlines(self) -> None:
+        # 输入 A：第 1-5 章已写（含中文反引号 `充值结果确认中`），第 6-9 章仍保留 <!-- 待写 -->，第 10 章留骨架与机器区
+        for title, extra in (
+            ("背景", "用户提交后处于`充值结果确认中`状态，等待结果返回。"),
+            ("术语", "核心术语说明。"),
+            ("范围", "本需求仅覆盖自动充值主路径。"),
+            ("业务方案", "端云协同完成扣款与回执展示。"),
+            ("业务流程", "主流程与回执状态如下。"),
+        ):
+            self._set_chapter(title, minimal_body(title, extra))
+
+        # 1) project 重复两次字节完全幂等，保留第 6-9 章待写标记
+        c1, o1 = self._run("project")
+        self.assertEqual(0, c1, o1)
+        after_p1 = self.story_path.read_bytes()
+        c2, o2 = self._run("project")
+        self.assertEqual(0, c2, o2)
+        self.assertEqual(after_p1, self.story_path.read_bytes(), "project 重跑不幂等")
+        for pending in ("功能说明", "异常与恢复", "验收", "交付与上线"):
+            self.assertIn(f"<!-- 待写：{pending} -->", self.story())
+
+        # 2) check --draft 退出 0（放过未动笔 6-9 章待写标记与中文反引号）
+        cd, od = self._run("check", "--draft")
+        self.assertEqual(0, cd, od)
+
+        # 3) 默认 check 与 review --action prepare 明确报第 6-9 章待写并退出 1
+        cf, of = self._run("check")
+        self.assertEqual(1, cf, of)
+        for pending in ("功能说明", "异常与恢复", "验收", "交付与上线"):
+            self.assertIn(pending, of)
+        cp, op = self._run("review", "--action", "prepare", "--reader", "task")
+        self.assertEqual(1, cp, op)
+        self.assertIn("待写", op)
+
+        # 4) --draft 禁止与 --deliver / --registering 组合
+        for flag in ("--deliver", "--registering"):
+            cb, ob = self._run("check", "--draft", flag)
+            self.assertEqual(1, cb, (flag, ob))
+
+        # 输入 B：第 5 章出现代码标识符 `ShareDraftStore` 或激活规约号 SMP-01，或手改附录机器区 → check --draft 与默认 check 均拦
+        baseline = self.story()
+        for label, bad_snippet, needle in (
+            ("code_ident", "状态写入`ShareDraftStore`。", "ShareDraftStore"),
+            ("rule_id", "须满足 SMP-01 要求。", "SMP-01"),
+        ):
+            with self.subTest(redline=label):
+                self.story_path.write_text(baseline, encoding="utf-8")
+                self._set_chapter("业务流程", minimal_body("业务流程", bad_snippet))
+                for cmd in (("check", "--draft"), ("check",)):
+                    rc, out = self._run(*cmd)
+                    self.assertEqual(1, rc, (label, cmd, out))
+                    self.assertIn(needle, out)
+
+        # 手改附录机器区 → check --draft 与默认 check 均拦截
+        self.story_path.write_text(baseline.replace("默认关闭，随版本放开。", "手改后的默认值。", 1), encoding="utf-8")
+        for cmd in (("check", "--draft"), ("check",)):
+            rc, out = self._run(*cmd)
+            self.assertEqual(1, rc, (cmd, out))
+            self.assertIn("机器区", out)
 
 
 if __name__ == "__main__":

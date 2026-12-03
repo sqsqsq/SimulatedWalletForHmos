@@ -522,14 +522,14 @@ class RestoreFollowsTheTruthTable(UpdateCase):
 
     def test_a_registered_change_goes_back_and_a_new_draft_goes_away(self) -> None:
         self.story.write_bytes(self.was + "这一轮改的\n".encode("utf-8"))
-        draft = self.src / "drafts" / "这一轮新建的.md"
-        draft.parent.mkdir(parents=True, exist_ok=True)
-        draft.write_text("开始之后才有的。\n", encoding="utf-8")
+        added = self.src / "figures" / "fig-extra.mmd"
+        added.parent.mkdir(parents=True, exist_ok=True)
+        added.write_text("flowchart TD\nA --> B\n", encoding="utf-8")
         self.complete_point()
         out = self.update("--action", "restore")
         self.assertEqual("restored", out["status"], out)
         self.assertEqual(self.was, self.story.read_bytes())
-        self.assertFalse(draft.exists(), "本轮新建、登记过的草稿没退掉")
+        self.assertFalse(added.exists(), "本轮新建、登记过的可编辑图源没退掉")
         self.assertTrue(out["restore_copy"].startswith(f"AR/story-src/updates/{self.rid}/restore-"), out["restore_copy"])
         saved = self.feature_root / out["restore_copy"]
         self.assertIn("这一轮改的", (saved / "AR" / "story.md").read_text(encoding="utf-8"), "被退掉的那一版没留下来")
@@ -1543,10 +1543,14 @@ class StoryIsRegisteredAgainAfterChangesCase(UpdateCase):
         return out
 
     def rewrite_background(self, text: str) -> None:
-        body = self.root / "chapter.md"
-        body.write_text(text + "\n", encoding="utf-8")
-        proc = self.run_cmd("node", str(self.BUILD), "chapter", "--feature", FEATURE,
-                            "--project-root", str(self.root), "--chapter", "背景", "--from", str(body))
+        story_path = self.feature_root / "AR" / "story.md"
+        story = story_path.read_text(encoding="utf-8")
+        m = re.search(r"(?m)^(## (?:\d+\.\s*)?背景\n)(.*?)(?=\n(?:<!-- story-build:chapter |^## )|\Z)", story, re.S)
+        self.assertIsNotNone(m, "AR/story.md 中未找到背景章")
+        updated = story[:m.start()] + m.group(1) + "\n" + text.strip() + "\n" + story[m.end():]
+        story_path.write_text(updated, encoding="utf-8")
+        proc = self.run_cmd("node", str(self.BUILD), "check", "--draft", "--feature", FEATURE,
+                            "--project-root", str(self.root))
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
     def contract(self) -> dict:
@@ -3491,11 +3495,15 @@ class ReviewLifecycleCase(RegisteredCase):
     """已登记工程上的一次真实 update 审查：开轮、改稿、准备审查、读者报告、接收、登记、收口都走实际入口。"""
 
     def rewrite(self, text: str) -> None:
-        """经 `chapter` 提交改一章正文：被审的是盘上实际这一份，不是手写 Story 的替换。"""
-        body = self.root / "chapter.md"
-        body.write_text(text + "\n", encoding="utf-8")
-        proc = self.run_cmd("node", str(self.BUILD), "chapter", "--feature", FEATURE,
-                            "--project-root", str(self.root), "--chapter", "背景", "--from", str(body))
+        """直接在 AR/story.md 改背景章正文并跑 `check --draft`：被审的是盘上实际这一份。"""
+        story_path = self.feature_root / "AR" / "story.md"
+        story = story_path.read_text(encoding="utf-8")
+        m = re.search(r"(?m)^(## (?:\d+\.\s*)?背景\n)(.*?)(?=\n(?:<!-- story-build:chapter |^## )|\Z)", story, re.S)
+        self.assertIsNotNone(m, "AR/story.md 中未找到背景章")
+        updated = story[:m.start()] + m.group(1) + "\n" + text.strip() + "\n" + story[m.end():]
+        story_path.write_text(updated, encoding="utf-8")
+        proc = self.run_cmd("node", str(self.BUILD), "check", "--draft", "--feature", FEATURE,
+                            "--project-root", str(self.root))
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
     def review_prepare(self) -> dict:

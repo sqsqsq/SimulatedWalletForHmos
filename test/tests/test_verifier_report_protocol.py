@@ -357,7 +357,9 @@ class TheStoryIsReviewedRegisteredAndDeliveredPart4(TheStoryIsReviewedRegistered
     def test_the_review_is_prepared_once_the_structure_check_passes(self) -> None:
         """结构检查没过不准备；过了就生成带判据原文与报告格式的任务。"""
         text = self.story.read_text(encoding="utf-8")
-        self.story.write_text(text.replace("## 附录", "## 附录外的一章\n\n写错的章。\n\n## 附录", 1), encoding="utf-8")
+        broken = re.sub(r"(?m)^## (?:\d+\.\s*)?附录$", "## 附录外的一章\n\n写错的章。\n\n## 附录", text, count=1)
+        self.assertNotEqual(broken, text, "未找到附录章标题")
+        self.story.write_text(broken, encoding="utf-8")
         refused = self.review("prepare")
         self.assertNotEqual(0, refused.returncode)
         self.assertIn("结构检查没过", refused.stdout + refused.stderr)
@@ -602,16 +604,16 @@ class AWrittenStoryKeepsFixedChaptersAndNumberingThroughRegistration(TheStoryIsR
         first = self.register()
         self.assertEqual(0, first.returncode, first.stdout + first.stderr)
 
-        # 登记后用 chapter 改第 6 章和第 8 章（不带编号的草稿），两章标题与小节立即失号
-        drafts = self.flow_path.parent / "drafts"
-        drafts.mkdir(parents=True, exist_ok=True)
-        d6 = drafts / "06-功能说明.md"
-        d8 = drafts / "08-验收.md"
-        d6.write_text(self.FEATURES, encoding="utf-8")
-        d8.write_text(self.ACCEPTANCE, encoding="utf-8")
-        for cid, df in (("06-features", d6), ("08-acceptance", d8)):
-            put = self.run_node("chapter", "--chapter", cid, "--from", str(df))
-            self.assertEqual(0, put.returncode, put.stdout + put.stderr)
+        # 登记后直接改 AR/story.md 第 6 章和第 8 章（不带编号的标题与小节），两章标题与小节立即失号
+        story_text = self.story.read_text(encoding="utf-8")
+        for title, body in (("功能说明", self.FEATURES), ("验收", self.ACCEPTANCE)):
+            m = re.search(rf"(?m)^## (?:\d+\.\s*)?{re.escape(title)}\n.*?(?=\n<!-- story-build:chapter |\n## |\Z)",
+                          story_text, re.S)
+            self.assertIsNotNone(m, f"未找到章节 {title}")
+            story_text = story_text[:m.start()] + f"{body.strip()}\n" + story_text[m.end():]
+        self.story.write_text(story_text, encoding="utf-8")
+        chk = self.run_node("check", "--draft")
+        self.assertEqual(0, chk.returncode, chk.stdout + chk.stderr)
 
         # 登记前核（registration-check）与交付门（check --deliver）都应拦住未编号的 6/8 章及小节
         reg_check = self.run_node("registration-check")
@@ -968,7 +970,7 @@ class TheDesignReferenceIsTheNativeProjection(TheStoryIsReviewedRegisteredAndDel
             self.assertTrue(hits, f"材料表里没有「{needle}」")
             return hits
 
-        for needle in ("蓝图的原生评审投影", f"{blueprint}/blueprint/component-blueprint.yaml", "激活知识 knowledge/"):
+        for needle in ("蓝图的原生评审投影", f"{blueprint}/blueprint/component-blueprint.yaml", "激活知识 devops/knowledge/"):
             self.assertTrue(all(line.endswith("（按问题回查）") for line in marked(needle)), f"「{needle}」没标按问题回查")
         self.assertTrue(all(line.endswith("（核在场与来源摘要，不必通读）") for line in marked("知识激活清单")))
         for needle in ("—— 设计采用的阅读稿", "—— 审查判据"):

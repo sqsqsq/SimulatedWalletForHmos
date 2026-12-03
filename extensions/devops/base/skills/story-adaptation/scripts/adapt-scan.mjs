@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadNative } from '../../../hooks/shared/framework-access.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 import { BIZ_KNOWLEDGE_MANIFEST, comparePackageVersions, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
-import { shellArg } from '../../story/scripts/core/story/drafts.mjs';
+import { shellArg } from '../../story/scripts/core/story/context.mjs';
 
 const MODES = ['--apply', '--check', '--mark-adapted', '--status'];
 const RETIRED_FLAGS = ['--prepare-init', '--check-base', '--source-base', '--package'];
@@ -214,7 +214,6 @@ function missingGitignoreLines(root) {
   const fd = featuresDir(root);
   const [dir, name] = [dirname(USAGE.record), basename(USAGE.record)];
   const wants = [
-    [`${fd}/**/AR/story-src/drafts/`, `${fd}/_probe/AR/story-src/drafts/x.md`],
     [`${fd}/**/${USAGE.input_file}`, `${fd}/_probe/${USAGE.input_file}`],
     [`${fd}/${USAGE.state_file}*`, `${fd}/${USAGE.state_file}`],
     [`/${USAGE.record}.lock`, `${USAGE.record}.lock`],

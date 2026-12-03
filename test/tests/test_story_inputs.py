@@ -611,8 +611,8 @@ class StatusAnswersWhereYouAre(WorkspaceCase):
         self.assertIn("missing", shape, "缺口文件的形状没给出来")
 
 
-class ChapterFileCarriesOnlyBody(WorkspaceCase):
-    """章文件带了本章标题时命令自己剥掉——两跑都为标题重复重建过骨架。"""
+class DirectStoryDraftingCheck(WorkspaceCase):
+    """S06：`skeleton` 直接铺好固定十章 `AR/story.md`（不建 `drafts/`），无 `chapter` 子命令，直接改 `AR/story.md` 并走 `project` / `check --draft`。"""
 
     def build(self, *args: str) -> subprocess.CompletedProcess:
         return run("node", "doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs",
@@ -622,42 +622,27 @@ class ChapterFileCarriesOnlyBody(WorkspaceCase):
         super().setUp()
         self.contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
         self.first = self.contract["chapters"][0]["title"]
-        # skeleton 起手预检需要收口态的流程契约与材料基准（08 §2.1）
         self.put_prd()
         ensure_flow_state(self.root, FEATURE,
                           self.feature_root / "AR" / "story-src")
-        # 章是照写作设计写的：这一组测章文件的标题处理，设计放一份协议齐全的最小件
         shutil.copy2(PLAN_FIXTURE, self.feature_root / "AR" / "story-src" / "story-template.md")
-        self.assertEqual(0, self.build("skeleton").returncode)
-
-    def write_chapter(self, body: str) -> str:
-        src = self.root / "chapter.md"
-        src.write_text(body, encoding="utf-8")
-        proc = self.build("chapter", "--chapter", self.first, "--from", str(src))
+        proc = self.build("skeleton")
         self.assertEqual(0, proc.returncode, proc.stderr)
-        return (self.feature_root / "AR" / "story.md").read_text(encoding="utf-8")
 
-    def test_the_chapter_title_is_not_written_twice(self) -> None:
-        story = self.write_chapter(f"## {self.first}\n\n这一章的正文。\n")
-        self.assertEqual(1, story.count(f"## {self.first}"), "章标题被写了两遍")
-        self.assertIn("这一章的正文。", story)
+    def test_skeleton_creates_no_drafts_and_chapter_command_is_retired(self) -> None:
+        self.assertFalse((self.feature_root / "AR" / "story-src" / "drafts").exists(), "S06 退场后不应再建 drafts 目录")
+        proc = self.build("chapter", "--chapter", self.first)
+        self.assertNotEqual(0, proc.returncode, "chapter 子命令已退场，调用应失败")
 
-    def test_a_stray_h1_is_stripped_too(self) -> None:
-        """首章文件带 H1 —— H1 只属于骨架。"""
-        story = self.write_chapter(f"# {FEATURE}\n\n## {self.first}\n\n这一章的正文。\n")
-        self.assertEqual(1, story.count(f"# {FEATURE}"), "多出来一个 H1")
-        self.assertIn("这一章的正文。", story)
-
-    def test_inner_headings_are_left_alone(self) -> None:
-        """章内的小节标题是正文，一个字不动。"""
-        story = self.write_chapter("### 1.1 一个小节\n\n正文。\n")
-        self.assertIn("### 1.1 一个小节", story)
-
-    def test_a_file_with_nothing_but_the_title_is_refused(self) -> None:
-        src = self.root / "chapter.md"
-        src.write_text(f"## {self.first}\n", encoding="utf-8")
-        proc = self.build("chapter", "--chapter", self.first, "--from", str(src))
-        self.assertNotEqual(0, proc.returncode, "只有标题没有正文的章被收下了")
+    def test_empty_written_chapter_is_refused_in_draft_check(self) -> None:
+        story_path = self.feature_root / "AR" / "story.md"
+        text = story_path.read_text(encoding="utf-8")
+        # 去掉首章的待写标记但不写正文：check --draft 必须拦住空章
+        updated = text.replace(f"<!-- 待写：{self.first} -->", "", 1)
+        story_path.write_text(updated, encoding="utf-8")
+        proc = self.build("check", "--draft")
+        self.assertNotEqual(0, proc.returncode, "只有标题没有正文的已动笔章被放过了")
+        self.assertIn(self.first, (proc.stderr or "") + (proc.stdout or ""))
 
 
 if __name__ == "__main__":

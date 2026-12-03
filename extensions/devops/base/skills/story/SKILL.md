@@ -1,6 +1,6 @@
 ---
 name: story
-description: /story 需求流程编排——init 取材、导入并确认材料，蓝图设计后写作设计、逐章成文与独立审查，archive 归档 Story（设计参考按需）、restore 回退归档覆盖，update 承接新材料、评审回流与人的新决定并更新已有产物。
+description: /story 需求流程编排——init 取材、导入并确认材料，蓝图设计后写映射卡、直接在 AR/story.md 成文与独立审查，archive 归档 Story（设计参考按需）、restore 回退归档覆盖，update 承接新材料、评审回流与人的新决定并更新已有产物。
 ---
 
 # story — 需求开发流程编排
@@ -50,7 +50,7 @@ S3 交给设计    →  材料确认、定位写定后直接进 component-design
 [framework component-design]  形成可评审设计并完成独立质询，生成评审投影（草稿可以成文与业务送审，准入控制施工）
    首次质询的真实回复到达后，作者先核被评候选/版本、按性质处理意见，只把满足必要问人条件且当前用户有权回答的问题集中问一次
    ↓
-S4 成文        →  写作设计 → 照骨架按章写 → 回看 → 独立审查（定稿、派审、读者直接写报告、接收并核结果）→ `story_flow.py story` 登记 → 交付门
+S4 成文        →  写映射卡 → 直接在 AR/story.md 替换待写章（随时 project 同步与 check --draft 增量检查）→ 回看 → 独立审查（定稿、派审、读者直接写报告、接收并核结果）→ `story_flow.py story` 登记 → 交付门
    ↓
 S5 交付选择    →  送审（/story archive）/ 完整设计交接 / 实现方案 / 完整实现 / 暂不推进
 S6 授权覆盖时  →  施工单位设计准备 → 各施工单位按原生阶段链完成 Spec/Plan → 最后交接再跑交付门（共同设计变了回原生设计负责方）
@@ -68,7 +68,7 @@ S6 授权覆盖时  →  施工单位设计准备 → 各施工单位按原生�
 | S2 读会（导入了会议材料时） | [phases/meeting-read.md](phases/meeting-read.md) |
 | S2 初析与流程契约 | [rules/init_analysis.md](rules/init_analysis.md) |
 | S3–S6 交给设计、成文顺序、独立审查、交付与施工单位 Spec/Plan | [phases/design.md](phases/design.md) |
-| 成文：写作设计、按章写与回看 | [phases/story-write.md](phases/story-write.md) |
+| 成文：写映射卡、直接在 AR/story.md 成文与回看 | [phases/story-write.md](phases/story-write.md) |
 | 产物更新 | [phases/update.md](phases/update.md) |
 
 **作者要求怎么取**：原则页是 `<ext>/devops/base/hooks/<阶段>/author.md`（蓝图设计与六个施工阶段各一份）；

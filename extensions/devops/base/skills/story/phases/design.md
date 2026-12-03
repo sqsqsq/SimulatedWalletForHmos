@@ -9,7 +9,7 @@
 材料确认（本地唯一关卡）
   → component-design 按材料索引登记的版本完成可评审设计与独立质询，生成评审投影
   → 首次质询真实回复到达后：先核被评候选/版本、按性质处理意见，必要时只把满足必要问人条件且当前用户有权回答的问题集中问一次 → 作者据此修订、按影响复核
-  → story-build skeleton → 写作设计 → 逐章 chapter → 回看 → check
+  → story-build skeleton → 写映射卡 → 直接在 AR/story.md 成文（随时 project / check --draft）→ 回看 → check
   → 独立审查（story-build review：定稿、准备派审载体 → 原样派审、读者直接写报告 → 接收与核结果）→ story_flow.py story 登记
   → check --deliver 交付门 → 交付选择
   →（授权覆盖时）施工单位设计准备 → 各施工单位的 Spec 与 Plan → 最后交接再跑一次交付门
