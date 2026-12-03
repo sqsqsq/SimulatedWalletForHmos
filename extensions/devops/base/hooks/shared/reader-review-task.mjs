@@ -191,7 +191,7 @@ function objectRows(projectRoot, feature, contract, { rows, problems, alias }) {
  */
 const reading = () => ['', '### 怎么读', '',
   '派审载体写的是哪种情形，就按哪种读（从目录找到一个读者要做的决定，沿主载体查条件、去向、例外与验收；指出妨碍决定的具体位置，查该事实的其他受影响处；蓝图缺设计退回负责方）：',
-  '- **首次阅读**：按派审载体完成第一章首答后，继续通读全篇十章与必要原件；终稿原样保留首答并另写证据带来的澄清与纠正。',
+  '- **首次阅读**：按派审载体先限行只读 Story 第一章形成原始理解，再通读其余九章、审查任务与必要原件；一次写出完整报告，在正文中给出非空的 `## 第一章首答` 并另写证据带来的澄清与纠正。',
   '- **复核**（载体写「复核」并给原报告）：读当前正式稿，核原报告的每项发现与本版影响范围，回查当前固定来源与必要人答，检查同一事实在正文、图、验收与交付处的所有实际落点；更换读者、来源变化或影响范围说不清时补全必要核查。',
   '- **补正**（载体写「补正上一份回复」）：原报告判断充分则照用，只补缺的部分；看不出原审查范围时按首次阅读补足。', '',
   '1. 先读业务来源与人签：有效人答原件、当轮评审输入/改稿原件（有共同底稿 B 时对照 B/L/H）、会议原文与本稿直接涉及的必要承诺依据（含设计采用版本与冲突依据）。',
@@ -275,11 +275,24 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   const story = (canonicalStoryBytes(root).text ?? readOrNull(storyPath) ?? '').replace(/^\uFEFF/, '');
   rows.push('', '### 审查对象：当前 `AR/story.md`（按下面的段落顺序读盘上原文）', '',
     ...(story.trim() ? readingRows('AR/story.md', authorZone(story)) : ['`AR/story.md` 读不到或是空的：在回复里写明没有可审的 Story，结论 fail。']));
-  // 已有的同图增强只给机械事实（哪几张、文件在哪、核到哪一步）；值不值得做、做得好不好按判据看图与 SVG 源码
+  // 正文全部正式图及其同图增强状态（机械事实，即使零已开 SVG 也逐张给出 ID 与所在章节，便于读者逐张判可读性）
   const work = readingWork(root);
-  rows.push('', '### 已有的同图增强（机械事实）', '', ...(work.items.length
-    ? work.items.map(i => `- ${i.id}：\`AR/figures/${i.id}.svg\`，图审工作 \`AR/story-src/figures/${i.id}.reading/\`——${i.state}${i.reason ? `（${i.reason}）` : ''}`)
-    : [work.applicable ? '没有已开始的同图增强：正文已有正式图，目前全部为 Mermaid（零已开增强工作不等于作者已逐张判断全部图，按判据核是否漏做值得增强的图）。' : '正文没有正式图，不涉及同图增强。']));
+  const secs = storySections(story);
+  const chapterOfLine = (line1) => {
+    let hit = '（章前）';
+    for (const s of secs) if (s.at + 1 <= line1) hit = s.raw;
+    return hit;
+  };
+  const enhancedById = new Map(work.items.map(i => [i.id, i]));
+  rows.push('', '### 正文正式图与同图增强状态（机械事实，逐张核可读性）', '', ...(work.figures.length
+    ? work.figures.map((f) => {
+      const ch = chapterOfLine(f.line);
+      const item = enhancedById.get(f.id);
+      return item
+        ? `- \`${f.id}\`（所在章「${ch}」）：已有 \`AR/figures/${f.id}.svg\`，图审工作 \`AR/story-src/figures/${f.id}.reading/\`——${item.state}${item.reason ? `（${item.reason}）` : ''}`
+        : `- \`${f.id}\`（所在章「${ch}」）：仅 Mermaid，未做同图增强 SVG——按判据核是否属于多角色/异步/双计时复杂图且须补做同 ID 增强 SVG`;
+    })
+    : ['正文没有正式图，不涉及同图增强。']));
 
   // 表达与映射卡：作者这一版的阅读主线与关键小节映射，是待核的作者判断
   const planText = readOrNull(path.join(src, 'story-template.md'));

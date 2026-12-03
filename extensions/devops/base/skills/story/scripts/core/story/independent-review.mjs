@@ -35,15 +35,7 @@ import { CONCLUSIONS } from './review-report-contract.mjs';
 
 const reply = n => `review-original.${n}.md`;
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
-const FIRST_ANSWER_HEAD = /^##\s+第一章首答(?:\s|$)/;
 const CHAPTER_ANCHOR = /^<!--\s*story-build:chapter\s+/;
-
-/** 是否为首次阅读尚未收尾的临时首答文件（首行 `## 第一章首答`、尚无两行正式报告头）。 */
-function isFirstAnswerDraft(text) {
-  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  if (!lines.length) return false;
-  return FIRST_ANSWER_HEAD.test(lines[0]) && !/^material_key:/.test(lines[0]);
-}
 
 /** 正式 Story 第一章（按合同首章或首个 H2）的 1-based 物理行区间：从首章 H2 到下一章锚之前。 */
 function chapterOneRange(ctx) {
@@ -133,19 +125,15 @@ function lastConclusion(ctx, last) {
  */
 function receive(ctx, was) {
   const last = was?.last_received ?? null;
-  if (!was || was.reused || last?.report_file === was.report_file) return { last, invalid: null, firstAnswerOnly: null };
+  if (!was || was.reused || last?.report_file === was.report_file) return { last, invalid: null };
   const bytes = bytesOf(ctx, was.report_file);
-  if (bytes === null) return { last, invalid: null, firstAnswerOnly: null };
+  if (bytes === null) return { last, invalid: null };
   const text = bytes.toString('utf-8');
-  // 仅首答暂存（`## 第一章首答` 无正式两行头）：未完成的首次派审，不接收、也不进通用 prior_problem 补正
-  if (isFirstAnswerDraft(text)) {
-    return { last, invalid: null, firstAnswerOnly: { material_key: was.material_key, report_file: was.report_file } };
-  }
   const head = headOf(text);
   const problem = head.problem
     ?? (head.key !== was.material_key ? `报告写的材料键 ${head.key.slice(0, 16)}… 不是派审时的 ${was.material_key.slice(0, 16)}…` : null);
-  if (problem) return { last, invalid: { material_key: was.material_key, report_file: was.report_file, problem }, firstAnswerOnly: null };
-  return { last: { material_key: was.material_key, report_file: was.report_file, report_sha256: sha256(bytes) }, invalid: null, firstAnswerOnly: null };
+  if (problem) return { last, invalid: { material_key: was.material_key, report_file: was.report_file, problem } };
+  return { last: { material_key: was.material_key, report_file: was.report_file, report_sha256: sha256(bytes) }, invalid: null };
 }
 
 /**
@@ -182,7 +170,7 @@ export function prepareReview(ctx, { reportDir: asked = null, restage }) {
   if (before.error) return { error: before.error };
   const was = before.record;
   fs.mkdirSync(dir, { recursive: true });
-  const { last, invalid, firstAnswerOnly } = receive(ctx, was);
+  const { last, invalid } = receive(ctx, was);
   // 对象核验在写任务之前：比较依据缺件或对象不全时停下，盘上原来的任务与派审载体不动
   const staged = stageObject(ctx);
   if (staged.object.problems.length) return { error: `审查对象不全：${staged.object.problems.join('；')}` };
@@ -200,12 +188,10 @@ export function prepareReview(ctx, { reportDir: asked = null, restage }) {
   const waiting = same && !was.reused && !fs.existsSync(abs(ctx, was.report_file));
   const reportFile = reusable ? last.report_file
     : waiting ? was.report_file : `${reportDir}/${reply(Math.max(0, ...replyNumbers(ctx, reportDir)) + 1)}`;
-  // 派审要带的原报告：仅首答暂存且调用已退出的未完成首次派审，先于 prior_problem / 复核分流，保留旧原件并另号派发干净首次任务
   const prior = reusable ? null
-    : firstAnswerOnly?.material_key === key ? { report: null, problem: null }
-      : waiting ? { report: was.prior_report ?? null, problem: was.prior_problem ?? null }
-        : invalid?.material_key === key ? { report: invalid.report_file, problem: invalid.problem }
-          : { report: last && !lastProblem(ctx, last) ? last.report_file : null, problem: null };
+    : waiting ? { report: was.prior_report ?? null, problem: was.prior_problem ?? null }
+      : invalid?.material_key === key ? { report: invalid.report_file, problem: invalid.problem }
+        : { report: last && !lastProblem(ctx, last) ? last.report_file : null, problem: null };
   const shown = disclosure(ctx);
   const record = { material_key: key, project_root: ctx.projectRoot.split(path.sep).join('/'), report_dir: reportDir,
     report_file: reportFile, ...(reusable ? { reused: true } : {}),
@@ -222,9 +208,10 @@ export function prepareReview(ctx, { reportDir: asked = null, restage }) {
 }
 
 /**
- * 派审载体：由准备记录确定性生成，主执行者原样作为隔离读者的任务交出。首次先给 Story 第一章物理行区间与唯一报告位置，
- * 首答写盘后再读后九章与任务；有原报告时写明是复核（或补正上一份报告）并给原报告路径。载体把报告文件分配为读者这一次唯一可写的
- * 位置，其余材料、旧报告、prepared 与 dispatch 只读；读者在完成调用前把完整报告写进去，最终回复仍是同一份。
+ * 派审载体：由准备记录确定性生成，主执行者原样作为隔离读者的任务交出。首次先限行只读 Story 第一章形成原始理解，
+ * 再读后九章与任务，最后一次性将含两行头与非空 `## 第一章首答` 的完整报告写入唯一报告文件；
+ * 有原报告时写明是复核（或补正上一份报告）并给原报告路径。载体把报告文件分配为读者这一次唯一可写的位置，
+ * 其余材料、旧报告、prepared 与 dispatch 只读；读者在完成调用前把完整报告写进去，最终回复仍是同一份。
  */
 function dispatchFor(ctx, record, task) {
   const story = relOf(ctx, ctx.storyPath);
@@ -252,7 +239,7 @@ function dispatchFor(ctx, record, task) {
     ...(!fresh ? [`- 审查任务：\`${task}\``] : []),
     ...(record.prior_report ? [`- 原报告：\`${record.prior_report}\`（只读）`] : []), '',
     '你是与作者隔离的独立读者：业务产物、依据、旧报告、prepared 与 dispatch 都只读，只允许写上面分配的本次报告文件。',
-    '完成调用之前，用文件写入动作把完整报告保存到本次报告文件（UTF-8，不加前后说明、不改换行），'
+    '完成调用之前，用文件写入动作一次性把完整报告保存到本次报告文件（UTF-8，不加前后说明、不改换行），'
       + '然后在最终回复里给出同一份完整报告，不要只给摘要或进度。主执行者不代你转写正文，只在你这次调用结束后读取文件。', ''];
   if (record.prior_problem) {
     out.push('## 补正上一份回复', '',
@@ -265,13 +252,12 @@ function dispatchFor(ctx, record, task) {
         + '说明本次阅读范围和理由，不把复核写成首次首答。更换读者、来源变化或影响范围说不清时补全必要核查。');
   } else {
     out.push('## 第一章首答与全篇首次审查', '',
-      '限行打开所审 Story 第一章，用本次唯一可写的报告文件先保存你的首答。写出据这一章理解的受影响者、原处境、本次变化和最早看见的结果，以及这一章读不出的事项。'
-        + '得到写入成功回执后，再读其余九章、审查任务和必要原件。完成报告时原样保留首答，随后另写证据带来的澄清和纠正。'
-        + '十章分别核各章交给读者的判断，再从一个真实业务决定连读触发、权限和权威、动作和中间状态、恢复、可观察验收与上线，回查当轮固定原件及人答。', '',
-      `- 第一步（限行首读，禁止包含后章）：只读 \`${story}\` 第 ${ch1 ? `${ch1.start}–${ch1.end}` : '1'} 行；返回包含后章的读请求视为首读证据污染。`,
-      `- 第二步（先落盘首答）：向 \`${record.report_file}\` 写入临时首答，首行固定 \`## 第一章首答\`，只带该段原答（此时不写两行头）。`,
-      `- 第三步（得到写入成功回执后后读全篇与任务）：读取 \`${story}\` 其余九章、审查任务 \`${task}\` 与必要固定原件。`,
-      `- 第四步（完成终稿）：在 \`${record.report_file}\` 原 \`## 第一章首答\` 前加两行头、后接其余报告（逐字保留首答标题、正文与行尾），并在最终回复原样返回。`);
+      '先限行只读所审 Story 第一章形成原始理解（受影响者、原处境、本次变化、最早看见的结果与这一章读不出的事项），再读其余九章、审查任务和必要原件；'
+        + '十章分别核各章交给读者的判断，再从一个真实业务决定连读触发、权限和权威、动作和中间状态、恢复、可观察验收与上线，回查当轮固定原件及人答，'
+        + '最后一次性将含两行头与非空 `## 第一章首答` 节的完整报告写入本次唯一报告文件并在最终回复原样返回。', '',
+      `- 第一步（限行首读，禁止包含后章）：只读 \`${story}\` 第 ${ch1 ? `${ch1.start}–${ch1.end}` : '1'} 行，在脑中形成 \`## 第一章首答\` 原始理解（不先拆写无头半截文件）。`,
+      `- 第二步（后读全篇与任务）：读取 \`${story}\` 其余九章、审查任务 \`${task}\` 与必要固定原件。`,
+      `- 第三步（单次全量写盘）：向 \`${record.report_file}\` 一次性写入完整报告（开头两行 \`material_key\` 与 \`conclusion\`，正文先给非空的 \`## 第一章首答\`，随后另写证据带来的澄清、纠正与全篇发现），并在最终回复原样返回。`);
   }
   out.push('', `报告开头两行写 \`material_key: ${record.material_key}\` 与 \`conclusion: pass|warn|fail\`，其余见任务「报告怎么写」。`);
   return `${out.join('\n')}\n`;
@@ -352,11 +338,6 @@ export function reviewResult(ctx, { previousValid = false } = {}) {
   if (bytes !== null) {
     if (last?.report_file === was.report_file) return { ...conclusionOf(last, lastConclusion(ctx, last)), ...roundMeta };
     const text = bytes.toString('utf-8');
-    if (isFirstAnswerDraft(text)) {
-      return { result: 'report_unreceived', ...at, first_answer_only: true,
-        detail: `${was.report_file} 仅有首次首答暂存（## 第一章首答，尚无完整报告头）：调用未结束时先等读者完成全文并写入同一文件；`
-          + '若确认该次独立调用已退出，重跑 `story-build review --action prepare` 保留旧原件并另号重派干净首次任务' };
-    }
     const head = headOf(text);
     if (head.problem) {
       return { result: 'report_invalid', ...at, detail: `${head.problem}。这份报告留在原处；重跑 prepare，按它这次给出的报告位置`

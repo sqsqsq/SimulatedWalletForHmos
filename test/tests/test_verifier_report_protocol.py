@@ -471,7 +471,7 @@ class TheDispatchCarriesTheReviewIdentity(TheStoryIsReviewedRegisteredAndDeliver
         out = self.prepare()
         text = self.dispatch_file().read_text(encoding="utf-8")
         self.assertEqual(text, out["dispatch_text"])
-        for needle in (out["material_key"], out["task"], out["report_file"], "## 第一章首答与全篇首次审查", "得到写入成功回执后，再读其余九章、审查任务和必要原件"):
+        for needle in (out["material_key"], out["task"], out["report_file"], "## 第一章首答与全篇首次审查", "再读其余九章、审查任务和必要原件", "单次全量写盘"):
             self.assertIn(needle, text)
         self.assertEqual(64, len(out["material_key"]))
         self.dispatch_file().write_text(text.replace(out["material_key"], out["material_key"][:16]), encoding="utf-8")
@@ -1850,9 +1850,10 @@ class TheAuthorJudgesTheReaderAndAnUnfinishedHandoverIsNotReceived(TheStoryIsRev
 
     def test_the_recovery_keeps_an_incomplete_final_apart_from_a_missing_file(self) -> None:
         body = self.section().split("2. **派审**", 1)[1]
-        for needle in ("完成信号", "调用没结束时报告文件即使已经存在", "临时首答",
+        for needle in ("完成信号", "调用没结束时报告文件即使已经存在",
                        "先等这次调用结束", "接回原读者", "不进入接收、也不登记"):
             self.assertIn(needle, body, f"恢复指令少了「{needle}」")
+        self.assertNotIn("临时首答", body, "S08 退场后不得残留半截首答拆写指令")
         self.assertNotIn("最终回复不完整时，按缺报告", body, "又把「final 不完整」归回了「缺文件」")
         rows = body.split("| report_missing |", 1)[1].split("| report_invalid |", 1)[0]
         self.assertIn("这次调用已结束、确实没写", rows, "report_missing 没区分「调用没结束」")
@@ -1929,6 +1930,61 @@ class TheAuthorJudgesTheReaderAndAnUnfinishedHandoverIsNotReceived(TheStoryIsRev
         self.assertEqual("pass", self.result()["result"])
         ok_reg = self.register()
         self.assertEqual(0, ok_reg.returncode, ok_reg.stdout + ok_reg.stderr)
+
+
+class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegisteredAndDeliveredCase):
+    """2.0.9 S08 & 02 批组合：退出 isFirstAnswerDraft 拆写，零 SVG 时逐张列出正式图 fig-ID 与所在章，
+    rules 含三项 MAJOR 表达/图阻断与 B2@9 合法重现豁免，且串联 S05+S06+S07+S08 闭环。"""
+
+    def test_s08_retires_first_answer_draft_and_lists_all_formal_figures_with_major_rules(self) -> None:
+        # 1) 全扩展仓 0 命中 isFirstAnswerDraft
+        hits = []
+        for p in (DEV_EXT / "base").rglob("*"):
+            if p.is_file() and p.suffix in (".mjs", ".js", ".py", ".md", ".yaml", ".json"):
+                if "isFirstAnswerDraft" in p.read_text(encoding="utf-8", errors="replace"):
+                    hits.append(str(p))
+        self.assertEqual([], hits, f"extensions/ 仍残留 isFirstAnswerDraft：{hits}")
+
+        # 2) story-reader-rules.yaml 含三项 MAJOR 阻断与 B2@9 合法重现豁免，且不再把图前讲完/图后复述放在 MINOR
+        rules = (DEV_EXT / "base" / "rules" / "story-reader-rules.yaml").read_text(encoding="utf-8")
+        for needle in (
+            "表达与载体阻断项（`MAJOR`，结论须判 `fail`）",
+            "涉及三方及以上交接、跨端异步时序或多状态迁移的规则只堆砌长段落文字而不给图或决策表",
+            "图前把图中主流程整段讲完，或图后逐箭头机械复述图中已有连线",
+            "仅靠基础 Mermaid 仍让读者难以一眼分清责任边界或回退去向，却未按 `reference/svg.md` 制作同 ID 增强 SVG",
+            "合法重现豁免（不判阻断、不报冗余）",
+            "B2@9",
+        ):
+            self.assertIn(needle, rules, f"story-reader-rules.yaml 缺少 S08 锁定句：{needle}")
+        minor_sec = rules.split("**建议**（MINOR / INFO", 1)[1].split("**缺失与看图能力**", 1)[0]
+        self.assertNotIn("图前已讲完流程", minor_sec)
+        self.assertNotIn("图后只复述箭头", minor_sec)
+
+        # 3) 零 SVG 时 review --action prepare 生成的任务明确列出每张正式图 fig-... ID 与所在章节
+        out = self.prepare()
+        dispatch = (self.flow_path.parent / "review" / "dispatch.md").read_text(encoding="utf-8")
+        task = (self.flow_path.parent / "review" / "task.md").read_text(encoding="utf-8")
+        self.assertIn("单次全量写盘", dispatch)
+        self.assertIn("`## 第一章首答`", dispatch)
+        self.assertNotIn("写入临时首答", dispatch)
+        self.assertIn("### 正文正式图与同图增强状态（机械事实，逐张核可读性）", task)
+        self.assertRegex(task, r"`fig-[0-9a-f]{8}`（所在章「5\. 业务流程」）：仅 Mermaid，未做同图增强 SVG")
+
+        # 4) 单次全量写入完整报告（含 ## 第一章首答）接收、登记并过交付门
+        report_path = self.root / out["report_file"]
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(
+            f"material_key: {out['material_key']}\nconclusion: pass\n\n"
+            "## 第一章首答\n\n"
+            "本需求面向提交等待态用户，解决回执到达前状态不明确问题；受限于仅读第一章，具体超时与异常口径待后章核实。\n\n"
+            "## 证据澄清与全篇审查结论\n\n"
+            "核对十章、附录投影与正文正式图均清晰自足，无阻断发现。\n",
+            encoding="utf-8",
+        )
+        self.receive()
+        self.assertEqual("pass", self.result()["result"])
+        self.assertEqual(0, self.register().returncode)
+        self.assertEqual(0, self.check("--deliver").returncode)
 
 
 if __name__ == "__main__":

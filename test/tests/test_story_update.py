@@ -3921,36 +3921,35 @@ class AFixedBeforeOriginalIsCheckedNotInferredPart2(_FixedBeforeOriginalCase):
         self.assertIsNone(got_closed["update"])
 
     def test_s09_first_answer_bounded_ch1_crash_recovery_and_rereview(self) -> None:
-        """S09 R7：首次派审先给第一章物理行区间与报告位置；仅首答暂存时 check 报未收件，重跑 prepare 保留旧原件并另号重派干净首次任务；完成后复核送达复核关键句。"""
-        # 清理初始已审记录以测试干净首次派审
+        """S08 单次全量写盘：首次派审先给第一章物理行区间并要求单次全量写盘；无头半截文件按 report_invalid 拒收并另号补正；完整报告接收后改稿进入复核。"""
         review_dir = self.src / "review"
         if review_dir.exists():
             shutil.rmtree(review_dir)
         first = self.review_prepare()
         self.assertFalse(first["reused"], first)
         dispatch_text = (self.src / "review" / "dispatch.md").read_text(encoding="utf-8")
-        self.assertIn("限行打开所审 Story 第一章", dispatch_text)
+        self.assertIn("先限行只读所审 Story 第一章", dispatch_text)
         self.assertIn("物理行范围：第 ", dispatch_text)
+        self.assertIn("单次全量写盘", dispatch_text)
+        self.assertNotIn("写入临时首答", dispatch_text)
         self.assertLess(dispatch_text.index("本次报告文件"), dispatch_text.index("审查任务"))
-        # 仅写入 ## 第一章首答 临时文件：check 报 report_unreceived（first_answer_only），不记接收
+        # 仅写入无头 ## 第一章首答 半截文件：S08 退出 isFirstAnswerDraft 后按 report_invalid 拒收，不记接收
         r1 = self.root / first["report_file"]
         r1.parent.mkdir(parents=True, exist_ok=True)
         temp_draft = "## 第一章首答\n\n仅据第一章的初步理解，尚缺后续业务细节。\n"
         r1.write_text(temp_draft, encoding="utf-8")
         chk_temp = self.review_check()
-        self.assertEqual("report_unreceived", chk_temp.get("result"), chk_temp)
-        self.assertTrue(chk_temp.get("first_answer_only"), chk_temp)
-        # 模拟独立调用已退出：重跑 prepare 保留旧文件并另号分配 review-original.<N+1>.md，干净首次派发不传 prior_report/旧首答
+        self.assertEqual("report_invalid", chk_temp.get("result"), chk_temp)
+        self.assertNotIn("first_answer_only", chk_temp)
+        # 重跑 prepare 保留旧文件并另号分配 review-original.<N+1>.md，交原读者补正完整报告
         first_num = int(re.search(r"review-original\.(\d+)\.md$", first["report_file"]).group(1))
         retry = self.review_prepare()
-        self.assertEqual(temp_draft, r1.read_text(encoding="utf-8"), "旧首答原件被改动")
+        self.assertEqual(temp_draft, r1.read_text(encoding="utf-8"), "旧原件被改动")
         self.assertNotEqual(first["report_file"], retry["report_file"], "未另号重派")
         self.assertTrue(retry["report_file"].endswith(f"review-original.{first_num + 1}.md"), retry)
         retry_dispatch = (self.src / "review" / "dispatch.md").read_text(encoding="utf-8")
-        self.assertIn("限行打开所审 Story 第一章", retry_dispatch)
-        self.assertNotIn("补正上一份回复", retry_dispatch)
-        self.assertNotIn("仅据第一章的初步理解", retry_dispatch)
-        # 写入完整报告（含两行头 + 原样保留 ## 第一章首答）并接收
+        self.assertIn("补正上一份回复", retry_dispatch)
+        # 单次全量写入完整报告（含两行头 + 非空 ## 第一章首答）并接收
         r2 = self.root / retry["report_file"]
         r2.write_text(
             f"material_key: {retry['material_key']}\nconclusion: pass\n\n{temp_draft}\n## 证据澄清与全篇发现\n\n核对原文后成立，无阻断发现。\n",
