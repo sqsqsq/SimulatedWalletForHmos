@@ -138,8 +138,12 @@ function statPointTable(projectRoot, feature, inputs) {
   const consumed = new Set();
   const shapeIssues = design.details.flatMap(d => d.problems), tableless = design.details.filter(d => !d.rows.length);
   const gapLines = design.details.filter(d => d.gapDetails?.length).map(d => `- **${d.title}**（${d.id}）关联缺口：${d.gapDetails.map(formatGapDetail).join('；')}`);
+  const shared = new Map();
+  for (const r of plan) for (const m of r.methods) shared.set(m, new Set([...(shared.get(m) ?? []), r.point]));
+  const sharedLines = [...shared].filter(([, pts]) => pts.size > 1).map(([m, pts]) => `- 共用责任方法 \`${m}\` 关联多个统计点（${[...pts].join('、')}）：核实各点结果分发与结算责任是否完整可定位，而非笼统单桩`);
   const rows = [
     ...unresolvedHead,
+    ...(sharedLines.length ? ['**多点共用同一责任方法（提请独立审查核实逐结果分发与结算）**：', ...sharedLines, ''] : []),
     ...(shapeIssues.length ? [...shapeIssues.map(i => `- **设计侧埋点缺口**：${i}`), ''] : []),
     ...(tableIssues.length || extra.length ? [...tableIssues.map(i => `- **表头结构歧义**：${i}`), ...extra, ''] : []),
     '| 埋点明细 | 设计的这一行 | plan 的结果行 |', '|---|---|---|',

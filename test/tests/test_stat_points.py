@@ -441,6 +441,36 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertIn("数据组", "\n".join(pv_out["lines"]))
         self.assertIn("补齐云端终态回执", "\n".join(pv_out["lines"]))
 
+    def test_s04_explicit_result_column_and_shared_method_semantics(self) -> None:
+        """2.0.9 S04：planStatRows 提取显式「结果」列（空串/非空/无列为 null）；共用责任方法不在门禁硬拦，由 pre_verifier 置顶送独审。"""
+        with_empty_result = (
+            "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+            "| 开票流程 / 提交 |  | AnalyticsReporter.report |\n"
+            "| 开票流程 / 回执 | 成功 | AnalyticsReporter.report |\n"
+        )
+        rows = run("m.planStatRows(plan)", plan=with_empty_result)
+        self.assertEqual(2, len(rows))
+        self.assertEqual("", rows[0]["result"])
+        self.assertEqual("成功", rows[1]["result"])
+        self.assertEqual(["AnalyticsReporter.report"], rows[0]["methods"])
+        self.assertEqual(["AnalyticsReporter.report"], rows[1]["methods"])
+
+        without_result_col = (
+            "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
+            "| 统计点 | 责任方法 |\n|---|---|\n"
+            "| 开票流程 / 提交 | AnalyticsReporter.report |\n"
+            "| 开票流程 / 回执 | AnalyticsReporter.report |\n"
+        )
+        rows_no_col = run("m.planStatRows(plan)", plan=without_result_col)
+        self.assertEqual(2, len(rows_no_col))
+        self.assertIsNone(rows_no_col[0]["result"])
+
+        pv_src = (DEV_EXT / "base" / "hooks" / "shared" / "pre_verifier.mjs").read_text(encoding="utf-8")
+        self.assertIn("多点共用同一责任方法", pv_src)
+        pc_src = (DEV_EXT / "base" / "hooks" / "plan" / "post_check.mjs").read_text(encoding="utf-8")
+        self.assertIn("显式「结果」列为空", pc_src)
+
 
 if __name__ == "__main__":
     unittest.main()

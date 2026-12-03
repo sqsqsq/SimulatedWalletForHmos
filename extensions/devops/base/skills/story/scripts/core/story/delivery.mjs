@@ -32,7 +32,7 @@ export function deliveryNextSteps(ctx) {
   ];
   return ['', '[story-build check] 交付门通过。已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择（停等表）：', '',
     ...rows, ...(remote ? [] : ['  （本地单没有送审）']),
-    '  若用户在交付选择时提出修改意见或补充新的业务决定（而非单纯选择上述动作），禁止手写 AR/story-src/answers/ 或拿自建设计笔记冒充人答，统一转入 /story update 作为本轮评审输入先修订蓝图再同步 Story。',
+    '  - 提出修改意见或补充新业务决定：转入 /story update 先修订蓝图再同步 Story（不手写人答或自建笔记冒充；规则见 phases/design.md「五、独立审查、登记与交付」）',
     '  选定之后怎么执行见 phases/design.md「六、交付门之后：施工单位设计准备与 Spec/Plan」。', ''].join('\n');
 }
 

@@ -97,6 +97,7 @@ function statProblems(inputs, design, contracts, group) {
     const k = (seen.get(pointKey(r.point)) ?? 0) + 1;
     seen.set(pointKey(r.point), k);
     const at = `plan.md 逐点表「${r.point}」第 ${k} 条结果行`;
+    if (r.result === '') group.problems.push(`${at}显式「结果」列为空——逐点表含「结果」列时每行须写清适用的业务结果`);
     if (!r.methods.length) group.problems.push(`${at}没写责任方法——「责任方法」列按「接口.方法」读，指向 contracts.yaml 里决定这个结果的那个方法`);
     const unknown = r.methods.filter(m => !declared.has(m));
     if (unknown.length) {

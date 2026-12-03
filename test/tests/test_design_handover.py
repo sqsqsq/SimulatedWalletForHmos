@@ -1460,9 +1460,11 @@ class StoryQuestioningGateAndClarificationGuards(HandoverCase):
             self.assertIn("质询处置分界", text)
             self.assertIn("open_decision", text)
             self.assertIn("blocker", text)
-        for rel in ["skills/story/SKILL.md", "skills/story/phases/design.md"]:
-            text = (DEV_EXT / "base" / rel).read_text(encoding="utf-8")
-            self.assertIn("统一转入 `/story update`", text)
+        design_text = (DEV_EXT / "base" / "skills/story/phases/design.md").read_text(encoding="utf-8")
+        self.assertIn("禁止手写 `AR/story-src/answers/` 或拿自建设计笔记冒充人答，统一转入 `/story update`", design_text)
+        skill_text = (DEV_EXT / "base" / "skills/story/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("统一转入 `/story update`", skill_text)
+        self.assertIn("phases/design.md", skill_text)
         probe = (
             "const [mod, root, feat] = process.argv.slice(1);"
             "const { deliveryNextSteps } = await import(mod);"
@@ -1477,7 +1479,219 @@ class StoryQuestioningGateAndClarificationGuards(HandoverCase):
              (STORY_SCRIPTS / "story" / "delivery.mjs").resolve().as_uri(), str(self.root), self.feature],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("统一转入 /story update", proc.stdout)
+        self.assertIn("转入 /story update", proc.stdout)
+        self.assertIn("不手写人答", proc.stdout)
+
+
+class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
+    """2.0.9 S04 与 01 批端到端离线组合回放：
+    1) phase-closure.md / plan/author.md 关键定句与机制层零业务过拟合；
+    2) 未冻结 CU（含 event 统计点与真实工程事实/埋点上下篇）→ --freeze-scope --out UTF-8 落盘 →
+       作者/Verifier 双端同源送达 → 首次 Plan 失败触发原生 run_verifier_for_repair（保留 req1 与共用入口置顶提示）→
+       合法共用方法不硬拦 → 阶段内修齐（不重跑 --prepare-run/--overwrite、冻结范围零漂移）→
+       重跑 harness 签发新绑定 req2 → 替身 PASS 回件 → check-receipt 收口 closed。
+    """
+
+    def test_s04_locked_prompts_and_zero_overfitting(self) -> None:
+        closure = (DEV_EXT / "base" / "skills" / "story" / "reference" / "phase-closure.md").read_text(encoding="utf-8")
+        for needle in (
+            "run_verifier_for_repair",
+            "读取当前回执的 `NEXT:`，按其中的请求对当前对象做阶段诊断或复核",
+            "完整重跑当前阶段 harness，再按新回执对修订对象派审、核验并收口",
+            "初始化时内联文字用 `--requirement`，需求文件用 `--requirement-file`",
+            "禁止回调 `--prepare-run` 或以 `--overwrite` 覆写候选",
+        ):
+            self.assertIn(needle, closure)
+
+        plan_author = (DEV_EXT / "base" / "hooks" / "plan" / "author.md").read_text(encoding="utf-8")
+        for needle in (
+            "外部能力尚未就绪时，依据当前蓝图、有效验收、项目事实与适用规约，写清本期获准的实现、可用边界、缺口责任方和解锁条件",
+            "将本端已承诺且可达的分支落到契约实体和方案：说明触发条件、结果与可验证行为，按实际义务写清恢复、隔离或清理",
+            "本 CU 承接统计点时，依激活知识把每种适用结果落实到实际构造、结算责任和验证",
+        ):
+            self.assertIn(needle, plan_author)
+        for forbidden in ("SEC-01", "chartBuilder", "settle<结果>", "ShareDraftStore", "AssetStoreKit"):
+            self.assertNotIn(forbidden, plan_author, f"机制层 plan/author.md 不得硬编码示例专名 {forbidden}")
+
+    def test_batch01_cu_freeze_dual_knowledge_first_fail_repair_to_closed(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import yaml  # noqa: PLC0415
+        import test_blueprint_case_closure as bcc  # noqa: PLC0415
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "p"
+        shared_state.copy_tree(bcc._pre_accepted_plan_tree(), root)
+        bcc.private_harness_state(root)
+        # 确保 demo 的工程事实（无受保护存储封装等）与埋点上下篇知识存在于消费工程并启用
+        demo_know = REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "knowledge"
+        target_know = root / "doc" / "extensions" / "devops" / "knowledge"
+        shutil.copytree(demo_know, target_know, dirs_exist_ok=True)
+        # 将蓝图加上归属本 CU 的 event 统计点明细，并重算原生指纹与 CU 引用 sha256
+        bp_path = root / "doc" / "features" / bcc.BLUEPRINT / "blueprint" / "component-blueprint.yaml"
+        unit = root / "doc" / "features" / bcc.BLUEPRINT / bcc.UNIT
+        cu_path = unit / "change-unit.yaml"
+        old_cu_ref = yaml.safe_load(cu_path.read_text(encoding="utf-8"))["component_blueprint_ref"]
+        bp_doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+        bp_doc["story_details"] = [{
+            "id": "detail-balance-refresh-event", "kind": "event", "title": "首页余额刷新成功率",
+            "evidence_refs": ["view:logical/node:wallet-balance"],
+            "body": (
+                "定义：余额刷新结果上报统计。\n\n"
+                "| 统计点 | 触发动作 | 适用结果 |\n|---|---|---|\n"
+                "| 余额刷新 / 发起 | 返回首页触发 | 发起 |\n"
+                "| 余额刷新 / 结算 | 服务返回或超时 | 成功、失败 |\n"
+            ),
+        }]
+        bp_path.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        fp_cmd = subprocess.run(
+            ["node", "-e",
+             "const ts=require('ts-node'); ts.register({transpileOnly:true});"
+             "const fs=require('fs'), y=require('yaml');"
+             "const u=require('./scripts/utils/design-repair-unattended');"
+             "const bp=y.parse(fs.readFileSync(process.argv[1],'utf8'));"
+             "u.refreshBlueprintFingerprints(bp);"
+             "fs.writeFileSync(process.argv[1], y.stringify(bp), 'utf8');",
+             str(bp_path)],
+            cwd=str(root / "framework" / "harness"),
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        self.assertEqual(0, fp_cmd.returncode, fp_cmd.stdout + fp_cmd.stderr)
+        new_fp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))["source_fingerprint"]
+        new_sha = f"sha256:{hashlib.sha256(bp_path.read_bytes()).hexdigest()}"
+        for p in unit.rglob("*"):
+            if p.is_file() and p.suffix in (".yaml", ".json"):
+                txt = p.read_text(encoding="utf-8")
+                updated = txt.replace(old_cu_ref["source_fingerprint"], new_fp).replace(old_cu_ref["artifact_sha256"], new_sha)
+                if updated != txt:
+                    p.write_text(updated, encoding="utf-8")
+
+        # 准备候选范围与 plan 原生设计输入（不提前冻结）
+        scope = bcc.native_cli(
+            root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
+            "--framework-root", str(root / "framework"), "--feature", bcc.CU,
+            "--prepare-scope", "--completion-target", "request",
+            "--requested-results", "返回首页余额刷新的 Plan", "--requested-results", "plan.md",
+            "--requested-phases", "plan", "--requirement-file", bcc.REQUIREMENT,
+        )
+        self.assertEqual(0, scope.returncode, scope.stdout[-1200:] + scope.stderr[-600:])
+        prep = bcc.native_cli(
+            root, "scripts/prepare-blueprint-design.ts", "--feature", bcc.CU, "--phase", "plan",
+            "--project-root", str(root), "--framework-root", str(root / "framework"),
+        )
+        self.assertEqual(0, prep.returncode, prep.stdout[-1200:] + prep.stderr[-600:])
+        (root / "framework.local.json").write_text(
+            json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8",
+        )
+        self.assertFalse((unit / "execution-scope.json").exists(), "冻结前不得存在 execution-scope.json")
+
+        # 1) S03：唯一冻结入口 → UTF-8 --out 落盘 → 作者/Verifier 双端送达工程事实与埋点下篇
+        kt_script = str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs")
+        kt_freeze = subprocess.run(
+            ["node", kt_script, "--project-root", str(root), "--feature", bcc.CU, "--freeze-scope"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+        )
+        self.assertEqual(0, kt_freeze.returncode, kt_freeze.stdout + kt_freeze.stderr)
+        self.assertTrue((unit / "execution-scope.json").is_file(), "--freeze-scope 应创建 execution-scope.json")
+        scope_bytes_frozen = (unit / "execution-scope.json").read_bytes()
+        kt_rel_out = f"doc/features/{bcc.BLUEPRINT}/{bcc.UNIT}/plan/knowledge-task.md"
+        kt_author = subprocess.run(
+            ["node", kt_script, "--project-root", str(root), "--feature", bcc.CU,
+             "--action", "plan", "--audience", "author", "--out", kt_rel_out],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+        )
+        self.assertEqual(0, kt_author.returncode, kt_author.stdout + kt_author.stderr)
+        author_text = (root / kt_rel_out).read_text(encoding="utf-8")
+        self.assertIn("facts/engineering-capabilities.md", author_text)
+        self.assertIn("facts/event-tracking.md", author_text)
+        self.assertIn("下篇", author_text)
+        kt_rev = subprocess.run(
+            ["node", kt_script, "--project-root", str(root), "--feature", bcc.CU,
+             "--action", "plan", "--audience", "reviewer"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, kt_rev.returncode, kt_rev.stdout + kt_rev.stderr)
+        self.assertIn("facts/engineering-capabilities.md", kt_rev.stdout)
+        self.assertIn("facts/event-tracking.md", kt_rev.stdout)
+
+        # 2) 写契约（含共享入口与分结果方法）与首次含显式空「结果」列 + 共用责任方法的 plan.md → 触发 run_verifier_for_repair
+        bcc.APlanClosesThroughTheNativeRequest.author(root, unit)
+        contracts = yaml.safe_load((unit / "contracts.yaml").read_text(encoding="utf-8"))
+        contracts.setdefault("interfaces", []).append({
+            "class": "BalanceAnalytics",
+            "file": "02-Feature/WalletMain/src/main/ets/analytics/BalanceAnalytics.ets",
+            "methods": [
+                {"name": "report", "description": "统计事件统一分发入口"},
+                {"name": "settleStart", "description": "余额刷新发起统计结算"},
+                {"name": "settleResult", "description": "余额刷新结果统计结算"},
+            ],
+        })
+        (unit / "contracts.yaml").write_text(yaml.safe_dump(contracts, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+        cu_doc = yaml.safe_load(cu_path.read_text(encoding="utf-8"))
+        ac_ref = next(p["predicate_id"] for p in (cu_doc.get("target_predicates") or []) if p.get("predicate_id"))
+
+        def write_plan(event_table: str) -> None:
+            bcc.TheStoryToPlanTargetAggregatesPlanAndStory.write_plan_md(unit)
+            p = unit / "plan" / "plan.md"
+            head = p.read_text(encoding="utf-8").split("### 埋点", 1)[0]
+            p.write_text(f"{head}### 埋点\n\n{event_table}\n", encoding="utf-8")
+
+        write_plan(
+            "| 统计点 | 结果 | 责任方法 | 验收编号 |\n|---|---|---|---|\n"
+            f"| 余额刷新 / 发起 |  | BalanceAnalytics.report | {ac_ref} |\n"
+            f"| 余额刷新 / 结算 | 成功、失败 | BalanceAnalytics.report | {ac_ref} |"
+        )
+        h1 = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", bcc.CU)
+        s1 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual("FAIL", s1.get("verdict"), h1.stdout[-1500:])
+        self.assertEqual("run_verifier_for_repair", s1.get("next_action"), s1)
+        self.assertTrue(s1.get("verifier_request"), s1)
+        req1 = json.loads((root / s1["verifier_request"]).read_text(encoding="utf-8"))
+        prompt1 = (root / req1["prompt_path"]).read_text(encoding="utf-8")
+        # 核实首次失败门禁报显式结果列为空，且 Verifier prompt 置顶提示多点共用同一责任方法 + 送达双端知识
+        self.assertIn("显式「结果」列为空", h1.stdout + h1.stderr)
+        self.assertIn("多点共用同一责任方法", prompt1)
+        self.assertIn("BalanceAnalytics.report", prompt1)
+        self.assertIn("facts/engineering-capabilities.md", prompt1)
+        self.assertIn("facts/event-tracking.md", prompt1)
+        self.assertEqual(scope_bytes_frozen, (unit / "execution-scope.json").read_bytes())
+
+        # 3) 对照：补齐显式「结果」列但保留合法共用入口 → post_check 不硬拦（仍交 Verifier 核分发）
+        write_plan(
+            "| 统计点 | 结果 | 责任方法 | 验收编号 |\n|---|---|---|---|\n"
+            f"| 余额刷新 / 发起 | 发起 | BalanceAnalytics.report | {ac_ref} |\n"
+            f"| 余额刷新 / 结算 | 成功、失败 | BalanceAnalytics.report | {ac_ref} |"
+        )
+        h_shared = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", bcc.CU)
+        s_shared = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual("PASS", s_shared.get("verdict"), h_shared.stdout[-1500:])
+
+        # 4) 阶段内修齐（改为逐结果独立结算方法，不调用 --prepare-run / --overwrite）→ 重跑 harness 取新绑定 req2 → 回件 → closed
+        write_plan(
+            "| 统计点 | 结果 | 责任方法 | 验收编号 |\n|---|---|---|---|\n"
+            f"| 余额刷新 / 发起 | 发起 | BalanceAnalytics.settleStart | {ac_ref} |\n"
+            f"| 余额刷新 / 结算 | 成功 | BalanceAnalytics.settleResult | {ac_ref} |\n"
+            f"| 余额刷新 / 结算 | 失败 | BalanceAnalytics.settleResult | {ac_ref} |"
+        )
+        h2 = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", bcc.CU)
+        s2 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual("PASS", s2.get("verdict"), h2.stdout[-1500:])
+        self.assertEqual(0, s2.get("blocker_count"), s2)
+        self.assertIn(s2.get("next_action"), ("run_verifier_then_receipt", "review_blocking_skips_then_verifier"), s2)
+        req2 = json.loads((root / s2["verifier_request"]).read_text(encoding="utf-8"))
+        self.assertNotEqual(req1["subject_id"], req2["subject_id"], "修订后必须签发绑定修订对象的新 verifier request")
+        prompt2 = (root / req2["prompt_path"]).read_text(encoding="utf-8")
+        self.assertNotIn("多点共用同一责任方法", prompt2)
+        reply2 = bcc.APlanClosesThroughTheNativeRequest.stand_in(prompt2, req2["subject_id"])
+        (root / s2["verifier_report"]).write_text(reply2, encoding="utf-8")
+        receipt = bcc.native_cli(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", bcc.CU, "--phase", "plan")
+        self.assertEqual(0, receipt.returncode, receipt.stdout[-1500:] + receipt.stderr[-600:])
+        s3 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual("closed", s3.get("closure_status"), s3)
+        self.assertEqual("PASS", s3.get("verdict"), s3)
+        self.assertEqual(scope_bytes_frozen, (unit / "execution-scope.json").read_bytes(), "阶段内修复全程不得漂移冻结范围")
 
 
 if __name__ == "__main__":
