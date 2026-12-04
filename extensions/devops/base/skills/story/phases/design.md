@@ -70,10 +70,10 @@
 - 设计动手前取作者的知识任务，入口见 story-knowledge Skill 与 `hooks/blueprint/author.md`。任务给的知识输入身份写进蓝图，知识的适用性写成蓝图事实，适用规约的义务与模式角色写在承担它的设计对象上。
 - 原生字段表达不了的精确内容写进 `story_details`，写法见 `hooks/blueprint/author.md`。
 - 工程缺项与外部依赖按 `hooks/blueprint/author.md`「工程现状与外部依赖」定责任；端云接口的外部协议转写只收原件或负责方逐项确认的内容，规则见证据规则「5. 端云接口转写成契约来源」。
-- **独立质询**：首次质询与定向修订复核的阅读顺序、八问与核源范围归 Framework `/component-design` 与 P1 §4（`app-component-blueprint-workflow.md`）承担；DevOps 只在派发前同步登记材料、正式人答（`AR/story-src/answers/人工答复-v<N>.*`）与项目知识（`--action questioning --audience reviewer`），并在固定版 Maison 3.1.0 interactive 尚未向 Story 暴露绑定同一候选的完整独立回件之前，保留最小同候选证据绑定：
-  - **首次质询**：先跑原生 `check:component-blueprint --write-review --json` 生成同版投影 `component-blueprint.review.md`，核对第 7 块给出的当前候选完整 SHA-256、revision、同版投影、任务/回复路径与本轮有效人答绑定，原样存好候选与任务，把第 7 块首读载体交给隔离子代理；
-  - **同一读者复核修订**：设计负责方修订并重渲人读稿后，沿前次真实调用会话（如 `send_message`）续话原读者，提供本次 candidate/SHA-256、人读稿正文行范围、核源任务、前次原回复与本次唯一可写 `reply.md`，按原生 P1 §4 只复核原发现与实际受影响要求，不重发首读载体；设计、依据与正文均未变且本轮已核时沿用原有效结果；原读者不可续话或原回复不可取时按首次质询另请隔离读者，不继承旧复核；
-  - **收原件与登记**：核实实际独立调用身份与完整 final 与盘上 `reply.md` 逐字节一致（防摘要或旧件顶替），处理后据原生 `requiredQuestioningScopes` 与 `parseIndependentQuestioningOutput` 登记 `review_summary.questioning` 并重核原生准入；`blueprint_reader_guide_stale` 单作导读警告，宿主无隔离子代理时停在质询这一步。
+- **独立质询**：首次质询与定向修订复核的阅读顺序、八问与核源规程归 Framework `/component-design` 与 P1 §4（`app-component-blueprint-workflow.md`）承担；DevOps 只在派发前同步登记材料、正式人答（`AR/story-src/answers/人工答复-v<N>.*`）与项目知识（`--action questioning --audience reviewer`），并在固定版 Maison 3.1.0 interactive 尚未向 Story 暴露绑定同一候选的完整独立回件之前，保留最小同候选证据绑定：
+  - **首次质询**：先跑原生 `check:component-blueprint --write-review --json` 生成同版投影 `component-blueprint.review.md`，重取质询任务核对第 7 块给出的当前候选完整 SHA-256、revision、同版投影、任务/回复路径与本轮有效人答绑定，原样存好 `candidate.yaml` 与 `task.md`，按原生 `/component-design` 与 P1 §4 派隔离子代理先首读 `component-blueprint.review.md`、再读 `task.md` 核源并直接写入本次 `reply.md`；
+  - **同一读者复核修订**：设计负责方修订并重渲人读稿后，重取新候选的质询任务（取得新 `candidate_sha256` 与 `questioning/<sha16>/` 原件位置），沿前次真实调用会话（如 `send_message`）续话原读者，提供本次 `candidate.yaml`/SHA-256、同版人读稿、`task.md`、前次原回复与本次唯一可写 `reply.md`，按原生 P1 §4 只复核原发现与实际受影响要求；设计、依据与正文均未变且本轮已核时沿用原有效结果；原读者不可续话或原回复不可取时按首次质询另请隔离读者，不继承旧候选回复；
+  - **收原件与登记**：核实实际独立调用身份与完整 final 与盘上 `reply.md` 逐字节一致（防摘要、截短或旧候选顶替），处理后据原生 `requiredQuestioningScopes` 与 `parseIndependentQuestioningOutput` 登记 `review_summary.questioning` 并重核原生准入；`blueprint_reader_guide_stale` 单作导读警告，宿主无隔离子代理时停在质询这一步。
 
 ### 首次质询后的集中问答与初始反馈
 

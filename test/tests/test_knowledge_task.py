@@ -258,7 +258,8 @@ class BlueprintAndUnitIdentity(NativeCase):
                 self.assertEqual((1, status), (exit_code, out.get("status")), out)
                 self.assertEqual(err_code, out["issues"][0]["code"])
 
-        # 没接入或坏 Framework 的自定义根：命名路径与原因、退出 2、不写文件
+    def test_an_unusable_framework_is_named_with_its_path_and_cause(self) -> None:
+        """S43 #23：没接入或坏 Framework 的自定义根单独成例，命名路径与原因、退出 2、不写文件。"""
         with tempfile.TemporaryDirectory() as tmp:
             bare = Path(tmp) / "bare"
             bare.mkdir()
@@ -610,6 +611,12 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
         self.assertIn("施工单位 `balance-refresh`", proc.stdout)
         self.assertIn("本施工单位承担的设计对象：", proc.stdout)
         self.assertNotIn("取不到", proc.stdout)
+        # S43 #8：同冻结范围下 Plan 作者也拿到 CU 名、承担设计对象与 hooks/plan/author.md 指路
+        plan_author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
+        self.assertEqual(0, plan_author.returncode, plan_author.stderr)
+        self.assertIn("施工单位 `balance-refresh`", plan_author.stdout)
+        self.assertIn("本施工单位承担的设计对象：", plan_author.stdout)
+        self.assertIn("hooks/plan/author.md", plan_author.stdout)
 
 
 class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
@@ -737,13 +744,20 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
                 self.assertIn("没有记知识输入身份（discovery.inputs.knowledge_context）", gaps)
 
     def test_the_questioning_task_carries_the_handoff(self) -> None:
-        """质询任务交给隔离质询者：被评候选与原件位置、原生质询范围逐项、每项要回什么。"""
-        proc = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer")
-        self.assertEqual(0, proc.returncode, proc.stderr)
+        """S45：质询任务把首读与修订复核次序交回原生 `/component-design` 与 P1 §4（不再复制首读载体或按中文标题切正文/抽八问），
+        保留候选完整 SHA、原生质询范围、唯一 reply.md/task.md/candidate.yaml 与人读稿缺失缺口。"""
+        import design_kit  # noqa: PLC0415
         canonical = self.root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
         key = hashlib.sha256(canonical.read_bytes()).hexdigest()[:16]
         base = f"doc/features/{BLUEPRINT}/blueprint/questioning/{key}"
+        draft = canonical.with_name("component-blueprint.review.md")
+        draft.unlink(missing_ok=True)
+        proc = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("还没生成", proc.stdout.split("## 6. 缺口与责任", 1)[1])
+        self.assertNotIn("# 蓝图独立质询 · 派审", proc.stdout)
         self.assertIn(f"`{base}/candidate.yaml`", proc.stdout)
+        self.assertIn(f"`{base}/task.md`", proc.stdout)
         self.assertIn(f"`{base}/reply.md`", proc.stdout)
         blueprint = yaml.safe_load(canonical.read_text(encoding="utf-8"))
         for view in blueprint["design_views"]:
@@ -763,84 +777,30 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         self.assertIn("不能只凭全蓝图任意处出现同一 knowledge_ref", duties)
         self.assertIn("同一读者复核修订时", duties)
 
-    def test_the_first_read_carrier_is_only_for_the_first_reading(self) -> None:
-        """首读载体只交给首次质询；复核修订沿用同一组原件位置，按阶段页「独立质询」给原读者发复核消息。"""
-        import design_kit  # noqa: PLC0415
-        draft = self.root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.review.md"
+        # 原生渲染同版投影后：不再生成复制的「首读载体」或八问，直接指向 /component-design 与 P1 §4
         design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
         self.addCleanup(draft.unlink, True)
-        out = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer").stdout
-        dispatch = out.split("## 7. 派审与留存（主执行者）", 1)[1].split("# 蓝图独立质询 · 派审", 1)[0]
-        self.assertIn("只用于首次独立阅读", dispatch)
+        rendered = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer")
+        self.assertEqual(0, rendered.returncode, rendered.stderr)
+        dispatch2 = rendered.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
+        self.assertNotIn("# 蓝图独立质询 · 派审", dispatch2, "S45：旧首读载体应已退出")
+        self.assertNotIn("技术与追溯参考", dispatch2, "S45：不应再按固定中文标题切正文")
+        self.assertIn("/component-design", dispatch2)
+        self.assertIn("app-component-blueprint-workflow.md", dispatch2)
         page = "doc/extensions/devops/base/skills/story/phases/design.md"
-        self.assertIn(f"`{page}`「独立质询」", dispatch)
+        self.assertIn(f"`{page}`「独立质询」", dispatch2)
         method = (self.root / page).read_text(encoding="utf-8")
         self.assertIn("**独立质询**", method)
         self.assertIn("**同一读者复核修订**", method)
-
-    def test_the_questioner_reads_the_draft_first_and_the_task_after(self) -> None:
-        """R1：派给质询者的首读载体只有人读稿、原生八问、阅读规则与之后读的任务路径；来源、作者判断与质询范围留在任务里。
-        人读稿没生成时不给载体，缺口指回渲染。"""
-        canonical = self.root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
-        key = hashlib.sha256(canonical.read_bytes()).hexdigest()[:16]
-        base = f"doc/features/{BLUEPRINT}/blueprint/questioning/{key}"
-        draft = canonical.with_name("component-blueprint.review.md")
-        draft.unlink(missing_ok=True)
-        out = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer").stdout
-        self.assertNotIn("# 蓝图独立质询 · 派审", out, "人读稿没生成却给了首读载体")
-        self.assertIn("还没生成", out.split("## 6. 缺口与责任", 1)[1])
-        self.assertIn(f"`{base}/task.md`", out)
-        import design_kit  # noqa: PLC0415
-        design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
-        self.addCleanup(draft.unlink, True)
-        out = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer").stdout
-        carrier = out.split("# 蓝图独立质询 · 派审", 1)[1].split("````", 1)[0]
-        self.assertIn(f"`doc/features/{BLUEPRINT}/blueprint/component-blueprint.review.md`", carrier)
-        self.assertIn(f"`{base}/task.md`", carrier)
-        self.assertIn(f"`{base}/reply.md`", carrier)
-        self.assertIn("「技术与追溯参考」", carrier)
-        self.assertEqual(8, sum(1 for line in carrier.splitlines() if re.match(r"^[1-8]\. ", line)), "原生八问没有逐条转达")
-        for leaked in ("候选声明", "view:", "relation:", "knowledge/", "doc/requirements"):
-            self.assertNotIn(leaked, carrier, f"首读载体提前给了「{leaked}」")
-        self.assertIn("`view:", out.split("## 3. 当前契约与义务", 1)[1], "质询范围不在任务里了")
-
-    def test_the_first_read_range_ends_where_the_native_reference_begins(self) -> None:
-        """首读载体给出的正文行范围取自原生投影本身：末行之后紧接的是原生参考区入口与标题。"""
-        import design_kit  # noqa: PLC0415
-        draft = self.root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.review.md"
-        design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
-        self.addCleanup(draft.unlink, True)
-        out = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer").stdout
-        carrier = out.split("# 蓝图独立质询 · 派审", 1)[1].split("````", 1)[0]
-        hit = re.search(r"第 1–(\d+) 行", carrier)
-        self.assertIsNotNone(hit, "首读载体没给正文行范围")
-        lines = draft.read_text(encoding="utf-8").splitlines()
-        end = int(hit.group(1))
-        self.assertEqual('<a id="reference"></a>', lines[end].strip())
-        self.assertTrue(lines[end + 1].startswith("## 技术与追溯参考"))
-        self.assertTrue(any(line.strip() for line in lines[:end]), "正文范围是空的")
-        self.assertNotIn("首读边界未成立", carrier)
-
-    def test_a_draft_without_one_reference_entry_has_no_first_read_boundary(self) -> None:
-        """参考区入口缺失或不唯一时不猜边界：给出问题，载体照实写首读未成立。"""
-        module = (self.root / "doc/extensions/devops/base/hooks/shared/questioning.mjs").resolve().as_uri()
-        probe = ("const m = await import(process.argv[1]);"
-                 "const b = m.firstReadBoundary(process.argv[2], process.argv[3]);"
-                 "const c = m.firstReadCarrier({ draft: process.argv[3], task: 't.md', reply: 'r.md', questions: ['q'], boundary: b });"
-                 "process.stdout.write(JSON.stringify({ b, c }));")
-        anchor = '<a id="reference"></a>\n## 技术与追溯参考\n'
-        for name, body in (("missing", "# 稿\n\n正文。\n"), ("twice", f"# 稿\n\n正文。\n{anchor}参考。\n{anchor}")):
-            with self.subTest(name):
-                rel = f"draft-{name}.md"
-                (self.root / rel).write_text(body, encoding="utf-8")
-                self.addCleanup((self.root / rel).unlink, True)
-                proc = subprocess.run(["node", "--input-type=module", "-e", probe, module, str(self.root), rel],
-                                      capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-                self.assertEqual(0, proc.returncode, proc.stderr)
-                got = json.loads(proc.stdout)
-                self.assertIn("problem", got["b"])
-                self.assertIn("首读边界未成立", got["c"])
-                self.assertNotIn("第 1–", got["c"])
+        self.assertNotIn("把第 7 块首读载体", method)
+        # 确认 questioning.mjs 已退场旧中文标题解析导出，仅保留 questioningRound
+        q_mod = (self.root / "doc/extensions/devops/base/hooks/shared/questioning.mjs").resolve().as_uri()
+        chk = subprocess.run(
+            ["node", "--input-type=module", "-e", "const m = await import(process.argv[1]); process.stdout.write(JSON.stringify(Object.keys(m).sort()));", q_mod],
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        self.assertEqual(0, chk.returncode, chk.stderr)
+        self.assertEqual(["questioningRound"], json.loads(chk.stdout))
 
     def test_questioning_without_a_draft_fails_without_half_a_task(self) -> None:
         proc = self.task("--blueprint", "new-thing", "--action", "questioning", "--audience", "reviewer")
@@ -1241,12 +1201,15 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         sec_src = self.section()
         self.assertIn("旧表达", sec_src)
         self.assertIn("设计采用的来源", sec_src)
+        # S43 #7：还原有效来源摘要后再删 files，确保缺 files 独立导致拒绝而非被前步坏摘要掩盖
+        self.register()
         self.edit_flow(lambda f: f["story_basis"].pop("files"))
         out_missing = self.task()
         self.assertIn("登记数据不完整", out_missing)
         self.assertNotIn(current_body, self.section(out_missing))
 
         # S16 R1：映射卡登记空四级小节产生缺口，补齐正文后送出非空片段
+        orig_plan_bytes = self.plan_file.read_bytes()
         ev_dir = REPO_ROOT / "output" / "evidence" / "2.0.9-s16"
         ev_dir.mkdir(parents=True, exist_ok=True)
         h4_plan = self.plan_file.read_bytes().decode("utf-8").replace(
@@ -1285,12 +1248,12 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         self.assertIn("钱包主模块在提交入口生成唯一受理单编号并透传至回执查询", sec_valid)
         self.assertNotIn("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", sec_valid)
 
-        # 坏骨架与重复章节均报缺口
+        # 坏骨架与重复章节均报缺口（S43 #6：恢复普通小节原始 plan 后再测重复「功能说明」章，避免 h4_plan 遮蔽）
         plan_saved = self.plan_file.read_bytes()
         self.plan_file.write_bytes(plan_saved.replace(b"### 10-appendix\n", "### 99-unknown\n- 本章主线：不在合同里\n\n### 10-appendix\n".encode("utf-8"), 1))
         self.register()
         self.assertIn("写作设计读不全", self.task())
-        self.plan_file.write_bytes(plan_saved)
+        self.plan_file.write_bytes(orig_plan_bytes)
         self.story_file.write_bytes((story0 + "\n## 功能说明\n\n重复的一章。\n").encode("utf-8"))
         self.register()
         out_dup = self.task()
@@ -1668,15 +1631,26 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             src_dir = feat_dir / "AR/story-src"
             design_fixture.write_gaps(src_dir)
             design_fixture.answer(run_flow, "material_scope", "2")
-            # 更新一轮人答（v2 替代 v1），核 questioning 只绑当轮最新有效人答而不绑旧 v1
+            # 更新两轮人答（v2 → v3 替代旧版），核 questioning 只绑最新 v3 人答且能区分 v3 截短
             run_flow("update", "--action", "inputs")
             design_fixture.write_gaps(src_dir, why="夹具：第二轮更新材料齐了")
+            design_fixture.answer(run_flow, "material_scope", "2")
+            run_flow("update", "--action", "inputs")
+            design_fixture.write_gaps(src_dir, why="夹具：第三轮正式人答确认范围")
             design_fixture.answer(run_flow, "material_scope", "2")
             mats = json.loads((src_dir / "materials.json").read_text(encoding="utf-8"))
             ans_src = next(s for s in mats.get("sources") or [] if s.get("kind") == "answer")
             latest_ver = ans_src["versions"][-1]["version"]
+            self.assertGreaterEqual(int(latest_ver), 3, f"应已生成 v3 正式人答：{ans_src}")
             latest_file = next(f for f in mats.get("files") or [] if f.get("source_id") == ans_src["source_id"] and f.get("version") == latest_ver)
             latest_sha = str(latest_file["sha256"]).removeprefix("sha256:")
+            v3_disk = feat_dir / latest_file["path"]
+            v3_intact = v3_disk.read_bytes()
+            # 截短 v3 人答文件对照：磁盘字节摘要与登记摘要立刻失配
+            v3_disk.write_bytes(v3_intact[:40])
+            self.assertNotEqual(latest_sha, hashlib.sha256(v3_disk.read_bytes()).hexdigest())
+            v3_disk.write_bytes(v3_intact)
+            self.assertEqual(latest_sha, hashlib.sha256(v3_disk.read_bytes()).hexdigest())
 
             task_proc = subprocess.run(
                 ["node", str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
@@ -1689,6 +1663,7 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             dispatch_block = task_proc.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
             self.assertIn(latest_file["path"], dispatch_block)
             self.assertNotIn("v1.md", dispatch_block)
+            self.assertNotIn("v2.md", dispatch_block)
 
             canonical = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
             cand_sha_1 = hashlib.sha256(canonical.read_bytes()).hexdigest()
@@ -1701,8 +1676,14 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             reply_file.unlink(missing_ok=True)
 
             fa_script = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
-            fb_doc = json.dumps({"artifact": "blueprint-review-feedback@1", "blueprint_id": BLUEPRINT, "items": []})
-            def check_feedback(c_rel: str) -> dict:
+            def check_feedback(c_rel: str, source_revision: int = 4) -> dict:
+                fb_doc = json.dumps({
+                    "artifact": "blueprint-review-feedback@1",
+                    "blueprint_id": BLUEPRINT,
+                    "component_id": "wallet-main",
+                    "source_revision": source_revision,
+                    "items": [],
+                })
                 p = subprocess.run(
                     ["node", str(fa_script), "--project-root", str(root), "--action", "feedback",
                      "--blueprint", BLUEPRINT, "--questioning-candidate", c_rel],
@@ -1731,7 +1712,7 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             q_full = got_full.get("questioning") or {}
             self.assertEqual(hashlib.sha256(full_final.encode("utf-8")).hexdigest(), q_full.get("reply_sha256"))
 
-            # 3) 候选变更后旧同名 PASS 失效：旧 candidate_sha256 不等于新候选摘要，且新候选轮次无 reply.md、旧 feedback 被原生拒收
+            # 3) 两候选（首版 rev 4 → 修订版 rev 5）：旧候选 feedback 被拒，新候选重取任务得新绑定并能接收完整回件
             canonical.write_text(canonical.read_text(encoding="utf-8").replace("revision: 4", "revision: 5", 1) + "\n# rev5\n", encoding="utf-8")
             cand_sha_2 = hashlib.sha256(canonical.read_bytes()).hexdigest()
             self.assertNotEqual(cand_sha_1, cand_sha_2)
@@ -1740,6 +1721,30 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             self.assertNotEqual(cand_sha_2, (stale_pass.get("questioning") or {}).get("candidate_sha256"))
             self.assertTrue(any(i.get("id") == "review_feedback_stale_source_revision" for i in stale_pass.get("issues") or []), stale_pass)
             self.assertFalse((root / "doc/features" / BLUEPRINT / "blueprint/questioning" / cand_sha_2[:16] / "reply.md").exists())
+
+            # 修订版候选重取质询任务并落盘第二候选三件（candidate.yaml/task.md/reply.md）
+            task_proc_2 = subprocess.run(
+                ["node", str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
+                 "--project-root", str(root), "--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer"],
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(0, task_proc_2.returncode, task_proc_2.stderr)
+            self.assertIn(cand_sha_2, task_proc_2.stdout)
+            self.assertIn(f"questioning/{cand_sha_2[:16]}/reply.md", task_proc_2.stdout)
+            q_dir_2 = root / "doc/features" / BLUEPRINT / "blueprint/questioning" / cand_sha_2[:16]
+            q_dir_2.mkdir(parents=True, exist_ok=True)
+            cand_rel_2 = f"doc/features/{BLUEPRINT}/blueprint/questioning/{cand_sha_2[:16]}/candidate.yaml"
+            (q_dir_2 / "candidate.yaml").write_bytes(canonical.read_bytes())
+            (q_dir_2 / "task.md").write_text(task_proc_2.stdout, encoding="utf-8")
+            full_final_2 = "## 修订复核结论（rev 5）\nVERDICT: PASS\n" + ("修订受影响项逐项核验。\n" * 40)
+            (q_dir_2 / "reply.md").write_bytes(full_final_2.encode("utf-8"))
+            got_rev2 = check_feedback(cand_rel_2, source_revision=5)
+            q_rev2 = got_rev2.get("questioning") or {}
+            self.assertEqual(cand_sha_2, q_rev2.get("candidate_sha256"))
+            self.assertEqual(hashlib.sha256(full_final_2.encode("utf-8")).hexdigest(), q_rev2.get("reply_sha256"))
+            self.assertFalse(any(i.get("code") == "questioning_candidate_invalid" for i in got_rev2.get("issues") or []), got_rev2)
+            self.assertFalse(any(i.get("id") == "review_feedback_stale_source_revision" for i in got_rev2.get("issues") or []), got_rev2)
+            self.assertFalse(any(i.get("code") == "review_feedback_source_revision_not_questioned" for i in got_rev2.get("issues") or []), got_rev2)
 
 
 class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, FreshProject):

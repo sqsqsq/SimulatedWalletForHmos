@@ -23,7 +23,7 @@ import { activation, blueprintKnowledge, entryOf, featureKnowledge, knowledgeCon
 import { loadNative, readBlueprint, readFeature, readSourceFiles } from './framework-access.mjs';
 import { activeKnowledge, HALVES, knowledgeRegistrations, selfCheck } from './knowledge.mjs';
 import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } from './obligations.mjs';
-import { firstReadBoundary, firstReadCarrier, nativeEightQuestions, questioningRound } from './questioning.mjs';
+import { questioningRound } from './questioning.mjs';
 import { designStatPoints, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { recordUsage } from './usage.mjs';
@@ -352,22 +352,15 @@ function blueprintTask(root, id, action, knowledge) {
     '共同验收逐条核：验收是不是可观察、是否能判断，覆盖这项义务的全部实际承担者没有；共享验收写明它覆盖谁，'
       + '不能只凭全蓝图任意处出现同一 knowledge_ref 就判对象已落实；缺验收、不可观察或来源对不上的，写进对应的原生质询项与责任方，不改写蓝图。',
     '同一读者复核修订时，按复核消息给的当前正文、匹配的前次回复与受影响的依据回查；未受影响项确认原结论与证据仍适用，同样直接写本次 reply.md 并原样返回同份全文，结果照样逐项覆盖上面的范围。');
-    // 首读之后才读本任务：派给子代理的是只含人读稿、八问与阅读规则的载体，不是本任务
     dispatch.push(`当前被评对象：revision ${bp.blueprint_ref.revision}，候选完整摘要 \`${round.candidate_sha256}\`，同版投影 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\`（${bp.projection?.status ?? 'missing'}）。`
-      + `把本任务全文原样存到 \`${round.task}\`，被评候选原始字节存到 \`${round.candidate}\`；独立质询者直接把完整回复写入 \`${round.reply}\` 并在最终回复原样返回，主执行者核调用完成且读回与最终回复逐字节一致后才登记（不得手工复写或接收截断摘要）。`,
+      + `把本任务全文原样存到 \`${round.task}\`，被评候选原始字节存到 \`${round.candidate}\`；独立质询者直接把完整回复写入 \`${round.reply}\` 并在最终回复原样返回，主执行者核调用完成且读回与最终回复逐字节一致后才登记（不得手工复写、接收截断摘要或沿用旧候选回复）。`,
       currentAnswers.length
         ? `本轮有效人答绑定（质询必核，不可用旧版代判）：${currentAnswers.slice(1).join('；')}`
         : '本轮有效人答绑定：无（当前尚无导出人答）。');
     if (bp.projection?.status === 'valid') {
-      const boundary = firstReadBoundary(root, bp.projection.path);
-      if (boundary.problem) {
-        gaps.push(`${boundary.problem}：首读不成立，技术质询照本任务继续，回复披露这一点；原生投影的形状变了，交设计者核原生变更。`);
-      }
       const designPhaseRel = relDisplay(root, path.join(baseRoot(root), 'skills', 'story', 'phases', 'design.md'));
-      dispatch.push('下面的首读载体只用于首次独立阅读：原样作为宿主隔离子代理的任务交出，不增删、不附本任务正文、来源或作者判断。'
-        + `复核修订时沿用本块的原件位置，按 \`${designPhaseRel}\`「独立质询」给原读者发复核消息，不转发首读载体：`, '',
-        '````markdown', firstReadCarrier({ draft: bp.projection.path, task: round.task, reply: round.reply,
-          questions: nativeEightQuestions(loadNative(root)), boundary }), '````');
+      dispatch.push('首次首读与定向修订复核的阅读顺序、八问与核源规程直接遵循 Framework `/component-design` 与 P1 §4（`framework/skills/reference/app-component-blueprint-workflow.md`）。'
+        + `派审与修订复核时的候选/原回复绑定按 \`${designPhaseRel}\`「独立质询」执行：独立读者先按原生规程首读 \`${bp.projection.path}\`，再读 \`${round.task}\` 核源，最终把完整回复写入 \`${round.reply}\` 并原样返回；修订候选后重取本任务获得新的候选摘要与目录，拒用旧版本回复。`);
     } else {
       gaps.push(`人读稿 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\` ${bp.projection?.status === 'missing' ? '还没生成' : '与当前 revision 对不上'}：`
         + '质询先读人读稿——设计负责方先跑原生 `check:component-blueprint --write-review --json` 渲染，再重取本任务派审。');
