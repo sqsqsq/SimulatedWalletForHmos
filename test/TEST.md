@@ -260,7 +260,7 @@ heartbeat 绑定 suite-id，每次唤醒只执行一次 `poll --wait-sec 0`：
 - 命令失败时诊断并重试一次，仍失败则保持 15 秒并报告。
 - 只在 suite 终态、装置或 CLI 故障、需要用户拍板时向用户说话。
 
-`watch` 是敲门器，按间隔委托一次零等待 `poll` 并把结果存到 `output/story/<suite>/host/last-poll.json`，仅在 `suite_terminal`、存在可执行逐案动作（`answer_question` / `fetch_full_prompt` / `capture_checkpoint` / `conclude_normal` / `preserve_contaminated` / `review_pending_host_check`）或 poll 连续失败三次时退出并打印原因。已固定初段快照且保活等待评审的 Case（`action: await_initial_review`）**不触发** `watch` 退出，避免阻断或干扰同批另一 Case 的正常提问；`watch` 也不按静默时长自动停止或重跑。
+`watch` 是敲门器，按间隔委托一次零等待 `poll` 并把结果存到 `output/story/<suite>/host/last-poll.json`，仅在 `suite_terminal`、存在可执行逐案动作（`answer_question` / `fetch_full_prompt` / `capture_checkpoint` / `ready_for_update` / `conclude_normal` / `preserve_contaminated` / `review_pending_host_check`）或 poll 连续失败三次时退出并打印原因。已固定初段快照且保活等待评审的 Case（`action: await_initial_review`）**不触发** `watch` 退出，避免阻断或干扰同批另一 Case 的正常提问；`watch` 也不按静默时长自动停止或重跑。
 
 ```powershell
 python test/scripts/run_multi_case.py watch --suite-id story-suite-20260822-140000 --interval 60

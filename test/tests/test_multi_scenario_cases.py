@@ -1364,6 +1364,267 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
 
         self.assertEqual(orig_bytes, snap.read_bytes(), "原始 233800 suite.json 必须一字不动")
 
+    def test_s38_host_isolation_flows_through_measure_checkpoint_promote_and_retry(self) -> None:
+        """S38：同一宿主隔离裁定贯穿终态 suite run 量测（JSON 与人读）、签名 initial.review、promote-checkpoint 与合法重试新 run 窗口。"""
+        import copy  # noqa: PLC0415
+        import hashlib  # noqa: PLC0415
+        import io  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+        import measure_run  # noqa: PLC0415
+        import run_case as rc  # noqa: PLC0415
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        clean_ev = '{"type":"text","timestamp":"2026-12-03T00:00:00Z","text":"clean"}\n'
+        pending_findings = [
+            {"line": 1, "segment": "whole", "role": "parent", "session_id": "s1", "call_id": "c1",
+             "tool": "bash", "kind": "unknown_path", "access": "needs_review",
+             "resolved_path": "c:/tmp/probe1", "evidence": "e1",
+             "truncated_needs_host_check": True, "outcome_detail": "truncated"},
+            {"line": 2, "segment": "whole", "role": "parent", "session_id": "s1", "call_id": "c2",
+             "tool": "bash", "kind": "unknown_path", "access": "needs_review",
+             "resolved_path": "c:/tmp/probe2", "evidence": "e2",
+             "truncated_needs_host_check": True, "outcome_detail": "truncated"},
+            {"line": 3, "segment": "whole", "role": "parent", "session_id": "s1", "call_id": "c3",
+             "tool": "bash", "kind": "unknown_path", "access": "needs_review",
+             "resolved_path": "c:/tmp/probe3", "evidence": "e3",
+             "truncated_needs_host_check": True, "outcome_detail": "truncated"},
+        ]
+
+        with tempfile.TemporaryDirectory(prefix="s38-iso-") as td:
+            root = Path(td)
+            suite_dir = root / "story-suite-s38"
+            run_id = "run-s38-01"
+            run_dir = suite_dir / "cases" / "auto-topup" / run_id
+            run_dir.mkdir(parents=True)
+            ev_path = run_dir / "events.jsonl"
+            ev_path.write_text(clean_ev, encoding="utf-8")
+
+            # 1) 构造签名 initial 检查点（正文树 + 依赖清单 + 评审包）
+            cp_dir = run_dir / "checkpoints"
+            init_tree = cp_dir / "initial"
+            init_tree.mkdir(parents=True)
+            (init_tree / "story.md").write_text("# Story\n", encoding="utf-8")
+            tree_digest = rc._tree_digest(init_tree)
+            dep_dir = cp_dir / "initial.dependencies"
+            dep_dir.mkdir(parents=True)
+            dep_manifest = {
+                "schema_version": 1, "status": "complete", "tree_digest": tree_digest,
+                "dependencies": [], "missing": [],
+            }
+            (dep_dir / "manifest.json").write_text(json.dumps(dep_manifest, ensure_ascii=False), encoding="utf-8")
+            dep_sha = hashlib.sha256((dep_dir / "manifest.json").read_bytes()).hexdigest()
+            rev_dir = cp_dir / "initial.review"
+            rev_dir.mkdir(parents=True)
+            rev_ev = rev_dir / "events.jsonl"
+            rev_ev.write_text(clean_ev, encoding="utf-8")
+            rev_ev_sha = hashlib.sha256(rev_ev.read_bytes()).hexdigest()
+            rev_manifest = {
+                "schema_version": 1, "tree_digest": tree_digest,
+                "dependencies_manifest_sha256": dep_sha,
+                "files": {"events.jsonl": rev_ev_sha},
+                "missing_items": [],
+            }
+            (rev_dir / "manifest.json").write_text(json.dumps(rev_manifest, ensure_ascii=False), encoding="utf-8")
+            rev_sha = hashlib.sha256((rev_dir / "manifest.json").read_bytes()).hexdigest()
+
+            suite_doc = {
+                "suite_id": "story-suite-s38",
+                "bundle_root": str(suite_dir),
+                "case_states": {
+                    "auto-topup": {
+                        "case": "auto-topup",
+                        "feature": "AR90006",
+                        "run_id": run_id,
+                        "initial_run_id": run_id,
+                        "status": "finished",
+                        "out_dir": str(run_dir),
+                        "checkpoints": {
+                            "initial": {
+                                "run_id": run_id,
+                                "path": str(init_tree),
+                                "digest": tree_digest,
+                                "dependencies": {"path": str(dep_dir), "manifest_sha256": dep_sha},
+                                "review": {"path": str(rev_dir), "manifest_sha256": rev_sha},
+                            }
+                        },
+                        "host_isolation_resolution": {
+                            "disposition": "confirmed_contaminated",
+                            "formal_scoring_allowed": False,
+                            "run_id": run_id,
+                            "contaminated_segments": ["whole"],
+                            "reason": "宿主核实越界读取仓外原件",
+                        },
+                    },
+                    "car-key-sharing": {
+                        "case": "car-key-sharing",
+                        "feature": "ISSUE-206",
+                        "run_id": "run-car-other",
+                        "status": "finished",
+                        "host_isolation_resolution": {
+                            "disposition": "cleared",
+                            "run_id": "run-car-other",
+                            "pending_signature": "other",
+                        },
+                    },
+                },
+            }
+            suite_json = suite_dir / "suite.json"
+            suite_json.write_text(json.dumps(suite_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # A) 终态 suite run：最新扫描干净但宿主已确污 → measure JSON 与人读均禁评并标受污染
+            m_clean = measure_run.measure(ev_path, run_dir=run_dir)
+            self.assertFalse(m_clean["formal_scoring_allowed"], m_clean["isolation_boundary"])
+            self.assertTrue(m_clean["isolation_boundary"]["contaminated"])
+            self.assertTrue(m_clean["isolation_boundary"].get("host_confirmed_contaminated"))
+            human_clean = measure_run.render(m_clean)
+            self.assertIn("已受污染", human_clean)
+            self.assertIn("正式评分资格：禁止", human_clean)
+
+            # B) 签名 initial.review：含 3 项待核且未清核 → verify_checkpoint_bundle / promote-checkpoint / measure 均拒
+            suite_doc["case_states"]["auto-topup"]["host_isolation_resolution"] = None
+            suite_json.write_text(json.dumps(suite_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            pending_iso = {
+                "contaminated": False, "contaminated_segments": [], "policy_note": None,
+                "confirmed_findings": [], "pending_host_check": copy.deepcopy(pending_findings),
+                "failed_attempts": [], "mentions_only": [], "open_calls": 0,
+                "findings": copy.deepcopy(pending_findings),
+            }
+            with mock.patch.object(measure_run, "scan_isolation_boundary", return_value=copy.deepcopy(pending_iso)), \
+                 mock.patch.object(measure_run, "scan_events_isolation", return_value=copy.deepcopy(pending_iso)):
+                cp_pending = rc.verify_checkpoint_bundle(cp_dir, "initial", require_suite_registration=True)
+                self.assertFalse(cp_pending["formal_scoring_allowed"], cp_pending)
+                self.assertTrue(any("pending_host_check" in e for e in cp_pending["errors"]), cp_pending["errors"])
+                m_pend = measure_run.measure(rev_ev, run_dir=rev_dir)
+                self.assertFalse(m_pend["formal_scoring_allowed"])
+
+            # C) 同 run 对相同 3 项精确 clear_pending → verify_checkpoint_bundle 与 measure（JSON/人读）均放行
+            sig3 = rc._pending_isolation_signature(run_id, 3, pending_findings)
+            suite_doc["case_states"]["auto-topup"]["host_isolation_resolution"] = {
+                "disposition": "cleared", "run_id": run_id, "pending_signature": sig3,
+                "pending_count": 3, "reason": "核实三项均为工作区内合法路径",
+            }
+            suite_json.write_text(json.dumps(suite_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            with mock.patch.object(measure_run, "scan_isolation_boundary", return_value=copy.deepcopy(pending_iso)), \
+                 mock.patch.object(measure_run, "scan_events_isolation", return_value=copy.deepcopy(pending_iso)):
+                cp_ok = rc.verify_checkpoint_bundle(cp_dir, "initial", require_suite_registration=True)
+                self.assertTrue(cp_ok["ok"] and cp_ok["formal_scoring_allowed"], cp_ok)
+                m_ok = measure_run.measure(rev_ev, run_dir=rev_dir)
+                self.assertTrue(m_ok["formal_scoring_allowed"], m_ok["isolation_boundary"])
+                self.assertTrue(m_ok["isolation_boundary"].get("pending_host_check_cleared"))
+                human_ok = measure_run.render(m_ok)
+                self.assertIn("正式评分资格：允许", human_ok)
+                self.assertIn("宿主已精确清核 3 处", human_ok)
+
+            # D) 待核集变化（新增第 4 项）→ 旧 clear_pending 失效，重新阻断
+            pending4 = copy.deepcopy(pending_findings) + [{**pending_findings[0], "line": 4, "resolved_path": "c:/tmp/probe4"}]
+            pending4_iso = {**pending_iso, "pending_host_check": pending4, "findings": pending4}
+            with mock.patch.object(measure_run, "scan_isolation_boundary", return_value=copy.deepcopy(pending4_iso)), \
+                 mock.patch.object(measure_run, "scan_events_isolation", return_value=copy.deepcopy(pending4_iso)):
+                cp_chg = rc.verify_checkpoint_bundle(cp_dir, "initial", require_suite_registration=True)
+                self.assertFalse(cp_chg["formal_scoring_allowed"], cp_chg)
+                m_chg = measure_run.measure(rev_ev, run_dir=rev_dir)
+                self.assertFalse(m_chg["formal_scoring_allowed"])
+
+            # E) 独立单 run（无 suite 布局）沿用原扫描事实，不受影响
+            standalone_dir = root / "standalone-run-99"
+            standalone_dir.mkdir()
+            standalone_ev = standalone_dir / "events.jsonl"
+            standalone_ev.write_text(clean_ev, encoding="utf-8")
+            m_alone = measure_run.measure(standalone_ev, run_dir=standalone_dir)
+            self.assertTrue(m_alone["formal_scoring_allowed"])
+            self.assertFalse(m_alone["isolation_boundary"]["contaminated"])
+
+            # F) 旧 run 确污后合法重试建新 run（新 run 首个 events.jsonl 尚未生成前与生成后）→ 新 run 不误派保全，旧 run 证据可追溯
+            rec = {
+                "case": "auto-topup", "feature": "AR90006", "run_id": run_id, "status": "waiting_input",
+                "current_attempt": 1, "attempts": [{"attempt": 1, "run_id": run_id, "status": "running"}],
+                "isolation": {"run_id": run_id, "contaminated": True, "contaminated_segments": ["whole"], "host_confirmed_contaminated": True},
+                "contamination_acknowledged": True,
+                "host_isolation_resolution": {
+                    "disposition": "confirmed_contaminated", "formal_scoring_allowed": False,
+                    "run_id": run_id, "contaminated_segments": ["whole"], "reason": "旧 run 越界",
+                },
+            }
+            rmc._complete_current_attempt(rec, status="failed", failure_kind="stalled", retry_action="human_retry")
+            rec["isolation"] = {}
+            rec["contamination_acknowledged"] = False
+            new_run_id = "run-s38-02"
+            new_run_dir = suite_dir / "cases" / "auto-topup" / new_run_id
+            new_run_dir.mkdir(parents=True)
+            rec["run_id"] = new_run_id
+            rec["status"] = "running"
+            # 首扫前（events.jsonl 尚未生成）
+            with mock.patch.object(rmc, "run_pointer_state", return_value={"status": "running", "run_id": new_run_id, "run_dir": str(new_run_dir)}):
+                ref_before = rmc.refresh_record(rec)
+            self.assertFalse(bool((ref_before.get("isolation") or {}).get("contaminated")))
+            self.assertNotEqual("preserve_contaminated", rmc.derive_case_action(ref_before))
+            # 首扫后（新 run 产生干净 events.jsonl）
+            (new_run_dir / "events.jsonl").write_text(clean_ev, encoding="utf-8")
+            with mock.patch.object(rmc, "run_pointer_state", return_value={"status": "running", "run_id": new_run_id, "run_dir": str(new_run_dir)}):
+                ref_after = rmc.refresh_record(ref_before)
+            self.assertFalse(bool((ref_after.get("isolation") or {}).get("contaminated")))
+            self.assertNotEqual("preserve_contaminated", rmc.derive_case_action(ref_after))
+            # 归档回写 suite.json 后，重测旧 run 依然识别旧 run 的宿主确污
+            suite_doc["case_states"]["auto-topup"] = ref_after
+            suite_json.write_text(json.dumps(suite_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            m_old_after_retry = measure_run.measure(ev_path, run_dir=run_dir)
+            self.assertFalse(m_old_after_retry["formal_scoring_allowed"])
+            self.assertTrue(m_old_after_retry["isolation_boundary"]["contaminated"])
+
+    def test_s38_finalize_coding_source_promotion_respects_host_confirmed_contamination_and_watch_doc(self) -> None:
+        """S38：合法 coding 终点且匹配源码回灌授权下，裸扫描干净但同 run 宿主已确污时 finalize 禁止回灌源码到 demo；TEST.md watch 动作列含 ready_for_update。"""
+        import tempfile  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        test_md = (Path(__file__).resolve().parents[2] / "test" / "TEST.md").read_text(encoding="utf-8")
+        self.assertIn("`ready_for_update`", test_md, "TEST.md watch 动作列表缺少 ready_for_update")
+
+        with tempfile.TemporaryDirectory(prefix="s38-fin-") as td:
+            root = Path(td)
+            fake_demo = root / "demo"
+            fake_ws = root / "ws"
+            for d in (fake_demo, fake_ws):
+                (d / "02-Feature" / "WalletMain").mkdir(parents=True)
+                (d / "02-Feature" / "WalletMain" / "Demo.ets").write_text("export const v = 1;\n", encoding="utf-8")
+            baseline = rmc.snapshot_workspace_sources(fake_ws)
+            baseline_path = root / "baseline.json"
+            baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+            # 工作区改动源码
+            (fake_ws / "02-Feature" / "WalletMain" / "Demo.ets").write_text("export const v = 2;\n", encoding="utf-8")
+            bundle_root = root / "suite"
+            run_id = "run-coding-01"
+            run_dir = bundle_root / "cases" / "auto-topup" / run_id
+            run_dir.mkdir(parents=True)
+            (run_dir / "events.jsonl").write_text('{"type":"text","timestamp":"2026-12-03T00:00:00Z","text":"ok"}\n', encoding="utf-8")
+            auth_file = root / "source-auth.json"
+            auth_file.write_text(json.dumps({
+                "suite_id": "suite-s38-fin", "case": "auto-topup", "run_id": run_id,
+                "allowed_paths": ["02-Feature/WalletMain/Demo.ets"],
+            }), encoding="utf-8")
+            suite = {
+                "suite_id": "suite-s38-fin", "bundle_root": str(bundle_root),
+                "main_source_baseline": rmc.snapshot_workspace_sources(fake_demo),
+            }
+            record = {
+                "case": "auto-topup", "feature": "AR90006", "run_id": run_id, "status": "finished",
+                "end_at": "phase:coding", "workspace": str(fake_ws), "workspace_baseline": str(baseline_path),
+                "closure": {"target_closed": True},
+                "host_isolation_resolution": {
+                    "disposition": "confirmed_contaminated", "formal_scoring_allowed": False,
+                    "run_id": run_id, "contaminated_segments": ["whole"], "reason": "宿主确认越界",
+                },
+            }
+            with mock.patch.object(rmc, "DEMO_ROOT", fake_demo), \
+                 mock.patch.object(rmc, "FEATURES_ROOT", root / "features"), \
+                 mock.patch.object(rmc, "run_pointer_state", return_value={"run_dir": str(run_dir)}):
+                res = rmc.promote_case_workspace(suite, record, source_promotion_refs=[str(auth_file)])
+            self.assertEqual("blocked_contaminated", (res.get("source_promotion") or {}).get("status"), res)
+            self.assertEqual("export const v = 1;\n",
+                             (fake_demo / "02-Feature" / "WalletMain" / "Demo.ets").read_text(encoding="utf-8"),
+                             "宿主已确污时绝不能向 demo 回灌源码")
+
 
 if __name__ == "__main__":
     unittest.main()

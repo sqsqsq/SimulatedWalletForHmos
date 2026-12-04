@@ -915,6 +915,65 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
     }
 
 
+def _find_host_isolation_resolution(rec: dict, run_id: str) -> dict | None:
+    """在 suite Case 记录及其历史 attempt 中查找绑定到指定 run_id 的宿主隔离裁定。"""
+    if not isinstance(rec, dict) or not run_id:
+        return None
+    res = rec.get("host_isolation_resolution")
+    if isinstance(res, dict) and str(res.get("run_id") or "") == run_id:
+        return res
+    for attempt in reversed(rec.get("attempts") or []):
+        if not isinstance(attempt, dict):
+            continue
+        ares = attempt.get("host_isolation_resolution")
+        if isinstance(ares, dict) and str(ares.get("run_id") or "") == run_id:
+            return ares
+    return None
+
+
+def _apply_suite_host_isolation_resolution(target_run: Path, isolation: dict) -> None:
+    """将同 suite/case/run 的有效宿主隔离裁定合入量测隔离结果：
+    - 宿主已确认污染持久生效（即使最新扫描干净或仅待核），禁评且同步 contaminated_segments；
+    - 宿主精确 clear_pending 匹配当前原始待核集合时，清除待核阻断（保留原 findings 可溯源）；
+    - 待核集变化、他案/他轮裁定或独立单 run 无对应 suite 登记时，原样保留扫描事实。"""
+    suite_run_dir = (
+        target_run.parent.parent
+        if target_run.name.endswith(".review") and target_run.parent.name == "checkpoints"
+        else target_run
+    )
+    import run_case as rc  # noqa: PLC0415
+    rec, auto_err, in_suite_layout = rc._discover_suite_record_for_checkpoints(suite_run_dir / "checkpoints")
+    if not in_suite_layout or auto_err or not isinstance(rec, dict):
+        return
+    run_id = suite_run_dir.name
+    res = _find_host_isolation_resolution(rec, run_id)
+    if not isinstance(res, dict):
+        return
+    if (
+        res.get("disposition") in ("confirmed_contaminated", "preserved_contaminated")
+        or res.get("formal_scoring_allowed") is False
+    ):
+        segs = list(isolation.get("contaminated_segments") or [])
+        for seg in list(res.get("contaminated_segments") or []) or ["whole"]:
+            if seg and seg not in segs:
+                segs.append(seg)
+        isolation["contaminated"] = True
+        isolation["contaminated_segments"] = segs
+        isolation["host_confirmed_contaminated"] = True
+        isolation["host_isolation_resolution"] = dict(res)
+        isolation["policy_note"] = "已被宿主确认隔离污染，停止正式效果评价，仅保留事后诊断（TEST §6.2）"
+        return
+    if res.get("disposition") == "cleared" and not isolation.get("contaminated"):
+        raw_pending = list(isolation.get("pending_host_check") or [])
+        if raw_pending:
+            sig = rc._pending_isolation_signature(run_id, len(raw_pending), raw_pending)
+            if str(res.get("pending_signature") or "") == sig:
+                isolation["cleared_pending_host_check"] = raw_pending
+                isolation["pending_host_check"] = []
+                isolation["pending_host_check_cleared"] = True
+                isolation["host_isolation_resolution"] = dict(res)
+
+
 def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
     target_run = run_dir or events_path.parent
     checkpoint_integrity: dict | None = None
@@ -1148,6 +1207,7 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
         incomplete.sort(key=lambda item: item["index"])
 
     isolation = scan_isolation_boundary(events, calls, target_run, sessions, cut)
+    _apply_suite_host_isolation_resolution(target_run, isolation)
     if checkpoint_integrity is not None:
         for err_msg in checkpoint_integrity.get("errors") or []:
             item = {
@@ -3124,20 +3184,30 @@ def render(result: dict) -> str:
                  if "review_conclusion" in i else "") for i in result["delegations"]["items"]),
             *(f"    读不了：{p}" for p in result["delegations"]["problems"])]),
         "",
-        "  ── 隔离边界（只读扫描；仅已确认外部访问触发受污染停评）──",
-        *(["    未检出外部访问"
+        "  ── 隔离边界（只读扫描；已确认外部访问或同 run 宿主确污触发受污染停评）──",
+        *(["    **已受污染（宿主已确认）**：影响段："
+           f"{', '.join((result.get('isolation_boundary') or {}).get('contaminated_segments') or ['whole'])}"
+           f"｜正式评分资格：{'允许' if result.get('formal_scoring_allowed') else '禁止'}"]
+          if (result.get("isolation_boundary") or {}).get("contaminated") and not (result.get("isolation_boundary") or {}).get("findings") else
+          ["    未检出外部访问"
            + (f"（仅提及路径文字 {len(result['isolation_boundary'].get('mentions_only') or [])} 条）"
-              if (result.get("isolation_boundary") or {}).get("mentions_only") else "")]
+              if (result.get("isolation_boundary") or {}).get("mentions_only") else "")
+           + f"｜正式评分资格：{'允许' if result.get('formal_scoring_allowed') else '禁止'}"]
           if not (result.get("isolation_boundary") or {}).get("findings") else [
-            (f"    **已受污染**：{len(result['isolation_boundary'].get('confirmed_findings') or [])} 处已确认外部访问"
+            (f"    **已受污染{'（含宿主确污）' if (result.get('isolation_boundary') or {}).get('host_confirmed_contaminated') else ''}**："
+             f"{len(result['isolation_boundary'].get('confirmed_findings') or [])} 处已确认外部访问"
              f"（影响段：{', '.join(result['isolation_boundary']['contaminated_segments'])}；"
              f"待核实 {len(result['isolation_boundary'].get('pending_host_check') or [])} 处，"
              f"失败尝试 {len(result['isolation_boundary'].get('failed_attempts') or [])} 处，"
              f"仅路径文字 {len(result['isolation_boundary'].get('mentions_only') or [])} 条）"
+             f"｜正式评分资格：{'允许' if result.get('formal_scoring_allowed') else '禁止'}"
              if (result.get("isolation_boundary") or {}).get("contaminated") else
-             f"    未确认受污染（待宿主核实 {len(result['isolation_boundary'].get('pending_host_check') or [])} 处，"
-             f"失败尝试 {len(result['isolation_boundary'].get('failed_attempts') or [])} 处，"
-             f"仅路径文字 {len(result['isolation_boundary'].get('mentions_only') or [])} 条；未触发受污染停评）"),
+             f"    未确认受污染（待宿主核实 {len(result['isolation_boundary'].get('pending_host_check') or [])} 处"
+             + (f"，宿主已精确清核 {len(result['isolation_boundary'].get('cleared_pending_host_check') or [])} 处"
+                if (result.get("isolation_boundary") or {}).get("pending_host_check_cleared") else "")
+             + f"，失败尝试 {len(result['isolation_boundary'].get('failed_attempts') or [])} 处，"
+             + f"仅路径文字 {len(result['isolation_boundary'].get('mentions_only') or [])} 条；"
+             + f"正式评分资格：{'允许' if result.get('formal_scoring_allowed') else '禁止'}）"),
             *(f"    - L{f['line']} [{f['segment']}] {f['tool']} {f['kind']}（{f['access']}）→ {f['resolved_path']}"
               + (f" — {f['outcome_detail']}" if f.get("outcome_detail") else "")
               + (" [截断待核]" if f.get("truncated_needs_host_check") else "")

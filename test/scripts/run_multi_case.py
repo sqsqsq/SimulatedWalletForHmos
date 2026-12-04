@@ -1271,6 +1271,12 @@ def _complete_current_attempt(record: dict[str, Any], *, status: str,
                 "status": status, "failure_kind": failure_kind,
                 "retry_action": retry_action, "finished_at": now(),
             })
+            old_run_id = str(attempt.get("run_id") or record.get("run_id") or "")
+            if record.get("isolation"):
+                attempt["isolation"] = dict(record["isolation"])
+            res = record.get("host_isolation_resolution")
+            if isinstance(res, dict) and str(res.get("run_id") or "") == old_run_id:
+                attempt["host_isolation_resolution"] = dict(res)
             return
 
 
@@ -1399,6 +1405,9 @@ def request_case_retry(suite: dict[str, Any], record: dict[str, Any], *,
                        config_index: int, reason: str, failure_kind: str) -> None:
     _complete_current_attempt(record, status="failed", failure_kind=failure_kind,
                               retry_action=reason)
+    # 合法重试进入新 run 前清掉旧 run 的派生隔离与保全标志；旧 run 裁定与证据已归档在 attempts，不串到新 run
+    record["isolation"] = {}
+    record["contamination_acknowledged"] = False
     record["cli_config_index"] = config_index
     record["cli_config_id"] = suite_cli_configurations(suite)[config_index]["id"]
     record["retry_state"] = {
@@ -1977,6 +1986,7 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
     if run_dir_text:
         run_dir_path = Path(run_dir_text)
         ev_file = run_dir_path / "events.jsonl"
+        current_rid = str(record.get("run_id") or "")
         if ev_file.is_file():
             try:
                 _refresh_live_native_sessions(run_dir_path, record)
@@ -1986,6 +1996,7 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
                 import measure_run  # noqa: PLC0415
                 iso = measure_run.scan_events_isolation(ev_file, run_dir_path)
                 record["isolation"] = {
+                    "run_id": current_rid,
                     "contaminated": bool(iso.get("contaminated")),
                     "contaminated_segments": list(iso.get("contaminated_segments") or []),
                     "confirmed_count": len(iso.get("confirmed_findings") or []),
@@ -1995,9 +2006,27 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
                     "confirmed_findings": list(iso.get("confirmed_findings") or [])[:5],
                     "pending_host_check": list(iso.get("pending_host_check") or [])[:5],
                 }
-                record["isolation"] = _effective_isolation(record)
+                record["isolation"] = _effective_isolation(record, run_id=current_rid)
             except Exception:  # noqa: BLE001
                 pass
+        else:
+            existing_iso = record.get("isolation") or {}
+            if existing_iso.get("run_id") != current_rid:
+                record["isolation"] = _effective_isolation(
+                    record,
+                    base_iso={
+                        "run_id": current_rid,
+                        "contaminated": False,
+                        "contaminated_segments": [],
+                        "confirmed_count": 0,
+                        "pending_host_check_count": 0,
+                        "failed_attempts_count": 0,
+                        "open_calls": 0,
+                        "confirmed_findings": [],
+                        "pending_host_check": [],
+                    },
+                    run_id=current_rid,
+                )
     record["source_restore_status"] = source_restore_status(state)
     record["execution_status"] = state.get("execution_status") or record.get("status")
     for key in ("failure_kind", "pipeline", "conclude_reason", "concluded", "early_end_ref",
@@ -5261,13 +5290,30 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
                 iso = measure_run.scan_events_isolation(run_dir / "events.jsonl", run_dir)
             except Exception:  # noqa: BLE001
                 pass
+        cur_rid = str(record.get("run_id") or "")
+        iso = _effective_isolation(record, base_iso=iso, run_id=cur_rid)
+        raw_pending = list(iso.get("pending_host_check") or [])
+        pending_unresolved = False
+        if raw_pending and not iso.get("contaminated"):
+            import run_case as rc  # noqa: PLC0415
+            res = record.get("host_isolation_resolution")
+            sig = rc._pending_isolation_signature(cur_rid, len(raw_pending), raw_pending)
+            pending_unresolved = not (
+                isinstance(res, dict)
+                and res.get("disposition") == "cleared"
+                and str(res.get("run_id") or "") == cur_rid
+                and str(res.get("pending_signature") or "") == sig
+            )
         clean_terminal = record.get("status") == "finished" and bool(closure.get("target_closed"))
         auth_obj, auth_why = _load_source_promotion_auth(
             source_promotion_refs, str(suite.get("suite_id") or ""), str(record["case"]), record.get("run_id"))
         if not scope_ok:
             source_promotion = {"status": "blocked_out_of_scope", "reason": scope_why, "skipped_paths": list(changed)}
         elif iso.get("contaminated"):
-            source_promotion = {"status": "blocked_contaminated", "reason": "隔离边界已确认越界受污染，禁止回灌源码到 demo",
+            source_promotion = {"status": "blocked_contaminated", "reason": "隔离边界已确认越界受污染（含宿主确污），禁止回灌源码到 demo",
+                                "skipped_paths": list(changed)}
+        elif pending_unresolved:
+            source_promotion = {"status": "blocked_pending_isolation", "reason": f"存在 {len(raw_pending)} 项未核实隔离访问（pending_host_check），禁止回灌源码到 demo",
                                 "skipped_paths": list(changed)}
         elif not clean_terminal:
             source_promotion = {"status": "blocked_not_reached",

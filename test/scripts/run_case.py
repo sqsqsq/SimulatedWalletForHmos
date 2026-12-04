@@ -3608,6 +3608,34 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
         ):
             errors.append(f"该 run（{run_dir.name}）已被宿主确认隔离污染，禁止进入正式评分或续更")
 
+    rev_ev_path = checkpoints_dir / f"{point}.review" / "events.jsonl"
+    if rev_ev_path.is_file():
+        try:
+            import measure_run  # noqa: PLC0415
+            rev_iso = measure_run.scan_events_isolation(rev_ev_path, checkpoints_dir / f"{point}.review")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"检查点评审包隔离扫描失败：{exc}")
+        else:
+            if rev_iso.get("contaminated"):
+                segs = "、".join(rev_iso.get("contaminated_segments") or ["whole"])
+                errors.append(f"检查点评审包存在已确认隔离污染（段：{segs}），禁止进入正式评分或回流")
+            else:
+                rev_pending = list(rev_iso.get("pending_host_check") or [])
+                if rev_pending:
+                    res = discovered_record.get("host_isolation_resolution") if isinstance(discovered_record, dict) else None
+                    sig = _pending_isolation_signature(run_dir.name, len(rev_pending), rev_pending)
+                    cleared = (
+                        isinstance(res, dict)
+                        and res.get("disposition") == "cleared"
+                        and str(res.get("run_id") or "") == run_dir.name
+                        and str(res.get("pending_signature") or "") == sig
+                    )
+                    if not cleared:
+                        errors.append(
+                            f"检查点评审包存在 {len(rev_pending)} 项未核实隔离访问（pending_host_check），"
+                            "须先经宿主核实处置后再进入正式评分或回流"
+                        )
+
     return {
         "ok": not errors,
         "physical_ownership_ok": not (tree_phys_errs or dep_phys_errs or rev_phys_errs),
