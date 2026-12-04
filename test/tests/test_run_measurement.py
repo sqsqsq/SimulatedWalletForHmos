@@ -279,14 +279,16 @@ class MeasureReadsRealEvents(unittest.TestCase):
             with self.subTest(command=command):
                 r = self._measure([{"tool_name": "bash", "tool_input": {"command": command}}])
                 self.assertEqual(0, r["reads_checker_source"])
-        r_knowledge = self._measure([
+        for event in (
             {"tool_name": "read", "tool_input": {"filePath": "doc/extensions/knowledge/facts/demo.md"}},
             {"tool_name": "read", "tool_input": {"filePath": "doc/extensions/knowledge/constraints/ux.md"},
              "tool_output": "UX-01 …"},
             {"tool_name": "bash", "tool_input": {"command": "cat framework/specs/phase-rules/spec-rules.yaml"}},
-        ])
-        self.assertEqual(0, r_knowledge["reads_checker_source"])
-        self.assertEqual(3, r_knowledge["reads_rule_text"])
+        ):
+            with self.subTest(event=event):
+                r_knowledge = self._measure([event])
+                self.assertEqual(0, r_knowledge["reads_checker_source"])
+                self.assertEqual(1, r_knowledge["reads_rule_text"])
 
     def test_a_glob_counts_only_when_it_lists_source_files(self):
         """Glob 列的是它的模式要的文件：在 framework 下找 `.md` 不是读源码，找 `.mjs` 才是。"""

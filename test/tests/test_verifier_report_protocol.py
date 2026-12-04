@@ -322,14 +322,22 @@ class TheStoryIsReviewedRegisteredAndDeliveredPart4(TheStoryIsReviewedRegistered
         self.assertNotIn("恢复原件", rec_text, "合法修订的设计记录被当成不可改的材料")
         record.write_text(orig_record, encoding="utf-8")
 
-        # 2) 只改蓝图内容不换 revision：报内容变了（版本仍是 rN）且阻断交付
+        # 2) 只改蓝图内容不换 revision：分别改上报内容与节点 target_state，每次恢复已登记快照后单独验证均阻断交付
         design_kit.change_blueprint(self.root, "REQ-DEMO", design_kit.ACCESS, "本需求没有任何上报动作", "本需求只在提交时上报一次")
         content_out = self.check("--deliver")
         self.assertNotEqual(0, content_out.returncode)
         self.assertIn(f"登记之后蓝图内容变了（版本仍是 r{revision}，内容摘要 ", content_out.stdout + content_out.stderr)
+
+        canonical.write_bytes(bp_bytes)
+        projection.write_bytes(proj_bytes)
+        restored_out = self.check("--deliver")
+        self.assertEqual(0, restored_out.returncode, restored_out.stdout + restored_out.stderr)
+
         design_kit.change_blueprint(self.root, "REQ-DEMO", design_kit.ACCESS, "target_state: refresh trigger",
                                     "target_state: refresh trigger and badge")
-        self.assertNotEqual(0, self.check("--deliver").returncode, "蓝图换版之后旧登记仍被交付")
+        target_out = self.check("--deliver")
+        self.assertNotEqual(0, target_out.returncode, "蓝图节点目标态变了却仍放行交付")
+        self.assertIn(f"登记之后蓝图内容变了（版本仍是 r{revision}，内容摘要 ", target_out.stdout + target_out.stderr)
 
         # 恢复已登记快照后 3) 换蓝图 revision：明确报换版并给出复核重登三步，照做后通过
         canonical.write_bytes(bp_bytes)
@@ -732,22 +740,6 @@ class TheWholeSourceSetIsReviewed(TheStoryIsReviewedRegisteredAndDeliveredCase):
         self.assertIn(f"`{self.FEATURE}/{prd}` —— 设计采用的阅读稿 {prd}", task)
         self.assertNotIn("读不到系统设计（SR）", task, "本地单没有系统设计是正常的")
 
-        # 系统需求缺必备 SR 时在材料索引点名
-        ar_src = self.root / "doc" / "features" / "ARREQ90001" / "AR" / "story-src"
-        ar_src.mkdir(parents=True)
-        (ar_src.parent / "story.md").write_text(STORY_MD, encoding="utf-8")
-        (ar_src / "materials.json").write_text(json.dumps({"schema": 5, "sources": [], "inbox": [], "materials": [], "origins": [], "files": []}), encoding="utf-8")
-        task_mod = (DEV_EXT / "base/hooks/shared/reader-review-task.mjs").resolve().as_uri()
-        ar_proc = subprocess.run(
-            ["node", "--input-type=module", "-e",
-             "const m = await import(process.argv[1]); process.stdout.write(m.readerReviewTask(process.argv[2], 'ARREQ90001'));",
-             task_mod, str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
-        )
-        self.assertEqual(0, ar_proc.returncode, ar_proc.stderr)
-        ar_index = ar_proc.stdout.split("### 本次审查的材料", 1)[1].split("\n### ", 1)[0]
-        self.assertIn("读不到系统设计（SR）", ar_index, "系统需求缺必备来源没点名")
-
         # 3) 产品需求取得 v2 后与已采用的 v1 并存，且同图不同字节落点分别核读
         current = self.root / self.FEATURE / "RR" / "prd.md"
         current.write_bytes(current.read_bytes() + "\n新版补了一句。\n".encode("utf-8"))
@@ -887,6 +879,19 @@ class TheReaderAnswersAndTheLatestReplyIsKept(TheStoryIsReviewedRegisteredAndDel
         self.assertEqual(story, self.story.read_bytes(), "已有结论还被改写成未审")
         self.assertEqual("pass", self.result()["result"])
 
+        # 5) 不改 Story 材料直接 A→A 复审：block 后原样重派取得 pass，另起新报告文件且保留旧 block 报告
+        self.host(reviewer=True)
+        self.story.write_text(self.story.read_text(encoding="utf-8") + "\n同材复审对照。\n", encoding="utf-8")
+        same_block = self.reviewed("block")
+        same_key = self.prepared()["material_key"]
+        self.assertEqual("fail", self.result()["result"])
+        same_pass = self.reviewed("pass")
+        self.assertEqual(same_key, self.prepared()["material_key"], "对照用例意外改变了 material_key")
+        self.assertNotEqual(same_block, same_pass, "不改材料直接复审没有另起新报告文件")
+        self.assertTrue(same_block.is_file(), "同材料复审后旧 block 报告没保留")
+        self.assertTrue(same_pass.is_file())
+        self.assertEqual("pass", self.result()["result"])
+
     def test_no_older_pass_is_searched_after_a_newer_reply(self) -> None:
         """A 通过 → B 也有了回复 → 改回 A：最近一次可消费的是 B 的回复，A 的旧 PASS 不被翻出来复用。"""
         self.reviewed("pass")
@@ -899,7 +904,14 @@ class TheReaderAnswersAndTheLatestReplyIsKept(TheStoryIsReviewedRegisteredAndDel
         self.assertEqual("report_missing", self.result()["result"])
 
     def test_preparing_needs_the_reader_fact(self) -> None:
-        """缺 --reader 或非法取值时按三条能力（含任务合同不可接受，排除阶段 JSON verifier）报错，不写盘。"""
+        """作者可用性判定按三条能力（含排除只收阶段 JSON 的 phase verifier）；缺 --reader 或非法取值时同样按三条能力报错，不写盘。"""
+        head = (DEV_EXT / "base" / "skills" / "story" / "phases" / "design.md").read_text(encoding="utf-8") \
+            .split("## 五、独立审查、登记与交付", 1)[1].split("2. **派审**", 1)[0]
+        for needle in ("业务材料只读", "能写这一次分配给它的报告文件", "完整的完成回复",
+                       "只收阶段 JSON 请求的阶段 verifier 不是"):
+            self.assertIn(needle, head, f"作者可用性判定少了「{needle}」")
+        self.assertNotIn("能接收自足只读任务", head, "又按「能收只读任务」挑读者")
+
         before = self.tree()
         for args in (("review", "--action", "prepare"),
                      ("review", "--action", "prepare", "--reader", "maybe"),
@@ -1419,6 +1431,15 @@ class ReviewTaskReachesTheVerifier(ReviewTaskReachesTheVerifierCase):
         """登记着而盘上读不到：审查要知道这一张现在看不了，不是「作者没用它」。"""
         text = self.inject()
         self.assertIn("盘上读不到", text)
+
+    def test_the_index_names_a_missing_required_source(self) -> None:
+        """该有而读不到的来源在索引里点名：系统需求缺系统设计要说，本地需求没有它是正常的。"""
+        feature = self.root / "doc" / "features" / FEATURE
+        index = lambda name: self.inject(name).split("### 本次审查的材料", 1)[1].split("\n### ", 1)[0]  # noqa: E731
+        self.assertNotIn("读不到系统设计（SR）", index(FEATURE), "本地单没有系统设计是正常的")
+        remote = f"AR{FEATURE}"
+        shutil.copytree(feature, feature.parent / remote)
+        self.assertIn("读不到系统设计（SR）", index(remote), "系统需求缺必备来源没点名")
 
 
 

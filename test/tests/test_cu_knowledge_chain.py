@@ -351,21 +351,6 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertIn(f"| {KNOWLEDGE_REF} |", out["review"], "审查任务没按条目列出实体上的义务")
         self.assertIn("刷新失败时记一条带页面与原因的日志 · ut", out["review"])
 
-        # 本 CU 自己承担的角色没有实体时（经同源 CU derivation 重算）：只点名本 CU 的「节点表」，不点名别的单位的角色「上下文」
-        with tempfile.TemporaryDirectory() as td:
-            no_role_root = make_project(root=Path(td) / "p")
-            design(no_role_root, False, self.PATTERN, self.ELSEWHERE, self.FACTS, self.PENDING, self.NESTED,
-                   self.ACCEPTANCE, self.USE_CASES, self.REVIEW, self.BRIDGED)
-            for step in self.STEPS:
-                prepare(no_role_root, step)
-            proc = subprocess.run(["node", "--input-type=module", "-e", PROBE, no_role_root.as_posix(), CU],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-            self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-            missing_role_gate = json.loads(proc.stdout)["gate"]
-        self.assertIn("「节点表」", missing_role_gate)
-        self.assertIn("没有实体承担", missing_role_gate)
-        self.assertNotIn("「上下文」", missing_role_gate)
-
 
     def test_the_stat_detail_reaches_author_and_reviewer_in_full(self) -> None:
         """没有 plan.md：埋点明细正文、方法说明与验收完整条目原样送到 plan 作者与审查。"""
@@ -453,6 +438,18 @@ class TheDerivedUnitWithItsRole(ChainCase):
         review = self.spec_probe()["review"]
         self.assertIn(f"| {KNOWLEDGE_REF} |", review)
         self.assertIn("| 需求级公共依据（无落点） |", review)
+
+
+class AMissingOwnRoleIsNamed(ChainCase):
+    """本单位承担的角色没有实体：点名那个角色，不点名别的施工单位的角色。"""
+    WITH_ROLES = False
+    STEPS = ("materialize", "freeze")
+
+    def test_only_the_units_own_role_is_asked_for(self) -> None:
+        gate = self.probe()["gate"]
+        self.assertIn("「节点表」", gate)
+        self.assertIn("没有实体承担", gate)
+        self.assertNotIn("「上下文」", gate)
 
 
 class ADerivedContractIsAnInputUntilThePlanWritesIt(ChainCase):

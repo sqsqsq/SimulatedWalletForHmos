@@ -1448,6 +1448,34 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
             self.assertFalse(got["bindings"][neg]["ok"], f"原生未拒绝绑定反例 {neg}: {got['bindings'][neg]}")
 
 
+class OneUnitShortIsNotTheWholeRequirement(unittest.TestCase):
+    """多个施工单位：逐个列身份与结论，有一个没到整单就没到。
+
+    **分支消费用例**：原生观测结果由这里给出（只核扩展这一侧怎么汇总）。
+    """
+
+    FROZEN = {"status": "frozen", "source": "feature", "phase_chain": ["coding"]}
+    NATIVE = {"blueprint": {"status": "ok", "admitted": True, "projection": "valid", "issues": []}, "problems": [], "units": [
+        {"change_unit_id": "a", "feature_id": "cu-a", "feature_path": "doc/features/bp/a", "scope": FROZEN,
+         "design": {"verdict": "constructable", "issues": []},
+         "phases": {"spec": {"kind": "satisfied", "obligations": ["acceptance-context:candidate"], "unsatisfied": [], "issues": []}}},
+        {"change_unit_id": "b", "feature_id": "cu-b", "feature_path": "doc/features/bp/b", "scope": FROZEN,
+         "design": {"verdict": "constructable", "issues": []},
+         "phases": {"spec": {"kind": "satisfied", "obligations": ["acceptance-context:candidate"], "unsatisfied": [],
+                             "issues": ["acceptance-context:candidate: input binding stale doc/features/bp/blueprint/component-blueprint.yaml"]}}}]}
+
+    def test_the_unit_that_is_short_is_named(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(end_target, "observe_native", return_value=self.NATIVE):
+            short = end_target.observe(Path(tmp), "doc/features", "REQ", {"kind": "phase", "phase": "spec"},
+                                       case={"blueprint_id": "bp"}, story_build=STORY_BUILD)
+        self.assertFalse(short["reached"])
+        self.assertEqual({"a": "reused", "b": "open"}, {u["change_unit_id"]: u["phases"]["spec"]["state"] for u in short["units"]})
+        self.assertEqual(1, len(short["missing"]))
+        self.assertIn("施工单位 b 的 acceptance-context:candidate: input binding stale", short["missing"][0])
+        self.assertEqual(("b", "spec"), end_target.first_open(short))
+
+
 class TheStoryToPlanTargetAggregatesPlanAndStory(unittest.TestCase):
     """2.0.8 S06/R1：Story 起手到可交开发 Plan（start_phase=story + end_at=phase:plan）的同一聚合终点。
 
@@ -1616,31 +1644,6 @@ class TheStoryToPlanTargetAggregatesPlanAndStory(unittest.TestCase):
             self.assertFalse(bad_ver["units"][0]["phases"]["plan"]["native"]["verifier"]["ok"])
         finally:
             self.report_path.write_bytes(kept_report)
-
-        # 5) 多施工单位：有一个没到整单就没到，点名缺口施工单位与状态
-        frozen = {"status": "frozen", "source": "feature", "phase_chain": ["coding"]}
-        multi_spec_short = {
-            "blueprint": {"status": "ok", "admitted": True, "projection": "valid", "issues": []},
-            "problems": [],
-            "units": [
-                {"change_unit_id": "a", "feature_id": "cu-a", "feature_path": "doc/features/bp/a", "scope": frozen,
-                 "design": {"verdict": "constructable", "issues": []},
-                 "phases": {"spec": {"kind": "satisfied", "obligations": ["acceptance-context:candidate"], "unsatisfied": [], "issues": []}}},
-                {"change_unit_id": "b", "feature_id": "cu-b", "feature_path": "doc/features/bp/b", "scope": frozen,
-                 "design": {"verdict": "constructable", "issues": []},
-                 "phases": {"spec": {"kind": "satisfied", "obligations": ["acceptance-context:candidate"], "unsatisfied": [],
-                                     "issues": ["acceptance-context:candidate: input binding stale doc/features/bp/blueprint/component-blueprint.yaml"]}}},
-            ],
-        }
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(end_target, "observe_native", return_value=multi_spec_short):
-            short = end_target.observe(Path(tmp), "doc/features", "REQ", {"kind": "phase", "phase": "spec"},
-                                       case={"blueprint_id": "bp"}, story_build=STORY_BUILD)
-        self.assertFalse(short["reached"])
-        self.assertEqual({"a": "reused", "b": "open"}, {u["change_unit_id"]: u["phases"]["spec"]["state"] for u in short["units"]})
-        self.assertEqual(1, len(short["missing"]))
-        self.assertIn("施工单位 b 的 acceptance-context:candidate: input binding stale", short["missing"][0])
-        self.assertEqual(("b", "spec"), end_target.first_open(short))
 
     def test_spec_only_frozen_and_multi_cu_short_are_rejected_for_story_to_plan(self) -> None:
         # 1) 只请求 Spec 后冻结（plan 不在 phase_chain，requested_results 无 plan.md）→ 绝不假绿

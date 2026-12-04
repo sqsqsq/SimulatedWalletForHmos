@@ -158,29 +158,96 @@ class TheOrderIsSnapshotThenPromoteThenResume(unittest.TestCase):
         self.assertIn("promote-checkpoint", src)
 
     def test_the_snapshot_is_what_gets_promoted(self) -> None:
-        """回流的是固定下来的那一份，不是还在跑第二段的工作区；分段身份按实际走到的那一段定。"""
-        src = (SCRIPTS / "run_multi_case.py").read_text(encoding="utf-8")
-        body = src.split("def command_promote_checkpoint", 1)[1].split("\ndef ", 1)[0]
-        self.assertIn("checkpoints", body)
-        self.assertIn("_promote_tree(anchored_source", body, "回流没走保留两边的那条路")
-        tree = src.split("def _promote_tree", 1)[1].split("\ndef ", 1)[0]
-        self.assertIn("destination_conflict", tree, "目的地有不同内容时没有保留两边")
+        """回流的是固定下来的那一份，不是还在跑第二段的工作区；6 场分段身份均通过真实回流落地到对应的 promoted_feature_name。"""
+        cases = (
+            ("只跑了第一段、没到检查点", {"after_initial": "update", "status": "stop_failed"}, ("initial", True), "AR-1"),
+            ("第一段到了检查点", {"after_initial": "update", "status": "concluded_by_host", "checkpoints": {"initial": {"path": "x"}}}, ("initial", False), "AR-1"),
+            ("续跑了第二段、没到检查点", {"after_initial": "update", "status": "stopped", "resumed_update": {"text": "t"},
+                                  "checkpoints": {"initial": {"path": "x"}}}, ("update", True), "AR-1-update"),
+            ("第二段到了检查点", {"after_initial": "update", "status": "finished", "resumed_update": {"text": "t"},
+                            "checkpoints": {"initial": {"path": "x"}, "update": {"path": "y"}}}, ("update", False), "AR-1-update"),
+            ("单段单自然到达目标", {"status": "finished"}, ("initial", False), "AR-1"),
+            ("单段单被停", {"status": "stopped"}, ("initial", True), "AR-1"),
+        )
+        for name, fields, want_seg, want_dir in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="cp-promote-seg-") as tmp:
+                root = Path(tmp)
+                demo = root / "demo"
+                demo.mkdir()
+                ws = root / "ws"
+                (ws / "doc" / "features" / "AR-1").mkdir(parents=True)
+                (ws / "doc" / "features" / "AR-1" / "story.md").write_text(f"稿件-{name}", encoding="utf-8")
+                bundle = root / "bundle"
+                baseline_path = bundle / "cases" / "c" / "workspace-baseline.json"
+                baseline_path.parent.mkdir(parents=True)
+                rmc.write_json(baseline_path, rmc.snapshot_workspace_sources(ws))
+                features_root = root / "maintenance" / "doc" / "features"
+                suite = {"bundle_root": str(bundle), "main_source_baseline": rmc.snapshot_workspace_sources(demo)}
+                record = {
+                    "case": "c", "feature": "AR-1", "workspace": str(ws),
+                    "workspace_baseline": str(baseline_path),
+                    "execution_status": fields["status"], **fields,
+                }
+                with unittest.mock.patch.object(rmc, "DEMO_ROOT", demo), \
+                        unittest.mock.patch.object(rmc, "FEATURES_ROOT", features_root), \
+                        unittest.mock.patch.object(rmc, "run_pointer_state", return_value=None):
+                    res = rmc.promote_case_workspace(suite, record)
+                self.assertEqual("promoted", res["status"], res)
+                self.assertEqual(want_seg, (res["segment"], res["partial"]), name)
+                self.assertEqual(f"稿件-{name}", (features_root / want_dir / "story.md").read_text(encoding="utf-8"))
+                other_dir = "AR-1-update" if want_dir == "AR-1" else "AR-1"
+                self.assertFalse((features_root / other_dir).exists(), f"{name} 不应落到 {other_dir}")
 
-        cases = {
-            "只跑了第一段、没到检查点": ({"after_initial": "update", "status": "stop_failed"}, ("initial", True)),
-            "第一段到了检查点": ({"after_initial": "update", "checkpoints": {"initial": {"path": "x"}}}, ("initial", False)),
-            "续跑了第二段、没到检查点": ({"after_initial": "update", "resumed_update": {"text": "t"},
-                                  "checkpoints": {"initial": {"path": "x"}}}, ("update", True)),
-            "第二段到了检查点": ({"after_initial": "update", "resumed_update": {"text": "t"},
-                            "checkpoints": {"initial": {"path": "x"}, "update": {"path": "y"}}}, ("update", False)),
-            "单段单自然到达目标": ({"status": "finished"}, ("initial", False)),
-            "单段单被停": ({"status": "stopped"}, ("initial", True)),
-        }
-        for name, (record, want) in cases.items():
-            with self.subTest(name):
-                self.assertEqual(want, rmc.finalize_segment(record))
-        self.assertEqual(("AR-1", "AR-1-update"), (rmc.promoted_feature_name("AR-1", "initial"),
-                                                     rmc.promoted_feature_name("AR-1", "update")))
+        # 检查点快照回流：即使工作区已被第二段改写，command_promote_checkpoint 仍只回流锚定快照，目的地有冲突时保留两边
+        with tempfile.TemporaryDirectory(prefix="cp-promote-snap-") as tmp:
+            root = Path(tmp)
+            demo = root / "demo"
+            demo.mkdir()
+            suites_root = root / "suites"
+            bundle = suites_root / "suite-cp"
+            ws = root / "ws"
+            (ws / "doc" / "features" / "AR-1").mkdir(parents=True)
+            (ws / "doc" / "features" / "AR-1" / "story.md").write_text("第二段还在改的草稿", encoding="utf-8")
+            cp_dir = bundle / "cases" / "c" / "run-1" / "checkpoints"
+            snapshot = cp_dir / "initial"
+            snapshot.mkdir(parents=True)
+            (snapshot / "story.md").write_text("第一段固定快照", encoding="utf-8")
+            digest = rmc._checkpoint_tree_digest(snapshot)
+            deps = cp_dir / "initial.dependencies"
+            deps.mkdir(parents=True)
+            (deps / "manifest.json").write_bytes(
+                (json.dumps({"status": "complete", "tree_digest": digest, "dependencies": []}) + "\n").encode("utf-8"))
+            dep_sha = hashlib.sha256((deps / "manifest.json").read_bytes()).hexdigest()
+            rev = cp_dir / "initial.review"
+            rev.mkdir(parents=True)
+            ev_bytes = b'{"seq":1,"type":"text","content":"ok"}\n'
+            (rev / "events.jsonl").write_bytes(ev_bytes)
+            (rev / "manifest.json").write_bytes((json.dumps({
+                "schema_version": 2, "tree_digest": digest, "dependencies_manifest_sha256": dep_sha,
+                "files": {"events.jsonl": hashlib.sha256(ev_bytes).hexdigest()}, "missing_items": [],
+            }) + "\n").encode("utf-8"))
+            rev_sha = hashlib.sha256((rev / "manifest.json").read_bytes()).hexdigest()
+            record = {
+                "case": "c", "run_id": "run-1", "feature": "AR-1", "status": "awaiting_reply",
+                "checkpoints": {"initial": {
+                    "path": str(snapshot), "digest": digest,
+                    "dependencies": {"path": str(deps), "manifest_sha256": dep_sha},
+                    "review": {"path": str(rev), "manifest_sha256": rev_sha},
+                }},
+            }
+            rmc.write_json(bundle / "suite.json", {"bundle_root": str(bundle), "case_states": {"c": record}, "events": []})
+            features_root = root / "maintenance" / "doc" / "features"
+            with unittest.mock.patch.object(rmc, "DEMO_ROOT", demo), \
+                    unittest.mock.patch.object(rmc, "FEATURES_ROOT", features_root), \
+                    unittest.mock.patch.object(rmc, "SUITES_ROOT", suites_root), \
+                    unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    unittest.mock.patch("sys.stdout"):
+                self.assertEqual(0, rmc.command_promote_checkpoint("suite-cp", "c", "initial"))
+                self.assertEqual("第一段固定快照", (features_root / "AR-1" / "story.md").read_text(encoding="utf-8"))
+                (features_root / "AR-1" / "story.md").write_text("目的地已有不同内容", encoding="utf-8")
+                self.assertEqual(1, rmc.command_promote_checkpoint("suite-cp", "c", "initial"))
+                self.assertEqual("目的地已有不同内容", (features_root / "AR-1" / "story.md").read_text(encoding="utf-8"))
+                self.assertEqual("第一段固定快照", (snapshot / "story.md").read_text(encoding="utf-8"))
 
 
 class TheTwoSegmentsLandInDifferentPlaces(unittest.TestCase):
@@ -442,17 +509,90 @@ class TheSecondCheckpointShowsTheReviewClosure(unittest.TestCase):
         self.assertNotIn("coding", out, "没有产物的阶段不该出现")
 
     def test_phase_results_carry_the_review_apart_from_closure(self) -> None:
-        facts = {"responsible_phases": ["spec", "plan"], "units": [{
-            "change_unit_id": "cu1", "feature_id": "cu-x", "feature_path": "doc/features/AR1", "design": "constructable",
-            "phases": {p: {"state": "open", "missing": []} for p in ("spec", "plan")}}]}
-        results = rc.build_phase_results("AR1", "spec", {}, facts)
-        self.assertEqual("completed_with_prior_review", results["spec@cu1"]["review"]["mode"])
-        self.assertFalse(results["spec@cu1"]["review"]["report_adopted"])
-        closure = rc.units_review_closure(facts)
-        self.assertEqual("completed_with_prior_review", closure["cu1"]["spec"]["mode"])
-        src = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        at = src.index('feed.emit("update_checkpoint"')
-        self.assertIn("closure=units_review_closure(facts)", src[at:at + 300])
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from contextlib import redirect_stdout  # noqa: PLC0415
+        from tools.cli.models import EventPage, RunHandle  # noqa: PLC0415
+
+        facts = {
+            "end_at": "phase:plan",
+            "target_closed": True,
+            "target_complete": True,
+            "target_missing": [],
+            "responsible_phases": ["spec", "plan"],
+            "units": [{
+                "change_unit_id": "cu1", "feature_id": "cu-x",
+                "feature_path": "doc/features/AR1", "design": "constructable",
+                "phases": {p: {"state": "open", "missing": []} for p in ("spec", "plan")},
+            }],
+        }
+
+        class FakeClient:
+            def __init__(self, *a, **k) -> None:
+                pass
+
+            def start(self, request):
+                return RunHandle(run_id="r-cli", status="running")
+
+            def poll(self, run_id, **k):
+                return EventPage(run_id=run_id, cursor=0, next_cursor=0, has_more=False, events=[],
+                                 run={"status": "succeeded", "session_id": "s-upd"})
+
+            def stop(self, *a, **k) -> None:
+                pass
+
+        out_root = self.tmp / "out"
+        out_dir = out_root / "c-upd" / "r-upd"
+        out_dir.mkdir(parents=True)
+        (out_dir / rc.RESUME_FILE).write_text(
+            json.dumps({"text": "继续第二段", "source_run_id": "r-init", "initial_digest": "d1"}),
+            encoding="utf-8",
+        )
+        case = {"id": "c-upd", "ar": "AR1", "prompt": "更新",
+                "start_phase": "story", "end_at": "phase:plan", "after_initial": "update"}
+        with unittest.mock.patch.object(rc, "OUT_ROOT", out_root), \
+                unittest.mock.patch.object(rc, "TARGET", self.tmp), \
+                unittest.mock.patch.object(rc, "CliClient", FakeClient), \
+                unittest.mock.patch.object(rc, "_load_case", return_value=(case, out_dir, "AR1")), \
+                unittest.mock.patch.object(rc, "select_cli", return_value={
+                    "id": "opencode-test", "name": "opencode", "model": "test-model", "profile": "build"}), \
+                unittest.mock.patch.object(rc, "cli_version", return_value={"value": "test", "why": None}), \
+                unittest.mock.patch.object(rc, "snapshot_phase_slot", return_value=None), \
+                unittest.mock.patch.object(rc, "restore_phase_slot", return_value="absent"), \
+                unittest.mock.patch.object(rc, "update_round", side_effect=[
+                    {"open": False, "last_closed": "u1"},
+                    {"open": False, "last_closed": "u2"},
+                ]), \
+                unittest.mock.patch.object(rc, "publish_closure", return_value=facts), \
+                unittest.mock.patch.object(rc, "closure_facts", return_value=facts), \
+                unittest.mock.patch.object(rc, "pop_conclude_request", return_value=None), \
+                unittest.mock.patch.object(rc, "reading_turn", return_value=None), \
+                unittest.mock.patch.object(rc, "_run_story_gates", return_value={"story_build_check": "pass"}), \
+                unittest.mock.patch.object(rc, "wait_at_update_checkpoint", return_value={
+                    "reason": "done", "segment": "update", "turn": 1}), \
+                unittest.mock.patch.object(rc, "run_gates", return_value={
+                    "story_build_check": "pass", "harness_spec@cu1": "pass", "harness_plan@cu1": "pass"}), \
+                unittest.mock.patch.object(rc, "reconcile_update_receipts", return_value={}), \
+                unittest.mock.patch.object(rc, "_freeze_dependencies", return_value={"ok": True, "status": "complete"}), \
+                redirect_stdout(io.StringIO()), \
+                unittest.mock.patch("sys.stderr"):
+            code = rc.foreground("c-upd", prepared=True, run_id="r-upd", resume_update_from_initial=True)
+        self.assertEqual(0, code)
+        live_events = [json.loads(line) for line in (out_dir / "live.jsonl").read_text(encoding="utf-8").splitlines()
+                       if line.strip()]
+        cp_event = next(e for e in live_events if e.get("type") == "update_checkpoint")
+        expected_review_closure = rc.units_review_closure(facts)
+        self.assertEqual("u2", cp_event.get("round"))
+        self.assertEqual(expected_review_closure, cp_event.get("closure"))
+        self.assertEqual("completed_with_prior_review", cp_event["closure"]["cu1"]["spec"]["mode"])
+        self.assertFalse(cp_event["closure"]["cu1"]["spec"]["report_adopted"])
+
+        state_saved = json.loads((out_dir / "state.json").read_text(encoding="utf-8"))
+        spec_res = state_saved["phase_results"]["spec@cu1"]
+        self.assertEqual("completed_with_prior_review", spec_res["review"]["mode"])
+        self.assertFalse(spec_res["review"]["report_adopted"])
+        self.assertEqual("open", spec_res["closure_status"])
+        self.assertNotEqual(cp_event["closure"], state_saved.get("closure"))
 
 
 class ReportAdoptedMeansTheCurrentReportPassedAndWasTakenIn(unittest.TestCase):

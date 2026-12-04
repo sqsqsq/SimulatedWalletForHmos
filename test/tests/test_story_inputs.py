@@ -246,9 +246,17 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
         matrix_pkg = self.inputs()
         cmds = self.image_command_lines(matrix_pkg)
         self.assertEqual(3, len(cmds), f"三张不同的图应各一条命令（同图别名不拆、异图不并），实际 {len(cmds)} 条")
-        self.assertIn("签约页.png", cmds[0], "首选路径不可读时命令应指向可读别名")
-        self.assertIn("同一张图的其它落点", matrix_pkg)
-        self.assertIn("是同一张，只引一次", matrix_pkg)
+        for expected_path in (
+            f"doc/features/{FEATURE}/sources/签约页-v1/签约页.png",
+            f"doc/features/{FEATURE}/sources/需求说明-v1/images/img3.png",
+            f"doc/features/{FEATURE}/sources/x-v1/images/two.png",
+        ):
+            hits = [c for c in cmds if expected_path in c]
+            self.assertEqual(1, len(hits), f"{expected_path} 应恰好出 1 条命令，实际 {hits}")
+        self.assertEqual([], [c for c in cmds if "sources/对照页-v1/对照页.png" in c],
+                         "同图第二落点不应单独出命令")
+        self.assertIn("同一张图的其它落点：sources/需求说明-v1/images/没有了.png（**是同一张，只引一次**）", matrix_pkg)
+        self.assertIn("同一张图的其它落点：sources/对照页-v1/对照页.png（**是同一张，只引一次**）", matrix_pkg)
 
     def put_manifest(self, payload) -> None:
         (self.feature_root / "AR" / "story-src" / "materials.json").write_text(

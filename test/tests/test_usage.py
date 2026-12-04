@@ -255,12 +255,18 @@ class Completion(UsageCase):
         self.assertEqual({"spent": 1799}, self.steps()["spec"], "重复收尾多记了")
         self.assertFalse(self.state_file.exists(), "结算后留下了空的运行态")
 
-        # 同秒内两毫秒时间点（T0+700ms → T0+900ms）通过真实 finalize 照常计时（0 秒）
+        # 同秒内两毫秒时间点（T0+700ms → T0+900ms）通过真实 finalize 照常计时（0 秒）；尾数 > 0.5s 走 round()（9.7s → 10）
         self.at_time("begin", "plan", T0 + timedelta(milliseconds=700))
         self.close_phase("plan", T0 + timedelta(milliseconds=800))
         fin = self.at_time("finalize", "plan", T0 + timedelta(milliseconds=900))
         self.assertTrue(fin["ok"], fin)
         self.assertEqual({"spent": 0}, self.steps()["plan"])
+
+        self.at_time("begin", "coding", T0)
+        self.close_phase("coding", T0 + timedelta(seconds=5))
+        fin_round = self.at_time("finalize", "coding", T0 + timedelta(seconds=9, milliseconds=700))
+        self.assertTrue(fin_round["ok"], fin_round)
+        self.assertEqual({"spent": 10}, self.steps()["coding"])
 
         # update 起点带毫秒、收口时刻只到秒：同秒收口照常计时（0 秒）
         folder = self.fr() / "AR" / "story-src" / "updates" / "u1"

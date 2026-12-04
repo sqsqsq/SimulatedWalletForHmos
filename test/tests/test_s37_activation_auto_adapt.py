@@ -125,13 +125,23 @@ def _write_valid_review(ext: Path, digest: str, files: list[str]) -> bytes:
 class S37ActivationAutoAdaptTests(unittest.TestCase):
     """覆盖 S37 原生 activation local step、prepare-skill、分流与保持、异常拒绝和桥冲突保护。"""
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._pkg_tmp = tempfile.TemporaryDirectory(prefix="s37-shared-pkg-")
+        cls.pkg = Path(cls._pkg_tmp.name) / "pkg"
+        publish_to_demo.pack_external_base(DEV_EXT, cls.pkg)
+        assert not (cls.pkg / ".adapt").exists()
+        assert not (cls.pkg / ".gitignore").exists()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._pkg_tmp.cleanup()
+
     def test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s37-lifecycle-") as td:
             root = Path(td)
             pkg_209 = root / "pkg-2.0.8"
-            publish_to_demo.pack_external_base(DEV_EXT, pkg_209)
-            self.assertFalse((pkg_209 / ".adapt").exists())
-            self.assertFalse((pkg_209 / ".gitignore").exists())
+            shutil.copytree(self.pkg, pkg_209)
 
             # 1) S41 证据组 1：新包首装默认启用 → 无 activation、无 .adapt/、无 install-input.json；
             #    prepare-skill 仅打开唯一顶层 story，3 个多余顶层桥退场，零写共享业务文件
@@ -226,10 +236,7 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             dirty_non_fw = [l for l in _run(["git", "status", "--porcelain"], clone_a).stdout.splitlines() if l.strip() != "?? framework/"]
             self.assertEqual([], dirty_non_fw, f"干净克隆运行后不得产生非忽略改动：{dirty_non_fw}")
 
-            # 6) 1.x 官方支持原生迁移场景（860cf4e2 副本）：清旧保 knowledge → framework-init → 相对源 install → 授权覆盖旧桥 + 自定义桥保持 + 前台 later/now 选择
-            self._assert_legacy_1x_native_migration(root, pkg_209)
-
-            # 7) S41/S44 共用后继升版→停用→卸载→inspect 校验（全新历史）
+            # 6) S41/S44 共用后继升版→停用→卸载→inspect 校验（全新历史）
             self._assert_post_adapt_upgrade_disable_uninstall_lifecycle(
                 repo_a, pkg_209, watched, snap_bytes, work_note, work_bytes, adapt_gi,
             )
@@ -320,153 +327,156 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual(0, p_ps_ok.returncode, "S41 缺适配临时目录或待审知识不得阻断普通 /story prepare-skill")
             self.assertEqual(1, _run(["node", str(scan), "--status", "--target", str(repo)], repo).returncode)
 
-    def _assert_legacy_1x_native_migration(self, root: Path, pkg_src: Path) -> None:
+    def test_s37_legacy_1x_native_migration(self) -> None:
         """真实旧 demo（保留基线提交 860cf4e2）副本按官方支持的 1.x 原生迁移四步升级：清旧保 knowledge → 手建三行 2.0 host → framework-init → 相对源 install → verify → 逐项授权覆盖旧桥 + 自定义桥保持 + 前台「稍后 / 现在适配」双选择。"""
-        repo = root / "demo-copy"
-        # 从保留的历史基线 860cf4e2 导出真实 1.x demo（排除 framework/node_modules 等），仓内 demo 切 2.0 后仍恒测真实旧布局
-        tar_path = root / "legacy-demo.tar"
-        p_arch = _run(["git", "archive", "--format=tar", "-o", str(tar_path), "860cf4e2", "demo"], REPO_ROOT)
-        self.assertEqual(0, p_arch.returncode, p_arch.stdout + p_arch.stderr)
-        extract_root = root / "extracted"
-        extract_root.mkdir()
-        with tarfile.open(tar_path, "r") as tf:
-            members = [
-                m for m in tf.getmembers()
-                if m.name != "demo/framework" and not m.name.startswith("demo/framework/") and "/node_modules/" not in m.name
-            ]
-            tf.extractall(extract_root, members=members, filter="data")
-        shutil.move(str(extract_root / "demo"), str(repo))
-        # 隔离复制当前 framework（仅 node_modules 联接，避免 init-orchestrate 报告落进仓内 demo/framework/harness/reports）
-        shutil.copytree(FW_SRC, repo / "framework", ignore=shutil.ignore_patterns("node_modules", "reports"))
-        nm_dst = repo / "framework" / "harness" / "node_modules"
-        nm_src = FW_SRC / "harness" / "node_modules"
-        if os.name == "nt":
-            subprocess.run(["cmd", "/c", "mklink", "/J", str(nm_dst), str(nm_src)], check=True, capture_output=True)
-        else:
-            nm_dst.symlink_to(nm_src, target_is_directory=True)
-        # 放入无关文件与自定义手写桥，验证绝不被误删/误登记/未经授权覆盖
-        unrelated_md = repo / "doc" / "extensions" / "knowledge" / "README-keep.md"
-        unrelated_md.write_text("# 无关说明\n\n非三类知识，应原样保留。\n", encoding="utf-8")
-        custom_bridge = repo / ".opencode" / "skill" / "custom-team" / "SKILL.md"
-        custom_bridge.parent.mkdir(parents=True, exist_ok=True)
-        custom_bridge_bytes = b"# team custom skill\n"
-        custom_bridge.write_bytes(custom_bridge_bytes)
-        _run(["git", "init", "-b", "main"], repo)
-        _run(["git", "config", "core.autocrlf", "false"], repo)
-        _run(["git", "config", "user.email", "t@example.local"], repo)
-        _run(["git", "config", "user.name", "Test"], repo)
-        _run(["git", "add", "."], repo)
-        _run(["git", "commit", "-m", "legacy demo 1.x snapshot"], repo)
-
-        ext = repo / "doc" / "extensions"
-        # 步骤 1：先将旧独审报告备份到扩展根外（同时 Git 历史仍保全），删除 doc/extensions 下除 knowledge/ 外的所有文件与目录
-        backup_review = root / "backup-old-knowledge-review.md"
-        shutil.copy2(ext / ".adapt" / "knowledge-review.md", backup_review)
-        for child in list(ext.iterdir()):
-            if child.name == "knowledge":
-                continue
-            if child.is_dir():
-                shutil.rmtree(child)
+        with tempfile.TemporaryDirectory(prefix="s37-legacy-1x-") as td:
+            root = Path(td)
+            pkg_src = self.pkg
+            repo = root / "demo-copy"
+            # 从保留的历史基线 860cf4e2 导出真实 1.x demo（排除 framework/node_modules 等），仓内 demo 切 2.0 后仍恒测真实旧布局
+            tar_path = root / "legacy-demo.tar"
+            p_arch = _run(["git", "archive", "--format=tar", "-o", str(tar_path), "860cf4e2", "demo"], REPO_ROOT)
+            self.assertEqual(0, p_arch.returncode, p_arch.stdout + p_arch.stderr)
+            extract_root = root / "extracted"
+            extract_root.mkdir()
+            with tarfile.open(tar_path, "r") as tf:
+                members = [
+                    m for m in tf.getmembers()
+                    if m.name != "demo/framework" and not m.name.startswith("demo/framework/") and "/node_modules/" not in m.name
+                ]
+                tf.extractall(extract_root, members=members, filter="data")
+            shutil.move(str(extract_root / "demo"), str(repo))
+            # 隔离复制当前 framework（仅 node_modules 联接，避免 init-orchestrate 报告落进仓内 demo/framework/harness/reports）
+            shutil.copytree(FW_SRC, repo / "framework", ignore=shutil.ignore_patterns("node_modules", "reports"))
+            nm_dst = repo / "framework" / "harness" / "node_modules"
+            nm_src = FW_SRC / "harness" / "node_modules"
+            if os.name == "nt":
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(nm_dst), str(nm_src)], check=True, capture_output=True)
             else:
-                child.unlink()
-        self.assertEqual(["knowledge"], sorted(p.name for p in ext.iterdir()))
+                nm_dst.symlink_to(nm_src, target_is_directory=True)
+            # 放入无关文件与自定义手写桥，验证绝不被误删/误登记/未经授权覆盖
+            unrelated_md = repo / "doc" / "extensions" / "knowledge" / "README-keep.md"
+            unrelated_md.write_text("# 无关说明\n\n非三类知识，应原样保留。\n", encoding="utf-8")
+            custom_bridge = repo / ".opencode" / "skill" / "custom-team" / "SKILL.md"
+            custom_bridge.parent.mkdir(parents=True, exist_ok=True)
+            custom_bridge_bytes = b"# team custom skill\n"
+            custom_bridge.write_bytes(custom_bridge_bytes)
+            _run(["git", "init", "-b", "main"], repo)
+            _run(["git", "config", "core.autocrlf", "false"], repo)
+            _run(["git", "config", "user.email", "t@example.local"], repo)
+            _run(["git", "config", "user.name", "Test"], repo)
+            _run(["git", "add", "."], repo)
+            _run(["git", "commit", "-m", "legacy demo 1.x snapshot"], repo)
 
-        # 步骤 2：手动在 doc/extensions/ 新建三行 2.0 host manifest.yaml
-        (ext / "manifest.yaml").write_text('schema_version: "2.0"\nkind: host\nplugins: {}\n', encoding="utf-8")
+            ext = repo / "doc" / "extensions"
+            # 步骤 1：先将旧独审报告备份到扩展根外（同时 Git 历史仍保全），删除 doc/extensions 下除 knowledge/ 外的所有文件与目录
+            backup_review = root / "backup-old-knowledge-review.md"
+            shutil.copy2(ext / ".adapt" / "knowledge-review.md", backup_review)
+            for child in list(ext.iterdir()):
+                if child.name == "knowledge":
+                    continue
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+            self.assertEqual(["knowledge"], sorted(p.name for p in ext.iterdir()))
 
-        # 写入本地活动 adapter 配置（generic 对应 .agents/，与仓内 demo 默认一致），供 catalog 全局门禁确定当前个人 adapter
-        (repo / "framework.local.json").write_text(
-            json.dumps({"schema_version": "1.0", "agent_adapter": "generic"}, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        # 步骤 3：执行真实项目级 framework-init UPDATE（剥离 pytest conftest 注入的 NODE_OPTIONS 预载，还原真实开发者 shell 环境，避免误触 P0-7 防篡改门禁）
-        clean_env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
-        demo_adapters = ",".join(json.loads((repo / "framework.config.json").read_text(encoding="utf-8")).get("materialized_adapters") or ["opencode", "deepseek-harness"])
-        p_finit = _run(
-            [NPX, "ts-node", "scripts/init-orchestrate.ts", "--execute", "--smart-auto", "--scope", "project",
-             "--project-root", str(repo), "--materialized-adapters", demo_adapters, "--adapter", "generic"],
-            repo / "framework" / "harness",
-            env=clean_env,
-        )
-        if p_finit.returncode != 0:
-            extra = []
-            for rp in sorted((repo / "framework" / "harness" / "reports").rglob("*.json")):
-                extra.append(f"=== {rp.relative_to(repo)} ===\n{rp.read_text(encoding='utf-8', errors='replace')[:1500]}")
-            self.fail(f"init-orchestrate rc={p_finit.returncode}\nSTDOUT:\n{p_finit.stdout}\nSTDERR:\n{p_finit.stderr}\n" + "\n".join(extra))
+            # 步骤 2：手动在 doc/extensions/ 新建三行 2.0 host manifest.yaml
+            (ext / "manifest.yaml").write_text('schema_version: "2.0"\nkind: host\nplugins: {}\n', encoding="utf-8")
 
-        # 步骤 4：复用当前打包源作为项目相对来源并执行原生 extension.ts install + verify
-        rel_pkg = repo / ".vendor-pkg" / "devops"
-        shutil.copytree(pkg_src, rel_pkg)
-        p_inst, d_inst = _ext_cli(repo, "install", "--source", str(rel_pkg))
-        self.assertEqual(0, p_inst.returncode, p_inst.stdout + p_inst.stderr)
-        host_doc = yaml.safe_load((ext / "manifest.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(".vendor-pkg/devops", (host_doc.get("plugins") or {}).get("devops", {}).get("source"))
-        p_ver, d_ver = _ext_cli(repo, "verify")
-        self.assertEqual(0, p_ver.returncode, p_ver.stdout + p_ver.stderr)
-
-        # 核对旧桥漂移回执：存在 extension_bridge_drifted 时，先回读再仅对授权的旧 Story 桥执行 materialize --overwrite
-        drifted = [f for f in (d_inst.get("inspection") or {}).get("findings") or []
-                   if str(f.get("code") or "") == "extension_bridge_drifted"]
-        self.assertTrue(len(drifted) > 0, f"真实旧 demo 应检出旧桥漂移：{d_inst.get('inspection')}")
-        authorized_paths = sorted({
-            str(f.get("file") or f.get("path") or "").replace("\\", "/")
-            for f in drifted
-            if str(f.get("file") or f.get("path") or "").replace("\\", "/") in {
-                ".opencode/skill/story/SKILL.md",
-                ".dsh/skills/story/SKILL.md",
-            }
-        })
-        self.assertTrue(authorized_paths, drifted)
-        # 仅覆盖已授权的 .opencode/skill/story* 与 .dsh/skills/story*，未授权的自定义桥与其余未列路径原字节保留
-        ow_args = ["materialize"]
-        for ap in authorized_paths:
-            ow_args.extend(["--overwrite", ap])
-        p_ow, _ = _ext_cli(repo, *ow_args)
-        self.assertEqual(0, p_ow.returncode, p_ow.stdout + p_ow.stderr)
-        for ap in authorized_paths:
-            self.assertIn("doc/extensions/devops/base/skills/", (repo / Path(*ap.split("/"))).read_text(encoding="utf-8"))
-        self.assertEqual(custom_bridge_bytes, custom_bridge.read_bytes(), "未授权自定义桥绝不得被覆盖")
-
-        # 步骤 5a：可控前台安装后提示——用户选择「稍后（later）」：零调 prepare-skill、零业务写入、插件保持 enabled
-        seen_prompts: list[dict] = []
-        res_later = publish_to_demo.run_post_install_adapt_prompt(
-            d_inst, repo, choice_provider=lambda p: (seen_prompts.append(p), "later")[1],
-        )
-        self.assertEqual("deferred_by_user", res_later["status"], res_later)
-        self.assertTrue(res_later["prompted"])
-        self.assertEqual("later", res_later["choice"])
-        self.assertFalse(res_later["prepare_skill_called"])
-        self.assertFalse(res_later["apply_called"])
-        self.assertEqual(_dev_version(), seen_prompts[0]["plugin_version"])
-        self.assertFalse((ext / "devops" / ".adapt").exists(), "选择稍后绝不得创建 .adapt/")
-        self.assertFalse((ext / "devops" / "knowledge" / "manifest.yaml").exists(), "选择稍后绝不得写业务知识清单")
-        self.assertFalse((ext / "devops" / "adaptation.yaml").exists(), "选择稍后绝不得写游标")
-
-        # 步骤 5b：用户选择「现在适配（now）」：同会话调用 prepare-skill 取得真实 /story 入口并执行已装 --apply，迁移 13 份知识且按需创建 .adapt/.gitignore
-        res_now = publish_to_demo.run_post_install_adapt_prompt(
-            d_inst, repo, choice_provider=lambda _p: "now",
-        )
-        self.assertEqual("adapt_pending_followup", res_now["status"], res_now)
-        self.assertTrue(any(r.startswith("knowledge_review:") for r in res_now["pending_reasons"]), res_now["pending_reasons"])
-        self.assertTrue(res_now["prepare_skill_called"])
-        self.assertTrue(str(res_now["prepare_skill_path"]).endswith("base/skills/story/SKILL.md"))
-        self.assertTrue(res_now["apply_called"])
-        self.assertEqual(0, res_now["apply_returncode"])
-        self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
-        biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
-        self.assertTrue(biz_manifest.is_file())
-        entries = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
-        self.assertEqual(13, len(entries), entries)
-        self.assertNotIn("README-keep.md", [e["path"] for e in entries])
-        self.assertFalse((ext / "devops" / "knowledge" / "README-keep.md").exists())
-        self.assertTrue(unrelated_md.is_file(), "外层无关文件必须保留")
-        self.assertEqual(13, len([p for p in (ext / "knowledge").rglob("*.md") if p.name != "README-keep.md"]))
-        for e in entries:
-            self.assertEqual(
-                (ext / "knowledge" / Path(*e["path"].split("/"))).read_bytes(),
-                (ext / "devops" / "knowledge" / Path(*e["path"].split("/"))).read_bytes(),
+            # 写入本地活动 adapter 配置（generic 对应 .agents/，与仓内 demo 默认一致），供 catalog 全局门禁确定当前个人 adapter
+            (repo / "framework.local.json").write_text(
+                json.dumps({"schema_version": "1.0", "agent_adapter": "generic"}, indent=2) + "\n",
+                encoding="utf-8",
             )
-        self.assertTrue(backup_review.is_file())
+            # 步骤 3：执行真实项目级 framework-init UPDATE（剥离 pytest conftest 注入的 NODE_OPTIONS 预载，还原真实开发者 shell 环境，避免误触 P0-7 防篡改门禁）
+            clean_env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+            demo_adapters = ",".join(json.loads((repo / "framework.config.json").read_text(encoding="utf-8")).get("materialized_adapters") or ["opencode", "deepseek-harness"])
+            p_finit = _run(
+                [NPX, "ts-node", "scripts/init-orchestrate.ts", "--execute", "--smart-auto", "--scope", "project",
+                 "--project-root", str(repo), "--materialized-adapters", demo_adapters, "--adapter", "generic"],
+                repo / "framework" / "harness",
+                env=clean_env,
+            )
+            if p_finit.returncode != 0:
+                extra = []
+                for rp in sorted((repo / "framework" / "harness" / "reports").rglob("*.json")):
+                    extra.append(f"=== {rp.relative_to(repo)} ===\n{rp.read_text(encoding='utf-8', errors='replace')[:1500]}")
+                self.fail(f"init-orchestrate rc={p_finit.returncode}\nSTDOUT:\n{p_finit.stdout}\nSTDERR:\n{p_finit.stderr}\n" + "\n".join(extra))
+
+            # 步骤 4：复用当前打包源作为项目相对来源并执行原生 extension.ts install + verify
+            rel_pkg = repo / ".vendor-pkg" / "devops"
+            shutil.copytree(pkg_src, rel_pkg)
+            p_inst, d_inst = _ext_cli(repo, "install", "--source", str(rel_pkg))
+            self.assertEqual(0, p_inst.returncode, p_inst.stdout + p_inst.stderr)
+            host_doc = yaml.safe_load((ext / "manifest.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(".vendor-pkg/devops", (host_doc.get("plugins") or {}).get("devops", {}).get("source"))
+            p_ver, d_ver = _ext_cli(repo, "verify")
+            self.assertEqual(0, p_ver.returncode, p_ver.stdout + p_ver.stderr)
+
+            # 核对旧桥漂移回执：存在 extension_bridge_drifted 时，先回读再仅对授权的旧 Story 桥执行 materialize --overwrite
+            drifted = [f for f in (d_inst.get("inspection") or {}).get("findings") or []
+                       if str(f.get("code") or "") == "extension_bridge_drifted"]
+            self.assertTrue(len(drifted) > 0, f"真实旧 demo 应检出旧桥漂移：{d_inst.get('inspection')}")
+            authorized_paths = sorted({
+                str(f.get("file") or f.get("path") or "").replace("\\", "/")
+                for f in drifted
+                if str(f.get("file") or f.get("path") or "").replace("\\", "/") in {
+                    ".opencode/skill/story/SKILL.md",
+                    ".dsh/skills/story/SKILL.md",
+                }
+            })
+            self.assertTrue(authorized_paths, drifted)
+            # 仅覆盖已授权的 .opencode/skill/story* 与 .dsh/skills/story*，未授权的自定义桥与其余未列路径原字节保留
+            ow_args = ["materialize"]
+            for ap in authorized_paths:
+                ow_args.extend(["--overwrite", ap])
+            p_ow, _ = _ext_cli(repo, *ow_args)
+            self.assertEqual(0, p_ow.returncode, p_ow.stdout + p_ow.stderr)
+            for ap in authorized_paths:
+                self.assertIn("doc/extensions/devops/base/skills/", (repo / Path(*ap.split("/"))).read_text(encoding="utf-8"))
+            self.assertEqual(custom_bridge_bytes, custom_bridge.read_bytes(), "未授权自定义桥绝不得被覆盖")
+
+            # 步骤 5a：可控前台安装后提示——用户选择「稍后（later）」：零调 prepare-skill、零业务写入、插件保持 enabled
+            seen_prompts: list[dict] = []
+            res_later = publish_to_demo.run_post_install_adapt_prompt(
+                d_inst, repo, choice_provider=lambda p: (seen_prompts.append(p), "later")[1],
+            )
+            self.assertEqual("deferred_by_user", res_later["status"], res_later)
+            self.assertTrue(res_later["prompted"])
+            self.assertEqual("later", res_later["choice"])
+            self.assertFalse(res_later["prepare_skill_called"])
+            self.assertFalse(res_later["apply_called"])
+            self.assertEqual(_dev_version(), seen_prompts[0]["plugin_version"])
+            self.assertFalse((ext / "devops" / ".adapt").exists(), "选择稍后绝不得创建 .adapt/")
+            self.assertFalse((ext / "devops" / "knowledge" / "manifest.yaml").exists(), "选择稍后绝不得写业务知识清单")
+            self.assertFalse((ext / "devops" / "adaptation.yaml").exists(), "选择稍后绝不得写游标")
+
+            # 步骤 5b：用户选择「现在适配（now）」：同会话调用 prepare-skill 取得真实 /story 入口并执行已装 --apply，迁移 13 份知识且按需创建 .adapt/.gitignore
+            res_now = publish_to_demo.run_post_install_adapt_prompt(
+                d_inst, repo, choice_provider=lambda _p: "now",
+            )
+            self.assertEqual("adapt_pending_followup", res_now["status"], res_now)
+            self.assertTrue(any(r.startswith("knowledge_review:") for r in res_now["pending_reasons"]), res_now["pending_reasons"])
+            self.assertTrue(res_now["prepare_skill_called"])
+            self.assertTrue(str(res_now["prepare_skill_path"]).endswith("base/skills/story/SKILL.md"))
+            self.assertTrue(res_now["apply_called"])
+            self.assertEqual(0, res_now["apply_returncode"])
+            self.assertEqual(b"*\n", (ext / "devops" / ".adapt" / ".gitignore").read_bytes())
+            biz_manifest = ext / "devops" / "knowledge" / "manifest.yaml"
+            self.assertTrue(biz_manifest.is_file())
+            entries = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))["entries"]
+            self.assertEqual(13, len(entries), entries)
+            self.assertNotIn("README-keep.md", [e["path"] for e in entries])
+            self.assertFalse((ext / "devops" / "knowledge" / "README-keep.md").exists())
+            self.assertTrue(unrelated_md.is_file(), "外层无关文件必须保留")
+            self.assertEqual(13, len([p for p in (ext / "knowledge").rglob("*.md") if p.name != "README-keep.md"]))
+            for e in entries:
+                self.assertEqual(
+                    (ext / "knowledge" / Path(*e["path"].split("/"))).read_bytes(),
+                    (ext / "devops" / "knowledge" / Path(*e["path"].split("/"))).read_bytes(),
+                )
+            self.assertTrue(backup_review.is_file())
     def test_s37_intranet_vs_internet_adapter_upgrade_and_unmanaged_conflict_protection(self) -> None:
         """内网包（含 adapters）同源升级自动覆盖受管 adapters，外网包保全业务自有 adapters，未归属同名文件触发冲突保护。"""
         with tempfile.TemporaryDirectory(prefix="s37-pkg-kinds-") as td:

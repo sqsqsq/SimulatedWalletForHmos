@@ -3352,6 +3352,17 @@ class AClaimedExternalVersionBecomesTheReleaseBaselinePart2(_ClaimedExternalVers
         self.assertEqual("conflict", self.actions(out)["design-review.md"],
                          "当前投影不是登记的那一份却仍按承接基线放行")
 
+    def test_the_body_and_the_design_attachment_are_claimed_per_item(self) -> None:
+        external = "外部的正文这一轮已承接\n".encode("utf-8")
+        self.process(external)                     # 只承接了正文，设计参考没有（零附件收口）
+        other = "系统上另一份设计参考\n".encode("utf-8")
+        self.receipt(external, attachments={"design-review.md": other})
+        out = self.publish()
+        self.assertFalse(out["publishable"], out)
+        actions = self.actions(out)
+        self.assertEqual("write", actions["AR-design.md"])
+        self.assertEqual("conflict", actions["design-review.md"], "正文处理了不能顺带放行未处理的设计附件")
+
 
 #: 审查对象与材料键的机器事实：与 prepare/check 内部同一组函数（reviewObject/withTaskRow/materialKey）。
 #: 逐文件 SHA 一并取出，收口前后比的是完整对象，不只看材料键。

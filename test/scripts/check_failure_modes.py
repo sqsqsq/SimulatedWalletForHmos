@@ -1606,7 +1606,7 @@ def _run_node(root: Path, name: str, script: str) -> tuple[dict | None, str]:
     """在夹具目录里跑一段 ESM，取最后一行 JSON。
 
     直接调**扩展里真实的执行器**，不在 checker 里重实现判定——重实现出来的是
-    「我以为它这么判」，与真实链路上跑的那个可以悄悄分叉（同 A02 / M15 的做法）。
+    「我以为它这么判」，与真实链路上跑的那个可以悄悄分叉（同 A02 / M18 的做法）。
     """
     tmp = root / name
     try:

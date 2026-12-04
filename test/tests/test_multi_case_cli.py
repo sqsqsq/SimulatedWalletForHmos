@@ -49,21 +49,6 @@ class MultiCasePlanTest(unittest.TestCase):
         self.assertEqual(selected, [plan.case_id for plan in plans])
         self.assertEqual(len(plans), len({plan.feature for plan in plans}))
 
-        suites_root = Path(tempfile.mkdtemp(prefix="story-suite-name-"))
-        self.addCleanup(shutil.rmtree, suites_root, True)
-        at = datetime(2026, 10, 20, 9, 17, 31)
-        with mock.patch.object(run_multi_case, "SUITES_ROOT", suites_root):
-            first = run_multi_case.default_suite_id(at)
-            (suites_root / first).mkdir()
-            (suites_root / first / "suite.json").write_bytes(b'{"keep":1}')
-            second = run_multi_case.default_suite_id(at)
-            (suites_root / second).mkdir()
-            third = run_multi_case.default_suite_id(at)
-        self.assertEqual(3, len({first, second, third}))
-        self.assertTrue(first.startswith("story-suite-20261020-"))
-        self.assertTrue(second.startswith(first) and third.startswith(first))
-        self.assertEqual(b'{"keep":1}', (suites_root / first / "suite.json").read_bytes())
-
 
 #: 终点观测：一个可施工的施工单位，spec 已闭环、plan 还没闭环
 AT_PLAN = {"end_at": "phase:plan", "units": [{"change_unit_id": "cu1", "design": "constructable", "phases": {
@@ -175,34 +160,30 @@ class SuiteFeatureArchiveTest(unittest.TestCase):
         (features / "AR1").mkdir(parents=True)
         (features / "AR2").mkdir()
         (features / "AR1/story.md").write_text("one", encoding="utf-8")
-        (features / "archive/Story-Features-20260101-000000/AR0").mkdir(parents=True)
+        history = features / "archive/Story-Features-20260101-000000/AR0"
+        history.mkdir(parents=True)
+        (history / "keep.txt").write_bytes(b"keep-history")
+
+        self.addCleanup(setattr, run_multi_case, "FEATURE_ARCHIVE_TIMESTAMP_FORMAT",
+                        run_multi_case.FEATURE_ARCHIVE_TIMESTAMP_FORMAT)
+        run_multi_case.FEATURE_ARCHIVE_TIMESTAMP_FORMAT = "20260102-030405"
+        existing = features / "archive/Story-Features-20260102-030405/AR0"
+        existing.mkdir(parents=True)
+        (existing / "keep.txt").write_bytes(b"keep-bytes")
 
         result = run_multi_case.migrate_existing_features(doc.parent / "suite-1")
 
         destination = Path(result["destination_root"])
         self.assertEqual("completed", result["status"])
-        self.assertRegex(destination.name, r"^Story-Features-\d{8}-\d{6}")
+        self.assertEqual("Story-Features-20260102-030405-suite-1", destination.name)
+        self.assertRegex(destination.name, r"^Story-Features-\d{8}-\d{6}-suite-1$")
         self.assertEqual((features / "archive").resolve(), destination.parent)
-        self.assertTrue((destination / "AR1/story.md").is_file())
+        self.assertEqual("one", (destination / "AR1/story.md").read_text(encoding="utf-8"))
         self.assertTrue((destination / "AR2").is_dir())
         self.assertEqual(["archive"], [p.name for p in features.iterdir()])
-        self.assertTrue((features / "archive/Story-Features-20260101-000000/AR0").is_dir(), "上一批历史被动了")
+        self.assertEqual(b"keep-history", (history / "keep.txt").read_bytes(), "上一批历史被动了")
+        self.assertEqual(b"keep-bytes", (existing / "keep.txt").read_bytes(), "同名批次被覆盖")
         self.assertEqual("需求", (doc / "spec/1.9.8/00.md").read_text(encoding="utf-8"))
-
-        # 同名批次已存在时进入另一目录，旧批次原字节不动
-        self.addCleanup(setattr, run_multi_case, "FEATURE_ARCHIVE_TIMESTAMP_FORMAT",
-                        run_multi_case.FEATURE_ARCHIVE_TIMESTAMP_FORMAT)
-        run_multi_case.FEATURE_ARCHIVE_TIMESTAMP_FORMAT = "fixed"
-        existing = features / "archive/Story-Features-fixed/AR0"
-        existing.mkdir(parents=True)
-        (existing / "keep.txt").write_bytes(b"keep-bytes")
-        (features / "AR3").mkdir()
-        collision = run_multi_case.migrate_existing_features(doc.parent / "suite-1")
-        collision_dest = Path(collision["destination_root"])
-        self.assertEqual((features / "archive").resolve(), collision_dest.parent)
-        self.assertNotEqual("Story-Features-fixed", collision_dest.name)
-        self.assertTrue((collision_dest / "AR3").is_dir())
-        self.assertEqual(b"keep-bytes", (existing / "keep.txt").read_bytes(), "重名批次被覆盖")
 
     def test_only_archive_means_nothing_to_archive(self) -> None:
         doc = self.maintenance_doc()
@@ -664,6 +645,59 @@ class MultiCaseSchedulingTest(unittest.TestCase):
         self.assertIn("last_phase", changes[0]["fields"])
         self.assertEqual("interaction", changes[1]["kind"])
 
+    def test_stall_reading_reaches_every_case_projection(self) -> None:
+        """停滞读数（events_idle_sec / stalled）须覆盖 poll_suite、summary 与 control_payload 三类投影。"""
+        with tempfile.TemporaryDirectory(prefix="multi-stall-") as td:
+            root = Path(td)
+            stale_dir = root / "run_stale"
+            missing_dir = root / "run_missing"
+            stale_dir.mkdir()
+            missing_dir.mkdir()
+            events_file = stale_dir / "events.jsonl"
+            events_file.write_text('{"type": "text"}\n', encoding="utf-8")
+            old_ts = time.time() - (run_multi_case.STALL_ALERT_SEC + 15)
+            os.utime(events_file, (old_ts, old_ts))
+
+            rec_stale = self.record("c-stale", "AR-1", "running")
+            rec_stale.update({"run_id": "r1", "current_phase": "story", "last_phase": "story"})
+            rec_missing = self.record("c-missing", "AR-2", "running")
+            rec_missing.update({"run_id": "r2", "current_phase": "story", "last_phase": "story"})
+            suite = self.suite(rec_stale, rec_missing)
+            suite.update({
+                "suite_id": "s-stall", "status": "running", "jobs": 2,
+                "bundle_root": str(root / "bundle"), "scheduler": {}, "events": [],
+            })
+            pointers = {
+                "c-stale": {"status": "running", "run_id": "r1", "run_dir": str(stale_dir)},
+                "c-missing": {"status": "running", "run_id": "r2", "run_dir": str(missing_dir)},
+            }
+
+            with mock.patch.object(run_multi_case, "run_pointer_state", side_effect=lambda cid, _rid: pointers[cid]), \
+                    mock.patch.object(run_multi_case, "poll_one", side_effect=lambda rec, *_a, **_k: {
+                        "case": rec["case"], "status": "running", "returncode": 0}), \
+                    mock.patch.object(run_multi_case, "reconcile_record_phase", return_value=[]), \
+                    mock.patch.object(run_multi_case, "append_event"), \
+                    mock.patch.object(run_multi_case, "update_automation_stability"), \
+                    mock.patch.object(run_multi_case, "process_retryable_failures"), \
+                    mock.patch.object(run_multi_case, "schedule_pending"):
+                poll_rows = run_multi_case.poll_suite(suite, wait_sec=0, max_chars=1000)
+                sum_rows = run_multi_case.summary(suite)["cases"]
+                ctrl_rows = run_multi_case.control_payload(suite)["cases"]
+
+                for rows in (poll_rows, sum_rows, ctrl_rows):
+                    by_case = {r["case"]: r for r in rows}
+                    self.assertGreaterEqual(by_case["c-stale"]["events_idle_sec"], run_multi_case.STALL_ALERT_SEC)
+                    self.assertTrue(by_case["c-stale"]["stalled"])
+                    self.assertIsNone(by_case["c-missing"]["events_idle_sec"])
+                    self.assertFalse(by_case["c-missing"]["stalled"])
+
+                os.utime(events_file, None)
+                run_multi_case.refresh_record(rec_stale)
+                for rows in (run_multi_case.summary(suite)["cases"], run_multi_case.control_payload(suite)["cases"]):
+                    by_case = {r["case"]: r for r in rows}
+                    self.assertLess(by_case["c-stale"]["events_idle_sec"], run_multi_case.STALL_ALERT_SEC)
+                    self.assertFalse(by_case["c-stale"]["stalled"])
+
     def test_zero_wait_poll_does_not_add_cli_sleep(self) -> None:
         record = self.record("case-x", "feature-x", "running")
         record.update({"cursor": 0, "model_cursor": 0, "last_phase": "story"})
@@ -964,6 +998,21 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertEqual([(1, "r1", "succeeded", "s-1"), (2, "r2", "runtime_record_missing", None)],
                          [(r["turn"], r["runtime_id"], r["status"], r.get("session_id")) for r in view["cli_runs"]])
         self.assertEqual((str(run_dir), "r2"), (view["run_dir"], view["cli_run_id"]))
+
+    def test_the_default_suite_name_is_dated_and_suffixed_on_collision(self) -> None:
+        root = Path(tempfile.mkdtemp(prefix="story-suite-name-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        at = datetime(2026, 10, 20, 9, 17, 31)
+        with mock.patch.object(run_multi_case, "SUITES_ROOT", root):
+            first = run_multi_case.default_suite_id(at)
+            (root / first).mkdir()
+            (root / first / "suite.json").write_bytes(b'{"keep":1}')
+            second = run_multi_case.default_suite_id(at)
+            (root / second).mkdir()
+            third = run_multi_case.default_suite_id(at)
+        self.assertEqual(("story-suite-20261020-091731", "story-suite-20261020-091731-01",
+                          "story-suite-20261020-091731-02"), (first, second, third))
+        self.assertEqual(b'{"keep":1}', (root / first / "suite.json").read_bytes())
 
     def test_a_failed_delete_returns_every_attempt_instead_of_raising(self) -> None:
         """删不掉时不抛异常带走记录：每次尝试与剩余路径都回给调用方，removed 以目录确实不在为准。"""

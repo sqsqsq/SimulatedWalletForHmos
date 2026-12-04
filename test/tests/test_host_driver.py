@@ -646,17 +646,20 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
 
     def test_batch_identity_or_bytes_conflicts_are_unknown_not_received(self) -> None:
         """同一投放、总回执时间/SHA/字节不变，只改批次回执的需求单号、条目主人、字节数或 saved 落点：
-        两边的原值都保留并记 unknown，不再按「批次可核」判 received；原始投放字段逐件不变。"""
-        for name, change in (
-            ("批次 reqNo 指向另一需求", lambda doc, item: doc.__setitem__("reqNo", "AR-other")),
-            ("批次条目 ticket 指向另一需求", lambda doc, item: doc["items"][0].__setitem__("ticket", "AR-other")),
-            ("批次字节数与总回执冲突", lambda doc, item: doc["items"][0].__setitem__("bytes", item["bytes"] + 9)),
-            ("批次条目 saved 指另一批目录", lambda doc, item: doc["items"][0].__setitem__("saved", "inbox/review/different-batch/review-feedback.md")),
+        两边的原值都保留并记 unknown，不再按「批次可核」判 received；原始投放字段逐件不变；
+        同轮存在合法本地导入时，坏系统条目不影响合法本地收件（received == 1 且 unknown == 1）。"""
+        for name, change, import_local in (
+            ("批次 reqNo 指向另一需求", lambda doc, item: doc.__setitem__("reqNo", "AR-other"), False),
+            ("批次条目 ticket 指向另一需求", lambda doc, item: doc["items"][0].__setitem__("ticket", "AR-other"), False),
+            ("批次字节数与总回执冲突", lambda doc, item: doc["items"][0].__setitem__("bytes", item["bytes"] + 9), False),
+            ("批次条目 saved 指另一批目录", lambda doc, item: doc["items"][0].__setitem__("saved", "inbox/review/different-batch/review-feedback.md"), True),
         ):
             with self.subTest(name):
                 self.reset()
                 before = self.deliver()
                 items = self.delivered(before)
+                if import_local:
+                    self.write_import(items["local_material"], acquired_at="2099-01-01T00:00:01+08:00")
                 self.write_fetch(items["system"], fetched_at="2099-01-01T00:00:00+08:00")
                 path = self.feature / "inbox" / "review" / "fetch-20261119-180000" / ".receipt.json"
                 doc = json.loads(path.read_text(encoding="utf-8"))
@@ -664,7 +667,8 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
                 path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
                 summary = rc.reconcile_update_receipts(self.run, self.feature)
                 after = self.record()
-                system = self.delivered(after)["system"]["receipt"]
+                reconciled = self.delivered(after)
+                system = reconciled["system"]["receipt"]
                 self.assertEqual("unknown", system["status"], f"{name}：冲突身份或字节仍被判 received")
                 self.assertEqual("mismatch", system["batch"])
                 self.assertTrue(system.get("conflicts"), "冲突两边的原值没有留下")
@@ -676,7 +680,10 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
                                      (conflict["total"]["value"], conflict["batch"]["value"]))
                     self.assertIn("fetched.json", conflict["total"]["source"])
                     self.assertIn(".receipt.json", conflict["batch"]["source"])
-                self.assertEqual(0, summary["received"])
+                expected_summary = (1, 1) if import_local else (0, 2)
+                self.assertEqual(expected_summary, (summary["received"], summary["unknown"]))
+                if import_local:
+                    self.assertEqual("received", reconciled["local_material"]["receipt"]["status"])
                 self.assert_summary_matches_items(after)
                 self.assert_delivery_kept(before, after)
 

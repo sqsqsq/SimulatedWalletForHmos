@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -64,16 +65,20 @@ class AReplyPointsOnlyByNumberFormOrLabel(unittest.TestCase):
         self.assertIn("同时指到了几项", self.refused("不选 3，选 1，选 2"))
 
     def test_s39_legacy_schema_refuses_to_continue_and_preserves_bytes(self) -> None:
-        """S39 改判 #155：旧 schema 流程契约拒绝接续并指回原版，不自动迁移、不改写原件字节。"""
+        """S39/S43 改判 #155：经公开 CLI `story_flow.py status` 验证旧 schema 拒绝接续并指回原版，不迁移、不改写原件字节。"""
         with tempfile.TemporaryDirectory() as tmp:
-            froot = Path(tmp) / "doc" / "features" / "REQ-OLD"
+            root = Path(tmp)
+            froot = root / "doc" / "features" / "REQ-OLD"
             cpath = froot / "AR" / "story-src" / "story-flow.json"
             cpath.parent.mkdir(parents=True, exist_ok=True)
             raw = json.dumps({"schema": state.SCHEMA - 1, "reqNo": "REQ-OLD", "status": "init"}, ensure_ascii=False).encode("utf-8")
             cpath.write_bytes(raw)
-            with self.assertRaises(state.FlowError) as ctx:
-                state.load(froot)
-            msg = str(ctx.exception)
+            proc = subprocess.run(
+                [sys.executable, str(FLOW_CLI), "status", "--feature", "REQ-OLD", "--project-root", str(root)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+            msg = proc.stdout + proc.stderr
             self.assertIn("不是当前版本的流程契约", msg)
             self.assertIn("留在原版", msg)
             self.assertEqual(raw, cpath.read_bytes(), "旧 schema 拒接路径改写了原件字节")

@@ -142,7 +142,7 @@ class ObservingDoesNotChangeTheObserved(unittest.TestCase):
         _, called = self._run_gates(state="open")
         self.assertEqual(["plan"], called)
         self.assertEqual(0, run_case.NO_TIME_LIMIT)
-        for key in ("phase_hard_timeout", "max_turns"):
+        for key in ("soft_timeout", "hard_timeout", "phase_hard_timeout", "max_turns"):
             with self.subTest(stale_key=key):
                 probe = (
                     "import sys, yaml; "

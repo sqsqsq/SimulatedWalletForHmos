@@ -161,6 +161,29 @@ class HandoverCase(unittest.TestCase):
         features = self.root / "doc" / "features"
         return {p.relative_to(features).as_posix(): p.read_bytes() for p in features.rglob("*") if p.is_file()}
 
+    def _mutate_blueprint(self, mutate) -> None:
+        import yaml  # noqa: PLC0415
+        bp_path = self.feature_root / "blueprint" / "component-blueprint.yaml"
+        doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+        mutate(doc)
+        bp_path.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        design_kit.render_projection(self.root, self.feature, ACCESS)
+
+    def _skeleton(self) -> subprocess.CompletedProcess:
+        for rel, body in [
+            ("doc/extensions/manifest.yaml", 'schema_version: "2.0"\nkind: host\nplugins: {}\n'),
+            ("doc/extensions/devops/manifest.yaml", 'schema_version: "2.0"\nkind: plugin\nname: devops\nversion: "2.0.9"\n'),
+            ("doc/extensions/devops/knowledge/manifest.yaml", "entries: []\n"),
+        ]:
+            p = self.root / rel
+            if not p.is_file():
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding="utf-8")
+        return subprocess.run(
+            ["node", str(STORY_SCRIPTS / "story-build.mjs"), "skeleton",
+             "--feature", self.feature, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+
 
 def item(source: str, item_id: str = "request-main", kind: str = "requirement") -> dict:
     return {"item_id": item_id, "kind": kind, "source": source, "authority": AUTHORITY}
@@ -946,6 +969,25 @@ class ContractSectionsReadTheirAuthority(SourceIndexCase):
                     got = self.collect(bp)
                     self.assertTrue(any("observed" in p and "ruling.md" in p for p in got["problems"]), got["problems"])
 
+        # 真实蓝图 decisions_and_gaps.decisions[0] 注入未登记本地设计笔记：story_flow.py status 停在 design_blueprint 且 story-build skeleton 拒绝
+        design_kit.install_blueprint(self.root, self.feature, ACCESS)
+        for nref in (note_rel, f"{self.base}/blueprint/decisions/../decisions/ruling.md"):
+            for kind, strength in [("human", "observed"), ("design_note", "authoritative")]:
+                with self.subTest(decision_note_ref=nref, source_kind=kind, evidence_strength=strength):
+                    def set_ref(d: dict, r=nref, k=kind, s=strength) -> None:
+                        d["decisions_and_gaps"]["decisions"][0]["provenance"] = {
+                            "source_kind": k, "source_ref": r,
+                            "observed_at": "2026-12-02T10:00:00+08:00",
+                            "evidence_strength": s, "extraction_method": "design-note",
+                        }
+                    self._mutate_blueprint(set_ref)
+                    status = self.ok("status")
+                    self.assertEqual("design_blueprint", status["next"])
+                    self.assertIn("observed", status["action"])
+                    sk = self._skeleton()
+                    self.assertEqual(1, sk.returncode, sk.stdout + sk.stderr)
+                    self.assertIn("observed", sk.stdout + sk.stderr)
+
     def test_a_pointer_the_authority_does_not_have_is_the_native_finding(self) -> None:
         got = self.collect(self.with_contract("/operations/refund/operation"))
         self.assertEqual("incomplete", got["status"])
@@ -1182,7 +1224,7 @@ class DirectOriginalsAreCitedAtTheirVersions(HandoverCase):
     process.stdout.write(JSON.stringify({ texts: adoptedUpstreamTexts(ctx), docs: upstreamDocs(ctx).map(([, , rel]) => rel) }));
     """
 
-    def test_pictures_follow_the_use_they_were_cited_for(self) -> None:
+    def test_a_link_between_direct_originals_reads_the_linked_version(self) -> None:
         # 1) 直接原件跨引绑定同一批版本；被链原件换版后，旧引用仍读旧版正文，新引用才指新版
         self.give({"RR/prd.md": "# 产品需求\n\n## 背景\n\n分工见[系统设计](../SR/design.md#分工)。\n",
                    "SR/design.md": "# 系统设计\n\n## 分工\n\n钱包发起签约。\n"})
@@ -1205,6 +1247,7 @@ class DirectOriginalsAreCitedAtTheirVersions(HandoverCase):
         self.assertNotEqual(old["source_ref"], new["source_ref"], "被链的原文换版，链它的阅读稿没出新版本")
         self.assertIn(sr_v2, self.collect([new])["files"])
 
+    def test_pictures_follow_the_use_they_were_cited_for(self) -> None:
         # 2) 设计引用的图按用途归集（冲突依据直接引/链到 vs 采用）
         picture = self.feature_root / "assets" / "ux" / "界面.png"
         picture.parent.mkdir(parents=True, exist_ok=True)
@@ -1226,6 +1269,7 @@ class DirectOriginalsAreCitedAtTheirVersions(HandoverCase):
         self.assertIn(shown, used["files"], "设计引用的图没进采用")
         self.assertNotIn(reading, used["files"], "引了文稿里的一张图，把整份文稿都算成了采用")
 
+    def test_two_direct_originals_of_the_same_name_stay_apart(self) -> None:
         # 3) 同名不同目录的直接原文（SR/design.md vs AR/design.md）版本身份分开，未采用的一方不进上游读者
         self.give({"SR/design.md": "# 系统设计\n\n## 分工\n\n云侧负责扣款。\n",
                    "AR/design.md": "# 开发需求\n\n## 范围\n\n钱包发起签约。\n"})
@@ -1267,29 +1311,6 @@ class RegistrationRunsTheRealChecker(HandoverCase):
 
 class StoryQuestioningGateAndClarificationGuards(HandoverCase):
     """2.0.9 S02：蓝图独立质询成文门、未登记手写人答拦截、自建设计记录降权与交付分流定句。"""
-
-    def _mutate_blueprint(self, mutate) -> None:
-        import yaml  # noqa: PLC0415
-        bp_path = self.feature_root / "blueprint" / "component-blueprint.yaml"
-        doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
-        mutate(doc)
-        bp_path.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        design_kit.render_projection(self.root, self.feature, ACCESS)
-
-    def _skeleton(self) -> subprocess.CompletedProcess:
-        for rel, body in [
-            ("doc/extensions/manifest.yaml", 'schema_version: "2.0"\nkind: host\nplugins: {}\n'),
-            ("doc/extensions/devops/manifest.yaml", 'schema_version: "2.0"\nkind: plugin\nname: devops\nversion: "2.0.9"\n'),
-            ("doc/extensions/devops/knowledge/manifest.yaml", "entries: []\n"),
-        ]:
-            p = self.root / rel
-            if not p.is_file():
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(body, encoding="utf-8")
-        return subprocess.run(
-            ["node", str(STORY_SCRIPTS / "story-build.mjs"), "skeleton",
-             "--feature", self.feature, "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
 
     def test_zero_questioning_blueprint_is_blocked_at_status_and_skeleton(self) -> None:
         self.ready()

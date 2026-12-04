@@ -1150,6 +1150,71 @@ class EndPhaseTest(unittest.TestCase):
             self.assertFalse(hasattr(rc, gone), f"{gone} 应当已退场")
         self.assertEqual(0, rc.NO_TIME_LIMIT)
 
+    def test_story_runner_passes_zero_timeouts_explicitly(self) -> None:
+        """`clis.json` 的全局默认仍是有限时限时，story 驱动经真实 foreground + CliRegistry 显式传递 0 时限。"""
+        clis_json = REPO_ROOT / "tools" / "cli" / "config" / "clis.json"
+        defaults = json.loads(clis_json.read_text(encoding="utf-8"))["defaults"]["timeout"]
+        if defaults.get("soft_sec", 0) <= 0 and defaults.get("hard_sec", 0) <= 0:
+            self.skipTest("全局默认已是无限制，这条守卫无对象")
+        from tools.cli.models import EventPage, RunHandle  # noqa: PLC0415
+        from tools.cli.registry import CliRegistry  # noqa: PLC0415
+
+        captured: list = []
+
+        class FakeClient:
+            def __init__(self, *a, **k) -> None:
+                pass
+
+            def start(self, request):
+                captured.append(request)
+                return RunHandle(run_id="r-zero", status="running")
+
+            def poll(self, run_id, **k):
+                return EventPage(run_id=run_id, cursor=0, next_cursor=0, has_more=False, events=[],
+                                 run={"status": "succeeded", "session_id": "s-zero"})
+
+            def stop(self, *a, **k) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory(prefix="harness-zero-") as td:
+            root = Path(td)
+            target = root / "target"
+            out_root = root / "out"
+            target.mkdir(parents=True)
+            out_root.mkdir(parents=True)
+            closure = {"end_at": "story:local", "target_closed": True, "target_complete": True,
+                       "target_missing": [], "responsible_phases": [], "units": []}
+            with mock.patch.object(rc, "OUT_ROOT", out_root), \
+                    mock.patch.object(rc, "TARGET", target), \
+                    mock.patch.object(rc, "REPO_ROOT", target), \
+                    mock.patch.object(rc, "CliClient", FakeClient), \
+                    mock.patch.object(rc, "_load_case_definition", return_value=(
+                        {"id": "c-zero", "ar": "AR-ZERO", "prompt": "测试无时限",
+                         "start_phase": "story", "end_at": "story"},
+                        root / "case.yaml", "AR-ZERO")), \
+                    mock.patch.object(rc, "select_cli", return_value={
+                        "id": "opencode-test", "name": "opencode", "model": "test-model", "profile": "build"}), \
+                    mock.patch.object(rc, "migrate_feature_history", return_value={"status": "none"}), \
+                    mock.patch.object(rc, "seed_case_workspace", return_value=[]), \
+                    mock.patch.object(rc, "cli_version", return_value={"value": "test", "why": None}), \
+                    mock.patch.object(rc, "snapshot_phase_slot", return_value=None), \
+                    mock.patch.object(rc, "restore_phase_slot", return_value="absent"), \
+                    mock.patch.object(rc, "publish_closure", return_value=closure), \
+                    mock.patch.object(rc, "closure_facts", return_value=closure), \
+                    mock.patch.object(rc, "pop_conclude_request", return_value={"reason": "done", "segment": "initial", "turn": 1}), \
+                    mock.patch.object(rc, "run_gates", return_value={"story_build_check": "pass"}), \
+                    redirect_stdout(io.StringIO()), \
+                    mock.patch("sys.stderr"):
+                code = rc.foreground("c-zero", prepared=False)
+            self.assertEqual(0, code)
+            self.assertEqual(1, len(captured))
+            req = captured[0]
+            self.assertEqual((0, 0), (req.soft_timeout_sec, req.hard_timeout_sec))
+            resolved = CliRegistry(clis_json).build(req, check_executable=False)
+            self.assertEqual((0.0, 0.0), (resolved.soft_timeout_sec, resolved.hard_timeout_sec))
+            self.assertTrue(resolved.argv)
+            self.assertIn("test-model", resolved.argv)
+
     def test_source_reset_scope_is_enumerated_not_inferred(self) -> None:
         """源码复位范围必须是**列举**的。
 
