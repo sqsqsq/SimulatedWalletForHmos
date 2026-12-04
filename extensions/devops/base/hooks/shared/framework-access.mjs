@@ -19,7 +19,6 @@
  *   node framework-access.mjs --project-root <根> --action phase-evidence --feature <逻辑 id> --phases <有序阶段,阶段>
  *   node framework-access.mjs --project-root <根> --action story-review-visual --feature <逻辑需求 id>
  * 写动作（显式调用，只走原生接口）：
- *   node framework-access.mjs --project-root <根> --action change-unit-readiness --blueprint <id>
  *   node framework-access.mjs --project-root <根> --action change-unit-revise --blueprint <id>  < 原生 revisions 数组（stdin）
  * 输出 JSON；退出 0 正常，1 对象缺失、坏身份、过期、未准入、业务未就绪或忙（带原生 issues 与结果），2 参数、依赖或工具故障。
  */
@@ -143,7 +142,6 @@ export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consu
   const native = loadNative(projectRoot);
   const paths = native.module('scripts/utils/component-blueprint-path.ts');
   const check = native.module('scripts/check-component-blueprint.ts');
-  const prep = native.module('scripts/utils/change-unit-design-preparation.ts');
   let first;
   let checked;
   let bytes;
@@ -157,7 +155,7 @@ export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consu
   if (checked.artifactSha256 !== first.artifactSha256) {
     return { status: 'stale', issues: [{ code: 'blueprint_changed_while_reading', message: '读取期间蓝图被改写，重新读取' }] };
   }
-  const admitted = prep.evaluateDesignPreparationEntry(native.root, blueprintId).blueprintAdmitted;
+  const admitted = !(checked.issues ?? []).some(i => i?.severity === 'BLOCKER');
   let last;
   try {
     last = paths.loadCanonicalBlueprint(native.root, blueprintId);
@@ -527,17 +525,6 @@ ${Buffer.from(f.bytes).toString('utf8')}`);
     execution_identity: executionIdentity, adapter: adapter ?? null, model_pin: null,
     capability: { has_vision: hasVision, image_input: probe?.imageInput ?? null, source: probe?.reason ?? null, ocr_available: ocrAvailable },
     routing, deferral, fact };
-}
-
-/** 施工单位设计准备是否就绪：原生 `deriveDesignPreparationReadiness`；忙或未就绪退出 1，结果原样保留。 */
-function changeUnitReadiness(projectRoot, blueprintId) {
-  const native = loadNative(projectRoot);
-  try {
-    const r = native.module('scripts/utils/change-unit-design-preparation.ts').deriveDesignPreparationReadiness(native.root, blueprintId);
-    return { status: r.blueprintRefs?.busy ? 'busy' : r.ready ? 'ok' : 'not_ready', readiness: r, issues: [] };
-  } catch (e) {
-    return failure(e?.code ? 'rejected' : 'invalid', e);
-  }
 }
 
 /** 施工单位内容修订：stdin 给原生 revisions 数组，原样交 `reviseChangeUnitContent`；被拒或忙退出 1 并带原生代码。 */
@@ -1177,11 +1164,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       + ' | --action phase-evidence --feature <逻辑 id> --phases <有序阶段,阶段>'
       + ' | --action disposition --feature <逻辑 id> --phases <有序阶段,阶段>'
       + ' | --action story-review-visual --feature <逻辑需求 id>'
-      + ' | --action change-unit-readiness --blueprint <id> | --action change-unit-revise --blueprint <id>（stdin 给 revisions 数组）';
+      + ' | --action change-unit-revise --blueprint <id>（stdin 给 revisions 数组）';
     const ACTIONS = ['blueprint', 'feature', 'sources', 'feedback', 'feedback-related',
-      'feature-identity', 'phase-evidence', 'disposition', 'story-review-visual', 'change-unit-readiness', 'change-unit-revise'];
+      'feature-identity', 'phase-evidence', 'disposition', 'story-review-visual', 'change-unit-revise'];
     if (!root || !ACTIONS.includes(action)) throw new Error(usage);
-    if (['change-unit-readiness', 'change-unit-revise'].includes(action) && !opt('--blueprint')) throw new Error(usage);
+    if (action === 'change-unit-revise' && !opt('--blueprint')) throw new Error(usage);
     if (['feature-identity', 'phase-evidence', 'disposition', 'story-review-visual'].includes(action) && !opt('--feature')) throw new Error(usage);
     if (['phase-evidence', 'disposition'].includes(action) && !String(opt('--phases') ?? '').trim()) throw new Error(usage);
     if (['feedback', 'feedback-related'].includes(action) && !opt('--blueprint')) throw new Error(usage);
@@ -1208,8 +1195,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
                 : action === 'story-review-visual' ? storyReviewVisual(root, opt('--feature'))
                 : action === 'phase-evidence' ? phaseEvidence(root, opt('--feature'), opt('--phases').split(',').map(s => s.trim()).filter(Boolean))
                 : action === 'disposition' ? currentDisposition(root, opt('--feature'), opt('--phases').split(',').map(s => s.trim()).filter(Boolean))
-                  : action === 'change-unit-readiness' ? changeUnitReadiness(root, opt('--blueprint'))
-                    : action === 'change-unit-revise' ? changeUnitRevise(root, opt('--blueprint'), doc)
+                  : action === 'change-unit-revise' ? changeUnitRevise(root, opt('--blueprint'), doc)
           : readFeature(root, opt('--feature'), opt('--phase'), { requirement: opt('--requirement'), requirementFile: opt('--requirement-file') });
     const { blueprint, ...status } = out;
     process.stdout.write(`${JSON.stringify(summary ? status : out, null, 1)}\n`);

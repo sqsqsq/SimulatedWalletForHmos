@@ -93,12 +93,6 @@ export function fenceRanges(lines) {
   return out;
 }
 
-/** 由围栏范围派生的行标记：这一行在围栏里（含首尾标记行）吗。 */
-export function fencedLines(text) {
-  const lines = String(text ?? '').split(/\r?\n/);
-  return maskOf(lines, fenceRanges(lines));
-}
-
 /** 围栏里首个有效声明：跳过空行与 `%%` 注释行。图类型由它认。 */
 function firstStatement(lines, fence) {
   const end = fence.closed ? fence.to : fence.to + 1;

@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadNative } from '../../../hooks/shared/framework-access.mjs';
+import { inspectDevopsExtension } from './entries.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 import { BIZ_KNOWLEDGE_MANIFEST, comparePackageVersions, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
 import { shellArg } from '../../story/scripts/core/story/context.mjs';
@@ -617,10 +617,8 @@ function patchBizManifestFields(rawText, updates) {
 }
 
 function pluginEntryProblems() {
-  let native;
-  try { native = loadNative(TARGET); } catch (e) { return [`宿主入口核不了（${e.message}）`]; }
-  const { inspectInstanceExtensions } = native.module('scripts/utils/extension-inspect.ts');
-  const insp = inspectInstanceExtensions(TARGET, native.frameworkRoot, { ability: 'devops' });
+  let insp;
+  try { insp = inspectDevopsExtension(TARGET); } catch (e) { return [`宿主入口核不了（${e.message}）`]; }
   const errs = (insp.manifestErrors ?? []).map(e => e.message ?? String(e));
   const bridges = (insp.findings ?? [])
     .filter(f => f.code?.startsWith('extension_bridge_') && f.code !== 'extension_bridge_adapter_unsupported')

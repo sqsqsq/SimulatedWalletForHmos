@@ -375,7 +375,7 @@ class OneFenceScannerForEveryConsumer(unittest.TestCase):
     def consumers(self, chapter_body: str) -> dict:
         """一次跑完四个消费者：章视图、切章、区间定位、重编号。"""
         src = rf"""
-        import {{ parseChapter, storySections, chapterSpan, renumberStory, fencedLines }}
+        import {{ parseChapter, storySections, chapterSpan, renumberStory, fenceRanges }}
           from {json.dumps(DOCUMENT.resolve().as_uri())};
         const CONTRACT = JSON.parse(process.argv[3]);
         const body = process.argv[2];
@@ -392,7 +392,7 @@ class OneFenceScannerForEveryConsumer(unittest.TestCase):
           }})(),
           numbered: renumberStory(story, CONTRACT.chapters, CONTRACT.heading_counters)
             .split('\\n').filter(l => /^###\\s+\\d/.test(l)),
-          fenced: [...fencedLines(body)].length,
+          fenced: fenceRanges(body.split(/\r?\n/)).reduce((n, f) => n + (f.to - f.from + 1), 0),
         }}));
         """
         contract = (EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json"
