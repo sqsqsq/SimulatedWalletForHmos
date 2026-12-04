@@ -1932,11 +1932,16 @@ class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, Fre
             "evidence_refs": ["view:logical/node:wallet-balance"],
             "body": "定义：刷新成功率。\n\n| 统计点 | 触发 |\n|---|---|\n| 首页余额刷新 | 返回首页 |\n",
         }]))
-        # 未冻结预览不扩充 formal CU 事实
+        # S31：已有蓝图与 CU 身份时，未冻结预览即先送达分面事实与本 CU 归属下篇（且不含禁用事实、不记阶段开始），
+        # 同时保持「执行范围未冻结」边界提示，写入真实接口/契约前再冻结绑定原生选中输入
         preview = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
         self.assertEqual(0, preview.returncode, preview.stderr)
         self.assertIn("预览", preview.stdout.splitlines()[0])
-        self.assertNotIn("CustomStorageHub", preview.stdout)
+        self.assertIn("CustomStorageHub", preview.stdout)
+        self.assertIn("LOWER_HALF_MARKER", preview.stdout)
+        self.assertNotIn("UPPER_HALF_MARKER", preview.stdout)
+        self.assertNotIn("DISABLED_FACT_MARKER", preview.stdout)
+        self.assertEqual({}, self.starts(), "未冻结预览不得提前记阶段开始")
         # 冻结后作者与 Verifier 双端均含改名分面事实与下篇，且禁用事实不出现
         fr = self.run_script("knowledge-task.mjs", "--feature", CU, "--freeze-scope")
         self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)

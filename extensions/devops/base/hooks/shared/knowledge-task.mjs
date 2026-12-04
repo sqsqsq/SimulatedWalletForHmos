@@ -118,7 +118,7 @@ function relatedFiles(root, action, judged, spec, kind, knowledge = null, previe
   for (const c of [...(spec?.acceptance?.criteria ?? []), ...(spec?.acceptance?.boundaries ?? [])]) {
     for (const ref of Array.isArray(c?.knowledge_refs) ? c.knowledge_refs : []) add(ref);
   }
-  if (kind === 'cu' && !preview && knowledge) {
+  if (kind === 'cu' && knowledge) {
     const needHalves = !UPPER_HALF.has(action) && designStatPoints(judged).details.length > 0;
     for (const k of knowledge.facts) if (k.form === 'facets' || (needHalves && k.form === 'halves')) files.add(k.file);
   }
@@ -558,8 +558,13 @@ function featureTask(root, feature, action, supplied, knowledge) {
   // 本单位相关知识按本阶段实际要落实的契约与验收取：产物写出了取产物，还没写出取原生选中的输入
   let stageView = f.spec;
   duties.push('沿本次请求获准的终点工作。只到 Plan 时，把组件缺陷及验法写入方案；原生输入缺失或已变，先回负责方取得同一需求的有效输入。没有合法接续身份，保住原件并停在写入前。');
+  if (['spec', 'plan'].includes(action)) {
+    const carried = carriedDuties(judged, action, knowledge);
+    duties.push(...carried.duties);
+    if (f.identity.kind === 'cu') gaps.push(...carried.gaps.map(p => `${p}——设计负责方处理。`));
+  }
   if (f.scope === 'not_frozen') {
-    duties.push('本阶段的原生输入还没有确定（执行范围未冻结），本任务只是预览，不作为动笔依据。');
+    duties.push('本阶段的原生选中输入还没有冻结绑定（上方已按蓝图与 CU 身份先送项目事实、适用规约与设计模式；写入真实接口、验收编号或契约实体前须先完成范围绑定），本任务只是预览，不作为正式写入绑定依据。');
     const prep = stagePreparation(root, f, feature, action);
     gaps.push(prep?.blocked ?? `执行范围未冻结：已获准开始本阶段的主模型按 story-knowledge Skill 的「范围未冻结时」${prep ?? ''}先准备范围，再跑 \`--freeze-scope\` 冻结，返回 frozen 或 reused 后重取本任务再动笔；原生失败交回责任方。`);
   } else {
@@ -568,11 +573,6 @@ function featureTask(root, feature, action, supplied, knowledge) {
     const written = f.spec?.contracts ?? null;
     const chosen = source?.state === 'resolved' ? source.value ?? null : null;
     const contracts = written ?? chosen;
-    if (['spec', 'plan'].includes(action)) {
-      const carried = carriedDuties(judged, action, knowledge);
-      duties.push(...carried.duties);
-      if (f.identity.kind === 'cu') gaps.push(...carried.gaps.map(p => `${p}——设计负责方处理。`));
-    }
     if (contracts) {
       const must = obligationsFromContracts(contracts);
       const origin = source?.binding?.source;
