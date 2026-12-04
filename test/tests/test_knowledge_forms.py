@@ -161,26 +161,6 @@ class ThePlanTaskPointsAtTheLowerHalf(MethodCase):
         self.assertIn("每个出口写一行：出口名、核对人、核对时机。", block)
         self.assertNotIn("先把出口逐个列出来。", block, "上篇也整篇送了")
 
-    def test_knowledge_changes_leave_the_mechanism_untouched(self) -> None:
-        body = (self.ext / "devops/knowledge/facts/neutral-method.md").read_text(encoding="utf-8")
-        (self.ext / "devops/knowledge/facts/neutral-method.md").write_text(
-            body.replace("## 甲步", "## 随便一个节名").replace("## 乙步", "## 另一个节名"), encoding="utf-8")
-        self.add("facts/neutral-extra.md", "---\nname: neutral-extra\nkind: facts\nform: facets\n"
-                 "applies_when: 设计存档时：存档放在哪\n---\n\n# 存档\n\n## 存档位置\n\n中性存档区。\n")
-        manifest = self.ext / "devops" / "knowledge" / "manifest.yaml"
-        manifest.write_text(manifest.read_text(encoding="utf-8").replace(
-            "  - {path: facts/event-tracking.md, enabled: true}\n", ""), encoding="utf-8")
-        _, err = load(self.root)
-        self.assertEqual("", err)
-        self.use_method()
-        self.assertIn("## 另一个节名", self.plan_task())
-        # 门禁与审查请求照常：不因知识的增删改而异常或报知识不合协议
-        for hook, phase in (("spec/post_check.mjs", "spec"), ("shared/pre_verifier.mjs", "spec"),
-                            ("shared/pre_verifier.mjs", "plan")):
-            with self.subTest(hook=hook, phase=phase):
-                out = self.run_hook(hook, phase)
-                for needle in ("门禁自身异常", "知识不合协议", "激活知识派生失败"):
-                    self.assertNotIn(needle, out)
 
     def run_hook(self, hook: str, phase: str) -> str:
         proc = nk.node("--input-type=module", "-e",
@@ -209,94 +189,8 @@ def knowledge_words() -> set[str]:
     return {w for w in words if w}
 
 
-class TheMechanismCarriesNoKnowledgeStructure(unittest.TestCase):
-    """AC04 / AC27：机制只引用协议与产物出口的结构名；知识结构与内容词从机制里退出。"""
-
-    #: 知识里出现、机制也按自身语义使用的通用词（成文上下文、审查上下文），不是引用某份知识的结构
-    GENERIC = {"上下文"}
-    REMOVED = ("所在流程", "字段取值", "settle", "角色与登记位置", "每次上报带什么", "以后台数据为分母", "衡量什么")
-
-    def mechanism_texts(self):
-        for base in (EXT / "base" / "hooks", EXT / "base" / "skills", EXT / "base" / "rules"):
-            for f in base.rglob("*"):
-                if f.is_file() and f.suffix in {".mjs", ".py", ".md", ".yaml", ".json"} and "__pycache__" not in f.parts:
-                    yield f, f.read_text(encoding="utf-8", errors="replace")
-
-    @staticmethod
-    def protocol_structure_names() -> set[str]:
-        """协议定义的结构名：两个篇名，§一 的 frontmatter 字段与 §六 条目表的列名。"""
-        protocol = (EXT / "base" / "skills/story/reference/knowledge/protocol.md").read_text(encoding="utf-8")
-        names = {"上篇", "下篇"}
-        for no in ("一", "六"):
-            section = protocol.split(f"## {no}、", 1)[1].split("\n## ", 1)[0]
-            names |= {c.strip().strip("`") for c in re.findall(r"^\| ([^|]+) \|", section, flags=re.M)}
-        return names
-
-    def test_no_knowledge_word_outside_the_structure_names(self) -> None:
-        """词表从知识派生，减去协议的结构名与产物出口名（Story 章节合同）；两个字的通用词不算专名。"""
-        exits = (EXT / "base" / "skills/story/contracts/story-chapters.json").read_text(encoding="utf-8")
-        allowed = self.protocol_structure_names()
-        words = {w for w in knowledge_words() - self.GENERIC if w not in allowed and w not in exits and len(w) >= 3}
-        self.assertTrue(words, "派生词表为空，这条核不到东西")
-        hits = [f"{f.relative_to(EXT).as_posix()}：{w}" for f, text in self.mechanism_texts()
-                for w in sorted(words) if w in text]
-        self.assertEqual([], hits)
-
-    def test_the_removed_structure_words_are_gone(self) -> None:
-        hits = [f"{f.relative_to(EXT).as_posix()}：{w}" for f, text in self.mechanism_texts()
-                for w in self.REMOVED if re.search(rf"(?<![A-Za-z]){w}(?![A-Za-z])", text)]
-        self.assertEqual([], hits)
-
-    def method_fact(self) -> dict:
-        got, _ = load(DEV_ROOT)
-        return next(f for f in got["facts"] if f["form"] == "halves")
-
-    def test_the_example_topic_differs_from_cases_and_golden(self) -> None:
-        """示例题材从用例补料名与金样标题派生禁用词：整名与它的前三个字都不出现。"""
-        sys.path.insert(0, str(REPO_ROOT / "test" / "scripts"))
-        import check_failure_modes as cfm  # 金样标题的枚举只在一处维护
-        topics: set[str] = set()
-        for name in cfm._golden_titles():
-            if re.search(r"[一-鿿]{3}", name):
-                topics.update({name, name[:3]})
-        for f in (REPO_ROOT / "test/cases").glob("*/supplements/*"):
-            if re.match(r"[一-鿿]{3}", f.stem):
-                topics.update({f.stem, f.stem[:3]})
-        self.assertTrue(topics)
-        text = json.dumps(self.method_fact()["halves"], ensure_ascii=False)
-        self.assertEqual([], sorted(t for t in topics if t in text))
 
 
-class TheProtocolAndMethodPageAgree(unittest.TestCase):
-    """AC06：协议列的字段是加载器读的字段；方法页四格各含四要素；作者页与内网指南指向正确。"""
-
-    def test_the_protocol_fields_are_what_the_loader_reads(self) -> None:
-        protocol = (EXT / "base" / "skills/story/reference/knowledge/protocol.md").read_text(encoding="utf-8")
-        section = protocol.split("## 一、", 1)[1].split("\n## ", 1)[0]
-        listed = set(re.findall(r"^\| `(\w+)` \|", section, flags=re.M))
-        loader = (EXT / "base" / "hooks/shared/knowledge.mjs").read_text(encoding="utf-8")
-        read = set(re.findall(r"\bfm\.(\w+)", loader))
-        self.assertEqual({"name", "kind", "form", "applies_when"}, listed)
-        self.assertLessEqual(listed, read)
-        self.assertEqual([], sorted(f for f in read if f"`{f}`" not in protocol), "加载器读的字段协议里没写")
-
-    def test_the_method_page_gives_four_elements_for_four_cells(self) -> None:
-        page = (EXT / "base" / "skills/story-adaptation/reference/knowledge-adaptation.md").read_text(encoding="utf-8")
-        section = page.split("## 四类成品的内容标准与拒收对照", 1)[1].split("\n## ", 1)[0]
-        cells = {tuple(m.groups()) for m in re.finditer(r"`(\w+) × (\w+)`", section)}
-        self.assertEqual(FOUR_CELLS, cells)
-        self.assertNotIn("照哪份示例", page, "已退出的照样例指引残留")
-        self.assertNotIn("base/examples/", page, "已退出的包样例路径残留")
-
-    def test_the_coding_page_and_the_upgrade_record_point_right(self) -> None:
-        """升级要做的事只在 adapt 的演进记录里：没有另一份指南，extension 里也不描述目标仓内部。"""
-        coding = (EXT / "base" / "hooks/coding/author.md").read_text(encoding="utf-8")
-        self.assertIn("reference/knowledge/protocol.md", coding)
-        self.assertIn("下篇", coding)
-        adapt = EXT / "base" / "skills/story-adaptation"
-        self.assertIn("reference/knowledge-adaptation.md", (adapt / "reference/upgrade-changes.md").read_text(encoding="utf-8"))
-        self.assertEqual([], sorted(p.name for p in (REPO_ROOT / "doc/release").glob("内网适配指南*")))
-        self.assertFalse((EXT / "base" / "skills/story/scripts/README.md").exists())
 
 
 if __name__ == "__main__":

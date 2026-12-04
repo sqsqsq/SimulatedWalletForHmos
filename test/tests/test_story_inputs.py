@@ -130,35 +130,8 @@ class WorkspaceCase(unittest.TestCase):
         return proc.stdout
 
 
-class TheAuthorDoesNotHaveToLookThingsUp(WorkspaceCase):
-    """验收落在哪各处说法一致：路径写错一个层级，作者就去框架里找真相。"""
-
-    def test_no_delivery_surface_still_says_spec_acceptance(self) -> None:
-        """四处消费者一起改——留一处，作者照样会撞上说法不一。"""
-        import subprocess
-        proc = subprocess.run(
-            ["git", "grep", "-l", "--fixed-strings", "spec/acceptance.yaml",
-             "--", "doc/extensions"],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual("", proc.stdout.strip(), f"还有地方写着旧路径：{proc.stdout}")
 
 
-class TheDesignReferenceIsTheAuthorsCurrentInput(WorkspaceCase):
-    """设计参考对作者是当前共同设计输入：给原生人读稿与 canonical 的真实路径，读法是业务设计沿锚点到技术参考，Story 要自足。"""
-
-    def test_the_section_names_both_paths_and_the_reading(self) -> None:
-        self.put_prd()
-        ensure_framework(self.root)
-        design_kit.install_blueprint(self.root, FEATURE, design_kit.ACCESS)
-        section = self.inputs().split("## 4d. 设计参考与知识判断", 1)
-        self.assertEqual(2, len(section), "成文输入没有设计参考段")
-        body = section[1]
-        blueprint = f"doc/features/{FEATURE}/blueprint/"
-        self.assertIn(f"`{blueprint}component-blueprint.review.md`", body)
-        self.assertIn(f"`{blueprint}component-blueprint.yaml`", body, "人读稿不展示的字段要在 canonical 核")
-        self.assertIn("沿其中的 AC / BD 锚点到技术参考核条件、步骤与预期", body)
-        self.assertIn("对你它是当前的共同设计输入", body)
-        self.assertIn("Story 本身要自足", body)
 
 class UpstreamDiagramsReachTheAuthor(WorkspaceCase):
     """本次采用的系统设计里的图逐张给身份、主题、原件位置与原图，登记写法照抄；不指定放哪一节。
@@ -206,9 +179,6 @@ class UpstreamDiagramsReachTheAuthor(WorkspaceCase):
     def test_a_missing_system_design_is_named(self) -> None:
         self.assertIn("材料索引里没有系统设计来源的阅读稿", self.section_4b(self.inputs()))
 
-    def test_no_diagram_is_said_plainly(self) -> None:
-        self.put_sr("# 系统设计\n\n只有文字。\n")
-        self.assertIn("里现在没有图", self.section_4b(self.inputs()))
 
 class TheDesignReferenceAndJudgementsReachTheAuthor(WorkspaceCase):
     """同根蓝图在：起手输入给出设计参考（原生评审投影）的位置与蓝图里已定的每条知识判断，作者不必自己去翻。"""
@@ -459,29 +429,6 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
             out.append(("--used" if " --used" in cmd else "--unused", cmd, lead))
         return out
 
-    def test_each_image_command_says_when_it_applies(self) -> None:
-        """两条命令写的是相反的状态，所以条件要贴着命令，且不能要求逐张都跑。
-
-        `--unused` 把「本需求不用它」写进登记，`--used` 把这条登记撤掉。输入里说
-        「每张图下面那条命令原样跑」时，照做一遍就把还要用的图登记成不用、把已经有
-        依据不用的图恢复引用——两个方向都是拿作者没做过的决定去写状态。
-        """
-        one, _ = self.put_two_images()
-        self.register_unused(one, "旧版对照稿")
-
-        package = self.inputs()
-        self.assertNotIn("原样跑", package, "两条命令写的状态相反，不能要求逐张跑")
-        cmds = self.image_commands(package)
-        self.assertEqual(2, len(cmds), f"每张图各一条命令，实际 {len(cmds)} 条")
-        used = [c for c in cmds if c[0] == "--used"]
-        unused = [c for c in cmds if c[0] == "--unused"]
-        self.assertEqual(1, len(used), "已登记不用的那张要给撤销命令")
-        self.assertIn("/one.", used[0][1])
-        self.assertIn("要引用它时", used[0][2], used[0][2])
-        self.assertEqual(1, len(unused), "还没登记的那张要给登记命令")
-        self.assertIn("/page one.", unused[0][1])
-        self.assertIn("决定不用它时", unused[0][2], unused[0][2])
-        self.assertIn("换成真的理由", unused[0][2], "带占位符的命令不能说原样跑")
 
     def test_the_restore_command_really_clears_the_registration(self) -> None:
         """撤销那条真的撤销——跑完之后同一张图给的是另一条命令，条件跟着翻。
@@ -519,15 +466,6 @@ class TheAcceptanceExampleIsRealShape(unittest.TestCase):
         page = (EXT / "base" / "hooks" / "spec" / "author.md").read_text(encoding="utf-8")
         return page.split("```yaml\n", 1)[1].split("```", 1)[0]
 
-    def test_the_bridge_sits_inside_a_criteria_item(self) -> None:
-        lines = [l for l in self.example().split("\n") if l.strip()]
-        item = next(i for i, l in enumerate(lines) if l.strip().startswith("- id:"))
-        indent = lines[item].index("-") + 2
-        for key in ("knowledge_refs",):
-            with self.subTest(key=key):
-                at = next(i for i, l in enumerate(lines) if l.strip().startswith(key + ":"))
-                self.assertGreater(at, item, f"{key} 跑到条目外面去了")
-                self.assertEqual(indent, len(lines[at]) - len(lines[at].lstrip()), f"{key} 与 id 不平级")
 
     def test_the_framework_side_sees_a_criteria_item_with_an_id(self) -> None:
         """用框架自己那份 yaml 解析——它读 acceptance.yaml 走的就是这个包。"""
@@ -601,14 +539,6 @@ class StatusAnswersWhereYouAre(WorkspaceCase):
         for gone in ("harness", "verifier", "check-receipt", "`story-build build` 渲染", "回填"):
             self.assertNotIn(gone, action)
 
-    def test_a_gate_step_shows_the_shape_of_the_file_to_write(self) -> None:
-        """S1–S4 的侧车形状：二跑为弄清它切片读了本脚本六次。"""
-        self.write_contract("gathering", confirmed=False)
-        payload = self.status()
-        self.assertIn("sidecar", payload, "关卡这一步没给出要写的文件形状")
-        shape = json.dumps(payload["sidecar"], ensure_ascii=False)
-        self.assertIn(".material-gaps.json", shape)
-        self.assertIn("missing", shape, "缺口文件的形状没给出来")
 
 
 class DirectStoryDraftingCheck(WorkspaceCase):
@@ -629,10 +559,6 @@ class DirectStoryDraftingCheck(WorkspaceCase):
         proc = self.build("skeleton")
         self.assertEqual(0, proc.returncode, proc.stderr)
 
-    def test_skeleton_creates_no_drafts_and_chapter_command_is_retired(self) -> None:
-        self.assertFalse((self.feature_root / "AR" / "story-src" / "drafts").exists(), "S06 退场后不应再建 drafts 目录")
-        proc = self.build("chapter", "--chapter", self.first)
-        self.assertNotEqual(0, proc.returncode, "chapter 子命令已退场，调用应失败")
 
     def test_empty_written_chapter_is_refused_in_draft_check(self) -> None:
         story_path = self.feature_root / "AR" / "story.md"

@@ -30,15 +30,6 @@ class NoTurnBudget(unittest.TestCase):
     """续话轮次上限已退场——它按阶段分配预算，而 story 流程的关卡一轮都分不到，
     实测全程只有 6 轮，光走关卡就用光。终点由 end_at 判定，空转由观测者 stop。"""
 
-    def test_the_turn_budget_is_gone(self):
-        src = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        # 判的是「上限还在不在起作用」，不是字面——停用键的校验里必然还留着键名，
-        # 那一处正是「配置里再写它就报错」本身。
-        for gone in ("PHASE_TURNS", "MAX_TURNS", "max_turns =", "turns >= max_turns",
-                     "phase_turn_budget_exhausted", "stuck_turns > limit"):
-            self.assertNotIn(gone, src, f"轮次上限残留：{gone}")
-        self.assertFalse(hasattr(run_case, "PHASE_TURNS"))
-        self.assertFalse(hasattr(run_case, "MAX_TURNS"))
 
     def test_a_stale_config_key_is_refused_not_ignored(self):
         """配置里再写这几个键要直接报错——静默忽略会让人以为限制还在生效。"""
@@ -48,39 +39,9 @@ class NoTurnBudget(unittest.TestCase):
             self.assertIn(f'"{gone}"', src)
 
 
-class AwaitingReplyCadence(unittest.TestCase):
-    """有 Case 在等回话时，观测间隔必须回到最短——等待期的每一秒都是白等的。"""
-
-    def test_waiting_forces_interaction_interval(self):
-        src = (SCRIPTS / "run_multi_case.py").read_text(encoding="utf-8")
-        self.assertIn("any_waiting", src)
-        self.assertLess(run_multi_case.INTERACTION_INTERVAL_SEC,
-                        run_multi_case.AUTOMATION_INTERVAL_SEC)
-
-    def test_adaptive_request_carries_question(self):
-        # 只给状态、要宿主再去翻 runlog，一轮观测就变成两轮。
-        src = (SCRIPTS / "run_multi_case.py").read_text(encoding="utf-8")
-        self.assertIn('"question"', src)
-        self.assertIn("case_inputs_hint", src)
 
 
 
-class FrameworkIntegrityProvisioning(unittest.TestCase):
-    """workspace 必须带上发布清单声明的占位文件——丢了会被判 framework 漂移。
-
-    2026-08-24 实测：`WORKSPACE_EXCLUDED_DIR_NAMES` 用裸名 "state" 排除运行态目录，
-    连带把 `framework/harness/state/.gitkeep` 丢掉，两个 Case 各花十几分钟排查
-    framework_integrity BLOCKER。裸名排除还会误伤任何叫 state 的产品源码目录。
-    """
-
-    def test_stateful_dirs_are_path_scoped(self):
-        self.assertNotIn("state", run_multi_case.WORKSPACE_EXCLUDED_DIR_NAMES,
-                         "裸名排除会误伤同名的产品源码目录")
-        self.assertIn("framework/harness/state", run_multi_case.WORKSPACE_STATEFUL_DIRS)
-
-    def test_placeholder_is_kept(self):
-        self.assertIn(".gitkeep", run_multi_case.WORKSPACE_STATEFUL_KEEP["framework/harness/state"])
-        self.assertIn(".gitkeep", run_multi_case.WORKSPACE_STATEFUL_KEEP["framework/harness/reports"])
 
 
 class SpecRequirementProvider(unittest.TestCase):

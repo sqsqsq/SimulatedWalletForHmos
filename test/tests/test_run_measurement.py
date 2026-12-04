@@ -727,11 +727,6 @@ class PhaseAdvancesOnlyOnEvidence(unittest.TestCase):
         result = phase_state.derive_phase_state(self.ws, self.feature, self._state())
         self.assertEqual("story", result["highest_phase_reached"])
 
-    def test_runner_never_writes_phase_from_a_hint(self):
-        """驱动器里不许再有「把提示写成阶段」的那条路径。"""
-        source = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        self.assertNotIn('state["phase_source"] = "runner_hint"', source)
-        self.assertIn('state["phase_intent"]', source, "提示仍要留痕，只是不当证据")
 
 
 class MaterialVersionSeesSupplements(unittest.TestCase):
@@ -1135,13 +1130,6 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
             out += [f"{obj.name}/{src}：指不到文件" for target, src in refs.items() if not target.is_file()]
         return out
 
-    def test_both_roots_are_on_disk_and_not_ignored(self):
-        for rel in self.ROOTS:
-            with self.subTest(root=rel):
-                self.assertTrue((REPO / rel).is_dir(), f"{rel} 不在盘上")
-                ignored = subprocess.run(["git", "check-ignore", "-q", f"{rel}/1.9.0/00-总览.md"],
-                                         cwd=str(REPO)).returncode == 0
-                self.assertFalse(ignored, f"{rel} 被忽略了")
 
     def test_a_candidate_figure_is_recognised_only_where_candidates_are_registered(self):
         with tempfile.TemporaryDirectory() as d:

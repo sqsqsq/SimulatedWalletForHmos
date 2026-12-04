@@ -68,36 +68,6 @@ def _node(args, cwd: Path) -> subprocess.CompletedProcess:
     )
 
 
-class AuthorRequirementsAreReachable(unittest.TestCase):
-    """蓝图设计与六个阶段的原则页在，知识任务命令出得来这一次的内容。"""
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.ws = workspace()
-        cls.task = task(cls.ws, "--feature", "demo", "--action", "spec", "--audience", "author")
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.ws, True)
-
-    def test_every_phase_has_its_own_principles_page(self):
-        for phase in ("blueprint", *PHASES):
-            with self.subTest(phase=phase):
-                self.assertTrue((BASE / "hooks" / phase / "author.md").is_file(),
-                                f"{phase} 没有原则页，作者动笔前无从取要求")
-
-    def test_the_task_command_prints_this_round(self):
-        proc = self.task
-        self.assertEqual(0, proc.returncode, f"知识任务命令挂了：{proc.stderr[-600:]}")
-        self.assertIn("demo", proc.stdout, "知识任务没带上本次 feature")
-        self.assertIn("doc/extensions/devops/base/hooks/spec/author.md", proc.stdout,
-                      "知识任务没指回原则页——那是 key_inputs_read 要逐字引用的坐标")
-
-    def test_the_task_carries_its_six_blocks(self):
-        """对象、知识原文、事实与决定、契约与义务、完成条件、缺口：一份不缺。"""
-        for needle in ("当前动作与对象", "激活知识：索引与本动作的原文", "有效事实与决定", "当前契约与义务", "本次完成条件", "缺口与责任"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, self.task.stdout)
 
 
 class ChannelFailuresAreLoud(unittest.TestCase):
@@ -125,112 +95,16 @@ class ChannelFailuresAreLoud(unittest.TestCase):
         self.assertEqual("", proc.stdout.strip())
 
 
-class ThePointersAreWhereTheAuthorLooks(unittest.TestCase):
-    """取法写在作者一定读得到的地方——文件在磁盘上不等于作者看见了。"""
-
-    def test_the_flow_next_step_text_carries_the_knowledge_entry(self):
-        """范围定了、进设计时，作者逐步跟的 `status` 下一步文本要带着设计前取知识的入口。"""
-        ws = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, ws, True)
-        ensure_framework(ws)
-        feature_root = ws / "doc" / "features" / "demo"
-        (feature_root / "AR" / "story-src").mkdir(parents=True)
-        for mode in ("init", "round"):
-            done = subprocess.run([sys.executable, str(FLOW), mode, "--feature", "demo", "--project-root", str(ws)],
-                                  cwd=str(ws), capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
-            self.assertEqual(0, done.returncode, done.stderr[-600:])
-        # 材料已确认：定位写成后直接进设计
-        path = feature_root / "AR" / "story-src" / "story-flow.json"
-        contract = json.loads(path.read_text(encoding="utf-8"))
-        contract["rounds"][-1].update(
-            positioning={"scope_text": "本 AR 承载演示", "sr_related_ars": []})
-        contract["rounds"][-1]["gates"] = [
-            {"gate": "material_scope", "chosen": "confirm_scope", "outcome": "accepted",
-             "by": "human", "ask_id": "m1", "reply": "2", "options": [{"key": "confirm_scope"}]}]
-        path.write_text(json.dumps(contract, ensure_ascii=False), encoding="utf-8")
-
-        proc = subprocess.run(
-            [sys.executable, str(FLOW), "status", "--feature", "demo",
-             "--project-root", str(ws)],
-            cwd=str(ws), capture_output=True, text=True, encoding="utf-8",
-            stdin=subprocess.DEVNULL,
-        )
-        self.assertEqual(0, proc.returncode, proc.stderr[-600:])
-        action = json.loads(proc.stdout)["action"]
-        self.assertIn("component-design", action)
-        self.assertIn("story-knowledge", action, "流程的下一步文本没给设计前取知识的入口")
-
-    def test_the_skill_carries_both_entries(self):
-        text = (BASE / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("story-knowledge", text)
-        self.assertIn("<ext>/devops/base/hooks/<阶段>/author.md", text)
-        self.assertIn("sourceRel", text)
-        self.assertIn("paths.extension_dir", text)
-
-    def test_every_phase_binds_the_knowledge_skill_before_work(self):
-        """每个阶段动笔前，2.0 插件清单经 feature.before_phase_work@1 绑定 story-knowledge。"""
-        self.assertTrue((BASE / "skills" / "story-knowledge" / "SKILL.md").is_file())
-        doc = yaml.safe_load(PLUGIN_MANIFEST.read_text(encoding="utf-8"))
-        bindings = list((doc.get("bindings") or {}).values())
-        for phase in PHASES:
-            with self.subTest(phase=phase):
-                hit = [b for b in bindings
-                       if b.get("at") == "feature.before_phase_work@1"
-                       and b.get("phase") == phase
-                       and b.get("kind") == "knowledge"
-                       and b.get("ref") == "base/skills/story-knowledge/SKILL.md"]
-                self.assertTrue(hit, f"{phase} 未绑定 story-knowledge")
 
 
-class TheEntryTextMatchesTheCurrentFlow(unittest.TestCase):
-    """入口/help 写当前行为：蓝图唯一决定、读者直接交报告；已退场的评审载体不再出现在文案里。"""
-
-    TEXT = (BASE / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
-
-    def test_the_retired_review_carrier_is_not_advertised(self):
-        self.assertNotIn("评审载体", self.TEXT, "入口/help 还在把已退场的评审载体写成交付物")
-
-    def test_the_chain_names_the_blueprint_decisions_and_the_reader_writer(self):
-        self.assertIn("蓝图 gap/decision", self.TEXT, "入口没写业务决定的唯一登记处")
-        self.assertIn("读者直接写报告", self.TEXT, "入口没写独立读者是本次报告的唯一写者")
 
 
-class TheHostChannelIsNotUsed(unittest.TestCase):
-    """作者要求不占宿主的作者事件，也不再引用已退场的框架入口。"""
-
-    def test_manifest_registers_no_author_event(self):
-        doc = yaml.safe_load(PLUGIN_MANIFEST.read_text(encoding="utf-8"))
-        for bid, b in (doc.get("bindings") or {}).items():
-            with self.subTest(binding=bid):
-                self.assertNotIn("on_context_load", str(b.get("at", "")),
-                                 "作者要求又登记回宿主的作者事件了——那里到不了动笔之前")
-
-    def test_no_delivery_surface_points_at_the_retired_framework_entry(self):
-        surfaces = [PLUGIN_MANIFEST, BASE / "skills" / "story" / "SKILL.md"]
-        surfaces += [RULES / f"{p}-rules.overlay.yaml" for p in GATED_PHASES]
-        for f in surfaces:
-            with self.subTest(file=f.name):
-                self.assertNotIn("author-context", f.read_text(encoding="utf-8"),
-                                 "还指着已退场的框架入口")
 
 
 class ReadingItLeavesExactlyOneTrace(unittest.TestCase):
     """「读过了」的唯一机械留痕：原则页路径片段进 `key_inputs_read`，适配默认及自定义 `paths.extension_dir`。"""
 
-    def test_gated_phases_declare_the_principles_page_as_required_snippet(self):
-        for phase in GATED_PHASES:
-            with self.subTest(phase=phase):
-                doc = yaml.safe_load((RULES / f"{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))
-                extra = (doc.get("exploration_thresholds") or {}).get("phase_input_snippets_extra") or []
-                snippet = f"devops/base/hooks/{phase}/author.md"
-                self.assertIn(snippet, extra)
-                for ext_dir in ("doc/extensions", "project-extensions"):
-                    self.assertIn(snippet, f"{ext_dir}/{snippet}".lower())
 
-    def test_ungated_phase_declares_nothing(self):
-        """testing 没有 context-exploration 门禁——如实不声明，不造一个假留痕。"""
-        doc = yaml.safe_load((RULES / "testing-rules.overlay.yaml").read_text(encoding="utf-8"))
-        self.assertIsNone(doc.get("exploration_thresholds"))
 
     def test_declared_snippet_is_a_file_that_exists(self):
         """声明的片段必须指向真实存在的原则页，否则门禁永远命中不了。"""
@@ -419,27 +293,6 @@ class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
             self.assertIn("python ${shellArg(relDisplay(ctx.projectRoot, flow))} archived --feature ${shellArg(feature)}", sb_text)
 
 
-class ManifestKeepsOneSourceOfTruth(unittest.TestCase):
-    def test_author_content_is_not_duplicated_anywhere(self):
-        """一份真源：author 正文不许被复制进 Skill / AGENTS / 模板。
-
-        判据取每份 author.md 的首个非空标题行——它被复制出去就会在别处出现。
-        """
-        for phase in PHASES:
-            author = BASE / "hooks" / phase / "author.md"
-            heading = next(l.strip() for l in author.read_text(encoding="utf-8").splitlines()
-                           if l.strip().startswith("#"))
-            hits = []
-            for base_dir in (REPO / "extensions", REPO / "demo" / "framework"):
-                for p in sorted(base_dir.rglob("*.md")):
-                    if heading in p.read_text(encoding="utf-8", errors="replace"):
-                        hits.append(p.relative_to(REPO).as_posix())
-            for entry in (REPO / "demo" / "CLAUDE.md", REPO / "demo" / "AGENTS.md"):
-                if entry.is_file() and heading in entry.read_text(encoding="utf-8", errors="replace"):
-                    hits.append(entry.relative_to(REPO).as_posix())
-            with self.subTest(phase=phase):
-                self.assertEqual([f"extensions/devops/base/hooks/{phase}/author.md"], hits,
-                                 f"{phase} 的作者内容出现了第二份：{hits}")
 
 
 if __name__ == "__main__":

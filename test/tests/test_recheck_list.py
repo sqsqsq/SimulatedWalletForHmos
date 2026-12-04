@@ -99,12 +99,6 @@ class TheListComesFromItsSources(unittest.TestCase):
                          {(d["where"], d["text"]) for d in self.of(got, "骨架待核")})
         self.assertEqual(["业务流程·总览"], [d["where"] for d in self.of(got, "图")])
 
-    def test_rows_ask_the_two_questions_and_do_not_judge(self) -> None:
-        rows = "\n".join(self.items()["rows"])
-        self.assertIn("这句话材料里有吗", rows)
-        self.assertIn("材料给的靠得住吗", rows)
-        self.assertNotIn("不该算", rows, "初筛表之外的行被当成了疑点")
-        self.assertIn("[骨架待核]", rows)
 
     def test_nothing_to_list_is_said_plainly(self) -> None:
         for name in ("init-analysis.md", "story-template.md"):

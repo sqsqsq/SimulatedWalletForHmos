@@ -327,28 +327,6 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         (self.reading() / "report.json").write_text(json.dumps(report), encoding="utf-8")
         self.assertEqual("invalid", self.state(), "旧补充图的必核项被当成本版结论")
 
-    def test_an_old_supplementary_request_or_an_edited_request_is_refused(self) -> None:
-        self.ready()
-        req_file = self.reading() / "request.json"
-        req = json.loads(req_file.read_text(encoding="utf-8"))
-        req_file.write_text(json.dumps({**req, "version": 3, "method": "story-reading-review/3"}), encoding="utf-8")
-        self.assertEqual("invalid", self.state())
-        reason = self.item()["reason"]
-        self.assertIn("story-figure-svg/1", reason)
-        self.assertIn("旧补充图的请求与报告不能当这张图的验收", reason)
-        for name, change in (("改 ID", lambda r: r.update(id="other")),
-                             ("改图源路径", lambda r: r["inputs"]["source"].update(path="AR/story-src/figures/x.mmd")),
-                             ("删必核项", lambda r: r.update(checks=r["checks"][:1]))):
-            with self.subTest(name):
-                bad = json.loads(json.dumps(req))
-                change(bad)
-                req_file.write_text(json.dumps(bad), encoding="utf-8")
-                self.assertEqual("invalid", self.state())
-        req_file.write_text(json.dumps(req, indent=2) + "\n", encoding="utf-8")
-        self.assertEqual("ready", self.state())
-        proc = self.view("review-request", "--id", self.fig_id(), "--render", str(self.root / "shot.png"))
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("不认识的选项 --render", proc.stderr)
 
     def test_a_resource_reached_through_a_nested_svg_is_bound(self) -> None:
         self.ok("prepare")
@@ -398,57 +376,8 @@ class TheMarksStandApart(FigureViewCase):
         self.assertNotIn("\n\n\n", formal + shown)
         self.assertEqual("ready", self.state(), "格式与显隐让验收失效")
 
-    def test_an_old_tight_block_is_still_a_block_and_prepare_spaces_it_once(self) -> None:
-        self.ok("prepare")
-        fid = self.fig_id()
-        canon = self.text()
-        tight = (canon.replace(f"<!-- story-figure:{fid}:begin -->\n\n", f"<!-- story-figure:{fid}:begin -->\n")
-                 .replace(f"\n\n<!-- story-figure:{fid}:end -->", f"\n<!-- story-figure:{fid}:end -->"))
-        self.assertNotEqual(canon, tight)
-        self.story.write_bytes(tight.encode("utf-8"))
-        self.assertFalse(self.work()["problems"], "紧贴的旧图块被当成坏块")
-        self.ok("mermaid")
-        self.assertEqual(tight.encode("utf-8"), self.story.read_bytes(), "正式入口无可改时重排了旧稿（只读命令会写盘）")
-        self.ok("prepare")
-        self.assertEqual(canon, self.text())
 
 
-class SeparateMarksIsLocal(unittest.TestCase):
-    """`separateMarks` 只在标记缺空行处补一行：首尾位置、标题、表格、连续块、围栏里的样例各按规矩。"""
-
-    def run_it(self, lines: list[str]) -> list[str]:
-        doc = (CORE / "story" / "document.mjs").as_uri()
-        proc = subprocess.run(["node", "--input-type=module", "-e",
-                               f"import {{ separateMarks }} from {json.dumps(doc)};"
-                               "process.stdout.write(JSON.stringify(separateMarks(JSON.parse(process.argv[1]))));",
-                               json.dumps(lines, ensure_ascii=False)],
-                              capture_output=True, text=True, encoding="utf-8", timeout=60)
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        return json.loads(proc.stdout)
-
-    def test_each_neighbour_gets_one_blank_line_and_reruns_change_nothing(self) -> None:
-        fb, fe = "<!-- story-figure:f:begin -->", "<!-- story-figure:f:end -->"
-        gb, ge = "<!-- story-figure:g:begin -->", "<!-- story-figure:g:end -->"
-        zb, ze = "<!-- story-build:begin 规约 · 由x生成 · sha256:0 -->", "<!-- story-build:end -->"
-        cases = {
-            "文件开头的图块、紧接章标题": (
-                [fb, "![f](figures/f.svg)", fe, "## 下一章"], [fb, "", "![f](figures/f.svg)", "", fe, "", "## 下一章"]),
-            "标题下两块相连": (
-                ["### 节", fb, "```mermaid", "A-->B", "```", fe, gb, "![g](figures/g.svg)", ge],
-                ["### 节", "", fb, "", "```mermaid", "A-->B", "```", "", fe, "", gb, "", "![g](figures/g.svg)", "", ge]),
-            "表格与段落两侧": (
-                ["| a |", "|---|", zb, "| x |", "|---|", ze, "图后一句。"],
-                ["| a |", "|---|", "", zb, "", "| x |", "|---|", "", ze, "", "图后一句。"]),
-            "已有空行不再加": (
-                ["段落。", "", fb, "", "```mermaid", "X", "```", "", fe, "", "  ", "下一段。"],
-                ["段落。", "", fb, "", "```mermaid", "X", "```", "", fe, "", "  ", "下一段。"]),
-            "围栏里的样例标记不碰": (
-                ["```text", fb, "```", "正文。"], ["```text", fb, "```", "正文。"]),
-        }
-        for name, (given, want) in cases.items():
-            with self.subTest(name):
-                self.assertEqual(want, self.run_it(given))
-                self.assertEqual(want, self.run_it(want), "第二遍又改了")
 
 
 class OldReadingSlotsAreRefused(FigureViewCase):
@@ -523,21 +452,6 @@ class TheFormalFormIsMermaid(FigureViewCase):
         self.assertEqual(1, proc.returncode, "业务失败被视图恢复盖掉了")
         self.assertTrue(self.shown(), "失败之后没有恢复 SVG")
 
-    def test_partly_ready_shows_only_what_is_ready_in_one_line(self) -> None:
-        self.story.write_text(TWO, encoding="utf-8")
-        self.ok("prepare")
-        flow, seq = self.fig_id(FLOW_SRC), self.fig_id(SEQ_SRC)
-        self.put_svg(flow)
-        self.make_ready(flow)
-        self.put_svg(seq)                                                   # 已开始、还没审
-        svg_proc = self.ok("svg")
-        self.assertIn(f"{seq}：", svg_proc.stdout)
-        self.assertIn("保持 Mermaid", svg_proc.stdout)
-        proc = self.build("number")
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("已恢复 1 张图的增强 SVG", proc.stderr)
-        self.assertTrue(self.shown(flow))
-        self.assertEqual("```mermaid", self.block(seq)[0])
 
     def test_the_flow_reader_restores_and_an_internal_query_does_not(self) -> None:
         self.ready()

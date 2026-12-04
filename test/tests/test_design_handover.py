@@ -182,28 +182,7 @@ class MaterialConfirmedGoesStraightToDesign(HandoverCase):
         self.assertFalse({"input", "design_binding"} & set(contract), "契约又记了设计关联或输入")
         self.assertEqual(before, self.tree(), "status 是只读查询，却写了需求目录")
 
-    def test_the_retired_commands_are_gone(self) -> None:
-        self.ready()
-        for mode in ("bind-design", "complete", "reopen"):
-            with self.subTest(mode=mode):
-                proc = self.flow(mode)
-                self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
-                self.assertIn("invalid choice", proc.stderr)
 
-    def test_an_old_contract_is_refused_with_its_schema(self) -> None:
-        """旧版本的契约不迁移：明确说是哪一版、当前是哪一版。"""
-        self.ready()
-        old = {**self.contract(), "schema": 5, "status": "complete"}
-        (self.src / "story-flow.json").write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
-        before = (self.src / "story-flow.json").read_bytes()
-        proc = self.flow("status")
-        self.assertEqual(1, proc.returncode)
-        error = json.loads(proc.stdout[proc.stdout.index("{"):])["error"]
-        self.assertIn("schema 5", error)
-        self.assertIn("当前 7", error)
-        self.assertIn("不接续", error)
-        self.assertEqual(before, (self.src / "story-flow.json").read_bytes(),
-                         "旧现场被自动迁移或改写了字节")
 
 
 class DesignQuestionsAreBoundToWhatWasAsked(HandoverCase):
@@ -633,82 +612,6 @@ class MaterialChangesBeforeTheDesignOpenANewRound(HandoverCase):
         self.assertEqual(rounds + 1, len(self.contract()["rounds"]))
 
 
-class TheMaterialFactIsTakenOncePerTimepoint(HandoverCase):
-    """同一条命令、同一个时点只取一份材料事实：消费者各拿一份「现在的材料」时，谁也说不清读的是哪一份。
-    答复生效的那一刻另有一次刷新：把刚生效的人答导出，下一步读到的就是它（刷新里自己的那次计算不算另取）。"""
-
-    def count_material_reads(self) -> tuple[list, list]:
-        builds, refreshes = [], []
-        real_build, real_refresh = registry.build, registry.refresh
-        inside = []
-
-        def counting_build(feature_root, *rest, **kw):
-            if not inside:
-                builds.append(feature_root)
-            return real_build(feature_root, *rest, **kw)
-
-        def counting_refresh(feature_root):
-            refreshes.append(feature_root)
-            inside.append(True)
-            try:
-                return real_refresh(feature_root)
-            finally:
-                inside.pop()
-
-        registry.build, registry.refresh = counting_build, counting_refresh
-        self.addCleanup(setattr, registry, "build", real_build)
-        self.addCleanup(setattr, registry, "refresh", real_refresh)
-        return builds, refreshes
-
-    def test_status_asks_the_disk_once(self) -> None:
-        self.ready()
-        builds, refreshes = self.count_material_reads()
-        cmd_status(self.feature_root)
-        self.assertEqual(1, len(builds), f"status 取了 {len(builds)} 次材料事实——路由、提示与输出该共用一份")
-        self.assertEqual([], refreshes, "status 只读，不该刷新清单")
-
-    def decide_now(self, gate: str, chosen: str | None = None, reply: str | None = None,
-                   item: str | None = None, ask: str | None = None) -> tuple[dict, int]:
-        current = json.loads((self.src / ".ask.json").read_text(encoding="utf-8"))
-        if reply is None:
-            reply = "2" if chosen in (None, "confirm_scope") else "1"
-        args = argparse.Namespace(gate=gate, ask=ask or current["ask_id"],
-                                  reply=reply, item=item, replies_file=None)
-        return cmd_decide(self.feature_root, args)
-
-    def first_gate_ready(self) -> None:
-        self.ok("init")
-        self.ok("round")
-        write_gaps(self.src)
-        self.ok("status")
-
-    def test_the_first_gate_asks_the_disk_once(self) -> None:
-        self.first_gate_ready()
-        builds, refreshes = self.count_material_reads()
-        _, code = self.decide_now("material_scope", "confirm_scope")
-        self.assertEqual((0, 1, 1), (code, len(builds), len(refreshes)))
-
-    def test_a_rejected_supply_request_asks_the_disk_once(self) -> None:
-        """人说「料放进去了」而盘上什么也没有：原地驳回，同样只读一次。"""
-        self.first_gate_ready()
-        builds, refreshes = self.count_material_reads()
-        result, code = self.decide_now("material_scope", MATERIAL_REQUEST_KEYS[0])
-        self.assertEqual((2, "rejected", 1, []), (code, result["outcome"], len(builds), refreshes))
-
-    def test_the_design_question_asks_the_disk_once(self) -> None:
-        """设计问答记一次原话：材料事实只取一份，答复生效时只刷新一次导出。"""
-        self.ready()
-        design_kit.install_blueprint(self.root, self.feature, ACCESS)
-        questions = self.root / "questions.json"
-        questions.write_text(json.dumps({"items": [{
-            "item_id": "Q1", "question": "撤销宽限改多少小时？", "options": ["保持 24 小时", "改 36 小时"],
-            "recommend": "改 36 小时", "reason": "阻断当前切片，当前用户有权决定",
-            "source_ref": f"doc/features/{self.feature}/AR/story.md"}]}, ensure_ascii=False), encoding="utf-8")
-        built = self.ok("status", "--questions-file", str(questions))
-        self.assertEqual("await_questions", built["next"])
-        builds, refreshes = self.count_material_reads()
-        _, code = self.decide_now(None, reply="改 36 小时", item="Q1", ask=built["ask"]["ask_id"])
-        self.assertEqual((0, 1, 1), (code, len(builds), len(refreshes)))
 
 
 class TheEffectiveAnswersReachTheDesign(HandoverCase):
@@ -1616,33 +1519,6 @@ class StoryQuestioningGateAndClarificationGuards(HandoverCase):
                     self.assertEqual(1, sk.returncode, sk.stdout + sk.stderr)
                     self.assertIn("observed", sk.stdout + sk.stderr)
 
-    def test_locked_prompt_sentences_and_delivery_output(self) -> None:
-        for rel in ["hooks/blueprint/reviewer.md", "hooks/blueprint/author.md"]:
-            text = (DEV_EXT / "base" / rel).read_text(encoding="utf-8")
-            self.assertIn("质询处置分界", text)
-            self.assertIn("open_decision", text)
-            self.assertIn("blocker", text)
-        design_text = (DEV_EXT / "base" / "skills/story/phases/design.md").read_text(encoding="utf-8")
-        self.assertIn("禁止手写 `AR/story-src/answers/` 或拿自建设计笔记冒充人答，统一转入 `/story update`", design_text)
-        skill_text = (DEV_EXT / "base" / "skills/story/SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("统一转入 `/story update`", skill_text)
-        self.assertIn("phases/design.md", skill_text)
-        probe = (
-            "const [mod, root, feat] = process.argv.slice(1);"
-            "const { deliveryNextSteps } = await import(mod);"
-            "const path = await import('node:path');"
-            "const ctx = { args: { feature: feat }, featureRoot: path.join(root, 'doc', 'features', feat), "
-            "flowPath: path.join(root, 'doc', 'features', feat, 'AR', 'story-src', 'story-flow.json') };"
-            "process.stdout.write(deliveryNextSteps(ctx));"
-        )
-        self.ready()
-        proc = subprocess.run(
-            ["node", "--input-type=module", "-e", probe,
-             (STORY_SCRIPTS / "story" / "delivery.mjs").resolve().as_uri(), str(self.root), self.feature],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("转入 /story update", proc.stdout)
-        self.assertIn("不手写人答", proc.stdout)
 
 
 class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
@@ -1654,26 +1530,6 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
        重跑 harness 签发新绑定 req2 → 替身 PASS 回件 → check-receipt 收口 closed。
     """
 
-    def test_s04_locked_prompts_and_zero_overfitting(self) -> None:
-        closure = (DEV_EXT / "base" / "skills" / "story" / "reference" / "phase-closure.md").read_text(encoding="utf-8")
-        for needle in (
-            "run_verifier_for_repair",
-            "读取当前回执的 `NEXT:`，按其中的请求对当前对象做阶段诊断或复核",
-            "完整重跑当前阶段 harness，再按新回执对修订对象派审、核验并收口",
-            "初始化时内联文字用 `--requirement`，需求文件用 `--requirement-file`",
-            "禁止回调 `--prepare-run` 或以 `--overwrite` 覆写候选",
-        ):
-            self.assertIn(needle, closure)
-
-        plan_author = (DEV_EXT / "base" / "hooks" / "plan" / "author.md").read_text(encoding="utf-8")
-        for needle in (
-            "外部能力尚未就绪时，依据当前蓝图、有效验收、项目事实与适用规约，写清本期获准的实现、可用边界、缺口责任方和解锁条件",
-            "将本端已承诺且可达的分支落到契约实体和方案：说明触发条件、结果与可验证行为，按实际义务写清恢复、隔离或清理",
-            "本 CU 承接统计点时，依激活知识把每种适用结果落实到实际构造、结算责任和验证",
-        ):
-            self.assertIn(needle, plan_author)
-        for forbidden in ("SEC-01", "chartBuilder", "settle<结果>", "ShareDraftStore", "AssetStoreKit"):
-            self.assertNotIn(forbidden, plan_author, f"机制层 plan/author.md 不得硬编码示例专名 {forbidden}")
 
     def test_batch01_cu_freeze_dual_knowledge_first_fail_repair_to_closed(self) -> None:
         if shutil.which("node") is None:

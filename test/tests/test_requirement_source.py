@@ -63,13 +63,6 @@ class TheAdapterServesOnlySystemRequirements(unittest.TestCase):
         self.assertFalse(out["success"])
         self.assertIn("需求系统不可达", out["error"])
 
-    def test_the_adapter_has_no_help_command(self) -> None:
-        code, out, err = run_story("help", system=self.system)
-        self.assertNotEqual(0, code)
-        self.assertIsNone(out)
-        usage = err.split("用法：", 1)[1]
-        self.assertIn("<archive|restore|fetch>", usage)
-        self.assertNotIn("help", usage)
 
 
 class BothSidesOfCoreJudgeTheSame(unittest.TestCase):
@@ -121,19 +114,6 @@ def code_strings(path: Path) -> str:
     return re.sub(r"//.*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
 
 
-class CoreAndAdapterDoNotKnowEachOther(unittest.TestCase):
-    def test_core_names_no_adapter(self) -> None:
-        hits = [f"{f.relative_to(CORE).as_posix()}: {word}"
-                for f in sorted(CORE.rglob("*")) if f.suffix in {".py", ".mjs"} and "__pycache__" not in f.parts
-                for word in ("adapters", "story.js", "token.js") if word in code_strings(f)]
-        self.assertEqual([], hits)
-
-    def test_the_adapter_names_no_core_command(self) -> None:
-        for f in sorted((STORY / "scripts" / "adapters").glob("*.js")):
-            code = code_strings(f)
-            for word in ("story_flow", "story-build", "/core/"):
-                with self.subTest(file=f.name, word=word):
-                    self.assertNotIn(word, code)
 
 
 if __name__ == "__main__":

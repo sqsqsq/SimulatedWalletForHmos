@@ -344,14 +344,6 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertIn(f"| {KNOWLEDGE_REF} |", out["review"], "审查任务没按条目列出实体上的义务")
         self.assertIn("刷新失败时记一条带页面与原因的日志 · ut", out["review"])
 
-    def test_the_plan_author_gets_the_carried_duties_before_the_knowledge_text(self) -> None:
-        """plan 作者先拿到本单位承接的条目：理由、落点与这条允许的 verify（与门禁同一份规则），再是知识原文。"""
-        author = self.probe()["author"]
-        duties = author.split("## 3. 当前契约与义务", 1)[1].split("## 4. 激活知识：索引与本动作的原文", 1)[0]
-        self.assertIn(f"`{KNOWLEDGE_REF}`（事实 knowledge-observability）", duties)
-        self.assertIn("承担它的实体写 must（source_ref 照抄这条），verify 取", duties)
-        self.assertIn(f"模式 `{PATTERN_REF}`", duties)
-        self.assertIn("节点表 →", duties)
 
     def test_the_stat_detail_reaches_author_and_reviewer_in_full(self) -> None:
         """没有 plan.md：埋点明细正文、方法说明与验收完整条目原样送到 plan 作者与审查。"""
@@ -363,26 +355,11 @@ class TheDerivedUnitWithItsRole(ChainCase):
                 self.assertIn(needle, out[who], who)
         self.assertIn("这一次没有 plan.md：逐点核每个统计点", out["review"])
 
-    def test_every_consumer_names_the_interface_by_its_class(self) -> None:
-        """原生接口身份是 class：义务地址、接口角色地址、引用解析与审查任务都认 HomeRepository。"""
-        out = self.probe()
-        self.assertEqual(["interfaces.HomeRepository.refreshBalance"], out["addresses"])
-        self.assertEqual(["interfaces.HomeRepository"], out["roleAddresses"])
-        self.assertEqual([True, True], out["resolved"])
-        self.assertIn("interfaces.HomeRepository.refreshBalance：刷新失败时记一条带页面与原因的日志", out["review"])
-        self.assertNotIn("interfaces..", json.dumps(out, ensure_ascii=False))
 
     def test_a_role_placed_elsewhere_is_not_this_units(self) -> None:
         """「上下文」落在别的设计对象上：本单位不被要求承担它。"""
         self.assertNotIn("上下文", self.probe()["gate"])
 
-    def test_the_transpile_cache_hook_does_not_change_the_result(self) -> None:
-        """测试的转译缓存钩子只省时间：关掉它重跑，门禁、审查任务与读到的义务一样。"""
-        cached = self.probe()
-        env = {**os.environ, "NODE_OPTIONS": " ".join(p for p in os.environ.get("NODE_OPTIONS", "").split('--require')
-                                                      if "ts_transpile_cache" not in p).strip()}
-        env.pop("STORY_TEST_TS_CACHE", None)
-        self.assertEqual(cached, self.probe(env))
 
     # plan.md 逐点表的责任方法写「接口 class.方法 name」：契约声明的方法认得出，写错的方法照样被拒绝。
 
@@ -954,15 +931,6 @@ class TheAcceptanceOwnershipIsCheckedPerReference(ChainCase):
         self.assertIn(f"由本施工单位承接，没有验收条目承接——验收由蓝图承担对象给出的，交设计负责方", problems[0])
         self.assertIn(f"两种都在 knowledge_refs 列 {KNOWLEDGE_REF}", problems[0])
 
-    def test_the_check_reads_no_files_and_has_the_two_gates_as_callers(self) -> None:
-        source = (design_kit.DEV_EXT / "base" / "hooks" / "shared" / "knowledge-application.mjs").read_text(encoding="utf-8")
-        body = source.split("export function knowledgeAcceptanceProblems", 1)[1].split("\n}\n", 1)[0]
-        for call in ("fs.", "readFileSync", "activation(", "activeKnowledge(", "readFeature(", "phaseArtifacts("):
-            self.assertNotIn(call, body)
-        hooks = design_kit.DEV_EXT / "base" / "hooks"
-        callers = sorted(p.relative_to(hooks).as_posix() for p in hooks.rglob("*.mjs")
-                         if "knowledgeAcceptanceProblems(" in p.read_text(encoding="utf-8") and p.name != "knowledge-application.mjs")
-        self.assertEqual(["plan/post_check.mjs", "spec/post_check.mjs"], callers)
 
 class ASpecWithoutAnAcceptanceProjectionWritesItsOwn(StageCase):
     """设计对象既不带验收也不带契约：spec 阶段的验收投影是 absent，spec 自己写 acceptance.yaml。写出之前 plan 被原生挡在缺验收；

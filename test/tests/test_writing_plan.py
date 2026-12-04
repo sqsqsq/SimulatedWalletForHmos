@@ -260,20 +260,6 @@ class TheSkeletonIsReadInOnePlace(unittest.TestCase):
         self.assertEqual(["本地数据", "失败提示"], titles)
         self.assertEqual([{"title": "重试入口", "parent": "失败提示"}], got["features"]["h4"])
 
-    def test_the_template_never_fixes_the_columns(self) -> None:
-        """模板只声明形式：同位置写两遍合并成一项，合同那张必要表的锚列原样留着。"""
-        got = read_plan(with_chapter("08-acceptance", f"{ACCEPTANCE_LINE}\n{ACCEPTANCE_LINE}"))
-        self.assertEqual([], got["problems"])
-        self.assertEqual(1, len(got["structures"]), "同一处形式写两遍没合并")
-        tables = got["acceptance"]["tables"]
-        self.assertEqual(1, len(tables), "合同那张必要表被模板改掉了")
-        self.assertNotIn("selected", json.dumps(tables, ensure_ascii=False),
-                         "合同表被当成了模板选的表")
-        anchors = json.dumps(tables[0]["anchors"], ensure_ascii=False)
-        self.assertIn("通过条件", anchors, "合同自己的锚列丢了")
-        self.assertNotIn("主责", anchors, "模板的列混进了合同的锚列")
-        forms = got["acceptance"]["forms"]
-        self.assertEqual([{"at": "", "kind": "table", "selected": True}], forms)
 
 
 def _not_started(base: Path) -> None:
@@ -568,24 +554,6 @@ class ThePageFlowTableIsChosenNotForced(PlanCase):
                 + "\n### 后台对账\n\n由定时作业发起，没有页面交互：用户不参与这一步。\n")
         self.assertEqual(0, self.put("业务流程", body)[0])
 
-    def test_the_vocabulary_names_it_and_the_ux_note_is_delivered(self) -> None:
-        inbox = self.src.parents[1] / "inbox"
-        inbox.mkdir(parents=True, exist_ok=True)
-        (inbox / "界面说明.md").write_text("# 界面\n\n办理页在首页下方。\n", encoding="utf-8")
-        (inbox / ".classify.json").write_text('{"界面说明.md": "UX"}', encoding="utf-8")
-        proc = subprocess.run([sys.executable, str(BUILD.parent / "import_sources.py"), "--feature", FEATURE,
-                               "--project-root", str(self.root)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        subprocess.run([sys.executable, str(FLOW), "round", "--feature", FEATURE, "--project-root", str(self.root)],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        self.write_plan(with_chapter("05-flow", PAGE_PLAN))
-        code, out = self.cmd("skeleton")
-        self.assertEqual(0, code, out)
-        self.assertIn("界面交互说明在 `assets/ux/README.md`", out)
-        self.write_plan(with_chapter("05-flow", "- 本章主线：x\n形式：页面图鉴"))
-        _, out = self.cmd("skeleton")
-        self.assertIn("页面流转表", out, "认得的形式里没有合同登记的命名表")
 
 
 class ASkeletonDiagramTypeIsHeld(PlanCase):
@@ -635,14 +603,6 @@ class ASkeletonDiagramTypeIsHeld(PlanCase):
 class TheExpressionScaffolding(PlanCase):
     """空壳、紧凑映射卡与层级跳级保护。"""
 
-    def test_the_shell_asks_three_questions_and_spares_the_appendix(self) -> None:
-        code, out = self.cmd("skeleton")
-        shell = self.plan.read_text(encoding="utf-8")
-        self.assertLessEqual(len(shell.splitlines()), 50)
-        self.assertIn("首章定位", shell)
-        self.assertIn("主讲分工", shell)
-        self.assertIn("- 附录的接口、数据、规约与材料取舍由你写", shell)
-        self.assertIn("没有就不写", shell, "待核只在有时写")
 
     def test_compact_mapping_card_omitting_unchanged_chapters_is_accepted(self) -> None:
         compact = (

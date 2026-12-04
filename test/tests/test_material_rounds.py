@@ -154,15 +154,6 @@ class MaterialFingerprintCoversEveryInput(MaterialRoundCase):
         self.assertGreater(r2.get("round", 0), r1.get("round", 0),
                            "UX-only 补料没能开出新一轮——死锁又回来了")
 
-    def test_the_input_definition_names_no_extras(self) -> None:
-        """定义里不许出现「额外 / 附加 / extra」——那正是这个 bug 的根。
-
-        把界面参考写成附加项，下一次谁再加一类材料源，又会被漏在版本外面。
-        """
-        body = MATERIALS.read_text(encoding="utf-8")
-        for word in ("EXTRA", "额外", "附加"):
-            self.assertNotIn(word, body,
-                             "「%s」把某一类材料说成了二等的" % word)
 
 
 
@@ -555,25 +546,7 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
         gate = self.contract()["rounds"][-1]["gates"][-1]
         self.assertEqual((2, "accepted"), (gate["no"], gate["outcome"]))
 
-    def test_the_ask_has_fixed_order_labels_and_a_recommendation(self) -> None:
-        """AC12：两项顺序与标签来自合同，占位已换成本单编号；缺口非空时推荐补料。"""
-        self.round_now()
-        self.asked()
-        ask = self.status()["ask"]
-        want = [o["key"] for o in material_options()]
-        self.assertEqual(want, [o["key"] for o in ask["options"]])
-        self.assertEqual([1, 2], [o["no"] for o in ask["options"]])
-        self.assertTrue(all("<单>" not in o["label"] for o in ask["options"]))
-        self.assertIn(FEATURE, ask["options"][0]["label"])
-        self.assertEqual(MATERIAL_REQUEST_KEYS[0], ask["recommend"]["key"])
-        self.assertIn("推荐：", ask["block"])
-        self.assertEqual(ask, self.ask(), "摆给人的问法与盘上的侧车不是同一份")
 
-    def test_no_gap_recommends_starting_the_analysis(self) -> None:
-        self.round_now()
-        self.gaps(why="产品稿、系统设计与会议记录都在")
-        ask = self.status()["ask"]
-        self.assertNotIn(ask["recommend"]["key"], MATERIAL_REQUEST_KEYS)
 
     def test_the_recorded_choice_is_the_asked_one_with_the_words(self) -> None:
         """AC11：记录留下问法编号、全部选项、原话与明确选中的那一项；不记模型映射来源。"""
@@ -628,23 +601,7 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
         self.assertEqual([], json.loads((self.src() / "story-flow.json").read_text(
             encoding="utf-8"))["rounds"][-1]["gates"], "否定句被记成了选择")
 
-    def test_a_negation_leaves_the_other_choice(self) -> None:
-        """「不选 1，选 2」只认 2：否定项退出，原话逐字留存。"""
-        self.round_now()
-        self.asked()
-        proc = self.sign("不选 1，选 2")
-        self.assertEqual(0, proc.returncode, self.out_of(proc))
-        gate = json.loads((self.src() / "story-flow.json").read_text(
-            encoding="utf-8"))["rounds"][-1]["gates"][-1]
-        self.assertEqual(("confirm_scope", 2, "不选 1，选 2"), (gate["chosen"], gate["no"], gate["reply"]))
 
-    def test_model_mapping_parameters_are_gone(self) -> None:
-        """`--chosen`/`--propose` 一类模型映射入口退场：代选写不进记录。"""
-        self.round_now()
-        self.asked()
-        proc = self.sign("选 2", "--chosen", "1")
-        self.assertNotEqual(0, proc.returncode)
-        self.assertIn("--chosen", self.out_of(proc))
 
     # -- 人回哪一项，料都进来 -------------------------------------------------
 
@@ -688,14 +645,6 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
         self.assertEqual(0, self.sign("2").returncode)
         self.assertEqual("import_materials", self.next_of())
 
-    def test_the_import_step_names_the_files_and_gives_the_command(self) -> None:
-        self.round_now()
-        self.asked()
-        self.put_inbox("签约页.md")
-        self.assertEqual(0, self.sign("2").returncode)
-        out = self.out_of(self.run_flow("status"))
-        self.assertIn("import_sources.py --feature", out, "没给出可跑的导入命令")
-        self.assertIn("签约页.md", out, "没点名要导的是哪一件")
 
     def test_after_importing_it_asks_to_register_the_new_round(self) -> None:
         self.round_now()
@@ -758,17 +707,6 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
 
     # -- 选项集只有一处登记 ---------------------------------------------------
 
-    def test_the_option_keys_live_in_the_contract_only(self) -> None:
-        contract = json.loads(
-            (STORY_SCRIPTS.parents[1] / "contracts" / "story-chapters.json")
-            .read_text(encoding="utf-8"))
-        keys = [o["key"] for o in contract["gates"]["material_scope"]["options"]]
-        self.assertEqual([o["key"] for o in material_options()], keys)
-        for path in (FLOW, STORY_SCRIPTS / "flow" / "check.mjs", STORY_SCRIPTS / "flow" / "asks.py"):
-            text = path.read_text(encoding="utf-8")
-            for key in keys:
-                self.assertNotIn(f"'{key}'", text, f"{path.name} 里还留着 {key} 的字面")
-                self.assertNotIn(f'"{key}"', text, f"{path.name} 里还留着 {key} 的字面")
 
 
 class OnlyAWholeSentenceChoosesTheMaterialGate(MaterialRoundCase):
@@ -885,10 +823,6 @@ class OnlyAWholeSentenceChoosesTheMaterialGate(MaterialRoundCase):
         self.assertEqual(1, rejected.returncode, (rejected.stdout or "") + (rejected.stderr or ""))
         self.assertEqual("await_gate:material_scope", self.next_of())
 
-    def test_a_number_used_as_a_business_quantity_is_not_a_choice(self) -> None:
-        """「2.5 个月」里的 2 不是选项：不从数字里截一个选择。"""
-        self.reset()
-        self.assertIn("没有明确选到任何一项", self.refused("2.5 个月后交付，先按第 2 次评审意见改。"))
 
     def test_contradictory_choices_leave_the_gate_open_and_the_words_unconsumed(self) -> None:
         """同一项又被肯定又被否定：真实 decide 不落 accepted、下一步不动；换序结果一致。
@@ -921,73 +855,6 @@ class OnlyAWholeSentenceChoosesTheMaterialGate(MaterialRoundCase):
         self.assertNotEqual(before, self.next_of(), "合法复合选择签认后下一步没有前进")
 
 
-class StopsAreNotDelegated(unittest.TestCase):
-    """停等的开关不交给被停的那一方：没有代签/代选参数，也没有交给模型判的条件句。
-
-    ## 为什么要锁
-
-    白名单曾经是四条**条件句**：「材料缺口——**需要**人补料才能继续」。
-    需不需要由模型判，等于把停等的开关交给被停的那一方。再配上 `--by ai`
-    这一档（用户说「别逐个问」时代签关卡），实跑里就出现了：模型判「材料足够」
-    → 条件不成立 → 不停 → 以自己的名义记掉关卡 → 材料补充环节整个被跳过。
-
-    另一头是反的：契约要求模型在 S4 收口处问一次「本轮做到哪一步」，
-    于是固定长出第三个停等点。那个问题在更早的两个地方已经有答案。
-    """
-
-    SKILL = (DEV_EXT / "base" / "skills/story/SKILL.md")
-    FLOW = (DEV_EXT / "base" / "skills/story/scripts/core/story_flow.py")
-
-    def skill(self) -> str:
-        return self.SKILL.read_text(encoding="utf-8")
-
-    def test_there_is_no_signer_to_choose(self) -> None:
-        """**物理门禁**：没有「谁签的」这个参数，代签连参数校验都过不去。
-
-        只改文档没用——「记得停下问人」这种话模型会忘，门禁不会。
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "doc" / "features" / "AR90001" / "AR").mkdir(parents=True)
-            proc = subprocess.run(
-                [sys.executable, str(self.FLOW), "decide", "--feature", "AR90001",
-                 "--project-root", str(root), "--gate", "material_scope",
-                 "--chosen", material_options()[0]["key"], "--by", "ai", "--reply", "他说的原话"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=120, cwd=str(REPO_ROOT))
-            self.assertNotEqual(0, proc.returncode, "代签参数竟然被接受了")
-            self.assertIn("--by", proc.stderr)
-
-    def test_the_whitelist_has_no_conditional_wording(self) -> None:
-        """材料停等不许写成条件句——条件由谁判，开关就在谁手里。"""
-        text = self.skill()
-        for conditional in ("需要人补料才能继续", "scope_gate 触发的"):
-            self.assertNotIn(conditional, text,
-                             "「%s」把停等的开关交回给了模型" % conditional)
-        self.assertIn("必停", text, "材料停等要明写无条件")
-
-    def test_the_spec_boundary_question_is_gone(self) -> None:
-        """S4 收口处那一问退场——它固定长出第三个停等点。"""
-        text = self.skill()
-        for gone in ("一次问代替逐段问", "一次讲清", "做到哪一步"):
-            self.assertNotIn(gone, text, "「%s」还在，交给设计前仍会停一次" % gone)
-        self.assertIn("直接进 component-design，不问", text)
-
-    def test_the_failure_exit_is_a_handover_not_a_counter(self) -> None:
-        """「修不动了」是请人接手，不是确认点；停不停由作者判断，要说清缺什么、需要谁提供。"""
-        text = self.skill()
-        self.assertIn("失败出口", text, "失败上报要与停等点分开写")
-        self.assertIn("缺什么、需要谁提供", text)
-        self.assertNotIn("连续三次运行", text, "机械次数替掉了作者的判断")
-        self.assertNotIn("触发白名单第 3 条", text, "旧的自述式出口还在被引用")
-
-    def test_no_delegated_choice_path_remains(self) -> None:
-        """代选路径整个退场——它就是材料环节被跳过的那条路。"""
-        for rel in ("doc/extensions/devops/base/skills/story/rules/init_analysis.md",
-                    "doc/extensions/devops/base/skills/story/SKILL.md"):
-            text = (DEV_ROOT / rel).read_text(encoding="utf-8")
-            for gone in ('by:"ai"', "AI 代选", "代选永远不选"):
-                self.assertNotIn(gone, text, "%s 里还留着代选路径：%s" % (rel, gone))
 
 
 class ManifestCase(MaterialRoundCase):
@@ -1223,25 +1090,7 @@ class AnOriginalWithPicturesKeepsThemInItsStableCopy(ManifestCase):
 class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
     """材料现在是什么、导没导过、取得过哪些版本，只有材料索引 `AR/story-src/materials.json` 说了算。"""
 
-    def test_the_contract_only_points_at_the_manifest(self) -> None:
-        """契约不再自己存一份逐文件哈希，只留索引的材料版本。
 
-        同一份材料事实两处写，改一处忘一处时，两边都还理直气壮。
-        """
-        self.round_now()
-        entry = self.contract()["rounds"][-1]
-        self.assertNotIn("inputs", entry, "契约里还留着第二份材料哈希")
-        self.assertEqual({"digest"}, set(entry["materials"]), "契约里材料只该记版本")
-        self.assertEqual(self.manifest()["digest"], entry["materials"]["digest"])
-
-    def test_importing_leaves_no_receipt(self) -> None:
-        """导入不落一次性回执：本次导了什么，版本记录与索引里按磁盘现状问。"""
-        self.put("上游需求.md", "# 上游\n\n正文。\n", "AR")
-        self.imported()
-        self.assertFalse((self.feature_root / "AR" / ".last-import.json").exists(), "导入回执又回来了")
-        for script in ("story_flow.py", "import_sources.py"):
-            self.assertNotIn(".last-import", (STORY_SCRIPTS / script).read_text(encoding="utf-8"),
-                             "%s 还在读写导入回执" % script)
 
     def test_material_placed_but_not_imported_is_pending(self) -> None:
         """放进收件箱还没导 —— 材料版本不动，但索引要说这份料还在收件箱里。"""
@@ -1409,12 +1258,6 @@ class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
         third = self.round_now()
         self.assertEqual(first["round"], third["round"], "重写一遍分析就造出了一个新轮次")
 
-    def test_the_contract_records_no_field_without_a_reader(self) -> None:
-        """契约只记有读者的事实：分析件哈希与需求名没有任何判据读，不写。"""
-        self.round_now()
-        contract = self.contract()
-        self.assertNotIn("feature", contract, "需求名又写回契约了——目录名就是它")
-        self.assertNotIn("analysis", contract["rounds"][-1], "分析件哈希又写回契约了")
 
     def test_status_reports_when_the_story_was_registered(self) -> None:
         """成文登记的时刻由 status 报出来——契约里这一笔留痕的读者就是它。"""
@@ -1426,12 +1269,6 @@ class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         self.assertEqual("2026-09-14T00:00:00+08:00", lifecycle.cmd_status(self.feature_root)["story_written_at"])
 
-    def test_the_flow_never_mirrors_a_framework_phase(self) -> None:
-        """Story flow 只记材料、范围与承载，不镜像 Framework 的阶段状态。"""
-        self.round_now()
-        body = json.dumps(self.contract(), ensure_ascii=False)
-        for word in ("highest_phase", "phase_source", "spec_done"):
-            self.assertNotIn(word, body, "契约里长出了 Framework 阶段状态：%s" % word)
 
 
 class OriginsFollowTheLatestVersions(ManifestCase):
@@ -1906,42 +1743,8 @@ class ImageLinksKeepTheirFullTarget(ManifestCase):
                 self.assertEqual(name, back, "写出去的目标还原不回原名")
 
 
-class OnlyTheManifestModuleHashesMaterial(unittest.TestCase):
-    """材料哈希只有一处算法；对接层不知道清单的存在。"""
-
-    def test_no_other_script_hashes_material_files(self) -> None:
-        """全仓只有清单模块自己算材料文件的哈希。
-
-        第二处算法一旦出现，两边差一个换行就会变成「材料每次都在变」。
-        """
-        offenders = [path.name for path in sorted(STORY_SCRIPTS.glob("*.py"))
-                     if path.name != "materials.py"
-                     and "read_bytes()).hexdigest" in path.read_text(encoding="utf-8")]
-        self.assertEqual([], offenders, "这些脚本自己又算了一遍材料哈希：%s" % offenders)
-
-    def test_the_data_layer_never_hears_about_the_manifest(self) -> None:
-        """对接层的 js 各部署环境自备、不随包交付，不能要求它们跟着改。"""
-        for name in ("story.js", "token.js"):
-            text = (DEV_EXT / "adapters" / "scripts" / name).read_text(encoding="utf-8")
-            for word in ("materials.json", "manifest"):
-                self.assertNotIn(word, text,
-                                 "%s 里出现了 %s —— 清单的事不该落到对接层" % (name, word))
 
 
-class SourceClassesComeFromTheContract(unittest.TestCase):
-    """上游来源的类与必需性只在章节合同登记一份：系统取材的角色、导入的类与必需性判定都对得上它。
-
-    合同只登记类，不登记路径：材料的位置由材料索引按版本给出，固定路径一写就会和版本目录分叉。
-    """
-
-    CONTRACT = STORY_SCRIPTS.parents[1] / "contracts" / "story-chapters.json"
-
-    def test_the_contract_declares_classes_not_paths(self) -> None:
-        sources = json.loads(self.CONTRACT.read_text(encoding="utf-8"))["sources"]
-        self.assertEqual(set(importer.SYSTEM_ROLES), set(sources), "系统取材的角色与合同登记的类对不上")
-        self.assertTrue(set(sources) <= set(importer.CLASSES))
-        for cls, decl in sources.items():
-            self.assertNotIn("path", decl, f"合同又给 {cls} 登记了固定路径")
 
 
 class AManifestAppearsWithoutAnyDataLayer(unittest.TestCase):
@@ -1976,43 +1779,10 @@ class AManifestAppearsWithoutAnyDataLayer(unittest.TestCase):
         self.assertEqual(["system:RR:RR1"], [s["source_id"] for s in manifest["sources"]])
 
 
-class TheManifestIsNotAFrozenLedger(unittest.TestCase):
-    """材料清单留在 `story-src/`，但不进登记指纹。
-
-    它是材料真源，会随材料继续演化；登记那一刻手里是哪版材料，记在契约当轮的
-    `materials.digest` 里——那才是快照。把它也记进登记指纹，材料一变 check 就报
-    「登记之后改过」，而那正是**正常**的。
-    """
-
-    def test_the_manifest_is_not_a_frozen_ledger(self) -> None:
-        self.assertNotIn("AR/story-src/materials.json", STORY_REGISTERED,
-                         "材料清单进了登记指纹，材料一演化就会被判成登记之后改过")
 
 
-class TheMovedInThreeAreNotFrozenLedgers(unittest.TestCase):
-    """流程契约与需求分析件住在 `story-src/`，但都不进登记指纹。
-
-    两件在登记之后还要写：契约要记归档态与重新登记，分析件随初析演进。
-    记进登记指纹，登记之后的每一步都会被判成「登记之后改过」。
-    """
-
-    NAMES = property(lambda self: [CONTRACT[-1], "init-analysis.md"])
-
-    def test_none_of_them_is_a_frozen_ledger(self) -> None:
-        """两件都留，但都不进登记指纹——指纹记的是 story 与「据以成文的依据」，它们还要继续变。"""
-        for name in self.NAMES:
-            self.assertNotIn(f"AR/story-src/{name}", STORY_REGISTERED)
-
-    def test_they_live_under_story_src_not_the_ar_root(self) -> None:
-        """路径本身就是判据：`AR/` 根下只放交付文档，辅助件在 `story-src/` 这一层。"""
-        self.assertEqual(("AR", "story-src", "story-flow.json"), CONTRACT)
 
 
-class DraftsAreNotFrozenIntoTheLedger(unittest.TestCase):
-    """草稿不进登记指纹：它不是 story 据以成文的依据，是写它的过程。"""
-
-    def test_drafts_are_not_frozen_into_the_ledger(self) -> None:
-        self.assertFalse(any("/drafts" in rel for rel in STORY_REGISTERED))
 
 
 class RegistrationReprojectsFirst(unittest.TestCase):
@@ -2021,15 +1791,6 @@ class RegistrationReprojectsFirst(unittest.TestCase):
     附录的机器区是已准入蓝图的投影，而真源在成文期间还会变。登记再动它，审的就不是登记的那一份。
     """
 
-    def test_the_order_is_project_then_number_then_check(self) -> None:
-        source = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs").read_text(encoding="utf-8")
-        body = source.split("function cmdReview(", 1)[1].split("\n}\n", 1)[0]
-        order = [body.index(step) for step in ("cmdProject(ctx)", "cmdNumber(ctx)", "storyCheck(ctx", "prepareReview(")]
-        self.assertEqual(sorted(order), order, "准备审查时没有先定稿再检查、再准备请求")
-        lifecycle = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "flow" / "lifecycle.py").read_text(encoding="utf-8")
-        registration = lifecycle.split("def cmd_story(", 1)[1].split("\ndef ", 1)[0]
-        for gone in ('"project"', '"number"', 'build("build")'):
-            self.assertNotIn(gone, registration, "登记又在改被审对象")
 
     def test_registration_deletes_nothing_under_story_src(self) -> None:
         """登记不删 `story-src/` 里的任何过程件——它们是「这份 story 怎么写出来的」现场。

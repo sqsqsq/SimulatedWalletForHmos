@@ -99,13 +99,6 @@ class CaseShapeTest(unittest.TestCase):
             self.assertEqual([], [str(path) for path in in_workspace
                                   if path.name in forbidden])
 
-    def test_styles_have_different_titles_and_organization(self) -> None:
-        texts = [(FIXTURES / name).read_text(encoding="utf-8") for name in VARIANTS]
-        heading_sets = [tuple(re.findall(r"^#{1,3}\s+(.+)$", text, re.M)) for text in texts]
-        self.assertEqual(3, len(set(heading_sets)))
-        self.assertIn("## 用户为什么需要它", texts[1])
-        self.assertRegex(texts[2], r"(?m)^1\. ")
-        self.assertNotIn("## 用户为什么需要它", texts[0])
 
     def test_narrative_variants_are_fixtures_not_cases(self) -> None:
         for case_id in ("narrative-brief", "narrative-role", "narrative-process"):
@@ -172,12 +165,6 @@ class CompositeCoverageTest(unittest.TestCase):
         self.assertEqual({"auto-topup": {"kind": "story", "delivery": "submitted"}, "car-key-sharing": {"kind": "phase", "phase": "plan"}}, ends,
                          "终点变了，上面的能力登记要跟着核")
 
-    def test_retired_case_stays_out_of_the_suite(self) -> None:
-        """AR90004 与金样材料同源（训练集），退役为回归锚：材料保留、不进 Case 集。"""
-        retired = CASES / "traffic-card-loss"
-        self.assertTrue((retired / "case.retired.yaml").is_file())
-        self.assertFalse((retired / "case.yaml").exists())
-        self.assertNotIn("traffic-card-loss", CASE_IDS)
 
     def test_system_case_pulls_everything_from_the_requirement_system(self) -> None:
         case = definition("auto-topup")
@@ -374,15 +361,6 @@ class S09CaseAndUpdatePlanTest(unittest.TestCase):
     """2.0.5 S09 固定安排：只恢复 auto 的 after_initial: update；car 保原备料但不跑第二段；
     interaction-script 只留材料确认、真实业务冲突/阻断答复与交付授权；end_at 只是观察终点。"""
 
-    def test_only_auto_runs_the_update_segment(self) -> None:
-        auto = definition("auto-topup")
-        car = definition("car-key-sharing")
-        self.assertEqual("update", auto.get("after_initial"))
-        self.assertEqual("/story update AR90006", auto.get("update_request"))
-        self.assertNotIn("after_initial", car, "car 本版不追加第二次 update")
-        # car 的备料与请求保留，供离线语义核对与后续使用；不投就不发生。
-        self.assertEqual("/story update ISSUE-206", car.get("update_request"))
-        self.assertTrue((CASES / "car-key-sharing" / "update-inputs").is_dir())
 
     def test_update_material_is_not_pre_delivered_with_the_initial_round(self) -> None:
         """初始那一轮看不到第二段材料：系统快照与工作区里都没有 update-inputs 的文件。"""

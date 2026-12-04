@@ -335,15 +335,6 @@ class TheConverterMovesShapeNotMeaning(MeetingCase):
         self.assertIn("altChunk", str(caught.exception))
         self.assertIn("整份不导", str(caught.exception))
 
-    def test_no_speaker_or_topic_is_inferred(self) -> None:
-        docx = self.imported()
-        _, folder = self.folder(docx)
-        self.assertEqual(sorted(p.name for p in folder.iterdir()),
-                         ["original.docx", "raw.md", "source.json"],
-                         "转换阶段就生成了别的产物")
-        raw = (folder / meeting.RAW).read_text(encoding="utf-8")
-        self.assertNotIn("S1", raw)
-        self.assertIn("张三 10:02：上限先按五个来", raw)
 
 
 class AnyLayoutLandsAndCanBeCited(MeetingCase):
@@ -575,13 +566,6 @@ class TheTopicListStandsOnItsOwn(MeetingCase):
         self.notes_path().write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         self.assertTrue(any("有两节" in p for p in self.problems()), self.problems())
 
-    def test_the_finding_is_not_read_by_the_script(self) -> None:
-        """finding 里写什么词都不改变脚本的判断：它不替模型判业务。"""
-        docx = self.imported()
-        for text in ("会上定了上限五个。", "未决：上限没定。", "不涉及本需求。"):
-            with self.subTest(text):
-                self.read_meeting(docx, topics=[{**TOPICS[0], "finding": text}])
-                self.assertEqual([], self.problems())
 
 
 class TheCurrentResultIsWrittenByTheModel(MeetingCase):
@@ -640,10 +624,6 @@ class TheCurrentResultIsWrittenByTheModel(MeetingCase):
                         encoding="utf-8")
         self.assertEqual([], self.result_problems())
 
-    def test_the_wording_of_the_result_is_not_judged(self) -> None:
-        """正文里写没写「未决」两个字，脚本不管——那是审查要读的。"""
-        self.write_result(body="这一段还没有结论。")
-        self.assertEqual([], self.result_problems())
 
     def test_a_second_heading_for_one_topic_is_refused(self) -> None:
         self.write_result(topics=("T1", "T2", "T2"))

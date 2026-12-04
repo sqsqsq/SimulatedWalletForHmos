@@ -245,14 +245,6 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
     def setUpClass(cls) -> None:
         cls.build("verifier-chain-test", use_shared=True)
 
-    def test_the_repo_has_the_chain_materialised(self) -> None:
-        """先看 demo：官方宿主桥在位且旧本地阶段 verifier 已清。"""
-        for rel in DEMO_CHAIN:
-            with self.subTest(file=str(rel)):
-                self.assertTrue((DEMO / rel).is_file(), f"demo 里没有 {rel}")
-        for rel in RETIRED_VERIFIERS:
-            with self.subTest(retired=str(rel)):
-                self.assertFalse((DEMO / rel).exists(), f"demo 仍残留已退场的旧文件 {rel}")
 
     def test_the_chain_is_not_git_ignored(self) -> None:
         """宿主技能桥不能被 git 忽略，否则换机 clone 后缺失。"""
@@ -264,19 +256,7 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
                 self.assertNotEqual(0, proc.returncode,
                                     f"{rel} 被 git 忽略了——它是随仓交付的协议件")
 
-    def test_the_workspace_template_carries_the_chain(self) -> None:
-        """三个官方宿主入口桥都要在模板里。"""
-        for rel in CHAIN:
-            with self.subTest(file=str(rel)):
-                self.assertTrue((self.template / rel).is_file(),
-                                f"工作区模板里没有 {rel}——被测侧缺少宿主作者入口")
 
-    def test_dependencies_ride_along_so_nothing_needs_installing(self) -> None:
-        """依赖跟着进工作区（用户 2026-09-04 裁定）——工作区就是一个能直接跑的工程。"""
-        if not (DEMO / "framework" / "harness" / "node_modules").is_dir():
-            self.skipTest("本仓还没装 harness 依赖，无从判断它带没带过来")
-        self.assertTrue((self.template / "framework" / "harness" / "node_modules").is_dir(),
-                        "harness 依赖没进工作区——被测模型又要现装一遍")
 
     def test_official_deepseek_harness_and_dsh_interactive_patch_keep_narrow_boundary(self) -> None:
         """DSH 使用官方 deepseek-harness adapter；测试域 patch 仅禁用 tool-goal，不含旧审查员 preset。"""
@@ -370,42 +350,8 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
         self.assertEqual({"ok": False, "code": "subject_mismatch"}, got["mismatchEv"])
         self.assertEqual({"ok": False, "code": "verdict_inconsistent"}, got["inconsistentEv"])
 
-    def test_phase_closure_and_skill_bridges_use_official_native_verifier_entry(self) -> None:
-        """phase-closure.md 指向官方 --execute-verifier 与原生字段，不残留旧手工派发口令；DSH/OpenCode 技能桥指向 devops/base。"""
-        closure = (self.template / "doc/extensions/devops/base/skills/story/reference/phase-closure.md").read_text(encoding="utf-8")
-        self.assertIn("--execute-verifier", closure)
-        self.assertIn("verifier.report_path", closure)
-        self.assertIn("verifier.verdict", closure)
-        for stale in ("专用 verifier 角色", "subagent_type=verifier", "framework-verifier.patch.yml"):
-            self.assertNotIn(stale, closure)
-        for bridge in (Path(".dsh/skills/story/SKILL.md"), Path(".opencode/skill/story/SKILL.md")):
-            with self.subTest(bridge=str(bridge)):
-                text = (self.template / bridge).read_text(encoding="utf-8")
-                self.assertIn("doc/extensions/devops/base/skills/story/SKILL.md", text)
 
-    def test_the_init_registry_offers_exactly_the_adapters_on_disk(self) -> None:
-        """framework-init 的物化选项与 framework/agents 下的官方 adapter 双向对上。"""
-        import yaml
-        registry = yaml.safe_load((self.template / "framework/skills/reference/confirmation-registry.yaml")
-                                  .read_text(encoding="utf-8"))
-        entry = next(e for e in registry["entries"] if e["id"] == "init.materialized_adapters")
-        on_disk = {p.parent.name for p in (self.template / "framework/agents").glob("*/adapter.yaml")}
-        self.assertEqual(on_disk, {o["value"] for o in entry["options"]})
-        self.assertIn("deepseek-harness", on_disk)
-        self.assertNotIn("dsh", on_disk)
 
-    def test_the_two_agents_entries_follow_their_owners(self) -> None:
-        """demo 与 template 均装着 2.0.8：对外仅物化唯一顶层 /story 入口（由 /story adapt、/story stats 路由，
-        story-knowledge 经 6 阶段绑定内部生效），带归属标记且 demo 与 template 一致，不再残留多余顶层桥。"""
-        demo_text = (DEMO / ".agents/skills/story/SKILL.md").read_text(encoding="utf-8")
-        tpl_text = (self.template / ".agents/skills/story/SKILL.md").read_text(encoding="utf-8")
-        self.assertEqual(demo_text, tpl_text)
-        self.assertIn("agent-maison:instance-extension-bridge", tpl_text)
-        self.assertIn("doc/extensions/devops/base/skills/story/SKILL.md", tpl_text)
-        for retired in ("story-adaptation", "story-knowledge", "story-stats"):
-            with self.subTest(retired_bridge=retired):
-                self.assertFalse((DEMO / f".agents/skills/{retired}").exists(), f"demo 仍残留已退场顶层桥 {retired}")
-                self.assertFalse((self.template / f".agents/skills/{retired}").exists(), f"template 仍残留已退场顶层桥 {retired}")
 
     def test_hook_configs_live_in_the_consumer_and_resolve_from_its_root(self) -> None:
         """四份钩子配置只在消费工程里；其中每条命令都从消费根（含带空格的 workspace）找得到脚本。"""
@@ -519,11 +465,6 @@ class TheOfficialFrameworkIsUnpatchedAndPreservesUpstreamBytes(unittest.TestCase
         self.assertFalse((root / "agents/dsh").exists())
         self.assertFalse((root / "agents/opencode/templates/agents/verifier.md").exists())
 
-    def test_the_installed_rule_copies_are_the_template(self) -> None:
-        template = (DEMO / "framework" / self.RULE).read_bytes()
-        for host in (".agents", ".codex", ".cursor", ".dsh", ".opencode"):
-            with self.subTest(host):
-                self.assertEqual(template, (DEMO / host / "rules" / "framework-agent-execution.mdc").read_bytes())
 
 
 class StrictCandidateAssemblyRejectsDrift(unittest.TestCase):

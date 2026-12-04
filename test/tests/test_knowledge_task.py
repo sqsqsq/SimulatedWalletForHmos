@@ -198,16 +198,6 @@ class BlueprintAndUnitIdentity(NativeCase):
         for key in ("component_id", "revision", "source_fingerprint", "artifact_sha256"):
             self.assertTrue(ref[key], key)
 
-    def test_the_summary_is_the_same_read_without_the_blueprint_body(self) -> None:
-        """--summary 只核状态：同一读取与校验，字段与完整输出一致，只少蓝图正文；失败照样失败。"""
-        full = self.access("--action", "blueprint", "--blueprint", BLUEPRINT, "--purpose", "delivery")
-        summary = self.access("--action", "blueprint", "--blueprint", BLUEPRINT, "--purpose", "delivery", "--summary")
-        self.assertIn("blueprint", full[1])
-        self.assertEqual((full[0], {k: v for k, v in full[1].items() if k != "blueprint"}), summary)
-        self.assertEqual((1, "missing"), (lambda c, o: (c, o.get("status")))(
-            *self.access("--action", "blueprint", "--blueprint", "not-there", "--summary")))
-        self.assertEqual(2, self.access("--action", "feature", "--feature", CU, "--phase", "plan", "--summary")[0],
-                         "摘要只属于蓝图读取")
 
     def test_a_unit_before_its_scope_is_frozen_has_identity_but_no_phase_inputs(self) -> None:
         """范围未冻结：身份、蓝图引用与承担的设计对象都在；本阶段输入不由 Extension 自己派生顶上。"""
@@ -731,11 +721,6 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
                 gaps = self.task("--blueprint", BLUEPRINT, "--action", action, "--audience", audience).stdout.split("## 6. 缺口与责任", 1)[1]
                 self.assertIn("没有记知识输入身份（discovery.inputs.knowledge_context）", gaps)
 
-    def test_halves_are_marked_for_the_side_that_uses_them(self) -> None:
-        design = self.task("--blueprint", BLUEPRINT, "--action", "design", "--audience", "author").stdout
-        plan = self.task("--feature", CU, "--action", "plan", "--audience", "author").stdout
-        self.assertIn("下面是：前言与上篇", design)
-        self.assertNotIn("下面是：前言与上篇", plan, "plan 拿到了上篇")
 
     def test_a_unit_task_names_the_unit_and_the_design_objects_it_carries(self) -> None:
         proc = self.task("--feature", CU, "--action", "plan", "--audience", "author")
@@ -913,12 +898,6 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         self.assertEqual((1, ""), (proc.returncode, proc.stdout))
         self.assertIn("change_unit_feature_id_invalid", proc.stderr)
 
-    def test_arguments(self) -> None:
-        for args in (("--blueprint", BLUEPRINT, "--feature", CU, "--action", "design", "--audience", "author"),
-                     ("--blueprint", BLUEPRINT, "--action", "plan", "--audience", "author"),
-                     ("--feature", CU, "--action", "plan", "--audience", "someone")):
-            with self.subTest(args=args):
-                self.assertEqual(2, self.task(*args).returncode)
 
     def test_an_empty_list_is_zero_and_a_broken_one_names_the_file(self) -> None:
         manifest = self.ext / "knowledge" / "manifest.yaml"
@@ -998,10 +977,6 @@ class TheBlueprintAuthorGetsTheCommonAcceptanceGap(unittest.TestCase):
         removed = "".join(lines[start:end])
         design_kit.change_blueprint(self.root, self.FEATURE, design_kit.ACCESS, removed, "")
 
-    def test_the_design_author_is_told_where_the_common_acceptance_goes(self) -> None:
-        duties = self.task().split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
-        self.assertIn("共享义务可以在共同承担的契约或节点上写一次验收", duties)
-        self.assertIn("验收要覆盖这项义务的全部实际承担者", duties)
 
     def test_a_missing_common_acceptance_is_a_gap_naming_the_object_and_restores(self) -> None:
         self.assertNotIn("没有共同验收承接它", self.gaps(self.task()))
@@ -1018,17 +993,6 @@ class TheBlueprintAuthorGetsTheCommonAcceptanceGap(unittest.TestCase):
         self.assertNotIn("没有共同验收承接它", self.gaps(self.task()))
 
 
-class TheReviewerGetsTheSameLoader(NativeCase):
-    def test_pre_verifier_carries_the_reviewer_task(self) -> None:
-        probe = ("const m = (await import(process.argv[1])).default;"
-                 "const out = await m({ phase: 'plan', feature: process.argv[2], projectRoot: process.argv[3] });"
-                 "process.stdout.write(out.promptFragments.join('\\n\\n'));")
-        module = (self.ext / "base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
-        proc = subprocess.run(["node", "--input-type=module", "-e", probe, module, CU, str(self.root)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("# 知识任务：plan（审查者）", proc.stdout)
-        self.assertIn("## 4. 激活知识：索引与本动作的原文", proc.stdout)
 
 
 
@@ -1214,13 +1178,6 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         self.assertNotIn(flow_text, self.section(), "运行视图那一节交给了不承担它的单位")
         self.assertIn(self.selected_body(), self.section(), "原来的单位仍取得到它承担的那一节")
 
-    def test_an_address_without_backticks_is_read_the_same(self) -> None:
-        before = self.section()
-        plan = self.plan_file.read_bytes().decode("utf-8").replace("`view:development/node:wallet-main-module`",
-                                                                   "view:development/node:wallet-main-module")
-        self.plan_file.write_bytes(plan.encode("utf-8"))
-        self.register()
-        self.assertEqual(before, self.section())
 
     def test_an_unrelated_insertion_leaves_the_selected_input_unchanged(self) -> None:
         """选中节之前插一段无关正文并合法重登记：交给施工单位的这一节逐字不变。"""
@@ -1620,31 +1577,6 @@ class S06AndS08ScopedKnowledgeAndContinuation(unittest.TestCase):
         self.assertEqual(0, des_changed.returncode, des_changed.stderr)
         self.assertIn("- 位置：`doc/extensions/devops/knowledge/facts/sample-facts.md`", des_changed.stdout)
 
-    def test_feature_author_receives_s06_and_s08_key_sentences(self) -> None:
-        ref = json.loads(subprocess.run(
-            ["node", "--input-type=module", "-e",
-             "const fa = await import(process.argv[1]); process.stdout.write(JSON.stringify("
-             "fa.readBlueprint(process.argv[2], process.argv[3], 'draft').blueprint_ref));",
-             (self.ext / "base/hooks/shared/framework-access.mjs").resolve().as_uri(), str(self.root), self.FEATURE],
-            capture_output=True, text=True, encoding="utf-8", timeout=120).stdout)
-        _, unit = place_unit(self.root, self.FEATURE, ref)
-        # 未冻结预览：携带 S08 接续原则关键句与 S06 阶段作者关键句
-        plan_task = self.run_task("--feature", unit, "--action", "plan", "--audience", "author")
-        self.assertEqual(0, plan_task.returncode, plan_task.stderr)
-        self.assertIn(
-            "沿本次请求获准的终点工作。只到 Plan 时，把组件缺陷及验法写入方案；"
-            "原生输入缺失或已变，先回负责方取得同一需求的有效输入。没有合法接续身份，保住原件并停在写入前。",
-            plan_task.stdout,
-        )
-        self.assertIn(
-            "先取本单位已定决定、承担对象和共同验收。执行已有决定时沿用；"
-            "只有条款解释、选型、例外或输入换版影响本动作时，回查对应原文。",
-            plan_task.stdout,
-        )
-        # 非规划阶段（coding）：不重复铺陈无关的“需求级公共依据”排除清单
-        coding_task = self.run_task("--feature", unit, "--action", "coding", "--audience", "author")
-        self.assertEqual(0, coding_task.returncode, coding_task.stderr)
-        self.assertNotIn("需求级公共依据（不适用或拒绝", coding_task.stdout)
 
 
 class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):

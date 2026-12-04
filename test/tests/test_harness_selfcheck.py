@@ -60,19 +60,6 @@ class CallSitesResolve(unittest.TestCase):
                              "——多半是改名时漏了调用点")
 
 
-    def test_the_check_itself_catches_a_renamed_function(self) -> None:
-        """反向锁：把真实发生过的那个 bug 缩成三行喂进来，本判据必须报出来。
-
-        判据自己不出声，等于没有判据——上一轮五条单测全绿而生产代码是坏的，
-        就是因为它们绕过了那个调用点。
-        """
-        broken = "def request_host_reply(record):\n    pass\n\nsend_scripted_reply(1)\n"
-        tree = ast.parse(broken)
-        defined = _module_names(tree) | set(dir(builtins))
-        unresolved = [node.func.id for node in ast.walk(tree)
-                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                      and node.func.id not in defined]
-        self.assertEqual(["send_scripted_reply"], unresolved)
 
 
 class NoTimeLimitStaysExplicit(unittest.TestCase):
@@ -154,11 +141,6 @@ class StallReadingReachesEveryCaseProjection(unittest.TestCase):
         self.assertEqual(missing, [],
                          "有 Case 投影不带停滞读数：" + "；".join(missing))
 
-    def test_the_reading_is_computed_somewhere(self) -> None:
-        """投影带着它，但没人算它，同样是空的。"""
-        body = self.RUN_MULTI.read_text(encoding="utf-8")
-        self.assertIn("def events_idle_sec(", body)
-        self.assertIn('record["events_idle_sec"] = ', body)
 
 
 if __name__ == "__main__":

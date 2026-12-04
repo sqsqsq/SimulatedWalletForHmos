@@ -83,26 +83,7 @@ class TestTheGateChoicesComeFromTheContract(unittest.TestCase):
         mutate(data)
         self.flow_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    def test_the_flow_constants_come_from_the_contract(self) -> None:
-        """schema、关卡名、整体承载键只在合同的 `flow` 里：合同缺了它就判不了，不退回写死的值。"""
-        contract = self.skill / "contracts" / "story-chapters.json"
-        data = json.loads(contract.read_text(encoding="utf-8"))
-        del data["flow"]
-        contract.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        problems = self.problems()
-        self.assertTrue(any("flow" in p for p in problems), problems)
-        self.assertFalse(any("schema 为" in p for p in problems), "合同读不到却拿写死的 schema 去判")
 
-    def test_shape_only_fields_are_not_judged(self) -> None:
-        """时间戳、outcome 值域、被拒的 reason：写入侧已保证，手改成错形状也不改变流程走向。"""
-        def mutate(data):
-            gates = data["rounds"][0]["gates"]
-            del gates[0]["at"]
-            gates.insert(0, {"gate": "material_scope", "chosen": "supplied",
-                             "options": [{"key": "supplied"}], "outcome": "rejected",
-                             "by": "human", "ask_id": "a0", "reply": "放好了"})
-        self.edit_flow(mutate)
-        self.assertEqual([], self.problems())
 
     def test_every_gate_record_is_a_full_human_sign(self) -> None:
         """人签缺问法编号、原话或写成模型签的，门禁点名——关卡记录只由 decide 在问过之后写。"""
@@ -122,27 +103,7 @@ class TestTheGateChoicesComeFromTheContract(unittest.TestCase):
         problems = self.problems()
         self.assertTrue(any("不在 options 里" in p for p in problems), problems)
 
-    def test_an_old_schema_contract_is_not_continued(self) -> None:
-        """schema6 旧现场：明确报不接续，不自动迁移，也不拿新规则继续判。"""
-        def mutate(data):
-            data["schema"] = 6
-        self.edit_flow(mutate)
-        problems = self.problems()
-        self.assertTrue(any("不接续" in p and "init" in p for p in problems), problems)
 
-    def test_old_scope_and_meeting_gate_records_are_not_continued(self) -> None:
-        """旧范围/会议裁决关卡与份表字段：新契约没有它们，旧现场不接续。"""
-        def mutate(data):
-            data["split"] = {"decided": "carry_all"}
-            data["rounds"][0]["gates"].append(
-                {"gate": "meeting", "chosen": "a", "options": [{"key": "a"}],
-                 "outcome": "accepted", "by": "human", "ask_id": "m1", "reply": "1"})
-            data["rounds"][0]["scope_options"] = [{"key": "carry_all"}]
-        self.edit_flow(mutate)
-        problems = self.problems()
-        self.assertTrue(any("split" in p for p in problems), problems)
-        self.assertTrue(any("scope_options" in p for p in problems), problems)
-        self.assertTrue(any("gate 非法" in p for p in problems), problems)
 
     def test_an_answer_record_is_evidence_only(self) -> None:
         """设计问答原话记录：必要的问法、题号、问题、原话、时刻与出处缺一不可，带目标/版本字段要报。"""

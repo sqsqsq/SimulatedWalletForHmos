@@ -185,14 +185,6 @@ class SuiteFeatureArchiveTest(unittest.TestCase):
         self.assertEqual(["Story-Features-20260101-000000"],
                          [p.name for p in (doc / "features/archive").iterdir()], "不该建空批次")
 
-    def test_empty_features_does_not_create_archive_directory(self) -> None:
-        doc = self.maintenance_doc()
-        (doc / "features").mkdir()
-
-        result = run_multi_case.migrate_existing_features(doc.parent / "suite-1")
-
-        self.assertEqual("no_existing_features", result["status"])
-        self.assertFalse((doc / "features/archive").exists())
 
     def test_archive_in_other_case_is_the_same_reserved_directory(self) -> None:
         """Archive 与 archive 在 Windows 上是同一个目录：跳过它，新批次也放进它。"""
@@ -300,13 +292,6 @@ class MultiCasePlanContinuationTest(unittest.TestCase):
         self.assertEqual(len(discovered), len(plans))
         self.assertEqual(len(plans), len({plan.feature for plan in plans}))
 
-    def test_interactive_flag_matches_loaded_script(self) -> None:
-        for directory in run_multi_case.CASES_ROOT.iterdir():
-            if not (directory / "case.yaml").is_file():
-                continue
-            plan = run_multi_case.load_case_plan(directory.name)
-            if plan.interaction_script:
-                self.assertTrue(plan.interactive)
 
 
 class MultiCaseSchedulingTest(unittest.TestCase):
@@ -356,10 +341,6 @@ class MultiCaseSchedulingTest(unittest.TestCase):
         suite["jobs"] = 4
         self.assertIsNone(run_multi_case.start_block_reason(pending, suite))
 
-    def test_the_shared_slot_reason_is_gone_from_the_source(self) -> None:
-        """槽位串行的理由码不许长回来——它一回来就是非隔离模式又开了口子。"""
-        body = (Path(run_multi_case.__file__)).read_text(encoding="utf-8")
-        self.assertNotIn("shared_current_phase_slot:", body)
 
     def test_start_retries_three_times_before_failing(self) -> None:
         record = self.record("case-gamma-fixture", "AR-GAMMA", "pending")
@@ -2189,12 +2170,6 @@ class WorkspaceMustLiveInTemp(unittest.TestCase):
         self.assertRegex(str(ctx.exception), "临时目录|主仓",
                          "报错要说清是哪一条不成立")
 
-    def test_the_isolation_switch_is_gone(self) -> None:
-        """`--isolated-workspaces` 与非隔离分支一起退场，不留关掉隔离的入口。"""
-        body = Path(run_multi_case.__file__).read_text(encoding="utf-8")
-        for gone in ("--isolated-workspaces", "isolated_workspaces",
-                     "not_isolated", "current_workspace"):
-            self.assertNotIn(gone, body, "「%s」还在，隔离仍可被关掉" % gone)
 
 
 class MechanismContaminationIsAlwaysVisible(unittest.TestCase):

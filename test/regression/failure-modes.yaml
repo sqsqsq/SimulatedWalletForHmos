@@ -198,13 +198,14 @@ modes:
     found_round: "2026-08-24"
     form: 复述判定的规范化笼统"去标点"，把标识符里的下划线/点/连字符一起折叠 → 判定不可实施
     clause: B1-14 / 坑 #16
-    checker: m12_normalize_folds_identifiers
     target: mechanism
-    bad_fixture: test/fixtures/failure-modes/M12-normalize-folds-identifiers/bad
-    good_fixture: test/fixtures/failure-modes/M12-normalize-folds-identifiers/good
     applicable_when: 存在复述判定模块
     severity: BLOCKER
-    status: fixed
+    status: retired
+    approved_by: 维护设计者（2026-12-03 全量测试清退裁定）
+    reason: >
+      2.0 交付树已无复述相似度判定模块（paraphrase.mjs），原业务落点与复述判断由独立 verifier 承接（见 P02/P03/P04）。
+      M12 仅在手造好坏夹具上匹配模块名与正则，不再对交付树产生有效回归价值，按 S23 清退裁定正式退役。
 
   - id: M13-numeric-form-quota
     dimension: readability
@@ -237,16 +238,14 @@ modes:
     found_round: "2026-08-25"
     form: 复述判定的分支行为漂移——改了规范化或阈值后，某类对抗样本悄悄换了判定档位
     clause: B1-14 / 坑 #11（多分支合并计数，单分支全灭也能凑数通过）
-    checker: m15_paraphrase_branch_drift
     target: mechanism
-    self_check: internal
-    self_check_note: >
-      本形态的正反例是 test/fixtures/knowledge/adversarial.json 里的九个分支，
-      每条自带 expect_verdict / expect_not_verdict——checker 逐分支比对，
-      不用外部 bad/good 夹具目录。
     applicable_when: 存在复述判定模块
     severity: BLOCKER
-    status: fixed
+    status: retired
+    approved_by: 维护设计者（2026-12-03 全量测试清退裁定）
+    reason: >
+      2.0 交付树已无复述相似度判定模块（paraphrase.mjs），M15 找不到模块即空转通过，且其旧分支脚本仍指向已退出的
+      extensions/hooks/shared/paraphrase.mjs。原职责已由独立 verifier 承接（保留 P02/P03/P04 证据），按 S23 清退裁定退役。
 
   - id: M16-patch-residue
     dimension: infra

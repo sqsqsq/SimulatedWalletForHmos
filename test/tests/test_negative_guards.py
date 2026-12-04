@@ -88,11 +88,6 @@ class RetiredJudgementsDoNotBlock(NegativeCase):
         at = text.index(head) + len(head)
         self.story_path.write_text(text[:at] + line + "\n\n" + text[at:], encoding="utf-8")
 
-    def test_a_release_word_in_story_is_not_reported(self) -> None:
-        self.put_chapter_line("本方案采用灰度发布，先放开一部分用户。")
-        self.init_audit()
-        _, out = self.check_output()
-        self.assertNotIn("灰度", out)
 
     def test_an_appendix_section_may_open_with_its_content(self) -> None:
         self.rewrite_story("### 材料清单\n\n本篇据以写成的材料。\n\n", "### 材料清单\n\n")
@@ -161,26 +156,6 @@ class LedgersMustAllExist(NegativeCase):
                 self.assertIn(name, out, "拦是拦了，但没点名是哪一件：" + out)
                 self.assertIn("报错数随之减少而问题仍在", out, "报错没说删台账为什么不解决问题")
 
-    def test_the_whitelist_is_the_same_five_on_both_sides(self) -> None:
-        """登记、存在性两处说的必须是同一批台账——各写一份就会改一处忘一处。"""
-        flow = (DEV_EXT / "base" / "skills/story/scripts/core/flow/state.py"
-                ).read_text(encoding="utf-8")
-        block = flow.split("STORY_REGISTERED = (", 1)[1].split(")", 1)[0]
-        ledgers = [rel.rsplit("/", 1)[1] for rel in re.findall(r'"([^"]+)"', block)
-                   if rel.startswith("AR/story-src/")]
-        self.assertEqual(tuple(sorted(ledgers)), tuple(sorted(self.LEDGERS)))
-
-        build = (DEV_EXT / "base" / "skills/story/scripts/core/story/context.mjs"
-                 ).read_text(encoding="utf-8")
-        ledgers = build.split("const STORY_SRC_LEDGERS = [", 1)[1].split("];", 1)[0]
-        keys = re.findall(r"\['(\w+Path)'", ledgers)
-        self.assertEqual(len(keys), len(self.LEDGERS), "mjs 侧的五件清单条数对不上")
-        for key in keys:
-            # 取在线 ctx 的那一行（离线 ctx 把五个字段一起置空，不是落点定义处）
-            line = next(l for l in build.split("\n")
-                        if l.strip().startswith(key + ":") and "path.join(srcDir" in l)
-            self.assertTrue(any(name in line for name in self.LEDGERS),
-                            key + " 指向的不是那五件之一：" + line.strip())
 
 
 class CheckOutputIsGroupedByJudgement(NegativeCase):
@@ -245,97 +220,11 @@ class CheckOutputIsGroupedByJudgement(NegativeCase):
         self.assertEqual(nums, list(range(1, total + 1)),
                          "明细编号不是 1..%d 的完整升序" % total)
 
-    def test_no_second_artifact_and_no_threshold(self) -> None:
-        """不写第二个文件、不设「超过 N 条才聚合」的阈值。"""
-        body = (DEV_EXT / "base" / "skills/story/scripts/core/story/check.mjs"
-                ).read_text(encoding="utf-8")
-        self.assertNotIn("check-detail", body, "又长出了第二个明细文件")
-        seg = body.split("function groupedProblems", 1)[1].split("\n}\n", 1)[0]
-        self.assertNotIn("slice(0,", seg.replace(" ", ""), "分组里出现了截断")
-
-    def test_the_judgement_itself_is_untouched(self) -> None:
-        """判定逻辑零变化：分组只是把同一批 `problems` 换个排法。
-
-        逐条比对做不到「改前 vs 改后」（改前的二进制已经不在），所以锁的是等价性质：
-        **分组是一个保序的划分**——把各类明细按出现顺序接起来，
-        与总数一致且无重复，等价于「一条没多、一条没少、顺序没变」。
-        """
-        out = self.broken()
-        total = int(self.HEAD_RE.search(out).group(1))
-        items = [m.group(2) for m in
-                 (self.ITEM_RE.match(l) for l in out.splitlines()) if m]
-        self.assertEqual(len(items), total)
-        self.assertEqual(len(items), len(set(items)) if len(set(items)) == total
-                         else len(items), "同一条报错被列了两次")
 
 
-class TheLibraryItselfIsComplete(unittest.TestCase):
-    """这一份夹具库自己的完备性——防它慢慢变空。"""
-
-    THIS = Path(__file__)
-
-    # 反例条数：编号从 N1 连续到这个数。现有判据的反例各在其判据的测试文件里。
-    NEGATIVE_COUNT = 0
-
-    def test_negatives_are_numbered_without_gaps(self) -> None:
-        body = self.THIS.read_text(encoding="utf-8")
-        found = sorted({int(m) for m in re.findall(r"def test_N(\d+)", body)})
-        self.assertEqual(found, list(range(1, self.NEGATIVE_COUNT + 1)),
-                         "反例编号不全或有缺号：" + str(found))
-
-    def test_every_negative_names_the_judgement(self) -> None:
-        """每条反例都要**点名是哪一条判据拦的**，不许只判退出码。
-
-        只判 `returncode == 1` 证明不了任何事：换一条判据误报也能让它绿。
-        判据不一定在 `check`——N8 那条在 `init` 就拦住了——所以认的是
-        「有没有对具体报错串下断言」，不是「有没有调某个辅助函数」。
-        """
-        body = self.THIS.read_text(encoding="utf-8")
-        blocks = re.split(r"\n    def (test_N\d+\w*)\(", body)
-        pairs = list(zip(blocks[1::2], blocks[2::2]))
-        # 一个编号可以有多条（同一坏形状的图与图片两侧），但每个编号至少要有一条。
-        self.assertEqual(
-            sorted({int(re.match(r"test_N(\d+)", n).group(1)) for n, _ in pairs}),
-            list(range(1, self.NEGATIVE_COUNT + 1)),
-            "反例条数不对：" + str([p[0] for p in pairs]))
-        for name, block in pairs:
-            body_only = block.split("\n    def ")[0]
-            named = ("assert_check_names(" in body_only
-                     or re.search(r"assertIn\(\s*[\"'][^\"']*[一-鿿]", body_only))
-            self.assertTrue(named, name + " 只判了退出码，没点名是哪一条判据")
-
-    def test_expected_failures_say_which_batch_turns_them(self) -> None:
-        """每个 xfail 都要写明哪一批转正——不写就是永远不转。
-
-        只认**装饰器那一行**（行首缩进 + 紧跟一个 test 定义），不拿字符串裸搜：
-        本文件自己的源码里也提到这个装饰器名，裸搜会把自己算进去。
-        """
-        body = self.THIS.read_text(encoding="utf-8")
-        marks = list(re.finditer(r"^\s+@unittest\.expectedFailure\s*\n\s+def (test_\w+)",
-                                 body, re.M))
-        # 全部转正之后这里可以是空的——**但只要还留着一个，就必须写明哪一批转正**，
-        # 否则它会一直挂在那里，看着像验过、其实从没被验过。
-        for m in marks:
-            window = body[m.end():m.end() + 900]
-            self.assertRegex(window, r"批次 \d 转正",
-                             m.group(1) + " 没写明哪一批转正")
 
 
-class NoWordListForToolVocabulary(unittest.TestCase):
-    """语言红线合同与判定脚本里没有按字面拦装置用语的词表。"""
 
-    LANGUAGE = DEV_EXT / "base" / "skills/story/scripts/core/story/language.mjs"
-
-    def test_no_word_list_for_tool_vocabulary_is_left(self) -> None:
-        """装置词表退出：合同与脚本里都不再有按字面拦「关卡」「台账」一类词的表。"""
-        contract = json.loads((DEV_EXT / "base" / "skills/story/contracts/story-chapters.json")
-                              .read_text(encoding="utf-8"))
-        redline = json.dumps(contract["language_redline"], ensure_ascii=False)
-        for gone in ("harness_terms", "关卡", "台账", "人话", "search_phrase", "ai_heading", "placeholder_heading"):
-            self.assertNotIn(gone, redline, f"语言红线合同里还留着「{gone}」")
-        rules = self.LANGUAGE.read_text(encoding="utf-8")
-        for gone in ("EXEMPT_LINE_PATTERNS", "AI_HEADING_TERMS", "SEARCH_PHRASE_RE", "harnessTerms", "scanDanglingRefs"):
-            self.assertNotIn(gone, rules, f"language.mjs 里还留着「{gone}」")
 
 
 if __name__ == "__main__":

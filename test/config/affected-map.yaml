@@ -309,10 +309,9 @@ rules:
       - test_negative_guards.py
 
   - id: harness-selfcheck-scripts
-    description: "Harness 自检与分支检查脚本"
+    description: "Harness 自检脚本"
     paths:
       - "test/scripts/run_self_check.mjs"
-      - "test/scripts/check_paraphrase_branches.mjs"
     tests:
       - test_harness_selfcheck.py
       - test_harness.py

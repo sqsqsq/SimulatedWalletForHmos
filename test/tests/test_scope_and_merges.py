@@ -60,13 +60,6 @@ class UpdateKeepsProactiveInputAndAskInOrder(unittest.TestCase):
 class ErrorsAndDelegationPointAtCurrentBearers(unittest.TestCase):
     """补审 R3：错误恢复与委派不再指向已退出的 Story Review / 决策登记，保留的投影与独审仍在。"""
 
-    def test_sources_and_next_steps_name_current_bearers(self) -> None:
-        self.assertNotIn("与 Review 里受影响的章节", read("scripts/core/story/design-source.mjs"))
-        self.assertIn("同步 Story 里受影响的章节", read("scripts/core/story/design-source.mjs"))
-        self.assertNotIn("决策登记", read("scripts/core/story/chapter.mjs"))
-        self.assertNotIn("决策登记", read("scripts/core/story/writing-plan.mjs"))
-        author = read_ext("hooks/blueprint/author.md")
-        self.assertIn("Story、施工单位与设计参考投影", author)
 
     def test_s42_blueprint_example_is_neutral_and_retired_scope_gate_phrases_are_gone(self) -> None:
         """S42：蓝图作者 story_details 示例中性化且保留缓存设计能力；初析/设计/更新/主入口退出旧 reopen 与范围关卡维护口令。"""

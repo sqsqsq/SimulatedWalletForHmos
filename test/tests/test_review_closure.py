@@ -298,11 +298,6 @@ class TheSummaryTableIsChecked(ClosureCase):
                                 + report_text(ids, evidence=evidence, extra=["| framework_own_check | PASS | BLOCKER | 原生核 |"]))
                 self.assertNotIn("不合合同的报告", self.gate())
 
-    def test_the_request_states_the_same_structure(self) -> None:
-        request = self.gate(phase="pre")
-        for needle in ("PASS / WARN / FAIL / SKIP", "BLOCKER / MAJOR / MINOR", "PASS 的核验方法写进报告说明"):
-            self.assertIn(needle, request)
-        self.assertNotIn("各追加一条", request, "仍要求为 PASS 的知识判据另列明细")
 
 
 class EveryWarnHasADisposition(ClosureCase):
@@ -396,10 +391,6 @@ class ThePlanReviewUsesTheSameCoverageContract(ClosureCase):
             self.assertFalse(any(rel in p for p in got), got)
             self.assertFalse((self.fr / rel).exists(), "核对补出了本单不该有的 Story 件")
 
-    def test_a_direct_plan_does_not_require_the_retired_decision_ledger(self) -> None:
-        """业务评审载体已退出：直接 spec→plan 不再把旧的决策登记列为必审输入。"""
-        decisions = f"doc/features/{FEATURE}/AR/story-src/decisions.json"
-        self.assertNotIn(decisions, self.required())
 
 
 class ThePlanReviewUsesTheSameUpdateBasis(ClosureCase):

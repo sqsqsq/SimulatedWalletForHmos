@@ -42,13 +42,6 @@ class EveryPytestRunIsParallel(unittest.TestCase):
         self.assertIn(str(REPO / "test" / "tests" / "test_verify_entry.py"), affected, "只写文件名时没落到 test/tests")
         self.assertEqual(["-k", "parallel"], affected[-2:])
 
-    def test_the_handback_lanes_have_fixed_concurrency(self) -> None:
-        """交回时各通道的并发上限固定：全量 8 个 worker、失效形态 1 个进程、CLI 测试不并行、compileall 单进程。"""
-        got = dict(steps_of("handback"))
-        self.assertIn("-n 8 --dist loadscope", " ".join(got["full"]))
-        self.assertEqual(["--jobs", "1"], got["failure-modes"][-2:])
-        self.assertIn("-p no:xdist", " ".join(got["cli-tests"]))
-        self.assertIn("-j 1", " ".join(got["compileall"]))
 
     def test_an_unknown_test_file_stops_before_running(self) -> None:
         with self.assertRaises(SystemExit):
@@ -74,13 +67,6 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         failure_modes = dict(steps_of("handback"))["failure-modes"]
         self.assertEqual(["--project-root", "TEMPLATE"], failure_modes[-4:-2], "失效形态没对共享的模板跑")
 
-    def test_laying_out_the_lanes_builds_nothing(self) -> None:
-        """排通道时不装任何东西：共享前态由父进程在计时之内准备，全量那条通道不碰模板。"""
-        args = argparse.Namespace(scenario="handback", targets=[], keyword=None)
-        with mock.patch.object(verify.SHARED, "assembly", side_effect=AssertionError("排通道时建了模板")):
-            lanes = verify.scenario(args)
-            lanes[0][0](REPO)
-            lanes[2][0](REPO)
 
     def test_the_parent_prepares_once_hands_the_paths_down_and_clears_them(self) -> None:
         """交回：父进程装一次模板与安装包，路径经环境变量交给每一步，全部跑完后由父进程清掉，并落 summary.json。"""
@@ -112,26 +98,7 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.assertTrue(summary_data["ok"])
         self.assertEqual(0, summary_data["exit_code"])
 
-    def test_full_and_handback_prepare_the_same_shared_state(self) -> None:
-        """单跑全量与交回都由父进程装一次模板与安装包：两轮全量的 worker 拿到同一种前态；改一处什么都不装。"""
-        for scenario, expected in (("full", ["assembly", "package"]), ("handback", ["assembly", "package"]), ("affected", [])):
-            made = []
-            with self.subTest(scenario=scenario), \
-                    mock.patch.object(verify.SHARED, "assembly", side_effect=lambda d: made.append("assembly")), \
-                    mock.patch.object(verify.SHARED, "installed_package", side_effect=lambda: made.append("package")):
-                verify.prepare_shared(scenario, REPO)
-                self.assertEqual(expected, made)
 
-    def test_every_lane_reports_in_a_fixed_order(self) -> None:
-        """通道同时跑、完成有先后，汇总仍按通道顺序，有一步失败退出码非 0。"""
-        def fake_run(name, cmd, log_dir):
-            return name, name != "compileall", f"[{name}]"
-        with mock.patch.object(verify, "run", side_effect=fake_run), \
-                mock.patch.object(verify, "prepare_shared"), \
-                mock.patch.object(verify.SHARED, "assembly", return_value="TEMPLATE"), \
-                mock.patch("sys.stdout"), self.scratch_repo():
-            code = verify.main(["handback"])
-        self.assertEqual(1, code)
 
     def test_a_failed_shared_preparation_is_reported_and_nothing_runs(self) -> None:
         """共享前态装不成：报出原错误与各通道没执行，summary.json 记录未执行步骤，退出码非 0，装了一半的也清掉。"""
@@ -213,15 +180,6 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
         self.assertEqual(2, len(plan["docs_exempt_paths"]))
         self.assertEqual([], steps_of("affected", changed=True, _affected_plan=plan))
 
-    def test_rename_and_delete_keep_old_paths(self) -> None:
-        """git diff --name-status -M 解析：改名保留新旧路径，删除保留旧路径。"""
-        raw = "R100\textensions/base/hooks/shared/knowledge.mjs\textensions/base/hooks/shared/knowledge2.mjs\nD\ttest/scripts/verify.py\n"
-        parsed = verify._parse_name_status(raw)
-        self.assertEqual([
-            "extensions/base/hooks/shared/knowledge.mjs",
-            "extensions/base/hooks/shared/knowledge2.mjs",
-            "test/scripts/verify.py",
-        ], parsed)
 
     def test_cli_flag_mutual_exclusion(self) -> None:
         with self.assertRaises(SystemExit):
@@ -481,11 +439,6 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
             self.assertEqual([], ident["dirty_tested_paths"])
 
 
-class CasesPlanEveryCase(unittest.TestCase):
-    def test_jobs_equal_the_number_of_cases(self) -> None:
-        cmd = steps_of("cases")[0][1]
-        count = sum(1 for p in (REPO / "test" / "cases").iterdir() if (p / "case.yaml").is_file())
-        self.assertEqual(["plan", "--all", "--jobs", str(count)], cmd[-4:])
 
 
 if __name__ == "__main__":

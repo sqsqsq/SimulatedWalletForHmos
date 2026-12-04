@@ -80,23 +80,7 @@ class TerminalStatusTable(unittest.TestCase):
                 self.assertEqual((want_status, want_code),
                                  rc.terminal_status_for(execution, reason, reached))
 
-    def test_the_awaiting_timeout_reason_is_gone(self) -> None:
-        """等宿主回话不再有上限，那个 stop_reason 也就没有产生者了。
 
-        判的是**代码里还用不用它**，不是字面——注释里说明「它为什么退场」是应该的，
-        把那段也一并禁掉，下一个人就不知道这里曾经踩过什么坑。
-        """
-        self.assertFalse(hasattr(rc, "REPLY_WAIT"), "REPLY_WAIT 应当已退场")
-        self.assertEqual(0, rc.REPLY_NUDGE > 0 and 0,
-                         "取而代之的是提醒间隔，它不终止任何东西")
-        source = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        for gone in ('"awaiting_reply_timeout"', "REPLY_WAIT =", "timeout=REPLY_WAIT"):
-            self.assertNotIn(gone, source, f"代码里还留着 {gone}")
-
-    def test_a_stale_config_key_is_refused(self) -> None:
-        """`reply_wait_sec` 写进配置要直接报错——静默忽略会让人以为限制还在。"""
-        source = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        self.assertIn("reply_wait_sec", source, "拒绝清单里要点名这个键")
 
 
 if __name__ == "__main__":

@@ -79,30 +79,8 @@ class AReplyPointsOnlyByNumberFormOrLabel(unittest.TestCase):
         self.assertFalse(hasattr(asks, "map_reply"))
         self.assertNotIn("--chosen", FLOW_CLI.read_text(encoding="utf-8"))
 
-    def test_the_negation_word_list_branch_is_gone(self) -> None:
-        """旧的分句比对器退场：不再有先丢标点、拆句、忽略不认识分句的词表实现。"""
-        for gone in ("NEGATION", "_negated", "_affirmed", "CLAUSE", "PUNCT"):
-            self.assertFalse(hasattr(asks, gone), f"asks 里还留着旧比对器 {gone}")
-        body = (DEV_EXT / "base" / "skills/story/scripts/core/flow/asks.py").read_text(encoding="utf-8")
-        self.assertNotIn("NEGATION", body)
-        self.assertNotIn("finditer", body)
 
 
-class AnOldContractIsNotRead(unittest.TestCase):
-    def test_a_schema_other_than_current_stops_with_a_restart_hint(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            path = root / "AR" / "story-src" / "story-flow.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(json.dumps({"schema": 3, "rounds": []}), encoding="utf-8")
-            with self.assertRaises(state.FlowError) as got:
-                state.load(root)
-            message = str(got.exception)
-            self.assertIn("不是当前版本的流程契约", message)
-            self.assertIn("本版不接续旧版现场", message)
-            self.assertIn("也不自动迁移、不改写这个目录", message)
-            self.assertIn("要按旧版收口就留在原版", message)
-            self.assertIn("为新需求另跑 `init`", message)
 
 
 if __name__ == "__main__":

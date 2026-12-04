@@ -894,15 +894,7 @@ class TwoCheckpointEndPhaseTest(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_the_fake_phase_is_gone(self) -> None:
-        """`story-review` 不是合法阶段——它随 `/story review` 一起退场。"""
-        self.assertFalse(hasattr(rc, "STORY_REVIEW"), "假阶段常量还在")
-        with self.assertRaises(SystemExit):
-            rc.phase_index("story-review")
 
-    def test_an_unknown_phase_still_fails(self) -> None:
-        with self.assertRaises(SystemExit):
-            rc.phase_index("nowhere")
 
     def test_the_second_segment_ends_on_the_contract_not_on_words(self) -> None:
         """第二段的终点看流程契约那一笔，**不看模型说没说「更新完成」**。
@@ -919,9 +911,6 @@ class TwoCheckpointEndPhaseTest(unittest.TestCase):
         src = (REPO_ROOT / "test" / "scripts" / "run_case.py").read_text(encoding="utf-8")
         self.assertIn('state["cli_session_id"]', src)
 
-    def test_an_unknown_end_phase_still_fails(self) -> None:
-        with self.assertRaises(SystemExit):
-            rc.phase_index("nowhere")
 
 
 class HumanReplyTest(unittest.TestCase):

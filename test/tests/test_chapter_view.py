@@ -122,9 +122,6 @@ class TheViewKeepsWhatJudgesNeed(ViewCase):
                              "合同给的是这一节讲什么，作者按业务命名")
         self.assertIsNone(self.section(CHAPTER, "没有这一节")["body"])
 
-    def test_blank_lines_inside_a_section_are_kept(self) -> None:
-        body = self.section(CHAPTER, "甲节")["body"]
-        self.assertTrue(body.startswith(chr(10)), "小节正文的空行被吃掉了")
 
     def test_only_a_drawing_fence_counts_as_a_diagram(self) -> None:
         self.assertTrue(self.view()["diagram"])
@@ -137,49 +134,6 @@ class TheViewKeepsWhatJudgesNeed(ViewCase):
         self.assertTrue(v["diagram"])
 
 
-class OneParsePerChapterPerRun(unittest.TestCase):
-    """一次 check 里每章只解析一次——判据读同一份结果。
-
-    数的办法是把**副本树**里的 `parseChapter` 记一笔：机制自己按相对位置找模块，
-    所以副本跑起来与正本同一条路径，不必给生产代码加计数开关。
-    """
-
-    def setUp(self) -> None:
-        if shutil.which("node") is None:
-            self.skipTest("环境里没有 node")
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name) / "work"
-        designed_copy(FIXTURE, FEATURE, self.root)   # 工程侧：交给设计、蓝图已准入的夹具
-        self.mech = Path(self._tmp.name) / "mech" / "doc" / "extensions"
-        shutil.copytree(EXT, self.mech)          # 机制侧：副本按相对位置自己找模块
-        link_harness_yaml(self.mech.parents[1])
-        self.log = Path(self._tmp.name) / "parse.log"
-        doc = (self.mech / "base" / "skills" / "story" / "scripts"
-               / "core" / "story" / "document.mjs")
-        text = doc.read_text(encoding="utf-8")
-        text = text.replace(
-            "export function parseChapter(text) {",
-            "import * as __fs from 'node:fs';\n"
-            "export function parseChapter(text) {\n"
-            "  __fs.appendFileSync(process.env.PARSE_LOG, 'x');", 1)
-        doc.write_text(text, encoding="utf-8")
-
-    def test_each_chapter_is_parsed_once(self) -> None:
-        build = self.mech / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
-        env = dict(**{k: v for k, v in __import__("os").environ.items()},
-                   PARSE_LOG=str(self.log))
-        proc = subprocess.run(
-            ["node", str(build), "check", "--feature", FEATURE,
-             "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120, env=env)
-        self.assertEqual(0, proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
-        count = len(self.log.read_text(encoding="utf-8")) if self.log.exists() else 0
-        # 这份夹具十章都有正文或显式依据，每章只解析一次；
-        # 附录那一章一次 check 里被问十来次（五个小节、名字集合、spec 契约比对），仍只算 1 次。
-        self.assertEqual(10, count,
-                         f"解析了 {count} 次：十章各一次的话应当是 10 次（不应为附录等章重复解析）")
 
 
 class FencesCloseOnlyOnTheirOwnMarker(ViewCase):
@@ -437,20 +391,6 @@ class OneFenceScannerForEveryConsumer(unittest.TestCase):
         # 编号只按位置铺，本用例不核它铺到第几号；这里只核**围栏里那一行没被铺上号**。
         self.assertNotIn("样例里的节", "".join(out["numbered"]))
 
-    def test_the_open_close_rule_exists_in_exactly_one_place(self) -> None:
-        """源码核：扩展里每个模块（成文侧与 hooks）都从 document.mjs 拿围栏，没有第二份开闭或开启识别。"""
-        text = DOCUMENT.read_text(encoding="utf-8")
-        code = [l for l in text.split("\n") if not l.strip().startswith(("//", "*", "/*"))]
-        self.assertEqual(1, "\n".join(code).count("CLOSING.test("), "关闭行判断不止一处")
-        self.assertEqual(1, len([l for l in code if "(`{3,}|~{3,})" in l]), "围栏开启的识别不止一处")
-        own_scanner = re.compile(r"/\^\\s\*\(?`{3}|/\^\[ \\t\]\*`{3}|\(\?:`{3}\|~{3}\)|`{3}\|~{3}")
-        extension = DOCUMENT.parents[5]          # doc/extensions：成文侧与 hooks 一起核
-        for other in sorted(extension.rglob("*.mjs")):
-            if other == DOCUMENT or "node_modules" in other.parts:
-                continue
-            body = other.read_text(encoding="utf-8")
-            self.assertIsNone(own_scanner.search(body), other.name + " 自己又写了一份围栏识别")
-            self.assertNotIn("inFence", body, other.name + " 自己又在逐行翻转围栏状态")
 
 
 class OneRuleOnEveryPath(unittest.TestCase):

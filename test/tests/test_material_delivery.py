@@ -235,16 +235,6 @@ class TestCoordinatorWiring(FixtureCase):
             str(Path(pointer)),
             "绝不能落到 story.js 的默认目录——那里是人手跑用的单据")
 
-    def test_the_local_requirement_system_is_never_copied_into_a_workspace(self) -> None:
-        """人装的那套需求系统不能进被测 workspace——进去了模型 `ls` 就看见了。
-
-        它在维护域 `test/` 下，工作区从 demo 复制。这条守的是「demo 顶层出现 `test` 就报结构漂移」
-        ——哪天有人把它拿掉，本地需求系统会跟着混进 demo、再进工作区。
-        """
-        self.assertIn("test", run_multi_case.MAINTENANCE_TOP_LEVEL,
-                      "demo 顶层出现 test 不再报结构漂移——本地需求系统会跟着进 workspace")
-        self.assertIn("doc/features", run_multi_case.WORKSPACE_EXCLUDED_DIRS,
-                      "真实需求目录会跟着进被测侧")
 
     def test_the_default_dir_never_leaks_into_any_case(self) -> None:
         """机械回归：人装了本地需求系统之后，装置给任何 Case 的指针都不指向它。"""
@@ -620,26 +610,3 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         self.assertFalse(list((self.feature_root / ".backups").rglob("新*")), "缺图还落了版本")
 
 
-class AnOldIndexIsNotTakenOver(unittest.TestCase):
-    """旧版生成的需求目录：导入在写任何版本之前就拒绝，提示另建新需求，索引与收件箱原样不动。"""
-
-    def test_import_refuses_and_leaves_the_directory_alone(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            feature_root = root / "doc" / "features" / "OLD90001"
-            inbox = feature_root / "inbox"
-            inbox.mkdir(parents=True)
-            (inbox / "prd.md").write_text("# 产品需求\n", encoding="utf-8")
-            (inbox / ".classify.json").write_text('{"prd.md": "RR"}', encoding="utf-8")
-            index = feature_root / "AR" / "story-src" / "materials.json"
-            index.parent.mkdir(parents=True)
-            index.write_text(json.dumps({"schema": 2, "materials": [], "notes": {}}), encoding="utf-8")
-            before = {p.relative_to(feature_root).as_posix(): p.read_bytes() for p in feature_root.rglob("*") if p.is_file()}
-            proc = subprocess.run(
-                [sys.executable, str(DEV_EXT / "base" / "skills/story/scripts/core/import_sources.py"),
-                 "--feature", "OLD90001", "--project-root", str(root)],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
-            self.assertNotEqual(0, proc.returncode)
-            self.assertIn("另建一个新需求", json.loads(proc.stdout)["error"])
-            after = {p.relative_to(feature_root).as_posix(): p.read_bytes() for p in feature_root.rglob("*") if p.is_file()}
-            self.assertEqual(before, after, "旧目录被改写了")

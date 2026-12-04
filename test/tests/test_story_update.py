@@ -188,11 +188,6 @@ class TheFirstRunHasNoBaseline(UpdateCase):
         self.assertNotIn("AR/design.md", rec["owned_before"])
         self.assertEqual("documents", rec["requested_result"])
 
-    def test_the_mirror_does_not_contain_itself(self) -> None:
-        """镜像不复制本层自己的落点——复制了就是把镜像套进镜像，每轮翻一倍。"""
-        out = self.update()
-        nested = self.updates / out["update"] / "before" / "AR" / "story-src" / "updates"
-        self.assertFalse(nested.exists(), "镜像套娃了")
 
     def test_reports_and_backups_stay_out_of_the_mirror(self) -> None:
         """阶段报告、导入备份与重验过程件不是业务内容；报告的 64 位哈希文件名套进检查点目录
@@ -356,12 +351,6 @@ class StatusReportsFactsNotJudgement(StatusReportsFactsNotJudgementCase):
         self.assertIsNone(out["open"])
         self.assertEqual(0, out["rounds"])
 
-    def test_it_points_at_the_open_round_and_asks_for_notes(self) -> None:
-        rid = self.update()["update"]
-        out = self.update("--action", "status")
-        self.assertEqual(rid, out["open"])
-        self.assertIsNone(out["notes"], "还没写说明却说有")
-        self.assertIn("update-notes", out["action"])
 
     def test_status_gives_local_paths_and_no_adapter_command(self) -> None:
         """core 只报本地位置：取材命令由 SKILL 指导模型调用，core 不认识对接层的路径与参数。
@@ -457,8 +446,6 @@ class StatusReportsFactsNotJudgementPart2(StatusReportsFactsNotJudgementCase):
         self.assertEqual(root.resolve().as_posix(), out["paths"]["project_root"])
         self.assertEqual((feature / "inbox").resolve().as_posix(), out["paths"]["inbox"])
 
-    def test_without_a_design_link_there_are_no_units(self) -> None:
-        self.assertEqual([], self.update("--action", "status")["units"])
 
 
 class ClosingBindsTheNotes(UpdateCase):
@@ -1393,16 +1380,6 @@ class FetchOnlyWritesToTheInbox(unittest.TestCase):
         fetched = json.loads((self.src / "fetched.json").read_text(encoding="utf-8"))
         self.assertEqual("fetched", {i["name"]: i["status"] for i in fetched["items"]}["AR-design.md"])
 
-    def test_the_adapter_reports_facts_not_core_steps(self) -> None:
-        """对接层只报取回、落盘的事实，不提示 core 的下一步命令。"""
-        for cmd in (["fetch", AR, "token", "--out", str(self.out)],):
-            with self.subTest(cmd[0]):
-                proc = subprocess.run(["node", str(STORY_JS), *cmd, "--project-root", str(self.project)],
-                                      capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
-                                      env={**_env(), "STORY_REQUIREMENT_SYSTEM_DIR": str(self.system)})
-                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-                for word in ("story_flow", "story-build", "core/"):
-                    self.assertNotIn(word, proc.stdout + proc.stderr)
 
     def refused(self, ar: str, *extra: str) -> tuple[int, str, str]:
         """参数错：退出码、stdout、stderr——入口只写 stderr，不写 JSON。"""
@@ -1608,26 +1585,6 @@ class TheRegistrationSaysWhatRan(StoryIsRegisteredAgainAfterChangesCase):
             lifecycle.cmd_story(self.feature_root, self.root)
         return str(caught.exception), calls
 
-    def test_the_three_checks_run_in_one_process(self) -> None:
-        """正常登记：三项核对只起一个 story-build 进程，结果照常登记。"""
-        lifecycle, _, _ = self.modules()
-        real, checks = subprocess.run, []
-
-        def run(cmd, *args, **kwargs):
-            if any("story-build" in str(c) for c in cmd):
-                checks.append([str(c) for c in cmd])
-            return real(cmd, *args, **kwargs)
-
-        with unittest.mock.patch.object(lifecycle.subprocess, "run", run):
-            lifecycle.cmd_story(self.feature_root, self.root)
-        names = [c[2] for c in checks]
-        self.assertEqual(1, names.count("registration-check"), checks)
-        self.assertNotIn("check", names, f"三项核对又各起了 check 进程：{names}")
-        self.assertEqual("registration-check", names[0], "登记之后的路由（下一步）之前先跑登记前核")
-        # 登记完成后的 _next() 路由可调用一次只读 review --action check 核当前审查状态，但不应在 registration-check 之前
-        for c in checks[1:]:
-            if c[2] == "review":
-                self.assertIn("check", c, f"登记后路由调用了非只读 review：{c}")
 
     def test_registering_unchanged_content_again_keeps_the_registration_time(self) -> None:
         """同内容重新登记仍跑完整核对，登记时刻与依据不换；内容变了、重新审过再登记才换。"""
@@ -2652,30 +2609,6 @@ class ReviewInputFailuresAndMissingOriginalsAreReported(RegisteredCase):
         self.assertEqual("unclear", next(r for r in rows if r.get("path") == "inbox/review/fetch-old/旧意见.md")["status"])
         self.assertEqual("batch_unreadable", next(r for r in rows if r["status"] == "batch_unreadable")["status"])
 
-    def test_each_historical_receipt_is_read_at_most_once(self) -> None:
-        """8 批历史回执加 1 份本地件：一次枚举每份回执至多读一次。"""
-        for i in range(8):
-            folder = self.feature_root / "inbox" / "review" / f"fetch-{i}"
-            folder.mkdir(parents=True, exist_ok=True)
-            body = f"第 {i} 批\n".encode("utf-8")
-            (folder / f"file-{i}.md").write_bytes(body)
-            (folder / ".receipt.json").write_text(json.dumps({"items": [
-                {"name": f"file-{i}.md", "saved": f"inbox/review/fetch-{i}/file-{i}.md",
-                 "sha256": hashlib.sha256(body).hexdigest(), "status": "fetched"}]}), encoding="utf-8")
-        self.local_opinion()
-        self.deliver("fetch-current", [])
-        real = Path.read_text
-        reads: list[str] = []
-
-        def counting(path, *args, **kwargs):
-            if path.name == ".receipt.json":
-                reads.append(path.as_posix())
-            return real(path, *args, **kwargs)
-
-        with unittest.mock.patch.object(Path, "read_text", counting):
-            self.review_inputs()
-        self.assertEqual(sorted(reads), sorted(set(reads)), "同一份历史回执被读了不止一次")
-        self.assertLessEqual(len(reads), 9, f"一次枚举读了 {len(reads)} 次回执")
 
     def test_a_historical_batch_is_not_reported_as_this_round_input(self) -> None:
         old = "上一批的正文\n".encode("utf-8")

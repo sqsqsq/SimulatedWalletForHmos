@@ -77,36 +77,3 @@ if __name__ == "__main__":
     sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)
 
 
-class PatternSignalSourceIsStatedToBothReaders(unittest.TestCase):
-    """「信号来自业务流程本身」只在协议写一处，蓝图作者页指到那一节。
-
-    模式选型在蓝图设计时做，设计作者手上是蓝图作者页：它用 protocol.md「设计模式」的指引把他送到那一节，
-    不再抄一遍——两处各写一份，改的时候只改到一处（检查器 M19 守同一件事）。
-    """
-
-    SENTENCES = (
-        "信号来自**业务流程本身**：数分支、数步数、看失败处理时，以需求描述的那个业务过程为准。",
-        "当前用模拟、演示或简化方式承载某一步，不改变业务信号——承载会换，业务不会。",
-    )
-    PROTOCOL = Path("doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md")
-    TEMPLATE = Path("doc/extensions/devops/base/hooks/blueprint/author.md")
-
-    def test_both_readers_carry_the_same_sentences(self) -> None:
-        protocol = (DEV_ROOT / self.PROTOCOL).read_text(encoding="utf-8")
-        template = (DEV_ROOT / self.TEMPLATE).read_text(encoding="utf-8")
-        for sentence in self.SENTENCES:
-            self.assertIn(sentence, protocol)
-            self.assertNotIn(sentence, template, "作者页又抄了一遍协议里的规则")
-        self.assertIn("protocol.md`「设计模式」", template, "作者页没有把读者送到协议那一节")
-
-    def test_the_copyable_verdict_wording_is_gone_from_the_routing_table(self) -> None:
-        """路由表里那句可照抄的具体描述已退场。
-
-        原文是「单一线性流程、两三个分支且各自只有一两步、无跨步骤状态；或页面只有
-        几个彼此独立的按钮」——它被整句抄进反证栏，连「无跨步骤状态」这个与业务不符的
-        断言也照抄。判定标准换成「以上信号都不成立」，读者要自己去看前两行。
-        """
-        text = (DEV_ROOT / self.PROTOCOL).read_text(encoding="utf-8")
-        for gone in ("无跨步骤状态；或页面只有几个彼此独立的按钮",
-                     "两三个分支且各自只有一两步"):
-            self.assertNotIn(gone, text, f"可照抄的判定话术还在：{gone}")

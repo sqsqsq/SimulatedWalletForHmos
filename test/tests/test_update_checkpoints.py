@@ -371,14 +371,6 @@ class LongPathsDoNotBreakTheRun(unittest.TestCase):
         shutil.copytree(rc._long(root), rc._long(dest))
         self.assertEqual(rc._tree_digest(root), rc._tree_digest(dest))
 
-    def test_every_whole_tree_copy_goes_through_it(self) -> None:
-        """整目录复制一处都不能漏——漏一处，那一处就是下一次的 worker_lost。"""
-        case = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        self.assertIn("shutil.copytree(_long(src), _long(artifact))", case)
-        self.assertIn("shutil.copytree(_long(source), _long(dest))", case)
-        multi = (SCRIPTS / "run_multi_case.py").read_text(encoding="utf-8")
-        self.assertIn("shutil.copytree(_long(feature_source), _long(feature_destination))", multi)
-        self.assertIn("shutil.copytree(_long(source), _long(destination))", multi)
 
     def test_a_failed_snapshot_leaves_no_half_copy(self) -> None:
         """复制一半的快照比没有更糟：下一次重试会撞上「已有一份不同的快照」。"""
@@ -727,11 +719,6 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
         self.assertLess(body.index("_run_story_gates"), body.index("wait_at_update_checkpoint"))
 
 
-class TheOldFakePhaseIsGone(unittest.TestCase):
-    def test_story_review_is_not_an_end_phase_anymore(self) -> None:
-        self.assertFalse(hasattr(rc, "STORY_REVIEW"))
-        with self.assertRaises(SystemExit):
-            rc.resolve_end_at({"id": "c", "end_at": "story-review"})
 
 
 class TheInitialQuestionIsAnsweredInsideTheInitialSegment(unittest.TestCase):

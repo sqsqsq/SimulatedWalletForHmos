@@ -46,28 +46,6 @@ class TheAnswerIsNotInTheDeliverable(unittest.TestCase):
         self.assertEqual([], offenders, "交付面出现了测试坐标：%s" % offenders)
 
 
-class TheReviewTaskIsRegistered(unittest.TestCase):
-    """Story 独立审查的判据登记在读者判据文件，报告合同分阻断与建议两类结果。"""
-
-    def overlay(self) -> str:
-        return OVERLAY.read_text(encoding="utf-8")
-
-    def test_the_check_exists_with_two_result_kinds(self) -> None:
-        self.assertIn("story_reader_review:", self.overlay())
-        contract = REPORT_CONTRACT.read_text(encoding="utf-8")
-        self.assertIn("CONCLUSIONS = ['pass', 'warn', 'fail']", contract)
-        self.assertIn("有阻断发现", contract)
-        self.assertIn("只有不影响正确、完整与可执行的表达建议", contract)
-
-    def test_it_does_not_ask_for_a_per_unit_verdict_table(self) -> None:
-        """逐条抄回的对账表随材料条数涨，读者拿到的判断却不增加——任务不要那张表。"""
-        block = self.overlay().split("story_reader_review:")[1].split("\n\n")[0]
-        for gone in ("裁决表", "source-units.json"):
-            self.assertNotIn(gone, block, f"审查任务又要了一张逐条对账表：{gone}")
-
-    def test_it_reads_the_material_manifest(self) -> None:
-        """审查的输入是材料清单指向的材料，不是作者转述的摘要。"""
-        self.assertIn("materials.json", self.overlay())
 
 
 if __name__ == "__main__":

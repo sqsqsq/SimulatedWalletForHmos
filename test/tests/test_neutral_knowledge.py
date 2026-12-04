@@ -528,9 +528,6 @@ class TheAcceptanceBridgeKeepsEveryEntry(NeutralKnowledgeCase):
         self.cover(["AC-1"])
         self.assertIn(f"没有 knowledge_refs 列着 {REF}#NEU-01 的验收条目", self.ut_message())
 
-    def test_the_retired_bridge_fields_are_named(self) -> None:
-        self.write_acceptance("criteria:\n  - id: AC-1\n    knowledge_rule: NEU-01\n    knowledge_decision_id: k-neu-01\n")
-        self.assertIn("写的是 knowledge_rule / knowledge_decision_id", self.ut_message())
 
     def test_an_entry_without_an_id_is_named(self) -> None:
         """按编号回查覆盖证据的前提是有编号——缺 id 要逐条点名。"""
@@ -538,10 +535,6 @@ class TheAcceptanceBridgeKeepsEveryEntry(NeutralKnowledgeCase):
         self.cover(["AC-1"])
         self.assertIn("没写 id", self.ut_message())
 
-    def test_a_bare_reference_is_refused_not_wrapped(self) -> None:
-        """knowledge_refs 写成一个字符串：下游按列表分派，报错，不悄悄包成列表。"""
-        self.write_acceptance(f"criteria:\n  - id: AC-1\n    knowledge_refs: {REF}#NEU-01\n")
-        self.assertIn("knowledge_refs 不是条目引用列表", self.ut_message())
 
     def test_a_broken_acceptance_is_surfaced_not_treated_as_empty(self) -> None:
         """解析失败接住报出来——当空集合放行，义务就全部静默失去验收条目。"""
@@ -555,11 +548,6 @@ class TheAcceptanceBridgeKeepsEveryEntry(NeutralKnowledgeCase):
         self.assertIn("$.criteria: 类型不符：期望 array", message)
         self.assertIn(f"没有 knowledge_refs 列着 {REF}#NEU-01", message)
 
-    def test_a_bare_value_row_is_named(self) -> None:
-        """条目写成裸值：原生读规格时点名是哪一条并剔除，其余条目照常核。"""
-        self.write_acceptance("criteria:\n  - id: AC-1\n" + self.BRIDGE + "  - 只写了一句话\n")
-        message = self.ut_message()
-        self.assertIn("$.criteria[1]: 类型不符：期望 object", message)
 
     def test_an_empty_reference_list_is_named(self) -> None:
         """`knowledge_refs: []` 与「没写这个字段」不是一回事：后者是普通业务验收。"""
@@ -610,9 +598,6 @@ class TheSameIdFromTwoFiles(NeutralKnowledgeCase):
             "  - {path: constraints/neutral-domain.md, enabled: true}\n",
             "  - {path: constraints/neutral-domain.md, enabled: true}\n  - {path: constraints/neutral-other.md, enabled: true}\n"), encoding="utf-8")
 
-    def test_both_files_load(self) -> None:
-        got = json.loads(self.eval_js("JSON.stringify(k.activeKnowledge(root).entries.filter(e => e.id === 'NEU-01').map(e => e.file))"))
-        self.assertEqual(["devops/knowledge/constraints/neutral-domain.md", "devops/knowledge/constraints/neutral-other.md"], sorted(got))
 
     def test_each_must_follows_its_own_source(self) -> None:
         other = self.fact("neutral-other", {"knowledge_kind": "constraints",

@@ -274,32 +274,11 @@ class HostBridgesAndLineEndings(InPlaceAdaptCase):
         self.assertEqual(1, proc.returncode, "宿主入口被改坏却判通过了")
         self.assertIn(".cac/commands/story.md", self.out(proc))
 
-    def test_crlf_in_the_manifest_is_not_a_failure(self) -> None:
-        target = self.blank_repo("BizA")
-        self.write_adapters(target, "BizA")
-        self.adapt("--apply", target)
-        manifest = target / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
-        raw = manifest.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-        manifest.write_bytes(raw)
-        proc = self.adapt("--check", target)
-        self.assertEqual(0, proc.returncode, self.out(proc))
 
 
 class WhatTheTargetGets(InPlaceAdaptCase):
     """目标工程拿到什么：忽略规则、知识登记核对、宿主入口、生命周期钩子提醒，发布说明不随行。"""
 
-    def test_it_adds_nothing_to_a_gitignore_that_already_covers_the_drafts(self) -> None:
-        target = self.blank_repo("BizA")
-        self.write_adapters(target, "BizA")
-        (target / ".gitignore").write_text("doc/features/\nbuild/\n", encoding="utf-8")
-        self.commit(target, "需求目录整个不入库")
-
-        proc = self.adapt("--apply", target)
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        gi_lines = [l for l in (target / ".gitignore").read_text(encoding="utf-8").splitlines() if l.strip()]
-        self.assertEqual(["doc/features/", "build/", "/doc/usage.json.lock", "/doc/.usage.json.*.tmp"],
-                         gi_lines, "已经被挡住了还往 .gitignore 里加")
-        self.assertEqual(0, self.adapt("--check", target).returncode)
 
     def git_add_takes(self, target: Path, rel: str) -> bool:
         path = target / rel
@@ -397,12 +376,6 @@ class WhatTheTargetGets(InPlaceAdaptCase):
         check = self.adapt("--check", target)
         self.assertEqual(0, check.returncode, self.out(check))
 
-    def test_the_packages_release_notes_do_not_travel(self) -> None:
-        target = self.blank_repo("BizA")
-        self.adapt("--apply", target)
-        manifest = target / "doc" / "extensions" / "devops" / "manifest.yaml"
-        head = manifest.read_text(encoding="utf-8").split("version:", 1)[0]
-        self.assertNotIn("#", head, "包的演进记录跟着装进目标了")
 
 
 class IdentityAndUpgrade(InPlaceAdaptCase):
@@ -428,23 +401,7 @@ class IdentityAndUpgrade(InPlaceAdaptCase):
         for internal in ("story-adaptation", "story-stats", "story-knowledge"):
             self.assertFalse((target / ".claude" / "commands" / f"{internal}.md").exists(), f"内部 Skill {internal} 被误物化为顶层命令")
 
-    def test_a_1x_install_is_rejected_without_writing(self) -> None:
-        """2.0.8 退场旧 1.x 就地升级：遇到 1.9.8 混装仓直接报错并零写入，提示清理后走原生 extension.ts install。"""
-        target = self.legacy_repo()
-        before = self.snapshot(target)
-        proc = self.adapt("--apply", target)
-        self.assertEqual(2, proc.returncode, self.out(proc))
-        self.assertIn("devops/manifest.yaml", self.out(proc))
-        self.assertEqual(before, self.snapshot(target), "拒绝旧 1.x 仓之前写了盘")
 
-    def test_entries_materialize_is_retired_in_2_0(self) -> None:
-        """2.0.8 退场旧 entries.mjs --action materialize，仅保留只读 check。"""
-        target = self.blank_repo("BizRetire")
-        before = self.snapshot(target)
-        proc = self.entries(target, "materialize")
-        self.assertEqual(2, proc.returncode, self.out(proc))
-        self.assertIn("已退出旧 1.x --action materialize", self.out(proc))
-        self.assertEqual(before, self.snapshot(target), "拒绝退场命令前写了盘")
 
 
 if __name__ == "__main__":

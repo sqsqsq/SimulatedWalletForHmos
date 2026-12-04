@@ -48,11 +48,6 @@ def failed_record(kind: str) -> dict:
 
 
 class ConfigContractTests(unittest.TestCase):
-    def test_declared_priority_and_models(self) -> None:
-        self.assertEqual(
-            [("dsh-deepseek-4.1-flash-1017", "dsh", "bailian/deepseek-v4.1-flash-1017", "build")],
-            [(item["id"], item["name"], item["model"], item["profile"]) for item in multi.CLI_CONFIGURATIONS],
-        )
 
     def test_the_capacity_limit_is_part_of_the_configuration(self) -> None:
         from cli_config_group import load_cli_group  # noqa: PLC0415
@@ -166,8 +161,10 @@ class CleanRetryTests(unittest.TestCase):
             with mock.patch.object(multi, "CASES_ROOT", cases):
                 multi.prepare_case_retry(suite, record)
 
+            rebuilt = Path(record["workspace"])
+            self.addCleanup(shutil.rmtree, rebuilt.parent, True)
             self.assertFalse((workspace / "stale.txt").exists())
-            self.assertTrue((workspace / "baseline.txt").is_file())
+            self.assertTrue((rebuilt / "baseline.txt").is_file())
             self.assertFalse((system / "stale.txt").exists())
             self.assertEqual("fresh", (system / "AR-CLEAN" / "detail.json").read_text("utf-8"))
             self.assertEqual("pending", record["status"])

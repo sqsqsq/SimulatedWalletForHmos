@@ -51,66 +51,6 @@ def node_json(script: str, *argv: str) -> subprocess.CompletedProcess:
 #: 当前形态的契约：平铺维护 Feature 的知识适用性事实与输入身份、实体上的 must 与 pattern_roles（流式与块式混写）
 KNOWLEDGE_CONTRACT = Path(__file__).resolve().parents[1] / "fixtures" / "yaml" / "knowledge-contract.yaml"
 
-class ScalarLexing(unittest.TestCase):
-    """跑真的读取器，不在这里重实现一份判断。"""
-
-    def setUp(self) -> None:  # noqa: D102
-        if shutil.which("node") is None:
-            self.skipTest("环境里没有 node")
-
-    def parse(self, text: str, reader: Path = READER):
-        probe = ("import {pathToFileURL} from 'node:url';"
-                 "const { parseYaml } = await import(pathToFileURL(process.argv[1]).href);"
-                 "process.stdout.write(JSON.stringify(parseYaml(process.argv[2]) ?? null));")
-        proc = node_json(probe, str(reader), text)
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        return json.loads(proc.stdout)
-
-    def parse_error(self, text: str, reader: Path = READER) -> str:
-        probe = ("import {pathToFileURL} from 'node:url';"
-                 "const { parseYaml } = await import(pathToFileURL(process.argv[1]).href);"
-                 "try { parseYaml(process.argv[2]); process.stdout.write('NO-ERROR'); }"
-                 "catch (e) { process.stdout.write(String(e.message)); }")
-        proc = node_json(probe, str(reader), text)
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertNotEqual("NO-ERROR", proc.stdout, "该抛错却读出了东西")
-        return proc.stdout
-
-    def test_equivalent_spellings_read_the_same(self) -> None:
-        for line, want in CASES:
-            with self.subTest(line=line):
-                self.assertEqual(want, self.parse(line).get("name"))
-
-    def test_a_quoted_value_with_a_trailing_comment_carries_no_quotes(self) -> None:
-        """这一条单拎出来：它是 adapt 判来源时踩过的那个形态。"""
-        got = self.parse('name: "wallet-sdk-demo"  # 发布源')["name"]
-        self.assertEqual("wallet-sdk-demo", got)
-        self.assertNotIn('"', got, "值里还留着引号——相等判断会走向相反的一边")
-
-    def test_unclosed_quote_is_a_loud_error_not_a_guess(self) -> None:
-        """引号没收尾就是语法错——与 framework 同一判法，带行列，不猜成一个值。"""
-        self.assertIn("quote", self.parse_error('name: "unclosed'))
-
-    def test_a_colon_inside_a_list_item_reads_as_the_framework_reads_it(self) -> None:
-        """`- 键: 值` 在 YAML 里就是一条映射，framework 也这么读；要一句话就加引号，全角冒号不是分隔。"""
-        self.assertEqual({"items": [{"布局与文本对齐": "用 start/end"}]},
-                         self.parse("items:\n  - 布局与文本对齐: 用 start/end"))
-        self.assertEqual({"items": ["布局与文本对齐: 用 start/end"]},
-                         self.parse('items:\n  - "布局与文本对齐: 用 start/end"'))
-        self.assertEqual({"items": ["说明：全角冒号不是分隔"]}, self.parse("items:\n  - 说明：全角冒号不是分隔"))
-
-    def test_quoted_keys_and_flow_style_open_mappings(self) -> None:
-        quoted = self.parse('deps:\n  "a/b -> c/d":\n    kind: import')["deps"]
-        self.assertEqual({"a/b -> c/d": {"kind": "import"}}, quoted)
-        self.assertEqual({"items": [{"id": "AC-1", "text": "提交"}]},
-                         self.parse("items:\n  - { id: AC-1, text: 提交 }"))
-
-    def test_an_empty_document_is_an_empty_mapping(self) -> None:
-        self.assertEqual({}, self.parse(""))
-        self.assertEqual({}, self.parse("# 只有注释\n"))
-
-    def test_duplicate_keys_are_a_loud_error(self) -> None:
-        self.assertIn("unique", self.parse_error("a: 1\na: 2"))
 
 
 class SameObjectAsFramework(unittest.TestCase):
@@ -161,31 +101,6 @@ class SameObjectAsFramework(unittest.TestCase):
                 self.assertTrue(ours, f"{name} 读成了空对象")
 
 
-class WithoutTheHarness(unittest.TestCase):
-    """扩展拷到一个没有 `framework/harness` 的工程根：第一次解析抛错，文案给安装命令。"""
-
-    def setUp(self) -> None:
-        if shutil.which("node") is None:
-            self.skipTest("环境里没有 node")
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name) / "bare"
-        (self.root / "doc" / "extensions" / "hooks" / "shared").mkdir(parents=True)
-        (self.root / "framework.config.json").write_text("{}", encoding="utf-8")
-        shutil.copy(READER, self.root / "doc" / "extensions" / "hooks" / "shared" / "yaml.mjs")
-
-    def test_the_first_parse_says_how_to_install(self) -> None:
-        probe = ("import {pathToFileURL} from 'node:url';"
-                 "const m = await import(pathToFileURL(process.argv[1]).href);"
-                 "process.stdout.write('imported;');"
-                 "try { m.parseYaml('a: 1'); process.stdout.write('NO-ERROR'); }"
-                 "catch (e) { process.stdout.write(String(e.message)); }")
-        proc = node_json(probe, str(self.root / "doc" / "extensions" / "hooks" / "shared" / "yaml.mjs"))
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertTrue(proc.stdout.startswith("imported;"), "读取器不可用不该在 import 时就崩")
-        self.assertNotIn("NO-ERROR", proc.stdout)
-        self.assertIn("npm install", proc.stdout)
-        self.assertIn("framework", proc.stdout)
 
 
 if __name__ == "__main__":

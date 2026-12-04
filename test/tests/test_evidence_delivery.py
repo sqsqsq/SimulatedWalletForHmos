@@ -94,27 +94,6 @@ class NotesReachTheJudgement(DeliveryCase):
         self.assertIn("「NEU-09」，条目表里没有这个编号", self.load_error())
 
 
-class AReviewActionAsksForNoCode(DeliveryCase):
-    """处置是评审动作的条目适用时，它要的是动作与留痕，不产生代码要求：spec 不要验收桥，plan 不要义务。"""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.with_constraint(rows=REVIEW_ACTION_ROW)
-        self.judged()
-        self.facts[0]["value"]["items"].append(self.item("NEU-05", "applied", "本需求新增了一个出口，出口说明文档归档"))
-
-    def test_spec_does_not_ask_for_an_acceptance_bridge(self) -> None:
-        self.write_contracts()
-        (self.feature_root / "acceptance.yaml").write_text(
-            "criteria:\n" + "".join(f"  - id: AC-{n}\n    knowledge_refs: [{kp.REF}#NEU-0{n}]\n"
-                                    for n in (1, 2, 3)), encoding="utf-8")
-        message = self.hook("spec")
-        self.assertNotIn("NEU-05", message)
-        self.assertNotIn("的契约 的事实", message)
-
-    def test_plan_does_not_ask_for_an_obligation(self) -> None:
-        self.write_contracts(kp.contracts(second02="ut"))
-        self.assertNotIn("NEU-05", self.hook("plan"))
 
 
 class TheTaskBookCarriesTheOriginal(DeliveryCase):

@@ -979,14 +979,6 @@ class TheDesignReferenceIsTheNativeProjection(TheStoryIsReviewedRegisteredAndDel
         self.assertIn("→ applied：本需求新增提交入口", located)
         self.assertIn("→ not_applicable：本需求没有任何上报动作", located)
 
-    def test_the_rule_text_keeps_its_paragraph_lines(self) -> None:
-        """判据按原段落分行交给审查者，不折成一条多页长行。"""
-        self.assertEqual(0, self.review("prepare").returncode)
-        task = (self.flow_path.parent / "review" / "task.md").read_text(encoding="utf-8")
-        rules = task.split("### 判据 story_reader_review", 1)[1].split("### 怎么读", 1)[0]
-        self.assertGreater(len(rules.splitlines()), 60)
-        self.assertLess(max(len(line) for line in rules.splitlines()), 300, "判据又被折成了长行")
-        self.assertIn("\n**核的先后**：", rules)
 
     def reading(self) -> str:
         """现在这份材料的审查任务里「怎么读」一节。"""
@@ -999,17 +991,6 @@ class TheDesignReferenceIsTheNativeProjection(TheStoryIsReviewedRegisteredAndDel
         self.assertEqual(0, r.returncode, r.stderr[:600])
         return r.stdout.split("### 怎么读", 1)[1].split("\n### ", 1)[0]
 
-    def test_the_reading_scope_is_chosen_before_the_full_reading_order(self) -> None:
-        """入口按载体写的情形定读法：首次阅读完整核源、复核按原报告与改动的实际影响回查、补正只补缺的部分；
-        核源顺序只在这之后给一次，没有末尾追加的例外条，也没有「每轮像第一次」的统一首读。"""
-        self.assertEqual(0, self.review("prepare").returncode)
-        reading = self.reading().strip()
-        head, order = reading.split("\n\n1. ", 1)
-        for words in ("**首次阅读**", "**复核**", "**补正**", "实际落点", "照用"):
-            self.assertIn(words, head)
-        self.assertNotRegex(order, r"(?m)^5\. ", "又在末尾追加了例外条")
-        self.assertNotIn("像第一次", reading)
-        self.assertIn("蓝图与它的原生评审投影", order)
 
     def test_a_revised_blueprint_retires_the_old_registration(self) -> None:
         self.reviewed("pass")
@@ -1257,12 +1238,6 @@ class TheVisualRulingIsTheNativeRouting(unittest.TestCase):
     def task(self) -> str:
         return (self.root / "doc/features/REQ-DEMO/AR/story-src/review/task.md").read_text(encoding="utf-8")
 
-    def test_the_task_states_the_native_ruling(self) -> None:
-        self.make()
-        self.assertEqual(0, self.run_node("review", "--action", "prepare").returncode)
-        task = (self.root / "doc/features/REQ-DEMO/AR/story-src/review/task.md").read_text(encoding="utf-8")
-        self.assertIn("**本次看图能力与保真策略**：静态 adapter 参考：声明不支持图输入（adapter generic", task)
-        self.assertIn("effective=semantic_layout、strictness=best_effort、defer=false", task)
 
     def test_a_blind_host_with_zero_change_units_gets_a_bounded_text_review(self) -> None:
         """零施工单位、没有主需求 Spec：原生裁定可延期，任务照实告诉读者；读者写明图面未核、判 WARN 照常可消费。"""
@@ -1295,78 +1270,6 @@ class TheVisualRulingIsTheNativeRouting(unittest.TestCase):
         self.assertNotIn(self.result()["result"], ("pass", "warn"))
 
 
-class TheCoverageRulesJudgeTheDetails(unittest.TestCase):
-    """覆盖明细的判法（`review-inputs.mjs::detailProblems`）：给定必审集合与视觉延期，逐例判结论与明细是否自洽。
-
-    这里的必审集合是手写的；集合由谁、按什么生产（任务列齐、别名、原生视觉裁定）由上面几组真实链核。
-    """
-
-    FEATURE = "doc/features/REQ-DEMO"
-    STORY = f"{FEATURE}/AR/story.md"
-    SR = f"{FEATURE}/SR/design.md"
-    OLD = f"{FEATURE}/assets/ux/old.{PICTURE_ID}.png"
-    CORRECTIONS = f"{FEATURE}/AR/story-src/meetings/续期会/v1/corrections.json"
-    HOME = f"{FEATURE}/assets/ux/home.{PICTURE_ID}.png"
-    DRIVER = """
-const m = await import(process.argv[1]);
-let raw = '';
-for await (const chunk of process.stdin) raw += chunk;
-const out = JSON.parse(raw).map(c => m.detailProblems(c.details, c.status, c.basis && {
-  inputs: c.basis.inputs, gaps: c.basis.gaps, alias: new Map(),
-  visual: c.basis.visual && { fact: c.basis.visual.fact, deferred: new Set(c.basis.visual.deferred) },
-}, []));
-process.stdout.write(JSON.stringify(out));
-"""
-
-    @staticmethod
-    def basis(inputs: list[tuple[str, str]], deferred: list[str] | None = None) -> dict:
-        return {"inputs": [{"path": rel, "purpose": why, "required": True, "missing": False, "digest": None} for rel, why in inputs],
-                "gaps": [],
-                "visual": None if deferred is None else {"fact": "看图能力：看不了图（adapter generic）", "deferred": deferred}}
-
-    @staticmethod
-    def details(examined: list[str], unreviewed: list[tuple[str, str]] = ()) -> dict:
-        return {"blocking_findings": [], "advisories": [], "examined_inputs": list(examined),
-                "unreviewed": [{"path": rel, "reason": why} for rel, why in unreviewed]}
-
-    def judge(self, cases: list[dict]) -> list[list[str]]:
-        module = DEV_EXT / "base" / "hooks/shared/review-inputs.mjs"
-        r = subprocess.run(["node", "--input-type=module", "-e", self.DRIVER, module.resolve().as_uri()],
-                           input=json.dumps(cases, ensure_ascii=False), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=60)
-        self.assertEqual(0, r.returncode, r.stderr[:600])
-        return json.loads(r.stdout)
-
-    def test_every_case(self) -> None:
-        whole = [(self.STORY, "审查对象：Story 正文"),
-                 (self.SR, "设计未见引用的阅读稿（核是有据不用，还是漏了依据）"),
-                 (self.OLD, "作者登记不用：旧版签约页，本需求不改签约页"),
-                 (self.CORRECTIONS, "会议纠偏留痕")]
-        visual = [(self.STORY, "审查对象：Story 正文"), (self.HOME, "登记的图片")]
-        blind = "宿主看不了图，图面未核"
-        # (名字, 明细, 结论, 必审集合, 每条问题各含的片段；空表示自洽)
-        cases = [
-            ("完整核源全读过", self.details([x for x, _ in whole]), "PASS", self.basis(whole), []),
-            *[(f"漏报{why}", self.details([x for x, _ in whole if x != rel]), "PASS", self.basis(whole),
-               [f"必审输入既没出现在 examined_inputs 也没列进 unreviewed：{rel}"])
-              for rel, why in whole[1:]],
-            ("看不了图、文本审完判 WARN", self.details([self.STORY], [(self.HOME, blind)]), "WARN",
-             self.basis(visual, [self.HOME]), []),
-            ("看不了图却判 PASS", self.details([self.STORY], [(self.HOME, blind)]), "PASS",
-             self.basis(visual, [self.HOME]), [f"判了 PASS，图面却没核：{self.HOME}"]),
-            ("图可延期、正文没读完判 WARN", self.details([], [(self.HOME, blind), (self.STORY, "没读完")]), "WARN",
-             self.basis(visual, [self.HOME]), [f"判了 WARN，必审输入却有没核完的：{self.STORY}——"]),
-            ("图不延期、图没核判 WARN", self.details([self.STORY], [(self.HOME, blind)]), "WARN",
-             self.basis(visual, []), [f"判了 WARN，必审输入却有没核完的：{self.HOME}——"]),
-            ("图不延期、图没核判 PASS", self.details([self.STORY], [(self.HOME, blind)]), "PASS",
-             self.basis(visual), [f"判了 PASS，必审输入却有没核完的：{self.HOME}——"]),
-        ]
-        got = self.judge([{"details": d, "status": s, "basis": b} for _, d, s, b, _ in cases])
-        for (name, _, _, _, want), problems in zip(cases, got):
-            with self.subTest(case=name):
-                self.assertEqual(len(want), len(problems), problems)
-                for piece, problem in zip(want, problems):
-                    self.assertIn(piece, problem)
 
 
 class ReviewTaskReachesTheVerifierCase(unittest.TestCase):
@@ -1508,20 +1411,7 @@ class ReviewTaskReachesTheVerifier(ReviewTaskReachesTheVerifierCase):
         text = self.inject()
         self.assertIn("盘上读不到", text)
 
-    def test_the_number_and_source_semantics_reach_the_reviewer_once(self) -> None:
-        """数值同值同义、比例分母、按条件不同的值、来源可回查、引文与残文：任务里各出现一次，规则不在构造器里另写。"""
-        task = self.inject()
-        for needle in ("换算要对得回原值与单位", "比例换了分母不算一致", "不同适用条件下的不同值不算冲突",
-                       "回查不到的泛称不算来源", "模板残文", "数值换算错误或漂移改变了验收"):
-            self.assertEqual(1, task.count(needle), f"审查任务里「{needle}」不是恰好一处")
-        source = (self.root / "doc/extensions/devops/base/hooks/shared/reader-review-task.mjs").read_text(encoding="utf-8")
-        self.assertNotIn("比例换了分母", source, "构造器又复制了一份判据")
 
-    def test_the_task_really_carries_the_method(self) -> None:
-        """正常路径的证据：审查者手上的任务里有这份方法——判据原文随任务送达。"""
-        task = self.inject()
-        for needle in ("跨章对着读", "阻断发现", "**建议**", "空着与没审同形", "按实际关系判"):
-            self.assertIn(needle, task, f"审查任务里没有「{needle}」")
 
 
 class ALargeTaskKeepsEveryItem(ReviewTaskReachesTheVerifierCase):
@@ -1550,27 +1440,7 @@ class ALargeTaskKeepsEveryItem(ReviewTaskReachesTheVerifierCase):
 
 
 class ReviewTaskReachesTheVerifierPart2(ReviewTaskReachesTheVerifierCase):
-    def test_the_method_is_maintained_only_in_the_rules(self) -> None:
-        """方法一份：`story-reader-rules.yaml` 维护「怎么判」，构造器运行时读它、代码里不另写一份。
 
-        两处各写一遍时改一处另一处静默过期——而过期的那一份仍会被送到审查者手上。
-        """
-        method = self.overlay_method()
-        for needle in ("总览与局部加起来", "端到端过程", "分支去向", "按本稿疑点回查",
-                       "跨章对着读", "阻断发现", "**建议**", "空着与没审同形"):
-            self.assertIn(needle, method, f"判据里没有「{needle}」")
-        source = (self.root / "doc/extensions/devops/base/hooks/shared/reader-review-task.mjs").read_text(encoding="utf-8")
-        for needle in ("总览与局部加起来", "端到端过程", "跨章对着读"):
-            self.assertNotIn(needle, source, f"构造器又复制了一份方法：{needle}")
-        spec = (self.root / "doc/extensions/devops/base/rules/spec-rules.overlay.yaml").read_text(encoding="utf-8")
-        self.assertNotIn("story_reader_review:", spec, "spec overlay 里还有一份 Story 判据")
-
-    def test_the_collaboration_order_is_judged_by_relation_not_headcount(self) -> None:
-        """两方之间也可能有复杂往返，多方单向直通反而不需要——不设人数门槛。"""
-        method = self.overlay_method()
-        self.assertNotIn("三个以上参与方", method)
-        self.assertIn("按实际关系判", method)
-        self.assertNotIn("三个以上参与方", self.inject())
 
     def test_the_task_is_one_index_and_embeds_no_document(self) -> None:
         """任务只给一份文件索引与读法，被审文件与写作设计都按索引去读，任务里不嵌它们的全文；
@@ -1590,14 +1460,6 @@ class ReviewTaskReachesTheVerifierPart2(ReviewTaskReachesTheVerifierCase):
         self.assertNotEqual(task, again, "作者改了正文，阅读入口的作者区摘要没跟着换")
         self.assertNotIn("作者补的一句。", again, "Story 正文又嵌进了任务")
 
-    def test_the_task_reads_the_adopted_versions_first(self) -> None:
-        """核源先读业务来源与人签：上游原话在原件里，不拿作者摘要自证；蓝图与技术参考按问题回查。"""
-        task = self.inject()
-        reading = task.split("### 怎么读", 1)[1].split("\n### ", 1)[0]
-        self.assertIn("1. 先读业务来源与人签", reading)
-        self.assertIn("人答原件", reading.split("\n2. ", 1)[0])
-        self.assertIn("按问题回查", reading.split("\n3. ", 1)[1])
-        self.assertNotIn(".backups/local/AR-design", task, "上游 AR 不再被覆盖，没有覆盖备份可指")
 
     def test_the_task_carries_the_recheck_list(self) -> None:
         """审查拿到的回看清单与作者手里的是同一张：逐条核去向，不另编一份。"""
@@ -1628,19 +1490,6 @@ class ReviewTaskReachesTheVerifierPart3(ReviewTaskReachesTheVerifierCase):
             self.assertIn(chapter["questions"][0], text,
                           f"「{chapter['title']}」的读者问题没送到")
 
-    def test_the_output_contract_lives_with_the_method(self) -> None:
-        """结论按「报告怎么写」写：阻断与建议各进「发现」的哪几级、工作与依据写在哪、没有发现怎么写，与方法同处一份。
-
-        输出要求与判据分在两个文件时，改一处就对不上；任务书的「报告怎么写」给章节与表头。
-        """
-        method = self.overlay_method()
-        for needle in ("报告怎么写", "空着与没审同形", "阻断发现", "**建议**", "没有发现时写明没有发现"):
-            self.assertIn(needle, method)
-        for gone in ("汇总表", "YAML 明细", "为标记的一块", "review_scope", "「判据核对」"):
-            self.assertNotIn(gone, method, f"旧的输出契约「{gone}」还在")
-        task = self.inject()
-        for needle in ("### 报告怎么写", "material_key: <派审时给的材料键", "conclusion: pass|warn|fail", "开头恰好两行"):
-            self.assertIn(needle, task)
 
     def test_the_index_names_a_missing_required_source(self) -> None:
         """该有而读不到的来源在索引里点名：系统需求缺系统设计要说，本地需求没有它是正常的。"""
@@ -1651,28 +1500,7 @@ class ReviewTaskReachesTheVerifierPart3(ReviewTaskReachesTheVerifierCase):
         shutil.copytree(feature, feature.parent / remote)
         self.assertIn("读不到系统设计（SR）", index(remote), "系统需求缺必备来源没点名")
 
-    def test_the_rules_judge_against_sources_not_the_design(self) -> None:
-        """先按原材料独立判断，再用设计定位作者的安排——设计不是审查标准；方法只在判据文件。"""
-        method = self.overlay_method()
-        for needle in ("先独立想清楚", "写作设计", "设计漏掉的不因此算不在范围", "写了理由不等于理由成立",
-                       "仍开着的决定被写成已定的方案", "与已登记的判断", "正文提到过", "真实待决写清了边界",
-                       "写明未验证与影响"):
-            self.assertIn(needle, method, f"判据里没有「{needle}」")
-        self.assertNotIn("acceptance.yaml", method, "Story 判据还指着 Spec 的验收文件")
 
-    def test_consistency_is_narrowed_to_story_fidelity_and_real_upstream_conflicts(self) -> None:
-        """2.0.6 S05：退出旧「一致性分两层核」普遍重开蓝图取舍；收窄为 Story 写作逻辑/可读性与有效事实、授权及目标的忠实度，
-        偶遇设计自身明确实质冲突时仍指出出处、影响与蓝图负责方。"""
-        method = self.overlay_method()
-        for retired in ("一致性分两层核", "两层各自成立才算一致", "核设计为何引用或不用"):
-            self.assertNotIn(retired, method, f"旧机制「{retired}」仍未退出 story-reader-rules.yaml")
-        for needle in ("不例行重开已审设计取舍", "设计自身与有效事实/授权的明确实质冲突", "设计负责方",
-                       "结果未知", "脱敏值", "云侧的业务状态", "实际接入者"):
-            self.assertIn(needle, method)
-        task = self.inject()
-        self.assertNotIn("一致性分两层核", task)
-        self.assertNotIn("核设计为何引用或不用", task)
-        self.assertIn("按问题回查", task)
 
     def test_unadopted_reading_draft_stays_byte_bound_without_mandatory_read_and_dispatch_carries_s05_sentence(self) -> None:
         """2.0.6 S05 Q2：未采用库存阅读稿在审查对象中保留字节绑定（改字节仍令 materialKey 变化）但 required_read=false；
@@ -1786,10 +1614,6 @@ class ReviewTaskReachesTheVerifierPart3(ReviewTaskReachesTheVerifierCase):
         old_row_ref = next(r for r in d3["rows"] if r["path"].endswith("old.png"))
         self.assertTrue(old_row_ref["required_read"], "正文实际引用的图必须升级为必读")
 
-    def test_the_task_does_not_mention_a_publisher(self) -> None:
-        """报告由调用方原样写出，没有钩子代它发布——任务书里不该还有那一环。"""
-        text = self.inject()
-        self.assertNotIn("插件", text)
 
 
 

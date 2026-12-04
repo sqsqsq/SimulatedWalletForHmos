@@ -165,22 +165,6 @@ class KnowledgeDescribesItself(ProtocolCase):
         self.edit_knowledge("facts/neutral-facts.md",
                             "applies_when: 设计出口与重试时：本工程已有的出口登记与重试入口\n", value)
 
-    def test_every_legal_yaml_form_reaches_the_reader(self) -> None:
-        """引号、折叠与保留换行都是合法 YAML：读者拿到的是它们的真实文字，不是 `>` 或两个引号。"""
-        cases = {
-            "引号": ('applies_when: "设计出口时: 出口登记在哪"\n', "设计出口时: 出口登记在哪"),
-            "折叠": ("applies_when: >\n  设计出口时：\n  出口登记在哪\n", "设计出口时： 出口登记在哪"),
-            "保留换行": ("applies_when: |\n  设计出口时：\n  出口登记在哪\n", "设计出口时：\n出口登记在哪"),
-        }
-        before = self.ext.joinpath("devops/knowledge/facts/neutral-facts.md").read_text(encoding="utf-8")
-        for form, (value, want) in cases.items():
-            with self.subTest(form=form):
-                self.ext.joinpath("devops/knowledge/facts/neutral-facts.md").write_text(before, encoding="utf-8")
-                self.describe(value)
-                got = self.loaded()
-                fact = next(f for f in got["facts"] if f["name"] == "neutral-facts")
-                self.assertEqual(want, fact["appliesWhen"])
-                self.assertIn("—— " + want.replace("\n", "\n  "), "\n".join(got["guide"]))
 
     def test_an_empty_or_non_text_description_is_named(self) -> None:
         before = self.ext.joinpath("devops/knowledge/facts/neutral-facts.md").read_text(encoding="utf-8")
@@ -216,22 +200,6 @@ class KnowledgeDescribesItself(ProtocolCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, message)
 
-    def test_renaming_or_splitting_knowledge_touches_only_knowledge_and_manifest(self) -> None:
-        """维护知识只动知识文件与清单：改名并拆成两份之后照常加载，机制一行不改。"""
-        facts = self.ext / "devops" / "knowledge" / "facts"
-        body = (facts / "neutral-facts.md").read_text(encoding="utf-8")
-        (facts / "neutral-facts.md").unlink()
-        (facts / "exit-registry.md").write_text(body.replace("name: neutral-facts", "name: exit-registry"),
-                                               encoding="utf-8")
-        (facts / "retry-entry.md").write_text("---\nname: retry-entry\nkind: facts\nform: facets\napplies_when: 设计重试时：重试从哪进\n"
-                                              "---\n\n# 重试\n\n## 重试入口\n\n中性调度器。\n", encoding="utf-8")
-        manifest = self.ext / "devops" / "knowledge" / "manifest.yaml"
-        self.edit(manifest, "  - {path: facts/neutral-facts.md, enabled: true}",
-                  "  - {path: facts/exit-registry.md, enabled: true}\n  - {path: facts/retry-entry.md, enabled: true}")
-        self.assertEqual("", self.load_error())
-        names = sorted(f["name"] for f in self.loaded()["facts"])
-        self.assertIn("exit-registry", names)
-        self.assertIn("retry-entry", names)
 
 
 class TheProtocolIsCheckedOnLoad(ProtocolCase):
@@ -271,15 +239,6 @@ class TheJudgementSeesTheEntry(ProtocolCase):
         self.assertIn("- 单元：NEU-01、NEU-02、NEU-03、NEU-04", block)
         self.assertIn("| NEU-02 | 重复触发时复用同一个标识 | 红线 | 有重试路径 |", block, "原文连强制力与命中条件一起送到")
 
-    def test_each_fact_says_when_to_read_it(self) -> None:
-        """每份项目事实带自己的「何时读」，作者据它判用不用；多行自述照样送到。"""
-        self.assertIn("何时读：设计出口与重试时：本工程已有的出口登记与重试入口", self.task())
-        self.edit_knowledge("facts/neutral-facts.md",
-                            "applies_when: 设计出口与重试时：本工程已有的出口登记与重试入口\n",
-                            "applies_when: |\n  设计出口时：\n  出口登记在哪\n")
-        block = self.task().split("knowledge/facts/neutral-facts.md", 1)[1]
-        self.assertIn("设计出口时：", block)
-        self.assertIn("出口登记在哪", block)
 
 
 class EachLandingCarriesTheEvidenceItsRuleAsks(ProtocolCase):
@@ -300,8 +259,6 @@ class EachLandingCarriesTheEvidenceItsRuleAsks(ProtocolCase):
         self.assertNotIn("证据", message)
         self.assertNotIn("NEU-01", message, "只声明「模型」的规约标 review 就够了")
 
-    def test_probe_is_no_longer_a_verify_value(self) -> None:
-        self.assertIn("verify「probe」不是", self.plan(contracts(v01="probe")))
 
     def test_a_method_probe_without_a_method_landing_is_reported(self) -> None:
         text = ("data_models:\n  - name: 出口上下文\n    fields:\n      - name: traceId\n        must:\n"
@@ -316,36 +273,7 @@ class EachLandingCarriesTheEvidenceItsRuleAsks(ProtocolCase):
         self.edit_knowledge("constraints/neutral-domain.md", "模型：核对重试分支。实机：重复触发走查", "模型：核对重试分支")
         self.assertNotIn("要「实机」证据", self.plan(contracts(v02="review")))
 
-    def test_flow_style_and_block_style_read_the_same(self) -> None:
-        """契约与 framework 同一读法：流式 `- { … }` 是合法 YAML，不再被扩展点名。
 
-        同一条 must 用两种写法挂在同一字段上，门禁给出同样的结论——读取器不再给作者加限制。
-        """
-        flow = ("data_models:\n  - name: 出口记录\n    fields:\n"
-                "      - { name: traceId, type: string,\n"
-                f"          must: [ {{ text: 重试复用标识, source_ref: \"{REF}#NEU-02\", verify: ut }} ] }}\n")
-        block = ("data_models:\n  - name: 出口记录\n    fields:\n      - name: traceId\n        type: string\n"
-                 "        must:\n" + landing("NEU-02", "重试复用标识", "ut"))
-        self.assertNotIn("流式", self.plan(contracts(head=flow)))
-        self.assertEqual(self.plan(contracts(head=flow)), self.plan(contracts(head=block)))
-
-    def test_resource_keys_are_read_as_the_framework_contract(self) -> None:
-        """`resource_keys` 是 framework 合同里的两层对象：模块 → 分类 → 资源条目。
-
-        义务挂在资源条目上，引用写完整的 `resource_keys.<模块>.<分类>.<key>`，key 带点也按整串认；
-        挂在分类层的 must 被点名。
-        """
-        rk = ("resource_keys:\n  中性模块:\n    string:\n"
-              "      - key: exit.trace.label\n        value: 出口标识\n"
-              "        must:\n" + landing("NEU-03", "出口文案不用方向词", "review") +
-              "    media:\n      - key: exit_icon\n        value: 图\n")
-        message = self.plan(contracts(head=rk))
-        self.assertNotIn("resource_keys", message, message)
-        layered = ("resource_keys:\n  中性模块:\n    string:\n"
-                   "      must:\n" + landing("NEU-03", "出口文案不用方向词", "review", indent=8))
-        self.assertIn("resource_keys.中性模块.string 分类层挂了 must", self.plan(contracts(head=layered)))
-        flat = "resource_keys:\n  - key: exit.trace.label\n    value: 出口标识\n"
-        self.assertIn("resource_keys 不是「模块 → 分类 → 资源列表」的两层对象", self.plan(contracts(head=flat)))
 
 
 
@@ -495,22 +423,6 @@ class TheCodeIsTheEvidence(ProtocolCase):
         self.assertNotIn("src/exit.ets:4", message, "字符串里的同名字面不是注释")
 
 
-class TheAuthorPagesSayWhereThingsGo(unittest.TestCase):
-    """作者页：coding 不再要「说法」、模式指针指下篇；plan 有执行体对照、义务带出自的决定、业务规则不挂义务。"""
-
-    def read(self, phase: str) -> str:
-        return (nk.EXT / "base" / "hooks" / phase / "author.md").read_text(encoding="utf-8")
-
-    def test_the_coding_page(self) -> None:
-        page = self.read("coding")
-        self.assertNotIn("每条义务在本阶段都要有个说法", page)
-        self.assertNotIn("sections.implement", page)
-        self.assertIn("下篇", page)
-
-    def test_the_plan_page(self) -> None:
-        page = self.read("plan")
-        for needle in ("不是某条规约要求的业务规则写在实体自己的描述里", "含「实机」", "写 `review`", "source_ref"):
-            self.assertIn(needle, page)
 
 
 

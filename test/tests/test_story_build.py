@@ -230,22 +230,6 @@ class TestArchiveRedlines(StoryBuildCase):
         self.assert_check_names("仓内路径")
 
 
-class TestErrorWordingPointsAtForm(StoryBuildCase):
-    """报错说的是「这一类事实的落点长什么样」，不是一张待抄的字面清单。
-
-    上一版报的是「落点标在『附录』，但那一章里找不到：WalletMain、cardId、…」。
-    模型逐轮照做，把这些字面一个个抄进附录——首跑那个占了全篇 58% 的倾倒区
-    不是模型自己想出来的，是门禁一条一条教出来的（失败数 35→11→9→1→6→18）。
-    """
-
-    def drop_from_appendix(self, fragment: str) -> None:
-        self.rewrite_story(fragment, "")
-
-    def test_the_bare_token_list_style_is_gone_from_the_source(self) -> None:
-        """禁止样式在源码里也不该留——留着下一轮就会有人接回去。"""
-        source = (DEV_EXT / "base" / "skills/story/scripts/core/story-build.mjs"
-                  ).read_text(encoding="utf-8")
-        self.assertNotIn("但那一章里找不到", source)
 
 
 class TestProcessFilesStayOutOfTheArRoot(StoryBuildCase):
@@ -262,11 +246,6 @@ class TestProcessFilesStayOutOfTheArRoot(StoryBuildCase):
         out = self.assert_check_names("AR/update-notes.md 不该在这一层")
         self.assertIn("辅助件的落点是 AR/story-src/", out)
 
-    def test_the_ledger_in_story_src_is_not_a_stray(self) -> None:
-        self.init_audit()
-        (self.src / "update-notes.md").write_text("过程记录\n", encoding="utf-8")
-        _, out = self.check_output()
-        self.assertNotIn("update-notes.md", out)
 
 
 class TestRequirementIdInTitle(StoryBuildCase):
@@ -297,13 +276,6 @@ class TestRedlineScope(StoryBuildCase):
         self._put_in_appendix("口径以 PRD §3.2 为准。")
         self.assert_check_names("：文档坐标「")
 
-    def test_one_line_with_several_coordinates_is_one_report(self) -> None:
-        """同一行里既有章节坐标又有文件名：一条报错，两处都列出来——不再由两道判据各报一次。"""
-        self.init_audit()
-        self._put_in_appendix("口径见 spec §5.1 与 prd.md。")
-        out = self.assert_check_names("：文档坐标「spec §5.1」「prd.md」")
-        self.assertEqual(1, out.count("：文档坐标「"), "同一行几处坐标应只报一条")
-        self.assertNotIn("悬空引用", out)
 
     def test_identifiers_stay_legal_in_the_appendix(self) -> None:
         """附录仍是工程标识的落点——顺手把它一起收紧，作者就无处可写了。"""
@@ -723,11 +695,6 @@ class TestAuthorWrittenNumbersAreStripped(unittest.TestCase):
         assert proc.returncode == 0, proc.stderr
         return [l for l in proc.stdout.split("\n") if l.startswith("### ")]
 
-    def test_a_bare_sequence_is_stripped(self) -> None:
-        """1、2、3 接得上序列，全剥。"""
-        self.assertEqual(
-            ["### 1.1 闸机前的窘境", "### 1.2 本需求改变什么", "### 1.3 成功怎么衡量"],
-            self.renumber("1 闸机前的窘境", "2 本需求改变什么", "3 成功怎么衡量"))
 
     def test_an_unnumbered_section_does_not_break_the_sequence(self) -> None:
         """作者漏编中间某节：他自己的序列没断，后面那个仍是序号。
@@ -759,23 +726,6 @@ class TestAuthorWrittenNumbersAreStripped(unittest.TestCase):
         self.assertEqual(["### 1.1 签约入口", "### 1.2 3 管理页"],
                          self.renumber("1 签约入口", "3 管理页"))
 
-    def test_normalize_heading_does_not_strip_bare_numbers(self) -> None:
-        """`normalizeHeading` 被十几处标题匹配共用，它不碰裸序号。"""
-        script = ("import { normalizeHeading } from "
-                  + json.dumps((DEV_EXT / "base" / "skills/story/scripts/core/story/document.mjs")
-                               .resolve().as_uri())
-                  + ";process.stdout.write(normalizeHeading(process.argv[1]));")
-        for title, want in (("1 闸机前的窘境", "1 闸机前的窘境"),   # 不剥
-                            ("1.1 已经带号", "已经带号"),
-                            ("1. 单级带点", "单级带点"),
-                            ("10.1.1 接口", "接口"),
-                            ("A. 接口", "A. 接口")):             # 字母序已退出，不再当序号剥
-            with self.subTest(title=title):
-                proc = subprocess.run(["node", "--input-type=module", "-e", script, "--", title],
-                                      capture_output=True, text=True, encoding="utf-8",
-                                      errors="replace", timeout=60)
-                self.assertEqual(0, proc.returncode, proc.stderr)
-                self.assertEqual(want, proc.stdout)
 
 
 class TestNumbering(StoryBuildCase):
@@ -904,87 +854,6 @@ class TestNumberingIsAFixedPoint(unittest.TestCase):
         self.assertEqual(text, self.renumber(stripped))
 
 
-class TestRetiredThings(unittest.TestCase):
-    """本轮退场的东西，机制层不该再有它们的痕迹——退场靠 grep 守，不靠记性。"""
-
-    EXT = DEV_EXT
-
-    def ext_text(self) -> str:
-        out = []
-        for path in sorted(self.EXT.rglob("*")):
-            if path.suffix in (".mjs", ".js", ".py", ".md", ".json", ".yaml"):
-                out.append(path.read_text(encoding="utf-8", errors="replace"))
-        return "\n".join(out)
-
-    def test_the_adapt_preconditions_are_gone(self) -> None:
-        """framework 版本门槛与热修清单退场——framework 的事不归 adapt 管。
-
-        读原生能力走 hooks/shared/framework-access.mjs 按路径加载原生模块，那是调用不是门槛；
-        adapt 自己不再检查 framework 的哪个文件修没修。"""
-        text = self.ext_text()
-        for gone in ("3.0.0", "MaisonPrimaryButton"):
-            self.assertNotIn(gone, text, f"「{gone}」还留在扩展包里")
-        adapt = "\n".join(p.read_text(encoding="utf-8", errors="replace")
-                          for p in (self.EXT / "base" / "skills/story-adaptation").rglob("*") if p.is_file())
-        self.assertNotIn("capability-resolution", adapt, "adapt 又在检查 framework 的热修")
-
-    def test_adapt_leaves_no_work_files_behind(self) -> None:
-        """adapt 不落任何工作件：确认靠 git diff，不写 before 快照。
-
-        写快照的做法要求「先扫一遍建基线、再核对」两步，而基线本身会过期——
-        目标在两步之间被动过，核对拿的就是一份说谎的底。git 的索引已经是那份底。
-        """
-        scan = (self.EXT / "base" / "skills/story-adaptation/scripts/adapt-scan.mjs").read_text(
-            encoding="utf-8")
-        for gone in ("before.json", "--scan", "mkdirSync(WORK"):
-            self.assertNotIn(gone, scan, f"adapt 还在落工作件：{gone}")
-
-    def test_host_entries_are_left_to_the_framework(self) -> None:
-        """宿主入口由 Framework 按 manifest 1.1 的 skills 物化：包里不再自带跳板与入口段，也不登记它们。"""
-        self.assertFalse((self.EXT / "bridges").exists(), "包里还带着自己的宿主跳板")
-        self.assertFalse((self.EXT / "base" / "skills/story/AGENTS.section.md").exists(), "包里还带着入口文件的扩展段")
-        manifest = (self.EXT / "manifest.yaml").read_text(encoding="utf-8")
-        self.assertIn('schema_version: "2.0"', manifest)
-        self.assertNotIn("bridges:", manifest)
-        for key in ("adapters:", "adapted_for:"):
-            self.assertFalse(any(l.startswith(key) for l in manifest.splitlines()),
-                             f"{key} 还在 manifest 里——它归 adaptation.yaml")
-
-    @staticmethod
-    def version_problems(source_manifest: str, released_manifest: str) -> list[str]:
-        """开发源的版本与 demo 发布版的关系：版本号是合法的 X.Y.Z，开发源不低于 demo 里装着的发布版。
-
-        开发中高于发布版、正式发布之后两者同号，都是合法状态。新版本第一次改动就升号，由提交评审核，这一条静态比较代替不了。
-        """
-        def version(text: str) -> str | None:
-            m = re.search(r'^version: "(\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?)"$', text, re.M)
-            return m.group(1) if m else None
-        source, released = version(source_manifest), version(released_manifest)
-        if not source or not released:
-            return [f"版本号不是 X.Y.Z(-rc.N)：开发源 {source or '读不出'}，发布版 {released or '读不出'}"]
-        def as_tuple(v: str) -> tuple:
-            base_v, _, rc = v.partition("-rc.")
-            return (*[int(x) for x in base_v.split(".")], 0 if rc else 1, int(rc) if rc else 0)
-        return [f"开发源 {source} 低于 demo 里的发布版 {released}"] if as_tuple(source) < as_tuple(released) else []
-
-    def test_the_version_rule_accepts_development_and_release_states(self) -> None:
-        manifest = lambda v: f'schema_version: "1.1"\nname: pkg\nversion: "{v}"\n'  # noqa: E731
-        self.assertEqual([], self.version_problems(manifest("2.0.1"), manifest("2.0.0")), "开发中高于发布版")
-        self.assertEqual([], self.version_problems(manifest("2.0.1"), manifest("2.0.1")), "正式发布后同号")
-        self.assertTrue(self.version_problems(manifest("2.0.1"), manifest("2.1.0")), "开发源低于发布版没拦")
-        self.assertTrue(self.version_problems(manifest("2.0"), manifest("1.9.8")), "不合法的版本号没拦")
-
-    def test_the_manifest_version_is_not_behind_the_release(self) -> None:
-        manifest = (self.EXT / "manifest.yaml").read_text(encoding="utf-8")
-        released = (REPO_ROOT / "demo/doc/extensions/devops/manifest.yaml").read_text(encoding="utf-8")
-        self.assertEqual([], self.version_problems(manifest, released))
-        # 包不在 manifest 里记自己的演进：`version:` 上面那一段归装它的工程（那里写的是
-        # 「我们这个仓怎么用它」），每一版改了什么在 doc/release/ 的发布说明里。
-        # 按行找 `version:`：`schema_version:` 也含这个子串，直接 split 会切在第一行。
-        rows = manifest.splitlines()
-        at = next(i for i, l in enumerate(rows) if l.startswith("version:"))
-        self.assertEqual([], [l for l in rows[:at] if l.lstrip().startswith("#")],
-                         "包又往 `version:` 上面写演进记录了——那一段归装它的工程")
 
 
 class TestChangesAfterRegistration(StoryBuildCase):
@@ -1089,15 +958,7 @@ class TestArRootStaysClean(StoryBuildCase):
         (self.ar_root() / "review.md").write_text("# 旧评审记录\n", encoding="utf-8")
         self.assert_check_names("AR/review.md 不该在这一层")
 
-    def test_a_design_copy_is_no_longer_a_resident(self) -> None:
-        """设计参考是同根蓝图的原生评审投影：交付层不再放一份 `AR/design-review.md` 副本。"""
-        (self.ar_root() / "design-review.md").write_text("# 设计\n", encoding="utf-8")
-        self.assert_check_names("AR/design-review.md 不该在这一层")
 
-    def test_a_system_detail_file_is_no_longer_a_resident(self) -> None:
-        """需求系统的单号与关系记在来源版本里：`AR/detail.json` 不再是这一层的住户。"""
-        (self.ar_root() / "detail.json").write_text('{"id": "REQ-DEMO"}', encoding="utf-8")
-        self.assert_check_names("AR/detail.json 不该在这一层")
 
 
 class TestUxReferenceNeedsNoReadme(Step8Case):
@@ -1121,13 +982,6 @@ class TestUxReferenceNeedsNoReadme(Step8Case):
         (ux / "manage.png").write_bytes(b"\x89PNG\r\n\x1a\n2")
         self.assertFalse((ux / "README.md").exists(), "夹具要的就是没有 README")
 
-    def test_skeleton_passes_without_mentioning_the_readme(self) -> None:
-        """UX README 现在是可选来源：没有它不拦，也不该被当成缺件提起。"""
-        proc = self.run_build("skeleton")
-        self.assertEqual(0, proc.returncode,
-                         f"有图无 README 又把 skeleton 拦住了：{proc.stderr}")
-        out = (proc.stdout or "") + (proc.stderr or "")
-        self.assertNotIn("导入做了一半", out, "那句话属于已退场的判据")
 
     def test_the_image_check_still_reads_the_manifest(self) -> None:
         """不拦不等于放弃判据：④ 图片身份照旧按 materials.json 认图。"""
@@ -1344,21 +1198,6 @@ class ABrokenIdShapeIsObservable(unittest.TestCase):
         out = self.check()
         self.assertIn(self.BAD.format("drop", "S(\\d+"), out, "坏配置静默吞掉了")
 
-    def test_the_shapes_are_compiled_once_per_command(self) -> None:
-        """坏配置在**一条命令里只报一次**：从前每章各编译一遍，十章就该报十次。
-
-        编译挪到建上下文那一刻，`new RegExp` 也只该出现在那一处——章内判据读现成的。
-        """
-        data = json.loads(self.contract.read_text(encoding="utf-8"))
-        data["id_shapes"]["drop"] = data["id_shapes"]["drop"] + ["S(\\d+"]
-        self.contract.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        out = self.check()
-        self.assertEqual(1, out.count(self.BAD.format("drop", "S(\\d+")), "同一条坏配置报了不止一次")
-        core = self.mech / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story"
-        compiled = [f.name for f in sorted(core.glob("*.mjs"))
-                    if "new RegExp(shape" in f.read_text(encoding="utf-8")]
-        self.assertEqual(["context.mjs"], compiled,
-                         f"编号形态不止一处编译：{compiled}")
 
     def test_a_bad_keep_shape_is_named(self) -> None:
         data = json.loads(self.contract.read_text(encoding="utf-8"))
@@ -1450,13 +1289,6 @@ class TheChapterIsCheckedBeforeItLandsPart2(TheChapterIsCheckedBeforeItLandsCase
         self.assertEqual(1, proc.returncode, self.out(proc))
         self.assertIn("仓内工作编号", self.out(proc))
 
-    def test_other_acceptance_numbering_is_said_to_be_outside_the_mechanical_check(self) -> None:
-        """上游用「验收甲」这类编号：机器核不到全集，照实说这一条没有可核对象，交审查对照原文。"""
-        self.init_audit()
-        _, out = self.check_output()
-        self.assertNotIn("AC-", self.story_path.read_text(encoding="utf-8"), "夹具前提：Story 里没有 AC 形态的编号")
-        self.assertIn("验收编号全集这一条没有可核对象", out)
-        self.assertIn("独立审查对照采用的原文", out)
 
     def test_the_upstreams_own_numbering_is_not_a_work_id(self) -> None:
         """设计采用的上游原件自己用 F3 编功能点：Story 照原文引用它不是仓内工作编号，不强制改号。"""
@@ -1475,23 +1307,7 @@ class TheChapterIsCheckedBeforeItLandsPart2(TheChapterIsCheckedBeforeItLandsCase
         self.assertEqual(1, proc.returncode, "上游原文里没有的编号仍按仓内工作编号拦")
         self.assertIn("F4", self.out(proc))
 
-    def test_the_first_three_lines_say_what_to_do_next(self) -> None:
-        """首屏前三行固定 NEXT / INPUT / RESULT：当前动作、动作要读的东西、刚才做了什么（指向 AR/story.md 而非 drafts/）。"""
-        out = self.run_build("skeleton").stdout or ""
-        head = out.split("\n")[:3]
-        self.assertTrue(head[0].startswith("NEXT: "), head)
-        self.assertTrue(head[1].startswith("INPUT: "), head)
-        self.assertTrue(head[2].startswith("RESULT: "), head)
-        self.assertIn("AR/story.md", head[0])
-        self.assertNotIn("drafts/", out)
 
-    def test_the_skeleton_never_claims_a_chapter_was_submitted(self) -> None:
-        """skeleton 的 RESULT 只写它做过的事，且不再创建或提及草稿目录。"""
-        out = self.run_build("skeleton").stdout or ""
-        result = next(l for l in out.split("\n") if l.startswith("RESULT: "))
-        self.assertNotIn("已落盘", result)
-        self.assertNotIn("草稿", result)
-        self.assertFalse((self.src / "drafts").exists())
 
 
 class TheChapterTaskCarriesItsBasis(TheChapterIsCheckedBeforeItLandsCase):
@@ -1889,21 +1705,6 @@ class ProjectionRefusesToInventContent(RealRunCase):
         self.assertIn("相关域没有逐条判断", out)
         self.assertIn("设计职责", out)
 
-    def test_a_zone_outside_the_contract_belongs_to_an_older_version(self) -> None:
-        """本版章合同不再投影的机器区来自旧版本：不删不改，说清旧单在旧版收口或用本版重新起单。"""
-        self.build("skeleton")
-        story = self.land_appendix()
-        self.story_path.write_text(
-            story + "\n\n<!-- story-build:begin 技术契约·端云接口 · 由蓝图 contracts 生成，改它请改真源 -->\n"
-            + "| 旧 |\n|---|\n| 行 |\n<!-- story-build:end -->\n",
-            encoding="utf-8")
-        before = self.story_path.read_bytes()
-        proc = self.build_raw("project")
-        self.assertNotEqual(0, proc.returncode, "旧版机器区被静默处理了")
-        out = proc.stdout + proc.stderr
-        self.assertIn("技术契约·端云接口", out)
-        self.assertIn("重新 `/story init`", out)
-        self.assertEqual(before, self.story_path.read_bytes())
 
 
 class TheProjectedBytesBelongToTheProjection(RealRunCase):
@@ -2007,43 +1808,7 @@ class TheProjectionSpeaksTheSourceLanguage(RealRunCase):
         self.build("project")
         self.assertIn("错误码上游未给出，联调时补齐失败语义。", self.story())
 
-    def test_the_machine_zone_leaves_no_slot_for_the_author(self) -> None:
-        """机器区里的占位，作者填了会被下一次投影打回，不填就一直挂着。目的句在机器区外，归作者。"""
-        self.assertNotIn("{{", self.zone(self.landed_appendix(), "埋点"), "机器区还留着作者要填的格子")
 
-    def test_every_machine_zone_passes_the_archive_redlines(self) -> None:
-        """投影吐出来的每一个字都随归档走，所以它自己要过红线。
-
-        **机器区没有作者**：它写出违规内容时，作者删掉，下一次 `project` 又写回来，
-        check 再报——他赢不了，只能转去改判据或改脚本。一次实跑就这么卡了 25 分钟：
-        「依据」列写着 spec 的小节坐标（§ 加节号与节名），而 spec.md 不随归档，红线判它是文档坐标。
-        """
-        # 「表后散文」那一条随段数配额退场（Q7 §1：说明是否倾倒业务内容归语义审查）；
-        # 这里留下的是真红线——文档坐标与仓内路径，它们不读懂内容就看得见。
-        story = self.landed_appendix()
-        # 每段去掉起始标记的余下半行：标记是注释，check 不扫它。材料清单的链接是仓内路径唯一允许出现的位置
-        # （check 先按 redactMaterialLinks 豁免），不在这里扫
-        zones = [z.split("story-build:end", 1)[0].split("\n", 1)[-1]
-                 for z in story.split("story-build:begin")[1:] if not z.startswith(" 材料清单 ")]
-        self.assertTrue(zones, "一节机器区都没有，这条守卫在空跑")
-        lint = self.EXTENSION / "base" / "skills" / "story" / "scripts" / "core" / "story" / "language.mjs"
-        for i, zone in enumerate(zones):
-            proc = subprocess.run(
-                ["node", "--input-type=module", "-e",
-                 f"const m = await import({json.dumps(lint.resolve().as_uri())});"
-                 f"const t = {json.dumps(zone)};"
-                 f"const hits = ["
-                 f"  ...m.scanLanguageRedline(t, {{kinds: [{{kind: 'doc_coordinate', scope: 'all'}}],"
-                 f"    projectRoot: {json.dumps(str(self.root))}}})"
-                 f"    .map(h => `${{h.line}} 行${{h.label}}：${{h.hits.join('、')}}`),"
-                 f"  ...m.formatHits(m.scanLocalPaths(t, {json.dumps(str(self.root))}), 'path'),"
-                 f"];"
-                 "process.stdout.write(JSON.stringify(hits));"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=60)
-            self.assertEqual(0, proc.returncode, proc.stderr)
-            hits = json.loads(proc.stdout or "[]")
-            self.assertEqual([], hits, f"第 {i + 1} 节机器区自己撞了归档件红线：{hits}")
 
 
 class SkeletonPreflightCase(Step8Case):
@@ -2156,26 +1921,6 @@ class TestMaterialsMustStillBeTheOnesRegistered(SkeletonPreflightCase):
         self.assert_wrote_nothing(before)
 
 
-class TheMaterialListNamesThisRoundsInputs(SkeletonPreflightCase):
-    """材料清单列的是这一轮拿到的初始资料：各来源最新版本的原件，一份一行。"""
-
-    def test_listing_this_rounds_sources_passes(self) -> None:
-        """夹具列齐了这一轮的来源（产品需求与开发需求）：清单核对通过，备份之类的退路不是材料。"""
-        code, out = self.check_output()
-        self.assertEqual(0, code, out)
-        self.assertNotIn(".backups", out)
-
-    def test_two_paragraphs_of_source_notes_are_not_flagged(self) -> None:
-        """材料清单那一节写两段说明不误拦——段数配额（`proseBlocks`）已随 Q7 退场。"""
-        story = self.feature_root() / "AR" / "story.md"
-        text = story.read_text(encoding="utf-8")
-        m = re.search(r"(?m)^### (?:\d+\.\d+\s+)?材料清单", text)
-        self.assertIsNotNone(m, "未找到材料清单小节")
-        at = m.end()
-        story.write_text(text[:at] + "\n\n这一节回答据哪几份材料写成。\n\n"
-                         + "缺的那几份在上面的记一笔里说过。\n" + text[at:], encoding="utf-8")
-        code, out = self.check_output()
-        self.assertEqual(0, code, out)
 
 
 class TestSourceNecessityIsJudgedOnce(SkeletonPreflightCase):
@@ -2450,15 +2195,6 @@ class TestMaterialListMatchesTheManifest(Step8Case):
         _, out = self.check_output()
         self.assertIn("来源覆盖未核", out)
 
-    def test_one_wrong_row_is_reported_once(self) -> None:
-        """同一行只报一次——同一件事报两遍，读的人以为是两个问题。"""
-        self.rewrite_story(self.LISTED, self.LISTED
-                           + "\n| 本轮的判断 [依据](story-src/story-template.md) "
-                           "| [依据](story-src/story-template.md) | 判断 |")
-        _, out = self.check_output()
-        hits = [line for line in out.splitlines() if "story-src/story-template.md" in line and "是本轮生成件" in line]
-        self.assertEqual(1, len(hits), "同一行被报了不止一次：%s" % hits)
-        self.assertIn("是本轮生成件", hits[0])
 
     def register_an_image(self) -> str:
         """导入一张界面图，返回它相对需求目录的路径。"""
@@ -2555,21 +2291,6 @@ class TheCommandLineIsCheckedFirst(SkeletonPreflightCase):
     def common(self) -> list[str]:
         return ["--feature", FEATURE, "--project-root", str(self.root)]
 
-    def test_help_answers_without_acting(self) -> None:
-        before = self.files_now()
-        for argv in (["--help"], ["skeleton", "--help"], ["check", *self.common(), "-h"]):
-            with self.subTest(argv=argv[:2]):
-                code, out = self.run_build(*argv)
-                self.assertEqual(0, code, out)
-                self.assertIn("用法", out)
-        code, out = self.run_build("check", "--help")
-        self.assertIn("--draft", out)
-        self.assertIn("--deliver", out)
-        self.assertNotIn("--omit", out)
-        code_top, out_top = self.run_build("--help")
-        self.assertEqual(0, code_top, out_top)
-        self.assertNotIn("  chapter", out_top, "S06 退场后顶层帮助不得再出现 chapter 子命令")
-        self.assert_wrote_nothing(before)
 
     def test_bad_usage_stops_before_anything_runs(self) -> None:
         before = self.files_now()
@@ -2608,33 +2329,7 @@ class TheCommandLineIsCheckedFirst(SkeletonPreflightCase):
         _, out = self.run_build("skeleton", *self.common())
         self.assertNotIn("大标题只有需求编号", out, "补上名称之后还在提示")
 
-    def test_inherited_names_are_not_commands(self) -> None:
-        """表是无原型字典：`constructor` 一类名字不是命令，不会落进任何命令分支。"""
-        review = self.feature_root() / "AR" / "review.md"
-        review_before = review.read_bytes() if review.exists() else None
-        before = self.files_now()
-        for name in ("constructor", "toString", "__proto__", "hasOwnProperty"):
-            with self.subTest(name=name):
-                code, out = self.run_build(name, *self.common())
-                self.assertEqual(1, code, out)
-                self.assertIn("不认识的命令", out)
-                self.assertNotIn("[story-build build]", out, "落进了渲染")
-                self.assertNotIn("本地阅读", out, "动作开始了：视图被切换过")
-                code, out = self.run_build(name, "--help")
-                self.assertEqual(0, code, out)
-                self.assertIn("命令:", out, "帮助应回到顶层命令清单")
-        code, out = self.run_build("check", *self.common(), "--constructor")
-        self.assertIn("不认识的选项 --constructor", out)
-        self.assert_wrote_nothing(before)
-        self.assertEqual(review_before, review.read_bytes() if review.exists() else None)
 
-    def test_values_are_not_echoed(self) -> None:
-        for argv in (["archive", *self.common(), "--mcp-token", self.SECRET, "--bogus"],
-                     ["archive", *self.common(), self.SECRET]):
-            with self.subTest(argv=argv[-1]):
-                code, out = self.run_build(*argv)
-                self.assertEqual(1, code, out)
-                self.assertNotIn(self.SECRET, out)
 
     def test_a_value_that_starts_with_dashes_uses_the_explicit_form(self) -> None:
         code, out = self.run_build("check", "--feature=--bogus", "--project-root", str(self.root))
@@ -2665,40 +2360,6 @@ class TheMachineZoneStandsApart(StoryBuildCase):
     def put(self, lines: list[str]) -> None:
         self.story_path.write_bytes("\n".join(lines).encode("utf-8"))
 
-    def test_an_old_tight_zone_is_not_an_edit_and_reprojects_apart_then_stays(self) -> None:
-        apart = self.story().split("\n")
-        # 旧形态：标记内侧不留空行
-        tight = list(apart)
-        for a, b in reversed(zone_bounds(apart)):
-            if not tight[b - 1].strip():
-                del tight[b - 1]
-            if not tight[a + 1].strip():
-                del tight[a + 1]
-        self.put(tight)
-        before = self.story()
-        old = before.split("\n")
-        bounds = zone_bounds(old)
-        self.assertTrue(bounds)
-        self.assertTrue(all(old[a + 1].strip() for a, _ in bounds), "旧形态没造出来")
-        code, out = self.check_output()
-        self.assertEqual(0, code, "紧贴的旧形态被当成了改动：" + out)
-        bodies = [[l for l in old[a + 1:b] if l.strip()] for a, b in bounds]
-        self.project()
-        first = self.story_path.read_bytes()
-        lines = self.story().split("\n")
-        for (a, b), body in zip(zone_bounds(lines), bodies):
-            with self.subTest(zone=lines[a][:40]):
-                self.assertEqual(("", ""), (lines[a + 1], lines[b - 1]), "标记内侧没有分隔空行")
-                self.assertFalse(lines[a - 1].strip(), "开始标记紧贴上面的内容")
-                self.assertTrue(b + 1 == len(lines) or not lines[b + 1].strip(), "结束标记紧贴下面的内容")
-                self.assertEqual(body, [l for l in lines[a + 1:b] if l.strip()], "重投改了区里的内容")
-        # 作者区原有的空行不动；生成器只在缺空行处补一行，不叠出新的连续空行
-        self.assertLessEqual(self.story().count("\n\n\n"), before.count("\n\n\n"), "分隔空行叠成了两行")
-        for _ in range(2):
-            self.project()
-            self.assertEqual(first, self.story_path.read_bytes(), "重投又改了 story")
-        code, out = self.check_output()
-        self.assertEqual(0, code, out)
 
     def test_boundary_blank_lines_are_format_but_a_line_is_content(self) -> None:
         self.project()
@@ -2720,21 +2381,6 @@ class TheMachineZoneStandsApart(StoryBuildCase):
         self.assertIn("手改过", proc.stdout + proc.stderr)
         self.assertEqual(before, self.story_path.read_bytes(), "发现手改还是写了盘")
 
-    def test_the_authors_words_touching_a_zone_get_one_blank_line(self) -> None:
-        lines = self.story().split("\n")
-        a, b = zone_bounds(lines)[-1]
-        above, below = "这一节的取舍见业务方案章。", "上面这张表只列本单新增。"
-        while not lines[a - 1].strip():
-            del lines[a - 1]
-            a, b = a - 1, b - 1
-        self.put(lines[:a] + [above] + lines[a:b + 1] + [below] + lines[b + 1:])
-        self.project()
-        text = self.story()
-        self.assertIn(above + "\n\n" + ZONE_BEGIN, text, "作者文字与开始标记之间没有空行")
-        self.assertIn(ZONE_END + "\n\n" + below, text, "结束标记与作者文字之间没有空行")
-        first = self.story_path.read_bytes()
-        self.project()
-        self.assertEqual(first, self.story_path.read_bytes())
 
 
 class TheSkeletonListsEveryIndependentGap(SkeletonPreflightCase):

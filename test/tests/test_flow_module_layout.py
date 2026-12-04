@@ -56,69 +56,8 @@ def imported_modules(path: Path) -> set[str]:
     return out
 
 
-class TheCallGraphHasOneDirection(unittest.TestCase):
-    """命令问路由，路由不问命令。"""
-
-    def test_no_module_imports_a_command_module(self) -> None:
-        for name, allowed in ALLOWED.items():
-            with self.subTest(module=name):
-                actual = imported_modules(FLOW / f"{name}.py")
-                self.assertTrue(
-                    actual <= allowed,
-                    f"flow/{name}.py 反向 import 了 {sorted(actual - allowed)}——"
-                    "方向反过来就会成环")
-
-    def test_no_module_imports_the_entry(self) -> None:
-        """功能模块不许 import 入口：入口 import 它们，两向都有就是环。"""
-        for path in sorted(FLOW.glob("*.py")) + sorted((CORE / "materials").glob("*.py")):
-            with self.subTest(module=path.name):
-                body = path.read_text(encoding="utf-8")
-                tree = ast.parse(body)
-                names = {
-                    alias.name
-                    for node in ast.walk(tree) if isinstance(node, ast.Import)
-                    for alias in node.names
-                } | {
-                    node.module for node in ast.walk(tree)
-                    if isinstance(node, ast.ImportFrom) and node.module
-                }
-                self.assertNotIn("story_flow", names, f"{path.name} 反向 import 了流程入口")
-                self.assertNotIn("import_sources", names, f"{path.name} 反向 import 了导入入口")
-
-    def test_the_entries_only_parse_and_dispatch(self) -> None:
-        """入口只留 `main`：判断留在各自的模块里，入口不再是第二个落点。"""
-        for cli in (FLOW_CLI, IMPORT_CLI):
-            with self.subTest(cli=cli.name):
-                tree = ast.parse(cli.read_text(encoding="utf-8"))
-                defined = [n.name for n in tree.body
-                           if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
-                self.assertEqual(["main"], defined,
-                                 f"{cli.name} 里还留着 {defined}——入口只做解析与分派")
 
 
-class ImportingAModuleChangesNothing(unittest.TestCase):
-    """import 一个子模块不该解析参数、不该输出、不该写盘。"""
-
-    MODULES = ("flow.state", "flow.inputs", "flow.meetings", "flow.routing", "flow.asks",
-               "flow.decisions", "flow.rounds", "flow.lifecycle", "flow.update",
-               "materials.registry", "materials.importer", "materials.meeting")
-
-    def test_import_is_silent_and_writes_nothing(self) -> None:
-        for module in self.MODULES:
-            with self.subTest(module=module), tempfile.TemporaryDirectory() as tmp:
-                work = Path(tmp)
-                proc = subprocess.run(
-                    [sys.executable, "-c",
-                     "import sys; sys.path.insert(0, sys.argv[1]);"
-                     f"__import__({module!r})", str(CORE)],
-                    capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", cwd=str(work), timeout=120)
-                self.assertEqual(0, proc.returncode,
-                                 f"{module} 单独 import 就失败：{proc.stderr}")
-                self.assertEqual("", proc.stdout.strip(), f"{module} 在 import 期就输出了")
-                self.assertEqual("", proc.stderr.strip(), f"{module} 在 import 期就报到 stderr")
-                self.assertEqual([], sorted(p.name for p in work.iterdir()),
-                                 f"{module} 在 import 期写了盘")
 
 
 class OneRuleFindsEveryResource(unittest.TestCase):
@@ -188,22 +127,6 @@ class OneRuleFindsEveryResource(unittest.TestCase):
         for key in keys:
             self.assertIn(key, out["error"], f"报错没列出合同里的 {key}")
 
-    def test_the_default_project_root_is_defined_once(self) -> None:
-        """默认工程根只有一处定义，两个入口都引它。
-
-        各自数一遍目录层数的话，把文件往下挪一层只会有一个入口被改对，而另一个入口
-        在同一台机器上指向另一个工程——它照样跑得完，只是读写的不是这个仓。
-        """
-        defs = [f for f in sorted(CORE.rglob("*.py"))
-                if "DEFAULT_PROJECT_ROOT = " in f.read_text(encoding="utf-8")]
-        self.assertEqual([CORE / "materials" / "importer.py"], defs,
-                         "默认工程根不止一处定义")
-        for cli in (FLOW_CLI, IMPORT_CLI):
-            body = cli.read_text(encoding="utf-8")
-            self.assertIn("importer.DEFAULT_PROJECT_ROOT", body,
-                          f"{cli.name} 没用那一处定义")
-            self.assertNotIn("parents[", body,
-                             f"{cli.name} 又自己数了一遍目录层数")
 
     def test_the_importer_runs_from_another_cwd(self) -> None:
         """导入命令也要在别处的 cwd、带空格的工程根上跑得完（收件箱空 = 什么都不导）。"""

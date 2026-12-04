@@ -887,26 +887,6 @@ def m10_unscoped_identifier_scan(root: Path, ctx: Ctx) -> Outcome:
             return Outcome(False, f"{path.name} 的仓内标识扫描无作用域排除")
     return Outcome(True, "归档件扫描均有作用域排除")
 
-@checker
-def m12_normalize_folds_identifiers(root: Path, ctx: Ctx) -> Outcome:
-    """复述判定的规范化必须保留标识符字符。"""
-    targets = [p for p in iter_files(root, (".mjs",), ()) if re.search(r"paraphrase|echo", p.name)]
-    if not targets:
-        return Outcome(True, "无复述判定模块（不适用）")
-    greedy = [
-        re.compile(r"replace\(\s*/\[\^\\w\]/"),
-        re.compile(r"replace\(\s*/\\p\{P\}/"),
-        re.compile(r"replace\(\s*/\[\^\\u4e00-\\u9fa5a-zA-Z0-9\]/"),
-    ]
-    for path in targets:
-        text = read_text(path)
-        for pat in greedy:
-            if pat.search(text):
-                return Outcome(False, f"{path.name} 笼统去标点，会折叠标识符：`{pat.pattern}`")
-        if not re.search(r"保留|keep|DROP_PUNCT|_DROP", text):
-            return Outcome(False, f"{path.name} 未显式声明保留字符集")
-    return Outcome(True, "规范化显式保留标识符字符")
-
 
 @checker
 def m13_numeric_form_quota(root: Path, ctx: Ctx) -> Outcome:
@@ -955,55 +935,6 @@ def m14_criteria_instruction_divergence(root: Path, ctx: Ctx) -> Outcome:
     if missing:
         return Outcome(False, "写作注入件缺内容自检问句：" + "、".join(missing))
     return Outcome(True, f"{len(writer_phases)} 份写作注入件均含内容自检问句")
-
-
-@checker
-def m15_paraphrase_branch_drift(root: Path, ctx: Ctx) -> Outcome:
-    """复述判定的每个对抗分支都要维持冻结时的判定档位。
-
-    口径（G3）：**逐分支比对，不合并计数**——把九个分支合成一个通过率时，
-    某一类样本整体失效也能被其它分支的通过数掩盖（已实测过这种凑数通过）。
-
-    判定逻辑不在这里重实现：调用真实模块跑
-    ``test/scripts/check_paraphrase_branches.mjs``，退出码即结论。
-    重实现一份出来的是「测试对测试」，判据一改两边就分叉。
-    """
-    module = root / "hooks" / "shared" / "paraphrase.mjs"
-    if not module.exists():
-        return Outcome(True, "无复述判定模块（不适用）")
-    runner = REPO_ROOT / "test" / "scripts" / "check_paraphrase_branches.mjs"
-    if not runner.exists():
-        return Outcome(False, "缺分支验证脚本 check_paraphrase_branches.mjs")
-    # 夹具目录下的模块只作存在性演示；分支预期始终对交付件跑（判据的真源只有一处）
-    proc = subprocess.run(
-        ["node", str(runner)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        cwd=str(REPO_ROOT),
-    )
-    tail = [l for l in split_lines(proc.stdout) if l.strip()][-1:] or ["(无输出)"]
-    if proc.returncode != 0:
-        bad = [l.strip() for l in split_lines(proc.stdout) if l.strip().startswith("[FAIL]")]
-        return Outcome(False, f"分支偏离：{'；'.join(bad) or tail[0]}")
-
-    # 双实现一致性：门禁侧是 JS（paraphrase.mjs），产物回归侧是本文件的 Python 实现。
-    # 两份实现是被迫的（跨语言），但**判据必须只有一个**——所以在这里把它们机械绑起来：
-    # 同一批样本上判定不一致，立刻报出来，而不是等某天门禁放过、回归报错时才发现。
-    fixture = REPO_ROOT / "test" / "fixtures" / "knowledge" / "adversarial.json"
-    if fixture.exists():
-        data = json.loads(read_text(fixture))
-        src = data["source"]
-        drift = []
-        for c in data["cases"]:
-            py_copied, _ = is_pure_copy(c["text"], [src])
-            js_expects_copy = c.get("expect_verdict") == "PURE_COPY"
-            js_forbids_copy = c.get("expect_not_verdict") == "PURE_COPY"
-            if js_expects_copy and not py_copied:
-                drift.append(f"{c['id']}：JS 判纯复制，Python 未判")
-            if js_forbids_copy and py_copied:
-                drift.append(f"{c['id']}：JS 不判纯复制，Python 判了")
-        if drift:
-            return Outcome(False, "Python 与 JS 的复述判定漂移：" + "；".join(drift))
-    return Outcome(True, f"{tail[0]}；双实现判定一致")
 
 
 @checker

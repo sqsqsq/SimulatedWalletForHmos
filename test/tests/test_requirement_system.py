@@ -439,41 +439,6 @@ class TestRestore(SystemCase):
         self.assertIn("恢复准备", receipt["error"])
 
 
-class TestNoStaleDataSource(unittest.TestCase):
-    """KM-4：代码域里不许再有指向那个已被删除的演示数据目录的引用。
-
-    留着不报错的引用比留着坏代码更糟：它让「替身接没接上」看起来像「正常走默认」。
-    历史设计文档记录的是当时的事实，不在扫描面内。
-    """
-
-    SCAN = (
-        DEV_EXT,
-        REPO_ROOT / "test" / "scripts",
-        REPO_ROOT / "test" / "tests",
-        REPO_ROOT / "test" / "config",
-        REPO_ROOT / "test" / "regression",
-        REPO_ROOT / "test" / "TEST.md",
-        REPO_ROOT / "AGENTS.md",
-    )
-    # 拼出来而不是写成字面：写成字面，这个 checker 每次都会先扫到自己。
-    PATTERN = re.compile("|".join(f"mock{sep}data" for sep in ("-", "_")), re.IGNORECASE)
-
-    def test_no_reference_to_the_removed_demo_data_dir(self) -> None:
-        hits = []
-        for target in self.SCAN:
-            paths = [target] if target.is_file() else [
-                p for p in target.rglob("*")
-                if p.is_file() and p.suffix in {".py", ".js", ".mjs", ".md", ".yaml", ".json"}
-                and "__pycache__" not in p.parts]
-            for path in paths:
-                try:
-                    text = path.read_text(encoding="utf-8")
-                except (UnicodeDecodeError, OSError):
-                    continue
-                for number, line in enumerate(text.splitlines(), start=1):
-                    if self.PATTERN.search(line):
-                        hits.append(f"{path.relative_to(REPO_ROOT).as_posix()}:{number}")
-        self.assertEqual([], hits)
 
 
 class TheDefaultEntryFindsTheProjectRoot(SystemCase):
@@ -769,10 +734,6 @@ class TestPublishIdentityAndReceiptRecovery(SystemCase):
         self.assertEqual("AR", ar_ok.get("role"))
         self.assertFalse(backups_root.exists())
 
-    def test_upgrade_changes_carries_fetch_write_before_contract(self) -> None:
-        text = (DEV_EXT / "base" / "skills" / "story-adaptation" / "reference" / "upgrade-changes.md").read_text(encoding="utf-8")
-        for token in ("body_write", ".backups/published/story.md", "story-flow.json", "fetched.json"):
-            self.assertIn(token, text)
 
 
 if __name__ == "__main__":

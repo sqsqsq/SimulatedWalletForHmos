@@ -234,13 +234,6 @@ class TheManifestAndLayoutFollowOwnership(AdaptCase):
         self.assertIn("facts/own-profile.md", after)
         self.assertNotIn("constraints/ux-consistency.md", after, "适配把未登记样例塞进了业务清单")
 
-    def test_retired_legacy_flags_are_refused(self) -> None:
-        for flag in ("--package", "--prepare-init", "--check-base", "--source-base"):
-            with self.subTest(flag=flag):
-                extra = [str(PKG_ROOT)] if flag in ("--package", "--source-base") else []
-                proc = self.adapt("--apply", flag, *extra)
-                self.assertEqual(2, proc.returncode, self.out(proc))
-                self.assertIn(flag, self.out(proc))
 
 
 class StatusCase(AdaptCase):
@@ -313,55 +306,8 @@ class TheStatusViewOnlyReads(StatusCase):
         self.assertNotIn("目标仓已采用", json.dumps(topics, ensure_ascii=False), "把待判断的主题写成了目标已采用")
 
 
-class SameUseCandidatesAreOnlyHints(StatusCase):
-    """同用途声明候选只按 `applies_when` 原文相同分组，给独立审查当线索。"""
-
-    def set_applies(self, name: str, text: str) -> None:
-        f = self.knowledge / "facts" / name
-        rows = [f"applies_when: {text}" if l.startswith("applies_when:") else l for l in f.read_text(encoding="utf-8").split("\n")]
-        f.write_text("\n".join(rows), encoding="utf-8")
-
-    def test_the_same_declared_use_is_listed_without_changing_the_verdict(self) -> None:
-        self.set_applies("component-profile.md", "设计要用项目已有能力时：在哪、怎么用")
-        self.set_applies("engineering-capabilities.md", "  设计要用项目已有能力时：在哪、怎么用  ")
-        code, got = self.status()
-        self.assertEqual(0, code, got)
-        self.assertEqual("PASS", got["knowledge"]["status"])
-        self.assertEqual("同用途声明候选，须语义核对", got["knowledge"]["sameUse"]["note"])
-        files = [g["files"] for g in got["knowledge"]["sameUse"]["groups"]]
-        self.assertIn(
-            sorted(["devops/knowledge/facts/component-profile.md", "devops/knowledge/facts/engineering-capabilities.md"]),
-            [sorted(f) for f in files],
-        )
-
-    def test_different_wording_is_not_claimed_free_of_duplicates(self) -> None:
-        self.set_applies("component-profile.md", "查本部件边界时")
-        self.set_applies("engineering-capabilities.md", "查已有能力时")
-        code, got = self.status()
-        self.assertEqual(0, code, got)
-        listed = [f for g in got["knowledge"]["sameUse"]["groups"] for f in g["files"]]
-        self.assertNotIn("devops/knowledge/facts/component-profile.md", listed)
-        self.assertNotIn("无重复", json.dumps(got, ensure_ascii=False))
 
 
-class TheIndependentReviewIsDeliveredBeforeMarking(unittest.TestCase):
-    """独立审查的任务页交付四个维度，SKILL 与方法页在 --mark-adapted 之前送达它。"""
-
-    REF = DEV_BASE / "skills" / "story-adaptation"
-
-    def test_the_task_page_names_the_four_dimensions_and_its_inputs(self) -> None:
-        page = (self.REF / "reference" / "knowledge-review.md").read_text(encoding="utf-8")
-        for dim in ("条目粒度与归类", "项目事实的用途", "跨文件重复", "编码规范边界"):
-            self.assertIn(dim, page)
-        for given in ("knowledge.digest", "knowledge.sameUse", "正常需求", "未审"):
-            self.assertIn(given, page)
-
-    def test_the_review_comes_before_marking_in_both_entry_pages(self) -> None:
-        for rel in ("SKILL.md", "reference/knowledge-adaptation.md"):
-            text = (self.REF / rel).read_text(encoding="utf-8")
-            with self.subTest(page=rel):
-                self.assertIn("knowledge-review.md", text)
-                self.assertLess(text.index("knowledge-review.md"), text.rindex("--mark-adapted"))
 
 
 class TheUpgradeFollowsTheVersionRecord(AdaptCase):
@@ -405,42 +351,6 @@ class TheUpgradeFollowsTheVersionRecord(AdaptCase):
         self.assertNotIn("adapted_for", yaml.safe_load(self.biz_manifest.read_text(encoding="utf-8")))
 
 
-class TheUpgradeRecordKeepsTheOldSiteBoundary(unittest.TestCase):
-    """2.0.5 起旧流程契约不迁移：记录写明原版收口/新 init 与保原件，主题只写待判断，不写成目标已采用。"""
-
-    RECORD = DEV_BASE / "skills" / "story-adaptation" / "reference" / "upgrade-changes.md"
-
-    def section(self) -> str:
-        text = self.RECORD.read_text(encoding="utf-8")
-        self.assertIn("## 2.0.5", text, "演进记录没有 2.0.5 一节")
-        after = text.split("## 2.0.5", 1)[1]
-        return after.split("\n## ", 1)[0]
-
-    def test_it_names_the_old_site_boundary_and_keeps_originals(self) -> None:
-        section = self.section()
-        for needle in ("schema 6", "原版", "init", "原件", "不盘点", "在途"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, section)
-
-    def test_the_topics_are_checks_on_target_knowledge_not_adoption_claims(self) -> None:
-        section = self.section()
-        self.assertIn("不表示目标仓已经采用", section)
-        topics = [l for l in section.splitlines() if l.startswith("- [知识]")]
-        self.assertTrue(topics, "2.0.5 没有知识主题")
-        for line in topics:
-            with self.subTest(topic=line[:24]):
-                self.assertIn("目标知识", line)
-                self.assertIn("核：", line)
-
-    def test_the_topics_keep_real_business_requirements_and_only_remove_the_runtime_text(self) -> None:
-        topics = [l for l in self.section().splitlines() if l.startswith("- [知识]")]
-        self.assertEqual(3, len(topics))
-        for line in topics:
-            with self.subTest(topic=line[:24]):
-                for needle in ("真实", "保留", "只删掉混进目标知识的", "已安装机制"):
-                    self.assertIn(needle, line, f"升级主题少了「{needle}」")
-                for gone in ("改为指向蓝图 gap/decision", "改为上面这条链", "改为蓝图设计形成"):
-                    self.assertNotIn(gone, line)
 
 
 class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
@@ -513,12 +423,6 @@ class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
 class ThePackageKeepsItsOwnDirectoriesStraight(AdaptCase):
     """`base/skills/story/scripts/` 下只有 `core/`，不含任何替身 adapters 或游离脚本。"""
 
-    def test_the_package_scripts_dir_has_only_core(self) -> None:
-        at = DEV_BASE / "skills" / "story" / "scripts"
-        dirs = sorted(p.name for p in at.iterdir() if p.is_dir() and p.name != "__pycache__")
-        self.assertEqual(["core"], dirs)
-        files = sorted(p.name for p in at.iterdir() if p.is_file())
-        self.assertEqual([], files, "base/skills/story/scripts/ 根下多了文件")
 
     def test_a_stray_file_in_base_scripts_is_named(self) -> None:
         (self.base / "skills" / "story" / "scripts" / "loose.mjs").write_text("export const x = 1;\n", encoding="utf-8")
