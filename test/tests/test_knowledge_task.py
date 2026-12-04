@@ -1646,12 +1646,23 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             latest_sha = str(latest_file["sha256"]).removeprefix("sha256:")
             v3_disk = feat_dir / latest_file["path"]
             v3_intact = v3_disk.read_bytes()
-            # 截短 v3 人答文件对照：磁盘字节摘要与登记摘要立刻失配
+            fa_script = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
+            # S48：截短 v3 人答文件期间直接调用真实 knowledge-task，必须退出 1、stdout 为空并报登记字节不一致
             v3_disk.write_bytes(v3_intact[:40])
-            self.assertNotEqual(latest_sha, hashlib.sha256(v3_disk.read_bytes()).hexdigest())
+            bad_v3_proc = subprocess.run(
+                ["node", str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
+                 "--project-root", str(root), "--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer"],
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual((1, ""), (bad_v3_proc.returncode, bad_v3_proc.stdout), bad_v3_proc.stderr)
+            self.assertIn("人工答复-v3", bad_v3_proc.stderr)
+            self.assertIn("与版本登记不一致", bad_v3_proc.stderr)
             v3_disk.write_bytes(v3_intact)
             self.assertEqual(latest_sha, hashlib.sha256(v3_disk.read_bytes()).hexdigest())
 
+            # 首版 rev 4：先用原生入口渲染同版投影，再生成有效质询任务
+            import design_kit  # noqa: PLC0415
+            design_kit.render_projection(root, BLUEPRINT, fa_script)
             task_proc = subprocess.run(
                 ["node", str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
                  "--project-root", str(root), "--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer"],
@@ -1661,6 +1672,8 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             self.assertIn(latest_file["path"], task_proc.stdout)
             self.assertIn(latest_sha[:12], task_proc.stdout)
             dispatch_block = task_proc.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
+            self.assertIn("（valid）", dispatch_block)
+            self.assertIn("/component-design", dispatch_block)
             self.assertIn(latest_file["path"], dispatch_block)
             self.assertNotIn("v1.md", dispatch_block)
             self.assertNotIn("v2.md", dispatch_block)
@@ -1675,15 +1688,20 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             reply_file = q_dir / "reply.md"
             reply_file.unlink(missing_ok=True)
 
-            fa_script = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
             def check_feedback(c_rel: str, source_revision: int = 4) -> dict:
                 fb_doc = json.dumps({
                     "artifact": "blueprint-review-feedback@1",
                     "blueprint_id": BLUEPRINT,
                     "component_id": "wallet-main",
                     "source_revision": source_revision,
-                    "items": [],
-                })
+                    "items": [{
+                        "feedback_id": f"f-rev{source_revision}",
+                        "kind": "opinion",
+                        "source_revision": source_revision,
+                        "target_ref": "view:logical/node:wallet-balance",
+                        "body": "余额刷新要在回到首页时发生，材料没写切账号之后怎样。",
+                    }],
+                }, ensure_ascii=False)
                 p = subprocess.run(
                     ["node", str(fa_script), "--project-root", str(root), "--action", "feedback",
                      "--blueprint", BLUEPRINT, "--questioning-candidate", c_rel],
@@ -1692,45 +1710,69 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
                 return json.loads(p.stdout)
 
             # 1) 缺回件：feedback 校验直接报 questioning_candidate_invalid（不放行缺件）
-            missing = check_feedback(cand_rel)
+            missing = check_feedback(cand_rel, source_revision=4)
             self.assertEqual("invalid", missing["status"], missing)
             self.assertTrue(any(i.get("code") == "questioning_candidate_invalid" for i in missing.get("issues") or []), missing)
 
-            # 2) 截短保存件 vs 完整 final：questioning.reply_sha256 严格区分字节，发现截短不一致
+            # 2) 非空短回复 vs 完整回复：反馈资格入口返回 ok 与各自 reply_sha256（摘要可区分；核实与隔离完整 final 一致归实际调用方）
             full_final = "## 独立质询结论\nVERDICT: PASS\n" + ("逐项核验明细。\n" * 60)
             truncated_saved = full_final[:180]
             reply_file.write_bytes(truncated_saved.encode("utf-8"))
-            got_short = check_feedback(cand_rel)
+            got_short = check_feedback(cand_rel, source_revision=4)
+            self.assertEqual(("ok", []), (got_short["status"], got_short.get("issues") or []), got_short)
             q_short = got_short.get("questioning") or {}
             self.assertEqual(cand_sha_1, q_short.get("candidate_sha256"))
             self.assertEqual(hashlib.sha256(truncated_saved.encode("utf-8")).hexdigest(), q_short.get("reply_sha256"))
             self.assertNotEqual(hashlib.sha256(full_final.encode("utf-8")).hexdigest(), q_short.get("reply_sha256"))
 
-            # 写入完整 final 后逐字节一致
             reply_file.write_bytes(full_final.encode("utf-8"))
-            got_full = check_feedback(cand_rel)
+            got_full = check_feedback(cand_rel, source_revision=4)
+            self.assertEqual(("ok", []), (got_full["status"], got_full.get("issues") or []), got_full)
             q_full = got_full.get("questioning") or {}
             self.assertEqual(hashlib.sha256(full_final.encode("utf-8")).hexdigest(), q_full.get("reply_sha256"))
 
-            # 3) 两候选（首版 rev 4 → 修订版 rev 5）：旧候选 feedback 被拒，新候选重取任务得新绑定并能接收完整回件
+            # 3) 两候选（首版 rev 4 → 修订版 rev 5）：同步重绑 CU 并重渲 rev 5 原生投影（valid）；旧 rev 4 反馈被拒，新 rev 5 任务与合法反馈均通过
             canonical.write_text(canonical.read_text(encoding="utf-8").replace("revision: 4", "revision: 5", 1) + "\n# rev5\n", encoding="utf-8")
+            fp_cmd = subprocess.run(
+                ["node", "-e",
+                 "const ts=require('ts-node'); ts.register({transpileOnly:true});"
+                 "const fs=require('fs'), y=require('yaml');"
+                 "const u=require('./scripts/utils/design-repair-unattended');"
+                 "const bp=y.parse(fs.readFileSync(process.argv[1],'utf8'));"
+                 "u.refreshBlueprintFingerprints(bp);"
+                 "fs.writeFileSync(process.argv[1], y.stringify(bp), 'utf8');",
+                 str(canonical)],
+                cwd=str(root / "framework/harness"),
+                capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            self.assertEqual(0, fp_cmd.returncode, fp_cmd.stdout + fp_cmd.stderr)
+            bp_read = subprocess.run(
+                ["node", str(fa_script), "--project-root", str(root), "--action", "blueprint", "--blueprint", BLUEPRINT, "--purpose", "draft"],
+                capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            self.assertEqual(0, bp_read.returncode, bp_read.stderr)
+            rev5_ref = json.loads(bp_read.stdout)["blueprint_ref"]
+            place_unit(root, BLUEPRINT, rev5_ref)
             cand_sha_2 = hashlib.sha256(canonical.read_bytes()).hexdigest()
             self.assertNotEqual(cand_sha_1, cand_sha_2)
-            stale_pass = check_feedback(cand_rel)
+            stale_pass = check_feedback(cand_rel, source_revision=4)
             self.assertEqual("invalid", stale_pass["status"], stale_pass)
             self.assertNotEqual(cand_sha_2, (stale_pass.get("questioning") or {}).get("candidate_sha256"))
             self.assertTrue(any(i.get("id") == "review_feedback_stale_source_revision" for i in stale_pass.get("issues") or []), stale_pass)
             self.assertFalse((root / "doc/features" / BLUEPRINT / "blueprint/questioning" / cand_sha_2[:16] / "reply.md").exists())
 
-            # 修订版候选重取质询任务并落盘第二候选三件（candidate.yaml/task.md/reply.md）
             task_proc_2 = subprocess.run(
                 ["node", str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
                  "--project-root", str(root), "--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer"],
                 capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(0, task_proc_2.returncode, task_proc_2.stderr)
-            self.assertIn(cand_sha_2, task_proc_2.stdout)
-            self.assertIn(f"questioning/{cand_sha_2[:16]}/reply.md", task_proc_2.stdout)
+            dispatch_2 = task_proc_2.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
+            self.assertIn("（valid）", dispatch_2)
+            self.assertIn("/component-design", dispatch_2)
+            self.assertIn(cand_sha_2, dispatch_2)
+            self.assertIn(f"questioning/{cand_sha_2[:16]}/task.md", dispatch_2)
+            self.assertIn(f"questioning/{cand_sha_2[:16]}/reply.md", dispatch_2)
             q_dir_2 = root / "doc/features" / BLUEPRINT / "blueprint/questioning" / cand_sha_2[:16]
             q_dir_2.mkdir(parents=True, exist_ok=True)
             cand_rel_2 = f"doc/features/{BLUEPRINT}/blueprint/questioning/{cand_sha_2[:16]}/candidate.yaml"
@@ -1739,12 +1781,10 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             full_final_2 = "## 修订复核结论（rev 5）\nVERDICT: PASS\n" + ("修订受影响项逐项核验。\n" * 40)
             (q_dir_2 / "reply.md").write_bytes(full_final_2.encode("utf-8"))
             got_rev2 = check_feedback(cand_rel_2, source_revision=5)
+            self.assertEqual(("ok", []), (got_rev2["status"], got_rev2.get("issues") or []), got_rev2)
             q_rev2 = got_rev2.get("questioning") or {}
             self.assertEqual(cand_sha_2, q_rev2.get("candidate_sha256"))
             self.assertEqual(hashlib.sha256(full_final_2.encode("utf-8")).hexdigest(), q_rev2.get("reply_sha256"))
-            self.assertFalse(any(i.get("code") == "questioning_candidate_invalid" for i in got_rev2.get("issues") or []), got_rev2)
-            self.assertFalse(any(i.get("id") == "review_feedback_stale_source_revision" for i in got_rev2.get("issues") or []), got_rev2)
-            self.assertFalse(any(i.get("code") == "review_feedback_source_revision_not_questioned" for i in got_rev2.get("issues") or []), got_rev2)
 
 
 class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, FreshProject):

@@ -164,14 +164,17 @@ class SuiteFeatureArchiveTest(unittest.TestCase):
         history.mkdir(parents=True)
         (history / "keep.txt").write_bytes(b"keep-history")
 
-        self.addCleanup(setattr, run_multi_case, "FEATURE_ARCHIVE_TIMESTAMP_FORMAT",
-                        run_multi_case.FEATURE_ARCHIVE_TIMESTAMP_FORMAT)
-        run_multi_case.FEATURE_ARCHIVE_TIMESTAMP_FORMAT = "20260102-030405"
+        class _FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+
         existing = features / "archive/Story-Features-20260102-030405/AR0"
         existing.mkdir(parents=True)
         (existing / "keep.txt").write_bytes(b"keep-bytes")
 
-        result = run_multi_case.migrate_existing_features(doc.parent / "suite-1")
+        with mock.patch.object(run_multi_case, "datetime", _FixedDateTime):
+            result = run_multi_case.migrate_existing_features(doc.parent / "suite-1")
 
         destination = Path(result["destination_root"])
         self.assertEqual("completed", result["status"])
