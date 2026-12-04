@@ -1864,7 +1864,7 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         ]
         diag_report = (
             bcc.APlanClosesThroughTheNativeRequest.stand_in(prompt1, req1["subject_id"])
-            .replace("| knowledge_obligation_substance | PASS | BLOCKER |", "| knowledge_obligation_substance | FAIL | BLOCKER |", 1)
+            .replace("| knowledge_obligation_substance | PASS | MAJOR |", "| knowledge_obligation_substance | FAIL | MAJOR |", 1)
             .replace("      status: PASS\n", "      status: FAIL\n      acceptance_ids: []\n      affected_files:\n        - doc/features/ISSUE-206/cu-wallet-key-sharing/contracts.yaml\n        - doc/features/ISSUE-206/cu-wallet-key-sharing/plan/plan.md\n", 1)
             .replace("blocking_findings: []", f"blocking_findings: {json.dumps(diag_findings, ensure_ascii=False)}", 1)
             .replace("verdict: PASS\nblocker_count: 0", "verdict: FAIL\nblocker_count: 1", 1)

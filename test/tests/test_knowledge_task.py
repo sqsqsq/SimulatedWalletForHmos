@@ -651,14 +651,33 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
     # 首阶段：先原生准备范围，再重取任务动笔。
 
     def test_the_first_phase_is_prepared_natively_before_the_task_is_used(self) -> None:
-        """首阶段：候选有了、范围未冻结时任务只是预览；照 story-knowledge Skill 给的 --freeze-scope 冻结后，重取得到真实输入。"""
+        """首阶段（S41 R4）：范围未冻结时作者先读知识预览（送达事实/规约/模式与归属、零 usage 零写盘）；再经 --freeze-scope 绑定后重取正式任务。"""
         self.use("candidate")
+        unit_dir = self.root / "doc" / "features" / BLUEPRINT / "balance-refresh"
+        before_unit = sorted(p.relative_to(unit_dir).as_posix() for p in unit_dir.rglob("*") if p.is_file())
+        usage_file = self.root / "doc" / "usage.json"
+        before_usage = usage_file.read_bytes() if usage_file.is_file() else None
         task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
         self.assertEqual(0, task.returncode, task.stderr)
         self.assertIn("预览，执行范围未冻结", task.stdout.splitlines()[0])
+        self.assertIn("## 4. 激活知识：索引与本动作的原文", task.stdout)
+        self.assertEqual(before_unit, sorted(p.relative_to(unit_dir).as_posix() for p in unit_dir.rglob("*") if p.is_file()),
+                         "未冻结预览不得向 CU 目录写入任何文件")
+        self.assertEqual(before_usage, usage_file.read_bytes() if usage_file.is_file() else None,
+                         "未冻结预览不得启动或写入 usage.json")
+        # 核主作者入口 design.md / story-knowledge / spec & plan author.md 均按「先读知识 → 写入前冻结」排序
+        design_md = (self.root / "doc/extensions/devops/base/skills/story/phases/design.md").read_text(encoding="utf-8")
+        step3 = design_md.split("3. **按 `phase_chain`", 1)[1].split("4. **最后交接**", 1)[0]
+        self.assertLess(step3.index("先读本 CU 知识"), step3.index("--freeze-scope"), "design.md 必须先读本 CU 知识再冻结")
         skill = (self.root / "doc/extensions/devops/base/skills/story-knowledge/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("node -e ", skill)
         self.assertIn("--freeze-scope", skill)
+        unfrozen_sec = skill.split("## 范围未冻结时", 1)[1]
+        self.assertLess(unfrozen_sec.index("先读知识，写入前再绑定"), unfrozen_sec.index("--freeze-scope"))
+        for phase in ("spec", "plan"):
+            ov = yaml.safe_load((self.root / f"doc/extensions/devops/base/rules/{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))
+            for cid, cdef in ov["semantic_checks"].items():
+                self.assertEqual("MAJOR", cdef["severity"], f"S41 R5：{phase} overlay {cid} 不应再配 BLOCKER")
         frozen = self.run_script("knowledge-task.mjs", "--feature", CU, "--freeze-scope")
         self.assertEqual(0, frozen.returncode, frozen.stdout + frozen.stderr)
         self.assertEqual("frozen", json.loads(frozen.stdout)["status"])
@@ -1227,7 +1246,9 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
                     "const pre = (await import(process.argv[4])).default;"
                     "out((await pre({ phase: process.argv[5], feature: process.argv[3], projectRoot: root })).promptFragments);",
                     self.unit, (self.ext / "base" / "hooks" / "shared" / "pre_verifier.mjs").resolve().as_uri(), phase)
-                self.assertIn("`design_content_consistency`（BLOCKER）", "\n".join(fragments))
+                self.assertIn("`design_content_consistency`（MAJOR）", "\n".join(fragments))
+                self.assertNotIn("## 实例扩展知识判据（BLOCKER）", "\n".join(fragments))
+                self.assertNotIn("先走业务，再核交接", "\n".join(fragments))
                 rule = yaml.safe_load((self.root / "doc" / "extensions" / "devops" / "base" / "rules" / f"{phase}-rules.overlay.yaml")
                                       .read_text(encoding="utf-8"))["semantic_checks"]["design_content_consistency"]["description"]
                 for words in ("共同设计错了或缺了", "FAIL，回设计负责方", "「错在上游」不降级", "只有 Story 的表达与有效设计矛盾", "人读交付还没同步"):

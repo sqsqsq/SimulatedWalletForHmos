@@ -201,11 +201,10 @@
    用户原话选择「实现方案（到 Plan）」或明确要求可交开发的 Plan/Spec 正文时，必须按上表显式加 `--requested-results plan.md`（Spec 是 `spec.md`）：原生只在某一项恰好是该文件名时把正文列为本阶段要交的产物；只要原生机器阶段结果时不加，范围始终以用户原话为准。
    要执行哪些阶段、哪些由已有依据复用，照它返回的 `phase_chain` 与 `obligations`：不先单做 Spec 再换范围，不补跑复用的阶段，也不删链上的阶段。
    原生要求的阶段超出本次授权时，停下照实说明，不自行扩大请求。
-3. **按 `phase_chain` 逐阶段做完**：
-   - 准备（仅 `spec`/`plan` 缺本阶段投影时）：`npx ts-node scripts/prepare-blueprint-design.ts --feature <FID> --phase P --project-root <根> --framework-root <根>/framework`（Spec 准备 `acceptance.yaml`，Plan 准备 `contracts.yaml` 与 `use-cases.yaml`；原生权威要求但投影缺失时回设计负责方补齐，不解释成“已复用”）；
-   - 冻结（范围未冻结时）：`node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --freeze-scope`（返回 `frozen`/`reused` 后继续，失败交回责任方）；
-   - 取正式任务并写作：调用 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action P --audience author --out <工程内相对路径>` 并打开输出文件读毕（`spec` 取上篇，`plan` 及后续实现侧按本 CU 归属取下篇；完整顺序见 `story-knowledge` Skill「范围未冻结时」），再按原生 Spec / Plan Skill 与 `hooks/<阶段>/author.md` 完成本阶段产物（准备结果标 `absent` 的由本阶段写，标 `invalid` 或与共同设计冲突的交回设计负责方；**只到 Plan 时不得修改业务源码**，组件缺陷与验证方案写入 Plan）；
-   - 核验闭环：`npx ts-node harness-runner.ts --project-root <根> --phase P --feature <FID>`，审查与收口照末尾 `NEXT:` 按 [`reference/phase-closure.md`](../reference/phase-closure.md)「闭环」表执行。
+3. **按 `phase_chain` 逐阶段做完**（先读知识、写入前再绑定）：
+   - **先读本 CU 知识**：先跑 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action P --audience author --out <工程内相对路径>` 并打开读毕（范围未冻结时返回带「预览，执行范围未冻结」的只读预览，送达本 CU 项目事实、适用规约、设计模式与归属，**不记 usage、不写 CU**；`spec` 取上篇，`plan` 及后续实现侧按本 CU 归属取下篇；范围已冻结则直接得到正式任务包，跳到写入与核验）；
+   - **写入前准备与范围绑定**（仅范围未冻结时）：缺本阶段投影先跑 `npx ts-node scripts/prepare-blueprint-design.ts --feature <FID> --phase P --project-root <根> --framework-root <根>/framework`（Spec 准备 `acceptance.yaml`，Plan 准备 `contracts.yaml` 与 `use-cases.yaml`；原生权威要求但投影缺失时回设计负责方补齐，不解释成“已复用”）；随后跑 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --freeze-scope` 绑定当前原生选中输入（返回 `frozen`/`reused` 后继续，输入变化时旧绑定拒用并交回责任方）；最后以同一命令重取正式任务包（同时记录阶段开始 usage，完整顺序见 `story-knowledge` Skill「范围未冻结时」）；
+   - **写作与核验闭环**：按原生 Spec / Plan Skill 与 `hooks/<阶段>/author.md` 写入本阶段真实产物（准备结果标 `absent` 的由本阶段写，标 `invalid` 或与共同设计冲突的交回设计负责方；**只到 Plan 时不得修改业务源码**，组件缺陷与验证方案写入 Plan），再跑 `npx ts-node harness-runner.ts --project-root <根> --phase P --feature <FID>`，审查与收口照末尾 `NEXT:` 按 [`reference/phase-closure.md`](../reference/phase-closure.md)「闭环」表执行。
    本阶段收口了才进下一阶段；NEXT 要求回到前一阶段时先回去做。
 4. **最后交接**：授权范围内的施工单位都做完后再跑一次 `story-build check --deliver`，通过才交回结果；报依据变了按第 5 步处理。
 5. **共同设计在这一段变了**（失败处置顺序）：先取 `feature.yaml`、原需求、scope、CU 投影与当前报告对齐同一逻辑身份，再分清受影响施工单位的冻结状态——**未冻结**且已授权时由设计负责方修订并走原生准入、`change-unit-revise`、`--readiness` 与本阶段原生准备，再按第 2—4 步普通接续；

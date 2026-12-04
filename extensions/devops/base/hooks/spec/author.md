@@ -55,13 +55,11 @@ criteria:
 - **改变外部状态的操作**（创建、修改、关闭、撤销）分别写明确成功、明确拒绝与结果未知：未知不当失败，写清以谁的状态为准、怎样确认、何时允许再操作、怎样避免重复副作用；协议缺查询或幂等依据时写明缺口与责任方，不编造接口。纯本地计算不必套这三种结果。
 - **承诺与工程现状不符**（能力没有、页面不存在、字段缺失）时，正文写明差距并交需求或设计负责方，不用模拟或降级悄悄顶替。
 - **未决的保持未决**：仍开着的选择，正文只写确定的共同要求，依赖它的行为与验收写成条件，不替人选一边；「占位」「待定」「候选」「先模拟」都不是选边的授权。
-- 「验收标准」里一个编号第一次作行首的那一行是它的定义，行内的功能编号与 `acceptance.yaml` 的 `prd_function` 一致。
-- 带号的小节号以它所属父节的号开头，同一层不重号；改了章节的号或名，本文里引用它的地方一起改。模板里无号的章照模板不编号。
 - 写完通读一遍，找错字、乱码与断句。
 
 ## 跑哪条命令
 
-开始本阶段的实际工作之前（读代码、设计、改动之前），先取本阶段的作者知识任务（story-knowledge Skill，`--audience author`）：它同时记下本阶段的开始。第一次开始前在本 Feature 的目录（知识任务第 1 块写的位置）写 `.usage-input.json`：`{"agent": "<宿主>", "model": "<模型>"}`，不知道的写 null。
+开始本阶段的实际工作之前（读代码、设计、改动之前），先取本阶段的作者知识任务（`story-knowledge` Skill，`--action spec --audience author`）：范围未冻结时先得只读预览（读毕本 CU 项目事实、规约、模式与归属，不记 usage、不写 CU），写入真实接口/验收前按 `story-knowledge` Skill 完成 `prepare-blueprint-design`（缺投影时）与 `--freeze-scope` 再重取正式任务并记阶段开始。第一次开始前在本 Feature 的目录（知识任务第 1 块写的位置）写 `.usage-input.json`：`{"agent": "<宿主>", "model": "<模型>"}`，不知道的写 null。
 
 `cd framework/harness && npx ts-node harness-runner.ts --phase spec --feature <Feature id>`。派审、采纳与报告回来之后的处置见
 [phase-closure.md](../../skills/story/reference/phase-closure.md)「闭环」。本单位有设计之外的新增工程事实要写时，取证与结论写法见
@@ -72,6 +70,4 @@ criteria:
 - 本单位承接的适用条目没有验收条目承接；`knowledge_refs` 列的不是激活规约的条目，或不是本单位承接的适用条目；`knowledge_refs` 不是条目引用列表，或还写着旧的 `knowledge_rule` / `knowledge_decision_id`。
 - 设计里的知识判断本身有缺口（相关域漏判、知识输入已变、落点失效）：交设计负责方。
 - 有 spec.md 时：没有「宿主扩展治理项」章；本单位承接适用规约或选中模式，这一章下却没有对应小节；规约小节写到设计没判断过的编号；引用的验收编号在 `acceptance.yaml` 里没有。
-- 「验收标准」里的编号在 `acceptance.yaml` 里没有，或关联功能两处不一致；一个编号在 criteria 与 boundaries 里说两件事。
-- 有 spec.md 时：带号小节的号不以所属父节的号开头，或同一层两个标题同号。
-- verifier 报告里没有本阶段判据的结论，或 WARN、FAIL 没有指向这份报告的处置记录。
+- verifier 报告里没有本阶段判据的结论，或 WARN、FAIL 没有指向这份报告的处置记录（通用验收结构、章节格式与阶段阻断归 Maison 原生检查）。
