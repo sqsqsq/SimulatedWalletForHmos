@@ -1234,3 +1234,76 @@ class S07SingleDiagramTruthAndZeroWriteTests(unittest.TestCase):
                 self.assertIn(f"`{fid2}`（所在章「5. 业务流程」）", task_text)
                 self.assertIn(f"`{fid2}`（所在章「5. 业务流程」）：尚未生成 `AR/figures/{fid2}.svg`", task_text)
                 self.assertNotIn(f"`{fid2}`（所在章「5. 业务流程」）：已有 `AR/figures/{fid2}.svg`", task_text)
+
+    def test_s37_r1_fenced_pending_marker_and_r3_ch1_long_diagram_disk_coords(self) -> None:
+        """S37 R1 & R3：① 仅在合法 Markdown 围栏内引用 `<!-- 待写 -->` 时 Python `status` 与 Node `check` 一致不误报未写章；
+        ② 第 1 章含 18 连线长图时，分别从 Mermaid 与已审 SVG 视图调公开 `review --action prepare`，按返回物理行范围实际读取磁盘
+        `AR/story.md` 均严格限于第 1 章（绝不跨读第 2/3/4 章），保持同一 material_key、后章图坐标、只读 check 零写盘及合法视图切换。"""
+        import re  # noqa: PLC0415
+        long_ch1_mmd = "\n".join(
+            ["```mermaid", "flowchart TD"] + [f"  S{i}[节点{i}] --> S{i + 1}[节点{i + 1}]" for i in range(1, 19)] + ["```"]
+        )
+        fenced_pending = "```markdown\n<!-- 待写 -->\n<!-- 待写：示例章 -->\n```"
+        raw = self.story.read_text(encoding="utf-8")
+        m_ch1 = re.search(r"(?m)^## 1\. [^\n]+\n", raw)
+        self.assertIsNotNone(m_ch1, raw[:300])
+        ch1_heading = m_ch1.group(0).strip()
+        raw = raw[: m_ch1.end()] + f"\n第 1 章总览如下。\n\n{long_ch1_mmd}\n\n{fenced_pending}\n" + raw[m_ch1.end() :]
+        self.story.write_text(raw, encoding="utf-8")
+        self.assertEqual(0, self._build("project").returncode)
+        st0 = json.loads(self._build("view", "--mode", "status").stdout)
+        self.assertEqual(2, len(st0["figures"]), st0)
+        ch1_fid, ch5_fid = st0["figures"][0]["id"], st0["figures"][1]["id"]
+        self._make_ready_svg(ch1_fid)
+
+        # R1：正文围栏内含待写注释时，Python status 与 Node check 均不误判未写章
+        sys.path.insert(0, str(CORE))
+        try:
+            from flow import routing as flow_routing  # noqa: PLC0415
+        finally:
+            sys.path.remove(str(CORE))
+        self.assertEqual(0, flow_routing.pending_chapters(self.fr), "围栏内的待写注释不应计入 pending_chapters")
+        self.assertNotEqual("story_chapters", flow_routing.story_stage_step(self.fr)[0])
+        self.assertEqual(0, self._build("check").returncode)
+
+        # R3：分别在 Mermaid 视图与已审 SVG 视图调公开 prepare，核返回行区间在当前磁盘文件内严格限于第 1 章
+        seen_keys: list[str] = []
+        ranges: dict[str, tuple[int, int]] = {}
+        for mode in ("mermaid", "svg"):
+            # 清空上一次 prepare 记录，让两种形态都走首次首读派审路径
+            review_dir = self.src_dir / "review"
+            if review_dir.exists():
+                shutil.rmtree(review_dir)
+            if mode == "svg":
+                self.assertEqual(0, self._build("view", "--mode", "svg", "--id", ch1_fid).returncode)
+            else:
+                self.assertEqual(0, self._build("view", "--mode", "mermaid").returncode)
+            prep = self._build("review", "--action", "prepare", "--reader", "task")
+            self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
+            payload = json.loads(next(l for l in prep.stdout.splitlines() if l.lstrip().startswith("{")))
+            seen_keys.append(payload["material_key"])
+            m = re.search(r"物理行范围：第 (\d+)–(\d+) 行", payload["dispatch_text"])
+            self.assertIsNotNone(m, payload["dispatch_text"])
+            start, end = int(m.group(1)), int(m.group(2))
+            ranges[mode] = (start, end)
+            disk_lines = self.story.read_text(encoding="utf-8").splitlines()
+            if mode == "svg":
+                self.assertIn(f"![{ch1_fid}](figures/{ch1_fid}.svg)", "\n".join(disk_lines))
+            sliced = "\n".join(disk_lines[start - 1 : end])
+            self.assertIn(ch1_heading, sliced)
+            for leak in ("## 2.", "## 3.", "## 4."):
+                self.assertNotIn(leak, sliced, f"{mode} 视图下首读物理行 {start}-{end} 越界泄漏了 {leak}：\n{sliced}")
+            # 后章图定位保持准确
+            task_text = (self.src_dir / "review" / "task.md").read_text(encoding="utf-8")
+            self.assertIn(f"`{ch5_fid}`（所在章「5. 业务流程」）", task_text)
+            # 合法切换视图后，只读 review check 仍不报 input_invalid / subject_stale 且零写盘
+            other = "mermaid" if mode == "svg" else "svg"
+            sw = self._build("view", "--mode", other)
+            self.assertEqual(0, sw.returncode, sw.stdout + sw.stderr)
+            before_bytes = self.story.read_bytes()
+            chk = self._build("review", "--action", "check")
+            chk_out = json.loads(next(l for l in chk.stdout.splitlines() if l.lstrip().startswith("{")))
+            self.assertEqual("report_missing", chk_out["result"], (mode, chk_out))
+            self.assertEqual(before_bytes, self.story.read_bytes())
+        self.assertEqual(seen_keys[0], seen_keys[1], "Mermaid 与 SVG 视图派审必须共享同一 material_key")
+        self.assertLess(ranges["svg"][1], ranges["mermaid"][1], "SVG 视图下第 1 章物理终点行应显著短于 Mermaid 视图")

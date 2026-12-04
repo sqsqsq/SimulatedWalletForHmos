@@ -18,7 +18,7 @@ from pathlib import Path
 from materials import answers, importer, meeting, registry
 
 from flow.state import (
-    CORE_DIR, FlowError, STORY_CONTRACT, blueprint_exists, closed, last_gate,
+    CORE_DIR, FENCE_RE, FlowError, STORY_CONTRACT, blueprint_exists, closed, last_gate,
     registration_drift, round_gates, stage_of, system_requirement)
 from flow.inputs import (
     GAPS, POSITIONING, POSITIONING_FIELDS, read_gaps)
@@ -137,7 +137,7 @@ def pending_chapters(feature_root: Path) -> int:
     except OSError as exc:
         raise FlowError(f"AR/story.md 读不出来（{exc}）") from exc
     mark = str(json.loads(STORY_CONTRACT.read_text(encoding="utf-8"))["pending_mark"])
-    return len(re.findall(r"<!--\s*" + re.escape(mark) + r"(?:\s*[:：]|\s*-->)", text))
+    return len(re.findall(r"<!--\s*" + re.escape(mark) + r"(?:\s*[:：]|\s*-->)", FENCE_RE.sub("", text)))
 
 def design_stage_step(feature_root: Path, contract: dict) -> tuple[str, str]:
     """本轮范围定了之后：按原生蓝图的真实状态回答等设计还是可以成文。flow 不存准入与 revision 的副本。"""

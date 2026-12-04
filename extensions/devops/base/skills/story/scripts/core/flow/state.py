@@ -200,9 +200,8 @@ def closed(feature_root: Path, contract: dict) -> bool:
     return contract.get("status") == "story_written" or (material_confirmed(contract) and blueprint_exists(feature_root))
 
 
-FENCE_OR_SVG = re.compile(
-    r"(?m)^[ \t]*(?P<fc>`|~)(?P<fr>(?P=fc){2,})[^\n]*(?:\r?\n(?:[\s\S]*?\r?\n)?[ \t]*(?P=fc)(?P=fr)(?P=fc)*[ \t]*(?=\r?\n|\Z)|[\s\S]*\Z)"
-    r"|^<!-- story-figure:(?P<id>[A-Za-z0-9][\w-]*):begin -->(?P<e>\r?\n)[ \t\r\n]*!\[(?P=id)\]\(figures/(?P=id)\.svg\)[ \t\r\n]*<!-- story-figure:(?P=id):end -->")
+FENCE_RE = re.compile(r"(?m)^[ \t]*(?P<fc>`|~)(?P<fr>(?P=fc){2,})[^\n]*(?:\r?\n(?:[\s\S]*?\r?\n)?[ \t]*(?P=fc)(?P=fr)(?P=fc)*[ \t]*(?=\r?\n|\Z)|[\s\S]*\Z)")
+FENCE_OR_SVG = re.compile(FENCE_RE.pattern + r"|^<!-- story-figure:(?P<id>[A-Za-z0-9][\w-]*):begin -->(?P<e>\r?\n)[ \t\r\n]*!\[(?P=id)\]\(figures/(?P=id)\.svg\)[ \t\r\n]*<!-- story-figure:(?P=id):end -->")
 
 
 def story_sha256(feature_root: Path, path: Path) -> str | None:

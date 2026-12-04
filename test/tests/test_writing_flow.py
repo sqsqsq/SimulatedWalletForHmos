@@ -461,3 +461,12 @@ class NumbersAndSourcesAreOneDuty(unittest.TestCase):
         self.assertIn("{{填写阈值}}", out[0])
         rules = read_ext("rules/story-reader-rules.yaml")
         self.assertIn("模板残文", rules)
+
+    def test_s37_r5_author_and_reader_diagram_guidance_aligned_without_party_count_threshold(self) -> None:
+        """S37 R5：作者选图建议（story-write.md）与读者判据（story-reader-rules.yaml）统一按阅读负担选表或图，不再以「三方以上/只有两方」机械划线。"""
+        rules = read_ext("rules/story-reader-rules.yaml")
+        for surface, text in (("phases/story-write.md", self.GUIDE), ("rules/story-reader-rules.yaml", rules)):
+            for retired in ("三方以上", "三方及以上", "只有两方"):
+                self.assertNotIn(retired, text, f"{surface} 仍残留机械方数门槛「{retired}」")
+        self.assertIn("跨角色/跨状态", self.GUIDE)
+        self.assertIn("跨角色或跨边界交接", self.GUIDE)

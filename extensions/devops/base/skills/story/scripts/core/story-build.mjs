@@ -269,7 +269,7 @@ function cmdBasis(ctx) {
  * - `check`：只读核这一次的审查结果，输出一行 JSON（`result`、`detail`），pass / warn / unreviewed 退出 0，其余退出 1。
  *   登记与交付门消费同一个结果。
  */
-function cmdReview(ctx) {
+function cmdReview(ctx, finalizeView = null) {
   if (!REVIEW_ACTIONS.includes(ctx.args.action)) fail(`review 要 --action ${REVIEW_ACTIONS.join('|')}`);
   if (ctx.args.action === 'check') {
     cmdReviewCheck(ctx, { previousValid: Boolean(ctx.args.previousValid) });
@@ -300,7 +300,7 @@ function cmdReview(ctx) {
     if (changed) finalize();
     return changed;
   };
-  const out = prepareReview(ctx, { reportDir: ctx.args.reportDir, restage });
+  const out = prepareReview(ctx, { reportDir: ctx.args.reportDir, restage, finalizeView });
   if (out.error) fail(out.error);
   const again = `story-build review --action prepare --reader ${reader.kind}${reader.kind === 'unavailable' ? ' --reader-reason <同一原因>' : ''}`;
   process.stdout.write(`${JSON.stringify({ material_key: out.material_key, task: out.task, report_dir: out.report_dir,
@@ -552,17 +552,18 @@ async function withView(ctx, body) {
   const key = viewOwnerKey(ctx.featureRoot);
   const before = process.env[VIEW_OWNER];
   const owner = before !== key;
-  const prevSvgIds = owner ? svgFigureIds(ctx.featureRoot) : [];
+  let prevSvgIds = owner ? svgFigureIds(ctx.featureRoot) : [];
+  const restoreNow = () => { if (!owner || !prevSvgIds.length) return; const ids = prevSvgIds; prevSvgIds = []; restoreView(ctx, ids); };
   if (owner) process.env[VIEW_OWNER] = key;
   try {
     const back = owner ? ensureMermaid(ctx.featureRoot) : { problems: [] };
     if (back.problems.length) fail(`读 story 之前要先回到正式形态（图块按源的 Mermaid），回不去：\n  ${back.problems.join('\n  ')}`);
-    return await body();
+    return await body(restoreNow);
   } finally {
     if (owner) {
       if (before === undefined) delete process.env[VIEW_OWNER];
       else process.env[VIEW_OWNER] = before;
-      restoreView(ctx, prevSvgIds);
+      restoreNow();
     }
   }
 }
@@ -602,12 +603,12 @@ async function main() {
   if (args.command === 'view') return cmdView(ctx);
   // 成文命令按章节合同的固定十章工作，并附带写作设计的不涉及理由；设计还读不了就按合同默认章表
   useEffectiveChapters(ctx);
-  const run = async () => {
+  const run = async (restoreNow = null) => {
     if (args.command === 'skeleton') cmdSkeleton(ctx);
     else if (args.command === 'project') cmdProject(ctx);
     else if (args.command === 'basis') cmdBasis(ctx);
     else if (args.command === 'registration-check') await cmdRegistrationCheck(ctx);
-    else if (args.command === 'review') await cmdReview(ctx);
+    else if (args.command === 'review') await cmdReview(ctx, restoreNow);
     else if (args.command === 'check') await cmdCheck(ctx);
     else if (args.command === 'number') cmdNumber(ctx);
     else if (args.command === 'archive') cmdArchive(ctx);

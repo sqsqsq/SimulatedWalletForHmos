@@ -29,7 +29,6 @@ import * as path from 'node:path';
 import { readerReviewTask } from '../../../../../hooks/shared/reader-review-task.mjs';
 import { readJson, readText, replaceFile } from './context.mjs';
 import { chapterSpan, headingEnd, normalizeHeading, parseDocument, storySections, zoneBlock, zoneSpan } from './document.mjs';
-import { canonicalStoryBytes } from './figure-view.mjs';
 import { TASK, materialKey, reviewObject, withTaskRow } from './review-object.mjs';
 import { designSource } from './design-source.mjs';
 import { CONCLUSIONS } from './review-report-contract.mjs';
@@ -38,9 +37,9 @@ const reply = n => `review-original.${n}.md`;
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 const CHAPTER_ANCHOR = /^<!--\s*story-build:chapter\s+/;
 
-/** 正式 Story 第一章（按合同首章或首个 H2）的 1-based 物理行区间：始终按正式 Mermaid 形态算，从首章 H2 到下一章锚之前。 */
+/** 实际交给读者打开的磁盘 AR/story.md 第一章 1-based 物理行区间：与最终呈现视图（Mermaid 或已审 SVG）一致，不越过下一章。 */
 function chapterOneRange(ctx) {
-  const raw = canonicalStoryBytes(ctx.featureRoot).text ?? readText(ctx.storyPath);
+  const raw = readText(ctx.storyPath);
   if (raw === null) return null;
   const text = raw.replace(/^\uFEFF/, '');
   const lines = text.split(/\r?\n/);
@@ -100,9 +99,9 @@ const visibleBody = (lines) => lines.join('\n').replace(/<!--[\s\S]*?-->/g, '').
 
 const hasSubstantiveText = (body) => /[a-zA-Z0-9\u4e00-\u9fff]/.test(body) && !/^(?:ok|pass|warn|fail|通过)[。.!！]*$/i.test(body);
 
-/** 首次审查（及其格式补正）须含非空的 `## 第一章首答` 章节：脚本只判结构与非空，不代判首读顺序与回答质量。 */
+/** 首次审查（及其格式补正）须含读者可见的非空 `## 第一章首答` 章节：先剥离 HTML 注释再切章，防止注释内藏标题蒙混过关。 */
 function hasFirstAnswer(bodyLines) {
-  const doc = parseDocument(bodyLines.join('\n'));
+  const doc = parseDocument(bodyLines.join('\n').replace(/<!--[\s\S]*?-->/g, ''));
   const sec = doc.headings.find(h => h.level === 2 && h.name === '第一章首答');
   if (!sec) return false;
   return hasSubstantiveText(visibleBody(doc.lines.slice(sec.at + 1, headingEnd(doc, sec))));
@@ -186,7 +185,7 @@ function replyNumbers(ctx, reportDir) {
  *
  * @param {{reportDir?: string|null, restage: () => boolean}} opts
  */
-export function prepareReview(ctx, { reportDir: asked = null, restage }) {
+export function prepareReview(ctx, { reportDir: asked = null, restage, finalizeView = null }) {
   const { dir, prepared, dispatch } = places(ctx);
   const before = preparedRecord(ctx);
   if (before.error) return { error: before.error };
@@ -215,8 +214,11 @@ export function prepareReview(ctx, { reportDir: asked = null, restage }) {
       : invalid?.material_key === key ? { report: invalid.report_file, problem: invalid.problem }
         : { report: last && !lastProblem(ctx, last) ? last.report_file : null, problem: null };
   const shown = disclosure(ctx);
+  if (typeof finalizeView === 'function') finalizeView();
+  const fresh = !reusable && !shown && !prior?.problem && !prior?.report;
+  const ch1 = fresh ? chapterOneRange(ctx) : null;
   const record = { material_key: key, project_root: ctx.projectRoot.split(path.sep).join('/'), report_dir: reportDir,
-    report_file: reportFile, ...(reusable ? { reused: true } : {}),
+    report_file: reportFile, ...(reusable ? { reused: true } : {}), ...(ch1 ? { chapter_one_range: ch1 } : {}),
     ...(prior?.report ? { prior_report: prior.report } : {}), ...(prior?.problem ? { prior_problem: prior.problem } : {}),
     ...(shown ? { disclosure: shown.reason } : {}), ...(last ? { last_received: last } : {}) };
   const task = relOf(ctx, path.join(ctx.featureRoot, ...TASK));
@@ -254,7 +256,7 @@ function dispatchFor(ctx, record, task) {
         + '再按已有授权登记与交付；交付说明照实写本版未审。'])].join('\n')}\n`;
   }
   const fresh = !record.prior_problem && !record.prior_report;
-  const ch1 = fresh ? chapterOneRange(ctx) : null;
+  const ch1 = fresh ? (record.chapter_one_range ?? chapterOneRange(ctx)) : null;
   const out = [...head,
     `- 被审的 Story：\`${story}\`${ch1 ? `（第一章「${ch1.title}」物理行范围：第 ${ch1.start}–${ch1.end} 行，1 起闭区间）` : ''}`,
     `- 本次报告文件：\`${record.report_file}\`（工程相对路径；你这一次唯一可写的文件）`,

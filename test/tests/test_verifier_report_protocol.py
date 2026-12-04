@@ -2047,6 +2047,42 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
         self.assertEqual(0, self.register().returncode)
         self.assertEqual(0, self.check("--deliver").returncode)
 
+    def test_s37_r4_commented_out_first_answer_with_visible_findings_is_rejected(self) -> None:
+        """S37 R4：把 `## 第一章首答` 与其内容整段藏进多行 HTML 注释、另留可见全文发现时，
+        首次与格式补正的公开 check、prepare 接收、登记与交付均须拒收（report_invalid）；改为可见非空首答后正常通过。"""
+        out = self.prepare()
+        key = out["material_key"]
+        report1 = self.root / out["report_file"]
+        report1.parent.mkdir(parents=True, exist_ok=True)
+        report1.write_text(
+            f"material_key: {key}\nconclusion: pass\n\n"
+            "<!--\n## 第一章首答\n\n这是藏在多行 HTML 注释里的假首答。\n-->\n\n"
+            "## 全文发现\n\n通读全篇，未见阻断发现。\n",
+            encoding="utf-8",
+        )
+        r1 = self.result()
+        self.assertEqual("report_invalid", r1["result"], r1)
+        self.assertIn("## 第一章首答", r1["detail"])
+        # 重跑 prepare 尝试接收：不得写入 last_received，且继续按首次格式补正派审
+        out2 = self.prepare()
+        self.assertNotIn("last_received", self.prepared())
+        self.assertNotEqual(0, self.register().returncode)
+        self.assertNotEqual(0, self.check("--deliver").returncode)
+
+        # 改为可见非空 `## 第一章首答` → 接收、登记与交付全通
+        report2 = self.root / out2["report_file"]
+        report2.write_text(
+            f"material_key: {key}\nconclusion: pass\n\n"
+            "## 第一章首答\n\n首章已交代受影响角色、变更点与最早可见结果。\n\n"
+            "## 全文发现\n\n通读全篇，未见阻断发现。\n",
+            encoding="utf-8",
+        )
+        self.assertEqual("report_unreceived", self.result()["result"])
+        self.receive()
+        self.assertEqual("pass", self.result()["result"])
+        self.assertEqual(0, self.register().returncode)
+        self.assertEqual(0, self.check("--deliver").returncode)
+
 
 if __name__ == "__main__":
     unittest.main()
