@@ -883,8 +883,10 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         self.assertNotIn("本施工单位没有承接或判过的知识", part)
         unit = self.task("--feature", CU, "--action", "plan", "--audience", "reviewer").stdout
         unit_part = unit.split("## 4. 激活知识：索引与本动作的原文", 1)[1]
-        self.assertEqual(0, unit_part.count("- 位置：`doc/extensions/devops/knowledge/"), "夹具前提变了：本单位作用域里有知识判断")
-        self.assertIn("本施工单位没有承接或判过的知识", unit_part)
+        # S31：有蓝图与 CU 身份即先送项目事实（facets），不送无关规约或模式
+        self.assertEqual(2, unit_part.count("- 位置：`doc/extensions/devops/knowledge/facts/"), unit_part)
+        self.assertEqual(0, unit_part.count("- 位置：`doc/extensions/devops/knowledge/constraints/"), unit_part)
+        self.assertEqual(0, unit_part.count("- 位置：`doc/extensions/devops/knowledge/patterns/"), unit_part)
 
     def test_the_maintenance_plan_author_gets_the_knowledge_context_to_record(self) -> None:
         """平铺维护 Feature 的 plan 作者拿到这一轮的知识输入身份，写在契约顶层；spec 作者不拿（还没有承载判断的契约）。"""

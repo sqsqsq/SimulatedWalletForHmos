@@ -22,9 +22,11 @@
  *   node framework-access.mjs --project-root <根> --action change-unit-revise --blueprint <id>  < 原生 revisions 数组（stdin）
  * 输出 JSON；退出 0 正常，1 对象缺失、坏身份、过期、未准入、业务未就绪或忙（带原生 issues 与结果），2 参数、依赖或工具故障。
  */
+import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { markdownLinks } from '../../skills/story/scripts/core/story/markdown-links.mjs';
@@ -208,15 +210,40 @@ function readProjection(native, checked, blueprintId) {
 }
 
 /**
- * 核一份来源物化（requirement-source-materialization@1 形状）：原生校验信封、项目内 source_ref、原始字节摘要、
- * provenance 与 authority。系统来源的物化信封落在需求的 `blueprint/` 里；本地来源不另造 provider manifest。
+ * 核一份来源物化（requirement-source-materialization@1 形状）：走 Maison 公开前蓝图 CLI
+ * `check-component-blueprint.ts --materialization <临时文件> --json` 校验信封、项目内 source_ref、
+ * 原始字节摘要、provenance 与 authority；坏信封止于发布前，不写入需求的 `blueprint/`。
  */
 function checkSources(projectRoot, doc) {
-  const native = loadNative(projectRoot);
-  const issues = native.module('scripts/utils/blueprint-host-seams.ts').validateRequirementSourceMaterialization(doc, {
-    projectRoot: native.root, blueprintId: doc?.blueprint_id, componentId: doc?.component_id,
-  });
-  return { status: issues.length ? 'invalid' : 'ok', issues };
+  const absRoot = path.resolve(projectRoot);
+  const harness = path.join(absRoot, 'framework', 'harness');
+  const script = path.join(harness, 'scripts', 'check-component-blueprint.ts');
+  const reg = path.join(harness, 'node_modules', 'ts-node', 'register', 'transpile-only');
+  if (!fs.existsSync(script) || !fs.existsSync(path.join(harness, 'node_modules', 'ts-node'))) {
+    throw new Error(`找不到目标工程的 framework/harness/scripts/check-component-blueprint.ts 或 ts-node 依赖（${absRoot}）`);
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devops-materialization-'));
+  const tmpFile = path.join(tmpDir, 'requirement-source-materialization.json');
+  try {
+    fs.writeFileSync(tmpFile, JSON.stringify(doc ?? null, null, 2), 'utf8');
+    const bp = typeof doc?.blueprint_id === 'string' && doc.blueprint_id.trim() ? doc.blueprint_id.trim() : '__missing__';
+    const proc = spawnSync(
+      process.execPath,
+      ['-r', reg, script, '--project-root', absRoot, '--blueprint', bp, '--materialization', tmpFile, '--json'],
+      { cwd: harness, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+    );
+    if (proc.error) throw new Error(`执行原生 check-component-blueprint --materialization 失败：${proc.error.message}`);
+    const out = String(proc.stdout ?? '').trim();
+    const start = out.indexOf('{');
+    if (start < 0) {
+      throw new Error(`原生 check-component-blueprint --materialization 未返回 JSON（退出 ${proc.status}）：${(proc.stderr || out).trim()}`);
+    }
+    const parsed = JSON.parse(out.slice(start));
+    const issues = Array.isArray(parsed.issues) ? parsed.issues : [];
+    return { status: parsed.status === 'PASS' && !issues.length ? 'ok' : 'invalid', issues };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 /**

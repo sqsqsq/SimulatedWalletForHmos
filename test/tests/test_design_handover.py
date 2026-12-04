@@ -525,6 +525,17 @@ class SystemSourcesGetTheNativeEnvelope(HandoverCase):
         before = envelope.stat().st_mtime_ns
         self.scoped([item(system)], "--component", "wallet-home")
         self.assertEqual(before, envelope.stat().st_mtime_ns, "同一组条目重跑不该重写信封")
+        # S35：坏信封经原生公开 CLI `check-component-blueprint --materialization --json` 拒于发布前
+        bad_doc = {**doc, "items": [{**doc["items"][0], "source_sha256": "sha256:" + "0" * 64}]}
+        bad = subprocess.run(
+            ["node", str(ACCESS), "--project-root", str(self.root), "--action", "sources"],
+            input=json.dumps(bad_doc, ensure_ascii=False),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(1, bad.returncode, bad.stdout + bad.stderr)
+        bad_out = json.loads(bad.stdout)
+        self.assertEqual("invalid", bad_out.get("status"), bad_out)
+        self.assertTrue(bad_out.get("issues"), bad_out)
 
     def test_without_a_blueprint_the_component_must_be_given(self) -> None:
         system = self.seed_system()
@@ -1796,20 +1807,27 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         )
         h1 = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", bcc.CU)
         s1 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
-        self.assertEqual("FAIL", s1.get("verdict"), h1.stdout[-1500:])
-        self.assertEqual("run_verifier_for_repair", s1.get("next_action"), s1)
+        # S32：阶段阻断权归 Maison，扩展 post_check 不写 severityOverride: BLOCKER；原生以 MAJOR 记下扩展发现并签发 verifier request 交独立审查裁定
+        self.assertEqual("PASS", s1.get("verdict"), h1.stdout[-1500:])
+        self.assertEqual(0, s1.get("blocker_count"), s1)
+        self.assertIn(s1.get("next_action"), ("run_verifier_then_receipt", "review_blocking_skips_then_verifier"), s1)
+        rep1_json = json.loads((unit / "plan" / "reports" / "script-report.json").read_text(encoding="utf-8"))
+        ext_fail = [c for c in (rep1_json.get("checks") or []) if c.get("status") == "FAIL" and "显式「结果」列为空" in str(c.get("details", ""))]
+        self.assertTrue(ext_fail, rep1_json.get("checks"))
+        self.assertEqual("MAJOR", ext_fail[0].get("severity"), ext_fail[0])
         self.assertTrue(s1.get("verifier_request"), s1)
         req1 = json.loads((root / s1["verifier_request"]).read_text(encoding="utf-8"))
         prompt1 = (root / req1["prompt_path"]).read_text(encoding="utf-8")
-        # 核实首次失败门禁报显式结果列为空，且 Verifier prompt 置顶提示多点共用同一责任方法 + 送达双端知识
+        # 核实首次失败门禁报显式结果列为空，且 Verifier prompt 收到扩展发现 + 多点共用同一责任方法 + 送达双端知识
         self.assertIn("显式「结果」列为空", h1.stdout + h1.stderr)
+        self.assertIn("显式「结果」列为空", prompt1)
         self.assertIn("多点共用同一责任方法", prompt1)
         self.assertIn("BalanceAnalytics.report", prompt1)
         self.assertIn("facts/engineering-capabilities.md", prompt1)
         self.assertIn("facts/event-tracking.md", prompt1)
         self.assertEqual(scope_bytes_frozen, (unit / "execution-scope.json").read_bytes())
 
-        # 3) 对照：补齐显式「结果」列但保留合法共用入口 → post_check 不硬拦（仍交 Verifier 核分发）
+        # 3) 对照：补齐显式「结果」列但保留合法共用入口 → post_check 清零（仍交 Verifier 核分发）
         write_plan(
             "| 统计点 | 结果 | 责任方法 | 验收编号 |\n|---|---|---|---|\n"
             f"| 余额刷新 / 发起 | 发起 | BalanceAnalytics.report | {ac_ref} |\n"
@@ -1818,6 +1836,8 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         h_shared = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", bcc.CU)
         s_shared = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual("PASS", s_shared.get("verdict"), h_shared.stdout[-1500:])
+        rep_shared = json.loads((unit / "plan" / "reports" / "script-report.json").read_text(encoding="utf-8"))
+        self.assertFalse([c for c in (rep_shared.get("checks") or []) if c.get("status") == "FAIL" and "显式「结果」列为空" in str(c.get("details", ""))], rep_shared.get("checks"))
 
         # 4) 阶段内修齐（改为逐结果独立结算方法，不调用 --prepare-run / --overwrite）→ 重跑 harness 取新绑定 req2 → 回件 → closed
         write_plan(
@@ -1967,12 +1987,17 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
 
         h1 = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", fid)
         s1 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
-        self.assertEqual("FAIL", s1.get("verdict"), h1.stdout[-1500:])
-        self.assertEqual("run_verifier_for_repair", s1.get("next_action"), s1)
+        # S32：阶段阻断权归 Maison，扩展 post_check 以 MAJOR 记录发现并经 promptFragments 送入原生 verifier request，最终由独立审查与 check-receipt 阻断
+        self.assertEqual("PASS", s1.get("verdict"), h1.stdout[-1500:])
+        self.assertIn(s1.get("next_action"), ("run_verifier_then_receipt", "review_blocking_skips_then_verifier"), s1)
+        rep1_json = json.loads((unit / "plan" / "reports" / "script-report.json").read_text(encoding="utf-8"))
+        ext_fail = [c for c in (rep1_json.get("checks") or []) if c.get("status") == "FAIL" and "显式「结果」列为空" in str(c.get("details", ""))]
+        self.assertTrue(ext_fail, rep1_json.get("checks"))
+        self.assertEqual("MAJOR", ext_fail[0].get("severity"), ext_fail[0])
         self.assertIn("显式「结果」列为空", h1.stdout + h1.stderr)
         req1 = json.loads((root / s1["verifier_request"]).read_text(encoding="utf-8"))
         prompt1 = (root / req1["prompt_path"]).read_text(encoding="utf-8")
-        for needle in ("多点共用同一责任方法", "ShareEventReporter.report", "分享流程 / 发起", "分享流程 / 接受",
+        for needle in ("显式「结果」列为空", "多点共用同一责任方法", "ShareEventReporter.report", "分享流程 / 发起", "分享流程 / 接受",
                        "分享流程 / 撤销", "分享流程 / 失效", "facts/engineering-capabilities.md", "facts/event-tracking.md"):
             self.assertIn(needle, prompt1)
 
@@ -1984,7 +2009,7 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         diag_report = (
             bcc.APlanClosesThroughTheNativeRequest.stand_in(prompt1, req1["subject_id"])
             .replace("| knowledge_obligation_substance | PASS | BLOCKER |", "| knowledge_obligation_substance | FAIL | BLOCKER |", 1)
-            .replace("      status: PASS\n", "      status: FAIL\n", 1)
+            .replace("      status: PASS\n", "      status: FAIL\n      acceptance_ids: []\n      affected_files:\n        - doc/features/ISSUE-206/cu-wallet-key-sharing/contracts.yaml\n        - doc/features/ISSUE-206/cu-wallet-key-sharing/plan/plan.md\n", 1)
             .replace("blocking_findings: []", f"blocking_findings: {json.dumps(diag_findings, ensure_ascii=False)}", 1)
             .replace("verdict: PASS\nblocker_count: 0", "verdict: FAIL\nblocker_count: 1", 1)
         )
