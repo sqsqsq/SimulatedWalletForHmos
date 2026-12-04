@@ -980,7 +980,9 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
     if target_run.name.endswith(".review") and target_run.parent.name == "checkpoints":
         point_name = target_run.name[:-len(".review")]
         import run_case as rc  # noqa: PLC0415
-        checkpoint_integrity = rc.verify_checkpoint_bundle(target_run.parent, point_name)
+        checkpoint_integrity = rc.verify_checkpoint_bundle(
+            target_run.parent, point_name, check_review_events_isolation=False
+        )
         if not checkpoint_integrity.get("physical_ownership_ok", True):
             findings = [
                 {

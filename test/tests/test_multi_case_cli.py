@@ -22,6 +22,24 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import run_multi_case  # noqa: E402
 
+_SAVED_SUITE_ENV: dict[str, str | None] = {}
+_SUITE_ENV_KEYS = ("STORY_RUN_CONTROL_ROOT", "STORY_RUN_BUNDLE_ROOT", "STORY_RUN_BUNDLE_ALLOWED_ROOT")
+
+
+def setUpModule() -> None:
+    _SAVED_SUITE_ENV.clear()
+    for _k in _SUITE_ENV_KEYS:
+        _SAVED_SUITE_ENV[_k] = os.environ.get(_k)
+
+
+def tearDownModule() -> None:
+    for _k, _v in _SAVED_SUITE_ENV.items():
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+
+
 
 class MultiCasePlanTest(unittest.TestCase):
     def test_selected_suite_uses_exact_dynamic_case_set(self) -> None:
@@ -2819,7 +2837,7 @@ class S18ReworkCheckpointConcludeSubagentAndPromptTests(unittest.TestCase):
             (out_dir / "prompts").mkdir()
             (out_dir / "prompts/turn-1.txt").write_text("hi\n", encoding="utf-8")
             (out_dir / "native-sessions/sess-1").mkdir(parents=True)
-            (out_dir / "native-sessions/sess-1/session.v4.jsonl.zstd").write_bytes(b"stub-zstd")
+            self._write_v4_zstd(out_dir / "native-sessions/sess-1/session.v4.jsonl.zstd", [{"type": "session", "version": 4, "id": "sess-1", "cwd": str(ws)}])
             (out_dir / "native-sessions/manifest.json").write_text(
                 json.dumps({"status": "complete", "sessions": [{"session_id": "sess-1", "header_matches": True}]}), encoding="utf-8",
             )
@@ -3070,7 +3088,15 @@ class S18ReworkCheckpointConcludeSubagentAndPromptTests(unittest.TestCase):
             self.assertEqual(full_q, rec["text"])
 
 
-class S21ReworkFullChainTests(unittest.TestCase):
+class _V4ZstdMixin:
+    """共享 v4 zstd 会话写盘辅助（不含 test_*，供 S21/S24/S27 各自独立继承）。"""
+
+    @staticmethod
+    def _write_v4_zstd(dest: Path, rows: list[dict]) -> None:
+        S18ReworkCheckpointConcludeSubagentAndPromptTests._write_v4_zstd(dest, rows)
+
+
+class S21ReworkFullChainTests(_V4ZstdMixin, unittest.TestCase):
     """2.0.8 S21（04 批第二轮返修 R1–R4）：
     用一个双案隔离 suite 装置贯穿公开命令，覆盖：
     - R1：suite checkpoint 含真实原生会话、心跳重入零假漂移、真实原生漂移拒绝覆盖；
@@ -3083,10 +3109,6 @@ class S21ReworkFullChainTests(unittest.TestCase):
     - R4：无 ID 前缀近似文本不折叠、无身份/错轮/歧义原生消息拒恢复（保留片段与待核原因）、
           同轮多段真实身份恢复成功、恢复车案 interaction-script implementation-plan.expected_turn=3。
     """
-
-    @staticmethod
-    def _write_v4_zstd(dest: Path, rows: list[dict]) -> None:
-        S18ReworkCheckpointConcludeSubagentAndPromptTests._write_v4_zstd(dest, rows)
 
     def test_r1_suite_checkpoint_heartbeat_reentry_and_single_fault_rejections_across_all_three_consumers(self) -> None:
         import contextlib  # noqa: E402
@@ -3549,7 +3571,7 @@ class S21ReworkFullChainTests(unittest.TestCase):
             self.assertIn(seg2_full, ok_multi["text"])
 
 
-class S24ReworkFullChainPublicEntryTests(S21ReworkFullChainTests):
+class S24ReworkFullChainPublicEntryTests(_V4ZstdMixin, unittest.TestCase):
     """2.0.8 S24（04 批第三轮返修 R1–R4 全链公开入口验真）：
     - R1：已签依赖清单 status=incomplete 或 suite 布局缺 suite.json / 缺 Case 登记 / 错 run_id / 错 path 时，
           promote、resume_update、measure 三个公开消费入口统一拒绝且零写入；恢复合法登记后干净回流与重复回流通过；
@@ -3884,7 +3906,7 @@ class S24ReworkFullChainPublicEntryTests(S21ReworkFullChainTests):
             self.assertEqual(inferred_full, ok_exp["text"])
 
 
-class S27ReworkFullChainTests(S24ReworkFullChainPublicEntryTests):
+class S27ReworkFullChainTests(_V4ZstdMixin, unittest.TestCase):
     """S27 第四轮返修全链路验证：R1 单字段逐项破坏与越界回流、R2 三类等待出口早停载荷贯通终态与 suite 读回、R3 DSH 正常采集布局对账与清单写错落盘、R4 运行日志冲突/多段遗漏拒收。"""
 
     def test_s27_r1_single_field_mutation_removal_and_out_of_layout_promote(self) -> None:

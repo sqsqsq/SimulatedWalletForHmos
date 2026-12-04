@@ -48,14 +48,26 @@ _started = time.time()
 import node_host_bridge  # noqa: E402  —— NODE_OPTIONS 定好之后再起宿主：宿主与真实进程带同一份预载
 
 _jobs_at_start = 0
+_GUARDED_ENV_VARS = ("STORY_RUN_CONTROL_ROOT", "STORY_RUN_BUNDLE_ROOT", "STORY_RUN_BUNDLE_ALLOWED_ROOT")
+_saved_env: dict[str, str | None] = {}
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
-    global _spawns, _jobs_at_start
+    global _spawns, _jobs_at_start, _saved_env
     _spawns = 0
     _jobs_at_start = node_host_bridge.jobs
     node_host_bridge.real_cli = bool(getattr(item.cls, "REAL_CLI", False) or getattr(item.module, "REAL_CLI", False))
+    _saved_env = {k: os.environ.get(k) for k in _GUARDED_ENV_VARS}
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_teardown(item):
+    for k, prev in _saved_env.items():
+        if prev is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = prev
 
 
 def pytest_runtest_makereport(item, call):

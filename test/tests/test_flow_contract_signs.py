@@ -62,36 +62,50 @@ class AHandEditIsReportedNotBlocking(unittest.TestCase):
 
 
 class TheDeliveryGateAsksOneThing(unittest.TestCase):
-    def test_no_page_routes_a_delivery_gate_opinion_into_update(self) -> None:
-        for rel in ("phases/design.md", "scripts/core/flow/routing.py", "SKILL.md"):
-            text = (SKILL / rel).read_text(encoding="utf-8")
+    """S23 C07：通过真实公开入口 `story_flow.py status` 与 `story-build check --deliver` 验证交付门行为。
+
+    覆盖：① `story_written` 状态路由到 `run_delivery_gate` 并复用已有授权、不将口头评审导回 `update`；
+    ② 系统单 `--deliver` 输出五项交付选择、授权优先指引与新改稿/新决定转 `/story update`，且登记后手改 Story 被拦。
+    """
+
+    def test_registered_system_story_status_and_deliver_gate_runtime(self) -> None:
+        from test_story_update import RegisteredCase  # noqa: PLC0415
+
+        helper = RegisteredCase()
+        helper.setUp()
+        try:
+            st = helper.flow("status")
+            self.assertEqual("run_delivery_gate", st.get("next"), st)
+            action = str(st.get("action") or "")
+            self.assertIn("--deliver", action)
+            self.assertIn("已有明确授权", action)
+            self.assertNotIn("进入 plan", action)
             for gone in ("交付门上人给的评审意见", "交付门上人的评审意见"):
-                self.assertNotIn(gone, text, f"{rel} 里还有交付门口头评审入口")
+                self.assertNotIn(gone, action)
 
-    def test_the_route_after_registration_asks_the_delivery_choice(self) -> None:
-        """登记之后：独立审查、交付门、问一次交付选择；规则只写在 phase 文档，路由指过去。"""
-        text = (SKILL / "scripts" / "core" / "flow" / "routing.py").read_text(encoding="utf-8")
-        branch = text.split('    if stage == "story_written":', 1)[1].split("\n    if stage ==", 1)[0]
-        self.assertIn('"run_delivery_gate"', branch)
-        for needle in ("phases/design.md", "独立审查", "--deliver", "交付选择"):
-            self.assertIn(needle, branch)
-        self.assertNotIn("进入 plan", branch)
+            def run_deliver() -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    ["node", str(helper.BUILD), "check", "--deliver",
+                     "--feature", helper.feature_root.name, "--project-root", str(helper.root)],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                )
 
-    def test_the_delivery_gate_prints_the_delivery_choices(self) -> None:
-        text = (SKILL / "scripts" / "core" / "story" / "delivery.mjs").read_text(encoding="utf-8")
-        for choice in ("送审", "完整设计交接", "实现方案", "完整实现", "暂不推进"):
-            self.assertIn(choice, text)
-        self.assertNotIn("进入 plan", text)
+            ok_proc = run_deliver()
+            self.assertEqual(0, ok_proc.returncode, ok_proc.stdout + ok_proc.stderr)
+            out = ok_proc.stdout
+            self.assertIn("已有明确授权就按其范围继续", out)
+            for choice in ("送审", "完整设计交接", "实现方案", "完整实现", "暂不推进"):
+                self.assertIn(choice, out, f"系统单 --deliver 缺少交付选项「{choice}」")
+            self.assertIn("/story update", out, "缺少新改稿或新业务决定转 /story update 指引")
+            self.assertNotIn("进入 plan", out)
 
-    def test_every_surface_reuses_an_existing_authorization_before_asking(self) -> None:
-        """已有明确授权按其范围继续，没指定后续目标才问：SKILL、design 页、路由与交付门输出同一句，不留无条件问人的旧话术。"""
-        rule = "已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择"
-        for rel in ("SKILL.md", "phases/design.md", "scripts/core/flow/routing.py", "scripts/core/story/delivery.mjs"):
-            text = (SKILL / rel).read_text(encoding="utf-8")
-            with self.subTest(surface=rel):
-                self.assertIn(rule, text)
-                for gone in ("并问一次交付选择", "通过后问一次，并", "按停等表问人一次交付选择", "通过后按停等表问一次交付选择"):
-                    self.assertNotIn(gone, text)
+            # 登记后直接改写 AR/story.md：交付门必须拦截，要求走 update / 重新登记
+            story_path = helper.feature_root / "AR" / "story.md"
+            story_path.write_text(story_path.read_text(encoding="utf-8") + "\n新增未登记变更。\n", encoding="utf-8")
+            bad_proc = run_deliver()
+            self.assertNotEqual(0, bad_proc.returncode, "登记后改稿时交付门未拦截")
+        finally:
+            helper.doCleanups()
 
 
 if __name__ == "__main__":

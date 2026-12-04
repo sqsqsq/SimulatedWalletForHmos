@@ -2924,12 +2924,8 @@ class FirstFeedbackNeedsTheQuestioningCandidate(RegisteredCase):
         self.assertTrue(again.get("eligible"), again)
 
 
-class ARulingSourceIsCheckedAgainstTheRegisterAndThisRound(RegisteredCase):
-    """R2：有权裁决的出处按材料索引与本轮 prepare 固定的评审输入核，不按「文件存在」给身份。
-
-    同一条反馈只换出处：真实导出的人答、本轮实际取得的人工批注、材料索引登记的原件与可换版位置的稳定行
-    够格；作者稿、质询回复与 prepare 之后才到的文件只能随附，不能单独承担人的授权。
-    """
+class RulingSourceCase(RegisteredCase):
+    """R2 裁决出处与评审输入的共享建场基座（不含 test_*，供三类平级独立继承）。"""
 
     TARGET = DesignFeedbackGoesToTheBlueprintOwner.TARGET
     contract = DesignFeedbackGoesToTheBlueprintOwner.contract
@@ -2980,6 +2976,19 @@ class ARulingSourceIsCheckedAgainstTheRegisterAndThisRound(RegisteredCase):
     def feedback(self) -> dict:
         return self.flow("update", "--action", "feedback")
 
+    def alias_row(self, rel: str = "RR/prd.md") -> dict:
+        """材料索引里会换版的当前位置那一行（带 reference 指稳定版本）。"""
+        manifest = json.loads((self.src / "materials.json").read_text(encoding="utf-8"))
+        return next(r for r in manifest["files"] if r["path"] == rel and r.get("reference"))
+
+
+class ARulingSourceIsCheckedAgainstTheRegisterAndThisRound(RulingSourceCase):
+    """R2：有权裁决的出处按材料索引与本轮 prepare 固定的评审输入核，不按「文件存在」给身份。
+
+    同一条反馈只换出处：真实导出的人答、本轮实际取得的人工批注、材料索引登记的原件与可换版位置的稳定行
+    够格；作者稿、质询回复与 prepare 之后才到的文件只能随附，不能单独承担人的授权。
+    """
+
     def test_the_exported_human_answer_is_a_source(self) -> None:
         ref = self.human_answer()
         self.write([ref])
@@ -3027,11 +3036,6 @@ class ARulingSourceIsCheckedAgainstTheRegisterAndThisRound(RegisteredCase):
         self.assertTrue(out.get("eligible"), out)
         self.assertEqual([], (out["candidates"] or {}).get("rulings") or [])
 
-    def alias_row(self, rel: str = "RR/prd.md") -> dict:
-        """材料索引里会换版的当前位置那一行（带 reference 指稳定版本）。"""
-        manifest = json.loads((self.src / "materials.json").read_text(encoding="utf-8"))
-        return next(r for r in manifest["files"] if r["path"] == rel and r.get("reference"))
-
     def test_a_moved_stable_original_of_an_alias_is_not_eligible(self) -> None:
         """别名当前字节还在，但它所指的稳定原件被移走：读不到当时那一版，就不给可提交裁决候选。"""
         stable = self.feature_root / self.alias_row()["reference"]["path"]
@@ -3078,8 +3082,7 @@ class ARulingSourceIsCheckedAgainstTheRegisterAndThisRound(RegisteredCase):
             (self.feature_root / place["path"]).read_bytes()).hexdigest())
 
 
-class ASystemReviewInputIsCheckedAgainstItsBatchReceipt(
-        ARulingSourceIsCheckedAgainstTheRegisterAndThisRound):
+class ASystemReviewInputIsCheckedAgainstItsBatchReceipt(RulingSourceCase):
     """R2：系统回流的评审输入同时核实际批次回执；prepare 固定的原件与完整 SHA 才是本轮证据。"""
 
     BATCH = "fetch-s15"
@@ -3162,8 +3165,7 @@ class ASystemReviewInputIsCheckedAgainstItsBatchReceipt(
             (self.feature_root / place["path"]).read_bytes()).hexdigest())
 
 
-class AnAggregateDraftIsCheckedAgainstItsRegisteredOriginals(
-        ARulingSourceIsCheckedAgainstTheRegisterAndThisRound):
+class AnAggregateDraftIsCheckedAgainstItsRegisteredOriginals(RulingSourceCase):
     """R2：聚合成当前阅读稿的 component 按**该版本登记的实际原件**核。
 
     同版登记里还有阅读件这类其它文件；拿其中任一在盘文件通过，会让阅读件代替原件，
@@ -4078,8 +4080,8 @@ class ThreeWayBaseAndSameByteClosureTests(_ClaimedExternalVersionCase):
         self.assertEqual("closed", self.flow("update", "--action", "close").get("status"))
 
 
-class S17ReworkBaseReceiptProducerAndNoChangeTests(_ClaimedExternalVersionCase):
-    """S17 R1/R2/R4：共同底稿不猜最新归档并支持开轮后补证、固定批次回执与真实 producer 边界、无变化 close 绑定原登记键。"""
+class _S17LineageCase(_ClaimedExternalVersionCase):
+    """S17/S20 共享回稿批次写入基座（不含 test_*）。"""
 
     def _deliver_batch(self, body: bytes, *, batch: str, when: str,
                        item_name: str = "AR-design.md", cred: str | None = None,
@@ -4105,6 +4107,10 @@ class S17ReworkBaseReceiptProducerAndNoChangeTests(_ClaimedExternalVersionCase):
             "delivery_return": True, "review_out": f"inbox/review/{batch}", "items": [top_item],
         }, ensure_ascii=False), encoding="utf-8")
         return top_item
+
+
+class S17ReworkBaseReceiptProducerAndNoChangeTests(_S17LineageCase):
+    """S17 R1/R2/R4：共同底稿不猜最新归档并支持开轮后补证、固定批次回执与真实 producer 边界、无变化 close 绑定原登记键。"""
 
     def test_s17_r1_never_guesses_latest_archive_supports_post_open_supplement_and_rejects_cross_item(self) -> None:
         import sys
@@ -4304,7 +4310,7 @@ class S17ReworkBaseReceiptProducerAndNoChangeTests(_ClaimedExternalVersionCase):
         self.assertTrue(ok_close.get("no_change_reused"), ok_close)
 
 
-class S20ReworkLineageReceiptAndRegistrationTests(S17ReworkBaseReceiptProducerAndNoChangeTests):
+class S20ReworkLineageReceiptAndRegistrationTests(_S17LineageCase):
     """2.0.8 S20（03 批第二轮返修 R1/R2/R4）：
     - R1：当前本地 L 携自身 SHA、未登记副本、question 文本泄露 SHA、两 H 共用无归属人答、同轮冲突证据均保持 unresolved，
           合法 B1 固定后追加 B2 保留原 B1 不变并明示冲突；
@@ -4555,14 +4561,8 @@ class S20ReworkLineageReceiptAndRegistrationTests(S17ReworkBaseReceiptProducerAn
         self.assertEqual("subject_stale", self._ordinary_review_check().get("result"))
 
 
-class S23ReworkFullChainVerificationTests(_ClaimedExternalVersionCase):
-    """2.0.8 S23（03 批第三轮返修 R1–R3 全链公开入口验真）：
-    - R1：已登记发布副本盘上换字节后仅传路径或传篡改 SHA 均拒；空 archived/restored 下裸 .backups/published/story.md 拒；
-          经真实 status --questions-file + decide 入口提交「先 H 后 B」人答正确解析 B1；多 H 冲突与已固定 B1 后追加 B2 保护；
-    - R2：7 种回执形态（完整/空/截短 12 位/改字节/同字节换凭据/无凭据生产者/异常 JSON 结构）在 check、prepare、story、close、carried_external 五处完全一致；
-    - R3：真实 import_sources.py 产出无实质变化 D2 vs 实质变化 D2、真实人答变化、删正式报告、撤回后失效旧报告，
-          经普通 review --action check、story_flow.py status（核 next/state）、story-build check --deliver、下一轮 close 全链一致。
-    """
+class _S23FullChainCase(_ClaimedExternalVersionCase):
+    """S23/S26/S29/S32 共享全链建场与命令辅助基座（不含 test_*）。"""
 
     def _deliver_batch(self, body: bytes, *, batch: str, when: str,
                        item_name: str = "AR-design.md", cred: str | None = None,
@@ -4625,6 +4625,16 @@ class S23ReworkFullChainVerificationTests(_ClaimedExternalVersionCase):
         ask_id = (st.get("ask") or {}).get("ask_id")
         self.assertTrue(ask_id, st)
         return self.flow("decide", "--ask", ask_id, "--item", item_id, "--reply", reply)
+
+
+class S23ReworkFullChainVerificationTests(_S23FullChainCase):
+    """2.0.8 S23（03 批第三轮返修 R1–R3 全链公开入口验真）：
+    - R1：已登记发布副本盘上换字节后仅传路径或传篡改 SHA 均拒；空 archived/restored 下裸 .backups/published/story.md 拒；
+          经真实 status --questions-file + decide 入口提交「先 H 后 B」人答正确解析 B1；多 H 冲突与已固定 B1 后追加 B2 保护；
+    - R2：7 种回执形态（完整/空/截短 12 位/改字节/同字节换凭据/无凭据生产者/异常 JSON 结构）在 check、prepare、story、close、carried_external 五处完全一致；
+    - R3：真实 import_sources.py 产出无实质变化 D2 vs 实质变化 D2、真实人答变化、删正式报告、撤回后失效旧报告，
+          经普通 review --action check、story_flow.py status（核 next/state）、story-build check --deliver、下一轮 close 全链一致。
+    """
 
     def test_s23_r1_base_registered_digest_real_decide_reply_and_conflicts(self) -> None:
         import sys
@@ -4948,7 +4958,7 @@ class S23ReworkFullChainVerificationTests(_ClaimedExternalVersionCase):
         self.assertEqual(0, self._deliver_check().returncode)
 
 
-class S26ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
+class S26ReworkFullChainVerificationTests(_S23FullChainCase):
     """S26 第四轮返修全链路验证：R1 备份防事后补签与重试不可变；R2 两端统一语法/类型/UTF-8 及公开末端（含 status/close/publish/archive 前拦截）。"""
 
     def test_s26_r1_swapped_backup_not_adopted_retry_immutable_and_short_fallback_retired(self) -> None:
@@ -5147,7 +5157,7 @@ class S26ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
         self.assertEqual(0, self._deliver_check().returncode)
 
 
-class S29ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
+class S29ReworkFullChainVerificationTests(_S23FullChainCase):
     """S29（S26 第五轮返修）R1–R2：实际写前生产者 archive.js 写 backup_sha256 + 恢复防替换改签 + 首次总/批回执严格收件校验。"""
 
     def test_s29_r1_real_archive_js_produces_backup_sha256_and_restore_blocks_swapped_backup(self) -> None:
@@ -5387,7 +5397,7 @@ class S29ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
             self.assertEqual(h2_sha, h2_e["sha256"])
 
 
-class S32ReworkFullChainVerificationTests(S23ReworkFullChainVerificationTests):
+class S32ReworkFullChainVerificationTests(_S23FullChainCase):
     """S32（03 批第六次独立评审 R1–R2 定向返修）全链验证：
     R1 真实 restore.js 强制写前合法完整 64 位 sha256（缺/空/非串/截短/双前缀/错摘要/换备份/远端已变均零写入）+ 读回不等 + skip 零写 + 正常恢复与下轮底稿；
     R2 总回执 saved 破损（false/空/错路径/冒指独立本地件）均不让系统原件降级成 local 替身、不抢占独立本地件、不阻断同批合法兄弟件，并核重复拉取无变化与实质变化开轮。

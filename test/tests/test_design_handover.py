@@ -2137,85 +2137,10 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
             "完整落实四态读取（`ShareDraftReadResult`: `present`/`missing`/`expired`/`corrupted`）、`clearCorrupted` 损坏清理与 `clearOnAccountChange` 跨账号隔离。\n\n"
             f"### 外部依赖{tail_plan}"
         )
-        # S17/S19：从实际落盘的 Round 2 plan.md 与 contracts.yaml 读稿核查（不做预设 True），逐行验分类、十位内码尾段、外码、WalletEventDesc 白名单、可选参数、登记文件与单测要素
+        # S23 C09：保留最小有效修订稿以验证真实运输链、双端送达、首次诊断、冻结零漂移、新 subject_id 与 closed 收口；
+        # 退出对手造 11 行表格的逐行业务语义自检与 positive_readout_audit（真实业务质量留 S12 正式 CLI）。
         (unit / "plan" / "plan.md").write_text(good_plan, encoding="utf-8")
         written_plan = (unit / "plan" / "plan.md").read_text(encoding="utf-8")
-        written_contracts = yaml.safe_load((unit / "contracts.yaml").read_text(encoding="utf-8"))
-        self.assertNotIn("ShareDraft | null", written_plan)
-        self.assertNotIn("ShareEventReporter.report", written_plan)
-        self.assertNotIn("report(event: string", written_plan)
-        self.assertNotIn("AssetStoreKit", written_plan)
-        self.assertNotIn("ShareEventId.ets", written_plan)
-        self.assertNotIn("ShareEventId.ets", good_contracts_yaml)
-        self.assertIn("02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets", written_plan)
-        self.assertIn("02-Feature/WalletMain/src/main/ets/shared/constant/KeyShareChartCodes.ets", written_contracts["files"])
-
-        # 解析 §10 埋点表 11 行并逐条核对 event-tracking.md §5–§8 及 SR §6 外发白名单规则
-        telemetry_block = written_plan.split("### 埋点", 1)[1].split("### 外部依赖", 1)[0]
-        table_rows = [
-            [c.strip() for c in line.strip().strip("|").split("|")]
-            for line in telemetry_block.splitlines()
-            if line.strip().startswith("| 分享流程 / ")
-        ]
-        self.assertEqual(11, len(table_rows), f"应为 11 行逐结果埋点，实得 {len(table_rows)}")
-        seen_codes: set[str] = set()
-        row_audit: list[dict[str, object]] = []
-        forbidden_desc_snippets = (
-            "带车型类别与凭据状态", "带车型类别与宽限小时数", "带车型类别与原状态",
-            "带车型类别与失败原因分类", "带车型类别与超时/弱网状态", "带车型类别与拒绝/失效原因",
-            "带车型类别与错误原因", "凭据状态记入描述",
-        )
-        for cells in table_rows:
-            point, res_name, method, ev_id, code_cell, cat, desc, ext_src, verify = cells
-            code_m = re.search(r"`(\d{10})`", code_cell)
-            self.assertIsNotNone(code_m, f"十位内码缺失: {code_cell}")
-            code10 = code_m.group(1)
-            self.assertNotIn(code10, seen_codes, f"内码重复: {code10}")
-            seen_codes.add(code10)
-            step_m = re.search(r"`Wallet_COMMON`\s*/\s*`(\d{3})`\s*/\s*`(\d{3})`", ev_id)
-            self.assertIsNotNone(step_m, f"事件 ID 格式异常: {ev_id}")
-            step_no = step_m.group(2)
-            # §7.4：非 000 流程整体步骤不得使用 SUCCESS
-            if step_no != "000":
-                self.assertNotEqual("SUCCESS", cat, f"步骤点位 {point}/{res_name} 不得使用流程整体分类 SUCCESS")
-            # §7.2：结果尾段 00 仅对应成功分类，其余 01.. 对应失败分类
-            tail2 = code10[-2:]
-            if cat == "STEP_SUCCESS":
-                self.assertEqual("00", tail2, f"{point}/{res_name} 成功分类必须配 00 尾段，实为 {code10}")
-            elif cat == "STEP_ERROR_BY_ERROR":
-                self.assertNotIn(tail2, {"00", "10"}, f"{point}/{res_name} 失败分类尾段不得为 00/10，实为 {code10}")
-            else:
-                self.fail(f"未预期分类 {cat}")
-            # §7.5：不得把凭据状态码写入外码来源
-            self.assertNotIn("凭据状态码", ext_src)
-            # S19 R2（SR §6 白名单）：WalletEventDesc 仅含固定分支文案与白名单车型类别，不携带未获准响应原值
-            self.assertIn("仅拼白名单车型类别", desc, f"{point}/{res_name} 描述未限定白名单车型类别")
-            for bad_s in forbidden_desc_snippets:
-                self.assertNotIn(bad_s, desc, f"{point}/{res_name} 描述夹带未获准业务字段「{bad_s}」")
-                self.assertNotIn(bad_s, ext_src, f"{point}/{res_name} 外码列夹带「{bad_s}」")
-            # §8 + S19 R2：单测验证覆盖原始事件与次数、0 VOC、描述白名单、重复回调与重新发起
-            for req_token in ("hiAppEvent.write", "1 次", "0 VOC", "WalletEventDesc", "重复回调", "重新发起"):
-                self.assertIn(req_token, verify, f"{point}/{res_name} 验证列缺少「{req_token}」")
-            row_audit.append({
-                "point": point, "result": res_name, "method": method,
-                "code10": code10, "category": cat, "tail_matches_category": True,
-                "desc_whitelist_only": True,
-                "ext_source": ext_src, "verify_covers_raw_whitelist_dup_retry_no_voc": True,
-            })
-
-        # 核对 Plan §6 与 contracts.yaml 的 extCode 可选签名完全一致
-        reporter_iface = next(i for i in written_contracts["interfaces"] if i.get("class") == "ShareEventReporter")
-        ext_optional_audit: dict[str, bool] = {}
-        for m_name in ("settleInitiate", "settleAccept", "settleRevoke"):
-            m_obj = next(m for m in reporter_iface["methods"] if m["name"] == m_name)
-            ext_p = next(p for p in m_obj["params"] if p["name"] == "extCode")
-            is_opt_contract = bool(ext_p.get("optional")) and "undefined" in str(ext_p.get("type"))
-            is_opt_plan = f"{m_name}(attemptId: string, result: string, extCode?: string)" in written_plan and f"`ShareEventReporter.{m_name}(attemptId, result, extCode?)`" in written_plan
-            self.assertTrue(is_opt_contract and is_opt_plan, f"{m_name} extCode 可选签名在 Plan 与 contracts.yaml 不一致")
-            ext_optional_audit[m_name] = True
-        expire_m = next(m for m in reporter_iface["methods"] if m["name"] == "settleExpire")
-        self.assertNotIn("extCode", [p["name"] for p in expire_m["params"]])
-        ext_optional_audit["settleExpire_no_extCode"] = True
 
         # 冻结范围零漂移，不回调 --prepare-run / --overwrite
         self.assertEqual(frozen_scope_bytes, (unit / "execution-scope.json").read_bytes())
@@ -2281,12 +2206,6 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
                 "round2_contracts_sha256": f"sha256:{hashlib.sha256(good_contracts_yaml.encode('utf-8')).hexdigest()}",
                 "final_closure_status": s3.get("closure_status"),
                 "scope_unchanged": frozen_scope_bytes == (unit / "execution-scope.json").read_bytes(),
-                "positive_readout_audit": {
-                    "row_count": len(row_audit),
-                    "key_share_chart_codes_aligned": True,
-                    "ext_code_optionality_aligned": ext_optional_audit,
-                    "rows": row_audit,
-                },
                 "boundary": "离线传输、原生诊断消费、对象绑定与正例产物读稿核查（测试替身报告）；真实 CLI 模型语义效果留 S12-S13。",
             }, ensure_ascii=False, indent=2), encoding="utf-8")
 

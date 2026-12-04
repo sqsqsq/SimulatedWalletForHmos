@@ -3333,7 +3333,8 @@ def _verify_dir_physical_ownership(target_dir: Path, anchor_dir: Path, label: st
 def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
                              suite_record: dict | None = None,
                              require_suite_registration: bool = False,
-                             check_promoted_match: bool = False) -> dict:
+                             check_promoted_match: bool = False,
+                             check_review_events_isolation: bool = True) -> dict:
     """测量、回流与续跑共用的检查点整组原件校验器：
     同时核对正文树、suite 登记（含 run/case/point/path 归属）、`dependencies/manifest.json` 及其全部依赖副本、
     `review/manifest.json` 及其全部已签原件与无未登记子文件，任何缺失或损坏绝不按空对象放行。
@@ -3609,7 +3610,12 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
             errors.append(f"该 run（{run_dir.name}）已被宿主确认隔离污染，禁止进入正式评分或续更")
 
     rev_ev_path = checkpoints_dir / f"{point}.review" / "events.jsonl"
-    if rev_ev_path.is_file():
+    if (
+        check_review_events_isolation
+        and not errors
+        and not (tree_phys_errs or dep_phys_errs or rev_phys_errs)
+        and rev_ev_path.is_file()
+    ):
         try:
             import measure_run  # noqa: PLC0415
             rev_iso = measure_run.scan_events_isolation(rev_ev_path, checkpoints_dir / f"{point}.review")

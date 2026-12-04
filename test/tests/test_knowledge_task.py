@@ -1847,7 +1847,7 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             self.assertFalse((root / "doc/features" / BLUEPRINT / "blueprint/questioning" / cand_sha_2[:16] / "reply.md").exists())
 
 
-class CuFormalKnowledgeDeliveryAndR2Contrasts(BeforeTheScopeIsFrozen):
+class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, FreshProject):
     """2.0.9 S03（修订 3 R2）：正式 CU 任务双端送达分面事实与本 CU 归属的上下篇下篇，并验证路由对照边界。"""
 
     FACET_RENAMED = (

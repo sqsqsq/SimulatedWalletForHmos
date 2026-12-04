@@ -273,12 +273,8 @@ def must(rule: str, verify: str, source: str = REF, text: str = "入口生成标
     return (f"          - text: {text}\n            source_ref: {source}#{rule}\n            verify: {verify}\n")
 
 
-class TheRuleTextIsHandedOverByPath(NeutralKnowledgeCase):
-    """规约原文按路径送到作者与审查者手里——**从激活清单派生，不认域名**。
-
-    「要不要单独成节」「结果有哪几种」由规约原文自己说，机制只负责把原文送到；
-    换一个编码格式、结果集合都不同的上报规约，通用层一行不改照样送到。
-    """
+class _RuleTextHandoverCase(NeutralKnowledgeCase):
+    """规约原文按路径送达的共享建场基座（不含 test_*，供默认目录与自定义扩展目录各自独立继承）。"""
 
     def setUp(self) -> None:
         super().setUp()
@@ -290,6 +286,14 @@ class TheRuleTextIsHandedOverByPath(NeutralKnowledgeCase):
             "  - {path: constraints/neutral-domain.md, enabled: true}",
             "  - {path: constraints/neutral-domain.md, enabled: true}\n"
             "  - {path: constraints/neutral-reporting.md, enabled: true}"), encoding="utf-8")
+
+
+class TheRuleTextIsHandedOverByPath(_RuleTextHandoverCase):
+    """规约原文按路径送到作者与审查者手里——**从激活清单派生，不认域名**。
+
+    「要不要单独成节」「结果有哪几种」由规约原文自己说，机制只负责把原文送到；
+    换一个编码格式、结果集合都不同的上报规约，通用层一行不改照样送到。
+    """
 
     def test_the_task_package_lists_every_active_rule_file(self) -> None:
         """索引列出每份激活规约；还没有判断时起步原文都送，已有判断时只送判过的（连附注），没判过的只在索引里。"""
@@ -332,7 +336,7 @@ class TheRuleTextIsHandedOverByPath(NeutralKnowledgeCase):
                           ["NRP-02", "结果只取通过或拒绝", "逐统计点给出结果"]], got)
 
 
-class TheRuleTextFollowsTheExtensionDir(TheRuleTextIsHandedOverByPath):
+class TheRuleTextFollowsTheExtensionDir(_RuleTextHandoverCase):
     """扩展不在默认目录时，送到作者与审查者手里的仍是**实际存在的**原文路径。
 
     知识加载按 `paths.extension_dir` 找文件；入口若写死默认目录，规则照常加载，
@@ -375,9 +379,6 @@ class TheRuleTextFollowsTheExtensionDir(TheRuleTextIsHandedOverByPath):
                             "process.stdout.write((out.promptFragments ?? []).join('\\n\\n'));")
                 self.assertEqual(0, proc.returncode, proc.stderr)
                 self.assert_all_exist(proc.stdout)
-
-    def test_the_entries_derive_as_written(self) -> None:
-        """这一项与目录无关，父类已核。"""
 
 
 class TheNewDomainReachesEveryConsumer(NeutralKnowledgeCase):

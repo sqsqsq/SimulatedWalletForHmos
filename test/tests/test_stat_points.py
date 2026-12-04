@@ -442,7 +442,7 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertIn("补齐云端终态回执", "\n".join(pv_out["lines"]))
 
     def test_s04_explicit_result_column_and_shared_method_semantics(self) -> None:
-        """2.0.9 S04：planStatRows 提取显式「结果」列（空串/非空/无列为 null）；共用责任方法不在门禁硬拦，由 pre_verifier 置顶送独审。"""
+        """2.0.9 S04 / S23 C08：planStatRows 提取显式「结果」列（空串/非空/无列为 null）；真实调用 plan/post_check 与 shared/pre_verifier 核实空结果列诊断及共用责任方法提示。"""
         with_empty_result = (
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
             "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
@@ -466,51 +466,125 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertEqual(2, len(rows_no_col))
         self.assertIsNone(rows_no_col[0]["result"])
 
-        pv_src = (DEV_EXT / "base" / "hooks" / "shared" / "pre_verifier.mjs").read_text(encoding="utf-8")
-        self.assertIn("多点共用同一责任方法", pv_src)
-        pc_src = (DEV_EXT / "base" / "hooks" / "plan" / "post_check.mjs").read_text(encoding="utf-8")
-        self.assertIn("显式「结果」列为空", pc_src)
+    def test_s14_r8_real_hooks_empty_result_and_shared_method_point_key(self) -> None:
+        """S23 C08：直接调用真实 `hooks/plan/post_check.mjs` 与 `hooks/shared/pre_verifier.mjs`，核实：
+        1) 显式「结果」列为空被 plan post_check 诊断；
+        2) 同统计点等价空格写法与多方法行不被 pre_verifier 误报共用责任方法；
+        3) 真正不同点位共用单方法由 pre_verifier 置顶提示并保留原显示名。
+        """
+        import hashlib  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+        import yaml  # noqa: PLC0415
+        from test_knowledge_task import BLUEPRINT, CU, REQUIREMENT, prepared_project  # noqa: PLC0415
 
-    def test_s14_r8_shared_method_uses_point_key_and_single_method_only(self) -> None:
-        """S14 R8：同一统计点不同空格写法（按 pointKey 归一）与多方法行均不误报共用责任方法；真正不同点位同单方法才提示并保留原显示名。"""
-        probe = (
-            f"const sp = await import({json.dumps(MODULE)});"
-            "const plan = process.argv[1];"
-            "const rows = sp.planStatRows(plan);"
-            "const shared = new Map();"
-            "for (const r of rows) if (r.methods.length === 1) {"
-            "  const m = r.methods[0], map = shared.get(m) ?? new Map();"
-            "  if (!map.has(sp.pointKey(r.point))) map.set(sp.pointKey(r.point), r.point);"
-            "  shared.set(m, map);"
-            "}"
-            "const hits = [...shared].filter(([, pts]) => pts.size > 1).map(([m, pts]) => ({ m, pts: [...pts.values()] }));"
-            "process.stdout.write(JSON.stringify(hits));"
+        root = prepared_project(("prepare_plan",), REQUIREMENT)
+        self.addCleanup(shutil.rmtree, root, True)
+        bp_path = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
+        cu_dir = root / "doc/features" / BLUEPRINT / "balance-refresh"
+        cu_doc = yaml.safe_load((cu_dir / "change-unit.yaml").read_text(encoding="utf-8"))
+        old_cu = cu_doc["component_blueprint_ref"]
+        t0 = cu_doc["design_refs"][0]["target"]
+        first_ref = f"view:{t0['view_id']}/{t0['kind']}:{t0['id']}" if t0.get("view_id") else f"{t0['kind']}:{t0['id']}"
+        doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+        doc["story_details"] = [{
+            "id": "detail-invoice-stat",
+            "kind": "event",
+            "title": "开票埋点",
+            "body": EVENT,
+            "evidence_refs": [first_ref],
+        }]
+        bp_path.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        subprocess.run(
+            ["node", "-e",
+             "const ts=require('ts-node'); ts.register({transpileOnly:true});"
+             "const fs=require('fs'), y=require('yaml');"
+             "const u=require('./scripts/utils/design-repair-unattended');"
+             "const bp=y.parse(fs.readFileSync(process.argv[1],'utf8'));"
+             "u.refreshBlueprintFingerprints(bp);"
+             "fs.writeFileSync(process.argv[1], y.stringify(bp), 'utf8');",
+             str(bp_path)],
+            cwd=str(root / "framework/harness"),
+            capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
         )
-        same_point_variants = (
+        new_fp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))["source_fingerprint"]
+        new_sha = f"sha256:{hashlib.sha256(bp_path.read_bytes()).hexdigest()}"
+        for p in cu_dir.rglob("*"):
+            if p.is_file() and p.suffix in (".yaml", ".json"):
+                txt = p.read_text(encoding="utf-8")
+                updated = txt.replace(old_cu["source_fingerprint"], new_fp).replace(old_cu["artifact_sha256"], new_sha)
+                if updated != txt:
+                    p.write_text(updated, encoding="utf-8")
+        (cu_dir / "plan").mkdir(parents=True, exist_ok=True)
+        (cu_dir / "contracts.yaml").write_text(
+            "version: '1.0'\n"
+            "interfaces:\n"
+            "  - class: InvoiceService\n"
+            "    file: src/InvoiceService.ets\n"
+            "    methods:\n"
+            "      - name: submit\n"
+            "  - class: AuditLogger\n"
+            "    file: src/AuditLogger.ets\n"
+            "    methods:\n"
+            "      - name: log\n"
+            "  - class: AnalyticsReporter\n"
+            "    file: src/AnalyticsReporter.ets\n"
+            "    methods:\n"
+            "      - name: report\n",
+            encoding="utf-8",
+        )
+        fid = CU
+        post_check_url = (root / "doc/extensions/devops/base/hooks/plan/post_check.mjs").resolve().as_uri()
+        pre_verifier_url = (root / "doc/extensions/devops/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
+
+        def call_hook(url: str) -> dict:
+            p = subprocess.run(
+                ["node", "--input-type=module", "-e",
+                 f"const fn = (await import({json.dumps(url)})).default;"
+                 f"const out = await fn({{ phase: 'plan', feature: {json.dumps(fid)}, projectRoot: {json.dumps(root.as_posix())} }});"
+                 "process.stdout.write(JSON.stringify(out));"],
+                capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
+            )
+            return json.loads(p.stdout)
+
+        # 1) 显式「结果」列为空 → plan/post_check 报显式结果列为空
+        (cu_dir / "plan" / "plan.md").write_text(
+            "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+            "| 开票流程 / 提交 |  | AnalyticsReporter.report |\n"
+            "| 开票流程 / 回执 | 成功 | AnalyticsReporter.report |\n",
+            encoding="utf-8",
+        )
+        pc_out = call_hook(post_check_url)
+        pc_msg = str(pc_out.get("message") or "") + "\n" + "\n".join(pc_out.get("promptFragments") or [])
+        self.assertIn("显式「结果」列为空", pc_msg, pc_out)
+
+        # 2) 同统计点等价空白写法 + 多方法行 → pre_verifier 不误报多点共用同一责任方法
+        (cu_dir / "plan" / "plan.md").write_text(
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
             "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
             "| 开票流程 / 提交 | 成功 | InvoiceService.submit |\n"
             "| 开票流程/提交 | 失败 | InvoiceService.submit |\n"
-            "| 开票流程 / 撤销 | 成功 | InvoiceService.submit, AuditLogger.log |\n"
-            "| 开票流程 / 冲红 | 成功 | InvoiceService.submit, AuditLogger.log |\n"
+            "| 开票流程 / 回执 | 成功 | InvoiceService.submit, AuditLogger.log |\n",
+            encoding="utf-8",
         )
-        p1 = subprocess.run(["node", "--input-type=module", "-e", probe, same_point_variants],
-                            capture_output=True, text=True, encoding="utf-8", check=True)
-        self.assertEqual([], json.loads(p1.stdout), "同点位等价写法及多方法行不得误报共用单方法")
+        pv_same = call_hook(pre_verifier_url)
+        pv_same_text = "\n".join(pv_same.get("promptFragments") or [])
+        self.assertNotIn("多点共用同一责任方法", pv_same_text)
 
-        distinct_points = (
+        # 3) 真正不同统计点共用单方法 → pre_verifier 置顶提示并保留原显示名
+        (cu_dir / "plan" / "plan.md").write_text(
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
             "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
             "| 开票流程 / 提交 | 成功 | AnalyticsReporter.report |\n"
-            "| 开票流程 / 回执 | 成功 | AnalyticsReporter.report |\n"
+            "| 开票流程 / 回执 | 成功 | AnalyticsReporter.report |\n",
+            encoding="utf-8",
         )
-        p2 = subprocess.run(["node", "--input-type=module", "-e", probe, distinct_points],
-                            capture_output=True, text=True, encoding="utf-8", check=True)
-        self.assertEqual([{"m": "AnalyticsReporter.report", "pts": ["开票流程 / 提交", "开票流程 / 回执"]}],
-                         json.loads(p2.stdout))
-        pv_src = (DEV_EXT / "base" / "hooks" / "shared" / "pre_verifier.mjs").read_text(encoding="utf-8")
-        self.assertIn("r.methods.length === 1", pv_src)
-        self.assertIn("pointKey(r.point)", pv_src)
+        pv_distinct = call_hook(pre_verifier_url)
+        pv_distinct_text = "\n".join(pv_distinct.get("promptFragments") or [])
+        self.assertIn("多点共用同一责任方法", pv_distinct_text)
+        self.assertIn("AnalyticsReporter.report", pv_distinct_text)
+        self.assertIn("开票流程 / 提交", pv_distinct_text)
+        self.assertIn("开票流程 / 回执", pv_distinct_text)
 
 
 if __name__ == "__main__":

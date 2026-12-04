@@ -22,15 +22,7 @@ def read_ext(rel: str) -> str:
 
 
 class TheTwoScopeCommandsRouteDifferently(unittest.TestCase):
-    """R6：缩小本期范围与保留完整设计只把施工交给本次，是两条路。"""
-
-    def test_the_design_page_routes_them_to_different_results(self) -> None:
-        design = read("phases/design.md")
-        body = design.split("## 二、交给设计", 1)[1].split("\n## ", 1)[0]
-        for needle in ("本次只要 A", "要求完整设计 A、B 而先做 A", "缩小本期业务范围",
-                       "保留 A、B 的全部需求义务", "只把 A 对应的施工单位交给本次执行",
-                       "纯送审允许零 CU"):
-            self.assertIn(needle, body, f"范围分流少了「{needle}」")
+    """S23 C11：保留 M19 必要问人条件单真源定义与入口指向守门；退场长句字面锁死。"""
 
     def test_init_analysis_only_positions_and_points_at_the_design_page(self) -> None:
         rules = read("rules/init_analysis.md")
@@ -48,44 +40,21 @@ class TheTwoScopeCommandsRouteDifferently(unittest.TestCase):
 
 
 class UpdateKeepsProactiveInputAndAskInOrder(unittest.TestCase):
-    """补审 R2、R4：主动意见直接保留为原件；确需提问才先写问法再记原话；三方合并步骤送达。"""
+    """S23 C11：保留已退役覆盖式指路与旧规则坐标防回流；三方合并/人答真实行为由运行时用例与 S12/S13 验真。"""
 
-    def test_proactive_comment_is_not_backfilled_into_an_ask(self) -> None:
-        update = read("phases/update.md")
-        self.assertIn("先问后记；主动意见另有入口", update)
-        self.assertNotIn("人答了之后先记下，再照决定改", update)
-        self.assertIn("已在 Story 改稿、会话或附件中**主动给过的意见**直接保留为回流原件", update)
-        self.assertIn("先判权限与来源", update)
-        self.assertNotIn("**交蓝图负责方形成 `gap`（owner、等什么、本期影响），两边来源并列，停下问人**", update)
-
-    def test_the_three_way_merge_steps_are_in_the_edit_instructions(self) -> None:
-        update = read("phases/update.md")
-        for needle in ("取齐并固定共同底稿 B", "相对 B 分别查 B→L 与 B→H", "异段", "同段", "只有意见无改稿",
-                       "缺 B 时", "原话与理由留 `update-notes.md`"):
-            self.assertIn(needle, update, f"三方合并少了「{needle}」")
-        self.assertIn("不靠文字相似度判采纳", update)
-        # S36-A：主入口、update 输入阶段与 prepare 提示统一为三方核底稿，退场旧「编辑底稿/以人的为准」
+    def test_retired_merge_and_gate_phrases_do_not_return(self) -> None:
         skill = read("SKILL.md")
+        update = read("phases/update.md")
         update_py = read("scripts/core/flow/update.py")
-        self.assertIn("原样保存人的改稿，首次改写 Story 前按 `phases/update.md` 输入阶段的三方方法核共同底稿与两边变化", skill)
-        for surface_name, text in (("SKILL.md", skill), ("phases/update.md", update), ("flow/update.py", update_py)):
-            for retired in ("编辑底稿", "以人的为准", "以人的这一版为准"):
-                self.assertNotIn(retired, text, f"{surface_name} 仍残余已退出的覆盖式指路「{retired}」")
-
-    def test_human_reply_effect_separates_sourced_verbatim_ruling_and_gap(self) -> None:
-        """S36-B：主入口「人签」与 design.md 首次质询后答复统一保留原话、仅将有权且范围明确的决定交 owner、未决保持 gap。"""
-        skill = read("SKILL.md")
-        design = read("phases/design.md")
-        self.assertIn("先保留有出处的原话。仅将其中有权、对象与适用范围明确的决定交 owner 核定；仍未决定的部分保持 gap。", skill)
-        self.assertNotIn("人确认前不记录、不往下走", skill)
-        self.assertIn("材料门用现有 `ask`/`decide` 及澄清返回，不把自由附言写成已接受签认", skill)
-        self.assertIn("按第 4 步现有 owner 合同分派——仅将其中有权、对象与适用范围明确的决定（含本轮临时授权）交 owner 核定，仍未决定的部分保持 gap。", design)
-
-    def test_story_write_points_at_the_design_page_not_a_spec_rule(self) -> None:
         guide = read("phases/story-write.md")
+        self.assertNotIn("人确认前不记录、不往下走", skill)
+        self.assertNotIn("人答了之后先记下，再照决定改", update)
         self.assertNotIn("按 R01", guide)
         self.assertNotIn("Spec 三条件", guide)
         self.assertIn("phases/design.md`「首次质询后的集中问答与初始反馈」", guide)
+        for surface_name, text in (("SKILL.md", skill), ("phases/update.md", update), ("flow/update.py", update_py)):
+            for retired in ("编辑底稿", "以人的为准", "以人的这一版为准"):
+                self.assertNotIn(retired, text, f"{surface_name} 仍残余已退出的覆盖式指路「{retired}」")
 
 
 class ErrorsAndDelegationPointAtCurrentBearers(unittest.TestCase):
