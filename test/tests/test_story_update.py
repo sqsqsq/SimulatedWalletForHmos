@@ -168,40 +168,26 @@ class UpdateCase(unittest.TestCase):
 
 class TheFirstRunHasNoBaseline(UpdateCase):
     def test_no_previous_version_is_incomplete_not_unchanged(self) -> None:
-        """首次没有可比的版本：说清「说不出原来怎么写」，**不许报无变化**。
-
-        报成无变化的话，第一次 update 会直接退出，而它恰恰是最该看一遍的那一次。
-        """
-        out = self.update()
-        self.assertEqual("incomplete", out["comparison"], out)
-        self.assertFalse(out["baseline"])
-        self.assertIn("没有上次已处理的版本", out["action"])
-
-    def test_the_owned_files_are_kept_and_protected_ones_are_not(self) -> None:
-        """镜像只留本扩展拥有的文件（恢复据它写回）；受保护的上游原件恢复从不改写，不进镜像。"""
-        out = self.update()
-        before = self.updates / out["update"] / "before"
-        self.assertTrue((before / "AR" / "story.md").is_file(), "镜像里没有 story")
-        self.assertFalse((before / "AR" / "design.md").exists(), "受保护的上游原件进了镜像")
-        rec = json.loads((self.updates / out["update"] / "record.json").read_text(encoding="utf-8"))
-        self.assertIn("AR/story.md", rec["owned_before"])
-        self.assertNotIn("AR/design.md", rec["owned_before"])
-        self.assertEqual("documents", rec["requested_result"])
-
-
-    def test_reports_and_backups_stay_out_of_the_mirror(self) -> None:
-        """阶段报告、导入备份与重验过程件不是业务内容；报告的 64 位哈希文件名套进检查点目录
-        还会超 Windows 路径上限（预跑 auto 的第二检查点快照第一次就是这么失败的）。"""
+        """首次没有可比的版本：说清「说不出原来怎么写」，**不许报无变化**；镜像只留本扩展拥有文件，排除保护对象与报告/备份。"""
         for rel in ("spec/reports/verifier.material." + "a" * 64 + ".json",
                     ".backups/local/prd-20260920.md", "spec/revalidation.json"):
             target = self.feature_root / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("{}", encoding="utf-8")
-        before = self.updates / self.update()["update"] / "before"
+        out = self.update()
+        self.assertEqual("incomplete", out["comparison"], out)
+        self.assertFalse(out["baseline"])
+        self.assertIn("没有上次已处理的版本", out["action"])
+        before = self.updates / out["update"] / "before"
+        self.assertTrue((before / "AR" / "story.md").is_file(), "镜像里没有 story")
+        self.assertFalse((before / "AR" / "design.md").exists(), "受保护的上游原件进了镜像")
         self.assertFalse((before / "spec" / "reports").exists(), "阶段报告进了镜像")
         self.assertFalse((before / ".backups").exists(), "导入备份进了镜像")
         self.assertFalse((before / "spec" / "revalidation.json").exists(), "重验过程件进了镜像")
-        self.assertTrue((before / "AR" / "story.md").is_file(), "排除得太宽，业务正文也没了")
+        rec = json.loads((self.updates / out["update"] / "record.json").read_text(encoding="utf-8"))
+        self.assertIn("AR/story.md", rec["owned_before"])
+        self.assertNotIn("AR/design.md", rec["owned_before"])
+        self.assertEqual("documents", rec["requested_result"])
 
 
 class OneRoundAtATime(UpdateCase):
@@ -223,16 +209,12 @@ class NothingChangedIsAFactNotAnExit(UpdateCase):
         self.closed = self.close_latest()
 
     def test_it_says_unchanged_and_still_opens_the_round(self) -> None:
+        keep = self.updates / self.closed / "before" / "AR" / "story.md"
+        was = keep.read_bytes()
         out = self.update()
         self.assertEqual("unchanged", out["comparison"], out)
         self.assertEqual(2, len(self.rounds()), "没变化就没开轮：人这次的要求没有地方承接")
         self.assertIn("照常收口", out["action"])
-
-    def test_it_does_not_touch_the_earlier_rounds(self) -> None:
-        """清理只管本次的临时副本——**历史备份一个字节都不许动**。"""
-        keep = self.updates / self.closed / "before" / "AR" / "story.md"
-        was = keep.read_bytes()
-        self.update()
         self.assertEqual(was, keep.read_bytes(), "上一轮的镜像被这一趟改了")
 
     def test_an_original_imported_since_the_last_close_is_listed(self) -> None:
@@ -269,7 +251,13 @@ class EditsMadeBeforeTheRunAreCaught(UpdateCase):
         self.close_latest()
 
     def test_every_watched_product_shows_up_when_hand_edited(self) -> None:
-        """逐份核：改了哪一份就报哪一份——人读件被评审人或作者直接改过，漏盯的话整轮会报成「没变化」。"""
+        """同一套观察矩阵：中间真源手改不报变化，人手改交付件、新上游版本与删除产品逐项被检出。"""
+        for rel in self.DERIVED:
+            target = self.feature_root / rel
+            target.write_text(target.read_text(encoding="utf-8") + "# 手改\n", encoding="utf-8")
+        self.assertEqual("unchanged", self.update()["comparison"])
+        self.close_latest()
+
         for rel in self.WATCHED:
             with self.subTest(rel=rel):
                 target = self.feature_root / rel
@@ -281,24 +269,15 @@ class EditsMadeBeforeTheRunAreCaught(UpdateCase):
                 # 每一轮都要关掉，否则下一份会撞上 resume。
                 self.close_latest()
 
-    def test_a_new_upstream_version_shows_up(self) -> None:
-        """上游来源取得了新版本：按来源身份报出来，不按文件路径猜。"""
         revise_prd(self.root, self.feature_root, "\n补一句。\n")
-        out = self.update()
-        self.assertEqual("changed", out["comparison"], out)
-        self.assertIn("source:direct:RR/prd.md", out["changed"])
+        upstream = self.update()
+        self.assertEqual("changed", upstream["comparison"], upstream)
+        self.assertIn("source:direct:RR/prd.md", upstream["changed"])
+        self.close_latest()
 
-    def test_intermediate_sources_do_not_count(self) -> None:
-        """决策登记与契约手改了也不报：报出来只是对人没有意义的几行。"""
-        for rel in self.DERIVED:
-            target = self.feature_root / rel
-            target.write_text(target.read_text(encoding="utf-8") + "# 手改\n", encoding="utf-8")
-        self.assertEqual("unchanged", self.update()["comparison"])
-
-    def test_a_removed_product_is_reported_as_removed(self) -> None:
         (self.feature_root / "AR" / "story.md").unlink()
-        out = self.update()
-        self.assertIn("AR/story.md", out["changed"], out)
+        removed = self.update()
+        self.assertIn("AR/story.md", removed["changed"], removed)
 
 
 class UnreadableIsAGapNotADeletion(UpdateCase):
@@ -334,10 +313,6 @@ class UnreadableIsAGapNotADeletion(UpdateCase):
         self.assertNotEqual("unchanged", out["comparison"], "读不到却报了无变化")
         self.assertIn("AR/story.md", out["unreadable"], out)
         self.assertIn("这是缺口", out["action"])
-
-    def test_it_is_not_counted_as_removed(self) -> None:
-        """上次在、这次读不出来，`removed` 里不许有它——模型会拿着它去删下游功能。"""
-        out = self.prepare_with_broken_read("story.md")
         self.assertNotIn("AR/story.md", out["changed"], out)
 
 
@@ -647,6 +622,15 @@ class AHumanDecisionInThisRoundIsRecordedVerbatim(UpdateCase):
         self.assertNotIn("答案已批准", json.dumps(out, ensure_ascii=False))
         flow = json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))
         self.assertNotIn("answers", flow["rounds"][-1], "开着的 update 把原话又抄进材料轮")
+        # 导出原件同步带有问题、候选、原话与出处，且不写「所选」
+        [exported_row] = [d for d in self.exported()["records"] if d.get("item_id") == "D1"]
+        self.assertEqual(("撤销宽限改多少小时？", "按 36 小时做"), (exported_row["question"], exported_row["reply"]))
+        self.assertEqual(["保持 24 小时", "改 36 小时"], exported_row["options"])
+        self.assertNotIn("chosen", exported_row)
+        self.assertFalse({"target_ref", "source_revision", "mapped_by"} & set(exported_row))
+        text = next(p for p in (self.src / "answers").glob("人工答复-v*.md")
+                    if "按 36 小时做" in p.read_text(encoding="utf-8"))
+        self.assertNotIn("当前有效", text.read_text(encoding="utf-8"))
 
     def test_the_words_stay_on_record_after_the_close(self) -> None:
         """收口只关这一轮：人的原话留在该操作记录与导出的答案原件里，不随轮次关闭消失。"""
@@ -675,19 +659,6 @@ class AHumanDecisionInThisRoundIsRecordedVerbatim(UpdateCase):
         index = json.loads((self.src / "materials.json").read_text(encoding="utf-8"))
         answers = next(s for s in index["sources"] if s["kind"] == "answer")
         return json.loads((self.feature_root / answers["versions"][-1]["original"]["path"]).read_text(encoding="utf-8"))
-
-    def test_the_answer_is_exported_with_the_question_shown(self) -> None:
-        """原话一记下就导出：记录里有当时的问题、候选、原话与出处，不写「所选 = 人的裁决」。"""
-        ask = self.ask_questions(self.business_question("D1", "撤销宽限改多少小时？", ["保持 24 小时", "改 36 小时"]))
-        self.answer_question(ask, "D1", "按 36 小时做")
-        [row] = [d for d in self.exported()["records"] if d.get("item_id") == "D1"]
-        self.assertEqual(("撤销宽限改多少小时？", "按 36 小时做"), (row["question"], row["reply"]))
-        self.assertEqual(["保持 24 小时", "改 36 小时"], row["options"])
-        self.assertNotIn("chosen", row)
-        self.assertFalse({"target_ref", "source_revision", "mapped_by"} & set(row))
-        text = next(p for p in (self.src / "answers").glob("人工答复-v*.md")
-                    if "按 36 小时做" in p.read_text(encoding="utf-8"))
-        self.assertNotIn("当前有效", text.read_text(encoding="utf-8"))
 
     def test_a_new_update_round_does_not_reuse_the_previous_rounds_answer(self) -> None:
         """同一道题在新一次操作里仍要按本操作重新答：不拿上一轮同名题抵扣。"""
@@ -2950,10 +2921,21 @@ class ARulingSourceIsCheckedAgainstTheRegisterAndThisRound(RulingSourceCase):
         self.assertTrue(out.get("eligible"), out)
 
     def test_a_mutable_position_resolves_to_its_stable_version(self) -> None:
-        """会换版的当前位置（当前阅读稿）落到稳定版本行：引用同一份、摘要核得上才够格。"""
+        """会换版的当前位置（当前阅读稿）落到稳定版本行：引用同一份、摘要核得上才够格；记录写下本次核到的稳定落点。"""
         self.write(["RR/prd.md"])
         out = self.feedback()
         self.assertTrue(out.get("eligible"), out)
+        row = self.alias_row()
+        place = (json.loads((self.updates / self.rid / "record.json")
+                            .read_text(encoding="utf-8"))["design_feedback"]["items"][0]
+                 .get("evidence_resolved") or [{}])[0]
+        self.assertEqual((row["reference"]["path"], row["reference"]["sha256"]),
+                         (place.get("path"), place.get("sha256")), "记录没写稳定落点")
+        # 别名随后换成别的版本（这里直接改当前位置字节）：记录里的落点与字节仍是提交时核到的那一份
+        alias = self.feature_root / "RR/prd.md"
+        alias.write_bytes(alias.read_bytes() + "别名换版。\n".encode("utf-8"))
+        self.assertEqual(place["sha256"], hashlib.sha256(
+            (self.feature_root / place["path"]).read_bytes()).hexdigest())
 
     def test_a_person_original_may_be_accompanied_by_technical_evidence(self) -> None:
         draft = self.src / "作者计划.md"
@@ -2997,23 +2979,6 @@ class ARulingSourceIsCheckedAgainstTheRegisterAndThisRound(RulingSourceCase):
         self.assertFalse(out.get("eligible"), out)
         self.assertIn("当前位置不一致", "；".join(out["problems"]), out)
 
-    def test_the_alias_record_keeps_the_checked_stable_landing(self) -> None:
-        """记录写下这一次核到的稳定落点：别名以后换版，记录仍指得回当时那一份原件。"""
-        self.write(["RR/prd.md"])
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-        row = self.alias_row()
-        place = (json.loads((self.updates / self.rid / "record.json")
-                            .read_text(encoding="utf-8"))["design_feedback"]["items"][0]
-                 .get("evidence_resolved") or [{}])[0]
-        self.assertEqual((row["reference"]["path"], row["reference"]["sha256"]),
-                         (place.get("path"), place.get("sha256")), "记录没写稳定落点")
-        # 别名随后换成别的版本（这里直接改当前位置字节）：记录里的落点与字节仍是提交时核到的那一份
-        alias = self.feature_root / "RR/prd.md"
-        alias.write_bytes(alias.read_bytes() + "别名换版。\n".encode("utf-8"))
-        self.assertEqual(place["sha256"], hashlib.sha256(
-            (self.feature_root / place["path"]).read_bytes()).hexdigest())
-
 
 class ASystemReviewInputIsCheckedAgainstItsBatchReceipt(RulingSourceCase):
     """R2：系统回流的评审输入同时核实际批次回执；prepare 固定的原件与完整 SHA 才是本轮证据。"""
@@ -3052,6 +3017,16 @@ class ASystemReviewInputIsCheckedAgainstItsBatchReceipt(RulingSourceCase):
         self.write([self.SYSTEM_INPUT])
         out = self.feedback()
         self.assertTrue(out.get("eligible"), out)
+        # 反馈记录同时写下本轮 before/ 里实际核到的稳定落点，owner 可按它复查
+        after_record = self.feedback_record()
+        item = after_record["design_feedback"]["items"][0]
+        place = (item.get("evidence_resolved") or [{}])[0]
+        mirror = after_record["mirror"]["path"]
+        self.assertEqual((self.SYSTEM_INPUT, f"{mirror}/{self.SYSTEM_INPUT}"),
+                         (place.get("ref"), place.get("path")), "反馈记录没有给可复查的稳定落点")
+        self.assertTrue((self.feature_root / place["path"]).is_file())
+        self.assertEqual(place["sha256"], hashlib.sha256(
+            (self.feature_root / place["path"]).read_bytes()).hexdigest())
 
     def test_a_changed_system_input_breaks_the_fixed_sha(self) -> None:
         (self.feature_root / self.SYSTEM_INPUT).write_bytes("prepare 之后被换掉的内容\n".encode("utf-8"))
@@ -3081,21 +3056,6 @@ class ASystemReviewInputIsCheckedAgainstItsBatchReceipt(RulingSourceCase):
         self.assertFalse(out.get("eligible"), out)
         self.assertIn("找不到与 prepare 固定摘要一致的这一件原件", "；".join(out["problems"]), out)
         self.assertIsNone(out["candidates"], "before 原件缺失仍给出了可提交候选")
-
-    def test_the_checked_before_landing_is_written_into_the_record(self) -> None:
-        """反馈记录写下这一次实际核到的稳定落点：本轮 before/ 里的这一份，owner 可按它复查。"""
-        self.write([self.SYSTEM_INPUT])
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-        record = self.feedback_record()
-        item = record["design_feedback"]["items"][0]
-        place = (item.get("evidence_resolved") or [{}])[0]
-        mirror = record["mirror"]["path"]
-        self.assertEqual((self.SYSTEM_INPUT, f"{mirror}/{self.SYSTEM_INPUT}"),
-                         (place.get("ref"), place.get("path")), "反馈记录没有给可复查的稳定落点")
-        self.assertTrue((self.feature_root / place["path"]).is_file())
-        self.assertEqual(place["sha256"], hashlib.sha256(
-            (self.feature_root / place["path"]).read_bytes()).hexdigest())
 
 
 class AnAggregateDraftIsCheckedAgainstItsRegisteredOriginals(RulingSourceCase):
@@ -3372,6 +3332,15 @@ class AClaimedExternalVersionBecomesTheReleaseBaselinePart2(_ClaimedExternalVers
         self.assertTrue(out["publishable"], out)
         self.assertEqual({"AR-design.md": "write", "design-review.md": "write"}, self.actions(out))
 
+        # 逐件核：正文命中已承接版本而附件换成另一份未承接版本时，附件仍判冲突，正文不顺带放行附件
+        other = "系统上另一份设计参考\n".encode("utf-8")
+        self.receipt(external, attachments={"design-review.md": other})
+        mismatch = self.publish()
+        self.assertFalse(mismatch["publishable"], mismatch)
+        actions = self.actions(mismatch)
+        self.assertEqual("write", actions["AR-design.md"])
+        self.assertEqual("conflict", actions["design-review.md"], "正文处理了不能顺带放行未处理的设计附件")
+
     def test_a_changed_projection_after_the_claim_blocks_the_attachment(self) -> None:
         external = "本轮已承接的正文\n".encode("utf-8")
         design = "系统上这一轮已承接的设计参考\n".encode("utf-8")
@@ -3382,17 +3351,6 @@ class AClaimedExternalVersionBecomesTheReleaseBaselinePart2(_ClaimedExternalVers
         out = self.publish()
         self.assertEqual("conflict", self.actions(out)["design-review.md"],
                          "当前投影不是登记的那一份却仍按承接基线放行")
-
-    def test_the_body_and_the_design_attachment_are_claimed_per_item(self) -> None:
-        external = "外部的正文这一轮已承接\n".encode("utf-8")
-        self.process(external)                     # 只承接了正文，设计参考没有
-        other = "系统上另一份设计参考\n".encode("utf-8")
-        self.receipt(external, attachments={"design-review.md": other})
-        out = self.publish()
-        self.assertFalse(out["publishable"], out)
-        actions = self.actions(out)
-        self.assertEqual("write", actions["AR-design.md"])
-        self.assertEqual("conflict", actions["design-review.md"], "正文处理了不能顺带放行未处理的设计附件")
 
 
 #: 审查对象与材料键的机器事实：与 prepare/check 内部同一组函数（reviewObject/withTaskRow/materialKey）。

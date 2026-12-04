@@ -33,34 +33,31 @@ def detail(body: str, title: str = "提交成功率") -> dict:
 class TheIndicatorIsShaped(unittest.TestCase):
     """① 只核结构，不核名字与行数。"""
 
-    def problems(self, body: str) -> list[str]:
-        """按产品入口取：明细交给 designStatPoints，形状缺口随它出。"""
-        bp = {"blueprint_id": "bp-neutral", "story_details": [detail(body)]}
-        return js(f"m.designStatPoints({{ blueprint: {json.dumps(bp, ensure_ascii=False)}, scope: null }})")["details"][0]["problems"]
-
     def test_a_definition_and_a_point_table_pass(self) -> None:
-        self.assertEqual([], self.problems(f"衡量提交成功的比例：分子提交成功，分母全部提交。\n\n{TABLE}\n\n- 表后补充一条。"))
-
-    def test_an_indicator_without_rows_is_named(self) -> None:
-        got = self.problems("衡量提交成功的比例。")
-        self.assertTrue(any("没有统计点" in p for p in got), got)
+        details = [
+            {**detail(f"衡量提交成功的比例：分子提交成功，分母全部提交。\n\n{TABLE}\n\n- 表后补充一条。"), "id": "detail-ok"},
+            {**detail(f"- 衡量提交成功的比例。\n\n{TABLE}"), "id": "detail-bullet-ok"},
+            {**detail("衡量提交成功的比例。"), "id": "detail-no-rows"},
+            {**detail(f"{TABLE}"), "id": "detail-no-def"},
+            {**detail(f"<!-- 这里写定义 -->\n\n{TABLE}"), "id": "detail-comment-def"},
+        ]
+        bp = {"blueprint_id": "bp-neutral", "story_details": details}
+        got = {d["id"]: d["problems"] for d in js(f"m.designStatPoints({{ blueprint: {json.dumps(bp, ensure_ascii=False)}, scope: null }})")["details"]}
+        self.assertEqual([], got["detail-ok"])
+        self.assertEqual([], got["detail-bullet-ok"])
+        self.assertTrue(any("没有统计点" in p for p in got["detail-no-rows"]), got["detail-no-rows"])
+        self.assertTrue(any("「提交成功率」（detail-no-def）缺定义段" in p for p in got["detail-no-def"]), got["detail-no-def"])
+        self.assertTrue(any("「提交成功率」（detail-comment-def）缺定义段" in p for p in got["detail-comment-def"]), got["detail-comment-def"])
 
     def test_an_explanation_table_is_not_a_point_table(self) -> None:
-        got = self.problems("衡量提交成功的比例。\n\n| 口径 | 说明 |\n|---|---|\n| 分母 | 发起的提交 |")
-        self.assertTrue(any("没有统计点" in p for p in got), got)
-
-    def test_an_indicator_without_a_definition_is_named(self) -> None:
-        """第一张表之前要有一行正文；注释不算正文。只核有没有，不核写了什么。"""
-        for lead in ("", "<!-- 这里写定义 -->\n\n"):
-            with self.subTest(lead=lead):
-                got = self.problems(f"{lead}{TABLE}")
-                self.assertTrue(any("「提交成功率」（detail-submit）缺定义段" in p for p in got), got)
-        self.assertEqual([], self.problems(f"- 衡量提交成功的比例。\n\n{TABLE}"))
-
-    def test_not_applicable_prefix_does_not_exempt_missing_point_table(self) -> None:
-        """S18 R4：不按正文「不涉及：」前缀作语义豁免；无点位表照报结构事实，由独立审查核适用性。"""
-        got = self.problems("不涉及：本需求没有需要统计的业务步骤。")
-        self.assertTrue(any("没有统计点" in p for p in got), got)
+        details = [
+            {**detail("衡量提交成功的比例。\n\n| 口径 | 说明 |\n|---|---|\n| 分母 | 发起的提交 |"), "id": "detail-explain"},
+            {**detail("不涉及：本需求没有需要统计的业务步骤。"), "id": "detail-na-prefix"},
+        ]
+        bp = {"blueprint_id": "bp-neutral", "story_details": details}
+        got = {d["id"]: d["problems"] for d in js(f"m.designStatPoints({{ blueprint: {json.dumps(bp, ensure_ascii=False)}, scope: null }})")["details"]}
+        self.assertTrue(any("没有统计点" in p for p in got["detail-explain"]), got["detail-explain"])
+        self.assertTrue(any("没有统计点" in p for p in got["detail-na-prefix"]), got["detail-na-prefix"])
 
 
 class ThePointsAreReadOnce(unittest.TestCase):

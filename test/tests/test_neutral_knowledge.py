@@ -295,13 +295,35 @@ class TheRuleTextIsHandedOverByPath(_RuleTextHandoverCase):
     换一个编码格式、结果集合都不同的上报规约，通用层一行不改照样送到。
     """
 
-    def test_the_task_package_lists_every_active_rule_file(self) -> None:
-        """索引列出每份激活规约；还没有判断时起步原文都送，已有判断时只送判过的（连附注），没判过的只在索引里。"""
+    def test_the_entries_derive_as_written(self) -> None:
+        """条目按原文派生：作者任务与审查者提示均给出可查路径，且未判断/已判断时的附注送达一致。"""
+        got = json.loads(self.eval_js(
+            "JSON.stringify(k.activeKnowledge(root).entries.filter(e => e.prefix === 'NRP')"
+            ".map(e => [e.id, e.constraint, e.handling]))"))
+        self.assertEqual([["NRP-01", "每个统计点在结果确定时报一条，编码为一个字母加六位数字", "列出统计点与编码"],
+                          ["NRP-02", "结果只取通过或拒绝", "逐统计点给出结果"]], got)
+
+        # 未判断时作者与审查者均按路径收到激活规约与附注
         proc = self.knowledge_task("plan")
         self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("doc/extensions/devops/knowledge/constraints/neutral-reporting.md", proc.stdout)
+        expected_rel = "doc/extensions/devops/knowledge/constraints/neutral-reporting.md"
+        self.assertIn(expected_rel, proc.stdout)
+        self.assertTrue((self.root / expected_rel).is_file())
         self.assertIn("NRP-01", proc.stdout)
         self.assertIn("有的统计点只有「通过」一种结果", proc.stdout, "还没判断时起步原文没送")
+
+        for phase in ("spec", "plan"):
+            with self.subTest(phase=phase):
+                ver = node("--input-type=module", "-e",
+                           f"const m = (await import({as_url(self.module('pre_verifier.mjs'))})).default;"
+                           f"const out = await m({{ phase: '{phase}', feature: {json.dumps(FEATURE)},"
+                           f" projectRoot: {json.dumps(self.root.as_posix())} }});"
+                           "process.stdout.write((out.promptFragments ?? []).join('\\n\\n'));")
+                self.assertEqual(0, ver.returncode, ver.stderr)
+                self.assertIn(expected_rel, ver.stdout)
+                self.assertIn("落法附注同样是要求", ver.stdout)
+
+        # 已有判断时只送判过的（连附注），没判过的只在索引里
         self.write_contracts()
         proc = self.knowledge_task("plan")
         self.assertEqual(0, proc.returncode, proc.stderr)
@@ -311,29 +333,6 @@ class TheRuleTextIsHandedOverByPath(_RuleTextHandoverCase):
         proc = self.knowledge_task("plan")
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("有的统计点只有「通过」一种结果", proc.stdout, "规约原文连附注一起送到")
-
-    def test_the_reviewer_gets_the_same_paths(self) -> None:
-        for phase in ("spec", "plan"):
-            with self.subTest(phase=phase):
-                proc = node("--input-type=module", "-e",
-                            f"const m = (await import({as_url(self.module('pre_verifier.mjs'))})).default;"
-                            f"const out = await m({{ phase: '{phase}', feature: {json.dumps(FEATURE)},"
-                            f" projectRoot: {json.dumps(self.root.as_posix())} }});"
-                            "process.stdout.write((out.promptFragments ?? []).join('\\n\\n'));")
-                self.assertEqual(0, proc.returncode, proc.stderr)
-                self.assertIn("doc/extensions/devops/knowledge/constraints/neutral-reporting.md", proc.stdout)
-                self.assertIn("落法附注同样是要求", proc.stdout)
-
-    def test_the_entries_derive_as_written(self) -> None:
-        """条目按原文派生：结果集合就是「通过或拒绝」，没被补成别的集合。
-
-        只证明派生不改写内容；知识在真实需求里被怎样应用，归 S4 的成品评价。
-        """
-        got = json.loads(self.eval_js(
-            "JSON.stringify(k.activeKnowledge(root).entries.filter(e => e.prefix === 'NRP')"
-            ".map(e => [e.id, e.constraint, e.handling]))"))
-        self.assertEqual([["NRP-01", "每个统计点在结果确定时报一条，编码为一个字母加六位数字", "列出统计点与编码"],
-                          ["NRP-02", "结果只取通过或拒绝", "逐统计点给出结果"]], got)
 
 
 class TheRuleTextFollowsTheExtensionDir(_RuleTextHandoverCase):
@@ -384,53 +383,63 @@ class TheRuleTextFollowsTheExtensionDir(_RuleTextHandoverCase):
 class TheNewDomainReachesEveryConsumer(NeutralKnowledgeCase):
     """新增一条机制不认识的知识，各环节自己接住它——没有一处要改脚本。"""
 
-    def test_the_new_entries_are_derived(self) -> None:
-        """派生先认得它：域前缀、条目、模式都不是写死的。"""
+    def test_a_complete_judgement_passes(self) -> None:
+        """新增中性知识派生、缺 context/漏判/未登记模式拦截、完整判断+新模式通过与原文变更同步。"""
         ids = self.entries()
         self.assertIn("NEU-01", ids)
         self.assertIn("NEU-02", ids)
         self.assertIn("neutral-pattern",
                       self.eval_js("k.activeKnowledge(root).patternIds.join(',')"))
 
-    def test_leaving_the_new_domain_unjudged_is_named(self) -> None:
-        """相关域逐条判断认新条目：漏判就点名——这正是「机制不认识」时会静默漏掉的那一类。"""
+        # 缺 knowledge_context 明确点名
+        self.write_contracts(context=False)
+        self.assertIn("没有记知识输入身份（契约顶层 knowledge_context）", self.hook("spec"))
+
+        # 漏判相关域新条目明确点名
         self.write_contracts(facts=self.judged(neutral=[self.item("NEU-01", "not_applicable", "本需求没有新增出口")]))
         self.assertIn("相关域没有逐条判断 NEU-02", self.hook("spec"))
 
-    def test_a_complete_judgement_passes(self) -> None:
-        self.write_contracts()
-        self.assertNotIn("的契约 的事实", self.hook("spec"))
+        # 未登记进激活清单的模式文件仍被拒绝
+        bad_pattern = self.fact("neutral-pattern", {"knowledge_kind": "patterns", "outcome": "selected", "rationale": "自己想的模式"})
+        bad_pattern["provenance"]["source_ref"] = "doc/extensions/devops/knowledge/design-patterns/我自己想的模式.md"
+        self.write_contracts(facts=self.judged() + [bad_pattern])
+        self.assertIn("不是这一轮激活的知识文件", self.hook("spec"))
 
-    def test_the_contract_records_this_rounds_knowledge_input(self) -> None:
-        """契约记这一轮的知识输入身份：没记、或知识原文之后变了，门禁点名位置与哪份变了；按新的一份重写就过。"""
-        self.write_contracts(context=False)
-        self.assertIn("没有记知识输入身份（契约顶层 knowledge_context）", self.hook("spec"))
-        self.write_contracts()
-        self.assertNotIn("knowledge_context", self.hook("spec"))
-        domain = self.ext / "devops" / "knowledge" / "constraints" / "neutral-domain.md"
-        domain.write_text(domain.read_text(encoding="utf-8") + "\n出口的标识只在入口生成。\n", encoding="utf-8")
-        self.assertIn(f"原文变了 {REF}", self.hook("spec"))
-        self.write_contracts()
-        self.assertNotIn("knowledge_context", self.hook("spec"))
-
-    def test_the_new_pattern_is_a_legal_choice(self) -> None:
-        """新模式一登记就能被选——在不在册查的是激活清单，不是一份写死的名单。"""
+        # 完整判断 + 已登记新模式 + 本轮 knowledge_context 一起通过
         chosen = self.fact("neutral-pattern", {"knowledge_kind": "patterns", "outcome": "selected",
                                                "rationale": "标识由入口生成、被后续两步消费，贯穿多步"})
         self.write_contracts(facts=self.judged() + [chosen])
-        self.assertNotIn("的契约 的事实", self.hook("spec"))
+        passed = self.hook("spec")
+        self.assertNotIn("的契约 的事实", passed)
+        self.assertNotIn("knowledge_context", passed)
 
-    def test_an_unregistered_pattern_is_still_refused(self) -> None:
-        """反面：没登记进激活清单的模式文件照样不是合法来源。"""
-        chosen = self.fact("neutral-pattern", {"knowledge_kind": "patterns", "outcome": "selected", "rationale": "自己想的模式"})
-        chosen["provenance"]["source_ref"] = "doc/extensions/devops/knowledge/design-patterns/我自己想的模式.md"
+        # 知识原文之后变化时点名具体文件，按新的一份重写后通过
+        domain = self.ext / "devops" / "knowledge" / "constraints" / "neutral-domain.md"
+        domain.write_text(domain.read_text(encoding="utf-8") + "\n出口的标识只在入口生成。\n", encoding="utf-8")
+        self.assertIn(f"原文变了 {REF}", self.hook("spec"))
         self.write_contracts(facts=self.judged() + [chosen])
-        self.assertIn("不是这一轮激活的知识文件", self.hook("spec"))
+        self.assertNotIn("knowledge_context", self.hook("spec"))
 
+
+#: 另一份规约里也有 NEU-01：编号相同、来源不同，要求实机证据
+OTHER_CONSTRAINT = """---
+name: 中性另一域
+kind: constraints
+form: entries
+applies_when: 需求有新增出口时：出口的实机表现
+domain: NEU
+---
+
+# 中性另一域
+
+| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证（执行体） | 探针 |
+|---|---|---|---|---|---|---|
+| NEU-01 | 另一域的同号条目：出口在弱网下也要给出结果 | 基线 | 有新增出口 | 弱网下给出结果 | 模型：核对超时分支。实机：弱网走查 | 无 |
+"""
 
 
 class ThePlanSideReadsTheSameSource(NeutralKnowledgeCase):
-    """plan 侧读同一份判断——中性域的适用条目要在契约里有实体扛着，must 认得回它。"""
+    """plan 侧读同一份判断——中性域的适用条目要在契约里有实体扛着，must 认得回它；同编号不同来源各自核 verify。"""
 
     def test_a_judgement_carried_by_an_entity_passes(self) -> None:
         self.write_contracts(EXIT_METHOD + "        must:\n" + must("NEU-01", "ut"))
@@ -438,16 +447,43 @@ class ThePlanSideReadsTheSameSource(NeutralKnowledgeCase):
         self.assertNotIn("没有实体扛着", message)
         self.assertNotIn("不是本施工单位承接的适用规约条目", message)
 
+        # 两份规约都有 NEU-01 时，各自按来源文件的执行体核 verify，互不混用
+        (self.ext / "devops" / "knowledge" / "constraints" / "neutral-other.md").write_text(OTHER_CONSTRAINT, encoding="utf-8")
+        manifest = self.ext / "devops" / "knowledge" / "manifest.yaml"
+        manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+            "  - {path: constraints/neutral-domain.md, enabled: true}\n",
+            "  - {path: constraints/neutral-domain.md, enabled: true}\n  - {path: constraints/neutral-other.md, enabled: true}\n"), encoding="utf-8")
+        other = self.fact("neutral-other", {"knowledge_kind": "constraints",
+                                            "items": [self.item("NEU-01", "applied", "出口要在弱网下给结果")]})
+        facts = [other, *[f for f in self.judged() if "neutral-other" not in f["provenance"]["source_ref"]]]
+        self.write_contracts(
+            "interfaces:\n  - class: 中性出口接口\n    file: src/exit.ets\n    methods:\n"
+            "      - name: emitWithTrace\n        must:\n" + must("NEU-01", "review")
+            + "      - name: emitOnWeakNetwork\n        must:\n"
+            + must("NEU-01", "review", "doc/extensions/devops/knowledge/constraints/neutral-other.md", "弱网下给出结果"),
+            facts=facts)
+        two_source_msg = self.hook("plan")
+        self.assertNotIn("emitWithTrace 的 NEU-01", two_source_msg, "中性域的 NEU-01 只要模型证据，review 就够")
+        self.assertIn("emitOnWeakNetwork 的 NEU-01 标了 verify: review，而该规约声明要「实机」证据", two_source_msg)
+        self.assertNotIn("一份知识一条适用性事实", two_source_msg)
+
     def test_a_judgement_with_no_entity_is_named(self) -> None:
         """适用却没人扛：知识在设计阶段就丢了。"""
         self.write_contracts(EXIT_METHOD)
         self.assertIn("判定适用的 NEU-01（devops/knowledge/constraints/neutral-domain.md", self.hook("plan"))
 
     def test_the_retired_files_object_carries_nothing(self) -> None:
-        """1.x 把义务挂在 files 对象上；2.0 的 files 只是预测的实现文件（原生读取时规整成路径）：
-        挂在上面的义务不算有实体承担，对应的判断被点名。"""
+        """1.x files 不算实体承担；下游 verify 按阶段分派且不按编号前缀写死，非本阶段不认领。"""
         self.write_contracts("files:\n  - path: src/exit.ets\n    must:\n" + must("NEU-01", "ut").replace("          ", "      "))
         self.assertIn("判定适用的 NEU-01（devops/knowledge/constraints/neutral-domain.md", self.hook("plan"), "files 对象上的义务被当成了实体承担")
+
+        (self.feature_root / "ut").mkdir(parents=True, exist_ok=True)
+        self.write_contracts(EXIT_METHOD + "        must:\n" + must("NEU-01", "ut"))
+        ut_msg = self.hook("ut")
+        self.assertIn("NEU-01", ut_msg, f"ut 阶段没把中性域的义务列进来——分派按编号前缀写死了：{ut_msg}")
+
+        self.write_contracts(EXIT_METHOD + "        must:\n" + must("NEU-01", "device"))
+        self.assertNotIn("NEU-01", self.hook("ut"))
 
     def test_an_obligation_outside_the_judgement_is_named(self) -> None:
         """反过来也不许多出来：不适用的条目上挂义务，两处说法对不上。"""
@@ -455,34 +491,8 @@ class ThePlanSideReadsTheSameSource(NeutralKnowledgeCase):
         self.assertIn(f"must 出自 {REF}#NEU-02，它不是本施工单位承接的适用规约条目", self.hook("plan"))
 
 
-class TheObligationReachesTheDownstream(NeutralKnowledgeCase):
-    """约束的消费者不止 plan —— `must.verify` 是四阶段分派的单源。
-
-    这一条验的是**分派不按编号前缀写死**：机制从没见过 NEU 这个域，
-    但只要契约里挂着它、`verify` 写了 `ut`，ut 阶段就该把它当成本阶段的义务。
-    """
-
-    def ut_check(self, verify: str) -> str:
-        self.write_contracts(EXIT_METHOD + "        must:\n" + must("NEU-01", verify))
-        (self.feature_root / "ut").mkdir(parents=True, exist_ok=True)
-        return self.hook("ut")
-
-    def test_the_new_rule_is_dispatched_to_ut(self) -> None:
-        """挂了 verify: ut 的中性条目，ut 阶段认它——报错点名的是 NEU-01。"""
-        message = self.ut_check("ut")
-        self.assertIn("NEU-01", message, f"ut 阶段没把中性域的义务列进来——分派按编号前缀写死了：{message}")
-
-    def test_a_rule_for_another_phase_is_not_claimed_here(self) -> None:
-        """反面：verify 写的是别的阶段，ut 就不该认领它。"""
-        self.assertNotIn("NEU-01", self.ut_check("device"))
-
-
 class TheAcceptanceBridgeKeepsEveryEntry(NeutralKnowledgeCase):
-    """acceptance 桥接一对多：同一条规约的多个验收条目逐条核，不能只留最后一条。
-
-    旧实现 `Map.set(rule, 单条)` 在同 rule 多条 AC 时静默只留最后一条——
-    作者桥接了两条，下游只验一条。解析失败也要接住报出来，不能当空集合放行。
-    """
+    """acceptance 桥接一对多：同一条规约的多个验收条目逐条核，boundaries 与 criteria 同源；异常引用逐条诊断。"""
 
     BRIDGE = f"    knowledge_refs: [{REF}#NEU-01]\n"
 
@@ -506,113 +516,56 @@ class TheAcceptanceBridgeKeepsEveryEntry(NeutralKnowledgeCase):
                 "  - id: AC-2\n" + self.BRIDGE + "    description: 重试路径复用同一标识\n") + body
 
     def test_two_entries_same_rule_must_both_be_covered(self) -> None:
-        """同 rule 的 AC-1/AC-2 只覆盖第二条：第一条必须被点名。"""
-        self.write_acceptance(self.acceptance_with(""))
-        self.cover(["AC-2"])
-        message = self.ut_message()
-        self.assertIn("AC-1", message, f"只验最后一条的话 AC-1 就静默溜了：{message}")
-        self.assertNotIn("AC-2 在 UT 侧找不到覆盖证据", message)
+        """一对多覆盖、普通业务 AC 豁免、boundaries 双向计入、Spec 缺承接点名与五类异常引用诊断。"""
+        self.write_contracts(EXIT_METHOD + "        must:\n" + must("NEU-01", "ut"))
+        (self.feature_root / "ut").mkdir(parents=True, exist_ok=True)
 
-    def test_both_entries_covered_and_plain_business_ac_not_flagged(self) -> None:
-        """两条全覆盖通过；没有 knowledge_refs 的普通业务验收不误报。"""
+        # 1) 同 rule 多条 AC 与普通业务 AC：仅覆盖第二条时点名 AC-1，全覆盖后均不误报
         self.write_acceptance(self.acceptance_with("  - id: AC-9\n    description: 与规约无关的普通业务验收点\n"))
+        self.cover(["AC-2"])
+        partial = self.hook("ut")
+        self.assertIn("AC-1", partial, f"只验最后一条的话 AC-1 就静默溜了：{partial}")
+        self.assertNotIn("AC-2 在 UT 侧找不到覆盖证据", partial)
+        self.assertNotIn("AC-9", partial)
+        self.assertNotIn("没写 id", partial)
+
         self.cover(["AC-1", "AC-2"])
-        message = self.ut_message()
-        self.assertNotIn("找不到覆盖证据", message)
-        self.assertNotIn("AC-9", message)
-        self.assertNotIn("没写 id", message)
+        covered = self.hook("ut")
+        self.assertNotIn("找不到覆盖证据", covered)
+        self.assertNotIn("AC-9", covered)
+        self.assertNotIn("没写 id", covered)
 
-    def test_an_entry_from_another_file_does_not_count(self) -> None:
-        """同编号、出自别的规约文件的条目不算承接这一条义务：按「知识文件 + 编号」认。"""
-        self.write_acceptance("criteria:\n  - id: AC-1\n    knowledge_refs: [doc/extensions/devops/knowledge/constraints/neutral-other.md#NEU-01]\n")
-        self.cover(["AC-1"])
-        self.assertIn(f"没有 knowledge_refs 列着 {REF}#NEU-01 的验收条目", self.ut_message())
-
-
-    def test_an_entry_without_an_id_is_named(self) -> None:
-        """按编号回查覆盖证据的前提是有编号——缺 id 要逐条点名。"""
-        self.write_acceptance("criteria:\n  - id: AC-1\n" + self.BRIDGE + "  -" + self.BRIDGE[3:])
-        self.cover(["AC-1"])
-        self.assertIn("没写 id", self.ut_message())
-
-
-    def test_a_broken_acceptance_is_surfaced_not_treated_as_empty(self) -> None:
-        """解析失败接住报出来——当空集合放行，义务就全部静默失去验收条目。"""
-        self.write_acceptance("criteria:\n - id: x\n  bad: [\n")
-        self.assertIn("解析失败", self.ut_message())
-
-    def test_a_section_that_is_not_a_list_is_named(self) -> None:
-        """集合写成一句话：原生读规格时点名是哪个集合，扩展照样报义务没有验收承接，不当空集合放行。"""
-        self.write_acceptance("criteria: 还没写\n")
-        message = self.ut_message()
-        self.assertIn("$.criteria: 类型不符：期望 array", message)
-        self.assertIn(f"没有 knowledge_refs 列着 {REF}#NEU-01", message)
-
-
-    def test_an_empty_reference_list_is_named(self) -> None:
-        """`knowledge_refs: []` 与「没写这个字段」不是一回事：后者是普通业务验收。"""
-        self.write_acceptance("criteria:\n  - id: AC-1\n" + self.BRIDGE + "  - id: AC-2\n    knowledge_refs: []\n")
-        message = self.ut_message()
-        self.assertIn("knowledge_refs 不是条目引用列表", message)
-        self.assertIn("AC-2", message)
-
-    def test_boundaries_count_for_spec_and_ut_alike(self) -> None:
-        """spec 核桥接、UT/testing 按桥接分派，读的是同一组集合：criteria + boundaries。"""
+        # 2) boundaries 在 spec 与 UT 同样计入桥接
         self.write_acceptance("boundaries:\n  - id: BD-1\n" + self.BRIDGE)
         self.cover(["BD-1"])
-        message = self.ut_message()
-        self.assertNotIn("门禁按它把验收条目认回", message, f"boundaries 的条目该计入 UT 桥：{message}")
-        self.assertNotIn("没有验收条目承接", self.hook("spec"), "boundaries 的条目该计入 spec 的桥")
+        self.assertNotIn("门禁按它把验收条目认回", self.hook("ut"))
+        self.assertNotIn("没有验收条目承接", self.hook("spec"))
 
-    def test_spec_names_a_judgement_the_acceptance_does_not_carry(self) -> None:
-        self.write_contracts()
+        # 3) Spec 承接缺失点名
         self.write_acceptance("criteria:\n  - id: AC-9\n    description: 普通业务验收\n")
-        self.assertIn("判定适用的 NEU-01（devops/knowledge/constraints/neutral-domain.md）由本施工单位承接，没有验收条目承接", self.hook("spec"))
+        self.assertIn("判定适用的 NEU-01（devops/knowledge/constraints/neutral-domain.md）由本施工单位承接，没有验收条目承接",
+                      self.hook("spec"))
 
-
-#: 另一份规约里也有 NEU-01：编号相同、来源不同，要求实机证据
-OTHER_CONSTRAINT = """---
-name: 中性另一域
-kind: constraints
-form: entries
-applies_when: 需求有新增出口时：出口的实机表现
-domain: NEU
----
-
-# 中性另一域
-
-| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证（执行体） | 探针 |
-|---|---|---|---|---|---|---|
-| NEU-01 | 另一域的同号条目：出口在弱网下也要给出结果 | 基线 | 有新增出口 | 弱网下给出结果 | 模型：核对超时分支。实机：弱网走查 | 无 |
-"""
-
-
-class TheSameIdFromTwoFiles(NeutralKnowledgeCase):
-    """两份规约都有 NEU-01：激活照常，判断与义务按「来源文件 + 编号」认，各自按自己那一条的执行体核 verify。"""
-
-    def setUp(self) -> None:
-        super().setUp()
-        (self.ext / "devops" / "knowledge" / "constraints" / "neutral-other.md").write_text(OTHER_CONSTRAINT, encoding="utf-8")
-        manifest = self.ext / "devops" / "knowledge" / "manifest.yaml"
-        manifest.write_text(manifest.read_text(encoding="utf-8").replace(
-            "  - {path: constraints/neutral-domain.md, enabled: true}\n",
-            "  - {path: constraints/neutral-domain.md, enabled: true}\n  - {path: constraints/neutral-other.md, enabled: true}\n"), encoding="utf-8")
-
-
-    def test_each_must_follows_its_own_source(self) -> None:
-        other = self.fact("neutral-other", {"knowledge_kind": "constraints",
-                                            "items": [self.item("NEU-01", "applied", "出口要在弱网下给结果")]})
-        facts = [other, *[f for f in self.judged() if "neutral-other" not in f["provenance"]["source_ref"]]]
-        self.write_contracts(
-            "interfaces:\n  - class: 中性出口接口\n    file: src/exit.ets\n    methods:\n"
-            "      - name: emitWithTrace\n        must:\n" + must("NEU-01", "review")
-            + "      - name: emitOnWeakNetwork\n        must:\n"
-            + must("NEU-01", "review", "doc/extensions/devops/knowledge/constraints/neutral-other.md", "弱网下给出结果"),
-            facts=facts)
-        message = self.hook("plan")
-        self.assertNotIn("emitWithTrace 的 NEU-01", message, "中性域的 NEU-01 只要模型证据，review 就够")
-        self.assertIn("emitOnWeakNetwork 的 NEU-01 标了 verify: review，而该规约声明要「实机」证据", message)
-        self.assertNotIn("一份知识一条适用性事实", message)
+        # 4) 异常引用与坏 YAML：同一工作区不重复建场，逐条诊断并止住
+        self.cover(["AC-1"])
+        bad_cases = [
+            ("other_file", "criteria:\n  - id: AC-1\n    knowledge_refs: [doc/extensions/devops/knowledge/constraints/neutral-other.md#NEU-01]\n",
+             [f"没有 knowledge_refs 列着 {REF}#NEU-01 的验收条目"]),
+            ("missing_id", "criteria:\n  - id: AC-1\n" + self.BRIDGE + "  -" + self.BRIDGE[3:],
+             ["没写 id"]),
+            ("empty_refs", "criteria:\n  - id: AC-1\n" + self.BRIDGE + "  - id: AC-2\n    knowledge_refs: []\n",
+             ["knowledge_refs 不是条目引用列表", "AC-2"]),
+            ("non_list_section", "criteria: 还没写\n",
+             ["$.criteria: 类型不符：期望 array", f"没有 knowledge_refs 列着 {REF}#NEU-01"]),
+            ("broken_yaml", "criteria:\n - id: x\n  bad: [\n",
+             ["解析失败"]),
+        ]
+        for label, text, expected in bad_cases:
+            with self.subTest(bad_case=label):
+                self.write_acceptance(text)
+                msg = self.hook("ut")
+                for snippet in expected:
+                    self.assertIn(snippet, msg)
 
 
 if __name__ == "__main__":

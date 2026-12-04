@@ -166,7 +166,7 @@ class CompositeCoverageTest(unittest.TestCase):
                          "终点变了，上面的能力登记要跟着核")
 
 
-    def test_system_case_pulls_everything_from_the_requirement_system(self) -> None:
+    def test_system_case_keeps_the_rich_business_material(self) -> None:
         case = definition("auto-topup")
         self.assertTrue(case["system"])
         system = CASES / "auto-topup" / "system"
@@ -180,28 +180,20 @@ class CompositeCoverageTest(unittest.TestCase):
         self.assertEqual("SR90006", ar["parentNo"])
         self.assertEqual("RR90006", ar["rrNo"])
 
-    def test_system_case_keeps_the_rich_business_material(self) -> None:
         text = case_text("auto-topup")
         for token in ("getAutoTopupPolicy", "wallet_auto_topup_contract", "contractNo",
                       "扣款成功但写卡未完成", "单日充值上限", "免密", "脱敏",
                       "唯一真源", "连续 3 次"):
             self.assertIn(token, text)
 
-    def test_system_case_leaves_the_ui_material_off_the_system(self) -> None:
-        """系统上只写到「图见原稿」为止，界面本身在人手上那份 docx 里。
-
-        这是本 Case 的材料关卡：模型要自己发现界面部分讲不下去、开口要，
-        才会拿到补料。产品正文里把界面画完，这一关就白设了。
-        """
+        # 系统上只写到「图见原稿」为止，界面本身在人手上那份 docx 里。
         prd = (CASES / "auto-topup/system/RR90006/prd.md").read_text(encoding="utf-8")
         self.assertIn("见原稿", prd)
         self.assertNotIn("![", prd)
-        supplements = [item for item in definition("auto-topup")["supplements"]
-                       if item.get("kind") != "meeting"]
+        supplements = [item for item in case["supplements"] if item.get("kind") != "meeting"]
         self.assertEqual(1, len(supplements))
         self.assertEqual("on_request", supplements[0]["deliver"])
-        self.assertTrue((CASES / "auto-topup/supplements"
-                         / supplements[0]["file"]).is_file())
+        self.assertTrue((CASES / "auto-topup/supplements" / supplements[0]["file"]).is_file())
 
     def test_system_case_holds_a_meeting_record_after_the_archived_docs(self) -> None:
         """会议记录要真的带着文档里没有的变化与没收敛的事，并且转换得出文本。

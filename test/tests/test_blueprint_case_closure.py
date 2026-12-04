@@ -491,30 +491,31 @@ class TheCandidatesClaimTheRequiredObligations(unittest.TestCase):
         unit.write_bytes(unit.read_bytes().replace(before.encode(), digest().encode())
                          .replace(stamp(before_text).encode(), stamp(canonical.read_text(encoding="utf-8")).encode()))
 
-    def test_an_unclaimed_required_decision_is_named_and_nothing_is_written(self) -> None:
-        got = self.unclaimed
-        self.assertNotEqual(0, got["proc"].returncode)
-        message = " ".join(issue["message"] for issue in got["result"]["issues"])
-        self.assertIn("change_unit_design_closure_incomplete", message)
-        self.assertIn("decision:balance-refresh-policy", message, "没点名要认领的承载")
-        self.assertTrue(got["candidates_kept"], "被拒的候选要留着，改了再接受")
-        self.assertFalse(got["unit_written"], "被拒时写了施工单位")
-
-    def test_a_not_applicable_gap_needs_no_claim(self) -> None:
-        got = self.not_applicable
-        self.assertEqual(0, got["proc"].returncode, got["proc"].stdout[-1500:])
-        self.assertEqual([UNIT], [unit["change_unit_id"] for unit in got["result"]["accepted"]])
-        self.assertEqual([UNIT], got["result"]["ready_ids"])
-        self.assertFalse(got["candidates_kept"], "接受成功后原生删除候选")
-
     def test_an_open_decision_the_unit_carries_refuses_construction(self) -> None:
-        got = self.open_decision
-        self.assertNotEqual(0, got["proc"].returncode)
-        message = " ".join(issue["message"] for issue in got["result"]["issues"])
-        self.assertIn("change_unit_current_design_unresolved", message)
-        self.assertIn("decision:balance-refresh-policy", message)
-        self.assertTrue(got["candidates_kept"])
-        self.assertFalse(got["unit_written"])
+        with self.subTest("unclaimed_required_decision"):
+            got = self.unclaimed
+            self.assertNotEqual(0, got["proc"].returncode)
+            message = " ".join(issue["message"] for issue in got["result"]["issues"])
+            self.assertIn("change_unit_design_closure_incomplete", message)
+            self.assertIn("decision:balance-refresh-policy", message, "没点名要认领的承载")
+            self.assertTrue(got["candidates_kept"], "被拒的候选要留着，改了再接受")
+            self.assertFalse(got["unit_written"], "被拒时写了施工单位")
+
+        with self.subTest("not_applicable_gap"):
+            got = self.not_applicable
+            self.assertEqual(0, got["proc"].returncode, got["proc"].stdout[-1500:])
+            self.assertEqual([UNIT], [unit["change_unit_id"] for unit in got["result"]["accepted"]])
+            self.assertEqual([UNIT], got["result"]["ready_ids"])
+            self.assertFalse(got["candidates_kept"], "接受成功后原生删除候选")
+
+        with self.subTest("open_decision"):
+            got = self.open_decision
+            self.assertNotEqual(0, got["proc"].returncode)
+            message = " ".join(issue["message"] for issue in got["result"]["issues"])
+            self.assertIn("change_unit_current_design_unresolved", message)
+            self.assertIn("decision:balance-refresh-policy", message)
+            self.assertTrue(got["candidates_kept"])
+            self.assertFalse(got["unit_written"])
 
 
 def review_inputs(root: Path) -> dict:
@@ -730,8 +731,7 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
             self.report.write_text(self.reply, encoding="utf-8")
         self.assertTrue(any("必审输入既没出现在 examined_inputs 也没列进 unreviewed" in p and "acceptance" in p for p in got), got)
 
-    def test_related_knowledge_the_audience_keeps_out_is_a_gap(self) -> None:
-        """S03 2.0 业务清单合同：启用且关联时即使带旧 audience/summary 字段，作者与独审均照常收到路径和正文且收口通过；停用时不发送，旧字段不改变结论。"""
+        # S03 2.0 业务清单合同：启用且关联时即使带旧 audience/summary 字段，作者与独审均照常收到路径和正文且收口通过；停用时不发送
         obs_path = "doc/extensions/devops/knowledge/constraints/observability.md"
         manifest = self.root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
         kept = manifest.read_bytes()
@@ -748,7 +748,6 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
             return proc.stdout
 
         try:
-            # 1) 启用 + 旧 audience/summary 元字段：作者与独审均收到真实路径与正文，必审输入包含它且无受众冲突
             manifest.write_bytes(kept.decode("utf-8").replace(
                 line, '  - {path: constraints/observability.md, enabled: true, audience: [spec], summary: "旧摘要"}\n').encode("utf-8"))
             for role in ("author", "reviewer"):
@@ -763,7 +762,6 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
             self.assertFalse([g for g in ri_on["gaps"] if "登记与消费者冲突" in g], ri_on["gaps"])
             self.assertEqual([], self.check_report(self.root))
 
-            # 2) 停用（即使附带旧 audience: [plan]）：作者与独审均不发送该正文，且必审输入不包含该已停用知识
             manifest.write_bytes(kept.decode("utf-8").replace(
                 line, '  - {path: constraints/observability.md, enabled: false, audience: [plan], summary: "旧摘要"}\n').encode("utf-8"))
             for role in ("author", "reviewer"):
@@ -831,34 +829,6 @@ class ARequestedPlanBodyIsAStageOutput(unittest.TestCase):
         rel = f"doc/features/{BLUEPRINT}/{UNIT}/plan/plan.md"
         self.assertIn({"key": rel, "required": True, "missing": True, "output": True}, self.got["inputs"])
         self.assertTrue(any("本阶段要交的 plan/plan.md 还没写出" in g for g in self.got["gaps"]), self.got["gaps"])
-
-
-class OneUnitShortIsNotTheWholeRequirement(unittest.TestCase):
-    """多个施工单位：逐个列身份与结论，有一个没到整单就没到。
-
-    **分支消费用例**：原生观测结果由这里给出（夹具只有一个施工单位），只核扩展这一侧怎么汇总；真实原生判定见上面两类。
-    """
-
-    FROZEN = {"status": "frozen", "source": "feature", "phase_chain": ["coding"]}
-    NATIVE = {"blueprint": {"status": "ok", "admitted": True, "projection": "valid", "issues": []}, "problems": [], "units": [
-        {"change_unit_id": "a", "feature_id": "cu-a", "feature_path": "doc/features/bp/a", "scope": FROZEN,
-         "design": {"verdict": "constructable", "issues": []},
-         "phases": {"spec": {"kind": "satisfied", "obligations": ["acceptance-context:candidate"], "unsatisfied": [], "issues": []}}},
-        {"change_unit_id": "b", "feature_id": "cu-b", "feature_path": "doc/features/bp/b", "scope": FROZEN,
-         "design": {"verdict": "constructable", "issues": []},
-         "phases": {"spec": {"kind": "satisfied", "obligations": ["acceptance-context:candidate"], "unsatisfied": [],
-                             "issues": ["acceptance-context:candidate: input binding stale doc/features/bp/blueprint/component-blueprint.yaml"]}}}]}
-
-    def test_the_unit_that_is_short_is_named(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(end_target, "observe_native", return_value=self.NATIVE):
-            facts = end_target.observe(Path(tmp), "doc/features", "REQ", {"kind": "phase", "phase": "spec"},
-                                       case={"blueprint_id": "bp"}, story_build=STORY_BUILD)
-        self.assertFalse(facts["reached"])
-        self.assertEqual({"a": "reused", "b": "open"}, {u["change_unit_id"]: u["phases"]["spec"]["state"] for u in facts["units"]})
-        self.assertEqual(1, len(facts["missing"]))
-        self.assertIn("施工单位 b 的 acceptance-context:candidate: input binding stale", facts["missing"][0])
-        self.assertEqual(("b", "spec"), end_target.first_open(facts))
 
 
 class TheStoryEndIsTheDeliveryGate(TheStoryIsReviewedRegisteredAndDeliveredCase):
@@ -1646,6 +1616,31 @@ class TheStoryToPlanTargetAggregatesPlanAndStory(unittest.TestCase):
             self.assertFalse(bad_ver["units"][0]["phases"]["plan"]["native"]["verifier"]["ok"])
         finally:
             self.report_path.write_bytes(kept_report)
+
+        # 5) 多施工单位：有一个没到整单就没到，点名缺口施工单位与状态
+        frozen = {"status": "frozen", "source": "feature", "phase_chain": ["coding"]}
+        multi_spec_short = {
+            "blueprint": {"status": "ok", "admitted": True, "projection": "valid", "issues": []},
+            "problems": [],
+            "units": [
+                {"change_unit_id": "a", "feature_id": "cu-a", "feature_path": "doc/features/bp/a", "scope": frozen,
+                 "design": {"verdict": "constructable", "issues": []},
+                 "phases": {"spec": {"kind": "satisfied", "obligations": ["acceptance-context:candidate"], "unsatisfied": [], "issues": []}}},
+                {"change_unit_id": "b", "feature_id": "cu-b", "feature_path": "doc/features/bp/b", "scope": frozen,
+                 "design": {"verdict": "constructable", "issues": []},
+                 "phases": {"spec": {"kind": "satisfied", "obligations": ["acceptance-context:candidate"], "unsatisfied": [],
+                                     "issues": ["acceptance-context:candidate: input binding stale doc/features/bp/blueprint/component-blueprint.yaml"]}}},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(end_target, "observe_native", return_value=multi_spec_short):
+            short = end_target.observe(Path(tmp), "doc/features", "REQ", {"kind": "phase", "phase": "spec"},
+                                       case={"blueprint_id": "bp"}, story_build=STORY_BUILD)
+        self.assertFalse(short["reached"])
+        self.assertEqual({"a": "reused", "b": "open"}, {u["change_unit_id"]: u["phases"]["spec"]["state"] for u in short["units"]})
+        self.assertEqual(1, len(short["missing"]))
+        self.assertIn("施工单位 b 的 acceptance-context:candidate: input binding stale", short["missing"][0])
+        self.assertEqual(("b", "spec"), end_target.first_open(short))
 
     def test_spec_only_frozen_and_multi_cu_short_are_rejected_for_story_to_plan(self) -> None:
         # 1) 只请求 Spec 后冻结（plan 不在 phase_chain，requested_results 无 plan.md）→ 绝不假绿

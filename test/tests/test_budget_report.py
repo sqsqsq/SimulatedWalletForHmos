@@ -89,6 +89,9 @@ class SyntheticHistory(unittest.TestCase):
         self.assertEqual(1, e["total"]["files_added"])
         self.assertNotIn("knowledge/k.md", e["files"])
         self.assertEqual({"hooks", "skills"}, set(e["by_module"]))
+        c = self.r["control"]
+        self.assertEqual({"id": "t", "G": 4, "control_g": 3, "within": False}, c["version"])
+        self.assertEqual(("interim_ceiling", True), (c["categories"]["hooks_mjs"]["bound_in_force"], c["categories"]["hooks_mjs"]["within"]))
 
     def test_series_invested_churn_and_peak(self):
         self.assertEqual([self.c1, self.c2, br.WORKTREE], [s["at"] for s in self.r["series"]])
@@ -113,21 +116,15 @@ class SyntheticHistory(unittest.TestCase):
         self.assertEqual(3, p["invested"]["by_scope"]["技能"]["G"])
 
     def test_named_confirmation_closes_the_band(self):
+        for pid in ("p-no-by", "p-blank-by"):
+            with self.subTest(pid):
+                built = br.build(self.root, self.ledger, None, br.WORKTREE, pid, None)
+                c = built["package"]["control"]
+                self.assertEqual(("125–150%", True, []), (c["band"], c["confirmation_missing"], c["confirmations"]))
+                self.assertIn("缺具名确认", br.markdown(built))
         r = br.build(self.root, self.ledger, None, br.WORKTREE, "p-ok", None)
         self.assertFalse(r["package"]["control"]["confirmation_missing"])
         self.assertEqual(1, len(r["package"]["control"]["confirmations"]))
-
-    def test_confirmation_without_a_name_is_still_missing(self):
-        for pid in ("p-no-by", "p-blank-by"):
-            with self.subTest(pid):
-                c = br.build(self.root, self.ledger, None, br.WORKTREE, pid, None)["package"]["control"]
-                self.assertEqual(("125–150%", True, []), (c["band"], c["confirmation_missing"], c["confirmations"]))
-                self.assertIn("缺具名确认", br.markdown(br.build(self.root, self.ledger, None, br.WORKTREE, pid, None)))
-
-    def test_control_only_reports(self):
-        c = self.r["control"]
-        self.assertEqual({"id": "t", "G": 4, "control_g": 3, "within": False}, c["version"])
-        self.assertEqual(("interim_ceiling", True), (c["categories"]["hooks_mjs"]["bound_in_force"], c["categories"]["hooks_mjs"]["within"]))
 
     def test_commit_endpoint_and_unknown_package(self):
         r = br.build(self.root, self.ledger, self.base, self.c2, None, 1)
@@ -193,16 +190,14 @@ class SecondParentBaseline(unittest.TestCase):
         self.assertEqual((1, 0), (p["endpoint"]["total"]["G"], p["endpoint"]["total"]["X"]))
         self.assertEqual((1, 0), (p["invested"]["total"]["G"], p["invested"]["total"]["X"]))
         self.assertEqual(0.1, p["control"]["R"])
+        r_linear = br.build(self.root, self.ledger, self.m1, self.merge, None, None)
+        self.assertTrue(r_linear["applicability"]["first_parent"])
+        self.assertEqual((1, 0), (r_linear["invested"]["total"]["G"], r_linear["invested"]["total"]["X"]))
 
     def test_a_package_starting_off_the_line_is_a_failed_precondition(self):
         with self.assertRaises(br.ReportError) as caught:
             br.build(self.root, self.ledger, None, self.merge, "side-line", None)
         self.assertIn("first-parent", str(caught.exception))
-
-    def test_a_linear_baseline_keeps_the_series(self):
-        r = br.build(self.root, self.ledger, self.m1, self.merge, None, None)
-        self.assertTrue(r["applicability"]["first_parent"])
-        self.assertEqual((1, 0), (r["invested"]["total"]["G"], r["invested"]["total"]["X"]))
 
 
 class BaseLayoutMigration(unittest.TestCase):

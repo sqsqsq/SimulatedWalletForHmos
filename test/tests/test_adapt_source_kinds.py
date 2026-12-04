@@ -197,14 +197,10 @@ class BasePackageAndAdapterOwnership(InPlaceAdaptCase):
         self.assertEqual(1, chk.returncode, "缺真实对接层时 --check 不应通过")
         self.assertIn("story.js", self.out(chk))
 
-    def test_a_base_upgrade_never_overwrites_business_adapters(self) -> None:
-        target = self.blank_repo("BizA")
-        self.adapt("--apply", target)
         self.write_adapters(target, "BizA 的真实现")
         self.commit(target, "自己实现对接层")
-
-        proc = self.adapt("--apply", target)
-        self.assertEqual(0, proc.returncode, self.out(proc))
+        again = self.adapt("--apply", target)
+        self.assertEqual(0, again.returncode, self.out(again))
         self.assertIn("BizA 的真实现", self.adapter_text(target))
         self.assertEqual("present", self.status_json(target)["target"]["adapters"]["status"])
 
@@ -220,48 +216,23 @@ class BasePackageAndAdapterOwnership(InPlaceAdaptCase):
 
 
 class TheAdapterBlocks(InPlaceAdaptCase):
-    """演进块：未适配目标拿到知识与对接层两块；坏演进记录写前停。"""
-
-    def test_an_unadapted_target_gets_every_block(self) -> None:
-        target = self.blank_repo("BizA")
-        proc = self.adapt("--apply", target)
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        got = self.status_json(target)
-        self.assertIsNone(got["target"]["adapted_for"])
-        self.assertEqual({"知识", "对接层"}, set(got["items"]), "跟进只有知识与对接层两块")
-        for block, items in got["items"].items():
-            with self.subTest(block=block):
-                self.assertTrue(items, f"{block} 一条都没列")
-        self.assertTrue(any(i.startswith("1.9.4：") for i in got["items"]["对接层"]))
-        self.assertEqual(change_versions(PKG_DEVOPS, "知识")[0], got["items"]["知识"][0].split("：", 1)[0],
-                         "知识没从最早一节（基线）列起")
-
-    def test_the_installed_version_is_a_fact_not_a_filter(self) -> None:
-        target = self.blank_repo("BizA")
-        self.adapt("--apply", target)
-        self.set_plugin_version(target, "1.9.6")
-        got = self.status_json(target)
-        self.assertEqual("1.9.6", got["target"]["version"])
-        self.assertEqual({"知识", "对接层"}, set(got["items"]))
-        self.assertTrue(any(i.startswith("1.9.5：") for i in got["items"]["知识"]), "按装的版本筛掉了知识条目")
-
-    def test_an_indented_sub_item_stops_before_writing(self) -> None:
-        target = self.blank_repo("BizA")
-        changes = target / "doc/extensions/devops/base/skills/story-adaptation/reference/upgrade-changes.md"
-        changes.write_text(changes.read_text(encoding="utf-8") + "  - 缩进的子项\n", encoding="utf-8")
-        proc = self.adapt("--apply", target)
-        self.assertEqual(2, proc.returncode, self.out(proc))
-        self.assertIn("不用子项", self.out(proc))
+    """演进块：坏演进记录（缩进子项与缺块标签）均写前停，零写入。"""
 
     def test_an_entry_without_a_block_stops_before_writing(self) -> None:
         target = self.blank_repo("BizA")
         changes = target / "doc/extensions/devops/base/skills/story-adaptation/reference/upgrade-changes.md"
-        changes.write_text(changes.read_text(encoding="utf-8") + "- 没标块的一条\n", encoding="utf-8")
-        before = self.snapshot(target)
-        proc = self.adapt("--apply", target)
-        self.assertEqual(2, proc.returncode, self.out(proc))
-        self.assertIn("没有块标签", self.out(proc))
-        self.assertEqual(before, self.snapshot(target), "停之前已经写过盘了")
+        orig = changes.read_text(encoding="utf-8")
+        for label, extra, needle in (
+            ("indented_sub_item", "  - 缩进的子项\n", "不用子项"),
+            ("missing_block", "- 没标块的一条\n", "没有块标签"),
+        ):
+            with self.subTest(bad=label):
+                changes.write_text(orig + extra, encoding="utf-8")
+                before = self.snapshot(target)
+                proc = self.adapt("--apply", target)
+                self.assertEqual(2, proc.returncode, self.out(proc))
+                self.assertIn(needle, self.out(proc))
+                self.assertEqual(before, self.snapshot(target), "停之前已经写过盘了")
 
 
 class HostBridgesAndLineEndings(InPlaceAdaptCase):
@@ -291,6 +262,15 @@ class WhatTheTargetGets(InPlaceAdaptCase):
     def test_the_usage_record_can_be_added_and_its_work_files_cannot(self) -> None:
         target = self.blank_repo("BizU")
         self.write_adapters(target, "BizU")
+        (target / ".gitignore").write_text("doc/\n", encoding="utf-8")
+        self.commit(target, "doc 整个不入库")
+        parent_apply = self.adapt("--apply", target)
+        self.assertIn("仍被 .gitignore:1:doc/", self.out(parent_apply))
+        parent_check = self.adapt("--check", target)
+        self.assertNotEqual(0, parent_check.returncode)
+        self.assertIn("使用记录 doc/usage.json 被", self.out(parent_check))
+
+        (target / "doc" / "usage.json").unlink(missing_ok=True)
         (target / ".gitignore").write_text("doc/*\n!doc/features/\n", encoding="utf-8")
         self.commit(target, "doc 下的文件默认不入库")
         self.assertFalse(self.git_add_takes(target, "doc/usage.json"), "前提不成立：规则本来就没挡住")
@@ -335,16 +315,6 @@ class WhatTheTargetGets(InPlaceAdaptCase):
         self.assertEqual(0, back.returncode, self.out(back))
         self.assertNotIn("采集限制", self.out(back))
 
-    def test_a_parent_directory_rule_is_named_not_papered_over(self) -> None:
-        target = self.blank_repo("BizV")
-        (target / ".gitignore").write_text("doc/\n", encoding="utf-8")
-        self.commit(target, "doc 整个不入库")
-        proc = self.adapt("--apply", target)
-        self.assertIn("仍被 .gitignore:1:doc/", self.out(proc))
-        check = self.adapt("--check", target)
-        self.assertNotEqual(0, check.returncode)
-        self.assertIn("使用记录 doc/usage.json 被", self.out(check))
-
     def test_a_target_knowledge_registration_framework_rejects_stops_before_writing(self) -> None:
         target = self.blank_repo("BizBadK")
         self.adapt("--apply", target)
@@ -381,10 +351,27 @@ class WhatTheTargetGets(InPlaceAdaptCase):
 class IdentityAndUpgrade(InPlaceAdaptCase):
     def test_the_version_follows_the_package(self) -> None:
         target = self.blank_repo("BizA")
-        self.adapt("--apply", target)
+        proc = self.adapt("--apply", target)
+        self.assertEqual(0, proc.returncode, self.out(proc))
         pkg = (DEV_SOURCE / "devops" / "manifest.yaml").read_text(encoding="utf-8")
         version = next(l for l in pkg.splitlines() if l.startswith("version:"))
         self.assertIn(version, (target / "doc" / "extensions" / "devops" / "manifest.yaml").read_text(encoding="utf-8"))
+
+        got = self.status_json(target)
+        self.assertIsNone(got["target"]["adapted_for"])
+        self.assertEqual({"知识", "对接层"}, set(got["items"]), "跟进只有知识与对接层两块")
+        for block, items in got["items"].items():
+            with self.subTest(block=block):
+                self.assertTrue(items, f"{block} 一条都没列")
+        self.assertTrue(any(i.startswith("1.9.4：") for i in got["items"]["对接层"]))
+        self.assertEqual(change_versions(PKG_DEVOPS, "知识")[0], got["items"]["知识"][0].split("：", 1)[0],
+                         "知识没从最早一节（基线）列起")
+
+        self.set_plugin_version(target, "1.9.6")
+        got_196 = self.status_json(target)
+        self.assertEqual("1.9.6", got_196["target"]["version"])
+        self.assertEqual({"知识", "对接层"}, set(got_196["items"]))
+        self.assertTrue(any(i.startswith("1.9.5：") for i in got_196["items"]["知识"]), "按装的版本筛掉了知识条目")
 
     def test_every_skill_gets_a_framework_owned_entry_pointing_to_base(self) -> None:
         """S41 单桥合同：2.0 插件对外只公布顶层 `story` Skill，宿主入口指向 `doc/extensions/devops/base/skills/story/SKILL.md`。"""

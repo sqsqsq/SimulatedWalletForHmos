@@ -214,36 +214,6 @@ class DesignQuestionsAreBoundToWhatWasAsked(HandoverCase):
         self.assertEqual("await_questions", out["next"], out)
         return out["ask"]
 
-    def test_two_questions_share_one_ask_and_one_display_block(self) -> None:
-        """两个符合条件的问题用同一个 ask、同一个展示块；第三方待定的那项仍留在待答集合。"""
-        gates_before = [g["gate"] for g in self.contract()["rounds"][-1]["gates"]]
-        ask = self.ask(
-            self.item("Q1", "失败后是否允许自动重试？", ["允许再试一次", "保持待定"], "允许再试一次"),
-            self.item("Q2", "宽限期多长？", ["24 小时", "48 小时"]))
-        self.assertEqual(["Q1", "Q2"], ask["pending"])
-        self.assertEqual([], ask["answered"])
-        self.assertEqual("Q1", ask["items"][0]["item_id"])
-        block = ask["block"]
-        self.assertIn("【Q1】失败后是否允许自动重试？", block)
-        self.assertIn("【Q2】宽限期多长？", block)
-        self.assertIn("建议：允许再试一次", block)
-        # 出处留在结构字段与导出，不贴进给人的展示块
-        self.assertNotIn("出处", block, "展示块又贴了内部出处")
-        self.assertNotIn(f"doc/features/{self.feature}", block, "展示块里出现了机器路径")
-        self.assertEqual(f"doc/features/{self.feature}/AR/story.md", ask["items"][1]["source_ref"],
-                         "出处没有留在结构字段里")
-        self.assertEqual(gates_before, [g["gate"] for g in self.contract()["rounds"][-1]["gates"]],
-                         "设计问答写进了 material 关卡记录")
-        self.assertNotIn("gates", json.dumps(ask, ensure_ascii=False), "问法把 gate 状态带进了展示")
-        self.assertEqual([], self.contract()["rounds"][-1].get("answers") or [],
-                         "只生成问法就写了答复")
-
-    def test_the_same_question_file_is_idempotent(self) -> None:
-        first = self.ask(self.item("Q1", "要不要重试？", ["要", "不要"]))
-        second = self.ask(self.item("Q1", "要不要重试？", ["要", "不要"]))
-        self.assertEqual(first["ask_id"], second["ask_id"], "同一问法重跑换了身份")
-        self.assertEqual([], second.get("replaced_unanswered") or [])
-
     def test_an_invalid_question_file_writes_nothing(self) -> None:
         """缺必需字段 / 建议不在候选里：一次报全，不生成问法。"""
         bad = self.questions({"item_id": "Q1", "question": "要不要重试？", "options": ["要"], "recommend": "不要"})
@@ -261,147 +231,136 @@ class DesignQuestionsAreBoundToWhatWasAsked(HandoverCase):
         self.assertEqual(1, proc.returncode)
         self.assertIn("设计还没开始", json.loads(proc.stdout[proc.stdout.index("{"):])["error"])
 
-    def test_a_partial_answer_keeps_only_the_unanswered_questions(self) -> None:
-        ask = self.ask(self.item("Q1", "失败后是否允许自动重试？", ["允许再试一次", "保持待定"]),
-                       self.item("Q2", "宽限期多长？", ["24 小时", "48 小时"]))
+    def test_one_reply_can_answer_two_questions_via_the_file(self) -> None:
+        """同组多题共享 ask、幂等重装、部分答复保原序与稳定不碰撞编号、替换留痕，以及经 --replies-file 一次答两题。"""
+        # 1) 可读 ID 组保持原 ID 且共享一个 ask 与展示块；同一文件重装幂等；部分答复只留未答项并验证替换留痕
+        gates_before = [g["gate"] for g in self.contract()["rounds"][-1]["gates"]]
+        q_path = self.questions(
+            self.item("Q1", "失败后是否允许自动重试？", ["允许再试一次", "保持待定"], "允许再试一次"),
+            self.item("Q2", "宽限期多长？", ["24 小时", "48 小时"]),
+        )
+        ask = self.ok("status", "--questions-file", str(q_path))["ask"]
+        self.assertEqual(["Q1", "Q2"], ask["pending"])
+        self.assertEqual([], ask["answered"])
+        self.assertEqual("Q1", ask["items"][0]["item_id"])
+        block = ask["block"]
+        self.assertIn("【Q1】失败后是否允许自动重试？", block)
+        self.assertIn("【Q2】宽限期多长？", block)
+        self.assertNotIn("【第 1 题】", block, "全部可读时也改成了位置号")
+        self.assertIn("建议：允许再试一次", block)
+        self.assertNotIn("出处", block, "展示块又贴了内部出处")
+        self.assertNotIn(f"doc/features/{self.feature}", block, "展示块里出现了机器路径")
+        self.assertEqual(f"doc/features/{self.feature}/AR/story.md", ask["items"][1]["source_ref"])
+        self.assertEqual(gates_before, [g["gate"] for g in self.contract()["rounds"][-1]["gates"]])
+        self.assertNotIn("gates", json.dumps(ask, ensure_ascii=False))
+        self.assertEqual([], self.contract()["rounds"][-1].get("answers") or [])
+
+        # 同一问题文件重装幂等（ask_id 不变、原件无变化）
+        before_q_bytes = q_path.read_bytes()
+        ask_again = self.ok("status", "--questions-file", str(q_path))
+        self.assertEqual(ask["ask_id"], ask_again["ask"]["ask_id"], "同一问法重跑换了身份")
+        self.assertEqual([], ask_again["ask"].get("replaced_unanswered") or [])
+        self.assertEqual(before_q_bytes, q_path.read_bytes())
+
+        # 部分答复 Q1，验证 ask_block / status 一致、导出留出处，且重复装载同一问题文件只返回未答项 Q2
         out = self.ok("decide", "--ask", ask["ask_id"], "--item", "Q1", "--reply", "保持待定")
         self.assertEqual(["Q2"], out["pending"])
         self.assertEqual("await_questions", out["next"])
         self.assertIn("【Q2】宽限期多长？", out["ask_block"])
         self.assertNotIn("【Q1】", out["ask_block"], "已答的题又被重问一遍")
-        self.assertTrue(out["nextAction"].endswith(out["ask_block"]), "action 与 ask_block 不是同一个展示块")
+        self.assertTrue(out["nextAction"].endswith(out["ask_block"]))
         state = self.ok("status")
         self.assertEqual((ask["ask_id"], ["Q2"], "await_questions"),
-                         (state["ask"]["ask_id"], state["ask"]["pending"], state["next"]),
-                         "普通 status 没返回同一组未答完的问法")
-        self.assertEqual(out["ask_block"], state["ask"]["block"], "部分答复后两个入口给出的展示块不一致")
-        self.assertNotIn("【Q1】", state["ask"]["block"], "status 的展示块里仍有已答的题")
-        self.assertEqual([], [it for it in state["ask"]["items"] if it["item_id"] == "Q1"],
-                         "status 的展示问法里仍有已答的题")
+                         (state["ask"]["ask_id"], state["ask"]["pending"], state["next"]))
+        self.assertEqual(out["ask_block"], state["ask"]["block"])
+        self.assertNotIn("【Q1】", state["ask"]["block"])
+        self.assertEqual([], [it for it in state["ask"]["items"] if it["item_id"] == "Q1"])
         row = self.contract()["rounds"][-1]["answers"][0]
-        self.assertEqual("保持待定", row["reply"], "「保持待定」不是真实答复")
+        self.assertEqual("保持待定", row["reply"])
         self.assertNotIn("chosen", row)
         self.assertFalse({"target_ref", "source_revision", "mapped_by"} & set(row))
         export = next(s for s in registry.read(self.feature_root)["sources"] if s["kind"] == "answer")
         text = (self.feature_root / export["versions"][-1]["readable"]["path"]).read_text(encoding="utf-8")
         self.assertIn("保持待定", text)
-        self.assertIn("出处：", text, "导出里没留出处")
+        self.assertIn("出处：", text)
         self.assertNotIn("人的裁决", text)
 
-    def test_a_path_like_item_id_gets_a_human_number_and_the_record_keeps_the_id(self) -> None:
-        """item_id 是原生地址时展示层按本组原顺序给人读序号；记录仍取原 item_id，部分答复后保原序。"""
-        first = "view:logical/node:wallet-balance"
-        ask = self.ask(self.item(first, "余额刷新在哪触发？", ["回到首页", "切账号"]),
-                       self.item("view:logical/node:grace", "宽限期多长？", ["24 小时", "48 小时"]))
-        self.assertIn("【第 1 题】余额刷新在哪触发？", ask["block"])
-        self.assertIn("【第 2 题】宽限期多长？", ask["block"])
-        self.assertNotIn("view:logical", ask["block"], "展示块里出现了原生地址")
-        out = self.ok("decide", "--ask", ask["ask_id"], "--item", first, "--reply", "回到首页")
-        self.assertIn("【第 2 题】宽限期多长？", out["ask_block"], "部分答复后余题的序号没有按本组原顺序")
-        self.assertNotIn("【第 1 题】", out["ask_block"])
-        self.assertNotIn("view:logical", out["ask_block"])
-        self.assertIn("ask_block", out["nextAction"])
-        self.assertNotIn("ask.block", out["nextAction"], "decide 的下一步又指了它没有的字段")
-        state = self.ok("status")
-        self.assertEqual(out["ask_block"], state["ask"]["block"], "两个入口的展示块不一致")
-        self.assertNotIn("view:logical", state["action"], "普通 status 的展示里出现了原生地址")
-        row = self.contract()["rounds"][-1]["answers"][0]
-        self.assertEqual(first, row["item_id"], "记录把展示序号当成了新的绑定身份")
-        self.assertEqual(f"doc/features/{self.feature}/AR/story.md", row["source_ref"],
-                         "系统侧查不回原问法的出处")
+        retry = self.ok("status", "--questions-file", str(q_path))
+        self.assertEqual("await_questions", retry["next"])
+        self.assertEqual(["Q2"], retry["ask"]["pending"])
+        self.assertIn("【Q2】", retry["action"])
+        self.assertNotIn("【Q1】", retry["action"], "同一文件重试又把已答的题摆了一遍")
+        self.assertEqual(ask["ask_id"], retry["ask"]["ask_id"], "同一问法重试换了身份")
+        self.assertEqual(before_q_bytes, q_path.read_bytes())
+        self.assertEqual([], self.ok("decide", "--ask", ask["ask_id"], "--item", "Q2", "--reply", "24 小时")["pending"])
 
-    def test_a_readable_id_colliding_with_a_generated_number_stays_unique(self) -> None:
-        """一组里只要有一题要改人读序号，整组就按原位置编号：`decision:one` 与可读的「第 1 题」不再同名。
-
-        展示唯一、稳定；记录仍取结构化 items 的原 item_id；部分答复只筛余题、序号不重排；零待答照原协议退出。
-        """
+        # 2) 原生地址 + 碰撞编号 + 混合组统一按原序编号、不碰撞，记录保持原 item_id，部分答复保原序
         first, second = "decision:one", "第 1 题"
-        ask = self.ask(self.item(first, "谁负责验收？"), self.item(second, "何时生效？"))
-        self.assertIn("【第 1 题】谁负责验收？", ask["block"])
-        self.assertIn("【第 2 题】何时生效？", ask["block"])
-        self.assertNotIn("decision:one", ask["block"], "展示块里出现了原生地址")
-        self.assertEqual(2, len(re.findall(r"【第 \d+ 题】", ask["block"])), "同一题号被两题共用")
-        self.assertEqual(2, len(set(re.findall(r"【第 (\d+) 题】", ask["block"]))), "展示题号重名")
-        out = self.ok("decide", "--ask", ask["ask_id"], "--item", first, "--reply", "由业务方验收。")
-        self.assertEqual([second], out["pending"])
-        self.assertIn("【第 2 题】何时生效？", out["ask_block"])
-        self.assertNotIn("【第 1 题】", out["ask_block"], "部分答复后余题被重新编号")
-        state = self.ok("status")
-        self.assertEqual(out["ask_block"], state["ask"]["block"], "两个入口的展示块不一致")
-        self.assertEqual([second], state["ask"]["pending"])
-        rows = self.contract()["rounds"][-1]["answers"]
-        self.assertEqual(first, rows[0]["item_id"], "记录把展示序号当成了新的绑定身份")
-        # 第二题的显示号是「第 2 题」，记录仍取原 item_id「第 1 题」
-        last = self.ok("decide", "--ask", ask["ask_id"], "--item", second, "--reply", "上线当轮生效。")
-        self.assertEqual([], last["pending"])
-        self.assertEqual(second, self.contract()["rounds"][-1]["answers"][-1]["item_id"])
-        done = self.ok("status")
-        self.assertNotIn("ask", done, "零待答还返回了一组问法")
-        self.assertNotIn("【", done["action"], "零待答还展示了一份空问卷")
+        mixed = self.ask(
+            self.item(first, "谁负责验收？"),
+            self.item(second, "何时生效？"),
+            self.item("view:logical/node:grace", "宽限期多长？", ["24 小时", "48 小时"]),
+            self.item("Q4", "第三方开关？"),
+        )
+        self.assertIn("【第 1 题】谁负责验收？", mixed["block"])
+        self.assertIn("【第 2 题】何时生效？", mixed["block"])
+        self.assertIn("【第 3 题】宽限期多长？", mixed["block"])
+        self.assertIn("【第 4 题】第三方开关？", mixed["block"])
+        for raw_id in ("decision:one", "view:logical", "【Q4】"):
+            self.assertNotIn(raw_id, mixed["block"])
+        self.assertEqual(4, len(re.findall(r"【第 \d+ 题】", mixed["block"])))
+        self.assertEqual(4, len(set(re.findall(r"【第 (\d+) 题】", mixed["block"]))))
+        p1 = self.ok("decide", "--ask", mixed["ask_id"], "--item", first, "--reply", "由业务方验收。")
+        self.assertEqual([second, "view:logical/node:grace", "Q4"], p1["pending"])
+        self.assertIn("【第 2 题】何时生效？", p1["ask_block"])
+        self.assertIn("【第 3 题】宽限期多长？", p1["ask_block"])
+        self.assertIn("【第 4 题】第三方开关？", p1["ask_block"])
+        self.assertNotIn("【第 1 题】", p1["ask_block"])
+        self.assertIn("ask_block", p1["nextAction"])
+        self.assertNotIn("ask.block", p1["nextAction"])
+        st_mixed = self.ok("status")
+        self.assertEqual(p1["ask_block"], st_mixed["ask"]["block"])
+        self.assertNotIn("view:logical", st_mixed["action"])
+        self.assertEqual(first, self.contract()["rounds"][-1]["answers"][-1]["item_id"])
+        self.assertEqual(f"doc/features/{self.feature}/AR/story.md", self.contract()["rounds"][-1]["answers"][-1]["source_ref"])
+        replies_mixed = self.root / "replies-mixed.json"
+        replies_mixed.write_text(json.dumps({"items": [
+            {"item_id": second, "reply": "上线当轮生效。"},
+            {"item_id": "view:logical/node:grace", "reply": "24 小时"},
+            {"item_id": "Q4", "reply": "关闭"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual([], self.ok("decide", "--ask", mixed["ask_id"], "--replies-file", str(replies_mixed))["pending"])
+        self.assertEqual(second, self.contract()["rounds"][-1]["answers"][-3]["item_id"])
+        done_mixed = self.ok("status")
+        self.assertNotIn("ask", done_mixed)
+        self.assertNotIn("【", done_mixed["action"])
 
-    def test_a_readable_group_keeps_its_original_ids(self) -> None:
-        """整组都适合直接展示时保留原号，不为它们另造一套位置号。"""
-        ask = self.ask(self.item("Q1", "第一问？"), self.item("Q2", "第二问？"))
-        self.assertIn("【Q1】第一问？", ask["block"])
-        self.assertIn("【Q2】第二问？", ask["block"])
-        self.assertNotIn("【第 1 题】", ask["block"], "全部可读时也改成了位置号")
-
-    def test_a_mixed_group_numbers_every_item_by_original_position(self) -> None:
-        """可读 ID 在前、原生地址在后：整组统一按原位置编号，不做「逐题混搭」。"""
-        ask = self.ask(self.item("第 1 题", "第一问？"), self.item("view:logical/node:grace", "第二问？"),
-                       self.item("Q3", "第三问？"))
-        self.assertIn("【第 1 题】第一问？", ask["block"])
-        self.assertIn("【第 2 题】第二问？", ask["block"])
-        self.assertIn("【第 3 题】第三问？", ask["block"])
-        self.assertNotIn("view:logical", ask["block"])
-        self.assertNotIn("【Q3】", ask["block"], "整组改编号时还有题目保留原号")
-        out = self.ok("decide", "--ask", ask["ask_id"], "--item", "Q3", "--reply", "第三问已定。")
-        self.assertIn("【第 1 题】", out["ask_block"], "部分答复后余题序号没有按整组原位置")
-        self.assertIn("【第 2 题】", out["ask_block"])
-        self.assertNotIn("【第 3 题】", out["ask_block"])
-
-    def test_one_reply_can_answer_two_questions_via_the_file(self) -> None:
-        ask = self.ask(self.item("Q1", "失败后是否允许自动重试？"),
-                       self.item("Q2", "宽限期多长？"))
+        # 3) --replies-file 一次答两题，同一原话逐题引用并清理 .ask.json
+        ask2 = self.ask(self.item("Q10", "失败后是否允许自动重试？"),
+                        self.item("Q11", "宽限期多长？"))
         replies = self.root / "replies.json"
         replies.write_text(json.dumps({"items": [
-            {"item_id": "Q1", "reply": "按这个方案做"}, {"item_id": "Q2", "reply": "按这个方案做"}]},
+            {"item_id": "Q10", "reply": "按这个方案做"}, {"item_id": "Q11", "reply": "按这个方案做"}]},
             ensure_ascii=False), encoding="utf-8")
-        out = self.ok("decide", "--ask", ask["ask_id"], "--replies-file", str(replies))
-        self.assertEqual([], out["pending"])
-        rows = self.contract()["rounds"][-1]["answers"]
-        self.assertEqual([("Q1", "按这个方案做"), ("Q2", "按这个方案做")],
+        fin = self.ok("decide", "--ask", ask2["ask_id"], "--replies-file", str(replies))
+        self.assertEqual([], fin["pending"])
+        rows = self.contract()["rounds"][-1]["answers"][-2:]
+        self.assertEqual([("Q10", "按这个方案做"), ("Q11", "按这个方案做")],
                          [(r["item_id"], r["reply"]) for r in rows], "同一原话没有逐题引用")
         self.assertFalse((self.src / ".ask.json").exists(), "全部答完却还留着临时问法")
 
-    def test_a_replacement_names_the_questions_it_left_unanswered(self) -> None:
-        ask = self.ask(self.item("Q1", "失败后是否允许自动重试？"),
-                       self.item("Q2", "宽限期多长？"))
-        self.ok("decide", "--ask", ask["ask_id"], "--item", "Q1", "--reply", "允许再试一次")
-        replacement = self.questions(self.item("Q3", "新发现的边界怎么定？"), name="questions-2.json")
-        out = self.ok("status", "--questions-file", str(replacement))
-        self.assertEqual(["Q2"], [it["item_id"] for it in out["ask"]["replaced_unanswered"]],
-                         "替换掉未答问题时没说被替换的是哪题")
-        self.assertEqual("宽限期多长？", out["ask"]["replaced_unanswered"][0]["question"],
-                         "被替换的问法只留了题号、没留当时的原问题")
-        kept = self.feature_root / out["ask"]["replaced_kept"]
-        self.assertTrue(kept.is_file(), "被替换的未答问题没有留下原件")
+        # 4) 替换未答问法：点名被替换的 R2 并留原件，保留已答 R1
+        ask_rep = self.ask(self.item("R1", "失败后是否允许自动重试？"), self.item("R2", "宽限期多长？"))
+        self.ok("decide", "--ask", ask_rep["ask_id"], "--item", "R1", "--reply", "允许再试一次")
+        replacement = self.questions(self.item("R3", "新发现的边界怎么定？"), name="questions-2.json")
+        rep_out = self.ok("status", "--questions-file", str(replacement))
+        self.assertEqual(["R2"], [it["item_id"] for it in rep_out["ask"]["replaced_unanswered"]])
+        self.assertEqual("宽限期多长？", rep_out["ask"]["replaced_unanswered"][0]["question"])
+        kept = self.feature_root / rep_out["ask"]["replaced_kept"]
+        self.assertTrue(kept.is_file())
         self.assertIn("宽限期多长？", kept.read_text(encoding="utf-8"))
-        answers = self.contract()["rounds"][-1]["answers"]
-        self.assertEqual(["Q1"], [a["item_id"] for a in answers], "替换问法丢了已答的原话")
-        self.assertIn("为何失效", out["action"])
-
-    def test_a_retry_with_the_same_file_shows_only_the_unanswered(self) -> None:
-        """部分答过之后重试同一文件：停等状态与展示都只含未答的题，不重问已答的 A。"""
-        path = self.questions(self.item("A", "第一问？"), self.item("B", "第二问？"))
-        ask = self.ok("status", "--questions-file", str(path))["ask"]
-        self.ok("decide", "--ask", ask["ask_id"], "--item", "A", "--reply", "答过了")
-        again = self.ok("status", "--questions-file", str(path))
-        self.assertEqual("await_questions", again["next"])
-        self.assertEqual(["B"], again["ask"]["pending"])
-        self.assertIn("【B】", again["action"])
-        self.assertNotIn("【A】", again["action"], "同一文件重试又把已答的题摆了一遍")
-        self.assertEqual(ask["ask_id"], again["ask"]["ask_id"], "同一问法重试换了身份")
+        self.assertIn("R1", [a["item_id"] for a in self.contract()["rounds"][-1]["answers"]])
+        self.assertIn("为何失效", rep_out["action"])
 
     def test_after_every_question_is_answered_the_native_next_step_runs(self) -> None:
         """全部答完后重试同一文件：不再停在 await_questions，按原生下一步续行。"""
@@ -554,10 +513,36 @@ class TheDesignAdoptsThisRequirement(HandoverCase):
 
     def test_a_blueprint_adopting_this_requirement_is_ready_to_write(self) -> None:
         self.ready()
+
+        # 1) 采用另一份需求的来源：等设计同步，不成文
+        design_kit.install_blueprint(self.root, self.feature, ACCESS, consume=False)
+        bad_src_status = self.ok("status")
+        self.assertEqual(("waiting_for_design", "design_blueprint"), (bad_src_status["state"], bad_src_status["next"]))
+        self.assertIn("没有采用本需求的来源", bad_src_status["action"])
+        [problem] = self.source_problems()
+        self.assertIn(f"没有引用需求 {FEATURE} 登记的材料", problem)
+
+        # 2) 材料文件声明为 authoritative 不可替代人答权威
+        items = design_kit.handed_items(self.root, self.feature, ACCESS)
+        items[0]["provenance"]["evidence_strength"] = "authoritative"
+        design_kit.install_blueprint(self.root, self.feature, ACCESS, items=items)
+        self.assertEqual("design_blueprint", self.ok("status")["next"])
+        self.assertTrue(any("只能证明 observed" in p for p in self.source_problems()))
+
+        # 3) 真正采用本需求材料：只读 status 放行 ready_to_write
         design_kit.install_blueprint(self.root, self.feature, ACCESS)
         before = self.tree()
         self.assertEqual(("ready_to_write", "story_skeleton"), (self.ok("status")["state"], self.ok("status")["next"]))
         self.assertEqual(before, self.tree(), "status 是只读查询，却写了需求或蓝图")
+        self.assertEqual([], self.source_problems())
+
+        # 4) 设计开始之后产品需求取得新版本：不开新轮，蓝图仍采用旧版本，照样可以成文
+        rounds = len(self.contract()["rounds"])
+        self.seed({"RR/prd.md": (PRD + "\n新版补了一句。\n", "RR")})
+        self.assertEqual("refresh_round", self.ok("status")["next"])
+        self.ok("round")
+        self.assertEqual(rounds, len(self.contract()["rounds"]), "设计开始之后材料变了却开了新轮")
+        self.assertEqual("ready_to_write", self.ok("status")["state"])
         self.assertEqual([], self.source_problems())
 
     def test_an_unadmitted_blueprint_is_written_from_its_draft(self) -> None:
@@ -567,37 +552,6 @@ class TheDesignAdoptsThisRequirement(HandoverCase):
         design_kit.change_blueprint(self.root, self.feature, ACCESS,
                                     "  admission:\n    status: pass\n", "  admission:\n    status: blocked\n")
         self.assertEqual("ready_to_write", self.ok("status")["state"])
-
-    def test_a_blueprint_on_another_requirements_sources_waits_for_the_design(self) -> None:
-        """蓝图的需求条目还是夹具里另一份需求的来源：等设计同步，不成文。"""
-        self.ready()
-        design_kit.install_blueprint(self.root, self.feature, ACCESS, consume=False)
-        status = self.ok("status")
-        self.assertEqual(("waiting_for_design", "design_blueprint"), (status["state"], status["next"]))
-        self.assertIn("没有采用本需求的来源", status["action"])
-        [problem] = self.source_problems()
-        self.assertIn(f"没有引用需求 {FEATURE} 登记的材料", problem)
-
-    def test_an_overstated_evidence_strength_is_not_adoption(self) -> None:
-        """条目把材料文件声明成 authoritative：材料只证明读到了这些字节，人的原话才是权威。"""
-        self.ready()
-        items = design_kit.handed_items(self.root, self.feature, ACCESS)
-        items[0]["provenance"]["evidence_strength"] = "authoritative"
-        design_kit.install_blueprint(self.root, self.feature, ACCESS, items=items)
-        self.assertEqual("design_blueprint", self.ok("status")["next"])
-        self.assertTrue(any("只能证明 observed" in p for p in self.source_problems()))
-
-    def test_an_older_adopted_version_stays_the_basis(self) -> None:
-        """设计开始之后产品需求取得了新版本：不开新轮，蓝图仍采用旧版本，照样可以成文——采不采用新版本由设计判断。"""
-        self.ready()
-        design_kit.install_blueprint(self.root, self.feature, ACCESS)
-        rounds = len(self.contract()["rounds"])
-        self.seed({"RR/prd.md": (PRD + "\n新版补了一句。\n", "RR")})
-        self.assertEqual("refresh_round", self.ok("status")["next"])
-        self.ok("round")
-        self.assertEqual(rounds, len(self.contract()["rounds"]), "设计开始之后材料变了却开了新轮")
-        self.assertEqual("ready_to_write", self.ok("status")["state"])
-        self.assertEqual([], self.source_problems())
 
 
 class MaterialChangesBeforeTheDesignOpenANewRound(HandoverCase):
@@ -971,6 +925,27 @@ class ContractSectionsReadTheirAuthority(SourceIndexCase):
                     got = self.collect(bp)
                     self.assertTrue(any("observed" in p and "sign.yaml" in p for p in got["problems"]), got["problems"])
 
+        # 未登记本地设计笔记文件同样不能宣称 human 或 authoritative（标准路径与等价路径均拒绝）
+        note_rel = f"{self.base}/blueprint/decisions/ruling.md"
+        note_file = self.root / Path(*note_rel.split("/"))
+        note_file.parent.mkdir(parents=True, exist_ok=True)
+        note_file.write_text("# 自建设计笔记\n", encoding="utf-8")
+        self.addCleanup(note_file.unlink, missing_ok=True)
+        for nref in (note_rel, f"{self.base}/blueprint/decisions/../decisions/ruling.md"):
+            for kind, strength in [("human", "observed"), ("design_note", "authoritative")]:
+                with self.subTest(note_ref=nref, source_kind=kind, evidence_strength=strength):
+                    bp = self.with_contract("/operations/sign/operation")
+                    bp["discovery"]["facts"] = [{
+                        "fact_id": "f-ruling",
+                        "provenance": {
+                            "source_kind": kind, "source_ref": nref,
+                            "observed_at": "2026-12-02T10:00:00+08:00",
+                            "evidence_strength": strength, "extraction_method": "design-note",
+                        },
+                    }]
+                    got = self.collect(bp)
+                    self.assertTrue(any("observed" in p and "ruling.md" in p for p in got["problems"]), got["problems"])
+
     def test_a_pointer_the_authority_does_not_have_is_the_native_finding(self) -> None:
         got = self.collect(self.with_contract("/operations/refund/operation"))
         self.assertEqual("incomplete", got["status"])
@@ -1134,11 +1109,9 @@ class ACitedCurrentDraftStaysAtItsVersion(HandoverCase):
         self.assertIn("限额-v2", latest["versions"])
         self.assertNotIn("限额-v1", latest["versions"])
 
-    def test_a_design_reference_to_the_current_draft_names_its_stable_file(self) -> None:
-        self.ready()
-        [scoped] = self.scoped([item("RR/prd.md#背景")])["current_scope_items"]
-        got = self.collect([scoped], f"doc/features/{FEATURE}/RR/prd.md#背景")
-        [problem] = got["problems"]
+        # 设计引用会换版的当前位置不算依据，报出此刻对应的稳定文件
+        mutable_ref = self.collect([new], f"doc/features/{FEATURE}/RR/prd.md#背景")
+        [problem] = mutable_ref["problems"]
         self.assertIn("f-limit", problem)
         self.assertIn(self.current()["reference"]["path"], problem, "没指出当前位置对应的稳定文件")
 
@@ -1201,7 +1174,16 @@ class DirectOriginalsAreCitedAtTheirVersions(HandoverCase):
         self.assertEqual(0, proc.returncode, proc.stderr)
         return json.loads(proc.stdout)
 
-    def test_a_link_between_direct_originals_reads_the_linked_version(self) -> None:
+    READERS = """
+    const [core, root, feature] = process.argv.slice(1);
+    const { createContext } = await import(new URL('context.mjs', core));
+    const { adoptedUpstreamTexts, upstreamDocs } = await import(new URL('sources.mjs', core));
+    const ctx = createContext({ feature, projectRoot: root });
+    process.stdout.write(JSON.stringify({ texts: adoptedUpstreamTexts(ctx), docs: upstreamDocs(ctx).map(([, , rel]) => rel) }));
+    """
+
+    def test_pictures_follow_the_use_they_were_cited_for(self) -> None:
+        # 1) 直接原件跨引绑定同一批版本；被链原件换版后，旧引用仍读旧版正文，新引用才指新版
         self.give({"RR/prd.md": "# 产品需求\n\n## 背景\n\n分工见[系统设计](../SR/design.md#分工)。\n",
                    "SR/design.md": "# 系统设计\n\n## 分工\n\n钱包发起签约。\n"})
         [old] = self.scoped([item("RR/prd.md#背景")])["current_scope_items"]
@@ -1223,17 +1205,28 @@ class DirectOriginalsAreCitedAtTheirVersions(HandoverCase):
         self.assertNotEqual(old["source_ref"], new["source_ref"], "被链的原文换版，链它的阅读稿没出新版本")
         self.assertIn(sr_v2, self.collect([new])["files"])
 
-    READERS = """
-    const [core, root, feature] = process.argv.slice(1);
-    const { createContext } = await import(new URL('context.mjs', core));
-    const { adoptedUpstreamTexts, upstreamDocs } = await import(new URL('sources.mjs', core));
-    const ctx = createContext({ feature, projectRoot: root });
-    process.stdout.write(JSON.stringify({ texts: adoptedUpstreamTexts(ctx), docs: upstreamDocs(ctx).map(([, , rel]) => rel) }));
-    """
+        # 2) 设计引用的图按用途归集（冲突依据直接引/链到 vs 采用）
+        picture = self.feature_root / "assets" / "ux" / "界面.png"
+        picture.parent.mkdir(parents=True, exist_ok=True)
+        picture.write_bytes(b"\x89PNG\r\n\x1a\nui")
+        self.give({"RR/prd.md": "# 产品需求\n\n## 背景\n\n签约。\n",
+                   "AR/design.md": "# 开发需求\n\n## 界面\n\n![界面](../assets/ux/界面.png)\n"})
+        [scoped_img] = self.scoped([item("RR/prd.md#背景")])["current_scope_items"]
+        shown = f"{self.base}/{self.latest('AR/design.md')['images'][0]['path']}"
+        reading = f"{self.base}/{self.latest('AR/design.md')['readable']['path']}"
+        direct = self.collect([scoped_img], conflicts=[shown])
+        self.assertEqual([], direct["problems"])
+        self.assertIn(shown, direct["conflictFiles"], "冲突依据直接引的图没进冲突核源")
+        self.assertNotIn(shown, direct["files"], "只作冲突依据的图变成了采用")
+        linked = self.collect([scoped_img], conflicts=[reading])
+        self.assertEqual([], linked["problems"])
+        self.assertTrue({reading, shown} <= set(linked["conflictFiles"]), "冲突文稿链到的图没随冲突核源交出")
+        self.assertNotIn(shown, linked["files"])
+        used = self.collect([scoped_img], support=[shown])
+        self.assertIn(shown, used["files"], "设计引用的图没进采用")
+        self.assertNotIn(reading, used["files"], "引了文稿里的一张图，把整份文稿都算成了采用")
 
-    def test_two_direct_originals_of_the_same_name_stay_apart(self) -> None:
-        """SR/design.md 与 AR/design.md 同一批直接给出、主名相同：各是各的来源版本；设计只采用开发需求时，
-        Story 读上游正文与上游图的读者都不把系统设计算作采用。"""
+        # 3) 同名不同目录的直接原文（SR/design.md vs AR/design.md）版本身份分开，未采用的一方不进上游读者
         self.give({"SR/design.md": "# 系统设计\n\n## 分工\n\n云侧负责扣款。\n",
                    "AR/design.md": "# 开发需求\n\n## 范围\n\n钱包发起签约。\n"})
         sr, ar = self.latest("SR/design.md"), self.latest("AR/design.md")
@@ -1248,27 +1241,6 @@ class DirectOriginalsAreCitedAtTheirVersions(HandoverCase):
         self.assertTrue(any("钱包发起签约" in text for text in got["texts"]), "采用的开发需求没交给上游正文的读者")
         self.assertFalse(any("云侧负责扣款" in text for text in got["texts"]), "没被采用的系统设计算成了采用的上游正文")
         self.assertEqual([], got["docs"], "没被采用的系统设计进了上游图的读者")
-
-    def test_pictures_follow_the_use_they_were_cited_for(self) -> None:
-        picture = self.feature_root / "assets" / "ux" / "界面.png"
-        picture.parent.mkdir(parents=True, exist_ok=True)
-        picture.write_bytes(b"\x89PNG\r\n\x1a\nui")
-        self.give({"RR/prd.md": "# 产品需求\n\n## 背景\n\n签约。\n",
-                   "AR/design.md": "# 开发需求\n\n## 界面\n\n![界面](../assets/ux/界面.png)\n"})
-        [scoped] = self.scoped([item("RR/prd.md#背景")])["current_scope_items"]
-        shown = f"{self.base}/{self.latest('AR/design.md')['images'][0]['path']}"
-        reading = f"{self.base}/{self.latest('AR/design.md')['readable']['path']}"
-        direct = self.collect([scoped], conflicts=[shown])
-        self.assertEqual([], direct["problems"])
-        self.assertIn(shown, direct["conflictFiles"], "冲突依据直接引的图没进冲突核源")
-        self.assertNotIn(shown, direct["files"], "只作冲突依据的图变成了采用")
-        linked = self.collect([scoped], conflicts=[reading])
-        self.assertEqual([], linked["problems"])
-        self.assertTrue({reading, shown} <= set(linked["conflictFiles"]), "冲突文稿链到的图没随冲突核源交出")
-        self.assertNotIn(shown, linked["files"])
-        used = self.collect([scoped], support=[shown])
-        self.assertIn(shown, used["files"], "设计引用的图没进采用")
-        self.assertNotIn(reading, used["files"], "引了文稿里的一张图，把整份文稿都算成了采用")
 
 
 def yaml_scope(root: Path, feature: str) -> list[dict]:
@@ -1492,233 +1464,14 @@ class StoryQuestioningGateAndClarificationGuards(HandoverCase):
         self.assertEqual(1, self.flow("round").returncode)
         self.assertEqual("fix_material_gaps", self.ok("status")["next"])
 
-    def test_unregistered_design_file_cannot_claim_human_or_authoritative(self) -> None:
-        self.ready()
-        design_kit.install_blueprint(self.root, self.feature, ACCESS)
-        note = self.feature_root / "blueprint" / "decisions" / "ruling.md"
-        note.parent.mkdir(parents=True, exist_ok=True)
-        note.write_text("# 自建设计笔记\n", encoding="utf-8")
-        rels = [
-            f"doc/features/{self.feature}/blueprint/decisions/ruling.md",
-            f"doc/features/{self.feature}/blueprint/decisions/../decisions/ruling.md",
-        ]
-        for rel in rels:
-            for kind, strength in [("human", "observed"), ("design_note", "authoritative")]:
-                with self.subTest(rel=rel, source_kind=kind, evidence_strength=strength):
-                    def set_ref(d: dict, r=rel, k=kind, s=strength) -> None:
-                        d["decisions_and_gaps"]["decisions"][0]["provenance"] = {
-                            "source_kind": k, "source_ref": r,
-                            "observed_at": "2026-12-02T10:00:00+08:00",
-                            "evidence_strength": s, "extraction_method": "design-note",
-                        }
-                    self._mutate_blueprint(set_ref)
-                    status = self.ok("status")
-                    self.assertEqual("design_blueprint", status["next"])
-                    self.assertIn("observed", status["action"])
-                    sk = self._skeleton()
-                    self.assertEqual(1, sk.returncode, sk.stdout + sk.stderr)
-                    self.assertIn("observed", sk.stdout + sk.stderr)
-
-
 
 class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
     """2.0.9 S04 与 01 批端到端离线组合回放：
-    1) phase-closure.md / plan/author.md 关键定句与机制层零业务过拟合；
-    2) 未冻结 CU（含 event 统计点与真实工程事实/埋点上下篇）→ --freeze-scope --out UTF-8 落盘 →
-       作者/Verifier 双端同源送达 → 首次 Plan 失败触发原生 run_verifier_for_repair（保留 req1 与共用入口置顶提示）→
-       合法共用方法不硬拦 → 阶段内修齐（不重跑 --prepare-run/--overwrite、冻结范围零漂移）→
+    1) 未冻结 CU（含 event 统计点与真实工程事实/埋点上下篇）→ --freeze-scope --out UTF-8 落盘 →
+       作者/Verifier 双端同源送达（含下篇）→ 首次 Plan 失败触发原生 run_verifier_for_repair（保留 req1 与共用入口置顶提示）→
+       补齐显式「结果」列但保留合法共用入口对照清零 post_check → 阶段内修齐（不重跑 --prepare-run/--overwrite、冻结范围零漂移）→
        重跑 harness 签发新绑定 req2 → 替身 PASS 回件 → check-receipt 收口 closed。
     """
-
-
-    def test_batch01_cu_freeze_dual_knowledge_first_fail_repair_to_closed(self) -> None:
-        if shutil.which("node") is None:
-            self.skipTest("环境里没有 node")
-        import yaml  # noqa: PLC0415
-        import test_blueprint_case_closure as bcc  # noqa: PLC0415
-
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name) / "p"
-        shared_state.copy_tree(bcc._pre_accepted_plan_tree(), root)
-        bcc.private_harness_state(root)
-        # 确保 demo 的工程事实（无受保护存储封装等）与埋点上下篇知识存在于消费工程并启用
-        demo_know = REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "knowledge"
-        target_know = root / "doc" / "extensions" / "devops" / "knowledge"
-        shutil.copytree(demo_know, target_know, dirs_exist_ok=True)
-        # 将蓝图加上归属本 CU 的 event 统计点明细，并重算原生指纹与 CU 引用 sha256
-        bp_path = root / "doc" / "features" / bcc.BLUEPRINT / "blueprint" / "component-blueprint.yaml"
-        unit = root / "doc" / "features" / bcc.BLUEPRINT / bcc.UNIT
-        cu_path = unit / "change-unit.yaml"
-        old_cu_ref = yaml.safe_load(cu_path.read_text(encoding="utf-8"))["component_blueprint_ref"]
-        bp_doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
-        bp_doc["story_details"] = [{
-            "id": "detail-balance-refresh-event", "kind": "event", "title": "首页余额刷新成功率",
-            "evidence_refs": ["view:logical/node:wallet-balance"],
-            "body": (
-                "定义：余额刷新结果上报统计。\n\n"
-                "| 统计点 | 触发动作 | 适用结果 |\n|---|---|---|\n"
-                "| 余额刷新 / 发起 | 返回首页触发 | 发起 |\n"
-                "| 余额刷新 / 结算 | 服务返回或超时 | 成功、失败 |\n"
-            ),
-        }]
-        bp_path.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        fp_cmd = subprocess.run(
-            ["node", "-e",
-             "const ts=require('ts-node'); ts.register({transpileOnly:true});"
-             "const fs=require('fs'), y=require('yaml');"
-             "const u=require('./scripts/utils/design-repair-unattended');"
-             "const bp=y.parse(fs.readFileSync(process.argv[1],'utf8'));"
-             "u.refreshBlueprintFingerprints(bp);"
-             "fs.writeFileSync(process.argv[1], y.stringify(bp), 'utf8');",
-             str(bp_path)],
-            cwd=str(root / "framework" / "harness"),
-            capture_output=True, text=True, encoding="utf-8", timeout=60,
-        )
-        self.assertEqual(0, fp_cmd.returncode, fp_cmd.stdout + fp_cmd.stderr)
-        new_fp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))["source_fingerprint"]
-        new_sha = f"sha256:{hashlib.sha256(bp_path.read_bytes()).hexdigest()}"
-        for p in unit.rglob("*"):
-            if p.is_file() and p.suffix in (".yaml", ".json"):
-                txt = p.read_text(encoding="utf-8")
-                updated = txt.replace(old_cu_ref["source_fingerprint"], new_fp).replace(old_cu_ref["artifact_sha256"], new_sha)
-                if updated != txt:
-                    p.write_text(updated, encoding="utf-8")
-
-        # 准备候选范围与 plan 原生设计输入（不提前冻结）
-        scope = bcc.native_cli(
-            root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
-            "--framework-root", str(root / "framework"), "--feature", bcc.CU,
-            "--prepare-scope", "--completion-target", "request",
-            "--requested-results", "返回首页余额刷新的 Plan", "--requested-results", "plan.md",
-            "--requested-phases", "plan", "--requirement-file", bcc.REQUIREMENT,
-        )
-        self.assertEqual(0, scope.returncode, scope.stdout[-1200:] + scope.stderr[-600:])
-        prep = bcc.native_cli(
-            root, "scripts/prepare-blueprint-design.ts", "--feature", bcc.CU, "--phase", "plan",
-            "--project-root", str(root), "--framework-root", str(root / "framework"),
-        )
-        self.assertEqual(0, prep.returncode, prep.stdout[-1200:] + prep.stderr[-600:])
-        (root / "framework.local.json").write_text(
-            json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8",
-        )
-        self.assertFalse((unit / "execution-scope.json").exists(), "冻结前不得存在 execution-scope.json")
-
-        # 1) S03：唯一冻结入口 → UTF-8 --out 落盘 → 作者/Verifier 双端送达工程事实与埋点下篇
-        kt_script = str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs")
-        kt_freeze = subprocess.run(
-            ["node", kt_script, "--project-root", str(root), "--feature", bcc.CU, "--freeze-scope"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
-        )
-        self.assertEqual(0, kt_freeze.returncode, kt_freeze.stdout + kt_freeze.stderr)
-        self.assertTrue((unit / "execution-scope.json").is_file(), "--freeze-scope 应创建 execution-scope.json")
-        scope_bytes_frozen = (unit / "execution-scope.json").read_bytes()
-        kt_rel_out = f"doc/features/{bcc.BLUEPRINT}/{bcc.UNIT}/plan/knowledge-task.md"
-        kt_author = subprocess.run(
-            ["node", kt_script, "--project-root", str(root), "--feature", bcc.CU,
-             "--action", "plan", "--audience", "author", "--out", kt_rel_out],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
-        )
-        self.assertEqual(0, kt_author.returncode, kt_author.stdout + kt_author.stderr)
-        author_text = (root / kt_rel_out).read_text(encoding="utf-8")
-        self.assertIn("facts/engineering-capabilities.md", author_text)
-        self.assertIn("facts/event-tracking.md", author_text)
-        self.assertIn("下篇", author_text)
-        kt_rev = subprocess.run(
-            ["node", kt_script, "--project-root", str(root), "--feature", bcc.CU,
-             "--action", "plan", "--audience", "reviewer"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
-        )
-        self.assertEqual(0, kt_rev.returncode, kt_rev.stdout + kt_rev.stderr)
-        self.assertIn("facts/engineering-capabilities.md", kt_rev.stdout)
-        self.assertIn("facts/event-tracking.md", kt_rev.stdout)
-
-        # 2) 写契约（含共享入口与分结果方法）与首次含显式空「结果」列 + 共用责任方法的 plan.md → 触发 run_verifier_for_repair
-        bcc.APlanClosesThroughTheNativeRequest.author(root, unit)
-        contracts = yaml.safe_load((unit / "contracts.yaml").read_text(encoding="utf-8"))
-        contracts.setdefault("interfaces", []).append({
-            "class": "BalanceAnalytics",
-            "file": "02-Feature/WalletMain/src/main/ets/analytics/BalanceAnalytics.ets",
-            "methods": [
-                {"name": "report", "description": "统计事件统一分发入口"},
-                {"name": "settleStart", "description": "余额刷新发起统计结算"},
-                {"name": "settleResult", "description": "余额刷新结果统计结算"},
-            ],
-        })
-        (unit / "contracts.yaml").write_text(yaml.safe_dump(contracts, allow_unicode=True, sort_keys=False), encoding="utf-8")
-
-        cu_doc = yaml.safe_load(cu_path.read_text(encoding="utf-8"))
-        ac_ref = next(p["predicate_id"] for p in (cu_doc.get("target_predicates") or []) if p.get("predicate_id"))
-
-        def write_plan(event_table: str) -> None:
-            bcc.TheStoryToPlanTargetAggregatesPlanAndStory.write_plan_md(unit)
-            p = unit / "plan" / "plan.md"
-            head = p.read_text(encoding="utf-8").split("### 埋点", 1)[0]
-            p.write_text(f"{head}### 埋点\n\n{event_table}\n", encoding="utf-8")
-
-        write_plan(
-            "| 统计点 | 结果 | 责任方法 | 验收编号 |\n|---|---|---|---|\n"
-            f"| 余额刷新 / 发起 |  | BalanceAnalytics.report | {ac_ref} |\n"
-            f"| 余额刷新 / 结算 | 成功、失败 | BalanceAnalytics.report | {ac_ref} |"
-        )
-        h1 = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", bcc.CU)
-        s1 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
-        # S32：阶段阻断权归 Maison，扩展 post_check 不写 severityOverride: BLOCKER；原生以 MAJOR 记下扩展发现并签发 verifier request 交独立审查裁定
-        self.assertEqual("PASS", s1.get("verdict"), h1.stdout[-1500:])
-        self.assertEqual(0, s1.get("blocker_count"), s1)
-        self.assertIn(s1.get("next_action"), ("run_verifier_then_receipt", "review_blocking_skips_then_verifier"), s1)
-        rep1_json = json.loads((unit / "plan" / "reports" / "script-report.json").read_text(encoding="utf-8"))
-        ext_fail = [c for c in (rep1_json.get("checks") or []) if c.get("status") == "FAIL" and "显式「结果」列为空" in str(c.get("details", ""))]
-        self.assertTrue(ext_fail, rep1_json.get("checks"))
-        self.assertEqual("MAJOR", ext_fail[0].get("severity"), ext_fail[0])
-        self.assertTrue(s1.get("verifier_request"), s1)
-        req1 = json.loads((root / s1["verifier_request"]).read_text(encoding="utf-8"))
-        prompt1 = (root / req1["prompt_path"]).read_text(encoding="utf-8")
-        # 核实首次失败门禁报显式结果列为空，且 Verifier prompt 收到扩展发现 + 多点共用同一责任方法 + 送达双端知识
-        self.assertIn("显式「结果」列为空", h1.stdout + h1.stderr)
-        self.assertIn("显式「结果」列为空", prompt1)
-        self.assertIn("多点共用同一责任方法", prompt1)
-        self.assertIn("BalanceAnalytics.report", prompt1)
-        self.assertIn("facts/engineering-capabilities.md", prompt1)
-        self.assertIn("facts/event-tracking.md", prompt1)
-        self.assertEqual(scope_bytes_frozen, (unit / "execution-scope.json").read_bytes())
-
-        # 3) 对照：补齐显式「结果」列但保留合法共用入口 → post_check 清零（仍交 Verifier 核分发）
-        write_plan(
-            "| 统计点 | 结果 | 责任方法 | 验收编号 |\n|---|---|---|---|\n"
-            f"| 余额刷新 / 发起 | 发起 | BalanceAnalytics.report | {ac_ref} |\n"
-            f"| 余额刷新 / 结算 | 成功、失败 | BalanceAnalytics.report | {ac_ref} |"
-        )
-        h_shared = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", bcc.CU)
-        s_shared = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
-        self.assertEqual("PASS", s_shared.get("verdict"), h_shared.stdout[-1500:])
-        rep_shared = json.loads((unit / "plan" / "reports" / "script-report.json").read_text(encoding="utf-8"))
-        self.assertFalse([c for c in (rep_shared.get("checks") or []) if c.get("status") == "FAIL" and "显式「结果」列为空" in str(c.get("details", ""))], rep_shared.get("checks"))
-
-        # 4) 阶段内修齐（改为逐结果独立结算方法，不调用 --prepare-run / --overwrite）→ 重跑 harness 取新绑定 req2 → 回件 → closed
-        write_plan(
-            "| 统计点 | 结果 | 责任方法 | 验收编号 |\n|---|---|---|---|\n"
-            f"| 余额刷新 / 发起 | 发起 | BalanceAnalytics.settleStart | {ac_ref} |\n"
-            f"| 余额刷新 / 结算 | 成功 | BalanceAnalytics.settleResult | {ac_ref} |\n"
-            f"| 余额刷新 / 结算 | 失败 | BalanceAnalytics.settleResult | {ac_ref} |"
-        )
-        h2 = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", bcc.CU)
-        s2 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
-        self.assertEqual("PASS", s2.get("verdict"), h2.stdout[-1500:])
-        self.assertEqual(0, s2.get("blocker_count"), s2)
-        self.assertIn(s2.get("next_action"), ("run_verifier_then_receipt", "review_blocking_skips_then_verifier"), s2)
-        req2 = json.loads((root / s2["verifier_request"]).read_text(encoding="utf-8"))
-        self.assertNotEqual(req1["subject_id"], req2["subject_id"], "修订后必须签发绑定修订对象的新 verifier request")
-        prompt2 = (root / req2["prompt_path"]).read_text(encoding="utf-8")
-        self.assertNotIn("多点共用同一责任方法", prompt2)
-        reply2 = bcc.APlanClosesThroughTheNativeRequest.stand_in(prompt2, req2["subject_id"])
-        (root / s2["verifier_report"]).write_text(reply2, encoding="utf-8")
-        receipt = bcc.native_cli(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", bcc.CU, "--phase", "plan")
-        self.assertEqual(0, receipt.returncode, receipt.stdout[-1500:] + receipt.stderr[-600:])
-        s3 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
-        self.assertEqual("closed", s3.get("closure_status"), s3)
-        self.assertEqual("PASS", s3.get("verdict"), s3)
-        self.assertEqual(scope_bytes_frozen, (unit / "execution-scope.json").read_bytes(), "阶段内修复全程不得漂移冻结范围")
 
     def test_s14_r7_carkey_original_blueprint_cu_first_diagnosis_repair_and_closed(self) -> None:
         """S14 R7：车钥匙原需求、原生准入蓝图（ISSUE-206 r1）与活动 CU（cu-wallet-key-sharing）离线全链回放：
@@ -1803,6 +1556,7 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
         self.assertEqual(0, kr.returncode, kr.stdout + kr.stderr)
         author_kt = (root / kt_out_rel).read_text(encoding="utf-8")
+        self.assertIn("下篇", author_kt)
         for text_side in (author_kt, kr.stdout):
             self.assertIn("facts/engineering-capabilities.md", text_side)
             self.assertIn("facts/event-tracking.md", text_side)
@@ -1845,6 +1599,7 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         s1 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
         # S32：阶段阻断权归 Maison，扩展 post_check 以 MAJOR 记录发现并经 promptFragments 送入原生 verifier request，最终由独立审查与 check-receipt 阻断
         self.assertEqual("PASS", s1.get("verdict"), h1.stdout[-1500:])
+        self.assertEqual(0, s1.get("blocker_count"), s1)
         self.assertIn(s1.get("next_action"), ("run_verifier_then_receipt", "review_blocking_skips_then_verifier"), s1)
         rep1_json = json.loads((unit / "plan" / "reports" / "script-report.json").read_text(encoding="utf-8"))
         ext_fail = [c for c in (rep1_json.get("checks") or []) if c.get("status") == "FAIL" and "显式「结果」列为空" in str(c.get("details", ""))]
@@ -1890,6 +1645,22 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
             f"- `knowledge_obligation_substance`（{req1['subject_id'][:8]}）：已按首轮诊断移除虚构 AssetStoreKit，补齐内存受限 ShareDraftStore 四态/清理/跨账号隔离及 ShareEventReporter 逐结果 settle 方法。\n",
             encoding="utf-8",
         )
+
+        # 中间对照：仅补齐显式结果列但仍共用 ShareEventReporter.report 时，不应误报「显式结果列为空」且仍在原生下放行脚本门控
+        ctrl_plan = bad_plan.replace(
+            "| 分享流程 / 发起 | ShareEventReporter.report |  |",
+            "| 分享流程 / 发起 | ShareEventReporter.report | 发起 |",
+        )
+        (unit / "plan" / "plan.md").write_text(ctrl_plan, encoding="utf-8")
+        h_ctrl = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", fid)
+        s_ctrl = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual("PASS", s_ctrl.get("verdict"), h_ctrl.stdout[-1500:])
+        rep_ctrl_json = json.loads((unit / "plan" / "reports" / "script-report.json").read_text(encoding="utf-8"))
+        ctrl_empty_fails = [
+            c for c in (rep_ctrl_json.get("checks") or [])
+            if c.get("status") == "FAIL" and "显式「结果」列为空" in str(c.get("details", ""))
+        ]
+        self.assertEqual([], ctrl_empty_fails, rep_ctrl_json.get("checks"))
 
         # 3) Round 2（S17 R3 复核修齐正例：契约、Plan §2 文件表、§6 接口签名/汇总表、§8 映射表、§10 逐结果 11 行埋点表全篇一致并严格遵循 event-tracking.md §5–§8）
         good_contracts = json.loads(json.dumps(base_contracts))

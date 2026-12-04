@@ -73,22 +73,6 @@ class EmptyKnowledgeRepo(unittest.TestCase):
 
     # ---- 判据 ----
 
-    def test_an_empty_manifest_derives_four_empty_kinds(self) -> None:
-        """清单空 = 还没配置知识，四类皆空，不抛。"""
-        proc = self.derive(
-            "JSON.stringify(((x) => ({facts: x.facts.length, constraints: x.constraints.length,"
-            " patterns: x.patterns.length, entries: x.entries.length}))(k.activeKnowledge(root)))")
-        self.assertEqual(0, proc.returncode, f"空清单把派生打挂了：{proc.stderr}")
-        self.assertEqual({"facts": 0, "constraints": 0, "patterns": 0, "entries": 0},
-                         json.loads(proc.stdout))
-
-    def test_self_check_passes_on_an_empty_manifest(self) -> None:
-        """没有知识文件要扫，自检自然通过——它扫的是激活清单里的文件。"""
-        proc = self.derive(
-            "JSON.stringify(k.selfCheck(root, k.activeKnowledge(root)))")
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertEqual([], json.loads(proc.stdout))
-
     def test_a_registered_file_that_cannot_be_read_still_fails_loudly(self) -> None:
         """登记了却读不到仍然报错——那是读取失败被吞成空，与「还没配置」是两件事。"""
         self.manifest.write_text(
@@ -98,27 +82,47 @@ class EmptyKnowledgeRepo(unittest.TestCase):
         self.assertNotEqual(0, proc.returncode, "登记的文件读不到却过了——那正是静默失效")
         self.assertIn("not-there.md", proc.stderr)
 
-    def test_the_task_says_this_repo_has_no_knowledge(self) -> None:
-        """知识任务给作者一句人话，并指到知识怎么写、怎么登记——不是一节空着像坏了的原文。"""
-        proc = subprocess.run(
+    def test_there_is_nothing_to_judge(self) -> None:
+        """清单空 = 还没配置知识：四类皆空、自检通过、知识任务给指路，无义务下各阶段门禁均放行。"""
+        proc = self.derive(
+            "JSON.stringify((() => { const x = k.activeKnowledge(root);"
+            " return { counts: { facts: x.facts.length, constraints: x.constraints.length,"
+            " patterns: x.patterns.length, entries: x.entries.length },"
+            " selfCheck: k.selfCheck(root, x) }; })())")
+        self.assertEqual(0, proc.returncode, f"空清单把派生打挂了：{proc.stderr}")
+        derived = json.loads(proc.stdout)
+        self.assertEqual({"facts": 0, "constraints": 0, "patterns": 0, "entries": 0}, derived["counts"])
+        self.assertEqual([], derived["selfCheck"])
+
+        task_proc = subprocess.run(
             ["node", str(self.module("knowledge-task.mjs")), "--project-root", str(self.root), "--feature", FEATURE,
              "--action", "spec", "--audience", "author"],
             cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
-        self.assertEqual(0, proc.returncode, f"空知识下知识任务出不来：{proc.stderr}")
-        self.assertIn("这个工程还没有登记知识", proc.stdout)
-        self.assertIn("skills/story/reference/knowledge/protocol.md", proc.stdout)
+        self.assertEqual(0, task_proc.returncode, f"空知识下知识任务出不来：{task_proc.stderr}")
+        self.assertIn("这个工程还没有登记知识", task_proc.stdout)
+        self.assertIn("skills/story/reference/knowledge/protocol.md", task_proc.stdout)
 
-    def test_there_is_nothing_to_judge(self) -> None:
-        """没有激活规约就没有要判的条目：契约里一条判断都不写，spec 门禁不报漏判。"""
-        (self.feature_root / "contracts.yaml").write_text("interfaces: []\n", encoding="utf-8")
-        proc = node("--input-type=module", "-e",
-                    f"const hook = (await import({as_url(self.ext / 'devops' / 'base' / 'hooks' / 'spec' / 'post_check.mjs')})).default;"
-                    f"const out = await hook({{ phase: 'spec', feature: {json.dumps(FEATURE)},"
-                    f" projectRoot: {json.dumps(self.root.as_posix())} }});"
-                    "process.stdout.write(JSON.stringify(out));")
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertNotIn("相关域没有逐条判断", proc.stdout)
-        self.assertNotIn("knowledge_context", proc.stdout)
+        (self.feature_root / "contracts.yaml").write_text(
+            "interfaces:\n  - class: 中性出口接口\n    file: src/exit.ets\n    methods:\n      - name: emitWithTrace\n",
+            encoding="utf-8")
+        phases = ("spec", "coding", "review", "ut", "testing")
+        hooks_dir = (self.ext / "devops" / "base" / "hooks").resolve().as_uri()
+        hook_proc = node(
+            "--input-type=module", "-e",
+            f"const out = {{}};"
+            f"for (const phase of {json.dumps(list(phases))}) {{"
+            f"  const hook = (await import({json.dumps(hooks_dir)} + '/' + phase + '/post_check.mjs')).default;"
+            f"  out[phase] = await hook({{ phase, feature: {json.dumps(FEATURE)}, projectRoot: {json.dumps(self.root.as_posix())} }});"
+            f"}}"
+            "process.stdout.write(JSON.stringify(out));")
+        self.assertEqual(0, hook_proc.returncode, hook_proc.stderr)
+        results = json.loads(hook_proc.stdout)
+        for phase in phases:
+            with self.subTest(phase=phase):
+                self.assertTrue(results[phase].get("ok"), results[phase])
+        spec_text = json.dumps(results["spec"], ensure_ascii=False)
+        self.assertNotIn("相关域没有逐条判断", spec_text)
+        self.assertNotIn("knowledge_context", spec_text)
 
 
 if __name__ == "__main__":

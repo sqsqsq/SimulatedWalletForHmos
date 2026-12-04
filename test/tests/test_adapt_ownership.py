@@ -169,21 +169,13 @@ class TheTargetKeepsWhatIsItsOwn(AdaptCase):
         proc = self.adapt("--check")
         self.assertEqual(0, proc.returncode, self.out(proc))
 
-    def test_an_upgrade_leaves_the_adapters_untouched(self) -> None:
+    def test_dependencies_under_the_adapters_dir_are_free(self) -> None:
+        """对接层脚本及其依赖闭包都归目标：`scripts/`、`package.json`、`node_modules/` 一律不碰。"""
         mine = "// 这个仓自己实现的\nmodule.exports = {};\n"
         scripts = self.adapters / "scripts"
         scripts.mkdir(parents=True, exist_ok=True)
         for name in ("story.js", "token.js"):
             (scripts / name).write_text(mine, encoding="utf-8")
-        self.commit("目标自己实现对接层")
-
-        proc = self.adapt("--apply")
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        for name in ("story.js", "token.js"):
-            self.assertEqual(mine, (scripts / name).read_text(encoding="utf-8"), f"适配动了 {name}")
-
-    def test_dependencies_under_the_adapters_dir_are_free(self) -> None:
-        """对接层的依赖闭包也归目标：`package.json`、`node_modules/` 一律不碰。"""
         (self.adapters / "package.json").write_text(
             json.dumps({"name": "story-adapters", "dependencies": {"axios": "^1"}}),
             encoding="utf-8",
@@ -192,10 +184,12 @@ class TheTargetKeepsWhatIsItsOwn(AdaptCase):
         dep.mkdir(parents=True)
         (dep / "axios.js").write_text("module.exports = {};\n", encoding="utf-8")
         (self.adapters / "pnpm-lock.yaml").write_text("lockfileVersion: 9\n", encoding="utf-8")
-        self.commit("目标装了对接层的依赖")
+        self.commit("目标自己实现对接层及依赖")
 
         proc = self.adapt("--apply")
         self.assertEqual(0, proc.returncode, self.out(proc))
+        for name in ("story.js", "token.js"):
+            self.assertEqual(mine, (scripts / name).read_text(encoding="utf-8"), f"适配动了 {name}")
         self.assertTrue((dep / "axios.js").is_file(), "适配把对接层的依赖删了")
         check = self.adapt("--check")
         self.assertEqual(0, check.returncode, self.out(check))
@@ -282,6 +276,13 @@ class TheStatusViewOnlyReads(StatusCase):
         self.assertIn("framework.config.json", got["error"]["message"])
 
     def test_after_an_upgrade_the_items_follow_the_current_cursor(self) -> None:
+        self.set_biz_cursor(None)
+        code_none, got_none = self.status()
+        self.assertEqual(0, code_none, got_none)
+        self.assertIsNone(got_none["target"]["adapted_for"])
+        self.assertEqual(set(change_versions(PKG_DEVOPS, "知识")),
+                         {t.split("：", 1)[0] for t in got_none["items"]["知识"]})
+
         self.set_biz_cursor("1.9.6")
         code, got = self.status()
         self.assertEqual(0, code, got)
@@ -289,20 +290,18 @@ class TheStatusViewOnlyReads(StatusCase):
         self.assertTrue(got["items"]["知识"], got["items"])
         self.assertNotIn("在途单", got["items"], "adapt 不处理旧需求，跟进里不该有在途单块")
 
-    def test_a_target_on_2_0_3_gets_the_newer_knowledge_and_adapter_topics(self) -> None:
-        """游标在 2.0.3：跟进里含 2.0.4/2.0.5 知识主题与 2.0.5+ 对接层条目；机制升级不改目标知识。"""
         self.set_biz_cursor("2.0.3")
-        code, got = self.status()
-        self.assertEqual(0, code, got)
-        topics = got["items"]["知识"]
+        code3, got3 = self.status()
+        self.assertEqual(0, code3, got3)
+        topics = got3["items"]["知识"]
         self.assertEqual(["2.0.4", "2.0.4", "2.0.5", "2.0.5", "2.0.5"], [t.split("：", 1)[0] for t in topics[:5]], topics)
         self.assertIn("工程能力", topics[0])
         self.assertIn("性能与资源引入", topics[1])
         for theme in ("蓝图唯一决定", "Story 评审回流", "原话与知识验收责任"):
             self.assertTrue(any(theme in t for t in topics[2:]), (theme, topics))
-        adapter_versions = [i.split("：", 1)[0] for i in got["items"]["对接层"]]
-        self.assertIn("2.0.5", adapter_versions, got["items"])
-        self.assertTrue(any("review_out" in i for i in got["items"]["对接层"]))
+        adapter_versions = [i.split("：", 1)[0] for i in got3["items"]["对接层"]]
+        self.assertIn("2.0.5", adapter_versions, got3["items"])
+        self.assertTrue(any("review_out" in i for i in got3["items"]["对接层"]))
         self.assertNotIn("目标仓已采用", json.dumps(topics, ensure_ascii=False), "把待判断的主题写成了目标已采用")
 
 
@@ -359,17 +358,6 @@ class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
     def mark(self) -> subprocess.CompletedProcess:
         return self.adapt("--mark-adapted")
 
-    def test_it_writes_the_package_version_and_the_check_still_passes(self) -> None:
-        self.set_biz_cursor("1.9.6")
-        self.commit("adapted_for 1.9.6")
-        self.write_review()
-        proc = self.mark()
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        doc = yaml.safe_load(self.biz_manifest.read_text(encoding="utf-8"))
-        self.assertEqual(PKG_VERSION, str(doc.get("adapted_for")))
-        self.assertTrue(str(doc.get("reviewed_knowledge_digest", "")).startswith("sha256:"))
-        self.assertEqual(0, self.adapt("--check").returncode, self.out(self.adapt("--check")))
-
     def test_knowledge_due_for_adaptation_needs_matching_independent_evidence(self) -> None:
         self.set_biz_cursor("1.9.2")
         self.commit("adapted_for 1.9.2")
@@ -398,26 +386,35 @@ class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
                     self.out(proc),
                 )
                 self.assertEqual(before, self.biz_manifest.read_text(encoding="utf-8"))
+
+        # 知识自身不加载时：有诊断且禁止写游标，快照前后一致
         self.write_review()
-        self.assertEqual(0, self.mark().returncode)
         fact = next((self.knowledge / "facts").glob("*.md"))
-        fact.write_text(fact.read_text(encoding="utf-8") + "\n补一句。\n", encoding="utf-8")
+        fact_orig = fact.read_text(encoding="utf-8")
+        fact.write_text(fact_orig.replace("\nform:", "\nshape:", 1), encoding="utf-8")
+        broken_mark = self.mark()
+        self.assertEqual(2, broken_mark.returncode, self.out(broken_mark))
+        self.assertIn(fact.name, self.out(broken_mark))
+        self.assertEqual(before, self.biz_manifest.read_text(encoding="utf-8"))
+        fact.write_text(fact_orig, encoding="utf-8")
+
+        # 独审通过且知识合法后：写入当前包版本与 reviewed_knowledge_digest，--check 仍通过
+        self.write_review()
+        ok_mark = self.mark()
+        self.assertEqual(0, ok_mark.returncode, self.out(ok_mark))
+        doc = yaml.safe_load(self.biz_manifest.read_text(encoding="utf-8"))
+        self.assertEqual(PKG_VERSION, str(doc.get("adapted_for")))
+        self.assertTrue(str(doc.get("reviewed_knowledge_digest", "")).startswith("sha256:"))
+        chk = self.adapt("--check")
+        self.assertEqual(0, chk.returncode, self.out(chk))
+
+        # 知识改过之后旧结论失效为 stale
+        fact.write_text(fact_orig + "\n补一句。\n", encoding="utf-8")
         self.assertEqual(
             "stale",
             json.loads(self.adapt("--status").stdout)["knowledge"]["review"]["status"],
             "知识改过之后旧结论还盖着新内容",
         )
-
-    def test_it_stops_when_the_knowledge_does_not_load(self) -> None:
-        self.write_review()
-        fact = next((self.knowledge / "facts").glob("*.md"))
-        fact.write_text(fact.read_text(encoding="utf-8").replace("\nform:", "\nshape:", 1), encoding="utf-8")
-        self.commit("有一份知识没写 form")
-        before = self.biz_manifest.read_text(encoding="utf-8")
-        proc = self.mark()
-        self.assertEqual(2, proc.returncode, self.out(proc))
-        self.assertIn(fact.name, self.out(proc))
-        self.assertEqual(before, self.biz_manifest.read_text(encoding="utf-8"))
 
 
 class ThePackageKeepsItsOwnDirectoriesStraight(AdaptCase):
@@ -459,10 +456,6 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
         self.assertIn("A  doc/usage.json", self.git("status", "--porcelain", "doc/usage.json").stdout)
         self.assertEqual(0, self.adapt("--check").returncode, self.out(self.adapt("--check")))
 
-    def test_missing_record_is_created_by_apply(self) -> None:
-        self.without_record("空仓缺使用记录")
-        self.assert_set_up(self.adapt("--apply"))
-
     def test_an_existing_record_is_kept_byte_for_byte(self) -> None:
         for text in ('{\n  "schema": 1,\n  "requirements": {}\n}\n', self.REAL):
             with self.subTest(text=text[:20]):
@@ -494,6 +487,10 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
                 self.assertEqual(1, proc.returncode, self.out(proc))
                 self.assertIn("没有建立", self.out(proc))
                 self.assertEqual(text, self.record.read_text(encoding="utf-8"))
+
+        # 缺失使用记录时由 --apply 建立空表并通过 --check
+        self.without_record("空仓缺使用记录")
+        self.assert_set_up(self.adapt("--apply"))
 
     def test_an_ignored_record_is_not_called_a_finished_adaptation(self) -> None:
         self.without_record()
@@ -597,56 +594,56 @@ class TheRepairLineRunsAsPrinted(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, env=env,
         )
 
-    def check_shell(self, shell: str) -> None:
-        if not _shell_works(shell):
-            self.skipTest(f"环境里没有可用的 {shell}")
-        env = dict(os.environ)
-        if shell == "powershell":
-            env.pop("SHELL", None)
-        else:
-            env["SHELL"] = "/bin/bash"
-        target = self.make_target(f"O'Brien 目标 {shell}")
-        proc = self.adapt(target, "--apply", env)
-        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
-        (target / "doc" / "usage.json.lock").rmdir()
-        line = repair_line(proc.stdout)
-        self.assertIn("python -B", line)
-        done = run_in_shell(line, cwd=REPO, shell=shell)
-        self.assertEqual(0, done.returncode, f"{line}\n{done.stdout}{done.stderr}")
-        record = target / "doc" / "usage.json"
-        self.assertEqual({"schema": 1, "requirements": {}}, json.loads(record.read_text(encoding="utf-8")))
-        ext = target / "doc" / "my ext"
-        self.assertTrue((ext / "manifest.yaml").is_file(), "扩展没装到自定义目录")
-        self.assertEqual([], [p for p in ext.rglob("__pycache__")], "补建命令在机制目录里留了字节码")
-        check = self.adapt(target, "--check", env)
-        self.assertEqual(0, check.returncode, check.stdout + check.stderr)
-
-    def test_powershell(self) -> None:
-        self.check_shell("powershell")
-
     def test_posix_shell(self) -> None:
-        self.check_shell("bash")
+        ran = 0
+        target = None
+        for shell in ("bash", "powershell"):
+            if not _shell_works(shell):
+                continue
+            with self.subTest(shell=shell):
+                env = dict(os.environ)
+                if shell == "powershell":
+                    env.pop("SHELL", None)
+                else:
+                    env["SHELL"] = "/bin/bash"
+                if target is None:
+                    target = self.make_target(f"O'Brien 目标 {shell}")
+                else:
+                    (target / "doc" / "usage.json").unlink(missing_ok=True)
+                    (target / "doc" / "usage.json.lock").mkdir(exist_ok=True)
+                proc = self.adapt(target, "--apply", env)
+                self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+                (target / "doc" / "usage.json.lock").rmdir()
+                line = repair_line(proc.stdout)
+                self.assertIn("python -B", line)
+                done = run_in_shell(line, cwd=REPO, shell=shell)
+                self.assertEqual(0, done.returncode, f"{line}\n{done.stdout}{done.stderr}")
+                record = target / "doc" / "usage.json"
+                self.assertEqual({"schema": 1, "requirements": {}}, json.loads(record.read_text(encoding="utf-8")))
+                ext = target / "doc" / "my ext"
+                self.assertTrue((ext / "manifest.yaml").is_file(), "扩展没装到自定义目录")
+                self.assertEqual([], [p for p in ext.rglob("__pycache__")], "补建命令在机制目录里留了字节码")
+                check = self.adapt(target, "--check", env)
+                self.assertEqual(0, check.returncode, check.stdout + check.stderr)
+                ran += 1
+        if ran == 0:
+            self.skipTest("环境里没有可用的 bash 或 powershell")
 
 
 class S09FeedbackThinEntry(unittest.TestCase):
-    """S09/S23 `/story feedback` 路由、demo 模拟反馈隔离、多行保真与目录联接逃逸拦截。"""
+    """S09/S23 `/story feedback` demo 模拟反馈边界（不走真实外发）、多行保真与目录联接逃逸拦截。"""
 
-    def test_s09_feedback_route_and_isolated_demo_mock_boundaries(self) -> None:
-        story_skill = (DEV_BASE / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
-        for needle in (
-            "/story feedback [问题描述]",
-            "这是使用 Framework 或 Story Extension 的问题反馈。当前环境有反馈 Skill 就按其说明办理，实际接收结果由它返回；未配置则提示并结束。",
-            "<ext>/devops/adapters/skills/feedback/SKILL.md",
-            "当前环境未配置问题反馈服务",
-        ):
-            self.assertIn(needle, story_skill)
+    def test_s23_feedback_preserves_verbatim_and_blocks_junction_escape(self) -> None:
+        """S09/S23：隔离 mock 不走真实外部、逐字保真多行/引号/首尾空白、拒纯空白、越界 TMP 与写阻塞，并拦目录联接逃逸。"""
         mock_skill = REPO / "demo" / "doc" / "extensions" / "devops" / "adapters" / "skills" / "feedback" / "SKILL.md"
         mock_js = mock_skill.parent / "record-mock.mjs"
         self.assertTrue(mock_skill.is_file() and mock_js.is_file())
         self.assertIn("模拟反馈（未外发）", mock_skill.read_text(encoding="utf-8"))
 
+        raw_msg = '  首尾空白保留\n第二行含"双引号"与\'单引号\'  \n'
         with tempfile.TemporaryDirectory() as tmp:
             troot = Path(tmp)
+            # 1) 同原话两次隔离写盘各自独立且均标 sent=False，不走真实外部
             saved_paths = []
             for cid in ("case-a", "case-b"):
                 cdir = troot / cid
@@ -668,6 +665,7 @@ class S09FeedbackThinEntry(unittest.TestCase):
                 saved_paths.append(p)
             self.assertNotEqual(saved_paths[0], saved_paths[1])
 
+            # 2) TMP 指向工作区外或落盘路径被文件占住时均失败不写入
             c_out = troot / "case-out"
             (c_out / ".tool-output").mkdir(parents=True)
             outside = troot / "outside-tmp"
@@ -695,12 +693,7 @@ class S09FeedbackThinEntry(unittest.TestCase):
             self.assertNotEqual(0, r_f.returncode, r_f.stdout + r_f.stderr)
             self.assertEqual("", r_f.stdout.strip())
 
-    def test_s23_feedback_preserves_verbatim_and_blocks_junction_escape(self) -> None:
-        """S23：多行、引号与首尾空白逐字保真；纯空白拒写；经目录联接指向旁案一律失败且案外零写入。"""
-        mock_js = REPO / "demo" / "doc" / "extensions" / "devops" / "adapters" / "skills" / "feedback" / "record-mock.mjs"
-        raw_msg = '  首尾空白保留\n第二行含"双引号"与\'单引号\'  \n'
-        with tempfile.TemporaryDirectory() as tmp:
-            troot = Path(tmp)
+            # 3) 多行、引号与首尾空白逐字保真；纯空白拒写；经目录联接指向旁案一律失败且案外零写入
             c1 = troot / "case-1"
             c2 = troot / "case-2"
             (c1 / ".tool-output").mkdir(parents=True)

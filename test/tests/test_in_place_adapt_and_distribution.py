@@ -111,29 +111,6 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
 
-    def test_external_base_package_excludes_demo_knowledge_and_standin_adapters(self) -> None:
-        packed_root = self.root / "external-release"
-        files = pub.pack_external_base(DEV_SOURCE, packed_root)
-        self.assertIn("manifest.yaml", files)
-        self.assertFalse(any(f.endswith(".gitignore") for f in files), "已退出的 .gitignore 漏进外网包")
-        self.assertFalse(any("examples/" in f or f.endswith("/examples") for f in files), "已退出的 examples/ 漏进外网包")
-        self.assertFalse(any(f.startswith(("knowledge/", "base/knowledge/", "devops/knowledge/")) for f in files), "demo 知识漏进外网包")
-        self.assertFalse(any("adapters/" in f for f in files), "替身 adapters 漏进外网包")
-        self.assertFalse((DEV_SOURCE / "manifest.yaml").exists(), "旧顶层 extensions/manifest.yaml 应已退出")
-        self.assertFalse((DEV_SOURCE / "knowledge").exists(), "旧顶层 extensions/knowledge 应已迁至 test/fixtures")
-        self.assertFalse((DEV_SOURCE / "hooks").exists(), "旧顶层 extensions/hooks 应已退出")
-
-    def test_pack_rejects_reintroduced_examples_or_base_gitignore_or_legacy_manifest(self) -> None:
-        for bad_name in ("examples/draft.md", ".gitignore", "package-manifest.yaml"):
-            with self.subTest(bad=bad_name):
-                src = self.root / f"bad-{bad_name.replace('/', '_')}"
-                shutil.copytree(DEV_SOURCE, src, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-                f = src / "devops" / "base" / bad_name
-                f.parent.mkdir(parents=True, exist_ok=True)
-                f.write_text("bad\n", encoding="utf-8")
-                with self.assertRaises(pub.InputError):
-                    pub.pack_external_base(src, self.root / f"out-{bad_name.replace('/', '_')}")
-
     def test_two_round_intranet_import_preserves_adapters_and_business_install_uses_same_release(self) -> None:
         intranet = self.root / "intranet-release"
         adapters = intranet / "adapters" / "scripts"
@@ -143,9 +120,31 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
         before_sha = {name: sha256_file(adapters / name) for name in ("story.js", "token.js")}
 
         for round_no in (1, 2):
-            pub.pack_external_base(DEV_SOURCE, intranet)
+            files = pub.pack_external_base(DEV_SOURCE, intranet)
+            if round_no == 1:
+                self.assertIn("manifest.yaml", files)
+                self.assertFalse(any(f.endswith(".gitignore") for f in files), "已退出的 .gitignore 漏进外网包")
+                self.assertFalse(any("examples/" in f or f.endswith("/examples") for f in files), "已退出的 examples/ 漏进外网包")
+                self.assertFalse(any(f.startswith(("knowledge/", "base/knowledge/", "devops/knowledge/")) for f in files), "demo 知识漏进外网包")
+                self.assertFalse(any("adapters/" in f for f in files), "替身 adapters 漏进外网包")
+                self.assertFalse((DEV_SOURCE / "manifest.yaml").exists(), "旧顶层 extensions/manifest.yaml 应已退出")
+                self.assertFalse((DEV_SOURCE / "knowledge").exists(), "旧顶层 extensions/knowledge 应已迁至 test/fixtures")
+                self.assertFalse((DEV_SOURCE / "hooks").exists(), "旧顶层 extensions/hooks 应已退出")
             after_sha = {name: sha256_file(adapters / name) for name in ("story.js", "token.js")}
             self.assertEqual(before_sha, after_sha, f"第 {round_no} 轮内网导入改写了 adapters")
+
+        bad_src = self.root / "bad-pack-src"
+        shutil.copytree(DEV_SOURCE, bad_src, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for bad_name in ("examples/draft.md", ".gitignore", "package-manifest.yaml"):
+            with self.subTest(bad=bad_name):
+                f = bad_src / "devops" / "base" / bad_name
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("bad\n", encoding="utf-8")
+                try:
+                    with self.assertRaises(pub.InputError):
+                        pub.pack_external_base(bad_src, self.root / f"out-{bad_name.replace('/', '_')}")
+                finally:
+                    f.unlink(missing_ok=True)
 
         biz = self.root / "biz-app"
         make_consumer(biz, "BizApp", ["codex", "claude"])

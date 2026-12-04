@@ -11,14 +11,32 @@ from __future__ import annotations
 
 import ast
 import builtins
+import importlib.util
 import json
+import os
+import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "test" / "scripts"
 RUN_CASE = SCRIPTS / "run_case.py"
 CLIS_JSON = REPO_ROOT / "tools" / "cli" / "config" / "clis.json"
+
+
+def _load_script(name: str, path: Path):
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _module_names(tree: ast.Module) -> set[str]:
@@ -42,7 +60,124 @@ def _module_names(tree: ast.Module) -> set[str]:
 
 
 class CallSitesResolve(unittest.TestCase):
-    """每个被调用的裸名都得有定义——抓「改了名字忘了改调用点」。"""
+    """每个被调用的裸名都得有定义，且真实驱动无时限构造与 suite 停滞读数投影链路成立。"""
+
+    def _assert_zero_timeouts_through_foreground_and_registry(self) -> None:
+        defaults = json.loads(CLIS_JSON.read_text(encoding="utf-8"))["defaults"]["timeout"]
+        if defaults.get("soft_sec", 0) <= 0 and defaults.get("hard_sec", 0) <= 0:
+            return
+        rc = _load_script("selfcheck_run_case", RUN_CASE)
+        from tools.cli.models import EventPage, RunHandle  # noqa: PLC0415
+        from tools.cli.registry import CliRegistry  # noqa: PLC0415
+
+        captured: list = []
+
+        class FakeClient:
+            def __init__(self, *a, **k) -> None:
+                pass
+
+            def start(self, request):
+                captured.append(request)
+                return RunHandle(run_id="r-zero", status="running")
+
+            def poll(self, run_id, **k):
+                return EventPage(run_id=run_id, cursor=0, next_cursor=0, has_more=False, events=[],
+                                 run={"status": "succeeded", "session_id": "s-zero"})
+
+            def stop(self, *a, **k) -> None:
+                pass
+
+        import io  # noqa: PLC0415
+        from contextlib import redirect_stdout  # noqa: PLC0415
+        with tempfile.TemporaryDirectory(prefix="selfcheck-zero-") as td:
+            root = Path(td)
+            target = root / "target"
+            out_root = root / "out"
+            target.mkdir(parents=True)
+            out_root.mkdir(parents=True)
+            closure = {"end_at": "story:local", "target_closed": True, "target_complete": True,
+                       "target_missing": [], "responsible_phases": [], "units": []}
+            with mock.patch.object(rc, "OUT_ROOT", out_root), \
+                    mock.patch.object(rc, "TARGET", target), \
+                    mock.patch.object(rc, "REPO_ROOT", target), \
+                    mock.patch.object(rc, "CliClient", FakeClient), \
+                    mock.patch.object(rc, "_load_case_definition", return_value=(
+                        {"id": "c-zero", "ar": "AR-ZERO", "prompt": "测试无时限",
+                         "start_phase": "story", "end_at": "story"},
+                        root / "case.yaml", "AR-ZERO")), \
+                    mock.patch.object(rc, "select_cli", return_value={
+                        "id": "opencode-test", "name": "opencode", "model": "test-model", "profile": "build"}), \
+                    mock.patch.object(rc, "migrate_feature_history", return_value={"status": "none"}), \
+                    mock.patch.object(rc, "seed_case_workspace", return_value=[]), \
+                    mock.patch.object(rc, "cli_version", return_value={"value": "test", "why": None}), \
+                    mock.patch.object(rc, "snapshot_phase_slot", return_value=None), \
+                    mock.patch.object(rc, "restore_phase_slot", return_value="absent"), \
+                    mock.patch.object(rc, "publish_closure", return_value=closure), \
+                    mock.patch.object(rc, "closure_facts", return_value=closure), \
+                    mock.patch.object(rc, "pop_conclude_request", return_value={"reason": "done", "segment": "initial", "turn": 1}), \
+                    mock.patch.object(rc, "run_gates", return_value={"story_build_check": "pass"}), \
+                    redirect_stdout(io.StringIO()), \
+                    mock.patch("sys.stderr"):
+                code = rc.foreground("c-zero", prepared=False)
+            self.assertEqual(0, code)
+            self.assertEqual(1, len(captured))
+            req = captured[0]
+            self.assertEqual((0, 0), (req.soft_timeout_sec, req.hard_timeout_sec))
+            resolved = CliRegistry(CLIS_JSON).build(req, check_executable=False)
+            self.assertEqual((0.0, 0.0), (resolved.soft_timeout_sec, resolved.hard_timeout_sec))
+            self.assertTrue(resolved.argv)
+            self.assertIn("test-model", resolved.argv)
+
+    def _assert_stall_reading_across_suite_projections(self) -> None:
+        rmc = _load_script("selfcheck_run_multi_case", SCRIPTS / "run_multi_case.py")
+        with tempfile.TemporaryDirectory(prefix="selfcheck-stall-") as td:
+            root = Path(td)
+            stale_dir = root / "run_stale"
+            missing_dir = root / "run_missing"
+            stale_dir.mkdir()
+            missing_dir.mkdir()
+            events_file = stale_dir / "events.jsonl"
+            events_file.write_text('{"type": "text"}\n', encoding="utf-8")
+            old_ts = time.time() - (rmc.STALL_ALERT_SEC + 15)
+            os.utime(events_file, (old_ts, old_ts))
+
+            rec_stale = {"case": "c-stale", "feature": "AR-1", "status": "running", "run_id": "r1",
+                         "current_phase": "story", "last_phase": "story"}
+            rec_missing = {"case": "c-missing", "feature": "AR-2", "status": "running", "run_id": "r2",
+                           "current_phase": "story", "last_phase": "story"}
+            suite = {"suite_id": "s-stall", "status": "running", "jobs": 2,
+                     "bundle_root": str(root / "bundle"), "scheduler": {}, "events": [],
+                     "case_states": {"c-stale": rec_stale, "c-missing": rec_missing}}
+            pointers = {
+                "c-stale": {"status": "running", "run_id": "r1", "run_dir": str(stale_dir)},
+                "c-missing": {"status": "running", "run_id": "r2", "run_dir": str(missing_dir)},
+            }
+
+            with mock.patch.object(rmc, "run_pointer_state", side_effect=lambda cid, _rid: pointers[cid]), \
+                    mock.patch.object(rmc, "poll_one", side_effect=lambda rec, *_a, **_k: {
+                        "case": rec["case"], "status": "running", "returncode": 0}), \
+                    mock.patch.object(rmc, "reconcile_record_phase", return_value=[]), \
+                    mock.patch.object(rmc, "append_event"), \
+                    mock.patch.object(rmc, "update_automation_stability"), \
+                    mock.patch.object(rmc, "process_retryable_failures"), \
+                    mock.patch.object(rmc, "schedule_pending"):
+                poll_rows = rmc.poll_suite(suite, wait_sec=0, max_chars=1000)
+                sum_rows = rmc.summary(suite)["cases"]
+                ctrl_rows = rmc.control_payload(suite)["cases"]
+
+                for rows in (poll_rows, sum_rows, ctrl_rows):
+                    by_case = {r["case"]: r for r in rows}
+                    self.assertGreaterEqual(by_case["c-stale"]["events_idle_sec"], rmc.STALL_ALERT_SEC)
+                    self.assertTrue(by_case["c-stale"]["stalled"])
+                    self.assertIsNone(by_case["c-missing"]["events_idle_sec"])
+                    self.assertFalse(by_case["c-missing"]["stalled"])
+
+                os.utime(events_file, None)
+                rmc.refresh_record(rec_stale)
+                for rows in (rmc.summary(suite)["cases"], rmc.control_payload(suite)["cases"]):
+                    by_case = {r["case"]: r for r in rows}
+                    self.assertLess(by_case["c-stale"]["events_idle_sec"], rmc.STALL_ALERT_SEC)
+                    self.assertFalse(by_case["c-stale"]["stalled"])
 
     def test_every_called_name_has_a_definition(self) -> None:
         known_builtins = set(dir(builtins))
@@ -58,89 +193,8 @@ class CallSitesResolve(unittest.TestCase):
             self.assertEqual([], unresolved,
                              f"{path.name} 调用了没有定义的名字：{unresolved}"
                              "——多半是改名时漏了调用点")
-
-
-
-
-class NoTimeLimitStaysExplicit(unittest.TestCase):
-    """`clis.json` 的全局默认仍是有限时限，story 侧靠显式传 0 绕开。
-
-    哪天有人把这两个关键字参数删了，1 小时硬超时就会**静默**回来——正是本域
-    刚刚才裁掉的那种「装置限制先于终点到达」。
-    """
-
-    def test_story_runner_passes_zero_timeouts_explicitly(self) -> None:
-        defaults = json.loads(CLIS_JSON.read_text(encoding="utf-8"))["defaults"]["timeout"]
-        if defaults.get("soft_sec", 0) <= 0 and defaults.get("hard_sec", 0) <= 0:
-            self.skipTest("全局默认已是无限制，这条守卫无对象")
-        tree = ast.parse(RUN_CASE.read_text(encoding="utf-8"), filename=str(RUN_CASE))
-        requests = [node for node in ast.walk(tree)
-                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == "CliRunRequest"]
-        self.assertTrue(requests, "run_case.py 里找不到 CliRunRequest 的构造")
-        for call in requests:
-            passed = {kw.arg for kw in call.keywords}
-            for key in ("soft_timeout_sec", "hard_timeout_sec"):
-                self.assertIn(key, passed,
-                              f"CliRunRequest 没有显式传 {key}——"
-                              "会落回 clis.json 的全局默认，硬超时就回来了")
-
-
-class StallReadingReachesEveryCaseProjection(unittest.TestCase):
-    """停滞读数要落在**每一份** Case 投影里，不是其中几份。
-
-    由来是一个真实的漏网：`refresh_record` 把 `events_idle_sec` 算好挂在 record 上，
-    另外两处投影也带着它，唯独 `poll` 输出的那一份漏了——于是「CLI 多久没吐字了」
-    这条告警对宿主完全不可见。**它要防的正是「每个指标都正常而它已经停了」，
-    自己却以那个形态失效了一整轮。**
-
-    判法不点名某一处：把**交到宿主手上的** Case 行都找出来——同时报 `case` 与
-    `feature`、且各列是从 record 上取的那种字典——逐个要求带上读数。
-    再加一处这样的投影时它自动生效。
-
-    内部结构不在此列：新建记录的模板、attempt 记录、稳定性与 diff 快照都不是给宿主
-    看的那份，把它们一起要求只会逼出一堆无意义的字段。
-    """
-
-    RUN_MULTI = SCRIPTS / "run_multi_case.py"
-    REQUIRED = ("events_idle_sec", "stalled")
-
-    @staticmethod
-    def _reads_from_record(node: ast.Dict) -> bool:
-        """各列是 `record.get(...)` 取出来的 —— 投影的形态，不是模板的形态。"""
-        reads = 0
-        for value in node.values:
-            if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
-                    and value.func.attr == "get"
-                    and isinstance(value.func.value, ast.Name)
-                    and value.func.value.id == "record"):
-                reads += 1
-        return reads >= 5
-
-    def case_row_dicts(self) -> list:
-        tree = ast.parse(self.RUN_MULTI.read_text(encoding="utf-8"),
-                         filename=str(self.RUN_MULTI))
-        rows = []
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Dict):
-                continue
-            keys = {k.value for k in node.keys
-                    if isinstance(k, ast.Constant) and isinstance(k.value, str)}
-            if {"case", "feature", "status"} <= keys and self._reads_from_record(node):
-                rows.append((node, keys))
-        return rows
-
-    def test_every_case_row_carries_the_reading(self) -> None:
-        rows = self.case_row_dicts()
-        self.assertTrue(rows, "找不到任何 Case 行投影——判据失去对象")
-        missing = []
-        for node, keys in rows:
-            for field in self.REQUIRED:
-                if field not in keys:
-                    missing.append("行 %s 缺 %s" % (node.lineno, field))
-        self.assertEqual(missing, [],
-                         "有 Case 投影不带停滞读数：" + "；".join(missing))
-
+        self._assert_zero_timeouts_through_foreground_and_registry()
+        self._assert_stall_reading_across_suite_projections()
 
 
 if __name__ == "__main__":

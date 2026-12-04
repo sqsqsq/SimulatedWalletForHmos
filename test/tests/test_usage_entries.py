@@ -132,29 +132,41 @@ class StoryCommandsRecordUse(UpdateCase):
         self.assertIn("暂存保留", out.get("usage_error", ""), "读失败没报出来")
         self.assertNotIn("started_at", self.record(out["update"]))
         self.assertEqual(held, self.stash(), "没移成就清了暂存")
-        again = self.update()                           # 重跑 prepare：续这一轮，照原值移交
-        self.assertNotIn("usage_error", again)
-        self.assertEqual(held, self.record(out["update"])["started_at"], "重试换成了别的时刻")
-        self.assertIsNone(self.stash(), "移交后暂存还在")
 
-    def test_a_record_that_cannot_be_written_keeps_the_start_until_closing(self) -> None:
-        self.begin()
-        held, real = self.stash(), Path.write_text
+        # 续同一轮再阻断 record 写入与 usage.json.lock：业务继续、暂存与原 usage.json 均不动
+        record = self.root / "doc" / "usage.json"
+        lock = record.with_name("usage.json.lock")
+        before = record.read_bytes()
+        real = Path.write_text
 
         def refuse(path, data, *a, **k):
             if path.name == "record.json" and '"started_at"' in data:
                 raise OSError("磁盘写保护（注入）")
             return real(path, data, *a, **k)
 
-        out = self.update_in_process(patch=unittest.mock.patch.object(Path, "write_text", refuse))
-        self.assertIn("暂存保留", out.get("usage_error", ""))
+        os.chmod(lock, stat.S_IREAD)
+        try:
+            retry = self.update_in_process(patch=unittest.mock.patch.object(Path, "write_text", refuse))
+        finally:
+            os.chmod(lock, stat.S_IREAD | stat.S_IWRITE)
+        self.assertTrue(retry.get("success") and retry.get("update"), retry)
+        self.assertIn("暂存保留", retry.get("usage_error", ""))
+        self.assertNotIn("started_at", self.record(out["update"]))
         self.assertEqual(held, self.stash(), "record 没写成却清了暂存")
+        self.assertTrue(any("usage.json.lock" in e for e in retry.get("usage_errors", [])), retry)
+        self.assertEqual(before, record.read_bytes(), "记录失败却改了原文件")
+
+        # 收口可恢复追平：原 timestamp 只记一次、清暂存并记录本轮耗时
         (self.updates / out["update"] / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        closed = self.update("--action", "close")       # 收口前再移一次
+        closed = self.update("--action", "close")
         self.assertEqual("closed", closed.get("status"), closed)
-        self.assertEqual(held, self.record(out["update"])["started_at"])
-        self.assertIsNone(self.stash())
-        self.assertIsInstance(self.node()["steps"]["story update"]["spent"], int)
+        self.assertNotIn("usage_errors", closed)
+        self.assertNotIn("usage_error", closed)
+        self.assertEqual(held, self.record(out["update"])["started_at"], "重试换成了别的时刻")
+        self.assertIsNone(self.stash(), "移交后暂存还在")
+        row = self.node()["steps"]["story update"]
+        self.assertEqual(1, row["rounds"], "开轮时没记上，收口轮数就丢了")
+        self.assertIsInstance(row["spent"], int)
 
     def test_a_cleanup_failure_after_moving_keeps_one_value(self) -> None:
         import usage as recorder  # noqa: PLC0415
@@ -215,29 +227,6 @@ class StoryCommandsRecordUse(UpdateCase):
         self.assertTrue(out.get("update"), "业务没开成轮")
         self.assertTrue(any("不是合法 JSON" in e for e in out.get("usage_errors", [])), out)
         self.assertEqual("{ 坏了", record.read_text(encoding="utf-8"))
-
-    def test_a_lock_that_cannot_open_is_a_record_error_and_a_later_entry_catches_up(self) -> None:
-        self.begin()
-        record = self.root / "doc" / "usage.json"
-        lock = record.with_name("usage.json.lock")
-        before = record.read_bytes()
-        os.chmod(lock, stat.S_IREAD)
-        try:
-            out = self.update()
-        finally:
-            os.chmod(lock, stat.S_IREAD | stat.S_IWRITE)
-        self.assertTrue(out.get("success"), out)
-        self.assertTrue(out.get("update"), "业务没开成轮")
-        self.assertTrue(any("usage.json.lock" in e for e in out.get("usage_errors", [])), out)
-        self.assertEqual(before, record.read_bytes(), "记录失败却改了原文件")
-        (self.updates / out["update"] / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        closed = self.update("--action", "close")
-        self.assertNotIn("usage_errors", closed)
-        row = self.node()["steps"]["story update"]
-        self.assertEqual(1, row["rounds"], "开轮时没记上，收口轮数就丢了")
-        self.assertIsInstance(row["spent"], int, "开始时刻已随开轮进了 record，收口照常得出耗时")
-        self.assertFalse(any("story update" in (s.get("starts") or {}) for s in self.state().values()),
-                         "开轮时没清掉的暂存，收口时也该清掉")
 
 
 class StatusCreatesNothing(unittest.TestCase):

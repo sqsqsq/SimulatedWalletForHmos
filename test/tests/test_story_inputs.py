@@ -228,56 +228,27 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
         self.assertIn("不属于本需求的", guide, "单向规则要在作业书里")
         self.assertIn("写明为什么不用", guide)
 
-    def test_the_other_landing_of_the_same_image_is_an_alias(self) -> None:
-        """同一张图两个落点：一项任务、一条命令，另一个落点标成别名。
-
-        按路径逐条摆的话，作者会以为有两张——于是引两次，或者为「另一张」再补一句说明。
-        """
-        for rel in ("sources/签约页-v1/签约页.png", "sources/需求说明-v1/images/img3.png"):
-            img = self.feature_root / rel
-            img.parent.mkdir(parents=True, exist_ok=True)
-            img.write_bytes(b"PNG")
-        (self.feature_root / "AR" / "story-src" / "materials.json").write_text(
-            json.dumps({"materials": [
-                {"kind": "image", "sha256": "sha256:aa", "caption": "签约页",
-                 "paths": ["sources/需求说明-v1/images/img3.png", "sources/签约页-v1/签约页.png"]},
-            ]}, ensure_ascii=False), encoding="utf-8")
-        package = self.inputs()
-        cmds = [l for l in package.split("\n")
-                if l.strip().startswith("python ") and "--caption-image" in l]
-        self.assertEqual(1, len(cmds), f"一张图该只有一条命令，实际 {len(cmds)} 条")
-        self.assertIn("同一张图的其它落点", package)
-        self.assertIn("是同一张，只引一次", package)
-
-    def test_two_different_images_are_not_merged(self) -> None:
-        for rel in ("sources/x-v1/images/a.png", "sources/x-v1/images/b.png"):
+        # 同一图片任务矩阵：同内容别名合为一条命令、首选不可读回退到可读别名、异内容不合并
+        for rel in ("sources/签约页-v1/签约页.png", "sources/对照页-v1/对照页.png",
+                    "sources/需求说明-v1/images/img3.png", "sources/x-v1/images/two.png"):
             img = self.feature_root / rel
             img.parent.mkdir(parents=True, exist_ok=True)
             img.write_bytes(rel.encode())
         (self.feature_root / "AR" / "story-src" / "materials.json").write_text(
             json.dumps({"materials": [
-                {"kind": "image", "sha256": "sha256:aa", "paths": ["sources/x-v1/images/a.png"]},
-                {"kind": "image", "sha256": "sha256:bb", "paths": ["sources/x-v1/images/b.png"]},
-            ]}, ensure_ascii=False), encoding="utf-8")
-        package = self.inputs()
-        cmds = [l for l in package.split("\n")
-                if l.strip().startswith("python ") and "--caption-image" in l]
-        self.assertEqual(2, len(cmds), "两张不同的图被并成一项了")
-
-    def test_the_representative_path_is_one_that_actually_reads(self) -> None:
-        """登记里的路径可能指向已经不在的文件——拿它渲染出来的引用串与命令都是坏的。"""
-        img = self.feature_root / "sources/签约页-v1/签约页.png"
-        img.parent.mkdir(parents=True, exist_ok=True)
-        img.write_bytes(b"PNG")
-        (self.feature_root / "AR" / "story-src" / "materials.json").write_text(
-            json.dumps({"materials": [
-                {"kind": "image", "sha256": "sha256:aa",
+                {"kind": "image", "sha256": "sha256:aa", "caption": "签约页",
                  "paths": ["sources/需求说明-v1/images/没有了.png", "sources/签约页-v1/签约页.png"]},
+                {"kind": "image", "sha256": "sha256:cc", "caption": "对照页",
+                 "paths": ["sources/需求说明-v1/images/img3.png", "sources/对照页-v1/对照页.png"]},
+                {"kind": "image", "sha256": "sha256:bb",
+                 "paths": ["sources/x-v1/images/two.png"]},
             ]}, ensure_ascii=False), encoding="utf-8")
-        package = self.inputs()
-        cmd = next(l for l in package.split("\n")
-                   if l.strip().startswith("python ") and "--caption-image" in l)
-        self.assertIn("签约页.png", cmd, "命令指向了读不到的那个落点")
+        matrix_pkg = self.inputs()
+        cmds = self.image_command_lines(matrix_pkg)
+        self.assertEqual(3, len(cmds), f"三张不同的图应各一条命令（同图别名不拆、异图不并），实际 {len(cmds)} 条")
+        self.assertIn("签约页.png", cmds[0], "首选路径不可读时命令应指向可读别名")
+        self.assertIn("同一张图的其它落点", matrix_pkg)
+        self.assertIn("是同一张，只引一次", matrix_pkg)
 
     def put_manifest(self, payload) -> None:
         (self.feature_root / "AR" / "story-src" / "materials.json").write_text(

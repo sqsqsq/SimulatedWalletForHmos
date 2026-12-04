@@ -256,6 +256,65 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
                 self.assertNotEqual(0, proc.returncode,
                                     f"{rel} 被 git 忽略了——它是随仓交付的协议件")
 
+    def test_the_assembly_leaves_demo_untouched_and_records_its_inputs(self) -> None:
+        """合并装配记录与四份钩子配置路径解析：只在消费工程里，且每条命令都从消费根（含带空格工作区）找得到脚本。"""
+        import re
+
+        super().test_the_assembly_leaves_demo_untouched_and_records_its_inputs()
+
+        def commands(node):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key == "command" and isinstance(value, str):
+                        yield value
+                    else:
+                        yield from commands(value)
+            elif isinstance(node, list):
+                for item in node:
+                    yield from commands(item)
+
+        scripts = []
+        demo_prefix = DEMO.resolve().as_posix() + "/"
+        common_git = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        common_demo_prefix = (
+            ((REPO_ROOT / common_git.stdout.strip()).resolve().parent / "demo").as_posix() + "/"
+            if common_git.returncode == 0 and common_git.stdout.strip()
+            else demo_prefix
+        )
+        tpl_prefix = self.template.resolve().as_posix() + "/"
+        for rel in HOOK_CONFIGS:
+            with self.subTest(rel):
+                self.assertTrue((DEMO / rel).is_file())
+                self.assertTrue((self.template / rel).is_file())
+                self.assertFalse((REPO_ROOT / rel).exists(), f"维护仓根还挂着消费钩子 {rel}")
+                for command in commands(json.loads((DEMO / rel).read_text(encoding="utf-8"))):
+                    self.assertNotIn(":\\", command, f"{rel} 还是写死的反斜杠机器路径：{command}")
+                    arg = command.split(None, 1)[1].strip().strip('"')
+                    if rel == ".codex/hooks.json":
+                        matched_prefix = next((p for p in (demo_prefix, common_demo_prefix) if arg.startswith(p)), None)
+                        self.assertIsNotNone(matched_prefix, f"{rel} 未指向 demo 根：{command}")
+                        script = arg[len(matched_prefix):]
+                        tpl_cmds = list(commands(json.loads((self.template / rel).read_text(encoding="utf-8"))))
+                        self.assertTrue(any(tpl_prefix + script in c for c in tpl_cmds),
+                                        f"template/{rel} 未改写为 template 根（仍回指 demo）：{tpl_cmds}")
+                    else:
+                        self.assertNotIn(":/", command, f"{rel} 含写死的绝对路径：{command}")
+                        script = re.sub(r"^\$\{[A-Z0-9_]+\}/", "", arg)
+                    scripts.append(script)
+        self.assertTrue(scripts, "四份钩子配置里一条命令都没有")
+        spaced = Path(tempfile.mkdtemp(prefix="ws with space-"))
+        self.addCleanup(shutil.rmtree, spaced, True)
+        for script in scripts:
+            (spaced / script).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(self.template / script, spaced / script)
+        for root in (DEMO, self.template, spaced):
+            for script in scripts:
+                with self.subTest(root=str(root), script=script):
+                    self.assertTrue((root / script).is_file(), f"{root} 下找不到 {script}")
+
 
 
     def test_official_deepseek_harness_and_dsh_interactive_patch_keep_narrow_boundary(self) -> None:
@@ -349,67 +408,6 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
         self.assertEqual({"ok": True, "verdict": "PASS", "subject": "a" * 64}, got["okEv"])
         self.assertEqual({"ok": False, "code": "subject_mismatch"}, got["mismatchEv"])
         self.assertEqual({"ok": False, "code": "verdict_inconsistent"}, got["inconsistentEv"])
-
-
-
-
-    def test_hook_configs_live_in_the_consumer_and_resolve_from_its_root(self) -> None:
-        """四份钩子配置只在消费工程里；其中每条命令都从消费根（含带空格的 workspace）找得到脚本。"""
-        import re
-
-        def commands(node):
-            if isinstance(node, dict):
-                for key, value in node.items():
-                    if key == "command" and isinstance(value, str):
-                        yield value
-                    else:
-                        yield from commands(value)
-            elif isinstance(node, list):
-                for item in node:
-                    yield from commands(item)
-
-        scripts = []
-        demo_prefix = DEMO.resolve().as_posix() + "/"
-        # 隔离 git worktree 中 REPO_ROOT 位于临时子路径，而 demo/.codex/hooks.json 记录的是主仓提交路径
-        common_git = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-common-dir"],
-            capture_output=True, text=True, encoding="utf-8", check=False,
-        )
-        common_demo_prefix = (
-            ((REPO_ROOT / common_git.stdout.strip()).resolve().parent / "demo").as_posix() + "/"
-            if common_git.returncode == 0 and common_git.stdout.strip()
-            else demo_prefix
-        )
-        tpl_prefix = self.template.resolve().as_posix() + "/"
-        for rel in HOOK_CONFIGS:
-            with self.subTest(rel):
-                self.assertTrue((DEMO / rel).is_file())
-                self.assertTrue((self.template / rel).is_file())
-                self.assertFalse((REPO_ROOT / rel).exists(), f"维护仓根还挂着消费钩子 {rel}")
-                for command in commands(json.loads((DEMO / rel).read_text(encoding="utf-8"))):
-                    self.assertNotIn(":\\", command, f"{rel} 还是写死的反斜杠机器路径：{command}")
-                    arg = command.split(None, 1)[1].strip().strip('"')
-                    if rel == ".codex/hooks.json":
-                        matched_prefix = next((p for p in (demo_prefix, common_demo_prefix) if arg.startswith(p)), None)
-                        self.assertIsNotNone(matched_prefix, f"{rel} 未指向 demo 根：{command}")
-                        script = arg[len(matched_prefix):]
-                        tpl_cmds = list(commands(json.loads((self.template / rel).read_text(encoding="utf-8"))))
-                        self.assertTrue(any(tpl_prefix + script in c for c in tpl_cmds),
-                                        f"template/{rel} 未改写为 template 根（仍回指 demo）：{tpl_cmds}")
-                    else:
-                        self.assertNotIn(":/", command, f"{rel} 含写死的绝对路径：{command}")
-                        script = re.sub(r"^\$\{[A-Z0-9_]+\}/", "", arg)
-                    scripts.append(script)
-        self.assertTrue(scripts, "四份钩子配置里一条命令都没有")
-        spaced = Path(tempfile.mkdtemp(prefix="ws with space-"))
-        self.addCleanup(shutil.rmtree, spaced, True)
-        for script in scripts:
-            (spaced / script).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(self.template / script, spaced / script)
-        for root in (DEMO, self.template, spaced):
-            for script in scripts:
-                with self.subTest(root=str(root), script=script):
-                    self.assertTrue((root / script).is_file(), f"{root} 下找不到 {script}")
 
 
 class AFrameworkInputThatDoesNotMatchStopsTheAssembly(unittest.TestCase):

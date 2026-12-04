@@ -30,36 +30,6 @@ OTHER = "b" * 64
 
 
 class SmokeFixture(unittest.TestCase):
-    def test_reply_match_keys_exist_in_confirmation_registry(self):
-        """匹配键必须是 registry 里真实的 portable 文案片段。
-
-        写错一个字，实跑时那一关永远不命中——现场只表现为「模型停在那儿」，
-        没有任何信号说是回复表的问题。
-        """
-        registry = yaml.safe_load(REGISTRY.read_text(encoding="utf-8"))
-        entries = {}
-        for group in registry.values():
-            if isinstance(group, list):
-                for item in group:
-                    if isinstance(item, dict) and "id" in item:
-                        entries[item["id"]] = item
-        for rule in run_smoke.load_replies():
-            with self.subTest(rule=rule.id):
-                self.assertIn(rule.id, entries, f"{rule.id} 不是 registry 里的确认点")
-                portable = entries[rule.id].get("portable_menu", "")
-                options = " ".join(o.get("portable", "") for o in entries[rule.id].get("options", []))
-                haystack = (portable + " " + options).replace(" ", "")
-                self.assertIn(rule.match.replace(" ", ""), haystack,
-                              f"{rule.id} 的 match「{rule.match}」在 registry 文案里找不到")
-
-    def test_every_reply_is_a_listed_option(self):
-        """回复值必须落在该确认点的选项编号范围内，不能是自由文本。"""
-        for rule in run_smoke.load_replies():
-            if rule.fixture_failure:
-                continue
-            with self.subTest(rule=rule.id):
-                self.assertRegex(rule.reply, r"^[1-9]$", f"{rule.id} 的回复不是编号选项")
-
     def test_unknown_confirmation_is_not_answered(self):
         """出现夹具没预备的确认点时不许猜——这条塌了，「确认时机」判据就是摆设。"""
         rules = run_smoke.load_replies()
@@ -74,20 +44,6 @@ class SmokeFixture(unittest.TestCase):
         self.assertIsNone(run_smoke.match_reply(narration, rules))
         self.assertFalse(run_smoke.looks_like_question(narration))
 
-    def test_each_registered_confirmation_matches_its_own_rule(self):
-        """每条规则只认自己那一关，不串台。"""
-        rules = run_smoke.load_replies()
-        samples = {
-            "spec.terminology": "术语映射表待确认：\n1=全部确认 high 行 2=逐行确认 3=逐行修改",
-            "spec.freeze": "spec 已完成：\n1=冻结 spec，可进 plan 2=继续改 spec",
-            "phase.next_step": "spec 已闭环：\n1=执行 assess 推荐动作 2=暂停 3=其它（说明）",
-        }
-        for rule_id, text in samples.items():
-            with self.subTest(rule=rule_id):
-                hit = run_smoke.match_reply(text, rules)
-                self.assertIsNotNone(hit, f"{rule_id} 的样例没命中任何规则")
-                self.assertEqual(rule_id, hit.id)
-
     def test_feature_path_conflict_is_classified_as_fixture_failure(self):
         """干净 workspace 不该有路径冲突：出现即夹具问题，不能记成 D1 失败。"""
         rules = run_smoke.load_replies()
@@ -96,7 +52,7 @@ class SmokeFixture(unittest.TestCase):
         self.assertTrue(hit.fixture_failure)
 
     def test_fixture_project_is_self_consistent(self):
-        """合成工程三份文档与配置互相对得上，且确实是不挂 Extension 的 generic 工程。"""
+        """合成工程三份文档与配置互相对得上，确认回复表与 confirmation-registry 一一对应。"""
         cfg = json.loads((SMOKE / "fixture" / "framework.config.json").read_text(encoding="utf-8"))
         self.assertEqual("generic", cfg["project_profile"]["name"],
                          "换成别的 profile 会把 UI/视觉/编译门一起拉进来")
@@ -112,6 +68,36 @@ class SmokeFixture(unittest.TestCase):
         for term in glossary["terms"]:
             self.assertIn(term["canonical_module"], modules,
                           f"术语「{term['term']}」指向了 Catalog 里没有的模块")
+
+        registry = yaml.safe_load(REGISTRY.read_text(encoding="utf-8"))
+        entries = {}
+        for group in registry.values():
+            if isinstance(group, list):
+                for item in group:
+                    if isinstance(item, dict) and "id" in item:
+                        entries[item["id"]] = item
+        rules = run_smoke.load_replies()
+        for rule in rules:
+            with self.subTest(rule=rule.id):
+                self.assertIn(rule.id, entries, f"{rule.id} 不是 registry 里的确认点")
+                portable = entries[rule.id].get("portable_menu", "")
+                options = " ".join(o.get("portable", "") for o in entries[rule.id].get("options", []))
+                haystack = (portable + " " + options).replace(" ", "")
+                self.assertIn(rule.match.replace(" ", ""), haystack,
+                              f"{rule.id} 的 match「{rule.match}」在 registry 文案里找不到")
+                if not rule.fixture_failure:
+                    self.assertRegex(rule.reply, r"^[1-9]$", f"{rule.id} 的回复不是编号选项")
+
+        samples = {
+            "spec.terminology": "术语映射表待确认：\n1=全部确认 high 行 2=逐行确认 3=逐行修改",
+            "spec.freeze": "spec 已完成：\n1=冻结 spec，可进 plan 2=继续改 spec",
+            "phase.next_step": "spec 已闭环：\n1=执行 assess 推荐动作 2=暂停 3=其它（说明）",
+        }
+        for rule_id, text in samples.items():
+            with self.subTest(rule=rule_id):
+                hit = run_smoke.match_reply(text, rules)
+                self.assertIsNotNone(hit, f"{rule_id} 的样例没命中任何规则")
+                self.assertEqual(rule_id, hit.id)
 
     def test_every_fixture_file_is_versioned(self):
         """夹具文件一个都不能被 .gitignore 吞掉。
@@ -150,7 +136,7 @@ class SmokeChainVerification(unittest.TestCase):
             report: str | None = None, request: bool = True):
         ws = tmp / "ws"
         reports = ws / "doc" / "features" / run_smoke.FEATURE / run_smoke.PHASE / "reports"
-        reports.mkdir(parents=True)
+        reports.mkdir(parents=True, exist_ok=True)
         summary = {"schema_version": "2.0"}
         if summary_subject:
             summary["verifier_subject_id"] = summary_subject
@@ -181,17 +167,6 @@ class SmokeChainVerification(unittest.TestCase):
             ws = self._ws(Path(d), summary_subject=None)
             self.assertEqual("FAIL", self._ids(ws)["request_generated"])
 
-    def test_a_summary_without_a_landing_fails(self):
-        """没有落点 = 本宿主没登记审查员；冒烟跑的是登记过的那台，缺了就是链路断了。"""
-        with tempfile.TemporaryDirectory() as d:
-            ws = self._ws(Path(d), landing=False)
-            self.assertEqual("FAIL", self._ids(ws)["report_landing_declared"])
-
-    def test_a_declared_landing_with_no_file_fails(self):
-        with tempfile.TemporaryDirectory() as d:
-            ws = self._ws(Path(d))
-            self.assertEqual("FAIL", self._ids(ws)["report_written"])
-
     def test_subject_mismatch_fails(self):
         with tempfile.TemporaryDirectory() as d:
             ws = self._ws(Path(d), report=self._good_report(OTHER))
@@ -199,8 +174,16 @@ class SmokeChainVerification(unittest.TestCase):
 
     def test_a_bound_report_passes_the_binding_checks(self):
         with tempfile.TemporaryDirectory() as d:
-            ws = self._ws(Path(d), report=self._good_report())
-            ids = self._ids(ws)
+            base = Path(d)
+            # 1) 没有落点：report_landing_declared FAIL（区别于有落点缺原件）
+            no_landing = self._ids(self._ws(base / "no-landing", landing=False))
+            self.assertEqual("FAIL", no_landing["report_landing_declared"])
+            # 2) 声明了落点但无报告原件：report_landing_declared PASS，report_written FAIL
+            no_file = self._ids(self._ws(base / "no-file"))
+            self.assertEqual("PASS", no_file["report_landing_declared"])
+            self.assertEqual("FAIL", no_file["report_written"])
+            # 3) 完整绑定原件：五项链路检查全 PASS
+            ids = self._ids(self._ws(base / "bound", report=self._good_report()))
             for cid in ("request_generated", "request_on_disk",
                         "report_landing_declared", "report_written", "subject_bound"):
                 self.assertEqual("PASS", ids[cid], cid)

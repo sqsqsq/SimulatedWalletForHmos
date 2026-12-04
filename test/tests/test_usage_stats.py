@@ -272,14 +272,6 @@ class TheArchivedRecordIsSelfContained(GitRepo):
     def test_a_clone_without_requirement_folders_gives_the_same_facts(self) -> None:
         self.assertFalse((self.clone / "doc" / "features").exists())
         self.assertEqual("", self.git("log", "--all", "--format=%H", "--", "doc/features"), "需求目录进了提交历史")
-        clone, here = self.stats(self.clone), self.stats(self.root)
-        self.assertEqual(self.business(here), self.business(clone))
-        row = clone["requirements"][0]
-        self.assertEqual(("AR77", self.steps()), (row["number"], row["steps"]))
-        self.assertNotIn("无提交", row["gaps"], "代码与 usage 的那笔提交没归到需求上")
-
-    def test_the_live_folders_do_not_matter_and_are_not_touched(self) -> None:
-        before = self.business(self.stats(self.root))
         fr = self.root / "doc" / "features" / "AR77"
         (fr / "plan" / "reports" / "summary.json").write_text("{坏", encoding="utf-8")
         (fr / ".usage-id").write_text("坏了\n", encoding="utf-8")
@@ -287,9 +279,13 @@ class TheArchivedRecordIsSelfContained(GitRepo):
         (self.root / "doc" / "features" / ".usage-state.json").write_text("{坏", encoding="utf-8")
         raw = (self.root / "doc" / "usage.json").read_bytes()
         status = self.git("status", "--porcelain", "--ignored")
-        self.assertEqual(before, self.business(self.stats(self.root)), "现场坏了，统计跟着变")
+        clone, here = self.stats(self.clone), self.stats(self.root)
+        self.assertEqual(self.business(here), self.business(clone), "现场坏了，统计跟着变")
         self.assertEqual(raw, (self.root / "doc" / "usage.json").read_bytes(), "统计改了 usage")
         self.assertEqual(status, self.git("status", "--porcelain", "--ignored"), "统计在工程里写了东西")
+        row = clone["requirements"][0]
+        self.assertEqual(("AR77", self.steps()), (row["number"], row["steps"]))
+        self.assertNotIn("无提交", row["gaps"], "代码与 usage 的那笔提交没归到需求上")
 
     def test_a_step_the_recorder_did_not_close_is_not_made_up(self) -> None:
         """阶段在现场闭环了而记录端没收尾：统计如实没有这一步，不替它补。"""

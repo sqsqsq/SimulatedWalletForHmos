@@ -65,32 +65,21 @@ class FeaturesDirConfigTest(unittest.TestCase):
         self.assertIn("读不到", out, out)
         return out
 
-    def test_trimmed_values_reach_the_same_feature(self) -> None:
-        for value in ("feat dir", " feat dir "):
-            with self.subTest(value=value):
-                self.write_config(value)
-                self.put_ledgers("feat dir")
-                self.assertIn(
-                    str(self.root / "feat dir" / FEATURE / "AR" / "story.md"),
-                    self.check_missing_story_path())
-
-    def test_blank_and_non_string_values_fall_back_to_default(self) -> None:
-        for value in ("", "   ", 123, None):
-            with self.subTest(value=repr(value)):
-                self.write_config(value)
-                self.put_ledgers("doc/features")
-                self.assertIn(
-                    str(self.root / "doc" / "features" / FEATURE / "AR" / "story.md"),
-                    self.check_missing_story_path())
-
-    def test_missing_config_falls_back_to_default(self) -> None:
-        self.put_ledgers("doc/features")
-        self.assertIn(
-            str(self.root / "doc" / "features" / FEATURE / "AR" / "story.md"),
-            self.check_missing_story_path())
-
     def test_js_reads_the_feature_python_created(self) -> None:
-        """Python（import_sources 语义）先建，JS 必须在同一个 trim 后的目录读到。"""
+        """缺失/无效配置回退默认 doc/features，trim 后的配置传给 Python（import_sources）与 JS（paths.mjs）读到同一目录。"""
+        default_expected = str(self.root / "doc" / "features" / FEATURE / "AR" / "story.md")
+        self.put_ledgers("doc/features")
+        self.assertIn(default_expected, self.check_missing_story_path())
+        for value in ("", "   ", 123, None):
+            with self.subTest(fallback=repr(value)):
+                self.write_config(value)
+                self.assertIn(default_expected, self.check_missing_story_path())
+
+        custom_expected = str(self.root / "feat dir" / FEATURE / "AR" / "story.md")
+        self.write_config("feat dir")
+        self.put_ledgers("feat dir")
+        self.assertIn(custom_expected, self.check_missing_story_path())
+
         self.write_config(" feat dir ")
         proc = subprocess.run(
             [sys.executable, str(FLOW), "init", "--feature", FEATURE,
@@ -101,10 +90,7 @@ class FeaturesDirConfigTest(unittest.TestCase):
         self.assertFalse((self.root / " feat dir ").exists(),
                          "带边缘空格的目录不该被创建")
         self.assertTrue((self.root / "feat dir" / FEATURE / "inbox" / "README.md").is_file())
-        self.put_ledgers("feat dir")
-        self.assertIn(
-            str(self.root / "feat dir" / FEATURE / "AR" / "story.md"),
-            self.check_missing_story_path())
+        self.assertIn(custom_expected, self.check_missing_story_path())
 
 
 class MaintenanceAndConsumerRootsStayApart(unittest.TestCase):

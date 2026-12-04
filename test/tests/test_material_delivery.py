@@ -511,24 +511,6 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         version = next(s for s in self.manifest()["sources"] if s["source_id"] == source_id)["versions"][-1]
         return self.feature_root / version["readable"]["path"]
 
-    def test_the_reading_chain_reaches_every_picture(self) -> None:
-        self.first_import()
-        intro = self.reading_of("local:docs/说明.md")
-        self.assertEqual(self.TEXT.encode("utf-8"), (self.inbox / "docs" / "说明.md").read_bytes(), "原件字节被改了")
-        links = self.follow(intro)
-        self.assertEqual(3, len(links), f"本地链接没认全：{list(links)}")
-        for target, file in links.items():
-            self.assertTrue(file.is_file(), f"说明的阅读稿链接 {target} 指向不存在的文件")
-        text = intro.read_text(encoding="utf-8")
-        self.assertIn("https://example.com/a.png", text, "外部链接被改写")
-        self.assertIn("](#说明)", text, "文内锚点被改写")
-        appendix = next(f for t, f in links.items() if "附录" in unquote(t))
-        self.assertEqual(self.reading_of("local:docs/附录.md").resolve(), appendix, "说明链到的不是附录给人读的那一份")
-        [(target, picture)] = self.follow(appendix).items()
-        self.assertTrue(picture.is_file(), f"附录阅读稿的图 {target} 断了")
-        pictures = {self.shown(p.name) for p in links.values() if p.suffix == ".png"} | {self.shown(picture.name)}
-        self.assertEqual(set(self.PICTURES), pictures)
-
     def test_the_design_reads_the_linked_version_and_its_pictures(self) -> None:
         """设计只在事实里引用说明的阅读稿：附录的版本与三张图都进采用集合。"""
         self.first_import()
@@ -550,11 +532,27 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         上一次的版本原样留着，仍读到旧图；没换的两张图复用。"""
         self.first_import()
         old_intro = self.reading_of("local:docs/说明.md")
+        self.assertEqual(self.TEXT.encode("utf-8"), (self.inbox / "docs" / "说明.md").read_bytes(), "原件字节被改了")
+        links = self.follow(old_intro)
+        self.assertEqual(3, len(links), f"本地链接没认全：{list(links)}")
+        for target, file in links.items():
+            self.assertTrue(file.is_file(), f"说明的阅读稿链接 {target} 指向不存在的文件")
+        text = old_intro.read_text(encoding="utf-8")
+        self.assertIn("https://example.com/a.png", text, "外部链接被改写")
+        self.assertIn("](#说明)", text, "文内锚点被改写")
+        init_appendix = next(f for t, f in links.items() if "附录" in unquote(t))
+        self.assertEqual(self.reading_of("local:docs/附录.md").resolve(), init_appendix, "说明链到的不是附录给人读的那一份")
+        [(target, init_picture)] = self.follow(init_appendix).items()
+        self.assertTrue(init_picture.is_file(), f"附录阅读稿的图 {target} 断了")
+        pictures = {self.shown(p.name) for p in links.values() if p.suffix == ".png"} | {self.shown(init_picture.name)}
+        self.assertEqual(set(self.PICTURES), pictures)
+
         new_picture = b"\x89PNG\r\n\x1a\n" + "口径 第二版".encode("utf-8")
         files = {"docs/说明.md": self.TEXT, "docs/附录.md": self.APPENDIX,
                  **{f"docs/images/{n}": b"\x89PNG\r\n\x1a\n" + n.encode("utf-8") for n in self.PICTURES},
                  "docs/images/口径.png": new_picture}
-        self.put(files, {rel: ("UX" if "/images/" in rel else "RR") for rel in files})
+        classify = {rel: ("UX" if "/images/" in rel else "RR") for rel in files}
+        self.put(files, classify)
         proc = self.run_import()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         out = json.loads(proc.stdout)
@@ -572,14 +570,27 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         [(_, old_picture)] = self.follow(old_appendix).items()
         self.assertEqual(b"\x89PNG\r\n\x1a\n" + "口径.png".encode("utf-8"), old_picture.read_bytes(), "上一次的版本被改写了")
 
-    def test_the_whole_package_again_reuses_every_version(self) -> None:
-        self.first_import()
-        files = {"docs/说明.md": self.TEXT, "docs/附录.md": self.APPENDIX,
-                 **{f"docs/images/{n}": b"\x89PNG\r\n\x1a\n" + n.encode("utf-8") for n in self.PICTURES}}
-        self.put(files, {rel: ("UX" if "/images/" in rel else "RR") for rel in files})
-        proc = self.run_import()
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertEqual([], json.loads(proc.stdout)["versions"], "原样重交的整包开了新版本")
+        # 多级图链更新后重复投递并加文内自链接，文件与版本数量不增长
+        versions_before = sum(len(s["versions"]) for s in self.manifest()["sources"])
+        backups_before = len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()])
+        self.put(files, classify)
+        repeat_proc = self.run_import()
+        self.assertEqual(0, repeat_proc.returncode, repeat_proc.stdout + repeat_proc.stderr)
+        self.assertEqual([], json.loads(repeat_proc.stdout)["versions"], "原样重交的整包开了新版本")
+        self.assertEqual(versions_before, sum(len(s["versions"]) for s in self.manifest()["sources"]))
+        self.assertEqual(backups_before, len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()]))
+
+        files_self = {**files, "docs/说明.md": self.TEXT + "\n回到[本节](说明.md#说明)\n"}
+        self.put(files_self, classify)
+        self.assertEqual(0, self.run_import().returncode)
+        versions_after_self = sum(len(s["versions"]) for s in self.manifest()["sources"])
+        backups_after_self = len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()])
+        self.put(files_self, classify)
+        self_repeat = self.run_import()
+        self.assertEqual(0, self_repeat.returncode, self_repeat.stdout + self_repeat.stderr)
+        self.assertEqual([], json.loads(self_repeat.stdout)["versions"], "原样重交的自链文档多出了一版")
+        self.assertEqual(versions_after_self, sum(len(s["versions"]) for s in self.manifest()["sources"]))
+        self.assertEqual(backups_after_self, len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()]))
 
     def test_a_document_linking_to_its_own_section_is_reused(self) -> None:
         """说明链到自己的一节：原样再交一次，阅读稿按它所在的旧版本目录渲染，内容不变，复用，不多出一版。"""

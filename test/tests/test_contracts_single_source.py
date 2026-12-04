@@ -60,17 +60,16 @@ class TestContractsSingleSource(unittest.TestCase):
         (self.feature_root / "plan").mkdir(parents=True)
 
     def test_reads_the_one_at_feature_root(self) -> None:
+        # 只有子目录那份时报「缺契约」，不悄悄回退——回退等于承认两份真源
+        (self.feature_root / "plan" / "contracts.yaml").write_text(CONTRACT_YAML, encoding="utf-8")
+        missing = self.read_contracts(self.root)
+        self.assertFalse(missing["exists"], "子目录下的那份不该被读到")
+        self.assertEqual(missing["names"], [])
+
         (self.feature_root / "contracts.yaml").write_text(CONTRACT_YAML, encoding="utf-8")
         result = self.read_contracts(self.root)
         self.assertTrue(result["exists"])
         self.assertEqual(result["names"], ["甲模块"])
-
-    def test_does_not_fall_back_to_the_plan_subdirectory(self) -> None:
-        """只有子目录那份时报「缺契约」，不悄悄读它——回退等于承认两份真源。"""
-        (self.feature_root / "plan" / "contracts.yaml").write_text(CONTRACT_YAML, encoding="utf-8")
-        result = self.read_contracts(self.root)
-        self.assertFalse(result["exists"], "子目录下的那份不该被读到")
-        self.assertEqual(result["names"], [])
 
 
 if __name__ == "__main__":

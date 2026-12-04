@@ -161,6 +161,19 @@ class KnowledgeDescribesItself(ProtocolCase):
                       got["guide"])
         self.assertTrue(any("protocol.md" in line for line in got["guide"]))
 
+        # 知识任务索引给每份知识的单元与何时读；判过它的 Feature 拿到原文，连强制力与命中条件
+        spec_proc = self.knowledge_task()
+        self.assertEqual(0, spec_proc.returncode, spec_proc.stderr)
+        index = spec_proc.stdout.split("knowledge/constraints/neutral-domain.md", 1)[1].split("\n", 1)[0]
+        self.assertIn("单元：NEU-01、NEU-02、NEU-03、NEU-04", index)
+        self.assertIn("何时读：需求有新增出口时：出口的标识与字段要求", index)
+        self.write_contracts()
+        plan_proc = self.knowledge_task("plan")
+        self.assertEqual(0, plan_proc.returncode, plan_proc.stderr)
+        block = plan_proc.stdout.split("- 位置：`doc/extensions/devops/knowledge/constraints/neutral-domain.md`", 1)[1]
+        self.assertIn("- 单元：NEU-01、NEU-02、NEU-03、NEU-04", block)
+        self.assertIn("| NEU-02 | 重复触发时复用同一个标识 | 红线 | 有重试路径 |", block, "原文连强制力与命中条件一起送到")
+
     def describe(self, value: str) -> None:
         self.edit_knowledge("facts/neutral-facts.md",
                             "applies_when: 设计出口与重试时：本工程已有的出口登记与重试入口\n", value)
@@ -179,8 +192,14 @@ class KnowledgeDescribesItself(ProtocolCase):
                 self.assertIn(f"devops/knowledge/facts/neutral-facts.md 的 {'frontmatter ' if needle.startswith('缺') else ''}{needle}",
                               self.load_error())
 
-    def test_every_file_problem_is_reported_in_one_load(self) -> None:
-        """缺文件、缺 kind、缺 applies_when、kind 不在三类里、frontmatter 读不出，与合法文件混在一起：一次报全。"""
+
+class TheProtocolIsCheckedOnLoad(ProtocolCase):
+    """载入即核：完整知识先通过，随后文件级与协议级各类违例在同一次加载中全部点名。"""
+
+    def test_the_shipped_knowledge_loads_clean(self) -> None:
+        self.assertEqual("", self.load_error())
+
+        # 缺文件、缺 kind、缺 applies_when、kind 不在三类里、frontmatter 读不出 + 协议字段违例，一次加载全部报全
         facts = self.ext / "devops" / "knowledge" / "facts"
         (facts / "no-kind.md").write_text("---\nname: x\n---\n\n# x\n", encoding="utf-8")
         (facts / "no-use.md").write_text("---\nname: y\nkind: facts\nform: facets\n---\n\n# y\n", encoding="utf-8")
@@ -192,52 +211,19 @@ class KnowledgeDescribesItself(ProtocolCase):
                   "entries:\n  - {path: facts/missing.md, enabled: true}\n  - {path: facts/no-kind.md, enabled: true}\n"
                   "  - {path: facts/no-use.md, enabled: true}\n  - {path: facts/odd-kind.md, enabled: true}\n"
                   "  - {path: facts/bad-yaml.md, enabled: true}\n")
-        message = self.load_error()
-        for needle in ("读不到 —— devops/knowledge/facts/missing.md", "devops/knowledge/facts/no-kind.md 的 frontmatter 缺 kind",
-                       "devops/knowledge/facts/no-use.md 的 frontmatter 缺 applies_when",
-                       'devops/knowledge/facts/odd-kind.md 的 kind="index" 不在封闭集合里',
-                       "devops/knowledge/facts/bad-yaml.md 的 frontmatter 不是合法 YAML"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, message)
-
-
-
-class TheProtocolIsCheckedOnLoad(ProtocolCase):
-    """载入即核：版本不一致、值域不合，各自点名，一次列全。"""
-
-    def test_the_shipped_knowledge_loads_clean(self) -> None:
-        self.assertEqual("", self.load_error())
-
-    def test_every_breach_is_named_at_once(self) -> None:
         self.edit_knowledge("constraints/neutral-domain.md", "| 基线 | 有新增出口 |", "| 必须 | 有新增出口 |")
         self.edit_knowledge("constraints/neutral-domain.md", "| 模型：核对生成点 | 无 |", "| 模型：核对生成点 | grep:出口 |")
         self.edit_knowledge("constraints/neutral-domain.md", "| 记耗时 | 模型：核对耗时点 |", "| （评审动作）记耗时 | 测试：核对耗时点 |")
         self.edit_knowledge("design-patterns/neutral-pattern.md", "# 下篇 · 结构与落地", "## 结构与落地")
         message = self.load_error()
-        for needle in ("强制力「必须」", "探针形态未知", "不认识的执行体「测试」", "验证列要有「人工」",
+        for needle in ("读不到 —— devops/knowledge/facts/missing.md", "devops/knowledge/facts/no-kind.md 的 frontmatter 缺 kind",
+                       "devops/knowledge/facts/no-use.md 的 frontmatter 缺 applies_when",
+                       'devops/knowledge/facts/odd-kind.md 的 kind="index" 不在封闭集合里',
+                       "devops/knowledge/facts/bad-yaml.md 的 frontmatter 不是合法 YAML",
+                       "强制力「必须」", "探针形态未知", "不认识的执行体「测试」", "验证列要有「人工」",
                        "「# 下篇 · …」"):
-            self.assertIn(needle, message)
-
-
-class TheJudgementSeesTheEntry(ProtocolCase):
-    """看到：判断时要的内容按文件送到——原文带强制力与验法，单元逐个列出，每份带自己的「何时读」。"""
-
-    def task(self) -> str:
-        proc = self.knowledge_task()
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        return proc.stdout
-
-    def test_the_task_carries_each_file_with_its_units(self) -> None:
-        """索引给每份知识的单元与何时读；判过它的 Feature 拿到原文，连强制力与命中条件。"""
-        index = self.task().split("knowledge/constraints/neutral-domain.md", 1)[1].split("\n", 1)[0]
-        self.assertIn("单元：NEU-01、NEU-02、NEU-03、NEU-04", index)
-        self.assertIn("何时读：需求有新增出口时：出口的标识与字段要求", index)
-        self.write_contracts()
-        proc = self.knowledge_task("plan")
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        block = proc.stdout.split("- 位置：`doc/extensions/devops/knowledge/constraints/neutral-domain.md`", 1)[1]
-        self.assertIn("- 单元：NEU-01、NEU-02、NEU-03、NEU-04", block)
-        self.assertIn("| NEU-02 | 重复触发时复用同一个标识 | 红线 | 有重试路径 |", block, "原文连强制力与命中条件一起送到")
+            with self.subTest(needle=needle):
+                self.assertIn(needle, message)
 
 
 
@@ -250,26 +236,24 @@ class EachLandingCarriesTheEvidenceItsRuleAsks(ProtocolCase):
         # 阻断的问题与交给审查者的未执行判据一起看：这一组判据两类都会报
         return (result.get("message") or "") + "\n" + self.fragments(result)
 
-    def test_a_device_rule_landing_marked_review_is_named(self) -> None:
-        message = self.plan(contracts(v02="review"))
-        self.assertIn("reuseTrace 的 NEU-02 标了 verify: review，而该规约声明要「实机」证据", message)
-
-    def test_every_landing_with_device_evidence_passes(self) -> None:
-        message = self.plan(contracts(v02="ut", second02="both"))
-        self.assertNotIn("证据", message)
-        self.assertNotIn("NEU-01", message, "只声明「模型」的规约标 review 就够了")
-
-
     def test_a_method_probe_without_a_method_landing_is_reported(self) -> None:
+        # 1) 方法体探针落在字段上 + 无 class 只有 name 的接口挂着 must：分别报探针无落点与缺 class（且不拼空地址）
         text = ("data_models:\n  - name: 出口上下文\n    fields:\n      - name: traceId\n        must:\n"
                 + landing("NEU-02", "重试复用标识", "ut") +
-                "interfaces:\n  - class: 中性出口接口\n    file: src/exit.ets\n    methods:\n"
+                "interfaces:\n  - name: 中性出口接口\n    file: src/exit.ets\n    methods:\n"
                 "      - name: emitWithTrace\n        must:\n"
                 + landing("NEU-01", "入口生成标识并透传", "review") + landing("NEU-03", "出口字段名不用方向词", "review"))
-        self.assertIn("探针无落点", self.plan(text))
+        msg_probe = self.plan(text)
+        self.assertIn("探针无落点", msg_probe)
+        self.assertIn("contracts.yaml 的 interfaces 第 1 项没有 class，却挂着 must 或 pattern_roles", msg_probe)
+        self.assertNotIn("interfaces..", msg_probe)
 
-    def test_changing_the_declared_executor_changes_the_verdict(self) -> None:
-        self.assertIn("要「实机」证据", self.plan(contracts(v02="review")))
+        # 2) 同一真实设备/Review 落点：声明「实机」证据时标 review 报错，改标 ut/both 放行，撤销「实机」声明后再标 review 放行
+        msg_review = self.plan(contracts(v02="review"))
+        self.assertIn("reuseTrace 的 NEU-02 标了 verify: review，而该规约声明要「实机」证据", msg_review)
+        msg_pass = self.plan(contracts(v02="ut", second02="both"))
+        self.assertNotIn("证据", msg_pass)
+        self.assertNotIn("NEU-01", msg_pass, "只声明「模型」的规约标 review 就够了")
         self.edit_knowledge("constraints/neutral-domain.md", "模型：核对重试分支。实机：重复触发走查", "模型：核对重试分支")
         self.assertNotIn("要「实机」证据", self.plan(contracts(v02="review")))
 
@@ -362,14 +346,21 @@ class TheCodeIsTheEvidence(ProtocolCase):
         self.result = self.hook_result("coding")
         return self.result.get("message") or ""
 
-    def test_a_clue_probe_that_misses_does_not_fail(self) -> None:
-        """NEU-02 的方法体探针只是线索：换一种写法认不出，不等于没做，作为告警交给审查者。"""
+    def test_a_blocking_probe_follows_the_force(self) -> None:
+        # 1) 线索探针未命中不阻断、仅送证据缺口
         self.assertEqual("", self.coding(self.GOOD))
         self.assertTrue(self.result.get("ok"), self.result)
         self.assertIn("证据缺口", self.fragments(self.result))
 
-    def test_a_blocking_probe_follows_the_force(self) -> None:
+        # 2) 阻断探针按强制力处置，且同规约挂两处时只报一次
         bad = self.GOOD.replace("const trace = this.newTrace();", "const trace = this.newTrace({ leftSide: 1 });")
+        self.write_contracts(contracts().replace(
+            "      - name: reuseTrace\n        must:\n",
+            "      - name: reuseTrace\n        must:\n" + landing("NEU-03", "出口字段名不用方向词", "review")))
+        (self.root / "src").mkdir(exist_ok=True)
+        (self.root / "src" / "exit.ets").write_text(bad, encoding="utf-8")
+        self.assertEqual(1, self.hook("coding").count("而这条规约是红线"))
+
         self.assertIn("而这条规约是红线", self.coding(bad))
         self.edit_knowledge("constraints/neutral-domain.md", "| 红线 | 有新增出口 | 字段名用中性词",
                             "| 基线 | 有新增出口 | 字段名用中性词")
@@ -381,21 +372,22 @@ class TheCodeIsTheEvidence(ProtocolCase):
         self.assertEqual("", self.coding(bad), "不带阻断的同一个表达式只是证据缺口")
         self.assertIn("证据缺口", self.fragments(self.result))
 
-    def test_a_file_probe_is_reported_once_per_rule(self) -> None:
-        """同一规约挂两处、探针不按实体收窄：扫的是同一批文件，同样的行号只报一次。"""
-        bad = self.GOOD.replace("const trace = this.newTrace();", "const trace = this.newTrace({ leftSide: 1 });")
-        self.write_contracts(contracts().replace(
-            "      - name: reuseTrace\n        must:\n",
-            "      - name: reuseTrace\n        must:\n" + landing("NEU-03", "出口字段名不用方向词", "review")))
-        (self.root / "src").mkdir(exist_ok=True)
-        (self.root / "src" / "exit.ets").write_text(bad, encoding="utf-8")
-        self.assertEqual(1, self.hook("coding").count("而这条规约是红线"))
+        # 3) 只在注释里出现实体找不到；注释里的规约编号报行号、字符串里不误报
+        only_comment = self.GOOD.replace("reuseTrace(prev: string)", "// reuseTrace 在这里\n  retry(prev: string)")
+        self.assertIn("代码里找不到「reuseTrace」", self.coding(only_comment))
+        with mock.patch.dict(os.environ, {"HARNESS_DIFF_BASE_REF": "0" * 40}):
+            no_base = self.coding(self.GOOD.replace("reuseTrace(prev: string)", "retry(prev: string)"))
+        self.assertNotIn("代码里找不到", no_base)
+        self.assertIn("有效基线不可得", self.fragments(self.result) + json.dumps(self.result, ensure_ascii=False))
 
-    def test_the_implementation_may_land_outside_the_predicted_file(self) -> None:
-        """契约预测 src/exit.ets，实现落在同模块的另一个文件：实体在实际变更里找得到就成立；
-        同一处少了一个方法，照样点名——预测不是白名单，也不因此放过真实缺口。"""
+        rule_comment = self.GOOD.replace("    const trace = this.newTrace();",
+                                         "    // 按 NEU-01 生成\n    const trace = this.newTrace('NEU-01');")
+        msg_comment = self.coding(rule_comment)
+        self.assertIn("src/exit.ets:3 注释里写了规约编号 NEU-01", msg_comment)
+        self.assertNotIn("src/exit.ets:4", msg_comment, "字符串里的同名字面不是注释")
+
+        # 4) 实际实现落在同模块另一文件：找得到就成立，少方法照样点名
         module = "modules:\n  - {name: exit, layer: feature, format: har, change_type: modify, package_path: src}\n"
-        (self.root / "src").mkdir(exist_ok=True)
         (self.root / "src" / "exit.ets").write_text("export const placeholder = 1;\n", encoding="utf-8")
         self.write_contracts(module + contracts())
         (self.root / "src" / "exit-impl.ets").write_text(self.GOOD, encoding="utf-8")
@@ -403,24 +395,6 @@ class TheCodeIsTheEvidence(ProtocolCase):
         (self.root / "src" / "exit-impl.ets").write_text(
             self.GOOD.replace("reuseTrace(prev: string)", "retry(prev: string)"), encoding="utf-8")
         self.assertIn("代码里找不到「reuseTrace」", self.hook("coding"))
-
-    def test_without_a_comparable_baseline_a_missing_entity_is_a_gap(self) -> None:
-        """基线不可达（指定的基线提交不存在）：只剩契约预测的文件，没找到不判未落实，报这组证据缺口。"""
-        with mock.patch.dict(os.environ, {"HARNESS_DIFF_BASE_REF": "0" * 40}):
-            result_text = self.coding(self.GOOD.replace("reuseTrace(prev: string)", "retry(prev: string)"))
-        self.assertNotIn("代码里找不到", result_text)
-        self.assertIn("有效基线不可得", self.fragments(self.result) + json.dumps(self.result, ensure_ascii=False))
-
-    def test_an_entity_only_in_a_comment_is_not_found(self) -> None:
-        source = self.GOOD.replace("reuseTrace(prev: string)", "// reuseTrace 在这里\n  retry(prev: string)")
-        self.assertIn("代码里找不到「reuseTrace」", self.coding(source))
-
-    def test_a_rule_id_in_a_comment_is_named_but_not_in_a_string(self) -> None:
-        source = self.GOOD.replace("    const trace = this.newTrace();",
-                                   "    // 按 NEU-01 生成\n    const trace = this.newTrace('NEU-01');")
-        message = self.coding(source)
-        self.assertIn("src/exit.ets:3 注释里写了规约编号 NEU-01", message)
-        self.assertNotIn("src/exit.ets:4", message, "字符串里的同名字面不是注释")
 
 
 
@@ -476,15 +450,14 @@ class TheSameIdFromTwoSourcesIsProbedEach(ProtocolCase):
                 self.assertEqual(1, result["message"].count("而这条规约是红线"), result["message"])
                 self.assertIn(f"出自 {OTHER}#NEU-03", result["message"])
                 self.assertIn("记未落实", self.fragments(result), "基线那条照样记未落实")
-
-    def test_the_same_source_twice_is_reported_once(self) -> None:
+        # 同路径来源重复挂两次只报一次
         self.write_contracts(self.landings(OTHER, OTHER))
         self.assertEqual(1, self.hook("coding").count("而这条规约是红线"))
 
 
 class TheNativeInputProblemIsNeverDropped(ProtocolCase):
     """原生对本阶段输入报的问题在每个出口都带着：Feature 不存在时，本判据没跑成也不能自报通过；
-    输入成立、只是没有义务时照常不阻断。"""
+    有激活知识但契约无任何义务时照常不阻断。"""
 
     def run_hook(self, phase: str, feature: str) -> dict:
         proc = nk.node("--input-type=module", "-e",
@@ -496,30 +469,15 @@ class TheNativeInputProblemIsNeverDropped(ProtocolCase):
         return json.loads(proc.stdout or "{}")
 
     def test_a_missing_feature_blocks_every_downstream_gate(self) -> None:
-        for phase in ("coding", "review", "ut", "testing"):
-            with self.subTest(phase=phase):
-                result = self.run_hook(phase, "NK99999")
-                self.assertFalse(result.get("ok"), result)
-                self.assertIn("原生", result.get("message") or "")
-
-    def test_a_valid_input_without_obligations_passes(self) -> None:
         self.write_contracts("interfaces:\n  - class: 中性出口接口\n    file: src/exit.ets\n"
                              "    methods:\n      - name: emitWithTrace\n")
         for phase in ("coding", "review", "ut", "testing"):
             with self.subTest(phase=phase):
-                result = self.run_hook(phase, nk.FEATURE)
-                self.assertTrue(result.get("ok"), result)
-
-
-
-class AnInterfaceIsKnownByItsClass(ProtocolCase):
-    """原生接口按 class 认：只写 name 的接口挂着义务时，plan 点名它缺 class，不拼出空身份的地址。"""
-
-    def test_a_name_only_interface_is_named(self) -> None:
-        self.write_contracts(contracts().replace("  - class: 中性出口接口", "  - name: 中性出口接口"))
-        message = self.hook("plan")
-        self.assertIn("contracts.yaml 的 interfaces 第 1 项没有 class，却挂着 must 或 pattern_roles", message)
-        self.assertNotIn("interfaces..", message)
+                bad = self.run_hook(phase, "NK99999")
+                self.assertFalse(bad.get("ok"), bad)
+                self.assertIn("原生", bad.get("message") or "")
+                ok = self.run_hook(phase, nk.FEATURE)
+                self.assertTrue(ok.get("ok"), ok)
 
 
 class MalformedConstraintRowsNeverExitSilently(ProtocolCase):
@@ -549,30 +507,28 @@ class MalformedConstraintRowsNeverExitSilently(ProtocolCase):
         # 修正错号后两条及原有条目全部送达
         self.put("constraints/neutral-domain.md", CONSTRAINT + bad_row.replace("NEU-TYPO", "NEU-89"))
         self.assertEqual("", self.load_error())
-        self.assertIn("NEU-89", self.load_entries())
-        self.assertIn("NEU-01", self.load_entries())
+        fixed_entries = self.load_entries()
+        self.assertIn("NEU-89", fixed_entries)
+        self.assertIn("NEU-01", fixed_entries)
 
-    def test_only_bad_rows_and_two_bad_rows_report_all_in_one_pass(self) -> None:
+        # 参数化其余坏行/空隔行/说明表/换列序第二表场景
         only_bad = CONSTRAINT.split("| NEU-01 |")[0] + (
             "| NEU-TYPO | 第一条错号约束 | 基线 | 有新增出口 | 处置一 | 模型：核对 | 无 |\n"
         )
-        self.put("constraints/neutral-domain.md", only_bad)
-        err_only = self.load_error()
-        self.assertIn("NEU-TYPO", err_only)
-        self.assertIn("条目表解析出零行", err_only)
-
         two_bad = CONSTRAINT + (
             "| NEU-TYPO | 错号约束 | 基线 | 有新增出口 | 处置一 | 模型：核对 | 无 |\n"
             "|  | 缺号但有实质约束 | 基线 | 有新增出口 | 处置二 | 模型：核对 | 无 |\n"
         )
-        self.put("constraints/neutral-domain.md", two_bad)
-        err_two = self.load_error()
-        self.assertIn("第 5 行", err_two)
-        self.assertIn("NEU-TYPO", err_two)
-        self.assertIn("第 6 行", err_two)
-        self.assertIn("(空)", err_two)
+        for label, content, needles in (
+            ("only_bad", only_bad, ("NEU-TYPO", "条目表解析出零行")),
+            ("two_bad", two_bad, ("第 5 行", "NEU-TYPO", "第 6 行", "(空)")),
+        ):
+            with self.subTest(case=label):
+                self.put("constraints/neutral-domain.md", content)
+                e = self.load_error()
+                for n in needles:
+                    self.assertIn(n, e)
 
-    def test_blank_separator_rows_and_trailing_note_table_remain_valid(self) -> None:
         with_blank_and_note = (
             CONSTRAINT
             + "|  |  |  |  |  |  |  |\n"
@@ -585,21 +541,19 @@ class MalformedConstraintRowsNeverExitSilently(ProtocolCase):
         for multi_id in ("UX-01", "DFX-01", "ENV-01"):
             self.assertIn(multi_id, entries)
 
-    def test_second_entry_table_with_different_column_order_loads_and_reports_bad_rows(self) -> None:
-        """S40 R3：同文件第二张条目表（即便换列序）仍须解析；表间说明表跳过；第二表坏行进同一 bad，修正后送达。"""
+        # 同文件第二张条目表（换列序）+ 表间说明表跳过 + 坏行报错后修正送达
         note_table = "\n## 中间说明表\n\n| 术语 | 含义 |\n|---|---|\n| 出口 | 统一出口 |\n\n"
         second_head = "## 第二组条目\n\n| 约束 | 编号 | 强制力 | 命中条件 | 处置 | 验证（执行体） | 探针 |\n|---|---|---|---|---|---|---|\n"
         second_bad = "| 第二表错号义务 | NEU-TYPO | 基线 | 有新增出口 | 处置二 | 模型：核对 | 无 |\n"
         self.put("constraints/neutral-domain.md", CONSTRAINT + note_table + second_head + second_bad)
-        err = self.load_error()
-        self.assertIn("NEU-TYPO", err)
-        self.assertIn("第 5 行", err)
-
+        err2 = self.load_error()
+        self.assertIn("NEU-TYPO", err2)
+        self.assertIn("第 5 行", err2)
         second_good = "| 第二表合法义务 | NEU-89 | 基线 | 有新增出口 | 处置二 | 模型：核对 | 无 |\n"
         self.put("constraints/neutral-domain.md", CONSTRAINT + note_table + second_head + second_good)
         self.assertEqual("", self.load_error())
-        neu_ids = [i for i in self.load_entries() if i.startswith("NEU-")]
-        self.assertEqual(["NEU-01", "NEU-02", "NEU-03", "NEU-04", "NEU-89"], neu_ids)
+        self.assertEqual(["NEU-01", "NEU-02", "NEU-03", "NEU-04", "NEU-89"],
+                         [i for i in self.load_entries() if i.startswith("NEU-")])
 
 
 if __name__ == "__main__":

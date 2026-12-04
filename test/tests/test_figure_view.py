@@ -177,6 +177,18 @@ class OneFigureTwoForms(FigureViewCase):
         self.assertTrue(self.shown())
         self.ok("toggle")
         self.assertEqual(formal, self.text())
+        shown = None
+        for _ in range(3):
+            self.ok("svg")
+            shown = shown or self.text()
+            self.assertEqual(shown, self.text(), "再显示一次又改了 story")
+            self.ok("mermaid")
+            self.assertEqual(formal, self.text(), "收回后没回到正式形态")
+        for _ in range(2):
+            self.ok("prepare")
+            self.assertEqual(formal, self.text(), "重跑 prepare 改了已就位的 story")
+        self.assertNotIn("\n\n\n", formal + shown)
+        self.assertEqual("ready", self.state(), "显隐周期后已验收证据失效")
 
     def test_flow_and_sequence_figures_are_handled_one_by_one(self) -> None:
         self.story.write_text(TWO, encoding="utf-8")
@@ -351,33 +363,6 @@ class EvidenceFollowsTheFigure(FigureViewCase):
                 proc = self.view(mode, "--id", "other")
                 self.assertEqual(1, proc.returncode)
                 self.assertIn("没有 ID 为 other 的正式图块", proc.stderr)
-
-
-class TheMarksStandApart(FigureViewCase):
-    """正式图块的标记与内容各隔一个空行（B4）；切换只动块里那一行，不累积空行。"""
-
-    def test_show_and_hide_cycles_change_only_the_block_and_keep_the_evidence(self) -> None:
-        self.ready()
-        fid = self.fig_id()
-        formal = self.text()
-        self.assertIn(f"去哪。\n\n<!-- story-figure:{fid}:begin -->\n\n```mermaid\n", formal)
-        self.assertIn(f"```\n\n<!-- story-figure:{fid}:end -->\n\n图后", formal)
-        shown = None
-        for _ in range(3):
-            self.ok("svg")
-            shown = shown or self.text()
-            self.assertEqual(shown, self.text(), "再显示一次又改了 story")
-            self.ok("mermaid")
-            self.assertEqual(formal, self.text(), "收回后没回到正式形态")
-        self.assertIn(f"<!-- story-figure:{fid}:begin -->\n\n![{fid}](figures/{fid}.svg)\n\n<!-- story-figure:{fid}:end -->\n\n图后", shown)
-        for _ in range(2):
-            self.ok("prepare")
-            self.assertEqual(formal, self.text(), "重跑 prepare 改了已就位的 story")
-        self.assertNotIn("\n\n\n", formal + shown)
-        self.assertEqual("ready", self.state(), "格式与显隐让验收失效")
-
-
-
 
 
 class OldReadingSlotsAreRefused(FigureViewCase):

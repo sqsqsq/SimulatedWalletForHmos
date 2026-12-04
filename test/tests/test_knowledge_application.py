@@ -20,17 +20,22 @@ from designed_fixture import designed_copy
 FIXTURE = REPO_ROOT / "test" / "fixtures" / "failure-modes" / "R01-verdict-echo" / "good"
 MODULE = (DEV_EXT / "base" / "hooks" / "shared" / "knowledge-application.mjs").resolve().as_uri()
 ACCESS = (DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs").resolve().as_uri()
-#: 读准入蓝图，按 argv 里的 JS 片段改它（变量 bp、rules：样例规约域的事实、node：夹具的设计对象），再核
+#: 读准入蓝图，按 argv 里的 JS 片段数组逐例克隆蓝图并核对问题列表
 SCRIPT = """
-const [module, access, root, blueprintId, mutate] = process.argv.slice(1);
+const [module, access, root, blueprintId, mutatesJson] = process.argv.slice(1);
 const { blueprintKnowledge } = await import(module);
 const { readBlueprint } = await import(access);
-const bp = structuredClone(readBlueprint(root, blueprintId, 'draft').blueprint);
-const rules = bp.discovery.facts.find(f => String(f.provenance?.source_ref).endsWith('constraints/sample-domain.md'));
-const node = bp.design_views.flatMap(v => v.nodes ?? []).find(n => n.node_id === 'wallet-balance');
-const other = bp.design_views.flatMap(v => v.nodes ?? []).find(n => n.node_id === 'wallet-main-module');
-new Function('bp', 'rules', 'node', 'other', mutate)(bp, rules, node, other);
-process.stdout.write(JSON.stringify(blueprintKnowledge(root, bp).problems));
+const base = readBlueprint(root, blueprintId, 'draft').blueprint;
+const mutates = JSON.parse(mutatesJson);
+const out = mutates.map(mutate => {
+  const bp = structuredClone(base);
+  const rules = bp.discovery.facts.find(f => String(f.provenance?.source_ref).endsWith('constraints/sample-domain.md'));
+  const node = bp.design_views.flatMap(v => v.nodes ?? []).find(n => n.node_id === 'wallet-balance');
+  const other = bp.design_views.flatMap(v => v.nodes ?? []).find(n => n.node_id === 'wallet-main-module');
+  new Function('bp', 'rules', 'node', 'other', mutate)(bp, rules, node, other);
+  return blueprintKnowledge(root, bp).problems;
+});
+process.stdout.write(JSON.stringify(out));
 """
 RULES = "doc/extensions/devops/knowledge/constraints/sample-domain.md"
 PATTERN = "doc/extensions/devops/knowledge/design-patterns/sample-pattern.md"
@@ -46,42 +51,20 @@ class KnowledgeApplicationsAreCheckedAgainstTheRealObjects(unittest.TestCase):
         self.root = Path(self._tmp.name) / "work"
         designed_copy(FIXTURE, "REQ-DEMO", self.root)
 
-    def problems(self, mutate: str = "") -> list[str]:
+    def problems_batch(self, mutates: list[str]) -> list[list[str]]:
         proc = subprocess.run(["node", "--input-type=module", "-e", SCRIPT, MODULE, ACCESS, str(self.root),
-                               design_kit.blueprint_of(self.root, "REQ-DEMO"), mutate],
+                               design_kit.blueprint_of(self.root, "REQ-DEMO"), json.dumps(mutates)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, proc.returncode, proc.stderr[-800:])
         return json.loads(proc.stdout)
 
-    def test_two_outcomes_in_a_related_domain_and_no_pattern_judgement_hold(self) -> None:
-        """同一域两条不同结果、没成候选的模式零判断，都是合法设计。"""
-        self.assertEqual([], self.problems("if (rules.value.items.map(i => i.outcome).join() !== 'applied,not_applicable')"
-                                           " throw new Error('夹具变了');"
-                                           "if (bp.discovery.facts.some(f => String(f.provenance?.source_ref).includes('design-patterns')))"
-                                           " throw new Error('夹具不该判模式');"))
+    def problems(self, mutate: str = "") -> list[str]:
+        return self.problems_batch([mutate])[0]
 
     def test_a_whole_domain_out_of_scope_is_one_reasoned_fact(self) -> None:
         self.assertEqual([], self.problems("rules.value = {knowledge_kind: 'constraints', outcome: 'not_applicable',"
                                            " rationale: '本需求没有新增入口，也没有上报动作'}; node.must = [];"
                                            " other.acceptance.criteria = other.acceptance.criteria.filter(c => !c.knowledge_refs);"))
-
-    def test_a_related_domain_judges_every_entry_once(self) -> None:
-        missing = self.problems("rules.value.items = rules.value.items.filter(i => i.unit === 'SMP-01');")
-        self.assertTrue(any("没有逐条判断 SMP-02" in p for p in missing), missing)
-        twice = self.problems("rules.value.items.push({...rules.value.items[1]});")
-        self.assertTrue(any("SMP-02 写了两次" in p for p in twice), twice)
-        alien = self.problems("rules.value.items[1].unit = 'SMP-99';")
-        self.assertTrue(any("SMP-99 不在" in p for p in alien), alien)
-
-    def test_one_fact_per_knowledge_file(self) -> None:
-        out = self.problems("bp.discovery.facts.push({...structuredClone(rules), fact_id: 'dup'});")
-        self.assertTrue(any("dup" in p and "一份知识一条适用性事实" in p for p in out), out)
-
-    def test_an_applied_entry_needs_a_real_target(self) -> None:
-        empty = self.problems("rules.value.items[0].target_refs = [];")
-        self.assertTrue(any("形态不合" in p for p in empty), empty)
-        nowhere = self.problems("rules.value.items[0].target_refs = ['view:logical/node:nowhere'];")
-        self.assertTrue(any("view:logical/node:nowhere" in p for p in nowhere), nowhere)
 
     def test_a_pending_entry_points_at_a_native_decision_or_gap(self) -> None:
         out = self.problems(f"rules.value.items[1] = {{unit: 'SMP-02', outcome: 'pending', rationale: '上报要不要做等运营定',"
@@ -142,32 +125,6 @@ class KnowledgeApplicationsAreCheckedAgainstTheRealObjects(unittest.TestCase):
                                       "rules.value.items[0].target_refs = ['decision:who-numbers']; node.must = [];")
         self.assertTrue(any("SMP-01 适用，却没有承担它的设计对象" in p for p in only_decision), only_decision)
 
-    def test_a_must_comes_from_an_applied_entry_with_a_fitting_verify(self) -> None:
-        self.assertEqual([], self.problems(f"node.must = [{{text: '入口生成受理单编号', source_ref: '{RULES}#SMP-01', verify: 'review'}}];"))
-        not_applied = self.problems(f"node.must = [{{text: '失败降级', source_ref: '{RULES}#SMP-02', verify: 'review'}}];")
-        self.assertTrue(any("SMP-02" in p and "not_applicable" in p for p in not_applied), not_applied)
-        unknown = self.problems(f"node.must = [{{text: 'x', source_ref: '{RULES}#SMP-99', verify: 'review'}}];")
-        self.assertTrue(any("SMP-99" in p for p in unknown), unknown)
-
-    def test_the_knowledge_context_is_this_rounds(self) -> None:
-        missing = self.problems("delete bp.discovery.inputs.knowledge_context;")
-        self.assertTrue(any("knowledge_context" in p for p in missing), missing)
-        rules = self.root / RULES
-        rules.write_bytes(rules.read_bytes() + "\n补一条附注。\n".encode("utf-8"))
-        changed = self.problems()
-        self.assertTrue(any("原文变了" in p and RULES in p for p in changed), changed)
-
-    def test_an_applied_entry_needs_common_acceptance_on_a_real_object(self) -> None:
-        """适用条目在蓝图里要有同 source_ref 的共同验收：删掉唯一一条，报真实承担对象与设计职责。"""
-        self.assertEqual([], self.problems())
-        dropped = self.problems("other.acceptance.criteria = other.acceptance.criteria.filter(c => !c.knowledge_refs);")
-        self.assertEqual(1, len(dropped), dropped)
-        self.assertIn("适用条目 SMP-01", dropped[0])
-        self.assertIn(f"落在 {NODE}", dropped[0])
-        self.assertIn("蓝图里没有共同验收承接它", dropped[0])
-        self.assertIn(f"knowledge_refs 列 {RULES}#SMP-01", dropped[0])
-        self.assertIn("由设计作者处理", dropped[0])
-
     def test_a_shared_acceptance_may_cover_several_entries(self) -> None:
         """一条共同验收可以承接同一份规约的多条适用条目，不要求每个设计对象各复制一条。"""
         shared = (f"rules.value.items[1] = {{unit: 'SMP-02', outcome: 'applied', rationale: '上报失败降级为本地日志',"
@@ -192,52 +149,82 @@ class KnowledgeApplicationsAreCheckedAgainstTheRealObjects(unittest.TestCase):
                             for p in unapproved), unapproved)
 
     def test_s06_q3_group_exclusion_units_schema_and_expansion(self) -> None:
-        """S06 Q3：组排除 units（省略或空 target_refs、固定 not_applicable）展开为原单项身份；
-        混合 unit+units、非空 target_refs、空组、重复项、非 not_applicable、跨组重判与未知条目均拒收。"""
-        # 1) 合法组排除（省略 target_refs 与显式 [] 均通过）
-        for extra in ("", ", target_refs: []"):
-            with self.subTest(extra=extra):
-                ok = ("rules.value.items = ["
-                      "rules.value.items[0],"
-                      f"{{units: ['SMP-02'], outcome: 'not_applicable', rationale: '本需求无上报动作'{extra}}}"
-                      "];")
-                self.assertEqual([], self.problems(ok))
+        """S06 Q3 & 知识应用现行合同：同一域两种结果与零模式判断、逐条判断、一份知识一条事实、有效落点/must/共同验收、本轮上下文，
+        以及组排除 units（省略或空 target_refs、固定 not_applicable）的合法展开与全部非法形态拒收。"""
+        cases: list[tuple[str, str]] = [
+            # 现行应用合同基线与各边界变体
+            ("two_outcomes_no_pattern",
+             "if (rules.value.items.map(i => i.outcome).join() !== 'applied,not_applicable')"
+             " throw new Error('夹具变了');"
+             "if (bp.discovery.facts.some(f => String(f.provenance?.source_ref).includes('design-patterns')))"
+             " throw new Error('夹具不该判模式');"),
+            ("missing_entry", "rules.value.items = rules.value.items.filter(i => i.unit === 'SMP-01');"),
+            ("dup_entry", "rules.value.items.push({...rules.value.items[1]});"),
+            ("alien_entry", "rules.value.items[1].unit = 'SMP-99';"),
+            ("dup_fact", "bp.discovery.facts.push({...structuredClone(rules), fact_id: 'dup'});"),
+            ("empty_target_refs", "rules.value.items[0].target_refs = [];"),
+            ("nowhere_target_refs", "rules.value.items[0].target_refs = ['view:logical/node:nowhere'];"),
+            ("must_applied_ok", f"node.must = [{{text: '入口生成受理单编号', source_ref: '{RULES}#SMP-01', verify: 'review'}}];"),
+            ("must_not_applied", f"node.must = [{{text: '失败降级', source_ref: '{RULES}#SMP-02', verify: 'review'}}];"),
+            ("must_unknown", f"node.must = [{{text: 'x', source_ref: '{RULES}#SMP-99', verify: 'review'}}];"),
+            ("missing_knowledge_context", "delete bp.discovery.inputs.knowledge_context;"),
+            ("dropped_common_acceptance", "other.acceptance.criteria = other.acceptance.criteria.filter(c => !c.knowledge_refs);"),
+            # S06 Q3 组排除 units 合法与非法形态
+            ("group_omit_refs",
+             "rules.value.items = [rules.value.items[0],"
+             "{units: ['SMP-02'], outcome: 'not_applicable', rationale: '本需求无上报动作'}];"),
+            ("group_empty_refs",
+             "rules.value.items = [rules.value.items[0],"
+             "{units: ['SMP-02'], outcome: 'not_applicable', rationale: '本需求无上报动作', target_refs: []}];"),
+            ("group_mixed",
+             "rules.value.items = [rules.value.items[0],"
+             "{unit: 'SMP-02', units: ['SMP-02'], outcome: 'not_applicable', rationale: '混写', target_refs: []}];"),
+            ("group_non_empty_refs",
+             "rules.value.items = [rules.value.items[0],"
+             f"{{units: ['SMP-02'], outcome: 'not_applicable', rationale: '无上报', target_refs: ['{NODE}']}}];"),
+            ("group_applied", "rules.value.items = [rules.value.items[0], {units: ['SMP-02'], outcome: 'applied', rationale: '错用'}];"),
+            ("group_empty", "rules.value.items = [rules.value.items[0], {units: [], outcome: 'not_applicable', rationale: '空组'}];"),
+            ("group_dup", "rules.value.items = [rules.value.items[0], {units: ['SMP-02', 'SMP-02'], outcome: 'not_applicable', rationale: '组内重复'}];"),
+            ("group_overlap",
+             "rules.value.items = [rules.value.items[0],"
+             "{units: ['SMP-01', 'SMP-02'], outcome: 'not_applicable', rationale: '覆盖适用项'}];"),
+            ("group_unknown",
+             "rules.value.items = [rules.value.items[0],"
+             "{units: ['SMP-02', 'SMP-99'], outcome: 'not_applicable', rationale: '含未知项'}];"),
+        ]
+        results = dict(zip([name for name, _ in cases], self.problems_batch([mut for _, mut in cases])))
 
-        # 2) 混合 unit + units 必须拒收（oneOf 互斥）
-        mixed = ("rules.value.items = ["
-                 "rules.value.items[0],"
-                 "{unit: 'SMP-02', units: ['SMP-02'], outcome: 'not_applicable', rationale: '混写', target_refs: []}"
-                 "];")
-        self.assertTrue(any("形态不合" in p for p in self.problems(mixed)))
+        self.assertEqual([], results["two_outcomes_no_pattern"])
+        self.assertTrue(any("没有逐条判断 SMP-02" in p for p in results["missing_entry"]), results["missing_entry"])
+        self.assertTrue(any("SMP-02 写了两次" in p for p in results["dup_entry"]), results["dup_entry"])
+        self.assertTrue(any("SMP-99 不在" in p for p in results["alien_entry"]), results["alien_entry"])
+        self.assertTrue(any("dup" in p and "一份知识一条适用性事实" in p for p in results["dup_fact"]), results["dup_fact"])
+        self.assertTrue(any("形态不合" in p for p in results["empty_target_refs"]), results["empty_target_refs"])
+        self.assertTrue(any("view:logical/node:nowhere" in p for p in results["nowhere_target_refs"]), results["nowhere_target_refs"])
+        self.assertEqual([], results["must_applied_ok"])
+        self.assertTrue(any("SMP-02" in p and "not_applicable" in p for p in results["must_not_applied"]), results["must_not_applied"])
+        self.assertTrue(any("SMP-99" in p for p in results["must_unknown"]), results["must_unknown"])
+        self.assertTrue(any("knowledge_context" in p for p in results["missing_knowledge_context"]), results["missing_knowledge_context"])
 
-        # 3) 组排除带非空 target_refs 必须拒收
-        non_empty_refs = ("rules.value.items = ["
-                          "rules.value.items[0],"
-                          f"{{units: ['SMP-02'], outcome: 'not_applicable', rationale: '无上报', target_refs: ['{NODE}']}}"
-                          "];")
-        self.assertTrue(any("形态不合" in p for p in self.problems(non_empty_refs)))
+        dropped = results["dropped_common_acceptance"]
+        self.assertEqual(1, len(dropped), dropped)
+        for needle in ("适用条目 SMP-01", f"落在 {NODE}", "蓝图里没有共同验收承接它",
+                       f"knowledge_refs 列 {RULES}#SMP-01", "由设计作者处理"):
+            self.assertIn(needle, dropped[0])
 
-        # 4) 组排除用 applied、空数组、组内重复均必须拒收
-        for name, item in (
-            ("applied", "{units: ['SMP-02'], outcome: 'applied', rationale: '错用'}"),
-            ("empty", "{units: [], outcome: 'not_applicable', rationale: '空组'}"),
-            ("dup_in_group", "{units: ['SMP-02', 'SMP-02'], outcome: 'not_applicable', rationale: '组内重复'}"),
-        ):
-            with self.subTest(bad=name):
-                mut = f"rules.value.items = [rules.value.items[0], {item}];"
-                self.assertTrue(any("形态不合" in p for p in self.problems(mut)), name)
+        self.assertEqual([], results["group_omit_refs"])
+        self.assertEqual([], results["group_empty_refs"])
+        for bad_name in ("group_mixed", "group_non_empty_refs", "group_applied", "group_empty", "group_dup"):
+            with self.subTest(bad=bad_name):
+                self.assertTrue(any("形态不合" in p for p in results[bad_name]), (bad_name, results[bad_name]))
+        self.assertTrue(any("SMP-01 写了两次" in p for p in results["group_overlap"]), results["group_overlap"])
+        self.assertTrue(any("SMP-99 不在" in p for p in results["group_unknown"]), results["group_unknown"])
 
-        # 5) 组排除与单项重判同一条目、组排除含未知条目，均按真实域逐条报错
-        overlap = ("rules.value.items = ["
-                   "rules.value.items[0],"
-                   "{units: ['SMP-01', 'SMP-02'], outcome: 'not_applicable', rationale: '覆盖适用项'}"
-                   "];")
-        self.assertTrue(any("SMP-01 写了两次" in p for p in self.problems(overlap)))
-        unknown_u = ("rules.value.items = ["
-                     "rules.value.items[0],"
-                     "{units: ['SMP-02', 'SMP-99'], outcome: 'not_applicable', rationale: '含未知项'}"
-                     "];")
-        self.assertTrue(any("SMP-99 不在" in p for p in self.problems(unknown_u)))
+        # 同轮知识原文变化必须使 knowledge_context 失效
+        rules = self.root / RULES
+        rules.write_bytes(rules.read_bytes() + "\n补一条附注。\n".encode("utf-8"))
+        changed = self.problems()
+        self.assertTrue(any("原文变了" in p and RULES in p for p in changed), changed)
 
 
 class S09FailureMode20ActivationAndFallbackRetirement(unittest.TestCase):

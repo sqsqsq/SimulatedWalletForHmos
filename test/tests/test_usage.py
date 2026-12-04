@@ -167,36 +167,35 @@ class UsageCase(unittest.TestCase):
 
 class IdentityAndNodes(UsageCase):
     def test_begin_writes_the_identity_once_and_init_or_refresh_keep_the_key(self) -> None:
-        out = self.call("begin", "story")
-        self.assertTrue(out["ok"], out)
+        # 1) init 不先 begin 时只建身份、Story 起点记 null（不出完成行）；后续 begin 沿用同一身份 key，refresh/init 不换身份
+        init_out = self.call("init")
+        self.assertTrue(init_out["ok"], init_out)
+        self.assertIn("没有开始记录", init_out["note"], "漏了 begin 没说")
+        self.assertEqual({}, self.steps(), "还没成文就出了 Story 行")
+        self.assertIsNone(self.story_start(), "init 写了一个起点，或没记下起点未知")
         key = self.key()
         self.assertRegex(key, r"^AR1-\d{8}T\d{6}\.\d{3}Z$")
+        out = self.call("begin", "story")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(key, self.key(), "begin 改掉了 init 建的身份")
         self.assertEqual({key: {"ext": self.node()["ext"], "fw": None, "agent": None, "model": None, "steps": {}}},
                          self.usage()["requirements"])
         for action in ("init", "refresh"):
             self.call(action)
         self.assertEqual([key], list(self.usage()["requirements"]), "init 或刷新换了身份")
 
-    def test_init_without_a_begin_makes_the_identity_but_not_a_start(self) -> None:
-        """身份只标识需求：init 可以建它，但 Story 的起点记成未知（null），不写 init 时刻，也不出完成行。"""
-        out = self.call("init")
-        self.assertTrue(out["ok"], out)
-        self.assertIn("没有开始记录", out["note"], "漏了 begin 没说")
-        self.assertEqual({}, self.steps(), "还没成文就出了 Story 行")
-        self.assertIsNone(self.story_start(), "init 写了一个起点，或没记下起点未知")
-
-    def test_a_framework_phase_creates_the_identity_and_refresh_or_finalize_do_not(self) -> None:
+        # 2) 纯框架 phase：refresh / finalize 不凭空建身份；begin("coding") 建身份且自报保持 null；退场动作报错
         self.assertTrue(self.call("refresh", feature="AR2")["ok"])
         self.assertFalse((self.fr("AR2") / ".usage-id").exists(), "refresh 造了身份")
         self.close_phase("coding", T0, feature="AR2")
-        out = self.finalize("coding", feature="AR2")
-        self.assertNotEqual(0, out.returncode, "没有身份时收尾造了一个")
-        self.assertIn("没有使用记录身份", out.stdout)
+        fin = self.finalize("coding", feature="AR2")
+        self.assertNotEqual(0, fin.returncode, "没有身份时收尾造了一个")
+        self.assertIn("没有使用记录身份", fin.stdout)
         self.assertFalse((self.fr("AR2") / ".usage-id").exists())
-        self.call("begin", "coding", feature="AR2")          # 纯框架需求：开始工作就建身份
+        self.call("begin", "coding", feature="AR2")
         node = self.node("AR2")
         self.assertEqual((None, None), (node["agent"], node["model"]), "纯框架使用没有自报身份")
-        self.assertEqual(1, len(self.usage()["requirements"]))
+        self.assertEqual(2, len(self.usage()["requirements"]))
         self.assertIn("coding", self.state()[self.key("AR2")]["starts"])
         for retired in ("reconcile", "phase"):
             self.assertIn(f"未知动作 {retired}", self.call(retired, "coding")["errors"][0], f"{retired} 动作还在")
@@ -241,18 +240,36 @@ class Completion(UsageCase):
     不开始也不结算；闭环早于开始的旧事实不结算；漏了 begin 的完成只出行、记缺口；重复 begin 保留最早，重复收尾不加。"""
 
     def test_a_round_runs_from_begin_to_the_finalize_request(self) -> None:
-        """T0 开始工作，T1 写稿，T2 第一次检查，T3 闭环，T4 收尾：记 T4−T0，不是 T3−T2。"""
-        self.at_time("begin", "spec", T0)
+        """T0+900ms 开始工作，T1 写稿，T2 第一次检查，T3 闭环，T4(T0+1800s+100ms) 收尾：保留毫秒精度直到相减（1799 秒）；
+        同一秒内起止的两毫秒时间点通过真实 finalize 照常计时（0 秒），update 同秒收口亦同。"""
+        self.at_time("begin", "spec", T0 + timedelta(milliseconds=900))
+        self.assertRegex(self.state()[self.key()]["starts"]["spec"], r"\.900Z$", "起点丢了毫秒")
         self.trace("spec", T0 + timedelta(seconds=1200))            # 检查不是开始
         self.close_phase("spec", T0 + timedelta(seconds=1500))
         for _ in range(2):
             self.call("refresh")
         self.assertNotIn("spec", self.steps(), "刷新提前结算了阶段")
-        self.at_time("finalize", "spec", T0 + timedelta(seconds=1800))
-        self.assertEqual({"spent": 1800}, self.steps()["spec"])
+        self.at_time("finalize", "spec", T0 + timedelta(seconds=1800, milliseconds=100))
+        self.assertEqual({"spent": 1799}, self.steps()["spec"], "起止各截到秒再相减，差出 1 秒")
         self.at_time("finalize", "spec", T0 + timedelta(seconds=2500))
-        self.assertEqual({"spent": 1800}, self.steps()["spec"], "重复收尾多记了")
+        self.assertEqual({"spent": 1799}, self.steps()["spec"], "重复收尾多记了")
         self.assertFalse(self.state_file.exists(), "结算后留下了空的运行态")
+
+        # 同秒内两毫秒时间点（T0+700ms → T0+900ms）通过真实 finalize 照常计时（0 秒）
+        self.at_time("begin", "plan", T0 + timedelta(milliseconds=700))
+        self.close_phase("plan", T0 + timedelta(milliseconds=800))
+        fin = self.at_time("finalize", "plan", T0 + timedelta(milliseconds=900))
+        self.assertTrue(fin["ok"], fin)
+        self.assertEqual({"spent": 0}, self.steps()["plan"])
+
+        # update 起点带毫秒、收口时刻只到秒：同秒收口照常计时（0 秒）
+        folder = self.fr() / "AR" / "story-src" / "updates" / "u1"
+        folder.mkdir(parents=True)
+        (folder / "record.json").write_text(json.dumps({"id": "u1", "status": "closed", "opened_at": at(T0),
+                                                        "started_at": native(T0 + timedelta(milliseconds=700)),
+                                                        "closed_at": at(T0)}), encoding="utf-8")
+        self.call("refresh")
+        self.assertEqual({"spent": 0, "rounds": 1}, self.steps()["story update"])
 
     def test_an_intermediate_closure_and_rework_stay_in_the_round(self) -> None:
         self.at_time("begin", "spec", T0)
@@ -286,6 +303,37 @@ class Completion(UsageCase):
         self.assertEqual({"spent": 900}, self.steps()["testing"])
 
     def test_a_missing_begin_is_a_gap_and_nothing_fills_it(self) -> None:
+        # 1) Story 漏了取材前的 begin：真实 init 记起点未知；迟到 begin 保持未知；成文前无 Story 行；写失败入 pending，refresh 仅出缺口行
+        for late in (True, False):
+            with self.subTest(late_begin=late):
+                feature = f"M{int(late)}"
+                said = self.story_init(feature)
+                self.assertIn("没有开始记录", said.get("usage_note", ""), said)
+                self.assertIsNone(self.story_start(feature))
+                if late:
+                    out = self.at_time("begin", "story", T0 + timedelta(seconds=60), feature=feature)
+                    self.assertIn("起点不可核", out["note"])
+                    self.assertIsNone(self.story_start(feature), "迟到的 begin 补成了时刻")
+                self.story_init(feature)
+                self.assertIsNone(self.story_start(feature))
+                self.assertNotIn("story", self.steps(feature), "还没成文就出了 Story 行")
+                _, restore = TheExtensionClosesTheStep.inject(self, "usage.json")
+                self.assertFalse(self.story_done(T0 + timedelta(seconds=510), feature=feature)["ok"])
+                restore()
+                self.assertEqual({"story": {}}, self.state()[self.key(feature)]["pending"], "缺口行没进待写")
+                self.call("refresh", feature=feature)
+                self.assertEqual({}, self.steps(feature)["story"], "缺起点的 Story 编了耗时")
+                self.assertEqual("absent", self.story_start(feature), "结算后未知起点还留着")
+
+        # 2) update 缺 begin（begun=False）只计轮数不拿 opened_at 补；后续正常轮照常计时
+        self.update_record("u1", T0, T0 + timedelta(seconds=300), begun=False, feature="M1")
+        self.call("refresh", feature="M1")
+        self.assertEqual({"rounds": 1}, self.steps("M1")["story update"])
+        self.update_record("u2", T0 + timedelta(seconds=1000), T0 + timedelta(seconds=1100), feature="M1")
+        self.call("refresh", feature="M1")
+        self.assertEqual({"spent": 100, "rounds": 2}, self.steps("M1")["story update"])
+
+        # 3) review 阶段缺 begin：trace 不当起点，finalize 只记缺口；后续可核轮次累计且运行态丢失不改已累计
         self.call("begin", "story")
         self.trace("review", T0)                                        # trace 与检查不能当起点
         self.close_phase("review", T0 + timedelta(seconds=60))
@@ -358,30 +406,6 @@ class Completion(UsageCase):
         self.story_done(T0 + timedelta(seconds=2010))
         self.assertEqual((key, {"spent": 1010}, "absent"), (self.key(), self.steps()["story"], self.story_start()))
 
-    def test_a_missed_begin_leaves_the_story_start_unknown(self) -> None:
-        """漏了取材前的 begin：真实 init 记起点未知；迟到的 begin 保持未知；成文之前没有 Story 行，
-        登记成功后只出缺口行，不拿 init 或迟到 begin 的时刻补。usage 写失败时缺口行照待写赋值。"""
-        for late in (True, False):
-            with self.subTest(late_begin=late):
-                feature = f"M{int(late)}"
-                said = self.story_init(feature)
-                self.assertIn("没有开始记录", said.get("usage_note", ""), said)
-                self.assertIsNone(self.story_start(feature))
-                if late:
-                    out = self.at_time("begin", "story", T0 + timedelta(seconds=60), feature=feature)
-                    self.assertIn("起点不可核", out["note"])
-                    self.assertIsNone(self.story_start(feature), "迟到的 begin 补成了时刻")
-                self.story_init(feature)                                 # 重复 init：未知保持未知
-                self.assertIsNone(self.story_start(feature))
-                self.assertNotIn("story", self.steps(feature), "还没成文就出了 Story 行")
-                _, restore = TheExtensionClosesTheStep.inject(self, "usage.json")
-                self.assertFalse(self.story_done(T0 + timedelta(seconds=510), feature=feature)["ok"])
-                restore()
-                self.assertEqual({"story": {}}, self.state()[self.key(feature)]["pending"], "缺口行没进待写")
-                self.call("refresh", feature=feature)
-                self.assertEqual({}, self.steps(feature)["story"], "缺起点的 Story 编了耗时")
-                self.assertEqual("absent", self.story_start(feature), "结算后未知起点还留着")
-
     def test_an_unknown_later_round_keeps_what_was_counted(self) -> None:
         """已有累计后，又一轮起点不可核（例如 begin 记了 null）：这一轮记缺口，已记的累计不抹。
         登记成功早于起点（时钟异常）不结算、起点保留到下一次。"""
@@ -446,27 +470,6 @@ class Completion(UsageCase):
         self.update_record("u2", T0 + timedelta(seconds=1000), T0 + timedelta(seconds=1100))
         self.call("refresh")
         self.assertEqual({"spent": 400, "rounds": 2}, self.steps()["story update"])
-
-    def test_an_opened_round_without_begin_has_no_time(self) -> None:
-        """开轮时刻是业务事实，不是工作起点：没有 begin 移入的 started_at，这一轮只计轮数，不拿 opened_at 补。"""
-        self.call("begin", "story")
-        self.update_record("u1", T0, T0 + timedelta(seconds=300), begun=False)
-        self.call("refresh")
-        self.assertEqual({"rounds": 1}, self.steps()["story update"])
-        self.update_record("u2", T0 + timedelta(seconds=1000), T0 + timedelta(seconds=1100))
-        self.call("refresh")
-        self.assertEqual({"spent": 100, "rounds": 2}, self.steps()["story update"])
-
-    def test_a_round_closed_within_its_start_second_is_still_timed(self) -> None:
-        """起点带毫秒、收口时刻只到秒：同一秒里收口的一轮照常计时（0 秒），不当成起止颠倒丢掉。"""
-        self.call("begin", "story")
-        folder = self.fr() / "AR" / "story-src" / "updates" / "u1"
-        folder.mkdir(parents=True)
-        (folder / "record.json").write_text(json.dumps({"id": "u1", "status": "closed", "opened_at": at(T0),
-                                                        "started_at": native(T0 + timedelta(milliseconds=700)),
-                                                        "closed_at": at(T0)}), encoding="utf-8")
-        self.call("refresh")
-        self.assertEqual({"spent": 0, "rounds": 1}, self.steps()["story update"])
 
     def test_restores_baselines_and_missing_starts(self) -> None:
         """没收口就撤回不计；收口后再撤回仍是收口过一轮；缺起点的轮只计轮数；baseline 不算一轮。"""
@@ -570,13 +573,6 @@ class TheExtensionClosesTheStep(UsageCase):
         said = json.loads(self.finalize("review").stdout)
         self.assertEqual(({}, True), (said["recorded"], said["timing_gap"]), "缺起点的完成行编了耗时或没出现")
 
-    def test_milliseconds_are_kept_until_the_difference(self) -> None:
-        self.at_time("begin", "spec", T0 + timedelta(milliseconds=900))
-        self.assertRegex(self.state()[self.key()]["starts"]["spec"], r"\.900Z$", "起点丢了毫秒")
-        self.close_phase("spec", T0 + timedelta(seconds=5))
-        self.at_time("finalize", "spec", T0 + timedelta(seconds=10, milliseconds=600))
-        self.assertEqual({"spent": 10}, self.steps()["spec"], "起止各截到秒再相减，差出 1 秒")
-
     def inject(self, fail_on: str):
         """进程内调记录器，让 `fail_on` 那份文件第一次写失败；返回模块与撤掉注入的函数。"""
         sys.path.insert(0, str(CORE))
@@ -595,20 +591,22 @@ class TheExtensionClosesTheStep(UsageCase):
         return usage, restore
 
     def test_failures_converge_by_retrying_the_finalize(self) -> None:
-        """usage 写失败、运行态写失败：业务闭环不回退，重跑收尾后只记一次，不需要 stats 补。
-        usage 没写成时待写行已在运行态，重跑照它赋值（终点是那次算好的）；运行态本身没写成时这次收尾整个没落盘，
-        起点还在，终点是重跑成功的那一刻。两种都不重复累加。"""
+        """usage 写失败、运行态写失败：业务闭环不回退，失败不提前记进 usage，refresh 不乱动且保留同一 key，重跑收尾后只记一次。"""
         for fail_on, want in (("usage.json", 40), (".usage-state.json", 90)):
             with self.subTest(fail_on=fail_on):
                 feature = f"R{len(fail_on)}"
                 self.at_time("begin", "spec", T0, feature=feature)
+                key_before = self.key(feature)
                 self.close_phase("spec", T0 + timedelta(seconds=30), feature=feature)
                 _, restore = self.inject(fail_on)
                 out = self.at_time("finalize", "spec", T0 + timedelta(seconds=40), feature=feature)
                 self.assertFalse(out["ok"], "写失败却报收尾成功")
                 restore()
+                self.assertNotIn("spec", self.steps(feature), "失败的那次写进了 usage")
+                self.call("refresh", feature=feature)
                 for k in range(2):
                     self.assertTrue(self.at_time("finalize", "spec", T0 + timedelta(seconds=90 + k), feature=feature)["ok"])
+                self.assertEqual(key_before, self.key(feature))
                 self.assertEqual({"spent": want}, self.steps(feature)["spec"], "失败后重试重复累加或丢了")
 
     def test_a_cleanup_failure_is_reported_and_converges(self) -> None:
@@ -785,20 +783,6 @@ class WriteProtection(UsageCase):
                 self.assertFalse(out["ok"])
                 self.assertTrue(any(said in e for e in out["errors"]), out)
                 self.assertEqual(text, self.record.read_text(encoding="utf-8"))
-
-    def test_a_failed_usage_write_does_not_count_twice(self) -> None:
-        """运行态已清起点、usage 没写成：重跑收尾按运行态里的待写行赋值，不再加一遍、也不换成重跑那一刻。"""
-        self.at_time("begin", "spec", T0)
-        self.close_phase("spec", T0 + timedelta(seconds=400))
-        _, restore = TheExtensionClosesTheStep.inject(self, "usage.json")
-        first = self.at_time("finalize", "spec", T0 + timedelta(seconds=500))
-        restore()
-        self.assertFalse(first["ok"])
-        self.assertNotIn("spec", self.steps(), "失败的那次写进了 usage")
-        self.call("refresh")
-        self.finalize("spec")
-        self.finalize("spec")
-        self.assertEqual({"spent": 500}, self.steps()["spec"])
 
     def test_a_lock_that_cannot_open_is_an_ordinary_record_error(self) -> None:
         self.call("begin", "story")

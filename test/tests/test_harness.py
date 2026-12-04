@@ -43,22 +43,17 @@ import end_target  # noqa: E402  —— run_case 已把 test/scripts 放进导�
 class PollCadenceTest(unittest.TestCase):
     """观测节奏是 harness 契约，避免观察者退回逐事件高频轮询。"""
 
-    def test_normal_batch_waits_two_minutes_before_next_poll(self) -> None:
-        self.assertEqual(120, rc.OBSERVATION_INTERVAL_SEC)
+    def test_urgent_or_backlogged_states_are_not_throttled(self) -> None:
         self.assertEqual(120, rc.next_poll_after_sec(
             "running", has_more=False, changed=True, deadline_reached=False))
-
-    def test_urgent_or_backlogged_states_are_not_throttled(self) -> None:
+        self.assertEqual(0, rc.next_poll_after_sec(
+            "running", has_more=False, changed=False, deadline_reached=True))
         self.assertEqual(0, rc.next_poll_after_sec(
             "running", has_more=True, changed=True, deadline_reached=False))
         self.assertEqual(0, rc.next_poll_after_sec(
             "awaiting_reply", has_more=False, changed=True, deadline_reached=False))
         self.assertEqual(0, rc.next_poll_after_sec(
             "finished", has_more=False, changed=True, deadline_reached=False))
-
-    def test_silent_long_poll_can_continue_immediately(self) -> None:
-        self.assertEqual(0, rc.next_poll_after_sec(
-            "running", has_more=False, changed=False, deadline_reached=True))
 
 
 class CaseConfigTest(unittest.TestCase):
@@ -427,14 +422,8 @@ class StateMachineTest(unittest.TestCase):
 
     def test_sets_are_disjoint(self) -> None:
         self.assertFalse(rc.ACTIVE_STATUS & rc.TERMINAL_STATUS)
-
-    def test_stop_failed_is_distinct(self) -> None:
-        self.assertIn("stop_failed", rc.TERMINAL_STATUS)
-        self.assertIn("stopped", rc.TERMINAL_STATUS)
-
-    def test_waiting_is_active_and_worker_lost_is_terminal(self) -> None:
         self.assertIn("awaiting_reply", rc.ACTIVE_STATUS)
-        self.assertIn("worker_lost", rc.TERMINAL_STATUS)
+        self.assertTrue({"stop_failed", "stopped", "worker_lost"} <= rc.TERMINAL_STATUS)
 
     def test_dead_worker_waits_for_lease_then_converges(self) -> None:
         root = Path(tempfile.mkdtemp())
@@ -944,15 +933,11 @@ class HumanReplyTest(unittest.TestCase):
         self.assertIsNone(rc.pop_pending_reply(self.tmp), "回话被取走后仍然存在")
         self.assertFalse((self.tmp / rc.REPLY_FILE).exists())
 
-    def test_no_reply_reads_as_none(self) -> None:
-        self.assertIsNone(rc.pop_pending_reply(self.tmp))
-
     def test_a_half_written_file_is_not_a_reply(self) -> None:
-        """写到一半的文件当作没有——把残缺内容送进被测会话比多等一秒糟得多。"""
+        """空队列、写到一半的文件与空白文本均当作没有——不消耗已提问回合。"""
+        self.assertIsNone(rc.pop_pending_reply(self.tmp))
         (self.tmp / rc.REPLY_FILE).write_text('{"text": "本次先做', encoding="utf-8")
         self.assertIsNone(rc.pop_pending_reply(self.tmp))
-
-    def test_an_empty_text_is_not_a_reply(self) -> None:
         self._queue("   ")
         self.assertIsNone(rc.pop_pending_reply(self.tmp))
 
@@ -1094,11 +1079,6 @@ class PhaseSlotTest(unittest.TestCase):
         rc.REPO_ROOT = self.original
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def test_absent_before_and_after_is_left_alone(self) -> None:
-        snap = rc.snapshot_phase_slot()
-        self.assertIsNone(snap)
-        self.assertEqual(rc.restore_phase_slot(snap), "absent")
-
     def test_slot_created_during_the_run_is_removed(self) -> None:
         """跑之前没有、跑完多出来的，是这一轮留下的——删掉，否则会拦住观测者。"""
         snap = rc.snapshot_phase_slot()
@@ -1107,18 +1087,22 @@ class PhaseSlotTest(unittest.TestCase):
         self.assertFalse(self.slot.exists())
 
     def test_pre_existing_slot_is_restored_verbatim(self) -> None:
-        """跑之前就有的槽是别人的状态，要一字不差地还回去。"""
+        """未变化的缺席/已存在槽不删不写；跑之前就有的槽若被改动要一字不差地还回去。"""
+        absent_snap = rc.snapshot_phase_slot()
+        self.assertIsNone(absent_snap)
+        self.assertEqual(rc.restore_phase_slot(absent_snap), "absent")
+        self.assertFalse(self.slot.exists())
+
         self.slot.write_text('{"phase":"spec","feature":"AR90001"}', encoding="utf-8")
         snap = rc.snapshot_phase_slot()
+        self.assertEqual(rc.restore_phase_slot(snap), "unchanged")
+        self.assertEqual(self.slot.read_text(encoding="utf-8"),
+                         '{"phase":"spec","feature":"AR90001"}')
+
         self.slot.write_text('{"phase":"ut","feature":"AR90003"}', encoding="utf-8")
         self.assertEqual(rc.restore_phase_slot(snap), "restored")
         self.assertEqual(self.slot.read_text(encoding="utf-8"),
                          '{"phase":"spec","feature":"AR90001"}')
-
-    def test_untouched_slot_reports_unchanged(self) -> None:
-        self.slot.write_text('{"phase":"spec"}', encoding="utf-8")
-        snap = rc.snapshot_phase_slot()
-        self.assertEqual(rc.restore_phase_slot(snap), "unchanged")
 
 
 class GateScopeTest(unittest.TestCase):

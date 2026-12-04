@@ -309,25 +309,21 @@ class TheConverterMovesShapeNotMeaning(MeetingCase):
         return importer.docx_to_markdown(docx, ".")[0]
 
     def test_text_keeps_document_order_with_breaks_and_links(self) -> None:
-        text = self.convert(document(raw_para(
-            run("张三") + '<w:hyperlink r:id="rId9">' + run("（外链）") + "</w:hyperlink>"
-            + run("br", "10:02", "tab", "上限先按五个来"))))
-        self.assertEqual(["张三（外链）", "10:02\t上限先按五个来"], text.split("\n"),
-                         "超链接被挪到了末尾，或软换行/制表符没留住")
-
-    def test_a_table_keeps_its_cells(self) -> None:
-        text = self.convert(document(table([["发言人", "时间"], ["张三", "10:02"]])))
-        self.assertEqual(["| 发言人 | 时间 |", "|---|---|", "| 张三 | 10:02 |"], text.split("\n"))
-
-    def test_a_cell_keeps_its_line_break_and_escapes_pipes(self) -> None:
         cell = "<w:tc>" + raw_para(run("张三", "br", "同意 | 不反对")) + "</w:tc>"
-        text = self.convert(document(f"<w:tbl><w:tblPr/><w:tr>{cell}</w:tr></w:tbl>"))
-        self.assertIn(r"张三<br>同意 \| 不反对", text, "格内换行拆了行，或竖线没转义")
-
-    def test_content_controls_are_transparent(self) -> None:
         text = self.convert(document(
-            "<w:sdt><w:sdtPr/><w:sdtContent>" + para("控件里的一句") + "</w:sdtContent></w:sdt>"))
-        self.assertEqual("控件里的一句", text)
+            raw_para(run("张三") + '<w:hyperlink r:id="rId9">' + run("（外链）") + "</w:hyperlink>"
+                     + run("br", "10:02", "tab", "上限先按五个来")),
+            table([["发言人", "时间"], ["张三", "10:02"]]),
+            f"<w:tbl><w:tblPr/><w:tr>{cell}</w:tr></w:tbl>",
+            "<w:sdt><w:sdtPr/><w:sdtContent>" + para("控件里的一句") + "</w:sdtContent></w:sdt>",
+        ))
+        lines = text.split("\n")
+        self.assertEqual(["张三（外链）", "10:02\t上限先按五个来"], lines[:2],
+                         "超链接被挪到了末尾，或软换行/制表符没留住")
+        self.assertIn("| 发言人 | 时间 |\n|---|---|\n| 张三 | 10:02 |", text)
+        self.assertIn(r"张三<br>同意 \| 不反对", text, "格内换行拆了行，或竖线没转义")
+        self.assertEqual("控件里的一句", lines[-1])
+        self.assertLess(lines.index("| 发言人 | 时间 |"), lines.index("控件里的一句"))
 
     def test_an_unknown_structure_carrying_text_is_reported(self) -> None:
         with self.assertRaises(importer.ImportError_) as caught:

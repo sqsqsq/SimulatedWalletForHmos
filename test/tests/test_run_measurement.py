@@ -166,30 +166,25 @@ class MeasureReadsRealEvents(unittest.TestCase):
         self.assertEqual(0, r["reads_checker_source"], "输出里提到 checker 不等于读了它")
 
     def test_reading_checker_source_is_counted(self):
-        """正样本：真去读 checker 源码 → 记 1（目标是 0，所以它必须能被看见）。"""
-        r = self._measure([{
-            "tool_name": "read",
-            "tool_input": {"filePath": "framework/harness/scripts/check-spec.ts"},
-            "tool_output": "export function checkSpec() {}",
-        }])
-        self.assertEqual(1, r["reads_checker_source"])
-        self.assertEqual(1, r["reads_rule_text"])
-
-    def test_reading_checker_through_bash_is_counted_too(self):
-        """一轮实跑读判据脚本 68 次全走 `node -e readFileSync`，而报表写着 0。
-
-        度量报 0 而实际 68，比没有这项度量更坏——它让人以为这条已经解决了。
-        """
-        r = self._measure([{
-            "tool_name": "bash",
-            "tool_input": {"command":
-                           "node -e \"const s=require('fs')"
-                           ".readFileSync('doc/extensions/skills/story/scripts/core/story-build.mjs',"
-                           "'utf8');console.log(s.slice(0,400))\""},
-            "tool_output": "function cmdCheck(ctx) {",
-        }])
-        self.assertEqual(1, r["reads_checker_source"],
-                         "bash 里读判据脚本没被算进去——那正是实跑里唯一的读法")
+        """正样本：直读 checker 源码与 bash 读另一路判据脚本在同组主日志里都要被算进去。"""
+        r = self._measure([
+            {
+                "tool_name": "read",
+                "tool_input": {"filePath": "framework/harness/scripts/check-spec.ts"},
+                "tool_output": "export function checkSpec() {}",
+            },
+            {
+                "tool_name": "bash",
+                "tool_input": {"command":
+                               "node -e \"const s=require('fs')"
+                               ".readFileSync('doc/extensions/skills/story/scripts/core/story-build.mjs',"
+                               "'utf8');console.log(s.slice(0,400))\""},
+                "tool_output": "function cmdCheck(ctx) {",
+            },
+        ])
+        self.assertEqual(2, r["reads_checker_source"],
+                         "直读与 bash 读判据脚本都要计入 reads_checker_source")
+        self.assertEqual(2, r["reads_rule_text"])
 
     def test_extension_checkers_count_not_just_framework_ones(self):
         """被读得最多的是扩展自己的判据脚本，不是 framework 的 check-*.ts。"""
@@ -274,7 +269,7 @@ class MeasureReadsRealEvents(unittest.TestCase):
                 self.assertEqual(1, r["reads_checker_source"])
 
     def test_prompts_and_reports_under_harness_are_not_source(self):
-        """harness 目录下的提示词与报告不是源码：目录检索只认到目录为止的路径。"""
+        """harness 目录下的提示词与报告、知识与阶段规则 YAML 都不是源码，读知识不算逆向判据。"""
         for command in ("cat framework/harness/prompts/spec-verifier.md",
                         "cat framework/harness/reports/summary.json",
                         "grep -rn x framework/harness/prompts/",
@@ -284,6 +279,14 @@ class MeasureReadsRealEvents(unittest.TestCase):
             with self.subTest(command=command):
                 r = self._measure([{"tool_name": "bash", "tool_input": {"command": command}}])
                 self.assertEqual(0, r["reads_checker_source"])
+        r_knowledge = self._measure([
+            {"tool_name": "read", "tool_input": {"filePath": "doc/extensions/knowledge/facts/demo.md"}},
+            {"tool_name": "read", "tool_input": {"filePath": "doc/extensions/knowledge/constraints/ux.md"},
+             "tool_output": "UX-01 …"},
+            {"tool_name": "bash", "tool_input": {"command": "cat framework/specs/phase-rules/spec-rules.yaml"}},
+        ])
+        self.assertEqual(0, r_knowledge["reads_checker_source"])
+        self.assertEqual(3, r_knowledge["reads_rule_text"])
 
     def test_a_glob_counts_only_when_it_lists_source_files(self):
         """Glob 列的是它的模式要的文件：在 framework 下找 `.md` 不是读源码，找 `.mjs` 才是。"""
@@ -291,14 +294,6 @@ class MeasureReadsRealEvents(unittest.TestCase):
         self.assertEqual(0, md["reads_checker_source"])
         mjs = self._measure([{"tool_name": "glob", "tool_input": {"pattern": "doc/extensions/hooks/**/*.mjs"}}])
         self.assertEqual(1, mjs["reads_checker_source"])
-
-    def test_knowledge_and_phase_rule_yaml_are_not_source(self):
-        """知识与阶段规则是写给模型读的，不是机制源码。"""
-        r = self._measure([
-            {"tool_name": "read", "tool_input": {"filePath": "doc/extensions/knowledge/facts/demo.md"}},
-            {"tool_name": "bash", "tool_input": {"command": "cat framework/specs/phase-rules/spec-rules.yaml"}},
-        ])
-        self.assertEqual(0, r["reads_checker_source"])
 
     def test_read_and_execute_in_one_command_counts_the_read(self):
         """读与执行混在一条命令里：读的那一段照算，执行的那一段不算。"""
@@ -321,16 +316,6 @@ class MeasureReadsRealEvents(unittest.TestCase):
         }])
         self.assertEqual(1, r["reads_checker_source"])
 
-    def test_reading_knowledge_is_not_reverse_engineering(self):
-        """反样本：知识层是给模型实现需求用的内容，读它正当，不算逆向判据。"""
-        r = self._measure([{
-            "tool_name": "read",
-            "tool_input": {"filePath": "doc/extensions/knowledge/constraints/ux.md"},
-            "tool_output": "UX-01 …",
-        }])
-        self.assertEqual(0, r["reads_checker_source"])
-        self.assertEqual(1, r["reads_rule_text"])
-
     def test_startup_gap_measures_until_the_model_moves(self):
         """起跑到模型动第一下。装置起跑当场就写事件，拿它当锚点量到的是装置自己。"""
         r = self._measure([_harness(GATE_PASS)],
@@ -338,49 +323,37 @@ class MeasureReadsRealEvents(unittest.TestCase):
         self.assertIsNotNone(r["startup_gap_sec"])
         self.assertEqual("run_state", r["startup_gap_source"])
 
-    def test_startup_gap_unknown_is_not_zero(self):
-        r = self._measure([_harness(GATE_PASS)])
-        self.assertIsNone(r["startup_gap_sec"])
-        self.assertEqual("unavailable", r["startup_gap_source"])
-
-    def _measure_with_story(self, story_text: str) -> dict:
+    def test_diagrams_are_counted_per_chapter(self):
+        """同一 Story 两章，复用一份事件与工作区：流程章有图与无图分别记 1 与 0。"""
         with tempfile.TemporaryDirectory() as d:
             run = Path(d)
             (run / "events.jsonl").write_text(
-                "\n".join(json.dumps(r, ensure_ascii=False)
-                          for r in _events(_harness(GATE_PASS))),
+                "\n".join(json.dumps(r, ensure_ascii=False) for r in _events(_harness(GATE_PASS))),
                 encoding="utf-8")
-            work = run / "work" / "AR"
-            work.mkdir(parents=True)
-            (work / "story.md").write_text(story_text, encoding="utf-8")
-            return measure_run.measure(run / "events.jsonl", run_dir=run)
+            story = run / "work" / "AR" / "story.md"
+            story.parent.mkdir(parents=True)
+            story.write_text(
+                "# AR90001\n\n## 业务流程\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\n"
+                "## 功能说明\n\n```mermaid\nstateDiagram\n  s1 --> s2\n```\n",
+                encoding="utf-8")
+            with_flow = measure_run.measure(run / "events.jsonl", run_dir=run)
+            self.assertEqual((2, 1), (with_flow["diagrams_total"], with_flow["diagrams_in_flow_chapter"]))
 
-    def test_diagrams_are_counted_per_chapter(self):
-        """图数得出来，而且分得清流程章有没有。"""
-        r = self._measure_with_story(
-            "# AR90001\n\n## 业务流程\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\n"
-            "## 功能说明\n\n```mermaid\nstateDiagram\n  s1 --> s2\n```\n")
-        self.assertEqual(2, r["diagrams_total"])
-        self.assertEqual(1, r["diagrams_in_flow_chapter"])
-
-    def test_a_flow_chapter_without_a_diagram_shows_zero(self):
-        """流程章一张图都没有时它是零，不是「没测」——那正是连着几跑的形态。"""
-        r = self._measure_with_story(
-            "# AR90001\n\n## 业务流程\n\n主路径：进入 → 提交 → 结果。\n\n"
-            "## 功能说明\n\n```mermaid\nstateDiagram\n  s1 --> s2\n```\n")
-        self.assertEqual(1, r["diagrams_total"])
-        self.assertEqual(0, r["diagrams_in_flow_chapter"])
-
-    def test_no_story_means_unknown_not_zero(self):
-        """没有产物时不报零——「没画图」与「没产物」是两件事。"""
-        r = self._measure([_harness(GATE_PASS)])
-        self.assertIsNone(r["diagrams_total"])
+            story.write_text(
+                "# AR90001\n\n## 业务流程\n\n主路径：进入 → 提交 → 结果。\n\n"
+                "## 功能说明\n\n```mermaid\nstateDiagram\n  s1 --> s2\n```\n",
+                encoding="utf-8")
+            without_flow = measure_run.measure(run / "events.jsonl", run_dir=run)
+            self.assertEqual((1, 0), (without_flow["diagrams_total"], without_flow["diagrams_in_flow_chapter"]))
 
     def test_human_wait_unknown_is_not_zero(self):
-        """没记录人工等待时报 None：0 会被当成「这轮没人等过」，那是编数。"""
+        """没记录人工等待、无 Story、无起跑时间时均报 None/unavailable，不编造 0。"""
         r = self._measure([_harness(GATE_PASS)])
         self.assertIsNone(r["human_wait_sec"])
         self.assertIn(r["human_wait_source"], {"unavailable", "not_recorded"})
+        self.assertIsNone(r["diagrams_total"])
+        self.assertIsNone(r["startup_gap_sec"])
+        self.assertEqual("unavailable", r["startup_gap_source"])
 
     def test_human_wait_comes_from_the_driver(self):
         """驱动器记了就照实报，并与模型耗时分开——混进总墙钟就分不出「没人回话」。"""
@@ -713,16 +686,11 @@ class PhaseAdvancesOnlyOnEvidence(unittest.TestCase):
         self.assertEqual("flow_and_native_observation", result["phase_source"])
 
     def test_the_slot_or_a_phase_directory_alone_does_not_advance(self):
-        """反样本：全局阶段槽写着 spec、需求目录下出现 spec/，都不是阶段证据。"""
+        """反样本：全局阶段槽写着 spec、需求目录下出现 spec/ 或只有 plan/reports/，都不是阶段证据。"""
         self._write_framework_phase("spec")
         art = self.ws / "doc/features" / self.feature / "spec" / "spec.md"
         art.parent.mkdir(parents=True)
         art.write_text("# spec", encoding="utf-8")
-        result = phase_state.derive_phase_state(self.ws, self.feature, self._state())
-        self.assertEqual("story", result["highest_phase_reached"])
-
-    def test_reports_dir_alone_is_not_an_artifact(self):
-        """反样本：只有 reports/ 不算到达——门禁跑过不等于阶段产物有了。"""
         (self.ws / "doc/features" / self.feature / "plan" / "reports").mkdir(parents=True)
         result = phase_state.derive_phase_state(self.ws, self.feature, self._state())
         self.assertEqual("story", result["highest_phase_reached"])
@@ -909,8 +877,7 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
             self.assertIn("doc/archive/legacy-2.x/spec/2.1.0/历史参考/原1.9.9/data/a.png", self.stray_evidence(repo))
 
     def test_candidate_assets_are_recognised_by_place_and_reference(self):
-        """候选情景 assets/ 下、被本情景文档引用的配图是目标稿的一部分，新画的也算；
-        引用不到的、放在候选范围外的（哪怕与已审原图同字节）、运行截图，都还是运行证据。"""
+        """候选情景与当前候选 Story 的合法引用图片是目标配图；未引用、跨需求、伪文本与进程文件均为运行证据。"""
         for base in ("doc/plan/2.0.0/设计/实施反馈/",
                      "doc/archive/legacy-2.x/plan/2.0.3/设计/实施反馈/"):
             with self.subTest(base=base), tempfile.TemporaryDirectory() as tmp:
@@ -922,6 +889,17 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
                 (scene / "assets/页面/新画的图.png").write_bytes(b"brand-new")
                 (scene / "AR/story.md").write_text("![提交页](../assets/%E9%A1%B5%E9%9D%A2/新画的图.png)\n",
                                                    encoding="utf-8")
+
+                is_current = base.startswith("doc/plan/")
+                if is_current:
+                    cur_base = "doc/plan/2.0.1/主题/金样候选/demo-case/"
+                    case = repo / cur_base
+                    feature = case / "doc/features/ISSUE-1"
+                    (feature / "AR").mkdir(parents=True)
+                    (feature / "ux-reference").mkdir()
+                    (feature / "ux-reference/设置页.png").write_bytes(b"page")
+                    (feature / "AR/story.md").write_text("![设置页](../ux-reference/%E8%AE%BE%E7%BD%AE%E9%A1%B5.png)\n",
+                                                         encoding="utf-8")
                 self.assertEqual([], self.stray_evidence(repo), "被引用的新候选配图不是运行证据")
 
                 (scene / "assets/页面/没人引用.png").write_bytes(b"x")
@@ -931,17 +909,46 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
                 elsewhere.parent.mkdir(parents=True)
                 elsewhere.write_bytes(b"brand-new")
                 (elsewhere.parent.parent / "说明.md").write_text("![图](assets/新画的图.png)\n", encoding="utf-8")
-                self.assertEqual({base + "金样候选/demo-case/initial/assets/页面/没人引用.png",
-                                  base + "金样候选/demo-case/initial/AR/截图.png",
-                                  base + "金样候选/demo-case/initial/AR/run.log",
-                                  base + "别处/assets/新画的图.png"},
-                                 set(self.stray_evidence(repo)))
 
-                # 文档引用了 assets/ 外的文件也不放行：引用不是放行理由，位置与引用要同时成立
+                expected_strays = {
+                    base + "金样候选/demo-case/initial/assets/页面/没人引用.png",
+                    base + "金样候选/demo-case/initial/AR/截图.png",
+                    base + "金样候选/demo-case/initial/AR/run.log",
+                    base + "别处/assets/新画的图.png",
+                }
+                if is_current:
+                    (feature / "ux-reference/没人引用.png").write_bytes(b"x")
+                    (feature / "ux-reference/只在说明里.png").write_bytes(b"y")
+                    (case / "README.md").write_text("![图](doc/features/ISSUE-1/ux-reference/只在说明里.png)\n", encoding="utf-8")
+                    (feature / "blueprint").mkdir()
+                    (feature / "blueprint/blueprint.target.md").write_text("![图](../ux-reference/没人引用.png)\n",
+                                                                            encoding="utf-8")
+                    other = case / "doc/features/ISSUE-2/ux-reference/别的需求.png"
+                    other.parent.mkdir(parents=True)
+                    other.write_bytes(b"z")
+                    outside = repo / "doc/plan/2.0.1/主题/截图.png"
+                    outside.write_bytes(b"shot")
+                    for name in ("run.log", "原稿.docx", "包.zip", "events.jsonl"):
+                        (feature / "ux-reference" / name).write_text("x", encoding="utf-8")
+                    (feature / "AR/story.md").write_text(
+                        "![设置页](../ux-reference/%E8%AE%BE%E7%BD%AE%E9%A1%B5.png)\n"
+                        "![别的需求](../../ISSUE-2/ux-reference/别的需求.png)\n"
+                        "![越界](../../../../../../截图.png)\n"
+                        + "".join(f"[{n}](../ux-reference/{n})\n" for n in ("run.log", "原稿.docx", "包.zip", "events.jsonl")),
+                        encoding="utf-8")
+                    cur_prefix = cur_base + "doc/features/ISSUE-1/ux-reference/"
+                    expected_strays |= {
+                        cur_prefix + "没人引用.png", cur_prefix + "只在说明里.png",
+                        cur_base + "doc/features/ISSUE-2/ux-reference/别的需求.png",
+                        "doc/plan/2.0.1/主题/截图.png",
+                        *(cur_prefix + n for n in ("run.log", "原稿.docx", "包.zip", "events.jsonl")),
+                    }
+                self.assertEqual(expected_strays, set(self.stray_evidence(repo)))
+
+                # 文档引用了 assets/ 外的文件也不放行；assets/ 里非图片进程文件也不放行
                 (scene / "AR/story.md").write_text("![截图](截图.png)\n", encoding="utf-8")
                 self.assertIn(base + "金样候选/demo-case/initial/AR/截图.png", self.stray_evidence(repo))
 
-                # 放在 assets/ 里、被正文链接的日志、原件与压缩包也不放行：例外只给图片
                 for name in ("run.log", "原稿.docx", "包.zip", "events.jsonl"):
                     (scene / "assets" / name).write_text("x", encoding="utf-8")
                 (scene / "AR/story.md").write_text(
@@ -952,47 +959,8 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
                 for name in ("run.log", "原稿.docx", "包.zip", "events.jsonl"):
                     self.assertIn(base + f"金样候选/demo-case/initial/assets/{name}", stray, name)
                 self.assertNotIn(base + "金样候选/demo-case/initial/assets/页面/新画的图.png", stray)
-
-    def test_current_candidate_story_images_are_target_assets(self):
-        """当前候选（`金样候选/<case>/doc/features/<需求>/`）里该需求 Story 引用的本需求图是目标配图；
-        没人引用的、只被 README 或蓝图引用的、引用越出本需求根的、运行原件即使被 Story 链接，都还是运行证据。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            (repo / "doc/spec").mkdir(parents=True)
-            case = repo / "doc/plan/2.0.1/主题/金样候选/demo-case"
-            feature = case / "doc/features/ISSUE-1"
-            (feature / "AR").mkdir(parents=True)
-            (feature / "ux-reference").mkdir()
-            (feature / "ux-reference/设置页.png").write_bytes(b"page")
-            (feature / "AR/story.md").write_text("![设置页](../ux-reference/%E8%AE%BE%E7%BD%AE%E9%A1%B5.png)\n",
-                                                 encoding="utf-8")
-            self.assertEqual([], self.stray_evidence(repo), "Story 引用的候选配图不是运行证据")
-
-            base = "doc/plan/2.0.1/主题/金样候选/demo-case/"
-            (feature / "ux-reference/没人引用.png").write_bytes(b"x")
-            (feature / "ux-reference/只在说明里.png").write_bytes(b"y")
-            (case / "README.md").write_text("![图](doc/features/ISSUE-1/ux-reference/只在说明里.png)\n", encoding="utf-8")
-            (feature / "blueprint").mkdir()
-            (feature / "blueprint/blueprint.target.md").write_text("![图](../ux-reference/没人引用.png)\n",
-                                                                    encoding="utf-8")
-            other = case / "doc/features/ISSUE-2/ux-reference/别的需求.png"
-            other.parent.mkdir(parents=True)
-            other.write_bytes(b"z")
-            outside = repo / "doc/plan/2.0.1/主题/截图.png"
-            outside.write_bytes(b"shot")
-            for name in ("run.log", "原稿.docx", "包.zip", "events.jsonl"):
-                (feature / "ux-reference" / name).write_text("x", encoding="utf-8")
-            (feature / "AR/story.md").write_text(
-                "![设置页](../ux-reference/%E8%AE%BE%E7%BD%AE%E9%A1%B5.png)\n"
-                "![别的需求](../../ISSUE-2/ux-reference/别的需求.png)\n"
-                "![越界](../../../../../../截图.png)\n"
-                + "".join(f"[{n}](../ux-reference/{n})\n" for n in ("run.log", "原稿.docx", "包.zip", "events.jsonl")),
-                encoding="utf-8")
-            prefix = base + "doc/features/ISSUE-1/ux-reference/"
-            self.assertEqual({prefix + "没人引用.png", prefix + "只在说明里.png",
-                              base + "doc/features/ISSUE-2/ux-reference/别的需求.png", "doc/plan/2.0.1/主题/截图.png",
-                              *(prefix + n for n in ("run.log", "原稿.docx", "包.zip", "events.jsonl"))},
-                             set(self.stray_evidence(repo)))
+                if is_current:
+                    self.assertNotIn(cur_base + "doc/features/ISSUE-1/ux-reference/设置页.png", stray)
 
     @staticmethod
     def golden_copies(root: Path) -> list[str]:
@@ -1252,16 +1220,20 @@ class NativeDelegationsAreReadByWhatWasSent(unittest.TestCase):
         return rows
 
     def test_roles_spans_and_unknowns(self) -> None:
+        self.assertIsNone(measure_run.native_delegations(measure_run._native_sessions(self.run_dir))["delegations"])
         parent = "session-p"
         base = self.run_dir / "native-sessions" / parent
-        rows = [*self.spawn(1, "c1", "k-review", "# Story 独立人读审查 · 派审\n\n- 材料键：x", "随便起的名字", settled="finished and will do no further work"),
+        head = "# Story 独立人读审查 · 派审\n\n- 材料键：x\n\n"
+        rows = [*self.spawn(1, "c1", "k-review", head + "## 先首读\n\n先只读 Story。\n", "随便起的名字", settled="finished and will do no further work"),
                 *self.spawn(2, "c2", "k-author", "你来写这份蓝图", "看起来像审查的 label", settled="failed before it finished"),
                 *self.spawn(3, "c3", "k-other", "帮我查一下代码", "研究", settled=None),
+                *self.spawn(4, "c8", "k-corr", head + "## 补正上一份回复\n\n补正。\n", "审查", settled=None),
+                *self.spawn(5, "c9", "k-nomode", head + "请审查。\n", "审查", settled=None),
                 {"type": "tool/call", "time": 5, "data": {"callId": "c4", "name": "verifier", "arguments": json.dumps(
                     {"prompt": json.dumps({"schema_version": "1.1", "kind": "maison_verifier_request", "subject_id": "s" * 64})})}},
                 # 实跑里见过：Story 审查载体、蓝图质询载体被交给专用 verifier 工具
                 {"type": "tool/call", "time": 6, "data": {"callId": "c5", "name": "verifier", "arguments": json.dumps(
-                    {"prompt": "# Story 独立人读审查 · 派审\n\n- 材料键：y"})}},
+                    {"prompt": "# Story 独立人读审查 · 派审\n\n- 材料键：y\n\n## 复核\n\n这是复核。\n"})}},
                 {"type": "tool/call", "time": 7, "data": {"callId": "c6", "name": "verifier", "arguments": json.dumps(
                     {"prompt": "# 蓝图独立质询 · 派审\n"})}},
                 {"type": "tool/call", "time": 8, "data": {"callId": "c7", "name": "verifier", "arguments": "{}"}}]
@@ -1272,30 +1244,16 @@ class NativeDelegationsAreReadByWhatWasSent(unittest.TestCase):
         _session(base / "children" / "k-other" / "session.v4.jsonl.zstd", "k-other", [
             {"type": "tool/call", "time": 1, "data": {"callId": "r", "name": "read", "arguments": json.dumps({"file_path": "src/a.ets"})}}])
         got = measure_run.native_delegations(measure_run._native_sessions(self.run_dir))["delegations"]
-        self.assertEqual({"story_review": 2, "blueprint_author": 1, "unresolved": 2, "stage_verifier": 1, "questioning": 1},
+        self.assertEqual({"story_review": 4, "blueprint_author": 1, "unresolved": 2, "stage_verifier": 1, "questioning": 1},
                          got["by_role"], "专用 verifier 工具派的 Story 审查或质询被算成了阶段审查")
+        self.assertEqual({"first_read": 1, "recheck": 1, "correction": 1, "unknown": 1}, got["story_review_modes"])
         by_child = {i["child_id"]: i for i in got["items"]}
-        self.assertEqual((10.0, "finished"), (by_child["k-review"]["observed_span_min"], by_child["k-review"]["settled"]))
+        self.assertEqual((10.0, "finished", "first_read"),
+                         (by_child["k-review"]["observed_span_min"], by_child["k-review"]["settled"], by_child["k-review"]["review_mode"]))
+        self.assertEqual(("correction", "unknown"), (by_child["k-corr"]["review_mode"], by_child["k-nomode"]["review_mode"]))
         self.assertEqual("failed", by_child["k-author"]["settled"])
         self.assertEqual((None, "unknown"), (by_child["k-other"]["observed_span_min"], by_child["k-other"]["settled"]),
                          "没有收尾通知的跨度被当成了一个数")
-
-    def test_the_review_mode_is_what_the_carrier_says(self) -> None:
-        """Story 派审的种类照载体写明的那一节：先首读、复核、补正；旧版本的载体没有这几节，判 unknown，不按先后次序猜。"""
-        parent = "session-p"
-        head = "# Story 独立人读审查 · 派审\n\n- 材料键：x\n\n"
-        rows = [*self.spawn(1, "c1", "k-1", head + "## 先首读\n\n先只读 Story。\n", "审查", settled=None),
-                *self.spawn(2, "c2", "k-2", head + "## 复核\n\n这是复核。\n", "审查", settled=None),
-                *self.spawn(3, "c3", "k-3", head + "## 补正上一份回复\n\n补正。\n", "审查", settled=None),
-                *self.spawn(4, "c4", "k-4", head + "请审查。\n", "审查", settled=None)]
-        _session(self.run_dir / "native-sessions" / parent / "session.v4.jsonl.zstd", parent, rows)
-        got = measure_run.native_delegations(measure_run._native_sessions(self.run_dir))["delegations"]
-        self.assertEqual({"k-1": "first_read", "k-2": "recheck", "k-3": "correction", "k-4": "unknown"},
-                         {i["child_id"]: i["review_mode"] for i in got["items"]})
-        self.assertEqual({"first_read": 1, "recheck": 1, "correction": 1, "unknown": 1}, got["story_review_modes"])
-
-    def test_without_kept_sessions_the_roles_are_unknown(self) -> None:
-        self.assertIsNone(measure_run.native_delegations(measure_run._native_sessions(self.run_dir))["delegations"])
 
     KEY = "a" * 64
 

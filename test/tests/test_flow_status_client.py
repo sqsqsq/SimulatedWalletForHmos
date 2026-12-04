@@ -133,21 +133,16 @@ class BadAnswersAreNamed(ClientCase):
         self.assertIsNone(got["data"])
         self.assertIn("没有输出 JSON", got["error"])
 
-    def test_a_broken_shape_is_named(self) -> None:
-        client = self.stub(
-            "import json\n"
-            "print(json.dumps({'exists': True, 'next': 'x', 'action': 'y',\n"
-            "                  'material_state': {'pending': 'one'}}))\n")
-        got = self.query(client)
-        self.assertIsNone(got["data"])
-        self.assertIn("material_state", got["error"])
-
     def test_a_missing_material_state_is_named(self) -> None:
-        client = self.stub(
-            "import json\nprint(json.dumps({'exists': True, 'next': 'x', 'action': 'y'}))\n")
-        got = self.query(client)
-        self.assertIsNone(got["data"])
-        self.assertIn("material_state", got["error"])
+        for label, payload in (
+            ("missing", {"exists": True, "next": "x", "action": "y"}),
+            ("broken", {"exists": True, "next": "x", "action": "y", "material_state": {"pending": "one"}}),
+        ):
+            with self.subTest(kind=label):
+                client = self.stub(f"import json\nprint(json.dumps({payload!r}))\n")
+                got = self.query(client)
+                self.assertIsNone(got["data"])
+                self.assertIn("material_state", got["error"])
 
     def test_a_timeout_says_it_timed_out(self) -> None:
         client = self.stub("import time\ntime.sleep(30)\n")

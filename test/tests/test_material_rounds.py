@@ -278,29 +278,18 @@ class CompleteThenMaterialChanged(CompleteThenMaterialChangedCase):
     def test_material_change_after_complete_opens_no_round(self) -> None:
         self.complete_it()
         before = len(self.contract()["rounds"])
+        digest_before = self.contract()["rounds"][-1]["materials"]["digest"]
         self.add_ux("signup.png")
-        result = self.round_now()
+        proc = self.run_flow("round")
+        self.assertEqual(0, proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
+        result = json.loads(proc.stdout[proc.stdout.index("{"):])
         self.assertFalse(result.get("created"), "收口之后又开了新轮——死锁就是这么来的")
         self.assertTrue(result.get("afterComplete"))
         self.assertEqual(before, len(self.contract()["rounds"]))
-
-    def test_the_change_is_recorded_not_swallowed(self) -> None:
-        """不开轮不等于当没发生：那一轮的材料指纹要更新，日志说清出口在哪。"""
-        self.complete_it()
-        digest_before = self.contract()["rounds"][-1]["materials"]["digest"]
-        self.add_ux("manage.png")
-        proc = self.run_flow("round")
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         current = self.contract()["rounds"][-1]
         self.assertNotEqual(digest_before, current["materials"]["digest"],
                             "材料变了而指纹没跟上——那份快照就不是当下的事实了")
         self.assertIn("update", proc.stderr, "记一笔要说清真实范围变化的出口在哪")
-
-    def test_the_scope_stays_settled(self) -> None:
-        """补料不改变流程位置——本轮范围仍是定了的，设计照常进行。"""
-        self.complete_it()
-        self.add_ux("extra.png")
-        self.round_now()
         self.assertEqual("gathering", self.contract()["status"])
         self.assertIn(self.status_payload()["state"], ("waiting_for_design", "ready_to_write"))
 
@@ -528,25 +517,6 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
 
     def contract(self) -> dict:
         return json.loads((self.src() / "story-flow.json").read_text(encoding="utf-8"))
-
-    def test_a_measure_word_number_does_not_confirm_materials(self) -> None:
-        """自由句子里的「第 2 份/第 2 次」不是选择；明确编号或整句标签才是。"""
-        self.round_now()
-        self.asked()
-        gates = lambda: len(self.contract()["rounds"][-1].get("gates") or [])  # noqa: E731
-        before = gates()
-        for reply in ("第 2 份材料还没到，请先等等。", "等第 2 次会议开完再说。",
-                      "2.5 个月后交付，先按第 2 次评审意见改。"):
-            with self.subTest(reply=reply):
-                proc = self.sign(reply)
-                self.assertEqual(1, proc.returncode, self.out_of(proc))
-                self.assertIn("没有明确选到任何一项", self.out_of(proc))
-                self.assertEqual(before, gates(), "没有明确选项却写了人签")
-        self.assertEqual(0, self.sign("选 2").returncode)
-        gate = self.contract()["rounds"][-1]["gates"][-1]
-        self.assertEqual((2, "accepted"), (gate["no"], gate["outcome"]))
-
-
 
     def test_the_recorded_choice_is_the_asked_one_with_the_words(self) -> None:
         """AC11：记录留下问法编号、全部选项、原话与明确选中的那一项；不记模型映射来源。"""
@@ -777,6 +747,7 @@ class OnlyAWholeSentenceChoosesTheMaterialGate(MaterialRoundCase):
                               ("选2？我还没有决定，材料还没齐。", "没有明确选到任何一项"),
                               ("1）要等材料到了才这样", "没有明确选到任何一项"),
                               ("第 2 份材料还没到，请先等等。", "没有明确选到任何一项"),
+                              ("等第 2 次会议开完再说。", "没有明确选到任何一项"),
                               ("2.5 个月后交付，先按第 2 次评审意见改。", "没有明确选到任何一项"),
                               ("选 1，选 2", "同时指到了几项")):
             with self.subTest(reply=reply):
@@ -1090,26 +1061,20 @@ class AnOriginalWithPicturesKeepsThemInItsStableCopy(ManifestCase):
 class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
     """材料现在是什么、导没导过、取得过哪些版本，只有材料索引 `AR/story-src/materials.json` 说了算。"""
 
-
-
-    def test_material_placed_but_not_imported_is_pending(self) -> None:
-        """放进收件箱还没导 —— 材料版本不动，但索引要说这份料还在收件箱里。"""
-        before = self.round_now()
-        self.put("上游需求.md", "# 上游\n\n正文。\n", "AR")
-        after = self.round_now()
-        self.assertEqual(before["materials"], after["materials"], "料还没导，材料版本就变了")
-        self.assertEqual(["上游需求.md"], [i["file"] for i in self.manifest()["inbox"]])
-        self.assertNotIn("local:上游需求.md", [s["source_id"] for s in self.manifest()["sources"]])
-
     def test_a_readme_in_the_inbox_is_not_a_material(self) -> None:
         self.put("README.md", "# 说明\n", None)
         self.round_now()
         self.assertEqual([], self.manifest()["inbox"])
 
     def test_importing_makes_a_version_and_moves_the_material_version(self) -> None:
-        """导入之后：原件成为材料版本、原样留在收件箱 → 材料版本变了；导过什么只在索引里，契约不再记一遍。"""
+        """导入前放进收件箱为 pending（版本不动）；导入后原件成版本且版本推进；原样再投复用版本。"""
         before = self.round_now()
         self.put("上游需求.md", "# 上游\n\n正文。\n", "AR")
+        pending = self.round_now()
+        self.assertEqual(before["materials"], pending["materials"], "料还没导，材料版本就变了")
+        self.assertEqual(["上游需求.md"], [i["file"] for i in self.manifest()["inbox"]])
+        self.assertNotIn("local:上游需求.md", [s["source_id"] for s in self.manifest()["sources"]])
+
         self.imported()
         after = self.round_now()
         self.assertNotEqual(before["materials"], after["materials"])
@@ -1122,15 +1087,10 @@ class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
         self.assertEqual(64, len(version["original"]["sha256"]), "来源身份要用完整摘要")
         self.assertNotIn("imported", self.contract()["rounds"][-1], "导入名单又落回契约")
 
-    def test_the_same_content_again_reuses_the_version(self) -> None:
-        """同一来源同一内容再导一次：不出新版本，材料版本一个字节都不动。"""
-        self.put("上游需求.md", "# 上游\n\n正文。\n", "AR")
-        self.imported()
-        first = self.round_now()
         self.put("上游需求.md", "# 上游\n\n正文。\n", "AR")
         self.imported()
         second = self.round_now()
-        self.assertEqual(first["materials"], second["materials"])
+        self.assertEqual(after["materials"], second["materials"])
         self.assertEqual(1, self.source("上游需求.md")["latest_version"])
         self.assertEqual([], self.manifest()["inbox"])
 
@@ -1275,26 +1235,21 @@ class OriginsFollowTheLatestVersions(ManifestCase):
     """`origins` 回答「各来源最新取得的原件是什么、读哪份阅读稿」，由版本记录派生；设计采用哪一版不在这里。"""
 
     def test_every_imported_original_is_an_origin_with_its_readable_copy(self) -> None:
+        """同录已采用、未导入与独立图片，核只有已导入正文拥有阅读源。"""
+        self.add_ux("签约页.png")
+        self.put("补充.md", "# 补充\n", "AR")
         self.round_now()
-        origins = {o["source_id"]: o for o in self.manifest()["origins"]}
+        manifest = self.manifest()
+        origins = {o["source_id"]: o for o in manifest["origins"]}
         self.assertEqual({"local:RR/prd.md", "local:SR/design.md", "local:AR/design.md"}, set(origins))
+        self.assertNotIn("local:补充.md", origins)
+        self.assertNotIn("local:ux/签约页.png", origins)
         drafts = {"local:RR/prd.md": "RR/prd.md", "local:SR/design.md": "SR/design.md",
                   "local:AR/design.md": "AR/story-src/upstream.md"}
         for sid, o in origins.items():
             self.assertEqual(f"inbox/{sid.removeprefix('local:')}", o["path"], "原件还在收件箱原处就指它")
             self.assertEqual([drafts[sid]], o["readable_paths"], "读的是它所在的当前阅读稿")
-
-    def test_a_pending_original_is_not_an_origin(self) -> None:
-        self.put("补充.md", "# 补充\n", "AR")
-        self.round_now()
-        self.assertNotIn("local:补充.md", [o["source_id"] for o in self.manifest()["origins"]])
-
-    def test_an_image_original_is_an_image_not_an_origin(self) -> None:
-        """界面图原件进图片登记，不进来源关系：图的去向由图片说明与取舍说明。"""
-        self.add_ux("签约页.png")
-        self.round_now()
-        self.assertNotIn("local:ux/签约页.png", [o["source_id"] for o in self.manifest()["origins"]])
-        images = [m for m in self.manifest()["materials"] if m["kind"] == "image"]
+        images = [m for m in manifest["materials"] if m["kind"] == "image"]
         self.assertEqual(1, len(images))
         self.assertRegex(images[0]["paths"][0], r"^assets/ux/签约页\.[0-9a-f]{16}\.png$", "界面图按内容身份落在 assets/ux/")
 
@@ -1420,16 +1375,6 @@ class TheInboxIsReadRecursively(ManifestCase):
     不同目录下的同名原件各成一个来源，不请人改名，也不互相覆盖。
     """
 
-    def test_nested_and_flat_originals_import_together(self) -> None:
-        self.put("2026-09 评审/第二轮/补充 说明.md", "# 补充\n\n规则二。\n")
-        self.put("总体.md", "# 总体\n\n规则一。\n")
-        self.put("界面稿/首页说明.md", "# 首页\n\n入口在顶部。\n", "UX")
-        self.imported()
-        self.round_now()
-        for key, cls in (("2026-09 评审/第二轮/补充 说明.md", "RR"), ("总体.md", "RR"), ("界面稿/首页说明.md", "UX")):
-            self.assertEqual(cls, self.source(key)["class"])
-        self.assertEqual([], self.manifest()["inbox"])
-
     def test_an_inbox_root_link_is_refused_by_import_and_the_manifest(self) -> None:
         """收件箱根本身指到别处：导入、材料索引都在写入前拒绝。"""
         outside = self.root / "外面"
@@ -1491,14 +1436,21 @@ class TheInboxIsReadRecursively(ManifestCase):
         self.assertEqual(["补料/第三轮/新规则.md"], [i["file"] for i in self.manifest()["inbox"]])
 
     def test_the_same_name_in_two_directories_imports_both_without_overwriting(self) -> None:
-        """两份同名 docx 各带不同的图：各成一个来源，正文与图各在自己的版本里。"""
+        """平面与多层嵌套、不同目录下同名原件在一次收件里各成来源、各自归类且不覆盖。"""
         self.docx("产品/说明.docx", {"image1.png": self.PNG + b"product"}, cls="RR", text="产品侧规则")
         self.docx("研发/说明.docx", {"image1.png": self.PNG + b"dev"}, cls="RR", text="研发侧规则")
+        self.put("2026-09 评审/第二轮/补充 说明.md", "# 补充\n\n规则二。\n")
+        self.put("说明.md", "# 总体\n\n规则一。\n")
+        self.put("界面稿/首页说明.md", "# 首页\n\n入口在顶部。\n", "UX")
         self.imported()
+        self.round_now()
         for key, text, blob in (("产品/说明.docx", "产品侧规则", b"product"), ("研发/说明.docx", "研发侧规则", b"dev")):
             version = self.source(key)["versions"][0]
             self.assertIn(text, (self.feature_root / version["readable"]["path"]).read_text(encoding="utf-8"))
             self.assertEqual(self.PNG + blob, (self.feature_root / version["images"][0]["path"]).read_bytes())
+        for key, cls in (("2026-09 评审/第二轮/补充 说明.md", "RR"), ("说明.md", "RR"), ("界面稿/首页说明.md", "UX")):
+            self.assertEqual(cls, self.source(key)["class"])
+        self.assertEqual([], self.manifest()["inbox"])
 
     def test_a_case_only_difference_imports_both(self) -> None:
         self.put("甲/Flow.md", "# 甲\n\n大写那份。\n")

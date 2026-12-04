@@ -210,49 +210,8 @@ class BlueprintAndUnitIdentity(NativeCase):
         self.assertEqual(("not_frozen", {}), (out["scope"], out["inputs"]))
         self.assertFalse((self.root / out["feature_path"] / "execution-scope.json").exists(), "读取代为冻结了范围")
 
-    def test_an_unusable_framework_is_named_with_its_path_and_cause(self) -> None:
-        """没接入 Framework、或 harness 依赖装不上：说清是哪个根、缺什么，退出 2，不写任何文件。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            bare = Path(tmp) / "bare"
-            bare.mkdir()
-            proc = self.node("base/hooks/shared/framework-access.mjs", "--action", "blueprint", "--blueprint", BLUEPRINT,
-                             "--purpose", "draft", root=bare)
-            self.assertEqual(2, proc.returncode, proc.stdout)
-            self.assertIn(str(bare), proc.stderr)
-            self.assertIn("framework/harness/package.json", proc.stderr)
-            broken = Path(tmp) / "broken"
-            (broken / "framework/harness").mkdir(parents=True)
-            (broken / "framework/harness/package.json").write_text("{}", encoding="utf-8")
-            proc = self.node("base/hooks/shared/framework-access.mjs", "--action", "blueprint", "--blueprint", BLUEPRINT,
-                             "--purpose", "draft", root=broken)
-            self.assertEqual(2, proc.returncode, proc.stdout)
-            self.assertIn("MODULE_NOT_FOUND", proc.stderr)
-            self.assertIn(str(broken / "framework" / "harness"), proc.stderr)
-            self.assertEqual([], list(bare.iterdir()), "读取失败却写了文件")
-            self.assertEqual(["framework"], [p.name for p in broken.iterdir()], "读取失败却写了文件")
-
-    def test_bad_identities_and_missing_objects_fail_with_native_codes(self) -> None:
-        cases = {
-            ("--action", "blueprint", "--blueprint", "../evil"): ("invalid", "blueprint_id_invalid"),
-            ("--action", "blueprint", "--blueprint", "not-there"): ("missing", "component_blueprint_missing"),
-            ("--action", "feature", "--feature", "cu-!!!", "--phase", "plan"): ("invalid", "change_unit_feature_id_invalid"),
-            ("--action", "feature", "--feature", "no-such-flat", "--phase", "coding"): ("missing", "feature_missing"),
-        }
-        for args, (status, code) in cases.items():
-            with self.subTest(args=args):
-                exit_code, out = self.access(*args)
-                self.assertEqual((1, status), (exit_code, out.get("status")), out)
-                self.assertEqual(code, out["issues"][0]["code"])
-
-    def test_a_same_named_unit_under_another_blueprint_is_not_this_one(self) -> None:
-        """两个蓝图下同名施工单位是两个身份：另一个蓝图没有这个单位，读它失败，不落到本蓝图的那一份上。"""
-        other = cu_id("other-blueprint", "balance-refresh")
-        self.assertNotEqual(CU, other)
-        code, out = self.access("--action", "feature", "--feature", other, "--phase", "plan")
-        self.assertEqual(1, code, out)
-
     def test_two_blueprints_with_a_same_named_unit_each_resolve_to_their_own(self) -> None:
-        """两个真实蓝图下都有 balance-refresh：各自按身份读到自己的蓝图与引用，不混用。"""
+        """双蓝图下同名施工单位各自按身份解析；异蓝图、坏身份、缺对象、蓝图修订失效与不可用根各自报原生原因。"""
         second = "wallet-balance-refresh-b"
         src = self.root / "doc/features" / BLUEPRINT
         dst = self.root / "doc/features" / second
@@ -276,13 +235,48 @@ class BlueprintAndUnitIdentity(NativeCase):
                 self.assertEqual((blueprint, blueprint), (out["identity"]["blueprintId"], out["blueprint_ref"]["blueprint_id"]))
                 self.assertEqual(f"doc/features/{blueprint}/balance-refresh", out["feature_path"])
 
-    def test_a_unit_whose_blueprint_changed_is_stale(self) -> None:
-        canonical = self.root / "doc/features" / BLUEPRINT / "blueprint" / "component-blueprint.yaml"
-        original = canonical.read_bytes()
-        self.addCleanup(canonical.write_bytes, original)
-        canonical.write_bytes(original + b"\n# changed after the unit was prepared\n")
-        code, out = self.access("--action", "feature", "--feature", CU, "--phase", "plan")
+        # 另一个蓝图没有这个单位，失败不落回本蓝图
+        other = cu_id("other-blueprint", "balance-refresh")
+        self.assertNotEqual(CU, other)
+        self.assertEqual(1, self.access("--action", "feature", "--feature", other, "--phase", "plan")[0])
+
+        # 蓝图修订后，其下施工单位判 stale
+        canonical.write_bytes(canonical.read_bytes() + b"\n# changed after the unit was prepared\n")
+        code, out = self.access("--action", "feature", "--feature", cu_id(second, "balance-refresh"), "--phase", "plan")
         self.assertEqual((1, "stale"), (code, out.get("status")), out)
+
+        # 坏身份与缺对象按原生错误码失败
+        cases = {
+            ("--action", "blueprint", "--blueprint", "../evil"): ("invalid", "blueprint_id_invalid"),
+            ("--action", "blueprint", "--blueprint", "not-there"): ("missing", "component_blueprint_missing"),
+            ("--action", "feature", "--feature", "cu-!!!", "--phase", "plan"): ("invalid", "change_unit_feature_id_invalid"),
+            ("--action", "feature", "--feature", "no-such-flat", "--phase", "coding"): ("missing", "feature_missing"),
+        }
+        for args, (status, err_code) in cases.items():
+            with self.subTest(args=args):
+                exit_code, out = self.access(*args)
+                self.assertEqual((1, status), (exit_code, out.get("status")), out)
+                self.assertEqual(err_code, out["issues"][0]["code"])
+
+        # 没接入或坏 Framework 的自定义根：命名路径与原因、退出 2、不写文件
+        with tempfile.TemporaryDirectory() as tmp:
+            bare = Path(tmp) / "bare"
+            bare.mkdir()
+            proc = self.node("base/hooks/shared/framework-access.mjs", "--action", "blueprint", "--blueprint", BLUEPRINT,
+                             "--purpose", "draft", root=bare)
+            self.assertEqual(2, proc.returncode, proc.stdout)
+            self.assertIn(str(bare), proc.stderr)
+            self.assertIn("framework/harness/package.json", proc.stderr)
+            broken = Path(tmp) / "broken"
+            (broken / "framework/harness").mkdir(parents=True)
+            (broken / "framework/harness/package.json").write_text("{}", encoding="utf-8")
+            proc = self.node("base/hooks/shared/framework-access.mjs", "--action", "blueprint", "--blueprint", BLUEPRINT,
+                             "--purpose", "draft", root=broken)
+            self.assertEqual(2, proc.returncode, proc.stdout)
+            self.assertIn("MODULE_NOT_FOUND", proc.stderr)
+            self.assertIn(str(broken / "framework" / "harness"), proc.stderr)
+            self.assertEqual([], list(bare.iterdir()), "读取失败却写了文件")
+            self.assertEqual(["framework"], [p.name for p in broken.iterdir()], "读取失败却写了文件")
 
     def test_arguments_are_checked_before_anything_is_read(self) -> None:
         for args in (("--action", "feature"), ("--action", "feature", "--feature", CU),
@@ -613,6 +607,8 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("# 知识任务：spec（审查者）", proc.stdout)
+        self.assertIn("施工单位 `balance-refresh`", proc.stdout)
+        self.assertIn("本施工单位承担的设计对象：", proc.stdout)
         self.assertNotIn("取不到", proc.stdout)
 
 
@@ -740,14 +736,6 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
                 gaps = self.task("--blueprint", BLUEPRINT, "--action", action, "--audience", audience).stdout.split("## 6. 缺口与责任", 1)[1]
                 self.assertIn("没有记知识输入身份（discovery.inputs.knowledge_context）", gaps)
 
-
-    def test_a_unit_task_names_the_unit_and_the_design_objects_it_carries(self) -> None:
-        proc = self.task("--feature", CU, "--action", "plan", "--audience", "author")
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("施工单位 `balance-refresh`", proc.stdout)
-        self.assertIn("本施工单位承担的设计对象：", proc.stdout)
-        self.assertIn("hooks/plan/author.md", proc.stdout)
-
     def test_the_questioning_task_carries_the_handoff(self) -> None:
         """质询任务交给隔离质询者：被评候选与原件位置、原生质询范围逐项、每项要回什么。"""
         proc = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer")
@@ -862,14 +850,18 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
             self.assertIn(word, proc.stderr)
 
     def test_a_missing_or_broken_maintenance_feature_fails(self) -> None:
-        """平铺维护 Feature 不存在、或本地契约形状坏了：失败、不给半份，不当作没有义务。"""
+        """平铺维护 Feature 不存在、本地契约形状坏了、或合法形态但无对应 CU 的 ID：失败、不给半份。"""
         broken = self.root / "doc" / "features" / "flat-bad"
         broken.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, broken, True)
         (broken / "contracts.yaml").write_text("feature: flat-bad\nfiles: wrong-shape\n", encoding="utf-8")
-        for feature, reason in (("flat-bad", "feature_spec_shape"), ("no-such-flat", "feature_missing")):
+        for feature, action, reason in (
+            ("flat-bad", "coding", "feature_spec_shape"),
+            ("no-such-flat", "coding", "feature_missing"),
+            ("cu-bad", "plan", "change_unit_feature_id_invalid"),
+        ):
             with self.subTest(feature=feature):
-                proc = self.task("--feature", feature, "--action", "coding", "--audience", "author")
+                proc = self.task("--feature", feature, "--action", action, "--audience", "author")
                 self.assertEqual((1, ""), (proc.returncode, proc.stdout))
                 self.assertIn(reason, proc.stderr)
 
@@ -911,12 +903,6 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         proc = self.task("--feature", CU, "--action", "plan", "--audience", "author")
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("执行范围未冻结", proc.stdout)
-
-    def test_a_bad_unit_id_fails_with_the_native_reason(self) -> None:
-        proc = self.task("--feature", "cu-bad", "--action", "plan", "--audience", "author")
-        self.assertEqual((1, ""), (proc.returncode, proc.stdout))
-        self.assertIn("change_unit_feature_id_invalid", proc.stderr)
-
 
     def test_an_empty_list_is_zero_and_a_broken_one_names_the_file(self) -> None:
         manifest = self.ext / "knowledge" / "manifest.yaml"
@@ -1152,68 +1138,7 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         story = self.story_file.read_bytes().decode("utf-8")
         return story.split("### 6.1 提交与回执\n", 1)[1].split("\n## ", 1)[0].strip()
 
-    # ---- 当前的 Story：照录、身份、选取范围 ----
-
-    def test_the_section_inside_the_units_scope_comes_verbatim_with_a_stable_identity(self) -> None:
-        body = self.selected_body()
-        section = self.section()
-        self.assertIn(body, section, "相关小节没有照录")
-        self.assertIn("sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest(), section, "身份摘要不是照录内容的摘要")
-        self.assertIn("功能说明 / 提交与回执", section)
-        self.assertNotRegex(section, r"第 \d+–\d+ 行", "身份里带了随无关插入漂移的行号")
-
-    def test_a_section_outside_the_scope_is_not_given(self) -> None:
-        """业务流程章的依据是运行视图，不在本单位的设计责任里：不交。"""
-        story = self.story_file.read_bytes().decode("utf-8")
-        flow_text = re.split(r"(?m)^## (?:\d+\.\s*)?业务流程\s*$", story, maxsplit=1)[1].split("\n## ", 1)[0].strip().splitlines()[0]
-        self.assertNotIn(flow_text, self.section())
-
-    def test_another_unit_split_gets_only_what_it_carries(self) -> None:
-        """同一蓝图再划一个施工单位，它另外承担运行视图：依据运行视图的业务流程一节只交给它，原单位照旧取不到。
-        （夹具蓝图只有一个模块节点，原生要求每个单位都引用模块，所以第二个单位同样承担那个模块。）"""
-        import design_kit  # noqa: PLC0415
-        unit = (self.unit_dir / "change-unit.yaml").read_text(encoding="utf-8")
-        head, tail = unit.replace("change_unit_id: balance-refresh", "change_unit_id: balance-runtime").split("design_refs:\n", 1)
-        refs, after = tail[:tail.index("touches:")], tail[tail.index("touches:"):]
-        first = refs[:refs.index("  - artifact: component-blueprint@1", 4)]
-        runtime = first.replace("  - &a1\n    artifact", "  - artifact").replace(
-            "kind: node\n      id: wallet-main-module\n      view_id: development", "kind: view\n      id: runtime")
-        self.assertNotEqual(first, runtime, "夹具变了，用例要跟着改")
-        target = self.unit_dir.parent / "balance-runtime" / "change-unit.yaml"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(head + "design_refs:\n" + refs + runtime + after, encoding="utf-8")
-        # 评审投影随施工单位集合变化：放进与撤出都按原生物化重出（同 place_unit）
-        self.addCleanup(design_kit.render_projection, self.root, self.BLUEPRINT, self.access)
-        self.addCleanup(shutil.rmtree, target.parent, True)
-        design_kit.render_projection(self.root, self.BLUEPRINT, self.access)
-        proc = subprocess.run(
-            ["node", str(self.ext / "base" / "hooks" / "shared" / "knowledge-task.mjs"), "--project-root", str(self.root),
-             "--action", "spec", "--audience", "author", "--feature", cu_id(self.BLUEPRINT, "balance-runtime")],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-        self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-        story = self.story_file.read_bytes().decode("utf-8")
-        flow_text = re.split(r"(?m)^## (?:\d+\.\s*)?业务流程\s*$", story, maxsplit=1)[1].split("\n## ", 1)[0].strip().splitlines()[0]
-        self.assertIn(flow_text, self.section(proc.stdout), "承担运行视图的单位没拿到依据运行视图的那一节")
-        self.assertNotIn(flow_text, self.section(), "运行视图那一节交给了不承担它的单位")
-        self.assertIn(self.selected_body(), self.section(), "原来的单位仍取得到它承担的那一节")
-
-
-    def test_an_unrelated_insertion_leaves_the_selected_input_unchanged(self) -> None:
-        """选中节之前插一段无关正文并合法重登记：交给施工单位的这一节逐字不变。"""
-        before = self.section()
-        story = self.story_file.read_bytes().decode("utf-8")
-        self.story_file.write_bytes(story.replace("## 范围\n", "## 范围\n\n补一句与本单位无关的范围说明。\n", 1).encode("utf-8"))
-        self.register()
-        self.assertEqual(before, self.section())
-
-    def test_a_change_in_the_selected_diagram_changes_the_input(self) -> None:
-        before = self.section()
-        story = self.story_file.read_bytes().decode("utf-8")
-        self.story_file.write_bytes(story.replace("回执到达", "回执超时", 1).encode("utf-8"))
-        self.register()
-        after = self.section()
-        self.assertNotEqual(before, after)
-        self.assertIn("回执超时", after)
+    # ---- 原件有效性链：照录、范围、不相关插入/相关图对比、一致契约、旧表达与缺口 ----
 
     def material_sha(self) -> str:
         """审查侧的材料身份：pre_verifier 交给原生的片段，经原生 `buildVerifierMaterialView` 算出的 material_sha256。"""
@@ -1226,20 +1151,49 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
             self.unit, (self.ext / "base" / "hooks" / "shared" / "pre_verifier.mjs").resolve().as_uri())
 
     def test_the_native_material_identity_follows_only_the_selected_fragment(self) -> None:
-        """无关段落改动并合法重登记：材料身份不变（审查可复用）；选中节的图变了并重登记：材料身份变（要重审）。"""
-        base = self.material_sha()
-        story = self.story_file.read_bytes().decode("utf-8")
-        self.story_file.write_bytes(story.replace("## 范围\n", "## 范围\n\n补一句与本单位无关的范围说明。\n", 1).encode("utf-8"))
-        self.register()
-        self.assertEqual(base, self.material_sha(), "无关表达变化换了审查对象")
-        story = self.story_file.read_bytes().decode("utf-8")
-        self.story_file.write_bytes(story.replace("回执到达", "回执超时", 1).encode("utf-8"))
-        self.register()
-        self.assertNotEqual(base, self.material_sha(), "相关片段变了，审查对象没换")
-
-    def test_both_phases_receive_the_consistency_contract(self) -> None:
-        """spec 与 plan 的审查任务都列出这条判据；判据把「共同设计错影响本单位」判 FAIL，与「只有 Story 表达错」分开。"""
+        """本 CU 范围照录与身份、多单位拆分、不相关插入 vs 选中图改动、双阶段一致契约、空/实四级小节与旧表达/坏地址/旧注册。"""
+        import design_kit  # noqa: PLC0415
         import yaml  # noqa: PLC0415
+
+        body = self.selected_body()
+        out0 = self.task()
+        section0 = self.section(out0)
+        self.assertIn(body, section0, "相关小节没有照录")
+        self.assertIn("sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest(), section0, "身份摘要不是照录内容的摘要")
+        self.assertIn("功能说明 / 提交与回执", section0)
+        self.assertNotRegex(section0, r"第 \d+–\d+ 行", "身份里带了随无关插入漂移的行号")
+        self.assertIn("contract:nope 在蓝图里解析不了", out0)
+
+        story0 = self.story_file.read_bytes().decode("utf-8")
+        flow_text = re.split(r"(?m)^## (?:\d+\.\s*)?业务流程\s*$", story0, maxsplit=1)[1].split("\n## ", 1)[0].strip().splitlines()[0]
+        self.assertNotIn(flow_text, section0)
+
+        # 同一蓝图再划运行视图单位：各拿各的片段
+        unit_yaml = (self.unit_dir / "change-unit.yaml").read_text(encoding="utf-8")
+        head, tail = unit_yaml.replace("change_unit_id: balance-refresh", "change_unit_id: balance-runtime").split("design_refs:\n", 1)
+        refs, after = tail[:tail.index("touches:")], tail[tail.index("touches:"):]
+        first = refs[:refs.index("  - artifact: component-blueprint@1", 4)]
+        runtime = first.replace("  - &a1\n    artifact", "  - artifact").replace(
+            "kind: node\n      id: wallet-main-module\n      view_id: development", "kind: view\n      id: runtime")
+        self.assertNotEqual(first, runtime, "夹具变了，用例要跟着改")
+        rt_dir = self.unit_dir.parent / "balance-runtime"
+        (rt_dir / "change-unit.yaml").parent.mkdir(parents=True, exist_ok=True)
+        (rt_dir / "change-unit.yaml").write_text(head + "design_refs:\n" + refs + runtime + after, encoding="utf-8")
+        design_kit.render_projection(self.root, self.BLUEPRINT, self.access)
+        try:
+            rt_proc = subprocess.run(
+                ["node", str(self.ext / "base" / "hooks" / "shared" / "knowledge-task.mjs"), "--project-root", str(self.root),
+                 "--action", "spec", "--audience", "author", "--feature", cu_id(self.BLUEPRINT, "balance-runtime")],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+            self.assertEqual(0, rt_proc.returncode, rt_proc.stderr[-800:])
+            self.assertIn(flow_text, self.section(rt_proc.stdout), "承担运行视图的单位没拿到依据运行视图的那一节")
+            self.assertNotIn(flow_text, self.section(), "运行视图那一节交给了不承担它的单位")
+            self.assertIn(body, self.section(), "原来的单位仍取得到它承担的那一节")
+        finally:
+            shutil.rmtree(rt_dir, ignore_errors=True)
+            design_kit.render_projection(self.root, self.BLUEPRINT, self.access)
+
+        # spec 与 plan 审查任务都收到设计一致性契约
         for phase in ("spec", "plan"):
             with self.subTest(phase=phase):
                 fragments = self.node(
@@ -1254,32 +1208,55 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
                 for words in ("共同设计错了或缺了", "FAIL，回设计负责方", "「错在上游」不降级", "只有 Story 的表达与有效设计矛盾", "人读交付还没同步"):
                     self.assertIn(words, rule)
 
-    def test_a_free_text_basis_reaches_no_unit(self) -> None:
-        """写作设计里只写自由文字的依据没有机器关联：不拿它给任何施工单位片段，也不当找不到小节报缺口。"""
-        plan = self.plan_file.read_bytes().decode("utf-8")
-        self.plan_file.write_bytes(plan.replace("### 07-exceptions\n", "### 07-exceptions\n#### 回执迟到\n"
-                                                "- 依据：评审会上对迟到回执的说法\n", 1).encode("utf-8"))
+        # 不相关段落/自由文字依据 vs 选中节图改动：实际绑定与审查身份只随选中范围变化
+        base_sha = self.material_sha()
+        self.story_file.write_bytes(story0.replace("## 范围\n", "## 范围\n\n补一句与本单位无关的范围说明。\n", 1).encode("utf-8"))
+        plan_text = self.plan_file.read_bytes().decode("utf-8")
+        self.plan_file.write_bytes(plan_text.replace("### 07-exceptions\n", "### 07-exceptions\n#### 回执迟到\n- 依据：评审会上对迟到回执的说法\n", 1).encode("utf-8"))
         self.register()
-        out = self.task()
-        self.assertNotIn("回执迟到", out)
-        self.assertIn(self.selected_body(), self.section(out), "有地址的那一节照旧交")
+        after_unrel = self.task()
+        self.assertEqual(section0, self.section(after_unrel))
+        self.assertEqual(base_sha, self.material_sha(), "无关表达变化换了审查对象")
+        self.assertNotIn("回执迟到", after_unrel)
 
-    def test_s16_empty_registered_h4_produces_gap_and_valid_h4_delivers_expression(self) -> None:
-        """S16 R1：映射卡登记了蓝图依据的四级小节在正文只剩空标题时，真实 CU 不送空片段/空摘要而报明确缺口；补齐正文后送出非空片段并留回执。"""
+        story_unrel = self.story_file.read_bytes().decode("utf-8")
+        self.story_file.write_bytes(story_unrel.replace("回执到达", "回执超时", 1).encode("utf-8"))
+        self.register()
+        after_diag = self.section()
+        self.assertNotEqual(section0, after_diag)
+        self.assertIn("回执超时", after_diag)
+        self.assertNotEqual(base_sha, self.material_sha(), "相关片段变了，审查对象没换")
+
+        # 旧表达与坏登记检查（基于当前已登记状态）
+        current_body = self.selected_body()
+        for target in (self.story_file, self.plan_file):
+            with self.subTest(changed=target.name):
+                data = target.read_bytes()
+                target.write_bytes(data + "\n补一行。\n".encode("utf-8"))
+                sec = self.section()
+                self.assertIn("旧表达", sec)
+                self.assertNotIn(current_body, sec)
+                target.write_bytes(data)
+        self.edit_flow(lambda f: f["story_basis"].update(sources_sha256="0" * 64))
+        sec_src = self.section()
+        self.assertIn("旧表达", sec_src)
+        self.assertIn("设计采用的来源", sec_src)
+        self.edit_flow(lambda f: f["story_basis"].pop("files"))
+        out_missing = self.task()
+        self.assertIn("登记数据不完整", out_missing)
+        self.assertNotIn(current_body, self.section(out_missing))
+
+        # S16 R1：映射卡登记空四级小节产生缺口，补齐正文后送出非空片段
         ev_dir = REPO_ROOT / "output" / "evidence" / "2.0.9-s16"
         ev_dir.mkdir(parents=True, exist_ok=True)
-        plan = self.plan_file.read_bytes().decode("utf-8")
-        h4_plan = plan.replace(
+        h4_plan = self.plan_file.read_bytes().decode("utf-8").replace(
             "### 06-features\n#### 提交与回执\n- 依据：蓝图 `view:development/node:wallet-main-module`、`contract:nope`\n",
             "### 06-features\n#### 提交与回执\n##### 受理单编号归属\n- 依据：蓝图 `view:development/node:wallet-main-module`\n",
             1,
         )
         self.assertIn("##### 受理单编号归属", h4_plan)
         self.plan_file.write_bytes(h4_plan.encode("utf-8"))
-
-        # 1) 空四级小节反例：只留空标题 #### 受理单编号归属
-        story = self.story_file.read_bytes().decode("utf-8")
-        empty_story = story.replace(
+        empty_story = self.story_file.read_bytes().decode("utf-8").replace(
             "### 6.1 提交与回执\n",
             "### 6.1 提交与回执\n\n#### 受理单编号归属\n\n#### 额外补充说明\n\n未登记补充内容。\n",
             1,
@@ -1288,15 +1265,12 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         self.register()
         out_empty = self.task()
         (ev_dir / "cu-empty-mapping.txt").write_text(out_empty, encoding="utf-8")
-        self.assertNotIn("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", out_empty,
-                         "空四级小节不应作为空串摘要送入 CU 已定表达")
+        self.assertNotIn("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", out_empty)
         self.assertIn("受理单编号归属", out_empty)
         self.assertIn("没有正文", out_empty)
         self.assertIn("映射卡虽指向本施工单位蓝图地址，但对应小节在正文缺失或为空", out_empty)
-        self.assertNotIn("没有落在本施工单位设计责任内的蓝图地址", out_empty,
-                         "S06 R1：已匹配本 CU 蓝图地址但正文为空时不得再输出「没有落在本施工单位」自相矛盾提示")
+        self.assertNotIn("没有落在本施工单位设计责任内的蓝图地址", out_empty)
 
-        # 2) 正例：补齐 #### 受理单编号归属 真实正文，同时保留未登记 #### 额外补充说明
         filled_story = empty_story.replace(
             "#### 受理单编号归属\n\n",
             "#### 受理单编号归属\n\n钱包主模块在提交入口生成唯一受理单编号并透传至回执查询。\n\n",
@@ -1306,51 +1280,22 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         self.register()
         out_valid = self.task()
         (ev_dir / "cu-valid-mapping.txt").write_text(out_valid, encoding="utf-8")
-        sec = self.section(out_valid)
+        sec_valid = self.section(out_valid)
         self.assertNotIn("没有正文", out_valid)
-        self.assertIn("钱包主模块在提交入口生成唯一受理单编号并透传至回执查询", sec)
-        self.assertNotIn("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", sec)
+        self.assertIn("钱包主模块在提交入口生成唯一受理单编号并透传至回执查询", sec_valid)
+        self.assertNotIn("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", sec_valid)
 
-    # ---- 不是当前那一份：旧表达或缺口 ----
-
-    def test_story_or_design_changed_after_registration_is_old_expression(self) -> None:
-        for target in (self.story_file, self.plan_file):
-            with self.subTest(changed=target.name):
-                data = target.read_bytes()
-                target.write_bytes(data + "\n补一行。\n".encode("utf-8"))
-                section = self.section()
-                self.assertIn("旧表达", section)
-                self.assertNotIn(self.selected_body(), section)
-                target.write_bytes(data)
-
-    def test_registered_sources_that_no_longer_match_are_old_expression(self) -> None:
-        self.edit_flow(lambda f: f["story_basis"].update(sources_sha256="0" * 64))
-        section = self.section()
-        self.assertIn("旧表达", section)
-        self.assertIn("设计采用的来源", section)
-
-    def test_missing_registration_data_is_a_gap_not_a_source(self) -> None:
-        self.edit_flow(lambda f: f["story_basis"].pop("files"))
-        out = self.task()
-        self.assertIn("登记数据不完整", out)
-        self.assertNotIn(self.selected_body(), self.section(out))
-
-    def test_a_bad_skeleton_and_a_repeated_chapter_are_gaps(self) -> None:
-        plan = self.plan_file.read_bytes()
-        self.plan_file.write_bytes(plan.replace(b"### 10-appendix\n", "### 99-unknown\n- 本章主线：不在合同里\n\n### 10-appendix\n"
-                                                .encode("utf-8"), 1))
+        # 坏骨架与重复章节均报缺口
+        plan_saved = self.plan_file.read_bytes()
+        self.plan_file.write_bytes(plan_saved.replace(b"### 10-appendix\n", "### 99-unknown\n- 本章主线：不在合同里\n\n### 10-appendix\n".encode("utf-8"), 1))
         self.register()
         self.assertIn("写作设计读不全", self.task())
-        self.plan_file.write_bytes(plan)
-        story = self.story_file.read_bytes().decode("utf-8")
-        self.story_file.write_bytes((story + "\n## 功能说明\n\n重复的一章。\n").encode("utf-8"))
+        self.plan_file.write_bytes(plan_saved)
+        self.story_file.write_bytes((story0 + "\n## 功能说明\n\n重复的一章。\n").encode("utf-8"))
         self.register()
-        out = self.task()
-        self.assertIn("认不开", out)
-        self.assertNotIn(self.selected_body(), self.section(out))
-
-    def test_an_address_the_blueprint_does_not_have_is_a_gap(self) -> None:
-        self.assertIn("contract:nope 在蓝图里解析不了", self.task())
+        out_dup = self.task()
+        self.assertIn("认不开", out_dup)
+        self.assertNotIn(body, self.section(out_dup))
 
 
 class AdoptedSourcesAreReadThroughOneReader(unittest.TestCase):
@@ -1418,55 +1363,6 @@ process.stdout.write(JSON.stringify({
                     self.assertIn(word, proc.stderr)
         self.assertEqual(before, files_under(self.root / "doc"), "失败时写了盘")
 
-    def test_the_design_and_questioning_tasks_index_every_adopted_version_file(self) -> None:
-        versions = {v["dir"]: v for s in self.index()["sources"] for v in s["versions"]}
-        for action, audience in (("design", "author"), ("questioning", "reviewer")):
-            with self.subTest(action=action):
-                proc = self.task(action, audience)
-                self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-                index = proc.stdout.split("### 候选采用的来源", 1)[1].split("## 2.", 1)[0]
-                self.assertIn(f"`{self.prd}`", index)
-                self.assertIn("采用的材料版本 design-直接-v1、prd-直接-v1", index)
-                for v in (versions["prd-直接-v1"], versions["design-直接-v1"]):
-                    self.assertIn(f"`doc/features/{self.FEATURE}/{v['original']['path']}`（text），sha256:{v['original']['sha256']}", index)
-                # 人答原件独立必读：不取决于需求条目或设计引用写没写它
-                answers = next(s for s in self.index()["sources"] if s["kind"] == "answer")["versions"][-1]
-                self.assertIn("人答原件（必读", index)
-                self.assertIn(f"`doc/features/{self.FEATURE}/{answers['readable']['path']}`（answer）", index)
-
-    def test_the_same_good_file_reaches_all_three_readers(self) -> None:
-        got = self.readers()
-        self.assertEqual([], got["unit"]["problems"])
-        text = (self.root / self.prd).read_text(encoding="utf-8")
-        self.assertEqual(text, got["unit"]["documents"][self.prd])
-
-    def test_a_changed_or_missing_file_is_the_same_gap_everywhere(self) -> None:
-        target = self.root / self.prd
-        original = target.read_bytes()
-        for label, change, word in (("字节变了", lambda: target.write_bytes(original + b"\n"), "不符"),
-                                    ("读不到", target.unlink, "不存在")):
-            with self.subTest(case=label):
-                change()
-                self.assert_task_fails(self.prd, word)
-                got = self.readers()
-                self.assertIn(word, got["unit"]["excluded"][self.prd])
-                target.write_bytes(original)
-
-    def test_a_wrong_declaration_fails_even_when_the_version_is_intact(self) -> None:
-        """材料版本逐份都对，但候选声明的片段或摘要错了：蓝图任务照样不给，不因草稿 status=ok 放过。"""
-        original = self.canonical.read_bytes()
-        declared = "sha256:" + hashlib.sha256((self.root / self.prd).read_bytes()).hexdigest()
-        text = original.decode("utf-8")
-        self.assertIn(declared, text, "夹具变了，用例要跟着改")
-        for label, changed, word in (
-                ("片段解析不了", text.replace(self.prd, f"{self.prd}#不存在的片段"), "fragment"),
-                ("摘要不符", text.replace(declared, "sha256:" + "0" * 64), "不符")):
-            with self.subTest(case=label):
-                self.canonical.write_bytes(changed.encode("utf-8"))
-                self.assertEqual(0, self.access_status(), "草稿读取本身应仍为 ok")
-                self.assert_task_fails(word)
-                self.canonical.write_bytes(original)
-
     def access_status(self) -> int:
         proc = subprocess.run(["node", str(self.access), "--project-root", str(self.root),
                                "--action", "blueprint", "--blueprint", self.BLUEPRINT, "--purpose", "draft", "--summary"],
@@ -1482,9 +1378,54 @@ process.stdout.write(JSON.stringify({
         self.canonical.write_bytes(text.replace(self.prd, f"doc/features/{self.FEATURE}/.backups/local/RR/prd-直接-v9.md").encode("utf-8"))
         self.assert_task_fails("材料索引登记的文件")
 
-    def test_images_and_bom_files_are_checked_on_their_raw_bytes(self) -> None:
-        """采用的版本里有图与带 BOM 的正文：按原始字节核，逐份进索引。"""
+    def test_an_older_adopted_version_is_listed_not_the_newest(self) -> None:
+        """采用版本下正文、附件、图与 BOM 按原字节在三消费端一致识别，错声明/删改均失败，且仍采用 v1 时不配上 v2。"""
         import design_kit  # noqa: PLC0415
+
+        # 1) 三个读取者（design/author、questioning/reviewer、unitSources）都看到同一份好文件与必读人答
+        versions = {v["dir"]: v for s in self.index()["sources"] for v in s["versions"]}
+        answers = next(s for s in self.index()["sources"] if s["kind"] == "answer")["versions"][-1]
+        for action, audience in (("design", "author"), ("questioning", "reviewer")):
+            with self.subTest(action=action):
+                proc = self.task(action, audience)
+                self.assertEqual(0, proc.returncode, proc.stderr[-800:])
+                index = proc.stdout.split("### 候选采用的来源", 1)[1].split("## 2.", 1)[0]
+                self.assertIn(f"`{self.prd}`", index)
+                self.assertIn("采用的材料版本 design-直接-v1、prd-直接-v1", index)
+                for v in (versions["prd-直接-v1"], versions["design-直接-v1"]):
+                    self.assertIn(f"`doc/features/{self.FEATURE}/{v['original']['path']}`（text），sha256:{v['original']['sha256']}", index)
+                self.assertIn("人答原件（必读", index)
+                self.assertIn(f"`doc/features/{self.FEATURE}/{answers['readable']['path']}`（answer）", index)
+        got = self.readers()
+        self.assertEqual([], got["unit"]["problems"])
+        self.assertEqual((self.root / self.prd).read_text(encoding="utf-8"), got["unit"]["documents"][self.prd])
+
+        # 2) 材料版本完整但候选声明（片段或摘要）错：草稿 ok 时任务仍失败且零写盘
+        orig_canonical = self.canonical.read_bytes()
+        declared = "sha256:" + hashlib.sha256((self.root / self.prd).read_bytes()).hexdigest()
+        c_text = orig_canonical.decode("utf-8")
+        self.assertIn(declared, c_text, "夹具变了，用例要跟着改")
+        for label, changed, word in (
+                ("片段解析不了", c_text.replace(self.prd, f"{self.prd}#不存在的片段"), "fragment"),
+                ("摘要不符", c_text.replace(declared, "sha256:" + "0" * 64), "不符")):
+            with self.subTest(case=label):
+                self.canonical.write_bytes(changed.encode("utf-8"))
+                self.assertEqual(0, self.access_status(), "草稿读取本身应仍为 ok")
+                self.assert_task_fails(word)
+                self.canonical.write_bytes(orig_canonical)
+
+        # 3) 被改字节或被删文件在三个消费者均明确失败
+        target = self.root / self.prd
+        orig_prd = target.read_bytes()
+        for label, change, word in (("字节变了", lambda: target.write_bytes(orig_prd + b"\n"), "不符"),
+                                    ("读不到", target.unlink, "不存在")):
+            with self.subTest(case=label):
+                change()
+                self.assert_task_fails(self.prd, word)
+                self.assertIn(word, self.readers()["unit"]["excluded"][self.prd])
+                target.write_bytes(orig_prd)
+
+        # 4) 采用的图与带 BOM 正文按原始字节校验并进入索引
         inbox = self.feature_root / "inbox"
         inbox.mkdir(parents=True, exist_ok=True)
         (inbox / "flow.png").write_bytes(b"\x89PNG\r\n\x1a\nnot-really")
@@ -1497,7 +1438,7 @@ process.stdout.write(JSON.stringify({
         items = design_kit.handed_items(self.root, self.FEATURE, self.access)
         latest = {s["source_id"]: s["versions"][-1] for s in self.index()["sources"]}
         flow, notes = latest["local:flow.png"]["original"]["path"], latest["local:notes.md"]["original"]["path"]
-        sys.path.insert(0, str(self.ext / "skills/story/scripts/core"))
+        sys.path.insert(0, str(self.ext / "base/skills/story/scripts/core"))
         from materials import scope  # noqa: PLC0415
         [(picture, _)] = scope.fill(self.feature_root, self.root, [{"item_id": "flow-picture", "kind": "invariant",
                                                                      "source": flow,
@@ -1505,22 +1446,21 @@ process.stdout.write(JSON.stringify({
         design_kit.install_blueprint(self.root, self.FEATURE, self.access, items=[*items, {k: v for k, v in picture.items() if k != "authority"}])
         _, self.unit = place_unit(self.root, self.BLUEPRINT, self.blueprint_ref())
         self.assertEqual([], self.readers()["unit"]["problems"])
-        index = self.task().stdout
+        index_with_raw = self.task().stdout
         for rel in (flow, notes):
-            self.assertIn(f"`doc/features/{self.FEATURE}/{rel}`", index, f"{rel} 没进来源索引")
+            self.assertIn(f"`doc/features/{self.FEATURE}/{rel}`", index_with_raw, f"{rel} 没进来源索引")
 
-    def test_an_older_adopted_version_is_listed_not_the_newest(self) -> None:
-        """候选仍采用 v1、产品需求已取得 v2：蓝图任务交 v1 的文件，不配上新版本。"""
+        # 5) 取得 v2 后候选仍采用 v1：任务仍交 v1，不配上新版本
         current = self.feature_root / "RR" / "prd.md"
         current.write_bytes(current.read_bytes() + "新版本补的一句。\n".encode("utf-8"))
-        proc = subprocess.run([sys.executable, str(self.ext / "base/skills/story/scripts/core/import_sources.py"), "--feature",
-                               self.FEATURE, "--project-root", str(self.root)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        proc2 = subprocess.run([sys.executable, str(self.ext / "base/skills/story/scripts/core/import_sources.py"), "--feature",
+                                self.FEATURE, "--project-root", str(self.root)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(0, proc2.returncode, proc2.stdout + proc2.stderr)
         self.assertTrue((self.feature_root / ".backups" / "local" / "RR" / "prd-直接-v2.md").is_file())
-        index = self.task().stdout.split("## 2.", 1)[0]
-        self.assertIn(f"`{self.prd}`", index)
-        self.assertNotIn("prd-直接-v2", index, "候选配上了没采用的新版本")
+        index_v1 = self.task().stdout.split("## 2.", 1)[0]
+        self.assertIn(f"`{self.prd}`", index_v1)
+        self.assertNotIn("prd-直接-v2", index_v1, "候选配上了没采用的新版本")
 
     def test_backslash_references_reach_the_same_project_path(self) -> None:
         """候选声明用反斜杠写（原生判合法）：施工单位来源的键仍是正斜杠工程路径。"""

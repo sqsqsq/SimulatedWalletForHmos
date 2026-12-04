@@ -125,6 +125,8 @@ class TestFetch(SystemCase):
             env={**_env(), "STORY_REQUIREMENT_SYSTEM_DIR": str(self.system if system is None else system)})
 
     def test_pulls_three_documents_into_one_batch(self) -> None:
+        (self.feature / "AR").mkdir(parents=True)
+        (self.feature / "AR" / "story.md").write_text("# 我自己写的\n", encoding="utf-8")
         proc = self.fetch_into()
         self.assertEqual(0, proc.returncode, proc.stderr)
         receipt = self.receipt(proc)
@@ -136,24 +138,11 @@ class TestFetch(SystemCase):
         batch = json.loads((self.batch() / ".receipt.json").read_text(encoding="utf-8"))
         self.assertEqual({("AR", AR, "开发需求"), ("SR", SR, "系统设计"), ("RR", RR, "产品需求")},
                          {(i["role"], i["ticket"], i["title"]) for i in batch["items"]})
-
-    def test_system_carries_no_images(self) -> None:
-        """系统只支持 md：取一次材，需求目录里不该出现任何图片。
-
-        图片走的是另一条路——人手上的设计文档进收件箱、由导入抽出来。
-        真让系统吐出图片，本地就跑通了一条真实环境里不存在的取材路径。
-        """
-        self.fetch_into()
+        # 系统只支持 md，不吐出任何图片；取材只写批次与回执，不改动已有业务文件
         images = [p for p in self.feature.rglob("*")
                   if p.is_file() and p.suffix.lower() in
                   {".png", ".jpg", ".jpeg", ".svg", ".webp", ".bmp"}]
         self.assertEqual([], images)
-
-    def test_fetch_writes_no_business_file(self) -> None:
-        """取材只写批次与 `AR/story-src` 下的回执：本地已有的业务文件一个字不动。"""
-        (self.feature / "AR").mkdir(parents=True)
-        (self.feature / "AR" / "story.md").write_text("# 我自己写的\n", encoding="utf-8")
-        self.fetch_into()
         self.assertEqual("# 我自己写的\n", (self.feature / "AR" / "story.md").read_text("utf-8"))
         written = {p.relative_to(self.feature).as_posix() for p in self.feature.rglob("*") if p.is_file()}
         self.assertEqual(set(), {w for w in written - {"AR/story.md"}
@@ -237,12 +226,23 @@ class TestArchive(SystemCase):
         self.deliver()
 
     def test_the_delivery_is_written_and_read_back(self) -> None:
+        assets = self.feature / "assets" / "ux"
+        assets.mkdir(parents=True)
+        (assets / "screen.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        story = self.story_text + "\n![界面参考](../assets/ux/screen.png)\n"
+        (self.feature / "AR" / "story.md").write_text(story, encoding="utf-8")
+        self.deliver()
+        before = {p.relative_to(self.feature).as_posix(): p.read_bytes()
+                  for p in sorted(self.feature.rglob("*")) if p.is_file()}
         proc = self.story("archive", AR)
         self.assertEqual(0, proc.returncode, proc.stderr)
         receipt = self.receipt(proc)
         self.assertTrue(receipt["archived"])
         self.assertTrue(receipt["verified"])
-        self.assertEqual(self.story_text, (self.system / AR / "design.md").read_text("utf-8"))
+        self.assertEqual(story, (self.system / AR / "design.md").read_text("utf-8"))
+        self.assertIn("../assets/ux/screen.png", (self.system / AR / "design.md").read_text("utf-8"))
+        uploaded = sorted(p.suffix.lower() for p in (self.system / AR).rglob("*") if p.is_file())
+        self.assertEqual({".json", ".md"}, set(uploaded))
         self.assertEqual(DESIGN_REVIEW_TEXT, (self.system / AR / "attachments" / "design-review.md").read_text("utf-8"))
         backups = sorted((self.feature / ".backups" / "cloud").glob("design-*.md"))
         self.assertEqual(1, len(backups))
@@ -257,30 +257,12 @@ class TestArchive(SystemCase):
         after = json.loads((self.feature / "AR" / "story-src" / "fetched.json").read_text(encoding="utf-8"))
         self.assertEqual(self.before["fetchedAt"], after["fetchedAt"], "上传刷新了取材时间")
         self.assertEqual({i["name"]: i for i in self.before["items"]}["SR-design.md"], items["SR-design.md"], "上传动了上游材料的回执")
-
-    def test_only_markdown_reaches_the_system(self) -> None:
-        """本地有图也不上传：系统不承载图片，链接更不该被改写。"""
-        assets = self.feature / "assets" / "ux"
-        assets.mkdir(parents=True)
-        (assets / "screen.png").write_bytes(b"\x89PNG\r\n\x1a\n")
-        story = self.story_text + "\n![界面参考](../assets/ux/screen.png)\n"
-        (self.feature / "AR" / "story.md").write_text(story, encoding="utf-8")
-        self.deliver()
-        self.story("archive", AR)
-        uploaded = sorted(p.suffix.lower() for p in (self.system / AR).rglob("*") if p.is_file())
-        self.assertEqual({".json", ".md"}, set(uploaded))
-        self.assertIn("../assets/ux/screen.png", (self.system / AR / "design.md").read_text("utf-8"))
-
-    def test_only_the_cloud_backup_and_the_receipt_change_locally(self) -> None:
-        before = {p.relative_to(self.feature).as_posix(): p.read_bytes()
-                  for p in sorted(self.feature.rglob("*")) if p.is_file()}
-        self.story("archive", AR)
-        after = {p.relative_to(self.feature).as_posix(): p.read_bytes()
-                 for p in sorted(self.feature.rglob("*")) if p.is_file()}
-        added = sorted(set(after) - set(before))
+        after_files = {p.relative_to(self.feature).as_posix(): p.read_bytes()
+                       for p in sorted(self.feature.rglob("*")) if p.is_file()}
+        added = sorted(set(after_files) - set(before))
         self.assertEqual(1, len(added), added)
         self.assertTrue(added[0].startswith(".backups/cloud/design-"), added)
-        changed = sorted(k for k in before if before[k] != after.get(k))
+        changed = sorted(k for k in before if before[k] != after_files.get(k))
         self.assertEqual(["AR/story-src/fetched.json"], changed)
 
     def test_a_missing_item_fails_without_touching_the_system(self) -> None:

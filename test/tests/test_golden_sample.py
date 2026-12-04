@@ -260,18 +260,18 @@ class TheRegistryCheckNamesWhatChanged(unittest.TestCase):
         self.assertIn(rel, problems[0])
 
     def test_a_missing_file(self) -> None:
-        (self.root / "car-key-sharing/plan/plan.md").unlink()
-        self.assert_named("car-key-sharing/plan/plan.md")
-
-    def test_an_edited_document(self) -> None:
         story = self.root / "auto-topup/AR/story.md"
         story.write_bytes(story.read_bytes().replace("单日充值上限".encode(), "单日充值额度".encode(), 1))
-        self.assert_named("auto-topup/AR/story.md")
-
-    def test_an_edited_image(self) -> None:
         png = self.root / "car-key-sharing/ux-reference/share-setup.png"
         png.write_bytes(png.read_bytes() + b"\0")
-        self.assert_named("car-key-sharing/ux-reference/share-setup.png")
+        drifted = [p for p in registry_problems(self.root) if p not in self.before]
+        self.assertEqual(2, len(drifted), drifted)
+        self.assertTrue(any("auto-topup/AR/story.md" in p for p in drifted), drifted)
+        self.assertTrue(any("car-key-sharing/ux-reference/share-setup.png" in p for p in drifted), drifted)
+        (self.root / "car-key-sharing/plan/plan.md").unlink()
+        all_problems = [p for p in registry_problems(self.root) if p not in self.before]
+        self.assertEqual(3, len(all_problems), all_problems)
+        self.assertTrue(any("car-key-sharing/plan/plan.md" in p for p in all_problems), all_problems)
 
     def test_an_unregistered_file(self) -> None:
         (self.root / "auto-topup/AR/story-副本.md").write_bytes(b"# copy\n")

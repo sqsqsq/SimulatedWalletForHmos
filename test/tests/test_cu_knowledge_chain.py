@@ -341,8 +341,30 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertNotIn("契约还没建", out["gate"])
         self.assertNotIn("没有实体扛着", out["gate"], out["gate"])
         self.assertNotIn("没有实体承担", out["gate"], out["gate"])
+        # 落在兄弟实体上的角色（「上下文」）不得误给当前 CU，且作者只拿与理解有关但未承担的判断
+        self.assertNotIn("上下文", out["gate"])
+        facts = out["author"].split("## 2. 有效事实与决定", 1)[1].split("## 3. 当前契约与义务", 1)[0]
+        self.assertIn("需求级公共依据（不适用或拒绝，没有落点，不产生本单位义务）", facts)
+        self.assertIn("→ not_applicable", facts)
+        self.assertNotIn(f"`{KNOWLEDGE_REF}`", facts)
+        self.assertNotIn(f"`{PATTERN_REF}`", facts)
         self.assertIn(f"| {KNOWLEDGE_REF} |", out["review"], "审查任务没按条目列出实体上的义务")
         self.assertIn("刷新失败时记一条带页面与原因的日志 · ut", out["review"])
+
+        # 本 CU 自己承担的角色没有实体时（经同源 CU derivation 重算）：只点名本 CU 的「节点表」，不点名别的单位的角色「上下文」
+        with tempfile.TemporaryDirectory() as td:
+            no_role_root = make_project(root=Path(td) / "p")
+            design(no_role_root, False, self.PATTERN, self.ELSEWHERE, self.FACTS, self.PENDING, self.NESTED,
+                   self.ACCEPTANCE, self.USE_CASES, self.REVIEW, self.BRIDGED)
+            for step in self.STEPS:
+                prepare(no_role_root, step)
+            proc = subprocess.run(["node", "--input-type=module", "-e", PROBE, no_role_root.as_posix(), CU],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+            self.assertEqual(0, proc.returncode, proc.stderr[-800:])
+            missing_role_gate = json.loads(proc.stdout)["gate"]
+        self.assertIn("「节点表」", missing_role_gate)
+        self.assertIn("没有实体承担", missing_role_gate)
+        self.assertNotIn("「上下文」", missing_role_gate)
 
 
     def test_the_stat_detail_reaches_author_and_reviewer_in_full(self) -> None:
@@ -356,14 +378,19 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertIn("这一次没有 plan.md：逐点核每个统计点", out["review"])
 
 
-    def test_a_role_placed_elsewhere_is_not_this_units(self) -> None:
-        """「上下文」落在别的设计对象上：本单位不被要求承担它。"""
-        self.assertNotIn("上下文", self.probe()["gate"])
-
-
-    # plan.md 逐点表的责任方法写「接口 class.方法 name」：契约声明的方法认得出，写错的方法照样被拒绝。
+    # plan.md 逐点表的责任方法写「接口 class.方法 name」：契约声明的方法认得出，写错的方法照样被拒绝，
+    # 且校验章位置、小节齐全、点位覆盖与真实验收引用。
 
     def test_the_declared_method_passes_and_a_wrong_one_is_named(self) -> None:
+        # 1) 完整合法 plan.md（含宿主扩展章、三小节、真实验收 AC-001 与有效逐点表）通过全部门禁
+        self.write("plan", "# 计划\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n" + RULES
+                   + "\n验证见 AC-001。\n\n### 设计模式选型与角色\n\n节点表由 HomeRepository 承担。\n\n### 埋点\n\n" + POINTS)
+        ok_gate = self.probe(fresh=True)["gate"]
+        for gone in ("宿主扩展（可选）」章", "没有讲它的小节", "逐点表不在", "不是设计判断过的规约",
+                     "HomeRepository.refreshBalance 在 contracts.yaml", "逐点表里没有行", "AC-001 在"):
+            self.assertNotIn(gone, ok_gate)
+
+        # 2) 契约未声明的方法被拒绝，已声明方法不误报
         self.variant("plan/plan.md", "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
                      "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
                      "| 余额刷新 / 保存结果 | 拒绝 | HomeRepository.saveNothing |\n")
@@ -372,12 +399,25 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertNotIn("HomeRepository.refreshBalance 在 contracts.yaml", gate)
         self.assertNotIn("逐点表里没有行", gate)
 
-    def test_a_point_of_the_design_missing_from_the_table_is_named(self) -> None:
-        """蓝图埋点明细的统计点在逐点表里没有行：点名那个统计点。"""
+        # 3) 蓝图埋点明细的统计点在逐点表里没有行：点名那个统计点
         self.variant("plan/plan.md", "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
                      "| 别的点 | 成功 | HomeRepository.refreshBalance |\n")
-        gate = self.probe(fresh=True)["gate"]
-        self.assertIn("逐点表里没有行：余额刷新 / 保存结果", gate)
+        missing_pt = self.probe(fresh=True)["gate"]
+        self.assertIn("逐点表里没有行：余额刷新 / 保存结果", missing_pt)
+
+        # 4) 错误验收编号点名 AC-999，合法 AC-001 不误报
+        self.write("plan", "# 计划\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n" + RULES
+                   + "\n验证见 AC-001 与 AC-999。\n\n### 设计模式选型与角色\n\n节点表由 HomeRepository 承担。\n\n### 埋点\n\n" + POINTS)
+        bad_ac = self.probe(fresh=True)["gate"]
+        self.assertIn("plan.md「宿主扩展（可选）」：引用的验收 AC-999 在 acceptance.yaml 里没有", bad_ac)
+        self.assertNotIn("AC-001 在", bad_ac)
+
+        # 5) 逐点表落在错误章节且「宿主扩展（可选）」缺埋点与设计模式小节：同时点名错位与缺节
+        self.write("plan", "# 计划\n\n## 9. 埋点\n\n" + POINTS + "\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n" + RULES)
+        bad_sec = self.probe(fresh=True)["gate"]
+        self.assertIn("的逐点表不在「宿主扩展（可选）」的「埋点」小节里", bad_sec)
+        self.assertIn("本单位承接埋点，这一章下没有讲它的小节", bad_sec)
+        self.assertIn("本单位承接设计模式，这一章下没有讲它的小节", bad_sec)
 
     # spec「宿主扩展治理项」、plan「宿主扩展（可选）」：有 Markdown 时章在、承接的几类各有小节、规约编号引得到、
     # 逐点表在「埋点」小节里；作者与审查拿到本单位不承接的判断，用来写不适用与不选的理由。
@@ -414,34 +454,6 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertIn(f"| {KNOWLEDGE_REF} |", review)
         self.assertIn("| 需求级公共依据（无落点） |", review)
 
-    def test_the_plan_table_sits_in_the_events_section(self) -> None:
-        self.write("plan", "# 计划\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n" + RULES
-                   + "\n### 设计模式选型与角色\n\n节点表由 HomeRepository 承担。\n\n### 埋点\n\n" + POINTS)
-        gate = self.probe(fresh=True)["gate"]
-        for gone in ("宿主扩展（可选）」章", "没有讲它的小节", "逐点表不在", "不是设计判断过的规约"):
-            self.assertNotIn(gone, gate)
-
-    def test_the_plan_chapter_cites_real_acceptance(self) -> None:
-        self.write("plan", "# 计划\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n" + RULES
-                   + "\n验证见 AC-001 与 AC-999。\n\n### 设计模式选型与角色\n\n节点表由 HomeRepository 承担。\n\n### 埋点\n\n" + POINTS)
-        gate = self.probe(fresh=True)["gate"]
-        self.assertIn("plan.md「宿主扩展（可选）」：引用的验收 AC-999 在 acceptance.yaml 里没有", gate)
-        self.assertNotIn("AC-001 在", gate)
-
-    def test_a_point_table_elsewhere_and_a_missing_section_are_named(self) -> None:
-        self.write("plan", "# 计划\n\n## 9. 埋点\n\n" + POINTS + "\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n" + RULES)
-        gate = self.probe(fresh=True)["gate"]
-        self.assertIn("的逐点表不在「宿主扩展（可选）」的「埋点」小节里", gate)
-        self.assertIn("本单位承接埋点，这一章下没有讲它的小节", gate)
-        self.assertIn("本单位承接设计模式，这一章下没有讲它的小节", gate)
-
-    def test_the_author_gets_the_judgements_it_does_not_carry(self) -> None:
-        facts = self.probe()["author"].split("## 2. 有效事实与决定", 1)[1].split("## 3. 当前契约与义务", 1)[0]
-        self.assertIn("需求级公共依据（不适用或拒绝，没有落点，不产生本单位义务）", facts)
-        self.assertIn("→ not_applicable", facts)
-        self.assertNotIn(f"`{KNOWLEDGE_REF}`", facts)
-        self.assertNotIn(f"`{PATTERN_REF}`", facts)
-
 
 class ADerivedContractIsAnInputUntilThePlanWritesIt(ChainCase):
     """只冻结、本阶段的 contracts.yaml 还没写出：原生选中的契约是蓝图派生的输入。作者任务按它列义务并写明还没写出；
@@ -454,18 +466,6 @@ class ADerivedContractIsAnInputUntilThePlanWritesIt(ChainCase):
         duties = out["author"].split("## 3. 当前契约与义务", 1)[1].split("## 4. 激活知识：索引与本动作的原文", 1)[0]
         self.assertIn("契约来自 derive derive.blueprint-contracts（原生选中的输入）；本阶段要交的 contracts.yaml 还没写出", duties)
         self.assertIn(KNOWLEDGE_REF, duties, "作者看不到选中输入上的义务")
-
-
-class AMissingOwnRoleIsNamed(ChainCase):
-    """本单位承担的角色没有实体：点名那个角色，不点名别的施工单位的角色。"""
-    WITH_ROLES = False
-    STEPS = ("materialize", "freeze")
-
-    def test_only_the_units_own_role_is_asked_for(self) -> None:
-        gate = self.probe()["gate"]
-        self.assertIn("「节点表」", gate)
-        self.assertIn("没有实体承担", gate)
-        self.assertNotIn("「上下文」", gate)
 
 
 class NoPatternIsACandidate(ChainCase):
@@ -505,16 +505,15 @@ class FactsBelongByTheirReferences(ChainCase):
     引用字段是通用引用：验收编号这类裸标识不当成事实，也不判它不存在。作者与审查同一份取数。"""
     FACTS = True
 
-    def test_only_the_whole_cited_id_belongs_to_the_unit(self) -> None:
-        proc = subprocess.run(["node", "--input-type=module", "-e", FACT_PROBE, str(self.root.as_posix()), CU],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, proc.returncode, proc.stderr[-600:])
-        out = json.loads(proc.stdout)
-        self.assertEqual(["fact-10"], out["facts"])
-        self.assertEqual(["fact-1"], out["located"])
-        self.assertIn("AC-001", out["refs"], "夹具的裸验收编号没进引用字段")
-
     def test_the_author_gets_the_cited_fact_and_a_locator_for_the_other(self) -> None:
+        fact_proc = subprocess.run(["node", "--input-type=module", "-e", FACT_PROBE, str(self.root.as_posix()), CU],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        self.assertEqual(0, fact_proc.returncode, fact_proc.stderr[-600:])
+        fact_out = json.loads(fact_proc.stdout)
+        self.assertEqual(["fact-10"], fact_out["facts"])
+        self.assertEqual(["fact-1"], fact_out["located"])
+        self.assertIn("AC-001", fact_out["refs"], "夹具的裸验收编号没进引用字段")
+
         out = self.probe()
         self.assertEqual([], [p for p in out["problems"]], out["problems"])
         facts = out["author"].split("## 2. 有效事实与决定", 1)[1].split("## 3. 当前契约与义务", 1)[0]
@@ -582,42 +581,6 @@ class SiblingUnitsInOneBlueprint(ChainCase):
             self.__class__._sibling = (json.loads(proc.stdout), second)
         return self.__class__._sibling
 
-    def test_each_unit_carries_its_own_and_the_shared_duties(self) -> None:
-        out, second = self.sibling()
-        for f in (CU, second):
-            self.assertEqual([], out[f]["problems"], f)
-        self.assertEqual(sorted([KNOWLEDGE_REF, PATTERN_REF]), out[CU]["decisions"], "模块单位漏了共同落点上的判断")
-        self.assertEqual(sorted([KNOWLEDGE_REF, PATTERN_REF, ELSEWHERE_REF, ELSEWHERE_QUIET, PENDING_ELSEWHERE]), out[second]["decisions"],
-                         "运行视图单位漏了它独有的判断")
-        self.assertEqual(["节点表"], out[CU]["roles"], "运行视图上的角色被强给了不承担它的单位")
-        self.assertEqual(sorted([*ELSEWHERE_ROLES, "节点表"]), out[second]["roles"], "承担运行视图的单位漏了它的角色")
-
-    def test_each_unit_gets_the_whole_index_and_only_its_own_text(self) -> None:
-        """S19：施工单位原生入口只列本单位相关知识与 manifest.yaml 按需回查总入口（不再重复全量 13 份）；
-        正文只送本单位判过、承接或待核的知识（spec 送上下篇的上篇），需求级的整域不涉及不重复进 CU 索引。"""
-        import re  # noqa: PLC0415
-        out, second = self.sibling()
-        registered = [e["path"] for e in yaml.safe_load((self.root / "doc/extensions/devops/knowledge/manifest.yaml").read_text(encoding="utf-8"))["entries"] if e.get("enabled")]
-        for f in (CU, second):
-            with self.subTest(unit=f):
-                author = out[f]["author"]
-                part = author.split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("## 5. 本次完成条件", 1)[0]
-                index = [line for line in part.splitlines() if line.startswith("- `doc/extensions/devops/knowledge/")]
-                self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", part, "精简索引缺少按需回查总入口")
-                sent = set(re.findall(r"^- 位置：`doc/extensions/(devops/knowledge/[^`]+)`", part, re.M))
-                self.assertEqual(len(sent), len(index), "CU 阶段索引应只列本单位相关项")
-                self.assertIn(OBS.removeprefix("doc/extensions/"), sent, "本单位承接与待核的规约没有正文")
-                self.assertIn(DECISION_TREE, sent, "本单位承担角色的模式没有正文")
-                self.assertLess(len(sent), len(registered), "施工单位拿到了全部知识的正文")
-                # S31：有蓝图与 CU 身份即可先送项目事实（facets）与本单位承接/待核的规约、模式；其余需求级整域不涉及的规约仍不送
-                self.assertEqual({OBS.removeprefix("doc/extensions/"), DECISION_TREE,
-                                  "devops/knowledge/facts/component-profile.md",
-                                  "devops/knowledge/facts/engineering-capabilities.md"}, sent)
-                facts = out[f]["facts"]
-                self.assertIn("需求级公共依据", facts, "夹具前提变了：没有需求级整域不涉及")
-                pattern = part.split(f"`doc/extensions/{DECISION_TREE}`（", 1)[1].split("\n### ", 1)[0]
-                self.assertIn("- 下面是：前言与上篇（另一篇按位置读原文）", pattern)
-
     def test_a_unit_text_kept_out_by_its_audience_is_named(self) -> None:
         """S03 2.0 业务清单合同：仅按 enabled 与本单位实际关联决定是否送达正文，额外旧元字段（audience/summary）不改变投递结果。"""
         manifest = self.root / "doc/extensions/devops/knowledge/manifest.yaml"
@@ -667,60 +630,78 @@ class SiblingUnitsInOneBlueprint(ChainCase):
                     self.assertNotIn("| OBS-02 |", out)
                     self.assertNotIn("登记与消费者冲突", out)
 
-    def test_another_units_judgement_stays_with_it(self) -> None:
-        """B 独有的判断不进 A 的作者任务与审查任务；B 自己的审查判断表里有它。"""
+    def test_s19_owned_pending_and_compact_index_hold_across_all_six_stages(self) -> None:
+        """S19 R1 + 双 CU 归属/粘连/受众/共担/待定/需求级依据：
+        1) 同一蓝图双单位共同落点义务两边都承接，专属判断/角色只归承担者，不串给兄弟单位；
+        2) 第 4 块精简索引只列本单位相关项（spec 送上篇、全 6 阶段不含全量 13 份），含按需回查总入口；
+        3) 需求级判断两边各拿一次并标明，有主待定全 6 阶段保留在承担者，无主待定双单位全 6 阶段可见。"""
+        import re  # noqa: PLC0415
+
         out, second = self.sibling()
+        registered = [e["path"] for e in yaml.safe_load((self.root / "doc/extensions/devops/knowledge/manifest.yaml").read_text(encoding="utf-8"))["entries"] if e.get("enabled")]
+
+        # A. 归属、角色与各自专属判断
+        for f in (CU, second):
+            self.assertEqual([], out[f]["problems"], f)
+        self.assertEqual(sorted([KNOWLEDGE_REF, PATTERN_REF]), out[CU]["decisions"], "模块单位漏了共同落点上的判断")
+        self.assertEqual(sorted([KNOWLEDGE_REF, PATTERN_REF, ELSEWHERE_REF, ELSEWHERE_QUIET, PENDING_ELSEWHERE]), out[second]["decisions"],
+                         "运行视图单位漏了它独有的判断")
+        self.assertEqual(["节点表"], out[CU]["roles"], "运行视图上的角色被强给了不承担它的单位")
+        self.assertEqual(sorted([*ELSEWHERE_ROLES, "节点表"]), out[second]["roles"], "承担运行视图的单位漏了它的角色")
+
         self.assertNotIn(ELSEWHERE_REF, out[CU]["author"])
         self.assertNotIn(ELSEWHERE_REF, out[CU]["review"])
         self.assertIn(f"| {ELSEWHERE_REF} |", out[second]["review"])
         self.assertNotIn(ELSEWHERE_REF, out[second]["facts"], "承接的适用判断在第 3 块，不在第 2 块重复")
 
-    def test_a_judgement_without_duty_placed_on_another_unit_stays_there(self) -> None:
-        """落在运行视图上的不适用只归运行视图单位：模块单位看不到，运行视图单位作为相关判断看到，不成义务。"""
-        out, second = self.sibling()
         self.assertNotIn(ELSEWHERE_QUIET, out[CU]["author"])
         self.assertNotIn(ELSEWHERE_QUIET, out[CU]["review"])
-        own = out[second]["facts"].split("本单位相关、不产生义务的判断（宿主扩展章引用其理由，不重判）：", 1)[1]
-        self.assertIn(f"`{ELSEWHERE_QUIET}`", own)
-        duties = out[second]["author"].split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
-        self.assertNotIn(ELSEWHERE_QUIET, duties)
+        own_na = out[second]["facts"].split("本单位相关、不产生义务的判断（宿主扩展章引用其理由，不重判）：", 1)[1]
+        self.assertIn(f"`{ELSEWHERE_QUIET}`", own_na)
+        self.assertNotIn(ELSEWHERE_QUIET, out[second]["author"].split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0])
 
-    def test_a_requirement_level_judgement_is_given_once_and_marked(self) -> None:
-        """没有落点的需求级判断：两个单位各拿一次，标明需求级，不说成本单位适用。"""
-        out, second = self.sibling()
+        # B. 各自精简索引与同索引不同正文、需求级判断、有主/无主待定
         for f in (CU, second):
-            self.assertTrue(out[f]["global"], f)
-            self.assertIn("需求级公共依据（不适用或拒绝，没有落点，不产生本单位义务）", out[f]["facts"])
-            for d in out[f]["global"]:
-                self.assertEqual(1, out[f]["facts"].count(f"`{d}`"), (f, d))
-                self.assertEqual(1, out[f]["review"].count(f"| {d} |"), (f, d))
-                row = next(line for line in out[f]["review"].splitlines() if line.startswith(f"| {d} |"))
-                self.assertTrue(row.endswith(f"| 归属待核的公共知识缺口（{DECISION}） |" if d == UNOWNED
-                                             else "| 需求级公共依据（无落点） |"), row)
+            with self.subTest(unit=f):
+                author = out[f]["author"]
+                part = author.split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("## 5. 本次完成条件", 1)[0]
+                index = [line for line in part.splitlines() if line.startswith("- `doc/extensions/devops/knowledge/")]
+                self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", part, "精简索引缺少按需回查总入口")
+                sent = set(re.findall(r"^- 位置：`doc/extensions/(devops/knowledge/[^`]+)`", part, re.M))
+                self.assertEqual(len(sent), len(index), "CU 阶段索引应只列本单位相关项")
+                self.assertIn(OBS.removeprefix("doc/extensions/"), sent, "本单位承接与待核的规约没有正文")
+                self.assertIn(DECISION_TREE, sent, "本单位承担角色的模式没有正文")
+                self.assertLess(len(sent), len(registered), "施工单位拿到了全部知识的正文")
+                self.assertEqual({OBS.removeprefix("doc/extensions/"), DECISION_TREE,
+                                  "devops/knowledge/facts/component-profile.md",
+                                  "devops/knowledge/facts/engineering-capabilities.md"}, sent)
+                facts = out[f]["facts"]
+                self.assertIn("需求级公共依据", facts, "夹具前提变了：没有需求级整域不涉及")
+                pattern = part.split(f"`doc/extensions/{DECISION_TREE}`（", 1)[1].split("\n### ", 1)[0]
+                self.assertIn("- 下面是：前言与上篇（另一篇按位置读原文）", pattern)
 
-    def test_a_pending_goes_by_its_entity_and_an_unowned_one_reaches_both(self) -> None:
-        """待定连同运行视图一起引决定：只归运行视图单位，作为本单位相关的判断；只引决定的：两个单位都作为归属待核的缺口收到。"""
-        out, second = self.sibling()
-        for f in (CU, second):
-            self.assertIn(UNOWNED, out[f]["global"], f)
-            unowned = out[f]["facts"].split("归属待核的公共知识缺口", 1)[1]
-            self.assertIn(f"`{UNOWNED}`", unowned, f)
-            self.assertIn(DECISION, unowned, f)
+                self.assertTrue(out[f]["global"], f)
+                self.assertIn("需求级公共依据（不适用或拒绝，没有落点，不产生本单位义务）", facts)
+                for d in out[f]["global"]:
+                    self.assertEqual(1, facts.count(f"`{d}`"), (f, d))
+                    self.assertEqual(1, out[f]["review"].count(f"| {d} |"), (f, d))
+                    row = next(line for line in out[f]["review"].splitlines() if line.startswith(f"| {d} |"))
+                    self.assertTrue(row.endswith(f"| 归属待核的公共知识缺口（{DECISION}） |" if d == UNOWNED
+                                                 else "| 需求级公共依据（无落点） |"), row)
+                self.assertIn(UNOWNED, out[f]["global"], f)
+                unowned = facts.split("归属待核的公共知识缺口", 1)[1]
+                self.assertIn(f"`{UNOWNED}`", unowned, f)
+                self.assertIn(DECISION, unowned, f)
+
         self.assertNotIn(PENDING_ELSEWHERE, out[CU]["author"])
         self.assertNotIn(PENDING_ELSEWHERE, out[CU]["review"])
         own_pend = out[second]["facts"].split("本单位待定知识项", 1)[1]
         self.assertIn(f"`{PENDING_ELSEWHERE}`", own_pend.split("本单位相关、不产生义务的判断", 1)[0])
-        duties = out[second]["author"].split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
-        self.assertNotIn(PENDING_ELSEWHERE, duties, "待定成了已生效的义务")
-        self.assertNotIn(UNOWNED, duties, "待定成了已生效的义务")
+        duties_second = out[second]["author"].split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
+        self.assertNotIn(PENDING_ELSEWHERE, duties_second, "待定成了已生效的义务")
+        self.assertNotIn(UNOWNED, duties_second, "待定成了已生效的义务")
 
-    def test_s19_owned_pending_and_compact_index_hold_across_all_six_stages(self) -> None:
-        """S19 R1：同一蓝图双单位在全部 6 个施工阶段（spec/plan/coding/review/ut/testing）：
-        1) 有主待定（OBS-07）在承担单位（balance-runtime）全 6 阶段可见、不因 coding/review/ut/testing 过滤而丢失，且不串给兄弟单位；
-        2) 无主待定（OBS-05）在双单位全 6 阶段均可见；
-        3) 全部 6 阶段第 4 块只列本单位相关知识（2 / 13 份）与 manifest.yaml 总入口，不再每阶段重复全量 13 份索引。"""
-        second = cu_id(BLUEPRINT, self.SECOND)
-        registered = [e["path"] for e in yaml.safe_load((self.root / "doc/extensions/devops/knowledge/manifest.yaml").read_text(encoding="utf-8"))["entries"] if e.get("enabled")]
+        # C. 全部 6 个施工阶段（spec/plan/coding/review/ut/testing）连续保持
         probe_6 = """
 import { pathToFileURL } from 'node:url';
 const [root, cuA, cuB] = process.argv.slice(1);
@@ -741,11 +722,9 @@ process.stdout.write(JSON.stringify(out));
         for stage, pair in by_stage.items():
             with self.subTest(stage=stage):
                 a_txt, b_txt = pair["a"], pair["b"]
-                # 有主待定 OBS-07：全 6 阶段留在承担者 balance-runtime，不串给 balance-refresh
                 self.assertNotIn(PENDING_ELSEWHERE, a_txt, f"{stage} 把兄弟单位专属 pending 串给了 CU-A")
                 self.assertIn("本单位待定知识项", b_txt, f"{stage} 丢了本单位待定知识项段")
                 self.assertIn(f"`{PENDING_ELSEWHERE}`", b_txt, f"{stage} 丢了有主待定 OBS-07")
-                # 无主待定 OBS-05：全 6 阶段双单位都收到；S31 在未冻结时已同步送达项目事实（facets + plan 起带埋点的 halves）
                 for unit_name, txt in ((CU, a_txt), (second, b_txt)):
                     self.assertIn(f"`{UNOWNED}`", txt, f"{stage} 丢了无主公共待定 OBS-05")
                     part = txt.split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("## 5. 本次完成条件", 1)[0]
@@ -754,7 +733,6 @@ process.stdout.write(JSON.stringify(out));
                     self.assertLess(len(idx), len(registered), f"{stage} 不应重复全量 {len(registered)} 份索引")
                     expected = 4 if stage == "spec" else 5
                     self.assertEqual(expected, len(idx), f"{stage}/{unit_name} 应只列本单位相关的 {expected} 份知识（含项目事实）")
-                # 后 4 阶段退出本单位无关不适用（OBS-06）与需求级排除清单重复铺陈，仍保 OBS-07 待定
                 if stage not in ("spec", "plan"):
                     self.assertNotIn(ELSEWHERE_QUIET, b_txt, f"{stage} 仍重复铺陈本单位不适用项 OBS-06")
                     self.assertNotIn("需求级公共依据（不适用或拒绝", b_txt)
@@ -825,15 +803,15 @@ class APlanWithoutAProjectionWritesItsOwnContract(ChainCase):
     作者任务说明由本阶段写；按设计写出的契约把承接的义务与角色落到实体上，plan 门禁照常核过。"""
     NESTED = False
 
-    def test_the_task_hands_the_contract_to_the_plan_stage(self) -> None:
+    def test_a_contract_the_plan_writes_carries_the_duties(self) -> None:
+        # 1) 写契约前：作者接到的是设计未给投影的提示与派生义务
         out = self.probe()
         duties = out["author"].split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
         self.assertIn("设计没有给本施工单位的机器契约投影", duties)
         self.assertIn(KNOWLEDGE_REF, duties, "承接的适用条目没交给写契约的作者")
 
-    def test_a_contract_the_plan_writes_carries_the_duties(self) -> None:
+        # 2) 按第 3 块把本单位义务与角色写进 contracts.yaml 后，生产校验消费作者写入的义务与角色
         body = yaml.safe_load(textwrap.dedent(self.removed))["contracts"]
-        # plan 作者按第 3 块把本单位的角色落到承担它的实体上
         body["interfaces"][0]["pattern_roles"] = [{"pattern_ref": PATTERN_REF, "role": "节点表"}]
         self.variant("contracts.yaml", yaml.safe_dump(body, allow_unicode=True, sort_keys=False))
         got = self.probe(fresh=True)
@@ -925,11 +903,11 @@ class TheAcceptanceOwnershipIsCheckedPerReference(ChainCase):
         self.assertNotIn("没有验收条目承接", text, "两条验收都承接了 OBS-02")
         self.assertEqual(2, len(problems), problems)
 
-    def test_an_applied_rule_without_acceptance_names_where_it_goes(self) -> None:
-        problems = self.check([{"id": "AC-1", "description": "返回首页时余额刷新"}])
-        self.assertEqual(1, len(problems), problems)
-        self.assertIn(f"由本施工单位承接，没有验收条目承接——验收由蓝图承担对象给出的，交设计负责方", problems[0])
-        self.assertIn(f"两种都在 knowledge_refs 列 {KNOWLEDGE_REF}", problems[0])
+        # 应用义务未桥接时报告对象及去向
+        unbridged = self.check([{"id": "AC-1", "description": "返回首页时余额刷新"}])
+        self.assertEqual(1, len(unbridged), unbridged)
+        self.assertIn("由本施工单位承接，没有验收条目承接——验收由蓝图承担对象给出的，交设计负责方", unbridged[0])
+        self.assertIn(f"两种都在 knowledge_refs 列 {KNOWLEDGE_REF}", unbridged[0])
 
 
 class ASpecWithoutAnAcceptanceProjectionWritesItsOwn(StageCase):
@@ -955,18 +933,17 @@ class ASpecWithoutAnAcceptanceProjectionWritesItsOwn(StageCase):
         self.assertEqual((artifact, "ok"), (after["inputs"]["acceptance"], after["plan"]["status"]), after["plan"])
         self.assertEqual(artifact, after["plan"]["inputs"]["acceptance"])
 
-    def test_a_valid_acceptance_may_be_deepened_locally(self) -> None:
-        """蓝图没有验收投影、spec 按原生合同自写时，可在承接条目之外加本地业务验收与更细的承接条目，不被禁止。"""
-        bridged = json.loads(json.dumps(ACCEPTANCE_TEXT))
-        bridged["criteria"][0]["knowledge_refs"] = [KNOWLEDGE_REF]
+        # 原生身份下可在承接条目之外合法局部深化业务验收与更细的承接条目
         local = {**bridged["criteria"][0], "id": "AC-003", "description": "刷新失败时页面仍在等待态"}
         local.pop("knowledge_refs", None)
         deeper = {**bridged["criteria"][0], "id": "AC-004", "description": "刷新失败日志带页面与原因",
                   "knowledge_refs": [KNOWLEDGE_REF]}
         bridged["criteria"] += [local, deeper]
         self.variant("acceptance.yaml", yaml.safe_dump(bridged, allow_unicode=True, sort_keys=False))
-        got = self.stage("spec")
-        self.assertTrue(got["ok"], got["gate"])
+        deepened = self.stage("spec")
+        self.assertTrue(deepened["ok"], deepened["gate"])
+        self.assertEqual("ok", deepened["plan"]["status"], deepened["plan"])
+        self.assertEqual(artifact, deepened["plan"]["inputs"]["acceptance"])
 
 
 class APlanUnderAUseCaseAuthority(StageCase):

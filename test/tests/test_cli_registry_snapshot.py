@@ -45,11 +45,9 @@ class TheSnapshotLoadsTheInteractivePatch(unittest.TestCase):
                     at = before.index("--profile") + 2
                     self.assertEqual(before[:at] + ["--patch", PATCH] + before[at:], after)
         self.assertNotIn("--patch", json.dumps(CENTRAL), "中央注册表被改动了")
-
-    def test_start_and_resume_reference_the_same_runner_patch_across_workspaces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "cli-registry.json"
-            path.write_text(json.dumps(cli_config_group.registry_snapshot([DSH], CENTRAL)), encoding="utf-8")
+            path.write_text(json.dumps(snapshot), encoding="utf-8")
             client = CliClient(runtime_root=Path(tmp) / "rt", registry_path=path)
             for case in ("auto-topup", "car key"):
                 workspace = Path(tmp) / case
@@ -62,15 +60,6 @@ class TheSnapshotLoadsTheInteractivePatch(unittest.TestCase):
                         self.assertEqual(PATCH, argv[at + 1])
                         self.assertEqual(1, argv.count("--patch"))
                         self.assertEqual(session is not None, "--session-id" in argv)
-
-    def test_the_case_runner_uses_the_snapshot_only_for_hosts_it_lists(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cli-registry.json"
-            path.write_text(json.dumps(cli_config_group.registry_snapshot([DSH], CENTRAL)), encoding="utf-8")
-            environ = {cli_config_group.CLI_REGISTRY_ENV: str(path)}
-            self.assertEqual(path, cli_config_group.registry_for("dsh", environ))
-            self.assertIsNone(cli_config_group.registry_for("opencode", environ))
-            self.assertIsNone(cli_config_group.registry_for("dsh", {}))
 
 
 class TheSuiteWritesOneSnapshot(unittest.TestCase):
@@ -88,12 +77,6 @@ class TheSuiteWritesOneSnapshot(unittest.TestCase):
         self.suite_dir.mkdir()
         self.workspace.mkdir()
 
-    def test_no_dsh_means_no_snapshot_and_no_variable(self) -> None:
-        self.runner.CLI_CONFIGURATIONS = [OPENCODE]
-        self.assertIsNone(self.runner.write_cli_registry(self.suite_dir, self.workspace))
-        environment = self.runner.suite_environment({"cli_registry": None})
-        self.assertNotIn(cli_config_group.CLI_REGISTRY_ENV, environment)
-
     def test_dsh_without_the_interactive_patch_stops_before_any_case_starts(self) -> None:
         self.runner.CLI_CONFIGURATIONS = [DSH]
         missing = self.workspace / "missing-dsh-interactive.patch.yml"
@@ -104,12 +87,20 @@ class TheSuiteWritesOneSnapshot(unittest.TestCase):
         self.assertFalse((self.suite_dir / "cli-registry.json").exists())
 
     def test_dsh_with_the_interactive_patch_writes_the_snapshot_every_case_receives(self) -> None:
+        self.runner.CLI_CONFIGURATIONS = [OPENCODE]
+        self.assertIsNone(self.runner.write_cli_registry(self.suite_dir, self.workspace))
+        self.assertFalse((self.suite_dir / "cli-registry.json").exists())
+        self.assertNotIn(cli_config_group.CLI_REGISTRY_ENV, self.runner.suite_environment({"cli_registry": None}))
+
         self.runner.CLI_CONFIGURATIONS = [OPENCODE, DSH]
         path = self.runner.write_cli_registry(self.suite_dir, self.workspace)
         self.assertEqual(self.suite_dir / "cli-registry.json", path)
         self.assertEqual(cli_config_group.registry_snapshot([DSH], CENTRAL), json.loads(path.read_text(encoding="utf-8")))
         environment = self.runner.suite_environment({"cli_registry": str(path)})
         self.assertEqual(str(path), environment[cli_config_group.CLI_REGISTRY_ENV])
+        self.assertEqual(path, cli_config_group.registry_for("dsh", environment))
+        self.assertIsNone(cli_config_group.registry_for("opencode", environment))
+        self.assertIsNone(cli_config_group.registry_for("dsh", {}))
 
 
 

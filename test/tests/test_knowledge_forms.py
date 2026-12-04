@@ -56,16 +56,6 @@ def load(root: Path) -> tuple[dict | None, str]:
     return (None, proc.stdout[3:]) if proc.stdout.startswith("ERR") else (json.loads(proc.stdout), "")
 
 
-class TheShippedKnowledgeFillsTheFourCells(unittest.TestCase):
-    """AC01：Demo 知识全部加载通过，每份带 `form`，四格各至少一份。"""
-
-    def test_every_file_declares_a_legal_cell(self) -> None:
-        got, err = load(DEV_ROOT)
-        self.assertEqual("", err)
-        cells = {(kind, x["form"]) for kind in ("facts", "constraints", "patterns") for x in got[kind]}
-        self.assertEqual(FOUR_CELLS, cells)
-
-
 class MethodCase(nk.NeutralKnowledgeCase):
     """中性工作区再加一份上下篇事实。"""
 
@@ -87,9 +77,50 @@ class MethodCase(nk.NeutralKnowledgeCase):
 
 
 class TheFormIsDeclaredAndChecked(MethodCase):
-    """AC02：缺 form、值不在集合、组合不合法、声明与正文不符——同一次加载全部点名，含文件与改法。"""
+    """AC01–AC05：Demo 四格合规、登记单元随形态、未判断/已判断未用/已用上下篇送达、错误半边点名与全量格式违例一次报齐。"""
 
     def test_every_breach_is_named_in_one_load(self) -> None:
+        # 1) Demo 知识全部加载通过，四格各至少一份
+        dev_got, dev_err = load(DEV_ROOT)
+        self.assertEqual("", dev_err)
+        self.assertEqual(FOUR_CELLS, {(kind, x["form"]) for kind in ("facts", "constraints", "patterns") for x in dev_got[kind]})
+
+        # 2) 中性工作区登记单元按形态核对
+        got, err = load(self.root)
+        self.assertEqual("", err)
+        by_name = {x.get("name") or x.get("id"): x for kind in ("facts", "patterns") for x in got[kind]}
+        self.assertEqual(["出口登记"], by_name["neutral-facts"]["units"])
+        self.assertEqual(["上篇", "下篇"], by_name["neutral-method"]["units"])
+        self.assertEqual(["上篇", "下篇"], by_name["neutral-pattern"]["units"])
+        domain = next(c for c in got["constraints"] if c["domain"] == "NEU")
+        self.assertEqual(["NEU-01", "NEU-02"], domain["units"])
+
+        # 3) plan 任务按「未判断送起步 / 已判断未用只列索引 / 已用送前言与下篇」送达
+        start = self.plan_task()
+        self.assertIn("本 Feature 还没有知识判断", start)
+        self.assertIn("### neutral-method（knowledge，halves）", start, "还没判断时起步正文没送")
+        self.write_contracts()
+        judged = self.plan_task()
+        self.assertNotIn("### neutral-method（knowledge，halves）", judged, "已有判断但没用到的知识也送了正文")
+        self.assertIn("devops/knowledge/facts/neutral-method.md` · neutral-method", judged, "索引里没列这份知识")
+        used = {"fact_id": "k-neutral-method", "subject": "knowledge:neutral-method",
+                "value": {"knowledge_kind": "facts", "used": "出口核对"},
+                "provenance": {"source_kind": "knowledge", "source_ref": "doc/extensions/devops/knowledge/facts/neutral-method.md",
+                               "observed_at": "2026-10-30T00:00:00Z", "evidence_strength": "inferred", "extraction_method": "read_and_apply"}}
+        self.write_contracts(facts=[*self.judged(), used])
+        block = self.plan_task().split("### neutral-method（knowledge，halves）", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("- 下面是：前言与下篇（另一篇按位置读原文）", block)
+        self.assertIn("每个出口写一行：出口名、核对人、核对时机。", block)
+        self.assertNotIn("先把出口逐个列出来。", block, "上篇也整篇送了")
+
+        # 4) 事实引用上下篇不存在的篇名点名报出
+        read = {"fact_id": "f-method", "subject": "method:neutral", "value": {"observation": "出口逐个列出、逐行核对"},
+                "provenance": {"source_kind": "knowledge", "source_ref": "doc/extensions/devops/knowledge/facts/neutral-method.md#中篇",
+                               "observed_at": "2026-10-30T00:00:00Z", "evidence_strength": "observed", "extraction_method": "read"}}
+        self.write_contracts(facts=self.judged() + [read])
+        self.assertIn("单元 中篇 不在 devops/knowledge/facts/neutral-method.md 里", self.hook("spec"))
+
+        # 5) 形态缺失、非法组合、上下篇缺节一次加载全部点名
         head = "---\nname: {n}\nkind: {k}\n{f}applies_when: 中性\n---\n\n# {n}\n\n"
         halves = "# 上篇 · 设计\n\n## 甲\n\n甲。\n\n# 下篇 · 落地\n\n## 乙\n\n乙。\n"
         files = {
@@ -113,63 +144,6 @@ class TheFormIsDeclaredAndChecked(MethodCase):
                        "devops/knowledge/facts/empty-half.md 的「下篇」下没有二级标题"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, err)
-
-
-class TheUnitFollowsTheForm(MethodCase):
-    """AC03：登记单元按形态；判断引用的单元按形态核。"""
-
-    def test_each_cell_has_its_own_unit(self) -> None:
-        got, err = load(self.root)
-        self.assertEqual("", err)
-        by_name = {x.get("name") or x.get("id"): x for kind in ("facts", "patterns") for x in got[kind]}
-        self.assertEqual(["出口登记"], by_name["neutral-facts"]["units"])
-        self.assertEqual(["上篇", "下篇"], by_name["neutral-method"]["units"])
-        self.assertEqual(["上篇", "下篇"], by_name["neutral-pattern"]["units"])
-        domain = next(c for c in got["constraints"] if c["domain"] == "NEU")
-        self.assertEqual(["NEU-01", "NEU-02"], domain["units"])
-
-    def test_a_wrong_half_is_named_as_a_half(self) -> None:
-        """事实引用上下篇知识的某一篇：篇名按形态核，写错的篇点名。"""
-        read = {"fact_id": "f-method", "subject": "method:neutral", "value": {"observation": "出口逐个列出、逐行核对"},
-                "provenance": {"source_kind": "knowledge", "source_ref": "doc/extensions/devops/knowledge/facts/neutral-method.md#中篇",
-                               "observed_at": "2026-10-30T00:00:00Z", "evidence_strength": "observed", "extraction_method": "read"}}
-        self.write_contracts(facts=self.judged() + [read])
-        self.assertIn("单元 中篇 不在 devops/knowledge/facts/neutral-method.md 里", self.hook("spec"))
-
-
-class ThePlanTaskPointsAtTheLowerHalf(MethodCase):
-    """AC26 / AC05：plan 的知识任务对本单位用到的上下篇只送前言与下篇，上篇按索引回查；节名怎么改、知识怎么增删，机制文件一个字节不动。"""
-
-    def use_method(self) -> None:
-        """契约里写一条引用这份方法的事实：这份知识与本 Feature 相关。"""
-        used = {"fact_id": "k-neutral-method", "subject": "knowledge:neutral-method", "value": {"knowledge_kind": "facts", "used": "出口核对"},
-                "provenance": {"source_kind": "knowledge", "source_ref": "doc/extensions/devops/knowledge/facts/neutral-method.md",
-                               "observed_at": "2026-10-30T00:00:00Z", "evidence_strength": "inferred", "extraction_method": "read_and_apply"}}
-        self.write_contracts(facts=[*self.judged(), used])
-
-    def test_the_plan_task_carries_the_lower_half(self) -> None:
-        start = self.plan_task()
-        self.assertIn("本 Feature 还没有知识判断", start)
-        self.assertIn("### neutral-method（knowledge，halves）", start, "还没判断时起步正文没送")
-        self.write_contracts()
-        judged = self.plan_task()
-        self.assertNotIn("### neutral-method（knowledge，halves）", judged, "已有判断但没用到的知识也送了正文")
-        self.assertIn("devops/knowledge/facts/neutral-method.md` · neutral-method", judged, "索引里没列这份知识")
-        self.use_method()
-        block = self.plan_task().split("### neutral-method（knowledge，halves）", 1)[1].split("\n### ", 1)[0]
-        self.assertIn("- 下面是：前言与下篇（另一篇按位置读原文）", block)
-        self.assertIn("每个出口写一行：出口名、核对人、核对时机。", block)
-        self.assertNotIn("先把出口逐个列出来。", block, "上篇也整篇送了")
-
-
-    def run_hook(self, hook: str, phase: str) -> str:
-        proc = nk.node("--input-type=module", "-e",
-                       f"const m = (await import({nk.as_url(self.ext / 'devops' / 'base' / 'hooks' / hook)})).default;"
-                       f"const out = await m({{ phase: '{phase}', feature: {json.dumps(nk.FEATURE)},"
-                       f" projectRoot: {json.dumps(self.root.as_posix())} }});"
-                       "process.stdout.write(JSON.stringify(out));")
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        return proc.stdout
 
 
 def knowledge_words() -> set[str]:

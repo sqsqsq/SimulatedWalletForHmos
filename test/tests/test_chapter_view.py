@@ -91,36 +91,28 @@ class ViewCase(unittest.TestCase):
 
 
 class TheViewKeepsWhatJudgesNeed(ViewCase):
-    def test_the_original_text_is_kept_byte_for_byte(self) -> None:
-        """报错要指回原文：视图改写了原文，行号与引文就都对不上。"""
-        self.assertEqual(CHAPTER, self.view()["text"])
-
-    def test_fenced_content_is_not_structure(self) -> None:
-        """围栏里的标题与表是被引用的样例：算进来的话，贴一段别处的示例就能顶掉
-        本章真正缺的那一节。围栏**之后**的正文不能跟着被吞掉。
-        """
+    def test_a_table_belongs_to_the_section_it_sits_in(self) -> None:
+        """共享整章视图：原文逐字节保留、围栏内假结构不入正文、表与小节精确/包含归属一致。"""
         v = self.view()
+        self.assertEqual(CHAPTER, v["text"])
         self.assertEqual(["甲节", "乙节的业务名更长"], v["sections"], "围栏里的标题成了小节")
         self.assertNotIn("交付物", json.dumps(v["tables"], ensure_ascii=False),
                          "围栏里的表算成了本章的表")
-        self.assertIn("结尾一句。", self.section(CHAPTER, "乙节")["body"],
-                      "围栏之后的正文被吞掉了")
-
-    def test_a_table_belongs_to_the_section_it_sits_in(self) -> None:
-        v = self.view()
         self.assertEqual([{"header": ["编号", "说明"], "line": 9}], v["tables"])
-        self.assertEqual([["编号", "说明"]], self.section(CHAPTER, "甲节")["tables"])
-        self.assertEqual([], self.section(CHAPTER, "乙节的业务名更长")["tables"],
-                         "那一节在但没有表")
-        self.assertIsNone(self.section(CHAPTER, "没有这一节")["tables"],
-                          "那一节缺席与「有节没表」不是一回事")
         self.assertEqual([["编号", "说明"]], v["全章表"])
 
-    def test_a_section_is_found_by_exact_then_containing_name(self) -> None:
-        self.assertIn("AC-1", self.section(CHAPTER, "甲节")["body"])
-        self.assertIsNotNone(self.section(CHAPTER, "乙节")["body"],
-                             "合同给的是这一节讲什么，作者按业务命名")
-        self.assertIsNone(self.section(CHAPTER, "没有这一节")["body"])
+        sec_a = self.section(CHAPTER, "甲节")
+        self.assertIn("AC-1", sec_a["body"])
+        self.assertEqual([["编号", "说明"]], sec_a["tables"])
+
+        sec_b_prefix = self.section(CHAPTER, "乙节")
+        self.assertIsNotNone(sec_b_prefix["body"], "合同给的是这一节讲什么，作者按业务命名")
+        self.assertIn("结尾一句。", sec_b_prefix["body"], "围栏之后的正文被吞掉了")
+        self.assertEqual([], self.section(CHAPTER, "乙节的业务名更长")["tables"], "那一节在但没有表")
+
+        sec_missing = self.section(CHAPTER, "没有这一节")
+        self.assertIsNone(sec_missing["body"])
+        self.assertIsNone(sec_missing["tables"], "那一节缺席与「有节没表」不是一回事")
 
 
     def test_only_a_drawing_fence_counts_as_a_diagram(self) -> None:
@@ -161,12 +153,6 @@ class FencesCloseOnlyOnTheirOwnMarker(ViewCase):
         ]))
         self.assertEqual(["真的交付物"], v["sections"], "样例里的标题成了本章小节")
         self.assertEqual(1, len(v["tables"]), "样例里的表算成了本章的表")
-
-    def test_a_shorter_marker_of_the_same_kind_does_not_close_it(self) -> None:
-        v = self.view(chr(10).join([
-            "`" * 4, "### 假节", self.BT, "### 也在围栏里", "`" * 4, "", "### 真节",
-        ]))
-        self.assertEqual(["真节"], v["sections"])
 
     def test_structure_after_a_real_close_is_seen_again(self) -> None:
         v = self.view(chr(10).join([
@@ -288,6 +274,15 @@ class OnlyACleanMarkerLineCloses(ViewCase):
                                  f"「{second}」被当成了关闭行，样例里的标题泄漏进结构")
                 self.assertEqual([["编号", "可观察的通过条件"]], v["全章表"],
                                  "样例里的表算进来了，或真正文的表丢了")
+        for closer in ("~" * 3, "`" * 2, self.BT):
+            with self.subTest(four_open_closer=closer):
+                v = self.view(chr(10).join([
+                    "`" * 4, "### 样例里的节", "| 甲 | 乙 |", "|---|---|", closer, "### 也在围栏里",
+                    "`" * 4, "", "### 真的节", "",
+                    "| 编号 | 可观察的通过条件 |", "|---|---|", "| AC-1 | 显示编号 |",
+                ]))
+                self.assertEqual(["真的节"], v["sections"], f"「{closer}」关上了不该关的围栏")
+                self.assertEqual([["编号", "可观察的通过条件"]], v["全章表"])
 
     def test_a_bare_marker_or_only_whitespace_closes(self) -> None:
         for closer in (self.BT, self.BT + "   ", self.BT + "\t", "`" * 5):
@@ -298,15 +293,6 @@ class OnlyACleanMarkerLineCloses(ViewCase):
                 ]))
                 self.assertEqual(["真的节"], v["sections"], f"「{closer}」没关上围栏")
                 self.assertEqual([["编号", "可观察的通过条件"]], v["全章表"])
-
-    def test_a_shorter_or_different_marker_still_does_not_close(self) -> None:
-        for closer in ("~" * 3, "`" * 2):
-            with self.subTest(closer=closer):
-                v = self.view(chr(10).join([
-                    "`" * 4, "### 样例里的节", closer, "### 也在围栏里",
-                    "`" * 4, "", "### 真的节",
-                ]))
-                self.assertEqual(["真的节"], v["sections"], f"「{closer}」关上了不该关的围栏")
 
 
 class OneFenceScannerForEveryConsumer(unittest.TestCase):

@@ -269,13 +269,10 @@ class EveryRegisteredImageNeedsSomewhereToGo(EveryRegisteredImageNeedsSomewhereT
         self.assertIn("--unused", out, "报错要给出登记去向的那条命令")
 
     def test_registering_why_it_is_unused_settles_it(self) -> None:
-        """登记了为什么不用，就算有去处——判的是有没有去向，理由成不成立归审查。"""
+        """登记了为什么不用，就算有去处，且取舍按图的内容存，重算之后还在——判的是有没有去向，理由成不成立归审查。"""
         self.assertEqual(0, self.mark_unused("参考稿与最终交互不一致").returncode)
+        self.assertEqual("参考稿与最终交互不一致", self.images()[0]["unused"])
         self.assertNotIn("没被引用", self.check_output())
-
-    def test_the_reason_survives_a_recount(self) -> None:
-        """`round` 每次从磁盘重建条目——取舍按图的内容存，重算之后还在。"""
-        self.assertEqual(0, self.mark_unused("参考稿与最终交互不一致").returncode)
         self.assertEqual("参考稿与最终交互不一致", self.images()[0]["unused"])
 
 

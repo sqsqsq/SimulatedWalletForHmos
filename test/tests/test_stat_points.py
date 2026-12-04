@@ -68,26 +68,7 @@ def detail(kind: str = "event", body: str = EVENT, refs: tuple[str, ...] = ("vie
     return {"id": "detail-invoice", "kind": kind, "title": "开票埋点", "body": body, "evidence_refs": list(refs)}
 
 
-class DesignPointsComeFromTheBlueprint(unittest.TestCase):
-
-    def test_only_event_details_in_this_unit_count(self) -> None:
-        others = [detail(kind="data_policy"), detail(refs=("view:runtime/flow:other",))]
-        got = run("m.designStatPoints(design)", design(others))
-        self.assertEqual("missing", got["state"])
-        self.assertIn("bp-invoice", got["why"])
-
-    def test_a_detail_without_a_point_table_is_empty_not_ready(self) -> None:
-        self.assertEqual("empty", run("m.designStatPoints(design).state", design([detail(body="只有一句话。")])))
-
-
-
 class PlanRowsAreFoundByTheirColumns(unittest.TestCase):
-
-    def test_point_names_align_without_spaces_and_marks(self) -> None:
-        self.assertEqual(1, run("new Set(m.planStatRows(plan).map(r => m.pointKey(r.point))).size", plan=PLAN))
-
-    def test_a_table_without_the_method_column_is_not_the_plan_table(self) -> None:
-        self.assertEqual([], run("m.planStatRows(plan)", plan=EVENT))
 
     def test_s41_distinct_columns_annotated_headers_multi_methods_and_order_swap(self) -> None:
         swapped = (
@@ -102,70 +83,76 @@ class PlanRowsAreFoundByTheirColumns(unittest.TestCase):
             [[r["point"], r["methods"]] for r in rows],
         )
 
-    def test_s41_single_column_and_historical_examples_never_fill_obligations(self) -> None:
+    def test_s41_r4_rejects_history_subsections_no_full_doc_fallback_and_accepts_colon_annotation(self) -> None:
+        """S41 R4：拒收缺方法列/单列/历史表/「历史埋点示例」/「埋点」下「历史示例」子节，完整 Plan 缺职责段不回捞全文，历史与当前共存只读当前表，支持「责任方法：接口.方法」附注。"""
         single_col = "# 计划\n\n| 统计点与责任方法示例 |\n|---|\n| Gateway.save |\n"
-        self.assertEqual([], run("m.planStatRows(plan)", plan=single_col))
-
         hist_only = "# 计划\n\n| 历史统计点示例 | 原责任方法示例 |\n|---|---|\n| Gateway.save | Gateway.save |\n"
-        self.assertEqual([], run("m.planStatRows(plan)", plan=hist_only))
-
         hist_outside_empty_events = (
             "# 计划\n\n## 1. 历史参考\n\n| 统计点 | 责任方法 |\n|---|---|\n| 旧点 | OldService.save |\n\n"
             "## 宿主扩展（可选）\n\n### 埋点\n\n待补充当前逐点表。\n"
         )
-        self.assertEqual([], run("m.planStatRows(plan)", plan=hist_outside_empty_events))
-
-    def test_s41_historical_and_current_coexist_reads_only_current_section(self) -> None:
         coexist = (
             "# 计划\n\n## 1. 历史方案示例\n\n| 历史统计点示例 | 原责任方法示例 |\n|---|---|\n| 旧点 | OldService.save |\n\n"
             "| 统计点 | 责任方法 |\n|---|---|\n| 历史对照点 | Legacy.run |\n\n"
             "## 宿主扩展（可选）\n\n### 埋点\n\n| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
             "| 当前提交 | 成功 | Gateway.save |\n"
         )
-        rows = run("m.planStatRows(plan)", plan=coexist)
-        self.assertEqual([["当前提交", ["Gateway.save"]]], [[r["point"], r["methods"]] for r in rows])
-
-    def test_s41_r4_rejects_history_subsections_no_full_doc_fallback_and_accepts_colon_annotation(self) -> None:
-        """S41 R4：拒收「历史埋点示例」节与「埋点」下「历史示例」子节，完整 Plan 缺职责段不回捞全文，支持「责任方法：接口.方法」附注。"""
         hist_sub = (
             "# 计划\n\n## 宿主扩展（可选）\n\n### 历史埋点示例\n\n"
             "| 统计点 | 责任方法 |\n|---|---|\n| 当前提交 | Gateway.save |\n"
         )
-        self.assertEqual([], run("m.planStatRows(plan)", plan=hist_sub))
-
         nested_hist = (
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n#### 历史示例\n\n"
             "| 统计点 | 责任方法 |\n|---|---|\n| 当前提交 | Gateway.save |\n"
         )
-        self.assertEqual([], run("m.planStatRows(plan)", plan=nested_hist))
-
-        # 完整 Plan 缺少宿主扩展章/埋点段时，planStatRows 不回捞全文
-        self.assertEqual([], run("m.planStatRows(plan)", plan=BARE_PLAN))
-        self.assertEqual([0, 2], run("m.statTableCols(['统计点：主点位', '结果', '责任方法：接口.方法'], ['统计点', '责任方法'])"))
-        self.assertIsNone(run("m.statTableCols(['统计点/责任方法', '结果'], ['统计点', '责任方法'])"))
-
-        # 冒号附注列名（责任方法：接口.方法）合法识别，单列双职责（统计点/责任方法）仍拒收
         colon_plan = (
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
             "| 统计点：主点位 | 结果 | 责任方法：接口.方法 |\n|---|---|---|\n"
             "| 当前提交 | 成功 | Gateway.save |\n"
         )
-        self.assertEqual([["当前提交", ["Gateway.save"]]], [[r["point"], r["methods"]] for r in run("m.planStatRows(plan)", plan=colon_plan)])
         dual_col = "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n| 统计点/责任方法 | 结果 |\n|---|---|\n| Gateway.save | 成功 |\n"
-        self.assertEqual([], run("m.planStatRows(plan)", plan=dual_col))
-
-        # S41 R2：「### 埋点（历史参考）」不是规范「### 埋点」小节，不承担本期义务；规范「### 埋点」后附同列名历史子表只取当前表
         hist_note = (
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点（历史参考）\n\n"
             "| 统计点 | 责任方法 |\n|---|---|\n| 当前提交 | Gateway.save |\n"
         )
-        self.assertEqual([], run("m.planStatRows(plan)", plan=hist_note))
         both = (
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
             "| 统计点 | 责任方法 |\n|---|---|\n| 当前提交 | Gateway.save |\n\n"
             "#### 历史对照\n\n| 统计点 | 责任方法 |\n|---|---|\n| 旧点 | Legacy.old |\n"
         )
-        self.assertEqual([["当前提交", ["Gateway.save"]]], [[r["point"], r["methods"]] for r in run("m.planStatRows(plan)", plan=both)])
+        no_method_in_section = f"# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n{EVENT}\n"
+        cases = {
+            "missing_method_raw": EVENT,
+            "missing_method_section": no_method_in_section,
+            "single_col": single_col,
+            "hist_only": hist_only,
+            "hist_outside_empty_events": hist_outside_empty_events,
+            "coexist": coexist,
+            "hist_sub": hist_sub,
+            "nested_hist": nested_hist,
+            "bare_plan": BARE_PLAN,
+            "colon_plan": colon_plan,
+            "dual_col": dual_col,
+            "hist_note": hist_note,
+            "both": both,
+        }
+        got = run(
+            "(() => { const out = {};"
+            " for (const [k, md] of Object.entries(plan)) out[k] = m.planStatRows(md).map(r => [r.point, r.methods]);"
+            " out.cols_ok = m.statTableCols(['统计点：主点位', '结果', '责任方法：接口.方法'], ['统计点', '责任方法']);"
+            " out.cols_dual = m.statTableCols(['统计点/责任方法', '结果'], ['统计点', '责任方法']);"
+            " return out; })()",
+            plan=cases,
+        )
+        for empty_key in ("missing_method_raw", "missing_method_section", "single_col", "hist_only",
+                          "hist_outside_empty_events", "hist_sub", "nested_hist", "bare_plan", "dual_col", "hist_note"):
+            with self.subTest(case=empty_key):
+                self.assertEqual([], got[empty_key])
+        for cur_key in ("coexist", "colon_plan", "both"):
+            with self.subTest(case=cur_key):
+                self.assertEqual([["当前提交", ["Gateway.save"]]], got[cur_key])
+        self.assertEqual([0, 2], got["cols_ok"])
+        self.assertIsNone(got["cols_dual"])
 
 
     def test_s22_mixed_connector_and_valid_plus_mixed_tables_are_diagnosed_without_wordlist(self) -> None:
@@ -239,22 +226,6 @@ ACCEPTANCE = {"criteria": [{"id": "AC-001", "description": "拒绝时上报拒�
 class TheDeliveryCarriesTheOriginals(unittest.TestCase):
     """没有 plan.md 时送给作者与审查的是原文：明细正文与身份、方法说明、验收完整条目，不是只剩统计点名。"""
 
-    def test_the_whole_body_the_methods_and_every_acceptance_field_are_there(self) -> None:
-        got = "\n".join(run("m.statDelivery(design, plan.contracts, plan.acceptance)",
-                            {**design([{**detail(body=CONDITIONAL), "id": "detail-save"}])},
-                            plan={"contracts": CONTRACTS, "acceptance": ACCEPTANCE}))
-        for needle in ("失败原因必须保留，拒绝时带上拒绝码", "| 保存结果 | 点保存 | 成功、拒绝 |",
-                       "detail-save；依据 view:runtime/flow:invoice",
-                       "`interfaces.SaveService.save`：统计点「保存结果」：成功报成功；拒绝报拒绝并带拒绝码与失败原因",
-                       "criteria `AC-001`", "expected_result：统计里有一条拒绝，带拒绝码与失败原因", "ut_layer：both",
-                       "device_focus：抓包看上报字段", 'verification_steps：["触发一次拒绝"]',
-                       "boundaries `BD-001`", "scenario：网络断开时保存", "expected：报拒绝，失败原因为网络"):
-            self.assertIn(needle, got)
-        self.assertNotIn("SaveService.load", got, "没有说明的方法不列")
-
-    def test_a_detail_outside_this_unit_sends_nothing(self) -> None:
-        self.assertEqual([], run("m.statDelivery(design, null, null)", design([detail(refs=("view:runtime/flow:other",))])))
-
     def test_s18_no_regex_exemption_and_mixed_unresolved_never_swallowed(self) -> None:
         """S18 R4：退出纯外部词句正则豁免；中性外部与否定反例同报结构事实 empty 并送原文给独审；混合明细里坏引用永不被吞掉。"""
         # 1) 自然语言来源标签（非有效蓝图设计对象地址）→ unresolved，statDelivery 暴露阻塞缺口
@@ -304,7 +275,7 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertTrue(any("lost" in p and "unknown reference" in p for p in mixed_res["problems"]), mixed_res)
 
     def test_s21_single_detail_mixed_bad_ref_and_gap_details_and_tableless_coexistence(self) -> None:
-        """S21 R4：同条明细混入本 CU 有效地址+坏地址+gap 时不吞坏地址；gap 负责方/解锁条件/影响完整送达；有表与无表并存不丢无表项。"""
+        """S21 R4：混合事件细节与兄弟 CU/非事件段过滤；同条明细混入本 CU 有效地址+坏地址+gap 时不吞坏地址；缺点表实况显式报 empty 且送原文。"""
         bp_base = design([
             {"id": "detail-valid-table", "kind": "event", "title": "提交转化",
              "body": "衡量提交成功转化。\n\n| 统计点 | 动作 |\n|---|---|\n| 提交动作 | 点提交 |",
@@ -312,25 +283,55 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
             {"id": "detail-pending-ext", "kind": "event", "title": "外部月报",
              "body": "月报结算口径待运营确认，当前无本端点位。",
              "evidence_refs": ["view:runtime/flow:book-borrow", "gap:metrics-owner"]},
+            detail(kind="data_policy"),
+            {"id": "detail-sibling-cu", "kind": "event", "title": "兄弟单位专属点",
+             "body": "兄弟 CU 埋点正文不应出现在本 CU 任务输入。\n\n| 统计点 | 动作 |\n|---|---|\n| 兄弟点 | 点击 |",
+             "evidence_refs": ["view:runtime/flow:other-cu"]},
         ], scope=["view:runtime/flow:book-borrow"])
         bp_base["blueprint"]["decisions_and_gaps"] = {
             "gaps": [{"gap_id": "metrics-owner", "owner": "analytics-team",
                       "unlock_condition": "确认月报结算归属方", "impact": "暂不新增客户端点位"}]
         }
-        bp_base["addresses"] = ["view:runtime/flow:book-borrow", "gap:metrics-owner"]
-        res = run("(() => { design.addresses = new Set(design.addresses); return m.designStatPoints(design); })()", bp_base)
+        bp_base["addresses"] = ["view:runtime/flow:book-borrow", "view:runtime/flow:other-cu", "gap:metrics-owner"]
+        # 同批核：混合（本 CU 2 条 + 非事件 + 兄弟 CU 排除）、仅无点表（empty）、仅他方/非事件（missing & statDelivery=[]）
+        tableless_only = {**bp_base, "blueprint": {**bp_base["blueprint"], "story_details": [bp_base["blueprint"]["story_details"][1]]}}
+        others_only = design([detail(kind="data_policy"), detail(refs=("view:runtime/flow:other",))])
+        batch = run(
+            "(() => {"
+            " const [mixed, tless, other] = [design.mixed, design.tless, design.other];"
+            " mixed.scope = new Set(mixed.scope); mixed.addresses = new Set(mixed.addresses);"
+            " tless.scope = new Set(tless.scope); tless.addresses = new Set(tless.addresses);"
+            " other.scope = new Set(other.scope);"
+            " return {"
+            "   res: m.designStatPoints(mixed),"
+            "   delivered: m.statDelivery(mixed, null, null).join('\\n'),"
+            "   emptyRes: m.designStatPoints(tless),"
+            "   emptyDelivery: m.statDelivery(tless, null, null).join('\\n'),"
+            "   missingRes: m.designStatPoints(other),"
+            "   missingDelivery: m.statDelivery(other, null, null)"
+            " }; })()",
+            {"mixed": bp_base, "tless": tableless_only, "other": others_only},
+        )
+        res = batch["res"]
         self.assertEqual("ready", res["state"], res)
         self.assertEqual(2, len(res["details"]))
         self.assertTrue(any("contract:ghost-bad" in p and "detail-valid-table" in p for p in res["problems"]), res["problems"])
         self.assertEqual(["contract:ghost-bad"], res["details"][0]["badRefs"])
         self.assertEqual("analytics-team", res["details"][0]["gapDetails"][0]["owner"])
-        delivered = "\n".join(run("(() => { design.addresses = new Set(design.addresses); return m.statDelivery(design, null, null); })()", bp_base))
+        delivered = batch["delivered"]
         for needle in ("contract:ghost-bad", "analytics-team", "确认月报结算归属方", "暂不新增客户端点位", "外部月报", "提交转化"):
             self.assertIn(needle, delivered)
+        self.assertNotIn("兄弟单位专属点", delivered)
+        self.assertNotIn("兄弟 CU 埋点正文", delivered)
+        self.assertEqual("empty", batch["emptyRes"]["state"])
+        self.assertIn("月报结算口径待运营确认", batch["emptyDelivery"])
+        self.assertEqual("missing", batch["missingRes"]["state"])
+        self.assertIn("bp-invoice", batch["missingRes"]["why"])
+        self.assertEqual([], batch["missingDelivery"])
 
     def test_s16_r1_pure_external_gap_and_four_groups_reach_author_and_pre_verifier(self) -> None:
         """S16 R1：纯外部 gap 结算责任与解锁条件进入作者 statDelivery 与 Plan pre_verifier 实际载体，
-        且不派生虚构端侧方法；同时校验他方独有、本责+纯外部并存、合法+无效混合四组。"""
+        且不派生虚构端侧方法；同时校验他方独有、本责（含完整正文/方法/验收属性）+纯外部并存、合法+无效混合四组。"""
         gaps_cfg = {"gaps": [{"gap_id": "cloud", "owner": "数据组", "unlock_condition": "补齐云端终态回执", "impact": "端侧仅展示状态、不上报终态指标"}]}
         pure_ext = design([{"id": "detail-cloud-settle", "kind": "event", "title": "云端终态转化",
                             "body": "分子：云端终态成功关系数；分母：已发起关系数；按关系标识去重、跨日按终态归属；数据组结算。",
@@ -355,17 +356,25 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertEqual(1, len(r_other["elsewhere"]))
         self.assertEqual([], run("(() => { design.addresses = new Set(design.addresses); return m.statDelivery(design, null, null); })()", other_only))
 
-        # 3) 本责与纯外部并存：statDelivery 同时交付本端点位与纯外部 gap 结算责任
+        # 3) 本责（带完整正文、方法与验收属性）与纯外部并存：statDelivery 同时完整交付本端明细/方法/验收与纯外部 gap 结算责任
         coexist = design([
-            detail(refs=("view:runtime/flow:book-borrow",)),
+            {**detail(body=CONDITIONAL, refs=("view:runtime/flow:book-borrow",)), "id": "detail-save"},
             {"id": "detail-cloud-settle", "kind": "event", "title": "云端终态转化",
              "body": "两次尝试去重、迟到跨日按终态归属；数据组结算。", "evidence_refs": ["gap:cloud"]},
         ], scope=["view:runtime/flow:book-borrow"])
         coexist["blueprint"]["decisions_and_gaps"] = gaps_cfg
         coexist["addresses"] = ["view:runtime/flow:book-borrow", "gap:cloud"]
-        d_co = "\n".join(run("(() => { design.addresses = new Set(design.addresses); return m.statDelivery(design, null, null); })()", coexist))
-        for needle in ("开票流程 / 提交", "gap:cloud", "数据组", "补齐云端终态回执", "两次尝试去重"):
+        d_co = "\n".join(run("(() => { design.addresses = new Set(design.addresses); return m.statDelivery(design, plan.contracts, plan.acceptance); })()",
+                             coexist, plan={"contracts": CONTRACTS, "acceptance": ACCEPTANCE}))
+        for needle in ("失败原因必须保留，拒绝时带上拒绝码", "| 保存结果 | 点保存 | 成功、拒绝 |",
+                       "detail-save；依据 view:runtime/flow:book-borrow",
+                       "`interfaces.SaveService.save`：统计点「保存结果」：成功报成功；拒绝报拒绝并带拒绝码与失败原因",
+                       "criteria `AC-001`", "expected_result：统计里有一条拒绝，带拒绝码与失败原因", "ut_layer：both",
+                       "device_focus：抓包看上报字段", 'verification_steps：["触发一次拒绝"]',
+                       "boundaries `BD-001`", "scenario：网络断开时保存", "expected：报拒绝，失败原因为网络",
+                       "gap:cloud", "数据组", "补齐云端终态回执", "两次尝试去重"):
             self.assertIn(needle, d_co)
+        self.assertNotIn("SaveService.load", d_co, "没有说明的方法不列")
 
         # 4) 合法地址加无效地址：依然报 unresolved/problems，不被掩盖
         bad_mix = design([{"id": "detail-mix", "kind": "event", "title": "混合坏地址",
@@ -508,12 +517,13 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         pc_msg = str(pc_out.get("message") or "") + "\n" + "\n".join(pc_out.get("promptFragments") or [])
         self.assertIn("显式「结果」列为空", pc_msg, pc_out)
 
-        # 2) 同统计点等价空白写法 + 多方法行 → pre_verifier 不误报多点共用同一责任方法
+        # 2) 同统计点等价空白写法（含方法反引号标记）+ 多方法行 → pre_verifier 与 pointKey 均不误判为不同统计点
+        self.assertEqual(1, run("new Set(m.planStatRows(plan).map(r => m.pointKey(r.point))).size", plan=PLAN))
         (cu_dir / "plan" / "plan.md").write_text(
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
             "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
             "| 开票流程 / 提交 | 成功 | InvoiceService.submit |\n"
-            "| 开票流程/提交 | 失败 | InvoiceService.submit |\n"
+            "| 开票流程/提交 | 失败 | `InvoiceService.submit` |\n"
             "| 开票流程 / 回执 | 成功 | InvoiceService.submit, AuditLogger.log |\n",
             encoding="utf-8",
         )

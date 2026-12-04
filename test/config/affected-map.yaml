@@ -213,9 +213,7 @@ rules:
       - test_reading_completion.py
       - test_recheck_list.py
       - test_review_closure.py
-      - test_review_task_boundary.py
       - test_story_inputs.py
-      - test_chapter_numbers.py
       - test_chapter_view.py
 
   - id: usage-and-stats

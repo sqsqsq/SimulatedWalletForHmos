@@ -218,16 +218,28 @@ class AMissingRequirementDirectoryIsNamed(unittest.TestCase):
 
 
 class TestArchiveRedlines(StoryBuildCase):
-    """归档件四红线里机器判得了的那条：正文不许出现仓内路径。
+    """归档件四红线与作用域边界：附录合法标识放行，正文仓内路径与附录文档坐标均被点名。"""
 
-    术语表实体词守恒随逐单元系统退场，这个类只剩红线这一面。
-    """
+    def _put_in_appendix(self, line: str) -> None:
+        """作者说明写在规约一节末尾：作者区，机器区之外。"""
+        text = self.story()
+        m = re.search(r"(?m)^### (?:\d+\.\d+\s+)?埋点", text)
+        self.assertIsNotNone(m, "未找到附录埋点小节")
+        self.story_path.write_text(text[:m.start()] + line + "\n\n" + text[m.start():], encoding="utf-8")
 
     def test_repo_path_in_story_is_named(self) -> None:
         self.init_audit()
+        # 附录仍是工程标识的落点：合法接口标识在附录不报错
+        self._put_in_appendix("| 接口 | 用途 |\n|---|---|\n| queryLossState | 查挂失结果 |")
+        self.assertEqual(0, self.check_output()[0])
+
+        # 正文仓内路径与附录文档坐标在同一次真归档检查中分别点名，且附录工程标识不误报
         self.rewrite_story("提交后等待回执期间需保持可见等待态，避免重复提交。",
                            "详见 doc/features/REQ-DEMO/AR/design.md。")
-        self.assert_check_names("仓内路径")
+        self._put_in_appendix("口径以 PRD §3.2 为准。")
+        out = self.assert_check_names("仓内路径")
+        self.assertIn("：文档坐标「", out)
+        self.assertNotIn("queryLossState", out)
 
 
 
@@ -257,31 +269,6 @@ class TestRequirementIdInTitle(StoryBuildCase):
         self.rewrite_story(first, "# " + first[2:].replace(FEATURE, "").strip())
         out = self.assert_check_names("大标题：缺需求编号")
         self.assertIn(FEATURE, out, "报错要把该写的编号给出来")
-
-
-class TestRedlineScope(StoryBuildCase):
-    """逐类作用域：工程标识只管附录之外，文档坐标全篇判；一行命中几种坐标只报一条。"""
-
-    def _put_in_appendix(self, line: str) -> None:
-        """作者说明写在规约一节末尾：作者区，机器区之外。"""
-        text = self.story()
-        m = re.search(r"(?m)^### (?:\d+\.\d+\s+)?埋点", text)
-        self.assertIsNotNone(m, "未找到附录埋点小节")
-        self.story_path.write_text(text[:m.start()] + line + "\n\n" + text[m.start():], encoding="utf-8")
-
-    def test_a_doc_coordinate_in_the_appendix_is_named(self) -> None:
-        """附录里作者写的那部分同样随归档走：指向不随归档的文件，放在哪里读者都打不开。"""
-        self.init_audit()
-        self.assertEqual(0, self.check_output()[0])
-        self._put_in_appendix("口径以 PRD §3.2 为准。")
-        self.assert_check_names("：文档坐标「")
-
-
-    def test_identifiers_stay_legal_in_the_appendix(self) -> None:
-        """附录仍是工程标识的落点——顺手把它一起收紧，作者就无处可写了。"""
-        self.init_audit()
-        self._put_in_appendix("| 接口 | 用途 |\n|---|---|\n| queryLossState | 查挂失结果 |")
-        self.assertEqual(0, self.check_output()[0])
 
 
 class TheMachineZoneIsCheckedAgainstItsSource(StoryBuildCase):
@@ -520,52 +507,63 @@ class TheReadersRenderTheNativeObjects(unittest.TestCase):
         return out["rows"]
 
     def test_details_take_only_their_kind_and_keep_the_body_verbatim(self) -> None:
+        """同一次节点调用核配置/埋点按类取舍、原文保真、多指标按源顺序输出，以及增删换序重编号后仍认作投影原样。"""
         body = "开关名 `balance.refresh.enabled`。\n\n- 默认开启\n- 灰度 10%"
-        bp = {"story_details": [{"id": "c1", "kind": "configuration", "title": "刷新开关", "body": body, "evidence_refs": ["n1"]},
-                                {"id": "e1", "kind": "event", "title": "成功率", "body": "上报一次", "evidence_refs": ["n2"]}]}
-        text = "\n".join(self.rows("技术契约·配置项", bp))
-        self.assertIn(body, text)
-        self.assertIn("**刷新开关**", text, "配置项的标题仍加粗，不升成小节")
-        self.assertNotIn("上报一次", text, "别的类别混进来了")
-
-    def test_two_indicators_each_keep_their_own_definition(self) -> None:
-        """多指标、多流程的埋点：每个指标各自一段，按蓝图次序原样排出，不合并、不按事件数另起指标。"""
-        bp = {"story_details": [
+        bp_cfg = {"story_details": [
+            {"id": "c1", "kind": "configuration", "title": "刷新开关", "body": body, "evidence_refs": ["n1"]},
+            {"id": "e1", "kind": "event", "title": "成功率", "body": "上报一次", "evidence_refs": ["n2"]},
+        ]}
+        bp_events = {"story_details": [
             {"id": "e1", "kind": "event", "title": "预约成功率", "body": "分子提交成功，分母提交次数。", "evidence_refs": ["n1"]},
-            {"id": "e2", "kind": "event", "title": "取消恢复率", "body": "分子恢复成功，分母取消中断。", "evidence_refs": ["n2"]}]}
-        text = "\n".join(self.rows("埋点", bp))
-        self.assertLess(text.index("#### 预约成功率"), text.index("#### 取消恢复率"), "指标按合同登记的标题级成小节")
-        for body in ("分子提交成功，分母提交次数。", "分子恢复成功，分母取消中断。"):
-            self.assertEqual(1, text.count(body))
-        self.assertEqual([], self.gaps)
-
-    def test_metric_numbers_follow_the_source_order(self) -> None:
-        """指标换序、增删后重投再重编号：编号按蓝图次序连续，机器区摘要仍认得出是投影原样（编号不算改动）。"""
+            {"id": "e2", "kind": "event", "title": "取消恢复率", "body": "分子恢复成功，分母取消中断。", "evidence_refs": ["n2"]},
+        ]}
+        orders = [["甲成功率", "乙时延"], ["乙时延", "甲成功率"], ["乙时延", "甲成功率", "丙成功率"], ["丙成功率"]]
         script = (
             "import * as fs from 'node:fs';"
-            "const [readers, documents, contract, orders] = process.argv.slice(1);"
+            "const [readers, documents, contract, payload] = process.argv.slice(1);"
             "const { READERS } = await import(readers);"
             "const d = await import(documents);"
             "const c = JSON.parse(fs.readFileSync(contract, 'utf-8'));"
-            "const def = c.chapters.find(x => x.appendix).projection.sections['埋点'];"
-            "const out = [];"
-            "for (const order of JSON.parse(orders)) {"
+            "const sections = c.chapters.find(x => x.appendix).projection.sections;"
+            "const { bpCfg, bpEvents, orders } = JSON.parse(payload);"
+            "const cfgDef = sections['技术契约'].h4.find(x => x.title === '配置项');"
+            "const evDef = sections['埋点'];"
+            "const cfgRows = READERS[cfgDef.reader].rows({ blueprint: bpCfg }, cfgDef, '技术契约·配置项', []);"
+            "const evGaps = [];"
+            "const evRows = READERS[evDef.reader].rows({ blueprint: bpEvents }, evDef, '埋点', evGaps);"
+            "const orderOut = orders.map(order => {"
             "  const bp = { story_details: order.map(n => ({ id: 'e-' + n, kind: 'event', title: n, body: n + '的口径。', evidence_refs: ['n'] })) };"
-            "  const block = d.zoneBlock('埋点', '蓝图', READERS[def.reader].rows({ blueprint: bp }, def, '埋点', []));"
+            "  const block = d.zoneBlock('埋点', '蓝图', READERS[evDef.reader].rows({ blueprint: bp }, evDef, '埋点', []));"
             "  const text = d.renumberStory(['## 附录', '', '### 埋点', '', ...block, ''].join('\\n'), [{ title: '附录' }]);"
             "  const lines = text.split('\\n');"
-            "  out.push({ heads: lines.filter(l => l.startsWith('#### ')), edited: d.zoneHandEdited(lines, d.zoneSpan(lines, '埋点')) });"
-            "}"
-            "process.stdout.write(JSON.stringify(out));")
+            "  return { heads: lines.filter(l => l.startsWith('#### ')), edited: d.zoneHandEdited(lines, d.zoneSpan(lines, '埋点')) };"
+            "});"
+            "process.stdout.write(JSON.stringify({ cfgRows, evRows, evGaps, orderOut }));"
+        )
         documents = self.READERS.parent / "document.mjs"
-        orders = [["甲成功率", "乙时延"], ["乙时延", "甲成功率"], ["乙时延", "甲成功率", "丙成功率"], ["丙成功率"]]
-        proc = subprocess.run(["node", "--input-type=module", "-e", script, self.READERS.resolve().as_uri(),
-                               documents.resolve().as_uri(), str(self.CONTRACT), json.dumps(orders, ensure_ascii=False)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        payload = json.dumps({"bpCfg": bp_cfg, "bpEvents": bp_events, "orders": orders}, ensure_ascii=False)
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script, self.READERS.resolve().as_uri(),
+             documents.resolve().as_uri(), str(self.CONTRACT), payload],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
         self.assertEqual(0, proc.returncode, proc.stderr[-600:])
-        for order, got in zip(orders, json.loads(proc.stdout)):
-            self.assertEqual([f"#### 1.1.{i} {n}" for i, n in enumerate(order, 1)], got["heads"], order)
-            self.assertIsNone(got["edited"], f"重编号后的机器区被当成手改：{order}")
+        got = json.loads(proc.stdout)
+
+        cfg_text = "\n".join(got["cfgRows"])
+        self.assertIn(body, cfg_text)
+        self.assertIn("**刷新开关**", cfg_text, "配置项的标题仍加粗，不升成小节")
+        self.assertNotIn("上报一次", cfg_text, "别的类别混进来了")
+
+        ev_text = "\n".join(got["evRows"])
+        self.assertLess(ev_text.index("#### 预约成功率"), ev_text.index("#### 取消恢复率"), "指标按合同登记的标题级成小节")
+        for ev_body in ("分子提交成功，分母提交次数。", "分子恢复成功，分母取消中断。"):
+            self.assertEqual(1, ev_text.count(ev_body))
+        self.assertEqual([], got["evGaps"])
+
+        for order, res in zip(orders, got["orderOut"]):
+            self.assertEqual([f"#### 1.1.{i} {n}" for i, n in enumerate(order, 1)], res["heads"], order)
+            self.assertIsNone(res["edited"], f"重编号后的机器区被当成手改：{order}")
 
     def test_nothing_in_the_source_projects_nothing(self) -> None:
         """真源里没有这类对象：一行都不编，由结构判据要求作者写「不涉及：<依据>」。"""
@@ -757,20 +755,13 @@ class TestNumbering(StoryBuildCase):
     def subsections(self, text: str) -> list:
         return [l for l in text.split("\n") if l.startswith("### ")]
 
-    def test_a_missing_number_is_filled_in(self) -> None:
-        self.put_features("### 提交与回执\n\n提交之后停在等待态。\n")
-        self.assertIn("### 6.1 提交与回执", self.number())
-
-    def test_a_number_from_another_chapter_is_corrected(self) -> None:
-        """`### 4.1` 出现在第六章，「见 4.1」就指错地方——机器按它所在的章重编。"""
-        self.put_features("### 4.1 提交与回执\n\n提交之后停在等待态。\n")
-        self.assertIn("### 6.1 提交与回执", self.number())
-
     def test_out_of_order_numbers_are_resequenced(self) -> None:
-        self.put_features("### 6.3 提交与回执\n\n提交之后停在等待态。\n\n"
-                          "### 6.1 失败与重试\n\n失败之后可以重试。\n")
+        """跨父章前缀修正、错序重排与缺号补全一次验证。"""
+        self.put_features("### 4.1 提交与回执\n\n提交之后停在等待态。\n\n"
+                          "### 6.3 失败与重试\n\n失败之后可以重试。\n\n"
+                          "### 撤回说明\n\n撤回后恢复待提交。\n")
         subs = [s for s in self.subsections(self.number()) if s.startswith("### 6.")]
-        self.assertEqual(["### 6.1 提交与回执", "### 6.2 失败与重试"], subs)
+        self.assertEqual(["### 6.1 提交与回执", "### 6.2 失败与重试", "### 6.3 撤回说明"], subs)
 
     def test_running_it_twice_changes_nothing(self) -> None:
         self.put_features("### 提交与回执\n\n提交之后停在等待态。\n")
@@ -844,15 +835,12 @@ class TestNumberingIsAFixedPoint(unittest.TestCase):
         self.assertIn("## 业务流程\n", text, "夹具变了，用例要跟着改")
         return self.renumber(text.replace("## 业务流程\n", "## 业务流程\n\n" + extra, 1))
 
-    def test_a_numbered_story_is_a_fixed_point(self) -> None:
+    def test_a_de_numbered_story_comes_back_byte_for_byte(self) -> None:
+        import re
         text = self.numbered()
         self.assertRegex(text, r"(?m)^### \d+\.\d+ 状态与分支$", "小节没编上号，这条什么都没验")
         self.assertRegex(text, r"!\[图 \d+ · 提交页", "图没编上号，这条什么都没验")
         self.assertEqual(text, self.renumber(text))
-
-    def test_a_de_numbered_story_comes_back_byte_for_byte(self) -> None:
-        import re
-        text = self.numbered()
         stripped = "\n".join(re.sub(self.STRIP_FIGURE, "![", re.sub(self.STRIP_HEADING, r"\1 ", line))
                              for line in text.split("\n"))
         self.assertNotEqual(text, stripped, "去号版该和原稿不一样，否则这条什么都没验")
@@ -1087,35 +1075,29 @@ class TestNonPlaceholderChecksOnlyTwoThings(Step8Case):
         super().setUp()
         self.init_audit()
 
-    def test_a_chapter_with_only_a_title_is_named(self) -> None:
-        text = self.story()
-        m1 = re.search(r"(?m)^## (?:\d+\.\s*)?背景\n", text)
-        m2 = re.search(r"(?m)^## (?:\d+\.\s*)?术语", text)
-        self.assertIsNotNone(m1)
-        self.assertIsNotNone(m2)
-        self.story_path.write_text(text[:m1.end()] + "\n" + text[m2.start():], encoding="utf-8")
-        self.assert_check_names("只有标题没有正文")
-
     def test_a_leftover_template_placeholder_is_named(self) -> None:
+        """同份 Story 同时包含空章、单句合法章与残留模板占位符：空章与占位符各自点名，单句合法章不因长度下限被拦。"""
         text = self.story()
-        m = re.search(r"(?m)^## (?:\d+\.\s*)?术语", text)
-        self.assertIsNotNone(m)
-        self.story_path.write_text(text[:m.end()] + "\n\n{{在这里写本需求的术语}}\n" + text[m.end():], encoding="utf-8")
+        m_bg = re.search(r"(?m)^## (?:\d+\.\s*)?背景\n", text)
+        m_term = re.search(r"(?m)^## (?:\d+\.\s*)?术语", text)
+        m_scope = re.search(r"(?m)^## (?:\d+\.\s*)?范围\n", text)
+        m_sol = re.search(r"(?m)^## (?:\d+\.\s*)?业务方案", text)
+        self.assertIsNotNone(m_bg)
+        self.assertIsNotNone(m_term)
+        self.assertIsNotNone(m_scope)
+        self.assertIsNotNone(m_sol)
+        updated = (
+            text[:m_bg.end()] + "\n本需求把提交回执的等待态补齐。\n\n"
+            + text[m_term.start():m_term.end()] + "\n\n{{在这里写本需求的术语}}"
+            + text[m_term.end():m_scope.end()] + "\n"
+            + text[m_sol.start():]
+        )
+        self.story_path.write_text(updated, encoding="utf-8")
         out = self.assert_check_names("模板占位符")
         self.assertIn("{{在这里写本需求的术语}}", out)
-
-    def test_one_sentence_in_a_chapter_is_enough(self) -> None:
-        """最短正例：某章只有一句合法内容，不因为「太短」被拦。"""
-        text = self.story()
-        m1 = re.search(r"(?m)^## (?:\d+\.\s*)?背景\n", text)
-        m2 = re.search(r"(?m)^## (?:\d+\.\s*)?术语", text)
-        self.assertIsNotNone(m1)
-        self.assertIsNotNone(m2)
-        self.story_path.write_text(
-            text[:m1.end()] + "\n本需求把提交回执的等待态补齐。\n\n" + text[m2.start():],
-            encoding="utf-8")
-        _, out = self.check_output()
-        self.assertNotIn("只有标题没有正文", out)
+        self.assertIn("只有标题没有正文", out)
+        self.assertIn("范围", out)
+        self.assertNotIn("背景", out)
         for quota in ("至少", "不少于", "过短", "太短"):
             self.assertNotIn(quota, out, "有判据在拿长度下限说话：%s" % quota)
 
@@ -1395,36 +1377,31 @@ class ChaptersLandOneAtATime(Step8Case):
         self.assertEqual(0, self.run_build("skeleton").returncode)
         self.assertEqual(before, self.story_path.read_bytes())
 
-    def test_an_interrupted_run_reports_remaining_pending_chapters(self) -> None:
-        """第 4 章中断：skeleton 准确报出剩余待写章，已写章节不动。"""
+    def test_ten_chapters_land_without_ledgers(self) -> None:
+        """同一次增量成文走完：全待写状态 check 点名未写章；写完前 4 章后 skeleton 报剩余 6 章且已写章不动；续写余下 6 章后 project 与 check 通过且不产生旧逐单元台账。"""
+        self.init_audit()
+        pending_out = self.assert_check_names("待写 marker")
+        self.assertIn("背景", pending_out)
+
         titles = self.titles()
         for i, title in enumerate(titles[:4]):
             self.write_chapter(title, minimal_body(title, f"第 {i + 1} 章的正文。"))
         done = {t: self.chapter_text(t) for t in titles[:4]}
         proc = self.run_build("skeleton")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        out = (proc.stderr or "") + (proc.stdout or "")
-        self.assertIn("还剩 6 章带待写标记", out, "剩几章要报出来，恢复时才知道从哪续")
+        skel_out = (proc.stderr or "") + (proc.stdout or "")
+        self.assertIn("还剩 6 章带待写标记", skel_out, "剩几章要报出来，恢复时才知道从哪续")
         for title, before in done.items():
             with self.subTest(chapter=title):
                 self.assertEqual(before, self.chapter_text(title), "已完成的章被动过了")
 
-    def test_ten_chapters_land_without_ledgers(self) -> None:
-        """写满十章后跑 project 与 check，不产生旧逐单元台账。"""
         gone = ("source-units.json", "audit.json", "story-verdicts.md")
-        titles = self.titles()
-        for i, title in enumerate(titles):
+        for i, title in enumerate(titles[4:], start=4):
             self.write_chapter(title, minimal_body(title, f"第 {i + 1} 章的正文。"))
         self.assertEqual(0, self.run_build("project").returncode)
         self.check_output()
         for name in gone:
             self.assertFalse((self.src / name).exists(), f"check 之后冒出了 {name}")
-
-    def test_check_names_the_chapters_still_pending(self) -> None:
-        """骨架当成品交，要被点名——marker 是明确记号，判它不用读懂任何一句话。"""
-        self.init_audit()
-        out = self.assert_check_names("待写 marker")
-        self.assertIn("背景", out)
 
 
 _REAL_WITH_KNOWLEDGE: dict[Path, Path] = {}
@@ -1648,7 +1625,7 @@ class TheMachineZoneComesFromTheSource(RealRunCase):
     """
 
     def test_landing_the_appendix_projects_every_zone_the_blueprint_has(self) -> None:
-        """蓝图里有埋点明细：埋点一区；接口、数据、规约与材料清单归作者。"""
+        """蓝图里有埋点明细：埋点一区；接口、数据、规约与材料清单归作者；机器区无占位，且写作设计依据指向真实蓝图实体。"""
         self.build("skeleton")
         appendix = re.split(r"(?m)^## (?:\d+\.\s*)?附录", self.land_appendix(), maxsplit=1)[1]
         self.assertIn("story-build:begin 埋点 ", appendix)
@@ -1657,28 +1634,10 @@ class TheMachineZoneComesFromTheSource(RealRunCase):
         self.assertIn("服务端返回的受理状态决定后续处理路径。", appendix, "作者写的那一句丢了")
         self.assertIn("产品需求给出了业务规则。", appendix, "作者写的材料清单丢了")
 
-    def test_the_machine_zone_holds_no_placeholder(self) -> None:
-        self.build("skeleton")
-        appendix = re.split(r"(?m)^## (?:\d+\.\s*)?附录", self.land_appendix(), maxsplit=1)[1]
         for zone in appendix.split("<!-- story-build:begin ")[1:]:
             body = zone.split("<!-- story-build:end -->", 1)[0]
             self.assertNotIn("{{", body, "机器区里有作者要填的占位")
 
-    def test_reprojection_follows_the_source(self) -> None:
-        """蓝图修订了，重投影跟上；作者区一个字节不动。"""
-        self.build("skeleton")
-        self.land_appendix()
-        design_kit.change_blueprint(self.root, "AR90006", ACCESS, "统计点：签约成功时上报一次。", "统计点：签约成功时上报一次，失败不报。")
-        self.build("project")
-        story = self.story()
-        self.assertIn("签约成功时上报一次，失败不报。", story, "重投影没跟上真源")
-        self.assertIn("服务端返回的受理状态决定后续处理路径。", story)
-        self.assertIn("产品需求给出了业务规则。", story)
-
-    def test_the_appendix_basis_points_at_real_blueprint_objects(self) -> None:
-        """写作设计里附录各节的「依据」引用的原生地址要在当前蓝图里；指不到的点名，check --draft 拦截。"""
-        self.build("skeleton")
-        self.land_appendix()
         plan = self.feature / "AR" / "story-src" / "story-template.md"
         base = plan.read_text(encoding="utf-8")
         head = base[:base.index("### 10-appendix")] + "### 10-appendix\n"
@@ -1690,6 +1649,17 @@ class TheMachineZoneComesFromTheSource(RealRunCase):
         plan.write_text(head + skeleton.format(ref="view:development/node:wallet-main-module"), encoding="utf-8")
         code_ok, out_ok = self.check_draft_output()
         self.assertEqual(0, code_ok, out_ok)
+
+    def test_reprojection_follows_the_source(self) -> None:
+        """蓝图修订了，重投影跟上；作者区一个字节不动。"""
+        self.build("skeleton")
+        self.land_appendix()
+        design_kit.change_blueprint(self.root, "AR90006", ACCESS, "统计点：签约成功时上报一次。", "统计点：签约成功时上报一次，失败不报。")
+        self.build("project")
+        story = self.story()
+        self.assertIn("签约成功时上报一次，失败不报。", story, "重投影没跟上真源")
+        self.assertIn("服务端返回的受理状态决定后续处理路径。", story)
+        self.assertIn("产品需求给出了业务规则。", story)
 
 
 class ProjectionRefusesToInventContent(RealRunCase):
@@ -2036,11 +2006,6 @@ class TestRequiredStructureIsMinimalButReal(StoryBuildCase):
         self.assertEqual(1, n, f"未在 story.md 找到章节「{title}」")
         self.story_path.write_text(updated, encoding="utf-8")
 
-    def test_one_bare_id_column_is_not_acceptance_evidence(self) -> None:
-        self.set_chapter("验收", "| 编号 |\n|---|\n| AC-1 |\n")
-        out = self.assert_check_names("通过条件")
-        self.assertIn("验收", out)
-
     def test_a_helper_table_before_the_real_one_does_not_hide_it(self) -> None:
         """验收章前面先放一张「编号／说明」对照表、后面才是完整验收表——这一章是齐的。
 
@@ -2055,11 +2020,17 @@ class TestRequiredStructureIsMinimalButReal(StoryBuildCase):
         self.assertEqual(0, code, out)
 
     def test_columns_split_across_two_tables_still_fail(self) -> None:
-        """凭据散在两张表里要读者自己拼，那不是凭据——不跨表拼列。"""
-        self.set_chapter("验收",
-                         "| 编号 | 说明 |\n|---|---|\n| AC-1 | 提交成功 |\n\n"
-                         "| 场景 | 可观察的通过条件 |\n|---|---|\n| 提交成功 | 显示受理单编号 |\n")
-        self.assert_check_names("通过条件")
+        """凭据散在两张表里不跨表拼列，只有空编号列也不充数。"""
+        for kind, body in (
+            ("split_across_tables",
+             "| 编号 | 说明 |\n|---|---|\n| AC-1 | 提交成功 |\n\n"
+             "| 场景 | 可观察的通过条件 |\n|---|---|\n| 提交成功 | 显示受理单编号 |\n"),
+            ("bare_id_column", "| 编号 |\n|---|\n| AC-1 |\n"),
+        ):
+            with self.subTest(kind=kind):
+                self.set_chapter("验收", body)
+                out = self.assert_check_names("通过条件")
+                self.assertIn("验收", out)
 
     def test_renamed_columns_in_one_table_pass(self) -> None:
         """列名按本需求换说法、加列都合法——判的是这几件事在不在同一张表里。"""
@@ -2182,18 +2153,19 @@ class TestMaterialListMatchesTheManifest(Step8Case):
         self.assertNotIn("不在本轮来源集合里", out)
 
     def test_a_missing_material_is_named(self) -> None:
-        """漏一份等于那份材料没人知道——读者据这一节把材料找出来。"""
+        """漏一份原件、误列本轮生成件、或同一原件写两行均在同一材料清单轮验被点名。"""
         self.rewrite_story(self.LISTED, f"| 甲需求 PRD [prd.md]({self.PRD}) "
                                         "| [别的](story-src/story-template.md) | 状态取值 |")
-        out = self.assert_check_names("少了来源 RR/prd.md")
-        self.assertIn("是本轮生成件", out)
+        out_missing = self.assert_check_names("少了来源 RR/prd.md")
+        self.assertIn("是本轮生成件", out_missing)
+        self.assertIn("story-src/story-template.md", out_missing)
 
-    def test_an_intermediate_product_is_named(self) -> None:
-        """本轮自己生成的记录不是来源，进了清单就把它变成倾倒区。"""
-        self.rewrite_story(self.LISTED, self.LISTED
-                           + "\n| 落点账 [写作设计](story-src/story-template.md) | [写作设计](story-src/story-template.md) | 本轮记录 |")
-        out = self.assert_check_names("是本轮生成件")
-        self.assertIn("story-src/story-template.md", out)
+        self.rewrite_story(
+            f"| 甲需求 PRD [prd.md]({self.PRD}) | [别的](story-src/story-template.md) | 状态取值 |",
+            f"| 甲需求 PRD [prd.md]({self.PRD}) | [prd.md]({self.PRD}) | 一 |\n"
+            f"| 总体 [prd.md]({self.PRD}) | [prd.md]({self.PRD}) | 二 |",
+        )
+        self.assert_check_names("写在了 2 行")
 
     def test_without_a_manifest_the_check_says_it_did_not_run(self) -> None:
         (self.src / "materials.json").unlink()
@@ -2254,11 +2226,6 @@ class TestMaterialListMatchesTheManifest(Step8Case):
         _, out = self.check_output()
         for word in ("少了来源", "材料清单」第", "解析不了", "点不开"):
             self.assertNotIn(word, out, out[:800])
-
-    def test_an_original_written_in_two_rows_is_named(self) -> None:
-        self.rewrite_story(self.LISTED, f"| 甲需求 PRD [prd.md]({self.PRD}) | [prd.md]({self.PRD}) | 一 |\n"
-                                        f"| 总体 [prd.md]({self.PRD}) | [prd.md]({self.PRD}) | 二 |")
-        self.assert_check_names("写在了 2 行")
 
     def test_a_pending_original_cannot_be_listed_instead_of_imported(self) -> None:
         """还在来源收件箱里的件不能拿作者表的一行代替导入。"""

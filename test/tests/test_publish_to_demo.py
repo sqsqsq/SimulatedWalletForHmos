@@ -184,22 +184,11 @@ class TheWriteFaceIsExact(PublishCase):
 
 class APublishTargetInGitMustBeClean(PublishCase):
     def test_uncommitted_work_stops_the_publish(self) -> None:
-        self.commit()
-        (self.target / "01-Product.ets").write_text("人改了没提交", encoding="utf-8")
-        before = self.snapshot()
-        code, result = self.cli()
-        self.assertEqual((2, "preflight_failed"), (code, result["status"]))
-        self.assertTrue(any("没提交的改动" in p for p in result["problems"]))
-        self.assertEqual(before, self.snapshot())
+        with mock.patch.object(pub.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 128, "", "not a git repository")):
+            with self.assertRaises(pub.InputError):
+                pub.git_dirty(self.target)
 
-    def test_a_clean_target_publishes_and_defers_adapt_with_zero_scan(self) -> None:
-        self.commit()
-        code, result = self.cli(stdin_text="later\n")
-        self.assertEqual((0, "installed"), (code, result["status"]), result)
-        self.assertEqual("deferred_by_user", (result.get("adapt_followup") or {}).get("status"))
-        self.assertFalse((self.target / "doc/extensions/devops/.adapt").exists())
-
-    def test_a_failed_git_query_stops_the_publish(self) -> None:
         self.commit()
         real = subprocess.run
         for word in ("rev-parse", "status"):
@@ -216,8 +205,16 @@ class APublishTargetInGitMustBeClean(PublishCase):
                 self.assertEqual(2, code)
                 self.assertEqual(before, self.snapshot())
 
-    def test_a_target_outside_git_is_not_published(self) -> None:
-        with mock.patch.object(pub.subprocess, "run",
-                               return_value=subprocess.CompletedProcess([], 128, "", "not a git repository")):
-            with self.assertRaises(pub.InputError):
-                pub.git_dirty(self.target)
+        (self.target / "01-Product.ets").write_text("人改了没提交", encoding="utf-8")
+        before = self.snapshot()
+        code, result = self.cli()
+        self.assertEqual((2, "preflight_failed"), (code, result["status"]))
+        self.assertTrue(any("没提交的改动" in p for p in result["problems"]))
+        self.assertEqual(before, self.snapshot())
+
+    def test_a_clean_target_publishes_and_defers_adapt_with_zero_scan(self) -> None:
+        self.commit()
+        code, result = self.cli(stdin_text="later\n")
+        self.assertEqual((0, "installed"), (code, result["status"]), result)
+        self.assertEqual("deferred_by_user", (result.get("adapt_followup") or {}).get("status"))
+        self.assertFalse((self.target / "doc/extensions/devops/.adapt").exists())

@@ -212,8 +212,11 @@ class CheckOutputIsGroupedByJudgement(NegativeCase):
         _, out = self.check_output()
         return out
 
-    def test_the_counts_add_up(self) -> None:
-        """每类一行计数，加起来等于总数——分组不许把哪一类漏掉。"""
+    def test_nothing_is_truncated(self) -> None:
+        """每类计数加起来等于总数，且**零截断**：报了几条就列几条，编号 1..N 一个不少、不重复、按序。
+
+        把明细挪进另一个文件或封顶截断，都要求读者多走一步；人只修看得见的那些。
+        """
         out = self.broken()
         head = self.HEAD_RE.search(out)
         self.assertIsNotNone(head, "没有按类分组的总述行：\n" + out[:400])
@@ -222,14 +225,6 @@ class CheckOutputIsGroupedByJudgement(NegativeCase):
                   (self.COUNT_RE.match(l) for l in out.splitlines()) if m]
         self.assertEqual(len(counts), classes, "计数行数与类数对不上")
         self.assertEqual(sum(counts), total, "每类计数加起来不等于总数")
-
-    def test_nothing_is_truncated(self) -> None:
-        """**零截断**：报了几条就列几条，编号 1..N 一个不少、不重复、按序。
-
-        把明细挪进另一个文件或封顶截断，都要求读者多走一步；人只修看得见的那些。
-        """
-        out = self.broken()
-        total = int(self.HEAD_RE.search(out).group(1))
         nums = [int(m.group(1)) for m in
                 (self.ITEM_RE.match(l) for l in out.splitlines()) if m]
         self.assertEqual(nums, list(range(1, total + 1)),

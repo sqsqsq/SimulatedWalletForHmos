@@ -75,6 +75,10 @@ class TheHostRunsAScriptLikeTheCommandLine(unittest.TestCase):
         for line in ("KnowledgeError: 不合协议", "[cause]: Error: 底层"):
             self.assertIn(line, real.stderr)
             self.assertIn(line, host.stderr, "未捕获异常的写法与命令行不同")
+        missing_host, missing_real = self.both(["node", str(self.root / "没有这个.mjs")])
+        self.assertNotEqual(0, missing_host.returncode)
+        self.assertEqual(missing_real.returncode, missing_host.returncode)
+        self.assertIn("没有这个.mjs", missing_host.stderr)
 
     def test_argv_cwd_and_env_belong_to_the_request(self) -> None:
         script = write(self.root, "who.mjs", """
@@ -140,11 +144,6 @@ class TheHostRunsAScriptLikeTheCommandLine(unittest.TestCase):
                 real = bridge._real_run(["node", str(script)], capture_output=True, **kwargs)
                 self.assertEqual((real.returncode, real.stdout, real.stderr), (host.returncode, host.stdout, host.stderr))
 
-    def test_a_missing_script_fails_like_the_command_line(self) -> None:
-        host, real = self.both(["node", str(self.root / "没有这个.mjs")])
-        self.assertEqual(real.returncode, host.returncode)
-        self.assertIn("没有这个.mjs", host.stderr)
-
     def test_commands_from_another_thread_start_real_processes(self) -> None:
         """宿主一次只执行一条请求：用例自己开线程起的命令照常起真实进程。"""
         script = write(self.root, "t.mjs", "console.log('ok');\n")
@@ -184,16 +183,14 @@ class PythonCommandsKeepTheRealProcess(unittest.TestCase):
             subprocess.run([sys.executable, str(script)], capture_output=True, timeout=0.5)
         self.assertEqual(before, bridge.jobs)
 
-    def test_the_product_help_is_byte_for_byte_the_real_interpreter(self) -> None:
-        """产品入口在解析参数时就退出的输出（如 --help）不经任何包装：编码现象按真实解释器原样留给测试看见。"""
-        args = [sys.executable, str(FLOW), "--help"]
+    def test_a_node_command_inside_a_python_script_stays_a_real_process(self) -> None:
+        """产品入口在解析参数时就退出的输出（如 --help）与 Python 脚本里再起的 node 均不进宿主，字节与真实解释器一致。"""
+        help_args = [sys.executable, str(FLOW), "--help"]
         before = bridge.jobs
-        mine = subprocess.run(args, capture_output=True)
-        real = bridge._real_run(args, capture_output=True)
+        mine = subprocess.run(help_args, capture_output=True)
+        real = bridge._real_run(help_args, capture_output=True)
         self.assertEqual(before, bridge.jobs)
         self.assertEqual((real.returncode, real.stdout, real.stderr), (mine.returncode, mine.stdout, mine.stderr))
-
-    def test_a_node_command_inside_a_python_script_stays_a_real_process(self) -> None:
         mjs = write(self.dir, "x.mjs", "console.log('来自 node');\n")
         script = write(self.dir, "calls_node.py", f"""
             import subprocess, sys

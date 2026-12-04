@@ -56,16 +56,14 @@ class DriftCase(unittest.TestCase):
         self.assertEqual((0, "same_version"), (code, result["status"]))
         self.assertNotIn("note", result)
 
-    def test_same_version_different_build_is_reported_as_a_fact(self) -> None:
-        code, result = self.run_check(self.manifest("3.0.0", "aaa"), self.manifest("3.0.0", "bbb"))
-        self.assertEqual(0, code)
-        self.assertIn("不代表两侧文件一致", result["note"])
-        self.assertEqual(("aaa", "bbb"), (result["main"]["source_commit"], result["demo"]["source_commit"]))
-
     def test_a_version_difference_points_at_the_integration_protocol(self) -> None:
         code, result = self.run_check(self.manifest("3.1.0"), self.manifest("3.0.0"))
         self.assertEqual((1, "version_differs"), (code, result["status"]))
         self.assertIn("接入协议", result["guide"])
+        same_ver_code, same_ver_result = self.run_check(self.manifest("3.0.0", "aaa"), self.manifest("3.0.0", "bbb"))
+        self.assertEqual(0, same_ver_code)
+        self.assertIn("不代表两侧文件一致", same_ver_result["note"])
+        self.assertEqual(("aaa", "bbb"), (same_ver_result["main"]["source_commit"], same_ver_result["demo"]["source_commit"]))
 
     def test_read_failures_are_exit_two(self) -> None:
         cases = {

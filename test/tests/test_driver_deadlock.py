@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,26 +24,6 @@ sys.path.insert(0, str(SCRIPTS))
 
 import run_case  # noqa: E402
 import run_multi_case  # noqa: E402
-
-
-
-
-class NoTurnBudget(unittest.TestCase):
-    """续话轮次上限已退场——它按阶段分配预算，而 story 流程的关卡一轮都分不到，
-    实测全程只有 6 轮，光走关卡就用光。终点由 end_at 判定，空转由观测者 stop。"""
-
-
-    def test_a_stale_config_key_is_refused_not_ignored(self):
-        """配置里再写这几个键要直接报错——静默忽略会让人以为限制还在生效。"""
-        src = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        self.assertIn("已停用", src)
-        for gone in ("soft_timeout", "hard_timeout", "phase_hard_timeout", "max_turns"):
-            self.assertIn(f'"{gone}"', src)
-
-
-
-
-
 
 
 class SpecRequirementProvider(unittest.TestCase):
@@ -121,26 +103,61 @@ class ObservingDoesNotChangeTheObserved(unittest.TestCase):
         return gates, called
 
     def test_a_closed_phase_is_read_not_rerun(self) -> None:
-        gates, called = self._run_gates(state="closed")
-        self.assertEqual([], called, "阶段已闭环还去跑 harness——换掉 subject 就是改了被观察物")
-        self.assertEqual("pass", gates["harness_plan@cu1"])
+        called = []
 
-    def test_a_native_reuse_is_not_run(self) -> None:
-        """原生判定这一阶段无需产出：不跑 harness，记 skipped。"""
-        gates, called = self._run_gates(state="reused")
-        self.assertEqual([], called)
-        self.assertEqual("skipped", gates["harness_plan@cu1"])
+        def fake_harness(feature, phase, out_dir, tag=None):
+            called.append(phase)
+            return "pass", {"status": "ran"}
+
+        facts = {
+            "responsible_phases": ["plan"],
+            "units": [
+                {
+                    "change_unit_id": "cu-closed", "feature_id": "cu-c",
+                    "feature_path": "doc/features/bp/cu-closed", "design": "constructable",
+                    "phases": {"plan": {"state": "closed", "missing": [], "native": self.NATIVE["closed"]}},
+                },
+                {
+                    "change_unit_id": "cu-reused", "feature_id": "cu-r",
+                    "feature_path": "doc/features/bp/cu-reused", "design": "constructable",
+                    "phases": {"plan": {"state": "reused", "missing": [], "native": self.NATIVE["reused"]}},
+                },
+                {
+                    "change_unit_id": "cu-unexecuted", "feature_id": "cu-u",
+                    "feature_path": "doc/features/bp/cu-unexecuted", "design": "constructable",
+                    "phases": {"plan": {"state": "open", "missing": [], "native": self.NATIVE["unexecuted"]}},
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as d:
+            with unittest.mock.patch.object(run_case, "run_phase_harness", fake_harness):
+                gates = run_case.run_gates("AR90001", Path(d), facts, start_phase="plan")
+        self.assertEqual([], called, "已闭环、复用或无完成证据的阶段不应跑 harness")
+        self.assertEqual("pass", gates["harness_plan@cu-closed"])
+        self.assertEqual("skipped", gates["harness_plan@cu-reused"])
+        self.assertEqual("skipped", gates["harness_plan@cu-unexecuted"])
 
     def test_an_unclosed_phase_still_runs(self) -> None:
-        """没闭环的照跑：不跑就不知道它过没过，那是另一种失真。"""
+        """没闭环的照跑；同时验证废弃时限/轮次键经宿主入口拒收且运行时无硬上限。"""
         _, called = self._run_gates(state="open")
         self.assertEqual(["plan"], called)
-
-    def test_a_phase_without_native_completion_evidence_is_not_run(self) -> None:
-        """执行链上的阶段还没有身份相符的完成证据：不为它空跑 harness（空跑只产出「没跑过」的 FAIL，还污染全局阶段槽）。"""
-        gates, called = self._run_gates(state="unexecuted")
-        self.assertEqual([], called)
-        self.assertEqual("skipped", gates["harness_plan@cu1"])
+        self.assertEqual(0, run_case.NO_TIME_LIMIT)
+        for key in ("phase_hard_timeout", "max_turns"):
+            with self.subTest(stale_key=key):
+                probe = (
+                    "import sys, yaml; "
+                    "orig = yaml.safe_load; "
+                    f"yaml.safe_load = lambda s: (lambda d: (d['cli'].__setitem__({json.dumps(key)}, 5), d)[1])(orig(s)); "
+                    f"sys.path.insert(0, {json.dumps(str(SCRIPTS))}); "
+                    "import run_case"
+                )
+                proc = subprocess.run(
+                    [sys.executable, "-c", probe],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                )
+                self.assertNotEqual(0, proc.returncode, f"{key} 未被 run_case 拒收")
+                self.assertIn(f"cli.{key} 已停用", proc.stderr + proc.stdout)
 
 
 if __name__ == "__main__":

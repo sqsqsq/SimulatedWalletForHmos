@@ -102,21 +102,15 @@ class ThePlanIsShownOnlyWhenItFits(unittest.TestCase):
         self.assertEqual("规划里没有对应这一问：按 answered 只答所问", got["plan_note"])
         self.assertEqual("模型的那一问", got["question"])
 
-    def test_a_gate_in_another_phase_does_not_get_it_either(self) -> None:
-        self.assertIsNone(self.request(self.record("story_gate", "plan"))["planned_step_id"])
-
-    def test_story_and_spec_do_not_take_each_others_stances(self) -> None:
-        record = self.record("story_gate", "story")
-        self.assertIsNone(self.request(record)["planned_step_id"], "story 阶段展示了 spec 的立场")
-        record = self.record("story_gate", "spec")
-        record["interaction_script"][0]["expected_phase"] = "story"
-        self.assertIsNone(self.request(record)["planned_step_id"], "spec 阶段展示了 story 的立场")
-
     def test_an_unknown_phase_only_gets_a_candidate_not_ready(self) -> None:
         got = self.request(self.record("story_gate", None))
         self.assertEqual([("enter-plan", False)], [(c["id"], c["phase_ready"]) for c in got["candidate_steps"]])
 
     def test_a_matching_gate_gets_the_stance_as_a_candidate(self) -> None:
+        for wrong_phase in ("plan", "story"):
+            with self.subTest(wrong_phase=wrong_phase):
+                self.assertIsNone(self.request(self.record("story_gate", wrong_phase))["planned_step_id"],
+                                  f"{wrong_phase} 阶段跨阶段消费了 spec 立场")
         got = self.request(self.record("story_gate", "spec"))
         self.assertEqual("enter-plan", got["planned_step_id"])
         self.assertEqual("候选，需按完整问题核立场", got["plan_note"])
@@ -597,16 +591,34 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
         self.assertEqual((1, 1), (summary["received"], summary["not_received"]))
 
     def test_an_earlier_receipt_only_gives_the_order_not_this_delivery(self) -> None:
-        """同字节的导入记录早于本次投放：只能证明先后与字节相同，记 ordered_only 并注明粒度，
-        不把它说成本次投放已被接收。"""
-        payload = self.deliver()
-        items = self.delivered(payload)
+        """同字节导入早于投放记 ordered_only；早于投放或缺时刻的 absent 均不记本次 not_received，记 unknown。"""
+        before = self.deliver()
+        items = self.delivered(before)
         self.write_import(items["local_material"], acquired_at="2020-01-01T00:00:00+08:00")
+        self.write_fetch(items["system"], fetched_at="2020-01-01T00:00:00+08:00", status="absent")
         summary = rc.reconcile_update_receipts(self.run, self.feature)
-        local = self.delivered(self.record())["local_material"]["receipt"]
+        after = self.record()
+        reconciled = self.delivered(after)
+        local = reconciled["local_material"]["receipt"]
         self.assertEqual(("ordered_only", "sequence_only"), (local["status"], local["granularity"]))
         self.assertIn("早于本次投放", local["why"])
-        self.assertEqual(1, summary["ordered_only"])
+        system = reconciled["system"]["receipt"]
+        self.assertEqual("unknown", system["status"], "早于投放的否定回执被判成本次没收到")
+        self.assertIn("早于本次投放", system["why"])
+        self.assertEqual((1, 0), (summary["ordered_only"], summary["not_received"]))
+        self.assert_summary_matches_items(after)
+        self.assert_delivery_kept(before, after)
+
+        # 同一投放，否定回执没有时刻同样不可判，不把「读不到时刻」当成「投放之后」
+        self.write_fetch(items["system"], fetched_at="", status="absent")
+        summary2 = rc.reconcile_update_receipts(self.run, self.feature)
+        after2 = self.record()
+        system2 = self.delivered(after2)["system"]["receipt"]
+        self.assertEqual("unknown", system2["status"])
+        self.assertIn("没有可比的时刻", system2["why"])
+        self.assertEqual(0, summary2["not_received"])
+        self.assert_summary_matches_items(after2)
+        self.assert_delivery_kept(before, after2)
 
     def test_a_missing_or_conflicting_batch_receipt_is_unknown_not_received(self) -> None:
         """同一投放、总回执 SHA 与时间不变，只移走批次回执或把其中 SHA 改成另一版：
@@ -633,12 +645,13 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
                 self.assert_delivery_kept(before, after)
 
     def test_batch_identity_or_bytes_conflicts_are_unknown_not_received(self) -> None:
-        """同一投放、总回执时间/SHA/字节不变，只改批次回执的需求单号、条目主人或字节数：
+        """同一投放、总回执时间/SHA/字节不变，只改批次回执的需求单号、条目主人、字节数或 saved 落点：
         两边的原值都保留并记 unknown，不再按「批次可核」判 received；原始投放字段逐件不变。"""
         for name, change in (
             ("批次 reqNo 指向另一需求", lambda doc, item: doc.__setitem__("reqNo", "AR-other")),
             ("批次条目 ticket 指向另一需求", lambda doc, item: doc["items"][0].__setitem__("ticket", "AR-other")),
             ("批次字节数与总回执冲突", lambda doc, item: doc["items"][0].__setitem__("bytes", item["bytes"] + 9)),
+            ("批次条目 saved 指另一批目录", lambda doc, item: doc["items"][0].__setitem__("saved", "inbox/review/different-batch/review-feedback.md")),
         ):
             with self.subTest(name):
                 self.reset()
@@ -656,61 +669,16 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
                 self.assertEqual("mismatch", system["batch"])
                 self.assertTrue(system.get("conflicts"), "冲突两边的原值没有留下")
                 self.assertIn("field", system["conflicts"][0])
+                if "saved" in name:
+                    conflict = next(c for c in system["conflicts"] if c["field"] == "saved")
+                    self.assertEqual(("inbox/review/fetch-20261119-180000/review-feedback.md",
+                                      "inbox/review/different-batch/review-feedback.md"),
+                                     (conflict["total"]["value"], conflict["batch"]["value"]))
+                    self.assertIn("fetched.json", conflict["total"]["source"])
+                    self.assertIn(".receipt.json", conflict["batch"]["source"])
                 self.assertEqual(0, summary["received"])
                 self.assert_summary_matches_items(after)
                 self.assert_delivery_kept(before, after)
-
-    def test_a_batch_entry_saved_pointing_to_another_batch_is_unknown_not_received(self) -> None:
-        """同一需求、同名件、时间/SHA/字节数不动，只把批次明细的 saved 改成另一批目录，总回执 saved
-        与 review_out 仍指原批：三处落点归一后前两者不是同一原件，系统件记 unknown，`conflicts` 留下
-        总回执与批次条目两边的原值，不再按「批次可核」判 received。"""
-        before = self.deliver()
-        items = self.delivered(before)
-        self.write_import(items["local_material"], acquired_at="2099-01-01T00:00:01+08:00")
-        self.write_fetch(items["system"], fetched_at="2099-01-01T00:00:00+08:00")
-        path = self.feature / "inbox" / "review" / "fetch-20261119-180000" / ".receipt.json"
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        doc["items"][0]["saved"] = "inbox/review/different-batch/review-feedback.md"
-        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        summary = rc.reconcile_update_receipts(self.run, self.feature)
-        after = self.record()
-        system = self.delivered(after)["system"]["receipt"]
-        self.assertEqual(("unknown", "mismatch"), (system["status"], system["batch"]),
-                         "批次条目 saved 指别处仍被判 received")
-        conflict = next(c for c in system["conflicts"] if c["field"] == "saved")
-        self.assertEqual(("inbox/review/fetch-20261119-180000/review-feedback.md",
-                          "inbox/review/different-batch/review-feedback.md"),
-                         (conflict["total"]["value"], conflict["batch"]["value"]),
-                         "冲突两边原值没有留下")
-        self.assertIn("fetched.json", conflict["total"]["source"])
-        self.assertIn(".receipt.json", conflict["batch"]["source"])
-        self.assertEqual((1, 1), (summary["received"], summary["unknown"]))
-        self.assert_summary_matches_items(after)
-        self.assert_delivery_kept(before, after)
-
-    def test_a_review_out_pointing_to_another_directory_is_unknown_not_received(self) -> None:
-        """只把总回执的 review_out 改成另一个目录，saved 仍在原批：review_out 不是该原件所属的
-        评审批次，系统件记 unknown，`conflicts` 留下总回执与批次回执两边的原值。"""
-        before = self.deliver()
-        items = self.delivered(before)
-        self.write_import(items["local_material"], acquired_at="2099-01-01T00:00:01+08:00")
-        self.write_fetch(items["system"], fetched_at="2099-01-01T00:00:00+08:00")
-        path = self.feature / "AR" / "story-src" / "fetched.json"
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        doc["review_out"] = "inbox/review/different-batch"
-        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        summary = rc.reconcile_update_receipts(self.run, self.feature)
-        after = self.record()
-        system = self.delivered(after)["system"]["receipt"]
-        self.assertEqual(("unknown", "mismatch"), (system["status"], system["batch"]),
-                         "review_out 指别的目录仍被判 received")
-        conflict = next(c for c in system["conflicts"] if c["field"] == "review_out")
-        self.assertEqual(("inbox/review/different-batch", "inbox/review/fetch-20261119-180000"),
-                         (conflict["total"]["value"], conflict["batch"]["value"]),
-                         "冲突两边原值没有留下")
-        self.assertEqual(1, summary["unknown"])
-        self.assert_summary_matches_items(after)
-        self.assert_delivery_kept(before, after)
 
     def test_equivalent_relative_and_absolute_review_locations_stay_received(self) -> None:
         """同一原件的相对/绝对等价写法不是位置冲突：批次条目 saved、总回执 saved 或 review_out 用
@@ -1089,10 +1057,10 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
         self.assert_delivery_kept(before, after)
 
     def test_review_locations_escaping_the_feature_root_are_unknown(self) -> None:
-        """落点逃出需求根按现有规则不认：批次条目 saved 或 review_out 指 ../outside 都不是同一原件/
-        同一批次，系统件记 unknown，并保留回执写下的原值。"""
+        """落点指别处或逃出需求根按规则不认：保留两边原值记 unknown，并保持原始投放记录不变。"""
         for name, mutate in (("批次条目 saved 逃出需求根", "batch_saved"),
-                             ("review_out 逃出需求根", "review_out")):
+                             ("review_out 逃出需求根", "review_out"),
+                             ("review_out 指向另一目录", "review_out_other")):
             with self.subTest(name):
                 self.reset()
                 before = self.deliver()
@@ -1106,15 +1074,20 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
                 else:
                     path = self.feature / "AR" / "story-src" / "fetched.json"
                     doc = json.loads(path.read_text(encoding="utf-8"))
-                    doc["review_out"] = "../outside"
+                    doc["review_out"] = "../outside" if mutate == "review_out" else "inbox/review/different-batch"
                 path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
                 summary = rc.reconcile_update_receipts(self.run, self.feature)
                 after = self.record()
                 system = self.delivered(after)["system"]["receipt"]
-                self.assertEqual("unknown", system["status"], f"{name}：逃出需求根的落点仍被判 received")
+                self.assertEqual("unknown", system["status"], f"{name}：冲突落点仍被判 received")
                 conflict = system["conflicts"][-1]
                 self.assertEqual("saved" if mutate == "batch_saved" else "review_out", conflict["field"])
-                self.assertIn("../outside", str(conflict["got"]))
+                if mutate == "review_out_other":
+                    self.assertEqual("mismatch", system["batch"])
+                    self.assertEqual(("inbox/review/different-batch", "inbox/review/fetch-20261119-180000"),
+                                     (conflict["total"]["value"], conflict["batch"]["value"]))
+                else:
+                    self.assertIn("../outside", str(conflict["got"]))
                 self.assertEqual(1, summary["unknown"])
                 self.assert_summary_matches_items(after)
                 self.assert_delivery_kept(before, after)
@@ -1208,50 +1181,20 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
         self.assert_summary_matches_items(after)
         self.assert_delivery_kept(before, after)
 
-    def test_an_earlier_absent_receipt_is_not_this_deliverys(self) -> None:
-        """早于投放的 absent 不可归入本次投放：不记本次 not_received，记 unknown 并写明回执早于投放；
-        回执没有时刻时同样不可判，不把「读不到时刻」当成「投放之后」。"""
-        for name, fetched_at in (("回执早于投放", "2020-01-01T00:00:00+08:00"), ("回执没有时刻", "")):
-            with self.subTest(name):
-                self.reset()
-                before = self.deliver()
-                items = self.delivered(before)
-                self.write_fetch(items["system"], fetched_at=fetched_at, status="absent")
-                summary = rc.reconcile_update_receipts(self.run, self.feature)
-                after = self.record()
-                system = self.delivered(after)["system"]["receipt"]
-                self.assertEqual("unknown", system["status"], f"{name}：否定回执被判成本次没收到")
-                self.assertEqual(0, summary["not_received"])
-                self.assert_summary_matches_items(after)
-                self.assert_delivery_kept(before, after)
-                if fetched_at:
-                    self.assertIn("早于本次投放", system["why"])
-                else:
-                    self.assertIn("没有可比的时刻", system["why"])
-
-    def test_a_local_import_without_a_time_is_not_an_exact_receipt(self) -> None:
-        """本地件同 SHA 但没有导入时刻：不可比就不是「不更早」，记 unknown，不判 received/exact。"""
+    def test_a_fetch_receipt_without_a_time_is_not_an_exact_receipt(self) -> None:
+        """本地件同 SHA 缺导入时刻、系统件同 SHA 批次可核但取材回执缺时刻：均不可判 received/exact，记 unknown。"""
         before = self.deliver()
         items = self.delivered(before)
         self.write_import(items["local_material"], acquired_at="")
-        summary = rc.reconcile_update_receipts(self.run, self.feature)
-        after = self.record()
-        local = self.delivered(after)["local_material"]["receipt"]
-        self.assertEqual("unknown", local["status"])
-        self.assertIn("没有可比的导入时刻", local["why"])
-        self.assertNotEqual("exact", local.get("granularity"))
-        self.assertEqual(0, summary["received"])
-        self.assert_summary_matches_items(after)
-        self.assert_delivery_kept(before, after)
-
-    def test_a_fetch_receipt_without_a_time_is_not_an_exact_receipt(self) -> None:
-        """系统件同 SHA、批次可核，但取材回执没有时刻：无法判断是否在投放之后，记 unknown。"""
-        before = self.deliver()
-        items = self.delivered(before)
         self.write_fetch(items["system"], fetched_at="")
         summary = rc.reconcile_update_receipts(self.run, self.feature)
         after = self.record()
-        system = self.delivered(after)["system"]["receipt"]
+        reconciled = self.delivered(after)
+        local = reconciled["local_material"]["receipt"]
+        self.assertEqual("unknown", local["status"])
+        self.assertIn("没有可比的导入时刻", local["why"])
+        self.assertNotEqual("exact", local.get("granularity"))
+        system = reconciled["system"]["receipt"]
         self.assertEqual(("unknown", "verified"), (system["status"], system["batch"]))
         self.assertIn("没有可比的时刻", system["why"])
         self.assertEqual(0, summary["received"])

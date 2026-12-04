@@ -92,21 +92,15 @@ class TheCheckpointNeedsAStoppedWorker(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def test_the_digest_only_sees_content_and_place(self) -> None:
-        """同一份东西复制一遍摘要不变——不然「复制期间变没变」根本判不了。"""
+        """同一份东西复制一遍摘要不变，内容改变与文件移位均改变摘要。"""
         a, b = self.tmp / "a", self.tmp / "b"
         (a / "x").mkdir(parents=True)
         (a / "x" / "f.md").write_text("内容\n", encoding="utf-8")
         shutil.copytree(a, b)
-        self.assertEqual(rc._tree_digest(a), rc._tree_digest(b))
-        (b / "x" / "f.md").write_text("改了\n", encoding="utf-8")
-        self.assertNotEqual(rc._tree_digest(a), rc._tree_digest(b))
-
-    def test_a_moved_file_changes_the_digest(self) -> None:
-        """位置也算：同一份内容挪个地方，那是另一个目录状态。"""
-        a = self.tmp / "a"
-        (a / "x").mkdir(parents=True)
-        (a / "x" / "f.md").write_text("内容\n", encoding="utf-8")
         first = rc._tree_digest(a)
+        self.assertEqual(first, rc._tree_digest(b))
+        (b / "x" / "f.md").write_text("改了\n", encoding="utf-8")
+        self.assertNotEqual(first, rc._tree_digest(b))
         (a / "x" / "f.md").rename(a / "f.md")
         self.assertNotEqual(first, rc._tree_digest(a))
 
@@ -164,7 +158,7 @@ class TheOrderIsSnapshotThenPromoteThenResume(unittest.TestCase):
         self.assertIn("promote-checkpoint", src)
 
     def test_the_snapshot_is_what_gets_promoted(self) -> None:
-        """回流的是固定下来的那一份，不是还在跑第二段的工作区。"""
+        """回流的是固定下来的那一份，不是还在跑第二段的工作区；分段身份按实际走到的那一段定。"""
         src = (SCRIPTS / "run_multi_case.py").read_text(encoding="utf-8")
         body = src.split("def command_promote_checkpoint", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("checkpoints", body)
@@ -172,12 +166,6 @@ class TheOrderIsSnapshotThenPromoteThenResume(unittest.TestCase):
         tree = src.split("def _promote_tree", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("destination_conflict", tree, "目的地有不同内容时没有保留两边")
 
-
-class TheTwoSegmentsLandInDifferentPlaces(unittest.TestCase):
-    def test_the_segment_comes_from_what_actually_happened(self) -> None:
-        """回流身份按实际走到的那一段：计划了 update 而只跑了第一段，仍是第一段（并标未走完）；续跑过才是 update。"""
-        sys.path.insert(0, str(SCRIPTS))
-        import run_multi_case  # noqa: PLC0415
         cases = {
             "只跑了第一段、没到检查点": ({"after_initial": "update", "status": "stop_failed"}, ("initial", True)),
             "第一段到了检查点": ({"after_initial": "update", "checkpoints": {"initial": {"path": "x"}}}, ("initial", False)),
@@ -190,10 +178,12 @@ class TheTwoSegmentsLandInDifferentPlaces(unittest.TestCase):
         }
         for name, (record, want) in cases.items():
             with self.subTest(name):
-                self.assertEqual(want, run_multi_case.finalize_segment(record))
-        self.assertEqual(("AR-1", "AR-1-update"), (run_multi_case.promoted_feature_name("AR-1", "initial"),
-                                                     run_multi_case.promoted_feature_name("AR-1", "update")))
+                self.assertEqual(want, rmc.finalize_segment(record))
+        self.assertEqual(("AR-1", "AR-1-update"), (rmc.promoted_feature_name("AR-1", "initial"),
+                                                     rmc.promoted_feature_name("AR-1", "update")))
 
+
+class TheTwoSegmentsLandInDifferentPlaces(unittest.TestCase):
     def test_the_terminal_sets_agree_between_the_two_sides(self) -> None:
         """两边的终态名单要一致：Case 已经收尾，宿主却判它还活着就拒绝回灌。"""
         for status in ("concluded_by_host", "cli_session_lost", "harness_incomplete"):
@@ -458,8 +448,8 @@ class TheSecondCheckpointShowsTheReviewClosure(unittest.TestCase):
         results = rc.build_phase_results("AR1", "spec", {}, facts)
         self.assertEqual("completed_with_prior_review", results["spec@cu1"]["review"]["mode"])
         self.assertFalse(results["spec@cu1"]["review"]["report_adopted"])
-
-    def test_the_event_carries_it(self) -> None:
+        closure = rc.units_review_closure(facts)
+        self.assertEqual("completed_with_prior_review", closure["cu1"]["spec"]["mode"])
         src = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
         at = src.index('feed.emit("update_checkpoint"')
         self.assertIn("closure=units_review_closure(facts)", src[at:at + 300])
@@ -545,23 +535,17 @@ class ReportAdoptedMeansTheCurrentReportPassedAndWasTakenIn(unittest.TestCase):
         self.assertEqual("FAIL", review["report"]["verdict"])
 
     def test_a_block_without_its_end_marker_is_not_a_result(self) -> None:
-        self.summary()
-        self.report(self.block(self.SUBJECT, close=False))
-        review = self.review()
-        self.assertFalse(review["report_adopted"])
-        self.assertFalse(review["report"]["valid"])
-
-    def test_two_blocks_are_not_a_result(self) -> None:
-        self.summary()
-        self.report(self.block(self.SUBJECT) + self.block(self.SUBJECT))
-        self.assertFalse(self.review()["report"]["valid"])
-        self.assertFalse(self.review()["report_adopted"])
-
-    def test_a_malformed_subject_is_not_a_result(self) -> None:
-        self.summary(verifier_subject_id="5a03")
-        self.report(self.block("5a03"))
-        self.assertFalse(self.review()["report"]["valid"])
-        self.assertFalse(self.review()["report_adopted"])
+        for case_name, subj, text in (
+            ("missing_end_marker", self.SUBJECT, self.block(self.SUBJECT, close=False)),
+            ("two_blocks", self.SUBJECT, self.block(self.SUBJECT) + self.block(self.SUBJECT)),
+            ("malformed_subject", "5a03", self.block("5a03")),
+        ):
+            with self.subTest(case=case_name):
+                self.summary(verifier_subject_id=subj)
+                self.report(text)
+                review = self.review()
+                self.assertFalse(review["report_adopted"])
+                self.assertFalse(review["report"]["valid"])
 
     def test_an_unreadable_report_is_reported_not_raised(self) -> None:
         self.summary()
@@ -651,17 +635,24 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
         self.assertEqual(1, self.calls, "输入一字未变，却又起了检查进程")
 
     def test_any_input_change_reruns(self) -> None:
-        """正文、侧车、检查器实现、与需求同根的蓝图变了都重跑——旧 PASS 不沿用。"""
+        """正文、侧车、检查器实现、与需求同根的蓝图以及工程配置变了都重跑——旧 PASS 不沿用。"""
         (self.feature / "blueprint").mkdir(parents=True, exist_ok=True)
-        for rel in ("doc/features/AR1/AR/story.md", "doc/features/AR1/AR/story-src/story-template.md",
-                    "doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs",
-                    "doc/features/AR1/blueprint/component-blueprint.yaml"):
+        changes = [
+            ("doc/features/AR1/AR/story.md", None),
+            ("doc/features/AR1/AR/story-src/story-template.md", None),
+            ("doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs", None),
+            ("doc/features/AR1/blueprint/component-blueprint.yaml", None),
+            ("framework.config.json", json.dumps({"paths": {"extension_dir": "tools/other-ext"}})),
+        ]
+        for rel, new_text in changes:
             with self.subTest(rel=rel):
                 self.run_gates()
                 before = self.calls
                 target = self.tmp / rel
-                target.write_text((target.read_text(encoding="utf-8") if target.exists() else "")
-                                  + "改了一行\n", encoding="utf-8")
+                body = new_text if new_text is not None else (
+                    (target.read_text(encoding="utf-8") if target.exists() else "") + "改了一行\n"
+                )
+                target.write_text(body, encoding="utf-8")
                 self.run_gates()
                 self.assertEqual(before + 1, self.calls, f"{rel} 变了却复用了旧结果")
 
@@ -687,14 +678,6 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
         self.run_gates()
         self.assertEqual("fail", self.run_gates()["story_build_check"])
         self.assertEqual(1, self.calls)
-
-    def test_a_config_change_reruns(self) -> None:
-        """检查器按工程配置找扩展与需求目录：配置变了，旧结论不能再用。"""
-        self.run_gates()
-        (self.tmp / "framework.config.json").write_text(
-            json.dumps({"paths": {"extension_dir": "tools/other-ext"}}), encoding="utf-8")
-        self.run_gates()
-        self.assertEqual(2, self.calls, "改了扩展目录配置却复用了旧结论")
 
     def test_a_diagnostics_write_failure_reaches_the_host(self) -> None:
         """写不进诊断要让宿主看见（stderr 进 worker.log，再发一条事件），且下次重查。"""
