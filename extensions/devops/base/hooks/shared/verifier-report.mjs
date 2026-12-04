@@ -123,11 +123,8 @@ export function reportProblems(projectRoot, feature, phase) {
       !evidence && '证据为空'].filter(Boolean);
     if (why.length) problems.push(`${name} 的汇总表判据 ${id}：${why.join('；')}`);
   }
-  const blocking = [...mine].filter(([, hits]) => hits.length === 1 && hits[0][1] === 'FAIL' && hits[0][2] === 'BLOCKER').map(([id]) => id);
-  if (block?.verdict === 'PASS' && blocking.length) {
-    problems.push(`${name}：汇总表 ${blocking.join('、')} 是 BLOCKER 级 FAIL，终态块却是 PASS——结论自相矛盾`);
-  }
-  // 走局部明细合同的判据：明细四个键对着当前必审集合核
+  // 终态块与 BLOCKER 级 FAIL 的阶段 verdict 裁定由 Maison 原生 verifier-evidence 承担；
+  // DevOps 保留扩展 overlay 判据明细（COVERED_CHECKS）、C08 同 subject 首报不可改签保护（verifier.conclusions.json）与 notes 处置核对。
   for (const id of Object.keys(checks).filter(c => COVERED_CHECKS[c])) {
     const hit = mine.get(id)?.length === 1 ? mine.get(id)[0] : null;
     if (hit) problems.push(...coveredProblems(text, name, id, hit[1], reviewInputs(projectRoot, feature, COVERED_CHECKS[id]), Object.keys(checks)));

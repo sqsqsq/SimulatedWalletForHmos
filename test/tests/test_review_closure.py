@@ -178,7 +178,8 @@ class TheReportIsCheckedReadOnly(ClosureCase):
         self.assertNotIn("不合合同的报告", self.gate())
 
     def test_the_first_compliant_conclusion_of_a_subject_stands(self) -> None:
-        """同一审查对象的第一份合规回复登记成结论；原位改写成另一份仍合规的回复被拒，改回原样照常认。"""
+        """同一审查对象的第一份合规回复登记成结论；原位改写成另一份仍合规的回复被拒，改回原样照常认；
+        材料更新后合法换发新 subject_id 的新回复被接受并与旧 subject 区分记录（S32）。"""
         ids = self.overlay_ids()
         target = self.put_report(report_text(ids))
         original = target.read_bytes()
@@ -186,9 +187,23 @@ class TheReportIsCheckedReadOnly(ClosureCase):
         ledger = self.reports / "verifier.conclusions.json"
         self.assertEqual([SUBJECT], list(json.loads(ledger.read_text(encoding="utf-8"))), "合规回复没登记成首份结论")
         target.write_text(report_text(ids, note="，原位改写的另一份"), encoding="utf-8")
-        self.assertIn("已经有过一份合规结论", self.gate())
+        tampered = json.loads(self.gate())
+        self.assertIn("已经有过一份合规结论", tampered.get("message", ""))
+        self.assertNotIn("severityOverride", tampered, "S32：阶段阻断归 Maison，不覆盖 severityOverride")
+        self.assertTrue(any("已经有过一份合规结论" in f for f in tampered.get("promptFragments", [])))
         target.write_bytes(original)
         self.assertNotIn("合规结论", self.gate())
+        # 合法换发新 subject_id（材料修订后 harness 给出新审查对象）
+        next_subject = "b" * 64
+        rel = (self.reports / f"verifier.report.{next_subject}.md").relative_to(self.root).as_posix()
+        (self.reports / "summary.json").write_text(json.dumps(
+            {"verifier_report": rel, "verifier_subject_id": next_subject}), encoding="utf-8")
+        (self.root / rel).write_text(
+            report_text(ids, note="，材料修订后新对象审查").replace(SUBJECT, next_subject), encoding="utf-8")
+        self.assertNotIn("合规结论", self.gate())
+        recorded = json.loads(ledger.read_text(encoding="utf-8"))
+        self.assertEqual({SUBJECT, next_subject}, set(recorded))
+        self.assertNotEqual(recorded[SUBJECT], recorded[next_subject])
 
 
 DIRECT = """
@@ -305,37 +320,6 @@ class EveryWarnHasADisposition(ClosureCase):
         (self.fr / "spec" / "notes.md").write_text(
             f"# notes\n\n- {ids[0]} {SUBJECT[:8]}：只改表达，已按闭环表重验。\n", encoding="utf-8")
         self.assertNotIn(f"{ids[0]}（WARN）", self.gate())
-
-
-class TheAcceptanceIdsLineUp(ClosureCase):
-    def edit_spec(self, old: str, new: str) -> None:
-        text = self.spec().read_text(encoding="utf-8")
-        self.assertIn(old, text, "夹具变了，用例要跟着改")
-        self.spec().write_text(text.replace(old, new, 1), encoding="utf-8")
-
-    def test_aligned_ids_raise_nothing(self) -> None:
-        """实跑夹具经 spec 门禁：「验收标准」与 acceptance.yaml 的编号一致性不报。"""
-        out = self.gate()
-        for needle in ("在 acceptance.yaml 里没有", "关联功能两处不一致", "同号不同义"):
-            self.assertNotIn(needle, out)
-
-    def test_an_id_missing_from_acceptance_is_named(self) -> None:
-        self.edit_spec("**AC-5** (AC-R5, F6)", "**AC-15** (AC-R5, F6)")
-        self.assertIn("spec.md「验收标准」：AC-15 在 acceptance.yaml 里没有", self.gate())
-
-    def test_a_function_drift_is_named(self) -> None:
-        self.edit_spec("**AC-3** (AC-R3, F6)", "**AC-3** (AC-R3, F5)")
-        self.assertIn("AC-3 的关联功能两处不一致", self.gate())
-
-    def test_an_acceptance_id_shaped_like_a_function_is_not_split(self) -> None:
-        """`AC-F1` 是验收编号：先剔掉验收编号再认功能编号，不从里面切出 `F1`。"""
-        self.edit_spec("**AC-3** (AC-R3, F6)", "**AC-3** (AC-F1, F6)")
-        self.assertNotIn("AC-3 的关联功能两处不一致", self.gate())
-
-    def test_one_id_with_two_meanings_is_named(self) -> None:
-        (self.fr / "acceptance.yaml").write_text(
-            ACCEPTANCE + "  - id: AC-2\n    prd_function: F9\n    description: 另一件事\n", encoding="utf-8")
-        self.assertIn("AC-2 同号不同义", self.gate())
 
 
 class ThePlanReviewUsesTheSameCoverageContract(ClosureCase):

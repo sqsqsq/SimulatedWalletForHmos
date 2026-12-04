@@ -201,8 +201,6 @@ export const acceptanceIdRe = () => idShape('acceptance');
 /** 验收编号全集：acceptance 顶层各列表条目的 `id`，不认前缀。 */
 export const acceptanceIds = (acceptance) => new Set(Object.values(acceptance ?? {}).filter(Array.isArray).flat()
   .map(c => c?.id).filter(Boolean).map(String));
-/** 验收行关联的功能编号形态（`id_shapes.function`）。 */
-export const functionIdRe = () => idShape('function');
 
 /** 验收里能桥接规约的集合：spec 核承接、UT/testing 按承接分派，读的是同一组。 */
 const ACCEPTANCE_SECTIONS = ['criteria', 'boundaries'];

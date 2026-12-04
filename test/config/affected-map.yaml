@@ -141,7 +141,6 @@ rules:
       - "extensions/devops/base/hooks/testing/"
       - "extensions/devops/base/hooks/shared/stat-points.mjs"
       - "extensions/devops/base/hooks/shared/host-chapter.mjs"
-      - "extensions/devops/base/hooks/shared/chapters.mjs"
       - "extensions/devops/base/hooks/shared/pre_verifier.mjs"
       - "extensions/devops/base/hooks/shared/review-inputs.mjs"
       - "extensions/devops/base/hooks/shared/verifier-report.mjs"
@@ -159,7 +158,6 @@ rules:
       - test_indicator_reporting.py
       - test_cu_knowledge_chain.py
       - test_spec_story_gate.py
-      - test_chapter_numbers.py
       - test_chapter_view.py
       - test_verifier_report_protocol.py
       - test_hooks_session.py

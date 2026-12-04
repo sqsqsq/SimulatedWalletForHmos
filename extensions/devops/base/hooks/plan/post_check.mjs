@@ -2,15 +2,14 @@
  * plan 阶段 post_check（实例扩展）—— 设计里的知识判断是否**落到了契约实体上**。
  *
  * 适用性只在设计里（CU 蓝图的规约与模式适用性事实；非 CU 维护 Feature 原生契约里同形态的 `knowledge_facts`）。
- * 本阶段核这几件事：
+ * 本阶段核这几件事（通用用例验收追溯、章节编号与阶段阻断归 Maison 原生检查）：
  *   ① **挂对地方**——must 只挂五类实体，`files` 只是预测的实现文件；`source_ref` 指激活规约的条目，text 写了，verify 取值封闭；
  *   ② **判断与义务一致**——本施工单位承接的每条适用规约条目至少有一处 must（`source_ref` 指它），
  *      CU 的每条 must 都出自本单位承接的适用条目；
  *   ③ **模式角色**——承担角色的实体带 `pattern_roles`，模式是选中的、角色是模式声明的，本单位承担的角色都有实体承担；
- *   ④ **引用**——用例引的验收编号存在；
- *   ⑤ **埋点逐点落实**——蓝图里落在本单位的每个统计点，plan.md 的逐点表里有行，责任方法是契约声明的方法。
+ *   ④ **验收的知识归属**——原生选中验收里的 `knowledge_refs` 对应本单位承接的适用规约；
+ *   ⑤ **埋点逐点落实**——蓝图里落在本单位的每个统计点，plan.md 的逐点表里有行，责任方法是契约声明的方法；
  *   ⑥ **宿主扩展章**——plan.md「宿主扩展（可选）」在，承接的规约、选中模式与埋点各有小节，规约编号引得到，逐点表在「埋点」小节里。
- *   ⑦ **章节编号与本文引用**——plan.md 带号子节以父节号开头、同一层不重号；表里「承载设计章」列的「号. 章名」指本文同一章。
  *
  * 「义务是不是真的被应用了」「text 写的是不是本需求的设计」是语义判断，归独立审查。
  *
@@ -21,43 +20,15 @@ import * as path from 'node:path';
 import { guard, gate } from '../shared/gate.mjs';
 import { activeKnowledge } from '../shared/knowledge.mjs';
 import { activation, entryOf, featureKnowledge, knowledgeAcceptanceProblems, knowledgeSource, rolesOf, unitDuties } from '../shared/knowledge-application.mjs';
-import { chapterNumberProblems, chapterRefProblems } from '../shared/chapters.mjs';
 import { hostChapterProblems } from '../shared/host-chapter.mjs';
 import { obligationsFromContracts, misplacedMust, patternRolesFromContracts, unidentifiedCarriers, verifyProblem }
   from '../shared/obligations.mjs';
 import { readTextOrNull } from '../shared/paths.mjs';
 import { designStatPoints, planStatRows, planStatTableIssues, pointKey } from '../shared/stat-points.mjs';
-import { acceptanceIds, entityId, phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
+import { entityId, phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
 import { reportProblems } from '../shared/verifier-report.mjs';
 
 const hasPhysicalAcceptance = (dir) => Boolean(dir && fs.existsSync(path.join(dir, 'acceptance.yaml')));
-
-/**
- * `use-cases.yaml` 里 `linked_acceptance` 引的编号都要在 `acceptance.yaml` 里存在。
- * 验收编号取 acceptance 顶层各列表条目的 `id`，不认前缀；文件缺席或读不了与悬空引用分开报。
- */
-function acceptanceRefProblems(inputs, group) {
-  const cases = inputs.useCases;
-  if (!cases) return [];
-  if (!inputs.acceptance) {
-    group.skipped.push({ what: '用例的验收引用', why: inputs.why });
-    return [];
-  }
-  const ids = acceptanceIds(inputs.acceptance);
-  const dangling = new Map();
-  const walk = (node, at) => {
-    if (Array.isArray(node)) { node.forEach(n => walk(n, at)); return; }
-    if (!node || typeof node !== 'object') return;
-    const here = node.id ? String(node.id) : at;
-    for (const ref of Array.isArray(node.linked_acceptance) ? node.linked_acceptance : []) {
-      if (!ids.has(String(ref))) dangling.set(String(ref), [...(dangling.get(String(ref)) ?? []), here]);
-    }
-    Object.values(node).forEach(v => walk(v, here));
-  };
-  walk(cases, '');
-  const src = hasPhysicalAcceptance(inputs.dir) ? 'acceptance.yaml ' : '原生派生验收';
-  return [...dangling].map(([ref, at]) => `use-cases.yaml 引了验收 ${ref}（${[...new Set(at)].join('、')}），${src}里没有这个编号——验收编号取本阶段有效验收各列表条目的 id，下游按编号取验收`);
-}
 
 /**
  * 埋点逐点落实：蓝图落在本单位的每个统计点在 plan.md 的逐点表里有行，每行的责任方法是契约声明的方法。
@@ -112,14 +83,13 @@ export default guard('plan', async (ctx) => {
   const obligation = { name: '每条 must 自身', problems: [], skipped: [] };
   const consistency = { name: '判断与义务一致', problems: [], skipped: [] };
   const pattern = { name: '模式角色', problems: [], skipped: [] };
-  const reference = { name: '验收的知识归属与用例引用', problems: [], skipped: [] };
+  const reference = { name: '验收的知识归属', problems: [], skipped: [] };
   const stat = { name: '埋点逐统计点落实', problems: [], skipped: [] };
   const groups = [contract, design, obligation, consistency, pattern, reference, stat];
 
   const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'plan');
   if (!inputs.dir) return gate(ctx, { problems: inputs.problems });
   groups.unshift({ name: '原生对本阶段输入报的问题', problems: inputs.problems, skipped: [] });
-  reference.problems.push(...acceptanceRefProblems(inputs, reference));
 
   // ---- 契约可读、must 挂位、resource_keys 形状 ----
   const contracts = inputs.contracts;
@@ -228,16 +198,7 @@ export default guard('plan', async (ctx) => {
     if (!inputs.acceptance) host.skipped.push({ what: '扩展章引用的验收编号', why: inputs.why });
   }
 
-  // ---- 章节编号与本文引用：只核 plan.md 自己的号与标题，不定固定章号 ----
-  const numbering = { name: '章节编号与本文引用', problems: [], skipped: [] };
-  groups.push(numbering);
-  if (planText === null) numbering.skipped.push({ what: 'plan.md 章节编号与本文引用', why: '这一次没有 plan.md' });
-  else {
-    numbering.problems.push(...[...chapterNumberProblems(planText), ...chapterRefProblems(planText, '承载设计章')]
-      .map(p => `plan.md：${p}`));
-  }
-
-  // ---- 本阶段审查报告：格式、判据全不全、一对象一结论、WARN 行的处置 ----
+  // ---- 本阶段审查报告：overlay 判据行、C08 同 subject 首报保护、局部明细与 WARN/FAIL 处置 ----
   groups.push({ name: '审查报告', problems: reportProblems(ctx.projectRoot, ctx.feature, 'plan'), skipped: [] });
 
   return gate(ctx, { groups });
