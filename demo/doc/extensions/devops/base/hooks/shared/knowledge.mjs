@@ -1,7 +1,7 @@
 /**
  * 知识激活清单派生 —— 三类知识的唯一读取入口。
  *
- * **确定性激活**：只读 `manifest.yaml > provides.knowledge` 列出的文件，
+ * **确定性激活**：只读 `devops/knowledge/manifest.yaml` 的 `entries` 列出的启用文件，
  * 不扫描知识目录、不读未启用文件。目录里放一个未登记的知识文件，阶段读不到它。
  * 每个文件属于哪类知识，由它自己 frontmatter 的 `kind` 决定——清单只有一份。
  *
@@ -36,8 +36,6 @@ export const HALVES = ['上篇', '下篇'];
 
 /** 读写规则与适配方法的位置（相对扩展根）：知识任务、审查与报错都指向这里。 */
 const PROTOCOL_DOC = 'devops/base/skills/story/reference/knowledge/protocol.md';
-/** 机制自有的阶段前置知识绑定入口（挂在 provides.knowledge 供 phase_bindings 引用，不属业务三类知识）。 */
-const KNOWLEDGE_SKILL_ENTRY = 'base/skills/story-knowledge/SKILL.md';
 
 /** 激活清单文件名（相对扩展根）。 */
 const MANIFEST_NAME = 'manifest.yaml';
@@ -359,7 +357,7 @@ function parseFactFile(body, fm, rel, form, bad) {
  * 路径保持清单顺序与重复项（重复由激活派生出声），不扫描知识目录、不去重。
  *
  * 清单文件本身必须可读：读不到或解析失败都抛错，不当作「没有知识」。
- * 在可读的清单里，`provides.knowledge` 整条不写或为合法空列表，表示这个仓
+ * 在可读的清单里，`entries` 整条不写或为合法空列表，表示这个仓
  * 没有激活知识，返回空数组。至于登记了却读不到文件，由各消费者按职责出声。
  * 「写错了」是相反的处境：`knowledge:` 写成字符串或映射说明有人想登记什么但写坏了，
  * 都降成空集的话，一个填错的清单会安静地表现成一个什么都没登记的仓，
@@ -463,54 +461,34 @@ function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
 }
 
 /**
- * 激活清单的每一行：2.0 插件优先读私有业务清单 `devops/knowledge/manifest.yaml`（`entries: [{path, enabled}]`），
- * 仅在无 `devops/` 插件目录的历史 1.1 工程回退读根 `manifest.yaml > provides.knowledge`。
+ * 激活清单的每一行：只认 2.0 业务知识清单 `devops/knowledge/manifest.yaml`（`entries: [{path, enabled}]`）。
  *
  * @returns {{file: string, summary: string|null, audience: 'global'|string[]|null}[]} 按清单顺序
  */
 export function knowledgeRegistrations(projectRoot) {
   const root = extensionRoot(projectRoot);
   const bizManifest = path.join(root, ...BIZ_KNOWLEDGE_MANIFEST.split('/'));
-  if (fs.existsSync(bizManifest)) {
-    return readBizKnowledgeManifest(projectRoot, root, bizManifest);
-  }
+  if (fs.existsSync(bizManifest)) return readBizKnowledgeManifest(projectRoot, root, bizManifest);
   const manifestPath = path.join(root, MANIFEST_NAME);
   const raw = readTextOrNull(manifestPath);
   if (raw === null) {
-    if (fs.existsSync(path.join(root, 'devops', 'manifest.yaml'))) {
-      return readBizKnowledgeManifest(projectRoot, root, bizManifest);
-    }
-    fail(`${relDisplay(projectRoot, manifestPath)}：读不到激活清单——知识只按这份清单登记的文件读取，清单读不到就派生不出任何知识`);
+    if (fs.existsSync(path.join(root, 'devops', 'manifest.yaml'))) return readBizKnowledgeManifest(projectRoot, root, bizManifest);
+    fail(`${relDisplay(projectRoot, manifestPath)}：读不到激活清单——业务知识只按 devops/knowledge/manifest.yaml 读取`);
   }
   let manifest;
-  try {
-    manifest = parseYaml(raw);
-  } catch (e) {
+  try { manifest = parseYaml(raw); } catch (e) {
     fail(`${relDisplay(projectRoot, manifestPath)}：激活清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`);
   }
   if (manifest?.kind === 'host' && fs.existsSync(path.join(root, 'devops', 'manifest.yaml'))) {
     return readBizKnowledgeManifest(projectRoot, root, bizManifest);
   }
-  const declared = manifest?.provides?.knowledge;
-  if (declared !== undefined && declared !== null && !Array.isArray(declared)) {
-    fail(`${relDisplay(projectRoot, manifestPath)} 的 provides.knowledge 不是列表（读到 ${typeof declared}）——`
-      + '这一条按列表逐行读激活的知识文件，整条不写表示这个仓还没配置知识；其他形状不当作「还没配置」');
-  }
-  return (Array.isArray(declared) ? declared : []).map((item) => {
-    if (item && typeof item === 'object') {
-      if (typeof item.path !== 'string' || !item.path.trim()) {
-        fail(`${relDisplay(projectRoot, manifestPath)} 的 provides.knowledge 有一项对象登记缺 path：${JSON.stringify(item)}`);
-      }
-      return { file: item.path.replace(/\\/g, '/'), summary: item.summary ?? null, audience: item.audience ?? null };
-    }
-    return { file: String(item).replace(/\\/g, '/'), summary: null, audience: null };
-  }).filter(item => item.file !== KNOWLEDGE_SKILL_ENTRY);
+  fail(`${relDisplay(projectRoot, manifestPath)}：不支持 1.x 旧清单格式——业务知识唯一真源为 devops/knowledge/manifest.yaml，请先运行 story adapt 迁移至 2.0 布局`);
 }
 
 /**
  * 读激活清单并派生知识。
  *
- * **清单只有一份**（`provides.knowledge`）；「这个文件属于哪类」写在文件自己的
+ * **清单只有一份**（`devops/knowledge/manifest.yaml` 的 `entries`）；「这个文件属于哪类」写在文件自己的
  * frontmatter `kind` 里。清单里再按类分一次组就成了两份，那意味着新增一个知识文件
  * 要在两处登记，改一处忘另一处就是静默漂移，而它们本来就是同一件事。
  *

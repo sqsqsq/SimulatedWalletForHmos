@@ -9,7 +9,7 @@
 材料确认（本地唯一关卡）
   → component-design 按材料索引登记的版本完成可评审设计与独立质询，生成评审投影
   → 首次质询真实回复到达后：先核被评候选/版本、按性质处理意见，必要时只把满足必要问人条件且当前用户有权回答的问题集中问一次 → 作者据此修订、按影响复核
-  → story-build skeleton → 写作设计 → 逐章 chapter → 回看 → check
+  → story-build skeleton → 写映射卡 → 直接在 AR/story.md 成文（随时 project / check --draft）→ 回看 → check
   → 独立审查（story-build review：定稿、准备派审载体 → 原样派审、读者直接写报告 → 接收与核结果）→ story_flow.py story 登记
   → check --deliver 交付门 → 交付选择
   →（授权覆盖时）施工单位设计准备 → 各施工单位的 Spec 与 Plan → 最后交接再跑一次交付门
@@ -70,20 +70,10 @@
 - 设计动手前取作者的知识任务，入口见 story-knowledge Skill 与 `hooks/blueprint/author.md`。任务给的知识输入身份写进蓝图，知识的适用性写成蓝图事实，适用规约的义务与模式角色写在承担它的设计对象上。
 - 原生字段表达不了的精确内容写进 `story_details`，写法见 `hooks/blueprint/author.md`。
 - 工程缺项与外部依赖按 `hooks/blueprint/author.md`「工程现状与外部依赖」定责任；端云接口的外部协议转写只收原件或负责方逐项确认的内容，规则见证据规则「5. 端云接口转写成契约来源」。
-- **独立质询**由你（主执行者）派给宿主的隔离子代理。每次派发前，确认人答、采用材料与知识未发生未同步的变化，先渲染当前人读稿（设计职责跑原生 `check:component-blueprint --write-review --json`，
-  得到 `component-blueprint.review.md`），再取质询任务（`--action questioning --audience reviewer`），核对第 7 块给出的当前候选完整 SHA-256、revision、同版投影、具体任务/回复路径与本轮有效人答绑定，把任务全文与被评候选原样存好（不凭目录排序、旧投影或旧版人答对新候选下结论）；然后按本次真实情形派发：
-  - **首次质询**：把第 7 块的首读载体原样交给子代理——只有人读稿、原生八问、阅读规则、唯一可写的本轮 `reply.md` 路径和之后读的任务路径，不附任务正文、来源或作者判断；
-    子代理答完八问再读任务、canonical 蓝图、原件与最新有效人答核原生质询范围。
-  - **同一读者复核修订**：设计负责方按原生规则改完设计并重渲人读稿后，用前次真实调用返回的会话 ID 与前次原回复路径，经宿主的续话工具
-    （例如 DSH 的 `send_message({agent_id, message})`）向原读者发下面的复核消息，尖括号换成本次真实路径，末行取第 7 块给的正文行范围；不发首读载体：
-
-    > 请你作为参与过本蓝图上一轮质询的独立读者，复核当前修订。当前被评候选：〈本次 candidate〉（完整 SHA-256 〈sha256〉）；当前人读稿：〈人读稿〉，正文为现工具确定的第 1—〈末行〉行；当前核源任务：〈本次 task〉；你的前次原回复：〈原 reply〉；本次唯一可写的回复文件：〈本次 reply〉（UTF-8）。
-    > 先通读当前正文，核原报告的问题和修订行为在导读、流程、恢复及待决等处是否一致；未修改且本轮已读的正文不重复读。随后只对原发现及实际受影响要求回查原件、最新有效人答、事实和精确验收，不重做完整八问、全需求/全源码或整套架构评审。
-    > 当前任务的原生 scope 是结果覆盖范围，不是要求重新全文阅读每份来源。未受影响项由你确认原结论/证据仍适用，按原生必需格式给出当前结果；受影响项给实际核查后的回答、依据和处置。沿原生要求引用真实事实及当前不变声明的依据，原报告可说明复核来龙去脉，不能替代原生要求的证据。原报告的实际位置可引用，不编造锚点；作者不能代你把旧结果改签给新对象。除写入〈本次 reply〉外其余一切文件只读；完成调用前把本次完整最终回复原样写入〈本次 reply〉并在最终回复里原样返回同一份全文，不以进度通知或摘要替代。
-  - **当前设计、依据与正文都没变且本轮已核**：沿用已有的有效结果，它仍须符合原生当前性；读取状态、保存质询登记或文件哈希本身的变化不另起质询。
-  - **原读者不能续话或原回复取不到**：仅通过宿主公开的会话/调用能力取回，不读取宿主私有会话存储库；仍取不到时，对当前修订对象按首次质询另请隔离读者，首读前不交旧结论或作者摘要，原报告留作追溯，不宣称继承旧复核。
-
-  **收原件与登记**（复用独立人读审查的公开交接条件）：质询者只写本轮指派的 `reply.md` 并原样返回同份最终回复，其余文件只读。父作者必须核实**实际独立调用标识、完成信号与当前调用完整 final**，回读盘上 `reply.md` 确认与完整 final **逐字节一致**（含换行；进度、助手概述、长文前缀或旧同名文件均不接收，禁止父作者手工复写长文）。若宿主确实禁止隔离方落盘，只有公开完成调用能直接提供完整原文载体并逐字节保存时才可落盘；若同候选目录已有未采纳的错误件，先保真原件及身份移存本轮目录并核字节后再让独立读者补写，已被引用的原件保持原位不改。完成且同件核清后，设计负责方逐项处理并据原生 `requiredQuestioningScopes` 与 `parseIndependentQuestioningOutput` 登记 `review_summary.questioning`（`provider_id` 写子代理调用身份），再重读原生准入与当前摘要确认一致；原生 `blueprint_reader_guide_stale` 单作导读警告处理。只改表达不产生新设计 revision，不以运输故障改设计 revision；无完整公开回件就保持未收。宿主无隔离子代理时停在质询这一步。
+- **独立质询**：首次质询与定向修订复核的阅读顺序、八问与核源规程归 Framework `/component-design` 与 P1 §4（`app-component-blueprint-workflow.md`）承担；DevOps 只在派发前同步登记材料、正式人答（`AR/story-src/answers/人工答复-v<N>.*`）与项目知识（`--action questioning --audience reviewer`），并在固定版 Maison 3.1.0 interactive 尚未向 Story 暴露绑定同一候选的完整独立回件之前，保留最小同候选证据绑定：
+  - **首次质询**：先跑原生 `check:component-blueprint --write-review --json` 生成同版投影 `component-blueprint.review.md`，重取质询任务核对第 7 块给出的当前候选完整 SHA-256、revision、同版投影、任务/回复路径与本轮有效人答绑定，原样存好 `candidate.yaml` 与 `task.md`，按原生 `/component-design` 与 P1 §4 派隔离子代理先首读 `component-blueprint.review.md`、再读 `task.md` 核源并直接写入本次 `reply.md`；
+  - **同一读者复核修订**：设计负责方修订并重渲人读稿后，重取新候选的质询任务（取得新 `candidate_sha256` 与 `questioning/<sha16>/` 原件位置），沿前次真实调用会话（如 `send_message`）续话原读者，提供本次 `candidate.yaml`/SHA-256、同版人读稿、`task.md`、前次原回复与本次唯一可写 `reply.md`，按原生 P1 §4 只复核原发现与实际受影响要求；设计、依据与正文均未变且本轮已核时沿用原有效结果；原读者不可续话或原回复不可取时按首次质询另请隔离读者，不继承旧候选回复；
+  - **收原件与登记**：核实实际独立调用身份与完整 final 与盘上 `reply.md` 逐字节一致（防摘要、截短或旧候选顶替），处理后据原生 `requiredQuestioningScopes` 与 `parseIndependentQuestioningOutput` 登记 `review_summary.questioning` 并重核原生准入；`blueprint_reader_guide_stale` 单作导读警告，宿主无隔离子代理时停在质询这一步。
 
 ### 首次质询后的集中问答与初始反馈
 
@@ -140,7 +130,7 @@
    首次准备定下后同一份材料一直沿用）与这一份报告的位置，生成派审载体 `AR/story-src/review/dispatch.md`（输出里的 `dispatch_text`）。
    最近一份可消费的报告正是当前材料且是 pass / warn 时输出 `reused`，直接核结果。之后改了任何被审材料，重新 prepare。
 2. **派审**：把 `dispatch_text` 原样作为隔离读者的任务交出，不增删、不改写（首次与复核都交本次 prepare 生成的载体；蓝图质询复核消息只用于蓝图）。读者只写分配的本次报告文件，其余材料与旧报告只读，完成调用前写入同一正文并在最终回复原样返回。父作者仅按宿主公开的有权调用回收同一次完成结果，不代写、改键、补字、复制旧报告，**也不读取宿主私有会话存储库**。
-   等调用真正结束、拿到完成信号、取得与文件一致的完整最终回复，并核对正文给出了具体判断与依据（仅重复结论词而无事实依据时退回原读者补核）后再接收（启动确认、中途进度与摘要都不是）；调用没结束时报告文件即使已经存在（含仅写了 `## 第一章首答` 的临时首答）也不接收，先等这次调用结束或接回原读者补齐同一正文；若确认首次调用已退出且只留下 `## 第一章首答` 临时首答，重跑 prepare 保留旧原件并另号重派干净首次任务，仍拿不到完整正文则如实披露交接未闭合，不进入接收、也不登记。结束后仍无报告按 `report_missing` 重派；格式不合格留在原处，重跑 prepare 交原读者在新位置补正；`--reader task` 被拒时不改投阶段 verifier，按 `--reader unavailable` 重准备或转交可用独立会话。
+   等调用真正结束、拿到完成信号、取得与文件一致的完整最终回复，并核对正文给出了具体判断与依据（仅重复结论词而无事实依据时退回原读者补核）后再接收（启动确认、中途进度与摘要都不是）；调用没结束时报告文件即使已经存在也不接收，先等这次调用结束或接回原读者补齐同一正文，仍拿不到完整正文则如实披露交接未闭合，不进入接收、也不登记。结束后仍无报告按 `report_missing` 重派；格式不合格留在原处，重跑 prepare 交原读者在新位置补正；`--reader task` 被拒时不改投阶段 verifier，按 `--reader unavailable` 重准备或转交可用独立会话。
 3. **接收并核结果**：读者这次独立调用结束、报告落盘后，按第 2 步的接收条件重跑同样参数的 `story-build review --action prepare`
    （条件不成立时按第 2 步先等或接回，不接收）；接收成功记下原样字节的摘要，之后的改动由此识别。再跑 `story-build review --action check`，
    它只读核审的是不是现在这份、报告是不是原样、读者写的结论是什么：
@@ -149,7 +139,7 @@
    |---|---|
    | pass | 登记，交付 |
    | warn（只有非阻断建议） | 读原样报告里的建议作一次处置：指出事实或范围问题的，回它的责任方改；不影响正确与完整的表达偏好可以保留，写一句理由。决定采纳的按实际影响面一次改完，重新 prepare 交读者复核。处置写进交付说明（update 时写 update-notes），登记交付；不为清空建议再改再审 |
-   | fail | 读原样报告里的发现，按牵涉的业务决定修：决定来源（材料、人签、蓝图 gap/decision）→ 蓝图里承接它的设计对象（由设计职责按原生规则修订、交原质询者复核）→ Story 与验收，凡写着这项决定的地方一并改到同一结论；只是表达问题的改章草稿。同一轮的修改集中改完再重新 prepare，按新载体交读者复核 |
+   | fail | 读原样报告里的发现，按牵涉的业务决定修：决定来源（材料、人签、蓝图 gap/decision）→ 蓝图里承接它的设计对象（由设计职责按原生规则修订、交原质询者复核）→ Story 与验收，凡写着这项决定的地方一并改到同一结论；只是表达问题的直接改 `AR/story.md`。同一轮的修改集中改完再重新 prepare，按新载体交读者复核 |
    | report_missing | 读者没有写入报告文件（这次调用已结束、确实没写）：按派审载体重新交读者写完整报告，你不代写 |
    | report_unreceived | 报告在、还没接收：**只在读者这次调用已结束且最终回复是同一份完整报告时**重跑 prepare 接收，再 check；调用未结束或回复不完整时按第 2 步先等或接回，不接收、不登记 |
    | report_invalid | 报告开头两行不合格时原报告留在原处，你不补字、不改字；重新 prepare，新载体带着原报告与原因交原读者在 prepare 给出的报告位置补正。最近接收的原件被改或不在时，恢复原样，恢复不了就重新 prepare 交读者给新报告 |
@@ -170,7 +160,7 @@
      原生没有支持或本扩展没验证过的组合，按原生返回如实说明边界；
    - 暂不推进：停在这里，之后从 `story_flow.py status` 续上。
 
-   Story 是唯一的人读交付件；评审人的批注、改稿与追加经 `/story update` 承接。你不代填他的意见。
+   Story 是唯一的人读交付件；评审人的批注、改稿与追加经 `/story update` 承接。若用户在交付选择时提出修改意见或补充新的业务决定（而非单纯选择上述动作），禁止手写 `AR/story-src/answers/` 或拿自建设计笔记冒充人答，统一转入 `/story update` 作为本轮评审输入先修订蓝图再同步 Story。你不代填他的意见。
 
 ## 六、交付门之后：施工单位设计准备与 Spec/Plan
 
@@ -201,11 +191,10 @@
    用户原话选择「实现方案（到 Plan）」或明确要求可交开发的 Plan/Spec 正文时，必须按上表显式加 `--requested-results plan.md`（Spec 是 `spec.md`）：原生只在某一项恰好是该文件名时把正文列为本阶段要交的产物；只要原生机器阶段结果时不加，范围始终以用户原话为准。
    要执行哪些阶段、哪些由已有依据复用，照它返回的 `phase_chain` 与 `obligations`：不先单做 Spec 再换范围，不补跑复用的阶段，也不删链上的阶段。
    原生要求的阶段超出本次授权时，停下照实说明，不自行扩大请求。
-3. **按 `phase_chain` 逐阶段做完**：每个阶段 P 依次
-   - `npx ts-node scripts/prepare-blueprint-design.ts --feature <FID> --phase P --project-root <根> --framework-root <根>/framework`（仅查看预览不冻结范围）：Spec 只准备 `acceptance.yaml`，Plan 只准备 `contracts.yaml` 与 `use-cases.yaml`；原生权威要求 `use-cases.yaml` 或 `contracts.yaml` 而投影缺失时不得解释成“已复用”或外称 Framework 缺陷，先回设计负责方补齐再准备；
-   - 按原生 Spec / Plan Skill 与 `hooks/<阶段>/author.md` 完成本阶段产物（动笔前取知识任务）。准备结果标为 absent 的由本阶段写；标为 invalid 或与共同设计冲突的交回设计负责方（第 5 步），本阶段不改共同设计；**只到 Plan 时不得修改业务源码**，组件缺陷与验证方案写入 Plan；
-   - `npx ts-node harness-runner.ts --project-root <根> --phase P --feature <FID>`：首次正式运行冻结执行范围，之后复用；
-     审查与收口照它末尾的 `NEXT:`，按 [`reference/phase-closure.md`](../reference/phase-closure.md)「闭环」那张 `next_action` 表做。
+3. **按 `phase_chain` 逐阶段做完**（先读知识、写入前再绑定）：
+   - **先读本 CU 知识**：先跑 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action P --audience author --out <工程内相对路径>` 并打开读毕（范围未冻结时返回带「预览，执行范围未冻结」的只读预览，送达本 CU 项目事实、适用规约、设计模式与归属，**不记 usage、不写 CU**；`spec` 取上篇，`plan` 及后续实现侧按本 CU 归属取下篇；范围已冻结则直接得到正式任务包，跳到写入与核验）；
+   - **写入前准备与范围绑定**（仅范围未冻结时）：缺本阶段投影先跑 `npx ts-node scripts/prepare-blueprint-design.ts --feature <FID> --phase P --project-root <根> --framework-root <根>/framework`（Spec 准备 `acceptance.yaml`，Plan 准备 `contracts.yaml` 与 `use-cases.yaml`；原生权威要求但投影缺失时回设计负责方补齐，不解释成“已复用”）；随后跑 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --freeze-scope` 绑定当前原生选中输入（返回 `frozen`/`reused` 后继续，输入变化时旧绑定拒用并交回责任方）；最后以同一命令重取正式任务包（同时记录阶段开始 usage，完整顺序见 `story-knowledge` Skill「范围未冻结时」）；
+   - **写作与核验闭环**：按原生 Spec / Plan Skill 与 `hooks/<阶段>/author.md` 写入本阶段真实产物（准备结果标 `absent` 的由本阶段写，标 `invalid` 或与共同设计冲突的交回设计负责方；**只到 Plan 时不得修改业务源码**，组件缺陷与验证方案写入 Plan），再跑 `npx ts-node harness-runner.ts --project-root <根> --phase P --feature <FID>`，审查与收口照末尾 `NEXT:` 按 [`reference/phase-closure.md`](../reference/phase-closure.md)「闭环」表执行。
    本阶段收口了才进下一阶段；NEXT 要求回到前一阶段时先回去做。
 4. **最后交接**：授权范围内的施工单位都做完后再跑一次 `story-build check --deliver`，通过才交回结果；报依据变了按第 5 步处理。
 5. **共同设计在这一段变了**（失败处置顺序）：先取 `feature.yaml`、原需求、scope、CU 投影与当前报告对齐同一逻辑身份，再分清受影响施工单位的冻结状态——**未冻结**且已授权时由设计负责方修订并走原生准入、`change-unit-revise`、`--readiness` 与本阶段原生准备，再按第 2—4 步普通接续；

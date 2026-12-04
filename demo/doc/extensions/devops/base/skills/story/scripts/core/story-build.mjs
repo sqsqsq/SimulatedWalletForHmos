@@ -3,10 +3,9 @@
  *
  * ## 成文怎么走
  *
- * 设计输入交出、蓝图准入且评审投影有效之后，`skeleton` 给出成文要用的当前输入并建写作设计空壳与章草稿；
- * 作者先写本需求的写作设计骨架，再照骨架一次写一章、经 `chapter` 原子替换落盘，
- * 十章写完再按回看清单逐条处置。每步输出有界、写完即落盘、断了能续——整篇一次重出是全有或全无，
- * 中途断了磁盘上什么都没有。
+ * 设计输入交出、蓝图可读且评审投影有效之后，`skeleton` 给出成文要用的当前输入、建映射卡空壳与固定十章 `AR/story.md`（含待写标记与第 10 章附录机器区）；
+ * 作者写完映射卡后直接在 `AR/story.md` 按业务关系替换待写标记，随时运行 `project` 幂等同步正式图块编号、附录机器投影与章节序号，
+ * 并用 `check --draft` 增量核对已写章节；十章写完回看后跑默认 `check` 与 `review --action prepare` 定稿。
  *
  * ## 判据的边界
  *
@@ -19,10 +18,9 @@
  *
  * | 命令 | 做什么 |
  * |------|--------|
- * | `skeleton` | 预检流程与材料；建写作设计空壳、十章骨架（每章一个稳定章锚 + 一个待写 marker）与章草稿，给出当前输入 |
- * | `chapter` | 把一章的内容原子替换进 story.md，其余字节不动 |
- * | `project` | 附录机器区按当前真源（当前蓝图与它采用的来源）重投 |
- * | `check` | 上面那几条确定性不变量 |
+ * | `skeleton` | 预检流程与材料；建映射卡空壳与十章 `AR/story.md`（每章稳定章锚 + 待写标记 + 附录机器区），给出当前输入 |
+ * | `project` | 幂等同步正式图块编号、附录机器投影与章节序号 |
+ * | `check` | 上面那几条确定性不变量（`--draft` 仅放过未动笔章待写标记） |
  * | `number`| 给 `story.md` 重编号：章序按合同、小节序按出现顺序、图题按全篇顺序 |
  * | `basis` | 输出这一刻的成文依据（设计引用、设计采用的来源、知识摘要），登记与路由用它 |
  * | `registration-check` | 登记前的组合只读核对：全篇检查（登记口径）→ 独立审查结果 → 成文依据，一个进程按序跑，输出一行 JSON |
@@ -39,21 +37,20 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { flowProblems } from './flow/check.mjs';
 import {
-  chapterTag, normalizeHeading, pendingChapters, pendingMark, renumberStory, storySections,
+  chapterTag, pendingMark, renumberStory,
 } from './story/document.mjs';
-import { guideLine, shellArg, writeDrafts } from './story/drafts.mjs';
 import {
-  CommandFailure, createContext, fail, isSystemRequirement, readJson, readText,
+  CommandFailure, createContext, fail, isSystemRequirement, readJson, readText, shellArg,
 } from './story/context.mjs';
-import { designGaps, materialSubsectionName, projectAppendix } from './story/appendix.mjs';
-import { currentBasis, designSource, flowMaterials, termFacts } from './story/design-source.mjs';
+import { designGaps, projectAppendix } from './story/appendix.mjs';
+import { currentBasis, designSource, flowMaterials } from './story/design-source.mjs';
 import {
   discloseInStory, preparedRecord, prepareReview, reviewResult, reviewStatusBlock, setReader,
 } from './story/independent-review.mjs';
 import {
   fetchBatchDir, latestOf, materialsNotReady, missingSourceLine, originRows, relFromFeature, sourceStatus,
 } from './story/sources.mjs';
-import { cmdChapter, nextSteps } from './story/chapter.mjs';
+import { nextSteps } from './story/chapter.mjs';
 import { cmdCheck, storyCheck } from './story/check.mjs';
 import { readWritingPlan, useEffectiveChapters, writingPlanShell } from './story/writing-plan.mjs';
 import { storyInputs } from './story/story-inputs.mjs';
@@ -66,12 +63,11 @@ import { baseRoot, relDisplay } from '../../../../hooks/shared/paths.mjs';
 const REVIEW_ACTIONS = ['prepare', 'check'];
 /** 命令与它做什么、要哪些命令参数（必需的写在 need）；解析与帮助读同一张表。无原型：只认表里自己的键。 */
 const COMMANDS = Object.assign(Object.create(null), {
-  skeleton: { what: '预检流程、材料与设计来源，全过才建写作设计空壳、十章骨架与章草稿，并给出当前输入与下一步' },
-  chapter: { what: '把草稿里的一章原子替换进 AR/story.md，其余章一个字节不动',
-    need: ['--chapter'], opts: ['--from'] },
-  project: { what: '附录机器区按当前真源（蓝图与它采用的来源）重投' },
+  skeleton: { what: '预检流程、材料与设计来源，全过才建写作设计空壳、十章骨架（含第 10 章附录机器区），并给出当前输入与下一步' },
+  project: { what: '幂等同步正式图块编号、附录机器投影与章节序号（保留未动笔章节的待写标记）' },
   number: { what: '给 AR/story.md 重编号：固定按章节合同十章顺排 1..10，小节与图题按出现顺序' },
-  check: { what: '只读核对确定性不变量；加 --deliver 判能不能交付，加 --registering 按登记前口径核', opts: ['--deliver', '--registering', '--json'] },
+  check: { what: '只读核对确定性不变量；加 --draft 放过未动笔章待写标记，加 --deliver 判能不能交付，加 --registering 按登记前口径核',
+    opts: ['--draft', '--deliver', '--registering', '--json'] },
   basis: { what: '输出这一刻的成文依据（一行 JSON），登记与路由用它' },
   'registration-check': { what: '登记前的组合只读核对：全篇检查（登记口径）→ 独立审查结果 → 成文依据，一个进程按序跑，输出一行 JSON' },
   review: { what: `独立人读审查（--action ${REVIEW_ACTIONS.join('|')}）`, need: ['--action'],
@@ -84,8 +80,7 @@ const COMMANDS = Object.assign(Object.create(null), {
 const OPTIONS = Object.assign(Object.create(null), {
   '--feature': ['<需求名>', '需求目录名（doc/features/<需求名>）'],
   '--project-root': ['<路径>', '工程根，不给时按入口所在工程'],
-  '--chapter': ['<章 ID 或章名>', '要替换的章：章 ID（如 05-flow，章锚按它定位）或章名'],
-  '--from': ['<文件>', '这一章的正文文件（草稿）'],
+  '--draft': [null, '撰写中途增量检查：允许未动笔章保留初始待写标记，仅对已写章节与附录机器区做完整检查'],
   '--deliver': [null, '交付门：在 check 之上再核登记、依据与独立审查结果'],
   '--registering': [null, '登记前核：story_flow.py story 登记时用'],
   '--json': [null, '机器调用：只输出一行 JSON（成功状态、notes、problems），保留原退出码；普通人读输出仍走不带它的调用'],
@@ -182,20 +177,25 @@ function cmdNumber(ctx) {
 }
 
 // --------------------------------------------------------------------------
-// skeleton / chapter：骨架与逐章原子落盘
+// skeleton / project：骨架与幂等同步
 // --------------------------------------------------------------------------
 
 /**
- * 附录机器区按当前真源重投。登记之后蓝图升了 revision，直接重跑 `story_flow.py story`：
- * 它先重投再登记，一步跟上。
+ * 幂等同步 AR/story.md：正式图建源（`view --mode prepare`）→ 附录机器区重投 → 章节与图题重编号。
+ * 保留未动笔章节的 `<!-- 待写 -->` 标记，机器区手改时照常停下不覆盖。
  */
 function cmdProject(ctx) {
+  const before = readText(ctx.storyPath);
+  if (before === null) fail('AR/story.md：不在——骨架由 skeleton 建，附录机器区投在它的附录章里');
+  projectAppendix(ctx, before);
+  const figures = switchView(ctx.featureRoot, 'prepare');
+  if (figures.problems.length) fail(`正式图建源没有成立：\n  ${figures.problems.join('\n  ')}`);
   const story = readText(ctx.storyPath);
-  if (story === null) fail('AR/story.md：不在——骨架由 skeleton 建，附录机器区投在它的附录章里');
   const { text, zones } = projectAppendix(ctx, story);
-  if (text !== story) fs.writeFileSync(ctx.storyPath, text, 'utf-8');
+  const after = renumberStory(text, ctx.contract.chapters ?? [], ctx.contract.heading_counters ?? []);
+  if (after !== story) fs.writeFileSync(ctx.storyPath, after, 'utf-8');
   process.stdout.write(`[story-build project] 附录机器区按当前真源重投 ${zones} 节`
-    + '（当前蓝图与它采用的来源）；机器区外的说明归你，不动\n');
+    + `（正式图 ${figures.counts.mermaid + figures.counts.svg} 张，章节与图题序号已对齐）；机器区外的正文与待写标记不动\n`);
 }
 
 /**
@@ -269,7 +269,7 @@ function cmdBasis(ctx) {
  * - `check`：只读核这一次的审查结果，输出一行 JSON（`result`、`detail`），pass / warn / unreviewed 退出 0，其余退出 1。
  *   登记与交付门消费同一个结果。
  */
-function cmdReview(ctx) {
+function cmdReview(ctx, finalizeView = null) {
   if (!REVIEW_ACTIONS.includes(ctx.args.action)) fail(`review 要 --action ${REVIEW_ACTIONS.join('|')}`);
   if (ctx.args.action === 'check') {
     cmdReviewCheck(ctx, { previousValid: Boolean(ctx.args.previousValid) });
@@ -300,7 +300,7 @@ function cmdReview(ctx) {
     if (changed) finalize();
     return changed;
   };
-  const out = prepareReview(ctx, { reportDir: ctx.args.reportDir, restage });
+  const out = prepareReview(ctx, { reportDir: ctx.args.reportDir, restage, finalizeView });
   if (out.error) fail(out.error);
   const again = `story-build review --action prepare --reader ${reader.kind}${reader.kind === 'unavailable' ? ' --reader-reason <同一原因>' : ''}`;
   process.stdout.write(`${JSON.stringify({ material_key: out.material_key, task: out.task, report_dir: out.report_dir,
@@ -386,11 +386,15 @@ function skeletonPreflight(ctx) {
   } else if (blocking.length) {
     problems.push(`必备来源缺失：${blocking.map(m => missingSourceLine(m)).join('；')}`);
   }
-  // ④ 设计来源成立：蓝图、有效的评审投影、需求条目采用了本需求的材料版本
+  // ④ 设计来源成立：蓝图、有效的评审投影、需求条目采用了本需求的材料版本且完成独立质询
   const gaps = designGaps(ctx);
   if (gaps.length) problems.push(`设计来源或附录投影还不成立：\n  · ${gaps.join('\n  · ')}`);
+  else {
+    const sg = designSource(ctx).storyGaps ?? [];
+    if (sg.length) problems.push(`蓝图尚未满足成文前置（按 phases/design.md「三、设计」完成独立质询、清零本端 blocker 并重渲投影）：\n  · ${sg.join('\n  · ')}`);
+  }
   if (problems.length) {
-    fail(`起手预检没过，骨架没起，Story、草稿与写作设计都没写：\n${problems.map((p, i) => `${i + 1}. ${p}`).join('\n')}`
+    fail(`起手预检没过，骨架没起，Story 与写作设计都没写：\n${problems.map((p, i) => `${i + 1}. ${p}`).join('\n')}`
       + (skipped.length ? `\n没判（依赖上面的缺口，补齐后重跑 skeleton 再核）：\n${skipped.map(s => `  · ${s}`).join('\n')}` : ''));
   }
   return { docs, missing };
@@ -398,73 +402,44 @@ function skeletonPreflight(ctx) {
 
 function cmdSkeleton(ctx) {
   const { docs, missing } = skeletonPreflight(ctx);
-
-  // ---- 内容计算：也在写盘之前 ----
   const origins = originRows(ctx);
-  const facts = {
-    terms: termFacts(designSource(ctx).blueprint),
-    materialListName: materialSubsectionName(ctx.contract),
-    materialListRows: origins.map(r => guideLine(r, '来源分组')),
-    materialListRaw: origins,
-  };
   const existing = readText(ctx.storyPath);
-  const chapterState = existing === null
-    ? { hasStory: false, written: new Map(), pending: new Set() }
-    : {
-        hasStory: true,
-        written: new Map(storySections(existing).map(s2 => [normalizeHeading(s2.title), s2.text])),
-        pending: new Set(pendingChapters(existing).map(normalizeHeading)),
-      };
 
   // ---- 预检全过，开始写盘 ----
-  // 写作设计不是预检：它还是空壳时起手照走，只是下一步变成先写它。
   const hadPlan = fs.existsSync(ctx.templatePath);
   if (!hadPlan) fs.writeFileSync(ctx.templatePath, writingPlanShell(ctx.contract), 'utf-8');
   const plan = readWritingPlan(ctx);
-  const { made, seeded, starts } = writeDrafts(ctx, facts, chapterState, plan);
 
   let result;
   if (existing !== null) {
-    // **不覆盖**：起手动作重跑是恢复，不是重置键。RESULT 只写这一次真做过的事——
-    // 说成「建好了骨架」，作者会以为盘上的章没了。
-    result = `AR/story.md 已存在，未改动；`
-      + `${made.length ? `补建草稿 ${made.length} 份（已写完的章按现稿补回，可直接改）`
-        : '草稿齐备，一份未覆盖'}`;
+    result = 'AR/story.md 已存在，未改动';
   } else {
-    // 大标题「编号 需求名」：名称取自需求系统给的开发需求标题；本地单没有，只写编号，下面的接续提示作者补名称
     const title = String(latestOf(ctx, 'AR').find(v => v.kind === 'system')?.origin?.title ?? '').trim();
     const body = [`# ${path.basename(ctx.featureRoot)}${title ? ` ${title}` : ''}`, ''];
-    // 每章 `## ` 前一行是章锚（职责 ID）：标题改名、章序调整之后章提交照样按它定位
     for (const ch of ctx.contract.chapters) {
       body.push(chapterTag(ch.id), `## ${ch.title}`, '', pendingMark(ch.title), '');
+      if (ch.appendix) {
+        for (const name of ch.subsections ?? []) {
+          const def = ch.projection?.sections?.[name];
+          body.push(`### ${name}`, '');
+          for (const h4 of def?.h4 ?? []) body.push(`#### ${h4.title}`, '');
+        }
+      }
     }
+    const seeded = projectAppendix(ctx, `${body.join('\n').trimEnd()}\n`).text;
     fs.mkdirSync(path.dirname(ctx.storyPath), { recursive: true });
-    fs.writeFileSync(ctx.storyPath, `${body.join('\n').trimEnd()}\n`, 'utf-8');
-    result = `${ctx.contract.chapters.length} 章骨架 + ${made.length} 份章草稿`
-      + '（`AR/story-src/drafts/`，每份开头是读者读完这一章要能回答的问题与必要种子）；'
-      + '附录里配置、埋点由 project 从真源投影，接口、数据、规约与材料清单由你写';
+    fs.writeFileSync(ctx.storyPath, seeded, 'utf-8');
+    result = `${ctx.contract.chapters.length} 章骨架（含待写标记与第 10 章附录机器区）；`
+      + '直接在 AR/story.md 按业务关系替换待写标记，随时用 project 同步并用 check --draft 增量检查';
   }
   if (!hadPlan) result += `；写作设计空壳 ${relFromFeature(ctx, ctx.templatePath)}`;
-  if (seeded.length) result += `；按写作设计骨架给 ${seeded.length} 份没动过的草稿铺好小节与表图`;
-  // 首屏接续与 chapter 共用一处：各写一份的话，恢复那条路上的提示总比正常路径旧一轮。
-  // 刚建的空壳不逐条报占位——下一步就是写它；已有的设计读不了才把缺在哪列出来。
   const current = readText(ctx.storyPath) ?? '';
   const bare = current.split(/\r?\n/, 1)[0].trim() === `# ${path.basename(ctx.featureRoot)}`;
   process.stdout.write(nextSteps(ctx, current, result, {
     warnings: [...missing.map(m => missingSourceLine(m)), ...(hadPlan ? plan.problems : []),
-      ...(bare ? [`大标题只有需求编号，还缺需求名：直接改 AR/story.md 第 1 行，写成 \`# ${path.basename(ctx.featureRoot)} <需求名>\`；大标题不在任何章里，不经 chapter 提交`] : [])],
+      ...(bare ? [`大标题只有需求编号，还缺需求名：直接改 AR/story.md 第 1 行，写成 \`# ${path.basename(ctx.featureRoot)} <需求名>\``] : [])],
     plan, docs,
   }));
-  for (const { file, guidance, rows, materialRows } of starts) {
-    process.stdout.write(`\n草稿当前指引：${relFromFeature(ctx, file)}（原稿只读未改）\n${guidance.lines.join('\n')}\n`);
-    if (materialRows?.length) {
-      process.stdout.write(`当前附录材料分组（对照修订材料清单）：\n${materialRows.join('\n')}\n`);
-    }
-    if (rows.length) {
-      process.stdout.write(`结构起点：写作设计选定、它里面还没有的结构如下，按需贴进去：\n${rows.join('\n')}\n`);
-    }
-  }
-  // 成文要用的当前输入在这一刻取：材料、采用来源与蓝图里的图此刻列得出来。
   process.stdout.write(`\n${storyInputs(ctx, { origins }).join('\n')}\n`);
 }
 
@@ -577,17 +552,18 @@ async function withView(ctx, body) {
   const key = viewOwnerKey(ctx.featureRoot);
   const before = process.env[VIEW_OWNER];
   const owner = before !== key;
-  const prevSvgIds = owner ? svgFigureIds(ctx.featureRoot) : [];
+  let prevSvgIds = owner ? svgFigureIds(ctx.featureRoot) : [];
+  const restoreNow = () => { if (!owner || !prevSvgIds.length) return; const ids = prevSvgIds; prevSvgIds = []; restoreView(ctx, ids); };
   if (owner) process.env[VIEW_OWNER] = key;
   try {
     const back = owner ? ensureMermaid(ctx.featureRoot) : { problems: [] };
     if (back.problems.length) fail(`读 story 之前要先回到正式形态（图块按源的 Mermaid），回不去：\n  ${back.problems.join('\n  ')}`);
-    return await body();
+    return await body(restoreNow);
   } finally {
     if (owner) {
       if (before === undefined) delete process.env[VIEW_OWNER];
       else process.env[VIEW_OWNER] = before;
-      restoreView(ctx, prevSvgIds);
+      restoreNow();
     }
   }
 }
@@ -627,17 +603,19 @@ async function main() {
   if (args.command === 'view') return cmdView(ctx);
   // 成文命令按章节合同的固定十章工作，并附带写作设计的不涉及理由；设计还读不了就按合同默认章表
   useEffectiveChapters(ctx);
-  return withView(ctx, async () => {
+  const run = async (restoreNow = null) => {
     if (args.command === 'skeleton') cmdSkeleton(ctx);
-    else if (args.command === 'chapter') cmdChapter(ctx);
     else if (args.command === 'project') cmdProject(ctx);
     else if (args.command === 'basis') cmdBasis(ctx);
     else if (args.command === 'registration-check') await cmdRegistrationCheck(ctx);
-    else if (args.command === 'review') await cmdReview(ctx);
+    else if (args.command === 'review') await cmdReview(ctx, restoreNow);
     else if (args.command === 'check') await cmdCheck(ctx);
     else if (args.command === 'number') cmdNumber(ctx);
     else if (args.command === 'archive') cmdArchive(ctx);
-  });
+  };
+  const readOnly = ['check', 'basis', 'registration-check'].includes(args.command)
+    || (args.command === 'review' && args.action === 'check');
+  return readOnly ? run() : withView(ctx, run);
 }
 
 // 直接跑才执行命令；被 import 时只导出判定函数（正面校准要拿句边界判把一份文档

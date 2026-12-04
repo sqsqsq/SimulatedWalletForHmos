@@ -9,6 +9,7 @@
 | `next_action` | 你做什么 |
 |---|---|
 | `run_verifier_then_receipt`、`rerun_verifier_with_current_request` | 按 summary 的 `NEXT:` 运行原生阶段独核（`harness-runner.ts --execute-verifier --phase <阶段> --feature <Feature id>`），由原生执行器消费当前 `verifier_request` 并落盘完整报告，再按 `NEXT:` 跑 `check-receipt --phase <阶段> --feature <Feature id>`；缺模型或运输能力时保留待核与恢复条件，父作者不代写报告 |
+| `run_verifier_for_repair` | 读取当前回执的 `NEXT:`，按其中的请求对当前对象做阶段诊断或复核。出现需本阶段修复的发现时，修齐承担该义务的契约或方案，完整重跑当前阶段 harness，再按新回执对修订对象派审、核验并收口。全程沿用已冻结的 CU 范围。初始化时内联文字用 `--requirement`，需求文件用 `--requirement-file`；阶段内修复保留原范围，禁止回调 `--prepare-run` 或以 `--overwrite` 覆写候选 |
 | `fill_receipt_then_sync_closure` | 当前审查证据已可复用，不重派：按 NEXT 跑 `check-receipt` 或 `harness-runner.ts --sync-closure` 收口 |
 | `fix_verifier_findings_then_rerun_harness` | 按下面的处置表修本职责必修项，再按 NEXT 重跑 harness，取新请求复验 |
 | `phase_closed_wait_user` | 本阶段已闭环；按「现在能不能完成」查当前处置，授权覆盖后续阶段时沿原生请求链继续 |

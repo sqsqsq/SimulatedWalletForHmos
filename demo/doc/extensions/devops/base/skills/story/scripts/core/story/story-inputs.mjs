@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { blueprintKnowledge } from '../../../../../hooks/shared/knowledge-application.mjs';
 import { featureRoot, readJsonOrNull, relDisplay } from '../../../../../hooks/shared/paths.mjs';
-import { SHELL, shellArg } from './drafts.mjs';
+import { SHELL, shellArg } from './context.mjs';
 import { designSource, designStatusLines } from './design-source.mjs';
 import { diagramsOf, diagramTopic, imagesIn, readablePaths } from './images.mjs';
 import { markdownTarget } from './language.mjs';

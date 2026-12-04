@@ -5,13 +5,14 @@ description: 进入一个 Feature 阶段或蓝图设计动作之前，取当前�
 
 # story-knowledge — 动作前取知识任务
 
-读者：进入 Feature 阶段或蓝图设计动作的主 agent。时机：阶段作业开始之前（manifest 的 phase_bindings 把本 Skill 登记在每个 Feature 阶段之前）；蓝图的来源发现与设计之前由设计作者调用；质询任务由主执行者取来存好，交给隔离质询者的是任务第 7 块的首读载体：质询者先首读人读稿答八问，再读这份任务核源。`<ext>` 取工程 `framework.config.json > paths.extension_dir`（缺省 `doc/extensions`）。
+读者：进入 Feature 阶段或蓝图设计动作的主 agent。时机：阶段作业开始之前（manifest 的 phase_bindings 把本 Skill 登记在每个 Feature 阶段之前）；蓝图的来源发现与设计之前由设计作者调用；蓝图独立质询的首读顺序、八问与定向复核归 Framework `/component-design` 与 P1 §4，主执行者调用本工具取得并存好核源任务、候选摘要、有效人答绑定与原生质询范围。`<ext>` 取工程 `framework.config.json > paths.extension_dir`（缺省 `doc/extensions`）。
 
 | 场景 | 命令 |
 |---|---|
-| Feature 阶段（spec / plan / coding / review / ut / testing） | `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --feature <当前 Feature id> --action <当前阶段> --audience author` |
+| Feature 阶段（spec / plan / coding / review / ut / testing） | `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --feature <当前 Feature id> --action <当前阶段> --audience author [--out <工程内相对路径>]` |
+| 正式冻结 CU 执行范围（替代手拼内联脚本） | `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --feature <当前 Feature id> --freeze-scope` |
 | 蓝图来源发现与设计 | `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action discovery --audience author`（写设计时 `--action design`） |
-| 蓝图独立质询（主执行者取并存好，派首读载体） | `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action questioning --audience reviewer` |
+| 蓝图独立质询（主执行者取并存好候选/任务/回复绑定） | `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action questioning --audience reviewer` |
 
 Feature id 与阶段取当前阶段上下文里 Framework 给出的原生值，蓝图 id 取本次设计请求里的值。
 
@@ -21,21 +22,15 @@ Feature id 与阶段取当前阶段上下文里 Framework 给出的原生值，�
 
 ## 范围未冻结时
 
-标题带「预览，执行范围未冻结」的任务只是预览：本阶段的原生输入还没确定，不拿它动笔。只是查看知识不等于获准开始阶段；已获准开始本阶段时按顺序做：
+**先读知识，写入前再绑定**：已有蓝图与施工单位身份时，即使执行范围尚未冻结，直接调用 `knowledge-task.mjs` 也会先送达本 CU 的项目事实、适用规约、设计模式与关联原文（标题带「预览，执行范围未冻结」，不记阶段开始）；**准备把义务落到真实接口、验收编号或契约实体前**，仍须完成本阶段投影准备与范围绑定——仅 `spec`/`plan` 缺本阶段投影时跑 `prepare-blueprint-design` 核对并投影，范围未冻结时执行 `--freeze-scope` 锁定 `execution-scope.json`（当前固定版 Maison 3.1.0 interactive 尚未在写入前自动产出冻结绑定），随后调用 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --feature <Feature id> --action <阶段> --audience author --out <工程内相对路径>` 取得绑定原生选中输入的正式任务包，打开输出文件读毕再动笔；范围已冻结及 `coding`/`review`/`ut`/`testing` 沿同一完整命令直接取正式任务。
 
-1. Feature 还没有范围候选：按 Framework 的 `framework/skills/reference/goal-mode-operations.md` 走原生 `goal-mode-entry --prepare-scope`，用真实需求与影响依据生成候选。
-2. 施工单位独立进入 spec 或 plan，本阶段的投影（spec 的 `acceptance.yaml`、plan 的 `contracts.yaml` 及有原生用例权威时的 `use-cases.yaml`）还不在本单位目录：冻结之前在 `framework/harness` 下跑
-   `npx ts-node scripts/prepare-blueprint-design.ts --feature <Feature id> --phase <spec|plan> --project-root <工程根>`，只物化本阶段这一份（任务第 6 块会写明）。
-   冻结记下的是当时的输入身份：冻结之后、或在 runtime 的 run 里，直接用原生解析的输入，不再准备。
-3. 候选可用：在 `framework/harness` 下用原生函数完成首阶段范围准备（机器写冻结记录，不手写）：
+标题带「预览，执行范围未冻结」的任务可先读知识与设计约束，但不作为正式写入契约/接口的绑定依据；已获准开始本阶段时在写入前依次执行：
 
-   ```
-   node -e "require('ts-node').register({transpileOnly:true});const r=require('./scripts/utils/feature-execution-scope').ensureFeatureExecutionScopeFrozen({projectRoot:process.argv[1],frameworkRoot:process.argv[1]+'/framework',feature:process.argv[2]});console.log(JSON.stringify(r,null,1));process.exitCode=['frozen','reused'].includes(r.status)?0:1" <工程根> <Feature id>
-   ```
+1. 尚无范围候选：按 Framework 的 `framework/skills/reference/goal-mode-operations.md` 跑 `goal-mode-entry --prepare-scope`。
+2. 施工单位缺本阶段投影（spec 的 `acceptance.yaml`、plan 的 `contracts.yaml`/`use-cases.yaml`）：在 `framework/harness` 下跑 `npx ts-node scripts/prepare-blueprint-design.ts --feature <Feature id> --phase <spec|plan> --project-root <工程根>`。
+3. 冻结范围：`node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --feature <Feature id> --freeze-scope`（返回 `frozen`/`reused` 后重取正式任务；返回他态按 `checks` 交回责任方，不为冻结提前跑完整阶段 harness）。
 
-4. 返回 `frozen` 或 `reused` 后重取本阶段任务，确认第 3 块的输入与义务再动笔。返回别的状态按其中 `checks` 的原因交回责任方，不绕过。
-
-不为冻结提前跑整个阶段 harness。
+任务正文较大时加 `--out <工程内相对路径>` 直接以 UTF-8 落盘，拒绝工程外绝对路径或 `..` 逃逸。
 
 ## spec 的需求正文
 

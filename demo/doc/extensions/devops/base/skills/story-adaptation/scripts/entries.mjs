@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 2.0 插件宿主入口只读核验：委托 Framework 原生 `inspectInstanceExtensions` 核 devops 插件启用态与已物化宿主桥。
+ * 2.0 插件宿主入口只读核验：经原生纯只读 `inspectInstanceExtensions` 核启用态与已物化宿主桥（不触发 `extension.ts` 清理分支，零写盘）。
  *
  * 旧 1.x 的 `plan` / `materialize` / `initSkillBridgeHook` 已随 S42 退出，物化统一归 Framework 原生 `extension.ts install/materialize`。
  * 用法：node entries.mjs --project-root <工程根> --action check
@@ -11,24 +11,29 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadNative } from '../../../hooks/shared/framework-access.mjs';
 
-/** 写后只读核验：devops 插件处于已启用、无待升状态，且原生宿主桥全部有效。 */
+/** 通过 Framework 原生纯只读 `inspectInstanceExtensions` 取得 devops 安装检查结果（零写副作用）。 */
+export function inspectDevopsExtension(root) {
+  const native = loadNative(root);
+  return native.module('scripts/utils/extension-inspect.ts')
+    .inspectInstanceExtensions(native.root, native.frameworkRoot, { ability: 'devops' });
+}
+
+/** 写后只读核验：经原生纯只读 `inspectInstanceExtensions` 沿原生有效配置定位扩展目录，核 devops 已启用、无待升状态且原生宿主桥全部有效。 */
 function entryCheck(root) {
   const native = loadNative(root);
-  const { loadFrameworkConfigWithSources } = native.module('config.ts');
-  const extDir = loadFrameworkConfigWithSources(native.root).config.paths?.extension_dir ?? 'doc/extensions';
-  const extRoot = path.join(native.root, ...extDir.split('/'));
-  if (!fs.existsSync(path.join(extRoot, 'devops', 'manifest.yaml'))) {
-    throw new Error(`未检测到 2.0 插件清单 ${extDir}/devops/manifest.yaml：请由 Framework 原生 extension.ts install 安装正式插件`);
+  const inspect = inspectDevopsExtension(native.root);
+  const extDir = inspect.extensionRoot;
+  if (!extDir || !fs.existsSync(path.join(native.root, ...extDir.split('/'), 'devops', 'manifest.yaml'))) {
+    const dirErr = (inspect.manifestErrors ?? []).find(e => e.code === 'extension_dir_path')?.message;
+    throw new Error(dirErr ?? `未检测到 2.0 插件清单 ${extDir ?? 'doc/extensions'}/devops/manifest.yaml：请由 Framework 原生 extension.ts install 安装正式插件`);
   }
-  const { inspectInstanceExtensions } = native.module('scripts/utils/extension-inspect.ts');
-  const inspect = inspectInstanceExtensions(native.root, native.frameworkRoot, { ability: 'devops' });
-  const installation = inspect.installations.find(item => item.ability === 'devops');
+  const installation = (inspect.installations ?? []).find(item => item.ability === 'devops');
   return {
     problems: [
-      ...inspect.manifestErrors.map(e => `manifest：${e.code} ${e.message}`),
+      ...(inspect.manifestErrors ?? []).map(e => `manifest：${e.code} ${e.message}`),
       ...(!installation || installation.state !== 'enabled' || installation.pendingUpgrade
         ? [installation?.pendingUpgrade ?? 'devops 未处于已启用状态'] : []),
-      ...inspect.findings.filter(f => f.code.startsWith('extension_bridge_')).map(f => f.message),
+      ...(inspect.findings ?? []).filter(f => f.code?.startsWith('extension_bridge_')).map(f => f.message),
     ],
     warnings: [],
   };

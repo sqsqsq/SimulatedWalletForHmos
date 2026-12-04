@@ -15,10 +15,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from materials import importer, meeting, registry
+from materials import answers, importer, meeting, registry
 
 from flow.state import (
-    CORE_DIR, FlowError, STORY_CONTRACT, blueprint_exists, closed, last_gate,
+    CORE_DIR, FENCE_RE, FlowError, STORY_CONTRACT, blueprint_exists, closed, last_gate,
     registration_drift, round_gates, stage_of, system_requirement)
 from flow.inputs import (
     GAPS, POSITIONING, POSITIONING_FIELDS, read_gaps)
@@ -116,10 +116,9 @@ def pending_import_step(state: dict, feature_root: Path | None = None) -> tuple[
 
 #: 成文这一段的顺序，几个分支共用一句。
 STORY_STAGE_ORDER = (
-    "顺序：story-build skeleton → 写整篇写作设计（阅读主线与每章骨架）→ 再跑 skeleton → 逐章 chapter → "
-    "回看清单逐条处置 → 图源写定后按 `reference/svg.md` 判断哪些图值得做同图增强 → "
-    "`story-build review --action prepare --reader task|unavailable` 定稿（重投附录、编号、全篇检查）"
-    "并准备独立审查 → 派审 → 读者调用结束且 final 与所配文件一致后重跑 prepare 接收（否则补齐/披露并停在未接收）→ `story-build review --action check` → `story_flow.py story` 登记 → 交付门 → 交付选择")
+    "顺序：story-build skeleton → 写映射卡 → 直接在 AR/story.md 替换待写章 → 随时 story-build project 同步与 check --draft 增量检查 → "
+    "回看并按 `reference/svg.md` 判同图增强 → `story-build review --action prepare --reader task|unavailable` 定稿并派审 → "
+    "核齐后重跑 prepare 接收 → `review --action check` → `story_flow.py story` 登记 → 交付门 → 交付选择")
 
 
 def register_command(feature_root: Path, mode: str = "story") -> str:
@@ -138,7 +137,7 @@ def pending_chapters(feature_root: Path) -> int:
     except OSError as exc:
         raise FlowError(f"AR/story.md 读不出来（{exc}）") from exc
     mark = str(json.loads(STORY_CONTRACT.read_text(encoding="utf-8"))["pending_mark"])
-    return len(re.findall(r"<!--\s*" + re.escape(mark) + r"[:：]", text))
+    return len(re.findall(r"<!--\s*" + re.escape(mark) + r"(?:\s*[:：]|\s*-->)", FENCE_RE.sub("", text)))
 
 def design_stage_step(feature_root: Path, contract: dict) -> tuple[str, str]:
     """本轮范围定了之后：按原生蓝图的真实状态回答等设计还是可以成文。flow 不存准入与 revision 的副本。"""
@@ -153,32 +152,18 @@ def design_gate(feature_root: Path, contract: dict) -> tuple[str, str] | None:
     """
     blueprint = feature_root.name
     if not blueprint_exists(feature_root):
-        return ("design_blueprint",
-                f"本轮范围已定。按 `phases/design.md`「二、交给设计」「三、设计」进原生 component-design：为本需求建立蓝图 `{blueprint}`"
-                f"（与需求同根，在 `{blueprint}/blueprint/`）。来源是材料索引 `AR/story-src/materials.json` 登记的版本（当前阅读稿 `RR/prd.md`、`SR/design.md` 等及它们的组成原件，每版留存在 `.backups/local/`）；当前人工答复原件是必读；"
-                "本轮定位（本单承载、同一系统设计下的兄弟单、协作方与不做项）与范围答复写进原生范围与边界。"
-                "需求条目只写真实的需求、目标、约束与风险，用 `import_sources.py --scope` 按材料索引补齐来源路径与摘要；"
-                "只作支撑的材料在事实与设计对象的 provenance 里引用，不为它造条目。"
-                "请求按本次授权写终点（`phases/design.md`「三、设计」）：只到 Story 的写明「完成可评审设计与独立质询，本次不做施工单位准备」，做到生成评审投影为止；"
-                "已有授权到施工单位设计、Spec 或 Plan 的，准入后在首次定稿 Story 前完成施工单位设计准备"
-                "（准入与否、还开着的问题由原生如实给出，不为过准入删改未决）；"
-                "知识在设计决定前取（story-knowledge），独立质询交宿主的隔离子代理。"
-                "本轮授权：`/story <AR>` 的启动语义是「做到交付门；已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择」（framework 原请求授权，见 SKILL 推进契约），直接进，不问")
-    read = native.call(native.project_root_of(feature_root), "blueprint", "--blueprint", blueprint, "--purpose", "draft",
-                       "--consume", blueprint)
+        return ("design_blueprint", f"本轮范围已定。按 `phases/design.md`「二、交给设计」「三、设计」进原生 component-design 建立同根蓝图 `{blueprint}`（在 `{blueprint}/blueprint/`），按材料索引与必读人答原件用 `import_sources.py --scope` 同步需求条目、取知识并完成独立质询与评审投影。本轮授权：`/story <AR>` 的启动语义是「做到交付门；已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择」（framework 原请求授权，见 SKILL 推进契约），直接进，不问")
+    read = native.call(native.project_root_of(feature_root), "blueprint", "--blueprint", blueprint, "--purpose", "draft", "--consume", blueprint)
     if read["status"] != "ok":
         return ("fix_blueprint", f"蓝图 `{blueprint}` 原生读不过（{read['status']}）：{native.issues_text(read)}——设计职责按原生报错修正")
     consumption = read.get("consumption") or {}
     if consumption.get("status") != "ok":
-        return ("design_blueprint",
-                f"蓝图 `{blueprint}` 没有采用本需求的来源：{native.issues_text(consumption)}——"
-                "设计职责在 component-design 里按登记的材料同步需求条目与设计依据（条目用 `import_sources.py --scope` 补齐路径与摘要），"
-                "再重新生成评审投影")
+        return ("design_blueprint", f"蓝图 `{blueprint}` 没有采用本需求的来源：{native.issues_text(consumption)}——设计职责按登记材料同步需求条目与设计依据并重渲评审投影")
     projection = read.get("projection") or {}
     if projection.get("status") != "valid":
-        return ("design_projection",
-                f"评审投影 `{projection.get('path')}` {'还没生成' if projection.get('status') == 'missing' else '与当前 revision 对不上'}："
-                "由设计职责按原生 renderer 生成，Extension 不手改")
+        return ("design_projection", f"评审投影 `{projection.get('path')}` {'还没生成' if projection.get('status') == 'missing' else '与当前 revision 对不上'}：由设计职责按原生 renderer 生成，Extension 不手改")
+    if read.get("story_gaps"):
+        return ("question_blueprint", f"蓝图 `{blueprint}` 尚未满足成文前置（{'；'.join(read['story_gaps'])}）——按 `phases/design.md`「三、设计」完成原生独立质询、清零本端 blocker 并重渲投影后再成文")
     return None
 
 
@@ -186,24 +171,18 @@ def story_stage_step(feature_root: Path) -> tuple[str, str]:
     """蓝图可读、投影有效之后，成文做到哪儿了——按磁盘上有什么说清。"""
     if not (feature_root / "AR" / "story.md").is_file():
         return ("story_skeleton",
-                "蓝图可读、评审投影有效。跑 `story-build skeleton`：它给出成文要用的当前输入，建写作设计空壳与章草稿，"
-                "并告诉你先写整篇设计还是先写哪一章。" + STORY_STAGE_ORDER)
+                "蓝图可读、评审投影有效。跑 `story-build skeleton` 建映射卡空壳与固定十章 `AR/story.md`（含附录机器区）并取当前输入。" + STORY_STAGE_ORDER)
     left = pending_chapters(feature_root)
     if left:
         return ("story_chapters",
-                f"story.md 已在，还有 {left} 章带着待写标记。"
-                "先跑 `story-build skeleton` 取回当前输入与下一步（写作设计还没写好时它先让你写设计）；"
-                "逐章在草稿上写、`story-build chapter --from <草稿>` 落盘——"
-                "每次落盘先核这一章能确定的那几条，判不过时盘上什么都不变；"
-                "落盘之后它会给出下一章。" + STORY_STAGE_ORDER)
+                f"AR/story.md 还有 {left} 章带待写标记。跑 `story-build skeleton` 取当前输入，写好映射卡后直接在 `AR/story.md` 替换待写标记，"
+                "中途用 `story-build project` 同步并用 `story-build check --draft` 检查已写章节。" + STORY_STAGE_ORDER)
     reading = reading_todo(reading_work(feature_root))
     return ("register_story",
-            "本需求的有效章节都写完了。先跑 `story-build skeleton` 取回看清单，逐条撞两问、处置回真源"
-            "（业务结论回设计，骨架改写作设计，正文改草稿再 chapter 提交）；"
-            "图源写定后按 `reference/svg.md`「值不值得做」判断每张图，值得的先做完同图增强并过源码审查"
-            + (f"（已开始的还没做完：{reading}）" if reading else "") +
-            "；之后按实际可用的独立读者准备审查（`story-build review --action prepare --reader task|unavailable` 定稿时跑全篇检查，见 phases/design.md「五」）并派审，"
-            f"审查结果可消费之后跑 `{register_command(feature_root)}` 登记成文。" + STORY_STAGE_ORDER)
+            "十章均已写完。跑 `story-build skeleton` 取回看清单处置回真源，图源写定后按 `reference/svg.md` 判同图增强"
+            + (f"（已开未完：{reading}）" if reading else "") +
+            "，再用 `story-build review --action prepare --reader task|unavailable` 定稿派审，核齐后跑 "
+            f"`{register_command(feature_root)}` 登记成文。" + STORY_STAGE_ORDER)
 
 
 #: 材料关卡的回话方式：问法由 `status` 的 `ask` 给出，人回话后按它记。
@@ -248,12 +227,8 @@ def sidecar_shape(step: str) -> dict | None:
         return {"回话": DECIDE_USAGE}
     if step == "await_questions":
         return {"回话": QUESTIONS_USAGE}
-    if step == "design_blueprint":
-        return {"首次原生质询回复到达后确有必须人定的问题": {
-            "命令": "`status --questions-file <文件>`",
-            **QUESTIONS_SHAPE,
-            "note": QUESTIONS_SHAPE["note"],
-        }}
+    if step in ("design_blueprint", "question_blueprint"):
+        return {"首次原生质询回复到达后确有必须人定的问题": {"命令": "`status --questions-file <文件>`", **QUESTIONS_SHAPE}}
     return None
 
 
@@ -424,6 +399,8 @@ def next_step(feature_root: Path, contract: dict | None,
     """
     if contract is None or not contract.get("rounds"):
         return "run_round", "初析已生成的话，跑 `story_flow.py round` 登记本轮"
+    if manifest is not None and (err := answers.unregistered_problem(feature_root, manifest.get("sources", []))):
+        return "fix_material_gaps", err
     stage = stage_of(contract)
     if stage == "update_inputs":
         return update_inputs_step(feature_root, contract, manifest)

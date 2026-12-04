@@ -5,20 +5,18 @@
 
 ## 一张图、一个 ID、两种形态
 
-- **正式图**是正文的一部分：Mermaid 写在正文里，`story-build view --mode prepare` 给它加 `<!-- story-figure:<ID>:begin/end -->` 标记并首次写源
-  `AR/story-src/figures/<ID>.mmd`。源一建成就是唯一语义真源：改图义改 `.mmd`，再跑 `view --mode mermaid` 让正文跟上，随后照常重新登记与审查。
-  块结构坏了而边界还认得出、源还在，`prepare --id <ID>` 从源重建这一块；源丢了从备份或真实依据恢复，不从正文或 SVG 反写。
+- **唯一图义编辑面**：`AR/story.md` 里的正式 Mermaid 围栏是图义的唯一编辑位置，`AR/story-src/figures/<ID>.mmd` 是 `story-build project` 与 `view` 自动同步的只读派生镜像（供制作同 ID SVG 与绑定图审哈希，禁止直接手改 `.mmd`）。若当前本地处于 SVG 阅读视图（块内为 `![<ID>](figures/<ID>.svg)`），改图义前先运行 `story-build view --mode mermaid` 切回正式 Mermaid 形态，直接修改 `AR/story.md` 里的 Mermaid 围栏后再运行 `story-build project` 同步图源并重做或更新同图 SVG。管理块结构坏了而边界还认得出、备份 `.mmd` 还在时，可用 `view --mode prepare --id <ID>` 从备份重建这一块。
 - **增强阅读 SVG** 是同一张图的另一种形态：`AR/figures/<ID>.svg`，ID 与正式图相同。同样的事实，把布局、分组、角色或层次、
   标注与连线做得更清楚；不追加业务关系，不删条件与异常。与 Mermaid 表达相同事实是本来要求，不是不做的理由；
-  要改的是图的意思时回 `.mmd` 与它的业务依据，再按新源重做 SVG。不是每张图都要做，见下一节。
+  要改的是图的意思时回 `AR/story.md` 的正式 Mermaid 围栏与业务依据，同步 `.mmd` 后再按新源重做 SVG。不是每张图都要做，见下一节。
 - **原位切换**：图块里一次只放一种形态——Mermaid 围栏，或一行 `![<ID>](figures/<ID>.svg)`。`view --mode svg` 只把验收成立的图换成 SVG，
   其余保持 Mermaid 并说明原因；`view --mode mermaid` 全部换回；`view --mode toggle` 来回切（AR 目录下的 `切换视图.cmd` 双击就是它），
-  带 `--id <ID>` 只动这一张。正式命令动手前自动回到 Mermaid，结束或失败后恢复当前可用的 SVG。图块之外不写指向 `AR/figures/` 的引用，`check` 会逐处点名。
+  带 `--id <ID>` 只动这一张。只读命令（`check`、`basis`、`registration-check`、`story_flow.py status`）在内存还原正式形态、零写盘；写盘命令动手前自动回到 Mermaid，结束或失败后恢复当前可用的 SVG。图块之外不写指向 `AR/figures/` 的引用，`check` 会逐处点名。
 
 ## 值不值得做
 
 哪条路径最难追？先核图义，再看分区、泳道或标注是否能帮助读者；值得就用同一 `.mmd` 身份制作 SVG，并在本轮定稿前完成独审。原图已清楚就保留。
-判断对象是**当前这一张图**（图义错的回 `.mmd` 与业务依据改，SVG 修不了源的错）；与 Mermaid 事实相同不是不做的理由，图复杂、能做得更小、审查会通过也不自动说明值得做。零个已开始的图审工作（`view --mode status` 里 `items` 为空）只表示没有未收尾的增强任务，不等于已逐张判断全部正式图；不另造图选型台账。做了就按下面做完并过审查，做不完时 `view --mode status` 列出它还差什么。
+判断对象是**当前这一张图**（图义错的回 `AR/story.md` 正式 Mermaid 围栏与业务依据改并跑 `project` 同步，SVG 修不了源的错）；与 Mermaid 事实相同不是不做的理由，图复杂、能做得更小、审查会通过也不自动说明值得做。零个已开始的图审工作（`view --mode status` 里 `items` 为空）只表示没有未收尾的增强任务，不等于已逐张判断全部正式图；不另造图选型台账。做了就按下面做完并过审查，做不完时 `view --mode status` 列出它还差什么。
 
 ## 按图的用途组织
 

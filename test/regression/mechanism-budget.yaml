@@ -1,3 +1,4 @@
+# 2026-12-04 维护设计者 Codex 具名裁定（doc/plan/2.0.9/2026-12-02-源头闭环与成文机制收敛/评审意见/2026-12-04-014917-S46至S48复评与S11开工裁定.md，基线 14b61803 + S11 晋升 2.0.9-rc.1 G1/X1）：批准 2.0.9 全版既有投入与退场（相对 2.0.8 tag 3c034cf8 20067→19610 净减 457，版本 invested G950/X1407、endpoint G808/X1265；延续包 invested G14885/原 G4250=350.2%，endpoint G9022/X7344），授权 S11 按晋升后实测端点登记 release.id="2.0.9" 与 release.control_g 8634→9022；保留原 8634、8619、8533、原包起点 1806aa59、分母 4250 及全部分类 interim_ceiling / target 供复核。
 # 2026-12-01 维护设计者 Codex 具名裁定（doc/plan/2.0.8/2026-11-28-Extension全场景交付与Story十章技术方案/评审意见/2026-12-01-第十五轮RC2独立复评.md §预算裁定与下一范围，对象 5df12470）：批准第十五轮增量 G36/X21（净增 15），授权登记 release.control_g 8619→8634；保留原 8533、8619、历史具名记录、原包起点 1806aa59、分母 4250 及最终 target 供复核。
 # 2026-12-01 维护设计者 Codex 具名裁定（doc/plan/2.0.8/2026-11-28-Extension全场景交付与Story十章技术方案/评审意见/2026-12-01-第十四轮RC1实装与返修复评.md §预算裁定，对象 75fd459b）：批准第十四轮增量 G56/X28，接受截至 75fd459b 的在途实绩并授权登记 release.control_g 8533→8619 与 scripts_py interim_ceiling 6125→6336；原 8533、6125、原包起点 1806aa59、分母 4250 及最终 target 均保留供复核。
 # 2026-11-26 已批准 2.0.7 G271/X282。原包初始 G4250 不变；本版批准记录见 plan_approvals，旧批实际和追认沿原记录。
@@ -328,11 +329,11 @@ frozen_commit: "a1026080"
 
 # 整版控制：endpoint G 对 control_g；baseline_ref 是正式发布提交 P。
 release:
-  id: "2.0.8"
+  id: "2.0.9"
   baseline_ref: "1806aa596beb1057c54b367ec227bf4de1e5b804"
-  control_g: 8634
-  approved_by: 维护设计者 Codex 于 2026-12-01 具名裁定登记截至 5df12470 的 2.0.8-rc.2 候选实绩（doc/plan/2.0.8/2026-11-28-Extension全场景交付与Story十章技术方案/评审意见/2026-12-01-第十五轮RC2独立复评.md §预算裁定与下一范围）
-  reason: 2026-12-01 第十五轮复评具名裁定批准 5df12470 增量 G36/X21（净增 15）并授权登记 control_g 8619→8634；保留原 2026-11-28 用户批准控制线 8533、第十四轮裁定 8619、原 2.0.7 控制线 7478 及原包起点 1806aa59 / 分母 4250 供复核。
+  control_g: 9022
+  approved_by: 用户于 2026-12-02 批准 2.0.9 实施方案与初批预算 G370/X805，维护设计者 Codex 于 2026-12-04 具名裁定认可截至 14b61803 的全版投入与退场并授权 S11 按 2.0.9-rc.1 晋升后实测端点登记控制线（doc/plan/2.0.9/2026-12-02-源头闭环与成文机制收敛/评审意见/2026-12-04-014917-S46至S48复评与S11开工裁定.md）
+  reason: 2026-12-04 S46–S48 复评与 S11 开工裁定认可 2.0.9 既有投入与退场（相对 2.0.8 tag 3c034cf8 20067→19610 净减 457，版本 invested G950/X1407、endpoint G808/X1265；延续包 invested G14885/原 G4250=350.2%、endpoint G9022/X7344）并授权登记 control_g 8634→9022；保留原 2.0.8 控制线 8634/8619/8533、原 2.0.7 控制线 7478、原包起点 1806aa59 / 分母 4250 及全部分类 interim_ceiling 与 target 供复核。
 
 packages:
   - id: 2.0.0-完整实施
@@ -537,7 +538,31 @@ packages:
         batches: {"01": [606, 1012], "02": [108, 50], "03": [368, 278], "04": [0, 0], "05": [0, 0], "06": [0, 0]}
         scope: "六批实施按有效依赖领取；01 批全未发生时，其余批估 G476/X328。联合签收按 11 月 29 日用户澄清，以固定 Maison 源码集成并验证原生接点为前置，退场按实际复核。真实 CLI 按独立授权窗口实施。"
         source: "doc/plan/2.0.8/2026-11-28-Extension全场景交付与Story十章技术方案/01-计量与退场.md"
+      - release: "2.0.9"
+        plan_revision: 18
+        date: "2026-12-02"
+        by: "用户批准初版 G370/X805；维护设计者 Codex 依用户授权于 2026-12-03 至 2026-12-04 具名核准 08–10 批职责移交与返修增量"
+        at_ref: "3c034cf8"
+        approved_increment_g: 370
+        planned_retirement_x: 805
+        opening_package_invested: {G: 13935, X: 11800}
+        opening_release_endpoint: {G: 8634, X: 6499}
+        previous_release_control_g: 8634
+        forecast_peak: 20172
+        forecast_final: 19632
+        scope: "2.0.9 源头闭环与成文机制收敛（01–03 批主线、06 批验收纠偏与测试清退、08–10 批职责移交与依赖对账、04 批 S11 RC1 冻结）；保留 1806aa59 起点、G4250 分母与全部分类 interim_ceiling，不放宽机械阈值。05 批 S12/S13 真实 CLI 待 RC 签收及用户明确授权窗口。"
+        source: "doc/plan/2.0.9/2026-12-02-源头闭环与成文机制收敛/00-实施方案.md"
     confirmations:
+      - band: ">150%"
+        by: "维护设计者 Codex（受用户委托）"
+        date: "2026-12-04"
+        at_ref: "14b61803"
+        actual_invested_g: 14885
+        confirmed_overrun_g: 580
+        pending_confirmation_g: 0
+        scope: "2.0.9 截至 S11 RC1 晋升（14b61803 + manifest.yaml G1/X1）版本实投 G950/X1407（endpoint G808/X1265，较 2.0.8 tag 3c034cf8 20067→19610 净减 457 行）；延续包累计 invested G14885 / 原始分母 G4250（R=350.2%），endpoint G9022/X7344。本版既有投入与旧机制退场已获维护设计者具名认可，授权 S11 按实测端点登记 release.control_g=9022。"
+        reason: "R=350.2%。S01–S10、06 批本地范围、08–10 批职责移交（S29–S36）及 S37–S48 返修全部通过独立复评，drafts.mjs / chapters.mjs / template-adjustments.md / isFirstAnswerDraft / knowledge.mjs 1.1 回退分支等旧机制完整退出，总量净减 457 行且各分类均在原 interim_ceiling 内；U1 经用户于 2026-12-04 裁定作为 Maison 固定包已知限制保留观察，放行 S11 RC1 冻结。"
+        source: "doc/plan/2.0.9/2026-12-02-源头闭环与成文机制收敛/评审意见/2026-12-04-014917-S46至S48复评与S11开工裁定.md"
       - band: ">150%"
         by: "维护设计者 Codex（受用户委托）"
         date: "2026-11-28"

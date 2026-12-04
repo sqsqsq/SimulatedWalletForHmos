@@ -44,17 +44,6 @@ const SOURCE_OF_TRUTH = {
   testing: { file: 'contracts.yaml', what: '要实机证据的 `must`（`verify: device / both`）与 `acceptance.yaml` 里桥到规约的验收条目' },
 };
 
-/** 审查先走通的产物与它交给下游的东西：spec 交 plan 设计，plan 交编码实现与验证。 */
-const WALK = {
-  spec: { what: '本施工单位的行为、边界与验收', handoff: 'plan 能据以设计：业务对象与动作、条件与结果、依据与具体的未决；'
-    + '关键结论有源材料、已准入设计或已定决定支持；适用规约要求的行为与验证责任在验收里有条目承接' },
-  plan: { what: '本阶段要交的产物（`contracts.yaml`；有 plan.md、use-cases.yaml 时连同它们）与原生选中的输入',
-    handoff: '编码能据以实现与验证：按每个业务结果走通接口的输入、返回、状态与调用，返回类型在本次契约或可定位的现有类型里存在，'
-      + '选中模式要的角色由真实实体承担，用户动作与业务状态在 use-cases 里实际存在；'
-      + '设计里的专项明细（如统计点、数据策略）落到了承担它的方法与实体上；'
-      + 'use-cases 引的验收与方法在 acceptance 与 contracts（或已核的外部接口）里找得到，找不到是实现断链' },
-};
-
 /** 表格一格：竖线转义、换行压成空格，空值写「—」。 */
 const cell = (value) => String(value ?? '').replace(/\|/g, '\\|').replace(/\s*\r?\n\s*/g, ' ').trim() || '—';
 
@@ -138,8 +127,12 @@ function statPointTable(projectRoot, feature, inputs) {
   const consumed = new Set();
   const shapeIssues = design.details.flatMap(d => d.problems), tableless = design.details.filter(d => !d.rows.length);
   const gapLines = design.details.filter(d => d.gapDetails?.length).map(d => `- **${d.title}**（${d.id}）关联缺口：${d.gapDetails.map(formatGapDetail).join('；')}`);
+  const shared = new Map();
+  for (const r of plan) if (r.methods.length === 1) { const m = r.methods[0], map = shared.get(m) ?? new Map(); if (!map.has(pointKey(r.point))) map.set(pointKey(r.point), r.point); shared.set(m, map); }
+  const sharedLines = [...shared].filter(([, pts]) => pts.size > 1).map(([m, pts]) => `- 共用责任方法 \`${m}\` 关联多个统计点（${[...pts.values()].join('、')}）：核实各点结果分发与结算责任是否完整可定位，而非笼统单桩`);
   const rows = [
     ...unresolvedHead,
+    ...(sharedLines.length ? ['**多点共用同一责任方法（提请独立审查核实逐结果分发与结算）**：', ...sharedLines, ''] : []),
     ...(shapeIssues.length ? [...shapeIssues.map(i => `- **设计侧埋点缺口**：${i}`), ''] : []),
     ...(tableIssues.length || extra.length ? [...tableIssues.map(i => `- **表头结构歧义**：${i}`), ...extra, ''] : []),
     '| 埋点明细 | 设计的这一行 | plan 的结果行 |', '|---|---|---|',
@@ -246,7 +239,7 @@ export default async function preVerifier(ctx) {
   if (!knowledgeIds.length) return { promptFragments: fragments };
 
   const fragment = [
-    '## 实例扩展知识判据（BLOCKER）',
+    '## 实例扩展知识判据',
     '',
     `本阶段被审的知识判断在 **\`${source.file}\`**：${source.what}。`,
     '**材料、原知识与仓内事实是审查依据，本阶段产物与这份判断是被审的对象**——下表把每条规约的原条目与当前判断并列，',
@@ -267,14 +260,9 @@ export default async function preVerifier(ctx) {
       '埋点逐统计点并列（按统计点名对齐）：', '', ...statPointTable(ctx.projectRoot, ctx.feature, inputs), '',
       knowledge?.facts.length ? '要用到的已有能力、字段与取值规则，按上面列出的项目事实核。'
         : '激活清单里没有项目事实：取值不对照项目规则核，只核与知识无关的几件事。', ''] : []),
-    '**先走业务，再核交接**（登记齐不齐、编号在不在册，机械层已经核过）：',
+    '**项目知识核对重点**（登记齐不齐、编号在不在册由机械层核过；通用阶段质量与总 verdict 由原生规则裁定）：',
     '',
-    `1. **按业务流程走通${(WALK[phase] ?? { what: '本阶段产物' }).what}**：实际会发生的正常、异常与未执行路径各走到哪，`
-      + '结果由谁、凭什么得到。走不通的地方点名断在哪一步。',
-    `2. **核本阶段交付够不够下游用**：${(WALK[phase] ?? { handoff: '下游能据以继续' }).handoff}。未知要具体而真实。`,
-    '   缺口按对下游的影响定级：下游要重新决定接口结构、核心业务行为或必要取值的，相关条目 FAIL；'
-      + '措辞与局部优化才是 advisory / WARN。概述写得长不等于交付够用。',
-    '3. **核知识判断落到了本阶段产物**，上表是追溯入口：适用的要求在本阶段产物里落地了吗，落点是不是真的做这件事的实体（借挂、夹带点名）；',
+    '1. **核知识判断落到了本阶段产物**，上表是追溯入口：适用的要求在本阶段产物里落地了吗，落点是不是真的做这件事的实体（借挂、夹带点名）；',
     '   判断本身有问题（不适用的依据回查不到事实、豁免缺理由或补偿）时，指出来交设计负责方，不在本阶段改判；',
     '   项目事实登记的能力复用了吗；选中模式的角色由真实的分支、步骤与实体承担吗。',
     '   通用措辞也可以准确，专门措辞也可能错，按内容判。',
@@ -282,7 +270,7 @@ export default async function preVerifier(ctx) {
     '**审查方式**：本阶段判据逐项核，按上面的报告结构给汇总；知识应用的判断逐条核到，有问题的那几条讲清问题与依据，',
     '没问题的写一句结论，不必复述原文。',
     '',
-    '### 输出要求（BLOCKER）',
+    '### 输出要求',
     '',
     `${knowledgeIds.map(id => `\`${id}\``).join(' 与 ')} 与其它判据一样在汇总表各一行；非 PASS 的在 \`checks:\` 明细里`,
     '`details` 写你判出问题的那几条：是哪一条、问题是什么、依据是产物或材料里的什么事实。',

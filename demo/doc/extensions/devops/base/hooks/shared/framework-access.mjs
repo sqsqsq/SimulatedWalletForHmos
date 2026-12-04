@@ -19,13 +19,14 @@
  *   node framework-access.mjs --project-root <根> --action phase-evidence --feature <逻辑 id> --phases <有序阶段,阶段>
  *   node framework-access.mjs --project-root <根> --action story-review-visual --feature <逻辑需求 id>
  * 写动作（显式调用，只走原生接口）：
- *   node framework-access.mjs --project-root <根> --action change-unit-readiness --blueprint <id>
  *   node framework-access.mjs --project-root <根> --action change-unit-revise --blueprint <id>  < 原生 revisions 数组（stdin）
  * 输出 JSON；退出 0 正常，1 对象缺失、坏身份、过期、未准入、业务未就绪或忙（带原生 issues 与结果），2 参数、依赖或工具故障。
  */
+import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { markdownLinks } from '../../skills/story/scripts/core/story/markdown-links.mjs';
@@ -121,11 +122,28 @@ function scopeConsumption(projectRoot, adopted, requirement) {
  * 已准入时列出活动施工单位 `units`（原生枚举、去掉已被取代的）：身份、Feature 标识与原生目录（工程相对）；
  * 给了 `reportPhases` 时每个单位另带 `phase_reports: [{phase, dir}|{phase, error}]`（phaseReportsDir 的原生结果）。
  */
+/** 蓝图是否满足进入 Story 成文的最小就绪条件（不要求施工级准入，但不放行零质询、空心视图流或含本端 blocker 的草稿）。 */
+function storyGaps(blueprint, issues) {
+  const gaps = (issues ?? []).filter(i => /^(?:blueprint_questioning_|app_lens_|blueprint_admission_self_asserted|blueprint_view_nodes_empty|blueprint_evolution_impact_no_changed_view|blueprint_runtime_|runtime_flow_)/.test(String(i?.id ?? i?.code ?? '')))
+    .map(i => `${i.id ?? i.code}${i.path ? ` @${i.path}` : ''}：${i.message ?? ''}`);
+  const views = Array.isArray(blueprint?.design_views) ? blueprint.design_views : [];
+  if (!views.some(v => Array.isArray(v?.nodes) && v.nodes.length > 0)) {
+    gaps.push('核心组件视图节点为空：先在蓝图补齐核心视图节点后再成文');
+  }
+  const q = blueprint?.review_summary?.questioning;
+  if (q?.status !== 'complete') {
+    gaps.push('尚未完成原生蓝图独立质询（review_summary.questioning.status 不是 complete）：按 phases/design.md 派发独立质询并登记回复后再成文');
+  }
+  for (const it of (Array.isArray(q?.items) ? q.items : []).filter(x => x?.disposition === 'blocker')) {
+    gaps.push(`蓝图独立质询存在未清零 blocker（${it.question_id ?? it.scope_ref ?? '未编号'}）：${String(it.answer ?? it.question ?? '存在未清零阻断项').split(/\r?\n/)[0]}`);
+  }
+  return gaps;
+}
+
 export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consume = null, reportPhases = null) {
   const native = loadNative(projectRoot);
   const paths = native.module('scripts/utils/component-blueprint-path.ts');
   const check = native.module('scripts/check-component-blueprint.ts');
-  const prep = native.module('scripts/utils/change-unit-design-preparation.ts');
   let first;
   let checked;
   let bytes;
@@ -139,7 +157,7 @@ export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consu
   if (checked.artifactSha256 !== first.artifactSha256) {
     return { status: 'stale', issues: [{ code: 'blueprint_changed_while_reading', message: '读取期间蓝图被改写，重新读取' }] };
   }
-  const admitted = prep.evaluateDesignPreparationEntry(native.root, blueprintId).blueprintAdmitted;
+  const admitted = !(checked.issues ?? []).some(i => i?.severity === 'BLOCKER');
   let last;
   try {
     last = paths.loadCanonicalBlueprint(native.root, blueprintId);
@@ -160,6 +178,7 @@ export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consu
     blueprint_ref: blueprintRef(checked, blueprintId), admitted, issues: checked.issues ?? [],
     projection: readProjection(native, checked, blueprintId), units: admitted ? activeUnits(native, projectRoot, blueprintId, reportPhases) : [],
     source_index: sourceIndex,
+    ...(purpose === 'draft' && consume ? { story_gaps: storyGaps(checked.blueprint, checked.issues ?? []) } : {}),
     ...(consume ? { consumption: scopeConsumption(projectRoot, sourceIndex, consume) } : {}),
   };
   if (purpose === 'delivery' && !admitted) out.status = 'not_admitted';
@@ -191,15 +210,40 @@ function readProjection(native, checked, blueprintId) {
 }
 
 /**
- * 核一份来源物化（requirement-source-materialization@1 形状）：原生校验信封、项目内 source_ref、原始字节摘要、
- * provenance 与 authority。系统来源的物化信封落在需求的 `blueprint/` 里；本地来源不另造 provider manifest。
+ * 核一份来源物化（requirement-source-materialization@1 形状）：走 Maison 公开前蓝图 CLI
+ * `check-component-blueprint.ts --materialization <临时文件> --json` 校验信封、项目内 source_ref、
+ * 原始字节摘要、provenance 与 authority；坏信封止于发布前，不写入需求的 `blueprint/`。
  */
 function checkSources(projectRoot, doc) {
-  const native = loadNative(projectRoot);
-  const issues = native.module('scripts/utils/blueprint-host-seams.ts').validateRequirementSourceMaterialization(doc, {
-    projectRoot: native.root, blueprintId: doc?.blueprint_id, componentId: doc?.component_id,
-  });
-  return { status: issues.length ? 'invalid' : 'ok', issues };
+  const absRoot = path.resolve(projectRoot);
+  const harness = path.join(absRoot, 'framework', 'harness');
+  const script = path.join(harness, 'scripts', 'check-component-blueprint.ts');
+  const reg = path.join(harness, 'node_modules', 'ts-node', 'register', 'transpile-only');
+  if (!fs.existsSync(script) || !fs.existsSync(path.join(harness, 'node_modules', 'ts-node'))) {
+    throw new Error(`找不到目标工程的 framework/harness/scripts/check-component-blueprint.ts 或 ts-node 依赖（${absRoot}）`);
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devops-materialization-'));
+  const tmpFile = path.join(tmpDir, 'requirement-source-materialization.json');
+  try {
+    fs.writeFileSync(tmpFile, JSON.stringify(doc ?? null, null, 2), 'utf8');
+    const bp = typeof doc?.blueprint_id === 'string' && doc.blueprint_id.trim() ? doc.blueprint_id.trim() : '__missing__';
+    const proc = spawnSync(
+      process.execPath,
+      ['-r', reg, script, '--project-root', absRoot, '--blueprint', bp, '--materialization', tmpFile, '--json'],
+      { cwd: harness, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+    );
+    if (proc.error) throw new Error(`执行原生 check-component-blueprint --materialization 失败：${proc.error.message}`);
+    const out = String(proc.stdout ?? '').trim();
+    const start = out.indexOf('{');
+    if (start < 0) {
+      throw new Error(`原生 check-component-blueprint --materialization 未返回 JSON（退出 ${proc.status}）：${(proc.stderr || out).trim()}`);
+    }
+    const parsed = JSON.parse(out.slice(start));
+    const issues = Array.isArray(parsed.issues) ? parsed.issues : [];
+    return { status: parsed.status === 'PASS' && !issues.length ? 'ok' : 'invalid', issues };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -510,17 +554,6 @@ ${Buffer.from(f.bytes).toString('utf8')}`);
     routing, deferral, fact };
 }
 
-/** 施工单位设计准备是否就绪：原生 `deriveDesignPreparationReadiness`；忙或未就绪退出 1，结果原样保留。 */
-function changeUnitReadiness(projectRoot, blueprintId) {
-  const native = loadNative(projectRoot);
-  try {
-    const r = native.module('scripts/utils/change-unit-design-preparation.ts').deriveDesignPreparationReadiness(native.root, blueprintId);
-    return { status: r.blueprintRefs?.busy ? 'busy' : r.ready ? 'ok' : 'not_ready', readiness: r, issues: [] };
-  } catch (e) {
-    return failure(e?.code ? 'rejected' : 'invalid', e);
-  }
-}
-
 /** 施工单位内容修订：stdin 给原生 revisions 数组，原样交 `reviseChangeUnitContent`；被拒或忙退出 1 并带原生代码。 */
 function changeUnitRevise(projectRoot, blueprintId, revisions) {
   const native = loadNative(projectRoot);
@@ -770,18 +803,24 @@ function sourcesOf(native, blueprint, requirement, checked) {
     }
     return true;
   };
+  const inRoot = (file) => file && file.startsWith(`${root}/`);
+  const index = requirementIndex(native, root);
+  const registered = file => Boolean(index?.files?.some(x => `${root}/${x.path}` === file));
   const refs = refsOf(blueprint);
+  for (const r of [...refs.support, ...refs.conflicts]) {
+    const file = fileAt(r.path) ?? authorityFile(native, r.path), badKind = r.provenance?.source_kind === 'human', badStrength = r.provenance?.evidence_strength === 'authoritative';
+    if (inRoot(file) && !registered(file) && (badKind || badStrength)) {
+      out.problems.push(`${r.where} 引用的未登记本地文件 ${file} 不得声明 ${badKind ? 'source_kind=human' : 'evidence_strength=authoritative'}：本需求未登记自建记录最高仅认 observed，人工裁决须走正式人答或 /story update`);
+    }
+  }
   const support = refs.support.filter(notAuthority);
   const conflicts = refs.conflicts.filter(notAuthority);
   out.support = support;
   out.conflicts = conflicts;
   out.authorityFiles = [...authority.files.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const inRoot = (file) => file && file.startsWith(`${root}/`);
   // 支撑与冲突引用按原生来源解析：片段要在文件里；需求目录以外的现存工程文件读出摘要，进来源身份
   const resolve = native.module('scripts/utils/blueprint-requirement-traceability.ts').resolveCurrentScopeSource;
   const exists = (file) => { try { return fs.statSync(path.join(native.root, ...file.split('/'))).isFile(); } catch { return false; } };
-  const index = requirementIndex(native, root);
-  const registered = file => Boolean(index?.files?.some(x => `${root}/${x.path}` === file));
   const design = new Set();
   for (const [use, list] of [['support', support], ['conflict', conflicts]]) {
     for (const r of list) {
@@ -1152,11 +1191,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       + ' | --action phase-evidence --feature <逻辑 id> --phases <有序阶段,阶段>'
       + ' | --action disposition --feature <逻辑 id> --phases <有序阶段,阶段>'
       + ' | --action story-review-visual --feature <逻辑需求 id>'
-      + ' | --action change-unit-readiness --blueprint <id> | --action change-unit-revise --blueprint <id>（stdin 给 revisions 数组）';
+      + ' | --action change-unit-revise --blueprint <id>（stdin 给 revisions 数组）';
     const ACTIONS = ['blueprint', 'feature', 'sources', 'feedback', 'feedback-related',
-      'feature-identity', 'phase-evidence', 'disposition', 'story-review-visual', 'change-unit-readiness', 'change-unit-revise'];
+      'feature-identity', 'phase-evidence', 'disposition', 'story-review-visual', 'change-unit-revise'];
     if (!root || !ACTIONS.includes(action)) throw new Error(usage);
-    if (['change-unit-readiness', 'change-unit-revise'].includes(action) && !opt('--blueprint')) throw new Error(usage);
+    if (action === 'change-unit-revise' && !opt('--blueprint')) throw new Error(usage);
     if (['feature-identity', 'phase-evidence', 'disposition', 'story-review-visual'].includes(action) && !opt('--feature')) throw new Error(usage);
     if (['phase-evidence', 'disposition'].includes(action) && !String(opt('--phases') ?? '').trim()) throw new Error(usage);
     if (['feedback', 'feedback-related'].includes(action) && !opt('--blueprint')) throw new Error(usage);
@@ -1183,8 +1222,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
                 : action === 'story-review-visual' ? storyReviewVisual(root, opt('--feature'))
                 : action === 'phase-evidence' ? phaseEvidence(root, opt('--feature'), opt('--phases').split(',').map(s => s.trim()).filter(Boolean))
                 : action === 'disposition' ? currentDisposition(root, opt('--feature'), opt('--phases').split(',').map(s => s.trim()).filter(Boolean))
-                  : action === 'change-unit-readiness' ? changeUnitReadiness(root, opt('--blueprint'))
-                    : action === 'change-unit-revise' ? changeUnitRevise(root, opt('--blueprint'), doc)
+                  : action === 'change-unit-revise' ? changeUnitRevise(root, opt('--blueprint'), doc)
           : readFeature(root, opt('--feature'), opt('--phase'), { requirement: opt('--requirement'), requirementFile: opt('--requirement-file') });
     const { blueprint, ...status } = out;
     process.stdout.write(`${JSON.stringify(summary ? status : out, null, 1)}\n`);

@@ -1,6 +1,6 @@
 ---
 name: story
-description: /story 需求流程编排——init 取材、导入并确认材料，蓝图设计后写作设计、逐章成文与独立审查，archive 归档 Story（设计参考按需）、restore 回退归档覆盖，update 承接新材料、评审回流与人的新决定并更新已有产物。
+description: /story 需求流程编排——init 取材、导入并确认材料，蓝图设计后写映射卡、直接在 AR/story.md 成文与独立审查，archive 归档 Story（设计参考按需）、restore 回退归档覆盖，update 承接新材料、评审回流与人的新决定并更新已有产物。
 ---
 
 # story — 需求开发流程编排
@@ -50,7 +50,7 @@ S3 交给设计    →  材料确认、定位写定后直接进 component-design
 [framework component-design]  形成可评审设计并完成独立质询，生成评审投影（草稿可以成文与业务送审，准入控制施工）
    首次质询的真实回复到达后，作者先核被评候选/版本、按性质处理意见，只把满足必要问人条件且当前用户有权回答的问题集中问一次
    ↓
-S4 成文        →  写作设计 → 照骨架按章写 → 回看 → 独立审查（定稿、派审、读者直接写报告、接收并核结果）→ `story_flow.py story` 登记 → 交付门
+S4 成文        →  写映射卡 → 直接在 AR/story.md 替换待写章（随时 project 同步与 check --draft 增量检查）→ 回看 → 独立审查（定稿、派审、读者直接写报告、接收并核结果）→ `story_flow.py story` 登记 → 交付门
    ↓
 S5 交付选择    →  送审（/story archive）/ 完整设计交接 / 实现方案 / 完整实现 / 暂不推进
 S6 授权覆盖时  →  施工单位设计准备 → 各施工单位按原生阶段链完成 Spec/Plan → 最后交接再跑交付门（共同设计变了回原生设计负责方）
@@ -68,7 +68,7 @@ S6 授权覆盖时  →  施工单位设计准备 → 各施工单位按原生�
 | S2 读会（导入了会议材料时） | [phases/meeting-read.md](phases/meeting-read.md) |
 | S2 初析与流程契约 | [rules/init_analysis.md](rules/init_analysis.md) |
 | S3–S6 交给设计、成文顺序、独立审查、交付与施工单位 Spec/Plan | [phases/design.md](phases/design.md) |
-| 成文：写作设计、按章写与回看 | [phases/story-write.md](phases/story-write.md) |
+| 成文：写映射卡、直接在 AR/story.md 成文与回看 | [phases/story-write.md](phases/story-write.md) |
 | 产物更新 | [phases/update.md](phases/update.md) |
 
 **作者要求怎么取**：原则页是 `<ext>/devops/base/hooks/<阶段>/author.md`（蓝图设计与六个施工阶段各一份）；
@@ -105,7 +105,7 @@ S6 授权覆盖时  →  施工单位设计准备 → 各施工单位按原生�
 | **设计后必要问答** | 你问。首次原生质询的真实回复到达后、作者据此修订前，先核被评候选/版本、按性质处理意见；把本轮已知问题里**只有**满足必要问人条件（完整定义在 `phases/design.md`「首次质询后的集中问答与初始反馈」）且当前用户有权回答的一起问一次；已有答案直接复用，第三方才能定的保 gap，不强问当前用户 | 你写的问法文件（候选与建议来自原件与质询后分析）；脚本只排版与绑定 | `status --questions-file` 生成一次 `ask`，人回话后 `decide --ask --item --reply` |
 | **术语确认**（framework 的关卡） | 你问。蓝图设计里确认术语时，交互态下请人逐条确认 | 蓝图的术语事实 | 人确认之后才登记为已确认；人没确认的不登记 |
 | **视觉 provider**（framework 的个人设置询问） | framework 在阶段入口问 | framework 给的候选 | 人答了用 framework 的 `record-visual-provider` 落盘 |
-| **交付选择** | 你问。`story-build check --deliver` 通过后，请求还没指定后续目标时问一次：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进（本地单没有送审）。已有明确授权的按其范围继续，不问；只问授权之外新增的范围、权限或业务决定 | 交付门打印的选项 | 人选送审就走「命令入口 · 归档」 |
+| **交付选择** | 你问。`story-build check --deliver` 通过后，请求还没指定后续目标时问一次：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进（本地单没有送审）。已有明确授权的按其范围继续，不问；用户提出修改意见或补充新业务决定时统一转入 `/story update`（完整规则见 `phases/design.md`「五、独立审查、登记与交付」） | 交付门打印的选项 | 人选送审就走「命令入口 · 归档」 |
 | **查无此单** | 你问。全是占位件且取材报「查无此单」 | 确认单号 | 按人给的单号重取 |
 | **归档** | 你问。还没有送审授权时问一次；已有授权时只在发布前核报出外部改动、超出授权范围或新增附件、目标时问 | 发布前核的差异与冲突 | 覆盖冲突人看过仍要覆盖，带 `--reply` 记原话 |
 | **恢复** | 你问。恢复会覆盖线上正文，人明确要求才做；恢复准备报「之后有人改过」时再停 | 恢复准备的三方比较与差异 | 人看过仍要恢复，`restored --prepare` 带 `--reply` 记原话 |
@@ -267,7 +267,7 @@ python <ext>/devops/base/skills/story/scripts/core/story_flow.py update --featur
 | `assets/` | 文档内嵌图（按原件分目录）与界面材料 `assets/ux/` |
 | `.backups/local/` | 每个版本的原件字节与阅读稿留存、当前稿覆盖前的备份（外部输入的历史，不改） |
 | `AR/story-src/init-analysis.md` | 材料确认与需求分析的支撑、来源初筛（**非交付件**；设计与成文从它的来源初筛起步） |
-| `AR/story-src/story-template.md` | 本需求的整篇写作设计：阅读主线与每章骨架（作者写，成文登记时随稿记指纹） |
+| `AR/story-src/story-template.md` | 本需求的 30–50 行轻量表达与映射卡：阅读主线、关键载体/拟增强 SVG、上游图承接与蓝图地址映射（作者写，成文登记时随稿记指纹） |
 | `AR/story-src/materials.json` | 材料索引：版本关系的唯一登记——每个来源取得过哪些版本、各自的完整摘要与留存位置，当前阅读稿由哪几版合成，图片说明与取舍，还有什么没导入 |
 | `AR/story-src/story-flow.json` | init→归档的流程契约：每轮的材料版本、导入与决策（谁、何时、依据） |
 | `AR/story-src/updates/<轮次>/` | 一轮 update 的原貌（before/）、说明与收口时的比较正文；评审输入原件与回执也在 before/ |

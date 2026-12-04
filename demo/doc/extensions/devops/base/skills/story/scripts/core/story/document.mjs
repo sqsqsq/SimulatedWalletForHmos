@@ -93,12 +93,6 @@ export function fenceRanges(lines) {
   return out;
 }
 
-/** 由围栏范围派生的行标记：这一行在围栏里（含首尾标记行）吗。 */
-export function fencedLines(text) {
-  const lines = String(text ?? '').split(/\r?\n/);
-  return maskOf(lines, fenceRanges(lines));
-}
-
 /** 围栏里首个有效声明：跳过空行与 `%%` 注释行。图类型由它认。 */
 function firstStatement(lines, fence) {
   const end = fence.closed ? fence.to : fence.to + 1;
@@ -595,24 +589,9 @@ export function storySections(storyText) {
 }
 
 //: 章锚：skeleton 写在每章 `## ` 前一行的隐藏注释，记这一章承担的职责 ID（章节合同的章 ID）。
-//: 固定十章名与章序由章节合同定；章提交与编号按它定位，读者看不到它
+//: 固定十章名与章序由章节合同定；编号与定位按它识别，读者看不到它
 const CHAPTER_TAG = /^<!-- story-build:chapter ([0-9A-Za-z][\w-]*) -->\s*$/;
 export const chapterTag = id => `<!-- story-build:chapter ${id} -->`;
-
-/** 全篇的章锚：`{id, line, heading}`，heading 是紧跟它的 `## ` 标题行（0 起），后面不是 `## ` 时为 -1。围栏里的不算。 */
-function chapterTags(storyText) {
-  const doc = parseDocument(storyText);
-  const out = [];
-  doc.lines.forEach((line, i) => {
-    const m = doc.fenced.has(i) ? null : CHAPTER_TAG.exec(line);
-    if (!m) return;
-    let j = i + 1;
-    while (j < doc.lines.length && !doc.lines[j].trim()) j += 1;
-    const h2 = doc.headings.find(h => h.at === j && h.level === 2);
-    out.push({ id: m[1], line: i, heading: h2 ? j : -1, title: h2?.name ?? null });
-  });
-  return out;
-}
 
 /**
  * 某个 `###` 小节在**全篇**里的行区间（正文部分，0 起）。
@@ -665,32 +644,6 @@ function spanEnd(doc, nextHeading) {
 }
 
 /**
- * 按章锚定位一章的字节区间：从章锚后面那行 `## ` 到下一章（含下一章的章锚）之前，章锚本身留在区间外。
- * 没有这个章锚返回 null；同一 ID 两处、或章锚后面不是 `## ` 返回 `{problem}`，调用方报出来、不写。
- *
- * @returns {{start:number, end:number, title:string}|{problem:string}|null}
- */
-export function chapterSpanById(storyText, id) {
-  const text = String(storyText ?? '');
-  const tags = chapterTags(text).filter(t => t.id === id);
-  if (!tags.length) return null;
-  if (tags.length > 1) return { problem: `章锚 ${id} 有 ${tags.length} 处——一个职责只对应一章` };
-  if (tags[0].heading < 0) return { problem: `章锚 ${id} 后面不是章标题（## ）——章锚紧挨着它那一章的标题` };
-  const lines = text.split(/\r?\n/);
-  const offsets = [];
-  let offset = 0;
-  for (const line of lines) {
-    offsets.push(offset);
-    offset += line.length + (text.startsWith('\r\n', offset + line.length) ? 2 : 1);
-  }
-  const doc = parseDocument(text);
-  const h2s = doc.headings.filter(h => h.level === 2);
-  const k = h2s.findIndex(h => h.at === tags[0].heading);
-  return { start: offsets[h2s[k].at], end: h2s[k + 1] ? offsets[spanEnd(doc, h2s[k + 1].at)] : text.length, title: h2s[k].name,
-    tagStart: offsets[tags[0].line] };
-}
-
-/**
  * 待写块的 marker —— **明确记号**，不是「看起来像没写完」。
  *
  * 判它不需要读懂任何一句话：在就是没写完，不在就是写过了。中断恢复据它决定还剩哪几章，
@@ -706,17 +659,38 @@ const PENDING_MARK = (() => {
   }
 })();
 const PENDING_RE = new RegExp(`<!--\\s*${PENDING_MARK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`
-  + '[:：]\\s*([^>]*?)\\s*-->', 'g');
+  + '(?:\\s*[:：]\\s*([^>]*?))?\\s*-->', 'g');
+
+function pendingMarksIn(text) {
+  const doc = parseDocument(text);
+  const out = [];
+  doc.lines.forEach((line, i) => {
+    if (doc.fenced.has(i)) return;
+    for (const m of line.matchAll(PENDING_RE)) out.push((m[1] ?? '').trim());
+  });
+  return out;
+}
 
 export function pendingMark(title) {
   return `<!-- ${PENDING_MARK}：${title} -->`;
 }
 
-/** story 里还带着待写 marker 的章名。 */
+/** story 或单章正文里仍带待写 marker 的章名（整篇按实际所在章认，支持裸 `<!-- 待写 -->` 与 `<!-- 待写：章名 -->`）。 */
 export function pendingChapters(storyText) {
-  const out = [];
-  for (const m of String(storyText ?? '').matchAll(PENDING_RE)) out.push(m[1]);
-  return out;
+  const secs = storySections(storyText);
+  if (secs.length) return secs.filter(s => pendingMarksIn(s.text).length).map(s => s.title);
+  return pendingMarksIn(storyText);
+}
+
+/** 这一章是不是尚未动笔的纯空壳：带待写 marker，且除注释、机器区与附录空骨架标题外没有作者正文。 */
+export function isUnwrittenChapter(sectionText, { appendix = false } = {}) {
+  if (!pendingMarksIn(sectionText).length) return false;
+  const doc = parseDocument(authoredText(sectionText));
+  return doc.lines.every((line, i) => {
+    if (doc.fenced.has(i)) return false;
+    const stripped = line.trim().replace(/<!--[\s\S]*?-->/g, '').trim();
+    return !stripped || (appendix && /^#{3,4}\s+\S/.test(stripped));
+  });
 }
 
 /**

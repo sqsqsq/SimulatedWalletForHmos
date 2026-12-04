@@ -22,6 +22,7 @@ import { baseRoot, extensionRoot, featureRoot, readJsonOrNull } from '../../../.
 import { materialSet } from './sources.mjs';
 import { requiredAnswers } from './design-source.mjs';
 import { requirementContext } from './context.mjs';
+import { canonicalStoryBytes } from './figure-view.mjs';
 
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -260,10 +261,9 @@ export function reviewObject(projectRoot, feature, { withTask = true, source = n
   };
   const src = path.join(root, 'AR', 'story-src');
   add(path.join(root, 'AR', 'story.md'), 'object', '待审的 Story');
-  add(path.join(src, 'story-template.md'), 'source', '作者的写作设计（待核的作者判断）');
-  for (const name of ['doc-refresh.md', 'template-adjustments.md', 'meeting-notes.json']) {
-    add(path.join(src, name), 'source', name === 'doc-refresh.md' ? '会议之后的当前结果'
-      : name === 'meeting-notes.json' ? '会议判断' : '写作设计的调整记录', false);
+  add(path.join(src, 'story-template.md'), 'source', '作者的表达与映射卡（待核的作者判断）');
+  for (const name of ['doc-refresh.md', 'meeting-notes.json']) {
+    add(path.join(src, name), 'source', name === 'doc-refresh.md' ? '会议之后的当前结果' : '会议判断', false);
   }
   // 比较依据只产生一次：审查对象的行与读法任务都取这一份，不再各自看 `flow.update.open`
   const flow = readJsonOrNull(path.join(src, 'story-flow.json'));
@@ -467,8 +467,15 @@ export function withTaskRow(projectRoot, feature, object) {
  * 用来选这一次的报告目录、判重入；它不是原生请求的身份（那由原生 prepare 给出）。
  */
 export function materialKey(projectRoot, rows) {
-  const files = rows.map(r => [r.path, crypto.createHash('sha256')
-    .update(fs.readFileSync(path.join(projectRoot, ...r.path.split('/')))).digest('hex')])
+  const bytesFor = (r) => {
+    const abs = path.join(projectRoot, ...r.path.split('/'));
+    if (r.role === 'object' && r.path.endsWith('/AR/story.md')) {
+      const canon = canonicalStoryBytes(path.dirname(path.dirname(abs)));
+      if (canon.bytes !== null) return canon.bytes;
+    }
+    return fs.readFileSync(abs);
+  };
+  const files = rows.map(r => [r.path, crypto.createHash('sha256').update(bytesFor(r)).digest('hex')])
     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return crypto.createHash('sha256').update(JSON.stringify(files)).digest('hex');
 }

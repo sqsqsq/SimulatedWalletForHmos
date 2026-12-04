@@ -35,9 +35,12 @@ function projectionOf(contract) {
 }
 
 const visibleLines = (text) => String(text ?? '').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/).map(l => l.trim());
-/** 一节正文里是否写了可读的实质性说明（保留有序/无序列表中的真实业务内容，排除注释、标题与裸「不涉及：」「待定」空占位）；业务适用性交独立审查。 */
-const hasSubstantiveProse = (text) => visibleLines(text).map(l => (l && !l.startsWith('#') ? l.replace(/^(?:>\s*)*(?:(?:[-*+]|\d+[.)、])\s+)?/, '').trim() : ''))
-  .some(body => Boolean(body) && !/^(?:本需求)?(?:不涉及|待定|TBD|无|略|暂定|暂无)(?:\s*[:：])?\s*[。.]?$/i.test(body) && /[a-zA-Z0-9\u4e00-\u9fff]/.test(body));
+/** 一节正文里是否写了可读的实质性说明（排除空节、注释、标题与 `{{...}}` 模板占位；敷衍待定交独立审查语义判断）。 */
+const hasSubstantiveProse = (text) => visibleLines(text)
+  .map(l => (l && !l.startsWith('#')
+    ? l.replace(/^(?:>\s*)*(?:(?:[-*+]|\d+[.)、])\s+)?/, '').replace(/\{\{[^}]*\}\}/g, '').replace(/^(?:本需求)?不涉及[。，,.:：；;!\s]*$/, '').trim()
+    : ''))
+  .some(body => Boolean(body) && /[a-zA-Z0-9\u4e00-\u9fff]/.test(body));
 
 /** 附录里承载材料清单的那一节的名字（合同数据，本文件不写业务词）。 */
 export function materialSubsectionName(contract) {
