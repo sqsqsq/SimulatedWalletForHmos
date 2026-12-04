@@ -42,16 +42,16 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  subgraph FW["AgentMaison Framework 3.1（通用底座）"]
-    F1["阶段引擎：component-design + spec/plan/coding/review/ut/testing"]
-    F2["宿主桥物化与编码惯例：framework-init + doc/conventions.md"]
-    F3["官方独立验证器：harness-runner.ts --execute-verifier"]
+  subgraph FW["AgentMaison Framework 3.1（通用底座与裁定方）"]
+    F1["蓝图设计与独立质询：component-design + 原生质询与修订复核"]
+    F2["六阶段引擎与裁定权：spec/plan/coding/review/ut/testing 门禁、裁定与阻断"]
+    F3["宿主桥物化与官方独立验证器：framework-init + harness-runner.ts"]
   end
 
-  subgraph EXT["Story Extension 2.x（需求编排与知识扩展层）"]
+  subgraph EXT["Story Extension 2.x（需求材料、业务成文与知识供给层）"]
     E1["命令编排：/story init · archive · restore · update · adapt · stats · feedback"]
-    E2["质量门禁：story_flow.py + story-build + 六阶段 post_check"]
-    E3["知识路由：story-knowledge + manifest 钩子注册"]
+    E2["业务成文与独审：材料确认 → 按授权入蓝图 → 十章 Story 叙事与独立成文审查"]
+    E3["知识供给：story-knowledge 动作前送达项目事实、规约与模式依据（不重复裁定六阶段）"]
   end
 
   subgraph PRJ["目标业务工程（消费仓私有空间）"]
