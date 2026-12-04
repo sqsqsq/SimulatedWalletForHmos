@@ -1,6 +1,6 @@
 # S11 全量回归核验与仓内demo同步及RC候选冻结
 
-修订 3 · 2026-12-03 · 强化交接档 · 所属批次：`04-批次-全旅程集成回归与RC候选冻结`。对应规格 `R08`–`R10`、`T3`、`T5`（锚点 `A1`–`A6`；`AGENTS.md §5 & §7`）。
+修订 4 · 2026-12-03 · 强化交接档 · 所属批次：`04-批次-全旅程集成回归与RC候选冻结`。对应规格 `R08`–`R10`、`T3`、`T5`（锚点 `A1`–`A6`；`AGENTS.md §5 & §7`）。
 
 ## 1. 必读输入
 
@@ -15,7 +15,7 @@
    - 通过维护前台 `python test/scripts/publish_to_demo.py --source extensions/devops --target demo` 将 `2.0.9-rc.1` 装入仓内 `demo`，完成 `framework-init` 与 `/story adapt`（更新 `demo/doc/extensions/devops/knowledge/manifest.yaml` 的 `adapted_for` 游标，核实 `demo/doc/extensions/devops/.adapt/` 临时报告未入 Git、业务知识正文与宿主根受管段无意外漂移）。
 2. **更新预算台账并做全量门禁冻结核验（`AGENTS.md §5`）**：
    - 凭用户对本 Plan 的预算批准与设计者对 `>150%` 延续包的具名复核，在 `test/regression/mechanism-budget.yaml` 更新 `release.id: "2.0.9"`、实测 `release.control_g` 及 `plan_approvals`/`confirmations` 记录（保留 `1806aa59` 起点与 `G4250` 原始分母不重置，不放宽任何分类 `interim_ceiling`）；
-   - 执行全量离线 `pytest`、全量 `check_failure_modes.py`、`check_framework_drift.py`、S30 确认的原生安装核验与 `budget_report.py`，全部保存证据至 `output/evidence/2.0.9-rc1-freeze/`，提交并固定唯一受测 Git SHA。
+   - 执行全量离线 `pytest`、全量 `check_failure_modes.py`、`check_framework_drift.py`、S40 复评确认的无写入安装核验与 `budget_report.py`，全部保存证据至 `output/evidence/2.0.9-rc1-freeze/`，提交并固定唯一受测 Git SHA。
 
 ## 3. 实现设计落点
 
@@ -34,15 +34,16 @@
 
 ## 6. 完成条件
 
-1. S30 的原生 inspect 回执与该候选的插件身份、启用态及宿主桥相符，`check_framework_drift.py` 退出 `0`；
+1. S40 的只读安装回执与该候选的插件身份、启用态及宿主桥相符，`check_framework_drift.py` 退出 `0`；
 2. 全量离线 `pytest` 0 失败、`check_failure_modes.py` 台账全部有效条目 0 FAIL，委派项单列、`test_mechanism_budget.py` 通过且总有效行较 `2.0.8` tag（`3c034cf8`，`20,067` 行）实质净减；
 3. `extensions/` 与 `demo/` 已提交固定，工作区 `git status --porcelain` 干净。
 
 ## 7. 验证入口
 
-先对仓内 demo 运行 S30 交回的 `extension inspect devops --json` 入口，保留 JSON 并核安装身份、启用态、宿主桥及诊断，再执行以下仓根命令。
+先对仓内 demo 运行 S40 已验的无写入只读安装入口（经原生 `inspectInstanceExtensions`，不触发 `extension.ts` 清理分支），保留 JSON 并核安装身份、启用态、宿主桥及诊断，再执行以下仓根命令。
 
 ```powershell
+node extensions/devops/base/skills/story-adaptation/scripts/entries.mjs --project-root demo --action check
 python test/scripts/check_framework_drift.py
 python test/scripts/check_failure_modes.py
 python -m pytest -n auto -o cache_dir=output/scratch/2.0.9-s11/.pytest_cache

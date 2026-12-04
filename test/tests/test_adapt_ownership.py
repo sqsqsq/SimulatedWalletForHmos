@@ -742,5 +742,97 @@ class S09FeedbackThinEntry(unittest.TestCase):
             self.assertEqual([], list((c2 / ".tool-output").iterdir()), "经目录联接向旁案写入了文件")
 
 
+class S40ReadOnlyInstallCheckTests(AdaptCase):
+    """S40：安装检查经原生纯只读 inspectInstanceExtensions，绝不触发 extension.ts 清理其他插件目录；配置错误显式失败。"""
+
+    def test_s40_readonly_check_preserves_unlisted_plugin_and_enforces_native_config(self) -> None:
+        target = self.target
+        ext_root = target / "doc" / "extensions"
+        # 1) 构造另一个已从根清单撤销、仍在受管 .gitignore 登记且目录尚在的插件，以及一个已有 CU 目录
+        other_dir = ext_root / "other-plugin"
+        other_dir.mkdir(parents=True)
+        other_file = other_dir / "keep.txt"
+        other_file.write_text("do-not-delete\n", encoding="utf-8")
+        gi = ext_root / ".gitignore"
+        gi_text = (
+            "# BEGIN AgentMaison extension management\n"
+            "/.manifest.lock*\n"
+            "/.upgrades/\n"
+            "# plugin: other-plugin\n"
+            "/other-plugin/local.txt\n"
+            "# END AgentMaison extension management\n"
+        )
+        gi.write_text(gi_text, encoding="utf-8")
+        cu_dir = target / "doc" / "features" / "BP-ZERO" / "cu-keep"
+        cu_dir.mkdir(parents=True)
+        cu_file = cu_dir / "change-unit.yaml"
+        cu_file.write_text("change_unit_id: cu-keep\n", encoding="utf-8")
+        before = {
+            "other": other_file.read_bytes(),
+            "gi": gi.read_bytes(),
+            "manifest": (ext_root / "manifest.yaml").read_bytes(),
+            "cu": cu_file.read_bytes(),
+        }
+
+        # entries.mjs --action check、adapt-scan --status/--check 与 publish_to_demo 消费均零写盘，不删除 other-plugin
+        chk = subprocess.run(
+            ["node", str(self.entries_script), "--project-root", str(target), "--action", "check"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, chk.returncode, chk.stdout + chk.stderr)
+        self.assertEqual([], json.loads(chk.stdout)["problems"])
+        st = self.adapt("--status")
+        self.assertEqual(0, st.returncode, st.stdout + st.stderr)
+        ck = self.adapt("--check")
+        self.assertIn(ck.returncode, (0, 1), ck.stdout + ck.stderr)
+        dry = publish_to_demo.install_extension(REPO / "extensions" / "devops", target, dry_run=True)
+        self.assertEqual("planned", dry.status, dry.problems)
+        self.assertTrue(other_dir.is_dir() and other_file.is_file(), "S40：只读检查误删了其他已卸插件目录")
+        self.assertEqual(before["other"], other_file.read_bytes())
+        self.assertEqual(before["gi"], gi.read_bytes())
+        self.assertEqual(before["manifest"], (ext_root / "manifest.yaml").read_bytes())
+        self.assertEqual(before["cu"], cu_file.read_bytes())
+
+        # 2) 自定义合法扩展目录（paths.extension_dir）按原生有效配置解析，不硬编码 doc/extensions
+        cfg = target / "framework.config.json"
+        saved_cfg = cfg.read_bytes()
+        self.addCleanup(cfg.write_bytes, saved_cfg)
+        custom_ext = target / "custom" / "ext-root"
+        shutil.copytree(ext_root, custom_ext)
+        self.addCleanup(lambda: shutil.rmtree(target / "custom", ignore_errors=True))
+        # 更新自定义目录下的宿主桥接指向（或仅验 manifest 解析与 extensionRoot 路由）
+        cfg_data = json.loads(saved_cfg.decode("utf-8"))
+        cfg_data.setdefault("paths", {})["extension_dir"] = "custom/ext-root"
+        cfg.write_text(json.dumps(cfg_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        custom_entries = custom_ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
+        custom_chk = subprocess.run(
+            ["node", str(custom_entries), "--project-root", str(target), "--action", "check"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertIn(custom_chk.returncode, (0, 1), custom_chk.stdout + custom_chk.stderr)
+        self.assertTrue(custom_chk.stdout.strip().startswith("{"), custom_chk.stdout + custom_chk.stderr)
+        self.assertTrue((custom_ext / "other-plugin" / "keep.txt").is_file(), "自定义扩展目录检查不得删除未列插件")
+        self.assertTrue(other_file.is_file())
+
+        # 3) 配置损坏时必须显式退出 2，不得静默回退默认 doc/extensions
+        cfg.write_text("{ broken json", encoding="utf-8")
+        bad = subprocess.run(
+            ["node", str(self.entries_script), "--project-root", str(target), "--action", "check"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(2, bad.returncode, bad.stdout + bad.stderr)
+        self.assertTrue(other_file.is_file(), "配置异常路径不得产生写副作用")
+
+        # 4) 缺失 framework.config.json 时按原生默认解析（零 CU 同样正常）
+        cfg.unlink()
+        shutil.rmtree(target / "doc" / "features" / "BP-ZERO")
+        missing_cfg = subprocess.run(
+            ["node", str(self.entries_script), "--project-root", str(target), "--action", "check"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, missing_cfg.returncode, missing_cfg.stdout + missing_cfg.stderr)
+        self.assertTrue(other_file.is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
