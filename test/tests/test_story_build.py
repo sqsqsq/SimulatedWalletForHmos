@@ -361,12 +361,17 @@ class TheMachineZoneIsCheckedAgainstItsSource(StoryBuildCase):
         self.expect_caught("评审投影")
 
     def test_an_unknown_machine_zone_is_not_author_text(self) -> None:
-        """合同里没有这个名字的机器区：它没有真源可比，会一直冒充现行投影。"""
+        """合同里没有这个名字的机器区（含 S39 改判 #168）：check 报出来，project 拒绝修改并逐字节保住原件。"""
         at, endline, lines = self.zone_lines(CONFIG_ZONE)
         extra = ["<!-- story-build:begin obsolete · 由某处生成，改它请改真源 -->",
                  "| 旧 | 行 |", "|---|---|", "| 1 | 2 |", "<!-- story-build:end -->"]
         self.rewrite(lines[:endline + 1] + [""] + extra + lines[endline + 1:])
+        before = self.story_path.read_bytes()
         self.expect_caught("obsolete")
+        proc = self.run_build("project")
+        self.assertNotEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("obsolete", proc.stdout + proc.stderr)
+        self.assertEqual(before, self.story_path.read_bytes(), "project 遇旧版机器区改写了原件")
 
     def test_an_orphan_end_marker_is_caught(self) -> None:
         at, endline, lines = self.zone_lines(CONFIG_ZONE)

@@ -79,8 +79,20 @@ class AReplyPointsOnlyByNumberFormOrLabel(unittest.TestCase):
         self.assertFalse(hasattr(asks, "map_reply"))
         self.assertNotIn("--chosen", FLOW_CLI.read_text(encoding="utf-8"))
 
-
-
+    def test_s39_legacy_schema_refuses_to_continue_and_preserves_bytes(self) -> None:
+        """S39 改判 #155：旧 schema 流程契约拒绝接续并指回原版，不自动迁移、不改写原件字节。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            froot = Path(tmp) / "doc" / "features" / "REQ-OLD"
+            cpath = froot / "AR" / "story-src" / "story-flow.json"
+            cpath.parent.mkdir(parents=True, exist_ok=True)
+            raw = json.dumps({"schema": state.SCHEMA - 1, "reqNo": "REQ-OLD", "status": "init"}, ensure_ascii=False).encode("utf-8")
+            cpath.write_bytes(raw)
+            with self.assertRaises(state.FlowError) as ctx:
+                state.load(froot)
+            msg = str(ctx.exception)
+            self.assertIn("不是当前版本的流程契约", msg)
+            self.assertIn("留在原版", msg)
+            self.assertEqual(raw, cpath.read_bytes(), "旧 schema 拒接路径改写了原件字节")
 
 
 if __name__ == "__main__":

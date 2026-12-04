@@ -28,7 +28,7 @@
 - 「扫描机制层」= 扩展根下除 ``knowledge/`` 外的文件；代码类形态只扫 ``.mjs/.yaml/.json``
   （``.md`` 是给模型看的写作指令，允许出现形态示例）；文本类形态另注明。
 - 「主叙事」= story 成品中第一个 ``## 附录`` 之前的部分；附录内的工程范围表述合法（坑 #17）。
-- 「复述」判定见 :func:`normalize` 与 :func:`is_pure_copy`，规范化保留标识符字符。
+- 「复述」规范化见 :func:`normalize`，规范化保留标识符字符。
 """
 
 from __future__ import annotations
@@ -138,22 +138,6 @@ def normalize(text: str) -> str:
     这是 B1-14「机械部分唯一可实施」的规范化规则，改它就是改判据。
     """
     return _WS_RE.sub("", text).translate(_DROP_TABLE)
-
-
-def is_pure_copy(output: str, sources: Iterable[str]) -> tuple[bool, str]:
-    """纯复制判定：规范化后的输出是某个来源的子串即为纯复制。
-
-    方向固定（B1-14）：**输出 ⊆ 单一来源** 才算纯复制。反过来（来源 ⊆ 输出）
-    说明输出在原文之外另有内容，不是纯复制。空输出不在此判，交结构门禁。
-    """
-    out = normalize(output)
-    if not out:
-        return False, ""
-    for src in sources:
-        s = normalize(src)
-        if s and out in s:
-            return True, s[:60]
-    return False, ""
 
 
 def similarity(a: str, b: str) -> float:
@@ -2235,7 +2219,7 @@ def m21_environment_hardcoded(root: Path, ctx: Ctx) -> Outcome:
 
 #: 验证资产的名字。机制层提到它们，就是判据在照着某一份样本长——
 #: 而样本是用来检验机制的，被检验的东西反过来指向检验它的东西，这条链就闭合成了自证。
-VERIFICATION_ASSET_WORDS = ("金样", "golden", "fixtures", "夹具目录")
+VERIFICATION_ASSET_WORDS = ("金样", "golden", "fixtures", "夹具目录", "narrative-variants")
 
 
 def maintenance_path_hits(line: str) -> list[str]:

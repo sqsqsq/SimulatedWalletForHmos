@@ -26,6 +26,18 @@ _PRELOAD = Path(__file__).with_name("ts_transpile_cache.cjs").resolve()
 os.environ.setdefault("STORY_TEST_TS_CACHE", str(Path(tempfile.gettempdir()) / "story-ts-transpile-cache"))
 os.environ["NODE_OPTIONS"] = " ".join(filter(None, [os.environ.get("NODE_OPTIONS", ""), f'--require "{_PRELOAD.as_posix()}"']))
 
+def _sanitize_inherited_git_config_env() -> None:
+    """S39：Windows 上 CPython `mock.patch.dict(os.environ)` 退出时会把空串 `GIT_CONFIG_VALUE_<i>=""` 删除，
+    导致成组继承的 `GIT_CONFIG_COUNT` 悬空并让后续 `git init` 退出 128。测试隔离进程成组剥离继承的 `GIT_CONFIG_*`。"""
+    if "GIT_CONFIG_COUNT" not in os.environ:
+        return
+    for key in [k for k in list(os.environ) if k == "GIT_CONFIG_COUNT" or k == "GIT_CONFIG_PARAMETERS"
+                or k.startswith("GIT_CONFIG_KEY_") or k.startswith("GIT_CONFIG_VALUE_")]:
+        os.environ.pop(key, None)
+
+
+_sanitize_inherited_git_config_env()
+
 #: 整轮全量的目标用时（秒）
 SUITE_BUDGET = 120
 #: 一个类（loadscope 的一个调度单位）在全量并行下的汇总用时上限（秒）：超过它，这个类就开始拖整轮

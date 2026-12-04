@@ -90,10 +90,25 @@ class RetiredJudgementsDoNotBlock(NegativeCase):
 
 
     def test_an_appendix_section_may_open_with_its_content(self) -> None:
-        self.rewrite_story("### 材料清单\n\n本篇据以写成的材料。\n\n", "### 材料清单\n\n")
+        self.rewrite_story("### 10.4 材料清单\n\n本篇据以写成的材料。\n\n", "### 10.4 材料清单\n\n")
         self.init_audit()
         _, out = self.check_output()
         self.assertNotIn("材料清单」：开头", out)
+
+    def test_c10_maintenance_path_classifier_distinguishes_test_paths(self) -> None:
+        """C10：指向维护域 test/ 资产的路径要认出，普通源码或文本中含 test/ 的路径不误伤。"""
+        import sys  # noqa: PLC0415
+        scripts_dir = str(Path(__file__).resolve().parents[2] / "test" / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from check_failure_modes import maintenance_path_hits  # noqa: PLC0415
+        for leak in ("按 test/fixtures/sample/input.md 写", "`test/TEST.md`", "(test/cases/a/case.yaml)"):
+            with self.subTest(leak=leak):
+                self.assertTrue(maintenance_path_hits(leak), leak)
+        for legal in ("Read docs/latest/reference.md before using the API.",
+                      "单测放在 entry/src/test/ 下", "contest/rules.md", "写 test/ 目录的说明"):
+            with self.subTest(legal=legal):
+                self.assertEqual([], maintenance_path_hits(legal), legal)
 
 
 class DeclaredSourcesMustExist(NegativeCase):

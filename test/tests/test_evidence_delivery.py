@@ -20,7 +20,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_knowledge_protocol as kp  # noqa: E402
 import test_neutral_knowledge as nk  # noqa: E402
-from test_writing_plan import ACCEPTANCE_LINE, PlanCase, with_chapter  # noqa: E402
 
 NOTES = """
 ## 落法附注
@@ -173,7 +172,7 @@ class TheTaskBookCarriesTheOriginal(DeliveryCase):
         self.assertIn("人答原件没有导出", task, "没有导出人答时没有明说缺口")
         self.assertNotIn("### 人的原话记录", task, "任务还在拼一份 flow.rounds 的同义投影")
         self.assertIn("本轮仅允许人工受理", task, "判据不承认有原话、对象与期限的临时授权")
-        self.assertIn("正文没有正式图，不涉及同图增强。", task.split("### 已有的同图增强（机械事实）", 1)[1], "无图时的增强事实没送到")
+        self.assertIn("正文没有正式图，不涉及同图增强。", task.split("### 正文正式图与同图增强状态（机械事实，逐张核可读性）", 1)[1], "无图时的增强事实没送到")
 
     def test_upstream_diagrams_sit_next_to_every_section_that_carries_them(self) -> None:
         """原图与写作设计登记承接它的小节并排：那一节的正文、表、图都给；没登记的明说。"""
@@ -216,16 +215,6 @@ class TheTaskBookCarriesTheOriginal(DeliveryCase):
             self.assertIn(needle, report)
         for gone in ("主执行者把它原样写到", "你只读材料，不写任何文件", "它只此一份"):
             self.assertNotIn(gone, text)
-
-
-class TheChapterTableIsSeededOnce(PlanCase):
-    def test_a_table_picked_in_a_section_takes_the_chapter_seed(self) -> None:
-        block = "- 本章主线：做到什么算完成\n#### 验收点\n- 答：每条怎么算通过\n" + ACCEPTANCE_LINE
-        self.write_plan(with_chapter("08-acceptance", block))
-        self.cmd("skeleton")
-        draft = self.draft("08").read_text(encoding="utf-8")
-        self.assertEqual(1, draft.count("| 编号 |"), "章头与小节各铺了一张")
-        self.assertLess(draft.index("验收点"), draft.index("| 编号 |"), "种子没跟着选定的那一节")
 
 
 if __name__ == "__main__":

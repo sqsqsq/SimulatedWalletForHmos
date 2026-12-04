@@ -74,6 +74,13 @@ class RegistrationCase(unittest.TestCase):
         self.root = root
         (self.root / "doc").mkdir(parents=True)
         shutil.copytree(EXT, self.root / "doc" / "extensions")
+        hm = self.root / "doc" / "extensions" / "manifest.yaml"
+        if not hm.is_file():
+            hm.write_text('schema_version: "2.0"\nkind: host\nplugins:\n  devops:\n    enabled: true\n    source: devops\n', encoding="utf-8")
+        km = self.root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
+        km.parent.mkdir(parents=True, exist_ok=True)
+        if not km.is_file():
+            km.write_text("entries: []\n", encoding="utf-8")
         link_harness_yaml(self.root)
         self.feature_root = self.root / "doc" / "features" / FEATURE
         (self.feature_root / "AR" / "story-src").mkdir(parents=True)
