@@ -1718,5 +1718,80 @@ class TheStoryToPlanTargetAggregatesPlanAndStory(unittest.TestCase):
         self.assertTrue(any("施工单位 u-open" in m for m in short["missing"]), short["missing"])
 
 
+class S42NativeProjectionAndQuestioningHandoverTests(unittest.TestCase):
+    """S42：原生 /component-design 质询移交与 check-component-blueprint --projection 四态等价实证。"""
+
+    def test_s42_projection_cli_matches_read_blueprint_across_draft_stale_and_broken_cu(self) -> None:
+        import design_kit  # noqa: PLC0415
+        import yaml  # noqa: PLC0415
+        from ext_workspace import installed_package  # noqa: PLC0415
+        design_md = (Path(__file__).resolve().parents[2] / "extensions/devops/base/skills/story/phases/design.md").read_text(encoding="utf-8")
+        self.assertIn("归 Framework `/component-design` 与 P1 §4", design_md)
+        self.assertIn("**独立质询**", design_md)
+        self.assertIn("**同一读者复核修订**", design_md)
+
+        tmp = Path(tempfile.mkdtemp(prefix="s42-proj-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = tmp / "proj"
+        shutil.copytree(installed_package(), root, symlinks=True)
+        km = root / "doc/extensions/devops/knowledge/manifest.yaml"
+        km.parent.mkdir(parents=True, exist_ok=True)
+        km.write_text("entries: []\n", encoding="utf-8")
+        bp_id = "BP-S42"
+        access = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
+        design_kit.install_blueprint(root, bp_id, access, projection=True)
+        rev_path = root / f"doc/features/{bp_id}/blueprint/component-blueprint.review.md"
+        bp_path = root / f"doc/features/{bp_id}/blueprint/component-blueprint.yaml"
+        harness = root / "framework/harness"
+        reg = harness / "node_modules/ts-node/register/transpile-only"
+        script = harness / "scripts/check-component-blueprint.ts"
+
+        def probe():
+            p = subprocess.run(
+                ["node", "-r", str(reg), str(script), "--project-root", str(root), "--blueprint", bp_id,
+                 "--projection", str(rev_path), "--json"],
+                cwd=str(harness), capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            data = json.loads(p.stdout)
+            pubs = [i["id"] for i in data.get("issues", []) if str(i.get("id", "")).startswith("publication_")]
+            bp = subprocess.run(
+                ["node", str(access), "--project-root", str(root), "--action", "blueprint",
+                 "--blueprint", bp_id, "--purpose", "draft", "--summary"],
+                capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            return p.returncode, pubs, (data.get("review_document") or {}).get("status"), json.loads(bp.stdout)
+
+        # 1) 准入蓝图 + 同版投影
+        c1, pub1, doc1, bp1 = probe()
+        self.assertEqual((0, [], "current", "valid"), (c1, pub1, doc1, bp1["projection"]["status"]))
+
+        # 2) 篡改投影 → stale
+        saved = rev_path.read_text(encoding="utf-8")
+        rev_path.write_text(saved + "\n<!-- stale -->\n", encoding="utf-8")
+        c2, pub2, doc2, bp2 = probe()
+        self.assertEqual(1, c2)
+        self.assertIn("publication_projection_content_mismatch", pub2)
+        self.assertEqual(("stale", "stale"), (doc2, bp2["projection"]["status"]))
+        rev_path.write_text(saved, encoding="utf-8")
+
+        # 3) 草稿整体未准入但可读且投影同版 → 整体退出码 1 不得把投影判失效或挡草稿可读
+        bp_doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+        bp_doc["review_summary"]["admission"] = {"status": "fail", "layers": []}
+        bp_path.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        design_kit.render_projection(root, bp_id, access)
+        c3, pub3, doc3, bp3 = probe()
+        self.assertEqual((1, [], "current", "ok", False, "valid"),
+                         (c3, pub3, doc3, bp3["status"], bp3["admitted"], bp3["projection"]["status"]))
+
+        # 4) 损坏 CU 来源 → publication_change_units_unresolved
+        cu_dir = root / f"doc/features/{bp_id}/cu-broken"
+        cu_dir.mkdir(parents=True, exist_ok=True)
+        (cu_dir / "change-unit.yaml").write_text("broken: [yaml\n", encoding="utf-8")
+        c4, pub4, doc4, bp4 = probe()
+        self.assertEqual(1, c4)
+        self.assertIn("publication_change_units_unresolved", pub4)
+        self.assertEqual(("stale", "stale"), (doc4, bp4["projection"]["status"]))
+
+
 if __name__ == "__main__":
     unittest.main()

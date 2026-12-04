@@ -83,7 +83,7 @@ class ErrorsAndDelegationPointAtCurrentBearers(unittest.TestCase):
         self.assertNotIn("Story、Review 与施工单位", author)
         rules = read_ext("rules/plan-rules.overlay.yaml")
         self.assertNotIn("回关卡人签", rules)
-        self.assertIn("按当前 Story、蓝图里的决定与缺口、记下的原话", rules)
+        self.assertIn("通用方案设计质量与阶段总 verdict 归 Maison 原生裁定", rules)
         # 保留项仍在：蓝图评审投影、独立审查、历史意见附件
         self.assertIn("蓝图的原生评审投影", read("scripts/core/story/review-object.mjs"))
         self.assertTrue((SKILL / "scripts/core/story/review-report-contract.mjs").is_file())
