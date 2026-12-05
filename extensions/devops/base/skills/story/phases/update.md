@@ -194,8 +194,8 @@
 | 已有施工结果 | 设计修订后由蓝图负责方经原生 CU 内容修订更新受影响的 CU；`update --action status` 按原生证据列出各 CU 哪些阶段已不新鲜（`evidence` 不是 fresh） | 本轮授权到 Plan 的，从最早不新鲜的阶段重新取原生输入、落实变更并闭环到 Plan（含 `phases/design.md` 第六节第 5 步的已冻结后继）；只授权更新业务文档的，列出受影响 CU、过期阶段与接手动作，不称可以沿用旧 Plan |
 
 原材料与生产真源分开改。附录、编号这些确定性投影仍由既有脚本产生，**不手改派生区去迎合检查**。
-story 侧的改动：改草稿、`chapter` 提交 → 定稿、独立审查 → `story` 重新登记，做法见 `phases/design.md`「五、独立审查、登记与交付」。
-派审期间不动被审的材料；没有可用的独立读者时，按 `phases/design.md`「五」第 1 步以 `--reader unavailable` 如实写未审，不向人索取免审授权。新料 `round` 登记进当前轮，不开新轮。
+story 侧的改动：直接修改 `AR/story.md` 并跑 `story-build project` → 定稿、独立审查 → `story` 重新登记，做法见 `phases/design.md`「五、独立审查、登记与交付」。
+派审期间不动被审的材料；没有可用的独立读者时，按 `phases/design.md`「五」第 1 步以 `--reader unavailable` 处理（已有前报而稿已变更或旧报告需重派时进入 `rereview_pending`，阻断登记与收口；首次无前报才写未审披露），不向人索取免审授权。新料 `round` 登记进当前轮，不开新轮。
 
 ### 7 按关系核对，再说能不能继续
 

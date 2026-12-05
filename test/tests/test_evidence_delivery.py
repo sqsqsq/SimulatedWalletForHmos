@@ -172,7 +172,9 @@ class TheTaskBookCarriesTheOriginal(DeliveryCase):
         self.assertIn("人答原件没有导出", task, "没有导出人答时没有明说缺口")
         self.assertNotIn("### 人的原话记录", task, "任务还在拼一份 flow.rounds 的同义投影")
         self.assertIn("本轮仅允许人工受理", task, "判据不承认有原话、对象与期限的临时授权")
-        self.assertIn("正文没有正式图，不涉及同图增强。", task.split("### 正文正式图与同图增强状态（机械事实，逐张核可读性）", 1)[1], "无图时的增强事实没送到")
+        self.assertIn("正文没有正式图：第 3 行固定写 `enhance_figures: none`",
+                      task.split("### 正文正式图目录与同图增强裁决（随本稿固定，不随本地 SVG 进度变化）", 1)[1],
+                      "无图时的增强规则没送到")
 
     def test_upstream_diagrams_sit_next_to_every_section_that_carries_them(self) -> None:
         """原图与写作设计登记承接它的小节并排：那一节的正文、表、图都给；没登记的明说。"""

@@ -292,12 +292,15 @@ function cmdReview(ctx, finalizeView = null) {
     if (problems.length) fail(`结构检查没过，审查对象还没成形——先按 \`story-build check\` 的报错改：\n  · ${problems.join('\n  · ')}`);
   };
   finalize();
-  // 本次读者情况改变了审查状态（未审披露出现、消失或原因变了）才再定稿一次；没变时对象已是定稿
-  const restage = () => {
+  // 本次读者情况改变了审查状态（未审披露出现、消失或原因变了）才再定稿一次；已有前报且 --reader unavailable 时不往正文写未审披露
+  const restage = ({ allowDisclose = true } = {}) => {
     const prior = reviewStatusBlock(ctx).join('\n');
-    setReader(ctx, reader);
+    setReader(ctx, allowDisclose ? reader : { kind: 'task' });
     const changed = prior !== reviewStatusBlock(ctx).join('\n');
     if (changed) finalize();
+    if (!allowDisclose && reader.kind === 'unavailable') {
+      ctx.disclosure = { reason: `没有可用的独立读者：${reader.reason}`, inStory: false };
+    }
     return changed;
   };
   const out = prepareReview(ctx, { reportDir: ctx.args.reportDir, restage, finalizeView });
@@ -312,8 +315,11 @@ function cmdReview(ctx, finalizeView = null) {
       ? (out.known_fail
         ? [`[story-build review] 本版不派审：${out.disclosure}。最近一份可消费的独立回复判了 fail（${out.known_fail}），`,
           '  之后还没有新的可消费回复：check 的结果是 fail（已知必修未复核），不能登记交付；有可用的独立读者时以 --reader task 重新 prepare 复核。', '']
-        : [`[story-build review] 本版不派审：${out.disclosure}。未审披露已写进 Story 交付章；`,
-          '  直接跑 story-build review --action check（结果是 unreviewed），再按已有授权登记与交付，交付说明照实写本版未审。', ''])
+        : out.rereview_pending
+          ? [`[story-build review] 本版待独立复核（保留前报 ${out.rereview_pending}，未写未审披露）：${out.disclosure}。`,
+            '  story-build review --action check 的结果是 rereview_pending，阻断登记、交付与收口；有可用的独立读者时以 --reader task 重新 prepare 全篇复核。', '']
+          : [`[story-build review] 本版不派审：${out.disclosure}。未审披露已写进 Story 交付章；`,
+            '  直接跑 story-build review --action check（结果是 unreviewed），再按已有授权登记与交付，交付说明照实写本版未审。', ''])
         .join('\n')
       : [`[story-build review] 审查已准备：把 ${out.dispatch_file}（即输出里的 dispatch_text）原样作为隔离读者的任务交出，`,
       `  不增删、不改写；读者在完成调用前把同一正文写入 ${out.report_file}（它只写这一份，父不再转写）。`,

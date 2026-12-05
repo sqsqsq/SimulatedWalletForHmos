@@ -22,7 +22,7 @@ import { diagramsOf, diagramTopic, imagesIn, readablePaths }
 import { originRows, sourceStatus, upstreamDocs } from '../../skills/story/scripts/core/story/sources.mjs';
 import { recheckItems, recheckRows } from '../../skills/story/scripts/core/story/recheck.mjs';
 import { carryTargets, useEffectiveChapters } from '../../skills/story/scripts/core/story/writing-plan.mjs';
-import { canonicalStoryBytes, readingWork } from '../../skills/story/scripts/core/story/figure-view.mjs';
+import { canonicalStoryBytes, formalFigures } from '../../skills/story/scripts/core/story/figure-view.mjs';
 import { reviewObject } from '../../skills/story/scripts/core/story/review-object.mjs';
 import { reportFormat } from '../../skills/story/scripts/core/story/review-report-contract.mjs';
 import { knowledgeJudgmentLines } from '../../skills/story/scripts/core/story/story-inputs.mjs';
@@ -186,18 +186,18 @@ function objectRows(projectRoot, feature, contract, { rows, problems, alias }) {
 }
 
 /**
- * 读法：按派审载体写的情形——首次阅读先只读 Story，再核必要依据；复核按原报告与改动的实际影响核；补正只补原回复缺的部分。
- * 任务不随每一轮的原报告变化，情形与原报告路径由派审载体给出。
+ * 读法：按派审载体写的情形——首次阅读先按两段行区间限读 §1 与 §2–4，再读后文与原件；复核按当前全文与原报告核销；补正只补原回复缺的部分。
+ * 任务不随每一轮的原报告变化，情形、行区间与原报告路径由派审载体给出。
  */
 const reading = () => ['', '### 怎么读', '',
   '派审载体写的是哪种情形，就按哪种读（从目录找到一个读者要做的决定，沿主载体查条件、去向、例外与验收；指出妨碍决定的具体位置，查该事实的其他受影响处；蓝图缺设计退回负责方）：',
-  '- **首次阅读**：按派审载体先限行只读 Story 第一章形成原始理解，再通读其余九章、审查任务与必要原件；一次写出完整报告，在正文中给出非空的 `## 第一章首答` 并另写证据带来的澄清与纠正。',
-  '- **复核**（载体写「复核」并给原报告）：读当前正式稿，核原报告的每项发现与本版影响范围，回查当前固定来源与必要人答，检查同一事实在正文、图、验收与交付处的所有实际落点；更换读者、来源变化或影响范围说不清时补全必要核查。',
-  '- **补正**（载体写「补正上一份回复」）：原报告判断充分则照用，只补缺的部分；看不出原审查范围时按首次阅读补足。', '',
+  '- **首次阅读**：按派审载体先限行只读 Story 第一章形成原始理解，再限行只读第二至四章检验边界与方案取舍，最后通读第五至十章、审查任务与必要原件；一次写出完整报告（含三行头与非空 `## 第一章首答`），并另写证据带来的澄清、纠正与全篇发现。',
+  '- **复核**（载体写「复核」并给原报告）：同父会话优先续接原读者；跨父会话恢复、新会话 update 或宿主无法续接而派新独立读者时，新读者先按派审载体给出的两段行区间限读 §1 与 §2–4 并写明自己的 `## 第一章首答`（保留原报告及原读者首答原件）。无论续接还是替换，一律通读当前正式全篇、当前蓝图与固定来源/必要人答，逐项核销原报告的每项发现、独立重判 `enhance_figures` 并检查同一事实在正文、图、验收与交付处的所有实际落点；不按旧影响范围缩小范围。',
+  '- **补正**（载体写「补正上一份回复」）：原报告判断充分则照用，只补缺的部分并核定当前稿的 `enhance_figures`；看不出原审查范围时按首次阅读补足。', '',
   '1. 先读业务来源与人签：有效人答原件、当轮评审输入/改稿原件（有共同底稿 B 时对照 B/L/H）、会议原文与本稿直接涉及的必要承诺依据（含设计采用版本与冲突依据）。',
-  '2. 通读待审 Story，核写作逻辑、业务可读性、单发 Story 能否独立施工/验收及对已定事实、授权和目标的忠实度；写作设计作作者安排参考。',
+  '2. 通读待审 Story，核写作逻辑、业务可读性、单发 Story 能否独立施工/验收及对已定事实、授权和目标的忠实度；表达与映射卡仅作结构与来源安排参考。',
   '3. 标「按问题回查」的未采用库存阅读稿、蓝图与它的原生评审投影、接口转写、知识原文和工程文件，仅在正文存在疑点、缺口或明确矛盾时回查固定版本：'
-  + '全面核源归蓝图独立质询，这里不例行重开已审设计取舍；偶遇设计自身与有效承诺的明确实质冲突时，回查固定版本并指出出处、影响与设计负责方。',
+  + '全面核源归蓝图独立质询，这里不以 Story 审查例行重开已审设计取舍；偶遇设计自身与有效承诺的明确实质冲突时，回查固定版本并指出出处、影响与设计负责方。',
   '4. 文件一次读不完时分段读全；必读项读不到在回复写明未核与影响。'];
 
 /**
@@ -275,32 +275,22 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   const story = (canonicalStoryBytes(root).text ?? readOrNull(storyPath) ?? '').replace(/^\uFEFF/, '');
   rows.push('', '### 审查对象：当前 `AR/story.md`（按下面的段落顺序读盘上原文）', '',
     ...(story.trim() ? readingRows('AR/story.md', authorZone(story)) : ['`AR/story.md` 读不到或是空的：在回复里写明没有可审的 Story，结论 fail。']));
-  // 正文全部正式图及其同图增强状态（机械事实，统一按还原后的正式 Mermaid 坐标定位所在章，避免与盘上 SVG 视图行号错位）
-  const work = readingWork(root, story);
+  // 正文全部正式图静态目录（统一按还原后的正式 Mermaid 提取，与盘上 SVG 资产及图审进度完全解耦）
+  const figs = formalFigures(story);
   const secs = storySections(story);
-  const chapterOfLine = (line1) => {
-    let hit = '（章前）';
-    for (const s of secs) if (s.at + 1 <= line1) hit = s.raw;
-    return hit;
-  };
-  const enhancedById = new Map(work.items.map(i => [i.id, i]));
-  rows.push('', '### 正文正式图与同图增强状态（机械事实，逐张核可读性）', '', ...(work.figures.length
-    ? work.figures.map((f) => {
-      const ch = chapterOfLine(f.line);
-      const item = enhancedById.get(f.id);
-      return item
-        ? `- \`${f.id}\`（所在章「${ch}」）：${item.state === 'no-svg' ? `尚未生成 \`AR/figures/${f.id}.svg\`` : `已有 \`AR/figures/${f.id}.svg\``}，图审工作 \`AR/story-src/figures/${f.id}.reading/\`——${item.state}${item.reason ? `（${item.reason}）` : ''}`
-        : `- \`${f.id}\`（所在章「${ch}」）：仅 Mermaid，未做同图增强 SVG——按判据核是否属于多角色/异步/双计时复杂图且须补做同 ID 增强 SVG`;
-    })
-    : ['正文没有正式图，不涉及同图增强。']));
+  const chapterOfLine = line1 => secs.reduce((hit, s) => (s.at + 1 <= line1 ? s.raw : hit), '（章前）');
+  rows.push('', '### 正文正式图目录与同图增强裁决（随本稿固定，不随本地 SVG 进度变化）', '', ...(figs.length
+    ? ['仅当你读下方 Mermaid 仍难一眼追清主线、分支条件或跨方责任边界时，在报告第 3 行 `enhance_figures:` 点名需要同图增强的正式图 ID（英文逗号分隔），并在发现正文写出位置与难追关系；原 Mermaid 已清楚则写 `enhance_figures: none`。缺图或图义有错按 `MAJOR` 退原作者补写或修改，不点名增强。',
+      '', ...figs.flatMap(f => [`- **${f.id}**（所在章「${chapterOfLine(f.line)}」，第 ${f.line} 行）`, '', '```mermaid', f.source, '```', ''])]
+    : ['正文没有正式图：第 3 行固定写 `enhance_figures: none`；若多方/异步交接或状态迁移仅凭文字难追、必须增图，按 `MAJOR` 退原作者。']));
 
-  // 表达与映射卡：作者这一版的阅读主线与关键小节映射，是待核的作者判断
+  // 表达与映射卡：作者这一版登记的关键小节载体、上游图承接与蓝图地址映射，是待核的作者判断
   const planText = readOrNull(path.join(src, 'story-template.md'));
   rows.push('', '### 作者的表达与映射卡：`AR/story-src/story-template.md`', '',
     ...(planText === null || !planText.trim()
       ? ['**表达与映射卡缺口**：`AR/story-src/story-template.md` 读不到或是空的。照原材料与范围审正文，'
         + '记一条发现：没有可核的表达与映射卡。']
-      : ['（作者对本需求的阅读主线、关键载体选型与上游/蓝图映射，是待核的作者判断，不是审查标准）', '',
+      : ['（作者登记的关键载体选型、上游图承接与蓝图地址映射，是待核的作者判断，不是审查标准）', '',
         ...readingRows('AR/story-src/story-template.md', planText)]));
 
   // 回看清单：作者各章写完后逐条处置的同一张清单，这里核每一条的去向成不成立。

@@ -368,7 +368,7 @@ class CompleteThenMaterialChangedPart2(CompleteThenMaterialChangedCase):
         (self.feature_root / "AR" / "story-src").mkdir(parents=True, exist_ok=True)
         (self.feature_root / "AR" / "story.md").write_text(f"# {FEATURE} 甲需求\n\n## 背景\n\n没有图。\n", encoding="utf-8")
         (self.feature_root / "AR" / "story-src" / "story-template.md").write_text(
-            "# 写作设计\n\n## 阅读主线\n\n主线。\n\n## 骨架\n\n## 阅读图选择\n\n不采用：正文已经讲清\n", encoding="utf-8")
+            "# 写作设计\n\n## 骨架\n\n### 05-flow\n- 依据：正文已经讲清\n", encoding="utf-8")
         self.complete_it("story_written")
         path = self.feature_root / "AR" / "story-src" / "story-flow.json"
         data = json.loads(path.read_text(encoding="utf-8"))

@@ -436,13 +436,13 @@ class TheReportIsCheckedReadOnlyPart3(TheStoryIsReviewedRegisteredAndDeliveredCa
     """报告合同：信不过的回复不计结论，材料位置按引用边界取完整路径。"""
 
     def test_the_contract_refuses_what_it_cannot_trust(self) -> None:
-        """回复只核开头两行：材料键是这一份、结论是 pass / warn / fail；正文怎么组织由读者定，脚本不从正文推结论。"""
+        """回复只核开头三行：材料键是这一份、结论是 pass / warn / fail、enhance_figures 合法；正文怎么组织由读者定，脚本不从正文推结论。"""
         cases = {
             "没有结论行": ("pass", lambda t: t.replace("conclusion: pass\n", ""), "report_invalid"),
             "结论不是三个词之一": ("pass", lambda t: t.replace("conclusion: pass", "conclusion: ok"), "report_invalid"),
             "结论不在第二行": ("pass", lambda t: t.replace("conclusion: pass\n", "\nconclusion: pass\n"), "report_invalid"),
             "开头多了说明": ("pass", lambda t: "以下是报告。\n" + t, "report_invalid"),
-            "截断或只有两行空壳无正文": ("pass", lambda t: "\n".join(t.splitlines()[:2]) + "\n", "report_invalid"),
+            "截断或只有三行空壳无正文": ("pass", lambda t: "\n".join(t.splitlines()[:3]) + "\n", "report_invalid"),
             "材料键不是这一份": ("pass", lambda t: t.replace(self.prepared()["material_key"], "0" * 64), "subject_stale"),
             "正文写了 fail 字样、结论行 pass": ("pass", lambda t: t + "\n我差点判 fail。\n", "pass"),
             "正文自由组织": ("advice", lambda t: t.replace("这次做的是首次阅读：", "## 读后\n\n"), "warn"),
@@ -460,7 +460,7 @@ class TheDispatchCarriesTheReviewIdentity(TheStoryIsReviewedRegisteredAndDeliver
         out = self.prepare()
         text = self.dispatch_file().read_text(encoding="utf-8")
         self.assertEqual(text, out["dispatch_text"])
-        for needle in (out["material_key"], out["task"], out["report_file"], "## 第一章首答与全篇首次审查", "再读其余九章、审查任务和必要原件", "单次全量写盘"):
+        for needle in (out["material_key"], out["task"], out["report_file"], "## 分段首读与全篇首次审查", "其余章、审查任务", "单次全量写盘"):
             self.assertIn(needle, text)
         self.assertEqual(64, len(out["material_key"]))
         self.dispatch_file().write_text(text.replace(out["material_key"], out["material_key"][:16]), encoding="utf-8")
@@ -494,8 +494,8 @@ class TheDispatchCarriesTheReviewIdentity(TheStoryIsReviewedRegisteredAndDeliver
         rel = first.relative_to(self.root).as_posix()
         self.assertIn("## 补正上一份回复", out["dispatch_text"])
         self.assertIn(f"`{rel}`", out["dispatch_text"])
-        self.assertIn("开头两行要是", out["dispatch_text"], "不能接收的原因没进载体")
-        self.assertNotIn("## 第一章首答与全篇首次审查", out["dispatch_text"], "补正又被要求重做首读")
+        self.assertIn("报告开头三行要是", out["dispatch_text"], "不能接收的原因没进载体")
+        self.assertNotIn("## 分段首读与全篇首次审查", out["dispatch_text"], "补正又被要求重做首读")
         self.assertIn(f"- 本次报告文件：`{out['report_file']}`", out["dispatch_text"], "补正没有分配新的报告文件")
         self.assertIn("只允许写上面分配的本次报告文件", out["dispatch_text"])
         self.assertEqual("report_invalid", self.result()["result"], "接收之后不能接收的原因不见了")
@@ -833,7 +833,7 @@ class TheReaderAnswersAndTheLatestReplyIsKept(TheStoryIsReviewedRegisteredAndDel
         prep = self.prepare()
         self.assertNotIn("last_received", self.prepared())
         self.assertNotIn(bad, prep["dispatch_text"], "改稿之后不合格的旧回复成了复核依据")
-        self.assertIn("## 第一章首答与全篇首次审查", prep["dispatch_text"])
+        self.assertIn("## 分段首读与全篇首次审查", prep["dispatch_text"])
         self.assertEqual("report_missing", self.result()["result"])
         self.answer("pass")
         self.assertEqual("pass", self.result()["result"])
@@ -845,7 +845,7 @@ class TheReaderAnswersAndTheLatestReplyIsKept(TheStoryIsReviewedRegisteredAndDel
         self.prepare()
         record = self.prepared()
         allowed = {"material_key", "project_root", "report_dir", "report_file", "reused", "prior_report", "prior_problem",
-                   "disclosure", "last_received"}
+                   "disclosure", "last_received", "chapter_one_range", "chapters_2_4_range", "formal_figure_ids"}
         self.assertLessEqual(set(record), allowed, set(record) - allowed)
         self.assertEqual({"material_key", "report_file", "report_sha256"}, set(record["last_received"]))
         old = self.flow_path.parent / "review" / "prepared.json"
@@ -1364,7 +1364,7 @@ class ReviewTaskReachesTheVerifier(ReviewTaskReachesTheVerifierCase):
         rules.write_text(rules.read_text(encoding="utf-8").rstrip("\n") + "\n  neutral_second_criterion:\n"
                          "    description: 第二条中性判据的说明。\n    severity: MAJOR\n"
                          "    ai_prompt_hint: 第二条判据怎么审。\n", encoding="utf-8")
-        self.plan_path().write_text(self.base_plan().replace("## 阅读主线\n\n", "## 阅读主线\n\n设计里独有的一句甲。\n"),
+        self.plan_path().write_text(self.base_plan().replace("## 骨架\n\n", "## 骨架\n\n<!-- 设计里独有的一句甲。 -->\n\n"),
                                     encoding="utf-8")
         task = self.inject()
         for needle in ("story_reader_review", "### 判据",
@@ -1672,7 +1672,7 @@ class TheAuthorJudgesTheReaderAndAnUnfinishedHandoverIsNotReceived(TheStoryIsRev
         ):
             with self.subTest(shell=label):
                 report_path.parent.mkdir(parents=True, exist_ok=True)
-                report_path.write_text(f"material_key: {key}\nconclusion: pass\n\n{report_body}", encoding="utf-8")
+                report_path.write_text(f"material_key: {key}\nconclusion: pass\nenhance_figures: none\n\n{report_body}", encoding="utf-8")
                 if check_first_answer:
                     res = self.result()
                     self.assertEqual("report_invalid", res["result"], (label, res))
@@ -1694,7 +1694,7 @@ class TheAuthorJudgesTheReaderAndAnUnfinishedHandoverIsNotReceived(TheStoryIsRev
         # 4) 合法简短正文写入后：未接收前只算 report_unreceived（不可登记、原件字节不变）；接收后即 pass 并可登记交付
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(
-            f"material_key: {key}\nconclusion: pass\n\n## 第一章首答\n\n**核对第 4 章与附录一致，未见阻断发现。**\n",
+            f"material_key: {key}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n\n**核对第 4 章与附录一致，未见阻断发现。**\n",
             encoding="utf-8",
         )
         written = report_path.read_bytes()
@@ -1738,32 +1738,34 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
         for needle in (
             "表达与载体阻断项（`MAJOR`，结论须判 `fail`）",
             "读者仅凭文字难以一眼还原责任与去向的规则只堆砌长段落文字而不给图或决策表",
-            "不按参与方个数机械判",
+            "不按参与方个数或表面分条机械判",
             "图前把图中主流程整段讲完，或图后逐箭头机械复述图中已有连线",
-            "仅靠基础 Mermaid 仍让读者难以一眼分清责任边界或回退去向，却未按 `reference/svg.md` 制作同 ID 增强 SVG",
+            "仅因排布导致阅读难追，则在报告第 3 行 `enhance_figures` 点名该已有正式图 ID",
             "合法重现豁免（不判阻断、不报冗余）",
             "B2@9",
         ):
-            self.assertIn(needle, rules, f"story-reader-rules.yaml 缺少 S08/S27 锁定句：{needle}")
+            self.assertIn(needle, rules, f"story-reader-rules.yaml 缺少锁定句：{needle}")
         minor_sec = rules.split("**建议**（MINOR / INFO", 1)[1].split("**缺失与看图能力**", 1)[0]
         self.assertNotIn("图前已讲完流程", minor_sec)
         self.assertNotIn("图后只复述箭头", minor_sec)
+        self.assertNotIn("一段是不是讲了几件独立的事", minor_sec)
+        self.assertNotIn("判内容不判形态与字数", minor_sec)
 
-        # 3) 零 SVG 时 review --action prepare 生成的任务明确列出每张正式图 fig-... ID 与所在章节
+        # 3) 零 SVG 时 review --action prepare 生成的任务明确列出每张正式图 ID、所在章及 Mermaid 源
         out = self.prepare()
         dispatch = (self.flow_path.parent / "review" / "dispatch.md").read_text(encoding="utf-8")
         task = (self.flow_path.parent / "review" / "task.md").read_text(encoding="utf-8")
         self.assertIn("单次全量写盘", dispatch)
         self.assertIn("`## 第一章首答`", dispatch)
         self.assertNotIn("写入临时首答", dispatch)
-        self.assertIn("### 正文正式图与同图增强状态（机械事实，逐张核可读性）", task)
-        self.assertRegex(task, r"`fig-[0-9a-f]{8}`（所在章「5\. 业务流程」）：仅 Mermaid，未做同图增强 SVG")
+        self.assertIn("### 正文正式图目录与同图增强裁决（随本稿固定，不随本地 SVG 进度变化）", task)
+        self.assertRegex(task, r"\*\*fig-[0-9a-f]{8}\*\*（所在章「5\. 业务流程」")
 
         # 4) 单次全量写入完整报告（含 ## 第一章首答）接收、登记并过交付门
         report_path = self.root / out["report_file"]
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(
-            f"material_key: {out['material_key']}\nconclusion: pass\n\n"
+            f"material_key: {out['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
             "## 第一章首答\n\n"
             "本需求面向提交等待态用户，解决回执到达前状态不明确问题；受限于仅读第一章，具体超时与异常口径待后章核实。\n\n"
             "## 证据澄清与全篇审查结论\n\n"
@@ -1776,15 +1778,15 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
         self.assertEqual(0, self.check("--deliver").returncode)
 
     def test_s27_r4_initial_and_repair_require_non_empty_first_answer_while_followup_allows_scoped_review(self) -> None:
-        """S27 R4：首次审查及其格式补正缺 `## 第一章首答` 或为空时按 report_invalid 拒收并阻断登记交付；
-        首份通过/失败接收后的正常复核按变化范围写，不强制再写 `## 第一章首答`。"""
+        """S27 R4 / 2.0.9 S02：首次审查及其格式补正缺 `## 第一章首答` 或为空时按 report_invalid 拒收并阻断登记交付；
+        首份报告接收后的复核要求全篇复核并核销原报告发现。"""
         out = self.prepare()
         key = out["material_key"]
         report1 = self.root / out["report_file"]
         report1.parent.mkdir(parents=True, exist_ok=True)
         # 1) 首次报告有普通正文发现但缺 `## 第一章首答` → check 判 report_invalid，不可登记/交付
         report1.write_text(
-            f"material_key: {key}\nconclusion: pass\n\n## 全篇发现\n\n已通读十章，业务闭环完整。\n",
+            f"material_key: {key}\nconclusion: pass\nenhance_figures: none\n\n## 全篇发现\n\n已通读十章，业务闭环完整。\n",
             encoding="utf-8",
         )
         r1 = self.result()
@@ -1799,7 +1801,7 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
         self.assertIn("## 第一章首答", out2["dispatch_text"])
         report2 = self.root / out2["report_file"]
         report2.write_text(
-            f"material_key: {key}\nconclusion: pass\n\n## 第一章首答\n\n<!-- 仅注释 -->\n\n## 全篇发现\n\n通读无问题。\n",
+            f"material_key: {key}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n\n<!-- 仅注释 -->\n\n## 全篇发现\n\n通读无问题。\n",
             encoding="utf-8",
         )
         r2 = self.result()
@@ -1810,14 +1812,14 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
         out3 = self.prepare()
         report3 = self.root / out3["report_file"]
         report3.write_text(
-            f"material_key: {key}\nconclusion: fail\n\n## 第一章首答\n\n首章交代了业务目标与受影响用户，尚缺超时口径。\n\n## 发现\n\n- 第 7 章漏写超时恢复。\n",
+            f"material_key: {key}\nconclusion: fail\nenhance_figures: none\n\n## 第一章首答\n\n首章交代了业务目标与受影响用户，尚缺超时口径。\n\n## 发现\n\n- 第 7 章漏写超时恢复。\n",
             encoding="utf-8",
         )
         self.assertEqual("report_unreceived", self.result()["result"])
         self.receive()
         self.assertEqual("fail", self.result()["result"])
 
-        # 4) 作者修订后进入正常复核（已有 last_received）→ 复核报告按变化范围写，不带 `## 第一章首答` 正常接收并通过
+        # 4) 作者修订后进入复核（已有 last_received）→ 全篇复核载体不再缩小影响范围，完整复核报告接收并通过
         story_p = self.root / "doc" / "features" / "REQ-DEMO" / "AR" / "story.md"
         story_p.write_text(story_p.read_text(encoding="utf-8") + "\n<!-- 复核修订标记 -->\n", encoding="utf-8")
         out4 = self.prepare()
@@ -1825,7 +1827,7 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
         report4 = self.root / out4["report_file"]
         report4.parent.mkdir(parents=True, exist_ok=True)
         report4.write_text(
-            f"material_key: {out4['material_key']}\nconclusion: pass\n\n## 复核结论\n\n已核实第 7 章超时恢复补齐，原阻断发现关闭。\n",
+            f"material_key: {out4['material_key']}\nconclusion: pass\nenhance_figures: none\n\n## 复核结论\n\n已核实全篇及第 7 章超时恢复补齐，原阻断发现关闭。\n",
             encoding="utf-8",
         )
         self.assertEqual("report_unreceived", self.result()["result"])
@@ -1833,6 +1835,132 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
         self.assertEqual("pass", self.result()["result"])
         self.assertEqual(0, self.register().returncode)
         self.assertEqual(0, self.check("--deliver").returncode)
+
+
+class S02ThreeLineReportAndBoundedReviewTests(TheStoryIsReviewedRegisteredAndDeliveredCase):
+    """2.0.9 S02：三行报告头校验（enhance_figures）、旧版两行报告不可复用且保留阻断、rereview_pending 阻断而不写未审、跨会话复核与静态任务不变性。"""
+
+    def test_enhance_figures_header_validation_and_static_task_invariance(self) -> None:
+        out = self.prepare()
+        key = out["material_key"]
+        rec = self.prepared()
+        figs = rec.get("formal_figure_ids") or []
+        self.assertTrue(figs, f"样本 Story 应含至少一张正式图：{rec}")
+        fid = figs[0]
+        task_path = self.flow_path.parent / "review" / "task.md"
+        task_before = task_path.read_text(encoding="utf-8")
+
+        # 1) 静态 task.md 与 material_key 不随本地 SVG 资产或 .reading 进度变化
+        fig_dir = self.root / "doc" / "features" / "REQ-DEMO" / "AR" / "figures"
+        fig_dir.mkdir(parents=True, exist_ok=True)
+        (fig_dir / f"{fid}.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'><text>preview</text></svg>", encoding="utf-8")
+        reading_dir = self.flow_path.parent / "figures" / f"{fid}.reading"
+        reading_dir.mkdir(parents=True, exist_ok=True)
+        (reading_dir / "request.json").write_text(json.dumps({"request_id": "req-1"}), encoding="utf-8")
+        self.assertEqual("report_missing", self.result()["result"])
+        self.assertEqual(task_before, task_path.read_text(encoding="utf-8"))
+
+        # 2) enhance_figures 各种坏格式与未知图 ID 一律拒收，有效已有图 ID 可接收
+        body = "\n## 第一章首答\n\n首章已交代受影响角色与变化。\n\n## 发现\n\n图面排布难追。\n"
+        bad_headers = {
+            "缺第三行": f"material_key: {key}\nconclusion: pass\n{body}",
+            "空值": f"material_key: {key}\nconclusion: warn\nenhance_figures:\n{body}",
+            "空逗号段": f"material_key: {key}\nconclusion: warn\nenhance_figures: {fid},\n{body}",
+            "重复图ID": f"material_key: {key}\nconclusion: warn\nenhance_figures: {fid}, {fid}\n{body}",
+            "none混写": f"material_key: {key}\nconclusion: warn\nenhance_figures: none, {fid}\n{body}",
+            "未知图ID": f"material_key: {key}\nconclusion: warn\nenhance_figures: fig-unknown99\n{body}",
+        }
+        report_file = self.root / out["report_file"]
+        report_file.parent.mkdir(parents=True, exist_ok=True)
+        for label, content in bad_headers.items():
+            with self.subTest(case=label):
+                report_file.write_text(content, encoding="utf-8")
+                res = self.result()
+                self.assertEqual("report_invalid", res["result"], (label, res))
+                prep = self.prepare()
+                self.assertNotIn("last_received", self.prepared(), label)
+                report_file = self.root / prep["report_file"]
+                report_file.parent.mkdir(parents=True, exist_ok=True)
+                key = prep["material_key"]
+
+        report_file.write_text(f"material_key: {key}\nconclusion: warn\nenhance_figures: {fid}\n{body}", encoding="utf-8")
+        self.receive()
+        chk = self.result()
+        self.assertEqual([fid], chk.get("enhance_figures"), chk)
+
+    def test_rereview_pending_and_legacy_two_line_report_handling(self) -> None:
+        # 1) 首次 warn 接收后改正式稿，--reader unavailable 进入 rereview_pending，不改 Story 正文且阻断登记/交付
+        self.reviewed("advice")
+        story_before = self.story.read_bytes()
+        self.story.write_bytes(story_before + "\n<!-- 触发复核修订标记 -->\n".encode("utf-8"))
+        after_edit = self.story.read_bytes()
+        self.host(reviewer=False)
+        prep_unavail = self.prepare()
+        self.assertFalse(prep_unavail["reused"])
+        self.assertEqual(after_edit, self.story.read_bytes(), "rereview_pending 分支向 Story 写入了未审披露")
+        self.assertNotIn("未审披露", self.story.read_text(encoding="utf-8"))
+        res = self.result()
+        self.assertEqual("rereview_pending", res["result"], res)
+        self.assertNotEqual(0, self.register().returncode, "rereview_pending 被错误登记")
+        self.assertNotEqual(0, self.check("--deliver").returncode, "rereview_pending 通过了交付门")
+
+        # 2) 恢复 --reader task 后生成带两段行区间与跨会话替换指引的复核载体，新读者全审并核销后放行
+        self.host(reviewer=True)
+        prep_task = self.prepare()
+        dispatch = prep_task["dispatch_text"]
+        self.assertIn("## 复核", dispatch)
+        self.assertIn("跨父会话恢复、新会话 update 或宿主无法续接原线程", dispatch)
+        self.assertRegex(dispatch, r"第一章「[^」]+」第 \d+–\d+ 行；第二至四章第 \d+–\d+ 行")
+        self.assertNotIn("按影响范围", dispatch)
+        rep2 = self.root / prep_task["report_file"]
+        rep2.parent.mkdir(parents=True, exist_ok=True)
+        rep2.write_text(
+            f"material_key: {prep_task['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
+            "## 第一章首答\n\n替换独立读者重新首读第一章，目标与对象清晰。\n\n## 复核结论\n\n已逐项核销原报告并重判全篇，无阻断发现。\n",
+            encoding="utf-8",
+        )
+        self.receive()
+        self.assertEqual("pass", self.result()["result"])
+        self.assertEqual(0, self.register().returncode)
+
+        # 3) 历史两行旧报告（pass 与 fail）：均不复用、不签收，保留作 prior_report，fail 继续阻断，pass+unavailable 走 rereview_pending
+        import hashlib  # noqa: PLC0415
+        prep_cur = self.prepared()
+        legacy_pass = self.root / prep_cur["report_dir"] / "review-original.legacy1.md"
+        legacy_pass.write_text(
+            f"material_key: {prep_cur['material_key']}\nconclusion: pass\n\n## 第一章首答\n\n旧版两行报告。\n",
+            encoding="utf-8",
+        )
+        prep_file = self.flow_path.parent / "review" / "prepared.json"
+        prep_cur["last_received"] = {
+            "material_key": prep_cur["material_key"],
+            "report_file": legacy_pass.relative_to(self.root).as_posix(),
+            "report_sha256": hashlib.sha256(legacy_pass.read_bytes()).hexdigest(),
+        }
+        prep_cur["reused"] = True
+        prep_file.write_text(json.dumps(prep_cur, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.host(reviewer=False)
+        out_leg_pass = self.prepare()
+        self.assertFalse(out_leg_pass["reused"], "缺第 3 行的旧版 pass 报告被直接复用")
+        self.assertEqual(legacy_pass.relative_to(self.root).as_posix(), self.prepared().get("prior_report"))
+        self.assertEqual("rereview_pending", self.result()["result"])
+
+        legacy_fail = self.root / prep_cur["report_dir"] / "review-original.legacy2.md"
+        legacy_fail.write_text(
+            f"material_key: {prep_cur['material_key']}\nconclusion: fail\n\n## 第一章首答\n\n旧版 fail。\n",
+            encoding="utf-8",
+        )
+        prep_cur2 = self.prepared()
+        prep_cur2["last_received"] = {
+            "material_key": prep_cur["material_key"],
+            "report_file": legacy_fail.relative_to(self.root).as_posix(),
+            "report_sha256": hashlib.sha256(legacy_fail.read_bytes()).hexdigest(),
+        }
+        prep_file.write_text(json.dumps(prep_cur2, ensure_ascii=False, indent=2), encoding="utf-8")
+        out_leg_fail = self.prepare()
+        self.assertFalse(out_leg_fail["reused"])
+        self.assertEqual("fail", self.result()["result"])
+
 
 
 if __name__ == "__main__":

@@ -188,8 +188,10 @@ class TheSkeletonIsReadInOnePlace(unittest.TestCase):
                                 str(PLAN_MODULE), str(CONTRACT_PATH)],
                                capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
         self.assertIn("## 骨架", shell)
-        self.assertGreaterEqual(len(shell.splitlines()), 30, "空壳应为 30–50 行可填写映射卡")
-        self.assertLessEqual(len(shell.splitlines()), 50, "空壳应保持 30–50 行紧凑轻量映射卡")
+        self.assertNotIn("## 阅读主线", shell, "空壳不应再强制要求阅读主线")
+        self.assertNotIn("30–50", shell)
+        self.assertNotIn("- 描述：", shell)
+        self.assertNotIn("拟增强", shell)
         self.assertNotIn("### 01-background", shell, "空壳不应预列 10 章模板")
         problems = read_plan(shell)["problems"]
         self.assertTrue(problems, "空壳被当成了已经写好的设计")
@@ -199,23 +201,23 @@ class TheSkeletonIsReadInOnePlace(unittest.TestCase):
         cases = {
             "未知章 ID": (BASE.replace("### 03-scope", "### 03-范围"),
                        ["「### 03-范围」不是章节合同里的章 ID"]),
-            "空骨架": ("# 表达与映射卡\n\n## 阅读主线\n\n主线说明。\n\n## 骨架\n\n",
+            "空骨架": ("# 表达与映射卡\n\n## 骨架\n\n",
                     ["没有登记任何章"]),
             "重复章 ID": (BASE.replace("### 03-scope", "### 02-terms\n- 又一段\n\n### 03-scope"),
                        ["「### 02-terms」出现了两次"]),
             "没有骨架": (with_chapter("02-terms", ""), ["「### 02-terms」没有骨架"]),
-            "缺阅读主线": (BASE.replace("## 阅读主线", "## 读法"), ["缺「## 阅读主线」"]),
+            "缺骨架": (BASE.replace("## 骨架", "## 读法"), ["缺「## 骨架」"]),
             "形式为空": (with_chapter("06-features", "#### 本地数据\n形式："),
                      ["「形式：（空）」不认识", "表格", "有序列表"]),
             "不认识的形式": (with_chapter("06-features", "#### 本地数据\n形式：随手画"),
                         ["「形式：随手画」不认识", "流程图", "时序图", "状态图"]),
-            "不涉及还留小节": (with_chapter("06-features", "- 不涉及：没有功能变化\n#### 本地数据\n- 答：x"),
+            "不涉及还留小节": (with_chapter("06-features", "- 不涉及：没有功能变化\n#### 本地数据\n- 依据：x"),
                           ["写了不涉及，却还留着"]),
-            "五级标题没有上级": (with_chapter("06-features", "##### 重试入口\n- 答：x"),
+            "五级标题没有上级": (with_chapter("06-features", "##### 重试入口\n- 依据：x"),
                            ["前面没有 #### 小节"]),
-            "小节重名": (with_chapter("06-features", "#### 本地数据\n- 答：x\n#### 本地数据\n- 答：y"),
+            "小节重名": (with_chapter("06-features", "#### 本地数据\n- 依据：x\n#### 本地数据\n- 依据：y"),
                       ["「本地数据」重复"]),
-            "附录外小节": (with_chapter("10-appendix", "#### 补充说明\n- 答：x"), ["附录只有合同那几节"]),
+            "附录外小节": (with_chapter("10-appendix", "#### 补充说明\n- 依据：x"), ["附录只有合同那几节"]),
         }
         for name, (text, needles) in cases.items():
             with self.subTest(case=name):
@@ -230,7 +232,7 @@ class TheSkeletonIsReadInOnePlace(unittest.TestCase):
         variants = {
             "形式带 - 前缀": FEATURES.replace("形式：表格", "- 形式：表格"),
             "说明行不带前缀": FEATURES.replace("- 答：哪些数据", "答：哪些数据").replace("- 待核：", "待核："),
-            "换成 * 与 +": FEATURES.replace("- 答：", "* 答：").replace("- 描述：", "+ 描述："),
+            "换成 * 与 +": FEATURES.replace("- 答：", "* 答：").replace("- 描述：", "+ 说明："),
             "夹一段普通说明": FEATURES.replace("#### 失败提示\n", "这一章先讲数据，再讲失败。\n#### 失败提示\n"),
         }
         before_chapter = BASE.replace("## 骨架\n", "## 骨架\n\n下面按章写，每章一段。\n", 1)
@@ -314,7 +316,7 @@ class TheFirstSkeletonAsksForTheDesign(PlanCase):
         code, out = self.cmd("skeleton")
         self.assertEqual(0, code, out)
         head = out.split("\n")[:3]
-        self.assertTrue(head[0].startswith("NEXT: 先写整篇写作设计"), head)
+        self.assertTrue(head[0].startswith("NEXT: 按需写整篇映射卡"), head)
         self.assertIn("story-template.md", head[1], "INPUT 没给写作设计在哪")
         self.assertIn("init-analysis.md", head[1], "INPUT 没给来源初筛在哪")
         self.assertIn("写作设计空壳", head[2])
@@ -322,8 +324,8 @@ class TheFirstSkeletonAsksForTheDesign(PlanCase):
         self.assertFalse((self.src / "drafts").exists(), "S06 退场后不应再建 drafts 目录")
         shell = self.plan.read_text(encoding="utf-8")
         self.assertIn("## 骨架", shell)
-        self.assertGreaterEqual(len(shell.splitlines()), 30, "空壳应为 30–50 行可填写映射卡")
-        self.assertLessEqual(len(shell.splitlines()), 50, "空壳应保持 30–50 行紧凑轻量映射卡")
+        self.assertNotIn("## 阅读主线", shell)
+        self.assertNotIn("30–50", shell)
         for cid in ("04-solution", "05-flow", "06-features", "10-appendix"):
             self.assertIn(f"### {cid}", shell)
 
@@ -361,7 +363,7 @@ class TheFirstSkeletonAsksForTheDesign(PlanCase):
         self.write_plan(BASE.replace("## 骨架", "## 章节安排"))
         code, out = self.cmd("skeleton")
         self.assertEqual(0, code, out)
-        self.assertTrue(out.startswith("NEXT: 先写整篇写作设计"), out[:200])
+        self.assertTrue(out.startswith("NEXT: 按需写整篇映射卡"), out[:200])
         self.assertIn("记一笔：写作设计", out)
         self.assertIn("缺「## 骨架」", out)
 
@@ -607,14 +609,10 @@ class TheExpressionScaffolding(PlanCase):
     def test_compact_mapping_card_omitting_unchanged_chapters_is_accepted(self) -> None:
         compact = (
             "# 表达与映射卡\n\n"
-            "## 阅读主线\n\n"
-            "- 首章定位：说明谁原来受影响、哪一步变化及目标口径。\n"
-            "- 主讲分工：范围讲边界，方案讲选型与权威，流程讲交接，功能讲规则，异常讲恢复。\n\n"
             "## 骨架\n\n"
             "### 05-flow\n"
             "#### 受理流程\n"
             "形式：时序图\n"
-            "- 描述：提交到回执的三方交接\n"
             "- 依据：view:runtime/flow:submit\n"
         )
         self.write_plan(compact)
@@ -782,7 +780,7 @@ class TheDesignIsRegisteredWithTheStory(PlanCase):
         self.cmd("skeleton")
         self.register()
         self.plan.write_text(self.plan.read_text(encoding="utf-8")
-                             .replace("先讲一次提交", "登记之后改了：先讲一次提交"), encoding="utf-8")
+                             .replace("为什么要改提交后的等待体验", "登记之后改了：为什么要改提交后的等待体验"), encoding="utf-8")
         _, out = self.cmd("check")
         self.assertIn("AR/story-src/story-template.md 在成文登记之后改过", out)
         self.assertIn("story_flow.py story", out, "点名了却不说重新登记")
@@ -928,24 +926,26 @@ class S05LightweightMappingCardAndOneWayCheck(PlanCase):
 
         card = (
             "# 表达与映射卡\n\n"
-            "## 阅读主线\n\n"
-            "- 首章定位：说明受影响用户、签约前痛点与本次变化及成功口径。\n"
-            "- 主讲分工：范围讲跨方边界，业务方案讲选型与权威，流程讲交接，功能讲规则，异常讲恢复。\n\n"
             "## 骨架\n\n"
+            "### 04-solution\n"
+            "#### 方案协作分工\n"
+            "形式：流程图\n"
+            "- 依据：decision:signup-ownership\n\n"
             "### 05-flow\n"
             "#### 签约流程\n"
             "形式：时序图\n"
-            "- 描述：用户、前端与签约服务的调用与超时边界（拟增强 SVG）\n"
             "- 承接上游图：SR §5.1 #1\n"
             "- 依据：view:runtime/flow:signup-flow\n"
             "- 待核：跨日结果确认的查询时效\n"
         )
-        self.assertLessEqual(len(card.splitlines()), 50)
         self.write_plan(card)
         code, out = self.cmd("skeleton")
         self.assertEqual(0, code, out)
 
-        # 3) 输入 A（合法深化）：正文写登记的 ### 签约流程（含时序图），并额外增补未登记的 #### 跨日结果确认 表格
+        # 3) 输入 A（合法深化）：写完方案协作视图并写登记的 ### 签约流程（含时序图），额外增补未登记的 #### 跨日结果确认 表格
+        sol_body = "### 方案协作分工\n\n由端侧发起请求，受理服务裁定状态。\n\n```mermaid\nflowchart LR\n  A[端侧]-->B[受理]\n```\n"
+        code_sol, out_sol = self.put("04-solution", sol_body)
+        self.assertEqual(0, code_sol, f"第 4 章可选协作视图应通过 check --draft：{out_sol}")
         flow_body = (
             "### 签约流程\n\n"
             "用户发起签约后由前端送达签约服务并返回结果：\n\n"
@@ -987,7 +987,7 @@ class S05LightweightMappingCardAndOneWayCheck(PlanCase):
         self.assertEqual([], got["problems"])
         self.assertEqual(1, len(got["targets"]))
         self.assertIsNone(got["targets"][0]["problem"])
-        self.assertEqual(["view:runtime/flow:signup-flow"], got["basis"][0]["refs"])
+        self.assertEqual([["decision:signup-ownership"], ["view:runtime/flow:signup-flow"]], [b["refs"] for b in got["basis"]])
         self.assertEqual("跨日结果确认的查询时效", got["rechecks"][0]["text"])
         self.assertTrue(got["hasPair"], "独审任务未渲染 diagramPairRows 并排承接段")
         self.assertFalse(got["hasAdjust"], "独审任务仍残留 template-adjustments")
@@ -1001,19 +1001,21 @@ class S05LightweightMappingCardAndOneWayCheck(PlanCase):
         self.assertIn("SR §5.1 #1", out)
 
     def test_s16_empty_registered_h4_rejected_and_shell_is_compact_fillable(self) -> None:
-        """S16 (R1 & R2)：空壳为 30–50 行可填写映射卡、清理「每章骨架」旧口径；已登记 #### 仅剩空标题时 chapter 与 check 均拒绝，补齐后放行且允许额外未登记子节。"""
+        """S16 (R1 & R2 / 2.0.9 S02)：空壳只含 ## 骨架（退出阅读主线、描述与行数门槛）；已登记 #### 仅剩空标题时 check 均拒绝，补齐后放行且允许额外未登记子节。"""
         ev_dir = REPO_ROOT / "output" / "evidence" / "2.0.9-s16"
         ev_dir.mkdir(parents=True, exist_ok=True)
 
-        # R2-a: skeleton 生成的空壳为 30–50 行可填写映射卡（无 10 章预列，含阅读主线/关键章/载体/拟增强/依据/不涉及）
+        # R2-a: skeleton 生成的空壳只保留 ## 骨架 与关键章结构映射，不再包含 ## 阅读主线 / 30–50 行 / 拟增强
         code, out = self.cmd("skeleton")
         self.assertEqual(0, code, out)
         shell = self.plan.read_text(encoding="utf-8")
         (ev_dir / "shell-generated.md").write_text(shell, encoding="utf-8")
-        self.assertGreaterEqual(len(shell.splitlines()), 30)
-        self.assertLessEqual(len(shell.splitlines()), 50)
         self.assertNotIn("### 01-background", shell)
-        for needle in ("## 阅读主线", "## 骨架", "### 04-solution", "### 05-flow", "### 06-features", "### 10-appendix", "- 依据：", "- 不涉及："):
+        self.assertNotIn("## 阅读主线", shell)
+        self.assertNotIn("30–50", shell)
+        self.assertNotIn("- 描述：", shell)
+        self.assertNotIn("拟增强", shell)
+        for needle in ("## 骨架", "### 04-solution", "### 05-flow", "### 06-features", "### 10-appendix", "- 承接上游图：", "- 依据：", "- 不涉及："):
             self.assertIn(needle, shell)
 
         # R2-b: 清理旧口径「每章骨架」
@@ -1025,12 +1027,9 @@ class S05LightweightMappingCardAndOneWayCheck(PlanCase):
             content = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn("每章骨架", content, f"{rel} 仍残留旧口径「每章骨架」")
 
-        # R1: 登记带 - 依据： 的 ##### 失败分支，在 story 中仅写空标题 #### 失败分支 时 chapter 与 check 均拒绝
+        # R1: 无阅读主线仅含 ## 骨架，登记带 - 依据： 的 ##### 失败分支，在 story 中仅写空标题 #### 失败分支 时 check 均拒绝
         card = (
             "# 表达与映射卡\n\n"
-            "## 阅读主线\n\n"
-            "- 首章定位：交代凭据办理背景与边界。\n"
-            "- 主讲分工：功能章按场景拆规则，失败分支讲降级策略。\n\n"
             "## 骨架\n\n"
             "### 06-features\n"
             "#### 凭据提交\n"

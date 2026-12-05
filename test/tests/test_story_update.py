@@ -3832,8 +3832,9 @@ class AFixedBeforeOriginalIsCheckedNotInferredPart2(_FixedBeforeOriginalCase):
         first = self.review_prepare()
         self.assertFalse(first["reused"], first)
         dispatch_text = (self.src / "review" / "dispatch.md").read_text(encoding="utf-8")
-        self.assertIn("先限行只读所审 Story 第一章", dispatch_text)
-        self.assertIn("物理行范围：第 ", dispatch_text)
+        self.assertIn("依次限行只读第一章与第二至四章", dispatch_text)
+        self.assertIn("第一章「", dispatch_text)
+        self.assertIn("第二至四章第 ", dispatch_text)
         self.assertIn("单次全量写盘", dispatch_text)
         self.assertNotIn("写入临时首答", dispatch_text)
         self.assertLess(dispatch_text.index("本次报告文件"), dispatch_text.index("审查任务"))
@@ -3853,21 +3854,23 @@ class AFixedBeforeOriginalIsCheckedNotInferredPart2(_FixedBeforeOriginalCase):
         self.assertTrue(retry["report_file"].endswith(f"review-original.{first_num + 1}.md"), retry)
         retry_dispatch = (self.src / "review" / "dispatch.md").read_text(encoding="utf-8")
         self.assertIn("补正上一份回复", retry_dispatch)
-        # 单次全量写入完整报告（含两行头 + 非空 ## 第一章首答）并接收
+        # 单次全量写入完整报告（含三行头 + 非空 ## 第一章首答）并接收
         r2 = self.root / retry["report_file"]
         r2.write_text(
-            f"material_key: {retry['material_key']}\nconclusion: pass\n\n{temp_draft}\n## 证据澄清与全篇发现\n\n核对原文后成立，无阻断发现。\n",
+            f"material_key: {retry['material_key']}\nconclusion: pass\nenhance_figures: none\n\n{temp_draft}\n## 证据澄清与全篇发现\n\n核对原文后成立，无阻断发现。\n",
             encoding="utf-8",
         )
         received = self.review_prepare()
         self.assertEqual(retry["report_file"], received["report_file"])
         self.assertEqual("pass", self.review_check().get("result"))
-        # 改稿后再次 prepare 进入复核分支并送达复核关键句
+        # 改稿后再次 prepare 进入复核分支并送达全篇复核与替换读者指令
         self.rewrite("复核触发改动一句。")
         rereview = self.review_prepare()
         self.assertFalse(rereview["reused"])
         rr_dispatch = (self.src / "review" / "dispatch.md").read_text(encoding="utf-8")
-        self.assertIn("读当前正式稿，先按原报告的每项发现和这一版影响范围核其结果", rr_dispatch)
+        self.assertIn("一律核当前全篇全文、核销原报告的每项发现", rr_dispatch)
+        self.assertIn("跨父会话恢复、新会话 update 或宿主无法续接原线程", rr_dispatch)
+        self.assertNotIn("按影响范围", rr_dispatch)
         self.assertIn(f"原报告：`{retry['report_file']}`", rr_dispatch)
 
 

@@ -390,7 +390,7 @@ class OldReadingSlotsAreRefused(FigureViewCase):
         fid = self.fig_id()
         (self.fr / "AR" / "story-src" / "decisions.json").write_text(json.dumps({"decisions": []}), encoding="utf-8")
         (self.fr / "AR" / "story-src" / "story-template.md").write_text(
-            "# 写作设计\n\n## 阅读主线\n\n先讲提交。\n\n## 骨架\n\n### 05-flow\n\n#### 提交与回执\n- 答：受理失败去哪\n", encoding="utf-8")
+            "# 写作设计\n\n## 骨架\n\n### 05-flow\n\n#### 提交与回执\n- 依据：受理失败去哪\n", encoding="utf-8")
         (self.fr / "AR" / "story-src" / "materials.json").write_text(
             json.dumps({"origins": [{"path": "AR/figures/shot.png"}]}), encoding="utf-8")
         self.edit("取消后退款。", f"取消后退款。\n\n![旧图](figures/{fid}.svg)\n\n![截图](figures/shot.png)\n\n[旧链接]: figures/old.svg")
@@ -1129,10 +1129,10 @@ class S07SingleDiagramTruthAndZeroWriteTests(unittest.TestCase):
                 self.assertEqual(mtime_before, self.story.stat().st_mtime_ns, f"{label}: 只读命令改写了磁盘 mtime")
 
                 task_text = (self.src_dir / "review" / "task.md").read_text(encoding="utf-8")
-                self.assertIn(f"`{fid1}`（所在章「4. 业务方案」）", task_text)
-                self.assertIn(f"`{fid2}`（所在章「5. 业务流程」）", task_text)
-                self.assertIn(f"`{fid2}`（所在章「5. 业务流程」）：尚未生成 `AR/figures/{fid2}.svg`", task_text)
-                self.assertNotIn(f"`{fid2}`（所在章「5. 业务流程」）：已有 `AR/figures/{fid2}.svg`", task_text)
+                self.assertIn(f"**{fid1}**（所在章「4. 业务方案」", task_text)
+                self.assertIn(f"**{fid2}**（所在章「5. 业务流程」", task_text)
+                self.assertNotIn(f"尚未生成 `AR/figures/{fid2}.svg`", task_text)
+                self.assertNotIn(f"已有 `AR/figures/{fid2}.svg`", task_text)
 
     def test_s37_r1_fenced_pending_marker_and_r3_ch1_long_diagram_disk_coords(self) -> None:
         """S37 R1 & R3：① 仅在合法 Markdown 围栏内引用 `<!-- 待写 -->` 时 Python `status` 与 Node `check` 一致不误报未写章；
@@ -1181,9 +1181,10 @@ class S07SingleDiagramTruthAndZeroWriteTests(unittest.TestCase):
             self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
             payload = json.loads(next(l for l in prep.stdout.splitlines() if l.lstrip().startswith("{")))
             seen_keys.append(payload["material_key"])
-            m = re.search(r"物理行范围：第 (\d+)–(\d+) 行", payload["dispatch_text"])
+            m = re.search(r"第一章「[^」]+」第 (\d+)–(\d+) 行；第二至四章第 (\d+)–(\d+) 行", payload["dispatch_text"])
             self.assertIsNotNone(m, payload["dispatch_text"])
             start, end = int(m.group(1)), int(m.group(2))
+            s2, e2 = int(m.group(3)), int(m.group(4))
             ranges[mode] = (start, end)
             disk_lines = self.story.read_text(encoding="utf-8").splitlines()
             if mode == "svg":
@@ -1192,9 +1193,13 @@ class S07SingleDiagramTruthAndZeroWriteTests(unittest.TestCase):
             self.assertIn(ch1_heading, sliced)
             for leak in ("## 2.", "## 3.", "## 4."):
                 self.assertNotIn(leak, sliced, f"{mode} 视图下首读物理行 {start}-{end} 越界泄漏了 {leak}：\n{sliced}")
-            # 后章图定位保持准确
+            sliced24 = "\n".join(disk_lines[s2 - 1 : e2])
+            self.assertIn("## 2.", sliced24)
+            self.assertIn("## 4.", sliced24)
+            self.assertNotIn("## 5.", sliced24, f"{mode} 视图下 §2–4 物理行 {s2}-{e2} 越界泄漏了 §5：\n{sliced24}")
+            # 后章图定位保持准确（静态目录列出正式图 ID 与所在章及 Mermaid 源）
             task_text = (self.src_dir / "review" / "task.md").read_text(encoding="utf-8")
-            self.assertIn(f"`{ch5_fid}`（所在章「5. 业务流程」）", task_text)
+            self.assertIn(f"**{ch5_fid}**（所在章「5. 业务流程」", task_text)
             # 合法切换视图后，只读 review check 仍不报 input_invalid / subject_stale 且零写盘
             other = "mermaid" if mode == "svg" else "svg"
             sw = self._build("view", "--mode", other)
