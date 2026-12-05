@@ -291,12 +291,12 @@ function figureOf(featureRoot, id) {
 }
 
 /** 生成某张图的验收请求：SVG 本身立得住、图源在才发；返回请求与交给独立审查者的任务。 */
-export function reviewRequest(projectRoot, featureRoot, id) {
+export function reviewRequest(projectRoot, featureRoot, id, { creator = '' } = {}) {
   const c = figureOf(featureRoot, id);
   if (c.problems.length) return c;
   const gap = svgGap(featureRoot, id);
   if (gap) return { problems: [gap.reason] };
-  const r = readingRequest(featureRoot, id);
+  const r = readingRequest(featureRoot, id, { creator });
   return r.problems.length ? r : { ...r, task: reviewTask(projectRoot, featureRoot, r) };
 }
 

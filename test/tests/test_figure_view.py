@@ -255,7 +255,7 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         svg_doc = (DEV_EXT / "base" / "skills" / "story" / "reference" / "svg.md").read_text(encoding="utf-8")
         self.assertIn("独立隔离执行体", svg_doc)
         self.assertNotIn("专用独立只读审查入口", svg_doc)
-        self.assertIn("哪条路径最难追？先核图义", svg_doc)
+        self.assertIn("以当前已接收全篇审查报告的 `enhance_figures` 为唯一触发依据", svg_doc)
         self.assertTrue(self.work()["applicable"])
 
     def test_only_the_figure_itself_makes_it_stale(self) -> None:
@@ -466,41 +466,53 @@ class TheFormalFormIsMermaid(FigureViewCase):
         self.assertEqual(mtime_before, self.story.stat().st_mtime_ns, "只读 status 改写了 AR/story.md mtime")
 
     def test_a_started_enhancement_is_finished_before_the_usual_next_step(self) -> None:
-        """没做增强：登记之后、归档后照常是交付门 / 已归档，不挂阅读待办。已开始的增强没做完：下一步先把它做完（不是 done 加附注），
-        做完回到原接续。这只改下一步的说法，不挡交付门与归档。登记一致性由登记用例核，这里固定为无漂移。"""
+        """未点名增强时，即使本地已开始但未做完也不再阻断交付门或返回 finish_reading，只附非阻断阅读提示；仅当全文审查点名 figure_pending 时才路由 finish_reading。"""
         self.ok("prepare")
         fid = self.fig_id()
         sys.path.insert(0, str(CORE))
         from flow import routing  # noqa: PLC0415
         from unittest import mock  # noqa: PLC0415
-        self.enterContext(mock.patch.object(routing, "registration_step", return_value=None))
         contract = {"rounds": [{"round": 1}], "status": "story_written"}
-        step, action = routing.next_step(self.fr, contract)
-        self.assertEqual("run_delivery_gate", step, "普通 Mermaid 图被当成了待办")
-        self.assertIn("`story-build check --deliver` 交付门", action)
-        self.assertIn("本单是本地需求：完整设计交接", action, "本地单的交付选择没按它的来源给")
-        self.assertNotIn("送审 /", action, "本地单列出了送审")
         archived = {**contract, "archived": {"at": "2026-10-21T00:00:00+00:00"}}
-        self.assertEqual("done", routing.next_step(self.fr, archived)[0])
-        self.put_svg()
-        for c in (contract, archived):
-            step, action = routing.next_step(self.fr, c)
-            self.assertEqual("finish_reading", step, "已开始的增强没做完却直接 done 或只挂附注")
-            self.assertIn(fid, action, "没说是哪张图")
+        with mock.patch.object(routing, "registration_step", return_value=None):
+            step, action = routing.next_step(self.fr, contract)
+            self.assertEqual("run_delivery_gate", step, "普通 Mermaid 图被当成了待办")
+            self.assertIn("`story-build check --deliver` 交付门", action)
+            self.assertIn("本单是本地需求：完整设计交接", action, "本地单的交付选择没按它的来源给")
+            self.assertNotIn("送审 /", action, "本地单列出了送审")
+            self.assertEqual("done", routing.next_step(self.fr, archived)[0])
+            self.put_svg()
+            for c, want in ((contract, "run_delivery_gate"), (archived, "done")):
+                step, action = routing.next_step(self.fr, c)
+                self.assertEqual(want, step, "未点名的本地未完图审不应阻断正常路由")
+                self.assertIn("阅读提示", action)
+                self.assertIn(fid, action, "阅读提示没说是哪张图")
         driver = ("const m = await import(process.argv[1]);"
                   "process.stdout.write(m.deliveryNextSteps({ featureRoot: process.argv[2], flowPath: process.argv[3],"
                   " args: { feature: process.argv[4] } }));")
         said = subprocess.run(["node", "--input-type=module", "-e", driver, (CORE / "story" / "delivery.mjs").as_uri(),
                                str(self.fr), str(self.fr / "AR" / "story-src" / "story-flow.json"), FEATURE],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-        self.assertIn("已开始的同图增强还没做完", said.stdout, f"交付门之后的下一步吞掉了没做完的增强：{said.stderr}")
+        self.assertIn("交付门通过", said.stdout)
+        self.assertIn("阅读提示", said.stdout, f"交付门后的下一步少了非阻断阅读提示：{said.stderr}")
+        # 点名 figure_pending 时 registration_step 路由到单图制作与复核（不重审全文）
+        self.enterContext(mock.patch.object(routing, "design_gate", return_value=None))
+        self.enterContext(mock.patch.object(routing, "registration_drift", return_value=[]))
+        self.enterContext(mock.patch.object(routing, "basis_drift", return_value=[]))
+        (self.fr / "AR" / "story-src" / "review").mkdir(parents=True, exist_ok=True)
+        (self.fr / "AR" / "story-src" / "review" / "prepared.json").write_text("{}", encoding="utf-8")
+        with mock.patch.object(routing, "_story_build_json", return_value={"result": "figure_pending", "detail": f"{fid}（no-svg）"}):
+            reg_step = routing.registration_step(self.fr, contract, check_review=True)
+        self.assertEqual("finish_reading", reg_step[0])
+        self.assertIn("不重审全文", reg_step[1])
         self.put_svg()
         self.make_ready()
         self.ok("svg")
         self.ok("mermaid")
-        step, action = routing.next_step(self.fr, contract)
+        with mock.patch.object(routing, "registration_step", return_value=None):
+            step, action = routing.next_step(self.fr, contract)
         self.assertEqual("run_delivery_gate", step)
-        self.assertNotIn("同图增强", action, "增强完成后还挂着阅读待办")
+        self.assertNotIn("阅读提示", action, "增强完成后还挂着阅读提示")
 
     def test_an_outer_owner_switches_once_and_nested_calls_do_not_switch_again(self) -> None:
         """外层持有同一需求的视图时，嵌套的 story-build 与 story_flow 不再切入、也不恢复；没有外层的独立调用照常切入。"""
@@ -1211,3 +1223,82 @@ class S07SingleDiagramTruthAndZeroWriteTests(unittest.TestCase):
             self.assertEqual(before_bytes, self.story.read_bytes())
         self.assertEqual(seen_keys[0], seen_keys[1], "Mermaid 与 SVG 视图派审必须共享同一 material_key")
         self.assertLess(ranges["svg"][1], ranges["mermaid"][1], "SVG 视图下第 1 章物理终点行应显著短于 Mermaid 视图")
+
+    def test_s03_nominated_figure_gate_creator_isolation_and_inplace_enablement(self) -> None:
+        """2.0.9 S03：首审点名 enhance_figures 但未制图时进入 figure_pending 阻断登记且保持 Mermaid；制作者与图审 executor 同人被拒；
+        隔离图审就绪后复用同一全文回件完成登记并自动原位启用该 SVG（正式登记仍按 Mermaid 哈希）；仅改 SVG 只重开单图审。"""
+        import hashlib  # noqa: PLC0415
+        st0 = json.loads(self._build("view", "--mode", "status").stdout)
+        fid = st0["figures"][0]["id"]
+        # 1) 全文审查通过但点名 fid 需要同图增强（此时尚未制图 no-svg）
+        prep = self._build("review", "--action", "prepare", "--reader", "task")
+        self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
+        p_out = json.loads(next(l for l in prep.stdout.splitlines() if l.lstrip().startswith("{")))
+        rep = self.root / p_out["report_file"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(
+            f"material_key: {p_out['material_key']}\nconclusion: warn\nenhance_figures: {fid}\n\n"
+            "## 第一章首答\n\n业务变化与目标清楚。\n\n## 发现\n\n"
+            f"- {fid} 因分支多排布较难一眼分清责任，点名做同图增强 SVG。\n",
+            encoding="utf-8",
+        )
+        recv = self._build("review", "--action", "prepare", "--reader", "task")
+        self.assertEqual(0, recv.returncode, recv.stdout + recv.stderr)
+        chk1 = self._build("review", "--action", "check")
+        self.assertEqual(1, chk1.returncode)
+        c1 = json.loads(next(l for l in chk1.stdout.splitlines() if l.lstrip().startswith("{")))
+        self.assertEqual("figure_pending", c1["result"], c1)
+        self.assertEqual([fid], c1["enhance_figures"])
+        # 阻断登记且保持 Mermaid 可读
+        reg_fail = self._flow("story")
+        self.assertEqual(1, reg_fail.returncode)
+        self.assertIn("figure_pending", reg_fail.stderr)
+        self.assertNotIn(f"![{fid}](figures/{fid}.svg)", self.story.read_text(encoding="utf-8"))
+
+        # 2) 按点名做 SVG，发起带 --creator 的验收请求；缺失报告停在 no-report/figure_pending，同制作者/同会话回件被拒
+        svg_path = self.fr / "AR" / "figures" / f"{fid}.svg"
+        svg_path.parent.mkdir(parents=True, exist_ok=True)
+        svg_path.write_text(svg(), encoding="utf-8")
+        req_proc = self._build("view", "--mode", "review-request", "--id", fid, "--creator", "Creator-Session-1")
+        self.assertEqual(0, req_proc.returncode, req_proc.stdout + req_proc.stderr)
+        self.assertIn("与制作者隔离", req_proc.stdout)
+        req_file = self.src_dir / "figures" / f"{fid}.reading" / "request.json"
+        req = json.loads(req_file.read_text(encoding="utf-8"))
+        self.assertEqual("Creator-Session-1", req.get("creator"))
+        # 无独立图审（no-report）显式停在待验，保持 figure_pending
+        chk_no_rep = json.loads(next(l for l in self._build("review", "--action", "check").stdout.splitlines() if l.lstrip().startswith("{")))
+        self.assertEqual("figure_pending", chk_no_rep["result"])
+        # 同制作者（大小写不敏感）签收被拒
+        rep_fig_file = self.src_dir / "figures" / f"{fid}.reading" / "report.json"
+        same_rep = {
+            "request_id": req["request_id"], "executor": "creator-session-1",
+            "checks": [{"id": c, "verdict": "PASS", "evidence": f"核过 {c}"} for c in req["checks"]],
+            "blocking_findings": [], "advisories": [], "unreviewed": [],
+        }
+        rep_fig_file.write_text(json.dumps(same_rep, ensure_ascii=False), encoding="utf-8")
+        rc_same = self._build("view", "--mode", "review-check", "--id", fid)
+        self.assertEqual(1, rc_same.returncode)
+        self.assertIn("隔离", rc_same.stderr)
+
+        # 3) 独立图审 executor 签收通过 → prepare 复用同一全文回件，story_flow.py story 登记成功并自动原位启用点名 SVG，交付门通过
+        iso_rep = {**same_rep, "executor": "Subagent-FigReviewer-2"}
+        rep_fig_file.write_text(json.dumps(iso_rep, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(0, self._build("view", "--mode", "review-check", "--id", fid).returncode)
+        prep_reuse = self._build("review", "--action", "prepare", "--reader", "task")
+        self.assertEqual(0, prep_reuse.returncode, prep_reuse.stdout + prep_reuse.stderr)
+        reuse_out = json.loads(next(l for l in prep_reuse.stdout.splitlines() if l.lstrip().startswith("{")))
+        self.assertTrue(reuse_out["reused"], "单图就绪后应直接复用同一份全文审查回件")
+        canon_before = hashlib.sha256(self.story.read_bytes()).hexdigest()
+        reg_ok = self._flow("story")
+        self.assertEqual(0, reg_ok.returncode, reg_ok.stdout + reg_ok.stderr)
+        self.assertIn(f"![{fid}](figures/{fid}.svg)", self.story.read_text(encoding="utf-8"), "登记后未自动原位启用点名的就绪 SVG")
+        flow_saved = json.loads((self.src_dir / "story-flow.json").read_text(encoding="utf-8"))
+        self.assertEqual(canon_before, flow_saved["story_basis"]["files"]["AR/story.md"], "登记指纹未按正式 Mermaid 计算")
+        self.assertEqual(0, self._build("check", "--deliver").returncode)
+
+        # 4) 仅重改 SVG 文件本身：单图变为 stale（仅重开单图审），正文 material_key 与全文 reuse 不失效
+        svg_path.write_text(svg("<text x='10' y='40'>排布重做</text>"), encoding="utf-8")
+        chk_stale = json.loads(next(l for l in self._build("review", "--action", "check").stdout.splitlines() if l.lstrip().startswith("{")))
+        self.assertEqual("figure_pending", chk_stale["result"])
+        prep_after_svg = json.loads(next(l for l in self._build("review", "--action", "prepare", "--reader", "task").stdout.splitlines() if l.lstrip().startswith("{")))
+        self.assertTrue(prep_after_svg["reused"], "仅重做 SVG 不应作废全文审查结论")

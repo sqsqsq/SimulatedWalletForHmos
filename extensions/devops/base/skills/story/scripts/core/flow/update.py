@@ -1822,19 +1822,17 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
         if stale:
             raise FlowError(f"{stale}，不收口：按新材料判断设计要不要同步（采用的来源在蓝图需求条目里改）、Story 要不要改，"
                             "`story-build review --action prepare` 定稿并重新独立审查，再跑 `story_flow.py story` 重新登记")
+    fig_err = lambda r: FlowError(f"当前独立审查不可消费（figure_pending：{r.get('detail', '')}），不能收口：仅完成点名图 SVG 与独立图审并 `view --mode svg`，再运行 `story_flow.py story` 登记后收口")
     if result == "documents" and (feature_root / Path(*STORY)).is_file():
         registered_before = (load(root / "before") or {}).get("status") == "story_written"
         if contract.get("status") != "story_written":
             if registered_before or touched:
-                raise FlowError("story 这一轮改过或登记作废了，还没按当前内容重新登记，不收口："
-                                "先 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）并重新独立审查，"
-                                "审查通过后跑 `story_flow.py story` 重新登记")
+                raise FlowError("story 这一轮改过或登记作废了，还没按当前内容重新登记，不收口：先 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）并重新独立审查，审查通过后跑 `story_flow.py story` 重新登记")
         else:
             drift = registration_drift(feature_root, contract) + basis_drift(feature_root, contract)
             if drift:
-                raise FlowError(f"story 与当前依据不同步（needs_sync：{'、'.join(drift)}），不收口："
-                                "新设计已接受而稿未同步的，按当前蓝图改稿，`story-build review --action prepare` 定稿并重新独立审查，"
-                                "审查通过后跑 `story_flow.py story` 重新登记")
+                if (feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() and (rev_d := _current_review(feature_root, project_root)).get("result") == "figure_pending": raise fig_err(rev_d)
+                raise FlowError(f"story 与当前依据不同步（needs_sync：{'、'.join(drift)}），不收口：新设计已接受而稿未同步的，按当前蓝图改稿，`story-build review --action prepare` 定稿并重新独立审查，审查通过后跑 `story_flow.py story` 重新登记")
 
     # 收口前核本轮登记：有 Story、documents 且含待承接系统交付件时，本轮登记键要与当前可消费的报告键一致，
     # 且已登记的本地 Story 仍是现在这一份；缺登记或键已变都不由 close 补发承接资格。
@@ -1849,6 +1847,7 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
         if not key:
             why = "（本轮没有成文登记记下的登记键）"
         elif not consumable:
+            if str(review.get("result") or "") == "figure_pending": raise fig_err(review)
             why = f"（当前审查结果 {review.get('result')} 不可消费：按本轮原件和说明复核后再登记）"
         elif str(review.get("material_key")) != key:
             why = "（当前可消费的报告键与登记时的不一致：改过 notes 或输入后要重新运行 story 登记）"
@@ -1873,17 +1872,17 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
         if not prev_key:
             raise FlowError("前轮审查未绑定有效成文登记键，不能无变化复用：按当前依据运行 `story_flow.py story` 完成登记后再收口")
         preview = _current_review(feature_root, project_root, previous_valid=True)
+        if str(preview.get("result") or "") == "figure_pending": raise fig_err(preview)
         if str(preview.get("result") or "") not in ("pass", "warn", "unreviewed") or str(preview.get("material_key") or "") != prev_key:
-            raise FlowError(f"无变化复用的前轮审查预检未通过（{preview.get('result')}：{preview.get('detail', '')}，"
-                            "或材料键与前次登记键不一致），不能沿用原登记：按当前依据重新 `story-build review --action prepare` 并运行 `story_flow.py story` 登记后再收口")
+            raise FlowError(f"无变化复用的前轮审查预检未通过（{preview.get('result')}：{preview.get('detail', '')}，或材料键与前次登记键不一致），不能沿用原登记：按当前依据重新 `story-build review --action prepare` 并运行 `story_flow.py story` 登记后再收口")
         no_change_reused, reused_key = True, prev_key
     elif (result == "documents" and (feature_root / Path(*STORY)).is_file() and contract.get("status") == "story_written"
           and not pending_carries and ((feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() or contract.get("review_material_key"))):
         cur_rev = _current_review(feature_root, project_root)
         reg_key = str(rec.get("registered_material_key") or contract.get("review_material_key") or "")
+        if cur_rev.get("result") == "figure_pending": raise fig_err(cur_rev)
         if str(cur_rev.get("result") or "") not in ("pass", "warn", "unreviewed") or (reg_key and str(cur_rev.get("material_key") or "") != reg_key):
-            raise FlowError(f"当前独立审查不可消费（{cur_rev.get('result')}：{cur_rev.get('detail', '')}），不能收口："
-                            "按当前依据重新 `story-build review --action prepare` 复核并运行 `story_flow.py story` 登记后再收口")
+            raise FlowError(f"当前独立审查不可消费（{cur_rev.get('result')}：{cur_rev.get('detail', '')}），不能收口：按当前依据重新 `story-build review --action prepare` 复核并运行 `story_flow.py story` 登记后再收口")
 
     record_owned_after(feature_root)
     rec = dict(_records(feature_root))[rid]

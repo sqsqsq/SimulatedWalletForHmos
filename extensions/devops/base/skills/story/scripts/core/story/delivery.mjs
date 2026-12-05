@@ -16,12 +16,7 @@ import { readingWork } from './figure-view.mjs';
  * 这是脚本给的确定性文本，与 `story_flow.py status` 同一口径。
  */
 export function deliveryNextSteps(ctx) {
-  // 已开始的同图增强没做完：交付门照样通过，下一步先把本轮这份工作做完，做完再问人
   const work = readingWork(ctx.featureRoot);
-  if (!work.complete) {
-    return ['', `[story-build check] 交付门通过。已开始的同图增强还没做完，这是本轮工作，先做完：${work.next}`,
-      '做完后再跑一次交付门，按它给的停等问人。', ''].join('\n');
-  }
   const remote = readJson(ctx.flowPath, null) !== null && isSystemRequirement(ctx.args.feature);
   const rows = [
     ...(remote ? ['  - 送审：把这份需求送到需求系统，评审人在那里表态'] : []),
@@ -33,7 +28,8 @@ export function deliveryNextSteps(ctx) {
   return ['', '[story-build check] 交付门通过。已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择（停等表）：', '',
     ...rows, ...(remote ? [] : ['  （本地单没有送审）']),
     '  - 提出修改意见或补充新业务决定：转入 /story update 先修订蓝图再同步 Story（不手写人答或自建笔记冒充；规则见 phases/design.md「五、独立审查、登记与交付」）',
-    '  选定之后怎么执行见 phases/design.md「六、交付门之后：施工单位设计准备与 Spec/Plan」。', ''].join('\n');
+    '  选定之后怎么执行见 phases/design.md「六、交付门之后：施工单位设计准备与 Spec/Plan」。',
+    ...(work.complete ? [] : ['', `阅读提示：另有未点名的本地同图增强未收尾（${work.next}）；不阻断当前交付，可按需补齐或切回 Mermaid。`]), ''].join('\n');
 }
 
 /**

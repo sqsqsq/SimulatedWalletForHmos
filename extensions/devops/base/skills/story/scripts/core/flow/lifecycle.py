@@ -262,6 +262,7 @@ def cmd_story(feature_root: Path, project_root: Path) -> dict:
               "materials_digest": live_materials(feature_root).get("digest"),
               "files": {rel: file_sha256(feature_root / Path(*rel.split("/"))) for rel in STORY_REGISTERED}}
     rev_info = result.get("review") or {}
+    enable_svgs = [str(x) for x in (rev_info.get("enhance_figures") or []) if x]
     rev_key = str(rev_info.get("material_key") or "")
     rev_round = (rev_info.get("comparison_round") if "comparison_round" in rev_info
                  else ((contract.get("update") or {}).get("open") or (contract.get("update") or {}).get("last_closed") or None))
@@ -271,7 +272,7 @@ def cmd_story(feature_root: Path, project_root: Path) -> dict:
             contract["review_material_key"], contract["review_round"] = rev_key, rev_round
             save(feature_root, contract)
         record_story_registration(feature_root, result.get("review"))
-        return {"status": "story_written", "story": str(story), "registered": False, **_next(feature_root, contract)}
+        return {"status": "story_written", "story": str(story), "registered": False, "enable_svg_ids": enable_svgs, **_next(feature_root, contract)}
     contract["status"] = "story_written"
     contract["story_written_at"] = now()
     contract["story_basis"] = wanted
@@ -282,7 +283,7 @@ def cmd_story(feature_root: Path, project_root: Path) -> dict:
     # 撤回时据前者认「本轮留下的就是这一版」，收口与发布据后者认「这份评审输入随这一版 Story 登记过」。
     record_story_registration(feature_root, result.get("review"))
     baseline = record_baseline(feature_root)
-    return {"status": "story_written", "story": str(story), "registered": True,
+    return {"status": "story_written", "story": str(story), "registered": True, "enable_svg_ids": enable_svgs,
             "review": (result.get("review") or {}).get("result"),
             **({"update_baseline": baseline} if baseline else {}), **_next(feature_root, contract)}
 
@@ -319,9 +320,10 @@ def reading_view(feature_root: Path, project_root: Path, outcome: dict):
     finally:
         if owner:
             os.environ.pop(VIEW_OWNER, None) if before is None else os.environ.__setitem__(VIEW_OWNER, before)
-            if prev_svg_ids and story.is_file() and _has_marks(story):
+            enable_ids = list(dict.fromkeys([*prev_svg_ids, *(outcome.pop("enable_svg_ids", None) or [])]))
+            if enable_ids and story.is_file() and _has_marks(story):
                 notes = []
-                for fid in prev_svg_ids:
+                for fid in enable_ids:
                     try: notes.append(_view(feature_root, project_root, "svg", f"增强 SVG（{fid}）没有恢复，保持 Mermaid", fid))
                     except FlowError as exc: notes.append(str(exc))
                 if notes: outcome["view"] = "\n".join(notes)

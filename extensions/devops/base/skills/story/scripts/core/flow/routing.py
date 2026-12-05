@@ -117,8 +117,8 @@ def pending_import_step(state: dict, feature_root: Path | None = None) -> tuple[
 #: 成文这一段的顺序，几个分支共用一句。
 STORY_STAGE_ORDER = (
     "顺序：story-build skeleton → 写映射卡 → 直接在 AR/story.md 替换待写章 → 随时 story-build project 同步与 check --draft 增量检查 → "
-    "回看并按 `reference/svg.md` 判同图增强 → `story-build review --action prepare --reader task|unavailable` 定稿并派审 → "
-    "核齐后重跑 prepare 接收 → `review --action check` → `story_flow.py story` 登记 → 交付门 → 交付选择")
+    "回看（交正式 Mermaid，不预选 SVG） → `story-build review --action prepare --reader task|unavailable` 定稿并派审 → "
+    "核齐后重跑 prepare 接收 → `review --action check`（若报告点名 `enhance_figures` 则按 `reference/svg.md` 单图制图与图审就绪） → `story_flow.py story` 登记 → 交付门 → 交付选择")
 
 
 def register_command(feature_root: Path, mode: str = "story") -> str:
@@ -177,11 +177,9 @@ def story_stage_step(feature_root: Path) -> tuple[str, str]:
         return ("story_chapters",
                 f"AR/story.md 还有 {left} 章带待写标记。跑 `story-build skeleton` 取当前输入，写好映射卡后直接在 `AR/story.md` 替换待写标记，"
                 "中途用 `story-build project` 同步并用 `story-build check --draft` 检查已写章节。" + STORY_STAGE_ORDER)
-    reading = reading_todo(reading_work(feature_root))
     return ("register_story",
-            "十章均已写完。跑 `story-build skeleton` 取回看清单处置回真源，图源写定后按 `reference/svg.md` 判同图增强"
-            + (f"（已开未完：{reading}）" if reading else "") +
-            "，再用 `story-build review --action prepare --reader task|unavailable` 定稿派审，核齐后跑 "
+            "十章均已写完。跑 `story-build skeleton` 取回看清单处置回真源，再用 `story-build review --action prepare --reader task|unavailable` 定稿并交正式 Mermaid 独审"
+            "（若首审报告点名 `enhance_figures` 再按 `reference/svg.md` 制作并单图审就绪），核齐后跑 "
             f"`{register_command(feature_root)}` 登记成文。" + STORY_STAGE_ORDER)
 
 
@@ -378,6 +376,8 @@ def registration_step(feature_root: Path, contract: dict, check_review: bool = F
     if check_review and ((feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() or contract.get("review_material_key")):
         rev = _story_build_json(feature_root, "review", "--action", "check", allow_rc1=True) or {}
         res, reg_key = str(rev.get("result") or "unknown"), str(contract.get("review_material_key") or "")
+        if res == "figure_pending":
+            return ("finish_reading", f"全文已过独立审查，但点名同图增强尚未全部图审就绪：{rev.get('detail', '')}——仅完成点名图 SVG 与独立图审并 `view --mode svg`，不重审全文，再跑 `{register_command(feature_root)}` 登记")
         if res not in ("pass", "warn", "unreviewed") or (reg_key and str(rev.get("material_key") or "") != reg_key):
             why = (f"独立审查结果 {res}：{rev.get('detail') or '不可消费'}" if res not in ("pass", "warn", "unreviewed")
                    else "当前审查材料键与已登记键不一致")
@@ -418,12 +418,8 @@ def next_step(feature_root: Path, contract: dict | None,
         reregister = registration_step(feature_root, contract, check_review=True)
         if reregister:
             return reregister
-    reading = (reading_todo(reading if reading is not None else reading_work(feature_root))
-               if stage in ("archived", "story_written") else None)
-    if reading:
-        # 已开始的同图增强是本轮工作：先做完再回原接续；读不出时给诊断动作，不当完成。不是业务许可，不挡交付门与归档
-        return ("finish_reading", f"已开始的同图增强还没做完，先在本轮做完：{reading}。"
-                "做完后按 `story_flow.py status` 的下一步回到原来的收尾" + closed_tail(feature_root, contract, manifest))
+    local_reading = (reading_todo(reading if reading is not None else reading_work(feature_root)) if stage in ("archived", "story_written") else None)
+    reading_note = f" 阅读提示：另有未点名本地同图增强未收尾（{local_reading}）；不阻断当前交付，可按需补齐或切回 Mermaid。" if local_reading else ""
     if stage == "archived":
         # 归档之后收口过一轮 update：本地已按它更新，回写需求系统等人确认（`phases/update.md`「已归档」一行）
         last_closed = str((contract.get("update") or {}).get("last_closed") or "")
@@ -436,7 +432,7 @@ def next_step(feature_root: Path, contract: dict | None,
                               "要再送审走 `/story archive`，按逐件基线重新核。" if restored
                          else "本轮已归档送审。")
                 + "评审意见、上游新材料与改稿走 `/story update`；真实范围变化也由 update 承接、回蓝图修订"
-                + closed_tail(feature_root, contract, manifest))
+                + reading_note + closed_tail(feature_root, contract, manifest))
     if stage == "story_written":
         # 交付选择按这张单的真实来源给：挂在需求系统上的单能送审，本地需求没有系统可送
         choices = ("（本单挂在需求系统上：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进）"
@@ -445,7 +441,7 @@ def next_step(feature_root: Path, contract: dict | None,
         return ("run_delivery_gate",
                 "Story 已按当前蓝图写成、经独立审查并登记。按 `phases/design.md`「五、独立审查、登记与交付」走完："
                 "`story-build check --deliver` 交付门；通过后已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择"
-                + choices + closed_tail(feature_root, contract, manifest))
+                + choices + reading_note + closed_tail(feature_root, contract, manifest))
     if closed(feature_root, contract):
         # 设计开始之后材料又变了，也要先说出来。收口那一刻登记的材料指纹是这一轮的依据，
         # 而设计与叙事件都按那批料写：两份落盘记录（清单与轮次）在文件被改之后

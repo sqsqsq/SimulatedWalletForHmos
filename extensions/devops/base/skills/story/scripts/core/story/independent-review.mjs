@@ -33,7 +33,7 @@ import { chapterSpan, headingEnd, normalizeHeading, parseDocument, storySections
 import { TASK, materialKey, reviewObject, withTaskRow } from './review-object.mjs';
 import { designSource } from './design-source.mjs';
 import { CONCLUSIONS } from './review-report-contract.mjs';
-import { canonicalStoryBytes, formalFigures } from './figure-view.mjs';
+import { canonicalStoryBytes, formalFigures, reviewCheck } from './figure-view.mjs';
 
 const reply = n => `review-original.${n}.md`;
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
@@ -382,10 +382,18 @@ function reviewStatusLines(shown) {
     + '有可用的独立读者之后，重新准备审查走正常审查。'] : [];
 }
 
-/** 最近一次可消费报告的结论，交给登记与交付：结论原样取自读者报告，详情指向原件。 */
-function conclusionOf(last, head) {
+/** 最近一次可消费报告的结论（含点名同图增强的就绪检查），交给登记与交付：结论原样取自读者报告，详情指向原件。 */
+function conclusionOf(ctx, last, head) {
   const conclusion = typeof head === 'string' ? head : head.conclusion;
   const enhanceFigures = typeof head === 'string' ? [] : (head.enhanceFigures ?? []);
+  if (['pass', 'warn'].includes(conclusion) && enhanceFigures.length) {
+    const pending = enhanceFigures.map(id => ({ id, ...reviewCheck(ctx.featureRoot, id) })).filter(x => x.state !== 'ready');
+    if (pending.length) {
+      return { result: 'figure_pending', story_conclusion: conclusion, enhance_figures: enhanceFigures, pending_figures: pending,
+        report_file: last.report_file, material_key: last.material_key,
+        detail: `全文结论 ${conclusion}，但点名同图增强尚未就绪：${pending.map(p => `${p.id}（${p.state}：${p.reason}）`).join('；')}——按单图制作与独立图审完成后 \`view --mode svg\`（不重开全文审查）` };
+    }
+  }
   const detail = conclusion === 'pass' ? `审查通过（原报告 ${last.report_file}）`
     : conclusion === 'warn' ? `审查结论 warn：非阻断建议在原样报告 ${last.report_file} 里，交付说明如实写采纳与保留的理由`
       : `审查结论阻断：发现与修正责任在原样报告 ${last.report_file} 里`;
@@ -422,7 +430,7 @@ export function reviewResult(ctx, { previousValid = false } = {}) {
       return { result: 'report_invalid', report_file: last.report_file,
         detail: `${lh?.head.problem ?? '已接收报告格式无效'}——重跑 prepare 按当前三行头协议重派复核` };
     }
-    return { ...conclusionOf(last, lh.head), ...roundMeta };
+    return { ...conclusionOf(ctx, last, lh.head), ...roundMeta };
   }
   if (bytes !== null) {
     const text = bytes.toString('utf-8');

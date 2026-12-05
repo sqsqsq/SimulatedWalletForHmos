@@ -208,5 +208,8 @@ class TheMethodPageSaysHowToGetItRight(unittest.TestCase):
         self.assertNotIn("完整跑一次 harness 采纳", closure, "回复落盘后仍要求无条件重跑 harness")
         update = (phases / "update.md").read_text(encoding="utf-8")
         self.assertIn("「五、独立审查、登记与交付」", update, "update 方法页没有指向唯一的审查与登记规则")
-        self.assertIn("没有可用的独立读者时，按 `phases/design.md`「五」第 1 步以 `--reader unavailable` 如实写未审", update,
-                      "没说没有可用读者时怎么做")
+        self.assertIn(
+            "没有可用的独立读者时，按 `phases/design.md`「五」第 1 步以 `--reader unavailable` 处理（已有前报而稿已变更或旧报告需重派时进入 `rereview_pending`，阻断登记与收口；首次无前报才写未审披露）",
+            update,
+            "没说没有可用读者时如何区分首次未审与改稿/旧报告重派阻断",
+        )

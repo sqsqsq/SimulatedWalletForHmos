@@ -146,6 +146,7 @@
    | subject_stale | 准备之后被审材料变了：重新 prepare，按新载体再派审 |
    | input_invalid | 派审载体缺失或与准备记录对不上时重跑 prepare；准备记录本身读不出时按诊断恢复原记录，不删掉它重来；审查对象缺来源时停下，向人报告缺哪份、向谁取得 |
    | rereview_pending | 已有可消费前报，但正式稿已变更或旧报告须按当前协议重派，且本次 `--reader unavailable`：前报原样保留、Story 未被标为未审，阻断登记、交付与收口；有可用独立读者时以 `--reader task` 重新 prepare 全篇复核 |
+   | figure_pending | 全文结论 `pass`/`warn`，但报告第 3 行 `enhance_figures` 点名的正式图尚未全部完成 SVG 与独立单图审：按 `reference/svg.md` 仅补齐点名图（制作者与 `executor` 须隔离；缺独立图审执行体时如实待验并保持 Mermaid 可读），单图 `review-check` 全就绪后原位 `view --mode svg` 并直接登记复用同一份全文回件，不重审全文；若需改图义或新增图则回 Mermaid 改稿并重跑全文复核 |
    | unreviewed | 首次无前报且本次准备时没有可用的独立读者：prepare 已把未审披露写进 Story 交付章，可以登记与交付；不问人要免审授权，交付说明照实写本版未审 |
 
    最近一份可消费的报告判了 fail、之后还没有新的可消费报告时，结果是 fail（已知必修未复核）；已有前报而正式稿已改或旧报告缺第 3 行时 `--reader unavailable` 进入 `rereview_pending`：两类情形都不标未审、均阻断登记与交付，要等读者按当前协议全篇复核给出新结论。最近一份可消费的 pass / warn 正是当前材料且通过三行头核验时直接复用，换了宿主也不必重审。

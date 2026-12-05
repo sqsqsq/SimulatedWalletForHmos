@@ -3873,6 +3873,40 @@ class AFixedBeforeOriginalIsCheckedNotInferredPart2(_FixedBeforeOriginalCase):
         self.assertNotIn("按影响范围", rr_dispatch)
         self.assertIn(f"原报告：`{retry['report_file']}`", rr_dispatch)
 
+    def test_s03_figure_pending_blocks_update_close_with_single_figure_guidance(self) -> None:
+        """2.0.9 S03：update 复核报告通过并点名已有正式图增强时，点名图未就绪按 figure_pending 阻断 close 并提示只补单图，不要求重审全文。"""
+        build_js = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
+        run_build = lambda *a: subprocess.run(
+            ["node", str(build_js), *a, "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+        )
+        figs = json.loads(run_build("view", "--mode", "status").stdout).get("figures") or []
+        if not figs:
+            st = self.feature_root / "AR" / "story.md"
+            st.write_text(st.read_text(encoding="utf-8").replace("## 5. 业务流程\n", "## 5. 业务流程\n\n```mermaid\nflowchart TD\n  A[发起] --> B[完成]\n```\n\n", 1), encoding="utf-8")
+            self.assertEqual(0, run_build("view", "--mode", "prepare").returncode)
+            figs = json.loads(run_build("view", "--mode", "status").stdout)["figures"]
+        fid = figs[0]["id"]
+        rid = self.update()["update"]
+        self.rewrite("补充交互排布说明。")
+        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        prep = self.review_prepare()
+        rep = self.root / prep["report_file"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(
+            f"material_key: {prep['material_key']}\nconclusion: pass\nenhance_figures: {fid}\n\n"
+            f"## 第一章首答\n\n首读清晰。\n\n## 发现\n\n- {fid} 排布可增强。\n",
+            encoding="utf-8",
+        )
+        self.review_prepare()
+        self.assertEqual("figure_pending", self.review_check().get("result"))
+        closed = self.update("--action", "close")
+        self.assertFalse(closed.get("success", True), closed)
+        err = closed.get("error", "")
+        self.assertIn("figure_pending", err)
+        self.assertIn("仅完成点名图 SVG 与独立图审", err)
+        self.assertNotIn("story-build review --action prepare", err, "figure_pending 不应指引重审全文")
+
 
 class ThreeWayBaseAndSameByteClosureTests(_ClaimedExternalVersionCase):
     """S09 R8：不可变发布副本 B、三方 B/L/H 绑定、同字节回稿凭据换键、无变化复用与 D1/D2/D3 连续轮分流。"""
