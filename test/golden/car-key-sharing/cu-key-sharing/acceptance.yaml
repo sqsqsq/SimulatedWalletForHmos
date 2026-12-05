@@ -1,0 +1,467 @@
+criteria:
+- id: AC-9
+  priority: P0
+  description: 未登录或没有车钥匙的用户看不到分享入口
+  testable: true
+  verification_steps:
+  - 以未登录账号打开卡包页，观察是否有分享入口
+  - 以已登录但无车主钥匙的账号打开卡包页，观察是否有分享入口
+  - 以已登录且有车主钥匙的账号打开卡包页，观察分享入口
+  expected_result: 前两种账号不出现分享入口；第三种出现车主钥匙卡与分享入口
+  ut_layer: both
+  ut_focus: 入口门槛由登录态与车主钥匙存在性共同决定
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+- id: AC-21
+  priority: P0
+  description: 车主钥匙卡不显示完整账号，未登录或无钥匙不显示
+  testable: true
+  verification_steps:
+  - 检查车主卡上的车主标识
+  - 以未登录与无钥匙账号打开卡包
+  expected_result: 只显示脱敏标识；未登录或无钥匙不出现卡片
+  ut_layer: both
+  ut_focus: 入口隐私与门槛
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+- id: AC-34
+  priority: P1
+  description: 车主卡与待接受卡方向性参数在 RTL 下正确镜像
+  testable: true
+  verification_steps:
+  - 切阿语检查卡片布局与箭头
+  - 检查代码没有 left/right 方向参数
+  expected_result: 卡片与箭头随语言镜像
+  ut_layer: both
+  ut_focus: RTL 适配
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+- id: AC-1
+  priority: P0
+  description: 三项选齐后发出，对方收到待接受的钥匙
+  testable: true
+  verification_steps:
+  - 以有车主钥匙的账号进入分享设置
+  - 选家庭成员、全功能与 30 天，点发出
+  - 查看分享管理列表与模拟待接受列表
+  expected_result: 创建成功并进入分享管理；列表出现待接受；模拟被分享账号的待接受列表出现同一条；真实跨设备与推送另验，不计入本次已验
+  ut_layer: both
+  ut_focus: 创建成功后的状态与列表刷新
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+- id: AC-4
+  priority: P0
+  description: 生效加待接受合计到 5 后不能再发起，能看到原因
+  testable: true
+  verification_steps:
+  - 让模拟仓储有 4 条生效或待接受分享
+  - 进入分享设置并发出第 5 条
+  - 再进入分享设置并尝试发出第 6 条
+  expected_result: 第 5 条成功；第 6 条发送不可用并显示配额原因
+  ut_layer: both
+  ut_focus: 配额按生效加待接受合计判定
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+- id: AC-6
+  priority: P0
+  description: 发起途中退出或断网，回来接着办，不会发出第二条
+  testable: true
+  verification_steps:
+  - 设置页选齐后离开页面或断网。合成夹具另测关闭再打开钱包进程
+  - 重新进入分享设置
+  - 使用同一幂等键重试并观察分享列表条数
+  expected_result: 同进程恢复原选择与同一幂等键；合成测试夹具跨重启重建同一请求，重试只留一条；真实跨重启保持待外部解锁。
+  ut_layer: both
+  ut_focus: 同进程续办和合成夹具跨进程同键复用
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+- id: AC-10
+  priority: P1
+  description: 开关关闭后不能发起新分享，已生效的分享不受影响
+  testable: true
+  verification_steps:
+  - 将分享开关置为关闭
+  - 观察车主钥匙卡的分享入口与分享管理页
+  - 打开一条已生效分享
+  expected_result: 不能发起新分享；分享管理仍可查看与撤销已生效分享
+  ut_layer: both
+  ut_focus: 开关只挡新增，不挡既有管理
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+- id: AC-11
+  priority: P0
+  description: 选家庭成员时全功能可选；换成其他联系人后全功能不再可选，已选全功能要重选；换回家庭成员又可选
+  testable: true
+  verification_steps:
+  - 选家庭成员，选全功能
+  - 换成其他联系人，观察权限区
+  - 换回家庭成员，观察权限区
+  expected_result: 其他联系人只给仅解闭锁且清空全功能；换回家成员后全功能恢复可选
+  ut_layer: both
+  ut_focus: 权限随对象重新查询，旧选择不作数
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+- id: AC-15
+  priority: P1
+  description: 进入设置页只查询一次配额与权限，不轮询
+  testable: true
+  verification_steps:
+  - 进入设置页统计配额与权限查询次数
+  - 停留观察没有定时查询
+  expected_result: 每次进入只查询一次；换对象时按对象重新查询一次
+  ut_layer: unit
+  ut_focus: 查询频次
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
+- id: AC-19
+  priority: P1
+  description: 发出按钮重复触发不产生第二条分享
+  testable: true
+  verification_steps:
+  - 连续快速点发出
+  - 检查分享列表条数
+  expected_result: 只出现一条待接受分享
+  ut_layer: unit
+  ut_focus: 发出防重
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+- id: AC-31
+  priority: P1
+  description: 设置页方向性参数与文本对齐在 RTL 下正确镜像
+  testable: true
+  verification_steps:
+  - 切阿语检查三段布局与文本对齐
+  - 检查代码没有 left/right 方向参数
+  expected_result: 布局与文本随语言镜像，没有硬编码左右
+  ut_layer: both
+  ut_focus: RTL 适配
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+- id: AC-3
+  priority: P0
+  description: 72 小时未接受自动作废，列表可见，可重新发起
+  testable: true
+  verification_steps:
+  - 让模拟待接受分享的接受截止早于当前时间
+  - 重新进入分享管理
+  expected_result: 状态显示已作废；条目可见；重发入口可用
+  ut_layer: both
+  ut_focus: 作废由服务端状态返回，不由端侧计时器本地改状态
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+- id: AC-5
+  priority: P0
+  description: 对方在线立即失效；离线的 48 小时内收回对方设备上的卡片，期间车辆侧自车云确认受理撤销起就拒绝这把钥匙
+  testable: true
+  verification_steps:
+  - 对一条生效分享发起撤销，模拟对方在线
+  - 对另一条生效分享发起撤销，模拟对方离线
+  - 观察状态、宽限时间与车辆侧拒绝记录
+  expected_result: 在线已撤销；离线撤销中，48 小时用于设备卡片收回。车云确认撤销后车辆侧立即拒绝，实际设备与车辆行为由联调验。
+  ut_layer: both
+  ut_focus: 客户端使用响应 graceHours，不硬编码；用户已裁决演示按 48 小时；车辆侧自车云确认受理撤销起拒绝
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+- id: AC-7
+  priority: P0
+  description: 列表状态与实际一致：待接受、生效、已作废、已到期、撤销中、已撤销
+  testable: true
+  verification_steps:
+  - 构造六种状态的模拟分享
+  - 打开分享管理逐条核对状态与可用操作
+  expected_result: 六种状态展示正确，撤销与重发入口只出现在应有状态
+  ut_layer: both
+  ut_focus: 六状态映射与操作可用性
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+- id: AC-32
+  priority: P1
+  description: 管理页方向性参数与文本对齐在 RTL 下正确镜像
+  testable: true
+  verification_steps:
+  - 切阿语检查列表与操作按钮对齐
+  - 检查代码没有 left/right 方向参数
+  expected_result: 列表与操作随语言镜像，没有硬编码左右
+  ut_layer: both
+  ut_focus: RTL 适配
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+- id: AC-2
+  priority: P0
+  description: 对方接受后钥匙可用，权限与车主所选一致
+  testable: true
+  verification_steps:
+  - 以被分享人打开一条待接受分享的接受页
+  - 点添加到钱包
+  - 打开共享钥匙卡片详情核对权限与有效期
+  expected_result: 接受成功进入卡包；详情权限与有效期与分享一致；权限外操作不出现；真实凭据签发与车控另验
+  ut_layer: both
+  ut_focus: 接受结果、凭据状态与权限展示一致
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+- id: AC-33
+  priority: P1
+  description: 接受页方向性参数与文本对齐在 RTL 下正确镜像，深色与大字体可读
+  testable: true
+  verification_steps:
+  - 切阿语检查信息卡与主按钮
+  - 切深色与最大字体检查可读可点
+  expected_result: 布局随语言镜像；深色与大字体下信息与按钮可见可用
+  ut_layer: both
+  ut_focus: RTL、深色与大字体
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+- id: AC-35
+  priority: P1
+  description: 共享钥匙详情在 RTL、深色与大字体下可读可点
+  testable: true
+  verification_steps:
+  - 切阿语、深色与最大字体检查权限与有效期
+  - 检查代码没有 left/right 方向参数
+  expected_result: 布局镜像，信息可读，操作可点
+  ut_layer: both
+  ut_focus: RTL、深色与大字体
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+- id: AC-8
+  priority: P0
+  description: 全程页面与记录不出现对方完整账号或手机号
+  testable: true
+  verification_steps:
+  - 在设置、管理、接受与详情页检查被分享人/车主标识
+  - 检查 Logger 与事件参数
+  - 检查内存草稿和仅测试使用的合成落盘字段
+  expected_result: 页面、日志、事件与任何测试夹具均没有完整账号或手机号。短标识统一显示已绑定账号。真实草稿仅在进程内存。
+  ut_layer: both
+  ut_focus: 展示、日志、事件与测试夹具四个出口分别排除敏感值
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+  requirement_ref:
+    source_path: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+    snippet: 全程页面与记录不出现对方完整账号或手机号
+- id: AC-12
+  priority: P1
+  description: 新增契约不改既有字段，未知权限与状态值按契约错误处理
+  testable: true
+  verification_steps:
+  - 用已知与未知 permissionLevel 调创建接口
+  - 用已知与未知 status 调列表归一化
+  expected_result: 已知值正常映射；未知值返回可识别错误并保留原值用于提示
+  ut_layer: unit
+  ut_focus: 新契约兼容与未知值处理
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+- id: AC-13
+  priority: P1
+  description: 不新增或修改车云错误码
+  testable: true
+  verification_steps:
+  - 核对契约转写与服务调用
+  - 用现有错误码触发失败
+  expected_result: 旧错误码编号与含义不变；端侧只做分类提示
+  ut_layer: unit
+  ut_focus: 错误码兼容
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-02
+- id: AC-14
+  priority: P1
+  description: 配额、列表与待接受只在页面进入时查询一次，不轮询
+  testable: true
+  verification_steps:
+  - 进入卡包页与管理页，统计仓储查询次数
+  - 停留一段时间，确认没有定时查询
+  expected_result: 每次进入只查询一次；没有后台轮询
+  ut_layer: unit
+  ut_focus: 查询频次
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
+- id: AC-18
+  priority: P1
+  description: 创建、接受与撤销重复触发不产生第二次副作用
+  testable: true
+  verification_steps:
+  - 快速重复点发出、接受与撤销
+  - 检查分享列表与接受记录条数
+  expected_result: 只产生一次创建、一次接受与一次撤销
+  ut_layer: unit
+  ut_focus: 重复触发防重
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+- id: AC-20
+  priority: P0
+  description: 页面、日志、事件与草稿展示均排除完整账号与手机号
+  testable: true
+  verification_steps:
+  - 检查页面上被分享人与车主标识
+  - 检查 Logger 与事件参数
+  - 检查内存草稿和仅测试环境的合成夹具
+  expected_result: 只出现昵称与脱敏账号；完整账号只在请求参数中出现
+  ut_layer: unit
+  ut_focus: 四个输出面脱敏
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+- id: AC-17
+  priority: P1
+  description: 清除数据后仍可进入分享设置，是否允许提交由在途状态决定
+  testable: true
+  verification_steps:
+  - 分别在确认没有在途、提交结果未知两种情况下清除应用数据并重进设置
+  - 观察页面可达、草稿为空与发送按钮状态；未知场景不提供原键和权威查证
+  expected_result: 均可进入且无自动提交；确认无在途时允许新提交；未知且无原键、无查证时提示确认中并禁用发送
+  ut_layer: both
+  ut_focus: 清除数据恢复
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-01
+- id: AC-22
+  priority: P0
+  description: 草稿只留续办必需字段，按账号隔离并在退出登录与成功后清除
+  testable: true
+  verification_steps:
+  - 检查内存草稿和测试夹具字段
+  - 切换账号与退出登录后检查草稿
+  - 发出成功后检查草稿
+  expected_result: 草稿不含完整账号与列表；账号间不可见；退出登录与成功后为空
+  ut_layer: unit
+  ut_focus: 草稿最小化与清理
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+- id: AC-23
+  priority: P0
+  description: 事件参数不带车牌、账号与位置
+  testable: true
+  verification_steps:
+  - 触发四类事件并检查上报参数
+  - 检查描述文本
+  expected_result: 事件只含车型类别、阶段与结果分类；描述不含完整账号或车牌
+  ut_layer: unit
+  ut_focus: 事件隐私
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+- id: AC-24
+  priority: P1
+  description: 失败时有可定位的本地记录，定位信息随事件描述带
+  testable: true
+  verification_steps:
+  - 触发创建、接受与撤销失败
+  - 检查 Logger 与事件描述
+  expected_result: 失败上下文可定位；没有重复的定位事件
+  ut_layer: unit
+  ut_focus: 定位记录
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+- id: AC-25
+  priority: P0
+  description: 四类事件按流程与结果落点，同点位同次尝试只报一次
+  testable: true
+  verification_steps:
+  - 先注入超时、同键重试、晚到回调与回读，再构造明确失败后主动重试
+  - 逐点核同一操作只结算一次；明确失败和后续主动尝试各按本次结果结算
+  expected_result: 同一未决操作的同键重试、晚到回调和权威回读只结算一个终态；收到明确失败后用户主动再次提交，才记录新尝试
+  ut_layer: unit
+  ut_focus: 统计点覆盖与去重
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+- id: AC-26
+  priority: P1
+  description: 事件字段含义与取值来源符合项目协议
+  testable: true
+  verification_steps:
+  - 检查事件 ID、内码、结果分类、描述与外码来源
+  - 对照 KeySharingChartCodes
+  expected_result: 字段有来源；缺席条件明确；不编造外码
+  ut_layer: unit
+  ut_focus: 字段映射
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+- id: AC-27
+  priority: P1
+  description: 新增事件与内码唯一登记，不改既有含义
+  testable: true
+  verification_steps:
+  - 检查 KeySharingChartCodes 与 WalletHAEventID
+  - 核对没有修改既有事件
+  expected_result: 新事件唯一；既有事件含义与消费方兼容
+  ut_layer: unit
+  ut_focus: 事件登记
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/observability.md#OBS-06
+- id: AC-16
+  priority: P1
+  description: 新增资源体积可量化，不新增图片与 SDK
+  testable: true
+  verification_steps:
+  - 统计新增字符串条数与体积
+  - 核对没有新增图片与 SDK 依赖
+  expected_result: 新增字符串约 40 条且总体积可量化；图片与 SDK 增量为零
+  ut_layer: unit
+  ut_focus: 包体增量
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-02
+- id: AC-28
+  priority: P1
+  description: 图标复用系统 SymbolGlyph，不新引入图片
+  testable: true
+  verification_steps:
+  - 检查新页面图标来源
+  - 核对资源目录没有新增图片
+  expected_result: 全部使用系统图标；资源目录没有新增图片
+  ut_layer: both
+  ut_focus: 图片复用
+  device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-01
+- id: AC-29
+  priority: P1
+  description: 新增文案按中文原文建条目，中英文齐备
+  testable: true
+  verification_steps:
+  - 核对 string.json 新增条目与页面引用
+  - 核对英文资源
+  expected_result: 没有用户可见中文字面量；新增条目中英文齐备
+  ut_layer: unit
+  ut_focus: 字符串复用与翻译
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-02
+- id: AC-30
+  priority: P1
+  description: 新增文案形成待翻译字符串清单并跟踪回稿
+  testable: true
+  verification_steps:
+  - 对照 string.json diff 与清单
+  - 检查清单状态
+  expected_result: 每条新增或修改文案都在清单内；回稿合入状态可查
+  ut_layer: unit
+  ut_focus: 翻译清单闭环
+  knowledge_refs:
+  - doc/extensions/devops/knowledge/constraints/deliverables.md#DLV-01
+boundaries:
+- id: BD-1
+  priority: P0
+  description: 创建请求结果未知时只允许同幂等键重试
+  scenario: 分别注入两种创建结果：① 车云已建立待接受关系，但创建响应丢失；② 车厂预签发明确拒绝，车云返回创建失败。
+  handling: ① 设置页显示确认中，保留原请求键和原参数，只许同键重试或权威查证；② 设置页显示失败并保留输入，车云回滚，收件方无新增邀请，关系无可见或半生效记录。
+  expected_behavior: 同键恢复成功只出现一条分享。模拟预签发明确失败时保留输入并提示失败，收件方无新增邀请，云侧无半生效关系；明确失败后才允许修改参数并生成新键。实际预签发失败由车厂云联调验。
+  ut_layer: unit
+  ut_focus: 单测覆盖该边界条件与结果
+- id: BD-2
+  priority: P1
+  description: 接受时凭据下发失败保持待接受可重试
+  scenario: acceptKeySharing 返回 credentialStatus=failed、status=pending
+  handling: 不改变分享关系；留在接受页提示可重试，使用同一 shareId
+  expected_behavior: 分享仍为待接受；重试不产生新分享
+  ut_layer: unit
+  ut_focus: 单测覆盖该边界条件与结果
+- id: BD-3
+  priority: P1
+  description: 配额满时不发创建请求
+  scenario: 配额接口返回 canShare=false
+  handling: 发送按钮不可用，显示配额原因；不调用 createKeySharing
+  expected_behavior: 用户看到原因，没有多余请求
+  ut_layer: unit
+  ut_focus: 单测覆盖该边界条件与结果
+- id: BD-4
+  priority: P1
+  description: 撤销时对方离线显示撤销中
+  scenario: revokeKeySharing 返回 status=revoking 与 graceHours
+  handling: 列表显示撤销中与48 小时宽限说明；车辆侧自车云确认受理撤销起拒绝
+  expected_behavior: 状态与实际一致，宽限窗内不显示已撤销
+  ut_layer: unit
+  ut_focus: 单测覆盖该边界条件与结果
+feature: cu-SVNTVUUtMjA2AGN1LWtleS1zaGFyaW5n
+source: derive.blueprint-acceptance:sha256:c2370e40806cc4a25433b3b2c19bae206ff14eba6bb8c5eeb757761fb0709ff2:sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 654" role="img" aria-labelledby="title description">
+  <title id="title">签约交接与结果权威</title>
+  <desc id="description">钱包提交免密验证。支付验证取消或失败时回签约页保留选择。授权回调后钱包带协议号向交通卡云建约。新建或已有生效签约由钱包展示，明确失败时提示失败并保留选择，结果未知时保留选择并提示待确认。</desc>
+  <metadata>AR/story.md 正式 Mermaid 图 fig-69379e1e 的阅读镜像。图义以同 ID Mermaid 源为准。</metadata>
+  <defs>
+    <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4.5 L 0 9 Z" fill="#375363"/>
+    </marker>
+    <style>
+      text { font-family: "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #182f41; }
+      .heading { font-size: 26px; font-weight: 700; }
+      .lane { font-size: 19px; font-weight: 700; }
+      .node { font-size: 17px; text-anchor: middle; }
+      .edge { font-size: 15px; }
+      .link { fill: none; stroke: #375363; stroke-width: 2; marker-end: url(#arrow); }
+      .action { fill: #fff; stroke: #527888; stroke-width: 1.5; }
+      .accepted { fill: #f6fffa; stroke: #3a8061; stroke-width: 1.5; }
+      .unknown { fill: #fffbec; stroke: #946b23; stroke-width: 1.5; }
+    </style>
+  </defs>
+  <g id="lane-backgrounds">
+    <path d="M18 18 H1222 V636 H18 Z" fill="#f9fbfc" stroke="#b9ccd6"/>
+    <path d="M40 92 H350 V418 H40 Z M40 456 H1200 V614 H40 Z" fill="#ecf5f8"/>
+    <path d="M375 92 H685 V355 H375 Z" fill="#eef0fa"/>
+    <path d="M711 92 H1200 V355 H711 Z" fill="#edf7f2"/>
+  </g>
+  <text class="heading" x="40" y="60">免密授权与建约确认</text>
+  <text class="lane" x="60" y="124">钱包</text>
+  <text class="lane" x="395" y="124">支付部件</text>
+  <text class="lane" x="730" y="124">交通卡云</text>
+  <text class="lane" x="60" y="491">钱包反馈</text>
+  <g id="transitions">
+    <path id="A-B" class="link" d="M310 175 H410"/>
+    <path id="B-I" class="link" d="M650 175 H665 V77 H1210 V519 H1045 V536"/>
+    <path id="B-C" class="link" d="M530 207 V269"/>
+    <path id="C-E" class="link" d="M410 301 H310"/>
+    <path id="E-F" class="link" d="M245 333 V398 H700 V293 H760"/>
+    <path id="F-G" class="link" d="M906 335 V469 H475 V536"/>
+    <path id="F-J" class="link" d="M1006 335 V507 H760 V536"/>
+    <path id="F-H" class="link" d="M806 335 V431 H171 V536"/>
+    <text class="edge" x="1063" y="70">失败或取消</text>
+    <text class="edge" x="542" y="243">授权回调</text>
+    <text class="edge" x="491" y="460">新建或已有生效</text>
+    <text class="edge" x="772" y="500">明确失败</text>
+    <text class="edge" x="185" y="424">响应未知</text>
+  </g>
+  <g id="nodes">
+    <g id="A"><rect class="action" x="70" y="145" width="240" height="62" rx="10"/><text class="node" x="190" y="183">提交免密验证</text></g>
+    <g id="B"><rect class="action" x="410" y="145" width="240" height="62" rx="10"/><text class="node" x="530" y="183">验证结果</text></g>
+    <g id="C"><rect class="accepted" x="410" y="269" width="240" height="64" rx="10"/><text class="node" x="530" y="307">返回协议号</text></g>
+    <g id="E"><rect class="action" x="70" y="269" width="240" height="64" rx="10"/><text class="node" x="190" y="307">带协议号请求建约</text></g>
+    <g id="F"><rect class="action" x="760" y="269" width="310" height="66" rx="10"/><text class="node" x="915" y="307">按卡判重并判定建约结果</text></g>
+    <g id="I"><rect class="action" x="919" y="536" width="252" height="56" rx="10"/><text class="node" x="1045" y="570">回签约页保留选择</text></g>
+    <g id="G"><rect class="accepted" x="349" y="536" width="252" height="56" rx="10"/><text class="node" x="475" y="560">显示开启或进入</text><text class="node" x="475" y="581">已有签约管理</text></g>
+    <g id="J"><rect class="action" x="634" y="536" width="252" height="56" rx="10"/><text class="node" x="760" y="570">显示建约失败并保留选择</text></g>
+    <g id="H"><rect class="unknown" x="61" y="536" width="220" height="56" rx="10"/><text class="node" x="171" y="560">保留选择并显示</text><text class="node" x="171" y="581">结果未确认</text></g>
+  </g>
+</svg>

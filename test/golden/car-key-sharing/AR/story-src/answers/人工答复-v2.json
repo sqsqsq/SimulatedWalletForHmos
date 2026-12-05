@@ -1,0 +1,60 @@
+{
+  "records": [
+    {
+      "ask_id": "133789b2",
+      "item_id": "revoke-grace",
+      "question": "离线撤销宽限窗取 24 小时还是 48 小时？",
+      "options": [
+        "24 小时（按 PRD；演示与 AC-K5 按 24）",
+        "48 小时（按 SR；演示与 AC-K5 按 48）",
+        "按车云返回的 graceHours；演示用 24，验收按返回参数（推荐）"
+      ],
+      "reply": "2。宽限按 48 小时，指对方设备上的卡片多久收回；车辆那边一撤销就拒绝，这个不变。",
+      "at": "2026-12-04T13:53:01+00:00",
+      "source_ref": "doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#四、产品规则；doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md#4.4",
+      "round": 2
+    },
+    {
+      "ask_id": "133789b2",
+      "item_id": "demo-verification",
+      "question": "AC-K1/K2 的跨账号与跨进程验证，本仓按哪种边界做？",
+      "options": [
+        "两个账号作用域的仓储/单测 + 真机单账号种子作为模拟边界；真实跨设备/推送交车云联调（推荐）",
+        "本仓必须做真实双账号/双设备验收，否则 AC-K1/K2 不通过",
+        "保持未定，交车云与产品定"
+      ],
+      "reply": "1。按模拟边界验：两个账号作用域的仓储/单测加真机单账号种子；真实跨设备与推送联调另算，这次不算验过。",
+      "at": "2026-12-04T13:53:01+00:00",
+      "source_ref": "doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#六、验收意图；doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md#8. 交付",
+      "round": 2
+    },
+    {
+      "ask_id": "133789b2",
+      "item_id": "mock-persistence",
+      "question": "测试期是否允许把模拟车云状态以最小字段落盘，用于验证中断续办？",
+      "options": [
+        "允许，但只作测试替身、最小字段且不含完整账号，真实网关接入后移除（推荐）",
+        "不允许落盘；AC-K6 只验草稿恢复，跨进程幂等交车云联调",
+        "保持未定，交安全/隐私定"
+      ],
+      "reply": "1。允许，但只作测试替身、最小字段、不含完整账号，真实网关接入后移除；行为要求不变：重启要能接着办，换账号必须清掉。",
+      "at": "2026-12-04T13:53:01+00:00",
+      "source_ref": "doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md#5. 数据与存储；framework/docs/operations/project-entry.md",
+      "round": 2
+    },
+    {
+      "ask_id": "133789b2",
+      "item_id": "owner-key-host",
+      "question": "车主侧分享入口由本仓演示车主钥匙卡承载，是否可以？",
+      "options": [
+        "可以；本仓用演示车主卡与无钥匙 fixture，真实车主钥匙能力交上游（推荐）",
+        "本仓补做车主钥匙卡与详情，再进分享",
+        "保持未定，交产品与钱包端工程定"
+      ],
+      "reply": "1。本仓用演示车主卡承载分享入口，真实车主钥匙能力交上游；真车开锁、凭据签发和设备上的能力不在本次做。",
+      "at": "2026-12-04T13:53:01+00:00",
+      "source_ref": "doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#一、背景与目标；02-Feature/WalletMain/src/main/ets/data/repository/CardRepository.ets",
+      "round": 2
+    }
+  ]
+}

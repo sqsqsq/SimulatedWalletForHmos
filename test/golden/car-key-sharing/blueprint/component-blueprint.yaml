@@ -1,0 +1,5443 @@
+artifact: component-blueprint@1
+component_id: WalletForHMOS
+blueprint_id: ISSUE-206
+revision: 1
+x-provenance:
+  rr:
+    source_kind: requirement_reading
+    source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+    observed_at: '2026-12-04T05:00:12-08:00'
+    evidence_strength: observed
+    extraction_method: imported_file_observation
+  sr:
+    source_kind: requirement_material
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T04:55:17-08:00'
+    evidence_strength: observed
+    extraction_method: imported_file_observation
+  ux:
+    source_kind: requirement_reading
+    source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md
+    observed_at: '2026-12-04T05:00:12-08:00'
+    evidence_strength: observed
+    extraction_method: imported_file_observation
+  code:
+    source_kind: code
+    source_ref: 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+    observed_at: '2026-12-04T13:10:00Z'
+    evidence_strength: observed
+    extraction_method: source_read
+  knowledge:
+    source_kind: knowledge
+    source_ref: doc/extensions/devops/knowledge/facts/component-profile.md
+    observed_at: '2026-12-04T13:00:00Z'
+    evidence_strength: inferred
+    extraction_method: read_and_apply
+  design:
+    source_kind: design_record
+    source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+    observed_at: '2026-12-04T13:15:00Z'
+    evidence_strength: inferred
+    extraction_method: design_authoring
+  auth-rr:
+    source_kind: requirement
+    source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+    observed_at: '2026-12-04T13:20:00Z'
+    evidence_strength: authoritative
+    extraction_method: design_authoring
+  auth-sr:
+    source_kind: requirement
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T13:20:00Z'
+    evidence_strength: authoritative
+    extraction_method: design_authoring
+  auth-ux:
+    source_kind: requirement
+    source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md
+    observed_at: '2026-12-04T13:20:00Z'
+    evidence_strength: authoritative
+    extraction_method: design_authoring
+  auth-code:
+    source_kind: code
+    source_ref: 01-Product/Phone/src/main/ets/pages/index.ets
+    observed_at: '2026-12-04T13:20:00Z'
+    evidence_strength: authoritative
+    extraction_method: design_authoring
+  answer2:
+    source_kind: human_statement
+    source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+    observed_at: '2026-12-04T13:53:01+00:00'
+    evidence_strength: authoritative
+    extraction_method: recorded_user_reply
+provenance:
+  source_kind: requirement_reading
+  source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+  observed_at: '2026-12-04T05:00:12-08:00'
+  evidence_strength: observed
+  extraction_method: imported_file_observation
+review_summary:
+  title: 数字车钥匙分享（钱包端）
+  summary: 在钱包里为已拥有的车钥匙增加分享：车主选择对象、权限与有效期发出分享，并在分享管理里查看状态与撤销； 被分享人从待接受入口添加到钱包，看到与自己权限一致的共享钥匙卡片。车云是分享关系真源，车厂云签发凭据；
+    本设计在钱包端提供页面、模拟网关、草稿与事件，并把外部未定项登记为缺口。
+  background: 一辆车全家用而实体钥匙只有一两把，临时用车要么送钥匙要么藏钥匙。车钥匙本人使用能力已上线， 本需求补分享与收回。
+  problem: 车主缺少把已有车钥匙临时授予家人或借车人的端侧闭环；被分享人缺少可接受的入口与可见的权限边界。
+  goals:
+  - goal_id: G1
+    statement: 分享能力上线三个月内，车钥匙用户中发起过分享的比例不低于 15%
+    success_measures:
+    - 分子：发起过至少一次成功分享的车钥匙用户数；分母：同期车钥匙用户数（车云/数据分析提供）
+    - 本端提供发起与接受事件，分母与咨询量口径由外部取数
+  - goal_id: G2
+    statement: 「借车送钥匙」类客服咨询量下降一半
+    success_measures:
+    - 由客服与运营按同一口径统计，本端事件只提供定位与分类
+  in_scope:
+  - 车主侧分享设置、分享管理、撤销与重发入口
+  - 被分享人侧待接受入口、接受页、共享钥匙卡片与权限边界
+  - 分享草稿续办、幂等、配额、权限随对象、功能开关、隐私脱敏与四类事件
+  non_goals:
+  - 被分享人再分享给第三人（安全评审未定）
+  - 撤销后设备与车辆长期离线的车厂强制下线（车厂谈判未定）
+  - 真实车辆控制、真实推送与系统通讯录接入（外部能力，本设计登记缺口）
+  positioning: 本单是钱包端数字车钥匙分享的完整端侧设计，不包含车云/车厂云内部实现，也不包含车钥匙本人使用能力的重做。
+  reader_guide:
+    source_digest: sha256:2e41225f1953b5762da289890fc9c34753abe122681a648bb2a36209868ed261
+    sections:
+    - section: background
+      title: 为什么做分享
+      prose: '车主把车钥匙分享给家人或临时借车人，解决实体钥匙不够用、临时用车要送钥匙或藏钥匙的问题。
+
+        车主先看到待接受。被分享人打开钱包看到邀请，主动添加并完成凭据下发后才得到共享钥匙。车主可按关系状态管理和收回。
+
+        '
+      source_refs:
+      - /review_summary/background
+      - /review_summary/problem
+      - /review_summary/goals
+    - section: terms
+      title: 术语与容易读混的对象
+      prose: '车主钥匙是当前账号自己拥有的车钥匙；共享钥匙是别人分享给当前账号的钥匙，两者都进卡包但来源不同。
+
+        待接受、生效、已作废、已到期、撤销中、已撤销是分享的六个互斥状态；待接受是已发出但对方还没添加，
+
+        已作废是 72 小时内没接受，已到期是生效后过了有效期，撤销中是车主已撤销但对方还没确认失效。
+
+        全功能与仅解闭锁是权限档位：全功能含解闭锁、启动与后备箱，仅解闭锁只含解闭锁；档位由对象与车辆的关系决定。
+
+        分享草稿是同账号同车辆的进程内选择和幂等标识。合成测试单独验证跨重启；生产缺原键及权威查证时停发。配额是生效加待接受合计的上限。
+
+        '
+      source_refs:
+      - /design_views/0
+      - /review_summary/summary
+    - section: journey
+      title: 三条用户旅程
+      prose: '车主从卡包里的车主钥匙卡进入分享设置，选对象、权限与有效期后发出；被分享人从待接受卡片进入接受页，
+
+        添加到钱包后在共享钥匙详情看到权限与有效期；车主在分享管理里按状态撤销或重发。
+
+        '
+      source_refs:
+      - /design_views/4/nodes/0
+      - /design_views/4/nodes/1
+      - /design_views/4/nodes/2
+      graph_ids:
+      - graph:journey-sharing
+    - section: solution
+      title: 端侧方案与责任边界
+      prose: '钱包端新增分享设置、分享管理、接受页与共享钥匙详情，用 KeySharingRepository 模拟车云与车厂云；
+
+        分享关系真源仍在车云，钱包只收集三要素、展示状态、发起撤销，不签发凭据也不裁决车辆可用性。
+
+        '
+      source_refs:
+      - /review_summary/summary
+      - /design_views/2/nodes/5
+      graph_ids:
+      - graph:roles-sharing
+    - section: flows
+      title: 关键调用链
+      prose: '发出分享时设置页保存草稿与幂等键，再调创建接口；成功清草稿并回管理页，失败保留输入可重试。
+
+        卡包补拉当前账号的邀请。接受接口触发向设备下发凭据，失败保持待接受。车云确认撤销时车辆侧立即拒绝，48 小时用于离线设备卡片收回。
+
+        '
+      source_refs:
+      - /design_views/1/runtime_data_flows/0
+      graph_ids:
+      - graph:sequence-create
+      - graph:sequence-accept
+      - graph:sequence-revoke
+    - section: data
+      title: 数据、存储与账号隔离
+      prose: '分享列表不本地缓存，每次进页重拉；草稿在同账号的进程内存续办，合成测试替身验证跨进程恢复，退出登录与发出成功清除；
+
+        页面、日志、事件与草稿展示都用 MaskUtil 脱敏，完整账号只作为业务请求参数传给车云。
+
+        '
+      source_refs:
+      - /data_domains/0
+      - /story_details/0
+      - /design_views/2/nodes/6
+    - section: decisions
+      title: 关键取舍
+      prose: '入口放在卡包页的车主钥匙卡，满足登录与有钥匙门槛；真实草稿用进程内存；保护存储和服务端确认能力齐备后才启用正式跨重启续办；
+
+        撤销宽限窗取服务端 graceHours，用户已裁决演示按 48 小时；接受侧在推送不可达时用卡包页补拉；解锁/闭锁只做本地模拟。
+
+        '
+      source_refs:
+      - /decisions_and_gaps/decisions
+    - section: recovery
+      title: 失败与恢复
+      prose: '创建结果未知先按同幂等键查询或重试，不生成新键、不改参数；接受凭据失败保持待接受；配额满不发请求；撤销离线显示撤销中；
+
+        合成测试可重启后续办。生产仅同进程续办，无原键与权威查证时停发。退出或换账号清草稿与测试索引。
+
+        '
+      source_refs:
+      - /design_views/2/nodes/5/acceptance/boundaries
+    - section: quality
+      title: 质量与规约
+      prose: '深色与大字体可读、RTL 使用 start/end、图标复用系统符号、字符串中英文齐备；四类事件按自然日与结果分类上报，
+
+        同点位同次尝试不重复；查询只在页面进入时发生，不轮询。
+
+        '
+      source_refs:
+      - /quality_attributes
+    - section: delivery
+      title: 施工与外部依赖
+      prose: '客户端新增页面、仓储、草稿、模拟存储、事件与路由，仍是单 HAP；车云与车厂云按联调顺序接入。
+
+        推送与待接受列表、系统通讯录、权限/状态取值、真实车控、受保护存储与真实账号标识登记为缺口，不冒充已联调。
+
+        本次只到可评审设计与业务送审，施工单元拆分不在本次终点；获准完整实现后由设计准备段按交付边界拆分。
+
+        '
+      source_refs:
+      - /design_views/3
+      - /design_views/2/nodes/8
+      - /design_views/2/nodes/9
+    - section: acceptance
+      title: 验收怎么判
+      prose: '按原验收意图 AC-1–K11 逐条判：发起、接受、逾期作废、配额、撤销、中断续办、状态一致、隐私、入口门槛、
+
+        功能开关与权限随对象；另加创建结果未知、接受凭据失败、配额满、撤销离线与账号切换的边界。
+
+
+        | 编号 | 场景 | 可观察的通过条件 |
+
+        |---|---|---|
+
+        | AC-1 | 发起分享 | 三项选齐后发出，分享管理出现待接受；模拟被分享账号的待接受列表出现同一条；真实跨设备与推送另验 |
+
+        | AC-2 | 接受生效 | 接受后卡包出现共享钥匙，详情权限与有效期与分享一致，权限外操作不出现；真实凭据签发与车控另验 |
+
+        | AC-3 | 逾期作废 | 超过 72 小时的待接受显示已作废，列表可见且可重发 |
+
+        | AC-4 | 配额 | 生效加待接受合计到 5 后不能再发起，并显示原因 |
+
+        | AC-5 | 撤销 | 在线显示已撤销；离线显示撤销中，48 小时内收回对方设备卡片；车辆侧自车云确认受理撤销起拒绝 |
+
+        | AC-6 | 中断续办 | 退出后重进恢复草稿与同一幂等键，重试不产生第二条分享 |
+
+        | AC-7 | 状态一致 | 六种状态展示与实际一致，撤销与重发入口只出现在应有状态 |
+
+        | AC-8 | 隐私 | 页面、日志、事件与草稿不出现完整账号或手机号 |
+
+        | AC-9 | 入口门槛 | 未登录或无车主钥匙不出现分享入口；登录且有钥匙才出现 |
+
+        | AC-10 | 功能开关 | 关闭后不能发起新分享；既有分享仍可查看、撤销与使用 |
+
+        | AC-11 | 权限随对象 | 家庭成员可选全功能；换其他联系人清空全功能并要求重选；换回可恢复 |
+
+
+        边界：
+
+        | 编号 | 场景 | 通过条件 |
+
+        |---|---|---|
+
+        | BD-1 | 分别注入创建响应丢失与车厂预签发明确拒绝 | 响应丢失保持确认中，原参数同键继续；明确拒绝显示失败，回滚后没有可见分享关系 |
+
+        | BD-2 | 接受凭据失败 | 保持待接受，同一 shareId 可重试，不产生新分享 |
+
+        | BD-3 | 配额满 | 发送不可用并显示原因，不调用创建接口 |
+
+        | BD-4 | 撤销离线 | 显示撤销中与 48 小时宽限，车辆侧自车云确认受理撤销起拒绝 |
+
+        '
+      source_refs:
+      - /design_views/2/nodes/0/acceptance
+      - /design_views/2/nodes/1/acceptance
+      - /design_views/2/nodes/2/acceptance
+      - /design_views/2/nodes/3/acceptance
+      - /design_views/2/nodes/5/acceptance
+    - section: questions
+      title: 待补问题
+      prose: '撤销 24/48 小时冲突、本仓缺少车主钥匙卡、待接受列表/推送、系统通讯录、权限档位与状态取值、
+
+        权限文案下发、事件分母、真实车控、再分享与极端离线，都还等责任方给出结论；组件资产索引未提供。
+
+        '
+      source_refs:
+      - /decisions_and_gaps/gaps
+  must_review:
+  - 撤销离线宽限窗：用户 2026-12-04 裁决 48 小时（对方设备卡片收回），车辆侧自车云确认受理撤销起拒绝；PRD/SR 与 AC-5 已按此同步
+  - 车主侧车钥匙卡片在本仓不存在，设计以演示车主钥匙卡承载入口，真实上游能力待确认
+  - 推送与待接受列表接口、系统通讯录、权限档位/状态取值、真实车控均登记为外部缺口
+  questioning:
+    status: complete
+    provider_id: independent-design-questioning
+    isolated_context: true
+    writes_ssot: false
+    summary: 首次质询发现账号作用域、跨账号接受、模型/契约与投影缺陷；作者按用户 2026-12-04 的四项裁决修订，同一读者定向复核后仍有部分外部开放项，按 open_decision 保留，内部设计缺口已补。
+    items:
+    - scope_kind: view
+      scope_ref: view:logical
+      question: 六类模型与六状态是否承载来源字段，账号维度与未知值是否闭合
+      answer: 已补 accountScope、credentialStatus、KeyShareListItem/ShareSummary/KeyShareRecord 与 raw 字段；未知值保留原值；本地枚举表落在
+        detail-enums
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - view:logical/node:key-share
+      - view:logical/node:share-draft
+      - view:logical/node:grantee-permission
+      verification_refs:
+      - AC-1
+      - AC-7
+      - AC-11
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: view
+      scope_ref: view:runtime
+      question: 状态所有者、首次加载、写入、发布、消费与恢复是否成立
+      answer: 模拟存储按账号持久化最小记录；创建/接受/撤销发布 shares-changed，草稿保存发布 draft-changed；卡包、管理、接受、详情与设置页各有消费者；结果未知按幂等键查询或重试
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+      - view:development/node:key-sharing-mock-store
+      - decision:unknown-result-recovery
+      verification_refs:
+      - AC-1
+      - AC-2
+      - AC-6
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: flow
+      scope_ref: flow:key-sharing-state
+      question: 正常、受限、失败、未知与部分副作用是否覆盖
+      answer: 生效关系撤销进入撤销中或已撤销、48 小时宽限、requestState 与同幂等键查询；车辆侧自车云确认受理撤销起拒绝不变
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+      - decision:revoke-grace-parameter
+      verification_refs:
+      - AC-5
+      - AC-6
+      - BD-1
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: view
+      scope_ref: view:development
+      question: 页面、仓储、草稿、事件、导航与账号作用域的文件与接口是否闭合
+      answer: 补 mock store、账号作用域、四个路由、短账号封装与账号参数；写集含 WalletMain index 与 Phone index
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - view:development/node:key-sharing-repository
+      - view:development/node:key-sharing-mock-store
+      - view:development/node:key-sharing-navigation
+      - view:development/node:key-sharing-account-scope
+      verification_refs:
+      - AC-1
+      - AC-9
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: view
+      scope_ref: view:deployment
+      question: 单 HAP、外部云、联调顺序与失败影响是否成立
+      answer: 单 HAP 与外部联调顺序成立；真实凭据/车控/推送不在本次验收，标为外部
+      disposition: answered_with_evidence
+      owner: 应用壳 / 车云 / 车厂云
+      evidence_refs:
+      - view:deployment/node:wallet-hap
+      - gap:real-vehicle-control
+      verification_refs:
+      - AC-2
+      - AC-5
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: view
+      scope_ref: view:scenarios
+      question: 三条旅程是否覆盖来源并可达
+      answer: 发起、接受、管理撤销三条旅程保留；跨账号与跨设备按用户裁决的模拟边界验，真实跨设备/推送另验
+      disposition: decided_with_authority
+      owner: 产品 / 车云 / 端侧设计
+      evidence_refs:
+      - view:scenarios/node:scenario-owner-share
+      - view:scenarios/node:scenario-grantee-accept
+      - decision:two-account-verification
+      verification_refs:
+      - AC-1
+      - AC-2
+      provenance:
+        source_kind: human_statement
+        source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+        observed_at: '2026-12-04T13:53:01+00:00'
+        evidence_strength: authoritative
+        extraction_method: recorded_user_reply
+    - scope_kind: relation
+      scope_ref: relation:rel-owner-card
+      question: OwnerKey 到车主卡的关系是否成立，AC-9 能否验收
+      answer: 本仓用演示车主卡与无钥匙 fixture；真实车主钥匙能力交上游，AC-9 拆演示门槛与真实门槛
+      disposition: decided_with_authority
+      owner: 钱包端工程 / 产品
+      evidence_refs:
+      - relation:rel-owner-card
+      - gap:owner-key-capability
+      verification_refs:
+      - AC-9
+      provenance:
+        source_kind: human_statement
+        source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+        observed_at: '2026-12-04T13:53:01+00:00'
+        evidence_strength: authoritative
+        extraction_method: recorded_user_reply
+    - scope_kind: relation
+      scope_ref: relation:rel-share-repo
+      question: KeyShare 由仓储 owned_by 的关系与持久化责任是否成立
+      answer: 方向成立；模拟存储只代表车云测试替身，真实真源在车云；列表不缓存
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - relation:rel-share-repo
+      - view:development/node:key-sharing-mock-store
+      verification_refs:
+      - AC-1
+      - AC-7
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: relation
+      scope_ref: relation:rel-scenario-owner
+      question: 车主发起场景是否由 runtime exercised_by 并覆盖主路径
+      answer: S1–S5 与 create 变异、shares-changed 发布、列表消费对应；失败分支由 flow 与 BD-1 承接
+      disposition: answered_with_evidence
+      owner: 产品 / 端侧设计
+      evidence_refs:
+      - relation:rel-scenario-owner
+      - view:runtime/flow:key-sharing-state
+      verification_refs:
+      - AC-1
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: relation
+      scope_ref: relation:rel-scenario-grantee
+      question: 接受场景的待接受来源、补拉与失败是否成立
+      answer: 按用户裁决采用两个账号作用域仓储/单测 + 真机单账号种子；真实推送与跨设备另验
+      disposition: decided_with_authority
+      owner: 车云 / 产品 / 端侧设计
+      evidence_refs:
+      - relation:rel-scenario-grantee
+      - decision:two-account-verification
+      verification_refs:
+      - AC-1
+      - AC-2
+      provenance:
+        source_kind: human_statement
+        source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+        observed_at: '2026-12-04T13:53:01+00:00'
+        evidence_strength: authoritative
+        extraction_method: recorded_user_reply
+    - scope_kind: relation
+      scope_ref: relation:rel-setup-contract
+      question: 设置页到创建契约的 DTO、映射、幂等与失败是否自洽
+      answer: DTO 与 SR 4.2 一致；未知档位保留 raw；结果未知冻结参数，明确失败才换键
+      disposition: answered_with_evidence
+      owner: 端侧设计 / 车云系统设计
+      evidence_refs:
+      - relation:rel-setup-contract
+      - decision:unknown-result-recovery
+      - contract:key-sharing-create
+      verification_refs:
+      - AC-6
+      - BD-1
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: relation
+      scope_ref: relation:rel-accept-contract
+      question: 接受页到接受契约的凭据状态、重试与 shareId 幂等是否自洽
+      answer: 补 credentialStatus 与 ShareDetail；凭据失败保持待接受，同 shareId 重试；接受后卡包重查共享钥匙
+      disposition: answered_with_evidence
+      owner: 端侧设计 / 车云系统设计
+      evidence_refs:
+      - relation:rel-accept-contract
+      - contract:key-sharing-accept
+      - view:development/node:key-sharing-accept-page
+      verification_refs:
+      - AC-2
+      - BD-2
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: app_lens
+      scope_ref: app_lens:module_boundaries
+      question: 模块边界是否落对
+      answer: 页面/仓储在 WalletMain，账号作用域在 AccountManager，脱敏/日志在 CommFunc，路由在 Phone；架构允许
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - doc/module-catalog.yaml
+      - doc/architecture.md
+      verification_refs:
+      - AC-6
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: app_lens
+      scope_ref: app_lens:capability_seams
+      question: 仓储、草稿与模拟存储是否构成可替换接缝
+      answer: 仓储隔离车云接缝。真实草稿只在进程内；只有合成测试夹具落盘，接入真实网关后移除。
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - view:development/node:key-sharing-repository
+      - view:development/node:key-sharing-mock-store
+      verification_refs:
+      - AC-6
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: app_lens
+      scope_ref: app_lens:feature_flags
+      question: 开关默认值、语义与验收是否成立
+      answer: 默认关闭，只挡新增分享；既有分享仍可管理与使用；构建期常量
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - view:development/node:key-sharing-owner-card
+      - decision:switch-gating
+      verification_refs:
+      - AC-10
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: app_lens
+      scope_ref: app_lens:data_producers_consumers
+      question: 分享、配额、状态、草稿、待接受与已接受共享钥匙的生产者消费者是否完整
+      answer: 车云/模拟仓储产生分享、配额、待接受与共享钥匙；页面消费；草稿双向
+      disposition: answered_with_evidence
+      owner: 端侧设计 / 车云
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+      - view:logical/node:shared-key
+      verification_refs:
+      - AC-1
+      - AC-2
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: app_lens
+      scope_ref: app_lens:lifecycle_triggers
+      question: 冷启动、页面、账号切换、进程重建触发是否完整
+      answer: 补 account_switch 触发与 lifecycle 覆盖；账号切换清草稿与模拟存储后按新账号重载
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+      - view:development/node:key-sharing-account-scope
+      verification_refs:
+      - AC-6
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: app_lens
+      scope_ref: app_lens:state_owners
+      question: 分享、草稿、页面与幂等键归谁
+      answer: 分享归仓储/模拟存储，草稿归草稿存储，页面持有表单与展示状态，幂等键由草稿持有
+      disposition: answered_with_evidence
+      owner: 端侧设计 / AccountManager
+      evidence_refs:
+      - view:development/node:key-sharing-repository
+      - view:development/node:key-sharing-draft-store
+      - view:development/node:key-sharing-setup-page
+      verification_refs:
+      - AC-6
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: app_lens
+      scope_ref: app_lens:initialization
+      question: 首次初始化、演示数据与账号边界是否成立
+      answer: 演示 fixture 按两个账号作用域注入；真实环境不得写伪造待接受；草稿按账号读取
+      disposition: answered_with_evidence
+      owner: 端侧设计 / 产品 / 车云
+      evidence_refs:
+      - view:development/node:key-sharing-mock-store
+      - decision:two-account-verification
+      verification_refs:
+      - AC-1
+      - AC-9
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: app_lens
+      scope_ref: app_lens:publication_subscription
+      question: 发布、订阅、重放与消费者是否完整
+      answer: shares-changed 与 draft-changed 都有 producer 和 consumer；卡包、管理、接受、详情与设置页各自订阅
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+      verification_refs:
+      - AC-1
+      - AC-2
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: app_lens
+      scope_ref: app_lens:ui_refresh
+      question: 页面出现、变更通知、失效与不轮询是否可判断
+      answer: 页面出现重拉，修订号变化刷新列表/配额/待接受/共享钥匙；不轮询；接受后卡包重查
+      disposition: answered_with_evidence
+      owner: 端侧设计
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+      - view:development/node:key-sharing-repository
+      verification_refs:
+      - AC-2
+      - AC-14
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: app_lens
+      scope_ref: app_lens:process_recovery
+      question: 应用被杀、在途请求、账号切换与结果未知时如何恢复
+      answer: 真实草稿和在途状态按账号与车辆放进程内存；仅合成夹具落盘。未知态有原参数与原键才同键重试，否则须凭权威查询确认。都缺时停发；退出或换账号清草稿与合成夹具。
+      disposition: answered_with_evidence
+      owner: 端侧设计 / AccountManager / 车云
+      evidence_refs:
+      - decision:unknown-result-recovery
+      - view:development/node:key-sharing-draft-store
+      - view:development/node:key-sharing-mock-store
+      verification_refs:
+      - AC-6
+      - BD-1
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+    - scope_kind: terminology
+      scope_ref: terminology:current_scope_items
+      question: 7 条当前范围是否承接，未定事是否越界
+      answer: 7 条均有 traceability；24/48 已由用户裁决 48，车主钥匙按用户裁决用演示卡；reshare/force-offline、事件分母、wire 值仍 open
+      disposition: open_decision
+      owner: 产品 / 车云 / 安全 / 数据分析
+      evidence_refs:
+      - gap:reshare
+      - gap:force-offline
+      - gap:event-denominator
+      - gap:real-vehicle-control
+      verification_refs:
+      - AC-5
+      - AC-9
+      provenance:
+        source_kind: design_record
+        source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+        observed_at: '2026-12-04T13:15:00Z'
+        evidence_strength: inferred
+        extraction_method: design_authoring
+  admission:
+    status: pass
+    root_questions_complete: true
+    current_slice:
+      slice_id: ISSUE-206:current
+      contracts_ready: true
+      design_refs_ready: true
+    blocker_refs: []
+discovery:
+  source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
+  facts:
+  - fact_id: fact:component-profile
+    subject: component:profile
+    value:
+      name: 单框架钱包 / 纯鸿蒙钱包 / 钱包客户端
+      responsibility: 卡证票券在手机上的添加、展示、使用与生命周期管理
+      parties:
+      - 服务器接口
+      - 手机系统接口
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/facts/component-profile.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: fact:engineering-capabilities
+    subject: project:engineering-capabilities
+    value:
+      navigation: NavDestination 按名字 pushPath；新增页面要改页面 builder、模块 index.ets 导出与 Phone 的 navDestinationMap 三处
+      storage: 跨页共享状态用 AppStorage；业务数据由 data/repository 提供
+      config: 功能开关写在 shared/constant/*Constants.ets 的 static readonly 布尔常量
+      logging: CommFunc 的 Logger.debug/info/error
+      masking: CommFunc 的 MaskUtil.maskPhone/maskAccount，短标识原样返回
+      resources: 共享主题色与组件从 CommUI 取；页面私有文案在 WalletMain 资源目录
+      persistence_gap: 当前工程没有受保护持久化封装
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/facts/component-profile.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: fact:event-tracking
+    subject: project:event-tracking
+    value:
+      sdk: CommFunc shared/ha 提供 WalletHAManager 的 chartBuilder/vocBuilder
+      existing_coverage: 仓内只有 Wallet_COMMON 模板枚举，无业务流程、步骤与内码登记，无 Chart/VOC 业务调用
+      missing: 四类分享事件需要新增取号与登记文件
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/facts/component-profile.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: fact:repo-card-pack
+    subject: code:card-pack
+    value: CardPackPage 只有添卡入口、本设备卡片占位与管理非本地卡入口，没有车主车钥匙卡片、分享入口或共享钥匙卡片
+    provenance:
+      source_kind: code
+      source_ref: 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+      observed_at: '2026-12-04T13:10:00Z'
+      evidence_strength: observed
+      extraction_method: source_read
+  - fact_id: fact:repo-account-service
+    subject: code:account-service
+    value: AccountService 只用 AppStorage 提供登录布尔、展示账号与 LoginState；没有稳定账号标识，不能直接做账号隔离键
+    provenance:
+      source_kind: code
+      source_ref: 04-BusinessBase/AccountManager/src/main/ets/domain/service/AccountService.ets
+      observed_at: '2026-12-04T13:10:00Z'
+      evidence_strength: observed
+      extraction_method: source_read
+  - fact_id: fact:repo-persistence
+    subject: code:persistence
+    value: 仓内没有 Preferences、RDB 或其它本地持久化封装，AppStorage 只在内存
+    provenance:
+      source_kind: code
+      source_ref: 04-BusinessBase/AccountManager/src/main/ets/domain/service/AccountService.ets
+      observed_at: '2026-12-04T13:10:00Z'
+      evidence_strength: observed
+      extraction_method: source_read
+  - fact_id: fact:repo-navigation
+    subject: code:navigation
+    value: Phone 的 navDestinationMap 目前只映射 CardPackPage 与 AddCardEntryPage；WalletMain index.ets 只导出这两个 builder
+    provenance:
+      source_kind: code
+      source_ref: 01-Product/Phone/src/main/ets/pages/index.ets
+      observed_at: '2026-12-04T13:10:00Z'
+      evidence_strength: observed
+      extraction_method: source_read
+  - fact_id: fact:repo-resources
+    subject: code:resources
+    value: WalletMain 只有 base 资源；Phone 有 dark 与 zh_CN；WalletMain 自身没有 dark 颜色覆盖
+    provenance:
+      source_kind: code
+      source_ref: 02-Feature/WalletMain/src/main/resources/base/element/color.json
+      observed_at: '2026-12-04T13:10:00Z'
+      evidence_strength: observed
+      extraction_method: source_read
+  - fact_id: fact:repo-ha
+    subject: code:ha
+    value: CommFunc 已有 WalletHAManager 与 WalletHAEventID 模板，但业务代码没有 Chart/VOC 调用，也没有流程/步骤/内码登记
+    provenance:
+      source_kind: code
+      source_ref: 05-SystemBase/CommFunc/src/main/ets/shared/ha/WalletHAManager.ets
+      observed_at: '2026-12-04T13:10:00Z'
+      evidence_strength: observed
+      extraction_method: source_read
+  - fact_id: fact:repo-car-key-category
+    subject: code:car-key-category
+    value: CardRepository 只把「车钥匙」作为添卡类目列出，没有车主钥匙实体或钥匙详情
+    provenance:
+      source_kind: code
+      source_ref: 02-Feature/WalletMain/src/main/ets/data/repository/CardRepository.ets
+      observed_at: '2026-12-04T13:10:00Z'
+      evidence_strength: observed
+      extraction_method: source_read
+  - fact_id: knowledge:compatibility
+    subject: knowledge:compatibility
+    value:
+      knowledge_kind: constraints
+      items:
+      - unit: COMPAT-01
+        outcome: applied
+        rationale: 新增 createKeySharing/acceptKeySharing 等接口与端侧模型，不改既有接口字段；新字段均有本地默认或可空处理
+        target_refs:
+        - view:development/node:key-sharing-repository
+        - contract:key-sharing-create
+        - contract:key-sharing-accept
+        - contract:key-sharing-quota
+        - contract:key-sharing-permission
+        - contract:key-sharing-revoke
+      - unit: COMPAT-02
+        outcome: applied
+        rationale: 不新增或修改车云错误码；失败沿用返回码，端侧只做分类提示
+        target_refs:
+        - view:development/node:key-sharing-repository
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: knowledge:deliverables
+    subject: knowledge:deliverables
+    value:
+      knowledge_kind: constraints
+      items:
+      - unit: DLV-01
+        outcome: applied
+        rationale: 新增分享相关用户可见文案，需列待翻译字符串清单并跟到回稿
+        target_refs:
+        - view:development/node:key-sharing-resources
+      - unit: DLV-02
+        outcome: not_applicable
+        rationale: 本需求没有对其他部件、其他应用或第三方开放的页面入口或 API；钱包只是车云的客户端
+        target_refs: []
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/constraints/deliverables.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: knowledge:dfx
+    subject: knowledge:dfx
+    value:
+      knowledge_kind: constraints
+      items:
+      - unit: DFX-01
+        outcome: applied
+        rationale: 配额、列表与待接受只在进入页面时查询一次，不做轮询；草稿写入按选择变化合并保存
+        target_refs:
+        - view:development/node:key-sharing-repository
+        - view:development/node:key-sharing-setup-page
+      - unit: DFX-02
+        outcome: applied
+        rationale: 不新增图片与 SDK；新增字符串资源约 40 条（每条小于 1KB，推测值），构建后以实际包体为准
+        target_refs:
+        - view:development/node:key-sharing-resources
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/constraints/dfx-baseline.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: knowledge:env
+    subject: knowledge:env
+    value:
+      knowledge_kind: constraints
+      items:
+      - unit: ENV-01
+        outcome: applied
+        rationale: 清除数据后仍能打开设置页。只有已知未提交或权威证据证明无在途才允许空表单重新提交；原键与权威查证都缺时保持确认中，禁止提交。
+        target_refs:
+        - view:development/node:key-sharing-draft-store
+      - unit: ENV-02
+        outcome: applied
+        rationale: 发出、接受与撤销都以幂等键或分享标识防重；重复点击不产生第二条分享
+        target_refs:
+        - view:development/node:key-sharing-setup-page
+        - view:development/node:key-sharing-repository
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: knowledge:observability
+    subject: knowledge:observability
+    value:
+      knowledge_kind: constraints
+      items:
+      - unit: OBS-02
+        outcome: applied
+        rationale: 在仓储方法内用 Logger 记录失败上下文，不重复记录；定位信息随 Chart 描述带
+        target_refs:
+        - view:development/node:key-sharing-events
+        - view:development/node:key-sharing-repository
+      - unit: OBS-03
+        outcome: applied
+        rationale: 发起、接受、撤销、失效按流程与结果落点，同点位同次尝试只报一次
+        target_refs:
+        - view:development/node:key-sharing-events
+      - unit: OBS-05
+        outcome: applied
+        rationale: 事件只带车型类别、阶段与结果分类，不带车牌、账号、位置；字段来源在事件明细写清
+        target_refs:
+        - view:development/node:key-sharing-events
+      - unit: OBS-06
+        outcome: applied
+        rationale: 新增事件与内码在 KeySharingChartCodes 登记，复用 Wallet_COMMON 模板，不改变既有事件含义
+        target_refs:
+        - view:development/node:key-sharing-events
+      - unit: OBS-07
+        outcome: not_applicable
+        rationale: 材料没有要求新增 BI 或运营采集；四类事件是需求明确的运维观察
+        target_refs: []
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: knowledge:resource
+    subject: knowledge:resource
+    value:
+      knowledge_kind: constraints
+      items:
+      - unit: RES-01
+        outcome: applied
+        rationale: 界面图标全部复用系统 SymbolGlyph，不新引入图片；新增资源只有字符串与颜色
+        target_refs:
+        - view:development/node:key-sharing-resources
+      - unit: RES-02
+        outcome: applied
+        rationale: 新增分享文案按中文原文建条目并中英文齐备；能复用的既有文案优先复用
+        target_refs:
+        - view:development/node:key-sharing-resources
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/constraints/resource-usage.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: knowledge:security
+    subject: knowledge:security
+    value:
+      knowledge_kind: constraints
+      items:
+      - unit: SEC-01
+        outcome: applied
+        rationale: 被分享人账号只在业务请求中以标识传给车云；页面、日志、事件与草稿展示使用 MaskUtil 脱敏；草稿只留续办必需字段，退出登录与成功后清除
+        target_refs:
+        - view:development/node:key-sharing-repository
+        - view:development/node:key-sharing-draft-store
+        - view:development/node:key-sharing-events
+        - view:development/node:key-sharing-owner-card
+        - contract:key-sharing-list
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: knowledge:ux
+    subject: knowledge:ux
+    value:
+      knowledge_kind: constraints
+      items:
+      - unit: UX-01
+        outcome: applied
+        rationale: 新增页面方向性参数用 start/end，文本对齐用 Start/End，不写 left/right
+        target_refs:
+        - view:development/node:key-sharing-setup-page
+        - view:development/node:key-sharing-manage-page
+        - view:development/node:key-sharing-accept-page
+        - view:development/node:key-sharing-shared-detail-page
+        - view:development/node:key-sharing-owner-card
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: knowledge:patterns-decision-tree
+    subject: knowledge:patterns-decision-tree
+    value:
+      knowledge_kind: patterns
+      outcome: rejected
+      rationale: 分享、接受与撤销是线性或少分支的页面流程，分支步骤少且没有多步独立失败处理，不需要节点表状态机
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/design-patterns/decision-tree.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - fact_id: knowledge:patterns-page-interaction
+    subject: knowledge:patterns-page-interaction
+    value:
+      knowledge_kind: patterns
+      outcome: selected
+      rationale: 更换对象先使旧权限失效，再按权限查询结果决定是否允许选档；确认后提交由成功、明确失败或未知结果驱动下一步。同页需要在等用户确认时停机。仅在分享设置页采用；主链路不采用决策树。
+      target_refs:
+      - view:development/node:key-sharing-setup-page
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  conflicts:
+  - conflict_id: conflict:revoke-grace
+    subject: rule:revoke-grace
+    sources:
+    - source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#四、产品规则
+      value: 对方离线时最长 24 小时内失效
+    - source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md#4.4
+      value: 宽限窗按 48 小时计，graceHours 返回 48
+    owner: 出行产品组（产品负责人）+ 车云系统设计（端云接口负责方）
+    resolution: resolved
+    note: 用户 2026-12-04 裁决 48 小时：宽限指对方设备卡片收回时间，车辆侧自车云确认受理撤销起拒绝；客户端使用响应 graceHours，演示返回 48。
+  - conflict_id: conflict:owner-key-presence
+    subject: premise:owner-key
+    sources:
+    - source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#一、背景与目标
+      value: 车钥匙本人使用的能力已经上线
+    - source_ref: 02-Feature/WalletMain/src/main/ets/data/repository/CardRepository.ets
+      value: 本仓只有添卡类目中的车钥匙条目，没有车主钥匙卡片或详情
+    owner: 出行产品组（产品负责人）+ 钱包端工程
+    resolution: open_decision
+    note: 设计以演示用车主钥匙卡承载分享入口，并保留 gap:owner-key-capability。
+  - conflict_id: conflict:permission-label-source
+    subject: rule:permission-label-source
+    sources:
+    - source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#三、界面设计
+      value: 页面写全功能与仅解闭锁两档文案
+    - source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md#6. 配置与事件
+      value: 权限档位文案由云侧配置下发，端侧不写死
+    owner: 出行产品组（产品负责人）+ 车云系统设计（端云接口负责方）
+    resolution: open_decision
+    note: 演示用资源文案承载；真实下发的接口与字段登记为 gap:permission-labels。
+  inputs:
+    knowledge_context:
+      digest: sha256:c975d95ada03372d8b43205c864a1749c7770c41fc82ed1f6e83dc871e98080f
+      entries:
+      - source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md
+        kind: constraints
+        form: entries
+        sha256: sha256:0a1a760fafdd9cdaf8d0d25e5db4a45ea5e5caf38eeed4a0e65665324f9ed7b8
+      - source_ref: doc/extensions/devops/knowledge/constraints/deliverables.md
+        kind: constraints
+        form: entries
+        sha256: sha256:ae494fa8bdcb3e56b1977e7cf7787abfc6eee4e632cf9e64e718e862cd657708
+      - source_ref: doc/extensions/devops/knowledge/constraints/dfx-baseline.md
+        kind: constraints
+        form: entries
+        sha256: sha256:5f2618e8e57e0d6a769fd1c6276c647c7383c7e81aaa605fb3957b0d36b0333c
+      - source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md
+        kind: constraints
+        form: entries
+        sha256: sha256:61a5a53d81e6c63f43ab2268f82c30a11b28ab813997ebe8e08c028bb2d8de81
+      - source_ref: doc/extensions/devops/knowledge/constraints/observability.md
+        kind: constraints
+        form: entries
+        sha256: sha256:1025429cbe453ee6f7d5d637ab7debf155d165690c851561d459f7c887937024
+      - source_ref: doc/extensions/devops/knowledge/constraints/resource-usage.md
+        kind: constraints
+        form: entries
+        sha256: sha256:d41e83c2f02d4dfdf03ada091f0c40e5ea07afdb099ce40ab8937924571d2115
+      - source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md
+        kind: constraints
+        form: entries
+        sha256: sha256:fef3f54273ad80f8736632606e2a114073309763232492e8919eb052dafc8337
+      - source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md
+        kind: constraints
+        form: entries
+        sha256: sha256:ec0be15aa7e88c30fa0523c49d55a96cf133747e8ae3c6e6b80d598e87fce2b7
+      - source_ref: doc/extensions/devops/knowledge/design-patterns/decision-tree.md
+        kind: patterns
+        form: halves
+        sha256: sha256:9ff90c9e40cb9e4bc27f82e7e97471dd0bd5ee2af8475e2aef2b1aeba52a5b92
+      - source_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+        kind: patterns
+        form: halves
+        sha256: sha256:563c56859e95505d044a4e7a763176adb76ff88b8d983f5c240c4f69242da36b
+      - source_ref: doc/extensions/devops/knowledge/facts/component-profile.md
+        kind: facts
+        form: facets
+        sha256: sha256:220fc54b48abe0ad7b06a5420957a3be64865237b463852ce690826d7dac62fb
+      - source_ref: doc/extensions/devops/knowledge/facts/engineering-capabilities.md
+        kind: facts
+        form: facets
+        sha256: sha256:a75e8270437feaae74c5f83e934ed217138fed54fac6133393a6574b96f5b710
+      - source_ref: doc/extensions/devops/knowledge/facts/event-tracking.md
+        kind: facts
+        form: halves
+        sha256: sha256:9a811c44f8904a64779f1c928b0ffc0aebd0f1db2def1f2111e517633e37c566
+    knowledge_assets:
+    - doc/extensions/devops/knowledge/constraints/compatibility-checklist.md
+    - doc/extensions/devops/knowledge/constraints/deliverables.md
+    - doc/extensions/devops/knowledge/constraints/dfx-baseline.md
+    - doc/extensions/devops/knowledge/constraints/env-exceptions.md
+    - doc/extensions/devops/knowledge/constraints/observability.md
+    - doc/extensions/devops/knowledge/constraints/resource-usage.md
+    - doc/extensions/devops/knowledge/constraints/security-privacy.md
+    - doc/extensions/devops/knowledge/constraints/ux-consistency.md
+    - doc/extensions/devops/knowledge/design-patterns/decision-tree.md
+    - doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    - doc/extensions/devops/knowledge/facts/component-profile.md
+    - doc/extensions/devops/knowledge/facts/engineering-capabilities.md
+    - doc/extensions/devops/knowledge/facts/event-tracking.md
+    - doc/module-catalog.yaml
+    - doc/glossary.yaml
+    - doc/architecture.md
+    current_scope_items:
+    - item_id: requirement:sharing-main
+      kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#二、用户旅程
+      source_sha256: sha256:53570bd3706d2a4e7b5358e617a704a11e9c894634e9eeedcc68d71a95325c11
+      provenance:
+        source_kind: requirement_reading
+        source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#二、用户旅程
+        source_revision: draft:RR/prd.md@v1
+        observed_at: '2026-12-04T05:00:12-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+      authority:
+        owner: 出行产品组（产品负责人）
+        formality: formal_requirement
+    - item_id: requirement:grantee-accept
+      kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md#一、接受页
+      source_sha256: sha256:e5f5e0b9eadfb43ee18032771648784598b08d8ca51a7c1efccf335858f804c8
+      provenance:
+        source_kind: requirement_reading
+        source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md#一、接受页
+        source_revision: draft:assets/ux/README.md@v1
+        observed_at: '2026-12-04T05:00:12-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+      authority:
+        owner: 出行产品组（产品负责人）
+        formality: formal_requirement
+    - item_id: goal:share-adoption
+      kind: goal
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#一、背景与目标
+      source_sha256: sha256:53570bd3706d2a4e7b5358e617a704a11e9c894634e9eeedcc68d71a95325c11
+      provenance:
+        source_kind: requirement_reading
+        source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#一、背景与目标
+        source_revision: draft:RR/prd.md@v1
+        observed_at: '2026-12-04T05:00:12-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+      authority:
+        owner: 出行产品组（产品负责人）
+        formality: formal_requirement
+    - item_id: invariant:product-rules
+      kind: invariant
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#四、产品规则
+      source_sha256: sha256:53570bd3706d2a4e7b5358e617a704a11e9c894634e9eeedcc68d71a95325c11
+      provenance:
+        source_kind: requirement_reading
+        source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#四、产品规则
+        source_revision: draft:RR/prd.md@v1
+        observed_at: '2026-12-04T05:00:12-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+      authority:
+        owner: 出行产品组（产品负责人）
+        formality: formal_requirement
+    - item_id: invariant:system-design
+      kind: invariant
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md#1. 整体协作
+      source_sha256: sha256:68ff916dff8a6b007b8457835158d3b2dad68f6967bcce633515ce26702822fa
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md#1. 整体协作
+        source_revision: direct:SR/design.md@v1
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+      authority:
+        owner: 车云系统设计（端云接口负责方）
+        formality: formal_requirement
+    - item_id: requirement:acceptance-intent
+      kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#六、验收意图
+      source_sha256: sha256:53570bd3706d2a4e7b5358e617a704a11e9c894634e9eeedcc68d71a95325c11
+      provenance:
+        source_kind: requirement_reading
+        source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#六、验收意图
+        source_revision: draft:RR/prd.md@v1
+        observed_at: '2026-12-04T05:00:12-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+      authority:
+        owner: 出行产品组（产品负责人）
+        formality: formal_requirement
+    - item_id: high_risk:open-boundaries
+      kind: high_risk
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#五、还没定的两件事
+      source_sha256: sha256:53570bd3706d2a4e7b5358e617a704a11e9c894634e9eeedcc68d71a95325c11
+      provenance:
+        source_kind: requirement_reading
+        source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md#五、还没定的两件事
+        source_revision: draft:RR/prd.md@v1
+        observed_at: '2026-12-04T05:00:12-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+      authority:
+        owner: 出行产品组（产品负责人）
+        formality: formal_requirement
+  requirement_traceability:
+  - item_id: requirement:sharing-main
+    blueprint_refs:
+    - view:development/node:key-sharing-owner-card
+    - view:development/node:key-sharing-setup-page
+    - view:development/node:key-sharing-manage-page
+    - view:scenarios/node:scenario-owner-share
+    - contract:key-sharing-create
+  - item_id: requirement:grantee-accept
+    blueprint_refs:
+    - view:development/node:key-sharing-accept-page
+    - view:development/node:key-sharing-shared-detail-page
+    - view:scenarios/node:scenario-grantee-accept
+    - contract:key-sharing-accept
+  - item_id: goal:share-adoption
+    blueprint_refs:
+    - view:development/node:key-sharing-events
+    - decision:event-metrics
+  - item_id: invariant:product-rules
+    blueprint_refs:
+    - view:development/node:key-sharing-setup-page
+    - view:development/node:key-sharing-manage-page
+    - view:development/node:key-sharing-repository
+    - view:logical/node:key-share
+  - item_id: invariant:system-design
+    blueprint_refs:
+    - view:development/node:key-sharing-repository
+    - contract:key-sharing-create
+    - contract:key-sharing-accept
+    - decision:revoke-grace-parameter
+  - item_id: requirement:acceptance-intent
+    blueprint_refs:
+    - view:development/node:key-sharing-setup-page
+    - view:development/node:key-sharing-manage-page
+    - view:development/node:key-sharing-accept-page
+    - view:development/node:key-sharing-owner-card
+    - view:development/node:key-sharing-repository
+  - item_id: high_risk:open-boundaries
+    blueprint_refs:
+    - decision:open-boundaries
+    - gap:reshare
+    - gap:force-offline
+design_views:
+- view_id: logical
+  viewpoint_contract: app-logical@1
+  applicability: applicable
+  evolution_impact: changed
+  stakeholders:
+  - 产品经理
+  - 端侧开发
+  - 车云端云开发
+  purpose: 表达分享、草稿、配额、权限与钥匙卡片的能力边界和数据模型
+  current_state: 没有车钥匙分享实体；CardRepository 只把车钥匙列为添卡类目
+  target_state: 形成 KeyShare、ShareDraft、ShareQuota、GranteePermission、OwnerKey、SharedKey 六类模型与六状态
+  delta: 新增分享与草稿实体、权限/配额值对象、车主钥匙与共享钥匙视图模型
+  decisions_and_gaps:
+  - decision:owner-entry-host
+  - decision:draft-persistence
+  - gap:owner-key-capability
+  verification_refs:
+  - AC-1
+  - AC-2
+  - AC-4
+  - AC-6
+  - AC-7
+  nodes:
+  - node_id: key-share
+    label: 分享
+    owner: 端侧数据模型
+    current_state: 不存在
+    target_state: 一条分享包含分享标识、车辆、被分享人、权限、有效期、接受截止与六状态
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-1
+    - AC-2
+    - AC-5
+    - AC-7
+    contracts:
+      data_models:
+      - name: KeyShare
+        file: 02-Feature/WalletMain/src/main/ets/data/model/KeyShare.ets
+        kind: interface
+        fields:
+        - name: shareId
+          type: string
+          required: true
+        - name: accountScope
+          type: string
+          required: true
+        - name: vehicleId
+          type: string
+          required: true
+        - name: vehicleName
+          type: string
+          required: true
+        - name: granteeId
+          type: string
+          required: true
+        - name: granteeNickname
+          type: string
+          required: true
+        - name: granteeMaskedAccount
+          type: string
+          required: true
+        - name: permissionLevel
+          type: PermissionLevel
+          required: true
+        - name: permissionLevelRaw
+          type: string
+          required: false
+        - name: statusRaw
+          type: string
+          required: false
+        - name: validUntil
+          type: string
+          required: true
+        - name: acceptDeadline
+          type: string
+          required: true
+        - name: status
+          type: KeyShareStatus
+          required: true
+        - name: credentialStatus
+          type: CredentialStatus
+          required: false
+        - name: graceHours
+          type: number
+          required: false
+      - name: KeyShareListItem
+        file: 02-Feature/WalletMain/src/main/ets/data/model/KeyShareListItem.ets
+        kind: interface
+        fields:
+        - name: shareId
+          type: string
+          required: true
+        - name: accountScope
+          type: string
+          required: true
+        - name: status
+          type: KeyShareStatus
+          required: true
+        - name: statusRaw
+          type: string
+          required: false
+        - name: permissionLevel
+          type: PermissionLevel
+          required: true
+        - name: permissionLevelRaw
+          type: string
+          required: false
+        - name: validUntil
+          type: string
+          required: true
+        - name: granteeMasked
+          type: string
+          required: true
+      - name: KeyShareRecord
+        file: 02-Feature/WalletMain/src/main/ets/data/model/KeyShareRecord.ets
+        kind: interface
+        fields:
+        - name: shareId
+          type: string
+          required: true
+        - name: accountScope
+          type: string
+          required: true
+        - name: vehicleId
+          type: string
+          required: true
+        - name: status
+          type: string
+          required: true
+        - name: idempotencyKey
+          type: string
+          required: true
+  - node_id: share-draft
+    label: 分享草稿
+    owner: 端侧数据模型
+    current_state: 不存在
+    target_state: 记录对象、权限、有效期与幂等标识，按账号隔离，发出成功或退出登录清除
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-6
+    contracts:
+      data_models:
+      - name: ShareDraft
+        file: 02-Feature/WalletMain/src/main/ets/data/model/ShareDraft.ets
+        kind: interface
+        fields:
+        - name: vehicleId
+          type: string
+          required: true
+        - name: accountScope
+          type: string
+          required: true
+        - name: granteeId
+          type: string
+          required: false
+        - name: granteeNickname
+          type: string
+          required: false
+        - name: permissionLevel
+          type: PermissionLevel
+          required: false
+        - name: permissionLevelRaw
+          type: string
+          required: false
+        - name: validityOption
+          type: ValidityOption
+          required: true
+        - name: customValidUntil
+          type: string
+          required: false
+        - name: idempotencyKey
+          type: string
+          required: true
+        - name: attempted
+          type: boolean
+          required: true
+        - name: requestState
+          type: DraftRequestState
+          required: true
+        - name: updatedAt
+          type: string
+          required: true
+  - node_id: share-quota
+    label: 分享配额
+    owner: 端侧数据模型
+    current_state: 不存在
+    target_state: 返回是否可发起、剩余名额、原因与现有分享摘要
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-4
+    contracts:
+      data_models:
+      - name: ShareQuota
+        file: 02-Feature/WalletMain/src/main/ets/data/model/ShareQuota.ets
+        kind: interface
+        fields:
+        - name: canShare
+          type: boolean
+          required: true
+        - name: remaining
+          type: number
+          required: true
+        - name: reason
+          type: string
+          required: false
+        - name: shares
+          type: ShareSummary[]
+          required: true
+      - name: ShareSummary
+        file: 02-Feature/WalletMain/src/main/ets/data/model/ShareSummary.ets
+        kind: interface
+        fields:
+        - name: shareId
+          type: string
+          required: true
+        - name: status
+          type: KeyShareStatus
+          required: true
+        - name: statusRaw
+          type: string
+          required: false
+  - node_id: grantee-permission
+    label: 对象权限
+    owner: 端侧数据模型
+    current_state: 不存在
+    target_state: 按车云返回的可用档位呈现；换对象重新查询，旧结果不作数
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-11
+    contracts:
+      data_models:
+      - name: GranteePermission
+        file: 02-Feature/WalletMain/src/main/ets/data/model/GranteePermission.ets
+        kind: interface
+        fields:
+        - name: shareable
+          type: boolean
+          required: true
+        - name: permissionLevels
+          type: PermissionLevel[]
+          required: true
+        - name: permissionLevelsRaw
+          type: string[]
+          required: false
+        - name: reason
+          type: string
+          required: false
+  - node_id: owner-key
+    label: 车主钥匙
+    owner: 端侧数据模型
+    current_state: 不存在；添卡类目只有车钥匙条目
+    target_state: 当前账号拥有一把可分享的车钥匙，是分享入口的宿主
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-9
+    contracts:
+      data_models:
+      - name: OwnerKey
+        file: 02-Feature/WalletMain/src/main/ets/data/model/OwnerKey.ets
+        kind: interface
+        fields:
+        - name: vehicleId
+          type: string
+          required: true
+        - name: vehicleName
+          type: string
+          required: true
+        - name: hasKey
+          type: boolean
+          required: true
+        - name: ownerMaskedAccount
+          type: string
+          required: true
+  - node_id: shared-key
+    label: 共享钥匙
+    owner: 端侧数据模型
+    current_state: 不存在
+    target_state: 被分享人可见的共享钥匙视图：来源车主、权限、有效期与状态
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-2
+    - AC-8
+    contracts:
+      data_models:
+      - name: SharedKey
+        file: 02-Feature/WalletMain/src/main/ets/data/model/SharedKey.ets
+        kind: interface
+        fields:
+        - name: shareId
+          type: string
+          required: true
+        - name: accountScope
+          type: string
+          required: true
+        - name: vehicleName
+          type: string
+          required: true
+        - name: ownerNickname
+          type: string
+          required: true
+        - name: ownerMaskedAccount
+          type: string
+          required: true
+        - name: permissionLevel
+          type: PermissionLevel
+          required: true
+        - name: validUntil
+          type: string
+          required: true
+        - name: status
+          type: KeyShareStatus
+          required: true
+- view_id: runtime
+  viewpoint_contract: app-runtime@1
+  applicability: applicable
+  evolution_impact: changed
+  stakeholders:
+  - 端侧开发
+  - 测试
+  purpose: 表达分享状态的所有者、首次加载、写入、发布、消费与恢复
+  current_state: 不存在分享状态与刷新链路
+  target_state: KeySharingRepository 持有模拟车云状态，AppStorage 修订号通知卡包、管理与设置页刷新
+  delta: 新增分享状态仓储、草稿仓储、AppStorage 修订号与失败恢复
+  decisions_and_gaps:
+  - decision:draft-persistence
+  - decision:accept-entry-fallback
+  - decision:mock-store-persistence
+  - decision:unknown-result-recovery
+  - gap:pending-share-discovery
+  - gap:draft-storage-protection
+  - gap:idempotency-query
+  verification_refs:
+  - AC-1
+  - AC-2
+  - AC-5
+  - AC-6
+  - AC-7
+  nodes:
+  - node_id: key-sharing-state
+    label: 分享状态
+    owner: KeySharingRepository
+    current_state: 不存在
+    target_state: 车云分享关系在端侧的模拟真源；列表每次进页重拉，不做本地列表缓存
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-1
+    - AC-3
+    - AC-5
+    - AC-7
+    design_basis_refs:
+    - view:logical/node:key-share
+    - contract:key-sharing-create
+    - contract:key-sharing-accept
+  runtime_data_flows:
+  - flow_id: key-sharing-state
+    data_domain_refs:
+    - key-sharing
+    external_contract_refs:
+    - contract:key-sharing-create
+    - contract:key-sharing-accept
+    - contract:key-sharing-quota
+    - contract:key-sharing-permission
+    - contract:key-sharing-revoke
+    - contract:key-sharing-list
+    source_of_truth:
+      authority: view:development/node:key-sharing-repository
+      persistence: view:development/node:key-sharing-mock-store
+      projections_and_caches:
+      - view:development/node:key-sharing-draft-store
+      - view:development/node:key-sharing-manage-page
+      reconciliation: 车云是分享关系真源；模拟存储只代表车云测试替身，端侧仍每次进页 queryList 重拉，不缓存真实列表；草稿只承接续办
+    triggers:
+    - kind: cold_start
+      timing: 冷启动后进入卡包页
+      idempotency: 重复进入只重拉，不写
+    - kind: page_attach
+      timing: 进入分享设置、管理或接受页
+      idempotency: 每次进入重查，不重复创建
+    - kind: page_detach
+      timing: 离开分享设置页
+      idempotency: 草稿按账号与修订时间覆盖保存
+    - kind: account_switch
+      timing: 退出登录或切换账号
+      idempotency: 清空草稿与页面状态，按新账号重新加载
+    initial_load:
+      initial_load_id: card-pack-load
+      strategy: 进入卡包页时按账号作用域查询车主钥匙、配额、分享列表、待接受列表与已接受共享钥匙；管理页与接受页按各自参数重查
+      owner: 卡包页
+      data_scope: 当前账号作用域
+      freshness: 每次进入重拉；列表不本地缓存
+    state_owner:
+      ref: view:development/node:key-sharing-repository
+      states:
+      - PENDING
+      - ACTIVE
+      - VOIDED
+      - EXPIRED
+      - REVOKING
+      - REVOKED
+    mutations:
+    - mutation_id: create-share
+      kind: user
+      publication_ref: publication:shares-changed
+      persistence_ref: view:development/node:key-sharing-mock-store
+      recovery_ref: recovery:key-sharing-recovery
+    - mutation_id: accept-share
+      kind: user
+      publication_ref: publication:shares-changed
+      persistence_ref: view:development/node:key-sharing-mock-store
+      recovery_ref: recovery:key-sharing-recovery
+    - mutation_id: revoke-share
+      kind: user
+      publication_ref: publication:shares-changed
+      persistence_ref: view:development/node:key-sharing-mock-store
+      recovery_ref: recovery:key-sharing-recovery
+    - mutation_id: save-draft
+      kind: user
+      publication_ref: publication:draft-changed
+      recovery_ref: recovery:key-sharing-recovery
+    publications:
+    - publication_id: shares-changed
+      payload: 分享列表、待接受列表与配额变化
+    - publication_id: draft-changed
+      payload: 分享草稿变化
+    subscriptions:
+    - subscription_id: card-pack-revision
+      consumer_ref: consumer:card-pack
+      attach: 卡包页出现时读取 AppStorage 修订号并注册监听
+      detach: 卡包页销毁时注销监听
+      cleanup: 清除回调引用
+      replay_or_snapshot: 首次加载完成后以当前修订号对齐
+      ordering: 按修订号单调递增应用
+    - subscription_id: manage-revision
+      consumer_ref: consumer:manage-page
+      attach: 管理页出现时读取 AppStorage 修订号并注册监听
+      detach: 管理页销毁时注销监听
+      cleanup: 清除回调引用
+      replay_or_snapshot: 首次加载完成后以当前修订号对齐
+      ordering: 按修订号单调递增应用
+    - subscription_id: setup-draft
+      consumer_ref: consumer:setup-page
+      attach: 设置页出现时读取草稿并注册草稿变化监听
+      detach: 设置页销毁时注销监听
+      cleanup: 清除回调引用
+      replay_or_snapshot: 首次读取草稿后以当前修订号对齐
+      ordering: 按修订号单调递增应用
+    - subscription_id: accept-revision
+      consumer_ref: consumer:accept-page
+      attach: 接受页出现时读取分享详情并注册修订号监听
+      detach: 接受页销毁时注销监听
+      cleanup: 清除回调引用
+      replay_or_snapshot: 首次加载完成后以当前修订号对齐
+      ordering: 按修订号单调递增应用
+    consumers:
+    - consumer_id: card-pack
+      initial_load_ref: initial-load:card-pack-load
+      update_ref: publication:shares-changed
+    - consumer_id: manage-page
+      initial_load_ref: initial-load:card-pack-load
+      update_ref: publication:shares-changed
+    - consumer_id: setup-page
+      initial_load_ref: initial-load:card-pack-load
+      update_ref: publication:draft-changed
+    - consumer_id: accept-page
+      initial_load_ref: initial-load:card-pack-load
+      update_ref: publication:shares-changed
+    - consumer_id: detail-page
+      initial_load_ref: initial-load:card-pack-load
+      update_ref: publication:shares-changed
+    failure_recovery:
+      recovery_id: key-sharing-recovery
+      strategy: 明确失败保留输入可重试；结果未知先按同幂等键查询或重试；模拟存储只代表车云测试替身
+      handling: 明确失败保留输入与草稿并提示可重试；结果未知时按同幂等键查询或重试，不允许改参数；账号切换与退出登录清草稿与页面状态
+      retry: 明确失败后才允许改参数并生成新键；结果未知保持原请求、原主体与原参数，直到查询证明终结
+      persistence_failure: 模拟存储写入失败时保留内存态并提示重试，不静默丢弃；真实网关接入后由车云保证幂等与持久化
+      process_recreation: 应用被杀后重进，仅合成测试模式从夹具重建同账号草稿与在途同键；生产重启无保护记录时先向车云核对，无法确认则停止补发
+    decisions_and_gaps:
+    - decision:draft-persistence
+    - decision:revoke-grace-parameter
+    - gap:revoke-grace-conflict
+    evidence_refs:
+    - view:development/node:key-sharing-repository
+    - view:logical/node:key-share
+    verification_refs:
+    - AC-1
+    - AC-2
+    - AC-5
+    - AC-6
+    - AC-7
+    logical_contract_refs:
+    - contract:key-sharing-create
+    - contract:key-sharing-accept
+    - contract:key-sharing-quota
+    - contract:key-sharing-permission
+    - contract:key-sharing-revoke
+    - contract:key-sharing-list
+    development_owner_ref: view:development/node:key-sharing-repository
+    lifecycle_coverage:
+      cold_start:
+        status: covered
+        evidence_refs:
+        - view:development/node:key-sharing-repository
+      page_attach:
+        status: covered
+        evidence_refs:
+        - view:development/node:key-sharing-manage-page
+      page_detach:
+        status: covered
+        evidence_refs:
+        - view:development/node:key-sharing-setup-page
+      account_switch:
+        status: covered
+        evidence_refs:
+        - view:development/node:key-sharing-account-scope
+        - view:development/node:key-sharing-draft-store
+      process_recreation:
+        status: covered
+        evidence_refs:
+        - view:development/node:key-sharing-draft-store
+        - view:development/node:key-sharing-mock-store
+    contracts:
+      state_management:
+      - data: 分享状态、草稿与测试替身记录
+        scope: 当前账号作用域
+        decorator: AppStorage
+        holder: KeySharingRepository
+        module: WalletMain
+        design_ref: view:runtime/flow:key-sharing-state
+        ordered_steps:
+        - 页面进入时按账号作用域加载当前账号的分享与草稿状态
+        - 创建、接受或撤销后写入模拟存储并递增发布修订号
+        - 页面按修订号刷新，不轮询
+    use_cases:
+      schema_version: use-cases@1
+      feature: ISSUE-206
+      source: AR/story.md
+      coordinator: KeySharingRepository
+      ui_bindings:
+      - ui: KeySharingSetupPage
+        role: owner
+      - ui: KeySharingManagePage
+        role: owner
+      - ui: KeySharingAcceptPage
+        role: grantee
+      use_cases:
+      - id: uc-owner-share
+        name: 车主发起分享
+        description: 车主从车主钥匙卡进入分享设置，选对象、权限与有效期，配额允许时带幂等标识发出。
+        coordinator: KeySharingRepository
+        ui_bindings:
+        - ui: KeySharingSetupPage
+          role: entry
+          user_actions: []
+        state_model:
+          phases:
+          - editing
+          - submitting
+          - success
+          - failed
+          - unknown
+        branches:
+        - id: br-owner-share-success
+          scenario: 家庭成员全功能 30 天且配额允许
+          expected_phase_seq:
+          - editing
+          - submitting
+          - success
+          linked_acceptance:
+          - AC-1
+          - AC-4
+        - id: br-owner-share-quota
+          scenario: 配额已满
+          expected_phase_seq:
+          - editing
+          linked_acceptance:
+          - AC-4
+        - id: br-owner-share-unknown
+          scenario: 创建结果未知后同键重试
+          expected_phase_seq:
+          - editing
+          - submitting
+          - unknown
+          - success
+          linked_acceptance:
+          - AC-6
+      - id: uc-grantee-accept
+        name: 被分享人接受
+        description: 被分享人从待接受入口打开接受页，添加到钱包；凭据失败保持待接受。
+        coordinator: KeySharingRepository
+        ui_bindings:
+        - ui: KeySharingAcceptPage
+          role: progress
+          user_actions: []
+        state_model:
+          phases:
+          - pending
+          - accepting
+          - active
+          - failed
+        branches:
+        - id: br-grantee-accept-success
+          scenario: 凭据签发成功
+          expected_phase_seq:
+          - pending
+          - accepting
+          - active
+          linked_acceptance:
+          - AC-2
+        - id: br-grantee-accept-fail
+          scenario: 凭据签发失败后重试
+          expected_phase_seq:
+          - pending
+          - accepting
+          - failed
+          - accepting
+          - active
+          linked_acceptance:
+          - AC-2
+      - id: uc-manage-revoke
+        name: 车主管理并撤销
+        description: 车主看待状态，撤销在线立即失效、离线 48 小时宽限，已作废可重发。
+        coordinator: KeySharingRepository
+        ui_bindings:
+        - ui: KeySharingManagePage
+          role: progress
+          user_actions: []
+        state_model:
+          phases:
+          - pending
+          - active
+          - revoking
+          - revoked
+          - voided
+          - expired
+        branches:
+        - id: br-manage-revoke-online
+          scenario: 对方在线撤销
+          expected_phase_seq:
+          - active
+          - revoked
+          linked_acceptance:
+          - AC-5
+          - AC-7
+        - id: br-manage-revoke-offline
+          scenario: 对方离线撤销
+          expected_phase_seq:
+          - active
+          - revoking
+          - revoked
+          linked_acceptance:
+          - AC-5
+          - AC-7
+        - id: br-manage-resend
+          scenario: 已作废重发
+          expected_phase_seq:
+          - voided
+          - pending
+          linked_acceptance:
+          - AC-3
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+- view_id: development
+  viewpoint_contract: app-development@1
+  applicability: applicable
+  evolution_impact: changed
+  stakeholders:
+  - 端侧开发
+  - 测试
+  - 评审
+  purpose: 表达要改的页面、仓储、草稿、事件、导航与账号作用域，以及各自文件与接口
+  current_state: 没有分享页面、仓储、草稿、事件或路由；AccountService 只有登录态与展示账号
+  target_state: 新增分享设置/管理/接受/共享详情页与车主卡入口，新增仓储、草稿、事件与路由，AccountManager 提供账号作用域标识
+  delta: 新增 4 个页面（另改造卡包页）、6 个组件、3 个仓储/存储、1 组事件、1 个账号作用域方法、4 个宿主路由
+  decisions_and_gaps:
+  - decision:owner-entry-host
+  - decision:draft-persistence
+  - decision:account-scope-source
+  - decision:mock-store-persistence
+  - decision:unknown-result-recovery
+  - decision:two-account-verification
+  - decision:short-account-display
+  - decision:accept-entry-fallback
+  - decision:key-usage-simulation
+  - gap:contacts-picker
+  - gap:permission-level-values
+  - gap:share-status-values
+  - gap:permission-labels
+  - gap:real-vehicle-control
+  - gap:component-assets
+  - gap:draft-storage-protection
+  - gap:idempotency-query
+  - gap:real-account-id
+  verification_refs:
+  - AC-1
+  - AC-2
+  - AC-3
+  - AC-4
+  - AC-5
+  - AC-6
+  - AC-7
+  - AC-8
+  - AC-9
+  - AC-10
+  - AC-11
+  nodes:
+  - node_id: key-sharing-owner-card
+    label: 车主钥匙卡与分享入口
+    kind: component
+    owner: 端侧开发
+    module: WalletMain
+    current_state: CardPackPage 只有添卡入口与本设备卡片占位，没有车钥匙卡片
+    target_state: 登录且拥有车主钥匙时显示车主钥匙卡；提供分享与分享管理入口；未登录或无钥匙不显示
+    delta: 新增车主钥匙卡组件、卡包页入口与待接受卡片
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-9
+    must:
+    - text: 方向性参数用 start/end，文本对齐用 Start/End，不写 left/right
+      source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+      verify: ut
+    - text: 业务身份只交协议对端；展示、日志和事件在采集前隔离敏感值。当前生产仅内存；合成夹具与账号切换清理单独验证。
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+    design_basis_refs:
+    - view:logical/node:owner-key
+    - decision:owner-entry-host
+    acceptance:
+      criteria:
+      - id: AC-9
+        priority: P0
+        description: 未登录或没有车钥匙的用户看不到分享入口
+        testable: true
+        verification_steps:
+        - 以未登录账号打开卡包页，观察是否有分享入口
+        - 以已登录但无车主钥匙的账号打开卡包页，观察是否有分享入口
+        - 以已登录且有车主钥匙的账号打开卡包页，观察分享入口
+        expected_result: 前两种账号不出现分享入口；第三种出现车主钥匙卡与分享入口
+        ut_layer: both
+        ut_focus: 入口门槛由登录态与车主钥匙存在性共同决定
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-21
+        priority: P0
+        description: 车主钥匙卡不显示完整账号，未登录或无钥匙不显示
+        testable: true
+        verification_steps:
+        - 检查车主卡上的车主标识
+        - 以未登录与无钥匙账号打开卡包
+        expected_result: 只显示脱敏标识；未登录或无钥匙不出现卡片
+        ut_layer: both
+        ut_focus: 入口隐私与门槛
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      - id: AC-34
+        priority: P1
+        description: 车主卡与待接受卡方向性参数在 RTL 下正确镜像
+        testable: true
+        verification_steps:
+        - 切阿语检查卡片布局与箭头
+        - 检查代码没有 left/right 方向参数
+        expected_result: 卡片与箭头随语言镜像
+        ut_layer: both
+        ut_focus: RTL 适配
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+    contracts:
+      files:
+      - 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+      - 02-Feature/WalletMain/src/main/ets/presentation/components/OwnerKeyCard.ets
+      - 02-Feature/WalletMain/src/main/ets/presentation/components/PendingShareCard.ets
+      - 02-Feature/WalletMain/src/main/ets/shared/constant/KeySharingConstants.ets
+      - 02-Feature/WalletMain/src/main/resources/base/element/string.json
+      - 02-Feature/WalletMain/src/main/resources/base/element/color.json
+  - node_id: key-sharing-setup-page
+    label: 分享设置页
+    kind: page
+    owner: 端侧开发
+    module: WalletMain
+    current_state: 不存在
+    target_state: 三段式设置页；选对象后查询权限，换对象重查；权限不可用时清空已选；三项齐备且配额允许才可发出
+    delta: 新增设置页、联系人选择、权限选项与有效期选择
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-1
+    - AC-4
+    - AC-6
+    - AC-10
+    - AC-11
+    must:
+    - text: 进入设置页查询一次配额与权限，不轮询
+      source_ref: doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
+      verify: ut
+    - text: 发出按钮防重，结果未知只允许同幂等键重试
+      source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+      verify: ut
+    - text: 方向性参数用 start/end，文本对齐用 Start/End，不写 left/right
+      source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+      verify: ut
+    design_basis_refs:
+    - view:logical/node:share-draft
+    - view:logical/node:grantee-permission
+    - decision:draft-persistence
+    - contract:key-sharing-create
+    acceptance:
+      criteria:
+      - id: AC-1
+        priority: P0
+        description: 三项选齐后发出，对方收到待接受的钥匙
+        testable: true
+        verification_steps:
+        - 以有车主钥匙的账号进入分享设置
+        - 选家庭成员、全功能与 30 天，点发出
+        - 查看分享管理列表与模拟待接受列表
+        expected_result: 创建成功并进入分享管理；列表出现待接受；模拟被分享账号的待接受列表出现同一条；真实跨设备与推送另验，不计入本次已验
+        ut_layer: both
+        ut_focus: 创建成功后的状态与列表刷新
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-4
+        priority: P0
+        description: 生效加待接受合计到 5 后不能再发起，能看到原因
+        testable: true
+        verification_steps:
+        - 让模拟仓储有 4 条生效或待接受分享
+        - 进入分享设置并发出第 5 条
+        - 再进入分享设置并尝试发出第 6 条
+        expected_result: 第 5 条成功；第 6 条发送不可用并显示配额原因
+        ut_layer: both
+        ut_focus: 配额按生效加待接受合计判定
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-6
+        priority: P0
+        description: 发起途中退出或断网，回来接着办，不会发出第二条
+        testable: true
+        verification_steps:
+        - 设置页选齐后离开页面或断网。合成夹具另测关闭再打开钱包进程
+        - 重新进入分享设置
+        - 使用同一幂等键重试并观察分享列表条数
+        expected_result: 同进程恢复原选择和同一幂等键；合成夹具跨重启重建同一请求，重试只留一条。生产无原键与权威查询时停发。
+        ut_layer: both
+        ut_focus: 同进程续办和合成夹具跨进程同键复用
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-10
+        priority: P1
+        description: 开关关闭后不能发起新分享，已生效的分享不受影响
+        testable: true
+        verification_steps:
+        - 将分享开关置为关闭
+        - 观察车主钥匙卡的分享入口与分享管理页
+        - 打开一条已生效分享
+        expected_result: 不能发起新分享；分享管理仍可查看与撤销已生效分享
+        ut_layer: both
+        ut_focus: 开关只挡新增，不挡既有管理
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-11
+        priority: P0
+        description: 选家庭成员时全功能可选；换成其他联系人后全功能不再可选，已选全功能要重选；换回家庭成员又可选
+        testable: true
+        verification_steps:
+        - 选家庭成员，选全功能
+        - 换成其他联系人，观察权限区
+        - 换回家庭成员，观察权限区
+        expected_result: 其他联系人只给仅解闭锁且清空全功能；换回家成员后全功能恢复可选
+        ut_layer: both
+        ut_focus: 权限随对象重新查询，旧选择不作数
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-15
+        priority: P1
+        description: 进入设置页只查询一次配额与权限，不轮询
+        testable: true
+        verification_steps:
+        - 进入设置页统计配额与权限查询次数
+        - 停留观察没有定时查询
+        expected_result: 每次进入只查询一次；换对象时按对象重新查询一次
+        ut_layer: unit
+        ut_focus: 查询频次
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
+      - id: AC-19
+        priority: P1
+        description: 发出按钮重复触发不产生第二条分享
+        testable: true
+        verification_steps:
+        - 连续快速点发出
+        - 检查分享列表条数
+        expected_result: 只出现一条待接受分享
+        ut_layer: unit
+        ut_focus: 发出防重
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+      - id: AC-31
+        priority: P1
+        description: 设置页方向性参数与文本对齐在 RTL 下正确镜像
+        testable: true
+        verification_steps:
+        - 切阿语检查三段布局与文本对齐
+        - 检查代码没有 left/right 方向参数
+        expected_result: 布局与文本随语言镜像，没有硬编码左右
+        ut_layer: both
+        ut_focus: RTL 适配
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+    contracts:
+      files:
+      - 02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+      - 02-Feature/WalletMain/src/main/ets/presentation/components/KeySharingContactPickerSheet.ets
+      - 02-Feature/WalletMain/src/main/ets/presentation/components/KeySharingPermissionOptions.ets
+      - 02-Feature/WalletMain/src/main/ets/presentation/components/KeySharingValidityPicker.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/ShareDraft.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/GranteePermission.ets
+    pattern_roles:
+    - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+      role: 动作表
+    - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+      role: 动作枚举
+    - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+      role: 交互封装
+    - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+      role: 上下文
+    - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+      role: 页面组件
+  - node_id: key-sharing-manage-page
+    label: 分享管理页
+    kind: page
+    owner: 端侧开发
+    module: WalletMain
+    current_state: 不存在
+    target_state: 顶部配额与车辆，逐条展示对象、权限、有效期与六状态；按状态提供撤销或重发；撤销中显示48 小时宽限说明
+    delta: 新增管理页、记录行与状态操作
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-3
+    - AC-5
+    - AC-7
+    must:
+    - text: 方向性参数用 start/end，文本对齐用 Start/End，不写 left/right
+      source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+      verify: ut
+    design_basis_refs:
+    - view:logical/node:key-share
+    - decision:revoke-grace-parameter
+    acceptance:
+      criteria:
+      - id: AC-3
+        priority: P0
+        description: 72 小时未接受自动作废，列表可见，可重新发起
+        testable: true
+        verification_steps:
+        - 让模拟待接受分享的接受截止早于当前时间
+        - 重新进入分享管理
+        expected_result: 状态显示已作废；条目可见；重发入口可用
+        ut_layer: both
+        ut_focus: 作废由服务端状态返回，不由端侧计时器本地改状态
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-5
+        priority: P0
+        description: 对方在线立即失效；离线的 48 小时内收回对方设备上的卡片，期间车辆侧自车云确认受理撤销起就拒绝这把钥匙
+        testable: true
+        verification_steps:
+        - 对一条生效分享发起撤销，模拟对方在线
+        - 对另一条生效分享发起撤销，模拟对方离线
+        - 观察状态、宽限时间与车辆侧拒绝记录
+        expected_result: 在线显示已撤销；离线显示撤销中与48 小时宽限说明；车辆侧自车云确认受理撤销起记录拒绝
+        ut_layer: both
+        ut_focus: 客户端使用响应 graceHours，不硬编码；用户已裁决演示按 48 小时；车辆侧自车云确认受理撤销起拒绝
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-7
+        priority: P0
+        description: 列表状态与实际一致：待接受、生效、已作废、已到期、撤销中、已撤销
+        testable: true
+        verification_steps:
+        - 构造六种状态的模拟分享
+        - 打开分享管理逐条核对状态与可用操作
+        expected_result: 六种状态展示正确，撤销与重发入口只出现在应有状态
+        ut_layer: both
+        ut_focus: 六状态映射与操作可用性
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-32
+        priority: P1
+        description: 管理页方向性参数与文本对齐在 RTL 下正确镜像
+        testable: true
+        verification_steps:
+        - 切阿语检查列表与操作按钮对齐
+        - 检查代码没有 left/right 方向参数
+        expected_result: 列表与操作随语言镜像，没有硬编码左右
+        ut_layer: both
+        ut_focus: RTL 适配
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+    contracts:
+      files:
+      - 02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingManagePage.ets
+      - 02-Feature/WalletMain/src/main/ets/presentation/components/ShareRecordRow.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/KeyShare.ets
+  - node_id: key-sharing-accept-page
+    label: 接受页
+    kind: page
+    owner: 端侧开发
+    module: WalletMain
+    current_state: 不存在
+    target_state: 展示车辆、车主昵称、权限范围与有效期；只有添加到钱包一个主动作；不设拒绝
+    delta: 新增接受页与待接受卡片入口
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-2
+    must:
+    - text: 方向性参数用 start/end，文本对齐用 Start/End，不写 left/right
+      source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+      verify: ut
+    design_basis_refs:
+    - view:logical/node:shared-key
+    - decision:accept-entry-fallback
+    acceptance:
+      criteria:
+      - id: AC-2
+        priority: P0
+        description: 对方接受后钥匙可用，权限与车主所选一致
+        testable: true
+        verification_steps:
+        - 以被分享人打开一条待接受分享的接受页
+        - 点添加到钱包
+        - 打开共享钥匙卡片详情核对权限与有效期
+        expected_result: 接受成功进入卡包；详情权限与有效期与分享一致；权限外操作不出现；真实凭据签发与车控另验
+        ut_layer: both
+        ut_focus: 接受结果、凭据状态与权限展示一致
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-33
+        priority: P1
+        description: 接受页方向性参数与文本对齐在 RTL 下正确镜像，深色与大字体可读
+        testable: true
+        verification_steps:
+        - 切阿语检查信息卡与主按钮
+        - 切深色与最大字体检查可读可点
+        expected_result: 布局随语言镜像；深色与大字体下信息与按钮可见可用
+        ut_layer: both
+        ut_focus: RTL、深色与大字体
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+    contracts:
+      files:
+      - 02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingAcceptPage.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/SharedKey.ets
+  - node_id: key-sharing-shared-detail-page
+    label: 共享钥匙详情
+    kind: page
+    owner: 端侧开发
+    module: WalletMain
+    current_state: 不存在
+    target_state: 展示来源车主、权限范围、有效期与到期提醒；权限外功能不显示；解锁/闭锁走本地模拟
+    delta: 新增共享钥匙详情页
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-2
+    - AC-8
+    must:
+    - text: 方向性参数用 start/end，文本对齐用 Start/End，不写 left/right
+      source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+      verify: ut
+    design_basis_refs:
+    - view:logical/node:shared-key
+    - decision:key-usage-simulation
+    acceptance:
+      criteria:
+      - id: AC-35
+        priority: P1
+        description: 共享钥匙详情在 RTL、深色与大字体下可读可点
+        testable: true
+        verification_steps:
+        - 切阿语、深色与最大字体检查权限与有效期
+        - 检查代码没有 left/right 方向参数
+        expected_result: 布局镜像，信息可读，操作可点
+        ut_layer: both
+        ut_focus: RTL、深色与大字体
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+    contracts:
+      files:
+      - 02-Feature/WalletMain/src/main/ets/presentation/pages/SharedKeyDetailPage.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/SharedKey.ets
+  - node_id: key-sharing-repository
+    label: 分享仓储与模拟网关
+    owner: 端侧开发
+    module: WalletMain
+    current_state: 不存在；仓内只有 CardRepository 与本地 mock 数据
+    target_state: 提供车主钥匙、配额、权限、创建、接受、撤销、列表与待接受查询；模拟车云与车厂云结果；维护幂等与六状态
+    delta: 新增 KeySharingRepository 与模型，模拟车云/车厂云
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-1
+    - AC-2
+    - AC-3
+    - AC-4
+    - AC-5
+    - AC-6
+    - AC-7
+    - AC-8
+    must:
+    - text: 新增 create/accept 契约不改既有字段，未知权限与状态值按契约错误处理并保留原值
+      source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+      verify: ut
+    - text: 不新增或修改车云错误码，失败沿用返回码并分类提示
+      source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-02
+      verify: ut
+    - text: 配额、列表与待接受只在页面进入时查询一次，不做轮询
+      source_ref: doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
+      verify: ut
+    - text: 创建、接受与撤销按幂等键或分享标识防重，重复点击不产生第二条
+      source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+      verify: ut
+    - text: 仓储失败用 Logger 记录可定位上下文，不重复记录
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      verify: ut
+    - text: 业务身份只交协议对端；展示、日志和事件在采集前隔离敏感值。当前生产仅内存；合成夹具与账号切换清理单独验证。
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+    design_basis_refs:
+    - view:logical/node:key-share
+    - view:logical/node:share-quota
+    - view:logical/node:grantee-permission
+    - contract:key-sharing-create
+    - contract:key-sharing-accept
+    acceptance:
+      criteria:
+      - id: AC-8
+        priority: P0
+        description: 全程页面与记录不出现对方完整账号或手机号
+        testable: true
+        verification_steps:
+        - 在设置、管理、接受与详情页检查被分享人/车主标识
+        - 检查 Logger 与事件参数
+        - 检查内存草稿和仅测试使用的合成落盘字段
+        expected_result: 页面与记录只出现昵称与 MaskUtil 脱敏后的账号；日志、事件与草稿不含完整账号或手机号
+        ut_layer: both
+        ut_focus: 展示、日志、事件与测试夹具四个出口分别排除敏感值
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+      - id: AC-12
+        priority: P1
+        description: 新增契约不改既有字段，未知权限与状态值按契约错误处理
+        testable: true
+        verification_steps:
+        - 用已知与未知 permissionLevel 调创建接口
+        - 用已知与未知 status 调列表归一化
+        expected_result: 已知值正常映射；未知值返回可识别错误并保留原值用于提示
+        ut_layer: unit
+        ut_focus: 新契约兼容与未知值处理
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+      - id: AC-13
+        priority: P1
+        description: 不新增或修改车云错误码
+        testable: true
+        verification_steps:
+        - 核对契约转写与服务调用
+        - 用现有错误码触发失败
+        expected_result: 旧错误码编号与含义不变；端侧只做分类提示
+        ut_layer: unit
+        ut_focus: 错误码兼容
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-02
+      - id: AC-14
+        priority: P1
+        description: 配额、列表与待接受只在页面进入时查询一次，不轮询
+        testable: true
+        verification_steps:
+        - 进入卡包页与管理页，统计仓储查询次数
+        - 停留一段时间，确认没有定时查询
+        expected_result: 每次进入只查询一次；没有后台轮询
+        ut_layer: unit
+        ut_focus: 查询频次
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
+      - id: AC-18
+        priority: P1
+        description: 创建、接受与撤销重复触发不产生第二次副作用
+        testable: true
+        verification_steps:
+        - 快速重复点发出、接受与撤销
+        - 检查分享列表与接受记录条数
+        expected_result: 只产生一次创建、一次接受与一次撤销
+        ut_layer: unit
+        ut_focus: 重复触发防重
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+      - id: AC-20
+        priority: P0
+        description: 页面、日志、事件与草稿展示均排除完整账号与手机号
+        testable: true
+        verification_steps:
+        - 检查页面上被分享人与车主标识
+        - 检查 Logger 与事件参数
+        - 检查内存草稿和仅测试环境的合成夹具
+        expected_result: 只出现昵称与脱敏账号；完整账号只在请求参数中出现
+        ut_layer: unit
+        ut_focus: 四个输出面脱敏
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      boundaries:
+      - id: BD-1
+        priority: P0
+        description: 创建请求结果未知时只允许同幂等键重试
+        scenario: 分别注入两种创建结果：① 车云已建立待接受关系，但创建响应丢失；② 车厂预签发明确拒绝，车云返回创建失败。
+        handling: ① 设置页显示确认中，保留原请求键和原参数，只许同键重试或权威查证；② 设置页显示失败并保留输入，车云回滚，收件方无新增邀请，关系无可见或半生效记录。
+        expected_behavior: 同键恢复成功只出现一条分享。模拟预签发明确失败时保留输入并提示失败，收件方无新增邀请，云侧无半生效关系；明确失败后才允许修改参数并生成新键。实际预签发失败由车厂云联调验。
+        ut_layer: unit
+        ut_focus: 单测覆盖该边界条件与结果
+      - id: BD-2
+        priority: P1
+        description: 接受时凭据下发失败保持待接受可重试
+        scenario: acceptKeySharing 返回 credentialStatus=failed、status=pending
+        handling: 不改变分享关系；留在接受页提示可重试，使用同一 shareId
+        expected_behavior: 分享仍为待接受；重试不产生新分享
+        ut_layer: unit
+        ut_focus: 单测覆盖该边界条件与结果
+      - id: BD-3
+        priority: P1
+        description: 配额满时不发创建请求
+        scenario: 配额接口返回 canShare=false
+        handling: 发送按钮不可用，显示配额原因；不调用 createKeySharing
+        expected_behavior: 用户看到原因，没有多余请求
+        ut_layer: unit
+        ut_focus: 单测覆盖该边界条件与结果
+      - id: BD-4
+        priority: P1
+        description: 撤销时对方离线显示撤销中
+        scenario: revokeKeySharing 返回 status=revoking 与 graceHours
+        handling: 列表显示撤销中与48 小时宽限说明；车辆侧自车云确认受理撤销起拒绝
+        expected_behavior: 状态与实际一致，宽限窗内不显示已撤销
+        ut_layer: unit
+        ut_focus: 单测覆盖该边界条件与结果
+    contracts:
+      files:
+      - 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/KeyShare.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/KeyShareListItem.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/KeyShareRecord.ets
+      - 02-Feature/WalletMain/src/main/ets/shared/utils/KeySharingMask.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/ShareSummary.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/ShareQuota.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/GranteePermission.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/OwnerKey.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/SharedKey.ets
+      - 02-Feature/WalletMain/src/main/ets/data/model/KeySharingEnums.ets
+      interfaces:
+      - class: KeySharingRepository
+        file: 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+        methods:
+        - name: queryOwnerKey
+          params:
+          - name: accountScope
+            type: string
+          return: Promise<OwnerKey | null>
+          async: true
+        - name: queryQuota
+          params:
+          - name: vehicleId
+            type: string
+          - name: accountScope
+            type: string
+          return: Promise<ShareQuota>
+          async: true
+        - name: queryGranteePermission
+          params:
+          - name: vehicleId
+            type: string
+          - name: granteeId
+            type: string
+          return: Promise<GranteePermission>
+          async: true
+        - name: createShare
+          params:
+          - name: draft
+            type: ShareDraft
+          return: Promise<KeyShare>
+          async: true
+        - name: acceptShare
+          params:
+          - name: shareId
+            type: string
+          - name: accountScope
+            type: string
+          return: Promise<KeyShare>
+          async: true
+        - name: revokeShare
+          params:
+          - name: shareId
+            type: string
+          - name: accountScope
+            type: string
+          return: Promise<KeyShare>
+          async: true
+        - name: queryShareList
+          params:
+          - name: vehicleId
+            type: string
+          - name: accountScope
+            type: string
+          return: Promise<KeyShareListItem[]>
+          async: true
+        - name: queryPendingShares
+          params:
+          - name: accountScope
+            type: string
+          return: Promise<SharedKey[]>
+          async: true
+        - name: querySharedKeys
+          params:
+          - name: accountScope
+            type: string
+          return: Promise<SharedKey[]>
+          async: true
+        - name: queryShareDetail
+          params:
+          - name: shareId
+            type: string
+          - name: accountScope
+            type: string
+          return: Promise<SharedKey | null>
+          async: true
+        - name: queryShareByIdempotencyKey
+          params:
+          - name: idempotencyKey
+            type: string
+          - name: accountScope
+            type: string
+          return: Promise<KeyShare | null>
+          async: true
+        - name: requestVehicleAction
+          params:
+          - name: shareId
+            type: string
+          - name: action
+            type: string
+          return: Promise<boolean>
+          async: true
+  - node_id: key-sharing-mock-store
+    label: 模拟车云状态存储
+    owner: 端侧开发
+    module: WalletMain
+    current_state: 不存在；仓内只有内存 mock
+    target_state: 以测试专用的文件夹具按合成账号作用域记录模拟车云的最小分享记录、待接受索引与幂等映射，不含完整账号；仅测试替身，真实网关接入后移除
+    delta: 新增 KeySharingMockStore，为模拟仓储提供跨进程状态
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-6
+    - BD-1
+    design_basis_refs:
+    - view:logical/node:key-share
+    - decision:mock-store-persistence
+    contracts:
+      files:
+      - 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingMockStore.ets
+      interfaces:
+      - class: KeySharingMockStore
+        file: 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingMockStore.ets
+        methods:
+        - name: loadRecords
+          params:
+          - name: accountScope
+            type: string
+          return: Promise<KeyShareRecord[]>
+          async: true
+        - name: saveRecords
+          params:
+          - name: accountScope
+            type: string
+          - name: records
+            type: KeyShareRecord[]
+          return: Promise<void>
+          async: true
+        - name: loadIdempotency
+          params:
+          - name: accountScope
+            type: string
+          return: Promise<Record<string, string>>
+          async: true
+        - name: saveIdempotency
+          params:
+          - name: accountScope
+            type: string
+          - name: records
+            type: Record<string, string>
+          return: Promise<void>
+          async: true
+        - name: clear
+          params:
+          - name: accountScope
+            type: string
+          return: Promise<void>
+          async: true
+  - node_id: key-sharing-draft-store
+    label: 分享草稿存储
+    owner: 端侧开发
+    module: WalletMain
+    current_state: 不存在；仓内只有 AppStorage 内存态
+    target_state: 真实草稿放进程内存，按账号与车辆隔离。测试替身保存最小合成续办种子；退出、换账号及成功后清除
+    delta: 新增 KeySharingDraftStore 内存读写与清理，测试夹具单独装配
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-6
+    - AC-8
+    must:
+    - text: 清数据后仍可打开设置。已知未提交或已确认无在途才允许重新提交；在途未知且缺原键、无法权威查证时显示确认中，禁止再次提交。
+      source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-01
+      verify: ut
+    - text: 业务身份只交协议对端；展示、日志和事件在采集前隔离敏感值。当前生产仅内存；合成夹具与账号切换清理单独验证。
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+    design_basis_refs:
+    - view:logical/node:share-draft
+    - decision:draft-persistence
+    acceptance:
+      criteria:
+      - id: AC-17
+        priority: P1
+        description: 清除数据后仍可进入分享设置，是否允许提交由在途状态决定
+        testable: true
+        verification_steps:
+        - 分别在确认没有在途、提交结果未知两种情况下清除应用数据并重进设置
+        - 观察页面可达、草稿为空与发送按钮状态；未知场景不提供原键和权威查证
+        expected_result: 均可进入且无自动提交；确认无在途时允许新提交；未知且无原键、无查证时提示确认中并禁用发送
+        ut_layer: both
+        ut_focus: 清除数据恢复
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-01
+      - id: AC-22
+        priority: P0
+        description: 草稿只留续办必需字段，按账号隔离并在退出登录与成功后清除
+        testable: true
+        verification_steps:
+        - 检查内存草稿和测试夹具字段
+        - 切换账号与退出登录后检查草稿
+        - 发出成功后检查草稿
+        expected_result: 草稿不含完整账号与列表；账号间不可见；退出登录与成功后为空
+        ut_layer: unit
+        ut_focus: 草稿最小化与清理
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+    contracts:
+      files:
+      - 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingDraftStore.ets
+      - 02-Feature/WalletMain/src/main/ets/shared/constant/KeySharingConstants.ets
+      interfaces:
+      - class: KeySharingDraftStore
+        file: 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingDraftStore.ets
+        methods:
+        - name: load
+          params:
+          - name: accountScope
+            type: string
+          - name: vehicleId
+            type: string
+          return: Promise<ShareDraft | null>
+          async: true
+        - name: save
+          params:
+          - name: draft
+            type: ShareDraft
+          return: Promise<void>
+          async: true
+        - name: clear
+          params:
+          - name: accountScope
+            type: string
+          - name: vehicleId
+            type: string
+          return: Promise<void>
+          async: true
+  - node_id: key-sharing-events
+    label: 分享事件
+    owner: 端侧开发
+    module: WalletMain
+    current_state: CommFunc 有 HA SDK，业务无 Chart/VOC 调用与取号登记
+    target_state: 新增 KeySharingChartCodes 与四类事件的统计点，复用 WalletHAManager
+    delta: 新增事件登记与上报封装
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - NFR-OBS-1
+    - AC-24
+    must:
+    - text: 失败时用 Logger 记录可定位上下文，不重复记录；定位信息随事件描述带
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      verify: ut
+    - text: 发起、接受、撤销、失效按流程与结果落点，同点位同次尝试只报一次
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+      verify: ut
+    - text: 事件字段按项目协议取值，来源与缺席条件写清
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+      verify: ut
+    - text: 新增事件与内码在 KeySharingChartCodes 登记，不改既有含义
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-06
+      verify: ut
+    - text: 业务身份只交协议对端；展示、日志和事件在采集前隔离敏感值。当前生产仅内存；合成夹具与账号切换清理单独验证。
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+    design_basis_refs:
+    - decision:event-metrics
+    acceptance:
+      criteria:
+      - id: AC-23
+        priority: P0
+        description: 事件参数不带车牌、账号与位置
+        testable: true
+        verification_steps:
+        - 触发四类事件并检查上报参数
+        - 检查描述文本
+        expected_result: 事件只含车型类别、阶段与结果分类；描述不含完整账号或车牌
+        ut_layer: unit
+        ut_focus: 事件隐私
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      - id: AC-24
+        priority: P1
+        description: 失败时有可定位的本地记录，定位信息随事件描述带
+        testable: true
+        verification_steps:
+        - 触发创建、接受与撤销失败
+        - 检查 Logger 与事件描述
+        expected_result: 失败上下文可定位；没有重复的定位事件
+        ut_layer: unit
+        ut_focus: 定位记录
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      - id: AC-25
+        priority: P0
+        description: 四类事件按流程与结果落点，同点位同次尝试只报一次
+        testable: true
+        verification_steps:
+        - 先注入超时、同键重试、晚到回调与回读，再构造明确失败后主动重试
+        - 逐点核同一操作只结算一次；明确失败和后续主动尝试各按本次结果结算
+        expected_result: 同一未决操作的同键重试、晚到回调和权威回读只结算一个终态；收到明确失败后用户主动再次提交，才记录新尝试
+        ut_layer: unit
+        ut_focus: 统计点覆盖与去重
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+      - id: AC-26
+        priority: P1
+        description: 事件字段含义与取值来源符合项目协议
+        testable: true
+        verification_steps:
+        - 检查事件 ID、内码、结果分类、描述与外码来源
+        - 对照 KeySharingChartCodes
+        expected_result: 字段有来源；缺席条件明确；不编造外码
+        ut_layer: unit
+        ut_focus: 字段映射
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+      - id: AC-27
+        priority: P1
+        description: 新增事件与内码唯一登记，不改既有含义
+        testable: true
+        verification_steps:
+        - 检查 KeySharingChartCodes 与 WalletHAEventID
+        - 核对没有修改既有事件
+        expected_result: 新事件唯一；既有事件含义与消费方兼容
+        ut_layer: unit
+        ut_focus: 事件登记
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/observability.md#OBS-06
+    contracts:
+      files:
+      - 02-Feature/WalletMain/src/main/ets/shared/ha/KeySharingChartCodes.ets
+      - 02-Feature/WalletMain/src/main/ets/shared/ha/KeySharingEvents.ets
+      - 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+  - node_id: key-sharing-resources
+    label: 分享资源与主题
+    owner: 端侧开发
+    module: WalletMain
+    current_state: WalletMain 只有 base 资源；没有分享文案与深色颜色覆盖
+    target_state: 新增分享文案、颜色与浮点资源；新增 WalletMain dark 颜色；复用系统图标与 CommUI 组件
+    delta: 新增字符串、颜色、浮点与 dark 资源
+    provenance:
+      source_kind: requirement
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-31
+    - AC-28
+    must:
+    - text: 新增字符串约 40 条、无新增图片与 SDK，构建后量化包体
+      source_ref: doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-02
+      verify: review
+    - text: 图标复用系统 SymbolGlyph，不新增图片
+      source_ref: doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-01
+      verify: review
+    - text: 新增文案按中文原文建条目，中英文齐备，优先复用
+      source_ref: doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-02
+      verify: review
+    - text: 新增文案列出待翻译字符串清单并跟踪回稿
+      source_ref: doc/extensions/devops/knowledge/constraints/deliverables.md#DLV-01
+      verify: review
+    design_basis_refs:
+    - view:logical/node:key-share
+    acceptance:
+      criteria:
+      - id: AC-16
+        priority: P1
+        description: 新增资源体积可量化，不新增图片与 SDK
+        testable: true
+        verification_steps:
+        - 统计新增字符串条数与体积
+        - 核对没有新增图片与 SDK 依赖
+        expected_result: 新增字符串约 40 条且总体积可量化；图片与 SDK 增量为零
+        ut_layer: unit
+        ut_focus: 包体增量
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-02
+      - id: AC-28
+        priority: P1
+        description: 图标复用系统 SymbolGlyph，不新引入图片
+        testable: true
+        verification_steps:
+        - 检查新页面图标来源
+        - 核对资源目录没有新增图片
+        expected_result: 全部使用系统图标；资源目录没有新增图片
+        ut_layer: both
+        ut_focus: 图片复用
+        device_focus: 在真机走查对应页面与状态，核对可见结果与错误提示。
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-01
+      - id: AC-29
+        priority: P1
+        description: 新增文案按中文原文建条目，中英文齐备
+        testable: true
+        verification_steps:
+        - 核对 string.json 新增条目与页面引用
+        - 核对英文资源
+        expected_result: 没有用户可见中文字面量；新增条目中英文齐备
+        ut_layer: unit
+        ut_focus: 字符串复用与翻译
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-02
+      - id: AC-30
+        priority: P1
+        description: 新增文案形成待翻译字符串清单并跟踪回稿
+        testable: true
+        verification_steps:
+        - 对照 string.json diff 与清单
+        - 检查清单状态
+        expected_result: 每条新增或修改文案都在清单内；回稿合入状态可查
+        ut_layer: unit
+        ut_focus: 翻译清单闭环
+        knowledge_refs:
+        - doc/extensions/devops/knowledge/constraints/deliverables.md#DLV-01
+    contracts:
+      files:
+      - 02-Feature/WalletMain/src/main/resources/base/element/string.json
+      - 02-Feature/WalletMain/src/main/resources/base/element/color.json
+      - 02-Feature/WalletMain/src/main/resources/base/element/float.json
+      - 02-Feature/WalletMain/src/main/resources/dark/element/color.json
+  - node_id: key-sharing-navigation
+    label: 分享路由登记
+    owner: 端侧开发
+    module: Phone
+    current_state: navDestinationMap 只映射 CardPackPage 与 AddCardEntryPage
+    target_state: 新增分享设置、管理、接受与共享详情四个路由，并导出 WalletMain 的 builder
+    delta: 宿主路由加四个分支；WalletMain index.ets 加四个导出
+    provenance:
+      source_kind: code
+      source_ref: 01-Product/Phone/src/main/ets/pages/index.ets
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-1
+    - AC-2
+    design_basis_refs:
+    - view:development/node:key-sharing-setup-page
+    - view:development/node:key-sharing-manage-page
+    - view:development/node:key-sharing-accept-page
+    - view:development/node:key-sharing-shared-detail-page
+    contracts:
+      files:
+      - 01-Product/Phone/src/main/ets/pages/index.ets
+      - 02-Feature/WalletMain/src/main/ets/index.ets
+  - node_id: key-sharing-account-scope
+    label: 账号作用域
+    owner: 端侧开发
+    module: AccountManager
+    current_state: AccountService 只有登录布尔与展示账号，没有稳定账号标识
+    target_state: 提供当前账号作用域标识，供草稿隔离与仓储查询使用；登录时写入、退出登录清理；展示账号不能代替它
+    delta: AccountService 新增作用域方法，AccountConstants 新增作用域键；登录/退出维护它
+    provenance:
+      source_kind: code
+      source_ref: 01-Product/Phone/src/main/ets/pages/index.ets
+      observed_at: '2026-12-04T13:20:00Z'
+      evidence_strength: authoritative
+      extraction_method: design_authoring
+    verification_refs:
+    - AC-6
+    design_basis_refs:
+    - view:logical/node:share-draft
+    - decision:draft-persistence
+    contracts:
+      files:
+      - 04-BusinessBase/AccountManager/src/main/ets/domain/service/AccountService.ets
+      - 04-BusinessBase/AccountManager/src/main/ets/shared/constant/AccountConstants.ets
+      interfaces:
+      - class: AccountService
+        file: 04-BusinessBase/AccountManager/src/main/ets/domain/service/AccountService.ets
+        methods:
+        - name: getAccountScopeId
+          params: []
+          return: string
+          async: false
+- view_id: deployment
+  viewpoint_contract: app-deployment@1
+  applicability: applicable
+  evolution_impact: changed
+  stakeholders:
+  - 应用壳
+  - 车云
+  - 车厂云
+  - 测试
+  purpose: 表达钱包客户端与外部车云/车厂云的落点、联调顺序与协调责任
+  current_state: 单 HAP 加 WalletMain、AccountManager、CommUI、CommFunc 四 HAR；无真实网络与推送
+  target_state: 仍是单 HAP；新增分享页面与本地模拟网关；真实车云/车厂云接口按 SR 联调
+  delta: 客户端新增页面与本地模拟；外部接口联调与真机验收在后续
+  decisions_and_gaps:
+  - gap:pending-share-discovery
+  - gap:real-vehicle-control
+  - gap:event-denominator
+  verification_refs:
+  - AC-1
+  - AC-2
+  - AC-5
+  nodes:
+  - node_id: wallet-hap
+    label: 钱包客户端
+    owner: 应用壳
+    current_state: 单 HAP 聚合四 HAR，页面通过 Phone 路由
+    target_state: 单 HAP 新增分享页面与本地模拟网关；不新增 HAP
+    delta: 客户端新增页面与路由，外部服务仍为模拟
+    provenance:
+      source_kind: code
+      source_ref: 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+      observed_at: '2026-12-04T13:10:00Z'
+      evidence_strength: observed
+      extraction_method: source_read
+    verification_refs:
+    - AC-1
+    - AC-2
+    responsibilities:
+    - 承载分享与接受页面
+    - 承载草稿与模拟网关
+    inputs:
+    - 用户动作
+    - 车云/车厂云响应
+    outputs:
+    - 分享请求
+    - 分享状态展示
+    - 事件
+    not_responsible_for:
+    - 分享关系真源
+    - 凭据签发
+    - 车辆最终裁决
+    failure_impact: 客户端失败只影响本次操作展示与草稿续办，不改变车云分享关系
+  rollout:
+  - order: 1
+    unit: 钱包客户端
+    depends_on: []
+    note: 先完成页面、模拟网关与本地验收
+  - order: 2
+    unit: 车云
+    depends_on:
+    - 钱包客户端
+    note: 创建/接受/撤销/列表接口联调
+  - order: 3
+    unit: 车厂云
+    depends_on:
+    - 车云
+    note: 凭据签发与车辆失效联调
+  coordination:
+  - counterpart: 车云
+    relation: 分享关系、配额与状态真源
+  - counterpart: 车厂云
+    relation: 凭据签发与车辆侧失效
+  - counterpart: 推送/系统通讯录
+    relation: 待接受入口与联系人选择的外部能力
+- view_id: scenarios
+  viewpoint_contract: app-scenarios@1
+  applicability: applicable
+  evolution_impact: changed
+  stakeholders:
+  - 车主
+  - 被分享人
+  - 产品
+  - 测试
+  purpose: 表达车主发起、被分享人接受与车主管理撤销三条用户旅程及其跨视图追踪
+  current_state: 无分享旅程
+  target_state: 三条旅程可从卡包页进入并到达可见结果
+  delta: 新增发起、接受与管理撤销旅程
+  decisions_and_gaps:
+  - decision:owner-entry-host
+  - decision:accept-entry-fallback
+  verification_refs:
+  - AC-1
+  - AC-2
+  - AC-3
+  - AC-5
+  - AC-7
+  nodes:
+  - node_id: scenario-owner-share
+    label: 车主发起分享
+    owner: 产品
+    current_state: 不存在
+    target_state: 车主从车主钥匙卡进入设置，选对象、权限与有效期后发出，回到管理看到待接受
+    delta: 新增发起旅程
+    provenance:
+      source_kind: requirement_reading
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T05:00:12-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+    verification_refs:
+    - AC-1
+    - AC-4
+    - AC-6
+    - AC-11
+    journey_steps:
+    - step_id: S1
+      stage: 入口
+      user_action: 在卡包页点车主钥匙卡的分享
+      system_behavior: 校验登录、车主钥匙与开关后进入分享设置
+      preconditions:
+      - 已登录
+      - 有车主钥匙
+      - 开关开启
+    - step_id: S2
+      stage: 选择对象
+      user_action: 从本地联系人表或输入账号选择被分享人
+      system_behavior: 查询该对象可用权限档位并呈现
+      preconditions:
+      - 车辆标识有效
+    - step_id: S3
+      stage: 选择权限与有效期
+      user_action: 选权限与 7/30/自定义有效期
+      system_behavior: 校验权限在当前档位内、有效期不超过 180 天
+      preconditions:
+      - 已选对象
+    - step_id: S4
+      stage: 发出
+      user_action: 点发出分享
+      system_behavior: 校验配额与三项齐备，带幂等键创建分享
+      preconditions:
+      - 三项齐备
+      - 配额允许
+    - step_id: S5
+      stage: 结果
+      user_action: 查看分享管理
+      system_behavior: 列表显示待接受并刷新配额
+      preconditions:
+      - 创建成功
+    path_variants:
+    - user_type: 家庭成员
+      difference: 全功能与仅解闭锁都可选
+    - user_type: 其他联系人
+      difference: 只能选仅解闭锁；已选全功能要重选
+    logical_refs:
+    - view:logical/node:key-share
+    - view:logical/node:share-draft
+    - view:logical/node:grantee-permission
+    - view:logical/node:share-quota
+    runtime_refs:
+    - view:runtime/flow:key-sharing-state
+    development_owner_ref: view:development/node:key-sharing-setup-page
+    deployment_refs:
+    - view:deployment/node:wallet-hap
+  - node_id: scenario-grantee-accept
+    label: 被分享人接受
+    owner: 产品
+    current_state: 不存在
+    target_state: 被分享人从待接受卡片进入接受页，添加到钱包后看到共享钥匙详情
+    delta: 新增接受旅程
+    provenance:
+      source_kind: requirement_reading
+      source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md
+      observed_at: '2026-12-04T05:00:12-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+    verification_refs:
+    - AC-1
+    - AC-2
+    - AC-3
+    - AC-8
+    journey_steps:
+    - step_id: A1
+      stage: 入口
+      user_action: 打开钱包卡包页
+      system_behavior: 补拉当前账号的待接受分享并显示待接受卡片
+      preconditions:
+      - 已登录
+    - step_id: A2
+      stage: 接受页
+      user_action: 点待接受卡片
+      system_behavior: 展示车辆、车主昵称、权限范围与有效期，只有添加到钱包
+      preconditions:
+      - 待接受未过期
+    - step_id: A3
+      stage: 添加
+      user_action: 点添加到钱包
+      system_behavior: 调用接受接口，成功则钥匙进入卡包，失败保持待接受
+      preconditions:
+      - 分享仍为待接受
+    - step_id: A4
+      stage: 详情
+      user_action: 打开共享钥匙详情
+      system_behavior: 展示权限范围、有效期与到期提醒；权限外功能不出现
+      preconditions:
+      - 已接受
+    path_variants:
+    - user_type: 全功能
+      difference: 解锁/闭锁、启动、后备箱都可展示
+    - user_type: 仅解闭锁
+      difference: 只展示解锁/闭锁，启动与后备箱不出现
+    logical_refs:
+    - view:logical/node:shared-key
+    - view:logical/node:key-share
+    runtime_refs:
+    - view:runtime/flow:key-sharing-state
+    development_owner_ref: view:development/node:key-sharing-accept-page
+    deployment_refs:
+    - view:deployment/node:wallet-hap
+  - node_id: scenario-manage-revoke
+    label: 车主管理并撤销
+    owner: 产品
+    current_state: 不存在
+    target_state: 车主在管理页按状态查看并撤销或重发，撤销中显示48 小时宽限说明
+    delta: 新增管理撤销旅程
+    provenance:
+      source_kind: requirement_reading
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T05:00:12-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+    verification_refs:
+    - AC-3
+    - AC-5
+    - AC-7
+    - AC-10
+    journey_steps:
+    - step_id: M1
+      stage: 入口
+      user_action: 在车主钥匙卡点分享管理
+      system_behavior: 拉取配额与分享列表
+      preconditions:
+      - 已登录
+      - 有车主钥匙
+    - step_id: M2
+      stage: 查看
+      user_action: 逐条查看对象、权限、有效期与状态
+      system_behavior: 按状态展示撤销或重发；开关关闭时隐藏发起新分享
+      preconditions: []
+    - step_id: M3
+      stage: 撤销
+      user_action: 点撤销并确认
+      system_behavior: 调用撤销接口，在线显示已撤销，离线显示撤销中与48 小时宽限说明
+      preconditions:
+      - 分享为待接受或生效
+    - step_id: M4
+      stage: 重发
+      user_action: 对已作废条目点重发
+      system_behavior: 带原对象与上次权限/有效期进入设置，生成新幂等键
+      preconditions:
+      - 分享已作废
+    logical_refs:
+    - view:logical/node:key-share
+    - view:logical/node:share-quota
+    runtime_refs:
+    - view:runtime/flow:key-sharing-state
+    development_owner_ref: view:development/node:key-sharing-manage-page
+    deployment_refs:
+    - view:deployment/node:wallet-hap
+app_lens:
+  module_boundaries:
+    disposition: answered_with_evidence
+    answer: 页面与仓储在 WalletMain；账号作用域扩展在 AccountManager；脱敏与日志用 CommFunc；公共容器与 Toast 用 CommUI；宿主路由在 Phone
+    evidence_refs:
+    - doc/module-catalog.yaml
+    - fact:engineering-capabilities
+  capability_seams:
+    disposition: answered_with_evidence
+    answer: KeySharingRepository 是端侧与车云的接缝，当前用本地模拟；KeySharingDraftStore 保有当前进程的草稿；合成夹具用于跨重启验证，保护存储待解锁。替换真实网关不改页面
+    evidence_refs:
+    - view:development/node:key-sharing-repository
+    - view:development/node:key-sharing-draft-store
+  feature_flags:
+    disposition: answered_with_evidence
+    answer: KeySharingConstants.SHARING_ENABLED 默认 false；关闭只挡新增分享，不影响既有分享的查看、撤销与使用
+    evidence_refs:
+    - view:development/node:key-sharing-owner-card
+    - decision:switch-gating
+  data_producers_consumers:
+    disposition: answered_with_evidence
+    answer: 车云产生分享、配额与状态；KeySharingRepository 模拟并归一化；卡包、管理、设置与接受页消费；草稿由设置页产生、草稿存储消费；待接受与已接受共享钥匙按账号查询，模拟存储只作测试替身
+    evidence_refs:
+    - view:runtime/flow:key-sharing-state
+    - view:logical/node:key-share
+  lifecycle_triggers:
+    disposition: answered_with_evidence
+    answer: 冷启动进入卡包、页面出现与离开设置页触发加载或草稿保存；账号切换清草稿与模拟存储并重新加载；不在后台定时改状态，作废与到期由查询返回
+    evidence_refs:
+    - view:runtime/flow:key-sharing-state
+  state_owners:
+    disposition: answered_with_evidence
+    answer: 分享关系与状态的车云真源由 KeySharingRepository 模拟；草稿归 KeySharingDraftStore；页面只持有展示状态
+    evidence_refs:
+    - view:development/node:key-sharing-repository
+    - view:development/node:key-sharing-draft-store
+  initialization:
+    disposition: answered_with_evidence
+    answer: 仓储首次使用时写入演示车主钥匙与两个账号的测试 fixture；模拟存储只存测试最小记录；真实环境不得写入伪造待接受数据；草稿存储按账号读取
+    evidence_refs:
+    - view:development/node:key-sharing-repository
+    - view:development/node:key-sharing-draft-store
+  publication_subscription:
+    disposition: answered_with_evidence
+    answer: 仓储在创建、接受、撤销后递增 AppStorage 修订号；卡包、管理、接受与详情页订阅修订号，设置页订阅草稿变化
+    evidence_refs:
+    - view:runtime/flow:key-sharing-state
+  ui_refresh:
+    disposition: answered_with_evidence
+    answer: 页面出现时重拉；收到修订号变化时刷新列表、配额、待接受与已接受共享钥匙；不轮询
+    evidence_refs:
+    - view:runtime/flow:key-sharing-state
+    - view:development/node:key-sharing-manage-page
+  process_recovery:
+    disposition: answered_with_evidence
+    answer: 真实草稿和在途状态按账号与车辆放进程内存。合成测试夹具才验证重启恢复。生产无原键时只可用权威回读，无法确认就停发。退出或换账号清理旧作用域。
+    evidence_refs:
+    - view:runtime/flow:key-sharing-state
+    - view:development/node:key-sharing-draft-store
+  runtime_flow_trigger_assessment:
+    persistent_or_remote_ui:
+      applies: true
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+    multiple_consumers:
+      applies: true
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+    background_system_external_scheduled_write:
+      applies: false
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+    cold_start_resume_mount_account_switch:
+      applies: true
+      evidence_refs:
+      - view:development/node:key-sharing-draft-store
+      - view:development/node:key-sharing-account-scope
+    user_mutation_refreshes_other_consumers:
+      applies: true
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+    cache_sync_freshness_consistency_process_recreation:
+      applies: true
+      evidence_refs:
+      - view:runtime/flow:key-sharing-state
+decisions_and_gaps:
+  decisions:
+  - decision_id: owner-entry-host
+    kind: design_choice
+    status: decided_with_authority
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-owner-card
+    conclusion: 本仓用演示车主卡承载分享入口；真实车主钥匙能力交上游，真车开锁、凭据签发与设备能力不在本次做。
+    rationale: 用户 2026-12-04 明确接受本仓演示车主卡 + 无钥匙 fixture，真实车主钥匙能力交上游；本仓没有车主钥匙卡，不新造首页入口。
+    alternatives:
+    - option: 从添卡类目的车钥匙条目直接进分享
+      rejected_reason: 添卡是添加路径，任何登录用户都可见，无法满足没有车钥匙看不到入口
+      defect: 破坏入口门槛
+    - option: 新建独立钱包首页入口
+      rejected_reason: 与现有卡包信息架构冲突，且扩大本次范围
+      defect: 影响面更大
+    provenance:
+      source_kind: human_statement
+      source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+      observed_at: '2026-12-04T13:53:01+00:00'
+      evidence_strength: authoritative
+      extraction_method: recorded_user_reply
+    verification_refs:
+    - AC-9
+  - decision_id: draft-persistence
+    kind: design_choice
+    status: answered_with_evidence
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-draft-store
+    conclusion: 真实草稿仅在同账号进程内续办；生产跨进程续办保留为待解锁义务。测试使用隔离的最小合成记录。
+    rationale: AC-6 要求退出后能续办，AppStorage 只在内存；在途同键按账号和车辆存进程内存。仅测试替身隔离落盘；生产账号作用域和受保护存储由账号平台和安全提供后再启用
+    alternatives:
+    - option: 只用 AppStorage
+      rejected_reason: 进程被杀后内存不能恢复。保留 AC-6 的生产续办义务，测试以合成夹具跨重启证明同键行为。
+      defect: 续办失败
+    - option: 用数据库存草稿
+      rejected_reason: 草稿是小对象、单条覆盖写，数据库成本过高
+      defect: 过度设计
+    provenance:
+      source_kind: requirement_material
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T04:55:17-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+    verification_refs:
+    - AC-6
+  - decision_id: revoke-grace-parameter
+    kind: design_choice
+    status: decided_with_authority
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-repository
+    conclusion: 宽限按 48 小时，指对方设备上的卡片多久收回；车辆侧自车云确认受理撤销即拒绝；客户端使用响应 graceHours，不硬编码。
+    rationale: 用户 2026-12-04 明确选择 48 小时，并明确车辆侧一撤销就拒绝不变；PRD 的 24 小时由该决定覆盖，演示与 AC-5 按 48。
+    provenance:
+      source_kind: human_statement
+      source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+      observed_at: '2026-12-04T13:53:01+00:00'
+      evidence_strength: authoritative
+      extraction_method: recorded_user_reply
+    verification_refs:
+    - AC-5
+  - decision_id: accept-entry-fallback
+    kind: design_choice
+    status: answered_with_evidence
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-accept-page
+    conclusion: 推送不可达时由卡包页补拉待接受列表并显示待接受卡片。
+    rationale: 推送未实现；卡包页在进入时补拉当前账号的待接受列表并显示待接受卡片，作为推送不可达时的可达入口
+    provenance:
+      source_kind: requirement_material
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T04:55:17-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+    verification_refs:
+    - AC-1
+    - AC-2
+  - decision_id: key-usage-simulation
+    kind: design_choice
+    status: decided_with_authority
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-shared-detail-page
+    conclusion: 共享钥匙详情展示权限与有效期；解锁/闭锁只做本地模拟；真车开锁、凭据签发与设备上的能力不在本次做。
+    rationale: 用户 2026-12-04 明确把真实车主钥匙能力交上游，真车开锁、凭据签发与设备能力不在本次范围；本仓只保留展示与本地模拟。
+    provenance:
+      source_kind: human_statement
+      source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+      observed_at: '2026-12-04T13:53:01+00:00'
+      evidence_strength: authoritative
+      extraction_method: recorded_user_reply
+    verification_refs:
+    - AC-2
+  - decision_id: event-metrics
+    kind: design_choice
+    status: answered_with_evidence
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-events
+    conclusion: 建立发起、接受、撤销、失效四个统计点；分母与咨询量由外部取数。
+    rationale: 按 PRD 的四类事件建立发起、接受、撤销、失效四个统计点，只带车型类别、阶段与结果分类；15% 的分母与咨询量由外部取数
+    provenance:
+      source_kind: requirement_material
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T04:55:17-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+    verification_refs:
+    - NFR-OBS-1
+    - AC-24
+  - decision_id: switch-gating
+    kind: design_choice
+    status: answered_with_evidence
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-owner-card
+    conclusion: 开关默认关闭，只挡新增分享；既有分享仍可管理与使用。
+    rationale: 开关默认关闭，只挡新增分享；车主卡、管理页与已生效分享仍可用，避免开关关闭把已有钥匙锁死
+    provenance:
+      source_kind: requirement_reading
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T05:00:12-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+    verification_refs:
+    - AC-10
+  - decision_id: account-scope-source
+    kind: design_choice
+    status: answered_with_evidence
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-account-scope
+    conclusion: AccountManager 在登录时写入不可逆的账号作用域标识，草稿与仓储查询都带它。
+    rationale: 现有 AccountService 只有展示账号与登录态；新增账号作用域标识并在登录/退出时维护，草稿与查询都用它隔离，不把展示账号当身份。
+    provenance:
+      source_kind: code
+      source_ref: 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+      observed_at: '2026-12-04T13:10:00Z'
+      evidence_strength: observed
+      extraction_method: source_read
+    verification_refs:
+    - AC-6
+    - AC-8
+  - decision_id: mock-store-persistence
+    kind: design_choice
+    status: decided_with_authority
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-mock-store
+    conclusion: 允许测试期以最小字段落盘模拟车云状态，只作测试替身、不含完整账号，真实网关接入后移除；重启接着办，换账号必须清掉。
+    rationale: 用户 2026-12-04 明确接受测试替身落盘，同时要求行为不变：重启恢复续办、换账号清除；SR 的「钥匙类数据不落盘」由测试替身边界与真实网关接入后移除来约束。
+    provenance:
+      source_kind: human_statement
+      source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+      observed_at: '2026-12-04T13:53:01+00:00'
+      evidence_strength: authoritative
+      extraction_method: recorded_user_reply
+    verification_refs:
+    - AC-6
+    - BD-1
+  - decision_id: unknown-result-recovery
+    kind: design_choice
+    status: answered_with_evidence
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-setup-page
+    conclusion: 真实草稿与在途同键只留在进程内，合成夹具可在测试恢复。未知态以同键同参数重试，或以权威查证恢复。没有原键且权威查证不可用时停发，不能生成新键或改参数另发。
+    rationale: '`attempted` 布尔不能区分明确失败与结果未知；新增 in-flight 状态，结果未知时冻结参数，查询或重试证明终结后才允许编辑；明确失败才换新键。'
+    provenance:
+      source_kind: requirement_material
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T04:55:17-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+    verification_refs:
+    - AC-6
+    - BD-1
+  - decision_id: two-account-verification
+    kind: design_choice
+    status: decided_with_authority
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-repository
+    conclusion: 按模拟边界验：两个账号作用域的仓储/单测加真机单账号种子；真实跨设备与推送联调另算，这次不算验过。
+    rationale: 用户 2026-12-04 明确接受模拟边界，并要求真实跨设备与推送单独联调、不计入本次已验；AC-1/K2 保留原句，本仓只标模拟可验部分。
+    provenance:
+      source_kind: human_statement
+      source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+      observed_at: '2026-12-04T13:53:01+00:00'
+      evidence_strength: authoritative
+      extraction_method: recorded_user_reply
+    verification_refs:
+    - AC-1
+    - AC-2
+  - decision_id: short-account-display
+    kind: design_choice
+    status: answered_with_evidence
+    owner: 端侧设计
+    target_ref: view:development/node:key-sharing-repository
+    conclusion: 短账号不显示原值，统一显示「已绑定账号」；长账号用 MaskUtil 脱敏。
+    rationale: MaskUtil 对长度不超过 4 的账号原样返回，不能当已脱敏；分享场景新增展示封装，短标识退化为不含原值的文案。
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/facts/component-profile.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+    verification_refs:
+    - AC-8
+  - decision_id: open-boundaries
+    kind: design_choice
+    status: answered_with_evidence
+    owner: 安全评审 + 车厂谈判 + 出行产品组
+    conclusion: 再分享与长期离线强制下线保持未定；本期不实现入口，也不写成已定。
+    rationale: PRD 第五节明确这两件本期不做结论，分别等安全评审与车厂结论。
+    provenance:
+      source_kind: requirement_reading
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T05:00:12-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+    verification_refs:
+    - AC-5
+  gaps:
+  - gap_id: revoke-grace-conflict
+    status: not_applicable
+    owner: 出行产品组（产品负责人）+ 车云系统设计（端云接口负责方）
+    needed_by: 已裁决
+    unlock_condition: 用户已选择 48 小时（对方设备卡片收回），车辆侧自车云确认受理撤销起拒绝；PRD/SR/模拟/AC-5 按 48 同步
+    resolution: 2026-12-04 用户原话：「宽限按 48 小时，指对方设备上的卡片多久收回；车辆那边一撤销就拒绝，这个不变。」
+    provenance:
+      source_kind: human_statement
+      source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+      observed_at: '2026-12-04T13:53:01+00:00'
+      evidence_strength: authoritative
+      extraction_method: recorded_user_reply
+  - gap_id: owner-key-capability
+    status: not_applicable
+    owner: 钱包端工程 + 出行产品组（产品负责人）
+    needed_by: 上游能力接入时
+    unlock_condition: 本仓用演示车主卡 + 无钥匙 fixture；真实车主钥匙能力交上游，真车开锁、凭据签发与设备能力不在本次做
+    resolution: 2026-12-04 用户原话：「本仓用演示车主卡承载分享入口，真实车主钥匙能力交上游；真车开锁、凭据签发和设备上的能力不在本次做。」
+    provenance:
+      source_kind: human_statement
+      source_ref: doc/features/ISSUE-206/AR/story-src/answers/人工答复-v2.md
+      observed_at: '2026-12-04T13:53:01+00:00'
+      evidence_strength: authoritative
+      extraction_method: recorded_user_reply
+  - gap_id: pending-share-discovery
+    status: open_decision
+    owner: 车云 + 出行产品组（产品负责人）
+    needed_by: 推送联调前
+    unlock_condition: 提供待接受列表查询或推送协议、字段与到达时机；本设计暂以卡包页补拉模拟数据
+    provenance:
+      source_kind: requirement_material
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T04:55:17-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+  - gap_id: contacts-picker
+    status: open_decision
+    owner: 钱包端工程（系统权限）
+    needed_by: 真机联调前
+    unlock_condition: 接入系统通讯录选择器、权限申请与隐私声明；本设计暂用本地联系人表
+    provenance:
+      source_kind: requirement_reading
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T05:00:12-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+  - gap_id: permission-level-values
+    status: open_decision
+    owner: 车云系统设计（端云接口负责方）
+    needed_by: 车云端云联调前
+    unlock_condition: 确认 permissionLevel 的取值集合与未知值处理；本设计用本地枚举映射并保留原值
+    provenance:
+      source_kind: requirement_material
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T04:55:17-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+  - gap_id: share-status-values
+    status: open_decision
+    owner: 车云系统设计（端云接口负责方）
+    needed_by: 车云端云联调前
+    unlock_condition: 确认列表返回中作废与到期的 wire 取值与字段；本设计用本地六状态映射
+    provenance:
+      source_kind: requirement_material
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T04:55:17-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+  - gap_id: permission-labels
+    status: open_decision
+    owner: 车云系统设计（端云接口负责方）+ 出行产品组（产品负责人）
+    needed_by: 车云端云联调前
+    unlock_condition: 提供权限档位文案下发接口与字段；本设计暂用 WalletMain 资源文案
+    provenance:
+      source_kind: requirement_material
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T04:55:17-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+  - gap_id: event-denominator
+    status: open_decision
+    owner: 数据分析 + 车云
+    needed_by: 上线观察
+    unlock_condition: 提供车钥匙用户分母、咨询量口径、用户级去重键与统计责任；本端只提供发起/接受/撤销/失效事件
+    provenance:
+      source_kind: requirement_reading
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T05:00:12-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+  - gap_id: real-vehicle-control
+    status: open_decision
+    owner: 车厂云
+    needed_by: 车辆控制联调前
+    unlock_condition: 提供解锁/闭锁接口、凭据校验与失败语义；本设计只做本地模拟
+    provenance:
+      source_kind: requirement_reading
+      source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md
+      observed_at: '2026-12-04T05:00:12-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+  - gap_id: reshare
+    status: open_decision
+    owner: 安全评审 + 出行产品组（产品负责人）
+    needed_by: 安全评审结论
+    unlock_condition: 确认被分享人能否再分享；安全评审前保持未定，不实现入口，不写成已禁止
+    provenance:
+      source_kind: requirement_reading
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T05:00:12-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+  - gap_id: force-offline
+    status: open_decision
+    owner: 车厂谈判 + 出行产品组（产品负责人）
+    needed_by: 车厂结论
+    unlock_condition: 确认极端离线强制下线策略；车厂结论前保持未定，本期不实现强制下线
+    provenance:
+      source_kind: requirement_reading
+      source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+      observed_at: '2026-12-04T05:00:12-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+  - gap_id: component-assets
+    status: open_decision
+    knowledge_state: unknown
+    owner: 工程 / 组件资产负责人
+    needed_by: 施工前
+    unlock_condition: 提供 doc/component-index.yaml 与 doc/component-catalog.yaml 后按五级选型复用组件；本设计复用现有 CommUI 容器与系统图标
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/facts/component-profile.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+    verification_refs:
+    - provider:component-assets
+  - gap_id: draft-storage-protection
+    status: open_decision
+    owner: 安全/隐私 + 钱包端工程
+    needed_by: 施工前
+    unlock_condition: 安全与账号平台确认受保护存储、账号作用域和期限，车云确认在途同键或权威检索能力，再启用真实跨进程续办
+    provenance:
+      source_kind: knowledge
+      source_ref: doc/extensions/devops/knowledge/facts/component-profile.md
+      observed_at: '2026-12-04T13:00:00Z'
+      evidence_strength: inferred
+      extraction_method: read_and_apply
+  - gap_id: idempotency-query
+    status: open_decision
+    owner: 车云系统设计（端云接口负责方）
+    needed_by: 车云端云联调前
+    unlock_condition: 提供按幂等键查询创建结果或确认服务端幂等重试语义；本设计在模拟存储中提供查询，真实接口待定
+    provenance:
+      source_kind: requirement_material
+      source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+      observed_at: '2026-12-04T04:55:17-08:00'
+      evidence_strength: observed
+      extraction_method: imported_file_observation
+  - gap_id: real-account-id
+    status: open_decision
+    owner: 账号能力 + 钱包端工程
+    needed_by: 生产接入前
+    unlock_condition: 账号能力提供稳定、不可逆的账号作用域标识；演示用固定测试作用域，生产不能用展示账号代替
+    provenance:
+      source_kind: code
+      source_ref: 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+      observed_at: '2026-12-04T13:10:00Z'
+      evidence_strength: observed
+      extraction_method: source_read
+relations:
+- relation_id: rel-owner-card
+  from: view:logical/node:owner-key
+  to: view:development/node:key-sharing-owner-card
+  relation_type: realized_by
+  owner: 端侧设计
+  provenance:
+    source_kind: requirement_reading
+    source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+    observed_at: '2026-12-04T05:00:12-08:00'
+    evidence_strength: observed
+    extraction_method: imported_file_observation
+  verification_refs:
+  - AC-9
+- relation_id: rel-share-repo
+  from: view:logical/node:key-share
+  to: view:development/node:key-sharing-repository
+  relation_type: owned_by
+  owner: 端侧设计
+  provenance:
+    source_kind: requirement_material
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T04:55:17-08:00'
+    evidence_strength: observed
+    extraction_method: imported_file_observation
+  verification_refs:
+  - AC-1
+  - AC-7
+- relation_id: rel-scenario-owner
+  from: view:scenarios/node:scenario-owner-share
+  to: view:runtime/flow:key-sharing-state
+  relation_type: exercised_by
+  owner: 产品
+  provenance:
+    source_kind: requirement_reading
+    source_ref: doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md
+    observed_at: '2026-12-04T05:00:12-08:00'
+    evidence_strength: observed
+    extraction_method: imported_file_observation
+  verification_refs:
+  - AC-1
+- relation_id: rel-scenario-grantee
+  from: view:scenarios/node:scenario-grantee-accept
+  to: view:runtime/flow:key-sharing-state
+  relation_type: exercised_by
+  owner: 产品
+  provenance:
+    source_kind: requirement_reading
+    source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md
+    observed_at: '2026-12-04T05:00:12-08:00'
+    evidence_strength: observed
+    extraction_method: imported_file_observation
+  verification_refs:
+  - AC-2
+- relation_id: rel-setup-contract
+  from: view:development/node:key-sharing-setup-page
+  to: contract:key-sharing-create
+  relation_type: consumes
+  owner: 端侧设计
+  provenance:
+    source_kind: requirement_material
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T04:55:17-08:00'
+    evidence_strength: observed
+    extraction_method: imported_file_observation
+  verification_refs:
+  - AC-1
+  - AC-6
+- relation_id: rel-accept-contract
+  from: view:development/node:key-sharing-accept-page
+  to: contract:key-sharing-accept
+  relation_type: consumes
+  owner: 端侧设计
+  provenance:
+    source_kind: requirement_material
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T04:55:17-08:00'
+    evidence_strength: observed
+    extraction_method: imported_file_observation
+  verification_refs:
+  - AC-2
+contracts:
+- contract_id: key-sharing-create
+  owner: 车云系统设计（端云接口负责方）
+  needed_by: 车云端云联调
+  provenance:
+    source_kind: requirement
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T13:20:00Z'
+    evidence_strength: authoritative
+    extraction_method: design_authoring
+  must:
+  - text: 契约只新增，不改既有字段；未知权限与状态值按错误处理并保留原值
+    source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+    verify: ut
+  operation:
+    operation_id: createKeySharing
+    direction: wallet_to_car_cloud
+    version: '2.1'
+    method: createKeySharing
+    description: 钱包向车云创建分享，车云协调车厂云签发；同一幂等标识重复请求返回同一条分享，车厂云签发失败时不留关系。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/operation
+    verification_refs:
+    - AC-1
+    - AC-6
+  request_dto:
+    dto_id: CreateKeySharingRequest
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/request
+    verification_refs:
+    - AC-1
+    fields:
+    - field_id: vehicleId
+      type: string
+      required: true
+      nullable: false
+      semantics: 车辆标识，必传
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/request/fields/0
+      verification_refs:
+      - AC-1
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: granteeId
+      type: string
+      required: true
+      nullable: false
+      semantics: 被分享人账号标识，必传
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/request/fields/1
+      verification_refs:
+      - AC-1
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: permissionLevel
+      type: string
+      required: true
+      nullable: false
+      semantics: 车云权限档位，取值由车云档位定义
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/request/fields/2
+      verification_refs:
+      - AC-1
+      - AC-11
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: validUntil
+      type: string
+      required: true
+      nullable: false
+      semantics: ISO 8601 有效期截止
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/request/fields/3
+      verification_refs:
+      - AC-1
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: idempotencyKey
+      type: string
+      required: true
+      nullable: false
+      semantics: 幂等标识，同一标识返回同一条分享
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/request/fields/4
+      verification_refs:
+      - AC-6
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  response_dto:
+    dto_id: CreateKeySharingResponse
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/response
+    verification_refs:
+    - AC-1
+    fields:
+    - field_id: shareId
+      type: string
+      required: true
+      nullable: false
+      semantics: 分享标识
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/response/fields/0
+      verification_refs:
+      - AC-1
+      - AC-7
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: status
+      type: string
+      required: true
+      nullable: false
+      semantics: 创建成功固定为 pending
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/response/fields/1
+      verification_refs:
+      - AC-1
+      - AC-7
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  mappings:
+  - mapping_id: create-vehicle-id
+    target_field: KeySharingDraft.vehicleId
+    kind: direct
+    source_fields:
+    - vehicleId
+    rule: 原样写入草稿车辆标识。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/create/0
+    verification_refs:
+    - AC-1
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: create-grantee-id
+    target_field: KeySharingDraft.granteeId
+    kind: direct
+    source_fields:
+    - granteeId
+    rule: 原样写入草稿被分享人标识。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/create/1
+    verification_refs:
+    - AC-1
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: create-permission
+    target_field: KeySharingDraft.permissionLevel
+    kind: derivation
+    source_fields:
+    - permissionLevel
+    rule: 把车云档位字符串映射为本地 PermissionLevel 枚举；未知取值保存在 permissionLevelRaw 并按契约错误处理。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/create/2
+    verification_refs:
+    - AC-11
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: create-valid-until
+    target_field: KeySharingDraft.validUntil
+    kind: direct
+    source_fields:
+    - validUntil
+    rule: 原样写入 ISO 8601 截止时间。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/create/3
+    verification_refs:
+    - AC-1
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: create-idempotency
+    target_field: KeySharingDraft.idempotencyKey
+    kind: direct
+    source_fields:
+    - idempotencyKey
+    rule: 原样写入草稿幂等标识，重试沿用同一值。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/create/4
+    verification_refs:
+    - AC-6
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: create-share-id
+    target_field: KeyShare.shareId
+    kind: direct
+    source_fields:
+    - shareId
+    rule: 原样写入分享标识。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/create/5
+    verification_refs:
+    - AC-1
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: create-status
+    target_field: KeyShare.status
+    kind: derivation
+    source_fields:
+    - status
+    rule: pending 映射为 KeyShareStatus.PENDING；未知取值保存在 statusRaw 并按契约错误处理。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/create/6
+    verification_refs:
+    - AC-1
+    - AC-7
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/errors
+    verification_refs:
+    - BD-1
+  idempotency:
+    key_field: idempotencyKey
+    scope: 同一车辆、同一被分享人、同一权限与有效期的一次创建尝试
+    replay_behavior: 同一幂等标识重复请求返回同一条分享，不重复建立；车厂云签发失败时不留下分享关系。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/idempotency
+    verification_refs:
+    - AC-6
+    - BD-1
+  nfr:
+    notes: 用户确认发出时调用；不轮询；失败可重试。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/createKeySharing/nfr
+    verification_refs:
+    - AC-14
+- contract_id: key-sharing-accept
+  owner: 车云系统设计（端云接口负责方）
+  needed_by: 车云端云联调
+  provenance:
+    source_kind: requirement
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T13:20:00Z'
+    evidence_strength: authoritative
+    extraction_method: design_authoring
+  must:
+  - text: 契约只新增，不改既有字段；未知凭据或状态值按错误处理并保留原值
+    source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+    verify: ut
+  operation:
+    operation_id: acceptKeySharing
+    direction: wallet_to_car_cloud
+    version: '2.1'
+    method: acceptKeySharing
+    description: 被分享人接受待接受分享，触发车厂云向接受方设备下发凭据；凭据失败保持待接受，可重试。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/acceptKeySharing/operation
+    verification_refs:
+    - AC-2
+  request_dto:
+    dto_id: AcceptKeySharingRequest
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/acceptKeySharing/request
+    verification_refs:
+    - AC-2
+    fields:
+    - field_id: shareId
+      type: string
+      required: true
+      nullable: false
+      semantics: 分享标识，必传
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/acceptKeySharing/request/fields/0
+      verification_refs:
+      - AC-2
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  response_dto:
+    dto_id: AcceptKeySharingResponse
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/acceptKeySharing/response
+    verification_refs:
+    - AC-2
+    fields:
+    - field_id: credentialStatus
+      type: string
+      required: true
+      nullable: false
+      semantics: 凭据状态，issued 或 failed
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/acceptKeySharing/response/fields/0
+      verification_refs:
+      - AC-2
+      - BD-2
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: status
+      type: string
+      required: true
+      nullable: false
+      semantics: 分享状态，active 或 pending
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/acceptKeySharing/response/fields/1
+      verification_refs:
+      - AC-2
+      - BD-2
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  mappings:
+  - mapping_id: accept-share-id
+    target_field: KeyShare.shareId
+    kind: direct
+    source_fields:
+    - shareId
+    rule: 原样写入分享标识。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/accept/0
+    verification_refs:
+    - AC-2
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: accept-credential-status
+    target_field: KeyShare.credentialStatus
+    kind: derivation
+    source_fields:
+    - credentialStatus
+    rule: issued 映射为 CredentialStatus.ISSUED，failed 映射为 CredentialStatus.FAILED。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/accept/1
+    verification_refs:
+    - AC-2
+    - BD-2
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: accept-status
+    target_field: KeyShare.status
+    kind: derivation
+    source_fields:
+    - status
+    rule: active 映射为 ACTIVE，pending 映射为 PENDING；其它取值保存在 statusRaw 并按契约错误处理。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/accept/2
+    verification_refs:
+    - AC-2
+    - BD-2
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/acceptKeySharing/errors
+    verification_refs:
+    - BD-2
+  idempotency:
+    key_field: shareId
+    scope: 同一分享的一次接受尝试
+    replay_behavior: 重复接受同一分享不产生第二条分享；凭据下发失败保持 pending，可重试。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/acceptKeySharing/idempotency
+    verification_refs:
+    - AC-2
+    - BD-2
+  nfr:
+    notes: 接受页主按钮触发；不轮询；失败留在待接受。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/acceptKeySharing/nfr
+    verification_refs:
+    - AC-14
+- contract_id: key-sharing-quota
+  owner: 车云系统设计（端云接口负责方）
+  needed_by: 车云端云联调
+  provenance:
+    source_kind: requirement
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T13:20:00Z'
+    evidence_strength: authoritative
+    extraction_method: design_authoring
+  must:
+  - text: 契约只新增，不改既有字段；未知配额原因按可空处理
+    source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+    verify: ut
+  operation:
+    operation_id: queryKeySharingQuota
+    direction: wallet_to_car_cloud
+    version: '2.1'
+    method: queryKeySharingQuota
+    description: 按车辆查询剩余可分享数与现有分享摘要；进入分享设置或管理页时调用。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/operation
+    verification_refs:
+    - AC-4
+  request_dto:
+    dto_id: QueryKeySharingQuotaRequest
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/request
+    verification_refs:
+    - AC-4
+    fields:
+    - field_id: vehicleId
+      type: string
+      required: true
+      nullable: false
+      semantics: 车辆标识，必传
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/request/fields/0
+      verification_refs:
+      - AC-4
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  response_dto:
+    dto_id: QueryKeySharingQuotaResponse
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/response
+    verification_refs:
+    - AC-4
+    fields:
+    - field_id: canShare
+      type: boolean
+      required: true
+      nullable: false
+      semantics: 是否还能发起分享
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/response/fields/0
+      verification_refs:
+      - AC-4
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: remaining
+      type: integer
+      required: true
+      nullable: false
+      semantics: 剩余可分享数
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/response/fields/1
+      verification_refs:
+      - AC-4
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: reason
+      type: string
+      required: false
+      nullable: true
+      semantics: 满额时的可读原因
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/response/fields/2
+      verification_refs:
+      - AC-4
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: shares
+      type: object[]
+      required: true
+      nullable: false
+      semantics: 现有分享摘要列表，每项含 shareId 与 status
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/response/fields/3
+      verification_refs:
+      - AC-4
+      - AC-7
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  mappings:
+  - mapping_id: quota-vehicle-id
+    target_field: KeySharingRepository.queryQuota.vehicleId
+    kind: direct
+    source_fields:
+    - vehicleId
+    rule: 作为查询入参使用。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/quota/0
+    verification_refs:
+    - AC-4
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: quota-can-share
+    target_field: ShareQuota.canShare
+    kind: direct
+    source_fields:
+    - canShare
+    rule: 原样写入是否可发起。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/quota/1
+    verification_refs:
+    - AC-4
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: quota-remaining
+    target_field: ShareQuota.remaining
+    kind: direct
+    source_fields:
+    - remaining
+    rule: 原样写入剩余名额。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/quota/2
+    verification_refs:
+    - AC-4
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: quota-reason
+    target_field: ShareQuota.reason
+    kind: direct
+    source_fields:
+    - reason
+    rule: 原样写入可读原因，可空。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/quota/3
+    verification_refs:
+    - AC-4
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: quota-shares
+    target_field: ShareQuota.shares
+    kind: derivation
+    source_fields:
+    - shares
+    rule: 逐项取 shareId 与 status 生成 ShareSummary 列表。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/quota/4
+    verification_refs:
+    - AC-4
+    - AC-7
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/errors
+    verification_refs:
+    - AC-4
+  idempotency:
+    key_field: none
+    scope: 只读查询
+    replay_behavior: 重复查询返回当前配额与分享摘要，不产生副作用。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/idempotency
+    verification_refs:
+    - AC-4
+  nfr:
+    notes: 每个页面进入查询一次，不轮询；失败保留上一次可见状态并提示重试。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingQuota/nfr
+    verification_refs:
+    - AC-14
+- contract_id: key-sharing-permission
+  owner: 车云系统设计（端云接口负责方）
+  needed_by: 车云端云联调
+  provenance:
+    source_kind: requirement
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T13:20:00Z'
+    evidence_strength: authoritative
+    extraction_method: design_authoring
+  must:
+  - text: 契约只新增，不改既有字段；未知档位按原值提示并请用户重选
+    source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+    verify: ut
+  operation:
+    operation_id: queryGranteePermission
+    direction: wallet_to_car_cloud
+    version: '2.1'
+    method: queryGranteePermission
+    description: 按车辆与被分享人查询可用权限档位；换对象重新查询，上一次结果不作数。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/operation
+    verification_refs:
+    - AC-11
+  request_dto:
+    dto_id: QueryGranteePermissionRequest
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/request
+    verification_refs:
+    - AC-11
+    fields:
+    - field_id: vehicleId
+      type: string
+      required: true
+      nullable: false
+      semantics: 车辆标识，必传
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/request/fields/0
+      verification_refs:
+      - AC-11
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: granteeId
+      type: string
+      required: true
+      nullable: false
+      semantics: 被分享人账号标识，必传
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/request/fields/1
+      verification_refs:
+      - AC-11
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  response_dto:
+    dto_id: QueryGranteePermissionResponse
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/response
+    verification_refs:
+    - AC-11
+    fields:
+    - field_id: shareable
+      type: boolean
+      required: true
+      nullable: false
+      semantics: 该对象是否可分享
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/response/fields/0
+      verification_refs:
+      - AC-11
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: permissionLevels
+      type: string[]
+      required: true
+      nullable: false
+      semantics: 可用权限档位；不可分享时为空
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/response/fields/1
+      verification_refs:
+      - AC-11
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: reason
+      type: string
+      required: false
+      nullable: true
+      semantics: 不可分享时的可读原因
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/response/fields/2
+      verification_refs:
+      - AC-11
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  mappings:
+  - mapping_id: permission-vehicle-id
+    target_field: KeySharingRepository.queryGranteePermission.vehicleId
+    kind: direct
+    source_fields:
+    - vehicleId
+    rule: 作为查询入参使用。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/permission/0
+    verification_refs:
+    - AC-11
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: permission-grantee-id
+    target_field: KeySharingRepository.queryGranteePermission.granteeId
+    kind: direct
+    source_fields:
+    - granteeId
+    rule: 作为查询入参使用。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/permission/1
+    verification_refs:
+    - AC-11
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: permission-shareable
+    target_field: GranteePermission.shareable
+    kind: direct
+    source_fields:
+    - shareable
+    rule: 原样写入是否可分享。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/permission/2
+    verification_refs:
+    - AC-11
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: permission-levels
+    target_field: GranteePermission.permissionLevels
+    kind: derivation
+    source_fields:
+    - permissionLevels
+    rule: 逐项映射为本地 PermissionLevel；未知值保留原值并提示重选。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/permission/3
+    verification_refs:
+    - AC-11
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: permission-reason
+    target_field: GranteePermission.reason
+    kind: direct
+    source_fields:
+    - reason
+    rule: 原样写入可读原因，可空。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/permission/4
+    verification_refs:
+    - AC-11
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/errors
+    verification_refs:
+    - AC-11
+  idempotency:
+    key_field: none
+    scope: 只读查询
+    replay_behavior: 重复查询返回当前可用档位，不产生副作用。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/idempotency
+    verification_refs:
+    - AC-11
+  nfr:
+    notes: 选定对象时查询一次；换对象重查；失败不呈现旧档位。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryGranteePermission/nfr
+    verification_refs:
+    - AC-11
+- contract_id: key-sharing-revoke
+  owner: 车云系统设计（端云接口负责方）
+  needed_by: 车云端云联调
+  provenance:
+    source_kind: requirement
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T13:20:00Z'
+    evidence_strength: authoritative
+    extraction_method: design_authoring
+  must:
+  - text: 契约只新增，不改既有字段；宽限窗取响应值，不硬编码
+    source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+    verify: ut
+  operation:
+    operation_id: revokeKeySharing
+    direction: wallet_to_car_cloud
+    version: '2.1'
+    method: revokeKeySharing
+    description: 车主撤销分享；在线即时失效，离线进入撤销中并返回宽限窗。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/revokeKeySharing/operation
+    verification_refs:
+    - AC-5
+  request_dto:
+    dto_id: RevokeKeySharingRequest
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/revokeKeySharing/request
+    verification_refs:
+    - AC-5
+    fields:
+    - field_id: shareId
+      type: string
+      required: true
+      nullable: false
+      semantics: 分享标识，必传
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/revokeKeySharing/request/fields/0
+      verification_refs:
+      - AC-5
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  response_dto:
+    dto_id: RevokeKeySharingResponse
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/revokeKeySharing/response
+    verification_refs:
+    - AC-5
+    fields:
+    - field_id: status
+      type: string
+      required: true
+      nullable: false
+      semantics: revoked 或 revoking
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/revokeKeySharing/response/fields/0
+      verification_refs:
+      - AC-5
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+    - field_id: graceHours
+      type: integer
+      required: false
+      nullable: true
+      semantics: revoking 时的宽限小时数
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/revokeKeySharing/response/fields/1
+      verification_refs:
+      - AC-5
+      - BD-4
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  mappings:
+  - mapping_id: revoke-share-id
+    target_field: KeyShare.shareId
+    kind: direct
+    source_fields:
+    - shareId
+    rule: 原样写入分享标识。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/revoke/0
+    verification_refs:
+    - AC-5
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: revoke-status
+    target_field: KeyShare.status
+    kind: derivation
+    source_fields:
+    - status
+    rule: revoked 映射为 REVOKED，revoking 映射为 REVOKING；其它取值保存原值并提示。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/revoke/1
+    verification_refs:
+    - AC-5
+    - BD-4
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: revoke-grace-hours
+    target_field: KeyShare.graceHours
+    kind: direct
+    source_fields:
+    - graceHours
+    rule: 原样写入宽限小时数，可空。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/revoke/2
+    verification_refs:
+    - AC-5
+    - BD-4
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/revokeKeySharing/errors
+    verification_refs:
+    - AC-5
+  idempotency:
+    key_field: shareId
+    scope: 同一分享的一次撤销尝试
+    replay_behavior: 重复撤销同一分享返回当前状态，不产生第二条失效指令。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/revokeKeySharing/idempotency
+    verification_refs:
+    - AC-5
+  nfr:
+    notes: 用户确认撤销时调用；不轮询；车辆侧自撤销发起即拒绝该钥匙。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/revokeKeySharing/nfr
+    verification_refs:
+    - AC-5
+- contract_id: key-sharing-list
+  owner: 车云系统设计（端云接口负责方）
+  needed_by: 车云端云联调
+  provenance:
+    source_kind: requirement
+    source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+    observed_at: '2026-12-04T13:20:00Z'
+    evidence_strength: authoritative
+    extraction_method: design_authoring
+  must:
+  - text: 业务身份只交协议对端；展示、日志和事件在采集前隔离敏感值。当前生产仅内存；合成夹具与账号切换清理单独验证。
+    source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+    verify: ut
+  operation:
+    operation_id: queryKeySharingList
+    direction: wallet_to_car_cloud
+    version: '2.1'
+    method: queryKeySharingList
+    description: 按车辆查询分享列表，返回状态、权限、有效期与脱敏对方标识；进入管理页时调用。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingList/operation
+    verification_refs:
+    - AC-7
+    - AC-8
+  request_dto:
+    dto_id: QueryKeySharingListRequest
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingList/request
+    verification_refs:
+    - AC-7
+    fields:
+    - field_id: vehicleId
+      type: string
+      required: true
+      nullable: false
+      semantics: 车辆标识，必传
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingList/request/fields/0
+      verification_refs:
+      - AC-7
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  response_dto:
+    dto_id: QueryKeySharingListResponse
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingList/response
+    verification_refs:
+    - AC-7
+    fields:
+    - field_id: items
+      type: object[]
+      required: true
+      nullable: false
+      semantics: 分享列表，每项含 shareId、status、permissionLevel、validUntil、granteeMasked
+      source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingList/response/fields/0
+      verification_refs:
+      - AC-7
+      - AC-8
+      provenance:
+        source_kind: requirement_material
+        source_ref: doc/features/ISSUE-206/.backups/local/SR/design-直接-v1.md
+        observed_at: '2026-12-04T04:55:17-08:00'
+        evidence_strength: observed
+        extraction_method: imported_file_observation
+  mappings:
+  - mapping_id: list-vehicle-id
+    target_field: KeySharingRepository.queryShareList.vehicleId
+    kind: direct
+    source_fields:
+    - vehicleId
+    rule: 作为查询入参使用。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/list/0
+    verification_refs:
+    - AC-7
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  - mapping_id: list-items
+    target_field: KeySharingRepository.queryShareList.items
+    kind: derivation
+    source_fields:
+    - items
+    rule: 逐项取 shareId、status、permissionLevel、validUntil、granteeMasked 生成 KeyShareListItem 列表；不回填完整账号。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/mappings.yaml#/list/1
+    verification_refs:
+    - AC-7
+    - AC-8
+    provenance:
+      source_kind: design_record
+      source_ref: doc/features/ISSUE-206/blueprint/component-blueprint.yaml
+      observed_at: '2026-12-04T13:15:00Z'
+      evidence_strength: inferred
+      extraction_method: design_authoring
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingList/errors
+    verification_refs:
+    - AC-7
+  idempotency:
+    key_field: none
+    scope: 只读查询
+    replay_behavior: 重复查询返回当前列表，不产生副作用。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingList/idempotency
+    verification_refs:
+    - AC-7
+  nfr:
+    notes: 每次进入管理页重拉；不缓存列表；失败显示网络失败态。
+    source_ref: doc/features/ISSUE-206/blueprint/contracts/se-interfaces.yaml#/queryKeySharingList/nfr
+    verification_refs:
+    - AC-7
+derived_results:
+- result_id: graph:sequence-create
+  kind: sequence_diagram
+  input_revision: 1
+  source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
+  decision_fingerprint: sha256:2f804e0035ff58bf8e1d2260e616e61161962e91beef6f2e2dd7ded19cb4e887
+  status: stale
+  superseded_by_revision: 1
+- result_id: graph:sequence-accept
+  kind: sequence_diagram
+  input_revision: 1
+  source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
+  decision_fingerprint: sha256:2f804e0035ff58bf8e1d2260e616e61161962e91beef6f2e2dd7ded19cb4e887
+  status: stale
+  superseded_by_revision: 1
+- result_id: graph:sequence-revoke
+  kind: sequence_diagram
+  input_revision: 1
+  source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
+  decision_fingerprint: sha256:2f804e0035ff58bf8e1d2260e616e61161962e91beef6f2e2dd7ded19cb4e887
+  status: stale
+  superseded_by_revision: 1
+providers:
+- provider_id: current-facts-discovery
+  definition: 当前事实发现接缝：读取代码、schema、接口、配置、测试与项目知识，逐项保留 provenance 和冲突
+  consumer: blueprint-author
+  provider: static-current-facts-reader
+  requirement: required
+  authority_rule: Code, schema, interface, config, and tests are current-state authority.
+  source_rule: Every assertion carries source_ref and source revision when available.
+  missing_behavior: 缺事实时保留 unknown 并写明缺哪项证据
+  replacement_behavior: 同源重扫，相关 P1 结果过期
+  exit_behavior: 丢弃临时检索，保留 provenance
+  conflict_behavior: 保留双方来源与 owner，禁止 last-write-wins
+  available: true
+  writes:
+  - canonical_blueprint_input
+- provider_id: se-manual-contracts
+  definition: 端云接口契约转写接缝：把 SR 的 operation、DTO、映射、错误、幂等与 NFR 转成项目内可解析来源
+  consumer: blueprint-author
+  provider: static-se-contract-reader
+  requirement: required
+  authority_rule: Authorized SE or contract owner is external-contract authority.
+  source_rule: Every contract segment carries source_ref, verification ref, and provenance.
+  missing_behavior: 缺字段时保留 unknown，不编造 wire 字段
+  replacement_behavior: 来源换版时重建转写并使相关映射过期
+  exit_behavior: 保留已核片段与缺口
+  conflict_behavior: 回原文判错侧，保留双方
+  available: true
+  writes:
+  - canonical_blueprint_input
+- provider_id: app-design-lens
+  definition: App 4+1 设计视角接缝：回答模块边界、能力接缝、生产者消费者、状态所有者、初始化、生命周期、发布订阅、UI 刷新与恢复
+  consumer: blueprint-author
+  provider: static-app-design-lens
+  requirement: required
+  authority_rule: Lens is not fact authority and cannot override inputs.
+  source_rule: Projection cites inputs, viewpoint contract, and lens rule version.
+  missing_behavior: 无设计视角时返回 unsupported/missing design lens
+  replacement_behavior: 同 profile 重读当前视角
+  exit_behavior: 保留已完成的视角答案
+  conflict_behavior: 输入优先，视角不能覆盖事实
+  available: true
+  writes:
+  - canonical_blueprint_input
+- provider_id: independent-design-questioning
+  definition: 独立设计质询接缝：隔离读者先读评审投影正文答八问，再核源
+  consumer: blueprint-author
+  provider: static-questioning-reader
+  requirement: required
+  authority_rule: Questioning is not fact or decision authority.
+  source_rule: Answers cite isolated blueprint, evidence package, and registered external inputs.
+  missing_behavior: 无隔离读者时停在质询步骤
+  replacement_behavior: 原读者不可续话时另请隔离读者
+  exit_behavior: 保留原回复与复核记录
+  conflict_behavior: 真实否定不丢弃，交设计负责方
+  available: true
+  writes:
+  - canonical_blueprint_input
+- provider_id: conventions-knowledge
+  definition: 工程惯例知识接缝：读取 doc/conventions.md 的适用条目
+  consumer: blueprint-author
+  provider: static-conventions-reader
+  requirement: optional
+  authority_rule: Project conventions are stable knowledge input, not current-code authority.
+  source_rule: Applicable facts cite the configured conventions file and exact heading id.
+  missing_behavior: 默认路径无文件且未显式配置记不涉及
+  replacement_behavior: 惯例文件恢复后重取
+  exit_behavior: 丢弃临时读取
+  conflict_behavior: 源码优先并保留冲突
+  available: false
+  missing_disposition: not_applicable
+  writes:
+  - canonical_blueprint_input
+- provider_id: component-assets
+  definition: 组件资产选型接缝：读取 doc/component-index.yaml 与 component-catalog.yaml
+  consumer: blueprint-author
+  provider: static-component-assets-reader
+  requirement: optional
+  authority_rule: Source is component fact authority; curation is human selection guidance.
+  source_rule: Selection evidence cites the configured component index or catalog; component_ref identifies the
+    asset.
+  missing_behavior: 有 UI 却缺索引时记 unknown 并留 gap
+  replacement_behavior: 索引提供后重扫并按五级选型
+  exit_behavior: 丢弃临时检索
+  conflict_behavior: 源码优先并保留策展冲突
+  available: false
+  missing_disposition: unknown
+  writes:
+  - canonical_blueprint_input
+quality_attributes:
+- qa_id: AC-31
+  category: ux
+  requirement: 深色主题与大字体下车辆信息与主按钮可读可点；权限文案写人话
+  landing: 新增 WalletMain dark 颜色；页面使用 fp 与弹性布局；权限档位用资源文案
+  source_ref: doc/features/ISSUE-206/.backups/local/UX/README-聚合-v1.md#三、可读性要求
+  verification_refs:
+  - AC-31
+- qa_id: AC-28
+  category: resource
+  requirement: 图标复用系统 SymbolGlyph；字符串先复用再新增，中英文齐备
+  landing: 新增字符串约 40 条，无新增图片与 SDK；翻译清单交 DLV-01
+  source_ref: doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-02
+  verification_refs:
+  - AC-28
+- qa_id: AC-20
+  category: security
+  requirement: 完整账号与手机号不出现在页面、日志、事件与草稿展示
+  landing: 仓储与页面统一用 MaskUtil；短账号显示「已绑定账号」；事件白名单排除账号与车牌；真实业务数据仅在内存，生产跨进程续办登记 gap:draft-storage-protection
+  source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+  verification_refs:
+  - AC-8
+- qa_id: AC-14
+  category: performance
+  requirement: 配额、列表与待接受只在页面进入时查询一次，不轮询；模拟存储只在业务变更时写入
+  landing: 卡包/管理页 onPageShow 查询；仓储不做后台定时器；mock store 每次业务变更写最小记录
+  source_ref: doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
+  verification_refs:
+  - AC-14
+- qa_id: NFR-OBS-1
+  category: observability
+  requirement: 发起、接受、撤销、失效四类事件可算且同点位同次尝试不重复
+  landing: KeySharingEvents 与 KeySharingChartCodes；结果分类与描述随事件带
+  source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+  verification_refs:
+  - NFR-OBS-1
+  - AC-24
+- qa_id: NFR-RTL-1
+  category: ux
+  requirement: RTL 语言下界面镜像正确
+  landing: 使用 start/end 与 Start/End，不写 left/right
+  source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+  verification_refs:
+  - AC-31
+- qa_id: AC-12
+  category: compatibility
+  requirement: 不改既有端云接口字段与错误码；新增状态与权限值待联调确认
+  landing: 新契约与映射只新增；未知值按错误处理并保留原值
+  source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+  verification_refs:
+  - AC-1
+  - AC-2
+- qa_id: AC-17
+  category: robustness
+  requirement: 清除数据后不崩溃；重复点击不产生第二条分享或重复接受
+  landing: 草稿丢失时仍可打开设置页；有确认无在途的依据才可重新发起。创建与接受按原键/原分享标识防重。
+  source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+  verification_refs:
+  - AC-6
+  - BD-1
+  - BD-2
+data_domains:
+- data_domain_id: key-sharing
+  usage: 分享关系、状态、配额与草稿，用于发起、接受、管理与撤销
+  retention: 分享关系在车云；端侧列表不缓存；测试替身只存最小记录并在真实网关接入后移除；草稿保留到发出成功、退出登录或清除数据
+  isolation: 草稿按账号作用域隔离；页面只显示脱敏标识；不跨账号带出
+  cleanup: 发出成功清除草稿；退出登录清除；清除应用数据后重建；分享关系按车云有效期与撤销清理
+  security: 页面、日志、事件与草稿展示使用 MaskUtil；短账号不显示原值；草稿只留续办必需字段；完整账号只在业务请求中传给车云；真实业务数据仅在内存，生产跨进程续办登记 gap:draft-storage-protection
+story_details:
+- id: detail-draft-policy
+  kind: data_policy
+  title: 分享草稿的保留、隔离与清理
+  evidence_refs:
+  - view:development/node:key-sharing-draft-store
+  - decision:draft-persistence
+  body: '草稿包含车辆标识、账号作用域、被分享人标识与昵称、权限、有效期选项、自定义截止、幂等标识、请求状态与更新时间。
+
+    请求状态分为未发出、结果未知与明确失败；结果未知时冻结参数，只允许同幂等键查询或重试。
+
+    按账号作用域隔离，退出登录清除；发出成功清除；应用数据清除后仍可进设置。确认无在途才开放空表单的提交；原键和权威查证都缺时仅可查看，等待处理。
+
+    草稿只用于续办，不缓存分享列表；完整账号只作为业务请求参数传给车云，不在草稿展示中还原。
+
+    模拟车云状态保存在单独的 KeySharingMockStore 中，仅作为测试替身跨进程保留最小分享记录、待接受索引与幂等映射，不含完整账号；不代表客户端列表缓存；真实网关接入后移除。
+
+    模拟存储只在创建、接受、撤销与账号切换时写入，单次写最小记录，不轮询，不按页面进入写。
+
+    '
+- id: detail-config
+  kind: configuration
+  title: 分享功能开关与权限文案
+  evidence_refs:
+  - view:development/node:key-sharing-owner-card
+  - gap:permission-labels
+  - decision:switch-gating
+  body: 'KeySharingConstants.SHARING_ENABLED 默认 false。关闭后不能发起新分享；车主钥匙卡与分享管理仍可查看与撤销既有分享，
+
+    已生效的共享钥匙仍可使用。权限档位文案在演示中使用 WalletMain 资源；真实环境由车云配置下发，接口与字段待 gap:permission-labels 解锁。
+
+    '
+- id: detail-state-machine
+  kind: special_design
+  title: 分享六状态与时间边界
+  evidence_refs:
+  - view:logical/node:key-share
+  - view:development/node:key-sharing-manage-page
+  - decision:revoke-grace-parameter
+  body: '六状态互斥：待接受、生效、已作废、已到期、撤销中、已撤销。待接受在创建后 72 小时未接受转已作废；
+
+    待接受只等接受或到时作废；生效在 validUntil 到点后转已到期；撤销时对方在线直接已撤销，
+
+    离线进入撤销中并在 graceHours 后或对方回网后转已撤销。
+
+    作废与到期由车云状态返回，端侧不用本地定时器改状态；列表每次进入重拉。撤销宽限按用户裁决的 48 小时（对方设备卡片收回），车辆侧自车云确认受理撤销起拒绝。
+
+    '
+- id: detail-idempotency
+  kind: special_design
+  title: 创建幂等与结果未知
+  evidence_refs:
+  - view:development/node:key-sharing-repository
+  - decision:draft-persistence
+  - view:development/node:key-sharing-draft-store
+  body: '进入分享设置时从草稿读取或新建幂等标识；首次发出前参数变化沿用同一标识。实际发出后，在进程内保留未知状态和同键；只有合成测试替身可落盘；
+
+    结果未知时只允许同幂等标识查询或重试，不允许改参数后重发；查询证明这次请求已结束且未建立，或返回明确失败后，
+
+    才允许修改参数并生成新标识。创建成功后清除草稿；被分享人接受使用 shareId 做幂等范围，重复接受不产生第二条分享。
+
+    模拟车云提供按幂等键查询，无权威查询时须有原键和原参数才可按车云协议同键重试；原键和权威查证都缺失时停发（gap:idempotency-query）。
+
+    '
+- id: detail-permission-mapping
+  kind: special_design
+  title: 对象关系与权限档位
+  evidence_refs:
+  - view:logical/node:grantee-permission
+  - gap:permission-level-values
+  body: '钱包不判断谁是家庭成员；对象与车辆的关系由车云维护。选定对象后调用 queryGranteePermission 取得可用档位，
+
+    换对象重新查询，上一次结果不作数；已选档位不在新列表时清空并要求重选。演示仓储以本地联系人数据模拟关系。
+
+    permissionLevel 的 wire 取值集合待联调确认，端侧用本地枚举映射并保留原值用于错误提示。
+
+    '
+- id: detail-enums
+  kind: special_design
+  title: 本地枚举与未知值
+  evidence_refs:
+  - view:logical/node:key-share
+  - view:logical/node:grantee-permission
+  - gap:permission-level-values
+  - gap:share-status-values
+  body: '本地枚举不冒充 wire 值：PermissionLevel 取 FULL / LOCK_ONLY；KeyShareStatus 取 PENDING / ACTIVE / VOIDED / EXPIRED
+    / REVOKING / REVOKED；
+
+    CredentialStatus 取 ISSUED / FAILED；DraftRequestState 取 NOT_SENT / SENT_UNKNOWN / DEFINITIVE_FAILED。
+
+    wire 字符串到本地枚举的映射由联调确认；未知值不丢弃，保存在 permissionLevelRaw / statusRaw / permissionLevelsRaw 中，按可展示错误提示，
+
+    让用户重选或重试。未知值不得被当作成功，也不得静默归入某个已知档位。
+
+    '
+- id: detail-accept
+  kind: special_design
+  title: 接受与共享钥匙展示
+  evidence_refs:
+  - view:development/node:key-sharing-accept-page
+  - view:development/node:key-sharing-shared-detail-page
+  - decision:key-usage-simulation
+  body: '接受页展示车辆、车主昵称、权限范围与有效期，只有添加到钱包一个主动作，不设拒绝；不添加则保持待接受，72 小时后作废。
+
+    接受成功进入卡包；卡包按当前账号重查已接受共享钥匙列表；接受响应同时带回凭据状态与分享状态，凭据失败保持待接受，网络未知不显示成功也不显示失败。
+
+    共享钥匙详情展示权限与有效期，权限外功能不出现而不是置灰。解锁/闭锁在本演示走本地模拟，
+
+    真实车辆控制由车厂云提供，接口待 gap:real-vehicle-control 解锁。
+
+    '
+- id: detail-events
+  kind: event
+  title: 分享发起成功率
+  evidence_refs:
+  - view:development/node:key-sharing-events
+  - decision:event-metrics
+  body: '衡量发出分享后成功建立分享的比例：创建成功次数 / 创建尝试次数；统计窗口为自然日；本端只报每次尝试，用户级去重由数据分析按去重键完成；
+
+    每次上报带失败分类（配额、网络、车云拒绝、参数非法）；打点在分享流程的提交创建。
+
+    本端只提供发起事件与尝试次数；用户级分子、分母、去重键由车云/数据分析提供；咨询量由客服/运营按车云/数据分析提供的口径统计（gap:event-denominator）。
+
+
+    | 统计点 | 业务动作 | 实际适用结果 | 本端获知时机 | 已有覆盖或新增 | 代码现状 |
+
+    |---|---|---|---|---|---|
+
+    | 分享流程 / 提交创建 | 点发出分享 | 成功 / 配额拒绝 / 网络失败 / 车云拒绝 | createKeySharing 响应或本地配额预检 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes
+    |
+
+    '
+- id: detail-events-accept
+  kind: event
+  title: 分享接受成功率
+  evidence_refs:
+  - view:development/node:key-sharing-events
+  - decision:event-metrics
+  body: '衡量被分享人接受后成功取得凭据的比例：接受成功次数 / 接受尝试次数；窗口为自然日；
+
+    每次上报带凭据失败分类；打点在接受流程的添加到钱包。
+
+    推送到达率不作为本需求验收项。
+
+
+    | 统计点 | 业务动作 | 实际适用结果 | 本端获知时机 | 已有覆盖或新增 | 代码现状 |
+
+    |---|---|---|---|---|---|
+
+    | 接受流程 / 添加到钱包 | 点添加到钱包 | 成功 / 凭据失败 / 网络失败 / 分享已失效 | acceptKeySharing 响应 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes
+    |
+
+    '
+- id: detail-events-revoke
+  kind: event
+  title: 分享撤销成功率
+  evidence_refs:
+  - view:development/node:key-sharing-events
+  - decision:event-metrics
+  body: '衡量发起撤销后进入已撤销或撤销中的比例：撤销受理次数 / 撤销尝试次数；窗口为自然日；
+
+    每次上报带是否离线与宽限窗；打点在管理流程的撤销。
+
+    在线与离线都算受理，撤销中不是失败。
+
+
+    | 统计点 | 业务动作 | 实际适用结果 | 本端获知时机 | 已有覆盖或新增 | 代码现状 |
+
+    |---|---|---|---|---|---|
+
+    | 管理流程 / 撤销 | 点撤销 | 已撤销 / 撤销中 / 网络失败 / 车云拒绝 | revokeKeySharing 响应 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes |
+
+    '
+- id: detail-events-expire
+  kind: event
+  title: 分享失效到达率
+  evidence_refs:
+  - view:development/node:key-sharing-events
+  - decision:event-metrics
+  body: '衡量创建的分享在观察窗口内进入终态失效的比例：(已作废 + 已到期 + 已撤销) / 创建的分享数；
+
+    窗口按创建后 180 天，排除主动重发；终态以车云列表状态为准；打点在列表查询与状态变更回读。
+
+    本端只记录已知状态；车云不可达时不计入本次统计，下次回读再记，能力是否可算待车云确认。
+
+
+    | 统计点 | 业务动作 | 实际适用结果 | 本端获知时机 | 已有覆盖或新增 | 代码现状 |
+
+    |---|---|---|---|---|---|
+
+    | 分享流程 / 列表回读 | 进入分享管理 | 已作废 / 已到期 / 已撤销 / 仍生效 | queryShareList 响应 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes |
+
+    '
+- id: detail-acceptance-map
+  kind: special_design
+  title: 机器验收编号与原始编号映射
+  evidence_refs:
+  - view:development/node:key-sharing-setup-page
+  - view:development/node:key-sharing-manage-page
+  body: 'AC-1 ↔ AC-K1、AC-2 ↔ AC-K2、AC-3 ↔ AC-K3、AC-4 ↔ AC-K4、AC-5 ↔ AC-K5、AC-6 ↔ AC-K6、
+
+    AC-7 ↔ AC-K7、AC-8 ↔ AC-K8、AC-9 ↔ AC-K9、AC-10 ↔ AC-K10、AC-11 ↔ AC-K11。
+
+    AC-12 起是原 NFR 条目，按能力落点的机器编号；Story 继续使用原始 AC-K 编号与含义，本映射只用于施工单位的机器验收。
+
+    NFR-OBS-1 与 NFR-RTL-1 仅作为质量属性引用，不是独立验收条目。
+
+    '
+generated_graphs:
+- graph_id: graph:journey-sharing
+  format: mermaid
+  source_view_id: scenarios
+  content: "flowchart LR\n  A[\"车主打开卡包\"]\n  B[\"进入分享设置\"]\n  C[\"选对象并查询权限\"]\n  D[\"选权限与有效期\"]\n  E[\"发出分享\"]\n\
+    \  F[\"分享管理看待接受\"]\n  G[\"被分享人打开待接受\"]\n  H[\"添加到钱包\"]\n  I[\"共享钥匙详情\"]\n  J[\"撤销或重发\"]\n  A --> B\n  B -->\
+    \ C\n  C --> D\n  D --> E\n  E --> F\n  F --> G\n  G --> H\n  H --> I\n  F --> J\n"
+  node_refs:
+  - view:scenarios/node:scenario-owner-share
+  - view:scenarios/node:scenario-grantee-accept
+  - view:scenarios/node:scenario-manage-revoke
+  relation_refs: []
+- graph_id: graph:roles-sharing
+  format: mermaid
+  source_view_id: logical
+  content: "flowchart LR\n  R[\"车主\"]\n  O[\"车主钥匙卡\"]\n  S[\"分享设置页\"]\n  P[\"分享管理页\"]\n  G[\"被分享人\"]\n  A[\"接受页\"\
+    ]\n  K[\"共享钥匙详情\"]\n  H[\"KeySharingRepository\"]\n  R --> O\n  O --> S\n  S --> P\n  P --> R\n  G --> A\n \
+    \ A --> K\n  S --> H\n  P --> H\n  A --> H\n  K --> H\n"
+  node_refs:
+  - view:logical/node:owner-key
+  - view:logical/node:shared-key
+  - view:development/node:key-sharing-repository
+  relation_refs: []
+- graph_id: graph:sequence-create
+  format: mermaid
+  source_view_id: runtime
+  content: |
+    sequenceDiagram
+      actor Owner as 车主
+      participant Setup as 分享设置页
+      participant Store as 草稿存储
+      participant Repo as KeySharingRepository
+      participant Cloud as 车云（模拟）
+      Owner->>Setup: 选对象、权限与有效期
+      Setup->>Store: 当前进程保留草稿与幂等键
+      Owner->>Setup: 点发出分享
+      Setup->>Repo: createShare(draft)
+      Repo->>Cloud: createKeySharing(vehicleId, granteeId, permissionLevel, validUntil, idempotencyKey)
+      Note over Repo,Cloud: 模拟车厂云预签发结果
+      alt 创建成功
+        Cloud-->>Repo: shareId + pending
+        Repo-->>Setup: 分享已建立
+        Setup->>Store: 清除草稿
+        Setup-->>Owner: 进入分享管理并显示待接受
+      else 预签发明确失败
+        Cloud-->>Repo: 明确失败，回滚后无可见分享关系
+        Repo-->>Setup: 保留当前输入
+        Setup-->>Owner: 提示失败，可再次提交
+      else 响应未到，结果未知
+        Repo-->>Setup: 确认中，保留同键和原参数
+        Setup-->>Owner: 有原键按同键继续，否则等待权威核对
+      end
+  node_refs:
+  - view:development/node:key-sharing-setup-page
+  - view:development/node:key-sharing-repository
+  - view:development/node:key-sharing-draft-store
+  relation_refs: []
+- graph_id: graph:sequence-accept
+  format: mermaid
+  source_view_id: runtime
+  content: "sequenceDiagram\n  actor Grantee as 被分享人\n  participant Pack as 卡包页\n  participant Accept as 接受页\n \
+    \ participant Repo as KeySharingRepository\n  participant Cloud as 车云（模拟）\n  Grantee->>Pack: 打开卡包\n  Pack->>Repo:\
+    \ queryPendingShares(accountScope)\n  Repo-->>Pack: 待接受分享\n  Grantee->>Accept: 点待接受卡片\n  Accept->>Repo: queryShareDetail(shareId,\
+    \ accountScope)\n  Repo-->>Accept: 车辆、权限与有效期\n  Grantee->>Accept: 点添加到钱包\n  Accept->>Repo: acceptShare(shareId,\
+    \ accountScope)\n  Repo->>Cloud: acceptKeySharing(shareId)\n  alt 设备凭据下发成功\n    Cloud-->>Repo: issued + active\n\
+    \    Repo-->>Accept: 接受成功\n    Accept-->>Grantee: 进入共享钥匙详情\n  else 设备凭据下发失败\n    Cloud-->>Repo: failed + pending\n\
+    \    Repo-->>Accept: 保持待接受\n    Accept-->>Grantee: 提示可重试\n  end\n"
+  node_refs:
+  - view:development/node:key-sharing-accept-page
+  - view:development/node:key-sharing-shared-detail-page
+  - view:development/node:key-sharing-repository
+  relation_refs: []
+- graph_id: graph:sequence-revoke
+  format: mermaid
+  source_view_id: runtime
+  content: "sequenceDiagram\n  actor Owner as 车主\n  participant Manage as 分享管理页\n  participant Repo as KeySharingRepository\n\
+    \  participant Cloud as 车云（模拟）\n  Owner->>Manage: 点撤销并确认\n  Manage->>Repo: revokeShare(shareId)\n  Repo->>Cloud:\
+    \ revokeKeySharing(shareId)\n  alt 对方在线\n    Cloud-->>Repo: revoked\n    Repo-->>Manage: 已撤销\n    Manage-->>Owner:\
+    \ 列表显示已撤销\n  else 对方离线\n    Cloud-->>Repo: revoking + graceHours\n    Repo-->>Manage: 撤销中与48 小时宽限说明\n    Manage-->>Owner:\
+    \ 车辆侧自车云确认受理撤销起拒绝该钥匙\n  end\n"
+  node_refs:
+  - view:development/node:key-sharing-manage-page
+  - view:development/node:key-sharing-repository
+  relation_refs: []
+source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
+decision_fingerprint: sha256:4dada28cc546627b163c4a5383c66f88d380e576657edfea100bd4c8a325236c

@@ -1,0 +1,1549 @@
+files:
+- 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/components/OwnerKeyCard.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/components/PendingShareCard.ets
+- 02-Feature/WalletMain/src/main/ets/shared/constant/KeySharingConstants.ets
+- 02-Feature/WalletMain/src/main/resources/base/element/string.json
+- 02-Feature/WalletMain/src/main/resources/base/element/color.json
+- 02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/components/KeySharingContactPickerSheet.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/components/KeySharingPermissionOptions.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/components/KeySharingValidityPicker.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/ShareDraft.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/GranteePermission.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingManagePage.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/components/ShareRecordRow.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/KeyShare.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingAcceptPage.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/SharedKey.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/pages/SharedKeyDetailPage.ets
+- 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/KeyShareListItem.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/KeyShareRecord.ets
+- 02-Feature/WalletMain/src/main/ets/shared/utils/KeySharingMask.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/ShareSummary.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/ShareQuota.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/OwnerKey.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/KeySharingEnums.ets
+- 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingDraftStore.ets
+- 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingMockStore.ets
+- 02-Feature/WalletMain/src/main/ets/shared/ha/KeySharingChartCodes.ets
+- 02-Feature/WalletMain/src/main/ets/shared/ha/KeySharingEvents.ets
+- 02-Feature/WalletMain/src/main/resources/base/element/float.json
+- 02-Feature/WalletMain/src/main/resources/dark/element/color.json
+- 01-Product/Phone/src/main/ets/pages/index.ets
+- 02-Feature/WalletMain/src/main/ets/index.ets
+- 04-BusinessBase/AccountManager/src/main/ets/domain/service/AccountService.ets
+- 04-BusinessBase/AccountManager/src/main/ets/shared/constant/AccountConstants.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/interaction/KeySharingSetupOperates.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/interaction/KeySharingSetupInteraction.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/interaction/KeySharingSetupContext.ets
+interfaces:
+- class: KeySharingRepository
+  file: 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+  methods:
+  - name: queryOwnerKey
+    params:
+    - name: accountScope
+      type: string
+    return: Promise<OwnerKey | null>
+    async: true
+  - name: queryQuota
+    params:
+    - name: vehicleId
+      type: string
+    - name: accountScope
+      type: string
+    return: Promise<ShareQuota>
+    async: true
+    must:
+    - &id001
+      text: 新增 create/accept 契约不改既有字段，未知权限与状态值按契约错误处理并保留原值
+      source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+      verify: ut
+    - &id002
+      text: 不新增或修改车云错误码，失败沿用返回码并分类提示
+      source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-02
+      verify: ut
+    - &id003
+      text: 进入设置页查询一次配额与权限，不轮询
+      source_ref: doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
+      verify: ut
+    - &id004
+      text: 业务身份只交协议对端；展示、日志和事件在采集前隔离敏感值。当前生产仅内存；合成夹具与账号切换清理单独验证。
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+  - name: queryGranteePermission
+    params:
+    - name: vehicleId
+      type: string
+    - name: granteeId
+      type: string
+    return: Promise<GranteePermission>
+    async: true
+    must:
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+  - name: createShare
+    params:
+    - name: draft
+      type: ShareDraft
+    return: Promise<KeyShare>
+    async: true
+    must:
+    - *id001
+    - *id002
+    - *id003
+    - &id005
+      text: 发出按钮防重，结果未知只允许同幂等键重试
+      source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+      verify: ut
+    - *id004
+    - &id006
+      text: 仓储失败用 Logger 记录可定位上下文，不重复记录
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      verify: ut
+    - &id007
+      text: 发起、接受、撤销、失效按流程与结果落点，同点位同次尝试只报一次
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+      verify: ut
+    - &id008
+      text: 事件字段按项目协议取值，来源与缺席条件写清
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+      verify: ut
+    - &id009
+      text: 新增事件与内码在 KeySharingChartCodes 登记，不改既有含义
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-06
+      verify: ut
+  - name: acceptShare
+    params:
+    - name: shareId
+      type: string
+    - name: accountScope
+      type: string
+    return: Promise<KeyShare>
+    async: true
+    must:
+    - *id001
+    - *id002
+    - *id003
+    - *id005
+    - *id004
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+  - name: revokeShare
+    params:
+    - name: shareId
+      type: string
+    - name: accountScope
+      type: string
+    return: Promise<KeyShare>
+    async: true
+    must:
+    - *id001
+    - *id002
+    - *id003
+    - *id005
+    - *id004
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+  - name: queryShareList
+    params:
+    - name: vehicleId
+      type: string
+    - name: accountScope
+      type: string
+    return: Promise<KeyShareListItem[]>
+    async: true
+    must:
+    - *id001
+    - *id002
+    - *id003
+    - *id005
+    - *id004
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+  - name: queryPendingShares
+    params:
+    - name: accountScope
+      type: string
+    return: Promise<SharedKey[]>
+    async: true
+  - name: querySharedKeys
+    params:
+    - name: accountScope
+      type: string
+    return: Promise<SharedKey[]>
+    async: true
+  - name: queryShareDetail
+    params:
+    - name: shareId
+      type: string
+    - name: accountScope
+      type: string
+    return: Promise<SharedKey | null>
+    async: true
+  - name: queryShareByIdempotencyKey
+    params:
+    - name: idempotencyKey
+      type: string
+    - name: accountScope
+      type: string
+    return: Promise<KeyShare | null>
+    async: true
+  - name: requestVehicleAction
+    params:
+    - name: shareId
+      type: string
+    - name: action
+      type: string
+    return: Promise<boolean>
+    async: true
+- class: KeySharingDraftStore
+  file: 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingDraftStore.ets
+  methods:
+  - name: load
+    params:
+    - name: accountScope
+      type: string
+    - name: vehicleId
+      type: string
+    return: Promise<DraftReadResult>
+    async: true
+    must:
+    - &id010
+      text: 清数据后仍可打开设置。已知未提交或已确认无在途才允许重新提交；在途未知且缺原键、无法权威查证时显示确认中，禁止再次提交。
+      source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-01
+      verify: ut
+    - *id004
+  - name: save
+    params:
+    - name: draft
+      type: ShareDraft
+    return: Promise<void>
+    async: true
+    must:
+    - *id004
+    - *id003
+  - name: clear
+    params:
+    - name: accountScope
+      type: string
+    - name: vehicleId
+      type: string
+    return: Promise<void>
+    async: true
+    must:
+    - *id004
+    - *id010
+- class: KeySharingMockStore
+  file: 02-Feature/WalletMain/src/main/ets/data/repository/KeySharingMockStore.ets
+  methods:
+  - name: loadRecords
+    params:
+    - name: accountScope
+      type: string
+    return: Promise<KeyShareRecord[]>
+    async: true
+  - name: saveRecords
+    params:
+    - name: accountScope
+      type: string
+    - name: records
+      type: KeyShareRecord[]
+    return: Promise<void>
+    async: true
+  - name: loadIdempotency
+    params:
+    - name: accountScope
+      type: string
+    return: Promise<Record<string, string>>
+    async: true
+  - name: saveIdempotency
+    params:
+    - name: accountScope
+      type: string
+    - name: records
+      type: Record<string, string>
+    return: Promise<void>
+    async: true
+  - name: clear
+    params:
+    - name: accountScope
+      type: string
+    return: Promise<void>
+    async: true
+- class: AccountService
+  file: 04-BusinessBase/AccountManager/src/main/ets/domain/service/AccountService.ets
+  methods:
+  - name: getAccountScopeId
+    params: []
+    return: string | undefined
+    async: false
+    description: 只返回账号平台已经提供的正式作用域，缺证时返回 undefined；模拟作用域在测试装配中注入。不可从展示账号反推。
+- class: KeySharingSetupOperates
+  file: 02-Feature/WalletMain/src/main/ets/presentation/interaction/KeySharingSetupOperates.ets
+  methods:
+  - name: resolveNextAction
+    params: []
+    type: method
+    return: void
+  pattern_roles:
+  - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    role: 动作表
+  - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    role: 动作枚举
+- class: KeySharingSetupInteraction
+  file: 02-Feature/WalletMain/src/main/ets/presentation/interaction/KeySharingSetupInteraction.ets
+  methods:
+  - name: doOperator
+    params: []
+    type: method
+    return: void
+  pattern_roles:
+  - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    role: 交互封装
+- class: KeySharingSetupContext
+  file: 02-Feature/WalletMain/src/main/ets/presentation/interaction/KeySharingSetupContext.ets
+  methods:
+  - name: clearPermission
+    params: []
+    type: method
+    return: void
+  pattern_roles:
+  - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    role: 上下文
+- class: KeySharingEvents
+  file: 02-Feature/WalletMain/src/main/ets/shared/ha/KeySharingEvents.ets
+  methods:
+  - name: settleCreate
+    description: 由业务操作持有结算身份。同一未决操作的同键重试、权威回读与迟到回调共用一次终态结算。明确失败之后用户主动再提交才获得新的尝试身份。
+    params:
+    - name: result
+      type: ConfirmedShareOutcome
+    return: void
+    must: &id011
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+  - name: settleAccept
+    description: 由业务操作持有结算身份。同一未决操作的同键重试、权威回读与迟到回调共用一次终态结算。明确失败之后用户主动再提交才获得新的尝试身份。
+    params:
+    - name: result
+      type: ConfirmedShareOutcome
+    return: void
+    must: *id011
+  - name: settleRevoke
+    description: 由业务操作持有结算身份。同一未决操作的同键重试、权威回读与迟到回调共用一次终态结算。明确失败之后用户主动再提交才获得新的尝试身份。
+    params:
+    - name: result
+      type: ConfirmedShareOutcome
+    return: void
+    must: *id011
+  - name: observeExpiry
+    description: 只对权威列表首次确认的同一关系终态结算一次；重复回读、离线或未观察不产生新结算。
+    params:
+    - name: result
+      type: ConfirmedShareOutcome
+    return: void
+    must: *id011
+data_models:
+- name: KeyShare
+  file: 02-Feature/WalletMain/src/main/ets/data/model/KeyShare.ets
+  kind: interface
+  fields:
+  - name: shareId
+    type: string
+    required: true
+  - name: accountScope
+    type: string
+    required: true
+  - name: vehicleId
+    type: string
+    required: true
+  - name: vehicleName
+    type: string
+    required: true
+  - name: granteeId
+    type: string
+    required: true
+  - name: granteeNickname
+    type: string
+    required: true
+  - name: granteeMaskedAccount
+    type: string
+    required: true
+  - name: permissionLevel
+    type: PermissionLevel
+    required: true
+  - name: permissionLevelRaw
+    type: string
+    required: false
+  - name: statusRaw
+    type: string
+    required: false
+  - name: validUntil
+    type: string
+    required: true
+  - name: acceptDeadline
+    type: string
+    required: true
+  - name: status
+    type: KeyShareStatus
+    required: true
+  - name: credentialStatus
+    type: CredentialStatus
+    required: false
+  - name: graceHours
+    type: number
+    required: false
+- name: KeyShareListItem
+  file: 02-Feature/WalletMain/src/main/ets/data/model/KeyShareListItem.ets
+  kind: interface
+  fields:
+  - name: shareId
+    type: string
+    required: true
+  - name: accountScope
+    type: string
+    required: true
+  - name: status
+    type: KeyShareStatus
+    required: true
+  - name: statusRaw
+    type: string
+    required: false
+  - name: permissionLevel
+    type: PermissionLevel
+    required: true
+  - name: permissionLevelRaw
+    type: string
+    required: false
+  - name: validUntil
+    type: string
+    required: true
+  - name: granteeMasked
+    type: string
+    required: true
+- name: KeyShareRecord
+  file: 02-Feature/WalletMain/src/main/ets/data/model/KeyShareRecord.ets
+  kind: interface
+  fields:
+  - name: shareId
+    type: string
+    required: true
+  - name: accountScope
+    type: string
+    required: true
+  - name: vehicleId
+    type: string
+    required: true
+  - name: status
+    type: string
+    required: true
+  - name: idempotencyKey
+    type: string
+    required: true
+- name: ShareDraft
+  file: 02-Feature/WalletMain/src/main/ets/data/model/ShareDraft.ets
+  kind: interface
+  fields:
+  - name: vehicleId
+    type: string
+    required: true
+  - name: accountScope
+    type: string
+    required: true
+  - name: granteeId
+    type: string
+    required: false
+  - name: granteeNickname
+    type: string
+    required: false
+  - name: permissionLevel
+    type: PermissionLevel
+    required: false
+  - name: permissionLevelRaw
+    type: string
+    required: false
+  - name: validityOption
+    type: ValidityOption
+    required: true
+  - name: customValidUntil
+    type: string
+    required: false
+  - name: idempotencyKey
+    type: string
+    required: true
+  - name: attempted
+    type: boolean
+    required: true
+  - name: requestState
+    type: DraftRequestState
+    required: true
+  - name: updatedAt
+    type: string
+    required: true
+- name: ShareQuota
+  file: 02-Feature/WalletMain/src/main/ets/data/model/ShareQuota.ets
+  kind: interface
+  fields:
+  - name: canShare
+    type: boolean
+    required: true
+  - name: remaining
+    type: number
+    required: true
+  - name: reason
+    type: string
+    required: false
+  - name: shares
+    type: ShareSummary[]
+    required: true
+- name: ShareSummary
+  file: 02-Feature/WalletMain/src/main/ets/data/model/ShareSummary.ets
+  kind: interface
+  fields:
+  - name: shareId
+    type: string
+    required: true
+  - name: status
+    type: KeyShareStatus
+    required: true
+  - name: statusRaw
+    type: string
+    required: false
+- name: GranteePermission
+  file: 02-Feature/WalletMain/src/main/ets/data/model/GranteePermission.ets
+  kind: interface
+  fields:
+  - name: shareable
+    type: boolean
+    required: true
+  - name: permissionLevels
+    type: PermissionLevel[]
+    required: true
+  - name: permissionLevelsRaw
+    type: string[]
+    required: false
+  - name: reason
+    type: string
+    required: false
+- name: OwnerKey
+  file: 02-Feature/WalletMain/src/main/ets/data/model/OwnerKey.ets
+  kind: interface
+  fields:
+  - name: vehicleId
+    type: string
+    required: true
+  - name: vehicleName
+    type: string
+    required: true
+  - name: hasKey
+    type: boolean
+    required: true
+  - name: ownerMaskedAccount
+    type: string
+    required: true
+- name: SharedKey
+  file: 02-Feature/WalletMain/src/main/ets/data/model/SharedKey.ets
+  kind: interface
+  fields:
+  - name: shareId
+    type: string
+    required: true
+  - name: accountScope
+    type: string
+    required: true
+  - name: vehicleName
+    type: string
+    required: true
+  - name: ownerNickname
+    type: string
+    required: true
+  - name: ownerMaskedAccount
+    type: string
+    required: true
+  - name: permissionLevel
+    type: PermissionLevel
+    required: true
+  - name: validUntil
+    type: string
+    required: true
+  - name: status
+    type: KeyShareStatus
+    required: true
+- name: DraftReadResult
+  file: 02-Feature/WalletMain/src/main/ets/data/model/ShareDraft.ets
+  fields:
+  - name: state
+    type: '''restored'' | ''empty'' | ''scope_mismatch'' | ''unreadable'' | ''unsupported'''
+  - name: draft
+    type: ShareDraft
+    optional: true
+    must:
+    - *id004
+state_management:
+- data: 分享状态、草稿与测试替身记录
+  scope: 当前账号作用域
+  decorator: AppStorage
+  holder: KeySharingRepository
+  module: WalletMain
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: ISSUE-206
+    revision: 1
+    source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+    artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+    target:
+      kind: flow
+      view_id: runtime
+      id: key-sharing-state
+  ordered_steps:
+  - 页面进入时按账号作用域加载当前账号的分享与草稿状态
+  - 创建、接受或撤销后写入模拟存储并递增发布修订号
+  - 页面按修订号刷新，不轮询
+  owner_ref: view:development/node:key-sharing-repository
+  contract_refs:
+  - contract:key-sharing-create
+  - contract:key-sharing-accept
+  - contract:key-sharing-quota
+  - contract:key-sharing-permission
+  - contract:key-sharing-revoke
+  - contract:key-sharing-list
+  mutations:
+  - mutation_id: create-share
+    kind: user
+    publication_ref: publication:shares-changed
+    recovery_ref: recovery:key-sharing-recovery
+  - mutation_id: accept-share
+    kind: user
+    publication_ref: publication:shares-changed
+    recovery_ref: recovery:key-sharing-recovery
+  - mutation_id: revoke-share
+    kind: user
+    publication_ref: publication:shares-changed
+    recovery_ref: recovery:key-sharing-recovery
+  - mutation_id: save-draft
+    kind: user
+    publication_ref: publication:draft-changed
+    recovery_ref: recovery:key-sharing-recovery
+  publications:
+  - publication_id: shares-changed
+  - publication_id: draft-changed
+  subscriptions:
+  - subscription_id: card-pack-revision
+    consumer_ref: consumer:card-pack
+    replay_or_snapshot: 首次加载完成后以当前修订号对齐
+    cleanup: 清除回调引用
+    publication_ref: publication:shares-changed
+  - subscription_id: manage-revision
+    consumer_ref: consumer:manage-page
+    replay_or_snapshot: 首次加载完成后以当前修订号对齐
+    cleanup: 清除回调引用
+    publication_ref: publication:shares-changed
+  - subscription_id: setup-draft
+    consumer_ref: consumer:setup-page
+    replay_or_snapshot: 首次读取草稿后以当前修订号对齐
+    cleanup: 清除回调引用
+    publication_ref: publication:draft-changed
+  - subscription_id: accept-revision
+    consumer_ref: consumer:accept-page
+    replay_or_snapshot: 首次加载完成后以当前修订号对齐
+    cleanup: 清除回调引用
+    publication_ref: publication:shares-changed
+  consumers:
+  - consumer_id: card-pack
+    initial_load_ref: initial-load:card-pack-load
+    update_ref: publication:shares-changed
+  - consumer_id: manage-page
+    initial_load_ref: initial-load:card-pack-load
+    update_ref: publication:shares-changed
+  - consumer_id: setup-page
+    initial_load_ref: initial-load:card-pack-load
+    update_ref: publication:draft-changed
+  - consumer_id: accept-page
+    initial_load_ref: initial-load:card-pack-load
+    update_ref: publication:shares-changed
+  - consumer_id: detail-page
+    initial_load_ref: initial-load:card-pack-load
+    update_ref: publication:shares-changed
+change_unit:
+  predicate_mappings:
+  - predicate_id: pred-owner-share
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    test_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingRepository.test.ets
+  - predicate_id: pred-grantee-accept
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    test_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingRepository.test.ets
+  - predicate_id: pred-manage-revoke
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    test_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingRepository.test.ets
+  - predicate_id: pred-cloud-contract
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    test_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingRepository.test.ets
+  - predicate_id: pred-recovery
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    test_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingRepository.test.ets
+  - predicate_id: pred-privacy
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    test_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingRepository.test.ets
+  - predicate_id: pred-entry
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    test_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingRepository.test.ets
+  provide_mappings:
+  - provide_id: provide-key-sharing
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    - 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingManagePage.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingAcceptPage.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/SharedKeyDetailPage.ets
+    test_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingRepository.test.ets
+  design_ref_mappings:
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-owner-card
+    implementation_refs:
+    - 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/components/OwnerKeyCard.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/components/PendingShareCard.ets
+    - planned:02-Feature/WalletMain/src/main/ets/shared/constant/KeySharingConstants.ets
+    - 02-Feature/WalletMain/src/main/resources/base/element/string.json
+    - 02-Feature/WalletMain/src/main/resources/base/element/color.json
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-setup-page
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/components/KeySharingContactPickerSheet.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/components/KeySharingPermissionOptions.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/components/KeySharingValidityPicker.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/ShareDraft.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/GranteePermission.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-manage-page
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingManagePage.ets
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/components/ShareRecordRow.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/KeyShare.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-accept-page
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingAcceptPage.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/SharedKey.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-shared-detail-page
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/SharedKeyDetailPage.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/SharedKey.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-repository
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/KeyShare.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/KeyShareListItem.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/KeyShareRecord.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/ShareSummary.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/ShareQuota.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/GranteePermission.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/OwnerKey.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/SharedKey.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/KeySharingEnums.ets
+    - planned:02-Feature/WalletMain/src/main/ets/shared/utils/KeySharingMask.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-draft-store
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingDraftStore.ets
+    - planned:02-Feature/WalletMain/src/main/ets/shared/constant/KeySharingConstants.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-mock-store
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingMockStore.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-events
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/shared/ha/KeySharingChartCodes.ets
+    - planned:02-Feature/WalletMain/src/main/ets/shared/ha/KeySharingEvents.ets
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-resources
+    implementation_refs:
+    - 02-Feature/WalletMain/src/main/resources/base/element/string.json
+    - 02-Feature/WalletMain/src/main/resources/base/element/color.json
+    - 02-Feature/WalletMain/src/main/resources/base/element/float.json
+    - planned:02-Feature/WalletMain/src/main/resources/dark/element/color.json
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-navigation
+    implementation_refs:
+    - 01-Product/Phone/src/main/ets/pages/index.ets
+    - 02-Feature/WalletMain/src/main/ets/index.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: development
+        id: key-sharing-account-scope
+    implementation_refs:
+    - 04-BusinessBase/AccountManager/src/main/ets/domain/service/AccountService.ets
+    - 04-BusinessBase/AccountManager/src/main/ets/shared/constant/AccountConstants.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: logical
+        id: key-share
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/KeyShare.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: logical
+        id: share-draft
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/ShareDraft.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: logical
+        id: share-quota
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/ShareQuota.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: logical
+        id: grantee-permission
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/GranteePermission.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: logical
+        id: owner-key
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/OwnerKey.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: logical
+        id: shared-key
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/model/SharedKey.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: scenarios
+        id: scenario-owner-share
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: scenarios
+        id: scenario-grantee-accept
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingAcceptPage.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: scenarios
+        id: scenario-manage-revoke
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingManagePage.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: deployment
+        id: wallet-hap
+    implementation_refs:
+    - 01-Product/Phone/src/main/ets/pages/index.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: flow
+        view_id: runtime
+        id: key-sharing-state
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: relation
+        id: rel-owner-card
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/components/OwnerKeyCard.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: relation
+        id: rel-share-repo
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: relation
+        id: rel-scenario-owner
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: relation
+        id: rel-scenario-grantee
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingAcceptPage.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: relation
+        id: rel-setup-contract
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: relation
+        id: rel-accept-contract
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingAcceptPage.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: contract
+        id: key-sharing-create
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: contract
+        id: key-sharing-accept
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: contract
+        id: key-sharing-quota
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: contract
+        id: key-sharing-permission
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: contract
+        id: key-sharing-revoke
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: contract
+        id: key-sharing-list
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: owner-entry-host
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: draft-persistence
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: revoke-grace-parameter
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: accept-entry-fallback
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: key-usage-simulation
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: event-metrics
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: switch-gating
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: account-scope-source
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: mock-store-persistence
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: unknown-result-recovery
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: two-account-verification
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: short-account-display
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: node
+        view_id: runtime
+        id: key-sharing-state
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  - design_ref:
+      artifact: component-blueprint@1
+      component_id: WalletForHMOS
+      blueprint_id: ISSUE-206
+      revision: 1
+      source_fingerprint: sha256:2aa56f95a3c1d6b7603686772276ab2d8a965c33bf11e0236f31662617bd9836
+      artifact_sha256: sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+      target:
+        kind: decision
+        id: open-boundaries
+    implementation_refs:
+    - planned:02-Feature/WalletMain/src/main/ets/data/repository/KeySharingRepository.ets
+    verification_refs:
+    - planned:02-Feature/WalletMain/src/ohosTest/ets/test/KeySharingFlow.test.ets
+  change_unit_ref:
+    artifact: change-unit@1
+    component_id: WalletForHMOS
+    blueprint_id: ISSUE-206
+    change_unit_id: cu-key-sharing
+    revision: 1
+    artifact_sha256: sha256:d687204880ba07427505452c619bb20d5d8584048bca03b56957ac632e6207d6
+modules:
+- name: Phone
+  layer: 01-Product
+  format: HAP
+  change_type: modify
+  package_path: 01-Product/Phone
+- name: WalletMain
+  layer: 02-Feature
+  format: HAR
+  change_type: modify
+  package_path: 02-Feature/WalletMain
+- name: AccountManager
+  layer: 04-BusinessBase
+  format: HAR
+  change_type: modify
+  package_path: 04-BusinessBase/AccountManager
+feature: cu-SVNTVUUtMjA2AGN1LWtleS1zaGFyaW5n
+source: derive.blueprint-contracts:sha256:c2370e40806cc4a25433b3b2c19bae206ff14eba6bb8c5eeb757761fb0709ff2:sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+module_dependencies: {}
+components:
+- name: KeySharingSetupPage
+  file: 02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingSetupPage.ets
+  must:
+  - &id012
+    text: 方向性参数用 start/end，文本对齐用 Start/End，不写 left/right
+    source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+    verify: ut
+  pattern_roles:
+  - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    role: 页面组件
+- name: KeySharingManagePage
+  file: 02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingManagePage.ets
+  must:
+  - *id012
+- name: KeySharingAcceptPage
+  file: 02-Feature/WalletMain/src/main/ets/presentation/pages/KeySharingAcceptPage.ets
+  must:
+  - *id012
+- name: SharedKeyDetailPage
+  file: 02-Feature/WalletMain/src/main/ets/presentation/pages/SharedKeyDetailPage.ets
+  must:
+  - *id012
+- name: OwnerKeyCard
+  file: 02-Feature/WalletMain/src/main/ets/presentation/components/OwnerKeyCard.ets
+  must:
+  - *id012
+resource_keys:
+  WalletMain:
+    string:
+    - key: key_sharing_result_confirming
+      description: 结果确认中的本地化提示及翻译清单条目
+      must:
+      - text: 新增文案列出待翻译字符串清单并跟踪回稿
+        source_ref: doc/extensions/devops/knowledge/constraints/deliverables.md#DLV-01
+        verify: review
+      - text: 新增字符串约 40 条、无新增图片与 SDK，构建后量化包体
+        source_ref: doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-02
+        verify: review
+      - text: 图标复用系统 SymbolGlyph，不新增图片
+        source_ref: doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-01
+        verify: review
+      - text: 新增文案按中文原文建条目，中英文齐备，优先复用
+        source_ref: doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-02
+        verify: review

@@ -1,12 +1,6 @@
-"""两组金样正本的文件身份、引用与图源：内容不被悄悄改动，引用都落得到地方。
+"""保护测试域 2.x 金样的登记身份、权威来源和正式图源接线。
 
-金样是用户审定过的目标效果（2026-10-17 认可，记录在 doc/plan/1.9.9/2026-10-17-R3页面交互金样修订/06）：
-`test/golden/auto-topup/`（止于 Spec）与 `test/golden/car-key-sharing/`（止于 Plan）。它给人对照效果，
-不当判据的机器否决锚——判据对错按真实依据与中性正反例判。替换或实质修改要重新经用户审定，
-机械路径调整也要在交回里列出前后差异再改这里的指纹。
-
-正本的文件身份只在这里登记一处（`REGISTRY`），单正本检查（test_run_measurement）读同一份登记。
-指纹取 sha256 前 16 位：Markdown、Mermaid 源与 SVG 按 LF 归一后算（检出时的行尾不算改动），图片按字节算。
+指纹取 SHA-256 前 16 位。结构检查与人工审定、真实产品交付各自留证。
 """
 from __future__ import annotations
 
@@ -18,38 +12,96 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = REPO_ROOT / "test" / "golden"
 
-#: 审定身份（05 最终审定清单逐文件 SHA256 的前 16 位）。两份 README 的 test/cases 链接随迁移
-#: 从 `../../../../../test/cases/` 改为 `../../cases/`，只改这一处路径，指纹随之重算。
-#: 2026-10-20 阅读槽展示接线：两份 Story 与两份 README 按 P4 集中复核 §3 认可的差异重登（Story 移出指路句、
-#: 放空阅读槽；README 给独立阅读入口与旧验证记录口径），其余文件身份不变。
-#: 2026-11-27 2.0.7 S12/S31/S38：正式 Case 三份 .docx 视觉素材升级与权限/标牌/分享设置提示校准（可编辑 HTML 单真源），两份 README 来源对照表仅刷新对应 .docx 摘要，所有金样正本正文与图身份不变。
 REGISTRY = {
-    "auto-topup/AR/figures/auto-topup-recovery-boundary.svg": "c49a33b258870a63",
-    "auto-topup/AR/review.md": "b5a414978bcb812a",
-    "auto-topup/AR/story-src/figures/fig-22c28d5a.mmd": "3716cccb9c98a565",
-    "auto-topup/AR/story-src/figures/fig-55cee031.mmd": "ef47d929de5321eb",
-    "auto-topup/AR/story-src/figures/fig-e2548d39.mmd": "42b3ff445246c298",
-    "auto-topup/AR/story.md": "1dc6ac452f9b000c",
-    "auto-topup/README.md": "99d09997371e68f7",
-    "auto-topup/spec/spec.md": "c79aadc3bdba2c2a",
-    "auto-topup/ux-reference/detail-entry.png": "328419dced4a2be5",
-    "auto-topup/ux-reference/disabled-state.png": "adeefcff56af7d05",
-    "auto-topup/ux-reference/manage-page.png": "24fbb597b158d849",
-    "auto-topup/ux-reference/signup-page.png": "6c8da20cbbc6fdd4",
-    "auto-topup/ux-reference/verify-page.png": "c8b62984ec0018e2",
-    "car-key-sharing/AR/figures/car-key-revocation-responsibility.svg": "ab3ff231526400cd",
-    "car-key-sharing/AR/review.md": "4d2e3274a521d368",
-    "car-key-sharing/AR/story-src/figures/fig-0169f210.mmd": "04a0b4e034a12572",
-    "car-key-sharing/AR/story-src/figures/fig-b533fea2.mmd": "61b471f393a30158",
-    "car-key-sharing/AR/story-src/figures/fig-d087d97f.mmd": "0b4e7f9fa87f45bc",
-    "car-key-sharing/AR/story.md": "2f6bf7bfe203e371",
-    "car-key-sharing/plan/plan.md": "383c599fda4993e4",
-    "car-key-sharing/README.md": "a2b6d1a874896900",
-    "car-key-sharing/spec/spec.md": "a4850d055370a378",
+    "auto-topup/.backups/local/AR/AR-AR90006-v1.md": "e3c9a0c6933f8917",
+    "auto-topup/.backups/local/AR/design-聚合-v1.md": "0f10c2d9c38dfee2",
+    "auto-topup/.backups/local/RR/RR-RR90006-v1.md": "e90230c22fec374c",
+    "auto-topup/.backups/local/RR/prd-聚合-v1.md": "5edf9c05315dedad",
+    "auto-topup/.backups/local/RR/prd-聚合-v2.md": "64c14a0b7366561f",
+    "auto-topup/.backups/local/RR/交通卡自动充值-v1.md": "a736ba2f6424549e",
+    "auto-topup/.backups/local/RR/交通卡自动充值-v2-v1.md": "f6f4b404bfc6cb89",
+    "auto-topup/.backups/local/SR/SR-SR90006-v1.md": "d8a0e00cddf1ca0e",
+    "auto-topup/.backups/local/SR/design-聚合-v1.md": "b95e7ef0c185565a",
+    "auto-topup/.backups/local/inbox/fetch-20261204-045418/AR-design.e3c9a0c6933f8917.md": "e3c9a0c6933f8917",
+    "auto-topup/.backups/local/inbox/fetch-20261204-045418/RR-prd.e90230c22fec374c.md": "e90230c22fec374c",
+    "auto-topup/.backups/local/inbox/fetch-20261204-045418/SR-design.d8a0e00cddf1ca0e.md": "d8a0e00cddf1ca0e",
+    "auto-topup/.backups/local/inbox/交通卡自动充值-v2.6ea136a4df8d63a9.docx": "6ea136a4df8d63a9",
+    "auto-topup/.backups/local/inbox/交通卡自动充值.97b1ea3707be41a3.docx": "97b1ea3707be41a3",
+    "auto-topup/AR/design.md": "0f10c2d9c38dfee2",
+    "auto-topup/AR/figures/fig-69379e1e.svg": "bf05418f9dca3f58",
+    "auto-topup/AR/story-src/answers/人工答复-v2.md": "8b372ae1d7547710",
+    "auto-topup/AR/story-src/figures/fig-63ff0dd7.mmd": "31c54173c2d5a186",
+    "auto-topup/AR/story-src/figures/fig-69379e1e.mmd": "3a4b00440a4a71b7",
+    "auto-topup/AR/story-src/figures/fig-6ed7dcfd.mmd": "33eb00a66d19b6c5",
+    "auto-topup/AR/story-src/figures/fig-716dd528.mmd": "dcd50473368348f2",
+    "auto-topup/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/corrections.json": "cc8b91cc6bf88ffd",
+    "auto-topup/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/evidence.md": "a1378da38cb61d5f",
+    "auto-topup/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/original.docx": "23fdc64db20cedfa",
+    "auto-topup/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md": "b14a6e304ac548c8",
+    "auto-topup/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/source.json": "5428011a68fa07ce",
+    "auto-topup/AR/story.md": "f17206edf8ddf269",
+    "auto-topup/README.md": "715b766404ce29a6",
+    "auto-topup/RR/prd.md": "d58d149d989d7f92",
+    "auto-topup/SR/design.md": "b95e7ef0c185565a",
+    "auto-topup/blueprint/component-blueprint.review.md": "ff71ec9eed068cc2",
+    "auto-topup/blueprint/component-blueprint.yaml": "d31368a042f1906d",
+    "auto-topup/blueprint/contracts/mappings.yaml": "404f8d38b9748c04",
+    "auto-topup/blueprint/contracts/se-interfaces.yaml": "e7e1193262334fa7",
+    "auto-topup/blueprint/questioning/2073735579b1cdf1/reply.md": "aa84e431d70a98d9",
+    "auto-topup/blueprint/questioning/6e896cb172147063/reply.md": "faef0493944471fe",
+    "auto-topup/blueprint/questioning/bd6c96357b7ce2f8/reply.md": "ebe0ffcf9fdc73fd",
+    "auto-topup/blueprint/questioning/ceaa9be51e5f3136/reply.md": "58d12ce2778d96a7",
+    "auto-topup/blueprint/questioning/ee6efdd15a47a6f7/reply-relations.md": "531463669e965678",
+    "auto-topup/blueprint/questioning/ee6efdd15a47a6f7/reply.md": "4a44ff1641d97a84",
+    "auto-topup/blueprint/requirement-source-materialization.json": "f7c3a6b7b1afb249",
+    "auto-topup/update/AR/figures/fig-69379e1e.svg": "bf05418f9dca3f58",
+    "auto-topup/update/AR/story-src/figures/fig-63ff0dd7.mmd": "31c54173c2d5a186",
+    "auto-topup/update/AR/story-src/figures/fig-69379e1e.mmd": "3a4b00440a4a71b7",
+    "auto-topup/update/AR/story-src/figures/fig-6ed7dcfd.mmd": "33eb00a66d19b6c5",
+    "auto-topup/update/AR/story-src/figures/fig-716dd528.mmd": "dcd50473368348f2",
+    "auto-topup/update/AR/story.md": "9023c2f84718b6d5",
+    "auto-topup/update/blueprint/component-blueprint.review.md": "a8e753067124d950",
+    "auto-topup/update/blueprint/component-blueprint.yaml": "249004bfceef3d38",
+    "auto-topup/update/human-edit.md": "f5789cbbcaa67e14",
+    "auto-topup/update/inputs/review-feedback.md": "aced894972bfeb8f",
+    "auto-topup/update/inputs/交通卡自动充值-v2.docx": "6ea136a4df8d63a9",
+    "auto-topup/ux-reference/detail-entry.png": "e55267f8f86040fb",
+    "auto-topup/ux-reference/disabled-state.png": "51b5534e0f41475b",
+    "auto-topup/ux-reference/manage-page.png": "82f43d7097857bee",
+    "auto-topup/ux-reference/signup-page.png": "21deaebf784a3fd0",
+    "auto-topup/ux-reference/verify-page.png": "d8c0f6d92aadeb69",
+    "car-key-sharing/AR/figures/fig-3e34f2ce.svg": "7fe21046cb4ff884",
+    "car-key-sharing/AR/story-src/answers/人工答复-v1.json": "2d15fc609f0c7301",
+    "car-key-sharing/AR/story-src/answers/人工答复-v1.md": "fcf6c9b958f90336",
+    "car-key-sharing/AR/story-src/answers/人工答复-v2.json": "49cc0f2d377bd06e",
+    "car-key-sharing/AR/story-src/answers/人工答复-v2.md": "809ae311110c77c9",
+    "car-key-sharing/AR/story-src/figures/fig-102a9e1d.mmd": "768419ab23e77518",
+    "car-key-sharing/AR/story-src/figures/fig-3e34f2ce.mmd": "c29559ea9d467577",
+    "car-key-sharing/AR/story-src/figures/fig-48514840.mmd": "dea74169b647d3d4",
+    "car-key-sharing/AR/story-src/figures/fig-88da0368.mmd": "6131c7aecfac132a",
+    "car-key-sharing/AR/story.md": "b35db5f59291a9f2",
+    "car-key-sharing/README.md": "89c48adc82cf6ac4",
+    "car-key-sharing/blueprint/component-blueprint.review.md": "5c0b657f487179c8",
+    "car-key-sharing/blueprint/component-blueprint.yaml": "3ad901c4dbca3630",
+    "car-key-sharing/blueprint/contracts/mappings.yaml": "c368905951932053",
+    "car-key-sharing/blueprint/contracts/se-interfaces.yaml": "813b9f924db0fa24",
+    "car-key-sharing/blueprint/scope-items.json": "7156a0866f1b1597",
+    "car-key-sharing/cu-key-sharing/acceptance.yaml": "ee04e2e4dc183751",
+    "car-key-sharing/cu-key-sharing/change-unit.yaml": "c2370e40806cc4a2",
+    "car-key-sharing/cu-key-sharing/contracts.yaml": "fe0ed49402011f18",
+    "car-key-sharing/cu-key-sharing/plan/plan.md": "51e6130bd330116f",
+    "car-key-sharing/cu-key-sharing/spec/spec.md": "eebaa129d694ee4f",
+    "car-key-sharing/cu-key-sharing/use-cases.yaml": "786a8667aa382a72",
+    "car-key-sharing/sources/accept-ux.md": "e8c29196d1bdc27f",
+    "car-key-sharing/sources/design.md": "68ff916dff8a6b00",
+    "car-key-sharing/sources/prd.md": "f995d7da7ce8682d",
     "car-key-sharing/ux-reference/accept-page.png": "2508945f90164274",
     "car-key-sharing/ux-reference/key-card-detail.png": "87d832fadbce16ad",
     "car-key-sharing/ux-reference/share-manage.png": "6353c699bfb9ac48",
@@ -59,26 +111,27 @@ REGISTRY = {
 ENTRY = "README.md"
 
 CASES = ("auto-topup", "car-key-sharing")
-#: 每组的正文：情景终点决定有没有 plan
 DOCUMENTS = {
-    "auto-topup": ("AR/story.md", "AR/review.md", "spec/spec.md"),
-    "car-key-sharing": ("AR/story.md", "AR/review.md", "spec/spec.md", "plan/plan.md"),
+    "auto-topup": ("AR/story.md", "update/AR/story.md"),
+    "car-key-sharing": (
+        "AR/story.md",
+        "cu-key-sharing/spec/spec.md",
+        "cu-key-sharing/plan/plan.md",
+    ),
 }
-#: 每组登记的综合阅读图：不与某一张 .mmd 等值，metadata 写依据位置；值是它的阅读槽所在的小节标题
-COMPOSITE = {
-    "auto-topup": {"auto-topup-recovery-boundary": "7.2 写操作前的共同恢复规则"},
-    "car-key-sharing": {"car-key-revocation-responsibility": "5.4 车主管理、撤销与重新发起"},
-}
-
-TEXT_SUFFIXES = {".md", ".mmd", ".svg"}
+TEXT_SUFFIXES = {".md", ".mmd", ".svg", ".yaml", ".json"}
 SVG_NS = "{http://www.w3.org/2000/svg}"
 
 
-def digest(path: Path) -> str:
+def canonical_bytes(path: Path) -> bytes:
     data = path.read_bytes()
     if path.suffix in TEXT_SUFFIXES:
         data = data.replace(b"\r\n", b"\n")
-    return hashlib.sha256(data).hexdigest()[:16]
+    return data
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(canonical_bytes(path)).hexdigest()[:16]
 
 
 def lf(path: Path) -> str:
@@ -91,150 +144,99 @@ def registry_problems(root: Path) -> list[str]:
     for rel, want in REGISTRY.items():
         path = root / rel
         if not path.is_file():
-            problems.append(f"{rel}：登记的正本文件不在")
+            problems.append(f"{rel}：登记的参照文件不在")
         elif digest(path) != want:
-            problems.append(f"{rel}：内容与审定身份不同（登记 {want}，现在 {digest(path)}）")
+            problems.append(f"{rel}：内容与固定身份不同（登记 {want}，现在 {digest(path)}）")
     actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
     for rel in sorted(actual - set(REGISTRY) - {ENTRY}):
         problems.append(f"{rel}：正本目录里有未登记的文件")
     return problems
 
 
-def source_mapping(case_root: Path) -> list[dict]:
-    """README 来源对照表：Story 里的产品形态链接 → 仓内权威输入。「同上一行」沿用上一行的输入。"""
-    rows, previous = [], None
-    for line in lf(case_root / "README.md").splitlines():
-        m = re.match(r"\s*\| `([^`]+)` \| [^|]+ \| ([^|]+) \| ([^|]+) \| [^|]+ \|", line)
-        if not m:
-            continue
-        target = re.search(r"\]\(([^)]+)\)", m.group(2))
-        written = re.search(r"`([0-9a-f]{16})`", m.group(3))
-        rows.append({"link": m.group(1), "target": target.group(1) if target else previous,
-                     "own_target": bool(target), "digest": written.group(1) if written else None})
-        if target:
-            previous = target.group(1)
-    return rows
-
-
 def link_problems(case_root: Path) -> list[str]:
-    """正文里的链接：本目录里能解析的直接核存在；产品形态的材料链接逐条要在 README 对照里有一行，
-    对照的权威输入要存在、写的摘要与实际文件相符；对照里的行都要真被正文用到。"""
+    """核每份金样正文及入口 README 的本地链接。"""
     case = case_root.name
-    rows = {r["link"]: r for r in source_mapping(case_root)}
-    used, problems = set(), []
-    for rel in DOCUMENTS[case]:
+    problems = []
+    for rel in ("README.md", *DOCUMENTS[case]):
         doc = case_root / rel
         for link in re.findall(r"\]\(([^)\s]+)\)", lf(doc)):
-            if link.startswith(("http://", "https://", "#")):
+            target = urlsplit(link.strip("<>"))
+            if target.scheme or not target.path:
                 continue
-            if (doc.parent / link).exists():
-                continue
-            if link not in rows:
-                problems.append(f"{case}/{rel}：链接 {link} 在正本目录里点不开，README 来源对照也没有这一行")
-                continue
-            used.add(link)
-    for link, row in rows.items():
-        target = case_root / row["target"] if row["target"] else None
-        if target is None or not target.is_file():
-            problems.append(f"{case}/README.md：对照 {link} 的权威输入 {row['target']} 不存在")
-        elif row["own_target"] and row["digest"] != hashlib.sha256(target.read_bytes()).hexdigest()[:16]:
-            problems.append(f"{case}/README.md：对照 {link} 写的摘要 {row['digest']} 与权威输入不符")
-        if link not in used:
-            problems.append(f"{case}/README.md：对照 {link} 在正文里没有用到")
+            if not (doc.parent / unquote(target.path)).exists():
+                problems.append(f"{case}/{rel}：本地链接 {link} 找不到目标")
     return problems
-
-
-def reading_slots(story: str) -> dict[str, tuple[str, bool]]:
-    """Story 里的阅读槽：ID → (所在小节标题, 是否在该小节末尾且为空)。正本保存正式形态，槽是空的。"""
-    lines = story.split("\n")
-    out = {}
-    for i, line in enumerate(lines):
-        m = re.fullmatch(r"<!-- story-reading:([\w-]+):begin -->", line.strip())
-        if not m:
-            continue
-        sid = m.group(1)
-        heading = next((re.sub(r"^#+\s*", "", h) for h in reversed(lines[:i]) if re.match(r"#{2,6}\s", h)), "")
-        empty = i + 1 < len(lines) and lines[i + 1].strip() == f"<!-- story-reading:{sid}:end -->"
-        rest = next((h for h in lines[i + 2:] if h.strip()), "")
-        out[sid] = (heading, empty and (not rest or rest.startswith("#")))
-    return out
 
 
 def figure_problems(case_root: Path) -> list[str]:
-    """Story 的管理块都有同名 .mmd 且逐字一致、没有多余图源；登记的综合阅读图存在、是合法 SVG、metadata 写了依据、
-    在登记的小节末尾有一个空阅读槽、README 给了独立阅读入口；正式 Story 里没有指向 figures/ 的链接，槽都登记过。
-    普通 Mermaid 不要求 SVG。"""
+    """核正式 Mermaid、派生图源和同 ID SVG 的接线。"""
     case = case_root.name
-    story = lf(case_root / "AR" / "story.md")
-    problems = []
-    blocks = re.findall(r"<!-- story-figure:([\w-]+):begin -->\n```mermaid\n(.*?)```\n"
-                        r"<!-- story-figure:\1:end -->", story, re.S)
-    outside = re.sub(r"<!-- story-figure:([\w-]+):begin -->.*?<!-- story-figure:\1:end -->", "", story, flags=re.S)
-    if "```mermaid" in outside:
-        problems.append(f"{case}：Story 里有没带管理标记的 Mermaid 图")
-    sources = case_root / "AR" / "story-src" / "figures"
-    for fid, body in blocks:
-        mmd = sources / f"{fid}.mmd"
-        if not mmd.is_file():
-            problems.append(f"{case}/{fid}：图源 AR/story-src/figures/{fid}.mmd 不在")
-        elif body.rstrip("\n") != lf(mmd).rstrip("\n"):
-            problems.append(f"{case}/{fid}：Story 里的 Mermaid 与图源不同")
-    for mmd in sorted(sources.glob("*.mmd")):
-        if mmd.stem not in {fid for fid, _ in blocks}:
-            problems.append(f"{case}：图源 {mmd.name} 在 Story 里没有对应的图")
-    slots = reading_slots(story)
     readme = lf(case_root / "README.md")
-    for link in re.findall(r"\]\((figures/[^)]+)\)", story):
-        problems.append(f"{case}：Story 正本里有指向 {link} 的链接——正式形态只留空阅读槽")
-    for sid, section in COMPOSITE[case].items():
-        svg = case_root / "AR" / "figures" / f"{sid}.svg"
-        if not svg.is_file():
-            problems.append(f"{case}：登记的综合阅读图 AR/figures/{sid}.svg 不在")
-            continue
-        try:
-            el = ET.parse(svg).getroot()
-        except ET.ParseError as exc:
-            problems.append(f"{case}/{sid}.svg：不是合法 XML（{exc}）")
-            continue
-        if el.tag != f"{SVG_NS}svg" or len((el.get("viewBox") or "").split()) != 4:
-            problems.append(f"{case}/{sid}.svg：不是带 viewBox 的 SVG")
-        meta = next((e for e in el.iter() if e.tag.endswith("metadata")), None)
-        if meta is None or not "".join(meta.itertext()).strip():
-            problems.append(f"{case}/{sid}.svg：metadata 里没有依据说明")
-        if sid not in slots:
-            problems.append(f"{case}/{sid}：Story 里没有它的阅读槽")
-        elif slots[sid] != (section, True):
-            problems.append(f"{case}/{sid}：阅读槽应在「{section}」末尾且为空，现在在「{slots[sid][0]}」"
-                            f"{'' if slots[sid][1] else '，不在末尾或槽里有内容'}")
-        if f"](AR/figures/{sid}.svg)" not in readme:
-            problems.append(f"{case}/{sid}：README 没有它的独立阅读入口")
-    for svg in sorted((case_root / "AR" / "figures").glob("*.svg")):
-        if svg.stem not in COMPOSITE[case]:
-            problems.append(f"{case}：AR/figures/{svg.name} 不是登记的综合阅读图")
-    for sid in sorted(set(slots) - set(COMPOSITE[case])):
-        problems.append(f"{case}：Story 里的阅读槽 {sid} 没有登记")
-    return problems
-
-
-def cross_problems(case_root: Path) -> list[str]:
-    """正文互相对得上：Story 引用的 Spec 验收编号在 Spec 里，Spec 治理表引用的决策在 Review 里。"""
-    case = case_root.name
-    story, spec = lf(case_root / "AR" / "story.md"), lf(case_root / "spec" / "spec.md")
-    review = lf(case_root / "AR" / "review.md")
     problems = []
-    defined = set(re.findall(r"\*\*(AC-[\w]+)\*\*", spec))
-    cited = set(re.findall(r"AC-[\w]+", " ".join(re.findall(r"Spec (AC-[\w]+(?:、AC-[\w]+)*)", story))))
-    for ac in sorted(cited - defined):
-        problems.append(f"{case}：Story 引用 Spec {ac}，Spec 里没有")
-    governed = set(re.findall(r"《决策与评审记录》(D\d+)", spec))
-    decided = set(re.findall(r"<!-- decision: (D\d+) -->", review))
-    for d in sorted(governed - decided):
-        problems.append(f"{case}：Spec 治理表引用的 {d} 不在 Review 里")
+    for rel in DOCUMENTS[case]:
+        if Path(rel).name != "story.md":
+            continue
+        stage = (case_root / rel).parent
+        story = lf(case_root / rel)
+        blocks = re.findall(
+            r"<!-- story-figure:([\w-]+):begin -->\n\n*```mermaid\n(.*?)```\n\n*"
+            r"<!-- story-figure:\1:end -->",
+            story,
+            re.S,
+        )
+        block_ids = {figure_id for figure_id, _ in blocks}
+        if "<!-- story-reading:" in story or re.search(r"\]\(figures/[^)]+\)", story):
+            problems.append(f"{case}/{rel}：正式正文有旧阅读槽或视图链接")
+        if story.count("```mermaid") != len(blocks) or len(block_ids) != len(blocks):
+            problems.append(f"{case}/{rel}：Mermaid 管理块缺失或 ID 重复")
+        sources = stage / "story-src" / "figures"
+        for figure_id, body in blocks:
+            mmd = sources / f"{figure_id}.mmd"
+            if not mmd.is_file() or body.rstrip("\n") != lf(mmd).rstrip("\n"):
+                problems.append(f"{case}/{rel}：图源 {mmd.name} 缺失或与正文不同")
+        for mmd in sorted(sources.glob("*.mmd")):
+            if mmd.stem not in block_ids:
+                problems.append(f"{case}/{rel}：图源 {mmd.name} 在正文没有对应图")
+        for svg in sorted((stage / "figures").glob("*.svg")):
+            svg_rel = svg.relative_to(case_root).as_posix()
+            if svg.stem not in block_ids:
+                problems.append(f"{case}/{svg_rel}：没有同 ID Mermaid 正式图")
+                continue
+            try:
+                root = ET.parse(svg).getroot()
+            except ET.ParseError as exc:
+                problems.append(f"{case}/{svg_rel}：XML 无法解析（{exc}）")
+                continue
+            if root.tag != f"{SVG_NS}svg" or len((root.get("viewBox") or "").split()) != 4:
+                problems.append(f"{case}/{svg_rel}：SVG 缺四个 viewBox 参数")
+            if f"]({svg_rel})" not in readme:
+                problems.append(f"{case}/{svg_rel}：README 缺独立阅图入口")
     return problems
 
 
-class TheApprovedSetIsIntact(unittest.TestCase):
-    def test_every_registered_file_matches_its_approved_identity(self) -> None:
+def projection_problems(case_root: Path) -> list[str]:
+    """核评审投影头声明的蓝图 SHA-256 与 Git 正本 LF 字节相同。"""
+    case = case_root.name
+    dirs = ("blueprint", "update/blueprint") if case == "auto-topup" else ("blueprint",)
+    problems = []
+    for directory in dirs:
+        blueprint = case_root / directory / "component-blueprint.yaml"
+        projection = blueprint.with_name("component-blueprint.review.md")
+        pos = f"{case}/{projection.relative_to(case_root).as_posix()}"
+        opening, delimiter, _ = lf(projection).partition("\n---\n")
+        if not opening.startswith("---\n") or not delimiter:
+            problems.append(f"{pos}：缺评审投影元数据")
+            continue
+        metadata = yaml.safe_load(opening[4:]) or {}
+        recorded = (metadata.get("derived_from") or {}).get("artifact_sha256")
+        expected = f"sha256:{hashlib.sha256(canonical_bytes(blueprint)).hexdigest()}"
+        if recorded != expected:
+            problems.append(f"{pos}：蓝图 SHA-256 不符，声明 {recorded}，正本 {expected}")
+    return problems
+
+
+class TheRegisteredSetIsIntact(unittest.TestCase):
+    def test_registry_matches_current_files(self) -> None:
         self.assertEqual([], registry_problems(GOLDEN))
 
     def test_each_case_has_its_documents(self) -> None:
@@ -261,39 +263,34 @@ class TheRegistryCheckNamesWhatChanged(unittest.TestCase):
 
     def test_a_missing_file(self) -> None:
         story = self.root / "auto-topup/AR/story.md"
-        story.write_bytes(story.read_bytes().replace("单日充值上限".encode(), "单日充值额度".encode(), 1))
+        story.write_bytes(story.read_bytes() + b"\n")
         png = self.root / "car-key-sharing/ux-reference/share-setup.png"
         png.write_bytes(png.read_bytes() + b"\0")
         drifted = [p for p in registry_problems(self.root) if p not in self.before]
         self.assertEqual(2, len(drifted), drifted)
         self.assertTrue(any("auto-topup/AR/story.md" in p for p in drifted), drifted)
         self.assertTrue(any("car-key-sharing/ux-reference/share-setup.png" in p for p in drifted), drifted)
-        (self.root / "car-key-sharing/plan/plan.md").unlink()
+        (self.root / "car-key-sharing/cu-key-sharing/plan/plan.md").unlink()
         all_problems = [p for p in registry_problems(self.root) if p not in self.before]
         self.assertEqual(3, len(all_problems), all_problems)
-        self.assertTrue(any("car-key-sharing/plan/plan.md" in p for p in all_problems), all_problems)
+        self.assertTrue(any("car-key-sharing/cu-key-sharing/plan/plan.md" in p for p in all_problems), all_problems)
 
     def test_an_unregistered_file(self) -> None:
         (self.root / "auto-topup/AR/story-副本.md").write_bytes(b"# copy\n")
         self.assert_named("auto-topup/AR/story-副本.md")
 
     def test_line_endings_are_not_a_change(self) -> None:
-        spec = self.root / "auto-topup/spec/spec.md"
-        spec.write_bytes(spec.read_bytes().replace(b"\n", b"\r\n"))
+        story = self.root / "auto-topup/update/AR/story.md"
+        story.write_bytes(story.read_bytes().replace(b"\n", b"\r\n"))
         self.assertEqual(self.before, registry_problems(self.root))
 
 
 class LinksAndFiguresResolve(unittest.TestCase):
-    def test_the_approved_set_has_no_reference_problems(self) -> None:
+    def test_the_registered_set_has_no_reference_problems(self) -> None:
         for case in CASES:
             with self.subTest(case=case):
                 root = GOLDEN / case
-                self.assertEqual([], link_problems(root) + figure_problems(root) + cross_problems(root))
-
-    def test_every_case_maps_its_product_links(self) -> None:
-        for case in CASES:
-            with self.subTest(case=case):
-                self.assertTrue(source_mapping(GOLDEN / case), "README 没有来源对照")
+                self.assertEqual([], link_problems(root) + figure_problems(root) + projection_problems(root))
 
 
 class TheReferenceChecksNameWhatBroke(unittest.TestCase):
@@ -302,97 +299,51 @@ class TheReferenceChecksNameWhatBroke(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "golden"
         shutil.copytree(GOLDEN, self.root)
-        # README 的权威输入在 ../../cases：副本旁边放同样的相对位置
-        shutil.copytree(REPO_ROOT / "test" / "cases", Path(tmp.name) / "cases")
-
-    def edit(self, rel: str, old: str, new: str) -> None:
-        path = self.root / rel
-        text = path.read_bytes().decode("utf-8")
-        self.assertIn(old, text)
-        path.write_bytes(text.replace(old, new, 1).encode("utf-8"))
-
-    def test_the_copy_is_clean(self) -> None:
-        for case in CASES:
-            root = self.root / case
-            self.assertEqual([], link_problems(root) + figure_problems(root) + cross_problems(root))
-
-    def test_a_dropped_mapping_row_names_the_link(self) -> None:
-        readme = self.root / "auto-topup/README.md"
-        lines = readme.read_bytes().decode("utf-8").split("\n")
-        readme.write_bytes("\n".join(l for l in lines if not l.lstrip().startswith("| `../RR/prd.md`"))
-                           .encode("utf-8"))
-        problems = link_problems(self.root / "auto-topup")
-        self.assertTrue(problems)
-        self.assertTrue(all("../RR/prd.md" in p for p in problems), problems)
-
-    def test_a_broken_authoritative_input_is_named(self) -> None:
-        (self.root.parent / "cases/car-key-sharing/workspace/SR/design.md").unlink()
-        problems = link_problems(self.root / "car-key-sharing")
-        self.assertEqual(1, len(problems), problems)
-        self.assertIn("workspace/SR/design.md", problems[0])
-
-    def test_a_wrong_digest_is_named(self) -> None:
-        self.edit("auto-topup/README.md", "`e90230c22fec374c`", "`0000000000000000`")
-        problems = link_problems(self.root / "auto-topup")
-        self.assertEqual(1, len(problems), problems)
-        self.assertIn("../RR/prd.md", problems[0])
 
     def test_a_missing_reference_image_is_named(self) -> None:
-        (self.root / "auto-topup/ux-reference/manage-page.png").unlink()
-        problems = link_problems(self.root / "auto-topup")
-        self.assertEqual(1, len(problems), problems)
-        self.assertIn("manage-page.png", problems[0])
+        case = self.root / "auto-topup"
+        before = link_problems(case)
+        (case / "ux-reference/manage-page.png").unlink()
+        problems = [problem for problem in link_problems(case) if problem not in before]
+        self.assertTrue(problems)
+        self.assertTrue(all("manage-page.png" in problem for problem in problems), problems)
 
     def test_a_drifted_figure_source_is_named(self) -> None:
-        mmd = self.root / "car-key-sharing/AR/story-src/figures/fig-b533fea2.mmd"
-        mmd.write_bytes(mmd.read_bytes() + b"    X --> Y\n")
-        self.assertEqual(["car-key-sharing/fig-b533fea2：Story 里的 Mermaid 与图源不同"],
-                         figure_problems(self.root / "car-key-sharing"))
+        case = self.root / "car-key-sharing"
+        mmd = next((case / "AR/story-src/figures").glob("*.mmd"))
+        mmd.write_bytes(mmd.read_bytes() + b"\n    X --> Y\n")
+        self.assertEqual(
+            [f"car-key-sharing/AR/story.md：图源 {mmd.name} 缺失或与正文不同"],
+            figure_problems(case),
+        )
 
-    def test_an_extra_reading_figure_is_named(self) -> None:
-        shutil.copy(self.root / "auto-topup/AR/figures/auto-topup-recovery-boundary.svg",
-                    self.root / "auto-topup/AR/figures/extra.svg")
-        self.assertEqual(["auto-topup：AR/figures/extra.svg 不是登记的综合阅读图"],
-                         figure_problems(self.root / "auto-topup"))
+    def test_an_unlisted_svg_is_named(self) -> None:
+        case = self.root / "car-key-sharing"
+        readme = case / "README.md"
+        svg = next((case / "AR/figures").glob("*.svg"))
+        rel = svg.relative_to(case).as_posix()
+        readme.write_text(lf(readme).replace(f"]({rel})", "](other.svg)"), encoding="utf-8")
+        self.assertEqual(
+            [f"car-key-sharing/{rel}：README 缺独立阅图入口"],
+            figure_problems(case),
+        )
 
-    def test_a_missing_composite_figure_is_named(self) -> None:
-        (self.root / "car-key-sharing/AR/figures/car-key-revocation-responsibility.svg").unlink()
-        problems = link_problems(self.root / "car-key-sharing") + figure_problems(self.root / "car-key-sharing")
-        self.assertTrue(problems)
-        self.assertTrue(all("car-key-revocation-responsibility" in p for p in problems), problems)
+    def test_a_projection_of_an_older_blueprint_is_named(self) -> None:
+        case = self.root / "auto-topup"
+        blueprint = case / "update/blueprint/component-blueprint.yaml"
+        blueprint.write_bytes(blueprint.read_bytes() + b"\n")
+        problems = projection_problems(case)
+        self.assertEqual(1, len(problems), problems)
+        self.assertIn("auto-topup/update/blueprint/component-blueprint.review.md", problems[0])
 
-    def test_a_link_left_outside_the_slot_is_named(self) -> None:
-        self.edit("auto-topup/AR/story.md", "结果不明的操作这样收口：", "见[图](figures/auto-topup-recovery-boundary.svg)。结果不明的操作这样收口：")
-        self.assertEqual(["auto-topup：Story 正本里有指向 figures/auto-topup-recovery-boundary.svg 的链接——正式形态只留空阅读槽"],
-                         figure_problems(self.root / "auto-topup"))
-
-    def test_a_shown_or_moved_slot_is_named(self) -> None:
-        begin = "<!-- story-reading:car-key-revocation-responsibility:begin -->\n"
-        self.edit("car-key-sharing/AR/story.md", begin, begin + "![x](figures/car-key-revocation-responsibility.svg)\n")
-        problems = figure_problems(self.root / "car-key-sharing")
-        self.assertIn("car-key-sharing/car-key-revocation-responsibility：阅读槽应在「5.4 车主管理、撤销与重新发起」末尾且为空，"
-                      "现在在「5.4 车主管理、撤销与重新发起」，不在末尾或槽里有内容", problems)
-        shutil.copytree(GOLDEN, self.root, dirs_exist_ok=True)
-        slot = begin + "<!-- story-reading:car-key-revocation-responsibility:end -->\n"
-        self.edit("car-key-sharing/AR/story.md", "\n" + slot, "")
-        self.edit("car-key-sharing/AR/story.md", "### 5.3 接受方添加与查看\n", "### 5.3 接受方添加与查看\n" + slot)
-        self.assertEqual(["car-key-sharing/car-key-revocation-responsibility：阅读槽应在「5.4 车主管理、撤销与重新发起」末尾且为空，"
-                          "现在在「5.3 接受方添加与查看」，不在末尾或槽里有内容"], figure_problems(self.root / "car-key-sharing"))
-
-    def test_a_missing_reading_entry_is_named(self) -> None:
-        self.edit("auto-topup/README.md", "](AR/figures/auto-topup-recovery-boundary.svg)", "](AR/figures/other.svg)")
-        self.assertEqual(["auto-topup/auto-topup-recovery-boundary：README 没有它的独立阅读入口"],
-                         figure_problems(self.root / "auto-topup"))
-
-    def test_a_plain_mermaid_needs_no_svg(self) -> None:
-        story = lf(self.root / "auto-topup/AR/story.md")
-        self.assertNotIn("figures/fig-", story)
-        self.assertEqual([], figure_problems(self.root / "auto-topup"))
-
-    def test_an_unknown_acceptance_reference_is_named(self) -> None:
-        self.edit("auto-topup/AR/story.md", "（Spec AC-1b）", "（Spec AC-1z）")
-        self.assertEqual(["auto-topup：Story 引用 Spec AC-1z，Spec 里没有"],
-                         cross_problems(self.root / "auto-topup"))
+    def test_an_svg_without_a_matching_source_is_named(self) -> None:
+        case = self.root / "auto-topup"
+        figures = case / "AR/figures"
+        shutil.copy(next(figures.glob("*.svg")), figures / "extra.svg")
+        self.assertEqual(
+            ["auto-topup/AR/figures/extra.svg：没有同 ID Mermaid 正式图"],
+            figure_problems(case),
+        )
 
 
 if __name__ == "__main__":

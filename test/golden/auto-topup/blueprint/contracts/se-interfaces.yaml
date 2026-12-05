@@ -1,0 +1,424 @@
+operations:
+  get-policy:
+    operation_id: getAutoTopupPolicy
+    direction: request
+    version: "1.0"
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  create-contract:
+    operation_id: createAutoTopupContract
+    direction: request
+    version: "1.0"
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  update-contract:
+    operation_id: updateAutoTopupContract
+    direction: request
+    version: "1.0"
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: observed
+      extraction_method: meeting_confirmed_interface
+  get-status:
+    operation_id: getAutoTopupStatus
+    direction: request
+    version: "1.0"
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  cancel-contract:
+    operation_id: cancelAutoTopupContract
+    direction: request
+    version: "1.0"
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+dtos:
+  policy-request:
+    dto_id: policy-request
+    fields:
+      - field_id: accountId
+        type: string
+        required: true
+        nullable: false
+        semantics: 去标识账号；端侧以本账号上下文取得，不使用展示用脱敏串
+      - field_id: cardId
+        type: string
+        required: true
+        nullable: false
+        semantics: 卡片标识；交通卡详情页当前卡片
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  policy-response:
+    dto_id: policy-response
+    fields:
+      - field_id: signable
+        type: boolean
+        required: true
+        nullable: false
+        semantics: 是否可签约；false 时不拉起免密协议
+      - field_id: unsignableReason
+        type: string
+        required: true
+        nullable: true
+        semantics: 不可签约原因（如未实名）；可签约时为空
+      - field_id: thresholdOptions
+        type: int[]
+        required: true
+        nullable: false
+        semantics: 门限档位（分）
+      - field_id: amountOptions
+        type: int[]
+        required: true
+        nullable: false
+        semantics: 面额档位（分）
+      - field_id: dailyLimit
+        type: int
+        required: true
+        nullable: false
+        semantics: 单日限额（分）
+      - field_id: agreementText
+        type: string
+        required: true
+        nullable: false
+        semantics: 协议文案，端侧原样展示
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  create-request:
+    dto_id: create-request
+    fields:
+      - field_id: accountId
+        type: string
+        required: true
+        nullable: false
+        semantics: 去标识账号
+      - field_id: cardId
+        type: string
+        required: true
+        nullable: false
+        semantics: 卡片标识
+      - field_id: agreementNo
+        type: string
+        required: true
+        nullable: false
+        semantics: 支付部件返回的协议号；端侧只透传、不持久化
+      - field_id: threshold
+        type: int
+        required: true
+        nullable: false
+        semantics: 门限（分）
+      - field_id: amount
+        type: int
+        required: true
+        nullable: false
+        semantics: 面额（分）；免密单笔上限与之相同
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  create-response:
+    dto_id: create-response
+    fields:
+      - field_id: contractNo
+        type: string
+        required: true
+        nullable: false
+        semantics: 签约号
+      - field_id: existed
+        type: boolean
+        required: true
+        nullable: false
+        semantics: 是否为既有生效签约；true 时没有新建
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  update-request:
+    dto_id: update-request
+    fields:
+      - field_id: contractNo
+        type: string
+        required: true
+        nullable: false
+        semantics: 既有签约号
+      - field_id: threshold
+        type: int
+        required: true
+        nullable: false
+        semantics: 新门限（分）
+      - field_id: amount
+        type: int
+        required: true
+        nullable: false
+        semantics: 新面额（分）
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  update-response:
+    dto_id: update-response
+    fields: []
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  status-request:
+    dto_id: status-request
+    fields:
+      - field_id: accountId
+        type: string
+        required: true
+        nullable: false
+        semantics: 去标识账号
+      - field_id: cardId
+        type: string
+        required: true
+        nullable: false
+        semantics: 卡片标识
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  status-response:
+    dto_id: status-response
+    fields:
+      - field_id: contractStatus
+        type: string
+        required: true
+        nullable: false
+        semantics: none / active / disabled
+      - field_id: contractNo
+        type: string
+        required: true
+        nullable: true
+        semantics: 未签约时为空
+      - field_id: threshold
+        type: int
+        required: true
+        nullable: true
+        semantics: 当前门限（分），未签约时为空
+      - field_id: amount
+        type: int
+        required: true
+        nullable: true
+        semantics: 当前面额（分），未签约时为空
+      - field_id: recentRecords
+        type: object[]
+        required: true
+        nullable: false
+        semantics: 最近记录，可为空列表；每项含 time、amount、result
+      - field_id: consecutiveFailures
+        type: int
+        required: true
+        nullable: false
+        semantics: 连续扣款失败次数
+      - field_id: disabledReason
+        type: string
+        required: true
+        nullable: true
+        semantics: 停用原因，未停用时为空
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  cancel-request:
+    dto_id: cancel-request
+    fields:
+      - field_id: contractNo
+        type: string
+        required: true
+        nullable: false
+        semantics: 签约号
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  cancel-response:
+    dto_id: cancel-response
+    fields:
+      - field_id: cancelled
+        type: boolean
+        required: true
+        nullable: false
+        semantics: 是否已解约
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+errors:
+  get-policy:
+    items: []
+    unavailable: SR 只写「各接口失败时返回卡云统一错误结构（错误码 + 可读信息），本需求不新增错误码」，未给错误码集合与可读信息取值
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: observed
+      extraction_method: se_manual_transcription
+  create-contract:
+    items: []
+    unavailable: 同上：SR 未给 createAutoTopupContract 的错误码与可读信息取值
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: observed
+      extraction_method: se_manual_transcription
+  update-contract:
+    items: []
+    unavailable: 会议只确认了入参与「原签约关系不断」，未给错误码；SD 正文尚无该接口
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: observed
+      extraction_method: se_manual_transcription
+  get-status:
+    items: []
+    unavailable: 同上：SR 未给 getAutoTopupStatus 的错误码与可读信息取值
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: observed
+      extraction_method: se_manual_transcription
+  cancel-contract:
+    items: []
+    unavailable: 同上：SR 未给 cancelAutoTopupContract 的错误码与可读信息取值
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: observed
+      extraction_method: se_manual_transcription
+idempotency:
+  get-policy:
+    rule: 只读查询，不产生写；按 accountId + cardId 幂等
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  create-contract:
+    rule: 以「卡片 + 生效状态」判重：同一卡片已有生效签约时返回既有 contractNo（existed=true），不重复建立
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  update-contract:
+    rule: 按 contractNo 更新门限与面额，原签约关系不断；SD 未写幂等约定，端侧以随后的 getAutoTopupStatus 查询确认生效值
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  get-status:
+    rule: 只读查询，不产生写；按 contractNo / accountId + cardId 幂等
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  cancel-contract:
+    rule: 解约不回滚进行中的订单，也不撤销已完成订单；SR 未给重复解约的返回约定
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+nfr:
+  get-policy:
+    requirements:
+      - 金额一律以「分」为单位的整数
+      - 签名策略不可用时按不可签约处理（SR 第 4 节）
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  create-contract:
+    requirements:
+      - 金额以分为单位
+      - agreementNo 只透传，不在钱包持久化
+      - 创建前必须先拿到用户本人的授权（免密验证通过）
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  update-contract:
+    requirements:
+      - 金额以分为单位
+      - 原签约关系不断，不产生解约空窗
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  get-status:
+    requirements:
+      - 缓存 wallet_auto_topup_contract 仅用于免网展示，缺失时以云侧查询为准（SR 第 3 节）
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription
+  cancel-contract:
+    requirements:
+      - 解约结果负责最终清理
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: authoritative
+      extraction_method: se_manual_transcription

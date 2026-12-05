@@ -1,0 +1,136 @@
+create:
+  - mapping_id: create-vehicle-id
+    target_field: KeySharingDraft.vehicleId
+    kind: direct
+    source_fields: [vehicleId]
+    rule: 原样写入草稿车辆标识。
+  - mapping_id: create-grantee-id
+    target_field: KeySharingDraft.granteeId
+    kind: direct
+    source_fields: [granteeId]
+    rule: 原样写入草稿被分享人标识。
+  - mapping_id: create-permission
+    target_field: KeySharingDraft.permissionLevel
+    kind: derivation
+    source_fields: [permissionLevel]
+    rule: 把车云档位字符串映射为本地 PermissionLevel 枚举；未知取值保存在 permissionLevelRaw 并按契约错误处理。
+  - mapping_id: create-valid-until
+    target_field: KeySharingDraft.validUntil
+    kind: direct
+    source_fields: [validUntil]
+    rule: 原样写入 ISO 8601 截止时间。
+  - mapping_id: create-idempotency
+    target_field: KeySharingDraft.idempotencyKey
+    kind: direct
+    source_fields: [idempotencyKey]
+    rule: 原样写入草稿幂等标识，重试沿用同一值。
+  - mapping_id: create-share-id
+    target_field: KeyShare.shareId
+    kind: direct
+    source_fields: [shareId]
+    rule: 原样写入分享标识。
+  - mapping_id: create-status
+    target_field: KeyShare.status
+    kind: derivation
+    source_fields: [status]
+    rule: pending 映射为 KeyShareStatus.PENDING；未知取值保存在 statusRaw 并按契约错误处理。
+
+accept:
+  - mapping_id: accept-share-id
+    target_field: KeyShare.shareId
+    kind: direct
+    source_fields: [shareId]
+    rule: 原样写入分享标识。
+  - mapping_id: accept-credential-status
+    target_field: KeyShare.credentialStatus
+    kind: derivation
+    source_fields: [credentialStatus]
+    rule: issued 映射为 CredentialStatus.ISSUED，failed 映射为 CredentialStatus.FAILED。
+  - mapping_id: accept-status
+    target_field: KeyShare.status
+    kind: derivation
+    source_fields: [status]
+    rule: active 映射为 ACTIVE，pending 映射为 PENDING；其它取值保存在 statusRaw 并按契约错误处理。
+
+quota:
+  - mapping_id: quota-vehicle-id
+    target_field: KeySharingRepository.queryQuota.vehicleId
+    kind: direct
+    source_fields: [vehicleId]
+    rule: 作为查询入参使用。
+  - mapping_id: quota-can-share
+    target_field: ShareQuota.canShare
+    kind: direct
+    source_fields: [canShare]
+    rule: 原样写入是否可发起。
+  - mapping_id: quota-remaining
+    target_field: ShareQuota.remaining
+    kind: direct
+    source_fields: [remaining]
+    rule: 原样写入剩余名额。
+  - mapping_id: quota-reason
+    target_field: ShareQuota.reason
+    kind: direct
+    source_fields: [reason]
+    rule: 原样写入可读原因，可空。
+  - mapping_id: quota-shares
+    target_field: ShareQuota.shares
+    kind: derivation
+    source_fields: [shares]
+    rule: 逐项取 shareId 与 status 生成 ShareSummary 列表。
+
+permission:
+  - mapping_id: permission-vehicle-id
+    target_field: KeySharingRepository.queryGranteePermission.vehicleId
+    kind: direct
+    source_fields: [vehicleId]
+    rule: 作为查询入参使用。
+  - mapping_id: permission-grantee-id
+    target_field: KeySharingRepository.queryGranteePermission.granteeId
+    kind: direct
+    source_fields: [granteeId]
+    rule: 作为查询入参使用。
+  - mapping_id: permission-shareable
+    target_field: GranteePermission.shareable
+    kind: direct
+    source_fields: [shareable]
+    rule: 原样写入是否可分享。
+  - mapping_id: permission-levels
+    target_field: GranteePermission.permissionLevels
+    kind: derivation
+    source_fields: [permissionLevels]
+    rule: 逐项映射为本地 PermissionLevel；未知值保留原值并提示重选。
+  - mapping_id: permission-reason
+    target_field: GranteePermission.reason
+    kind: direct
+    source_fields: [reason]
+    rule: 原样写入可读原因，可空。
+
+revoke:
+  - mapping_id: revoke-share-id
+    target_field: KeyShare.shareId
+    kind: direct
+    source_fields: [shareId]
+    rule: 原样写入分享标识。
+  - mapping_id: revoke-status
+    target_field: KeyShare.status
+    kind: derivation
+    source_fields: [status]
+    rule: revoked 映射为 REVOKED，revoking 映射为 REVOKING；其它取值保存原值并提示。
+  - mapping_id: revoke-grace-hours
+    target_field: KeyShare.graceHours
+    kind: direct
+    source_fields: [graceHours]
+    rule: 原样写入宽限小时数，可空。
+
+list:
+  - mapping_id: list-vehicle-id
+    target_field: KeySharingRepository.queryShareList.vehicleId
+    kind: direct
+    source_fields: [vehicleId]
+    rule: 作为查询入参使用。
+  - mapping_id: list-items
+    target_field: KeySharingRepository.queryShareList.items
+    kind: derivation
+    source_fields: [items]
+    rule: 逐项取 shareId、status、permissionLevel、validUntil、granteeMasked 生成 KeyShareListItem 列表；不回填完整账号。

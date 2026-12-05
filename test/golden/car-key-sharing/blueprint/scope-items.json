@@ -1,0 +1,44 @@
+[
+  {
+    "item_id": "requirement:sharing-main",
+    "kind": "requirement",
+    "source": "RR/prd.md#二、用户旅程",
+    "authority": { "owner": "出行产品组（产品负责人）", "formality": "formal_requirement" }
+  },
+  {
+    "item_id": "requirement:grantee-accept",
+    "kind": "requirement",
+    "source": "assets/ux/README.md#一、接受页",
+    "authority": { "owner": "出行产品组（产品负责人）", "formality": "formal_requirement" }
+  },
+  {
+    "item_id": "goal:share-adoption",
+    "kind": "goal",
+    "source": "RR/prd.md#一、背景与目标",
+    "authority": { "owner": "出行产品组（产品负责人）", "formality": "formal_requirement" }
+  },
+  {
+    "item_id": "invariant:product-rules",
+    "kind": "invariant",
+    "source": "RR/prd.md#四、产品规则",
+    "authority": { "owner": "出行产品组（产品负责人）", "formality": "formal_requirement" }
+  },
+  {
+    "item_id": "invariant:system-design",
+    "kind": "invariant",
+    "source": "SR/design.md#1. 整体协作",
+    "authority": { "owner": "车云系统设计（端云接口负责方）", "formality": "formal_requirement" }
+  },
+  {
+    "item_id": "requirement:acceptance-intent",
+    "kind": "requirement",
+    "source": "RR/prd.md#六、验收意图",
+    "authority": { "owner": "出行产品组（产品负责人）", "formality": "formal_requirement" }
+  },
+  {
+    "item_id": "high_risk:open-boundaries",
+    "kind": "high_risk",
+    "source": "RR/prd.md#五、还没定的两件事",
+    "authority": { "owner": "出行产品组（产品负责人）", "formality": "formal_requirement" }
+  }
+]

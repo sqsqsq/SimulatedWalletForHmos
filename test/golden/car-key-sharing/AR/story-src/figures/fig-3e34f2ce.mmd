@@ -1,0 +1,30 @@
+sequenceDiagram
+  participant W as 钱包
+  participant C as 车云
+  participant F as 车厂云
+  Note over W,F: 发出邀请
+  W->>C: 同键创建分享
+  C->>F: 请求预签发
+  F-->>C: 预签发结果
+  alt 创建已确认
+    C-->>W: 待接受
+  else 预签发明确失败
+    C-->>W: 明确失败，不留关系
+  else 响应丢失
+    Note over W,C: 结果未知，同键重试或按权威查询
+  end
+  Note over W,F: 对方主动添加
+  W->>C: 接受同一分享
+  C->>F: 请求向设备下发
+  alt 下发成功
+    F-->>C: 设备凭据就绪
+    C-->>W: 生效，显示共享钥匙
+  else 下发失败
+    F-->>C: 失败
+    C-->>W: 仍待接受，可重试
+  end
+  Note over W,F: 收回已生效分享
+  W->>C: 请求撤销
+  C->>F: 确认撤销，车辆侧拒绝
+  C-->>W: 在线已撤销，离线撤销中
+  Note over C,F: 48 小时用于设备卡片收回

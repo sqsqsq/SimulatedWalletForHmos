@@ -1,0 +1,162 @@
+createKeySharing:
+  operation:
+    operation_id: createKeySharing
+    direction: wallet_to_car_cloud
+    version: "2.1"
+    method: createKeySharing
+    description: 钱包向车云创建分享，车云协调车厂云签发；同一幂等标识重复请求返回同一条分享，车厂云签发失败时不留关系。
+  request:
+    dto_id: CreateKeySharingRequest
+    fields:
+      - { field_id: vehicleId, type: string, required: true, nullable: false, semantics: 车辆标识，必传 }
+      - { field_id: granteeId, type: string, required: true, nullable: false, semantics: 被分享人账号标识，必传 }
+      - { field_id: permissionLevel, type: string, required: true, nullable: false, semantics: 车云权限档位，取值由车云档位定义 }
+      - { field_id: validUntil, type: string, required: true, nullable: false, semantics: ISO 8601 有效期截止 }
+      - { field_id: idempotencyKey, type: string, required: true, nullable: false, semantics: 幂等标识，同一标识返回同一条分享 }
+  response:
+    dto_id: CreateKeySharingResponse
+    fields:
+      - { field_id: shareId, type: string, required: true, nullable: false, semantics: 分享标识 }
+      - { field_id: status, type: string, required: true, nullable: false, semantics: 创建成功固定为 pending }
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+  idempotency:
+    key_field: idempotencyKey
+    scope: 同一车辆、同一被分享人、同一权限与有效期的一次创建尝试
+    replay_behavior: 同一幂等标识重复请求返回同一条分享，不重复建立；车厂云签发失败时不留下分享关系。
+  nfr:
+    notes: 用户确认发出时调用；不轮询；失败可重试。
+
+acceptKeySharing:
+  operation:
+    operation_id: acceptKeySharing
+    direction: wallet_to_car_cloud
+    version: "2.1"
+    method: acceptKeySharing
+    description: 被分享人接受待接受分享，触发车厂云向接受方设备下发凭据；凭据失败保持待接受，可重试。
+  request:
+    dto_id: AcceptKeySharingRequest
+    fields:
+      - { field_id: shareId, type: string, required: true, nullable: false, semantics: 分享标识，必传 }
+  response:
+    dto_id: AcceptKeySharingResponse
+    fields:
+      - { field_id: credentialStatus, type: string, required: true, nullable: false, semantics: 凭据状态，issued 或 failed }
+      - { field_id: status, type: string, required: true, nullable: false, semantics: 分享状态，active 或 pending }
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+  idempotency:
+    key_field: shareId
+    scope: 同一分享的一次接受尝试
+    replay_behavior: 重复接受同一分享不产生第二条分享；凭据下发失败保持 pending，可重试。
+  nfr:
+    notes: 接受页主按钮触发；不轮询；失败留在待接受。
+
+queryKeySharingQuota:
+  operation:
+    operation_id: queryKeySharingQuota
+    direction: wallet_to_car_cloud
+    version: "2.1"
+    method: queryKeySharingQuota
+    description: 按车辆查询剩余可分享数与现有分享摘要；进入分享设置或管理页时调用。
+  request:
+    dto_id: QueryKeySharingQuotaRequest
+    fields:
+      - { field_id: vehicleId, type: string, required: true, nullable: false, semantics: 车辆标识，必传 }
+  response:
+    dto_id: QueryKeySharingQuotaResponse
+    fields:
+      - { field_id: canShare, type: boolean, required: true, nullable: false, semantics: 是否还能发起分享 }
+      - { field_id: remaining, type: integer, required: true, nullable: false, semantics: 剩余可分享数 }
+      - { field_id: reason, type: string, required: false, nullable: true, semantics: 满额时的可读原因 }
+      - { field_id: shares, type: "object[]", required: true, nullable: false, semantics: 现有分享摘要列表，每项含 shareId 与 status }
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+  idempotency:
+    key_field: none
+    scope: 只读查询
+    replay_behavior: 重复查询返回当前配额与分享摘要，不产生副作用。
+  nfr:
+    notes: 每个页面进入查询一次，不轮询；失败保留上一次可见状态并提示重试。
+
+queryGranteePermission:
+  operation:
+    operation_id: queryGranteePermission
+    direction: wallet_to_car_cloud
+    version: "2.1"
+    method: queryGranteePermission
+    description: 按车辆与被分享人查询可用权限档位；换对象重新查询，上一次结果不作数。
+  request:
+    dto_id: QueryGranteePermissionRequest
+    fields:
+      - { field_id: vehicleId, type: string, required: true, nullable: false, semantics: 车辆标识，必传 }
+      - { field_id: granteeId, type: string, required: true, nullable: false, semantics: 被分享人账号标识，必传 }
+  response:
+    dto_id: QueryGranteePermissionResponse
+    fields:
+      - { field_id: shareable, type: boolean, required: true, nullable: false, semantics: 该对象是否可分享 }
+      - { field_id: permissionLevels, type: "string[]", required: true, nullable: false, semantics: 可用权限档位；不可分享时为空 }
+      - { field_id: reason, type: string, required: false, nullable: true, semantics: 不可分享时的可读原因 }
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+  idempotency:
+    key_field: none
+    scope: 只读查询
+    replay_behavior: 重复查询返回当前可用档位，不产生副作用。
+  nfr:
+    notes: 选定对象时查询一次；换对象重查；失败不呈现旧档位。
+
+revokeKeySharing:
+  operation:
+    operation_id: revokeKeySharing
+    direction: wallet_to_car_cloud
+    version: "2.1"
+    method: revokeKeySharing
+    description: 车主撤销分享；在线即时失效，离线进入撤销中并返回宽限窗。
+  request:
+    dto_id: RevokeKeySharingRequest
+    fields:
+      - { field_id: shareId, type: string, required: true, nullable: false, semantics: 分享标识，必传 }
+  response:
+    dto_id: RevokeKeySharingResponse
+    fields:
+      - { field_id: status, type: string, required: true, nullable: false, semantics: revoked 或 revoking }
+      - { field_id: graceHours, type: integer, required: false, nullable: true, semantics: revoking 时的宽限小时数 }
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+  idempotency:
+    key_field: shareId
+    scope: 同一分享的一次撤销尝试
+    replay_behavior: 重复撤销同一分享返回当前状态，不产生第二条失效指令。
+  nfr:
+    notes: 用户确认撤销时调用；不轮询；车辆侧自撤销发起即拒绝该钥匙。
+
+queryKeySharingList:
+  operation:
+    operation_id: queryKeySharingList
+    direction: wallet_to_car_cloud
+    version: "2.1"
+    method: queryKeySharingList
+    description: 按车辆查询分享列表，返回状态、权限、有效期与脱敏对方标识；进入管理页时调用。
+  request:
+    dto_id: QueryKeySharingListRequest
+    fields:
+      - { field_id: vehicleId, type: string, required: true, nullable: false, semantics: 车辆标识，必传 }
+  response:
+    dto_id: QueryKeySharingListResponse
+    fields:
+      - { field_id: items, type: "object[]", required: true, nullable: false, semantics: 分享列表，每项含 shareId、status、permissionLevel、validUntil、granteeMasked }
+  errors:
+    summary: 失败返回车云错误码与可读信息；本需求不新增错误码。
+    codes: []
+  idempotency:
+    key_field: none
+    scope: 只读查询
+    replay_behavior: 重复查询返回当前列表，不产生副作用。
+  nfr:
+    notes: 每次进入管理页重拉；不缓存列表；失败显示网络失败态。

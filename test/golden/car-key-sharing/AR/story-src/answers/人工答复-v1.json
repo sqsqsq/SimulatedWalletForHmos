@@ -1,0 +1,27 @@
+{
+  "records": [
+    {
+      "round": 1,
+      "ask_id": "e00d6424",
+      "gate": "material_scope",
+      "question": "1. 材料已放进 doc/features/ISSUE-206/inbox/，请导入\n2. 现有材料就是全部，开始需求分析\n推荐：1（本地单目前只有系统设计与一句标题，缺产品需求正文；业务背景、发起/接受/管理的业务规则、权限与有效期的业务口径、验收意图没有可引用的原件，系统设计不能替代它作为范围与验收依据。）",
+      "options": [
+        {
+          "no": 1,
+          "key": "supplied",
+          "label": "材料已放进 doc/features/ISSUE-206/inbox/，请导入"
+        },
+        {
+          "no": 2,
+          "key": "confirm_scope",
+          "label": "现有材料就是全部，开始需求分析"
+        }
+      ],
+      "chosen": "supplied",
+      "no": 1,
+      "label": "材料已放进 doc/features/ISSUE-206/inbox/，请导入",
+      "reply": "1",
+      "at": "2026-12-04T12:59:53+00:00"
+    }
+  ]
+}

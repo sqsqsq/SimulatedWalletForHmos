@@ -1,0 +1,390 @@
+mappings:
+  m-policy-account:
+    mapping_id: m-policy-account
+    kind: direct
+    source_fields:
+      - accountId
+    target_field: AutoTopupRequest.accountId
+    rule: 原样透传去标识账号
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-policy-card:
+    mapping_id: m-policy-card
+    kind: direct
+    source_fields:
+      - cardId
+    target_field: AutoTopupRequest.cardId
+    rule: 原样透传当前卡片标识
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-policy-signable:
+    mapping_id: m-policy-signable
+    kind: direct
+    source_fields:
+      - signable
+    target_field: AutoTopupPolicy.signable
+    rule: 布尔原样；false 时不拉起免密协议
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-policy-reason:
+    mapping_id: m-policy-reason
+    kind: direct
+    source_fields:
+      - unsignableReason
+    target_field: AutoTopupPolicy.unsignableReason
+    rule: 可空，缺失按无原因
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-policy-thresholds:
+    mapping_id: m-policy-thresholds
+    kind: direct
+    source_fields:
+      - thresholdOptions
+    target_field: AutoTopupPolicy.thresholdOptionsCents
+    rule: 分整数数组原样
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-policy-amounts:
+    mapping_id: m-policy-amounts
+    kind: direct
+    source_fields:
+      - amountOptions
+    target_field: AutoTopupPolicy.amountOptionsCents
+    rule: 分整数数组原样
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-policy-daily:
+    mapping_id: m-policy-daily
+    kind: direct
+    source_fields:
+      - dailyLimit
+    target_field: AutoTopupPolicy.dailyLimitCents
+    rule: 分整数原样；签约页说明文案由端侧格式化
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-policy-agreement:
+    mapping_id: m-policy-agreement
+    kind: direct
+    source_fields:
+      - agreementText
+    target_field: AutoTopupPolicy.agreementText
+    rule: 协议文案原样展示，不拼接
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-create-account:
+    mapping_id: m-create-account
+    kind: direct
+    source_fields:
+      - accountId
+    target_field: AutoTopupRequest.accountId
+    rule: 原样透传
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-create-card:
+    mapping_id: m-create-card
+    kind: direct
+    source_fields:
+      - cardId
+    target_field: AutoTopupRequest.cardId
+    rule: 原样透传
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-create-agreement:
+    mapping_id: m-create-agreement
+    kind: direct
+    source_fields:
+      - agreementNo
+    target_field: AutoTopupRequest.agreementNo
+    rule: 只透传内存值，不写入缓存或暂存
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-create-threshold:
+    mapping_id: m-create-threshold
+    kind: direct
+    source_fields:
+      - threshold
+    target_field: AutoTopupDraft.thresholdCents
+    rule: 用户所选门限（分）
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-create-amount:
+    mapping_id: m-create-amount
+    kind: direct
+    source_fields:
+      - amount
+    target_field: AutoTopupDraft.amountCents
+    rule: 用户所选面额（分）
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-create-no:
+    mapping_id: m-create-no
+    kind: direct
+    source_fields:
+      - contractNo
+    target_field: AutoTopupContract.contractNo
+    rule: 签约号；写入免网缓存
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-create-existed:
+    mapping_id: m-create-existed
+    kind: direct
+    source_fields:
+      - existed
+    target_field: AutoTopupSignupResult.existed
+    rule: true 时转管理页，不提示新建成功
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-update-no:
+    mapping_id: m-update-no
+    kind: direct
+    source_fields:
+      - contractNo
+    target_field: AutoTopupContract.contractNo
+    rule: 既有签约号
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-update-threshold:
+    mapping_id: m-update-threshold
+    kind: direct
+    source_fields:
+      - threshold
+    target_field: AutoTopupDraft.thresholdCents
+    rule: 新门限（分）
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-update-amount:
+    mapping_id: m-update-amount
+    kind: direct
+    source_fields:
+      - amount
+    target_field: AutoTopupDraft.amountCents
+    rule: 新面额（分）
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-update-ack:
+    mapping_id: m-update-ack
+    kind: default
+    source_fields: []
+    target_field: AutoTopupContract.contractNo
+    rule: 响应字段 SD 未给：端侧保留原 contractNo，并在随后 getAutoTopupStatus 查询确认新值生效
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-status-account:
+    mapping_id: m-status-account
+    kind: direct
+    source_fields:
+      - accountId
+    target_field: AutoTopupRequest.accountId
+    rule: 原样透传
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-status-card:
+    mapping_id: m-status-card
+    kind: direct
+    source_fields:
+      - cardId
+    target_field: AutoTopupRequest.cardId
+    rule: 原样透传
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-status-state:
+    mapping_id: m-status-state
+    kind: direct
+    source_fields:
+      - contractStatus
+    target_field: AutoTopupStatus.contractStatus
+    rule: 仅当卡云明确返回 none/active/disabled 时映射页面状态；无结果时钱包提示状态待确认
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-status-no:
+    mapping_id: m-status-no
+    kind: direct
+    source_fields:
+      - contractNo
+    target_field: AutoTopupContract.contractNo
+    rule: 可空，写入免网缓存
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-status-threshold:
+    mapping_id: m-status-threshold
+    kind: derivation
+    source_fields:
+      - threshold
+    target_field: AutoTopupStatus.thresholdCents
+    rule: 可空：分原样落到状态，页面与缓存用它展示当前门限
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-status-amount:
+    mapping_id: m-status-amount
+    kind: derivation
+    source_fields:
+      - amount
+    target_field: AutoTopupStatus.amountCents
+    rule: 可空：分原样落到状态，页面与缓存用它展示当前面额
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-status-records:
+    mapping_id: m-status-records
+    kind: derivation
+    source_fields:
+      - recentRecords
+    target_field: AutoTopupStatus.records
+    rule: 逐项取 time/amount/result；金额分转元展示
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-status-failures:
+    mapping_id: m-status-failures
+    kind: direct
+    source_fields:
+      - consecutiveFailures
+    target_field: AutoTopupStatus.consecutiveFailures
+    rule: 整数原样，用于展示连续失败次数
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-status-disabled:
+    mapping_id: m-status-disabled
+    kind: direct
+    source_fields:
+      - disabledReason
+    target_field: AutoTopupStatus.disabledReason
+    rule: 停用横幅文案来源；可空
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-cancel-no:
+    mapping_id: m-cancel-no
+    kind: direct
+    source_fields:
+      - contractNo
+    target_field: AutoTopupContract.contractNo
+    rule: 既有签约号
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计
+  m-cancel-result:
+    mapping_id: m-cancel-result
+    kind: direct
+    source_fields:
+      - cancelled
+    target_field: AutoTopupCancelResult.cancelled
+    rule: true 时清除免网缓存并回到未签约态；false 时提示失败并保留原状态
+    provenance:
+      source_kind: interface
+      source_ref: doc/features/AR90006/.backups/local/SR/design-聚合-v1.md
+      observed_at: 2026-12-04T12:54:00Z
+      evidence_strength: inferred
+      extraction_method: 端侧字段映射设计

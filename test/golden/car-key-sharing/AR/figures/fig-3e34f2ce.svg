@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="1020" viewBox="0 0 1100 1020" role="img" aria-labelledby="title"><title id="title">车钥匙分享的跨方交接</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#36578f"/></marker></defs>
+<rect width="1100" height="1020" fill="#f5f8ff"/>
+<text x="200" y="44" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="24" font-weight="700">钱包</text>
+<path d="M366 60V990" stroke="#e4ebf8"/>
+<text x="550" y="44" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="24" font-weight="700">车云</text>
+<path d="M716 60V990" stroke="#e4ebf8"/>
+<text x="900" y="44" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="24" font-weight="700">车厂云</text>
+<rect x="30" y="63" width="1040" height="39" rx="6" fill="#dfe9fa"/>
+<text x="550" y="90" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="20" font-weight="700">发出邀请</text>
+<rect x="82" y="118" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="200" y="158" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">同键创建分享</text>
+<rect x="432" y="118" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="550" y="158" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">协调预签发后建关系</text>
+<path d="M318 150H432" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="432" y="199" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="550" y="222" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">创建已确认</text>
+<text x="550" y="247" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="17" font-weight="400">回读为待接受</text>
+<rect x="82" y="199" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="200" y="239" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">展示待接受</text>
+<path d="M432 232H318" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="82" y="356" width="236" height="65" rx="9" fill="#fff2dd" stroke="#996314" stroke-width="1.5"/>
+<text x="200" y="379" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">响应丢失时，钱包待确认</text>
+<text x="200" y="404" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="17" font-weight="400">同键重试或权威查询</text>
+<rect x="30" y="450" width="1040" height="39" rx="6" fill="#dfe9fa"/>
+<text x="550" y="477" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="20" font-weight="700">对方主动添加</text>
+<rect x="82" y="505" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="200" y="545" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">接受同一分享</text>
+<rect x="432" y="505" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="550" y="545" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">请求向设备下发</text>
+<rect x="782" y="505" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="900" y="545" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">向设备下发凭据</text>
+<path d="M318 537H432" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M668 537H782" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="782" y="586" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="900" y="626" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">设备凭据就绪</text>
+<rect x="432" y="586" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="550" y="626" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">关系生效</text>
+<rect x="82" y="586" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="200" y="626" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">显示共享钥匙</text>
+<path d="M782 618H668" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M432 618H318" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="782" y="667" width="236" height="65" rx="9" fill="#fff2dd" stroke="#996314" stroke-width="1.5"/>
+<text x="900" y="707" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">下发失败</text>
+<rect x="432" y="667" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="550" y="707" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">仍待接受</text>
+<rect x="82" y="667" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="200" y="707" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">提示使用同一分享重试</text>
+<path d="M782 699H668" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M432 699H318" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="30" y="754" width="1040" height="39" rx="6" fill="#dfe9fa"/>
+<text x="550" y="781" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="20" font-weight="700">收回已生效分享</text>
+<rect x="82" y="809" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="200" y="849" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">请求撤销</text>
+<rect x="432" y="809" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="550" y="849" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">确认撤销</text>
+<rect x="782" y="809" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="900" y="849" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">车辆侧拒绝</text>
+<path d="M318 841H432" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M668 841H782" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="432" y="890" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="550" y="913" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">在线已撤销</text>
+<text x="550" y="938" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="17" font-weight="400">离线撤销中</text>
+<rect x="82" y="890" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="200" y="930" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">按返回状态显示</text>
+<path d="M432 922H318" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="725" y="994" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19" font-weight="600">48 小时宽限用于设备卡片收回</text>
+<rect x="782" y="118" width="236" height="65" rx="9" fill="#ffffff" stroke="#7090c1" stroke-width="1.5"/>
+<text x="900" y="159" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, sans-serif" font-size="19" font-weight="600">预签发并返回结果</text>
+<path d="M668 150H782" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="432" y="280" width="236" height="65" rx="9" fill="#fff2dd" stroke="#996314" stroke-width="1.5"/>
+<text x="550" y="305" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, sans-serif" font-size="19" font-weight="600">明确签发失败</text>
+<text x="550" y="329" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, sans-serif" font-size="17">回滚，不留关系</text>
+<rect x="82" y="280" width="236" height="65" rx="9" fill="#fff2dd" stroke="#996314" stroke-width="1.5"/>
+<text x="200" y="305" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, sans-serif" font-size="19" font-weight="600">提示创建失败</text>
+<text x="200" y="329" text-anchor="middle" fill="#132b53" font-family="Microsoft YaHei, sans-serif" font-size="17">保留选择，可重试</text>
+<path d="M432 312H318" fill="none" stroke="#36578f" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>

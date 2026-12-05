@@ -966,13 +966,13 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
 
     @staticmethod
     def golden_copies(root: Path) -> list[str]:
-        """审定正文在 `test/golden/` 之外的第二份：内容与登记的正文相同的文件，以及审定后还留着正文的候选目录。
+        """登记正文在 `test/golden/` 之外的第二份：内容与登记的正文相同的文件，以及审定后还留着正文的候选目录。
 
         判的是性质不是文件名：中性夹具自己的 story.md、历史报告里对正本的引文与链接都不算；
-        同一份审定正文换个位置存着才算——改了哪一份、对照的又是哪一份，就再也说不清。
+        同一份登记正文换个位置存着才算——改了哪一份、对照的又是哪一份，就再也说不清。
         """
         from test_golden_sample import DOCUMENTS, REGISTRY, digest  # noqa: PLC0415
-        approved = {REGISTRY[f"{case}/{rel}"]: f"{case}/{rel}" for case, docs in DOCUMENTS.items() for rel in docs}
+        registered = {REGISTRY[f"{case}/{rel}"]: f"{case}/{rel}" for case, docs in DOCUMENTS.items() for rel in docs}
         golden = root / "test" / "golden"
         found = []
         for top in ("doc", "test"):
@@ -980,13 +980,13 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
                 # 归档目录保存的是历史版本的原始字节（批次一保全），不是第二份正本
                 if golden in p.parents or "node_modules" in p.parts or (root / "doc" / "archive") in p.parents:
                     continue
-                if digest(p) in approved:
-                    found.append(f"{p.relative_to(root).as_posix()}：与正本 {approved[digest(p)]} 相同")
+                if digest(p) in registered:
+                    found.append(f"{p.relative_to(root).as_posix()}：与正本 {registered[digest(p)]} 相同")
         for case, docs in DOCUMENTS.items():
             for cand in (root / "doc" / "plan").glob(f"*/{"金样候选"}/{case}"):
                 for rel in docs:
                     if (cand / rel).is_file():
-                        found.append(f"{(cand / rel).relative_to(root).as_posix()}：审定后的候选目录还留着正文")
+                        found.append(f"{(cand / rel).relative_to(root).as_posix()}：登记后的候选目录还留着正文")
         return found
 
     def test_golden_output_has_a_single_canonical_copy(self):
@@ -995,7 +995,7 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
     def test_a_second_copy_is_found_and_neutral_texts_are_not(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for rel in ("auto-topup/AR/story.md", "car-key-sharing/plan/plan.md"):
+            for rel in ("auto-topup/AR/story.md", "car-key-sharing/cu-key-sharing/plan/plan.md"):
                 (root / "test/golden" / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(REPO / "test/golden" / rel, root / "test/golden" / rel)
             fixture = root / "test/fixtures/neutral/AR/story.md"
@@ -1008,13 +1008,13 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
 
             copy = root / "test/fixtures/neutral/copy.md"
             shutil.copy(REPO / "test/golden/auto-topup/AR/story.md", copy)
-            cand = root / "doc/plan/9.9" / "金样候选" / "car-key-sharing/plan/plan.md"
+            cand = root / "doc/plan/9.9" / "金样候选" / "car-key-sharing/cu-key-sharing/plan/plan.md"
             cand.parent.mkdir(parents=True)
             cand.write_text("候选时期的另一稿\n", encoding="utf-8")
             found = self.golden_copies(root)
             self.assertEqual(2, len(found), found)
             self.assertIn("test/fixtures/neutral/copy.md", found[0])
-            self.assertIn("car-key-sharing/plan/plan.md", found[1])
+            self.assertIn("car-key-sharing/cu-key-sharing/plan/plan.md", found[1])
 
     CANDIDATES = "金样候选"
 

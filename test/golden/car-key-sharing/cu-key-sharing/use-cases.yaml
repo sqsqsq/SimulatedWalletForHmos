@@ -1,0 +1,126 @@
+schema_version: use-cases@1
+feature: cu-SVNTVUUtMjA2AGN1LWtleS1zaGFyaW5n
+source: derive.blueprint-contracts:sha256:d687204880ba07427505452c619bb20d5d8584048bca03b56957ac632e6207d6:sha256:d1d14f3df702b25cee35273495439ec9db269bc3348dbd10910ffcaabb67c494
+coordinator: KeySharingRepository
+ui_bindings:
+  - ui: KeySharingSetupPage
+    role: owner
+  - ui: KeySharingManagePage
+    role: owner
+  - ui: KeySharingAcceptPage
+    role: grantee
+use_cases:
+  - id: uc-owner-share
+    name: 车主发起分享
+    description: 车主从车主钥匙卡进入分享设置，选对象、权限与有效期，配额允许时带幂等标识发出。
+    coordinator: KeySharingRepository
+    ui_bindings:
+      - ui: KeySharingSetupPage
+        role: entry
+        user_actions: []
+    state_model:
+      phases:
+        - editing
+        - submitting
+        - success
+        - failed
+        - unknown
+    branches:
+      - id: br-owner-share-success
+        scenario: 家庭成员全功能 30 天且配额允许
+        expected_phase_seq:
+          - editing
+          - submitting
+          - success
+        linked_acceptance:
+          - AC-1
+          - AC-4
+      - id: br-owner-share-quota
+        scenario: 配额已满
+        expected_phase_seq:
+          - editing
+        linked_acceptance:
+          - AC-4
+      - id: br-owner-share-unknown
+        scenario: 创建结果未知后同键重试
+        expected_phase_seq:
+          - editing
+          - submitting
+          - unknown
+          - success
+        linked_acceptance:
+          - AC-6
+  - id: uc-grantee-accept
+    name: 被分享人接受
+    description: 被分享人从待接受入口打开接受页，添加到钱包；凭据失败保持待接受。
+    coordinator: KeySharingRepository
+    ui_bindings:
+      - ui: KeySharingAcceptPage
+        role: progress
+        user_actions: []
+    state_model:
+      phases:
+        - pending
+        - accepting
+        - active
+        - failed
+    branches:
+      - id: br-grantee-accept-success
+        scenario: 凭据签发成功
+        expected_phase_seq:
+          - pending
+          - accepting
+          - active
+        linked_acceptance:
+          - AC-2
+      - id: br-grantee-accept-fail
+        scenario: 凭据签发失败后重试
+        expected_phase_seq:
+          - pending
+          - accepting
+          - failed
+          - accepting
+          - active
+        linked_acceptance:
+          - AC-2
+  - id: uc-manage-revoke
+    name: 车主管理并撤销
+    description: 车主看待状态，撤销在线立即失效、离线 48 小时宽限，已作废可重发。
+    coordinator: KeySharingRepository
+    ui_bindings:
+      - ui: KeySharingManagePage
+        role: progress
+        user_actions: []
+    state_model:
+      phases:
+        - pending
+        - active
+        - revoking
+        - revoked
+        - voided
+        - expired
+    branches:
+      - id: br-manage-revoke-online
+        scenario: 对方在线撤销
+        expected_phase_seq:
+          - active
+          - revoked
+        linked_acceptance:
+          - AC-5
+          - AC-7
+      - id: br-manage-revoke-offline
+        scenario: 对方离线撤销
+        expected_phase_seq:
+          - active
+          - revoking
+          - revoked
+        linked_acceptance:
+          - AC-5
+          - AC-7
+      - id: br-manage-resend
+        scenario: 已作废重发
+        expected_phase_seq:
+          - voided
+          - pending
+        linked_acceptance:
+          - AC-3

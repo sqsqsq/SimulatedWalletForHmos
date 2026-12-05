@@ -702,7 +702,7 @@ python test/scripts/measure_run.py <同上> --json      # 需要机器读时
 
 测试探针仅用于检验所声明的能力，不是产品规则：不要求模型问完交互脚本中所有备选问题，不要求固定议题标题/D号、图数或金样额外方案。Review未处理不自动构成失败；只核当前工作是否因真实缺依据而需要确认。意见未投放与产品漏处理分开，前者列未覆盖并回测试装置，不追加通用审批或范围外实跑。
 
-当前正本是 `golden/auto-topup/`（止于 Spec）与 `golden/car-key-sharing/`（止于 Plan），只在这一处维护；文件身份、引用与图源由 `test_golden_sample.py` 核，第二份副本由 `test_run_measurement.py` 核。
+当前 2.x 金样以[现行标准 G4](regression/extension-acceptance.md#g4-证据身份与金样差距归因)为准。自动充值对照初段 Story 送审与同会话 update，车钥匙对照 Story 与当前 CU 的可读 Spec、Plan 及验收和契约。维护设计者验收目标稿、正文和图面，产品正式评分、新业务裁决及真实运行授权由用户负责。文件身份、引用与图源由 `test_golden_sample.py` 核，正文副本由 `test_run_measurement.py` 核。金样的确定性检查和设计者评价分别留证，真实模型行为和原生阶段关闭按实际运行判。1.9.9 审定对象和记录按[金样入口](golden/README.md)追溯。
 
 ### 6.5 维护标准与评审
 

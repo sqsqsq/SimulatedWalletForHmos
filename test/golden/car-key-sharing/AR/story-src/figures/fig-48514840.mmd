@@ -1,0 +1,22 @@
+sequenceDiagram
+  actor G as 被分享人
+  participant W as 钱包
+  participant C as 车云
+  participant F as 车厂云
+  G->>W: 打开钱包
+  W->>C: 补拉待接受列表
+  C-->>W: 待接受分享
+  G->>W: 打开接受页
+  W-->>G: 车辆、车主、权限、有效期
+  G->>W: 添加到钱包
+  W->>C: 接受这条分享
+  C->>F: 请求向设备下发凭据
+  alt 下发成功
+    F-->>C: 凭据就绪
+    C-->>W: 分享生效
+    W-->>G: 卡包出现共享钥匙
+  else 下发失败
+    F-->>C: 失败
+    C-->>W: 保持待接受
+    W-->>G: 提示可重试
+  end

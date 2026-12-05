@@ -1,0 +1,223 @@
+{
+  "artifact": "requirement-source-materialization@1",
+  "blueprint_id": "AR90006",
+  "component_id": "WalletForHMOS",
+  "items": [
+    {
+      "item_id": "req-signup-journey",
+      "kind": "requirement",
+      "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#2. 用户旅程",
+      "source_sha256": "sha256:64c14a0b7366561fc31665e873ddccccfb5c6c65b59e096a2805adde2a4446d9",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#2. 用户旅程",
+        "source_revision": "draft:RR/prd.md@v2",
+        "observed_at": "2026-12-04T04:57:44-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "钱包产品组（RR90006 撰写方）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "req-screens",
+      "kind": "requirement",
+      "source_ref": "doc/features/AR90006/.backups/local/RR/交通卡自动充值-v1.md#四、界面设计",
+      "source_sha256": "sha256:a736ba2f6424549eaf1f418dffbc69380f0f8ec204a8397fba0fcdff67f574f6",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/RR/交通卡自动充值-v1.md#四、界面设计",
+        "source_revision": "local:交通卡自动充值.docx@v1",
+        "observed_at": "2026-12-04T04:57:44-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "钱包产品组（产品原稿 v0.4）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "req-signup-situations",
+      "kind": "requirement",
+      "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#5. 签约过程中的几种情形",
+      "source_sha256": "sha256:64c14a0b7366561fc31665e873ddccccfb5c6c65b59e096a2805adde2a4446d9",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#5. 签约过程中的几种情形",
+        "source_revision": "draft:RR/prd.md@v2",
+        "observed_at": "2026-12-04T04:57:44-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "钱包产品组（RR90006 撰写方）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "req-manage-records",
+      "kind": "requirement",
+      "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#3. 界面设计",
+      "source_sha256": "sha256:64c14a0b7366561fc31665e873ddccccfb5c6c65b59e096a2805adde2a4446d9",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#3. 界面设计",
+        "source_revision": "draft:RR/prd.md@v2",
+        "observed_at": "2026-12-04T04:57:44-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "钱包产品组（RR90006 撰写方）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "req-product-rules",
+      "kind": "invariant",
+      "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#6. 产品规则",
+      "source_sha256": "sha256:64c14a0b7366561fc31665e873ddccccfb5c6c65b59e096a2805adde2a4446d9",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#6. 产品规则",
+        "source_revision": "draft:RR/prd.md@v2",
+        "observed_at": "2026-12-04T04:57:44-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "钱包产品组（RR90006 撰写方）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "req-server-judgement",
+      "kind": "invariant",
+      "source_ref": "doc/features/AR90006/.backups/local/AR/design-聚合-v1.md#上游先写下的几条",
+      "source_sha256": "sha256:0f10c2d9c38dfee288ed33f44ec6c3e02d838b6088e304fb091341e12d8e0366",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/AR/design-聚合-v1.md#上游先写下的几条",
+        "source_revision": "draft:AR/design.md@v1",
+        "observed_at": "2026-12-04T04:54:34-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "系统设计下发（AR90006）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "req-cloud-interfaces",
+      "kind": "requirement",
+      "source_ref": "doc/features/AR90006/.backups/local/SR/design-聚合-v1.md#3. 接口与数据",
+      "source_sha256": "sha256:b95e7ef0c185565a7133ff4d550d1d01dc47395bd8ea7963f6b967de8047097b",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/SR/design-聚合-v1.md#3. 接口与数据",
+        "source_revision": "draft:SR/design.md@v1",
+        "observed_at": "2026-12-04T04:54:34-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "交通卡云（SR90006 设计方）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "req-failure-recovery",
+      "kind": "requirement",
+      "source_ref": "doc/features/AR90006/.backups/local/SR/design-聚合-v1.md#4. 失败与恢复",
+      "source_sha256": "sha256:b95e7ef0c185565a7133ff4d550d1d01dc47395bd8ea7963f6b967de8047097b",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/SR/design-聚合-v1.md#4. 失败与恢复",
+        "source_revision": "draft:SR/design.md@v1",
+        "observed_at": "2026-12-04T04:54:34-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "交通卡云（SR90006 设计方）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "req-out-of-scope",
+      "kind": "invariant",
+      "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#7. 不做什么",
+      "source_sha256": "sha256:64c14a0b7366561fc31665e873ddccccfb5c6c65b59e096a2805adde2a4446d9",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#7. 不做什么",
+        "source_revision": "draft:RR/prd.md@v2",
+        "observed_at": "2026-12-04T04:57:44-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "钱包产品组（RR90006 撰写方）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "req-acceptance",
+      "kind": "requirement",
+      "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#8. 验收意图",
+      "source_sha256": "sha256:64c14a0b7366561fc31665e873ddccccfb5c6c65b59e096a2805adde2a4446d9",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#8. 验收意图",
+        "source_revision": "draft:RR/prd.md@v2",
+        "observed_at": "2026-12-04T04:57:44-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "钱包产品组（RR90006 撰写方）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "goal-conversion",
+      "kind": "goal",
+      "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#1. 背景与目标",
+      "source_sha256": "sha256:64c14a0b7366561fc31665e873ddccccfb5c6c65b59e096a2805adde2a4446d9",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md#1. 背景与目标",
+        "source_revision": "draft:RR/prd.md@v2",
+        "observed_at": "2026-12-04T04:57:44-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "钱包产品组（RR90006 撰写方）",
+        "formality": "formal_requirement"
+      }
+    },
+    {
+      "item_id": "risk-create-unknown",
+      "kind": "high_risk",
+      "source_ref": "doc/features/AR90006/.backups/local/SR/design-聚合-v1.md#3. 接口与数据",
+      "source_sha256": "sha256:b95e7ef0c185565a7133ff4d550d1d01dc47395bd8ea7963f6b967de8047097b",
+      "provenance": {
+        "source_kind": "requirement_reading",
+        "source_ref": "doc/features/AR90006/.backups/local/SR/design-聚合-v1.md#3. 接口与数据",
+        "source_revision": "draft:SR/design.md@v1",
+        "observed_at": "2026-12-04T04:54:34-08:00",
+        "evidence_strength": "observed",
+        "extraction_method": "imported_file_observation"
+      },
+      "authority": {
+        "owner": "交通卡云（SR90006 设计方）",
+        "formality": "formal_requirement"
+      }
+    }
+  ]
+}
