@@ -726,7 +726,7 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
             self.report.write_text(self.reply, encoding="utf-8")
         self.assertTrue(any("必审输入既没出现在 examined_inputs 也没列进 unreviewed" in p and "acceptance" in p for p in got), got)
 
-        # S03 2.0 业务清单合同：启用且关联时即使带旧 audience/summary 字段，作者与独审均照常收到路径和正文且收口通过；停用时不发送
+        # S03/S04 2.0 业务清单合同：启用且关联时即使带旧 audience/summary 字段，plan 作者与独审仍按 cuLocateOnly 收到定位与摘要（不内联正文）且收口通过；停用时不发送
         obs_path = "doc/extensions/devops/knowledge/constraints/observability.md"
         manifest = self.root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
         kept = manifest.read_bytes()
@@ -748,8 +748,9 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
             for role in ("author", "reviewer"):
                 out = fetch_task(role)
                 self.assertIn(f"- 位置：`{obs_path}`", out)
-                self.assertIn("# 可观测性", out)
-                self.assertIn("| OBS-02 |", out)
+                self.assertIn("有效内容摘要 sha256:", out)
+                self.assertIn("OBS-02", out)
+                self.assertNotIn("````markdown", out)
                 self.assertNotIn("登记与消费者冲突", out)
                 self.assertNotIn("旧摘要", out)
             ri_on = review_inputs(self.root)
