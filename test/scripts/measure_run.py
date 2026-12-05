@@ -69,6 +69,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from collections import Counter, defaultdict
@@ -1328,6 +1329,20 @@ STAGE_REQUEST_RE = re.compile(r'\\?"kind\\?"\s*:\s*\\?"maison_verifier_request\\
 DELEGATING_TOOLS = {"subagent", "subagent_fork", "task"}
 STARTED_RE = re.compile(r"started subagent (\S+)")
 BLUEPRINT_FILE_RE = re.compile(r"[\\/]blueprint[\\/]")
+#: S45 退掉旧质询派审头后，改按蓝图质询目录或读者报告原件路径识别委派角色
+QUESTIONING_PATH_RE = re.compile(r"(?:^|[\\/\"'`\s])[^\s\"'`]*blueprint[/\\]questioning[/\\][0-9a-f]{8,}[/\\](?:reply\.md|task\.md|candidate\.yaml)")
+STORY_REVIEW_PATH_RE = re.compile(r"(?:^|[\\/\"'`\s])[^\s\"'`]*review-original\.\d+\.md")
+
+
+def _long_path(path: Path) -> Path:
+    """Windows 下为绝对路径补充 `\\\\?\\` 前缀，避免读深层子会话路径时因 260 字符限制漏读。"""
+    if os.name != "nt":
+        return path
+    raw = str(path)
+    if raw.startswith("\\\\?\\"):
+        return path
+    text = str(path.resolve())
+    return path if text.startswith("\\\\?\\") else Path("\\\\?\\" + text)
 
 
 def _native(path: Path) -> dict:
@@ -1353,17 +1368,28 @@ def _args(call: dict) -> dict:
 
 
 def _child_role(child: dict) -> str | None:
-    """子会话实际产出了什么：写了需求 `blueprint/` 下的设计产物（canonical 或契约转写）的是蓝图作者；其余不在这里定。"""
+    """子会话实际产出了什么：先认蓝图质询目录 reply.md 与 Story 读者报告原件，再认蓝图其余设计产物。"""
     for call in child.get("calls") or []:
-        if call.get("name") in AUTHORING_TOOLS and BLUEPRINT_FILE_RE.search(str(_args(call).get("file_path") or "")):
-            return "blueprint_author"
+        if call.get("name") not in AUTHORING_TOOLS:
+            continue
+        fpath = str(_args(call).get("file_path") or "")
+        if QUESTIONING_PATH_RE.search(fpath) and fpath.replace("\\", "/").endswith("/reply.md"):
+            return "questioning"
+        if STORY_REVIEW_PATH_RE.search(fpath):
+            return "story_review"
+    for call in child.get("calls") or []:
+        if call.get("name") in AUTHORING_TOOLS:
+            fpath = str(_args(call).get("file_path") or "")
+            if BLUEPRINT_FILE_RE.search(fpath) and not QUESTIONING_PATH_RE.search(fpath):
+                return "blueprint_author"
     return None
 
 
 def _native_sessions(run_dir: Path) -> dict:
     """本 run 保全的原生父会话与采集清单：{present, read: [(文件, 读数)], problems, manifest, manifest_error}。"""
     root = run_dir / "native-sessions"
-    parents = sorted(root.glob("*/session.v4.jsonl.zstd")) if root.is_dir() else []
+    long_root = _long_path(root)
+    parents = sorted(long_root.glob("*/session.v4.jsonl.zstd")) if long_root.is_dir() else []
     read, problems = [], []
     for parent in parents:
         info = _native(parent)
@@ -1373,7 +1399,7 @@ def _native_sessions(run_dir: Path) -> dict:
             read.append((parent, info))
     manifest: dict | None = None
     manifest_error: str | None = None
-    mpath = root / "manifest.json"
+    mpath = _long_path(root / "manifest.json")
     if mpath.is_file():
         try:
             loaded = json.loads(mpath.read_text(encoding="utf-8"))
@@ -1400,7 +1426,7 @@ def _child_sessions(sessions: dict) -> dict[Path, dict]:
     """
     children: dict[Path, dict] = {}
     for parent, _info in sessions["read"]:
-        base = parent.parent / "children"
+        base = _long_path(parent.parent / "children")
         if not base.is_dir():
             continue
         for child in sorted(base.glob("*/session.v4.jsonl.zstd")):
@@ -2634,6 +2660,36 @@ def _actual_report_evidence(prompt: str, child: dict | None, completeness: dict,
     }
 
 
+def _resolve_child_session(children: dict[Path, dict], parent: Path, cid: str | None) -> dict | None:
+    if not cid:
+        return None
+    child_file = _long_path(parent.parent / "children" / str(cid) / "session.v4.jsonl.zstd")
+    child = children.get(child_file)
+    if child is None:
+        suffix = f"/children/{cid}/session.v4.jsonl.zstd".lower()
+        child = next((v for k, v in children.items() if str(k).replace("\\", "/").lower().endswith(suffix)), None)
+    if child is None and child_file.is_file():
+        child = _native(child_file)
+    return child
+
+
+def _child_calls_role(child: dict | None) -> tuple[str | None, str | None]:
+    if not child or child.get("error"):
+        return None, None
+    written = _child_role(child)
+    if written == "questioning":
+        return "questioning", "子会话写了蓝图独立质询 reply.md"
+    if written == "story_review":
+        return "story_review", "子会话写了 Story 独立审查原件"
+    if written == "blueprint_author":
+        return "blueprint_author", "子会话写了蓝图设计产物"
+    for call in child.get("calls") or []:
+        raw_args = str(call.get("args") or "")
+        if QUESTIONING_PATH_RE.search(raw_args):
+            return "questioning", "子会话按蓝图质询目录读取/核对候选"
+    return None, None
+
+
 def native_delegations(sessions: dict, children: dict[Path, dict] | None = None) -> dict:
     """原生会话里的委派与派审：仅真正发出任务才计派发（进度询问不建任务、不占用收尾）；
     区分预期报告路径与可绑定实际报告原件；收尾通知关联不唯一时留 unknown。没有保全原件时为 null。"""
@@ -2652,12 +2708,18 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
                 settled_by_uuid[str(s["childId"])].append(s)
         for cid in settled_by_uuid:
             settled_by_uuid[cid].sort(key=lambda x: (x.get("time") is None, x.get("time") or 0))
-        # 收集整份会话的真实派发调用（初始 subagent/task/verifier + 真正发任务的 send_message）
+        # 收集整份会话的真实派发调用（初始 subagent/task/verifier + 真正发任务的 send_message，按 callId 去重）
         agent_to_uuid: dict[str, str] = {}
         uuid_role: dict[str, tuple[str, str | None, str]] = {}  # uuid -> (role, basis, label)
         used_uuids: set[str] = set()
+        seen_call_ids: set[str] = set()
         dispatches: list[dict] = []
         for call in info.get("calls") or []:
+            call_id = str(call.get("callId") or "").strip()
+            if call_id:
+                if call_id in seen_call_ids:
+                    continue
+                seen_call_ids.add(call_id)
             name = call.get("name")
             if name in DELEGATING_TOOLS or name == "verifier":
                 args = _args(call)
@@ -2666,6 +2728,7 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
                 agent_name = str(args.get("name") or started or "") or None
                 desc = str(args.get("description") or "")
                 prompt = str(args.get("prompt") or "")
+                raw_args = str(call.get("args") or "")
                 cid = _resolve_agent_uuid(agent_name, desc, catalog, settled_all, used_uuids)
                 if cid:
                     used_uuids.add(cid)
@@ -2673,15 +2736,17 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
                         agent_to_uuid[agent_name] = cid
                 role = next((r for pattern, r in CARRIER_ROLES if pattern.search(prompt)), None)
                 basis = "派出去的是产品生成的载体" if role else None
-                if role is None and STAGE_REQUEST_RE.search(str(call.get("args") or "")):
+                if role is None and STAGE_REQUEST_RE.search(raw_args):
                     role, basis = "stage_verifier", "派出去的是原生阶段审查请求"
-                child_file = parent.parent / "children" / str(cid) / "session.v4.jsonl.zstd" if cid else None
-                child = children.get(child_file) if child_file is not None else None
-                if child is None and child_file is not None and child_file.is_file():
-                    child = _native(child_file)
-                if role is None and child and not child.get("error"):
-                    role = _child_role(child)
-                    basis = "子会话写了蓝图设计产物" if role else None
+                if role is None and (QUESTIONING_PATH_RE.search(prompt) or QUESTIONING_PATH_RE.search(raw_args)):
+                    role, basis = "questioning", "派发参数或载体指向蓝图独立质询原件"
+                if role is None and (CARRIER_KEY_RE.search(prompt) or DISPATCH_REPORT_RE.search(prompt) or STORY_REVIEW_PATH_RE.search(raw_args)):
+                    role, basis = "story_review", "派发参数或载体指向 Story 独立审查原件"
+                child = _resolve_child_session(children, parent, cid)
+                if role is None:
+                    c_role, c_basis = _child_calls_role(child)
+                    if c_role:
+                        role, basis = c_role, c_basis
                 entry = catalog.get(cid or "") or {}
                 label = entry.get("label") or desc
                 if cid:
@@ -2699,17 +2764,22 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
                 if cid and agent_name:
                     agent_to_uuid[agent_name] = cid
                 prev_role, prev_basis, prev_label = uuid_role.get(cid or "", ("unresolved", None, agent_name or ""))
+                child = _resolve_child_session(children, parent, cid)
+                if prev_role == "unresolved":
+                    c_role, c_basis = _child_calls_role(child)
+                    if c_role:
+                        prev_role, prev_basis = c_role, c_basis
+                        if cid:
+                            uuid_role[cid] = (prev_role, prev_basis, prev_label)
                 role, basis = _classify_send_message_dispatch(prompt, prev_role, prev_basis)
+                if role is None and QUESTIONING_PATH_RE.search(prompt):
+                    role, basis = "questioning", "经 send_message 续派蓝图独立质询原件"
                 if role is None:
                     non_dispatch_messages.append({
                         "agent": agent_name or cid, "child_id": cid, "time": call.get("time"),
                         "prev_role": prev_role, "text_preview": prompt[:80],
                     })
                     continue
-                child_file = parent.parent / "children" / str(cid) / "session.v4.jsonl.zstd" if cid else None
-                child = children.get(child_file) if child_file is not None else None
-                if child is None and child_file is not None and child_file.is_file():
-                    child = _native(child_file)
                 dispatches.append({
                     "tool": name, "cid": cid, "agent": agent_name or cid, "prompt": prompt,
                     "role": role, "basis": basis, "label": prev_label or agent_name or "",
@@ -2801,6 +2871,8 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
                    "expected_report_file": expected_report_file,
                    "report_file": None,
                    "settled": "failed" if "failed" in summary else "finished" if "finished" in summary else "unknown"}
+            if row["role"] == "unresolved":
+                row["prompt_preview"] = (prompt or "")[:120] or None
             if d.get("settled_note"):
                 row["settled_note"] = d["settled_note"]
             if row["role"] == "story_review":
@@ -2818,6 +2890,8 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
     modes = Counter(r["review_mode"] for r in rows if "review_mode" in r)
     reviews = [r for r in rows if r["role"] == "story_review"]
     questionings = [r for r in rows if r["role"] == "questioning"]
+    stage_verifiers = [r for r in rows if r["role"] == "stage_verifier"]
+    unresolved = [r for r in rows if r["role"] == "unresolved"]
     review_objects = {key for r in reviews for key in (r["objects"] or [])}
     expected_report_pairs = {(key, r["expected_report_file"]) for r in reviews
                              for key in (r["objects"] or []) if r.get("expected_report_file")}
@@ -2849,9 +2923,11 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
         "by_role": dict(Counter(r["role"] for r in rows)),
         "questioning_dispatches": len(questionings),
         "questioning_settled": sum(1 for r in questionings if r["settled"] != "unknown"),
+        "questioning_unknown_settled": sum(1 for r in questionings if r["settled"] == "unknown"),
         "story_review_tasks": len(reviews),
         "story_review_dispatches": len(reviews),
         "story_review_settled": sum(1 for r in reviews if r["settled"] != "unknown"),
+        "story_review_unknown_settled": sum(1 for r in reviews if r["settled"] == "unknown"),
         "story_review_replies": sum(1 for r in reviews if r["reply_received"]),
         "story_review_full_replies": sum(1 for r in reviews if r["report_completeness"]["value"] == "complete"),
         "story_review_reports_unknown": sum(1 for r in reviews if r["report_completeness"]["value"] == "unknown"),
@@ -2862,6 +2938,10 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
         "story_review_by_object": by_object,
         "story_review_conclusions": dict(conclusions),
         "story_review_modes": dict(modes),
+        "stage_verifier_dispatches": len(stage_verifiers),
+        "stage_verifier_settled": sum(1 for r in stage_verifiers if r["settled"] != "unknown"),
+        "unresolved_dispatches": len(unresolved),
+        "unresolved_settled": sum(1 for r in unresolved if r["settled"] != "unknown"),
         "non_dispatch_messages": non_dispatch_messages,
         "items": rows, "problems": problems}}
 

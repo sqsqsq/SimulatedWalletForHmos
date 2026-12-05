@@ -801,7 +801,8 @@ def resolve_end_at(case: dict, override: str | None = None) -> dict:
         raise SystemExit(f"[runner] {exc}") from None
 
 
-def observe_target(feature: str, end_at: dict, case: dict | None, start_phase: str = "story") -> dict:
+def observe_target(feature: str, end_at: dict, case: dict | None, start_phase: str = "story", *,
+                   user_choice_evidence: dict | None = None) -> dict:
     """终点的原生观测（见 end_target.observe）：到没到、缺什么、逐施工单位的身份与各阶段结论。
 
     阶段完成读原生完成证据与执行范围，不跑会写回执的 check-receipt；无关的提交不影响结论，材料与绑定变了才失效（原生新鲜度判）。
@@ -809,7 +810,8 @@ def observe_target(feature: str, end_at: dict, case: dict | None, start_phase: s
     system = os.environ.get("STORY_REQUIREMENT_SYSTEM_DIR", "").strip()
     return end_target.observe(REPO_ROOT, FEATURES_DIR, feature, end_at, case=case,
                               story_build=str(CFG["gates"]["story_build"]), start_phase=start_phase,
-                              system_dir=Path(system) if system else None)
+                              system_dir=Path(system) if system else None,
+                              user_choice_evidence=user_choice_evidence)
 
 
 def story_registered(feature: str) -> bool:
@@ -3185,21 +3187,57 @@ def cmd_reply(case_id: str, text: str, deliver: list[str] | None = None,
     return 0
 
 
-def _collect_dir_bytes(root: Path, prefix: str) -> dict[str, bytes]:
-    """收集目录下全部普通文件的相对路径与原字节（用于同窗固定与摘要绑定）。"""
+def _collect_dir_bytes(root: Path, prefix: str, *,
+                       missing_items: list[dict[str, str]] | None = None,
+                       kind: str = "bundle") -> dict[str, bytes]:
+    """收集目录下全部普通文件的相对路径与原字节（Windows 自动经 `_long` 越过 260 字符上限，读失败记入 missing_items）。"""
     out: dict[str, bytes] = {}
-    if not root.is_dir():
+    long_root = _long(root)
+    try:
+        is_dir = long_root.is_dir()
+    except OSError as exc:
+        if missing_items is not None:
+            missing_items.append({"kind": kind, "path": prefix, "reason": f"dir_probe_failed: {exc}"})
         return out
-    for p in sorted(root.rglob("*")):
-        if p.is_file():
-            rel = f"{prefix}/{p.relative_to(root).as_posix()}"
-            out[rel] = p.read_bytes()
+    if not is_dir:
+        return out
+
+    def on_walk_err(exc: OSError) -> None:
+        if missing_items is None:
+            return
+        bad = str(exc.filename or "").strip()
+        rel = prefix
+        if bad:
+            try:
+                rel = f"{prefix}/{Path(bad).relative_to(long_root).as_posix()}".rstrip("/")
+            except ValueError:
+                rel = f"{prefix}/{bad.replace(os.sep, '/')}".rstrip("/")
+        missing_items.append({"kind": kind, "path": rel, "reason": f"walk_failed: {exc}"})
+
+    for dirpath, dirnames, filenames in os.walk(str(long_root), followlinks=False, onerror=on_walk_err):
+        dirnames.sort()
+        filenames.sort()
+        dp = Path(dirpath)
+        for fn in filenames:
+            fp = dp / fn
+            try:
+                rel = f"{prefix}/{fp.relative_to(long_root).as_posix()}"
+            except ValueError:
+                rel = f"{prefix}/{fn}"
+            long_fp = _long(fp)
+            try:
+                if _is_reparse_link(long_fp) or not long_fp.is_file():
+                    continue
+                out[rel] = long_fp.read_bytes()
+            except OSError as exc:
+                if missing_items is not None:
+                    missing_items.append({"kind": kind, "path": rel, "reason": f"read_failed: {exc}"})
     return out
 
 
 def _verify_signed_review_dir(dest: Path) -> tuple[bool, dict | None, str]:
     """校验已存在的检查点评审包：manifest 存在、files 清单中每份文件字节与摘要完全一致，且无未登记额外文件。"""
-    mpath = dest / "manifest.json"
+    mpath = _long(dest / "manifest.json")
     if not mpath.is_file():
         return False, None, "缺少 manifest.json"
     try:
@@ -3213,10 +3251,15 @@ def _verify_signed_review_dir(dest: Path) -> tuple[bool, dict | None, str]:
     for rel, want in files.items():
         norm_rel = str(rel).replace("\\", "/").strip("/")
         expected_rels.add(norm_rel)
-        fp = dest / Path(*norm_rel.split("/"))
-        if not fp.is_file():
+        fp = _long(dest / Path(*norm_rel.split("/")))
+        try:
+            exists = fp.is_file()
+            raw = fp.read_bytes() if exists else b""
+        except OSError as exc:
+            return False, None, f"已签评审包文件不可读：{norm_rel}（{exc}）"
+        if not exists:
             return False, None, f"已签评审包缺失文件：{norm_rel}"
-        got = hashlib.sha256(fp.read_bytes()).hexdigest()
+        got = hashlib.sha256(raw).hexdigest()
         if got != str(want):
             return False, None, f"已签评审包文件摘要漂移：{norm_rel}"
     base = _long(dest)
@@ -3562,11 +3605,11 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
     rev_manifest: dict | None = None
     if rev_phys_errs:
         pass
-    elif not rev_dir.is_dir():
+    elif not _long(rev_dir).is_dir():
         errors.append(f"缺少检查点评审包目录：{rev_dir}")
     else:
         ok_rev, rev_manifest, rev_why = _verify_signed_review_dir(rev_dir)
-        rev_mpath = rev_dir / "manifest.json"
+        rev_mpath = _long(rev_dir / "manifest.json")
         if rev_mpath.is_file():
             try:
                 rev_manifest_sha = hashlib.sha256(rev_mpath.read_bytes()).hexdigest()
@@ -3665,45 +3708,69 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
     在签发 manifest 之前将正文树摘要、依赖清单摘要、事件流、runtime 原始事件、提示/投料回执、
     根外活动 CU 原件、独立系统读回与原生会话一并绑定；重复固化在心跳继续且同窗未变时复用不覆盖，漂移则拒绝。"""
     dest = out_dir / "checkpoints" / f"{point}.review"
+    long_dest = _long(dest)
     files_to_copy = ("events.jsonl", "live.jsonl", "runlog.md", "state.json")
     snapshots: dict[str, bytes] = {}
     missing_items: list[dict[str, str]] = []
     for name in files_to_copy:
-        src = out_dir / name
+        src = _long(out_dir / name)
         if src.is_file():
-            snapshots[name] = src.read_bytes()
+            try:
+                snapshots[name] = src.read_bytes()
+            except OSError as exc:
+                missing_items.append({"kind": "core", "path": name, "reason": f"read_failed: {exc}"})
         else:
             missing_items.append({"kind": "core", "path": name, "reason": "not_present_at_checkpoint"})
-    usage_src = REPO_ROOT / "doc" / "usage.json"
+    usage_src = _long(REPO_ROOT / "doc" / "usage.json")
     if usage_src.is_file():
-        snapshots["usage.json"] = usage_src.read_bytes()
+        try:
+            snapshots["usage.json"] = usage_src.read_bytes()
+        except OSError as exc:
+            missing_items.append({"kind": "usage", "path": "usage.json", "reason": f"read_failed: {exc}"})
     # 1) runtime 原始事件与运行身份记录（cli-runtime/*/run.json 与 run.json 一并固化进 .review）
     cli_run_id = str(state.get("cli_run_id") or "").strip()
     if cli_run_id:
-        rt_ev = out_dir / "cli-runtime" / cli_run_id / "events.jsonl"
+        rt_ev = _long(out_dir / "cli-runtime" / cli_run_id / "events.jsonl")
         if rt_ev.is_file():
-            snapshots[f"cli-runtime/{cli_run_id}/events.jsonl"] = rt_ev.read_bytes()
+            try:
+                snapshots[f"cli-runtime/{cli_run_id}/events.jsonl"] = rt_ev.read_bytes()
+            except OSError as exc:
+                missing_items.append({"kind": "runtime_events", "path": f"cli-runtime/{cli_run_id}/events.jsonl",
+                                      "reason": f"read_failed: {exc}"})
         else:
             missing_items.append({"kind": "runtime_events", "path": f"cli-runtime/{cli_run_id}/events.jsonl", "reason": "not_present"})
     has_dsh_runtime = False
-    for rj_path in sorted(out_dir.glob("cli-runtime/*/run.json")):
-        rel_rj = rj_path.relative_to(out_dir).as_posix()
-        raw_rj = rj_path.read_bytes()
+    long_out = _long(out_dir)
+    for rj_path in sorted(long_out.glob("cli-runtime/*/run.json")):
+        rel_rj = rj_path.relative_to(long_out).as_posix()
+        try:
+            raw_rj = _long(rj_path).read_bytes()
+        except OSError as exc:
+            missing_items.append({"kind": "runtime_run_json", "path": rel_rj, "reason": f"read_failed: {exc}"})
+            continue
         snapshots[rel_rj] = raw_rj
         try:
             rj_doc = json.loads(raw_rj.decode("utf-8"))
-            if isinstance(rj_doc, dict) and str(rj_doc.get("cli") or rj_doc.get("adapter") or rj_doc.get("provider") or "").strip().lower() == "dsh" and str(rj_doc.get("session_id") or "").strip():
+            if not isinstance(rj_doc, dict):
+                missing_items.append({"kind": "runtime_run_json", "path": rel_rj, "reason": "json_not_object"})
+            elif str(rj_doc.get("cli") or rj_doc.get("adapter") or rj_doc.get("provider") or "").strip().lower() == "dsh" and str(rj_doc.get("session_id") or "").strip():
                 has_dsh_runtime = True
-        except (UnicodeDecodeError, ValueError):
-            pass
-    root_run_json = out_dir / "run.json"
+        except (UnicodeDecodeError, ValueError) as exc:
+            missing_items.append({"kind": "runtime_run_json", "path": rel_rj, "reason": f"invalid_json: {exc}"})
+    root_run_json = _long(out_dir / "run.json")
     if root_run_json.is_file():
-        snapshots["run.json"] = root_run_json.read_bytes()
+        try:
+            snapshots["run.json"] = root_run_json.read_bytes()
+        except OSError as exc:
+            missing_items.append({"kind": "runtime_run_json", "path": "run.json", "reason": f"read_failed: {exc}"})
     # 2) 本轮实问与投料回执
-    snapshots.update(_collect_dir_bytes(out_dir / "prompts", "prompts"))
-    upd_rec = out_dir / UPDATE_DELIVERY_RECORD
+    snapshots.update(_collect_dir_bytes(out_dir / "prompts", "prompts", missing_items=missing_items, kind="prompts"))
+    upd_rec = _long(out_dir / UPDATE_DELIVERY_RECORD)
     if upd_rec.is_file():
-        snapshots[UPDATE_DELIVERY_RECORD] = upd_rec.read_bytes()
+        try:
+            snapshots[UPDATE_DELIVERY_RECORD] = upd_rec.read_bytes()
+        except OSError as exc:
+            missing_items.append({"kind": "update_delivery", "path": UPDATE_DELIVERY_RECORD, "reason": f"read_failed: {exc}"})
     # 3) 根外活动 CU 的原生证据（request/report/receipt/summary/scope/change-unit）
     root_prefix = f"{FEATURES_DIR}/{feature}/" if feature else ""
     for unit in (state.get("closure") or {}).get("units") or []:
@@ -3712,53 +3779,125 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
         if not fpath or not cid or (root_prefix and fpath.startswith(root_prefix)):
             continue
         cu_dir = REPO_ROOT / Path(*fpath.split("/"))
-        if cu_dir.is_dir():
-            snapshots.update(_collect_dir_bytes(cu_dir, f"cu-evidence/{cid}"))
+        if _long(cu_dir).is_dir():
+            snapshots.update(_collect_dir_bytes(cu_dir, f"cu-evidence/{cid}", missing_items=missing_items, kind="cu_evidence"))
         else:
             missing_items.append({"kind": "cu_evidence", "path": fpath, "reason": "cu_dir_missing"})
     # 4) 独立需求系统读回
     req_sys = str(state.get("requirement_system_dir") or os.environ.get("STORY_REQUIREMENT_SYSTEM_DIR") or "").strip()
-    if req_sys and Path(req_sys).is_dir():
-        snapshots.update(_collect_dir_bytes(Path(req_sys), "system-snapshot"))
+    if req_sys and _long(Path(req_sys)).is_dir():
+        snapshots.update(_collect_dir_bytes(Path(req_sys), "system-snapshot", missing_items=missing_items, kind="requirement_system"))
     elif req_sys:
         missing_items.append({"kind": "requirement_system", "path": req_sys, "reason": "system_dir_missing"})
     else:
         missing_items.append({"kind": "requirement_system", "path": "", "reason": "not_configured"})
-    # 5) 原生会话与采集错误标记（在签发 manifest 前一并固定并纳入 files 摘要；manifest.json 归一化为目标相对路径，防临时目录差异造成假漂移）
-    ns_root = native_sessions_dir if (native_sessions_dir and native_sessions_dir.is_dir()) else (out_dir / "native-sessions")
+    # 5) 原生会话与采集错误标记：显式传入本次暂存目录时绝不回退 live 目录；逐件按 manifest 核取入字节、摘要与子件
+    staged_mode = native_sessions_dir is not None
+    ns_root = native_sessions_dir if staged_mode else (out_dir / "native-sessions")
+    err_candidates = (
+        (ns_root / "native-capture-error.json", ns_root.parent / "native-capture-error.json")
+        if staged_mode else
+        (out_dir / "native-capture-error.json", ns_root / "native-capture-error.json")
+    )
     capture_err_seen = False
-    for err_src in (out_dir / "native-capture-error.json",
-                    (ns_root.parent / "native-capture-error.json") if ns_root is not None else None):
-        if err_src is not None and err_src.is_file():
-            raw_err = err_src.read_bytes()
-            snapshots["native-capture-error.json"] = raw_err
+    for err_src in err_candidates:
+        long_err = _long(err_src)
+        if not long_err.is_file():
+            continue
+        try:
+            raw_err = long_err.read_bytes()
+        except OSError as exc:
             capture_err_seen = True
-            err_reason = "manifest_write_failed"
-            try:
-                edoc = json.loads(raw_err.decode("utf-8"))
-                if isinstance(edoc, dict) and edoc.get("manifest_error"):
-                    err_reason = str(edoc["manifest_error"])
-            except (UnicodeDecodeError, ValueError):
-                pass
-            missing_items.append({"kind": "native_capture_manifest_error", "path": "native-sessions/manifest.json", "reason": err_reason})
+            missing_items.append({"kind": "native_capture_manifest_error", "path": "native-capture-error.json", "reason": f"read_failed: {exc}"})
             break
-    if ns_root.is_dir():
-        ns_snaps = _collect_dir_bytes(ns_root, "native-sessions")
+        snapshots["native-capture-error.json"] = raw_err
+        capture_err_seen = True
+        err_reason = "manifest_write_failed"
+        try:
+            edoc = json.loads(raw_err.decode("utf-8"))
+            if isinstance(edoc, dict) and edoc.get("manifest_error"):
+                err_reason = str(edoc["manifest_error"])
+            elif not isinstance(edoc, dict):
+                err_reason = "error_marker_not_object"
+        except (UnicodeDecodeError, ValueError) as exc:
+            err_reason = f"error_marker_invalid_json: {exc}"
+        missing_items.append({"kind": "native_capture_manifest_error", "path": "native-sessions/manifest.json", "reason": err_reason})
+        break
+    if _long(ns_root).is_dir():
+        ns_snaps = _collect_dir_bytes(ns_root, "native-sessions", missing_items=missing_items, kind="native_sessions")
+        ns_snaps.pop("native-sessions/native-capture-error.json", None)
         ns_mkey = "native-sessions/manifest.json"
         if ns_mkey in ns_snaps:
             try:
                 ns_doc = json.loads(ns_snaps[ns_mkey].decode("utf-8"))
-                if isinstance(ns_doc, dict):
+            except (UnicodeDecodeError, ValueError) as exc:
+                missing_items.append({"kind": "native_capture_manifest_invalid", "path": ns_mkey, "reason": f"invalid_json: {exc}"})
+            else:
+                if not isinstance(ns_doc, dict):
+                    missing_items.append({"kind": "native_capture_manifest_invalid", "path": ns_mkey, "reason": "manifest_not_object"})
+                else:
+                    m_status = str(ns_doc.get("status") or "").strip().lower()
+                    if m_status in ("incomplete", "capture_failed"):
+                        missing_items.append({"kind": "native_capture_incomplete", "path": ns_mkey, "reason": f"status={m_status}"})
+                    for nc in ns_doc.get("not_captured") or []:
+                        if isinstance(nc, dict):
+                            missing_items.append({
+                                "kind": "native_capture_not_captured",
+                                "path": f"native-sessions/{nc.get('session_id') or ''}".rstrip("/"),
+                                "reason": str(nc.get("reason") or "not_captured"),
+                            })
                     for s_ent in ns_doc.get("sessions") or []:
-                        if isinstance(s_ent, dict):
-                            if s_ent.get("copy_rel"):
-                                s_ent["copy"] = s_ent["copy_rel"]
-                            for c_ent in s_ent.get("children") or []:
-                                if isinstance(c_ent, dict) and c_ent.get("copy_rel"):
-                                    c_ent["copy"] = c_ent["copy_rel"]
+                        if not isinstance(s_ent, dict):
+                            continue
+                        sid = str(s_ent.get("session_id") or "").strip()
+                        raw_crel = str(s_ent.get("copy_rel") or "").replace("\\", "/").strip("/")
+                        if not raw_crel:
+                            raw_copy = str(s_ent.get("copy") or "").replace("\\", "/").strip()
+                            if raw_copy and not re.match(r"^(?:[A-Za-z]:[/\\]|/)", raw_copy) and not raw_copy.startswith("../"):
+                                raw_crel = raw_copy.strip("/")
+                            elif sid:
+                                raw_crel = f"{sid}/session.v4.jsonl.zstd"
+                        if s_ent.get("copy_rel"):
+                            s_ent["copy"] = s_ent["copy_rel"]
+                        for prob in s_ent.get("problems") or []:
+                            missing_items.append({"kind": "native_capture_entry_problem", "path": f"native-sessions/{raw_crel or sid}", "reason": str(prob)})
+                        if s_ent.get("header_matches") is False:
+                            missing_items.append({"kind": "native_parent_header_mismatch", "path": f"native-sessions/{raw_crel or sid}", "reason": "header_mismatch"})
+                        if raw_crel:
+                            s_key = f"native-sessions/{raw_crel}"
+                            if s_key not in ns_snaps:
+                                missing_items.append({"kind": "manifest_claimed_parent_missing", "path": s_key, "reason": "missing_in_bundle"})
+                            elif s_ent.get("sha256"):
+                                got_sha = hashlib.sha256(ns_snaps[s_key]).hexdigest()
+                                if got_sha != str(s_ent["sha256"]).strip():
+                                    missing_items.append({"kind": "native_session_sha_mismatch", "path": s_key, "reason": "sha256_mismatch"})
+                        for c_ent in s_ent.get("children") or []:
+                            if not isinstance(c_ent, dict):
+                                continue
+                            cid = str(c_ent.get("child_id") or "").strip()
+                            ch_rel = str(c_ent.get("copy_rel") or "").replace("\\", "/").strip("/")
+                            if not ch_rel:
+                                raw_c_copy = str(c_ent.get("copy") or "").replace("\\", "/").strip()
+                                if raw_c_copy and not re.match(r"^(?:[A-Za-z]:[/\\]|/)", raw_c_copy) and not raw_c_copy.startswith("../"):
+                                    ch_rel = raw_c_copy.strip("/")
+                                elif sid and cid:
+                                    ch_rel = f"{sid}/children/{cid}/session.v4.jsonl.zstd"
+                            if c_ent.get("copy_rel"):
+                                c_ent["copy"] = c_ent["copy_rel"]
+                            for prob in c_ent.get("problems") or []:
+                                missing_items.append({"kind": "native_capture_entry_problem", "path": f"native-sessions/{ch_rel or cid}", "reason": str(prob)})
+                            if c_ent.get("parent_matches") is False:
+                                missing_items.append({"kind": "native_child_parent_mismatch", "path": f"native-sessions/{ch_rel or cid}", "reason": "parentSession_mismatch"})
+                            if not ch_rel:
+                                missing_items.append({"kind": "native_child_missing_path", "path": f"native-sessions/{sid}/children/{cid}", "reason": "copy_rel_missing"})
+                            elif f"native-sessions/{ch_rel}" not in ns_snaps:
+                                missing_items.append({"kind": "manifest_claimed_child_missing", "path": f"native-sessions/{ch_rel}", "reason": "missing_in_bundle"})
+                            elif c_ent.get("sha256"):
+                                ch_key = f"native-sessions/{ch_rel}"
+                                got_csha = hashlib.sha256(ns_snaps[ch_key]).hexdigest()
+                                if got_csha != str(c_ent["sha256"]).strip():
+                                    missing_items.append({"kind": "native_child_sha_mismatch", "path": ch_key, "reason": "sha256_mismatch"})
                     ns_snaps[ns_mkey] = (json.dumps(ns_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-            except (UnicodeDecodeError, ValueError):
-                pass
         elif not capture_err_seen:
             cli_tag = str(state.get("cli") or state.get("adapter") or state.get("provider") or "").strip().lower()
             is_non_dsh = cli_tag in {"opencode", "claude", "codex", "cursor"}
@@ -3767,8 +3906,13 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
                 missing_items.append({"kind": "native_capture_manifest_missing", "path": "native-sessions/manifest.json",
                                       "reason": "manifest_missing_at_checkpoint"})
         snapshots.update(ns_snaps)
-    else:
-        missing_items.append({"kind": "native_sessions", "path": "native-sessions", "reason": "not_captured_at_window"})
+    elif not capture_err_seen:
+        cli_tag = str(state.get("cli") or state.get("adapter") or state.get("provider") or "").strip().lower()
+        is_non_dsh = cli_tag in {"opencode", "claude", "codex", "cursor"}
+        if staged_mode or not is_non_dsh and (has_dsh_runtime or str(state.get("cli_session_id") or "").strip()):
+            missing_items.append({"kind": "native_sessions", "path": "native-sessions", "reason": "not_captured_at_window"})
+        elif not is_non_dsh:
+            missing_items.append({"kind": "native_sessions", "path": "native-sessions", "reason": "not_captured_at_window"})
 
     event_bytes = snapshots.get("events.jsonl") or b""
     event_lines = len(event_bytes.splitlines())
@@ -3809,34 +3953,35 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
     }
     manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     manifest_sha = hashlib.sha256(manifest_text.encode("utf-8")).hexdigest()
-    if dest.exists():
+    if long_dest.exists():
         ok_signed, prev_manifest, why = _verify_signed_review_dir(dest)
         if not ok_signed or prev_manifest is None:
             return {"ok": False, "path": str(dest), "error": f"已签检查点评审包校验失败（{why}），拒绝复用或覆盖"}
         same_window = prev_manifest.get("window_identity") == window_identity
-        prev_sha = hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest()
+        prev_sha = hashlib.sha256(_long(dest / "manifest.json").read_bytes()).hexdigest()
         return {"ok": same_window, "path": str(dest), "manifest_sha256": prev_sha if same_window else manifest_sha,
                 "event_line_count": int(prev_manifest.get("event_line_count") or event_lines),
                 "missing_items": prev_manifest.get("missing_items") or [],
                 **({"reused": True} if same_window else {"error": "检查点评审副本已存在且同窗内容已变化，未覆盖"})}
     building = dest.with_name(dest.name + ".building")
-    shutil.rmtree(_long(building), ignore_errors=True)
+    long_building = _long(building)
+    shutil.rmtree(long_building, ignore_errors=True)
     try:
-        building.mkdir(parents=True, exist_ok=True)
+        long_building.mkdir(parents=True, exist_ok=True)
         for name, data in snapshots.items():
-            target = building / Path(*name.split("/"))
+            target = _long(building / Path(*name.split("/")))
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-        (building / "manifest.json").write_bytes(manifest_text.encode("utf-8"))
+        _long(building / "manifest.json").write_bytes(manifest_text.encode("utf-8"))
         # 复核窗口期间原件未漂移（除 state.json 可能的租约心跳外，事件流与 runlog 必须静止）
         for name in ("events.jsonl", "runlog.md"):
-            src = out_dir / name
+            src = _long(out_dir / name)
             if name in snapshots and (not src.is_file() or src.read_bytes() != snapshots[name]):
-                shutil.rmtree(_long(building), ignore_errors=True)
+                shutil.rmtree(long_building, ignore_errors=True)
                 return {"ok": False, "error": f"固定评审包期间 {name} 发生变化，请确认 worker 已静止后重试"}
-        building.rename(dest)
+        os.replace(str(long_building), str(long_dest))
     except OSError as exc:
-        shutil.rmtree(_long(building), ignore_errors=True)
+        shutil.rmtree(long_building, ignore_errors=True)
         return {"ok": False, "error": f"固定检查点评审包失败：{exc}"}
     return {"ok": True, "path": str(dest), "manifest_sha256": manifest_sha,
             "event_line_count": event_lines, "missing_items": missing_items}
@@ -4023,6 +4168,8 @@ def _long(path: Path) -> Path:
     **文件明明在，是路径太长**，报错却说成找不到，排查的人会先去怀疑文件丢了。
     """
     if os.name != "nt":
+        return path
+    if str(path).startswith("\\\\?\\"):
         return path
     text = str(path.resolve())
     return path if text.startswith("\\\\?\\") else Path("\\\\?\\" + text)

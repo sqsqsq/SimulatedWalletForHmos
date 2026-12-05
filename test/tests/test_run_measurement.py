@@ -2662,5 +2662,74 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
         self.assertEqual("read_image", sub_hits[0]["tool"])
 
 
+class S07DelegationAndObservationTests(unittest.TestCase):
+    """2.0.9 S07：无旧派审头时的蓝图质询识别、去重与进度排除、未识别保留不确定性及无原生会话不写假零。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="s07-deleg-")
+        self.addCleanup(self._tmp.cleanup)
+        self.run_dir = Path(self._tmp.name) / "bundle/cases/demo/run-1"
+        self.run_dir.mkdir(parents=True)
+
+    def test_s45_questioning_without_legacy_header_and_no_fake_zero_in_observation_record(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        ev_path = self.run_dir / "events.jsonl"
+        ev_path.write_text(json.dumps({"type": "text", "timestamp": "2026-12-05T10:00:00Z", "content": "ok"}) + "\n", encoding="utf-8")
+
+        # 1) 没有 native-sessions 时，observation-record 显式写未知，不按 0 记
+        bundle = self.run_dir.parents[2]
+        suite = {"bundle_root": str(bundle)}
+        record = {"case": "demo", "feature": "AR1", "end_at": "story:submitted", "status": "completed", "run_id": "run-1"}
+        rmc.write_case_observation_record(suite, record)
+        obs_none = (self.run_dir.parent / "observation-record.md").read_text(encoding="utf-8")
+        self.assertIn("未知（未保全原生会话原件，不按 0 记）", obs_none)
+
+        # 2) 有 S45 无旧头两轮质询 + 进度询问 + 真正未识别派发
+        q_sha = "1234567890abcdef"
+        q_reply = f"doc/features/REQ1/blueprint/questioning/{q_sha}/reply.md"
+        q_cid = "q-child-s45"
+        u_cid = "u-child-unknown"
+        parent_rows = [
+            {"type": "subagent/catalog", "time": 1000, "data": {"childId": q_cid, "label": "独立质询者", "childCreatedAt": 1000}},
+            {"type": "subagent/catalog", "time": 5000, "data": {"childId": u_cid, "label": "杂项助手", "childCreatedAt": 5000}},
+            {"type": "tool/call", "time": 1000, "data": {"callId": "qc1", "name": "subagent",
+             "arguments": json.dumps({"name": "q1", "description": "独立质询者", "prompt": f"请先读 projection 再写入 {q_reply}"})}},
+            {"type": "tool/result", "time": 1010, "data": {"message": {"toolCallId": "qc1", "content": [{"type": "text", "text": "started subagent q1"}]}}},
+            {"type": "tool/call", "time": 1500, "data": {"callId": "qp1", "name": "send_message",
+             "arguments": json.dumps({"agent": "q1", "message": "还要多久完成？"})}},
+            {"type": "agent/inbox/spliced", "time": 2000, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": q_cid,
+             "summary": "Background subagent q1 finished"}, "content": [{"type": "text", "text": "Background subagent q1 finished\nIts closing message:\ndone1"}]}]}},
+            {"type": "tool/call", "time": 3000, "data": {"callId": "qc2", "name": "send_message",
+             "arguments": json.dumps({"agent": "q1", "message": f"请按修订候选复核并写 {q_reply}"})}},
+            {"type": "agent/inbox/spliced", "time": 4000, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": q_cid,
+             "summary": "Background subagent q1 finished"}, "content": [{"type": "text", "text": "Background subagent q1 finished\nIts closing message:\ndone2"}]}]}},
+            {"type": "tool/call", "time": 5000, "data": {"callId": "uc1", "name": "subagent",
+             "arguments": json.dumps({"name": "helper", "description": "杂项助手", "prompt": "帮我确认一下"})}},
+        ]
+        child_q_rows = [
+            {"type": "tool/call", "time": 1200, "data": {"callId": "w1", "name": "write",
+             "arguments": json.dumps({"file_path": q_reply, "content": "# reply\n"})}},
+        ]
+        _session(self.run_dir / "native-sessions/session-p/session.v4.jsonl.zstd", "session-p", parent_rows)
+        _session(self.run_dir / "native-sessions/session-p/children" / q_cid / "session.v4.jsonl.zstd", q_cid, child_q_rows)
+        _session(self.run_dir / "native-sessions/session-p/children" / u_cid / "session.v4.jsonl.zstd", u_cid, [])
+
+        m = measure_run.measure(ev_path, run_dir=self.run_dir)
+        d = m["delegations"]
+        self.assertEqual((2, 2, 0), (d["questioning_dispatches"], d["questioning_settled"], d["questioning_unknown_settled"]))
+        self.assertEqual(0, d["by_role"].get("blueprint_author", 0), "questioning reply.md 不得误归为 blueprint_author")
+        self.assertEqual(1, d["unresolved_dispatches"])
+        self.assertEqual(1, len(d["non_dispatch_messages"]))
+
+        rmc.write_case_observation_record(suite, record)
+        obs = (self.run_dir.parent / "observation-record.md").read_text(encoding="utf-8")
+        self.assertIn("蓝图质询派发 2 次（收尾 2）", obs)
+        self.assertIn("未识别派发 1 次（保留原件不确定性）", obs)
+        self.assertIn("忽略非派发通信 1 条", obs)
+
+
 if __name__ == "__main__":
     unittest.main()

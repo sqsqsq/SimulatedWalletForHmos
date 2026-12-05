@@ -3939,7 +3939,7 @@ def control_payload(suite: dict[str, Any], *,
             "run_id": record.get("run_id"), "status": record.get("status"),
             "segment": current_segment(record),
             "action": action,
-            "authorized_end_at": record.get("effective_end_at") or record.get("end_at"),
+            "observation_end_at": record.get("effective_end_at") or record.get("end_at"),
             "after_initial": record.get("after_initial"),
             "session_id": record.get("cli_session_id"),
             "awaiting_turn": awaiting.get("turn") if record.get("status") == WAITING_STATUS else None,
@@ -4289,6 +4289,67 @@ def answered_reply(suite: dict[str, Any], case_id: str, run_id: str, turn: str) 
     return hit
 
 
+def segment_user_choice_evidence(suite: dict[str, Any], case_id: str, *,
+                                 run_id: str | None = None,
+                                 segment: str | None = None) -> dict[str, Any]:
+    """按同案、同 run、同段收集 `result=accepted` 的原问与实答及实际初始请求；绝不跨段借用或读 `last_reply_text` / `end_at`。"""
+    record = (suite.get("case_states") or {}).get(case_id) or {}
+    target_run_id = str(run_id or record.get("run_id") or "").strip()
+    target_seg = str(segment or current_segment(record) or "initial").strip()
+    bundle_root = suite.get("bundle_root")
+    replies: list[dict[str, Any]] = []
+    initial_requests: list[dict[str, str]] = []
+    if not bundle_root or not case_id or not target_run_id:
+        return {"case": case_id, "run_id": target_run_id, "segment": target_seg,
+                "replies": replies, "initial_requests": initial_requests}
+    obs_path = Path(str(bundle_root)) / "cases" / case_id / "observations.jsonl"
+    if obs_path.is_file():
+        events: list[dict[str, Any]] = []
+        for line in obs_path.read_text(encoding="utf-8").splitlines():
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                events.append(obj)
+        turn_seg: dict[tuple[str, str], str] = {}
+        for ev in events:
+            if ev.get("kind") == "interaction" and ev.get("segment") and ev.get("run_id") is not None and ev.get("turn") is not None:
+                turn_seg[(str(ev["run_id"]), str(ev["turn"]))] = str(ev["segment"])
+        for ev in events:
+            if ev.get("kind") != "interaction_reply" or ev.get("result") != "accepted":
+                continue
+            if str(ev.get("run_id") or "") != target_run_id:
+                continue
+            ev_seg = str(ev.get("segment") or "").strip()
+            if not ev_seg:
+                inferred = turn_seg.get((target_run_id, str(ev.get("turn") or "")))
+                if inferred:
+                    ev_seg = inferred
+                elif target_seg == "initial" and record.get("after_initial") != "update":
+                    ev_seg = "initial"
+            if ev_seg != target_seg:
+                continue
+            replies.append({
+                "run_id": target_run_id,
+                "turn": ev.get("turn"),
+                "segment": ev_seg,
+                "prompt": ev.get("prompt"),
+                "text": ev.get("text"),
+                "deliver": list(ev.get("deliver") or []),
+            })
+    if target_seg == "initial":
+        prompts_dir = Path(str(bundle_root)) / "cases" / case_id / target_run_id / "prompts"
+        if _long(prompts_dir).is_dir():
+            for p in sorted(_long(prompts_dir).glob("*.txt"))[:3]:
+                try:
+                    initial_requests.append({"file": p.name, "text": p.read_text(encoding="utf-8")})
+                except OSError:
+                    continue
+    return {"case": case_id, "run_id": target_run_id, "segment": target_seg,
+            "replies": replies, "initial_requests": initial_requests}
+
+
 def command_reply(suite_id: str, case_id: str, text: str,
                   reply_mode: str = "manual", reason: str = "",
                   deliver: list[str] | None = None,
@@ -4350,6 +4411,7 @@ def command_reply(suite_id: str, case_id: str, text: str,
         # 这一句是「按规划 / 答提问 / 中性推进 / 宿主自己的话」——评测要据它判断
         # 这份产物有多少受了宿主话术影响，只数次数是答不出这个问题的。
         "reply_kind": reply_kind,
+        "segment": current_segment(record),
         "run_id": run_id, "turn": turn, **wanted,
         "reason": reason,
         "delivered": (payload or {}).get("delivered") or [],
@@ -4457,15 +4519,30 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     native_meta: dict[str, Any] | None = None
     stage_ns_dir: Path | None = None
     extra_args: list[str] = []
-    if run_dir is not None:
-        stage_ns_dir = run_dir / "checkpoints" / f".{point}.native-stage-{os.getpid()}"
-        shutil.rmtree(_long(stage_ns_dir), ignore_errors=True)
-        try:
-            native_meta = capture_native_sessions(suite, record, dest_root=stage_ns_dir)
-            if stage_ns_dir.is_dir():
-                extra_args = ["--native-sessions-dir", str(stage_ns_dir)]
-        except Exception as exc:  # noqa: BLE001
-            native_meta = {"status": "capture_failed", "error": str(exc)}
+    if run_dir is not None and _long(run_dir).is_dir():
+        import run_case as rc  # noqa: PLC0415
+        disk_state = rc.read_state(run_dir)
+        cur_status = str((disk_state.get("status") if isinstance(disk_state, dict) and disk_state else None)
+                         or state.get("status") or record.get("status") or "").strip()
+        pending_window = _long(run_dir / rc.REPLY_FILE).exists() or _long(run_dir / rc.RESUME_FILE).exists()
+        if cur_status == WAITING_STATUS and not pending_window:
+            stage_ns_dir = run_dir / "checkpoints" / f".{point}.native-stage-{os.getpid()}"
+            shutil.rmtree(_long(stage_ns_dir), ignore_errors=True)
+            _long(stage_ns_dir).mkdir(parents=True, exist_ok=True)
+            extra_args = ["--native-sessions-dir", str(stage_ns_dir)]
+            try:
+                native_meta = capture_native_sessions(suite, record, dest_root=stage_ns_dir)
+            except Exception as exc:  # noqa: BLE001
+                native_meta = {"status": "capture_failed", "error": str(exc)}
+                try:
+                    write_json(stage_ns_dir / "native-capture-error.json", {
+                        "status": "capture_failed",
+                        "manifest_error": str(exc),
+                        "target_root": str(stage_ns_dir),
+                        "at": now(),
+                    })
+                except OSError:
+                    pass
     try:
         returncode, payload, stdout, stderr = invoke_case(
             case_id, "checkpoint", "--point", point, *extra_args, suite=suite)
@@ -5095,10 +5172,12 @@ def _capture_native_sessions_into(run_dir: Path, workspace_path: Path, target_ro
                                   for s in out["sessions"]):
         out["status"] = "incomplete"
     if ids:
-        err_marker = run_dir / "native-capture-error.json"
+        err_marker = (run_dir / "native-capture-error.json") if target_root == (run_dir / "native-sessions") else (target_root / "native-capture-error.json")
         try:
-            write_json(target_root / "manifest.json", out)
-            err_marker.unlink(missing_ok=True)
+            long_target = _long(target_root)
+            long_target.mkdir(parents=True, exist_ok=True)
+            write_json(_long(target_root / "manifest.json"), out)
+            _long(err_marker).unlink(missing_ok=True)
         except OSError as exc:
             out.update(status="incomplete", manifest_error=str(exc))
             try:
@@ -5179,7 +5258,7 @@ def _end_at_allows_source_promotion(record: dict[str, Any]) -> tuple[bool, str]:
         parsed = None
     if parsed and parsed.get("kind") == "phase" and parsed.get("phase") in SOURCE_PROMOTABLE_END_PHASES:
         return True, ""
-    return False, f"本案授权终点为 {raw_end or '未知'}（非 coding 及之后阶段），无 demo 源码写回权限"
+    return False, f"本案回灌观察阶段上限为 {raw_end or '未知'}，未达到允许源码回灌的 coding 或后续阶段"
 
 
 def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
@@ -5478,14 +5557,36 @@ def write_case_observation_record(suite: dict[str, Any],
                 else:
                     lines.append(f"- 隔离越界：未检出外部访问（仅提及路径文字 {len(iso.get('mentions_only') or [])} 条）")
             deleg = m.get("delegations")
-            if deleg:
-                lines.append(
-                    f"- 派审统计：蓝图质询派发 {deleg.get('questioning_dispatches', 0)} 次（收尾 {deleg.get('questioning_settled', 0)}）；"
+            if deleg is None:
+                lines.append("- 派审统计：未知（未保全原生会话原件，不按 0 记）")
+            else:
+                q_unk = int(deleg.get("questioning_unknown_settled") or 0)
+                s_unk = int(deleg.get("story_review_unknown_settled") or 0)
+                st_cnt = int(deleg.get("stage_verifier_dispatches") or 0)
+                st_set = int(deleg.get("stage_verifier_settled") or 0)
+                unres = int(deleg.get("unresolved_dispatches") or 0)
+                probs = list(deleg.get("problems") or [])
+                q_part = f"蓝图质询派发 {deleg.get('questioning_dispatches', 0)} 次（收尾 {deleg.get('questioning_settled', 0)}"
+                if q_unk:
+                    q_part += f"，未确认收尾 {q_unk}"
+                q_part += "）"
+                s_part = (
                     f"Story 独审派发 {deleg.get('story_review_dispatches', 0)} 次、不同对象 {deleg.get('story_review_objects', 0)} 个、"
                     f"预期报告 {deleg.get('story_review_expected_reports', 0)} 份、实际已核报告 {deleg.get('story_review_actual_reports', 0)} 份、"
                     f"已收尾 {deleg.get('story_review_settled', 0)} 次、完整可核回复 {deleg.get('story_review_full_replies', 0)} 份"
-                    + (f"（忽略非派发通信 {len(deleg.get('non_dispatch_messages') or [])} 条）"
-                       if deleg.get("non_dispatch_messages") else ""))
+                )
+                if s_unk:
+                    s_part += f"、未确认收尾 {s_unk} 次"
+                extra = []
+                if st_cnt:
+                    extra.append(f"阶段审查 {st_cnt} 次（收尾 {st_set}）")
+                if unres:
+                    extra.append(f"未识别派发 {unres} 次（保留原件不确定性）")
+                if deleg.get("non_dispatch_messages"):
+                    extra.append(f"忽略非派发通信 {len(deleg.get('non_dispatch_messages') or [])} 条")
+                if probs:
+                    extra.append(f"原件问题 {len(probs)} 项")
+                lines.append(f"- 派审统计：{q_part}；{s_part}" + (f"（{'；'.join(extra)}）" if extra else ""))
         except Exception as exc:  # noqa: BLE001
             lines.extend(["", "## 隔离边界与审阅观测（只读回放）", "", f"- 回放失败（保留现场）：`{exc}`"])
     lines.extend([

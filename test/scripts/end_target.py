@@ -287,7 +287,8 @@ def unit_phase_state(phase: str, unit: dict, *, story_plan: bool = False) -> tup
 
 def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: dict | None,
             story_build: str, start_phase: str = "story", settle: bool = True,
-            system_dir: Path | None = None) -> dict:
+            system_dir: Path | None = None,
+            user_choice_evidence: dict | None = None) -> dict:
     """终点到了没有：`{end_at, reached, missing, blueprint_id, blueprint, units, delivery?}`。
 
     `units` 逐个施工单位列身份、设计判定与各阶段结论；有一个没到，整单就没到——不拿其中一个的 PASS 当整单终点。
@@ -298,6 +299,8 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
     story_plan = is_story_to_plan(end_at, start_phase)
     facts: dict[str, Any] = {"end_at": end_at, "reached": False, "missing": [], "blueprint_id": None,
                              "blueprint": None, "units": []}
+    if user_choice_evidence is not None:
+        facts["user_choice_evidence"] = user_choice_evidence
     if end_at["kind"] == "story":
         ok, missing = story_delivery(root, features_dir, feature, story_build)
         if ok and end_at["delivery"] == "submitted":

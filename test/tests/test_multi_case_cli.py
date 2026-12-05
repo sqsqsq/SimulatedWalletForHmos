@@ -4873,4 +4873,64 @@ class S36PreReadOwnershipGateTests(unittest.TestCase):
             self.assertEqual(0, m_ses.call_count)
 
 
+class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
+    """2.0.9 S07：observation_end_at、同段实问实答隔离（不跨段也不读 last_reply_text/end_at）、阶段上限诊断与透传接缝。"""
+
+    def test_observation_end_at_segment_reply_isolation_and_stage_cap_wording(self) -> None:
+        import io  # noqa: PLC0415
+        with tempfile.TemporaryDirectory(prefix="s07-obs-") as td:
+            bundle = Path(td) / "suite-s07"
+            prompts_dir = bundle / "cases/c1/run-1/prompts"
+            prompts_dir.mkdir(parents=True)
+            (prompts_dir / "turn-1.txt").write_text("请按交付选项推进", encoding="utf-8")
+
+            record = {
+                "case": "c1", "feature": "AR-1", "run_id": "run-1",
+                "status": run_multi_case.WAITING_STATUS, "end_at": "phase:plan", "effective_end_at": "phase:plan",
+                "after_initial": "update", "last_reply_text": "不得读取旧字段",
+                "last_awaiting": {"turn": 2, "kind": "initial_checkpoint", "prompt": "请选择交付方式：实现方案还是仅送审？"},
+            }
+            suite = {"suite_id": "suite-s07", "bundle_root": str(bundle), "case_states": {"c1": record}, "events": []}
+
+            ctrl = run_multi_case.control_payload(suite, read_only=True)
+            case_view = ctrl["cases"][0]
+            self.assertEqual("phase:plan", case_view["observation_end_at"])
+            self.assertNotIn("authorized_end_at", case_view)
+
+            ok_cap, why_cap = run_multi_case._end_at_allows_source_promotion(record)
+            self.assertFalse(ok_cap)
+            self.assertIn("本案回灌观察阶段上限为 phase:plan", why_cap)
+            self.assertNotIn("授权终点", why_cap)
+
+            def fake_invoke(_cid, _cmd, *_args, suite=None):
+                return 0, {"ok": True, "delivered": []}, "", ""
+
+            with mock.patch.object(run_multi_case, "load_suite", return_value=(bundle, suite)), \
+                    mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(run_multi_case, "invoke_case", side_effect=fake_invoke), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(0, run_multi_case.command_reply("suite-s07", "c1", "只送审，不生成 Plan", run_id="run-1", turn="2"))
+                record["resumed_update"] = True
+                record["checkpoint_stage"] = "update"
+                record["last_awaiting"] = {"turn": 5, "kind": "question", "prompt": "更新段要不要改双正文？"}
+                self.assertEqual(0, run_multi_case.command_reply("suite-s07", "c1", "生成 Spec 与 Plan 双正文", run_id="run-1", turn="5"))
+
+            init_ev = run_multi_case.segment_user_choice_evidence(suite, "c1", run_id="run-1", segment="initial")
+            upd_ev = run_multi_case.segment_user_choice_evidence(suite, "c1", run_id="run-1", segment="update")
+            self.assertEqual([2], [r["turn"] if isinstance(r["turn"], int) else int(r["turn"]) for r in init_ev["replies"]])
+            self.assertEqual("只送审，不生成 Plan", init_ev["replies"][0]["text"])
+            self.assertEqual(1, len(init_ev["initial_requests"]))
+            self.assertEqual([5], [int(r["turn"]) for r in upd_ev["replies"]])
+            self.assertEqual("生成 Spec 与 Plan 双正文", upd_ev["replies"][0]["text"])
+            self.assertEqual([], upd_ev["initial_requests"])
+
+            # 透传给 run_case.observe_target -> end_target.observe
+            import end_target  # noqa: PLC0415
+            import run_case as rc  # noqa: PLC0415
+            with mock.patch.object(end_target, "story_delivery", return_value=(True, [])):
+                seen = rc.observe_target("AR-1", {"kind": "story", "delivery": "local"}, None, user_choice_evidence=init_ev)
+            self.assertEqual(init_ev, seen["user_choice_evidence"])
+
+
+
 

@@ -951,3 +951,251 @@ class TheInitialQuestionIsAnsweredInsideTheInitialSegment(unittest.TestCase):
                 unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(1, rmc.command_reply("s", "c", "1"))
         invoke.assert_not_called()
+
+
+class S07ReviewBundleAndLongPathTests(unittest.TestCase):
+    """2.0.9 S07：Windows >260 字符四域长路径采集与晋升复读、枚举不可读入缺件、采集失败禁回退 live、0 子件与非 DSH。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="s07-cp-")
+        self.root = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(lambda: shutil.rmtree(rc._long(self.root), ignore_errors=True))
+
+    @staticmethod
+    def _write_v4_zstd(dest: Path, rows: list[dict]) -> None:
+        ld = rc._long(dest)
+        ld.parent.mkdir(parents=True, exist_ok=True)
+        payload = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
+        js = "const zlib=require('zlib'); process.stdout.write(zlib.zstdCompressSync(Buffer.from(process.argv[1],'utf8')));"
+        proc = subprocess.run(["node", "-e", js, payload], capture_output=True, check=True)
+        ld.write_bytes(proc.stdout)
+
+    def _deep_prefix(self, base: Path, min_len: int = 265) -> Path:
+        cur = base
+        idx = 0
+        while len(str(cur.resolve())) < min_len:
+            idx += 1
+            cur = cur / f"nested_long_dir_{idx:02d}_padding_segment"
+        rc._long(cur).mkdir(parents=True, exist_ok=True)
+        return cur
+
+    def test_s07_long_paths_four_domains_unreadable_and_promote_readback(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import contextlib  # noqa: PLC0415
+
+        ws = self.root / "ws"
+        feat = "AR-S07"
+        (ws / f"doc/features/{feat}/AR/story-src").mkdir(parents=True)
+        (ws / f"doc/features/{feat}/AR/story.md").write_text("# AR-S07\n", encoding="utf-8")
+        (ws / f"doc/features/{feat}/AR/story-src/source-index.json").write_text(
+            json.dumps({"schema_version": "1.0", "sources": []}), encoding="utf-8")
+        # CU 外置目录配 >260 字符深层文件
+        cu_rel = "doc/features/bp/cu-s07"
+        cu_file = self._deep_prefix(ws / cu_rel) / "deep_cu_report.md"
+        rc._long(cu_file).write_text("cu-deep-body\n", encoding="utf-8")
+        self.assertGreater(len(str(cu_file)), 260)
+
+        # suite + run_dir，并在 prompts、system-snapshot、native-sessions 三处均造 >260 字符真实文件
+        suite_dir = self.root / "suite-s07"
+        run_dir = suite_dir / "cases/auto/run-s07"
+        run_dir.mkdir(parents=True)
+        (run_dir / "events.jsonl").write_text('{"seq":1,"type":"text","content":"ok"}\n', encoding="utf-8")
+        (run_dir / "live.jsonl").write_text('{"event":"run_start"}\n', encoding="utf-8")
+        (run_dir / "runlog.md").write_text("# log\n", encoding="utf-8")
+        (run_dir / "cli-runtime/cr-1").mkdir(parents=True)
+        (run_dir / "cli-runtime/cr-1/events.jsonl").write_text('{"type":"text"}\n', encoding="utf-8")
+        (run_dir / "cli-runtime/cr-1/run.json").write_text(
+            json.dumps({"cli": "dsh", "session_id": "sess-p1"}), encoding="utf-8")
+        prompt_deep = self._deep_prefix(run_dir / "prompts") / "prompt-deep.txt"
+        rc._long(prompt_deep).write_text("deep-prompt\n", encoding="utf-8")
+        self.assertGreater(len(str(prompt_deep)), 260)
+
+        sys_dir = self.root / "sys-s07"
+        sys_deep = self._deep_prefix(sys_dir) / "req-deep.json"
+        rc._long(sys_deep).write_text('{"id":"AR-S07"}\n', encoding="utf-8")
+        self.assertGreater(len(str(sys_deep)), 260)
+
+        dsh_home = self.root / "dsh-home"
+        p_sess = dsh_home / "sessions/p/sess-p1/session.v4.jsonl.zstd"
+        c_sess = dsh_home / "sessions/p/sess-c1/session.v4.jsonl.zstd"
+        # 用长 suite 根路径测试 native-sessions/<父>/children/<子>/ 过 260 字符仍完整入包与校验
+        self._write_v4_zstd(p_sess, [
+            {"type": "session", "version": 4, "id": "sess-p1", "cwd": str(ws)},
+            {"type": "subagent/catalog", "time": 1, "data": {"childId": "sess-c1", "label": "sub"}},
+        ])
+        self._write_v4_zstd(c_sess, [
+            {"type": "session", "version": 4, "id": "sess-c1", "parentSession": "sess-p1", "cwd": str(ws)},
+        ])
+
+        state = {
+            "case": "auto", "run_id": "run-s07", "cli": "dsh", "cli_run_id": "cr-1", "cli_session_id": "sess-p1",
+            "status": "awaiting_reply", "awaiting_turn": 1, "awaiting_kind": "initial_checkpoint",
+            "checkpoint_stage": "initial", "workspace": str(ws), "requirement_system_dir": str(sys_dir),
+            "lease_expires_epoch": 9999999999,
+            "closure": {"target_closed": True, "units": [{"change_unit_id": "cu-s07", "feature_path": cu_rel}]},
+        }
+        (run_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        suite = {
+            "suite_id": "suite-s07", "bundle_root": str(suite_dir), "events": [],
+            "case_states": {
+                "auto": {"case": "auto", "feature": feat, "workspace": str(ws), "run_id": "run-s07",
+                         "out_dir": str(run_dir), "status": "awaiting_reply"},
+            },
+        }
+        rmc.write_json(suite_dir / "suite.json", suite)
+
+        # 构造一个使子会话目的路径 >260 字符的超长 suite 根（而 run_dir/state.json 本身 <260）
+        deep_bundle_parent = self._deep_prefix(self.root / "long-suite-out", min_len=165)
+        deep_run = deep_bundle_parent / "cases/auto/run-s07"
+        shutil.copytree(rc._long(run_dir), rc._long(deep_run))
+        (deep_run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        deep_suite = {
+            "suite_id": "suite-deep", "bundle_root": str(deep_bundle_parent), "events": [],
+            "case_states": {
+                "auto": {"case": "auto", "feature": feat, "workspace": str(ws), "run_id": "run-s07",
+                         "out_dir": str(deep_run), "status": "awaiting_reply"},
+            },
+        }
+        rmc.write_json(deep_bundle_parent / "suite.json", deep_suite)
+        deep_child_target = deep_run / "checkpoints/initial.review/native-sessions/sess-p1/children/sess-c1/session.v4.jsonl.zstd"
+        self.assertGreater(len(str(deep_child_target)), 260)
+
+        def invoke_cp(cid: str, action: str, *extra: str, suite=None):
+            ns_arg = extra[extra.index("--native-sessions-dir") + 1] if "--native-sessions-dir" in extra else None
+            buf = io.StringIO()
+            with unittest.mock.patch.object(rc, "REPO_ROOT", ws), \
+                    unittest.mock.patch.object(rc, "_load_case", return_value=({"feature": feat}, deep_run, feat)), \
+                    unittest.mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
+                    contextlib.redirect_stdout(buf):
+                code = rc.cmd_checkpoint(cid, "initial", native_sessions_dir=ns_arg)
+            return code, json.loads(buf.getvalue()), buf.getvalue(), ""
+
+        promo_dst = self.root / "promoted"
+        with unittest.mock.patch.dict(os.environ, {"DSH_HOME": str(dsh_home), "STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir)}), \
+                unittest.mock.patch.object(rmc, "load_suite", return_value=(deep_bundle_parent, deep_suite)), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                unittest.mock.patch.object(rmc, "FEATURES_ROOT", promo_dst), \
+                unittest.mock.patch.object(rmc, "run_pointer_state", return_value={"run_dir": str(deep_run), **state}), \
+                unittest.mock.patch.object(rmc, "invoke_case", side_effect=invoke_cp), \
+                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}):
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(0, rmc.command_checkpoint("suite-deep", "auto", "initial"))
+                # promote_checkpoint 经 verify_checkpoint_bundle 复读 >260 字符已签包全部文件
+                self.assertEqual(0, rmc.command_promote_checkpoint("suite-deep", "auto", "initial"))
+
+        rev_dir = deep_run / "checkpoints/initial.review"
+        man = json.loads(rc._long(rev_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual([], man["missing_items"], man["missing_items"])
+        keys = set(man["files"].keys())
+        self.assertTrue(any(k.startswith("prompts/") and k.endswith("prompt-deep.txt") for k in keys))
+        self.assertTrue(any(k.startswith("cu-evidence/cu-s07/") and k.endswith("deep_cu_report.md") for k in keys))
+        self.assertTrue(any(k.startswith("system-snapshot/") and k.endswith("req-deep.json") for k in keys))
+        self.assertIn("native-sessions/sess-p1/children/sess-c1/session.v4.jsonl.zstd", keys)
+        # 签发后原地改坏 >260 字符已签文件 -> verify_checkpoint_bundle 拒绝
+        rc._long(deep_child_target).write_bytes(b"corrupted")
+        chk = rc.verify_checkpoint_bundle(deep_run / "checkpoints", "initial", suite_record=deep_suite["case_states"]["auto"], require_suite_registration=True)
+        self.assertFalse(chk["ok"])
+        self.assertTrue(any("漂移" in e for e in chk["errors"]), chk["errors"])
+
+        # 可枚举但不可读的文件 -> 写入 missing_items 拒签，同时保留可读文件
+        unreadable_dir = self.root / "unreadable-test"
+        (unreadable_dir / "a.txt").parent.mkdir(parents=True)
+        (unreadable_dir / "a.txt").write_text("ok", encoding="utf-8")
+        (unreadable_dir / "b.txt").write_text("secret", encoding="utf-8")
+        miss: list[dict[str, str]] = []
+        orig_rb = Path.read_bytes
+        def _deny_b(self_p: Path) -> bytes:
+            if self_p.name == "b.txt":
+                raise PermissionError("denied")
+            return orig_rb(self_p)
+        with unittest.mock.patch.object(Path, "read_bytes", _deny_b):
+            got_bytes = rc._collect_dir_bytes(unreadable_dir, "prompts", missing_items=miss, kind="prompts")
+        self.assertIn("prompts/a.txt", got_bytes)
+        self.assertNotIn("prompts/b.txt", got_bytes)
+        self.assertEqual(1, len(miss))
+        self.assertEqual(("prompts", "prompts/b.txt"), (miss[0]["kind"], miss[0]["path"]))
+
+    def test_s07_capture_failure_forbids_stale_live_fallback_and_handles_zero_child_and_non_dsh(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import contextlib  # noqa: PLC0415
+
+        ws = self.root / "ws2"
+        feat = "AR-LIVE"
+        (ws / f"doc/features/{feat}/AR/story-src").mkdir(parents=True)
+        (ws / f"doc/features/{feat}/AR/story.md").write_text("# AR\n", encoding="utf-8")
+        (ws / f"doc/features/{feat}/AR/story-src/source-index.json").write_text(
+            json.dumps({"schema_version": "1.0", "sources": []}), encoding="utf-8")
+        sys_dir = self.root / "sys2"
+        sys_dir.mkdir()
+        (sys_dir / "AR.json").write_text("{}", encoding="utf-8")
+
+        suite_dir = self.root / "suite-s07-b"
+        run_dir = suite_dir / "cases/c1/run-1"
+        run_dir.mkdir(parents=True)
+        for name, txt in (("events.jsonl", '{"seq":1,"type":"text"}\n'), ("live.jsonl", "{}\n"), ("runlog.md", "#\n")):
+            (run_dir / name).write_text(txt, encoding="utf-8")
+        (run_dir / "cli-runtime/cr-1").mkdir(parents=True)
+        (run_dir / "cli-runtime/cr-1/events.jsonl").write_text("{}\n", encoding="utf-8")
+        (run_dir / "cli-runtime/cr-1/run.json").write_text(json.dumps({"cli": "dsh", "session_id": "sess-live"}), encoding="utf-8")
+        # 故意留一份旧窗 live native-sessions，但当次 capture 失败：绝不得回 fallback 到旧 live 目录
+        stale_v4 = run_dir / "native-sessions/sess-live/session.v4.jsonl.zstd"
+        self._write_v4_zstd(stale_v4, [{"type": "session", "version": 4, "id": "sess-live", "cwd": str(ws)}])
+        (run_dir / "native-sessions/manifest.json").write_text(
+            json.dumps({"status": "captured", "sessions": [{"session_id": "sess-live", "copy_rel": "sess-live/session.v4.jsonl.zstd",
+                                                            "sha256": hashlib.sha256(stale_v4.read_bytes()).hexdigest(), "children": []}]}),
+            encoding="utf-8")
+        state = {"case": "c1", "run_id": "run-1", "cli": "dsh", "cli_run_id": "cr-1", "cli_session_id": "sess-live",
+                 "status": "awaiting_reply", "awaiting_turn": 1, "lease_expires_epoch": 9999999999,
+                 "workspace": str(ws), "requirement_system_dir": str(sys_dir)}
+        (run_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        suite = {"suite_id": "suite-s07-b", "bundle_root": str(suite_dir), "events": [],
+                 "case_states": {"c1": {"case": "c1", "feature": feat, "workspace": str(ws), "run_id": "run-1",
+                                        "out_dir": str(run_dir), "status": "awaiting_reply"}}}
+        rmc.write_json(suite_dir / "suite.json", suite)
+
+        def invoke_cp(cid: str, action: str, *extra: str, suite=None):
+            ns_arg = extra[extra.index("--native-sessions-dir") + 1] if "--native-sessions-dir" in extra else None
+            buf = io.StringIO()
+            with unittest.mock.patch.object(rc, "REPO_ROOT", ws), \
+                    unittest.mock.patch.object(rc, "_load_case", return_value=({"feature": feat}, run_dir, feat)), \
+                    unittest.mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
+                    contextlib.redirect_stdout(buf):
+                code = rc.cmd_checkpoint(cid, "initial", native_sessions_dir=ns_arg)
+            return code, json.loads(buf.getvalue()), buf.getvalue(), ""
+
+        with unittest.mock.patch.dict(os.environ, {"STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir)}), \
+                unittest.mock.patch.object(rmc, "load_suite", return_value=(suite_dir, suite)), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                unittest.mock.patch.object(rmc, "run_pointer_state", return_value={"run_dir": str(run_dir), **state}), \
+                unittest.mock.patch.object(rmc, "capture_native_sessions", side_effect=RuntimeError("capture exploded")), \
+                unittest.mock.patch.object(rmc, "invoke_case", side_effect=invoke_cp), \
+                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(0, rmc.command_checkpoint("suite-s07-b", "c1", "initial"))
+
+        man_fail = json.loads((run_dir / "checkpoints/initial.review/manifest.json").read_text(encoding="utf-8"))
+        self.assertTrue(any(m["kind"] == "native_capture_manifest_error" for m in man_fail["missing_items"]), man_fail["missing_items"])
+        self.assertNotIn("native-sessions/sess-live/session.v4.jsonl.zstd", man_fail["files"])
+        with unittest.mock.patch.object(rmc, "load_suite", return_value=(suite_dir, suite)), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r):
+            with self.assertRaises(SystemExit):
+                rmc.command_promote_checkpoint("suite-s07-b", "c1", "initial")
+
+        # 0 子件合法 + 非 DSH 无 native-sessions 合法
+        shutil.rmtree(run_dir / "checkpoints")
+        rev0 = rc._freeze_review_bundle(run_dir, state, "c1", "initial", feature=feat,
+                                        tree_digest="t0", dependencies_manifest_sha256="d0")
+        self.assertTrue(rev0["ok"], rev0)
+        self.assertEqual([], rev0["missing_items"])
+        oc_dir = self.root / "run-oc"
+        oc_dir.mkdir()
+        for name, txt in (("events.jsonl", "{}\n"), ("live.jsonl", "{}\n"), ("runlog.md", "#\n"),
+                          ("state.json", json.dumps({"cli": "opencode", "requirement_system_dir": str(sys_dir)}))):
+            (oc_dir / name).write_text(txt, encoding="utf-8")
+        rev_oc = rc._freeze_review_bundle(oc_dir, {"cli": "opencode", "requirement_system_dir": str(sys_dir)},
+                                         "oc", "initial", feature=feat, tree_digest="t1", dependencies_manifest_sha256="d1")
+        self.assertTrue(rev_oc["ok"], rev_oc)
+        self.assertEqual([], rev_oc["missing_items"])
