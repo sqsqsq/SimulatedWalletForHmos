@@ -148,29 +148,24 @@ class ClosureCase(unittest.TestCase):
 
 
 class EveryCheckReachesTheReviewer(ClosureCase):
-    def test_the_request_names_every_overlay_check(self) -> None:
+    def test_every_overlay_check_reaches_the_reviewer_and_missing_check_is_named(self) -> None:
         fragments = self.gate(phase="pre")
-        for cid in self.overlay_ids():
+        ids = self.overlay_ids()
+        for cid in ids:
             self.assertIn(cid, fragments, f"判据 {cid} 没进审查请求")
         self.assertIn("报告结构", fragments)
-
-    def test_a_report_missing_a_check_is_named(self) -> None:
-        ids = self.overlay_ids()
         self.put_report(report_text(ids[1:]))
         self.assertIn(f"判据 {ids[0]} 缺行", self.gate())
 
 
 class TheReportIsCheckedReadOnly(ClosureCase):
-    def test_a_malformed_reply_is_reported_every_run_and_not_counted(self) -> None:
+    def test_malformed_and_resubmitted_reports_are_checked_read_only(self) -> None:
         target = self.put_report("审查员说：都看过了，没问题。\n")
         for _ in range(2):
             out = self.gate()
             for needle in ("终态块不是恰好一个", "没有表头为"):
                 self.assertIn(needle, out, "第二次运行问题消失了，或没有一次报全")
         self.assertTrue(target.exists(), "门禁动了报告文件")
-
-    def test_a_full_resubmission_after_a_missing_check_is_accepted(self) -> None:
-        """缺判据的回复不登记；重投完整回复之后不再报报告问题。"""
         ids = self.overlay_ids()
         target = self.put_report(report_text(ids[1:]))
         self.assertIn(f"判据 {ids[0]} 缺行", self.gate())
@@ -289,13 +284,11 @@ class TheSummaryTableIsChecked(ClosureCase):
                 kept = target.read_bytes()
                 self.assertIn(needle, self.gate())
                 self.assertEqual(kept, target.read_bytes(), "核对改了报告")
-
-    def test_order_framework_rows_and_both_headers_pass(self) -> None:
-        ids = list(reversed(self.overlay_ids()))
+        ids_rev = list(reversed(self.overlay_ids()))
         for evidence in ("证据", LONG_EVIDENCE):
             with self.subTest(header=evidence):
-                self.put_report("正文先提一句 " + ids[0] + "。\n\n"
-                                + report_text(ids, evidence=evidence, extra=["| framework_own_check | PASS | BLOCKER | 原生核 |"]))
+                self.put_report("正文先提一句 " + ids_rev[0] + "。\n\n"
+                                + report_text(ids_rev, evidence=evidence, extra=["| framework_own_check | PASS | BLOCKER | 原生核 |"]))
                 self.assertNotIn("不合合同的报告", self.gate())
 
 
@@ -359,19 +352,15 @@ class ThePlanReviewUsesTheSameCoverageContract(ClosureCase):
                "      status: PASS\n      details:\n        blocking_findings: []\n        advisories: []\n"
                "        examined_inputs: []\n        unreviewed: []\n```\n")
 
-    def test_a_covered_report_on_an_unfrozen_stage_is_refused(self) -> None:
-        """逐项覆盖、判 PASS，但执行范围没冻结、原生没给本阶段产物：缺口没清零，不收。"""
+    def test_plan_report_coverage_and_unfrozen_stage_guards(self) -> None:
+        """未冻结阶段即使覆盖也拒、无明细拒、漏必审输入拒。"""
         got = self.plan_report(self.covered())
         self.assertTrue(any("必审输入还有缺口没有清零" in p and "执行范围还没冻结" in p for p in got), got)
-
-    def test_a_report_without_details_is_refused(self) -> None:
-        got = self.plan_report("")
-        self.assertTrue(any("YAML 明细里没有 knowledge_obligation_substance 这一条" in p for p in got), got)
-
-    def test_a_skipped_required_input_is_refused(self) -> None:
+        got_empty = self.plan_report("")
+        self.assertTrue(any("YAML 明细里没有 knowledge_obligation_substance 这一条" in p for p in got_empty), got_empty)
         knowledge = next(k for k in self.required() if k.startswith("doc/extensions/devops/knowledge/"))
-        got = self.plan_report(self.covered(drop=knowledge))
-        self.assertTrue(any("必审输入既没出现在 examined_inputs 也没列进 unreviewed" in p and knowledge in p for p in got), got)
+        got_skip = self.plan_report(self.covered(drop=knowledge))
+        self.assertTrue(any("必审输入既没出现在 examined_inputs 也没列进 unreviewed" in p and knowledge in p for p in got_skip), got_skip)
 
     STORY_ONLY = ("AR/story-src/story-flow.json", "AR/story.md")
 

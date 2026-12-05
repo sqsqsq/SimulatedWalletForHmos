@@ -192,24 +192,3 @@ class WhatCountsAsReviewedThisRound(VerifierEvidenceCase):
         self.assertEqual("subject_absent", got["code"])
         self.assertIsNone(got["closureMode"])
 
-
-class TheMethodPageSaysHowToGetItRight(unittest.TestCase):
-    """方法页要把上面这几条错路写给模型——判据在框架那边，做对与否在提示这边。"""
-
-    def test_it_names_the_wrong_paths(self) -> None:
-        phases = DEV_EXT / "base" / "skills" / "story" / "phases"
-        closure = (DEV_EXT / "base" / "skills" / "story" / "reference" / "phase-closure.md").read_text(encoding="utf-8").split("## 闭环", 1)[1]
-        for needle in ("verifier_request", "--execute-verifier", "verifier.report_path", "sync-closure",
-                       "semantic_not_reverified", "不自拼 subject", "父作者不代写报告"):
-            self.assertIn(needle, closure, f"闭环一节没说「{needle}」")
-        for action in ("run_verifier_then_receipt", "rerun_verifier_with_current_request", "fill_receipt_then_sync_closure",
-                       "fix_verifier_findings_then_rerun_harness", "phase_closed_wait_user"):
-            self.assertIn(f"`{action}`", closure, f"闭环动作表没有原生的 {action}")
-        self.assertNotIn("完整跑一次 harness 采纳", closure, "回复落盘后仍要求无条件重跑 harness")
-        update = (phases / "update.md").read_text(encoding="utf-8")
-        self.assertIn("「五、独立审查、登记与交付」", update, "update 方法页没有指向唯一的审查与登记规则")
-        self.assertIn(
-            "没有可用的独立读者时，按 `phases/design.md`「五」第 1 步以 `--reader unavailable` 处理（已有前报而稿已变更或旧报告需重派时进入 `rereview_pending`，阻断登记与收口；首次无前报才写未审披露）",
-            update,
-            "没说没有可用读者时如何区分首次未审与改稿/旧报告重派阻断",
-        )

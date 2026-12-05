@@ -1359,7 +1359,8 @@ class ReviewTaskReachesTheVerifierCase(unittest.TestCase):
 class ReviewTaskReachesTheVerifier(ReviewTaskReachesTheVerifierCase):
 
     def test_every_registered_criterion_is_sent(self) -> None:
-        """判据文件、合同问题、回看清单、每图状态与单份文件索引（不嵌原文）在同一次任务生成里完整送达，改正文刷新摘要仍不嵌全文。"""
+        """判据文件、合同问题、回看清单、每图状态、缺图告警与单份文件索引完整送达，spec 阶段不携带它。"""
+        self.assertNotIn("story_reader_review", self.spec_phase_fragments())
         rules = self.root / "doc/extensions/devops/base/rules/story-reader-rules.yaml"
         rules.write_text(rules.read_text(encoding="utf-8").rstrip("\n") + "\n  neutral_second_criterion:\n"
                          "    description: 第二条中性判据的说明。\n    severity: MAJOR\n"
@@ -1370,7 +1371,7 @@ class ReviewTaskReachesTheVerifier(ReviewTaskReachesTheVerifierCase):
         for needle in ("story_reader_review", "### 判据",
                        "### 判据 story_reader_review（BLOCKER）", "### 判据 neutral_second_criterion（MAJOR）",
                        "第二条中性判据的说明。", "第二条判据怎么审。",
-                       "材料里的图", "assets/doc-a/one.png", "签约页",
+                       "材料里的图", "assets/doc-a/one.png", "签约页", "盘上读不到",
                        "### 怎么读", "### 回看清单"):
             self.assertIn(needle, task)
 
@@ -1395,17 +1396,16 @@ class ReviewTaskReachesTheVerifier(ReviewTaskReachesTheVerifierCase):
         self.assertNotEqual(task, again, "作者改了正文，阅读入口的作者区摘要没跟着换")
         self.assertNotIn("作者补的一句。", again, "Story 正文又嵌进了任务")
 
-    def test_the_spec_phase_no_longer_carries_the_story_review(self) -> None:
-        """Story 的判据只在自己的位置：spec 阶段的审查任务里不再有它。"""
-        self.assertNotIn("story_reader_review", self.spec_phase_fragments())
-
-    def test_a_broken_manifest_is_an_input_gap_not_no_images(self) -> None:
-        """审查端与作者端对同一份坏清单给同一个含义：**缺口**，不是「本项无图不适用」。
-
-        `materials` 是字符串时直接 `.filter` 会抛——审查者拿到的会是一个没有来源说明的
-        TypeError，而它本该读到「清单坏了」。
-        """
+    def test_broken_or_empty_manifest_rules(self) -> None:
+        """合法空清单判「没有图片」，损坏清单则统一报缺口且给出修法。"""
         src = self.root / "doc" / "features" / FEATURE / "AR" / "story-src"
+        (src / "materials.json").write_text(
+            json.dumps({"schema": 5, "sources": [], "inbox": [], "materials": [{"kind": "doc", "paths": ["RR/prd.md"]}],
+                        "origins": [], "files": []}, ensure_ascii=False), encoding="utf-8")
+        legal = self.inject()
+        self.assertIn("材料清单里没有图片", legal)
+        self.assertNotIn("输入有缺口", legal)
+
         for name, payload in (("空对象", "{}"),
                               ("materials 是字符串", '{"materials":"invalid"}'),
                               ("旧的 items/path",
@@ -1417,20 +1417,6 @@ class ReviewTaskReachesTheVerifier(ReviewTaskReachesTheVerifierCase):
                 self.assertIn("输入有缺口", text, "坏清单被当成「无图不适用」")
                 self.assertIn("story_flow.py round", text, "没给修法")
                 self.assertNotIn("材料清单里没有图片", text)
-
-    def test_a_legal_empty_manifest_is_no_images(self) -> None:
-        src = self.root / "doc" / "features" / FEATURE / "AR" / "story-src"
-        (src / "materials.json").write_text(
-            json.dumps({"schema": 5, "sources": [], "inbox": [], "materials": [{"kind": "doc", "paths": ["RR/prd.md"]}],
-                        "origins": [], "files": []}, ensure_ascii=False), encoding="utf-8")
-        text = self.inject()
-        self.assertIn("材料清单里没有图片", text)
-        self.assertNotIn("输入有缺口", text)
-
-    def test_an_image_the_disk_cannot_read_is_marked(self) -> None:
-        """登记着而盘上读不到：审查要知道这一张现在看不了，不是「作者没用它」。"""
-        text = self.inject()
-        self.assertIn("盘上读不到", text)
 
     def test_the_index_names_a_missing_required_source(self) -> None:
         """该有而读不到的来源在索引里点名：系统需求缺系统设计要说，本地需求没有它是正常的。"""
@@ -1616,11 +1602,9 @@ class TheTaskMovesOnlyWithTheAuthorsInput(unittest.TestCase):
         self.assertEqual((first["material_key"], first["report_file"]), (again["material_key"], again["report_file"]),
                          "报告落盘换了审查对象，或通过的报告没有复用")
 
-    def test_the_authors_input_still_moves_the_object(self) -> None:
-        first = self.prepared()
         self.story.write_bytes(self.story.read_bytes() + "作者补的一句。\n".encode("utf-8"))
-        again = self.prepared()
-        self.assertNotEqual(first["material_key"], again["material_key"], "Story 改了，审查对象没变")
+        moved = self.prepared()
+        self.assertNotEqual(first["material_key"], moved["material_key"], "Story 改了，审查对象没变")
 
 
 class TheAuthorJudgesTheReaderAndAnUnfinishedHandoverIsNotReceived(TheStoryIsReviewedRegisteredAndDeliveredCase):

@@ -96,17 +96,15 @@ class ThePlanIsShownOnlyWhenItFits(unittest.TestCase):
             run_multi_case.request_host_reply(record, {"case_states": {}})
         return record["last_adaptive_request"]
 
-    def test_a_checkpoint_does_not_get_a_gate_stance(self) -> None:
-        got = self.request(self.record("initial_checkpoint", "spec"))
-        self.assertIsNone(got["planned_step_id"])
-        self.assertEqual("规划里没有对应这一问：按 answered 只答所问", got["plan_note"])
-        self.assertEqual("模型的那一问", got["question"])
+    def test_adaptive_candidate_routing_by_kind_and_phase(self) -> None:
+        wrong_kind = self.request(self.record("initial_checkpoint", "spec"))
+        self.assertIsNone(wrong_kind["planned_step_id"])
+        self.assertEqual("规划里没有对应这一问：按 answered 只答所问", wrong_kind["plan_note"])
+        self.assertEqual("模型的那一问", wrong_kind["question"])
 
-    def test_an_unknown_phase_only_gets_a_candidate_not_ready(self) -> None:
-        got = self.request(self.record("story_gate", None))
-        self.assertEqual([("enter-plan", False)], [(c["id"], c["phase_ready"]) for c in got["candidate_steps"]])
+        unknown_phase = self.request(self.record("story_gate", None))
+        self.assertEqual([("enter-plan", False)], [(c["id"], c["phase_ready"]) for c in unknown_phase["candidate_steps"]])
 
-    def test_a_matching_gate_gets_the_stance_as_a_candidate(self) -> None:
         for wrong_phase in ("plan", "story"):
             with self.subTest(wrong_phase=wrong_phase):
                 self.assertIsNone(self.request(self.record("story_gate", wrong_phase))["planned_step_id"],
@@ -220,8 +218,6 @@ class ReviewOpinionsLandOnTheChosenIssues(unittest.TestCase):
                                  "机器区被改了")
                 self.deliver(self.GOOD)
                 self.assertEqual(raw, self.review.read_bytes().decode("utf-8"), "同样的输入重投不幂等")
-
-    def test_a_retitled_issue_is_found_by_its_identity(self) -> None:
         self.put(REVIEW.replace("撤销宽限的时长", "收回钥匙的期限"))
         self.deliver(self.GOOD)
         self.assertIn("修改意见：定为 36 小时。", self.review.read_text(encoding="utf-8").split("#### 1.1.2")[0])
@@ -368,8 +364,11 @@ class TheModelTempIsInsideTheCaseWorkspace(unittest.TestCase):
             self.assertTrue((workspace / rc.TOOL_OUTPUT_DIR).is_dir(), "工具输出目录没建")
             self.assertFalse(expected.is_relative_to(out_dir.resolve()), "模型临时目录落回了宿主结果目录")
             self.assertTrue(expected.is_relative_to(workspace.resolve()))
-            # 宿主结果目录里没有模型临时目录的残留（旧 cli-tmp 不会再被创建）。
             self.assertFalse((out_dir / "cli-tmp").exists())
+            self.assertEqual((workspace / rc.TOOL_OUTPUT_DIR).resolve(), rc.tool_output_root(workspace))
+            outside = root / "not-the-workspace"
+            outside.mkdir()
+            self.assertNotEqual(outside.resolve(), rc.tool_output_root(workspace).parent)
 
     def test_a_direct_debug_run_keeps_temp_in_the_run_dir_not_in_demo(self) -> None:
         """直接跑 run_case（调试用）没有隔离工作区：临时目录退到本轮结果目录，不往 demo 发布基线写运行态。"""
@@ -381,15 +380,6 @@ class TheModelTempIsInsideTheCaseWorkspace(unittest.TestCase):
             self.assertEqual(env["TMP"], env["TEMP"])
             self.assertFalse((REPO_ROOT / "demo" / rc.TOOL_OUTPUT_DIR).exists(),
                              "调试跑把运行态写进了 demo")
-
-    def test_the_tool_output_parent_is_the_workspace_root_only(self) -> None:
-        """TMP 只能落在工作区根下的固定一层；传相对/嵌套路径不改变归属，越界直接拒绝。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            workspace = self.make_workspace(Path(tmp))
-            self.assertEqual((workspace / rc.TOOL_OUTPUT_DIR).resolve(), rc.tool_output_root(workspace))
-            outside = Path(tmp) / "not-the-workspace"
-            outside.mkdir()
-            self.assertNotEqual(outside.resolve(), rc.tool_output_root(workspace).parent)
 
     def test_the_case_git_status_does_not_show_tool_output(self) -> None:
         """工具输出目录是运行态：写进 Case 自己的 .git/info/exclude，模型 `git status` 不被污染。"""
@@ -1124,15 +1114,15 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
                 self.assert_summary_matches_items(after)
                 self.assert_delivery_kept(before, after)
 
-    def test_same_name_entries_with_opposite_status_are_unknown(self) -> None:
-        """同一件在总回执同时有 fetched 与 absent：不优先 fetched、也不取第一个同名条目，
-        各条原值都留着，归 unknown 并写明冲突。"""
+    def test_contradictory_same_name_or_batch_receipts_are_unknown(self) -> None:
+        """同一件同时有 fetched 与 absent，或总回执 absent 而批次 fetched：均不任取其一，保留矛盾记 unknown。"""
         before = self.deliver()
         items = self.delivered(before)
         self.write_import(items["local_material"], acquired_at="2099-01-01T00:00:01+08:00")
         self.write_fetch(items["system"], fetched_at="2099-01-01T00:00:00+08:00")
         path = self.feature / "AR" / "story-src" / "fetched.json"
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        orig_total = path.read_bytes()
+        doc = json.loads(orig_total)
         doc["items"].append({**doc["items"][0], "status": "absent"})
         path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
         summary = rc.reconcile_update_receipts(self.run, self.feature)
@@ -1145,26 +1135,24 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
         self.assert_summary_matches_items(after)
         self.assert_delivery_kept(before, after)
 
-    def test_a_negative_receipt_contradicted_by_its_batch_is_unknown(self) -> None:
-        """总回执记 absent、同次关联批次明细却记 fetched：不按任意一侧给确定结论，
-        保留两边的状态与摘要归 unknown，不记 not_received。"""
-        before = self.deliver()
-        items = self.delivered(before)
-        self.write_fetch(items["system"], fetched_at="2099-01-01T00:00:00+08:00")
-        path = self.feature / "AR" / "story-src" / "fetched.json"
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        doc["items"][0]["status"] = "absent"
-        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        summary = rc.reconcile_update_receipts(self.run, self.feature)
-        after = self.record()
-        system = self.delivered(after)["system"]["receipt"]
-        self.assertEqual(("unknown", "absent"), (system["status"], system["total_status"]))
-        self.assertEqual(("fetched", items["system"]["sha256"]),
-                         (system["conflict_batch"]["status"], system["conflict_batch"]["sha256"]))
-        self.assertIn("同次同件相互矛盾", system["why"])
-        self.assertEqual(0, summary["not_received"])
-        self.assert_summary_matches_items(after)
-        self.assert_delivery_kept(before, after)
+        self.reset()
+        before2 = self.deliver()
+        items2 = self.delivered(before2)
+        self.write_fetch(items2["system"], fetched_at="2099-01-01T00:00:00+08:00")
+        path2 = self.feature / "AR" / "story-src" / "fetched.json"
+        doc2 = json.loads(path2.read_text(encoding="utf-8"))
+        doc2["items"][0]["status"] = "absent"
+        path2.write_text(json.dumps(doc2, ensure_ascii=False), encoding="utf-8")
+        summary2 = rc.reconcile_update_receipts(self.run, self.feature)
+        after2 = self.record()
+        system2 = self.delivered(after2)["system"]["receipt"]
+        self.assertEqual(("unknown", "absent"), (system2["status"], system2["total_status"]))
+        self.assertEqual(("fetched", items2["system"]["sha256"]),
+                         (system2["conflict_batch"]["status"], system2["conflict_batch"]["sha256"]))
+        self.assertIn("同次同件相互矛盾", system2["why"])
+        self.assertEqual(0, summary2["not_received"])
+        self.assert_summary_matches_items(after2)
+        self.assert_delivery_kept(before2, after2)
 
     def test_a_legitimate_negative_receipt_needs_no_file_obligation(self) -> None:
         """absent 本来就没有落盘文件：总回执该件没有 saved、也没有批次可核，
@@ -1237,9 +1225,8 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
             self.assertEqual("unknown", item["receipt"]["status"])
             self.assertIn("旧格式", item["receipt"]["why"])
         self.assertEqual("checked", payload["receipt_check"]["status"])
-
-    def test_no_record_means_nothing_to_reconcile(self) -> None:
-        self.assertIsNone(rc.reconcile_update_receipts(self.run, self.feature))
+        with tempfile.TemporaryDirectory() as empty_tmp:
+            self.assertIsNone(rc.reconcile_update_receipts(Path(empty_tmp) / "run", self.feature))
 
 
 if __name__ == "__main__":

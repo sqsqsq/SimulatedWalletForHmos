@@ -56,6 +56,12 @@ class CaseShapeTest(unittest.TestCase):
         self.assertEqual(CASE_IDS, {path.name for path in case_directories()})
         features = {definition(case_id)["ar"] for case_id in CASE_IDS}
         self.assertEqual(len(CASE_IDS), len(features))
+        for case_id in ("narrative-brief", "narrative-role", "narrative-process"):
+            self.assertFalse((CASES / case_id / "case.yaml").exists())
+        for case_id in CASE_IDS:
+            prompt = str(definition(case_id)["prompt"])
+            for leaked in ("历史答案", "期望 Story"):
+                self.assertNotIn(leaked, prompt, case_id)
 
     def test_every_case_uses_existing_schema_and_safe_workspace(self) -> None:
         for directory in case_directories():
@@ -98,17 +104,6 @@ class CaseShapeTest(unittest.TestCase):
                             if (directory / "workspace") in path.parents]
             self.assertEqual([], [str(path) for path in in_workspace
                                   if path.name in forbidden])
-
-
-    def test_narrative_variants_are_fixtures_not_cases(self) -> None:
-        for case_id in ("narrative-brief", "narrative-role", "narrative-process"):
-            self.assertFalse((CASES / case_id / "case.yaml").exists())
-
-    def test_prompts_do_not_contain_maintenance_or_expected_story_answers(self) -> None:
-        for case_id in CASE_IDS:
-            prompt = str(definition(case_id)["prompt"])
-            for leaked in ("历史答案", "期望 Story"):
-                self.assertNotIn(leaked, prompt, case_id)
 
     def test_prompts_do_not_drive_phase_advancement(self) -> None:
         """阶段推进归驱动器，不归被测模型。
@@ -252,12 +247,13 @@ class CompositeCoverageTest(unittest.TestCase):
         with zipfile.ZipFile(path) as zf:
             return zf.read("word/document.xml").decode("utf-8")
 
-    def test_local_case_holds_one_conflict_and_two_undecided_items(self) -> None:
-        """冲突要在两份材料之间真实存在，未决项要在材料里写明还没定。"""
+    def test_local_case_holds_one_conflict_two_undecided_and_multi_step_branches(self) -> None:
+        """冲突要在两份材料之间真实存在，未决项要在材料里写明还没定；包含多步分支前提。"""
         sr = (CASES / "car-key-sharing/workspace/SR/design.md").read_text(encoding="utf-8")
         self.assertIn("48 小时", sr)     # 补料里的产品文档写的是 24 小时
         for token in ("queryKeySharingQuota", "key_sharing_draft", "幂等",
-                      "回滚", "车厂云", "脱敏"):
+                      "回滚", "车厂云", "脱敏",
+                      "一成一败必须回滚", "撤销中", "宽限", "草稿续办", "sequenceDiagram"):
             self.assertIn(token, sr)
         prd = self._docx_text(CASES / "car-key-sharing/supplements/数字车钥匙分享.docx")
         self.assertIn("24 小时", prd)
@@ -265,35 +261,29 @@ class CompositeCoverageTest(unittest.TestCase):
         self.assertIn("安全评审", prd)
         self.assertIn("先不做结论", prd)
 
-    def test_local_case_flow_has_multi_step_branches_for_pattern_selection(self) -> None:
-        """分享创建每分支多步且各带失败处理——泛化样本上模式选型「选」路径的材料前提。"""
-        sr = (CASES / "car-key-sharing/workspace/SR/design.md").read_text(encoding="utf-8")
-        for token in ("一成一败必须回滚", "撤销中", "宽限", "草稿续办", "sequenceDiagram"):
-            self.assertIn(token, sr)
-
-    def test_pictures_only_reach_the_flow_through_a_supplement(self) -> None:
-        """需求系统不承载图片，Case 目录里也不该躺着图片文件。
-
-        图只有一条路进来：人给的文档里内嵌，导入时抽出来。多留一条路，
-        「归档件里的图能不能打开」测的就不是真实链路了。
-        """
+    def test_pictures_and_markdown_assets_follow_declared_channels(self) -> None:
+        """需求系统与 workspace 不直接放图片；非会议补料 docx 至少两张内嵌图；md 图片在各自 Case 内可解析。"""
+        import zipfile
         for directory in case_directories():
             for source in ("system", "workspace"):
-                for path in (directory / source).rglob("*"):
+                root = directory / source
+                for path in root.rglob("*"):
                     self.assertNotIn(
                         path.suffix.lower(),
                         {".png", ".jpg", ".jpeg", ".svg", ".webp", ".bmp"},
                         f"{path} 是图片，但图片只能经补料文档进来")
-            for path in (directory / "supplements").glob("*"):
-                self.assertEqual(".docx", path.suffix.lower(), path)
-
-    def test_supplement_documents_carry_at_least_two_images(self) -> None:
-        """界面补料要带图；会议记录是语音转写，本来就没有图。"""
-        import zipfile
-        for directory in case_directories():
+                for markdown in root.rglob("*.md"):
+                    text = markdown.read_text(encoding="utf-8")
+                    for target in re.findall(r"!\[[^\]]+\]\(([^)]+)\)", text):
+                        if re.match(r"^(?:https?:|data:|//)", target):
+                            continue
+                        resolved = (markdown.parent / target.split("#", 1)[0]).resolve()
+                        resolved.relative_to(root.resolve())
+                        self.assertTrue(resolved.is_file(), f"{markdown}: {target}")
             meetings = {item["file"] for item in definition(directory.name).get("supplements") or []
                         if item.get("kind") == "meeting"}
-            for path in (directory / "supplements").glob("*.docx"):
+            for path in (directory / "supplements").glob("*"):
+                self.assertEqual(".docx", path.suffix.lower(), path)
                 if path.name in meetings:
                     continue
                 with zipfile.ZipFile(path) as zf:
@@ -334,19 +324,11 @@ class CompositeCoverageTest(unittest.TestCase):
             self.assertEqual(f"/story init {ar}", str(cfg["prompt"]).strip(), case_id)
             if cfg.get("after_initial") == "update":
                 self.assertEqual(f"/story update {ar}", str(cfg["update_request"]).strip(), case_id)
-
-    def test_local_markdown_images_resolve_inside_their_case(self) -> None:
-        for directory in case_directories():
-            for source in ("system", "workspace"):
-                root = directory / source
-                for markdown in root.rglob("*.md"):
-                    text = markdown.read_text(encoding="utf-8")
-                    for target in re.findall(r"!\[[^\]]+\]\(([^)]+)\)", text):
-                        if re.match(r"^(?:https?:|data:|//)", target):
-                            continue
-                        resolved = (markdown.parent / target.split("#", 1)[0]).resolve()
-                        resolved.relative_to(root.resolve())
-                        self.assertTrue(resolved.is_file(), f"{markdown}: {target}")
+            for field in ("prompt", "update_request"):
+                text = str(cfg.get(field) or "")
+                self.assertNotIn("end_at", text, f"{case_id}.{field} 写了终点")
+                self.assertNotIn("requested_phases", text, f"{case_id}.{field} 造了 requested_phases")
+                self.assertNotRegex(text, r"story:submitted|phase:plan", f"{case_id}.{field} 带着终点标签")
 
 
 class S09CaseAndUpdatePlanTest(unittest.TestCase):
@@ -393,16 +375,6 @@ class S09CaseAndUpdatePlanTest(unittest.TestCase):
             self.assertFalse([i for i in ids if i.startswith(("scope-", "meeting-"))],
                              f"{case_id} 还留着范围/会议逐题预备关卡: {ids}")
             self.assertTrue(keep <= set(ids), f"{case_id} 丢了必须被听见的立场: {keep}")
-
-    def test_end_at_stays_an_observation_target_not_a_model_request(self) -> None:
-        """end_at 只决定观察终点与驱动推进，不写进消费 prompt / update_request，也不造 requested_phases。"""
-        for case_id in sorted(CASE_IDS):
-            case = definition(case_id)
-            for field in ("prompt", "update_request"):
-                text = str(case.get(field) or "")
-                self.assertNotIn("end_at", text, f"{case_id}.{field} 写了终点")
-                self.assertNotIn("requested_phases", text, f"{case_id}.{field} 造了 requested_phases")
-                self.assertNotRegex(text, r"story:submitted|phase:plan", f"{case_id}.{field} 带着终点标签")
 
     def test_the_fixed_standard_and_the_case_plan_are_pinned_together(self) -> None:
         """现行标准正文按版本记录固定，Case 输入不携带判分标准。"""

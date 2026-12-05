@@ -88,44 +88,37 @@ class FixtureCase(unittest.TestCase):
 
 
 class TestDeclaration(FixtureCase):
-    def test_supplements_are_declared_with_a_delivery_moment(self) -> None:
+    def test_valid_and_invalid_supplement_declarations(self) -> None:
+        """合法补料声明带出 deliver 时机；未知交付时机或缺失文件在加载清单时拒收。"""
         with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
             items = run_multi_case.load_supplements(CASE_ID)
-        self.assertEqual(1, len(items))
-        self.assertEqual(DOC_NAME, items[0]["file"])
-        self.assertEqual("on_request", items[0]["deliver"])
+        self.assertEqual([(DOC_NAME, "on_request")], [(i["file"], i["deliver"]) for i in items])
 
-    def test_unknown_delivery_moment_is_refused(self) -> None:
         self.write_case_yaml("someday")
         with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            with self.assertRaises(SystemExit) as caught:
+            with self.assertRaises(SystemExit) as bad_deliver:
                 run_multi_case.load_supplements(CASE_ID)
-        self.assertIn("deliver 非法", str(caught.exception))
+        self.assertIn("deliver 非法", str(bad_deliver.exception))
 
-    def test_declared_but_missing_file_is_refused(self) -> None:
+        self.write_case_yaml("on_request")
         (self.case / "supplements" / DOC_NAME).unlink()
         with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            with self.assertRaises(SystemExit) as caught:
+            with self.assertRaises(SystemExit) as missing:
                 run_multi_case.load_supplements(CASE_ID)
-        self.assertIn("补料不存在", str(caught.exception))
+        self.assertIn("补料不存在", str(missing.exception))
 
-    def test_script_can_only_deliver_declared_supplements(self) -> None:
-        """脚本要投的东西必须在 case.yaml 里备过案。
+    def test_script_delivery_requires_declared_supplements(self) -> None:
+        """脚本交付列表接受已在 case.yaml 备案的文件，拒绝未声明文件。"""
+        self.write_script([DOC_NAME])
+        with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
+            script = run_multi_case.load_interaction_script(CASE_ID)
+        self.assertEqual([DOC_NAME], script[0]["deliver"])
 
-        写错文件名时当场拒绝，比实跑到那一关才发现「说了放进去、其实没有」强得多
-        ——后者要等模型自己找不到文件、开始猜，观测就被污染了。
-        """
         self.write_script(["别的文件.docx"])
         with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
             with self.assertRaises(SystemExit) as caught:
                 run_multi_case.load_interaction_script(CASE_ID)
         self.assertIn("未在 case.yaml 声明", str(caught.exception))
-
-    def test_script_carries_the_declared_delivery(self) -> None:
-        self.write_script([DOC_NAME])
-        with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            script = run_multi_case.load_interaction_script(CASE_ID)
-        self.assertEqual([DOC_NAME], script[0]["deliver"])
 
 
 class TestPhysicalDelivery(FixtureCase):
@@ -145,24 +138,22 @@ class TestPhysicalDelivery(FixtureCase):
         self.addCleanup(self._patch.stop)
         (self.cases.parent / "scripts").mkdir(exist_ok=True)
 
-    def test_inbox_holds_only_the_readme_before_anyone_asks(self) -> None:
+    def test_workspace_seed_respects_delivery_moment(self) -> None:
+        """on_request 起跑前收件箱仅保留 README；start 时机与工作区材料同时到位。"""
         seeded = rc.seed_case_workspace(CASE_ID, FEATURE)
         self.assertEqual(["README.md"], sorted(p.name for p in self.inbox.iterdir()))
         self.assertIn("SR/design.md", seeded)
 
-    def test_start_delivery_lands_with_the_workspace_material(self) -> None:
-        """人手上本来就有、起跑前已经放好的那一类，与工作区材料同时到位。"""
         self.write_case_yaml("start")
-        seeded = rc.seed_case_workspace(CASE_ID, FEATURE)
-        self.assertIn(f"inbox/{DOC_NAME}", seeded)
+        seeded_start = rc.seed_case_workspace(CASE_ID, FEATURE)
+        self.assertIn(f"inbox/{DOC_NAME}", seeded_start)
         self.assertTrue((self.inbox / DOC_NAME).is_file())
 
-    def test_requested_delivery_lands_in_the_inbox(self) -> None:
+    def test_requested_and_undeclared_delivery(self) -> None:
+        """按声明请求投递的文件落入收件箱；未声明越界路径被拒绝。"""
         delivered = rc.deliver_supplements(CASE_ID, FEATURE, [DOC_NAME])
         self.assertEqual([DOC_NAME], delivered)
         self.assertEqual("# 产品文档\n", (self.inbox / DOC_NAME).read_text("utf-8"))
-
-    def test_delivery_of_an_undeclared_path_is_refused(self) -> None:
         with self.assertRaises(SystemExit):
             rc.deliver_supplements(CASE_ID, FEATURE, ["../case.yaml"])
 
@@ -170,28 +161,16 @@ class TestPhysicalDelivery(FixtureCase):
 class TestCoordinatorWiring(FixtureCase):
     """协调器那一侧：快照落在 workspace 之外、环境变量指过去、回话带上补料。"""
 
-    def test_requirement_system_snapshot_is_copied_per_case(self) -> None:
+    def test_requirement_system_snapshot_stays_outside_workspace(self) -> None:
+        """需求系统快照按 Case 复制且始终落在工作区外部，工作区内无任何需求系统文件。"""
         workspace_root = self.root / "wsroot"
-        workspace_root.mkdir()
+        workspace = workspace_root / CASE_ID
+        workspace.mkdir(parents=True)
         with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
             seeded = run_multi_case.seed_requirement_system(CASE_ID, workspace_root)
         self.assertEqual(2, len(seeded))
         system = run_multi_case.requirement_system_path(workspace_root, CASE_ID)
         self.assertTrue((system / FEATURE / "detail.json").is_file())
-
-    def test_snapshot_never_lands_inside_a_case_workspace(self) -> None:
-        """需求系统在远端，被测侧的目录树里不该有它。
-
-        放进 workspace 根下，模型一个 `ls` 就看见了——实测它确实去看了。
-        那一轮它仍规矩走了对接层，但这条路存在，下一轮就可能被绕过去，
-        「系统按单号拉取」这条链就测不到了。
-        """
-        workspace_root = self.root / "wsroot2"
-        workspace = workspace_root / CASE_ID
-        workspace.mkdir(parents=True)
-        with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            run_multi_case.seed_requirement_system(CASE_ID, workspace_root)
-        system = run_multi_case.requirement_system_path(workspace_root, CASE_ID)
         self.assertFalse(system.is_relative_to(workspace))
         self.assertEqual([], [item.name for item in workspace.rglob("*")])
 
@@ -214,43 +193,20 @@ class TestCoordinatorWiring(FixtureCase):
         environment = run_multi_case.suite_environment(suite, CASE_ID)
         self.assertEqual(str(system), environment[run_multi_case.REQUIREMENT_SYSTEM_ENV])
 
-    def test_case_without_a_snapshot_points_nowhere_not_at_the_default(self) -> None:
-        """没有快照的 Case 要指向一个**不存在**的路径，而不是把变量空着。
-
-        让替身自己报「系统不可达」，比指向空目录报「查无此单」诚实——这条没变。
-        变的是实现：空着变量时 `story.js` 会落到它的默认目录，而人手跑用的那套单据
-        （`bootstrap_local_story.py` 放在维护域 `test/requirement-system`）不能被任何 Case 读到。装置读到它就不是在测本 Case 的输入了，
-        而且一声不吭。所以显式指向一个不存在的路径。
-        """
-        workspace_root = self.root / "wsroot5"
-        workspace = workspace_root / CASE_ID
-        workspace.mkdir(parents=True)
-        suite = {"bundle_root": str(self.root), "workspace_root": str(workspace_root),
-                 "case_states": {CASE_ID: {"case": CASE_ID, "workspace": str(workspace)}}}
-        environment = run_multi_case.suite_environment(suite, CASE_ID)
-        pointer = environment[run_multi_case.REQUIREMENT_SYSTEM_ENV]
-        self.assertFalse(Path(pointer).is_dir(), "指过去的目录不该存在")
-        self.assertNotEqual(
-            str((REPO_ROOT / "test" / "requirement-system").resolve()),
-            str(Path(pointer)),
-            "绝不能落到 story.js 的默认目录——那里是人手跑用的单据")
-
-
-    def test_the_default_dir_never_leaks_into_any_case(self) -> None:
-        """机械回归：人装了本地需求系统之后，装置给任何 Case 的指针都不指向它。"""
+    def test_cases_without_snapshot_never_point_at_default_system_dir(self) -> None:
+        """没有快照的 Case 指向不存在的路径，且所有 Case 绝不泄露指向本地默认需求系统目录。"""
         default_dir = (REPO_ROOT / "test" / "requirement-system").resolve()
-        workspace_root = self.root / "wsroot6"
+        workspace_root = self.root / "wsroot5"
         for case_id in (CASE_ID, "another-fixture"):
             (workspace_root / case_id).mkdir(parents=True)
         suite = {"bundle_root": str(self.root), "workspace_root": str(workspace_root),
-                 "case_states": {cid: {"case": cid,
-                                       "workspace": str(workspace_root / cid)}
+                 "case_states": {cid: {"case": cid, "workspace": str(workspace_root / cid)}
                                  for cid in (CASE_ID, "another-fixture")}}
         for case_id in suite["case_states"]:
-            environment = run_multi_case.suite_environment(suite, case_id)
-            pointer = Path(environment[run_multi_case.REQUIREMENT_SYSTEM_ENV])
-            self.assertNotEqual(default_dir, pointer.resolve()
-                                if pointer.is_absolute() else pointer)
+            pointer = run_multi_case.suite_environment(suite, case_id)[run_multi_case.REQUIREMENT_SYSTEM_ENV]
+            self.assertFalse(Path(pointer).is_dir(), "指过去的目录不该存在")
+            resolved = Path(pointer).resolve() if Path(pointer).is_absolute() else Path(pointer)
+            self.assertNotEqual(default_dir, resolved, "绝不能落到 story.js 的默认目录")
 
 
     def test_the_plan_tells_the_host_which_material_to_hand_over(self) -> None:
@@ -386,11 +342,14 @@ class SupplementForImagesOnlyLeavesTheTextAlone(unittest.TestCase):
     def readable_docs(self) -> list[str]:
         return sorted(p for m in self.manifest()["materials"] if m["kind"] == "doc" for p in m["paths"])
 
-    def test_the_text_is_not_adopted_and_the_figure_lands(self) -> None:
+    def test_the_text_is_not_adopted_the_figure_lands_and_version_moves(self) -> None:
+        """只抽图（IMAGES）不采用正文，只抽图落地并推动材料版本号前进。"""
         self.write_docx()
         self.classify("IMAGES")
+        before = self.manifest()["digest"]
         proc = self.run_import()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertNotEqual(before, self.manifest()["digest"], "只抽图没有形成新材料版本")
         self.assertFalse([d for d in self.readable_docs() if "原稿" in d and d.endswith(".md")], "补图那一档把原稿正文也当成了阅读稿")
         self.assertFalse(list((self.feature_root / ".backups" / "local").glob("*/原稿-v1.md")))
         self.assertNotIn("草稿正文", (self.feature_root / "RR" / "prd.md").read_text(encoding="utf-8"), "补图那一档的正文并进了当前阅读稿")
@@ -418,15 +377,6 @@ class SupplementForImagesOnlyLeavesTheTextAlone(unittest.TestCase):
         proc = self.run_import()
         self.assertNotEqual(0, proc.returncode)
         self.assertIn("没有图", proc.stdout + proc.stderr)
-
-    def test_the_material_version_still_moves(self) -> None:
-        """正文没动，但材料确实变了——图是材料，轮次要看得见它。"""
-        self.write_docx()
-        self.classify("IMAGES")
-        before = self.manifest()["digest"]
-        self.assertEqual(0, self.run_import().returncode)
-        after = self.manifest()["digest"]
-        self.assertNotEqual(before, after, "只抽图没有形成新材料版本")
 
 
 class MarkdownKeepsItsPictures(unittest.TestCase):

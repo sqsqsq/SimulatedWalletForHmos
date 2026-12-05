@@ -555,13 +555,17 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
     # 范围冻结、还没有本地施工输入：本阶段输入照原生阶段解析——蓝图派生，或原生判缺必需能力。
 
     def test_the_blueprint_derivation_is_what_the_resolver_selects_before_local_inputs_exist(self) -> None:
+        """冻结后直接消费原生解析的输入：无本地输入时走 derive，且 spec/plan 作者任务均不再提示冻结前准备。"""
         self.use("freeze")
         code, out = self.feature("plan")
-        self.assertEqual((0, "ok", "frozen"), (code, out["status"], out["scope"]), out)
-        self.assertEqual("derive", out["inputs"]["contracts"]["binding"]["source"]["kind"])
-        task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
-        self.assertEqual(0, task.returncode, task.stderr)
-        self.assertIn("契约来自 derive", task.stdout)
+        self.assertEqual((0, "ok", "frozen", "derive"),
+                         (code, out["status"], out["scope"], out["inputs"]["contracts"]["binding"]["source"]["kind"]), out)
+        for action in ("spec", "plan"):
+            task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", action, "--audience", "author")
+            self.assertEqual(0, task.returncode, task.stderr)
+            self.assertNotIn(self.HINT, task.stdout)
+            if action == "plan":
+                self.assertIn("契约来自 derive", task.stdout)
 
     def test_a_phase_the_native_resolver_blocks_fails_the_task(self) -> None:
         """原生判本阶段缺必需能力（无 run 的 coding 缺需求正文）：照原生结论失败，不当作空义务。"""
@@ -571,20 +575,6 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
         self.assertEqual("capability_blocked", out["issues"][0]["code"])
         task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "coding", "--audience", "author")
         self.assertEqual((1, ""), (task.returncode, task.stdout))
-
-    # 独立 spec / plan 入口、范围还没冻结、本阶段投影还没物化：作者任务的缺口指向冻结之前先跑原生
-    # `prepare-blueprint-design --phase`。照它跑，spec 只物化验收、plan 只物化契约且不重写已有验收，再跑一次不写，
-    # 物化之后不再提示；冻结之后直接消费原生解析的输入，不再提示准备（冻结后再物化会让冻结的输入身份过期）。
-
-    def test_after_freezing_the_native_inputs_are_consumed_as_they_are(self) -> None:
-        self.use("freeze")
-        code, out = self.feature("plan")
-        self.assertEqual((0, "derive"), (code, out["inputs"]["contracts"]["binding"]["source"]["kind"]), out)
-        for action in ("spec", "plan"):
-            with self.subTest(action=action):
-                task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", action, "--audience", "author")
-                self.assertEqual(0, task.returncode, task.stderr)
-                self.assertNotIn(self.HINT, task.stdout)
 
     # 候选记下了需求来源文件：按它恢复，与原生同结果，审查者拿到同一份任务。
 
@@ -1614,6 +1604,8 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
             for needle in ("发起动作", "gap:cloud-settle", "数据组", "补齐云端终态回执"):
                 self.assertIn(needle, pv_mix)
 
+
+class S16R2QuestioningReplayTests(unittest.TestCase):
     def test_r2_questioning_missing_truncated_v3_answer_and_candidate_drift_replay(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = make_project(root=Path(tmp) / "p")

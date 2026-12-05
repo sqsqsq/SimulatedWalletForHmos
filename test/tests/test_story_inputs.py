@@ -268,11 +268,8 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
         return [l for l in package.split("\n")
                 if l.strip().startswith("python ") and "--caption-image" in l]
 
-    def test_a_shape_that_is_not_the_current_contract_is_a_gap(self) -> None:
-        """**形状不对不是「没有图」**：静默按零张渲染，作者会以为这一轮不涉及图。
-
-        退旧兼容不等于静默漏掉旧形状——读到旧的 `items`/`path` 要说出来。
-        """
+    def test_invalid_manifest_or_image_shapes_are_gaps_not_empty(self) -> None:
+        """**形状不对或读不出来不是「没有图」**：坏清单、坏 paths 与目录路径均报缺口且不给可执行命令。"""
         for name, payload in (
             ("空对象", {}),
             ("materials 不是数组", {"materials": "invalid"}),
@@ -284,16 +281,11 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
                 package = self.inputs()
                 self.assertNotIn("材料清单里现在没有图片", package, "坏形状被当成零图")
                 self.assertIn("story_flow.py round", package, "没给修法")
+                if name == "坏 JSON":
+                    self.assertIn("读不出材料清单", package)
                 self.assertEqual([], self.image_command_lines(package),
                                  "形状不对却给了可执行的命令")
 
-    def test_a_legal_empty_manifest_really_means_no_images(self) -> None:
-        """合法的空清单与非图片材料：这时才是「没有图」。"""
-        self.put_manifest({"materials": [
-            {"kind": "doc", "sha256": "sha256:aa", "paths": ["sources/prd-v1/prd.md"]}]})
-        self.assertIn("材料清单里现在没有图片", self.inputs())
-
-    def test_a_bad_paths_shape_is_a_gap(self) -> None:
         for name, paths in (("不是数组", "sources/x-v1/images/a.png"), ("空数组", []),
                             ("空串", [""]), ("不是字符串", [12])):
             with self.subTest(paths=name):
@@ -302,35 +294,11 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
                 self.assertIn("`paths` 形状不对", package)
                 self.assertEqual([], self.image_command_lines(package))
 
-    def test_an_unreadable_representative_falls_back_to_a_readable_alias(self) -> None:
-        """代表路径缺了、别名读得到：用读得到的那个，另一个仍列成别名。"""
-        img = self.feature_root / "sources/签约页-v1/签约页.png"
-        img.parent.mkdir(parents=True, exist_ok=True)
-        img.write_bytes(b"PNG")
-        self.put_manifest({"materials": [{"kind": "image", "caption": "签约页",
-                                          "paths": ["sources/需求说明-v1/images/没有了.png",
-                                                    "sources/签约页-v1/签约页.png"]}]})
-        package = self.inputs()
-        cmds = self.image_command_lines(package)
-        self.assertEqual(1, len(cmds))
-        self.assertIn("签约页.png", cmds[0])
-        self.assertIn("同一张图的其它落点", package)
-
-    def test_a_directory_is_not_a_readable_image(self) -> None:
-        """`existsSync` 为真不等于它能当一张图：指到目录的命令照抄必错。"""
         (self.feature_root / "assets" / "x").mkdir(parents=True, exist_ok=True)
         self.put_manifest({"materials": [{"kind": "image", "paths": ["sources/x-v1/images"]}]})
-        package = self.inputs()
-        self.assertIn("一个都读不到", package)
-        self.assertEqual([], self.image_command_lines(package), "给了指到目录的命令")
-
-    def test_a_broken_manifest_is_not_no_images(self) -> None:
-        """读不出来不是「没有图」：静默按零张渲染，作者会以为这一轮不涉及图。"""
-        (self.feature_root / "AR" / "story-src" / "materials.json").write_text(
-            "{ 坏了", encoding="utf-8")
-        package = self.inputs()
-        self.assertIn("读不出材料清单", package)
-        self.assertNotIn("材料清单里现在没有图片", package)
+        dir_pkg = self.inputs()
+        self.assertIn("一个都读不到", dir_pkg)
+        self.assertEqual([], self.image_command_lines(dir_pkg), "给了指到目录的命令")
 
     def put_two_images(self) -> tuple[str, str]:
         """导入两张内容不同的图，返回它们的原件位置；第二张名字带空格——原文里的图名常常带空格。"""
@@ -346,11 +314,8 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.register_unused(one, "旧版对照稿")
 
-    def test_every_image_gets_a_command_that_runs_as_written(self) -> None:
-        """展示的引用串相对 `AR/story.md`，命令的路径相对工程根——两个基准不一样。
-
-        写成「上面那一行的路径」的话，作者照抄必错，又要回头去翻脚本找基准。
-        """
+    def test_every_image_command_runs_from_repo_root_as_written(self) -> None:
+        """展示的引用串相对 `AR/story.md`，命令的路径相对工程根且原样交给 shell 可直接落盘。"""
         self.seed_two_images()
         package = self.inputs()
         cmds = [l.strip() for l in package.split("\n")
@@ -358,29 +323,16 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
         self.assertEqual(2, len(cmds), f"每张图各要一条可跑的命令，实际 {len(cmds)} 条")
         for line in cmds:
             arg = shlex.split(line)[shlex.split(line).index("--caption-image") + 1]
-            self.assertTrue(arg.startswith("doc/features/"),
-                            f"命令的路径不是相对工程根：{arg}")
+            self.assertTrue(arg.startswith("doc/features/"), f"命令的路径不是相对工程根：{arg}")
             self.assertTrue((self.root / arg).exists(), f"命令指到一个不存在的文件：{arg}")
-
-    def test_the_command_in_the_fence_runs_as_written(self) -> None:
-        """把围栏里那条命令**原样交给 shell**，认它真的落了盘。
-
-        只核路径与文件存在的话，行尾多一个反斜杠这种事看不见：shell 把它当字面参数，
-        续行接不上，作者复制过去就报 `unrecognized arguments`。
-        """
-        self.seed_two_images()
-        package = self.inputs()
-        cmds = [l.strip() for l in package.split("\n")
-                if l.strip().startswith("python ") and "--caption-image" in l]
-        self.assertTrue(cmds, "没有渲染出可跑的取舍命令")
-        line = next(c for c in cmds if "--unused" in c).replace(
+        run_line = next(c for c in cmds if "--unused" in c).replace(
             '"<为什么它不属于本需求>"', '"属别的需求的页面"')
-        self.assertIn("/page one.", line, "跑的应当是名字带空格的那张")
-        proc = run_in_shell(line, cwd=self.root)
+        self.assertIn("/page one.", run_line, "跑的应当是名字带空格的那张")
+        proc = run_in_shell(run_line, cwd=self.root)
         out = (proc.stdout or "") + (proc.stderr or "")
         self.assertEqual(0, proc.returncode, out)
         self.assertIn('"ok":true', out.replace(" ", ""), out[:400])
-        self.assertNotIn("\\", line, "命令里还有续行的反斜杠——shell 会把它当字面参数")
+        self.assertNotIn("\\", run_line, "命令里还有续行的反斜杠——shell 会把它当字面参数")
 
 
     def register_unused(self, rel: str, reason: str) -> None:

@@ -101,69 +101,34 @@ class RegisteringBeforeTheCloseSaysSoFirst(MaterialRoundCase):
 
 class MaterialFingerprintCoversEveryInput(MaterialRoundCase):
 
-    def test_a_ux_only_supplement_starts_a_new_round(self) -> None:
-        """只补一张界面图——那也是材料变了，必须算新一轮。"""
-        first = self.round_now()
-        self.add_ux("界面示意.png")
-        second = self.round_now()
-        self.assertNotEqual(first.get("materials"), second.get("materials"),
-                            "只补图片时指纹没变——补料等于没发生")
-        self.assertGreater(second.get("round", 0), first.get("round", 0),
-                           "指纹变了却没进新一轮")
-
-    def test_a_text_only_supplement_still_starts_a_new_round(self) -> None:
-        """补文字的老路一步没变。"""
+    def test_text_or_ux_only_supplement_starts_a_new_round(self) -> None:
+        """文字补料与纯 UX 补图都能开出新一轮，不再重演仅补图死锁。"""
         first = self.round_now()
         self.seed({"RR/prd.md": ("# 产品需求\n\n背景。\n\n补充一段。\n", "RR")})
         second = self.round_now()
         self.assertNotEqual(first.get("materials"), second.get("materials"))
         self.assertGreater(second.get("round", 0), first.get("round", 0))
-
-    def test_no_ux_directory_is_not_an_error(self) -> None:
-        """没有界面材料的单子照常跑，不因为多了一类材料就变了口径。"""
-        first = self.round_now()
-        self.assertTrue(first.get("materials"))
-        self.assertEqual(first.get("round"), self.round_now().get("round"),
-                         "材料没变，重跑 round 应当幂等")
-
-    def test_rerunning_without_change_is_idempotent(self) -> None:
-        """有界面参考时也一样：材料没动，重跑不造新轮次。"""
-        self.add_ux("界面示意.png")
-        first = self.round_now()
-        second = self.round_now()
-        self.assertEqual(first.get("materials"), second.get("materials"))
-        self.assertEqual(first.get("round"), second.get("round"))
-
-    def test_changing_one_image_is_a_new_round(self) -> None:
-        """换掉同名图的内容也是材料变了——按文件内容算，不按文件名算。"""
-        self.add_ux("界面示意.png")
-        first = self.round_now()
-        self.add_ux("界面示意.png", b"\x89PNG\r\n\x1a\n changed")
-        second = self.round_now()
-        self.assertNotEqual(first.get("materials"), second.get("materials"))
-
-    def test_the_deadlock_shape_does_not_come_back(self) -> None:
-        """复刻实跑撞到的形状：第 1 轮四源齐，第 2 轮只加一张图。
-
-        这一条是本文件的靶子。它红了就说明「什么算材料变了」的定义又缺了一块。
-        """
-        r1 = self.round_now()
         self.add_ux("签约页.png")
-        self.add_ux("管理页.png")
-        r2 = self.round_now()
-        self.assertGreater(r2.get("round", 0), r1.get("round", 0),
+        third = self.round_now()
+        self.assertNotEqual(second.get("materials"), third.get("materials"))
+        self.assertGreater(third.get("round", 0), second.get("round", 0),
                            "UX-only 补料没能开出新一轮——死锁又回来了")
 
-
-
+    def test_rerunning_without_change_is_idempotent(self) -> None:
+        """有无界面参考时，材料没动重跑都不造新轮次。"""
+        first = self.round_now()
+        self.assertTrue(first.get("materials"))
+        self.assertEqual(first.get("round"), self.round_now().get("round"), "材料没变，重跑 round 应当幂等")
+        self.add_ux("界面示意.png")
+        r_img = self.round_now()
+        self.assertEqual(r_img.get("materials"), self.round_now().get("materials"))
+        self.assertEqual(r_img.get("round"), self.round_now().get("round"))
+        self.add_ux("界面示意.png", b"\x89PNG\r\n\x1a\n changed")
+        self.assertNotEqual(r_img.get("materials"), self.round_now().get("materials"))
 
 
 class TheCaptionStoreHoldsTwoIndependentFacts(MaterialRoundCase):
-    """一张图记两件事：它是什么，以及本需求为什么不用它。
-
-    两件事各自可改：改说明不该把「为什么不用」抹掉，标记不用也不该把说明抹掉。
-    说明记在材料索引里、按图的内容摘要键，所以同一张图出现在几个版本里，两件事都跟着这张图走。
-    """
+    """一张图记两件事：它是什么，以及本需求为什么不用它；各自独立更新，索引重建时保留。"""
 
     def store(self):
         import importlib
@@ -172,28 +137,16 @@ class TheCaptionStoreHoldsTwoIndependentFacts(MaterialRoundCase):
     def a_sha(self) -> str:
         return "a" * 64
 
-    def test_writing_a_reason_keeps_the_caption(self) -> None:
+    def test_caption_and_unused_reason_update_independently(self) -> None:
         m = self.store()
         m.write_note(self.feature_root, self.a_sha(), "caption", "签约页")
         m.write_note(self.feature_root, self.a_sha(), "unused", "属别的需求")
-        entry = m.read_notes(self.feature_root)[self.a_sha()]
-        self.assertEqual("签约页", entry["caption"])
-        self.assertEqual("属别的需求", entry["unused"])
-
-    def test_rewriting_the_caption_keeps_the_reason(self) -> None:
-        m = self.store()
-        m.write_note(self.feature_root, self.a_sha(), "unused", "属别的需求")
+        self.assertEqual({"caption": "签约页", "unused": "属别的需求"}, m.read_notes(self.feature_root)[self.a_sha()])
         m.write_note(self.feature_root, self.a_sha(), "caption", "签约页：换个说法")
-        entry = m.read_notes(self.feature_root)[self.a_sha()]
-        self.assertEqual("属别的需求", entry["unused"], "改说明把取舍抹掉了")
-
-    def test_clearing_the_reason_keeps_the_caption(self) -> None:
-        m = self.store()
-        m.write_note(self.feature_root, self.a_sha(), "caption", "签约页")
-        m.write_note(self.feature_root, self.a_sha(), "unused", "先不用")
+        self.assertEqual("属别的需求", m.read_notes(self.feature_root)[self.a_sha()]["unused"], "改说明把取舍抹掉了")
         m.write_note(self.feature_root, self.a_sha(), "unused", None)
         entry = m.read_notes(self.feature_root)[self.a_sha()]
-        self.assertEqual("签约页", entry["caption"])
+        self.assertEqual("签约页：换个说法", entry["caption"])
         self.assertNotIn("unused", entry)
 
     def test_the_notes_survive_a_rebuild_of_the_index(self) -> None:
@@ -343,28 +296,8 @@ class CompleteThenMaterialChangedPart2(CompleteThenMaterialChangedCase):
         self.assertEqual("run_delivery_gate", payload["next"], "已登记的下一步被改掉了")
         self.assertIn("补的界面稿.md", (proc.stdout or "") + (proc.stderr or ""))
 
-    def test_an_empty_inbox_after_freezing_says_nothing_extra(self) -> None:
-        """没有待导入的件就不多说一句——每次都提一遍，读的人就不看它了。"""
-        self.complete_it("story_written")
-        proc = self.run_flow("status")
-        self.assertNotIn("收件箱里有", (proc.stdout or "") + (proc.stderr or ""))
-
-    def test_archived_also_opens_no_round(self) -> None:
-        """已归档同理——它比成文登记还靠后。"""
-        self.complete_it("story_written")
-        path = self.feature_root / "AR" / "story-src" / "story-flow.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data["archived"] = {"at": "2026-09-04T00:00:00+08:00"}
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        before = len(self.contract()["rounds"])
-        self.add_ux("after-archive.png")
-        self.assertFalse(self.round_now().get("created"))
-        self.assertEqual(before, len(self.contract()["rounds"]))
-
-    def test_an_archived_story_routes_to_done(self) -> None:
-        """归档之后下一步是 done：不再引导跑 harness 与交付门，回流与补料各有出口。
-
-        已成文的单有 story，写作设计写明不采用阅读图——阅读不适用，才轮得到 done。"""
+    def test_an_archived_story_routes_to_done_and_opens_no_round(self) -> None:
+        """归档之后材料变化不再开新轮，status 路由到 done（无待导入件不多报）。"""
         (self.feature_root / "AR" / "story-src").mkdir(parents=True, exist_ok=True)
         (self.feature_root / "AR" / "story.md").write_text(f"# {FEATURE} 甲需求\n\n## 背景\n\n没有图。\n", encoding="utf-8")
         (self.feature_root / "AR" / "story-src" / "story-template.md").write_text(
@@ -374,11 +307,16 @@ class CompleteThenMaterialChangedPart2(CompleteThenMaterialChangedCase):
         data = json.loads(path.read_text(encoding="utf-8"))
         data["archived"] = {"at": "2026-09-04T00:00:00+08:00"}
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        before = len(self.contract()["rounds"])
+        self.add_ux("after-archive.png")
+        self.assertFalse(self.round_now().get("created"))
+        self.assertEqual(before, len(self.contract()["rounds"]))
         proc = self.run_flow("status")
         payload = json.loads(proc.stdout[proc.stdout.index("{"):])
         self.assertEqual("done", payload["next"])
         self.assertEqual("story_written", payload["status"], "归档不是新的状态值")
         self.assertIn("update", payload["action"])
+        self.assertNotIn("收件箱里有", (proc.stdout or "") + (proc.stderr or ""))
 
 
 class CompleteThenMaterialChangedPart4(CompleteThenMaterialChangedCase):
@@ -414,8 +352,12 @@ class CompleteThenMaterialChangedPart4(CompleteThenMaterialChangedCase):
                          "基准登记之后就不再提那份原件了")
 
     def test_importing_then_registering_moves_on(self) -> None:
-        """处置不是死路：导入并登记之后，材料事实干净，位置回到 spec 阶段。"""
+        """处置不是死路：导入并登记之后，材料事实干净，位置回到 spec 阶段，状态带出 pending/changed。"""
         self.complete_it()
+        payload0 = self.status_payload()
+        self.assertEqual({"pending": [], "changed": False}, payload0["material_state"])
+        self.add_ux("manage.png")
+        self.assertTrue(self.status_payload()["material_state"]["changed"])
         self.put_classified_inbox()
         self.round_now()
         self.import_inbox()
@@ -424,14 +366,6 @@ class CompleteThenMaterialChangedPart4(CompleteThenMaterialChangedCase):
         self.assertEqual([], payload["material_state"]["pending"])
         self.assertFalse(payload["material_state"]["changed"])
         self.assertNotEqual("import_materials", payload["next"])
-
-    def test_the_status_json_carries_the_material_facts(self) -> None:
-        """事实直接给出去：消费者按 pending/changed 判断，不去猜 `next` 的字面值。"""
-        self.complete_it()
-        payload = self.status_payload()
-        self.assertEqual({"pending": [], "changed": False}, payload["material_state"])
-        self.add_ux("manage.png")
-        self.assertTrue(self.status_payload()["material_state"]["changed"])
 
 class TheMaterialGateAsksForFacts(MaterialRoundCase):
     """第一级请人陈述事实：料放进去了，或者现有材料就是全部。
@@ -575,21 +509,25 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
 
     # -- 人回哪一项，料都进来 -------------------------------------------------
 
-    def test_material_on_disk_is_imported_before_anyone_answers(self) -> None:
+    def test_inbox_material_gates_import_regardless_of_answer_or_order(self) -> None:
+        """盘上有待导入件即路由 import_materials：拒绝或未签前不跳、回「1/2」后仍先导入再轮询 round。"""
         self.round_now()
         self.asked()
-        self.put_inbox()
-        self.assertEqual("import_materials", self.next_of())
-
-    def test_answering_still_works_while_the_import_is_pending(self) -> None:
-        """人说放好了、料也在收件箱：表态照记，下一步仍是导入。"""
-        self.round_now()
-        self.asked()
+        self.assertEqual(2, self.sign_supplied().returncode)
+        self.assertEqual("await_gate:material_scope", self.next_of())
         self.put_inbox()
         self.assertEqual("import_materials", self.next_of())
         proc = self.sign_supplied()
         self.assertEqual(0, proc.returncode, self.out_of(proc))
         self.assertEqual("import_materials", self.next_of(), "签完下一步变了")
+        self.import_now()
+        self.assertEqual("run_round", self.next_of())
+
+        self.round_now()
+        self.asked()
+        self.put_inbox("补充稿.md")
+        self.assertEqual(0, self.sign("2").returncode)
+        self.assertEqual("import_materials", self.next_of())
 
     def test_the_same_level_cannot_be_signed_twice_in_one_round(self) -> None:
         self.round_now()
@@ -600,72 +538,38 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
         self.assertEqual(1, proc.returncode, "同一轮里签了两次")
         self.assertIn("本轮材料已经确认过了", self.out_of(proc))
 
-    def test_after_a_rejection_new_material_points_at_the_import(self) -> None:
-        self.round_now()
-        self.asked()
-        self.assertEqual(2, self.sign_supplied().returncode)
-        self.assertEqual("await_gate:material_scope", self.next_of())
-        self.put_inbox()
-        self.assertEqual("import_materials", self.next_of())
-
-    def test_saying_the_material_is_all_there_still_imports_the_inbox(self) -> None:
-        self.round_now()
-        self.asked()
-        self.put_inbox()
-        self.assertEqual(0, self.sign("2").returncode)
-        self.assertEqual("import_materials", self.next_of())
-
-
-    def test_after_importing_it_asks_to_register_the_new_round(self) -> None:
-        self.round_now()
-        self.asked()
-        self.put_inbox()
-        self.assertEqual(0, self.sign_supplied().returncode)
-        self.import_now()
-        self.assertEqual("run_round", self.next_of())
-
     # -- 「放进去了」是一句会被当场核对的事实 --------------------------------
 
-    def test_saying_supplied_after_the_material_landed_is_accepted(self) -> None:
+    def test_saying_supplied_checks_disk_reality(self) -> None:
         self.round_now()
         self.asked()
+        proc_empty = self.sign_supplied()
+        self.assertEqual(2, proc_empty.returncode)
+        self.assertIn("没有待导入的件", self.out_of(proc_empty))
+        self.assertEqual("await_gate:material_scope", self.next_of())
         self.add_ux("signup.png")
         proc = self.sign_supplied()
         self.assertEqual(0, proc.returncode, self.out_of(proc))
         self.assertEqual("run_round", self.next_of())
 
-    def test_saying_supplied_with_nothing_on_disk_is_refused(self) -> None:
-        self.round_now()
-        self.asked()
-        proc = self.sign_supplied()
-        self.assertEqual(2, proc.returncode)
-        self.assertIn("没有待导入的件", self.out_of(proc))
-        self.assertEqual("await_gate:material_scope", self.next_of())
-
     # -- 导入之后：还缺什么才再停 --------------------------------------------
 
-    def test_no_new_gap_goes_straight_to_analysis(self) -> None:
-        self.one_supply_round()
-        self.assertEqual("run_analysis", self.next_of())
-
-    def test_a_new_gap_stops_again(self) -> None:
-        self.one_supply_round()
-        self.gaps("管理页的界面图", why="这一份补来的还是签约页")
-        self.assertEqual("await_gate:material_scope", self.next_of())
-        self.put_inbox("管理页.md")
-        self.assertEqual(0, self.sign_supplied().returncode)
-
-    def test_a_later_round_gap_file_must_say_what_is_missing(self) -> None:
-        """补过一轮之后再停，问的必须是剩余的缺口；写了空缺口就在问人之前报出来。"""
+    def test_a_new_or_empty_later_gap_is_handled_strictly(self) -> None:
+        """补过一轮之后再停，空缺口先阻断问人，剩余缺口再重新入关与补齐。"""
         self.one_supply_round()
         self.gaps(why="都齐了")
         payload = self.status()
         self.assertEqual("fix_material_gaps", payload["next"])
         self.assertNotIn("ask", payload, "缺口立不住却先把人拦下来问了")
+        self.gaps("管理页的界面图", why="这一份补来的还是签约页")
+        self.assertEqual("await_gate:material_scope", self.next_of())
+        self.put_inbox("管理页.md")
+        self.assertEqual(0, self.sign_supplied().returncode)
 
     def test_material_confirmed_goes_straight_to_design(self) -> None:
-        """材料确认、定位写成之后直接进原生设计：不出现范围/承载关卡，也不假 done。"""
+        """补齐后先分析，材料确认并写定定位后直接进原生设计：不出现范围/承载关卡，也不假 done。"""
         self.one_supply_round()
+        self.assertEqual("run_analysis", self.next_of())
         self.write_analysis_sidecars()
         self.round_now()
         payload = self.status()
@@ -1061,14 +965,11 @@ class AnOriginalWithPicturesKeepsThemInItsStableCopy(ManifestCase):
 class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
     """材料现在是什么、导没导过、取得过哪些版本，只有材料索引 `AR/story-src/materials.json` 说了算。"""
 
-    def test_a_readme_in_the_inbox_is_not_a_material(self) -> None:
-        self.put("README.md", "# 说明\n", None)
-        self.round_now()
-        self.assertEqual([], self.manifest()["inbox"])
-
     def test_importing_makes_a_version_and_moves_the_material_version(self) -> None:
-        """导入前放进收件箱为 pending（版本不动）；导入后原件成版本且版本推进；原样再投复用版本。"""
+        """README 不入 inbox；导入前放进收件箱为 pending（版本不动）；导入后成版本且版本推进；原样再投复用版本。"""
+        self.put("README.md", "# 说明\n", None)
         before = self.round_now()
+        self.assertEqual([], self.manifest()["inbox"])
         self.put("上游需求.md", "# 上游\n\n正文。\n", "AR")
         pending = self.round_now()
         self.assertEqual(before["materials"], pending["materials"], "料还没导，材料版本就变了")
@@ -1288,22 +1189,22 @@ class OriginsFollowTheLatestVersions(ManifestCase):
 class ImageOnlyOriginalsAreOrigins(ManifestCase):
     """只取图的原件（IMAGES）是来源：阅读稿是它自己，抽出的图逐张进图片登记。"""
 
-    def test_an_image_only_original_is_one_origin_with_its_pictures(self) -> None:
+    def test_an_image_only_original_keeps_origin_pictures_and_requires_images(self) -> None:
+        """IMAGES 原件不生 text.md、即使全不用图仍保留来源，且无图时在写盘前拒收。"""
         self.docx("产品原稿.docx", {"image1.png": self.PNG + b"1", "image2.png": self.PNG + b"2"})
         self.imported()
         self.round_now()
         origin = next(o for o in self.manifest()["origins"] if o["source_id"] == "local:产品原稿.docx")
-        self.assertEqual([origin["path"]], origin["readable_paths"])
-        self.assertEqual(2, len(origin["image_paths"]))
+        self.assertEqual(([origin["path"]], 2), (origin["readable_paths"], len(origin["image_paths"])))
         self.assertFalse((self.feature_root / Path(origin["path"]).parent / "text.md").exists(), "只取图的原件不该生成阅读稿")
 
-    def test_all_pictures_unused_still_keeps_the_original(self) -> None:
-        self.docx("产品原稿.docx", {"image1.png": self.PNG + b"1"})
-        self.imported()
         for m in [m for m in self.manifest()["materials"] if m["kind"] == "image"]:
             importer.mark_unused(self.feature_root, self.feature_root / m["paths"][0], "旧稿")
         self.round_now()
         self.assertIn("local:产品原稿.docx", [o["source_id"] for o in self.manifest()["origins"]])
+
+        self.docx("没有图.docx", {})
+        self.refused("没有图.docx", "IMAGES")
 
     def test_two_originals_sharing_a_picture_both_stay_traceable(self) -> None:
         self.docx("甲.docx", {"image1.png": self.PNG + b"same"})
@@ -1317,10 +1218,6 @@ class ImageOnlyOriginalsAreOrigins(ManifestCase):
             origin = next(o for o in self.manifest()["origins"] if o["source_id"] == f"local:{key}")
             self.assertEqual(1, len(origin["image_paths"]))
 
-    def test_images_without_pictures_are_refused(self) -> None:
-        self.docx("没有图.docx", {})
-        self.refused("没有图.docx", "IMAGES")
-
 
 class ASourceKeepsItsClass(ManifestCase):
     """来源的类由它的全部版本共用：已导入的来源换类在写盘前拒绝；纠类走退役＋新路径，旧版本的角色与原件不变。"""
@@ -1332,18 +1229,15 @@ class ASourceKeepsItsClass(ManifestCase):
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, cwd=str(REPO_ROOT))
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
-    def test_a_new_version_in_another_class_is_refused_before_any_write(self) -> None:
+    def test_reclassifying_an_imported_source_is_refused_before_any_write(self) -> None:
+        """已导入来源换内容或原样换类均在写盘前拒收。"""
         self.docx("产品原稿.docx", {"image1.png": self.PNG + b"1"}, cls="IMAGES", text="早期正文")
+        self.put("补充.md", "# 补充\n\n规则。\n", cls="AR")
         self.imported()
         self.docx("产品原稿.docx", {"image1.png": self.PNG + b"1"}, cls="RR", text="改过的正文")
         self.refused("产品原稿.docx", "IMAGES", "RR")
         source = self.source("产品原稿.docx")
-        self.assertEqual("IMAGES", source["class"])
-        self.assertEqual(1, len(source["versions"]))
-
-    def test_the_same_bytes_in_another_class_are_refused_too(self) -> None:
-        self.put("补充.md", "# 补充\n\n规则。\n", cls="AR")
-        self.imported()
+        self.assertEqual(("IMAGES", 1), (source["class"], len(source["versions"])))
         self.classify("补充.md", "SR")
         self.refused("补充.md", "AR", "SR")
 
@@ -1401,42 +1295,47 @@ class TheInboxIsReadRecursively(ManifestCase):
         self.assertNotEqual(0, flow.returncode, flow.stdout)
         self.assertIn("需求目录之外", flow.stdout + flow.stderr)
 
-    def test_a_linked_file_inside_the_inbox_is_refused(self) -> None:
-        outside = self.root / "外面.md"
-        outside.write_text("# 别处\n", encoding="utf-8")
-        link = self.inbox() / "链接.md"
-        link.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            link.symlink_to(outside)
-        except OSError:
-            self.skipTest("这台机器建不了文件符号链接")
-        self.refused("链接.md", "是链接或指到收件箱之外")
-
-    def test_a_linked_directory_is_not_followed(self) -> None:
+    def test_symlinks_and_junctions_inside_inbox_are_refused(self) -> None:
+        """收件箱内文件符号链接与目录链接均不跟随、写入前拒绝。"""
         import os  # noqa: PLC0415
-        outside = self.root / "inbox 之外"
-        outside.mkdir()
-        (outside / "外部.md").write_text("# 外部\n", encoding="utf-8")
-        self.inbox().mkdir(parents=True, exist_ok=True)
-        link = self.inbox() / "链过去"
+        outside_file = self.root / "外面.md"
+        outside_file.write_text("# 别处\n", encoding="utf-8")
+        link_file = self.inbox() / "链接.md"
+        link_file.parent.mkdir(parents=True, exist_ok=True)
+        outside_dir = self.root / "inbox 之外"
+        outside_dir.mkdir()
+        (outside_dir / "外部.md").write_text("# 外部\n", encoding="utf-8")
+        link_dir = self.inbox() / "链过去"
+        any_created = False
         try:
-            os.symlink(outside, link, target_is_directory=True)
-        except OSError as exc:
+            link_file.symlink_to(outside_file)
+            any_created = True
+            self.refused("链接.md", "是链接或指到收件箱之外")
+        except OSError:
+            pass
+        finally:
+            link_file.unlink(missing_ok=True)
+        try:
+            os.symlink(outside_dir, link_dir, target_is_directory=True)
+            any_created = True
+        except OSError:
             try:
-                import _winapi  # noqa: PLC0415  Windows 无符号链接权限时用目录联接
-                _winapi.CreateJunction(str(outside), str(link))
+                import _winapi  # noqa: PLC0415
+                _winapi.CreateJunction(str(outside_dir), str(link_dir))
+                any_created = True
             except (ImportError, OSError):
-                self.skipTest(f"本机建不了目录链接：{exc}")
-        self.refused("是链接或指到收件箱之外", "链过去")
+                pass
+        if not any_created:
+            self.skipTest("这台机器建不了符号链接或目录联接")
+        if link_dir.exists() or link_dir.is_symlink():
+            self.refused("是链接或指到收件箱之外", "链过去")
 
-    def test_a_new_original_in_a_subdirectory_is_pending(self) -> None:
+    def test_the_same_name_in_two_directories_imports_both_without_overwriting(self) -> None:
+        """子目录原件先报 pending；平面与多层嵌套同名原件导入各成来源、不覆盖。"""
         self.round_now()
         self.put("补料/第三轮/新规则.md")
         self.round_now()
         self.assertEqual(["补料/第三轮/新规则.md"], [i["file"] for i in self.manifest()["inbox"]])
-
-    def test_the_same_name_in_two_directories_imports_both_without_overwriting(self) -> None:
-        """平面与多层嵌套、不同目录下同名原件在一次收件里各成来源、各自归类且不覆盖。"""
         self.docx("产品/说明.docx", {"image1.png": self.PNG + b"product"}, cls="RR", text="产品侧规则")
         self.docx("研发/说明.docx", {"image1.png": self.PNG + b"dev"}, cls="RR", text="研发侧规则")
         self.put("2026-09 评审/第二轮/补充 说明.md", "# 补充\n\n规则二。\n")
@@ -1488,14 +1387,6 @@ class TheInboxIsReadRecursively(ManifestCase):
                 cf.write_text(json.dumps({key: "RR"}, ensure_ascii=False), encoding="utf-8")
                 self.refused("不是规范的相对路径")
 
-    def test_a_key_without_its_original_is_refused(self) -> None:
-        self.put("甲/说明.md")
-        cf = self.inbox() / ".classify.json"
-        classify = json.loads(cf.read_text(encoding="utf-8"))
-        classify["旧/挪走了.md"] = "RR"
-        cf.write_text(json.dumps(classify, ensure_ascii=False), encoding="utf-8")
-        self.refused("没有对应的原件", "旧/挪走了.md")
-
     def test_all_input_problems_come_in_one_report(self) -> None:
         self.put("甲/说明.md")
         self.put("乙/说明.md")
@@ -1504,6 +1395,7 @@ class TheInboxIsReadRecursively(ManifestCase):
         cf.write_text(json.dumps({**json.loads(cf.read_text(encoding="utf-8")), "旧/挪走了.md": "RR"},
                                  ensure_ascii=False), encoding="utf-8")
         out = self.refused("「没归类.md」未给出归类", "旧/挪走了.md")
+        self.assertIn("没有对应的原件", out)
         self.assertNotIn("同名", out, "同名原件不是问题，不该进报告")
 
     def test_a_write_failure_midway_says_what_was_written_and_leaves_no_half_version(self) -> None:
@@ -1553,8 +1445,15 @@ class TheInboxIsReadRecursively(ManifestCase):
 class UpdateSeesNewVersions(ManifestCase):
     """update 按来源与版本认「上次以来新导入了什么」，提示可能被取代的同类来源；读不出索引不说成「没有新料」。"""
 
-    def test_a_new_version_and_a_new_source_are_both_seen(self) -> None:
+    def test_new_versions_superseded_hint_and_unreadable_manifest(self) -> None:
+        """update 仅列同类可能取代来源，认出新版本与新来源，索引损坏时不报「没有新料」。"""
         from flow import update  # noqa: PLC0415
+        from flow.state import FlowError  # noqa: PLC0415
+        self.put("新版/规则 v2.md")
+        self.round_now()
+        hint = update._superseded_hint(self.feature_root, ["inbox/新版/规则 v2.md"])
+        self.assertEqual(["local:RR/prd.md"], hint[0]["same_class"], "只列同类的已有来源")
+
         self.put("评审/第一轮.md", "# 一\n\n旧。\n")
         self.imported()
         self.round_now()
@@ -1566,17 +1465,6 @@ class UpdateSeesNewVersions(ManifestCase):
         got = sorted((s["source_id"], s["version"]) for s in update._imported_since(self.feature_root, closed))
         self.assertEqual([("local:评审/第一轮.md", 2), ("local:评审/第二轮.md", 1)], got)
 
-    def test_the_superseded_hint_lists_same_class_sources(self) -> None:
-        from flow import update  # noqa: PLC0415
-        self.put("新版/规则 v2.md")
-        self.round_now()
-        hint = update._superseded_hint(self.feature_root, ["inbox/新版/规则 v2.md"])
-        self.assertEqual(["local:RR/prd.md"], hint[0]["same_class"], "只列同类的已有来源")
-
-    def test_an_unreadable_manifest_is_not_reported_as_nothing_new(self) -> None:
-        from flow import update  # noqa: PLC0415
-        from flow.state import FlowError  # noqa: PLC0415
-        self.round_now()
         (self.feature_root / "AR" / "story-src" / "materials.json").write_text("{坏了", encoding="utf-8")
         with self.assertRaises(FlowError) as caught:
             update._imported_since(self.feature_root, [("u1", {"status": "closed", "sources": []})])

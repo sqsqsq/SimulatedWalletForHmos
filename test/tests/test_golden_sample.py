@@ -369,9 +369,19 @@ class TheRegistryCheckNamesWhatChanged(unittest.TestCase):
         self.assertEqual(1, len(problems), problems)
         self.assertIn(rel, problems[0])
 
-    def test_a_missing_file(self) -> None:
-        story = self.root / "auto-topup/AR/story.md"
-        story.write_bytes(story.read_bytes() + b"\n")
+    def test_registry_detects_missing_drifted_unregistered_and_ignores_eol(self) -> None:
+        story = self.root / "auto-topup/update/AR/story.md"
+        orig_story = story.read_bytes()
+        story.write_bytes(orig_story.replace(b"\n", b"\r\n"))
+        self.assertEqual(self.before, registry_problems(self.root))
+        story.write_bytes(orig_story)
+
+        (self.root / "auto-topup/AR/story-副本.md").write_bytes(b"# copy\n")
+        self.assert_named("auto-topup/AR/story-副本.md")
+        (self.root / "auto-topup/AR/story-副本.md").unlink()
+
+        main_story = self.root / "auto-topup/AR/story.md"
+        main_story.write_bytes(main_story.read_bytes() + b"\n")
         png = self.root / "car-key-sharing/ux-reference/share-setup.png"
         png.write_bytes(png.read_bytes() + b"\0")
         drifted = [p for p in registry_problems(self.root) if p not in self.before]
@@ -382,15 +392,6 @@ class TheRegistryCheckNamesWhatChanged(unittest.TestCase):
         all_problems = [p for p in registry_problems(self.root) if p not in self.before]
         self.assertEqual(3, len(all_problems), all_problems)
         self.assertTrue(any("car-key-sharing/cu-key-sharing/plan/plan.md" in p for p in all_problems), all_problems)
-
-    def test_an_unregistered_file(self) -> None:
-        (self.root / "auto-topup/AR/story-副本.md").write_bytes(b"# copy\n")
-        self.assert_named("auto-topup/AR/story-副本.md")
-
-    def test_line_endings_are_not_a_change(self) -> None:
-        story = self.root / "auto-topup/update/AR/story.md"
-        story.write_bytes(story.read_bytes().replace(b"\n", b"\r\n"))
-        self.assertEqual(self.before, registry_problems(self.root))
 
 
 class LinksAndFiguresResolve(unittest.TestCase):
@@ -411,17 +412,17 @@ class TheReferenceChecksNameWhatBroke(unittest.TestCase):
         self.root = Path(tmp.name) / "golden"
         shutil.copytree(GOLDEN, self.root)
 
-    def test_a_missing_reference_image_is_named(self) -> None:
+    def test_auto_topup_reference_figure_prototype_and_projection_faults(self) -> None:
         case = self.root / "auto-topup"
         before = link_problems(case)
         svg = next((case / "AR/figures").glob("*.svg"))
+        svg_bytes = svg.read_bytes()
         svg.unlink()
         problems = [problem for problem in link_problems(case) if problem not in before]
         self.assertTrue(problems)
         self.assertTrue(all(svg.name in problem for problem in problems), problems)
+        svg.write_bytes(svg_bytes)
 
-    def test_an_existing_prototype_hidden_from_the_reader_is_named(self) -> None:
-        case = self.root / "auto-topup"
         story = case / "update/AR/story.md"
         source = lf(story)
         updated = re.sub(r"!\[([^\]]*)\](?=\([^)]*ux-reference/manage-page\.png\))", r"[\1]", source)
@@ -432,45 +433,42 @@ class TheReferenceChecksNameWhatBroke(unittest.TestCase):
             ux_prototype_problems(case),
         )
 
-    def test_a_missing_source_for_a_visible_figure_is_named(self) -> None:
+        blueprint = case / "update/blueprint/component-blueprint.yaml"
+        blueprint.write_bytes(blueprint.read_bytes() + b"\n")
+        proj_problems = projection_problems(case)
+        self.assertEqual(1, len(proj_problems), proj_problems)
+        self.assertIn("auto-topup/update/blueprint/component-blueprint.review.md", proj_problems[0])
+
+        figures = case / "AR/figures"
+        shutil.copy(svg, figures / "extra.svg")
+        self.assertEqual(
+            ["auto-topup/AR/figures/extra.svg：没有同 ID Mermaid 正式图"],
+            figure_problems(case),
+        )
+
+    def test_car_key_sharing_missing_source_and_hidden_svg_are_named(self) -> None:
         case = self.root / "car-key-sharing"
+        story = case / "AR/story.md"
+        orig_story = story.read_bytes()
         svg = next((case / "AR/figures").glob("*.svg"))
         mmd = case / "AR/story-src/figures" / f"{svg.stem}.mmd"
+        mmd_bytes = mmd.read_bytes()
         mmd.unlink()
         self.assertEqual(
             [f"car-key-sharing/AR/story.md：缺可恢复图源 {mmd.name}"],
             figure_problems(case),
         )
+        mmd.write_bytes(mmd_bytes)
 
-    def test_an_existing_svg_hidden_from_the_reader_is_named(self) -> None:
-        case = self.root / "car-key-sharing"
-        story = case / "AR/story.md"
-        svg = next((case / "AR/figures").glob("*.svg"))
         rel = svg.relative_to(case).as_posix()
-        source = lf(case / "AR/story-src/figures" / f"{svg.stem}.mmd").rstrip("\n")
+        source = lf(mmd).rstrip("\n")
         embed = f"![{svg.stem}](figures/{svg.name})"
         story.write_text(lf(story).replace(embed, f"```mermaid\n{source}\n```"), encoding="utf-8")
         self.assertEqual(
             [f"car-key-sharing/{rel}：正文未在同 ID 图块显示增强图"],
             figure_problems(case),
         )
-
-    def test_a_projection_of_an_older_blueprint_is_named(self) -> None:
-        case = self.root / "auto-topup"
-        blueprint = case / "update/blueprint/component-blueprint.yaml"
-        blueprint.write_bytes(blueprint.read_bytes() + b"\n")
-        problems = projection_problems(case)
-        self.assertEqual(1, len(problems), problems)
-        self.assertIn("auto-topup/update/blueprint/component-blueprint.review.md", problems[0])
-
-    def test_an_svg_without_a_matching_source_is_named(self) -> None:
-        case = self.root / "auto-topup"
-        figures = case / "AR/figures"
-        shutil.copy(next(figures.glob("*.svg")), figures / "extra.svg")
-        self.assertEqual(
-            ["auto-topup/AR/figures/extra.svg：没有同 ID Mermaid 正式图"],
-            figure_problems(case),
-        )
+        story.write_bytes(orig_story)
 
 
 if __name__ == "__main__":

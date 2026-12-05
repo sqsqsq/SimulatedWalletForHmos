@@ -122,44 +122,33 @@ class RegistrationCase(unittest.TestCase):
 
 
 class RegisteringSaysWhatTheImageIs(RegistrationCase):
-    def test_it_copies_names_and_captions_in_one_go(self) -> None:
+    def test_copies_names_requires_caption_and_shows_unregistered_images(self) -> None:
+        empty = self.register("raw-1.png", "signup-page", "")
+        self.assertNotEqual(0, empty.returncode)
+        self.assertIn("caption", empty.stdout + empty.stderr)
+
+        self.put("raw-2.png", "doc-a/image3.png")
         proc = self.register("raw-1.png", "signup-page", "签约页：门限与面额选择")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.assertTrue((self.feature_root / SIGNUP).is_file(), "图没有按内容身份导进 assets/ux/")
-        images = self.images()
-        self.assertEqual(1, len(images))
-        self.assertEqual("签约页：门限与面额选择", images[0]["caption"])
-
-    def test_a_caption_is_not_optional(self) -> None:
-        """没有那句话，下游拿到的只有路径与哈希——丢图就是从这里开始的。"""
-        proc = self.register("raw-1.png", "signup-page", "")
-        self.assertNotEqual(0, proc.returncode)
-        self.assertIn("caption", proc.stdout + proc.stderr)
-
-    def test_an_unregistered_image_still_shows_up_with_an_empty_caption(self) -> None:
-        """漏登记要看得见，不能悄悄消失。"""
-        self.put("raw-2.png", "doc-a/image3.png")
-        self.register("raw-1.png", "signup-page", "签约页")
         captions = {img["paths"][0]: img["caption"] for img in self.images()}
+        self.assertEqual("签约页：门限与面额选择", captions[SIGNUP])
         self.assertEqual("", captions[ux("image3.png", PNG_TWO)])
 
-    def test_the_caption_follows_the_bytes_not_the_path(self) -> None:
-        """同一张图复制到第二个落点，说明跟着它——图片的身份是内容。"""
-        self.register("raw-1.png", "signup-page", "签约页")
-        self.put("raw-1.png", "doc-a/image1.png")
-        self.register("raw-2.png", "manage-page", "管理页")
-        same = [img for img in self.images() if len(img["paths"]) > 1]
-        self.assertEqual(1, len(same), "同一张图的两个落点没有归并成一条")
-        self.assertEqual("签约页", same[0]["caption"])
-
-    def test_changing_a_caption_does_not_change_the_material_version(self) -> None:
-        """说明变了不是材料变了——否则改一句话就开出新一轮。"""
+    def test_caption_follows_bytes_and_edits_leave_version_unchanged(self) -> None:
+        """说明跟着内容走；修改说明不推进材料版本摘要。"""
         image = self.put("raw-1.png", "signup-page.png")
         self.caption(image, "签约页")
         before = self.manifest()["digest"]
         self.caption(image, "签约页：改了说法，图没换")
         self.assertEqual(before, self.manifest()["digest"])
         self.assertEqual("签约页：改了说法，图没换", self.images()[0]["caption"])
+
+        self.put("raw-1.png", "doc-a/image1.png")
+        self.register("raw-2.png", "manage-page", "管理页")
+        same = [img for img in self.images() if len(img["paths"]) > 1]
+        self.assertEqual(1, len(same), "同一张图的两个落点没有归并成一条")
+        self.assertEqual("签约页：改了说法，图没换", same[0]["caption"])
 
     def test_the_ux_note_is_a_material_not_a_second_source(self) -> None:
         """界面说明文档导入后是一份 UX 来源；合同的来源表不为它再登记一次。
@@ -263,13 +252,12 @@ class EveryRegisteredImageNeedsSomewhereToGoCase(RegistrationCase):
 
 class EveryRegisteredImageNeedsSomewhereToGo(EveryRegisteredImageNeedsSomewhereToGoCase):
 
-    def test_an_image_nobody_mentions_is_reported_by_name(self) -> None:
+    def test_unmentioned_image_is_named_and_marking_unused_settles_it(self) -> None:
+        """未提及图被点名并给出 --unused；登记不用理由后不再报未引用。"""
         out = self.check_output()
         self.assertIn(SIGNUP, out)
         self.assertIn("--unused", out, "报错要给出登记去向的那条命令")
 
-    def test_registering_why_it_is_unused_settles_it(self) -> None:
-        """登记了为什么不用，就算有去处，且取舍按图的内容存，重算之后还在——判的是有没有去向，理由成不成立归审查。"""
         self.assertEqual(0, self.mark_unused("参考稿与最终交互不一致").returncode)
         self.assertEqual("参考稿与最终交互不一致", self.images()[0]["unused"])
         self.assertNotIn("没被引用", self.check_output())
@@ -277,8 +265,8 @@ class EveryRegisteredImageNeedsSomewhereToGo(EveryRegisteredImageNeedsSomewhereT
 
 
 class EveryRegisteredImageNeedsSomewhereToGoPart2(EveryRegisteredImageNeedsSomewhereToGoCase):
-    def test_marking_it_used_again_clears_the_reason(self) -> None:
-        """后来又要用它：撤掉理由，说明留着。"""
+    def test_marking_it_used_again_and_citing_in_story_settle_it(self) -> None:
+        """撤回不用理由并保留说明；正文中引用该图后均不再报未引用或未登记。"""
         self.assertEqual(0, self.mark_unused("先不用").returncode)
         proc = subprocess.run(
             ["python", "doc/extensions/base/skills/story/scripts/core/import_sources.py",
@@ -290,24 +278,19 @@ class EveryRegisteredImageNeedsSomewhereToGoPart2(EveryRegisteredImageNeedsSomew
         self.assertEqual("", self.images()[0].get("unused", ""))
         self.assertEqual("签约页", self.images()[0]["caption"], "撤取舍不该动说明")
 
-    def test_declining_it_and_using_it_is_reported(self) -> None:
-        """说了不用却引了——两处对不上，读者按哪一处理解都不对。
-
-        六跑那次十张图全进正文、理由写在图题里：形式上说得通，读者却要在归档件里
-        读到别的单的页面。规则改单向之后，机械只盯这一处一致；该不该引归读者审查。
-        """
-        self.assertEqual(0, self.mark_unused("属别的需求的页面").returncode)
-        self.put_in_body("签约页长这样。\n\n"
-                         f"![图 1 · 签约页](../{SIGNUP})\n")
-        self.assertIn("在材料里登记着不用的理由", self.check_output())
-
-    def test_using_it_settles_it_too(self) -> None:
         text = self.story.read_text(encoding="utf-8")
         self.story.write_text(
             text + f"\n![图 1 · 签约页](../{SIGNUP})\n", encoding="utf-8")
         out = self.check_output()
         self.assertNotIn("没被引用", out)
         self.assertNotIn("不在材料的图片登记里", out)
+
+    def test_declining_it_and_using_it_is_reported(self) -> None:
+        """说了不用却引了——两处对不上，读者按哪一处理解都不对。"""
+        self.assertEqual(0, self.mark_unused("属别的需求的页面").returncode)
+        self.put_in_body("签约页长这样。\n\n"
+                         f"![图 1 · 签约页](../{SIGNUP})\n")
+        self.assertIn("在材料里登记着不用的理由", self.check_output())
 
 
 if __name__ == "__main__":

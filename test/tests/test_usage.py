@@ -159,7 +159,8 @@ class UsageCase(unittest.TestCase):
         """进程内调正式记录器，机器时钟固定在 `when`：begin 与收尾各取这一刻，耗时就能复算。"""
         sys.path.insert(0, str(CORE))
         import usage  # noqa: PLC0415
-        self.fr(feature)
+        if feature:
+            self.fr(feature)
         with unittest.mock.patch.object(usage, "now", return_value=when), \
                 unittest.mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": self.env["GIT_CEILING_DIRECTORIES"]}):
             return usage.record(self.root, action, feature=feature, step=step)
@@ -168,71 +169,69 @@ class UsageCase(unittest.TestCase):
 class IdentityAndNodes(UsageCase):
     def test_begin_writes_the_identity_once_and_init_or_refresh_keep_the_key(self) -> None:
         # 1) init 不先 begin 时只建身份、Story 起点记 null（不出完成行）；后续 begin 沿用同一身份 key，refresh/init 不换身份
-        init_out = self.call("init")
+        init_out = self.at_time("init")
         self.assertTrue(init_out["ok"], init_out)
         self.assertIn("没有开始记录", init_out["note"], "漏了 begin 没说")
         self.assertEqual({}, self.steps(), "还没成文就出了 Story 行")
         self.assertIsNone(self.story_start(), "init 写了一个起点，或没记下起点未知")
         key = self.key()
         self.assertRegex(key, r"^AR1-\d{8}T\d{6}\.\d{3}Z$")
-        out = self.call("begin", "story")
+        out = self.at_time("begin", "story")
         self.assertTrue(out["ok"], out)
         self.assertEqual(key, self.key(), "begin 改掉了 init 建的身份")
         self.assertEqual({key: {"ext": self.node()["ext"], "fw": None, "agent": None, "model": None, "steps": {}}},
                          self.usage()["requirements"])
         for action in ("init", "refresh"):
-            self.call(action)
+            self.at_time(action)
         self.assertEqual([key], list(self.usage()["requirements"]), "init 或刷新换了身份")
 
         # 2) 纯框架 phase：refresh / finalize 不凭空建身份；begin("coding") 建身份且自报保持 null；退场动作报错
-        self.assertTrue(self.call("refresh", feature="AR2")["ok"])
+        self.assertTrue(self.at_time("refresh", feature="AR2")["ok"])
         self.assertFalse((self.fr("AR2") / ".usage-id").exists(), "refresh 造了身份")
         self.close_phase("coding", T0, feature="AR2")
         fin = self.finalize("coding", feature="AR2")
         self.assertNotEqual(0, fin.returncode, "没有身份时收尾造了一个")
         self.assertIn("没有使用记录身份", fin.stdout)
         self.assertFalse((self.fr("AR2") / ".usage-id").exists())
-        self.call("begin", "coding", feature="AR2")
+        self.at_time("begin", "coding", feature="AR2")
         node = self.node("AR2")
         self.assertEqual((None, None), (node["agent"], node["model"]), "纯框架使用没有自报身份")
         self.assertEqual(2, len(self.usage()["requirements"]))
         self.assertIn("coding", self.state()[self.key("AR2")]["starts"])
         for retired in ("reconcile", "phase"):
-            self.assertIn(f"未知动作 {retired}", self.call(retired, "coding")["errors"][0], f"{retired} 动作还在")
+            self.assertIn(f"未知动作 {retired}", self.at_time(retired, "coding")["errors"][0], f"{retired} 动作还在")
 
-    def test_the_same_number_started_twice_keeps_both_once_committed(self) -> None:
+
+class IdentityAndNodesPart2(UsageCase):
+    def test_the_same_number_started_twice_and_local_restart_vs_no_git(self) -> None:
+        # 1) 无 git 时保留旧节点并报出
+        self.at_time("begin", "story", feature="AR0")
+        old0 = self.key("AR0")
+        (self.fr("AR0") / ".usage-id").unlink()
+        out0 = self.at_time("begin", "story", T0 + timedelta(seconds=1), feature="AR0")
+        self.assertIn(old0, self.usage()["requirements"], "查不了 Git 却当成未提交删了")
+        self.assertTrue(any("同编号旧节点" in e for e in out0["errors"]), out0)
+
+        # 2) 有 git：未提交节点局部重启只替换它自己（不误删兄弟需求）；已提交同编号节点保留两个
         self.git("init", "-q")
         self.git("config", "user.email", "a@b")
         self.git("config", "user.name", "A")
-        self.call("begin", "story")
-        first = self.key()
-        self.git("add", "-A")
-        self.git("commit", "-qm", "first")
-        (self.fr() / ".usage-id").unlink()
-        self.call("begin", "story")
-        self.assertIn(first, self.usage()["requirements"], "已提交的同编号节点被删了")
-        self.assertEqual(2, len(self.usage()["requirements"]))
-
-    def test_a_local_restart_replaces_only_its_uncommitted_node(self) -> None:
-        self.git("init", "-q")
-        self.call("begin", "story")
-        self.call("begin", "story", feature="AR10")
+        self.at_time("begin", "story", T0)
+        self.at_time("begin", "story", T0, feature="AR10")
         old, other = self.key(), self.key("AR10")
         (self.fr() / ".usage-id").unlink()
-        out = self.call("begin", "story")
+        out = self.at_time("begin", "story", T0 + timedelta(seconds=1))
         self.assertTrue(out["ok"], out)
         reqs = self.usage()["requirements"]
         self.assertNotIn(old, reqs, "本地重启没替换未提交的旧节点")
         self.assertIn(other, reqs, "按编号前缀连删了别的需求")
-        self.assertIn(self.key(), reqs)
-
-    def test_without_git_an_old_node_is_kept_and_said(self) -> None:
-        self.call("begin", "story")
-        old = self.key()
+        first = self.key()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "first")
         (self.fr() / ".usage-id").unlink()
-        out = self.call("begin", "story")
-        self.assertIn(old, self.usage()["requirements"], "查不了 Git 却当成未提交删了")
-        self.assertTrue(any("同编号旧节点" in e for e in out["errors"]), out)
+        self.at_time("begin", "story", T0 + timedelta(seconds=2))
+        self.assertIn(first, self.usage()["requirements"], "已提交的同编号节点被删了")
+        self.assertEqual(5, len(self.usage()["requirements"]))
 
 
 class Completion(UsageCase):
@@ -277,16 +276,8 @@ class Completion(UsageCase):
         self.call("refresh")
         self.assertEqual({"spent": 0, "rounds": 1}, self.steps()["story update"])
 
-    def test_an_intermediate_closure_and_rework_stay_in_the_round(self) -> None:
-        self.at_time("begin", "spec", T0)
-        self.close_phase("spec", T0 + timedelta(seconds=2143))
-        self.call("refresh")
-        self.at_time("begin", "spec", T0 + timedelta(seconds=2200))   # 返修时又跑了一次入口：起点不换
-        self.close_phase("spec", T0 + timedelta(seconds=5046))
-        self.at_time("finalize", "spec", T0 + timedelta(seconds=5100))
-        self.assertEqual({"spent": 5100}, self.steps()["spec"], "中途闭环切掉了后面的返修")
-
-    def test_an_unclosed_round_is_not_settled_and_keeps_its_start(self) -> None:
+    def test_unclosed_and_rework_rounds_preserve_earliest_start(self) -> None:
+        """未闭环不结算，中途闭环与返修保持最早起点直到最终收尾。"""
         self.at_time("begin", "plan", T0)
         self.assertNotIn("plan", self.steps(), "没做完的步骤出了行")
         out = self.at_time("finalize", "plan", T0 + timedelta(seconds=20))
@@ -294,6 +285,14 @@ class Completion(UsageCase):
         self.close_phase("plan", T0 + timedelta(seconds=25))
         self.at_time("finalize", "plan", T0 + timedelta(seconds=30))
         self.assertEqual({"spent": 30}, self.steps()["plan"])
+
+        self.at_time("begin", "spec", T0)
+        self.close_phase("spec", T0 + timedelta(seconds=2143))
+        self.call("refresh")
+        self.at_time("begin", "spec", T0 + timedelta(seconds=2200))   # 返修时又跑了一次入口：起点不换
+        self.close_phase("spec", T0 + timedelta(seconds=5046))
+        self.at_time("finalize", "spec", T0 + timedelta(seconds=5100))
+        self.assertEqual({"spent": 5100}, self.steps()["spec"], "中途闭环切掉了后面的返修")
 
     def test_a_new_round_needs_a_new_closure(self) -> None:
         self.at_time("begin", "testing", T0)
@@ -442,23 +441,19 @@ class Completion(UsageCase):
         self.at_time("begin", "spec", T0, feature="W2")
         self.assertNotIn("story", self.steps("W2"), "文件在就当成文了")
 
-    def test_a_framework_identity_is_not_the_story_start(self) -> None:
-        """纯 Framework 先开始建了身份，后来才第一次做 Story：Story 只从自己的 begin 算。"""
+    def test_framework_identity_and_failed_story_command_do_not_complete_story(self) -> None:
+        """纯 Framework 先建身份或失败的 story_flow story 调用，均不充当 Story 起点或完成。"""
         self.at_time("begin", "spec", T0)
         self.assertEqual("20261021T080000.000Z", self.key().split("-", 1)[1])
         self.assertNotIn("story", self.steps(), "没做 Story 却出了行")
         self.at_time("begin", "story", T0 + timedelta(seconds=500))
-        self.story_done(T0 + timedelta(seconds=800))
-        self.assertEqual({"spent": 300}, self.steps()["story"], "Story 从需求身份时刻算了")
-
-    def test_a_failed_story_command_is_not_a_completion(self) -> None:
-        """story 命令失败不调成功回调：经真实 story_flow 入口，登记没成就没有完成、起点保留。"""
-        self.at_time("begin", "story", T0)
         proc = subprocess.run([sys.executable, str(FLOW), "story", "--feature", "AR1", "--project-root", str(self.root)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90, env=self.env)
         self.assertNotEqual(0, proc.returncode, proc.stdout)
-        self.assertEqual(native(T0), self.story_start(), "失败的登记清了起点")
+        self.assertEqual(native(T0 + timedelta(seconds=500)), self.story_start(), "失败的登记清了起点")
         self.assertNotIn("story", self.steps(), "失败的登记记成了完成")
+        self.story_done(T0 + timedelta(seconds=800))
+        self.assertEqual({"spent": 300}, self.steps()["story"], "Story 从需求身份时刻算了")
 
     def test_update_rounds_come_from_the_records_even_without_local_state(self) -> None:
         self.call("begin", "story")
@@ -640,14 +635,20 @@ class TheExtensionClosesTheStep(UsageCase):
 
 
 class TheLocalStateIsMinimal(UsageCase):
-    def test_init_story_and_update_leave_no_empty_state(self) -> None:
+    def test_init_story_update_and_identity_change_leave_no_empty_state(self) -> None:
         self.at_time("begin", "story", T0)
         self.story_done(T0 + timedelta(seconds=30))
         self.update_record("u1", T0, T0 + timedelta(seconds=60))
         self.call("refresh")
         self.assertEqual({"story": {"spent": 30}, "story update": {"spent": 60, "rounds": 1}}, self.steps())
         self.assertFalse(self.state_file.exists(), "init / Story / update 留下了运行态")
+        (self.fr() / ".usage-input.json").write_text('{"agent": "a", "model": "m"}', encoding="utf-8")
+        self.call("refresh")
+        self.assertEqual(("a", "m"), (self.node()["agent"], self.node()["model"]))
+        self.assertNotIn("pending", self.state().get(self.key(), {}), "只改自报身份也记了待写行")
 
+
+class VersionsAndIdentity(UsageCase):
     def test_pending_only_carries_what_this_settlement_changed(self) -> None:
         self.call("begin", "story")
         self.close_phase("plan", T0)
@@ -658,17 +659,6 @@ class TheLocalStateIsMinimal(UsageCase):
         self.assertFalse(self.at_time("finalize", "spec", T0 + timedelta(seconds=9))["ok"])
         self.assertEqual({"spec": {"spent": 9}}, self.state()[self.key()]["pending"], "待写里带了别的完成历史")
 
-    def test_a_version_or_input_change_alone_does_not_stage_steps(self) -> None:
-        self.call("begin", "story")
-        self.close_phase("plan", T0)
-        self.finalize("plan")
-        (self.fr() / ".usage-input.json").write_text('{"agent": "a", "model": "m"}', encoding="utf-8")
-        self.call("refresh")
-        self.assertEqual(("a", "m"), (self.node()["agent"], self.node()["model"]))
-        self.assertNotIn("pending", self.state().get(self.key(), {}), "只改自报身份也记了待写行")
-
-
-class VersionsAndIdentity(UsageCase):
     def test_versions_follow_the_last_activity(self) -> None:
         self.call("begin", "story")
         node = self.node()
@@ -810,6 +800,9 @@ class WriteProtection(UsageCase):
 
 class TheRecordFileIsSetUpOnce(UsageCase):
     def test_ensure_creates_the_empty_table_once_and_never_rewrites(self) -> None:
+        inspect_out = self.call("inspect", feature=None)
+        self.assertFalse(inspect_out["ok"])
+        self.assertFalse(self.record.parent.exists(), "只读检查建了目录")
         self.assertTrue(self.call("ensure", feature=None)["changed"])
         self.assertEqual({"schema": 1, "requirements": {}}, self.usage())
         self.call("begin", "story")
@@ -817,11 +810,6 @@ class TheRecordFileIsSetUpOnce(UsageCase):
         out = self.call("ensure", feature=None)
         self.assertEqual((True, False), (out["ok"], out["changed"]))
         self.assertEqual(before, self.record.read_bytes())
-
-    def test_inspect_only_reads(self) -> None:
-        out = self.call("inspect", feature=None)
-        self.assertFalse(out["ok"])
-        self.assertFalse(self.record.parent.exists(), "只读检查建了目录")
 
     def test_ensure_refuses_a_read_only_directory_without_damage(self) -> None:
         if os.name == "nt":

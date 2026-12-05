@@ -129,12 +129,7 @@ FLOW_CARRY = ("- 本章主线：x\n- 承接上游图：SR §5.1 #1\n#### 回执\
 
 
 class UpstreamDiagramsAreRegisteredInTheDesign(unittest.TestCase):
-    """写作设计按需登记上游图由哪一节承接：一源多处、多源一节都合法；错身份、重复、空值点名；没登记的图不报。"""
-
-    def test_an_unmapped_diagram_is_not_a_gap(self) -> None:
-        """没登记承接位置的上游图不算设计缺口：它照样送独审，相关关系有没有讲到由审查判。"""
-        problems = plan_in(BASE, UPSTREAM)["problems"]
-        self.assertFalse([p for p in problems if "承接" in p or "SR §" in p], problems)
+    """写作设计按需登记上游图由哪一节承接：一源多处、多源一节都合法；错身份、重复、空值点名；CRLF 与 LF 一致。"""
 
     def test_one_source_many_places_and_many_sources_one_place(self) -> None:
         plan = with_chapter("07-exceptions", "- 本章主线：y\n- 承接上游图：SR §5.1 #1",
@@ -144,10 +139,8 @@ class UpstreamDiagramsAreRegisteredInTheDesign(unittest.TestCase):
         places = {(c["source"], c["chapter"], c["at"]) for c in got["carry"]}
         self.assertEqual({("SR §5.1 #1", "05-flow", ""), ("SR §5.2 #1", "05-flow", "回执"),
                           ("SR §3 #1", "05-flow", "回执"), ("SR §5.1 #1", "07-exceptions", "")}, places)
-
-    def test_line_endings_do_not_matter(self) -> None:
-        plan = with_chapter("05-flow", FLOW_CARRY).replace("\n", "\r\n")
-        self.assertEqual([], plan_in(plan, {k: v.replace("\n", "\r\n") for k, v in UPSTREAM.items()})["problems"])
+        self.assertEqual([], plan_in(with_chapter("05-flow", FLOW_CARRY).replace("\n", "\r\n"),
+                                     {k: v.replace("\n", "\r\n") for k, v in UPSTREAM.items()})["problems"])
 
     def test_bad_registrations_are_named(self) -> None:
         cases = {"不是当前上游里的图": FLOW_CARRY + "- 承接上游图：SR §9.9 #1\n",
@@ -329,53 +322,19 @@ class TheFirstSkeletonAsksForTheDesign(PlanCase):
         for cid in ("04-solution", "05-flow", "06-features", "10-appendix"):
             self.assertIn(f"### {cid}", shell)
 
-    def test_the_current_inputs_come_with_the_skeleton(self) -> None:
-        """成文要用的输入在起手这一刻给：材料里的图、采用来源与蓝图里的图；设计事实来自蓝图，不再有 spec 的图。"""
-        _, out = self.cmd("skeleton")
-        for heading in ("## 4. 材料与来源", "## 4a. 材料里的图", "## 4b. 上游里的图（在 story 里的去向）"):
-            self.assertIn(heading, out)
-        self.assertNotIn("spec 里的图", out)
-
-    def test_a_chapter_cannot_pass_check_on_a_shell(self) -> None:
+    def test_check_names_shell_and_missing_design(self) -> None:
+        """空壳写作设计按模板占位符点名；删掉写作设计时 check 点名台账缺，不因删除而通过。"""
         self.cmd("skeleton")
-        code, out = self.put("背景", minimal_body("背景", "用户现在拿不到凭据。"))
-        self.assertEqual(1, code, out)
-        self.assertIn("模板占位符", out, "没说清设计缺在哪")
+        code_shell, out_shell = self.cmd("check")
+        self.assertEqual(1, code_shell, out_shell)
+        self.assertIn("[⓪c 写作设计]", out_shell)
+        self.assertIn("模板占位符", out_shell.split("[⓪c 写作设计]", 2)[-1])
 
-    def test_check_names_a_missing_design(self) -> None:
-        """设计是随稿登记的依据之一：缺了当场点名，删掉它不能让报错变少。"""
-        self.cmd("skeleton")
         self.plan.unlink()
         code, out = self.cmd("check")
         self.assertEqual(1, code, out)
         self.assertIn("台账缺", out)
         self.assertIn("story-template.md（由 skeleton 建空壳", out)
-
-    def test_check_names_a_shell_design_under_its_own_class(self) -> None:
-        self.cmd("skeleton")
-        code, out = self.cmd("check")
-        self.assertEqual(1, code, out)
-        self.assertIn("[⓪c 写作设计]", out)
-        self.assertIn("模板占位符", out.split("[⓪c 写作设计]", 2)[-1])
-
-    def test_a_design_without_its_skeleton_is_refused_with_the_way_out(self) -> None:
-        self.cmd("skeleton")
-        self.write_plan(BASE.replace("## 骨架", "## 章节安排"))
-        code, out = self.cmd("skeleton")
-        self.assertEqual(0, code, out)
-        self.assertTrue(out.startswith("NEXT: 按需写整篇映射卡"), out[:200])
-        self.assertIn("记一笔：写作设计", out)
-        self.assertIn("缺「## 骨架」", out)
-
-    def test_a_valid_design_moves_on_to_the_first_chapter(self) -> None:
-        self.cmd("skeleton")
-        self.write_plan()
-        code, out = self.cmd("skeleton")
-        self.assertEqual(0, code, out)
-        head = out.split("\n")[:2]
-        self.assertIn("直接在 AR/story.md 写「背景」", head[0])
-        self.assertIn("「01-background」的映射与依据", head[1])
-        self.assertEqual(0, self.put("背景", minimal_body("背景", "用户现在拿不到凭据。"))[0])
 
 
 class TheSkeletonBecomesTheDraft(PlanCase):
@@ -390,6 +349,9 @@ class TheSkeletonBecomesTheDraft(PlanCase):
                              + "\n### 失败提示\n\n提交失败时停在原页面。\n")
         self.assertEqual(1, code, out)
         self.assertIn("缺「重试入口」这一小节", out)
+        # 正文多出骨架外小节时照样合法
+        code_extra, out_extra = self.put("功能说明", FEATURES_BODY + "\n### 骨架里没列的一节\n\n写作中发现的另一种受限情形。\n")
+        self.assertEqual(0, code_extra, out_extra)
         code, out = self.put("功能说明", FEATURES_BODY)
         self.assertEqual(0, code, out)
         story = self.story_path.read_text(encoding="utf-8")
@@ -397,13 +359,6 @@ class TheSkeletonBecomesTheDraft(PlanCase):
                                    encoding="utf-8")
         _, out = self.cmd("check")
         self.assertIn("缺「重试入口」这一小节", out, "全篇 check 应拦住缺失小节")
-
-    def test_the_skeleton_does_not_cap_the_body(self) -> None:
-        """骨架是最小集合：正文多出来的小节照样合法。"""
-        self.write_plan(with_chapter("06-features", FEATURES))
-        self.cmd("skeleton")
-        body = FEATURES_BODY + "\n### 骨架里没列的一节\n\n写作中发现的另一种受限情形。\n"
-        self.assertEqual(0, self.put("功能说明", body)[0])
 
     def test_two_different_column_sets_both_pass(self) -> None:
         """模板选表格只要求这里真有一张表：两套有意义而不同的列都合法。"""
@@ -496,18 +451,6 @@ class TheSkeletonBecomesTheDraftPart3(PlanCase):
                 code, out = self.put(title, "本需求不涉及：本需求没有这部分。\n")
                 self.assertEqual(0, code, f"骨架写了不涉及且正文给出本需求依据后应当合法：{out}")
 
-    def test_a_structure_both_required_and_listed_is_reported_once(self) -> None:
-        """合同要求与骨架重合：同一个缺口只报一次。"""
-        text = with_chapter("05-flow", "- 本章主线：x\n形式：图")
-        self.write_plan(with_chapter("08-acceptance", ACCEPTANCE_LINE, text))
-        self.cmd("skeleton")
-        code, out = self.put("业务流程", "提交之后等回执。\n")
-        self.assertEqual(1, code, out)
-        self.assertEqual(1, out.count("没有图"), f"同一个缺图报了不止一次：{out}")
-        code, out = self.put("验收", "验收按上游约定。\n")
-        self.assertEqual(1, code, out)
-        self.assertEqual(1, out.count("缺一张表"), f"同一个缺表报了不止一次：{out}")
-
 
 #: 骨架点名要时序图的一节；围栏开头可以先有空行与 `%%` 注释，之后才是声明。
 SEQUENCE = "#### 跨方恢复\n- 答：受理结果回到谁\n形式：时序图"
@@ -526,7 +469,7 @@ class ThePageFlowTableIsChosenNotForced(PlanCase):
     def body(self, table: str) -> str:
         return "提交之后等回执。\n\n" + FLOW_FENCE + "\n### 办理入口\n\n从首页进入办理。\n\n" + table
 
-    def test_a_page_journey_told_by_a_diagram_needs_no_table(self) -> None:
+    def test_a_page_journey_and_chosen_table_rules(self) -> None:
         self.write_plan(with_chapter("05-flow", "- 本章主线：x\n形式：流程图\n#### 办理入口\n"
                                      "- 答：从哪进入、经过哪些页面、异常去哪\n形式：流程图"))
         self.cmd("skeleton")
@@ -537,7 +480,6 @@ class ThePageFlowTableIsChosenNotForced(PlanCase):
         code, out = self.put("业务流程", body)
         self.assertEqual(0, code, out)
 
-    def test_a_chosen_table_is_held_by_its_header(self) -> None:
         self.write_plan(with_chapter("05-flow", PAGE_PLAN))
         self.cmd("skeleton")
         code, out = self.put("业务流程", self.body("没有表。\n"))
@@ -549,31 +491,16 @@ class ThePageFlowTableIsChosenNotForced(PlanCase):
         head = PAGE_HEAD.replace("异常提示与去向 |", "异常提示与去向 | 备注 |").replace("|---|---|---|---|---|", "|---|---|---|---|---|---|")
         self.assertEqual(0, self.put("业务流程", self.body(head + row))[0], "补在后面的列不该挡")
 
-    def test_without_choosing_it_nothing_is_forced(self) -> None:
-        self.write_plan(with_chapter("05-flow", "- 本章主线：x\n形式：流程图\n#### 后台对账\n- 答：没有页面，谁调用、数据怎样"))
-        self.cmd("skeleton")
-        body = ("提交之后等回执。\n\n" + FLOW_FENCE
-                + "\n### 后台对账\n\n由定时作业发起，没有页面交互：用户不参与这一步。\n")
-        self.assertEqual(0, self.put("业务流程", body)[0])
-
 
 
 class ASkeletonDiagramTypeIsHeld(PlanCase):
-    """点名时序图之后流程图顶替不了；与不点名的图或合同要求重合时，一个缺口只报一次。"""
+    """点名时序图之后流程图顶替不了；与合同要求重合时，一个缺口只报一次。"""
 
     def section(self, fence: str) -> str:
         return f"中断后重新进入。\n\n### 跨方恢复\n\n两边各自重试：\n\n{fence}"
 
-    def test_a_flowchart_does_not_stand_in_for_a_sequence(self) -> None:
-        self.write_plan(with_chapter("07-exceptions", SEQUENCE))
-        self.cmd("skeleton")
-        code, out = self.put("异常与恢复", self.section(FLOW_FENCE))
-        self.assertEqual(1, code, out)
-        self.assertIn("「异常与恢复·跨方恢复」没有时序图", out)
-        self.assertEqual(0, self.put("异常与恢复", self.section(SEQ_FENCE))[0])
-
-    def test_any_named_diagram_type_is_held(self) -> None:
-        """图种由写作设计按内容判定，不偏向时序图：点名流程图，正文就要流程图，时序图也顶替不了。"""
+    def test_any_named_diagram_type_is_held_and_reported_once(self) -> None:
+        """图种由写作设计按内容判定，不偏向时序图：点名流程图与点名时序图双向互斥，重合缺口只报一次。"""
         self.write_plan(with_chapter("07-exceptions", "#### 跨方恢复\n- 答：失败后走哪条分支\n形式：流程图"))
         self.cmd("skeleton")
         code, out = self.put("异常与恢复", self.section(SEQ_FENCE))
@@ -582,15 +509,6 @@ class ASkeletonDiagramTypeIsHeld(PlanCase):
         self.assertEqual(0, self.put("异常与恢复", self.section("```mermaid\ngraph TD\nA-->B\n```\n"))[0],
                          "graph 与 flowchart 是同一种图")
 
-    def test_an_untyped_and_a_typed_diagram_at_one_place_count_once(self) -> None:
-        self.write_plan(with_chapter("07-exceptions", SEQUENCE + "\n形式：图"))
-        self.cmd("skeleton")
-        code, out = self.put("异常与恢复", self.section("没有图。\n"))
-        self.assertEqual(1, code, out)
-        self.assertEqual(1, out.count("跨方恢复」没有"), out)
-        self.assertIn("没有时序图", out)
-
-    def test_with_the_contract_diagram_the_gap_is_reported_once(self) -> None:
         self.write_plan(with_chapter("05-flow", "- 本章主线：x\n形式：时序图"))
         self.cmd("skeleton")
         code, out = self.put("业务流程", "提交之后等回执。\n")

@@ -204,12 +204,6 @@ class RealProviderAuthSignatures(unittest.TestCase):
     def test_aliyun_invalid_api_key_is_auth_required(self) -> None:
         from tools.cli.runner import classify_failure
         from tools.cli.models import FailureKind
-        self.assertEqual(FailureKind.AUTH_REQUIRED, classify_failure(self.ALIYUN))
-
-    def test_both_spellings_are_covered(self) -> None:
-        """下划线与「Incorrect API key」各锁一条——去掉任一条都会漏掉一类 provider。"""
-        from tools.cli.runner import classify_failure
-        from tools.cli.models import FailureKind
-        for text in ('code: invalid_api_key', 'Incorrect API key provided.'):
+        for text in (self.ALIYUN, 'code: invalid_api_key', 'Incorrect API key provided.'):
             with self.subTest(text=text):
                 self.assertEqual(FailureKind.AUTH_REQUIRED, classify_failure(text))

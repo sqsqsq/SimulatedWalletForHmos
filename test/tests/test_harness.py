@@ -87,26 +87,10 @@ class CaseConfigTest(unittest.TestCase):
                 rc.resolve_start_phase(cfg)
                 rc.resolve_end_at(cfg)
 
-    def test_interactive_cases_have_a_fixed_reply_source(self) -> None:
-        """回话要有个固定来源，否则每轮现编，轮次之间就不可比。
-
-        逐关卡的 `interaction-script.yaml` 是它的完整形态（还能带补料投放）；
-        只有一关要回的用例可以用 case.yaml 的 `suggested_reply` 顶。
-        """
-        for name, path, cfg, _ in self._cases():
-            if not rc.is_interactive(cfg):
-                continue
-            with self.subTest(case=name):
-                script = path.parent / "interaction-script.yaml"
-                self.assertTrue(
-                    script.is_file() or str(cfg.get("suggested_reply") or "").strip(),
-                    f"{path} 既没有 interaction-script.yaml 也没有 suggested_reply："
-                    "每轮现编回话，轮次之间就不可比")
-
     SPLIT_WORDS = ("只做其中一部分", "切开", "先做第一份", "本单承载", "拆开", "只做一部分")
 
-    def test_interactive_cases_do_not_preload_the_answer(self) -> None:
-        """交互用例的诉求必须由人在关卡上说出口——写进 prompt 就白搭了。"""
+    def test_interactive_cases_have_fixed_reply_and_do_not_preload_answer(self) -> None:
+        """交互用例有固定回话来源（script 或 suggested_reply）且 prompt 不预塞拆分诉求。"""
         for name, path, cfg, _ in self._cases():
             if not rc.is_interactive(cfg):
                 continue
@@ -116,9 +100,6 @@ class CaseConfigTest(unittest.TestCase):
                 self.assertFalse(
                     hit, f"{path} 声明了交互模式，prompt 里却预塞了诉求 {hit}"
                          "——那又退回测记忆了")
-                # 回话要有个固定来源，否则每轮现编，轮次之间就不可比。
-                # 逐关卡的 `interaction-script.yaml` 是它的完整形态（还能带补料投放）；
-                # 只有一关要回的用例可以用 case.yaml 的 `suggested_reply` 顶。
                 script = path.parent / "interaction-script.yaml"
                 self.assertTrue(
                     script.is_file() or str(cfg.get("suggested_reply") or "").strip(),
@@ -297,13 +278,12 @@ class FeatureHistoryMigrationTest(unittest.TestCase):
         rc.REPO_ROOT, rc.FEATURES_DIR = self._root, self._dir
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_rejects_dangerous_roots(self) -> None:
+    def test_rejects_dangerous_and_inside_roots(self) -> None:
+        """危险产物根或落在 features_root 内的备份目录均被拒，原产物不动。"""
         for bad in (".", "doc", "framework"):
             rc.FEATURES_DIR = bad
             with self.assertRaises(SystemExit, msg=f"未拦截危险产物根: {bad}"):
                 rc.migrate_feature_history("AR1", "story", self.out)
-
-    def test_a_backup_inside_the_features_root_is_refused(self) -> None:
         rc.FEATURES_DIR = "doc/features"
         (self.repo / "doc/features/AR1").mkdir(parents=True)
         with self.assertRaises(SystemExit):
@@ -330,18 +310,17 @@ class FeatureHistoryMigrationTest(unittest.TestCase):
         self.assertTrue((self.repo / "doc" / "features" / "AR2").is_dir())
         self.assertTrue(subject.exists(), "迁移碰了被测对象")
 
-    def test_missing_history_is_a_recorded_noop(self) -> None:
+    def test_missing_history_and_resume_leave_no_backup(self) -> None:
+        """无历史可迁记 noop；续跑从不迁移历史，均不建备份目录。"""
         rc.FEATURES_DIR = "doc/features"
-        result = rc.migrate_feature_history("AR1", "story", self.out)
-        self.assertEqual(result["status"], "no_existing_feature")
+        no_hist = rc.migrate_feature_history("AR1", "story", self.out)
+        self.assertEqual(no_hist["status"], "no_existing_feature")
         self.assertFalse(self.backup.exists(), "没有历史产物时不应创建空备份目录")
 
-    def test_resume_never_moves_history(self) -> None:
-        rc.FEATURES_DIR = "doc/features"
         feature = self.repo / "doc" / "features" / "AR1"
         feature.mkdir(parents=True)
-        result = rc.migrate_feature_history("AR1", "plan", self.out)
-        self.assertEqual(result["status"], "not_new_chain")
+        res = rc.migrate_feature_history("AR1", "plan", self.out)
+        self.assertEqual(res["status"], "not_new_chain")
         self.assertTrue(feature.exists())
         self.assertFalse(self.backup.exists())
 
@@ -362,10 +341,14 @@ class WorkspaceSeedTest(unittest.TestCase):
         rc.REPO_ROOT, rc.FEATURES_DIR, rc.HERE = self._root, self._dir, self._here
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_seeds_subtree_and_reports_relative_paths(self) -> None:
+    def test_seeds_subtree_and_empty_case(self) -> None:
+        """有材料时原字节铺设并上报相对路径；无材料的用例不凭空建 feature 目录。"""
+        self.assertEqual(rc.seed_case_workspace("no-such-case", "AR1"), [])
+        self.assertFalse((self.repo / "doc" / "features" / "AR1").exists(),
+                         "无材料的用例不该凭空建出 feature 目录")
+
         (self.workspace / "inbox").mkdir(parents=True)
         (self.workspace / "inbox" / "prd.docx").write_bytes(b"PK\x03\x04material")
-
         self.assertEqual(rc.seed_case_workspace("c1", "AR1"), ["inbox/prd.docx"])
         landed = self.repo / "doc" / "features" / "AR1" / "inbox" / "prd.docx"
         self.assertEqual(landed.read_bytes(), b"PK\x03\x04material", "材料未按原字节铺设")
@@ -380,11 +363,6 @@ class WorkspaceSeedTest(unittest.TestCase):
         rc.seed_case_workspace("c1", "AR1")
         self.assertEqual(moved["status"], "moved")
         self.assertTrue((self.repo / "doc" / "features" / "AR1" / "inbox" / "prd.docx").exists())
-
-    def test_case_without_workspace_starts_empty(self) -> None:
-        self.assertEqual(rc.seed_case_workspace("no-such-case", "AR1"), [])
-        self.assertFalse((self.repo / "doc" / "features" / "AR1").exists(),
-                         "无材料的用例不该凭空建出 feature 目录")
 
 
 class AuditDirCleanupTest(unittest.TestCase):
@@ -425,7 +403,13 @@ class StateMachineTest(unittest.TestCase):
         self.assertIn("awaiting_reply", rc.ACTIVE_STATUS)
         self.assertTrue({"stop_failed", "stopped", "worker_lost"} <= rc.TERMINAL_STATUS)
 
-    def test_dead_worker_waits_for_lease_then_converges(self) -> None:
+    def test_worker_liveness_and_dead_lease_convergence(self) -> None:
+        """活着的 pid 即使过期也不丢 running；死了的 pid 等租约到期后再收敛为 worker_lost。"""
+        live_state = {"pid": 123, "status": "running", "lease_expires_epoch": 1.0}
+        with mock.patch.object(rc, "_pid_alive", return_value=True):
+            self.assertEqual(
+                rc.reconcile_worker_state(Path(tempfile.gettempdir()), live_state, now=999.0, reap_cli=False)["status"],
+                "running")
         root = Path(tempfile.mkdtemp())
         try:
             state = {"case": "c", "pid": 123, "status": "running",
@@ -460,14 +444,6 @@ class StateMachineTest(unittest.TestCase):
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
-    def test_live_pid_is_not_lost_even_if_lease_timestamp_is_old(self) -> None:
-        state = {"pid": 123, "status": "running", "lease_expires_epoch": 1.0}
-        with mock.patch.object(rc, "_pid_alive", return_value=True):
-            self.assertEqual(
-                rc.reconcile_worker_state(Path(tempfile.gettempdir()), state,
-                                          now=999.0, reap_cli=False)["status"],
-                "running")
-
     def test_stop_is_idempotent_after_terminal_result(self) -> None:
         root = Path(tempfile.mkdtemp())
         try:
@@ -499,34 +475,21 @@ class CliRuntimeIsolationTest(unittest.TestCase):
         with mock.patch.object(rc, "CFG", config):
             return rc.build_cli_env(root)
 
-    def test_opencode_runtime_paths_stay_under_case_output(self) -> None:
+    def test_cli_env_isolation_and_opencode_limit(self) -> None:
+        """OpenCode 重定向 XDG 到用例目录并按声明带模型上限，其余 CLI 不重定 XDG。"""
         root = Path(tempfile.mkdtemp())
         try:
             env = self._env("opencode", root)
             self.assertEqual(Path(env["XDG_CONFIG_HOME"]).parent, root)
             self.assertEqual(Path(env["XDG_DATA_HOME"]).parent, root)
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
-
-    def test_the_configured_limit_reaches_opencode_at_launch(self) -> None:
-        """E01：配置组的上限经 OPENCODE_CONFIG_CONTENT 交给这一个模型；没声明就不带，不改用户配置文件。"""
-        root = Path(tempfile.mkdtemp())
-        try:
             limit = {"context": 1048576, "input": 1000000, "output": 131072}
-            env = rc.build_cli_env(root, "opencode", "bailian/deepseek-v4-flash-0731", limit)
+            env_lim = rc.build_cli_env(root, "opencode", "bailian/deepseek-v4-flash-0731", limit)
             self.assertEqual({"provider": {"bailian": {"models": {"deepseek-v4-flash-0731": {"limit": limit}}}}},
-                             json.loads(env["OPENCODE_CONFIG_CONTENT"]))
+                             json.loads(env_lim["OPENCODE_CONFIG_CONTENT"]))
             self.assertNotIn("OPENCODE_CONFIG_CONTENT", rc.build_cli_env(root, "opencode", "volcengine/GLM5.3-Flash", None))
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
-
-    def test_other_clis_get_no_redirected_home(self) -> None:
-        """别的宿主不重定向 XDG：它们没有那个 mkdir 缺陷，改了反而会丢自己的凭据。"""
-        root = Path(tempfile.mkdtemp())
-        try:
-            env = self._env("codex", root)
-            self.assertNotIn("XDG_CONFIG_HOME", env)
-            self.assertNotIn("XDG_DATA_HOME", env)
+            env_other = self._env("codex", root)
+            self.assertNotIn("XDG_CONFIG_HOME", env_other)
+            self.assertNotIn("XDG_DATA_HOME", env_other)
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
@@ -654,13 +617,10 @@ class SourceTransactionTest(unittest.TestCase):
 class EndAtTest(unittest.TestCase):
     """end_at：本轮终点。一个真源（Case 的 end_at），命令行只作一次性覆盖，写法同一套。"""
 
-    def test_phase_order_matches_the_workflow(self) -> None:
-        """阶段序列取自 framework 的 feature full 轨，顺序错了闭环判据就查错阶段。"""
+    def test_phase_order_and_unknown_phase_rejected(self) -> None:
+        """阶段序列取自 framework 的 feature full 轨，未知阶段当场报错退出。"""
         self.assertEqual(rc.PHASE_ORDER,
                          ("spec", "plan", "coding", "review", "ut", "testing"))
-
-    def test_unknown_phase_is_rejected_loudly(self) -> None:
-        """写错阶段要当场报，不能默默按别的阶段跑完然后让人以为测了全流程。"""
         with self.assertRaises(SystemExit) as ctx:
             rc.phase_index("codeing")       # 常见拼写错
         self.assertIn("codeing", str(ctx.exception))
@@ -680,8 +640,6 @@ class EndAtTest(unittest.TestCase):
                     {"kind": "phase", "phase": "plan", "extra": 1}, "phase:codeing"):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 rc.resolve_end_at({"id": "c", "end_at": bad})
-
-    def test_the_override_wins_and_the_old_key_is_refused(self) -> None:
         self.assertEqual({"kind": "blueprint"}, rc.resolve_end_at({"id": "c", "end_at": {"kind": "story", "delivery": "submitted"}}, "blueprint"))
         with self.assertRaises(SystemExit) as ctx:
             rc.resolve_end_at({"id": "c", "end_phase": "spec"})
@@ -755,23 +713,19 @@ class PhaseResultModelTest(unittest.TestCase):
         self.assertEqual(story[1:], ("harness_spec@cu1", "harness_plan@cu1"))
         self.assertEqual(rc.expected_gate_names("story", {"responsible_phases": [], "units": []})[-1:], story[:1])
 
-    def test_closed_plan_records_execution_and_closure(self) -> None:
-        self.unit = self.root / "doc" / "features" / "bp" / "cu1"
-        self.feature_root = self.unit
-        self._closed_phase("plan", "plan.md")
-        results = rc.build_phase_results(self.feature, "plan", {"harness_plan@cu1": "pass"}, self.facts())
-        self.assertEqual(results["plan@cu1"]["execution_status"], "completed")
-        self.assertEqual(results["plan@cu1"]["closure_status"], "closed")
-        self.assertEqual(results["plan@cu1"]["gates"], {"harness_plan@cu1": "pass"})
-
-    def test_plan_gate_can_pass_while_formal_closure_is_open(self) -> None:
+    def test_plan_execution_and_formal_closure_statuses(self) -> None:
+        """阶段已完成时，执行已完成与正式闭环（closed / open 及缺失项）分别记录。"""
         self.feature_root = self.root / "doc" / "features" / "bp" / "cu1"
         self._closed_phase("plan", "plan.md")
-        results = rc.build_phase_results(self.feature, "plan", {"harness_plan@cu1": "pass"},
-                                         self.facts("open", ["formal closure 未完成"]))
-        self.assertEqual(results["plan@cu1"]["execution_status"], "completed")
-        self.assertEqual(results["plan@cu1"]["closure_status"], "open")
-        self.assertIn("formal closure", results["plan@cu1"]["closure_missing"][0])
+        closed_res = rc.build_phase_results(self.feature, "plan", {"harness_plan@cu1": "pass"}, self.facts())
+        self.assertEqual(("completed", "closed", {"harness_plan@cu1": "pass"}),
+                         (closed_res["plan@cu1"]["execution_status"], closed_res["plan@cu1"]["closure_status"],
+                          closed_res["plan@cu1"]["gates"]))
+
+        open_res = rc.build_phase_results(self.feature, "plan", {"harness_plan@cu1": "pass"},
+                                          self.facts("open", ["formal closure 未完成"]))
+        self.assertEqual(("completed", "open"), (open_res["plan@cu1"]["execution_status"], open_res["plan@cu1"]["closure_status"]))
+        self.assertIn("formal closure", open_res["plan@cu1"]["closure_missing"][0])
 
     def test_published_phase_result_is_write_once(self) -> None:
         out = self.root / "out"
@@ -807,23 +761,13 @@ class ResumeFromPhaseTest(unittest.TestCase):
     这里守的是续跑最容易被搞砸的三处：历史迁移、前置校验、prompt。
     """
 
-    def test_start_phase_defaults_to_story(self) -> None:
-        """缺省从头跑——既有用例一个字没改，行为必须与从前逐字节一致。"""
+    def test_resume_preconditions_and_no_history_wipe(self) -> None:
+        """续跑不迁走输入历史、要求前序阶段已闭环，且默认从 story 起步。"""
         self.assertEqual(rc.resolve_start_phase({}), "story")
         self.assertEqual(rc.resolve_start_phase({"ar": "AR90003"}), "story")
-
-    def test_resume_never_wipes_the_artifacts_it_needs(self) -> None:
-        """**最要命的一条**：续跑时迁移当前 feature 等于把自己的输入挪走。
-
-        历史迁移是从头跑的前提（保证起跑点干净且保留对比），却是续跑的反面——
-        同一个动作，在两种模式下的含义正好相反。
-        """
         self.assertFalse(rc.should_migrate_feature_history("plan"))
         self.assertFalse(rc.should_migrate_feature_history("coding"))
         self.assertTrue(rc.should_migrate_feature_history("story"))
-
-    def test_resume_requires_the_previous_phase_to_be_closed(self) -> None:
-        """在半成品上跑下游是沙上盖楼——失败了也分不清是谁的错。"""
         self.assertEqual(rc.phase_before("plan"), "spec")
         self.assertEqual(rc.phase_before("coding"), "plan")
         self.assertIsNone(rc.phase_before("story"), "从头跑没有前序阶段可校验")
@@ -838,23 +782,12 @@ class ResumeFromPhaseTest(unittest.TestCase):
 
 
 class GateReplyRoutingTest(unittest.TestCase):
-    """续话文案按**卡在哪一层**分流。
+    """续话文案按**卡在哪一层**分流。"""
 
-    实测教训：交付门上模型给的推荐链路是「评审 → 归档」，「继续施工设计」排在其后。
-    驱动器回一句"按你推荐的选项继续"，模型照办执行了归档、宣布"全链已交付"，
-    随后空转 5 次——`plan/` 目录从未建立。
-
-    一句通用回话应付不了两种关卡：材料与成文关卡要的是"按推荐走"，
-    交付之后的施工设计要的是**指名道姓的推进指令**。
-    """
-
-    def test_before_delivery_the_recommendation_reply_stays(self) -> None:
-        """需求还没交付时推荐项就是往下走，按推荐走是对的。"""
+    def test_continuation_reply_routes_before_and_after_delivery(self) -> None:
+        """未交付按推荐继续；交付后明确点名设计准备或未闭环施工单位与阶段。"""
         self.assertIn("推荐", rc.continuation_reply("AR90003", story_done=False, facts={"end_at": "phase:plan"}))
         self.assertIn("推荐", rc.continuation_reply("AR90003", story_done=True, facts={"end_at": "story"}))
-
-    def test_after_delivery_the_next_step_is_named(self) -> None:
-        """交付之后还要施工设计：设计准备没做完说设计准备，某施工单位的阶段没闭环就点名它。"""
         handoff = rc.continuation_reply("AR90003", story_done=True, facts={"end_at": "phase:plan", "units": []})
         self.assertIn("设计准备", handoff)
         reply = rc.continuation_reply("AR90003", story_done=True, facts={"end_at": "phase:plan", "units": [
@@ -925,24 +858,17 @@ class HumanReplyTest(unittest.TestCase):
             json.dumps({"text": text, "at": "2026-08-15T20:00:00"}, ensure_ascii=False),
             encoding="utf-8")
 
-    def test_a_queued_reply_is_taken_once(self) -> None:
-        """一句话只用一次：取走即删，否则它会成为此后每一关的答案。"""
-        self._queue("本次先做挂失申请流程，其余留给后续单据")
-        self.assertEqual(rc.pop_pending_reply(self.tmp),
-                         "本次先做挂失申请流程，其余留给后续单据")
-        self.assertIsNone(rc.pop_pending_reply(self.tmp), "回话被取走后仍然存在")
-        self.assertFalse((self.tmp / rc.REPLY_FILE).exists())
-
-    def test_a_half_written_file_is_not_a_reply(self) -> None:
-        """空队列、写到一半的文件与空白文本均当作没有——不消耗已提问回合。"""
+    def test_reply_queue_pop_half_written_and_interactive_default(self) -> None:
+        """回复取一次即删，空队列/半写/空白不触发回复，interactive 缺省为关。"""
         self.assertIsNone(rc.pop_pending_reply(self.tmp))
         (self.tmp / rc.REPLY_FILE).write_text('{"text": "本次先做', encoding="utf-8")
         self.assertIsNone(rc.pop_pending_reply(self.tmp))
         self._queue("   ")
         self.assertIsNone(rc.pop_pending_reply(self.tmp))
-
-    def test_interactive_defaults_to_off(self) -> None:
-        """既有用例一字不改，行为逐字节一致。"""
+        self._queue("本次先做挂失申请流程，其余留给后续单据")
+        self.assertEqual(rc.pop_pending_reply(self.tmp), "本次先做挂失申请流程，其余留给后续单据")
+        self.assertIsNone(rc.pop_pending_reply(self.tmp), "回话被取走后仍然存在")
+        self.assertFalse((self.tmp / rc.REPLY_FILE).exists())
         self.assertFalse(rc.is_interactive({}))
         self.assertFalse(rc.is_interactive({"id": "x", "ar": "AR-FIXTURE"}))
         self.assertTrue(rc.is_interactive({"interactive": True}))

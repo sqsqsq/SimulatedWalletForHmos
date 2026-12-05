@@ -122,7 +122,7 @@ def _write_valid_review(ext: Path, digest: str, files: list[str]) -> bytes:
     return p.read_bytes()
 
 
-class S37ActivationAutoAdaptTests(unittest.TestCase):
+class _S37ActivationAutoAdaptBase(unittest.TestCase):
     """覆盖 S37 原生 activation local step、prepare-skill、分流与保持、异常拒绝和桥冲突保护。"""
 
     @classmethod
@@ -137,6 +137,46 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls._pkg_tmp.cleanup()
 
+    def _assert_post_adapt_upgrade_disable_uninstall_lifecycle(
+        self, repo: Path, pkg_src: Path, watched: list[Path], snap_bytes: list[bytes],
+        work_file: Path, work_bytes: bytes, adapt_gi: Path,
+    ) -> None:
+        """S44 合并新装与旧版迁入共用的后继同源升版（当前候选→2.0.9）、停用、卸载与 inspect 资产保全断言。"""
+        installed_mf = repo / "doc" / "extensions" / "devops" / "manifest.yaml"
+        before_ver = str(yaml.safe_load(installed_mf.read_text(encoding="utf-8"))["version"])
+        m_src = pkg_src / "manifest.yaml"
+        next_ver = "2.0.9"
+        old_src_ver = _set_manifest_version(m_src, next_ver)
+        self.assertEqual(before_ver, old_src_ver)
+        self.assertNotEqual(before_ver, next_ver)
+
+        p_up, d_up = _ext_cli(repo, "install", "--source", str(pkg_src))
+        self.assertEqual(0, p_up.returncode, p_up.stdout + p_up.stderr)
+        self.assertEqual(next_ver, _receipt_version(d_up), d_up)
+        self.assertTrue(d_up["mutation"]["changed"], d_up)
+        self.assertEqual(next_ver, yaml.safe_load(installed_mf.read_text(encoding="utf-8"))["version"])
+        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], f"{before_ver}->{next_ver} 升版不得覆盖任何业务资产")
+        self.assertEqual(work_bytes, work_file.read_bytes(), f"{before_ver}->{next_ver} 升版不得清理非 activation 的 .adapt/ 工作件")
+        self.assertEqual(b"*\n", adapt_gi.read_bytes())
+
+        p_dis, _ = _ext_cli(repo, "disable", "devops")
+        self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
+        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched])
+        self.assertEqual(work_bytes, work_file.read_bytes(), "S41 无 local 声明后 disable 保留 .adapt/ 工作件供手工清理")
+        self.assertEqual(b"*\n", adapt_gi.read_bytes())
+        p_ins_dis, _ = _ext_cli(repo, "inspect")
+        self.assertEqual(0, p_ins_dis.returncode, p_ins_dis.stdout + p_ins_dis.stderr)
+
+        p_un, _ = _ext_cli(repo, "uninstall", "devops")
+        self.assertEqual(0, p_un.returncode, p_un.stdout + p_un.stderr)
+        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "正常卸载绝不得删除业务成果")
+        self.assertEqual(work_bytes, work_file.read_bytes(), "正常卸载保留非受管 .adapt/ 工作件，明确手工清理边界")
+        self.assertEqual(b"*\n", adapt_gi.read_bytes())
+        p_ins_un, _ = _ext_cli(repo, "inspect")
+        self.assertEqual(0, p_ins_un.returncode, p_ins_un.stdout + p_ins_un.stderr)
+
+
+class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
     def test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s37-lifecycle-") as td:
             root = Path(td)
@@ -241,44 +281,8 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
                 repo_a, pkg_209, watched, snap_bytes, work_note, work_bytes, adapt_gi,
             )
 
-    def _assert_post_adapt_upgrade_disable_uninstall_lifecycle(
-        self, repo: Path, pkg_src: Path, watched: list[Path], snap_bytes: list[bytes],
-        work_file: Path, work_bytes: bytes, adapt_gi: Path,
-    ) -> None:
-        """S44 合并新装与旧版迁入共用的后继同源升版（当前候选→2.0.9）、停用、卸载与 inspect 资产保全断言。"""
-        installed_mf = repo / "doc" / "extensions" / "devops" / "manifest.yaml"
-        before_ver = str(yaml.safe_load(installed_mf.read_text(encoding="utf-8"))["version"])
-        m_src = pkg_src / "manifest.yaml"
-        next_ver = "2.0.9"
-        old_src_ver = _set_manifest_version(m_src, next_ver)
-        self.assertEqual(before_ver, old_src_ver)
-        self.assertNotEqual(before_ver, next_ver)
 
-        p_up, d_up = _ext_cli(repo, "install", "--source", str(pkg_src))
-        self.assertEqual(0, p_up.returncode, p_up.stdout + p_up.stderr)
-        self.assertEqual(next_ver, _receipt_version(d_up), d_up)
-        self.assertTrue(d_up["mutation"]["changed"], d_up)
-        self.assertEqual(next_ver, yaml.safe_load(installed_mf.read_text(encoding="utf-8"))["version"])
-        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], f"{before_ver}->{next_ver} 升版不得覆盖任何业务资产")
-        self.assertEqual(work_bytes, work_file.read_bytes(), f"{before_ver}->{next_ver} 升版不得清理非 activation 的 .adapt/ 工作件")
-        self.assertEqual(b"*\n", adapt_gi.read_bytes())
-
-        p_dis, _ = _ext_cli(repo, "disable", "devops")
-        self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
-        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched])
-        self.assertEqual(work_bytes, work_file.read_bytes(), "S41 无 local 声明后 disable 保留 .adapt/ 工作件供手工清理")
-        self.assertEqual(b"*\n", adapt_gi.read_bytes())
-        p_ins_dis, _ = _ext_cli(repo, "inspect")
-        self.assertEqual(0, p_ins_dis.returncode, p_ins_dis.stdout + p_ins_dis.stderr)
-
-        p_un, _ = _ext_cli(repo, "uninstall", "devops")
-        self.assertEqual(0, p_un.returncode, p_un.stdout + p_un.stderr)
-        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched], "正常卸载绝不得删除业务成果")
-        self.assertEqual(work_bytes, work_file.read_bytes(), "正常卸载保留非受管 .adapt/ 工作件，明确手工清理边界")
-        self.assertEqual(b"*\n", adapt_gi.read_bytes())
-        p_ins_un, _ = _ext_cli(repo, "inspect")
-        self.assertEqual(0, p_ins_un.returncode, p_ins_un.stdout + p_ins_un.stderr)
-
+class S37NegativeGuardsTests(_S37ActivationAutoAdaptBase):
     def test_s37_negative_env_mismatch_readiness_failure_bad_source_and_bridge_conflict(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s37-neg-") as td:
             root = Path(td)
@@ -327,6 +331,8 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual(0, p_ps_ok.returncode, "S41 缺适配临时目录或待审知识不得阻断普通 /story prepare-skill")
             self.assertEqual(1, _run(["node", str(scan), "--status", "--target", str(repo)], repo).returncode)
 
+
+class S37Legacy1xMigrationTests(_S37ActivationAutoAdaptBase):
     def test_s37_legacy_1x_native_migration(self) -> None:
         """真实旧 demo（保留基线提交 860cf4e2）副本按官方支持的 1.x 原生迁移四步升级：清旧保 knowledge → 手建三行 2.0 host → framework-init → 相对源 install → verify → 逐项授权覆盖旧桥 + 自定义桥保持 + 前台「稍后 / 现在适配」双选择。"""
         with tempfile.TemporaryDirectory(prefix="s37-legacy-1x-") as td:
@@ -477,6 +483,9 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
                     (ext / "devops" / "knowledge" / Path(*e["path"].split("/"))).read_bytes(),
                 )
             self.assertTrue(backup_review.is_file())
+
+
+class S37IntranetVsInternetAdapterTests(_S37ActivationAutoAdaptBase):
     def test_s37_intranet_vs_internet_adapter_upgrade_and_unmanaged_conflict_protection(self) -> None:
         """内网包（含 adapters）同源升级自动覆盖受管 adapters，外网包保全业务自有 adapters，未归属同名文件触发冲突保护。"""
         with tempfile.TemporaryDirectory(prefix="s37-pkg-kinds-") as td:
@@ -554,6 +563,8 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertNotEqual(0, p_o3.returncode, p_o3.stdout + p_o3.stderr)
             self.assertEqual(biz_bytes, biz_story.read_bytes(), "未归属同名文件发生升级冲突时必须保留原字节")
 
+
+class S39MaintainerCliTests(_S37ActivationAutoAdaptBase):
     def test_s39_maintainer_cli_real_terminal_choices_and_negative_guards(self) -> None:
         """S39/S41：公开维护者命令 publish_to_demo.py 接真实终端/管道选择（now/later/cancel/非交互/EOF无换行/dry-run），
         两份独立初态验证 later 零业务与零 .adapt/ 写、now 走 prepare-skill(story) + --apply 按需建立 .adapt/.gitignore="*\n"，
@@ -764,6 +775,8 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
             self.assertEqual("live_status_failed", r_bad_st["status"], r_bad_st)
             self.assertFalse(r_bad_st["apply_called"])
 
+
+class S41MigratedHistoryTests(_S37ActivationAutoAdaptBase):
     def test_s41_migrated_history_legacy_activation_to_208_to_209_teardown_and_lifecycle(self) -> None:
         """S41 证据组 3 + 证据组 4（从旧 activation 历史升级）：真实 ec77fa22（标 2.0.7 模拟旧版）→ 2.0.8 退场旧 activation/三桥 + 显式 --apply 按需建 .adapt/.gitignore + 2.0.8→2.0.9 升级保全与 disable/uninstall/inspect。"""
         with tempfile.TemporaryDirectory(prefix="s41-migrated-history-") as td:
@@ -868,6 +881,8 @@ class S37ActivationAutoAdaptTests(unittest.TestCase):
                 ext / "devops" / ".adapt" / ".gitignore",
             )
 
+
+class S41R2LiveStoryBridgeTests(_S37ActivationAutoAdaptBase):
     def test_s41_r2_live_story_bridge_commands_and_all_routes(self) -> None:
         """S41 R2：从已装唯一 Story 桥打开正文，按正文原命令执行本地需求计时、init 与 status，并核全量 2.0 路由落点。"""
         import re

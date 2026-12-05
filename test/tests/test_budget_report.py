@@ -75,13 +75,11 @@ class SyntheticHistory(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def test_totals_by_category_skip_comments_and_uncounted(self):
+    def test_totals_endpoint_series_and_identity_metrics(self):
         t = self.r["totals"]
         self.assertEqual(5, t["base"]["total"])
         self.assertEqual({"hooks_mjs": 3, "prompts_md": 2, "scripts_py": 2}, {k: v for k, v in t["to"]["by_category"].items() if v})
         self.assertEqual(7, t["to"]["total"])
-
-    def test_endpoint_by_category_status_and_relocated(self):
         e = self.r["endpoint"]
         self.assertEqual((4, 2, 1), (e["total"]["G"], e["total"]["X"], e["total"]["relocated"]))
         self.assertEqual((1, 1), (e["by_category"]["hooks_mjs"]["G"], e["by_category"]["hooks_mjs"]["X"]))
@@ -92,30 +90,24 @@ class SyntheticHistory(unittest.TestCase):
         c = self.r["control"]
         self.assertEqual({"id": "t", "G": 4, "control_g": 3, "within": False}, c["version"])
         self.assertEqual(("interim_ceiling", True), (c["categories"]["hooks_mjs"]["bound_in_force"], c["categories"]["hooks_mjs"]["within"]))
-
-    def test_series_invested_churn_and_peak(self):
         self.assertEqual([self.c1, self.c2, br.WORKTREE], [s["at"] for s in self.r["series"]])
         self.assertEqual([(2, 1), (2, 1), (1, 1)], [(s["total"]["G"], s["total"]["X"]) for s in self.r["series"]])
         self.assertEqual((5, 3), (self.r["invested"]["total"]["G"], self.r["invested"]["total"]["X"]))
         self.assertEqual({"G": 1, "X": 1}, self.r["churn"])
         self.assertEqual({"value": 7, "at": self.c2}, self.r["peak"]["total"])
         self.assertEqual({"value": 4, "at": self.c1}, self.r["peak"]["by_category"]["hooks_mjs"])
-
-    def test_identity_lists_uncommitted_counted_files(self):
         i = self.r["identity"]
         self.assertEqual(["extensions/skills/x.md"], i["uncommitted_counted"])
         self.assertEqual(4, i["delivered_files"]["total"])
         self.assertEqual(3, i["counted_files"]["total"])
 
-    def test_package_r_band_and_x_origin(self):
+    def test_package_r_band_x_origin_and_named_confirmation(self):
         p = self.r["package"]
         self.assertEqual((3, 2), (p["invested"]["total"]["G"], p["invested"]["total"]["X"]))
         self.assertEqual((1, 1), (p["endpoint"]["total"]["X_retained"], p["endpoint"]["total"]["X_version_added"]))
         self.assertEqual((1.5, "125–150%", True), (p["control"]["R"], p["control"]["band"], p["control"]["confirmation_missing"]))
         self.assertEqual((0, 1), (p["endpoint"]["by_scope"]["钩子"]["G"], p["endpoint"]["by_scope"]["钩子"]["X"]))
         self.assertEqual(3, p["invested"]["by_scope"]["技能"]["G"])
-
-    def test_named_confirmation_closes_the_band(self):
         for pid in ("p-no-by", "p-blank-by"):
             with self.subTest(pid):
                 built = br.build(self.root, self.ledger, None, br.WORKTREE, pid, None)
@@ -184,7 +176,7 @@ class SecondParentBaseline(unittest.TestCase):
         self.assertEqual(1, r["control"]["version"]["G"])
         self.assertIn("不适用", br.markdown(r))
 
-    def test_a_package_on_the_first_parent_line_is_still_counted(self):
+    def test_package_first_parent_preconditions(self):
         r = br.build(self.root, self.ledger, None, self.merge, "main-line", None)
         p = r["package"]
         self.assertEqual((1, 0), (p["endpoint"]["total"]["G"], p["endpoint"]["total"]["X"]))
@@ -193,8 +185,6 @@ class SecondParentBaseline(unittest.TestCase):
         r_linear = br.build(self.root, self.ledger, self.m1, self.merge, None, None)
         self.assertTrue(r_linear["applicability"]["first_parent"])
         self.assertEqual((1, 0), (r_linear["invested"]["total"]["G"], r_linear["invested"]["total"]["X"]))
-
-    def test_a_package_starting_off_the_line_is_a_failed_precondition(self):
         with self.assertRaises(br.ReportError) as caught:
             br.build(self.root, self.ledger, None, self.merge, "side-line", None)
         self.assertIn("first-parent", str(caught.exception))
@@ -294,7 +284,7 @@ class BaseLayoutMigration(unittest.TestCase):
         self.assertIn("base/package-manifest.yaml", br.markdown(r))
         self.assertIn("manifest.yaml", br.markdown(r))
 
-    def test_move_plus_three_changed_rows_reports_exact_gx(self):
+    def test_move_with_edits_and_duplicate_retention_report_exact_gx(self):
         r = br.build(self.root, self.ledger, self.base, self.c2, "pkg", None)
         e = r["endpoint"]
         self.assertEqual((3, 3), (e["total"]["G"], e["total"]["X"]))
@@ -304,15 +294,14 @@ class BaseLayoutMigration(unittest.TestCase):
         self.assertEqual((3, 2), (r["package"]["endpoint"]["by_scope"]["钩子"]["G"],
                                   r["package"]["endpoint"]["by_scope"]["钩子"]["X"]))
 
-    def test_keeping_old_copy_counts_both_and_reports_duplicate(self):
-        r = br.build(self.root, self.ledger, self.base, self.c3, "pkg", None)
-        self.assertEqual(11, r["totals"]["to"]["total"])
-        self.assertEqual(7, r["totals"]["to"]["by_category"]["hooks_mjs"])
-        self.assertIn("hooks/a.mjs", r["endpoint"]["duplicates"])
+        r3 = br.build(self.root, self.ledger, self.base, self.c3, "pkg", None)
+        self.assertEqual(11, r3["totals"]["to"]["total"])
+        self.assertEqual(7, r3["totals"]["to"]["by_category"]["hooks_mjs"])
+        self.assertIn("hooks/a.mjs", r3["endpoint"]["duplicates"])
         self.assertEqual(["base/hooks/a.mjs", "hooks/a.mjs"],
-                         r["identity"]["duplicate_counted"]["hooks/a.mjs"])
-        self.assertEqual(4, r["endpoint"]["files"]["base/hooks/a.mjs"]["G"])
-        self.assertIn("重复并存", br.markdown(r))
+                         r3["identity"]["duplicate_counted"]["hooks/a.mjs"])
+        self.assertEqual(4, r3["endpoint"]["files"]["base/hooks/a.mjs"]["G"])
+        self.assertIn("重复并存", br.markdown(r3))
 
 
 class DuplicateExitAttribution(unittest.TestCase):
@@ -370,7 +359,7 @@ class DuplicateExitAttribution(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def test_deleting_added_duplicate_while_original_remains_is_all_version_added(self):
+    def test_duplicate_deletion_attribution_for_added_vs_original_copy(self):
         r = br.build(self.root, self.ledger, self.rel_base, self.del_added, "coexist-pkg", None)
         p = r["package"]["endpoint"]
         self.assertEqual((0, 2), (p["total"]["G"], p["total"]["X"]))
@@ -379,14 +368,13 @@ class DuplicateExitAttribution(unittest.TestCase):
         self.assertEqual(2, p["files"]["base/hooks/a.mjs"]["X_version_added"])
         self.assertIn("退出保留行 0、退出本版新增行 2", br.markdown(r))
 
-    def test_deleting_original_while_duplicate_remains_is_retained_exit(self):
-        r = br.build(self.root, self.ledger, self.rel_base, self.del_old, "coexist-pkg", None)
-        p = r["package"]["endpoint"]
-        self.assertEqual((0, 2), (p["total"]["G"], p["total"]["X"]))
-        self.assertEqual((2, 0), (p["total"]["X_retained"], p["total"]["X_version_added"]))
-        self.assertEqual(2, p["files"]["hooks/a.mjs"]["X_retained"])
-        self.assertEqual(0, p["files"]["hooks/a.mjs"]["X_version_added"])
-        self.assertIn("退出保留行 2、退出本版新增行 0", br.markdown(r))
+        r2 = br.build(self.root, self.ledger, self.rel_base, self.del_old, "coexist-pkg", None)
+        p2 = r2["package"]["endpoint"]
+        self.assertEqual((0, 2), (p2["total"]["G"], p2["total"]["X"]))
+        self.assertEqual((2, 0), (p2["total"]["X_retained"], p2["total"]["X_version_added"]))
+        self.assertEqual(2, p2["files"]["hooks/a.mjs"]["X_retained"])
+        self.assertEqual(0, p2["files"]["hooks/a.mjs"]["X_version_added"])
+        self.assertIn("退出保留行 2、退出本版新增行 0", br.markdown(r2))
 
     def test_unique_relocation_still_inherits_release_baseline_attribution(self):
         r = br.build(self.root, self.ledger, self.rel_base, self.unique_trim, "unique-pkg", None)

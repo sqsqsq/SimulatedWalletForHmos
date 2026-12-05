@@ -189,8 +189,8 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
             self.assertIn("base/skills/story-knowledge/SKILL.md", data["phaseRefs"][phase], f"{phase} 未收到前置知识入口")
 
 
-class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(unittest.TestCase):
-    """S42：固定 1.9.8 旧仓人工清理旧机制 → 原生安装 2.0 → 13 份知识迁入与延迟扫描 → 2.x 同源升级；已退休写选项零写拒收。"""
+class _S42LegacyCleanupBase(unittest.TestCase):
+    """S42/S45 共用初始化：node/git 检查与临时工作区。"""
 
     def setUp(self) -> None:
         if shutil.which("node") is None or shutil.which("git") is None:
@@ -198,6 +198,10 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
+
+
+class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
+    """S42：固定 1.9.8 旧仓人工清理旧机制 → 原生安装 2.0 → 13 份知识迁入与延迟扫描 → 2.x 同源升级；已退休写选项零写拒收。"""
 
     def test_real_198_legacy_cleanup_native_install_adapt_deferred_scan_and_2x_upgrade(self) -> None:
         # 1) 从固定历史提交 6735fc79 取得真实 1.9.8 旧 demo，先记录旧知识与旧桥身份
@@ -298,6 +302,8 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(unittest.TestCase):
             self.assertIn("已退出", p_ret.stderr)
         self.assertEqual(mf_before, biz_mf.read_bytes())
 
+
+class S45RcVersionComparisonEvolutionTests(_S42LegacyCleanupBase):
     def test_s45_rc_version_comparison_evolution_same_source_reinstall_and_promotion(self) -> None:
         """S45：统一 RC 版本解析/两位数比较、演进标题严格定位、同号同件重装/同号异件拒绝、相邻 RC 升级与仅改 version 转正。"""
         import re as _re

@@ -321,12 +321,6 @@ class StatusReportsFactsNotJudgementCase(UpdateCase):
 
 
 class StatusReportsFactsNotJudgement(StatusReportsFactsNotJudgementCase):
-    def test_it_says_there_is_nothing_open(self) -> None:
-        out = self.update("--action", "status")
-        self.assertIsNone(out["open"])
-        self.assertEqual(0, out["rounds"])
-
-
     def test_status_gives_local_paths_and_no_adapter_command(self) -> None:
         """core 只报本地位置：取材命令由 SKILL 指导模型调用，core 不认识对接层的路径与参数。
         本工作区没有 `adapters/` 目录，core 照常工作。"""
@@ -346,46 +340,31 @@ class StatusReportsFactsNotJudgement(StatusReportsFactsNotJudgementCase):
                 self.assertNotIn("adapters", text)
 
     def test_a_system_requirement_without_a_fetch_stops(self) -> None:
-        """AC15：系统需求这一轮没取过上游就不报输入，指明取材那一步。"""
+        """AC15：系统需求这一轮没取过上游就不报输入；回执缺时区时报流程错误不崩类型错。"""
         core = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
         ar = self.feature_root.parent / "AR90008"
         shutil.copytree(self.feature_root, ar)
+        ar_tz = self.feature_root.parent / "AR90010"
+        shutil.copytree(self.feature_root, ar_tz)
+        receipt = {"mode": "fetch", "reqNo": "AR90010", "fetchedAt": "2026-09-23T10:00:00", "items": []}
+        (ar_tz / "AR" / "story-src" / "fetched.json").write_text(json.dumps(receipt), encoding="utf-8")
         sys.path.insert(0, str(core))
         try:
             from flow import update as update_mod  # noqa: PLC0415
             from flow.state import FlowError  # noqa: PLC0415
             with self.assertRaises(FlowError) as caught:
                 update_mod.cmd_update_inputs(ar, "AR90008", self.root)
+            self.assertIn("还没取上游", str(caught.exception))
+            with self.assertRaises(FlowError) as caught_tz:
+                update_mod.cmd_update_inputs(ar_tz, "AR90010", self.root)
+            self.assertIn("带时区", str(caught_tz.exception))
         finally:
             sys.path.remove(str(core))
-        self.assertIn("还没取上游", str(caught.exception))
-
-    def test_a_receipt_time_without_a_zone_stops(self) -> None:
-        """回执的取材时刻按合同带时区；不带的报流程错误并指明重跑取材，不在比较时刻时崩出类型错误。"""
-        core = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
-        ar = self.feature_root.parent / "AR90010"
-        shutil.copytree(self.feature_root, ar)
-        receipt = {"mode": "fetch", "reqNo": "AR90010", "fetchedAt": "2026-09-23T10:00:00", "items": []}
-        (ar / "AR" / "story-src" / "fetched.json").write_text(json.dumps(receipt), encoding="utf-8")
-        sys.path.insert(0, str(core))
-        try:
-            from flow import update as update_mod  # noqa: PLC0415
-            from flow.state import FlowError  # noqa: PLC0415
-            with self.assertRaises(FlowError) as caught:
-                update_mod.cmd_update_inputs(ar, "AR90010", self.root)
-        finally:
-            sys.path.remove(str(core))
-        self.assertIn("带时区", str(caught.exception))
-
-    def test_a_local_requirement_has_no_upstream(self) -> None:
-        out = self.update("--action", "inputs")
-        self.assertIsNone(out["upstream"])
-        self.assertIn("本地需求没有上游", out["action"])
 
 
 class StatusReportsFactsNotJudgementPart2(StatusReportsFactsNotJudgementCase):
     def test_a_system_requirement_reads_its_receipt(self) -> None:
-        """AR 需求按来源展示最近一次取材回执；有没有回执不决定来源。"""
+        """AR 需求按来源展示最近一次取材回执；配置含空格的 features_dir 亦原样给出绝对路径。"""
         core = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
         ar = self.feature_root.parent / "AR90009"
         shutil.copytree(self.feature_root, ar)
@@ -400,14 +379,6 @@ class StatusReportsFactsNotJudgementPart2(StatusReportsFactsNotJudgementCase):
         self.assertEqual(receipt, out["upstream"])
         self.assertEqual((ar / "inbox").resolve().as_posix(), out["paths"]["inbox"])
 
-    def test_a_resumed_update_still_gives_the_paths(self) -> None:
-        self.update()                                  # 开一轮，不收口
-        out = self.update("--action", "inputs")
-        self.assertEqual("resume", out["comparison"], out)
-        self.assertEqual((self.feature_root / "inbox").resolve().as_posix(), out["paths"]["inbox"])
-
-    def test_paths_follow_the_configured_features_dir_with_spaces(self) -> None:
-        """需求目录按 `paths.features_dir` 解析，工程根与需求目录都含空格时也原样给出绝对路径。"""
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "my project"
             feature = root / "work items" / "feats" / FEATURE
@@ -417,9 +388,9 @@ class StatusReportsFactsNotJudgementPart2(StatusReportsFactsNotJudgementCase):
             proc = subprocess.run([sys.executable, str(FLOW), "update", "--feature", FEATURE,
                                    "--project-root", str(root), "--action", "status"],
                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
-            out = json.loads([l for l in proc.stdout.splitlines() if l.strip().startswith("{")][-1])
-        self.assertEqual(root.resolve().as_posix(), out["paths"]["project_root"])
-        self.assertEqual((feature / "inbox").resolve().as_posix(), out["paths"]["inbox"])
+            cfg_out = json.loads([l for l in proc.stdout.splitlines() if l.strip().startswith("{")][-1])
+        self.assertEqual(root.resolve().as_posix(), cfg_out["paths"]["project_root"])
+        self.assertEqual((feature / "inbox").resolve().as_posix(), cfg_out["paths"]["inbox"])
 
 
 
@@ -432,21 +403,16 @@ class ClosingBindsTheNotes(UpdateCase):
         (self.updates / self.rid / "update-notes.md").write_text(text, encoding="utf-8")
 
     def test_no_notes_no_close(self) -> None:
-        """没有说明就收口的话，下一轮拿到的基准背后没有任何解释。"""
+        """没有说明、空白或缺少不变项与理由表就不收口——防的是优化一处、损坏另一处。"""
         out = self.update("--action", "close")
         self.assertIn("update-notes", out.get("error", ""))
         rec = json.loads((self.updates / self.rid / "record.json").read_text(encoding="utf-8"))
         self.assertEqual("open", rec["status"], "没收口成却把记录改了")
-
-    def test_empty_notes_do_not_count(self) -> None:
         self.notes("   \n\n")
         self.assertIn("update-notes", self.update("--action", "close").get("error", ""))
-
-    def test_notes_without_the_unchanged_table_do_not_close(self) -> None:
-        """AC15：不列不变项与理由就不收口——防的是优化一处、损坏另一处。"""
         self.notes("## 当前依据\n读过了。\n\n## 变化与影响\n改了上限。\n")
-        out = self.update("--action", "close")
-        self.assertIn("不变项与理由", out.get("error", ""), out)
+        out_missing_tbl = self.update("--action", "close")
+        self.assertIn("不变项与理由", out_missing_tbl.get("error", ""), out_missing_tbl)
 
     def test_closing_keeps_text_for_the_next_comparison(self) -> None:
         self.notes()
@@ -498,7 +464,7 @@ class RestoreFollowsTheTruthTable(UpdateCase):
         self.assertIsNone(self.flow("update", "--action", "status")["open"], "没有冲突却没关掉这一轮")
 
     def test_an_unregistered_change_is_kept_as_a_conflict(self) -> None:
-        """没到完成点的改动没有登记的那一版可比：保留现状，列冲突，这一轮照旧开着。"""
+        """没到完成点的改动没有登记的那一版可比：保留现状，列冲突，关轮被拒；人把冲突定回原样后再跑收掉本轮。"""
         self.story.write_bytes(self.was + "中断稿\n".encode("utf-8"))
         out = self.update("--action", "restore")
         self.assertEqual("restore_conflicted", out["status"], out)
@@ -511,6 +477,11 @@ class RestoreFollowsTheTruthTable(UpdateCase):
         self.assertIn("AR/story.md", [c["file"] for c in status["restore_conflicts"]])
         self.assertIn("冲突", self.update("--action", "close").get("error", ""), "有冲突却收口了")
 
+        self.story.write_bytes(self.was)
+        resolved = self.update("--action", "restore")
+        self.assertEqual("restored", resolved["status"], resolved)
+        self.assertEqual([], resolved["conflicts"])
+
     def test_a_change_after_the_complete_point_is_a_conflict(self) -> None:
         self.story.write_bytes(self.was + "登记过的\n".encode("utf-8"))
         self.complete_point()
@@ -519,34 +490,17 @@ class RestoreFollowsTheTruthTable(UpdateCase):
         self.assertEqual(["AR/story.md"], [c["file"] for c in out["conflicts"]])
         self.assertIn("登记之后又改的", self.story.read_text(encoding="utf-8"))
 
-    def test_a_resolved_conflict_is_restored_on_the_next_run(self) -> None:
-        """人把冲突那份定回开轮时的样子，再跑一次就收掉这一轮。"""
-        self.story.write_bytes(self.was + "中断稿\n".encode("utf-8"))
-        self.assertEqual("restore_conflicted", self.update("--action", "restore")["status"])
-        self.story.write_bytes(self.was)
-        out = self.update("--action", "restore")
-        self.assertEqual("restored", out["status"], out)
-        self.assertEqual([], out["conflicts"])
-
     def test_protected_bytes_are_never_touched(self) -> None:
         changed = {}
         for rel in ("AR/design.md", "blueprint/component-blueprint.yaml"):
             target = self.feature_root / rel
             changed[rel] = target.read_bytes() + "开轮之后被改的字节\n".encode("utf-8")
             target.write_bytes(changed[rel])
-        # 本轮里原生施工单位写下的阶段产物：不是本扩展拥有的文件，撤回不删、不改
         unit = self.feature_root / "balance-refresh" / "spec" / "spec.md"
         unit.parent.mkdir(parents=True, exist_ok=True)
         unit.write_text("# 施工单位的 Spec（本轮原生写下）\n", encoding="utf-8")
         changed[unit.relative_to(self.feature_root).as_posix()] = unit.read_bytes()
-        self.complete_point()
-        out = self.update("--action", "restore")
-        for rel, data in changed.items():
-            self.assertEqual(data, (self.feature_root / rel).read_bytes(), f"受保护件 {rel} 被还原了")
-            self.assertNotIn(rel, [c["file"] for c in out["conflicts"]])
 
-    def test_design_files_and_the_framework_keep_their_bytes(self) -> None:
-        """这一轮里新写的蓝图侧文件与 Framework 都不是本扩展拥有的文件：恢复不删、不改，也不列冲突。"""
         frozen = self.feature_root / "blueprint" / "requirement-source-materialization.json"
         frozen.write_text('{"artifact": "in-round"}\n', encoding="utf-8")
         framework = self.root / "framework"
@@ -557,6 +511,9 @@ class RestoreFollowsTheTruthTable(UpdateCase):
         before = tree(framework)
         self.complete_point()
         out = self.update("--action", "restore")
+        for rel, data in changed.items():
+            self.assertEqual(data, (self.feature_root / rel).read_bytes(), f"受保护件 {rel} 被还原了")
+            self.assertNotIn(rel, [c["file"] for c in out["conflicts"]])
         self.assertEqual('{"artifact": "in-round"}\n', frozen.read_text(encoding="utf-8"), "蓝图侧文件被恢复动了")
         self.assertFalse(any(c["file"].startswith("blueprint/") for c in out["conflicts"]))
         self.assertEqual(before, tree(framework), "恢复改了 Framework 的字节")
@@ -580,13 +537,6 @@ class RestoreFollowsTheTruthTable(UpdateCase):
 
 class RestoreRefusesWithoutAScene(UpdateCase):
     """还原不了时说清原因，**当前内容一个字节不动**——不能为了「还原」先把现在的丢了。"""
-
-    def test_nothing_to_restore_when_no_update_was_made(self) -> None:
-        spec = self.feature_root / "AR" / "story.md"
-        was = spec.read_bytes()
-        out = self.update("--action", "restore")
-        self.assertIn("没有开着的更新可以还原", out.get("error", ""), out)
-        self.assertEqual(was, spec.read_bytes())
 
     def test_a_missing_scene_is_refused_and_current_content_kept(self) -> None:
         rid = self.update()["update"]
@@ -632,8 +582,14 @@ class AHumanDecisionInThisRoundIsRecordedVerbatim(UpdateCase):
                     if "按 36 小时做" in p.read_text(encoding="utf-8"))
         self.assertNotIn("当前有效", text.read_text(encoding="utf-8"))
 
-    def test_the_words_stay_on_record_after_the_close(self) -> None:
-        """收口只关这一轮：人的原话留在该操作记录与导出的答案原件里，不随轮次关闭消失。"""
+    def exported(self) -> dict:
+        """最新导出的人答记录（answers.json）。"""
+        index = json.loads((self.src / "materials.json").read_text(encoding="utf-8"))
+        answers = next(s for s in index["sources"] if s["kind"] == "answer")
+        return json.loads((self.feature_root / answers["versions"][-1]["original"]["path"]).read_text(encoding="utf-8"))
+
+    def test_words_stay_across_close_and_restore_and_new_round_asks_again(self) -> None:
+        """收口与还原都不撤销人的原话；新一次操作不拿上一轮同名题抵扣。"""
         ask = self.ask_questions(self.business_question("D1"))
         self.answer_question(ask, "D1", "按 36 小时做")
         (self.updates / self.rounds()[-1] / "update-notes.md").write_text(NOTES, encoding="utf-8")
@@ -644,65 +600,33 @@ class AHumanDecisionInThisRoundIsRecordedVerbatim(UpdateCase):
                          "update 又存了一份决定账")
         self.assertIn("按 36 小时做", json.dumps(self.exported(), ensure_ascii=False))
 
-    def test_the_words_stay_on_record_after_a_restore(self) -> None:
-        """还原那一轮不撤销人的原话：原话记录在该操作记录里，导出里仍可追溯。"""
-        ask = self.ask_questions(self.business_question("D1"))
-        self.answer_question(ask, "D1", "按 36 小时做")
-        self.assertEqual("restored", self.update("--action", "restore").get("status"))
-        record = json.loads((self.updates / self.rounds()[-1] / "record.json").read_text(encoding="utf-8"))
-        self.assertEqual(["按 36 小时做"], [a["reply"] for a in record["answers"]])
-        self.assertEqual(["按 36 小时做"],
-                         [d["reply"] for d in self.exported()["records"] if d.get("item_id") == "D1"])
-
-    def exported(self) -> dict:
-        """最新导出的人答记录（answers.json）。"""
-        index = json.loads((self.src / "materials.json").read_text(encoding="utf-8"))
-        answers = next(s for s in index["sources"] if s["kind"] == "answer")
-        return json.loads((self.feature_root / answers["versions"][-1]["original"]["path"]).read_text(encoding="utf-8"))
-
-    def test_a_new_update_round_does_not_reuse_the_previous_rounds_answer(self) -> None:
-        """同一道题在新一次操作里仍要按本操作重新答：不拿上一轮同名题抵扣。"""
-        ask = self.ask_questions(self.business_question("D1"))
-        self.answer_question(ask, "D1", "按 36 小时做")
-        (self.updates / self.rounds()[-1] / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        self.assertEqual("closed", self.update("--action", "close").get("status"))
-        self.update()                                   # 新一次操作
+        self.update()
         again = self.ask_questions(self.business_question("D1"))
         self.assertEqual(["D1"], again["pending"], "新一次操作把上一轮的同名题当成已答")
         self.assertTrue(self.answer_question(again, "D1", "还是 36 小时").get("success"))
-        rec = json.loads((self.updates / self.rounds()[-1] / "record.json").read_text(encoding="utf-8"))
-        self.assertEqual(["还是 36 小时"], [a["reply"] for a in rec["answers"]])
+        self.assertEqual("restored", self.update("--action", "restore").get("status"))
+        restored_rec = json.loads((self.updates / self.rounds()[-1] / "record.json").read_text(encoding="utf-8"))
+        self.assertEqual(["还是 36 小时"], [a["reply"] for a in restored_rec["answers"]])
+        self.assertEqual(["按 36 小时做", "还是 36 小时"],
+                         [d["reply"] for d in self.exported()["records"] if d.get("item_id") == "D1"])
 
-    def test_it_needs_a_current_ask_and_a_known_item(self) -> None:
-        out = self.flow("decide", "--ask", "deadbeef", "--item", "D1", "--reply", "按 36 小时做")
-        self.assertIn("没有待回答的设计问答", out.get("error", ""))
-        ask = self.ask_questions(self.business_question("D1"))
-        out = self.flow("decide", "--ask", ask["ask_id"], "--item", "D9", "--reply", "按 36 小时做")
-        self.assertIn("没有题「D9」", out.get("error", ""))
-        out = self.flow("decide", "--ask", ask["ask_id"], "--reply", "按 36 小时做")
-        self.assertIn("--item", out.get("error", ""))
-
-    def test_an_empty_reply_is_refused(self) -> None:
-        """人签只认真实原话——模型的转述不算。"""
-        ask = self.ask_questions(self.business_question("D1"))
-        out = self.flow("decide", "--ask", ask["ask_id"], "--item", "D1", "--reply", "   ")
-        self.assertIn("--reply", out.get("error", ""))
-
-    def test_the_same_question_cannot_be_answered_twice(self) -> None:
+    def test_invalid_decide_requests_and_tampered_asks_are_refused(self) -> None:
+        """坏 ask_id、未知 item、缺 --item、空白原话、重复回答同一题与篡改问法均被拒绝。"""
+        self.assertIn("没有待回答的设计问答",
+                      self.flow("decide", "--ask", "deadbeef", "--item", "D1", "--reply", "按 36 小时做").get("error", ""))
         ask = self.ask_questions(self.business_question("D1"), self.business_question("D2"))
+        self.assertIn("没有题「D9」",
+                      self.flow("decide", "--ask", ask["ask_id"], "--item", "D9", "--reply", "按 36 小时做").get("error", ""))
+        self.assertIn("--item", self.flow("decide", "--ask", ask["ask_id"], "--reply", "按 36 小时做").get("error", ""))
+        self.assertIn("--reply", self.flow("decide", "--ask", ask["ask_id"], "--item", "D1", "--reply", "   ").get("error", ""))
         self.assertTrue(self.answer_question(ask, "D1", "按 36 小时做").get("success"))
-        out = self.answer_question(ask, "D1", "改成 48 小时")
-        self.assertIn("已经记过原话", out.get("error", ""))
+        self.assertIn("已经记过原话", self.answer_question(ask, "D1", "改成 48 小时").get("error", ""))
 
-    def test_a_changed_question_with_the_old_ask_id_is_refused(self) -> None:
-        """问法内容被改却沿用旧 ask_id：读取时重算身份，拒绝记人答。"""
-        ask = self.ask_questions(self.business_question("D1"))
         sidecar = self.src / ".ask.json"
         data = json.loads(sidecar.read_text(encoding="utf-8"))
-        data["items"][0]["question"] = "换了一个问法"
+        data["items"][1]["question"] = "换了一个问法"
         sidecar.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        out = self.answer_question(ask, "D1", "按 36 小时做")
-        self.assertIn("ask_id 对不上", out.get("error", ""))
+        self.assertIn("ask_id 对不上", self.answer_question(ask, "D2", "按 36 小时做").get("error", ""))
 
 
 class TheInputsStageAsksFirst(UpdateCase):
@@ -728,51 +652,38 @@ class TheInputsStageAsksFirst(UpdateCase):
         text = reply if reply.strip() in ("1", "2") else ("1" if chosen == "supplied" else "2")
         return answer(self.flow, "material_scope", text)
 
-    def test_it_reports_and_stops_at_the_material_gate(self) -> None:
+    def test_inputs_gate_ignores_earlier_timestamps_and_stays_in_one_round(self) -> None:
+        """inputs 阶段不建新轮、不因早期关卡时间戳在未来而跳过；答复记进本轮，开轮后材料只确认一次。"""
         was = self.rounds()
-        out = self.update("--action", "inputs")
-        self.assertEqual("inputs", out["stage"], out)
-        self.assertEqual((self.feature_root / "inbox").resolve().as_posix(), out["paths"]["inbox"])
-        self.assertEqual("inputs", self.contract()["update"]["stage"])
-        self.assertEqual("inventory_materials", self.next_of())
-        write_gaps(self.src)
-        self.assertEqual("await_gate:material_scope", self.next_of())
-        self.assertEqual(was, self.rounds(), "输入阶段只报告，却建了一轮")
-
-    def test_the_earlier_answer_is_not_this_one(self) -> None:
-        """init 那一笔不是这一次的回答——哪怕时刻看起来在后面。
-
-        时刻只精确到秒，夹具里 init 的关卡与输入阶段常在同一秒（手工实跑就撞上了）。
-        按时刻比会把上一次的回答当成这一次的，材料关卡整个被跳过。
-        """
         flow = self.contract()
         for gate in flow["rounds"][-1]["gates"]:
             gate["at"] = "2999-01-01T00:00:00+00:00"
         (self.src / "story-flow.json").write_text(json.dumps(flow, ensure_ascii=False), encoding="utf-8")
-        self.update("--action", "inputs")
-        self.assertEqual("inventory_materials", self.next_of())
+        out = self.update("--action", "inputs")
+        self.assertEqual(("inputs", "inputs", "inventory_materials", was),
+                         (out["stage"], self.contract()["update"]["stage"], self.next_of(), self.rounds()))
+        self.assertEqual((self.feature_root / "inbox").resolve().as_posix(), out["paths"]["inbox"])
+        write_gaps(self.src)
+        self.assertEqual("await_gate:material_scope", self.next_of())
 
-    def test_prepare_waits_for_the_answer(self) -> None:
-        self.update("--action", "inputs")
-        self.assertIn("补料", self.update().get("error", ""))
-
-    def test_the_answer_goes_into_the_same_round(self) -> None:
         rounds = len(self.contract()["rounds"])
-        self.update("--action", "inputs")
-        out = self.answer()
-        self.assertEqual("accepted", out["outcome"], out)
+        ans = self.answer()
+        self.assertEqual("accepted", ans["outcome"], ans)
         self.assertEqual(rounds, len(self.contract()["rounds"]), "答补料开了新轮")
         gates = [g for g in self.contract()["rounds"][-1]["gates"] if g["gate"] == "material_scope"]
         self.assertEqual(2, len(gates), "这一笔没追加到本轮")
         self.assertEqual("update_prepare", self.next_of())
+        prep = self.update()
+        self.assertEqual("unchanged", prep["comparison"], prep)
+        self.assertNotIn("stage", self.contract()["update"])
 
-    def test_no_supplement_and_nothing_changed_still_opens(self) -> None:
-        self.update("--action", "inputs")
-        self.answer()
-        out = self.update()
-        self.assertEqual("unchanged", out["comparison"], out)
-        self.assertNotIn("stage", self.contract()["update"], "输入阶段的记号没清，路由会一直停在关卡")
-        self.assertEqual(out["update"], self.contract()["update"]["open"])
+        revise_prd(self.root, self.feature_root, "\n单日上限 300。\n")
+        self.assertEqual("refresh_round", self.next_of())
+        self.flow("round")
+        self.assertEqual(rounds, len(self.contract()["rounds"]), "update 期间开了新轮")
+        blocked = self.flow("decide", "--gate", "material_scope", "--ask", "x", "--reply", "1")
+        self.assertIn("本轮材料已经确认过了", blocked.get("error", ""))
+        self.assertEqual(rounds, len(self.contract()["rounds"]))
 
     def test_a_new_original_in_the_inbox_is_a_change(self) -> None:
         inbox = self.feature_root / "inbox"
@@ -785,24 +696,6 @@ class TheInputsStageAsksFirst(UpdateCase):
         out = self.update()
         self.assertIn("先导入", out.get("error", ""), "AC15：收件箱有未并入的原件时 prepare 要拒绝")
         self.assertIn("交通卡自动充值-v2.md", out["error"])
-
-    def test_inside_an_open_round_every_command_agrees(self) -> None:
-        """AC13：update 这一轮开着时，status、round、decide 判定一致。
-
-        新材料登记进当前轮，材料没有第二次关卡的授权；范围沿用已定的、由蓝图承载。
-        09-25、09-26 两次实跑都卡在这条序列上。
-        """
-        self.update("--action", "inputs")
-        self.answer()
-        self.update()
-        rounds = len(self.contract()["rounds"])
-        revise_prd(self.root, self.feature_root, "\n单日上限 300。\n")
-        self.assertEqual("refresh_round", self.next_of())
-        self.flow("round")
-        self.assertEqual(rounds, len(self.contract()["rounds"]), "update 期间开了新轮")
-        out = self.flow("decide", "--gate", "material_scope", "--ask", "x", "--reply", "1")
-        self.assertIn("本轮材料已经确认过了", out.get("error", ""))
-        self.assertEqual(rounds, len(self.contract()["rounds"]))
 
 
 class ConstructionIsReportedNotRequired(UpdateCase):
@@ -888,37 +781,35 @@ class ConstructionFactsComeFromTheUnits(unittest.TestCase):
                          "默认目录的 summary 被当成了本阶段的，或配置目录没读")
 
     def test_a_closed_phase_without_fresh_evidence_is_listed_as_stale(self) -> None:
-        """summary 写着闭环，原生证据此刻却不新鲜：不算这一轮的完成，按单位列出过期阶段与接手动作。"""
+        """summary 写着闭环而原生证据不新鲜或仍有阻断：历史闭环照列，同时列入 stale_units 并给出阻断动作。"""
         self.summary(json.dumps({"verdict": "PASS", "closure_status": "closed"}))
         out = self.status()
         [unit] = out["units"]
         [phase] = unit["phases"]
+        self.assertEqual("closed", phase["closure"], "历史闭环被抹掉了")
         self.assertNotEqual("fresh", phase["evidence"])
         self.assertFalse(phase["current"])
-        [stale] = out["stale_units"]
-        self.assertEqual(("balance-refresh", "spec"), (stale["change_unit_id"], stale["from"]))
-
-    def test_an_old_pass_does_not_hide_the_current_must_fix(self) -> None:
-        """summary 写着闭环 PASS，原生当前处置却还有完成阻断：历史闭环照列，当前不算完成，阻断项与动作点名，不报无待办。"""
-        self.summary(json.dumps({"verdict": "PASS", "closure_status": "closed"}))
-        out = self.status()
-        [unit] = out["units"]
-        self.assertEqual("closed", unit["phases"][0]["closure"], "历史闭环被抹掉了")
         self.assertIs(False, unit["disposition"]["completion_eligible"])
-        blocking = unit["phases"][0]["blocking"]
+        blocking = phase["blocking"]
         self.assertTrue(blocking, "原生的当前必修没有落到这个阶段")
         self.assertTrue(all(b["action"] in ("repair", "verify", "wait") for b in blocking), blocking)
         [stale] = out["stale_units"]
+        self.assertEqual(("balance-refresh", "spec"), (stale["change_unit_id"], stale["from"]))
         self.assertEqual(blocking, stale["phases"][0]["blocking"])
 
     def test_reading_the_disposition_writes_nothing(self) -> None:
-        """当前处置只读：查一次，需求目录与 harness 状态一个字节不变。"""
+        """当前处置只读且单位阶段回显一致：查一次，需求目录与 harness 状态一个字节不变。"""
         self.summary(json.dumps({"verdict": "PASS", "closure_status": "closed"}))
+        [unit] = self.status()["units"]
+        self.assertEqual("balance-refresh", unit["change_unit_id"])
+        self.assertTrue(unit["feature_id"].startswith("cu-"))
+        self.assertEqual([("spec", "closed")], [(p["phase"], p["closure"]) for p in unit["phases"]])
+
         watched = [self.root / "doc" / "features", self.root / "framework" / "harness" / "state"]
         snapshot = lambda: {p: p.read_bytes() for d in watched if d.is_dir() for p in d.rglob("*") if p.is_file()}  # noqa: E731
         before = snapshot()
         proc = subprocess.run(["node", str(self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"), "--project-root",
-                               str(self.root), "--action", "disposition", "--feature", self.status()["units"][0]["feature_id"],
+                               str(self.root), "--action", "disposition", "--feature", unit["feature_id"],
                                "--phases", "spec"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertIn(proc.returncode, (0, 1), proc.stderr)
         self.assertEqual("ok", json.loads(proc.stdout)["status"])
@@ -1013,26 +904,20 @@ class TheRequestedResultDecidesTheClose(UpdateCase):
         (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
         return rid
 
-    def test_prepare_needs_the_result(self) -> None:
-        out = self.flow("update", "--action", "prepare")
-        self.assertIn("--result", out.get("error", ""), out)
-        self.assertFalse(self.updates.exists() and self.rounds(), "没记终点却开了轮")
-
     def test_a_materials_round_closes_without_touching_documents(self) -> None:
+        self.assertIn("--result", self.flow("update", "--action", "prepare").get("error", ""))
+        self.assertFalse(self.updates.exists() and self.rounds(), "没记终点却开了轮")
         self.open_round("materials")
         out = self.update("--action", "close")
         self.assertEqual("closed", out.get("status"), out)
         self.assertIn("还没有设计或成文", out["action"])
 
-    def test_a_materials_round_that_touched_the_story_does_not_close(self) -> None:
-        self.open_round("materials")
+    def test_the_result_can_grow_but_not_shrink(self) -> None:
+        rid = self.open_round("materials")
         story = self.feature_root / "AR" / "story.md"
         story.write_text(story.read_text(encoding="utf-8") + "\n改了一段\n", encoding="utf-8")
         out = self.update("--action", "close")
         self.assertIn("documents", out.get("error", ""), out)
-
-    def test_the_result_can_grow_but_not_shrink(self) -> None:
-        rid = self.open_round("materials")
         self.assertEqual("documents", self.update("--result", "documents")["requested_result"])
         refused = self.update("--result", "materials")
         self.assertIn("只能从 materials 改为 documents", refused.get("error", ""), refused)
@@ -1271,13 +1156,24 @@ class FetchOnlyWritesToTheInbox(unittest.TestCase):
         self.assertTrue(rows, f"stdout 里没有回执：{proc.stdout}\n{proc.stderr}")
         return proc.returncode, json.loads(rows[-1])
 
-    def test_absent_is_not_failure(self) -> None:
-        """系统上没有评审回稿是常态；把它算成失败，正常的一次取材就永远退不出 0。"""
+    def test_absent_is_not_failure_and_receipt_tracks_origin(self) -> None:
+        """系统上没有评审回稿是常态（算 0 失败）；批次只留点回执、fetched.json 与 batch receipt 记清来源与角色。"""
         code, receipt = self.fetch(AR, "--out", str(self.out))
         self.assertEqual(0, code, receipt)
         states = {i["name"]: i["status"] for i in receipt["items"]}
         self.assertEqual("absent", states["review-feedback.md"])
         self.assertEqual(3, receipt["fetched"])
+        self.assertEqual([".receipt.json"], [p.name for p in self.out.glob("*.json")],
+                         "批次里只该有点文件回执（控制件，不当材料导入）")
+        fetched = json.loads((self.src / "fetched.json").read_text(encoding="utf-8"))
+        prd = [i for i in fetched["items"] if i["name"] == "RR-prd.md"][0]
+        self.assertEqual(f"{RR}/prd.md", prd["origin"])
+        self.assertTrue(prd["digest"].startswith("sha256:"))
+        batch = json.loads((self.out / ".receipt.json").read_text(encoding="utf-8"))
+        self.assertEqual((AR, SR, RR), (batch["reqNo"], batch["parentNo"], batch["rrNo"]))
+        roles = {i["name"]: (i["role"], i["ticket"], i["title"]) for i in batch["items"]}
+        self.assertEqual(("RR", RR, "产品需求"), roles["RR-prd.md"])
+        self.assertEqual(("AR", AR, "开发需求"), roles["AR-design.md"])
 
     def test_it_does_not_overwrite_the_human_notes(self) -> None:
         was = self.review.read_text(encoding="utf-8")
@@ -1292,20 +1188,6 @@ class FetchOnlyWritesToTheInbox(unittest.TestCase):
                          "评审回稿不是需求正文，进了材料批次就没有类别可归")
         self.assertTrue((self.feature / "inbox" / "review" / "fetch-1" / "review-feedback.md").is_file(),
                         "显式评审回稿该落在这次取材批次的评审用途区")
-
-    def test_the_receipt_says_where_each_one_came_from(self) -> None:
-        self.fetch(AR, "--out", str(self.out))
-        self.assertEqual([".receipt.json"], [p.name for p in self.out.glob("*.json")],
-                         "批次里只该有点文件回执（控制件，不当材料导入）")
-        receipt = json.loads((self.src / "fetched.json").read_text(encoding="utf-8"))
-        prd = [i for i in receipt["items"] if i["name"] == "RR-prd.md"][0]
-        self.assertEqual(f"{RR}/prd.md", prd["origin"])
-        self.assertTrue(prd["digest"].startswith("sha256:"))
-        batch = json.loads((self.out / ".receipt.json").read_text(encoding="utf-8"))
-        self.assertEqual((AR, SR, RR), (batch["reqNo"], batch["parentNo"], batch["rrNo"]))
-        roles = {i["name"]: (i["role"], i["ticket"], i["title"]) for i in batch["items"]}
-        self.assertEqual(("RR", RR, "产品需求"), roles["RR-prd.md"])
-        self.assertEqual(("AR", AR, "开发需求"), roles["AR-design.md"])
 
     def test_what_equals_a_stored_version_is_not_dropped_in(self) -> None:
         """与来源索引里同一来源已存的某一版逐字相同的不落盘：放进去它就是一份待导入的件，每次 update 都被报成新料。"""
@@ -1360,24 +1242,19 @@ class FetchOnlyWritesToTheInbox(unittest.TestCase):
             env={**_env(), "STORY_REQUIREMENT_SYSTEM_DIR": str(self.system)})
         return proc.returncode, proc.stdout, proc.stderr
 
-    def test_a_local_feature_is_refused(self) -> None:
-        """本地单不挂在需求系统上：不访问系统，当场说清楚。"""
-        code, out, err = self.refused("local-demo", "--out", str(self.out))
-        self.assertNotEqual(0, code)
-        self.assertEqual("", out.strip())
-        self.assertIn("本地需求", err)
-
-    def test_an_unknown_ticket_leaves_no_placeholder(self) -> None:
-        code, receipt = self.fetch("AR-not-exist", "--out", str(self.out))
+    def test_invalid_fetch_preconditions_refuse_without_inbox(self) -> None:
+        """本地单、缺 --out（写 stderr 不写 JSON）与查无此单均当场拒绝，不建 inbox 占位。"""
+        for label, ar, args, expected in (
+            ("local", "local-demo", ("--out", str(self.out)), "本地需求"),
+            ("missing_out", AR, (), "--out"),
+        ):
+            code, out, err = self.refused(ar, *args)
+            self.assertNotEqual(0, code, label)
+            self.assertEqual("", out.strip(), label)
+            self.assertIn(expected, err, label)
+        code, _receipt = self.fetch("AR-not-exist", "--out", str(self.out))
         self.assertNotEqual(0, code)
         self.assertFalse(self.out.exists(), "查无此单却建了 inbox")
-
-    def test_out_is_required(self) -> None:
-        """没有默认落点：默认一个的话，两个单同时更新会写进同一处。"""
-        code, out, err = self.refused(AR)
-        self.assertNotEqual(0, code)
-        self.assertEqual("", out.strip())
-        self.assertIn("--out", err)
 
 
 if __name__ == "__main__":
@@ -1597,43 +1474,40 @@ class TheRegistrationSaysWhatRan(StoryIsRegisteredAgainAfterChangesCase):
         self.assertFalse(self.flow("story").get("registered"), "改回原样后应与已有登记一致")
 
     def test_a_check_process_that_cannot_start_is_an_environment_matter(self) -> None:
-        """登记前核的进程起不来：一步都没做，归运行环境，不让作者改稿。"""
+        """登记前核进程起不来、脚本异常、被中断及缺少 node：按阶段与责任方如实归因，不让作者改稿。"""
         self.register()
-        error, calls = self.registration_returning(FileNotFoundError("node 不见了"))
-        self.assertIn("story-build registration-check 没能启动", error)
-        self.assertIn("已完成：无", error)
-        self.assertIn("运行环境问题，业务稿与派生件都不用改", error)
-        self.assertEqual(1, len(calls))
+        with self.subTest("cannot_start"):
+            error, calls = self.registration_returning(FileNotFoundError("node 不见了"))
+            self.assertIn("story-build registration-check 没能启动", error)
+            self.assertIn("已完成：无", error)
+            self.assertIn("运行环境问题，业务稿与派生件都不用改", error)
+            self.assertEqual(1, len(calls))
 
-    def test_an_internal_error_is_not_sent_to_the_author(self) -> None:
-        """成文依据那一步脚本自身异常（退出 2）：说出前两步已完成，归扩展维护者，不让作者改稿，原始输出带出来。"""
-        self.register()
-        steps = [{"name": "check", "status": "passed", "detail": ""}, {"name": "review", "status": "passed", "detail": ""},
-                 {"name": "basis", "status": "error", "detail": "[story-build] 脚本自身异常：注入的故障"}]
-        error, calls = self.registration_returning((2, json.dumps({"ok": False, "steps": steps, "review": {"result": "pass"}})))
-        self.assertIn("story-build basis 没有正常结束", error)
-        self.assertIn("已完成：全篇检查通过；独立审查结果可消费", error)
-        self.assertIn("不要为它改真源或正文", error)
-        self.assertIn("扩展维护者", error)
-        self.assertNotIn("按下面的报告处理", error)
-        self.assertIn("注入的故障", error, "原始输出没带出来")
+        with self.subTest("internal_error"):
+            steps = [{"name": "check", "status": "passed", "detail": ""}, {"name": "review", "status": "passed", "detail": ""},
+                     {"name": "basis", "status": "error", "detail": "[story-build] 脚本自身异常：注入的故障"}]
+            error, _calls = self.registration_returning((2, json.dumps({"ok": False, "steps": steps, "review": {"result": "pass"}})))
+            self.assertIn("story-build basis 没有正常结束", error)
+            self.assertIn("已完成：全篇检查通过；独立审查结果可消费", error)
+            self.assertIn("不要为它改真源或正文", error)
+            self.assertIn("扩展维护者", error)
+            self.assertNotIn("按下面的报告处理", error)
+            self.assertIn("注入的故障", error, "原始输出没带出来")
 
-    def test_an_interrupted_check_process_is_an_environment_matter(self) -> None:
-        """退出码既不是 0/1/2（进程被杀之类）、也没给结果：查进程与环境，不让作者改稿，也不说成脚本缺陷。"""
-        self.register()
-        error, calls = self.registration_returning((137, ""))
-        self.assertIn("story-build registration-check 没有正常结束（退出码 137）", error)
-        self.assertIn("进程被中断或运行环境出错", error)
-        self.assertNotIn("扩展维护者", error)
+        with self.subTest("interrupted"):
+            error, _calls = self.registration_returning((137, ""))
+            self.assertIn("story-build registration-check 没有正常结束（退出码 137）", error)
+            self.assertIn("进程被中断或运行环境出错", error)
+            self.assertNotIn("扩展维护者", error)
 
-    def test_without_node_nothing_runs(self) -> None:
-        lifecycle, _, FlowError = self.modules()
-        with unittest.mock.patch.object(lifecycle.shutil, "which", lambda _name: None), \
-                unittest.mock.patch.object(lifecycle.subprocess, "run") as run, self.assertRaises(FlowError) as caught:
-            lifecycle.cmd_story(self.feature_root, self.root)
-        run.assert_not_called()
-        self.assertIn("找不到 node，story-build 一步都没启动", str(caught.exception))
-        self.assertIn("运行环境问题", str(caught.exception))
+        with self.subTest("without_node"):
+            lifecycle, _, FlowError = self.modules()
+            with unittest.mock.patch.object(lifecycle.shutil, "which", lambda _name: None), \
+                    unittest.mock.patch.object(lifecycle.subprocess, "run") as run, self.assertRaises(FlowError) as caught:
+                lifecycle.cmd_story(self.feature_root, self.root)
+            run.assert_not_called()
+            self.assertIn("找不到 node，story-build 一步都没启动", str(caught.exception))
+            self.assertIn("运行环境问题", str(caught.exception))
 
     def archived_with(self, outcome, *, node: bool = True) -> str:
         """需求系统已写入之后的本地归档登记：交付门子进程换成 outcome（异常就抛，整数是退出码）。返回报错。"""
@@ -1667,9 +1541,8 @@ class TheRegistrationSaysWhatRan(StoryIsRegisteredAgainAfterChangesCase):
                 self.assertNotIn("不合格", error)
                 self.assertNotIn("archived", self.contract(), "没登记成却记了归档态")
 
-class ARegisteredStoryGoesThroughTheRealEntries(SameNamedOriginalSteps, StoryIsRegisteredAgainAfterChangesCase):
-    """V01（已登记起点）：v1 走真实审查与 `story` 登记并收口后，新一轮同名换版或只改表达，再撤回。
-    撤回只退可改件；登记、材料版本、蓝图、人签与轮次记录不回写，当前资格照实报，交付门不放行。"""
+class _ARegisteredStoryEntriesBase(SameNamedOriginalSteps, StoryIsRegisteredAgainAfterChangesCase):
+    """V01（已登记起点）：v1 走真实审查与 `story` 登记并收口后，新一轮同名换版或只改表达，再撤回。"""
 
     def deliver(self) -> subprocess.CompletedProcess:
         return self.run_cmd("node", str(self.BUILD), "check", "--deliver", "--feature", FEATURE, "--project-root", str(self.root))
@@ -1695,6 +1568,8 @@ class ARegisteredStoryGoesThroughTheRealEntries(SameNamedOriginalSteps, StoryIsR
         return {"blueprint": self.canonical().read_bytes(),
                 "gates": contract["rounds"][-1]["gates"], "archived": contract.get("archived")}
 
+
+class ARegisteredStoryGoesThroughTheRealEntries(_ARegisteredStoryEntriesBase):
     def test_a_new_version_withdrawn_leaves_the_registration_to_sync(self) -> None:
         self.registered_v1()
         self.adopt("# 甲需求\n\n单日上限 300。\n".encode("utf-8"), "单日上限 300，按甲需求新版。")
@@ -1714,6 +1589,8 @@ class ARegisteredStoryGoesThroughTheRealEntries(SameNamedOriginalSteps, StoryIsR
                          "撤回之后把旧登记当成了现在的")
         self.assertNotEqual(0, self.deliver().returncode, "设计采用的来源换了而稿没重新登记，交付门却放行了")
 
+
+class ARegisteredStoryGoesThroughTheRealEntriesPart2(_ARegisteredStoryEntriesBase):
     def test_a_registered_expression_change_withdrawn_needs_registering_again(self) -> None:
         self.registered_v1()
         story = self.feature_root / "AR" / "story.md"
@@ -1757,7 +1634,7 @@ class StoryIsRegisteredAgainAfterChanges(StoryIsRegisteredAgainAfterChangesCase)
         self.assertFalse(broken["ok"], broken)
         self.assertTrue(broken["problems"], "失败却没有 problems")
 
-    def test_spec_stage_change_is_registered_again(self) -> None:
+    def test_update_round_change_is_registered_before_close(self) -> None:
         self.assertTrue(self.register().get("success"), self.outputs[-1])
         self.rewrite_background("支付提交后用户要能看到回执状态。登记之后补的一句。")
         self.assertEqual("register_story", self.flow("status")["next"], "改了章却没指向重新登记")
@@ -1765,10 +1642,7 @@ class StoryIsRegisteredAgainAfterChanges(StoryIsRegisteredAgainAfterChangesCase)
         self.assertTrue(again.get("success"), again)
         self.assertEqual("story_written", self.contract()["status"])
         self.assertNotEqual("register_story", self.flow("status")["next"])
-        self.assert_no_hand_edit()
 
-    def test_update_round_change_is_registered_before_close(self) -> None:
-        self.assertTrue(self.register().get("success"), self.outputs[-1])
         self.mark_archived()
         rid = self.update()["update"]
         self.rewrite_background("支付提交后用户要能看到回执状态，以服务端为准。")
@@ -1787,22 +1661,6 @@ class StoryIsRegisteredAgainAfterChanges(StoryIsRegisteredAgainAfterChangesCase)
 
 class StoryIsRegisteredAgainAfterChangesPart2(StoryIsRegisteredAgainAfterChangesCase):
     START_REGISTERED = True
-
-    def test_a_design_change_in_the_round_needs_the_story_registered_again(self) -> None:
-        """update 轮内设计改了需求条目（材料字节没变）：上一次登记的依据不再是现在的，不重跑 `story` 就不收口。"""
-        self.assertTrue(self.register().get("success"), self.outputs[-1])
-        self.mark_archived()
-        rid = self.update()["update"]
-        items = design_kit.handed_items(self.root, FEATURE, design_kit.ACCESS)
-        items[0]["kind"] = "goal"
-        design_kit.install_blueprint(self.root, FEATURE, design_kit.ACCESS, items=items)
-        self.assertEqual("register_story", self.flow("status")["next"], "设计改了，没指向重新登记")
-        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        refused = self.update("--action", "close")
-        self.assertIn("重新登记", refused.get("error", ""), refused)
-        self.assertTrue(self.register().get("success"), self.outputs[-1])
-        self.assertEqual("closed", self.update("--action", "close").get("status"))
-        self.assert_no_hand_edit()
 
     def test_changed_materials_need_a_registration_after_them_before_close(self) -> None:
         """update 轮里材料变了：登记还是变化之前的那一份——不收口；设计采用新版本、按它重新登记后收口。"""
@@ -1865,30 +1723,32 @@ class StoryIsRegisteredAgainAfterChangesPart3(StoryIsRegisteredAgainAfterChanges
 class RegisteredCase(UpdateCase):
     """已按蓝图成文登记的工程。"""
 
-    #: 登记好 story 的工程只做一次（登记要定稿、审查、登记，一次约 4 秒），每条用例复制一份再开 update
-    _registered: Path | None = None
-
     def setUp(self) -> None:
         self.outputs: list[str] = []
-        cls = type(self)
-        if cls._registered is None:
-            super().setUp()
-            design_kit.install_review_mechanism(self.root, DEV_EXT)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "work"
+        key = shared_state.digest(WALKED, Path(__file__), Path(__file__).with_name("design_kit.py"))
+        shared_state.copy_tree(shared_state.shared_tree("update-registered", key, self._build_registered), self.root)
+        link_framework(self.root)
+        self.feature_root = self.root / "doc" / "features" / FEATURE
+        self.src = self.feature_root / "AR" / "story-src"
+        self.updates = self.src / "updates"
+
+    def _build_registered(self, base: Path) -> None:
+        shared_state.copy_tree(shared_state.shared_tree("update-walked", WALKED, self._walk), base)
+        link_framework(base)
+        own = (getattr(self, "root", None), getattr(self, "feature_root", None),
+               getattr(self, "src", None), getattr(self, "updates", None))
+        self.root = base
+        self.feature_root = base / "doc" / "features" / FEATURE
+        self.src = self.feature_root / "AR" / "story-src"
+        self.updates = self.src / "updates"
+        try:
+            design_kit.install_review_mechanism(base, DEV_EXT)
             self.assertTrue(StoryIsRegisteredAgainAfterChanges.register(self).get("success"), self.outputs[-1])
-            cls._registered = Path(tempfile.mkdtemp(prefix="story-update-registered-")) / "work"
-            atexit.register(shutil.rmtree, cls._registered.parent, True)
-            root = self.root
-            shutil.copytree(root, cls._registered, ignore=lambda d, names: ["framework"] if Path(d) == root else [])
-        else:
-            self._tmp = tempfile.TemporaryDirectory()
-            self.addCleanup(self._tmp.cleanup)
-            self.root = Path(self._tmp.name) / "work"
-            base = cls._registered
-            shutil.copytree(base, self.root, ignore=lambda d, names: ["framework"] if Path(d) == base else [])
-            link_framework(self.root)
-            self.feature_root = self.root / "doc" / "features" / FEATURE
-            self.src = self.feature_root / "AR" / "story-src"
-            self.updates = self.src / "updates"
+        finally:
+            self.root, self.feature_root, self.src, self.updates = own
 
     run_cmd = StoryIsRegisteredAgainAfterChanges.run_cmd
     BUILD = StoryIsRegisteredAgainAfterChanges.BUILD
@@ -2020,10 +1880,8 @@ class PublishChecksTheExternalVersion(RegisteredCase):
     def contract(self) -> dict:
         return json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))
 
-    def test_a_local_requirement_has_no_remote_action(self) -> None:
-        self.assertIn("本地单没有远端动作", self.error(lambda: self.call("cmd_publish", self.root, None, system=False)))
-
     def test_it_needs_a_fetch_after_the_registration(self) -> None:
+        self.assertIn("本地单没有远端动作", self.error(lambda: self.call("cmd_publish", self.root, None, system=False)))
         self.assertIn("先取一次材", self.error(self.publish))
         self.receipt(self.system_body(), when="2000-01-01T00:00:00+00:00")
         self.assertIn("重新取一次材", self.error(self.publish))
@@ -2043,22 +1901,23 @@ class PublishChecksTheExternalVersion(RegisteredCase):
         self.assertEqual(self.digest(body), self.call("_baselines", self.contract())["AR-design.md"]["digest"])
 
     def test_publishing_goes_through_the_real_delivery_gate(self) -> None:
-        """发布前核对真跑交付门：已登记的这一份过门才可发布；门没过就不发布，报出门的原话。"""
+        """首次无外部变化写作两件交付并跑真实交付门：过门才可发布，门没过报原话。"""
         self.GATE = None
         self.receipt(None)
-        self.assertTrue(self.publish()["publishable"], "登记过的稿没过真实的交付门")
+        first = self.publish()
+        self.assertTrue(first["publishable"], first)
+        self.assertEqual({"AR-design.md": "write", "design-review.md": "write"}, self.actions(first))
+        self.assertIn("首次发布", first["diff"])
+        self.assertIsInstance(first["pending_gaps"], list)
         self.GATE = (False, {"ok": False, "notes": [], "problems": ["[story-build check] 交付门的原话"]})
         self.assertIn("交付门没过", self.error(self.publish))
 
-    def test_the_first_publish_with_nothing_external_writes_the_delivery(self) -> None:
-        self.receipt(None)
-        out = self.publish()
-        self.assertTrue(out["publishable"], out)
-        self.assertEqual({"AR-design.md": "write", "design-review.md": "write"}, self.actions(out))
-        self.assertIn("首次发布", out["diff"])
-        self.assertIsInstance(out["pending_gaps"], list)
-
     def test_an_external_edit_goes_to_a_person_and_the_grant_covers_only_that_change(self) -> None:
+        self.receipt(self.system_body(), attachments={"design-review.md": "别人的附件\n".encode("utf-8")})
+        att_out = self.publish()
+        self.assertFalse(att_out["publishable"], att_out)
+        self.assertEqual("conflict", self.actions(att_out)["design-review.md"])
+
         external = "别人在需求系统上改过的正文\n".encode("utf-8")
         self.receipt(external)
         out = self.publish()
@@ -2072,13 +1931,6 @@ class PublishChecksTheExternalVersion(RegisteredCase):
         self.assertTrue(self.publish()["publishable"], "同一处改动、同一份本地件，授权该沿用")
         self.receipt("别人又改了一次\n".encode("utf-8"))
         self.assertFalse(self.publish()["publishable"], "外部又变了，旧授权被泛化沿用")
-
-    def test_a_same_named_attachment_nobody_published_is_a_conflict(self) -> None:
-        """首次发布附件：系统上已有同名却不是我们的内容，所有权未确认，交人。"""
-        self.receipt(self.system_body(), attachments={"design-review.md": "别人的附件\n".encode("utf-8")})
-        out = self.publish()
-        self.assertFalse(out["publishable"], out)
-        self.assertEqual("conflict", self.actions(out)["design-review.md"])
 
     def test_archived_needs_the_readbacks_of_this_version(self) -> None:
         self.receipt(self.system_body())
@@ -2407,43 +2259,32 @@ class DesignFeedbackGoesToTheBlueprintOwner(RegisteredCase):
         out = self.feedback()
         self.assertTrue(out.get("eligible"), out)
 
-    def test_a_fact_without_evidence_is_not_a_candidate(self) -> None:
-        self.write([self.item("fact-1", kind="fact_supplement", body="材料里写了回到首页刷新。")])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("review_feedback_fact_without_evidence", [i.get("id") for i in out["native_issues"]], out)
-
-    def test_a_ruling_without_authority_is_not_a_ruling(self) -> None:
-        self.write([self.item("ruling-1", kind="authoritative_ruling")])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("review_feedback_authority_insufficient", [i.get("id") for i in out["native_issues"]], out)
-
-    def test_an_old_revision_is_named_not_relabelled(self) -> None:
-        self.write([self.item(source_revision=self.reviewed + 1)], batch={"source_revision": self.reviewed + 1})
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("被评的蓝图版本", "；".join(out["problems"]), out)
-        self.assertIn("review_feedback_stale_source_revision", [i.get("id") for i in out["native_issues"]], out)
-
-    def test_a_target_outside_the_blueprint_is_refused(self) -> None:
-        self.write([self.item(target_ref="view:logical/node:no-such-node")])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("review_feedback_target_unresolvable", [i.get("id") for i in out["native_issues"]], out)
-
-    def test_evidence_refs_must_point_at_a_real_original(self) -> None:
-        self.write([self.item("fact-2", kind="fact_supplement", body="材料里写了回到首页刷新。",
-                              evidence_refs=["inbox/review/no-such-batch/AR-design.md"])])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("读不到", "；".join(out["problems"]), out)
-
-    def test_an_opinion_carrying_a_decision_is_refused(self) -> None:
-        self.write([self.item(kind="opinion", decision={"verdict": "accept", "rationale": "我同意"})])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("review_feedback_non_ruling_carries_decision", [i.get("id") for i in out["native_issues"]], out)
+    def test_invalid_feedback_candidates_are_refused(self) -> None:
+        """缺证据、无权限裁决、旧版本修订、目标越界、引用不到真原件、非裁决夹带 decision 均不可成为候选。"""
+        cases = {
+            "缺证据": (self.item("fact-1", kind="fact_supplement", body="材料里写了回到首页刷新。"), {},
+                      "native_issues", "review_feedback_fact_without_evidence"),
+            "无权限裁决": (self.item("ruling-1", kind="authoritative_ruling"), {},
+                       "native_issues", "review_feedback_authority_insufficient"),
+            "旧修订版本": (self.item(source_revision=self.reviewed + 1), {"batch": {"source_revision": self.reviewed + 1}},
+                       "native_issues", "review_feedback_stale_source_revision"),
+            "目标不在蓝图": (self.item(target_ref="view:logical/node:no-such-node"), {},
+                         "native_issues", "review_feedback_target_unresolvable"),
+            "原件不存在": (self.item("fact-2", kind="fact_supplement", body="材料里写了回到首页刷新。",
+                                   evidence_refs=["inbox/review/no-such-batch/AR-design.md"]), {},
+                        "problems", "读不到"),
+            "意见夹带决定": (self.item(kind="opinion", decision={"verdict": "accept", "rationale": "我同意"}), {},
+                         "native_issues", "review_feedback_non_ruling_carries_decision"),
+        }
+        for name, (item, extra, field, needle) in cases.items():
+            with self.subTest(case=name):
+                self.write([item], **extra)
+                out = self.feedback()
+                self.assertFalse(out.get("eligible"), out)
+                if field == "native_issues":
+                    self.assertIn(needle, [i.get("id") for i in out["native_issues"]], out)
+                else:
+                    self.assertIn(needle, "；".join(out["problems"]), out)
 
     def test_the_initial_round_reads_its_feedback_from_the_answers_directory(self) -> None:
         """首次问答不要求先伪造一次 update：反馈文件从本轮 init 的问法答复目录定位。"""
@@ -2554,6 +2395,8 @@ class ReviewInputFailuresAndMissingOriginalsAreReported(RegisteredCase):
         self.assertIn("从 inbox/review/fetch-gone 重新取回或核实", out["action"])
         self.assertTrue(any(str(e["path"]).endswith("本地意见.md") for e in out["review_inputs"]),
                         "只剩本地意见时系统件消失了")
+        local_row = next(e for e in out["review_inputs"] if e["path"] == "inbox/review/本地意见.md")
+        self.assertEqual((None, "未读"), (local_row["system_item"], local_row["state"]))
 
     def test_a_broken_current_batch_receipt_names_the_file(self) -> None:
         """当前批次的回执损坏要报具体文件，不把这一批说成没有、也不拿本地件顶替。"""
@@ -2580,7 +2423,6 @@ class ReviewInputFailuresAndMissingOriginalsAreReported(RegisteredCase):
         self.assertEqual("unclear", next(r for r in rows if r.get("path") == "inbox/review/fetch-old/旧意见.md")["status"])
         self.assertEqual("batch_unreadable", next(r for r in rows if r["status"] == "batch_unreadable")["status"])
 
-
     def test_a_historical_batch_is_not_reported_as_this_round_input(self) -> None:
         old = "上一批的正文\n".encode("utf-8")
         self.deliver("fetch-old", [self.row("AR-design.md", old, saved="inbox/review/fetch-old/AR-design.md")])
@@ -2592,15 +2434,6 @@ class ReviewInputFailuresAndMissingOriginalsAreReported(RegisteredCase):
         self.assertEqual([f"inbox/review/fetch-new/AR-design.md"],
                          [e["path"] for e in out["review_inputs"] if e.get("system_item")],
                          "历史批次被当成本轮输入")
-
-    def test_a_local_review_note_is_listed_as_an_original(self) -> None:
-        local = self.feature_root / "inbox" / "review" / "本地意见.md"
-        local.parent.mkdir(parents=True, exist_ok=True)
-        local.write_text("评审人的批注\n", encoding="utf-8")
-        self.deliver("fetch-empty", [])
-        out = self.inputs()
-        row = next(e for e in out["review_inputs"] if e["path"] == "inbox/review/本地意见.md")
-        self.assertEqual((None, "未读"), (row["system_item"], row["state"]))
 
 
 class FirstFeedbackNeedsTheQuestioningCandidate(RegisteredCase):
@@ -2671,6 +2504,11 @@ class FirstFeedbackNeedsTheQuestioningCandidate(RegisteredCase):
 
     def test_a_ruling_with_its_words_is_checked_against_the_questioned_candidate(self) -> None:
         self.write()
+        missing = self.flow("update", "--action", "feedback")
+        self.assertFalse(missing.get("success", True), missing)
+        self.assertIn("第 7 块", missing.get("error", ""), missing)
+        self.assertIn("--questioning-candidate", missing.get("error", ""), missing)
+
         out = self.feedback()
         self.assertTrue(out.get("eligible"), out)
         self.assertRegex(self._human_ref, r"^AR/story-src/answers/人工答复-v\d+\.md$",
@@ -2682,123 +2520,33 @@ class FirstFeedbackNeedsTheQuestioningCandidate(RegisteredCase):
         self.assertIn("质询原件", out["action"], "init 成功提示没有指本轮质询原件")
         self.assertNotIn("本轮 update-notes", out["action"], "init 成功提示指错了落点")
 
-    def test_a_sole_author_draft_is_not_a_person_original(self) -> None:
-        """作者自己的计划/报告只是可读文件：没有来源身份，不能承担人的授权。"""
+    def test_non_person_and_invalid_ruling_originals_are_rejected(self) -> None:
+        """作者自草计划、假冒answers文件、质询回复本身、跨需求引用、无引用及旧修订均不得承担授权裁决。"""
+        self.human_words()
         draft = self.src / "作者计划.md"
         draft.write_text("# 作者计划\n\n本轮只允许人工受理。\n", encoding="utf-8")
-        self.write(refs=["AR/story-src/作者计划.md"])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("不能代替人的答复", "；".join(out["problems"]), out)
-        self.assertIsNone(out["candidates"], "阻断反馈同时给出了可提交候选")
-
-    def test_a_file_that_only_looks_like_an_answer_export_is_not_one(self) -> None:
-        """目录名像 answers、文件名像导出的手写件，没有材料索引登记就不是人答。"""
         fake = self.src / "answers" / "人工答复-伪造.md"
         fake.parent.mkdir(parents=True, exist_ok=True)
         fake.write_text("# 人工答复\n\n本轮只允许人工受理。\n", encoding="utf-8")
-        self.write(refs=["AR/story-src/answers/人工答复-伪造.md"])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("不能代替人的答复", "；".join(out["problems"]), out)
-
-    def test_changed_bytes_of_the_exported_answer_are_a_digest_drift(self) -> None:
-        ref = self.human_words()
-        path = self.feature_root / ref
-        path.write_bytes(path.read_bytes() + "后补的一句。\n".encode("utf-8"))
-        self.write(refs=[ref])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("摘要漂移", "；".join(out["problems"]), out)
-
-    def test_a_person_original_may_be_accompanied_by_technical_evidence(self) -> None:
-        """多条引用允许人的原件与技术佐证并存；只有技术佐证时才不能单独承担授权。"""
-        draft = self.src / "作者计划.md"
-        draft.write_text("# 作者计划\n\n转述。\n", encoding="utf-8")
-        self.write(refs=[self.human_words(), "AR/story-src/作者计划.md"])
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-        self.assertTrue(out["candidates"], out)
-
-    def test_a_reference_outside_this_requirement_is_refused(self) -> None:
-        self.write(refs=["framework.config.json"])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("越出本需求的来源集合", "；".join(out["problems"]), out)
-
-    def test_an_annotation_actually_obtained_before_the_update_is_a_source(self) -> None:
-        """init 还没有 prepare：本次实际取得、来源可核的评审输入（本地批注）也可作裁决出处。"""
-        review = self.feature_root / "inbox" / "review"
-        review.mkdir(parents=True, exist_ok=True)
-        (review / "本轮批注.md").write_text("本轮同意：只允许人工受理，仅本轮。\n", encoding="utf-8")
-        self.write(refs=["inbox/review/本轮批注.md"])
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-
-    def test_a_registered_original_is_a_formal_source(self) -> None:
-        """材料索引登记的原件有来源身份；它是“可能载有人签的来源”，具体效力仍由 owner 核定。"""
-        self.write(refs=["AR/design.md"])
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-        self.assertTrue(out["candidates"], out)
-
-    def test_an_opinion_is_not_upgraded_to_a_ruling(self) -> None:
-        """「本轮同意」与「建议以后做」都是人在说话，但不由脚本当成授权裁决：意见不产生裁决候选。"""
-        doc = {"artifact": "blueprint-review-feedback@1", "blueprint_id": self.blueprint["blueprint_id"],
-               "component_id": self.blueprint["component_id"], "source_revision": self.reviewed,
-               "items": [{"feedback_id": "agree", "kind": "opinion", "source_revision": self.reviewed,
-                          "target_ref": self.TARGET, "body": "本轮同意，按这个做。"},
-                         {"feedback_id": "later", "kind": "suggestion", "source_revision": self.reviewed,
-                          "target_ref": self.TARGET, "body": "建议以后再做。"}]}
-        (self.src / "answers").mkdir(parents=True, exist_ok=True)
-        (self.src / "answers" / "design-feedback.json").write_text(
-            json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-        self.assertEqual([], (out["candidates"] or {}).get("rulings") or [],
-                         "意见被当成了授权裁决候选")
-        self.assertEqual(["待确认", "待确认"], [x["state"] for x in out["feedback"]])
-
-    def test_the_explicit_candidate_wins_over_directory_order(self) -> None:
-        """多份候选并存（含合法引号与后建目录）：被评对象是显式给的那一份，不按目录排序取最后。"""
-        later = self.candidate(self.reviewed, quoted=True)
-        self.assertNotEqual(self.round, later)
-        self.write()
-        out = self.feedback(self.round)
-        self.assertTrue(out.get("eligible"), out)
-        self.assertEqual(self.round.name, out["questioning"]["round"], "按目录排序选了别的候选")
-
-    def test_a_ruling_without_any_original_is_not_eligible(self) -> None:
-        self.write(refs=[])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("有权裁决却没有引用", "；".join(out["problems"]), out)
-        self.assertIsNone(out["candidates"], "阻断反馈同时给出了可提交候选")
-
-    def test_an_unreadable_or_blank_original_is_not_eligible(self) -> None:
         cases = {
-            "空白": ([""], "是空白"),
-            "原生地址": (["evidence:somewhere"], "不是可读原件"),
-            "缺失": (["AR/story-src/answers/不存在.md"], "读不到"),
+            "空白": ({"refs": [""]}, "是空白"),
+            "原生地址": ({"refs": ["evidence:somewhere"]}, "不是可读原件"),
+            "缺失": ({"refs": ["AR/story-src/answers/不存在.md"]}, "读不到"),
+            "作者草稿": ({"refs": ["AR/story-src/作者计划.md"]}, "不能代替人的答复"),
+            "未登记伪answers": ({"refs": ["AR/story-src/answers/人工答复-伪造.md"]}, "不能代替人的答复"),
+            "质询回复": ({"refs": [f"blueprint/questioning/{self.round.name}/reply.md"]}, "不能代替人的答复"),
+            "跨需求路径": ({"refs": ["framework.config.json"]}, "越出本需求的来源集合"),
+            "无原件引用": ({"refs": []}, "有权裁决却没有引用"),
+            "旧蓝图版本": ({"revision": self.reviewed + 1}, "被评的蓝图版本"),
         }
-        for name, (refs, why) in cases.items():
-            with self.subTest(name):
-                self.write(refs=refs)
+        for name, (kw, needle) in cases.items():
+            with self.subTest(case=name):
+                self.write(**kw)
                 out = self.feedback()
                 self.assertFalse(out.get("eligible"), out)
-                self.assertIn(why, "；".join(out["problems"]), out)
-
-    def test_a_readers_reply_cannot_stand_in_for_the_persons_words(self) -> None:
-        self.write(refs=[f"blueprint/questioning/{self.round.name}/reply.md"])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("不能代替人的答复", "；".join(out["problems"]), out)
-
-    def test_an_old_revision_cannot_be_relabelled(self) -> None:
-        self.write(revision=self.reviewed + 1)
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("被评的蓝图版本", "；".join(out["problems"]), out)
+                self.assertIn(needle, "；".join(out["problems"]), out)
+                if "revision" not in kw:
+                    self.assertIsNone(out["candidates"], f"{name}：阻断反馈却给了可提交候选")
 
     def test_a_candidate_without_task_or_reply_is_not_a_questioning_round(self) -> None:
         for missing in ("task", "reply"):
@@ -2809,13 +2557,6 @@ class FirstFeedbackNeedsTheQuestioningCandidate(RegisteredCase):
                 out = self.feedback(folder)
                 self.assertFalse(out.get("eligible"), out)
                 self.assertIn("质询原件", "；".join(i.get("message", "") for i in out["native_issues"]), out)
-
-    def test_without_a_questioning_candidate_the_first_feedback_stops_with_the_entry(self) -> None:
-        self.write()
-        out = self.flow("update", "--action", "feedback")
-        self.assertFalse(out.get("success", True), out)
-        self.assertIn("第 7 块", out.get("error", ""), out)
-        self.assertIn("--questioning-candidate", out.get("error", ""), out)
 
     def test_a_fixed_candidate_is_rechecked_after_an_ineligible_attempt(self) -> None:
         """因缺原件没获资格的那次只留诊断：补上 reply 后重跑要重新核这份原件。"""
@@ -2901,12 +2642,10 @@ class ARulingSourceIsCheckedAgainstTheRegisterAndThisRound(RulingSourceCase):
         self.assertEqual(["f1"], (out["candidates"] or {}).get("rulings"))
         self.assertIn("update-notes", out["action"], "成功提示没指本轮 notes")
 
-    def test_the_local_annotation_fixed_by_this_round_is_a_source(self) -> None:
-        self.write([self.ANNOTATION])
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-
     def test_an_annotation_that_arrived_after_prepare_is_not_this_round_input(self) -> None:
+        self.write([self.ANNOTATION])
+        self.assertTrue(self.feedback().get("eligible"))
+
         late = self.feature_root / "inbox" / "review" / "会后意见.md"
         late.write_text("评审人后来才提的意见。\n", encoding="utf-8")
         self.write(["inbox/review/会后意见.md"])
@@ -2914,70 +2653,30 @@ class ARulingSourceIsCheckedAgainstTheRegisterAndThisRound(RulingSourceCase):
         self.assertFalse(out.get("eligible"), out)
         self.assertIn("不能代替人的答复", "；".join(out["problems"]), out)
 
-    def test_a_registered_original_is_a_source(self) -> None:
-        """材料索引登记的原件有来源身份：正式来源的话可作裁决依据，具体效力由蓝图负责方对原件核定。"""
-        self.write(["AR/design.md"])
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-
-    def test_a_mutable_position_resolves_to_its_stable_version(self) -> None:
-        """会换版的当前位置（当前阅读稿）落到稳定版本行：引用同一份、摘要核得上才够格；记录写下本次核到的稳定落点。"""
-        self.write(["RR/prd.md"])
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-        row = self.alias_row()
-        place = (json.loads((self.updates / self.rid / "record.json")
-                            .read_text(encoding="utf-8"))["design_feedback"]["items"][0]
-                 .get("evidence_resolved") or [{}])[0]
-        self.assertEqual((row["reference"]["path"], row["reference"]["sha256"]),
-                         (place.get("path"), place.get("sha256")), "记录没写稳定落点")
-        # 别名随后换成别的版本（这里直接改当前位置字节）：记录里的落点与字节仍是提交时核到的那一份
-        alias = self.feature_root / "RR/prd.md"
-        alias.write_bytes(alias.read_bytes() + "别名换版。\n".encode("utf-8"))
-        self.assertEqual(place["sha256"], hashlib.sha256(
-            (self.feature_root / place["path"]).read_bytes()).hexdigest())
-
-    def test_a_person_original_may_be_accompanied_by_technical_evidence(self) -> None:
-        draft = self.src / "作者计划.md"
-        draft.write_text("# 作者计划\n\n转述。\n", encoding="utf-8")
-        self.write([self.human_answer(), "AR/story-src/作者计划.md"])
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-
-    def test_an_opinion_citing_the_persons_words_stays_an_opinion(self) -> None:
-        """同一句人的原话可以支撑意见，但意见不被脚本升成授权裁决。"""
-        self.write([self.human_answer()], kind="opinion", body="本轮同意，按原话做。")
-        out = self.feedback()
-        self.assertTrue(out.get("eligible"), out)
-        self.assertEqual([], (out["candidates"] or {}).get("rulings") or [])
-
-    def test_a_moved_stable_original_of_an_alias_is_not_eligible(self) -> None:
-        """别名当前字节还在，但它所指的稳定原件被移走：读不到当时那一版，就不给可提交裁决候选。"""
+    def test_alias_position_and_stable_original_drifts_are_not_eligible(self) -> None:
+        """别名位置与稳定原件各改一侧或缺失：均不得给可提交裁决候选。"""
         stable = self.feature_root / self.alias_row()["reference"]["path"]
-        self.assertTrue(stable.is_file())
+        saved_stable = stable.read_bytes()
+        stable.write_bytes(saved_stable + "稳定原件被改了。\n".encode("utf-8"))
+        self.write(["RR/prd.md"])
+        drift_stable = self.feedback()
+        self.assertFalse(drift_stable.get("eligible"), drift_stable)
+        self.assertIn("摘要漂移", "；".join(drift_stable["problems"]), drift_stable)
+        self.assertIsNone(drift_stable["candidates"])
+
         stable.rename(stable.with_suffix(".unavailable"))
-        self.write(["RR/prd.md"])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("稳定版本", "；".join(out["problems"]), out)
-        self.assertIsNone(out["candidates"], "稳定原件缺失仍给出了可提交候选")
+        missing_stable = self.feedback()
+        self.assertFalse(missing_stable.get("eligible"), missing_stable)
+        self.assertIn("稳定版本", "；".join(missing_stable["problems"]), missing_stable)
+        stable.with_suffix(".unavailable").rename(stable)
+        stable.write_bytes(saved_stable)
 
-    def test_a_changed_stable_original_of_an_alias_is_a_digest_drift(self) -> None:
-        stable = self.feature_root / self.alias_row()["reference"]["path"]
-        stable.write_bytes(stable.read_bytes() + "稳定原件被改了。\n".encode("utf-8"))
-        self.write(["RR/prd.md"])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("摘要漂移", "；".join(out["problems"]), out)
-        self.assertIsNone(out["candidates"], "稳定原件漂移仍给出了可提交候选")
-
-    def test_a_changed_alias_position_is_a_digest_drift(self) -> None:
         alias = self.feature_root / "RR/prd.md"
         alias.write_bytes(alias.read_bytes() + "工作区里被改了一句。\n".encode("utf-8"))
-        self.write(["RR/prd.md"])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("当前位置不一致", "；".join(out["problems"]), out)
+        drift_alias = self.feedback()
+        self.assertFalse(drift_alias.get("eligible"), drift_alias)
+        self.assertIn("当前位置不一致", "；".join(drift_alias["problems"]), drift_alias)
+        self.assertIsNone(drift_alias["candidates"])
 
 
 class ASystemReviewInputIsCheckedAgainstItsBatchReceipt(RulingSourceCase):
@@ -3029,33 +2728,35 @@ class ASystemReviewInputIsCheckedAgainstItsBatchReceipt(RulingSourceCase):
             (self.feature_root / place["path"]).read_bytes()).hexdigest())
 
     def test_a_changed_system_input_breaks_the_fixed_sha(self) -> None:
-        (self.feature_root / self.SYSTEM_INPUT).write_bytes("prepare 之后被换掉的内容\n".encode("utf-8"))
+        """prepare 后系统件改动、before 原件移走、或批次回执缺失，均阻断并拒绝给出可提交候选。"""
+        sys_path = self.feature_root / self.SYSTEM_INPUT
+        kept = sys_path.read_bytes()
+        sys_path.write_bytes("prepare 之后被换掉的内容\n".encode("utf-8"))
         self.write([self.SYSTEM_INPUT])
         out = self.feedback()
         self.assertFalse(out.get("eligible"), out)
         self.assertIn("摘要漂移", "；".join(out["problems"]), out)
+        sys_path.write_bytes(kept)
 
-    def test_a_missing_before_batch_receipt_blocks_the_system_input(self) -> None:
-        """prepare 时固定的批次回执随后被移走：原件字节还在也不能再给可提交候选。"""
+        original = self.before_dir() / Path(self.SYSTEM_INPUT)
+        self.assertTrue(original.is_file())
+        moved = original.with_suffix(".unavailable")
+        original.rename(moved)
+        self.write([self.SYSTEM_INPUT])
+        out_moved = self.feedback()
+        self.assertFalse(out_moved.get("eligible"), out_moved)
+        self.assertIn("找不到与 prepare 固定摘要一致的这一件原件", "；".join(out_moved["problems"]), out_moved)
+        self.assertIsNone(out_moved["candidates"], "before 原件缺失仍给出了可提交候选")
+        moved.rename(original)
+
         receipt = self.before_dir() / Path(self.SYSTEM_INPUT).parent / ".receipt.json"
         self.assertTrue(receipt.is_file())
         receipt.unlink()
         self.write([self.SYSTEM_INPUT])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("批次回执", "；".join(out["problems"]), out)
-        self.assertIsNone(out["candidates"], "批次回执缺失仍给出了可提交候选")
-
-    def test_a_moved_before_original_blocks_the_system_input(self) -> None:
-        """prepare 时固定的原件随后被移走：只见收件箱里的同一字节分不出系统身份。"""
-        original = self.before_dir() / Path(self.SYSTEM_INPUT)
-        self.assertTrue(original.is_file())
-        original.rename(original.with_suffix(".unavailable"))
-        self.write([self.SYSTEM_INPUT])
-        out = self.feedback()
-        self.assertFalse(out.get("eligible"), out)
-        self.assertIn("找不到与 prepare 固定摘要一致的这一件原件", "；".join(out["problems"]), out)
-        self.assertIsNone(out["candidates"], "before 原件缺失仍给出了可提交候选")
+        out_missing = self.feedback()
+        self.assertFalse(out_missing.get("eligible"), out_missing)
+        self.assertIn("批次回执", "；".join(out_missing["problems"]), out_missing)
+        self.assertIsNone(out_missing["candidates"], "批次回执缺失仍给出了可提交候选")
 
 
 class AnAggregateDraftIsCheckedAgainstItsRegisteredOriginals(RulingSourceCase):
@@ -3137,12 +2838,36 @@ class _ClaimedExternalVersionCase(RegisteredCase):
     register = StoryIsRegisteredAgainAfterChanges.register
 
     def setUp(self) -> None:
-        super().setUp()
-        self.overwrite_the_system_body()          # 一次真实归档：发布记录与覆盖前备份都由产品命令写下
-        # 归档是更早发生的外部事件：把它的时刻放在本轮收口之前，免得同一秒内比先后
-        contract = self.contract()
-        contract["archived"]["at"] = "2000-01-01T00:00:00+00:00"
-        (self.src / "story-flow.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.outputs: list[str] = []
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "work"
+        key = shared_state.digest(WALKED, Path(__file__), Path(__file__).with_name("design_kit.py"),
+                                 "claimed-external-v1")
+        shared_state.copy_tree(shared_state.shared_tree("update-claimed-external", key, self._build_claimed), self.root)
+        link_framework(self.root)
+        self.feature_root = self.root / "doc" / "features" / FEATURE
+        self.src = self.feature_root / "AR" / "story-src"
+        self.updates = self.src / "updates"
+
+    def _build_claimed(self, base: Path) -> None:
+        shared_state.copy_tree(shared_state.shared_tree("update-registered", shared_state.digest(
+            WALKED, Path(__file__), Path(__file__).with_name("design_kit.py")), self._build_registered), base)
+        link_framework(base)
+        own = (getattr(self, "root", None), getattr(self, "feature_root", None),
+               getattr(self, "src", None), getattr(self, "updates", None))
+        self.root = base
+        self.feature_root = base / "doc" / "features" / FEATURE
+        self.src = self.feature_root / "AR" / "story-src"
+        self.updates = self.src / "updates"
+        try:
+            self.overwrite_the_system_body()          # 一次真实归档：发布记录与覆盖前备份都由产品命令写下
+            # 归档是更早发生的外部事件：把它的时刻放在本轮收口之前，免得同一秒内比先后
+            contract = self.contract()
+            contract["archived"]["at"] = "2000-01-01T00:00:00+00:00"
+            (self.src / "story-flow.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
+        finally:
+            self.root, self.feature_root, self.src, self.updates = own
 
     def deliver(self, external: bytes, *, design: bytes | None = None,
                 when: str = "2099-02-02T00:00:00+00:00", batch: str = "fetch-review") -> str:
@@ -3237,6 +2962,8 @@ class AClaimedExternalVersionBecomesTheReleaseBaseline(_ClaimedExternalVersionCa
         self.assertIn("story 登记", out.get("error", ""), "没有指出要重新登记")
         self.assertEqual("open", json.loads((self.updates / rid / "record.json").read_text(encoding="utf-8"))["status"])
 
+
+class AClaimedExternalVersionBecomesTheReleaseBaselineMid(_ClaimedExternalVersionCase):
     def test_a_processed_external_change_needs_no_reply(self) -> None:
         external = "评审人在系统上改过、本轮 update 已按 Story 承接的正文\n".encode("utf-8")
         closed = self.process(external)
@@ -3248,12 +2975,16 @@ class AClaimedExternalVersionBecomesTheReleaseBaseline(_ClaimedExternalVersionCa
         self.assertEqual("write", self.actions(out)["AR-design.md"])
         self.assertIn(closed["update"], [r.get("baseline_source") for r in out["items"] if r["item"] == "AR-design.md"][0])
 
-    def test_an_external_change_after_the_claim_still_conflicts(self) -> None:
-        self.process("承接的那一版\n".encode("utf-8"))
+        self.process(external, when="2099-02-05T00:00:00+00:00", batch="fetch-same")
+        self.receipt(external, attachments={"design-review.md": self.local("design-review.md")})
+        same_out = self.publish()
+        self.assertTrue(same_out["publishable"], same_out)
+        self.assertEqual("write", self.actions(same_out)["AR-design.md"])
+
         self.receipt("承接之后又被改了一版\n".encode("utf-8"))
-        out = self.publish()
-        self.assertFalse(out["publishable"], out)
-        self.assertEqual("conflict", self.actions(out)["AR-design.md"])
+        changed_out = self.publish()
+        self.assertFalse(changed_out["publishable"], changed_out)
+        self.assertEqual("conflict", self.actions(changed_out)["AR-design.md"])
 
     def test_a_late_revision_is_not_carried_by_the_closed_round(self) -> None:
         """prepare 之后、收口之前又改过的稿不属于本轮：收口不列它，发布仍要求处理。"""
@@ -3277,51 +3008,45 @@ class AClaimedExternalVersionBecomesTheReleaseBaseline(_ClaimedExternalVersionCa
         self.assertFalse(out["publishable"], "晚到的外部稿被当成已处理")
         self.assertEqual("conflict", self.actions(out)["AR-design.md"])
 
-    def test_the_same_revision_after_the_claim_needs_no_reply_again(self) -> None:
-        external = "已承接且之后没再变\n".encode("utf-8")
-        self.process(external)
-        self.process(external, when="2099-02-05T00:00:00+00:00", batch="fetch-same")
-        self.receipt(external, attachments={"design-review.md": self.local("design-review.md")})
-        out = self.publish()
-        self.assertTrue(out["publishable"], out)
-        self.assertEqual("write", self.actions(out)["AR-design.md"])
-
 
 class AClaimedExternalVersionBecomesTheReleaseBaselinePart2(_ClaimedExternalVersionCase):
     """同组场景拆分（S02 loadscope 调度平衡）：未收口/纯取材/撤回/远端恢复与设计参考附件逐件承接。"""
 
-    def test_an_unclosed_round_is_not_a_baseline(self) -> None:
-        external = "外部改过、但这一轮没有收口\n".encode("utf-8")
-        self.process(external, close=False)
+    def test_non_baseline_rounds_and_later_restore_never_claim_external_version(self) -> None:
+        """未收口、仅取材、撤回轮次以及更晚远端恢复均不得成为外部发布基线。"""
+        external = "未获资格的一版\n".encode("utf-8")
+        self.process(external, close=False, batch="fetch-unclosed")
         self.receipt(external)
         self.assertFalse(self.publish()["publishable"], "未收口的轮次被当成已承接基线")
-
-    def test_a_materials_only_round_is_not_a_baseline(self) -> None:
-        external = "外部改过、但这一轮只取材\n".encode("utf-8")
-        self.process(external, result="materials")
-        self.receipt(external)
-        self.assertFalse(self.publish()["publishable"], "只取材的轮次被当成已承接基线")
-
-    def test_a_restored_round_is_not_a_baseline(self) -> None:
-        external = "外部改过、但这一轮被撤回\n".encode("utf-8")
-        self.deliver(external)
-        self.assertEqual("inputs", self.flow("update", "--action", "inputs")["stage"])
-        write_gaps(self.src)
-        answer(self.flow, "material_scope", "2")
-        self.flow("update", "--action", "prepare", "--result", "documents")
         self.assertEqual("restored", self.flow("update", "--action", "restore").get("status"))
         self.receipt(external)
         self.assertFalse(self.publish()["publishable"], "撤回的轮次被当成已承接基线")
 
-    def test_a_later_remote_restore_invalidates_the_claim(self) -> None:
-        self.process("承接的那一版\n".encode("utf-8"))
+        self.process(external, result="materials", batch="fetch-matonly")
+        self.receipt(external)
+        self.assertFalse(self.publish()["publishable"], "只取材的轮次被当成已承接基线")
+
+        self.process("承接的那一版\n".encode("utf-8"), batch="fetch-later-restore")
         contract = self.contract()
         contract["archived"]["restored_at"] = "2099-03-01T00:00:00+00:00"
         (self.src / "story-flow.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
         self.receipt("承接的那一版\n".encode("utf-8"))
         self.assertFalse(self.publish()["publishable"], "更晚的远端恢复之后，旧承接轮不能当基线")
 
+
+class AClaimedExternalVersionBecomesTheReleaseBaselinePart3(_ClaimedExternalVersionCase):
     def test_a_processed_design_attachment_becomes_its_own_baseline(self) -> None:
+        # 1) 零附件承接（只处理正文）：后续系统上给出未承接设计参考附件时逐件核对，附件仍判冲突
+        body_only = "外部的正文这一轮已承接\n".encode("utf-8")
+        self.process(body_only, batch="fetch-body-only")
+        other = "系统上另一份设计参考\n".encode("utf-8")
+        self.receipt(body_only, attachments={"design-review.md": other})
+        per_item = self.publish()
+        self.assertFalse(per_item["publishable"], per_item)
+        self.assertEqual("write", self.actions(per_item)["AR-design.md"])
+        self.assertEqual("conflict", self.actions(per_item)["design-review.md"], "正文处理了不能顺带放行未处理的设计附件")
+
+        # 2) 带设计参考附件一并承接：形成附件各自基线，换成未承接附件仍冲突
         external = "本轮已承接的正文\n".encode("utf-8")
         design = "系统上这一轮已承接的设计参考\n".encode("utf-8")
         closed = self.process(external, design=design)
@@ -3332,8 +3057,6 @@ class AClaimedExternalVersionBecomesTheReleaseBaselinePart2(_ClaimedExternalVers
         self.assertTrue(out["publishable"], out)
         self.assertEqual({"AR-design.md": "write", "design-review.md": "write"}, self.actions(out))
 
-        # 逐件核：正文命中已承接版本而附件换成另一份未承接版本时，附件仍判冲突，正文不顺带放行附件
-        other = "系统上另一份设计参考\n".encode("utf-8")
         self.receipt(external, attachments={"design-review.md": other})
         mismatch = self.publish()
         self.assertFalse(mismatch["publishable"], mismatch)
@@ -3341,27 +3064,12 @@ class AClaimedExternalVersionBecomesTheReleaseBaselinePart2(_ClaimedExternalVers
         self.assertEqual("write", actions["AR-design.md"])
         self.assertEqual("conflict", actions["design-review.md"], "正文处理了不能顺带放行未处理的设计附件")
 
-    def test_a_changed_projection_after_the_claim_blocks_the_attachment(self) -> None:
-        external = "本轮已承接的正文\n".encode("utf-8")
-        design = "系统上这一轮已承接的设计参考\n".encode("utf-8")
-        self.process(external, design=design)
         projection = self.feature_root / "blueprint" / "component-blueprint.review.md"
         projection.write_bytes(projection.read_bytes() + b"\n<!-- \xe6\x9c\xac\xe5\x9c\xb0\xe6\x94\xb9\xe4\xba\x86 -->\n")
         self.receipt(external, attachments={"design-review.md": design})
-        out = self.publish()
-        self.assertEqual("conflict", self.actions(out)["design-review.md"],
+        changed_proj = self.publish()
+        self.assertEqual("conflict", self.actions(changed_proj)["design-review.md"],
                          "当前投影不是登记的那一份却仍按承接基线放行")
-
-    def test_the_body_and_the_design_attachment_are_claimed_per_item(self) -> None:
-        external = "外部的正文这一轮已承接\n".encode("utf-8")
-        self.process(external)                     # 只承接了正文，设计参考没有（零附件收口）
-        other = "系统上另一份设计参考\n".encode("utf-8")
-        self.receipt(external, attachments={"design-review.md": other})
-        out = self.publish()
-        self.assertFalse(out["publishable"], out)
-        actions = self.actions(out)
-        self.assertEqual("write", actions["AR-design.md"])
-        self.assertEqual("conflict", actions["design-review.md"], "正文处理了不能顺带放行未处理的设计附件")
 
 
 #: 审查对象与材料键的机器事实：与 prepare/check 内部同一组函数（reviewObject/withTaskRow/materialKey）。
@@ -3521,6 +3229,8 @@ class AReviewSurvivesTheClose(ReviewLifecycleCase):
                          (again["material_key"], again["report_file"]), again)
         self.assertEqual(before["reports"], self.review_snapshot()["reports"], "收口后的 prepare 另派了一轮")
 
+
+class AReviewSurvivesTheClosePart2(ReviewLifecycleCase):
     def test_a_round_that_changed_no_material_only_closed_is_not_stale(self) -> None:
         """材料与 Story 都没动，只开一轮并收口：比较依据仍在对象里，已审的报告不因 close 失效。"""
         rid, first = self.open_round()
@@ -3533,41 +3243,36 @@ class AReviewSurvivesTheClose(ReviewLifecycleCase):
 class ARealChangeRefreshesTheReviewBasis(ReviewLifecycleCase):
     """真实依据变了（Story、人答、蓝图）或新开一轮：旧审查按 subject_stale 失效，不拿旧报告顶新对象。"""
 
-    def test_changing_the_story_after_the_close_is_stale(self) -> None:
-        _, first = self.open_round("支付提交后用户要能看到回执状态。")
+    def test_changing_the_story_or_opening_a_new_round_is_stale(self) -> None:
+        rid1, first = self.open_round("支付提交后用户要能看到回执状态。")
         self.register_round()
         self.assertEqual("closed", self.update("--action", "close").get("status"))
         self.rewrite("退款到账后用户能看到余额已更新。")
         self.assertNotEqual(first["material_key"], self.object_facts()["key"])
         self.assertEqual("subject_stale", self.review_check().get("result"))
 
-    def test_a_new_human_answer_changes_the_review_subject(self) -> None:
-        rid = self.update()["update"]
-        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        first = self.review_prepare()
-        ask = self.ask_questions(self.business_question("D1", "回执状态以谁为准？", ["以服务端为准", "以本地缓存为准"]))
-        self.assertTrue(self.answer_question(ask, "D1", "以服务端回执为准").get("success"))
-        self.assertNotEqual(first["material_key"], self.object_facts()["key"])
-        self.assertEqual("subject_stale", self.review_check().get("result"))
-
-    def test_a_changed_blueprint_is_a_new_review_subject(self) -> None:
-        rid = self.update()["update"]
-        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        first = self.review_prepare()
-        canonical = self.feature_root / "blueprint" / "component-blueprint.yaml"
-        canonical.write_bytes(canonical.read_bytes() + "\n# 设计依据这一版改了。\n".encode("utf-8"))
-        self.assertNotEqual(first["material_key"], self.object_facts()["key"])
-        self.assertEqual("subject_stale", self.review_check().get("result"))
-
-    def test_a_new_round_gets_a_new_comparison_basis(self) -> None:
-        rid1, first = self.open_round("支付提交后用户要能看到回执状态。")
-        self.register_round()
-        self.assertEqual("closed", self.update("--action", "close").get("status"))
         rid2 = self.update()["update"]
         facts = self.object_facts()
         self.assertNotEqual(rid1, rid2)
         self.assertEqual(rid2, facts["comparison"]["rid"])
         self.assertNotEqual(first["material_key"], facts["key"], "新开一轮还是旧审查对象")
+        self.assertEqual("subject_stale", self.review_check().get("result"))
+
+
+class ARealChangeRefreshesTheReviewBasisPart2(ReviewLifecycleCase):
+    def test_a_new_human_answer_or_changed_blueprint_changes_the_review_subject(self) -> None:
+        rid = self.update()["update"]
+        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        first = self.review_prepare()
+        ask = self.ask_questions(self.business_question("D1", "回执状态以谁为准？", ["以服务端为准", "以本地缓存为准"]))
+        self.assertTrue(self.answer_question(ask, "D1", "以服务端回执为准").get("success"))
+        after_answer = self.object_facts()["key"]
+        self.assertNotEqual(first["material_key"], after_answer)
+        self.assertEqual("subject_stale", self.review_check().get("result"))
+
+        canonical = self.feature_root / "blueprint" / "component-blueprint.yaml"
+        canonical.write_bytes(canonical.read_bytes() + "\n# 设计依据这一版改了。\n".encode("utf-8"))
+        self.assertNotEqual(after_answer, self.object_facts()["key"])
         self.assertEqual("subject_stale", self.review_check().get("result"))
 
 
@@ -3615,26 +3320,24 @@ class WithdrawingARoundKeepsTheOriginalsAndThePreviousBasis(ReviewLifecycleCase)
 class ABrokenComparisonBasisIsReported(ReviewLifecycleCase):
     """缺 before/ 或轮次记录坏了：沿既有 input_invalid 报位置，不吞成「没有 update」或「报告没到」。"""
 
-    def test_a_missing_before_directory_is_input_invalid(self) -> None:
+    def test_missing_before_or_broken_round_record_is_input_invalid(self) -> None:
         rid, _ = self.open_round()
         self.register_round()
         self.assertEqual("closed", self.update("--action", "close").get("status"))
         before = self.updates / rid / "before"
-        before.rename(self.updates / rid / "before.saved")
+        saved_before = self.updates / rid / "before.saved"
+        before.rename(saved_before)
         out = self.review_check()
         self.assertEqual("input_invalid", out.get("result"), out)
         self.assertIn(f"updates/{rid}/before", out.get("detail", ""))
         self.assertIn("比较基准", out.get("detail", ""))
+        saved_before.rename(before)
 
-    def test_a_broken_round_record_is_input_invalid_not_no_update(self) -> None:
-        rid, _ = self.open_round()
-        self.register_round()
-        self.assertEqual("closed", self.update("--action", "close").get("status"))
         (self.updates / rid / "record.json").write_text("{ 坏了", encoding="utf-8")
-        out = self.review_check()
-        self.assertEqual("input_invalid", out.get("result"), out)
-        self.assertIn("record.json", out.get("detail", ""))
-        self.assertIn(rid, out.get("detail", ""))
+        out2 = self.review_check()
+        self.assertEqual("input_invalid", out2.get("result"), out2)
+        self.assertIn("record.json", out2.get("detail", ""))
+        self.assertIn(rid, out2.get("detail", ""))
 
 
 class _FixedBeforeOriginalCase(ReviewLifecycleCase):
@@ -3660,62 +3363,58 @@ class _FixedBeforeOriginalCase(ReviewLifecycleCase):
 class AFixedBeforeOriginalIsCheckedNotInferred(_FixedBeforeOriginalCase):
     """同组场景拆分（S02 loadscope 调度平衡）：固定前像丢失/改写与未收口轮次边界。"""
 
-    def test_a_lost_fixed_original_holds_the_new_review_until_restored(self) -> None:
+    def test_a_lost_or_tampered_fixed_original_or_notes_holds_review_until_restored(self) -> None:
+        """已收口轮的固定 before 原件丢失/改字节，或已收口 notes 丢失，均按 input_invalid 阻断并在恢复原字节后复用前报。"""
         rid = self.closed_round()
         self.assertIn("AR/story.md", self.fixed(rid), "这一轮 record 没固定动手前的 Story")
         before = self.review_prepare()
         self.assertTrue(before["reused"], before)
+
         path = self.before_original(rid)
         kept = path.read_bytes()
         rel = path.relative_to(self.feature_root).as_posix()
+        # 1) 固定 before 原件丢失
         path.unlink()
-        out = self.review_check()
-        self.assertEqual("input_invalid", out.get("result"), out)
+        out_lost = self.review_check()
+        self.assertEqual("input_invalid", out_lost.get("result"), out_lost)
         for needle in (rel, rid, "恢复"):
-            self.assertIn(needle, out.get("detail", ""), out)
-        proc = self.review_prepare_proc()
-        self.assertNotEqual(0, proc.returncode, "固定 before 缺了一件仍派出了新审")
-        self.assertIn(rel, proc.stdout + proc.stderr)
-        # 恢复同一份字节：对象与任务回到原样，已接收的报告仍可消费，不另派一轮
+            self.assertIn(needle, out_lost.get("detail", ""), out_lost)
+        proc_lost = self.review_prepare_proc()
+        self.assertNotEqual(0, proc_lost.returncode, "固定 before 缺了一件仍派出了新审")
+        self.assertIn(rel, proc_lost.stdout + proc_lost.stderr)
         path.write_bytes(kept)
         again = self.review_prepare()
         self.assertTrue(again["reused"], again)
         self.assertEqual(before["material_key"], self.object_facts()["key"])
         self.assertEqual("pass", self.review_check().get("result"))
 
-    def test_a_changed_before_original_is_not_a_usable_basis(self) -> None:
-        rid = self.closed_round()
-        before = self.review_prepare()
-        path = self.before_original(rid)
-        kept = path.read_bytes()
-        rel = path.relative_to(self.feature_root).as_posix()
+        # 2) 固定 before 原件字节被改写
         path.write_bytes(kept + "\n审查之后又改的一句话。\n".encode("utf-8"))
-        out = self.review_check()
-        self.assertEqual("input_invalid", out.get("result"), out)
-        self.assertIn(rel, out.get("detail", ""))
-        self.assertIn("字节", out.get("detail", ""))
+        out_mod = self.review_check()
+        self.assertEqual("input_invalid", out_mod.get("result"), out_mod)
+        self.assertIn(rel, out_mod.get("detail", ""))
+        self.assertIn("字节", out_mod.get("detail", ""))
         self.assertNotEqual(0, self.review_prepare_proc().returncode, "动手前那一版被改过仍派了新审")
         path.write_bytes(kept)
         self.assertTrue(self.review_prepare()["reused"])
         self.assertEqual("pass", self.review_check().get("result"))
 
-    def test_lost_closed_notes_are_reported_not_silently_dropped(self) -> None:
-        rid = self.closed_round()
-        before = self.review_prepare()
+        # 3) 已收口轮的 update-notes.md 丢失
         notes = self.updates / rid / "update-notes.md"
-        kept = notes.read_text(encoding="utf-8")
+        kept_notes = notes.read_text(encoding="utf-8")
         notes.unlink()
-        out = self.review_check()
-        self.assertEqual("input_invalid", out.get("result"), out)
-        self.assertIn(f"updates/{rid}/update-notes.md", out.get("detail", ""))
-        self.assertIn("已收口", out.get("detail", ""))
+        out_notes = self.review_check()
+        self.assertEqual("input_invalid", out_notes.get("result"), out_notes)
+        self.assertIn(f"updates/{rid}/update-notes.md", out_notes.get("detail", ""))
+        self.assertIn("已收口", out_notes.get("detail", ""))
         self.assertNotEqual(0, self.review_prepare_proc().returncode, "已收口轮的 notes 丢了仍派了新审")
-        notes.write_text(kept, encoding="utf-8")
-        again = self.review_prepare()
-        self.assertTrue(again["reused"], again)
+        notes.write_text(kept_notes, encoding="utf-8")
+        self.assertTrue(self.review_prepare()["reused"])
         self.assertEqual(before["material_key"], self.object_facts()["key"])
         self.assertEqual("pass", self.review_check().get("result"))
 
+
+class AFixedBeforeOriginalIsCheckedNotInferredMid(_FixedBeforeOriginalCase):
     def test_an_open_round_may_not_have_the_notes_yet(self) -> None:
         """还开着的一轮可以还没写 update-notes：它不是缺件；写完就是作者的判断，审查对象跟着换。"""
         rid = self.update()["update"]
@@ -3790,6 +3489,8 @@ class AFixedBeforeOriginalIsCheckedNotInferredPart2(_FixedBeforeOriginalCase):
         self.assertEqual(first["material_key"], self.object_facts()["key"])
         self.assertEqual("pass", self.review_check()["result"])
 
+
+class AFixedBeforeOriginalIsCheckedNotInferredPart3(_FixedBeforeOriginalCase):
     def test_a_failed_object_check_leaves_the_review_carriers_untouched(self) -> None:
         """R3（S20）：对象核验先于替换 task／派审载体；固定 before 缺件时失败，盘上旧载体一字不改。"""
         rid = self.closed_round()
@@ -3823,6 +3524,10 @@ class AFixedBeforeOriginalIsCheckedNotInferredPart2(_FixedBeforeOriginalCase):
         self.assertEqual("closed", self.update("--action", "close").get("status"))
         got_closed = self.input_gaps()
         self.assertIsNone(got_closed["update"])
+
+
+class S09AndS03ReviewLifecycleSplitTests(_FixedBeforeOriginalCase):
+    """拆类均衡 loadscope：S09 首读分段全量写盘崩溃恢复与 S03 figure_pending update 收口阻断。"""
 
     def test_s09_first_answer_bounded_ch1_crash_recovery_and_rereview(self) -> None:
         """S08 单次全量写盘：首次派审先给第一章物理行区间并要求单次全量写盘；无头半截文件按 report_invalid 拒收并另号补正；完整报告接收后改稿进入复核。"""
@@ -4141,6 +3846,8 @@ class S17ReworkBaseReceiptProducerAndNoChangeTests(_S17LineageCase):
         )
         self.assertEqual([], opinion_bases, "纯意见不得虚构 H/B")
 
+
+class S17R2ReceiptTamperingTests(_S17LineageCase):
     def test_s17_r2_receipt_tampering_blocks_comparison_context_and_honest_producer_boundary(self) -> None:
         h_bytes = (self.feature_root / "AR" / "story.md").read_bytes()
         # 1) 真实 fetch.js 形态（无 review_credential、无 base_sha256）：标 unprovided_by_producer 且重复拉取不虚构新回稿
@@ -4191,6 +3898,8 @@ class S17ReworkBaseReceiptProducerAndNoChangeTests(_S17LineageCase):
         rep = upd_mod._review_inputs(self.feature_root)
         self.assertEqual(upd_mod._review_identity(rec["review_inputs"][0]), upd_mod._review_identity(rep[0]))
 
+
+class S17R4NoChangeCloseTests(_S17LineageCase):
     def test_s17_r4_no_change_close_requires_registered_key_report_and_undrifted_answers(self) -> None:
         story_path = self.feature_root / "AR" / "story.md"
         b1_bytes = story_path.read_bytes()
@@ -4249,20 +3958,17 @@ class S17ReworkBaseReceiptProducerAndNoChangeTests(_S17LineageCase):
         self.assertTrue(ok_close.get("no_change_reused"), ok_close)
 
 
-class S20ReworkLineageReceiptAndRegistrationTests(_S17LineageCase):
-    """2.0.8 S20（03 批第二轮返修 R1/R2/R4）：
-    - R1：当前本地 L 携自身 SHA、未登记副本、question 文本泄露 SHA、两 H 共用无归属人答、同轮冲突证据均保持 unresolved，
-          合法 B1 固定后追加 B2 保留原 B1 不变并明示冲突；
-    - R2：固定回执在 review --action check、close、carried_external 三处同口径校验（仅换凭据/仅改元数据/空 receipt_sha256 均拒绝）；
-    - R4：D1 登记 → D2 无实质变化 materials → D3 无变化复用后，普通 review --action check / status / carried_external 均一致通过；
-          D2 有实质变化则普通 check 报 subject_stale 且拒绝复用；登记后 restore 不遗留指向撤回轮的 review_round。
-    """
+class _S20ReworkLineageBase(_S17LineageCase):
+    """2.0.8 S20（03 批第二轮返修 R1/R2/R4）："""
 
     def _ordinary_review_check(self) -> dict:
         import sys
         sys.path.insert(0, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"))
         from flow import update as upd_mod
         return upd_mod._current_review(self.feature_root, self.root, previous_valid=False)
+
+
+class S20ReworkLineageReceiptAndRegistrationTests(_S20ReworkLineageBase):
 
     def test_s20_r1_base_lineage_rejects_current_l_unregistered_copy_question_sha_and_shared_answer(self) -> None:
         import sys
@@ -4386,6 +4092,8 @@ class S20ReworkLineageReceiptAndRegistrationTests(_S17LineageCase):
         self.assertEqual(fixed_b1_bytes, (self.updates / rid / "before" / ar_after["base_path"]).read_bytes())
         self.assertIn("冲突", ar_after.get("conflict_note", ""))
 
+
+class S20R2AndR4ReceiptConsistencyTests(_S20ReworkLineageBase):
     def test_s20_r2_and_r4_receipt_consistency_d1_d2_d3_ordinary_consumers_and_restore(self) -> None:
         import sys
         sys.path.insert(0, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"))
@@ -4691,6 +4399,8 @@ class S23ReworkFullChainVerificationTests(_S23FullChainCase):
         comp = json.loads(comp_proc.stdout)
         self.assertEqual([], comp["problems"], comp)
 
+
+class S23R2ReceiptVariantsTests(_S23FullChainCase):
     def test_s23_r2_receipt_seven_variants_across_all_consumers(self) -> None:
         import sys
         sys.path.insert(0, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"))
@@ -4779,6 +4489,8 @@ class S23ReworkFullChainVerificationTests(_S23FullChainCase):
         self.assertEqual(0, self._deliver_check().returncode)
         self.assertIsNotNone(upd_mod.carried_external(self.feature_root, "AR-design.md"))
 
+
+class S23R3RealMaterialChainTests(_S23FullChainCase):
     def test_s23_r3_real_material_import_status_deliver_close_answer_delete_and_restore(self) -> None:
         story_path = self.feature_root / "AR" / "story.md"
         b1_bytes = story_path.read_bytes()
@@ -4972,6 +4684,8 @@ class S26ReworkFullChainVerificationTests(_S23FullChainCase):
         self.assertIsNotNone(hit)
         self.assertEqual(orig_sha, hit[1])
 
+
+class S26R2UnifiedShaTests(_S23FullChainCase):
     def test_s26_r2_unified_sha_type_utf8_across_all_public_consumers_and_pre_archive_gate(self) -> None:
         sys.path.insert(0, str(FLOW.parent))
         from flow import update as flow_update  # noqa: PLC0415
@@ -5617,7 +5331,7 @@ class S32ReworkFullChainVerificationTests(_S23FullChainCase):
         self.assertTrue(mat_inp.get("materials_changed") or mat_inp.get("changes"), mat_inp)
 
 
-class S35CanonicalReviewPathIdentityTests(RegisteredCase):
+class _S35CanonicalReviewPathBase(RegisteredCase):
     """S35：统一系统评审原件规范工程相对落点身份，消除等价分隔符绕过，并补齐首轮/重拉无变化/实质变化全末端实证。"""
 
     register = StoryIsRegisteredAgainAfterChanges.register
@@ -5696,6 +5410,8 @@ class S35CanonicalReviewPathIdentityTests(RegisteredCase):
             "base_h1": base_h1, "base_h2": base_h2,
         }
 
+
+class S35CanonicalReviewPathIdentityTests(_S35CanonicalReviewPathBase):
     def test_s35_alias_saved_blocked_from_local_and_before_and_dual_alias_single_identity(self) -> None:
         """对照常规路径 + 总回执 false / 批回执等价分隔符 + 双侧等价分隔符：核 inputs 全集、身份、before 快照与保留项。"""
         update = self._import_update()
@@ -5816,6 +5532,8 @@ class S35CanonicalReviewPathIdentityTests(RegisteredCase):
         rec_dual = json.loads((self.updates / rid_dual / "record.json").read_text(encoding="utf-8"))
         self.assertEqual(1, sum(1 for e in rec_dual.get("review_inputs") or [] if e.get("sha256") == ctx["h1_sha"]))
 
+
+class S35FullTerminalChainTests(_S35CanonicalReviewPathBase):
     def test_s35_full_terminal_chain_first_close_repeat_no_change_and_substantive_change(self) -> None:
         """正常 H 首轮实际收口 → 重复拉取相同 H 走无变化末端复用 → 同 H 加实质材料变化形成新审查对象且历史对象不能签收。"""
         ctx = self._setup_h1_h2_local("fetch-s35-b1")

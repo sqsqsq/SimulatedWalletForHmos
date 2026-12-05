@@ -35,18 +35,14 @@ import run_multi_case as rmc  # noqa: E402
 
 
 class CaseConfigIsOptional(unittest.TestCase):
-    """`after_initial` 不配就是普通单终点——既有用例一个字节不用改。"""
+    """`after_initial` 不配就是普通单终点，只接受 `update`。"""
 
-    def test_a_plain_case_has_no_second_segment(self) -> None:
-        plan = rmc.CasePlan("c", "AR1", "story", {"kind": "story", "delivery": "local"}, False, ())
-        self.assertEqual("", plan.after_initial)
-        self.assertIsNone(plan.as_dict()["after_initial"])
-
-    def test_only_update_is_accepted(self) -> None:
-        """值域一个字：别的写法当场拒绝，不要跑到一半才发现它没生效。"""
+    def test_after_initial_is_optional_and_accepts_only_update(self) -> None:
+        plain = rmc.CasePlan("c", "AR1", "story", {"kind": "story", "delivery": "local"}, False, ())
+        self.assertEqual(("", None), (plain.after_initial, plain.as_dict()["after_initial"]))
         self.assertIn("after_initial", (SCRIPTS / "run_multi_case.py").read_text(encoding="utf-8"))
-        plan = rmc.CasePlan("c", "AR1", "story", {"kind": "story", "delivery": "local"}, False, (), (), (), "update")
-        self.assertEqual("update", plan.as_dict()["after_initial"])
+        upd = rmc.CasePlan("c", "AR1", "story", {"kind": "story", "delivery": "local"}, False, (), (), (), "update")
+        self.assertEqual("update", upd.as_dict()["after_initial"])
 
 
 class TheSecondSegmentEndsOnTheContract(unittest.TestCase):
@@ -67,21 +63,18 @@ class TheSecondSegmentEndsOnTheContract(unittest.TestCase):
             body["update"] = update
         (self.src / "story-flow.json").write_text(json.dumps(body), encoding="utf-8")
 
-    def test_no_contract_is_not_a_finished_round(self) -> None:
-        got = rc.update_round("AR1")
-        self.assertFalse(got["readable"])
-        self.assertIsNone(got["last_closed"])
+    def test_update_round_contract_states(self) -> None:
+        """无契约不可读、开着轮次未收口、已收口轮次如实返回。"""
+        no_contract = rc.update_round("AR1")
+        self.assertEqual((False, None), (no_contract["readable"], no_contract["last_closed"]))
 
-    def test_an_open_round_is_not_finished(self) -> None:
         self.write_flow({"open": "20260920-100000"})
-        self.assertEqual("20260920-100000", rc.update_round("AR1")["open"])
-        self.assertIsNone(rc.update_round("AR1")["last_closed"])
+        opened = rc.update_round("AR1")
+        self.assertEqual(("20260920-100000", None), (opened["open"], opened["last_closed"]))
 
-    def test_a_closed_round_is_reported(self) -> None:
         self.write_flow({"open": None, "last_closed": "20260920-100000"})
-        got = rc.update_round("AR1")
-        self.assertIsNone(got["open"])
-        self.assertEqual("20260920-100000", got["last_closed"])
+        closed = rc.update_round("AR1")
+        self.assertEqual((None, "20260920-100000"), (closed["open"], closed["last_closed"]))
 
 
 class TheCheckpointNeedsAStoppedWorker(unittest.TestCase):
@@ -404,16 +397,14 @@ class LongPathsDoNotBreakTheRun(unittest.TestCase):
         (rc._long(leaf) / name).write_text("{}", encoding="utf-8")
         return root
 
-    def test_the_prefix_is_added_once_on_windows(self) -> None:
+    def test_prefix_and_digest_on_long_deep_tree(self) -> None:
+        """Windows 长路径前缀只加一次，且两侧摘要口径一致。"""
         p = rc._long(self.tmp)
         if os.name == "nt":
             self.assertTrue(str(p).startswith("\\\\?\\"))
             self.assertEqual(p, rc._long(p), "前缀加了两次")
         else:
             self.assertEqual(self.tmp, p)
-
-    def test_both_sides_agree_on_the_digest(self) -> None:
-        """两侧的摘要口径一致：不然「复制期间变没变」「目的地是不是同一份」判出两种答案。"""
         root = self.deep_tree()
         self.assertIsNotNone(rc._tree_digest(root))
         self.assertIsNotNone(rmc._tree_digest(root))
@@ -640,30 +631,25 @@ class ReportAdoptedMeansTheCurrentReportPassedAndWasTakenIn(unittest.TestCase):
         self.report(self.block(self.SUBJECT))
         self.assertTrue(self.review()["report_adopted"])
 
-    def test_no_report_on_disk_does_not(self) -> None:
+    def test_missing_mismatched_open_failing_or_prior_review_not_adopted(self) -> None:
+        """盘上无报告、subject 不符、阶段未闭环、终态块判 FAIL 或仅凭先审收口均不算已采纳。"""
         self.summary()
         self.assertFalse(self.review()["report_adopted"])
         self.assertEqual({"present": False}, self.review()["report"])
 
-    def test_a_report_for_another_subject_does_not(self) -> None:
-        self.summary()
         self.report(self.block(self.OTHER))
         self.assertFalse(self.review()["report_adopted"])
 
-    def test_an_open_failing_phase_does_not(self) -> None:
-        """评审复现的形态：open、FAIL、报告未验证、subject 是当前的、信号为空、没有报告。"""
-        self.summary(closure_status="open", verdict="FAIL", report_validity="UNVERIFIED")
-        self.assertFalse(self.review()["report_adopted"])
-
-    def test_a_failing_report_does_not(self) -> None:
-        self.summary()
         self.report(self.block(self.SUBJECT, "FAIL", "2"))
         self.assertFalse(self.review()["report_adopted"])
 
-    def test_closing_on_a_prior_review_does_not(self) -> None:
         self.summary(verifier_closure={"mode": "completed_with_prior_review"},
                      readiness_signals=[{"id": "semantic_not_reverified"}])
         self.report(self.block(self.SUBJECT))
+        self.assertFalse(self.review()["report_adopted"])
+
+        self.reports.joinpath(f"verifier.report.{self.SUBJECT}.md").unlink()
+        self.summary(closure_status="open", verdict="FAIL", report_validity="UNVERIFIED")
         self.assertFalse(self.review()["report_adopted"])
 
     def test_text_after_the_block_does_not_rewrite_it(self) -> None:
@@ -753,8 +739,8 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
                     subprocess.CompletedProcess([], code, out, err)))
         self.assertIsNone(rc._story_build_verdict(None), "启动异常也是没跑成")
 
-    def test_a_check_that_did_not_run_is_absent_not_failed(self) -> None:
-        """没跑成的不写进结果——缺席的门禁由现有语义判成 harness_incomplete，不是 gate_failed。"""
+    def test_a_check_that_did_not_run_is_absent_then_reruns_on_recovery(self) -> None:
+        """没跑成不写进 gates（记 diag not_run 且不缓存），恢复后下一次调用重查并写入结果。"""
         self.build = self.NOT_STARTED
         gates = self.run_gates()
         self.assertNotIn("story_build_check", gates)
@@ -763,19 +749,17 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
         self.assertIn("story_build_check",
                       set(rc.expected_gate_names("story", {"units": [], "responsible_phases": []})) - set(gates),
                       "缺席没有落到装置的账上")
-
-    def test_a_real_content_failure_stays_a_failure(self) -> None:
-        self.build = self.CONTENT_FAIL
-        self.assertEqual("fail", self.run_gates()["story_build_check"])
-
-    def test_the_same_inputs_are_checked_once(self) -> None:
-        first = self.run_gates()
-        self.assertEqual(1, self.calls)
-        self.assertEqual(first, self.run_gates(), "复用的结果与第一次不同")
-        self.assertEqual(1, self.calls, "输入一字未变，却又起了检查进程")
+        self.build = self.PASS
+        gates2 = self.run_gates()
+        self.assertEqual(2, self.calls, "输入没变，但上次没跑成，这次该重查")
+        self.assertEqual("pass", gates2["story_build_check"])
 
     def test_any_input_change_reruns(self) -> None:
-        """正文、侧车、检查器实现、与需求同根的蓝图以及工程配置变了都重跑——旧 PASS 不沿用。"""
+        """输入不变只检查一次；正文、侧车、检查器实现、蓝图与工程配置任一变化都重跑。"""
+        first = self.run_gates()
+        self.assertEqual(1, self.calls)
+        self.assertEqual(first, self.run_gates(), "输入未变却重复起检查或缓存结果不同")
+        self.assertEqual(1, self.calls, "输入一字未变，却又起了检查进程")
         (self.feature / "blueprint").mkdir(parents=True, exist_ok=True)
         changes = [
             ("doc/features/AR1/AR/story.md", None),
@@ -802,15 +786,6 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
         self.assertTrue(rel.startswith("doc/extensions/devops/base/"), f"gates.story_build 仍指向旧路径：{rel}")
         repo_root = Path(__file__).resolve().parents[2]
         self.assertTrue((repo_root / "demo" / rel).is_file(), f"demo 中不存在 gates.story_build：{rel}")
-
-    def test_a_run_that_did_not_finish_is_checked_again(self) -> None:
-        """没跑成那次不是业务结论，不缓存：环境恢复后下一次调用真的重查、拿到新结论。"""
-        self.build = self.NOT_STARTED
-        self.assertNotIn("story_build_check", self.run_gates())
-        self.build = self.PASS
-        gates = self.run_gates()
-        self.assertEqual(2, self.calls, "输入没变，但上次没跑成，这次该重查")
-        self.assertEqual("pass", gates["story_build_check"])
 
     def test_a_real_content_failure_is_reused(self) -> None:
         """有效的内容不通过是结论，输入没变就复用。"""
@@ -962,12 +937,12 @@ class TheInitialQuestionIsAnsweredInsideTheInitialSegment(unittest.TestCase):
         resumed = rc.wait_for_resume(self.out, feed, runlog, {}, turn=3, pending="归档送审还是进入 plan？")
         self.assertEqual({"reply": "1 归档送审"}, resumed, "回话没有交回第一段")
 
-    def test_the_second_checkpoint_only_takes_a_conclusion(self) -> None:
+    def test_update_checkpoint_or_promoted_initial_rejects_reply(self) -> None:
+        """第二检查点只收工；已 promoted 的第一段拒绝继续回话。"""
         got = self.reply("update_checkpoint")
         self.assertEqual(1, got["code"])
         self.assertIn("conclude", got["error"])
 
-    def test_a_promoted_first_segment_is_not_continued(self) -> None:
         record = {"case": "c", "status": rmc.WAITING_STATUS, "promotions": {"initial": {"status": "promoted"}}}
         suite = {"case_states": {"c": record}}
         with unittest.mock.patch.object(rmc, "load_suite", return_value=(Path(self._tmp.name), suite)), \

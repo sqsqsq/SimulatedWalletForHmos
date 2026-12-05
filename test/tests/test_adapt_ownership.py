@@ -259,8 +259,9 @@ class TheStatusViewOnlyReads(StatusCase):
         self.assertTrue(got["knowledge"]["counts"])
         self.assertTrue(got["knowledge"]["digest"].startswith("sha256:"))
 
-    def test_broken_knowledge_exits_one_with_the_file(self) -> None:
-        doc = yaml.safe_load(self.biz_manifest.read_text(encoding="utf-8"))
+    def test_broken_knowledge_and_unreadable_config_are_distinct_errors(self) -> None:
+        orig_manifest = self.biz_manifest.read_bytes()
+        doc = yaml.safe_load(orig_manifest.decode("utf-8"))
         doc["entries"].insert(0, {"path": "facts/gone.md", "enabled": True})
         self.biz_manifest.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
         code, got = self.status()
@@ -268,12 +269,12 @@ class TheStatusViewOnlyReads(StatusCase):
         self.assertEqual("FAIL", got["knowledge"]["status"])
         self.assertIn("facts/gone.md", "\n".join(got["knowledge"]["problems"]))
 
-    def test_an_unreadable_config_is_an_input_error(self) -> None:
+        self.biz_manifest.write_bytes(orig_manifest)
         (self.target / "framework.config.json").write_text("{坏了", encoding="utf-8")
-        code, got = self.status()
-        self.assertEqual(2, code, got)
-        self.assertEqual("config", got["error"]["category"])
-        self.assertIn("framework.config.json", got["error"]["message"])
+        code2, got2 = self.status()
+        self.assertEqual(2, code2, got2)
+        self.assertEqual("config", got2["error"]["category"])
+        self.assertIn("framework.config.json", got2["error"]["message"])
 
     def test_after_an_upgrade_the_items_follow_the_current_cursor(self) -> None:
         self.set_biz_cursor(None)
@@ -312,7 +313,7 @@ class TheStatusViewOnlyReads(StatusCase):
 class TheUpgradeFollowsTheVersionRecord(AdaptCase):
     """按演进记录（晚于目标 adapted_for 的条目）与只读检查决定问不问人；不越权写游标。"""
 
-    def test_newer_protocol_entries_are_listed_and_asked(self) -> None:
+    def test_newer_protocol_entries_and_baseline_cursor_follow_version_record(self) -> None:
         self.set_biz_cursor("1.9.6")
         self.commit("知识按 1.9.6 适配过")
         proc = self.adapt("--apply")
@@ -323,6 +324,21 @@ class TheUpgradeFollowsTheVersionRecord(AdaptCase):
             self.assertNotIn(older, proc.stdout, "已适配过的版本又列了一遍")
         self.assertEqual("1.9.6", yaml.safe_load(self.biz_manifest.read_text(encoding="utf-8")).get("adapted_for"))
 
+        self.set_biz_cursor(None)
+        self.commit("没写过 adapted_for")
+        proc2 = self.adapt("--apply")
+        self.assertEqual(0, proc2.returncode, self.out(proc2))
+        line = next(l for l in proc2.stdout.splitlines() if "按版本跟进：" in l)
+        knowledge = json.loads(line.split("按版本跟进：", 1)[1])["items"]["知识"]
+        self.assertEqual(
+            set(change_versions(PKG_DEVOPS, "知识")),
+            {i.split("：", 1)[0] for i in knowledge},
+            "没从知识基线起列全各版知识条目",
+        )
+        self.assertIn("停一次问人", proc2.stdout)
+        self.assertIn("条目是待判断的适配主题", proc2.stdout)
+        self.assertNotIn("adapted_for", yaml.safe_load(self.biz_manifest.read_text(encoding="utf-8")))
+
     def test_a_knowledge_breach_is_listed_and_asked(self) -> None:
         fact = next((self.knowledge / "facts").glob("*.md"))
         fact.write_text(fact.read_text(encoding="utf-8").replace("\nform:", "\nshape:", 1), encoding="utf-8")
@@ -332,22 +348,6 @@ class TheUpgradeFollowsTheVersionRecord(AdaptCase):
         self.assertIn('"status":"FAIL"', proc.stdout)
         self.assertIn(f"{fact.name} 的 frontmatter 缺 form", proc.stdout)
         self.assertIn("停一次问人", proc.stdout)
-
-    def test_a_target_without_adapted_for_starts_from_the_knowledge_baseline(self) -> None:
-        self.set_biz_cursor(None)
-        self.commit("没写过 adapted_for")
-        proc = self.adapt("--apply")
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        line = next(l for l in proc.stdout.splitlines() if "按版本跟进：" in l)
-        knowledge = json.loads(line.split("按版本跟进：", 1)[1])["items"]["知识"]
-        self.assertEqual(
-            set(change_versions(PKG_DEVOPS, "知识")),
-            {i.split("：", 1)[0] for i in knowledge},
-            "没从知识基线起列全各版知识条目",
-        )
-        self.assertIn("停一次问人", proc.stdout)
-        self.assertIn("条目是待判断的适配主题", proc.stdout)
-        self.assertNotIn("adapted_for", yaml.safe_load(self.biz_manifest.read_text(encoding="utf-8")))
 
 
 
@@ -456,16 +456,7 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
         self.assertIn("A  doc/usage.json", self.git("status", "--porcelain", "doc/usage.json").stdout)
         self.assertEqual(0, self.adapt("--check").returncode, self.out(self.adapt("--check")))
 
-    def test_an_existing_record_is_kept_byte_for_byte(self) -> None:
-        for text in ('{\n  "schema": 1,\n  "requirements": {}\n}\n', self.REAL):
-            with self.subTest(text=text[:20]):
-                self.record.write_text(text, encoding="utf-8")
-                proc = self.adapt("--apply")
-                self.assertEqual(0, proc.returncode, self.out(proc))
-                self.assertIn("已在且合法，保留未动", proc.stdout)
-                self.assertEqual(text, self.record.read_text(encoding="utf-8"))
-
-    def test_status_and_check_only_read(self) -> None:
+    def test_existing_record_kept_and_status_check_only_read(self) -> None:
         self.without_record()
         before = self.doc_listing()
         check = self.adapt("--check")
@@ -474,7 +465,15 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
         self.adapt("--status")
         self.assertEqual(before, self.doc_listing(), "检查命令建了文件、锁或临时文件")
 
-    def test_a_bad_record_stops_apply_before_anything_is_written(self) -> None:
+        for text in ('{\n  "schema": 1,\n  "requirements": {}\n}\n', self.REAL):
+            with self.subTest(text=text[:20]):
+                self.record.write_text(text, encoding="utf-8")
+                proc = self.adapt("--apply")
+                self.assertEqual(0, proc.returncode, self.out(proc))
+                self.assertIn("已在且合法，保留未动", proc.stdout)
+                self.assertEqual(text, self.record.read_text(encoding="utf-8"))
+
+    def test_bad_or_ignored_record_stops_apply_before_writing(self) -> None:
         for name, text in {
             "坏 JSON": "{ 坏了",
             "冲突标记": '<<<<<<< HEAD\n{"schema": 1}\n=======\n{}\n>>>>>>> b\n',
@@ -488,18 +487,19 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
                 self.assertIn("没有建立", self.out(proc))
                 self.assertEqual(text, self.record.read_text(encoding="utf-8"))
 
+        self.without_record()
+        exclude = self.target / ".git" / "info" / "exclude"
+        orig_exclude = exclude.read_text(encoding="utf-8")
+        exclude.write_text(orig_exclude + "\n/doc/usage.json\n", encoding="utf-8")
+        proc_ign = self.adapt("--apply")
+        self.assertEqual(1, proc_ign.returncode, self.out(proc_ign))
+        self.assertIn("仍被", proc_ign.stdout)
+        self.assertIn("未解决前适配不算完成", proc_ign.stdout)
+        exclude.write_text(orig_exclude, encoding="utf-8")
+
         # 缺失使用记录时由 --apply 建立空表并通过 --check
         self.without_record("空仓缺使用记录")
         self.assert_set_up(self.adapt("--apply"))
-
-    def test_an_ignored_record_is_not_called_a_finished_adaptation(self) -> None:
-        self.without_record()
-        exclude = self.target / ".git" / "info" / "exclude"
-        exclude.write_text(exclude.read_text(encoding="utf-8") + "\n/doc/usage.json\n", encoding="utf-8")
-        proc = self.adapt("--apply")
-        self.assertEqual(1, proc.returncode, self.out(proc))
-        self.assertIn("仍被", proc.stdout)
-        self.assertIn("未解决前适配不算完成", proc.stdout)
 
     def test_a_record_that_cannot_be_written_gives_the_one_repair(self) -> None:
         shell = _pick_runnable_shell()

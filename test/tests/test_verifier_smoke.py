@@ -162,19 +162,11 @@ class SmokeChainVerification(unittest.TestCase):
     def _ids(self, ws) -> dict:
         return {c["id"]: c["status"] for c in run_smoke.verify(ws, quiet=True)["checks"]}
 
-    def test_missing_subject_is_reported_as_no_request(self):
-        with tempfile.TemporaryDirectory() as d:
-            ws = self._ws(Path(d), summary_subject=None)
-            self.assertEqual("FAIL", self._ids(ws)["request_generated"])
-
-    def test_subject_mismatch_fails(self):
-        with tempfile.TemporaryDirectory() as d:
-            ws = self._ws(Path(d), report=self._good_report(OTHER))
-            self.assertEqual("FAIL", self._ids(ws)["subject_bound"])
-
     def test_a_bound_report_passes_the_binding_checks(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)
+            self.assertEqual("FAIL", self._ids(self._ws(base / "no-subject", summary_subject=None))["request_generated"])
+            self.assertEqual("FAIL", self._ids(self._ws(base / "mismatch", report=self._good_report(OTHER)))["subject_bound"])
             # 1) 没有落点：report_landing_declared FAIL（区别于有落点缺原件）
             no_landing = self._ids(self._ws(base / "no-landing", landing=False))
             self.assertEqual("FAIL", no_landing["report_landing_declared"])

@@ -41,13 +41,8 @@ class EveryPytestRunIsParallel(unittest.TestCase):
         affected = steps_of("affected", targets=["test_verify_entry.py"], keyword="parallel")[0][1]
         self.assertIn(str(REPO / "test" / "tests" / "test_verify_entry.py"), affected, "只写文件名时没落到 test/tests")
         self.assertEqual(["-k", "parallel"], affected[-2:])
-
-
-    def test_an_unknown_test_file_stops_before_running(self) -> None:
         with self.assertRaises(SystemExit):
             verify.affected_steps(["no_such_test.py"], None)
-
-    def test_full_supports_single_variable_worker_override(self) -> None:
         cmd = " ".join(steps_of("full", workers=12)[0][1])
         self.assertIn("-n 12 --dist loadscope", cmd)
 
@@ -179,9 +174,6 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
         self.assertEqual([], plan["unknown_paths"])
         self.assertEqual(2, len(plan["docs_exempt_paths"]))
         self.assertEqual([], steps_of("affected", changed=True, _affected_plan=plan))
-
-
-    def test_cli_flag_mutual_exclusion(self) -> None:
         with self.assertRaises(SystemExit):
             verify.main(["affected", "--changed", "test_verify_entry.py"])
         with self.assertRaises(SystemExit):

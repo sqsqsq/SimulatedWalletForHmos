@@ -238,7 +238,7 @@ class DesignQuestionsAreBoundToWhatWasAsked(HandoverCase):
         return out["ask"]
 
     def test_an_invalid_question_file_writes_nothing(self) -> None:
-        """缺必需字段 / 建议不在候选里：一次报全，不生成问法。"""
+        """缺必需字段 / 建议不在候选里 / 设计未开始：一次报全或拒绝，不生成问法。"""
         bad = self.questions({"item_id": "Q1", "question": "要不要重试？", "options": ["要"], "recommend": "不要"})
         (self.src / ".ask.json").unlink(missing_ok=True)
         proc = self.flow("status", "--questions-file", str(bad))
@@ -248,11 +248,10 @@ class DesignQuestionsAreBoundToWhatWasAsked(HandoverCase):
             self.assertIn(needle, error, error)
         self.assertFalse((self.src / ".ask.json").exists(), "形状不立住却写了问法")
 
-    def test_a_question_file_before_the_design_is_refused(self) -> None:
         (self.feature_root / "blueprint" / "component-blueprint.yaml").unlink()
-        proc = self.flow("status", "--questions-file", str(self.questions(self.item("Q1", "要不要重试？"))))
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("设计还没开始", json.loads(proc.stdout[proc.stdout.index("{"):])["error"])
+        proc2 = self.flow("status", "--questions-file", str(self.questions(self.item("Q1", "要不要重试？"))))
+        self.assertEqual(1, proc2.returncode)
+        self.assertIn("设计还没开始", json.loads(proc2.stdout[proc2.stdout.index("{"):])["error"])
 
     def test_one_reply_can_answer_two_questions_via_the_file(self) -> None:
         """同组多题共享 ask、幂等重装、部分答复保原序与稳定不碰撞编号、替换留痕，以及经 --replies-file 一次答两题。"""
@@ -498,17 +497,13 @@ class SystemSourcesGetTheNativeEnvelope(HandoverCase):
         self.assertEqual("invalid", bad_out.get("status"), bad_out)
         self.assertTrue(bad_out.get("issues"), bad_out)
 
-    def test_without_a_blueprint_the_component_must_be_given(self) -> None:
+    def test_component_follows_required_flag_or_existing_blueprint(self) -> None:
         system = self.seed_system()
         self.ready()
         proc = self.scope([item(system)])
         self.assertEqual(1, proc.returncode)
         self.assertIn("--component", json.loads(proc.stdout)["error"])
         self.assertFalse((self.feature_root / "blueprint").exists())
-
-    def test_an_existing_blueprint_decides_the_component(self) -> None:
-        system = self.seed_system()
-        self.ready()
         design_kit.install_blueprint(self.root, self.feature, ACCESS)
         doc = self.scoped([item(system)])
         self.assertTrue(doc["materialization"])
@@ -789,14 +784,25 @@ class TheSupportSourcesAreCollectedNatively(SourceIndexCase):
         self.assertEqual([], got["problems"])
         self.assertTrue(any(re.fullmatch(r"design(-[0-9a-f]{6})?-v1", v) for v in got["versions"]), got["versions"])
 
-    def test_a_fragment_that_is_not_in_the_file_is_named(self) -> None:
-        got = self.collect(self.blueprint(contract_ref=f"{self.sr}#没有这一节"))
-        self.assertTrue(any("contracts[c-sign]" in p and "fragment" in p for p in got["problems"]), got["problems"])
+    def test_support_source_faults_and_non_file_provenance(self) -> None:
+        """坏片段、未登记冲突出处、缺失工程文件逐项点名；非文件出处留给原生契约不误拦。"""
+        bad_frag = self.collect(self.blueprint(contract_ref=f"{self.sr}#没有这一节"))
+        self.assertTrue(any("contracts[c-sign]" in p and "fragment" in p for p in bad_frag["problems"]), bad_frag["problems"])
 
-    def test_an_unregistered_conflict_source_is_named(self) -> None:
         stray = f"{self.base}/.backups/local/SR/design-v9.md"
-        got = self.collect(self.blueprint(contract_ref=self.sr, conflict_ref=stray))
-        self.assertTrue(any("冲突依据" in p and stray in p for p in got["problems"]), got["problems"])
+        bad_conflict = self.collect(self.blueprint(contract_ref=self.sr, conflict_ref=stray))
+        self.assertTrue(any("冲突依据" in p and stray in p for p in bad_conflict["problems"]), bad_conflict["problems"])
+
+        bp_gone = self.blueprint(contract_ref=self.sr)
+        bp_gone["discovery"]["facts"] = [{"fact_id": "f-gone", "provenance": {"source_ref": "doc/missing-project-design.md#边界"}}]
+        gone = self.collect(bp_gone)
+        self.assertTrue(any("discovery.facts[f-gone]" in p and "doc/missing-project-design.md" in p and "不在" in p
+                            for p in gone["problems"]), gone["problems"])
+        self.assertEqual([], gone["projectFiles"])
+
+        bp_talk = self.blueprint(contract_ref=self.sr)
+        bp_talk["discovery"]["facts"] = [{"fact_id": "f-talk", "provenance": {"source_ref": "interview:2026-10-30-产品"}}]
+        self.assertEqual(([], []), (lambda g: (g["problems"], g["projectFiles"]))(self.collect(bp_talk)))
 
     def test_a_project_file_outside_the_requirement_enters_the_identity(self) -> None:
         doc = self.root / "doc" / "architecture" / "签约边界.md"
@@ -809,21 +815,6 @@ class TheSupportSourcesAreCollectedNatively(SourceIndexCase):
         self.assertEqual(["doc/architecture/签约边界.md"], [f["path"] for f in first["projectFiles"]])
         doc.write_text("# 签约边界\n\n钱包发起并确认签约。\n", encoding="utf-8")
         self.assertNotEqual(first["identity"], self.collect(bp)["identity"], "工程文件变了，来源身份没跟着变")
-
-    def test_a_missing_project_file_is_named(self) -> None:
-        """需求目录以外的工程相对路径不在：报出来源缺口，不当作非文件出处静默留下。"""
-        bp = self.blueprint(contract_ref=self.sr)
-        bp["discovery"]["facts"] = [{"fact_id": "f-gone", "provenance": {"source_ref": "doc/missing-project-design.md#边界"}}]
-        got = self.collect(bp)
-        self.assertTrue(any("discovery.facts[f-gone]" in p and "doc/missing-project-design.md" in p and "不在" in p
-                            for p in got["problems"]), got["problems"])
-        self.assertEqual([], got["projectFiles"])
-
-    def test_a_non_file_provenance_is_left_to_the_native_contract(self) -> None:
-        bp = self.blueprint(contract_ref=self.sr)
-        bp["discovery"]["facts"] = [{"fact_id": "f-talk", "provenance": {"source_ref": "interview:2026-10-30-产品"}}]
-        got = self.collect(bp)
-        self.assertEqual(([], []), (got["problems"], got["projectFiles"]))
 
 
 class ADesignRecordIsADesignSource(SourceIndexCase):
@@ -869,25 +860,22 @@ class ADesignRecordIsADesignSource(SourceIndexCase):
                 got = self.collect(self.with_node(stray, kind=kind))
                 self.assertTrue(any(stray in p and "不是需求" in p for p in got["problems"]), got["problems"])
 
-    def test_a_missing_record_and_a_bad_fragment_are_named(self) -> None:
+    def test_a_missing_record_bad_fragment_and_wrong_role_are_named(self) -> None:
         missing = f"{self.base}/blueprint/没有这份.md"
         got = self.collect(self.with_node(missing))
         self.assertTrue(any("设计记录" in p and missing in p for p in got["problems"]), got["problems"])
         got = self.collect(self.with_node(f"{self.base}/{self.RECORD}#没有这一节"))
         self.assertTrue(any("design_views[logical].nodes[wallet-balance]" in p and "fragment" in p for p in got["problems"]),
                         got["problems"])
-
-    def test_a_fact_citing_the_design_record_is_still_a_material_reference(self) -> None:
         bp = self.blueprint(contract_ref=self.sr)
         bp["discovery"]["facts"] = [{"fact_id": "f-local", "provenance": {"source_ref": f"{self.base}/{self.RECORD}"}}]
-        got = self.collect(bp)
-        self.assertTrue(any("discovery.facts[f-local]" in p and "不是需求" in p for p in got["problems"]), got["problems"])
-
-    def test_design_records_alone_do_not_adopt_the_requirement(self) -> None:
+        got_fact = self.collect(bp)
+        self.assertTrue(any("discovery.facts[f-local]" in p and "不是需求" in p for p in got_fact["problems"]),
+                        got_fact["problems"])
         ref = f"{self.base}/{self.RECORD}"
-        got = self.collect(self.with_node(ref, contract_ref=ref))
-        self.assertEqual([], got["problems"])
-        self.assertEqual([], got["versions"], "只有设计记录，却算出了采用的材料版本")
+        got_only = self.collect(self.with_node(ref, contract_ref=ref))
+        self.assertEqual([], got_only["problems"])
+        self.assertEqual([], got_only["versions"], "只有设计记录，却算出了采用的材料版本")
 
 
 class ContractSectionsReadTheirAuthority(SourceIndexCase):
@@ -988,31 +976,34 @@ class ContractSectionsReadTheirAuthority(SourceIndexCase):
                     self.assertEqual(1, sk.returncode, sk.stdout + sk.stderr)
                     self.assertIn("observed", sk.stdout + sk.stderr)
 
-    def test_a_pointer_the_authority_does_not_have_is_the_native_finding(self) -> None:
-        got = self.collect(self.with_contract("/operations/refund/operation"))
-        self.assertEqual("incomplete", got["status"])
-        self.assertEqual(["blueprint_contract_authority_source_invalid"], [i["id"] for i in got["authorityIssues"]])
-        self.assertEqual([None], [f["sha256"] for f in got["authorityFiles"]], "坏的契约权威不能给出可复用的摘要")
-        self.assertTrue(any("契约权威" in p and "refund" in p for p in got["problems"]), got["problems"])
+    def test_contract_authority_faults_and_bytes_identity(self) -> None:
+        """坏指针、内容不符、未被原生核过的位置与越出工程的权威文件均照实报错，且权威文件换字节时来源身份随之改变。"""
+        bad_ptr = self.collect(self.with_contract("/operations/refund/operation"))
+        self.assertEqual(("incomplete", ["blueprint_contract_authority_source_invalid"], [None]),
+                         (bad_ptr["status"], [i["id"] for i in bad_ptr["authorityIssues"]],
+                          [f["sha256"] for f in bad_ptr["authorityFiles"]]))
+        self.assertTrue(any("契约权威" in p and "refund" in p for p in bad_ptr["problems"]), bad_ptr["problems"])
 
-    def test_content_that_differs_from_its_authority_is_the_native_finding(self) -> None:
-        got = self.collect(self.with_contract("/operations/sign/operation", version="v2"))
-        self.assertEqual(["blueprint_contract_authority_mismatch"], [i["id"] for i in got["authorityIssues"]])
+        mismatch = self.collect(self.with_contract("/operations/sign/operation", version="v2"))
+        self.assertEqual(["blueprint_contract_authority_mismatch"], [i["id"] for i in mismatch["authorityIssues"]])
 
-    def test_another_place_in_the_authority_file_is_named(self) -> None:
-        got = self.collect(self.with_contract("/operations/sign/operation", fact_ref=f"{self.file}#/operations"))
-        self.assertEqual("ok", got["status"])
-        [problem] = got["problems"]
-        self.assertIn("discovery.facts[f-op]", problem)
-        self.assertIn("原生核过", problem)
+        unverified = self.collect(self.with_contract("/operations/sign/operation", fact_ref=f"{self.file}#/operations"))
+        self.assertEqual("ok", unverified["status"])
+        self.assertIn("discovery.facts[f-op]", unverified["problems"][0])
+        self.assertIn("原生核过", unverified["problems"][0])
 
-    def test_the_authority_bytes_enter_the_identity(self) -> None:
         bp = self.with_contract("/operations/sign/operation")
         first = self.collect(bp)
         self.authority.write_bytes(("# 签约接口\n" + self.AUTHORITY).encode("utf-8"))
         again = self.collect(bp)
         self.assertEqual(([], []), (first["problems"], again["problems"]))
         self.assertNotEqual(first["identity"], again["identity"], "权威文件换了字节，来源身份没跟着变")
+
+        bp_out = self.with_contract("/operations/sign/operation")
+        bp_out["contracts"][0]["operation"]["source_ref"] = "../outside/sign.yaml#/operations/sign/operation"
+        out_res = self.collect(bp_out)
+        self.assertEqual(("incomplete", ["blueprint_contract_authority_source_invalid"], []),
+                         (out_res["status"], [i["id"] for i in out_res["authorityIssues"]], out_res["authorityFiles"]))
 
     def test_an_equivalent_path_the_native_loader_accepts_is_the_same_authority(self) -> None:
         """原生 loader 接受 `contracts/../contracts/sign.yaml` 这样的根内等价写法：它与标准写法是同一份权威文件、同一摘要、同一来源身份。"""
@@ -1025,14 +1016,6 @@ class ContractSectionsReadTheirAuthority(SourceIndexCase):
         self.assertEqual([(self.file, f"sha256:{hashlib.sha256(self.AUTHORITY.encode('utf-8')).hexdigest()}")],
                          [(f["path"], f["sha256"]) for f in equivalent["authorityFiles"]], "等价写法的权威文件没进来源集合")
         self.assertEqual(standard["identity"], equivalent["identity"])
-
-    def test_an_authority_outside_the_project_stays_the_native_finding(self) -> None:
-        bp = self.with_contract("/operations/sign/operation")
-        bp["contracts"][0]["operation"]["source_ref"] = "../outside/sign.yaml#/operations/sign/operation"
-        got = self.collect(bp)
-        self.assertEqual("incomplete", got["status"])
-        self.assertEqual(["blueprint_contract_authority_source_invalid"], [i["id"] for i in got["authorityIssues"]])
-        self.assertEqual([], got["authorityFiles"])
 
     def test_the_review_object_lists_the_authority_reached_by_an_equivalent_path(self) -> None:
         """独审对象是来源集合的直接读者：等价写法引到的权威文件照样进必读材料。"""

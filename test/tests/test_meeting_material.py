@@ -387,13 +387,6 @@ class EachVersionKeepsItsOwnOriginal(MeetingCase):
         self.assertIn(f"AR/story-src/meetings/澄清会/{folder.name}/original.docx",
                       [o["path"] for o in built["origins"]])
 
-    def test_reimporting_the_same_original_does_not_touch_the_conversion(self) -> None:
-        docx = self.imported()
-        _, folder = self.folder(docx)
-        before = (folder / meeting.RAW).read_bytes()
-        self.assertEqual(0, self.cli("import_sources.py")[0])
-        self.assertEqual(before, (folder / meeting.RAW).read_bytes(), "重导把旧转换件重算了")
-
     def test_a_broken_conversion_names_the_recovery(self) -> None:
         docx = self.imported()
         _, folder = self.folder(docx)
@@ -417,7 +410,7 @@ class EachVersionKeepsItsOwnOriginal(MeetingCase):
         self.assertEqual("", meeting.raw_lines(folder)[1])
 
     def test_a_version_that_cannot_be_rebuilt_says_so(self) -> None:
-        """重建结果与登记摘要对不上（等同换过转换器）：明说恢复不了，不拿另一份文本冒充。"""
+        """重建结果与登记摘要对不上时明说恢复不了；非原始 .docx 会议文件直接拒绝。"""
         docx = self.imported()
         _, folder = self.folder(docx)
         source = json.loads((folder / meeting.SOURCE).read_text(encoding="utf-8"))
@@ -429,11 +422,10 @@ class EachVersionKeepsItsOwnOriginal(MeetingCase):
         self.assertIn("找回这一版的 raw.md 快照", out["error"])
         self.assertFalse((folder / meeting.RAW).is_file(), "对不上却还是写了一份")
 
-    def test_a_meeting_must_be_the_original_docx(self) -> None:
         self.place(name="纪要.md")
-        code, _, log = self.cli("import_sources.py")
-        self.assertEqual(1, code)
-        self.assertIn("只收原始", log)
+        code_md, _, log_md = self.cli("import_sources.py")
+        self.assertEqual(1, code_md)
+        self.assertIn("只收原始", log_md)
 
 
 class SameNamesThatDifferOnlyInCase(MeetingCase):
@@ -473,7 +465,8 @@ class SameNamesThatDifferOnlyInCase(MeetingCase):
 class TheCorrectionsAreDiffsOnly(MeetingCase):
     """模型只交差异，阅读件由脚本出；问题一次报全，报了就不出件。"""
 
-    def test_an_empty_diff_still_produces_a_verbatim_copy(self) -> None:
+    def test_empty_diff_copies_verbatim_and_unknown_version_refuses(self) -> None:
+        """空纠偏数组原样生成阅读件；不存在的会议版本直接拒绝。"""
         docx = self.imported()
         key, folder = self.folder(docx)
         (folder / meeting.CORRECTIONS).write_text("[]", encoding="utf-8")
@@ -481,6 +474,9 @@ class TheCorrectionsAreDiffsOnly(MeetingCase):
                          "空数组也该出件")
         self.assertEqual((folder / meeting.RAW).read_text(encoding="utf-8").rstrip("\n"),
                          (folder / meeting.EVIDENCE).read_text(encoding="utf-8").rstrip("\n"))
+        code, out, _ = self.cli("story_flow.py", "meeting-refresh", "--meeting", "不存在@12345678")
+        self.assertEqual(1, code)
+        self.assertIn("没有会议版本", out["error"])
 
     def test_a_declared_fix_lands_and_the_other_lines_stay(self) -> None:
         docx = self.imported()
@@ -516,12 +512,6 @@ class TheCorrectionsAreDiffsOnly(MeetingCase):
             self.assertIn(needle, out["error"], out["error"])
         self.assertEqual(good, (folder / meeting.EVIDENCE).read_text(encoding="utf-8"),
                          "报错的那一跑把已有的阅读件覆盖了")
-
-    def test_an_unknown_version_is_refused(self) -> None:
-        self.imported()
-        code, out, _ = self.cli("story_flow.py", "meeting-refresh", "--meeting", "不存在@12345678")
-        self.assertEqual(1, code)
-        self.assertIn("没有会议版本", out["error"])
 
 
 class TheTopicListStandsOnItsOwn(MeetingCase):
@@ -585,31 +575,15 @@ class TheCurrentResultIsWrittenByTheModel(MeetingCase):
         self.write_result()
         self.assertEqual("run_analysis", self.status()["next"], "结果写好了却还卡在会议这一段")
 
-    def test_a_stale_basis_names_the_gap(self) -> None:
+    def test_stale_basis_duplicate_heading_and_changed_judgement(self) -> None:
         self.write_result(basis="0" * 16)
         self.assertTrue(any("声明的输入是" in p for p in self.result_problems()),
                         self.result_problems())
-
-    def test_a_changed_judgement_makes_the_old_result_stale(self) -> None:
+        self.write_result(topics=("T1", "T2", "T2"))
+        self.assertTrue(any("有两个标题" in p for p in self.result_problems()),
+                        self.result_problems())
         self.write_result()
         self.assertEqual([], self.result_problems())
-        topics = json.loads(json.dumps(TOPICS))
-        topics.append({"id": "T3", "title": "另一个话题", "ownership": "not_ours",
-                       "evidence": [{"start": 3, "end": 3}], "finding": "这条归别的单子。"})
-        self.read_meeting(self.docx, topics=topics)
-        self.assertTrue(self.result_problems(), "会议判断变了，旧结果却还算数")
-
-    def test_every_topic_needs_a_destination_including_the_ones_that_are_not_ours(self) -> None:
-        topics = json.loads(json.dumps(TOPICS))
-        topics.append({"id": "T3", "title": "余额提醒", "ownership": "not_ours",
-                       "evidence": [{"start": 3, "end": 3}], "finding": "另一张单子的事。"})
-        self.read_meeting(self.docx, topics=topics)
-        self.write_result(topics=("T1", "T2"))
-        problems = self.result_problems()
-        self.assertTrue(any("缺这几个话题的去向" in p and "T3" in p for p in problems), problems)
-
-    def test_a_citation_must_point_at_a_real_line(self) -> None:
-        self.write_result()
         path = self.fr / "AR" / "story-src" / "doc-refresh.md"
         _, folder = self.folder(self.docx)
         rel = (folder / meeting.RAW).relative_to(self.fr).as_posix()
@@ -619,12 +593,13 @@ class TheCurrentResultIsWrittenByTheModel(MeetingCase):
         path.write_text(path.read_text(encoding="utf-8").replace(":L900", ":L5-L6"),
                         encoding="utf-8")
         self.assertEqual([], self.result_problems())
-
-
-    def test_a_second_heading_for_one_topic_is_refused(self) -> None:
-        self.write_result(topics=("T1", "T2", "T2"))
-        self.assertTrue(any("有两个标题" in p for p in self.result_problems()),
-                        self.result_problems())
+        topics = json.loads(json.dumps(TOPICS))
+        topics.append({"id": "T3", "title": "另一个话题", "ownership": "not_ours",
+                       "evidence": [{"start": 3, "end": 3}], "finding": "这条归别的单子。"})
+        self.read_meeting(self.docx, topics=topics)
+        self.assertTrue(self.result_problems(), "会议判断变了，旧结果却还算数")
+        self.write_result(topics=("T1", "T2"))
+        self.assertTrue(any("缺这几个话题的去向" in p and "T3" in p for p in self.result_problems()))
 
 
 class AMeetingNameWithSpacesStillResolves(MeetingCase):

@@ -283,17 +283,13 @@ class TheReviewTableIsOneRowPerLanding(ProtocolCase):
         rows.update({k: v for k, v in over.items()})
         return [(r, at, *v) for (r, at), v in rows.items()]
 
-    def test_every_landing_with_a_verdict_passes(self) -> None:
+    def test_review_table_pass_missing_and_unlanded_verdicts(self) -> None:
         self.assertEqual("", self.review(*self.full()))
-
-    def test_one_landing_does_not_cover_the_other(self) -> None:
-        rows = [row for row in self.full() if not (row[0] == "NEU-02" and row[1] == self.EMIT)]
-        self.assertIn(f"义务 NEU-02（{self.EMIT}） 在复核表里没有对应行", self.review(*rows))
-
-    def test_not_landed_is_not_read_as_landed(self) -> None:
-        rows = [(r, at, "未落实", b) if (r, at) == ("NEU-02", self.REUSE) else (r, at, v, b)
-                for r, at, v, b in self.full()]
-        self.assertIn(f"义务 NEU-02（{self.REUSE}） 判「未落实」，这条规约是红线", self.review(*rows))
+        rows_missing = [row for row in self.full() if not (row[0] == "NEU-02" and row[1] == self.EMIT)]
+        self.assertIn(f"义务 NEU-02（{self.EMIT}） 在复核表里没有对应行", self.review(*rows_missing))
+        rows_unlanded = [(r, at, "未落实", b) if (r, at) == ("NEU-02", self.REUSE) else (r, at, v, b)
+                         for r, at, v, b in self.full()]
+        self.assertIn(f"义务 NEU-02（{self.REUSE}） 判「未落实」，这条规约是红线", self.review(*rows_unlanded))
 
     def test_a_role_carried_pattern_needs_its_own_row(self) -> None:
         """实体承担已选模式的角色：复核表没有这个模式的行就点名，rule 列写它的 pattern_ref 就过。"""

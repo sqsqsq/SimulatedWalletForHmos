@@ -183,22 +183,23 @@ class TestFetch(SystemCase):
         self.assertEqual("failed", rows["design-review.md"]["status"])
         self.assertNotIn("saved", rows["design-review.md"])
 
-    def test_absent_attachments_do_not_create_an_empty_review_batch(self) -> None:
+    def test_absent_attachments_and_missing_body_never_create_placeholders(self) -> None:
+        """无评审附件不建空批次回执，缺失正文报 absent 且不落空文件。"""
         proc = self.fetch_into()
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertNotIn("review_out", self.receipt(proc))
         self.assertFalse((self.feature / "inbox" / "review").exists())
 
-    def test_missing_body_is_reported_absent_not_written_empty(self) -> None:
-        """系统上没有正文就不写：空文件会让下游分不清「没有」和「拉到了空的」。"""
+        (self.batch() / "RR-prd.md").unlink(missing_ok=True)
         (self.system / RR / "prd.md").unlink()
-        proc = self.fetch_into()
-        self.assertEqual(0, proc.returncode, proc.stderr)
+        proc2 = self.fetch_into()
+        self.assertEqual(0, proc2.returncode, proc2.stderr)
         self.assertFalse((self.batch() / "RR-prd.md").exists())
         self.assertTrue((self.batch() / "SR-design.md").exists())
-        self.assertEqual("absent", {i["name"]: i for i in self.receipt(proc)["items"]}["RR-prd.md"]["status"])
+        self.assertEqual("absent", {i["name"]: i for i in self.receipt(proc2)["items"]}["RR-prd.md"]["status"])
 
-    def test_unknown_ticket_stops_without_a_feature_dir(self) -> None:
+    def test_unknown_ticket_and_unreachable_system_stay_distinct(self) -> None:
+        """两种「取不到」的补救动作完全不同，未知单号与系统不可达各自报错、不建特征目录。"""
         proc = self.fetch_into("AR70099")
         self.assertEqual(1, proc.returncode)
         receipt = self.receipt(proc)
@@ -206,11 +207,9 @@ class TestFetch(SystemCase):
         self.assertIn("查无此单", receipt["error"])
         self.assertFalse((self.project / "doc" / "features" / "AR70099").exists())
 
-    def test_unreachable_system_is_not_reported_as_unknown_ticket(self) -> None:
-        """两种「取不到」的补救动作完全不同，报同一句话就分不出该找谁。"""
-        proc = self.fetch_into(system=self.system.parent / "nowhere")
-        self.assertEqual(1, proc.returncode)
-        error = self.receipt(proc)["error"]
+        proc2 = self.fetch_into(system=self.system.parent / "nowhere")
+        self.assertEqual(1, proc2.returncode)
+        error = self.receipt(proc2)["error"]
         self.assertTrue(error.startswith("需求系统不可达"), error)
         self.assertIn("STORY_REQUIREMENT_SYSTEM_DIR", error)
 
@@ -319,30 +318,29 @@ class TestArchive(SystemCase):
         self.assertEqual(DESIGN_REVIEW_TEXT, target.read_text("utf-8"))
         self.assertEqual(wrote, self.receipt_file()["body_write"], "续传时正文没再写，覆盖关联却变了")
 
-    def test_a_local_change_after_the_publish_check_stops_before_any_write(self) -> None:
-        """发布前核对记下交付集合之后本地又改了一件：一件都不写，报出哪件变了。"""
-        (self.feature / "AR" / "story.md").write_text(self.story_text + "核对之后补的一句\n", encoding="utf-8")
+    def test_local_change_missing_delivery_set_and_local_ticket_stop_without_writing(self) -> None:
+        """本地改件、缺失交付集合与纯本地单均不写需求系统。"""
+        story_path = self.feature / "AR" / "story.md"
+        orig_story = story_path.read_text(encoding="utf-8")
+        story_path.write_text(self.story_text + "核对之后补的一句\n", encoding="utf-8")
         proc = self.story("archive", AR)
         self.assertEqual(1, proc.returncode)
         self.assertIn("AR/story.md 在发布前核对之后又变了", self.receipt(proc)["error"])
         self.assertEqual(AR_TEXT, (self.system / AR / "design.md").read_text("utf-8"))
         self.assertFalse((self.system / AR / "attachments" / "design-review.md").exists())
 
-    def test_without_a_delivery_set_nothing_is_written(self) -> None:
-        """取材之后没做发布前核对（回执里没有交付集合）：一件都不写，要求先核对。"""
+        story_path.write_text(orig_story, encoding="utf-8")
         self.fetch()
-        proc = self.story("archive", AR)
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("交付集合", self.receipt(proc)["error"])
+        proc2 = self.story("archive", AR)
+        self.assertEqual(1, proc2.returncode)
+        self.assertIn("交付集合", self.receipt(proc2)["error"])
         self.assertEqual(AR_TEXT, (self.system / AR / "design.md").read_text("utf-8"))
 
-    def test_local_ticket_has_no_place_to_archive(self) -> None:
-        """没有系统单据的本地单不走归档——交付终点就是仓内那三份产物。"""
         local = self.project / "doc" / "features" / "ISSUE-70002" / "AR"
         local.mkdir(parents=True)
         (local / "story.md").write_text("# 叙事件\n", encoding="utf-8")
-        proc = self.story("archive", "ISSUE-70002")
-        self.assertEqual(1, proc.returncode)
+        proc3 = self.story("archive", "ISSUE-70002")
+        self.assertEqual(1, proc3.returncode)
         self.assertFalse((self.system / "ISSUE-70002").exists())
 
 
@@ -386,20 +384,25 @@ class TestRestore(SystemCase):
         self.assertIn("checkedAt", body)
         self.assertEqual(1, len(list((self.feature / ".backups" / "cloud").glob("design-*.md"))), "restore 不该再备份一份")
 
-    def test_a_change_after_the_preparation_writes_nothing(self) -> None:
+    def test_restore_guards_missing_prep_remote_change_and_already_at_target(self) -> None:
+        proc0 = self.story("restore", AR)
+        self.assertEqual(1, proc0.returncode)
+        receipt0 = self.receipt(proc0)
+        self.assertFalse(receipt0["success"])
+        self.assertIn("恢复准备", receipt0["error"])
+
         self.prepare()
         (self.system / AR / "design.md").write_text("评审人后来改的正文\n", encoding="utf-8")
-        proc = self.story("restore", AR)
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("在恢复准备之后又变了", self.receipt(proc)["error"])
+        proc1 = self.story("restore", AR)
+        self.assertEqual(1, proc1.returncode)
+        self.assertIn("在恢复准备之后又变了", self.receipt(proc1)["error"])
         self.assertEqual("评审人后来改的正文\n", (self.system / AR / "design.md").read_text("utf-8"))
 
-    def test_a_body_already_at_the_target_is_only_read_back(self) -> None:
         (self.system / AR / "design.md").write_text(AR_TEXT, encoding="utf-8")
         self.prepare("skip")
         before = (self.system / AR / "design.md").stat().st_mtime_ns
-        proc = self.story("restore", AR)
-        self.assertEqual(0, proc.returncode, proc.stderr)
+        proc2 = self.story("restore", AR)
+        self.assertEqual(0, proc2.returncode, proc2.stderr)
         self.assertEqual(before, (self.system / AR / "design.md").stat().st_mtime_ns, "已是目标还重写了一次")
         self.assertEqual("same", self.items()["AR-design.md"]["status"])
 
@@ -412,13 +415,6 @@ class TestRestore(SystemCase):
         self.assertEqual(1, proc.returncode)
         self.assertIn("恢复未确认", self.receipt(proc)["error"])
         self.assertEqual("failed", self.items()["AR-design.md"]["status"])
-
-    def test_restore_without_a_preparation_fails(self) -> None:
-        proc = self.story("restore", AR)
-        self.assertEqual(1, proc.returncode)
-        receipt = self.receipt(proc)
-        self.assertFalse(receipt["success"])
-        self.assertIn("恢复准备", receipt["error"])
 
 
 

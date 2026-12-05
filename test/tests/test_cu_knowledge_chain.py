@@ -416,11 +416,14 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertEqual(0, proc.returncode, proc.stderr[-800:])
         return json.loads(proc.stdout)
 
-    def test_a_spec_without_the_anchor_is_named(self) -> None:
+    def test_spec_governance_chapter_and_review_rules(self) -> None:
+        review = self.spec_probe()["review"]
+        self.assertIn(f"| {KNOWLEDGE_REF} |", review)
+        self.assertIn("| 需求级公共依据（无落点） |", review)
+
         self.write("spec", "# 规格\n\n## 1. 概述\n\n刷新余额。\n")
         self.assertIn("spec.md：没有「宿主扩展治理项」章", self.spec_probe()["gate"])
 
-    def test_the_spec_chapter_needs_its_sections_and_known_rules(self) -> None:
         self.write("spec", "# 规格\n\n## 宿主扩展治理项\n\n### 规约\n\n| 编号 | 判定 |\n|---|---|\n| OBS-02 | 适用，见 AC-001 |\n| ZZZ-99 | 适用，见 AC-999 |\n")
         gate = self.spec_probe()["gate"]
         self.assertIn("本单位承接设计模式，这一章下没有讲它的小节", gate)
@@ -430,14 +433,8 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertIn("引用的验收 AC-999 在 acceptance.yaml 里没有", gate)
         self.assertNotIn("AC-001 在", gate)
 
-    def test_a_complete_spec_chapter_passes(self) -> None:
         self.write("spec", "# 规格\n\n## 宿主扩展治理项\n\n### 规约\n\n" + RULES + "\n### 设计模式\n\n刷新分支按决策树编排。\n\n## 附录\n")
         self.assertNotIn("宿主扩展治理项", self.spec_probe()["gate"])
-
-    def test_the_spec_review_lists_judgements_the_unit_does_not_carry(self) -> None:
-        review = self.spec_probe()["review"]
-        self.assertIn(f"| {KNOWLEDGE_REF} |", review)
-        self.assertIn("| 需求级公共依据（无落点） |", review)
 
 
 class AMissingOwnRoleIsNamed(ChainCase):

@@ -203,10 +203,6 @@ class BasePackageAndAdapterOwnership(InPlaceAdaptCase):
         self.assertEqual(0, again.returncode, self.out(again))
         self.assertIn("BizA 的真实现", self.adapter_text(target))
         self.assertEqual("present", self.status_json(target)["target"]["adapters"]["status"])
-
-    def test_a_business_repo_carries_no_stand_in_mark(self) -> None:
-        target = self.blank_repo("BizA")
-        self.adapt("--apply", target)
         text = (target / "doc" / "extensions" / "devops" / "manifest.yaml").read_text(encoding="utf-8")
         self.assertNotIn("adapters:", text)
         self.assertNotIn("adapted_for:", text)

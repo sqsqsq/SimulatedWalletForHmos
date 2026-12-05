@@ -119,8 +119,6 @@ class TheViewKeepsWhatJudgesNeed(ViewCase):
         self.assertTrue(self.view()["diagram"])
         self.assertFalse(self.view('一段话。\n\n```json\n{"a": 1}\n```\n')["diagram"],
                          "贴一段数据不该顶掉这一章该画的那张图")
-
-    def test_an_unclosed_fence_does_not_swallow_the_rest(self) -> None:
         v = self.view("一段话。\n\n```mermaid\nflowchart TD\n")
         self.assertEqual(1, len(v["fences"]), "没闭合的围栏也要看得见")
         self.assertTrue(v["diagram"])
@@ -172,6 +170,7 @@ class SameNameSectionsKeepTheirOwnTables(ViewCase):
     """
 
     def test_two_exact_same_names_are_not_guessed(self) -> None:
+        """精确同名两处都不取、按歧义报；只匹配一处的小节照常查到自己的表。"""
         text = chr(10).join([
             "### 交付物", "", "前节无表。", "",
             "### 交付物", "",
@@ -187,17 +186,13 @@ class SameNameSectionsKeepTheirOwnTables(ViewCase):
             str(DOCUMENT), text, "交付物")
         self.assertEqual(["交付物", "交付物"], ambiguous)
 
-    def test_another_section_still_has_its_own(self) -> None:
-        """范围限定不等于只认第一个节：别的节自己那张表照样查得到。"""
-        text = chr(10).join([
+        other = chr(10).join([
             "### 交付物", "", "前节无表。", "",
             "### 交付物与接收方", "",
             "| 交付物 | 给谁 | 做什么用 |", "|---|---|---|", "| 说明 | 评审人 | 过目 |",
         ])
         self.assertEqual([["交付物", "给谁", "做什么用"]],
-                         self.section(text, "交付物与接收方")["tables"])
-
-
+                         self.section(other, "交付物与接收方")["tables"])
 
 
 class SectionShapesAreChecked(ViewCase):
@@ -229,6 +224,7 @@ class SectionShapesAreChecked(ViewCase):
             str(EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json"), str(DEV_ROOT))
 
     def test_a_repeated_and_an_empty_section_are_named(self) -> None:
+        """同名两处、无正文小节各自点名；仅图小节与围栏样例标题不误报。"""
         got = self.problems(self.CHAPTER)
         repeated = [p for p in got if "两个「取件提醒」" in p]
         empty = [p for p in got if "「取件提醒」小节下面没有正文" in p]
@@ -236,11 +232,7 @@ class SectionShapesAreChecked(ViewCase):
         self.assertEqual(1, len(empty), got)
         self.assertIn("小节按标题名认", repeated[0], "没说这条怎么判")
         self.assertIn("只有标题的小节读者读不到内容", empty[0], "没说这条怎么判")
-
-    def test_a_diagram_only_section_and_fenced_samples_pass(self) -> None:
-        got = self.problems(self.CHAPTER)
-        self.assertFalse([p for p in got if "状态流转" in p or "样例里的节" in p or "结尾" in p],
-                         got)
+        self.assertFalse([p for p in got if "状态流转" in p or "样例里的节" in p or "结尾" in p], got)
 
 
 class OnlyACleanMarkerLineCloses(ViewCase):
@@ -369,13 +361,12 @@ class OneFenceScannerForEveryConsumer(unittest.TestCase):
                 self.assertTrue(out["spanEndsAtNext"], "定位与切章对不上")
                 self.assertEqual([], out["numbered"], "围栏里的标题被编了号")
 
-    def test_a_legal_closer_lets_the_real_structure_through(self) -> None:
-        out = self.consumers(self.body_for(self.OPEN))
-        self.assertEqual(["后面的真节"], out["sections"])
-        self.assertEqual(["背景", "术语"], out["chapters"])
-        self.assertEqual(0, out["tables"], "围栏里的表仍不算本章的")
+        legal = self.consumers(self.body_for(self.OPEN))
+        self.assertEqual(["后面的真节"], legal["sections"])
+        self.assertEqual(["背景", "术语"], legal["chapters"])
+        self.assertEqual(0, legal["tables"], "围栏里的表仍不算本章的")
         # 编号只按位置铺，本用例不核它铺到第几号；这里只核**围栏里那一行没被铺上号**。
-        self.assertNotIn("样例里的节", "".join(out["numbered"]))
+        self.assertNotIn("样例里的节", "".join(legal["numbered"]))
 
 
 

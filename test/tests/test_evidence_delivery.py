@@ -79,7 +79,7 @@ class KnowledgeGuideReachesEveryReader(DeliveryCase):
 
 class NotesReachTheJudgement(DeliveryCase):
     def test_an_entry_note_reaches_the_task_verbatim(self) -> None:
-        """附注是要求的一部分：判过这份规约的 Feature 拿到的原文连同条目表与附注，作者判断时读得到。"""
+        """附注是要求的一部分：判过这份规约的 Feature 拿到的原文连同条目表与附注；不存在编号报错点名。"""
         self.with_constraint(notes=NOTES)
         self.write_contracts()
         proc = self.knowledge_task("plan")
@@ -88,7 +88,6 @@ class NotesReachTheJudgement(DeliveryCase):
         self.assertIn("- **NEU-02**：重试指同一次操作的再次提交。", block)
         self.assertIn("- 出口按用户视角切", block)
 
-    def test_a_note_for_an_id_that_is_not_in_the_table_is_named(self) -> None:
         self.with_constraint(notes=NOTES + "- **NEU-09**：没有这一条。\n")
         self.assertIn("「NEU-09」，条目表里没有这个编号", self.load_error())
 
@@ -105,20 +104,21 @@ class TheTaskBookCarriesTheOriginal(DeliveryCase):
             self.assertIn(part, row)
         self.assertIn("本需求的出口不计耗时", next(l for l in text.splitlines() if l.startswith(f"| {kp.REF}#NEU-04 |")))
 
-    def test_a_half_judged_domain_is_a_design_gap_not_empty(self) -> None:
-        self.judged()
-        self.facts[0]["value"]["items"] = self.facts[0]["value"]["items"][:1]
-        self.write_contracts()
-        text = self.pre_verifier("spec")
-        self.assertIn("**设计缺口**", text)
-        self.assertIn("相关域没有逐条判断 NEU-02", text)
+        with self.subTest(case="plan_rows"):
+            self.write_contracts(kp.contracts(second02="both"))
+            prow = next(l for l in self.pre_verifier("plan").splitlines() if l.startswith(f"| {kp.REF}#NEU-02 |") and "reuseTrace" in l)
+            self.assertIn("重复触发时复用同一个标识", prow)
+            self.assertIn("interfaces.中性出口接口.reuseTrace：重试时复用入口生成的标识 · ut", prow)
+            self.assertIn("interfaces.中性出口接口.emitWithTrace：重试时复用入口生成的标识 · both", prow)
 
-    def test_plan_rows_put_the_entry_next_to_every_must(self) -> None:
-        self.write_contracts(kp.contracts(second02="both"))
-        row = next(l for l in self.pre_verifier("plan").splitlines() if l.startswith(f"| {kp.REF}#NEU-02 |") and "reuseTrace" in l)
-        self.assertIn("重复触发时复用同一个标识", row)
-        self.assertIn("interfaces.中性出口接口.reuseTrace：重试时复用入口生成的标识 · ut", row)
-        self.assertIn("interfaces.中性出口接口.emitWithTrace：重试时复用入口生成的标识 · both", row)
+        with self.subTest(case="half_judged"):
+            self.setUp()
+            self.judged()
+            self.facts[0]["value"]["items"] = self.facts[0]["value"]["items"][:1]
+            self.write_contracts()
+            gap_text = self.pre_verifier("spec")
+            self.assertIn("**设计缺口**", gap_text)
+            self.assertIn("相关域没有逐条判断 NEU-02", gap_text)
 
     def test_meeting_topics_come_with_judgement_original_and_result(self) -> None:
         src = self.src()

@@ -72,7 +72,7 @@ class StructuredPhaseStateTest(unittest.TestCase):
 
     def write_current_phase(self, phase: str, feature: str | None = None) -> None:
         path = self.root / "framework/harness/state/.current-phase.json"
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
             "phase": phase, "feature": feature or self.feature,
             "updated_at": "2026-08-22T03:43:28Z",
@@ -84,59 +84,49 @@ class StructuredPhaseStateTest(unittest.TestCase):
         flow.write_text(json.dumps({"status": "story_written"}), encoding="utf-8")
 
     def test_native_observation_moves_the_phase(self) -> None:
-        """需求登记成文、终点观测列出施工单位之后，阶段是所有施工单位里最早还没闭环的那个。"""
-        self.register()
-        record = {**self.record(), "closure": AT_PLAN}
-        changes = run_multi_case.reconcile_record_phase(record)
-        self.assertEqual("plan", record["current_phase"])
-        self.assertEqual("plan", record["highest_phase_reached"])
-        self.assertEqual("flow_and_native_observation", record["phase_source"])
-        self.assertIn("current_phase", changes)
-        self.assertTrue(record["story_done_at"])
+        """需求登记与终点观测推进阶段、无单位时按目标落位，且 highest_phase_reached 只升不降。"""
+        with self.subTest(case="moves_on_units"):
+            self.register()
+            record = {**self.record(), "closure": AT_PLAN}
+            changes = run_multi_case.reconcile_record_phase(record)
+            self.assertEqual("plan", record["current_phase"])
+            self.assertEqual("plan", record["highest_phase_reached"])
+            self.assertEqual("flow_and_native_observation", record["phase_source"])
+            self.assertIn("current_phase", changes)
+            self.assertTrue(record["story_done_at"])
 
-    def test_waiting_for_units_is_design_handoff(self) -> None:
-        self.register()
-        record = {**self.record(), "closure": {"end_at": "phase:plan", "units": []}}
-        run_multi_case.reconcile_record_phase(record)
-        self.assertEqual("design_handoff", record["current_phase"])
-        record["closure"] = {"end_at": "story", "units": []}
-        run_multi_case.reconcile_record_phase(record)
-        self.assertEqual("story", record["current_phase"], "终点是 story 时不往施工推")
+        with self.subTest(case="waiting_for_units"):
+            record = {**self.record(), "closure": {"end_at": "phase:plan", "units": []}}
+            run_multi_case.reconcile_record_phase(record)
+            self.assertEqual("design_handoff", record["current_phase"])
+            record["closure"] = {"end_at": "story", "units": []}
+            run_multi_case.reconcile_record_phase(record)
+            self.assertEqual("story", record["current_phase"], "终点是 story 时不往施工推")
 
-    def test_a_phase_directory_or_the_global_slot_alone_does_not_advance(self) -> None:
-        """目录出现、全局阶段槽写着 spec，都不是阶段证据。"""
+        with self.subTest(case="highest_never_regresses"):
+            record = self.record()
+            record.update({"current_phase": "plan", "last_phase": "plan",
+                           "highest_phase_reached": "plan",
+                           "story_done_at": "2026-08-22T03:00:00Z",
+                           "closure": {"end_at": "phase:plan", "units": [
+                               {"design": "constructable", "phases": {"spec": {"state": "open"}}}]}})
+            run_multi_case.reconcile_record_phase(record)
+            self.assertEqual("spec", record["current_phase"])
+            self.assertEqual("plan", record["highest_phase_reached"])
+            self.assertEqual("2026-08-22T03:00:00Z", record["story_done_at"])
+
+    def test_non_native_signals_and_foreign_state_do_not_advance_phase(self) -> None:
+        """spec 目录、全局槽、模型口头宣称与异需求状态均不得推进阶段。"""
         artifact = self.root / f"doc/features/{self.feature}/spec/spec.md"
         artifact.parent.mkdir(parents=True)
         artifact.write_text("# spec", encoding="utf-8")
         self.write_current_phase("spec")
-        record = self.record()
-        run_multi_case.reconcile_record_phase(record)
-        self.assertEqual("story", record["current_phase"])
-        self.assertFalse(record.get("story_done_at"))
-
-    def test_model_prose_does_not_change_phase(self) -> None:
+        self.write_current_phase("spec", feature="OTHER")
         record = self.record()
         record["last_model_text"] = "已经进入 /spec 并读取 Spec Skill"
         run_multi_case.reconcile_record_phase(record)
         self.assertEqual("story", record["current_phase"])
-
-    def test_highest_phase_never_regresses(self) -> None:
-        record = self.record()
-        record.update({"current_phase": "plan", "last_phase": "plan",
-                       "highest_phase_reached": "plan",
-                       "story_done_at": "2026-08-22T03:00:00Z",
-                       "closure": {"end_at": "phase:plan", "units": [
-                           {"design": "constructable", "phases": {"spec": {"state": "open"}}}]}})
-        run_multi_case.reconcile_record_phase(record)
-        self.assertEqual("spec", record["current_phase"])
-        self.assertEqual("plan", record["highest_phase_reached"])
-        self.assertEqual("2026-08-22T03:00:00Z", record["story_done_at"])
-
-    def test_invalid_or_foreign_framework_state_is_ignored(self) -> None:
-        record = self.record()
-        self.write_current_phase("spec", feature="OTHER")
-        run_multi_case.reconcile_record_phase(record)
-        self.assertEqual("story", record["current_phase"])
+        self.assertFalse(record.get("story_done_at"))
         self.assertFalse(record.get("spec_entered_at"))
 
 
@@ -200,73 +190,61 @@ class SuiteFeatureArchiveTest(unittest.TestCase):
                          [p.name for p in (doc / "features/archive").iterdir()], "不该建空批次")
 
 
-    def test_archive_in_other_case_is_the_same_reserved_directory(self) -> None:
-        """Archive 与 archive 在 Windows 上是同一个目录：跳过它，新批次也放进它。"""
+    def test_archive_case_insensitivity_keeps_unexpected_files_cleanly(self) -> None:
+        """Archive 与 archive 在 Windows 上是同一个目录：跳过它，新批次放进它；非需求文件原样保留并报告。"""
         doc = self.maintenance_doc()
         features = doc / "features"
         (features / "Archive/Story-Features-20260101-000000").mkdir(parents=True)
         (features / "AR1").mkdir()
+        (features / "notes.txt").write_text("不是需求", encoding="utf-8")
 
         result = run_multi_case.migrate_existing_features(doc.parent / "suite-1")
 
         self.assertEqual("completed", result["status"])
         self.assertEqual("Archive", Path(result["destination_root"]).parent.name)
-        self.assertEqual(["Archive"], [p.name for p in features.iterdir()])
-
-    def test_unexpected_files_stay_and_are_reported(self) -> None:
-        doc = self.maintenance_doc()
-        features = doc / "features"
-        (features / "AR1").mkdir(parents=True)
-        (features / "notes.txt").write_text("不是需求", encoding="utf-8")
-
-        result = run_multi_case.migrate_existing_features(doc.parent / "suite-1")
-
+        self.assertEqual(["Archive", "notes.txt"], sorted(p.name for p in features.iterdir()))
         self.assertEqual(["notes.txt"], result["kept_unexpected"])
         self.assertEqual("不是需求", (features / "notes.txt").read_text(encoding="utf-8"))
         self.assertFalse((Path(result["destination_root"]) / "notes.txt").exists())
 
-    def test_a_root_other_than_doc_features_is_refused(self) -> None:
-        """回流根指错到 doc 本身时，spec/plan/release 会被当成产物搬走——拒绝，一个文件都不动。"""
+    def test_wrong_features_root_and_reserved_feature_name_are_refused(self) -> None:
+        """回流根指错到 doc 或 Case feature 占用保留名 archive/Archive 时，启动前即拒绝且不动文件。"""
         doc = self.maintenance_doc()
         run_multi_case.FEATURES_ROOT = doc
-        with self.assertRaises(SystemExit) as caught:
+        with self.assertRaises(SystemExit) as caught_root:
             run_multi_case.migrate_existing_features(doc.parent / "suite-1")
-        self.assertIn("spec、plan、release", str(caught.exception))
+        self.assertIn("spec、plan、release", str(caught_root.exception))
         self.assertTrue((doc / "spec/1.9.8/00.md").is_file())
         self.assertFalse((doc / "archive").exists())
 
-    def test_a_case_whose_feature_is_the_reserved_name_is_refused_before_start(self) -> None:
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
         (root / "c1").mkdir()
         (root / "c1/case.yaml").write_text("id: c1\nar: Archive\n", encoding="utf-8")
         self.addCleanup(setattr, run_multi_case, "CASES_ROOT", run_multi_case.CASES_ROOT)
         run_multi_case.CASES_ROOT = root
-        with self.assertRaises(SystemExit) as caught:
+        with self.assertRaises(SystemExit) as caught_case:
             run_multi_case.load_case_plan("c1")
-        self.assertIn("doc/features/archive", str(caught.exception))
+        self.assertIn("doc/features/archive", str(caught_case.exception))
 
 
 class MultiCasePlanContinuationTest(unittest.TestCase):
 
     PLAN = run_multi_case.CasePlan("c1", "AR-1", "story", {"kind": "story", "delivery": "local"}, False, ())
 
-    def test_an_override_is_recorded_beside_the_case_value(self) -> None:
-        """命令行覆盖记在 requested_end_at，实际终点记 effective_end_at，end_at 仍回显 Case 配置原值。"""
+    def test_override_scope_and_continued_case_end_are_preserved(self) -> None:
+        """命令行覆盖记在 requested_end_at，实际终点记 effective_end_at，end_at 仍回显原值；续跑按指定 Case 覆盖终点；非法覆盖启动前拒掉。"""
         plain = run_multi_case.new_case_record(self.PLAN)
         self.assertEqual((None, "story:local", "story:local", []),
                          (plain["requested_end_at"], plain["effective_end_at"], plain["end_at"], plain["effective_phase_scope"]))
         moved = run_multi_case.new_case_record(self.PLAN, "phase:plan")
         self.assertEqual(("phase:plan", "phase:plan", "story:local", ["spec", "plan"]),
                          (moved["requested_end_at"], moved["effective_end_at"], moved["end_at"], moved["effective_phase_scope"]))
-
-    def test_the_continued_case_gets_its_own_end(self) -> None:
         other = run_multi_case.CasePlan("c2", "AR-2", "story", {"kind": "story", "delivery": "local"}, False, ())
         self.assertEqual("phase:plan", run_multi_case.requested_end_at(self.PLAN, "blueprint", "c1", "phase:plan"))
         self.assertEqual("blueprint", run_multi_case.requested_end_at(other, "blueprint", "c1", "phase:plan"))
         self.assertIsNone(run_multi_case.requested_end_at(other, None, "c1", "phase:plan"))
 
-    def test_bad_overrides_are_refused_before_anything_starts(self) -> None:
         plans = [self.PLAN]
         for args in (("phase", None, None), ("spec", None, None), (None, "c1", None),
                      (None, "c1", "phase:codeing"), (None, "nobody", "story")):
@@ -309,32 +287,23 @@ class MultiCaseSchedulingTest(unittest.TestCase):
     def suite(self, *records: dict[str, object]) -> dict[str, object]:
         return {"jobs": 3, "case_states": {str(r["case"]): r for r in records}}
 
-    def test_same_feature_waiting_case_is_blocked(self) -> None:
+    def test_start_block_reason_blocks_same_feature_and_allows_overlap(self) -> None:
+        """同需求等待中阻塞启动，不同需求可并跑，各 Case 独立临时仓互不抢占 phase slot。"""
         pending = self.record("case-alpha-fixture", "AR-ALPHA", "pending")
         waiting = self.record("same-feature-fixture", "AR-ALPHA", "awaiting_reply")
         self.assertEqual(
             "same_feature:same-feature-fixture",
             run_multi_case.start_block_reason(pending, self.suite(pending, waiting)),
         )
-
-    def test_different_feature_waiting_case_can_overlap(self) -> None:
-        pending = self.record("case-beta-fixture", "ISSUE-BETA", "pending")
-        waiting = self.record("same-feature-fixture", "AR-ALPHA", "awaiting_reply")
+        pending_b = self.record("case-beta-fixture", "ISSUE-BETA", "pending")
         self.assertIsNone(
-            run_multi_case.start_block_reason(pending, self.suite(pending, waiting))
+            run_multi_case.start_block_reason(pending_b, self.suite(pending_b, waiting))
         )
-
-    def test_cases_never_share_a_phase_slot(self) -> None:
-        """**2026-09-02 改判**：阶段槽串行是非隔离模式的产物，那个模式已经退场。
-
-        每个 Case 有自己的临时工作区，框架阶段互不相干，没有槽位可抢。
-        原用例断言的 `shared_current_phase_slot` 阻塞随非隔离分支一起删掉了。
-        """
-        pending = self.record("case-delta-fixture", "AR-DELTA", "pending")
-        running = self.record("case-beta-fixture", "ISSUE-BETA", "running")
-        suite = self.suite(pending, running)
-        suite["jobs"] = 4
-        self.assertIsNone(run_multi_case.start_block_reason(pending, suite))
+        pending_d = self.record("case-delta-fixture", "AR-DELTA", "pending")
+        running_b = self.record("case-beta-fixture", "ISSUE-BETA", "running")
+        suite_d = self.suite(pending_d, running_b)
+        suite_d["jobs"] = 4
+        self.assertIsNone(run_multi_case.start_block_reason(pending_d, suite_d))
 
 
     def test_start_retries_three_times_before_failing(self) -> None:
@@ -505,19 +474,17 @@ class MultiCaseSchedulingTest(unittest.TestCase):
         finally:
             shutil.rmtree(suite["bundle_root"], ignore_errors=True)
 
-    def test_gate_phase_ready_reads_reached_phase_not_prose(self) -> None:
-        record = {"highest_phase_reached": None}
-        self.assertTrue(run_multi_case.gate_phase_ready(record, "story"))
-        self.assertFalse(run_multi_case.gate_phase_ready(record, "spec"))
-        record["highest_phase_reached"] = "spec"
-        self.assertFalse(run_multi_case.gate_phase_ready(record, "story"))
-        self.assertTrue(run_multi_case.gate_phase_ready(record, "spec"))
-        record["highest_phase_reached"] = "plan"
-        self.assertTrue(run_multi_case.gate_phase_ready(record, "spec"))
-        # 空字符串 = 未声明前提，一律放行
-        self.assertTrue(run_multi_case.gate_phase_ready(record, ""))
-
     def test_poll_uses_story_and_spec_cadences(self) -> None:
+        rec = {"highest_phase_reached": None}
+        self.assertTrue(run_multi_case.gate_phase_ready(rec, "story"))
+        self.assertFalse(run_multi_case.gate_phase_ready(rec, "spec"))
+        rec["highest_phase_reached"] = "spec"
+        self.assertFalse(run_multi_case.gate_phase_ready(rec, "story"))
+        self.assertTrue(run_multi_case.gate_phase_ready(rec, "spec"))
+        rec["highest_phase_reached"] = "plan"
+        self.assertTrue(run_multi_case.gate_phase_ready(rec, "spec"))
+        self.assertTrue(run_multi_case.gate_phase_ready(rec, ""))
+
         record = self.record("case-gamma-fixture", "AR-GAMMA", "running")
         record.update({"cursor": 0, "model_cursor": 0, "last_phase": "story"})
         suite = self.suite(record)
@@ -539,21 +506,24 @@ class MultiCaseSchedulingTest(unittest.TestCase):
                                return_value=(0, payload, "", "")):
             result = run_multi_case.poll_one(record, 15, 1000, suite)
         self.assertEqual(120, result["observation_cadence_sec"])
+        with mock.patch.object(run_multi_case, "invoke_case",
+                               return_value=(0, payload, "", "")) as invoke_zero:
+            run_multi_case.poll_one(record, 0, 1000, suite)
+        self.assertEqual("0", invoke_zero.call_args.args[invoke_zero.call_args.args.index("--wait-sec") + 1])
 
-    def test_mixed_story_and_spec_suite_stays_on_fifteen_seconds(self) -> None:
+    def test_two_complete_spec_rounds_are_required_and_regression_resets(self) -> None:
         story = self.record("case-alpha-fixture", "AR-ALPHA", "running")
         story["last_phase"] = "story"
         spec = self.record("case-beta-fixture", "ISSUE-BETA", "running")
         spec["last_phase"] = "plan"
         spec["story_done_at"] = "2026-08-22T00:00:00+08:00"
-        suite = self.suite(story, spec)
-        suite["automation_stability"] = {"ready_at": None}
-        self.assertFalse(run_multi_case.suite_automation_ready(suite))
+        mixed = self.suite(story, spec)
+        mixed["automation_stability"] = {"ready_at": None}
+        self.assertFalse(run_multi_case.suite_automation_ready(mixed))
         story["last_phase"] = "plan"
         story["story_done_at"] = "2026-08-22T00:00:00+08:00"
-        self.assertFalse(run_multi_case.suite_automation_ready(suite))
+        self.assertFalse(run_multi_case.suite_automation_ready(mixed))
 
-    def test_two_complete_spec_rounds_are_required_and_regression_resets(self) -> None:
         first = self.record("case-alpha-fixture", "AR-ALPHA", "running")
         second = self.record("case-beta-fixture", "ISSUE-BETA", "running")
         for record in (first, second):
@@ -579,59 +549,44 @@ class MultiCaseSchedulingTest(unittest.TestCase):
         self.assertEqual(0, suite["automation_stability"]["consecutive_confirmations"])
         self.assertFalse(run_multi_case.suite_automation_ready(suite))
 
-    def test_control_payload_is_dynamic_and_has_only_protocol_actions(self) -> None:
-        records = [self.record(f"case-{index}", f"feature-{index}", "running")
-                   for index in range(1, 4)]
+    def test_control_payload_actions_and_intervals(self) -> None:
+        """动态 case 列表、自适应请求、稳态 120s 心跳与终态 finalize 控制面口径。"""
+        records = [self.record(f"case-{index}", f"feature-{index}", "running") for index in range(1, 4)]
         suite = self.suite(*records)
         suite.update({"suite_id": "dynamic", "status": "running",
-                      "automation_stability": {"required_confirmations": 2,
-                                               "consecutive_confirmations": 0}})
+                      "automation_stability": {"required_confirmations": 2, "consecutive_confirmations": 0}})
         payload = run_multi_case.control_payload(suite)
         self.assertEqual(len(records), payload["selected_case_count"])
-        self.assertEqual([record["case"] for record in records],
-                         [case["case"] for case in payload["cases"]])
-        self.assertIn(payload["next_action"], {
-            "poll_after_interval", "reply_then_poll", "finalize",
-        })
+        self.assertEqual([r["case"] for r in records], [c["case"] for c in payload["cases"]])
+        self.assertIn(payload["next_action"], {"poll_after_interval", "reply_then_poll", "finalize"})
         self.assertEqual(15, payload["next_interval_sec"])
         self.assertFalse(payload["progress_changed"])
         self.assertEqual([], payload["changes"])
 
-    def test_adaptive_request_requires_reply_then_poll(self) -> None:
-        record = self.record("case-x", "feature-x", "awaiting_reply")
-        record.update({"interaction_state": "adaptive_reply_required",
-                       "last_adaptive_request": {"turn": 2, "kind": "question",
-                                                 "prompt": "choose scope"}})
-        suite = self.suite(record)
-        suite.update({"suite_id": "adaptive", "status": "running"})
-        payload = run_multi_case.control_payload(suite)
-        self.assertEqual("reply_then_poll", payload["next_action"])
-        self.assertEqual("choose scope",
-                         payload["adaptive_reply_requests"][0]["prompt"])
-        self.assertEqual(15, payload["next_interval_sec"])
+        rec_wait = self.record("case-x", "feature-x", "awaiting_reply")
+        rec_wait.update({"interaction_state": "adaptive_reply_required",
+                         "last_adaptive_request": {"turn": 2, "kind": "question", "prompt": "choose scope"}})
+        s_wait = self.suite(rec_wait)
+        s_wait["suite_id"] = "adaptive"
+        p_wait = run_multi_case.control_payload(s_wait)
+        self.assertEqual(("reply_then_poll", "choose scope", 15),
+                         (p_wait["next_action"], p_wait["adaptive_reply_requests"][0]["prompt"], p_wait["next_interval_sec"]))
 
-    def test_ready_suite_switches_same_heartbeat_to_120_seconds(self) -> None:
-        record = self.record("case-x", "feature-x", "running")
-        record.update({"last_phase": "plan", "story_done_at": "entered"})
-        suite = self.suite(record)
-        suite.update({"suite_id": "ready", "status": "running",
-                      "automation_stability": {
-                          "required_confirmations": 2,
-                          "consecutive_confirmations": 2,
-                          "ready_at": "ready",
-                      }})
-        payload = run_multi_case.control_payload(suite)
-        self.assertEqual("poll_after_interval", payload["next_action"])
-        self.assertEqual(120, payload["next_interval_sec"])
+        rec_ready = self.record("case-x", "feature-x", "running")
+        rec_ready.update({"last_phase": "plan", "story_done_at": "entered"})
+        s_ready = self.suite(rec_ready)
+        s_ready.update({"suite_id": "ready", "status": "running",
+                        "automation_stability": {"required_confirmations": 2, "consecutive_confirmations": 2, "ready_at": "ready"}})
+        p_ready = run_multi_case.control_payload(s_ready)
+        self.assertEqual(("poll_after_interval", 120), (p_ready["next_action"], p_ready["next_interval_sec"]))
 
-    def test_terminal_suite_requests_finalize_and_no_next_interval(self) -> None:
-        record = self.record("case-x", "feature-x", "finished")
-        suite = self.suite(record)
-        suite.update({"suite_id": "done", "status": "finished"})
-        payload = run_multi_case.control_payload(suite)
-        self.assertTrue(payload["suite_terminal"])
-        self.assertEqual("finalize", payload["next_action"])
-        self.assertIsNone(payload["next_interval_sec"])
+        rec_done = self.record("case-x", "feature-x", "finished")
+        s_done = self.suite(rec_done)
+        s_done.update({"suite_id": "done", "status": "finished"})
+        p_done = run_multi_case.control_payload(s_done)
+        self.assertTrue(p_done["suite_terminal"])
+        self.assertEqual("finalize", p_done["next_action"])
+        self.assertIsNone(p_done["next_interval_sec"])
 
     def test_progress_changes_cover_dynamic_case_fields_and_interactions(self) -> None:
         record = self.record("arbitrary-case", "feature-x", "running")
@@ -701,17 +656,6 @@ class MultiCaseSchedulingTest(unittest.TestCase):
                     self.assertLess(by_case["c-stale"]["events_idle_sec"], run_multi_case.STALL_ALERT_SEC)
                     self.assertFalse(by_case["c-stale"]["stalled"])
 
-    def test_zero_wait_poll_does_not_add_cli_sleep(self) -> None:
-        record = self.record("case-x", "feature-x", "running")
-        record.update({"cursor": 0, "model_cursor": 0, "last_phase": "story"})
-        suite = self.suite(record)
-        payload = {"run": {"status": "running", "last_phase": "story"}}
-        with mock.patch.object(run_multi_case, "invoke_case",
-                               return_value=(0, payload, "", "")) as invoke:
-            run_multi_case.poll_one(record, 0, 1000, suite)
-        args = invoke.call_args.args
-        self.assertEqual("0", args[args.index("--wait-sec") + 1])
-
 
 class TheReplyLandsOnTheQuestionTheHostSaw(unittest.TestCase):
     """回复由宿主指明目标（run、turn）：完整问题可得、候选只按阶段与类型列、一次回答可覆盖多条、
@@ -761,14 +705,15 @@ class TheReplyLandsOnTheQuestionTheHostSaw(unittest.TestCase):
         path = Path(self._tmp.name) / "cases" / "c" / "observations.jsonl"
         return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines()] if path.is_file() else []
 
-    def test_a_long_question_is_given_whole(self) -> None:
-        self.record["last_awaiting"]["prompt"] = "长" * 3000
-        got = self.request()
-        self.assertEqual(3000, len(got["model_prompt"]))
-        self.assertEqual((1200, True), (len(got["question"]), got["question_truncated"]))
-        self.assertEqual(("run-1", 4), (got["run_id"], got["turn"]))
-
     def test_same_phase_steps_are_only_candidates(self) -> None:
+        saved_prompt = self.record["last_awaiting"]["prompt"]
+        self.record["last_awaiting"]["prompt"] = "长" * 3000
+        long_got = self.request()
+        self.assertEqual(3000, len(long_got["model_prompt"]))
+        self.assertEqual((1200, True), (len(long_got["question"]), long_got["question_truncated"]))
+        self.assertEqual(("run-1", 4), (long_got["run_id"], long_got["turn"]))
+        self.record["last_awaiting"]["prompt"] = saved_prompt
+
         flow_dir = Path(self._tmp.name) / "doc" / "features" / "AR-1" / "AR"
         flow_dir.mkdir(parents=True)
         (flow_dir / "story-flow.json").write_text(json.dumps({"archived": False}), encoding="utf-8")
@@ -815,6 +760,10 @@ class TheReplyLandsOnTheQuestionTheHostSaw(unittest.TestCase):
             with self.subTest(case=label):
                 code, out = self.reply(**kw)
                 self.assertEqual((1, False), (code, out["ok"]))
+        self.record["last_awaiting"] = {"turn": 5, "kind": "story_gate", "prompt": "下一问"}
+        code_old, out_old = self.reply(turn="4")
+        self.assertEqual(1, code_old)
+        self.assertIn("不是当前在等的那一问", out_old["error"])
         self.assertEqual([], self.sent, "预检失败仍发了")
         self.assertEqual([], self.record["answered_steps"])
 
@@ -830,13 +779,6 @@ class TheReplyLandsOnTheQuestionTheHostSaw(unittest.TestCase):
         code, out = self.reply("改主意了，拆单。")
         self.assertEqual((1, False), (code, out["ok"]))
         self.assertEqual(1, len(self.sent))
-
-    def test_an_old_reply_never_lands_on_the_next_question(self) -> None:
-        self.record["last_awaiting"] = {"turn": 5, "kind": "story_gate", "prompt": "下一问"}
-        code, out = self.reply(turn="4")
-        self.assertEqual(1, code)
-        self.assertIn("不是当前在等的那一问", out["error"])
-        self.assertEqual([], self.sent)
 
     def test_a_failed_or_unknown_send_consumes_nothing(self) -> None:
         self.answer = (1, {"ok": False, "error": "目标已换"}, "", "")
@@ -1018,11 +960,16 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertEqual(b'{"keep":1}', (root / first / "suite.json").read_bytes())
 
     def test_a_failed_delete_returns_every_attempt_instead_of_raising(self) -> None:
-        """删不掉时不抛异常带走记录：每次尝试与剩余路径都回给调用方，removed 以目录确实不在为准。"""
+        """进程表不可读先拦；删不掉时不抛异常带走记录：每次尝试与剩余路径都回给调用方，removed 以目录确实不在为准。"""
         root = Path(tempfile.mkdtemp(prefix="story-rm-"))
         self.addCleanup(shutil.rmtree, root, True)
         (root / "tree" / "sub").mkdir(parents=True)
         (root / "tree" / "sub" / "f.txt").write_text("x", encoding="utf-8")
+        with mock.patch.object(run_multi_case, "_process_inventory", return_value=(False, [], "枚举失败")):
+            blocked = run_multi_case._remove_tree_with_recovery(root / "tree")
+        self.assertEqual((False, "blocked_process_recheck"), (blocked["removed"], blocked["attempts"][0]["status"]))
+        self.assertTrue((root / "tree").exists())
+
         with mock.patch.object(run_multi_case, "_process_inventory", return_value=(True, [], None)), \
                 mock.patch.object(run_multi_case.shutil, "rmtree", side_effect=OSError(145, "目录不是空的")), \
                 mock.patch.object(run_multi_case.time, "sleep"):
@@ -1044,19 +991,16 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertGreater(len(str(leaf / "f.txt")), 300)
         return tree, leaf
 
-    def test_a_long_tree_is_really_deleted(self) -> None:
-        """355 字符级的深树：普通路径删到叶子报「目录不是空的」，走长路径前缀后确实删掉。"""
-        root = Path(tempfile.mkdtemp(prefix="story-rm-long-"))
-        self.addCleanup(shutil.rmtree, run_multi_case._long(root), True)
-        tree, _ = self._deep_tree(root)
-        with mock.patch.object(run_multi_case, "_process_inventory", return_value=(True, [], None)):
-            out = run_multi_case._remove_tree_with_recovery(tree)
-        self.assertEqual((True, None), (out["removed"], out["error"]), out)
-        self.assertFalse(run_multi_case._long(tree).exists())
-
     def test_read_only_and_busy_files_and_retry_after_release(self) -> None:
+        """355 字符深树先直删通过；再验只读与占用重试直到删除干净。"""
         root = Path(tempfile.mkdtemp(prefix="story-rm-busy-"))
         self.addCleanup(shutil.rmtree, run_multi_case._long(root), True)
+        tree, leaf = self._deep_tree(root)
+        with mock.patch.object(run_multi_case, "_process_inventory", return_value=(True, [], None)):
+            plain = run_multi_case._remove_tree_with_recovery(tree)
+        self.assertEqual((True, None), (plain["removed"], plain["error"]), plain)
+        self.assertFalse(run_multi_case._long(tree).exists())
+
         tree, leaf = self._deep_tree(root)
         locked = run_multi_case._long(leaf) / "f.txt"
         os.chmod(locked, 0o400)
@@ -1092,15 +1036,6 @@ class WorkspaceBoundaryTest(unittest.TestCase):
             out = run_multi_case._remove_tree_with_recovery(tree)
         self.assertTrue(out["removed"], out)
         self.assertEqual("keep", (outside / "keep.txt").read_text(encoding="utf-8"), "删树时穿过链接删了外部目录")
-
-    def test_an_unreadable_process_list_blocks_the_delete(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="story-rm-inv-"))
-        self.addCleanup(shutil.rmtree, root, True)
-        (root / "tree").mkdir()
-        with mock.patch.object(run_multi_case, "_process_inventory", return_value=(False, [], "枚举失败")):
-            out = run_multi_case._remove_tree_with_recovery(root / "tree")
-        self.assertEqual((False, "blocked_process_recheck"), (out["removed"], out["attempts"][0]["status"]))
-        self.assertTrue((root / "tree").exists())
 
     def test_one_failed_target_does_not_stop_the_others(self) -> None:
         """一处删除失败留证、记 warning，其它可删的旧现场照删，新 suite 的起跑不被拦。"""
@@ -1140,8 +1075,8 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         (root / "suite").mkdir()
         return {"bundle_root": str(root / "suite")}, {"case": "c1", "workspace": str(ws)}, root
 
-    def test_the_known_cli_is_seeded_as_the_active_adapter(self) -> None:
-        """已选 CLI 映射或同名命中已物化 adapter：走 Framework 的 --select-adapter，只对这个隔离工程，结果进起跑记录。"""
+    def test_seed_agent_adapter_mapped_unmapped_and_refused(self) -> None:
+        """已选 CLI 映射走 --select-adapter；未映射不猜；被拒如实记 failed。"""
         suite, case, root = self._seed_workspace(["generic", "deepseek-harness", "opencode"])
         done = subprocess.CompletedProcess([], 0, stdout='{"ok": true, "code": "ok", "activeAdapter": "deepseek-harness"}', stderr="")
         with mock.patch.object(run_multi_case.subprocess, "run", return_value=done) as run:
@@ -1153,19 +1088,17 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         boundary = run_multi_case.read_json(root / "suite" / "workspace-boundary.json", {})
         self.assertEqual("seeded", boundary["adapter_seed"]["c1"]["status"])
 
-    def test_an_unmatched_cli_is_a_gap_not_a_guess(self) -> None:
-        suite, case, _ = self._seed_workspace(["generic", "cursor"])
-        with mock.patch.object(run_multi_case.subprocess, "run") as run:
-            seed = run_multi_case.seed_agent_adapter(suite, case, "agent")
-        run.assert_not_called()
-        self.assertEqual(("unmapped", None), (seed["status"], seed["adapter"]))
+        suite2, case2, _ = self._seed_workspace(["generic", "cursor"])
+        with mock.patch.object(run_multi_case.subprocess, "run") as run2:
+            unmapped = run_multi_case.seed_agent_adapter(suite2, case2, "agent")
+        run2.assert_not_called()
+        self.assertEqual(("unmapped", None), (unmapped["status"], unmapped["adapter"]))
 
-    def test_a_refused_selection_is_recorded_as_failed(self) -> None:
-        suite, case, _ = self._seed_workspace(["deepseek-harness"])
+        suite3, case3, _ = self._seed_workspace(["deepseek-harness"])
         refused = subprocess.CompletedProcess([], 1, stdout='{"ok": false, "code": "needs_adapter_choice"}', stderr="坏了")
         with mock.patch.object(run_multi_case.subprocess, "run", return_value=refused):
-            seed = run_multi_case.seed_agent_adapter(suite, case, "dsh")
-        self.assertEqual(("failed", "needs_adapter_choice"), (seed["status"], seed["code"]))
+            failed = run_multi_case.seed_agent_adapter(suite3, case3, "dsh")
+        self.assertEqual(("failed", "needs_adapter_choice"), (failed["status"], failed["code"]))
 
     def _start_dsh(self, suite: dict, case: dict, seed_result: str) -> mock.MagicMock:
         """真实 start_one，Git 边界与 CLI 调用换替身；播种走真实 seed_agent_adapter，只把 Framework 的选择命令换成给定回答。"""
@@ -1247,22 +1180,41 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertEqual((home / "sessions" / "--ws--" / "session-p1" / "session.v4.jsonl.zstd").read_bytes(), copy.read_bytes())
         self.assertTrue((run_dir / "native-sessions" / "manifest.json").is_file())
 
-    def test_missing_ambiguous_or_foreign_sessions_are_reported_not_guessed(self) -> None:
+    def test_missing_ambiguous_or_foreign_sessions_and_failed_copy_are_reported_not_guessed(self) -> None:
         suite, record, run_dir, home = self._native_fixture()
         shutil.copytree(home / "sessions" / "--ws--" / "c1", home / "sessions" / "--other--" / "c1")
         out = self._capture(suite, record, run_dir, home)
         self.assertEqual("incomplete", out["status"])
         self.assertEqual([("c1", "候选 2 个")], [(x["session_id"], x["reason"]) for x in out["not_captured"]])
+
         out = self._capture(suite, dict(record, workspace=str(home)), run_dir, home)
         self.assertFalse(out["sessions"][0]["header_matches"], "别的工程的会话被当成本 run 的")
+        self.assertEqual(("incomplete", []), (out["status"], out["sessions"][0]["children"]), "别的工程的 catalog 被当成本 run 的子级来源")
+        self.assertTrue((run_dir / "native-sessions" / "session-p1" / "session.v4.jsonl.zstd").is_file())
+
         shutil.rmtree(home / "sessions" / "--ws--" / "session-p1")
         out = self._capture(suite, record, run_dir, home)
         self.assertEqual([("session-p1", "候选 0 个")], [(x["session_id"], x["reason"]) for x in out["not_captured"]])
 
+        suite2, record2, run_dir2, home2 = self._native_fixture()
+        real = run_multi_case._copy_session
+
+        def copy(source: Path, destination: Path) -> dict:
+            if source.parent.name == "c1":
+                raise PermissionError("被占用（注入）")
+            return real(source, destination)
+
+        with mock.patch.object(run_multi_case, "_copy_session", copy):
+            out2 = self._capture(suite2, record2, run_dir2, home2)
+        self.assertEqual("incomplete", out2["status"])
+        self.assertEqual(["c1"], [x["session_id"] for x in out2["not_captured"]])
+        self.assertIn("复制失败", out2["not_captured"][0]["reason"])
+        self.assertEqual(([], True), (out2["sessions"][0]["problems"], out2["sessions"][0]["header_matches"]),
+                         "子会话复制失败连累了已取得的父会话")
+
     def test_a_child_copied_past_the_old_path_limit_is_still_taken(self) -> None:
         """子会话落在 native-sessions/<父>/children/<子>/ 下，正式 suite 目录里这条路径常过 260 字符：照样取得。"""
         suite, record, run_dir, home = self._native_fixture()
-        # 运行目录本身约 205 字符（与正式 suite 同量级），只有子会话那一级越过 260
         deep = run_dir.parent / ("x" * max(1, 205 - len(str(run_dir.parent)) - 1))
         shutil.copytree(run_dir, deep)
         self.addCleanup(shutil.rmtree, run_multi_case._long(deep), True)
@@ -1294,29 +1246,6 @@ class WorkspaceBoundaryTest(unittest.TestCase):
                 self.assertEqual((home / child).read_bytes(), Path(copied["copy"]).read_bytes(), "取证失败的原件没留")
                 manifest = run_multi_case.read_json(run_dir / "native-sessions" / "manifest.json", {})
                 self.assertEqual("incomplete", manifest["status"])
-
-    def test_a_foreign_parent_brings_no_children_and_a_failed_copy_keeps_the_rest(self) -> None:
-        suite, record, run_dir, home = self._native_fixture()
-        out = self._capture(suite, dict(record, workspace=str(home)), run_dir, home)
-        session = out["sessions"][0]
-        self.assertEqual(("incomplete", []), (out["status"], session["children"]), "别的工程的 catalog 被当成本 run 的子级来源")
-        self.assertTrue((run_dir / "native-sessions" / "session-p1" / "session.v4.jsonl.zstd").is_file())
-
-        suite, record, run_dir, home = self._native_fixture()
-        real = run_multi_case._copy_session
-
-        def copy(source: Path, destination: Path) -> dict:
-            if source.parent.name == "c1":
-                raise PermissionError("被占用（注入）")
-            return real(source, destination)
-
-        with mock.patch.object(run_multi_case, "_copy_session", copy):
-            out = self._capture(suite, record, run_dir, home)
-        self.assertEqual("incomplete", out["status"])
-        self.assertEqual(["c1"], [x["session_id"] for x in out["not_captured"]])
-        self.assertIn("复制失败", out["not_captured"][0]["reason"])
-        self.assertEqual(([], True), (out["sessions"][0]["problems"], out["sessions"][0]["header_matches"]),
-                         "子会话复制失败连累了已取得的父会话")
 
     def test_active_historical_suite_blocks_cleanup_before_delete(self) -> None:
         root = Path(tempfile.mkdtemp(prefix="story-active-"))
@@ -1447,10 +1376,8 @@ class WorkspaceBoundaryTest(unittest.TestCase):
             run_multi_case.OUT_ROOT = original_out
             tempfile.gettempdir = original_gettempdir
             shutil.rmtree(root, ignore_errors=True)
-
-    def test_finalize_cleanup_is_disabled(self) -> None:
         with self.assertRaises(SystemExit) as caught:
-                run_multi_case.command_finalize("unused", False, True)
+            run_multi_case.command_finalize("unused", False, True)
         self.assertIn("下一轮 suite 起跑时清理", str(caught.exception))
 
     def fake_demo(self, root: Path) -> Path:
@@ -1618,31 +1545,30 @@ class WorkspaceBoundaryTest(unittest.TestCase):
             self.assertIn("提交查不出", str(caught.exception))
             self.assertFalse((Path(tempfile.gettempdir()) / "sw-story" / suite_id).exists())
 
-    def test_features_left_in_demo_stop_the_assembly(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="story-multi-features-"))
-        self.addCleanup(shutil.rmtree, root, True)
-        demo = self.fake_demo(root)
-        (demo / "doc/features/REAL01").mkdir(parents=True)
-        (demo / "doc/features/REAL01/spec.md").write_text("真实需求", encoding="utf-8")
-        suite_id = f"features-left-{os.getpid()}"
-        with self.assertRaises(SystemExit) as caught:
-            self.build_template(demo, suite_id)
-        self.assertIn("demo/doc/features", str(caught.exception))
-        self.assertTrue((demo / "doc/features/REAL01/spec.md").is_file(), "装配动了 demo 里的产物")
-        self.assertFalse((Path(tempfile.gettempdir()) / "sw-story" / suite_id).exists(), "停下前已经建了 template")
+        with self.subTest("features_left_in_demo"):
+            root = Path(tempfile.mkdtemp(prefix="story-multi-features-"))
+            self.addCleanup(shutil.rmtree, root, True)
+            demo = self.fake_demo(root)
+            (demo / "doc/features/REAL01").mkdir(parents=True)
+            (demo / "doc/features/REAL01/spec.md").write_text("真实需求", encoding="utf-8")
+            suite_id = f"features-left-{os.getpid()}"
+            with self.assertRaises(SystemExit) as caught:
+                self.build_template(demo, suite_id)
+            self.assertIn("demo/doc/features", str(caught.exception))
+            self.assertTrue((demo / "doc/features/REAL01/spec.md").is_file(), "装配动了 demo 里的产物")
+            self.assertFalse((Path(tempfile.gettempdir()) / "sw-story" / suite_id).exists(), "停下前已经建了 template")
 
-    def test_a_template_whose_install_fails_is_not_used(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="story-multi-install-"))
-        self.addCleanup(shutil.rmtree, root, True)
-        demo = self.fake_demo(root)
-        # 制造 demo 侧旧布局残留并提交：install_dev_source 必须直接拒绝并中止装配
-        (demo / "doc" / "extensions" / "base").mkdir(parents=True, exist_ok=True)
-        (demo / "doc" / "extensions" / "base" / "legacy.txt").write_text("old", encoding="utf-8")
-        for cmd in (["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "legacy drift"]):
-            subprocess.run(["git", "-C", str(root), *cmd], check=True, capture_output=True)
-        with self.assertRaises(SystemExit) as caught:
-            self.build_template(demo, f"install-fail-{os.getpid()}")
-        self.assertIn("拒绝旧布局", str(caught.exception))
+        with self.subTest("install_fails"):
+            root = Path(tempfile.mkdtemp(prefix="story-multi-install-"))
+            self.addCleanup(shutil.rmtree, root, True)
+            demo = self.fake_demo(root)
+            (demo / "doc" / "extensions" / "base").mkdir(parents=True, exist_ok=True)
+            (demo / "doc" / "extensions" / "base" / "legacy.txt").write_text("old", encoding="utf-8")
+            for cmd in (["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "legacy drift"]):
+                subprocess.run(["git", "-C", str(root), *cmd], check=True, capture_output=True)
+            with self.assertRaises(SystemExit) as caught:
+                self.build_template(demo, f"install-fail-{os.getpid()}")
+            self.assertIn("拒绝旧布局", str(caught.exception))
 
     def test_failed_terminal_case_promotes_document_and_source_with_labels(self) -> None:
         root = Path(tempfile.mkdtemp(prefix="story-promotion-"))
@@ -1966,75 +1892,44 @@ class PidReuseDoesNotBlockCleanup(unittest.TestCase):
     lease 过期二十万秒以上，只有 pid 那一项把它们判成活的。
     """
 
-    def test_a_live_pid_with_an_ancient_started_at_is_not_the_same_process(self) -> None:
-        """同一个活着的 pid，配一条三天前的启动记录 → 那是号码被复用了。"""
+    def test_pid_alive_checks_started_at_and_falls_back_without_record(self) -> None:
+        """同 pid 配三天前启动记录算号码复用（不活），配刚才时间算活着（Windows 不调 os.kill），缺记录退回只比 pid；打不开的进程不算我们的。"""
         ancient = datetime.fromtimestamp(time.time() - 3 * 86400).strftime("%Y-%m-%d %H:%M:%S")
         self.assertFalse(run_multi_case._pid_alive(os.getpid(), ancient),
                          "创建时间比记录晚三天，仍被当成同一个进程")
-
-    def test_the_same_pid_with_a_fresh_record_is_alive(self) -> None:
-        """反面：记录就是刚才写的，那就是它本人，不能误判成死；Windows 探活不走 os.kill。"""
         fresh = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if sys.platform == "win32":
             with mock.patch.object(run_multi_case.os, "kill", side_effect=AssertionError("Windows 探活调了 os.kill")) as kill:
                 self.assertTrue(run_multi_case._pid_alive(os.getpid(), fresh))
             kill.assert_not_called()
+            older = datetime.fromtimestamp(time.time() - 7 * 86400).strftime("%Y-%m-%d %H:%M:%S")
+            self.assertIsNone(run_multi_case._process_create_epoch(4), "系统进程的创建时间本来就读不到")
+            self.assertFalse(run_multi_case._pid_alive(4, older), "打不开的进程被当成了我们的 worker")
+            self.assertFalse(run_multi_case._pid_alive(4, None), "连启动记录都没有时也不该判成我们的")
         else:
             self.assertTrue(run_multi_case._pid_alive(os.getpid(), fresh))
-
-    def test_without_a_record_it_falls_back_to_the_pid(self) -> None:
-        """拿不到启动记录时退回只比 pid：**宁可判成活的**。
-
-        误判成活只是拦住清理（有人来看），误判成死会删掉正在跑的现场。
-        """
         self.assertTrue(run_multi_case._pid_alive(os.getpid(), None))
         self.assertTrue(run_multi_case._pid_alive(os.getpid(), ""))
 
-    @unittest.skipUnless(sys.platform == "win32", "打不开的进程这一路只在 Windows 上出现")
-    def test_a_pid_taken_over_by_a_process_we_cannot_open_is_not_ours(self) -> None:
-        """号码被系统进程接手：打不开它，创建时间也读不出来——那就不是我们的 worker。
-
-        实测（本轮起跑前）：两个历史 run 的 pid 被 dwm.exe 之类接手，`OpenProcess` 返回
-        ERROR_ACCESS_DENIED，创建时间读不到，于是按「读不出就算活着」退让，
-        两处历史现场被永久判成活动的，新 suite 起不来。
-        """
-        ancient = datetime.fromtimestamp(time.time() - 7 * 86400).strftime("%Y-%m-%d %H:%M:%S")
-        self.assertIsNone(run_multi_case._process_create_epoch(4), "系统进程的创建时间本来就读不到")
-        self.assertFalse(run_multi_case._pid_alive(4, ancient), "打不开的进程被当成了我们的 worker")
-        self.assertFalse(run_multi_case._pid_alive(4, None), "连启动记录都没有时也不该判成我们的")
-
-    def test_state_evidence_stops_calling_a_reused_pid_active(self) -> None:
-        """整条预检：一个终态 + lease 过期 + pid 被复用的历史 run，不该判 active。"""
+    def test_state_evidence_distinguishes_reused_pid_from_running_worker(self) -> None:
+        """终态 + 过期 lease + 复用 pid 不判 active，同时真的在跑的现场仍受保护。"""
         with tempfile.TemporaryDirectory() as tmp:
-            run_dir = Path(tmp) / "cases" / "auto-topup" / "20260831-215912-21320-718c965a"
-            run_dir.mkdir(parents=True)
-            (run_dir / "state.json").write_text(json.dumps({
-                "case": "auto-topup",
-                "pid": os.getpid(),                       # 活着，但不是当初那个
-                "status": "stopped",
-                "started_at": datetime.fromtimestamp(
-                    time.time() - 3 * 86400).strftime("%Y-%m-%d %H:%M:%S"),
+            reused_dir = Path(tmp) / "cases" / "auto-topup" / "20260831-215912-21320-718c965a"
+            reused_dir.mkdir(parents=True)
+            (reused_dir / "state.json").write_text(json.dumps({
+                "case": "auto-topup", "pid": os.getpid(), "status": "stopped",
+                "started_at": datetime.fromtimestamp(time.time() - 3 * 86400).strftime("%Y-%m-%d %H:%M:%S"),
                 "lease_expires_epoch": time.time() - 200000,
             }, ensure_ascii=False), encoding="utf-8")
-            evidence = run_multi_case._state_evidence(Path(tmp))
-            self.assertEqual(1, len(evidence))
-            self.assertFalse(evidence[0]["active"],
-                             f"pid 复用仍被判成活的：{evidence[0]}")
-
-    def test_a_genuinely_running_worker_is_still_protected(self) -> None:
-        """真的在跑的现场不能被删——这是上一条的反面，两条一起才是判据。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            run_dir = Path(tmp) / "cases" / "auto-topup" / "run-live"
-            run_dir.mkdir(parents=True)
-            (run_dir / "state.json").write_text(json.dumps({
-                "case": "auto-topup",
-                "pid": os.getpid(),
-                "status": "running",
+            live_dir = Path(tmp) / "cases" / "auto-topup" / "run-live"
+            live_dir.mkdir(parents=True)
+            (live_dir / "state.json").write_text(json.dumps({
+                "case": "auto-topup", "pid": os.getpid(), "status": "running",
                 "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "lease_expires_epoch": time.time() + 600,
             }, ensure_ascii=False), encoding="utf-8")
-            evidence = run_multi_case._state_evidence(Path(tmp))
-            self.assertTrue(evidence[0]["active"], "正在跑的现场被判成可删")
+            by_run = {Path(e["path"]).parent.name: e["active"] for e in run_multi_case._state_evidence(Path(tmp))}
+            self.assertEqual({"20260831-215912-21320-718c965a": False, "run-live": True}, by_run)
 
 
 if __name__ == "__main__":
@@ -2116,6 +2011,25 @@ class CaseWorkspaceOwnsItsGitRoot(unittest.TestCase):
         lost = run_multi_case.ensure_case_git(self.suite, self.case)
         self.assertEqual("failed", lost["status"], "仓没了还当续跑成立")
 
+        with mock.patch.object(run_multi_case.subprocess, "run", side_effect=FileNotFoundError("git")):
+            nogit = run_multi_case.ensure_case_git(self.suite, self.case)
+        self.assertEqual("failed", nogit["status"])
+        self.assertFalse((self.ws / ".git").exists())
+        suite = {**self.suite, "case_states": {"c1": self.case}}
+        with mock.patch.object(run_multi_case, "select_healthy_cli", return_value=(0, "dsh-1")), \
+                mock.patch.object(run_multi_case, "suite_cli_configurations", return_value=[{"name": "dsh"}]), \
+                mock.patch.object(run_multi_case, "seed_agent_adapter", return_value={"cli": "dsh"}), \
+                mock.patch.object(run_multi_case, "ensure_case_git", return_value=nogit), \
+                mock.patch.object(run_multi_case, "invoke_case") as invoke:
+            run_multi_case.start_one(self.case, suite)
+        invoke.assert_not_called()
+        self.assertEqual("coordinator_start_failed", self.case["status"])
+        self.assertIn("git_boundary", self.case["last_error"])
+
+        self.assertEqual("ready", run_multi_case.ensure_case_git(self.suite, self.case)["status"])
+        shutil.rmtree(self.ws, onexc=run_multi_case._clear_readonly_and_retry)
+        self.assertFalse(self.ws.exists())
+
     def test_a_git_pointer_or_nested_repo_is_still_refused(self) -> None:
         (self.ws / ".git").write_text(f"gitdir: {self.parent / '.git'}\n", encoding="utf-8")
         result = run_multi_case.ensure_case_git(self.suite, self.case)
@@ -2143,27 +2057,6 @@ class CaseWorkspaceOwnsItsGitRoot(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             run_multi_case._verify_workspace_boundary(self.ws, "AR1", own_git=True)
         self.assertIn("02-Feature/.git", str(caught.exception))
-
-    def test_without_git_the_case_does_not_start(self) -> None:
-        with mock.patch.object(run_multi_case.subprocess, "run", side_effect=FileNotFoundError("git")):
-            result = run_multi_case.ensure_case_git(self.suite, self.case)
-        self.assertEqual("failed", result["status"])
-        self.assertFalse((self.ws / ".git").exists())
-        suite = {**self.suite, "case_states": {"c1": self.case}}
-        with mock.patch.object(run_multi_case, "select_healthy_cli", return_value=(0, "dsh-1")), \
-                mock.patch.object(run_multi_case, "suite_cli_configurations", return_value=[{"name": "dsh"}]), \
-                mock.patch.object(run_multi_case, "seed_agent_adapter", return_value={"cli": "dsh"}), \
-                mock.patch.object(run_multi_case, "ensure_case_git", return_value=result), \
-                mock.patch.object(run_multi_case, "invoke_case") as invoke:
-            run_multi_case.start_one(self.case, suite)
-        invoke.assert_not_called()
-        self.assertEqual("coordinator_start_failed", self.case["status"])
-        self.assertIn("git_boundary", self.case["last_error"])
-
-    def test_a_retried_workspace_can_be_removed_with_its_repository(self) -> None:
-        run_multi_case.ensure_case_git(self.suite, self.case)
-        shutil.rmtree(self.ws, onexc=run_multi_case._clear_readonly_and_retry)
-        self.assertFalse(self.ws.exists())
 
 
 class WorkspaceMustLiveInTemp(unittest.TestCase):
@@ -2204,31 +2097,22 @@ class MechanismContaminationIsAlwaysVisible(unittest.TestCase):
         return {"case_states": {"c": {"case": "c", "status": "finished",
                                       "source_restore_status": "not_required"}}}
 
-    def test_a_clean_tree_finishes_normally(self) -> None:
+    def test_finalize_suite_status_handles_clean_dirty_and_unusable_git(self) -> None:
+        """干净完成 finished，extensions 未提交改标 harness_contaminated 并写 diff，git 不可用不判脏。"""
         suite = self.suite_all_finished()
         with mock.patch.object(run_multi_case, "mechanism_contamination",
                                return_value={"checked": True, "clean": True}):
             self.assertEqual("finished", run_multi_case.finalize_suite_status(suite))
-
-    def test_a_dirty_mechanism_marks_the_suite(self) -> None:
-        """开发源 `extensions` 有未提交改动 → suite 终态变 `harness_contaminated`。"""
-        suite = self.suite_all_finished()
         dirty = {"checked": True, "clean": False,
                  "status": " M extensions/skills/story/scripts/core/story_flow.py",
                  "diff": "@@ -1 +1 @@\n-a\n+b\n"}
-        with mock.patch.object(run_multi_case, "mechanism_contamination",
-                               return_value=dirty):
-            self.assertEqual("harness_contaminated",
-                             run_multi_case.finalize_suite_status(suite))
-        self.assertEqual(dirty, suite["mechanism_contamination"],
-                         "diff 要落进 suite，事后能查是哪一处被改了")
-
-    def test_an_unusable_git_does_not_fail_the_suite(self) -> None:
-        """哨兵自己跑不起来时不冒充结论——记「没核过」，不把 suite 判脏。"""
-        suite = self.suite_all_finished()
+        with mock.patch.object(run_multi_case, "mechanism_contamination", return_value=dirty):
+            self.assertEqual("harness_contaminated", run_multi_case.finalize_suite_status(suite))
+        self.assertEqual(dirty, suite["mechanism_contamination"])
+        suite2 = self.suite_all_finished()
         with mock.patch.object(run_multi_case, "mechanism_contamination",
                                return_value={"checked": False, "reason": "git 不可用"}):
-            self.assertEqual("finished", run_multi_case.finalize_suite_status(suite))
+            self.assertEqual("finished", run_multi_case.finalize_suite_status(suite2))
 
 
 class TheTestedObjectIsComparedWithItsOwnBaseline(unittest.TestCase):
@@ -2359,6 +2243,8 @@ class S11CleanDemoCopyAndCaseIsolationTest(unittest.TestCase):
             remotes = subprocess.run(["git", "-C", str(ws), "remote"], capture_output=True, text=True)
             self.assertEqual("", remotes.stdout.strip())
 
+
+class S30PinnedDemoIsolationTest(unittest.TestCase):
     def test_s30_pinned_demo_excludes_untracked_hidden_and_state_noise_and_cleans_child_env(self) -> None:
         """S30：从固定 demo 提交装配模板并仅补明示本机依赖；隔离未登记普通/隐藏宿主/业务state文件；清理外层 GIT 环境并核续跑基线。"""
         with tempfile.TemporaryDirectory() as tmp:

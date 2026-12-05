@@ -61,32 +61,36 @@ class KnowledgeApplicationsAreCheckedAgainstTheRealObjects(unittest.TestCase):
     def problems(self, mutate: str = "") -> list[str]:
         return self.problems_batch([mutate])[0]
 
-    def test_a_whole_domain_out_of_scope_is_one_reasoned_fact(self) -> None:
-        self.assertEqual([], self.problems("rules.value = {knowledge_kind: 'constraints', outcome: 'not_applicable',"
-                                           " rationale: '本需求没有新增入口，也没有上报动作'}; node.must = [];"
-                                           " other.acceptance.criteria = other.acceptance.criteria.filter(c => !c.knowledge_refs);"))
+    def test_domain_scope_pending_target_and_active_source_rules(self) -> None:
+        results = self.problems_batch([
+            "rules.value = {knowledge_kind: 'constraints', outcome: 'not_applicable',"
+            " rationale: '本需求没有新增入口，也没有上报动作'}; node.must = [];"
+            " other.acceptance.criteria = other.acceptance.criteria.filter(c => !c.knowledge_refs);",
+            f"rules.value.items[1] = {{unit: 'SMP-02', outcome: 'pending', rationale: '上报要不要做等运营定',"
+            f" target_refs: ['{NODE}']}};",
+            "bp.decisions_and_gaps.decisions.push({decision_id: 'report-or-not', kind: 'open_question', status: 'open_decision',"
+            " owner: '需求负责人', rationale: '上报要不要做等运营定', provenance: rules.provenance, verification_refs: []});"
+            "rules.value.items[1] = {unit: 'SMP-02', outcome: 'pending', rationale: '上报要不要做等运营定',"
+            " target_refs: ['decision:report-or-not']};",
+            "rules.provenance = {...rules.provenance, source_ref: 'doc/extensions/devops/knowledge/constraints/retired.md'};",
+        ])
+        self.assertEqual([], results[0])
+        self.assertTrue(any("待定" in p and "decision / gap" in p for p in results[1]), results[1])
+        self.assertEqual([], results[2])
+        self.assertTrue(any("不是这一轮激活的知识文件" in p for p in results[3]), results[3])
 
-    def test_a_pending_entry_points_at_a_native_decision_or_gap(self) -> None:
-        out = self.problems(f"rules.value.items[1] = {{unit: 'SMP-02', outcome: 'pending', rationale: '上报要不要做等运营定',"
-                            f" target_refs: ['{NODE}']}};")
-        self.assertTrue(any("待定" in p and "decision / gap" in p for p in out), out)
-        ok = ("bp.decisions_and_gaps.decisions.push({decision_id: 'report-or-not', kind: 'open_question', status: 'open_decision',"
-              " owner: '需求负责人', rationale: '上报要不要做等运营定', provenance: rules.provenance, verification_refs: []});"
-              "rules.value.items[1] = {unit: 'SMP-02', outcome: 'pending', rationale: '上报要不要做等运营定',"
-              " target_refs: ['decision:report-or-not']};")
-        self.assertEqual([], self.problems(ok))
-
-    def test_a_source_under_the_extension_must_be_active_knowledge(self) -> None:
-        out = self.problems("rules.provenance = {...rules.provenance, source_ref: 'doc/extensions/devops/knowledge/constraints/retired.md'};")
-        self.assertTrue(any("不是这一轮激活的知识文件" in p for p in out), out)
-
-    def test_a_project_fact_cites_its_file_and_a_real_unit(self) -> None:
+    def test_a_project_fact_cites_its_file_and_a_shared_acceptance_may_cover_several_entries(self) -> None:
         fact = ("bp.discovery.facts.push({fact_id: 'f-from-knowledge', subject: 'module:WalletMain', value: {observation: '钱包主模块'},"
                 " provenance: {source_kind: 'knowledge', source_ref: 'doc/extensions/devops/knowledge/facts/sample-facts.md#UNIT',"
                 " observed_at: '2026-10-02T00:00:00Z', evidence_strength: 'observed', extraction_method: 'read'}});")
-        bad = self.problems(fact.replace("UNIT", "没有这一面"))
+        shared = (f"rules.value.items[1] = {{unit: 'SMP-02', outcome: 'applied', rationale: '上报失败降级为本地日志',"
+                  f" target_refs: ['{OTHER}']}};"
+                  f"other.must = [{{text: '上报失败只记本地日志', source_ref: '{RULES}#SMP-02', verify: 'review'}}];"
+                  f"other.acceptance.criteria[1].knowledge_refs = ['{RULES}#SMP-01', '{RULES}#SMP-02'];")
+        bad, ok_fact, ok_shared = self.problems_batch([fact.replace("UNIT", "没有这一面"), fact.replace("#UNIT", ""), shared])
         self.assertTrue(any("f-from-knowledge" in p and "没有这一面" in p for p in bad), bad)
-        self.assertEqual([], self.problems(fact.replace("#UNIT", "")))
+        self.assertEqual([], ok_fact)
+        self.assertEqual([], ok_shared)
 
     def test_a_selected_pattern_needs_declared_roles_on_real_objects(self) -> None:
         select = (f"bp.discovery.facts.push({{fact_id: 'k-pattern', subject: 'knowledge:sample-pattern',"
@@ -124,14 +128,6 @@ class KnowledgeApplicationsAreCheckedAgainstTheRealObjects(unittest.TestCase):
                                       " provenance: rules.provenance, verification_refs: []});"
                                       "rules.value.items[0].target_refs = ['decision:who-numbers']; node.must = [];")
         self.assertTrue(any("SMP-01 适用，却没有承担它的设计对象" in p for p in only_decision), only_decision)
-
-    def test_a_shared_acceptance_may_cover_several_entries(self) -> None:
-        """一条共同验收可以承接同一份规约的多条适用条目，不要求每个设计对象各复制一条。"""
-        shared = (f"rules.value.items[1] = {{unit: 'SMP-02', outcome: 'applied', rationale: '上报失败降级为本地日志',"
-                  f" target_refs: ['{OTHER}']}};"
-                  f"other.must = [{{text: '上报失败只记本地日志', source_ref: '{RULES}#SMP-02', verify: 'review'}}];"
-                  f"other.acceptance.criteria[1].knowledge_refs = ['{RULES}#SMP-01', '{RULES}#SMP-02'];")
-        self.assertEqual([], self.problems(shared))
 
     def test_acceptance_refs_name_active_applied_entries_and_typed_errors_stay_native(self) -> None:
         """未知/未激活引用、非适用引用分别报对象与条目；原生 typed 内容/来源错误原样保留，不当成空集合成功。"""

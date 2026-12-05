@@ -344,8 +344,6 @@ class TheRequestChainFromANewlyAcceptedUnit(unittest.TestCase):
         self.assertEqual(CU, self.feature, "Feature 标识不是原生接受返回的那一个")
         self.assertTrue((self.unit / "change-unit.yaml").is_file())
 
-    def test_readiness_gives_identity_in_the_inventory_and_work_in_ready_ids(self) -> None:
-        """已有施工单位跑 --readiness：accepted 为空（这次没接受），身份从 inventory 取，往下做的只看 ready_ids。"""
         self.assertEqual(0, self.readiness.returncode, self.readiness.stdout[-1500:] + self.readiness.stderr[-800:])
         got = last_json(self.readiness.stdout)
         self.assertEqual([], got["accepted"])
@@ -366,14 +364,13 @@ class TheRequestChainFromANewlyAcceptedUnit(unittest.TestCase):
                     "原生要求的阶段超出本次授权时，停下照实说明"):
             self.assertIn(row, method)
 
-    def test_one_request_declares_the_chain_and_reuses_the_satisfied_spec(self) -> None:
+    def test_one_request_declares_the_chain_prepares_typed_input_and_freezes(self) -> None:
         self.assertEqual(0, self.scope.returncode, self.scope.stdout[-1500:] + self.scope.stderr[-800:])
         scope = last_json(self.scope.stdout)
         self.assertEqual("scope_candidate_prepared", scope["type"])
         self.assertEqual(["plan"], scope["phase_chain"], "蓝图验收完整时 Spec 应由原生依据复用、不进执行链")
         self.assertFalse((self.unit / "spec").exists(), "复用的 Spec 不应产生阶段报告")
 
-    def test_the_plan_stage_prepares_only_its_typed_input_and_freezes_on_the_formal_run(self) -> None:
         self.assertEqual(0, self.prepared.returncode, self.prepared.stdout[-1500:] + self.prepared.stderr[-800:])
         self.assertTrue((self.unit / "contracts.yaml").is_file())
         self.assertFalse((self.unit / "acceptance.yaml").exists(), "Plan 的阶段准备写了 Spec 的验收")
@@ -382,7 +379,7 @@ class TheRequestChainFromANewlyAcceptedUnit(unittest.TestCase):
         self.assertEqual(("request", ["plan"]),
                          (frozen["execution_scope"]["completion_target"], frozen["execution_scope"]["phase_chain"]))
 
-    def test_the_formal_plan_check_names_only_the_authors_duties(self) -> None:
+    def test_the_formal_plan_check_and_end_observer_consume_native_facts(self) -> None:
         out = self.harness.stdout + self.harness.stderr
         self.assertNotEqual(0, self.harness.returncode, "作者产物没写，Plan 不该通过")
         for duty in ("change_unit_contracts_sidecar_missing", "context_exploration_facts_present"):
@@ -390,7 +387,6 @@ class TheRequestChainFromANewlyAcceptedUnit(unittest.TestCase):
         for wrong in ("change_unit_missing", "acceptance_yaml_present", "Goal"):
             self.assertNotIn(wrong, out.split("NEXT:", 1)[-1], f"阶段检查报了不属于 Plan 作者的缺口：{wrong}")
 
-    def test_the_end_observer_consumes_the_same_native_facts(self) -> None:
         spec = observe(self.root, {"kind": "phase", "phase": "spec"}, feature=BLUEPRINT)
         self.assertTrue(spec["reached"], spec["missing"])
         self.assertEqual("reused", spec["units"][0]["phases"]["spec"]["state"])
@@ -699,7 +695,7 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
         assert proc.returncode == 0, proc.stderr[-600:]
         return json.loads(proc.stdout)
 
-    def test_the_formal_run_issues_a_request_carrying_the_native_values(self) -> None:
+    def test_the_formal_run_issues_a_request_and_required_set(self) -> None:
         self.assertEqual(("PASS", "run_verifier_then_receipt"), (self.before["verdict"], self.before["next_action"]),
                          self.harness.stdout[-1500:])
         for id_ in ("acceptance", "contracts"):
@@ -707,7 +703,6 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
             bound_path = f"绑定输入 {id_}" in self.prompt
             self.assertTrue(inlined or bound_path, f"原生主 prompt 没带选中的 {id_}")
 
-    def test_the_required_set_is_the_native_inputs_the_stage_output_and_this_units_knowledge(self) -> None:
         keys = self.required_keys(self.prompt)
         unit = f"doc/features/{BLUEPRINT}/{UNIT}"
         self.assertEqual(["acceptance", "contracts"], [k for k in keys if "/" not in k], "原生选中的输入没按 input_id 列")
@@ -789,14 +784,12 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
         self.assertIn({"key": rel, "required": True, "missing": True, "output": True}, got["inputs"])
         self.assertTrue(any("本阶段要交的 contracts.yaml 还没写出" in g for g in got["gaps"]), got["gaps"])
 
-    def test_the_receipt_closes_and_the_observer_reaches_the_plan(self) -> None:
+    def test_the_receipt_closes_observer_and_leaves_usage_alone(self) -> None:
         self.assertEqual(0, self.receipt.returncode, self.receipt.stdout[-1500:])
         self.assertEqual(("closed", "phase_closed_wait_user"), (self.after["closure_status"], self.after["next_action"]))
         facts = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
         self.assertTrue(facts["reached"], facts["missing"])
 
-    def test_the_formal_harness_runs_leave_usage_alone(self) -> None:
-        """两次正式 harness（冻结范围、签发审查请求）都不开始统计：使用记录三处与运行前逐字节相同，阶段报告里没有统计内容。"""
         self.assertTrue(self.before.get("verifier_request"), "第二次正式运行没签发审查请求，不能据此说没有副作用")
         self.assertEqual(self.usage_before, self.usage_after, "正式 harness 改了使用记录")
         text = (self.unit / "plan" / "reports" / "script-report.json").read_text(encoding="utf-8")
@@ -848,6 +841,8 @@ class TheStoryEndIsTheDeliveryGate(TheStoryIsReviewedRegisteredAndDeliveredCase)
         self.assertTrue(after["reached"], after["missing"])
         self.assertEqual({"ok": True, "kind": "local"}, after["delivery"])
 
+
+class TheStoryEndDeliverySubmittedTests(TheStoryIsReviewedRegisteredAndDeliveredCase):
     def test_submitted_needs_the_current_version_in_the_requirement_system(self) -> None:
         """送审终点：仅对 AR 系统单成立，交付门通过之外核取材回执布尔交付要求、发布记录与已发布副本、
         需求系统正文与（必交或可选已交付时的）设计参考附件；本地非 AR 单拒判送审但保留 story:local。"""
@@ -1001,6 +996,8 @@ class TheStoryEndIsTheDeliveryGate(TheStoryIsReviewedRegisteredAndDeliveredCase)
         self.assertTrue(any("设计参考" in m for m in missing), missing)
         self.assertFalse(any("Story" in m for m in missing), missing)
 
+
+class TheStoryEndDeliveryObserveTests(TheStoryIsReviewedRegisteredAndDeliveredCase):
     def tree(self) -> dict[str, bytes]:
         doc = self.root / "doc"
         return {p.relative_to(doc).as_posix(): p.read_bytes() for p in doc.rglob("*") if p.is_file()}

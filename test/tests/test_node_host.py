@@ -51,14 +51,17 @@ class TheHostRunsAScriptLikeTheCommandLine(unittest.TestCase):
         self.assertEqual((real.returncode, real.stdout, real.stderr), (host.returncode, host.stdout, host.stderr))
         return host
 
-    def test_exit_stops_the_command_where_it_is_called(self) -> None:
-        """`process.exit(n)` 当场结束：其后的输出不出现，退出码就是 n——失败路径不落到别的分支。"""
+    def test_exit_stops_where_called_and_inline_module_keeps_args(self) -> None:
+        """`process.exit(n)` 当场结束且不执行后续回调，内联 ESM 原样传递参数。"""
         script = write(self.root, "exit.mjs", """
             process.stdout.write('前\\n');
             Promise.resolve().then(() => { process.exit(3); process.stdout.write('后\\n'); });
             """)
         got = self.same(["node", str(script)])
         self.assertEqual((3, "前\n"), (got.returncode, got.stdout))
+        source = "console.log(JSON.stringify(process.argv.slice(1)));"
+        self.assertEqual('["x","y"]\n', self.same(["node", "--input-type=module", "-e", source, "--", "x", "y"]).stdout)
+        self.assertEqual('["x"]\n', self.same(["node", "--input-type=module", "-e", source, "x"]).stdout)
 
     def test_exit_code_without_exit_and_a_thrown_error(self) -> None:
         code = write(self.root, "code.mjs", "process.exitCode = 4; console.log('设了退出码');\n")
@@ -102,11 +105,6 @@ class TheHostRunsAScriptLikeTheCommandLine(unittest.TestCase):
             """)
         for _ in range(3):
             self.assertEqual("1\n", self.same(["node", str(script)]).stdout)
-
-    def test_an_inline_module_with_its_arguments(self) -> None:
-        source = "console.log(JSON.stringify(process.argv.slice(1)));"
-        self.assertEqual('["x","y"]\n', self.same(["node", "--input-type=module", "-e", source, "--", "x", "y"]).stdout)
-        self.assertEqual('["x"]\n', self.same(["node", "--input-type=module", "-e", source, "x"]).stdout)
 
     def test_bytes_mode_and_newlines_match_subprocess(self) -> None:
         script = write(self.root, "crlf.mjs", "process.stdout.write('一\\r\\n二\\n');\n")
@@ -176,15 +174,14 @@ class PythonCommandsKeepTheRealProcess(unittest.TestCase):
         self.dir = Path(self._tmp.name) / "extensions" / "skills" / "probe"     # 与产品脚本同样的目录形状
         self.dir.mkdir(parents=True)
 
-    def test_a_timeout_still_cuts_the_command(self) -> None:
-        script = write(self.dir, "slow.py", "import time\ntime.sleep(5)\n")
+    def test_python_commands_stay_real_with_timeouts_and_nested_node(self) -> None:
+        """Python 命令一律起真实解释器：外层 timeout 照样截断，脚本里再起的 node 也不进宿主。"""
+        slow = write(self.dir, "slow.py", "import time\ntime.sleep(5)\n")
         before = bridge.jobs
         with self.assertRaises(subprocess.TimeoutExpired):
-            subprocess.run([sys.executable, str(script)], capture_output=True, timeout=0.5)
+            subprocess.run([sys.executable, str(slow)], capture_output=True, timeout=0.5)
         self.assertEqual(before, bridge.jobs)
 
-    def test_a_node_command_inside_a_python_script_stays_a_real_process(self) -> None:
-        """产品入口在解析参数时就退出的输出（如 --help）与 Python 脚本里再起的 node 均不进宿主，字节与真实解释器一致。"""
         help_args = [sys.executable, str(FLOW), "--help"]
         before = bridge.jobs
         mine = subprocess.run(help_args, capture_output=True)
@@ -244,10 +241,9 @@ class TheComparisonRecordKeepsTheWholeCall(unittest.TestCase):
         self.assertEqual(source, (self.log / "eval" / f"{digest}.mjs").read_text(encoding="utf-8"))
         self.assertEqual({"STORY_HOST_PROBE": "<TMP1>\\p"}, inline["env"])
 
-    def test_a_checked_failure_is_recorded_before_it_is_raised(self) -> None:
-        script = write(self.root, "fail.mjs", "console.error('坏了'); process.exit(2);\n")
+        fail = write(self.root, "fail.mjs", "console.error('坏了'); process.exit(2);\n")
         with self.assertRaises(subprocess.CalledProcessError):
-            subprocess.run(["node", str(script)], capture_output=True, encoding="utf-8", check=True)
+            subprocess.run(["node", str(fail)], capture_output=True, encoding="utf-8", check=True)
         rec = self.records()[-1]
         self.assertEqual((2, "坏了\n"), (rec["rc"], rec["raw"]["stderr"]))
 

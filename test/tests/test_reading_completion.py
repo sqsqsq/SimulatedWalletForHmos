@@ -153,148 +153,169 @@ class TheWorkerFinishesTheReading(unittest.TestCase):
         self.assertEqual("completed_at_requested_end", state["pipeline"]["status"])
 
     def test_no_visible_change_goes_to_the_host_who_can_let_it_continue(self) -> None:
-        """待办没变不等于没在干：转交后没有可见变化就交宿主，宿主说继续就继续，做完照常完成。"""
-        state = self.drive([pending("no-svg"), pending("no-svg"), DONE], host=["接着画，渲染图还在生成"])
-        self.assertEqual(1, len(self.asked))
-        at, kind, prompt, notice, meta = self.asked[0]
-        self.assertEqual((2, "local_reading"), (at, kind))
-        self.assertIn("这一轮做完了", prompt, "交宿主时丢了模型原话")
-        self.assertEqual("cli_text_events", (meta or {}).get("source"))
-        self.assertIn("没有可见变化", notice or "", "技术待办应通过 synthetic_notice 单独转交")
-        self.assertNotIn("没有可见变化", prompt, "技术待办不得混入模型原话 prompt")
-        self.assertEqual("接着画，渲染图还在生成", self.client.prompts[2])
-        self.assertEqual("completed_at_requested_end", state["pipeline"]["status"])
+        """待办没变、缺能力停等与交互问句三种阅读停等均经宿主：转交原话与 synthetic_notice，宿主可继续或收工。"""
+        with self.subTest(case="no_visible_change"):
+            state = self.drive([pending("no-svg"), pending("no-svg"), DONE], host=["接着画，渲染图还在生成"])
+            self.assertEqual(1, len(self.asked))
+            at, kind, prompt, notice, meta = self.asked[0]
+            self.assertEqual((2, "local_reading"), (at, kind))
+            self.assertIn("这一轮做完了", prompt, "交宿主时丢了模型原话")
+            self.assertEqual("cli_text_events", (meta or {}).get("source"))
+            self.assertIn("没有可见变化", notice or "", "技术待办应通过 synthetic_notice 单独转交")
+            self.assertNotIn("没有可见变化", prompt, "技术待办不得混入模型原话 prompt")
+            self.assertEqual("接着画，渲染图还在生成", self.client.prompts[2])
+            self.assertEqual("completed_at_requested_end", state["pipeline"]["status"])
+            self.doCleanups()
 
-    def test_a_missing_capability_stops_only_when_the_host_says_so(self) -> None:
-        client = FakeClient(said="我看不了图片，没法核对渲染结果。要怎么处理？")
-        state = self.drive([pending("no-report")], host=[None], client=client)
-        self.assertEqual(2, len(client.prompts), "交了宿主却还在自动续")
-        self.assertIn("我看不了图片", self.asked[0][2])
-        self.assertEqual("cli_text_events", (self.asked[0][4] or {}).get("source"))
-        self.assertIn("没有可见变化", self.asked[0][3] or "")
-        self.assertEqual("business_closed_reading_incomplete", state["pipeline"]["status"])
-        self.assertEqual("finished", state["status"], "进程收场照常记 finished，任务目标另说")
+        with self.subTest(case="missing_capability"):
+            client = FakeClient(said="我看不了图片，没法核对渲染结果。要怎么处理？")
+            state = self.drive([pending("no-report")], host=[None], client=client)
+            self.assertEqual(2, len(client.prompts), "交了宿主却还在自动续")
+            self.assertIn("我看不了图片", self.asked[0][2])
+            self.assertEqual("cli_text_events", (self.asked[0][4] or {}).get("source"))
+            self.assertIn("没有可见变化", self.asked[0][3] or "")
+            self.assertEqual("business_closed_reading_incomplete", state["pipeline"]["status"])
+            self.assertEqual("finished", state["status"], "进程收场照常记 finished，任务目标另说")
+            self.doCleanups()
 
-    def test_an_interactive_case_asks_the_host_at_once(self) -> None:
-        """交互用例里模型这一轮可能正在问人：不拿产品待办替人回答，直接交宿主。"""
-        client = FakeClient(said="分享入口那张图要不要拆成两张？")
-        state = self.drive([pending("no-svg"), DONE], interactive=True, host=["拆成两张"], client=client)
-        self.assertEqual((1, "local_reading"), self.asked[0][:2])
-        self.assertIn("要不要拆成两张", self.asked[0][2])
-        self.assertEqual("cli_text_events", (self.asked[0][4] or {}).get("source"))
-        self.assertIn("fig-a no-svg", self.asked[0][3] or "")
-        self.assertEqual("拆成两张", client.prompts[1])
-        self.assertEqual("completed_at_requested_end", state["pipeline"]["status"])
+        with self.subTest(case="interactive_question"):
+            client = FakeClient(said="分享入口那张图要不要拆成两张？")
+            state = self.drive([pending("no-svg"), DONE], interactive=True, host=["拆成两张"], client=client)
+            self.assertEqual((1, "local_reading"), self.asked[0][:2])
+            self.assertIn("要不要拆成两张", self.asked[0][2])
+            self.assertEqual("cli_text_events", (self.asked[0][4] or {}).get("source"))
+            self.assertIn("fig-a no-svg", self.asked[0][3] or "")
+            self.assertEqual("拆成两张", client.prompts[1])
+            self.assertEqual("completed_at_requested_end", state["pipeline"]["status"])
+            self.doCleanups()
 
     def test_an_unreadable_status_goes_to_the_host_not_to_not_applicable(self) -> None:
-        state = self.drive([UNKNOWN], host=[None])
-        self.assertIn("这一轮做完了", self.asked[0][2], "读不出停等仍应保留模型本轮原话")
-        self.assertIn("判不了", self.asked[0][3] or "", "读不出的技术说明应走 synthetic_notice")
-        self.assertEqual("business_closed_reading_incomplete", state["pipeline"]["status"])
+        """读不出停等保留模型原话与 synthetic_notice；已读出的待办不替产品宣布完成。"""
+        with self.subTest(case="unreadable"):
+            state = self.drive([UNKNOWN], host=[None])
+            self.assertIn("这一轮做完了", self.asked[0][2], "读不出停等仍应保留模型本轮原话")
+            self.assertIn("判不了", self.asked[0][3] or "", "读不出的技术说明应走 synthetic_notice")
+            self.assertEqual("business_closed_reading_incomplete", state["pipeline"]["status"])
+            self.doCleanups()
+
+        with self.subTest(case="pending_no_recheck"):
+            self.drive([pending("no-report")], interactive=True, host=[None])
+            self.assertEqual(1, len(self.asked))
+            self.doCleanups()
 
     def test_a_recovered_unreadable_status_needs_no_human_reply(self) -> None:
-        """读不出是技术故障：停等里装置重探到完成，就停到第一检查点，不要宿主回一句「收到」、不多起一轮 CLI。"""
-        self.rechecking = False     # 停等里重探之前一直读不出，重探起读得出、已完成
-        state = self.drive([], interactive=True, after_initial="update", host=["RECHECK"], resume=None,
-                           facts=lambda *_a, **_k: DONE if self.rechecking else UNKNOWN)
-        self.assertEqual(1, len(self.client.prompts), "重探恢复后又续了一轮")
-        self.assertEqual([1], self.resumed, "恢复后没有停到第一检查点")
-        self.assertEqual("complete", self.result["closure"]["reading"]["state"])
-        self.assertEqual("complete", self.published["closure"]["reading"]["state"],
-                         "重探恢复了，宿主看到的 closure 还是读不出")
-        self.assertNotEqual("host_concluded", self.result.get("reading_handoff"), "技术恢复被记成了宿主收工")
-        self.assertEqual(0, int(state.get("human_wait_events") or 0), "技术恢复被记成了人答")
+        """读不出重探：恢复完成直停第一检查点且不记人答；恢复出真实待办则刷新宿主所见 closure 与提示。"""
+        with self.subTest(case="recovered_complete"):
+            self.rechecking = False
+            state = self.drive([], interactive=True, after_initial="update", host=["RECHECK"], resume=None,
+                               facts=lambda *_a, **_k: DONE if self.rechecking else UNKNOWN)
+            self.assertEqual(1, len(self.client.prompts), "重探恢复后又续了一轮")
+            self.assertEqual([1], self.resumed, "恢复后没有停到第一检查点")
+            self.assertEqual("complete", self.result["closure"]["reading"]["state"])
+            self.assertEqual("complete", self.published["closure"]["reading"]["state"],
+                             "重探恢复了，宿主看到的 closure 还是读不出")
+            self.assertNotEqual("host_concluded", self.result.get("reading_handoff"), "技术恢复被记成了宿主收工")
+            self.assertEqual(0, int(state.get("human_wait_events") or 0), "技术恢复被记成了人答")
+            self.doCleanups()
 
-    def test_a_pending_probe_is_published_to_the_host(self) -> None:
-        """重探读得出了、但确实没做完：宿主看到的 closure 与技术提示换成这份真实待办，不再是读不出，且不覆写模型原问。"""
-        self.rechecking = False
-        self.drive([], interactive=True, after_initial="update", host=["RECHECK"],
-                   facts=lambda *_a, **_k: pending("no-report") if self.rechecking else UNKNOWN)
-        self.assertEqual("pending", self.published["closure"]["reading"]["state"], "宿主看到的 closure 没跟上重探")
-        self.assertIn("fig-a no-report", self.published.get("awaiting_synthetic_notice") or "",
-                      "技术等待提示还是读不出，没换成真实待办")
-
-    def test_a_pending_status_is_not_rechecked_into_completion(self) -> None:
-        """读得出、确实没做完：不给重探回调，照常交宿主；装置不替产品宣布完成。"""
-        self.drive([pending("no-report")], interactive=True, host=[None])
-        self.assertEqual(1, len(self.asked))
+        with self.subTest(case="recovered_pending"):
+            self.rechecking = False
+            self.drive([], interactive=True, after_initial="update", host=["RECHECK"],
+                       facts=lambda *_a, **_k: pending("no-report") if self.rechecking else UNKNOWN)
+            self.assertEqual("pending", self.published["closure"]["reading"]["state"], "宿主看到的 closure 没跟上重探")
+            self.assertIn("fig-a no-report", self.published.get("awaiting_synthetic_notice") or "",
+                          "技术等待提示还是读不出，没换成真实待办")
+            self.doCleanups()
 
     def test_a_session_that_cannot_continue_is_not_continued(self) -> None:
-        client = FakeClient(status="failed")
-        state = self.drive([pending("no-svg")], client=client)
-        self.assertEqual(1, len(client.prompts))
-        self.assertEqual([], self.asked)
-        self.assertNotEqual("completed_at_requested_end", state["pipeline"]["status"])
+        """会话失败或宿主主动收工均不再自动续跑，也不标成目标完成。"""
+        with self.subTest(case="failed_session"):
+            client = FakeClient(status="failed")
+            state = self.drive([pending("no-svg")], client=client)
+            self.assertEqual(1, len(client.prompts))
+            self.assertEqual([], self.asked)
+            self.assertNotEqual("completed_at_requested_end", state["pipeline"]["status"])
+            self.doCleanups()
 
-    def test_a_host_conclusion_ends_the_run_with_the_reading_unfinished(self) -> None:
-        with unittest.mock.patch.object(rc, "pop_conclude_request", return_value={"reason": "够了"}):
-            state = self.drive([pending("no-svg")])
-        self.assertEqual(1, len(self.client.prompts))
-        self.assertNotEqual("completed_at_requested_end", state["pipeline"]["status"])
+        with self.subTest(case="host_concluded"):
+            with unittest.mock.patch.object(rc, "pop_conclude_request", return_value={"reason": "够了"}):
+                state = self.drive([pending("no-svg")])
+            self.assertEqual(1, len(self.client.prompts))
+            self.assertNotEqual("completed_at_requested_end", state["pipeline"]["status"])
+            self.doCleanups()
 
     def test_an_interactive_initial_stops_at_the_checkpoint_for_the_delivery_choice(self) -> None:
-        """没配第二段的交互用例到目标不立即终止：宿主按交互规划答交付选择，模型做完再停，宿主收工。"""
-        client = FakeClient(said="Spec 已闭环。要归档送审，还是先进入 plan？")
-        state = self.drive([DONE, DONE], interactive=True, client=client,
-                           resume=[{"reply": "归档送审"}, None])
-        self.assertEqual([1, 2], self.resumed, "到目标没有停在检查点，或答完后没再停一次")
-        self.assertEqual([False, False], [k.get("next_segment") for k in self.checkpoints], "没有第二段却当成有")
-        self.assertEqual("归档送审", client.prompts[1], "检查点上的回话没交给同一次对话")
-        self.assertEqual("host_concluded", self.result["stop_reason"])
-        self.assertTrue(self.result["closure"]["target_complete"])
-        self.assertEqual(("finished", "completed_at_requested_end"), (state["status"], state["pipeline"]["status"]))
-        self.assertIsNone(state.get("resumed_at"), "没配第二段却进了第二段")
+        """第一段终点分四种情形：交互选交付/无待办收工/丢会话/自动直接结束。"""
+        with self.subTest(case="interactive_choice"):
+            client = FakeClient(said="Spec 已闭环。要归档送审，还是先进入 plan？")
+            state = self.drive([DONE, DONE], interactive=True, client=client,
+                               resume=[{"reply": "归档送审"}, None])
+            self.assertEqual([1, 2], self.resumed, "到目标没有停在检查点，或答完后没再停一次")
+            self.assertEqual([False, False], [k.get("next_segment") for k in self.checkpoints], "没有第二段却当成有")
+            self.assertEqual("归档送审", client.prompts[1], "检查点上的回话没交给同一次对话")
+            self.assertEqual("host_concluded", self.result["stop_reason"])
+            self.assertTrue(self.result["closure"]["target_complete"])
+            self.assertEqual(("finished", "completed_at_requested_end"), (state["status"], state["pipeline"]["status"]))
+            self.assertIsNone(state.get("resumed_at"), "没配第二段却进了第二段")
+            self.doCleanups()
 
-    def test_an_interactive_initial_with_nothing_left_is_concluded(self) -> None:
-        """交付已无待办：宿主按原规则在检查点收工，一轮也不多跑。"""
-        state = self.drive([DONE], interactive=True, resume=None)
-        self.assertEqual([1], self.resumed)
-        self.assertEqual(1, len(self.client.prompts))
-        self.assertEqual(("host_concluded", "finished"), (self.result["stop_reason"], state["status"]))
+        with self.subTest(case="interactive_concluded"):
+            state = self.drive([DONE], interactive=True, resume=None)
+            self.assertEqual([1], self.resumed)
+            self.assertEqual(1, len(self.client.prompts))
+            self.assertEqual(("host_concluded", "finished"), (self.result["stop_reason"], state["status"]))
+            self.doCleanups()
 
-    def test_an_interactive_initial_without_a_session_is_not_reported_finished(self) -> None:
-        """交付选择还在等人答而 CLI 没给回 session：如实报会话丢失，不报到达目标，也不另起一轮冒充续行。"""
-        client = FakeClient(said="Spec 已闭环。1 归档送审 / 2 进入 plan，请选择", session=None)
-        state = self.drive([DONE], interactive=True, client=client, resume={"reply": "归档送审"})
-        self.assertEqual([], self.resumed, "续不了的会话停到了检查点")
-        self.assertEqual(1, len(client.prompts), "另起了一轮")
-        self.assertEqual("cli_session_lost", self.result["stop_reason"])
-        self.assertNotEqual("finished", state["status"], "阶段闭环冒充了本段交付完成")
-        self.assertIsNone(state.get("cli_session_id"))
+        with self.subTest(case="interactive_lost_session"):
+            client = FakeClient(said="Spec 已闭环。1 归档送审 / 2 进入 plan，请选择", session=None)
+            state = self.drive([DONE], interactive=True, client=client, resume={"reply": "归档送审"})
+            self.assertEqual([], self.resumed, "续不了的会话停到了检查点")
+            self.assertEqual(1, len(client.prompts), "另起了一轮")
+            self.assertEqual("cli_session_lost", self.result["stop_reason"])
+            self.assertNotEqual("finished", state["status"], "阶段闭环冒充了本段交付完成")
+            self.assertIsNone(state.get("cli_session_id"))
+            self.doCleanups()
 
-    def test_an_automatic_initial_still_ends_at_the_target(self) -> None:
-        state = self.drive([DONE])
-        self.assertEqual([], self.resumed, "自动用例到目标不该停在检查点")
-        self.assertEqual(("target_reached", "finished"), (self.result["stop_reason"], state["status"]))
+        with self.subTest(case="automatic_ends"):
+            state = self.drive([DONE])
+            self.assertEqual([], self.resumed, "自动用例到目标不该停在检查点")
+            self.assertEqual(("target_reached", "finished"), (self.result["stop_reason"], state["status"]))
+            self.doCleanups()
 
-    def test_the_first_checkpoint_waits_for_the_reading(self) -> None:
-        self.drive([pending("no-svg"), DONE], after_initial="update")
-        self.assertEqual([2], self.resumed, "阅读没做完就停到了第一检查点")
-        self.assertIn("fig-a no-svg", self.client.prompts[1])
+    def test_the_first_and_second_checkpoints_wait_for_the_reading(self) -> None:
+        """两段检查点都在阅读做完后再停靠。"""
+        with self.subTest(checkpoint=1):
+            self.drive([pending("no-svg"), DONE], after_initial="update")
+            self.assertEqual([2], self.resumed, "阅读没做完就停到了第一检查点")
+            self.assertIn("fig-a no-svg", self.client.prompts[1])
+            self.doCleanups()
 
-    def test_a_conclusion_during_the_first_reading_wait_ends_the_run(self) -> None:
-        """阅读停等里宿主收工：这就是结束运行，不再进第一检查点等第二次收工。"""
-        stopped = self.update_segment()
-        state = self.drive([pending("no-report")], after_initial="update", host=[None])
-        self.assertEqual([], self.resumed, "收工之后还进了第一检查点")
-        self.assertEqual([], stopped)
-        self.assert_concluded_once(state, rounds=2)
+        with self.subTest(checkpoint=2):
+            stopped = self.update_segment()
+            self.drive([DONE, pending("stale"), DONE], after_initial="update", resume={"answer": "", "text": "按评审改"})
+            self.assertEqual([3], stopped, "update 后阅读没做完就停到了第二检查点")
+            self.assertIn("按评审改", self.client.prompts[1])
+            self.assertIn("fig-a stale", self.client.prompts[2])
+            self.doCleanups()
 
-    def test_a_conclusion_during_the_update_reading_wait_ends_the_run(self) -> None:
-        stopped = self.update_segment()
-        state = self.drive([DONE, pending("stale")], after_initial="update", host=[None],
-                           resume={"answer": "", "text": "按评审改"})
-        self.assertEqual([1], self.resumed, "第一段本该正常停到第一检查点")
-        self.assertEqual([], stopped, "收工之后还进了第二检查点")
-        self.assert_concluded_once(state, rounds=3)
+    def test_a_conclusion_during_reading_wait_ends_the_run(self) -> None:
+        """两段阅读停等里宿主收工均不再进检查点。"""
+        with self.subTest(segment=1):
+            stopped = self.update_segment()
+            state = self.drive([pending("no-report")], after_initial="update", host=[None])
+            self.assertEqual([], self.resumed, "收工之后还进了第一检查点")
+            self.assertEqual([], stopped)
+            self.assert_concluded_once(state, rounds=2)
+            self.doCleanups()
 
-    def test_the_second_checkpoint_waits_for_the_reading_too(self) -> None:
-        """update 改了图之后阅读又有待办：第二段收口时同样续同一段，做完再停到第二检查点。"""
-        stopped = self.update_segment()
-        self.drive([DONE, pending("stale"), DONE], after_initial="update", resume={"answer": "", "text": "按评审改"})
-        self.assertEqual([3], stopped, "update 后阅读没做完就停到了第二检查点")
-        self.assertIn("按评审改", self.client.prompts[1])
-        self.assertIn("fig-a stale", self.client.prompts[2])
+        with self.subTest(segment=2):
+            stopped = self.update_segment()
+            state = self.drive([DONE, pending("stale")], after_initial="update", host=[None],
+                               resume={"answer": "", "text": "按评审改"})
+            self.assertEqual([1], self.resumed, "第一段本该正常停到第一检查点")
+            self.assertEqual([], stopped, "收工之后还进了第二检查点")
+            self.assert_concluded_once(state, rounds=3)
+            self.doCleanups()
 
 
 class TheTechnicalWaitRechecks(unittest.TestCase):

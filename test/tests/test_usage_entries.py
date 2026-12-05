@@ -214,12 +214,10 @@ class StoryCommandsRecordUse(UpdateCase):
         moment = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00"))  # noqa: E731
         self.assertGreaterEqual(moment(self.stash()), moment(self.record(rid)["closed_at"]))
 
-    def test_a_restore_ends_the_round_without_completing_it(self) -> None:
+    def test_restore_and_broken_record_leave_usage_uncompleted(self) -> None:
         self.update()
         self.assertEqual("restored", self.update("--action", "restore")["status"])
         self.assertNotIn("story update", self.node()["steps"])
-
-    def test_a_broken_record_does_not_undo_the_business_result(self) -> None:
         record = self.root / "doc" / "usage.json"
         record.write_text("{ 坏了", encoding="utf-8")
         out = self.update()

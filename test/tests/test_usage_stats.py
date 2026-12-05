@@ -116,26 +116,24 @@ class Attribution(GitRepo):
     def row(self, key: str) -> dict:
         return next(r for r in self.data["requirements"] if r["key"] == key)
 
-    def test_each_requirement_gets_the_commits_that_added_or_changed_its_node(self) -> None:
+    def test_commit_attribution_mixed_and_merge_rules(self) -> None:
+        """提交按需求节点归属，混合提交全量计入并标 mixed，merge 只计相对所有父提交的新增改动。"""
         self.assertEqual([self.c1, self.c2, self.c3, self.merge], sorted((c["sha"] for c in self.row(A)["commits"]),
                          key=[self.c1, self.c2, self.c3, self.merge].index))
         self.assertEqual({self.c3, self.c5}, {c["sha"] for c in self.row(B)["commits"]})
         self.assertEqual({self.c6}, {c["sha"] for c in self.row(C)["commits"]})
         self.assertNotIn(self.c4, json.dumps(self.data), "没改 usage 的提交被算进了需求")
-
-    def test_a_mixed_commit_counts_whole_for_each_and_is_marked(self) -> None:
         for key in (A, B):
             c3 = next(c for c in self.row(key)["commits"] if c["sha"] == self.c3)
             self.assertTrue(c3["mixed"])
             self.assertGreaterEqual(c3["added"], 5, "混合提交的行数被拆分或去重了")
         self.assertFalse(next(c for c in self.row(A)["commits"] if c["sha"] == self.c1)["mixed"])
-
-    def test_a_merge_only_counts_what_differs_from_every_parent(self) -> None:
         self.assertNotIn(self.merge, {c["sha"] for c in self.row(B)["commits"]}, "merge 把侧枝已有的改动又算了一次")
         self.assertNotIn(self.merge, {c["sha"] for c in self.row(C)["commits"]})
         self.assertIn(("Eve", "eve@x"), [tuple(x) for x in self.row(A)["committers"]])
 
-    def test_requirements_show_by_number_and_start_and_gaps_are_facts(self) -> None:
+    def test_requirements_summary_and_report_template(self) -> None:
+        """需求展示编号/时间戳/缺口、汇总可逐行复算且报告留给模型不代写。"""
         self.assertEqual(("AR1", "20261001T010000.000Z"), (self.row(A)["number"], self.row(A)["stamp"]))
         self.assertEqual(("DTS22", "20261002T010000.000Z"), (self.row(B)["number"], self.row(B)["stamp"]))
         self.assertEqual(["身份未知"], self.row(C)["gaps"])
@@ -143,7 +141,6 @@ class Attribution(GitRepo):
         self.assertFalse({"name", "name_source"} & set(self.row(A)), "还在取需求名称")
         self.assertEqual(self.root.name, self.data["project"], "项目名不是工程目录名")
 
-    def test_the_summary_is_recomputable_from_the_rows(self) -> None:
         s = self.data["summary"]
         self.assertEqual(3, s["requirements"])
         self.assertEqual(6, s["commits"], "去重后的关联提交数不对")
@@ -164,8 +161,6 @@ class Attribution(GitRepo):
         usage_bytes = (self.root / "doc" / "usage.json").read_bytes()
         self.assertEqual(hashlib.sha256(usage_bytes).hexdigest(), self.data["usage_sha256"])
         self.assertTrue(self.data["record_tracked"])
-
-    def test_the_report_is_left_to_the_model_next_to_the_facts(self) -> None:
         self.assertEqual(Path(self.out["facts"]).parent, Path(self.out["report"]).parent)
         self.assertFalse(Path(self.out["report"]).exists(), "脚本自己写了报告")
         self.assertTrue(Path(self.out["template"]).is_file())
@@ -216,12 +211,20 @@ class TheArchivedRecordIsSelfContained(GitRepo):
         base = Path(cls._tmp.name)
         cls.package = installed_package()
         cls.root = root = base / "work"
-        # framework/ 是指向被测 Framework 的 junction：copytree 会顺着它把整个 Framework 连依赖复制一遍，跳过后重接
-        shared_state.copy_tree(cls.package, root)
+        # framework/ 与 doc/extensions/ 在本测试中仅作只读入口使用，忽略后用联接挂载以省去 250+ 文件的全量复制与 Git 散列
+        ext_dst = root / "doc" / "extensions"
+        ext_dst.parent.mkdir(parents=True, exist_ok=True)
+        ext_src = cls.package / "doc" / "extensions"
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(ext_dst), str(ext_src)], check=True, capture_output=True)
+        else:
+            ext_dst.symlink_to(ext_src, target_is_directory=True)
+        if (cls.package / "framework.config.json").is_file():
+            shutil.copy2(cls.package / "framework.config.json", root / "framework.config.json")
         link_framework(root)
         cls.git("init", "-q", "-b", "main")
         # 目标仓的做法：需求目录整体不入库，随代码归档的使用记录只有 doc/usage.json
-        cls.commit("项目起点", {"src/app.txt": "1\n", ".gitignore": "doc/features/\n"})
+        cls.commit("项目起点", {"src/app.txt": "1\n", ".gitignore": "doc/features/\nframework/\ndoc/extensions/\n"})
         # 纯 Framework 需求：开始 plan 的工作（共享记录器 begin 建身份），做完、原生闭环后照阶段闭环页收尾——收尾命令原样
         closure = (root / "doc/extensions/devops/base/skills/story/reference/phase-closure.md").read_text(encoding="utf-8")
         finalize = re.search(r"`(python <ext>/devops/base/skills/story/scripts/core/usage\.py [^`]+--finalize[^`]*)`", closure).group(1)
@@ -356,7 +359,7 @@ class HistoryVersions(GitRepo):
                 for r in json.loads(Path(out["facts"]).read_text(encoding="utf-8"))["requirements"]}
         self.assertEqual({A: [c2, c1], B: [c2], C: [c3]}, rows)
 
-    def test_a_broken_version_stops_the_statistics(self) -> None:
+    def test_broken_or_invalid_utf8_version_stops_the_statistics(self) -> None:
         for name, text in (("空文件", ""), ("坏 JSON", "{坏"),
                            ("requirements 不是对象", json.dumps({"schema": 1, "requirements": []}))):
             with self.subTest(name):
@@ -369,8 +372,7 @@ class HistoryVersions(GitRepo):
                 self.assertIn("doc/usage.json", error)
                 self.assertIn("本次不出统计", error)
 
-    def test_a_version_with_invalid_utf8_bytes_stops_the_statistics(self) -> None:
-        """坏字节原样进校验：读取时先替换成 U+FFFD 就成了一份“合法”的历史，照样参与归属。"""
+        self.setUp()
         record = self.root / "doc" / "usage.json"
         record.parent.mkdir(parents=True, exist_ok=True)
         record.write_bytes(usage({A: node(agent="AGENT")}).encode("utf-8").replace(b"AGENT", b"ag\xffent"))
