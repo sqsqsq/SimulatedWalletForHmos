@@ -2742,7 +2742,7 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
                 f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="50">{fid}</text></svg>\n',
                 encoding="utf-8",
             )
-            rr = view("--mode", "review-request", "--id", fid)
+            rr = view("--mode", "review-request", "--id", fid, "--creator", "svg-maker")
             self.assertEqual(0, rr.returncode, rr.stdout + rr.stderr)
             req = json.loads((self.src / "figures" / f"{fid}.reading" / "request.json").read_text(encoding="utf-8"))
             report = {

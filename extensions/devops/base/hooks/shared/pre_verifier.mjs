@@ -252,10 +252,12 @@ export default async function preVerifier(ctx) {
       : knowledgeGuide(ctx.projectRoot, knowledge))
       : [`知识没能加载：${knowledgeGap}——依赖知识的检查写未验证，不当作没有知识。`]),
     '',
-    ...(knowledge?.constraints?.length && !taskOk
-      ? ['下表只有主表一行；规约的落法附注同样是要求，原文在：'
-        + knowledge.constraints.map(c => '`' + relDisplay(ctx.projectRoot,
-          path.join(extensionRoot(ctx.projectRoot), c.file)) + '`').join('、')]
+    ...(knowledge?.constraints?.length
+      ? [taskOk
+        ? '下表只有主表一行；规约的落法附注同样是要求（按上方知识任务定位打开原文核对）。'
+        : '下表只有主表一行；规约的落法附注同样是要求，原文在：'
+          + knowledge.constraints.map(c => '`' + relDisplay(ctx.projectRoot,
+            path.join(extensionRoot(ctx.projectRoot), c.file)) + '`').join('、')]
       : []),
     '',
     ...table,
