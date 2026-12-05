@@ -25,8 +25,8 @@
 
 | 案例 | 实际 CLI 产物 |
 |---|---|
-| 交通卡自动充值 | [Story §10](../../output/story/2.0.0-rewrite/20261025-152853/external/story-1.0/output/story/story-suite-20261024-224427/cases/auto-topup/20261024-224503-27060-d418f976/artifact/AR/story.md#10-附录) · [Spec §9](../../output/story/2.0.0-rewrite/20261025-152853/external/story-1.0/output/story/story-suite-20261024-224427/cases/auto-topup/20261024-224503-27060-d418f976/artifact/spec/spec.md#9-宿主扩展治理项) |
-| 数字车钥匙分享 | [Story §10](../../output/story/2.0.0-rewrite/20261025-152853/external/story-1.0/output/story/story-suite-20261024-224427/cases/car-key-sharing/20261024-224510-37520-4aeb4998/artifact/AR/story.md#10-附录) · [Spec §9](../../output/story/2.0.0-rewrite/20261025-152853/external/story-1.0/output/story/story-suite-20261024-224427/cases/car-key-sharing/20261024-224510-37520-4aeb4998/artifact/spec/spec.md#9-宿主扩展治理项) · [Plan §9](../../output/story/2.0.0-rewrite/20261025-152853/external/story-1.0/output/story/story-suite-20261024-224427/cases/car-key-sharing/20261024-224510-37520-4aeb4998/artifact/plan/plan.md#9-宿主扩展) |
+| 交通卡自动充值 | 从仓根进入 `output/story/2.0.0-rewrite/20261025-152853/external/story-1.0/output/story/story-suite-20261024-224427/cases/auto-topup/20261024-224503-27060-d418f976/artifact/`，对读 `AR/story.md` §10 与 `spec/spec.md` §9。 |
+| 数字车钥匙分享 | 从仓根进入 `output/story/2.0.0-rewrite/20261025-152853/external/story-1.0/output/story/story-suite-20261024-224427/cases/car-key-sharing/20261024-224510-37520-4aeb4998/artifact/`，对读 `AR/story.md` §10、`spec/spec.md` §9 与 `plan/plan.md` §9。 |
 
 ## 第二需求覆盖定位
 
@@ -38,8 +38,8 @@
 | R02 材料与人答 | Story 正文界面原型、附录和初段与续更采用依据 | Story 正文界面原型、附录、材料与人答原件 | 材料实际送达、来源选用与真实界面按实际输入和设备证据判。 |
 | R03 共同设计 | 初段／续更蓝图与评审投影 | 蓝图与评审投影 | 原生质询和准入查实际候选与独立回件的绑定。 |
 | R04 十章成品 | Story §1–4 变化与责任，§5–8 操作、规则、恢复、验收，§9–10 推行与依据 | Story §1–4 分享双方与车辆边界，§5–8 旅程、规则、撤销恢复、验收，§9–10 推行与依据 | 当前候选按实收人答对读，并保留已定差异。 |
-| R05 当前成稿独审 | Story 前四章首读、失败与未知对照 | Story 前四章首读、待接受与开通、撤销责任对照 | 按实际独立报告及返修前后对象判。 |
-| R06 同图增强 | 初段与续更正文原位 SVG 及对应源 | Story 原位 SVG 及对应源 | 金样能核读图面。自主制作与独立图审按实际宿主事件和回件核。 |
+| R05 当前成稿独审 | Story 前四章首读、失败与未知对照 | Story 前四章首读、待接受与开通、撤销责任对照 | 核同一首审回件的图 ID 或显式 `none`，以及正文或必审依据变更后的实际全文复核。 |
+| R06 同图增强 | 初段与续更正文原位 SVG 及对应源 | Story 原位 SVG 及对应源 | 从金样读图面。按真实事件和回件核当前点名图的单图独核、`ready` 状态和原位呈现。 |
 | R07 知识传递 | 蓝图 → Spec 条件／验收 → Plan 责任／验证 | 蓝图、CU 验收／契约 → Spec／Plan 责任链 | 作者与审查者在决定前实际取得输入须有对应会话证据。 |
 | R08 双正文 | Spec 与 Plan | 同一 CU 的 Spec 与 Plan | 自动充值实跑止于送审和续更；车案阶段请求与产物接收查实际记录。 |
 | R09 指标与施工深度 | Story §8 及 Plan 的结算、数据边界和恢复 | Story §8 及 Plan 的逐结果结算与工程验证 | 真实事件数据、外部联调与生产结算依实际记录。 |
