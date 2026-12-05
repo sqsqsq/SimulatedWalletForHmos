@@ -114,7 +114,7 @@ class FigureViewCase(unittest.TestCase):
     def make_ready(self, fid: str | None = None, verdict: str = "PASS", **report: object) -> dict:
         """走完验收：生成请求、放一份独立审查报告（替身，只为绑定与结论自洽）。"""
         fid = fid or self.fig_id()
-        self.ok("review-request", "--id", fid)
+        self.ok("review-request", "--id", fid, "--creator", "subagent-fig-creator")
         request = json.loads((self.reading(fid) / "request.json").read_text(encoding="utf-8"))
         body = {"request_id": request["request_id"], "executor": "subagent-7",
                 "checks": [{"id": c, "verdict": verdict, "evidence": f"核过 {c}"} for c in request["checks"]],
@@ -297,7 +297,7 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         self.ready()
         before = json.loads((self.reading() / "request.json").read_text(encoding="utf-8"))["request_id"]
         self.put_svg(text=svg("<text>多一句</text>"))
-        self.ok("review-request", "--id", self.fig_id())
+        self.ok("review-request", "--id", self.fig_id(), "--creator", "subagent-fig-creator")
         after = json.loads((self.reading() / "request.json").read_text(encoding="utf-8"))["request_id"]
         self.assertNotEqual(before, after, "SVG 变了却没换请求")
         item = self.item()
@@ -687,7 +687,7 @@ class TheCheckCommandRunsAsPrinted(unittest.TestCase):
         fid = next(fr.glob("AR/story-src/figures/*.mmd")).stem
         (fr / "AR" / "figures").mkdir(parents=True)
         (fr / "AR" / "figures" / f"{fid}.svg").write_text(svg(), encoding="utf-8")
-        out = run("--mode", "review-request", "--id", fid)
+        out = run("--mode", "review-request", "--id", fid, "--creator", "subagent-fig-creator")
         self.assertEqual(0, out.returncode, out.stderr)
         line = next(l for l in out.stdout.splitlines() if "review-check" in l)
         command = line[line.index("`") + 1:line.rindex("`")]
@@ -868,7 +868,7 @@ class _S07Base(unittest.TestCase):
             f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120"><text x="10" y="50">{fid}</text></svg>\n',
             encoding="utf-8",
         )
-        rr = self._build("view", "--mode", "review-request", "--id", fid)
+        rr = self._build("view", "--mode", "review-request", "--id", fid, "--creator", "subagent-fig-creator")
         self.assertEqual(0, rr.returncode, rr.stdout + rr.stderr)
         req = json.loads((self.src_dir / "figures" / f"{fid}.reading" / "request.json").read_text(encoding="utf-8"))
         report = {
@@ -1205,12 +1205,19 @@ class S03NominatedFigureAndViewRangeTests(_S07Base):
         svg_path = self.fr / "AR" / "figures" / f"{fid}.svg"
         svg_path.parent.mkdir(parents=True, exist_ok=True)
         svg_path.write_text(svg(), encoding="utf-8")
+        missing_creator = self._build("view", "--mode", "review-request", "--id", fid)
+        self.assertEqual(1, missing_creator.returncode)
+        self.assertIn("--creator", missing_creator.stderr)
         req_proc = self._build("view", "--mode", "review-request", "--id", fid, "--creator", "Creator-Session-1")
         self.assertEqual(0, req_proc.returncode, req_proc.stdout + req_proc.stderr)
         self.assertIn("与制作者隔离", req_proc.stdout)
         req_file = self.src_dir / "figures" / f"{fid}.reading" / "request.json"
         req = json.loads(req_file.read_text(encoding="utf-8"))
         self.assertEqual("Creator-Session-1", req.get("creator"))
+        # 未改图直接重跑 review-request 不传 --creator，保留原 request_id 与 creator
+        retry_req = self._build("view", "--mode", "review-request", "--id", fid)
+        self.assertEqual(0, retry_req.returncode, retry_req.stdout + retry_req.stderr)
+        self.assertEqual(req, json.loads(req_file.read_text(encoding="utf-8")))
         # 无独立图审（no-report）显式停在待验，保持 figure_pending
         chk_no_rep = json.loads(next(l for l in self._build("review", "--action", "check").stdout.splitlines() if l.lstrip().startswith("{")))
         self.assertEqual("figure_pending", chk_no_rep["result"])
@@ -1242,9 +1249,27 @@ class S03NominatedFigureAndViewRangeTests(_S07Base):
         self.assertEqual(canon_before, flow_saved["story_basis"]["files"]["AR/story.md"], "登记指纹未按正式 Mermaid 计算")
         self.assertEqual(0, self._build("check", "--deliver").returncode)
 
-        # 4) 仅重改 SVG 文件本身：单图变为 stale（仅重开单图审），正文 material_key 与全文 reuse 不失效
+        # 4) 仅重改 SVG 文件本身：单图变为 stale（仅重开单图审），不传 --creator 拒生成新请求；传入新 --creator 按实际制作者重绑，正文 material_key 不失效
         svg_path.write_text(svg("<text x='10' y='40'>排布重做</text>"), encoding="utf-8")
         chk_stale = json.loads(next(l for l in self._build("review", "--action", "check").stdout.splitlines() if l.lstrip().startswith("{")))
         self.assertEqual("figure_pending", chk_stale["result"])
+        stale_no_creator = self._build("view", "--mode", "review-request", "--id", fid)
+        self.assertEqual(1, stale_no_creator.returncode)
+        self.assertIn("--creator", stale_no_creator.stderr)
+        rebind_proc = self._build("view", "--mode", "review-request", "--id", fid, "--creator", "Creator-Session-2")
+        self.assertEqual(0, rebind_proc.returncode, rebind_proc.stdout + rebind_proc.stderr)
+        req2 = json.loads(req_file.read_text(encoding="utf-8"))
+        self.assertEqual("Creator-Session-2", req2.get("creator"))
         prep_after_svg = json.loads(next(l for l in self._build("review", "--action", "prepare", "--reader", "task").stdout.splitlines() if l.lstrip().startswith("{")))
         self.assertTrue(prep_after_svg["reused"], "仅重做 SVG 不应作废全文审查结论")
+
+        # 5) 历史无 creator 的 request.json（即使 request_id 合法）在 review-check 与 review --action check 均被拒为 invalid/figure_pending
+        no_creator_body = {k: v for k, v in req2.items() if k not in ("request_id", "creator")}
+        no_creator_id = hashlib.sha256(json.dumps(no_creator_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+        req_file.write_text(json.dumps({**no_creator_body, "request_id": no_creator_id}, ensure_ascii=False, indent=2), encoding="utf-8")
+        rc_legacy = self._build("view", "--mode", "review-check", "--id", fid)
+        self.assertEqual(1, rc_legacy.returncode)
+        self.assertIn("缺少 SVG 制作者引用", rc_legacy.stderr)
+        chk_legacy = json.loads(next(l for l in self._build("review", "--action", "check").stdout.splitlines() if l.lstrip().startswith("{")))
+        self.assertEqual("figure_pending", chk_legacy["result"])
+        self.assertEqual("invalid", chk_legacy["pending_figures"][0]["state"])

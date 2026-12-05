@@ -3612,6 +3612,88 @@ class S09AndS03ReviewLifecycleSplitTests(_FixedBeforeOriginalCase):
         self.assertIn("仅完成点名图 SVG 与独立图审", err)
         self.assertNotIn("story-build review --action prepare", err, "figure_pending 不应指引重审全文")
 
+    def test_s12_figure_pending_routes_consistently_across_all_lifecycle_states(self) -> None:
+        """2.0.9 S12 R5：未完成首次登记前、update 进行中及已登记后仅改 SVG 三态的 figure_pending 在 status/story/close/交付门均走单图恢复；真实改稿则要求全篇复核。"""
+        build_js = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
+        run_build = lambda *a: subprocess.run(
+            ["node", str(build_js), *a, "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+        )
+        figs = json.loads(run_build("view", "--mode", "status").stdout).get("figures") or []
+        if not figs:
+            st = self.feature_root / "AR" / "story.md"
+            st.write_text(st.read_text(encoding="utf-8").replace("## 5. 业务流程\n", "## 5. 业务流程\n\n```mermaid\nflowchart TD\n  A[发起] --> B[完成]\n```\n\n", 1), encoding="utf-8")
+            self.assertEqual(0, run_build("view", "--mode", "prepare").returncode)
+            figs = json.loads(run_build("view", "--mode", "status").stdout)["figures"]
+        fid = figs[0]["id"]
+        rid = self.update()["update"]
+        self.rewrite("同图待审路由验证。")
+        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        prep = self.review_prepare()
+        rep = self.root / prep["report_file"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(
+            f"material_key: {prep['material_key']}\nconclusion: pass\nenhance_figures: {fid}\n\n"
+            f"## 第一章首答\n\n首读清晰。\n\n## 发现\n\n- {fid} 排布可增强。\n",
+            encoding="utf-8",
+        )
+        self.review_prepare()
+        self.assertEqual("figure_pending", self.review_check().get("result"))
+
+        # 1) update_open 中已改稿但全文复核已过、仅欠点名图：status 与 close 同指 finish_reading
+        st_open = self.flow("status")
+        self.assertEqual("finish_reading", st_open.get("next"), st_open)
+        self.assertIn("仅完成点名图 SVG 与独立图审", st_open.get("action", ""))
+        self.assertIn(fid, st_open.get("action", ""))
+        close_open = self.update("--action", "close")
+        self.assertFalse(close_open.get("success", True), close_open)
+        self.assertIn("figure_pending", close_open.get("error", ""))
+
+        # 2) 未登记态（status != story_written）：story_stage_step 同样先指 finish_reading，story 登记门拒收
+        flow_file = self.feature_root / "AR" / "story-src" / "story-flow.json"
+        saved_flow = json.loads(flow_file.read_text(encoding="utf-8"))
+        no_reg = {**saved_flow, "status": "design_ready"}
+        flow_file.write_text(json.dumps(no_reg, ensure_ascii=False, indent=2), encoding="utf-8")
+        st_prereg = self.flow("status")
+        self.assertEqual("finish_reading", st_prereg.get("next"), st_prereg)
+        self.assertIn("仅完成点名图 SVG 与独立图审", st_prereg.get("action", ""))
+        flow_file.write_text(json.dumps(saved_flow, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 3) 完成单图制作、独立图审、story 登记并 close update 后，仅重改 SVG：status/交付门均只指单图，不要求重审全文
+        svg_path = self.feature_root / "AR" / "figures" / f"{fid}.svg"
+        svg_path.parent.mkdir(parents=True, exist_ok=True)
+        svg_path.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120"><text x="10" y="50">{fid}</text></svg>\n', encoding="utf-8")
+        self.assertEqual(0, run_build("view", "--mode", "review-request", "--id", fid, "--creator", "creator-s12").returncode)
+        req = json.loads((self.feature_root / "AR" / "story-src" / "figures" / f"{fid}.reading" / "request.json").read_text(encoding="utf-8"))
+        (self.feature_root / "AR" / "story-src" / "figures" / f"{fid}.reading" / "report.json").write_text(json.dumps({
+            "request_id": req["request_id"], "executor": "reviewer-s12",
+            "checks": [{"id": c, "verdict": "PASS", "evidence": "一致"} for c in req["checks"]],
+            "blocking_findings": [], "advisories": [], "unreviewed": [],
+        }, ensure_ascii=False), encoding="utf-8")
+        story_reg = subprocess.run(
+            [sys.executable, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story_flow.py"),
+             "story", "--feature", FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+        )
+        self.assertEqual(0, story_reg.returncode, story_reg.stdout + story_reg.stderr)
+        close_ok = self.update("--action", "close")
+        self.assertTrue(close_ok.get("success", False), close_ok)
+
+        svg_path.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120"><text x="10" y="50">{fid}-v2</text></svg>\n', encoding="utf-8")
+        self.assertEqual("figure_pending", self.review_check().get("result"))
+        st_svg = self.flow("status")
+        self.assertEqual("finish_reading", st_svg.get("next"), st_svg)
+        self.assertIn("不重审全文", st_svg.get("action", ""))
+        deliv = run_build("check", "--deliver")
+        self.assertNotEqual(0, deliv.returncode)
+        self.assertIn("figure_pending", deliv.stdout + deliv.stderr)
+
+        # 4) 真正改了 Story 正文且尚未新审：status 回到全篇复核 register_story
+        self.rewrite("未新审的正文改动。")
+        st_drift = self.flow("status")
+        self.assertEqual("register_story", st_drift.get("next"), st_drift)
+        self.assertIn("交独立读者按当前正式全文复核", st_drift.get("action", ""))
+
 
 class ThreeWayBaseAndSameByteClosureTests(_ClaimedExternalVersionCase):
     """S09 R8：不可变发布副本 B、三方 B/L/H 绑定、同字节回稿凭据换键、无变化复用与 D1/D2/D3 连续轮分流。"""

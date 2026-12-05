@@ -35,7 +35,7 @@ from materials import importer, registry
 
 import usage
 from flow.phase_facts import UPDATES, moment, update_records as _records
-from flow.routing import basis_drift, inputs_answer, material_state, next_step
+from flow.routing import basis_drift, current_review, inputs_answer, material_state, next_step
 from flow.state import (CONTRACT, CORE_DIR, DESIGN_REFERENCE, FlowError, STORY, STORY_CONTRACT, blueprint_exists, file_sha256,
                         system_requirement, load, log, now, registration_drift, round_gates, save, sync_answers)
 
@@ -1644,22 +1644,7 @@ def _pending_carries(feature_root: Path, rec: dict) -> list[dict]:
 
 def _current_review(feature_root: Path, project_root: Path, previous_valid: bool = False) -> dict:
     """当前 Story 的审查结果（只读）：`previous_valid` 仅用于 close 内部只读预览开轮前有效比较轮。"""
-    node = shutil.which("node")
-    if node is None:
-        raise FlowError("找不到 node：收口前核「这份评审输入有没有随当前 Story 登记」要跑 story-build review --action check")
-    cmd = [node, str(CORE_DIR / "story-build.mjs"), "review", "--action", "check",
-           "--feature", feature_root.name, "--project-root", str(project_root), *(["--previous-valid"] if previous_valid else [])]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
-    rows = [line for line in (proc.stdout or "").splitlines() if line.startswith("{")]
-    try:
-        out = json.loads(rows[-1]) if rows else None
-    except ValueError:
-        out = None
-    if proc.returncode not in (0, 1) or not isinstance(out, dict):
-        raise FlowError(f"核当前 Story 的审查结果没有正常返回（退出码 {proc.returncode}），无法确认本轮登记："
-                        "这是运行环境或工具问题，不是业务稿的问题；修好后重跑收口。原始输出：\n"
-                        + "\n".join(x.strip() for x in (proc.stdout, proc.stderr) if x and x.strip()))
-    return out
+    return current_review(feature_root, project_root, previous_valid=previous_valid, strict=True)
 
 
 def _strict_cred(d: dict) -> tuple[bool, str | None]:
@@ -1827,6 +1812,7 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
         registered_before = (load(root / "before") or {}).get("status") == "story_written"
         if contract.get("status") != "story_written":
             if registered_before or touched:
+                if (feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() and (rev_d := _current_review(feature_root, project_root)).get("result") == "figure_pending": raise fig_err(rev_d)
                 raise FlowError("story 这一轮改过或登记作废了，还没按当前内容重新登记，不收口：先 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）并重新独立审查，审查通过后跑 `story_flow.py story` 重新登记")
         else:
             drift = registration_drift(feature_root, contract) + basis_drift(feature_root, contract)

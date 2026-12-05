@@ -247,18 +247,21 @@ export function prepareReview(ctx, { reportDir: asked = null, restage = () => fa
   const reportFile = reusable ? last.report_file
     : waiting ? was.report_file : `${reportDir}/${reply(Math.max(0, ...replyNumbers(ctx, reportDir)) + 1)}`;
   const prior = reusable ? null
-    : waiting ? { report: was.prior_report ?? null, problem: was.prior_problem ?? null }
-      : invalid?.material_key === key ? { report: invalid.report_file, problem: invalid.problem }
-        : { report: hasPrior ? last.report_file : null, problem: null };
+    : waiting ? { report: was.prior_report ?? null, invalidReport: was.invalid_report ?? null, problem: was.prior_problem ?? null }
+      : invalid?.material_key === key
+        ? { report: hasPrior ? last.report_file : null, invalidReport: invalid.report_file, problem: invalid.problem }
+        : { report: hasPrior ? last.report_file : null, invalidReport: null, problem: null };
   const shown = disclosure(ctx);
   if (typeof finalizeView === 'function') finalizeView();
-  const needRanges = !reusable && !shown && !prior?.problem;
+  const needRanges = !reusable && !shown && (!prior?.problem || Boolean(prior?.report));
   const { ch1, ch2to4 } = needRanges ? readingRanges(ctx) : { ch1: null, ch2to4: null };
   const knownFail = lh && (lh.head.conclusion === 'fail' || lh.rawFail) ? last.report_file : null;
   const record = { material_key: key, project_root: ctx.projectRoot.split(path.sep).join('/'), report_dir: reportDir,
     report_file: reportFile, formal_figure_ids: figIds, ...(reusable ? { reused: true } : {}),
     ...(ch1 ? { chapter_one_range: ch1 } : {}), ...(ch2to4 ? { chapters_2_4_range: ch2to4 } : {}),
-    ...(prior?.report ? { prior_report: prior.report } : {}), ...(prior?.problem ? { prior_problem: prior.problem } : {}),
+    ...(prior?.report ? { prior_report: prior.report } : {}),
+    ...(prior?.invalidReport ? { invalid_report: prior.invalidReport } : {}),
+    ...(prior?.problem ? { prior_problem: prior.problem } : {}),
     ...(shown ? { disclosure: shown.reason } : {}), ...(last ? { last_received: last } : {}) };
   const task = relOf(ctx, path.join(ctx.featureRoot, ...TASK));
   const dispatchText = dispatchFor(ctx, record, task);
@@ -300,10 +303,12 @@ function dispatchFor(ctx, record, task) {
           + '再按已有授权登记与交付；交付说明照实写本版未审。'];
     return `${[...head, '', `本版不派审：${record.disclosure}。`, '', ...body].join('\n')}\n`;
   }
-  const fresh = !record.prior_problem && !record.prior_report;
-  const computed = !record.prior_problem && (!record.chapter_one_range || !record.chapters_2_4_range) ? readingRanges(ctx) : null;
-  const ch1 = !record.prior_problem ? (record.chapter_one_range ?? computed?.ch1 ?? null) : null;
-  const ch2to4 = !record.prior_problem ? (record.chapters_2_4_range ?? computed?.ch2to4 ?? null) : null;
+  const bad = record.invalid_report ?? record.prior_report;
+  const fresh = !record.prior_problem && !record.prior_report && !record.invalid_report;
+  const needRanges = !record.prior_problem || Boolean(record.prior_report);
+  const computed = needRanges && (!record.chapter_one_range || !record.chapters_2_4_range) ? readingRanges(ctx) : null;
+  const ch1 = needRanges ? (record.chapter_one_range ?? computed?.ch1 ?? null) : null;
+  const ch2to4 = needRanges ? (record.chapters_2_4_range ?? computed?.ch2to4 ?? null) : null;
   const rangeNote = [
     ch1 ? `第一章「${ch1.title}」第 ${ch1.start}–${ch1.end} 行` : '',
     ch2to4 ? `第二至四章第 ${ch2to4.start}–${ch2to4.end} 行` : '',
@@ -312,21 +317,23 @@ function dispatchFor(ctx, record, task) {
     `- 被审的 Story：\`${story}\`${rangeNote ? `（${rangeNote}，1 起闭区间）` : ''}`,
     `- 本次报告文件：\`${record.report_file}\`（工程相对路径；你这一次唯一可写的文件）`,
     ...(!fresh ? [`- 审查任务：\`${task}\``] : []),
-    ...(record.prior_report ? [`- 原报告：\`${record.prior_report}\`（只读）`] : []), '',
+    ...(record.prior_report ? [`- 原报告：\`${record.prior_report}\`（只读）`] : bad ? [`- 原报告：\`${bad}\`（只读）`] : []),
+    ...(record.prior_report && record.invalid_report ? [`- 无效尝试报告：\`${record.invalid_report}\`（只读）`] : []), '',
     '你是与作者隔离的独立读者：业务产物、依据、旧报告、prepared 与 dispatch 都只读，只允许写上面分配的本次报告文件。',
     '完成调用之前，用文件写入动作一次性把完整报告保存到本次报告文件（UTF-8，不加前后说明、不改换行），'
       + '然后在最终回复里给出同一份完整报告，不要只给摘要或进度。主执行者不代你转写正文，只在你这次调用结束后读取文件。', ''];
+  const rereviewBody = '同父会话优先续接原独立读者；跨父会话恢复、新会话 update 或宿主无法续接原线程而更换独立读者时，按当前全篇从头重读：'
+    + `新读者先只读 \`${story}\` 第 ${ch1 ? `${ch1.start}–${ch1.end}` : '1'} 行形成 \`## 第一章首答\`、再限读第 ${ch2to4 ? `${ch2to4.start}–${ch2to4.end}` : '…'} 行检验范围与方案取舍，`
+    + `随后通读全篇、审查任务 \`${task}\`、当前蓝图与必要固定原件及人答，写明本次更换后的自己的 \`## 第一章首答\`（原报告 \`${record.prior_report}\` 与原读者首答原件只读保留）。`
+    + '无论是续接原读者还是新读者替换，一律核当前全篇全文、核销原报告的每项发现、独立填写本版 `enhance_figures`，并按当前蓝图与原件检查所有实际落点；不按旧影响范围或作者附言缩小审查范围。';
   if (record.prior_problem) {
-    out.push('## 补正上一份回复', '',
-      `上一份报告 \`${record.prior_report}\` 不能接收：${record.prior_problem}。它留在原处、一字不改。`
+    out.push('## 补正上一份回复', '', record.prior_report
+      ? `尝试报告 \`${bad}\` 不能接收：${record.prior_problem}。它与前次有效报告 \`${record.prior_report}\` 均留在原处、一字不改；不得仅补齐三行头或格式就声称关闭业务发现。` + rereviewBody
+      : `上一份报告 \`${bad}\` 不能接收：${record.prior_problem}。它留在原处、一字不改。`
         + '原来的判断充分就照用，按审查任务「报告怎么写」与三行头协议写一份完整的新报告，保存到本次报告文件；'
         + '判断不足的部分回材料补核，并在报告里写明这次补了什么、核定当前稿的 `enhance_figures`。');
   } else if (record.prior_report) {
-    out.push('## 复核', '',
-      '同父会话优先续接原独立读者；跨父会话恢复、新会话 update 或宿主无法续接原线程而更换独立读者时，按当前全篇从头重读：'
-        + `新读者先只读 \`${story}\` 第 ${ch1 ? `${ch1.start}–${ch1.end}` : '1'} 行形成 \`## 第一章首答\`、再限读第 ${ch2to4 ? `${ch2to4.start}–${ch2to4.end}` : '…'} 行检验范围与方案取舍，`
-        + `随后通读全篇、审查任务 \`${task}\`、当前蓝图与必要固定原件及人答，写明本次更换后的自己的 \`## 第一章首答\`（原报告 \`${record.prior_report}\` 与原读者首答原件只读保留）。`
-        + '无论是续接原读者还是新读者替换，一律核当前全篇全文、核销原报告的每项发现、独立填写本版 `enhance_figures`，并按当前蓝图与原件检查所有实际落点；不按旧影响范围或作者附言缩小审查范围。');
+    out.push('## 复核', '', rereviewBody);
   } else {
     out.push('## 分段首读与全篇首次审查', '',
       '先按两段物理行区间依次限行只读第一章与第二至四章（检验读者能否只靠当章说出定位、范围、判别与方案取舍），再读第五至十章、审查任务和必要原件；'
@@ -451,7 +458,7 @@ export function reviewResult(ctx, { previousValid = false } = {}) {
       + '之后还没有新的可消费报告——按派审载体交独立读者复核' };
   }
   if (was.prior_problem) {
-    return { result: 'report_invalid', report_file: was.prior_report,
+    return { result: 'report_invalid', report_file: was.invalid_report ?? was.prior_report,
       detail: `${was.prior_problem}（新的派审载体已带原报告与原因，报告位置 ${was.report_file}：按它派审）` };
   }
   if (was.disclosure) {

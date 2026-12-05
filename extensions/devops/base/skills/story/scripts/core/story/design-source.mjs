@@ -146,7 +146,7 @@ export function basisDriftProblems(ctx) {
   }
   const now = currentBasis(ctx);
   if (now.problems.length) return now.problems;
-  const again = '——按当前蓝图与来源同步 Story 里受影响的章节，再 `story-build review --action prepare` 定稿并交原读者按改动影响复核，'
+  const again = '——按当前蓝图与来源同步 Story 里受影响的章节，再 `story-build review --action prepare` 定稿并交独立读者按当前正式全文复核（同父会话优先续接原读者），'
     + '审查通过后跑 `story_flow.py story` 重新登记';
   const out = [];
   const was = basis.blueprint_ref ?? {};

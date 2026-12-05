@@ -177,6 +177,8 @@ def story_stage_step(feature_root: Path) -> tuple[str, str]:
         return ("story_chapters",
                 f"AR/story.md 还有 {left} 章带待写标记。跑 `story-build skeleton` 取当前输入，写好映射卡后直接在 `AR/story.md` 替换待写标记，"
                 "中途用 `story-build project` 同步并用 `story-build check --draft` 检查已写章节。" + STORY_STAGE_ORDER)
+    if fig := _figure_pending_step(feature_root):
+        return fig
     return ("register_story",
             "十章均已写完。跑 `story-build skeleton` 取回看清单处置回真源，再用 `story-build review --action prepare --reader task|unavailable` 定稿并交正式 Mermaid 独审"
             "（若首审报告点名 `enhance_figures` 再按 `reference/svg.md` 制作并单图审就绪），核齐后跑 "
@@ -321,12 +323,13 @@ def update_open_step(feature_root: Path, contract: dict,
             + closed_tail(feature_root, contract, manifest))
 
 
-def _story_build_json(feature_root: Path, *args: str, allow_rc1: bool = False) -> dict | None:
+def _story_build_json(feature_root: Path, *args: str, allow_rc1: bool = False,
+                      project_root: Path | None = None, strict: bool = False) -> dict | None:
     node = shutil.which("node")
     if node is None:
         raise FlowError(f"找不到 node：跑 story-build {args[0]} 需要 node")
     proc = subprocess.run([node, str(CORE_DIR / "story-build.mjs"), *args, "--feature", feature_root.name,
-                           "--project-root", str(native.project_root_of(feature_root))],
+                           "--project-root", str(project_root or native.project_root_of(feature_root))],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     out = None
     try:
@@ -337,11 +340,28 @@ def _story_build_json(feature_root: Path, *args: str, allow_rc1: bool = False) -
             out = json.loads(rows[-1]) if rows else None
         except ValueError:
             out = None
-    if proc.returncode not in ((0, 1) if allow_rc1 else (0,)) or not isinstance(out, dict):
-        if allow_rc1:
+    if proc.returncode not in ((0, 1) if (allow_rc1 or strict) else (0,)) or not isinstance(out, dict):
+        if allow_rc1 and not strict:
             return None
-        raise FlowError(f"story-build {args[0]} 读不出来：" + (proc.stderr or proc.stdout or "").strip()[:600])
+        raw = "\n".join(x.strip() for x in (proc.stdout, proc.stderr) if x and x.strip())
+        raise FlowError(f"核当前 Story 的审查结果没有正常返回（退出码 {proc.returncode}）：{raw}" if strict else f"story-build {args[0]} 读不出来：{raw[:600]}")
     return out
+
+
+def current_review(feature_root: Path, project_root: Path | None = None,
+                   previous_valid: bool = False, strict: bool = False) -> dict:
+    """读取当前 Story 独立审查结果；`strict=True` 时执行异常直接抛出 FlowError。"""
+    return _story_build_json(feature_root, "review", "--action", "check", *(["--previous-valid"] if previous_valid else []),
+                             allow_rc1=True, project_root=project_root, strict=strict) or {}
+
+
+def _figure_pending_step(feature_root: Path, rev: dict | None = None) -> tuple[str, str] | None:
+    if rev is None and (feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file():
+        rev = current_review(feature_root)
+    if (rev or {}).get("result") != "figure_pending":
+        return None
+    return ("finish_reading", f"全文已过独立审查，但点名同图增强尚未全部图审就绪：{rev.get('detail', '')}"
+            f"——仅完成点名图 SVG 与独立图审并 `view --mode svg`，不重审全文，再跑 `{register_command(feature_root)}` 登记")
 
 
 def basis_drift(feature_root: Path, contract: dict) -> list[str]:
@@ -368,16 +388,18 @@ def registration_step(feature_root: Path, contract: dict, check_review: bool = F
         return waiting
     if contract.get("status") != "story_written":
         return story_stage_step(feature_root)
+    rev = current_review(feature_root) if ((feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file()
+                                           or (check_review and contract.get("review_material_key"))) else None
+    if fig := _figure_pending_step(feature_root, rev):
+        return fig
     drift = registration_drift(feature_root, contract) + basis_drift(feature_root, contract)
     if drift:
         return ("register_story", f"成文登记之后改过 {'、'.join(drift)}："
-                "按当前蓝图与来源同步 Story 里受影响的章节，再 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）并交原读者按改动影响复核，"
+                "按当前蓝图与来源同步 Story 里受影响的章节，再 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）"
+                "并交独立读者按当前正式全文复核（同父会话优先续接原读者），"
                 f"审查通过后跑 `{register_command(feature_root)}` 重新登记")
-    if check_review and ((feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() or contract.get("review_material_key")):
-        rev = _story_build_json(feature_root, "review", "--action", "check", allow_rc1=True) or {}
+    if check_review and rev is not None:
         res, reg_key = str(rev.get("result") or "unknown"), str(contract.get("review_material_key") or "")
-        if res == "figure_pending":
-            return ("finish_reading", f"全文已过独立审查，但点名同图增强尚未全部图审就绪：{rev.get('detail', '')}——仅完成点名图 SVG 与独立图审并 `view --mode svg`，不重审全文，再跑 `{register_command(feature_root)}` 登记")
         if res not in ("pass", "warn", "unreviewed") or (reg_key and str(rev.get("material_key") or "") != reg_key):
             why = (f"独立审查结果 {res}：{rev.get('detail') or '不可消费'}" if res not in ("pass", "warn", "unreviewed")
                    else "当前审查材料键与已登记键不一致")

@@ -99,10 +99,19 @@ export function readingRequest(featureRoot, id, { creator = '' } = {}) {
   const dir = readingDir(featureRoot, id);
   const { inputs, contents, problems } = currentInputs(featureRoot, id);
   if (problems.length) return { problems };
-  const body = requestBody(id, inputs, String(creator ?? '').trim());
+  const file = path.join(dir, 'request.json');
+  const prev = readJson(file);
+  const prevValid = prev?.version === 1 && prev?.method === METHOD && (() => {
+    const { request_id: cid, ...b } = prev;
+    return cid === requestId(b) && JSON.stringify(prev.inputs) === JSON.stringify(inputs);
+  })();
+  const effectiveCreator = String(creator ?? '').trim() || (prevValid ? String(prev.creator ?? '').trim() : '');
+  if (!effectiveCreator) {
+    return { problems: ['缺少 SVG 制作者引用（--creator）：请传 `--creator <制作者或制作会话引用>` 以生成绑定请求并供独立图审隔离核对'] };
+  }
+  const body = requestBody(id, inputs, effectiveCreator);
   const request = { ...body, request_id: requestId(body) };
   const text = `${JSON.stringify(request, null, 2)}\n`;
-  const file = path.join(dir, 'request.json');
   const written = !fs.existsSync(file) || fs.readFileSync(file, 'utf-8') !== text;
   if (written) {
     fs.mkdirSync(dir, { recursive: true });
@@ -133,8 +142,11 @@ export function readingState(featureRoot, id) {
     return { state: 'invalid', reason: 'request.json 的内容与它自己的 request_id 对不上（请求被改过）：'
       + `跑 ${REQUEST_AGAIN(id)} 按当前输入重新生成，交独立审查` };
   }
-  const { inputs, problems } = currentInputs(featureRoot, id);
   const creator = String(request.creator ?? '').trim();
+  if (!creator) {
+    return { state: 'invalid', reason: `request.json 缺少 SVG 制作者引用（creator）：按当前图源与 SVG 带 \`--creator <制作者或制作会话引用>\` 重跑 ${REQUEST_AGAIN(id)}` };
+  }
+  const { inputs, problems } = currentInputs(featureRoot, id);
   if (problems.length || claimed !== requestId(requestBody(id, inputs, creator))) {
     return { state: 'stale', reason: `请求绑定的图源、SVG 或资源已经变了${problems.length ? `（${problems.join('；')}）` : ''}：`
       + `跑 ${REQUEST_AGAIN(id)} 生成新请求，交独立审查` };

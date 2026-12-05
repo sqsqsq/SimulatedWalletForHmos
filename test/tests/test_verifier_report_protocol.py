@@ -348,7 +348,7 @@ class TheStoryIsReviewedRegisteredAndDeliveredPart4(TheStoryIsReviewedRegistered
         text = out.stdout + out.stderr
         self.assertNotEqual(0, out.returncode)
         self.assertIn(f"登记之后蓝图换了版本（登记时 r{revision}，现在 r{revision + 1}）", text)
-        for step in ("同步 Story 里受影响的章节", "交原读者按改动影响复核", "`story_flow.py story` 重新登记"):
+        for step in ("同步 Story 里受影响的章节", "交独立读者按当前正式全文复核（同父会话优先续接原读者）", "`story_flow.py story` 重新登记"):
             self.assertIn(step, text)
         self.reviewed("pass")
         self.assertEqual(0, self.register().returncode)
@@ -844,7 +844,7 @@ class TheReaderAnswersAndTheLatestReplyIsKept(TheStoryIsReviewedRegisteredAndDel
         self.assertEqual("fail", self.result()["result"])
         self.prepare()
         record = self.prepared()
-        allowed = {"material_key", "project_root", "report_dir", "report_file", "reused", "prior_report", "prior_problem",
+        allowed = {"material_key", "project_root", "report_dir", "report_file", "reused", "prior_report", "invalid_report", "prior_problem",
                    "disclosure", "last_received", "chapter_one_range", "chapters_2_4_range", "formal_figure_ids"}
         self.assertLessEqual(set(record), allowed, set(record) - allowed)
         self.assertEqual({"material_key", "report_file", "report_sha256"}, set(record["last_received"]))
@@ -856,16 +856,29 @@ class TheReaderAnswersAndTheLatestReplyIsKept(TheStoryIsReviewedRegisteredAndDel
         self.assertIn("旧版审查格式", legacy["detail"])
         old.write_bytes(kept_record)
 
-        # 3) 改稿重审期间已知 fail 保持、不合格补正不洗掉已知 fail；取得新的可消费 pass 另起一份并保留旧回复
+        # 3) 改稿重审期间已知 fail 保持、不合格补正不洗掉已知 fail 且保留前次有效 fail 与无效尝试双原件；取得新的可消费 pass 另起一份并保留旧回复
         self.story.write_text(self.story.read_text(encoding="utf-8") + "\n按发现补的一句。\n", encoding="utf-8")
-        self.prepare()
+        prep_rereview = self.prepare()
+        task_text = (self.flow_path.parent / "review" / "task.md").read_text(encoding="utf-8")
+        self.assertIn("当前蓝图中承担本稿决定的设计对象/边界", task_text)
+        self.assertIn("未采用库存阅读稿、未用图、接口转写与激活知识原文仅保留固定版本绑定", task_text)
+        self.assertIn("逐项核销原报告的每项发现", task_text)
         got = self.result()
         self.assertEqual("fail", got["result"], got)
         self.assertIn("已知必修未复核", got["detail"])
-        self.replied("pass", lambda t: t.replace("conclusion: pass", "conclusion: 通过"))
+        bad_attempt = self.replied("pass", lambda t: t.replace("conclusion: pass", "conclusion: 通过")).relative_to(self.root).as_posix()
         self.assertEqual("report_invalid", self.result()["result"])
-        self.prepare()
+        prep_repair = self.prepare()
+        prep_rec = self.prepared()
         self.assertEqual("fail", self.result()["result"], "不合格的补正把已知 fail 洗掉了")
+        first_rel = first.relative_to(self.root).as_posix()
+        self.assertEqual(first_rel, prep_rec["last_received"]["report_file"])
+        self.assertEqual(first_rel, prep_rec.get("prior_report"))
+        self.assertEqual(bad_attempt, prep_rec.get("invalid_report"))
+        self.assertIn(f"- 原报告：`{first_rel}`（只读）", prep_repair["dispatch_text"])
+        self.assertIn(f"- 无效尝试报告：`{bad_attempt}`（只读）", prep_repair["dispatch_text"])
+        self.assertIn("不得仅补齐三行头或格式就声称关闭业务发现", prep_repair["dispatch_text"])
+        self.assertRegex(prep_repair["dispatch_text"], r"第一章「[^」]+」第 \d+–\d+ 行；第二至四章第 \d+–\d+ 行")
         second = self.answer("pass")
         self.assertNotEqual(first, second, "不通过之后重新派审没有另起一份")
         self.assertTrue(first.is_file(), "旧回复没保留")
@@ -1544,7 +1557,7 @@ class ReviewTaskReachesTheVerifierPart3(ReviewTaskReachesTheVerifierCase):
         self.assertTrue(active_row["required_read"], "已采用/在用图必须标为必读")
         self.assertTrue(any(k.endswith("old-copy.png") and v.endswith("old.png") for k, v in d1["alias"]), d1["alias"])
         # 任务书总则与行标一致：未用图带「按问题回查」与同字节别名，在用图不带「按问题回查」
-        self.assertIn("未采用库存阅读稿、未用图、蓝图/接口转写与知识原文仅保留固定版本绑定", d1["task"])
+        self.assertIn("未采用库存阅读稿、未用图、接口转写与激活知识原文仅保留固定版本绑定", d1["task"])
         old_line = next(l for l in d1["task"].splitlines() if "old.png` —— 登记的图" in l)
         copy_line = next(l for l in d1["task"].splitlines() if "old-copy.png` —— 登记的图" in l)
         active_line = next(l for l in d1["task"].splitlines() if "active.png` —— 登记的图" in l)
