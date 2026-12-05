@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 986 505" role="img" aria-labelledby="title">
+<title id="title">车主发出邀请的四个判断</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="8" refY="5" orient="auto"><path d="M0 0L10 5 0 10z" fill="#375677"/></marker></defs>
+<rect width="986" height="505" rx="16" fill="#f8fafc"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#17273d">
+<text x="28" y="37" font-size="25" font-weight="700">车主发出邀请的四个判断</text>
+<rect x="20" y="61" width="946" height="133" rx="12" fill="#eaf3fb"/>
+<text x="38" y="91" font-size="17" font-weight="700">车主操作与钱包判断</text>
+<rect x="20" y="235" width="946" height="255" rx="12" fill="#f3f5f8"/>
+<text x="38" y="265" font-size="17" font-weight="700"></text>
+<polyline points="235,140 267,140" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="251" y="101" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">符合</text>
+<polyline points="465,140 497,140" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="481" y="101" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">可分享</text>
+<polyline points="695,140 727,140" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="711" y="101" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">可提交</text>
+<polyline points="138,176 138,242" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="138" y="214" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">不符合</text>
+<polyline points="368,176 368,242" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="368" y="214" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">不可分享</text>
+<polyline points="598,176 598,242" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="598" y="214" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">受限</text>
+<polyline points="828,176 828,242" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="828" y="214" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">创建成功</text>
+<polyline points="923,140 950,140 950,357 926,357" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="810" y="322" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">明确失败</text>
+<polyline points="923,155 961,155 961,448 926,448" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="810" y="410" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">结果未知</text>
+<rect x="40" y="104" width="195" height="72" rx="11" fill="#fff" stroke="#6b8caa"/>
+<text x="137.5" y="135.0" font-size="16" text-anchor="middle">卡包</text>
+<text x="137.5" y="155.0" font-size="16" text-anchor="middle">检查登录和车主钥匙</text>
+<rect x="270" y="104" width="195" height="72" rx="11" fill="#fff" stroke="#6b8caa"/>
+<text x="367.5" y="135.0" font-size="16" text-anchor="middle">分享设置</text>
+<text x="367.5" y="155.0" font-size="16" text-anchor="middle">选人后查可用权限</text>
+<rect x="500" y="104" width="195" height="72" rx="11" fill="#fff" stroke="#6b8caa"/>
+<text x="597.5" y="135.0" font-size="16" text-anchor="middle">选权限和期限</text>
+<text x="597.5" y="155.0" font-size="16" text-anchor="middle">核三项及剩余配额</text>
+<rect x="730" y="104" width="193" height="72" rx="11" fill="#fff" stroke="#6b8caa"/>
+<text x="826.5" y="135.0" font-size="16" text-anchor="middle">钱包带幂等键</text>
+<text x="826.5" y="155.0" font-size="16" text-anchor="middle">向车云发起创建</text>
+<rect x="40" y="245" width="195" height="54" rx="11" fill="#fff2d9" stroke="#a66c24"/>
+<text x="137.5" y="277.0" font-size="16" text-anchor="middle">不显示分享入口</text>
+<rect x="270" y="245" width="195" height="54" rx="11" fill="#fff2d9" stroke="#a66c24"/>
+<text x="367.5" y="277.0" font-size="16" text-anchor="middle">提示换一个对象</text>
+<rect x="500" y="245" width="195" height="54" rx="11" fill="#fff2d9" stroke="#a66c24"/>
+<text x="597.5" y="277.0" font-size="16" text-anchor="middle">发送不可用并说明原因</text>
+<rect x="730" y="245" width="193" height="54" rx="11" fill="#e8f7ef" stroke="#448968"/>
+<text x="826.5" y="277.0" font-size="16" text-anchor="middle">管理页出现待接受</text>
+<rect x="730" y="330" width="193" height="54" rx="11" fill="#fff2d9" stroke="#a66c24"/>
+<text x="826.5" y="362.0" font-size="16" text-anchor="middle">保留输入，可修改重试</text>
+<rect x="730" y="417" width="193" height="63" rx="11" fill="#fff2d9" stroke="#a66c24"/>
+<text x="826.5" y="443.5" font-size="16" text-anchor="middle">结果确认中</text>
+<text x="826.5" y="463.5" font-size="16" text-anchor="middle">同键重试或查证</text>
+</g></svg>

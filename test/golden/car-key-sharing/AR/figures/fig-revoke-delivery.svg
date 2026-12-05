@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 958 558" role="img" aria-labelledby="title">
+<title id="title">撤销确认后，车辆拒绝与设备收卡各自生效</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="8" refY="5" orient="auto"><path d="M0 0L10 5 0 10z" fill="#375677"/></marker></defs>
+<rect width="958" height="558" rx="16" fill="#f8fafc"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#17273d">
+<text x="28" y="37" font-size="25" font-weight="700">撤销确认后，车辆拒绝与设备收卡各自生效</text>
+<rect x="20" y="55" width="918" height="109" rx="12" fill="#eaf3fb"/>
+<text x="38" y="85" font-size="17" font-weight="700">车主和车云</text>
+<rect x="20" y="169" width="918" height="73" rx="12" fill="#e8f7ef"/>
+<text x="38" y="199" font-size="17" font-weight="700">车辆</text>
+<rect x="20" y="253" width="918" height="294" rx="12" fill="#f4f1e8"/>
+<text x="38" y="283" font-size="17" font-weight="700">设备与管理页</text>
+<polyline points="240,121 274,121" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="432,121 464,121 464,205 486,205" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<polyline points="455,121 455,292 486,292" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="408" y="285" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">设备在线</text>
+<polyline points="445,121 445,377 486,377" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="403" y="365" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">设备离线</text>
+<polyline points="669,377 728,377" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="697" y="336" font-size="15" text-anchor="middle" stroke="#f8fafc" stroke-width="4" paint-order="stroke">设备回网或 48 小时到</text>
+<polyline points="823,407 823,474" fill="none" stroke="#375677" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="48" y="91" width="192" height="60" rx="11" fill="#fff" stroke="#6b8caa"/>
+<text x="144.0" y="116.0" font-size="16" text-anchor="middle">车主对生效分享</text>
+<text x="144.0" y="136.0" font-size="16" text-anchor="middle">发出撤销</text>
+<rect x="277" y="91" width="155" height="60" rx="11" fill="#e8f7ef" stroke="#448968"/>
+<text x="354.5" y="126.0" font-size="16" text-anchor="middle">车云确认受理</text>
+<rect x="489" y="179" width="425" height="52" rx="11" fill="#e8f7ef" stroke="#448968"/>
+<text x="701.5" y="210.0" font-size="16" text-anchor="middle">车辆侧立即拒绝该钥匙</text>
+<rect x="489" y="264" width="425" height="56" rx="11" fill="#e8f7ef" stroke="#448968"/>
+<text x="701.5" y="297.0" font-size="16" text-anchor="middle">设备可收卡，管理页显示已撤销</text>
+<rect x="489" y="347" width="180" height="60" rx="11" fill="#fff2d9" stroke="#a66c24"/>
+<text x="579.0" y="382.0" font-size="16" text-anchor="middle">管理页显示撤销中</text>
+<rect x="731" y="347" width="183" height="60" rx="11" fill="#fff" stroke="#6b8caa"/>
+<text x="822.5" y="372.0" font-size="16" text-anchor="middle">管理页按车云</text>
+<text x="822.5" y="392.0" font-size="16" text-anchor="middle">回读更新</text>
+<rect x="731" y="476" width="183" height="63" rx="11" fill="#fff2d9" stroke="#a66c24"/>
+<text x="822.5" y="502.5" font-size="16" text-anchor="middle">长期离线设备是否收卡</text>
+<text x="822.5" y="522.5" font-size="16" text-anchor="middle">仍待车厂确认</text>
+</g></svg>

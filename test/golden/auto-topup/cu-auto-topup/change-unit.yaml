@@ -1,0 +1,419 @@
+artifact: change-unit@1
+component_id: WalletForHMOS
+blueprint_id: AR90006
+change_unit_id: cu-auto-topup
+revision: 1
+priority: 1
+component_blueprint_ref:
+  artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: blueprint
+    id: AR90006
+provenance:
+  source_kind: requirement
+  source_ref: doc/features/AR90006/.backups/local/inbox/交通卡自动充值-v2.6ea136a4df8d63a9.docx
+  observed_at: 2026-12-05 09:54:01+00:00
+  evidence_strength: authoritative
+  extraction_method: requirement_reading
+purpose: 钱包端交通卡自动充值签约与管理。开通和管理消费卡云确认；结算、充值与停用保留交通卡云权威。
+preconditions: []
+requires: []
+provides:
+- provide_id: provide-auto-topup-wallet
+  description: 钱包端交通卡自动充值签约与管理。开通和管理消费卡云确认；结算、充值与停用保留交通卡云权威。
+design_refs:
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: logical
+    id: auto-topup-models
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: logical
+    id: auto-topup-signup
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: logical
+    id: auto-topup-manage
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: development
+    id: d-detail-page
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: development
+    id: d-signup-page
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: development
+    id: d-manage-page
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: development
+    id: d-service
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: development
+    id: d-payment-verifier
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: development
+    id: d-chart-codes
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: development
+    id: d-repository
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: development
+    id: d-storage
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: development
+    id: d-resources
+- artifact: component-blueprint@1
+  component_id: WalletForHMOS
+  blueprint_id: AR90006
+  revision: 2
+  source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+  artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+  target:
+    kind: node
+    view_id: development
+    id: d-phone-route
+touches:
+- owner: WalletMain
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: AR90006
+    revision: 2
+    source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+    artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+    target:
+      kind: node
+      view_id: development
+      id: d-detail-page
+  write_refs:
+  - 02-Feature/WalletMain/src/main/ets/presentation/pages/TransitCardDetailPage.ets
+  - 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+- owner: WalletMain
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: AR90006
+    revision: 2
+    source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+    artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+    target:
+      kind: node
+      view_id: development
+      id: d-signup-page
+  write_refs:
+  - 02-Feature/WalletMain/src/main/ets/presentation/pages/AutoTopupSignupPage.ets
+- owner: WalletMain
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: AR90006
+    revision: 2
+    source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+    artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+    target:
+      kind: node
+      view_id: development
+      id: d-manage-page
+  write_refs:
+  - 02-Feature/WalletMain/src/main/ets/presentation/pages/AutoTopupManagePage.ets
+- owner: WalletMain
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: AR90006
+    revision: 2
+    source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+    artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+    target:
+      kind: node
+      view_id: development
+      id: d-service
+  write_refs:
+  - 02-Feature/WalletMain/src/main/ets/domain/service/AutoTopupService.ets
+  - 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupPolicy.ets
+  - 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupContract.ets
+  - 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupStatus.ets
+  - 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupRecord.ets
+  - 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupDraft.ets
+- owner: WalletMain
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: AR90006
+    revision: 2
+    source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+    artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+    target:
+      kind: node
+      view_id: development
+      id: d-payment-verifier
+  write_refs:
+  - 02-Feature/WalletMain/src/main/ets/domain/service/AutoTopupPaymentVerifier.ets
+  - 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupVerifyResult.ets
+- owner: WalletMain
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: AR90006
+    revision: 2
+    source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+    artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+    target:
+      kind: node
+      view_id: development
+      id: d-chart-codes
+  write_refs:
+  - 02-Feature/WalletMain/src/main/ets/shared/constant/AutoTopupChartCodes.ets
+- owner: WalletMain
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: AR90006
+    revision: 2
+    source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+    artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+    target:
+      kind: node
+      view_id: development
+      id: d-repository
+  write_refs:
+  - 02-Feature/WalletMain/src/main/ets/data/repository/AutoTopupRepository.ets
+- owner: WalletMain
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: AR90006
+    revision: 2
+    source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+    artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+    target:
+      kind: node
+      view_id: development
+      id: d-storage
+  write_refs:
+  - 02-Feature/WalletMain/src/main/ets/shared/constant/AutoTopupConstants.ets
+  - 02-Feature/WalletMain/src/main/ets/presentation/pages/MineTabPage.ets
+- owner: WalletMain
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: AR90006
+    revision: 2
+    source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+    artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+    target:
+      kind: node
+      view_id: development
+      id: d-resources
+  write_refs:
+  - 02-Feature/WalletMain/src/main/resources/base/element/string.json
+  - 02-Feature/WalletMain/src/main/resources/en_US/element/string.json
+- owner: Phone
+  design_ref:
+    artifact: component-blueprint@1
+    component_id: WalletForHMOS
+    blueprint_id: AR90006
+    revision: 2
+    source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
+    artifact_sha256: sha256:7d7df48d906159711ffdb21cd7312171ce94044a5d6350a60f703cef801bee81
+    target:
+      kind: node
+      view_id: development
+      id: d-phone-route
+  write_refs:
+  - 01-Product/Phone/src/main/ets/pages/index.ets
+  - 02-Feature/WalletMain/src/main/ets/index.ets
+preserved_invariants:
+- invariant_id: keep-existing-contracts
+  description: 运营关新签时继续支持已有签约和在途订单。
+  evidence_refs:
+  - AC-5
+  - AC-8
+target_predicates:
+- predicate_id: wallet-journey
+  role: behavior
+  description: 入口状态、开通、管理和在途处理按云侧与支付契约兑现。
+  provide_ids:
+  - provide-auto-topup-wallet
+  verification_refs:
+  - AC-1
+  - AC-2
+  - AC-3
+  - AC-4
+  - AC-5
+  - AC-6
+  - AC-7
+  - AC-8
+  - AC-9
+  - AC-11
+  - BD-2
+  - BD-3
+  - BD-4
+  - BD-5
+- predicate_id: wallet-observability
+  role: contract
+  description: 接口字段、资源、隐私和逐点事件承担可查。
+  provide_ids:
+  - provide-auto-topup-wallet
+  verification_refs:
+  - AC-10
+  - AC-12
+  - AC-13
+  - AC-14
+  - AC-17
+  - AC-18
+- predicate_id: wallet-recovery
+  role: recovery
+  description: 显式保留未知态并从卡云恢复，本地清除后重新拉取。
+  provide_ids:
+  - provide-auto-topup-wallet
+  verification_refs:
+  - AC-16
+  - BD-1
+  - BD-6
+  - BD-77
+verification_refs:
+- AC-1
+- AC-2
+- AC-3
+- AC-4
+- AC-5
+- AC-6
+- AC-7
+- AC-8
+- AC-9
+- AC-11
+- BD-2
+- BD-3
+- BD-4
+- BD-5
+- AC-10
+- AC-12
+- AC-13
+- AC-14
+- AC-17
+- AC-18
+- AC-16
+- BD-1
+- BD-6
+- BD-77
+safe_intermediate_state:
+  description: 先准备仓储和模拟能力，再接导航、页面及管理。真实外部能力到位并联调通过前新签受控。
+  build_validation_refs:
+  - cwd=framework/harness npm run compile -- --project-root <root> --json
+  compatibility_refs:
+  - AC-5
+  - AC-17
+  recovery_refs:
+  - AC-16
+  - BD-1
+  - BD-6
+  - BD-77
+blockers:
+- blocker_id: production-account-and-payment
+  gate: execution
+  owner: 实名、账号与支付接口人
+  reason: Demo 只持有登录态，真实实名、账号隔离标识和支付验证未接入。
+  unlock_condition: 提供真实回调和稳定账号作用域并通过联调。
+  observation: human
+  authority_ref: gap:g-account-realname
+  source_revision: '2'
+  source_refs:
+  - gap:g-account-id
+  - gap:g-account-realname
+- blocker_id: production-transit-contract
+  gate: execution
+  owner: 交通卡云与支付接口人
+  reason: 生产改档、失败凭据复用和只读回执依赖对端契约。
+  unlock_condition: 提供并验证实际回包、复用规则与云侧结算。
+  observation: human
+  authority_ref: gap:g-amount-verify
+  source_revision: '2'
+  source_refs:
+  - gap:g-amount-verify
+  - gap:g-records-failure-reason

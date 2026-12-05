@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 488" role="img" aria-labelledby="title description">
+<title id="title">从闸机前手动充值，到卡云按门限触发</title>
+<desc id="description">左列为当前用户操作，右列为开通后的卡云触发与结果查询。签约当天的首次可见变化是建约确认后显示开启及档位。</desc>
+<defs><marker id="head" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L8 4.5L0 9Z" fill="#365475"/></marker></defs>
+<rect width="1040" height="488" rx="18" fill="#f5f8fb"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#17324e">
+<text x="38" y="49" font-size="30" font-weight="700">从闸机前手动充值，到卡云按门限触发</text>
+<rect x="38" y="84" width="410" height="101" rx="13" fill="#eaf1fb" stroke="#446183" stroke-width="1.5"/>
+<text x="58" y="118" font-size="21" font-weight="700">原来｜发现余额不足</text>
+<text x="58" y="147" font-size="17">用户停下来，打开钱包发起充值</text>
+<rect x="38" y="222" width="410" height="101" rx="13" fill="#eaf1fb" stroke="#446183" stroke-width="1.5"/>
+<text x="58" y="256" font-size="21" font-weight="700">自己确认支付</text>
+<text x="58" y="285" font-size="17">缴费操作发生在闸机使用场景中</text>
+<rect x="590" y="84" width="412" height="101" rx="13" fill="#e4f4ee" stroke="#36735c" stroke-width="1.5"/>
+<text x="610" y="118" font-size="21" font-weight="700">开通后｜余额上报卡云</text>
+<text x="610" y="147" font-size="17">按已生效签约、门限及上限判定</text>
+<rect x="590" y="222" width="412" height="101" rx="13" fill="#e4f4ee" stroke="#36735c" stroke-width="1.5"/>
+<text x="610" y="256" font-size="21" font-weight="700">满足条件才自动充值</text>
+<text x="610" y="285" font-size="17">服务端处理，用户可在管理页查结果</text>
+<rect x="38" y="366" width="964" height="89" rx="13" fill="#fff3dc" stroke="#98703c" stroke-width="1.5"/>
+<text x="58" y="400" font-size="21" font-weight="700">签约当天先看到什么</text>
+<text x="58" y="429" font-size="17">卡云确认建约后，详情显示已开启，并回显门限和单笔面额。</text>
+<path d="M240 185V217" fill="none" stroke="#365475" stroke-width="2" marker-end="url(#head)"/>
+<path d="M793 185V217" fill="none" stroke="#365475" stroke-width="2" marker-end="url(#head)"/>
+</g>
+</svg>

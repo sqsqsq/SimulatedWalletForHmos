@@ -10,7 +10,7 @@ component_blueprint_ref:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: blueprint
     id: ISSUE-206
@@ -32,7 +32,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -42,7 +42,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -52,7 +52,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -62,7 +62,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -72,7 +72,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -82,7 +82,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -92,7 +92,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -102,7 +102,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -112,7 +112,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -122,7 +122,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -132,7 +132,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -142,7 +142,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: development
@@ -152,7 +152,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: logical
@@ -162,7 +162,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: logical
@@ -172,7 +172,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: logical
@@ -182,7 +182,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: logical
@@ -192,7 +192,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: logical
@@ -202,7 +202,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: logical
@@ -212,7 +212,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: scenarios
@@ -222,7 +222,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: scenarios
@@ -232,7 +232,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: scenarios
@@ -242,7 +242,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: deployment
@@ -252,7 +252,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: flow
     view_id: runtime
@@ -262,7 +262,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: relation
     id: rel-owner-card
@@ -271,7 +271,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: relation
     id: rel-share-repo
@@ -280,7 +280,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: relation
     id: rel-scenario-owner
@@ -289,7 +289,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: relation
     id: rel-scenario-grantee
@@ -298,7 +298,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: relation
     id: rel-setup-contract
@@ -307,7 +307,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: relation
     id: rel-accept-contract
@@ -316,7 +316,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: contract
     id: key-sharing-create
@@ -325,7 +325,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: contract
     id: key-sharing-accept
@@ -334,7 +334,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: contract
     id: key-sharing-quota
@@ -343,7 +343,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: contract
     id: key-sharing-permission
@@ -352,7 +352,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: contract
     id: key-sharing-revoke
@@ -361,7 +361,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: contract
     id: key-sharing-list
@@ -370,7 +370,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: owner-entry-host
@@ -379,7 +379,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: draft-persistence
@@ -388,7 +388,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: revoke-grace-parameter
@@ -397,7 +397,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: accept-entry-fallback
@@ -406,7 +406,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: key-usage-simulation
@@ -415,7 +415,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: event-metrics
@@ -424,7 +424,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: switch-gating
@@ -433,7 +433,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: account-scope-source
@@ -442,7 +442,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: mock-store-persistence
@@ -451,7 +451,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: unknown-result-recovery
@@ -460,7 +460,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: two-account-verification
@@ -469,7 +469,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: short-account-display
@@ -478,7 +478,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: node
     view_id: runtime
@@ -488,7 +488,7 @@ design_refs:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   target:
     kind: decision
     id: open-boundaries
@@ -500,7 +500,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -519,7 +519,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -538,7 +538,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -554,7 +554,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -569,7 +569,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -584,7 +584,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -608,7 +608,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -623,7 +623,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -637,7 +637,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -653,7 +653,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -670,7 +670,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development
@@ -685,7 +685,7 @@ touches:
     blueprint_id: ISSUE-206
     revision: 1
     source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-    artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+    artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
     target:
       kind: node
       view_id: development

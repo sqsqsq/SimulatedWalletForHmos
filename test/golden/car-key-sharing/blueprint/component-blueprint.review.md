@@ -5,7 +5,7 @@ derived_from:
   blueprint_id: ISSUE-206
   revision: 1
   source_fingerprint: sha256:626a5fb529f0d542e411f4a4725f95b21bec690b67ec5f52cebe1a1a3f363670
-  artifact_sha256: sha256:3ad901c4dbca36305de1d51a74af79898cf7ab3d9941bb92f0c1c41edb39ff53
+  artifact_sha256: sha256:2401833c885a3017b89826ca6b90204def70fbf4df59d57b4ad8434308cad6d6
   change_units:
     - change_unit_id: cu-key-sharing
       binding: bound

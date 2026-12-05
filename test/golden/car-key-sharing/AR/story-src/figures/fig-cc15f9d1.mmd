@@ -1,0 +1,18 @@
+flowchart LR
+  subgraph R0["本地走查"]
+    direction LR
+    R0C0["钱包页面和模拟网关"]
+    R0C1["产品、设计与测试<br/>核页面和状态"]
+    R0C0 --> R0C1
+  end
+  subgraph R1["端云联调"]
+    direction LR
+    R1C0["钱包与车云<br/>联调六个接口"]
+    R1C1["车云与车厂云<br/>核凭据及车辆侧拒绝"]
+    R1C0 --> R1C1
+  end
+  subgraph R2["版本控制"]
+    direction LR
+    R2C0["联调确认后开放新增"]
+    R2C1["回退时停新增<br/>既有分享可查看、撤销、使用"]
+  end

@@ -13,6 +13,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+from zipfile import ZipFile
 
 import yaml
 
@@ -35,23 +36,33 @@ REGISTRY = {
     "auto-topup/.backups/local/inbox/交通卡自动充值-v2.6ea136a4df8d63a9.docx": "6ea136a4df8d63a9",
     "auto-topup/.backups/local/inbox/交通卡自动充值.97b1ea3707be41a3.docx": "97b1ea3707be41a3",
     "auto-topup/AR/design.md": "0f10c2d9c38dfee2",
+    "auto-topup/AR/figures/fig-2be7f8c1.svg": "9e04a3adaa72a7f7",
+    "auto-topup/AR/figures/fig-3094aa14.svg": "225ff68ccb664c6c",
     "auto-topup/AR/figures/fig-69379e1e.svg": "bf05418f9dca3f58",
+    "auto-topup/AR/figures/fig-6ed7dcfd.svg": "8accaac546a35db2",
+    "auto-topup/AR/figures/fig-716dd528.svg": "f315f1e92a5135ef",
+    "auto-topup/AR/figures/fig-81153db7.svg": "e3f125a552fa08db",
+    "auto-topup/AR/figures/fig-f13a02b4.svg": "24d53fd8f951d610",
     "auto-topup/AR/story-src/answers/人工答复-v2.md": "8b372ae1d7547710",
-    "auto-topup/AR/story-src/figures/fig-63ff0dd7.mmd": "31c54173c2d5a186",
+    "auto-topup/AR/story-src/figures/fig-2be7f8c1.mmd": "14052b9dd75c1b58",
+    "auto-topup/AR/story-src/figures/fig-3094aa14.mmd": "e1c6faaf6db80775",
+    "auto-topup/AR/story-src/figures/fig-63ff0dd7.mmd": "1561a233535b34a2",
     "auto-topup/AR/story-src/figures/fig-69379e1e.mmd": "3a4b00440a4a71b7",
     "auto-topup/AR/story-src/figures/fig-6ed7dcfd.mmd": "33eb00a66d19b6c5",
     "auto-topup/AR/story-src/figures/fig-716dd528.mmd": "dcd50473368348f2",
+    "auto-topup/AR/story-src/figures/fig-81153db7.mmd": "e49065bf6cc0ff06",
+    "auto-topup/AR/story-src/figures/fig-f13a02b4.mmd": "d396ac2e52177f75",
     "auto-topup/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/corrections.json": "cc8b91cc6bf88ffd",
     "auto-topup/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/evidence.md": "a1378da38cb61d5f",
     "auto-topup/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/original.docx": "23fdc64db20cedfa",
     "auto-topup/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md": "b14a6e304ac548c8",
     "auto-topup/AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/source.json": "5428011a68fa07ce",
-    "auto-topup/AR/story.md": "f17206edf8ddf269",
-    "auto-topup/README.md": "715b766404ce29a6",
+    "auto-topup/AR/story.md": "ae8cb3c3961c4eb1",
+    "auto-topup/README.md": "d67d279ce06c5140",
     "auto-topup/RR/prd.md": "d58d149d989d7f92",
     "auto-topup/SR/design.md": "b95e7ef0c185565a",
-    "auto-topup/blueprint/component-blueprint.review.md": "ff71ec9eed068cc2",
-    "auto-topup/blueprint/component-blueprint.yaml": "d31368a042f1906d",
+    "auto-topup/blueprint/component-blueprint.review.md": "24c0e5bb89cd2ee1",
+    "auto-topup/blueprint/component-blueprint.yaml": "9202603306166fb1",
     "auto-topup/blueprint/contracts/mappings.yaml": "404f8d38b9748c04",
     "auto-topup/blueprint/contracts/se-interfaces.yaml": "e7e1193262334fa7",
     "auto-topup/blueprint/questioning/2073735579b1cdf1/reply.md": "aa84e431d70a98d9",
@@ -61,14 +72,31 @@ REGISTRY = {
     "auto-topup/blueprint/questioning/ee6efdd15a47a6f7/reply-relations.md": "531463669e965678",
     "auto-topup/blueprint/questioning/ee6efdd15a47a6f7/reply.md": "4a44ff1641d97a84",
     "auto-topup/blueprint/requirement-source-materialization.json": "f7c3a6b7b1afb249",
+    "auto-topup/cu-auto-topup/acceptance.yaml": "8bb3b9c0fe8ca7b9",
+    "auto-topup/cu-auto-topup/change-unit.yaml": "68935b0efbf1474b",
+    "auto-topup/cu-auto-topup/contracts.yaml": "da628c3594958639",
+    "auto-topup/cu-auto-topup/plan/plan.md": "0649dd5e6943b058",
+    "auto-topup/cu-auto-topup/spec/spec.md": "554d81c138f55eb3",
+    "auto-topup/update/AR/figures/fig-2be7f8c1.svg": "9e04a3adaa72a7f7",
+    "auto-topup/update/AR/figures/fig-3094aa14.svg": "225ff68ccb664c6c",
     "auto-topup/update/AR/figures/fig-69379e1e.svg": "bf05418f9dca3f58",
-    "auto-topup/update/AR/story-src/figures/fig-63ff0dd7.mmd": "31c54173c2d5a186",
+    "auto-topup/update/AR/figures/fig-6ed7dcfd.svg": "8accaac546a35db2",
+    "auto-topup/update/AR/figures/fig-716dd528.svg": "f315f1e92a5135ef",
+    "auto-topup/update/AR/figures/fig-7b4a0921.svg": "1b13e877b276e580",
+    "auto-topup/update/AR/figures/fig-81153db7.svg": "e3f125a552fa08db",
+    "auto-topup/update/AR/figures/fig-f13a02b4.svg": "24d53fd8f951d610",
+    "auto-topup/update/AR/story-src/figures/fig-2be7f8c1.mmd": "14052b9dd75c1b58",
+    "auto-topup/update/AR/story-src/figures/fig-3094aa14.mmd": "e1c6faaf6db80775",
+    "auto-topup/update/AR/story-src/figures/fig-63ff0dd7.mmd": "1561a233535b34a2",
     "auto-topup/update/AR/story-src/figures/fig-69379e1e.mmd": "3a4b00440a4a71b7",
     "auto-topup/update/AR/story-src/figures/fig-6ed7dcfd.mmd": "33eb00a66d19b6c5",
     "auto-topup/update/AR/story-src/figures/fig-716dd528.mmd": "dcd50473368348f2",
-    "auto-topup/update/AR/story.md": "9023c2f84718b6d5",
-    "auto-topup/update/blueprint/component-blueprint.review.md": "a8e753067124d950",
-    "auto-topup/update/blueprint/component-blueprint.yaml": "249004bfceef3d38",
+    "auto-topup/update/AR/story-src/figures/fig-7b4a0921.mmd": "6bf5fe46dd73d729",
+    "auto-topup/update/AR/story-src/figures/fig-81153db7.mmd": "e49065bf6cc0ff06",
+    "auto-topup/update/AR/story-src/figures/fig-f13a02b4.mmd": "d396ac2e52177f75",
+    "auto-topup/update/AR/story.md": "7ab0d24f6a622e94",
+    "auto-topup/update/blueprint/component-blueprint.review.md": "ac14a0f796e77bf9",
+    "auto-topup/update/blueprint/component-blueprint.yaml": "7d7df48d90615971",
     "auto-topup/update/human-edit.md": "f5789cbbcaa67e14",
     "auto-topup/update/inputs/review-feedback.md": "aced894972bfeb8f",
     "auto-topup/update/inputs/交通卡自动充值-v2.docx": "6ea136a4df8d63a9",
@@ -77,47 +105,68 @@ REGISTRY = {
     "auto-topup/ux-reference/manage-page.png": "82f43d7097857bee",
     "auto-topup/ux-reference/signup-page.png": "21deaebf784a3fd0",
     "auto-topup/ux-reference/verify-page.png": "d8c0f6d92aadeb69",
+    "car-key-sharing/AR/figures/fig-01f48b7f.svg": "362eadd7c14791f2",
+    "car-key-sharing/AR/figures/fig-102a9e1d.svg": "2e32aa5a0a9fe683",
     "car-key-sharing/AR/figures/fig-3e34f2ce.svg": "7fe21046cb4ff884",
+    "car-key-sharing/AR/figures/fig-48514840.svg": "c3c1b57be6fea7d9",
+    "car-key-sharing/AR/figures/fig-c54ec4f7.svg": "9c9869f34b880265",
+    "car-key-sharing/AR/figures/fig-cc15f9d1.svg": "9b0a26b3e271d491",
+    "car-key-sharing/AR/figures/fig-daa41ae0.svg": "49319736b52c60f4",
+    "car-key-sharing/AR/figures/fig-revoke-delivery.svg": "ebd522ce0ca07f54",
     "car-key-sharing/AR/story-src/answers/人工答复-v1.json": "2d15fc609f0c7301",
     "car-key-sharing/AR/story-src/answers/人工答复-v1.md": "fcf6c9b958f90336",
     "car-key-sharing/AR/story-src/answers/人工答复-v2.json": "49cc0f2d377bd06e",
     "car-key-sharing/AR/story-src/answers/人工答复-v2.md": "809ae311110c77c9",
-    "car-key-sharing/AR/story-src/figures/fig-102a9e1d.mmd": "768419ab23e77518",
+    "car-key-sharing/AR/story-src/figures/fig-01f48b7f.mmd": "ec16d49496257431",
+    "car-key-sharing/AR/story-src/figures/fig-102a9e1d.mmd": "761294c3e606fc9b",
     "car-key-sharing/AR/story-src/figures/fig-3e34f2ce.mmd": "c29559ea9d467577",
     "car-key-sharing/AR/story-src/figures/fig-48514840.mmd": "dea74169b647d3d4",
     "car-key-sharing/AR/story-src/figures/fig-88da0368.mmd": "6131c7aecfac132a",
-    "car-key-sharing/AR/story.md": "b35db5f59291a9f2",
-    "car-key-sharing/README.md": "89c48adc82cf6ac4",
-    "car-key-sharing/blueprint/component-blueprint.review.md": "5c0b657f487179c8",
-    "car-key-sharing/blueprint/component-blueprint.yaml": "3ad901c4dbca3630",
+    "car-key-sharing/AR/story-src/figures/fig-c54ec4f7.mmd": "5d29dbb5c27d67d6",
+    "car-key-sharing/AR/story-src/figures/fig-cc15f9d1.mmd": "0d52dc14173d3ff1",
+    "car-key-sharing/AR/story-src/figures/fig-daa41ae0.mmd": "e512021ee9379659",
+    "car-key-sharing/AR/story-src/figures/fig-revoke-delivery.mmd": "2f4a7668e469783d",
+    "car-key-sharing/AR/story.md": "e2c43413acb3242c",
+    "car-key-sharing/README.md": "4465e7ce4a8310bc",
+    "car-key-sharing/blueprint/component-blueprint.review.md": "9998e3960e20cff7",
+    "car-key-sharing/blueprint/component-blueprint.yaml": "2401833c885a3017",
     "car-key-sharing/blueprint/contracts/mappings.yaml": "c368905951932053",
     "car-key-sharing/blueprint/contracts/se-interfaces.yaml": "813b9f924db0fa24",
     "car-key-sharing/blueprint/scope-items.json": "7156a0866f1b1597",
     "car-key-sharing/cu-key-sharing/acceptance.yaml": "ee04e2e4dc183751",
-    "car-key-sharing/cu-key-sharing/change-unit.yaml": "c2370e40806cc4a2",
+    "car-key-sharing/cu-key-sharing/change-unit.yaml": "c11d3bdd7a4c324c",
     "car-key-sharing/cu-key-sharing/contracts.yaml": "fe0ed49402011f18",
-    "car-key-sharing/cu-key-sharing/plan/plan.md": "51e6130bd330116f",
-    "car-key-sharing/cu-key-sharing/spec/spec.md": "eebaa129d694ee4f",
+    "car-key-sharing/cu-key-sharing/plan/plan.md": "06e6ade9b973689f",
+    "car-key-sharing/cu-key-sharing/spec/spec.md": "20c1cc214e62e05f",
     "car-key-sharing/cu-key-sharing/use-cases.yaml": "786a8667aa382a72",
     "car-key-sharing/sources/accept-ux.md": "e8c29196d1bdc27f",
     "car-key-sharing/sources/design.md": "68ff916dff8a6b00",
     "car-key-sharing/sources/prd.md": "f995d7da7ce8682d",
-    "car-key-sharing/ux-reference/accept-page.png": "2508945f90164274",
-    "car-key-sharing/ux-reference/key-card-detail.png": "87d832fadbce16ad",
-    "car-key-sharing/ux-reference/share-manage.png": "6353c699bfb9ac48",
-    "car-key-sharing/ux-reference/share-setup.png": "15056c761f98905d",
+    "car-key-sharing/ux-reference/accept-page.png": "1346085815ac904a",
+    "car-key-sharing/ux-reference/key-card-detail.png": "addfac5527cca5be",
+    "car-key-sharing/ux-reference/share-manage.png": "4964785b9cd2268e",
+    "car-key-sharing/ux-reference/share-setup.png": "dd866e4c5b9f27a7",
 }
 #: 正本目录里除登记文件外只有入口说明
 ENTRY = "README.md"
 
 CASES = ("auto-topup", "car-key-sharing")
 DOCUMENTS = {
-    "auto-topup": ("AR/story.md", "update/AR/story.md"),
+    "auto-topup": (
+        "AR/story.md",
+        "update/AR/story.md",
+        "cu-auto-topup/spec/spec.md",
+        "cu-auto-topup/plan/plan.md",
+    ),
     "car-key-sharing": (
         "AR/story.md",
         "cu-key-sharing/spec/spec.md",
         "cu-key-sharing/plan/plan.md",
     ),
+}
+UX_PROTOTYPES = {
+    "auto-topup": {"detail-entry.png", "signup-page.png", "verify-page.png", "manage-page.png", "disabled-state.png"},
+    "car-key-sharing": {"share-setup.png", "share-manage.png", "accept-page.png", "key-card-detail.png"},
 }
 TEXT_SUFFIXES = {".md", ".mmd", ".svg", ".yaml", ".json"}
 SVG_NS = "{http://www.w3.org/2000/svg}"
@@ -168,10 +217,58 @@ def link_problems(case_root: Path) -> list[str]:
     return problems
 
 
-def figure_problems(case_root: Path) -> list[str]:
-    """核正式 Mermaid、派生图源和同 ID SVG 的接线。"""
+def ux_prototype_problems(case_root: Path) -> list[str]:
+    """核读者看到的界面原型和 Case 声明投放的 DOCX 原始图字节。"""
     case = case_root.name
-    readme = lf(case_root / "README.md")
+    inputs = REPO_ROOT / "test" / "cases" / case
+    config = yaml.safe_load(lf(inputs / "case.yaml"))
+    embedded = set()
+    for supplement in config["supplements"]:
+        path = inputs / "supplements" / supplement["file"]
+        if path.suffix == ".docx":
+            with ZipFile(path) as docx:
+                embedded.update(
+                    hashlib.sha256(docx.read(entry)).digest()
+                    for entry in docx.namelist()
+                    if entry.startswith("word/media/") and not entry.endswith("/")
+                )
+    problems = []
+    selected = UX_PROTOTYPES[case]
+    for name in sorted(selected):
+        golden = case_root / "ux-reference" / name
+        source = inputs / "visual-sources" / name
+        if not golden.is_file() or not source.is_file():
+            problems.append(f"{case}/ux-reference/{name}：缺金样原型或 Case 同名源")
+            continue
+        content = golden.read_bytes()
+        if content != source.read_bytes() or hashlib.sha256(content).digest() not in embedded:
+            problems.append(f"{case}/ux-reference/{name}：原型与实际投放图片不一致")
+
+    for rel in DOCUMENTS[case]:
+        story = case_root / rel
+        if story.name != "story.md":
+            continue
+        seen = set()
+        prose = re.sub(r"^```[^\n]*\n.*?^```[ \t]*$", "", lf(story), flags=re.M | re.S)
+        for link in re.findall(r"!\[[^\]\n]*\]\(([^)\s]+)\)", prose):
+            target = story.parent / unquote(urlsplit(link).path)
+            if "ux-reference" not in target.parts:
+                continue
+            name = target.name
+            if target.resolve() != (case_root / "ux-reference" / name).resolve():
+                problems.append(f"{case}/{rel}：界面原型 {link} 没有指向本案原件")
+                continue
+            seen.add(name)
+        for name in sorted(selected - seen):
+            problems.append(f"{case}/{rel}：页面正文未嵌入已采用的界面原型 {name}")
+        for name in sorted(seen - selected):
+            problems.append(f"{case}/{rel}：页面正文嵌入了未采用的界面原型 {name}")
+    return problems
+
+
+def figure_problems(case_root: Path) -> list[str]:
+    """核正式 Mermaid、同 ID SVG 原位显示及可恢复图源的接线。"""
+    case = case_root.name
     problems = []
     for rel in DOCUMENTS[case]:
         if Path(rel).name != "story.md":
@@ -179,21 +276,32 @@ def figure_problems(case_root: Path) -> list[str]:
         stage = (case_root / rel).parent
         story = lf(case_root / rel)
         blocks = re.findall(
-            r"<!-- story-figure:([\w-]+):begin -->\n\n*```mermaid\n(.*?)```\n\n*"
+            r"<!-- story-figure:([\w-]+):begin -->\n\n*"
+            r"(?:```mermaid\n(.*?)```|!\[\1\]\(figures/\1\.svg\))\n\n*"
             r"<!-- story-figure:\1:end -->",
             story,
             re.S,
         )
         block_ids = {figure_id for figure_id, _ in blocks}
-        if "<!-- story-reading:" in story or re.search(r"\]\(figures/[^)]+\)", story):
-            problems.append(f"{case}/{rel}：正式正文有旧阅读槽或视图链接")
-        if story.count("```mermaid") != len(blocks) or len(block_ids) != len(blocks):
-            problems.append(f"{case}/{rel}：Mermaid 管理块缺失或 ID 重复")
+        visible_ids = {figure_id for figure_id, body in blocks if not body}
+        if "<!-- story-reading:" in story:
+            problems.append(f"{case}/{rel}：正文有旧阅读槽")
+        if (
+            story.count("<!-- story-figure:") != 2 * len(blocks)
+            or story.count("```mermaid") != len(blocks) - len(visible_ids)
+            or len(re.findall(r"!\[[^\]]*\]\(figures/[^)]+\)", story)) != len(visible_ids)
+            or len(block_ids) != len(blocks)
+        ):
+            problems.append(f"{case}/{rel}：图块形态不合法或 ID 重复")
         sources = stage / "story-src" / "figures"
         for figure_id, body in blocks:
             mmd = sources / f"{figure_id}.mmd"
-            if not mmd.is_file() or body.rstrip("\n") != lf(mmd).rstrip("\n"):
-                problems.append(f"{case}/{rel}：图源 {mmd.name} 缺失或与正文不同")
+            if not mmd.is_file() or not lf(mmd).strip():
+                problems.append(f"{case}/{rel}：缺可恢复图源 {mmd.name}")
+            elif body and body.rstrip("\n") != lf(mmd).rstrip("\n"):
+                problems.append(f"{case}/{rel}：图源 {mmd.name} 与正文不同")
+            if not body and not (stage / "figures" / f"{figure_id}.svg").is_file():
+                problems.append(f"{case}/{rel}：正文增强图 {figure_id}.svg 找不到目标")
         for mmd in sorted(sources.glob("*.mmd")):
             if mmd.stem not in block_ids:
                 problems.append(f"{case}/{rel}：图源 {mmd.name} 在正文没有对应图")
@@ -202,6 +310,8 @@ def figure_problems(case_root: Path) -> list[str]:
             if svg.stem not in block_ids:
                 problems.append(f"{case}/{svg_rel}：没有同 ID Mermaid 正式图")
                 continue
+            if svg.stem not in visible_ids:
+                problems.append(f"{case}/{svg_rel}：正文未在同 ID 图块显示增强图")
             try:
                 root = ET.parse(svg).getroot()
             except ET.ParseError as exc:
@@ -209,8 +319,6 @@ def figure_problems(case_root: Path) -> list[str]:
                 continue
             if root.tag != f"{SVG_NS}svg" or len((root.get("viewBox") or "").split()) != 4:
                 problems.append(f"{case}/{svg_rel}：SVG 缺四个 viewBox 参数")
-            if f"]({svg_rel})" not in readme:
-                problems.append(f"{case}/{svg_rel}：README 缺独立阅图入口")
     return problems
 
 
@@ -290,7 +398,10 @@ class LinksAndFiguresResolve(unittest.TestCase):
         for case in CASES:
             with self.subTest(case=case):
                 root = GOLDEN / case
-                self.assertEqual([], link_problems(root) + figure_problems(root) + projection_problems(root))
+                self.assertEqual(
+                    [],
+                    link_problems(root) + ux_prototype_problems(root) + figure_problems(root) + projection_problems(root),
+                )
 
 
 class TheReferenceChecksNameWhatBroke(unittest.TestCase):
@@ -303,28 +414,44 @@ class TheReferenceChecksNameWhatBroke(unittest.TestCase):
     def test_a_missing_reference_image_is_named(self) -> None:
         case = self.root / "auto-topup"
         before = link_problems(case)
-        (case / "ux-reference/manage-page.png").unlink()
+        svg = next((case / "AR/figures").glob("*.svg"))
+        svg.unlink()
         problems = [problem for problem in link_problems(case) if problem not in before]
         self.assertTrue(problems)
-        self.assertTrue(all("manage-page.png" in problem for problem in problems), problems)
+        self.assertTrue(all(svg.name in problem for problem in problems), problems)
 
-    def test_a_drifted_figure_source_is_named(self) -> None:
-        case = self.root / "car-key-sharing"
-        mmd = next((case / "AR/story-src/figures").glob("*.mmd"))
-        mmd.write_bytes(mmd.read_bytes() + b"\n    X --> Y\n")
+    def test_an_existing_prototype_hidden_from_the_reader_is_named(self) -> None:
+        case = self.root / "auto-topup"
+        story = case / "update/AR/story.md"
+        source = lf(story)
+        updated = re.sub(r"!\[([^\]]*)\](?=\([^)]*ux-reference/manage-page\.png\))", r"[\1]", source)
+        self.assertNotEqual(source, updated, "测试原型必须从续更正文可见")
+        story.write_text(updated, encoding="utf-8")
         self.assertEqual(
-            [f"car-key-sharing/AR/story.md：图源 {mmd.name} 缺失或与正文不同"],
+            ["auto-topup/update/AR/story.md：页面正文未嵌入已采用的界面原型 manage-page.png"],
+            ux_prototype_problems(case),
+        )
+
+    def test_a_missing_source_for_a_visible_figure_is_named(self) -> None:
+        case = self.root / "car-key-sharing"
+        svg = next((case / "AR/figures").glob("*.svg"))
+        mmd = case / "AR/story-src/figures" / f"{svg.stem}.mmd"
+        mmd.unlink()
+        self.assertEqual(
+            [f"car-key-sharing/AR/story.md：缺可恢复图源 {mmd.name}"],
             figure_problems(case),
         )
 
-    def test_an_unlisted_svg_is_named(self) -> None:
+    def test_an_existing_svg_hidden_from_the_reader_is_named(self) -> None:
         case = self.root / "car-key-sharing"
-        readme = case / "README.md"
+        story = case / "AR/story.md"
         svg = next((case / "AR/figures").glob("*.svg"))
         rel = svg.relative_to(case).as_posix()
-        readme.write_text(lf(readme).replace(f"]({rel})", "](other.svg)"), encoding="utf-8")
+        source = lf(case / "AR/story-src/figures" / f"{svg.stem}.mmd").rstrip("\n")
+        embed = f"![{svg.stem}](figures/{svg.name})"
+        story.write_text(lf(story).replace(embed, f"```mermaid\n{source}\n```"), encoding="utf-8")
         self.assertEqual(
-            [f"car-key-sharing/{rel}：README 缺独立阅图入口"],
+            [f"car-key-sharing/{rel}：正文未在同 ID 图块显示增强图"],
             figure_problems(case),
         )
 

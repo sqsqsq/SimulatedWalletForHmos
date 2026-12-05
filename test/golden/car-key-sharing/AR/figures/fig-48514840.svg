@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 950 680" role="img" aria-labelledby="title">
+<title id="title">被分享人主动添加后，车厂云才下发凭据</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="8" refY="5" orient="auto"><path d="M0 0L10 5 0 10z" fill="#426685"/></marker></defs>
+<rect width="950" height="680" rx="18" fill="#f8fafc"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#17273d">
+<text x="28" y="39" font-size="26" font-weight="700">被分享人主动添加后，车厂云才下发凭据</text>
+<rect x="20" y="100" width="910" height="143" rx="10" fill="#ebf4fb"/>
+<text x="36" y="124" font-size="16" font-weight="700">发现邀请</text>
+<rect x="20" y="252" width="910" height="105" rx="10" fill="#edf4ff"/>
+<text x="36" y="276" font-size="16" font-weight="700">主动添加</text>
+<rect x="20" y="369" width="910" height="133" rx="10" fill="#e9f6ef"/>
+<text x="36" y="393" font-size="16" font-weight="700">下发成功</text>
+<rect x="20" y="510" width="910" height="143" rx="10" fill="#fff3d9"/>
+<text x="36" y="534" font-size="16" font-weight="700">下发失败</text>
+<path d="M155 95V638" stroke="#9eb2c3" stroke-dasharray="4 5"/>
+<rect x="85" y="59" width="140" height="34" rx="8" fill="#264865"/>
+<text x="155" y="82" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">被分享人</text>
+<path d="M383 95V638" stroke="#9eb2c3" stroke-dasharray="4 5"/>
+<rect x="313" y="59" width="140" height="34" rx="8" fill="#264865"/>
+<text x="383" y="82" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">钱包</text>
+<path d="M613 95V638" stroke="#9eb2c3" stroke-dasharray="4 5"/>
+<rect x="543" y="59" width="140" height="34" rx="8" fill="#264865"/>
+<text x="613" y="82" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">车云</text>
+<path d="M843 95V638" stroke="#9eb2c3" stroke-dasharray="4 5"/>
+<rect x="773" y="59" width="140" height="34" rx="8" fill="#264865"/>
+<text x="843" y="82" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">车厂云</text>
+<path d="M155 132H383" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="269.0" y="126" font-size="15" text-anchor="middle">打开钱包</text>
+<path d="M383 156H613" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="498.0" y="150" font-size="15" text-anchor="middle">补拉待接受列表</text>
+<path d="M613 180H383" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<text x="498.0" y="174" font-size="15" text-anchor="middle">待接受分享</text>
+<path d="M155 204H383" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="269.0" y="198" font-size="15" text-anchor="middle">打开接受页</text>
+<path d="M383 230H155" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<text x="269.0" y="224" font-size="15" text-anchor="middle">车辆、车主、权限、有效期</text>
+<path d="M155 285H383" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="269.0" y="279" font-size="15" text-anchor="middle">添加到钱包</text>
+<path d="M383 313H613" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="498.0" y="307" font-size="15" text-anchor="middle">接受这条分享</text>
+<path d="M613 342H843" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="728.0" y="336" font-size="15" text-anchor="middle">请求向设备下发凭据</text>
+<path d="M843 409H613" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<text x="728.0" y="403" font-size="15" text-anchor="middle">凭据就绪</text>
+<path d="M613 446H383" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<text x="498.0" y="440" font-size="15" text-anchor="middle">分享生效</text>
+<path d="M383 483H155" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<text x="269.0" y="477" font-size="15" text-anchor="middle">卡包出现共享钥匙</text>
+<path d="M843 550H613" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<text x="728.0" y="544" font-size="15" text-anchor="middle">失败</text>
+<path d="M613 588H383" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<text x="498.0" y="582" font-size="15" text-anchor="middle">保持待接受</text>
+<path d="M383 625H155" fill="none" stroke="#426685" stroke-width="2" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<text x="269.0" y="619" font-size="15" text-anchor="middle">提示可重试</text>
+</g></svg>

@@ -1,0 +1,270 @@
+criteria:
+  - id: AC-1
+    priority: P0
+    description: 未实名用户从详情页点入口即被引导实名，完成后进入签约页继续办理。已有本账号本卡选择时回填。演示态以未登录近似未实名。
+    testable: true
+    ut_layer: both
+    ut_focus: 入口可见性与回填后的选中态
+    verification_steps:
+      - 以未实名态打开详情，确认入口可见后点击；演示态用未登录模拟。
+      - 核对点击即进入实名引导；此时未拉起支付验证且未建约。
+      - 完成实名后进入签约页；预置本账号本卡草稿的测试同时核对旧选择回填。
+      - 选定两档并勾协议，点击开启进入免密验证。
+    expected_result: 引导发生在点击详情入口时。实名成功后可继续签约，有本卡旧选择时保留。
+    knowledge_refs:
+      - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+  - id: AC-2
+    priority: P0
+    description: 签约页门限四档与面额三档单选、协议未勾选时「同意并开启自动充值」不可点；勾选后可点并进入免密验证
+    testable: true
+    ut_layer: unit
+    ut_focus: 按钮 enabled 条件与选中值透传
+    verification_steps:
+      - 进入签约页，未勾选协议时点开启
+      - 勾选协议后再点开启
+      - 核对请求参数 threshold 与 amount 为用户所选值（分）
+    expected_result: 未勾选时按钮不可用且不发请求；勾选后发起免密验证，参数与所选档位一致
+    knowledge_refs:
+      - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+  - id: AC-3
+    priority: P0
+    description: 免密验证通过后调用 createAutoTopupContract；未取得授权（取消或验证失败）时云侧没有签约记录，用户留在签约页且选择保留
+    testable: true
+    ut_layer: unit
+    ut_focus: 验证结果分支与建约调用次数
+    verification_steps:
+      - 模拟验证取消，核对没有 create 调用、页面保留选择
+      - 模拟验证通过，核对 create 调用一次并带 agreementNo
+      - 核对成功后入口行显示已开启与门限面额
+    expected_result: 取消时无建约写入且可再次开启；通过时建约一次并进入已开启态
+    knowledge_refs:
+      - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+  - id: AC-4
+    priority: P0
+    description: 同一张卡已有生效签约时再进入口直接进入管理页，不重复建立签约
+    testable: true
+    ut_layer: both
+    ut_focus: existed=true 的分支与目标页面
+    verification_steps:
+      - 在已有 active 签约的卡上点入口
+      - 核对进入管理页而不是签约页
+      - 核对没有新的 create 调用
+    expected_result: 进入管理页并展示当前策略，没有重复签约
+  - id: AC-5
+    priority: P1
+    description: 功能开关关闭时新用户看不到自动充值入口；已签约用户的入口仍显示、点进去进管理页，记录/改档位/关闭照常；支付部件能力不可用时同样隐藏新签约入口
+    testable: true
+    ut_layer: both
+    ut_focus: 入口可见性矩阵（开关 × 签约态）
+    verification_steps:
+      - 置开关为关闭，核对未签约用户看不到入口
+      - 以已签约用户核对入口仍显示并进管理页
+      - 核对管理页动作可用
+      - 置支付能力不可用，核对新签约入口隐藏
+    expected_result: 开关关闭与支付能力不可用都只影响新签约入口，不影响已签约用户的入口与动作
+  - id: AC-11
+    priority: P1
+    description: 签约页展示的协议文案由云侧 agreementText 原样给出，且写明「单日最多充 300 元」
+    testable: true
+    ut_layer: unit
+    ut_focus: 协议文案来源与关键字
+    verification_steps:
+      - 构造 agreementText 含「单日最多充 300 元」
+      - 进入签约页核对协议文案原样展示且含该句
+    expected_result: 协议文案与云侧返回一致并含单日上限说明；不含时验收不通过并回云侧补文案
+  - id: AC-6
+    priority: P0
+    description: 管理页展示当前签约状态、当前门限与面额与最近充值记录；停用态在横幅显示停用原因，停用时刻待卡云提供权威字段后才显示；单条失败记录的原因在云侧补字段后展示，在此之前不展示、也不以停用原因顶替
+    testable: true
+    ut_layer: both
+    ut_focus: 记录条目字段与失败原因可见性
+    verification_steps:
+      - 进入管理页核对状态与当前策略
+      - 核对最近记录的时间、金额、结果
+      - 核对单条失败记录在云侧未提供原因字段时不展示原因、也不显示停用原因
+    expected_result: 状态与记录字段与云侧返回一致；停用原因只在停用横幅；单条失败原因等云侧字段到达后再展示
+  - id: AC-7
+    priority: P0
+    description: 连续 3 次扣款失败后管理页顶部显示停用横幅与失败原因，可重新签约开启
+    testable: true
+    ut_layer: both
+    ut_focus: disabled 状态的横幅与重签入口
+    verification_steps:
+      - 构造 contractStatus=disabled 与 disabledReason
+      - 进入管理页核对横幅、原因与重签入口
+      - 点重新签约开启回到签约流程
+    expected_result: 停用态可见原因且能重新签约；不再展示为已开启
+  - id: AC-8
+    priority: P0
+    description: 关闭自动充值调用 cancelAutoTopupContract，成功后再进入口回到签约页
+    testable: true
+    ut_layer: unit
+    ut_focus: 解约调用与状态清理
+    verification_steps:
+      - 在管理页点关闭自动充值并确认
+      - 核对 cancel 调用一次、缓存被清除
+      - 再次进入入口落在签约页
+    expected_result: 解约成功且不残留已签约状态
+  - id: AC-9
+    priority: P1
+    description: 改门限通过 updateAutoTopupContract 生效且不需要重新免密验证；提交超时按结果未确认处理（不自动重试、重新查询后再决定）；改面额时的验证要求待定（见待定边界），本期不断言
+    testable: true
+    ut_layer: unit
+    ut_focus: 改门限分支的调用与无验证
+    verification_steps:
+      - 只改门限提交，核对不拉起验证且 update 带新门限与新面额
+      - 重新进入管理页核对当前策略为新值
+    expected_result: 门限改动免验证生效，管理页按云侧状态展示新值
+  - id: AC-10
+    priority: P1
+    description: 详情页与管理页页头展示的交通卡号按现有规则脱敏；记录行不含交通卡号；日志与事件不含卡号、金额明细与支付参数
+    testable: true
+    ut_layer: unit
+    ut_focus: 展示值与日志字段白名单
+    verification_steps:
+      - 核对详情页与管理页页头的交通卡号为 MaskUtil.maskAccount 结果
+      - 核对记录行不含交通卡号
+      - 核对 Chart/VOC 事件与必要日志只含去标识账号、卡片类型、阶段、结果分类与拿到的外码
+    expected_result: 卡号不可还原；事件与日志无敏感字段
+    knowledge_refs:
+      - doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      - doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+  - id: AC-18
+    priority: P1
+    description: 新页面在 RTL 语言下方向正确：间距与对齐用 start/end，不用 left/right
+    testable: true
+    ut_layer: unit
+    ut_focus: 方向性参数与文本对齐
+    verification_steps:
+      - 检索三个新页面无 left/right 方向参数
+      - 切成阿语走查入口行、单选区与记录行
+    expected_result: RTL 下无镜像错位或截断
+    knowledge_refs:
+      - doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+  - id: AC-12
+    priority: P1
+    description: 签约与管理六个统计点按 Chart 结算、一次尝试一次结算、描述带定位信息且不含卡号与支付参数
+    testable: true
+    ut_layer: unit
+    ut_focus: 事件次数、结果分类与字段白名单
+    verification_steps:
+      - 触发一次策略查询与一次建约，核对事件各一条
+      - 重复回调同一尝试，核对不重复结算
+      - 核对事件参数不含卡号、金额明细与 agreementNo
+    expected_result: 每个统计点每次尝试一条事件，字段仅含协议白名单
+    knowledge_refs:
+      - doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      - doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+      - doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+  - id: AC-13
+    priority: P1
+    description: 新增事件 ID 与内码登记唯一、复用模板与结果分类，取号前核冲突
+    testable: true
+    ut_layer: unit
+    ut_focus: 编码常量与已有登记不冲突
+    verification_steps:
+      - 核对 AutoTopupChartCodes 的流程/步骤/内码常量与事件表一致
+      - 核对复用了 Wallet_COMMON 与 WalletFuncResult，未改动既有编码
+    expected_result: 编码与事件表一一对应，无重复占用
+    knowledge_refs:
+      - doc/extensions/devops/knowledge/constraints/observability.md#OBS-06
+  - id: AC-17
+    priority: P1
+    description: 新增接口字段端侧只取所需、旧字段含义与可空性不变，云侧多出的字段被忽略
+    testable: true
+    ut_layer: unit
+    ut_focus: 请求/响应模型对多余与缺失字段的处理
+    verification_steps:
+      - 用含多余字段的响应解析，核对不报错且业务值正确
+      - 用缺少可选字段的响应解析，核对按缺席处理
+      - 进入同一卡片页面后在页面停留并重绘，核实读取共享且不产生重复请求；换卡或用户重查时核实只按当次动作读取
+    expected_result: 字段增减不破坏解析与展示；只在真实入口或明确重查时发送所需请求
+    knowledge_refs:
+      - doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+      - doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
+  - id: AC-16
+    priority: P1
+    description: 缓存与暂存被系统清除或进程重建后，页面按云侧重新取数并回填，不崩溃不死循环
+    testable: true
+    ut_layer: both
+    ut_focus: 清除数据后重进的恢复路径
+    verification_steps:
+      - 清除应用数据后进入详情页与管理页
+      - 核对按云侧查询渲染、无异常循环
+      - 重进签约页核对暂存为空但不报错
+    expected_result: 无缓存时按云侧为准，页面可用
+    knowledge_refs:
+      - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-01
+  - id: AC-14
+    priority: P1
+    description: 新增文案先复用既有资源，确需新增的键中英文齐备并进待翻译清单；不引入新图片
+    testable: true
+    ut_layer: unit
+    ut_focus: 资源键复用/新增清单与图片零新增
+    verification_steps:
+      - 逐个新增文案核中文原文是否已有同字面资源键
+      - 核对新增键在 base 与 en_US 都有条目
+      - 核对本次 diff 没有新增图片文件
+    expected_result: 无重复新增、无缺英文、无新增图片
+    knowledge_refs:
+      - doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-01
+      - doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-02
+      - doc/extensions/devops/knowledge/constraints/deliverables.md#DLV-01
+      - doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-02
+boundaries:
+  - id: BD-1
+    priority: P0
+    description: 验证通过后建约明确失败或超时：明确失败不留下本地已签约状态；超时按结果未确认处理，不宣称已签约，也不重复下单
+    scenario: 验证通过后 createAutoTopupContract 失败或超时
+    handling: 明确失败提示失败并保留档位，协议号有效期和再次开启规则待确认。超时或无响应时仅允许重查，既不重下建约请求也不复用协议号
+    expected_behavior: 明确失败时只说明本次建约失败；超时后按云侧状态更新展示，查到生效则去管理，未确认时保留待确认提示
+    ut_layer: unit
+    ut_focus: 失败分支无自动重试、无本地写入
+  - id: BD-77
+    priority: P0
+    description: 卡云签约状态未知时，详情页提示状态待确认、允许重查，暂缓新签。
+    scenario: 清除状态副本并让卡云状态查询失败。
+    handling: 钱包可重查本卡状态，卡云确认未签后才检查开通条件，确认生效或停用时进管理。
+    expected_behavior: 查询未确认期间不显示未开启、不进入新签；重查确认生效后进管理。
+    ut_layer: both
+    ut_focus: 入口状态未知与明确未签的分流
+  - id: BD-2
+    priority: P0
+    description: 未实名用户点入口时按情形表引导而不是隐藏入口
+    scenario: 签约资格满足其余条件，账号未完成实名（点击详情入口时）
+    handling: 按需求方 Q1：入口可见，点击即引导实名；成功后进入签约页，有同账号同卡旧选择时回填，才能继续办理。
+    expected_behavior: 实名完成前不建约；回来后选择保留可继续
+    ut_layer: both
+    ut_focus: 引导路径与选择回填
+  - id: BD-3
+    priority: P1
+    description: 单日限额是正常受限分支，不计入连续失败
+    scenario: 单日达到充值上限
+    handling: 云侧当日不再触发且不计入连续失败；端侧管理页记录照常展示，不展示为失败
+    expected_behavior: 达到上限当日无新充值，连续失败次数不变
+    ut_layer: unit
+    ut_focus: 受限分支的展示与失败计数
+  - id: BD-5
+    priority: P1
+    description: 运营配置不可用按关闭处理，不新增降级页面
+    scenario: 运营商配置不可用
+    handling: 按关闭处理：隐藏新签约入口，已签约用户的自动充值照常
+    expected_behavior: 配置不可用等同开关关闭，不加任何重试或降级页面
+    ut_layer: unit
+    ut_focus: 配置不可用分支
+  - id: BD-4
+    priority: P1
+    description: 充值中订单由云侧补写，端侧不重试不重复下单
+    scenario: 扣款成功但写卡未完成（充值中）
+    handling: 订单保持「充值中」，云侧下次读卡补写；端侧只展示状态，不提供重试、不重复下单
+    expected_behavior: 记录显示充值中，端侧无重试入口，不产生第二次下单
+    ut_layer: unit
+    ut_focus: 状态展示与无重试入口
+  - id: BD-6
+    priority: P1
+    description: 解约超时按结果未确认处理，不宣称已关闭也不自动重试
+    scenario: 关闭自动充值提交超时或无响应
+    handling: 端侧不声称已关闭或未关闭，不自动重试；用户重新进入页面以 getAutoTopupStatus 为准，幂等由云侧定义
+    expected_behavior: 超时后入口状态未被端侧改写，重新查询后按云侧状态展示
+    ut_layer: unit
+    ut_focus: 超时分支不写缓存、不自动重试

@@ -1,0 +1,25 @@
+flowchart LR
+  subgraph R0["创建"]
+    direction LR
+    R0C0["保留原参数与原幂等键"]
+    R0C1["协议支持时同键重试或查询"]
+    R0C0 --> R0C1
+    R0C2["已拒绝或证实已结束且无关系<br/>才可改参数重新提交"]
+    R0C1 --> R0C2
+  end
+  subgraph R1["接受"]
+    direction LR
+    R1C0["页面显示确认中"]
+    R1C1["查同一分享或重试接受"]
+    R1C0 --> R1C1
+    R1C2["确认生效后显示共享钥匙"]
+    R1C1 --> R1C2
+  end
+  subgraph R2["撤销"]
+    direction LR
+    R2C0["页面显示待确认"]
+    R2C1["重查同一分享"]
+    R2C0 --> R2C1
+    R2C2["按车云回读更新管理页"]
+    R2C1 --> R2C2
+  end

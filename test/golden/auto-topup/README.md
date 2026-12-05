@@ -1,39 +1,24 @@
-# 交通卡自动充值 2.x 金样
+# 交通卡自动充值 · 全套金样
 
-这套 2.x 参照经本轮维护设计者评阅。产品正式评分由用户根据实际运行确认。初段从需求系统的 AR90006 取材，把钱包端签约与管理写成同一份 Story，止于送审。后段接续同一需求，对照新版输入、原评审批注和人工改稿更新 Story。两段均无施工单位，以 [Case 的终点和续更配置](../../cases/auto-topup/case.yaml) 为准。
+[初段 Story](AR/story.md)以单日 200 元送审。转到[续更 Story](update/AR/story.md)查看 300 元、停用后重签位置和人工补充如何同时保留。[CU 规格](cu-auto-topup/spec/spec.md)和[实现计划](cu-auto-topup/plan/plan.md)给出以后继续施工时所需的设计、六个钱包统计点的逐结果结算、验收和联调边界。
 
-| 阅读入口 | 用途 |
+| 给谁 | 从哪里开始 |
 |---|---|
-| [初段 Story](AR/story.md) | 先读前四章，核用户最早看到的变化、易混概念、参与方责任，以及服务端判定和支付授权的区别。第 5、7、8 章对照入口状态未知、改档超时、授权后建约未知和停用重签 |
-| [初段蓝图](blueprint/component-blueprint.yaml)与[原生评审投影](blueprint/component-blueprint.review.md) | 原生准入限定在 Story 参照切片。卡云失败原因字段、多账号隔离、面额的验证策略仍有明确的解锁条件，生产联调和施工须满足对应依赖 |
-| [签约交接增强 SVG](AR/figures/fig-69379e1e.svg)与[同 ID 正式 Mermaid](AR/story-src/figures/fig-69379e1e.mmd) | 用三方责任区与钱包反馈区展开授权、建约、拒绝和未知。正本中的正式 Mermaid 是图义真源 |
-| [更新 Story](update/AR/story.md)、[更新蓝图](update/blueprint/component-blueprint.yaml)与[评审投影](update/blueprint/component-blueprint.review.md) | 对照 200→300 在策略、协议、验收及附录的同步点。初段仍保留 200 元与原话证据 |
-| [更新 Story 的同 ID SVG](update/AR/figures/fig-69379e1e.svg) | 额度变化不改变签约协作，镜像的字节与初段一致 |
+| 产品与评审 | 先看初段的背景、范围、签约交接，再在续更稿核对协议、策略、验收和附录如何随新版一致变化 |
+| 钱包研发与测试 | 从 CU 规格看验收边界，从计划看已有导航、账号、主题、清理及结算的具体落点 |
+| 卡云和支付方 | [初段组件蓝图](blueprint/component-blueprint.yaml)及[评审投影](blueprint/component-blueprint.review.md)、[续更组件蓝图](update/blueprint/component-blueprint.yaml)及[评审投影](update/blueprint/component-blueprint.review.md)包含五个端云接口及接入缺口 |
 
-## 采用依据
+## 事实和画面来自哪里
 
-- 归档 RR90006 v1.0 给产品规则与原验收，SR90006 给端云分工、原接口及恢复边界，预填 AR90006 给钱包职责。附录链接固定阅读稿和原件。蓝图中 `doc/features/AR90006/` 是这些文件在消费工程的规范路径，去掉此前缀可在本目录定位。原生证据中开发视图的写集是拟建资产，工程存量证据从同源 [demo](../../../demo) 查找。
-- 9 月 3 日会议确定以原签约改门限、不静默解约重签，暂缓调高面额的验证决定。卡云与支付仍需确定授权后建约失败的协议号使用边界。余额提醒、记录按月筛选和导出另行处理。[会议转写](AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md)
-- RC1 的设计问答第 2 轮实际收到四条答复：未实名可点入口去实名，开关不隐藏存量管理入口，协议写单日 200 元，四个术语按材料理解且工程归属由研发决定。初段沿用已明确的业务口径，完整签约与管理是本参照的开发单范围，施工拆分仍由钱包研发负责。[人答原件 d0923234](AR/story-src/answers/人工答复-v2.md)
+- [归档产品规则 RR90006](RR/prd.md)、[系统边界 SR90006](SR/design.md)及[预填 AR90006](AR/design.md)是初段业务输入。蓝图里的 `doc/features/AR90006/` 是规划的消费工程路径，在本目录可去掉此前缀定位材料。工程现状以本仓 [demo](../../../demo) 为准。
+- [9 月 3 日澄清会](AR/story-src/meetings/交通卡澄清会记录-0903/23fdc64d/raw.md)确定改门限保留原签约。调高面额的验证和授权后建约失败的凭据复用仍待相应对端。RC1 [需求方设计问答](AR/story-src/answers/人工答复-v2.md)确认未实名的入口与续办、存量管理不随开关隐藏和初段单日上限。
+- [产品 DOCX](.backups/local/inbox/交通卡自动充值.97b1ea3707be41a3.docx)内嵌十张 Case 界面参考。十张图的字节均可与 [Case 制图源码及 PNG](../../cases/auto-topup/visual-sources)中的同名 PNG 对应，属于随 Case 制作的原型。仓内 Demo 可证实导航、卡包、组件及账号等已有能力，新签和管理页面仍是本单新增。两期 Story 在对应流程和功能小节嵌入五张高保真交互设计稿，业务图承担变化、职责和结果。设计稿保留原稿身份，金额、入口位置与异常反馈采用当期 Story 正文及已定规则。
+- 普通 Markdown 直接显示初段七张增强业务图。续更额外给出策略变更影响图。每张以同 ID 的正式 Mermaid 保存图义，原生 `canonicalStoryBytes` 可恢复正式字节。入口状态流程保留为 Mermaid。
 
-| UX 参考 | 用途 |
-|---|---|
-| [详情页入口](ux-reference/detail-entry.png) | 识别交通卡详情页中的自动充值入口 |
-| [签约页](ux-reference/signup-page.png) | 识别门限、面额、协议与开启 |
-| [支付验证](ux-reference/verify-page.png) | 识别由支付部件拉起的授权 |
-| [管理页](ux-reference/manage-page.png) | 识别当前状态与最近记录 |
-| [停用态](ux-reference/disabled-state.png) | 识别原因提示和重新签约入口 |
+## 续更裁定和观察终点
 
-五张图取自包含十张图片的 [产品原稿 v0.4](.backups/local/inbox/交通卡自动充值.97b1ea3707be41a3.docx)。余额提醒、竞品、运营后台和两张其他版式只作参考。稿件上的数值和文案随采用版本，界面图用于定位组件与页面形态。
-
-## 更新对照
-
-- [新版需求原件](update/inputs/交通卡自动充值-v2.docx)替代本期 200 元上限，生效值为 300 元；开关和实名按已定口径继续。策略、协议文案、验收与配置投影同步。
-- [Case 原始评审回稿](update/inputs/review-feedback.md)保留四条评审立场。服务端承担判定和扣款、达限不计连续失败两条认可继续生效；停用横幅的重新签约入口补齐明确位置和验收；发票入口暂缓，由运营接口人下个迭代给结论。
-- [人工编辑设例](update/human-edit.md)给出送审后、自动更新前的人工改动。后段原样保留这段人工文字，同时补齐验收及新版上限。该设例由维护者构造，用来对照文字保留与规则更新能否同时成立。
-
-## 生成与验证
-
-- 两期附录的配置、埋点与正式图编号由现有 `story-build project` 生成。RC1 的检查器要求写作设计带正文意图，兼容输入留在隔离工程；新规格的结构定位以 Story 正式章节和图的锚点核对。
-- 蓝图的采用记录保留 RC1 固定材料路径及既有质询原话。参照稿的准入结果和投影由隔离工程原生检查器生成；磁盘上的原始评审原话仅支持当时的候选。RC1 使用 `55500f610227c784a5d91faece07fe21d782fa9a`，自动充值原件身份在 `output/story/story-suite-20261204-051500/cases/auto-topup/20261204-045402-8864-4e79eb6a/checkpoints/initial`。
-- 两期已在隔离工程通过 Maison 蓝图检查和 `story-build check --registering`；使用现有 SVG 检查器和 Chrome 渲染查看同 ID 增强图。RC1 有初段发送并读回的记录，续更因检查点采集缺口未启动。更新参照未经过同会话真实执行、需求系统写回或独立读者签收。
+- [新版需求](update/inputs/交通卡自动充值-v2.docx)以 300 元替代初段单日上限。其余开关、实名和续办口径继续有效。
+- [评审回稿](update/inputs/review-feedback.md)认可服务端判定和达限不计连续失败，要求补停用横幅的重新签约入口。发票入口暂缓，由运营接口人下个迭代给结论。
+- [人工编辑样例](update/human-edit.md)是维护者用来核对更新期间保留人改的输入，其人工段落在更新稿中原样保留。
+- [Case](../../cases/auto-topup/case.yaml)初段终点是送审及读回，后段配置为同会话续更。RC1 有初段发送并读回的记录，续更因检查点采集缺口未启动。此处 CU 是基于续更业务口径的理想施工参照，施工评审、生产联调、真实 UI 和埋点采集均待实际验证。
+- [CU 绑定](cu-auto-topup/change-unit.yaml)指向 revision 2 和新版 300 元需求原件，并引用本单仍有效的早期业务决定。原生验收有 17 项常规标准与 7 项边界，宿主阶段检查可读取这些依据。Maison 的施工检查仍要求卡云提供改档正式契约、明确面额重验，补齐生产账号标识、支付接入、单条失败原因及系统设计同步。该结果允许阅读、评审和准备联调，正式施工准入仍以实际到件为条件。

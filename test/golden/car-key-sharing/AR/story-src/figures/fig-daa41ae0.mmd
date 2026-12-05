@@ -1,0 +1,26 @@
+flowchart LR
+  subgraph R0["钱包交付"]
+    direction LR
+    R0C0["车主钱包<br/>发起、管理、撤销"]
+    R0C1["被分享人钱包<br/>看邀请、接受、看共享钥匙"]
+  end
+  subgraph R1["本仓取证"]
+    direction LR
+    R1C0["演示车主卡和无钥匙账号"]
+    R1C1["两个合成账号<br/>查关系可见性"]
+    R1C2["单账号种子<br/>走真机接受页"]
+  end
+  subgraph R2["端云协作 · 真实联调"]
+    direction LR
+    R2C0["钱包提交请求"]
+    R2C1["车云判权限和配额<br/>维护关系与状态"]
+    R2C0 --> R2C1
+    R2C2["车厂云签发和下发<br/>车辆侧执行拒绝"]
+    R2C1 --> R2C2
+  end
+  subgraph R3["外部能力"]
+    direction LR
+    R3C0["通知与联系人<br/>协议和接入待联调"]
+    R3C1["转分享<br/>待安全评审"]
+    R3C2["离线强制收卡<br/>待车厂确认"]
+  end

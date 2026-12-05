@@ -1,0 +1,550 @@
+files:
+- 02-Feature/WalletMain/src/main/ets/presentation/pages/TransitCardDetailPage.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/pages/AutoTopupSignupPage.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/pages/AutoTopupManagePage.ets
+- 02-Feature/WalletMain/src/main/ets/domain/service/AutoTopupService.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupPolicy.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupContract.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupStatus.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupRecord.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupDraft.ets
+- 02-Feature/WalletMain/src/main/ets/domain/service/AutoTopupPaymentVerifier.ets
+- 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupVerifyResult.ets
+- 02-Feature/WalletMain/src/main/ets/shared/constant/AutoTopupChartCodes.ets
+- 02-Feature/WalletMain/src/main/ets/data/repository/AutoTopupRepository.ets
+- 02-Feature/WalletMain/src/main/ets/shared/constant/AutoTopupConstants.ets
+- 02-Feature/WalletMain/src/main/ets/presentation/pages/MineTabPage.ets
+- 02-Feature/WalletMain/src/main/resources/base/element/string.json
+- 02-Feature/WalletMain/src/main/resources/en_US/element/string.json
+- 01-Product/Phone/src/main/ets/pages/index.ets
+- 02-Feature/WalletMain/src/main/ets/index.ets
+module_dependencies:
+- to: WalletMain
+  from: Phone
+- to: CommFunc
+  from: WalletMain
+- to: CommUI
+  from: WalletMain
+components:
+- name: SectionCard
+  class: SectionCard
+  file: 05-SystemBase/CommUI/src/main/ets/index.ets
+  source: 05-SystemBase/CommUI/src/main/ets/index.ets
+  role: 区段容器
+- name: ActionListItem
+  class: ActionListItem
+  file: 05-SystemBase/CommUI/src/main/ets/index.ets
+  source: 05-SystemBase/CommUI/src/main/ets/index.ets
+  role: 记录行与动作行
+resource_keys:
+  WalletMain:
+    string:
+    - key: auto_topup_entry_title
+      must:
+      - text: 图标只用 sys.symbol 既有符号与既有 color/float 键，不新增图片
+        source_ref: doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-01
+        verify: ut
+      - text: 新增用户可见文案先检索既有中文完全一致的资源，确需新增按 WalletMain 资源惯例定义并中英文齐备
+        source_ref: doc/extensions/devops/knowledge/constraints/resource-usage.md#RES-02
+        verify: ut
+      - text: 新增或修改的字符串梳理进待翻译清单并跟踪回稿合入
+        source_ref: doc/extensions/devops/knowledge/constraints/deliverables.md#DLV-01
+        verify: review
+      - text: 不新增预置图片或依赖包，新增资源键与页面代码的体积由施工阶段按实际 diff 量化
+        source_ref: doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-02
+        verify: review
+    - key: auto_topup_signup_title
+    - key: auto_topup_confirm_open
+    - key: auto_topup_manage_title
+    - key: auto_topup_disabled_banner
+    - key: auto_topup_close
+    color:
+    - key: bg_page
+    - key: text_primary
+    - key: text_secondary
+    - key: brand_primary
+interfaces:
+- class: AutoTopupService
+  file: 02-Feature/WalletMain/src/main/ets/domain/service/AutoTopupService.ets
+  methods:
+  - name: getPolicy
+    params:
+    - name: accountId
+      type: string
+    - name: cardId
+      type: string
+    return: Promise<AutoTopupPolicy>
+    async: true
+    must:
+    - text: 只有进入本方法的业务尝试才结算 Chart。定位描述写入同一事件；需要本地排查时调 Logger。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      verify: ut
+    - text: 本次尝试只结算一个观测结果。迟到和重复响应不重算；首次结算时刻归集。写入待确认与恢复查询各归各自点位。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+      verify: ut
+    - text: 仅上报项目白名单字段，描述排除卡号、原始账号、金额明细和支付凭据；外码只取实际回包。上报失败隔离于业务结果。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+      verify: ut
+    - text: 业务请求里的 accountId 保持可识别但只交给交通卡云；卡号展示使用掩码；日志与事件排除卡号原值、金额明细及支付凭据
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+  - name: startSignup
+    params:
+    - name: draft
+      type: AutoTopupDraft
+    return: Promise<AutoTopupDraft>
+    async: true
+  - name: createContract
+    params:
+    - name: accountId
+      type: string
+    - name: cardId
+      type: string
+    - name: agreementNo
+      type: string
+    - name: thresholdCents
+      type: number
+    - name: amountCents
+      type: number
+    return: Promise<AutoTopupContract>
+    async: true
+    must:
+    - text: 只有进入本方法的业务尝试才结算 Chart。定位描述写入同一事件；需要本地排查时调 Logger。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      verify: ut
+    - text: 本次尝试只结算一个观测结果。迟到和重复响应不重算；首次结算时刻归集。写入待确认与恢复查询各归各自点位。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+      verify: ut
+    - text: 仅上报项目白名单字段，描述排除卡号、原始账号、金额明细和支付凭据；外码只取实际回包。上报失败隔离于业务结果。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+      verify: ut
+    - text: 业务请求里的 accountId 保持可识别但只交给交通卡云；卡号展示使用掩码；日志与事件排除卡号原值、金额明细及支付凭据
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+    - text: 同一卡片的重复提交由服务层做防重入，按钮 disable 之外不再产生第二次建约
+      source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+      verify: ut
+  - name: updateContract
+    params:
+    - name: contractNo
+      type: string
+    - name: thresholdCents
+      type: number
+    - name: amountCents
+      type: number
+    return: Promise<void>
+    async: true
+    must:
+    - text: 只有进入本方法的业务尝试才结算 Chart。定位描述写入同一事件；需要本地排查时调 Logger。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      verify: ut
+    - text: 本次尝试只结算一个观测结果。迟到和重复响应不重算；首次结算时刻归集。写入待确认与恢复查询各归各自点位。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+      verify: ut
+    - text: 仅上报项目白名单字段，描述排除卡号、原始账号、金额明细和支付凭据；外码只取实际回包。上报失败隔离于业务结果。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+      verify: ut
+    - text: 业务请求里的 accountId 保持可识别但只交给交通卡云；卡号展示使用掩码；日志与事件排除卡号原值、金额明细及支付凭据
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+  - name: getStatus
+    params:
+    - name: accountId
+      type: string
+    - name: cardId
+      type: string
+    return: Promise<AutoTopupStatus>
+    async: true
+    must:
+    - text: 只有进入本方法的业务尝试才结算 Chart。定位描述写入同一事件；需要本地排查时调 Logger。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      verify: ut
+    - text: 本次尝试只结算一个观测结果。迟到和重复响应不重算；首次结算时刻归集。写入待确认与恢复查询各归各自点位。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+      verify: ut
+    - text: 仅上报项目白名单字段，描述排除卡号、原始账号、金额明细和支付凭据；外码只取实际回包。上报失败隔离于业务结果。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+      verify: ut
+    - text: 业务请求里的 accountId 保持可识别但只交给交通卡云；卡号展示使用掩码；日志与事件排除卡号原值、金额明细及支付凭据
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+    - text: 接口调用只在页面进入与用户动作时发生，不做轮询或定时任务
+      source_ref: doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
+      verify: ut
+  - name: cancelContract
+    params:
+    - name: contractNo
+      type: string
+    return: Promise<boolean>
+    async: true
+    must:
+    - text: 只有进入本方法的业务尝试才结算 Chart。定位描述写入同一事件；需要本地排查时调 Logger。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      verify: ut
+    - text: 本次尝试只结算一个观测结果。迟到和重复响应不重算；首次结算时刻归集。写入待确认与恢复查询各归各自点位。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+      verify: ut
+    - text: 仅上报项目白名单字段，描述排除卡号、原始账号、金额明细和支付凭据；外码只取实际回包。上报失败隔离于业务结果。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+      verify: ut
+    - text: 业务请求里的 accountId 保持可识别但只交给交通卡云；卡号展示使用掩码；日志与事件排除卡号原值、金额明细及支付凭据
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+  - name: clearSession
+    params: []
+    return: void
+    async: false
+    must:
+    - text: 缓存在系统清除数据后按云侧重新取数，不崩溃不死循环
+      source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-01
+      verify: ut
+    - text: 缓存只留 cardId/contractNo/门限/面额/状态，按卡隔离，退出登录时由 clearSession 清除，不做跨账号或跨卡复用
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+- class: AutoTopupPaymentVerifier
+  file: 02-Feature/WalletMain/src/main/ets/domain/service/AutoTopupPaymentVerifier.ets
+  methods:
+  - name: isAvailable
+    params: []
+    return: boolean
+    async: false
+  - name: verify
+    params:
+    - name: agreementText
+      type: string
+    - name: agreementNo
+      type: string
+    - name: amountCents
+      type: number
+    return: Promise<AutoTopupVerifyResult>
+    async: true
+    must:
+    - text: 免密验证一次尝试只结算一个 Chart；原因进入安全描述，需要本地定位时调 Logger。
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-02
+      verify: ut
+    - text: 每个统计点每种结果只结算一次（settleByResult 先看本次尝试是否已结算），重新发起算新尝试
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-03
+      verify: ut
+    - text: 上报只带项目协议字段：WalletEventID、内码、结果分类、描述与拿到的外码；描述不含卡号、金额明细与支付参数（agreementNo 只在内存透传）
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-05
+      verify: ut
+    - text: 业务请求里的 accountId 保持可识别但只交给交通卡云；卡号展示使用掩码；日志与事件排除卡号原值、金额明细及支付凭据
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+- class: AutoTopupRepository
+  file: 02-Feature/WalletMain/src/main/ets/data/repository/AutoTopupRepository.ets
+  methods:
+  - name: getPolicy
+    params:
+    - name: accountId
+      type: string
+    - name: cardId
+      type: string
+    return: Promise<AutoTopupPolicy>
+    async: true
+  - name: createContract
+    params:
+    - name: accountId
+      type: string
+    - name: cardId
+      type: string
+    - name: agreementNo
+      type: string
+    - name: thresholdCents
+      type: number
+    - name: amountCents
+      type: number
+    return: Promise<AutoTopupContract>
+    async: true
+  - name: updateContract
+    params:
+    - name: contractNo
+      type: string
+    - name: thresholdCents
+      type: number
+    - name: amountCents
+      type: number
+    return: Promise<void>
+    async: true
+  - name: getStatus
+    params:
+    - name: accountId
+      type: string
+    - name: cardId
+      type: string
+    return: Promise<AutoTopupStatus>
+    async: true
+    must:
+    - text: 首次接入时新增字段端侧忽略、既有字段含义不变；不删除或改写任何上游字段
+      source_ref: doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+      verify: ut
+  - name: cancelContract
+    params:
+    - name: contractNo
+      type: string
+    return: Promise<boolean>
+    async: true
+- class: AutoTopupSignupOperates
+  file: 02-Feature/WalletMain/src/main/ets/presentation/pages/AutoTopupSignupPage.ets
+  methods:
+  - name: onResume
+    params: []
+    return: void
+    async: false
+  pattern_roles:
+  - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    role: 动作表
+  - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    role: 动作枚举
+- class: AutoTopupSignupInteraction
+  file: 02-Feature/WalletMain/src/main/ets/presentation/pages/AutoTopupSignupPage.ets
+  methods:
+  - name: doOperator
+    params: []
+    return: void
+    async: false
+  pattern_roles:
+  - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    role: 交互封装
+- class: AutoTopupSignupContext
+  file: 02-Feature/WalletMain/src/main/ets/presentation/pages/AutoTopupSignupPage.ets
+  methods:
+  - name: restoreDraft
+    params: []
+    return: void
+    async: false
+    must:
+    - text: 缓存只留 cardId/contractNo/门限/面额/状态，按卡隔离，退出登录时由 clearSession 清除，不做跨账号或跨卡复用
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+  pattern_roles:
+  - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    role: 上下文
+- class: AutoTopupSignupPage
+  file: 02-Feature/WalletMain/src/main/ets/presentation/pages/AutoTopupSignupPage.ets
+  methods:
+  - name: onConfirm
+    params: []
+    return: void
+    async: false
+    must:
+    - text: 按钮只在勾选协议后可点，请求进行中禁用，重复点击不产生第二次建约
+      source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
+      verify: ut
+    - text: 单选控件与说明文本按 start/end 排版，RTL 下不镜像错位
+      source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+      verify: ut
+  pattern_roles:
+  - pattern_ref: doc/extensions/devops/knowledge/design-patterns/page-interaction.md
+    role: 页面组件
+- class: AutoTopupManagePage
+  file: 02-Feature/WalletMain/src/main/ets/presentation/pages/AutoTopupManagePage.ets
+  methods:
+  - name: renderManagement
+    params: []
+    return: void
+    async: false
+    must:
+    - text: 记录里的卡号先用 MaskUtil.maskAccount 生成展示值，原值不进视图与日志
+      source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
+      verify: ut
+    - text: 记录行与状态横幅按 start/end 排版
+      source_ref: doc/extensions/devops/knowledge/constraints/ux-consistency.md#UX-01
+      verify: ut
+data_models:
+- name: AutoTopupPolicy
+  file: 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupPolicy.ets
+  kind: model
+  fields:
+  - name: signable
+    type: boolean
+    required: true
+  - name: unsignableReason
+    type: string
+    required: false
+  - name: thresholdOptionsCents
+    type: number[]
+    required: true
+  - name: amountOptionsCents
+    type: number[]
+    required: true
+  - name: dailyLimitCents
+    type: number
+    required: true
+  - name: agreementText
+    type: string
+    required: true
+- name: AutoTopupContract
+  file: 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupContract.ets
+  kind: model
+  fields:
+  - name: contractNo
+    type: string
+    required: true
+  - name: thresholdCents
+    type: number
+    required: true
+  - name: amountCents
+    type: number
+    required: true
+  - name: contractStatus
+    type: AutoTopupContractStatus
+    required: true
+- name: AutoTopupStatus
+  file: 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupStatus.ets
+  kind: model
+  fields:
+  - name: contractStatus
+    type: AutoTopupContractStatus
+    required: true
+  - name: contractNo
+    type: string
+    required: false
+  - name: thresholdCents
+    type: number
+    required: false
+  - name: amountCents
+    type: number
+    required: false
+  - name: records
+    type: AutoTopupRecord[]
+    required: true
+  - name: consecutiveFailures
+    type: number
+    required: true
+  - name: disabledReason
+    type: string
+    required: false
+- name: AutoTopupRecord
+  file: 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupRecord.ets
+  kind: model
+  fields:
+  - name: time
+    type: string
+    required: true
+  - name: amountCents
+    type: number
+    required: true
+  - name: result
+    type: AutoTopupRecordResult
+    required: true
+  - name: failReason
+    type: string
+    required: false
+- name: AutoTopupDraft
+  file: 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupDraft.ets
+  kind: model
+  fields:
+  - name: thresholdCents
+    type: number
+    required: true
+  - name: amountCents
+    type: number
+    required: true
+- name: AutoTopupVerifyResult
+  file: 02-Feature/WalletMain/src/main/ets/data/model/auto-topup/AutoTopupVerifyResult.ets
+  kind: model
+  fields:
+  - name: status
+    type: AutoTopupVerifyStatus
+    required: true
+  - name: agreementNo
+    type: string
+    required: false
+- name: AutoTopupChartCodes
+  file: 02-Feature/WalletMain/src/main/ets/shared/constant/AutoTopupChartCodes.ets
+  kind: constant
+  fields:
+  - name: FLOW_AUTO_TOPUP
+    type: string
+    required: true
+    must:
+    - text: 复用模板 Wallet_COMMON 与 WalletFuncResult 分类，新增身份与编码登记在本文件并核冲突
+      source_ref: doc/extensions/devops/knowledge/constraints/observability.md#OBS-06
+      verify: ut
+  - name: STEP_GET_POLICY
+    type: string
+    required: true
+  - name: STEP_VERIFY
+    type: string
+    required: true
+  - name: STEP_CREATE
+    type: string
+    required: true
+  - name: STEP_GET_STATUS
+    type: string
+    required: true
+  - name: STEP_UPDATE
+    type: string
+    required: true
+  - name: STEP_CANCEL
+    type: string
+    required: true
+  - name: CODE_POLICY_SIGNABLE
+    type: string
+    required: true
+  - name: CODE_POLICY_UNSIGNABLE
+    type: string
+    required: true
+  - name: CODE_POLICY_FAIL
+    type: string
+    required: true
+  - name: CODE_VERIFY_OK
+    type: string
+    required: true
+  - name: CODE_VERIFY_CANCEL
+    type: string
+    required: true
+  - name: CODE_VERIFY_FAIL
+    type: string
+    required: true
+  - name: CODE_CREATE_NEW
+    type: string
+    required: true
+  - name: CODE_CREATE_EXISTED
+    type: string
+    required: true
+  - name: CODE_CREATE_FAIL
+    type: string
+    required: true
+  - name: CODE_CREATE_UNKNOWN
+    type: string
+    required: true
+  - name: CODE_STATUS_OK
+    type: string
+    required: true
+  - name: CODE_STATUS_FAIL
+    type: string
+    required: true
+  - name: CODE_UPDATE_OK
+    type: string
+    required: true
+  - name: CODE_UPDATE_FAIL
+    type: string
+    required: true
+  - name: CODE_CANCEL_OK
+    type: string
+    required: true
+  - name: CODE_CANCEL_FAIL
+    type: string
+    required: true
+  - name: CODE_UPDATE_UNKNOWN
+    type: string
+    required: true
+  - name: CODE_CANCEL_UNKNOWN
+    type: string
+    required: true
+- name: AutoTopupConstants
+  file: 02-Feature/WalletMain/src/main/ets/shared/constant/AutoTopupConstants.ets
+  kind: constant
+  fields:
+  - name: STORAGE_AUTO_TOPUP_CONTRACT
+    type: string
+    required: true
+  - name: STORAGE_AUTO_TOPUP_DRAFT
+    type: string
+    required: true
+  - name: AUTO_TOPUP_SIGNUP_ENTRY_ENABLED
+    type: boolean
+    required: true

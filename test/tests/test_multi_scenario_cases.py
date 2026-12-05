@@ -412,7 +412,7 @@ class S09CaseAndUpdatePlanTest(unittest.TestCase):
         declared = re.search(r"extension-acceptance@(\d+)[^\n]*?SHA-?256(?:\s*为)?\s*`([0-9a-f]{64})`",
                              change.read_text(encoding="utf-8"))
         self.assertIsNotNone(declared, "评价标准变更里没有标准版本与 SHA")
-        self.assertEqual("45", declared.group(1))
+        self.assertEqual("46", declared.group(1))
         self.assertEqual(declared.group(2), hashlib.sha256(standard.read_bytes()).hexdigest(),
                          "评价标准正文与版本记录中的现行身份不一致")
         for case_id in sorted(CASE_IDS):

@@ -101,7 +101,7 @@ review_summary:
   - 真实车辆控制、真实推送与系统通讯录接入（外部能力，本设计登记缺口）
   positioning: 本单是钱包端数字车钥匙分享的完整端侧设计，不包含车云/车厂云内部实现，也不包含车钥匙本人使用能力的重做。
   reader_guide:
-    source_digest: sha256:2e41225f1953b5762da289890fc9c34753abe122681a648bb2a36209868ed261
+    source_digest: sha256:6a07ac1224ca17c773a5c5faf5d2ff20d5bb9234765a9aa7e0a5b43c97ad96ae
     sections:
     - section: background
       title: 为什么做分享
@@ -5264,9 +5264,9 @@ story_details:
   evidence_refs:
   - view:development/node:key-sharing-events
   - decision:event-metrics
-  body: '衡量发出分享后成功建立分享的比例：创建成功次数 / 创建尝试次数；统计窗口为自然日；本端只报每次尝试，用户级去重由数据分析按去重键完成；
+  body: '衡量发出分享后成功建立分享的比例：创建成功次数 / 已确认结果的创建尝试次数；统计窗口为自然日；本端只报每次尝试，用户级去重由数据分析按去重键完成；
 
-    每次上报带失败分类（配额、网络、车云拒绝、参数非法）；打点在分享流程的提交创建。
+    每次上报带权威结果及安全失败分类。预检满额不发出请求，网络断开或超时只定位，后续同键确认共用此次结算。
 
     本端只提供发起事件与尝试次数；用户级分子、分母、去重键由车云/数据分析提供；咨询量由客服/运营按车云/数据分析提供的口径统计（gap:event-denominator）。
 
@@ -5275,7 +5275,7 @@ story_details:
 
     |---|---|---|---|---|---|
 
-    | 分享流程 / 提交创建 | 点发出分享 | 成功 / 配额拒绝 / 网络失败 / 车云拒绝 | createKeySharing 响应或本地配额预检 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes
+    | 分享流程 / 提交创建 | 点发出分享 | 成功 / 车云满额 / 预签发或其他明确拒绝 | createKeySharing 响应或权威同键查证 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes
     |
 
     '
@@ -5285,9 +5285,9 @@ story_details:
   evidence_refs:
   - view:development/node:key-sharing-events
   - decision:event-metrics
-  body: '衡量被分享人接受后成功取得凭据的比例：接受成功次数 / 接受尝试次数；窗口为自然日；
+  body: '衡量被分享人接受后成功取得凭据的比例：接受成功次数 / 已确认结果的接受尝试次数；窗口为自然日；
 
-    每次上报带凭据失败分类；打点在接受流程的添加到钱包。
+    上报凭据状态与安全失败分类。传输异常先定位，权威回读后再结算同一尝试。
 
     推送到达率不作为本需求验收项。
 
@@ -5296,7 +5296,7 @@ story_details:
 
     |---|---|---|---|---|---|
 
-    | 接受流程 / 添加到钱包 | 点添加到钱包 | 成功 / 凭据失败 / 网络失败 / 分享已失效 | acceptKeySharing 响应 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes
+    | 接受流程 / 添加到钱包 | 点添加到钱包 | 成功 / 凭据下发失败 / 分享已失效 / 其他明确拒绝 | acceptKeySharing 响应或权威回读 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes
     |
 
     '
@@ -5306,9 +5306,9 @@ story_details:
   evidence_refs:
   - view:development/node:key-sharing-events
   - decision:event-metrics
-  body: '衡量发起撤销后进入已撤销或撤销中的比例：撤销受理次数 / 撤销尝试次数；窗口为自然日；
+  body: '衡量发起撤销后进入已撤销或撤销中的比例：撤销受理次数 / 已确认结果的撤销尝试次数；窗口为自然日；
 
-    每次上报带是否离线与宽限窗；打点在管理流程的撤销。
+    撤销响应给出受理状态与宽限。传输异常先定位，权威回读后再结算同一尝试。
 
     在线与离线都算受理，撤销中不是失败。
 
@@ -5317,7 +5317,7 @@ story_details:
 
     |---|---|---|---|---|---|
 
-    | 管理流程 / 撤销 | 点撤销 | 已撤销 / 撤销中 / 网络失败 / 车云拒绝 | revokeKeySharing 响应 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes |
+    | 管理流程 / 撤销 | 点撤销 | 已撤销 / 撤销中 / 车云明确拒绝 | revokeKeySharing 响应或权威回读 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes |
 
     '
 - id: detail-events-expire
@@ -5330,14 +5330,14 @@ story_details:
 
     窗口按创建后 180 天，排除主动重发；终态以车云列表状态为准；打点在列表查询与状态变更回读。
 
-    本端只记录已知状态；车云不可达时不计入本次统计，下次回读再记，能力是否可算待车云确认。
+    本端按关系与终态记录首次权威观察。仍生效、列表未见目标或车云不可达时均没有失效结算。权威分母与未观察终态由车云提供。
 
 
     | 统计点 | 业务动作 | 实际适用结果 | 本端获知时机 | 已有覆盖或新增 | 代码现状 |
 
     |---|---|---|---|---|---|
 
-    | 分享流程 / 列表回读 | 进入分享管理 | 已作废 / 已到期 / 已撤销 / 仍生效 | queryShareList 响应 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes |
+    | 分享流程 / 列表回读 | 进入分享管理 | 已作废 / 已到期 / 已撤销 | queryShareList 首次权威回读 | 新增 | 检索零命中；候选待登记 KeySharingChartCodes |
 
     '
 - id: detail-acceptance-map

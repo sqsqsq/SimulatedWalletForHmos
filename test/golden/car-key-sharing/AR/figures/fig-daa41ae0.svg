@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 962 502" role="img" aria-labelledby="title">
+<title id="title">本次交付与联调边界</title>
+<rect width="962" height="502" rx="18" fill="#f7f9fd"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#17273d">
+<text x="26" y="37" font-size="25" font-weight="700">本次交付与联调边界</text>
+<text x="26" y="76" font-size="17" font-weight="700">钱包交付</text>
+<rect x="26.0" y="86" width="448.0" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<text x="250.0" y="114.5" text-anchor="middle" font-size="16">车主钱包</text>
+<text x="250.0" y="133.5" text-anchor="middle" font-size="16">发起、管理、撤销</text>
+<rect x="488.0" y="86" width="448.0" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<text x="712.0" y="114.5" text-anchor="middle" font-size="16">被分享人钱包</text>
+<text x="712.0" y="133.5" text-anchor="middle" font-size="16">看邀请、接受、看共享钥匙</text>
+<text x="26" y="187" font-size="17" font-weight="700">本仓取证</text>
+<rect x="26.0" y="197" width="294.0" height="64" rx="12" fill="#e7f7ef" stroke="#236f56"/>
+<text x="173.0" y="235.0" text-anchor="middle" font-size="16">演示车主卡和无钥匙账号</text>
+<rect x="334.0" y="197" width="294.0" height="64" rx="12" fill="#e7f7ef" stroke="#236f56"/>
+<text x="481.0" y="225.5" text-anchor="middle" font-size="16">两个合成账号</text>
+<text x="481.0" y="244.5" text-anchor="middle" font-size="16">查关系可见性</text>
+<rect x="642.0" y="197" width="294.0" height="64" rx="12" fill="#e7f7ef" stroke="#236f56"/>
+<text x="789.0" y="225.5" text-anchor="middle" font-size="16">单账号种子</text>
+<text x="789.0" y="244.5" text-anchor="middle" font-size="16">走真机接受页</text>
+<text x="26" y="298" font-size="17" font-weight="700">端云协作 · 真实联调</text>
+<rect x="26.0" y="308" width="281.3333333333333" height="64" rx="12" fill="#fff1d6" stroke="#94571b"/>
+<text x="166.66666666666666" y="346.0" text-anchor="middle" font-size="16">钱包提交请求</text>
+<rect x="340.3333333333333" y="308" width="281.3333333333333" height="64" rx="12" fill="#fff1d6" stroke="#94571b"/>
+<path d="M311.3333333333333 340h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="481.0" y="336.5" text-anchor="middle" font-size="16">车云判权限和配额</text>
+<text x="481.0" y="355.5" text-anchor="middle" font-size="16">维护关系与状态</text>
+<rect x="654.6666666666666" y="308" width="281.3333333333333" height="64" rx="12" fill="#fff1d6" stroke="#94571b"/>
+<path d="M625.6666666666666 340h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="795.3333333333333" y="336.5" text-anchor="middle" font-size="16">车厂云签发和下发</text>
+<text x="795.3333333333333" y="355.5" text-anchor="middle" font-size="16">车辆侧执行拒绝</text>
+<text x="26" y="409" font-size="17" font-weight="700">外部能力</text>
+<rect x="26.0" y="419" width="294.0" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<text x="173.0" y="447.5" text-anchor="middle" font-size="16">通知与联系人</text>
+<text x="173.0" y="466.5" text-anchor="middle" font-size="16">协议和接入待联调</text>
+<rect x="334.0" y="419" width="294.0" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<text x="481.0" y="447.5" text-anchor="middle" font-size="16">转分享</text>
+<text x="481.0" y="466.5" text-anchor="middle" font-size="16">待安全评审</text>
+<rect x="642.0" y="419" width="294.0" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<text x="789.0" y="447.5" text-anchor="middle" font-size="16">离线强制收卡</text>
+<text x="789.0" y="466.5" text-anchor="middle" font-size="16">待车厂确认</text>
+</g>
+</svg>

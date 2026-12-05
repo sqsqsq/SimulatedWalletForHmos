@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 962 280" role="img" aria-labelledby="title">
+<title id="title">从交钥匙到发邀请</title>
+<rect width="962" height="280" rx="18" fill="#f7f9fd"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#17273d">
+<text x="26" y="37" font-size="25" font-weight="700">从交钥匙到发邀请</text>
+<text x="26" y="76" font-size="17" font-weight="700">当面交接</text>
+<rect x="26.0" y="86" width="281.3333333333333" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<text x="166.66666666666666" y="124.0" text-anchor="middle" font-size="16">家人临时借车</text>
+<rect x="340.3333333333333" y="86" width="281.3333333333333" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<path d="M311.3333333333333 118h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="481.0" y="124.0" text-anchor="middle" font-size="16">约时间见面</text>
+<rect x="654.6666666666666" y="86" width="281.3333333333333" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<path d="M625.6666666666666 118h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="795.3333333333333" y="124.0" text-anchor="middle" font-size="16">交实体钥匙</text>
+<text x="26" y="187" font-size="17" font-weight="700">钱包交接</text>
+<rect x="26.0" y="197" width="202.75" height="64" rx="12" fill="#e7f7ef" stroke="#236f56"/>
+<text x="127.375" y="235.0" text-anchor="middle" font-size="16">车主选人、权限和期限</text>
+<rect x="261.75" y="197" width="202.75" height="64" rx="12" fill="#e7f7ef" stroke="#236f56"/>
+<path d="M232.75 229h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="363.125" y="235.0" text-anchor="middle" font-size="16">车主看到待接受</text>
+<rect x="497.5" y="197" width="202.75" height="64" rx="12" fill="#e7f7ef" stroke="#236f56"/>
+<path d="M468.5 229h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="598.875" y="235.0" text-anchor="middle" font-size="16">对方主动添加</text>
+<rect x="733.25" y="197" width="202.75" height="64" rx="12" fill="#e7f7ef" stroke="#236f56"/>
+<path d="M704.25 229h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="834.625" y="235.0" text-anchor="middle" font-size="16">凭据下发后钥匙生效</text>
+</g>
+</svg>

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 277" role="img" aria-labelledby="title description">
+<title id="title">结果待确认时，钱包下一步做什么</title>
+<desc id="description">分别呈现入口未知、建约未知与管理写请求未知的恢复动作和显示范围。</desc>
+<defs><marker id="head" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L8 4.5L0 9Z" fill="#365475"/></marker></defs>
+<rect width="1040" height="277" rx="18" fill="#f5f8fb"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#17324e">
+<text x="38" y="49" font-size="30" font-weight="700">结果待确认时，钱包下一步做什么</text>
+<rect x="38" y="83" width="300" height="163" rx="13" fill="#eaf1fb" stroke="#446183" stroke-width="1.5"/>
+<text x="58" y="117" font-size="21" font-weight="700">入口状态未查到</text>
+<text x="58" y="146" font-size="17">重查本卡状态</text>
+<text x="58" y="170" font-size="17">确认生效 → 进入管理</text>
+<text x="58" y="194" font-size="17">仍未知 → 保持待确认</text>
+<rect x="370" y="83" width="300" height="163" rx="13" fill="#fff3dc" stroke="#98703c" stroke-width="1.5"/>
+<text x="390" y="117" font-size="21" font-weight="700">支付授权后建约超时</text>
+<text x="390" y="146" font-size="17">保留档位，查询本卡</text>
+<text x="390" y="170" font-size="17">确认生效 → 进入管理</text>
+<text x="390" y="194" font-size="17">仍未知 → 不提交新建约</text>
+<rect x="702" y="83" width="300" height="163" rx="13" fill="#e4f4ee" stroke="#36735c" stroke-width="1.5"/>
+<text x="722" y="117" font-size="21" font-weight="700">改门限／关闭超时</text>
+<text x="722" y="146" font-size="17">重新查询本卡状态</text>
+<text x="722" y="170" font-size="17">只回显已确认的当前状态</text>
+<text x="722" y="194" font-size="17">当前状态 ≠ 本次写请求回执</text>
+</g>
+</svg>

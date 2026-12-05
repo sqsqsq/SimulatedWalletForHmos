@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 962 391" role="img" aria-labelledby="title">
+<title id="title">没收到结果时，钱包在哪里续办</title>
+<rect width="962" height="391" rx="18" fill="#f7f9fd"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#17273d">
+<text x="26" y="37" font-size="25" font-weight="700">没收到结果时，钱包在哪里续办</text>
+<text x="26" y="76" font-size="17" font-weight="700">创建</text>
+<rect x="26.0" y="86" width="281.3333333333333" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<text x="166.66666666666666" y="124.0" text-anchor="middle" font-size="16">保留原参数与原幂等键</text>
+<rect x="340.3333333333333" y="86" width="281.3333333333333" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<path d="M311.3333333333333 118h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="481.0" y="124.0" text-anchor="middle" font-size="16">协议支持时同键重试或查询</text>
+<rect x="654.6666666666666" y="86" width="281.3333333333333" height="64" rx="12" fill="#e8f2ff" stroke="#3468af"/>
+<path d="M625.6666666666666 118h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="795.3333333333333" y="114.5" text-anchor="middle" font-size="16">已拒绝或证实已结束且无关系</text>
+<text x="795.3333333333333" y="133.5" text-anchor="middle" font-size="16">才可改参数重新提交</text>
+<text x="26" y="187" font-size="17" font-weight="700">接受</text>
+<rect x="26.0" y="197" width="281.3333333333333" height="64" rx="12" fill="#e7f7ef" stroke="#236f56"/>
+<text x="166.66666666666666" y="235.0" text-anchor="middle" font-size="16">页面显示确认中</text>
+<rect x="340.3333333333333" y="197" width="281.3333333333333" height="64" rx="12" fill="#e7f7ef" stroke="#236f56"/>
+<path d="M311.3333333333333 229h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="481.0" y="235.0" text-anchor="middle" font-size="16">查同一分享或重试接受</text>
+<rect x="654.6666666666666" y="197" width="281.3333333333333" height="64" rx="12" fill="#e7f7ef" stroke="#236f56"/>
+<path d="M625.6666666666666 229h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="795.3333333333333" y="235.0" text-anchor="middle" font-size="16">确认生效后显示共享钥匙</text>
+<text x="26" y="298" font-size="17" font-weight="700">撤销</text>
+<rect x="26.0" y="308" width="281.3333333333333" height="64" rx="12" fill="#fff1d6" stroke="#94571b"/>
+<text x="166.66666666666666" y="346.0" text-anchor="middle" font-size="16">页面显示待确认</text>
+<rect x="340.3333333333333" y="308" width="281.3333333333333" height="64" rx="12" fill="#fff1d6" stroke="#94571b"/>
+<path d="M311.3333333333333 340h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="481.0" y="346.0" text-anchor="middle" font-size="16">重查同一分享</text>
+<rect x="654.6666666666666" y="308" width="281.3333333333333" height="64" rx="12" fill="#fff1d6" stroke="#94571b"/>
+<path d="M625.6666666666666 340h24m-7-5 7 5-7 5" fill="none" stroke="#506079" stroke-width="2"/>
+<text x="795.3333333333333" y="346.0" text-anchor="middle" font-size="16">按车云回读更新管理页</text>
+</g>
+</svg>

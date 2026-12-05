@@ -1,0 +1,19 @@
+flowchart LR
+  subgraph R0["当面交接"]
+    direction LR
+    R0C0["家人临时借车"]
+    R0C1["约时间见面"]
+    R0C0 --> R0C1
+    R0C2["交实体钥匙"]
+    R0C1 --> R0C2
+  end
+  subgraph R1["钱包交接"]
+    direction LR
+    R1C0["车主选人、权限和期限"]
+    R1C1["车主看到待接受"]
+    R1C0 --> R1C1
+    R1C2["对方主动添加"]
+    R1C1 --> R1C2
+    R1C3["凭据下发后钥匙生效"]
+    R1C2 --> R1C3
+  end

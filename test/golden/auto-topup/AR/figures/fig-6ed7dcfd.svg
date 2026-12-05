@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 485" role="img" aria-labelledby="title description">
+<title id="title">改门限与关闭，三个回包结果</title>
+<desc id="description">管理操作先发请求。成功按操作分别回显或返回，失败留页，超时查卡云并将当前状态与请求回执分开。</desc>
+<defs><marker id="head" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L8 4.5L0 9Z" fill="#365475"/></marker></defs>
+<rect width="1040" height="485" rx="18" fill="#f5f8fb"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#17324e">
+<text x="38" y="49" font-size="30" font-weight="700">改门限与关闭，三个回包结果</text>
+<rect x="38" y="83" width="446" height="103" rx="13" fill="#eaf1fb" stroke="#446183" stroke-width="1.5"/>
+<text x="58" y="117" font-size="21" font-weight="700">改门限</text>
+<text x="58" y="146" font-size="17">用原签约号提交新门限</text>
+<rect x="554" y="83" width="448" height="103" rx="13" fill="#eaf1fb" stroke="#446183" stroke-width="1.5"/>
+<text x="574" y="117" font-size="21" font-weight="700">关闭</text>
+<text x="574" y="146" font-size="17">用签约号提交解约</text>
+<rect x="38" y="316" width="304" height="139" rx="13" fill="#e4f4ee" stroke="#36735c" stroke-width="1.5"/>
+<text x="58" y="350" font-size="21" font-weight="700">明确成功</text>
+<text x="58" y="379" font-size="17">改档 → 回显新门限</text>
+<text x="58" y="403" font-size="17">关闭 → 返回详情</text>
+<text x="58" y="427" font-size="17">卡云不再触发新订单</text>
+<rect x="368" y="316" width="304" height="139" rx="13" fill="#fbece8" stroke="#a2685a" stroke-width="1.5"/>
+<text x="388" y="350" font-size="21" font-weight="700">明确失败</text>
+<text x="388" y="379" font-size="17">留在管理页并显示失败</text>
+<rect x="698" y="316" width="304" height="139" rx="13" fill="#fff3dc" stroke="#98703c" stroke-width="1.5"/>
+<text x="718" y="350" font-size="21" font-weight="700">响应超时</text>
+<text x="718" y="379" font-size="17">提示待确认并查询当前状态</text>
+<text x="718" y="403" font-size="17">回显已确认状态</text>
+<text x="718" y="427" font-size="17">请求结果仍待确认</text>
+<path d="M260 186V239H520" fill="none" stroke="#365475" stroke-width="2" marker-end="url(#head)"/>
+<path d="M778 186V239H520V256" fill="none" stroke="#365475" stroke-width="2" marker-end="url(#head)"/>
+<path d="M520 259H190V311" fill="none" stroke="#365475" stroke-width="2" marker-end="url(#head)"/>
+<path d="M520 259V311" fill="none" stroke="#365475" stroke-width="2" marker-end="url(#head)"/>
+<path d="M520 259H850V311" fill="none" stroke="#365475" stroke-width="2" marker-end="url(#head)"/>
+</g>
+</svg>

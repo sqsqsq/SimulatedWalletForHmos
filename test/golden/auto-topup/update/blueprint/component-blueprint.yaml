@@ -3,7 +3,7 @@ component_id: WalletForHMOS
 blueprint_id: AR90006
 revision: 2
 source_fingerprint: sha256:7898b5fec94d386d170a3315d5b4cd77f64c46cfcba9ab802127ae791924c83c
-decision_fingerprint: sha256:04850506c581cb33bcc723f43d2480df0891993f1fe226c99c44b60792c0d777
+decision_fingerprint: sha256:856ff91dac85797a7a8b0cf61e65e5835549d1f8561ab54c9ed1432649f3ffd2
 provenance:
   source_kind: requirement
   source_ref: doc/features/AR90006/.backups/local/RR/prd-聚合-v2.md
@@ -1573,7 +1573,7 @@ design_views:
         owner: 钱包客户端设计（WalletMain）
         current_state: 无签约能力；入口行与签约页都不存在
         target_state: 入口可见性（开关 × 签约态 × 可签约性 × 支付能力可用性）→
-          签约页（未实名时显示需实名提示但档位仍可选；门限四档/面额三档单选、协议勾选）→ 点开启时若无实名则先引导实名，回来保留选择 →
+          未实名点入口先去实名，返回签约页，已有本账号本卡选择继续保留 → 签约页选择四档门限和三档面额，勾选协议 → 点开启 →
           免密验证（支付部件）→ createAutoTopupContract（含既有签约复用）→ 已开启态；验证取消或失败时留在签约页且选择保留
         delta: 新增签约能力与四类前置分支（未实名、已有签约、验证失败/取消、中途退出）的去向
         provenance:
@@ -1590,16 +1590,16 @@ design_views:
           criteria:
             - id: AC-1
               priority: P0
-              description: 未登录（演示态近似未实名）用户从详情页点入口进入签约页，可先选择门限与面额；点「同意并开启」时才被引导登录或实名，完成后回到签约页且此前选择仍在，可继续开启
+              description: 未实名用户从详情页点入口即被引导实名，完成后进入签约页继续办理。已有本账号本卡选择时回填。演示态以未登录近似未实名。
               testable: true
               ut_layer: both
               ut_focus: 入口可见性与回填后的选中态
               verification_steps:
-                - 以未登录态从详情页点入口，核对进入签约页且可点选档位
-                - 点「同意并开启」核对先引导登录或实名、此时还未建约
-                - 完成登录后回到签约页，核对门限与面额仍为引导前所选值
-                - 再次点「同意并开启」可继续走免密验证
-              expected_result: 引导发生在提交时；登录或实名回来后选择保留，可继续开启
+                - 以未实名态打开详情，确认入口可见后点击；演示态用未登录模拟。
+                - 核对点击即进入实名引导；此时未拉起支付验证且未建约。
+                - 完成实名后进入签约页；预置本账号本卡草稿的测试同时核对旧选择回填。
+                - 选定两档并勾协议，点击开启进入免密验证。
+              expected_result: 引导发生在点击详情入口时。实名成功后可继续签约，有本卡旧选择时保留。
               knowledge_refs:
                 - doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
             - id: AC-2
@@ -1682,8 +1682,8 @@ design_views:
             - id: BD-2
               priority: P0
               description: 未实名用户点入口时按情形表引导而不是隐藏入口
-              scenario: 账号未完成实名（点开启提交时）
-              handling: 按签约情形表：入口可见，进入签约页可先选档位并看到需实名提示；点「同意并开启」时先引导去实名，实名结果回来后回到签约页，此前选择仍在
+              scenario: 签约资格满足其余条件，账号未完成实名（点击详情入口时）
+              handling: 按需求方 Q1：入口可见，点击即引导实名；成功后进入签约页，有同账号同卡旧选择时回填，才能继续办理。
               expected_behavior: 实名完成前不建约；回来后选择保留可继续
               ut_layer: both
               ut_focus: 引导路径与选择回填
@@ -1720,7 +1720,7 @@ design_views:
           criteria:
             - id: AC-6
               priority: P0
-              description: 管理页展示当前签约状态、当前门限与面额与最近充值记录；停用态在横幅显示停用原因与停用时间；单条失败记录的原因在云侧补字段后展示，在此之前不展示、也不以停用原因顶替
+              description: 管理页展示当前签约状态、当前门限与面额与最近充值记录；停用态在横幅显示停用原因，停用时刻待卡云提供权威字段后才显示；单条失败记录的原因在云侧补字段后展示，在此之前不展示、也不以停用原因顶替
               testable: true
               ut_layer: both
               ut_focus: 记录条目字段与失败原因可见性
@@ -1934,7 +1934,7 @@ design_views:
         failure_recovery:
           recovery_id: recovery-signup
           handling: 取策略失败：页面提示不可签约并保留入口（不落签约页）；免密验证取消或失败：留在签约页、不建约、选择保留；验证通过但 create
-            明确失败：提示签约失败、保留选择，允许重试且重试重新走验证；create
+            明确失败：提示签约失败、保留选择。是否能再次办理以及凭据复用条件待支付和卡云约定；create
             超时或无响应：提示结果待确认，只重查本卡状态；确认为生效则进管理，无法确认时保持待确认；建约成功但写缓存失败：不影响签约结果，下次进入以云侧查询为准
           retry: 验证取消或明确失败按各自结果处理；建约结果未知时只重查云侧状态，不自动建约、不复用 agreementNo
           process_recreation: 缓存是 AppStorage 内存投影、不跨进程存活；进程重建后按当前账号与卡调用 getAutoTopupStatus
@@ -1942,10 +1942,10 @@ design_views:
         contracts:
           state_management:
             - ordered_steps: &a1
-                - 自动充值入口行：先按当前 accountId + cardId 查卡云状态。已生效或停用去管理页，确认为未签才按新签条件分流；未知提示待确认并允许重查
+                - 自动充值入口行：先按当前 accountId + cardId 查卡云状态。已生效或停用去管理页，确认为未签才按新签条件分流；其他条件满足时未实名点入口即引导实名；未知提示待确认并允许重查
                 - 签约页：AutoTopupService.getPolicy(accountId, cardId) 取档位与协议文案；不可签约时按
                   unsignableReason 给出提示
-                - 点「同意并开启」：若账号未实名或未登录，先引导完成，回来保留选择；完成后再拉起免密验证
+                - 点「同意并开启」：已完成实名且两档和协议齐备，才拉起免密验证。
                 - AutoTopupService.startSignup(draft)：暂存用户所选门限与面额（AutoTopupConstants
                   键），随后请求支付部件免密验证
                 - 验证返回授权：AutoTopupService.createContract(accountId, cardId, agreementNo,
@@ -2578,7 +2578,7 @@ design_views:
           - text: 同一卡片的重复提交由服务层做防重入，按钮 disable 之外不再产生第二次建约
             source_ref: doc/extensions/devops/knowledge/constraints/env-exceptions.md#ENV-02
             verify: ut
-          - text: 业务请求里的 accountId 保持可识别但只交给交通卡云；展示、日志与事件中排除卡号原值与金额明细
+          - text: 业务请求里的 accountId 保持可识别但只交给交通卡云；卡号展示使用掩码；日志与事件排除卡号原值、金额明细及支付凭据
             source_ref: doc/extensions/devops/knowledge/constraints/security-privacy.md#SEC-01
             verify: ut
         acceptance:
@@ -2879,9 +2879,11 @@ design_views:
               verification_steps:
                 - 用含多余字段的响应解析，核对不报错且业务值正确
                 - 用缺少可选字段的响应解析，核对按缺席处理
-              expected_result: 字段增减不破坏解析与展示
+                - 进入同一卡片页面后在页面停留并重绘，核实读取共享且不产生重复请求；换卡或用户重查时核实只按当次动作读取
+              expected_result: 字段增减不破坏解析与展示；只在真实入口或明确重查时发送所需请求
               knowledge_refs:
                 - doc/extensions/devops/knowledge/constraints/compatibility-checklist.md#COMPAT-01
+                - doc/extensions/devops/knowledge/constraints/dfx-baseline.md#DFX-01
           boundaries: []
       - node_id: d-storage
         owner: WalletMain（钱包客户端开发）
@@ -3234,7 +3236,7 @@ design_views:
           - step_id: J1
             stage: 入口
             user_action: 在交通卡详情页点「自动充值」入口行
-            system_behavior: 卡云确认生效或停用时进管理；确认为未签约才按开关与支付能力展示新签入口，未实名在点开启前引导。状态未知时提示可重查，暂缓新签
+            system_behavior: 卡云确认生效或停用时进管理；确认为未签约才按开关与支付能力展示新签入口；未实名点入口即引导实名。状态未知时提示可重查，暂缓新签
             preconditions:
               - 交通卡已在卡包
           - step_id: J2
@@ -3269,7 +3271,7 @@ design_views:
               - 已签约
         path_variants:
           - user_type: 未登录/未实名用户
-            difference: 入口可见，进入签约页可先选档位并看到需实名提示；点「同意并开启」时才引导登录或实名，完成后回到签约页、此前选择保留。演示态以未登录近似未实名；AC-R1
+            difference: 入口可见，点击即引导实名；成功后进入签约页，有同账号同卡旧选择时回填。演示态以未登录近似未实名；AC-R1
               已按 d-acr1 定案，真实实名能力待 g-account-realname
           - user_type: 已有生效签约的用户
             difference: 进管理页而不是签约页，不重复签约
@@ -4917,7 +4919,7 @@ decisions_and_gaps:
       status: answered_with_evidence
       owner: WalletMain（钱包客户端开发）
       rationale: 工程没有实名能力，AccountManager
-        只有登录态；演示态以未登录作为「未实名」的近似：入口可见，进入签约页可先选档位并看到需实名提示，点「同意并开启」时才引导登录，回来保留选择。真实实名结果由账号能力提供，登记缺口
+        只有登录态；演示态以未登录作为「未实名」的近似：入口可见，点击即引导登录；返回签约页时按存量草稿回填。真实实名结果由账号能力提供，登记缺口
       provenance:
         source_kind: code
         source_ref: 04-BusinessBase/AccountManager/src/main/ets/index.ets
@@ -4927,7 +4929,7 @@ decisions_and_gaps:
       verification_refs:
         - gap:g-account-realname
         - view:scenarios/node:scenario-signup-journey
-      conclusion: 演示态以未登录近似未实名：入口可见，进入签约页可选档位并看到需实名提示，点「同意并开启」时才引导登录，回来保留选择。
+      conclusion: 演示态以未登录近似未实名：入口可见，点击即引导登录；返回签约页时有本卡旧选择则回填。
       alternatives:
         - option: 本期自建实名标记与实名流程
           rejected_reason: 实名能力归账号能力，本部件自建会造出第二套身份真源
@@ -4977,18 +4979,18 @@ decisions_and_gaps:
       status: decided_with_authority
       owner: 需求方（本单）+ 产品（王磊）
       rationale: 需求方 2026-12-04 确认按 9 月 3
-        日会上口径：未实名用户能看到入口，进入签约页可先选档位、点「同意并开启」时才引导实名，完成实名前签不成；AC-R1「看不到入口」是 v0.3
+        日会上口径：未实名用户能看到入口，点击入口即引导实名，完成实名前不能签约；AC-R1「看不到入口」是 v0.3
         遗留。本单验收按情形表，BD-2 承接该分支
       provenance:
         source_kind: answer
         source_ref: doc/features/AR90006/AR/story-src/answers/人工答复-v2.md
-        observed_at: 2026-12-04T12:54:00Z
+        observed_at: 2026-12-04T13:32:58Z
         evidence_strength: authoritative
         extraction_method: recorded_user_reply
       verification_refs:
         - acceptance:auto-topup-signup/BD:BD-2
         - view:scenarios/node:scenario-signup-journey
-      conclusion: AC-R1 按签约情形表口径：未实名用户入口可见、进签约页可先选档位、点开启时才引导实名、实名完成前签不成。
+      conclusion: AC-R1 按签约情形表口径：未实名用户入口可见，点击即引导实名，实名成功后回签约页，有本卡既有选择时继续保留。
       alternatives:
         - option: 维持已归档 RR v1.0 的 AC-R1（未实名用户看不到入口）
           rejected_reason: 需求方 2026-12-04 明确按会上口径，并指出该句是 v0.3 遗留
@@ -5316,7 +5318,7 @@ story_details:
     body: >-
       入口可见性按四个条件组合：功能开关（服务端开关关闭且用户未签约 → 隐藏）、支付能力可用性（不可用 → 隐藏新签约入口，SR 第 5
       节）、签约状态（已签约 → 显示「已开启/停用」并直接进管理页）、可签约性。可签约性为 false
-      时入口仍可见并进入签约页：未实名这一类允许先选档位、点「同意并开启」时再引导实名；其它不可签约原因在页面展示 `unsignableReason`
+      时未实名用户仍可点击入口并直接引导实名，完成后进签约页；其它不可签约原因在页面展示 `unsignableReason`
       并禁止开启；两种情况都不拉起免密协议。
 
 
