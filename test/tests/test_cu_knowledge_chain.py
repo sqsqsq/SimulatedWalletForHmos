@@ -476,12 +476,18 @@ class NoPatternIsACandidate(ChainCase):
         for gone in ("没有实体承担", "pattern_roles", "节点表", "模式"):
             self.assertNotIn(gone, out["gate"], out["gate"])
         self.assertNotIn("没有实体扛着", out["gate"], out["gate"])
+        front = out["author"].split("## 1. 当前动作与对象", 1)[1].split("## 2. 有效事实与决定", 1)[0]
+        for head in ("- 阶段：plan", "- 请求产物：", "- 验收条件与边界：", "- 适用知识汇总：", "- 本 CU 承担对象："):
+            self.assertIn(head, front)
+        self.assertIn(f"`{KNOWLEDGE_REF}`", front)
         duties = out["author"].split("## 3. 当前契约与义务", 1)[1].split("## 4. 激活知识：索引与本动作的原文", 1)[0]
         self.assertIn(f"`{KNOWLEDGE_REF}`", duties)
+        self.assertIn("规约原句：", duties)
         self.assertNotIn("模式 `", duties)
-        knowledge = out["author"].split("## 4. 激活知识：索引与本动作的原文", 1)[1]
+        knowledge = out["author"].split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("## 5. 本次完成条件", 1)[0]
         self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", knowledge, "未选中的模式不再在 CU 阶段铺全量索引，但保留 devops/knowledge/manifest.yaml 按需回查入口")
         self.assertNotIn(PATTERN_REF, knowledge, "未涉及的模式不应在 CU 阶段重复列进精简索引")
+        self.assertNotIn("````markdown", knowledge, "S04：CU plan 阶段只给位置与有效版本摘要，不再重贴整篇知识正文")
 
 
 FACT_PROBE = """
@@ -586,16 +592,16 @@ class SiblingUnitsInOneBlueprint(ChainCase):
         old_line = f"  - {{path: {biz_rel}, enabled: true}}\n"
         self.assertIn(old_line, text)
 
-        def fetch_task(audience_role: str) -> str:
+        def fetch_task(audience_role: str, action: str = "spec") -> str:
             proc = subprocess.run(
                 ["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
-                 "--project-root", str(self.root), "--feature", CU, "--action", "spec", "--audience", audience_role],
+                 "--project-root", str(self.root), "--feature", CU, "--action", action, "--audience", audience_role],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
             )
             self.assertEqual(0, proc.returncode, proc.stderr[-800:])
             return proc.stdout
 
-        # 1) 启用且关联（含附加旧 audience/summary 字段）：作者与独审均收到真实路径与正文，不触发旧受众拦截
+        # 1) 启用且关联（含附加旧 audience/summary 字段）：作者与独审均收到真实路径与有效摘要（spec 定位、coding 整篇正文），不触发旧受众拦截
         for label, line in (
             ("enabled", old_line),
             ("enabled_with_legacy_meta", f'  - {{path: {biz_rel}, enabled: true, audience: [coding], summary: "旧摘要"}}\n'),
@@ -603,14 +609,18 @@ class SiblingUnitsInOneBlueprint(ChainCase):
             manifest.write_bytes(text.replace(old_line, line, 1).encode("utf-8"))
             for role in ("author", "reviewer"):
                 with self.subTest(case=label, role=role):
-                    out = fetch_task(role)
+                    out = fetch_task(role, "spec")
                     self.assertIn(f"- 位置：`{OBS}`", out)
-                    self.assertIn("# 可观测性", out)
-                    self.assertIn("| OBS-02 |", out)
+                    self.assertIn("有效内容摘要 sha256:", out)
+                    self.assertNotIn("````markdown", out)
                     self.assertNotIn("登记与消费者冲突", out)
                     self.assertNotIn("旧摘要", out)
+            coding_out = fetch_task("author", "coding")
+            self.assertIn(f"- 位置：`{OBS}`", coding_out)
+            self.assertIn("# 可观测性", coding_out)
+            self.assertIn("| OBS-02 |", coding_out)
 
-        # 2) 停用（即使附带旧 audience: [spec]）：作者与独审均不收到该正文
+        # 2) 停用（即使附带旧 audience: [spec]）：作者与独审均不收到该定位或正文
         for label, line in (
             ("disabled", f"  - {{path: {biz_rel}, enabled: false}}\n"),
             ("disabled_with_legacy_meta", f'  - {{path: {biz_rel}, enabled: false, audience: [spec], summary: "旧摘要"}}\n'),
@@ -618,7 +628,7 @@ class SiblingUnitsInOneBlueprint(ChainCase):
             manifest.write_bytes(text.replace(old_line, line, 1).encode("utf-8"))
             for role in ("author", "reviewer"):
                 with self.subTest(case=label, role=role):
-                    out = fetch_task(role)
+                    out = fetch_task(role, "spec")
                     self.assertNotIn(f"- 位置：`{OBS}`", out)
                     self.assertNotIn("# 可观测性", out)
                     self.assertNotIn("| OBS-02 |", out)
@@ -673,6 +683,8 @@ class SiblingUnitsInOneBlueprint(ChainCase):
                 self.assertIn("需求级公共依据", facts, "夹具前提变了：没有需求级整域不涉及")
                 pattern = part.split(f"`doc/extensions/{DECISION_TREE}`（", 1)[1].split("\n### ", 1)[0]
                 self.assertIn("- 下面是：前言与上篇（另一篇按位置读原文）", pattern)
+                self.assertIn("有效内容摘要 sha256:", pattern)
+                self.assertNotIn("````markdown", part, "S04：spec 定位交付，不重复整篇正文")
 
                 self.assertTrue(out[f]["global"], f)
                 self.assertIn("需求级公共依据（不适用或拒绝，没有落点，不产生本单位义务）", facts)
@@ -727,7 +739,12 @@ process.stdout.write(JSON.stringify(out));
                     self.assertLess(len(idx), len(registered), f"{stage} 不应重复全量 {len(registered)} 份索引")
                     expected = 4 if stage == "spec" else 5
                     self.assertEqual(expected, len(idx), f"{stage}/{unit_name} 应只列本单位相关的 {expected} 份知识（含项目事实）")
-                if stage not in ("spec", "plan"):
+                if stage in ("spec", "plan"):
+                    self.assertNotIn("````markdown", a_txt, f"{stage} CU 不应重贴整篇知识正文")
+                    self.assertNotIn("````markdown", b_txt, f"{stage} CU 不应重贴整篇知识正文")
+                else:
+                    self.assertIn("````markdown", a_txt, f"{stage} 后四阶段应保留整篇知识正文投递")
+                    self.assertIn("````markdown", b_txt, f"{stage} 后四阶段应保留整篇知识正文投递")
                     self.assertNotIn(ELSEWHERE_QUIET, b_txt, f"{stage} 仍重复铺陈本单位不适用项 OBS-06")
                     self.assertNotIn("需求级公共依据（不适用或拒绝", b_txt)
 

@@ -658,15 +658,21 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
                          "未冻结预览不得向 CU 目录写入任何文件")
         self.assertEqual(before_usage, usage_file.read_bytes() if usage_file.is_file() else None,
                          "未冻结预览不得启动或写入 usage.json")
-        # 核主作者入口 design.md / story-knowledge / spec & plan author.md 均按「先读知识 → 写入前冻结」排序
+        # 核主作者入口 design.md / story-knowledge / spec & plan author.md 均按「先读知识 → 写入前冻结」排序，并交代 S04 空链 Facts 1.1 约束
         design_md = (self.root / "doc/extensions/devops/base/skills/story/phases/design.md").read_text(encoding="utf-8")
         step3 = design_md.split("3. **按 `phase_chain`", 1)[1].split("4. **最后交接**", 1)[0]
+        self.assertIn("story-knowledge/SKILL.md", step3)
         self.assertLess(step3.index("先读本 CU 知识"), step3.index("--freeze-scope"), "design.md 必须先读本 CU 知识再冻结")
         skill = (self.root / "doc/extensions/devops/base/skills/story-knowledge/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("node -e ", skill)
         self.assertIn("--freeze-scope", skill)
+        self.assertIn(".usage-input.json", skill)
         unfrozen_sec = skill.split("## 范围未冻结时", 1)[1]
         self.assertLess(unfrozen_sec.index("先读知识，写入前再绑定"), unfrozen_sec.index("--freeze-scope"))
+        for phase, owner_expect in (("spec", "空链首次双正文为 `spec`"), ("plan", "空链首次 Plan-only 为 `plan`")):
+            author_top = (self.root / f"doc/extensions/devops/base/hooks/{phase}/author.md").read_text(encoding="utf-8").split("## ", 1)[0]
+            for token in ("story-knowledge", 'schema_version: "1.1"', "established_by", "frozen_scope_fingerprint", "run_id", ".usage-input.json", owner_expect):
+                self.assertIn(token, author_top, (phase, token))
         for phase in ("spec", "plan"):
             ov = yaml.safe_load((self.root / f"doc/extensions/devops/base/rules/{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))
             for cid, cdef in ov["semantic_checks"].items():
@@ -829,10 +835,12 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         self.assertNotIn("本施工单位没有承接或判过的知识", part)
         unit = self.task("--feature", CU, "--action", "plan", "--audience", "reviewer").stdout
         unit_part = unit.split("## 4. 激活知识：索引与本动作的原文", 1)[1]
-        # S31：有蓝图与 CU 身份即先送项目事实（facets），不送无关规约或模式
+        # S31 + S04：有蓝图与 CU 身份即先送项目事实可打开定位（facets），不重贴整篇正文，不送无关规约或模式
         self.assertEqual(2, unit_part.count("- 位置：`doc/extensions/devops/knowledge/facts/"), unit_part)
         self.assertEqual(0, unit_part.count("- 位置：`doc/extensions/devops/knowledge/constraints/"), unit_part)
         self.assertEqual(0, unit_part.count("- 位置：`doc/extensions/devops/knowledge/patterns/"), unit_part)
+        self.assertNotIn("````markdown", unit_part)
+        self.assertIn("未决（执行范围未冻结", unit.split("## 2.", 1)[0])
 
     def test_the_maintenance_plan_author_gets_the_knowledge_context_to_record(self) -> None:
         """平铺维护 Feature 的 plan 作者拿到这一轮的知识输入身份，写在契约顶层；spec 作者不拿（还没有承载判断的契约）。"""
@@ -1106,19 +1114,23 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         import yaml  # noqa: PLC0415
 
         body = self.selected_body()
+        body_sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
         out0 = self.task()
         section0 = self.section(out0)
-        self.assertIn(body, section0, "相关小节没有照录")
-        self.assertIn("sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest(), section0, "身份摘要不是照录内容的摘要")
+        self.assertIn(f"原件 `doc/features/{self.FEATURE}/AR/story.md`", section0)
         self.assertIn("功能说明 / 提交与回执", section0)
+        self.assertIn(f"sha256:{body_sha}", section0, "身份摘要不是选定小节的摘要")
+        self.assertNotIn(body, section0, "S04：CU spec/plan 不应再在任务里重贴整节 Story 正文")
+        self.assertNotIn("````markdown", out0.split("## 5. 本次完成条件", 1)[0])
         self.assertNotRegex(section0, r"第 \d+–\d+ 行", "身份里带了随无关插入漂移的行号")
         self.assertIn("contract:nope 在蓝图里解析不了", out0)
 
         story0 = self.story_file.read_bytes().decode("utf-8")
-        flow_text = re.split(r"(?m)^## (?:\d+\.\s*)?业务流程\s*$", story0, maxsplit=1)[1].split("\n## ", 1)[0].strip().splitlines()[0]
-        self.assertNotIn(flow_text, section0)
+        flow_body = re.split(r"(?m)^## (?:\d+\.\s*)?业务流程\s*$", story0, maxsplit=1)[1].split("\n## ", 1)[0].strip()
+        flow_sha = hashlib.sha256(flow_body.encode("utf-8")).hexdigest()
+        self.assertNotIn(f"sha256:{flow_sha}", section0)
 
-        # 同一蓝图再划运行视图单位：各拿各的片段
+        # 同一蓝图再划运行视图单位：各拿各的片段定位
         unit_yaml = (self.unit_dir / "change-unit.yaml").read_text(encoding="utf-8")
         head, tail = unit_yaml.replace("change_unit_id: balance-refresh", "change_unit_id: balance-runtime").split("design_refs:\n", 1)
         refs, after = tail[:tail.index("touches:")], tail[tail.index("touches:"):]
@@ -1136,9 +1148,11 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
                  "--action", "spec", "--audience", "author", "--feature", cu_id(self.BLUEPRINT, "balance-runtime")],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
             self.assertEqual(0, rt_proc.returncode, rt_proc.stderr[-800:])
-            self.assertIn(flow_text, self.section(rt_proc.stdout), "承担运行视图的单位没拿到依据运行视图的那一节")
-            self.assertNotIn(flow_text, self.section(), "运行视图那一节交给了不承担它的单位")
-            self.assertIn(body, self.section(), "原来的单位仍取得到它承担的那一节")
+            rt_sec = self.section(rt_proc.stdout)
+            self.assertIn(f"sha256:{flow_sha}", rt_sec, "承担运行视图的单位没拿到依据运行视图那一节的定位与摘要")
+            self.assertIn("业务流程", rt_sec)
+            self.assertNotIn(f"sha256:{flow_sha}", self.section(), "运行视图那一节交给了不承担它的单位")
+            self.assertIn(f"sha256:{body_sha}", self.section(), "原来的单位仍取得到它承担那一节的定位与摘要")
         finally:
             shutil.rmtree(rt_dir, ignore_errors=True)
             design_kit.render_projection(self.root, self.BLUEPRINT, self.access)
@@ -1172,20 +1186,21 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         story_unrel = self.story_file.read_bytes().decode("utf-8")
         self.story_file.write_bytes(story_unrel.replace("回执到达", "回执超时", 1).encode("utf-8"))
         self.register()
+        new_body_sha = hashlib.sha256(self.selected_body().encode("utf-8")).hexdigest()
         after_diag = self.section()
         self.assertNotEqual(section0, after_diag)
-        self.assertIn("回执超时", after_diag)
+        self.assertIn(f"sha256:{new_body_sha}", after_diag)
         self.assertNotEqual(base_sha, self.material_sha(), "相关片段变了，审查对象没换")
 
         # 旧表达与坏登记检查（基于当前已登记状态）
-        current_body = self.selected_body()
+        current_sha = new_body_sha
         for target in (self.story_file, self.plan_file):
             with self.subTest(changed=target.name):
                 data = target.read_bytes()
                 target.write_bytes(data + "\n补一行。\n".encode("utf-8"))
                 sec = self.section()
                 self.assertIn("旧表达", sec)
-                self.assertNotIn(current_body, sec)
+                self.assertNotIn(f"sha256:{current_sha}", sec)
                 target.write_bytes(data)
         self.edit_flow(lambda f: f["story_basis"].update(sources_sha256="0" * 64))
         sec_src = self.section()
@@ -1196,9 +1211,9 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         self.edit_flow(lambda f: f["story_basis"].pop("files"))
         out_missing = self.task()
         self.assertIn("登记数据不完整", out_missing)
-        self.assertNotIn(current_body, self.section(out_missing))
+        self.assertNotIn(f"sha256:{current_sha}", self.section(out_missing))
 
-        # S16 R1：映射卡登记空四级小节产生缺口，补齐正文后送出非空片段
+        # S16 R1：映射卡登记空四级小节产生缺口，补齐正文后送出非空定位与摘要
         orig_plan_bytes = self.plan_file.read_bytes()
         ev_dir = REPO_ROOT / "output" / "evidence" / "2.0.9-s16"
         ev_dir.mkdir(parents=True, exist_ok=True)
@@ -1224,9 +1239,11 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         self.assertIn("映射卡虽指向本施工单位蓝图地址，但对应小节在正文缺失或为空", out_empty)
         self.assertNotIn("没有落在本施工单位设计责任内的蓝图地址", out_empty)
 
+        filled_body = "钱包主模块在提交入口生成唯一受理单编号并透传至回执查询。"
+        filled_sha = hashlib.sha256(filled_body.encode("utf-8")).hexdigest()
         filled_story = empty_story.replace(
             "#### 受理单编号归属\n\n",
-            "#### 受理单编号归属\n\n钱包主模块在提交入口生成唯一受理单编号并透传至回执查询。\n\n",
+            f"#### 受理单编号归属\n\n{filled_body}\n\n",
             1,
         )
         self.story_file.write_bytes(filled_story.encode("utf-8"))
@@ -1235,7 +1252,9 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         (ev_dir / "cu-valid-mapping.txt").write_text(out_valid, encoding="utf-8")
         sec_valid = self.section(out_valid)
         self.assertNotIn("没有正文", out_valid)
-        self.assertIn("钱包主模块在提交入口生成唯一受理单编号并透传至回执查询", sec_valid)
+        self.assertIn("功能说明 / 提交与回执 / 受理单编号归属", sec_valid)
+        self.assertIn(f"sha256:{filled_sha}", sec_valid)
+        self.assertNotIn(filled_body, sec_valid)
         self.assertNotIn("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", sec_valid)
 
         # 坏骨架与重复章节均报缺口（S43 #6：恢复普通小节原始 plan 后再测重复「功能说明」章，避免 h4_plan 遮蔽）
@@ -1248,7 +1267,7 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         self.register()
         out_dup = self.task()
         self.assertIn("认不开", out_dup)
-        self.assertNotIn(body, self.section(out_dup))
+        self.assertNotIn(f"sha256:{body_sha}", self.section(out_dup))
 
 
 class AdoptedSourcesAreReadThroughOneReader(unittest.TestCase):
@@ -1864,40 +1883,50 @@ class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, Fre
             "evidence_refs": ["view:logical/node:wallet-balance"],
             "body": "定义：刷新成功率。\n\n| 统计点 | 触发 |\n|---|---|\n| 首页余额刷新 | 返回首页 |\n",
         }]))
-        # S31：已有蓝图与 CU 身份时，未冻结预览即先送达分面事实与本 CU 归属下篇（且不含禁用事实、不记阶段开始），
+        facets_loc = "doc/extensions/devops/knowledge/facts/custom-eng-facts.md"
+        halves_loc = "doc/extensions/devops/knowledge/facts/custom-telemetry.md"
+        # S31 + S04：已有蓝图与 CU 身份时，未冻结预览即先送达分面事实与本 CU 归属下篇的可打开定位与摘要（且不含禁用事实、不记阶段开始），
         # 同时保持「执行范围未冻结」边界提示，写入真实接口/契约前再冻结绑定原生选中输入
         preview = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
         self.assertEqual(0, preview.returncode, preview.stderr)
         self.assertIn("预览", preview.stdout.splitlines()[0])
-        self.assertIn("CustomStorageHub", preview.stdout)
-        self.assertIn("LOWER_HALF_MARKER", preview.stdout)
-        self.assertNotIn("UPPER_HALF_MARKER", preview.stdout)
-        self.assertNotIn("DISABLED_FACT_MARKER", preview.stdout)
+        for text in (preview.stdout,):
+            self.assertIn(f"- 位置：`{facets_loc}`", text)
+            self.assertIn("有效内容摘要 sha256:d92c9f65ff96", text)
+            self.assertIn(f"- 位置：`{halves_loc}`", text)
+            self.assertIn("- 下面是：前言与下篇（另一篇按位置读原文）", text)
+            self.assertIn("有效内容摘要 sha256:7adfb9e21158", text)
+            self.assertNotIn("前言与上篇", text)
+            self.assertNotIn("DISABLED_FACT_MARKER", text)
+            self.assertNotIn("disabled-facts.md", text)
+            self.assertNotIn("````markdown", text)
         self.assertEqual({}, self.starts(), "未冻结预览不得提前记阶段开始")
-        # 冻结后作者与 Verifier 双端均含改名分面事实与下篇，且禁用事实不出现
+        # 冻结后作者与 Verifier 双端均含改名分面事实与下篇（plan 送定位与摘要、coding 仍送整篇正文），且禁用事实不出现
         fr = self.run_script("knowledge-task.mjs", "--feature", CU, "--freeze-scope")
         self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
         author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
         self.assertEqual(0, author.returncode, author.stderr)
-        self.assertIn("CustomStorageHub", author.stdout)
-        self.assertIn("LOWER_HALF_MARKER", author.stdout)
-        self.assertNotIn("UPPER_HALF_MARKER", author.stdout)
-        self.assertNotIn("DISABLED_FACT_MARKER", author.stdout)
-        # Verifier 同源任务正文与派生必审项
         ri = self._review_inputs()
-        self.assertIn("CustomStorageHub", ri["text"])
-        self.assertIn("LOWER_HALF_MARKER", ri["text"])
-        self.assertNotIn("DISABLED_FACT_MARKER", ri["text"])
+        for text in (author.stdout, ri["text"]):
+            self.assertIn(f"- 位置：`{facets_loc}`", text)
+            self.assertIn("有效内容摘要 sha256:d92c9f65ff96", text)
+            self.assertIn(f"- 位置：`{halves_loc}`", text)
+            self.assertIn("- 下面是：前言与下篇（另一篇按位置读原文）", text)
+            self.assertIn("有效内容摘要 sha256:7adfb9e21158", text)
+            self.assertNotIn("DISABLED_FACT_MARKER", text)
+            self.assertNotIn("disabled-facts.md", text)
+            self.assertNotIn("````markdown", text)
         by_path = {d["path"]: d["part"] for d in ri["docs"]}
-        self.assertEqual("全文", by_path.get("doc/extensions/devops/knowledge/facts/custom-eng-facts.md"))
-        self.assertEqual("下篇", by_path.get("doc/extensions/devops/knowledge/facts/custom-telemetry.md"))
+        self.assertEqual("全文", by_path.get(facets_loc))
+        self.assertEqual("下篇", by_path.get(halves_loc))
         purpose_by_key = {i["key"]: i["purpose"] for i in ri["inputs"]}
-        self.assertIn("下篇", purpose_by_key.get("doc/extensions/devops/knowledge/facts/custom-telemetry.md", ""))
+        self.assertIn("下篇", purpose_by_key.get(halves_loc, ""))
         # spec 动作仍不自动补送下篇
         spec_author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
         self.assertEqual(0, spec_author.returncode, spec_author.stderr)
-        self.assertIn("CustomStorageHub", spec_author.stdout)
-        self.assertNotIn("LOWER_HALF_MARKER", spec_author.stdout)
+        self.assertIn(f"- 位置：`{facets_loc}`", spec_author.stdout)
+        self.assertNotIn(halves_loc, spec_author.stdout)
+        self.assertNotIn("前言与下篇", spec_author.stdout)
 
     def test_external_gap_only_event_does_not_inject_halves_lower_half(self) -> None:
         self.use("frozen")
@@ -1917,10 +1946,10 @@ class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, Fre
         self._set_blueprint(set_ext)
         author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
         self.assertEqual(0, author.returncode, author.stderr)
-        self.assertIn("CustomStorageHub", author.stdout)
-        self.assertNotIn("LOWER_HALF_MARKER", author.stdout)
+        self.assertIn("- 位置：`doc/extensions/devops/knowledge/facts/custom-eng-facts.md`", author.stdout)
+        self.assertNotIn("custom-telemetry.md", author.stdout)
         ri = self._review_inputs()
-        self.assertNotIn("LOWER_HALF_MARKER", ri["text"])
+        self.assertNotIn("custom-telemetry.md", ri["text"])
 
     def test_s14_r4_canonical_cu_reads_parent_requirement_open_update_and_preserves_story_e5(self) -> None:
         """S14 R4：canonical CU 派审时从父需求目录读开放 update 与 before/notes；父需求收口后卸下，Story 历史语义不变。"""
@@ -1986,8 +2015,8 @@ class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, Fre
         # R5：从 SKILL.md 与 design.md 实际正文提取命令模板并原样代换参数执行
         pat = re.compile(r"node <ext>/devops/base/hooks/shared/knowledge-task\.mjs [^\n`]+--out <工程内相对路径>")
         for rel, phase, expect_in, expect_out in [
-            ("doc/extensions/devops/base/skills/story-knowledge/SKILL.md", "plan", "LOWER_HALF_MARKER", "UPPER_HALF_MARKER"),
-            ("doc/extensions/devops/base/skills/story/phases/design.md", "spec", "CustomStorageHub", "LOWER_HALF_MARKER"),
+            ("doc/extensions/devops/base/skills/story-knowledge/SKILL.md", "plan", "前言与下篇", "前言与上篇"),
+            ("doc/extensions/devops/base/skills/story/phases/design.md", "spec", "doc/extensions/devops/knowledge/facts/custom-eng-facts.md", "前言与下篇"),
         ]:
             with self.subTest(doc=rel, phase=phase):
                 txt = (self.root / rel).read_text(encoding="utf-8")

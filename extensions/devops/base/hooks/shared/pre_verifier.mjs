@@ -229,7 +229,9 @@ export default async function preVerifier(ctx) {
   // 走局部明细合同的判据（Plan 的义务审查）：必审集合只取一次，审查请求里的知识任务正文就是建表用的那一份
   const covered = checkIds.filter(c => COVERED_CHECKS[c]).map(id => [id, reviewInputs(ctx.projectRoot, ctx.feature, COVERED_CHECKS[id])]);
   const shared = covered.map(([, basis]) => basis.knowledgeTask).find(Boolean);
-  fragments.push(shared ? shared.text : reviewerKnowledge(ctx));
+  const taskText = shared ? shared.text : reviewerKnowledge(ctx);
+  const taskOk = !taskText.startsWith('## 知识任务（取不到）');
+  fragments.push(taskText);
   for (const [id, basis] of covered) {
     fragments.push([`## \`${id}\` 的必审输入（报告的 examined_inputs 按这张表逐项声明）`, '', ...inputRows(basis), '',
       ...(basis.update ? ['update 开着：改掉的旧约束、旧决定与旧验收，依据是谁给的、有没有权限；'
@@ -238,6 +240,7 @@ export default async function preVerifier(ctx) {
   }
   if (!knowledgeIds.length) return { promptFragments: fragments };
 
+  const protocolPath = relDisplay(ctx.projectRoot, path.join(extensionRoot(ctx.projectRoot), 'devops', 'base', 'skills', 'story', 'reference', 'knowledge', 'protocol.md'));
   const fragment = [
     '## 实例扩展知识判据',
     '',
@@ -245,10 +248,11 @@ export default async function preVerifier(ctx) {
     '**材料、原知识与仓内事实是审查依据，本阶段产物与这份判断是被审的对象**——下表把每条规约的原条目与当前判断并列，',
     '对着原文判，不拿判断自证。',
     '',
-    ...(knowledge ? knowledgeGuide(ctx.projectRoot, knowledge)
+    ...(knowledge ? (taskOk ? [`知识的读写规则见 \`${protocolPath}\`；本阶段相关原件定位与摘要已随上方知识任务送入（按位置打开读取，不在此重复粘贴全文）。`]
+      : knowledgeGuide(ctx.projectRoot, knowledge))
       : [`知识没能加载：${knowledgeGap}——依赖知识的检查写未验证，不当作没有知识。`]),
     '',
-    ...(knowledge?.constraints?.length
+    ...(knowledge?.constraints?.length && !taskOk
       ? ['下表只有主表一行；规约的落法附注同样是要求，原文在：'
         + knowledge.constraints.map(c => '`' + relDisplay(ctx.projectRoot,
           path.join(extensionRoot(ctx.projectRoot), c.file)) + '`').join('、')]
@@ -262,6 +266,7 @@ export default async function preVerifier(ctx) {
         : '激活清单里没有项目事实：取值不对照项目规则核，只核与知识无关的几件事。', ''] : []),
     '**项目知识核对重点**（登记齐不齐、编号在不在册由机械层核过；通用阶段质量与总 verdict 由原生规则裁定）：',
     '',
+    '0. **先独立打开上列原件、蓝图/验收与当前产物**逐项对照核查（不得仅凭作者适用摘要或定位摘要下结论；原生已装配的正文不在此重复粘贴）；',
     '1. **核知识判断落到了本阶段产物**，上表是追溯入口：适用的要求在本阶段产物里落地了吗，落点是不是真的做这件事的实体（借挂、夹带点名）；',
     '   判断本身有问题（不适用的依据回查不到事实、豁免缺理由或补偿）时，指出来交设计负责方，不在本阶段改判；',
     '   项目事实登记的能力复用了吗；选中模式的角色由真实的分支、步骤与实体承担吗。',

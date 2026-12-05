@@ -1,7 +1,7 @@
 # plan 阶段 · 扩展要求（写之前读这一页）
 
-> 读者：plan 阶段的作者。时机：动笔前读一遍，这一次的数据看知识任务（story-knowledge Skill，`--action plan`）；
-> 门禁报错时回到「门禁会拦什么」。
+> 写前入口（[story-knowledge](../../skills/story-knowledge/SKILL.md)）：进本 CU 写前，用当前 CU、`plan`、`audience=author` 取并打开知识任务（`node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action plan --audience author --out <工程内相对路径>`）。已冻结直接读正式包并记开始；未冻结先读预览，写真实契约前按 Skill 完成投影准备与 `--freeze-scope`，重取并读毕正式包再写。缺必需依据交原生与任务所报责任方，`.usage-input.json` 只记 `{"agent": "<宿主>", "model": "<模型>"}`（不作已读或冻结证明）。
+> 空链 Facts 1.1 约束：按当前 CU 原件写事实，`schema_version: "1.1"` 为字符串；`established_by` 随当前原生权威与有效前驱定（空链首次 Plan-only 为 `plan`，双正文 Plan 在 Spec 独核、原生 closure 发布匹配事实后承接基线并只记本阶段增量）；Feature 持有用 `feature` + `frozen_scope_fingerprint`，run 持有用 `feature` + `run_id`，两者互斥；已有原生排程、转交或前驱时沿其 owner 与恢复入口。
 
 设计里的知识判断（CU 蓝图的适用性事实与设计对象上的角色；非 CU 维护 Feature 契约里的 `knowledge_facts`）由你落到契约实体上。
 非 CU 维护 Feature 的契约同时记这一轮的知识输入身份：知识任务第 3 块给出的 `knowledge_context` 原样写在契约顶层。
@@ -66,8 +66,7 @@ interfaces:
 
 ## 五、跑哪条命令
 
-开始本阶段的实际工作之前（读代码、设计、改动之前），先取本阶段的作者知识任务（`story-knowledge` Skill，`--action plan --audience author`）：范围未冻结时先得只读预览（读毕本 CU 项目事实、规约、模式与归属，不记 usage、不写 CU），写入真实接口/契约前按 `story-knowledge` Skill 完成 `prepare-blueprint-design`（缺投影时）与 `--freeze-scope` 再重取正式任务并记阶段开始。第一次开始前在本 Feature 的目录（知识任务第 1 块写的位置）写 `.usage-input.json`：`{"agent": "<宿主>", "model": "<模型>"}`，不知道的写 null。
-
+入口与冻结顺序按页首及 `story-knowledge` Skill。正式任务取毕后：
 `cd framework/harness && npx ts-node harness-runner.ts --phase plan --feature <Feature id>`。写完通读 `plan.md` 与契约，找错字、乱码与两处不一致。
 报告回来之后按 [phase-closure.md](../../skills/story/reference/phase-closure.md)「闭环」那张表处置，改动属于哪一类写进 `plan/notes.md`。
 写 plan 时发现 spec 的现状结论与仓不符：先修正 spec 再继续 plan，不在 plan 里另写一套现状。
