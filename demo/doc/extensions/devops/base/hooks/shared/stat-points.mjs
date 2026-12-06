@@ -134,24 +134,33 @@ function indicatorShape(detail) {
 
 const list = (x) => (Array.isArray(x) ? x : []);
 const value = (v) => (typeof v === 'string' ? v : JSON.stringify(v));
+const nonEmpty = (v) => v !== undefined && v !== null && v !== '' && (!Array.isArray(v) || v.length > 0);
+
+/** 统一渲染验收条目（criteria、boundaries 与存在时的 performance；过滤空字段）。 */
+export function formatAcceptanceEntries(acceptance) {
+  return ['criteria', 'boundaries', 'performance'].flatMap(k => list(acceptance?.[k]).flatMap(c => [
+    `- ${k} \`${c?.id ?? '（没写 id）'}\``,
+    ...Object.entries(c ?? {}).filter(([key, v]) => key !== 'id' && nonEmpty(v)).map(([key, v]) => `  - ${key}：${value(v)}`),
+  ]));
+}
 
 /**
  * 埋点在施工单位的落实处并列送到作者与审查者，都是原文：蓝图埋点明细的完整正文与它的身份、依据地址、关联 gap，
  * 契约里各方法的说明，验收的完整条目（各字段照录，含验证字段）。
  */
-export function statDelivery(design, contracts, acceptance) {
+export function statDelivery(design, contracts, acceptance, { includeAcceptance = true } = {}) {
   const want = designStatPoints(design);
   if (want.state === 'none') return [];
   if (want.state === 'missing' && !want.problems.length) return externalGapLines(want.externalGaps);
   if (want.state === 'unresolved') return ['埋点明细归属解析失败（阻塞，不能当作无埋点义务跳过）：', ...want.problems.map(p => `- ${p}`), ...(want.externalGaps.length ? ['', ...externalGapLines(want.externalGaps)] : [])];
   const methods = list(contracts?.interfaces).flatMap(i => list(i?.methods).filter(m => String(m?.description ?? '').trim()).map(m => `- \`interfaces.${entityId('interfaces', i)}.${m.name}\`：${String(m.description).trim()}`));
-  const cases = ['criteria', 'boundaries', 'performance'].flatMap(k => list(acceptance?.[k]).flatMap(c => [`- ${k} \`${c?.id ?? '（没写 id）'}\``, ...Object.entries(c ?? {}).filter(([key]) => key !== 'id').map(([key, v]) => `  - ${key}：${value(v)}`)]));
+  const cases = includeAcceptance ? formatAcceptanceEntries(acceptance) : [];
   return ['埋点明细（蓝图 story_details 里的 event，落在本施工单位；正文照录；本端观察什么、谁能结算、哪些部分尚未定，请指回本轮设计；遇到无法解析的承担对象，指出对应明细）：',
     ...want.problems.map(p => `- **归属缺口**：${p}`),
     ...want.details.flatMap(d => ['', statDetailMeta(d), '', d.body || '（正文为空）', ...d.problems.map(p => `- 形状缺口：${p}——设计负责方在蓝图里补齐（若属外部结算无本端点位，须由独立审查核实归属与未决边界）`)]),
     ...(want.externalGaps.length ? ['', ...externalGapLines(want.externalGaps)] : []),
     '', '契约方法说明（没有 plan.md 时，统计点、适用结果与验证方式写在这里）：', ...(methods.length ? methods : ['- （契约方法都没有说明）']),
-    '', '验收条目（完整字段）：', ...(cases.length ? cases : ['- （没有验收条目）'])];
+    ...(includeAcceptance ? ['', '验收条目（完整字段）：', ...(cases.length ? cases : ['- （没有验收条目）'])] : [])];
 }
 
 /** plan.md「宿主扩展（可选）」下的规范「埋点」小节及其直接所属行区间（止于下一任意标题，不吞入历史/说明子节）。 */

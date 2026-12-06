@@ -7,8 +7,8 @@
  *
  * 只绑这张图自己：图源内容、SVG 与递归本地资源、审查方法。正文其它章节、编号、注释分隔空行与显隐不在绑定里，
  * 变了不使审查失效；源、SVG 或资源真改了才失效。位置由正式图块原位决定，脚本核，不交审查者判。
- * 脚本只核文件、绑定与结论自洽；SVG 是否忠实于源、增强后是否更好读，由独立审查者读源码判断，
- * 结论不含实际渲染外观；报告里的执行引用证明不了一段对话真的发生——那由宿主事件与会话证据核。
+ * 脚本只核文件、绑定、图面查看证据与结论自洽；`semantic_fidelity` 由独立审查者读源码判断，
+ * `reading_quality` 须实际打开渲染图面或显示视图核对；报告里的执行引用证明不了一段对话真的发生——那由宿主事件与会话证据核。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -18,7 +18,7 @@ import { runPython } from '../flow/client.mjs';
 import { shellArg } from './context.mjs';
 import { baseRoot } from '../../../../../hooks/shared/paths.mjs';
 
-/** 每张图必核的两件：与图源的事实与关系一致、增强后的呈现更好读。都读 SVG 源码判，不要求渲染图。 */
+/** 每张图必核的两件：源码语义保真（与图源一致）、实际图面阅读质量（打开渲染图面核排布、标注与读序）。 */
 const CHECKS = ['semantic_fidelity', 'reading_quality'];
 const METHOD = 'story-figure-svg/1';
 const VERDICTS = ['PASS', 'WARN', 'FAIL', 'UNKNOWN', 'SKIP'];
@@ -165,11 +165,11 @@ export function readingState(featureRoot, id) {
     return { state: 'failed', reason: `独立审查判了不通过：${bad.failed.join('；')}——按意见改 SVG 再生成请求交独立审查；`
       + '要改的是图的意思时改 .mmd 与它的业务依据，再按新源重做 SVG' };
   }
-  if (bad.open.length) return { state: 'incomplete', reason: `独立审查没有核完：${bad.open.join('；')}` };
+  if (bad.open.length) return { state: 'incomplete', reason: `独立审查没有核完：${bad.open.join('；')}——仅源码未看图时保持 Mermaid` };
   return { state: 'ready', reason: '' };
 }
 
-/** 报告的结构与结论：invalid 是报告本身不成立，failed 是审查判了问题，open 是没核完。 */
+/** 报告的结构与结论：invalid 是报告本身不成立，failed 是审查判了问题，open 是没核完（含无图面查看证据）。 */
 function reportProblems(report, requestIdNow, creator = '') {
   const out = { invalid: [], failed: [], open: [] };
   if (report?.request_id !== requestIdNow) out.invalid.push(`它审的是请求 ${report?.request_id ?? '（没写）'}，不是当前的 ${requestIdNow}`);
@@ -187,6 +187,8 @@ function reportProblems(report, requestIdNow, creator = '') {
   if (twice.length) out.invalid.push(`必核项 ${twice.join('、')} 写了不止一次`);
   const extra = ids.filter(x => !CHECKS.includes(x));
   if (extra.length) out.invalid.push(`有请求之外的必核项：${extra.join('、')}`);
+  const rv = report?.rendered_view;
+  const viewed = Boolean(rv?.viewed === true && String(rv.target ?? '').trim() && String(rv.observation ?? '').trim());
   for (const id of CHECKS) {
     const c = report.checks.find(x => String(x?.id ?? '') === id);
     const v = String(c?.verdict ?? '').toUpperCase();
@@ -195,6 +197,7 @@ function reportProblems(report, requestIdNow, creator = '') {
     else if (!String(c.evidence ?? '').trim()) out.invalid.push(`${id} 没写证据`);
     else if (v === 'FAIL') out.failed.push(id);
     else if (v !== 'PASS' && v !== 'WARN') out.open.push(`${id} 判 ${v}`);
+    else if (id === 'reading_quality' && !viewed) out.open.push('reading_quality 缺实际渲染图面查看证据（rendered_view）');
   }
   if (report.blocking_findings.length) out.failed.push(`阻断项 ${report.blocking_findings.length} 条`);
   if (report.unreviewed.length) out.open.push(`未核 ${report.unreviewed.length} 项`);
@@ -225,15 +228,17 @@ export function reviewTask(projectRoot, featureRoot, { request, contents }) {
     `这是正式图 ${id} 的增强阅读 SVG：同一张图、同样的事实，只把布局、分组、角色或层次、标注与连线做得更清楚，不追加业务关系。`
       + '它在 Story 里与 Mermaid 同一位置切换显示，位置由脚本核，不用你判。',
     `图源（这张图唯一的语义真源）：${fromRoot(inputs.source.path)}`, ...fenced(contents.source),
-    `审查者自己打开读源码：${[inputs.svg, ...inputs.resources].map(x => fromRoot(x.path)).join('、')}。`
-      + '核图里实际的文字、图元与连线，不拿 title、metadata 或作者说法代替；不需要渲染图或看图能力。'
-      + '必要的事实只在嵌入位图或转曲路径里的，写进 unreviewed，不猜它的内容。',
-    '逐项给结论（PASS / WARN / FAIL / UNKNOWN / SKIP）与证据：',
-    '- semantic_fidelity：与图源逐项对——参与方与节点、文字、连线的起止与方向、先后、条件与分支去向、等待与失败责任、'
-      + '状态迁移的触发与终态。少了、多了、方向错、漏异常、把动作画成状态变化都判 FAIL；与源同义是本来要求，不以「与 Mermaid 重复」拒绝；',
-    '- reading_quality：布局、分组、角色或层次区分、标注是否让这张图比源更容易读；从源码看得出的文字或连线重叠、'
-      + '标签离开所属连线、读序混乱，按对阅读的影响判 WARN 或 FAIL 并写明位置。',
+    `审查者自己打开读源码并尝试渲染或查看图面：${[inputs.svg, ...inputs.resources].map(x => fromRoot(x.path)).join('、')}。`
+      + '核图里实际的文字、图元与连线，不拿 title、metadata 或作者说法代替；'
+      + '必要的事实只在嵌入位图或转曲路径里、或当前只有源码而无法实际渲染看图时，如实写进 unreviewed，不猜图面效果。',
+    '逐项给结论（PASS / WARN / FAIL / UNKNOWN / SKIP）与证据（源码语义与实际图面分签）：',
+    '- semantic_fidelity（源码语义保真）：读 SVG 源码与图源逐项对——参与方与节点、文字、连线的起止与方向、先后、条件与分支去向、'
+      + '等待与失败责任、状态迁移的触发与终态。少了、多了、方向错、漏异常、把动作画成状态变化都判 FAIL；与源同义是本来要求，不以「与 Mermaid 重复」拒绝；',
+    '- reading_quality（实际图面阅读结论）：实际打开渲染图面/显示视图，按当前显示物核难辨关系、分组、标注、方向与读序是否比图源更容易读'
+      + '（重叠、标签脱离连线或读序混乱按影响判 WARN 或 FAIL 并写明位置）。只有源码而未实际渲染/看图时，禁止以源码推论签 PASS/WARN，'
+      + '须在 reading_quality 给 UNKNOWN 或 SKIP、在 unreviewed 标明未渲染图面，且 rendered_view.viewed 填 false。',
     `把报告作为你的最终回复返回，只返回这一个 JSON，不写文件、不跑命令：{"request_id": "${request.request_id}", "executor": "", `
+      + '"rendered_view": {"viewed": false, "target": "", "observation": ""}, '
       + '"checks": [{"id","verdict","evidence"}], "blocking_findings": [], "advisories": [], "unreviewed": []}',
     '【作者收尾】',
     `1. 把审查者返回的 JSON 原样存为 ${fromRoot(`AR/story-src/figures/${id}.reading/report.json`)}，只把 executor 填成宿主返回的`

@@ -149,7 +149,7 @@ function headOf(text, { requireFirstAnswer = false, figureIds = null } = {}) {
     return { problem: '报告缺少读者可见正文（仅三行头、纯注释或裸结论回显）——请交回原独立读者写入完整正文并在最终回复原样返回' };
   }
   if (requireFirstAnswer && !hasFirstAnswer(rest)) {
-    return { problem: '首次审查（及其格式补正）报告缺少非空的 `## 第一章首答` 章节——请交回原独立读者补写非空 `## 第一章首答` 并在完整报告中一并写入' };
+    return { problem: '首次审查（或更换隔离读者 / 格式补正）报告缺少非空的 `## 第一章首答` 章节——请交回独立读者补写非空 `## 第一章首答` 并在完整报告中一并写入' };
   }
   return { key, conclusion, enhanceFigures: ef.enhanceFigures };
 }
@@ -175,13 +175,15 @@ function lastHeadOf(ctx, last, figureIds = null) {
  * 不更新最近报告，原因随下一次派审交回读者。调用方只在读者这次独立调用已结束、且最终回复与报告文件是一份完整正文时
  * 重跑准备，不以中途存在的文件为准；接收器不读宿主会话，结束与完整性由调用方按工具说明判断。
  */
-function receive(ctx, was, figureIds = null) {
+function receive(ctx, was, figureIds = null, askedMode = null) {
   const last = was?.last_received ?? null;
   if (!was || was.reused || last?.report_file === was.report_file) return { last, invalid: null };
   const bytes = bytesOf(ctx, was.report_file);
   if (bytes === null) return { last, invalid: null };
   const text = bytes.toString('utf-8');
-  const head = headOf(text, { requireFirstAnswer: !last, figureIds: was.formal_figure_ids ?? figureIds });
+  const readerMode = askedMode ?? was.reader_mode ?? null;
+  const requireFirstAnswer = !last || readerMode === 'replace';
+  const head = headOf(text, { requireFirstAnswer, figureIds: was.formal_figure_ids ?? figureIds });
   const problem = head.problem
     ?? (head.key !== was.material_key ? `报告写的材料键 ${head.key.slice(0, 16)}… 不是派审时的 ${was.material_key.slice(0, 16)}…` : null);
   if (problem) return { last, invalid: { material_key: was.material_key, report_file: was.report_file, problem } };
@@ -216,13 +218,13 @@ function replyNumbers(ctx, reportDir) {
  *
  * @param {{reportDir?: string|null, restage: () => boolean}} opts
  */
-export function prepareReview(ctx, { reportDir: asked = null, restage = () => false, finalizeView = null } = {}) {
+export function prepareReview(ctx, { reportDir: asked = null, readerMode: askedMode = null, restage = () => false, finalizeView = null } = {}) {
   const { dir, prepared, dispatch } = places(ctx);
   const before = preparedRecord(ctx);
   if (before.error) return { error: before.error };
   const was = before.record;
   fs.mkdirSync(dir, { recursive: true });
-  const { last, invalid } = receive(ctx, was, formalFigureIds(ctx));
+  const { last, invalid } = receive(ctx, was, formalFigureIds(ctx), askedMode);
   // 对象核验在写任务之前：比较依据缺件或对象不全时停下，盘上原来的任务与派审载体不动
   const staged = stageObject(ctx);
   if (staged.object.problems.length) return { error: `审查对象不全：${staged.object.problems.join('；')}` };
@@ -253,11 +255,14 @@ export function prepareReview(ctx, { reportDir: asked = null, restage = () => fa
         : { report: hasPrior ? last.report_file : null, invalidReport: null, problem: null };
   const shown = disclosure(ctx);
   if (typeof finalizeView === 'function') finalizeView();
+  const hasAttempt = Boolean(hasPrior || prior?.invalidReport);
+  if (askedMode === 'continue' && !hasAttempt && !reusable) return { error: '无前次报告或尝试记录，不能传 `--reader-mode continue`' };
+  const readerMode = askedMode ?? (hasAttempt ? (same && ['continue', 'replace'].includes(was?.reader_mode) ? was.reader_mode : 'unspecified') : 'initial');
   const needRanges = !reusable && !shown;
   const { ch1, ch2to4 } = needRanges ? readingRanges(ctx) : { ch1: null, ch2to4: null };
   const knownFail = lh && (lh.head.conclusion === 'fail' || lh.rawFail) ? last.report_file : null;
   const record = { material_key: key, project_root: ctx.projectRoot.split(path.sep).join('/'), report_dir: reportDir,
-    report_file: reportFile, formal_figure_ids: figIds, ...(reusable ? { reused: true } : {}),
+    report_file: reportFile, reader_mode: readerMode, formal_figure_ids: figIds, ...(reusable ? { reused: true } : {}),
     ...(ch1 ? { chapter_one_range: ch1 } : {}), ...(ch2to4 ? { chapters_2_4_range: ch2to4 } : {}),
     ...(prior?.report ? { prior_report: prior.report } : {}),
     ...(prior?.invalidReport ? { invalid_report: prior.invalidReport } : {}),
@@ -268,7 +273,7 @@ export function prepareReview(ctx, { reportDir: asked = null, restage = () => fa
   // 派审载体先落盘，准备记录最后替换：对不上时 check 报 input_invalid，重跑 prepare 即可
   replaceFile(dispatch, dispatchText);
   replaceFile(prepared, `${JSON.stringify(record, null, 2)}\n`);
-  return { material_key: key, task, rows: object.rows, report_dir: reportDir, report_file: reportFile, reused: reusable,
+  return { material_key: key, task, rows: object.rows, report_dir: reportDir, report_file: reportFile, reader_mode: readerMode, reused: reusable,
     disclosure: record.disclosure ?? null, known_fail: knownFail,
     rereview_pending: record.disclosure && hasPrior && !knownFail ? last.report_file : null,
     dispatch_file: relOf(ctx, dispatch), dispatch_text: dispatchText };
@@ -324,22 +329,30 @@ function dispatchFor(ctx, record, task) {
       + '然后在最终回复里给出同一份完整报告，不要只给摘要或进度。主执行者不代你转写正文，只在你这次调用结束后读取文件。', ''];
   const ch1Span = ch1 ? `${ch1.start}–${ch1.end}` : '1';
   const ch2to4Span = ch2to4 ? `${ch2to4.start}–${ch2to4.end}` : '…';
+  const mode = record.reader_mode;
+  const svgNotice = '同图 SVG 增强仅在已点名且需增强时走现有视觉流（采用 UX 与业务原图按需就地核对）';
   const stagedRead = `先限行只读 \`${story}\` 第 ${ch1Span} 行形成 \`## 第一章首答\`，再在 \`${story}\` 第 ${ch2to4Span} 行内依次分章读第 2、3、4 章，按当时所得分别记录第 2 章概念判别、第 3 章范围归属、第 4 章方案取舍及各自当时读不出的地方，`
     + `随后读第 5–10 章、审查任务 \`${task}\`（含正式图目录）与当前蓝图及必要固定原件/人答，另写澄清、纠正和全篇发现`;
-  const rereviewBody = `同父会话优先续接原独立读者，沿前报核销原发现；跨父会话恢复、新会话 update 或宿主无法续接原线程而更换隔离读者时，按当前全篇从头重读：${stagedRead}（写明本次更换后的自己的 \`## 第一章首答\` 与第 2–4 章分章记录；原报告 \`${record.prior_report}\` 与原首答原件只读保留）。`
-    + '无论续接还是替换，一律核当前全篇全文、核销原报告每项发现、按蓝图与原件检查实际落点并独立填 `enhance_figures`（图面仅在已点名且需增强时走现有视觉流）；不按旧影响范围缩小审查范围。';
+  const continueHint = `沿前报 \`${record.prior_report}\` 逐项核销原发现、核当前全篇全文、按蓝图与原件检查实际落点并独立填 \`enhance_figures\`（${svgNotice}）；不按旧影响范围缩小审查范围。`;
+  const replaceHint = `按当前全篇从头分段首读：${stagedRead}（须写明本次更换后的自己的非空 \`## 第一章首答\` 与第 2–4 章分章记录；原报告 \`${record.prior_report}\` 与原首答原件只读保留），并逐项核销原报告每项发现、按蓝图与原件检查实际落点、独立填 \`enhance_figures\`（${svgNotice}）；不得只交综合总结，不按旧影响范围缩小审查范围。`;
+  const rereviewBody = mode === 'continue'
+    ? `**续接原独立读者（continue）**：${continueHint}`
+    : mode === 'replace'
+      ? `**更换隔离读者（replace）**：${replaceHint}`
+      : `同父会话优先**续接原独立读者**：${continueHint}跨父会话恢复、新会话 update 或宿主无法续接原线程而**更换隔离读者**时，${replaceHint}`;
   if (record.prior_problem) {
+    const repairContinue = `**续接原读者**：已有有效判断可沿用，补齐缺失部分、三行头与非空 \`## 第一章首答\`，核定当前稿 \`enhance_figures\`（${svgNotice}），写明补正内容后单次全量写盘至 \`${record.report_file}\` 并在最终回复原样返回。`;
+    const repairReplace = `**更换隔离读者**：不得沿用无效尝试件 \`${bad}\`，须重做首次分段首读——${stagedRead}，核定 \`enhance_figures\`（${svgNotice}）后单次全量写盘至 \`${record.report_file}\` 并在最终回复原样返回。`;
     out.push('## 补正上一份回复', '', ...(record.prior_report
       ? [`尝试报告 \`${bad}\` 不能接收：${record.prior_problem}。它与前次有效报告 \`${record.prior_report}\` 均留在原处、一字不改；不得仅补齐三行头或格式就声称关闭业务发现。` + rereviewBody]
       : [`上一份报告 \`${bad}\` 不能接收：${record.prior_problem}。它留在原处、一字不改。`, '',
-        `- **续接原读者**：已有有效判断可沿用，补齐缺失部分、三行头与非空 \`## 第一章首答\`，核定当前稿 \`enhance_figures\`，写明补正内容后单次全量写盘至 \`${record.report_file}\` 并在最终回复原样返回。`,
-        `- **更换隔离读者**：不得沿用无效尝试件 \`${bad}\`，须重做首次分段首读——${stagedRead}，核定 \`enhance_figures\` 后单次全量写盘至 \`${record.report_file}\` 并在最终回复原样返回。`]));
+        ...(mode === 'continue' ? [`- ${repairContinue}`] : mode === 'replace' ? [`- ${repairReplace}`] : [`- ${repairContinue}`, `- ${repairReplace}`])]));
   } else if (record.prior_report) {
     out.push('## 复核', '', rereviewBody);
   } else {
     out.push('## 分段首读与全篇首次审查', '',
       '沿一个有后果的业务决定连读触发、权限和权威、动作和中间状态、恢复、可观察验收与上线并回查固定权威，即使后文澄清也保留首读误读与后果；'
-        + '图面仅在已点名且需增强时走现有视觉流，最后单次全量写盘并原样返回。', '',
+        + `${svgNotice}，最后单次全量写盘并原样返回。`, '',
       `- 第一步（限行只读 §1，不看后章）：只读 \`${story}\` 第 ${ch1Span} 行，在脑中形成 \`## 第一章首答\`（受影响者、原处境、本次变化、最早可见结果及读不出的地方，不先写半截文件）。`,
       `- 第二步（限行依次分章只读 §2–4，不先读后文）：在 \`${story}\` 第 ${ch2to4Span} 行内依次分章读第 2、3、4 章，按当时所得分别记录：第 2 章概念判别、第 3 章范围归属、第 4 章方案取舍及各自当时读不出的地方。`,
       `- 第三步（后读 §5–10、任务与原件）：读第 5–10 章、审查任务 \`${task}\`（含正式图目录）与当前蓝图及必要固定原件和人答。`,
@@ -442,7 +455,8 @@ export function reviewResult(ctx, { previousValid = false } = {}) {
   }
   if (bytes !== null) {
     const text = bytes.toString('utf-8');
-    const head = headOf(text, { requireFirstAnswer: !last, figureIds: figIds });
+    const requireFirstAnswer = !last || was.reader_mode === 'replace';
+    const head = headOf(text, { requireFirstAnswer, figureIds: figIds });
     if (head.problem) {
       return { result: 'report_invalid', ...at, detail: `${head.problem}。这份报告留在原处；重跑 prepare，按它这次给出的报告位置`
         + '与新载体交原读者补一份完整报告' };

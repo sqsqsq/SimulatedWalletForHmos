@@ -24,7 +24,7 @@ import { loadNative, readBlueprint, readFeature, readSourceFiles, resolveFeature
 import { activeKnowledge, HALVES, knowledgeRegistrations, selfCheck } from './knowledge.mjs';
 import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } from './obligations.mjs';
 import { questioningRound } from './questioning.mjs';
-import { designStatPoints, statDelivery } from './stat-points.mjs';
+import { designStatPoints, formatAcceptanceEntries, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { recordUsage } from './usage.mjs';
 import { requiredAnswers, unitSources } from '../../skills/story/scripts/core/story/design-source.mjs';
@@ -497,12 +497,29 @@ function storyExpression(root, feature, judged) {
   return { rows, gaps };
 }
 
-/** 渲染当前绑定有效的 criteria 与 boundaries 关键字段原文（id + 非空条件/边界字段）。 */
-const renderAcceptanceEntries = (acc) => ['criteria', 'boundaries'].flatMap(k => (Array.isArray(acc?.[k]) ? acc[k] : []).flatMap(c => [
-  `- ${k} \`${c?.id ?? '（没写 id）'}\``,
-  ...Object.entries(c ?? {}).filter(([key, v]) => key !== 'id' && v !== undefined && v !== null && v !== '' && (!Array.isArray(v) || v.length))
-    .map(([key, v]) => `  - ${key}：${typeof v === 'string' ? v : JSON.stringify(v)}`),
-]));
+/** 直接按原生 `readFeature` 返回呈现当前范围持有者、实际 `phase_chain` 与 `facts.md` 归属。 */
+function scopeFrontLines(f, action) {
+  if (f.scope !== 'frozen') {
+    return [
+      '- 当前范围持有者：未冻结（先按预览准备再 `--freeze-scope`，冻结后按原生返回定 `scope_owner` 与身份字段）',
+      '- 实际 `phase_chain`：未冻结',
+      '- `facts.md` 归属：未冻结（冻结后按原生 `facts_context` 定 `established_by` 与身份字段）',
+    ];
+  }
+  const ownerId = f.scope_owner === 'run'
+    ? `\`run\`（\`run_id\`: \`${f.run_id}\`，\`facts.md\` 写 \`feature\` + \`run_id\`，禁写 \`frozen_scope_fingerprint\`）`
+    : `\`feature\`（\`frozen_scope_fingerprint\`: \`${f.frozen_scope_fingerprint}\`，\`facts.md\` 写 \`feature\` + \`frozen_scope_fingerprint\`，禁写 \`run_id\`）`;
+  const chainText = Array.isArray(f.phase_chain)
+    ? (f.phase_chain.length ? f.phase_chain.map(p => `\`${p}\``).join(' → ') : '（空链 []）') : '（未取得）';
+  const fc = f.facts_context ?? {};
+  const extraReq = (f.requested_results ?? []).filter(r => !f.phase_chain?.some(p => r === `${p}.md` || r.endsWith(`/${p}.md`)));
+  const extraNote = extraReq.length ? `（冻结请求的独立产物含 ${extraReq.map(r => `\`${r}\``).join('、')}，尚不在 \`phase_chain\` 中）` : '';
+  const est = fc.expected_establishing ?? fc.first_phase ?? '（未返回）';
+  const factsLine = fc.has_baseline
+    ? `承接基线（\`established_by: ${fc.baseline_established_by}\`；保留基线并追加 \`## phase_delta: ${action}\`）`
+    : `原生 \`first_phase\`=\`${fc.first_phase ?? '（无）'}\`、\`expected_establishing\`=\`${est}\`（按原生基线 \`established_by: ${est}\`${fc.rebuild_reason ? `；原生提示：${fc.rebuild_reason}` : ''}）`;
+  return [`- 当前范围持有者：${ownerId}`, `- 实际 \`phase_chain\`：${chainText}${extraNote}`, `- \`facts.md\` 归属：${factsLine}`];
+}
 
 /** 按原生 `inputs.acceptance` 绑定及真实可达路径呈现本阶段验收来源，不猜测物理文件或固定投影名。 */
 function acceptanceBasis(root, feature, f) {
@@ -579,7 +596,7 @@ function featureTask(root, feature, action, supplied, knowledge) {
     if (!facts.length) facts = ['契约里还没有知识的适用性事实（knowledge_facts）。'];
     gaps.push(...judged.problems.map(p => `${p}——维护 Feature 的作者处理。`));
   }
-  const front = [];
+  const front = [`- 阶段：${action}（${f.scope === 'frozen' ? '范围已冻结' : '未冻结预览'}）`, ...scopeFrontLines(f, action)];
   const accInfo = f.identity.kind === 'cu' ? acceptanceBasis(root, feature, f) : null;
   if (accInfo) {
     const { accVal, loc } = accInfo;
@@ -590,7 +607,6 @@ function featureTask(root, feature, action, supplied, knowledge) {
       : Array.isArray(f.required_outputs) ? (f.required_outputs.length ? f.required_outputs.map(o => `\`${o}\``).join('、') : '（无显式 requested_results）')
         : `（未取得：${f.required_outputs_reason ?? '原生未返回 required_outputs'}）`;
     front.push(
-      `- 阶段：${action}（${f.scope === 'frozen' ? '范围已冻结' : '未冻结预览'}）`,
       `- 请求产物：${reqText}`,
       `- 验收条件与边界：${loc}；${accVal ? `criteria(${critIds.length}): ${critIds.join('、') || '（无）'}；boundaries(${boundIds.length}): ${boundIds.join('、') || '（无）'}` : '（暂无可列出 ID）'}`,
       `- 适用知识汇总：${frontApplied.length} 条规约（${frontApplied.map(d => `\`${d.source_ref}\``).join('、') || '无'}）、${frontSelected.length} 个模式（${frontSelected.map(d => `\`${d.ref}\``).join('、') || '无'}）`,
@@ -644,9 +660,9 @@ function featureTask(root, feature, action, supplied, knowledge) {
       }
     }
     stageView = { ...(f.spec ?? {}), contracts, acceptance };
-    const statLines = f.identity.kind === 'cu' && action !== 'spec' ? statDelivery(judged, contracts, acceptance) : [];
-    const accLines = ['spec', 'plan'].includes(action) && acceptance && !statLines.includes('验收条目（完整字段）：') ? renderAcceptanceEntries(acceptance) : [];
-    duties.push(...statLines, ...(accLines.length ? ['解析验收条目原文（当前绑定有效条目）：', ...accLines] : []));
+    const statLines = f.identity.kind === 'cu' && action !== 'spec' ? statDelivery(judged, contracts, acceptance, { includeAcceptance: false }) : [];
+    const accLines = ['spec', 'plan'].includes(action) && acceptance ? formatAcceptanceEntries(acceptance) : [];
+    duties.push(...statLines, ...(accLines.length ? ['验收条目（完整字段）：', ...accLines] : []));
     const bridged = [...(acceptance?.criteria ?? []), ...(acceptance?.boundaries ?? [])].filter(c => Array.isArray(c?.knowledge_refs));
     duties.push(...bridged.map(c => `- 验收 \`${c.id}\` 承接 ${c.knowledge_refs.map(r => `\`${r}\``).join('、')}`));
     if (f.assurance === 'degraded') gaps.push('原生阶段解析为 degraded：有能力被裁剪，按原生报告核对本阶段可用的输入。');
@@ -683,7 +699,7 @@ export function knowledgeTaskData(root, { action, audience, blueprint, feature, 
       + '适用的把要求落到承担它的设计对象上，不适用写明本需求里使它不适用的条件；出现候选信号的模式写选与不选；已成立的判断直接承接，不重判。']
     : [`按 \`${page}\` 做本动作；先看本 CU 决定、已选义务及影响当前决策的约束原文与有效出处（必须打开读），其余激活库存在遇争议或追溯时按需查。`
       + '本单位的设计对象碰到了设计里没判过的知识，交设计负责方补判，不在本阶段自定。'];
-  const review = [`对照第 4 块原文核被审对象：相关知识有没有被判断、判断有没有依据、落点是不是真的承担这件事；`
+  const review = [`${cuLocateOnly ? '按第 4 块位置与摘要直接打开相关知识原件' : '对照第 4 块原文'}核被审对象：相关知识有没有被判断、判断有没有依据、落点是不是真的承担这件事；`
     + '索引里没送正文的知识也可能被漏判，有疑点按位置读原文，漏判交设计负责方。'
     + `${blueprint ? `审查要求见 \`${page}\`。` : '判据按本阶段审查清单。'}`];
   const text = [`# 知识任务：${action}（${audience === 'author' ? '作者' : '审查者'}）${task.preview ? '——预览，执行范围未冻结' : ''}`, '',
