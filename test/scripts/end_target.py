@@ -96,7 +96,8 @@ def is_story_to_plan(end_at: dict, start_phase: str = "story") -> bool:
 def observe_native(root: Path, blueprint: str, phases: tuple[str, ...], settle: bool = False,
                    *, story_plan: bool = False,
                    user_choice_evidence: dict | None = None,
-                   feature: str | None = None) -> dict:
+                   feature: str | None = None,
+                   story_initiated: bool = False) -> dict:
     """蓝图、活动施工单位与各阶段的原生事实（只读）。`settle` 时另核执行过的阶段物证仍新鲜（认定到达用，较重）。
     起不来时如实报，不伪造「没有施工单位」。"""
     tmp_path: Path | None = None
@@ -107,8 +108,10 @@ def observe_native(root: Path, blueprint: str, phases: tuple[str, ...], settle: 
                 json.dump(user_choice_evidence, tf, ensure_ascii=False)
                 tmp_path = Path(tf.name)
             extra.extend(["--user-choice-evidence", str(tmp_path)])
-            if feature:
-                extra.extend(["--feature", feature])
+        if feature:
+            extra.extend(["--feature", feature])
+        if story_initiated:
+            extra.append("--story-initiated")
         proc = subprocess.run(["node", str(HERE / "observe_target.mjs"), str(root), blueprint, ",".join(phases),
                                *(["--settle"] if settle else []),
                                *(["--story-plan"] if story_plan else []),
@@ -363,6 +366,8 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
         facts.update(reached=not missing, missing=missing, delivery={"ok": ok, "kind": end_at["delivery"]})
         return facts
     story_missing: list[str] = []
+    story_ok = False
+    raw_story_missing: list[str] = []
     if story_plan:
         story_ok, raw_story_missing = story_delivery(root, features_dir, feature, story_build)
         facts["story_plan_target"] = True
@@ -376,11 +381,27 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
                             *story_missing]
         return facts
     phases = responsible_phases(end_at, start_phase) if end_at["kind"] == "phase" else ()
-    ev_kw = {"user_choice_evidence": user_choice_evidence, "feature": feature} if user_choice_evidence is not None else {}
+    story_initiated = start_phase == "story"
+    ev_kw: dict[str, Any] = {"feature": feature, "story_initiated": story_initiated}
+    if user_choice_evidence is not None:
+        ev_kw["user_choice_evidence"] = user_choice_evidence
     native = observe_native(root, blueprint, phases, story_plan=story_plan, **ev_kw)
     selection = native.get("delivery_selection")
     if isinstance(selection, dict):
         facts["delivery_selection"] = selection
+    selected_id = selection.get("option_id") if isinstance(selection, dict) and selection.get("status") == "determined" else None
+    if selected_id == "submit":
+        if not story_plan:
+            story_ok, raw_story_missing = story_delivery(root, features_dir, feature, story_build)
+        sub_missing = story_submitted(root, features_dir, feature, system_dir) if story_ok else []
+        facts["delivery"] = {"ok": story_ok and not sub_missing, "kind": "submitted",
+                             "missing": [*raw_story_missing, *sub_missing]}
+        facts["blueprint"] = native.get("blueprint")
+        missing = [*list(native.get("problems") or []),
+                   *([f"当前 Story 交付门未通过：{m}" for m in raw_story_missing] if not story_ok else []),
+                   *sub_missing]
+        facts.update(reached=not missing, missing=missing)
+        return facts
     expected_results = (list(selection.get("expected_results") or [])
                         if isinstance(selection, dict) and selection.get("status") == "determined" else None)
     if settle and phases and _all_done(native, phases, story_plan=story_plan, expected_results=expected_results):
@@ -392,6 +413,8 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
     if isinstance(selection, dict) and selection.get("status") == "undetermined":
         facts["scope_undetermined"] = True
         missing.append(f"范围未定：{selection.get('reason') or '无法确定唯一交付范围'}")
+    elif end_at["kind"] == "phase" and selected_id in ("pause", "design_handoff"):
+        missing.append(f"交付选择为「{selection.get('label') or selected_id}」，尚未推进到观察终点 {label(end_at)}")
     bp = native.get("blueprint") or {}
     if bp.get("status") != "ok":
         missing.append(f"蓝图 {blueprint} 原生读不过（{bp.get('status')}）：{'；'.join(bp.get('issues') or [])}")
@@ -408,6 +431,12 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
             if unit["design"]["verdict"] != "constructable":
                 missing.append(f"施工单位 {unit['change_unit_id']} 设计判定为 {unit['design']['verdict']}"
                                f"（{'、'.join(unit['design']['issues']) or '无细项'}）")
+            req_binding = unit.get("requirement_binding")
+            if isinstance(req_binding, dict):
+                row["requirement_binding"] = req_binding
+                if req_binding.get("ok") is False:
+                    for msg in req_binding.get("issues") or ["requirement 绑定校验失败"]:
+                        missing.append(f"施工单位 {unit['change_unit_id']} 的 {msg}")
             scope = unit.get("scope") or {}
             if phases and scope.get("status") != "frozen":
                 missing.append(f"施工单位 {unit['change_unit_id']} 的执行范围"

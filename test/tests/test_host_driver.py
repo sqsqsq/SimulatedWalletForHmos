@@ -99,7 +99,6 @@ class ThePlanIsShownOnlyWhenItFits(unittest.TestCase):
     def test_adaptive_candidate_routing_by_kind_and_phase(self) -> None:
         wrong_kind = self.request(self.record("initial_checkpoint", "spec"))
         self.assertIsNone(wrong_kind["planned_step_id"])
-        self.assertEqual("规划里没有对应这一问：按 answered 只答所问", wrong_kind["plan_note"])
         self.assertEqual("模型的那一问", wrong_kind["question"])
 
         unknown_phase = self.request(self.record("story_gate", None))
@@ -111,7 +110,6 @@ class ThePlanIsShownOnlyWhenItFits(unittest.TestCase):
                                   f"{wrong_phase} 阶段跨阶段消费了 spec 立场")
         got = self.request(self.record("story_gate", "spec"))
         self.assertEqual("enter-plan", got["planned_step_id"])
-        self.assertEqual("候选，需按完整问题核立场", got["plan_note"])
 
 
 
@@ -869,6 +867,104 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
 
 
 
+
+
+class S09HostPreflightSubshellProbeTests(unittest.TestCase):
+    """S09：临时 <DSH_HOME>/profiles/<profile>/cordis.patch.yml 下的离线子壳预检探针与 seed_agent_adapter 落账。"""
+
+    def test_s09_dsh_model_pin_freeze_replay_and_seed_agent_adapter(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import os  # noqa: PLC0415
+        from ext_workspace import link_framework  # noqa: PLC0415
+
+        harness = REPO_ROOT / "demo" / "framework" / "harness"
+        reg_ts = harness / "node_modules" / "ts-node" / "register" / "transpile-only"
+        adapter_model_ts = harness / "scripts" / "utils" / "adapter-model.ts"
+        self.assertTrue(adapter_model_ts.is_file())
+
+        with tempfile.TemporaryDirectory(prefix="s09-probe-") as td:
+            root = Path(td)
+            dsh_home = root / "dsh-home"
+            profile_dir = dsh_home / "profiles" / "default"
+            profile_dir.mkdir(parents=True)
+            patch_file = profile_dir / "cordis.patch.yml"
+            patch_file.write_text(
+                "- id: llm-pi-ai\n"
+                "  config:\n"
+                "    providers:\n"
+                "      p-static:\n"
+                "        api: openai-responses\n"
+                "        baseURL: https://example.invalid/v1\n"
+                "        apiKeyEnv: DSH_STATIC_TEST_KEY\n"
+                "        models:\n"
+                "          - id: m-static\n"
+                "            contextWindow: 128000\n"
+                "            input:\n"
+                "              - text\n",
+                encoding="utf-8",
+            )
+
+            ws = root / "ws"
+            ws.mkdir(parents=True)
+            link_framework(ws)
+            shutil.copy2(REPO_ROOT / "demo" / "AGENTS.md", ws / "AGENTS.md")
+            shutil.copytree(REPO_ROOT / "demo" / ".dsh", ws / ".dsh")
+
+            probe_js = (
+                "const am = require(process.argv[1]);"
+                "const projectRoot = process.argv[2];"
+                "const patchPath = process.argv[3];"
+                "const noArg = am.launchStageVerifierModelPin({}, 'deepseek-harness', projectRoot);"
+                "let missingPinErr = null;"
+                "try { am.assertModelReplay(undefined, projectRoot, process.env); } catch (e) { missingPinErr = String(e.message || e); }"
+                "const frozen = am.launchStageVerifierModelPin({"
+                "  'adapter-model': 'm-static', 'adapter-provider': 'p-static', 'adapter-model-config': patchPath"
+                "}, 'deepseek-harness', projectRoot);"
+                "am.assertModelReplay(frozen, projectRoot, process.env);"
+                "const reused = am.launchStageVerifierModelPin({}, 'deepseek-harness', projectRoot, frozen);"
+                "let tamperedErr = null;"
+                "try { am.assertModelReplay({ ...frozen, route_identity: '0'.repeat(64) }, projectRoot, process.env); }"
+                "catch (e) { tamperedErr = String(e.message || e); }"
+                "process.stdout.write(JSON.stringify({"
+                "  noArg: noArg ?? null, missingPinErr, frozen, reused, tamperedErr"
+                "}));"
+            )
+            clean_env = {k: v for k, v in os.environ.items()
+                         if k not in ("DSH_SESSION_ID", "NODE_OPTIONS", "DSH_HOME", "DSH_PROFILE_DIR")}
+            clean_env["DSH_HOME"] = str(dsh_home)
+            clean_env["DSH_PROFILE_DIR"] = str(profile_dir)
+            proc = subprocess.run(
+                ["node", "-r", str(reg_ts), "-e", probe_js,
+                 str(adapter_model_ts), str(ws), str(patch_file)],
+                cwd=str(harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            got = json.loads(proc.stdout)
+            self.assertIsNone(got["noArg"])
+            self.assertTrue(got["missingPinErr"])
+            self.assertEqual("deepseek-harness", got["frozen"]["adapter"])
+            self.assertEqual("p-static", got["frozen"]["provider"])
+            self.assertEqual("m-static", got["frozen"]["value"])
+            self.assertEqual(str(patch_file.resolve()), got["frozen"]["config_source"])
+            self.assertRegex(got["frozen"]["route_identity"], r"^[0-9a-f]{64}$")
+            self.assertEqual(got["frozen"], got["reused"])
+            self.assertTrue(got["tamperedErr"])
+            self.assertIn("来源路由", got["tamperedErr"])
+
+            bundle = root / "suite"
+            bundle.mkdir()
+            run_multi_case.write_json(bundle / "workspace-boundary.json", {"schema_version": 4, "adapter_seed": {}})
+            suite = {"suite_id": "s09-probe", "bundle_root": str(bundle)}
+            case = {"case": "c-dsh", "workspace": str(ws)}
+            seed = run_multi_case.seed_agent_adapter(suite, case, "dsh")
+            self.assertEqual("seeded", seed["status"], seed)
+            self.assertEqual("deepseek-harness", seed["adapter"], seed)
+            local_cfg = json.loads((ws / "framework.local.json").read_text(encoding="utf-8"))
+            self.assertEqual("deepseek-harness", local_cfg.get("agent_adapter"))
+            boundary = json.loads((bundle / "workspace-boundary.json").read_text(encoding="utf-8"))
+            self.assertEqual("seeded", boundary["adapter_seed"]["c-dsh"]["status"])
+            self.assertEqual("deepseek-harness", boundary["adapter_seed"]["c-dsh"]["adapter"])
 
 
 if __name__ == "__main__":

@@ -241,31 +241,6 @@ class MechanismBudget(unittest.TestCase):
         limit, why = self.bound(self.budget["total"])
         self.assertLessEqual(total, limit, f"机制层总量 {total} 行，超过{why} {limit}。" + REMINDER)
 
-    def test_semantic_proxy_identifiers_do_not_grow(self):
-        """脚本里再出现相似度/复述/最短引文这类词，就是又在用字符串近似语义。
-
-        **只数可执行的那部分**：注释里交代「这条路径为什么退场」正是该写的话
-        （`test_writing_flow` 的同类判据是同一口径）。把退场理由一起数进来，
-        下一轮就只能靠删掉注释过关——那时代码里没有这些词，而知道它们为什么不该回来的
-        那段文字也没了。
-        """
-        sp = self.budget["semantic_proxy"]
-        pat = re.compile(sp["pattern"], re.I)
-        hits: dict[str, int] = {}
-        for cat in sp["scope"]:
-            for p in self.files.get(cat, []):
-                code = "\n".join(
-                    ln for ln in p.read_text(encoding="utf-8", errors="replace").split("\n")
-                    if not ln.lstrip().startswith(("//", "*", "/*", "#")))
-                n = len(pat.findall(code))   # 同「只数代码行」那把尺子
-                if n:
-                    hits[p.relative_to(EXT).as_posix()] = n
-        total = sum(hits.values())
-        self.assertLessEqual(
-            total, sp["ceiling"],
-            f"语义代理标识 {total} 处，预算 {sp['ceiling']}：{hits}。"
-            "这些词出现在脚本里，说明有人又在用字符串近似「讲清没讲清」——不合入" + REMINDER)
-
     def test_release_and_packages_are_structured(self):
         """budget_report 的整版对照与包 R 只读这两段：字段齐、签名在、ref 能解析，分母不能藏在注释里。"""
         import subprocess

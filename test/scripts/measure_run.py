@@ -2506,15 +2506,15 @@ def _classify_send_message_dispatch(prompt: str, prev_role: str, prev_basis: str
         return carrier_role, "经 send_message 续派产品载体"
     if STAGE_REQUEST_RE.search(text):
         return "stage_verifier", "经 send_message 续派原生阶段审查请求"
-    if CARRIER_KEY_RE.search(text) or DISPATCH_REPORT_RE.search(text):
-        role = prev_role if prev_role in ("story_review", "figure_review") else "story_review"
-        return role, "经 send_message 续派带对象标识的审查任务"
-    # 以下为无正式载体头的消息：显式进度询问（不含续派指令）优先判非派发，避免带路径的催问被误计
+    # 无正式载体头的消息：纯进度催问（不含续派指令）优先于路径/报告正则判非派发，避免带已有报告路径的催问被误计
     has_followup_directive = bool(
         STORY_FOLLOWUP_DIRECTIVE_RE.search(text) or QUESTIONING_FOLLOWUP_DIRECTIVE_RE.search(text)
     )
     if PROGRESS_QUERY_RE.search(text) and not has_followup_directive:
         return None, None
+    if CARRIER_KEY_RE.search(text) or DISPATCH_REPORT_RE.search(text):
+        role = prev_role if prev_role in ("story_review", "figure_review") else "story_review"
+        return role, "经 send_message 续派带对象标识的审查任务"
     if prev_role in ("story_review", "figure_review"):
         if STORY_FOLLOWUP_RE.search(text):
             return prev_role, f"经 send_message 续派同一读者复核（{prev_basis or prev_role}）"

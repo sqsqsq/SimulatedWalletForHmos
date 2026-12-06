@@ -1038,11 +1038,21 @@ class NativeDelegationsAreReadByWhatWasSent(unittest.TestCase):
         (self.run_dir / "events.jsonl").write_text(
             json.dumps({"type": "usage", "timestamp": "2026-09-02T10:00:00", "usage": {"context_total": 1}}),
             encoding="utf-8")
-        text = measure_run.render(measure_run.measure(self.run_dir / "events.jsonl", run_dir=self.run_dir))
-        self.assertIn("Story 独审任务 2 个（完整回复 1 个，审查对象 1 个）", text)
+        measured = measure_run.measure(self.run_dir / "events.jsonl", run_dir=self.run_dir)
+        delegations = measured["delegations"]
+        self.assertEqual(2, delegations["story_review_tasks"])
+        self.assertEqual(2, delegations["story_review_replies"])
+        self.assertEqual(1, delegations["story_review_full_replies"])
+        self.assertEqual(1, delegations["story_review_reports_unknown"])
+        text = measure_run.render(measured)
         self.assertIn("取得回复文本 2 个", text)
         self.assertIn("未核证完整报告 1 个", text)
-        self.assertIn("不是任务失败", text)
+
+    def test_progress_query_with_report_path_is_not_counted_as_dispatch(self) -> None:
+        """附带已有报告路径行的普通进度催问不计为新派发。"""
+        msg = "请问进度如何，还要多久完成？\n- 报告路径：`doc/reports/story/AR/abcd/review-original.1.md`"
+        role, reason = measure_run._classify_send_message_dispatch(msg, "story_review", "story_review")
+        self.assertEqual((None, None), (role, reason))
 
 
 class KnowledgeDeliveriesAreReadFromTheTaskOutput(unittest.TestCase):

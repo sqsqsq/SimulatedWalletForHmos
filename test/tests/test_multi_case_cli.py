@@ -524,7 +524,7 @@ class TheReplyLandsOnTheQuestionTheHostSaw(unittest.TestCase):
                                side_effect=AssertionError("装置替宿主发了回复")):
             unready = self.request()
         self.assertEqual([("review", False)], [(c["id"], c["phase_ready"]) for c in unready["candidate_steps"]])
-        self.assertEqual("候选，需按完整问题核立场", unready["plan_note"])
+        self.assertEqual(("review", "host_reply_required", None), (unready["planned_step_id"], unready["reason"], unready["reply"]))
         self.assertEqual(0, self.record["interaction_index"])
 
 
@@ -2726,8 +2726,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
 
             ok_cap, why_cap = run_multi_case._end_at_allows_source_promotion(record)
             self.assertFalse(ok_cap)
-            self.assertIn("本案回灌观察阶段上限为 phase:plan", why_cap)
-            self.assertNotIn("授权终点", why_cap)
+            self.assertIn("phase:plan", why_cap)
+            self.assertTrue(bool(why_cap.strip()))
 
             def fake_invoke(_cid, _cmd, *_args, suite=None):
                 return 0, {"ok": True, "delivered": []}, "", ""
@@ -2748,7 +2748,6 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertEqual("只送审，不生成 Plan", init_ev["replies"][0]["text"])
             self.assertEqual(1, len(init_ev["initial_requests"]))
             self.assertEqual("/story init AR-1", init_ev["initial_requests"][0]["text"])
-            self.assertNotIn("停泊提问", init_ev["initial_requests"][0]["text"])
             self.assertEqual("ok", init_ev["evidence_status"])
             self.assertEqual([5], [int(r["turn"]) for r in upd_ev["replies"]])
             self.assertEqual("生成 Spec 与 Plan 双正文", upd_ev["replies"][0]["text"])

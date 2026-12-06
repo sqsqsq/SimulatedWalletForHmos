@@ -23,11 +23,13 @@ const rawArgs = process.argv.slice(2);
 const [root, blueprintId, phaseList = ''] = rawArgs;
 let settle = false;
 let storyPlan = false;
+let storyInitiated = false;
 let evidenceFile = null;
 let targetFeature = '';
 for (let i = 3; i < rawArgs.length; i += 1) {
   if (rawArgs[i] === '--settle') settle = true;
   else if (rawArgs[i] === '--story-plan') storyPlan = true;
+  else if (rawArgs[i] === '--story-initiated') storyInitiated = true;
   else if (rawArgs[i] === '--user-choice-evidence') { evidenceFile = rawArgs[i + 1] ?? null; i += 1; }
   else if (rawArgs[i] === '--feature') { targetFeature = rawArgs[i + 1] ?? ''; i += 1; }
 }
@@ -44,29 +46,71 @@ const out = { blueprint_id: blueprintId, blueprint: null, units: [], problems: [
 
 function resolveDeliverySelection(evidence, options, { remote = false } = {}) {
   if (evidence == null) return null;
-  const fail = (source, reason) => ({ status: 'undetermined', option_id: null, label: null, phases: [], expected_results: [], source, reason });
+  const fail = (source, reason, extra = {}) => ({
+    status: 'undetermined', option_id: null, label: null,
+    phases: [], expected_results: [], source, reason, ...extra,
+  });
   if (evidence.replies_status === 'unknown') return fail('none', '同段答复存在归属未知项，范围未定');
   const active = options.filter(o => remote || !o.remote_only);
+  const replies = Array.isArray(evidence.replies) ? evidence.replies : [];
   const isGate = p => {
     const t = String(p ?? '');
     const hits = options.filter(o => t.includes(o.label)).length;
     return /交付选择|交付门|停等表/.test(t) || hits >= 2 || (/(?:后续目标|往哪走|接下来|选定)/.test(t) && hits >= 1);
   };
-  const gate = (Array.isArray(evidence.replies) ? evidence.replies : []).filter(r => isGate(r?.prompt));
-  const [src, text, why] = gate.length ? ['reply', gate[gate.length - 1]?.text, '交付门答复无法唯一映射到交付选项']
-    : evidence.initial_request_status === 'ok' && evidence.initial_requests?.length === 1 ? ['initial_request', evidence.initial_requests[0]?.text, '初始请求未明确唯一交付范围']
-    : ['none', null, '缺少可核实的交付选择或初始请求证据'];
-  if (text === null) return fail(src, why);
-  const cleaned = String(text).replace(/(?:不生成|不做|不用|不要|无需|非|不走|不进|不进入)\s*[A-Za-z0-9_.\u4e00-\u9fa5-]+/g, '');
-  const hits = active.filter(o => cleaned.includes(o.label) || (o.id === 'submit' && /只?送审|仅送审|送审归档/.test(cleaned)));
-  if (hits.length > 1) return fail(src, why);
-  if (hits.length === 1) return { status: 'determined', option_id: hits[0].id, label: hits[0].label, phases: [...(hits[0].phases ?? [])], expected_results: [...(hits[0].expected_results ?? [])], source: src };
-  const typed = /typed[- ]?only|只要(?:原生)?机器(?:阶段)?结果|不要正文/i.test(cleaned);
-  const spec = /(?:只要|只做|仅|授权)\s*spec(?:\.md)?|\bspec\.md\b/i.test(cleaned);
-  const plan = /(?:只要|只做|仅|授权)\s*plan(?:\.md)?|\bplan\.md\b/i.test(cleaned);
-  if (/双正文|Spec\s*[与和及+]\s*Plan/i.test(cleaned) || (spec && plan)) return { status: 'determined', option_id: 'spec_plan', label: '实现方案', phases: ['spec', 'plan'], expected_results: typed ? [] : ['spec.md', 'plan.md'], source: src };
-  if (spec || plan) return { status: 'determined', option_id: spec ? 'spec_only' : 'plan_only', label: spec ? '只要 Spec' : '只要 Plan', phases: [spec ? 'spec' : 'plan'], expected_results: typed ? [] : [spec ? 'spec.md' : 'plan.md'], source: src };
-  return fail(src, why);
+  const gate = replies.filter(r => isGate(r?.prompt));
+  const lastGate = gate.length ? gate[gate.length - 1] : null;
+  const singleInit = !lastGate && evidence.initial_request_status === 'ok'
+    && Array.isArray(evidence.initial_requests) && evidence.initial_requests.length === 1
+    ? evidence.initial_requests[0] : null;
+
+  if (evidence.host_delivery_decision && typeof evidence.host_delivery_decision === 'object') {
+    const dec = evidence.host_delivery_decision;
+    const verbatim = {
+      ...(lastGate?.prompt != null ? { prompt: lastGate.prompt } : {}),
+      ...((lastGate?.text ?? singleInit?.text) != null ? { text: String(lastGate?.text ?? singleInit?.text) } : {}),
+    };
+    if (dec.status === 'undetermined') {
+      return fail(dec.source || 'host_delivery_decision', dec.reason || '主持核定交付范围未定', verbatim);
+    }
+    const opt = active.find(o => o.id === dec.option_id);
+    if (!opt) {
+      return fail('host_delivery_decision', `主持交付裁定 option_id「${dec.option_id ?? ''}」不在当前可用合同选项中`, verbatim);
+    }
+    return {
+      status: 'determined',
+      option_id: opt.id,
+      label: typeof dec.label === 'string' && dec.label.trim() ? dec.label.trim() : opt.label,
+      phases: Array.isArray(dec.phases) ? [...dec.phases] : [...(opt.phases ?? [])],
+      expected_results: Array.isArray(dec.expected_results) ? [...dec.expected_results] : [...(opt.expected_results ?? [])],
+      source: dec.source || 'host_delivery_decision',
+    };
+  }
+
+  const [src, rawPrompt, rawText, why] = lastGate
+    ? ['reply', lastGate.prompt ?? null, lastGate.text ?? null, '交付门答复未精确对应合同交付选项']
+    : singleInit
+      ? ['initial_request', null, singleInit.text ?? null, '初始请求未精确对应合同交付选项']
+      : ['none', null, null, '缺少可核实的交付选择或初始请求证据'];
+  if (rawText === null || rawText === undefined) {
+    return fail(src, why, { ...(rawPrompt != null ? { prompt: rawPrompt } : {}) });
+  }
+  const normalized = String(rawText).trim().replace(/[。．.!！\s]+$/, '');
+  const matched = active.filter(o => normalized === o.label || normalized === o.id);
+  if (matched.length === 1) {
+    return {
+      status: 'determined',
+      option_id: matched[0].id,
+      label: matched[0].label,
+      phases: [...(matched[0].phases ?? [])],
+      expected_results: [...(matched[0].expected_results ?? [])],
+      source: src,
+    };
+  }
+  return fail(src, why, {
+    ...(rawPrompt != null ? { prompt: rawPrompt } : {}),
+    text: String(rawText),
+  });
 }
 
 if (evidenceFile) {
@@ -296,6 +340,37 @@ if (read.status === 'ok' && read.admitted) {
   const { resolveEffectiveScopeSource, loadAuthoritativeRunEvents } = native.module('scripts/utils/goal-run-creation.ts');
   const helper = { currentFeatureScopeTransfer };
   const envRunId = process.env.MAISON_GOAL_RUN_ID?.trim() || undefined;
+
+  let storyFlowRegistered = false;
+  let expectedStoryRel = null;
+  let expectedStorySha = null;
+  let expectedStoryTrimmed = null;
+  if (storyInitiated) {
+    const { relFeaturesDir } = native.module('config.ts');
+    const { featureRelativePath } = native.module('scripts/utils/feature-identity.js');
+    const featuresRel = relFeaturesDir(native.root);
+    const featureName = targetFeature || blueprintId;
+    const featureRel = featureRelativePath(featureName);
+    const flowFile = path.join(native.root, featuresRel, featureRel, 'AR', 'story-src', 'story-flow.json');
+    if (fs.existsSync(flowFile)) {
+      try {
+        const flowDoc = JSON.parse(fs.readFileSync(flowFile, 'utf-8').replace(/^\ufeff/, ''));
+        if (flowDoc && (flowDoc.status === 'story_written' || flowDoc.status === 'archived')) {
+          storyFlowRegistered = true;
+          expectedStoryRel = `${featuresRel}/${featureRel}/AR/story.md`.replace(/\\/g, '/');
+          const storyAbs = path.join(native.root, expectedStoryRel);
+          if (fs.existsSync(storyAbs)) {
+            const buf = fs.readFileSync(storyAbs);
+            expectedStorySha = crypto.createHash('sha256').update(buf).digest('hex');
+            expectedStoryTrimmed = buf.toString('utf-8').replace(/^\ufeff/, '').trim();
+          }
+        }
+      } catch {
+        // story-flow.json unreadable is reported by story_delivery
+      }
+    }
+  }
+
   for (const unit of read.units ?? []) {
     const loaded = cuPath.loadCanonicalChangeUnit(native.root, blueprintId, unit.change_unit_id);
     const design = gate.validateChangeUnitDesign(native.root, loaded.changeUnit);
@@ -303,10 +378,11 @@ if (read.status === 'ok' && read.admitted) {
       design: { verdict: String(design.verdict), issues: (design.issues ?? []).map(i => i.id) }, scope: null, phases: {} };
     if (phases.length) {
       let source;
+      let record = null;
       let events = [];
       let frozenAt = null;
       try {
-        const record = readFeatureFrozenScope(native.root, unit.feature_id);
+        record = readFeatureFrozenScope(native.root, unit.feature_id);
         frozenAt = record?.frozen_at ?? null;
         const runId = resolveUnitRunId(helper, unit.feature_id, record, envRunId);
         source = resolveEffectiveScopeSource(native.root, unit.feature_id, runId);
@@ -318,6 +394,63 @@ if (read.status === 'ok' && read.admitted) {
         row.scope = { status: 'frozen', source: source.source, ...(source.run_id ? { run_id: source.run_id } : {}),
           phase_chain: source.scope.phase_chain,
           requested_results: Array.isArray(source.scope.requested_results) ? [...source.scope.requested_results] : [] };
+        const nonConstruct = out.delivery_selection?.status === 'determined'
+          && ['submit', 'pause', 'design_handoff'].includes(out.delivery_selection.option_id);
+        if (storyFlowRegistered && !nonConstruct) {
+          const reqIssues = [];
+          let boundPaths = [];
+          let boundSha256s = [];
+          if (!expectedStorySha) {
+            reqIssues.push(`已登记 Story 文件缺失或不可读（${expectedStoryRel}）`);
+          } else if (source.source === 'feature') {
+            try {
+              const { featureRequirementBinding, featureScopeCandidateFingerprint } = native.module('scripts/utils/feature-track.ts');
+              if (record && featureScopeCandidateFingerprint(native.root, unit.feature_id) !== record.candidate_fingerprint) {
+                reqIssues.push('CU 候选与冻结范围指纹不一致，无法核实 requirement 绑定');
+              } else {
+                const binding = featureRequirementBinding(native.root, unit.feature_id);
+                const deps = Array.isArray(binding.dependencies) ? binding.dependencies : [];
+                boundPaths = deps.map(d => path.relative(native.root, path.resolve(native.root, d.path)).replace(/\\/g, '/'));
+                boundSha256s = deps.map(d => d.sha256 ?? null);
+                if (!boundPaths.length || boundPaths.some(p => p !== expectedStoryRel)) {
+                  reqIssues.push(`CU 冻结 requirement 绑定路径（${boundPaths.join(', ') || '空'}）与已登记 Story（${expectedStoryRel}）不一致`);
+                } else if (!deps.every(d => d.exists && d.sha256 === expectedStorySha)) {
+                  reqIssues.push(`CU 冻结 requirement 绑定摘要与磁盘 ${expectedStoryRel} 真实字节不一致`);
+                }
+                if (Array.isArray(binding.source_refs) && binding.source_refs.length
+                    && binding.source_refs.some(r => String(r).replace(/\\/g, '/') !== expectedStoryRel)) {
+                  reqIssues.push(`CU requirement source_refs（${binding.source_refs.join(', ')}）与 ${expectedStoryRel} 不一致`);
+                }
+              }
+            } catch (e) {
+              reqIssues.push(`CU 缺少可核验的冻结 requirement 绑定：${String(e?.message ?? e)}`);
+            }
+          } else if (source.source === 'run') {
+            try {
+              const { loadGoalManifestFromRun } = native.module('scripts/utils/goal-manifest.ts');
+              const manifest = loadGoalManifestFromRun(native.root, source.run_id, { feature: unit.feature_id });
+              boundPaths = Array.isArray(manifest.requirement_source_files)
+                ? manifest.requirement_source_files.map(s => String(s).replace(/\\/g, '/')) : [];
+              if (!boundPaths.length || boundPaths.some(p => p !== expectedStoryRel)) {
+                reqIssues.push(`CU 所属 run（${source.run_id}）requirement_source_files（${boundPaths.join(', ') || '空'}）与已登记 Story（${expectedStoryRel}）不一致`);
+              } else if (typeof manifest.requirement !== 'string'
+                  || manifest.requirement.replace(/^\ufeff/, '').trim() !== expectedStoryTrimmed) {
+                reqIssues.push(`CU 所属 run（${source.run_id}）冻结 requirement 内容与磁盘 ${expectedStoryRel} 真实字节不一致`);
+              }
+            } catch (e) {
+              reqIssues.push(`读取 CU 所属 run（${source.run_id}）requirement 绑定失败：${String(e?.message ?? e)}`);
+            }
+          }
+          row.requirement_binding = {
+            ok: reqIssues.length === 0,
+            expected_path: expectedStoryRel,
+            expected_sha256: expectedStorySha,
+            bound_paths: boundPaths,
+            ...(boundSha256s.length ? { bound_sha256s: boundSha256s } : {}),
+            issues: reqIssues,
+          };
+          if (reqIssues.length) row.issues = reqIssues;
+        }
         for (const phase of phases) {
           row.phases[phase] = phaseFacts(native, unit.feature_id, unit.path, source.scope, phase, source.run_id ?? undefined, events, frozenAt);
         }

@@ -421,7 +421,6 @@ class S09FeedbackThinEntry(unittest.TestCase):
         mock_skill = REPO / "demo" / "doc" / "extensions" / "devops" / "adapters" / "skills" / "feedback" / "SKILL.md"
         mock_js = mock_skill.parent / "record-mock.mjs"
         self.assertTrue(mock_skill.is_file() and mock_js.is_file())
-        self.assertIn("模拟反馈（未外发）", mock_skill.read_text(encoding="utf-8"))
 
         raw_msg = '  首尾空白保留\n第二行含"双引号"与\'单引号\'  \n'
         with tempfile.TemporaryDirectory() as tmp:

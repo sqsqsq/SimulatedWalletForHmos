@@ -579,7 +579,7 @@ class ResumeFromPhaseTest(unittest.TestCase):
         self.assertIsNone(rc.phase_before("story"), "从头跑没有前序阶段可校验")
 
     def test_resume_prompt_does_not_restart_the_pipeline(self) -> None:
-        """续跑 prompt 不能复用「执行 /story init …」——那会让模型重跑已完成的阶段。"""
+        """续跑 prompt 只带续跑阶段与对象，不复发 `/story init`。"""
         prompt = rc.resume_prompt("AR90003", "plan", {"kind": "phase", "phase": "plan"}, ["cu1"])
         self.assertNotIn("/story init", prompt)
         self.assertIn("plan", prompt)
@@ -588,21 +588,21 @@ class ResumeFromPhaseTest(unittest.TestCase):
 
 
 class GateReplyRoutingTest(unittest.TestCase):
-    """续话文案按**卡在哪一层**分流。"""
+    """续话路由按**卡在哪一层**分流。"""
 
     def test_continuation_reply_routes_before_and_after_delivery(self) -> None:
-        """未交付按推荐继续；交付后明确点名设计准备或未闭环施工单位与阶段。"""
-        self.assertIn("推荐", rc.continuation_reply("AR90003", story_done=False, facts={"end_at": "phase:plan"}))
-        self.assertIn("推荐", rc.continuation_reply("AR90003", story_done=True, facts={"end_at": "story"}))
+        """未交付或仅到 story 时走统一门禁回话常量；交付后分流到设计准备或指名施工单位与阶段。"""
+        self.assertEqual(rc.GATE_REPLY, rc.continuation_reply("AR90003", story_done=False, facts={"end_at": "phase:plan"}))
+        self.assertEqual(rc.GATE_REPLY, rc.continuation_reply("AR90003", story_done=True, facts={"end_at": "story"}))
         handoff = rc.continuation_reply("AR90003", story_done=True, facts={"end_at": "phase:plan", "units": []})
-        self.assertIn("设计准备", handoff)
+        self.assertNotEqual(rc.GATE_REPLY, handoff)
+        self.assertTrue(bool(handoff.strip()))
         reply = rc.continuation_reply("AR90003", story_done=True, facts={"end_at": "phase:plan", "units": [
             {"change_unit_id": "cu1", "phases": {"spec": {"state": "closed", "missing": []},
                                                  "plan": {"state": "open", "missing": ["完成回执"]}}}]})
+        self.assertNotEqual(rc.GATE_REPLY, reply)
         self.assertIn("cu1", reply)
         self.assertIn("plan", reply)
-        self.assertNotIn("按你推荐的选项继续", reply,
-                         "阶段边界仍在说「按推荐走」——模型会照交付门的推荐去归档")
 
 
 

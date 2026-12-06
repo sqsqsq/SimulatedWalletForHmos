@@ -1482,3 +1482,141 @@ class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
             self.assertTrue(rc._resolution_applies_to_segment(res, run_id=ctx["run_id"], segment="update"))
             self.assertFalse(rc._resolution_applies_to_segment(res, run_id=ctx["run_id"], segment="initial"))
 
+
+class S19CheckpointSegmentAndUserChoiceTests(S08MultiCaseIndependentResumeAndIsolationTests):
+    """2.0.9 S19：point/segment 强绑定拒签、checkpoint 冻结 user-choice-evidence.json 与仅 update 污染保干净 initial 源码晋升。"""
+
+    def test_s19_point_segment_mismatch_rejected_and_user_choice_evidence_frozen(self) -> None:
+        ctx = self._setup_suite("s19-cp-seg", run_id="run-s19")
+        (ctx["run_dir"] / "cli-runtime/cr-1").mkdir(parents=True)
+        (ctx["run_dir"] / "cli-runtime/cr-1/request.json").write_text(
+            json.dumps({"cli": "opencode", "prompt": "/story init AR-S08", "session_id": None}), encoding="utf-8",
+        )
+        (ctx["run_dir"] / "cli-runtime/cr-1/run.json").write_text(
+            json.dumps({"created_at": "2026-12-06T01:00:00+00:00"}), encoding="utf-8",
+        )
+        obs_path = ctx["suite_dir"] / "cases/case-a/observations.jsonl"
+        obs_path.write_text(
+            json.dumps({
+                "kind": "interaction_reply", "result": "accepted", "run_id": "run-s19",
+                "turn": 1, "segment": "initial",
+                "prompt": "交付门通过，请选择后续目标：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进",
+                "text": "实现方案", "deliver": [],
+            }, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        _load_s, _invoke = self._run_case_patches(ctx)
+        with unittest.mock.patch.dict(rmc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(ctx["suite_dir"])}), \
+                unittest.mock.patch.object(rmc, "OUT_ROOT", ctx["suite_dir"]), \
+                unittest.mock.patch.object(rmc, "FEATURES_ROOT", ctx["promo_dir"]), \
+                unittest.mock.patch.object(rmc, "load_suite", side_effect=_load_s), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                unittest.mock.patch.object(rmc, "run_pointer_state", side_effect=lambda _c, _r=None: json.loads((ctx["run_dir"] / "state.json").read_text(encoding="utf-8"))), \
+                unittest.mock.patch.object(rmc, "capture_native_sessions", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "invoke_case", side_effect=_invoke), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            # 1) initial 段错绑 update → run_multi_case 与 run_case 双双拒签
+            self.assertEqual(1, rmc.command_checkpoint(ctx["suite_id"], "case-a", "update"))
+            self.assertFalse((ctx["run_dir"] / "checkpoints/update").exists())
+            with unittest.mock.patch.object(rc, "REPO_ROOT", ctx["ws"]), \
+                    unittest.mock.patch.object(rc, "_load_case", return_value=({"feature": ctx["feat"]}, ctx["run_dir"], ctx["feat"])):
+                self.assertEqual(1, rc.cmd_checkpoint("case-a", "update"))
+                self.assertEqual(1, rc.cmd_checkpoint("case-a", "initial", expected_segment="update"))
+
+            # 2) 正确 initial 签发 → 冻结 user-choice-evidence.json 并纳入 manifest
+            self.assertEqual(0, rmc.command_checkpoint(ctx["suite_id"], "case-a", "initial"))
+
+        rev_dir = ctx["run_dir"] / "checkpoints/initial.review"
+        uce_path = rev_dir / "user-choice-evidence.json"
+        self.assertTrue(uce_path.is_file())
+        uce_doc = json.loads(uce_path.read_text(encoding="utf-8"))
+        self.assertEqual("run-s19", uce_doc["run_id"])
+        self.assertEqual("initial", uce_doc["segment"])
+        self.assertEqual("实现方案", uce_doc["replies"][0]["text"])
+        self.assertEqual("/story init AR-S08", uce_doc["initial_requests"][0]["text"])
+
+        man_path = rev_dir / "manifest.json"
+        orig_man_bytes = man_path.read_bytes()
+        man = json.loads(orig_man_bytes.decode("utf-8"))
+        self.assertEqual("initial", man["point"])
+        self.assertEqual("initial", man["segment"])
+        self.assertIn("user-choice-evidence.json", man["files"])
+
+        suite_doc = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+        rec_a = suite_doc["case_states"]["case-a"]
+        with unittest.mock.patch.object(rc, "REPO_ROOT", ctx["ws"]):
+            ok_chk = rc.verify_checkpoint_bundle(ctx["run_dir"] / "checkpoints", "initial", suite_record=rec_a, require_suite_registration=True)
+            self.assertTrue(ok_chk["ok"], ok_chk)
+
+            # 3) 篡改 user-choice-evidence.json（即使重算 files 摘要也不容段不符）或 manifest segment → verify 拒签
+            orig_uce_bytes = uce_path.read_bytes()
+            try:
+                bad_uce = {**uce_doc, "segment": "update"}
+                bad_uce_bytes = (json.dumps(bad_uce, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                uce_path.write_bytes(bad_uce_bytes)
+                bad_man = {**man, "files": {**man["files"], "user-choice-evidence.json": hashlib.sha256(bad_uce_bytes).hexdigest()}}
+                man_path.write_bytes((json.dumps(bad_man, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+                bad_chk = rc.verify_checkpoint_bundle(ctx["run_dir"] / "checkpoints", "initial", suite_record=rec_a)
+                self.assertFalse(bad_chk["ok"])
+                self.assertTrue(any("user-choice-evidence.json" in e for e in bad_chk["errors"]), bad_chk["errors"])
+            finally:
+                uce_path.write_bytes(orig_uce_bytes)
+                man_path.write_bytes(orig_man_bytes)
+
+    def test_s19_update_only_contamination_blocks_update_promotion_and_keeps_clean_initial_source_promotion(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="s19-src-promo-") as td:
+            root = Path(td)
+            demo = root / "demo"
+            (demo / "02-Feature/WalletMain").mkdir(parents=True)
+            (demo / "02-Feature/WalletMain/app.ts").write_text("export const v = 0;\n", encoding="utf-8")
+            ws = root / "ws"
+            (ws / "02-Feature/WalletMain").mkdir(parents=True)
+            (ws / "02-Feature/WalletMain/app.ts").write_text("export const v = 1;\n", encoding="utf-8")
+            (ws / "doc/features/AR-S19").mkdir(parents=True)
+            (ws / "doc/features/AR-S19/story.md").write_text("# story\n", encoding="utf-8")
+            bundle = root / "bundle"
+            (bundle / "cases/c1/run-1").mkdir(parents=True)
+            baseline_path = bundle / "cases/c1/workspace-baseline.json"
+            rmc.write_json(baseline_path, rmc.snapshot_workspace_sources(ws))
+            # 改写 workspace 源码使 changed=["02-Feature/WalletMain/app.ts"]
+            (ws / "02-Feature/WalletMain/app.ts").write_text("export const v = 2;\n", encoding="utf-8")
+
+            auth_ref = root / "promo-auth.json"
+            auth_ref.write_text(json.dumps({
+                "suite_id": "s19-src", "case": "c1", "run_id": "run-1",
+                "allowed_paths": ["02-Feature/WalletMain/app.ts"],
+            }), encoding="utf-8")
+            suite = {
+                "suite_id": "s19-src", "bundle_root": str(bundle),
+                "main_source_baseline": rmc.snapshot_workspace_sources(demo),
+            }
+            common = {
+                "case": "c1", "feature": "AR-S19", "run_id": "run-1",
+                "workspace": str(ws), "workspace_baseline": str(baseline_path),
+                "end_at": "phase:coding", "effective_end_at": "phase:coding",
+                "status": "finished", "closure": {"target_closed": True},
+                "isolation": {"contaminated": True, "contaminated_segments": ["update"], "pending_host_check": []},
+                "host_isolation_resolution": {
+                    "disposition": "confirmed_contaminated", "formal_scoring_allowed": False,
+                    "run_id": "run-1", "contaminated_segments": ["update"],
+                },
+            }
+            features_root = root / "features"
+            with unittest.mock.patch.object(rmc, "DEMO_ROOT", demo), \
+                    unittest.mock.patch.object(rmc, "FEATURES_ROOT", features_root), \
+                    unittest.mock.patch.object(rmc, "run_pointer_state", return_value=None):
+                # 1) update 段晋升 → 严格拒晋（blocked_contaminated）
+                rec_upd = {**common, "after_initial": "update", "resumed_update": {"text": "upd"},
+                           "checkpoints": {"initial": {"path": "x"}}}
+                res_upd = rmc.promote_case_workspace(suite, rec_upd, source_promotion_refs=[str(auth_ref)])
+                self.assertEqual("blocked_contaminated", res_upd["source_promotion"]["status"], res_upd)
+
+                # 2) initial 段干净（仅 update 段在案上标污染）→ 保留干净 initial 的源码晋升权
+                rec_init = {**common, "after_initial": "update", "checkpoints": {"initial": {"path": "x"}}}
+                res_init = rmc.promote_case_workspace(suite, rec_init, source_promotion_refs=[str(auth_ref)])
+                self.assertEqual("promoted", res_init["status"], res_init)
+                self.assertEqual("authorized", res_init["source_promotion"]["status"], res_init)
+                self.assertEqual("export const v = 2;\n", (demo / "02-Feature/WalletMain/app.ts").read_text(encoding="utf-8"))
+
+

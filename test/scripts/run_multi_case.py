@@ -3389,6 +3389,31 @@ def finalize_suite_status(suite: dict[str, Any]) -> str:
     return "finished"
 
 
+def _summarize_user_choice_evidence(ev: Any) -> dict[str, Any] | None:
+    """主持控制/汇总视图用的当段用户抉择摘要；来源不可用或归段不明时如实显示，不回退更早请求。"""
+    if not isinstance(ev, dict):
+        return None
+    return {
+        "run_id": ev.get("run_id"),
+        "segment": ev.get("segment"),
+        "evidence_status": ev.get("evidence_status"),
+        "replies_status": ev.get("replies_status"),
+        "initial_request_status": ev.get("initial_request_status"),
+        "reply_count": len(ev.get("replies") or []),
+        "initial_request_count": len(ev.get("initial_requests") or []),
+        "replies": [
+            {"turn": r.get("turn"), "segment": r.get("segment"), "prompt": r.get("prompt"), "text": r.get("text")}
+            for r in (ev.get("replies") or []) if isinstance(r, dict)
+        ],
+        "initial_requests": [
+            {"source": r.get("source"), "text": r.get("text")}
+            for r in (ev.get("initial_requests") or []) if isinstance(r, dict)
+        ],
+        **({"unknown_replies": list(ev["unknown_replies"])} if ev.get("unknown_replies") else {}),
+        **({"unknown_reasons": list(ev["unknown_reasons"])} if ev.get("unknown_reasons") else {}),
+    }
+
+
 def summary(suite: dict[str, Any]) -> dict[str, Any]:
     counts: dict[str, int] = {}
     for record in suite["case_states"].values():
@@ -3427,6 +3452,9 @@ def summary(suite: dict[str, Any]) -> dict[str, Any]:
                 "target_closed": (record.get("closure") or {}).get("target_closed"),
                 "reading": (record.get("closure") or {}).get("reading"),
                 "target_complete": (record.get("closure") or {}).get("target_complete"),
+                "delivery_selection": (record.get("closure") or {}).get("delivery_selection"),
+                "user_choice_evidence": _summarize_user_choice_evidence(
+                    (record.get("closure") or {}).get("user_choice_evidence")),
                 "phase_source": record.get("phase_source"),
                 "phase_observed_at": record.get("phase_observed_at"),
                 "story_done_at": record.get("story_done_at"),
@@ -3770,8 +3798,9 @@ def _host_confirmed_contaminated(record: dict[str, Any], *, run_id: str | None =
 
 
 def _effective_isolation(record: dict[str, Any], *, base_iso: dict[str, Any] | None = None,
-                         run_id: str | None = None) -> dict[str, Any]:
+                         run_id: str | None = None, segment: str | None = None) -> dict[str, Any]:
     """合并同一 run 的实时/回放扫描结果与宿主已确认污染登记，防止后续正常刷新冲掉宿主裁定。"""
+    import run_case as rc  # noqa: PLC0415
     iso = dict(base_iso if base_iso is not None else (record.get("isolation") or {}))
     res = _host_confirmed_contaminated(record, run_id=run_id)
     if res:
@@ -3779,17 +3808,21 @@ def _effective_isolation(record: dict[str, Any], *, base_iso: dict[str, Any] | N
         for seg in list(res.get("contaminated_segments") or []) or [current_segment(record)]:
             if seg and seg not in segs:
                 segs.append(seg)
-        iso["contaminated"] = True
         iso["contaminated_segments"] = segs
-        iso["host_confirmed_contaminated"] = True
-        iso["formal_scoring_allowed"] = False
+        if segment is None or rc.isolation_applies_to_segment(res, segment=segment, run_id=str(run_id or record.get("run_id") or "")):
+            iso["contaminated"] = True
+            iso["host_confirmed_contaminated"] = True
+            iso["formal_scoring_allowed"] = False
+    if segment is not None:
+        iso["contaminated"] = rc.isolation_applies_to_segment(iso, segment=segment)
     return iso
 
 
 def _isolation_action_block(record: dict[str, Any]) -> str | None:
-    """当单案存在隔离污染或未核实隔离访问时返回阻断说明，禁止直接继续答复或续更。"""
+    """当单案当前段存在隔离污染或未核实隔离访问时返回阻断说明，禁止直接继续答复或续更。"""
+    import run_case as rc  # noqa: PLC0415
     iso = _effective_isolation(record)
-    if bool(iso.get("contaminated")):
+    if rc.isolation_applies_to_segment(iso, segment=current_segment(record)):
         return "当前 Case 已确认隔离污染，禁止继续答复或续更（须保全现场且不进入正式评分）"
     action = derive_case_action(record)
     if action == "preserve_contaminated":
@@ -3802,13 +3835,11 @@ def _isolation_action_block(record: dict[str, Any]) -> str | None:
 
 def derive_case_action(record: dict[str, Any]) -> str:
     """从单案的真实运行状态、等待类型、聚合终点、隔离边界与检查点派生逐案下一动作。"""
+    import run_case as rc  # noqa: PLC0415
     status = str(record.get("status") or "")
     iso = _effective_isolation(record)
     seg = current_segment(record)
-    segs = list(iso.get("contaminated_segments") or [])
-    contaminated_here = bool(iso.get("contaminated")) and (
-        not segs or "whole" in segs or seg in segs
-    )
+    contaminated_here = rc.isolation_applies_to_segment(iso, segment=seg)
     if contaminated_here and (status not in TERMINAL_STATUS or not record.get("contamination_acknowledged")):
         return "preserve_contaminated"
     if not contaminated_here and _pending_host_check_count(record) > 0 and not _pending_host_check_resolved(record):
@@ -3953,6 +3984,8 @@ def control_payload(suite: dict[str, Any], *,
                 "target_missing": list(closure.get("target_missing") or []),
                 "delivery": closure.get("delivery"),
                 "story_plan_target": closure.get("story_plan_target"),
+                "delivery_selection": closure.get("delivery_selection"),
+                "user_choice_evidence": _summarize_user_choice_evidence(closure.get("user_choice_evidence")),
             } if closure else None,
             "isolation": record.get("isolation"),
             "pending_host_check_count": pending_count,
@@ -4488,6 +4521,22 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
         expected_turn = (record.get("last_awaiting") or {}).get("turn")
     expected_kind = str((disk_state.get("awaiting_kind") if isinstance(disk_state, dict) and disk_state else None)
                         or state.get("awaiting_kind") or (record.get("last_awaiting") or {}).get("kind") or "").strip() or None
+    expected_segment = current_segment(record)
+    disk_seg = str((disk_state.get("checkpoint_stage") if isinstance(disk_state, dict) and disk_state else None) or "").strip()
+    seg_mismatch: str | None = None
+    if point != expected_segment:
+        seg_mismatch = f"检查点 point（{point}）与当前真实段（{expected_segment}）不一致，拒绝签发"
+    elif disk_seg and disk_seg != point:
+        seg_mismatch = f"检查点 point（{point}）与磁盘 state.checkpoint_stage（{disk_seg}）不一致，拒绝签发"
+    elif expected_kind in ("initial_checkpoint", "update_checkpoint") and expected_kind != f"{point}_checkpoint":
+        seg_mismatch = f"检查点 point（{point}）与等待类型（{expected_kind}）不一致，拒绝签发"
+    if seg_mismatch:
+        payload = {"ok": False, "error": seg_mismatch}
+        record["last_error"] = {"error": seg_mismatch}
+        append_event(suite, "case_checkpoint", case=case_id, point=point, returncode=1)
+        save_suite(path / "suite.json", suite)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
     if run_dir is not None and _long(run_dir).is_dir():
         import run_case as rc  # noqa: PLC0415
         cur_status = str((disk_state.get("status") if isinstance(disk_state, dict) and disk_state else None)
@@ -4517,6 +4566,7 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
         extra_args.extend(["--expected-turn", str(expected_turn)])
     if expected_kind:
         extra_args.extend(["--expected-awaiting-kind", expected_kind])
+    extra_args.extend(["--expected-segment", point])
     try:
         returncode, payload, stdout, stderr = invoke_case(
             case_id, "checkpoint", "--point", point, *extra_args, suite=suite)
@@ -4538,7 +4588,7 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
                         "contaminated_segments": list(iso.get("contaminated_segments") or []),
                         "confirmed_count": len(iso.get("confirmed_findings") or []),
                         "pending_host_check_count": len(iso.get("pending_host_check") or []),
-                    }, run_id=str(payload.get("run_id") or record.get("run_id") or ""))
+                    }, run_id=str(payload.get("run_id") or record.get("run_id") or ""), segment=point)
                 except Exception as exc:  # noqa: BLE001
                     iso_summary = {"error": str(exc)}
         record.setdefault("checkpoints", {})[point] = {
@@ -5343,12 +5393,13 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
                 iso = measure_run.scan_events_isolation(run_dir / "events.jsonl", run_dir)
             except Exception:  # noqa: BLE001
                 pass
+        import run_case as rc  # noqa: PLC0415
         cur_rid = str(record.get("run_id") or "")
-        iso = _effective_isolation(record, base_iso=iso, run_id=cur_rid)
+        iso = _effective_isolation(record, base_iso=iso, run_id=cur_rid, segment=segment)
+        seg_contaminated = rc.isolation_applies_to_segment(iso, segment=segment)
         raw_pending = list(iso.get("pending_host_check") or [])
         pending_unresolved = False
-        if raw_pending and not iso.get("contaminated"):
-            import run_case as rc  # noqa: PLC0415
+        if raw_pending and not seg_contaminated:
             res = record.get("host_isolation_resolution")
             sig = rc._pending_isolation_signature(cur_rid, len(raw_pending), raw_pending)
             pending_unresolved = not (
@@ -5362,7 +5413,7 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
             source_promotion_refs, str(suite.get("suite_id") or ""), str(record["case"]), record.get("run_id"))
         if not scope_ok:
             source_promotion = {"status": "blocked_out_of_scope", "reason": scope_why, "skipped_paths": list(changed)}
-        elif iso.get("contaminated"):
+        elif seg_contaminated:
             source_promotion = {"status": "blocked_contaminated", "reason": "隔离边界已确认越界受污染（含宿主确污），禁止回灌源码到 demo",
                                 "skipped_paths": list(changed)}
         elif pending_unresolved:
