@@ -2503,6 +2503,7 @@ class S09AndS03ReviewLifecycleSplitTests(_FixedBeforeOriginalCase):
         req = json.loads((self.feature_root / "AR" / "story-src" / "figures" / f"{fid}.reading" / "request.json").read_text(encoding="utf-8"))
         (self.feature_root / "AR" / "story-src" / "figures" / f"{fid}.reading" / "report.json").write_text(json.dumps({
             "request_id": req["request_id"], "executor": "reviewer-s12",
+            "rendered_view": {"viewed": True, "target": f"{fid}.svg", "observation": "图面已打开核对"},
             "checks": [{"id": c, "verdict": "PASS", "evidence": "一致"} for c in req["checks"]],
             "blocking_findings": [], "advisories": [], "unreviewed": [],
         }, ensure_ascii=False), encoding="utf-8")

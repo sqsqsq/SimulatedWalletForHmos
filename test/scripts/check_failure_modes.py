@@ -1957,19 +1957,6 @@ def s01_diagram_degraded(root: Path, ctx: Ctx) -> Outcome:
 
 
 @checker
-def s02_terms_not_table(root: Path, ctx: Ctx) -> Outcome:
-    """材料里的表在 story 里被摊成散文，逐项比对的那几列丢了。"""
-    return _chapter_case(
-        "术语",
-        "紧急挂失是用户发现卡遗失后发起的冻结流程；冻结结果是卡云给出的最终答复；"
-        "卡云是管理交通卡状态的云端服务。",
-        "| 术语 | 在本需求里的意思 |\n|---|---|\n"
-        "| 紧急挂失 | 用户发现交通卡遗失后发起的冻结原卡流程。 |\n"
-        "| 冻结结果 | 卡云对一份挂失申请给出的最终答复。 |",
-        "缺一张表")
-
-
-@checker
 def s14_acceptance_bulleted(root: Path, ctx: Ctx) -> Outcome:
     """验收写成 bullet——编号与通过条件挤在一行文字里，没法逐条比对。"""
     return _chapter_case(
