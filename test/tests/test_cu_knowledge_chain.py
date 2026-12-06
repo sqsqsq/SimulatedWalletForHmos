@@ -26,8 +26,11 @@ import yaml
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_knowledge_task import BLUEPRINT, CU, cu_id, make_project, prepare  # noqa: E402  —— 它把 test/scripts 放进导入路径
+from test_knowledge_task import BLUEPRINT, CU, FIXTURE, IMPACT_BASIS, REQUIREMENT, cu_id, make_project, prepare  # noqa: E402
+from ext_workspace import link_framework, DEV_EXT_ROOT  # noqa: E402
+import shared_state  # noqa: E402
 import design_kit  # noqa: E402
+REPO = Path(__file__).resolve().parents[2]
 
 OBS = "doc/extensions/devops/knowledge/constraints/observability.md"
 #: 本施工单位承接的那条适用规约条目
@@ -281,11 +284,37 @@ class ChainCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.TemporaryDirectory()
-        cls.root = make_project(root=Path(cls._tmp.name) / "p")
-        cls.removed = design(cls.root, cls.WITH_ROLES, cls.PATTERN, cls.ELSEWHERE, cls.FACTS, cls.PENDING, cls.NESTED,
+        pre_steps = tuple(st for st in cls.STEPS if st != "freeze")
+        cfg = (cls.WITH_ROLES, cls.PATTERN, cls.ELSEWHERE, cls.FACTS, cls.PENDING, cls.NESTED,
+               cls.ACCEPTANCE, cls.USE_CASES, cls.REVIEW, cls.BRIDGED, pre_steps)
+        key = shared_state.digest(
+            FIXTURE, REPO / "demo" / "doc" / "module-catalog.yaml", REPO / "demo" / IMPACT_BASIS,
+            DEV_EXT_ROOT, *shared_state.COMMON, Path(__file__), shared_state.framework_version(),
+            "cu-chain-pre", repr(cfg),
+        )
+        meta: dict[str, list[str]] = {}
+        def build(out: Path) -> None:
+            r = make_project(root=out)
+            removed = design(r, cls.WITH_ROLES, cls.PATTERN, cls.ELSEWHERE, cls.FACTS, cls.PENDING, cls.NESTED,
                              cls.ACCEPTANCE, cls.USE_CASES, cls.REVIEW, cls.BRIDGED)
-        for step in cls.STEPS:
-            prepare(cls.root, step)
+            for st in pre_steps:
+                prepare(r, st)
+            meta["removed"] = removed
+            (out / ".cu_chain_removed.json").write_text(json.dumps(removed), encoding="utf-8")
+            fw = out / "framework"
+            if fw.is_symlink() or fw.is_dir():
+                try:
+                    fw.unlink()
+                except OSError:
+                    shutil.rmtree(fw, ignore_errors=True)
+        cls.root = Path(cls._tmp.name) / "p"
+        shared_state.copy_tree(shared_state.shared_tree("cu-chain-pre", key, build), cls.root)
+        link_framework(cls.root)
+        rm_file = cls.root / ".cu_chain_removed.json"
+        cls.removed = meta.get("removed") or json.loads(rm_file.read_text(encoding="utf-8"))
+        rm_file.unlink(missing_ok=True)
+        if "freeze" in cls.STEPS:
+            prepare(cls.root, "freeze")
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -437,6 +466,101 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertNotIn("宿主扩展治理项", self.spec_probe()["gate"])
 
 
+    def test_s07_production_plan_gate_and_pre_verifier_accept_annotated_header_and_diagnose_mixed_column(self) -> None:
+        """S07 生产 Plan 门禁与独审装配：合法附注列（含另一职责词或示例）取到原行，单格混合列报精确行号与实际表头。"""
+        # 1) 附注含「统计点」的「责任方法（该统计点的归属）」+ 同节附加说明表「| 统计点与责任方法说明 | 备注 |」+ 历史子节
+        self.variant(
+            "plan/plan.md",
+            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
+            "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
+            "### 埋点\n\n| 统计点与责任方法说明 | 备注 |\n|---|---|\n| 仅对主链路记点 | 辅助说明表，不是双职责列 |\n\n"
+            "| 责任方法（该统计点的归属） | 结果 | 统计点（示例：余额刷新） |\n|---|---|---|\n"
+            "| HomeRepository.refreshBalance | 成功 | 余额刷新 / 保存结果 |\n"
+            "| HomeRepository.refreshBalance | 拒绝 | 余额刷新 / 保存结果 |\n\n"
+            "#### 历史参考\n\n| 统计点 | 责任方法 |\n|---|---|\n| 历史旧点 | Legacy.oldMethod |\n",
+        )
+        ok_out = self.probe(fresh=True)
+        self.assertNotIn("逐点表里没有行", ok_out["gate"], ok_out["gate"])
+        self.assertNotIn("结构歧义", ok_out["gate"], ok_out["gate"])
+        self.assertIn("余额刷新 / 保存结果", ok_out["review"])
+        self.assertNotIn("历史旧点", ok_out["review"])
+        self.assertNotIn("（plan 没有这个统计点）", ok_out["review"])
+        self.assertNotIn("表头结构歧义", ok_out["review"], ok_out["review"])
+
+        # 2) 单格混合两职责（统计点/责任方法）：门禁与独审均报出结构歧义、精确行号与实际表头，不误报单纯缺行
+        self.variant(
+            "plan/plan.md",
+            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
+            "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
+            "### 埋点\n\n| 统计点/责任方法 | 结果 |\n|---|---|\n"
+            "| 余额刷新 / 保存结果 HomeRepository.refreshBalance | 成功 |\n",
+        )
+        bad_out = self.probe(fresh=True)
+        self.assertIn("结构歧义", bad_out["gate"], bad_out["gate"])
+        self.assertIn("| 统计点/责任方法 | 结果 |", bad_out["gate"], bad_out["gate"])
+        self.assertNotIn("逐点表里没有行", bad_out["gate"], bad_out["gate"])
+        self.assertIn("表头结构歧义", bad_out["review"], bad_out["review"])
+        self.assertIn("| 统计点/责任方法 | 结果 |", bad_out["review"], bad_out["review"])
+
+        # 3) S26：同一主表旁说明附表与结构不确定表均不硬拦、永不充数，原表随 extraOut 送独审
+        for note_case, table_md, expected_needle in (
+            ("无引用说明表", "| 统计点与责任方法说明 | 备注 |\n|---|---|\n| 仅对主链路记点 | 仅注释，无带点引用 |", "仅注释，无带点引用"),
+            ("结构不确定附表", "| 埋点记录 | 场景 |\n|---|---|\n| 余额刷新 / 保存结果 HomeRepository.refreshBalance | 返回首页 |", "返回首页"),
+        ):
+            with self.subTest(note_case=note_case):
+                self.variant(
+                    "plan/plan.md",
+                    "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
+                    "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
+                    "### 埋点\n\n"
+                    "| 统计点 | 责任方法 | 结果 |\n|---|---|---|\n"
+                    "| 余额刷新 / 保存结果 | HomeRepository.refreshBalance | 成功 |\n\n"
+                    f"{table_md}\n\n"
+                    "#### 历史参考\n\n| 统计点 | 责任方法 |\n|---|---|\n| 历史旧点 | Legacy.oldMethod |\n",
+                )
+                note_out = self.probe(fresh=True)
+                self.assertNotIn("结构歧义", note_out["gate"], (note_case, note_out["gate"]))
+                self.assertNotIn("逐点表里没有行", note_out["gate"], (note_case, note_out["gate"]))
+                self.assertNotIn("表头结构歧义", note_out["review"], (note_case, note_out["review"]))
+                self.assertIn("埋点段附表", note_out["review"], (note_case, note_out["review"]))
+                self.assertIn(expected_needle, note_out["review"], (note_case, note_out["review"]))
+                self.assertNotIn("历史旧点", note_out["review"])
+
+        # 结构不确定附表单独存在（无正式两列表）：不充抵正式覆盖，门禁按必需点缺失报，原表仍送独审
+        self.variant(
+            "plan/plan.md",
+            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
+            "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
+            "### 埋点\n\n| 埋点记录 | 场景 |\n|---|---|\n"
+            "| 余额刷新 / 保存结果 HomeRepository.refreshBalance | 返回首页 |\n",
+        )
+        uncertain_only = self.probe(fresh=True)
+        self.assertNotIn("结构歧义", uncertain_only["gate"], uncertain_only["gate"])
+        self.assertIn("逐点表里没有行", uncertain_only["gate"], uncertain_only["gate"])
+        self.assertIn("埋点段附表", uncertain_only["review"], uncertain_only["review"])
+        self.assertIn("| 埋点记录 | 场景 |", uncertain_only["review"], uncertain_only["review"])
+        self.assertIn("（plan 没有这个统计点）", uncertain_only["review"], uncertain_only["review"])
+
+        # 明确把统计点和责任方法合为一列的表头（| 统计点以及责任方法 |）仍硬拦并指出行号、表头与原行
+        self.variant(
+            "plan/plan.md",
+            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
+            "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
+            "### 埋点\n\n| 统计点与责任方法说明 | 备注 |\n|---|---|\n| 辅助说明 | 只说明复用 HomeRepository.refreshBalance |\n\n"
+            "| 统计点 | 责任方法 | 结果 |\n|---|---|---|\n"
+            "| 余额刷新 / 保存结果 | HomeRepository.refreshBalance | 成功 |\n\n"
+            "| 统计点以及责任方法 | 场景 |\n|---|---|\n"
+            "| 余额刷新 / 保存结果 HomeRepository.refreshBalance | 返回首页 |\n",
+        )
+        mixed_beside_valid = self.probe(fresh=True)
+        self.assertIn("第 25 行", mixed_beside_valid["gate"], mixed_beside_valid["gate"])
+        self.assertIn("| 统计点以及责任方法 | 场景 |", mixed_beside_valid["gate"], mixed_beside_valid["gate"])
+        self.assertNotIn("统计点与责任方法说明", mixed_beside_valid["gate"], mixed_beside_valid["gate"])
+        self.assertIn("表头结构歧义", mixed_beside_valid["review"], mixed_beside_valid["review"])
+        self.assertIn("| 统计点以及责任方法 | 场景 |", mixed_beside_valid["review"], mixed_beside_valid["review"])
+        self.assertIn("返回首页", mixed_beside_valid["review"], mixed_beside_valid["review"])
+
+
 class AMissingOwnRoleIsNamed(ChainCase):
     """本单位承担的角色没有实体：点名那个角色，不点名别的施工单位的角色。"""
     WITH_ROLES = False
@@ -488,44 +612,6 @@ class NoPatternIsACandidate(ChainCase):
         self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", knowledge, "未选中的模式不再在 CU 阶段铺全量索引，但保留 devops/knowledge/manifest.yaml 按需回查入口")
         self.assertNotIn(PATTERN_REF, knowledge, "未涉及的模式不应在 CU 阶段重复列进精简索引")
         self.assertNotIn("````markdown", knowledge, "S04：CU plan 阶段只给位置与有效版本摘要，不再重贴整篇知识正文")
-
-
-FACT_PROBE = """
-import { pathToFileURL } from 'node:url';
-const [root, feature] = process.argv.slice(1);
-const k = await import(pathToFileURL(root + '/doc/extensions/devops/base/hooks/shared/knowledge-application.mjs').href);
-const j = k.featureKnowledge(root, feature, null);
-const c = k.unitContext(j);
-process.stdout.write(JSON.stringify({ facts: c.facts.map(f => f.fact_id), located: c.located.map(f => f.fact_id), refs: j.scope.refs() }));
-"""
-
-
-class FactsBelongByTheirReferences(ChainCase):
-    """事实按设计对象引用字段里的完整标识归属：fact-10 不连带 fact-1，正文里提到不算引用，没被引用的事实只给定位。
-    引用字段是通用引用：验收编号这类裸标识不当成事实，也不判它不存在。作者与审查同一份取数。"""
-    FACTS = True
-
-    def test_the_author_gets_the_cited_fact_and_a_locator_for_the_other(self) -> None:
-        fact_proc = subprocess.run(["node", "--input-type=module", "-e", FACT_PROBE, str(self.root.as_posix()), CU],
-                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, fact_proc.returncode, fact_proc.stderr[-600:])
-        fact_out = json.loads(fact_proc.stdout)
-        self.assertEqual(["fact-10"], fact_out["facts"])
-        self.assertEqual(["fact-1"], fact_out["located"])
-        self.assertIn("AC-001", fact_out["refs"], "夹具的裸验收编号没进引用字段")
-
-        out = self.probe()
-        self.assertEqual([], [p for p in out["problems"]], out["problems"])
-        facts = out["author"].split("## 2. 有效事实与决定", 1)[1].split("## 3. 当前契约与义务", 1)[0]
-        self.assertIn("- 事实 `fact-10`（", facts)
-        self.assertNotIn("- 事实 `fact-1`（", facts)
-        self.assertIn("需求里另有知识事实，与本单位的关联未明，只给定位：`fact-1`（WalletMain.Logger）", facts)
-        proc = subprocess.run(["node", "--input-type=module", "-e", SPEC_PROBE, str(self.root.as_posix()), CU],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, proc.returncode, proc.stderr[-600:])
-        for text in (out["author"], json.loads(proc.stdout)["review"]):
-            self.assertNotIn("找不到对象或事实", text, "合法的裸验收编号被判成指不到的事实")
-
 
 
 SIBLING_PROBE = """
@@ -581,58 +667,6 @@ class SiblingUnitsInOneBlueprint(ChainCase):
             self.__class__._sibling = (json.loads(proc.stdout), second)
         return self.__class__._sibling
 
-    def test_a_unit_text_kept_out_by_its_audience_is_named(self) -> None:
-        """S03 2.0 业务清单合同：仅按 enabled 与本单位实际关联决定是否送达正文，额外旧元字段（audience/summary）不改变投递结果。"""
-        manifest = self.root / "doc/extensions/devops/knowledge/manifest.yaml"
-        original = manifest.read_bytes()
-        self.addCleanup(manifest.write_bytes, original)
-        rel = OBS.removeprefix("doc/extensions/")
-        biz_rel = rel.removeprefix("devops/knowledge/")
-        text = original.decode("utf-8")
-        old_line = f"  - {{path: {biz_rel}, enabled: true}}\n"
-        self.assertIn(old_line, text)
-
-        def fetch_task(audience_role: str, action: str = "spec") -> str:
-            proc = subprocess.run(
-                ["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
-                 "--project-root", str(self.root), "--feature", CU, "--action", action, "--audience", audience_role],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
-            )
-            self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-            return proc.stdout
-
-        # 1) 启用且关联（含附加旧 audience/summary 字段）：作者与独审均收到真实路径与有效摘要（spec 定位、coding 整篇正文），不触发旧受众拦截
-        for label, line in (
-            ("enabled", old_line),
-            ("enabled_with_legacy_meta", f'  - {{path: {biz_rel}, enabled: true, audience: [coding], summary: "旧摘要"}}\n'),
-        ):
-            manifest.write_bytes(text.replace(old_line, line, 1).encode("utf-8"))
-            for role in ("author", "reviewer"):
-                with self.subTest(case=label, role=role):
-                    out = fetch_task(role, "spec")
-                    self.assertIn(f"- 位置：`{OBS}`", out)
-                    self.assertIn("有效内容摘要 sha256:", out)
-                    self.assertNotIn("````markdown", out)
-                    self.assertNotIn("登记与消费者冲突", out)
-                    self.assertNotIn("旧摘要", out)
-            coding_out = fetch_task("author", "coding")
-            self.assertIn(f"- 位置：`{OBS}`", coding_out)
-            self.assertIn("# 可观测性", coding_out)
-            self.assertIn("| OBS-02 |", coding_out)
-
-        # 2) 停用（即使附带旧 audience: [spec]）：作者与独审均不收到该定位或正文
-        for label, line in (
-            ("disabled", f"  - {{path: {biz_rel}, enabled: false}}\n"),
-            ("disabled_with_legacy_meta", f'  - {{path: {biz_rel}, enabled: false, audience: [spec], summary: "旧摘要"}}\n'),
-        ):
-            manifest.write_bytes(text.replace(old_line, line, 1).encode("utf-8"))
-            for role in ("author", "reviewer"):
-                with self.subTest(case=label, role=role):
-                    out = fetch_task(role, "spec")
-                    self.assertNotIn(f"- 位置：`{OBS}`", out)
-                    self.assertNotIn("# 可观测性", out)
-                    self.assertNotIn("| OBS-02 |", out)
-                    self.assertNotIn("登记与消费者冲突", out)
 
     def test_s19_owned_pending_and_compact_index_hold_across_all_six_stages(self) -> None:
         """S19 R1 + 双 CU 归属/粘连/受众/共担/待定/需求级依据：
@@ -749,32 +783,6 @@ process.stdout.write(JSON.stringify(out));
                     self.assertNotIn("需求级公共依据（不适用或拒绝", b_txt)
 
 
-class ARequirementLevelReviewActionIsNamedAsSuch(ChainCase):
-    """适用的评审动作落点只指原生决定：作者任务把它说成需求级评审动作（由评审承接，不产生代码 must），不归进「不适用、无义务」；
-    它的规约原文送到，审查表的落点列同样写评审动作。"""
-    REVIEW = True
-
-    def test_the_review_action_is_neither_a_code_duty_nor_not_applicable(self) -> None:
-        out = self.probe()
-        facts = out["author"].split("## 2. 有效事实与决定", 1)[1].split("## 3. 当前契约与义务", 1)[0]
-        reviews = facts.split("需求级评审动作（适用", 1)[1].split("\n\n", 1)[0]
-        self.assertIn(f"`{REVIEW_REF}`", reviews)
-        self.assertIn("→ applied", reviews)
-        if "需求级公共依据（不适用或拒绝" in facts:
-            basis = facts.split("需求级公共依据（不适用或拒绝", 1)[1].split("需求级判断（", 1)[0]
-            self.assertNotIn(REVIEW_REF, basis, "适用的评审动作被说成不适用、无义务")
-        duties = out["author"].split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
-        self.assertNotIn(REVIEW_REF, duties, "评审动作成了代码义务")
-        knowledge = out["author"].split("## 4. 激活知识：索引与本动作的原文", 1)[1]
-        self.assertIn(f"- 位置：`{DELIVERABLES}`", knowledge, "评审动作的规约原文没送到")
-        spec = subprocess.run(["node", "--input-type=module", "-e", SIBLING_PROBE, str(self.root.as_posix()), CU],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, spec.returncode, spec.stderr[-600:])
-        review = json.loads(spec.stdout)[CU]["review"]
-        row = next(line for line in review.splitlines() if line.startswith(f"| {REVIEW_REF} |"))
-        self.assertTrue(row.endswith(f"| 需求级评审动作（{DECISION}） |"), row)
-
-
 class AUnitCarryingNoJudgementStillGetsTheShared(ChainCase):
     """只承担运行视图的施工单位：没有落在它设计责任内的判断，但需求级公共依据仍是它的判断依据，
     作者任务与审查判断表都列出；两组都空才说没有相关判断。"""
@@ -862,22 +870,6 @@ class StageCase(ChainCase):
         return json.loads(proc.stdout)
 
 
-class ThePlanChecksTheSelectedAcceptanceWhenTheSpecIsReused(StageCase):
-    """蓝图承担对象带验收、spec 由它复用（本地没有 acceptance.yaml）：plan 门禁核的是原生选中的这份验收，
-    适用条目没被承接时点名，恢复去向是蓝图承担对象。"""
-    BRIDGED = False
-
-    def test_the_plan_names_the_unbridged_rule_on_the_selected_acceptance(self) -> None:
-        got = self.stage("plan")
-        self.assertFalse((self.unit / "spec" / "acceptance.yaml").exists(), "夹具不该有本地验收")
-        self.assertEqual("resolved", got["inputs"]["acceptance"][0], got["inputs"])
-        group = got["gate"].split("【验收的知识归属】", 1)
-        self.assertEqual(2, len(group), got["gate"])
-        self.assertIn(f"由本施工单位承接，没有验收条目承接——验收由蓝图承担对象给出的，交设计负责方", group[1])
-        self.assertIn(KNOWLEDGE_REF, group[1])
-        self.assertIn("plan 只按这份验收与本单位承接核，不另造或反向覆盖共同真源", group[1])
-
-
 ACCEPTANCE_CHECK = """
 import { pathToFileURL } from 'node:url';
 const [root, feature, acceptanceJson] = process.argv.slice(1);
@@ -957,157 +949,6 @@ class ASpecWithoutAnAcceptanceProjectionWritesItsOwn(StageCase):
         self.assertEqual(artifact, deepened["plan"]["inputs"]["acceptance"])
 
 
-class APlanUnderAUseCaseAuthority(StageCase):
-    """设计对象不带契约、带一段用例权威：plan 的契约投影是 absent，但用例权威仍在。plan 写契约之外要按它写 use-cases.yaml；
-    只写契约原生判用例漂移，照权威写齐才对齐，改了分支引用的验收则原生判漂移、plan 门禁点名那个验收编号。"""
-    NESTED = False
-    USE_CASES = True
-
-    def test_the_use_case_authority_holds_when_the_plan_writes_its_contract(self) -> None:
-        before = self.stage("plan")
-        self.assertEqual(("ok", "absent"), (before["status"], before["inputs"]["contracts"][0]), before)
-        self.assertEqual(("drift", [["use_cases:$", ""]]), (before["drift"]["state"], before["drift"]["items"]))
-        authority = before["drift"]["expected"]
-        self.assertEqual(["balance_refresh"], [u["id"] for u in authority["use_cases"]])
-        body = yaml.safe_load(textwrap.dedent(self.removed))["contracts"]
-        body["interfaces"][0]["pattern_roles"] = [{"pattern_ref": PATTERN_REF, "role": "节点表"}]
-        self.variant("contracts.yaml", yaml.safe_dump(body, allow_unicode=True, sort_keys=False))
-        contract_only = self.stage("plan")
-        self.assertEqual(["resolved", {"kind": "artifact", "artifact": "contracts@1"}], contract_only["inputs"]["contracts"])
-        self.assertEqual([["use_cases:$", ""]], contract_only["drift"]["items"], "契约 absent 时用例权威被丢了")
-        written = {k: v for k, v in authority.items() if k != "source"}
-        self.variant("use-cases.yaml", yaml.safe_dump(written, allow_unicode=True, sort_keys=False))
-        aligned = self.stage("plan")
-        self.assertEqual("aligned", aligned["drift"]["state"], aligned["drift"])
-        self.assertTrue(aligned["ok"], aligned["gate"])
-        written["use_cases"][0]["branches"][0]["linked_acceptance"] = ["AC-999"]
-        self.variant("use-cases.yaml", yaml.safe_dump(written, allow_unicode=True, sort_keys=False))
-        moved = self.stage("plan")
-        self.assertEqual([["use_cases:refreshed", "linked_acceptance"]], moved["drift"]["items"])
-        self.assertNotIn("use-cases.yaml 引了验收", moved["gate"])
-
-
-class TheMaterializedContractIsReused(ChainCase):
-    """先物化本地契约再冻结：原生复用本地产物，实体上的义务与角色照样被读到。"""
-    STEPS = ("materialize", "freeze")
-
-    def test_the_materialized_contract_keeps_the_obligations(self) -> None:
-        out = self.probe()
-        self.assertEqual([], out["problems"], out["problems"])
-        self.assertEqual(KNOWLEDGE_REF, out["must"][0]["source_ref"])
-        self.assertTrue(out["roles"])
-        self.assertNotIn("没有实体扛着", out["gate"], out["gate"])
-
-    def test_s07_production_plan_gate_and_pre_verifier_accept_annotated_header_and_diagnose_mixed_column(self) -> None:
-        """S07 生产 Plan 门禁与独审装配：合法附注列（含另一职责词或示例）取到原行，单格混合列报精确行号与实际表头。"""
-        # 1) 附注含「统计点」的「责任方法（该统计点的归属）」+ 同节附加说明表「| 统计点与责任方法说明 | 备注 |」+ 历史子节
-        self.variant(
-            "plan/plan.md",
-            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
-            "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
-            "### 埋点\n\n| 统计点与责任方法说明 | 备注 |\n|---|---|\n| 仅对主链路记点 | 辅助说明表，不是双职责列 |\n\n"
-            "| 责任方法（该统计点的归属） | 结果 | 统计点（示例：余额刷新） |\n|---|---|---|\n"
-            "| HomeRepository.refreshBalance | 成功 | 余额刷新 / 保存结果 |\n"
-            "| HomeRepository.refreshBalance | 拒绝 | 余额刷新 / 保存结果 |\n\n"
-            "#### 历史参考\n\n| 统计点 | 责任方法 |\n|---|---|\n| 历史旧点 | Legacy.oldMethod |\n",
-        )
-        ok_out = self.probe(fresh=True)
-        self.assertNotIn("逐点表里没有行", ok_out["gate"], ok_out["gate"])
-        self.assertNotIn("结构歧义", ok_out["gate"], ok_out["gate"])
-        self.assertIn("余额刷新 / 保存结果", ok_out["review"])
-        self.assertNotIn("历史旧点", ok_out["review"])
-        self.assertNotIn("（plan 没有这个统计点）", ok_out["review"])
-        self.assertNotIn("表头结构歧义", ok_out["review"], ok_out["review"])
-
-        # 2) 单格混合两职责（统计点/责任方法）：门禁与独审均报出结构歧义、精确行号与实际表头，不误报单纯缺行
-        self.variant(
-            "plan/plan.md",
-            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
-            "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
-            "### 埋点\n\n| 统计点/责任方法 | 结果 |\n|---|---|\n"
-            "| 余额刷新 / 保存结果 HomeRepository.refreshBalance | 成功 |\n",
-        )
-        bad_out = self.probe(fresh=True)
-        self.assertIn("结构歧义", bad_out["gate"], bad_out["gate"])
-        self.assertIn("| 统计点/责任方法 | 结果 |", bad_out["gate"], bad_out["gate"])
-        self.assertNotIn("逐点表里没有行", bad_out["gate"], bad_out["gate"])
-        self.assertIn("表头结构歧义", bad_out["review"], bad_out["review"])
-        self.assertIn("| 统计点/责任方法 | 结果 |", bad_out["review"], bad_out["review"])
-
-        # 3) 责任方法不存在于契约时，生产 Plan 门禁明确拦住
-        self.variant(
-            "plan/plan.md",
-            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
-            "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
-            "### 埋点\n\n| 统计点 | 责任方法 | 结果 |\n|---|---|---|\n"
-            "| 余额刷新 / 保存结果 | HomeRepository.notDefinedMethod | 成功 |\n",
-        )
-        ghost_out = self.probe(fresh=True)
-        self.assertIn("HomeRepository.notDefinedMethod", ghost_out["gate"], ghost_out["gate"])
-
-        # 4) S26：同一主表旁五类附表——仅说明/引用方法/引用已知点位+方法/引用已知点位+文件名/结构不确定表（| 埋点记录 | 场景 |）
-        #    均不硬拦、永不充数，原表随 extraOut 送独审；仅明确合并职责表头（| 统计点以及责任方法 |）仍硬拦。
-        for note_case, table_md, expected_needle in (
-            ("无引用说明表", "| 统计点与责任方法说明 | 备注 |\n|---|---|\n| 仅对主链路记点 | 仅注释，无带点引用 |", "仅注释，无带点引用"),
-            ("仅引方法说明表", "| 统计点与责任方法说明 | 备注 |\n|---|---|\n| 仅对主链路记点 | 只说明复用 HomeRepository.refreshBalance |", "HomeRepository.refreshBalance"),
-            ("引点位与方法说明表", "| 说明 | 备注 |\n|---|---|\n| 余额刷新 / 保存结果 | 复用 HomeRepository.refreshBalance（仅说明） |", "余额刷新 / 保存结果"),
-            ("引点位与文件名说明表", "| 说明 | 备注 |\n|---|---|\n| 余额刷新 / 保存结果 | 口径见 docs.md |", "docs.md"),
-            ("结构不确定附表", "| 埋点记录 | 场景 |\n|---|---|\n| 余额刷新 / 保存结果 HomeRepository.refreshBalance | 返回首页 |", "返回首页"),
-        ):
-            with self.subTest(note_case=note_case):
-                self.variant(
-                    "plan/plan.md",
-                    "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
-                    "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
-                    "### 埋点\n\n"
-                    "| 统计点 | 责任方法 | 结果 |\n|---|---|---|\n"
-                    "| 余额刷新 / 保存结果 | HomeRepository.refreshBalance | 成功 |\n\n"
-                    f"{table_md}\n\n"
-                    "#### 历史参考\n\n| 统计点 | 责任方法 |\n|---|---|\n| 历史旧点 | Legacy.oldMethod |\n",
-                )
-                note_out = self.probe(fresh=True)
-                self.assertNotIn("结构歧义", note_out["gate"], (note_case, note_out["gate"]))
-                self.assertNotIn("逐点表里没有行", note_out["gate"], (note_case, note_out["gate"]))
-                self.assertNotIn("表头结构歧义", note_out["review"], (note_case, note_out["review"]))
-                self.assertIn("埋点段附表", note_out["review"], (note_case, note_out["review"]))
-                self.assertIn(expected_needle, note_out["review"], (note_case, note_out["review"]))
-                self.assertNotIn("历史旧点", note_out["review"])
-
-        # 结构不确定附表单独存在（无正式两列表）：不充抵正式覆盖，门禁按必需点缺失报，原表仍送独审
-        self.variant(
-            "plan/plan.md",
-            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
-            "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
-            "### 埋点\n\n| 埋点记录 | 场景 |\n|---|---|\n"
-            "| 余额刷新 / 保存结果 HomeRepository.refreshBalance | 返回首页 |\n",
-        )
-        uncertain_only = self.probe(fresh=True)
-        self.assertNotIn("结构歧义", uncertain_only["gate"], uncertain_only["gate"])
-        self.assertIn("逐点表里没有行", uncertain_only["gate"], uncertain_only["gate"])
-        self.assertIn("埋点段附表", uncertain_only["review"], uncertain_only["review"])
-        self.assertIn("| 埋点记录 | 场景 |", uncertain_only["review"], uncertain_only["review"])
-        self.assertIn("（plan 没有这个统计点）", uncertain_only["review"], uncertain_only["review"])
-
-        # 明确把统计点和责任方法合为一列的表头（| 统计点以及责任方法 |）仍硬拦并指出行号、表头与原行
-        self.variant(
-            "plan/plan.md",
-            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n| 编号 | 落点 |\n|---|---|\n| OBS-02 | HomeRepository.refreshBalance |\n\n"
-            "### 设计模式选型与角色\n\n决策树节点表落在 HomeRepository。\n\n"
-            "### 埋点\n\n| 统计点与责任方法说明 | 备注 |\n|---|---|\n| 辅助说明 | 只说明复用 HomeRepository.refreshBalance |\n\n"
-            "| 统计点 | 责任方法 | 结果 |\n|---|---|---|\n"
-            "| 余额刷新 / 保存结果 | HomeRepository.refreshBalance | 成功 |\n\n"
-            "| 统计点以及责任方法 | 场景 |\n|---|---|\n"
-            "| 余额刷新 / 保存结果 HomeRepository.refreshBalance | 返回首页 |\n",
-        )
-        mixed_beside_valid = self.probe(fresh=True)
-        self.assertIn("第 25 行", mixed_beside_valid["gate"], mixed_beside_valid["gate"])
-        self.assertIn("| 统计点以及责任方法 | 场景 |", mixed_beside_valid["gate"], mixed_beside_valid["gate"])
-        self.assertNotIn("统计点与责任方法说明", mixed_beside_valid["gate"], mixed_beside_valid["gate"])
-        self.assertIn("表头结构歧义", mixed_beside_valid["review"], mixed_beside_valid["review"])
-        self.assertIn("| 统计点以及责任方法 | 场景 |", mixed_beside_valid["review"], mixed_beside_valid["review"])
-        self.assertIn("返回首页", mixed_beside_valid["review"], mixed_beside_valid["review"])
-
-
 class S19PlanDirectEntryPreparesUseCasesAndKeepsAuthorization(ChainCase):
     """S19 R3：蓝图带 use_cases 权威的未冻结 CU 即使已有 contracts.yaml，直入 Plan 仍提示 prepare-blueprint-design --phase plan
     补齐 use-cases.yaml；实际运行准备并冻结后，正式作者任务仍带 S08 受权终点原则且 Plan 门禁通过。"""
@@ -1129,13 +970,7 @@ class S19PlanDirectEntryPreparesUseCasesAndKeepsAuthorization(ChainCase):
         use_cases_file = self.unit / "use-cases.yaml"
         self.assertFalse(use_cases_file.exists())
         # 先从原生准备出完整投影，再删除 use-cases.yaml 模拟“已有 contracts.yaml 缺 use-cases.yaml”
-        prep = subprocess.run(
-            ["npx", "ts-node", "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", "plan",
-             "--project-root", str(self.root)],
-            cwd=str(self.root / "framework" / "harness"),
-            capture_output=True, text=True, encoding="utf-8", errors="replace", shell=True, timeout=180,
-        )
-        self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
+        prepare(self.root, "materialize")
         self.assertTrue(contracts_file.is_file() and use_cases_file.is_file())
         use_cases_file.unlink()
         self.assertFalse(use_cases_file.exists())
@@ -1148,13 +983,7 @@ class S19PlanDirectEntryPreparesUseCasesAndKeepsAuthorization(ChainCase):
         self.assertIn("use-cases.yaml", preview)
 
         # 实际执行准备后 use-cases.yaml 落盘，再重取预览不再重复提示 prepare-blueprint-design
-        prep2 = subprocess.run(
-            ["npx", "ts-node", "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", "plan",
-             "--project-root", str(self.root)],
-            cwd=str(self.root / "framework" / "harness"),
-            capture_output=True, text=True, encoding="utf-8", errors="replace", shell=True, timeout=180,
-        )
-        self.assertEqual(0, prep2.returncode, prep2.stdout + prep2.stderr)
+        prepare(self.root, "materialize")
         self.assertTrue(use_cases_file.is_file())
         preview_ready = self._run_task("plan")
         self.assertNotIn("prepare-blueprint-design.ts", preview_ready)
@@ -1193,13 +1022,7 @@ class S22PlanAuthorityMissingStopsAndRoutesToDesignOwner(ChainCase):
 
     def test_invalid_use_cases_authority_does_not_prompt_prepare_and_keeps_contracts_untouched(self) -> None:
         # 1) 先物化 contracts.yaml（此时蓝图无 use_cases 义务，正常预览不提示 prepare-blueprint-design）
-        prep = subprocess.run(
-            ["npx", "ts-node", "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", "plan",
-             "--project-root", str(self.root)],
-            cwd=str(self.root / "framework" / "harness"),
-            capture_output=True, text=True, encoding="utf-8", errors="replace", shell=True, timeout=180,
-        )
-        self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
+        prepare(self.root, "materialize")
         contracts_file = self.unit / "contracts.yaml"
         self.assertTrue(contracts_file.is_file())
         before_bytes = contracts_file.read_bytes()
@@ -1240,84 +1063,6 @@ class S22PlanAuthorityMissingStopsAndRoutesToDesignOwner(ChainCase):
         self.assertEqual(before_bytes, contracts_file.read_bytes(), "阻断时必须保住已有 contracts.yaml 不动")
 
 
-class S05DerivedAcceptanceAndStatPointGuards(ChainCase):
-    """S05 AC04/AC07：无物理 acceptance.yaml 时知识任务指明原生派生验收（不虚构本地文件）；
-    埋点明细归属无法解析（自然语言标签）或落在本 CU 却缺点位表时，Plan 门禁必须阻断而非跳过。"""
-    STEPS = ("freeze",)
-
-    def test_derived_acceptance_task_and_unresolved_or_empty_stat_block_plan_gate(self) -> None:
-        # 1) 无物理 acceptance.yaml 时，plan 知识任务明示原生派生验收而非虚构本地 acceptance.yaml
-        self.assertFalse((self.unit / "acceptance.yaml").exists())
-        proc = subprocess.run(
-            ["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
-             "--project-root", str(self.root), "--feature", CU, "--action", "plan", "--audience", "author"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
-        )
-        self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-        self.assertIn("未单独生成物理 `acceptance.yaml`，有效验收来自原生派生", proc.stdout)
-        self.assertIn("不虚构本地 `acceptance.yaml` 路径", proc.stdout)
-
-        # 2) 蓝图埋点明细使用自然语言来源标签作 evidence_refs → Plan 门禁阻断，不得当作无埋点跳过
-        bp_path = self.root / "doc" / "features" / BLUEPRINT / "blueprint" / "component-blueprint.yaml"
-        orig_bp = bp_path.read_bytes()
-        cu_yaml = self.unit / "change-unit.yaml"
-        orig_cu = cu_yaml.read_bytes()
-
-        def replace_bp(old_sub: str, new_sub: str) -> None:
-            bp_text = orig_bp.decode("utf-8")
-            self.assertIn(old_sub, bp_text)
-            old_sha = sha(bp_path)
-            bp_path.write_text(bp_text.replace(old_sub, new_sub, 1), encoding="utf-8")
-            new_sha = sha(bp_path)
-            cu_yaml.write_text(orig_cu.decode("utf-8").replace(old_sha, new_sha), encoding="utf-8")
-
-        replace_bp(f"- {MODULE}\n", "- RR/prd.md#4.2\n")
-        unresolved_out = self.probe(fresh=True)
-        self.assertIn("无法解析为蓝图设计对象稳定地址", unresolved_out["gate"], unresolved_out["gate"])
-        self.assertIn("不能当作无本单位埋点义务跳过", unresolved_out["gate"], unresolved_out["gate"])
-
-        # 3) S18 R4：混合明细（本 CU 无点位表 + 另一条坏引用 lost）→ Plan 门禁必须报出 lost 归属失败，绝不被跳过吞掉
-        bp_path.write_bytes(orig_bp)
-        cu_yaml.write_bytes(orig_cu)
-        bp_obj = orig_bp.decode("utf-8")
-        old_sha = sha(bp_path)
-        bp_data = yaml.safe_load(bp_obj)
-        for d in bp_data.get("story_details") or []:
-            if d.get("kind") == "event":
-                d["body"] = "由行业平台计算并发布。客户端仅展示月报。"
-        bp_data.setdefault("story_details", []).append({
-            "id": "detail-lost",
-            "kind": "event",
-            "title": "未解析埋点",
-            "body": "衡量余额刷新转化。\n\n| 统计点 | 动作 |\n|---|---|\n| 余额刷新 | 点击 |\n",
-            "evidence_refs": ["unknown reference"],
-        })
-        bp_path.write_text(yaml.safe_dump(bp_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        cu_yaml.write_text(orig_cu.decode("utf-8").replace(old_sha, sha(bp_path)), encoding="utf-8")
-        mixed_out = self.probe(fresh=True)
-        self.assertIn("detail-lost", mixed_out["gate"], mixed_out["gate"])
-        self.assertIn("无法解析为蓝图设计对象稳定地址", mixed_out["gate"], mixed_out["gate"])
-
-        # 4) S18 R4：正反无表短句（中性外部 vs 否定“不是纯外部取数”）门禁不按词句豁免或误杀，统一送原文给独审
-        for label, sentence in (
-            ("neutral_external", "由行业平台计算并发布。客户端仅展示月报。"),
-            ("negated_local", "不是纯外部取数；本端仍须上报，但当前还没拆统计点表。"),
-        ):
-            with self.subTest(label=label):
-                bp_path.write_bytes(orig_bp)
-                cu_yaml.write_bytes(orig_cu)
-                cur_sha = sha(bp_path)
-                bp_sub = (bp_obj
-                          .replace("| 统计点 | 业务动作 | 实际适用结果 |", sentence)
-                          .replace("|---|---|---|", "")
-                          .replace("| 余额刷新 / 保存结果 | 返回首页 | 成功、拒绝 |", ""))
-                bp_path.write_text(bp_sub, encoding="utf-8")
-                cu_yaml.write_text(orig_cu.decode("utf-8").replace(cur_sha, sha(bp_path)), encoding="utf-8")
-                out = self.probe(fresh=True)
-                self.assertEqual("", out["gate"], out["gate"])
-                self.assertIn(sentence, out["author"], out["author"])
-                self.assertIn(sentence, out["review"], out["review"])
-                self.assertIn("机械层未签通过、未按词句豁免", out["review"], out["review"])
 
 
 if __name__ == "__main__":

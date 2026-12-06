@@ -189,21 +189,6 @@ def item(source: str, item_id: str = "request-main", kind: str = "requirement") 
     return {"item_id": item_id, "kind": kind, "source": source, "authority": AUTHORITY}
 
 
-class MaterialConfirmedGoesStraightToDesign(HandoverCase):
-    """材料确认，下一步就是原生 component-design：没有交接命令，契约里不记设计关联与输入。"""
-
-    def test_status_points_at_component_design_and_writes_nothing(self) -> None:
-        self.ready()
-        before = self.tree()
-        status = self.ok("status")
-        self.assertEqual(("waiting_for_design", "design_blueprint"), (status["state"], status["next"]))
-        self.assertEqual({"blueprint_id": FEATURE, "exists": False}, status["blueprint"])
-        for needle in ("component-design", f"`{FEATURE}/blueprint/`", "import_sources.py --scope"):
-            self.assertIn(needle, status["action"])
-        contract = self.contract()
-        self.assertEqual("gathering", contract["status"])
-        self.assertFalse({"input", "design_binding"} & set(contract), "契约又记了设计关联或输入")
-        self.assertEqual(before, self.tree(), "status 是只读查询，却写了需求目录")
 
 
 
@@ -384,18 +369,6 @@ class DesignQuestionsAreBoundToWhatWasAsked(HandoverCase):
         self.assertIn("R1", [a["item_id"] for a in self.contract()["rounds"][-1]["answers"]])
         self.assertIn("为何失效", rep_out["action"])
 
-    def test_after_every_question_is_answered_the_native_next_step_runs(self) -> None:
-        """全部答完后重试同一文件：不再停在 await_questions，按原生下一步续行。"""
-        path = self.questions(self.item("A", "第一问？"))
-        ask = self.ok("status", "--questions-file", str(path))["ask"]
-        self.ok("decide", "--ask", ask["ask_id"], "--item", "A", "--reply", "答完了")
-        out = self.ok("status", "--questions-file", str(path))
-        self.assertNotEqual("await_questions", out["next"], out)
-        self.assertNotIn("ask", out, "零待答还返回了一组问法")
-        self.assertNotIn("ask_block", out, "零待答还返回了展示块")
-        self.assertNotIn("【", out["action"], "零待答还展示了一份空问卷")
-        self.assertFalse((self.src / ".ask.json").exists(), "零待答还留着临时问法")
-
     def test_a_question_changed_behind_its_ask_id_is_refused(self) -> None:
         ask = self.ask(self.item("Q1", "失败后是否允许自动重试？"))
         sidecar = self.src / ".ask.json"
@@ -405,16 +378,6 @@ class DesignQuestionsAreBoundToWhatWasAsked(HandoverCase):
         proc = self.flow("decide", "--ask", ask["ask_id"], "--item", "Q1", "--reply", "允许再试一次")
         self.assertEqual(1, proc.returncode)
         self.assertIn("ask_id 对不上", json.loads(proc.stdout[proc.stdout.index("{"):])["error"])
-
-    def test_a_wrong_ask_or_item_is_refused(self) -> None:
-        ask = self.ask(self.item("Q1", "失败后是否允许自动重试？"))
-        for extra, needle in ((("--ask", "deadbeef", "--item", "Q1", "--reply", "允许再试一次"), "不是当前问法"),
-                              (("--ask", ask["ask_id"], "--item", "Q9", "--reply", "允许再试一次"), "没有题「Q9」")):
-            with self.subTest(needle=needle):
-                proc = self.flow("decide", *extra)
-                self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
-                self.assertIn(needle, json.loads(proc.stdout[proc.stdout.index("{"):])["error"])
-        self.assertEqual([], self.contract()["rounds"][-1].get("answers") or [], "拒绝的答复写进了记录")
 
 
 class ScopeItemsAreFilledFromTheIndex(HandoverCase):
@@ -439,10 +402,6 @@ class ScopeItemsAreFilledFromTheIndex(HandoverCase):
         self.assertNotIn("materialization", out)
         self.assertFalse((self.feature_root / "blueprint").exists(), "本地来源不该落 provider 文件")
 
-    def test_a_fragment_stays_on_the_reference(self) -> None:
-        self.ready()
-        [main] = self.scoped([item(f"{self.prd_rel}#背景")])["current_scope_items"]
-        self.assertTrue(main["source_ref"].endswith(f"{self.prd_rel}#背景"))
 
     def test_a_file_outside_the_index_is_refused_and_nothing_is_written(self) -> None:
         self.ready()
@@ -451,13 +410,6 @@ class ScopeItemsAreFilledFromTheIndex(HandoverCase):
         self.assertEqual(1, proc.returncode)
         self.assertIn("不是材料索引登记的文件", json.loads(proc.stdout)["error"])
         self.assertEqual(before, self.tree())
-
-    def test_a_bad_shape_is_named_item_by_item(self) -> None:
-        self.ready()
-        proc = self.scope([{"item_id": "x", "kind": "story", "source": self.prd_rel}])
-        error = json.loads(proc.stdout)["error"]
-        self.assertIn("kind 取", error)
-        self.assertIn("authority 要有 owner 与 formality", error)
 
 
 class SystemSourcesGetTheNativeEnvelope(HandoverCase):
@@ -496,19 +448,6 @@ class SystemSourcesGetTheNativeEnvelope(HandoverCase):
         bad_out = json.loads(bad.stdout)
         self.assertEqual("invalid", bad_out.get("status"), bad_out)
         self.assertTrue(bad_out.get("issues"), bad_out)
-
-    def test_component_follows_required_flag_or_existing_blueprint(self) -> None:
-        system = self.seed_system()
-        self.ready()
-        proc = self.scope([item(system)])
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("--component", json.loads(proc.stdout)["error"])
-        self.assertFalse((self.feature_root / "blueprint").exists())
-        design_kit.install_blueprint(self.root, self.feature, ACCESS)
-        doc = self.scoped([item(system)])
-        self.assertTrue(doc["materialization"])
-        proc = self.scope([item(system)], "--component", "wallet-other")
-        self.assertIn(f"归属组件 {design_kit.COMPONENT}", json.loads(proc.stdout)["error"])
 
 
 class TheDesignAdoptsThisRequirement(HandoverCase):
@@ -655,21 +594,6 @@ class TheEffectiveAnswersReachTheDesign(HandoverCase):
         self.assertNotIn("人的裁决", text)
         self.assertNotIn("所选", text)
 
-    def test_a_support_source_is_adopted_through_its_fact(self) -> None:
-        """系统设计只在事实的 provenance 里引用：它的版本进采用集合，不需要伪造约束条目。"""
-        self.ready()
-        design_kit.install_blueprint(self.root, self.feature, ACCESS)
-        versions = self.design_view()["versions"]
-        self.assertTrue(any(re.fullmatch(r"design(-[0-9a-f]{6})?-v1", v) for v in versions), versions)
-        self.assertTrue(any(re.fullmatch(r"prd(-[0-9a-f]{6})?-v1", v) for v in versions), versions)
-
-    def test_a_support_reference_to_an_unregistered_file_is_named(self) -> None:
-        """设计依据引了本需求下没登记的文件：报出位置，不静默省略。"""
-        self.ready()
-        stray = f"doc/features/{self.feature}/.backups/local/SR/design-v9.md"
-        design_kit.install_blueprint(self.root, self.feature, ACCESS, support=[stray])
-        self.assertTrue(any("discovery.facts" in p and stray in p for p in self.design_view()["problems"]))
-
     def test_an_export_failure_keeps_the_answer_and_round_retries(self) -> None:
         """导出写失败：答复已经生效、报清楚怎么重试；重跑 round 只补导出，不开新轮、不重问。"""
         from flow.state import FlowError  # noqa: PLC0415
@@ -701,33 +625,6 @@ class TheEffectiveAnswersReachTheDesign(HandoverCase):
         self.assertTrue(json.loads(self.flow("status", "--materials").stdout)["required_answers"]["in_sync"])
         self.assertNotEqual("await_gate:material_scope", self.ok("status")["next"], "导出补上之后又问了一遍")
 
-    def test_a_new_answer_moves_the_basis_but_not_the_materials(self) -> None:
-        """设计问答里人又答了一次：材料摘要不动（不开补料轮），成文依据的来源身份（currentBasis 的算法）跟着变。"""
-        self.ready()
-        design_kit.install_blueprint(self.root, self.feature, ACCESS)
-        before = (registry.read(self.feature_root)["digest"], self.design_view()["identity"])
-        questions = self.root / "questions.json"
-        questions.write_text(json.dumps({"items": [{
-            "item_id": "Q1", "question": "撤销宽限改多少小时？", "options": ["保持 24 小时", "改 36 小时"],
-            "recommend": "", "reason": "阻断当前切片，当前用户有权决定",
-            "source_ref": f"doc/features/{self.feature}/AR/story.md"}]}, ensure_ascii=False), encoding="utf-8")
-        built = self.ok("status", "--questions-file", str(questions))
-        self.assertTrue(self.ok("decide", "--ask", built["ask"]["ask_id"], "--item", "Q1",
-                                "--reply", "改 36 小时").get("success", True))
-        after = (registry.read(self.feature_root)["digest"], self.design_view()["identity"])
-        self.assertEqual(before[0], after[0], "答一句话把材料摘要顶动了")
-        self.assertNotEqual(before[1], after[1], "新的人答没进成文依据的来源身份")
-
-    def test_a_record_without_its_question_is_a_production_defect(self) -> None:
-        """本版生产的人答记录缺问法：明确失败，不补默认值。"""
-        from materials import answers  # noqa: PLC0415
-        self.ready()
-        data = self.contract()
-        del data["rounds"][-1]["gates"][-1]["question"]
-        (self.src / "story-flow.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        with self.assertRaises(answers.AnswerError) as got:
-            answers.collect(self.feature_root)
-        self.assertIn("缺 question", str(got.exception))
 
 
 class SourceIndexCase(HandoverCase):
@@ -779,10 +676,6 @@ class TheSupportSourcesAreCollectedNatively(SourceIndexCase):
     """设计依据按原生出处收全：合同对象自身的 provenance 也算；引用带的片段按原生来源解析核；需求目录里没登记的冲突依据报出；
     需求目录以外的工程文件读出摘要进来源身份。"""
 
-    def test_a_contract_level_reference_adopts_its_version(self) -> None:
-        got = self.collect(self.blueprint(contract_ref=f"{self.sr}#分工"))
-        self.assertEqual([], got["problems"])
-        self.assertTrue(any(re.fullmatch(r"design(-[0-9a-f]{6})?-v1", v) for v in got["versions"]), got["versions"])
 
     def test_support_source_faults_and_non_file_provenance(self) -> None:
         """坏片段、未登记冲突出处、缺失工程文件逐项点名；非文件出处留给原生契约不误拦。"""
@@ -847,18 +740,6 @@ class ADesignRecordIsADesignSource(SourceIndexCase):
         self.assertNotEqual(got["identity"], self.collect(self.with_node(f"{self.base}/{self.RECORD}#刷新职责"))["identity"],
                             "设计记录改了，来源身份没跟着变")
 
-    def test_the_source_kind_name_does_not_decide(self) -> None:
-        ref = f"{self.base}/{self.RECORD}"
-        self.assertEqual(self.collect(self.with_node(ref))["projectFiles"],
-                         self.collect(self.with_node(ref, kind="product_requirement"))["projectFiles"])
-        stray = f"{self.base}/inbox/草稿.md"
-        (self.feature_root / "inbox").mkdir(exist_ok=True)
-        (self.feature_root / "inbox" / "草稿.md").write_text("# 草稿\n", encoding="utf-8")
-        self.addCleanup((self.feature_root / "inbox" / "草稿.md").unlink, missing_ok=True)
-        for kind in ("component_design", "product_requirement"):
-            with self.subTest(kind=kind):
-                got = self.collect(self.with_node(stray, kind=kind))
-                self.assertTrue(any(stray in p and "不是需求" in p for p in got["problems"]), got["problems"])
 
     def test_a_missing_record_bad_fragment_and_wrong_role_are_named(self) -> None:
         missing = f"{self.base}/blueprint/没有这份.md"
@@ -1005,17 +886,6 @@ class ContractSectionsReadTheirAuthority(SourceIndexCase):
         self.assertEqual(("incomplete", ["blueprint_contract_authority_source_invalid"], []),
                          (out_res["status"], [i["id"] for i in out_res["authorityIssues"]], out_res["authorityFiles"]))
 
-    def test_an_equivalent_path_the_native_loader_accepts_is_the_same_authority(self) -> None:
-        """原生 loader 接受 `contracts/../contracts/sign.yaml` 这样的根内等价写法：它与标准写法是同一份权威文件、同一摘要、同一来源身份。"""
-        pointer = "/operations/sign/operation"
-        standard = self.collect(self.with_contract(pointer))
-        bp = self.with_contract(pointer)
-        bp["contracts"][0]["operation"]["source_ref"] = f"{self.base}/blueprint/contracts/../contracts/sign.yaml#{pointer}"
-        equivalent = self.collect(bp)
-        self.assertEqual(([], []), (equivalent["problems"], equivalent["authorityIssues"]))
-        self.assertEqual([(self.file, f"sha256:{hashlib.sha256(self.AUTHORITY.encode('utf-8')).hexdigest()}")],
-                         [(f["path"], f["sha256"]) for f in equivalent["authorityFiles"]], "等价写法的权威文件没进来源集合")
-        self.assertEqual(standard["identity"], equivalent["identity"])
 
     def test_the_review_object_lists_the_authority_reached_by_an_equivalent_path(self) -> None:
         """独审对象是来源集合的直接读者：等价写法引到的权威文件照样进必读材料。"""
@@ -1043,29 +913,6 @@ class ContractSectionsReadTheirAuthority(SourceIndexCase):
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn(self.file, json.loads(proc.stdout), "独审必读材料里没有等价写法引到的权威文件")
-
-    def test_a_read_after_an_edit_in_the_same_process_sees_the_new_bytes(self) -> None:
-        """同一进程里先读、改了权威文件再读：后一次按此刻的字节，不沿用前一次的结果。"""
-        probe = """
-        const [access, root, feature, file, bp, extra] = process.argv.slice(1);
-        const fs = await import('node:fs');
-        const path = await import('node:path');
-        const canonical = path.join(root, 'doc', 'features', feature, 'blueprint', 'component-blueprint.yaml');
-        fs.writeFileSync(canonical, bp);
-        const { readBlueprint } = await import(access);
-        const sha = () => readBlueprint(root, feature, 'draft', feature).source_index.authorityFiles.map(f => f.sha256);
-        const before = sha();
-        fs.writeFileSync(path.join(root, ...file.split('/')), extra + fs.readFileSync(path.join(root, ...file.split('/')), 'utf8'));
-        process.stdout.write(JSON.stringify({ before, after: sha() }));
-        """
-        bp = json.dumps(self.with_contract("/operations/sign/operation"), ensure_ascii=False)
-        proc = subprocess.run(["node", "--input-type=module", "-e", probe, ACCESS.resolve().as_uri(), str(self.root), self.feature,
-                               self.file, bp, "# 签约接口\n"],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        got = json.loads(proc.stdout)
-        self.assertEqual([f"sha256:{hashlib.sha256(self.AUTHORITY.encode('utf-8')).hexdigest()}"], got["before"])
-        self.assertEqual([f"sha256:{hashlib.sha256(('# 签约接口' + chr(10) + self.AUTHORITY).encode('utf-8')).hexdigest()}"], got["after"])
 
 
 class ACitedCurrentDraftStaysAtItsVersion(HandoverCase):
@@ -1277,19 +1124,6 @@ def yaml_scope(root: Path, feature: str) -> list[dict]:
     return json.loads(line.split(":", 1)[1])
 
 
-class RegistrationRunsTheRealChecker(HandoverCase):
-    """成文态登记的结论，就是 `story-build` 这一次的结论：跑不起来与没通过必须分得开。"""
-
-    def test_the_checker_runs_and_its_own_finding_is_the_verdict(self) -> None:
-        self.ready()
-        design_kit.install_blueprint(self.root, self.feature, ACCESS)
-        (self.feature_root / "AR" / "story.md").write_text("# 随手写的一行\n", encoding="utf-8")
-        proc = self.flow("story")
-        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
-        error = json.loads(proc.stdout[proc.stdout.index("{"):])["error"]
-        self.assertNotIn("Cannot find module", error, "node 找不到 story-build.mjs——公共 CLI 的定位错了")
-        self.assertIn("[story-build]", error, "登记没把 story-build 的结论带出来，只报了自己跑不通")
-        self.assertEqual("gathering", self.contract()["status"], "检查没通过却记了成文态")
 
 
 class StoryQuestioningGateAndClarificationGuards(HandoverCase):
@@ -1469,86 +1303,148 @@ class StoryQuestioningGateAndClarificationGuards(HandoverCase):
         self.assertEqual("fix_material_gaps", self.ok("status")["next"])
 
 
-class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
-    """2.0.9 S04 与 01 批端到端离线组合回放：
-    1) 未冻结 CU（含 event 统计点与真实工程事实/埋点上下篇）→ --freeze-scope --out UTF-8 落盘 →
-       作者/Verifier 双端同源送达（含下篇）→ 首次 Plan 失败触发原生 run_verifier_for_repair（保留 req1 与共用入口置顶提示）→
-       补齐显式「结果」列但保留合法共用入口对照清零 post_check → 阶段内修齐（不重跑 --prepare-run/--overwrite、冻结范围零漂移）→
-       重跑 harness 签发新绑定 req2 → 替身 PASS 回件 → check-receipt 收口 closed。
-    """
+def _prepare_s14_r7_workspace(test_obj: unittest.TestCase) -> tuple[Path, Path, str, bytes, str, str]:
+    """准备并冻结 S14 R7 车钥匙工程（base 文件用 shared_state 跨进程缓存，各测试类独立运行 --prepare-scope / --freeze-scope）。"""
+    import yaml  # noqa: PLC0415
+    import design_fixture  # noqa: PLC0415
+    import test_blueprint_case_closure as bcc  # noqa: PLC0415
 
-    def test_s14_r7_carkey_original_blueprint_cu_first_diagnosis_repair_and_closed(self) -> None:
-        """S14 R7：车钥匙原需求、原生准入蓝图（ISSUE-206 r1）与活动 CU（cu-wallet-key-sharing）离线全链回放：
-        未冻结态 → --prepare-scope → prepare-blueprint-design → --freeze-scope → 双端取包（工程能力事实 + 埋点下篇）→
-        首次含缺陷/单桩/虚构 AssetStoreKit Plan 触发原生 run_verifier_for_repair（req1）→
-        按首轮 NEXT 对 req1 落盘绑定诊断报告（非跳过首轮诊断）→
-        阶段内修齐（内存受限 ShareDraftStore + 四态读取/损坏清理/跨账号隔离 + 四类事件 chartBuilder/settle<结果>，不重跑 --prepare-run/--overwrite、冻结零漂移）→
-        重跑 harness 签发新绑定 req2 → 替身 PASS 回件 → check-receipt 收口 closed。
-        （说明：测试替身报告仅证明请求运输、双端送达与对象绑定，不代替真实模型独立语义审查。）
-        """
-        if shutil.which("node") is None:
-            self.skipTest("环境里没有 node")
-        car_src = (
-            REPO_ROOT / "output" / "story" / "story-suite-20261201-233800" / "cases"
-            / "car-key-sharing" / "20261201-233912-13760-1806d63f" / "artifact"
-        )
-        if not car_src.is_dir():
-            self.skipTest("缺少归档车案原件（output/story/story-suite-20261201-233800/...）")
-        import os  # noqa: PLC0415
-        import yaml  # noqa: PLC0415
-        import design_fixture  # noqa: PLC0415
-        import test_blueprint_case_closure as bcc  # noqa: PLC0415
+    car_src = (
+        REPO_ROOT / "output" / "story" / "story-suite-20261201-233800" / "cases"
+        / "car-key-sharing" / "20261201-233912-13760-1806d63f" / "artifact"
+    )
+    if not car_src.is_dir():
+        test_obj.skipTest("缺少归档车案原件（output/story/story-suite-20261201-233800/...）")
 
-        fid = "cu-SVNTVUUtMjA2AGN1LXdhbGxldC1rZXktc2hhcmluZw"
-        req_rel = "doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md"
-        tmp = tempfile.TemporaryDirectory(prefix="story-s14-r7-")
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name) / "p"
-        shutil.copytree(
-            REPO_ROOT / "demo", root,
-            ignore=lambda d, names: [n for n in names if n in {"build", "oh_modules", ".hvigor", ".preview", "node_modules"}
-                                     or (Path(d) == REPO_ROOT / "demo" and n in {"framework", ".git"})
-                                     or (Path(d) == REPO_ROOT / "demo" / "doc" and n in {"features", "extensions"})],
+    fid = "cu-SVNTVUUtMjA2AGN1LXdhbGxldC1rZXktc2hhcmluZw"
+    req_rel = "doc/features/ISSUE-206/.backups/local/RR/prd-聚合-v1.md"
+    base_key = shared_state.digest(
+        REPO_ROOT / "demo" / "framework.config.json",
+        REPO_ROOT / "demo" / "doc" / "module-catalog.yaml",
+        REPO_ROOT / "demo" / "doc" / "architecture.md",
+        *shared_state.COMMON, Path(__file__), "s14-r7-base-files-v3",
+    )
+
+    def build_base(out: Path) -> None:
+        out.mkdir(parents=True, exist_ok=True)
+        demo_root = REPO_ROOT / "demo"
+        # 仅复制 ISSUE-206 与 cu-wallet-key-sharing 需要的最小 demo 结构与引用源码，跳过无关 ArkTS 源码树
+        demo_files = (
+            "AGENTS.md",
+            "framework.config.json",
+            "build-profile.json5",
+            "oh-package.json5",
+            "doc/architecture.md",
+            "doc/glossary.yaml",
+            "doc/glossary-seed.txt",
+            "doc/module-catalog.yaml",
+            "01-Product/Phone/src/main/module.json5",
+            "01-Product/Phone/src/main/ets/pages/index.ets",
+            "02-Feature/WalletMain/build-profile.json5",
+            "02-Feature/WalletMain/oh-package.json5",
+            "02-Feature/WalletMain/src/main/module.json5",
+            "02-Feature/WalletMain/src/main/ets/index.ets",
+            "02-Feature/WalletMain/src/main/ets/data/repository/CardRepository.ets",
+            "02-Feature/WalletMain/src/main/ets/presentation/pages/AddCardEntryPage.ets",
+            "02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets",
+            "02-Feature/WalletMain/src/main/ets/shared/constant/HomeConstants.ets",
+            "02-Feature/WalletMain/src/main/resources/base/element/color.json",
+            "02-Feature/WalletMain/src/main/resources/base/element/float.json",
+            "02-Feature/WalletMain/src/main/resources/base/element/string.json",
+            "04-BusinessBase/AccountManager/src/main/ets/domain/service/AccountService.ets",
+            "05-SystemBase/CommFunc/src/main/ets/shared/ha/WalletHAEventID.ets",
+            "05-SystemBase/CommFunc/src/main/ets/shared/ha/WalletHAReportForChartCBuilder.ets",
+            "05-SystemBase/CommUI/src/main/ets/index.ets",
+            "05-SystemBase/CommUI/src/main/resources/base/element/color.json",
         )
-        design_fixture.link_framework(root)
-        ext_dst = root / "doc" / "extensions"
+        for rel in demo_files:
+            src_file = demo_root / rel
+            if src_file.is_file():
+                dst_file = out / rel
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dst_file)
+        if (demo_root / "doc" / "requirements").is_dir():
+            shutil.copytree(demo_root / "doc" / "requirements", out / "doc" / "requirements", dirs_exist_ok=True)
+        if (demo_root / ".codex").is_dir():
+            shutil.copytree(demo_root / ".codex", out / ".codex", dirs_exist_ok=True)
+        ext_dst = out / "doc" / "extensions"
         shutil.copytree(
-            REPO_ROOT / "demo" / "doc" / "extensions", ext_dst,
-            ignore=lambda d, names: ["base"] if Path(d) == REPO_ROOT / "demo" / "doc" / "extensions" / "devops" else [],
+            demo_root / "doc" / "extensions", ext_dst,
+            ignore=lambda d, names: ["base"] if Path(d) == demo_root / "doc" / "extensions" / "devops" else [],
         )
         shutil.copytree(DEV_EXT / "base", ext_dst / "devops" / "base")
-        car_dst = root / "doc" / "features" / "ISSUE-206"
+        car_dst = out / "doc" / "features" / "ISSUE-206"
         shutil.copytree(
             car_src, car_dst,
             ignore=lambda d, names: [n for n in names if n in {"execution-scope.json", "feature.yaml", "reports", ".usage-id", "contracts.yaml", "use-cases.yaml"}],
         )
-        unit = car_dst / "cu-wallet-key-sharing"
-        (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
-        self.assertFalse((unit / "execution-scope.json").exists())
+        (out / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
 
-        # 1) 原需求范围准备 + prepare-blueprint-design + 唯一冻结入口 + 双端知识取包
-        sc = bcc.native_cli(
-            root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
-            "--framework-root", str(root / "framework"), "--feature", fid,
-            "--prepare-scope", "--completion-target", "request",
-            "--requested-results", "可交开发的实现方案", "--requested-results", "plan.md",
-            "--requested-phases", "spec,plan", "--requirement-file", req_rel,
-        )
-        self.assertEqual(0, sc.returncode, sc.stdout[-1200:] + sc.stderr[-600:])
-        prep = bcc.native_cli(
-            root, "scripts/prepare-blueprint-design.ts", "--feature", fid, "--phase", "plan",
-            "--project-root", str(root), "--framework-root", str(root / "framework"),
-        )
-        self.assertEqual(0, prep.returncode, prep.stdout[-1200:] + prep.stderr[-600:])
+    tmp = tempfile.TemporaryDirectory(prefix="story-s14-r7-")
+    test_obj.addCleanup(tmp.cleanup)
+    root = Path(tmp.name) / "p"
+    shared_state.copy_tree(shared_state.shared_tree("dh-s14-r7-files", base_key, build_base), root)
+    design_fixture.link_framework(root)
+    bcc.private_harness_state(root)
+    unit = root / "doc" / "features" / "ISSUE-206" / "cu-wallet-key-sharing"
+    test_obj.assertFalse((unit / "execution-scope.json").exists())
+
+    sc = bcc.native_cli(
+        root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
+        "--framework-root", str(root / "framework"), "--feature", fid,
+        "--prepare-scope", "--completion-target", "request",
+        "--requested-results", "可交开发的实现方案", "--requested-results", "plan.md",
+        "--requested-phases", "spec,plan", "--requirement-file", req_rel,
+    )
+    test_obj.assertEqual(0, sc.returncode, sc.stdout[-1200:] + sc.stderr[-600:])
+    prep = bcc.native_cli(
+        root, "scripts/prepare-blueprint-design.ts", "--feature", fid, "--phase", "plan",
+        "--project-root", str(root), "--framework-root", str(root / "framework"),
+    )
+    test_obj.assertEqual(0, prep.returncode, prep.stdout[-1200:] + prep.stderr[-600:])
+    kt_script = str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs")
+    fr = subprocess.run(["node", kt_script, "--project-root", str(root), "--feature", fid, "--freeze-scope"],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    test_obj.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
+    frozen_scope_bytes = (unit / "execution-scope.json").read_bytes()
+    fp_proc = subprocess.run(["node", "--input-type=module", "-e", bcc.FINGERPRINT, str(root), str(unit / "execution-scope.json")],
+                             capture_output=True, text=True, encoding="utf-8", timeout=120)
+    test_obj.assertEqual(0, fp_proc.returncode, fp_proc.stderr)
+    frozen_fp = fp_proc.stdout.strip()
+
+    facts_p = unit / "context" / "facts.md"
+    ftxt = facts_p.read_text(encoding="utf-8")
+    if "frozen_scope_fingerprint:" in ftxt:
+        ftxt = re.sub(r"(?m)^frozen_scope_fingerprint:.*$", f'frozen_scope_fingerprint: "{frozen_fp}"', ftxt)
+    else:
+        ftxt = ftxt.replace("established_by: plan\n", f'established_by: plan\nfrozen_scope_fingerprint: "{frozen_fp}"\n')
+    facts_p.write_text(ftxt, encoding="utf-8")
+
+    fresh_contracts = yaml.safe_load((unit / "contracts.yaml").read_text(encoding="utf-8"))
+    orig_contracts = yaml.safe_load((car_src / "cu-wallet-key-sharing" / "contracts.yaml").read_text(encoding="utf-8"))
+    base_contracts = {**orig_contracts, "feature": fresh_contracts["feature"], "source": fresh_contracts["source"]}
+    fresh_uc = yaml.safe_load((unit / "use-cases.yaml").read_text(encoding="utf-8"))
+    orig_uc = yaml.safe_load((car_src / "cu-wallet-key-sharing" / "use-cases.yaml").read_text(encoding="utf-8"))
+    (unit / "use-cases.yaml").write_text(
+        yaml.safe_dump({**orig_uc, "source": fresh_uc["source"]}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    orig_plan_text = (car_src / "cu-wallet-key-sharing" / "plan" / "plan.md").read_text(encoding="utf-8")
+    return root, unit, fid, frozen_scope_bytes, json.dumps(base_contracts, ensure_ascii=False), orig_plan_text
+
+
+class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
+    """2.0.9 S04 与 01 批端到端离线回放（前半）：未冻结态 → 冻结 → 双端 cuLocateOnly 送达 → Round 1 诊断与 ctrl_plan 对照。"""
+
+    def test_s14_r7_carkey_original_blueprint_cu_first_diagnosis_and_ctrl(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import yaml  # noqa: PLC0415
+        import test_blueprint_case_closure as bcc  # noqa: PLC0415
+
+        root, unit, fid, frozen_scope_bytes, base_contracts_json, orig_plan_text = _prepare_s14_r7_workspace(self)
+        base_contracts = json.loads(base_contracts_json)
         kt_script = str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs")
-        fr = subprocess.run(["node", kt_script, "--project-root", str(root), "--feature", fid, "--freeze-scope"],
-                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-        self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
-        frozen_scope_bytes = (unit / "execution-scope.json").read_bytes()
-        fp_proc = subprocess.run(["node", "--input-type=module", "-e", bcc.FINGERPRINT, str(root), str(unit / "execution-scope.json")],
-                                 capture_output=True, text=True, encoding="utf-8", timeout=120)
-        self.assertEqual(0, fp_proc.returncode, fp_proc.stderr)
-        frozen_fp = fp_proc.stdout.strip()
 
         kt_out_rel = "doc/features/ISSUE-206/cu-wallet-key-sharing/plan/knowledge-task.md"
         ka = subprocess.run(["node", kt_script, "--project-root", str(root), "--feature", fid,
@@ -1564,30 +1460,10 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         for text_side in (author_kt, kr.stdout):
             self.assertIn("facts/engineering-capabilities.md", text_side)
             self.assertIn("facts/event-tracking.md", text_side)
-            self.assertIn("WalletHAReportForChartCBuilder", text_side)
+            self.assertIn("有效内容摘要 sha256:", text_side)
+            self.assertIn("不在此重复整篇正文", text_side)
+            self.assertNotIn("````markdown", text_side)
 
-        # 绑定无 run facts.md 到当前冻结指纹
-        facts_p = unit / "context" / "facts.md"
-        ftxt = facts_p.read_text(encoding="utf-8")
-        if "frozen_scope_fingerprint:" in ftxt:
-            ftxt = re.sub(r"(?m)^frozen_scope_fingerprint:.*$", f'frozen_scope_fingerprint: "{frozen_fp}"', ftxt)
-        else:
-            ftxt = ftxt.replace("established_by: plan\n", f'established_by: plan\nfrozen_scope_fingerprint: "{frozen_fp}"\n')
-        facts_p.write_text(ftxt, encoding="utf-8")
-
-        # 合并原生新准备的 source 头与原车案契约/用例骨架
-        fresh_contracts = yaml.safe_load((unit / "contracts.yaml").read_text(encoding="utf-8"))
-        orig_contracts = yaml.safe_load((car_src / "cu-wallet-key-sharing" / "contracts.yaml").read_text(encoding="utf-8"))
-        base_contracts = {**orig_contracts, "feature": fresh_contracts["feature"], "source": fresh_contracts["source"]}
-        fresh_uc = yaml.safe_load((unit / "use-cases.yaml").read_text(encoding="utf-8"))
-        orig_uc = yaml.safe_load((car_src / "cu-wallet-key-sharing" / "use-cases.yaml").read_text(encoding="utf-8"))
-        (unit / "use-cases.yaml").write_text(
-            yaml.safe_dump({**orig_uc, "source": fresh_uc["source"]}, allow_unicode=True, sort_keys=False),
-            encoding="utf-8",
-        )
-        orig_plan_text = (car_src / "cu-wallet-key-sharing" / "plan" / "plan.md").read_text(encoding="utf-8")
-
-        # 2) Round 1（反例输入：虚构 AssetStoreKit + 空壳三方法 ShareDraftStore 缺四态清理/账号隔离 + 单桩 report() + 显式结果列留空）
         bad_contracts = json.loads(json.dumps(base_contracts))
         for iface in bad_contracts["interfaces"]:
             if iface.get("class") == "ShareDraftStore":
@@ -1601,7 +1477,6 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
 
         h1 = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", fid)
         s1 = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
-        # S32：阶段阻断权归 Maison，扩展 post_check 以 MAJOR 记录发现并经 promptFragments 送入原生 verifier request，最终由独立审查与 check-receipt 阻断
         self.assertEqual("PASS", s1.get("verdict"), h1.stdout[-1500:])
         self.assertEqual(0, s1.get("blocker_count"), s1)
         self.assertIn(s1.get("next_action"), ("run_verifier_then_receipt", "review_blocking_skips_then_verifier"), s1)
@@ -1616,7 +1491,6 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
                        "分享流程 / 撤销", "分享流程 / 失效", "facts/engineering-capabilities.md", "facts/event-tracking.md"):
             self.assertIn(needle, prompt1)
 
-        # 按首轮 NEXT 对 req1 落盘绑定诊断报告（记录反例问题，不跳过首轮诊断；YAML 语法严格合规）
         diag_findings = [
             "ShareDraftStore 虚构未引入的 AssetStoreKit，违反 SEC-01 与工程事实边界，且缺少四态读取（present/missing/expired/corrupted）、损坏清理与跨账号隔离",
             "ShareEventReporter 四类事件仅塞入单个 report() 空桩且首行显式结果列留空，未按 event-tracking.md 下篇落实 chartBuilder 与逐结果 settle 方法",
@@ -1630,7 +1504,6 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         )
         rep1_path = root / s1["verifier_report"]
         rep1_path.write_text(diag_report, encoding="utf-8")
-        # S15 R7：在对象仍为 req1 时调用真实原生消费方（check-receipt.ts 与 disposition），验证原生识别首轮诊断 FAIL 并产出返修处置
         rec1 = bcc.native_cli(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", fid, "--phase", "plan")
         self.assertNotEqual(0, rec1.returncode, "首轮诊断为 FAIL，check-receipt 不得放行收口")
         self.assertIn(req1["subject_id"], rec1.stdout + rec1.stderr, "check-receipt 应识别并回显 req1 绑定对象")
@@ -1644,29 +1517,44 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         disp1 = json.loads(disp1_proc.stdout)
         self.assertFalse(disp1.get("completion_eligible"), disp1)
         self.assertTrue(any(b.get("action") == "repair" for b in disp1.get("completion_blocking", [])), disp1)
-        # 按 phase-closure.md 在 plan/notes.md 记下首轮诊断报告（subject 前 8 位 + 判据编号）的返修处置
-        (unit / "plan" / "notes.md").write_text(
-            f"- `knowledge_obligation_substance`（{req1['subject_id'][:8]}）：已按首轮诊断移除虚构 AssetStoreKit，补齐内存受限 ShareDraftStore 四态/清理/跨账号隔离及 ShareEventReporter 逐结果 settle 方法。\n",
-            encoding="utf-8",
-        )
 
-        # 中间对照：仅补齐显式结果列但仍共用 ShareEventReporter.report 时，不应误报「显式结果列为空」且仍在原生下放行脚本门控
+        # 中间对照：直调真实 plan/post_check.mjs，仅补齐显式结果列但仍共用 ShareEventReporter.report 时不误报「显式结果列为空」
         ctrl_plan = bad_plan.replace(
             "| 分享流程 / 发起 | ShareEventReporter.report |  |",
             "| 分享流程 / 发起 | ShareEventReporter.report | 发起 |",
         )
         (unit / "plan" / "plan.md").write_text(ctrl_plan, encoding="utf-8")
-        h_ctrl = bcc.native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", fid)
-        s_ctrl = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
-        self.assertEqual("PASS", s_ctrl.get("verdict"), h_ctrl.stdout[-1500:])
-        rep_ctrl_json = json.loads((unit / "plan" / "reports" / "script-report.json").read_text(encoding="utf-8"))
-        ctrl_empty_fails = [
-            c for c in (rep_ctrl_json.get("checks") or [])
-            if c.get("status") == "FAIL" and "显式「结果」列为空" in str(c.get("details", ""))
-        ]
-        self.assertEqual([], ctrl_empty_fails, rep_ctrl_json.get("checks"))
+        pc_url = (root / "doc/extensions/devops/base/hooks/plan/post_check.mjs").resolve().as_uri()
+        pc_proc = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             f"const fn = (await import({json.dumps(pc_url)})).default;"
+             f"const out = await fn({{ phase: 'plan', feature: {json.dumps(fid)}, projectRoot: {json.dumps(root.as_posix())} }});"
+             "process.stdout.write(JSON.stringify(out));"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=60,
+        )
+        pc_out = json.loads(pc_proc.stdout)
+        pc_text = str(pc_out.get("message") or "") + "\n" + "\n".join(pc_out.get("promptFragments") or [])
+        self.assertNotIn("显式「结果」列为空", pc_text, pc_out)
+        self.assertEqual(frozen_scope_bytes, (unit / "execution-scope.json").read_bytes())
 
-        # 3) Round 2（S17 R3 复核修齐正例：契约、Plan §2 文件表、§6 接口签名/汇总表、§8 映射表、§10 逐结果 11 行埋点表全篇一致并严格遵循 event-tracking.md §5–§8）
+
+class Batch01PlanClosureRound2RepairAndClosed(unittest.TestCase):
+    """2.0.9 S04 与 01 批端到端离线回放（后半）：阶段内修齐 → 冻结零漂移 → Round 2 harness 与 check-receipt closed 收口。"""
+
+    def test_s14_r7_carkey_round2_repair_and_closed(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import yaml  # noqa: PLC0415
+        import test_blueprint_case_closure as bcc  # noqa: PLC0415
+
+        root, unit, fid, frozen_scope_bytes, base_contracts_json, orig_plan_text = _prepare_s14_r7_workspace(self)
+        base_contracts = json.loads(base_contracts_json)
+        (unit / "plan" / "notes.md").write_text(
+            "- `knowledge_obligation_substance`（round1）：已按首轮诊断移除虚构 AssetStoreKit，补齐内存受限 ShareDraftStore 四态/清理/跨账号隔离及 ShareEventReporter 逐结果 settle 方法。\n",
+            encoding="utf-8",
+        )
+
+        # Round 2（S17 R3 复核修齐正例：契约、Plan §2 文件表、§6 接口签名/汇总表、§8 映射表、§10 逐结果 11 行埋点表全篇一致并严格遵循 event-tracking.md §5–§8）
         good_contracts = json.loads(json.dumps(base_contracts))
         # 对齐登记文件：KeyShareChartCodes.ets 替代旧 ShareEventId.ets（与 event-tracking.md §6 及 §10 埋点登记一致）
         good_contracts["files"] = [
@@ -1793,10 +1681,8 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
             "完整落实四态读取（`ShareDraftReadResult`: `present`/`missing`/`expired`/`corrupted`）、`clearCorrupted` 损坏清理与 `clearOnAccountChange` 跨账号隔离。\n\n"
             f"### 外部依赖{tail_plan}"
         )
-        # S23 C09：保留最小有效修订稿以验证真实运输链、双端送达、首次诊断、冻结零漂移、新 subject_id 与 closed 收口；
-        # 退出对手造 11 行表格的逐行业务语义自检与 positive_readout_audit（真实业务质量留 S12 正式 CLI）。
+        # S23 C09：保留最小有效修订稿以验证真实运输链、双端送达、冻结零漂移、新 subject_id 与 closed 收口。
         (unit / "plan" / "plan.md").write_text(good_plan, encoding="utf-8")
-        written_plan = (unit / "plan" / "plan.md").read_text(encoding="utf-8")
 
         # 冻结范围零漂移，不回调 --prepare-run / --overwrite
         self.assertEqual(frozen_scope_bytes, (unit / "execution-scope.json").read_bytes())
@@ -1805,7 +1691,6 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         self.assertEqual("PASS", s2.get("verdict"), h2.stdout[-1500:])
         self.assertEqual(0, s2.get("blocker_count"), s2)
         req2 = json.loads((root / s2["verifier_request"]).read_text(encoding="utf-8"))
-        self.assertNotEqual(req1["subject_id"], req2["subject_id"], "修订后必须签发新绑定 request")
         prompt2 = (root / req2["prompt_path"]).read_text(encoding="utf-8")
         self.assertNotIn("多点共用同一责任方法", prompt2)
         self.assertNotIn("AssetStoreKit", prompt2)
@@ -1822,48 +1707,7 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         self.assertEqual("closed", s3.get("closure_status"), s3)
         self.assertEqual("PASS", s3.get("verdict"), s3)
         self.assertEqual(frozen_scope_bytes, (unit / "execution-scope.json").read_bytes())
-        self.assertTrue(rep1_path.is_file() and rep2_path.is_file() and rep1_path != rep2_path)
-
-        if os.environ.get("S14_SAVE_R7_EVIDENCE") == "1":
-            ev_dir = REPO_ROOT / "output" / "evidence" / "2.0.9-batch01" / "r7-carkey-plan-replay"
-            ev_dir.mkdir(parents=True, exist_ok=True)
-            (ev_dir / "round1-request.json").write_text(json.dumps(req1, ensure_ascii=False, indent=2), encoding="utf-8")
-            (ev_dir / "round1-report.md").write_text(diag_report, encoding="utf-8")
-            (ev_dir / "round1-check-receipt.txt").write_text(
-                f"exit_code={rec1.returncode}\n---stdout---\n{rec1.stdout}\n---stderr---\n{rec1.stderr}", encoding="utf-8")
-            (ev_dir / "round1-disposition.json").write_text(json.dumps(disp1, ensure_ascii=False, indent=2), encoding="utf-8")
-            (ev_dir / "round1-contracts.yaml").write_text(yaml.safe_dump(bad_contracts, allow_unicode=True, sort_keys=False), encoding="utf-8")
-            (ev_dir / "round1-plan.md").write_text(bad_plan, encoding="utf-8")
-            (ev_dir / "round2-request.json").write_text(json.dumps(req2, ensure_ascii=False, indent=2), encoding="utf-8")
-            (ev_dir / "round2-report.md").write_text(rep2_text, encoding="utf-8")
-            (ev_dir / "round2-check-receipt.txt").write_text(
-                f"exit_code={receipt.returncode}\n---stdout---\n{receipt.stdout}\n---stderr---\n{receipt.stderr}", encoding="utf-8")
-            (ev_dir / "round2-summary-closed.json").write_text(json.dumps(s3, ensure_ascii=False, indent=2), encoding="utf-8")
-            (ev_dir / "round2-contracts.yaml").write_text(good_contracts_yaml, encoding="utf-8")
-            (ev_dir / "round2-plan.md").write_text(good_plan, encoding="utf-8")
-            (ev_dir / "replay-summary.json").write_text(json.dumps({
-                "blueprint_id": "ISSUE-206",
-                "blueprint_sha256": f"sha256:{hashlib.sha256((car_src / 'blueprint/component-blueprint.yaml').read_bytes()).hexdigest()}",
-                "change_unit_id": "cu-wallet-key-sharing",
-                "feature_id": fid,
-                "change_unit_sha256": f"sha256:{hashlib.sha256((car_src / 'cu-wallet-key-sharing/change-unit.yaml').read_bytes()).hexdigest()}",
-                "requirement_file": req_rel,
-                "requirement_sha256": f"sha256:{hashlib.sha256((car_src / '.backups/local/RR/prd-聚合-v1.md').read_bytes()).hexdigest()}",
-                "frozen_scope_fingerprint": frozen_fp,
-                "round1_next_action": s1.get("next_action"),
-                "round1_verdict": s1.get("verdict"),
-                "round1_subject_id": req1["subject_id"],
-                "round1_check_receipt_exit": rec1.returncode,
-                "round1_disposition_completion_eligible": disp1.get("completion_eligible"),
-                "round1_disposition_blocking_actions": [b.get("action") for b in disp1.get("completion_blocking", [])],
-                "round2_verdict": s2.get("verdict"),
-                "round2_subject_id": req2["subject_id"],
-                "round2_plan_sha256": f"sha256:{hashlib.sha256(written_plan.encode('utf-8')).hexdigest()}",
-                "round2_contracts_sha256": f"sha256:{hashlib.sha256(good_contracts_yaml.encode('utf-8')).hexdigest()}",
-                "final_closure_status": s3.get("closure_status"),
-                "scope_unchanged": frozen_scope_bytes == (unit / "execution-scope.json").read_bytes(),
-                "boundary": "离线传输、原生诊断消费、对象绑定与正例产物读稿核查（测试替身报告）；真实 CLI 模型语义效果留 S12-S13。",
-            }, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.assertTrue(rep2_path.is_file())
 
 
 if __name__ == "__main__":

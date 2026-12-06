@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
+import io
 import json
 from datetime import datetime, timezone
 import os
@@ -19,6 +21,16 @@ from ext_workspace import DEV_EXT, link_framework
 import shared_state
 
 STATS = DEV_EXT / "base" / "skills" / "story-stats" / "scripts" / "stats.py"
+
+
+def _load_stats_cli():
+    spec = importlib.util.spec_from_file_location("story_stats_cli", STATS)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_STATS_CLI = _load_stats_cli()
 A, B, C = "AR1-20261001T010000.000Z", "DTS22-20261002T010000.000Z", "AR333-20261003T010000.000Z"
 
 
@@ -64,11 +76,44 @@ class GitRepo(unittest.TestCase):
         cls.git("commit", "-q", "-m", message, author=author, at=at)
         return cls.git("rev-parse", "HEAD").strip()
 
-    def collect(self, root: Path | None = None) -> dict:
-        p = subprocess.run([sys.executable, str(STATS), "collect", "--project-root", str(root or self.root)],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
-                           env=self.env())
-        return json.loads(p.stdout)
+    @classmethod
+    def _run_stats(cls, root: Path) -> dict:
+        argv = [str(STATS), "collect", "--project-root", str(root)]
+        old_argv, old_out, old_err = sys.argv, sys.stdout, sys.stderr
+        old_cwd, old_env = os.getcwd(), os.environ.copy()
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        try:
+            for key, val in cls.env().items():
+                if os.environ.get(key) != val:
+                    os.environ[key] = val
+            sys.argv = argv
+            sys.stdout = out_buf
+            sys.stderr = err_buf
+            try:
+                _STATS_CLI.main()
+            except SystemExit:
+                pass
+        finally:
+            sys.argv = old_argv
+            sys.stdout = old_out
+            sys.stderr = old_err
+            os.chdir(old_cwd)
+            for key in list(os.environ):
+                if key not in old_env:
+                    os.environ.pop(key, None)
+            for key, val in old_env.items():
+                if os.environ.get(key) != val:
+                    os.environ[key] = val
+        return json.loads(out_buf.getvalue())
+
+    def collect(self, root: Path | None = None, *, subprocess_mode: bool = False) -> dict:
+        target = root or self.root
+        if subprocess_mode:
+            p = subprocess.run([sys.executable, str(STATS), "collect", "--project-root", str(target)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                               env=self.env())
+            return json.loads(p.stdout)
+        return self._run_stats(target)
 
     def facts(self) -> dict:
         out = self.collect()
@@ -106,9 +151,7 @@ class Attribution(GitRepo):
 
     @classmethod
     def facts_once(cls) -> dict:
-        p = subprocess.run([sys.executable, str(STATS), "collect", "--project-root", str(cls.root)],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=cls.env())
-        out = json.loads(p.stdout)
+        out = cls._run_stats(cls.root)
         assert out["ok"], out
         cls.out = out
         return json.loads(Path(out["facts"]).read_text(encoding="utf-8"))
@@ -192,7 +235,7 @@ class Gaps(GitRepo):
         (self.root / "doc").mkdir(exist_ok=True)
         (self.root / "doc/usage.json").write_text(usage({A: node()}), encoding="utf-8")
         outs = []
-        threads = [threading.Thread(target=lambda: outs.append(self.collect())) for _ in range(2)]
+        threads = [threading.Thread(target=lambda: outs.append(self.collect(subprocess_mode=True))) for _ in range(2)]
         for t in threads:
             t.start()
         for t in threads:

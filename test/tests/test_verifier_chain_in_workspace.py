@@ -472,57 +472,82 @@ class StrictCandidateAssemblyRejectsDrift(unittest.TestCase):
         runner = load_runner()
         with tempfile.TemporaryDirectory(prefix="s32-r4-strict-") as td:
             tpl = Path(td) / "template"
-            runner._copy_workspace_tree(DEMO, tpl)
-            # 1) 合法一致候选通过严格核对
-            fw_ok = runner.install_framework_under_test(tpl, strict=True)
-            self.assertEqual("verified_demo_framework", fw_ok["mode"])
-            dev_ok = runner.install_dev_source(tpl, strict=True)
-            self.assertEqual("verified_demo_candidate", dev_ok["status"])
+            excl_names = set(runner.WORKSPACE_EXCLUDED_DIR_NAMES) | {"node_modules"}
+            excl_dirs = {DEMO / Path(*rel.split("/")) for rel in runner.WORKSPACE_EXCLUDED_DIRS}
 
-            # 2) 单文件 Framework 漂移（修改 README.md 1 字节）→ 停止并指出 framework/README.md，不覆盖恢复
-            readme = tpl / "framework" / "README.md"
-            orig_readme = readme.read_bytes()
-            mutated = orig_readme + b"\n<!-- drift -->\n"
-            readme.write_bytes(mutated)
-            with self.assertRaises(SystemExit) as cm_fw:
-                runner.install_framework_under_test(tpl, strict=True)
-            self.assertIn("framework/README.md", str(cm_fw.exception))
-            self.assertEqual(mutated, readme.read_bytes(), "严格模式遇漂移却静默覆盖恢复了 README.md")
-            readme.write_bytes(orig_readme)
+            def _ignore_copy(d: str, names: list[str]) -> set[str]:
+                dp = Path(d)
+                skip = {n for n in names if n in excl_names or (dp / n) in excl_dirs}
+                return skip
 
-            # 2b) S36 R5：仅改坏或删除 RELEASE-MANIFEST.sha256 侧车 → 写前直停并指明实际路径，绝不静默覆盖恢复
-            sidecar = tpl / "framework" / "RELEASE-MANIFEST.sha256"
-            orig_sidecar = sidecar.read_bytes()
-            bad_sidecar = b"0" * 64 + b"  RELEASE-MANIFEST.json\n"
-            sidecar.write_bytes(bad_sidecar)
-            with self.assertRaises(SystemExit) as cm_sc:
-                runner.install_framework_under_test(tpl, strict=True)
-            self.assertIn("framework/RELEASE-MANIFEST.sha256", str(cm_sc.exception))
-            self.assertEqual(bad_sidecar, sidecar.read_bytes(), "严格模式遇侧车漂移却静默恢复了 RELEASE-MANIFEST.sha256")
-            sidecar.unlink()
-            with self.assertRaises(SystemExit) as cm_sc_miss:
-                runner.install_framework_under_test(tpl, strict=True)
-            self.assertIn("framework/RELEASE-MANIFEST.sha256", str(cm_sc_miss.exception))
-            self.assertFalse(sidecar.exists(), "严格模式缺侧车却写回恢复了 RELEASE-MANIFEST.sha256")
-            sidecar.write_bytes(orig_sidecar)
+            shutil.copytree(DEMO, tpl, ignore=_ignore_copy)
+            nm_links = [
+                (DEMO / "framework" / "harness" / "node_modules", tpl / "framework" / "harness" / "node_modules"),
+                (DEMO / ".opencode" / "node_modules", tpl / ".opencode" / "node_modules"),
+            ]
+            linked: list[Path] = []
+            try:
+                for src_nm, dst_nm in nm_links:
+                    if src_nm.exists() and not dst_nm.exists():
+                        dst_nm.parent.mkdir(parents=True, exist_ok=True)
+                        if os.name == "nt":
+                            subprocess.run(["cmd", "/c", "mklink", "/J", str(dst_nm), str(src_nm)],
+                                           check=True, capture_output=True)
+                        else:
+                            dst_nm.symlink_to(src_nm, target_is_directory=True)
+                        linked.append(dst_nm)
+                # 1) 合法一致 Framework 通过严格核对（干净态 install_dev_source 已在 TheWorkspaceCarriesTheVerifierChain 验证）
+                fw_ok = runner.install_framework_under_test(tpl, strict=True)
+                self.assertEqual("verified_demo_framework", fw_ok["mode"])
 
-            # 3) S12 R2 / S40：缺失 devops/knowledge/manifest.yaml 或出现旧布局/新旧混搭残留均严格拒绝，绝不回退合成安装
-            biz_yaml = tpl / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
-            orig_biz = biz_yaml.read_bytes()
-            biz_yaml.unlink()
-            with self.assertRaises(SystemExit) as cm_dev:
-                runner.install_dev_source(tpl, strict=True)
-            self.assertIn("devops/knowledge/manifest.yaml", str(cm_dev.exception))
-            self.assertFalse(biz_yaml.exists(), "严格模式缺 devops/knowledge/manifest.yaml 却回退合成写回文件")
-            biz_yaml.write_bytes(orig_biz)
+                # 2) 单文件 Framework 漂移（修改 README.md 1 字节）→ 停止并指出 framework/README.md，不覆盖恢复
+                readme = tpl / "framework" / "README.md"
+                orig_readme = readme.read_bytes()
+                mutated = orig_readme + b"\n<!-- drift -->\n"
+                readme.write_bytes(mutated)
+                with self.assertRaises(SystemExit) as cm_fw:
+                    runner.install_framework_under_test(tpl, strict=True)
+                self.assertIn("framework/README.md", str(cm_fw.exception))
+                self.assertEqual(mutated, readme.read_bytes(), "严格模式遇漂移却静默覆盖恢复了 README.md")
+                readme.write_bytes(orig_readme)
 
-            for bad_rel in ("adaptation.yaml", "devops/adaptation.yaml", "devops/knowledge-review.md"):
-                bad_p = tpl / "doc" / "extensions" / Path(*bad_rel.split("/"))
-                bad_p.write_text("# legacy residue\n", encoding="utf-8")
-                with self.assertRaises(SystemExit) as cm_mix:
+                # 2b) S36 R5：仅改坏或删除 RELEASE-MANIFEST.sha256 侧车 → 写前直停并指明实际路径，绝不静默覆盖恢复
+                sidecar = tpl / "framework" / "RELEASE-MANIFEST.sha256"
+                orig_sidecar = sidecar.read_bytes()
+                bad_sidecar = b"0" * 64 + b"  RELEASE-MANIFEST.json\n"
+                sidecar.write_bytes(bad_sidecar)
+                with self.assertRaises(SystemExit) as cm_sc:
+                    runner.install_framework_under_test(tpl, strict=True)
+                self.assertIn("framework/RELEASE-MANIFEST.sha256", str(cm_sc.exception))
+                self.assertEqual(bad_sidecar, sidecar.read_bytes(), "严格模式遇侧车漂移却静默恢复了 RELEASE-MANIFEST.sha256")
+                sidecar.unlink()
+                with self.assertRaises(SystemExit) as cm_sc_miss:
+                    runner.install_framework_under_test(tpl, strict=True)
+                self.assertIn("framework/RELEASE-MANIFEST.sha256", str(cm_sc_miss.exception))
+                self.assertFalse(sidecar.exists(), "严格模式缺侧车却写回恢复了 RELEASE-MANIFEST.sha256")
+                sidecar.write_bytes(orig_sidecar)
+
+                # 3) S12 R2 / S40：缺失 devops/knowledge/manifest.yaml 或出现旧布局/新旧混搭残留均严格拒绝，绝不回退合成安装
+                biz_yaml = tpl / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
+                orig_biz = biz_yaml.read_bytes()
+                biz_yaml.unlink()
+                with self.assertRaises(SystemExit) as cm_dev:
                     runner.install_dev_source(tpl, strict=True)
-                self.assertIn(bad_rel, str(cm_mix.exception))
-                bad_p.unlink()
+                self.assertIn("devops/knowledge/manifest.yaml", str(cm_dev.exception))
+                self.assertFalse(biz_yaml.exists(), "严格模式缺 devops/knowledge/manifest.yaml 却回退合成写回文件")
+                biz_yaml.write_bytes(orig_biz)
+
+                for bad_rel in ("adaptation.yaml", "devops/adaptation.yaml", "devops/knowledge-review.md"):
+                    bad_p = tpl / "doc" / "extensions" / Path(*bad_rel.split("/"))
+                    bad_p.write_text("# legacy residue\n", encoding="utf-8")
+                    with self.assertRaises(SystemExit) as cm_mix:
+                        runner.install_dev_source(tpl, strict=True)
+                    self.assertIn(bad_rel, str(cm_mix.exception))
+                    bad_p.unlink()
+            finally:
+                for dst_nm in linked:
+                    if dst_nm.exists() or dst_nm.is_symlink():
+                        os.rmdir(dst_nm)
 
 
 if __name__ == "__main__":

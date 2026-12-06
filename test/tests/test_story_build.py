@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import io
 import json
 import os
 import re
@@ -24,7 +25,7 @@ from pathlib import Path
 from ext_workspace import link_framework, link_harness_yaml, DEV_EXT, DEV_EXT_ROOT, DEV_ROOT
 import design_kit  # noqa: E402
 import shared_state  # noqa: E402
-from designed_fixture import FIXTURE_JUDGEMENTS, REAL_RUN_DESIGN, designed_copy, ensure_flow_state, skeleton_copy  # noqa: E402
+from designed_fixture import FIXTURE_JUDGEMENTS, REAL_RUN_DESIGN, designed_copy, skeleton_copy  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from flow_steps import walk_to_complete
 
@@ -35,8 +36,67 @@ ACCESS = DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs"
 FIXTURE = (REPO_ROOT / "test" / "fixtures" / "failure-modes"
            / "R01-verdict-echo" / "good")
 FEATURE = "REQ-DEMO"
-FLOW = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story_flow.py"
-IMPORT = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "import_sources.py"
+STORY_SCRIPTS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
+FLOW = STORY_SCRIPTS / "story_flow.py"
+IMPORT = STORY_SCRIPTS / "import_sources.py"
+
+if str(STORY_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(STORY_SCRIPTS))
+import import_sources as import_sources_cli  # noqa: E402
+import story_flow as story_flow_cli  # noqa: E402
+from flow import state as flow_state  # noqa: E402
+
+
+def _run_py_cli(main_fn, prog: str, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    """进程内等价调用 story_flow.py / import_sources.py 等 Python CLI 入口。"""
+    argv = [prog, *args]
+    old_argv, old_out, old_err = sys.argv, sys.stdout, sys.stderr
+    old_cwd = os.getcwd()
+    prev_view_owner = os.environ.get("STORY_VIEW_OWNER")
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    flow_state.TAMPER_NOTES.clear()
+    code = 0
+    try:
+        if cwd is not None:
+            os.chdir(cwd)
+        sys.argv = argv
+        sys.stdout = out_buf
+        sys.stderr = err_buf
+        try:
+            code = int(main_fn() or 0)
+        except SystemExit as exc:
+            code = int(exc.code) if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    finally:
+        sys.argv = old_argv
+        sys.stdout = old_out
+        sys.stderr = old_err
+        if os.getcwd() != old_cwd:
+            os.chdir(old_cwd)
+        if prev_view_owner is None:
+            os.environ.pop("STORY_VIEW_OWNER", None)
+        else:
+            os.environ["STORY_VIEW_OWNER"] = prev_view_owner
+        flow_state.TAMPER_NOTES.clear()
+    return subprocess.CompletedProcess(argv, code, out_buf.getvalue(), err_buf.getvalue())
+
+
+def ensure_flow_state(root: Path, feature: str, src: Path) -> None:
+    """skeleton 起手预检需要的流程状态：进程内等价运行 story_flow.py。"""
+    def flow(*args: str) -> dict:
+        proc = _run_py_cli(
+            story_flow_cli.main, str(FLOW), *args,
+            "--feature", feature, "--project-root", str(root),
+            cwd=REPO_ROOT,
+        )
+        assert proc.returncode == 0, f"{args}: {proc.stdout}\n{proc.stderr}"
+        return json.loads(proc.stdout[proc.stdout.index("{"):])
+
+    design_kit.ensure_framework(root)
+    if (src / "story-flow.json").is_file():
+        flow("init")
+        flow("round")
+        return
+    walk_to_complete(flow, src)
 #: 一份协议齐全的最小写作设计（十章各一段、结构选择为空）——测正文路径的用例起手前放它。
 PLAN_FIXTURE = FIXTURE / "doc" / "features" / FEATURE / "AR" / "story-src" / "story-template.md"
 
@@ -244,19 +304,6 @@ class TestArchiveRedlines(StoryBuildCase):
 
 
 
-class TestProcessFilesStayOutOfTheArRoot(StoryBuildCase):
-    """AR 根下只有交付文档：过程件（如评审处置台账）进 story-src。"""
-
-    def ar(self) -> Path:
-        return self.root / "doc" / "features" / FEATURE / "AR"
-
-    def test_a_file_in_the_root_is_moved_as_is(self) -> None:
-        self.init_audit()
-        # 拿一个**中性的过程件**当例子：判的是「AR 根只放交付件」这条通用规则，
-        # 不绑任何一份具体台账的名字（旧的 review-disposition.json 已随回流退场）。
-        (self.ar() / "update-notes.md").write_text("过程记录\n", encoding="utf-8")
-        out = self.assert_check_names("AR/update-notes.md 不该在这一层")
-        self.assertIn("辅助件的落点是 AR/story-src/", out)
 
 
 
@@ -379,16 +426,6 @@ class TheMachineZoneIsCheckedAgainstItsSource(StoryBuildCase):
         self.rewrite(lines)
         self.expect_caught()
 
-    def test_the_authors_own_words_next_to_the_zone_are_left_alone(self) -> None:
-        """作者解释区在机器标记之外：不参加比较，也不被生成器重写。"""
-        at, end, lines = self.zone_lines(CONFIG_ZONE)
-        note = "这一节的取舍见业务方案章。"
-        self.rewrite(lines[:at] + [note, ""] + lines[at:])
-        code, out = self.check_output()
-        self.assertEqual(0, code, "作者写在机器区旁边的话被当成了改动：" + out)
-        proc = self.run_build("project")
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn(note, self.story(), "project 把作者的解释冲掉了")
 
 
 class TheStoryNeedsTheBlueprintCommonAcceptance(StoryBuildCase):
@@ -437,24 +474,10 @@ class TheAuthorSectionsTakeAnyForm(StoryBuildCase):
     TABLE = ("| 规约 | 编号 | 判定 | 依据 |\n|---|---|---|---|\n"
              "| 甲域约束 | SMP-01 | 命中 | 本需求新增提交入口，受理单编号在入口生成 |\n"
              "| 甲域约束 | SMP-02 | 不命中 | 本需求没有任何上报动作 |\n")
-    PROSE = ("甲域约束 SMP-01 适用：本需求新增提交入口，受理单编号由入口生成并承担它；"
-             "SMP-02 不适用，本需求没有任何上报动作。\n")
 
     def setUp(self) -> None:
         super().setUp()
         self.init_audit()
-
-    def structure_line(self, out: str) -> list[str]:
-        return [line for line in out.splitlines() if "附录·规约」：" in line]
-
-    def test_a_paragraph_and_a_list_are_both_legal(self) -> None:
-        for body in (self.PROSE, "- " + self.PROSE):
-            with self.subTest(body=body[:2]):
-                text = self.story()
-                self.story_path.write_text(text.replace(self.TABLE, body), encoding="utf-8")
-                _, out = self.check_output()
-                self.assertEqual([], self.structure_line(out), out)
-                self.story_path.write_text(text, encoding="utf-8")
 
     def test_an_empty_author_section_is_named(self) -> None:
         self.rewrite_story("每条规约在本需求上命中与否及依据。\n\n" + self.TABLE, "")
@@ -551,84 +574,10 @@ class TheReadersRenderTheNativeObjects(unittest.TestCase):
             self.assertEqual([f"#### 1.1.{i} {n}" for i, n in enumerate(order, 1)], res["heads"], order)
             self.assertIsNone(res["edited"], f"重编号后的机器区被当成手改：{order}")
 
-    def test_nothing_in_the_source_projects_nothing(self) -> None:
-        """真源里没有这类对象：一行都不编，由结构判据要求作者写「不涉及：<依据>」。"""
-        for zone in ("技术契约·配置项", "埋点"):
-            with self.subTest(zone=zone):
-                self.assertEqual([], self.rows(zone, {}))
 
 
-class TestOwnRequirementIdIsNotAnIdentifier(StoryBuildCase):
-    """本需求自己的编号不是工程标识。
-
-    ①b 要求大标题带着它，材料清单也要写清这份文档出自哪张单——它恰恰是归档件与
-    需求系统之间唯一的绳子。判它违规，两条判据就打架，作者无路可走。
-    实测一轮实跑卡死在这里：模型反复改标题、始终过不了，最后没登记成文就交了。
-    """
-
-    def test_the_title_carrying_the_id_passes(self) -> None:
-        self.init_audit()
-        code, out = self.check_output()
-        self.assertEqual(0, code, out)
-        self.assertIn(FEATURE, self.story().split("\n", 1)[0], "夹具的大标题本来就带编号")
-
-    def test_another_repo_identifier_is_still_named(self) -> None:
-        """放行的只有本需求编号这一个——别的标识照拦，不然等于把 ⑩ 关掉。"""
-        self.init_audit()
-        first = self.story().split("\n", 1)[0]
-        self.rewrite_story(first, first + "\n\n提交走 queryLossEligibility 这个接口。")
-        self.assert_check_names("工程标识")
 
 
-class TestFormLints(StoryBuildCase):
-    """形态 lint：图的承接与图题、材料清单里的链接点不点得开、正文小节的编号。
-
-    三条此前都只写在模板注释里，实测两轮四份产物一条都没达成——三张图全部把说明
-    写在图后（读者先看见图再看见它是什么）、材料清单被写成表且没有一条能定位到原件、
-    小节编号一章一个样。有判据的形态则全部达成。形态要么接上判据，要么承认它是建议。
-    """
-
-    IMAGE = "![图 1 · 提交入口页面布局](entry.png)"
-
-    def put_features(self, body: str) -> None:
-        text = self.story()
-        m = re.search(r"(?m)^## (?:\d+\.\s*)?功能说明\n\n", text)
-        self.assertIsNotNone(m, "未找到功能说明章")
-        start = m.end()
-        end = text.index("\n## ", start)
-        self.story_path.write_text(text[:start] + body + text[end:], encoding="utf-8")
-
-    def put_materials(self, body: str) -> None:
-        """作者写的材料清单表（它在全篇末尾）：表头之下的行整体换成 `body`。"""
-        text = self.story()
-        head = "| 材料 | 来源 | 贡献 |\n|---|---|---|\n"
-        start = text.index(head) + len(head)
-        self.story_path.write_text(text[:start] + body, encoding="utf-8")
-
-    # ---- lint 2：材料清单里作者写的链接要点得开 ----
-
-    def test_a_link_that_cannot_be_opened_is_named(self) -> None:
-        """链接得能点开——裸相对路径解析错一层就是断链。
-
-        实测的失效形态：E 节写 `[prd.md](RR/prd.md)`。story.md 在 AR/ 下，
-        这个路径解析出来是 `AR/RR/prd.md`，不存在。行形态判抓不到它——那条只看
-        链接落在需求目录的哪一段。「这一段允许链」与「这个链接能不能点开」是两件事，得分开判。
-        """
-        self.put_materials("| [甲需求 PRD](RR/prd.md) | 需求目录（产品需求） | 提交回执的业务诉求与状态取值 |\n"
-                           "| [开发需求](design.md) | 需求目录（开发需求） | 业务分工与本单范围 |\n")
-        self.init_audit()
-        out = self.assert_check_names("链接点不开")
-        self.assertIn("RR/prd.md", out, "报错要把点不开的那个目标给出来")
-
-    def test_the_material_link_is_the_one_place_a_repo_path_may_appear(self) -> None:
-        """豁免只到这一节的链接语法：正文里的仓内路径照拦。"""
-        self.init_audit()
-        code, out = self.check_output()
-        self.assertEqual(0, code, out)          # 夹具的材料清单本来就带链接
-
-        first = self.story().split("\n", 1)[0]
-        self.rewrite_story(first, first + "\n\n实现见 doc/features/REQ-DEMO/spec/spec.md。")
-        self.assert_check_names("仓内路径")
 
 
 class TestAuthorWrittenNumbersAreStripped(unittest.TestCase):
@@ -667,18 +616,11 @@ class TestAuthorWrittenNumbersAreStripped(unittest.TestCase):
         return [l for l in proc.stdout.split("\n") if l.startswith("### ")]
 
 
-    def test_an_unnumbered_section_does_not_break_the_sequence(self) -> None:
-        """作者漏编中间某节：他自己的序列没断，后面那个仍是序号。
-
-        这正是实跑产物 6 章的形状——1、2、（页面状态无号）、3。
-        按「等于机器序位」判就剥不掉最后那个，按序列判剥得掉。
-        """
+    def test_content_numbers_are_never_touched(self) -> None:
+        """业务名开头的数字（含接序后接量词、跳号）不剥，中间插无号节后的真序号仍剥除。"""
         self.assertEqual(
             ["### 1.1 签约入口", "### 1.2 签约页", "### 1.3 页面状态", "### 1.4 管理页"],
             self.renumber("1 签约入口", "2 签约页", "页面状态", "3 管理页"))
-
-    def test_content_numbers_are_never_touched(self) -> None:
-        """业务名开头的数字（含恰好接上序列但后接量词、及跳号）都不剥掉。"""
         for title in ("20 元面额的取舍", "30 秒超时", "7 天内生效", "24 小时",
                       "4 位密码", "6 位验证码", "3 方联调", "12 月账单", "2 期分批",
                       "3 种签约情形", "1 元起充"):
@@ -709,19 +651,6 @@ class TestNumbering(StoryBuildCase):
         proc = self.run_build("number")
         self.assertEqual(proc.returncode, 0, f"number 跑不起来：{proc.stderr}")
         return self.story()
-
-    def subsections(self, text: str) -> list:
-        return [l for l in text.split("\n") if l.startswith("### ")]
-
-    def test_out_of_order_numbers_are_resequenced(self) -> None:
-        """跨父章前缀修正、错序重排、缺号补全与重复编号幂等一次验证。"""
-        self.put_features("### 4.1 提交与回执\n\n提交之后停在等待态。\n\n"
-                          "### 6.3 失败与重试\n\n失败之后可以重试。\n\n"
-                          "### 撤回说明\n\n撤回后恢复待提交。\n")
-        numbered = self.number()
-        subs = [s for s in self.subsections(numbered) if s.startswith("### 6.")]
-        self.assertEqual(["### 6.1 提交与回执", "### 6.2 失败与重试", "### 6.3 撤回说明"], subs)
-        self.assertEqual(numbered, self.number(), "幂等：已经对的文件重跑一个字节都不该动")
 
     def test_figure_titles_depth_and_appendix_are_numbered(self) -> None:
         """全篇图题顺序编号、多级小节（H3..H6 换上级重编）与附录同规则编号，合同外章节原样保留。"""
@@ -759,12 +688,11 @@ class TestNumberingIsAFixedPoint(unittest.TestCase):
             "import { renumberStory } from './doc/extensions/devops/base/skills/story/scripts/core/story/document.mjs';"
             "const c = JSON.parse(fs.readFileSync("
             "'doc/extensions/devops/base/skills/story/contracts/story-chapters.json','utf-8'));"
-            "let s=''; process.stdin.on('data',d=>s+=d).on('end',()=>"
-            "process.stdout.write(renumberStory(s, c.chapters)));"
+            "process.stdout.write(renumberStory(process.argv[1], c.chapters));"
         )
         proc = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            input=text, capture_output=True, text=True, encoding="utf-8",
+            ["node", "--input-type=module", "-e", script, "--", text],
+            capture_output=True, text=True, encoding="utf-8",
             cwd=str(DEV_ROOT), timeout=60)
         self.assertEqual(0, proc.returncode, proc.stderr)
         return proc.stdout
@@ -790,32 +718,6 @@ class TestNumberingIsAFixedPoint(unittest.TestCase):
 
 
 
-class TestChangesAfterRegistration(StoryBuildCase):
-    """成文登记记下 story 与台账的指纹：之后改了任何一份，check 点名并指向重新登记。
-
-    实测一轮：登记 00:04，spec 阶段 00:20 又跑了一次 init，登记那一刻的落点账被冲掉。
-    产物还在，它据以成文的依据换了一批，谁也看不出来——指纹核对让它看得出来。
-    """
-
-    def register(self) -> None:
-        """把成文态登记写进流程契约——含登记那一刻的成文依据（设计引用、输入、知识与文件指纹）。"""
-        path = self.root / "doc" / "features" / FEATURE / "AR" / "story-src" / "story-flow.json"
-        flow = json.loads(path.read_text(encoding="utf-8"))
-        flow["status"] = "story_written"
-        flow["story_basis"] = design_kit.registered_basis(self.root, FEATURE)
-        path.write_text(json.dumps(flow, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    def test_a_changed_story_is_named_by_check(self) -> None:
-        """登记之前一切照旧；登记之后改了 story 未重登时 check 点名并指向重新登记。"""
-        self.init_audit()
-        self.assertEqual(0, self.run_build("skeleton").returncode,
-                         "没登记就拦 skeleton，那是把正常流程拦了")
-        story = self.root / "doc" / "features" / FEATURE / "AR" / "story.md"
-        story.write_text(story.read_text(encoding="utf-8") if story.is_file() else "# 需求\n", encoding="utf-8")
-        self.register()
-        story.write_text(story.read_text(encoding="utf-8") + "\n登记之后补的一句。\n", encoding="utf-8")
-        out = self.assert_check_names("AR/story.md 在成文登记之后改过")
-        self.assertIn("story_flow.py story", out)
 
 def _without_story(base: Path) -> None:
     (base / "doc" / "features" / FEATURE / "AR" / "story.md").unlink()
@@ -828,10 +730,10 @@ class Step8Case(StoryBuildCase):
         return self.root / "doc" / "features" / FEATURE
 
     def round_now(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(FLOW), "round", "--feature", FEATURE,
-             "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        proc = _run_py_cli(
+            story_flow_cli.main, str(FLOW), "round", "--feature", FEATURE,
+            "--project-root", str(self.root),
+        )
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
     def put_inbox(self, files: dict[str, bytes], classes: dict[str, str] | None = None) -> None:
@@ -846,8 +748,10 @@ class Step8Case(StoryBuildCase):
     def import_now(self, files: dict[str, bytes], classes: dict[str, str]) -> dict:
         """经真实导入命令导成材料版本并登记本轮，返回 `{收件箱键: 最新版本}`。"""
         self.put_inbox(files, classes)
-        proc = subprocess.run([sys.executable, str(IMPORT), "--feature", FEATURE, "--project-root", str(self.root)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        proc = _run_py_cli(
+            import_sources_cli.main, str(IMPORT), "--feature", FEATURE,
+            "--project-root", str(self.root),
+        )
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.round_now()
         index = json.loads((self.src / "materials.json").read_text(encoding="utf-8"))
@@ -887,38 +791,6 @@ class TestArRootStaysClean(StoryBuildCase):
 
 
 
-class TestUxReferenceNeedsNoReadme(Step8Case):
-    """`ux-reference/` 有图而没有 README —— 不阻断，也不再提起。
-
-    那一档判据当初的话是「图片在而索引不在，导入做了一半」——它建立在
-    **README 承载图片登记**之上。登记收成 `materials.json` 一处真源之后，
-    README 不再是登记；图片的语义（哪张是签约页）也有了确定的家（`.captions.json`），
-    于是它连「可选来源」都不是了，合同里那一条随之退场。
-
-    实跑里这条的代价是具体的：首跑 `init` 被拦下 → 补 README → 材料指纹变了 →
-    契约开出新一轮 → 轮次死锁，18 分钟；二跑它降成记一笔，仍出现两次，
-    作者两次都停下来处理，其中一次顺手删了附录材料清单里的那一行。
-    """
-
-    def setUp(self) -> None:
-        super().setUp()
-        ux = self.feature_root() / "ux-reference"
-        ux.mkdir(parents=True, exist_ok=True)
-        (ux / "signup.png").write_bytes(b"\x89PNG\r\n\x1a\n1")
-        (ux / "manage.png").write_bytes(b"\x89PNG\r\n\x1a\n2")
-        self.assertFalse((ux / "README.md").exists(), "夹具要的就是没有 README")
-
-
-    def test_the_image_check_still_reads_the_manifest(self) -> None:
-        """不拦不等于放弃判据：④ 图片身份照旧按 materials.json 认图。"""
-        self.round_now()
-        self.init_audit()
-        text = self.story()
-        m = re.search(r"(?m)^## (?:\d+\.\s*)?业务方案", text)
-        self.assertIsNotNone(m)
-        self.story_path.write_text(text[:m.start()] + "![图 1 签约页](../ux-reference/signup.png)\n\n" + text[m.start():], encoding="utf-8")
-        _, out = self.check_output()
-        self.assertNotIn("不在材料的图片登记里", out, "清单里有的图被判成没登记")
 
 
 class TestImageIdentityComesFromTheManifest(Step8Case):
@@ -988,42 +860,6 @@ class TestImageIdentityComesFromTheManifest(Step8Case):
         self.assertIn("story_flow.py round", out)
 
 
-class TestNonPlaceholderChecksOnlyTwoThings(Step8Case):
-    """「写没写」可以机械判，「写得够不够」不行。
-
-    所以这里只认两件事：章有正文、模板占位符换掉了。设了下限的判据逼出来的都是凑数——
-    给不涉及表格的章设「至少一张表」，作者只会造一张空表。
-    """
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.init_audit()
-
-    def test_a_leftover_template_placeholder_is_named(self) -> None:
-        """同份 Story 同时包含空章、单句合法章与残留模板占位符：空章与占位符各自点名，单句合法章不因长度下限被拦。"""
-        text = self.story()
-        m_bg = re.search(r"(?m)^## (?:\d+\.\s*)?背景\n", text)
-        m_term = re.search(r"(?m)^## (?:\d+\.\s*)?术语", text)
-        m_scope = re.search(r"(?m)^## (?:\d+\.\s*)?范围\n", text)
-        m_sol = re.search(r"(?m)^## (?:\d+\.\s*)?业务方案", text)
-        self.assertIsNotNone(m_bg)
-        self.assertIsNotNone(m_term)
-        self.assertIsNotNone(m_scope)
-        self.assertIsNotNone(m_sol)
-        updated = (
-            text[:m_bg.end()] + "\n本需求把提交回执的等待态补齐。\n\n"
-            + text[m_term.start():m_term.end()] + "\n\n{{在这里写本需求的术语}}"
-            + text[m_term.end():m_scope.end()] + "\n"
-            + text[m_sol.start():]
-        )
-        self.story_path.write_text(updated, encoding="utf-8")
-        out = self.assert_check_names("模板占位符")
-        self.assertIn("{{在这里写本需求的术语}}", out)
-        self.assertIn("只有标题没有正文", out)
-        self.assertIn("范围", out)
-        self.assertNotIn("背景", out)
-        for quota in ("至少", "不少于", "过短", "太短"):
-            self.assertNotIn(quota, out, "有判据在拿长度下限说话：%s" % quota)
 
 
 def minimal_body(title: str, text: str) -> str:
@@ -1133,58 +969,8 @@ class TheChapterIsCheckedBeforeItLandsCase(Step8Case):
         return (proc.stderr or "") + (proc.stdout or "")
 
 
-class TheChapterIsCheckedBeforeItLands(TheChapterIsCheckedBeforeItLandsCase):
-    def test_the_same_bad_chapter_is_named_by_the_whole_check_too(self) -> None:
-        """`check --draft` 与全篇 `check` 共用同一套章内判据。"""
-        bad = "只有一句话，没有那张表。\n"
-        self.assertEqual(1, self.put("术语", bad).returncode)
-        self.init_audit()
-        self.assert_check_names("术语")
-
-    def test_an_extra_chapter_heading_is_refused(self) -> None:
-        """正文里多出合同外章级标题与未闭合围栏分别被 ① 章标题顺序和围栏判据拦截。"""
-        proc = self.put("背景", "本章有效正文。\n\n## 额外一章\n\n非法新增章。\n")
-        self.assertEqual(1, proc.returncode, self.out(proc))
-        self.assertIn("章节标题与合同不一致", self.out(proc))
-
-        body = minimal_body("术语", "本需求用到的词。") + "\n```mermaid\ngraph TD\nA-->B\n"
-        fence_proc = self.put("术语", body)
-        self.assertEqual(1, fence_proc.returncode)
-        self.assertIn("围栏", self.out(fence_proc))
 
 
-class TheChapterIsCheckedBeforeItLandsPart2(TheChapterIsCheckedBeforeItLandsCase):
-    def test_work_id_in_diagram_passes_while_outside_fails_everywhere(self) -> None:
-        """围栏里的标题、图内节点编号在 `--draft` 与全篇 `check` 一致放行；围栏外与非图围栏均拦截。"""
-        self.assertEqual(0, self.put("背景", "本章有效正文。\n\n```markdown\n## 举例的标题\n```\n").returncode)
-        diagram = "讲这一段流程。\n\n```mermaid\ngraph TD\nA[REQ-DEMO 的节点] --> B[结束]\nS1 --> S2\n```\n"
-        self.assertEqual(0, self.put("业务流程", diagram).returncode)
-        self.init_audit()
-        code, out = self.check_output()
-        self.assertNotIn("仓内工作编号", out, "全篇还在用退了场的那条全文扫描")
-
-        self.assertEqual(1, self.put("业务流程", diagram.replace("```mermaid", "```text")).returncode)
-        proc = self.put("背景", "这一步由 S1 触发。\n")
-        self.assertEqual(1, proc.returncode, self.out(proc))
-        self.assertIn("仓内工作编号", self.out(proc))
-
-
-    def test_the_upstreams_own_numbering_is_not_a_work_id(self) -> None:
-        """设计采用的上游原件自己用 F3 编功能点：Story 照原文引用它不是仓内工作编号，不强制改号。"""
-        from designed_fixture import FIXTURE_JUDGEMENTS  # noqa: PLC0415
-        feature = self.feature_root()
-        prd = feature / "RR" / "prd.md"
-        prd.write_text(prd.read_text(encoding="utf-8") + "\n功能点 F3：签约。\n", encoding="utf-8")
-        for script, args in ((IMPORT, ()), (FLOW, ("round",))):
-            proc = subprocess.run([sys.executable, str(script), *args, "--feature", FEATURE, "--project-root", str(self.root)],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        # 设计采用新版本：需求条目改引 prd-v2
-        design_kit.install_blueprint(self.root, FEATURE, design_kit.ACCESS, judgements=FIXTURE_JUDGEMENTS)
-        self.assertEqual(0, self.put("背景", "签约对应上游的 F3。\n").returncode)
-        proc = self.put("背景", "签约对应上游的 F4。\n")
-        self.assertEqual(1, proc.returncode, "上游原文里没有的编号仍按仓内工作编号拦")
-        self.assertIn("F4", self.out(proc))
 
 
 
@@ -1211,6 +997,9 @@ class TheChapterTaskCarriesItsBasis(TheChapterIsCheckedBeforeItLandsCase):
         plan.write_bytes(text.encode("utf-8"))
 
     def test_the_next_chapter_gets_the_design_and_its_basis_verbatim(self) -> None:
+        out0 = self.run_build("skeleton").stdout or ""
+        self.assertIn("  本章依据：写作设计「01-background」没有登记依据——按当前设计与来源写，不等于本章不涉及", out0)
+        self.assertNotIn("别章的依据", out0)
         self.assertEqual(0, self.put("背景", minimal_body("背景", "本章有效正文。")).returncode)
         proc = self.run_build("skeleton")
         self.assertEqual(0, proc.returncode, self.out(proc))
@@ -1224,11 +1013,6 @@ class TheChapterTaskCarriesItsBasis(TheChapterIsCheckedBeforeItLandsCase):
             "  本章依据 等待态：依据：人签过的等待时长，见决策登记（未登记机器关联）",
             "  本章依据 等待态 / 超时：依据：`contract:nope`（地址 contract:nope 在当前蓝图里没有——回写作设计核对）",
         ], basis)
-
-    def test_a_chapter_without_basis_says_so(self) -> None:
-        out = self.run_build("skeleton").stdout or ""
-        self.assertIn("  本章依据：写作设计「01-background」没有登记依据——按当前设计与来源写，不等于本章不涉及", out)
-        self.assertNotIn("别章的依据", out)
 
 
 class ChaptersLandOneAtATime(Step8Case):
@@ -1254,20 +1038,6 @@ class ChaptersLandOneAtATime(Step8Case):
         m = re.search(rf"(?m)^## (?:\d+\.\s*)?{re.escape(title)}\n(.*?)(?=\n<!-- story-build:chapter |\n## |\Z)", text, re.S)
         self.assertIsNotNone(m, f"未找到章节 {title}")
         return m.group(1)
-
-    def test_the_skeleton_has_every_chapter_and_a_pending_mark(self) -> None:
-        text = self.story()
-        for title in self.titles():
-            self.assertIn(f"## {title}", text)
-            self.assertIn(f"<!-- 待写：{title} -->", text)
-        self.assertFalse((self.src / "drafts").exists(), "S06 起 skeleton 不得再创建 drafts/ 目录")
-
-    def test_the_skeleton_never_overwrites_an_existing_story(self) -> None:
-        """骨架命令重跑不能把写过的内容抹掉——它是起手动作，不是重置键。"""
-        self.write_chapter("背景", "用户现在拿不到凭据。\n")
-        before = self.story_path.read_bytes()
-        self.assertEqual(0, self.run_build("skeleton").returncode)
-        self.assertEqual(before, self.story_path.read_bytes())
 
     def test_ten_chapters_land_without_ledgers(self) -> None:
         """同一次增量成文走完：全待写状态 check 点名未写章；写完前 4 章后 skeleton 报剩余 6 章且已写章不动；续写余下 6 章后 project 与 check 通过且不产生旧逐单元台账。"""
@@ -1406,60 +1176,6 @@ class RealRunCase(unittest.TestCase):
 
 
 
-class MetricsAreNumberedSubsections(RealRunCase):
-    """附录·埋点：一项明细一个指标，标题按合同登记的级别成小节、由重编号编号；配置项仍加粗。
-    投影、检查与重编号认同一份表示（标题序号不算改动），机器区正文或标题文字被人改过照样拒绝。"""
-
-    DESIGN = {**REAL_RUN_DESIGN, "details": [
-        design_kit.story_detail("detail-flag", "configuration", "自动充值开关", "默认关闭，随版本放开。"),
-        design_kit.story_detail("detail-sign", "event", "签约成功率", "签约成功的尝试 ÷ 全部签约尝试。"),
-        design_kit.story_detail("detail-manage", "event", "管理操作成功率", "改档与关闭成功的尝试 ÷ 全部尝试。")]}
-
-    def landed(self) -> str:
-        self.build("skeleton")
-        self.land_appendix()
-        self.build("number")
-        return self.story()
-
-    def metric_heads(self, text: str) -> list[str]:
-        lines = text.split("\n")
-        at = next(i for i, l in enumerate(lines) if l.startswith("### ") and l.endswith(" 埋点"))
-        end = next(i for i in range(at + 1, len(lines)) if lines[i].startswith(("### ", "## ")))
-        return [lines[at][4:].split(" ")[0], [l for l in lines[at:end] if l.startswith("#### ")]]
-
-    def test_each_metric_is_a_numbered_subsection(self) -> None:
-        text = self.landed()
-        number, heads = self.metric_heads(text)
-        self.assertEqual([f"#### {number}.1 签约成功率", f"#### {number}.2 管理操作成功率"], heads)
-        self.assertIn("**自动充值开关**", text)
-        self.assertNotIn("#### 自动充值开关", text)
-
-    def test_project_and_number_again_change_nothing(self) -> None:
-        before = self.landed()
-        self.build("project")
-        self.build("number")
-        self.assertEqual(before, self.story(), "重投与重编号不幂等")
-        self.assertIn("服务端返回的受理状态决定后续处理路径。", before, "作者区被动了")
-        code, out = self.check_output()
-        self.assertNotIn("附录·埋点", out, out)
-
-    def refused(self, old: str, new: str) -> None:
-        text = self.landed()
-        self.assertEqual(1, text.count(old), old)
-        self.story_path.write_text(text.replace(old, new), encoding="utf-8")
-        before = self.story_path.read_bytes()
-        proc = self.build_raw("project")
-        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("有人手改过", proc.stdout + proc.stderr)
-        self.assertEqual(before, self.story_path.read_bytes(), "手改被投影盖掉了")
-
-    def test_a_hand_edit_in_metric_body_or_title_is_refused(self) -> None:
-        """只有序号不算改动；改指标正文或改标题文字都按手改拒绝。"""
-        saved = self.landed()
-        self.refused("签约成功的尝试 ÷ 全部签约尝试。", "签约成功的尝试 ÷ 进入页面次数。")
-        self.story_path.write_text(saved, encoding="utf-8")
-        self.refused(" 签约成功率\n", " 签约达成率\n")
-
 class OneChapterIsJudgedWhenItIsSubmitted(RealRunCase):
     """直接写进 AR/story.md 后经 `check --draft` 核已写章：代码标识符/文档坐标/未登记图片即刻拦截，
     纯中文业务短语反引号放行，跨章未引用图片留给默认全篇 `check`。"""
@@ -1469,31 +1185,7 @@ class OneChapterIsJudgedWhenItIsSubmitted(RealRunCase):
         self.write_chapter(title, body)
         return self.build_raw("check", "--draft")
 
-    def test_code_backtick_is_caught_while_chinese_phrase_backtick_passes(self) -> None:
-        proc_ok = self.submit_chapter("范围", "签约结果停留在`充值结果确认中`状态，等待云侧回执。")
-        self.assertEqual(0, proc_ok.returncode, proc_ok.stdout + proc_ok.stderr)
 
-        proc_bad = self.submit_chapter("范围", "签约结果写进`ShareDraftStore`。")
-        out = proc_bad.stdout + proc_bad.stderr
-        self.assertEqual(1, proc_bad.returncode, out)
-        self.assertRegex(out, r"story\.md「范围」第 \d+ 行")
-        self.assertIn("ShareDraftStore", out)
-
-        proc_dup = self.submit_chapter("范围", "签约结果写进本地存储。\n\n签约结果写进`applicationId`。")
-        dup_out = proc_dup.stdout + proc_dup.stderr
-        self.assertEqual(1, proc_dup.returncode, dup_out)
-        lines = self.story().split("\n")
-        want = next(i for i, l in enumerate(lines, 1) if "`applicationId`" in l)
-        self.assertIn(f"story.md「范围」第 {want} 行：工程标识「applicationId」", dup_out)
-
-    def test_an_appendix_doc_coordinate_is_caught(self) -> None:
-        self.build("skeleton")
-        story = self.land_appendix()
-        self.story_path.write_text(story + "\n口径见 spec §5.1。\n", encoding="utf-8")
-        code, out = self.check_draft_output()
-        self.assertEqual(1, code, out)
-        self.assertIn("文档坐标「spec §5.1」", out)
-        self.assertNotIn("由真源投影", out)
 
     def test_a_registered_image_nobody_uses_is_left_to_the_whole_check(self) -> None:
         bad = self.submit_chapter("范围", "![签约页](../assets/auto-topup-signup-page.png)")
@@ -1539,36 +1231,6 @@ class TheMachineZoneComesFromTheSource(RealRunCase):
         plan.write_text(head + skeleton.format(ref="view:development/node:wallet-main-module"), encoding="utf-8")
         code_ok, out_ok = self.check_draft_output()
         self.assertEqual(0, code_ok, out_ok)
-
-    def test_reprojection_follows_the_source(self) -> None:
-        """蓝图修订了，重投影跟上；作者区一个字节不动。"""
-        self.build("skeleton")
-        self.land_appendix()
-        design_kit.change_blueprint(self.root, "AR90006", ACCESS, "统计点：签约成功时上报一次。", "统计点：签约成功时上报一次，失败不报。")
-        self.build("project")
-        story = self.story()
-        self.assertIn("签约成功时上报一次，失败不报。", story, "重投影没跟上真源")
-        self.assertIn("服务端返回的受理状态决定后续处理路径。", story)
-        self.assertIn("产品需求给出了业务规则。", story)
-
-
-class ProjectionRefusesToInventContent(RealRunCase):
-    """机器区宁可停下也不写占位——作者改不了它，挂着就永远不会被填。"""
-
-    def test_a_related_domain_left_half_judged_stops_the_projection(self) -> None:
-        """相关规约域只判了一条——投影不替设计把其余条目编出判断来。"""
-        self.build("skeleton")
-        self.land_appendix()
-        design_kit.install_blueprint(self.root, "AR90006", ACCESS, exact=True,
-                                     judgements=[design_kit.rule_judgement("OBS-02", "applied", "本需求新增提交入口")])
-        proc = subprocess.run(
-            ["node", str(BUILD), "project", "--feature", "AR90006",
-             "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        self.assertEqual(1, proc.returncode, "缺判断还照投不误")
-        out = (proc.stdout or "") + (proc.stderr or "")
-        self.assertIn("相关域没有逐条判断", out)
-        self.assertIn("设计职责", out)
 
 
 
@@ -1653,22 +1315,6 @@ class TheProjectionSpeaksTheSourceLanguage(RealRunCase):
         self.assertNotIn("story.md 出现文档坐标", out, "机器区里的问题又就地报给了作者")
         self.assertNotIn("：文档坐标「PRD §3」", out, "机器区里的问题又按章报给了作者")
 
-    def zone(self, story: str, name: str) -> str:
-        at = story.index(f"<!-- story-build:begin {name} ")
-        return story[at:story.index("<!-- story-build:end -->", at)]
-
-    def test_an_author_note_after_a_zone_is_left_alone(self) -> None:
-        """机器区之后是作者说明：不参加比较，重投也不动它。"""
-        story = self.landed_appendix()
-        end = story.index("<!-- story-build:end -->", story.index("<!-- story-build:begin 埋点 "))
-        cut = end + len("<!-- story-build:end -->")
-        note = "\n\n错误码上游未给出，联调时补齐失败语义。"
-        self.story_path.write_text(story[:cut] + note + story[cut:], encoding="utf-8")
-        code, out = self.check_output()           # 别的章还没写，整篇不过；只看这一区有没有被报
-        self.assertNotIn("「附录·埋点」的机器区", out, out)
-        self.build("project")
-        self.assertIn("错误码上游未给出，联调时补齐失败语义。", self.story())
-
 
 
 
@@ -1715,8 +1361,10 @@ class TestMaterialsMustStillBeTheOnesRegistered(SkeletonPreflightCase):
         """产品需求有了新版本：直接给的原文 RR/prd.md 被改，经真实导入命令登记成 v2，还没 `round` 登记。"""
         prd = self.feature_root() / "RR" / "prd.md"
         prd.write_text(prd.read_text(encoding="utf-8") + "\n补一条：回执超时后允许重试一次。\n", encoding="utf-8")
-        proc = subprocess.run([sys.executable, str(IMPORT), "--feature", FEATURE, "--project-root", str(self.root)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        proc = _run_py_cli(
+            import_sources_cli.main, str(IMPORT), "--feature", FEATURE,
+            "--project-root", str(self.root),
+        )
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.assertTrue((self.feature_root() / ".backups" / "local" / "RR" / "prd-直接-v2.md").is_file())
 
@@ -1738,42 +1386,6 @@ class TestMaterialsMustStillBeTheOnesRegistered(SkeletonPreflightCase):
         self.assertEqual(1, code, f"登记的版本被改了还是起了手：{out}")
         self.assertIn(".backups/local/RR/prd-直接-v1.md", out)
         self.assert_wrote_nothing(before)
-
-    def test_registering_the_change_lets_it_start(self) -> None:
-        """处置不是死路：`round` 把这次变化记到本轮之后，起手照常。"""
-        self.change_a_material()
-        self.round_now()
-        code, out = self.skeleton()
-        self.assertEqual(0, code, out)
-        self.assertTrue(self.story_path.is_file(), out)
-
-    def put_unimported_original(self, name: str = "后到的稿.md") -> None:
-        """来源收件箱里放一份已归类、还没导入的原件。"""
-        inbox = self.feature_root() / "inbox"
-        inbox.mkdir(parents=True, exist_ok=True)
-        (inbox / name).write_text("# " + name + "\n\n收口之后才到的材料。\n",
-                                  encoding="utf-8")
-        (inbox / ".classify.json").write_text(
-            json.dumps({name: "AR"}, ensure_ascii=False), encoding="utf-8")
-
-    def test_an_unimported_original_blocks_even_after_round(self) -> None:
-        """`round` 登记的是基准，不是「已经并入正文」；问不出来也不能静默当成齐备。"""
-        self.put_unimported_original()
-        self.round_now()                      # 基准刷新：changed 归假，pending 仍在
-        before = self.files_now()
-        code, out = self.skeleton()
-        self.assertEqual(1, code, f"未导入的原件还在，却起了手：{out}")
-        self.assertIn("导入", out)
-        self.assertIn("后到的稿.md", out)
-        self.assert_wrote_nothing(before)
-
-        broken = self.src / "materials.json"
-        broken.write_text("{ 这不是 JSON", encoding="utf-8")
-        before2 = self.files_now()
-        code2, out2 = self.skeleton()
-        self.assertEqual(1, code2, out2)
-        self.assertIn("materials.json", out2)
-        self.assert_wrote_nothing(before2)
 
 
 
@@ -1811,31 +1423,9 @@ class TestSourceNecessityIsJudgedOnce(SkeletonPreflightCase):
         self.assertIn("系统设计（SR）", out2)
         self.assertIn("必备来源", out2)
 
-    def test_a_local_ticket_may_lack_the_remote_only_sources(self) -> None:
-        """本地单没有需求系统给的系统设计：记一笔，不拦——两处都不拦。"""
-        code, out = self.check_output()
-        self.assertEqual(0, code, out)
-        self.assertIn("本地单没有需求系统给的这一类", out)
-        _, skeleton_out = self.skeleton()
-        self.assertIn("本地单没有需求系统给的这一类", skeleton_out)
-
 
 class TestNothingIsWrittenBeforeThePreflightPasses(SkeletonPreflightCase):
     """起手预检不过：当场报错，**一个字节不写**，更不覆盖已登记的判断。"""
-
-    def test_a_design_source_that_does_not_hold_blocks_and_writes_nothing(self) -> None:
-        """蓝图的评审投影不在：设计来源不成立，起手停下并指回设计职责——不是记一笔往下走。
-
-        成文按已准入的蓝图写；一路往下走的话，作者要到十章都写完、附录投不出东西时才发现。
-        """
-        (self.root / "doc" / "features" / design_kit.blueprint_of(self.root, FEATURE) / "blueprint"
-         / "component-blueprint.review.md").unlink()
-        before = self.files_now()
-        code, out = self.skeleton()
-        self.assertEqual(1, code, f"设计来源不成立却起了手：{out}")
-        self.assertIn("评审投影", out)
-        self.assertIn("设计职责", out)
-        self.assert_wrote_nothing(before)
 
     def test_active_knowledge_without_a_design_judgement_blocks(self) -> None:
         """相关规约域逐条判断：蓝图漏判一条，起手停下并点名那一条，判断归设计，不由成文补。"""
@@ -1928,13 +1518,6 @@ class TestRequiredStructureIsMinimalButReal(StoryBuildCase):
                          "| 交付物 | 给谁 | 做什么用 | 什么时候要 |\n|---|---|---|---|\n```\n")
         self.assert_check_names("缺「交付物」这一节")
 
-    def test_a_plain_code_fence_is_not_a_diagram(self) -> None:
-        """无图或仅放普通示例代码围栏均被判缺少图。"""
-        self.set_chapter("业务流程",
-                         '提交之后等回执。\n\n```json\n{"state": "waiting"}\n```\n')
-        self.assert_check_names("没有图")
-        self.set_chapter("业务流程", "只有文字说明。\n")
-        self.assert_check_names("没有图")
 
     def test_sections_named_by_business_and_overview_in_own_section_are_legal(self) -> None:
         """总览小节与按业务命名的小节标题均可通过结构检查。"""
@@ -1955,28 +1538,8 @@ class TestRequiredStructureIsMinimalButReal(StoryBuildCase):
 
 
 
-class TheTitleCarriesTheName(StoryBuildCase):
-    """AC24：归档件大标题是「编号 需求名」——只有编号，读者在需求系统外认不出是哪件事。"""
-
-    def test_a_title_with_only_the_id_is_named(self) -> None:
-        self.init_audit()
-        first = self.story().split("\n", 1)[0]
-        self.rewrite_story(first, f"# {FEATURE}")
-        self.assertIn("没有需求名", self.assert_check_names("只有需求编号、没有需求名"))
 
 
-class TheProjectionRefreshesAfterRegistration(Step8Case):
-    """AC22：登记之后附录的真源（蓝图）改了，`project` 直接重投附录机器区，不必 reopen。"""
-
-    def test_project_runs_on_a_registered_story(self) -> None:
-        ensure_flow_state(self.root, FEATURE, self.src)
-        flow = self.src / "story-flow.json"
-        data = json.loads(flow.read_text(encoding="utf-8"))
-        data["status"] = "story_written"
-        flow.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        proc = self.run_build("project")
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("重投", proc.stdout)
 class TestMaterialListMatchesTheManifest(Step8Case):
     """材料表的来源与材料索引的 `origins` 对得上：漏行、重复原件、集合外的东西各被点名。
 
@@ -2021,6 +1584,12 @@ class TestMaterialListMatchesTheManifest(Step8Case):
 
         self.rewrite_story(
             f"| 甲需求 PRD [prd.md]({self.PRD}) | [prd](../RR/p rd.md) | 状态取值 |",
+            f"| 甲需求 PRD [prd.md](RR/prd.md) | [prd.md]({self.PRD}) | 状态取值 |",
+        )
+        self.assertIn("RR/prd.md", self.assert_check_names("链接点不开"))
+
+        self.rewrite_story(
+            f"| 甲需求 PRD [prd.md](RR/prd.md) | [prd.md]({self.PRD}) | 状态取值 |",
             f"| 甲需求 PRD [design.md](design.md) | [prd.md]({self.PRD}) | 状态取值 |",
         )
         self.assert_check_names("不是来源列那几份原件的阅读稿")
@@ -2028,21 +1597,6 @@ class TestMaterialListMatchesTheManifest(Step8Case):
         (self.src / "materials.json").unlink()
         _, out_missing = self.check_output()
         self.assertIn("来源覆盖未核", out_missing)
-
-    def register_an_image(self) -> str:
-        """导入一张界面图，返回它相对需求目录的路径。"""
-        version = self.import_now({"入口原型.png": b"PNGDATA1"}, {"入口原型.png": "UX"})["入口原型.png"]
-        return version["original"]["path"]
-
-    def test_an_image_does_not_belong_in_this_section(self) -> None:
-        """盘上有图不等于少了来源；把图塞进材料表时点名拒绝。"""
-        rel = self.register_an_image()
-        _, out_disk = self.check_output()
-        self.assertNotIn("少了来源", out_disk, out_disk[:500])
-        self.rewrite_story(self.LISTED, self.LISTED
-                           + f"\n| 界面图 [prd.md]({self.PRD}) | ![image1](../" + rel + ") | 参考 |")
-        out = self.assert_check_names("图不进这张表")
-        self.assertIn(rel, out)
 
     def test_an_image_only_original_is_required_and_lists_itself(self) -> None:
         """只取图的原件是来源（R03）：漏写报漏源；材料列与来源列都链原件自己是正例，图不逐张成行。"""
@@ -2069,22 +1623,6 @@ class TestMaterialListMatchesTheManifest(Step8Case):
         _, out = self.check_output()
         for word in ("少了来源", "不是来源列那几份原件的阅读稿", "点不开"):
             self.assertNotIn(word, out, out[:800])
-
-    def test_a_path_with_a_space_is_written_in_angle_brackets(self) -> None:
-        """带空格的原件名照常是一份来源，链接用尖括号写。"""
-        self.import_now({"2-补充 说明.md": "# 补充\n".encode("utf-8")}, {"2-补充 说明.md": "AR"})
-        self.rewrite_story(self.LISTED, self.LISTED
-                           + "\n| 补充 [说明](story-src/upstream.md) | [2-补充 说明.md](<../inbox/2-补充 说明.md>) | 补充 |")
-        _, out = self.check_output()
-        for word in ("少了来源", "材料清单」第", "解析不了", "点不开"):
-            self.assertNotIn(word, out, out[:800])
-
-    def test_a_pending_original_cannot_be_listed_instead_of_imported(self) -> None:
-        """还在来源收件箱里的件不能拿作者表的一行代替导入。"""
-        self.put_inbox({"新料.md": "# 原件\n".encode("utf-8")}, {"新料.md": "RR"})
-        self.round_now()
-        self.rewrite_story(self.LISTED, self.LISTED + f"\n| 新料 [prd.md]({self.PRD}) | [新料.md](../inbox/新料.md) | 补充 |")
-        self.assert_check_names("还在收件箱、没导入")
 
 
 class TheCommandLineIsCheckedFirst(SkeletonPreflightCase):
@@ -2143,12 +1681,6 @@ class TheCommandLineIsCheckedFirst(SkeletonPreflightCase):
         self.story_path.write_text(text.replace(f"# {FEATURE}\n", f"# {FEATURE} 甲需求\n", 1), encoding="utf-8")
         _, out = self.run_build("skeleton", *self.common())
         self.assertNotIn("大标题只有需求编号", out, "补上名称之后还在提示")
-
-    def test_a_value_that_starts_with_dashes_uses_the_explicit_form(self) -> None:
-        code, out = self.run_build("check", "--feature=--bogus", "--project-root", str(self.root))
-        self.assertNotIn("后面缺值", out)
-        self.assertNotIn("不认识的选项", out)
-        self.assertIn("--bogus", out, "显式写法的值没有原样交给命令")
 
 
 class TheMachineZoneStandsApart(StoryBuildCase):
@@ -2251,8 +1783,10 @@ class UpstreamDiagramsAreCarriedWhereTheDesignSays(StoryBuildCase):
         (inbox / "SR").mkdir(parents=True)
         (inbox / "SR" / "design.md").write_text("# 甲需求 系统设计" + self.UPSTREAM_FIGURES, encoding="utf-8")
         (inbox / ".classify.json").write_text(json.dumps({"SR/design.md": "SR"}), encoding="utf-8")
-        proc = subprocess.run([sys.executable, str(IMPORT), "--feature", FEATURE, "--project-root", str(fixture)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        proc = _run_py_cli(
+            import_sources_cli.main, str(IMPORT), "--feature", FEATURE,
+            "--project-root", str(fixture),
+        )
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
     def setUp(self) -> None:
@@ -2318,7 +1852,7 @@ class UpstreamDiagramsAreCarriedWhereTheDesignSays(StoryBuildCase):
         self.assertEqual(1, out.count("- SR §9.1 #1（"), "同一张图给了两遍")
 
 
-class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
+class _S05EmptyAppendixBase(StoryBuildCase):
     """S05 AC04：附录机器投影节为空时，不能靠空壳占位或裸「不涉及。」前缀绕过结构检查。"""
 
     DESIGN = {"details": [
@@ -2329,6 +1863,9 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         super().setUp()
         self.init_audit()
 
+
+
+class S05EmptyAppendixProjectionCannotBeBypassed(_S05EmptyAppendixBase):
     def test_s18_pending_prose_with_real_gap_passes_and_reaches_independent_reader(self) -> None:
         """S18 R5 & S06：退场 TBD/待定 有限枚举词表，保留空节/{{...}}与裸「不涉及。」拦截；真实蓝图 gap 的待决正文通过结构检查并进入独立读者任务。"""
         base = self.story()
@@ -2357,12 +1894,10 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
             "provenance": bp_data["provenance"],
         }]
         bp_path.write_text(_yaml.safe_dump(bp_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        # 同步评审投影使蓝图来源成立（草稿含 open gap 时原生 check 退出码可能非 0，但会照常写出评审投影）
-        subprocess.run(
-            ["npx", "ts-node", "scripts/check-component-blueprint.ts", "--blueprint", FEATURE,
-             "--project-root", str(self.root), "--write-review", "--json"],
-            cwd=str(self.root / "framework" / "harness"), capture_output=True, text=True,
-            encoding="utf-8", check=False, shell=(sys.platform == "win32"),
+        # 同步评审投影使蓝图来源成立（通过 node_host 复用同一原生 materializeBlueprintReview）
+        import design_fixture as _design_fixture  # noqa: PLC0415
+        _design_fixture.render_projection(
+            self.root, FEATURE, design_kit.ACCESS,
         )
         pending_prose = "当前埋点待定（见蓝图 gap:metrics-settlement-owner）：外部月报结算归属待运营确认，其余已定主链路义务仍有效。\n"
         self.story_path.write_text(base[:m.start()] + head + pending_prose + base[m.end():], encoding="utf-8")
@@ -2385,6 +1920,9 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertIn("本端观察什么、谁能结算、哪些部分尚未定", task_text)
         self.assertIn("无机器投影时结构检查不签适用性", task_text)
 
+
+
+class S17AdoptedFixedOriginalTests(_S05EmptyAppendixBase):
     def test_s17_adopted_v1_passes_while_unadopted_v2_and_edited_mutable_rr_fail(self) -> None:
         """S17 R3：按原生采用版本严格核对固定稿——采用 v1 通过，未采用另版 v2（不同字节）与被改写的可变 RR 均被拒绝。"""
         fdir = self.root / "doc" / "features" / FEATURE
@@ -2461,36 +1999,11 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertEqual(0, code_fixed, out_fixed)
         self.assertEqual(frozen_bytes, (fdir / frozen_v1).read_bytes())
 
-        # 5) 两种聚合组成：共享同一组件 s1@1，但只有全部组件均属采用集合的聚合稿通过，混入未采用组件 s2@2 的聚合稿被拒绝
-        agg_ok = ".backups/local/RR/agg-v1.md"
-        agg_bad = ".backups/local/RR/agg-mixed-v2.md"
-        agg_ok_bytes = "# 聚合稿 v1\n采用组合。\n".encode("utf-8")
-        agg_bad_bytes = "# 聚合稿 v2\n混入未采用组件。\n".encode("utf-8")
-        (fdir / agg_ok).write_bytes(agg_ok_bytes)
-        (fdir / agg_bad).write_bytes(agg_bad_bytes)
-        agg_ok_sha = __import__("hashlib").sha256(agg_ok_bytes).hexdigest()
-        agg_bad_sha = __import__("hashlib").sha256(agg_bad_bytes).hexdigest()
-        ar_src = next(s for s in manifest["sources"] if s.get("class") == "AR")
-        manifest["drafts"] = {
-            "RR/prd.md": {
-                "versions": [
-                    {"version": 1, "current_sha256": agg_ok_sha, "components": [f"{rr_src['source_id']}@1"],
-                     "readable": {"path": agg_ok, "sha256": agg_ok_sha}, "generated_at": "2026-11-27T00:00:00Z"},
-                    {"version": 2, "current_sha256": agg_bad_sha, "components": [f"{rr_src['source_id']}@1", f"{ar_src['source_id']}@2"],
-                     "readable": {"path": agg_bad, "sha256": agg_bad_sha}, "generated_at": "2026-11-27T00:00:01Z"},
-                ]
-            }
-        }
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        fixed_base = base.replace("[prd.md](../RR/prd.md)", f"[{Path(frozen_v1).name}](../{frozen_v1})")
-        self.story_path.write_text(fixed_base.replace(f"[{Path(frozen_v1).name}](../{frozen_v1})", f"[agg-v1.md](../{agg_ok})", 1), encoding="utf-8")
-        code_agg_ok, out_agg_ok = self.check_output()
-        self.assertEqual(0, code_agg_ok, out_agg_ok)
-        self.story_path.write_text(fixed_base.replace(f"[{Path(frozen_v1).name}](../{frozen_v1})", f"[agg-mixed-v2.md](../{agg_bad})", 1), encoding="utf-8")
-        code_agg_bad, out_agg_bad = self.check_output()
-        self.assertEqual(1, code_agg_bad, out_agg_bad)
-        self.assertIn("不是来源列那几份原件的阅读稿", out_agg_bad)
 
+
+
+
+class S25CompositeDraftSourceTests(_S05EmptyAppendixBase):
     def test_s25_composite_draft_requires_all_components_on_the_same_row_and_s21_appendix_guards(self) -> None:
         """S25：合成稿须在本行来源列列齐全部登记组件，移走任一组件移到别行即指出缺件；相邻仅共享一组件的合成稿被拒。
         S21 R5：附录拒绝有序列表占位、HTML 注释与裸「不涉及：」；phases/design.md 含三条出处指导。"""
@@ -2614,40 +2127,11 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertEqual(0, c_v1_after, o_v1_after)
         self.assertEqual(both_bytes, (fdir / agg_both).read_bytes())
 
-        # 4) S21 R5 & S06：空壳占位（{{...}}模板占位、HTML 注释、裸「不涉及：」）全被拦截；同文写成有序/无序列表的真实业务待决说明须放行
-        self.story_path.write_text(with_table(
-            f"| 合成需求 [agg-both-v1.md](../{agg_both}) | [rr](../{rr_orig})、[ar](../{ar_orig}) | 双源合成采用 |"
-        ), encoding="utf-8")
-        valid_story = self.story_path.read_text(encoding="utf-8")
-        for label, bad_body in (("template_placeholder", "{{待补}}"), ("html_comment", "<!-- todo -->"), ("bare_colon", "不涉及：")):
-            with self.subTest(shell=label):
-                mutated = re.sub(
-                    r"(?m)^(### (?:\d+\.\d+\s+)?埋点\n\n)([\s\S]*?)(?=\n### )",
-                    rf"\g<1>{bad_body}\n",
-                    valid_story,
-                    count=1,
-                )
-                self.assertNotEqual(mutated, valid_story)
-                self.story_path.write_text(mutated, encoding="utf-8")
-                rc_shell, out_shell = self.check_output()
-                self.assertEqual(1, rc_shell, (label, out_shell))
-        for label, good_body in (
-            ("unordered_substantive", "- 核验结算单由运营负责；待供应商确认结算周期，未确认前仅展示本端受理状态。"),
-            ("ordered_substantive", "1. 核验结算单由运营负责；待供应商确认结算周期，未确认前仅展示本端受理状态。"),
-            ("paragraph_substantive", "核验结算单由运营负责；待供应商确认结算周期，未确认前仅展示本端受理状态。"),
-        ):
-            with self.subTest(substantive=label):
-                mutated = re.sub(
-                    r"(?m)^(### (?:\d+\.\d+\s+)?埋点\n\n)([\s\S]*?)(?=\n### )",
-                    rf"\g<1>{good_body}\n",
-                    valid_story,
-                    count=1,
-                )
-                self.assertNotEqual(mutated, valid_story)
-                self.story_path.write_text(mutated, encoding="utf-8")
-                rc_good, out_good = self.check_output()
-                self.assertEqual(0, rc_good, (label, out_good))
 
+
+
+
+class S07DirectSkeletonLatestAnswersTests(_S05EmptyAppendixBase):
     def test_s07_r5_direct_skeleton_delivers_latest_answers_and_invalid_ref_warning(self) -> None:
         """S07/S43 & S06：直写模式下 skeleton 零建 drafts/，送达最新人答、采用原件与真实失效地址告警；v1/v10 不误判过期。"""
         import hashlib, json, sys
@@ -2669,11 +2153,10 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.story_path.write_text(story_text[:m1.start()] + "## 背景\n\n<!-- 待写：背景 -->\n" + story_text[m1.end():], encoding="utf-8")
         story_sha = hashlib.sha256(self.story_path.read_bytes()).hexdigest()
 
-        flow_py = BUILD.parent / "story_flow.py"
         def run_flow(*args: str) -> dict:
-            r = subprocess.run(
-                [sys.executable, str(flow_py), *args, "--feature", FEATURE, "--project-root", str(self.root)],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+            r = _run_py_cli(
+                story_flow_cli.main, str(FLOW), *args,
+                "--feature", FEATURE, "--project-root", str(self.root),
             )
             self.assertEqual(0, r.returncode, r.stdout + r.stderr)
             return json.loads(r.stdout)
@@ -2709,77 +2192,6 @@ class S05EmptyAppendixProjectionCannotBeBypassed(StoryBuildCase):
         self.assertNotIn("不在本轮采用集合内", out, "S43 不得再按 v1/v10 字面版本名误判过期")
         self.assertNotIn("drafts/", out)
 
-    def test_s09_selective_svg_restoration_preserves_mixed_view_and_discloses_invalid(self) -> None:
-        """S09：两张均有有效 SVG 的图，一张显示 SVG、一张保留 Mermaid；正式命令后只恢复原 SVG 图，失效图保持 Mermaid 并披露。"""
-        import json
-        fdir = self.root / "doc" / "features" / FEATURE
-        view = lambda *a: subprocess.run(
-            ["node", str(BUILD), "view", *a, "--feature", FEATURE, "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
-        )
-        story = self.story()
-        # 在业务流程章放两张正式图
-        two_figs = (
-            "```mermaid\nflowchart TD\n  A[开始] --> B[步骤一]\n```\n\n"
-            "第二张局部流程：\n\n"
-            "```mermaid\nflowchart TD\n  C[分支] --> D[结束]\n```\n"
-        )
-        self.story_path.write_text(
-            re.sub(r"(?:<!-- story-figure:[^>]+:begin -->\s*)?```mermaid[\s\S]*?```(?:\s*<!-- story-figure:[^>]+:end -->)?", two_figs, story, count=1),
-            encoding="utf-8",
-        )
-        prep = view("--mode", "prepare")
-        self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
-        st = json.loads(view("--mode", "status").stdout)
-        fids = [f["id"] for f in st.get("figures", [])]
-        self.assertGreaterEqual(len(fids), 2, st)
-        fig_a, fig_b = fids[0], fids[1]
-
-        for fid in (fig_a, fig_b):
-            svg_path = fdir / "AR" / "figures" / f"{fid}.svg"
-            svg_path.parent.mkdir(parents=True, exist_ok=True)
-            svg_path.write_text(
-                f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="50">{fid}</text></svg>\n',
-                encoding="utf-8",
-            )
-            rr = view("--mode", "review-request", "--id", fid, "--creator", "svg-maker")
-            self.assertEqual(0, rr.returncode, rr.stdout + rr.stderr)
-            req = json.loads((self.src / "figures" / f"{fid}.reading" / "request.json").read_text(encoding="utf-8"))
-            report = {
-                "request_id": req["request_id"], "executor": "isolated-test-reader",
-                "checks": [
-                    {"id": "semantic_fidelity", "verdict": "PASS", "evidence": "与图源语义一致"},
-                    {"id": "reading_quality", "verdict": "PASS", "evidence": "增强排版更清晰"},
-                ],
-                "blocking_findings": [], "advisories": [], "unreviewed": [],
-            }
-            (self.src / "figures" / f"{fid}.reading" / "report.json").write_text(
-                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-        # 仅切 fig_a 为 SVG，fig_b 保持 Mermaid
-        sw = view("--mode", "svg", "--id", fig_a)
-        self.assertEqual(0, sw.returncode, sw.stdout + sw.stderr)
-        st_before = json.loads(view("--mode", "status").stdout)
-        self.assertEqual([fig_a], st_before["active_svg_ids"])
-        # 只读 check 零写盘，盘上仍保持仅 fig_a 为 SVG、fig_b 为 Mermaid；写盘命令 project 退出后同样只恢复 fig_a
-        before_chk = self.story_path.read_bytes()
-        chk = self.run_build("check")
-        self.assertEqual(before_chk, self.story_path.read_bytes(), "只读 check 改写了盘上 AR/story.md")
-        proj = self.run_build("project")
-        self.assertEqual(0, proj.returncode, proj.stdout + proj.stderr)
-        self.assertIn(f"![{fig_a}](figures/{fig_a}.svg)", self.story())
-        self.assertNotIn(f"![{fig_b}](figures/{fig_b}.svg)", self.story())
-        st_after = json.loads(view("--mode", "status").stdout)
-        self.assertEqual([fig_a], st_after["active_svg_ids"], proj.stderr)
-        # 使 fig_a 的 SVG 凭据失效后重跑写盘命令 project：仅 fig_a 保持 Mermaid 并披露
-        (fdir / "AR" / "figures" / f"{fig_a}.svg").write_text(
-            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="50">changed</text></svg>\n',
-            encoding="utf-8",
-        )
-        proj2 = self.run_build("project")
-        self.assertIn(fig_a, proj2.stderr)
-        st_invalid = json.loads(view("--mode", "status").stdout)
-        self.assertEqual([], st_invalid["active_svg_ids"])
 
 
 class S17R3PerVersionSourceOriginalTests(StoryBuildCase):

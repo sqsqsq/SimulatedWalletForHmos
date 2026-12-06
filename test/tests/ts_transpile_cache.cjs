@@ -37,8 +37,13 @@ function remember(key, produce) {
   return out;
 }
 
+const normFile = (fileName) => {
+  const p = String(fileName || '').replace(/\\/g, '/');
+  const i = p.toLowerCase().lastIndexOf('/framework/harness/');
+  return i >= 0 ? p.slice(i + 1) : p;
+};
 const keyOf = (salt, fileName, code) =>
-  crypto.createHash('sha256').update(salt).update('\0').update(fileName).update('\0').update(code).digest('hex');
+  crypto.createHash('sha256').update(salt).update('\0').update(normFile(fileName)).update('\0').update(code).digest('hex');
 
 /** 完整 ts-node 的服务：转译走缓存（命令行入口用）。 */
 function cached(service) {
@@ -46,7 +51,7 @@ function cached(service) {
   // 注册参数里的 tsconfig 是各临时工程接入 Framework 的路径，每个工程都不同：按它的内容算，不按路径
   let salt;
   try {
-    const { project, ...options } = service.options;
+    const { project, cwd, dir: _dir, optionBasePaths, projectSearchDir, ...options } = service.options;
     salt = `${service.ts.version}\0${JSON.stringify(options)}\0${project ? fs.readFileSync(project, 'utf8') : ''}`;
   } catch {
     return service;
@@ -62,12 +67,13 @@ function cached(service) {
  * `real` 取真的 ts-node 模块（没命中时才调用），盐取 TypeScript 版本、注册参数与 tsconfig 的内容。
  */
 function lightRegister(real, options) {
-  const { project, ...rest } = options ?? {};
-  const version = JSON.parse(fs.readFileSync(Module.createRequire(project).resolve('typescript/package.json'), 'utf8')).version;
-  const salt = `light\0${version}\0${JSON.stringify(rest)}\0${project ? fs.readFileSync(project, 'utf8') : ''}`;
+  const { project, cwd, dir: _dir, optionBasePaths, projectSearchDir, ...rest } = options ?? {};
+  const realProject = project ? (() => { try { return fs.realpathSync(project); } catch { return project; } })() : project;
+  const version = JSON.parse(fs.readFileSync(Module.createRequire(realProject).resolve('typescript/package.json'), 'utf8')).version;
+  const salt = `light\0${version}\0${JSON.stringify(rest)}\0${realProject ? fs.readFileSync(realProject, 'utf8') : ''}`;
   let service = null;
   const compile = (code, fileName) => {
-    service ??= real().create(options);
+    service ??= real().create(realProject ? { ...options, project: realProject } : options);
     return service.compile(code, fileName);
   };
   require.extensions['.ts'] = function (module, fileName) {
@@ -79,15 +85,43 @@ function lightRegister(real, options) {
 
 const load = Module._load;
 let full = null;
-Module._load = function (request, parent, isMain) {
+Module._load = function hookedLoad (request, parent, isMain) {
+  if (dir && typeof request === 'string' && (
+    request === 'ts-node/register/transpile-only'
+    || request.endsWith('/ts-node/register/transpile-only')
+    || request.endsWith('\\ts-node\\register\\transpile-only')
+  )) {
+    const rawTsconfig = path.join(process.cwd(), 'tsconfig.json');
+    if (fs.existsSync(rawTsconfig)) {
+      try {
+        Module._load = load;
+        const tsconfig = fs.realpathSync(rawTsconfig);
+        const tsNodePath = fs.realpathSync(Module.createRequire(tsconfig).resolve('ts-node'));
+        const real = () => (full ??= load.call(Module, tsNodePath, parent, isMain));
+        return lightRegister(real, { transpileOnly: true, project: tsconfig });
+      } catch {
+        Module._load = hookedLoad;
+      }
+    }
+  }
   if (dir && request === 'ts-node') {
     // 产品经 createRequire(harness).require('ts-node') 注册：给一个只换了 register 的门面，其余照真的。
     // 拦到就撤掉这一层：它留在调用栈上，Node 会把之后 node_modules 里对 punycode 等的引用误当成用户代码而多报弃用警告
     Module._load = load;
-    const real = () => (full ??= load.call(Module, request, parent, isMain));
-    // 只有带 tsconfig 的注册（产品 loadNative 的写法）走轻钩子；别的注册照真的 ts-node，转译仍走缓存
-    return new Proxy({}, { get: (_, key) => (key !== 'register' ? real()[key]
-      : opts => (opts?.project ? lightRegister(real, opts) : cached(real().register(opts)))) });
+    let resolvedTsNode = request;
+    try {
+      if (parent?.filename) resolvedTsNode = fs.realpathSync(Module.createRequire(parent.filename).resolve('ts-node'));
+    } catch { /* fallback to request */ }
+    const real = () => (full ??= load.call(Module, resolvedTsNode, parent, isMain));
+    // 只有带 tsconfig（或 transpileOnly + cwd 下存在 tsconfig.json）的注册走轻钩子；别的注册照真的 ts-node，转译仍走缓存
+    return new Proxy({}, { get: (_, key) => {
+      if (key !== 'register') return real()[key];
+      return (opts) => {
+        const tsconfig = !opts?.project && opts?.transpileOnly ? path.join(process.cwd(), 'tsconfig.json') : null;
+        const resolvedOpts = opts?.project ? opts : (tsconfig && fs.existsSync(tsconfig) ? { ...opts, project: tsconfig } : null);
+        return resolvedOpts ? lightRegister(real, resolvedOpts) : cached(real().register(opts));
+      };
+    } });
   }
   const exported = load.apply(this, arguments);
   // ts-node 的命令行入口经 ./index 取到它：给它的转译挂上缓存

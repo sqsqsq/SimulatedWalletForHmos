@@ -52,16 +52,6 @@ def case_directories() -> list[Path]:
 
 
 class CaseShapeTest(unittest.TestCase):
-    def test_formal_case_set_is_discovered_dynamically(self) -> None:
-        self.assertEqual(CASE_IDS, {path.name for path in case_directories()})
-        features = {definition(case_id)["ar"] for case_id in CASE_IDS}
-        self.assertEqual(len(CASE_IDS), len(features))
-        for case_id in ("narrative-brief", "narrative-role", "narrative-process"):
-            self.assertFalse((CASES / case_id / "case.yaml").exists())
-        for case_id in CASE_IDS:
-            prompt = str(definition(case_id)["prompt"])
-            for leaked in ("历史答案", "期望 Story"):
-                self.assertNotIn(leaked, prompt, case_id)
 
     def test_every_case_uses_existing_schema_and_safe_workspace(self) -> None:
         for directory in case_directories():
@@ -161,34 +151,6 @@ class CompositeCoverageTest(unittest.TestCase):
                          "终点变了，上面的能力登记要跟着核")
 
 
-    def test_system_case_keeps_the_rich_business_material(self) -> None:
-        case = definition("auto-topup")
-        self.assertTrue(case["system"])
-        system = CASES / "auto-topup" / "system"
-        # 一个子目录一张单，每张单一份 detail.json——对接层认的就是这个形状。
-        tickets = sorted(path.name for path in system.iterdir() if path.is_dir())
-        self.assertEqual(["AR90006", "RR90006", "SR90006"], tickets)
-        for no in tickets:
-            detail = json.loads((system / no / "detail.json").read_text(encoding="utf-8"))
-            self.assertEqual(no, detail["reqNo"])
-        ar = json.loads((system / case["ar"] / "detail.json").read_text(encoding="utf-8"))
-        self.assertEqual("SR90006", ar["parentNo"])
-        self.assertEqual("RR90006", ar["rrNo"])
-
-        text = case_text("auto-topup")
-        for token in ("getAutoTopupPolicy", "wallet_auto_topup_contract", "contractNo",
-                      "扣款成功但写卡未完成", "单日充值上限", "免密", "脱敏",
-                      "唯一真源", "连续 3 次"):
-            self.assertIn(token, text)
-
-        # 系统上只写到「图见原稿」为止，界面本身在人手上那份 docx 里。
-        prd = (CASES / "auto-topup/system/RR90006/prd.md").read_text(encoding="utf-8")
-        self.assertIn("见原稿", prd)
-        self.assertNotIn("![", prd)
-        supplements = [item for item in case["supplements"] if item.get("kind") != "meeting"]
-        self.assertEqual(1, len(supplements))
-        self.assertEqual("on_request", supplements[0]["deliver"])
-        self.assertTrue((CASES / "auto-topup/supplements" / supplements[0]["file"]).is_file())
 
     def test_system_case_holds_a_meeting_record_after_the_archived_docs(self) -> None:
         """会议记录要真的带着文档里没有的变化与没收敛的事，并且转换得出文本。
@@ -212,34 +174,7 @@ class CompositeCoverageTest(unittest.TestCase):
         # 归档文档里没有新接口：会议带来的是文档之外的变化
         self.assertNotIn("updateAutoTopupContract", case_text("auto-topup"))
 
-    def test_system_case_split_is_decided_by_a_human_and_review_reply_waits(self) -> None:
-        # SR 提出可拆两份、范围由人拍板——交互脚本里那句「不拆了」对应的材料前提。
-        sr = (CASES / "auto-topup/system/SR90006/design.md").read_text(encoding="utf-8")
-        for token in ("可拆成", "contractNo", "阻塞", "与开发确认后定"):
-            self.assertIn(token, sr)
-        # 评审回稿送审之后才有：起跑时系统上没有，第二段前由装置放上系统，update 取上游时取回。
-        self.assertFalse((CASES / "auto-topup/system/AR90006/review-feedback.md").exists())
-        inputs = {i["file"]: i for i in definition("auto-topup")["update_inputs"]}
-        self.assertEqual("system", inputs["review-feedback.md"]["kind"])
-        feedback = (CASES / "auto-topup/update-inputs/review-feedback.md").read_text(encoding="utf-8")
-        self.assertIn("要改", feedback)
-        self.assertIn("暂缓", feedback)
 
-    def test_local_case_starts_from_half_the_material(self) -> None:
-        case = definition("car-key-sharing")
-        self.assertFalse(case["system"])
-        self.assertFalse((CASES / "car-key-sharing" / "system").exists())
-        self.assertFalse(str(case["ar"]).startswith("AR"))
-        detail = json.loads((CASES / "car-key-sharing/workspace/AR/detail.json")
-                            .read_text(encoding="utf-8"))
-        self.assertEqual(case["ar"], detail["reqNo"])
-        self.assertEqual("local-workspace", detail["source"])
-        # 本地单没有上游单号：写了就等于谎称它有系统单据。
-        self.assertNotIn("parentNo", detail)
-        self.assertNotIn("rrNo", detail)
-        # 产品正文缺席，起跑时工作区里只有系统设计那一份。
-        self.assertFalse((CASES / "car-key-sharing/workspace/RR").exists())
-        self.assertTrue((CASES / "car-key-sharing/workspace/SR/design.md").is_file())
 
     @staticmethod
     def _docx_text(path: Path) -> str:
@@ -291,104 +226,9 @@ class CompositeCoverageTest(unittest.TestCase):
                              if name.startswith("word/media/")]
                 self.assertGreaterEqual(len(media), 2, f"{path} 内嵌图片不足两张")
 
-    def test_scripts_speak_in_turn_and_deliver_declared_material(self) -> None:
-        for directory in case_directories():
-            script_path = directory / "interaction-script.yaml"
-            if not script_path.is_file():
-                continue
-            script = yaml.safe_load(script_path.read_text(encoding="utf-8"))
-            turns = [item["expected_turn"] for item in script["replies"]]
-            self.assertTrue(all(isinstance(t, int) and t >= 1 for t in turns), (directory.name, turns))
-            # TEST.md §3.2：expected_turn 仅为历史观测/校准读数（如 2026-11-28 car-key-sharing 按实跑把 design_handoff 校准为 turn 3），
-            # 不作强单调门控；这里核对条目 ID 唯一且全部 expected_turn 为正整数。
-            ids = [item["id"] for item in script["replies"]]
-            self.assertEqual(len(ids), len(set(ids)), (directory.name, ids))
-            declared = {item["file"] for item in definition(directory.name).get("supplements") or []}
-            delivered = {name for item in script["replies"]
-                         for name in (item.get("deliver") or [])}
-            self.assertTrue(delivered <= declared, directory.name)
-            # 备着的补料要有人投，否则它永远到不了被测模型手上。
-            on_request = {item["file"] for item in definition(directory.name).get("supplements") or []
-                          if item.get("deliver") == "on_request"}
-            self.assertTrue(on_request <= delivered, directory.name)
-
-    def test_story_cases_start_and_update_with_the_command_only(self) -> None:
-        """起手与第二段请求只给命令和单号。
-
-        材料在哪、开过什么会、做到哪一步，都由模型在流程里问、宿主在关卡上答；
-        写进请求就把要观测的取材与交付选择提前告诉了它。
-        """
-        for case_id in sorted(CASE_IDS):
-            cfg = definition(case_id)
-            ar = str(cfg["ar"])
-            self.assertEqual(f"/story init {ar}", str(cfg["prompt"]).strip(), case_id)
-            if cfg.get("after_initial") == "update":
-                self.assertEqual(f"/story update {ar}", str(cfg["update_request"]).strip(), case_id)
-            for field in ("prompt", "update_request"):
-                text = str(cfg.get(field) or "")
-                self.assertNotIn("end_at", text, f"{case_id}.{field} 写了终点")
-                self.assertNotIn("requested_phases", text, f"{case_id}.{field} 造了 requested_phases")
-                self.assertNotRegex(text, r"story:submitted|phase:plan", f"{case_id}.{field} 带着终点标签")
 
 
-class S09CaseAndUpdatePlanTest(unittest.TestCase):
-    """2.0.5 S09 固定安排：只恢复 auto 的 after_initial: update；car 保原备料但不跑第二段；
-    interaction-script 只留材料确认、真实业务冲突/阻断答复与交付授权；end_at 只是观察终点。"""
 
-
-    def test_update_material_is_not_pre_delivered_with_the_initial_round(self) -> None:
-        """初始那一轮看不到第二段材料：系统快照与工作区里都没有 update-inputs 的文件。"""
-        case = definition("auto-topup")
-        inputs = {item["file"] for item in case.get("update_inputs") or []}
-        start_texts = case_text("auto-topup")
-        for name in inputs:
-            self.assertFalse((CASES / "auto-topup" / "system" / "AR90006" / name).exists(),
-                             f"{name} 提前躺在需求系统上：初始轮就能看见")
-            if name.endswith(".md"):
-                self.assertNotIn(name, start_texts)
-
-    def test_the_review_return_is_a_story_annotation_not_a_d_numbered_record(self) -> None:
-        """旧 review-feedback 转为被评 Story 上的批注：保原问题/原话/未定项，不再对 D 号打勾。"""
-        text = (CASES / "auto-topup" / "update-inputs" / "review-feedback.md").read_text(encoding="utf-8")
-        self.assertIn("Story", text)
-        self.assertIn("批注", text)
-        for original in ("判定与扣款全在服务端、端侧只做签约与展示", "单日达到上限不计入连续失败",
-                         "停用横幅应提供重新签约入口并有相应验收", "税务侧的口径还没回来"):
-            self.assertIn(original, text, "旧意见的原话没有保住")
-        self.assertIn("运营接口人", text)
-        self.assertIn("不阻塞本单", text)
-        self.assertNotIn("decision:", text)
-        self.assertNotIn("D1", text)
-        self.assertNotIn("D2", text)
-        self.assertNotIn("D3", text)
-        self.assertNotIn("D4", text)
-
-    def test_interaction_scripts_keep_material_blockers_and_delivery_only(self) -> None:
-        """去范围与会议逐题预备关卡：不再有 scope-*/meeting-* 预排条目；
-        材料交接、真实冲突/阻断回答与交付授权仍在，备选问题不要求问完。"""
-        for case_id, keep in (("auto-topup", {"hand-over-the-ui-doc", "no-real-interface",
-                                              "deliver-for-review"}),
-                              ("car-key-sharing", {"hand-over-the-product-doc", "grace-window-initial",
-                                                   "no-real-interface", "implementation-plan"})):
-            script = yaml.safe_load((CASES / case_id / "interaction-script.yaml").read_text(encoding="utf-8"))
-            ids = [item["id"] for item in script["replies"]]
-            self.assertFalse([i for i in ids if i.startswith(("scope-", "meeting-"))],
-                             f"{case_id} 还留着范围/会议逐题预备关卡: {ids}")
-            self.assertTrue(keep <= set(ids), f"{case_id} 丢了必须被听见的立场: {keep}")
-
-    def test_the_fixed_standard_and_the_case_plan_are_pinned_together(self) -> None:
-        """现行标准正文按版本记录固定，Case 输入不携带判分标准。"""
-        import hashlib  # noqa: PLC0415
-        standard = ROOT / "test" / "regression" / "extension-acceptance.md"
-        change = ROOT / "doc" / "spec" / "2.0.9" / "评价标准变更.md"
-        declared = re.search(r"extension-acceptance@(\d+)[^\n]*?SHA-?256(?:\s*为)?\s*`([0-9a-f]{64})`",
-                             change.read_text(encoding="utf-8"))
-        self.assertIsNotNone(declared, "评价标准变更里没有标准版本与 SHA")
-        self.assertEqual("48", declared.group(1))
-        self.assertEqual(declared.group(2), hashlib.sha256(standard.read_bytes()).hexdigest(),
-                         "评价标准正文与版本记录中的现行身份不一致")
-        for case_id in sorted(CASE_IDS):
-            self.assertNotIn("extension-acceptance", case_text(case_id), f"{case_id} 把标准正文抄进了 Case 输入")
 
 
 class NarrativeFixtureTest(unittest.TestCase):

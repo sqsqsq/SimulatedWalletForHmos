@@ -21,6 +21,8 @@ import json
 import locale
 import os
 import re
+import secrets
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -31,8 +33,8 @@ from pathlib import Path
 HOST_SCRIPT = Path(__file__).with_name("node_host.mjs")
 ENABLED = os.environ.get("STORY_TEST_NODE_HOST", "1") != "0"
 LOG_DIR = os.environ.get("STORY_TEST_NODE_HOST_LOG")
-#: 宿主执行这么多条请求后在请求之间重启：每条请求一份新的 ESM 模块，进程里的模块只增不减（实测每条约 2.3 MB，60 条约 400 MB）
-RESTART_AFTER = int(os.environ.get("STORY_TEST_NODE_HOST_JOBS", "60"))
+#: 宿主执行这么多条请求后在请求之间重启：每条请求一份新的 ESM 模块，进程里的模块只增不减（实测每条约 2.3 MB，400 条才重启）
+RESTART_AFTER = int(os.environ.get("STORY_TEST_NODE_HOST_JOBS", "400"))
 DEFAULT_TIMEOUT = 600
 
 _real_run = subprocess.run
@@ -44,14 +46,24 @@ _FREE_STREAMS = (None, subprocess.PIPE, subprocess.STDOUT, subprocess.DEVNULL)
 
 #: 当前用例是不是进程边界见证（conftest 每条用例开始时设）
 real_cli = False
-#: 本进程交给宿主执行的请求数（conftest 按用例计数）
+#: 本进程交给宿主执行的请求数（conftest 按用例计数；只计父进程直接请求，保持 test_node_host 契约）
 jobs = 0
+#: 扩展子 Python 经本地代理转给宿主的请求数
+child_jobs = 0
+_host_lock = threading.Lock()
+_proxy_init_lock = threading.Lock()
+_proxy_server: socketserver.ThreadingTCPServer | None = None
+_proxy_addr: str | None = None
+_proxy_token: str | None = None
+_PROXY_SCRIPTS = frozenset({"story_flow.py", "import_sources.py", "stats.py", "figure-check.py"})
+_PY_INJECT_DIR = str(HOST_SCRIPT.with_name("_py_host_inject"))
 
 
 class _Host:
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
         self.served = 0
+        self._lock = threading.Lock()
 
     def stop(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
@@ -77,31 +89,140 @@ class _Host:
         self.served = 0
 
     def ask(self, request: dict, timeout: float | None) -> dict:
-        if self.proc is None or self.proc.poll() is not None or self.served >= RESTART_AFTER:
-            self.start()
-        self.served += 1
-        self.proc.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
-        self.proc.stdin.flush()
-        box: dict = {}
-        reader = threading.Thread(target=lambda: box.setdefault("line", self.proc.stdout.readline()), daemon=True)
-        reader.start()
-        reader.join(timeout or DEFAULT_TIMEOUT)
-        if reader.is_alive():
-            self.proc.kill()
-            self.proc = None
-            raise subprocess.TimeoutExpired(request.get("argv") or ["node", "-e"], timeout or DEFAULT_TIMEOUT)
-        line = box.get("line")
-        if not line:
-            self.proc = None
-            raise RuntimeError("node 宿主中途退出（不是产品结论）")
-        got = json.loads(line)
-        if "fault" in got:
-            raise RuntimeError(f"node 宿主自身出错（不是产品结论）：{got['fault']}")
-        return got
+        with self._lock:
+            if self.proc is None or self.proc.poll() is not None or self.served >= RESTART_AFTER:
+                self.start()
+            self.served += 1
+            self.proc.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
+            self.proc.stdin.flush()
+            box: dict = {}
+            reader = threading.Thread(target=lambda: box.setdefault("line", self.proc.stdout.readline()), daemon=True)
+            reader.start()
+            reader.join(timeout or DEFAULT_TIMEOUT)
+            if reader.is_alive():
+                self.proc.kill()
+                self.proc = None
+                raise subprocess.TimeoutExpired(request.get("argv") or ["node", "-e"], timeout or DEFAULT_TIMEOUT)
+            line = box.get("line")
+            if not line:
+                self.proc = None
+                raise RuntimeError("node 宿主中途退出（不是产品结论）")
+            got = json.loads(line)
+            if "fault" in got:
+                raise RuntimeError(f"node 宿主自身出错（不是产品结论）：{got['fault']}")
+            return got
 
 
 _host = _Host()
+_nested_host = _Host()
 atexit.register(_host.stop)
+atexit.register(_nested_host.stop)
+_PROXY_STRIP_ENV = frozenset({"STORY_TEST_NODE_HOST_ADDR", "STORY_TEST_NODE_HOST_TOKEN", "STORY_TEST_NODE_HOST_DEPTH"})
+
+
+def _strip_proxy_env(req: dict) -> dict:
+    raw_env = req.get("env") or {}
+    clean: dict[str, str] = {}
+    for k, v in raw_env.items():
+        if k in _PROXY_STRIP_ENV:
+            continue
+        if k == "PYTHONPATH":
+            parts = [p for p in str(v).split(os.pathsep) if p and os.path.normcase(p) != os.path.normcase(_PY_INJECT_DIR)]
+            if parts:
+                clean[k] = os.pathsep.join(parts)
+            continue
+        clean[k] = v
+    return {**req, "env": clean}
+
+
+def _attach_depth1_env(req: dict) -> dict:
+    if not ENABLED or real_cli or LOG_DIR:
+        return req
+    addr, token = _ensure_proxy()
+    env = dict(_strip_proxy_env(req)["env"])
+    env["STORY_TEST_NODE_HOST_ADDR"] = addr
+    env["STORY_TEST_NODE_HOST_TOKEN"] = token
+    env["STORY_TEST_NODE_HOST_DEPTH"] = "1"
+    prev_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{_PY_INJECT_DIR}{os.pathsep}{prev_pp}" if prev_pp else _PY_INJECT_DIR
+    return {**req, "env": env}
+
+
+class _ProxyHandler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        global child_jobs
+        raw = self.rfile.readline()
+        if not raw:
+            return
+        try:
+            msg = json.loads(raw.decode("utf-8", "replace"))
+            if msg.get("token") != _proxy_token or not isinstance(msg.get("request"), dict):
+                self.wfile.write(b'{"error":"unauthorized"}\n')
+                return
+            child_jobs += 1
+            depth = int(msg.get("depth") or 0)
+            req = msg["request"]
+            if depth >= 1 or _host._lock.locked():
+                got = _nested_host.ask(_strip_proxy_env(req), msg.get("timeout"))
+            else:
+                got = _host.ask(_attach_depth1_env(req), msg.get("timeout"))
+            resp = json.dumps(got, ensure_ascii=False) + "\n"
+        except subprocess.TimeoutExpired:
+            resp = '{"error":"timeout"}\n'
+        except Exception as exc:  # noqa: BLE001
+            resp = json.dumps({"error": str(exc)}, ensure_ascii=False) + "\n"
+        self.wfile.write(resp.encode("utf-8"))
+
+
+class _ProxyServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def _stop_proxy() -> None:
+    global _proxy_server
+    if _proxy_server is not None:
+        try:
+            _proxy_server.shutdown()
+            _proxy_server.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+        _proxy_server = None
+
+
+def _ensure_proxy() -> tuple[str, str]:
+    global _proxy_server, _proxy_addr, _proxy_token
+    with _proxy_init_lock:
+        if _proxy_server is None:
+            _proxy_token = secrets.token_hex(16)
+            srv = _ProxyServer(("127.0.0.1", 0), _ProxyHandler)
+            port = srv.server_address[1]
+            _proxy_addr = f"127.0.0.1:{port}"
+            _proxy_server = srv
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            atexit.register(_stop_proxy)
+        assert _proxy_addr is not None and _proxy_token is not None
+        return _proxy_addr, _proxy_token
+
+
+def _with_child_proxy_env(args, kwargs: dict) -> dict:
+    if (
+        not ENABLED
+        or real_cli
+        or LOG_DIR
+        or not isinstance(args, (list, tuple))
+        or len(args) < 2
+        or not Path(str(args[0])).name.lower().startswith("python")
+        or Path(str(args[1])).name not in _PROXY_SCRIPTS
+    ):
+        return kwargs
+    addr, token = _ensure_proxy()
+    env = dict(kwargs.get("env") or os.environ)
+    env["STORY_TEST_NODE_HOST_ADDR"] = addr
+    env["STORY_TEST_NODE_HOST_TOKEN"] = token
+    prev_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{_PY_INJECT_DIR}{os.pathsep}{prev_pp}" if prev_pp else _PY_INJECT_DIR
+    return {**kwargs, "env": env}
 
 
 def _request(args, kwargs: dict) -> dict | None:
@@ -261,6 +382,8 @@ def run(args, *popenargs, **kwargs):
     global jobs
     req = None if popenargs else _request(args, kwargs)
     if req is None:
+        if not popenargs:
+            kwargs = _with_child_proxy_env(args, kwargs)
         return _real_run(args, *popenargs, **kwargs)
     started = time.perf_counter()
     host = ENABLED and not real_cli and threading.current_thread() is threading.main_thread()
@@ -268,7 +391,7 @@ def run(args, *popenargs, **kwargs):
     try:
         if host:
             jobs += 1
-            proc = _completed(args, kwargs, _host.ask(req, kwargs.get("timeout")))
+            proc = _completed(args, kwargs, _host.ask(_attach_depth1_env(req), kwargs.get("timeout")))
         else:
             proc = _real_run(args, **kwargs)
     except subprocess.CalledProcessError as e:        # check=True 的失败：照样记下再抛给调用方

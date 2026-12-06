@@ -23,8 +23,26 @@ from ext_workspace import DEV_SOURCE, link_framework  # noqa: E402
 
 HARNESS = REPO_ROOT / "demo" / "framework" / "harness"
 REG_TS = str(HARNESS / "node_modules" / "ts-node" / "register" / "transpile-only")
+TS_NODE_PKG = str(HARNESS / "node_modules" / "ts-node")
+HARNESS_TSCONFIG = str(HARNESS / "tsconfig.json")
 EXT_TS = str(HARNESS / "scripts" / "extension.ts")
 LEGACY_198_REV = "6735fc79"
+
+_EXT_TS_RUNNER = (
+    "import { createRequire } from 'node:module';"
+    "const [tsn, tsconfig, ext, ...rest] = process.argv.slice(1);"
+    "const req = createRequire(ext);"
+    "if (globalThis.__extTsRegistered !== tsconfig || globalThis.__extTsHandler !== req.extensions['.ts']) {"
+    "  req(tsn).register({ project: tsconfig, transpileOnly: true });"
+    "  globalThis.__extTsRegistered = tsconfig;"
+    "  globalThis.__extTsHandler = req.extensions['.ts'];"
+    "}"
+    "const M = req('node:module');"
+    "const resolved = req.resolve(ext);"
+    "delete M._cache[resolved];"
+    "process.argv = process._eval !== undefined ? [process.execPath, ...rest] : [process.execPath, resolved, ...rest];"
+    "M._load(resolved, null, true);"
+)
 
 
 def _legacy_198_demo_archive() -> Path:
@@ -60,18 +78,31 @@ def sha256_file(path: Path) -> str:
 
 def run_clean(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
     import time  # noqa: PLC0415
-    env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
-    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, env=env)
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    is_ext_ts = len(cmd) >= 4 and cmd[:3] == ["node", "-r", REG_TS] and cmd[3] == EXT_TS
+    actual_cmd = (
+        ["node", "--input-type=module", "-e", _EXT_TS_RUNNER, "--", TS_NODE_PKG, HARNESS_TSCONFIG, EXT_TS, *cmd[4:]]
+        if is_ext_ts else cmd
+    )
+    run_kwargs: dict = {
+        "cwd": str(cwd),
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "env": env,
+    }
+    if not actual_cmd or Path(actual_cmd[0]).name.lower() not in ("node", "node.exe"):
+        run_kwargs["stdin"] = subprocess.DEVNULL
+    proc = subprocess.run(actual_cmd, **run_kwargs)
     # Windows 并发测试下偶发 .manifest-upgrades/.incomplete-* 目录瞬时 rename EPERM；仅对该 OS 瞬时错误重试，仍核最终退出码与业务资产
-    if os.name == "nt" and EXT_TS in cmd:
+    if os.name == "nt" and is_ext_ts:
         for _ in range(3):
             out_err = (proc.stdout or "") + (proc.stderr or "")
             if proc.returncode == 0 or "EPERM: operation not permitted, rename" not in out_err:
                 break
             time.sleep(0.4)
-            proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, env=env)
+            proc = subprocess.run(actual_cmd, **run_kwargs)
     return proc
 
 
@@ -80,10 +111,8 @@ def init_commit(repo_root: Path) -> None:
     exclude = repo_root / ".git" / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
     exclude.write_text("/framework/\n", encoding="utf-8")
-    run_clean(["git", "config", "user.email", "t@example.com"], repo_root)
-    run_clean(["git", "config", "user.name", "Test"], repo_root)
     run_clean(["git", "add", "-A"], repo_root)
-    run_clean(["git", "commit", "-q", "-m", "baseline"], repo_root)
+    run_clean(["git", "-c", "user.email=t@example.com", "-c", "user.name=Test", "commit", "-q", "-m", "baseline"], repo_root)
 
 
 def make_consumer(root: Path, project_name: str, adapters: list[str]) -> None:
@@ -166,12 +195,17 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
         self.assertEqual("installed", res.status, res.problems)
 
         probe = (
+            "import * as path from 'node:path';"
+            "import { createRequire } from 'node:module';"
             "const [root] = process.argv.slice(1);"
-            "const path = require('node:path');"
-            "const { createRequire } = require('node:module');"
             "const fw = path.join(root, 'framework');"
+            "const tsconfig = path.join(fw, 'harness', 'tsconfig.json');"
             "const req = createRequire(path.join(fw, 'harness', 'package.json'));"
-            "req('ts-node').register({ project: path.join(fw, 'harness', 'tsconfig.json'), transpileOnly: true });"
+            "if (globalThis.__extTsRegistered !== tsconfig || globalThis.__extTsHandler !== req.extensions['.ts']) {"
+            "  req('ts-node').register({ project: tsconfig, transpileOnly: true });"
+            "  globalThis.__extTsRegistered = tsconfig;"
+            "  globalThis.__extTsHandler = req.extensions['.ts'];"
+            "}"
             "const { loadInstanceExtensions } = req('./extension-loader.ts');"
             "const bundle = loadInstanceExtensions(root, 'doc/extensions', { frameworkRoot: fw });"
             "const binds = bundle.bindings ?? [];"
@@ -180,7 +214,7 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
             "));"
             "process.stdout.write(JSON.stringify({ errors: bundle.errors, overlays: Object.keys(bundle.phaseRuleOverlayPaths).sort(), phaseRefs }));"
         )
-        proc = run_clean(["node", "-e", probe, str(consumer)], consumer)
+        proc = run_clean(["node", "--input-type=module", "-e", probe, "--", str(consumer)], consumer)
         self.assertEqual(0, proc.returncode, proc.stderr)
         data = json.loads(proc.stdout)
         self.assertEqual([], data["errors"], f"正式 Framework 拒绝了 2.0 插件：{data['errors']}")
@@ -234,7 +268,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             if old_bridge.is_file():
                 old_bridge.unlink()
         run_clean(["git", "add", "-A"], repo)
-        run_clean(["git", "commit", "-q", "-m", "manual legacy cleanup"], repo)
+        run_clean(["git", "-c", "user.email=t@example.com", "-c", "user.name=Test", "commit", "-q", "-m", "manual legacy cleanup"], repo)
 
         # 3) 原生 extension.ts init + install（2.0.8），再放回旧 knowledge/ 与自有 adapters/ 后跑 --apply 迁入
         r_init = run_clean(["node", "-r", REG_TS, EXT_TS, "init", "--project-root", str(repo)], HARNESS)
@@ -304,10 +338,10 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
 
 
 class S45RcVersionComparisonEvolutionTests(_S42LegacyCleanupBase):
-    def test_s45_rc_version_comparison_evolution_same_source_reinstall_and_promotion(self) -> None:
-        """S45：统一 RC 版本解析/两位数比较、演进标题严格定位、同号同件重装/同号异件拒绝、相邻 RC 升级与仅改 version 转正。"""
+    @staticmethod
+    def _setup_rc1_repo(root: Path, name: str) -> tuple[Path, Path, Path]:
         import re as _re
-        repo = self.root / "s45-rc-consumer"
+        repo = root / name
         repo.mkdir()
         link_framework(repo)
         (repo / "framework.config.json").write_text(json.dumps({
@@ -322,8 +356,6 @@ class S45RcVersionComparisonEvolutionTests(_S42LegacyCleanupBase):
             encoding="utf-8",
         )
         init_commit(repo)
-
-        # 1) 打包 2.0.8-rc.1 并放到稳定项目相对来源 .extension-install/devops
         vendor = repo / ".extension-install" / "devops"
         pub.pack_external_base(DEV_SOURCE, vendor)
         v_mf = vendor / "manifest.yaml"
@@ -331,8 +363,13 @@ class S45RcVersionComparisonEvolutionTests(_S42LegacyCleanupBase):
                         encoding="utf-8")
         r_inst1 = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
                              "--source", str(vendor)], HARNESS)
-        self.assertEqual(0, r_inst1.returncode, r_inst1.stdout + r_inst1.stderr)
+        if r_inst1.returncode != 0:
+            raise AssertionError(r_inst1.stdout + r_inst1.stderr)
+        return repo, vendor, v_mf
 
+    def test_s45_rc_compare_and_same_version_install_guards(self) -> None:
+        """S45：统一 RC 版本解析/两位数比较、同号同件重装允许与同号异件拒收。"""
+        repo, vendor, _ = self._setup_rc1_repo(self.root, "s45-rc-compare")
         # 2) 直接核 knowledge.mjs 版本解析与两位数 RC 比较（rc.1 < rc.2 < rc.10 < 2.0.8 < 2.0.9；非法格式返回 null）
         kmjs = (repo / "doc/extensions/devops/base/hooks/shared/knowledge.mjs").resolve().as_uri()
         cmp_js = (
@@ -366,6 +403,13 @@ class S45RcVersionComparisonEvolutionTests(_S42LegacyCleanupBase):
         self.assertNotEqual(0, r_diff_same_ver.returncode, "同号异件必须被 Maison 拒绝")
         self.assertEqual(orig_inst_skill, installed_skill.read_bytes(), "拒绝后不得改写已装字节")
         vendor_readme.write_bytes(orig_vendor_skill)
+
+
+class S45RcPromotionAndReviewReuseTests(_S42LegacyCleanupBase):
+    def test_s45_rc_evolution_upper_bound_and_promotion(self) -> None:
+        """S45：演进标题严格定位、未来主题上界过滤、相邻 RC 升级、仅改 version 转正复用本机报告及 R1 缺报告拒绝。"""
+        import re as _re
+        repo, vendor, v_mf = S45RcVersionComparisonEvolutionTests._setup_rc1_repo(self.root, "s45-rc-promo")
 
         # 4) 放入业务知识与对接，显式 --apply + 独审 + --mark-adapted，核 adapted_for=2.0.8-rc.1 与读回
         ext = repo / "doc/extensions"

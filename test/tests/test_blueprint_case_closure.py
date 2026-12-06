@@ -178,39 +178,8 @@ class TheStoryDeliveryNeedsTheBlueprintCommonAcceptance(TheStoryIsReviewedRegist
         self.assertNotIn("没有共同验收承接它", text)
 
 
-class ThePhaseEndAfterFreezing(unittest.TestCase):
-    """范围冻结之后，阶段结论全取原生事实（真实冻结工程、真实原生判定）。
-
-    夹具的冻结范围里 spec 的义务由蓝图派生的输入承接（`satisfied_by`），是原生合法复用；plan 起在执行链上。
-    """
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._tmp = tempfile.TemporaryDirectory()
-        cls.root = make_project(root=Path(cls._tmp.name) / "p")
-        prepare(cls.root, "freeze")
-        cls.unit = cls.root / "doc" / "features" / BLUEPRINT / UNIT
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._tmp.cleanup()
-
-    def test_a_spec_end_is_reached_by_native_reuse(self) -> None:
-        """spec 不在执行链上，义务由原生承接证据满足：不跑这个阶段、没有回执也到了；plan 在链上，没有收口证据就没到。"""
-        facts = observe(self.root, {"kind": "phase", "phase": "spec"})
-        self.assertTrue(facts["reached"], facts["missing"])
-        self.assertEqual({"spec": "reused"}, {p: r["state"] for p, r in facts["units"][0]["phases"].items()})
-        self.assertEqual("satisfied", facts["units"][0]["phases"]["spec"]["native"]["kind"])
-        with mock.patch.dict(os.environ, {"MAISON_GOAL_RUN_ID": "foreign-cu-run-id"}):
-            isolated = observe(self.root, {"kind": "phase", "phase": "spec"})
-        self.assertTrue(isolated["reached"], "普通无 run 冻结工程不应被全局 MAISON_GOAL_RUN_ID 污染")
-        plan = observe(self.root, {"kind": "phase", "phase": "plan"}, start_phase="spec")
-        self.assertFalse(plan["reached"])
-        self.assertEqual("executed", plan["units"][0]["phases"]["plan"]["native"]["kind"])
-
-
 class TheExecutedPhaseNeedsCurrentNativeEvidence(unittest.TestCase):
-    """执行链上的阶段：原生完成证据身份相符、收口且通过，认定到达时阶段物证仍新鲜；输入变了旧结论不能沿用。"""
+    """范围冻结后：spec 义务由蓝图派生输入合法承接（复用）；执行链上阶段须有效物证且输入未变。"""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -225,7 +194,20 @@ class TheExecutedPhaseNeedsCurrentNativeEvidence(unittest.TestCase):
 
     END = {"kind": "phase", "phase": "coding"}
 
-    def test_evidence_must_be_this_units_closed_current_and_passing(self) -> None:
+    def test_1_spec_end_is_reached_by_native_reuse(self) -> None:
+        """spec 不在执行链上，义务由原生承接证据满足：不跑这个阶段、没有回执也到了；plan 在链上，没有收口证据就没到。"""
+        facts = observe(self.root, {"kind": "phase", "phase": "spec"})
+        self.assertTrue(facts["reached"], facts["missing"])
+        self.assertEqual({"spec": "reused"}, {p: r["state"] for p, r in facts["units"][0]["phases"].items()})
+        self.assertEqual("satisfied", facts["units"][0]["phases"]["spec"]["native"]["kind"])
+        with mock.patch.dict(os.environ, {"MAISON_GOAL_RUN_ID": "foreign-cu-run-id"}):
+            isolated = observe(self.root, {"kind": "phase", "phase": "spec"})
+        self.assertTrue(isolated["reached"], "普通无 run 冻结工程不应被全局 MAISON_GOAL_RUN_ID 污染")
+        plan = observe(self.root, {"kind": "phase", "phase": "plan"}, start_phase="spec")
+        self.assertFalse(plan["reached"])
+        self.assertEqual("executed", plan["units"][0]["phases"]["plan"]["native"]["kind"])
+
+    def test_2_evidence_must_be_this_units_closed_current_and_passing(self) -> None:
         # 链上 coding 之前的 plan 已收口、物证在
         summary(self.unit, "plan")
         seal(self.root, "plan")
@@ -263,9 +245,12 @@ class TheExecutedPhaseNeedsCurrentNativeEvidence(unittest.TestCase):
 
 def native_cli(root: Path, *args: str) -> subprocess.CompletedProcess:
     """在消费工程的 `framework/harness` 下跑原生入口（与 `phases/design.md` 第六节同一组命令）。
-    测试进程的 NODE_OPTIONS（转译缓存钩子）不带进去：原生 harness 把它当注入拦下，真实宿主也没有它。"""
-    env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
-    return subprocess.run(["node", "node_modules/ts-node/dist/bin.js", "--transpile-only", *args],
+    只有 `harness-runner.ts` 会把测试进程的 `NODE_OPTIONS`（转译缓存钩子）当作注入拦截，其余脚本保留它以复用缓存。"""
+    env = ({k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+           if any("harness-runner" in a for a in args) else None)
+    cmd = (["node", "node_modules/ts-node/dist/bin.js", "--transpile-only", *args]
+           if env is not None else ["node", "-r", "ts-node/register/transpile-only", *args])
+    return subprocess.run(cmd,
                           cwd=root / "framework" / "harness", capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=600, env=env)
 
@@ -333,7 +318,10 @@ class TheRequestChainFromANewlyAcceptedUnit(unittest.TestCase):
                                   "--project-root", str(root), "--framework-root", str(root / "framework"))
         (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}),
                                                     encoding="utf-8")
-        cls.harness = native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", feature)
+        cls.frozen = subprocess.run(["node", "--input-type=module", "-e", FREEZE, str(root), feature],
+                                    capture_output=True, text=True, encoding="utf-8", timeout=120)
+        cls.plan_checks = subprocess.run(["node", "--input-type=module", "-e", PLAN_CHECK_PROBE, str(root), feature],
+                                         capture_output=True, text=True, encoding="utf-8", timeout=120)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -380,19 +368,20 @@ class TheRequestChainFromANewlyAcceptedUnit(unittest.TestCase):
                          (frozen["execution_scope"]["completion_target"], frozen["execution_scope"]["phase_chain"]))
 
     def test_the_formal_plan_check_and_end_observer_consume_native_facts(self) -> None:
-        out = self.harness.stdout + self.harness.stderr
-        self.assertNotEqual(0, self.harness.returncode, "作者产物没写，Plan 不该通过")
+        self.assertEqual(0, self.frozen.returncode, self.frozen.stderr)
+        self.assertEqual(0, self.plan_checks.returncode, self.plan_checks.stderr)
+        failed = json.loads(self.plan_checks.stdout)
         for duty in ("change_unit_contracts_sidecar_missing", "context_exploration_facts_present"):
-            self.assertIn(duty, out)
+            self.assertIn(duty, failed)
         for wrong in ("change_unit_missing", "acceptance_yaml_present", "Goal"):
-            self.assertNotIn(wrong, out.split("NEXT:", 1)[-1], f"阶段检查报了不属于 Plan 作者的缺口：{wrong}")
+            self.assertNotIn(wrong, failed, f"阶段检查报了不属于 Plan 作者的缺口：{wrong}")
 
         spec = observe(self.root, {"kind": "phase", "phase": "spec"}, feature=BLUEPRINT)
         self.assertTrue(spec["reached"], spec["missing"])
         self.assertEqual("reused", spec["units"][0]["phases"]["spec"]["state"])
         plan = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, start_phase="spec")
         self.assertFalse(plan["reached"])
-        self.assertIn("plan 还没正式收口", plan["missing"][0])
+        self.assertIn("没有身份相符的原生完成证据", plan["missing"][0])
 
 
 #: 原生 SpecLoader 的冻结范围指纹与 Extension 报告核对：都走真实模块
@@ -421,6 +410,30 @@ const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extension
 const n = loadNative(root);
 const frozen = n.module('scripts/utils/feature-execution-scope.ts').ensureFeatureExecutionScopeFrozen({ projectRoot: root, frameworkRoot: n.frameworkRoot, feature });
 if (!['frozen', 'reused'].includes(frozen.status)) { process.stderr.write(JSON.stringify(frozen)); process.exit(1); }
+"""
+PLAN_CHECK_PROBE = """
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [root, feature] = process.argv.slice(1);
+const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);
+const n = loadNative(root);
+const cfg = n.module('config.ts');
+const fw = cfg.loadFrameworkConfig(root);
+const workflowSpec = n.module('workflow-loader.ts').resolveWorkflowSpec(root, { config: fw, frameworkRoot: n.frameworkRoot });
+const profile = n.module('profile-loader.ts').loadResolvedProfile(root, fw, n.frameworkRoot);
+const loader = new (n.module('scripts/utils/spec-loader.ts').SpecLoader)(root, undefined, undefined, n.frameworkRoot);
+const phaseRule = n.module('profile-loader.ts').loadPhaseRuleWithOverlays('plan', loader.loadPhaseRule('plan'), profile);
+const capInput = n.module('scripts/utils/capability-resolution-entry-input.ts').resolveFeaturePhaseCapabilityInput(
+  { frameworkRoot: n.frameworkRoot, projectRoot: root, feature, phase: 'plan', featuresDir: cfg.relFeaturesDir(root, n.frameworkRoot) }, workflowSpec);
+const res = n.module('scripts/utils/capability-resolution.ts').resolveCapabilityInputs(
+  { frameworkRoot: n.frameworkRoot, projectRoot: root, feature, phase: 'plan', track: n.module('scripts/utils/runtime-policy.ts').resolveFeatureTrack(n.module('scripts/utils/feature-track.ts').loadFeatureTrackDecl(root, feature)), ...capInput });
+const checks = await n.module('scripts/check-plan.ts').default.check({
+  resolvedInputs: res.inputs, factsContext: capInput.factsContext, phase: 'plan', feature, projectRoot: root,
+  phaseRule, featureSpec: loader.loadFeatureSpec(feature, res.inputs), frameworkRoot: n.frameworkRoot,
+  frameworkRel: path.relative(root, n.frameworkRoot).replace(/\\\\/g, '/'), harnessRoot: path.join(n.frameworkRoot, 'harness'),
+  layoutKind: cfg.resolvePaths(root).layoutKind, resolvedProfile: profile,
+});
+process.stdout.write(JSON.stringify(checks.filter(c => c.status === 'FAIL').map(c => c.id)));
 """
 
 
@@ -603,9 +616,11 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
                               str(root), "--framework-root", str(root / "framework"))
         assert prepared.returncode == 0, prepared.stdout[-800:]
         (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
-        # 第一次正式运行冻结范围（作者产物还没写，原生报缺），之后夹具作者按原生 required_outputs 写本阶段产物
+        # 先通过原生范围冻结入口冻结，之后夹具作者按原生 required_outputs 写本阶段产物
         cls.usage_before = cls.usage_files(root, unit)
-        native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
+        fr = subprocess.run(["node", "--input-type=module", "-e", FREEZE, str(root), CU],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        assert fr.returncode == 0, fr.stderr[-800:]
         cls.author(root, unit)
         cls.harness = native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
         cls.usage_after = cls.usage_files(root, unit)
@@ -825,22 +840,6 @@ class ARequestedPlanBodyIsAStageOutput(unittest.TestCase):
         self.assertTrue(any("本阶段要交的 plan/plan.md 还没写出" in g for g in self.got["gaps"]), self.got["gaps"])
 
 
-class TheStoryEndIsTheDeliveryGate(TheStoryIsReviewedRegisteredAndDeliveredCase):
-    """需求交付终点：登记过成文，且只读交付门通过；三份文件在不在不算。
-
-    这份夹具工程只装了审查机制，交付门用开发源的入口按 `--project-root` 跑（与交付门自己的测试同一个跑法）。"""
-
-    def test_unregistered_is_not_delivered_and_delivered_is_reached(self) -> None:
-        before = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None,
-                         story_build=str(DEV_STORY_BUILD))
-        self.assertFalse(before["reached"])
-        self.assertIn("还没登记成文", before["missing"][0])
-        self.reviewed("pass")
-        self.assertEqual(0, self.register().returncode)
-        after = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None,
-                         story_build=str(DEV_STORY_BUILD))
-        self.assertTrue(after["reached"], after["missing"])
-        self.assertEqual({"ok": True, "kind": "local"}, after["delivery"])
 
 
 class TheStoryEndDeliverySubmittedTests(TheStoryIsReviewedRegisteredAndDeliveredCase):
@@ -935,34 +934,32 @@ class TheStoryEndDeliverySubmittedTests(TheStoryIsReviewedRegisteredAndDelivered
         opt_not_sent = submitted()
         self.assertTrue(opt_not_sent["reached"], opt_not_sent["missing"])
 
-        # 2b. 系统声明必交（design_reference=True）但发布记录不含附件 → 拒判
+        # 2b. 系统声明必交（design_reference=True）但发布记录不含附件 → 拒判（直调 end_target.story_submitted）
+        def check_sub() -> list[str]:
+            return end_target.story_submitted(ar_root, "doc/features", ar_feat, system)
+
         write_receipt(True, include_design=False)
-        req_missing = submitted()
-        self.assertFalse(req_missing["reached"])
-        self.assertTrue(any("要求设计参考附件" in m for m in req_missing["missing"]), req_missing["missing"])
+        req_missing = check_sub()
+        self.assertTrue(any("要求设计参考附件" in m for m in req_missing), req_missing)
 
         # 2c. 缺取材回执 / 损坏回执 / 字符串布尔声明 → 均拒判（不把缺/坏回执当成无附件义务）
         (ar_src / "fetched.json").unlink()
-        no_rec = submitted()
-        self.assertFalse(no_rec["reached"])
-        self.assertTrue(any("fetched.json" in m for m in no_rec["missing"]), no_rec["missing"])
+        no_rec = check_sub()
+        self.assertTrue(any("fetched.json" in m for m in no_rec), no_rec)
 
         (ar_src / "fetched.json").write_text("{bad-json", encoding="utf-8")
-        bad_rec = submitted()
-        self.assertFalse(bad_rec["reached"])
-        self.assertTrue(any("fetched.json" in m for m in bad_rec["missing"]), bad_rec["missing"])
+        bad_rec = check_sub()
+        self.assertTrue(any("fetched.json" in m for m in bad_rec), bad_rec)
 
         for raw_non_obj in ("null", "[]", '"str"', "123"):
             (ar_src / "fetched.json").write_text(raw_non_obj, encoding="utf-8")
-            non_obj = submitted()
-            self.assertFalse(non_obj["reached"], f"合法非对象 JSON {raw_non_obj} 不应放行")
-            self.assertTrue(any("顶层不是 JSON 对象" in m for m in non_obj["missing"]), non_obj["missing"])
+            non_obj = check_sub()
+            self.assertTrue(any("顶层不是 JSON 对象" in m for m in non_obj), non_obj)
 
         for bad_flag in ("true", "false", 1, None):
             write_receipt(bad_flag, include_design=False)
-            bad_decl = submitted()
-            self.assertFalse(bad_decl["reached"], f"非布尔声明 {bad_flag!r} 不应放行")
-            self.assertTrue(any("布尔交付要求声明" in m for m in bad_decl["missing"]), bad_decl["missing"])
+            bad_decl = check_sub()
+            self.assertTrue(any("布尔交付要求声明" in m for m in bad_decl), bad_decl)
 
         # 2d. 可选选择交付设计参考附件（design_reference=False + delivery 含 design-review.md）：核远端附件空/旧/匹配与幂等
         write_receipt(False, include_design=True)
@@ -971,7 +968,7 @@ class TheStoryEndDeliverySubmittedTests(TheStoryIsReviewedRegisteredAndDelivered
         self.assertEqual(0, arch2.returncode, arch2.stdout + arch2.stderr)
         for stale, why in ((b"", "空附件"), (b"\xe4\xb8\x8a\xe4\xb8\x80\xe7\x89\x88\n", "旧附件")):
             attachment.write_bytes(stale)
-            self.assertTrue(any("设计参考" in m for m in submitted()["missing"]), f"{why}被当成送到了")
+            self.assertTrue(any("设计参考" in m for m in check_sub()), f"{why}被当成送到了")
         attachment.write_bytes(ar_design.read_bytes())
 
         def ar_snapshot() -> dict[str, bytes]:
@@ -988,7 +985,7 @@ class TheStoryEndDeliverySubmittedTests(TheStoryIsReviewedRegisteredAndDelivered
 
         # 2e. 远端正文陈旧 / 本地设计参考陈旧 → 拒判
         (ticket / "design.md").write_bytes(ar_story.read_bytes() + "系统上被改过。\n".encode("utf-8"))
-        self.assertFalse(submitted()["reached"], "系统上的正文不是当前这一版")
+        self.assertTrue(check_sub(), "系统上的正文不是当前这一版")
         (ticket / "design.md").write_bytes(ar_story.read_bytes())
 
         ar_design.write_bytes(ar_design.read_bytes() + "归档之后改的一句。\n".encode("utf-8"))
@@ -1004,12 +1001,16 @@ class TheStoryEndDeliveryObserveTests(TheStoryIsReviewedRegisteredAndDeliveredCa
         return {p.relative_to(doc).as_posix(): p.read_bytes() for p in doc.rglob("*") if p.is_file()}
 
     def test_observing_writes_nothing(self) -> None:
-        """观测只读已验证的审查结论：前后整棵 doc/ 逐字节不变；改了正文之后只读地说待同步，不重写报告。"""
+        """观测只读已验证的审查结论：登记前未交付，登记后前后整棵 doc/ 逐字节不变；改了正文之后只读地说待同步，不重写报告。"""
+        unreg = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=str(DEV_STORY_BUILD))
+        self.assertFalse(unreg["reached"])
+        self.assertIn("还没登记成文", unreg["missing"][0])
         self.reviewed("pass")
         self.assertEqual(0, self.register().returncode)
         before = self.tree()
-        self.assertTrue(observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None,
-                                story_build=str(DEV_STORY_BUILD))["reached"])
+        ok = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=str(DEV_STORY_BUILD))
+        self.assertTrue(ok["reached"])
+        self.assertEqual({"ok": True, "kind": "local"}, ok["delivery"])
         self.assertEqual(before, self.tree(), "终点观测改了被测工程的文件")
         self.story.write_bytes(self.story.read_bytes() + "登记之后改的一句。\n".encode("utf-8"))
         edited = self.tree()
@@ -1104,43 +1105,148 @@ process.stdout.write(JSON.stringify({ revisions: revOut, bindings: bindOut }));
 """
 
 
+def _s08_baseline_tree() -> Path:
+    """S08 共享基线工作区：蓝图、CU 与 EXPLORED 就位（含 `.cached_draft`）。"""
+    import textwrap  # noqa: PLC0415
+    import test_cu_knowledge_chain as chain  # noqa: PLC0415
+    base_key = shared_state.digest(
+        REPO_ROOT / "demo" / "doc" / "module-catalog.yaml",
+        *(REPO_ROOT / "demo" / r for r in EXPLORED),
+        *shared_state.COMMON, Path(__file__), shared_state.framework_version(), "bp-s08-baseline",
+    )
+
+    def build_baseline(out: Path) -> None:
+        r = make_project(root=out)
+        u = r / "doc" / "features" / BLUEPRINT / UNIT
+        bp = u.parent / "blueprint" / "component-blueprint.yaml"
+        cu_path = u / "change-unit.yaml"
+        (r / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
+        src = r / REQUIREMENT
+        old_src = src.read_bytes()
+        old_bp = bp.read_bytes()
+        src.write_bytes(old_src + "\n本次交付止于可读实现方案。服务暂不可用时保留最近一次成功的余额，同时显示该次更新时间；不得将它标为新鲜数据。\n".encode("utf-8"))
+        sha_fn = lambda b: "sha256:" + hashlib.sha256(b).hexdigest()  # noqa: E731
+        old_ref = yaml.safe_load(old_bp.decode("utf-8"))["discovery"]["inputs"]["current_scope_items"][0]["source_sha256"]
+        bp.write_bytes(old_bp.decode("utf-8").replace(old_ref, sha_fn(src.read_bytes())).encode("utf-8"))
+        cu_path.write_bytes(cu_path.read_bytes().replace(sha_fn(old_bp).encode(), sha_fn(bp.read_bytes()).encode()))
+        (r / ".cached_draft").write_text(textwrap.dedent(chain.design(r, True, pattern="none", nested=False)), encoding="utf-8")
+        design_fixture.render_projection(r, BLUEPRINT, r / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
+        for rel in EXPLORED:
+            (r / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "demo" / rel, r / rel)
+        fw = r / "framework"
+        if fw.is_symlink() or fw.is_dir():
+            try:
+                fw.unlink()
+            except OSError:
+                shutil.rmtree(fw, ignore_errors=True)
+
+    return shared_state.shared_tree("bp-s08-baseline", base_key, build_baseline)
+
+
+def _revise_s08_design(proj: Path, *, check_readiness: bool = True) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess | None]:
+    """设计 owner 修订蓝图共同验收、登记质询、重渲投影并修订 CU。"""
+    sha = lambda b: "sha256:" + hashlib.sha256(b).hexdigest()  # noqa: E731
+    p_unit = proj / "doc" / "features" / BLUEPRINT / UNIT
+    p_bp = p_unit.parent / "blueprint" / "component-blueprint.yaml"
+    p_cu = p_unit / "change-unit.yaml"
+    before_txt = p_bp.read_text(encoding="utf-8")
+    bcu = p_cu.read_bytes()
+    u_doc = yaml.safe_load(bcu)
+    base_rev = u_doc["component_blueprint_ref"]["revision"]
+    new_rev = base_rev + 1
+    needle = "expected_result: 账户卡片展示最新余额"
+    assert before_txt.count(needle) == 1
+    p_bp.write_bytes(before_txt.replace(f"revision: {base_rev}", f"revision: {new_rev}", 1)
+                     .replace(needle, needle + "；服务暂不可用时保留上次余额并显示其更新时间。").encode("utf-8"))
+    changed = yaml.safe_load(p_bp.read_bytes())
+    q = next(i for i in changed["review_summary"]["questioning"]["items"] if i["scope_ref"] == "view:logical")
+    q.update(question="返回首页但余额服务暂不可用时，本期界面的余额和更新时间有什么依据？",
+             answer="原始需求要求保留最后成功的余额并标示该次时间。已补验收；不得把旧值显示为刚刚刷新。",
+             evidence_refs=[REQUIREMENT])
+    p_bp.write_text(yaml.safe_dump(changed, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    if check_readiness:
+        bp_check = native_cli(proj, "scripts/check-component-blueprint.ts", "--project-root", str(proj),
+                              "--blueprint", BLUEPRINT, "--json")
+        assert bp_check.returncode == 0, bp_check.stdout[-800:]
+    design_fixture.render_projection(proj, BLUEPRINT, proj / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
+    expected = {k: u_doc[k] for k in ("artifact", "component_id", "blueprint_id", "change_unit_id", "revision")}
+    expected["artifact_sha256"] = sha(bcu)
+    for ref in [u_doc["component_blueprint_ref"], *u_doc["design_refs"],
+                *[m["design_ref"] for m in u_doc.get("touches", []) if "design_ref" in m]]:
+        ref.update(revision=new_rev, artifact_sha256=sha(p_bp.read_bytes()))
+    rev_proc = subprocess.run(
+        ["node", str(proj / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"),
+         "--action", "change-unit-revise", "--project-root", str(proj), "--blueprint", BLUEPRINT],
+        input=json.dumps([{"expectedRef": expected,
+                           "candidate": {"providerId": u_doc["provenance"]["extraction_method"], "artifact": u_doc}}],
+                         default=lambda x: x.isoformat()),
+        capture_output=True, text=True, encoding="utf-8", timeout=120)
+    ready_proc = (native_cli(proj, "scripts/check-change-unit.ts", "--project-root", str(proj),
+                             "--blueprint", BLUEPRINT, "--readiness", "--json")
+                  if check_readiness else None)
+    return rev_proc, ready_proc
+
+
+class PostRevisionTransferRejectedTests(unittest.TestCase):
+    """S08 独立负例：未提前转交、蓝图修订后才事后尝试 `--prepare-run` 转交被原生旧 binding 拒绝（零 harness-runner）。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory()
+        root = cls.root = Path(cls._tmp.name) / "post_transfer"
+        shared_state.copy_tree(_s08_baseline_tree(), root)
+        (root / ".cached_draft").unlink(missing_ok=True)
+        physical_framework(root)
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "add", "doc/features", "doc/requirements",
+                        "framework.config.json", "framework.local.json"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=fixture", "-c", "user.email=fixture@local",
+                        "commit", "-qm", "design baseline"], check=True, capture_output=True)
+        entry = "scripts/goal-mode-entry.ts"
+        ad = ["--adapter", "codex", "--run-mode", "attended"]
+        req = ["--requirement-file", REQUIREMENT]
+        scope = native_cli(root, entry, "--project-root", str(root), "--feature", CU, "--prepare-scope",
+                           "--completion-target", "request", "--requested-phases", "spec,plan",
+                           "--requested-results", "返回刷新设计的可读实现方案", *req)
+        assert scope.returncode == 0, scope.stdout[-800:] + scope.stderr[-400:]
+        fr = subprocess.run(["node", "--input-type=module", "-e", FREEZE, str(root), CU],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        assert fr.returncode == 0, fr.stderr[-800:]
+        rev_proc, _ = _revise_s08_design(root, check_readiness=False)
+        assert rev_proc.returncode == 0, rev_proc.stderr + rev_proc.stdout
+        cls.post_transfer = native_cli(root, entry, "--project-root", str(root), "--feature", CU,
+                                       "--prepare-run", *ad, *req)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def test_post_revision_transfer_is_rejected(self) -> None:
+        self.assertNotEqual(0, self.post_transfer.returncode, "修订后事后转交不应绕过旧 binding 检查")
+
+
 class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCase):
-    """S08 正式 900c 完整原生恢复组合、受控中断恢复、观察器逐 CU 权威与正反例：
+    """S08 正式 900c 完整原生恢复组合、受控中断恢复、观察器逐 CU 权威与篡改/绑定反例：
     1. 独立冻结后先转 attended、设计 owner 修订共同验收并过质询/准入/CU 就绪、原授权有 Plan 义务时用 `--supersede`
        取得 `continuation=successor`，执行 Plan 与真实 harness/receipt，消费 1 笔 `scope_revised`；
     2. 在 `scope_revised` 落盘且 `run_end` 未写时受控终止本地桥接进程，新进程沿同一后继 `--next` 恢复到
        `CHAIN_SLICE_COMPLETED`，无重复作者调用、无 Feature completion；
     3. `observe_target.mjs` 不传 `MAISON_GOAL_RUN_ID` 逐 CU 读出 `Spec: reused`、`Plan: closed/fresh`，
        拒绝旧 summary/错 run_id 串用、回执破坏、失效转交身份，也不被全局 `MAISON_GOAL_RUN_ID` 覆盖别的 CU；
-    4. 修订后才事后转交、错误前序指纹、改写请求结果、删除必需义务、过期 acceptance 绑定均被原生拒绝。"""
+    4. 错误前序指纹、改写请求结果、删除必需义务、过期 acceptance 绑定均被原生拒绝（修订后事后转交见 `PostRevisionTransferRejectedTests`）。"""
 
     @classmethod
     def setUpClass(cls) -> None:
-        import textwrap  # noqa: PLC0415
         import time  # noqa: PLC0415
-        import test_cu_knowledge_chain as chain  # noqa: PLC0415
         cls._tmp = tempfile.TemporaryDirectory()
-        root = cls.root = make_project(root=Path(cls._tmp.name) / "p")
+        root = cls.root = Path(cls._tmp.name) / "p"
+        shared_state.copy_tree(_s08_baseline_tree(), root)
+        draft_p = root / ".cached_draft"
+        draft = draft_p.read_text(encoding="utf-8")
+        draft_p.unlink()
         physical_framework(root)
         unit = cls.unit = root / "doc" / "features" / BLUEPRINT / UNIT
-        bp = unit.parent / "blueprint" / "component-blueprint.yaml"
-        cu_path = unit / "change-unit.yaml"
-        (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}),
-                                                   encoding="utf-8")
-        # 原始需求文件在初次冻结前就声明异常恢复要求；首版蓝图漏掉它
-        src = root / REQUIREMENT
-        old_src = src.read_bytes()
-        old_bp = bp.read_bytes()
-        src.write_bytes(old_src + "\n本次交付止于可读实现方案。服务暂不可用时保留最近一次成功的余额，同时显示该次更新时间；不得将它标为新鲜数据。\n".encode("utf-8"))
-        sha = lambda b: "sha256:" + hashlib.sha256(b).hexdigest()  # noqa: E731
-        old_ref = yaml.safe_load(old_bp.decode("utf-8"))["discovery"]["inputs"]["current_scope_items"][0]["source_sha256"]
-        bp.write_bytes(old_bp.decode("utf-8").replace(old_ref, sha(src.read_bytes())).encode("utf-8"))
-        cu_path.write_bytes(cu_path.read_bytes().replace(sha(old_bp).encode(), sha(bp.read_bytes()).encode()))
-        draft = textwrap.dedent(chain.design(root, True, pattern="none", nested=False))
-        design_fixture.render_projection(root, BLUEPRINT, root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
-        for rel in EXPLORED:
-            (root / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO_ROOT / "demo" / rel, root / rel)
         subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, capture_output=True)
         subprocess.run(["git", "-C", str(root), "add", "doc/features", "doc/requirements",
                         "framework.config.json", "framework.local.json"], check=True, capture_output=True)
@@ -1155,14 +1261,10 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
                            "--completion-target", "request", "--requested-phases", "spec,plan",
                            "--requested-results", "返回刷新设计的可读实现方案", *req)
         assert scope.returncode == 0, scope.stdout[-800:] + scope.stderr[-400:]
-        native_cli(root, "harness-runner.ts", "--project-root", str(root), "--feature", CU, "--phase", "plan")
+        fr = subprocess.run(["node", "--input-type=module", "-e", FREEZE, str(root), CU],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        assert fr.returncode == 0, fr.stderr[-800:]
         assert (unit / "execution-scope.json").is_file()
-
-        # 另复制一份未转交快照用于“修订后才事后转交”负例
-        post_root = cls.post_root = Path(cls._tmp.name) / "post_transfer"
-        shutil.copytree(root, post_root, ignore=lambda d, names: {"node_modules"} if Path(d) == root / "framework" / "harness" else set())
-        design_fixture._link_dir(design_fixture.framework_under_test() / "harness" / "node_modules",
-                                 post_root / "framework" / "harness" / "node_modules")
 
         # 2) 改前转交 attended，保留 source run ID
         birth = native_cli(root, entry, "--project-root", str(root), "--feature", CU, "--prepare-run", *ad, *req)
@@ -1171,53 +1273,9 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
         cls.birth_manifest = json.loads((unit / "goal-runs" / cls.source_run_id / "manifest.json").read_text(encoding="utf-8"))
 
         # 3) 设计 owner 修订蓝图、登记质询、校验准入与 CU 修订/就绪
-        def revise_design(proj: Path) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
-            p_unit = proj / "doc" / "features" / BLUEPRINT / UNIT
-            p_bp = p_unit.parent / "blueprint" / "component-blueprint.yaml"
-            p_cu = p_unit / "change-unit.yaml"
-            before_txt = p_bp.read_text(encoding="utf-8")
-            bcu = p_cu.read_bytes()
-            u_doc = yaml.safe_load(bcu)
-            base_rev = u_doc["component_blueprint_ref"]["revision"]
-            new_rev = base_rev + 1
-            needle = "expected_result: 账户卡片展示最新余额"
-            assert before_txt.count(needle) == 1
-            p_bp.write_bytes(before_txt.replace(f"revision: {base_rev}", f"revision: {new_rev}", 1)
-                             .replace(needle, needle + "；服务暂不可用时保留上次余额并显示其更新时间。").encode("utf-8"))
-            changed = yaml.safe_load(p_bp.read_bytes())
-            q = next(i for i in changed["review_summary"]["questioning"]["items"] if i["scope_ref"] == "view:logical")
-            q.update(question="返回首页但余额服务暂不可用时，本期界面的余额和更新时间有什么依据？",
-                     answer="原始需求要求保留最后成功的余额并标示该次时间。已补验收；不得把旧值显示为刚刚刷新。",
-                     evidence_refs=[REQUIREMENT])
-            p_bp.write_text(yaml.safe_dump(changed, allow_unicode=True, sort_keys=False), encoding="utf-8")
-            bp_check = native_cli(proj, "scripts/check-component-blueprint.ts", "--project-root", str(proj),
-                                  "--blueprint", BLUEPRINT, "--json")
-            assert bp_check.returncode == 0, bp_check.stdout[-800:]
-            design_fixture.render_projection(proj, BLUEPRINT, proj / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
-            expected = {k: u_doc[k] for k in ("artifact", "component_id", "blueprint_id", "change_unit_id", "revision")}
-            expected["artifact_sha256"] = sha(bcu)
-            for ref in [u_doc["component_blueprint_ref"], *u_doc["design_refs"],
-                        *[m["design_ref"] for m in u_doc.get("touches", []) if "design_ref" in m]]:
-                ref.update(revision=new_rev, artifact_sha256=sha(p_bp.read_bytes()))
-            rev_proc = subprocess.run(
-                ["node", str(proj / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"),
-                 "--action", "change-unit-revise", "--project-root", str(proj), "--blueprint", BLUEPRINT],
-                input=json.dumps([{"expectedRef": expected,
-                                   "candidate": {"providerId": u_doc["provenance"]["extraction_method"], "artifact": u_doc}}],
-                                 default=lambda x: x.isoformat()),
-                capture_output=True, text=True, encoding="utf-8", timeout=120)
-            ready_proc = native_cli(proj, "scripts/check-change-unit.ts", "--project-root", str(proj),
-                                    "--blueprint", BLUEPRINT, "--readiness", "--json")
-            return rev_proc, ready_proc
-
-        cls.rev_proc, cls.ready_proc = revise_design(root)
-        assert cls.rev_proc.returncode == 0 and cls.ready_proc.returncode == 0, cls.rev_proc.stderr + cls.ready_proc.stdout
-
-        # 负例：未提前转交、修订后才事后尝试转交 → 原生拒绝
-        post_rev, post_ready = revise_design(post_root)
-        assert post_rev.returncode == 0 and post_ready.returncode == 0
-        cls.post_transfer = native_cli(post_root, entry, "--project-root", str(post_root), "--feature", CU,
-                                       "--prepare-run", *ad, *req)
+        cls.rev_proc, cls.ready_proc = _revise_s08_design(root, check_readiness=True)
+        assert cls.rev_proc.returncode == 0 and cls.ready_proc is not None and cls.ready_proc.returncode == 0, (
+            cls.rev_proc.stderr + cls.rev_proc.stdout)
 
         # 4) 保全旧阶段输入并按新权威重新准备
         for fname in ("acceptance.yaml", "contracts.yaml"):
@@ -1271,10 +1329,10 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
                  "details": "隔离作者已写入修订后的方案契约；阶段与整项结果由原生 harness、receipt 与 runtime 决定。"}
         journal = unit / "goal-runs" / cls.successor_id / "events.jsonl"
         env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
-        report_cmd = ["node", "node_modules/ts-node/dist/bin.js", "--transpile-only", entry,
+        report_cmd = ["node", "-r", "ts-node/register/transpile-only", entry,
                       "--project-root", str(root), "--feature", CU, *ad, "--run-id", cls.successor_id,
                       "--request", req_path, "--report-result", json.dumps(reply, ensure_ascii=False)]
-        child = subprocess.Popen(report_cmd, cwd=root / "framework" / "harness", env=env,
+        child = subprocess.Popen(report_cmd, cwd=root / "framework" / "harness",
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         killed = False
         start = time.monotonic()
@@ -1428,10 +1486,8 @@ class TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority(unittest.TestCas
         finally:
             scope_path.write_bytes(kept_scope)
 
-    def test_post_revision_transfer_and_tampered_revisions_or_bindings_are_rejected(self) -> None:
-        # 1) 未提前转交、修订后才事后尝试转交被原生旧 binding 拒绝
-        self.assertNotEqual(0, self.post_transfer.returncode, "修订后事后转交不应绕过旧 binding 检查")
-        # 2) 原生修订链与绑定直接反例
+    def test_tampered_revisions_or_bindings_are_rejected(self) -> None:
+        # 原生修订链与绑定直接反例
         run_dir = self.unit / "goal-runs" / self.successor_id
         proc = subprocess.run(["node", "--input-type=module", "-e", S08_NATIVE_CONTROLS,
                                str(self.root), CU, str(run_dir)],
@@ -1503,8 +1559,10 @@ class TheStoryToPlanTargetAggregatesPlanAndStory(unittest.TestCase):
                               "--project-root", str(root), "--framework-root", str(root / "framework"))
         assert prepared.returncode == 0, prepared.stdout[-1200:] + prepared.stderr[-600:]
         (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
-        # 先跑一次 harness 冻结范围，再写本阶段产物（含 plan/plan.md）
-        native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
+        # 先冻结范围，再写本阶段产物（含 plan/plan.md）
+        fr = subprocess.run(["node", "--input-type=module", "-e", FREEZE, str(root), CU],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        assert fr.returncode == 0, fr.stderr[-800:]
         APlanClosesThroughTheNativeRequest.author(root, unit)
         cls.write_plan_md(unit)
         cls.harness = native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)

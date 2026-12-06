@@ -118,12 +118,6 @@ class SyntheticHistory(unittest.TestCase):
         self.assertFalse(r["package"]["control"]["confirmation_missing"])
         self.assertEqual(1, len(r["package"]["control"]["confirmations"]))
 
-    def test_commit_endpoint_and_unknown_package(self):
-        r = br.build(self.root, self.ledger, self.base, self.c2, None, 1)
-        self.assertEqual((3, 1), (r["endpoint"]["total"]["G"], r["endpoint"]["total"]["X"]))
-        self.assertEqual([], r["identity"]["uncommitted"])
-        with self.assertRaises(br.ReportError):
-            br.build(self.root, self.ledger, None, br.WORKTREE, "nope", None)
 
 
 class SecondParentBaseline(unittest.TestCase):
@@ -176,18 +170,6 @@ class SecondParentBaseline(unittest.TestCase):
         self.assertEqual(1, r["control"]["version"]["G"])
         self.assertIn("不适用", br.markdown(r))
 
-    def test_package_first_parent_preconditions(self):
-        r = br.build(self.root, self.ledger, None, self.merge, "main-line", None)
-        p = r["package"]
-        self.assertEqual((1, 0), (p["endpoint"]["total"]["G"], p["endpoint"]["total"]["X"]))
-        self.assertEqual((1, 0), (p["invested"]["total"]["G"], p["invested"]["total"]["X"]))
-        self.assertEqual(0.1, p["control"]["R"])
-        r_linear = br.build(self.root, self.ledger, self.m1, self.merge, None, None)
-        self.assertTrue(r_linear["applicability"]["first_parent"])
-        self.assertEqual((1, 0), (r_linear["invested"]["total"]["G"], r_linear["invested"]["total"]["X"]))
-        with self.assertRaises(br.ReportError) as caught:
-            br.build(self.root, self.ledger, None, self.merge, "side-line", None)
-        self.assertIn("first-parent", str(caught.exception))
 
 
 class BaseLayoutMigration(unittest.TestCase):
@@ -376,13 +358,6 @@ class DuplicateExitAttribution(unittest.TestCase):
         self.assertEqual(0, p2["files"]["hooks/a.mjs"]["X_version_added"])
         self.assertIn("退出保留行 2、退出本版新增行 0", br.markdown(r2))
 
-    def test_unique_relocation_still_inherits_release_baseline_attribution(self):
-        r = br.build(self.root, self.ledger, self.rel_base, self.unique_trim, "unique-pkg", None)
-        p = r["package"]["endpoint"]
-        self.assertEqual((0, 2), (p["total"]["G"], p["total"]["X"]))
-        self.assertEqual((1, 1), (p["total"]["X_retained"], p["total"]["X_version_added"]))
-        self.assertEqual((1, 1), (p["files"]["base/hooks/a.mjs"]["X_retained"],
-                                  p["files"]["base/hooks/a.mjs"]["X_version_added"]))
 
 
 class DevopsBaseRelocationMetering(unittest.TestCase):

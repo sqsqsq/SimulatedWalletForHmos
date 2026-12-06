@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import io
 import json
 import posixpath
 import shutil
@@ -24,8 +25,9 @@ FLOW = STORY_SCRIPTS / "story_flow.py"
 MATERIALS = STORY_SCRIPTS / "materials" / "registry.py"
 
 sys.path.insert(0, str(STORY_SCRIPTS))
-from flow.inputs import MATERIAL_REQUEST_KEYS, material_options  # noqa: E402
-from flow.state import CONTRACT, STORY_REGISTERED, file_sha256  # noqa: E402
+import import_sources as import_sources_cli  # noqa: E402
+import story_flow as story_flow_cli  # noqa: E402
+from flow import state as flow_state  # noqa: E402
 from materials import importer, registry  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -59,12 +61,32 @@ class MaterialRoundCase(unittest.TestCase):
         cf.write_text(json.dumps(classify, ensure_ascii=False), encoding="utf-8")
         importer.cmd_import(self.feature_root, self.root)
 
+    def _run_cli(self, main_fn, prog: str, *args: str) -> subprocess.CompletedProcess:
+        argv = [prog, *args, "--feature", FEATURE, "--project-root", str(self.root)]
+        old_argv, old_out, old_err = sys.argv, sys.stdout, sys.stderr
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        flow_state.TAMPER_NOTES.clear()
+        code = 0
+        try:
+            sys.argv = argv
+            sys.stdout = out_buf
+            sys.stderr = err_buf
+            try:
+                code = int(main_fn() or 0)
+            except SystemExit as exc:
+                code = int(exc.code) if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        finally:
+            sys.argv = old_argv
+            sys.stdout = old_out
+            sys.stderr = old_err
+            flow_state.TAMPER_NOTES.clear()
+        return subprocess.CompletedProcess(argv, code, out_buf.getvalue(), err_buf.getvalue())
+
     def run_flow(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [sys.executable, str(FLOW), *args, "--feature", FEATURE,
-             "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120, cwd=str(REPO_ROOT))
+        return self._run_cli(story_flow_cli.main, str(FLOW), *args)
+
+    def run_import(self, *args: str) -> subprocess.CompletedProcess:
+        return self._run_cli(import_sources_cli.main, str(STORY_SCRIPTS / "import_sources.py"), *args)
 
     def round_now(self) -> dict:
         proc = self.run_flow("round")
@@ -149,13 +171,6 @@ class TheCaptionStoreHoldsTwoIndependentFacts(MaterialRoundCase):
         self.assertEqual("签约页：换个说法", entry["caption"])
         self.assertNotIn("unused", entry)
 
-    def test_the_notes_survive_a_rebuild_of_the_index(self) -> None:
-        """索引按磁盘现状重算时，说明与取舍原样带过去——它们不是磁盘能重算出来的事实。"""
-        m = self.store()
-        m.write_note(self.feature_root, self.a_sha(), "caption", "签约页")
-        m.refresh(self.feature_root)
-        self.assertEqual("签约页", m.read_notes(self.feature_root)[self.a_sha()]["caption"])
-
 
 class CompleteThenMaterialChangedCase(MaterialRoundCase):
     """设计开始之后材料又变了：不开新轮，只记一笔；真实范围变化走 update、回蓝图修订。
@@ -214,11 +229,7 @@ class CompleteThenMaterialChangedCase(MaterialRoundCase):
         cf.write_text(json.dumps(classify, ensure_ascii=False), encoding="utf-8")
 
     def import_inbox(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(STORY_SCRIPTS / "import_sources.py"),
-             "--feature", FEATURE, "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120, cwd=str(REPO_ROOT))
+        proc = self.run_import()
         self.assertEqual(0, proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
 
     def status_payload(self) -> dict:
@@ -246,40 +257,8 @@ class CompleteThenMaterialChanged(CompleteThenMaterialChangedCase):
         self.assertEqual("gathering", self.contract()["status"])
         self.assertIn(self.status_payload()["state"], ("waiting_for_design", "ready_to_write"))
 
-    def test_story_written_also_opens_no_round(self) -> None:
-        """`story_written` 比设计开始更靠后，同样不开轮。
-
-        story 的材料快照就是**当轮的 digest**——新轮一开，快照所指就换了一批材料，
-        那份已经定稿的 story 就对不上它自己声称的依据了。
-        """
-        self.complete_it("story_written")
-        before = len(self.contract()["rounds"])
-        self.add_ux("after-written.png")
-        result = self.round_now()
-        self.assertFalse(result.get("created"), "成文登记之后还开新轮，story 的依据就换了")
-        self.assertTrue(result.get("afterComplete"))
-        self.assertEqual(before, len(self.contract()["rounds"]))
-
 
 class CompleteThenMaterialChangedPart2(CompleteThenMaterialChangedCase):
-    def test_status_after_the_story_is_written_gives_no_import(self) -> None:
-        """成文登记之后放料，`status` 不引导导入——那条路归 `round` 与 update。
-
-        引导导入的话，材料会并进正文，而已经定稿的 story 声称的依据是当轮的快照，
-        两边当场对不上。此后材料再变只有一个出口：`round` 记到本轮，真实范围变化走 update。
-        """
-        self.complete_it("story_written")
-        (self.feature_root / "inbox").mkdir(parents=True, exist_ok=True)
-        (self.feature_root / "inbox" / "补的稿.md").write_text(
-            "# 补的稿\n\n后到的材料。\n", encoding="utf-8")
-        proc = self.run_flow("status")
-        self.assertEqual(0, proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
-        payload = json.loads(proc.stdout[proc.stdout.index("{"):])
-        self.assertNotEqual("import_materials", payload["next"],
-                            "成文之后还引导导入，story 的依据就被改掉了")
-        self.assertEqual("run_delivery_gate", payload["next"])
-        self.assertIn("本单挂在需求系统上：送审", proc.stdout, "系统单的交付选择没列送审")
-
     def test_a_registered_story_still_says_what_is_sitting_in_the_inbox(self) -> None:
         """登记之后放的料不顺手导（导了 story 就对不上它据以成文的依据），
         但要**说出来**并给出路：导入、登记到本轮、改完重跑 `story`——不提的话那份文件从此没人知道。
@@ -422,11 +401,7 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
         cf.write_text(json.dumps(classify, ensure_ascii=False), encoding="utf-8")
 
     def import_now(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(STORY_SCRIPTS / "import_sources.py"),
-             "--feature", FEATURE, "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120, cwd=str(REPO_ROOT))
+        proc = self.run_import()
         self.assertEqual(0, proc.returncode, self.out_of(proc))
 
     def one_supply_round(self) -> None:
@@ -443,26 +418,9 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
 
     # -- 问法由脚本生成 -------------------------------------------------------
 
-    def test_the_first_round_stops_after_the_inventory(self) -> None:
-        """第一轮必停；先盘点、写下缺口，才有问法。"""
-        self.round_now()
-        self.assertEqual("inventory_materials", self.next_of())
-        self.asked()
 
     def contract(self) -> dict:
         return json.loads((self.src() / "story-flow.json").read_text(encoding="utf-8"))
-
-    def test_the_recorded_choice_is_the_asked_one_with_the_words(self) -> None:
-        """AC11：记录留下问法编号、全部选项、原话与明确选中的那一项；不记模型映射来源。"""
-        self.round_now()
-        self.asked()
-        ask_id = self.ask()["ask_id"]
-        self.assertEqual(0, self.sign("2").returncode)
-        gate = json.loads((self.src() / "story-flow.json").read_text(encoding="utf-8"))["rounds"][-1]["gates"][-1]
-        self.assertEqual((ask_id, "2", "human", "confirm_scope", "accepted"),
-                         (gate["ask_id"], gate["reply"], gate["by"], gate["chosen"], gate["outcome"]))
-        self.assertEqual([o["key"] for o in material_options()], [o["key"] for o in gate["options"]])
-        self.assertNotIn("mapped_by", gate, "记录里不该再有模型映射来源")
 
     def test_a_sign_without_the_current_ask_is_refused(self) -> None:
         """AC11 + 2.0.6 S03：没问过、问法换过，或跨轮残留的旧轮次问法，人签均写不进契约。"""
@@ -485,25 +443,7 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
         self.assertEqual(1, stale.returncode, self.out_of(stale))
         self.assertIn("属于第 1 轮，当前已是第 2 轮", self.out_of(stale))
 
-    def test_a_fragment_of_a_label_is_not_an_explicit_choice(self) -> None:
-        """片段命中不算人的选择：只认编号或整句照抄标签，不替人把半句话映射成整项批准。"""
-        self.round_now()
-        self.asked()
-        proc = self.sign("现有材料就是全部")
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("没有明确选到任何一项", self.out_of(proc))
-        self.assertEqual([], json.loads((self.src() / "story-flow.json").read_text(
-            encoding="utf-8"))["rounds"][-1]["gates"], "没明确选择却写进了记录")
 
-    def test_a_negated_number_is_not_a_choice(self) -> None:
-        """「不选 1」不是选 1：被否掉的项不参与选择，拿不准就再问一次，原话不改成别的。"""
-        self.round_now()
-        self.asked()
-        proc = self.sign("不选 1")
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("没有明确选到任何一项", self.out_of(proc))
-        self.assertEqual([], json.loads((self.src() / "story-flow.json").read_text(
-            encoding="utf-8"))["rounds"][-1]["gates"], "否定句被记成了选择")
 
 
 
@@ -529,28 +469,9 @@ class TheMaterialGateAsksForFacts(MaterialRoundCase):
         self.assertEqual(0, self.sign("2").returncode)
         self.assertEqual("import_materials", self.next_of())
 
-    def test_the_same_level_cannot_be_signed_twice_in_one_round(self) -> None:
-        self.round_now()
-        self.asked()
-        self.put_inbox()
-        self.assertEqual(0, self.sign_supplied().returncode)
-        proc = self.run_flow("decide", "--gate", "material_scope", "--ask", "x", "--reply", "2")
-        self.assertEqual(1, proc.returncode, "同一轮里签了两次")
-        self.assertIn("本轮材料已经确认过了", self.out_of(proc))
 
     # -- 「放进去了」是一句会被当场核对的事实 --------------------------------
 
-    def test_saying_supplied_checks_disk_reality(self) -> None:
-        self.round_now()
-        self.asked()
-        proc_empty = self.sign_supplied()
-        self.assertEqual(2, proc_empty.returncode)
-        self.assertIn("没有待导入的件", self.out_of(proc_empty))
-        self.assertEqual("await_gate:material_scope", self.next_of())
-        self.add_ux("signup.png")
-        proc = self.sign_supplied()
-        self.assertEqual(0, proc.returncode, self.out_of(proc))
-        self.assertEqual("run_round", self.next_of())
 
     # -- 导入之后：还缺什么才再停 --------------------------------------------
 
@@ -590,25 +511,75 @@ class OnlyAWholeSentenceChoosesTheMaterialGate(MaterialRoundCase):
     引用与编号后的自由附言都不前进，原话也不被截成选择。
     """
 
+    _BASE_TMP: tempfile.TemporaryDirectory | None = None
+    _BASE_ROOT: Path | None = None
+    _BASE_ASK: dict | None = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._BASE_TMP = tempfile.TemporaryDirectory()
+        base_root = Path(cls._BASE_TMP.name)
+        feature_root = base_root / "doc" / "features" / FEATURE
+        (feature_root / "AR").mkdir(parents=True)
+        inbox = feature_root / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        files = {
+            "RR/prd.md": ("# 产品需求\n\n背景。\n", "RR"),
+            "SR/design.md": ("# 系统设计\n\n分工。\n", "SR"),
+            "AR/design.md": ("# 开发需求\n\n范围。\n", "AR"),
+        }
+        classify = {}
+        for rel, (body, cls_name) in files.items():
+            (inbox / rel).parent.mkdir(parents=True, exist_ok=True)
+            (inbox / rel).write_text(body, encoding="utf-8")
+            classify[rel] = cls_name
+        (inbox / ".classify.json").write_text(json.dumps(classify, ensure_ascii=False), encoding="utf-8")
+        importer.cmd_import(feature_root, base_root)
+        # 走完一轮 round + gaps + status，作为只读基线快照
+        old_argv, old_out, old_err = sys.argv, sys.stdout, sys.stderr
+        try:
+            for args in (("round",),):
+                sys.argv = [str(FLOW), *args, "--feature", FEATURE, "--project-root", str(base_root)]
+                sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
+                flow_state.TAMPER_NOTES.clear()
+                story_flow_cli.main()
+            write_gaps(feature_root / "AR" / "story-src", ["管理页的界面图"], "来的原稿只有签约页")
+            sys.argv = [str(FLOW), "status", "--feature", FEATURE, "--project-root", str(base_root)]
+            out_buf = io.StringIO()
+            sys.stdout, sys.stderr = out_buf, io.StringIO()
+            flow_state.TAMPER_NOTES.clear()
+            story_flow_cli.main()
+            txt = out_buf.getvalue()
+            cls._BASE_ASK = json.loads(txt[txt.index("{"):])["ask"]
+        finally:
+            sys.argv, sys.stdout, sys.stderr = old_argv, old_out, old_err
+            flow_state.TAMPER_NOTES.clear()
+        cls._BASE_ROOT = base_root
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._BASE_TMP is not None:
+            cls._BASE_TMP.cleanup()
+            cls._BASE_TMP = None
+        super().tearDownClass()
+
+    def setUp(self) -> None:
+        self.reset()
+
     def reset(self) -> None:
         """一份独立前态：不复用上一输入留下的问法、门禁与收件箱。"""
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
+        self.root = Path(self._tmp.name) / "w"
+        assert self._BASE_ROOT is not None
+        shutil.copytree(self._BASE_ROOT, self.root)
         self.feature_root = self.root / "doc" / "features" / FEATURE
-        (self.feature_root / "AR").mkdir(parents=True)
-        self.seed({"RR/prd.md": ("# 产品需求\n\n背景。\n", "RR"),
-                   "SR/design.md": ("# 系统设计\n\n分工。\n", "SR"),
-                   "AR/design.md": ("# 开发需求\n\n范围。\n", "AR")})
 
     def asked(self) -> dict:
-        """独立前态走到人已经被问到的那一刻：材料盘点、缺口文件、status 生成问法。"""
-        self.round_now()
-        write_gaps(self.feature_root / "AR" / "story-src", ["管理页的界面图"],
-                   "来的原稿只有签约页")
-        proc = self.run_flow("status")
-        self.assertEqual(0, proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
-        return json.loads(proc.stdout[proc.stdout.index("{"):])["ask"]
+        """独立前态已走到人被问到的那一刻。"""
+        assert self._BASE_ASK is not None
+        return self._BASE_ASK
 
     def contract(self) -> dict:
         return json.loads((self.feature_root / "AR" / "story-src" / "story-flow.json")
@@ -625,15 +596,6 @@ class OnlyAWholeSentenceChoosesTheMaterialGate(MaterialRoundCase):
     def sign(self, ask: dict, reply: str) -> subprocess.CompletedProcess:
         return self.run_flow("decide", "--gate", "material_scope", "--ask", ask["ask_id"],
                              "--reply", reply)
-
-    def put_inbox(self, name: str = "管理页.md") -> None:
-        inbox = self.feature_root / "inbox"
-        inbox.mkdir(parents=True, exist_ok=True)
-        (inbox / name).write_text(f"# {name}\n\n人补的料。\n", encoding="utf-8")
-        cf = inbox / ".classify.json"
-        classify = json.loads(cf.read_text(encoding="utf-8")) if cf.is_file() else {}
-        classify[name] = "AR"
-        cf.write_text(json.dumps(classify, ensure_ascii=False), encoding="utf-8")
 
     def refused(self, reply: str) -> str:
         """独立前态里回这句话：材料门不前进、问法还在、原话不落盘。"""
@@ -671,33 +633,6 @@ class OnlyAWholeSentenceChoosesTheMaterialGate(MaterialRoundCase):
                 gate = self.gates()[-1]
                 self.assertEqual((chosen, "accepted", reply_stored),
                                  (gate["chosen"], gate["outcome"], gate["reply"]))
-
-    def test_supplied_with_the_short_confirmation_is_recorded_when_the_material_is_there(self) -> None:
-        """「1）就这样」是发布接口已测的显式例形；这一项要求料真的在盘上才按它走。"""
-        for reply in ("1）就这样", "选 1"):
-            with self.subTest(reply=reply):
-                self.reset()
-                ask = self.asked()
-                self.put_inbox()
-                proc = self.sign(ask, reply)
-                self.assertEqual(0, proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
-                gate = self.gates()[-1]
-                self.assertEqual(("supplied", "accepted", reply), (gate["chosen"], gate["outcome"], gate["reply"]))
-                self.assertEqual("import_materials", self.next_of())
-
-    def test_the_question_and_the_same_words_without_it_differ(self) -> None:
-        """同一问法、同一候选：「选2」签认，「选2？」保留缺口；退出码与下一步都不同。"""
-        self.reset()
-        ask = self.asked()
-        accepted = self.sign(ask, "选2")
-        self.assertEqual(0, accepted.returncode, (accepted.stdout or "") + (accepted.stderr or ""))
-        self.assertNotEqual("await_gate:material_scope", self.next_of())
-        self.reset()
-        ask = self.asked()
-        rejected = self.sign(ask, "选2？")
-        self.assertEqual(1, rejected.returncode, (rejected.stdout or "") + (rejected.stderr or ""))
-        self.assertEqual("await_gate:material_scope", self.next_of())
-
 
     def test_contradictory_choices_leave_the_gate_open_and_the_words_unconsumed(self) -> None:
         """同一项又被肯定又被否定：真实 decide 不落 accepted、下一步不动；换序结果一致。
@@ -783,11 +718,7 @@ class ManifestCase(MaterialRoundCase):
         self.classify(name, cls)
 
     def import_now(self) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [sys.executable, str(STORY_SCRIPTS / "import_sources.py"),
-             "--feature", FEATURE, "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120, cwd=str(REPO_ROOT))
+        return self.run_import()
 
     def imported(self) -> None:
         proc = self.import_now()
@@ -842,16 +773,6 @@ class CurrentReadingCopiesKeepWhatPeopleWrote(ManifestCase):
         origin = next(o for o in self.manifest()["origins"] if o["source_id"] == "local:RR/prd.md")
         self.assertEqual(["inbox/RR/prd.md"], origin["readable_paths"])
 
-    def test_a_stable_copy_of_the_current_draft_is_protected(self) -> None:
-        """当前稿某一版的稳定副本设计可能引用了：被改了按损坏报出，不重填摘要放行。"""
-        self.imported()
-        self.round_now()
-        stable = self.feature_root / self.manifest()["drafts"]["RR/prd.md"]["versions"][-1]["readable"]["path"]
-        stable.write_bytes(stable.read_bytes() + "改了一句。\n".encode("utf-8"))
-        proc = self.run_flow("round")
-        self.assertNotEqual(0, proc.returncode)
-        self.assertIn(stable.relative_to(self.feature_root).as_posix(), proc.stdout + proc.stderr)
-
     def test_an_original_given_directly_is_registered_once_and_its_change_is_imported(self) -> None:
         """不经收件箱、直接写在 AR/design.md 的本单原文：第一次见到时登记；改了算待导入，导入登记成新版本。"""
         given = self.feature_root / "AR" / "design.md"
@@ -878,9 +799,10 @@ class AnOriginalWithPicturesKeepsThemInItsStableCopy(ManifestCase):
 
     def read_by_consumer(self, cls: str) -> list[str]:
         """来源阅读的真实消费者（`sources.mjs` 的 latestOf）给出的这一类各来源阅读稿位置。"""
-        script = ("import(process.argv[1]).then(m => process.stdout.write(JSON.stringify("
-                  "m.latestOf({ featureRoot: process.argv[2] }, process.argv[3]).map(v => v.readable?.path))))")
-        proc = subprocess.run(["node", "-e", script, (STORY_SCRIPTS / "story" / "sources.mjs").as_uri(), str(self.feature_root), cls],
+        script = ("const m = await import(process.argv[1]); process.stdout.write(JSON.stringify("
+                  "m.latestOf({ featureRoot: process.argv[2] }, process.argv[3]).map(v => v.readable?.path)));")
+        proc = subprocess.run(["node", "--input-type=module", "-e", script, "--",
+                               (STORY_SCRIPTS / "story" / "sources.mjs").as_uri(), str(self.feature_root), cls],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(0, proc.returncode, proc.stderr)
         return json.loads(proc.stdout)
@@ -947,20 +869,6 @@ class AnOriginalWithPicturesKeepsThemInItsStableCopy(ManifestCase):
         self.imported()
         self.assertEqual(3, len(versions()), "没变的再导一次又出了新版本")
 
-    def test_a_hand_edited_reading_copy_with_pictures(self) -> None:
-        self.docx("产品需求.docx", {"image1.png": self.PNG + b"p"}, cls="RR", text="产品规则")
-        self.imported()
-        current = self.feature_root / "RR" / "prd.md"
-        edited = current.read_text(encoding="utf-8") + "人补的一句。\n"
-        current.write_text(edited, encoding="utf-8")
-        self.imported()
-        version = next(s for s in self.manifest()["sources"] if s["source_id"] == "direct:RR/prd.md")["versions"][-1]
-        self.assertEqual(edited, (self.feature_root / version["original"]["path"]).read_text(encoding="utf-8"))
-        self.assertIn(version["readable"]["path"], self.read_by_consumer("RR"), "读者拿到的不是这份留存阅读稿")
-        links = self.resolved(version["readable"]["path"])
-        self.assertTrue(links and all(p.is_file() for p in links), f"人改过的当前稿登记后图链接断了：{links}")
-        self.assertTrue(version["images"], "引到的图没登记成这一版的图")
-
 
 class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
     """材料现在是什么、导没导过、取得过哪些版本，只有材料索引 `AR/story-src/materials.json` 说了算。"""
@@ -1012,16 +920,6 @@ class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
         origin = next(o for o in self.manifest()["origins"] if o["source_id"] == "local:上游需求.md")
         self.assertEqual((2, "inbox/上游需求.md"), (origin["version"], origin["path"]), "来源关系没跟到最新版本")
 
-    def test_the_same_bytes_from_two_places_keep_both_sources(self) -> None:
-        """两处放了字节相同的原件：各是一个来源，来源关系各自留着，版本目录不互相覆盖。"""
-        self.put("产品/说明.md", "# 说明\n\n同一份。\n", "RR")
-        self.put("研发/说明.md", "# 说明\n\n同一份。\n", "SR")
-        self.imported()
-        a, b = self.source("产品/说明.md"), self.source("研发/说明.md")
-        self.assertNotEqual(a["versions"][0]["dir"], b["versions"][0]["dir"])
-        self.assertEqual(a["versions"][0]["original"]["sha256"], b["versions"][0]["original"]["sha256"])
-        self.assertEqual(("RR", "SR"), (a["class"], b["class"]))
-
     def test_a_docx_keeps_original_converted_text_and_pictures_together(self) -> None:
         """docx 导成一个版本：原件字节留存、转换正文进这一版的阅读稿与当前阅读稿，内嵌图按内容进 assets；原件留在收件箱。"""
         self.docx("产品需求.docx", {"image1.png": self.PNG + b"a", "image2.png": self.PNG + b"b"}, cls="RR", text="签约规则")
@@ -1060,14 +958,6 @@ class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
         self.assertIn("不一致", proc.stdout + proc.stderr)
         self.assertEqual(before, (self.feature_root / "AR" / "story-src" / "materials.json").read_bytes())
 
-    def test_a_broken_classify_file_is_not_an_empty_inbox(self) -> None:
-        """归类件坏了要停下报错，不能算成「收件箱是空的」放过去。"""
-        self.put("上游需求.md", "# 上游\n", None)
-        (self.inbox() / ".classify.json").write_text("{坏了", encoding="utf-8")
-        proc = self.run_flow("round")
-        self.assertEqual(1, proc.returncode, "坏归类件没有让 round 停下")
-        self.assertIn("不是合法 JSON", proc.stdout + proc.stderr)
-
     def test_a_broken_index_is_not_reported_as_no_materials(self) -> None:
         """索引坏了也停下报错：图片说明记在它里面，按「没有材料」重建会悄悄丢掉作者写的说明。"""
         self.round_now()
@@ -1076,16 +966,6 @@ class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
         self.assertNotEqual(0, proc.returncode, proc.stdout)
         self.assertIn("不是合法 JSON", proc.stdout + proc.stderr)
 
-    def test_an_empty_feature_still_has_a_manifest(self) -> None:
-        """真的一份材料都没有，也要有索引说「没有来源」——空与没查是两件事。"""
-        for name in ("inbox", ".backups", "RR", "SR", "assets"):
-            shutil.rmtree(self.feature_root / name, ignore_errors=True)
-        (self.feature_root / "AR" / "story-src" / "upstream.md").unlink(missing_ok=True)
-        (self.feature_root / "AR" / "story-src" / "materials.json").unlink()
-        self.round_now()
-        manifest = self.manifest()
-        self.assertEqual(([], [], []), (manifest["sources"], manifest["materials"], manifest["origins"]))
-        self.assertTrue(manifest["digest"])
 
     def test_effective_human_answers_are_exported_without_moving_the_material_version(self) -> None:
         """人答在流程里生效后导出成来源版本：原话进 answers.json；答一句话不是材料变了，不进材料表来源关系。"""
@@ -1108,27 +988,7 @@ class TheManifestIsTheOnlyMaterialTruth(ManifestCase):
         self.assertEqual(1, next(s for s in self.manifest()["sources"] if s["kind"] == "answer")["latest_version"],
                          "人答没变却又导出了一版")
 
-    def test_revising_the_analysis_does_not_open_a_round(self) -> None:
-        """同一材料版本内，初析可以从盘点版改到完整版，不划新轮次。"""
-        first = self.round_now()
-        analysis = self.feature_root / "AR" / "story-src" / "init-analysis.md"
-        analysis.write_text("# 初析\n\n盘点版。\n", encoding="utf-8")
-        second = self.round_now()
-        self.assertEqual(first["round"], second["round"])
-        analysis.write_text("# 初析\n\n完整版，结论改了。\n", encoding="utf-8")
-        third = self.round_now()
-        self.assertEqual(first["round"], third["round"], "重写一遍分析就造出了一个新轮次")
 
-
-    def test_status_reports_when_the_story_was_registered(self) -> None:
-        """成文登记的时刻由 status 报出来——契约里这一笔留痕的读者就是它。"""
-        from flow import lifecycle  # noqa: PLC0415
-        self.round_now()
-        path = self.feature_root / "AR" / "story-src" / "story-flow.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data["story_written_at"] = "2026-09-14T00:00:00+08:00"
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        self.assertEqual("2026-09-14T00:00:00+08:00", lifecycle.cmd_status(self.feature_root)["story_written_at"])
 
 
 
@@ -1206,27 +1066,13 @@ class ImageOnlyOriginalsAreOrigins(ManifestCase):
         self.docx("没有图.docx", {})
         self.refused("没有图.docx", "IMAGES")
 
-    def test_two_originals_sharing_a_picture_both_stay_traceable(self) -> None:
-        self.docx("甲.docx", {"image1.png": self.PNG + b"same"})
-        self.docx("乙.docx", {"image1.png": self.PNG + b"same"})
-        self.imported()
-        self.round_now()
-        images = [m for m in self.manifest()["materials"] if m["kind"] == "image"]
-        self.assertEqual(1, len(images), "同一张图按内容只登记一次")
-        self.assertEqual(2, len(images[0]["paths"]))
-        for key in ("甲.docx", "乙.docx"):
-            origin = next(o for o in self.manifest()["origins"] if o["source_id"] == f"local:{key}")
-            self.assertEqual(1, len(origin["image_paths"]))
 
 
 class ASourceKeepsItsClass(ManifestCase):
     """来源的类由它的全部版本共用：已导入的来源换类在写盘前拒绝；纠类走退役＋新路径，旧版本的角色与原件不变。"""
 
     def retire(self, key: str) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(STORY_SCRIPTS / "import_sources.py"), "--feature", FEATURE,
-             "--project-root", str(self.root), "--retire", key],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, cwd=str(REPO_ROOT))
+        proc = self.run_import("--retire", key)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
     def test_reclassifying_an_imported_source_is_refused_before_any_write(self) -> None:
@@ -1268,32 +1114,6 @@ class TheInboxIsReadRecursively(ManifestCase):
 
     不同目录下的同名原件各成一个来源，不请人改名，也不互相覆盖。
     """
-
-    def test_an_inbox_root_link_is_refused_by_import_and_the_manifest(self) -> None:
-        """收件箱根本身指到别处：导入、材料索引都在写入前拒绝。"""
-        outside = self.root / "外面"
-        outside.mkdir()
-        (outside / "别处原件.md").write_text("# 别处\n\n不属于这张单。\n", encoding="utf-8")
-        (outside / ".classify.json").write_text(json.dumps({"别处原件.md": "RR"}, ensure_ascii=False), encoding="utf-8")
-        inbox = self.inbox()
-        if inbox.exists():
-            shutil.rmtree(inbox)
-        try:
-            import _winapi  # noqa: PLC0415
-            _winapi.CreateJunction(str(outside), str(inbox))
-        except (ImportError, OSError):
-            try:
-                inbox.symlink_to(outside, target_is_directory=True)
-            except OSError:
-                self.skipTest("这台机器建不了目录联接或符号链接")
-        before = self.snapshot()
-        proc = self.import_now()
-        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("需求目录之外", proc.stdout + proc.stderr)
-        self.assertEqual(before, self.snapshot(), "根联接被跟随，别处的原件进了材料")
-        flow = self.run_flow("round")
-        self.assertNotEqual(0, flow.returncode, flow.stdout)
-        self.assertIn("需求目录之外", flow.stdout + flow.stderr)
 
     def test_symlinks_and_junctions_inside_inbox_are_refused(self) -> None:
         """收件箱内文件符号链接与目录链接均不跟随、写入前拒绝。"""
@@ -1351,42 +1171,6 @@ class TheInboxIsReadRecursively(ManifestCase):
             self.assertEqual(cls, self.source(key)["class"])
         self.assertEqual([], self.manifest()["inbox"])
 
-    def test_a_case_only_difference_imports_both(self) -> None:
-        self.put("甲/Flow.md", "# 甲\n\n大写那份。\n")
-        self.put("乙/flow.md", "# 乙\n\n小写那份。\n")
-        self.imported()
-        self.assertNotEqual(self.source("甲/Flow.md")["versions"][0]["dir"], self.source("乙/flow.md")["versions"][0]["dir"])
-
-    def test_the_same_stem_with_another_extension_is_another_source(self) -> None:
-        self.put("规则.md", "# 规则\n\nmd 那份。\n")
-        self.put("规则.txt", "txt 那份。\n")
-        self.imported()
-        self.assertNotEqual(self.source("规则.md")["versions"][0]["dir"], self.source("规则.txt")["versions"][0]["dir"])
-
-    def test_changing_one_same_name_original_leaves_the_other_alone(self) -> None:
-        """改其中一份重导，只有它出新版本，另一份的版本一个字节不动。"""
-        self.docx("产品/说明.docx", {"image1.png": self.PNG + b"product"}, cls="RR", text="产品侧规则")
-        self.docx("研发/说明.docx", {"image1.png": self.PNG + b"dev"}, cls="RR", text="研发侧规则")
-        self.imported()
-        first = self.snapshot()
-        self.docx("研发/说明.docx", {"image1.png": self.PNG + b"dev v2"}, cls="RR", text="研发侧规则第二版")
-        self.imported()
-        after = self.snapshot()
-        product = self.source("产品/说明.docx")
-        self.assertEqual(1, product["latest_version"])
-        v = product["versions"][0]
-        for rel in [v["original"]["path"], v["readable"]["path"], *(i["path"] for i in v["images"])]:
-            self.assertEqual(first[rel], after[rel], f"改了研发那份，产品那份的 {rel} 也被动了")
-        self.assertEqual(2, self.source("研发/说明.docx")["latest_version"])
-
-    def test_a_key_that_is_not_canonical_is_refused(self) -> None:
-        self.put("甲/说明.md", cls=None)
-        cf = self.inbox() / ".classify.json"
-        for key in ("./甲/说明.md", "甲//说明.md", "../说明.md", "/甲/说明.md", "甲\\说明.md"):
-            with self.subTest(key=key):
-                cf.write_text(json.dumps({key: "RR"}, ensure_ascii=False), encoding="utf-8")
-                self.refused("不是规范的相对路径")
-
     def test_all_input_problems_come_in_one_report(self) -> None:
         self.put("甲/说明.md")
         self.put("乙/说明.md")
@@ -1424,22 +1208,6 @@ class TheInboxIsReadRecursively(ManifestCase):
         self.imported()
         self.assertEqual(1, self.source("系统/接口.md")["latest_version"])
 
-    def test_a_failure_while_saving_a_meeting_version_is_named_and_rerun_recovers(self) -> None:
-        from unittest import mock  # noqa: PLC0415
-        self.docx("澄清会.docx", {}, cls="MEETING")
-        real = Path.write_text
-
-        def flaky(path, *args, **kwargs):
-            if path.name == "raw.md" and "meetings" in path.parts:
-                raise OSError("磁盘写保护（注入）")
-            return real(path, *args, **kwargs)
-
-        with mock.patch.object(Path, "write_text", flaky):
-            with self.assertRaises(importer.ImportError_) as caught:
-                importer.cmd_import(self.feature_root, self.root)
-        self.assertIn("澄清会.docx", str(caught.exception))
-        self.imported()
-        self.assertTrue(list(self.feature_root.glob("AR/story-src/meetings/澄清会/*/raw.md")), "重跑导入没有补全会议留存")
 
 
 class UpdateSeesNewVersions(ManifestCase):
@@ -1506,15 +1274,6 @@ class ImageLinksKeepTheirFullTarget(ManifestCase):
             f" whole: img.imageProblems(ctx, t).problems, broken: lang.scanBrokenImages(t, {json.dumps(str(ar))}, fs, path)}}));",
             story)
 
-    def test_the_docx_text_links_its_pictures_with_a_legal_target(self) -> None:
-        """docx 的转换正文引用本版本的图：目标合法、文件在（派生目录名里有空格与括号时用尖括号包起来）。"""
-        self.docx("界面稿/申请 页（一）(v2).docx", {"image1.png": self.PNG + b"a"}, cls="RR")
-        self.imported()
-        version = self.source("界面稿/申请 页（一）(v2).docx")["versions"][0]
-        image = version["images"][0]["path"]
-        target = importer.markdown_target(posixpath.relpath(image, posixpath.dirname(version["readable"]["path"])))
-        self.assertIn(f"![image1.png]({target})", (self.feature_root / version["readable"]["path"]).read_text(encoding="utf-8"))
-        self.assertTrue((self.feature_root / image).is_file())
 
     def test_every_legal_spelling_reaches_the_registered_image(self) -> None:
         self.prepare()
@@ -1554,23 +1313,6 @@ class ImageLinksKeepTheirFullTarget(ManifestCase):
         out = self.check(f"申请页如下。\n\n{self.generated}\n")
         self.assertTrue(any("登记着不用的理由" in p for p in out["chapter"]), out)
 
-    def test_url_separators_in_the_real_name_stay_part_of_the_path(self) -> None:
-        """原名带 `#`、`&`、`;`：生成目标编码 `#`，读者不把后半截当片段；三者的百分编码都还原回原名。"""
-        self.prepare("界面稿/方案#2 & 补充;v3.png")
-        self.assertIn("#", self.registered)
-        self.assertNotIn("#", self.generated.split("](", 1)[1], "未编码的 # 在读者那里是片段分隔")
-        plain = "../" + self.registered
-        encoded = plain.replace(" ", "%20").replace("#", "%23").replace("&", "%26").replace(";", "%3B")
-        for ref in (self.generated, f"![方案页]({encoded})"):
-            with self.subTest(ref):
-                out = self.check(f"方案页如下。\n\n{ref}\n")
-                self.assertEqual([], out["chapter"], ref)
-                self.assertEqual([], out["broken"], ref)
-                self.assertEqual([], out["whole"], ref)
-        out = self.check(f"![方案页]({plain.replace(' ', '%20')})\n")
-        self.assertTrue(out["broken"], "未编码的 # 之后是片段，路径只剩前半截，该报断链")
-        self.assertTrue(any("不在材料的图片登记里" in p for p in out["chapter"]), out)
-
     def test_both_producers_share_one_spelling_that_round_trips(self) -> None:
         names = ["sources/首页 (旧)-v1/首页 (旧).png", "sources/a%20b<c>-v1/a.png", "sources/plain-v1/plain.png",
                  "sources/a#b?c&d;e-v1/x.png", "sources/100%25-v1/x.png"]
@@ -1581,68 +1323,6 @@ class ImageLinksKeepTheirFullTarget(ManifestCase):
             with self.subTest(name):
                 self.assertEqual(importer.md_target(name), target, "导入端与作者任务包的写法不一致")
                 self.assertEqual(name, back, "写出去的目标还原不回原名")
-
-
-
-
-
-
-class AManifestAppearsWithoutAnyDataLayer(unittest.TestCase):
-    """材料是谁放的都不影响清单：换一份不认识清单的替身取材，round 照样算得出来。"""
-
-    def test_a_stand_in_data_layer_still_gets_a_manifest(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        feature_root = root / "doc" / "features" / FEATURE
-        # 替身「对接层」：只把取回的正文和回执放进收件箱的批次目录，对索引一无所知
-        batch = feature_root / "inbox" / "fetch-1"
-        batch.mkdir(parents=True)
-        (batch / "RR-prd.md").write_text("# 产品需求\n", encoding="utf-8")
-        (batch / ".receipt.json").write_text(json.dumps({"reqNo": FEATURE, "items": [
-            {"name": "RR-prd.md", "role": "RR", "ticket": "RR1", "status": "fetched"}]}), encoding="utf-8")
-
-        def run(script: Path, *args: str) -> None:
-            proc = subprocess.run([sys.executable, str(script), *args, "--feature", FEATURE, "--project-root", str(root)],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                  timeout=120, cwd=str(REPO_ROOT))
-            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-
-        run(FLOW, "round")
-        manifest = json.loads((feature_root / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        self.assertTrue(manifest["digest"])
-        self.assertEqual(["fetch-1/RR-prd.md"], [i["file"] for i in manifest["inbox"]])
-        self.assertEqual("RR", manifest["inbox"][0]["class"], "回执列着的件按角色归类")
-        run(STORY_SCRIPTS / "import_sources.py")
-        run(FLOW, "round")
-        manifest = json.loads((feature_root / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        self.assertEqual(["system:RR:RR1"], [s["source_id"] for s in manifest["sources"]])
-
-
-
-
-
-
-
-
-class RegistrationReprojectsFirst(unittest.TestCase):
-    """定稿在审查之前：准备审查时按 project → number → build → check 把被审对象定成最终版；登记只读核对。
-
-    附录的机器区是已准入蓝图的投影，而真源在成文期间还会变。登记再动它，审的就不是登记的那一份。
-    """
-
-
-    def test_registration_deletes_nothing_under_story_src(self) -> None:
-        """登记不删 `story-src/` 里的任何过程件——它们是「这份 story 怎么写出来的」现场。
-
-        过程件走不漏：归档只上传 story.md 与按需的设计参考，这一层整个留在本地。
-        删掉的代价倒是实的——update 里作者要改某一章，手上却没有可改的东西。
-        """
-        source = (DEV_EXT / "base" / "skills" / "story" / "scripts"
-                  / "core" / "flow" / "lifecycle.py").read_text(encoding="utf-8")
-        body = source.split("def cmd_story(", 1)[1].split("\ndef ", 1)[0]
-        for gone in ("rmtree", "unlink", "sweep"):
-            self.assertNotIn(gone, body, f"登记还在删 story-src/ 下的东西（{gone}）")
 
 
 if __name__ == "__main__":

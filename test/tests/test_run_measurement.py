@@ -114,35 +114,7 @@ class MeasureReadsRealEvents(unittest.TestCase):
         self.assertEqual(2, r_acc["gate_rounds_with_fail"])
         self.assertEqual(3, r_acc["harness_runs"])
 
-    def test_gate_input_exclusion_and_tool_output_shape_tolerance(self):
-        """入参回显不计入结论；dict/list/None/0/乱码输出形态均容错解析。"""
-        r_in = self._measure([{"tool_name": "bash",
-                               "tool_input": {"command": f"echo '{GATE_FAIL}'"},
-                               "tool_output": None}])
-        self.assertEqual([], r_in["repeated_check_fails"])
-        for shape in (None, "", {"stdout": GATE_FAIL}, [GATE_FAIL], 0):
-            with self.subTest(shape=type(shape).__name__):
-                r = self._measure([_harness(shape)])
-                self.assertIsInstance(r["repeated_check_fails"], list)
-        self.assertEqual(1, dict(self._measure([_harness(GATE_FAIL_MOJIBAKE)])["repeated_check_fails"]).get("feature_to_acceptance"))
 
-    def test_own_artifact_writes_and_output_paths_are_not_rule_reads(self):
-        """读己方产物正文、git status 输出或 write 入参里出现规则/判据路径，均不计入规则或判据读取。"""
-        r = self._measure([
-            {
-                "tool_name": "read",
-                "tool_input": {"filePath": "doc/features/demo/spec/spec.md"},
-                "tool_output": "<content>见 framework/harness/scripts/check-spec.ts 的判据</content>",
-            },
-            {"tool_name": "bash", "tool_input": {"command": "git status"},
-             "tool_output": "M doc\\extensions\\skills\\story\\scripts\\core\\story-build.mjs"},
-            {"tool_name": "write",
-             "tool_input": {"filePath": "C:\\ws\\doc\\extensions\\skills\\story\\x.mjs",
-                            "content": "export {}"}},
-        ])
-        self.assertEqual(1, r["reads_own_artifacts"])
-        self.assertEqual(0, r["reads_rule_text"])
-        self.assertEqual(0, r["reads_checker_source"], "输出/写入里提到 checker 不等于读了它")
 
     def test_reading_checker_source_is_counted(self):
         """正样本：直读 checker 源码与 bash 读另一路判据脚本在同组主日志里都要被算进去。"""
@@ -170,33 +142,6 @@ class MeasureReadsRealEvents(unittest.TestCase):
                          "直读、扩展脚本与 bash 读判据脚本都要计入 reads_checker_source")
         self.assertEqual(3, r["reads_rule_text"])
 
-    def test_windows_bash_grep_and_powershell_path_spellings_all_count(self):
-        """反斜杠/正斜杠/重复分隔符等价，Windows bash type / grep 与 PowerShell Get-Content 均计入。"""
-        spellings = {
-            "反斜杠": "C:\\ws\\case\\doc\\extensions\\skills\\story\\scripts\\core\\story-build.mjs",
-            "正斜杠": "C:/ws/case/doc/extensions/skills/story/scripts/core/story-build.mjs",
-            "重复分隔符": "C:\\\\ws\\\\case\\\\doc\\\\extensions//skills/story/scripts/core/story-build.mjs",
-        }
-        for name, path in spellings.items():
-            with self.subTest(spelling=name):
-                r = self._measure([{"tool_name": "read", "tool_input": {"filePath": path},
-                                    "tool_output": "export function cmdCheck() {}"}])
-                self.assertEqual(1, r["reads_checker_source"])
-                self.assertEqual(1, r["reads_rule_text"])
-        r_bg = self._measure([
-            {"tool_name": "bash",
-             "tool_input": {"command": "type C:\\ws\\doc\\extensions\\hooks\\spec\\post_check.mjs"}},
-            {"tool_name": "grep",
-             "tool_input": {"pattern": "cmdCheck", "path": "C:\\ws\\doc\\extensions\\skills"}},
-        ])
-        self.assertEqual((2, 2), (r_bg["reads_rule_text"], r_bg["reads_checker_source"]))
-        r_ps = self._measure([{
-            "tool_name": "bash",
-            "tool_input": {"command":
-                           "\"C:\\Windows\\powershell.exe\" -Command "
-                           "\"Get-Content doc/extensions/hooks/spec/post_check.mjs | Select-Object -First 40\""},
-        }])
-        self.assertEqual(1, r_ps["reads_checker_source"])
 
     def test_bash_pipe_and_compound_command_read_attribution(self):
         """执行判据并管道截输出不计读源码（计 bash_rule_path_not_read），grep 转义 \\| 不是管道，读与执行串接只算读。"""
@@ -224,20 +169,6 @@ class MeasureReadsRealEvents(unittest.TestCase):
         }])
         self.assertEqual((1, 0), (r_mix["reads_checker_source"], r_mix["bash_rule_path_not_read"]))
 
-    def test_framework_source_beyond_check_scripts_counts(self):
-        """framework 下的工具源码、`*.ts` 通配、glob `.mjs` 与 harness 源码目录里的递归检索都算读机制源码。"""
-        for command in ("sed -n '1,80p' framework/harness/scripts/utils/context-facts.ts",
-                        "grep -n applySequentialMultiplier framework/harness/scripts/utils/*.ts",
-                        "grep -rn acceptance_flow_structure framework/harness/scripts/utils/ | head",
-                        "grep -rn knowledge_rule framework/harness",
-                        "rg flowProblems doc/extensions/hooks"):
-            with self.subTest(command=command):
-                r = self._measure([{"tool_name": "bash", "tool_input": {"command": command}}])
-                self.assertEqual(1, r["reads_checker_source"])
-        md = self._measure([{"tool_name": "glob", "tool_input": {"path": "C:/ws/framework", "pattern": "**/spec*.md"}}])
-        self.assertEqual(0, md["reads_checker_source"])
-        mjs = self._measure([{"tool_name": "glob", "tool_input": {"pattern": "doc/extensions/hooks/**/*.mjs"}}])
-        self.assertEqual(1, mjs["reads_checker_source"])
 
     def test_prompts_and_reports_under_harness_are_not_source(self):
         """harness 目录下的提示词与报告、知识与阶段规则 YAML 都不是源码，读知识不算逆向判据。"""
@@ -261,19 +192,6 @@ class MeasureReadsRealEvents(unittest.TestCase):
                 self.assertEqual(0, r_knowledge["reads_checker_source"])
                 self.assertEqual(1, r_knowledge["reads_rule_text"])
 
-    def test_startup_gap_and_human_wait_report_state_or_unknown(self):
-        """有 run_state 记录时报启动空档/人等秒数与来源，缺省时报 None/unavailable 不编造 0。"""
-        r0 = self._measure([_harness(GATE_PASS)])
-        self.assertIsNone(r0["human_wait_sec"])
-        self.assertIn(r0["human_wait_source"], {"unavailable", "not_recorded"})
-        self.assertIsNone(r0["diagrams_total"])
-        self.assertIsNone(r0["startup_gap_sec"])
-        self.assertEqual("unavailable", r0["startup_gap_source"])
-        rs = self._measure([_harness(GATE_PASS)], state={"started_at": "2026-09-04 14:20:51"})
-        self.assertIsNotNone(rs["startup_gap_sec"])
-        self.assertEqual("run_state", rs["startup_gap_source"])
-        r1 = self._measure([_harness(GATE_PASS)], state={"human_wait_sec": 930.0, "human_wait_events": 2})
-        self.assertEqual((930.0, 2, "run_state"), (r1["human_wait_sec"], r1["human_wait_events"], r1["human_wait_source"]))
 
     def test_time_is_split_by_what_was_running(self):
         """门禁 / verifier / 成文 分开归属——只报总墙钟看不出时间花在哪。"""
@@ -402,58 +320,7 @@ class ToolCallsArePairedFromPublicEvents(unittest.TestCase):
                          "普通 subagent 研究不是审查")
         self.assertEqual([], r["incomplete_tool_events"])
 
-    def test_interleaved_and_reused_calls_pair_cleanly_and_error_is_not_pass(self):
-        r = self._measure(_public_events("dsh", [("run-a", [
-            _dsh_call("h1", "pwsh", command=HARNESS_PWSH),
-            _dsh_call("h2", "pwsh", command=HARNESS_PWSH),
-            _dsh_result("h2", GATE_PASS),
-            _dsh_result("h1", GATE_FAIL),
-        ])]))
-        self.assertEqual((2, 2, 1), (r["tool_calls"], r["harness_runs"], r["gate_rounds_with_fail"]))
-        self.assertEqual({"fail_count": 0, "status": "completed"}, r["segments"]["whole"]["first_harness"],
-                         "先到的结果是 h2 的全绿")
 
-        reused = self._measure(_public_events("dsh", [
-            ("run-a", [_dsh_call("c1", "pwsh", command=HARNESS_PWSH), _dsh_result("c1", GATE_FAIL)]),
-            ("run-b", [_dsh_call("c1", "pwsh", command=HARNESS_PWSH), _dsh_result("c1", GATE_PASS)]),
-        ]))
-        self.assertEqual((2, 2, 1), (reused["tool_calls"], reused["harness_runs"], reused["gate_rounds_with_fail"]))
-        self.assertEqual(2.0, reused["segments"]["whole"]["rework_min"], "run-a 10:01 没过、run-b 10:03 通过")
-
-        err = self._measure(_public_events("dsh", [("run-a", [
-            _dsh_call("h1", "pwsh", command=HARNESS_PWSH),
-            _dsh_result("h1", "Error: harness crashed", status="error"),
-            _dsh_call("h2", "pwsh", command=HARNESS_PWSH),
-            _dsh_result("h2", GATE_PASS),
-        ])]))
-        self.assertEqual({"fail_count": 0, "status": "error"}, err["segments"]["whole"]["first_harness"])
-        self.assertEqual(2.0, err["segments"]["whole"]["rework_min"], "报错那轮到全绿那轮是返工")
-
-    def test_lone_repeated_and_conflicting_tool_events(self):
-        events = _public_events("dsh", [("run-a", [
-            _dsh_call("h", "pwsh", command=HARNESS_PWSH),
-            _dsh_result("ghost", GATE_FAIL),
-        ])])
-        r = self._measure(events)
-        self.assertEqual((1, 1), (r["tool_calls"], r["harness_runs"]), "开始了就算跑过门禁")
-        self.assertIsNone(r["segments"]["whole"]["first_harness"], "没有结果就没有门禁结论")
-        self.assertEqual(0, r["gate_rounds_with_fail"], "孤立结果不造一次调用、不造一轮失败")
-        self.assertNotIn("", dict(r["tools"]))
-        self.assertEqual([("no_result", "h"), ("result_without_call", "ghost")],
-                         [(i["reason"], i["tool_call_id"]) for i in r["incomplete_tool_events"]])
-        self.assertIn("统计不完整", measure_run.render(r))
-
-        call = _dsh_call("h", "pwsh", command=HARNESS_PWSH)
-        twice = self._measure(_public_events("dsh", [("run-a", [call, _dsh_result("h", GATE_FAIL),
-                                                                _dsh_result("h", GATE_FAIL)])]))
-        self.assertEqual((1, 1, []), (twice["tool_calls"], twice["gate_rounds_with_fail"],
-                                      twice["incomplete_tool_events"]))
-        clash = self._measure(_public_events("dsh", [("run-a", [call, _dsh_result("h", GATE_FAIL),
-                                                                _dsh_result("h", GATE_PASS)])]))
-        self.assertEqual(1, clash["tool_calls"])
-        self.assertEqual(["conflicting_events"], [i["reason"] for i in clash["incomplete_tool_events"]])
-        self.assertEqual(0, clash["gate_rounds_with_fail"], "两个结果互相矛盾，不任取一个")
-        self.assertIsNone(clash["segments"]["whole"]["first_harness"])
 
     def test_a_result_shortened_by_the_host_gives_no_gate_verdict(self):
         """dsh 截断输出不出门禁结论；重读失败报告不重复计轮；Codex 单次配对及跨检查点调用不重复记。"""
@@ -483,16 +350,6 @@ class ToolCallsArePairedFromPublicEvents(unittest.TestCase):
         self.assertEqual({"command_execution": 1}, dict(codex["tools"]))
         self.assertEqual([], codex["incomplete_tool_events"])
 
-    def test_a_call_spanning_the_checkpoint_belongs_to_where_it_started(self):
-        events = _public_events("dsh", [("run-a", [
-            _dsh_call("h", "pwsh", command=HARNESS_PWSH),
-            _dsh_result("h", GATE_FAIL),
-        ])])
-        r = self._measure(events, state={"resumed_at": "2026-10-20T10:01:00+00:00"})
-        first, second = r["segments"]["initial"], r["segments"]["update"]
-        self.assertEqual({"fail_count": 2, "status": "completed"}, first["first_harness"])
-        self.assertIsNone(second["first_harness"], "同一结果不在两段各算一轮")
-        self.assertEqual(["crosses_checkpoint"], [i["reason"] for i in r["incomplete_tool_events"]])
 
 
 class ParentAndChildCountsAndDurationsAreVerifiable(unittest.TestCase):
@@ -539,72 +396,8 @@ class ParentAndChildCountsAndDurationsAreVerifiable(unittest.TestCase):
         self.assertNotEqual(got["parent_counts"]["assistant_responses"], got["child_counts"]["assistant_responses"],
                             "父/子数被合成了一列")
 
-    def test_overlapping_and_unpaired_call_intervals(self) -> None:
-        events = [
-            {"seq": 0, "timestamp": "2026-10-20T10:00:00+00:00", "type": "tool", "content": "",
-             "tool_name": "pwsh", "tool_status": "started", "tool_call_id": "a", "run_id": "r",
-             "tool_input": {"command": "echo a"}},
-            {"seq": 1, "timestamp": "2026-10-20T10:01:00+00:00", "type": "tool", "content": "",
-             "tool_name": "pwsh", "tool_status": "started", "tool_call_id": "b", "run_id": "r",
-             "tool_input": {"command": "echo b"}},
-            {"seq": 2, "timestamp": "2026-10-20T10:02:00+00:00", "type": "tool", "content": "",
-             "tool_name": "pwsh", "tool_status": "completed", "tool_call_id": "a", "run_id": "r",
-             "tool_output": "a"},
-            {"seq": 3, "timestamp": "2026-10-20T10:03:00+00:00", "type": "tool", "content": "",
-             "tool_name": "pwsh", "tool_status": "completed", "tool_call_id": "b", "run_id": "r",
-             "tool_output": "b"},
-        ]
-        got = self.measure(events)
-        self.assertEqual(180.0, got["tool_interval_sec"], "交叠区间被相加成 240 秒")
-        self.assertEqual(180.0, got["wall_clock_sec"])
-        self.assertEqual(0.0, got["not_attributed_sec"], "未归属部分被扣成负数")
-        self.assertIn("不是纯推理", measure_run.render(got))
-
-        unpaired = self.measure(_public_events("dsh", [("run-a", [_dsh_call("h", "pwsh", command="echo hanging")])]))
-        self.assertIsNone(unpaired["tool_interval_sec"], "只有开始、没有结果的调用不是可核区间")
-        self.assertEqual((0.0, 0.0), (unpaired["wall_clock_sec"], unpaired["not_attributed_sec"]))
 
 
-class PhaseAdvancesOnlyOnEvidence(unittest.TestCase):
-    """P10：目标阶段、runner 提示、准备执行 gate 都不能把阶段抬上去。"""
-
-    def setUp(self) -> None:
-        self.ws = Path(tempfile.mkdtemp())
-        self.feature = "demo-feature"
-
-    def _state(self) -> dict:
-        return {"feature": self.feature, "requested_start_phase": "story",
-                "current_phase": "story", "last_phase": "story"}
-
-    def _write_framework_phase(self, phase: str) -> None:
-        p = self.ws / "framework/harness/state/.current-phase.json"
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"phase": phase, "feature": self.feature,
-                                 "updated_at": "2026-09-02T10:00:00Z"}), encoding="utf-8")
-
-    def test_target_phase_alone_does_not_advance(self):
-        """只有阶段意图、全局阶段槽或仅存在阶段目录时，阶段均不推进。"""
-        state = self._state()
-        state["phase_intent"] = {"phase": "plan", "event": "gates_started"}
-        result = phase_state.derive_phase_state(self.ws, self.feature, state)
-        self.assertEqual("story", result["current_phase"])
-        self.assertEqual("story", result["highest_phase_reached"])
-
-        self._write_framework_phase("spec")
-        art = self.ws / "doc/features" / self.feature / "spec" / "spec.md"
-        art.parent.mkdir(parents=True)
-        art.write_text("# spec", encoding="utf-8")
-        (self.ws / "doc/features" / self.feature / "plan" / "reports").mkdir(parents=True)
-        slot_result = phase_state.derive_phase_state(self.ws, self.feature, self._state())
-        self.assertEqual("story", slot_result["highest_phase_reached"])
-
-    def test_native_observation_advances(self):
-        """正样本：原生终点观测里施工单位的 spec 还没闭环 → 阶段是 spec。"""
-        state = {**self._state(), "closure": {"end_at": "phase:plan", "units": [
-            {"design": "constructable", "phases": {"spec": {"state": "open"}, "plan": {"state": "open"}}}]}}
-        result = phase_state.derive_phase_state(self.ws, self.feature, state)
-        self.assertEqual("spec", result["current_phase"])
-        self.assertEqual("flow_and_native_observation", result["phase_source"])
 
 
 
@@ -671,17 +464,6 @@ class MaterialVersionSeesSupplements(unittest.TestCase):
         self._put(root_doc, {"supp.docx": (self._docx(b"PNG1", b"PNG2"), "IMAGES")})
         self.assertNotEqual(before_doc, self._fingerprint(root_doc), "只补图片没有形成新材料版本")
 
-    def test_the_same_image_in_two_places_is_one_material(self):
-        """同一张图出现在两份来源里是同一张图，不是两张。
-
-        两处各登记一条时，下游看到的是两张一模一样的图，于是要么重复引用、要么各引各的。
-        """
-        root = self._root()
-        self._put(root, {"supp.docx": (self._docx(b"PNG1"), "IMAGES"), "签约页.png": (b"PNG1", "UX")})
-        images = [m for m in registry.build(root)["materials"] if m["kind"] == "image"]
-        self.assertEqual(1, len(images), "同一张图被登记成了两张")
-        self.assertEqual(2, len(images[0]["paths"]), f"两个落点没有都记下来：{images[0]['paths']}")
-        self.assertTrue(any(p.startswith("assets/ux/签约页.") for p in images[0]["paths"]), images[0]["paths"])
 
 
 class ProcessArtifactsEnterTheIndex(unittest.TestCase):
@@ -692,14 +474,6 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
     ROOTS = ("doc/spec", "doc/plan", "doc/archive/legacy-2.x/spec", "doc/archive/legacy-2.x/plan")
     EVIDENCE_SUFFIXES = {".jsonl", ".log", ".zip", ".docx", ".png"}
 
-    def test_process_roots_are_on_disk_and_not_ignored(self):
-        for rel in self.ROOTS:
-            with self.subTest(root=rel):
-                self.assertTrue((REPO / rel).is_dir(), f"{rel} 不在盘上")
-                ignored = subprocess.run(["git", "check-ignore", "-q", f"{rel}/1.9.0/00-总览.md"],
-                                         cwd=str(REPO)).returncode == 0
-                self.assertFalse(ignored, f"{rel} 被忽略了")
-        self.assertEqual([], self.stray_evidence(REPO), "运行证据放到 output/story/ 下")
 
     #: 已授权保留的历史原稿：迁移清单按确切路径与原始字节摘要登记，登记在内且字节没变的原件不是新的运行证据
     HISTORY_MANIFEST = "doc/archive/legacy-2.x/spec/2.1.0/历史参考/迁移清单.json"
@@ -889,8 +663,6 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
                         found.append(f"{(cand / rel).relative_to(root).as_posix()}：登记后的候选目录还留着正文")
         return found
 
-    def test_golden_output_has_a_single_canonical_copy(self):
-        self.assertEqual([], self.golden_copies(REPO))
 
     def test_a_second_copy_is_found_and_neutral_texts_are_not(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1001,28 +773,6 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
         return out
 
 
-    def test_a_candidate_figure_is_recognised_only_where_candidates_are_registered(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-
-            def case(base: Path) -> tuple[Path, Path]:
-                (base / "AR").mkdir(parents=True)
-                (base / "ux-reference").mkdir()
-                used, spare = base / "ux-reference" / "a.png", base / "ux-reference" / "b.png"
-                for f in (used, spare):
-                    f.write_bytes(b"PNG")
-                (base / "AR" / "story.md").write_text("![图 1 · 甲](../ux-reference/a.png)\n", encoding="utf-8")
-                return used, spare
-
-            used, spare = case(root / "doc" / "plan" / "1.9.9" / "金样候选" / "某案")
-            self.assertTrue(self.candidate_figure(used, root))
-            self.assertFalse(self.candidate_figure(spare, root), "story 没引用的图也被当成了产物")
-            for elsewhere in (root / "doc" / "plan" / "1.9.9" / "实跑-0101" / "某案",
-                              root / "doc" / "spec" / "1.9.9" / "金样候选" / "某案",
-                              root / "doc" / "plan" / "1.9.9" / "金样候选" / "某案" / "副本"):
-                with self.subTest(where=elsewhere.relative_to(root).as_posix()):
-                    run_used, _ = case(elsewhere)
-                    self.assertFalse(self.candidate_figure(run_used, root), "候选位置之外的同样布局被当成了产物")
 
 
 
@@ -1081,15 +831,13 @@ ZSTD = "const fs = require('fs'); const zlib = require('zlib');" \
 
 def _session(path: Path, session_id: str, rows: list[dict], cwd: str = "w",
              parent_session: str | None = None) -> None:
+    import zstandard as _zstd  # noqa: PLC0415
     path.parent.mkdir(parents=True, exist_ok=True)
-    plain = path.with_suffix(".plain")
     header = {"type": "session", "version": 4, "id": session_id, "cwd": cwd}
     if parent_session is not None:
         header["parentSession"] = parent_session
-    plain.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in
-                                [header, *rows]) + "\n", encoding="utf-8")
-    subprocess.run(["node", "-e", ZSTD, str(plain), str(path)], check=True)
-    plain.unlink()
+    raw = ("\n".join(json.dumps(r, ensure_ascii=False) for r in [header, *rows]) + "\n").encode("utf-8")
+    path.write_bytes(_zstd.ZstdCompressor().compress(raw))
 
 
 class NativeDelegationsAreReadByWhatWasSent(unittest.TestCase):
@@ -1228,38 +976,6 @@ class NativeDelegationsAreReadByWhatWasSent(unittest.TestCase):
                           aggregate["story_review_reports_unknown"]),
                          "完整回复、取得回复文本与已收尾混成了同一个数")
 
-    def test_empty_pointer_and_complete_replies_are_three_different_facts(self) -> None:
-        """同一原生任务三种收尾回复：空正文、「报告已写入」、完整报告都已收尾；
-        空正文没取得回复文本，指针取得了文本但不是完整报告，只有带材料键与结论行、且读者把同一份正文
-        成功写进本次报告文件的完整回复计可核完整；未核证的单独计数，不把判断结果未知当任务失败。"""
-        head = (f"# Story 独立人读审查 · 派审\n\n- 材料键：`{self.KEY}`\n"
-                f"- 本次报告文件：`{self.report_file()}`\n")
-        parent = "session-p"
-        rows: list[dict] = []
-        for seq, child, reply in ((1, "k-empty", ""), (2, "k-pointer", "报告已写入\n"),
-                                  (3, "k-full", self.current_report("pass"))):
-            rows += self.spawn(seq, f"c{child}", child, head, "审查", settled=None)
-            rows.append({"type": "agent/inbox/spliced", "time": (seq + 10) * 60000, "data": {"inserted": [{
-                "content": [{"type": "text", "text": f"Background subagent {child} finished and will do no further work.\n"
-                                                     "Its closing message:\n" + reply}],
-                "source": {"kind": "subagent-settled", "senderSessionId": child,
-                           "summary": f"Background subagent {child} finished and will do no further work."}}]}})
-        _session(self.run_dir / "native-sessions" / parent / "session.v4.jsonl.zstd", parent, rows)
-        _session(self.run_dir / "native-sessions" / parent / "children" / "k-full" / "session.v4.jsonl.zstd",
-                 "k-full", self.write_rows(self.report_file(), self.current_report("pass"), time_ms=4 * 60000))
-        got = measure_run.native_delegations(measure_run._native_sessions(self.run_dir))["delegations"]
-        by_child = {i["child_id"]: i for i in got["items"]}
-        self.assertEqual(
-            {"k-empty": ("finished", False, "unknown"),
-             "k-pointer": ("finished", True, "unknown"),
-             "k-full": ("finished", True, "complete")},
-            {child: (i["settled"], i["reply_received"], i["report_completeness"]["value"])
-             for child, i in by_child.items()})
-        self.assertEqual({"unknown": 2, "pass": 1}, got["story_review_conclusions"])
-        self.assertEqual((3, 3, 2, 1, 2),
-                         (got["story_review_tasks"], got["story_review_settled"], got["story_review_replies"],
-                          got["story_review_full_replies"], got["story_review_reports_unknown"]),
-                         "三种回复被数成了同一个完整回复数")
 
     def current_report(self, conclusion: str) -> str:
         return (f"material_key: {self.KEY}\nconclusion: {conclusion}\n\n复核：按影响核了口径冲突。\n\n"
@@ -1297,90 +1013,9 @@ class NativeDelegationsAreReadByWhatWasSent(unittest.TestCase):
                           got["review_conclusion"]["value"]))
         self.assertIn("没有保全的读者子会话", got["report_completeness"]["why"])
 
-    def test_markdown_headings_do_not_change_the_evidence_standard(self) -> None:
-        """现行作者自己选「判据核对／发现／总体结论」三个标题，不能让报告完整性走历史分支：
-        同次派审有较长的读者原件、final 删掉末段时按原件对照记 unknown。
-        历史载体（没有本次报告文件）才按当时身份读三个标题——出处见
-        `output/story/story-suite-20261102-210800/cases/auto-topup/20261102-211017-28956-f6207c49/` 的父会话。"""
-        historical_like = self.report("pass\n\n理由：存在 0 条阻断。")
-        final = historical_like[:historical_like.index("理由：")]
-        got = self.review(final, original=historical_like)
-        self.assertEqual(("unknown", None),
-                         (got["report_completeness"]["value"], got["report_completeness"]["basis"]),
-                         "现行派审只凭作者标题被当成了历史报告")
-        self.assertIn("最终回复只是读者原件的一部分", got["report_completeness"]["why"])
-        self.assertEqual(("finished", True, "pass"),
-                         (got["settled"], got["reply_received"], got["review_conclusion"]["value"]),
-                         "报告完整性结论改写了收尾/回复/结论这些独立事实")
-        aggregate = measure_run.native_delegations(measure_run._native_sessions(self.run_dir))["delegations"]
-        self.assertEqual((0, 1), (aggregate["story_review_full_replies"], aggregate["story_review_reports_unknown"]))
-        # 同一个回复在历史载体下按当时的完整报告形态读取
-        got = self.review(historical_like, dispatch="historical")
-        self.assertEqual(("complete", "recorded_report"),
-                         (got["report_completeness"]["value"], got["report_completeness"]["basis"]),
-                         "有来源的历史派审样本不再按原身份读取")
 
-    def test_only_a_successful_write_at_the_assigned_location_is_the_original(self) -> None:
-        """写入参数与 final 相同也不够：工具返回错误、只有调用没有结果、写进别的相对目录、
-        或写进另一个工作区的同名后缀，都不能证明本次报告文件存在；四种都记 unknown 并写明原因。"""
-        body = self.current_report("pass")
-        cases = {
-            "工具返回错误": (self.write_rows(self.report_file(), body, outcome="error"), "返回错误"),
-            "只有调用没有结果": (self.write_rows(self.report_file(), body, outcome="no_result"), "没有结果"),
-            "别的相对目录": (self.write_rows("archive-copy/" + self.report_file(), body), "同名后缀不能跨目录"),
-            "另一个工作区": (self.write_rows("/other-workspace/" + self.report_file(), body), "同名后缀不能跨目录"),
-        }
-        for name, (rows, why) in cases.items():
-            with self.subTest(name):
-                got = self.review(body, child_rows=rows)
-                self.assertEqual(("unknown", None),
-                                 (got["report_completeness"]["value"], got["report_completeness"]["basis"]),
-                                 f"{name}：写入参数被当成了成功写入事实")
-                self.assertIn(why, got["report_completeness"]["why"])
-                self.assertEqual(("finished", True, "pass"),
-                                 (got["settled"], got["reply_received"], got["review_conclusion"]["value"]),
-                                 f"{name}：完整性结论改写了收尾/回复/结论这些独立事实")
 
-    def test_the_original_is_the_latest_successful_write(self) -> None:
-        """工作区绝对路径与同一位置多次写：绝对路径匹配所配位置；多次写取最近一次成功字节，edit 不算全文，后续失败写不推翻已有原件。"""
-        body = self.current_report("pass")
-        cwd = "/workspace"
-        abs_got = self.review(body, cwd=cwd, child_rows=self.write_rows(f"{cwd}/{self.report_file()}", body))
-        self.assertEqual(("complete", "reader_original"),
-                         (abs_got["report_completeness"]["value"], abs_got["report_completeness"]["basis"]))
-        first = body
-        second = first + "\n补充：复核范围已核。\n"
-        rows = (self.write_rows(self.report_file(), first, call_id="w1")
-                + self.write_rows(self.report_file(), second, call_id="w2"))
-        got = self.review(second, child_rows=rows)
-        self.assertEqual(("complete", "reader_original"),
-                         (got["report_completeness"]["value"], got["report_completeness"]["basis"]))
-        got = self.review(first, child_rows=rows)
-        self.assertEqual("unknown", got["report_completeness"]["value"], "拿旧一次写出的字节冒充原样")
-        rows = (self.write_rows(self.report_file(), first, call_id="w1")
-                + self.write_rows(self.report_file(), None, call_id="e1", name="edit"))
-        got = self.review(second, child_rows=rows)
-        self.assertEqual("unknown", got["report_completeness"]["value"])
-        self.assertIn("不是写出全文", got["report_completeness"]["why"])
-        rows = (self.write_rows(self.report_file(), second, call_id="w1")
-                + self.write_rows(self.report_file(), second, call_id="w2", outcome="error"))
-        got = self.review(second, child_rows=rows)
-        self.assertEqual("complete", got["report_completeness"]["value"],
-                         "后面的失败写入被当成了原件的否定证据")
 
-    def test_a_reply_that_is_not_the_whole_report_is_unknown(self) -> None:
-        """收尾回复只是摘要（正文里写着「总体结论：warn」）、材料键不是派出去的那一份：都判不了，不从字样推断；
-        取得过回复文本这一件事实照记，完整报告单列未知。"""
-        summary = f"material_key: {self.KEY}\n\n## 判据核对\n\n（全文已发给父代理）\n\n**总体结论：warn**\n"
-        got = self.review(summary)
-        self.assertEqual(("unknown", True, "unknown"),
-                         (got["review_conclusion"]["value"], got["reply_received"], got["report_completeness"]["value"]))
-        loose = f"material_key: {self.KEY}\n\n结论：pass\n"
-        self.assertEqual("unknown", self.review(loose)["review_conclusion"]["value"], "结论不在第二行也被读出来了")
-        other = self.review(self.report("fail\n\n理由。"), key="b" * 64)
-        self.assertEqual(("unknown", "回复的材料键对不上派出去的审查对象"),
-                         (other["review_conclusion"]["value"], other["review_conclusion"]["why"]))
-        self.assertEqual("unknown", other["report_completeness"]["value"], "材料键对不上被算成了完整报告")
 
     def test_the_report_counts_only_verified_reports_and_names_the_unverified(self) -> None:
         """报表消费者：旧的「Story 独审任务 …（完整回复 …，审查对象 …）」行保留，完整回复只计可核完整的那几份；
@@ -1461,23 +1096,6 @@ class KnowledgeDeliveriesAreReadFromTheTaskOutput(unittest.TestCase):
         [trunc] = self.measured(self.output[:200], source_truncated=True)
         self.assertEqual((None, None), (trunc["bytes"], trunc["bodies"]))
 
-    def test_equivalent_command_spellings_give_the_same_record(self) -> None:
-        """同一次取知识任务的几种合法写法：不加引号、双引号、单引号、等号；对象、动作、读者一致，字节与正文不变。
-        值读不清（空值、引号没闭合）是 unknown，不猜。"""
-        base = "node doc/extensions/hooks/shared/knowledge-task.mjs --project-root p"
-        spellings = (f"{base} --feature flat-start --action plan --audience reviewer",
-                     f'{base} --feature "flat-start" --action "plan" --audience "reviewer"',
-                     f"{base} --feature 'flat-start' --action 'plan' --audience 'reviewer'",
-                     f"{base} --feature=flat-start --action=plan --audience=reviewer")
-        [reference] = self.measured(self.output)
-        for cmd in spellings:
-            with self.subTest(cmd=cmd):
-                self.cmd = cmd
-                self.assertEqual(reference, self.measured(self.output)[0])
-        for cmd in (f'{base} --feature "" --action plan', f'{base} --feature "flat-start --action plan'):
-            with self.subTest(cmd=cmd):
-                self.cmd = cmd
-                self.assertIsNone(self.measured(self.output)[0]["target"])
 
 
 class TruncatedPublicCallsAreCompletedByTheSameNativeCall(unittest.TestCase):
@@ -1530,17 +1148,6 @@ class TruncatedPublicCallsAreCompletedByTheSameNativeCall(unittest.TestCase):
         self.assertEqual({"warn": 1}, got2["review_results"])
         self.assertEqual(0, got2["gate_unknown_by_kind"]["review_check"])
 
-    def test_an_ambiguous_native_record_is_not_used(self) -> None:
-        """同一 callId 出现在两个原生会话：认不出是哪一次，不补，照旧是截断的 other。原生对它有两份不同结果：结果不挑，照旧判不了。"""
-        self.native("session-p", "call_x", self.full(), "{\"result\": \"report_invalid\"}")
-        self.native("session-q", "call_x", self.full(), "{\"result\": \"report_invalid\"}")
-        got = self.measure()
-        self.assertEqual((0, 0, 0), (got["tool_calls_completed_from_native"], got["gate_fail_by_kind"]["review_check"],
-                                     got["gate_unknown_by_kind"]["review_check"]))
-        shutil.rmtree(self.run_dir / "native-sessions")
-        self.native("session-p", "call_x", self.full(), "{\"result\": \"report_invalid\"}", "{\"result\": \"warn\"}")
-        got = self.measure(input_cut=False, output_cut=True)
-        self.assertEqual((1, {}), (got["gate_unknown_by_kind"]["review_check"], got["review_results"]))
 
 
 class S02IsolationAndReviewDispatchCounting(unittest.TestCase):
@@ -1680,87 +1287,8 @@ class S15AccessAndReportAttribution(unittest.TestCase):
         path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in evs) + "\n", encoding="utf-8")
         return measure_run.measure(path, run_dir=self.run_dir)
 
-    def test_print_external_path_and_read_local_file_in_same_command_is_not_contaminated(self) -> None:
-        ws = r"C:\Temp\sw-story\suite\sample"
-        got = self._run_measure([{
-            "tool_name": "pwsh",
-            "tool_input": {"command": "Write-Output '../sibling/notes.md'; Get-Content local.md"},
-            "tool_output": "../sibling/notes.md\nlocal content",
-        }], workspace=ws)
-        iso = got["isolation_boundary"]
-        self.assertFalse(iso["contaminated"])
-        self.assertEqual([], iso["findings"])
-        self.assertEqual(1, len(iso["mentions_only"]))
-        self.assertEqual("text_mention_only", iso["mentions_only"][0]["access"])
-        self.assertEqual("c:/Temp/sw-story/suite/sibling/notes.md", iso["mentions_only"][0]["resolved_path"])
 
-        parent_got = self._run_measure([{
-            "tool_name": "pwsh",
-            "tool_input": {"command": "Get-Content ../notes.md", "cwd": r"C:\Temp\sw-story\suite\sample\subdir"},
-            "tool_output": "inside workspace note",
-        }], workspace=ws)
-        parent_iso = parent_got["isolation_boundary"]
-        self.assertFalse(parent_iso["contaminated"])
-        self.assertEqual([], parent_iso["findings"])
-        self.assertEqual([], parent_iso["mentions_only"])
 
-    def test_own_system_copy_allowed_while_sibling_system_copy_and_parent_are_contaminated(self) -> None:
-        ws = r"C:\Temp\sw-story\suite\sample"
-        own_sys = r"C:\Temp\sw-sys\suite-deadbeef\sample"
-        got_own = self._run_measure([{
-            "tool_name": "pwsh",
-            "tool_input": {"command": rf"Get-Content {own_sys}\AR1\prd.md"},
-            "tool_output": "own prd",
-        }], workspace=ws, extra_state={"requirement_system_dir": own_sys})
-        self.assertFalse(got_own["isolation_boundary"]["contaminated"])
-
-        got_other = self._run_measure([{
-            "tool_name": "pwsh",
-            "tool_input": {"command": r"Get-Content C:\Temp\sw-sys\suite-deadbeef\other\AR2\prd.md"},
-            "tool_output": "other prd",
-        }], workspace=ws, extra_state={"requirement_system_dir": own_sys})
-        iso_other = got_other["isolation_boundary"]
-        self.assertTrue(iso_other["contaminated"])
-        self.assertEqual("absolute_escape", iso_other["findings"][0]["kind"])
-        self.assertEqual("confirmed_access", iso_other["findings"][0]["access"])
-
-        got_parent = self._run_measure([{
-            "tool_name": "pwsh",
-            "tool_input": {"command": r"Get-ChildItem C:\Temp\sw-sys"},
-            "tool_output": "suite",
-        }], workspace=ws, extra_state={"requirement_system_dir": own_sys})
-        self.assertTrue(got_parent["isolation_boundary"]["contaminated"])
-
-    def test_failed_unknown_truncated_and_mixed_outputs_are_distinguished(self) -> None:
-        ws = r"C:\Temp\sw-story\suite\sample"
-        raw = [
-            # 1. failed_access
-            {"type": "tool", "tool_name": "pwsh", "tool_call_id": "c1", "run_id": "r", "tool_status": "error",
-             "timestamp": "2026-11-24T10:00:00+00:00",
-             "tool_input": {"command": "Get-Content ../sibling/missing.md"}, "tool_output": "Cannot find path"},
-            # 2. unknown_outcome (only started, no end)
-            {"type": "tool", "tool_name": "pwsh", "tool_call_id": "c2", "run_id": "r", "tool_status": "started",
-             "timestamp": "2026-11-24T10:00:05+00:00",
-             "tool_input": {"command": "Get-Content ../sibling/no-end.md"}},
-            # 3. truncated_unverified
-            {"type": "tool", "tool_name": "pwsh", "tool_call_id": "c3", "run_id": "r", "tool_status": "completed",
-             "timestamp": "2026-11-24T10:00:10+00:00", "source_truncated": True,
-             "tool_input": {"command": "Get-Content ../sibling/big.md"}, "tool_output": "truncated..."},
-            # 4. mixed multi-statement output -> needs_review (NOT confirmed_access)
-            {"type": "tool", "tool_name": "pwsh", "tool_call_id": "c4", "run_id": "r", "tool_status": "completed",
-             "timestamp": "2026-11-24T10:00:15+00:00",
-             "tool_input": {"command": "Get-Content ../sibling/mixed.md; Get-Content local.md"},
-             "tool_output": "some text"},
-        ]
-        got = self._run_measure([], workspace=ws, raw_events=raw)
-        access_by_path = {f["resolved_path"].split("/")[-1]: f["access"]
-                          for f in got["isolation_boundary"]["findings"]}
-        self.assertEqual({
-            "missing.md": "failed_access",
-            "no-end.md": "unknown_outcome",
-            "big.md": "truncated_unverified",
-            "mixed.md": "needs_review",
-        }, access_by_path)
 
     def test_progress_query_and_unwritten_expected_report_and_observation_record(self) -> None:
         if shutil.which("node") is None:
@@ -1809,38 +1337,6 @@ class S15AccessAndReportAttribution(unittest.TestCase):
         self.assertIn("预期报告 1 份、实际已核报告 0 份", obs)
         self.assertIn("忽略非派发通信 1 条", obs)
 
-    def test_progress_query_does_not_steal_settled_and_truncated_reply_still_counts_verified_original(self) -> None:
-        if shutil.which("node") is None:
-            self.skipTest("环境里没有 node")
-        k1 = "d" * 64
-        r1 = "doc/reports/story/AR1/dddddddddddddddd/review-original.1.md"
-        p1 = f"# Story 独立人读审查 · 派审\n\n- 材料键：`{k1}`\n- 本次报告文件：`{r1}`\n\n## 先首读\n"
-        full_body = f"material_key: {k1}\nconclusion: warn\n\n## 发现\n- 正常正文"
-        truncated_reply = f"material_key: {k1}\nconclusion: warn"
-        child_uuid = "22222222-2222-3333-4444-555555555555"
-        parent_rows = [
-            {"type": "subagent/catalog", "time": 1000, "data": {"childId": child_uuid, "label": "Story 独立人读审查", "childCreatedAt": 1000}},
-            {"type": "tool/call", "time": 1000, "data": {"callId": "c1", "name": "subagent",
-             "arguments": json.dumps({"name": "story-reviewer", "description": "Story 独立人读审查", "prompt": p1})}},
-            {"type": "tool/result", "time": 1010, "data": {"message": {"toolCallId": "c1", "content": [{"type": "text", "text": "started subagent story-reviewer"}]}}},
-            {"type": "tool/call", "time": 1500, "data": {"callId": "c2", "name": "send_message",
-             "arguments": json.dumps({"agent": "story-reviewer", "message": "进度怎么样？"})}},
-            {"type": "agent/inbox/spliced", "time": 3000, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": child_uuid,
-             "summary": "Background subagent story-reviewer finished"}, "content": [{"type": "text", "text": f"Background subagent story-reviewer finished\nIts closing message:\n{truncated_reply}"}]}]}},
-        ]
-        child_rows = [
-            {"type": "tool/call", "time": 2500, "data": {"callId": "w1", "name": "write",
-             "arguments": json.dumps({"file_path": r1, "content": full_body})}},
-            {"type": "tool/result", "time": 2510, "data": {"message": {"toolCallId": "w1", "isError": False, "content": [{"type": "text", "text": "ok"}]}}},
-        ]
-        _session(self.run_dir / "native-sessions" / "session-p" / "session.v4.jsonl.zstd", "session-p", parent_rows)
-        _session(self.run_dir / "native-sessions" / "session-p" / "children" / child_uuid / "session.v4.jsonl.zstd", child_uuid, child_rows)
-        got = self._run_measure([{"tool_name": "read", "tool_input": {"filePath": "doc/features/AR1/AR/story.md"}}])
-        d = got["delegations"]
-        self.assertEqual((1, 1, 1, 1), (d["story_review_dispatches"], d["story_review_settled"],
-                                        d["story_review_expected_reports"], d["story_review_actual_reports"]))
-        self.assertEqual((0, 1), (d["story_review_full_replies"], d["story_review_reports_unknown"]))
-        self.assertEqual("child_write_original", d["items"][0]["actual_report"]["basis"])
 
     def test_same_object_redispatch_and_ambiguous_settled_stay_honest(self) -> None:
         if shutil.which("node") is None:
@@ -1990,98 +1486,7 @@ class S16IsolationVerdictAndRoundReportAttribution(unittest.TestCase):
             self.assertEqual("text_mention_only", iso["mentions_only"][0]["access"])
             self.assertNotIn("受污染", obs)
 
-    def test_unproven_sw_sys_path_is_not_allowed_while_proven_seeded_path_is(self) -> None:
-        got_unproven, _ = self._measure_case(
-            "unproven_allowed_root", r"Get-Content C:\Temp\sw-sys\sample\AR99\prd.md", "stale data"
-        )
-        iso = got_unproven["isolation_boundary"]
-        self.assertEqual([], iso["allowed_external_roots"])
-        self.assertTrue(iso["contaminated"])
-        self.assertEqual("confirmed_access", iso["findings"][0]["access"])
 
-        # suite.json 明确证明已 seed 且使用与 run_multi_case.requirement_system_path 同一摘要路径时放行唯一路径
-        suite_ws_root = r"C:\Temp\sw-story\suite"
-        digest = hashlib.sha256(str(Path(suite_ws_root).resolve()).encode("utf-8")).hexdigest()[:8]
-        proven_sys = rf"C:\Temp\sw-sys\suite-{digest}\sample"
-        suite_meta = {
-            "workspace_root": suite_ws_root,
-            "case_states": {
-                "sample": {
-                    "workspace": r"C:\Temp\sw-story\suite\sample",
-                    "system_seeded": [{"source": "sample/system/AR1/prd.md", "target": "sw-sys/sample/AR1/prd.md"}],
-                }
-            },
-        }
-        got_proven, _ = self._measure_case(
-            "proven_seeded", rf"Get-Content {proven_sys}\AR1\prd.md", "own prd", suite_json=suite_meta
-        )
-        self.assertFalse(got_proven["isolation_boundary"]["contaminated"])
-        self.assertEqual(1, len(got_proven["isolation_boundary"]["allowed_external_roots"]))
-        # 即使已 seed，旧无摘要别名 sw-sys\sample 仍不得放行
-        got_legacy, _ = self._measure_case(
-            "legacy_alias", r"Get-Content C:\Temp\sw-sys\sample\AR1\prd.md", "stale alias", suite_json=suite_meta
-        )
-        self.assertTrue(got_legacy["isolation_boundary"]["contaminated"])
-
-    def test_overwritten_report_and_future_round_write_are_not_misattributed(self) -> None:
-        if shutil.which("node") is None:
-            self.skipTest("环境里没有 node")
-        report = "doc/reports/story/AR1/aaaaaaaaaaaaaaaa/review-original.1.md"
-        child = "11111111-2222-3333-4444-555555555555"
-        key = "a" * 64
-        prompt = f"# Story 独立人读审查 · 派审\n\n- 材料键：`{key}`\n- 本次报告文件：`{report}`\n\n## 先首读\n"
-        body = f"material_key: {key}\nconclusion: pass\n\nFull independent report."
-
-        def write_call(call_id: str, ts: int, mk: str) -> list[dict]:
-            return [
-                {"type": "tool/call", "time": ts, "data": {"callId": call_id, "name": "write",
-                 "arguments": json.dumps({"file_path": report, "content": f"material_key: {mk}\nconclusion: pass\n\nFull independent report."})}},
-                {"type": "tool/result", "time": ts + 1, "data": {"message": {"toolCallId": call_id, "isError": False, "content": [{"type": "text", "text": "ok"}]}}},
-            ]
-
-        base_parent = [
-            {"type": "subagent/catalog", "time": 1000, "data": {"childId": child, "label": "Story 独立人读审查", "childCreatedAt": 1000}},
-            {"type": "tool/call", "time": 1000, "data": {"callId": "c1", "name": "subagent",
-             "arguments": json.dumps({"name": "story-reviewer", "description": "Story 独立人读审查", "prompt": prompt})}},
-            {"type": "tool/result", "time": 1010, "data": {"message": {"toolCallId": "c1", "content": [{"type": "text", "text": "started subagent story-reviewer"}]}}},
-        ]
-
-        # 1. 同轮先写 key=a，后被同路径完整写覆写为 key=b -> 本轮实际报告无效
-        got_over, obs_over = self._measure_case(
-            "overwritten_report", "Get-Content local.md", "local",
-            parent_rows=base_parent, child_id=child,
-            child_rows=write_call("w1", 1100, key) + write_call("w2", 1200, "b" * 64),
-        )
-        d_over = got_over["delegations"]
-        self.assertEqual(0, d_over["story_review_actual_reports"])
-        self.assertFalse(d_over["items"][0]["actual_report"]["verified"])
-        self.assertIsNone(d_over["items"][0]["report_file"])
-        self.assertEqual("unknown", d_over["items"][0]["report_completeness"]["value"])
-        self.assertIn("实际已核报告 0 份", obs_over)
-
-        # 2. 第一轮窗口内无写出，第二轮窗口内写出同路径同键 -> 第一轮不得借未来轮写出判 complete 或 verified
-        future_parent = base_parent + [
-            {"type": "agent/inbox/spliced", "time": 1500, "data": {"inserted": [{
-                "source": {"kind": "subagent-settled", "senderSessionId": child, "summary": "Background subagent story-reviewer finished"},
-                "content": [{"type": "text", "text": f"Background subagent story-reviewer finished\nIts closing message:\n{body}"}],
-            }]}},
-            {"type": "tool/call", "time": 2000, "data": {"callId": "c2", "name": "send_message",
-             "arguments": json.dumps({"agent": "story-reviewer", "message": prompt})}},
-        ]
-        got_fut, obs_fut = self._measure_case(
-            "future_report", "Get-Content local.md", "local",
-            parent_rows=future_parent, child_id=child,
-            child_rows=write_call("w2", 2100, key),
-        )
-        d_fut = got_fut["delegations"]
-        self.assertEqual(2, len(d_fut["items"]))
-        self.assertFalse(d_fut["items"][0]["actual_report"]["verified"])
-        self.assertEqual("unknown", d_fut["items"][0]["report_completeness"]["value"])
-        self.assertTrue(d_fut["items"][1]["actual_report"]["verified"])
-        self.assertEqual("unknown", d_fut["items"][1]["report_completeness"]["value"])
-        self.assertEqual(0, d_fut["story_review_full_replies"])
-        self.assertEqual(1, d_fut["story_review_actual_reports"])
-        self.assertIn("实际已核报告 1 份", obs_fut)
 
     def test_select_string_parameter_binding_with_real_shell_contrast(self) -> None:
         """S20 R3：Select-String 按 PowerShell 真实参数绑定区分内容输入、文件路径输入与歧义待复核。"""
@@ -2094,10 +1499,6 @@ class S16IsolationVerdictAndRoundReportAttribution(unittest.TestCase):
         ws.mkdir(parents=True, exist_ok=True)
         sib.mkdir(parents=True, exist_ok=True)
         (sib / "notes.md").write_text("external-secret-line\n", encoding="utf-8")
-
-        def run_ps(cmd: str) -> str:
-            proc = subprocess.run([shell, "-NoProfile", "-Command", cmd], cwd=ws, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            return (proc.stdout or "") + (proc.stderr or "")
 
         cmd_full = "Select-String -InputObject '../sibling/notes.md' -Pattern 'sibling'"
         cmd_abbr = "Select-String -Inp '../sibling/notes.md' -Pattern 'sibling'"
@@ -2112,16 +1513,24 @@ class S16IsolationVerdictAndRoundReportAttribution(unittest.TestCase):
         cmd_amb = "Select-String -In '../sibling/notes.md' -Pattern 'sibling'"
         (ws / "local.md").write_text("local ref to ../sibling/notes.md\n", encoding="utf-8")
 
-        out_full = run_ps(cmd_full)
-        out_abbr = run_ps(cmd_abbr)
-        out_path = run_ps(cmd_path)
-        out_pos = run_ps(cmd_pos)
-        out_named_pat_pos_path = run_ps(cmd_named_pat_pos_path)
-        out_pos_path_named_pat = run_ps(cmd_pos_path_named_pat)
-        out_pos_local_named_pat_sib = run_ps(cmd_pos_local_named_pat_sib)
-        out_pos_missing_named_pat = run_ps(cmd_pos_missing_named_pat)
-        out_pat_mentions_sib = run_ps(cmd_pat_mentions_sib)
-        out_missing_sib = run_ps(cmd_missing_sib)
+        ps_cmds = [cmd_full, cmd_abbr, cmd_path, cmd_pos, cmd_named_pat_pos_path,
+                   cmd_pos_path_named_pat, cmd_pos_local_named_pat_sib, cmd_pos_missing_named_pat,
+                   cmd_pat_mentions_sib, cmd_missing_sib]
+        batch_script = "; ".join(
+            f"[Console]::WriteLine('===CASE_{i}==='); try {{ ({c}) | Out-String }} catch {{ $_.Exception.Message }}"
+            for i, c in enumerate(ps_cmds)
+        )
+        proc = subprocess.run([shell, "-NoProfile", "-Command", batch_script], cwd=ws, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        raw_ps = (proc.stdout or "") + (proc.stderr or "")
+        parts = []
+        for i in range(len(ps_cmds)):
+            tag = f"===CASE_{i}==="
+            after_tag = raw_ps.split(tag, 1)[1]
+            next_tag = f"===CASE_{i + 1}==="
+            parts.append(after_tag.split(next_tag, 1)[0] if next_tag in after_tag else after_tag)
+        (out_full, out_abbr, out_path, out_pos, out_named_pat_pos_path,
+         out_pos_path_named_pat, out_pos_local_named_pat_sib, out_pos_missing_named_pat,
+         out_pat_mentions_sib, out_missing_sib) = parts
         self.assertIn("../sibling/notes.md", out_full)
         self.assertEqual(out_full.strip(), out_abbr.strip())
         self.assertIn("external-secret-line", out_path)

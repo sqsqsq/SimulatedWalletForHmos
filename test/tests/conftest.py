@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 _PRELOAD = Path(__file__).with_name("ts_transpile_cache.cjs").resolve()
-os.environ.setdefault("STORY_TEST_TS_CACHE", str(Path(tempfile.gettempdir()) / "story-ts-transpile-cache"))
+os.environ.setdefault("STORY_TEST_TS_CACHE", str(Path(tempfile.gettempdir()) / "story-ts-transpile-cache-v2"))
 os.environ["NODE_OPTIONS"] = " ".join(filter(None, [os.environ.get("NODE_OPTIONS", ""), f'--require "{_PRELOAD.as_posix()}"']))
 
 def _sanitize_inherited_git_config_env() -> None:
@@ -62,6 +62,47 @@ import node_host_bridge  # noqa: E402  —— NODE_OPTIONS 定好之后再起宿
 _jobs_at_start = 0
 _GUARDED_ENV_VARS = ("STORY_RUN_CONTROL_ROOT", "STORY_RUN_BUNDLE_ROOT", "STORY_RUN_BUNDLE_ALLOWED_ROOT")
 _saved_env: dict[str, str | None] = {}
+_HEAVY_CLASSES = frozenset({
+    "Batch01PlanClosureAndLockedContracts",
+    "Batch01PlanClosureRound2RepairAndClosed",
+    "TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority",
+    "APlanClosesThroughTheNativeRequest",
+    "TheStoryToPlanTargetAggregatesPlanAndStory",
+})
+
+
+def pytest_collection_modifyitems(items):
+    """将重型原生 harness-runner 类分散到靠前不同波次，避免同时冷启动争抢或拖在队尾。"""
+    if len(items) <= 100:
+        return
+    groups = []
+    by_scope = {}
+    for item in items:
+        scope = item.nodeid.rsplit("::", 1)[0]
+        if scope not in by_scope:
+            by_scope[scope] = []
+            groups.append((scope, by_scope[scope]))
+        by_scope[scope].append(item)
+    heavy = []
+    rest = []
+    for scope, group in groups:
+        if scope.rsplit("::", 1)[-1] in _HEAVY_CLASSES:
+            heavy.append(group)
+        else:
+            rest.append(group)
+    if len(heavy) <= 1 or not rest:
+        return
+    ordered = []
+    stride = 35
+    rest_idx = 0
+    for idx, h_group in enumerate(heavy):
+        target = idx * stride
+        while rest_idx < len(rest) and len(ordered) < target:
+            ordered.append(rest[rest_idx])
+            rest_idx += 1
+        ordered.append(h_group)
+    ordered.extend(rest[rest_idx:])
+    items[:] = [item for group in ordered for item in group]
 
 
 @pytest.hookimpl(tryfirst=True)

@@ -119,18 +119,35 @@ class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
 
     def _run_clean(self, cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
         import os
-        env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
         return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
                               encoding="utf-8", stdin=subprocess.DEVNULL, env=env)
 
     def test_space_containing_root_emitted_commands_are_shell_quoted_and_executable(self):
-        """S41 入口与含空格根：默认根及含空格自定义根下，真实宿主桥、计时/init/status/update/archive/规则 overlay 与 shell 引号命令全通。"""
-        import os, re
+        """S41 入口与含空格根：默认根叠加规则与含空格自定义根全链（真实宿主桥、计时/init/status/update/archive/规则 overlay 与 shell 引号命令）。"""
+        import os
+        import re
         import publish_to_demo
+        from ext_workspace import installed_package
         harness = REPO / "demo" / "framework" / "harness"
         reg_ts = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
         ext_ts = str(harness / "scripts" / "extension.ts")
-        for repo_name, ext_dir in (("consumer", "doc/extensions"), ("ws space", "project addons")):
+        def_pkg = installed_package()
+        def_check = self._run_clean(["node", "-r", reg_ts, "-e",
+            "const fs = require('fs'), path = require('path');"
+            "const { loadInstanceExtensions } = require('./extension-loader.ts');"
+            "const { loadResolvedProfile, loadPhaseRuleWithOverlays } = require('./profile-loader.ts');"
+            "const root = process.argv[1];"
+            "const fwRoot = path.resolve(process.cwd(), '..');"
+            "const cfg = JSON.parse(fs.readFileSync(path.join(root, 'framework.config.json'), 'utf8'));"
+            "const bundle = loadInstanceExtensions(root, cfg.paths?.extension_dir, { frameworkRoot: fwRoot });"
+            "const prof = loadResolvedProfile(root, cfg, fwRoot, bundle);"
+            "const rule = loadPhaseRuleWithOverlays('spec', {}, prof);"
+            "console.log(JSON.stringify(rule?.exploration_thresholds?.phase_input_snippets_extra ?? []));",
+            str(def_pkg)], harness)
+        self.assertEqual(0, def_check.returncode, def_check.stdout + def_check.stderr)
+        self.assertIn("devops/base/hooks/spec/author.md", json.loads(def_check.stdout))
+        for repo_name, ext_dir in (("ws space", "project addons"),):
             with self.subTest(ext_dir=ext_dir), tempfile.TemporaryDirectory(prefix="s41-root-") as td:
                 td_path = Path(td)
                 vendor = td_path / "vendor" / "devops"

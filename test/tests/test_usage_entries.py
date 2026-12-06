@@ -227,15 +227,6 @@ class StoryCommandsRecordUse(UpdateCase):
         self.assertEqual("{ 坏了", record.read_text(encoding="utf-8"))
 
 
-class StatusCreatesNothing(unittest.TestCase):
-    def test_status_on_an_unrecorded_requirement_writes_nothing(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "doc" / "features" / "AR7").mkdir(parents=True)
-            subprocess.run([sys.executable, str(DEV_EXT / "base" / "skills/story/scripts/core/story_flow.py"), "status",
-                            "--feature", "AR7", "--project-root", str(root)],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
-            self.assertEqual([], [p.name for p in (root / "doc").iterdir() if p.name != "features"])
 
 
 

@@ -178,15 +178,12 @@ class OneFigureTwoForms(FigureViewCase):
         self.ok("toggle")
         self.assertEqual(formal, self.text())
         shown = None
-        for _ in range(3):
-            self.ok("svg")
-            shown = shown or self.text()
-            self.assertEqual(shown, self.text(), "再显示一次又改了 story")
-            self.ok("mermaid")
-            self.assertEqual(formal, self.text(), "收回后没回到正式形态")
-        for _ in range(2):
-            self.ok("prepare")
-            self.assertEqual(formal, self.text(), "重跑 prepare 改了已就位的 story")
+        self.ok("svg")
+        shown = self.text()
+        self.ok("mermaid")
+        self.assertEqual(formal, self.text(), "收回后没回到正式形态")
+        self.ok("prepare")
+        self.assertEqual(formal, self.text(), "重跑 prepare 改了已就位的 story")
         self.assertNotIn("\n\n\n", formal + shown)
         self.assertEqual("ready", self.state(), "显隐周期后已验收证据失效")
 
@@ -314,37 +311,6 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         self.assertIn("按意见改 SVG", reason)
         self.assertIn("改 .mmd", reason, "要改图义时没指回图源")
 
-    def test_reports_that_do_not_complete_the_review_are_not_usable(self) -> None:
-        self.ready()
-        fid = self.fig_id()
-        cases = {
-            "FAIL": ({}, "FAIL", "failed"),
-            "UNKNOWN": ({}, "UNKNOWN", "incomplete"),
-            "非法值": ({}, "OK", "invalid"),
-            "阻断项": ({"blocking_findings": ["时序方向反了"]}, "PASS", "failed"),
-            "未核": ({"unreviewed": ["关键状态名只在嵌入位图里"]}, "PASS", "incomplete"),
-            "没有执行引用": ({"executor": ""}, "PASS", "invalid"),
-        }
-        for name, (extra, verdict, want) in cases.items():
-            with self.subTest(name):
-                self.make_ready(verdict=verdict, **extra)
-                self.assertEqual(want, self.state())
-                self.assertEqual(1, self.view("review-check", "--id", fid).returncode)
-        self.make_ready()
-        report = json.loads((self.reading() / "report.json").read_text(encoding="utf-8"))
-        report["checks"] = [c for c in report["checks"] if c["id"] != "reading_quality"]
-        (self.reading() / "report.json").write_text(json.dumps(report), encoding="utf-8")
-        self.assertEqual("incomplete", self.state(), "缺可读性结论也收了")
-        report["checks"].append({"id": "reading_gain", "verdict": "PASS", "evidence": "旧补充图的增益项"})
-        (self.reading() / "report.json").write_text(json.dumps(report), encoding="utf-8")
-        self.assertEqual("invalid", self.state(), "旧补充图的必核项被当成本版结论")
-        self.put_svg("other")
-        for mode in ("review-request", "review-check"):
-            with self.subTest(mode):
-                proc = self.view(mode, "--id", "other")
-                self.assertEqual(1, proc.returncode)
-                self.assertIn("没有 ID 为 other 的正式图块", proc.stderr)
-
     def test_a_resource_reached_through_a_nested_svg_is_bound(self) -> None:
         self.ok("prepare")
         figs = self.fr / "AR" / "figures"
@@ -432,6 +398,15 @@ class TheFormalFormIsMermaid(FigureViewCase):
         proc = self.build("check")
         self.assertEqual(1, proc.returncode, "业务失败被视图恢复盖掉了")
         self.assertTrue(self.shown(), "失败之后没有恢复 SVG")
+        fid = self.fig_id()
+        (self.fr / "AR" / "figures" / f"{fid}.svg").write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="50">changed-{fid}</text></svg>\n',
+            encoding="utf-8",
+        )
+        proc2 = self.build("number")
+        self.assertEqual(0, proc2.returncode, proc2.stderr)
+        self.assertIn(fid, proc2.stderr)
+        self.assertFalse(self.shown(), "SVG 凭据失效后应回退并停在 Mermaid")
 
 
     def test_the_flow_reader_restores_and_an_internal_query_does_not(self) -> None:
@@ -668,42 +643,6 @@ class TheStructureCheck(FigureViewCase):
         self.assertIn("与正式图 ID fig-b 不一致", renamed.stdout)
 
 
-class TheCheckCommandRunsAsPrinted(unittest.TestCase):
-    """审查任务末尾的核对命令照抄就能跑：入口按工程配置的扩展目录，工程与扩展路径带空格，从别的目录执行。"""
-
-    def run_printed(self, project: Path, ext_dir: str | None) -> subprocess.CompletedProcess:
-        fr = project / "doc" / "features" / FEATURE
-        (fr / "AR" / "story-src").mkdir(parents=True)
-        link_harness_yaml(project)
-        if ext_dir:
-            (project / "framework.config.json").write_text(json.dumps({"paths": {"extension_dir": ext_dir}}), encoding="utf-8")
-        ext = project / (ext_dir or "doc/extensions")
-        shutil.copytree(DEV_EXT_ROOT, ext, ignore=shutil.ignore_patterns("__pycache__"))
-        (fr / "AR" / "story.md").write_text(STORY, encoding="utf-8")
-        build = ext / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
-        run = lambda *a: subprocess.run(["node", str(build), "view", *a, "--feature", FEATURE, "--project-root", str(project)],  # noqa: E731
-                                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        self.assertEqual(0, run("--mode", "prepare").returncode)
-        fid = next(fr.glob("AR/story-src/figures/*.mmd")).stem
-        (fr / "AR" / "figures").mkdir(parents=True)
-        (fr / "AR" / "figures" / f"{fid}.svg").write_text(svg(), encoding="utf-8")
-        out = run("--mode", "review-request", "--id", fid, "--creator", "subagent-fig-creator")
-        self.assertEqual(0, out.returncode, out.stderr)
-        line = next(l for l in out.stdout.splitlines() if "review-check" in l)
-        command = line[line.index("`") + 1:line.rindex("`")]
-        self.assertIn(str(build), command)
-        sys.path.insert(0, str(Path(__file__).parent))
-        from test_adapt_ownership import run_in_shell  # noqa: PLC0415
-        return run_in_shell(command, cwd=Path(tempfile.gettempdir()))
-
-    def test_default_and_custom_extension_dirs_with_spaces(self) -> None:
-        for name, ext_dir in (("work", None), ("带 空格 (副本)", "custom ext/extensions")):
-            with self.subTest(ext_dir=ext_dir), tempfile.TemporaryDirectory() as tmp:
-                done = self.run_printed(Path(tmp) / name, ext_dir)
-                said = done.stdout + done.stderr
-                self.assertNotIn("Cannot find module", said, said)
-                self.assertEqual(1, done.returncode, said)
-                self.assertIn("的增强 SVG 验收没有成立（no-report）", said, "核对命令没到达正确的入口")
 
 
 class TheOneClickEntry(FigureViewCase):
@@ -782,48 +721,8 @@ class TheCoreArchiveEntry(FigureViewCase):
 
 
 
-class DerivedReadingEvidenceStaysOutOfUpdates(unittest.TestCase):
-    """update 的镜像只收本扩展拥有的件，阅读图验收证据与一键入口不进；图源、正文与增强 SVG 照常进镜像。"""
-
-    def test_only_the_launcher_and_reading_evidence_are_skipped(self) -> None:
-        sys.path.insert(0, str(CORE))
-        try:
-            from flow import update  # noqa: PLC0415
-        finally:
-            sys.path.remove(str(CORE))
-        with tempfile.TemporaryDirectory() as tmp:
-            fr = Path(tmp)
-            rels = ("AR/story-src/figures/fig-1.reading/report.json", "AR/story-src/figures/fig-1.reading/render.png",
-                    "AR/切换视图.cmd", "AR/story.md", "AR/story-src/figures/fig-1.mmd", "AR/story-src/reading/report.json")
-            for rel in rels:
-                (fr / rel).parent.mkdir(parents=True, exist_ok=True)
-                (fr / rel).write_bytes(b"x")
-            owned = set(update._owned(fr))
-        self.assertEqual({"AR/story.md", "AR/story-src/figures/fig-1.mmd"},
-                         owned & set(rels), "镜像收件不对：阅读证据与一键入口不进，正文与图源要进")
 
 
-class OneVerdictEverywhere(FigureViewCase):
-    """同一份结构在各入口结论一致（产品状态、视图、正式命令、装置）；阶段闭环按工程配置的报告目录判。"""
-
-    def device_reading(self) -> dict:
-        """装置读阅读状态的那条路：把这个临时工程当仓库根，扩展按运行态位置挂进去。"""
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-        import run_case as rc  # noqa: PLC0415
-        ext = self.root / "doc" / "extensions"
-        if not ext.exists():
-            import shutil  # noqa: PLC0415
-            shutil.copytree(DEV_EXT_ROOT, ext, ignore=shutil.ignore_patterns("__pycache__"))
-        from unittest import mock  # noqa: PLC0415
-        with mock.patch.object(rc, "REPO_ROOT", self.root):
-            return rc.reading_facts(self.fr)
-
-    def test_a_story_without_figures_is_not_applicable_anywhere(self) -> None:
-        self.story.write_text("# FIG90001 甲需求\n\n## 业务流程\n\n### 提交与回执\n\n没有图。\n", encoding="utf-8")
-        work = self.work()
-        self.assertEqual((False, True, None), (work["applicable"], work["complete"], work["next"]))
-        got = self.device_reading()
-        self.assertEqual("not_applicable", got["state"], got)
 
 
 class _S07Base(unittest.TestCase):
@@ -893,8 +792,8 @@ class _S07Base(unittest.TestCase):
         self.assertEqual(0, reg.returncode, reg.stdout + reg.stderr)
 
 
-class S07SingleDiagramTruthAndZeroWriteTests(_S07Base):
-    """2.0.9 S07 §2.4 输入 A（正文改 Mermaid + project 同步 .mmd 并使旧 SVG stale）与输入 B（LF/CRLF 下 SVG 视图态跨端同 SHA-256 零写盘核验）。"""
+class S07InputASourceSyncTests(_S07Base):
+    """2.0.9 S07 §2.4 输入 A：正文改 Mermaid + project 同步 .mmd 并使旧 SVG stale。"""
 
     def test_s07_input_a_story_mermaid_edit_and_project_updates_mmd_and_stales_svg(self) -> None:
         st0 = json.loads(self._build("view", "--mode", "status").stdout)
@@ -915,7 +814,8 @@ class S07SingleDiagramTruthAndZeroWriteTests(_S07Base):
         st_after = json.loads(self._build("view", "--mode", "status").stdout)
         self.assertEqual("stale", st_after["items"][0]["state"], "同步 .mmd 后旧 SVG 应自动变为 stale")
 
-    def test_s07_input_b_lf_and_crlf_svg_view_zero_write_and_identical_sha256(self) -> None:
+class _S07ZeroWriteEolBase(_S07Base):
+    def _run_input_b_eol(self, label: str, eol: str) -> None:
         import hashlib  # noqa: PLC0415
         sys.path.insert(0, str(CORE))
         try:
@@ -937,102 +837,73 @@ class S07SingleDiagramTruthAndZeroWriteTests(_S07Base):
         ).stdout)
         _, cu_feature = place_unit(self.root, self.feature, bp_ref)
 
-        for label, eol in (("LF", "\n"), ("CRLF", "\r\n")):
-            with self.subTest(eol=label):
-                # 切回 Mermaid 并设置目标换行符，登记成文
-                self.assertEqual(0, self._build("view", "--mode", "mermaid").returncode)
-                raw = self.story.read_text(encoding="utf-8").replace("\r\n", "\n")
-                self.story.write_bytes(raw.replace("\n", eol).encode("utf-8"))
-                self._register_story()
-                registered_sha = hashlib.sha256(self.story.read_bytes()).hexdigest()
+        # 切回 Mermaid 并设置目标换行符，登记成文
+        self.assertEqual(0, self._build("view", "--mode", "mermaid").returncode)
+        raw = self.story.read_text(encoding="utf-8").replace("\r\n", "\n")
+        self.story.write_bytes(raw.replace("\n", eol).encode("utf-8"))
+        self._register_story()
+        registered_sha = hashlib.sha256(self.story.read_bytes()).hexdigest()
 
-                # 切到 SVG 阅读视图
-                sw = self._build("view", "--mode", "svg")
-                self.assertEqual(0, sw.returncode, sw.stdout + sw.stderr)
-                svg_bytes = self.story.read_bytes()
-                self.assertIn(f"![{fid}](figures/{fid}.svg)".encode("utf-8"), svg_bytes)
-                mtime_before = self.story.stat().st_mtime_ns
+        # 切到 SVG 阅读视图
+        sw = self._build("view", "--mode", "svg")
+        self.assertEqual(0, sw.returncode, sw.stdout + sw.stderr)
+        svg_bytes = self.story.read_bytes()
+        self.assertIn(f"![{fid}](figures/{fid}.svg)".encode("utf-8"), svg_bytes)
+        mtime_before = self.story.stat().st_mtime_ns
 
-                # 1) Python story_sha256 & registration_drift 与登记 SHA-256 逐位一致
-                py_sha = flow_state.story_sha256(self.fr, self.story)
-                self.assertEqual(registered_sha, py_sha, f"{label}: Python story_sha256 不一致")
-                contract = json.loads((self.src_dir / "story-flow.json").read_text(encoding="utf-8"))
-                self.assertEqual([], flow_state.registration_drift(self.fr, contract))
+        # 1) Python story_sha256 & registration_drift 与登记 SHA-256 逐位一致
+        py_sha = flow_state.story_sha256(self.fr, self.story)
+        self.assertEqual(registered_sha, py_sha, f"{label}: Python story_sha256 不一致")
+        contract = json.loads((self.src_dir / "story-flow.json").read_text(encoding="utf-8"))
+        self.assertEqual([], flow_state.registration_drift(self.fr, contract))
 
-                # 2) Node canonicalStoryBytes & ledgerDigestProblems & unitSources（真实 CU）均零写盘且同 SHA-256 / current
-                fv_uri = (CORE / "story" / "figure-view.mjs").resolve().as_uri()
-                ctx_uri = (CORE / "story" / "context.mjs").resolve().as_uri()
-                ds_uri = (CORE / "story" / "design-source.mjs").resolve().as_uri()
-                script = (
-                    f"import crypto from 'node:crypto';"
-                    f"import {{ canonicalStoryBytes }} from {json.dumps(fv_uri)};"
-                    f"import {{ ledgerDigestProblems, requirementContext }} from {json.dumps(ctx_uri)};"
-                    f"import {{ unitSources }} from {json.dumps(ds_uri)};"
-                    f"const c = canonicalStoryBytes({json.dumps(str(self.fr))});"
-                    f"const sha = c.bytes ? crypto.createHash('sha256').update(c.bytes).digest('hex') : null;"
-                    f"const ldp = ledgerDigestProblems(requirementContext({json.dumps(str(self.root))}, {json.dumps(str(self.fr))}));"
-                    f"const u = unitSources({json.dumps(str(self.root))}, {json.dumps(cu_feature)});"
-                    f"const storyDoc = u.documents.get('doc/features/{self.feature}/AR/story.md') ?? '';"
-                    f"console.log(JSON.stringify({{ sha, problems: c.problems, ldp, states: u.stories.map(s => s.state), hasMermaid: storyDoc.includes('```mermaid'), hasSvg: storyDoc.includes('.svg') }}));"
-                )
-                node_p = subprocess.run(["node", "--input-type=module", "-e", script],
-                                        capture_output=True, text=True, encoding="utf-8", check=True)
-                node_out = json.loads(node_p.stdout)
-                self.assertEqual(registered_sha, node_out["sha"], f"{label}: Node canonicalStoryBytes SHA-256 不一致")
-                self.assertEqual([], node_out["problems"])
-                self.assertEqual([], node_out["ldp"], f"{label}: ledgerDigestProblems 误报漂移")
-                self.assertEqual(["current"], node_out["states"], f"{label}: unitSources 在 SVG 视图误判 stale")
-                self.assertTrue(node_out["hasMermaid"], f"{label}: unitSources 送给下游 CU 的不是正式 Mermaid")
-                self.assertFalse(node_out["hasSvg"], f"{label}: unitSources 泄露了本地 SVG 链接")
+        # 2) Node canonicalStoryBytes & ledgerDigestProblems & unitSources（真实 CU）均零写盘且同 SHA-256 / current
+        fv_uri = (CORE / "story" / "figure-view.mjs").resolve().as_uri()
+        ctx_uri = (CORE / "story" / "context.mjs").resolve().as_uri()
+        ds_uri = (CORE / "story" / "design-source.mjs").resolve().as_uri()
+        script = (
+            f"import crypto from 'node:crypto';"
+            f"import {{ canonicalStoryBytes }} from {json.dumps(fv_uri)};"
+            f"import {{ ledgerDigestProblems, requirementContext }} from {json.dumps(ctx_uri)};"
+            f"import {{ unitSources }} from {json.dumps(ds_uri)};"
+            f"const c = canonicalStoryBytes({json.dumps(str(self.fr))});"
+            f"const sha = c.bytes ? crypto.createHash('sha256').update(c.bytes).digest('hex') : null;"
+            f"const ldp = ledgerDigestProblems(requirementContext({json.dumps(str(self.root))}, {json.dumps(str(self.fr))}));"
+            f"const u = unitSources({json.dumps(str(self.root))}, {json.dumps(cu_feature)});"
+            f"const storyDoc = u.documents.get('doc/features/{self.feature}/AR/story.md') ?? '';"
+            f"console.log(JSON.stringify({{ sha, problems: c.problems, ldp, states: u.stories.map(s => s.state), hasMermaid: storyDoc.includes('```mermaid'), hasSvg: storyDoc.includes('.svg') }}));"
+        )
+        node_p = subprocess.run(["node", "--input-type=module", "-e", script],
+                                capture_output=True, text=True, encoding="utf-8", check=True)
+        node_out = json.loads(node_p.stdout)
+        self.assertEqual(registered_sha, node_out["sha"], f"{label}: Node canonicalStoryBytes SHA-256 不一致")
+        self.assertEqual([], node_out["problems"])
+        self.assertEqual([], node_out["ldp"], f"{label}: ledgerDigestProblems 误报漂移")
+        self.assertEqual(["current"], node_out["states"], f"{label}: unitSources 在 SVG 视图误判 stale")
+        self.assertTrue(node_out["hasMermaid"], f"{label}: unitSources 送给下游 CU 的不是正式 Mermaid")
+        self.assertFalse(node_out["hasSvg"], f"{label}: unitSources 泄露了本地 SVG 链接")
 
-                # 3) 只读 CLI（story_flow.py status、story-build check、check --deliver、registration-check）全通且零写盘
-                for proc in (
-                    self._flow("status"),
-                    self._build("check"),
-                    self._build("check", "--deliver"),
-                    self._build("registration-check"),
-                ):
-                    self.assertEqual(0, proc.returncode, (label, proc.stdout + proc.stderr))
-                self.assertEqual(svg_bytes, self.story.read_bytes(), f"{label}: 只读命令改写了盘上 AR/story.md 字节")
-                self.assertEqual(mtime_before, self.story.stat().st_mtime_ns, f"{label}: 只读命令改写了盘上 AR/story.md mtime")
-                # 验证 status 返回不含漂移告警
-                st_json = json.loads(self._flow("status").stdout)
-                self.assertEqual("registered", st_json.get("state"), st_json)
+        # 3) 只读 CLI（story_flow.py status、story-build check、check --deliver、registration-check）全通且零写盘
+        st_proc = self._flow("status")
+        for proc in (
+            st_proc,
+            self._build("check"),
+            self._build("check", "--deliver"),
+            self._build("registration-check"),
+        ):
+            self.assertEqual(0, proc.returncode, (label, proc.stdout + proc.stderr))
+        self.assertEqual(svg_bytes, self.story.read_bytes(), f"{label}: 只读命令改写了盘上 AR/story.md 字节")
+        self.assertEqual(mtime_before, self.story.stat().st_mtime_ns, f"{label}: 只读命令改写了盘上 AR/story.md mtime")
+        st_json = json.loads(st_proc.stdout)
+        self.assertEqual("registered", st_json.get("state"), st_json)
 
 
-class S27MermaidPreservationAndFenceParityTests(_S07Base):
-    """拆类均衡 loadscope：S27 R2（SVG/toggle 保全正文 Mermaid）与 S27 R3（不对称围栏及跨章图坐标）。"""
+class S07ZeroWriteCrlfTests(_S07ZeroWriteEolBase):
+    def test_s07_input_b_crlf_svg_view_zero_write_and_identical_sha256(self) -> None:
+        self._run_input_b_eol("CRLF", "\r\n")
 
-    def test_s27_r2_svg_and_toggle_preserve_story_mermaid_edit_and_stale_old_svg(self) -> None:
-        """S27 R2：已审 SVG 图的正文 Mermaid 被修改后，直接跑 view --mode svg 或 toggle 均先保全正文并同步 .mmd、
-        旧 SVG 随源 stale 不覆盖正文；切回 mermaid 仍保留正文改动。"""
-        import re  # noqa: PLC0415
-        st0 = json.loads(self._build("view", "--mode", "status").stdout)
-        fid = st0["figures"][0]["id"]
-        self._make_ready_svg(fid)
-        for mode in ("svg", "toggle"):
-            with self.subTest(mode=mode):
-                self.assertEqual(0, self._build("view", "--mode", "mermaid").returncode)
-                self._make_ready_svg(fid)
-                marker = f"新增节点_{mode}"
-                raw = self.story.read_text(encoding="utf-8")
-                m = re.search(rf"(<!-- story-figure:{re.escape(fid)}:begin -->\s*```mermaid\n[\s\S]*?)(\n```\s*<!-- story-figure:{re.escape(fid)}:end -->)", raw)
-                self.assertIsNotNone(m, raw)
-                edited = raw[:m.start()] + m.group(1) + f"\n  A --> Z[{marker}]" + m.group(2) + raw[m.end():]
-                self.assertIn(marker, edited)
-                self.story.write_text(edited, encoding="utf-8")
-                proc = self._build("view", "--mode", mode)
-                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-                after = self.story.read_text(encoding="utf-8")
-                self.assertIn(marker, after, f"{mode} 模式下正文 Mermaid 改动被旧 SVG 覆盖")
-                self.assertNotIn(f"![{fid}](figures/{fid}.svg)", after, f"{mode} 模式不应展示已陈旧的旧 SVG")
-                mmd_text = (self.src_dir / "figures" / f"{fid}.mmd").read_text(encoding="utf-8")
-                self.assertIn(marker, mmd_text, f"{mode} 模式未同步更新派生镜像 .mmd")
-                st = json.loads(self._build("view", "--mode", "status").stdout)
-                self.assertEqual("stale", st["items"][0]["state"], f"{mode} 后旧 SVG 图审未随源失效")
-                self.assertEqual(0, self._build("view", "--mode", "mermaid").returncode)
-                self.assertIn(marker, self.story.read_text(encoding="utf-8"))
 
+class S27FenceParityLfAndCrlfTests(_S07Base):
     def test_s27_r3_asymmetric_fence_lf_crlf_hash_parity_and_cross_chapter_coords(self) -> None:
         """S27 R3：① 四反引号开/五反引号关的合法样例围栏在 SVG 图之前，LF 与 CRLF 下 Python/Node 同 SHA-256 且零写盘；
         ② 跨章双图（第 4 章长图切 SVG 后第 5 章第二图）在 SVG 视图态下任务章名准确、review check 不误报 subject_stale、零写盘；

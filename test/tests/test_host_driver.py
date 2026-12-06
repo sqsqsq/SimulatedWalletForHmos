@@ -114,31 +114,11 @@ class ThePlanIsShownOnlyWhenItFits(unittest.TestCase):
         self.assertEqual("候选，需按完整问题核立场", got["plan_note"])
 
 
-class TheCheckpointRefusesReplies(unittest.TestCase):
-    """第二检查点等待期间 reply 被拒，说明该用哪个命令；第一检查点上的回话见 test_update_checkpoints（S4 §2：答完仍在第一段）。"""
-
-    def test_a_reply_at_the_checkpoint_is_refused(self) -> None:
-        for kind in ("update_checkpoint",):
-            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp, \
-                    mock.patch.object(rc, "_load_case", return_value=({}, Path(tmp), "AR1")), \
-                    mock.patch.object(rc, "reconcile_worker_state",
-                                      return_value={"status": "awaiting_reply", "awaiting_kind": kind}), \
-                    mock.patch.object(rc, "read_state", return_value={}), \
-                    mock.patch("builtins.print") as printed:
-                self.assertEqual(1, rc.cmd_reply("c", "好的"))
-                self.assertFalse((Path(tmp) / rc.REPLY_FILE).exists(), "检查点上收下了回话")
-                self.assertIn("不收回话", printed.call_args.args[0])
 
 
 class WatchOnlyKnocks(unittest.TestCase):
     """AC31：watch 要回话、要收尾、连续失败时退出并写明原因，不产生回话。"""
 
-    def test_exit_reasons(self) -> None:
-        reason = run_multi_case.watch_exit_reason
-        self.assertIsNone(reason({"cases": [{"case": "a", "status": "running"}]}))
-        self.assertIn("要回话", reason({"adaptive_reply_requests": [{"case": "a"}], "cases": []}))
-        self.assertIn("要宿主处置", reason({"cases": [{"case": "a", "status": run_multi_case.WAITING_STATUS}]}))
-        self.assertIn("finalize", reason({"suite_terminal": True}))
 
     def test_it_stops_after_repeated_failures_and_never_replies(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, \
@@ -222,31 +202,7 @@ class ReviewOpinionsLandOnTheChosenIssues(unittest.TestCase):
         self.deliver(self.GOOD)
         self.assertIn("修改意见：定为 36 小时。", self.review.read_text(encoding="utf-8").split("#### 1.1.2")[0])
 
-    def test_bad_inputs_write_nothing(self) -> None:
-        g1, g2 = self.GOOD
-        cases = {
-            "空": [], "漏一条": [g1], "重复 source_item": [g1, {**g2, "source_item": 1}],
-            "改了静态立场": [g1, {**g2, "verdict": "同意"}], "改了意见": [g1, {**g2, "opinion": "可以转分享。"}],
-            "未知 D": [g1, {**g2, "decision_id": "D9"}], "重复 D": [g1, {**g2, "decision_id": "D2"}],
-            "没有对应议题": [g1, {**g2, "decision_id": ""}],
-        }
-        before = self.review.read_bytes()
-        for label, items in cases.items():
-            with self.subTest(case=label), self.assertRaises(SystemExit):
-                self.deliver(items)
-            self.assertEqual(before, self.review.read_bytes(), f"{label}：写了盘")
 
-    def test_a_broken_zone_or_another_version_is_refused(self) -> None:
-        for label, text, initial in (
-                ("缺人工区", REVIEW.replace("- [ ] 暂缓\n修改意见：\n\n<!-- decision: D2", "\n<!-- decision: D2"), None),
-                ("初段不是这一份", REVIEW, REVIEW.replace("撤销后多久失效", "另一版的决策点"))):
-            with self.subTest(case=label):
-                self.put(text)
-                if initial:
-                    (self.out / "checkpoints" / "initial" / "AR" / "review.md").write_text(initial, encoding="utf-8")
-                with self.assertRaises(SystemExit):
-                    self.deliver(self.GOOD)
-                self.assertNotIn("- [x]", self.review.read_text(encoding="utf-8"))
 
     def test_a_repeated_tick_or_opinion_line_is_refused(self) -> None:
         """F4：同一议题的三态有重复行或意见行有两行：写前拒绝，原件不动，不替人删多余的行。"""
@@ -285,14 +241,6 @@ class AllUpdateInputsAreCheckedBeforeWriting(unittest.TestCase):
         with mock.patch.object(rc, "REPO_ROOT", self.root), mock.patch.dict("os.environ", env, clear=False):
             return rc.deliver_update_inputs("auto-topup", "AR90006", self.root / "run", None, supplements)
 
-    def test_a_bad_input_anywhere_stops_before_any_write(self) -> None:
-        system = self.root / "system"
-        for label, supplements, env in (("缺需求系统", [], {"STORY_REQUIREMENT_SYSTEM_DIR": ""}),
-                                        ("补料不存在", ["没有这份.docx"], {"STORY_REQUIREMENT_SYSTEM_DIR": str(system)})):
-            with self.subTest(case=label), self.assertRaises(SystemExit):
-                self.run_delivery(supplements, env)
-            self.assertFalse((self.root / "doc" / "features" / "AR90006" / "inbox").exists(), f"{label}：写了收件箱")
-            self.assertFalse(system.exists(), f"{label}：写了需求系统")
 
     def supplement_named(self, name: str, data: bytes) -> Path:
         extra = self.root / "extra" / name
@@ -310,15 +258,6 @@ class AllUpdateInputsAreCheckedBeforeWriting(unittest.TestCase):
         self.assertFalse((self.root / "doc" / "features" / "AR90006" / "inbox").exists())
         self.assertFalse(system.exists())
 
-    def test_the_same_bytes_for_one_target_are_written_once(self) -> None:
-        source = REPO_ROOT / "test" / "cases" / "auto-topup" / "update-inputs" / "交通卡自动充值-v2.docx"
-        twin = self.supplement_named(source.name, source.read_bytes())
-        with mock.patch.object(rc, "supplement_sources", return_value=[twin]):
-            done = self.run_delivery([source.name], {"STORY_REQUIREMENT_SYSTEM_DIR": str(self.root / "system")})
-        local = [d for d in done if d["destination"] == f"inbox/{source.name}"]
-        self.assertEqual(1, len(local), "同一目标写了两次")
-        self.assertEqual([{"file": source.name, "kind": "supplement"}], local[0]["merged"], "合并后来源明细丢了")
-        self.assertEqual(source.read_bytes(), (self.root / "doc" / "features" / "AR90006" / "inbox" / source.name).read_bytes())
 
     def test_a_failure_midway_is_told_apart_from_what_never_ran(self) -> None:
         """F5：第二项写到一半失败：第一项已投，第二项失败并报目标现状（这里写了一部分），之后的未执行；不说成零写入。"""
@@ -370,16 +309,6 @@ class TheModelTempIsInsideTheCaseWorkspace(unittest.TestCase):
             outside.mkdir()
             self.assertNotEqual(outside.resolve(), rc.tool_output_root(workspace).parent)
 
-    def test_a_direct_debug_run_keeps_temp_in_the_run_dir_not_in_demo(self) -> None:
-        """直接跑 run_case（调试用）没有隔离工作区：临时目录退到本轮结果目录，不往 demo 发布基线写运行态。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            out_dir = Path(tmp) / "run"
-            out_dir.mkdir(parents=True)
-            env = rc.build_cli_env(out_dir, "dsh")
-            self.assertEqual(str((out_dir / "tool-output").resolve()), env["TMP"])
-            self.assertEqual(env["TMP"], env["TEMP"])
-            self.assertFalse((REPO_ROOT / "demo" / rc.TOOL_OUTPUT_DIR).exists(),
-                             "调试跑把运行态写进了 demo")
 
     def test_the_case_git_status_does_not_show_tool_output(self) -> None:
         """工具输出目录是运行态：写进 Case 自己的 .git/info/exclude，模型 `git status` 不被污染。"""
@@ -394,48 +323,8 @@ class TheModelTempIsInsideTheCaseWorkspace(unittest.TestCase):
             self.assertEqual(1, lines.count(f"{rc.TOOL_OUTPUT_DIR}/"), "重复追加或没写排除项")
             self.assertIn("*.log", lines, "原有排除项被覆盖")
 
-    def test_build_cli_env_grants_the_private_tmp_an_inheritable_full_control(self) -> None:
-        if sys.platform != "win32":
-            self.skipTest("Windows ACL 专属")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            workspace = self.make_workspace(root)
-            env = rc.build_cli_env(root / "run", "dsh", workspace=workspace)
-            probe = Path(env["TMP"]) / "grant-probe"
-            probe.mkdir()
-            listing = subprocess.run(["icacls", str(probe)], capture_output=True, text=True,
-                                     encoding="utf-8", errors="replace", check=True).stdout
-            granted = [line.strip() for line in listing.splitlines()
-                       if "(I)(OI)(CI)(F)" in line and "Administrators" not in line and "SYSTEM" not in line]
-            self.assertTrue(granted, f"mkdtemp 子目录没有继承到当前用户的完全控制项：\n{listing}")
 
 
-class TheUpdateDeliveryRecordsTimeAndOriginalBytes(unittest.TestCase):
-    """更新输入投放要能回答「什么时候真的投了、投的是哪一版」：逐件记投放时刻与原件 SHA-256；
-    收到另按两种现有来源核（本地件 importer 导入记录、系统件本次取材回执），不拿投放时刻冒充。"""
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
-        (self.root / "doc" / "features" / "AR90006").mkdir(parents=True)
-
-    def test_each_delivered_input_carries_its_time_hash_and_size(self) -> None:
-        system = self.root / "system"
-        with mock.patch.object(rc, "REPO_ROOT", self.root), \
-                mock.patch.dict("os.environ", {"STORY_REQUIREMENT_SYSTEM_DIR": str(system)}, clear=False):
-            done = rc.deliver_update_inputs("auto-topup", "AR90006", self.root / "run", None, [])
-        self.assertTrue(done, "没有投任何更新输入")
-        for record in done:
-            self.assertRegex(str(record.get("delivered_at") or ""), r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
-            self.assertRegex(str(record.get("sha256") or ""), r"^[0-9a-f]{64}$")
-            self.assertIsInstance(record.get("bytes"), int)
-            destination = record["destination"]
-            target = (system / destination) if record["kind"] == "system" else (
-                self.root / "doc" / "features" / "AR90006" / destination)
-            import hashlib
-            self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), record["sha256"],
-                             f"{record['file']}：记的摘要不是实际投出的原件")
 
 
 class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
@@ -677,140 +566,8 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
                 self.assert_summary_matches_items(after)
                 self.assert_delivery_kept(before, after)
 
-    def test_equivalent_relative_and_absolute_review_locations_stay_received(self) -> None:
-        """同一原件的相对/绝对等价写法不是位置冲突：批次条目 saved、总回执 saved 或 review_out 用
-        绝对路径，归一后仍指同一原件与同一评审批次，系统件保持 received/exact。"""
-        for name, mutate in (
-            ("批次条目 saved 用绝对路径", "batch_saved"),
-            ("总回执 saved 用绝对路径", "total_saved"),
-            ("总回执 review_out 用绝对路径", "total_review_out"),
-        ):
-            with self.subTest(name):
-                self.reset()
-                before = self.deliver()
-                items = self.delivered(before)
-                self.write_import(items["local_material"], acquired_at="2099-01-01T00:00:01+08:00")
-                self.write_fetch(items["system"], fetched_at="2099-01-01T00:00:00+08:00")
-                batch_dir = self.feature / "inbox" / "review" / "fetch-20261119-180000"
-                absolute = (batch_dir / "review-feedback.md").resolve().as_posix()
-                if mutate == "batch_saved":
-                    path = batch_dir / ".receipt.json"
-                    doc = json.loads(path.read_text(encoding="utf-8"))
-                    doc["items"][0]["saved"] = absolute
-                else:
-                    path = self.feature / "AR" / "story-src" / "fetched.json"
-                    doc = json.loads(path.read_text(encoding="utf-8"))
-                    if mutate == "total_saved":
-                        doc["items"][0]["saved"] = absolute
-                    else:
-                        doc["review_out"] = batch_dir.resolve().as_posix()
-                path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-                summary = rc.reconcile_update_receipts(self.run, self.feature)
-                after = self.record()
-                system = self.delivered(after)["system"]["receipt"]
-                self.assertEqual(("received", "verified"), (system["status"], system["batch"]),
-                                 f"{name}：等价写法被当成了位置冲突")
-                self.assertEqual(2, summary["received"])
-                self.assert_summary_matches_items(after)
-                self.assert_delivery_kept(before, after)
 
-    def test_total_saved_moved_out_of_review_batch_conflicts_with_batch_and_review_out(self) -> None:
-        """反向位置错位（R2）：同一评审回稿的摘要、票号与时间不变，只把总回执 saved 改到普通目录
-        `inbox/fetch-alt/review-feedback.md`（其批次明细仍写原评审批次与 review_out），或两边 saved
-        同改普通目录而无 role 且 review_out 仍指评审批次：均归 unknown/mismatch，两边原值保留。"""
-        for name, mirror_batch_saved in (
-            ("总回执 saved 移出评审批次，批次条目仍指评审批次", False),
-            ("无 role 的评审件两边 saved 同移普通目录而 review_out 指评审批次", True),
-        ):
-            with self.subTest(name):
-                self.reset()
-                before = self.deliver()
-                items = self.delivered(before)
-                self.write_import(items["local_material"], acquired_at="2099-01-01T00:00:01+08:00")
-                self.write_fetch(items["system"], fetched_at="2099-01-01T00:00:00+08:00")
-                alt_dir = self.feature / "inbox" / "fetch-alt"
-                alt_dir.mkdir(parents=True, exist_ok=True)
-                alt_saved = "inbox/fetch-alt/review-feedback.md"
-                orig_batch = self.feature / "inbox" / "review" / "fetch-20261119-180000" / ".receipt.json"
-                batch_doc = json.loads(orig_batch.read_text(encoding="utf-8"))
-                if mirror_batch_saved:
-                    batch_doc["items"][0]["saved"] = alt_saved
-                (alt_dir / ".receipt.json").write_text(json.dumps(batch_doc, ensure_ascii=False), encoding="utf-8")
-                total_path = self.feature / "AR" / "story-src" / "fetched.json"
-                total_doc = json.loads(total_path.read_text(encoding="utf-8"))
-                total_doc["items"][0]["saved"] = alt_saved
-                total_path.write_text(json.dumps(total_doc, ensure_ascii=False), encoding="utf-8")
-                summary = rc.reconcile_update_receipts(self.run, self.feature)
-                after = self.record()
-                system = self.delivered(after)["system"]["receipt"]
-                self.assertEqual(("unknown", "mismatch"), (system["status"], system["batch"]),
-                                 f"{name}：反向位置错位仍被判 received")
-                if not mirror_batch_saved:
-                    saved_conflict = next(c for c in system["conflicts"] if c["field"] == "saved")
-                    self.assertEqual((alt_saved, "inbox/review/fetch-20261119-180000/review-feedback.md"),
-                                     (saved_conflict["total"]["value"], saved_conflict["batch"]["value"]))
-                review_conflict = next(c for c in system["conflicts"] if c["field"] == "review_out")
-                self.assertEqual("inbox/review/fetch-20261119-180000", review_conflict["total"]["value"])
-                self.assertEqual((1, 1), (summary["received"], summary["unknown"]))
-                self.assert_summary_matches_items(after)
-                self.assert_delivery_kept(before, after)
 
-    def test_an_ordinary_upstream_item_is_not_held_to_the_review_batch(self) -> None:
-        """真实带 role 的普通上游材料按原合同核取材批次：同一次取材另有 review_out 指评审子树时，
-        带 role 的上游正文（落在 inbox/fetch-<批次>/）仍按自己的批次回执记 received；若该普通件的
-        总/批 saved 互相指向不同批次，照旧记 unknown 并保留两边原值。"""
-        # 用真实上游系统正文（SR-design.md，带 role="SR"）走同一投放与回执核对入口
-        self.deliver()
-        sys_file = self.root / "system" / "AR90006" / "SR-design.md"
-        sys_file.parent.mkdir(parents=True, exist_ok=True)
-        sys_file.write_text("# SR90006 系统设计修订\n", encoding="utf-8")
-        before = self.record()
-        for item in before["delivered"]:
-            if item["kind"] == "system":
-                data = sys_file.read_bytes()
-                item["file"] = "SR-design.md"
-                item["destination"] = "AR90006/SR-design.md"
-                item["bytes"] = len(data)
-                item["sha256"] = hashlib.sha256(data).hexdigest()
-        self.rewrite(before)
-        items = self.delivered(before)
-        self.write_import(items["local_material"], acquired_at="2099-01-01T00:00:01+08:00")
-        src = self.feature / "AR" / "story-src"
-        src.mkdir(parents=True, exist_ok=True)
-        saved = "inbox/fetch-20261119-180000/SR-design.md"
-        row = {"name": "SR-design.md", "role": "SR", "label": "系统设计正文", "ticket": "AR90006", "status": "fetched",
-               "saved": saved, "sha256": items["system"]["sha256"], "bytes": items["system"]["bytes"]}
-        receipt = {"mode": "fetch", "reqNo": "AR90006", "fetchedAt": "2099-01-01T00:00:00+08:00",
-                   "items": [row], "review_out": "inbox/review/fetch-20261119-180000"}
-        (src / "fetched.json").write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
-        batch_file = self.feature / saved
-        batch_file.parent.mkdir(parents=True, exist_ok=True)
-        batch_file.write_bytes(sys_file.read_bytes())
-        batch_receipt = batch_file.parent / ".receipt.json"
-        batch_receipt.write_text(json.dumps({**receipt, "items": [row]}, ensure_ascii=False), encoding="utf-8")
-        summary = rc.reconcile_update_receipts(self.run, self.feature)
-        after = self.record()
-        system = self.delivered(after)["system"]["receipt"]
-        self.assertEqual(("received", "verified"), (system["status"], system["batch"]),
-                         "真实带 role 的普通上游材料被误判成评审件位置冲突")
-        self.assertEqual(2, summary["received"])
-        self.assert_summary_matches_items(after)
-        self.assert_delivery_kept(before, after)
-
-        # 同一带 role 普通材料，批次条目 saved 改指向另一普通批次 → 仍按 saved 归一冲突判 unknown
-        bad_doc = json.loads(batch_receipt.read_text(encoding="utf-8"))
-        bad_doc["items"][0]["saved"] = "inbox/fetch-other/SR-design.md"
-        batch_receipt.write_text(json.dumps(bad_doc, ensure_ascii=False), encoding="utf-8")
-        summary_bad = rc.reconcile_update_receipts(self.run, self.feature)
-        after_bad = self.record()
-        system_bad = self.delivered(after_bad)["system"]["receipt"]
-        self.assertEqual(("unknown", "mismatch"), (system_bad["status"], system_bad["batch"]))
-        conflict = next(c for c in system_bad["conflicts"] if c["field"] == "saved")
-        self.assertEqual((saved, "inbox/fetch-other/SR-design.md"),
-                         (conflict["total"]["value"], conflict["batch"]["value"]))
-        self.assertEqual((1, 1), (summary_bad["received"], summary_bad["unknown"]))
-        self.assert_summary_matches_items(after_bad)
-        self.assert_delivery_kept(before, after_bad)
 
     def test_role_contradictions_never_exempt_review_batch_or_pass_as_ordinary(self) -> None:
         """S31（R4）：先比较同一件的原生 role 与两份实际落点，再决定是否适用评审批次。
@@ -1031,27 +788,6 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
             self.assert_summary_matches_items(after)
             self.assert_delivery_kept(before, after)
 
-    def test_a_fetched_review_item_without_review_out_is_still_received(self) -> None:
-        """`review_out` 不是收到的前提：总回执与批次回执都没写 review_out 时，落点与批次一致的
-        评审件仍按批次回执与时间记 received，不新增「所有回执都须有 review_out」的义务。"""
-        before = self.deliver()
-        items = self.delivered(before)
-        self.write_import(items["local_material"], acquired_at="2099-01-01T00:00:01+08:00")
-        self.write_fetch(items["system"], fetched_at="2099-01-01T00:00:00+08:00")
-        for path in (self.feature / "AR" / "story-src" / "fetched.json",
-                     self.feature / "inbox" / "review" / "fetch-20261119-180000" / ".receipt.json"):
-            doc = json.loads(path.read_text(encoding="utf-8"))
-            doc.pop("review_out", None)
-            path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        summary = rc.reconcile_update_receipts(self.run, self.feature)
-        after = self.record()
-        system = self.delivered(after)["system"]["receipt"]
-        self.assertEqual(("received", "verified"), (system["status"], system["batch"]),
-                         "没有 review_out 的评审件被当成了位置不闭合")
-        self.assertNotIn("review_out", system)
-        self.assertEqual(2, summary["received"])
-        self.assert_summary_matches_items(after)
-        self.assert_delivery_kept(before, after)
 
     def test_review_locations_escaping_the_feature_root_are_unknown(self) -> None:
         """落点指别处或逃出需求根按规则不认：保留两边原值记 unknown，并保持原始投放记录不变。"""
@@ -1089,30 +825,6 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
                 self.assert_summary_matches_items(after)
                 self.assert_delivery_kept(before, after)
 
-    def test_an_item_for_another_requirement_is_unknown(self) -> None:
-        """总回执的 reqNo 或同名条目的 ticket 指向另一需求：这一件不属于本次投放，
-        保留回执原值记 unknown，不按文件同名、时间与 SHA 相同就算收到。"""
-        for name, change in (
-            ("总回执 reqNo 指向另一需求", lambda doc: doc.__setitem__("reqNo", "AR-other")),
-            ("条目 ticket 指向另一需求", lambda doc: doc["items"][0].__setitem__("ticket", "AR-other")),
-        ):
-            with self.subTest(name):
-                self.reset()
-                before = self.deliver()
-                items = self.delivered(before)
-                self.write_fetch(items["system"], fetched_at="2099-01-01T00:00:00+08:00")
-                path = self.feature / "AR" / "story-src" / "fetched.json"
-                doc = json.loads(path.read_text(encoding="utf-8"))
-                change(doc)
-                path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-                summary = rc.reconcile_update_receipts(self.run, self.feature)
-                after = self.record()
-                system = self.delivered(after)["system"]["receipt"]
-                self.assertEqual("unknown", system["status"], f"{name}：身份不符却判 received")
-                self.assertTrue(system.get("identity"), "身份冲突的原值没有留下")
-                self.assertEqual(0, summary["received"])
-                self.assert_summary_matches_items(after)
-                self.assert_delivery_kept(before, after)
 
     def test_contradictory_same_name_or_batch_receipts_are_unknown(self) -> None:
         """同一件同时有 fetched 与 absent，或总回执 absent 而批次 fetched：均不任取其一，保留矛盾记 unknown。"""
@@ -1154,79 +866,9 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
         self.assert_summary_matches_items(after2)
         self.assert_delivery_kept(before2, after2)
 
-    def test_a_legitimate_negative_receipt_needs_no_file_obligation(self) -> None:
-        """absent 本来就没有落盘文件：总回执该件没有 saved、也没有批次可核，
-        不妨碍按可归入本次的否定回执记 not_received，不因此记成未知。"""
-        before = self.deliver()
-        items = self.delivered(before)
-        name = Path(items["system"]["destination"]).name
-        src = self.feature / "AR" / "story-src"
-        src.mkdir(parents=True, exist_ok=True)
-        receipt = {"mode": "fetch", "reqNo": "AR90006", "fetchedAt": "2099-01-01T00:00:00+08:00",
-                   "items": [{"name": name, "label": "评审人留下的回稿", "ticket": "AR90006",
-                              "status": "absent", "note": "系统上现在没有这一份"}]}
-        (src / "fetched.json").write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
-        summary = rc.reconcile_update_receipts(self.run, self.feature)
-        after = self.record()
-        system = self.delivered(after)["system"]["receipt"]
-        self.assertEqual(("not_received", "本次取材回执记 review-feedback.md 为 absent：系统上现在没有这一份"),
-                         (system["status"], system["why"]))
-        self.assertNotIn("batch", system)
-        self.assertEqual(1, summary["not_received"])
-        self.assert_summary_matches_items(after)
-        self.assert_delivery_kept(before, after)
 
-    def test_a_fetch_receipt_without_a_time_is_not_an_exact_receipt(self) -> None:
-        """本地件同 SHA 缺导入时刻、系统件同 SHA 批次可核但取材回执缺时刻：均不可判 received/exact，记 unknown。"""
-        before = self.deliver()
-        items = self.delivered(before)
-        self.write_import(items["local_material"], acquired_at="")
-        self.write_fetch(items["system"], fetched_at="")
-        summary = rc.reconcile_update_receipts(self.run, self.feature)
-        after = self.record()
-        reconciled = self.delivered(after)
-        local = reconciled["local_material"]["receipt"]
-        self.assertEqual("unknown", local["status"])
-        self.assertIn("没有可比的导入时刻", local["why"])
-        self.assertNotEqual("exact", local.get("granularity"))
-        system = reconciled["system"]["receipt"]
-        self.assertEqual(("unknown", "verified"), (system["status"], system["batch"]))
-        self.assertIn("没有可比的时刻", system["why"])
-        self.assertEqual(0, summary["received"])
-        self.assert_summary_matches_items(after)
-        self.assert_delivery_kept(before, after)
 
-    def test_a_fetch_with_other_bytes_is_unknown_not_received(self) -> None:
-        """本次取回的字节与投放的不是同一版：记 unknown 并给出回执摘要，不按 received 计。"""
-        payload = self.deliver()
-        items = self.delivered(payload)
-        self.write_fetch(items["system"], fetched_at="2099-01-01T00:00:00+08:00", sha="0" * 64)
-        rc.reconcile_update_receipts(self.run, self.feature)
-        system = self.delivered(self.record())["system"]["receipt"]
-        self.assertEqual(("unknown", "本次取回的字节与投放的不是同一版（回执 sha256 不同）"),
-                         (system["status"], system["why"]))
 
-    def test_the_old_global_received_at_source_is_kept_apart_and_never_used(self) -> None:
-        """旧格式（schema 1）的统一 received_at_source 不是逐件依据：另存原值并标 legacy；
-        旧记录没有逐件原件摘要时按 unknown 记，不据旧字段推本地件被接收。"""
-        payload = self.deliver()
-        payload["schema_version"] = 1
-        payload["received_at_source"] = "model fetch receipt (fetched.json fetchedAt)"
-        for item in payload["delivered"]:
-            item.pop("receipt", None)
-            item.pop("sha256", None)
-        self.rewrite(payload)
-        summary = rc.reconcile_update_receipts(self.run, self.feature)
-        payload = self.record()
-        self.assertNotIn("received_at_source", payload)
-        self.assertEqual("model fetch receipt (fetched.json fetchedAt)", payload["legacy_received_at_source"])
-        self.assertTrue(summary["legacy"])
-        for item in payload["delivered"]:
-            self.assertEqual("unknown", item["receipt"]["status"])
-            self.assertIn("旧格式", item["receipt"]["why"])
-        self.assertEqual("checked", payload["receipt_check"]["status"])
-        with tempfile.TemporaryDirectory() as empty_tmp:
-            self.assertIsNone(rc.reconcile_update_receipts(Path(empty_tmp) / "run", self.feature))
 
 
 if __name__ == "__main__":

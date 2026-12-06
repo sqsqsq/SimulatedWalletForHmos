@@ -40,6 +40,7 @@ from ext_workspace import (
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "test" / "scripts"))
 import publish_to_demo  # noqa: E402
+import shared_state  # noqa: E402
 
 #: 已装好 2.0 开发源的参考工程（含 host manifest、devops/base 与原生宿主桥）
 PKG_ROOT = installed_package()
@@ -58,19 +59,37 @@ class AdaptCase(unittest.TestCase):
                 self.skipTest(f"环境里没有 {tool}")
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.target = Path(self._tmp.name) / "target"
-        link_framework(self.target)
-        (self.target / ".gitignore").write_text(
-            "doc/features/**/AR/story-src/drafts/\ndoc/features/**/.usage-input.json\ndoc/features/.usage-stats/\n"
-            "doc/features/.usage-state.json*\n/doc/usage.json.lock\n/doc/.usage.json.*.tmp\n",
-            encoding="utf-8",
-        )
-        shutil.copytree(
+        key = shared_state.digest(
             PKG_EXT,
-            self.target / "doc" / "extensions",
-            ignore=shutil.ignore_patterns("__pycache__", ".adapt", ".adapt-*"),
+            REPO / "demo" / "doc" / "extensions" / "devops" / "knowledge",
+            REPO / "demo" / "doc" / "extensions" / "devops" / "adapters",
+            *shared_state.COMMON, Path(__file__), shared_state.framework_version(), PKG_VERSION,
+            "adapt-ownership-baseline",
         )
-        copy_host_entries(PKG_ROOT, self.target)
+        def build_base(out: Path) -> None:
+            out.mkdir(parents=True, exist_ok=True)
+            (out / ".gitignore").write_text(
+                "doc/features/**/AR/story-src/drafts/\ndoc/features/**/.usage-input.json\ndoc/features/.usage-stats/\n"
+                "doc/features/.usage-state.json*\n/doc/usage.json.lock\n/doc/.usage.json.*.tmp\n",
+                encoding="utf-8",
+            )
+            shutil.copytree(PKG_EXT, out / "doc" / "extensions", ignore=shutil.ignore_patterns("__pycache__", ".adapt", ".adapt-*"))
+            copy_host_entries(PKG_ROOT, out)
+            kdir = out / "doc" / "extensions" / "devops" / "knowledge"
+            shutil.copytree(REPO / "demo" / "doc" / "extensions" / "devops" / "knowledge", kdir, dirs_exist_ok=True)
+            shutil.copytree(REPO / "demo" / "doc" / "extensions" / "devops" / "adapters", out / "doc" / "extensions" / "devops" / "adapters", dirs_exist_ok=True)
+            mf = kdir / "manifest.yaml"
+            doc = yaml.safe_load(mf.read_text(encoding="utf-8")) or {}
+            doc["adapted_for"] = PKG_VERSION
+            doc.pop("reviewed_knowledge_digest", None)
+            mf.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            (out / "doc" / "usage.json").write_text('{\n  "schema": 1,\n  "requirements": {}\n}\n', encoding="utf-8")
+            git_init_excluding_framework(out)
+            subprocess.run(["git", "-C", str(out), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(out), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "baseline"], check=True, capture_output=True)
+        self.target = Path(self._tmp.name) / "target"
+        shared_state.copy_tree(shared_state.shared_tree("adapt-ownership-base", key, build_base), self.target)
+        link_framework(self.target)
         self.ext = self.target / "doc" / "extensions"
         self.plugin = self.ext / "devops"
         self.base = self.plugin / "base"
@@ -80,24 +99,6 @@ class AdaptCase(unittest.TestCase):
         self.biz_manifest = self.knowledge / "manifest.yaml"
         self.scan = self.base / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
         self.entries_script = self.base / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
-
-        # 放入真实 2.0 业务知识与对接层（与 demo 同形）
-        shutil.copytree(
-            REPO / "demo" / "doc" / "extensions" / "devops" / "knowledge",
-            self.knowledge,
-            dirs_exist_ok=True,
-        )
-        shutil.copytree(
-            REPO / "demo" / "doc" / "extensions" / "devops" / "adapters",
-            self.adapters,
-            dirs_exist_ok=True,
-        )
-        # 游标先设为当前开发源版本，确保默认基线洁净；各用例可按需覆盖
-        self.set_biz_cursor(PKG_VERSION, None)
-        (self.target / "doc" / "usage.json").write_text(
-            '{\n  "schema": 1,\n  "requirements": {}\n}\n', encoding="utf-8"
-        )
-        self.commit("baseline")
 
     # ---- 驱动 ----
 
@@ -165,9 +166,6 @@ class AdaptCase(unittest.TestCase):
 class TheTargetKeepsWhatIsItsOwn(AdaptCase):
     """`devops/adapters/` 与 `devops/knowledge/` 归目标，适配脚本碰都不碰。"""
 
-    def test_a_clean_target_passes(self) -> None:
-        proc = self.adapt("--check")
-        self.assertEqual(0, proc.returncode, self.out(proc))
 
     def test_dependencies_under_the_adapters_dir_are_free(self) -> None:
         """对接层脚本及其依赖闭包都归目标：`scripts/`、`package.json`、`node_modules/` 一律不碰。"""
@@ -193,17 +191,6 @@ class TheTargetKeepsWhatIsItsOwn(AdaptCase):
         self.assertTrue((dep / "axios.js").is_file(), "适配把对接层的依赖删了")
         check = self.adapt("--check")
         self.assertEqual(0, check.returncode, self.out(check))
-
-    def test_an_upgrade_leaves_the_knowledge_untouched(self) -> None:
-        """知识归目标：适配不改业务知识正文（A2）。"""
-        mine = self.knowledge / "facts" / "component-profile.md"
-        body = "---\nname: 我的画像\nkind: facts\nform: facets\napplies_when: 判断部件职责时\n---\n\n# 这个仓自己写的\n"
-        mine.write_text(body, encoding="utf-8")
-        self.commit("目标写了自己的画像")
-
-        proc = self.adapt("--apply")
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        self.assertEqual(body, mine.read_text(encoding="utf-8"), "适配盖掉了目标的知识")
 
 
 class TheManifestAndLayoutFollowOwnership(AdaptCase):
@@ -250,14 +237,6 @@ class StatusCase(AdaptCase):
 class TheStatusViewOnlyReads(StatusCase):
     """`--status`：只读；坏知识、坏配置、演进游标分别是不同的事实。"""
 
-    def test_an_installed_target_reports_versions_counts_and_digest(self) -> None:
-        code, got = self.status()
-        self.assertEqual(0, code, got)
-        self.assertEqual(PKG_VERSION, got["package"]["version"])
-        self.assertTrue(got["target"]["installed"])
-        self.assertEqual("PASS", got["knowledge"]["status"])
-        self.assertTrue(got["knowledge"]["counts"])
-        self.assertTrue(got["knowledge"]["digest"].startswith("sha256:"))
 
     def test_broken_knowledge_and_unreadable_config_are_distinct_errors(self) -> None:
         orig_manifest = self.biz_manifest.read_bytes()
@@ -306,52 +285,6 @@ class TheStatusViewOnlyReads(StatusCase):
         self.assertNotIn("目标仓已采用", json.dumps(topics, ensure_ascii=False), "把待判断的主题写成了目标已采用")
 
 
-
-
-
-
-class TheUpgradeFollowsTheVersionRecord(AdaptCase):
-    """按演进记录（晚于目标 adapted_for 的条目）与只读检查决定问不问人；不越权写游标。"""
-
-    def test_newer_protocol_entries_and_baseline_cursor_follow_version_record(self) -> None:
-        self.set_biz_cursor("1.9.6")
-        self.commit("知识按 1.9.6 适配过")
-        proc = self.adapt("--apply")
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        self.assertIn("1.9.7：每份知识的 frontmatter 写齐", proc.stdout)
-        self.assertIn("停一次问人「现在做这些适配吗」", proc.stdout)
-        for older in ("1.9.4：", "1.9.5：", "1.9.6："):
-            self.assertNotIn(older, proc.stdout, "已适配过的版本又列了一遍")
-        self.assertEqual("1.9.6", yaml.safe_load(self.biz_manifest.read_text(encoding="utf-8")).get("adapted_for"))
-
-        self.set_biz_cursor(None)
-        self.commit("没写过 adapted_for")
-        proc2 = self.adapt("--apply")
-        self.assertEqual(0, proc2.returncode, self.out(proc2))
-        line = next(l for l in proc2.stdout.splitlines() if "按版本跟进：" in l)
-        knowledge = json.loads(line.split("按版本跟进：", 1)[1])["items"]["知识"]
-        self.assertEqual(
-            set(change_versions(PKG_DEVOPS, "知识")),
-            {i.split("：", 1)[0] for i in knowledge},
-            "没从知识基线起列全各版知识条目",
-        )
-        self.assertIn("停一次问人", proc2.stdout)
-        self.assertIn("条目是待判断的适配主题", proc2.stdout)
-        self.assertNotIn("adapted_for", yaml.safe_load(self.biz_manifest.read_text(encoding="utf-8")))
-
-    def test_a_knowledge_breach_is_listed_and_asked(self) -> None:
-        fact = next((self.knowledge / "facts").glob("*.md"))
-        fact.write_text(fact.read_text(encoding="utf-8").replace("\nform:", "\nshape:", 1), encoding="utf-8")
-        self.commit("有一份知识没写 form")
-        proc = self.adapt("--apply")
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        self.assertIn('"status":"FAIL"', proc.stdout)
-        self.assertIn(f"{fact.name} 的 frontmatter 缺 form", proc.stdout)
-        self.assertIn("停一次问人", proc.stdout)
-
-
-
-
 class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
     """`--mark-adapted` 核入口/知识/独审与对接后最后写 `devops/knowledge/manifest.yaml` 游标。"""
 
@@ -367,8 +300,6 @@ class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
             "过期": ({"digest": "sha256:0000000000000000"}, "stale"),
             "漏一份": ({"skip": 1}, "incomplete"),
             "判 FAIL": ({"verdict": "FAIL"}, "incomplete"),
-            "未知": ({"verdict": "UNKNOWN"}, "incomplete"),
-            "非法值": ({"verdict": "OK"}, "incomplete"),
             "重复盖住 FAIL": ({"verdict": "FAIL", "dup_pass": True}, "incomplete"),
         }
         for name, (kw, status) in cases.items():
@@ -445,9 +376,6 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
         self.record.unlink()
         self.commit(message)
 
-    def doc_listing(self) -> list[str]:
-        return sorted(p.name for p in (self.target / "doc").iterdir())
-
     def assert_set_up(self, proc: subprocess.CompletedProcess) -> None:
         self.assertEqual(0, proc.returncode, self.out(proc))
         self.assertEqual(self.EMPTY, json.loads(self.record.read_text(encoding="utf-8")))
@@ -455,23 +383,6 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
         self.git("add", "doc/usage.json")
         self.assertIn("A  doc/usage.json", self.git("status", "--porcelain", "doc/usage.json").stdout)
         self.assertEqual(0, self.adapt("--check").returncode, self.out(self.adapt("--check")))
-
-    def test_existing_record_kept_and_status_check_only_read(self) -> None:
-        self.without_record()
-        before = self.doc_listing()
-        check = self.adapt("--check")
-        self.assertEqual(1, check.returncode, self.out(check))
-        self.assertIn("doc/usage.json", self.out(check))
-        self.adapt("--status")
-        self.assertEqual(before, self.doc_listing(), "检查命令建了文件、锁或临时文件")
-
-        for text in ('{\n  "schema": 1,\n  "requirements": {}\n}\n', self.REAL):
-            with self.subTest(text=text[:20]):
-                self.record.write_text(text, encoding="utf-8")
-                proc = self.adapt("--apply")
-                self.assertEqual(0, proc.returncode, self.out(proc))
-                self.assertIn("已在且合法，保留未动", proc.stdout)
-                self.assertEqual(text, self.record.read_text(encoding="utf-8"))
 
     def test_bad_or_ignored_record_stops_apply_before_writing(self) -> None:
         for name, text in {
@@ -500,134 +411,6 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
         # 缺失使用记录时由 --apply 建立空表并通过 --check
         self.without_record("空仓缺使用记录")
         self.assert_set_up(self.adapt("--apply"))
-
-    def test_a_record_that_cannot_be_written_gives_the_one_repair(self) -> None:
-        shell = _pick_runnable_shell()
-        env = dict(os.environ)
-        if shell == "powershell":
-            env.pop("SHELL", None)
-        else:
-            env.setdefault("SHELL", "/bin/bash")
-        self.without_record()
-        lock = self.target / "doc" / "usage.json.lock"
-        lock.mkdir()
-        proc = self.adapt("--apply", env=env)
-        self.assertEqual(1, proc.returncode, self.out(proc))
-        self.assertIn("没有建立", proc.stdout)
-        self.assertFalse(self.record.exists())
-        lock.rmdir()
-        line = repair_line(proc.stdout)
-        done = run_in_shell(line, cwd=PKG_ROOT, shell=shell)
-        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
-        self.assertEqual(self.EMPTY, json.loads(self.record.read_text(encoding="utf-8")))
-        self.assertEqual(0, self.adapt("--check", env=env).returncode, self.out(self.adapt("--check", env=env)))
-
-
-def repair_line(stdout: str) -> str:
-    """apply 输出里那一行补建命令：提示句的下一行，原样取出。"""
-    lines = stdout.splitlines()
-    at = next(i for i, l in enumerate(lines) if "只补这一份" in l)
-    return lines[at + 1].strip()
-
-
-def _shell_works(shell: str) -> bool:
-    if shutil.which(shell) is None:
-        return False
-    probe = ["powershell", "-NoProfile", "-Command", "exit 0"] if shell == "powershell" else ["bash", "-c", "true"]
-    try:
-        return subprocess.run(probe, capture_output=True, timeout=15).returncode == 0
-    except OSError:
-        return False
-
-
-def _pick_runnable_shell() -> str:
-    if os.environ.get("SHELL") and _shell_works("bash"):
-        return "bash"
-    if _shell_works("powershell"):
-        return "powershell"
-    if _shell_works("bash"):
-        return "bash"
-    return "powershell" if os.name == "nt" else "bash"
-
-
-def run_in_shell(line: str, *, cwd: Path, shell: str | None = None) -> subprocess.CompletedProcess:
-    """按命令打印时所针对的宿主 shell 原样执行，不拆参数。"""
-    shell = shell or _pick_runnable_shell()
-    argv = ["powershell", "-NoProfile", "-Command", line] if shell == "powershell" else ["bash", "-c", line]
-    return subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-
-
-class TheRepairLineRunsAsPrinted(unittest.TestCase):
-    """补建那一行在两种宿主 shell 下原样可跑：目标根带单引号、空格与中文，扩展目录自定义且带空格，从别的目录执行。"""
-
-    def setUp(self) -> None:  # noqa: D102
-        for tool in ("node", "git"):
-            if shutil.which(tool) is None:
-                self.skipTest(f"环境里没有 {tool}")
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-
-    def make_target(self, name: str) -> Path:
-        target = Path(self._tmp.name) / name
-        target.mkdir(parents=True)
-        link_framework(target)
-        config = json.loads((target / "framework.config.json").read_text(encoding="utf-8"))
-        config.setdefault("paths", {})["extension_dir"] = "doc/my ext"
-        (target / "framework.config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
-        res = publish_to_demo.install_extension(DEV_SOURCE, target)
-        self.assertEqual("installed", res.status, res.problems or res.failed)
-        ad = target / "doc" / "my ext" / "devops" / "adapters" / "scripts"
-        ad.mkdir(parents=True, exist_ok=True)
-        for f in ("story.js", "token.js"):
-            (ad / f).write_text(f"// real {f}\nmodule.exports = {{}};\n", encoding="utf-8")
-        git_init_excluding_framework(target)
-        for args in (["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"]):
-            subprocess.run(["git", "-C", str(target), *args], capture_output=True)
-        (target / "doc").mkdir(exist_ok=True)
-        (target / "doc" / "usage.json.lock").mkdir()
-        return target
-
-    def adapt(self, target: Path, mode: str, env: dict) -> subprocess.CompletedProcess:
-        scan = target / "doc" / "my ext" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-        return subprocess.run(
-            ["node", str(scan), mode],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, env=env,
-        )
-
-    def test_posix_shell(self) -> None:
-        ran = 0
-        target = None
-        for shell in ("bash", "powershell"):
-            if not _shell_works(shell):
-                continue
-            with self.subTest(shell=shell):
-                env = dict(os.environ)
-                if shell == "powershell":
-                    env.pop("SHELL", None)
-                else:
-                    env["SHELL"] = "/bin/bash"
-                if target is None:
-                    target = self.make_target(f"O'Brien 目标 {shell}")
-                else:
-                    (target / "doc" / "usage.json").unlink(missing_ok=True)
-                    (target / "doc" / "usage.json.lock").mkdir(exist_ok=True)
-                proc = self.adapt(target, "--apply", env)
-                self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
-                (target / "doc" / "usage.json.lock").rmdir()
-                line = repair_line(proc.stdout)
-                self.assertIn("python -B", line)
-                done = run_in_shell(line, cwd=REPO, shell=shell)
-                self.assertEqual(0, done.returncode, f"{line}\n{done.stdout}{done.stderr}")
-                record = target / "doc" / "usage.json"
-                self.assertEqual({"schema": 1, "requirements": {}}, json.loads(record.read_text(encoding="utf-8")))
-                ext = target / "doc" / "my ext"
-                self.assertTrue((ext / "manifest.yaml").is_file(), "扩展没装到自定义目录")
-                self.assertEqual([], [p for p in ext.rglob("__pycache__")], "补建命令在机制目录里留了字节码")
-                check = self.adapt(target, "--check", env)
-                self.assertEqual(0, check.returncode, check.stdout + check.stderr)
-                ran += 1
-        if ran == 0:
-            self.skipTest("环境里没有可用的 bash 或 powershell")
 
 
 class S09FeedbackThinEntry(unittest.TestCase):

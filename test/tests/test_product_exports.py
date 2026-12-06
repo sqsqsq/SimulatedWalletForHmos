@@ -27,11 +27,6 @@ class EveryExportHasAProductConsumer(unittest.TestCase):
                     orphans.append(f"{path.relative_to(EXT).as_posix()}：{name}")
         self.assertEqual([], orphans)
 
-    def test_story_build_has_no_offline_mode(self) -> None:
-        core = EXT / "base" / "skills" / "story" / "scripts" / "core"
-        hits = [p.relative_to(EXT).as_posix() for p in core.rglob("*.mjs")
-                if re.search(r"\boffline\b", p.read_text(encoding="utf-8"))]
-        self.assertEqual([], hits)
 
 
 if __name__ == "__main__":

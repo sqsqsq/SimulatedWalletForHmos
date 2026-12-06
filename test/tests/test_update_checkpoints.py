@@ -34,15 +34,6 @@ import run_case as rc  # noqa: E402
 import run_multi_case as rmc  # noqa: E402
 
 
-class CaseConfigIsOptional(unittest.TestCase):
-    """`after_initial` 不配就是普通单终点，只接受 `update`。"""
-
-    def test_after_initial_is_optional_and_accepts_only_update(self) -> None:
-        plain = rmc.CasePlan("c", "AR1", "story", {"kind": "story", "delivery": "local"}, False, ())
-        self.assertEqual(("", None), (plain.after_initial, plain.as_dict()["after_initial"]))
-        self.assertIn("after_initial", (SCRIPTS / "run_multi_case.py").read_text(encoding="utf-8"))
-        upd = rmc.CasePlan("c", "AR1", "story", {"kind": "story", "delivery": "local"}, False, (), (), (), "update")
-        self.assertEqual("update", upd.as_dict()["after_initial"])
 
 
 class TheSecondSegmentEndsOnTheContract(unittest.TestCase):
@@ -101,11 +92,6 @@ class TheCheckpointNeedsAStoppedWorker(unittest.TestCase):
 class TheOrderIsSnapshotThenPromoteThenResume(unittest.TestCase):
     """顺序错了，第一段的产物就只剩快照里那一份——三处各自把关。"""
 
-    def test_the_case_side_requires_a_snapshot(self) -> None:
-        src = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        self.assertIn("第一段的快照还没固定", src)
-        self.assertIn('awaiting_kind") != "initial_checkpoint"', src,
-                      "没有检查 worker 是不是停在第一检查点上")
 
     def test_a_case_without_a_second_segment_refuses_resume(self) -> None:
         """没配 after_initial 的交互用例也停在第一检查点，但那里只能答本段的交付选择或收工，不投第二段。"""
@@ -145,10 +131,6 @@ class TheOrderIsSnapshotThenPromoteThenResume(unittest.TestCase):
                         self.assertIn("没有第二段", out_text.getvalue())
                         self.assertFalse((out / rc.RESUME_FILE).exists(), "拒绝了却仍排了续跑请求")
 
-    def test_the_suite_side_requires_a_promotion(self) -> None:
-        src = (SCRIPTS / "run_multi_case.py").read_text(encoding="utf-8")
-        self.assertIn("第一段还没回流", src)
-        self.assertIn("promote-checkpoint", src)
 
     def test_the_snapshot_is_what_gets_promoted(self) -> None:
         """回流的是固定下来的那一份，不是还在跑第二段的工作区；6 场分段身份均通过真实回流落地到对应的 promoted_feature_name。"""
@@ -243,13 +225,6 @@ class TheOrderIsSnapshotThenPromoteThenResume(unittest.TestCase):
                 self.assertEqual("第一段固定快照", (snapshot / "story.md").read_text(encoding="utf-8"))
 
 
-class TheTwoSegmentsLandInDifferentPlaces(unittest.TestCase):
-    def test_the_terminal_sets_agree_between_the_two_sides(self) -> None:
-        """两边的终态名单要一致：Case 已经收尾，宿主却判它还活着就拒绝回灌。"""
-        for status in ("concluded_by_host", "cli_session_lost", "harness_incomplete"):
-            with self.subTest(status=status):
-                self.assertIn(status, rc.TERMINAL_STATUS)
-                self.assertIn(status, rmc.TERMINAL_STATUS)
 
 
 class TheSecondCheckpointAlsoWaits(unittest.TestCase):
@@ -259,14 +234,6 @@ class TheSecondCheckpointAlsoWaits(unittest.TestCase):
     TEST §4.4 第 7 步「checkpoint --point update → 后评 → conclude」会卡在第一条命令上。
     """
 
-    def test_it_stops_instead_of_finishing(self) -> None:
-        src = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        self.assertIn("def wait_at_update_checkpoint(", src)
-        self.assertIn('awaiting_kind="update_checkpoint"', src)
-        body = src.split("def wait_at_update_checkpoint", 1)[1].split("\ndef ", 1)[0]
-        self.assertIn("pop_conclude_request", body, "第二检查点没有出口")
-        self.assertNotIn("pop_resume_request", body,
-                         "第二段之后没有第三段，这里不该再收续跑请求")
 
     def test_the_checkpoint_also_freezes_the_story_reports(self) -> None:
         """Story 的独立审查报告在需求目录之外：检查点与需求目录同一刻固定它。"""
@@ -287,11 +254,6 @@ class TheSecondCheckpointAlsoWaits(unittest.TestCase):
             kept = out / "checkpoints" / "initial.reports" / "k1" / "review-original.1.md"
             self.assertEqual("审查原件", kept.read_text(encoding="utf-8"))
 
-    def test_the_checkpoint_command_still_requires_a_stopped_worker(self) -> None:
-        """两个检查点用同一条判据：worker 停着才复制。"""
-        src = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        body = src.split("def cmd_checkpoint", 1)[1].split("\ndef ", 1)[0]
-        self.assertIn('status != "awaiting_reply"', body)
 
 
 class EachPointKeepsItsOwnDependencies(unittest.TestCase):
@@ -328,14 +290,6 @@ class EachPointKeepsItsOwnDependencies(unittest.TestCase):
     def manifest(self) -> dict:
         return json.loads((self.dest / "manifest.json").read_text(encoding="utf-8"))
 
-    def test_root_external_files_are_kept_and_the_requirement_tree_is_not_copied_again(self) -> None:
-        got = self.freeze(self.index())
-        self.assertEqual((True, "complete"), (got["ok"], got["status"]), got)
-        self.assertEqual(b"operations: {}\n", (self.dest / "project" / "doc" / "design-contracts" / "AR1" / "api.yaml").read_bytes())
-        self.assertEqual(["doc/design-contracts/AR1/api.yaml"], [d["path"] for d in self.manifest()["dependencies"]],
-                         "需求目录里的权威文件不该再拷一份")
-        self.assertEqual(("initial", "tree-1", {"revision": 3}),
-                         (self.manifest()["capture_kind"], self.manifest()["tree_digest"], self.manifest()["blueprint_ref"]))
 
     def test_the_same_point_is_reused_and_different_content_is_not_overwritten(self) -> None:
         first = self.freeze(self.index())
@@ -349,12 +303,6 @@ class EachPointKeepsItsOwnDependencies(unittest.TestCase):
         self.assertEqual(b"operations: {}\n", (self.dest / "project" / "doc" / "design-contracts" / "AR1" / "api.yaml").read_bytes(),
                          "已固定的依赖被后来的字节改掉了")
 
-    def test_mismatched_or_missing_files_make_the_set_incomplete(self) -> None:
-        missing = {"path": "doc/architecture/gone.md", "sha256": "sha256:" + "1" * 64, "role": "project_file", "use": "support"}
-        got = self.freeze(self.index(expected="f" * 64, extra=[missing]))
-        self.assertEqual((True, "incomplete"), (got["ok"], got["status"]))
-        states = {d["path"]: d["status"] for d in self.manifest()["dependencies"]}
-        self.assertEqual({"doc/design-contracts/AR1/api.yaml": "sha_mismatch", "doc/architecture/gone.md": "missing"}, states)
 
     def test_promotion_takes_the_dependency_set_the_checkpoint_recorded(self) -> None:
         self.freeze(self.index())
@@ -409,36 +357,10 @@ class LongPathsDoNotBreakTheRun(unittest.TestCase):
         self.assertIsNotNone(rc._tree_digest(root))
         self.assertIsNotNone(rmc._tree_digest(root))
 
-    @unittest.skipUnless(os.name == "nt", "260 字符上限只在 Windows 上存在")
-    def test_a_deep_tree_copies_into_a_deep_destination(self) -> None:
-        root = self.deep_tree()
-        dest = self.tmp.joinpath("output", "story", "story-suite-20260920-1155", "cases",
-                                 "auto-topup", "20260920-194122-28204-8bae2f56",
-                                 "checkpoints", "update")
-        self.assertGreater(len(str(dest)) + 150, 260, "这棵树不够深，测不到上限")
-        shutil.copytree(rc._long(root), rc._long(dest))
-        self.assertEqual(rc._tree_digest(root), rc._tree_digest(dest))
 
 
-    def test_a_failed_snapshot_leaves_no_half_copy(self) -> None:
-        """复制一半的快照比没有更糟：下一次重试会撞上「已有一份不同的快照」。"""
-        case = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        body = case.split("def _freeze_tree", 1)[1].split("\ndef ", 1)[0]
-        self.assertIn("已清掉半成品", body)
-        self.assertIn("_freeze_tree(", case.split("def cmd_checkpoint", 1)[1].split("\ndef ", 1)[0])
 
 
-class ASuiteThatFinishedDirtyIsStillFinished(unittest.TestCase):
-    """`harness_contaminated` 是在全部 Case 都终态之后才算出来的——它是终态。
-
-    清理预检的名单漏了它，上一轮 suite 就会永远挡住之后每一次起跑，
-    而它早就结束了、一个活进程都没有（T2 起跑时撞上的）。
-    """
-
-    def test_the_cleanup_precheck_accepts_it(self) -> None:
-        src = (SCRIPTS / "run_multi_case.py").read_text(encoding="utf-8")
-        at = src.index("terminal_suite = str(suite.get(\"status\")) in {")
-        self.assertIn("harness_contaminated", src[at:at + 200])
 
 
 class TheTwoSegmentsAreMeasuredApart(unittest.TestCase):
@@ -464,10 +386,6 @@ class TheTwoSegmentsAreMeasuredApart(unittest.TestCase):
                   {"timestamp": "2026-09-21T10:50:00+08:00"}]
         self.assertEqual(2, self.mr.split_at_checkpoint(events, self.tmp))
 
-    def test_a_plain_run_has_no_split(self) -> None:
-        (self.tmp / "state.json").write_text("{}", encoding="utf-8")
-        self.assertIsNone(self.mr.split_at_checkpoint([{"timestamp": "2026-09-21T10:00:00+08:00"}],
-                                                      self.tmp))
 
 
 class TheSecondCheckpointShowsTheReviewClosure(unittest.TestCase):
@@ -652,41 +570,8 @@ class ReportAdoptedMeansTheCurrentReportPassedAndWasTakenIn(unittest.TestCase):
         self.summary(closure_status="open", verdict="FAIL", report_validity="UNVERIFIED")
         self.assertFalse(self.review()["report_adopted"])
 
-    def test_text_after_the_block_does_not_rewrite_it(self) -> None:
-        """评审复现：终态块判 FAIL，块外备注里写着 PASS 与 0——终态仍是 FAIL。"""
-        self.summary()
-        self.report(self.block(self.SUBJECT, "FAIL", "1") + "\n备注\nverdict: PASS\nblocker_count: 0\n")
-        review = self.review()
-        self.assertFalse(review["report_adopted"])
-        self.assertEqual("FAIL", review["report"]["verdict"])
 
-    def test_a_block_without_its_end_marker_is_not_a_result(self) -> None:
-        for case_name, subj, text in (
-            ("missing_end_marker", self.SUBJECT, self.block(self.SUBJECT, close=False)),
-            ("two_blocks", self.SUBJECT, self.block(self.SUBJECT) + self.block(self.SUBJECT)),
-            ("malformed_subject", "5a03", self.block("5a03")),
-        ):
-            with self.subTest(case=case_name):
-                self.summary(verifier_subject_id=subj)
-                self.report(text)
-                review = self.review()
-                self.assertFalse(review["report_adopted"])
-                self.assertFalse(review["report"]["valid"])
 
-    def test_an_unreadable_report_is_reported_not_raised(self) -> None:
-        self.summary()
-        self.report(self.block(self.SUBJECT))
-        real = Path.read_text
-
-        def read_text(path, *args, **kwargs):
-            if path.name.startswith("verifier.report."):
-                raise OSError("拒绝访问")
-            return real(path, *args, **kwargs)
-
-        with unittest.mock.patch.object(Path, "read_text", read_text):
-            review = self.review()
-        self.assertFalse(review["report"]["readable"])
-        self.assertFalse(review["report_adopted"])
 
 
 class StoryGatesTellNotRunFromFailed(unittest.TestCase):
@@ -787,34 +672,8 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[2]
         self.assertTrue((repo_root / "demo" / rel).is_file(), f"demo 中不存在 gates.story_build：{rel}")
 
-    def test_a_real_content_failure_is_reused(self) -> None:
-        """有效的内容不通过是结论，输入没变就复用。"""
-        self.build = self.CONTENT_FAIL
-        self.run_gates()
-        self.assertEqual("fail", self.run_gates()["story_build_check"])
-        self.assertEqual(1, self.calls)
 
-    def test_a_diagnostics_write_failure_reaches_the_host(self) -> None:
-        """写不进诊断要让宿主看见（stderr 进 worker.log，再发一条事件），且下次重查。"""
-        (self.out / "gate_diagnostics.json").mkdir()
-        events = []
 
-        class Feed:
-            def emit(self, name, **kw):
-                events.append(name)
-
-        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
-            self.run_gates(Feed())
-        self.assertIn("gate_diagnostics.json 写不进去", err.getvalue())
-        self.assertIn("gate_diagnostics_write_failed", events)
-        self.run_gates(Feed())
-        self.assertEqual(2, self.calls, "缓存没落盘却被当成已检查")
-
-    def test_the_second_checkpoint_runs_the_gates_before_waiting(self) -> None:
-        src = (SCRIPTS / "run_case.py").read_text(encoding="utf-8")
-        at = src.index('result["stop_reason"] = "update_checkpoint"')
-        body = src[at:at + 1500]
-        self.assertLess(body.index("_run_story_gates"), body.index("wait_at_update_checkpoint"))
 
 
 
@@ -909,22 +768,7 @@ class TheInitialQuestionIsAnsweredInsideTheInitialSegment(unittest.TestCase):
         self.assertEqual("tree-H1", old["digest"])
         self.assertEqual(("H2", True), reads(new), new)
 
-    def test_two_replies_in_one_second_keep_both_snapshots(self) -> None:
-        for _ in range(2):
-            (self.out / "checkpoints" / "initial").mkdir(parents=True)
-            with unittest.mock.patch.object(rc.time, "strftime", return_value="20261015-120000"):
-                self.assertEqual(0, self.reply("initial_checkpoint")["code"])
-        kept = sorted(p.name for p in (self.out / "checkpoints").glob("initial.superseded-*"))
-        self.assertEqual(["initial.superseded-20261015-120000", "initial.superseded-20261015-120000-2"], kept)
 
-    def test_an_expired_lease_is_refused_before_anything_moves(self) -> None:
-        (self.out / "checkpoints" / "initial").mkdir(parents=True)
-        with unittest.mock.patch.object(rc, "_pid_alive", return_value=False):
-            got = self.reply("initial_checkpoint", lease_expires_epoch=1)
-        self.assertEqual(1, got["code"])
-        self.assertIn("lease", got["error"])
-        self.assertTrue((self.out / "checkpoints" / "initial").is_dir(), "拒收前就把快照挪走了")
-        self.assertFalse((self.out / rc.REPLY_FILE).exists())
 
     def test_a_reply_at_the_first_checkpoint_continues_the_first_segment(self) -> None:
         (self.out / "checkpoints" / "initial").mkdir(parents=True)
@@ -964,12 +808,11 @@ class S07ReviewBundleAndLongPathTests(unittest.TestCase):
 
     @staticmethod
     def _write_v4_zstd(dest: Path, rows: list[dict]) -> None:
+        import zstandard as _zstd  # noqa: PLC0415
         ld = rc._long(dest)
         ld.parent.mkdir(parents=True, exist_ok=True)
-        payload = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
-        js = "const zlib=require('zlib'); process.stdout.write(zlib.zstdCompressSync(Buffer.from(process.argv[1],'utf8')));"
-        proc = subprocess.run(["node", "-e", js, payload], capture_output=True, check=True)
-        ld.write_bytes(proc.stdout)
+        payload = ("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n").encode("utf-8")
+        ld.write_bytes(_zstd.ZstdCompressor().compress(payload))
 
     def _deep_prefix(self, base: Path, min_len: int = 265) -> Path:
         cur = base

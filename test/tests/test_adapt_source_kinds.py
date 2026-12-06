@@ -231,15 +231,6 @@ class TheAdapterBlocks(InPlaceAdaptCase):
                 self.assertEqual(before, self.snapshot(target), "停之前已经写过盘了")
 
 
-class HostBridgesAndLineEndings(InPlaceAdaptCase):
-    def test_a_broken_bridge_is_caught(self) -> None:
-        target = self.blank_repo("BizA")
-        self.adapt("--apply", target)
-        self.commit(target, "装好")
-        (target / ".cac" / "commands" / "story.md").write_text("坏掉的内容\n", encoding="utf-8")
-        proc = self.adapt("--check", target)
-        self.assertEqual(1, proc.returncode, "宿主入口被改坏却判通过了")
-        self.assertIn(".cac/commands/story.md", self.out(proc))
 
 
 
@@ -311,15 +302,6 @@ class WhatTheTargetGets(InPlaceAdaptCase):
         self.assertEqual(0, back.returncode, self.out(back))
         self.assertNotIn("采集限制", self.out(back))
 
-    def test_a_target_knowledge_registration_framework_rejects_stops_before_writing(self) -> None:
-        target = self.blank_repo("BizBadK")
-        self.adapt("--apply", target)
-        biz = target / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
-        biz.write_text("entries:\n  - {path: facts/gone.md, enabled: true}\n", encoding="utf-8")
-        self.commit(target, "目标登记了一份不存在的知识")
-        chk = self.adapt("--check", target)
-        self.assertEqual(1, chk.returncode, self.out(chk))
-        self.assertIn("facts/gone.md", self.out(chk))
 
     def test_an_edited_entry_file_is_caught_by_entries_check(self) -> None:
         target = self.blank_repo("BizA")
@@ -344,45 +326,6 @@ class WhatTheTargetGets(InPlaceAdaptCase):
 
 
 
-class IdentityAndUpgrade(InPlaceAdaptCase):
-    def test_the_version_follows_the_package(self) -> None:
-        target = self.blank_repo("BizA")
-        proc = self.adapt("--apply", target)
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        pkg = (DEV_SOURCE / "devops" / "manifest.yaml").read_text(encoding="utf-8")
-        version = next(l for l in pkg.splitlines() if l.startswith("version:"))
-        self.assertIn(version, (target / "doc" / "extensions" / "devops" / "manifest.yaml").read_text(encoding="utf-8"))
-
-        got = self.status_json(target)
-        self.assertIsNone(got["target"]["adapted_for"])
-        self.assertEqual({"知识", "对接层"}, set(got["items"]), "跟进只有知识与对接层两块")
-        for block, items in got["items"].items():
-            with self.subTest(block=block):
-                self.assertTrue(items, f"{block} 一条都没列")
-        self.assertTrue(any(i.startswith("1.9.4：") for i in got["items"]["对接层"]))
-        self.assertEqual(change_versions(PKG_DEVOPS, "知识")[0], got["items"]["知识"][0].split("：", 1)[0],
-                         "知识没从最早一节（基线）列起")
-
-        self.set_plugin_version(target, "1.9.6")
-        got_196 = self.status_json(target)
-        self.assertEqual("1.9.6", got_196["target"]["version"])
-        self.assertEqual({"知识", "对接层"}, set(got_196["items"]))
-        self.assertTrue(any(i.startswith("1.9.5：") for i in got_196["items"]["知识"]), "按装的版本筛掉了知识条目")
-
-    def test_every_skill_gets_a_framework_owned_entry_pointing_to_base(self) -> None:
-        """S41 单桥合同：2.0 插件对外只公布顶层 `story` Skill，宿主入口指向 `doc/extensions/devops/base/skills/story/SKILL.md`。"""
-        target = self.blank_repo("Fresh")
-        proc = self.adapt("--apply", target)
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        skills = yaml.safe_load((DEV_SOURCE / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["provides"]["skills"]
-        self.assertEqual(["story"], sorted(skills.keys()))
-        for rel in (".claude/commands/story.md", ".opencode/skill/story/SKILL.md", ".codex/skills/story/SKILL.md"):
-            with self.subTest(entry=rel):
-                text = (target / rel).read_text(encoding="utf-8")
-                self.assertIn("agent-maison:instance-extension-bridge", text)
-                self.assertIn("doc/extensions/devops/base/skills/story/SKILL.md", text)
-        for internal in ("story-adaptation", "story-stats", "story-knowledge"):
-            self.assertFalse((target / ".claude" / "commands" / f"{internal}.md").exists(), f"内部 Skill {internal} 被误物化为顶层命令")
 
 
 

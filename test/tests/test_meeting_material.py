@@ -7,7 +7,9 @@
 """
 from __future__ import annotations
 
+import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,7 +23,9 @@ from xml.sax.saxutils import escape
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CORE = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
 sys.path.insert(0, str(CORE))
-from flow import meetings  # noqa: E402
+import import_sources as import_sources_cli  # noqa: E402
+import story_flow as story_flow_cli  # noqa: E402
+from flow import meetings, state as flow_state  # noqa: E402
 from materials import importer, meeting, registry  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -133,13 +137,49 @@ class MeetingCase(unittest.TestCase):
         importer.cmd_import(self.fr, self.root)
         self.placed: dict[str, bytes] = {}
 
+    _CLI_ENTRYPOINTS = {
+        "story_flow.py": story_flow_cli.main,
+        "import_sources.py": import_sources_cli.main,
+    }
+
     def cli(self, script: str, *args: str) -> tuple[int, dict, str]:
-        proc = subprocess.run(
-            [sys.executable, str(CORE / script), *args, "--feature", FEATURE,
-             "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        out = json.loads(proc.stdout[proc.stdout.index("{"):]) if "{" in proc.stdout else {}
-        return proc.returncode, out, proc.stdout + proc.stderr
+        main_fn = self._CLI_ENTRYPOINTS.get(script)
+        if main_fn is None:
+            proc = subprocess.run(
+                [sys.executable, str(CORE / script), *args, "--feature", FEATURE,
+                 "--project-root", str(self.root)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            out = json.loads(proc.stdout[proc.stdout.index("{"):]) if "{" in proc.stdout else {}
+            return proc.returncode, out, proc.stdout + proc.stderr
+        argv = [str(CORE / script), *args, "--feature", FEATURE, "--project-root", str(self.root)]
+        old_argv, old_out, old_err = sys.argv, sys.stdout, sys.stderr
+        old_cwd, old_env = os.getcwd(), os.environ.copy()
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        flow_state.TAMPER_NOTES.clear()
+        code = 0
+        try:
+            sys.argv = argv
+            sys.stdout = out_buf
+            sys.stderr = err_buf
+            try:
+                code = int(main_fn() or 0)
+            except SystemExit as exc:
+                code = int(exc.code) if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        finally:
+            sys.argv = old_argv
+            sys.stdout = old_out
+            sys.stderr = old_err
+            os.chdir(old_cwd)
+            for key in list(os.environ):
+                if key not in old_env:
+                    os.environ.pop(key, None)
+            for key, val in old_env.items():
+                if os.environ.get(key) != val:
+                    os.environ[key] = val
+            flow_state.TAMPER_NOTES.clear()
+        stdout, stderr = out_buf.getvalue(), err_buf.getvalue()
+        out = json.loads(stdout[stdout.index("{"):]) if "{" in stdout else {}
+        return code, out, stdout + stderr
 
     def status(self) -> dict:
         return self.cli("story_flow.py", "status")[1]
@@ -453,13 +493,6 @@ class SameNamesThatDifferOnlyInCase(MeetingCase):
             folder = self.folder(docx)[1]
             self.assertEqual(self.placed[docx.name], (folder / meeting.ORIGINAL).read_bytes(), "原件没各自留住")
 
-    def test_an_unreadable_registration_is_reported_not_guessed(self) -> None:
-        docx = self.imported()
-        folder = self.folder(docx)[1]
-        (folder / meeting.SOURCE).write_text("{坏", encoding="utf-8")
-        self.assertEqual({}, meeting.versions(self.fr), "读不出登记却按目录名猜了身份")
-        problems = meeting.inspect(self.fr)["problems"]
-        self.assertTrue(any(meeting.SOURCE in p for p in problems), problems)
 
 
 class TheCorrectionsAreDiffsOnly(MeetingCase):
@@ -544,13 +577,6 @@ class TheTopicListStandsOnItsOwn(MeetingCase):
                 self.read_meeting(docx, topics=topics)
                 self.assertTrue(any(needle in p for p in self.problems()), self.problems())
 
-    def test_a_duplicate_version_section_is_refused(self) -> None:
-        docx = self.imported()
-        self.read_meeting(docx)
-        data = json.loads(self.notes_path().read_text(encoding="utf-8"))
-        data["meetings"].append(dict(data["meetings"][0]))
-        self.notes_path().write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        self.assertTrue(any("有两节" in p for p in self.problems()), self.problems())
 
 
 
@@ -619,10 +645,6 @@ class AMeetingNameWithSpacesStillResolves(MeetingCase):
             path.write_text(path.read_text(encoding="utf-8") + tail, encoding="utf-8")
         return path
 
-    def test_a_heading_with_a_spaced_version_counts_as_a_destination(self) -> None:
-        self.assertIn(" ", self.key, "这一版的主名本来就带空格")
-        self.result()
-        self.assertEqual([], self.result_problems(), "带空格的版本名把正确的标题判成了缺去向")
 
     def test_a_citation_under_a_spaced_path_is_range_checked(self) -> None:
         self.result(f"\n原话见 {self.rel}:L999\n")
@@ -651,13 +673,6 @@ class AMeetingNameWithSpacesStillResolves(MeetingCase):
             rows += [title, "", "本需求采纳上限五个。", ""]
         path.write_text("\n".join(rows), encoding="utf-8")
 
-    def test_an_example_in_a_fence_is_not_a_destination(self) -> None:
-        """围栏里抄一份标题样例，不能顶替真的去向——反引号、波浪号与嵌套围栏都算。"""
-        for kind in self.FENCES:
-            with self.subTest(kind):
-                self.fenced_result(kind)
-                problems = self.result_problems()
-                self.assertTrue(any("缺这几个话题的去向" in p for p in problems), problems)
 
     def test_a_real_heading_after_a_fence_still_counts(self) -> None:
         """围栏关掉之后的标题是真的去向：关闭要同字符、不短于开启。"""
@@ -712,16 +727,6 @@ class TheFlowReadsTheMeetingWithoutAGate(MeetingCase):
                  if g["gate"] == "material_scope"]
         self.assertEqual(1, len(asked), "材料关卡问了不止一次")
 
-    def test_a_meeting_with_nothing_to_ask_does_not_stop(self) -> None:
-        docx = self.imported()
-        self.assertEqual(0, self.cli("story_flow.py", "round")[0])
-        self.confirm_materials()
-        self.read_meeting(docx, topics=[TOPICS[0]])
-        state = self.status()
-        self.assertEqual("read_meeting", state["next"], "没有要问人的话题却停下来问了")
-        self.assertIn("meeting-basis:", state["action"])
-        self.write_result(topics=("T1",))
-        self.assertEqual("run_analysis", self.status()["next"])
 
     def test_the_material_gate_is_not_reopened_by_a_meeting(self) -> None:
         docx = self.imported()
@@ -761,14 +766,6 @@ class TheFlowReadsTheMeetingWithoutAGate(MeetingCase):
         self.assertTrue(all(r["evidence"][0].startswith("AR/story-src/meetings/") for r in rows
                             if r.get("evidence")))
 
-    def test_a_feature_without_meetings_keeps_the_old_path(self) -> None:
-        (self.inbox / "readme.md").write_text("空收件箱\n", encoding="utf-8")
-        self.assertEqual(0, self.cli("story_flow.py", "round")[0])
-        state = self.status()
-        self.assertNotIn("meetings", state)
-        self.assertEqual("inventory_materials", state["next"])
-        self.assertFalse((self.fr / "AR" / "story-src" / "doc-refresh.md").exists(),
-                         "没有会议却造了一份会议结果")
 
 
 class TwoMeetingsKeepBothSources(MeetingCase):

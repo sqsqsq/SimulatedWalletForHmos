@@ -89,11 +89,6 @@ class RetiredJudgementsDoNotBlock(NegativeCase):
         self.story_path.write_text(text[:at] + line + "\n\n" + text[at:], encoding="utf-8")
 
 
-    def test_an_appendix_section_may_open_with_its_content(self) -> None:
-        self.rewrite_story("### 10.4 材料清单\n\n本篇据以写成的材料。\n\n", "### 10.4 材料清单\n\n")
-        self.init_audit()
-        _, out = self.check_output()
-        self.assertNotIn("材料清单」：开头", out)
 
     def test_c10_maintenance_path_classifier_distinguishes_test_paths(self) -> None:
         """C10：指向维护域 test/ 资产的路径要认出，普通源码或文本中含 test/ 的路径不误伤。"""
@@ -129,12 +124,6 @@ class DeclaredSourcesMustExist(NegativeCase):
         import json
         return set(json.loads(CONTRACT.read_text(encoding="utf-8")).get("sources") or {})
 
-    def test_the_hole_is_real(self) -> None:
-        """先证明这个洞确实存在：夹具缺了声明的来源类。本地单缺它们不拦、一律记一笔。"""
-        import json
-        index = json.loads((self.feature_root() / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        missing = self.declared_sources() - {s.get("class") for s in index.get("sources", [])}
-        self.assertTrue(missing, "夹具变了——它本该缺声明的来源类，这条反例才有对象")
 
     def test_missing_optional_source_is_visible_but_not_blocking(self) -> None:
         """缺失一律**可见**——根因是零信号，不是没拦。

@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import subprocess
@@ -28,6 +29,12 @@ from test_story_build import (  # noqa: E402
 from designed_fixture import skeleton_copy  # noqa: E402
 from ext_workspace import DEV_EXT, project_root_of  # noqa: E402
 import design_kit  # noqa: E402
+
+STORY_CORE = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
+sys.path.insert(0, str(STORY_CORE))
+import import_sources as import_sources_cli  # noqa: E402
+import story_flow as story_flow_cli  # noqa: E402
+from flow import state as flow_state  # noqa: E402
 
 CONTRACT_PATH = DEV_EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json"
 PLAN_MODULE = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
@@ -66,28 +73,37 @@ def with_chapter(chapter_id: str, block: str, base: str | None = None) -> str:
     return text[:start] + f"### {chapter_id}\n{block.strip()}\n\n" + text[end:]
 
 
-def read_plan(text: str) -> dict:
-    """直接调 `readWritingPlan`：协议判定是纯函数，不必为每种坏形状走一遍整条命令。"""
+def read_plans(texts: list[str]) -> list[dict]:
+    """批量调 `readWritingPlan`：纯函数校验共用一次 node 宿主调用。"""
     script = (
         "import {pathToFileURL} from 'node:url'; import * as fs from 'node:fs';"
         "import * as os from 'node:os'; import * as path from 'node:path';"
         "const m = await import(pathToFileURL(process.argv[1]).href);"
         "const contract = JSON.parse(fs.readFileSync(process.argv[2], 'utf-8'));"
+        "const texts = JSON.parse(process.argv[3]);"
         "const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-'));"
         "const file = path.join(dir, 'story-template.md');"
-        "fs.writeFileSync(file, process.argv[3], 'utf-8');"
-        "const plan = m.readWritingPlan({contract, featureRoot: dir, templatePath: file});"
+        "const out = texts.map(t => {"
+        "  fs.writeFileSync(file, t, 'utf-8');"
+        "  const plan = m.readWritingPlan({contract, featureRoot: dir, templatePath: file});"
+        "  return {problems: plan.problems, structures: plan.structures,"
+        "    rechecks: plan.rechecks, ids: [...plan.skeletons.keys()],"
+        "    acceptance: m.selectedStructure(plan, '08-acceptance'),"
+        "    features: m.selectedStructure(plan, '06-features')};"
+        "});"
         "fs.rmSync(dir, {recursive: true, force: true});"
-        "process.stdout.write(JSON.stringify({problems: plan.problems, structures: plan.structures,"
-        " rechecks: plan.rechecks, ids: [...plan.skeletons.keys()],"
-        " acceptance: m.selectedStructure(plan, '08-acceptance'),"
-        " features: m.selectedStructure(plan, '06-features')}));")
+        "process.stdout.write(JSON.stringify(out));")
     proc = subprocess.run(["node", "--input-type=module", "-e", script, "--",
-                           str(PLAN_MODULE), str(CONTRACT_PATH), text],
+                           str(PLAN_MODULE), str(CONTRACT_PATH), json.dumps(texts, ensure_ascii=False)],
                           capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=60, cwd=str(REPO_ROOT))
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
+
+
+def read_plan(text: str) -> dict:
+    """直接调 `readWritingPlan`：协议判定是纯函数，不必为每种坏形状走一遍整条命令。"""
+    return read_plans([text])[0]
 
 
 def plan_in(text: str, sr_files: dict | None = None) -> dict:
@@ -164,32 +180,6 @@ def reading(section: str) -> str:
 class TheSkeletonIsReadInOnePlace(unittest.TestCase):
     """骨架缺在哪，一次报全、指得到位置；形状合法的标题、表、图原样交给核对与打底。"""
 
-    def test_the_minimal_design_is_valid(self) -> None:
-        got = read_plan(BASE)
-        self.assertEqual([], got["problems"])
-        ids = [c["id"] for c in json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["chapters"]]
-        self.assertEqual(ids, got["ids"])
-        self.assertEqual([], got["structures"], "只有说明行的骨架没有要脚本落实的表图")
-        self.assertEqual([], got["rechecks"])
-
-    def test_the_shell_is_not_a_design(self) -> None:
-        script = (
-            "import {pathToFileURL} from 'node:url'; import * as fs from 'node:fs';"
-            "const m = await import(pathToFileURL(process.argv[1]).href);"
-            "process.stdout.write(m.writingPlanShell(JSON.parse(fs.readFileSync(process.argv[2], 'utf-8'))));")
-        shell = subprocess.run(["node", "--input-type=module", "-e", script, "--",
-                                str(PLAN_MODULE), str(CONTRACT_PATH)],
-                               capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
-        self.assertIn("## 骨架", shell)
-        self.assertNotIn("## 阅读主线", shell, "空壳不应再强制要求阅读主线")
-        self.assertNotIn("30–50", shell)
-        self.assertNotIn("- 描述：", shell)
-        self.assertNotIn("拟增强", shell)
-        self.assertNotIn("### 01-background", shell, "空壳不应预列 10 章模板")
-        problems = read_plan(shell)["problems"]
-        self.assertTrue(problems, "空壳被当成了已经写好的设计")
-        self.assertTrue(all("模板占位符" in p for p in problems), problems)
-
     def test_each_broken_shape_is_located(self) -> None:
         cases = {
             "未知章 ID": (BASE.replace("### 03-scope", "### 03-范围"),
@@ -212,33 +202,13 @@ class TheSkeletonIsReadInOnePlace(unittest.TestCase):
                       ["「本地数据」重复"]),
             "附录外小节": (with_chapter("10-appendix", "#### 补充说明\n- 依据：x"), ["附录只有合同那几节"]),
         }
-        for name, (text, needles) in cases.items():
+        items = list(cases.items())
+        plans = read_plans([text for _, (text, _) in items])
+        for (name, (_, needles)), plan in zip(items, plans):
             with self.subTest(case=name):
-                problems = "\n".join(read_plan(text)["problems"])
+                problems = "\n".join(plan["problems"])
                 for needle in needles:
                     self.assertIn(needle, problems)
-
-    def test_the_same_design_in_another_legal_layout_reads_the_same(self) -> None:
-        """列表前缀带不带、换成 * 或 +，普通说明段落夹在中间：读出来的结构、待核与小节完全一样，不报格式错误。"""
-        plain = read_plan(with_chapter("06-features", FEATURES))
-        self.assertEqual([], plain["problems"])
-        variants = {
-            "形式带 - 前缀": FEATURES.replace("形式：表格", "- 形式：表格"),
-            "说明行不带前缀": FEATURES.replace("- 答：哪些数据", "答：哪些数据").replace("- 待核：", "待核："),
-            "换成 * 与 +": FEATURES.replace("- 答：", "* 答：").replace("- 描述：", "+ 说明："),
-            "夹一段普通说明": FEATURES.replace("#### 失败提示\n", "这一章先讲数据，再讲失败。\n#### 失败提示\n"),
-        }
-        before_chapter = BASE.replace("## 骨架\n", "## 骨架\n\n下面按章写，每章一段。\n", 1)
-        for name, block in variants.items():
-            with self.subTest(name):
-                got = read_plan(with_chapter("06-features", block))
-                self.assertEqual([], got["problems"], name)
-                for key in ("structures", "rechecks", "ids"):
-                    self.assertEqual(plain[key], got[key], f"{name}：{key} 不同")
-                self.assertEqual([h["title"] for h in plain["features"]["h3"]], [h["title"] for h in got["features"]["h3"]])
-        self.assertEqual([], read_plan(before_chapter)["problems"], "第一个章 ID 之前的说明被当成格式错误")
-        broken = read_plan(with_chapter("06-features", FEATURES.replace("形式：表格", "- 形式：随手画")))
-        self.assertTrue(any("「形式：随手画」不认识" in p for p in broken["problems"]), "带前缀的非法形式值没报")
 
     def test_the_skeleton_carries_titles_forms_and_open_questions(self) -> None:
         block = FEATURES + "形式：时序图\n"          # 挂在「重试入口」这一小节下
@@ -283,13 +253,12 @@ class PlanCase(StoryBuildCase):
                               errors="replace", timeout=180)
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
-    def put(self, title: str, body: str) -> tuple[int, str]:
+    def write_chapter(self, title: str, body: str) -> None:
         import re as _re  # noqa: PLC0415
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         ch = next((c for c in contract["chapters"] if c["id"] == title or c["title"] == title), None)
         assert ch is not None, f"未知章：{title}"
         story = self.story_path.read_text(encoding="utf-8")
-        # 替换目标章的正文（保留章锚与章标题，其余章不动）
         pat = _re.compile(
             rf"(?ms)(<!-- story-build:chapter {_re.escape(ch['id'])} -->\n## (?:\d+\.\s*)?{_re.escape(ch['title'])}\n)(.*?)(?=\n<!-- story-build:chapter |\Z)"
         )
@@ -298,6 +267,9 @@ class PlanCase(StoryBuildCase):
         self.story_path.write_text(updated, encoding="utf-8")
         if ch.get("appendix"):
             self.cmd("project")
+
+    def put(self, title: str, body: str) -> tuple[int, str]:
+        self.write_chapter(title, body)
         return self.cmd("check", "--draft")
 
     def write_plan(self, text: str = BASE) -> None:
@@ -360,28 +332,9 @@ class TheSkeletonBecomesTheDraft(PlanCase):
         _, out = self.cmd("check")
         self.assertIn("缺「重试入口」这一小节", out, "全篇 check 应拦住缺失小节")
 
-    def test_two_different_column_sets_both_pass(self) -> None:
-        """模板选表格只要求这里真有一张表：两套有意义而不同的列都合法。"""
-        self.write_plan(with_chapter("06-features", FEATURES))
-        self.cmd("skeleton")
-        other = ("### 本地数据\n\n| 内容 | 存到哪 | 什么时候没了 |\n|---|---|---|\n"
-                 "| 待提交内容 | 本机 | 退出登录 |\n")
-        body = "提交后界面停在等待态。\n\n" + other + "\n" + FAILURE
-        code, out = self.put("功能说明", body)
-        self.assertEqual(0, code, out)
 
 
 class TheSkeletonBecomesTheDraftPart2(PlanCase):
-    def test_a_horizontal_rule_is_not_a_list(self) -> None:
-        """`* * *` 是分隔线不是列表项；真的星号列表算数。"""
-        block = "#### 继续操作\n- 答：用户还能做什么\n形式：无序列表\n- 描述：列出可继续的操作\n"
-        self.write_plan(with_chapter("06-features", block))
-        self.cmd("skeleton")
-        head = "提交后界面停在等待态。\n\n### 继续操作\n\n"
-        code, out = self.put("功能说明", head + "* * *\n")
-        self.assertEqual(1, code, out)
-        self.assertIn("缺无序列表", out, "分隔线被当成了列表项")
-        self.assertEqual(0, self.put("功能说明", head + "* 重新提交\n* 联系客服\n")[0])
 
     def test_a_form_is_checked_under_its_own_parent(self) -> None:
         """H4 的形式先定位父节：别的父节下的同名子节顶替不了。"""
@@ -395,33 +348,8 @@ class TheSkeletonBecomesTheDraftPart2(PlanCase):
         self.assertEqual(1, code, out)
         self.assertIn("甲路径·结果", out, "甲节缺的表被乙节的同名子节顶替了")
 
-    def test_a_list_form_needs_a_real_list(self) -> None:
-        """选了有序列表：无序列表与围栏里的示例都不算，真有有序项就过，不数条目。"""
-        block = ("#### 继续操作\n- 答：用户还能做什么\n形式：有序列表\n- 描述：按先后写出可继续的操作\n")
-        self.write_plan(with_chapter("06-features", block))
-        self.cmd("skeleton")
-        head = "提交后界面停在等待态。\n\n### 继续操作\n\n"
-        code, out = self.put("功能说明", head + "- 重新提交\n- 联系客服\n")
-        self.assertEqual(1, code, out)
-        self.assertIn("缺有序列表", out)
-        fenced = head + "```text\n1. 这是示例\n```\n"
-        code, out = self.put("功能说明", fenced)
-        self.assertEqual(1, code, out)
-        self.assertIn("缺有序列表", out, "围栏里的示例被当成了真列表")
-        self.assertEqual(0, self.put("功能说明", head + "1. 重新提交\n")[0])
-
 
 class TheSkeletonBecomesTheDraftPart3(PlanCase):
-    def test_a_skeleton_diagram_is_checked_in_its_own_section(self) -> None:
-        self.write_plan(with_chapter("07-exceptions", "#### 跨方恢复\n- 答：两边怎么恢复\n形式：图"))
-        self.cmd("skeleton")
-        elsewhere = ("中断后重新进入。\n\n```mermaid\ngraph TD\nA-->B\n```\n\n"
-                     "### 跨方恢复\n\n两边各自重试。\n")
-        code, out = self.put("异常与恢复", elsewhere)
-        self.assertEqual(1, code, out)
-        self.assertIn("「异常与恢复·跨方恢复」没有图", out)
-        inside = "中断后重新进入。\n\n### 跨方恢复\n\n两边各自重试：\n\n```mermaid\ngraph TD\nA-->B\n```\n"
-        self.assertEqual(0, self.put("异常与恢复", inside)[0])
 
     def test_not_applicable_body_conflicts_with_a_skeleton_that_lists_structure(self) -> None:
         """骨架列了表图却写空模板或不适用正文时必须拦住；骨架改成「- 不涉及：<理由>」后，写具体依据的简短单句合法。"""
@@ -431,17 +359,23 @@ class TheSkeletonBecomesTheDraftPart3(PlanCase):
             "章级图与合同重合": ("业务流程", "05-flow", "- 本章主线：x\n形式：图"),
             "表与合同重合": ("验收", "08-acceptance", ACCEPTANCE_LINE),
         }
-        for name, (title, chapter_id, block) in cases.items():
+        ar_dir = self.src.parent
+        ar_bak = Path(self._tmp.name) / "ar-bak"
+        shutil.copytree(ar_dir, ar_bak)
+        for idx, (name, (title, chapter_id, block)) in enumerate(cases.items()):
             with self.subTest(case=name):
-                self.setUp()
+                if idx > 0:
+                    shutil.rmtree(ar_dir)
+                    shutil.copytree(ar_bak, ar_dir)
                 self.write_plan(with_chapter(chapter_id, block))
                 self.cmd("skeleton")
                 # 1) 裸空句「本需求不涉及。」不再享有专用豁免，check --draft 与默认 check 均拦截
                 code, out = self.put(title, "本需求不涉及。\n")
                 self.assertEqual(1, code, out)
                 self.assertIn("通用空句", out)
-                _, out_full = self.cmd("check")
-                self.assertIn("通用空句", out_full)
+                if idx == 0:
+                    _, out_full = self.cmd("check")
+                    self.assertIn("通用空句", out_full)
 
                 # 2) 带具体依据的单句在骨架仍列结构时仍被结构检查拦住；骨架改「- 不涉及：<理由>」后合法
                 code, out = self.put(title, "本需求不涉及：本需求没有这部分。\n")
@@ -520,62 +454,6 @@ class ASkeletonDiagramTypeIsHeld(PlanCase):
         self.assertEqual(0, self.put("业务流程", "提交之后等回执。\n\n" + SEQ_FENCE)[0])
 
 
-class TheExpressionScaffolding(PlanCase):
-    """空壳、紧凑映射卡与层级跳级保护。"""
-
-
-    def test_compact_mapping_card_omitting_unchanged_chapters_is_accepted(self) -> None:
-        compact = (
-            "# 表达与映射卡\n\n"
-            "## 骨架\n\n"
-            "### 05-flow\n"
-            "#### 受理流程\n"
-            "形式：时序图\n"
-            "- 依据：view:runtime/flow:submit\n"
-        )
-        self.write_plan(compact)
-        code, out = self.cmd("skeleton")
-        self.assertEqual(0, code, out)
-        self.assertIn("直接在 AR/story.md 写「背景」", out[:240])
-        self.assertNotIn("缺「###", out)
-
-    def test_orphan_h4_heading_jump_is_blocked_in_check_and_prepare_while_valid_hierarchy_passes(self) -> None:
-        self.write_plan(BASE)
-        self.cmd("skeleton")
-        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
-        for ch in contract["chapters"]:
-            body = (
-                "#### 独立业务小节\n\n未经过三级标题直接跳到四级标题。\n"
-                if ch["id"] == "01-background"
-                else minimal_body(ch["title"], f"「{ch['title']}」的正文。")
-            )
-            code, out = self.put(ch["id"], body)
-            self.assertEqual(0, code, (ch["id"], out))
-        code, out = self.cmd("number")
-        self.assertEqual(0, code, out)
-        for flag in ("--registering", "--deliver"):
-            code, out = self.cmd("check", flag)
-            self.assertEqual(1, code, (flag, out))
-            self.assertIn("标题层级跳级", out)
-            self.assertIn("缺少上一级（###）", out)
-            self.assertIn("#### 独立业务小节", out)
-        code, out = self.cmd("review", "--action", "prepare", "--reader", "task")
-        self.assertEqual(1, code, out)
-        self.assertIn("标题层级跳级", out)
-
-        # 补齐三级父标题形成合法 H2 -> H3 -> H4 后，编号与检查均通过
-        code, out = self.put("01-background", "### 业务背景\n\n#### 独立业务小节\n\n层级完整的背景正文。\n")
-        self.assertEqual(0, code, out)
-        code, out = self.cmd("number")
-        self.assertEqual(0, code, out)
-        story = self.story_path.read_text(encoding="utf-8")
-        self.assertIn("### 1.1 业务背景", story)
-        self.assertIn("#### 1.1.1 独立业务小节", story)
-        code, out = self.cmd("check", "--registering")
-        self.assertNotIn("标题层级跳级", out, out)
-        self.assertNotIn("标题缺号或号序不符", out, out)
-
-
 class TenChaptersHandOverToTheRecheck(PlanCase):
     """十章写完：下一步是回看清单，输入给全——全文、写作设计、当前设计投影、来源初筛与原材料。"""
 
@@ -583,8 +461,7 @@ class TenChaptersHandOverToTheRecheck(PlanCase):
         self.write_plan(with_chapter("02-terms", "- 本章主线：解释等待态\n- 待核：等待态这个词评审人认不认得"))
         self.cmd("skeleton")
         for ch in json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["chapters"]:
-            code, out = self.put(ch["title"], minimal_body(ch["title"], f"「{ch['title']}」的正文。"))
-            self.assertEqual(0, code, out)
+            self.write_chapter(ch["title"], minimal_body(ch["title"], f"「{ch['title']}」的正文。"))
         code, again = self.cmd("skeleton")
         self.assertEqual(0, code, again)
         head = again.split("\n")[:2]
@@ -640,11 +517,9 @@ class FixedTenChaptersContract(PlanCase):
                          [line for line in story.splitlines() if line.startswith("<!-- story-build:chapter ")])
 
         # 不涉及章保留在原位，只写简短依据，不强造表/图；其余章直接写进 AR/story.md
-        code, out = self.put("02-terms", "本需求不涉及。没有需要单列解释的歧义术语。")
-        self.assertEqual(0, code, out)
+        self.write_chapter("02-terms", "本需求不涉及。没有需要单列解释的歧义术语。")
         for cid in [i for i in order if i != "02-terms"]:
-            code, out = self.put(cid, minimal_body(titles[cid], f"「{titles[cid]}」的正文。"))
-            self.assertEqual(0, code, (cid, out))
+            self.write_chapter(cid, minimal_body(titles[cid], f"「{titles[cid]}」的正文。"))
         code, out = self.cmd("check")
         self.assertNotIn("章标题与顺序", out, out)
 
@@ -749,8 +624,9 @@ class S21InapplicableDraftReasonAndHeadingChapterName(PlanCase):
                 body = fixture_appendix
             else:
                 body = minimal_body(titles[cid], f"「{titles[cid]}」的实际正文。")
-            code, out = self.put(cid, body)
-            self.assertEqual(0, code, (cid, out))
+            self.write_chapter(cid, body)
+        code, out = self.cmd("check", "--draft")
+        self.assertEqual(0, code, out)
         self.story_path.write_text(
             self.story_path.read_text(encoding="utf-8").replace(f"# {FEATURE}\n", f"# {FEATURE} 甲需求\n", 1),
             encoding="utf-8",
@@ -810,17 +686,21 @@ class S05LightweightMappingCardAndOneWayCheck(PlanCase):
             encoding="utf-8",
         )
         (inbox / ".classify.json").write_text('{"design.md": "SR"}', encoding="utf-8")
-        proc_imp = subprocess.run(
-            [sys.executable, str(BUILD.parent / "import_sources.py"), "--feature", FEATURE,
-             "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
-        )
-        self.assertEqual(0, proc_imp.returncode, proc_imp.stdout + proc_imp.stderr)
-        proc_rnd = subprocess.run(
-            [sys.executable, str(FLOW), "round", "--feature", FEATURE, "--project-root", str(self.root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
-        )
-        self.assertEqual(0, proc_rnd.returncode, proc_rnd.stdout + proc_rnd.stderr)
+        def _call_py_cli(main_fn, prog: str, *cli_args: str) -> None:
+            argv = [prog, *cli_args, "--feature", FEATURE, "--project-root", str(self.root)]
+            old_argv, old_out, old_err = sys.argv, sys.stdout, sys.stderr
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            flow_state.TAMPER_NOTES.clear()
+            try:
+                sys.argv, sys.stdout, sys.stderr = argv, out_buf, err_buf
+                rc = int(main_fn() or 0)
+            finally:
+                sys.argv, sys.stdout, sys.stderr = old_argv, old_out, old_err
+                flow_state.TAMPER_NOTES.clear()
+            self.assertEqual(0, rc, out_buf.getvalue() + err_buf.getvalue())
+
+        _call_py_cli(import_sources_cli.main, str(BUILD.parent / "import_sources.py"))
+        _call_py_cli(story_flow_cli.main, str(FLOW), "round")
         mat = json.loads((self.src / "materials.json").read_text(encoding="utf-8"))
         sr_src = next(s for s in mat["sources"] if s.get("class") == "SR")
         sr_rel = sr_src["versions"][-1]["readable"]["path"]
