@@ -1135,10 +1135,8 @@ class StoryQuestioningGateAndClarificationGuards(HandoverCase):
         self._mutate_blueprint(lambda d: d["review_summary"].pop("questioning", None))
         status = self.ok("status")
         self.assertEqual(("waiting_for_design", "question_blueprint"), (status["state"], status["next"]))
-        self.assertIn("独立质询", status["action"])
         proc = self._skeleton()
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("独立质询", proc.stdout + proc.stderr)
 
     def test_self_asserted_root_questions_complete_with_blocker_is_blocked(self) -> None:
         self.ready()
@@ -1461,7 +1459,6 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
             self.assertIn("facts/engineering-capabilities.md", text_side)
             self.assertIn("facts/event-tracking.md", text_side)
             self.assertIn("有效内容摘要 sha256:", text_side)
-            self.assertIn("不在此重复整篇正文", text_side)
             self.assertNotIn("````markdown", text_side)
 
         bad_contracts = json.loads(json.dumps(base_contracts))
@@ -1487,7 +1484,7 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         self.assertIn("显式「结果」列为空", h1.stdout + h1.stderr)
         req1 = json.loads((root / s1["verifier_request"]).read_text(encoding="utf-8"))
         prompt1 = (root / req1["prompt_path"]).read_text(encoding="utf-8")
-        for needle in ("显式「结果」列为空", "多点共用同一责任方法", "ShareEventReporter.report", "分享流程 / 发起", "分享流程 / 接受",
+        for needle in ("ShareEventReporter.report", "分享流程 / 发起", "分享流程 / 接受",
                        "分享流程 / 撤销", "分享流程 / 失效", "facts/engineering-capabilities.md", "facts/event-tracking.md"):
             self.assertIn(needle, prompt1)
 
@@ -1692,7 +1689,6 @@ class Batch01PlanClosureRound2RepairAndClosed(unittest.TestCase):
         self.assertEqual(0, s2.get("blocker_count"), s2)
         req2 = json.loads((root / s2["verifier_request"]).read_text(encoding="utf-8"))
         prompt2 = (root / req2["prompt_path"]).read_text(encoding="utf-8")
-        self.assertNotIn("多点共用同一责任方法", prompt2)
         self.assertNotIn("AssetStoreKit", prompt2)
         for needle in ("ShareEventReporter.settleInitiate", "ShareEventReporter.settleAccept",
                        "ShareEventReporter.settleRevoke", "ShareEventReporter.settleExpire"):

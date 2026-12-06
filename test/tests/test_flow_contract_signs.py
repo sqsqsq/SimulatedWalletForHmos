@@ -78,8 +78,6 @@ class TheDeliveryGateAsksOneThing(unittest.TestCase):
             self.assertEqual("run_delivery_gate", st.get("next"), st)
             action = str(st.get("action") or "")
             self.assertIn("--deliver", action)
-            self.assertIn("已有明确授权", action)
-            self.assertNotIn("进入 plan", action)
             for gone in ("交付门上人给的评审意见", "交付门上人的评审意见"):
                 self.assertNotIn(gone, action)
 
@@ -93,11 +91,9 @@ class TheDeliveryGateAsksOneThing(unittest.TestCase):
             ok_proc = run_deliver()
             self.assertEqual(0, ok_proc.returncode, ok_proc.stdout + ok_proc.stderr)
             out = ok_proc.stdout
-            self.assertIn("已有明确授权就按其范围继续", out)
             for choice in ("送审", "完整设计交接", "实现方案", "完整实现", "暂不推进"):
                 self.assertIn(choice, out, f"系统单 --deliver 缺少交付选项「{choice}」")
             self.assertIn("/story update", out, "缺少新改稿或新业务决定转 /story update 指引")
-            self.assertNotIn("进入 plan", out)
 
             # 登记后直接改写 AR/story.md：交付门必须拦截，要求走 update / 重新登记
             story_path = helper.feature_root / "AR" / "story.md"

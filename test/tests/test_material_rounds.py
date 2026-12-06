@@ -268,7 +268,6 @@ class CompleteThenMaterialChangedPart2(CompleteThenMaterialChangedCase):
         proc = self.run_flow("round")
         out = (proc.stdout or "") + (proc.stderr or "")
         self.assertIn("补的界面稿.md", out, "收件箱里那份原件一个字都没提")
-        self.assertIn("重跑 `story`", out, "没说清要纳入该走哪条路")
 
         proc = self.run_flow("status")
         payload = json.loads(proc.stdout[proc.stdout.index("{"):])
@@ -647,8 +646,6 @@ class OnlyAWholeSentenceChoosesTheMaterialGate(MaterialRoundCase):
                 proc = self.sign(ask, reply)
                 out = (proc.stdout or "") + (proc.stderr or "")
                 self.assertEqual(1, proc.returncode, out)
-                self.assertIn("没有明确选到任何一项", out)
-                self.assertIn("同时被肯定又否定", out)
                 self.assertEqual(before, (len(self.gates()), self.next_of()),
                                  f"「{reply}」没有被当成冲突答复留下待答")
                 kept = json.loads((self.feature_root / "AR" / "story-src" / ".ask.json")

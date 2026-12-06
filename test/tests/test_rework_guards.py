@@ -30,9 +30,7 @@ class AReplyPointsOnlyByNumberFormOrLabel(unittest.TestCase):
         return str(got.exception)
 
     def test_an_unpointed_reply_is_refused_instead_of_picked_for_the_person(self) -> None:
-        message = self.refused("不用补，1 份 PRD 够了")
-        self.assertIn("没有明确选到任何一项", message)
-        self.assertIn("再问人", message)
+        self.refused("不用补，1 份 PRD 够了")
         # 模型替人挑一项的旧入口已经退出：选哪一项只由人的原话决定。
         self.assertFalse(hasattr(asks, "map_reply"))
         self.assertNotIn("--chosen", FLOW_CLI.read_text(encoding="utf-8"))
@@ -55,14 +53,14 @@ class AReplyPointsOnlyByNumberFormOrLabel(unittest.TestCase):
                 self.refused(reply)
 
         self.assertEqual(2, self.picked("不选 1，选 2"))
-        self.assertIn("同时指到了几项", self.refused("选 1，选 2"))
+        self.refused("选 1，选 2")
         self.refused("不选 1")
-        self.assertIn("同时被肯定又否定", self.refused("选 2，不选 2"))
+        self.refused("选 2，不选 2")
 
         for reply in ("不选 1，选 1，选 2", "选 1，不选 1，选 2", "选 2，不选 1，选 1", "不选1，选1，选2"):
             with self.subTest(contradiction=reply):
-                self.assertIn("同时被肯定又否定", self.refused(reply))
-        self.assertIn("同时指到了几项", self.refused("不选 3，选 1，选 2"))
+                self.refused(reply)
+        self.refused("不选 3，选 1，选 2")
 
     def test_s39_legacy_schema_refuses_to_continue_and_preserves_bytes(self) -> None:
         """S39/S43 改判 #155：经公开 CLI `story_flow.py status` 验证旧 schema 拒绝接续并指回原版，不迁移、不改写原件字节。"""

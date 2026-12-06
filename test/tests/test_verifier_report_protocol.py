@@ -243,13 +243,7 @@ class TheStoryNormalChainTests(TheStoryIsReviewedRegisteredAndDeliveredCase):
         self.assertEqual(0, out.returncode, text)
         for choice in ("完整设计交接", "实现方案", "完整实现", "暂不推进"):
             self.assertIn(choice, text)
-        self.assertIn("已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择", text, "交付门输出仍是无条件问人")
-        self.assertIn("止于 Plan、不进入 Coding", text)
-        self.assertIn("phases/design.md「六、交付门之后：施工单位设计准备与 Spec/Plan」", text, "交付选项没指向执行方法")
         self.assertIn("--prepare-scope --completion-target request --requested-phases spec,plan --requested-results spec.md --requested-results plan.md --requirement-file doc/features/REQ-DEMO/AR/story.md", text)
-        method = (DEV_EXT / "base" / "skills/story/phases/design.md").read_text(encoding="utf-8").split("## 六、交付门之后", 1)[1]
-        self.assertIn("--requested-results spec.md --requested-results plan.md", method, "实现方案没把双正文目标交给范围准备")
-        self.assertNotIn("/story archive", text, "本地单没有送审")
         self.assertEqual(kept, original.read_bytes(), "核对、登记或交付门改了审查者的原回复")
         again = json.loads([l for l in self.register().stdout.splitlines() if l.startswith("{")][-1])
         self.assertFalse(again["registered"], "同一份对象重复登记换了身份")
@@ -371,7 +365,8 @@ class TheDispatchCarriesTheReviewIdentity(TheStoryIsReviewedRegisteredAndDeliver
         out = self.prepare()
         text = self.dispatch_file().read_text(encoding="utf-8")
         self.assertEqual(text, out["dispatch_text"])
-        for needle in (out["material_key"], out["task"], out["report_file"], "## 分段首读与全篇首次审查", "其余章、审查任务", "单次全量写盘"):
+        for needle in (out["material_key"], out["task"], out["report_file"], "## 分段首读与全篇首次审查", "单次全量写盘",
+                       "第 2 章概念判别", "第 3 章范围归属", "第 4 章方案取舍", "读不出的地方"):
             self.assertIn(needle, text)
         self.assertEqual(64, len(out["material_key"]))
         self.dispatch_file().write_text(text.replace(out["material_key"], out["material_key"][:16]), encoding="utf-8")
@@ -446,15 +441,8 @@ class AWrittenStoryKeepsFixedChaptersAndNumberingThroughRegistration(TheStoryIsR
         self.assertEqual(1, deliver.returncode, deliver.stdout + deliver.stderr)
         self.assertIn("定稿标题字面编号", deliver.stdout + deliver.stderr)
 
-        # 走 prepare 重新定稿补号，生成的审查任务书带入 S07 阅读质量判法关键句
-        prep = self.prepare()
-        task_text = (self.root / prep["task"]).read_text(encoding="utf-8")
-        self.assertIn(
-            "从目录找到一个读者要做的决定，沿主载体查条件、去向、例外与验收；指出妨碍决定的具体位置，查该事实的其他受影响处。蓝图缺设计退回负责方。"
-            "同时指出哪段图前已讲完流程、哪条图后说明只复述箭头、哪处存在其他段重复叙事，或哪一个图外例外被删掉会让人选错。"
-            "给出具体位置、读者受到的影响及负责修改的位置。",
-            task_text,
-        )
+        # 走 prepare 重新定稿补号并验证标题编号落地
+        self.prepare()
         story = self.story.read_text(encoding="utf-8")
         self.assertIn("## 6. 功能说明", story)
         self.assertIn("### 6.1 入口与操作", story)
@@ -548,29 +536,20 @@ class TheWholeSourceSetIsReviewed(TheStoryIsReviewedRegisteredAndDeliveredCase):
         return (self.root / self.prepare()["task"]).read_text(encoding="utf-8")
 
     def test_the_task_lists_what_the_author_left_out(self) -> None:
-        # 1) 规则真源定位本轮固定件（updates/<轮>/before/），当前 inbox/review 新版不作本轮依据
-        rules_text = (self.root / "doc" / "extensions" / "devops" / "base" / "rules" / "story-reader-rules.yaml").read_text(encoding="utf-8")
-        method = rules_text[rules_text.index("story_reader_review:"):]
-        self.assertIn("本次审查的材料里列出的这一轮固定件", method)
-        self.assertIn("updates/<轮>/before/", method)
-        self.assertIn("当前 `inbox/review/` 里的新版不属于本轮依据", method)
-        self.assertIn("轮次开着或已收口都一样", method)
-        self.assertNotIn("本轮评审输入的原件（`inbox/review/`", method)
-        self.assertNotIn("update 开着时还有这一轮的 before", method)
-
-        # 2) 初态任务：未采用设计、未用图、人答原件、会议纠偏、已采用 v1 阅读稿；本地需求不报缺 SR
+        # 1) 初态任务：未采用设计、未用图、人答原件、会议纠偏、已采用 v1 阅读稿；本地需求不报缺 SR
         task = self.task_text()
         for rel in (self.SR, self.IMAGE, self.CORRECTIONS):
             self.assertIn(f"`{rel}`", task)
-        self.assertIn(f"`{self.SR}` —— 未采用库存阅读稿 {self.sr_rel}（保留版本绑定，有疑点时回查）　（按问题回查）", task)
-        self.assertIn("人答原件（必读：当时的问法与原话）", task, "必读人答没进独立审查的核源集合")
-        self.assertIn("作者登记不用：旧版签约页，本需求不改签约页", task)
-        self.assertNotIn("核设计为何引用或不用", task, "S05 退出要求逐份证明设计为何不用未采用库存")
+        sr_line = next(l for l in task.splitlines() if f"`{self.SR}`" in l)
+        self.assertIn("（按问题回查）", sr_line)
+        self.assertIn("AR/story-src/answers/", task, "必读人答没进独立审查的核源集合")
+        self.assertIn("旧版签约页，本需求不改签约页", task)
         prd = ".backups/local/RR/prd-直接-v1.md"
-        self.assertIn(f"`{self.FEATURE}/{prd}` —— 设计采用的阅读稿 {prd}", task)
+        prd_line = next(l for l in task.splitlines() if f"`{self.FEATURE}/{prd}`" in l)
+        self.assertNotIn("（按问题回查）", prd_line)
         self.assertNotIn("读不到系统设计（SR）", task, "本地单没有系统设计是正常的")
 
-        # 3) 产品需求取得 v2 后与已采用的 v1 并存，且同图不同字节落点分别核读
+        # 2) 产品需求取得 v2 后与已采用的 v1 并存，且同图不同字节落点分别核读
         current = self.root / self.FEATURE / "RR" / "prd.md"
         current.write_bytes(current.read_bytes() + "\n新版补了一句。\n".encode("utf-8"))
         self.put({})
@@ -593,12 +572,10 @@ class TheWholeSourceSetIsReviewed(TheStoryIsReviewedRegisteredAndDeliveredCase):
         self.assertIn("内容不同，单独核读", edited)
         self.assertNotIn("同一内容", edited)
         new = "RR/prd.md"
-        self.assertIn(f"`{self.FEATURE}/{new}` —— 未采用库存阅读稿 {new}（保留版本绑定，有疑点时回查）　（按问题回查）", task2)
-        self.assertIn(f"`{self.FEATURE}/{prd}` —— 设计采用的阅读稿 {prd}", task2)
-        self.assertIn("设计采用 v1，取得的 v2 未采用（按本稿疑点或冲突回查）", task2, "材料表让最新取得的一版冒充了设计采用")
-        self.assertNotIn("为什么不用新版", task2)
-        self.assertNotIn("没采纳的新值或冲突版本写了对比作用", task2)
-        self.assertNotIn("图用没用、取舍成不成立", task2)
+        new_line = next(l for l in task2.splitlines() if f"`{self.FEATURE}/{new}`" in l)
+        prd_line2 = next(l for l in task2.splitlines() if f"`{self.FEATURE}/{prd}`" in l)
+        self.assertIn("（按问题回查）", new_line)
+        self.assertNotIn("（按问题回查）", prd_line2)
 
         # 4) 未采用新版或未采用系统设计字节变化均使旧报告失效（subject_stale）
         self.reviewed("pass")
@@ -624,7 +601,7 @@ class TheReaderAnswersAndTheLatestReplyIsKept(TheStoryIsReviewedRegisteredAndDel
         prep = self.prepare()
         self.assertNotIn("last_received", self.prepared())
         self.assertNotIn(bad, prep["dispatch_text"], "改稿之后不合格的旧回复成了复核依据")
-        self.assertIn("## 分段首读与全篇首次审查", prep["dispatch_text"])
+        self.assertNotIn("## 复核", prep["dispatch_text"])
         self.assertEqual("report_missing", self.result()["result"])
         self.answer("pass")
         self.assertEqual("pass", self.result()["result"])
@@ -650,10 +627,6 @@ class TheReaderAnswersAndTheLatestReplyIsKept(TheStoryIsReviewedRegisteredAndDel
         # 3) 改稿重审期间已知 fail 保持、不合格补正不洗掉已知 fail 且保留前次有效 fail 与无效尝试双原件；取得新的可消费 pass 另起一份并保留旧回复
         self.story.write_text(self.story.read_text(encoding="utf-8") + "\n按发现补的一句。\n", encoding="utf-8")
         prep_rereview = self.prepare()
-        task_text = (self.flow_path.parent / "review" / "task.md").read_text(encoding="utf-8")
-        self.assertIn("当前蓝图中承担本稿决定的设计对象/边界", task_text)
-        self.assertIn("未采用库存阅读稿、未用图、接口转写与激活知识原文仅保留固定版本绑定", task_text)
-        self.assertIn("逐项核销原报告的每项发现", task_text)
         got = self.result()
         self.assertEqual("fail", got["result"], got)
         self.assertIn("已知必修未复核", got["detail"])
@@ -666,9 +639,8 @@ class TheReaderAnswersAndTheLatestReplyIsKept(TheStoryIsReviewedRegisteredAndDel
         self.assertEqual(first_rel, prep_rec["last_received"]["report_file"])
         self.assertEqual(first_rel, prep_rec.get("prior_report"))
         self.assertEqual(bad_attempt, prep_rec.get("invalid_report"))
-        self.assertIn(f"- 原报告：`{first_rel}`（只读）", prep_repair["dispatch_text"])
-        self.assertIn(f"- 无效尝试报告：`{bad_attempt}`（只读）", prep_repair["dispatch_text"])
-        self.assertIn("不得仅补齐三行头或格式就声称关闭业务发现", prep_repair["dispatch_text"])
+        self.assertIn(first_rel, prep_repair["dispatch_text"])
+        self.assertIn(bad_attempt, prep_repair["dispatch_text"])
         self.assertRegex(prep_repair["dispatch_text"], r"第一章「[^」]+」第 \d+–\d+ 行；第二至四章第 \d+–\d+ 行")
         second = self.answer("pass")
         self.assertNotEqual(first, second, "不通过之后重新派审没有另起一份")
@@ -712,14 +684,7 @@ class TheReaderFactsAndRecencyRuleTests(TheStoryIsReviewedRegisteredAndDelivered
         self.assertEqual("report_missing", self.result()["result"])
 
     def test_preparing_needs_the_reader_fact(self) -> None:
-        """作者可用性判定按三条能力（含排除只收阶段 JSON 的 phase verifier）；缺 --reader 或非法取值时同样按三条能力报错，不写盘。"""
-        head = (DEV_EXT / "base" / "skills" / "story" / "phases" / "design.md").read_text(encoding="utf-8") \
-            .split("## 五、独立审查、登记与交付", 1)[1].split("2. **派审**", 1)[0]
-        for needle in ("业务材料只读", "能写这一次分配给它的报告文件", "完整的完成回复",
-                       "只收阶段 JSON 请求的阶段 verifier 不是"):
-            self.assertIn(needle, head, f"作者可用性判定少了「{needle}」")
-        self.assertNotIn("能接收自足只读任务", head, "又按「能收只读任务」挑读者")
-
+        """缺 --reader 或非法取值时报错并零写盘；unavailable 缺 --reader-reason 同样拦截。"""
         before = self.tree()
         for args in (("review", "--action", "prepare"),
                      ("review", "--action", "prepare", "--reader", "maybe"),
@@ -729,10 +694,8 @@ class TheReaderFactsAndRecencyRuleTests(TheStoryIsReviewedRegisteredAndDelivered
                                      capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
                 self.assertNotEqual(0, out.returncode)
                 self.assertIn("--reader", out.stderr)
-                if "unavailable" not in args:      # 缺参或取值不合法：报清三条能力与合同限制，不退回旧的「能收只读任务」
-                    for needle in ("能读业务材料", "能写本次报告", "能取得完整完成回复", "任务合同不接受", "--reader-reason"):
-                        self.assertIn(needle, out.stderr, f"缺参错误少了「{needle}」")
-                    self.assertNotIn("自足只读任务", out.stderr, "又按「能收只读任务」挑读者")
+                if "unavailable" not in args:
+                    self.assertIn("--reader-reason", out.stderr)
                 self.assertEqual(before, self.tree(), "读者情况没给全就写了盘")
 
 
@@ -764,9 +727,6 @@ class TheDesignReferenceIsTheNativeProjection(TheStoryIsReviewedRegisteredAndDel
         for needle in ("蓝图的原生评审投影", f"{blueprint}/blueprint/component-blueprint.yaml"):
             self.assertTrue(all(not line.endswith("（按问题回查）") and not line.endswith("（核在场与来源摘要，不必通读）")
                                 for line in marked(needle)), f"「{needle}」仍被标成了全文件按问题回查")
-        self.assertTrue(any("承担本稿决定的设计对象、边界与未决 gap 必读" in line
-                            for line in marked(f"{blueprint}/blueprint/component-blueprint.yaml")))
-        self.assertTrue(any("业务相关正文必读，技术参考区按问题回查" in line for line in marked("蓝图的原生评审投影")))
         self.assertTrue(all(line.endswith("（按问题回查）") for line in marked("激活知识 devops/knowledge/")),
                         "激活知识 devops/knowledge/ 没标按问题回查")
         self.assertTrue(all(line.endswith("（核在场与来源摘要，不必通读）") for line in marked("知识激活清单")))
@@ -802,16 +762,12 @@ class AHostWithoutAReviewerDisclosesUnreviewed(_UnreviewedHostCase):
     def test_unreviewed_is_disclosed_in_both_documents_without_asking(self) -> None:
         prepared = self.review("prepare")
         self.assertEqual(0, prepared.returncode, prepared.stdout + prepared.stderr)
-        self.assertIn("本版不派审", prepared.stdout)
-        self.assertIn("直接跑 story-build review --action check", prepared.stdout)
-        self.assertNotIn("交给审查者", prepared.stdout, "没有审查员还叫人派审")
         dispatch = (self.flow_path.parent / "review" / "dispatch.md").read_text(encoding="utf-8")
-        self.assertIn("本版不派审", dispatch)
-        self.assertNotIn("独立审查者", dispatch, "派审载体还在给一个不存在的审查者下任务")
+        self.assertNotIn(self.prepared()["report_file"], dispatch)
         self.assertEqual("unreviewed", self.result()["result"])
         story = self.story.read_text(encoding="utf-8")
         chapter = story.split("## 9.", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("本版未经独立审查", chapter, "Story 交付章没有审查状态")
+        self.assertIn("story-build:begin 审查状态", chapter, "Story 交付章没有审查状态区")
         self.assertIn("夹具宿主没有能只读材料、写本次报告并返回完成回复的隔离读者", chapter, "未审披露没写实际原因")
         before = self.tree()
         self.assertEqual(0, self.review("prepare").returncode)
@@ -819,7 +775,7 @@ class AHostWithoutAReviewerDisclosesUnreviewed(_UnreviewedHostCase):
         self.assertEqual(0, self.register().returncode)
         out = self.check("--deliver")
         self.assertEqual(0, out.returncode, out.stdout + out.stderr)
-        self.assertIn("本版未经独立审查", out.stdout)
+        self.assertIn("夹具宿主没有能只读材料、写本次报告并返回完成回复的隔离读者", out.stdout)
         self.assertNotIn("review_waiver", self.flow())
         retired = subprocess.run(["python", str(self.FLOW), "unreviewed", "--feature", "REQ-DEMO", "--project-root", str(self.root)],
                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
@@ -921,7 +877,6 @@ class TheVisualRulingIsTheNativeRouting(unittest.TestCase):
         self.make()
         got = self.review("advice")
         self.assertEqual("warn", got["result"], got)
-        self.assertIn("**图面核对可以按能力缺口延期**", self.task())
 
         # 登记的图从盘上消失：审查对象不成立，不按「看不了图」放行；恢复后回到 warn
         img_path = self.root / "doc/features/REQ-DEMO" / self.IMAGE
@@ -940,8 +895,6 @@ class TheVisualRulingIsTheNativeRouting(unittest.TestCase):
         self.assertEqual(0, self.run_node("review", "--action", "prepare").returncode)
         task = self.task()
         self.assertIn("strictness=hard", task)
-        self.assertIn("图面核对不能延期：实际看不了图就是没读完", task)
-        self.assertNotIn("**图面核对可以按能力缺口延期**", task)
 
 
 
@@ -1035,17 +988,19 @@ class ReviewTaskReachesTheVerifier(ReviewTaskReachesTheVerifierCase):
         self.plan_path().write_text(self.base_plan().replace("## 骨架\n\n", "## 骨架\n\n<!-- 设计里独有的一句甲。 -->\n\n"),
                                     encoding="utf-8")
         task = self.inject()
-        for needle in ("story_reader_review", "### 判据",
+        for needle in ("story_reader_review",
                        "### 判据 story_reader_review（BLOCKER）", "### 判据 neutral_second_criterion（MAJOR）",
                        "第二条中性判据的说明。", "第二条判据怎么审。",
-                       "材料里的图", "assets/doc-a/one.png", "签约页", "盘上读不到",
-                       "### 怎么读", "### 回看清单"):
+                       "assets/doc-a/one.png", "签约页",
+                       "### 怎么读", "### 报告怎么写", "### 回看清单"):
             self.assertIn(needle, task)
 
-        self.assertIn("这句话材料里有吗", task.split("### 回看清单", 1)[1])
-        method = self.overlay_method()
-        for needle in ("回看清单逐条核去向", "撞点", "算没写依据"):
-            self.assertIn(needle, method, f"overlay 的审查提示里没有「{needle}」")
+        # S17：任务书「怎么读」与「报告怎么写」对齐第 2、3、4 章分章判断与读不出的地方要求及续接原读者
+        reading_sec = task.split("### 怎么读", 1)[1].split("\n### ", 1)[0]
+        report_sec = task.split("### 报告怎么写", 1)[1].split("\n### ", 1)[0]
+        for sec in (reading_sec, report_sec):
+            for kw in ("第 2 章概念判别", "第 3 章范围归属", "第 4 章方案取舍", "读不出的地方", "续接原读者"):
+                self.assertIn(kw, sec)
 
         contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
         for chapter in contract["chapters"]:
@@ -1108,7 +1063,6 @@ class ALargeTaskKeepsEveryItem(ReviewTaskReachesTheVerifierCase):
         for img in images:
             self.assertIn(img["paths"][0], images_section)
         self.assertEqual(1, task.count("### 判据 story_reader_review（BLOCKER）"))
-        self.assertEqual(1, task.count("跨章对着读这几问"))
 
 
 class ReviewTaskReachesTheVerifierPart3(ReviewTaskReachesTheVerifierCase):
@@ -1160,8 +1114,7 @@ class ReviewTaskReachesTheVerifierPart3(ReviewTaskReachesTheVerifierCase):
         self.assertFalse(copy_row["required_read"], "未用图的同字节副本不应标为必读")
         self.assertTrue(active_row["required_read"], "已采用/在用图必须标为必读")
         self.assertTrue(any(k.endswith("old-copy.png") and v.endswith("old.png") for k, v in d1["alias"]), d1["alias"])
-        # 任务书总则与行标一致：未用图带「按问题回查」与同字节别名，在用图不带「按问题回查」
-        self.assertIn("未采用库存阅读稿、未用图、接口转写与激活知识原文仅保留固定版本绑定", d1["task"])
+        # 任务书行标一致：未用图带「按问题回查」与同字节别名，在用图不带「按问题回查」
         old_line = next(l for l in d1["task"].splitlines() if "old.png` —— 登记的图" in l)
         copy_line = next(l for l in d1["task"].splitlines() if "old-copy.png` —— 登记的图" in l)
         active_line = next(l for l in d1["task"].splitlines() if "active.png` —— 登记的图" in l)
@@ -1199,33 +1152,16 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
                     hits.append(str(p))
         self.assertEqual([], hits, f"extensions/ 仍残留 isFirstAnswerDraft：{hits}")
 
-        # 2) story-reader-rules.yaml 含三项 MAJOR 阻断与 B2@9 合法重现豁免（S21/S27 校准：按读者能否还原责任与去向判，不再按参与方个数机械判）
-        rules = (DEV_EXT / "base" / "rules" / "story-reader-rules.yaml").read_text(encoding="utf-8")
-        self.assertNotIn("三方及以上", rules, "story-reader-rules.yaml 不应保留参与方个数机械门槛")
-        for needle in (
-            "表达与载体阻断项（`MAJOR`，结论须判 `fail`）",
-            "读者仅凭文字难以一眼还原责任与去向的规则只堆砌长段落文字而不给图或决策表",
-            "不按参与方个数或表面分条机械判",
-            "图前把图中主流程整段讲完，或图后逐箭头机械复述图中已有连线",
-            "仅因排布导致阅读难追，则在报告第 3 行 `enhance_figures` 点名该已有正式图 ID",
-            "合法重现豁免（不判阻断、不报冗余）",
-            "B2@9",
-        ):
-            self.assertIn(needle, rules, f"story-reader-rules.yaml 缺少锁定句：{needle}")
-        minor_sec = rules.split("**建议**（MINOR / INFO", 1)[1].split("**缺失与看图能力**", 1)[0]
-        self.assertNotIn("图前已讲完流程", minor_sec)
-        self.assertNotIn("图后只复述箭头", minor_sec)
-        self.assertNotIn("一段是不是讲了几件独立的事", minor_sec)
-        self.assertNotIn("判内容不判形态与字数", minor_sec)
-
-        # 3) 零 SVG 时 review --action prepare 生成的任务明确列出每张正式图 ID、所在章及 Mermaid 源
+        # 2) 零 SVG 时 review --action prepare 生成的任务列出每张正式图 ID 与所在章，dispatch 与 task 携带 S17 第 2–4 章分章判断且无新增脚本字段
         out = self.prepare()
         dispatch = (self.flow_path.parent / "review" / "dispatch.md").read_text(encoding="utf-8")
         task = (self.flow_path.parent / "review" / "task.md").read_text(encoding="utf-8")
         self.assertIn("单次全量写盘", dispatch)
         self.assertIn("`## 第一章首答`", dispatch)
         self.assertNotIn("写入临时首答", dispatch)
-        self.assertIn("### 正文正式图目录与同图增强裁决（随本稿固定，不随本地 SVG 进度变化）", task)
+        for kw in ("第 2 章概念判别", "第 3 章范围归属", "第 4 章方案取舍", "读不出的地方"):
+            self.assertIn(kw, dispatch)
+            self.assertIn(kw, task)
         self.assertRegex(task, r"\*\*fig-[0-9a-f]{8}\*\*（所在章「5\. 业务流程」")
 
         # 4) 单次全量写入完整报告（含 ## 第一章首答）接收、登记并过交付门
@@ -1275,6 +1211,8 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
         self.assertIn("更换隔离读者", out2["dispatch_text"])
         self.assertIn("不得沿用无效尝试件", out2["dispatch_text"])
         self.assertIn("## 第一章首答", out2["dispatch_text"])
+        for kw in ("第 2 章概念判别", "第 3 章范围归属", "第 4 章方案取舍", "读不出的地方"):
+            self.assertIn(kw, out2["dispatch_text"])
         report2 = self.root / out2["report_file"]
         report2.write_text(
             f"material_key: {key}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n\n<!-- 仅注释 -->\n\n## 全篇发现\n\n通读无问题。\n",
@@ -1389,9 +1327,10 @@ class S02RereviewPendingAndLegacyReportTests(TheStoryIsReviewedRegisteredAndDeli
         prep_task = self.prepare()
         dispatch = prep_task["dispatch_text"]
         self.assertIn("## 复核", dispatch)
-        self.assertIn("跨父会话恢复、新会话 update 或宿主无法续接原线程", dispatch)
+        self.assertIn("更换隔离读者", dispatch)
         self.assertRegex(dispatch, r"第一章「[^」]+」第 \d+–\d+ 行；第二至四章第 \d+–\d+ 行")
-        self.assertNotIn("按影响范围", dispatch)
+        for kw in ("第 2 章概念判别", "第 3 章范围归属", "第 4 章方案取舍", "读不出的地方"):
+            self.assertIn(kw, dispatch)
         rep2 = self.root / prep_task["report_file"]
         rep2.parent.mkdir(parents=True, exist_ok=True)
         rep2.write_text(

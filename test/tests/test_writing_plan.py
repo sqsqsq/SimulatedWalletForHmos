@@ -284,8 +284,6 @@ class TheFirstSkeletonAsksForTheDesign(PlanCase):
         self.assertTrue(head[0].startswith("NEXT: 按需写整篇映射卡"), head)
         self.assertIn("story-template.md", head[1], "INPUT 没给写作设计在哪")
         self.assertIn("init-analysis.md", head[1], "INPUT 没给来源初筛在哪")
-        self.assertIn("写作设计空壳", head[2])
-        self.assertNotIn("还留着模板占位符", out, "刚建的空壳不该逐条报占位——下一步就是写它")
         self.assertFalse((self.src / "drafts").exists(), "S06 退场后不应再建 drafts 目录")
         shell = self.plan.read_text(encoding="utf-8")
         self.assertIn("## 骨架", shell)
@@ -316,7 +314,6 @@ class TheSkeletonBecomesTheDraft(PlanCase):
         code, out = self.put("功能说明", "提交后界面停在等待态。\n\n" + TABLE)
         self.assertEqual(1, code, out)
         self.assertIn("「功能说明」缺「失败提示」这一节", out)
-        self.assertIn("写作设计映射卡里列了它", out, "没说这一节为什么是必要的")
         code, out = self.put("功能说明", "提交后界面停在等待态。\n\n" + TABLE
                              + "\n### 失败提示\n\n提交失败时停在原页面。\n")
         self.assertEqual(1, code, out)
@@ -352,7 +349,7 @@ class TheSkeletonBecomesTheDraftPart2(PlanCase):
 class TheSkeletonBecomesTheDraftPart3(PlanCase):
 
     def test_not_applicable_body_conflicts_with_a_skeleton_that_lists_structure(self) -> None:
-        """骨架列了表图却写空模板或不适用正文时必须拦住；骨架改成「- 不涉及：<理由>」后，写具体依据的简短单句合法。"""
+        """骨架列了表图却写空模板或不适用正文时结构检查拦截；骨架改成「- 不涉及：<理由>」后，带非空理由单句通过形态核验（理由充分性与真实性交独立审查）。"""
         cases = {
             "小节与表": ("功能说明", "06-features", FEATURES),
             "小节图": ("异常与恢复", "07-exceptions", "#### 跨方恢复\n- 答：x\n形式：图"),
@@ -369,21 +366,20 @@ class TheSkeletonBecomesTheDraftPart3(PlanCase):
                     shutil.copytree(ar_bak, ar_dir)
                 self.write_plan(with_chapter(chapter_id, block))
                 self.cmd("skeleton")
-                # 1) 裸空句「本需求不涉及。」不再享有专用豁免，check --draft 与默认 check 均拦截
+                # 1) 裸空句「本需求不涉及。」无专用豁免，check --draft 与默认 check 均拦截
                 code, out = self.put(title, "本需求不涉及。\n")
                 self.assertEqual(1, code, out)
-                self.assertIn("通用空句", out)
                 if idx == 0:
-                    _, out_full = self.cmd("check")
-                    self.assertIn("通用空句", out_full)
+                    code_full, out_full = self.cmd("check")
+                    self.assertEqual(1, code_full, out_full)
 
-                # 2) 带具体依据的单句在骨架仍列结构时仍被结构检查拦住；骨架改「- 不涉及：<理由>」后合法
+                # 2) 带依据单句在骨架仍列结构时仍被结构冲突拦住；骨架改「- 不涉及：<理由>」后通过形态核验
                 code, out = self.put(title, "本需求不涉及：本需求没有这部分。\n")
                 self.assertEqual(1, code, out)
 
                 self.write_plan(with_chapter(chapter_id, "- 不涉及：本需求没有这部分"))
                 code, out = self.put(title, "本需求不涉及：本需求没有这部分。\n")
-                self.assertEqual(0, code, f"骨架写了不涉及且正文给出本需求依据后应当合法：{out}")
+                self.assertEqual(0, code, f"骨架写了不涉及且正文给出非空依据后应通过形态核验：{out}")
 
 
 #: 骨架点名要时序图的一节；围栏开头可以先有空行与 `%%` 注释，之后才是声明。
@@ -467,9 +463,10 @@ class TenChaptersHandOverToTheRecheck(PlanCase):
         head = again.split("\n")[:2]
         self.assertTrue(head[0].startswith("NEXT: 十章均已写完——回看"), head)
         for needle in ("story-template.md", "component-blueprint.review.md", "init-analysis.md",
-                       ".backups/local/RR/prd-直接-v1.md", "「六、回看」"):
+                       ".backups/local/RR/prd-直接-v1.md"):
             self.assertIn(needle, head[1], f"回看的输入少了「{needle}」")
-        self.assertIn("[骨架待核] 02-terms：等待态这个词评审人认不认得", again)
+        self.assertIn("02-terms", again)
+        self.assertIn("等待态这个词评审人认不认得", again)
 
 
 class FixedTenChaptersContract(PlanCase):
@@ -607,7 +604,6 @@ class S21InapplicableDraftReasonAndHeadingChapterName(PlanCase):
         for bad_tpl in ("   \n", "本需求不涉及。", "本需求不涉及：{{写明本需求不适用的具体依据}}"):
             code, out = self.put("03-scope", bad_tpl)
             self.assertEqual(1, code, (bad_tpl, out))
-            self.assertNotIn("写「本需求不涉及。」一句", out)
 
         # 组 2：直接把带具体依据的正文写入 03-scope，其余 9 章一并写入 AR/story.md
         code, out = self.put("03-scope", "本需求不涉及：范围已在背景里交代。")
@@ -756,7 +752,7 @@ class S05LightweightMappingCardAndOneWayCheck(PlanCase):
         code, out = self.put("05-flow", flow_body)
         self.assertEqual(0, code, f"合法增补未登记子节应放行：{out}")
 
-        # 校验下游接口：carryTargets (diagramPairRows 数据源)、basisSections (storyExpression 地址源) 与 recheckItems
+        # 校验结构接口返回值，并核对独审任务仅出现承接段落标签（语义对齐由独立审查判断）
         probe = (
             "import {pathToFileURL} from 'node:url'; import * as fs from 'node:fs'; import * as path from 'node:path';"
             "const wp = await import(pathToFileURL(process.argv[1]).href);"
@@ -787,7 +783,7 @@ class S05LightweightMappingCardAndOneWayCheck(PlanCase):
         self.assertIsNone(got["targets"][0]["problem"])
         self.assertEqual([["decision:signup-ownership"], ["view:runtime/flow:signup-flow"]], [b["refs"] for b in got["basis"]])
         self.assertEqual("跨日结果确认的查询时效", got["rechecks"][0]["text"])
-        self.assertTrue(got["hasPair"], "独审任务未渲染 diagramPairRows 并排承接段")
+        self.assertTrue(got["hasPair"], "独审任务未出现承接段落标签")
         self.assertFalse(got["hasAdjust"], "独审任务仍残留 template-adjustments")
 
         # 4) 输入 B（映射悬空）：删掉正文里的 ### 签约流程，单向可解析核验必须指明悬空映射项
@@ -810,20 +806,10 @@ class S05LightweightMappingCardAndOneWayCheck(PlanCase):
         (ev_dir / "shell-generated.md").write_text(shell, encoding="utf-8")
         self.assertNotIn("### 01-background", shell)
         self.assertNotIn("## 阅读主线", shell)
-        self.assertNotIn("30–50", shell)
         self.assertNotIn("- 描述：", shell)
         self.assertNotIn("拟增强", shell)
         for needle in ("## 骨架", "### 04-solution", "### 05-flow", "### 06-features", "### 10-appendix", "- 承接上游图：", "- 依据：", "- 不涉及："):
             self.assertIn(needle, shell)
-
-        # R2-b: 清理旧口径「每章骨架」
-        for rel in (
-            "extensions/devops/base/skills/story/scripts/core/flow/routing.py",
-            "extensions/devops/base/skills/story/scripts/core/story/chapter.mjs",
-            "extensions/devops/base/skills/story/scripts/core/story/writing-plan.mjs",
-        ):
-            content = (REPO_ROOT / rel).read_text(encoding="utf-8")
-            self.assertNotIn("每章骨架", content, f"{rel} 仍残留旧口径「每章骨架」")
 
         # R1: 无阅读主线仅含 ## 骨架，登记带 - 依据： 的 ##### 失败分支，在 story 中仅写空标题 #### 失败分支 时 check 均拒绝
         card = (

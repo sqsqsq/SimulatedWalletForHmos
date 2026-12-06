@@ -888,40 +888,6 @@ def m13_numeric_form_quota(root: Path, ctx: Ctx) -> Outcome:
 
 
 @checker
-def m14_criteria_instruction_divergence(root: Path, ctx: Ctx) -> Outcome:
-    """内容自检问句必须随写作指令下发给被测模型。
-
-    口径（G3）：**只计写判定结论的阶段**（spec / plan）的注入件——它们要求模型自己写出
-    「这条规约在本需求里落成什么」，而机械门禁只拦得住原文照抄，拦不住换个说法，
-    所以自检问句必须和判据同批下发。**不计**下游阶段的注入件：它们消费的是已冻结的结论，
-    不产生新的判定文字。
-
-    按**路径**判归属，不按文件名——各阶段的注入件同名（`on_context_load.md`），
-    按文件名比对会把下游的也算成写作注入件。
-    """
-    injections = [
-        p for p in iter_files(root, TEXT_SUFFIXES, NON_MECHANISM_DIRS)
-        if "on_context_load" in p.name
-    ]
-    if not injections:
-        return Outcome(True, "无写作注入件（不适用）")
-    writer_phases = [
-        p for p in injections
-        if re.search(r"(^|/)(spec|plan)(/|$)", p.relative_to(root).as_posix())
-    ]
-    if not writer_phases:
-        return Outcome(True, "无写判定结论阶段的注入件（不适用）")
-    self_check = re.compile(r"自问|自检问句|这句话里有没有|遮住")
-    missing = [
-        p.relative_to(root).as_posix() for p in writer_phases
-        if not self_check.search(read_text(p))
-    ]
-    if missing:
-        return Outcome(False, "写作注入件缺内容自检问句：" + "、".join(missing))
-    return Outcome(True, f"{len(writer_phases)} 份写作注入件均含内容自检问句")
-
-
-@checker
 def _exported_names(text: str):
     """一个模块导出了哪些名字：`export function/const/class X` 与尾部 `export { A, B }`。"""
     for n, line in enumerate(split_lines(text), start=1):
@@ -2335,56 +2301,6 @@ def r03_author_chain_dangling(root: Path, ctx: Ctx) -> Outcome:
     if hits:
         return Outcome(False, "作者必读链指向不存在的文件：" + "；".join(hits[:5]))
     return Outcome(True, "作者必读链的引用全部落地")
-
-
-@checker
-def f02_verifier_task_not_well_defined(root: Path, ctx: Ctx) -> Outcome:
-    """裁决者的作业书掺进整篇印象题——逐条那件事就被稀释掉了。
-
-    实测：43 条裁决全「讲清」、0「未讲清」，引文里 15 条与被裁的单元无关。
-    原因之一是同一份作业书既要它逐条对齐「这个单元 → 那一章讲没讲」，
-    又要它对整篇给「好不好读、有没有取舍」的结论。两件事的粒度差着一个数量级。
-
-    判据不写具体词：**自检维度的名字从 writer 的作业书里现取**，
-    再核它们没有出现在裁决者的作业书里。同一条作业要求只该待在一份作业书里。
-    """
-    write_doc = _find_phase_doc(root, "story-write.md")
-    # 独立审查的任务已经不是一份独立作业书了，它是 spec overlay 里的一条判据。
-    # 旧文件没了就返回「未启用」是静默放过——判据要跟着对象走。
-    overlay = _ext_file(root, "rules/spec-rules.overlay.yaml")
-    if overlay is None:
-        overlay = executor_base() / "rules" / "spec-rules.overlay.yaml"
-    verify_doc = overlay if overlay.is_file() else None
-    if write_doc is None or verify_doc is None:
-        return Outcome(True, "作业书不全（该形态未启用）")
-    # 1.9.3 R7 退了 writer 的交回前自检节：整篇维度不再单列，也就没有可以泄漏的维度名。
-    # 节还在而取不出维度才是解析坏了；节不在是形态未启用。
-    if not any("自检" in line and line.lstrip().startswith("#")
-               for line in split_lines(read_text(write_doc))):
-        return Outcome(True, "writer 作业书没有交回前自检节（该形态未启用）")
-    dimensions = _self_check_dimensions(read_text(write_doc))
-    if not dimensions:
-        return Outcome(False, "writer 作业书里派生不出自检维度——不是「没有维度」，是解析坏了")
-    verify_text = read_text(verify_doc)
-    leaked = [d for d in dimensions if d in verify_text]
-    if leaked:
-        return Outcome(False, "裁决者作业书里出现了整篇维度：" + "、".join(leaked))
-    return Outcome(True, f"逐对裁决任务良定（writer 自检 {len(dimensions)} 维，未泄漏到裁决者）")
-
-
-def _find_phase_doc(root: Path, name: str) -> Path | None:
-    hits = sorted(root.rglob(f"phases/{name}"))
-    return hits[0] if hits else None
-
-
-def _self_check_dimensions(text: str) -> list[str]:
-    """从 writer 作业书的自检节取维度名：`**一、独立可读。**` → `独立可读`。"""
-    out = []
-    for line in split_lines(text):
-        m = re.match(r"^\*\*[一二三四五六七八九十]+、(.+?)。?\*\*", line.strip())
-        if m:
-            out.append(m.group(1).strip())
-    return out
 
 
 @checker

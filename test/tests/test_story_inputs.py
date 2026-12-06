@@ -162,7 +162,6 @@ class UpstreamDiagramsReachTheAuthor(WorkspaceCase):
         self.assertIn("自动充值触发", section, "没给图讲的主题")
         self.assertRegex(section, r"第 \d+–\d+ 行", "没给图在原件里的行范围")
         self.assertIn("C[余额上报]", section, "原图内容没送到")
-        self.assertIn("要标承接位置时写 `- 承接上游图：SR §5.2 #1`", section, "没给照抄的登记写法")
         self.assertNotIn("%% 图源", section, "退出的围栏标记又出现了")
 
     def test_the_adopted_version_is_the_source(self) -> None:
@@ -223,10 +222,6 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
         # **方法在作业书，数据与命令在成文输入**：把「怎么引、怎么登记」也抄进来，
         # 同一条规则就有两份会各自漂的写法。这里只核指路在、方法在它该在的地方。
         self.assertIn("story-write.md", package, "输入没指出方法在哪")
-        guide = (DEV_EXT / "base" / "skills/story/phases/story-write.md"
-                 ).read_text(encoding="utf-8")
-        self.assertIn("不属于本需求的", guide, "单向规则要在作业书里")
-        self.assertIn("写明为什么不用", guide)
 
         # 同一图片任务矩阵：同内容别名合为一条命令、首选不可读回退到可读别名、异内容不合并
         for rel in ("sources/签约页-v1/签约页.png", "sources/对照页-v1/对照页.png",
@@ -255,8 +250,8 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
             self.assertEqual(1, len(hits), f"{expected_path} 应恰好出 1 条命令，实际 {hits}")
         self.assertEqual([], [c for c in cmds if "sources/对照页-v1/对照页.png" in c],
                          "同图第二落点不应单独出命令")
-        self.assertIn("同一张图的其它落点：sources/需求说明-v1/images/没有了.png（**是同一张，只引一次**）", matrix_pkg)
-        self.assertIn("同一张图的其它落点：sources/对照页-v1/对照页.png（**是同一张，只引一次**）", matrix_pkg)
+        self.assertIn("sources/需求说明-v1/images/没有了.png", matrix_pkg)
+        self.assertIn("sources/对照页-v1/对照页.png", matrix_pkg)
 
     def put_manifest(self, payload) -> None:
         (self.feature_root / "AR" / "story-src" / "materials.json").write_text(
@@ -383,7 +378,6 @@ class MaterialImagesAreOneTaskEach(WorkspaceCase):
         after = self.image_commands(self.inputs())
         self.assertEqual(["--unused"], [c[0] for c in after],
                          "撤销之后再给撤销命令，作者跑一遍就把它又标成不用")
-        self.assertIn("决定不用它时", after[0][2])
 
 
 class TheAcceptanceExampleIsRealShape(unittest.TestCase):

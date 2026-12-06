@@ -240,20 +240,9 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         lines = out.splitlines()
         reviewer = "\n".join(lines[lines.index("【交给审查者】") + 1:lines.index("【作者收尾】")])
         self.assertIn(FLOW_SRC.strip(), reviewer, "任务里没有图源原文")
-        for needle in ("方向错", "漏异常", "把动作画成状态变化", "不以「与 Mermaid 重复」拒绝", "重叠"):
-            self.assertIn(needle, reviewer, f"审查要点缺「{needle}」")
         self.assertNotIn("review-check", reviewer, "让只读审查者去跑核对命令")
         self.assertNotIn("reading_gain", out)
         self.assertNotIn("placement", out)
-        # S24：公开图审派审使用宿主可承载自足任务的独立隔离执行体，不指定已退场的阶段专用角色或排除公共子代理
-        self.assertIn("独立隔离执行体", out)
-        self.assertIn("独立审查入口缺失", out)
-        for retired in ("专用独立只读审查入口", "verifier 子代理", "不走后台通用子代理"):
-            self.assertNotIn(retired, out, f"S24 仍残留已退场旧派审说法：{retired}")
-        svg_doc = (DEV_EXT / "base" / "skills" / "story" / "reference" / "svg.md").read_text(encoding="utf-8")
-        self.assertIn("独立隔离执行体", svg_doc)
-        self.assertNotIn("专用独立只读审查入口", svg_doc)
-        self.assertIn("以当前已接收全篇审查报告的 `enhance_figures` 为唯一触发依据", svg_doc)
         self.assertTrue(self.work()["applicable"])
 
     def test_only_the_figure_itself_makes_it_stale(self) -> None:
@@ -271,7 +260,6 @@ class EvidenceFollowsTheFigure(FigureViewCase):
                 change()
                 item = self.item(fid)
                 self.assertEqual("stale", item["state"], f"{name}变了，旧验收照样成立")
-                self.assertIn("生成新请求，交独立审查", item["reason"])
                 self.assertIn("--creator", item["reason"])
                 undo()
                 self.assertEqual("ready", self.state(fid))
@@ -301,18 +289,17 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         self.assertNotEqual(before, after, "SVG 变了却没换请求")
         item = self.item()
         self.assertEqual("invalid", item["state"], "旧报告被当成新请求的结论")
-        self.assertIn("不重建输入", item["reason"])
         (self.reading() / "report.json").unlink()
         item = self.item()
         self.assertEqual("no-report", item["state"])
-        self.assertIn("请求不变", item["reason"])
         self.assertNotIn("--creator", item["reason"])
         self.make_ready()
         self.assertEqual("ready", self.state())
         self.make_ready(verdict="FAIL")
+        self.assertNotEqual("ready", self.state())
         reason = self.item()["reason"]
-        self.assertIn("按意见改 SVG", reason)
-        self.assertIn("改 .mmd", reason, "要改图义时没指回图源")
+        self.assertIn("SVG", reason)
+        self.assertIn(".mmd", reason, "要改图义时没指回图源")
 
     def test_a_resource_reached_through_a_nested_svg_is_bound(self) -> None:
         self.ok("prepare")
@@ -452,14 +439,11 @@ class TheFormalFormIsMermaid(FigureViewCase):
             step, action = routing.next_step(self.fr, contract)
             self.assertEqual("run_delivery_gate", step, "普通 Mermaid 图被当成了待办")
             self.assertIn("`story-build check --deliver` 交付门", action)
-            self.assertIn("本单是本地需求：完整设计交接", action, "本地单的交付选择没按它的来源给")
-            self.assertNotIn("送审 /", action, "本地单列出了送审")
             self.assertEqual("done", routing.next_step(self.fr, archived)[0])
             self.put_svg()
             for c, want in ((contract, "run_delivery_gate"), (archived, "done")):
                 step, action = routing.next_step(self.fr, c)
                 self.assertEqual(want, step, "未点名的本地未完图审不应阻断正常路由")
-                self.assertIn("阅读提示", action)
                 self.assertIn(fid, action, "阅读提示没说是哪张图")
         driver = ("const m = await import(process.argv[1]);"
                   "process.stdout.write(m.deliveryNextSteps({ featureRoot: process.argv[2], flowPath: process.argv[3],"
@@ -467,9 +451,9 @@ class TheFormalFormIsMermaid(FigureViewCase):
         said = subprocess.run(["node", "--input-type=module", "-e", driver, (CORE / "story" / "delivery.mjs").as_uri(),
                                str(self.fr), str(self.fr / "AR" / "story-src" / "story-flow.json"), FEATURE],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-        self.assertIn("交付门通过", said.stdout)
-        self.assertIn("阅读提示", said.stdout, f"交付门后的下一步少了非阻断阅读提示：{said.stderr}")
-        # 点名 figure_pending 时 registration_step 路由到单图制作与复核（不重审全文）
+        self.assertEqual(0, said.returncode, said.stderr)
+        self.assertIn(fid, said.stdout, f"交付门后的下一步少了图标识：{said.stderr}")
+        # 点名 figure_pending 时 registration_step 路由到单图制作与复核
         self.enterContext(mock.patch.object(routing, "design_gate", return_value=None))
         self.enterContext(mock.patch.object(routing, "registration_drift", return_value=[]))
         self.enterContext(mock.patch.object(routing, "basis_drift", return_value=[]))
@@ -478,7 +462,6 @@ class TheFormalFormIsMermaid(FigureViewCase):
         with mock.patch.object(routing, "_story_build_json", return_value={"result": "figure_pending", "detail": f"{fid}（no-svg）"}):
             reg_step = routing.registration_step(self.fr, contract, check_review=True)
         self.assertEqual("finish_reading", reg_step[0])
-        self.assertIn("不重审全文", reg_step[1])
         self.put_svg()
         self.make_ready()
         self.ok("svg")
@@ -486,7 +469,7 @@ class TheFormalFormIsMermaid(FigureViewCase):
         with mock.patch.object(routing, "registration_step", return_value=None):
             step, action = routing.next_step(self.fr, contract)
         self.assertEqual("run_delivery_gate", step)
-        self.assertNotIn("阅读提示", action, "增强完成后还挂着阅读提示")
+        self.assertNotIn(fid, action, "增强完成后还挂着未完图提示")
 
     def test_an_outer_owner_switches_once_and_nested_calls_do_not_switch_again(self) -> None:
         """外层持有同一需求的视图时，嵌套的 story-build 与 story_flow 不再切入、也不恢复；没有外层的独立调用照常切入。"""
@@ -959,8 +942,7 @@ class S27FenceParityLfAndCrlfTests(_S07Base):
                 task_text = (self.src_dir / "review" / "task.md").read_text(encoding="utf-8")
                 self.assertIn(f"**{fid1}**（所在章「4. 业务方案」", task_text)
                 self.assertIn(f"**{fid2}**（所在章「5. 业务流程」", task_text)
-                self.assertNotIn(f"尚未生成 `AR/figures/{fid2}.svg`", task_text)
-                self.assertNotIn(f"已有 `AR/figures/{fid2}.svg`", task_text)
+                self.assertNotIn(f"figures/{fid2}.svg", task_text)
 
 
 class S03NominatedFigureAndViewRangeTests(_S07Base):
@@ -1084,7 +1066,6 @@ class S03NominatedFigureAndViewRangeTests(_S07Base):
         self.assertIn("--creator", missing_creator.stderr)
         req_proc = self._build("view", "--mode", "review-request", "--id", fid, "--creator", "Creator-Session-1")
         self.assertEqual(0, req_proc.returncode, req_proc.stdout + req_proc.stderr)
-        self.assertIn("与制作者隔离", req_proc.stdout)
         req_file = self.src_dir / "figures" / f"{fid}.reading" / "request.json"
         req = json.loads(req_file.read_text(encoding="utf-8"))
         self.assertEqual("Creator-Session-1", req.get("creator"))

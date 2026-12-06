@@ -225,13 +225,15 @@ modes:
     found_round: "2026-08-24"
     form: 内容自检标准只写给维护者/门禁，没有随写作指令下发给被测模型（判据与指令反向）
     clause: B1-15 / 坑 #5 / 坑 #30
-    checker: m14_criteria_instruction_divergence
     target: mechanism
-    bad_fixture: test/fixtures/failure-modes/M14-criteria-instruction-divergence/bad
-    good_fixture: test/fixtures/failure-modes/M14-criteria-instruction-divergence/good
-    applicable_when: 存在 spec/plan 写作注入件
+    applicable_when: 存在 spec/plan 写作注入件（on_context_load.md）
     severity: BLOCKER
-    status: fixed
+    status: retired
+    approved_by: 维护设计者（2026-12-06 S17 测试清退与评审裁定）
+    reason: >
+      2.0 交付树已无旧 `on_context_load.md` 写作注入件与 Spec 三问，原 checker 在真实目标上仅因“无写作注入件”返回不适用 PASS，
+      无法证明判据与写作指令对齐。现行作者指引与独立审查判据分别由 `phases/`、`hooks/*/author.md` 与 `rules/story-reader-rules.yaml` /
+      `reader-review-task.mjs` 承载，语义对齐由独立语义评审与真实运行承接，旧条目按台账规则退役。
 
   - id: M15-paraphrase-branch-drift
     dimension: knowledge
@@ -755,18 +757,16 @@ modes:
     form: 裁决者的作业书既要逐条对齐单元、又要对整篇给印象结论，逐条那件事被稀释——
       实测 43 条裁决全「讲清」、0「未讲清」，引文 15 条与被裁单元无关
     clause: KF-3a / 06 §三 F1
-    checker: f02_verifier_task_not_well_defined
     target: mechanism
-    bad_fixture: test/fixtures/failure-modes/F02-verifier-task-diluted/bad
-    good_fixture: test/fixtures/failure-modes/F02-verifier-task-diluted/good
-    applicable_when: always
+    applicable_when: 存在旧版 story-write.md 交回前自检节与 spec-rules.overlay.yaml 承载 Story 判据
     severity: BLOCKER
-    status: fixed
-    scope_note: >
-      「这个单元 → 那一章讲没讲」与「整篇好不好读」差着一个数量级的粒度，
-      放进同一份作业书，前者就被后者挤掉。整篇两条维度归 writer 自检，裁决者只做逐对。
-      判据不写具体词：自检维度的名字从 writer 作业书里现取，再核它们没泄漏到裁决者作业书。
-      同一条作业要求只该待在一份作业书里。
+    status: retired
+    approved_by: 维护设计者（2026-12-06 S17 测试清退与评审裁定）
+    reason: >
+      旧版 `story-write.md` 交回前自检维度节与 `spec-rules.overlay.yaml` 承载 Story 整篇判据的形态已全部退出，
+      原 checker 在真实目标上仅因“没有交回前自检节（该形态未启用）”返回 PASS，不得报成产品语义通过。
+      现行 Story 读者任务、派审边界与报告要求归 `rules/story-reader-rules.yaml` 与 `hooks/shared/reader-review-task.mjs`，
+      任务分离与判据执行交回独立语义评审，旧条目按台账规则退役。
 
   - id: F01-spec-without-story
     dimension: content

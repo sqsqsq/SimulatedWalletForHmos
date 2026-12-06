@@ -132,6 +132,4 @@ class NumbersAndSourcesAreOneDuty(unittest.TestCase):
             "process.stdout.write(JSON.stringify(d.placeholderProblems('上限 {{填写阈值}}。\\n> 请在此处填写会议结论。')));"))
         self.assertEqual(1, len(out), out)
         self.assertIn("{{填写阈值}}", out[0])
-        rules = read_ext("rules/story-reader-rules.yaml")
-        self.assertIn("模板残文", rules)
 

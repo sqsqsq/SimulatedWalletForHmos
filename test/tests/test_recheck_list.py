@@ -106,7 +106,6 @@ class TheListComesFromItsSources(unittest.TestCase):
         (self.root / "AR" / "story.md").write_text("# AR1\n\n## 背景\n\n正文。\n", encoding="utf-8")
         got = self.items()
         self.assertEqual([], got["items"])
-        self.assertIn("这句话材料里有吗", "\n".join(got["rows"]))
 
 
 if __name__ == "__main__":

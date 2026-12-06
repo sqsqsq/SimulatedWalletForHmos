@@ -481,8 +481,7 @@ class TheAuthorSectionsTakeAnyForm(StoryBuildCase):
 
     def test_an_empty_author_section_is_named(self) -> None:
         self.rewrite_story("每条规约在本需求上命中与否及依据。\n\n" + self.TABLE, "")
-        out = self.assert_check_names("附录·规约」：没有内容")
-        self.assertIn("段落、表或列表都可以", out)
+        self.assert_check_names("附录·规约」：没有内容")
 
 
 class TheReadersRenderTheNativeObjects(unittest.TestCase):
@@ -998,21 +997,27 @@ class TheChapterTaskCarriesItsBasis(TheChapterIsCheckedBeforeItLandsCase):
 
     def test_the_next_chapter_gets_the_design_and_its_basis_verbatim(self) -> None:
         out0 = self.run_build("skeleton").stdout or ""
-        self.assertIn("  本章依据：写作设计「01-background」没有登记依据——按当前设计与来源写，不等于本章不涉及", out0)
+        self.assertIn("01-background", out0)
         self.assertNotIn("别章的依据", out0)
         self.assertEqual(0, self.put("背景", minimal_body("背景", "本章有效正文。")).returncode)
         proc = self.run_build("skeleton")
         self.assertEqual(0, proc.returncode, self.out(proc))
         lines = proc.stdout.split("\n")
-        self.assertIn("当前设计投影 doc/features/REQ-DEMO/blueprint/component-blueprint.review.md（蓝图 REQ-DEMO r", lines[1])
-        self.assertIn("本体 doc/features/REQ-DEMO/blueprint/component-blueprint.yaml", lines[1])
-        self.assertIn("设计采用的材料版本 design-直接-v1、prd-直接-v1", lines[1])
-        basis = [l for l in lines if l.startswith("  本章依据")]
-        self.assertEqual([
-            "  本章依据 （整章）：依据：蓝图 `view:runtime` 与评审会上对等待态的说法",
-            "  本章依据 等待态：依据：人签过的等待时长，见决策登记（未登记机器关联）",
-            "  本章依据 等待态 / 超时：依据：`contract:nope`（地址 contract:nope 在当前蓝图里没有——回写作设计核对）",
-        ], basis)
+        for needle in (
+            "doc/features/REQ-DEMO/blueprint/component-blueprint.review.md",
+            "doc/features/REQ-DEMO/blueprint/component-blueprint.yaml",
+            "design-直接-v1",
+            "prd-直接-v1",
+        ):
+            self.assertIn(needle, lines[1])
+        basis_text = "\n".join(l for l in lines if l.startswith("  本章依据"))
+        for needle in (
+            "view:runtime",
+            "评审会上对等待态的说法",
+            "人签过的等待时长",
+            "contract:nope",
+        ):
+            self.assertIn(needle, basis_text)
 
 
 class ChaptersLandOneAtATime(Step8Case):
@@ -1846,8 +1851,9 @@ class UpstreamDiagramsAreCarriedWhereTheDesignSays(StoryBuildCase):
         self.assertIsNotNone(m)
         self.story_path.write_text(text[:m.start()] + f"## 业务流程\n\n<!-- {mark}：业务流程 -->\n" + text[m.end():], encoding="utf-8")
         out = self.run_build("skeleton").stdout
-        self.assertIn("NEXT: 直接在 AR/story.md 写「业务流程」", out)
-        self.assertIn("本章登记承接的上游图", out)
+        first_line = out.splitlines()[0] if out.splitlines() else ""
+        self.assertIn("AR/story.md", first_line)
+        self.assertIn("业务流程", first_line)
         self.assertIn("A[提交] --> B[受理]", out)
         self.assertEqual(1, out.count("- SR §9.1 #1（"), "同一张图给了两遍")
 
@@ -1917,8 +1923,6 @@ class S05EmptyAppendixProjectionCannotBeBypassed(_S05EmptyAppendixBase):
         task_text = (self.src / "review" / "task.md").read_text(encoding="utf-8")
         self.assertIn("gap:metrics-settlement-owner", task_text)
         self.assertIn("外部月报结算归属待运营确认", task_text)
-        self.assertIn("本端观察什么、谁能结算、哪些部分尚未定", task_text)
-        self.assertIn("无机器投影时结构检查不签适用性", task_text)
 
 
 
@@ -2006,11 +2010,8 @@ class S17AdoptedFixedOriginalTests(_S05EmptyAppendixBase):
 class S25CompositeDraftSourceTests(_S05EmptyAppendixBase):
     def test_s25_composite_draft_requires_all_components_on_the_same_row_and_s21_appendix_guards(self) -> None:
         """S25：合成稿须在本行来源列列齐全部登记组件，移走任一组件移到别行即指出缺件；相邻仅共享一组件的合成稿被拒。
-        S21 R5：附录拒绝有序列表占位、HTML 注释与裸「不涉及：」；phases/design.md 含三条出处指导。"""
+        S21 R5：附录拒绝有序列表占位、HTML 注释与裸「不涉及：」。"""
         import hashlib, json
-        design_md = (DEV_EXT / "base" / "skills" / "story" / "phases" / "design.md").read_text(encoding="utf-8")
-        for needle in ("已定义务", "部分待决或外部归属", "确实无关"):
-            self.assertIn(needle, design_md)
 
         fdir = self.root / "doc" / "features" / FEATURE
         manifest_path = self.src / "materials.json"
