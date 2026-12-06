@@ -117,6 +117,7 @@ class FigureViewCase(unittest.TestCase):
         self.ok("review-request", "--id", fid, "--creator", "subagent-fig-creator")
         request = json.loads((self.reading(fid) / "request.json").read_text(encoding="utf-8"))
         body = {"request_id": request["request_id"], "executor": "subagent-7",
+                "rendered_view": {"viewed": True, "target": f"AR/figures/{fid}.svg", "observation": "渲染图面分清节点与标注"},
                 "checks": [{"id": c, "verdict": verdict, "evidence": f"核过 {c}"} for c in request["checks"]],
                 "blocking_findings": [], "advisories": [], "unreviewed": [], **report}
         (self.reading(fid) / "report.json").write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
@@ -300,6 +301,52 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         reason = self.item()["reason"]
         self.assertIn("SVG", reason)
         self.assertIn(".mmd", reason, "要改图义时没指回图源")
+
+    def test_s20_source_only_review_stays_incomplete_and_visual_review_readies(self) -> None:
+        """S20：纯源码图审即使写 PASS+空 unreviewed 也不得关闭为 ready；错线仍 failed；补足实际渲染图面查看证据后可关闭 ready。"""
+        self.ok("prepare")
+        fid = self.fig_id()
+        self.put_svg(fid)
+        task_out = self.ok("review-request", "--id", fid, "--creator", "subagent-fig-creator").stdout
+        self.assertNotIn("不需要渲染图或看图能力", task_out)
+
+        # 1) 纯源码强行填 reading_quality=PASS + unreviewed=[] 但无 rendered_view -> incomplete，不得切换 SVG
+        self.make_ready(fid, rendered_view=None)
+        self.assertEqual("incomplete", self.state(fid))
+        self.assertEqual(1, self.view("review-check", "--id", fid).returncode)
+        self.ok("svg")
+        self.assertFalse(self.shown(fid), "无图面查看证据的纯源码报告不得启用 SVG")
+
+        # 2) 纯源码诚实签出 semantic_fidelity=PASS、reading_quality=UNKNOWN + unreviewed -> incomplete
+        self.make_ready(
+            fid,
+            rendered_view={"viewed": False, "target": "", "observation": ""},
+            checks=[
+                {"id": "semantic_fidelity", "verdict": "PASS", "evidence": "SVG 源码与图源连线一致"},
+                {"id": "reading_quality", "verdict": "UNKNOWN", "evidence": "当前仅读源码未渲染图面"},
+            ],
+            unreviewed=["未渲染图面，reading_quality 待实看"],
+        )
+        self.assertEqual("incomplete", self.state(fid))
+
+        # 3) 纯源码查出语义错线（semantic_fidelity=FAIL）+ reading_quality=UNKNOWN -> failed
+        self.make_ready(
+            fid,
+            rendered_view={"viewed": False, "target": "", "observation": ""},
+            checks=[
+                {"id": "semantic_fidelity", "verdict": "FAIL", "evidence": "受理失败连线方向写反"},
+                {"id": "reading_quality", "verdict": "UNKNOWN", "evidence": "未渲染图面"},
+            ],
+            unreviewed=["未渲染图面"],
+        )
+        self.assertEqual("failed", self.state(fid))
+
+        # 4) 补齐实际渲染图面查看证据后关闭为 ready，review-check 与 svg 切换放行
+        self.make_ready(fid)
+        self.assertEqual("ready", self.state(fid))
+        self.ok("review-check", "--id", fid)
+        self.ok("svg")
+        self.assertTrue(self.shown(fid))
 
     def test_a_resource_reached_through_a_nested_svg_is_bound(self) -> None:
         self.ok("prepare")
@@ -758,6 +805,7 @@ class _S07Base(unittest.TestCase):
         req = json.loads((self.src_dir / "figures" / f"{fid}.reading" / "request.json").read_text(encoding="utf-8"))
         report = {
             "request_id": req["request_id"], "executor": "isolated-s07-reader",
+            "rendered_view": {"viewed": True, "target": f"AR/figures/{fid}.svg", "observation": "渲染图面分区清晰"},
             "checks": [
                 {"id": "semantic_fidelity", "verdict": "PASS", "evidence": "与图源语义一致"},
                 {"id": "reading_quality", "verdict": "PASS", "evidence": "分区清晰"},
@@ -1080,6 +1128,7 @@ class S03NominatedFigureAndViewRangeTests(_S07Base):
         rep_fig_file = self.src_dir / "figures" / f"{fid}.reading" / "report.json"
         same_rep = {
             "request_id": req["request_id"], "executor": "creator-session-1",
+            "rendered_view": {"viewed": True, "target": f"AR/figures/{fid}.svg", "observation": "渲染图面责任边界清晰"},
             "checks": [{"id": c, "verdict": "PASS", "evidence": f"核过 {c}"} for c in req["checks"]],
             "blocking_findings": [], "advisories": [], "unreviewed": [],
         }

@@ -443,5 +443,17 @@ class OneRuleOnEveryPath(unittest.TestCase):
                             chapter)
         self.assertIn("甲", exact, "精确名仍要直接命中")
 
+    def test_s20_chapter2_prose_without_table_passes_chapter_contract(self) -> None:
+        contract = json.loads((EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json").read_text(encoding="utf-8"))
+        terms_ch = next(c for c in contract["chapters"] if c["id"] == "02-terms")
+        problems = self.run_js(
+            "const d = await import(at('document.mjs'));"
+            "const c = await import(at('chapter-contract.mjs'));"
+            "process.stdout.write(JSON.stringify(c.chapterStructureProblems(JSON.parse(process.argv[1]), d.parseChapter(process.argv[2]))));",
+            json.dumps(terms_ch, ensure_ascii=False),
+            "本需求只出现「等待态」一个概念，指回执到达前界面保持查询中的状态，就近一句话已说明清楚。",
+        )
+        self.assertEqual([], problems)
+
 if __name__ == "__main__":
     unittest.main()

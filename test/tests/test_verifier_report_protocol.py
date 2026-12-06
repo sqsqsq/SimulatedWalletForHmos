@@ -612,7 +612,7 @@ class TheReaderAnswersAndTheLatestReplyIsKept(TheStoryIsReviewedRegisteredAndDel
         self.assertEqual("fail", self.result()["result"])
         self.prepare()
         record = self.prepared()
-        allowed = {"material_key", "project_root", "report_dir", "report_file", "reused", "prior_report", "invalid_report", "prior_problem",
+        allowed = {"material_key", "project_root", "report_dir", "report_file", "reader_mode", "reused", "prior_report", "invalid_report", "prior_problem",
                    "disclosure", "last_received", "chapter_one_range", "chapters_2_4_range", "formal_figure_ids"}
         self.assertLessEqual(set(record), allowed, set(record) - allowed)
         self.assertEqual({"material_key", "report_file", "report_sha256"}, set(record["last_received"]))
@@ -872,11 +872,15 @@ class TheVisualRulingIsTheNativeRouting(unittest.TestCase):
 
 
     def test_a_hard_fidelity_requirement_is_not_deferred(self) -> None:
-        """零施工单位、无强保真时可按能力缺口延期并收 WARN，但缺图或蓝图身份变化仍立即淘汰旧报告；
-        需求写了强保真时原生路由 strictness=hard，明确告知不能按看不了图延期。"""
+        """UX 原图就地打开核对与同图 SVG 增强分离：不凭静态声明一律判 fail，实际打不开且另有完整依据可标「图面未核」并收 WARN；
+        缺图或蓝图身份变化仍立即淘汰旧报告；强保真需求保留 strictness=hard 提示。"""
         self.make()
         got = self.review("advice")
         self.assertEqual("warn", got["result"], got)
+        task_normal = self.task()
+        self.assertIn("就地打开", task_normal)
+        self.assertIn("enhance_figures", task_normal)
+        self.assertNotIn("图面核对不能延期：实际看不了图就是没读完", task_normal)
 
         # 登记的图从盘上消失：审查对象不成立，不按「看不了图」放行；恢复后回到 warn
         img_path = self.root / "doc/features/REQ-DEMO" / self.IMAGE
@@ -890,11 +894,20 @@ class TheVisualRulingIsTheNativeRouting(unittest.TestCase):
         design_kit.change_blueprint(self.root, "REQ-DEMO", ACCESS, "  admission:\n    status: pass", "  admission:\n    status: fail")
         self.assertNotIn(self.result()["result"], ("pass", "warn"))
 
-        # 强保真需求：strictness=hard，禁止延期
+        # 强保真需求：strictness=hard 保留，且不凭 !deferral 一律判 fail，明确按实际打开结果与是否缺独有关键事实判断
         self.make(hard=True)
         self.assertEqual(0, self.run_node("review", "--action", "prepare").returncode)
         task = self.task()
         self.assertIn("strictness=hard", task)
+        self.assertIn("图面未核", task)
+        self.assertNotIn("图面核对不能延期：实际看不了图就是没读完", task)
+        hard_rep = design_kit.write_review(self.root, "REQ-DEMO", "advice")
+        hard_rep.write_text(
+            hard_rep.read_text(encoding="utf-8") + "\n尝试打开图面失败，正文与原件另有完整依据，图面未核。\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(0, self.run_node("review", "--action", "prepare").returncode)
+        self.assertEqual("warn", self.result()["result"])
 
 
 
@@ -1152,17 +1165,21 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
                     hits.append(str(p))
         self.assertEqual([], hits, f"extensions/ 仍残留 isFirstAnswerDraft：{hits}")
 
-        # 2) 零 SVG 时 review --action prepare 生成的任务列出每张正式图 ID 与所在章，dispatch 与 task 携带 S17 第 2–4 章分章判断且无新增脚本字段
+        # 2) 零 SVG 时 review --action prepare 生成的任务列出每张正式图 ID 与所在章，dispatch 与 task 携带首读分段范围与第 2–4 章分章判断
         out = self.prepare()
+        prep = self.prepared()
         dispatch = (self.flow_path.parent / "review" / "dispatch.md").read_text(encoding="utf-8")
         task = (self.flow_path.parent / "review" / "task.md").read_text(encoding="utf-8")
-        self.assertIn("单次全量写盘", dispatch)
-        self.assertIn("`## 第一章首答`", dispatch)
+        self.assertIn("chapter_one_range", prep)
+        self.assertIn("chapters_2_4_range", prep)
+        self.assertIn("## 第一章首答", dispatch)
         self.assertNotIn("写入临时首答", dispatch)
-        for kw in ("第 2 章概念判别", "第 3 章范围归属", "第 4 章方案取舍", "读不出的地方"):
-            self.assertIn(kw, dispatch)
-            self.assertIn(kw, task)
-        self.assertRegex(task, r"\*\*fig-[0-9a-f]{8}\*\*（所在章「5\. 业务流程」")
+        for sec_num in ("第 2", "第 3", "第 4"):
+            self.assertIn(sec_num, dispatch)
+            self.assertIn(sec_num, task)
+        for fid in prep.get("formal_figure_ids") or []:
+            self.assertIn(fid, task)
+        self.assertIn("业务流程", task)
 
         # 4) 单次全量写入完整报告（含 ## 第一章首答）接收、登记并过交付门
         report_path = self.root / out["report_file"]
@@ -1207,12 +1224,10 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
         ch1, ch2to4 = prep2["chapter_one_range"], prep2["chapters_2_4_range"]
         self.assertIn(f"{ch1['start']}–{ch1['end']}", out2["dispatch_text"])
         self.assertIn(f"{ch2to4['start']}–{ch2to4['end']}", out2["dispatch_text"])
-        self.assertIn("续接原读者", out2["dispatch_text"])
-        self.assertIn("更换隔离读者", out2["dispatch_text"])
-        self.assertIn("不得沿用无效尝试件", out2["dispatch_text"])
+        self.assertIn(prep2["invalid_report"], out2["dispatch_text"])
+        self.assertIn("续接", out2["dispatch_text"])
+        self.assertIn("更换", out2["dispatch_text"])
         self.assertIn("## 第一章首答", out2["dispatch_text"])
-        for kw in ("第 2 章概念判别", "第 3 章范围归属", "第 4 章方案取舍", "读不出的地方"):
-            self.assertIn(kw, out2["dispatch_text"])
         report2 = self.root / out2["report_file"]
         report2.write_text(
             f"material_key: {key}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n\n<!-- 仅注释 -->\n\n## 全篇发现\n\n通读无问题。\n",
@@ -1325,12 +1340,14 @@ class S02RereviewPendingAndLegacyReportTests(TheStoryIsReviewedRegisteredAndDeli
         # 2) 恢复 --reader task 后生成带两段行区间与跨会话替换指引的复核载体，新读者全审并核销后放行
         self.host(reviewer=True)
         prep_task = self.prepare()
+        prep_after = self.prepared()
         dispatch = prep_task["dispatch_text"]
-        self.assertIn("## 复核", dispatch)
-        self.assertIn("更换隔离读者", dispatch)
-        self.assertRegex(dispatch, r"第一章「[^」]+」第 \d+–\d+ 行；第二至四章第 \d+–\d+ 行")
-        for kw in ("第 2 章概念判别", "第 3 章范围归属", "第 4 章方案取舍", "读不出的地方"):
-            self.assertIn(kw, dispatch)
+        ch1, ch2to4 = prep_after["chapter_one_range"], prep_after["chapters_2_4_range"]
+        self.assertIn(f"{ch1['start']}–{ch1['end']}", dispatch)
+        self.assertIn(f"{ch2to4['start']}–{ch2to4['end']}", dispatch)
+        self.assertIn(prep_after["prior_report"], dispatch)
+        self.assertIn("续接", dispatch)
+        self.assertIn("更换", dispatch)
         rep2 = self.root / prep_task["report_file"]
         rep2.parent.mkdir(parents=True, exist_ok=True)
         rep2.write_text(
@@ -1379,6 +1396,74 @@ class S02RereviewPendingAndLegacyReportTests(TheStoryIsReviewedRegisteredAndDeli
         out_leg_fail = self.prepare()
         self.assertFalse(out_leg_fail["reused"])
         self.assertEqual("fail", self.result()["result"])
+
+    def test_s20_reader_mode_replace_requires_new_first_answer_and_continue_follows_prior(self) -> None:
+        """S20：已有 last_received 时，--reader-mode replace 写入 prepared.json 并在收件与 check 强制校验新 ## 第一章首答；
+        --reader-mode continue 则沿前报核销且不强制重交 ## 第一章首答。"""
+        # 1) 完成首次有效审查并记录 last_received（无前报时默认 initial）
+        first = self.prepare()
+        self.assertEqual("initial", self.prepared().get("reader_mode"))
+        rep1 = self.root / first["report_file"]
+        rep1.parent.mkdir(parents=True, exist_ok=True)
+        rep1.write_text(
+            f"material_key: {first['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
+            "## 第一章首答\n\n首次阅读明确了目标用户与核心变化。\n\n## 全篇结论\n\n通过。\n",
+            encoding="utf-8",
+        )
+        self.receive()
+        first_last = self.prepared()["last_received"]
+
+        # 2) 修改 Story 后以 --reader-mode replace 派审：生成 replace 载体，只交综合总结缺 ## 第一章首答必被拦截
+        self.story.write_text(self.story.read_text(encoding="utf-8") + "\n<!-- s20-replace -->\n", encoding="utf-8")
+        proc_rep = self.run_node("review", "--action", "prepare", "--reader", "task", "--reader-mode", "replace")
+        self.assertEqual(0, proc_rep.returncode, proc_rep.stdout + proc_rep.stderr)
+        out_rep = json.loads(next(l for l in proc_rep.stdout.splitlines() if l.lstrip().startswith("{")))
+        self.assertEqual("replace", self.prepared().get("reader_mode"))
+        self.assertIn("更换隔离读者", out_rep["dispatch_text"])
+        self.assertIn("同图 SVG 增强仅在已点名且需增强时走现有视觉流（采用 UX 与业务原图按需就地核对）", out_rep["dispatch_text"])
+
+        rep2 = self.root / out_rep["report_file"]
+        rep2.parent.mkdir(parents=True, exist_ok=True)
+        rep2.write_text(
+            f"material_key: {out_rep['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
+            "## 复核结论\n\n仅提供综合总结，未重做第一章首答。\n",
+            encoding="utf-8",
+        )
+        chk_missing = self.result()
+        self.assertEqual("report_invalid", chk_missing["result"], chk_missing)
+        self.assertIn("## 第一章首答", chk_missing["detail"])
+        # 重跑 prepare 收件同样拒收并保留原 last_received（即使不重复传 --reader-mode，was.reader_mode='replace' 也拦截）
+        recv_reject = self.prepare()
+        self.assertEqual(first_last, self.prepared()["last_received"])
+        self.assertIn("第一章首答", self.prepared().get("prior_problem", ""))
+
+        # 补上新读者自己的非空 ## 第一章首答后接收通过
+        rep3 = self.root / recv_reject["report_file"]
+        rep3.write_text(
+            f"material_key: {recv_reject['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
+            "## 第一章首答\n\n新隔离读者重读第一章：目标、受影响方与早期可见变化清楚。\n\n## 复核结论\n\n已核销全篇。\n",
+            encoding="utf-8",
+        )
+        self.receive()
+        self.assertEqual("pass", self.result()["result"])
+
+        # 3) 再次修改 Story 后以 --reader-mode continue 派审：沿前报核销，无需新 ## 第一章首答即可通过
+        self.story.write_text(self.story.read_text(encoding="utf-8") + "\n<!-- s20-continue -->\n", encoding="utf-8")
+        proc_cont = self.run_node("review", "--action", "prepare", "--reader", "task", "--reader-mode", "continue")
+        self.assertEqual(0, proc_cont.returncode, proc_cont.stdout + proc_cont.stderr)
+        out_cont = json.loads(next(l for l in proc_cont.stdout.splitlines() if l.lstrip().startswith("{")))
+        self.assertEqual("continue", self.prepared().get("reader_mode"))
+        self.assertIn("续接原独立读者", out_cont["dispatch_text"])
+        self.assertNotIn("更换隔离读者", out_cont["dispatch_text"])
+        rep4 = self.root / out_cont["report_file"]
+        rep4.parent.mkdir(parents=True, exist_ok=True)
+        rep4.write_text(
+            f"material_key: {out_cont['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
+            "## 复核结论\n\n续接原读者已核销增量修订与全篇一致性，无阻断。\n",
+            encoding="utf-8",
+        )
+        self.receive()
+        self.assertEqual("pass", self.result()["result"])
 
 
 

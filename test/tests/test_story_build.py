@@ -1670,6 +1670,13 @@ class TheCommandLineIsCheckedFirst(SkeletonPreflightCase):
                 self.assertIn(expected, out)
                 self.assertIn("--help", out, "没给用法入口")
                 self.assertNotIn("[story-build check]", out, "拼错了参数却照样跑了检查")
+        for expected, argv in (
+            ("--reader-mode 只接受", ["review", *self.common(), "--action", "prepare", "--reader", "task", "--reader-mode", "other"]),
+            ("--reader-mode 只能用于 review --action prepare", ["review", *self.common(), "--action", "check", "--reader-mode", "replace"]),
+        ):
+            code, out = self.run_build(*argv)
+            self.assertEqual(1, code, out)
+            self.assertIn(expected, out)
         self.assert_wrote_nothing(before)
 
     def test_a_bare_title_is_flagged_where_it_starts(self) -> None:
@@ -2541,6 +2548,22 @@ class S06DirectStoryWorkflowAndDraftCheckTests(StoryBuildCase):
         rc_pre, out_pre = self._run("check")
         self.assertEqual(1, rc_pre, out_pre)
         self.assertIn("待写", out_pre)
+
+    def test_s20_single_concept_chapter2_prose_passes_without_terms_table(self) -> None:
+        """S20：第 2 章撤掉强制术语表后，单概念就近一句话释义且无表格的简单需求可通过 check。"""
+        contract = json.loads((DEV_EXT / "base" / "skills/story/contracts/story-chapters.json").read_text(encoding="utf-8"))
+        terms_ch = next(c for c in contract["chapters"] if c["id"] == "02-terms")
+        self.assertNotIn("structure", terms_ch)
+        for title in ("背景", "范围", "业务方案", "业务流程", "功能说明", "异常与恢复", "验收", "交付与上线", "附录"):
+            self._set_chapter(title, minimal_body(title, f"{title}正文。"))
+        self._set_chapter("术语", "本需求仅涉及「待查询态」，指提交后回执尚未到达前的等待状态，就近释义后无需另建术语表。")
+        self.assertEqual(0, self._run("project")[0])
+        first_line = self.story().split("\n", 1)[0]
+        if first_line.strip() == f"# {FEATURE}":
+            self.story_path.write_text(self.story().replace(first_line, f"# {FEATURE} 简单单概念需求", 1), encoding="utf-8")
+        rc, out = self._run("check")
+        self.assertEqual(0, rc, out)
+        self.assertNotIn("|", self.story().split("## 2. 术语", 1)[1].split("## 3.", 1)[0])
 
 
 if __name__ == "__main__":

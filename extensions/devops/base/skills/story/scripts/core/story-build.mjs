@@ -71,7 +71,7 @@ const COMMANDS = Object.assign(Object.create(null), {
   basis: { what: '输出这一刻的成文依据（一行 JSON），登记与路由用它' },
   'registration-check': { what: '登记前的组合只读核对：全篇检查（登记口径）→ 独立审查结果 → 成文依据，一个进程按序跑，输出一行 JSON' },
   review: { what: `独立人读审查（--action ${REVIEW_ACTIONS.join('|')}）`, need: ['--action'],
-    opts: ['--reader', '--reader-reason', '--report-dir', '--previous-valid'] },
+    opts: ['--reader', '--reader-reason', '--reader-mode', '--report-dir', '--previous-valid'] },
   view: { what: `切换、准备、查看或验收图的形态（--mode ${VIEW_MODES.join('|')}）`, need: ['--mode'], opts: ['--id', '--creator'] },
   archive: { what: '交付门 → 取外部当前内容 → 发布前核 → 对接层上传与读回 → 核回执 → 登记归档态（只用于需求系统单）',
     need: ['--mcp-token'], opts: ['--reply', '--with-design-reference'] },
@@ -89,6 +89,7 @@ const OPTIONS = Object.assign(Object.create(null), {
   '--previous-valid': [null, '仅用于 review --action check：按流程契约中开轮前的上一有效比较轮做只读核对'],
   '--reader': ['task|unavailable', 'prepare 必需：你按宿主实际工具说明核过的独立读者情况——能读业务材料、能写本次报告、并能取得完整完成回复的隔离读者写 task；缺任一条件写 unavailable'],
   '--reader-reason': ['<原因>', '--reader unavailable 时必需：实际缺什么（缺工具、任务合同不接受、调用被明确拒绝）'],
+  '--reader-mode': ['continue|replace', '可选（用于 prepare）：显式声明续接原独立读者（continue）或更换隔离读者从头重读（replace）；无前报时默认 initial'],
   '--mode': ['<模式>', '图的形态或动作'],
   '--id': ['<图块 ID>', '只作用于这一块图'],
   '--creator': ['<引用>', '仅用于 view --mode review-request：记录 SVG 制作者或制作会话引用，与图审 executor 核对隔离'],
@@ -97,7 +98,7 @@ const OPTIONS = Object.assign(Object.create(null), {
   '--with-design-reference': [null, '本单已有交付请求要附设计参考时带上；系统要求附时不必带'],
 });
 const KEY = { '--project-root': 'projectRoot', '--mcp-token': 'token', '--report-dir': 'reportDir', '--reader-reason': 'readerReason',
-  '--with-design-reference': 'withDesignReference', '--previous-valid': 'previousValid' };
+  '--reader-mode': 'readerMode', '--with-design-reference': 'withDesignReference', '--previous-valid': 'previousValid' };
 const SELF_FILE = fileURLToPath(import.meta.url);
 const SELF_REL = path.relative(process.cwd(), SELF_FILE).replace(/\\/g, '/');
 const SCRIPT = `node ${SELF_REL && !SELF_REL.startsWith('..') && !path.isAbsolute(SELF_REL) ? SELF_REL : SELF_FILE}`;
@@ -273,11 +274,14 @@ function cmdBasis(ctx) {
 function cmdReview(ctx, finalizeView = null) {
   if (!REVIEW_ACTIONS.includes(ctx.args.action)) fail(`review 要 --action ${REVIEW_ACTIONS.join('|')}`);
   if (ctx.args.action === 'check') {
+    if (ctx.args.readerMode !== undefined) fail('--reader-mode 只能用于 review --action prepare，不能用于 check');
     cmdReviewCheck(ctx, { previousValid: Boolean(ctx.args.previousValid) });
     return;
   }
   if (ctx.args.previousValid) fail('--previous-valid 只能用于 review --action check（只读核对），不能用于 prepare');
   const reader = readerOf(ctx.args);
+  const readerMode = ctx.args.readerMode ?? null;
+  if (readerMode !== null && !['continue', 'replace'].includes(readerMode)) fail('review --action prepare --reader-mode 只接受 continue 或 replace');
   // 准备记录坏了是输入故障：在定稿写盘之前停下，现场不动
   const before = preparedRecord(ctx);
   if (before.error) fail(before.error);
@@ -304,11 +308,11 @@ function cmdReview(ctx, finalizeView = null) {
     }
     return changed;
   };
-  const out = prepareReview(ctx, { reportDir: ctx.args.reportDir, restage, finalizeView });
+  const out = prepareReview(ctx, { reportDir: ctx.args.reportDir, readerMode, restage, finalizeView });
   if (out.error) fail(out.error);
-  const again = `story-build review --action prepare --reader ${reader.kind}${reader.kind === 'unavailable' ? ' --reader-reason <同一原因>' : ''}`;
+  const again = `story-build review --action prepare --reader ${reader.kind}${readerMode ? ` --reader-mode ${readerMode}` : ''}${reader.kind === 'unavailable' ? ' --reader-reason <同一原因>' : ''}`;
   process.stdout.write(`${JSON.stringify({ material_key: out.material_key, task: out.task, report_dir: out.report_dir,
-    report_file: out.report_file, reused: out.reused, materials: out.rows.length,
+    report_file: out.report_file, reader_mode: out.reader_mode, reused: out.reused, materials: out.rows.length,
     dispatch_file: out.dispatch_file, dispatch_text: out.dispatch_text })}\n`);
   process.stdout.write(out.reused
     ? `[story-build review] 这份材料已有可复用的结论（${out.report_file}），不用重审，直接 check。\n`
@@ -463,7 +467,7 @@ function cmdView(ctx) {
     if (mode === 'review-check') {
       const r = reviewCheck(ctx.featureRoot, id);
       if (r.state !== 'ready') fail(`图 ${id} 的增强 SVG 验收没有成立（${r.state}）：${r.reason}`);
-      process.stdout.write(`[story-build view] 图 ${id} 的增强 SVG 验收成立（源码文本审查完成，本结论不含渲染外观验收）：可以用 view --mode svg 显示它\n`);
+      process.stdout.write(`[story-build view] 图 ${id} 的增强 SVG 验收成立（源码语义与实际图面阅读均已核验通过）：可以用 view --mode svg 显示它\n`);
       return;
     }
     const r = reviewRequest(ctx.projectRoot, ctx.featureRoot, id, { creator });
