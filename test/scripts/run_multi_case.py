@@ -4293,61 +4293,17 @@ def segment_user_choice_evidence(suite: dict[str, Any], case_id: str, *,
                                  run_id: str | None = None,
                                  segment: str | None = None) -> dict[str, Any]:
     """按同案、同 run、同段收集 `result=accepted` 的原问与实答及实际初始请求；绝不跨段借用或读 `last_reply_text` / `end_at`。"""
+    import run_case as rc  # noqa: PLC0415
     record = (suite.get("case_states") or {}).get(case_id) or {}
     target_run_id = str(run_id or record.get("run_id") or "").strip()
     target_seg = str(segment or current_segment(record) or "initial").strip()
     bundle_root = suite.get("bundle_root")
-    replies: list[dict[str, Any]] = []
-    initial_requests: list[dict[str, str]] = []
-    if not bundle_root or not case_id or not target_run_id:
-        return {"case": case_id, "run_id": target_run_id, "segment": target_seg,
-                "replies": replies, "initial_requests": initial_requests}
-    obs_path = Path(str(bundle_root)) / "cases" / case_id / "observations.jsonl"
-    if obs_path.is_file():
-        events: list[dict[str, Any]] = []
-        for line in obs_path.read_text(encoding="utf-8").splitlines():
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(obj, dict):
-                events.append(obj)
-        turn_seg: dict[tuple[str, str], str] = {}
-        for ev in events:
-            if ev.get("kind") == "interaction" and ev.get("segment") and ev.get("run_id") is not None and ev.get("turn") is not None:
-                turn_seg[(str(ev["run_id"]), str(ev["turn"]))] = str(ev["segment"])
-        for ev in events:
-            if ev.get("kind") != "interaction_reply" or ev.get("result") != "accepted":
-                continue
-            if str(ev.get("run_id") or "") != target_run_id:
-                continue
-            ev_seg = str(ev.get("segment") or "").strip()
-            if not ev_seg:
-                inferred = turn_seg.get((target_run_id, str(ev.get("turn") or "")))
-                if inferred:
-                    ev_seg = inferred
-                elif target_seg == "initial" and record.get("after_initial") != "update":
-                    ev_seg = "initial"
-            if ev_seg != target_seg:
-                continue
-            replies.append({
-                "run_id": target_run_id,
-                "turn": ev.get("turn"),
-                "segment": ev_seg,
-                "prompt": ev.get("prompt"),
-                "text": ev.get("text"),
-                "deliver": list(ev.get("deliver") or []),
-            })
-    if target_seg == "initial":
-        prompts_dir = Path(str(bundle_root)) / "cases" / case_id / target_run_id / "prompts"
-        if _long(prompts_dir).is_dir():
-            for p in sorted(_long(prompts_dir).glob("*.txt"))[:3]:
-                try:
-                    initial_requests.append({"file": p.name, "text": p.read_text(encoding="utf-8")})
-                except OSError:
-                    continue
-    return {"case": case_id, "run_id": target_run_id, "segment": target_seg,
-            "replies": replies, "initial_requests": initial_requests}
+    case_dir = (Path(str(bundle_root)) / "cases" / case_id) if (bundle_root and case_id) else None
+    run_dir = (case_dir / target_run_id) if (case_dir is not None and target_run_id) else None
+    return rc.collect_segment_user_choice_evidence(
+        case_id, run_id=target_run_id, segment=target_seg,
+        case_dir=case_dir, run_dir=run_dir,
+    )
 
 
 def command_reply(suite_id: str, case_id: str, text: str,
@@ -4519,9 +4475,21 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
     native_meta: dict[str, Any] | None = None
     stage_ns_dir: Path | None = None
     extra_args: list[str] = []
+    disk_state: dict[str, Any] = {}
     if run_dir is not None and _long(run_dir).is_dir():
         import run_case as rc  # noqa: PLC0415
         disk_state = rc.read_state(run_dir)
+    expected_run_id = str((disk_state.get("run_id") if isinstance(disk_state, dict) and disk_state else None)
+                          or state.get("run_id") or record.get("run_id") or "").strip() or None
+    expected_turn = (disk_state.get("awaiting_turn") if isinstance(disk_state, dict) and disk_state else None)
+    if expected_turn is None:
+        expected_turn = state.get("awaiting_turn")
+    if expected_turn is None:
+        expected_turn = (record.get("last_awaiting") or {}).get("turn")
+    expected_kind = str((disk_state.get("awaiting_kind") if isinstance(disk_state, dict) and disk_state else None)
+                        or state.get("awaiting_kind") or (record.get("last_awaiting") or {}).get("kind") or "").strip() or None
+    if run_dir is not None and _long(run_dir).is_dir():
+        import run_case as rc  # noqa: PLC0415
         cur_status = str((disk_state.get("status") if isinstance(disk_state, dict) and disk_state else None)
                          or state.get("status") or record.get("status") or "").strip()
         pending_window = _long(run_dir / rc.REPLY_FILE).exists() or _long(run_dir / rc.RESUME_FILE).exists()
@@ -4543,6 +4511,12 @@ def command_checkpoint(suite_id: str, case_id: str, point: str) -> int:
                     })
                 except OSError:
                     pass
+    if expected_run_id:
+        extra_args.extend(["--expected-run-id", expected_run_id])
+    if expected_turn is not None:
+        extra_args.extend(["--expected-turn", str(expected_turn)])
+    if expected_kind:
+        extra_args.extend(["--expected-awaiting-kind", expected_kind])
     try:
         returncode, payload, stdout, stderr = invoke_case(
             case_id, "checkpoint", "--point", point, *extra_args, suite=suite)
@@ -5559,6 +5533,10 @@ def write_case_observation_record(suite: dict[str, Any],
             deleg = m.get("delegations")
             if deleg is None:
                 lines.append("- 派审统计：未知（未保全原生会话原件，不按 0 记）")
+            elif deleg.get("delegation_counts_known") is False and not deleg.get("items"):
+                probs = list(deleg.get("problems") or [])
+                why = "；".join(probs[:3]) if probs else "仅余 manifest.json，缺少可读父会话原件"
+                lines.append(f"- 派审统计：未知（原生父会话不可读或缺失，不按 0 记：{why}）")
             else:
                 q_unk = int(deleg.get("questioning_unknown_settled") or 0)
                 s_unk = int(deleg.get("story_review_unknown_settled") or 0)
@@ -5578,6 +5556,8 @@ def write_case_observation_record(suite: dict[str, Any],
                 if s_unk:
                     s_part += f"、未确认收尾 {s_unk} 次"
                 extra = []
+                if deleg.get("delegation_counts_known") is False:
+                    extra.append("部分父会话不可读，计数仅含已读会话")
                 if st_cnt:
                     extra.append(f"阶段审查 {st_cnt} 次（收尾 {st_set}）")
                 if unres:

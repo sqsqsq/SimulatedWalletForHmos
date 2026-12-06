@@ -906,13 +906,20 @@ class S07ReviewBundleAndLongPathTests(unittest.TestCase):
         self.assertGreater(len(str(deep_child_target)), 260)
 
         def invoke_cp(cid: str, action: str, *extra: str, suite=None):
-            ns_arg = extra[extra.index("--native-sessions-dir") + 1] if "--native-sessions-dir" in extra else None
+            def _opt(flag: str) -> str | None:
+                return extra[extra.index(flag) + 1] if flag in extra else None
+            ns_arg = _opt("--native-sessions-dir")
+            exp_run = _opt("--expected-run-id")
+            exp_turn = _opt("--expected-turn")
+            exp_kind = _opt("--expected-awaiting-kind")
             buf = io.StringIO()
             with unittest.mock.patch.object(rc, "REPO_ROOT", ws), \
                     unittest.mock.patch.object(rc, "_load_case", return_value=({"feature": feat}, deep_run, feat)), \
                     unittest.mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
                     contextlib.redirect_stdout(buf):
-                code = rc.cmd_checkpoint(cid, "initial", native_sessions_dir=ns_arg)
+                code = rc.cmd_checkpoint(cid, "initial", native_sessions_dir=ns_arg,
+                                         expected_run_id=exp_run, expected_turn=exp_turn,
+                                         expected_awaiting_kind=exp_kind)
             return code, json.loads(buf.getvalue()), buf.getvalue(), ""
 
         promo_dst = self.root / "promoted"
@@ -1000,13 +1007,20 @@ class S07ReviewBundleAndLongPathTests(unittest.TestCase):
         rmc.write_json(suite_dir / "suite.json", suite)
 
         def invoke_cp(cid: str, action: str, *extra: str, suite=None):
-            ns_arg = extra[extra.index("--native-sessions-dir") + 1] if "--native-sessions-dir" in extra else None
+            def _opt(flag: str) -> str | None:
+                return extra[extra.index(flag) + 1] if flag in extra else None
             buf = io.StringIO()
             with unittest.mock.patch.object(rc, "REPO_ROOT", ws), \
                     unittest.mock.patch.object(rc, "_load_case", return_value=({"feature": feat}, run_dir, feat)), \
                     unittest.mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
                     contextlib.redirect_stdout(buf):
-                code = rc.cmd_checkpoint(cid, "initial", native_sessions_dir=ns_arg)
+                code = rc.cmd_checkpoint(
+                    cid, "initial",
+                    native_sessions_dir=_opt("--native-sessions-dir"),
+                    expected_run_id=_opt("--expected-run-id"),
+                    expected_turn=_opt("--expected-turn"),
+                    expected_awaiting_kind=_opt("--expected-awaiting-kind"),
+                )
             return code, json.loads(buf.getvalue()), buf.getvalue(), ""
 
         with unittest.mock.patch.dict(os.environ, {"STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir)}), \
@@ -1042,3 +1056,118 @@ class S07ReviewBundleAndLongPathTests(unittest.TestCase):
                                          "oc", "initial", feature=feat, tree_digest="t1", dependencies_manifest_sha256="d1")
         self.assertTrue(rev_oc["ok"], rev_oc)
         self.assertEqual([], rev_oc["missing_items"])
+
+    def test_s16_window_shift_during_capture_or_staging_rejects_and_preserves_prior_bundle(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import contextlib  # noqa: PLC0415
+
+        ws = self.root / "ws-win"
+        feat = "AR-WIN"
+        (ws / f"doc/features/{feat}/AR/story-src").mkdir(parents=True)
+        (ws / f"doc/features/{feat}/AR/story.md").write_text("# AR-WIN\n", encoding="utf-8")
+        (ws / f"doc/features/{feat}/AR/story-src/source-index.json").write_text(
+            json.dumps({"schema_version": "1.0", "sources": []}), encoding="utf-8")
+        sys_dir = self.root / "sys-win"
+        sys_dir.mkdir()
+        (sys_dir / "req.json").write_text("{}", encoding="utf-8")
+
+        suite_dir = self.root / "suite-win"
+        run_dir = suite_dir / "cases/c1/run-win"
+        run_dir.mkdir(parents=True)
+        (run_dir / "events.jsonl").write_text('{"seq":1,"type":"text"}\n', encoding="utf-8")
+        (run_dir / "live.jsonl").write_text("{}\n", encoding="utf-8")
+        (run_dir / "runlog.md").write_text("#\n", encoding="utf-8")
+        (run_dir / "cli-runtime/cr-1").mkdir(parents=True)
+        (run_dir / "cli-runtime/cr-1/events.jsonl").write_text("{}\n", encoding="utf-8")
+        (run_dir / "cli-runtime/cr-1/run.json").write_text(
+            json.dumps({"cli": "opencode", "session_id": "sess-oc"}), encoding="utf-8")
+        (run_dir / "cli-runtime/cr-1/request.json").write_text(
+            json.dumps({"cli": "opencode", "prompt": "/story init AR-WIN", "session_id": None}), encoding="utf-8")
+
+        state = {
+            "case": "c1", "run_id": "run-win", "cli": "opencode", "cli_run_id": "cr-1", "cli_session_id": "sess-oc",
+            "status": "awaiting_reply", "awaiting_turn": 1, "awaiting_kind": "initial_checkpoint",
+            "checkpoint_stage": "initial", "workspace": str(ws), "requirement_system_dir": str(sys_dir),
+            "lease_expires_epoch": 9999999999,
+        }
+        (run_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        suite = {
+            "suite_id": "suite-win", "bundle_root": str(suite_dir), "events": [],
+            "case_states": {"c1": {"case": "c1", "feature": feat, "workspace": str(ws), "run_id": "run-win",
+                                   "out_dir": str(run_dir), "status": "awaiting_reply",
+                                   "last_awaiting": {"turn": 1, "kind": "initial_checkpoint"}}},
+        }
+        rmc.write_json(suite_dir / "suite.json", suite)
+
+        def invoke_cp(cid: str, action: str, *extra: str, suite=None):
+            def _opt(flag: str) -> str | None:
+                return extra[extra.index(flag) + 1] if flag in extra else None
+            buf = io.StringIO()
+            with unittest.mock.patch.object(rc, "REPO_ROOT", ws), \
+                    unittest.mock.patch.object(rc, "_load_case", return_value=({"feature": feat}, run_dir, feat)), \
+                    unittest.mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
+                    contextlib.redirect_stdout(buf):
+                code = rc.cmd_checkpoint(
+                    cid, "initial",
+                    native_sessions_dir=_opt("--native-sessions-dir"),
+                    expected_run_id=_opt("--expected-run-id"),
+                    expected_turn=_opt("--expected-turn"),
+                    expected_awaiting_kind=_opt("--expected-awaiting-kind"),
+                )
+            return code, json.loads(buf.getvalue()), buf.getvalue(), ""
+
+        # 1) 正常同窗签发成功，并保全 cli-runtime/*/request.json；同窗重入可复用
+        with unittest.mock.patch.dict(os.environ, {"STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir)}), \
+                unittest.mock.patch.object(rmc, "load_suite", return_value=(suite_dir, suite)), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                unittest.mock.patch.object(rmc, "run_pointer_state", return_value={"run_dir": str(run_dir), **state}), \
+                unittest.mock.patch.object(rmc, "capture_native_sessions", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "invoke_case", side_effect=invoke_cp), \
+                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(0, rmc.command_checkpoint("suite-win", "c1", "initial"))
+            rev_manifest_path = run_dir / "checkpoints/initial.review/manifest.json"
+            orig_manifest_bytes = rev_manifest_path.read_bytes()
+            orig_man = json.loads(orig_manifest_bytes.decode("utf-8"))
+            self.assertIn("cli-runtime/cr-1/request.json", orig_man["files"])
+            # 同窗再入：不覆盖、返回 0
+            self.assertEqual(0, rmc.command_checkpoint("suite-win", "c1", "initial"))
+            self.assertEqual(orig_manifest_bytes, rev_manifest_path.read_bytes())
+
+            # 2) 采集期间等待回合从 turn=1 漂移到 turn=2 -> 公开多案入口拒签并保留先前合格包
+            def shift_during_capture(_suite, _rec, dest_root=None):
+                shifted = {**state, "awaiting_turn": 2}
+                (run_dir / "state.json").write_text(json.dumps(shifted), encoding="utf-8")
+                return {"status": "skipped"}
+
+            with unittest.mock.patch.object(rmc, "capture_native_sessions", side_effect=shift_during_capture):
+                rc_code = rmc.command_checkpoint("suite-win", "c1", "initial")
+            self.assertEqual(1, rc_code)
+            self.assertEqual(orig_manifest_bytes, rev_manifest_path.read_bytes())
+
+        # 3) _freeze_review_bundle 在 os.replace 前发生换窗 -> 拒签且清掉 .building，保留先前合格包
+        (run_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        dest_dir = run_dir / "checkpoints/update.review"
+        orig_replace = os.replace
+        def shift_before_replace(src_p: str, dst_p: str) -> None:
+            raise AssertionError("换窗后不应执行 os.replace")
+        calls = {"n": 0}
+        orig_win_check = rc._check_checkpoint_window
+        def _win_shift_on_second(od: Path, **kw):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                (run_dir / "state.json").write_text(json.dumps({**state, "awaiting_turn": 9}), encoding="utf-8")
+            return orig_win_check(od, **kw)
+        with unittest.mock.patch.object(rc, "REPO_ROOT", ws), \
+                unittest.mock.patch.object(rc, "_check_checkpoint_window", side_effect=_win_shift_on_second), \
+                unittest.mock.patch("os.replace", side_effect=shift_before_replace):
+            res_shift = rc._freeze_review_bundle(
+                run_dir, state, "c1", "update", feature=feat, tree_digest="t2",
+                dependencies_manifest_sha256="d2", expected_window=("run-win", 1, "initial_checkpoint"),
+            )
+        self.assertFalse(res_shift["ok"])
+        self.assertIn("变更", res_shift["error"])
+        self.assertFalse(dest_dir.exists())
+        self.assertFalse((run_dir / "checkpoints/update.review.building").exists())
+        self.assertEqual(orig_manifest_bytes, rev_manifest_path.read_bytes())

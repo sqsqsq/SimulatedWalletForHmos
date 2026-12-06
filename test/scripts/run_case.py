@@ -801,6 +801,191 @@ def resolve_end_at(case: dict, override: str | None = None) -> dict:
         raise SystemExit(f"[runner] {exc}") from None
 
 
+def _collect_segment_initial_requests(run_dir: Path | None, segment: str) -> tuple[list[dict[str, str]], str, list[str]]:
+    """只读采集本 run 本段真实发出的请求原件（禁止读取 prompts/*.txt）。"""
+    if run_dir is None or not _long(run_dir).is_dir():
+        return [], "source_unavailable", ["run_dir_unavailable"]
+    target_seg = (segment or "initial").strip() or "initial"
+
+    def _read_json_obj(path: Path) -> tuple[dict | None, str | None]:
+        try:
+            doc = json.loads(_long(path).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            return None, f"{path.name}_unreadable:{exc}"
+        if not isinstance(doc, dict):
+            return None, f"{path.name}_not_object"
+        return doc, None
+
+    def _first_cli_runtime_request() -> tuple[list[dict[str, str]], str, list[str]]:
+        cr_root = _long(run_dir / "cli-runtime")
+        entries: list[dict[str, Any]] = []
+        read_errs: list[str] = []
+        if cr_root.is_dir():
+            for child in sorted(cr_root.iterdir()):
+                if not child.is_dir():
+                    continue
+                req_path = child / "request.json"
+                run_path = child / "run.json"
+                req_doc, run_doc = None, None
+                if _long(req_path).is_file():
+                    req_doc, err = _read_json_obj(req_path)
+                    if err:
+                        read_errs.append(f"cli-runtime/{child.name}/{err}")
+                if _long(run_path).is_file():
+                    run_doc, err = _read_json_obj(run_path)
+                    if err:
+                        read_errs.append(f"cli-runtime/{child.name}/{err}")
+                prompt_text = ""
+                source_rel = ""
+                if isinstance(req_doc, dict) and isinstance(req_doc.get("prompt"), str) and req_doc["prompt"].strip():
+                    prompt_text = req_doc["prompt"].strip()
+                    source_rel = f"cli-runtime/{child.name}/request.json"
+                elif isinstance(run_doc, dict) and isinstance(run_doc.get("command"), list) and run_doc["command"]:
+                    last_arg = run_doc["command"][-1]
+                    if isinstance(last_arg, str) and last_arg.strip():
+                        prompt_text = last_arg.strip()
+                        source_rel = f"cli-runtime/{child.name}/run.json"
+                if prompt_text:
+                    ts = ""
+                    if isinstance(run_doc, dict):
+                        ts = str(run_doc.get("created_at") or run_doc.get("started_at") or "").strip()
+                    entries.append({
+                        "cli_run_id": child.name,
+                        "source": source_rel,
+                        "text": prompt_text,
+                        "session_id": (req_doc.get("session_id") if isinstance(req_doc, dict) else None),
+                        "sort_ts": ts,
+                    })
+        if entries:
+            first_session_entries = [e for e in entries if not str(e.get("session_id") or "").strip()]
+            pool = first_session_entries if first_session_entries else entries
+            if len(pool) == 1:
+                chosen = pool[0]
+                return [{"source": chosen["source"], "cli_run_id": chosen["cli_run_id"], "text": chosen["text"]}], "ok", []
+            if all(e["sort_ts"] for e in pool):
+                ordered = sorted(pool, key=lambda e: (e["sort_ts"], e["cli_run_id"]))
+                if ordered[0]["sort_ts"] < ordered[1]["sort_ts"]:
+                    chosen = ordered[0]
+                    return [{"source": chosen["source"], "cli_run_id": chosen["cli_run_id"], "text": chosen["text"]}], "ok", []
+            return [], "unknown", ["initial_request_ambiguous"]
+        root_run = run_dir / "run.json"
+        if _long(root_run).is_file():
+            rj, err = _read_json_obj(root_run)
+            if err:
+                read_errs.append(err)
+            elif isinstance(rj, dict) and isinstance(rj.get("command"), list) and rj["command"]:
+                last_arg = rj["command"][-1]
+                if isinstance(last_arg, str) and last_arg.strip():
+                    return [{"source": "run.json", "text": last_arg.strip()}], "ok", []
+        if read_errs:
+            return [], "unknown", read_errs
+        return [], "source_unavailable", ["initial_request_source_unavailable"]
+
+    if target_seg == "update":
+        read_errs: list[str] = []
+        resume_path = run_dir / RESUME_FILE
+        if _long(resume_path).is_file():
+            doc, err = _read_json_obj(resume_path)
+            if err:
+                read_errs.append(err)
+            elif isinstance(doc, dict) and isinstance(doc.get("text"), str) and doc["text"].strip():
+                return [{"source": RESUME_FILE, "text": doc["text"].strip()}], "ok", []
+        delivery_path = run_dir / UPDATE_DELIVERY_RECORD
+        if _long(delivery_path).is_file():
+            doc, err = _read_json_obj(delivery_path)
+            if err:
+                read_errs.append(err)
+            elif isinstance(doc, dict) and isinstance(doc.get("request"), str) and doc["request"].strip():
+                return [{"source": UPDATE_DELIVERY_RECORD, "text": doc["request"].strip()}], "ok", []
+        state_path = run_dir / "state.json"
+        if _long(state_path).is_file():
+            st, _ = _read_json_obj(state_path)
+            if isinstance(st, dict) and str(st.get("resumed_from_initial_run_id") or "").strip():
+                return _first_cli_runtime_request()
+        if read_errs:
+            return [], "unknown", read_errs
+        return [], "source_unavailable", ["update_initial_request_source_unavailable"]
+
+    return _first_cli_runtime_request()
+
+
+def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segment: str = "initial",
+                                         case_dir: Path | None = None,
+                                         run_dir: Path | None = None) -> dict[str, Any]:
+    """按同案、同 run、同段收集 `result=accepted` 的原问实答及真实发出的请求原件；
+    缺段且不能唯一关联本段或无唯一初始来源时显式标未知，绝不读 `prompts/*.txt`、`last_reply_text` 或 `end_at`。"""
+    target_run_id = str(run_id or "").strip()
+    target_seg = str(segment or "initial").strip() or "initial"
+    replies: list[dict[str, Any]] = []
+    unknown_replies: list[dict[str, Any]] = []
+    unknown_reasons: list[str] = []
+    replies_status = "source_unavailable"
+    obs_path = (case_dir / "observations.jsonl") if case_dir is not None else None
+    if obs_path is not None and _long(obs_path).is_file() and target_run_id:
+        try:
+            raw_lines = _long(obs_path).read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            replies_status = "unknown"
+            unknown_reasons.append(f"observations_jsonl_unreadable:{exc}")
+        else:
+            replies_status = "ok"
+            events: list[dict[str, Any]] = []
+            for line in raw_lines:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    events.append(obj)
+            seg_by_turn: dict[tuple[str, str], set[str]] = {}
+            for ev in events:
+                if ev.get("kind") in ("interaction", "story_gate") and ev.get("segment") and ev.get("run_id") is not None and ev.get("turn") is not None:
+                    seg_by_turn.setdefault((str(ev["run_id"]), str(ev["turn"])), set()).add(str(ev["segment"]).strip())
+            for ev in events:
+                if ev.get("kind") != "interaction_reply" or ev.get("result") != "accepted":
+                    continue
+                if str(ev.get("run_id") or "") != target_run_id:
+                    continue
+                ev_seg = str(ev.get("segment") or "").strip()
+                if not ev_seg:
+                    cands = seg_by_turn.get((target_run_id, str(ev.get("turn") or "")), set())
+                    if len(cands) == 1:
+                        ev_seg = next(iter(cands))
+                    else:
+                        replies_status = "unknown"
+                        unknown_replies.append({"run_id": target_run_id, "turn": ev.get("turn"), "reason": "segment_unknown"})
+                        unknown_reasons.append(f"reply_segment_unknown:turn={ev.get('turn')}")
+                        continue
+                if ev_seg != target_seg:
+                    continue
+                replies.append({
+                    "run_id": target_run_id,
+                    "turn": ev.get("turn"),
+                    "segment": ev_seg,
+                    "prompt": ev.get("prompt"),
+                    "text": ev.get("text"),
+                    "deliver": list(ev.get("deliver") or []),
+                })
+    else:
+        unknown_reasons.append("observations_jsonl_missing" if target_run_id else "run_id_missing")
+
+    initial_requests, initial_status, init_reasons = _collect_segment_initial_requests(run_dir, target_seg)
+    unknown_reasons.extend(init_reasons)
+    evidence_status = "ok" if (replies_status == "ok" and initial_status == "ok") else "unknown"
+    return {
+        "case": case_id,
+        "run_id": target_run_id,
+        "segment": target_seg,
+        "replies": replies,
+        "initial_requests": initial_requests,
+        "replies_status": replies_status,
+        "initial_request_status": initial_status,
+        "evidence_status": evidence_status,
+        **({"unknown_replies": unknown_replies} if unknown_replies else {}),
+        **({"unknown_reasons": unknown_reasons} if unknown_reasons else {}),
+    }
+
+
 def observe_target(feature: str, end_at: dict, case: dict | None, start_phase: str = "story", *,
                    user_choice_evidence: dict | None = None) -> dict:
     """终点的原生观测（见 end_target.observe）：到没到、缺什么、逐施工单位的身份与各阶段结论。
@@ -992,7 +1177,10 @@ def units_review_closure(facts: dict) -> dict:
             for u in facts.get("units") or []}
 
 
-def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | None) -> dict:
+def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | None, *,
+                  out_dir: Path | None = None, state: dict | None = None,
+                  case_id: str | None = None,
+                  user_choice_evidence: dict | None = None) -> dict:
     """本轮的闭环事实——**只报事实，不下结论**。
 
     「这一轮该不该结束」由宿主判断：他要同时看见「终点的原生事实齐没齐」和
@@ -1001,7 +1189,17 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
 
     `beyond_target_evidence` 是诊断：终点之后的阶段目录里看得到文件（`<阶段>@<施工单位>`），不认完成。
     """
-    seen = observe_target(feature, end_at, case, start_phase)
+    if user_choice_evidence is None:
+        st = state if isinstance(state, dict) else {}
+        cid = str(case_id or st.get("case") or (case or {}).get("id") or "")
+        rid = str(st.get("run_id") or (out_dir.name if out_dir is not None else "") or "")
+        seg = str(st.get("checkpoint_stage") or "initial")
+        user_choice_evidence = collect_segment_user_choice_evidence(
+            cid, run_id=rid, segment=seg,
+            case_dir=(out_dir.parent if out_dir is not None else None),
+            run_dir=out_dir,
+        )
+    seen = observe_target(feature, end_at, case, start_phase, user_choice_evidence=user_choice_evidence)
     responsible = end_target.responsible_phases(end_at, start_phase)
     later = PHASE_ORDER[PHASE_ORDER.index(end_at["phase"]) + 1:] if end_at["kind"] == "phase" else PHASE_ORDER
     beyond = [f"{phase}@{u['change_unit_id']}" for u in seen["units"] for phase in later
@@ -1136,7 +1334,8 @@ def target_complete(closure: dict) -> bool:
 def publish_closure(out_dir: Path, state: dict, feature: str,
                     start_phase: str, end_at: dict, case: dict | None) -> dict:
     """把闭环事实刷进 state，让 poll 期间的宿主看得到（此前只在终态算一次）。"""
-    facts = closure_facts(feature, start_phase, end_at, case)
+    facts = closure_facts(feature, start_phase, end_at, case,
+                          out_dir=out_dir, state=state, case_id=str(state.get("case") or ""))
     state["closure"] = facts
     refresh_worker_lease(out_dir, state)
     return facts
@@ -2401,7 +2600,13 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
         # 但要先确认每个施工单位的前序阶段真的闭环——在半成品上跑下游，失败了也无法归因。
         prev = phase_before(start_phase)
         if prev and prev != "story":
-            before = observe_target(feature, {"kind": "phase", "phase": prev}, case, "story")
+            prev_ev = collect_segment_user_choice_evidence(
+                case_id, run_id=resolved_run_id,
+                segment=str(state.get("checkpoint_stage") or "initial"),
+                case_dir=out_dir.parent, run_dir=out_dir,
+            )
+            before = observe_target(feature, {"kind": "phase", "phase": prev}, case, "story",
+                                    user_choice_evidence=prev_ev)
             if not before["reached"]:
                 raise SystemExit(
                     f"[runner] 拒绝从 {start_phase} 续跑：施工单位的前序阶段 {prev} 没有全部闭环"
@@ -2409,8 +2614,15 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
         feed.emit("resume_from", start_phase=start_phase, previous_closed=prev or "-")
         runlog.event("续跑", f"从 {start_phase} 阶段起跑，沿用既有产物（前序 {prev} 凭证齐备）")
 
+    init_choice_ev = collect_segment_user_choice_evidence(
+        case_id, run_id=resolved_run_id,
+        segment=str(state.get("checkpoint_stage") or "initial"),
+        case_dir=out_dir.parent, run_dir=out_dir,
+    )
     upstream_fingerprint = compute_upstream_fingerprint(
-        feature, start_phase, observe_target(feature, end_at, case, start_phase)["units"] if start_phase != "story" else [])
+        feature, start_phase,
+        observe_target(feature, end_at, case, start_phase, user_choice_evidence=init_choice_ev)["units"]
+        if start_phase != "story" else [])
     if upstream_fingerprint:
         result["upstream_fingerprint"] = upstream_fingerprint
         feed.emit("upstream_fingerprint", digest=upstream_fingerprint["digest"][:16],
@@ -2457,7 +2669,9 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                 if resume_initial_doc is not None
                 else (case["prompt"].strip() if start_phase == "story"
                       else resume_prompt(feature, start_phase, end_at,
-                                         [u["change_unit_id"] for u in observe_target(feature, end_at, case, start_phase)["units"]]))
+                                         [u["change_unit_id"] for u in observe_target(
+                                             feature, end_at, case, start_phase,
+                                             user_choice_evidence=init_choice_ev)["units"]]))
             )
             request = CliRunRequest(
                 cli=cli_config["name"], model=cli_config["model"],
@@ -2706,7 +2920,8 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                 result["failure_kind"] = run.get("failure_kind")
                 result["exit_code"] = run.get("exit_code")
         result["elapsed_sec"] = round(time.time() - t0, 1)
-        facts = closure_facts(feature, start_phase, end_at, case)
+        facts = closure_facts(feature, start_phase, end_at, case,
+                              out_dir=out_dir, state=state, case_id=case_id)
         result["closure"] = facts
         result["target_reached"] = facts["target_closed"]
         result["target_complete"] = facts["target_complete"]
@@ -3646,10 +3861,7 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
 
     if isinstance(discovered_record, dict):
         res = discovered_record.get("host_isolation_resolution")
-        if isinstance(res, dict) and str(res.get("run_id") or "") == run_dir.name and (
-            res.get("disposition") in ("confirmed_contaminated", "preserved_contaminated")
-            or res.get("formal_scoring_allowed") is False
-        ):
+        if _resolution_applies_to_segment(res, run_id=run_dir.name, segment=point):
             errors.append(f"该 run（{run_dir.name}）已被宿主确认隔离污染，禁止进入正式评分或续更")
 
     rev_ev_path = checkpoints_dir / f"{point}.review" / "events.jsonl"
@@ -3700,15 +3912,62 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
     }
 
 
+def _resolution_applies_to_segment(res: dict | None, *, run_id: str, segment: str) -> bool:
+    """宿主确认/保全污染裁定是否影响指定 run 与检查点段（`initial`/`update`）。
+
+    若 `contaminated_segments` 为空或含 `whole` 或含目标段，则影响；若仅含其它段（如仅 `update` 污染），不连坐干净 `initial`。"""
+    if not isinstance(res, dict) or not run_id or str(res.get("run_id") or "") != str(run_id):
+        return False
+    if not (
+        res.get("disposition") in ("confirmed_contaminated", "preserved_contaminated")
+        or res.get("formal_scoring_allowed") is False
+    ):
+        return False
+    segs = [str(s).strip() for s in (res.get("contaminated_segments") or []) if str(s).strip()]
+    return not segs or "whole" in segs or segment in segs
+
+
+def _check_checkpoint_window(out_dir: Path, *, expected_run_id: str | None = None,
+                             expected_turn: int | str | None = None,
+                             expected_awaiting_kind: str | None = None) -> tuple[dict, str | None]:
+    """复核磁盘 `state.json` 与待取用回复/续跑槽仍处同一静止等待窗口，换窗即拒签。"""
+    state = reconcile_worker_state(out_dir, read_state(out_dir))
+    status = state.get("status")
+    if status != "awaiting_reply":
+        return state, f"worker 不在等待态（{status or '没在跑'}），这时复制会混进模型正在写的东西"
+    if _long(out_dir / REPLY_FILE).exists() or _long(out_dir / RESUME_FILE).exists():
+        return state, "已有待取用的回话或续跑请求，窗口不稳定，暂不固定快照"
+    if expected_run_id is not None and str(state.get("run_id") or "") != str(expected_run_id):
+        return state, f"检查点窗口 run_id 已变更（期望 {expected_run_id}，当前 {state.get('run_id')}），拒绝签发"
+    if expected_turn is not None:
+        cur_turn = state.get("awaiting_turn")
+        if cur_turn is None or str(cur_turn) != str(expected_turn):
+            return state, f"检查点等待回合已变更（期望 turn={expected_turn}，当前 turn={cur_turn}），拒绝签发"
+    if expected_awaiting_kind and str(state.get("awaiting_kind") or "") != str(expected_awaiting_kind):
+        return state, (f"检查点等待类型已变更（期望 {expected_awaiting_kind}，"
+                       f"当前 {state.get('awaiting_kind')}），拒绝签发")
+    return state, None
+
+
 def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, *,
                           feature: str = "", tree_digest: str = "",
                           dependencies_manifest_sha256: str = "",
-                          native_sessions_dir: Path | None = None) -> dict:
+                          native_sessions_dir: Path | None = None,
+                          expected_window: tuple[Any, Any, Any] | None = None) -> dict:
     """在检查点同窗固定可供只读初评的完整证据包（`checkpoints/<point>.review/`），
     在签发 manifest 之前将正文树摘要、依赖清单摘要、事件流、runtime 原始事件、提示/投料回执、
     根外活动 CU 原件、独立系统读回与原生会话一并绑定；重复固化在心跳继续且同窗未变时复用不覆盖，漂移则拒绝。"""
     dest = out_dir / "checkpoints" / f"{point}.review"
     long_dest = _long(dest)
+    if expected_window is not None:
+        _, win_err = _check_checkpoint_window(
+            out_dir,
+            expected_run_id=expected_window[0],
+            expected_turn=expected_window[1],
+            expected_awaiting_kind=expected_window[2],
+        )
+        if win_err:
+            return {"ok": False, "error": win_err}
     files_to_copy = ("events.jsonl", "live.jsonl", "runlog.md", "state.json")
     snapshots: dict[str, bytes] = {}
     missing_items: list[dict[str, str]] = []
@@ -3757,6 +4016,20 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
                 has_dsh_runtime = True
         except (UnicodeDecodeError, ValueError) as exc:
             missing_items.append({"kind": "runtime_run_json", "path": rel_rj, "reason": f"invalid_json: {exc}"})
+    for req_path in sorted(long_out.glob("cli-runtime/*/request.json")):
+        rel_req = req_path.relative_to(long_out).as_posix()
+        try:
+            raw_req = _long(req_path).read_bytes()
+        except OSError as exc:
+            missing_items.append({"kind": "runtime_request_json", "path": rel_req, "reason": f"read_failed: {exc}"})
+            continue
+        snapshots[rel_req] = raw_req
+        try:
+            req_doc = json.loads(raw_req.decode("utf-8"))
+            if not isinstance(req_doc, dict):
+                missing_items.append({"kind": "runtime_request_json", "path": rel_req, "reason": "json_not_object"})
+        except (UnicodeDecodeError, ValueError) as exc:
+            missing_items.append({"kind": "runtime_request_json", "path": rel_req, "reason": f"invalid_json: {exc}"})
     root_run_json = _long(out_dir / "run.json")
     if root_run_json.is_file():
         try:
@@ -3963,6 +4236,15 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
                 "event_line_count": int(prev_manifest.get("event_line_count") or event_lines),
                 "missing_items": prev_manifest.get("missing_items") or [],
                 **({"reused": True} if same_window else {"error": "检查点评审副本已存在且同窗内容已变化，未覆盖"})}
+    if expected_window is not None:
+        _, win_err = _check_checkpoint_window(
+            out_dir,
+            expected_run_id=expected_window[0],
+            expected_turn=expected_window[1],
+            expected_awaiting_kind=expected_window[2],
+        )
+        if win_err:
+            return {"ok": False, "error": win_err}
     building = dest.with_name(dest.name + ".building")
     long_building = _long(building)
     shutil.rmtree(long_building, ignore_errors=True)
@@ -3979,6 +4261,16 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
             if name in snapshots and (not src.is_file() or src.read_bytes() != snapshots[name]):
                 shutil.rmtree(long_building, ignore_errors=True)
                 return {"ok": False, "error": f"固定评审包期间 {name} 发生变化，请确认 worker 已静止后重试"}
+        if expected_window is not None:
+            _, win_err = _check_checkpoint_window(
+                out_dir,
+                expected_run_id=expected_window[0],
+                expected_turn=expected_window[1],
+                expected_awaiting_kind=expected_window[2],
+            )
+            if win_err:
+                shutil.rmtree(long_building, ignore_errors=True)
+                return {"ok": False, "error": win_err}
         os.replace(str(long_building), str(long_dest))
     except OSError as exc:
         shutil.rmtree(long_building, ignore_errors=True)
@@ -3987,20 +4279,26 @@ def _freeze_review_bundle(out_dir: Path, state: dict, case_id: str, point: str, 
             "event_line_count": event_lines, "missing_items": missing_items}
 
 
-def cmd_checkpoint(case_id: str, point: str, *, native_sessions_dir: str | None = None) -> int:
+def cmd_checkpoint(case_id: str, point: str, *, native_sessions_dir: str | None = None,
+                   expected_run_id: str | None = None,
+                   expected_turn: int | str | None = None,
+                   expected_awaiting_kind: str | None = None) -> int:
     """把这一刻的产物与同窗只读评审证据固定成一份不可变快照 —— **评测看的是它，不是还在动的工作区**。"""
     _, out_dir, feature = _load_case(case_id)
-    state = reconcile_worker_state(out_dir, read_state(out_dir))
-    status = state.get("status")
-    if status != "awaiting_reply":
-        print(json.dumps({"ok": False, "error": f"worker 不在等待态（{status or '没在跑'}），"
-                                                "这时复制会混进模型正在写的东西"},
-                         ensure_ascii=False))
+    state, win_err = _check_checkpoint_window(
+        out_dir,
+        expected_run_id=expected_run_id,
+        expected_turn=expected_turn,
+        expected_awaiting_kind=expected_awaiting_kind,
+    )
+    if win_err:
+        print(json.dumps({"ok": False, "error": win_err}, ensure_ascii=False))
         return 1
-    if (out_dir / REPLY_FILE).exists() or (out_dir / RESUME_FILE).exists():
-        print(json.dumps({"ok": False, "error": "已有待取用的回话或续跑请求，窗口不稳定，暂不固定快照"},
-                         ensure_ascii=False))
-        return 1
+    anchor_window = (
+        expected_run_id if expected_run_id is not None else state.get("run_id"),
+        expected_turn if expected_turn is not None else state.get("awaiting_turn"),
+        expected_awaiting_kind if expected_awaiting_kind else state.get("awaiting_kind"),
+    )
     source = REPO_ROOT / FEATURES_DIR / feature
     if not source.is_dir():
         print(json.dumps({"ok": False, "error": f"需求目录不在：{source}"}, ensure_ascii=False))
@@ -4009,19 +4307,30 @@ def cmd_checkpoint(case_id: str, point: str, *, native_sessions_dir: str | None 
     if not frozen["ok"]:
         print(json.dumps({"case": case_id, "point": point, **frozen}, ensure_ascii=False))
         return 1
+    created_paths: list[Path] = []
+    if not frozen.get("reused"):
+        created_paths.append(Path(frozen["path"]))
     extra: dict = {}
     reports = REPO_ROOT / "doc" / "reports" / "story" / feature
     if reports.is_dir():
         kept = _freeze_tree(reports, out_dir / "checkpoints" / f"{point}.reports")
         if not kept["ok"]:
+            for cp_p in reversed(created_paths):
+                shutil.rmtree(_long(cp_p), ignore_errors=True)
             print(json.dumps({"case": case_id, "point": point, "reports": str(reports), **kept}, ensure_ascii=False))
             return 1
+        if not kept.get("reused"):
+            created_paths.append(Path(kept["path"]))
         extra.update(reports_path=kept["path"], reports_digest=kept["digest"])
     deps = _freeze_dependencies(case_id, feature, frozen["digest"], out_dir / "checkpoints" / f"{point}.dependencies", point)
     if not deps["ok"]:
+        for cp_p in reversed(created_paths):
+            shutil.rmtree(_long(cp_p), ignore_errors=True)
         print(json.dumps({"ok": False, "case": case_id, "point": point, "path": frozen["path"], "dependencies": deps},
                          ensure_ascii=False))
         return 1
+    if not deps.get("reused"):
+        created_paths.append(Path(deps["path"]))
     extra.update(dependencies_path=deps["path"], dependencies_manifest_sha256=deps["manifest_sha256"],
                  dependencies_status=deps["status"])
     ns_dir = Path(native_sessions_dir) if native_sessions_dir else None
@@ -4030,8 +4339,11 @@ def cmd_checkpoint(case_id: str, point: str, *, native_sessions_dir: str | None 
         feature=feature, tree_digest=frozen["digest"],
         dependencies_manifest_sha256=deps["manifest_sha256"],
         native_sessions_dir=ns_dir,
+        expected_window=anchor_window,
     )
     if not rev["ok"]:
+        for cp_p in reversed(created_paths):
+            shutil.rmtree(_long(cp_p), ignore_errors=True)
         print(json.dumps({"ok": False, "case": case_id, "point": point, "path": frozen["path"], "review": rev},
                          ensure_ascii=False))
         return 1
@@ -5059,10 +5371,7 @@ def _initial_checkpoint_isolation_error(initial_checkpoints_dir: Path, *,
         auto_rec, _, _ = _discover_suite_record_for_checkpoints(initial_checkpoints_dir)
         rec = auto_rec
     res = (rec or {}).get("host_isolation_resolution") if isinstance(rec, dict) else None
-    if isinstance(res, dict) and str(res.get("run_id") or "") == str(source_run_id or "") and (
-        res.get("disposition") in ("confirmed_contaminated", "preserved_contaminated")
-        or res.get("formal_scoring_allowed") is False
-    ):
+    if _resolution_applies_to_segment(res, run_id=str(source_run_id or ""), segment="initial"):
         return f"initial 检查点所属 run（{source_run_id}）已被宿主确认隔离污染，拒绝独立续更"
     if iso.get("contaminated"):
         segs = "、".join(iso.get("contaminated_segments") or ["whole"])
@@ -5313,6 +5622,9 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
                 str(state["requested_start_phase"]),
                 end_target.parse_end_at(state["requested_end_at"], where="conclude"),
                 case,
+                out_dir=out_dir,
+                state=state,
+                case_id=case_id,
             )
         except Exception as exc:  # noqa: BLE001
             reprobe_error = str(exc)
@@ -5515,6 +5827,12 @@ def main() -> int:
                     help="checkpoint：固定哪一段的快照")
     ap.add_argument("--native-sessions-dir", default=None,
                     help="内部：checkpoint 签发前已抓取的原生会话目录，一并纳入签名 manifest")
+    ap.add_argument("--expected-run-id", default=None,
+                    help="内部：checkpoint 期望锚定的 run_id，用于同窗采集/签发校验")
+    ap.add_argument("--expected-turn", default=None,
+                    help="内部：checkpoint 期望锚定的 awaiting_turn，用于同窗采集/签发校验")
+    ap.add_argument("--expected-awaiting-kind", default=None,
+                    help="内部：checkpoint 期望锚定的 awaiting_kind，用于同窗采集/签发校验")
     ap.add_argument("--deliver", action="append", default=[],
                     help="reply：随这句话把 cases/<id>/supplements/ 下的补料放进收件箱，可多次")
     ap.add_argument("--turn", default=None, help="reply：要回的那一问的 turn，与 --run-id 一起核当前等待对象")
@@ -5545,7 +5863,13 @@ def main() -> int:
     if args.command == "conclude":
         return cmd_conclude(args.case_id, args.reason, run_id=args.run_id, early_end_ref=args.early_end_ref)
     if args.command == "checkpoint":
-        return cmd_checkpoint(args.case_id, args.point, native_sessions_dir=args.native_sessions_dir)
+        return cmd_checkpoint(
+            args.case_id, args.point,
+            native_sessions_dir=args.native_sessions_dir,
+            expected_run_id=args.expected_run_id,
+            expected_turn=args.expected_turn,
+            expected_awaiting_kind=args.expected_awaiting_kind,
+        )
     if args.command == "resume-update":
         return cmd_resume_update(args.case_id, args.text, args.deliver, args.review_feedback_file,
                                  source_run_id=args.source_run_id)

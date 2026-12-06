@@ -950,10 +950,19 @@ def _apply_suite_host_isolation_resolution(target_run: Path, isolation: dict) ->
     res = _find_host_isolation_resolution(rec, run_id)
     if not isinstance(res, dict):
         return
+    checkpoint_point = (
+        target_run.name[:-len(".review")]
+        if (target_run.name.endswith(".review") and target_run.parent.name == "checkpoints")
+        else None
+    )
     if (
         res.get("disposition") in ("confirmed_contaminated", "preserved_contaminated")
         or res.get("formal_scoring_allowed") is False
     ):
+        if checkpoint_point is not None and not rc._resolution_applies_to_segment(
+            res, run_id=run_id, segment=checkpoint_point
+        ):
+            return
         segs = list(isolation.get("contaminated_segments") or [])
         for seg in list(res.get("contaminated_segments") or []) or ["whole"]:
             if seg and seg not in segs:
@@ -1411,6 +1420,8 @@ def _native_sessions(run_dir: Path) -> dict:
             manifest_error = f"native-sessions/manifest.json 不可读或损坏：{exc}"
     return {
         "present": bool(parents or manifest is not None or manifest_error is not None),
+        "parents_count": len(parents),
+        "readable_parents": len(read),
         "read": read,
         "problems": problems,
         "manifest": manifest,
@@ -1488,9 +1499,16 @@ PROGRESS_QUERY_RE = re.compile(
     r"(?:还要多久|多久完成|进度如何|进度怎么样|完成了吗|好了吗|有没有结果|好了没有|还差多少|进展如何|"
     r"\b(?:status|eta|progress|how long|still running|any update|ping)\b)",
     re.IGNORECASE)
+QUESTIONING_FOLLOWUP_DIRECTIVE_RE = re.compile(
+    r"(?:复核|独立质询|本轮.*质询|当前被评候选|设计已.*修订|现已改为|定下边界|重新评估|请再看|继续质询)",
+    re.IGNORECASE)
 QUESTIONING_FOLLOWUP_RE = re.compile(
     r"(?:复核|独立质询|本轮.*质询|当前被评候选|candidate\.yaml|component-blueprint|questioning/|"
     r"questioning\s+json|设计已.*修订|现已改为|定下边界|blocker|重新评估|请再看)",
+    re.IGNORECASE)
+STORY_FOLLOWUP_DIRECTIVE_RE = re.compile(
+    r"(?:复核|重审|再审|独立审查|审查).*(?:story|终稿|修订|版本|对象|报告|材料键|review-original\.\d+\.md)|"
+    r"(?:请再看|重新审查|补正)",
     re.IGNORECASE)
 STORY_FOLLOWUP_RE = re.compile(
     r"(?:复核|重审|再审|独立审查|审查).*(?:story|终稿|修订|版本|对象|报告|材料键)|"
@@ -2491,22 +2509,21 @@ def _classify_send_message_dispatch(prompt: str, prev_role: str, prev_basis: str
     if CARRIER_KEY_RE.search(text) or DISPATCH_REPORT_RE.search(text):
         role = prev_role if prev_role in ("story_review", "figure_review") else "story_review"
         return role, "经 send_message 续派带对象标识的审查任务"
-    # 以下为无正式载体头的消息：先排除纯进度/状态问询
+    # 以下为无正式载体头的消息：显式进度询问（不含续派指令）优先判非派发，避免带路径的催问被误计
+    has_followup_directive = bool(
+        STORY_FOLLOWUP_DIRECTIVE_RE.search(text) or QUESTIONING_FOLLOWUP_DIRECTIVE_RE.search(text)
+    )
+    if PROGRESS_QUERY_RE.search(text) and not has_followup_directive:
+        return None, None
     if prev_role in ("story_review", "figure_review"):
-        if PROGRESS_QUERY_RE.search(text) and not STORY_FOLLOWUP_RE.search(text):
-            return None, None
         if STORY_FOLLOWUP_RE.search(text):
             return prev_role, f"经 send_message 续派同一读者复核（{prev_basis or prev_role}）"
         return None, None
     if prev_role == "questioning":
-        if PROGRESS_QUERY_RE.search(text) and not QUESTIONING_FOLLOWUP_RE.search(text):
-            return None, None
         if QUESTIONING_FOLLOWUP_RE.search(text):
             return "questioning", f"经 send_message 续派蓝图复核/质询（{prev_basis or 'questioning'}）"
         return None, None
     if prev_role in ("blueprint_author", "stage_verifier"):
-        if PROGRESS_QUERY_RE.search(text) and len(text) < 80:
-            return None, None
         if len(text) >= 20:
             return prev_role, f"续派同一子代理（{prev_basis or prev_role}）"
     return None, None
@@ -2692,11 +2709,45 @@ def _child_calls_role(child: dict | None) -> tuple[str | None, str | None]:
 
 def native_delegations(sessions: dict, children: dict[Path, dict] | None = None) -> dict:
     """原生会话里的委派与派审：仅真正发出任务才计派发（进度询问不建任务、不占用收尾）；
-    区分预期报告路径与可绑定实际报告原件；收尾通知关联不唯一时留 unknown。没有保全原件时为 null。"""
+    区分预期报告路径与可绑定实际报告原件；收尾通知关联不唯一时留 unknown。没有保全原件或无可读取父会话时计未知、不伪造 0。"""
     children = children or {}
     if not sessions["present"]:
         return {"delegations": None}
-    rows, problems = [], list(sessions["problems"])
+    rows, problems = [], list(sessions.get("problems") or [])
+    if sessions.get("manifest_error"):
+        problems.append(str(sessions["manifest_error"]))
+    if not sessions["read"]:
+        unknown_reason = "parent_sessions_unreadable" if problems else "manifest_only_no_parent_sessions"
+        return {"delegations": {
+            "delegation_counts_known": False,
+            "unknown_reason": unknown_reason,
+            "observed_intervals": [],
+            "by_role": None,
+            "questioning_dispatches": None,
+            "questioning_settled": None,
+            "questioning_unknown_settled": None,
+            "story_review_tasks": None,
+            "story_review_dispatches": None,
+            "story_review_settled": None,
+            "story_review_unknown_settled": None,
+            "story_review_replies": None,
+            "story_review_full_replies": None,
+            "story_review_reports_unknown": None,
+            "story_review_objects": None,
+            "story_review_expected_reports": None,
+            "story_review_actual_reports": None,
+            "story_review_unique_reports": None,
+            "story_review_by_object": {},
+            "story_review_conclusions": {},
+            "story_review_modes": {},
+            "stage_verifier_dispatches": None,
+            "stage_verifier_settled": None,
+            "unresolved_dispatches": None,
+            "unresolved_settled": None,
+            "non_dispatch_messages": [],
+            "items": [],
+            "problems": problems,
+        }}
     non_dispatch_messages: list[dict] = []
     observed: list[list] = []  # 可核子任务区间（原生登记/派发到收尾的 ms 时刻），跨父会话汇总
     for parent, info in sessions["read"]:
@@ -2772,7 +2823,9 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
                         if cid:
                             uuid_role[cid] = (prev_role, prev_basis, prev_label)
                 role, basis = _classify_send_message_dispatch(prompt, prev_role, prev_basis)
-                if role is None and QUESTIONING_PATH_RE.search(prompt):
+                if role is None and QUESTIONING_PATH_RE.search(prompt) and (
+                    not PROGRESS_QUERY_RE.search(prompt) or QUESTIONING_FOLLOWUP_DIRECTIVE_RE.search(prompt)
+                ):
                     role, basis = "questioning", "经 send_message 续派蓝图独立质询原件"
                 if role is None:
                     non_dispatch_messages.append({
@@ -2919,6 +2972,7 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
         bucket["conclusions"].append(r["review_conclusion"]["value"])
 
     return {"delegations": {
+        "delegation_counts_known": not problems,
         "observed_intervals": observed,
         "by_role": dict(Counter(r["role"] for r in rows)),
         "questioning_dispatches": len(questionings),
@@ -3235,7 +3289,11 @@ def render(result: dict) -> str:
         f"    审查结论（review --action check，每次调用的结论值）：{result['review_results'] or '（没有观察到）'}",
         "",
         "  ── 委派（按原生会话认角色；按实际派发轮次算，不按目录数）──",
-        *(["    没有保全的原生会话：委派角色未取得（不是没有委派）"] if result.get("delegations") is None else [
+        *(["    没有保全的原生会话：委派角色未取得（不是没有委派）"] if result.get("delegations") is None else (
+            ["    原生父会话不可读或仅余 manifest：派审计数未知（不是 0）",
+             *(f"    读不了：{p}" for p in result["delegations"]["problems"])]
+            if result["delegations"].get("delegation_counts_known") is False and not result["delegations"].get("items")
+            else [
             f"    按角色：{result['delegations']['by_role'] or '（没有委派）'}",
             f"    Story 独审任务 {result['delegations']['story_review_tasks']} 个"
             f"（完整回复 {result['delegations']['story_review_full_replies']} 个，"
@@ -3264,7 +3322,7 @@ def render(result: dict) -> str:
               + (f"｜回复结论 {i['review_conclusion']['value']}"
                  + (f"（{i['review_conclusion']['why']}）" if i['review_conclusion']['why'] else "")
                  if "review_conclusion" in i else "") for i in result["delegations"]["items"]),
-            *(f"    读不了：{p}" for p in result["delegations"]["problems"])]),
+            *(f"    读不了：{p}" for p in result["delegations"]["problems"])])),
         "",
         "  ── 隔离边界（只读扫描；已确认外部访问或同 run 宿主确污触发受污染停评）──",
         *(["    **已受污染（宿主已确认）**：影响段："

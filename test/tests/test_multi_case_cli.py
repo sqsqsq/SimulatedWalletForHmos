@@ -2686,15 +2686,30 @@ class S36PreReadOwnershipGateTests(unittest.TestCase):
 
 
 class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
-    """2.0.9 S07：observation_end_at、同段实问实答隔离（不跨段也不读 last_reply_text/end_at）、阶段上限诊断与透传接缝。"""
+    """2.0.9 S07/S16：observation_end_at、同段实问实答与真实初始请求（退掉 prompts/*.txt 停泊提问）、缺源标未知、
+    production observe_target 透传与分段污染隔离（仅 update 污染保干净 initial）。"""
 
     def test_observation_end_at_segment_reply_isolation_and_stage_cap_wording(self) -> None:
         import io  # noqa: PLC0415
+        import end_target  # noqa: PLC0415
+        import run_case as rc  # noqa: PLC0415
         with tempfile.TemporaryDirectory(prefix="s07-obs-") as td:
             bundle = Path(td) / "suite-s07"
-            prompts_dir = bundle / "cases/c1/run-1/prompts"
+            run_dir = bundle / "cases/c1/run-1"
+            prompts_dir = run_dir / "prompts"
             prompts_dir.mkdir(parents=True)
-            (prompts_dir / "turn-1.txt").write_text("请按交付选项推进", encoding="utf-8")
+            # 停泊提问绝对不得充当 initial_requests
+            (prompts_dir / "turn-1.txt").write_text("停泊提问：材料盘点已完成，先停在材料关卡", encoding="utf-8")
+            (run_dir / "cli-runtime/cr-1").mkdir(parents=True)
+            (run_dir / "cli-runtime/cr-1/request.json").write_text(
+                json.dumps({"cli": "dsh", "prompt": "/story init AR-1", "session_id": None}), encoding="utf-8")
+            (run_dir / "cli-runtime/cr-1/run.json").write_text(
+                json.dumps({"created_at": "2026-12-05T10:00:00+00:00"}), encoding="utf-8")
+            (run_dir / "cli-runtime/cr-2").mkdir(parents=True)
+            (run_dir / "cli-runtime/cr-2/request.json").write_text(
+                json.dumps({"cli": "dsh", "prompt": "第二轮回复", "session_id": "sess-1"}), encoding="utf-8")
+            (run_dir / "cli-runtime/cr-2/run.json").write_text(
+                json.dumps({"created_at": "2026-12-05T10:05:00+00:00"}), encoding="utf-8")
 
             record = {
                 "case": "c1", "feature": "AR-1", "run_id": "run-1",
@@ -2732,16 +2747,134 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertEqual([2], [r["turn"] if isinstance(r["turn"], int) else int(r["turn"]) for r in init_ev["replies"]])
             self.assertEqual("只送审，不生成 Plan", init_ev["replies"][0]["text"])
             self.assertEqual(1, len(init_ev["initial_requests"]))
+            self.assertEqual("/story init AR-1", init_ev["initial_requests"][0]["text"])
+            self.assertNotIn("停泊提问", init_ev["initial_requests"][0]["text"])
+            self.assertEqual("ok", init_ev["evidence_status"])
             self.assertEqual([5], [int(r["turn"]) for r in upd_ev["replies"]])
             self.assertEqual("生成 Spec 与 Plan 双正文", upd_ev["replies"][0]["text"])
             self.assertEqual([], upd_ev["initial_requests"])
+            self.assertEqual("source_unavailable", upd_ev["initial_request_status"])
+            self.assertEqual("unknown", upd_ev["evidence_status"])
 
-            # 透传给 run_case.observe_target -> end_target.observe
-            import end_target  # noqa: PLC0415
-            import run_case as rc  # noqa: PLC0415
+            # 历史缺 segment 的 accepted 回复：有唯一 story_gate 时可关联，无法唯一关联时置未知
+            obs_path = bundle / "cases/c1/observations.jsonl"
+            with obs_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"kind": "story_gate", "run_id": "run-1", "turn": 3, "segment": "initial"}, ensure_ascii=False) + "\n")
+                fh.write(json.dumps({"kind": "interaction_reply", "result": "accepted", "run_id": "run-1", "turn": 3,
+                                     "prompt": "p3", "text": "可关联旧答", "deliver": []}, ensure_ascii=False) + "\n")
+                fh.write(json.dumps({"kind": "interaction_reply", "result": "accepted", "run_id": "run-1", "turn": 4,
+                                     "prompt": "p4", "text": "无段无门禁旧答", "deliver": []}, ensure_ascii=False) + "\n")
+            init_ev2 = run_multi_case.segment_user_choice_evidence(suite, "c1", run_id="run-1", segment="initial")
+            self.assertEqual([2, 3], [int(r["turn"]) for r in init_ev2["replies"]])
+            self.assertEqual("unknown", init_ev2["replies_status"])
+            self.assertEqual([4], [int(r["turn"]) for r in init_ev2["unknown_replies"]])
+
+            # 生产 run_case.closure_facts 实际向 observe_target 传入当段证据；独立单 run 缺源时显式标未知
+            seen_calls: list[dict | None] = []
+            def fake_observe(feature, end_at, case, start_phase="story", *, user_choice_evidence=None):
+                seen_calls.append(user_choice_evidence)
+                return {"end_at": end_at, "reached": False, "missing": [], "units": [],
+                        "user_choice_evidence": user_choice_evidence}
+
+            standalone_dir = Path(td) / "standalone/run-x"
+            standalone_dir.mkdir(parents=True)
+            with mock.patch.object(rc, "observe_target", side_effect=fake_observe), \
+                    mock.patch.object(rc, "reading_facts", return_value={"state": "not_applicable"}), \
+                    mock.patch.object(rc, "story_registered", return_value=False):
+                facts_suite = rc.closure_facts(
+                    "AR-1", "story", {"kind": "story", "delivery": "local"}, None,
+                    out_dir=run_dir, state={"case": "c1", "run_id": "run-1", "checkpoint_stage": "initial"}, case_id="c1",
+                )
+                facts_solo = rc.closure_facts(
+                    "AR-1", "story", {"kind": "story", "delivery": "local"}, None,
+                    out_dir=standalone_dir, state={"case": "solo", "run_id": "run-x", "checkpoint_stage": "initial"}, case_id="solo",
+                )
+            self.assertEqual(2, len(seen_calls))
+            self.assertEqual("/story init AR-1", seen_calls[0]["initial_requests"][0]["text"])
+            self.assertEqual("source_unavailable", seen_calls[1]["replies_status"])
+            self.assertEqual("source_unavailable", seen_calls[1]["initial_request_status"])
+            self.assertEqual("unknown", seen_calls[1]["evidence_status"])
+            self.assertFalse(facts_suite["target_closed"])
+            self.assertFalse(facts_solo["target_closed"])
+
             with mock.patch.object(end_target, "story_delivery", return_value=(True, [])):
                 seen = rc.observe_target("AR-1", {"kind": "story", "delivery": "local"}, None, user_choice_evidence=init_ev)
             self.assertEqual(init_ev, seen["user_choice_evidence"])
+
+    def test_s16_update_only_contamination_preserves_clean_initial_checkpoint(self) -> None:
+        import measure_run  # noqa: PLC0415
+        import run_case as rc  # noqa: PLC0415
+        with tempfile.TemporaryDirectory(prefix="s16-seg-iso-") as td:
+            root = Path(td)
+            ws = root / "ws"
+            feat = "AR-SEG"
+            (ws / f"doc/features/{feat}/AR/story-src").mkdir(parents=True)
+            (ws / f"doc/features/{feat}/AR/story.md").write_text("# AR-SEG\n", encoding="utf-8")
+            (ws / f"doc/features/{feat}/AR/story-src/source-index.json").write_text(
+                json.dumps({"schema_version": "1.0", "sources": []}), encoding="utf-8")
+
+            bundle = root / "suite-seg"
+            run_dir = bundle / "cases/c1/run-seg"
+            run_dir.mkdir(parents=True)
+            (run_dir / "events.jsonl").write_text(
+                json.dumps({"seq": 1, "type": "text", "timestamp": "2026-12-05T10:00:00Z", "content": "init"}) + "\n",
+                encoding="utf-8",
+            )
+            (run_dir / "live.jsonl").write_text('{"event":"run_start"}\n', encoding="utf-8")
+            (run_dir / "runlog.md").write_text("# log\n", encoding="utf-8")
+            sys_dir = root / "sys-seg"
+            sys_dir.mkdir()
+            (sys_dir / "req.json").write_text("{}", encoding="utf-8")
+            st = {
+                "case": "c1", "run_id": "run-seg", "cli": "opencode", "status": "awaiting_reply",
+                "awaiting_turn": 2, "awaiting_kind": "initial_checkpoint", "checkpoint_stage": "initial",
+                "workspace": str(ws), "requirement_system_dir": str(sys_dir), "lease_expires_epoch": 9999999999,
+            }
+            (run_dir / "state.json").write_text(json.dumps(st), encoding="utf-8")
+
+            with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "_load_case", return_value=({"feature": feat}, run_dir, feat)), \
+                    mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
+                    mock.patch("builtins.print") as printed:
+                self.assertEqual(0, rc.cmd_checkpoint("c1", "initial"))
+            cp_out = json.loads(printed.call_args.args[0])
+            record = {
+                "case": "c1", "feature": feat, "run_id": "run-seg", "out_dir": str(run_dir),
+                "checkpoints": {"initial": {
+                    "path": cp_out["path"], "digest": cp_out["digest"], "run_id": "run-seg",
+                    "dependencies": {"path": cp_out["dependencies_path"], "manifest_sha256": cp_out["dependencies_manifest_sha256"]},
+                    "review": {"path": cp_out["review_path"], "manifest_sha256": cp_out["review_manifest_sha256"]},
+                }},
+                # 同 run 续更后仅 update 段被宿主确认为污染
+                "host_isolation_resolution": {
+                    "disposition": "confirmed_contaminated",
+                    "formal_scoring_allowed": False,
+                    "run_id": "run-seg",
+                    "contaminated_segments": ["update"],
+                },
+            }
+            run_multi_case.write_json(bundle / "suite.json", {
+                "suite_id": "suite-seg", "bundle_root": str(bundle), "case_states": {"c1": record}, "events": [],
+            })
+
+            with mock.patch.object(rc, "REPO_ROOT", ws):
+                chk_init = rc.verify_checkpoint_bundle(run_dir / "checkpoints", "initial", suite_record=record, require_suite_registration=True)
+            self.assertTrue(chk_init["ok"], chk_init)
+            self.assertTrue(chk_init["formal_scoring_allowed"], chk_init)
+            self.assertIsNone(rc._initial_checkpoint_isolation_error(run_dir / "checkpoints", source_run_id="run-seg", suite_record=record))
+
+            init_rev = run_dir / "checkpoints/initial.review"
+            m_init = measure_run.measure(init_rev / "events.jsonl", run_dir=init_rev)
+            self.assertFalse(m_init["isolation_boundary"]["contaminated"])
+            self.assertTrue(m_init["formal_scoring_allowed"])
+
+            # 若污染范围含 initial 或 whole，仍坚决拒绝
+            for bad_segs in (["initial"], ["whole"], []):
+                bad_rec = {**record, "host_isolation_resolution": {**record["host_isolation_resolution"], "contaminated_segments": bad_segs}}
+                chk_bad = rc.verify_checkpoint_bundle(run_dir / "checkpoints", "initial", suite_record=bad_rec, require_suite_registration=True)
+                self.assertFalse(chk_bad["ok"], f"segs={bad_segs} 应拒绝")
+                self.assertIsNotNone(rc._initial_checkpoint_isolation_error(run_dir / "checkpoints", source_run_id="run-seg", suite_record=bad_rec))
+
 
 
 

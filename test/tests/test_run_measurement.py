@@ -2139,6 +2139,92 @@ class S07DelegationAndObservationTests(unittest.TestCase):
         self.assertIn("未识别派发 1 次（保留原件不确定性）", obs)
         self.assertIn("忽略非派发通信 1 条", obs)
 
+    def test_s16_progress_query_with_paths_and_damaged_or_manifest_only_parent_unknown(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        # 1) 带 review-original.N.md 或 blueprint/questioning/... 路径的显式进度询问不得误算成派发（含 prev_role=unresolved）
+        q_sha = "abcdef1234567890"
+        q_reply = f"doc/features/REQ1/blueprint/questioning/{q_sha}/reply.md"
+        r1 = "doc/reports/story/ISSUE-206/0923e297ff52b3be/review-original.1.md"
+        k1 = "a" * 64
+        p1 = f"# Story 独立人读审查 · 派审\n\n- 材料键：`{k1}`\n- 本次报告文件：`{r1}`\n\n## 先首读\n"
+        sr_cid = "sr-child-s16"
+        q_cid = "q-child-s16"
+        parent_rows = [
+            {"type": "subagent/catalog", "time": 1000, "data": {"childId": sr_cid, "label": "Story 独立人读审查", "childCreatedAt": 1000}},
+            {"type": "subagent/catalog", "time": 2000, "data": {"childId": q_cid, "label": "未标明助手", "childCreatedAt": 2000}},
+            {"type": "tool/call", "time": 1000, "data": {"callId": "s1", "name": "subagent",
+             "arguments": json.dumps({"name": "sr1", "description": "Story 独立人读审查", "prompt": p1})}},
+            {"type": "tool/result", "time": 1010, "data": {"message": {"toolCallId": "s1", "content": [{"type": "text", "text": "started subagent sr1"}]}}},
+            # 带 review-original.1.md 路径的催问
+            {"type": "tool/call", "time": 1500, "data": {"callId": "sp1", "name": "send_message",
+             "arguments": json.dumps({"agent": "sr1", "message": f"{r1} 好了吗？还要多久？"})}},
+            # 未标明角色（prev_role=unresolved）的子代理收到带 blueprint/questioning/... 路径的催问，L2775 不得兜底成 questioning
+            {"type": "tool/call", "time": 2000, "data": {"callId": "q1", "name": "subagent",
+             "arguments": json.dumps({"name": "q1", "description": "未标明助手", "prompt": "先看看情况"})}},
+            {"type": "tool/result", "time": 2010, "data": {"message": {"toolCallId": "q1", "content": [{"type": "text", "text": "started subagent q1"}]}}},
+            {"type": "tool/call", "time": 2500, "data": {"callId": "qp1", "name": "send_message",
+             "arguments": json.dumps({"agent": "q1", "message": f"{q_reply} 进度如何？完成了吗？"})}},
+        ]
+        run_p = self.run_dir.parent / "run-path-query"
+        run_p.mkdir(parents=True)
+        (run_p / "events.jsonl").write_text(json.dumps({"type": "text", "timestamp": "2026-12-05T10:00:00Z", "content": "ok"}) + "\n", encoding="utf-8")
+        _session(run_p / "native-sessions/session-p/session.v4.jsonl.zstd", "session-p", parent_rows)
+        _session(run_p / "native-sessions/session-p/children" / sr_cid / "session.v4.jsonl.zstd", sr_cid, [])
+        _session(run_p / "native-sessions/session-p/children" / q_cid / "session.v4.jsonl.zstd", q_cid, [])
+        mp = measure_run.measure(run_p / "events.jsonl", run_dir=run_p)["delegations"]
+        self.assertTrue(mp["delegation_counts_known"])
+        self.assertEqual(1, mp["story_review_dispatches"])
+        self.assertEqual(0, mp["questioning_dispatches"])
+        self.assertEqual(1, mp["unresolved_dispatches"])
+        self.assertEqual(2, len(mp["non_dispatch_messages"]))
+
+        # 2) 父会话文件损坏 -> delegation_counts_known=False、计数为 None、render 与 observation-record 显示未知而非 0 次
+        bundle = Path(self._tmp.name) / "bundle-bad"
+        bad_run = bundle / "cases/demo-bad/run-bad"
+        bad_run.mkdir(parents=True)
+        (bad_run / "events.jsonl").write_text(json.dumps({"type": "text", "timestamp": "2026-12-05T10:00:00Z", "content": "ok"}) + "\n", encoding="utf-8")
+        bad_parent = bad_run / "native-sessions/session-bad/session.v4.jsonl.zstd"
+        bad_parent.parent.mkdir(parents=True)
+        bad_parent.write_bytes(b"corrupt-zstd-payload")
+        m_bad = measure_run.measure(bad_run / "events.jsonl", run_dir=bad_run)
+        self.assertFalse(m_bad["delegations"]["delegation_counts_known"])
+        self.assertIsNone(m_bad["delegations"]["questioning_dispatches"])
+        self.assertIsNone(m_bad["delegations"]["story_review_dispatches"])
+        self.assertTrue(m_bad["delegations"]["problems"])
+        self.assertIn("派审计数未知（不是 0）", measure_run.render(m_bad))
+        rmc.write_case_observation_record({"bundle_root": str(bundle)}, {"case": "demo-bad", "feature": "AR1", "end_at": "story:submitted", "status": "completed", "run_id": "run-bad"})
+        obs_bad = (bad_run.parent / "observation-record.md").read_text(encoding="utf-8")
+        self.assertIn("派审统计：未知", obs_bad)
+        self.assertNotIn("蓝图质询派发 0 次", obs_bad)
+
+        # 3) 仅余 manifest.json 无可读父件 -> 同样判未知而非 0 次
+        man_run = bundle / "cases/demo-man/run-man"
+        man_run.mkdir(parents=True)
+        (man_run / "events.jsonl").write_text(json.dumps({"type": "text", "timestamp": "2026-12-05T10:00:00Z", "content": "ok"}) + "\n", encoding="utf-8")
+        (man_run / "native-sessions").mkdir(parents=True)
+        (man_run / "native-sessions/manifest.json").write_text(json.dumps({"status": "incomplete", "sessions": []}), encoding="utf-8")
+        m_man = measure_run.measure(man_run / "events.jsonl", run_dir=man_run)
+        self.assertFalse(m_man["delegations"]["delegation_counts_known"])
+        self.assertIsNone(m_man["delegations"]["questioning_dispatches"])
+        self.assertIn("派审计数未知（不是 0）", measure_run.render(m_man))
+        rmc.write_case_observation_record({"bundle_root": str(bundle)}, {"case": "demo-man", "feature": "AR1", "end_at": "story:submitted", "status": "completed", "run_id": "run-man"})
+        obs_man = (man_run.parent / "observation-record.md").read_text(encoding="utf-8")
+        self.assertIn("派审统计：未知", obs_man)
+        self.assertNotIn("蓝图质询派发 0 次", obs_man)
+
+        # 4) 对照：可读父会话且真实零派发 -> delegation_counts_known=True，计数为 0
+        zero_run = bundle / "cases/demo-zero/run-zero"
+        zero_run.mkdir(parents=True)
+        (zero_run / "events.jsonl").write_text(json.dumps({"type": "text", "timestamp": "2026-12-05T10:00:00Z", "content": "ok"}) + "\n", encoding="utf-8")
+        _session(zero_run / "native-sessions/session-z/session.v4.jsonl.zstd", "session-z", [])
+        m_zero = measure_run.measure(zero_run / "events.jsonl", run_dir=zero_run)
+        self.assertTrue(m_zero["delegations"]["delegation_counts_known"])
+        self.assertEqual(0, m_zero["delegations"]["questioning_dispatches"])
+        self.assertEqual(0, m_zero["delegations"]["story_review_dispatches"])
+
 
 if __name__ == "__main__":
     unittest.main()
