@@ -3,8 +3,8 @@
  *
  * 审查任务列它、原生请求把它作为目标逐字节绑定、材料键由它算、覆盖声明与发现定位对着它核：几处用同一份，审的就是要交付的那一份。
  * 待审的是当前 Story；其余是只读对照，区分**必读**与**绑定按疑点回查**：
- * - 必读（`required_read: true`）：当前 Story、有效人答原话、当轮评审输入与动手前现场、会议原件/纠偏/阅读件、设计采用的必要承诺依据、冲突依据、写作设计与判据；
- * - 绑定按疑点回查（`kind: 'text', read: false`）：未采用库存阅读稿、当前蓝图与评审投影、接口转写与映射、激活知识原文、工程引用文件；
+ * - 必读（`required_read: true`）：当前 Story、有效人答原话、当轮评审输入与动手前现场、会议原件/纠偏/阅读件、当前蓝图（承担本稿决定的设计对象、边界与未决 gap）与评审投影（业务相关正文）、设计采用的必要承诺依据、冲突依据、写作设计与判据；
+ * - 绑定按疑点回查（`kind: 'text', read: false`）：未采用库存阅读稿、接口转写与映射、激活知识原文、工程引用文件；
  * - 核在场与摘要（`kind: 'metadata', read: false`）：二进制原件、只取图原件、材料清单与人答记录。
  * 同一路径若兼具更强的必读身份（如有效人答、当轮评审输入或采用依据），取最强阅读义务，不被「未采用库存」降级。
  * 全部已登记原件与库存均保留路径与字节绑定，换版即换材料键、旧 PASS 不可移签；流程契约、登记时刻、审查目录与历史报告不在其中。
@@ -229,8 +229,8 @@ export function comparisonContext(projectRoot, feature, flow = null, { previousV
  * `read` 与 `answers`），给了就用它，不再另读蓝图与人答。
  *
  * 每行带 `kind`（`text` / `image` / `metadata`）与 `required_read`：为真的是业务核查入口（待审件、业务原文与阅读稿、冲突依据、
- * 人答、会议、上游图、写作设计与判据）；为假的 `metadata` 行只核在场与来源摘要（二进制原件、只取图的原件、材料清单本身），
- * 为假的 `text` 行按问题回查（蓝图、原生评审投影、接口转写与映射、知识、设计引用的工程文件）。两类都按字节绑定、进材料键。同一内容的几个路径（图片对象的几个落点）
+ * 人答、会议、当前蓝图承担决定与评审投影业务正文、上游图、写作设计与判据）；为假的 `metadata` 行只核在场与来源摘要（二进制原件、只取图的原件、材料清单本身），
+ * 为假的 `text` 行按问题回查（未采用库存阅读稿、未用图、接口转写与映射、知识、设计引用的工程文件）。两类都按字节绑定、进材料键。同一内容的几个路径（图片对象的几个落点）
  * 记进 `alias`：路径 → 规范路径（第一个落点），覆盖、发现定位与图面延期按它归一；内容不同的不互相顶替。
  *
  * @returns {{rows: {path: string, role: 'object'|'source', label: string, kind: string, required_read: boolean}[],
@@ -426,9 +426,9 @@ export function reviewObject(projectRoot, feature, { withTask = true, source = n
   }
   if (read.status === 'ok') {
     add(path.join(projectRoot, ...read.canonical_path.split('/')), 'source',
-      `蓝图 r${read.blueprint_ref.revision}（${read.admitted ? '已准入' : '草稿，未准入'}）`, true, { read: false });
+      `蓝图 r${read.blueprint_ref.revision}（${read.admitted ? '已准入' : '草稿，未准入'}；承担本稿决定的设计对象、边界与未决 gap 必读，其余技术细节按问题回查）`);
     add(path.join(projectRoot, ...read.projection.path.split('/')), 'source',
-      '蓝图的原生评审投影（设计参考：业务相关正文与关联对象对照，技术参考区按问题回查）', true, { read: false });
+      '蓝图的原生评审投影（业务相关正文必读，技术参考区按问题回查）');
     for (const f of read.source_index.authorityFiles) {
       add(path.join(projectRoot, ...f.path.split('/')), 'source', `蓝图契约段引用的接口转写或映射 ${f.path}（原生逐段核对结构）`,
         true, { read: false });

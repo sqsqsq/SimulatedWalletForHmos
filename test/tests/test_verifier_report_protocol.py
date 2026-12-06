@@ -743,7 +743,7 @@ class TheDesignReferenceIsTheNativeProjection(TheStoryIsReviewedRegisteredAndDel
         return self.root / "doc" / "features" / design_kit.blueprint_of(self.root, "REQ-DEMO") / "blueprint" / "component-blueprint.review.md"
 
     def test_business_sources_are_read_and_technical_references_are_looked_up(self) -> None:
-        """审查对象仍是完整库存：业务入口逐份读，蓝图、原生评审投影与知识按问题回查，激活清单只核在场；
+        """审查对象仍是完整库存：业务入口、当前蓝图与评审投影均列作必读对照，知识按问题回查，激活清单只核在场；
         后读任务给蓝图的知识判断作定位，适用与不适用都在；只读投影不回写交付层副本。"""
         self.assertEqual(0, self.review("prepare").returncode)
         self.assertFalse((self.story.parent / "design-review.md").exists(), "准备又在交付层复制了一份设计")
@@ -760,8 +760,14 @@ class TheDesignReferenceIsTheNativeProjection(TheStoryIsReviewedRegisteredAndDel
             self.assertTrue(hits, f"材料表里没有「{needle}」")
             return hits
 
-        for needle in ("蓝图的原生评审投影", f"{blueprint}/blueprint/component-blueprint.yaml", "激活知识 devops/knowledge/"):
-            self.assertTrue(all(line.endswith("（按问题回查）") for line in marked(needle)), f"「{needle}」没标按问题回查")
+        for needle in ("蓝图的原生评审投影", f"{blueprint}/blueprint/component-blueprint.yaml"):
+            self.assertTrue(all(not line.endswith("（按问题回查）") and not line.endswith("（核在场与来源摘要，不必通读）")
+                                for line in marked(needle)), f"「{needle}」仍被标成了全文件按问题回查")
+        self.assertTrue(any("承担本稿决定的设计对象、边界与未决 gap 必读" in line
+                            for line in marked(f"{blueprint}/blueprint/component-blueprint.yaml")))
+        self.assertTrue(any("业务相关正文必读，技术参考区按问题回查" in line for line in marked("蓝图的原生评审投影")))
+        self.assertTrue(all(line.endswith("（按问题回查）") for line in marked("激活知识 devops/knowledge/")),
+                        "激活知识 devops/knowledge/ 没标按问题回查")
         self.assertTrue(all(line.endswith("（核在场与来源摘要，不必通读）") for line in marked("知识激活清单")))
         for needle in ("—— 设计采用的阅读稿", "—— 审查判据"):
             self.assertFalse(any("按问题回查" in line or "不必通读" in line for line in marked(needle)), f"业务入口「{needle}」被降成了回查")
@@ -1255,9 +1261,18 @@ class S08SingleShotReviewAndExplicitFigureAuditTests(TheStoryIsReviewedRegistere
         self.assertNotEqual(0, self.register().returncode)
         self.assertNotEqual(0, self.check("--deliver").returncode)
 
-        # 2) 重跑 prepare 进入首次格式补正，不记 last_received；补正仍只给空 `## 第一章首答` 同样拒收
+        # 2) 重跑 prepare 进入首次格式补正，不记 last_received；载体含两段行区间并区分续接原读者与更换隔离读者；补正仍只给空 `## 第一章首答` 同样拒收
         out2 = self.prepare()
-        self.assertNotIn("last_received", self.prepared())
+        prep2 = self.prepared()
+        self.assertNotIn("last_received", prep2)
+        self.assertIn("chapter_one_range", prep2)
+        self.assertIn("chapters_2_4_range", prep2)
+        ch1, ch2to4 = prep2["chapter_one_range"], prep2["chapters_2_4_range"]
+        self.assertIn(f"{ch1['start']}–{ch1['end']}", out2["dispatch_text"])
+        self.assertIn(f"{ch2to4['start']}–{ch2to4['end']}", out2["dispatch_text"])
+        self.assertIn("续接原读者", out2["dispatch_text"])
+        self.assertIn("更换隔离读者", out2["dispatch_text"])
+        self.assertIn("不得沿用无效尝试件", out2["dispatch_text"])
         self.assertIn("## 第一章首答", out2["dispatch_text"])
         report2 = self.root / out2["report_file"]
         report2.write_text(

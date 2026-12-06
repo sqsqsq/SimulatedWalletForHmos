@@ -120,7 +120,7 @@ export function readingRequest(featureRoot, id, { creator = '' } = {}) {
   return { problems: [], request, written, contents };
 }
 
-const REQUEST_AGAIN = id => `\`view --mode review-request --id ${id}\``;
+const REQUEST_AGAIN = (id, bind = false) => `\`view --mode review-request --id ${id}${bind ? ' --creator <制作者或制作会话引用>' : ''}\``;
 
 /**
  * 这张图的验收到哪一步了（只读）：`ready` 才能显示 SVG。`reason` 给出这一状态下最小的恢复动作，
@@ -131,25 +131,25 @@ const REQUEST_AGAIN = id => `\`view --mode review-request --id ${id}\``;
 export function readingState(featureRoot, id) {
   const dir = readingDir(featureRoot, id);
   const request = readJson(path.join(dir, 'request.json'));
-  if (request === undefined) return { state: 'no-request', reason: `还没有验收请求：跑 ${REQUEST_AGAIN(id)}，交独立审查` };
+  if (request === undefined) return { state: 'no-request', reason: `还没有验收请求：跑 ${REQUEST_AGAIN(id, true)}，交独立审查` };
   if (request?.version !== 1 || request?.method !== METHOD) {
     return { state: 'invalid', reason: `request.json 是 ${request?.method ?? '认不出的'} 合同，本版是同图增强 ${METHOD}`
       + '：旧补充图的请求与报告不能当这张图的验收，按当前图源与 SVG '
-      + `跑 ${REQUEST_AGAIN(id)} 重新生成请求交独立审查（旧证据留在原处）` };
+      + `跑 ${REQUEST_AGAIN(id, true)} 重新生成请求交独立审查（旧证据留在原处）` };
   }
   const { request_id: claimed, ...body } = request;
   if (claimed !== requestId(body)) {
     return { state: 'invalid', reason: 'request.json 的内容与它自己的 request_id 对不上（请求被改过）：'
-      + `跑 ${REQUEST_AGAIN(id)} 按当前输入重新生成，交独立审查` };
+      + `跑 ${REQUEST_AGAIN(id, true)} 按当前输入重新生成，交独立审查` };
   }
   const creator = String(request.creator ?? '').trim();
   if (!creator) {
-    return { state: 'invalid', reason: `request.json 缺少 SVG 制作者引用（creator）：按当前图源与 SVG 带 \`--creator <制作者或制作会话引用>\` 重跑 ${REQUEST_AGAIN(id)}` };
+    return { state: 'invalid', reason: `request.json 缺少 SVG 制作者引用（creator）：按当前图源与 SVG 重跑 ${REQUEST_AGAIN(id, true)}` };
   }
   const { inputs, problems } = currentInputs(featureRoot, id);
   if (problems.length || claimed !== requestId(requestBody(id, inputs, creator))) {
     return { state: 'stale', reason: `请求绑定的图源、SVG 或资源已经变了${problems.length ? `（${problems.join('；')}）` : ''}：`
-      + `跑 ${REQUEST_AGAIN(id)} 生成新请求，交独立审查` };
+      + `跑 ${REQUEST_AGAIN(id, true)} 生成新请求，交独立审查` };
   }
   const report = readJson(path.join(dir, 'report.json'));
   if (report === undefined) {

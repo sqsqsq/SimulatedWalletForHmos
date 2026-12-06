@@ -1250,6 +1250,35 @@ class StoryIsRegisteredAgainAfterChanges(StoryIsRegisteredAgainAfterChangesCase)
         (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
         refused = self.update("--action", "close")
         self.assertIn("重新登记", refused.get("error", ""), refused)
+        # 1) 改正式稿并获新稿 PASS 且图就绪后，未登记前 status/close 只指回 story 登记，不再要求重跑 prepare 全文独审
+        prep = self.run_cmd("node", str(self.BUILD), "review", "--action", "prepare", "--reader", "task",
+                            "--feature", FEATURE, "--project-root", str(self.root))
+        self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
+        design_kit.write_review(self.root, FEATURE, "pass")
+        recv = self.run_cmd("node", str(self.BUILD), "review", "--action", "prepare", "--reader", "task",
+                            "--feature", FEATURE, "--project-root", str(self.root))
+        self.assertEqual(0, recv.returncode, recv.stdout + recv.stderr)
+        st_ready = self.flow("status")
+        self.assertEqual("register_story", st_ready.get("next"), st_ready)
+        self.assertIn("story_flow.py story", st_ready.get("action", ""))
+        self.assertNotIn("review --action prepare", st_ready.get("action", ""))
+        close_ready = self.update("--action", "close")
+        self.assertFalse(close_ready.get("success", True), close_ready)
+        self.assertIn("story_flow.py story", close_ready.get("error", ""))
+        self.assertNotIn("review --action prepare", close_ready.get("error", ""))
+        # 2) 已接收原件被改坏 → status 与 close 同步拦截并指回 prepare 复核
+        prep_meta = json.loads((self.src / "review" / "prepared.json").read_text(encoding="utf-8"))
+        rep_path = self.root / prep_meta["last_received"]["report_file"]
+        kept_rep = rep_path.read_bytes()
+        rep_path.write_bytes(kept_rep + b"\n<!-- tampered -->\n")
+        st_bad = self.flow("status")
+        self.assertEqual("register_story", st_bad.get("next"), st_bad)
+        self.assertIn("review --action prepare", st_bad.get("action", ""))
+        close_bad = self.update("--action", "close")
+        self.assertFalse(close_bad.get("success", True), close_bad)
+        self.assertIn("review --action prepare", close_bad.get("error", ""))
+        rep_path.write_bytes(kept_rep)
+
         self.assertTrue(self.register().get("success"), self.outputs[-1])
         closed = self.update("--action", "close")
         self.assertEqual("closed", closed.get("status"), closed)
@@ -2603,6 +2632,22 @@ class ThreeWayBaseAndSameByteClosureTests(_ThreeWayBaseCase):
         self._deliver_with_meta(b1_bytes, batch="fetch-d3", when="2099-02-04T00:00:00+00:00", cred="ret-001", base_sha=b1_sha)
         d3_id = self.flow("update", "--action", "prepare", "--result", "documents")["update"]
         (self.updates / d3_id / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        # 合法无变化复用轮在 status 放行（update_in_progress），改坏前轮原件或报告时 status 与 close 同步拦截
+        self.assertEqual("update_in_progress", self.flow("status").get("next"))
+        d1_before_story = self.updates / d1_id / "before" / "AR" / "story.md"
+        kept_d1_story = d1_before_story.read_bytes()
+        d1_before_story.write_bytes(kept_d1_story + b"\n<!-- tampered before -->\n")
+        self.assertEqual("register_story", self.flow("status").get("next"))
+        self.assertFalse(self.flow("update", "--action", "close").get("success", True))
+        d1_before_story.write_bytes(kept_d1_story)
+        d1_rep = self.root / json.loads((self.src / "review" / "prepared.json").read_text(encoding="utf-8"))["last_received"]["report_file"]
+        kept_d1_rep = d1_rep.read_bytes()
+        d1_rep.write_bytes(kept_d1_rep + b"\n<!-- tampered report -->\n")
+        self.assertEqual("register_story", self.flow("status").get("next"))
+        self.assertFalse(self.flow("update", "--action", "close").get("success", True))
+        d1_rep.write_bytes(kept_d1_rep)
+        self.assertEqual("update_in_progress", self.flow("status").get("next"))
+
         d3_close = self.flow("update", "--action", "close")
         self.assertEqual("closed", d3_close.get("status"), d3_close)
         self.assertTrue(d3_close.get("no_change_reused"), d3_close)

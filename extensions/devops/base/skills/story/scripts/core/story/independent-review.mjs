@@ -253,7 +253,7 @@ export function prepareReview(ctx, { reportDir: asked = null, restage = () => fa
         : { report: hasPrior ? last.report_file : null, invalidReport: null, problem: null };
   const shown = disclosure(ctx);
   if (typeof finalizeView === 'function') finalizeView();
-  const needRanges = !reusable && !shown && (!prior?.problem || Boolean(prior?.report));
+  const needRanges = !reusable && !shown;
   const { ch1, ch2to4 } = needRanges ? readingRanges(ctx) : { ch1: null, ch2to4: null };
   const knownFail = lh && (lh.head.conclusion === 'fail' || lh.rawFail) ? last.report_file : null;
   const record = { material_key: key, project_root: ctx.projectRoot.split(path.sep).join('/'), report_dir: reportDir,
@@ -305,7 +305,7 @@ function dispatchFor(ctx, record, task) {
   }
   const bad = record.invalid_report ?? record.prior_report;
   const fresh = !record.prior_problem && !record.prior_report && !record.invalid_report;
-  const needRanges = !record.prior_problem || Boolean(record.prior_report);
+  const needRanges = true;
   const computed = needRanges && (!record.chapter_one_range || !record.chapters_2_4_range) ? readingRanges(ctx) : null;
   const ch1 = needRanges ? (record.chapter_one_range ?? computed?.ch1 ?? null) : null;
   const ch2to4 = needRanges ? (record.chapters_2_4_range ?? computed?.ch2to4 ?? null) : null;
@@ -327,11 +327,11 @@ function dispatchFor(ctx, record, task) {
     + `随后通读全篇、审查任务 \`${task}\`、当前蓝图与必要固定原件及人答，写明本次更换后的自己的 \`## 第一章首答\`（原报告 \`${record.prior_report}\` 与原读者首答原件只读保留）。`
     + '无论是续接原读者还是新读者替换，一律核当前全篇全文、核销原报告的每项发现、独立填写本版 `enhance_figures`，并按当前蓝图与原件检查所有实际落点；不按旧影响范围或作者附言缩小审查范围。';
   if (record.prior_problem) {
-    out.push('## 补正上一份回复', '', record.prior_report
-      ? `尝试报告 \`${bad}\` 不能接收：${record.prior_problem}。它与前次有效报告 \`${record.prior_report}\` 均留在原处、一字不改；不得仅补齐三行头或格式就声称关闭业务发现。` + rereviewBody
-      : `上一份报告 \`${bad}\` 不能接收：${record.prior_problem}。它留在原处、一字不改。`
-        + '原来的判断充分就照用，按审查任务「报告怎么写」与三行头协议写一份完整的新报告，保存到本次报告文件；'
-        + '判断不足的部分回材料补核，并在报告里写明这次补了什么、核定当前稿的 `enhance_figures`。');
+    out.push('## 补正上一份回复', '', ...(record.prior_report
+      ? [`尝试报告 \`${bad}\` 不能接收：${record.prior_problem}。它与前次有效报告 \`${record.prior_report}\` 均留在原处、一字不改；不得仅补齐三行头或格式就声称关闭业务发现。` + rereviewBody]
+      : [`上一份报告 \`${bad}\` 不能接收：${record.prior_problem}。它留在原处、一字不改。`, '',
+        `- **续接原读者**：已有有效判断可沿用，补齐缺失部分、三行头与非空 \`## 第一章首答\`，核定当前稿的 \`enhance_figures\`，写明补正内容后一次性写入 \`${record.report_file}\` 并在最终回复原样返回。`,
+        `- **更换隔离读者**：不得沿用无效尝试件 \`${bad}\`，须按首次分段首读顺序重做——先限行只读 \`${story}\` 第 ${ch1 ? `${ch1.start}–${ch1.end}` : '1'} 行写明自己的非空 \`## 第一章首答\`，再限读第 ${ch2to4 ? `${ch2to4.start}–${ch2to4.end}` : '…'} 行，随后通读余章、审查任务 \`${task}\`、当前蓝图与固定依据并核定 \`enhance_figures\`，一次性写入 \`${record.report_file}\` 并在最终回复原样返回。`]));
   } else if (record.prior_report) {
     out.push('## 复核', '', rereviewBody);
   } else {
