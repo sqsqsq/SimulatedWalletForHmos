@@ -502,8 +502,6 @@ function currentDisposition(projectRoot, feature, chain) {
  *   取不到时说明来源不足，不拿作者摘要补。
  * - 执行身份是 `story:<需求>:<蓝图>:<revision>:<artifact_sha256>`，需求摘要用采用来源的身份 `sourcesIdentity`；
  *   能力取原生当前 adapter 的图像输入解析与 profile 的 OCR 就绪，审查者与作者同一执行能力（`reviewVision = hasVision`）。
- * - `deferral` 只在明确看不了图、原生 effective 是 semantic_layout、strictness 是 best_effort 且 defer=false 时为真：
- *   这时登记图片的图面未核可以按能力缺口记 WARN；其余情况看不了图就是没读完。
  * 只读，不调模型、不探测、不写裁定文件。`read` 是本命令已有的同根蓝图读取结果，给了就不再读。
  */
 export function storyReviewVisual(projectRoot, feature, read = null) {
@@ -545,13 +543,12 @@ ${Buffer.from(f.bytes).toString('utf8')}`);
     requirementText: texts.join('\n\n'), requirementSha: sourcesSha, executionIdentity,
     capability: { hasVision, ocrAvailable, reviewVision: hasVision },
   });
-  const deferral = !hasVision && routing.effective === 'semantic_layout' && routing.strictness === 'best_effort' && routing.defer === false;
   const fact = `静态 adapter 参考：${hasVision ? '声明支持图输入' : '声明不支持图输入'}（adapter ${probe?.adapter ?? adapter ?? '未配置'}，${probe?.reason ?? '无说明'}；OCR ${ocrAvailable ? '就绪' : '不可用'}；实际能否读图以当前执行体直接调用正式读图工具的结果为准，静态声明不提前否决也不自动签收）；`
     + `原生保真路由 effective=${routing.effective}、strictness=${routing.strictness}、defer=${routing.defer}（决定 ${routing.decision?.decision_id ?? '—'}）`;
   return { status: 'ok', issues: [], blueprint_ref: ref, sources_sha256: sourcesSha,
     execution_identity: executionIdentity, adapter: adapter ?? null, model_pin: null,
     capability: { has_vision: hasVision, image_input: probe?.imageInput ?? null, source: probe?.reason ?? null, ocr_available: ocrAvailable },
-    routing, deferral, fact };
+    routing, fact };
 }
 
 /** 施工单位内容修订：stdin 给原生 revisions 数组，原样交 `reviseChangeUnitContent`；被拒或忙退出 1 并带原生代码。 */
@@ -1108,6 +1105,7 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
   const out = {
     status: 'ok', identity: { feature, ...kind }, feature_path: rel(native.root, featurePath), phase,
     blueprint_ref: null, blueprint_path: null, design_refs: [], scope: 'not_frozen', assurance: null,
+    phase_chain: null, requested_results: null, scope_owner: null, run_id: null, frozen_scope_fingerprint: null, facts_context: null,
     inputs: {}, issues: [], required_outputs: null, required_outputs_reason: '执行范围未冻结，本阶段输出要求未取得',
   };
   if (!fs.existsSync(featurePath)) {
@@ -1137,7 +1135,8 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
   try {
     const { resolveEffectiveScopeSource } = native.module('scripts/utils/goal-run-creation.ts');
     const { SpecLoader } = native.module('scripts/utils/spec-loader.ts');
-    if (!resolveEffectiveScopeSource(native.root, feature, goalRunId)) {
+    const resolvedScope = resolveEffectiveScopeSource(native.root, feature, goalRunId);
+    if (!resolvedScope) {
       // 范围未冻结：不选本阶段输入，只核本地已有文件的形状——坏形状不能等到冻结后才报
       const local = new SpecLoader(native.root, undefined, undefined, native.frameworkRoot).loadFeatureSpec(feature);
       out.issues.push(...(local.shape_issues ?? []).map(message => ({ code: 'feature_spec_shape', message })));
@@ -1146,7 +1145,13 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
       return out;
     }
     out.scope = 'frozen';
-    const { resolveCapabilityResolutionEntryInput } = native.module('scripts/utils/capability-resolution-entry-input.ts');
+    out.phase_chain = Array.isArray(resolvedScope.scope?.phase_chain) ? [...resolvedScope.scope.phase_chain] : null;
+    out.requested_results = Array.isArray(resolvedScope.scope?.requested_results) ? [...resolvedScope.scope.requested_results] : null;
+    out.scope_owner = resolvedScope.run_id ? 'run' : (resolvedScope.source ?? 'feature');
+    out.run_id = resolvedScope.run_id ?? goalRunId ?? null;
+    const { executionScopeFingerprint } = native.module('scripts/utils/execution-scope.ts');
+    out.frozen_scope_fingerprint = !out.run_id && resolvedScope.scope ? executionScopeFingerprint(resolvedScope.scope) : null;
+    const { resolveCapabilityResolutionEntryInput, resolveFactsRebuildOwner } = native.module('scripts/utils/capability-resolution-entry-input.ts');
     const { resolveCapabilityInputs } = native.module('scripts/utils/capability-resolution.ts');
     const { loadFeatureTrackDecl } = native.module('scripts/utils/feature-track.ts');
     const { resolveFeatureTrack } = native.module('scripts/utils/runtime-policy.ts');
@@ -1154,9 +1159,33 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     const requirement = !goalRunId && phase === 'spec'
       && resolveWorkflowSpec(native.root, { frameworkRoot: native.frameworkRoot }).schema_version === '1.2'
       ? runlessRequirement(native, feature, supplied) : {};
-    const entry = resolveCapabilityResolutionEntryInput({
-      frameworkRoot: native.frameworkRoot, projectRoot: native.root, feature, phase, featuresDir, goalRunId, ...requirement,
-    });
+    let entry;
+    try {
+      entry = resolveCapabilityResolutionEntryInput({
+        frameworkRoot: native.frameworkRoot, projectRoot: native.root, feature, phase, featuresDir, goalRunId, ...requirement,
+      });
+    } catch (e) {
+      const msg = String(e?.message ?? e);
+      let firstPhase = out.phase_chain?.[0] ?? null;
+      if (/^facts /i.test(msg)) {
+        try {
+          const factsPath = native.module('scripts/utils/context-facts.ts').resolveFactsAbsPath(native.root, feature);
+          if (fs.existsSync(factsPath)) {
+            const { fm } = native.module('scripts/utils/context-exploration.ts').parseContextExploration(fs.readFileSync(factsPath, 'utf8'));
+            firstPhase = resolveFactsRebuildOwner({ projectRoot: native.root, feature, phase, goalRunId, featuresDir }, fm, firstPhase);
+          }
+        } catch { /* keep phase_chain[0] fallback */ }
+      }
+      out.facts_context = { first_phase: firstPhase, has_baseline: false, baseline_established_by: null, rebuild_reason: msg, expected_establishing: firstPhase };
+      return { ...out, ...failure('invalid', e), required_outputs: null, required_outputs_reason: `未取得：原生解析失败（${msg}）` };
+    }
+    const fc = entry?.factsContext;
+    if (fc) {
+      if (fc.frozen_scope_fingerprint) out.frozen_scope_fingerprint = fc.frozen_scope_fingerprint;
+      out.facts_context = { first_phase: fc.first_phase ?? null, has_baseline: Boolean(fc.baseline),
+        baseline_established_by: fc.baseline?.established_by ?? null, rebuild_reason: entry.factsRebuildReason ?? null,
+        expected_establishing: fc.baseline?.established_by ?? fc.first_phase ?? null };
+    }
     const resolution = resolveCapabilityInputs({
       frameworkRoot: native.frameworkRoot, projectRoot: native.root, feature, phase,
       track: resolveFeatureTrack(loadFeatureTrackDecl(native.root, feature)), ...entry,

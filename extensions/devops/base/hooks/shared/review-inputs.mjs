@@ -140,7 +140,7 @@ export function reviewInputs(projectRoot, feature, purpose = 'plan') {
   try {
     knowledgeTask = knowledgeTaskData(projectRoot, { action: 'plan', audience: 'reviewer', feature });
     for (const d of knowledgeTask.documents) {
-      add(path.join(projectRoot, ...d.path.split('/')), `本单位相关知识的正文（${d.part}，在知识任务第 4 块）`);
+      add(path.join(projectRoot, ...d.path.split('/')), `本单位相关知识（${d.part}；定位与摘要在知识任务第 4 块，按此文件位置直接打开原件读）`);
     }
     gaps.push(...knowledgeTask.unreachable);
   } catch (e) {

@@ -1,7 +1,7 @@
 # spec 阶段 · 扩展要求（写之前读这一页）
 
 > 写前入口（[story-knowledge](../../skills/story-knowledge/SKILL.md)）：进本 CU 写前，用当前 CU、`spec`、`audience=author` 取并打开知识任务（`node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action spec --audience author --out <工程内相对路径>`）。已冻结直接读正式包并记开始；未冻结先读预览，写真实接口或验收前按 Skill 完成投影准备与 `--freeze-scope`，重取并读毕正式包再写。缺必需依据交原生与任务所报责任方，`.usage-input.json` 只记 `{"agent": "<宿主>", "model": "<模型>"}`（不作已读或冻结证明）。
-> Facts 1.1 约束：按当前 CU 原件写事实，`schema_version: "1.1"` 为字符串；`established_by` 随当前原生权威与有效前驱定（空链或部分入链仍欠获准 `spec.md` 时首次双正文均由 `spec` 建基线）；Feature 持有用 `feature` + `frozen_scope_fingerprint`，run 持有用 `feature` + `run_id`，两者互斥；已有原生排程、转交或前驱时沿其 owner 与恢复入口（详见 `phases/design.md` §六）。
+> Facts 1.1 约束：`schema_version: "1.1"` 为字符串；当前范围持有者、身份字段（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`，两者互斥）与 `established_by` 直接读知识任务第 1 块原生归属（有前驱基线时保留并只记本阶段 delta）。
 
 ## 你在写什么
 

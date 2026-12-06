@@ -541,6 +541,34 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         pv_distinct_text = "\n".join(pv_distinct.get("promptFragments") or [])
         self.assertIn("`AnalyticsReporter.report` 关联多个统计点（开票流程 / 提交、开票流程 / 回执）", pv_distinct_text)
 
+    def test_s21_format_acceptance_entries_and_include_acceptance_option(self) -> None:
+        """S21：formatAcceptanceEntries 单一真源渲染（含 performance、过滤空值），statDelivery({ includeAcceptance: false }) 不重复输出验收条目。"""
+        acc = {
+            "criteria": [{"id": "AC-1", "description": "展示余额", "prd_function": None, "tags": []}],
+            "boundaries": [{"id": "BD-1", "scenario": "离线", "handling": ""}],
+            "performance": [{"id": "PF-1", "metric": "P95 < 200ms"}],
+        }
+        got = run(
+            "(() => {"
+            " design.addresses = new Set(design.scope);"
+            " return {"
+            "   entries: m.formatAcceptanceEntries(plan.acc),"
+            "   withAcc: m.statDelivery(design, plan.contracts, plan.acc),"
+            "   noAcc: m.statDelivery(design, plan.contracts, plan.acc, { includeAcceptance: false })"
+            " }; })()",
+            design([detail(body=CONDITIONAL, refs=("view:runtime/flow:book-borrow",))], scope=["view:runtime/flow:book-borrow"]),
+            plan={"contracts": CONTRACTS, "acc": acc},
+        )
+        entries_text = "\n".join(got["entries"])
+        for needle in ("criteria `AC-1`", "description：展示余额", "boundaries `BD-1`", "scenario：离线", "performance `PF-1`", "metric：P95 < 200ms"):
+            self.assertIn(needle, entries_text)
+        for empty_key in ("prd_function", "tags", "handling"):
+            self.assertNotIn(empty_key, entries_text)
+        self.assertIn("验收条目（完整字段）：", "\n".join(got["withAcc"]))
+        self.assertNotIn("验收条目（完整字段）：", "\n".join(got["noAcc"]))
+        self.assertNotIn("performance `PF-1`", "\n".join(got["noAcc"]))
+        self.assertIn("`interfaces.SaveService.save`", "\n".join(got["noAcc"]))
+
 
 if __name__ == "__main__":
     unittest.main()

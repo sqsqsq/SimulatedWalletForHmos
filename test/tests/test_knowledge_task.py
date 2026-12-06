@@ -2290,6 +2290,46 @@ class S15AndS05DeliveryAndReviewInputsTests(CuFormalKnowledgeDeliveryAndR2Contra
         self.assertNotIn("（无显式 requested_results）", p3.stdout)
         self.assertIn("未取得：模拟原生未返回 required_outputs", p3.stdout)
 
+    def test_s21_native_ownership_in_feature_and_front_block(self) -> None:
+        """S21：readFeature 透出 phase_chain/scope_owner/frozen_scope_fingerprint/facts_context，knowledge-task 第 1 块直接呈现且 review-inputs 对齐 CU 定位。"""
+        self.use("candidate")
+        _, unfrozen = self.feature("plan")
+        self.assertIsNone(unfrozen["phase_chain"])
+        self.assertIsNone(unfrozen["scope_owner"])
+        self.assertIsNone(unfrozen["frozen_scope_fingerprint"])
+        self.assertIsNone(unfrozen["facts_context"])
+        prev_task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
+        self.assertEqual(0, prev_task.returncode, prev_task.stderr)
+        prev_front = prev_task.stdout.split("## 1. 当前动作与对象", 1)[1].split("## 2.", 1)[0]
+        self.assertIn("- 当前范围持有者：未冻结", prev_front)
+
+        prepare(self.root, "freeze")
+        _, frozen = self.feature("plan")
+        self.assertEqual("frozen", frozen["scope"])
+        self.assertEqual("feature", frozen["scope_owner"])
+        self.assertIsNone(frozen["run_id"])
+        self.assertEqual(["plan", "coding", "review", "ut", "testing"], frozen["phase_chain"])
+        self.assertTrue(re.fullmatch(r"[0-9a-f]{64}", frozen["frozen_scope_fingerprint"] or ""))
+        self.assertEqual({"first_phase": "plan", "has_baseline": False, "baseline_established_by": None,
+                          "rebuild_reason": None, "expected_establishing": "plan"}, frozen["facts_context"])
+
+        author_task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
+        self.assertEqual(0, author_task.returncode, author_task.stderr)
+        front = author_task.stdout.split("## 1. 当前动作与对象", 1)[1].split("## 2.", 1)[0]
+        self.assertIn("- 当前范围持有者：`feature`", front)
+        self.assertIn(frozen["frozen_scope_fingerprint"], front)
+        self.assertIn("- 实际 `phase_chain`：`plan` → `coding` → `review` → `ut` → `testing`", front)
+        self.assertIn("established_by: plan", front)
+
+        self._seed_knowledge()
+        ri = self._review_inputs()
+        purposes = [it.get("purpose", "") for it in ri["inputs"]]
+        self.assertTrue(any("定位与摘要在知识任务第 4 块，按此文件位置直接打开原件读" in p for p in purposes), purposes)
+        self.assertFalse(any("本单位相关知识的正文（" in p for p in purposes), purposes)
+        rev_task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "reviewer")
+        self.assertEqual(0, rev_task.returncode, rev_task.stderr)
+        self.assertIn("按第 4 块位置与摘要直接打开相关知识原件核被审对象", rev_task.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
