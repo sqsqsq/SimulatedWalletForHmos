@@ -870,9 +870,11 @@ class TheUpdateDeliveryRecordTellsReceiptFromDelivery(unittest.TestCase):
 
 
 class S09HostPreflightSubshellProbeTests(unittest.TestCase):
-    """S09：临时 <DSH_HOME>/profiles/<profile>/cordis.patch.yml 下的离线子壳预检探针与 seed_agent_adapter 落账。"""
+    """S09 静态配置解析器与 S23 DSH adapter-model.ts:404 工具子壳自动捕获链探针。"""
 
-    def test_s09_dsh_model_pin_freeze_replay_and_seed_agent_adapter(self) -> None:
+    def test_s09_dsh_static_config_parser_freeze_replay_and_seed_agent_adapter(self) -> None:
+        """静态配置解析器测试：显式传入 --adapter-model/--adapter-provider/--adapter-model-config（p-static/m-static），
+        与 S23 adapter-model.ts:404 工具子壳自动捕获链独立分开。"""
         if shutil.which("node") is None:
             self.skipTest("环境里没有 node")
         import os  # noqa: PLC0415
@@ -965,6 +967,136 @@ class S09HostPreflightSubshellProbeTests(unittest.TestCase):
             boundary = json.loads((bundle / "workspace-boundary.json").read_text(encoding="utf-8"))
             self.assertEqual("seeded", boundary["adapter_seed"]["c-dsh"]["status"])
             self.assertEqual("deepseek-harness", boundary["adapter_seed"]["c-dsh"]["adapter"])
+
+    def test_s23_dsh_adapter_model_404_auto_capture_replay_and_config_consistency(self) -> None:
+        """S23 DSH adapter-model.ts:404 工具子壳自动捕获链探针：
+        真实无 apiKeyEnv 的 agent-default-model + llm-pi-ai cordis.patch.yml、合法 DSH_SESSION_ID/DSH_HOME/DSH_PROFILE_DIR、
+        多帧 .jsonl.zstd 会话文件（不传 --adapter-model 等显式参数、不剥离 DSH_SESSION_ID），
+        验证命中 :404 自动捕获与 64 位 hex route_identity、frozen 续调、assertModelReplay PASS/篡改拒收，
+        及 test/config/test.yaml dsh-deepseek-4.1-flash-1017 与 seed_agent_adapter 一致性。"""
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import os  # noqa: PLC0415
+        import yaml  # noqa: PLC0415
+        from ext_workspace import link_framework  # noqa: PLC0415
+
+        cfg = yaml.safe_load((REPO_ROOT / "test" / "config" / "test.yaml").read_text(encoding="utf-8"))
+        dsh_cfg = next(
+            c for c in ((cfg.get("cli") or {}).get("configurations") or [])
+            if c.get("id") == "dsh-deepseek-4.1-flash-1017"
+        )
+        self.assertEqual("dsh", dsh_cfg.get("name"))
+        self.assertEqual("build", dsh_cfg.get("profile"))
+        expected_provider, expected_model = str(dsh_cfg.get("model")).split("/", 1)
+        self.assertEqual(("bailian", "deepseek-v4.1-flash-1017"), (expected_provider, expected_model))
+
+        harness = REPO_ROOT / "demo" / "framework" / "harness"
+        reg_ts = harness / "node_modules" / "ts-node" / "register" / "transpile-only"
+        adapter_model_ts = harness / "scripts" / "utils" / "adapter-model.ts"
+        self.assertTrue(adapter_model_ts.is_file())
+
+        with tempfile.TemporaryDirectory(prefix="s23-dsh404-") as td:
+            root = Path(td)
+            dsh_home = root / "dsh-home"
+            profile_dir = dsh_home / "profiles" / str(dsh_cfg["profile"])
+            profile_dir.mkdir(parents=True)
+            patch_file = profile_dir / "cordis.patch.yml"
+            patch_file.write_text(
+                "- id: agent-default-model\n"
+                "  config:\n"
+                f"    provider: {expected_provider}\n"
+                f"    model: {expected_model}\n"
+                "- id: llm-pi-ai\n"
+                "  config:\n"
+                "    providers:\n"
+                f"      {expected_provider}:\n"
+                "        api: openai-completions\n"
+                "        baseURL: https://example.invalid/v1\n"
+                "        models:\n"
+                f"          - id: {expected_model}\n"
+                "            contextWindow: 128000\n"
+                "            input:\n"
+                "              - text\n",
+                encoding="utf-8",
+            )
+
+            ws = root / "ws"
+            ws.mkdir(parents=True)
+            link_framework(ws)
+            shutil.copy2(REPO_ROOT / "demo" / "AGENTS.md", ws / "AGENTS.md")
+            shutil.copytree(REPO_ROOT / "demo" / ".dsh", ws / ".dsh")
+
+            session_id = "session-s23-404-probe"
+            session_file = dsh_home / "sessions" / "default" / session_id / "session.v4.jsonl.zstd"
+            session_file.parent.mkdir(parents=True)
+
+            # 使用 Node 原生 zlib.zstdCompressSync 写入多帧（3 独立 Zstd 帧）session.v4.jsonl.zstd
+            write_zstd_js = (
+                "const fs = require('fs'); const zlib = require('zlib');"
+                "const [outPath, sid, cwd, provider, model] = process.argv.slice(1);"
+                "const frames = ["
+                "  JSON.stringify({ type: 'session/header', seq: 0, data: { header: { id: sid, cwd } } }) + '\\n',"
+                "  JSON.stringify({ type: 'turn/start', seq: 1, data: { turn: 1 } }) + '\\n',"
+                "  JSON.stringify({ type: 'request/header', seq: 2, data: { header: { config: { model, provider } } } }) + '\\n',"
+                "].map(line => zlib.zstdCompressSync(Buffer.from(line, 'utf8')));"
+                "fs.writeFileSync(outPath, Buffer.concat(frames));"
+            )
+            mk_ses = subprocess.run(
+                ["node", "-e", write_zstd_js, str(session_file), session_id, str(ws), expected_provider, expected_model],
+                capture_output=True, text=True, encoding="utf-8", timeout=30,
+            )
+            self.assertEqual(0, mk_ses.returncode, mk_ses.stdout + mk_ses.stderr)
+
+            probe_js = (
+                "const am = require(process.argv[1]);"
+                "const projectRoot = process.argv[2];"
+                "const captured = am.launchStageVerifierModelPin({}, 'deepseek-harness', projectRoot);"
+                "am.assertModelReplay(captured, projectRoot, process.env);"
+                "const reused = am.launchStageVerifierModelPin({}, 'deepseek-harness', projectRoot, captured);"
+                "let tamperedErr = null;"
+                "try { am.assertModelReplay({ ...captured, route_identity: '0'.repeat(64) }, projectRoot, process.env); }"
+                "catch (e) { tamperedErr = String(e.message || e); }"
+                "let wrongCwdErr = null;"
+                "try { am.launchStageVerifierModelPin({}, 'deepseek-harness', projectRoot + '-other'); }"
+                "catch (e) { wrongCwdErr = String(e.message || e); }"
+                "process.stdout.write(JSON.stringify({ captured, reused, tamperedErr, wrongCwdErr }));"
+            )
+            env_404 = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+            env_404["DSH_SESSION_ID"] = session_id
+            env_404["DSH_HOME"] = str(dsh_home)
+            env_404["DSH_PROFILE_DIR"] = str(profile_dir)
+            proc = subprocess.run(
+                ["node", "-r", str(reg_ts), "-e", probe_js, str(adapter_model_ts), str(ws)],
+                cwd=str(harness), env=env_404, capture_output=True, text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            got = json.loads(proc.stdout)
+            cap = got["captured"]
+            self.assertEqual("deepseek-harness", cap["adapter"])
+            self.assertEqual(expected_provider, cap["provider"])
+            self.assertEqual(expected_model, cap["value"])
+            self.assertEqual("frontend", cap["source"])
+            self.assertEqual(str(patch_file.resolve()), cap["config_source"])
+            self.assertRegex(cap["route_identity"], r"^[0-9a-f]{64}$")
+            self.assertEqual(cap, got["reused"])
+            self.assertTrue(got["tamperedErr"])
+            self.assertIn("来源路由", got["tamperedErr"])
+            self.assertTrue(got["wrongCwdErr"])
+            self.assertIn("session", got["wrongCwdErr"])
+
+            # 核对 test.yaml 配置与 seed_agent_adapter 一致性
+            bundle = root / "suite"
+            bundle.mkdir()
+            run_multi_case.write_json(bundle / "workspace-boundary.json", {"schema_version": 4, "adapter_seed": {}})
+            suite = {"suite_id": "s23-probe", "bundle_root": str(bundle)}
+            case = {"case": "c-dsh-404", "workspace": str(ws)}
+            seed = run_multi_case.seed_agent_adapter(suite, case, dsh_cfg["name"])
+            self.assertEqual("seeded", seed["status"], seed)
+            self.assertEqual("deepseek-harness", seed["adapter"], seed)
+            local_cfg = json.loads((ws / "framework.local.json").read_text(encoding="utf-8"))
+            self.assertEqual("deepseek-harness", local_cfg.get("agent_adapter"))
+            boundary = json.loads((bundle / "workspace-boundary.json").read_text(encoding="utf-8"))
+            self.assertEqual("deepseek-harness", boundary["adapter_seed"]["c-dsh-404"]["adapter"])
 
 
 if __name__ == "__main__":

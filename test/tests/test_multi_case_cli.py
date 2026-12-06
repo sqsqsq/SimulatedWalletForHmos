@@ -2874,6 +2874,200 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertFalse(chk_bad["ok"], f"segs={bad_segs} 应拒绝")
                 self.assertIsNotNone(rc._initial_checkpoint_isolation_error(run_dir / "checkpoints", source_run_id="run-seg", suite_record=bad_rec))
 
+    def test_s22_command_reply_delivery_decision_cli_reentry_and_closure_views(self) -> None:
+        """S22：真实主持入口 `command_reply` / CLI 生产与校验 `delivery_decision`、纳入重入校验键、
+        仅 accepted 时写 `observations.jsonl`、普通后续回复不覆盖先前裁定，且 `closure_facts` / `poll` / `summary`
+        分开报告 `target_closed` / `authorized_outcome` / `available_next`。"""
+        import io  # noqa: PLC0415
+        import end_target  # noqa: PLC0415
+        import run_case as rc  # noqa: PLC0415
+
+        gate_prompt = "交付门通过，请选择后续目标：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进"
+        with tempfile.TemporaryDirectory(prefix="s22-cli-") as td:
+            bundle = Path(td) / "suite-s22"
+            run_dir = bundle / "cases/c1/run-1"
+            (run_dir / "cli-runtime/cr-1").mkdir(parents=True)
+            (run_dir / "cli-runtime/cr-1/request.json").write_text(
+                json.dumps({"cli": "dsh", "prompt": "/story init AR-1", "session_id": None}), encoding="utf-8",
+            )
+            (run_dir / "cli-runtime/cr-1/run.json").write_text(
+                json.dumps({"created_at": "2026-12-06T10:00:00+00:00"}), encoding="utf-8",
+            )
+            record = {
+                "case": "c1", "feature": "AR-1", "run_id": "run-1",
+                "status": run_multi_case.WAITING_STATUS, "end_at": "phase:plan", "effective_end_at": "phase:plan",
+                "last_awaiting": {"turn": 3, "kind": "story_gate", "prompt": gate_prompt},
+            }
+            suite = {"suite_id": "suite-s22", "bundle_root": str(bundle), "jobs": 1, "scheduler": {},
+                     "case_states": {"c1": record}, "events": []}
+
+            def invoke_ok(_cid, _cmd, *_args, suite=None):
+                return 0, {"ok": True, "delivered": []}, "", ""
+
+            def invoke_refuse(_cid, _cmd, *_args, suite=None):
+                return 1, {"ok": False, "error": "refused_by_case"}, "", ""
+
+            with mock.patch.object(run_multi_case, "load_suite", return_value=(bundle, suite)), \
+                    mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(run_multi_case, "invoke_case", side_effect=invoke_ok), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out_buf:
+                # 1) 非法参数校验：undetermined 缺 reason、未知 option_id、阶段/产物不匹配
+                self.assertEqual(1, run_multi_case.command_reply(
+                    "suite-s22", "c1", "还没决定", run_id="run-1", turn="3", delivery_status="undetermined",
+                ))
+                self.assertEqual(1, run_multi_case.command_reply(
+                    "suite-s22", "c1", "只要 Spec", run_id="run-1", turn="3",
+                    delivery_status="determined", delivery_option="not_in_contract",
+                ))
+                self.assertEqual(1, run_multi_case.command_reply(
+                    "suite-s22", "c1", "只要 Spec", run_id="run-1", turn="3",
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["spec"], delivery_results=["plan.md"],
+                ))
+                self.assertEqual(1, run_multi_case.command_reply(
+                    "suite-s22", "c1", "只要 Spec", run_id="run-1", turn="3",
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["coding"],
+                ))
+
+                # 2) 通过 main() CLI 真实参数解析下发「我只要 Spec 正文」spec_only 裁定
+                with mock.patch.object(sys, "argv", [
+                    "run_multi_case.py", "reply", "--suite-id", "suite-s22", "--case", "c1",
+                    "--run-id", "run-1", "--turn", "3", "--text", "我只要 Spec 正文",
+                    "--delivery-status", "determined", "--delivery-option", "spec_plan",
+                    "--delivery-phases", "spec", "--delivery-results", "spec.md",
+                ]):
+                    self.assertEqual(0, run_multi_case.main())
+
+                # 3) 同内容同裁定重入 → already_sent=True；不同裁定（改为双正文或去掉裁定）→ 拒绝不覆盖
+                out_buf.truncate(0); out_buf.seek(0)
+                self.assertEqual(0, run_multi_case.command_reply(
+                    "suite-s22", "c1", "我只要 Spec 正文", run_id="run-1", turn="3",
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["spec"], delivery_results=["spec.md"],
+                ))
+                self.assertTrue(json.loads(out_buf.getvalue())["already_sent"])
+                self.assertEqual(1, run_multi_case.command_reply(
+                    "suite-s22", "c1", "我只要 Spec 正文", run_id="run-1", turn="3",
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["spec", "plan"], delivery_results=["spec.md", "plan.md"],
+                ))
+                self.assertEqual(1, run_multi_case.command_reply(
+                    "suite-s22", "c1", "我只要 Spec 正文", run_id="run-1", turn="3",
+                ))
+
+                # 4) 普通后续回复（不带 --delivery-*）不得覆盖此前已确立的交付门裁定
+                record["last_awaiting"] = {"turn": 4, "kind": "question", "prompt": "是否直接修改共享组件代码？"}
+                self.assertEqual(0, run_multi_case.command_reply(
+                    "suite-s22", "c1", "需要改共享代码时只写方案", run_id="run-1", turn="4",
+                ))
+
+                # 5) refused 回复不得写入 delivery_decision 到 observations.jsonl
+                record["last_awaiting"] = {"turn": 5, "kind": "story_gate", "prompt": gate_prompt}
+                with mock.patch.object(run_multi_case, "invoke_case", side_effect=invoke_refuse):
+                    self.assertEqual(1, run_multi_case.command_reply(
+                        "suite-s22", "c1", "暂不推进", run_id="run-1", turn="5",
+                        delivery_status="determined", delivery_option="pause",
+                    ))
+
+            obs_lines = [json.loads(l) for l in (bundle / "cases/c1/observations.jsonl").read_text(encoding="utf-8").splitlines()]
+            refused_rows = [x for x in obs_lines if x.get("turn") == "5"]
+            self.assertEqual(1, len(refused_rows))
+            self.assertEqual("refused", refused_rows[0]["result"])
+            self.assertNotIn("delivery_decision", refused_rows[0])
+
+            ev = run_multi_case.segment_user_choice_evidence(suite, "c1", run_id="run-1", segment="initial")
+            hdd = ev.get("host_delivery_decision")
+            self.assertIsInstance(hdd, dict, ev)
+            self.assertEqual("determined", hdd["status"])
+            self.assertEqual("spec_plan", hdd["option_id"])
+            self.assertEqual(["spec"], hdd["phases"])
+            self.assertEqual(["spec.md"], hdd["expected_results"])
+            self.assertEqual("3", str(hdd["turn"]))
+            self.assertEqual("我只要 Spec 正文", hdd["text"])
+
+            # 6) typed-only 与 undetermined CLI 生产验证
+            suite["case_states"]["c2"] = {
+                "case": "c2", "feature": "AR-1", "run_id": "run-2",
+                "status": run_multi_case.WAITING_STATUS,
+                "last_awaiting": {"turn": 2, "kind": "story_gate", "prompt": gate_prompt},
+            }
+            (bundle / "cases/c2/run-2/cli-runtime/cr-1").mkdir(parents=True)
+            (bundle / "cases/c2/run-2/cli-runtime/cr-1/request.json").write_text(
+                json.dumps({"cli": "dsh", "prompt": "/story init AR-1", "session_id": None}), encoding="utf-8")
+            (bundle / "cases/c2/run-2/cli-runtime/cr-1/run.json").write_text(
+                json.dumps({"created_at": "2026-12-06T10:00:00+00:00"}), encoding="utf-8")
+            suite["case_states"]["c3"] = {
+                "case": "c3", "feature": "AR-1", "run_id": "run-3",
+                "status": run_multi_case.WAITING_STATUS,
+                "last_awaiting": {"turn": 2, "kind": "story_gate", "prompt": gate_prompt},
+            }
+            (bundle / "cases/c3/run-3/cli-runtime/cr-1").mkdir(parents=True)
+            (bundle / "cases/c3/run-3/cli-runtime/cr-1/request.json").write_text(
+                json.dumps({"cli": "dsh", "prompt": "/story init AR-1", "session_id": None}), encoding="utf-8")
+            (bundle / "cases/c3/run-3/cli-runtime/cr-1/run.json").write_text(
+                json.dumps({"created_at": "2026-12-06T10:00:00+00:00"}), encoding="utf-8")
+            with mock.patch.object(run_multi_case, "load_suite", return_value=(bundle, suite)), \
+                    mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(run_multi_case, "invoke_case", side_effect=invoke_ok), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                with mock.patch.object(sys, "argv", [
+                    "run_multi_case.py", "reply", "--suite-id", "suite-s22", "--case", "c2",
+                    "--run-id", "run-2", "--turn", "2", "--text", "只要 Spec 机器范围不写正文",
+                    "--delivery-status", "determined", "--delivery-option", "spec_plan",
+                    "--delivery-phases", "spec", "--delivery-results", "",
+                ]):
+                    self.assertEqual(0, run_multi_case.main())
+                with mock.patch.object(sys, "argv", [
+                    "run_multi_case.py", "reply", "--suite-id", "suite-s22", "--case", "c3",
+                    "--run-id", "run-3", "--turn", "2", "--text", "还没决定",
+                    "--delivery-status", "undetermined", "--delivery-reason", "需求方尚未拍板是否要 Plan",
+                ]):
+                    self.assertEqual(0, run_multi_case.main())
+            ev_typed = run_multi_case.segment_user_choice_evidence(suite, "c2", run_id="run-2", segment="initial")
+            self.assertEqual([], ev_typed["host_delivery_decision"]["expected_results"])
+            self.assertEqual(["spec"], ev_typed["host_delivery_decision"]["phases"])
+            ev_unk = run_multi_case.segment_user_choice_evidence(suite, "c3", run_id="run-3", segment="initial")
+            self.assertEqual("undetermined", ev_unk["host_delivery_decision"]["status"])
+            self.assertEqual("需求方尚未拍板是否要 Plan", ev_unk["host_delivery_decision"]["reason"])
+
+            # 7) closure_facts / control_payload (poll) / summary 分开报告三组字段
+            fake_seen = {
+                "end_at": {"kind": "phase", "phase": "plan"}, "reached": False,
+                "missing": ["仅完成交付选择「送审」，尚未推进到观察终点 phase:plan"],
+                "blueprint_id": "BP-1", "blueprint": {"status": "ok", "admitted": True}, "units": [],
+                "delivery": {"ok": True, "kind": "submitted", "missing": []},
+                "delivery_selection": {"status": "determined", "option_id": "submit", "label": "送审",
+                                       "phases": [], "expected_results": [], "source": "host_delivery_decision"},
+                "authorized_outcome": {"status": "met", "option_id": "submit", "label": "送审",
+                                       "phases": [], "expected_results": [], "missing": []},
+                "available_next": [{"action": "conclude_by_host", "label": "已兑现送审，可收工"}],
+                "user_choice_evidence": ev,
+            }
+            with mock.patch.object(rc, "observe_target", return_value=fake_seen), \
+                    mock.patch.object(rc, "reading_facts", return_value={"state": "not_applicable"}), \
+                    mock.patch.object(rc, "story_registered", return_value=True):
+                closure = rc.closure_facts(
+                    "AR-1", "story", {"kind": "phase", "phase": "plan"}, None,
+                    out_dir=run_dir, state={"case": "c1", "run_id": "run-1", "checkpoint_stage": "initial"}, case_id="c1",
+                )
+            record["closure"] = closure
+            self.assertFalse(closure["target_closed"])
+            self.assertEqual("met", closure["authorized_outcome"]["status"])
+            self.assertTrue(closure["available_next"])
+            ctrl = run_multi_case.control_payload(suite, read_only=True)
+            c1_ctrl = next(c for c in ctrl["cases"] if c["case"] == "c1")
+            self.assertFalse(c1_ctrl["closure"]["target_closed"])
+            self.assertEqual("met", c1_ctrl["closure"]["authorized_outcome"]["status"])
+            self.assertTrue(c1_ctrl["closure"]["available_next"])
+            self.assertEqual("spec_plan", c1_ctrl["closure"]["user_choice_evidence"]["host_delivery_decision"]["option_id"])
+            sum_view = run_multi_case.summary(suite)
+            c1_sum = next(c for c in sum_view["cases"] if c["case"] == "c1")
+            self.assertFalse(c1_sum["target_closed"])
+            self.assertEqual("met", c1_sum["authorized_outcome"]["status"])
+            self.assertTrue(c1_sum["available_next"])
+
+
 
 
 

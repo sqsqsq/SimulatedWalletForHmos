@@ -909,10 +909,60 @@ def _collect_segment_initial_requests(run_dir: Path | None, segment: str) -> tup
     return _first_cli_runtime_request()
 
 
+def _installed_delivery_option_labels() -> tuple[str, ...]:
+    for root in (REPO_ROOT, HOST_ROOT / "demo"):
+        for rel in (
+            Path("doc/extensions/devops/base/skills/story/contracts/story-chapters.json"),
+            Path("doc/extensions/base/skills/story/contracts/story-chapters.json"),
+        ):
+            p = root / rel
+            if p.is_file():
+                try:
+                    opts = json.loads(p.read_text(encoding="utf-8")).get("delivery_options") or []
+                    labels = tuple(str(o.get("label") or "").strip() for o in opts if isinstance(o, dict) and o.get("label"))
+                    if labels:
+                        return labels
+                except (OSError, UnicodeDecodeError, ValueError):
+                    pass
+    return ("送审", "完整设计交接", "实现方案", "完整实现", "暂不推进")
+
+
+def _is_delivery_gate_prompt(prompt: Any) -> bool:
+    t = str(prompt or "")
+    if not t:
+        return False
+    labels = _installed_delivery_option_labels()
+    hits = sum(1 for lbl in labels if lbl in t)
+    return bool(
+        re.search(r"交付选择|交付门|停等表|交付方式|交付范围|交付目标", t)
+        or hits >= 2
+        or (re.search(r"(?:后续目标|往哪走|接下来|选定|交付)", t) and hits >= 1)
+    )
+
+
+def _validate_delivery_decision_record(dec: Any) -> tuple[bool, str | None]:
+    if not isinstance(dec, dict):
+        return False, "delivery_decision_not_object"
+    status = dec.get("status")
+    if status == "undetermined":
+        if not str(dec.get("reason") or "").strip():
+            return False, "delivery_decision_undetermined_missing_reason"
+        return True, None
+    if status == "determined":
+        if not str(dec.get("option_id") or "").strip():
+            return False, "delivery_decision_missing_option_id"
+        if not isinstance(dec.get("phases"), list) or not all(isinstance(p, str) for p in dec["phases"]):
+            return False, "delivery_decision_invalid_phases"
+        if not isinstance(dec.get("expected_results"), list) or not all(isinstance(r, str) for r in dec["expected_results"]):
+            return False, "delivery_decision_invalid_expected_results"
+        return True, None
+    return False, f"delivery_decision_invalid_status:{status}"
+
+
 def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segment: str = "initial",
                                          case_dir: Path | None = None,
                                          run_dir: Path | None = None) -> dict[str, Any]:
-    """按同案、同 run、同段收集 `result=accepted` 的原问实答及真实发出的请求原件；
+    """按同案、同 run、同段收集 `result=accepted` 的原问实答、主持交付裁定及真实发出的请求原件；
     缺段且不能唯一关联本段或无唯一初始来源时显式标未知，绝不读 `prompts/*.txt`、`last_reply_text` 或 `end_at`。"""
     target_run_id = str(run_id or "").strip()
     target_seg = str(segment or "initial").strip() or "initial"
@@ -920,6 +970,7 @@ def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segm
     unknown_replies: list[dict[str, Any]] = []
     unknown_reasons: list[str] = []
     replies_status = "source_unavailable"
+    latest_host_decision: dict[str, Any] | None = None
     obs_path = (case_dir / "observations.jsonl") if case_dir is not None else None
     if obs_path is not None and _long(obs_path).is_file() and target_run_id:
         try:
@@ -966,6 +1017,33 @@ def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segm
                     "text": ev.get("text"),
                     "deliver": list(ev.get("deliver") or []),
                 })
+                if _is_delivery_gate_prompt(ev.get("prompt")):
+                    dec = ev.get("delivery_decision")
+                    if dec is not None:
+                        ok_dec, dec_err = _validate_delivery_decision_record(dec)
+                        if not ok_dec:
+                            replies_status = "unknown"
+                            unknown_reasons.append(f"{dec_err}:turn={ev.get('turn')}")
+                            latest_host_decision = None
+                        else:
+                            dec_status = dec["status"]
+                            dec_reason = str(dec.get("reason") or "").strip()
+                            latest_host_decision = {
+                                "status": dec_status,
+                                "option_id": str(dec["option_id"]).strip() if dec_status == "determined" else None,
+                                "label": (str(dec.get("label")).strip() if dec.get("label") else None) if dec_status == "determined" else None,
+                                "phases": [str(p) for p in dec["phases"]] if dec_status == "determined" else [],
+                                "expected_results": [str(r) for r in dec["expected_results"]] if dec_status == "determined" else [],
+                                **({"reason": dec_reason} if dec_reason else {}),
+                                "source": "host_delivery_decision",
+                                "run_id": target_run_id,
+                                "segment": ev_seg,
+                                "turn": ev.get("turn"),
+                                "prompt": ev.get("prompt"),
+                                "text": ev.get("text"),
+                            }
+                    else:
+                        latest_host_decision = None
     else:
         unknown_reasons.append("observations_jsonl_missing" if target_run_id else "run_id_missing")
 
@@ -981,6 +1059,7 @@ def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segm
         "replies_status": replies_status,
         "initial_request_status": initial_status,
         "evidence_status": evidence_status,
+        **({"host_delivery_decision": latest_host_decision} if latest_host_decision is not None else {}),
         **({"unknown_replies": unknown_replies} if unknown_replies else {}),
         **({"unknown_reasons": unknown_reasons} if unknown_reasons else {}),
     }
@@ -1221,6 +1300,8 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
         **({"delivery_selection": seen["delivery_selection"]}
            if isinstance(seen.get("delivery_selection"), dict) else {}),
         **({"scope_undetermined": True} if seen.get("scope_undetermined") else {}),
+        "authorized_outcome": seen.get("authorized_outcome"),
+        "available_next": list(seen.get("available_next") or []),
         "story_registered": story_registered(feature),
         "beyond_target_evidence": beyond,
         "responsible_phases": list(responsible),
@@ -3870,6 +3951,29 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
                             uce_case = str(uce_doc.get("case") or "").strip()
                             if man_case and uce_case and uce_case != man_case:
                                 errors.append(f"user-choice-evidence.json case（{uce_case}）与 manifest（{man_case}）不一致")
+                            hdd = uce_doc.get("host_delivery_decision")
+                            if hdd is not None:
+                                ok_hdd, hdd_err = _validate_delivery_decision_record(hdd)
+                                if not ok_hdd:
+                                    errors.append(f"user-choice-evidence.json host_delivery_decision 非法：{hdd_err}")
+                                else:
+                                    hdd_rid = str(hdd.get("run_id") or "").strip()
+                                    if uce_rid and hdd_rid != uce_rid:
+                                        errors.append(f"user-choice-evidence.json host_delivery_decision.run_id（{hdd_rid}）与证据（{uce_rid}）不一致")
+                                    hdd_seg = str(hdd.get("segment") or "").strip()
+                                    if uce_seg and hdd_seg != uce_seg:
+                                        errors.append(f"user-choice-evidence.json host_delivery_decision.segment（{hdd_seg}）与证据（{uce_seg}）不一致")
+                                    matched_reply = any(
+                                        isinstance(r, dict)
+                                        and str(r.get("run_id") or "").strip() == hdd_rid
+                                        and str(r.get("segment") or "").strip() == hdd_seg
+                                        and str(r.get("turn")) == str(hdd.get("turn"))
+                                        and r.get("prompt") == hdd.get("prompt")
+                                        and r.get("text") == hdd.get("text")
+                                        for r in (uce_doc.get("replies") or [])
+                                    )
+                                    if not matched_reply:
+                                        errors.append("user-choice-evidence.json host_delivery_decision 未对应同段已接受 replies 中的原问实答")
             for mi in rev_manifest.get("missing_items") or []:
                 if isinstance(mi, dict):
                     pending_items.append({

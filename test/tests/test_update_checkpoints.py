@@ -1564,6 +1564,103 @@ class S19CheckpointSegmentAndUserChoiceTests(S08MultiCaseIndependentResumeAndIso
                 uce_path.write_bytes(orig_uce_bytes)
                 man_path.write_bytes(orig_man_bytes)
 
+    def test_s22_command_reply_freezes_host_delivery_decision_and_verify_checks_consistency(self) -> None:
+        """S22：真实 `command_reply` 生产裁定（含后续普通回复不覆盖）→ checkpoint 冻结 `user-choice-evidence.json`
+        中的 `host_delivery_decision` → `verify_checkpoint_bundle` 核验一致性并拒签篡改。"""
+        ctx = self._setup_suite("s22-cp-hdd", run_id="run-s22")
+        ch_dst = ctx["ws"] / "doc/extensions/devops/base/skills/story/contracts/story-chapters.json"
+        ch_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(rmc.DEMO_ROOT / "doc/extensions/devops/base/skills/story/contracts/story-chapters.json", ch_dst)
+        (ctx["run_dir"] / "cli-runtime/cr-1").mkdir(parents=True)
+        (ctx["run_dir"] / "cli-runtime/cr-1/request.json").write_text(
+            json.dumps({"cli": "dsh", "prompt": "/story init AR-S08", "session_id": None}), encoding="utf-8",
+        )
+        (ctx["run_dir"] / "cli-runtime/cr-1/run.json").write_text(
+            json.dumps({"created_at": "2026-12-06T02:00:00+00:00"}), encoding="utf-8",
+        )
+        suite_doc = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+        rec = suite_doc["case_states"]["case-a"]
+        rec["status"] = rmc.WAITING_STATUS
+        rec["last_awaiting"] = {
+            "turn": 1, "kind": "story_gate",
+            "prompt": "交付门通过，请选择后续目标：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进",
+        }
+        ctx["suite_json"].write_text(json.dumps(suite_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        _load_s, _invoke = self._run_case_patches(ctx)
+        with unittest.mock.patch.dict(rmc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(ctx["suite_dir"])}), \
+                unittest.mock.patch.object(rmc, "OUT_ROOT", ctx["suite_dir"]), \
+                unittest.mock.patch.object(rmc, "FEATURES_ROOT", ctx["promo_dir"]), \
+                unittest.mock.patch.object(rmc, "load_suite", side_effect=_load_s), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                unittest.mock.patch.object(rmc, "run_pointer_state", side_effect=lambda _c, _r=None: json.loads((ctx["run_dir"] / "state.json").read_text(encoding="utf-8"))), \
+                unittest.mock.patch.object(rmc, "capture_native_sessions", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "invoke_case", side_effect=lambda *a, **kw: (0, {"ok": True, "delivered": []}, "", "")), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(0, rmc.command_reply(
+                ctx["suite_id"], "case-a", "我只要 Spec 正文", run_id="run-s22", turn="1",
+                delivery_status="determined", delivery_option="spec_plan",
+                delivery_phases=["spec"], delivery_results=["spec.md"],
+            ))
+            # 普通后续回复不覆盖先前交付门裁定
+            cur_suite = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+            cur_suite["case_states"]["case-a"]["status"] = rmc.WAITING_STATUS
+            cur_suite["case_states"]["case-a"]["last_awaiting"] = {
+                "turn": 2, "kind": "question", "prompt": "是否记录依赖说明？",
+            }
+            ctx["suite_json"].write_text(json.dumps(cur_suite, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.assertEqual(0, rmc.command_reply(
+                ctx["suite_id"], "case-a", "按需记录即可", run_id="run-s22", turn="2",
+            ))
+
+        with unittest.mock.patch.dict(rmc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(ctx["suite_dir"])}), \
+                unittest.mock.patch.object(rmc, "OUT_ROOT", ctx["suite_dir"]), \
+                unittest.mock.patch.object(rmc, "FEATURES_ROOT", ctx["promo_dir"]), \
+                unittest.mock.patch.object(rmc, "load_suite", side_effect=_load_s), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                unittest.mock.patch.object(rmc, "run_pointer_state", side_effect=lambda _c, _r=None: json.loads((ctx["run_dir"] / "state.json").read_text(encoding="utf-8"))), \
+                unittest.mock.patch.object(rmc, "capture_native_sessions", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "invoke_case", side_effect=_invoke), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(0, rmc.command_checkpoint(ctx["suite_id"], "case-a", "initial"))
+
+        rev_dir = ctx["run_dir"] / "checkpoints/initial.review"
+        uce_path = rev_dir / "user-choice-evidence.json"
+        man_path = rev_dir / "manifest.json"
+        uce_doc = json.loads(uce_path.read_text(encoding="utf-8"))
+        hdd = uce_doc.get("host_delivery_decision")
+        self.assertIsInstance(hdd, dict, uce_doc)
+        self.assertEqual("spec_plan", hdd["option_id"])
+        self.assertEqual(["spec"], hdd["phases"])
+        self.assertEqual(["spec.md"], hdd["expected_results"])
+        self.assertEqual("1", str(hdd["turn"]))
+        self.assertEqual("我只要 Spec 正文", hdd["text"])
+
+        suite_after = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+        rec_a = suite_after["case_states"]["case-a"]
+        man = json.loads(man_path.read_text(encoding="utf-8"))
+        orig_uce_bytes = uce_path.read_bytes()
+        orig_man_bytes = man_path.read_bytes()
+        with unittest.mock.patch.object(rc, "REPO_ROOT", ctx["ws"]):
+            ok_chk = rc.verify_checkpoint_bundle(ctx["run_dir"] / "checkpoints", "initial", suite_record=rec_a, require_suite_registration=True)
+            self.assertTrue(ok_chk["ok"], ok_chk)
+
+            # 篡改 host_delivery_decision.turn 使其与 replies 不一致（即使重算 manifest 摘要）→ 拒签
+            try:
+                bad_uce = {**uce_doc, "host_delivery_decision": {**hdd, "turn": "999"}}
+                bad_uce_bytes = (json.dumps(bad_uce, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                uce_path.write_bytes(bad_uce_bytes)
+                bad_man = {**man, "files": {**man["files"], "user-choice-evidence.json": hashlib.sha256(bad_uce_bytes).hexdigest()}}
+                man_path.write_bytes((json.dumps(bad_man, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+                bad_chk = rc.verify_checkpoint_bundle(ctx["run_dir"] / "checkpoints", "initial", suite_record=rec_a)
+                self.assertFalse(bad_chk["ok"])
+                self.assertTrue(any("host_delivery_decision" in e for e in bad_chk["errors"]), bad_chk["errors"])
+            finally:
+                uce_path.write_bytes(orig_uce_bytes)
+                man_path.write_bytes(orig_man_bytes)
+
     def test_s19_update_only_contamination_blocks_update_promotion_and_keeps_clean_initial_source_promotion(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s19-src-promo-") as td:
             root = Path(td)

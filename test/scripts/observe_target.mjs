@@ -337,38 +337,148 @@ if (read.status === 'ok' && read.admitted) {
   const cuPath = native.module('scripts/utils/change-unit-path.ts');
   const gate = native.module('scripts/utils/change-unit-design-gate.ts');
   const { readFeatureFrozenScope, currentFeatureScopeTransfer } = native.module('scripts/utils/feature-execution-scope.ts');
-  const { resolveEffectiveScopeSource, loadAuthoritativeRunEvents } = native.module('scripts/utils/goal-run-creation.ts');
+  const { resolveEffectiveScopeSource, loadAuthoritativeRunEvents, loadFrozenExecutionScope, inspectGoalRunCreation } = native.module('scripts/utils/goal-run-creation.ts');
   const helper = { currentFeatureScopeTransfer };
   const envRunId = process.env.MAISON_GOAL_RUN_ID?.trim() || undefined;
 
   let storyFlowRegistered = false;
+  let storyFlowIssue = null;
   let expectedStoryRel = null;
+  let expectedStoryBuf = null;
   let expectedStorySha = null;
-  let expectedStoryTrimmed = null;
   if (storyInitiated) {
     const { relFeaturesDir } = native.module('config.ts');
     const { featureRelativePath } = native.module('scripts/utils/feature-identity.js');
     const featuresRel = relFeaturesDir(native.root);
     const featureName = targetFeature || blueprintId;
     const featureRel = featureRelativePath(featureName);
+    expectedStoryRel = `${featuresRel}/${featureRel}/AR/story.md`.replace(/\\/g, '/');
     const flowFile = path.join(native.root, featuresRel, featureRel, 'AR', 'story-src', 'story-flow.json');
-    if (fs.existsSync(flowFile)) {
+    if (!fs.existsSync(flowFile)) {
+      storyFlowIssue = `Story 尚未登记成文（缺少 ${featuresRel}/${featureRel}/AR/story-src/story-flow.json），无法核对已登记 AR/story.md 绑定`;
+    } else {
       try {
         const flowDoc = JSON.parse(fs.readFileSync(flowFile, 'utf-8').replace(/^\ufeff/, ''));
         if (flowDoc && (flowDoc.status === 'story_written' || flowDoc.status === 'archived')) {
           storyFlowRegistered = true;
-          expectedStoryRel = `${featuresRel}/${featureRel}/AR/story.md`.replace(/\\/g, '/');
           const storyAbs = path.join(native.root, expectedStoryRel);
           if (fs.existsSync(storyAbs)) {
-            const buf = fs.readFileSync(storyAbs);
-            expectedStorySha = crypto.createHash('sha256').update(buf).digest('hex');
-            expectedStoryTrimmed = buf.toString('utf-8').replace(/^\ufeff/, '').trim();
+            expectedStoryBuf = fs.readFileSync(storyAbs);
+            expectedStorySha = crypto.createHash('sha256').update(expectedStoryBuf).digest('hex');
           }
+        } else {
+          storyFlowIssue = `Story 尚未登记成文（story-flow.json 状态为 ${flowDoc?.status ?? '未知'}），无法核对已登记 AR/story.md 绑定`;
         }
       } catch {
-        // story-flow.json unreadable is reported by story_delivery
+        storyFlowIssue = `Story 流程契约 ${featuresRel}/${featureRel}/AR/story-src/story-flow.json 无法解析，无法核对已登记 AR/story.md 绑定`;
       }
     }
+    if (!storyFlowRegistered && storyFlowIssue) {
+      out.problems.push(storyFlowIssue);
+    } else if (storyFlowRegistered && !expectedStorySha) {
+      out.problems.push(`已登记 Story 文件缺失或不可读（${expectedStoryRel}）`);
+    }
+  }
+
+  const isSubmitOrPause = out.delivery_selection?.status === 'determined'
+    && ['submit', 'pause'].includes(out.delivery_selection.option_id);
+
+  function verifyUnitRequirementBinding(unit, source, record, events) {
+    const reqIssues = [];
+    let boundPaths = [];
+    let boundSha256s = [];
+    let proofLevel = null;
+    let runReqSha = null;
+    let expectedReqContentSha = null;
+    if (!storyFlowRegistered) {
+      reqIssues.push(storyFlowIssue || 'Story 尚未登记成文，无法核对已登记 AR/story.md 绑定');
+    } else if (!expectedStorySha || !expectedStoryBuf) {
+      reqIssues.push(`已登记 Story 文件缺失或不可读（${expectedStoryRel}）`);
+    } else if (source?.source === 'feature' || !source) {
+      try {
+        const { featureRequirementBinding, featureScopeCandidateFingerprint } = native.module('scripts/utils/feature-track.ts');
+        if (record && featureScopeCandidateFingerprint(native.root, unit.feature_id) !== record.candidate_fingerprint) {
+          reqIssues.push('CU 候选与冻结范围指纹不一致，无法核实 requirement 绑定');
+        } else {
+          const binding = featureRequirementBinding(native.root, unit.feature_id);
+          const deps = Array.isArray(binding.dependencies) ? binding.dependencies : [];
+          boundPaths = deps.map(d => path.relative(native.root, path.resolve(native.root, d.path)).replace(/\\/g, '/'));
+          boundSha256s = deps.map(d => d.sha256 ?? null);
+          if (!boundPaths.length || boundPaths.some(p => p !== expectedStoryRel)) {
+            reqIssues.push(`CU 冻结 requirement 绑定路径（${boundPaths.join(', ') || '空'}）与已登记 Story（${expectedStoryRel}）不一致`);
+          } else if (!deps.every(d => d.exists && d.sha256 === expectedStorySha)) {
+            reqIssues.push(`CU 冻结 requirement 绑定摘要与磁盘 ${expectedStoryRel} 真实字节不一致`);
+          } else {
+            proofLevel = 'exact_bytes';
+          }
+          if (Array.isArray(binding.source_refs) && binding.source_refs.length
+              && binding.source_refs.some(r => String(r).replace(/\\/g, '/') !== expectedStoryRel)) {
+            reqIssues.push(`CU requirement source_refs（${binding.source_refs.join(', ')}）与 ${expectedStoryRel} 不一致`);
+          }
+        }
+      } catch (e) {
+        reqIssues.push(`CU 缺少可核验的冻结 requirement 绑定：${String(e?.message ?? e)}`);
+      }
+    } else if (source.source === 'run') {
+      try {
+        const { loadGoalManifestFromRun } = native.module('scripts/utils/goal-manifest.ts');
+        const { executionScopeFingerprint } = native.module('scripts/utils/execution-scope.ts');
+        const { computeRunRequirementSha, computeRequirementShaFromText } = native.module('scripts/utils/fidelity-shared.ts');
+        const manifest = loadGoalManifestFromRun(native.root, source.run_id, { feature: unit.feature_id });
+        const creation = inspectGoalRunCreation(native.root, manifest, events);
+        if (creation.state !== 'complete') {
+          reqIssues.push(`CU 所属 run（${source.run_id}）原生出生身份非 complete（${creation.state}${creation.reason ? '：' + creation.reason : ''}）`);
+        } else {
+          const birthScope = loadFrozenExecutionScope(native.root, unit.feature_id, source.run_id);
+          const transfer = record?.transfers?.find(t => t.run_id === source.run_id);
+          if (!birthScope) {
+            reqIssues.push(`CU 所属 run（${source.run_id}）缺少原生冻结 execution_scope`);
+          } else if (transfer && transfer.scope_fingerprint !== executionScopeFingerprint(birthScope)) {
+            reqIssues.push(`CU 所属 run（${source.run_id}）出生范围指纹与转交记录不一致`);
+          }
+        }
+        boundPaths = Array.isArray(manifest.requirement_source_files)
+          ? manifest.requirement_source_files.map(s => String(s).replace(/\\/g, '/')) : [];
+        if (!boundPaths.length || boundPaths.some(p => p !== expectedStoryRel)) {
+          reqIssues.push(`CU 所属 run（${source.run_id}）requirement_source_files（${boundPaths.join(', ') || '空'}）与已登记 Story（${expectedStoryRel}）不一致`);
+        } else if (typeof manifest.requirement !== 'string') {
+          proofLevel = 'mismatch';
+          reqIssues.push(`CU 所属 run（${source.run_id}）缺少 requirement 文本`);
+        } else {
+          const manifestReqBuf = Buffer.from(manifest.requirement, 'utf-8');
+          const manifestReqSha = crypto.createHash('sha256').update(manifestReqBuf).digest('hex');
+          boundSha256s = [manifestReqSha];
+          runReqSha = computeRunRequirementSha(native.root, unit.feature_id, source.run_id);
+          const expectedRawText = expectedStoryBuf.toString('utf-8');
+          expectedReqContentSha = computeRequirementShaFromText(native.root, unit.feature_id, expectedRawText);
+          if (manifestReqBuf.equals(expectedStoryBuf) && manifestReqSha === expectedStorySha
+              && runReqSha && runReqSha === expectedReqContentSha) {
+            proofLevel = 'exact_bytes';
+          } else if (manifest.requirement.replace(/^\ufeff/, '').trim() === expectedRawText.replace(/^\ufeff/, '').trim()) {
+            proofLevel = 'normalized_text_only';
+            reqIssues.push(
+              `CU 所属 run（${source.run_id}）冻结 requirement 仅在归一化文本层一致（存在首尾空白或 BOM 差异，可证层次：normalized_text_only），与磁盘 ${expectedStoryRel} 物理字节不相等（${manifestReqSha} vs ${expectedStorySha}），严格拒收`,
+            );
+          } else {
+            proofLevel = 'mismatch';
+            reqIssues.push(`CU 所属 run（${source.run_id}）冻结 requirement 原字节或血缘摘要与磁盘 ${expectedStoryRel} 不一致`);
+          }
+        }
+      } catch (e) {
+        reqIssues.push(`读取 CU 所属 run（${source.run_id}）requirement 绑定失败：${String(e?.message ?? e)}`);
+      }
+    }
+    return {
+      ok: reqIssues.length === 0,
+      expected_path: expectedStoryRel,
+      expected_sha256: expectedStorySha,
+      bound_paths: boundPaths,
+      ...(boundSha256s.length ? { bound_sha256s: boundSha256s } : {}),
+      ...(proofLevel ? { proof_level: proofLevel } : {}),
+      ...(runReqSha ? { run_requirement_sha256: runReqSha } : {}),
+      ...(expectedReqContentSha ? { expected_requirement_sha256: expectedReqContentSha } : {}),
+      issues: reqIssues,
+    };
   }
 
   for (const unit of read.units ?? []) {
@@ -376,11 +486,11 @@ if (read.status === 'ok' && read.admitted) {
     const design = gate.validateChangeUnitDesign(native.root, loaded.changeUnit);
     const row = { change_unit_id: unit.change_unit_id, feature_id: unit.feature_id, feature_path: unit.path,
       design: { verdict: String(design.verdict), issues: (design.issues ?? []).map(i => i.id) }, scope: null, phases: {} };
-    if (phases.length) {
-      let source;
-      let record = null;
-      let events = [];
-      let frozenAt = null;
+    let source;
+    let record = null;
+    let events = [];
+    let frozenAt = null;
+    if (phases.length || (storyInitiated && !isSubmitOrPause)) {
       try {
         record = readFeatureFrozenScope(native.root, unit.feature_id);
         frozenAt = record?.frozen_at ?? null;
@@ -388,74 +498,47 @@ if (read.status === 'ok' && read.admitted) {
         source = resolveEffectiveScopeSource(native.root, unit.feature_id, runId);
         if (source?.run_id) events = loadAuthoritativeRunEvents(native.root, unit.feature_id, source.run_id);
       } catch (e) {
-        row.scope = { status: 'invalid', detail: String(e?.message ?? e) };
+        if (phases.length) row.scope = { status: 'invalid', detail: String(e?.message ?? e) };
       }
+    }
+    if (phases.length) {
       if (source && !row.scope) {
         row.scope = { status: 'frozen', source: source.source, ...(source.run_id ? { run_id: source.run_id } : {}),
           phase_chain: source.scope.phase_chain,
           requested_results: Array.isArray(source.scope.requested_results) ? [...source.scope.requested_results] : [] };
-        const nonConstruct = out.delivery_selection?.status === 'determined'
-          && ['submit', 'pause', 'design_handoff'].includes(out.delivery_selection.option_id);
-        if (storyFlowRegistered && !nonConstruct) {
-          const reqIssues = [];
-          let boundPaths = [];
-          let boundSha256s = [];
-          if (!expectedStorySha) {
-            reqIssues.push(`已登记 Story 文件缺失或不可读（${expectedStoryRel}）`);
-          } else if (source.source === 'feature') {
-            try {
-              const { featureRequirementBinding, featureScopeCandidateFingerprint } = native.module('scripts/utils/feature-track.ts');
-              if (record && featureScopeCandidateFingerprint(native.root, unit.feature_id) !== record.candidate_fingerprint) {
-                reqIssues.push('CU 候选与冻结范围指纹不一致，无法核实 requirement 绑定');
-              } else {
-                const binding = featureRequirementBinding(native.root, unit.feature_id);
-                const deps = Array.isArray(binding.dependencies) ? binding.dependencies : [];
-                boundPaths = deps.map(d => path.relative(native.root, path.resolve(native.root, d.path)).replace(/\\/g, '/'));
-                boundSha256s = deps.map(d => d.sha256 ?? null);
-                if (!boundPaths.length || boundPaths.some(p => p !== expectedStoryRel)) {
-                  reqIssues.push(`CU 冻结 requirement 绑定路径（${boundPaths.join(', ') || '空'}）与已登记 Story（${expectedStoryRel}）不一致`);
-                } else if (!deps.every(d => d.exists && d.sha256 === expectedStorySha)) {
-                  reqIssues.push(`CU 冻结 requirement 绑定摘要与磁盘 ${expectedStoryRel} 真实字节不一致`);
-                }
-                if (Array.isArray(binding.source_refs) && binding.source_refs.length
-                    && binding.source_refs.some(r => String(r).replace(/\\/g, '/') !== expectedStoryRel)) {
-                  reqIssues.push(`CU requirement source_refs（${binding.source_refs.join(', ')}）与 ${expectedStoryRel} 不一致`);
-                }
-              }
-            } catch (e) {
-              reqIssues.push(`CU 缺少可核验的冻结 requirement 绑定：${String(e?.message ?? e)}`);
-            }
-          } else if (source.source === 'run') {
-            try {
-              const { loadGoalManifestFromRun } = native.module('scripts/utils/goal-manifest.ts');
-              const manifest = loadGoalManifestFromRun(native.root, source.run_id, { feature: unit.feature_id });
-              boundPaths = Array.isArray(manifest.requirement_source_files)
-                ? manifest.requirement_source_files.map(s => String(s).replace(/\\/g, '/')) : [];
-              if (!boundPaths.length || boundPaths.some(p => p !== expectedStoryRel)) {
-                reqIssues.push(`CU 所属 run（${source.run_id}）requirement_source_files（${boundPaths.join(', ') || '空'}）与已登记 Story（${expectedStoryRel}）不一致`);
-              } else if (typeof manifest.requirement !== 'string'
-                  || manifest.requirement.replace(/^\ufeff/, '').trim() !== expectedStoryTrimmed) {
-                reqIssues.push(`CU 所属 run（${source.run_id}）冻结 requirement 内容与磁盘 ${expectedStoryRel} 真实字节不一致`);
-              }
-            } catch (e) {
-              reqIssues.push(`读取 CU 所属 run（${source.run_id}）requirement 绑定失败：${String(e?.message ?? e)}`);
-            }
-          }
-          row.requirement_binding = {
-            ok: reqIssues.length === 0,
-            expected_path: expectedStoryRel,
-            expected_sha256: expectedStorySha,
-            bound_paths: boundPaths,
-            ...(boundSha256s.length ? { bound_sha256s: boundSha256s } : {}),
-            issues: reqIssues,
-          };
-          if (reqIssues.length) row.issues = reqIssues;
+        if (storyInitiated && !isSubmitOrPause) {
+          row.requirement_binding = verifyUnitRequirementBinding(unit, source, record, events);
+          if (!row.requirement_binding.ok) row.issues = row.requirement_binding.issues;
         }
         for (const phase of phases) {
           row.phases[phase] = phaseFacts(native, unit.feature_id, unit.path, source.scope, phase, source.run_id ?? undefined, events, frozenAt);
         }
       } else if (!row.scope) {
         row.scope = { status: 'not_frozen' };
+        if (storyInitiated && !isSubmitOrPause && !storyFlowRegistered) {
+          row.requirement_binding = {
+            ok: false,
+            expected_path: expectedStoryRel,
+            expected_sha256: expectedStorySha,
+            bound_paths: [],
+            issues: [storyFlowIssue || 'Story 尚未登记成文，无法核对已登记 AR/story.md 绑定'],
+          };
+          row.issues = row.requirement_binding.issues;
+        }
+      }
+    } else if (storyInitiated && !isSubmitOrPause) {
+      let hasPreparedBasis = Boolean(source);
+      if (!hasPreparedBasis) {
+        try {
+          native.module('scripts/utils/feature-track.ts').featureRequirementBinding(native.root, unit.feature_id);
+          hasPreparedBasis = true;
+        } catch {
+          hasPreparedBasis = false;
+        }
+      }
+      if (hasPreparedBasis || !storyFlowRegistered || !expectedStorySha) {
+        row.requirement_binding = verifyUnitRequirementBinding(unit, source, record, events);
+        if (!row.requirement_binding.ok) row.issues = row.requirement_binding.issues;
       }
     }
     out.units.push(row);
