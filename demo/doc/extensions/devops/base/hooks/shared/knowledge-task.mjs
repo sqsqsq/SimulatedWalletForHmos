@@ -511,14 +511,24 @@ function scopeFrontLines(f, action) {
     : `\`feature\`（\`frozen_scope_fingerprint\`: \`${f.frozen_scope_fingerprint}\`，\`facts.md\` 写 \`feature\` + \`frozen_scope_fingerprint\`，禁写 \`run_id\`）`;
   const chainText = Array.isArray(f.phase_chain)
     ? (f.phase_chain.length ? f.phase_chain.map(p => `\`${p}\``).join(' → ') : '（空链 []）') : '（未取得）';
-  const fc = f.facts_context ?? {};
-  const extraReq = (f.requested_results ?? []).filter(r => !f.phase_chain?.some(p => r === `${p}.md` || r.endsWith(`/${p}.md`)));
-  const extraNote = extraReq.length ? `（冻结请求的独立产物含 ${extraReq.map(r => `\`${r}\``).join('、')}，尚不在 \`phase_chain\` 中）` : '';
-  const est = fc.expected_establishing ?? fc.first_phase ?? '（未返回）';
-  const factsLine = fc.has_baseline
-    ? `承接基线（\`established_by: ${fc.baseline_established_by}\`；保留基线并追加 \`## phase_delta: ${action}\`）`
-    : `原生 \`first_phase\`=\`${fc.first_phase ?? '（无）'}\`、\`expected_establishing\`=\`${est}\`（按原生基线 \`established_by: ${est}\`${fc.rebuild_reason ? `；原生提示：${fc.rebuild_reason}` : ''}）`;
-  return [`- 当前范围持有者：${ownerId}`, `- 实际 \`phase_chain\`：${chainText}${extraNote}`, `- \`facts.md\` 归属：${factsLine}`];
+  const reqNote = f.requested_results?.length
+    ? `；冻结请求 \`requested_results\`：${f.requested_results.map(r => `\`${r}\``).join('、')}` : '';
+  const fc = f.facts_context;
+  let factsLine;
+  if (!fc) {
+    factsLine = '原生未返回 `facts_context`（缺值不得作建立者）';
+  } else if (fc.has_baseline && fc.baseline_established_by) {
+    factsLine = `承接已发布基线（\`established_by: ${fc.baseline_established_by}\`；保留基线并追加 \`## phase_delta: ${action}\`）`;
+  } else if (fc.first_phase === action) {
+    factsLine = `本阶段即原生首阶段（首次建立 \`facts.md\` 写 \`established_by: ${action}\` 与本冻结身份${fc.rebuild_reason ? `；原生提示：${fc.rebuild_reason}` : ''}）`;
+  } else if (!f.phase_chain?.includes(action) && Array.isArray(f.required_outputs) && f.required_outputs.length) {
+    factsLine = `原生 \`first_phase\`=${fc.first_phase ? `\`${fc.first_phase}\`` : '无（空链）'}、当前无已发布基线；本阶段（\`${action}\`）不在 \`phase_chain\` 但须交付获准产物（${f.required_outputs.map(o => `\`${o}\``).join('、')}），先独立闭环时以本冻结身份建 \`facts.md\`（\`established_by: ${action}\`）并发布证据后再转后续阶段承接；原生拒绝则原样交回`;
+  } else if (fc.first_phase) {
+    factsLine = `原生 \`first_phase\`=\`${fc.first_phase}\`、当前尚无已发布基线（需先由 \`${fc.first_phase}\` 或已发布前驱建立基线，不得跳过）`;
+  } else {
+    factsLine = '原生未返回 `first_phase` 或已发布基线（缺值不得作建立者）';
+  }
+  return [`- 当前范围持有者：${ownerId}`, `- 实际 \`phase_chain\`：${chainText}${reqNote}`, `- \`facts.md\` 归属：${factsLine}`];
 }
 
 /** 按原生 `inputs.acceptance` 绑定及真实可达路径呈现本阶段验收来源，不猜测物理文件或固定投影名。 */
@@ -629,7 +639,7 @@ function featureTask(root, feature, action, supplied, knowledge) {
   if (f.scope === 'not_frozen') {
     duties.push('本阶段的原生选中输入还没有冻结绑定（上方已按蓝图与 CU 身份先送项目事实、适用规约与设计模式；写入真实接口、验收编号或契约实体前须先完成范围绑定），本任务只是预览，不作为正式写入绑定依据。');
     const prep = stagePreparation(root, f, feature, action);
-    gaps.push(prep?.blocked ?? `执行范围未冻结：已获准开始本阶段的主模型按 story-knowledge Skill 的「范围未冻结时」${prep ?? ''}先准备范围，再跑 \`--freeze-scope\` 冻结，返回 frozen 或 reused 后重取本任务再动笔；原生失败交回责任方。`);
+    gaps.push(prep?.blocked ?? `执行范围未冻结：已获准开始本阶段的主模型按 story-knowledge Skill 的「范围未冻结时」${prep ?? ''}先准备范围，再唯一一次跑 \`--freeze-scope\` 冻结（冻结后不再补投影或重冻），返回 frozen 或 reused 后重取本任务再动笔；原生失败交回责任方。`);
   } else {
     // 契约与验收：本阶段的产物以原生 SpecLoader 读出的为准；产物还没写出时，按原生选中的输入列义务，并写明它还是输入
     const source = f.inputs.contracts;

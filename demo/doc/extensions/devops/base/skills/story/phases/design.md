@@ -124,15 +124,15 @@
 1. **定稿并准备审查**：跑 prepare、接收任何报告之前，先核两件事：① 按 `story-build view --mode status` 记下当前实际处于增强 SVG 的图 ID（`active_svg_ids`），再跑 `story-build view --mode mermaid` 固定盘上正式形态（等审查接收与登记结束后再按已记 ID 逐张 `view --mode svg --id <ID>` 恢复，不自动切换全部增强）；② 按宿主实际可用的工具说明核这一次的派审交接受得了什么。读者要同时满足三条——
    **业务材料只读**、**能写这一次分配给它的报告文件**、**这次调用能返回完整的完成回复**（各宿主下同时满足这三条的只读隔离审查入口均可；
    只收阶段 JSON 请求的阶段 verifier 不是：它不写业务仓的报告文件、也不给这份任务的完成回复）。三条都成立才按核到的情况跑
-   `story-build review --action prepare`，有可用读者带 `--reader task`，有一条不成立带 `--reader unavailable --reader-reason "<实际缺哪条>"`。
+   `story-build review --action prepare`，有可用读者带 `--reader task`（已有前报或尝试记录时，派审前先按宿主实际续接能力显式选择 `--reader-mode continue` 或 `--reader-mode replace`），有一条不成立带 `--reader unavailable --reader-reason "<实际缺哪条>"`。
    它先把审查对象定成最终版（附录重投、编号、全篇结构检查），再写审查任务 `AR/story-src/review/task.md`，
    定下这一次的材料键、报告目录（默认 `doc/reports/story/<需求>/<材料键前 16 位>/`，与需求目录分开；可用 `--report-dir` 指定，
    首次准备定下后同一份材料一直沿用）与这一份报告的位置，生成派审载体 `AR/story-src/review/dispatch.md`（输出里的 `dispatch_text`）。
    最近一份可消费的报告正是当前材料且是 pass / warn 时输出 `reused`，直接核结果。之后改了任何被审材料，重新 prepare。
-2. **派审**：把 `dispatch_text` 原样作为隔离读者的任务交出，不增删、不改写（首次与复核都交本次 prepare 生成的载体；蓝图质询复核消息只用于蓝图）。同父会话复核优先续接原读者；跨父会话恢复、新会话 update 或宿主无法续接时，`--reader task` 派新的隔离读者，按新载体先分段首读再全篇核销 `prior_report` 并保留原报告及原读者首答原件。读者只写分配的本次报告文件，其余材料与旧报告只读，完成调用前一次性写入含三行头（`material_key`、`conclusion`、`enhance_figures`）与完整正文的报告并在最终回复原样返回。父作者仅按宿主公开的有权调用回收同一次完成结果，不代写、改键、补字、复制旧报告，**也不读取宿主私有会话存储库**。
+2. **派审**：把 `dispatch_text` 原样作为隔离读者的任务交出，不增删、不改写（首次与复核都交本次 prepare 生成的载体；蓝图质询复核消息只用于蓝图）。同父会话复核优先续接原读者（`--reader-mode continue`）；跨父会话恢复、新会话 update 或宿主无法续接时（`--reader-mode replace`），`--reader task` 派新的隔离读者，按新载体先分段首读再全篇核销 `prior_report` 并保留原报告及原读者首答原件。读者只写分配的本次报告文件，其余材料与旧报告只读，完成调用前一次性写入含三行头（`material_key`、`conclusion`、`enhance_figures`）与完整正文的报告并在最终回复原样返回。父作者仅按宿主公开的有权调用回收同一次完成结果，不代写、改键、补字、复制旧报告，**也不读取宿主私有会话存储库**。
    等调用真正结束、拿到完成信号、取得与文件一致的完整最终回复，并核对正文给出了具体判断与依据（仅重复结论词而无事实依据时退回原读者补核）后再接收（启动确认、中途进度与摘要都不是）；调用没结束时报告文件即使已经存在也不接收，先等这次调用结束或接回原读者补齐同一正文，仍拿不到完整正文则如实披露交接未闭合，不进入接收、也不登记。结束后仍无报告按 `report_missing` 重派；格式不合格留在原处，重跑 prepare 交原读者在新位置补正；`--reader task` 被拒时不改投阶段 verifier，按 `--reader unavailable` 重准备或转交可用独立会话。
-3. **接收并核结果**：读者这次独立调用结束、报告落盘后，按第 2 步的接收条件重跑同样参数的 `story-build review --action prepare`
-   （条件不成立时按第 2 步先等或接回，不接收）；接收成功记下原样字节的摘要，之后的改动由此识别。再跑 `story-build review --action check`，
+3. **接收并核结果**：读者这次独立调用结束、报告落盘后，按第 2 步的接收条件重跑 `story-build review --action prepare`
+   （对已派审回件的接收始终按派审时记录的 `reader_mode` 核验；若本次 `prepare` 另传了 `--reader-mode`，仅作用于下一次派审载体，不改变对前次已派回件的核验；接收条件不成立时按第 2 步先等或接回，不接收）；接收成功记下原样字节的摘要，之后的改动由此识别。再跑 `story-build review --action check`，
    它只读核审的是不是现在这份、报告是不是原样、读者写的结论是什么：
 
    | 结果 | 你做什么 |

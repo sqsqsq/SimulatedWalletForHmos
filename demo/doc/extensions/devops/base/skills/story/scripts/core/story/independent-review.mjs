@@ -175,14 +175,13 @@ function lastHeadOf(ctx, last, figureIds = null) {
  * 不更新最近报告，原因随下一次派审交回读者。调用方只在读者这次独立调用已结束、且最终回复与报告文件是一份完整正文时
  * 重跑准备，不以中途存在的文件为准；接收器不读宿主会话，结束与完整性由调用方按工具说明判断。
  */
-function receive(ctx, was, figureIds = null, askedMode = null) {
+function receive(ctx, was, figureIds = null) {
   const last = was?.last_received ?? null;
   if (!was || was.reused || last?.report_file === was.report_file) return { last, invalid: null };
   const bytes = bytesOf(ctx, was.report_file);
   if (bytes === null) return { last, invalid: null };
   const text = bytes.toString('utf-8');
-  const readerMode = askedMode ?? was.reader_mode ?? null;
-  const requireFirstAnswer = !last || readerMode === 'replace';
+  const requireFirstAnswer = !last || was.reader_mode === 'replace';
   const head = headOf(text, { requireFirstAnswer, figureIds: was.formal_figure_ids ?? figureIds });
   const problem = head.problem
     ?? (head.key !== was.material_key ? `报告写的材料键 ${head.key.slice(0, 16)}… 不是派审时的 ${was.material_key.slice(0, 16)}…` : null);
@@ -224,7 +223,7 @@ export function prepareReview(ctx, { reportDir: asked = null, readerMode: askedM
   if (before.error) return { error: before.error };
   const was = before.record;
   fs.mkdirSync(dir, { recursive: true });
-  const { last, invalid } = receive(ctx, was, formalFigureIds(ctx), askedMode);
+  const { last, invalid } = receive(ctx, was, formalFigureIds(ctx));
   // 对象核验在写任务之前：比较依据缺件或对象不全时停下，盘上原来的任务与派审载体不动
   const staged = stageObject(ctx);
   if (staged.object.problems.length) return { error: `审查对象不全：${staged.object.problems.join('；')}` };
@@ -257,7 +256,9 @@ export function prepareReview(ctx, { reportDir: asked = null, readerMode: askedM
   if (typeof finalizeView === 'function') finalizeView();
   const hasAttempt = Boolean(hasPrior || prior?.invalidReport);
   if (askedMode === 'continue' && !hasAttempt && !reusable) return { error: '无前次报告或尝试记录，不能传 `--reader-mode continue`' };
-  const readerMode = askedMode ?? (hasAttempt ? (same && ['continue', 'replace'].includes(was?.reader_mode) ? was.reader_mode : 'unspecified') : 'initial');
+  const readerMode = reusable
+    ? (was?.reader_mode ?? 'initial')
+    : (askedMode ?? (hasAttempt ? (same && ['continue', 'replace'].includes(was?.reader_mode) ? was.reader_mode : 'unspecified') : 'initial'));
   const needRanges = !reusable && !shown;
   const { ch1, ch2to4 } = needRanges ? readingRanges(ctx) : { ch1: null, ch2to4: null };
   const knownFail = lh && (lh.head.conclusion === 'fail' || lh.rawFail) ? last.report_file : null;

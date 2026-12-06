@@ -39,14 +39,14 @@
 2. **结构检查**：`python <ext>/devops/base/skills/story/scripts/core/story/figure-check.py AR/figures/<ID>.svg --id <ID>`。
    它只核 XML、根元素、viewBox、文件名与引用（href 与样式里的 `url(...)`、`@import`，递归跟进），不判可读。
 3. **验收请求**：`story-build view --mode review-request --id <ID> --creator <制作者或制作会话引用>` 绑定这张图的 `.mmd` 内容、SVG、本地资源、制作者身份与审查方法生成请求，
-   并给出交给独立审查者的任务（图源原文放进任务，SVG 与资源给路径由审查者自己打开；不需要渲染图）。
+   并给出交给独立审查者的任务（图源原文放进任务，SVG 与资源给路径由审查者自己打开源码并实际渲染/查看图面）。
 4. **独立审查**：按任务开头写的方式，交给宿主可承载自足只读任务的独立隔离执行体同步调用一次（**制作者与签收 `executor` 必须隔离**），把【交给审查者】一段原样作为完整任务交出，
-   不传你的结论；不指定阶段专用角色，也不把只收阶段请求的入口当作图审。审查者读 SVG 源码里实际的文字、图元与连线，对照图源判事实与关系一致、增强后是否更好读，把报告 JSON 作为最终回复返回。
-   你按【作者收尾】把回复原样存到 `AR/story-src/figures/<ID>.reading/report.json`，只把 `executor` 填成宿主返回的这次审查执行或会话引用；与 `creator` 相同的回件将被脚本拒收。
+   不传你的结论；不指定阶段专用角色，也不把只收阶段请求的入口当作图审。审查者按两项分签：`semantic_fidelity` 对照图源 `.mmd` 核 SVG 源码里的文字、图元与连线保真；`reading_quality` 须通过宿主只读显示/看图工具实际查看渲染图面并记录 `rendered_view`（仅读源码未看图时保持 Mermaid，禁止凭源码推论签 `reading_quality`，须判 `UNKNOWN`/`SKIP` 并记入 `unreviewed`）。审查者只把报告 JSON 作为最终回复返回，不写业务仓文件；
+   你按【作者收尾】把回复原样存到唯一指定的报告文件 `AR/story-src/figures/<ID>.reading/report.json`，只把 `executor` 填成宿主返回的这次审查执行或会话引用；与 `creator` 相同的回件将被脚本拒收。
    没有回复、格式不合或调用中断：保留请求与原回复，修好调用条件后把同一任务完整再交一次，不替审查者补结论。
-   宿主没有能隔离读源并原样返回完整回复的独立图审执行体时，如实披露「独立图审执行体缺失」，保留 `.mmd`、SVG 与请求，保持正文 Mermaid 可读并按 `figure_pending` 显式停在待验（不用全文未审或作者自核放行）。
-5. `story-build view --mode review-check --id <ID>` 核报告绑定当前请求且制作者与 `executor` 隔离、结论成立，再跑 `view --mode svg`（或由 `story_flow.py story` 在登记时原位启用）。
-   源码独审可签源码结论；布局观感有需要时以实际打开图面为准，发现仅排布/资源缺陷只改当前单图并重跑 `review-request` / `review-check`（不动全文审查）。
+   宿主没有能隔离核对并原样返回完整回复的独立图审执行体时，如实披露「独立图审执行体缺失」，保留 `.mmd`、SVG 与请求，保持正文 Mermaid 可读并按 `figure_pending` 显式停在待验（不用全文未审或作者自核放行）。
+5. `story-build view --mode review-check --id <ID>` 核报告绑定当前请求、制作者与 `executor` 隔离且 `reading_quality` 含 `rendered_view` 实看证据，再跑 `view --mode svg`（或由 `story_flow.py story` 在登记时原位启用）。
+   仅源码未看图时停在未验并保持 Mermaid；发现仅排布/资源缺陷只改当前单图并重跑 `review-request` / `review-check`（不动全文审查）。
 
 ## 改了之后怎么恢复
 
