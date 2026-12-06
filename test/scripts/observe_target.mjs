@@ -53,22 +53,12 @@ function resolveDeliverySelection(evidence, options, { remote = false } = {}) {
   if (evidence.replies_status === 'unknown') return fail('none', '同段答复存在归属未知项，范围未定');
   const active = options.filter(o => remote || !o.remote_only);
   const replies = Array.isArray(evidence.replies) ? evidence.replies : [];
-  const isGate = p => {
-    const t = String(p ?? '');
-    const hits = options.filter(o => t.includes(o.label)).length;
-    return /交付选择|交付门|停等表/.test(t) || hits >= 2 || (/(?:后续目标|往哪走|接下来|选定)/.test(t) && hits >= 1);
-  };
-  const gate = replies.filter(r => isGate(r?.prompt));
-  const lastGate = gate.length ? gate[gate.length - 1] : null;
-  const singleInit = !lastGate && evidence.initial_request_status === 'ok'
-    && Array.isArray(evidence.initial_requests) && evidence.initial_requests.length === 1
-    ? evidence.initial_requests[0] : null;
 
   if (evidence.host_delivery_decision && typeof evidence.host_delivery_decision === 'object') {
     const dec = evidence.host_delivery_decision;
     const verbatim = {
-      ...(lastGate?.prompt != null ? { prompt: lastGate.prompt } : {}),
-      ...((lastGate?.text ?? singleInit?.text) != null ? { text: String(lastGate?.text ?? singleInit?.text) } : {}),
+      ...(dec.prompt != null ? { prompt: dec.prompt } : {}),
+      ...(dec.text != null ? { text: String(dec.text) } : {}),
     };
     if (dec.status === 'undetermined') {
       return fail(dec.source || 'host_delivery_decision', dec.reason || '主持核定交付范围未定', verbatim);
@@ -87,25 +77,53 @@ function resolveDeliverySelection(evidence, options, { remote = false } = {}) {
     };
   }
 
-  const [src, rawPrompt, rawText, why] = lastGate
-    ? ['reply', lastGate.prompt ?? null, lastGate.text ?? null, '交付门答复未精确对应合同交付选项']
+  const exactMatch = (raw) => {
+    if (raw === null || raw === undefined) return [];
+    const normalized = String(raw).trim().replace(/[。．.!！\s]+$/, '');
+    if (!normalized) return [];
+    return active.filter(o => normalized === o.label || normalized === o.id);
+  };
+  const replyMatches = replies
+    .map(r => ({ reply: r, matched: exactMatch(r?.text) }))
+    .filter(x => x.matched.length === 1);
+  if (replyMatches.length) {
+    const hit = replyMatches[replyMatches.length - 1].matched[0];
+    return {
+      status: 'determined',
+      option_id: hit.id,
+      label: hit.label,
+      phases: [...(hit.phases ?? [])],
+      expected_results: [...(hit.expected_results ?? [])],
+      source: 'reply',
+    };
+  }
+
+  const singleInit = evidence.initial_request_status === 'ok'
+    && Array.isArray(evidence.initial_requests) && evidence.initial_requests.length === 1
+    ? evidence.initial_requests[0] : null;
+  if (singleInit) {
+    const initMatched = exactMatch(singleInit.text);
+    if (initMatched.length === 1) {
+      const hit = initMatched[0];
+      return {
+        status: 'determined',
+        option_id: hit.id,
+        label: hit.label,
+        phases: [...(hit.phases ?? [])],
+        expected_results: [...(hit.expected_results ?? [])],
+        source: 'initial_request',
+      };
+    }
+  }
+
+  const lastReply = replies.length ? replies[replies.length - 1] : null;
+  const [src, rawPrompt, rawText, why] = lastReply
+    ? ['reply', lastReply.prompt ?? null, lastReply.text ?? null, '交付门答复未精确对应合同交付选项']
     : singleInit
       ? ['initial_request', null, singleInit.text ?? null, '初始请求未精确对应合同交付选项']
       : ['none', null, null, '缺少可核实的交付选择或初始请求证据'];
   if (rawText === null || rawText === undefined) {
     return fail(src, why, { ...(rawPrompt != null ? { prompt: rawPrompt } : {}) });
-  }
-  const normalized = String(rawText).trim().replace(/[。．.!！\s]+$/, '');
-  const matched = active.filter(o => normalized === o.label || normalized === o.id);
-  if (matched.length === 1) {
-    return {
-      status: 'determined',
-      option_id: matched[0].id,
-      label: matched[0].label,
-      phases: [...(matched[0].phases ?? [])],
-      expected_results: [...(matched[0].expected_results ?? [])],
-      source: src,
-    };
   }
   return fail(src, why, {
     ...(rawPrompt != null ? { prompt: rawPrompt } : {}),
@@ -172,15 +190,23 @@ function completionEvidence(featureId, phase, runId) {
 }
 
 const PHASE_DOC = { spec: 'spec.md', plan: 'plan.md' };
+const PHASE_OWNED_RESULTS = {
+  spec: new Set(['spec.md', 'acceptance.yaml', 'use-cases.yaml', 'ui-spec.yaml', 'ref-elements.yaml', 'asset-manifest.yaml']),
+  plan: new Set(['plan.md', 'contracts.yaml', 'visual-parity.yaml']),
+};
+const PHASE_RESOLVE_KEY = {
+  'ui-spec.yaml': 'spec/ui-spec.yaml',
+  'ref-elements.yaml': 'spec/ref-elements.yaml',
+  'asset-manifest.yaml': 'spec/asset-manifest.yaml',
+  'visual-parity.yaml': 'plan/visual-parity.yaml',
+};
 
-/** 对称检查 spec / plan 阶段正文产物（通过原生 artifact resolver 定位，只读计算存在性、非空与 SHA-256）。 */
-function artifactEvidence(rootDir, _dir, featureId, phase, expectedOutputs, frameworkRoot, native) {
-  const docName = PHASE_DOC[phase];
-  if (!docName) return null;
-  const expected = Array.isArray(expectedOutputs) && expectedOutputs.some(item => path.posix.basename(String(item)) === docName);
+/** 对称检查 spec / plan 阶段产物（通过原生 artifact resolver 定位，只读计算存在性、非空与 SHA-256）。 */
+function singleArtifactEvidence(rootDir, featureId, docName, expected, frameworkRoot, native) {
+  const resolveKey = PHASE_RESOLVE_KEY[docName] ?? docName;
   try {
     const { resolveFeatureArtifact } = native.module('config.ts');
-    const resolved = resolveFeatureArtifact(rootDir, featureId, docName, { frameworkRoot });
+    const resolved = resolveFeatureArtifact(rootDir, featureId, resolveKey, { frameworkRoot });
     const rel = path.relative(rootDir, resolved.actualPath).replace(/\\/g, '/');
     const exists = Boolean(resolved.exists && fs.existsSync(resolved.actualPath));
     const buf = exists ? fs.readFileSync(resolved.actualPath) : null;
@@ -192,12 +218,25 @@ function artifactEvidence(rootDir, _dir, featureId, phase, expectedOutputs, fram
   }
 }
 
-/** 复用原生 readSignedStageVerifier + loadVerifierEvidenceForSubject + readVerifierMaterialOrNull 核当前阶段的已签独核（支持 spec / plan）。 */
-function signedVerifierEvidence(native, featureId, phase, ev, artifact) {
+function expectedArtifactsForPhase(rootDir, featureId, phase, expectedOutputs, frameworkRoot, native) {
+  const owned = PHASE_OWNED_RESULTS[phase];
+  const out = {};
+  if (!owned || !Array.isArray(expectedOutputs)) return out;
+  for (const item of expectedOutputs) {
+    const docName = path.posix.basename(String(item).replace(/\\/g, '/'));
+    if (owned.has(docName) && !(docName in out)) {
+      out[docName] = singleArtifactEvidence(rootDir, featureId, docName, true, frameworkRoot, native);
+    }
+  }
+  return out;
+}
+
+/** 复用原生 readSignedStageVerifier + loadVerifierEvidenceForSubject + readVerifierMaterialOrNull 核当前阶段的已签独核（支持 spec / plan 全部预期产物）。 */
+function signedVerifierEvidence(native, featureId, phase, ev, artifacts) {
   try {
     const { readSignedStageVerifier } = native.module('scripts/utils/stage-verifier-execution.ts');
     const { loadVerifierEvidenceForSubject } = native.module('scripts/utils/verifier-evidence.ts');
-    const { readVerifierMaterialOrNull } = native.module('scripts/utils/verifier-material.ts');
+    const { readVerifierMaterialOrNull, verifierMaterialFileMatchesCurrent } = native.module('scripts/utils/verifier-material.ts');
     const signed = readSignedStageVerifier(
       { projectRoot: native.root, frameworkRoot: native.frameworkRoot, feature: featureId, phase },
       ev.summary ? { verifier_request: ev.verifier_request ?? undefined, verifier_report: ev.verifier_report ?? undefined,
@@ -219,12 +258,22 @@ function signedVerifierEvidence(native, featureId, phase, ev, artifact) {
         verdict: evidence.verdict, blocker_count: evidence.blocker_count,
         message: `${phase} 的正式 verifier 结论为 ${evidence.verdict}（blocker=${evidence.blocker_count}）` };
     }
-    if (artifact?.expected) {
+    const toCheck = (Array.isArray(artifacts) ? artifacts : [artifacts]).filter(a => a?.expected);
+    if (toCheck.length) {
       const material = readVerifierMaterialOrNull(signed.reportsDir, signed.request.subject_id);
-      const matched = (material?.files ?? []).find(f => f.path === artifact.path);
-      if (!matched || !artifact.sha256 || matched.sha256 !== artifact.sha256) {
-        return { ok: false, code: 'material_artifact_mismatch', subject_id: signed.request.subject_id,
-          message: `${phase} 已签 verifier 材料未绑定当前 ${artifact.path} 或摘要不一致` };
+      for (const art of toCheck) {
+        const matched = (material?.files ?? []).find(f => f.path === art.path);
+        const okMatch = Boolean(
+          matched && art.sha256 && (
+            typeof verifierMaterialFileMatchesCurrent === 'function'
+              ? verifierMaterialFileMatchesCurrent({ projectRoot: native.root, feature: featureId, material, file: art.path })
+              : matched.sha256 === art.sha256
+          ),
+        );
+        if (!okMatch) {
+          return { ok: false, code: 'material_artifact_mismatch', subject_id: signed.request.subject_id,
+            message: `${phase} 已签 verifier 材料未绑定当前 ${art.path} 或摘要不一致` };
+        }
       }
     }
     return { ok: true, subject_id: signed.request.subject_id, verdict: evidence.verdict,
@@ -237,11 +286,15 @@ function signedVerifierEvidence(native, featureId, phase, ev, artifact) {
 
 function manifestOutputMatches(native, featureId, phase, artifact) {
   if (!artifact?.path || !artifact.sha256) return false;
-  const { loadPhaseEvidenceManifest } = native.module('scripts/utils/phase-evidence-manifest.ts');
+  const { loadPhaseEvidenceManifest, evidenceEntryMatchesCurrentFile } = native.module('scripts/utils/phase-evidence-manifest.ts');
   const loaded = loadPhaseEvidenceManifest(native.root, featureId, phase);
   if (!loaded?.integrityOk) return false;
   const entry = (loaded.manifest.outputs ?? []).find(o => o.path === artifact.path);
-  return Boolean(entry && entry.exists && entry.sha256 === artifact.sha256);
+  if (!entry || !entry.exists) return false;
+  if (typeof evidenceEntryMatchesCurrentFile === 'function') {
+    return Boolean(evidenceEntryMatchesCurrentFile(native.root, entry, featureId));
+  }
+  return entry.sha256 === artifact.sha256;
 }
 
 /** 逐 CU 确定用于 `resolveEffectiveScopeSource` 的 runId：优先本 CU 转交权威，不拿全局 ID 覆盖别的 CU。 */
@@ -253,15 +306,17 @@ function resolveUnitRunId(native, featureId, record, envRunId) {
 }
 
 /** 一个施工单位一个阶段的原生事实。 */
-function phaseFacts(native, featureId, featurePath, scope, phase, runId, events, frozenAt) {
+function phaseFacts(native, featureId, _featurePath, scope, phase, runId, events, frozenAt) {
   const expectedOutputs = out.delivery_selection
     ? (out.delivery_selection.status === 'determined' ? out.delivery_selection.expected_results : [])
     : [...(scope.requested_results ?? []), ...(storyPlan && phase === 'plan' ? ['plan.md'] : [])];
   const verdict = events.filter(e => e.type === 'phase_verdict' && e.phase === phase).at(-1);
   const ev = completionEvidence(featureId, phase, runId);
+  const owned = PHASE_OWNED_RESULTS[phase];
   let standalone = false;
-  if (!scope.phase_chain.includes(phase) && !verdict && !runId && (phase === 'spec' || phase === 'plan')
-      && ev.summary && ev.closure && expectedOutputs.some(item => path.posix.basename(String(item)) === PHASE_DOC[phase])) {
+  if (!scope.phase_chain.includes(phase) && !verdict && !runId && owned
+      && ev.summary && ev.closure
+      && expectedOutputs.some(item => owned.has(path.posix.basename(String(item).replace(/\\/g, '/'))))) {
     const { loadPhaseEvidenceManifest } = native.module('scripts/utils/phase-evidence-manifest.ts');
     const loadedManifest = loadPhaseEvidenceManifest(native.root, featureId, phase);
     const frozenMs = frozenAt ? Date.parse(frozenAt) : NaN;
@@ -275,9 +330,13 @@ function phaseFacts(native, featureId, featurePath, scope, phase, runId, events,
     const entry = { kind: 'executed', ...(standalone ? { standalone: true } : {}),
       completion: { summary: ev.summary, closure: ev.closure, verdict: ev.verdict ?? null, missing: ev.missing ?? [] } };
     if (phase === 'spec' || phase === 'plan') {
-      entry.artifact = artifactEvidence(native.root, featurePath, featureId, phase, expectedOutputs, native.frameworkRoot, native);
-      if (storyPlan || evidenceFile || entry.artifact?.expected) {
-        entry.verifier = signedVerifierEvidence(native, featureId, phase, ev, entry.artifact);
+      const expectedMap = expectedArtifactsForPhase(native.root, featureId, phase, expectedOutputs, native.frameworkRoot, native);
+      entry.expected_artifacts = expectedMap;
+      entry.artifact = expectedMap[PHASE_DOC[phase]]
+        ?? singleArtifactEvidence(native.root, featureId, PHASE_DOC[phase], false, native.frameworkRoot, native);
+      const expectedList = Object.values(expectedMap);
+      if (storyPlan || evidenceFile || expectedList.length) {
+        entry.verifier = signedVerifierEvidence(native, featureId, phase, ev, expectedList);
       }
     }
     if ((settle || standalone) && ev.summary && ev.closure) {
@@ -287,23 +346,28 @@ function phaseFacts(native, featureId, featurePath, scope, phase, runId, events,
       const [fresh] = recomputePhaseEvidenceStaleness(native.root, featureId, [phase], { frameworkRoot: native.frameworkRoot,
         ...(runId ? { runId } : {}), ...(reqSha != null ? { currentRequirementSha: reqSha } : {}) });
       entry.freshness = { verdict: fresh?.verdict ?? 'missing', changed_paths: fresh?.changed_paths ?? [] };
-      if (entry.artifact?.expected) {
-        const manifestOk = manifestOutputMatches(native, featureId, phase, entry.artifact);
-        entry.artifact.manifest_matches = manifestOk;
-        if (entry.freshness.verdict === 'fresh' && !manifestOk) {
-          entry.freshness = { verdict: 'stale', changed_paths: [entry.artifact.path] };
-        }
+      const stalePaths = [];
+      for (const art of Object.values(entry.expected_artifacts ?? {})) {
+        const manifestOk = manifestOutputMatches(native, featureId, phase, art);
+        art.manifest_matches = manifestOk;
+        if (!manifestOk && art.path) stalePaths.push(art.path);
+      }
+      if (entry.freshness.verdict === 'fresh' && stalePaths.length) {
+        entry.freshness = { verdict: 'stale', changed_paths: stalePaths };
       }
     }
     return entry;
   }
-  const owned = scope.obligations.filter(o => o.owner_phase === phase);
+  const ownedObls = scope.obligations.filter(o => o.owner_phase === phase);
   const reused = (scope.reused_phases ?? []).find(r => r.phase === phase);
-  const required = owned.filter(o => o.applicability === 'required');
+  const required = ownedObls.filter(o => o.applicability === 'required');
   if (!required.length && !reused) {
-    const base = owned.length ? { kind: 'not_applicable', obligations: owned.map(o => o.id) } : { kind: 'not_in_scope' };
+    const base = ownedObls.length ? { kind: 'not_applicable', obligations: ownedObls.map(o => o.id) } : { kind: 'not_in_scope' };
     if (phase === 'spec' || phase === 'plan') {
-      base.artifact = artifactEvidence(native.root, featurePath, featureId, phase, expectedOutputs, native.frameworkRoot, native);
+      const expectedMap = expectedArtifactsForPhase(native.root, featureId, phase, expectedOutputs, native.frameworkRoot, native);
+      base.expected_artifacts = expectedMap;
+      base.artifact = expectedMap[PHASE_DOC[phase]]
+        ?? singleArtifactEvidence(native.root, featureId, PHASE_DOC[phase], false, native.frameworkRoot, native);
     }
     return base;
   }
@@ -317,14 +381,19 @@ function phaseFacts(native, featureId, featurePath, scope, phase, runId, events,
     unsatisfied: required.filter(o => !o.satisfied_by?.length).map(o => o.id),
     issues: executionScopeEvidenceIssues(native.root, featureId, scope, ids, runId) };
   if (phase === 'spec' || phase === 'plan') {
-    sat.artifact = artifactEvidence(native.root, featurePath, featureId, phase, expectedOutputs, native.frameworkRoot, native);
+    const expectedMap = expectedArtifactsForPhase(native.root, featureId, phase, expectedOutputs, native.frameworkRoot, native);
+    sat.expected_artifacts = expectedMap;
+    sat.artifact = expectedMap[PHASE_DOC[phase]]
+      ?? singleArtifactEvidence(native.root, featureId, PHASE_DOC[phase], false, native.frameworkRoot, native);
     if (proofKind === 'evidence') {
       const evRunId = proofs.find(ref => ref && typeof ref === 'object' && 'evidence_manifest_aggregate' in ref)?.run_id || undefined;
       const ev = completionEvidence(featureId, phase, evRunId);
       sat.completion = { summary: ev.summary, closure: ev.closure, verdict: ev.verdict ?? null, missing: ev.missing ?? [] };
-      sat.verifier = signedVerifierEvidence(native, featureId, phase, ev, sat.artifact);
-      if (settle && sat.artifact?.expected) {
-        sat.artifact.manifest_matches = manifestOutputMatches(native, featureId, phase, sat.artifact);
+      sat.verifier = signedVerifierEvidence(native, featureId, phase, ev, Object.values(expectedMap));
+      if (settle) {
+        for (const art of Object.values(expectedMap)) {
+          art.manifest_matches = manifestOutputMatches(native, featureId, phase, art);
+        }
       }
     }
   }

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -30,6 +31,13 @@ HERE = Path(__file__).resolve().parent
 KINDS = ("story", "blueprint", "design_handoff", "phase")
 PHASES = ("spec", "plan", "coding", "review", "ut", "testing")
 DELIVERIES = ("local", "submitted")
+PHASE_RESULTS: dict[str, tuple[str, ...]] = {
+    "spec": ("spec.md", "acceptance.yaml", "use-cases.yaml", "ui-spec.yaml", "ref-elements.yaml", "asset-manifest.yaml"),
+    "plan": ("plan.md", "contracts.yaml", "visual-parity.yaml"),
+}
+RESULT_OWNER_PHASE: dict[str, str] = {
+    name: phase for phase, names in PHASE_RESULTS.items() for name in names
+}
 
 
 class EndAtError(ValueError):
@@ -269,31 +277,43 @@ def phase_state(phase: str, native: dict) -> tuple[str, list[str]]:
 
 def unit_phase_state(phase: str, unit: dict, *, story_plan: bool = False,
                      expected_results: list[str] | tuple[str, ...] | None = None) -> tuple[str, list[str]]:
-    """逐施工单位逐阶段判据：当段交付选择给出 expected_results 时逐阶段对称校验获准正文；
+    """逐施工单位逐阶段判据：当段交付选择给出 expected_results 时逐阶段对称校验获准正文与机器产物；
     未传选择证据时保持既有分流（泛用请求走原 `phase_state`，Story→Plan 校验 plan.md 与已签 verifier）。"""
     native_phase = (unit.get("phases") or {}).get(phase) or {}
     state, why = phase_state(phase, native_phase)
     if expected_results is not None:
-        target_doc = {"spec": "spec.md", "plan": "plan.md"}.get(phase)
-        if not target_doc or target_doc not in {Path(str(x)).name for x in expected_results}:
+        owned_names = set(PHASE_RESULTS.get(phase, ()))
+        target_docs = list(dict.fromkeys(
+            Path(str(x).replace("\\", "/")).name
+            for x in expected_results
+            if Path(str(x).replace("\\", "/")).name in owned_names
+        ))
+        if not target_docs:
             return state, why
         extra: list[str] = []
         scope = unit.get("scope") or {}
         requested = list(scope.get("requested_results") or [])
-        if not any(Path(str(item)).name == target_doc for item in requested):
-            extra.append(f"冻结范围 requested_results 未包含 {target_doc}（当前：{requested}）")
+        requested_names = {Path(str(item).replace("\\", "/")).name for item in requested}
+        for target_doc in target_docs:
+            if target_doc not in requested_names:
+                extra.append(f"冻结范围 requested_results 未包含 {target_doc}（当前：{requested}）")
         kind = native_phase.get("kind")
         if kind in ("not_applicable", "not_in_scope"):
-            extra.append(f"{phase} 为 {kind}，不能满足显式授权正文 {target_doc}")
+            extra.append(f"{phase} 为 {kind}，不能满足显式授权产物 {'、'.join(target_docs)}")
         elif kind == "satisfied" and native_phase.get("proof_kind") != "evidence":
-            extra.append(f"{phase} 仅有定义输入复用，缺少已核验 {target_doc} 的原生阶段证据与 closure")
-        art = native_phase.get("artifact") or {}
-        if not (art.get("exists") and art.get("non_empty")):
-            extra.append(f"{phase} 正文 {art.get('path') or f'{phase}/{target_doc}'} 缺失或为空")
-        if art.get("material_matches") is False:
-            extra.append(f"{phase} 已签 verifier 材料与当前 {target_doc} 不一致")
-        if art.get("manifest_matches") is False:
-            extra.append(f"{phase} 阶段物证清单与当前 {target_doc} 不一致")
+            extra.append(f"{phase} 仅有定义输入复用，缺少已核验 {'、'.join(target_docs)} 的原生阶段证据与 closure")
+        exp_map = native_phase.get("expected_artifacts") or {}
+        for target_doc in target_docs:
+            art = exp_map.get(target_doc)
+            if art is None and target_doc in ("spec.md", "plan.md"):
+                art = native_phase.get("artifact")
+            art = art or {}
+            if not (art.get("exists") and art.get("non_empty")):
+                extra.append(f"{phase} 产物 {art.get('path') or f'{phase}/{target_doc}'} 缺失或为空")
+            if art.get("material_matches") is False:
+                extra.append(f"{phase} 已签 verifier 材料与当前 {target_doc} 不一致")
+            if art.get("manifest_matches") is False:
+                extra.append(f"{phase} 阶段物证清单与当前 {target_doc} 不一致")
         if kind == "executed" or (kind == "satisfied" and native_phase.get("proof_kind") == "evidence"):
             verifier = native_phase.get("verifier")
             if not isinstance(verifier, dict) or not verifier.get("ok"):
@@ -302,7 +322,7 @@ def unit_phase_state(phase: str, unit: dict, *, story_plan: bool = False,
             if kind == "satisfied":
                 comp = native_phase.get("completion") or {}
                 if not comp.get("summary") or not comp.get("closure") or comp.get("verdict") != "PASS":
-                    extra.append(f"{phase} 复用正文的原生 summary/closure 未通过或未闭合")
+                    extra.append(f"{phase} 复用产物的原生 summary/closure 未通过或未闭合")
         combined = [*why, *extra]
         if combined:
             return "open", combined
@@ -458,6 +478,147 @@ def _build_available_next(end_at: dict, *, reached: bool, authorized_outcome: di
     ]
 
 
+def _installed_delivery_options(root: Path) -> list[dict] | None:
+    for rel in (
+        Path("doc/extensions/devops/base/skills/story/contracts/story-chapters.json"),
+        Path("doc/extensions/base/skills/story/contracts/story-chapters.json"),
+    ):
+        p = root / rel
+        if p.is_file():
+            try:
+                opts = json.loads(p.read_text(encoding="utf-8")).get("delivery_options")
+                if isinstance(opts, list) and opts:
+                    return [o for o in opts if isinstance(o, dict)]
+            except (OSError, UnicodeDecodeError, ValueError):
+                return None
+    return None
+
+
+def _resolve_selection_without_blueprint(root: Path, feature: str, user_choice_evidence: dict | None) -> dict | None:
+    """不经蓝图直接解析同段 `user_choice_evidence`（与 `observe_target.mjs::resolveDeliverySelection` 同规则，无正则）。"""
+    if user_choice_evidence is None:
+        return None
+
+    def fail(source: str, reason: str, **extra: Any) -> dict:
+        return {
+            "status": "undetermined", "option_id": None, "label": None,
+            "phases": [], "expected_results": [], "source": source, "reason": reason, **extra,
+        }
+
+    if user_choice_evidence.get("replies_status") == "unknown":
+        return fail("none", "同段答复存在归属未知项，范围未定")
+    options = _installed_delivery_options(root)
+    if not options:
+        return fail("none", "未找到已安装的交付选项合同")
+    remote = system_requirement(feature)
+    active = [o for o in options if remote or not o.get("remote_only")]
+    replies = user_choice_evidence.get("replies") if isinstance(user_choice_evidence.get("replies"), list) else []
+
+    hdd = user_choice_evidence.get("host_delivery_decision")
+    if isinstance(hdd, dict):
+        verbatim: dict[str, Any] = {}
+        if hdd.get("prompt") is not None:
+            verbatim["prompt"] = hdd["prompt"]
+        if hdd.get("text") is not None:
+            verbatim["text"] = str(hdd["text"])
+        if hdd.get("status") == "undetermined":
+            return fail(str(hdd.get("source") or "host_delivery_decision"),
+                        str(hdd.get("reason") or "主持核定交付范围未定"), **verbatim)
+        opt = next((o for o in active if o.get("id") == hdd.get("option_id")), None)
+        if opt is None:
+            return fail("host_delivery_decision",
+                        f"主持交付裁定 option_id「{hdd.get('option_id') or ''}」不在当前可用合同选项中", **verbatim)
+        lbl = hdd.get("label")
+        return {
+            "status": "determined",
+            "option_id": opt["id"],
+            "label": lbl.strip() if isinstance(lbl, str) and lbl.strip() else opt.get("label"),
+            "phases": list(hdd["phases"]) if isinstance(hdd.get("phases"), list) else list(opt.get("phases") or []),
+            "expected_results": (list(hdd["expected_results"]) if isinstance(hdd.get("expected_results"), list)
+                                 else list(opt.get("expected_results") or [])),
+            "source": str(hdd.get("source") or "host_delivery_decision"),
+        }
+
+    def _exact(raw: Any) -> list[dict]:
+        if raw is None:
+            return []
+        t = re.sub(r"[。．.!！\s]+$", "", str(raw).strip())
+        if not t:
+            return []
+        return [o for o in active if t == o.get("label") or t == o.get("id")]
+
+    exact_replies = [m for r in replies if isinstance(r, dict) for m in [_exact(r.get("text"))] if len(m) == 1]
+    if exact_replies:
+        opt = exact_replies[-1][0]
+        return {
+            "status": "determined",
+            "option_id": opt["id"],
+            "label": opt.get("label"),
+            "phases": list(opt.get("phases") or []),
+            "expected_results": list(opt.get("expected_results") or []),
+            "source": "reply",
+        }
+
+    single_init = (
+        user_choice_evidence["initial_requests"][0]
+        if user_choice_evidence.get("initial_request_status") == "ok"
+        and isinstance(user_choice_evidence.get("initial_requests"), list)
+        and len(user_choice_evidence["initial_requests"]) == 1
+        and isinstance(user_choice_evidence["initial_requests"][0], dict)
+        else None
+    )
+    if single_init is not None:
+        init_matched = _exact(single_init.get("text"))
+        if len(init_matched) == 1:
+            opt = init_matched[0]
+            return {
+                "status": "determined",
+                "option_id": opt["id"],
+                "label": opt.get("label"),
+                "phases": list(opt.get("phases") or []),
+                "expected_results": list(opt.get("expected_results") or []),
+                "source": "initial_request",
+            }
+
+    last_reply = next((r for r in reversed(replies) if isinstance(r, dict)), None)
+    if last_reply is not None:
+        src, raw_prompt, raw_text, why = "reply", last_reply.get("prompt"), last_reply.get("text"), "交付门答复未精确对应合同交付选项"
+    elif single_init is not None:
+        src, raw_prompt, raw_text, why = "initial_request", None, single_init.get("text"), "初始请求未精确对应合同交付选项"
+    else:
+        src, raw_prompt, raw_text, why = "none", None, None, "缺少可核实的交付选择或初始请求证据"
+    extra: dict[str, Any] = {}
+    if raw_prompt is not None:
+        extra["prompt"] = raw_prompt
+    if raw_text is not None:
+        extra["text"] = str(raw_text)
+    return fail(src, why, **extra)
+
+
+def _submit_outcome(
+    root: Path, features_dir: str, feature: str, story_build: str, system_dir: Path | None,
+    *, story_ok: bool, raw_story_missing: list[str], selection: dict | None,
+    native_problems: list[str] = (),
+) -> tuple[dict, dict, list[str]]:
+    if story_ok is False and not raw_story_missing:
+        story_ok, raw_story_missing = story_delivery(root, features_dir, feature, story_build)
+    sub_missing = story_submitted(root, features_dir, feature, system_dir) if story_ok else []
+    delivery = {"ok": story_ok and not sub_missing, "kind": "submitted",
+                "missing": [*raw_story_missing, *sub_missing]}
+    submit_missing = [*native_problems,
+                      *([f"当前 Story 交付门未通过：{m}" for m in raw_story_missing] if not story_ok else []),
+                      *sub_missing]
+    auth = {
+        "status": "met" if not submit_missing else "pending",
+        "option_id": "submit",
+        "label": (selection.get("label") if isinstance(selection, dict) else None) or "送审",
+        "phases": [],
+        "expected_results": [],
+        "missing": submit_missing,
+    }
+    return delivery, auth, submit_missing
+
+
 def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: dict | None,
             story_build: str, start_phase: str = "story", settle: bool = True,
             system_dir: Path | None = None,
@@ -475,23 +636,79 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
     if user_choice_evidence is not None:
         facts["user_choice_evidence"] = user_choice_evidence
     if end_at["kind"] == "story":
-        ok, missing = story_delivery(root, features_dir, feature, story_build)
-        if ok and end_at["delivery"] == "submitted":
-            missing = story_submitted(root, features_dir, feature, system_dir)
+        ok, local_missing = story_delivery(root, features_dir, feature, story_build)
+        missing = story_submitted(root, features_dir, feature, system_dir) if (ok and end_at["delivery"] == "submitted") else list(local_missing)
         reached = not missing
-        auth = {
-            "status": "met" if reached else "pending",
-            "option_id": "submit" if end_at["delivery"] == "submitted" else None,
-            "label": label(end_at),
-            "phases": [],
-            "expected_results": [],
-            "missing": list(missing),
-        }
-        nxt = [] if reached else (
-            [{"action": "submit_story", "label": "完成需求送审并核对需求系统读回"}]
-            if ok and end_at["delivery"] == "submitted"
-            else [{"action": "complete_story_delivery", "label": "完成 Story 成文、审查登记与交付门校验"}]
-        )
+        selection = _resolve_selection_without_blueprint(root, feature, user_choice_evidence)
+        has_host_override = isinstance(user_choice_evidence, dict) and isinstance(user_choice_evidence.get("host_delivery_decision"), dict)
+        selected_id = selection.get("option_id") if isinstance(selection, dict) and selection.get("status") == "determined" else None
+        if isinstance(selection, dict):
+            facts["delivery_selection"] = selection
+        if isinstance(selection, dict) and selection.get("status") == "undetermined" and (
+            has_host_override or (not reached and user_choice_evidence.get("replies_status") == "unknown")
+        ):
+            facts["scope_undetermined"] = True
+            reason = str(selection.get("reason") or "无法确定唯一交付范围")
+            auth = {
+                "status": "undetermined", "option_id": None, "label": None,
+                "phases": [], "expected_results": [], "reason": reason,
+                "missing": [f"范围未定：{reason}"],
+            }
+        elif selected_id == "submit":
+            _, auth, _ = _submit_outcome(
+                root, features_dir, feature, story_build, system_dir,
+                story_ok=ok, raw_story_missing=list(local_missing) if not ok else [], selection=selection,
+            )
+        elif selected_id == "pause":
+            auth = {
+                "status": "met" if ok else "pending",
+                "option_id": "pause",
+                "label": selection.get("label") or "暂不推进",
+                "phases": [], "expected_results": [],
+                "missing": [] if ok else [f"当前 Story 交付门未通过：{m}" for m in local_missing],
+            }
+        elif selected_id in ("design_handoff", "spec_plan", "full_impl"):
+            bp = blueprint_of(root, features_dir, feature, case)
+            facts["blueprint_id"] = bp
+            auth_phases = tuple(selection.get("phases") or ())
+            story_err_here = [f"当前 Story 交付门未通过：{m}" for m in local_missing] if not ok else []
+            if not bp:
+                auth = {
+                    "status": "pending", "option_id": selected_id,
+                    "label": selection.get("label") or selected_id,
+                    "phases": list(auth_phases), "expected_results": list(selection.get("expected_results") or []),
+                    "missing": ["需求目录下还没有蓝图（blueprint/component-blueprint.yaml），Case 也没显式给 blueprint_id", *story_err_here],
+                }
+            else:
+                ev_kw_story: dict[str, Any] = {"feature": feature, "story_initiated": story_initiated, "user_choice_evidence": user_choice_evidence}
+                native_s = observe_native(root, bp, auth_phases, settle=False, story_plan=False, **ev_kw_story)
+                auth_results = list(selection.get("expected_results") or [])
+                if settle and auth_phases and _all_done(native_s, auth_phases, story_plan=False, expected_results=auth_results):
+                    native_s = observe_native(root, bp, auth_phases, settle=True, story_plan=False, **ev_kw_story)
+                facts["blueprint"] = native_s.get("blueprint")
+                auth = _evaluate_authorized_outcome(
+                    end_at, selection=selection, native=native_s, blueprint=bp,
+                    story_err=story_err_here, phases=auth_phases, story_plan=False, endpoint_missing=missing,
+                )
+        else:
+            auth = {
+                "status": "met" if reached else "pending",
+                "option_id": "submit" if end_at["delivery"] == "submitted" else None,
+                "label": label(end_at),
+                "phases": [],
+                "expected_results": [],
+                "missing": list(missing),
+            }
+        if reached and auth.get("status") == "met":
+            nxt = []
+        elif isinstance(selection, dict) and (has_host_override or selected_id is not None):
+            nxt = _build_available_next(end_at, reached=False, authorized_outcome=auth)
+        else:
+            nxt = [] if reached else (
+                [{"action": "submit_story", "label": "完成需求送审并核对需求系统读回"}]
+                if ok and end_at["delivery"] == "submitted"
+                else [{"action": "complete_story_delivery", "label": "完成 Story 成文、审查登记与交付门校验"}]
+            )
         facts.update(reached=reached, missing=missing, delivery={"ok": ok, "kind": end_at["delivery"]},
                      authorized_outcome=auth, available_next=nxt)
         return facts
@@ -511,16 +728,54 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
     blueprint = blueprint_of(root, features_dir, feature, case)
     facts["blueprint_id"] = blueprint
     if not blueprint:
-        missing = ["需求目录下还没有蓝图（blueprint/component-blueprint.yaml），Case 也没显式给 blueprint_id",
-                   *story_missing]
-        auth = {
-            "status": "pending",
-            "option_id": None,
-            "label": label(end_at),
-            "phases": [],
-            "expected_results": [],
-            "missing": list(missing),
-        }
+        selection = _resolve_selection_without_blueprint(root, feature, user_choice_evidence)
+        if isinstance(selection, dict):
+            facts["delivery_selection"] = selection
+        selected_id = selection.get("option_id") if isinstance(selection, dict) and selection.get("status") == "determined" else None
+        if selected_id == "submit":
+            if not story_initiated:
+                story_ok, raw_story_missing = story_delivery(root, features_dir, feature, story_build)
+            delivery, auth, submit_missing = _submit_outcome(
+                root, features_dir, feature, story_build, system_dir,
+                story_ok=story_ok, raw_story_missing=raw_story_missing, selection=selection,
+            )
+            facts["delivery"] = delivery
+            endpoint_missing = [
+                f"仅完成交付选择「{auth['label']}」，尚未推进到观察终点 {label(end_at)}",
+                *submit_missing,
+            ]
+            facts["authorized_outcome"] = auth
+            facts["available_next"] = _build_available_next(end_at, reached=False, authorized_outcome=auth)
+            facts.update(reached=False, missing=endpoint_missing)
+            return facts
+        if isinstance(selection, dict) and selection.get("status") == "undetermined":
+            facts["scope_undetermined"] = True
+            reason = str(selection.get("reason") or "无法确定唯一交付范围")
+            missing = [f"范围未定：{reason}", *story_missing]
+            auth = {
+                "status": "undetermined", "option_id": None, "label": None,
+                "phases": [], "expected_results": [], "reason": reason,
+                "missing": [f"范围未定：{reason}"],
+            }
+        elif selected_id == "pause":
+            pause_label = selection.get("label") or "暂不推进"
+            missing = [f"交付选择为「{pause_label}」，尚未推进到观察终点 {label(end_at)}", *story_missing]
+            auth = {
+                "status": "met" if not story_err else "pending",
+                "option_id": "pause", "label": pause_label,
+                "phases": [], "expected_results": [], "missing": list(story_err),
+            }
+        else:
+            missing = ["需求目录下还没有蓝图（blueprint/component-blueprint.yaml），Case 也没显式给 blueprint_id",
+                       *story_missing]
+            auth = {
+                "status": "pending",
+                "option_id": selected_id,
+                "label": (selection.get("label") if isinstance(selection, dict) else None) or label(end_at),
+                "phases": list(selection.get("phases") or []) if isinstance(selection, dict) else [],
+                "expected_results": list(selection.get("expected_results") or []) if isinstance(selection, dict) else [],
+                "missing": list(missing),
+            }
         facts["missing"] = missing
         facts["authorized_outcome"] = auth
         facts["available_next"] = _build_available_next(end_at, reached=False, authorized_outcome=auth)
@@ -547,21 +802,13 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
     if selected_id == "submit":
         if not story_initiated:
             story_ok, raw_story_missing = story_delivery(root, features_dir, feature, story_build)
-        sub_missing = story_submitted(root, features_dir, feature, system_dir) if story_ok else []
-        facts["delivery"] = {"ok": story_ok and not sub_missing, "kind": "submitted",
-                             "missing": [*raw_story_missing, *sub_missing]}
+        delivery, auth, submit_missing = _submit_outcome(
+            root, features_dir, feature, story_build, system_dir,
+            story_ok=story_ok, raw_story_missing=raw_story_missing, selection=selection,
+            native_problems=list(native.get("problems") or []),
+        )
+        facts["delivery"] = delivery
         facts["blueprint"] = native.get("blueprint")
-        submit_missing = [*list(native.get("problems") or []),
-                          *([f"当前 Story 交付门未通过：{m}" for m in raw_story_missing] if not story_ok else []),
-                          *sub_missing]
-        auth = {
-            "status": "met" if not submit_missing else "pending",
-            "option_id": "submit",
-            "label": (selection.get("label") if isinstance(selection, dict) else None) or "送审",
-            "phases": [],
-            "expected_results": [],
-            "missing": submit_missing,
-        }
         # end_at["kind"] 在此分支必为 blueprint / design_handoff / phase，仅选择送审绝不算到达这些观察终点
         endpoint_missing = [
             f"仅完成交付选择「{auth['label']}」，尚未推进到观察终点 {label(end_at)}",
@@ -573,7 +820,15 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
         return facts
     expected_results = (list(selection.get("expected_results") or [])
                         if isinstance(selection, dict) and selection.get("status") == "determined" else None)
-    if settle and phases and _all_done(native, phases, story_plan=story_plan, expected_results=expected_results):
+    auth_phases = (
+        tuple(selection.get("phases") or ())
+        if isinstance(selection, dict) and selection.get("status") == "determined"
+        else ()
+    )
+    if settle and (
+        (phases and _all_done(native, phases, story_plan=story_plan, expected_results=expected_results))
+        or (auth_phases and _all_done(native, auth_phases, story_plan=False, expected_results=expected_results))
+    ):
         native = observe_native(root, blueprint, auth_phases_for_obs, settle=True, story_plan=story_plan, **ev_kw)
         if isinstance(native.get("delivery_selection"), dict):
             selection = native["delivery_selection"]

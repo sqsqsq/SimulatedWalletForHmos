@@ -496,10 +496,25 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
     }
 
 
+def authorized_conclude_allowed(facts: dict | None) -> bool:
+    """终点已闭环，或已兑现宿主/交付选择授权成果且明确提供 `conclude_by_host` 动作时允许正常收工。"""
+    if not isinstance(facts, dict):
+        return False
+    if bool(facts.get("target_closed")):
+        return True
+    auth = facts.get("authorized_outcome")
+    if not isinstance(auth, dict) or auth.get("status") != "met":
+        return False
+    return any(
+        isinstance(item, dict) and item.get("action") == "conclude_by_host"
+        for item in (facts.get("available_next") or [])
+    )
+
+
 def _conclude_allowed(state: dict, facts: dict | None, *, payload: dict | None = None,
                       early_end_ref: Any = None, current_segment: str | None = None,
                       current_turn: int | None = None) -> tuple[bool, str, list[str]]:
-    """统一入队与全部消费出口的收工判据：严格核 run_id、当前段、非空当前回合、实时闭环与早停原件摘要。"""
+    """统一入队与全部消费出口的收工判据：严格核 run_id、当前段、非空当前回合、实时闭环/授权成果与早停原件摘要。"""
     actual_run = str(state.get("run_id") or "").strip()
     actual_seg = str(current_segment or state.get("checkpoint_stage") or "initial").strip()
     actual_turn = current_turn if current_turn is not None else (
@@ -534,8 +549,8 @@ def _conclude_allowed(state: dict, facts: dict | None, *, payload: dict | None =
         return True, "", list((facts or {}).get("target_missing") or [])
     if state.get("awaiting_kind") == "initial_checkpoint" and bool(state.get("awaiting_next_segment")):
         return False, "当前处于初段检查点保活等待（有后续 update 段），正常 conclude 拒绝；请先 checkpoint/初段评审，或用 --early-end-ref 放弃续更", []
-    if not isinstance(facts, dict) or not bool(facts.get("target_closed")):
-        return False, "目标终点尚未闭环，拒绝正常 conclude；如确有用户停止授权或外部阻断，请提供 --early-end-ref 原件", list((facts or {}).get("target_missing") or [])
+    if not authorized_conclude_allowed(facts):
+        return False, "目标终点与已授权交付成果均尚未闭环，拒绝正常 conclude；如确有用户停止授权或外部阻断，请提供 --early-end-ref 原件", list((facts or {}).get("target_missing") or [])
     return True, "", []
 
 
@@ -909,37 +924,6 @@ def _collect_segment_initial_requests(run_dir: Path | None, segment: str) -> tup
     return _first_cli_runtime_request()
 
 
-def _installed_delivery_option_labels() -> tuple[str, ...]:
-    for root in (REPO_ROOT, HOST_ROOT / "demo"):
-        for rel in (
-            Path("doc/extensions/devops/base/skills/story/contracts/story-chapters.json"),
-            Path("doc/extensions/base/skills/story/contracts/story-chapters.json"),
-        ):
-            p = root / rel
-            if p.is_file():
-                try:
-                    opts = json.loads(p.read_text(encoding="utf-8")).get("delivery_options") or []
-                    labels = tuple(str(o.get("label") or "").strip() for o in opts if isinstance(o, dict) and o.get("label"))
-                    if labels:
-                        return labels
-                except (OSError, UnicodeDecodeError, ValueError):
-                    pass
-    return ("送审", "完整设计交接", "实现方案", "完整实现", "暂不推进")
-
-
-def _is_delivery_gate_prompt(prompt: Any) -> bool:
-    t = str(prompt or "")
-    if not t:
-        return False
-    labels = _installed_delivery_option_labels()
-    hits = sum(1 for lbl in labels if lbl in t)
-    return bool(
-        re.search(r"交付选择|交付门|停等表|交付方式|交付范围|交付目标", t)
-        or hits >= 2
-        or (re.search(r"(?:后续目标|往哪走|接下来|选定|交付)", t) and hits >= 1)
-    )
-
-
 def _validate_delivery_decision_record(dec: Any) -> tuple[bool, str | None]:
     if not isinstance(dec, dict):
         return False, "delivery_decision_not_object"
@@ -1017,33 +1001,30 @@ def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segm
                     "text": ev.get("text"),
                     "deliver": list(ev.get("deliver") or []),
                 })
-                if _is_delivery_gate_prompt(ev.get("prompt")):
-                    dec = ev.get("delivery_decision")
-                    if dec is not None:
-                        ok_dec, dec_err = _validate_delivery_decision_record(dec)
-                        if not ok_dec:
-                            replies_status = "unknown"
-                            unknown_reasons.append(f"{dec_err}:turn={ev.get('turn')}")
-                            latest_host_decision = None
-                        else:
-                            dec_status = dec["status"]
-                            dec_reason = str(dec.get("reason") or "").strip()
-                            latest_host_decision = {
-                                "status": dec_status,
-                                "option_id": str(dec["option_id"]).strip() if dec_status == "determined" else None,
-                                "label": (str(dec.get("label")).strip() if dec.get("label") else None) if dec_status == "determined" else None,
-                                "phases": [str(p) for p in dec["phases"]] if dec_status == "determined" else [],
-                                "expected_results": [str(r) for r in dec["expected_results"]] if dec_status == "determined" else [],
-                                **({"reason": dec_reason} if dec_reason else {}),
-                                "source": "host_delivery_decision",
-                                "run_id": target_run_id,
-                                "segment": ev_seg,
-                                "turn": ev.get("turn"),
-                                "prompt": ev.get("prompt"),
-                                "text": ev.get("text"),
-                            }
-                    else:
+                dec = ev.get("delivery_decision")
+                if dec is not None:
+                    ok_dec, dec_err = _validate_delivery_decision_record(dec)
+                    if not ok_dec:
+                        replies_status = "unknown"
+                        unknown_reasons.append(f"{dec_err}:turn={ev.get('turn')}")
                         latest_host_decision = None
+                    else:
+                        dec_status = dec["status"]
+                        dec_reason = str(dec.get("reason") or "").strip()
+                        latest_host_decision = {
+                            "status": dec_status,
+                            "option_id": str(dec["option_id"]).strip() if dec_status == "determined" else None,
+                            "label": (str(dec.get("label")).strip() if dec.get("label") else None) if dec_status == "determined" else None,
+                            "phases": [str(p) for p in dec["phases"]] if dec_status == "determined" else [],
+                            "expected_results": [str(r) for r in dec["expected_results"]] if dec_status == "determined" else [],
+                            **({"reason": dec_reason} if dec_reason else {}),
+                            "source": "host_delivery_decision",
+                            "run_id": target_run_id,
+                            "segment": ev_seg,
+                            "turn": ev.get("turn"),
+                            "prompt": ev.get("prompt"),
+                            "text": ev.get("text"),
+                        }
     else:
         unknown_reasons.append("observations_jsonl_missing" if target_run_id else "run_id_missing")
 
@@ -5830,6 +5811,7 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
         "turn": resolved_turn,
         "segment": state.get("checkpoint_stage") or "initial",
         "target_closed_at_request": bool(closure.get("target_closed")),
+        "authorized_outcome_at_request": closure.get("authorized_outcome"),
         "target_missing_at_request": list(closure.get("target_missing") or []) + (
             [f"reprobe_unavailable:{reprobe_error}"] if reprobe_error else []
         ),

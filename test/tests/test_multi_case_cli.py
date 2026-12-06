@@ -3067,6 +3067,249 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertEqual("met", c1_sum["authorized_outcome"]["status"])
             self.assertTrue(c1_sum["available_next"])
 
+    def test_s26_delivery_scope_keyword_followup_and_legal_machine_results_validation(self) -> None:
+        import io  # noqa: PLC0415
+
+        gate_prompt = "交付门通过，请选择后续目标：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进"
+        with tempfile.TemporaryDirectory(prefix="s26-reply-") as td:
+            bundle = Path(td) / "suite-s26"
+            run_dir = bundle / "cases/c1/run-1"
+            (run_dir / "cli-runtime/cr-1").mkdir(parents=True)
+            (run_dir / "cli-runtime/cr-1/request.json").write_text(
+                json.dumps({"cli": "dsh", "prompt": "/story init AR-1", "session_id": None}), encoding="utf-8",
+            )
+            (run_dir / "cli-runtime/cr-1/run.json").write_text(
+                json.dumps({"created_at": "2026-12-06T10:00:00+00:00"}), encoding="utf-8",
+            )
+            record = {
+                "case": "c1", "feature": "AR-1", "run_id": "run-1",
+                "status": run_multi_case.WAITING_STATUS,
+                "last_awaiting": {"turn": 3, "kind": "story_gate", "prompt": gate_prompt},
+            }
+            suite = {"suite_id": "suite-s26", "bundle_root": str(bundle), "jobs": 1, "scheduler": {},
+                     "case_states": {"c1": record}, "events": []}
+            with mock.patch.object(run_multi_case, "load_suite", return_value=(bundle, suite)), \
+                    mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(run_multi_case, "invoke_case", return_value=(0, {"ok": True, "delivered": []}, "", "")), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                # 1) 主持裁定 spec_only，随后回答包含"交付范围"的普通业务问题（不带 --delivery-*）→ 裁定保持 spec_only 不变
+                self.assertEqual(0, run_multi_case.command_reply(
+                    "suite-s26", "c1", "只要 Spec 正文", run_id="run-1", turn="3",
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["spec"], delivery_results=["spec.md"],
+                ))
+                record["last_awaiting"] = {
+                    "turn": 4, "kind": "question",
+                    "prompt": "这个接口请求 body 的交付范围字段怎么命名？",
+                }
+                self.assertEqual(0, run_multi_case.command_reply(
+                    "suite-s26", "c1", "字段名为 deliveryScope。", run_id="run-1", turn="4",
+                ))
+                ev = run_multi_case.segment_user_choice_evidence(suite, "c1", run_id="run-1", segment="initial")
+                hdd = ev.get("host_delivery_decision")
+                self.assertIsInstance(hdd, dict, ev)
+                self.assertEqual("spec_plan", hdd["option_id"])
+                self.assertEqual(["spec"], hdd["phases"])
+                self.assertEqual(["spec.md"], hdd["expected_results"])
+                self.assertEqual("3", str(hdd["turn"]))
+
+                # 2) 合法原生机器产物名校验：contracts.yaml（不含 plan.md）通过；阶段不匹配或非法名称拒绝
+                record["last_awaiting"] = {"turn": 5, "kind": "story_gate", "prompt": gate_prompt}
+                self.assertEqual(1, run_multi_case.command_reply(
+                    "suite-s26", "c1", "只要 contracts.yaml 但错写 spec", run_id="run-1", turn="5",
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["spec"], delivery_results=["contracts.yaml"],
+                ))
+                self.assertEqual(1, run_multi_case.command_reply(
+                    "suite-s26", "c1", "非法产物名", run_id="run-1", turn="5",
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["plan"], delivery_results=["bogus.yaml"],
+                ))
+                with mock.patch.object(sys, "argv", [
+                    "run_multi_case.py", "reply", "--suite-id", "suite-s26", "--case", "c1",
+                    "--run-id", "run-1", "--turn", "5", "--text", "只要 contracts.yaml",
+                    "--delivery-status", "determined", "--delivery-option", "spec_plan",
+                    "--delivery-phases", "plan", "--delivery-results", "contracts.yaml",
+                ]):
+                    self.assertEqual(0, run_multi_case.main())
+                ev_after = run_multi_case.segment_user_choice_evidence(suite, "c1", run_id="run-1", segment="initial")
+                self.assertEqual(["contracts.yaml"], ev_after["host_delivery_decision"]["expected_results"])
+                self.assertEqual(["plan"], ev_after["host_delivery_decision"]["phases"])
+
+                # 验证全部合法 spec/plan 机器产物名均可匹配其归属阶段
+                dec_spec, err_spec = run_multi_case._validate_and_build_delivery_decision(
+                    record,
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["spec", "plan"],
+                    delivery_results=["acceptance.yaml", "use-cases.yaml", "ui-spec.yaml",
+                                      "ref-elements.yaml", "asset-manifest.yaml", "visual-parity.yaml"],
+                )
+                self.assertIsNone(err_spec)
+                self.assertEqual(6, len(dec_spec["expected_results"]))
+
+    def test_s26_conclude_by_host_wiring_and_story_endpoint_separation(self) -> None:
+        import io  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+        import end_target  # noqa: PLC0415
+        import run_case as rc  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="s26-conclude-") as td:
+            root = Path(td)
+            ws = root / "ws"
+            ch_dst = ws / "doc/extensions/devops/base/skills/story/contracts/story-chapters.json"
+            ch_dst.parent.mkdir(parents=True)
+            shutil.copy2(run_multi_case.DEMO_ROOT / "doc/extensions/devops/base/skills/story/contracts/story-chapters.json", ch_dst)
+            feat_dir = ws / "doc/features/AR-S26"
+            (feat_dir / "AR/story-src").mkdir(parents=True)
+            (feat_dir / "AR/story.md").write_text("# AR-S26\n", encoding="utf-8")
+
+            bundle = root / "bundle"
+            case_dir = bundle / "cases/c1"
+            run_dir = case_dir / "run-1"
+            (run_dir / "cli-runtime/cr-1").mkdir(parents=True)
+            (run_dir / "cli-runtime/cr-1/request.json").write_text(
+                json.dumps({"cli": "dsh", "prompt": "/story init AR-S26", "session_id": None}), encoding="utf-8",
+            )
+            (run_dir / "cli-runtime/cr-1/run.json").write_text(
+                json.dumps({"created_at": "2026-12-06T10:00:00+00:00"}), encoding="utf-8",
+            )
+            state = {
+                "case": "c1", "run_id": "run-1", "status": "awaiting_reply",
+                "checkpoint_stage": "initial", "awaiting_turn": 3, "awaiting_kind": "story_gate",
+                "requested_start_phase": "story", "requested_end_at": {"kind": "phase", "phase": "plan"},
+            }
+            (run_dir / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            record = {
+                "case": "c1", "feature": "AR-S26", "run_id": "run-1",
+                "status": run_multi_case.WAITING_STATUS,
+                "last_awaiting": {"turn": 3, "kind": "story_gate", "prompt": "请选择交付目标"},
+                "checkpoints": {},
+            }
+            suite = {"suite_id": "suite-s26-conclude", "bundle_root": str(bundle),
+                     "case_states": {"c1": record}, "events": []}
+            with mock.patch.object(run_multi_case, "load_suite", return_value=(bundle, suite)), \
+                    mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(run_multi_case, "invoke_case", return_value=(0, {"ok": True, "delivered": []}, "", "")), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(0, run_multi_case.command_reply(
+                    "suite-s26-conclude", "c1", "只送审", run_id="run-1", turn="3",
+                    delivery_status="determined", delivery_option="submit",
+                ))
+            ev_submit = rc.collect_segment_user_choice_evidence(
+                "c1", run_id="run-1", segment="initial", case_dir=case_dir, run_dir=run_dir,
+            )
+
+            # 1) end_at=phase:plan + host submit + Story 已交付并送审（无蓝图）→ target_closed=False, authorized_outcome=met, derive_case_action=conclude_normal, cmd_conclude 成功
+            with mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
+                    mock.patch.object(end_target, "story_submitted", return_value=[]):
+                seen = end_target.observe(ws, "doc/features", "AR-S26", {"kind": "phase", "phase": "plan"},
+                                          case=None, story_build="sb", start_phase="story",
+                                          user_choice_evidence=ev_submit)
+            self.assertFalse(seen["reached"])
+            self.assertEqual("submit", seen["delivery_selection"]["option_id"])
+            self.assertEqual("met", seen["authorized_outcome"]["status"])
+            self.assertTrue(any(a.get("action") == "conclude_by_host" for a in seen["available_next"]), seen["available_next"])
+
+            with mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "FEATURES_DIR", "doc/features"), \
+                    mock.patch.object(rc, "reading_facts", return_value={"state": "not_applicable"}), \
+                    mock.patch.object(rc, "story_registered", return_value=True), \
+                    mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
+                    mock.patch.object(end_target, "story_submitted", return_value=[]):
+                closure = rc.closure_facts(
+                    "AR-S26", "story", {"kind": "phase", "phase": "plan"}, None,
+                    out_dir=run_dir, state=state, case_id="c1",
+                )
+            self.assertFalse(closure["target_closed"])
+            self.assertEqual("met", closure["authorized_outcome"]["status"])
+            self.assertTrue(rc.authorized_conclude_allowed(closure))
+
+            record["closure"] = closure
+            self.assertEqual("conclude_normal", run_multi_case.derive_case_action(record))
+            record_cp = {**record, "last_awaiting": {"turn": 3, "kind": "initial_checkpoint", "prompt": ""},
+                         "checkpoints": {"initial": {"path": "cp"}}}
+            self.assertEqual("conclude_normal", run_multi_case.derive_case_action(record_cp))
+
+            with mock.patch.object(rc, "_load_case", return_value=({}, run_dir, "AR-S26")), \
+                    mock.patch.object(rc, "reconcile_worker_state", return_value=state), \
+                    mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "FEATURES_DIR", "doc/features"), \
+                    mock.patch.object(rc, "closure_facts", return_value=closure), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(0, rc.cmd_conclude("c1", "送审已兑现", run_id="run-1"))
+            conclude_doc = json.loads((run_dir / rc.CONCLUDE_FILE).read_text(encoding="utf-8"))
+            self.assertFalse(conclude_doc["target_closed_at_request"])
+            self.assertEqual("met", conclude_doc["authorized_outcome_at_request"]["status"])
+            popped = rc.pop_conclude_request(run_dir, state=dict(state), closure_fn=lambda: closure,
+                                             current_segment="initial", current_turn=3)
+            self.assertIsInstance(popped, dict)
+
+            # 2) 反例：缺送审(pending)、undetermined、unresumed after_initial=update → 正常 conclude 均拒绝
+            pending_closure = {
+                **closure, "authorized_outcome": {**closure["authorized_outcome"], "status": "pending", "missing": ["未送审"]},
+                "available_next": [{"action": "complete_submit", "label": "补齐送审"}],
+            }
+            undetermined_closure = {
+                **closure,
+                "authorized_outcome": {"status": "undetermined", "option_id": None, "label": None,
+                                       "phases": [], "expected_results": [], "missing": ["范围未定"]},
+                "available_next": [
+                    {"action": "clarify_delivery_decision", "label": "clarify"},
+                    {"action": "conclude_by_host", "label": "host"},
+                ],
+            }
+            self.assertFalse(rc.authorized_conclude_allowed(pending_closure))
+            self.assertFalse(rc.authorized_conclude_allowed(undetermined_closure))
+            self.assertEqual("answer_question", run_multi_case.derive_case_action({**record, "closure": pending_closure}))
+            self.assertEqual("answer_question", run_multi_case.derive_case_action({**record, "closure": undetermined_closure}))
+            self.assertEqual("answer_question", run_multi_case.derive_case_action({**record, "after_initial": "update"}))
+            self.assertEqual("await_initial_review", run_multi_case.derive_case_action({**record_cp, "after_initial": "update"}))
+
+            for label_neg, bad_st, bad_cl in (
+                ("pending", state, pending_closure),
+                ("undetermined", state, undetermined_closure),
+                ("unresumed_update_cp", {**state, "awaiting_kind": "initial_checkpoint", "awaiting_next_segment": True}, closure),
+            ):
+                with mock.patch.object(rc, "_load_case", return_value=({}, run_dir, "AR-S26")), \
+                        mock.patch.object(rc, "reconcile_worker_state", return_value=bad_st), \
+                        mock.patch.object(rc, "REPO_ROOT", ws), \
+                        mock.patch.object(rc, "FEATURES_DIR", "doc/features"), \
+                        mock.patch.object(rc, "closure_facts", return_value=bad_cl), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO):
+                    self.assertEqual(1, rc.cmd_conclude("c1", "应拒绝", run_id="run-1"), label_neg)
+
+            # 3) end_at=story:submitted：普通非覆盖问答仍保持 authorized_outcome=met；显式 host undetermined 覆盖时保持 reached=True 且 authorized_outcome=undetermined
+            normal_ev = {
+                "case": "c1", "run_id": "run-1", "segment": "initial",
+                "replies_status": "ok", "initial_request_status": "ok", "evidence_status": "ok",
+                "initial_requests": [{"source": "run.json", "text": "/story init AR-S26"}],
+                "replies": [{"run_id": "run-1", "turn": 2, "segment": "initial",
+                             "prompt": "这个接口请求 body 的交付范围字段怎么命名？", "text": "deliveryScope", "deliver": []}],
+            }
+            override_unk_ev = {
+                **normal_ev,
+                "host_delivery_decision": {
+                    "status": "undetermined", "option_id": None, "label": None, "phases": [], "expected_results": [],
+                    "reason": "主持挂起待复核", "source": "host_delivery_decision",
+                    "run_id": "run-1", "segment": "initial", "turn": 3, "prompt": "交付门", "text": "待定",
+                },
+            }
+            with mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
+                    mock.patch.object(end_target, "story_submitted", return_value=[]):
+                sub_norm = end_target.observe(ws, "doc/features", "AR-S26", {"kind": "story", "delivery": "submitted"},
+                                              case=None, story_build="sb", start_phase="story",
+                                              user_choice_evidence=normal_ev)
+                sub_over = end_target.observe(ws, "doc/features", "AR-S26", {"kind": "story", "delivery": "submitted"},
+                                              case=None, story_build="sb", start_phase="story",
+                                              user_choice_evidence=override_unk_ev)
+            self.assertTrue(sub_norm["reached"])
+            self.assertEqual("met", sub_norm["authorized_outcome"]["status"])
+            self.assertEqual([], sub_norm["available_next"])
+            self.assertTrue(sub_over["reached"])
+            self.assertEqual("undetermined", sub_over["authorized_outcome"]["status"])
+            self.assertTrue(sub_over["available_next"])
+
+
 
 
 

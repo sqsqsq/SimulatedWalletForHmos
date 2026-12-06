@@ -1603,7 +1603,7 @@ class S19CheckpointSegmentAndUserChoiceTests(S08MultiCaseIndependentResumeAndIso
                 delivery_status="determined", delivery_option="spec_plan",
                 delivery_phases=["spec"], delivery_results=["spec.md"],
             ))
-            # 普通后续回复不覆盖先前交付门裁定
+            # 普通后续回复（含业务提问出现"交付范围"字样）均不覆盖先前交付门裁定
             cur_suite = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
             cur_suite["case_states"]["case-a"]["status"] = rmc.WAITING_STATUS
             cur_suite["case_states"]["case-a"]["last_awaiting"] = {
@@ -1612,6 +1612,15 @@ class S19CheckpointSegmentAndUserChoiceTests(S08MultiCaseIndependentResumeAndIso
             ctx["suite_json"].write_text(json.dumps(cur_suite, ensure_ascii=False, indent=2), encoding="utf-8")
             self.assertEqual(0, rmc.command_reply(
                 ctx["suite_id"], "case-a", "按需记录即可", run_id="run-s22", turn="2",
+            ))
+            cur_suite = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+            cur_suite["case_states"]["case-a"]["status"] = rmc.WAITING_STATUS
+            cur_suite["case_states"]["case-a"]["last_awaiting"] = {
+                "turn": 3, "kind": "question", "prompt": "这个接口请求 body 的交付范围字段怎么命名？",
+            }
+            ctx["suite_json"].write_text(json.dumps(cur_suite, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.assertEqual(0, rmc.command_reply(
+                ctx["suite_id"], "case-a", "字段名为 deliveryScope。", run_id="run-s22", turn="3",
             ))
 
         with unittest.mock.patch.dict(rmc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(ctx["suite_dir"])}), \

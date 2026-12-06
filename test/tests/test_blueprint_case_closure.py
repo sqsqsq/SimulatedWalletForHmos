@@ -2889,6 +2889,200 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
         finally:
             story_abs.write_bytes(orig_story)
 
+    def test_s26_followup_question_with_delivery_scope_keyword_preserves_host_decision(self) -> None:
+        gate = "交付门通过，请选择后续目标：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进"
+        ev = self._produce_ev("C-S26-PRESERVE", "r-s26-preserve", [
+            ("3", gate, "只要 Spec 正文", {
+                "delivery_status": "determined", "delivery_option": "spec_plan",
+                "delivery_phases": ["spec"], "delivery_results": ["spec.md"],
+            }),
+            ("4", "这个接口请求 body 的交付范围字段怎么命名？", "字段名为 deliveryScope。", {}),
+        ])
+        hdd = ev.get("host_delivery_decision")
+        self.assertIsInstance(hdd, dict, ev)
+        self.assertEqual("spec_plan", hdd["option_id"])
+        self.assertEqual(["spec"], hdd["phases"])
+        self.assertEqual(["spec.md"], hdd["expected_results"])
+        self.assertEqual("3", str(hdd["turn"]))
+        self.assertEqual("只要 Spec 正文", hdd["text"])
+
+        with mock.patch.object(end_target, "story_delivery", return_value=(True, [])):
+            at_spec = observe(self.root, {"kind": "phase", "phase": "spec"}, feature=self.feature,
+                              blueprint=BLUEPRINT, start_phase="story", user_choice_evidence=ev)
+            at_plan = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=self.feature,
+                              blueprint=BLUEPRINT, start_phase="story", user_choice_evidence=ev)
+        self.assertTrue(at_spec["reached"], at_spec["missing"])
+        self.assertEqual("met", at_spec["authorized_outcome"]["status"])
+        self.assertFalse(at_plan["reached"])
+        self.assertEqual("met", at_plan["authorized_outcome"]["status"])
+        self.assertTrue(any(a.get("action") == "conclude_by_host" for a in at_plan["available_next"]),
+                        at_plan["available_next"])
+
+
+class S26ContractsOnlyTypedDeliveryTests(unittest.TestCase):
+    """S26：合法机器产物名称（如 contracts.yaml，不写 plan.md）端到端闭环、篡改与缺失拒判。"""
+
+    def test_s26_contracts_only_delivery_passes_when_verified_and_fails_when_tampered_or_missing(self) -> None:
+        import io  # noqa: PLC0415
+        import run_case as rc  # noqa: PLC0415
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="s26-contracts-") as td:
+            root = Path(td) / "p"
+            shared_state.copy_tree(_pre_accepted_plan_tree(), root)
+            physical_framework(root)
+            unit = root / "doc" / "features" / BLUEPRINT / UNIT
+            (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
+
+            feature = "AR-DESIGN"
+            story_rel = f"doc/features/{feature}/AR/story.md"
+            ar_dir = root / "doc" / "features" / feature / "AR"
+            (ar_dir / "story-src").mkdir(parents=True, exist_ok=True)
+            (ar_dir / "story.md").write_text((root / REQUIREMENT).read_text(encoding="utf-8").strip(), encoding="utf-8")
+            (ar_dir / "story-src" / "story-flow.json").write_text(json.dumps({"status": "story_written"}), encoding="utf-8")
+
+            prep = native_cli(root, "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", "plan",
+                            "--project-root", str(root), "--framework-root", str(root / "framework"))
+            self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
+            cu_bytes = (unit / "change-unit.yaml").read_bytes()
+            cu = yaml.safe_load(cu_bytes)
+            impl = f"planned:{EXPLORED[0]}#HomeRepository.refreshBalance"
+            test_ref = "planned:02-Feature/WalletMain/src/test/HomeRepository.test.ets#refreshBalance"
+            contracts = yaml.safe_load((unit / "contracts.yaml").read_text(encoding="utf-8"))
+            contracts["change_unit"] = {
+                "change_unit_ref": {"artifact": "change-unit@1", "component_id": cu["component_id"], "blueprint_id": cu["blueprint_id"],
+                                    "change_unit_id": cu["change_unit_id"], "revision": cu["revision"],
+                                    "artifact_sha256": "sha256:" + hashlib.sha256(cu_bytes).hexdigest()},
+                "predicate_mappings": [{"predicate_id": x["predicate_id"], "implementation_refs": [impl], "test_refs": [test_ref]}
+                                       for x in cu.get("target_predicates") or []],
+                "provide_mappings": [{"provide_id": x["provide_id"], "implementation_refs": [impl], "test_refs": [test_ref]}
+                                     for x in cu.get("provides") or []],
+                "design_ref_mappings": [{"design_ref": ref, "implementation_refs": [impl], "verification_refs": [test_ref]}
+                                        for ref in cu["design_refs"]],
+            }
+            contracts_path = unit / "contracts.yaml"
+            contracts_path.write_text(yaml.safe_dump(contracts, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+            scope_proc = native_cli(root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
+                                    "--framework-root", str(root / "framework"), "--feature", CU,
+                                    "--prepare-scope", "--completion-target", "request",
+                                    "--requested-phases", "plan",
+                                    "--requested-results", "contracts.yaml",
+                                    "--requirement-file", story_rel)
+            self.assertEqual(0, scope_proc.returncode, scope_proc.stdout[-1200:] + scope_proc.stderr[-600:])
+            kt = str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs")
+            fr = subprocess.run(["node", kt, "--project-root", str(root), "--feature", CU, "--freeze-scope"],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+            self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
+            fp_proc = subprocess.run(["node", "--input-type=module", "-e", FINGERPRINT, str(root), str(unit / "execution-scope.json")],
+                                     capture_output=True, text=True, encoding="utf-8", timeout=120)
+            self.assertEqual(0, fp_proc.returncode, fp_proc.stderr)
+            fp = fp_proc.stdout.strip()
+
+            fid_init = native_cli(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root),
+                                  "--feature", CU, "--requirement-file", story_rel)
+            self.assertEqual(0, fid_init.returncode, fid_init.stdout + fid_init.stderr)
+            rows = "".join(f"| {r} | 已核 {r.rsplit('/', 1)[-1]} | 承接首页余额刷新 |\n" for r in EXPLORED)
+            (unit / "context").mkdir(exist_ok=True)
+            (unit / "context" / "facts.md").write_text(
+                f'---\nschema_version: "1.1"\nfeature: "{CU}"\nphase: "plan"\nestablished_by: "plan"\n'
+                f'frozen_scope_fingerprint: "{fp}"\nready_to_produce: true\nhas_blocker_coverage_risk: false\n'
+                'key_inputs_read:\n  - "paths.module_catalog — 已读"\n  - "build-profile.json5 — 已读"\n'
+                '  - "module.json5 — 已读"\nsource_code_paths:\n' + "".join(f"  - {r}\n" for r in EXPLORED)
+                + 'exploration_mode: "sequential"\nchange_intent: "feature"\nestimated_loc_delta: 20\n'
+                'touches_layers: ["02-Feature"]\nadds_new_exports: false\nsingle_function_scope: true\n'
+                'decisions_unlocked:\n  - "HomeRepository.refreshBalance 承接返回首页刷新"\n'
+                'subagents_used: ""\nsearches_performed_estimate: 10\nfiles_inspected_count: 10\n---\n\n'
+                '## Code Facts\n\n| 路径 | 发现的事实 | 对本阶段产出的影响 |\n|------|-----------|------------------|\n' + rows,
+                encoding="utf-8",
+            )
+            # 刻意不写 plan/plan.md，仅以 contracts.yaml 走完 plan 原生门禁与 check-receipt
+            self.assertFalse((unit / "plan" / "plan.md").exists())
+            ph = native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
+            p_sum = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+            self.assertTrue(p_sum.get("verifier_request"), ph.stdout[-2000:] + ph.stderr[-600:])
+            p_req = json.loads((root / p_sum["verifier_request"]).read_text(encoding="utf-8"))
+            (root / p_sum["verifier_report"]).write_text(
+                APlanClosesThroughTheNativeRequest.stand_in((root / p_req["prompt_path"]).read_text(encoding="utf-8"), p_req["subject_id"]),
+                encoding="utf-8",
+            )
+            rcp = native_cli(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", CU, "--phase", "plan")
+            self.assertEqual(0, rcp.returncode, rcp.stdout[-1500:] + rcp.stderr[-600:])
+
+            bundle = Path(td) / "suite"
+            run_dir = bundle / "cases" / "C-CONTRACTS" / "r-contracts"
+            (run_dir / "cli-runtime/cr-1").mkdir(parents=True)
+            (run_dir / "cli-runtime/cr-1/request.json").write_text(
+                json.dumps({"cli": "dsh", "prompt": f"/story init {feature}", "session_id": None}), encoding="utf-8")
+            (run_dir / "cli-runtime/cr-1/run.json").write_text(
+                json.dumps({"created_at": "2026-12-06T03:00:00+00:00"}), encoding="utf-8")
+            record = {"case": "C-CONTRACTS", "feature": feature, "run_id": "r-contracts",
+                      "workspace": str(root), "status": rmc.WAITING_STATUS,
+                      "last_awaiting": {"turn": "3", "kind": "story_gate", "prompt": "请选择交付范围"}}
+            suite = {"suite_id": "suite-s26-c", "bundle_root": str(bundle),
+                     "case_states": {"C-CONTRACTS": record}, "events": []}
+            with mock.patch.object(rmc, "load_suite", return_value=(bundle, suite)), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True, "delivered": []}, "", "")), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(0, rmc.command_reply(
+                    "suite-s26-c", "C-CONTRACTS", "只要 contracts.yaml 机器产物", run_id="r-contracts", turn="3",
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["spec", "plan"], delivery_results=["contracts.yaml"],
+                ))
+            ev = rc.collect_segment_user_choice_evidence(
+                "C-CONTRACTS", run_id="r-contracts", segment="initial",
+                case_dir=bundle / "cases" / "C-CONTRACTS", run_dir=run_dir,
+            )
+            self.assertEqual(["contracts.yaml"], ev["host_delivery_decision"]["expected_results"])
+
+            with mock.patch.object(end_target, "story_delivery", return_value=(True, [])):
+                ok = observe(root, {"kind": "phase", "phase": "plan"}, feature=feature,
+                             blueprint=BLUEPRINT, start_phase="story", user_choice_evidence=ev)
+                self.assertTrue(ok["reached"], ok["missing"])
+                self.assertEqual("met", ok["authorized_outcome"]["status"])
+                self.assertEqual(["contracts.yaml"], ok["authorized_outcome"]["expected_results"])
+                plan_native = ok["units"][0]["phases"]["plan"]["native"]
+                self.assertFalse(plan_native["artifact"]["expected"])
+                c_art = plan_native["expected_artifacts"]["contracts.yaml"]
+                self.assertTrue(c_art["exists"] and c_art["non_empty"])
+                self.assertTrue(c_art["manifest_matches"])
+                self.assertTrue(plan_native["verifier"]["ok"])
+
+                # 仅授权 plan 阶段（delivery_phases=["plan"]）+ contracts.yaml：
+                # authorized_outcome=met（plan+contracts.yaml 成立，不要求 plan.md），reached=False（尚未覆盖 spec）
+                ev_plan_only = {
+                    **ev,
+                    "host_delivery_decision": {**ev["host_delivery_decision"], "phases": ["plan"]},
+                }
+                plan_only = observe(root, {"kind": "phase", "phase": "plan"}, feature=feature,
+                                    blueprint=BLUEPRINT, start_phase="story", user_choice_evidence=ev_plan_only)
+                self.assertFalse(plan_only["reached"])
+                self.assertEqual("met", plan_only["authorized_outcome"]["status"])
+                self.assertTrue(any("缺少 spec" in m for m in plan_only["missing"]), plan_only["missing"])
+                self.assertTrue(any(a.get("action") == "conclude_by_host" for a in plan_only["available_next"]))
+
+                # 篡改 contracts.yaml → verifier 材料与物证清单立即拒判
+                kept_contracts = contracts_path.read_bytes()
+                try:
+                    tampered = yaml.safe_load(kept_contracts.decode("utf-8"))
+                    tampered["change_unit"]["predicate_mappings"][0]["implementation_refs"] = ["planned:tampered#Bad"]
+                    contracts_path.write_text(yaml.safe_dump(tampered, allow_unicode=True, sort_keys=False), encoding="utf-8")
+                    bad_tamper = observe(root, {"kind": "phase", "phase": "plan"}, feature=feature,
+                                         blueprint=BLUEPRINT, start_phase="story", user_choice_evidence=ev)
+                    self.assertFalse(bad_tamper["reached"])
+                    self.assertEqual("pending", bad_tamper["authorized_outcome"]["status"])
+                    self.assertFalse(bad_tamper["units"][0]["phases"]["plan"]["native"]["verifier"]["ok"])
+
+                    contracts_path.unlink()
+                    bad_missing = observe(root, {"kind": "phase", "phase": "plan"}, feature=feature,
+                                          blueprint=BLUEPRINT, start_phase="story", user_choice_evidence=ev)
+                    self.assertFalse(bad_missing["reached"])
+                    self.assertTrue(any("contracts.yaml" in m and "缺失或为空" in m for m in bad_missing["missing"]),
+                                    bad_missing["missing"])
+                finally:
+                    contracts_path.write_bytes(kept_contracts)
+
 
 if __name__ == "__main__":
     unittest.main()

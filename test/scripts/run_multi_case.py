@@ -3861,6 +3861,8 @@ def derive_case_action(record: dict[str, Any]) -> str:
             return "capture_checkpoint"
         if has_next and not record.get("resumed_update"):
             return "ready_for_update" if closure.get("target_closed") else "await_initial_review"
+        if not has_next:
+            return "conclude_normal" if rc.authorized_conclude_allowed(closure) else "answer_question"
         return "conclude_normal" if closure.get("target_closed") else "answer_question"
     if kind == "update_checkpoint":
         if "update" not in checkpoints:
@@ -3868,6 +3870,8 @@ def derive_case_action(record: dict[str, Any]) -> str:
         return "conclude_normal"
     if awaiting.get("prompt_complete") is False:
         return "fetch_full_prompt"
+    if not has_next and rc.authorized_conclude_allowed(closure):
+        return "conclude_normal"
     return "answer_question"
 
 
@@ -4442,11 +4446,11 @@ def _validate_and_build_delivery_decision(
     else:
         resolved_phases = list(opt_phases)
 
-    doc_to_phase = {"spec.md": "spec", "plan.md": "plan"}
+    doc_to_phase = end_target.RESULT_OWNER_PHASE
     if results_list is not None:
         if not is_construction and results_list:
             return None, f"非构建交付选项「{option_val}」不允许指定 --delivery-results"
-        allowed_docs = set(opt_results) if opt_results else ({"spec.md", "plan.md"} if is_construction else set())
+        allowed_docs = (set(doc_to_phase) | set(opt_results)) if is_construction else set()
         for res in results_list:
             if res not in allowed_docs:
                 return None, f"--delivery-results「{res}」不在选项「{option_val}」允许产物中（允许：{sorted(allowed_docs)}）"
@@ -4487,6 +4491,7 @@ def command_reply(suite_id: str, case_id: str, text: str,
 
     分支固定：先查这一问已有的成功回复——同内容重入返回原结果、不再发；内容、材料、覆盖条目或交付裁定不同则拒绝。
     没有成功记录时，目标必须正是当前在等的那一问。预检或发送失败不消费 step；结果不确定时报未知、不自动重发。
+    `--delivery-*` 契约：回答交付门选择或宿主显式裁定/改判/撤销交付范围时**必须**传入；普通业务问答**不得**传入（省略时保留同段既有的 `host_delivery_decision`）。
     """
     path, suite = load_suite(suite_id)
     if case_id not in suite["case_states"]:
@@ -5083,6 +5088,7 @@ def command_conclude(suite_id: str, case_id: str, reason: str, *,
             "segment": current_segment(record),
             "early_end_ref": (payload or {}).get("early_end_ref"),
             "target_closed_at_request": bool((record.get("closure") or {}).get("target_closed")),
+            "authorized_outcome_at_request": (record.get("closure") or {}).get("authorized_outcome"),
             "target_missing_at_request": list((record.get("closure") or {}).get("target_missing") or []),
             "at": now(),
         }
@@ -5871,15 +5877,15 @@ def main() -> int:
     parser.add_argument("--deliver", action="append", default=[],
                         help="reply：随这句话把该 Case supplements/ 下的材料放进收件箱，可多次")
     parser.add_argument("--delivery-status", default="", choices=("", "determined", "undetermined"),
-                        help="reply：交付门主持裁定状态（determined|undetermined）")
+                        help="reply：交付门或宿主显式裁定/改判/撤销时必传（determined|undetermined）；普通业务问答请省略以保留既有裁定")
     parser.add_argument("--delivery-option", default="",
-                        help="reply：交付门主持裁定的合同 option_id（须匹配已安装 contracts/story-chapters.json）")
+                        help="reply：交付门或宿主显式裁定时的合同 option_id（须匹配已安装 contracts/story-chapters.json）；普通问答请省略")
     parser.add_argument("--delivery-phases", action="append", default=None,
-                        help="reply：主持裁定允许的施工阶段（逗号分隔或重复传参）")
+                        help="reply：显式裁定允许的施工阶段（逗号分隔或重复传参）；普通问答请省略")
     parser.add_argument("--delivery-results", action="append", default=None,
-                        help="reply：主持裁定要求的正文产物（逗号分隔或重复传参；传空串表示 typed-only）")
+                        help="reply：显式裁定要求的正文或机器产物（逗号分隔或重复传参，如 spec.md / contracts.yaml；空串表示 typed-only）；普通问答请省略")
     parser.add_argument("--delivery-reason", default="",
-                        help="reply：主持裁定原因（undetermined 时必填）")
+                        help="reply：宿主显式裁定或撤销原因（undetermined 时必填）；普通问答请省略")
     parser.add_argument("--wait-sec", type=int, default=15)
     parser.add_argument("--interval", type=int, default=60,
                         help="watch：两次零等待 poll 之间隔几秒")
