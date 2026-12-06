@@ -72,7 +72,7 @@ const COMMANDS = Object.assign(Object.create(null), {
   'registration-check': { what: '登记前的组合只读核对：全篇检查（登记口径）→ 独立审查结果 → 成文依据，一个进程按序跑，输出一行 JSON' },
   review: { what: `独立人读审查（--action ${REVIEW_ACTIONS.join('|')}）`, need: ['--action'],
     opts: ['--reader', '--reader-reason', '--report-dir', '--previous-valid'] },
-  view: { what: `切换、准备、查看或验收图的形态（--mode ${VIEW_MODES.join('|')}）`, need: ['--mode'], opts: ['--id'] },
+  view: { what: `切换、准备、查看或验收图的形态（--mode ${VIEW_MODES.join('|')}）`, need: ['--mode'], opts: ['--id', '--creator'] },
   archive: { what: '交付门 → 取外部当前内容 → 发布前核 → 对接层上传与读回 → 核回执 → 登记归档态（只用于需求系统单）',
     need: ['--mcp-token'], opts: ['--reply', '--with-design-reference'] },
 });
@@ -91,6 +91,7 @@ const OPTIONS = Object.assign(Object.create(null), {
   '--reader-reason': ['<原因>', '--reader unavailable 时必需：实际缺什么（缺工具、任务合同不接受、调用被明确拒绝）'],
   '--mode': ['<模式>', '图的形态或动作'],
   '--id': ['<图块 ID>', '只作用于这一块图'],
+  '--creator': ['<引用>', '仅用于 view --mode review-request：记录 SVG 制作者或制作会话引用，与图审 executor 核对隔离'],
   '--mcp-token': ['<token>', '对接层访问需求系统用，不打印'],
   '--reply': ['<原话>', '人看过外部改动、确认仍要覆盖时的原话，逐字'],
   '--with-design-reference': [null, '本单已有交付请求要附设计参考时带上；系统要求附时不必带'],
@@ -292,12 +293,15 @@ function cmdReview(ctx, finalizeView = null) {
     if (problems.length) fail(`结构检查没过，审查对象还没成形——先按 \`story-build check\` 的报错改：\n  · ${problems.join('\n  · ')}`);
   };
   finalize();
-  // 本次读者情况改变了审查状态（未审披露出现、消失或原因变了）才再定稿一次；没变时对象已是定稿
-  const restage = () => {
+  // 本次读者情况改变了审查状态（未审披露出现、消失或原因变了）才再定稿一次；已有前报且 --reader unavailable 时不往正文写未审披露
+  const restage = ({ allowDisclose = true } = {}) => {
     const prior = reviewStatusBlock(ctx).join('\n');
-    setReader(ctx, reader);
+    setReader(ctx, allowDisclose ? reader : { kind: 'task' });
     const changed = prior !== reviewStatusBlock(ctx).join('\n');
     if (changed) finalize();
+    if (!allowDisclose && reader.kind === 'unavailable') {
+      ctx.disclosure = { reason: `没有可用的独立读者：${reader.reason}`, inStory: false };
+    }
     return changed;
   };
   const out = prepareReview(ctx, { reportDir: ctx.args.reportDir, restage, finalizeView });
@@ -312,8 +316,11 @@ function cmdReview(ctx, finalizeView = null) {
       ? (out.known_fail
         ? [`[story-build review] 本版不派审：${out.disclosure}。最近一份可消费的独立回复判了 fail（${out.known_fail}），`,
           '  之后还没有新的可消费回复：check 的结果是 fail（已知必修未复核），不能登记交付；有可用的独立读者时以 --reader task 重新 prepare 复核。', '']
-        : [`[story-build review] 本版不派审：${out.disclosure}。未审披露已写进 Story 交付章；`,
-          '  直接跑 story-build review --action check（结果是 unreviewed），再按已有授权登记与交付，交付说明照实写本版未审。', ''])
+        : out.rereview_pending
+          ? [`[story-build review] 本版待独立复核（保留前报 ${out.rereview_pending}，未写未审披露）：${out.disclosure}。`,
+            '  story-build review --action check 的结果是 rereview_pending，阻断登记、交付与收口；有可用的独立读者时以 --reader task 重新 prepare 全篇复核。', '']
+          : [`[story-build review] 本版不派审：${out.disclosure}。未审披露已写进 Story 交付章；`,
+            '  直接跑 story-build review --action check（结果是 unreviewed），再按已有授权登记与交付，交付说明照实写本版未审。', ''])
         .join('\n')
       : [`[story-build review] 审查已准备：把 ${out.dispatch_file}（即输出里的 dispatch_text）原样作为隔离读者的任务交出，`,
       `  不增删、不改写；读者在完成调用前把同一正文写入 ${out.report_file}（它只写这一份，父不再转写）。`,
@@ -445,7 +452,7 @@ function cmdSkeleton(ctx) {
 
 /** `view`：准备正式图、在 Mermaid 与增强 SVG 之间切换，查看或验收它们，结果与缺口原样报出。 */
 function cmdView(ctx) {
-  const { mode, id = '' } = ctx.args;
+  const { mode, id = '', creator = '' } = ctx.args;
   if (!VIEW_MODES.includes(mode)) fail(`view 要 --mode ${VIEW_MODES.join('|')}`);
   if (mode === 'status') {
     process.stdout.write(`${JSON.stringify(readingWork(ctx.featureRoot), null, 2)}\n`);
@@ -459,7 +466,7 @@ function cmdView(ctx) {
       process.stdout.write(`[story-build view] 图 ${id} 的增强 SVG 验收成立（源码文本审查完成，本结论不含渲染外观验收）：可以用 view --mode svg 显示它\n`);
       return;
     }
-    const r = reviewRequest(ctx.projectRoot, ctx.featureRoot, id);
+    const r = reviewRequest(ctx.projectRoot, ctx.featureRoot, id, { creator });
     if (r.problems.length) fail(`图 ${id} 的增强 SVG 验收请求没有生成：\n  ${r.problems.join('\n  ')}`);
     process.stdout.write(`[story-build view] 验收请求 ${r.request.request_id}${r.written ? '已写入' : '没有变化'}\n${r.task.join('\n')}\n`);
     return;

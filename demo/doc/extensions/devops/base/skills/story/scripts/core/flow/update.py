@@ -35,7 +35,9 @@ from materials import importer, registry
 
 import usage
 from flow.phase_facts import UPDATES, moment, update_records as _records
-from flow.routing import basis_drift, inputs_answer, material_state, next_step
+from flow.routing import (PUBLISHED_LOCAL, _SHA64, _before_evidence, _before_evidence_detail, _before_evidence_problem,
+                          _carried_proof, _current_review, _norm_sha64, _pending_carries, _strict_cred,
+                          basis_drift, carried_external, current_review, inputs_answer, live_materials, material_state, next_step, update_documents_step)
 from flow.state import (CONTRACT, CORE_DIR, DESIGN_REFERENCE, FlowError, STORY, STORY_CONTRACT, blueprint_exists, file_sha256,
                         system_requirement, load, log, now, registration_drift, round_gates, save, sync_answers)
 
@@ -356,16 +358,6 @@ def _review_new_since(records: list[tuple[str, dict]], review_inputs: list[dict]
     seen = next(({_review_identity(e) for e in rec["review_inputs"]} for _, rec in reversed(records)
                  if rec.get("status") == "closed" and rec.get("kind") != "story_baseline" and rec.get("review_inputs") is not None), set())
     return [e for e in review_inputs if _review_identity(e) not in seen]
-
-
-_SHA64 = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$")
-
-
-def _norm_sha64(value) -> str:
-    if not isinstance(value, str):
-        return ""
-    m = _SHA64.match(value.strip())
-    return m.group(1).lower() if m else ""
 
 
 def _resolve_base(feature_root: Path, contract: dict, item: str, want_sha: str, want_path: str, src_note: str) -> tuple[Path, str, str] | None:
@@ -1628,159 +1620,6 @@ def record_story_registration(feature_root: Path, review: dict | None) -> str | 
     return rid
 
 
-#: 逐件发布基线取自主体的本地件：系统交付项 → 需求目录相对路径
-PUBLISHED_LOCAL = {"AR-design.md": "/".join(STORY), "design-review.md": "blueprint/component-blueprint.review.md"}
-
-
-def _pending_carries(feature_root: Path, rec: dict) -> list[dict]:
-    """prepare 快照里待承接的系统交付件：已由前轮有效 documents 承接且同摘要/同凭据的不重复列待承接。"""
-    def _unsettled(e: dict) -> bool:
-        if not (e.get("system_item") in PUBLISHED_LOCAL and e.get("path") and e.get("status") in ("fetched", "same") and e.get("sha256")):
-            return False
-        proof = _carried_proof(feature_root, str(e["system_item"]), allow_open=True)
-        return not (proof and proof[2].get("sha256") == e["sha256"] and str(proof[2].get("review_credential") or "") == str(e.get("review_credential") or ""))
-    return [e for e in rec.get("review_inputs") or [] if _unsettled(e)]
-
-
-def _current_review(feature_root: Path, project_root: Path, previous_valid: bool = False) -> dict:
-    """当前 Story 的审查结果（只读）：`previous_valid` 仅用于 close 内部只读预览开轮前有效比较轮。"""
-    node = shutil.which("node")
-    if node is None:
-        raise FlowError("找不到 node：收口前核「这份评审输入有没有随当前 Story 登记」要跑 story-build review --action check")
-    cmd = [node, str(CORE_DIR / "story-build.mjs"), "review", "--action", "check",
-           "--feature", feature_root.name, "--project-root", str(project_root), *(["--previous-valid"] if previous_valid else [])]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
-    rows = [line for line in (proc.stdout or "").splitlines() if line.startswith("{")]
-    try:
-        out = json.loads(rows[-1]) if rows else None
-    except ValueError:
-        out = None
-    if proc.returncode not in (0, 1) or not isinstance(out, dict):
-        raise FlowError(f"核当前 Story 的审查结果没有正常返回（退出码 {proc.returncode}），无法确认本轮登记："
-                        "这是运行环境或工具问题，不是业务稿的问题；修好后重跑收口。原始输出：\n"
-                        + "\n".join(x.strip() for x in (proc.stdout, proc.stderr) if x and x.strip()))
-    return out
-
-
-def _strict_cred(d: dict) -> tuple[bool, str | None]:
-    """严格提取回稿凭据：任一凭据键出现非字符串即拒收，与 review-object.mjs 同口径。"""
-    val = None
-    for k in ("review_credential", "return_id", "revision_id", "version_id"):
-        v = d.get(k)
-        if v is None:
-            continue
-        if not isinstance(v, str):
-            return False, None
-        if val is None and v.strip():
-            val = v.strip()
-    return True, val
-
-
-def _before_evidence_detail(feature_root: Path, rec: dict, entry: dict, *, original_sha: str | None = None) -> tuple[bool, str]:
-    """以本轮 before/ 的原件与固定批次回执核同一系统件、严格 UTF-8、完整 64 位摘要、字段类型与回稿凭据（与 review-object.mjs 同口径）。"""
-    mirror, path, item = str((rec.get("mirror") or {}).get("path") or ""), entry.get("path"), entry.get("system_item")
-    sha, r_want = _norm_sha64(entry.get("sha256")), _norm_sha64(entry.get("receipt_sha256"))
-    want_ok, want_cred = _strict_cred(entry)
-    if not mirror or not isinstance(path, str) or not path or not isinstance(item, str) or not item or not sha or not r_want or not want_ok:
-        return False, "批次回执字段或摘要不完整"
-    before = feature_root / Path(*mirror.split("/"))
-    r_rel = str(entry.get("receipt") or f"{entry.get('batch') or Path(*path.split('/')).parent.as_posix()}/.receipt.json")
-    receipt = before / Path(*r_rel.split("/"))
-    orig_sha = original_sha if original_sha is not None else file_sha256(before / Path(*path.split("/")))
-    if not before.is_dir() or orig_sha != sha or file_sha256(receipt) != r_want:
-        return False, "批次回执缺失或与固定摘要不一致"
-    try:
-        doc = json.loads(receipt.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        return False, f"批次回执解析失败（{exc}）"
-    if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
-        return False, "批次回执结构无效（缺少 items 列表）"
-    for i in doc["items"]:
-        if (isinstance(i, dict) and isinstance(i.get("saved"), str) and i["saved"] == path
-                and isinstance(i.get("name"), str) and i["name"] == item and _norm_sha64(i.get("sha256")) == sha):
-            ic_ok, ic_val = _strict_cred(i)
-            if ic_ok and ic_val == want_cred:
-                return True, ""
-    return False, "批次回执中未匹配到同一系统件、完整摘要与回稿凭据"
-
-
-def _before_evidence(feature_root: Path, rec: dict, entry: dict) -> bool:
-    return _before_evidence_detail(feature_root, rec, entry)[0]
-
-
-def _before_evidence_problem(feature_root: Path, rec: dict, entry: dict) -> str | None:
-    """本轮 before/ 的原件（系统件另加批次回执）能否证出这一件：核过 None。
-
-    核不过时按「原件是否还在」与「回执对不对得上」分别报原因：prepare 时就缺原件、随后把快照移走，
-    和原件在但批次回执缺失或摘要不合，是两种缺口。本地件没有系统回执，before 原件就是它这一轮的身份。
-    """
-    mirror = str((rec.get("mirror") or {}).get("path") or "")
-    path = str(entry.get("path") or "")
-    original = feature_root / Path(*mirror.split("/")) / Path(*path.split("/"))
-    orig_sha = file_sha256(original) if mirror else None
-    if not mirror or orig_sha != _norm_sha64(entry.get("sha256")):
-        return f"本轮 before/ 里找不到与 prepare 固定摘要一致的这一件原件（{mirror or '没有快照'}/{path}）：prepare 时就缺了原件，或随后把快照移走/改动了，评审输入的身份核不了"
-    if entry.get("system_item"):
-        ok, detail = _before_evidence_detail(feature_root, rec, entry, original_sha=orig_sha)
-        if not ok:
-            return f"本轮 before/ 里这一件的原件在，但{detail}（{mirror}/{path}）：系统件的身份核不了"
-    return None
-
-
-def _carried_proof(feature_root: Path, name: str, allow_open: bool = False) -> tuple[str, str, dict] | None:
-    """最近有效 documents 承接轮（跳过无变化复用与成文基准，不让较新 materials 轮顶替）的逐件证明。"""
-    contract, local_rel = load(feature_root) or {}, PUBLISHED_LOCAL.get(name)
-    if (not allow_open and (contract.get("update") or {}).get("open")) or local_rel is None:
-        return None
-    current_sha = file_sha256(feature_root / Path(*local_rel.split("/")))
-    closed_rounds = [(rid, rec) for rid, rec in _records(feature_root)
-                     if rec.get("status") == "closed" and rec.get("requested_result") == "documents"
-                     and rec.get("kind") != "story_baseline" and rec.get("no_change_reused") is not True]
-    if current_sha is None or not closed_rounds:
-        return None
-    rid, rec = closed_rounds[-1]
-    reviewed = rec.get("registered_review") or {}
-    events = [at for at in (moment((contract.get("archived") or {}).get("at")),
-                            moment((contract.get("archived") or {}).get("restored_at")),
-                            moment((contract.get("restored") or {}).get("at"))) if at]
-    closed = moment(rec.get("closed_at"))
-    entry = next((e for e in rec.get("review_inputs") or []
-                  if e.get("system_item") == name and e.get("status") in ("fetched", "same")
-                  and e.get("digest") and e.get("path")), None)
-    if (not str(rec.get("registered_material_key") or "") or str(reviewed.get("result") or "") not in ("pass", "warn")
-            or closed is None or (events and closed <= max(events)) or not entry
-            or ((rec.get("owned_after") or {}).get(local_rel) != current_sha and name != "design-review.md")
-            or not _before_evidence(feature_root, rec, entry)
-            or file_sha256(feature_root / Path(*str(entry["path"]).split("/"))) != _norm_sha64(entry.get("sha256"))):
-        return None
-    if name == "design-review.md":
-        proj = entry.get("projection") or {}
-        if not proj.get("sha256") or proj.get("path") != str(local_rel) or current_sha != proj["sha256"]:
-            return None
-    return str(entry["digest"]), f"update {rid} 已承接受件（{entry.get('path')}）", entry
-
-
-def carried_external(feature_root: Path, name: str) -> tuple[str, str] | None:
-    """最近有效 documents 承接轮的逐件外部摘要与来源。"""
-    proof = _carried_proof(feature_root, name, allow_open=False)
-    return (proof[0], proof[1]) if proof is not None else None
-
-
-def materials_since_registration(feature_root: Path, contract: dict) -> str | None:
-    """成文登记之后材料有没有再变：登记时记下的材料索引摘要不等于现在的，返回原因；没变返回 None。
-
-    本轮来的新材料无论设计采用与否，都要经过一次按当前材料的成文登记（作者据它判断采不采用、Story 要不要改），
-    documents 收口才算这一轮承接了它。采用关系与需求条目的变化由成文依据里的设计采用来源另核。
-    """
-    try:
-        live = registry.build(feature_root)
-    except registry.MaterialError as exc:
-        raise FlowError(str(exc)) from exc
-    if live.get("digest") != (contract.get("story_basis") or {}).get("materials_digest"):
-        return "成文登记之后材料又变了，登记的还是变化之前的那一版"
-    return None
-
-
 def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> dict:
     """收口这一轮：**绑定说明、记下此刻的文件摘要、留一份可比的正文**。
 
@@ -1817,73 +1656,12 @@ def cmd_update_close(feature_root: Path, feature: str, project_root: Path) -> di
     if result == "materials" and touched:
         raise FlowError(f"这一轮登记的请求是 materials，却改了已有人读件 {'、'.join(touched)}，不收口："
                         "已有 Story 受影响的是 documents——`update --action prepare --result documents` 改记终点，按 documents 收口")
-    if result == "documents" and contract.get("status") == "story_written":
-        stale = materials_since_registration(feature_root, contract)
-        if stale:
-            raise FlowError(f"{stale}，不收口：按新材料判断设计要不要同步（采用的来源在蓝图需求条目里改）、Story 要不要改，"
-                            "`story-build review --action prepare` 定稿并重新独立审查，再跑 `story_flow.py story` 重新登记")
-    if result == "documents" and (feature_root / Path(*STORY)).is_file():
-        registered_before = (load(root / "before") or {}).get("status") == "story_written"
-        if contract.get("status") != "story_written":
-            if registered_before or touched:
-                raise FlowError("story 这一轮改过或登记作废了，还没按当前内容重新登记，不收口："
-                                "先 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）并重新独立审查，"
-                                "审查通过后跑 `story_flow.py story` 重新登记")
-        else:
-            drift = registration_drift(feature_root, contract) + basis_drift(feature_root, contract)
-            if drift:
-                raise FlowError(f"story 与当前依据不同步（needs_sync：{'、'.join(drift)}），不收口："
-                                "新设计已接受而稿未同步的，按当前蓝图改稿，`story-build review --action prepare` 定稿并重新独立审查，"
-                                "审查通过后跑 `story_flow.py story` 重新登记")
-
-    # 收口前核本轮登记：有 Story、documents 且含待承接系统交付件时，本轮登记键要与当前可消费的报告键一致，
-    # 且已登记的本地 Story 仍是现在这一份；缺登记或键已变都不由 close 补发承接资格。
-    pending_carries = _pending_carries(feature_root, rec) if result == "documents" and (feature_root / Path(*STORY)).is_file() else []
-    if pending_carries:
-        key = str(rec.get("registered_material_key") or "")
-        registered = (rec.get("owned_after") or {}).get("/".join(STORY))
-        current_story = file_sha256(feature_root / Path(*STORY))
-        review = _current_review(feature_root, project_root)
-        consumable = str(review.get("result") or "") in ("pass", "warn", "unreviewed") and str(review.get("material_key") or "")
-        why = ""
-        if not key:
-            why = "（本轮没有成文登记记下的登记键）"
-        elif not consumable:
-            why = f"（当前审查结果 {review.get('result')} 不可消费：按本轮原件和说明复核后再登记）"
-        elif str(review.get("material_key")) != key:
-            why = "（当前可消费的报告键与登记时的不一致：改过 notes 或输入后要重新运行 story 登记）"
-        elif not registered or registered != current_story:
-            why = "（当前 Story 不是本轮登记的那一版：重新定稿、复核并登记）"
-        if why:
-            raise FlowError("这份评审输入还没随当前 Story 登记。按本轮原件和说明定稿、复核，再运行 story 登记后收口" + why)
-
-    # 真正无变化复用：Story/材料/蓝图均未变、无待承接或新评审输入且本轮未另做登记时，须核对前轮有效成文登记键并用 --previous-valid 只读预检
     no_change_reused, reused_key = False, None
-    comp, mats = rec.get("comparison") or {}, rec.get("materials") or {}
-    prev_key = str(contract.get("review_material_key") or "") or next(
-        (str(r.get("registered_material_key") or r.get("reused_material_key") or "")
-         for _, r in reversed(records) if r.get("status") == "closed" and r.get("kind") != "story_baseline"
-         and (r.get("registered_material_key") or r.get("reused_material_key"))), "")
-    if (result == "documents" and (feature_root / Path(*STORY)).is_file() and contract.get("status") == "story_written"
-            and not touched and not rec.get("registered_material_key") and not pending_carries and not rec.get("review_new_count")
-            and not rec.get("answers") and comp.get("complete") is True
-            and not any(comp.get(k) for k in ("added", "modified", "removed"))
-            and not mats.get("imported") and not mats.get("changed") and not rec.get("unreadable")
-            and (prev_key or (feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() or rec.get("review_inputs"))):
-        if not prev_key:
-            raise FlowError("前轮审查未绑定有效成文登记键，不能无变化复用：按当前依据运行 `story_flow.py story` 完成登记后再收口")
-        preview = _current_review(feature_root, project_root, previous_valid=True)
-        if str(preview.get("result") or "") not in ("pass", "warn", "unreviewed") or str(preview.get("material_key") or "") != prev_key:
-            raise FlowError(f"无变化复用的前轮审查预检未通过（{preview.get('result')}：{preview.get('detail', '')}，"
-                            "或材料键与前次登记键不一致），不能沿用原登记：按当前依据重新 `story-build review --action prepare` 并运行 `story_flow.py story` 登记后再收口")
-        no_change_reused, reused_key = True, prev_key
-    elif (result == "documents" and (feature_root / Path(*STORY)).is_file() and contract.get("status") == "story_written"
-          and not pending_carries and ((feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() or contract.get("review_material_key"))):
-        cur_rev = _current_review(feature_root, project_root)
-        reg_key = str(rec.get("registered_material_key") or contract.get("review_material_key") or "")
-        if str(cur_rev.get("result") or "") not in ("pass", "warn", "unreviewed") or (reg_key and str(cur_rev.get("material_key") or "") != reg_key):
-            raise FlowError(f"当前独立审查不可消费（{cur_rev.get('result')}：{cur_rev.get('detail', '')}），不能收口："
-                            "按当前依据重新 `story-build review --action prepare` 复核并运行 `story_flow.py story` 登记后再收口")
+    if result == "documents":
+        step, no_change_reused, reused_key = update_documents_step(
+            feature_root, contract, rec, records=records, project_root=project_root, strict=True, closing=True)
+        if step:
+            raise FlowError(f"当前独立审查不可消费（figure_pending）：{step[1]}" if step[0] == "finish_reading" else step[1])
 
     record_owned_after(feature_root)
     rec = dict(_records(feature_root))[rid]

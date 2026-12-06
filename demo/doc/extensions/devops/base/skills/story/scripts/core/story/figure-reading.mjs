@@ -85,22 +85,33 @@ function currentInputs(featureRoot, id) {
   return { inputs: { source, svg, resources }, contents: { source: text ?? '' }, problems };
 }
 
-const requestBody = (id, inputs) => ({ version: 1, id, method: METHOD, inputs, checks: CHECKS });
+const requestBody = (id, inputs, creator = '') => ({
+  version: 1, id, method: METHOD, ...(creator ? { creator } : {}), inputs, checks: CHECKS,
+});
 const requestId = body => sha(JSON.stringify(body)).slice(0, 16);
 
 /**
- * 生成这张图的验收请求。请求只由输入决定：同样的输入得到同一个请求，不重写文件。`contents` 是交给审查者的图源原文。
+ * 生成这张图的验收请求。请求只由输入与制作者引用决定：同样的输入与制作者得到同一个请求，不重写文件。`contents` 是交给审查者的图源原文。
  *
  * @returns {{problems: string[], request?: object, written?: boolean, contents?: object}}
  */
-export function readingRequest(featureRoot, id) {
+export function readingRequest(featureRoot, id, { creator = '' } = {}) {
   const dir = readingDir(featureRoot, id);
   const { inputs, contents, problems } = currentInputs(featureRoot, id);
   if (problems.length) return { problems };
-  const body = requestBody(id, inputs);
+  const file = path.join(dir, 'request.json');
+  const prev = readJson(file);
+  const prevValid = prev?.version === 1 && prev?.method === METHOD && (() => {
+    const { request_id: cid, ...b } = prev;
+    return cid === requestId(b) && JSON.stringify(prev.inputs) === JSON.stringify(inputs);
+  })();
+  const effectiveCreator = String(creator ?? '').trim() || (prevValid ? String(prev.creator ?? '').trim() : '');
+  if (!effectiveCreator) {
+    return { problems: ['缺少 SVG 制作者引用（--creator）：请传 `--creator <制作者或制作会话引用>` 以生成绑定请求并供独立图审隔离核对'] };
+  }
+  const body = requestBody(id, inputs, effectiveCreator);
   const request = { ...body, request_id: requestId(body) };
   const text = `${JSON.stringify(request, null, 2)}\n`;
-  const file = path.join(dir, 'request.json');
   const written = !fs.existsSync(file) || fs.readFileSync(file, 'utf-8') !== text;
   if (written) {
     fs.mkdirSync(dir, { recursive: true });
@@ -109,7 +120,7 @@ export function readingRequest(featureRoot, id) {
   return { problems: [], request, written, contents };
 }
 
-const REQUEST_AGAIN = id => `\`view --mode review-request --id ${id}\``;
+const REQUEST_AGAIN = (id, bind = false) => `\`view --mode review-request --id ${id}${bind ? ' --creator <制作者或制作会话引用>' : ''}\``;
 
 /**
  * 这张图的验收到哪一步了（只读）：`ready` 才能显示 SVG。`reason` 给出这一状态下最小的恢复动作，
@@ -120,28 +131,32 @@ const REQUEST_AGAIN = id => `\`view --mode review-request --id ${id}\``;
 export function readingState(featureRoot, id) {
   const dir = readingDir(featureRoot, id);
   const request = readJson(path.join(dir, 'request.json'));
-  if (request === undefined) return { state: 'no-request', reason: `还没有验收请求：跑 ${REQUEST_AGAIN(id)}，交独立审查` };
+  if (request === undefined) return { state: 'no-request', reason: `还没有验收请求：跑 ${REQUEST_AGAIN(id, true)}，交独立审查` };
   if (request?.version !== 1 || request?.method !== METHOD) {
     return { state: 'invalid', reason: `request.json 是 ${request?.method ?? '认不出的'} 合同，本版是同图增强 ${METHOD}`
       + '：旧补充图的请求与报告不能当这张图的验收，按当前图源与 SVG '
-      + `跑 ${REQUEST_AGAIN(id)} 重新生成请求交独立审查（旧证据留在原处）` };
+      + `跑 ${REQUEST_AGAIN(id, true)} 重新生成请求交独立审查（旧证据留在原处）` };
   }
   const { request_id: claimed, ...body } = request;
   if (claimed !== requestId(body)) {
     return { state: 'invalid', reason: 'request.json 的内容与它自己的 request_id 对不上（请求被改过）：'
-      + `跑 ${REQUEST_AGAIN(id)} 按当前输入重新生成，交独立审查` };
+      + `跑 ${REQUEST_AGAIN(id, true)} 按当前输入重新生成，交独立审查` };
+  }
+  const creator = String(request.creator ?? '').trim();
+  if (!creator) {
+    return { state: 'invalid', reason: `request.json 缺少 SVG 制作者引用（creator）：按当前图源与 SVG 重跑 ${REQUEST_AGAIN(id, true)}` };
   }
   const { inputs, problems } = currentInputs(featureRoot, id);
-  if (problems.length || claimed !== requestId(requestBody(id, inputs))) {
+  if (problems.length || claimed !== requestId(requestBody(id, inputs, creator))) {
     return { state: 'stale', reason: `请求绑定的图源、SVG 或资源已经变了${problems.length ? `（${problems.join('；')}）` : ''}：`
-      + `跑 ${REQUEST_AGAIN(id)} 生成新请求，交独立审查` };
+      + `跑 ${REQUEST_AGAIN(id, true)} 生成新请求，交独立审查` };
   }
   const report = readJson(path.join(dir, 'report.json'));
   if (report === undefined) {
     return { state: 'no-report', reason: `请求 ${request.request_id} 还没有独立审查报告 report.json：输入没变，`
       + `跑 ${REQUEST_AGAIN(id)} 取任务（请求不变），交独立审查后把回复原样存下` };
   }
-  const bad = reportProblems(report, request.request_id);
+  const bad = reportProblems(report, request.request_id, creator);
   if (bad.invalid.length) {
     return { state: 'invalid', reason: `report.json 不成立：${bad.invalid.join('；')}——请求还有效，向独立审查者取回`
       + '这一请求的合规原始回复原样存下，不重建输入，作者不改结论' };
@@ -155,10 +170,14 @@ export function readingState(featureRoot, id) {
 }
 
 /** 报告的结构与结论：invalid 是报告本身不成立，failed 是审查判了问题，open 是没核完。 */
-function reportProblems(report, requestIdNow) {
+function reportProblems(report, requestIdNow, creator = '') {
   const out = { invalid: [], failed: [], open: [] };
   if (report?.request_id !== requestIdNow) out.invalid.push(`它审的是请求 ${report?.request_id ?? '（没写）'}，不是当前的 ${requestIdNow}`);
-  if (!String(report?.executor ?? '').trim()) out.invalid.push('executor 没写宿主返回的独立执行或会话引用');
+  const exec = String(report?.executor ?? '').trim();
+  if (!exec) out.invalid.push('executor 没写宿主返回的独立执行或会话引用');
+  else if (creator && exec.toLowerCase() === creator.toLowerCase()) {
+    out.invalid.push(`图审 executor（${exec}）与制作者（${creator}）相同——制作与签收必须隔离，交另一独立执行体或会话重审`);
+  }
   for (const key of ['checks', 'blocking_findings', 'advisories', 'unreviewed']) {
     if (!Array.isArray(report?.[key])) out.invalid.push(`${key} 不是列表`);
   }
@@ -218,7 +237,7 @@ export function reviewTask(projectRoot, featureRoot, { request, contents }) {
       + '"checks": [{"id","verdict","evidence"}], "blocking_findings": [], "advisories": [], "unreviewed": []}',
     '【作者收尾】',
     `1. 把审查者返回的 JSON 原样存为 ${fromRoot(`AR/story-src/figures/${id}.reading/report.json`)}，只把 executor 填成宿主返回的`
-      + '这次审查执行或会话引用，其余一字不改；',
+      + '这次审查执行或会话引用（须与制作者隔离，同制作者/同会话回件将被拒收），其余一字不改；',
     // 入口按工程配置的扩展目录取，与核心归档同一解析；参数逐个按宿主 shell 引好，照抄即可跑
     `2. 跑 \`node ${shellArg(path.join(baseRoot(projectRoot), 'skills', 'story', 'scripts', 'core', 'story-build.mjs'))} `
       + `view --mode review-check --id ${id} --feature ${shellArg(path.basename(featureRoot))} --project-root ${shellArg(projectRoot)}\` 核对。`,

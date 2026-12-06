@@ -12,7 +12,7 @@
 | `run_verifier_for_repair` | 读取当前回执的 `NEXT:`，按其中的请求对当前对象做阶段诊断或复核。出现需本阶段修复的发现时，修齐承担该义务的契约或方案，完整重跑当前阶段 harness，再按新回执对修订对象派审、核验并收口。全程沿用已冻结的 CU 范围。初始化时内联文字用 `--requirement`，需求文件用 `--requirement-file`；阶段内修复保留原范围，禁止回调 `--prepare-run` 或以 `--overwrite` 覆写候选 |
 | `fill_receipt_then_sync_closure` | 当前审查证据已可复用，不重派：按 NEXT 跑 `check-receipt` 或 `harness-runner.ts --sync-closure` 收口 |
 | `fix_verifier_findings_then_rerun_harness` | 按下面的处置表修本职责必修项，再按 NEXT 重跑 harness，取新请求复验 |
-| `phase_closed_wait_user` | 本阶段已闭环；按「现在能不能完成」查当前处置，授权覆盖后续阶段时沿原生请求链继续 |
+| `phase_closed_wait_user` | 本阶段已闭环；按「现在能不能完成」查当前处置，双正文须先闭环 Spec（含已发布匹配 `facts.md` 的有效物证）再进 Plan，其余授权沿原生请求链继续 |
 
 请求与报告路径均由 summary 与原生 `verifier.report_path` / `verifier.verdict` 给，不自拼 subject、不复用旧轮文件。`check-receipt` 校验并收口，回执与物证由原生生成，父作者不手写 summary 或回执，之后核 `verifier_subject_id` 匹配且 `readiness_signals` 无 `semantic_not_reverified`。格式不合或判据缺失按 `NEXT:` 重投同一 request；备注写 `<阶段>/notes.md`。
 
@@ -46,4 +46,4 @@ node <ext>/devops/base/hooks/shared/framework-access.mjs --project-root . --acti
 | `release_blocking` 非空、`completion_eligible: true` | 可以普通完成，不能说发布通过；交付说明照实披露 |
 | `disclosed` | 允许披露的残差，写进交付说明，不改签原质量结论 |
 
-完整 interactive 交付由原生同一完成协调器沿 attended run 的运行身份、范围与完成合同接续；单独的 Spec / Plan 请求只完成本阶段，不为它新建 run、不默认启动 Coding。
+完整 interactive 交付由原生同一完成协调器沿 attended run 的运行身份、范围与完成合同接续；单独及空链 `spec` / `plan` 独立阶段请求只按 `--freeze-scope`、各自独核与 `disposition --phases <按顺序>` 完成本阶段，不为它新建 run、不默认启动 Coding。

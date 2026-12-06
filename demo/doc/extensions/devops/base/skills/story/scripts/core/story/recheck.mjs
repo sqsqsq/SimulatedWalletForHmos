@@ -52,7 +52,7 @@ export function recheckItems(ctx, plan, storyText) {
     ...(plan?.rechecks ?? [])
       .map(r => item('骨架待核', r.at ? `${r.chapter}·${r.at}` : r.chapter, r.text, '在正文或当前设计里有去向')),
     ...storyDiagrams(storyText).map(where => item('图', where, '',
-      '图前短导读与图后图外例外在不在，图前声称覆盖的去向图里有没有；再按 reference/svg.md「值不值得做」核图义并决定是否制作同图增强 SVG')),
+      '图前短导读与图后图外例外在不在，图前声称覆盖的去向图里有没有')),
   ];
 }
 

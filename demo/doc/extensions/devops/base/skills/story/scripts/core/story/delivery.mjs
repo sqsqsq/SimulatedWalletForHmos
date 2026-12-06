@@ -3,10 +3,22 @@
  *
  * 按**动作**分而不按文件在不在推断阶段：登记前跑的是普通 check，那时独立审查还没发生。
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { isSystemRequirement, readJson } from './context.mjs';
 import { basisDriftProblems, designSource, designStatusLines } from './design-source.mjs';
 import { reviewResult } from './independent-review.mjs';
-import { readingWork } from './figure-view.mjs';
+import { canonicalStoryBytes, readingWork } from './figure-view.mjs';
+
+const CONTRACT_URL = new URL('../../../contracts/story-chapters.json', import.meta.url);
+
+function deliveryOptions(ctx, remote) {
+  const opts = (ctx.contract ?? readJson(CONTRACT_URL, null))?.delivery_options;
+  if (!Array.isArray(opts) || !opts.length) {
+    throw new Error('contracts/story-chapters.json：delivery_options 缺失或为空，无法生成交付选项');
+  }
+  return opts.filter(o => remote || !o.remote_only);
+}
 
 /**
  * 交付门通过之后往哪走 —— 已有明确授权按其范围继续，没指定后续目标才问；打印这一问的选项，**不替人选**。
@@ -16,24 +28,25 @@ import { readingWork } from './figure-view.mjs';
  * 这是脚本给的确定性文本，与 `story_flow.py status` 同一口径。
  */
 export function deliveryNextSteps(ctx) {
-  // 已开始的同图增强没做完：交付门照样通过，下一步先把本轮这份工作做完，做完再问人
   const work = readingWork(ctx.featureRoot);
-  if (!work.complete) {
-    return ['', `[story-build check] 交付门通过。已开始的同图增强还没做完，这是本轮工作，先做完：${work.next}`,
-      '做完后再跑一次交付门，按它给的停等问人。', ''].join('\n');
-  }
   const remote = readJson(ctx.flowPath, null) !== null && isSystemRequirement(ctx.args.feature);
-  const rows = [
-    ...(remote ? ['  - 送审：把这份需求送到需求系统，评审人在那里表态'] : []),
-    '  - 完整设计交接：把已准入的设计准备成可施工的施工单位，不开始施工',
-    '  - 实现方案：设计准备之后为每个施工单位完成 Spec 与 Plan，止于 Plan、不进入 Coding',
-    '  - 完整实现：在授权范围内从设计准备一直推进到开发完成',
-    '  - 暂不推进：停在这里，之后可以接着做',
-  ];
+  const storyPath = ctx.storyPath ?? path.join(ctx.featureRoot, 'AR', 'story.md');
+  const canon = fs.existsSync(storyPath) ? canonicalStoryBytes(ctx.featureRoot) : null;
+  const svgActive = Boolean(canon && !canon.problems.length && canon.bytes && !fs.readFileSync(storyPath).equals(canon.bytes));
+  const reqFile = ctx.projectRoot ? path.relative(ctx.projectRoot, storyPath).replace(/\\/g, '/') : `doc/features/${ctx.args.feature}/AR/story.md`;
+  const baseCmd = `npx ts-node scripts/goal-mode-entry.ts --project-root <根> --framework-root <根>/framework --feature <FID> --prepare-scope --completion-target request`;
+  const scopeLines = svgActive
+    ? ['  施工路径前置（SVG 阅读视图仍激活，AR/story.md 磁盘物理字节与已登记归一字节不一致；暂缓给出可执行 `--prepare-scope` 命令，只送审或暂不推进照常）：',
+       `  先执行 \`story-build view --mode mermaid --feature ${ctx.args.feature}\` 恢复正式 Mermaid 字节，再重跑 \`story-build check --deliver --feature ${ctx.args.feature}\` 核登记身份与字节。`]
+    : [`  施工范围准备（在 \`framework/harness\` 执行，\`--requirement-file\` 用已登记 \`${reqFile}\`）：`,
+       `  - 实现方案（双正文）：\`${baseCmd} --requested-phases spec,plan --requested-results spec.md --requested-results plan.md --requirement-file ${reqFile}\``,
+       '  - 单篇只传对应阶段与文件名（`--requested-phases spec --requested-results spec.md` 或 `--requested-phases plan --requested-results plan.md`）；typed-only 只传原生机器目标名。'];
   return ['', '[story-build check] 交付门通过。已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择（停等表）：', '',
-    ...rows, ...(remote ? [] : ['  （本地单没有送审）']),
+    ...deliveryOptions(ctx, remote).map(o => `  - ${o.label}：${o.desc}`), ...(remote ? [] : ['  （本地单没有送审）']),
     '  - 提出修改意见或补充新业务决定：转入 /story update 先修订蓝图再同步 Story（不手写人答或自建笔记冒充；规则见 phases/design.md「五、独立审查、登记与交付」）',
-    '  选定之后怎么执行见 phases/design.md「六、交付门之后：施工单位设计准备与 Spec/Plan」。', ''].join('\n');
+    '  选定之后怎么执行见 phases/design.md「六、交付门之后：施工单位设计准备与 Spec/Plan」。',
+    ...scopeLines,
+    ...(work.complete ? [] : ['', `阅读提示：另有未点名的本地同图增强未收尾（${work.next}）；不阻断当前交付，可按需补齐或切回 Mermaid。`]), ''].join('\n');
 }
 
 /**

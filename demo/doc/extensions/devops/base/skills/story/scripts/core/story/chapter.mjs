@@ -19,7 +19,6 @@ import { scanBrokenImages, scanLanguageRedline, scanLocalPaths } from './languag
 import { chapterImageProblems, diagramsOf, diagramTopic } from './images.mjs';
 import { sectionGuidance } from './writing-plan.mjs';
 import { recheckItems, recheckRows } from './recheck.mjs';
-import { readingWork } from './figure-view.mjs';
 import { baseRoot, relDisplay } from '../../../../../hooks/shared/paths.mjs';
 
 /** 画图围栏内部挖空之后的正文 —— 上游图中的节点名不按仓内工作编号拦截。 */
@@ -120,7 +119,6 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
   const storyRel = relFromFeature(ctx, ctx.storyPath);
   const planRel = relFromFeature(ctx, ctx.templatePath);
   const guide = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'phases', 'story-write.md'));
-  const svgRef = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'reference', 'svg.md'));
   const flowRel = relDisplay(ctx.projectRoot, path.join(path.dirname(ctx.scriptPath), 'story_flow.py'));
   const design = designInput(ctx);
   const originals = (docs ?? sourceStatus(ctx).docs).map(d => d.rel).join('、');
@@ -128,8 +126,8 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
   const basis = [];
   const carried = [];
   if (plan?.problems.length) {
-    rows.push(`NEXT: 先写整篇写作设计 ${planRel}——30–50 行表达与映射卡，一级章沿合同，只登记关键小节的载体/拟增强图、上游图承接与蓝图地址映射（不要求逐章预写）；`
-      + '先定读者最易选错的去向，再看现有图表是否已讲清（图表达关系、表答条件、短句或列表补单一事实，同一事实由一个主载体负责），写阅读主线与关键小节映射；写完重跑'
+    rows.push(`NEXT: 按需写整篇映射卡 ${planRel}（仅含 \`## 骨架\`，一级章沿合同，按需登记关键小节载体、可选方案协作视图、上游图承接与蓝图地址映射，不要求预写全部十章或各章叙事）；`
+      + '先定读者最易选错的去向与主载体（图表达关系、表答条件、短句或列表补单一事实），写完重跑'
       + ` node ${shellArg(ctx.scriptPath)} skeleton --feature ${shellArg(ctx.args.feature)}`
       + ` --project-root ${shellArg(ctx.projectRoot)}`);
     rows.push(`INPUT: ${planRel}；${design}；材料 ${originals}；需求分析 `
@@ -150,12 +148,10 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
     basis.push(...chapterBasis(ctx, plan, chId));
     carried.push(...carryRows(ctx, plan, chId));
   } else {
-    const work = readingWork(ctx.featureRoot);
     rows.push('NEXT: 十章均已写完——回看：核一级章沿合同、小节标题清晰可定位、图前短导读且图后只补图外例外、移走其他段重复叙事，沿「条件→行为→中间态→恢复→验收」核齐同一已定条件在受影响的正文、图和验收中的落点，'
       + '并逐条处置下面的回看清单（已有设计明确而稿件漏写的直接改 `AR/story.md`，依据确实互斥或设计缺口回蓝图负责方，附录投影源改在负责的蓝图，映射卡错了同步改映射卡；想再看一次再跑 skeleton）；'
-      + `图源写定后逐张按 ${svgRef}「值不值得做」核图义并决定是否制作同图增强 SVG，值得做就在本轮定稿前过独审，原图已清楚就保留（零已开图审工作不等于已判断全部图）`
-      + (work.complete ? '' : `（已开始的还没做完：${work.next}）`)
-      + `；处置完跑不带 \`--draft\` 的 \`story-build check\` 与定稿准备（\`story-build review --action prepare --reader task|unavailable\`），审查通过后再跑 python ${shellArg(flowRel)} story`
+      + '图一律交正式 Mermaid 给独立首审，是否需要同图增强 SVG 由独立读者在报告第 3 行 `enhance_figures` 点名决定（首审前不自行预选）；'
+      + `处置完跑不带 \`--draft\` 的 \`story-build check\` 与定稿准备（\`story-build review --action prepare --reader task|unavailable\`），审查通过后再跑 python ${shellArg(flowRel)} story`
       + ` --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)}`);
     rows.push(`INPUT: 回看清单（本输出下方）；当前 ${storyRel} 全文；写作设计 ${planRel}；${design}；材料 ${originals}；来源初筛 `
       + `${relFromFeature(ctx, path.join(ctx.srcDir, 'init-analysis.md'))}；方法见 ${guide} 的「六、回看」`);

@@ -75,6 +75,15 @@ function inspect(featureRoot, rawOverride = undefined) {
   return { raw, lines, blocks, problems };
 }
 
+/** 纯只读提取正式稿中已登记的 Mermaid 图块（`id`、1-based 起始行、`source`），不写盘。 */
+export function formalFigures(storyText) {
+  if (!storyText) return [];
+  return markPairs(String(storyText).split(/\r?\n/), FIGURE_MARK, '图块').spans.flatMap((b) => {
+    const source = formOf(b) === 'mermaid' ? b.body.slice(1, -1).join('\n').trim() : '';
+    return source ? [{ id: b.id, line: b.from + 1, source }] : [];
+  });
+}
+
 /**
  * 纯内存还原正式 Mermaid 形态的 AR/story.md 字节与文本（零写盘）：
  * 盘上不含 `form === 'svg'` 图块时原样返回文件 Buffer；含合法 SVG 图块时按原文件换行符（CRLF/LF）与 `separateMarks`
@@ -282,12 +291,12 @@ function figureOf(featureRoot, id) {
 }
 
 /** 生成某张图的验收请求：SVG 本身立得住、图源在才发；返回请求与交给独立审查者的任务。 */
-export function reviewRequest(projectRoot, featureRoot, id) {
+export function reviewRequest(projectRoot, featureRoot, id, { creator = '' } = {}) {
   const c = figureOf(featureRoot, id);
   if (c.problems.length) return c;
   const gap = svgGap(featureRoot, id);
   if (gap) return { problems: [gap.reason] };
-  const r = readingRequest(featureRoot, id);
+  const r = readingRequest(featureRoot, id, { creator });
   return r.problems.length ? r : { ...r, task: reviewTask(projectRoot, featureRoot, r) };
 }
 

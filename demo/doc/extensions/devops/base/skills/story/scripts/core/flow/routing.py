@@ -17,11 +17,9 @@ from pathlib import Path
 
 from materials import answers, importer, meeting, registry
 
-from flow.state import (
-    CORE_DIR, FENCE_RE, FlowError, STORY_CONTRACT, blueprint_exists, closed, last_gate,
-    registration_drift, round_gates, stage_of, system_requirement)
-from flow.inputs import (
-    GAPS, POSITIONING, POSITIONING_FIELDS, read_gaps)
+from flow.state import CORE_DIR, FENCE_RE, FlowError, STORY, STORY_CONTRACT, blueprint_exists, closed, file_sha256, last_gate, load, registration_drift, round_gates, stage_of, system_requirement
+from flow.phase_facts import UPDATES, moment, update_records
+from flow.inputs import GAPS, POSITIONING, POSITIONING_FIELDS, read_gaps
 from flow.meetings import meeting_basis, refresh_problems
 from flow import asks, native
 
@@ -117,8 +115,8 @@ def pending_import_step(state: dict, feature_root: Path | None = None) -> tuple[
 #: 成文这一段的顺序，几个分支共用一句。
 STORY_STAGE_ORDER = (
     "顺序：story-build skeleton → 写映射卡 → 直接在 AR/story.md 替换待写章 → 随时 story-build project 同步与 check --draft 增量检查 → "
-    "回看并按 `reference/svg.md` 判同图增强 → `story-build review --action prepare --reader task|unavailable` 定稿并派审 → "
-    "核齐后重跑 prepare 接收 → `review --action check` → `story_flow.py story` 登记 → 交付门 → 交付选择")
+    "回看（交正式 Mermaid，不预选 SVG） → `story-build review --action prepare --reader task|unavailable` 定稿并派审 → "
+    "核齐后重跑 prepare 接收 → `review --action check`（若报告点名 `enhance_figures` 则按 `reference/svg.md` 单图制图与图审就绪） → `story_flow.py story` 登记 → 交付门 → 交付选择")
 
 
 def register_command(feature_root: Path, mode: str = "story") -> str:
@@ -177,11 +175,15 @@ def story_stage_step(feature_root: Path) -> tuple[str, str]:
         return ("story_chapters",
                 f"AR/story.md 还有 {left} 章带待写标记。跑 `story-build skeleton` 取当前输入，写好映射卡后直接在 `AR/story.md` 替换待写标记，"
                 "中途用 `story-build project` 同步并用 `story-build check --draft` 检查已写章节。" + STORY_STAGE_ORDER)
-    reading = reading_todo(reading_work(feature_root))
+    rev = current_review(feature_root) if (feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() else None
+    if fig := _figure_pending_step(feature_root, rev):
+        return fig
+    if str((rev or {}).get("result") or "") in ("pass", "warn", "unreviewed") and (rev or {}).get("material_key"):
+        return ("register_story",
+                f"十章均已写完，当前正式稿已获可消费审查结论（{rev['result']}）且点名图已就绪：直接跑 `{register_command(feature_root)}` 登记成文，无需重跑全文独审。")
     return ("register_story",
-            "十章均已写完。跑 `story-build skeleton` 取回看清单处置回真源，图源写定后按 `reference/svg.md` 判同图增强"
-            + (f"（已开未完：{reading}）" if reading else "") +
-            "，再用 `story-build review --action prepare --reader task|unavailable` 定稿派审，核齐后跑 "
+            "十章均已写完。跑 `story-build skeleton` 取回看清单处置回真源，再用 `story-build review --action prepare --reader task|unavailable` 定稿并交正式 Mermaid 独审"
+            "（若首审报告点名 `enhance_figures` 再按 `reference/svg.md` 制作并单图审就绪），核齐后跑 "
             f"`{register_command(feature_root)}` 登记成文。" + STORY_STAGE_ORDER)
 
 
@@ -314,7 +316,10 @@ def update_open_step(feature_root: Path, contract: dict,
     meeting_now = meeting_step(feature_root, contract) or meeting_result_step(feature_root, contract)
     if meeting_now:
         return meeting_now
-    reregister = registration_step(feature_root, contract)
+    records = update_records(feature_root)
+    rec = dict(records).get(rid) or {}
+    reregister = (design_gate(feature_root, contract) or update_documents_step(feature_root, contract, rec, records=records, manifest=manifest)[0]
+                  if rec.get("requested_result") == "documents" else registration_step(feature_root, contract))
     if reregister:
         return reregister
     return ("update_in_progress",
@@ -323,12 +328,13 @@ def update_open_step(feature_root: Path, contract: dict,
             + closed_tail(feature_root, contract, manifest))
 
 
-def _story_build_json(feature_root: Path, *args: str, allow_rc1: bool = False) -> dict | None:
+def _story_build_json(feature_root: Path, *args: str, allow_rc1: bool = False,
+                      project_root: Path | None = None, strict: bool = False) -> dict | None:
     node = shutil.which("node")
     if node is None:
         raise FlowError(f"找不到 node：跑 story-build {args[0]} 需要 node")
     proc = subprocess.run([node, str(CORE_DIR / "story-build.mjs"), *args, "--feature", feature_root.name,
-                           "--project-root", str(native.project_root_of(feature_root))],
+                           "--project-root", str(project_root or native.project_root_of(feature_root))],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     out = None
     try:
@@ -339,11 +345,28 @@ def _story_build_json(feature_root: Path, *args: str, allow_rc1: bool = False) -
             out = json.loads(rows[-1]) if rows else None
         except ValueError:
             out = None
-    if proc.returncode not in ((0, 1) if allow_rc1 else (0,)) or not isinstance(out, dict):
-        if allow_rc1:
+    if proc.returncode not in ((0, 1) if (allow_rc1 or strict) else (0,)) or not isinstance(out, dict):
+        if allow_rc1 and not strict:
             return None
-        raise FlowError(f"story-build {args[0]} 读不出来：" + (proc.stderr or proc.stdout or "").strip()[:600])
+        raw = "\n".join(x.strip() for x in (proc.stdout, proc.stderr) if x and x.strip())
+        raise FlowError(f"核当前 Story 的审查结果没有正常返回（退出码 {proc.returncode}）：{raw}" if strict else f"story-build {args[0]} 读不出来：{raw[:600]}")
     return out
+
+
+def current_review(feature_root: Path, project_root: Path | None = None,
+                   previous_valid: bool = False, strict: bool = False) -> dict:
+    """读取当前 Story 独立审查结果；`strict=True` 时执行异常直接抛出 FlowError。"""
+    return _story_build_json(feature_root, "review", "--action", "check", *(["--previous-valid"] if previous_valid else []),
+                             allow_rc1=True, project_root=project_root, strict=strict) or {}
+
+
+def _figure_pending_step(feature_root: Path, rev: dict | None = None) -> tuple[str, str] | None:
+    if rev is None and (feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file():
+        rev = current_review(feature_root)
+    if (rev or {}).get("result") != "figure_pending":
+        return None
+    return ("finish_reading", f"全文已过独立审查，但点名同图增强尚未全部图审就绪：{rev.get('detail', '')}"
+            f"——仅完成点名图 SVG 与独立图审并 `view --mode svg`，不重审全文，再跑 `{register_command(feature_root)}` 登记")
 
 
 def basis_drift(feature_root: Path, contract: dict) -> list[str]:
@@ -363,28 +386,192 @@ def basis_drift(feature_root: Path, contract: dict) -> list[str]:
     return out
 
 
+_SHA64 = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$")
+#: 逐件发布基线取自主体的本地件：系统交付项 → 需求目录相对路径
+PUBLISHED_LOCAL = {"AR-design.md": "/".join(STORY), "design-review.md": "blueprint/component-blueprint.review.md"}
+
+
+def _norm_sha64(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    m = _SHA64.match(value.strip())
+    return m.group(1).lower() if m else ""
+
+
+def _current_review(feature_root: Path, project_root: Path, previous_valid: bool = False) -> dict:
+    """当前 Story 的审查结果（只读）：`previous_valid` 仅用于只读预览开轮前有效比较轮。"""
+    return current_review(feature_root, project_root, previous_valid=previous_valid, strict=True)
+
+
+def _strict_cred(d: dict) -> tuple[bool, str | None]:
+    """严格提取回稿凭据：任一凭据键出现非字符串即拒收，与 review-object.mjs 同口径。"""
+    val = None
+    for k in ("review_credential", "return_id", "revision_id", "version_id"):
+        v = d.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, str):
+            return False, None
+        if val is None and v.strip():
+            val = v.strip()
+    return True, val
+
+
+def _before_evidence_detail(feature_root: Path, rec: dict, entry: dict, *, original_sha: str | None = None) -> tuple[bool, str]:
+    """以本轮 before/ 的原件与固定批次回执核同一系统件、严格 UTF-8、完整 64 位摘要、字段类型与回稿凭据（与 review-object.mjs 同口径）。"""
+    mirror, path, item = str((rec.get("mirror") or {}).get("path") or ""), entry.get("path"), entry.get("system_item")
+    sha, r_want = _norm_sha64(entry.get("sha256")), _norm_sha64(entry.get("receipt_sha256"))
+    want_ok, want_cred = _strict_cred(entry)
+    if not mirror or not isinstance(path, str) or not path or not isinstance(item, str) or not item or not sha or not r_want or not want_ok:
+        return False, "批次回执字段或摘要不完整"
+    before = feature_root / Path(*mirror.split("/"))
+    r_rel = str(entry.get("receipt") or f"{entry.get('batch') or Path(*path.split('/')).parent.as_posix()}/.receipt.json")
+    receipt = before / Path(*r_rel.split("/"))
+    orig_sha = original_sha if original_sha is not None else file_sha256(before / Path(*path.split("/")))
+    if not before.is_dir() or orig_sha != sha or file_sha256(receipt) != r_want:
+        return False, "批次回执缺失或与固定摘要不一致"
+    try:
+        doc = json.loads(receipt.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return False, f"批次回执解析失败（{exc}）"
+    if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
+        return False, "批次回执结构无效（缺少 items 列表）"
+    for i in doc["items"]:
+        if (isinstance(i, dict) and isinstance(i.get("saved"), str) and i["saved"] == path
+                and isinstance(i.get("name"), str) and i["name"] == item and _norm_sha64(i.get("sha256")) == sha):
+            ic_ok, ic_val = _strict_cred(i)
+            if ic_ok and ic_val == want_cred:
+                return True, ""
+    return False, "批次回执中未匹配到同一系统件、完整摘要与回稿凭据"
+
+
+def _before_evidence(feature_root: Path, rec: dict, entry: dict) -> bool:
+    return _before_evidence_detail(feature_root, rec, entry)[0]
+
+
+def _before_evidence_problem(feature_root: Path, rec: dict, entry: dict) -> str | None:
+    """本轮 before/ 的原件（系统件另加批次回执）能否证出这一件：核过 None。"""
+    mirror, path = str((rec.get("mirror") or {}).get("path") or ""), str(entry.get("path") or "")
+    orig_sha = file_sha256(feature_root / Path(*mirror.split("/")) / Path(*path.split("/"))) if mirror else None
+    if not mirror or orig_sha != _norm_sha64(entry.get("sha256")):
+        return f"本轮 before/ 里找不到与 prepare 固定摘要一致的这一件原件（{mirror or '没有快照'}/{path}）：prepare 时就缺了原件，或随后把快照移走/改动了，评审输入的身份核不了"
+    if entry.get("system_item"):
+        ok, detail = _before_evidence_detail(feature_root, rec, entry, original_sha=orig_sha)
+        if not ok:
+            return f"本轮 before/ 里这一件的原件在，但{detail}（{mirror}/{path}）：系统件的身份核不了"
+    return None
+
+
+def _carried_proof(feature_root: Path, name: str, allow_open: bool = False) -> tuple[str, str, dict] | None:
+    """最近有效 documents 承接轮（跳过无变化复用与成文基准，不让较新 materials 轮顶替）的逐件证明。"""
+    contract, local_rel = load(feature_root) or {}, PUBLISHED_LOCAL.get(name)
+    if (not allow_open and (contract.get("update") or {}).get("open")) or local_rel is None:
+        return None
+    current_sha = file_sha256(feature_root / Path(*local_rel.split("/")))
+    closed_rounds = [(rid, rec) for rid, rec in update_records(feature_root)
+                     if rec.get("status") == "closed" and rec.get("requested_result") == "documents"
+                     and rec.get("kind") != "story_baseline" and rec.get("no_change_reused") is not True]
+    if current_sha is None or not closed_rounds:
+        return None
+    rid, rec = closed_rounds[-1]
+    reviewed = rec.get("registered_review") or {}
+    events = [at for at in (moment((contract.get("archived") or {}).get("at")),
+                            moment((contract.get("archived") or {}).get("restored_at")),
+                            moment((contract.get("restored") or {}).get("at"))) if at]
+    closed_at = moment(rec.get("closed_at"))
+    entry = next((e for e in rec.get("review_inputs") or []
+                  if e.get("system_item") == name and e.get("status") in ("fetched", "same")
+                  and e.get("digest") and e.get("path")), None)
+    if (not str(rec.get("registered_material_key") or "") or str(reviewed.get("result") or "") not in ("pass", "warn")
+            or closed_at is None or (events and closed_at <= max(events)) or not entry
+            or ((rec.get("owned_after") or {}).get(local_rel) != current_sha and name != "design-review.md")
+            or not _before_evidence(feature_root, rec, entry)
+            or file_sha256(feature_root / Path(*str(entry["path"]).split("/"))) != _norm_sha64(entry.get("sha256"))):
+        return None
+    if name == "design-review.md":
+        proj = entry.get("projection") or {}
+        if not proj.get("sha256") or proj.get("path") != str(local_rel) or current_sha != proj["sha256"]:
+            return None
+    return str(entry["digest"]), f"update {rid} 已承接受件（{entry.get('path')}）", entry
+
+
+def carried_external(feature_root: Path, name: str) -> tuple[str, str] | None:
+    """最近有效 documents 承接轮的逐件外部摘要与来源。"""
+    proof = _carried_proof(feature_root, name, allow_open=False)
+    return (proof[0], proof[1]) if proof is not None else None
+
+
+def _pending_carries(feature_root: Path, rec: dict) -> list[dict]:
+    """prepare 快照里待承接的系统交付件：已由前轮有效 documents 承接且同摘要/同凭据的不重复列待承接。"""
+    def _unsettled(e: dict) -> bool:
+        if not (e.get("system_item") in PUBLISHED_LOCAL and e.get("path") and e.get("status") in ("fetched", "same") and e.get("sha256")):
+            return False
+        proof = _carried_proof(feature_root, str(e["system_item"]), allow_open=True)
+        return not (proof and proof[2].get("sha256") == e["sha256"] and str(proof[2].get("review_credential") or "") == str(e.get("review_credential") or ""))
+    return [e for e in rec.get("review_inputs") or [] if _unsettled(e)]
+
+
+def _review_ready_step(feature_root: Path, contract: dict, rev: dict | None, *, drift: tuple | list = (),
+                       reg_key: str = "", require_reg: bool = False, check_review: bool = True, extra_reg_why: str = "") -> tuple[str, str] | None:
+    if fig := _figure_pending_step(feature_root, rev): return fig
+    res, rev_key = str((rev or {}).get("result") or ""), str((rev or {}).get("material_key") or "")
+    if res in ("pass", "warn", "unreviewed") and rev_key:
+        if not (drift or extra_reg_why or (require_reg and not reg_key) or ((check_review or require_reg) and reg_key and rev_key != reg_key)):
+            return None
+        why = extra_reg_why or (f"成文登记之后改过 {'、'.join(drift)}" if drift else "当前审查材料键与已登记键不一致" if (reg_key and rev_key != reg_key) else "本轮尚未登记当前 Story")
+        return ("register_story", f"{why}，当前正式稿已获可消费审查结论（{res}）且点名图已就绪：直接跑 `{register_command(feature_root)}` 登记，无需重跑全文独审")
+    if drift:
+        return ("register_story", f"成文登记之后改过 {'、'.join(drift)}：按当前蓝图与来源同步 Story 里受影响的章节，再 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）并交独立读者按当前正式全文复核（同父会话优先续接原读者），审查通过后跑 `{register_command(feature_root)}` 重新登记")
+    if extra_reg_why or (check_review and rev is not None) or require_reg:
+        why = extra_reg_why or (f"独立审查结果 {res or 'unknown'}：{rev.get('detail') or '不可消费'}" if rev is not None else "本轮尚未完成当前 Story 的独立审查与登记")
+        return ("register_story", f"当前独立审查或登记已失效（{why}）：按当前依据重新 `story-build review --action prepare` 复核，审查结果可消费后跑 `{register_command(feature_root)}` 重新登记")
+    return None
+
+
+def update_documents_step(feature_root: Path, contract: dict, rec: dict, records: list[tuple[str, dict]] | None = None,
+                          manifest: dict | None = None, project_root: Path | None = None,
+                          strict: bool = False, closing: bool = False) -> tuple[tuple[str, str] | None, bool, str | None]:
+    """documents 更新轮的统一审查/登记/复用判定，供 status 与 close 共用。"""
+    story_path, story_rel = feature_root / Path(*STORY), "/".join(STORY)
+    if not story_path.is_file(): return (None if closing else story_stage_step(feature_root)), False, None
+    rid, touched = str(rec.get("id") or (contract.get("update") or {}).get("open") or ""), file_sha256(story_path) != (rec.get("owned_before") or {}).get(story_rel)
+    has_prepared = (feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file()
+    if contract.get("status") != "story_written":
+        if not closing: return story_stage_step(feature_root), False, None
+        if not (touched or (rid and (load(feature_root / Path(*UPDATES) / rid / "before") or {}).get("status") == "story_written")): return None, False, None
+        rev = current_review(feature_root, project_root, strict=strict) if has_prepared else None
+        return _review_ready_step(feature_root, contract, rev, require_reg=True, extra_reg_why="story 这一轮改过或登记作废了，还没按当前内容重新登记，不收口"), False, None
+    records = records if records is not None else update_records(feature_root)
+    manifest = manifest if manifest is not None else live_materials(feature_root)
+    mat_stale = "成文登记之后材料又变了，登记的还是变化之前的那一版" if manifest.get("digest") != (contract.get("story_basis") or {}).get("materials_digest") else ""
+    drift, pending_carries = registration_drift(feature_root, contract) + basis_drift(feature_root, contract), _pending_carries(feature_root, rec)
+    comp, mats = rec.get("comparison") or {}, rec.get("materials") or {}
+    prev_key = str(contract.get("review_material_key") or "") or next(
+        (str(r.get("registered_material_key") or r.get("reused_material_key") or "") for _, r in reversed(records)
+         if r.get("status") == "closed" and r.get("kind") != "story_baseline" and (r.get("registered_material_key") or r.get("reused_material_key"))), "")
+    if (not mat_stale and not drift and not touched and not pending_carries and not rec.get("registered_material_key")
+            and not rec.get("review_new_count") and not rec.get("answers") and comp.get("complete") is True
+            and not any(comp.get(k) for k in ("added", "modified", "removed")) and not mats.get("imported")
+            and not mats.get("changed") and not rec.get("unreadable") and (prev_key or has_prepared or rec.get("review_inputs"))):
+        if not prev_key: return ("register_story", "前轮审查未绑定有效成文登记键，不能无变化复用：按当前依据运行 `story_flow.py story` 完成登记后再收口"), False, None
+        step = _review_ready_step(feature_root, contract, current_review(feature_root, project_root, previous_valid=True, strict=strict), reg_key=prev_key, require_reg=True)
+        return (step, False, None) if step else (None, True, prev_key)
+    if not (pending_carries or mat_stale or drift or has_prepared or contract.get("review_material_key")): return None, False, None
+    key = str(rec.get("registered_material_key") or "")
+    reg_key = key if pending_carries else str(key or contract.get("review_material_key") or "")
+    carry_why = ("" if not pending_carries or (key and (rec.get("owned_after") or {}).get(story_rel) == file_sha256(story_path))
+                 else "这份评审输入还没随当前 Story 登记（" + ("本轮没有成文登记记下的登记键" if not key else "当前 Story 不是本轮登记的那一版") + "）")
+    rev = current_review(feature_root, project_root, strict=strict) if (pending_carries or has_prepared or contract.get("review_material_key")) else None
+    return _review_ready_step(feature_root, contract, rev, drift=drift, reg_key=reg_key, require_reg=bool(pending_carries or mat_stale or drift), extra_reg_why=mat_stale or carry_why), False, None
+
+
 def registration_step(feature_root: Path, contract: dict, check_review: bool = False) -> tuple[str, str] | None:
     """story 已写出来之后要不要重新登记：核成文指纹、依据与（交付/归档态的）当前独立审查有效性。"""
-    waiting = design_gate(feature_root, contract)
-    if waiting:
-        return waiting
-    if contract.get("status") != "story_written":
-        return story_stage_step(feature_root)
+    if waiting := design_gate(feature_root, contract): return waiting
+    if contract.get("status") != "story_written": return story_stage_step(feature_root)
+    rev = current_review(feature_root) if ((feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() or (check_review and contract.get("review_material_key"))) else None
     drift = registration_drift(feature_root, contract) + basis_drift(feature_root, contract)
-    if drift:
-        return ("register_story", f"成文登记之后改过 {'、'.join(drift)}："
-                "按当前蓝图与来源同步 Story 里受影响的章节，再 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）并交原读者按改动影响复核，"
-                f"审查通过后跑 `{register_command(feature_root)}` 重新登记")
-    if check_review and ((feature_root / "AR" / "story-src" / "review" / "prepared.json").is_file() or contract.get("review_material_key")):
-        rev = _story_build_json(feature_root, "review", "--action", "check", allow_rc1=True) or {}
-        res, reg_key = str(rev.get("result") or "unknown"), str(contract.get("review_material_key") or "")
-        if res not in ("pass", "warn", "unreviewed") or (reg_key and str(rev.get("material_key") or "") != reg_key):
-            why = (f"独立审查结果 {res}：{rev.get('detail') or '不可消费'}" if res not in ("pass", "warn", "unreviewed")
-                   else "当前审查材料键与已登记键不一致")
-            return ("register_story", f"当前独立审查或登记已失效（{why}）："
-                    "按当前依据重新 `story-build review --action prepare` 复核，"
-                    f"审查结果可消费后跑 `{register_command(feature_root)}` 重新登记")
-    return None
+    return _review_ready_step(feature_root, contract, rev, drift=drift, reg_key=str(contract.get("review_material_key") or ""), require_reg=bool(drift), check_review=check_review)
 
 
 def next_step(feature_root: Path, contract: dict | None,
@@ -418,12 +605,8 @@ def next_step(feature_root: Path, contract: dict | None,
         reregister = registration_step(feature_root, contract, check_review=True)
         if reregister:
             return reregister
-    reading = (reading_todo(reading if reading is not None else reading_work(feature_root))
-               if stage in ("archived", "story_written") else None)
-    if reading:
-        # 已开始的同图增强是本轮工作：先做完再回原接续；读不出时给诊断动作，不当完成。不是业务许可，不挡交付门与归档
-        return ("finish_reading", f"已开始的同图增强还没做完，先在本轮做完：{reading}。"
-                "做完后按 `story_flow.py status` 的下一步回到原来的收尾" + closed_tail(feature_root, contract, manifest))
+    local_reading = (reading_todo(reading if reading is not None else reading_work(feature_root)) if stage in ("archived", "story_written") else None)
+    reading_note = f" 阅读提示：另有未点名本地同图增强未收尾（{local_reading}）；不阻断当前交付，可按需补齐或切回 Mermaid。" if local_reading else ""
     if stage == "archived":
         # 归档之后收口过一轮 update：本地已按它更新，回写需求系统等人确认（`phases/update.md`「已归档」一行）
         last_closed = str((contract.get("update") or {}).get("last_closed") or "")
@@ -436,7 +619,7 @@ def next_step(feature_root: Path, contract: dict | None,
                               "要再送审走 `/story archive`，按逐件基线重新核。" if restored
                          else "本轮已归档送审。")
                 + "评审意见、上游新材料与改稿走 `/story update`；真实范围变化也由 update 承接、回蓝图修订"
-                + closed_tail(feature_root, contract, manifest))
+                + reading_note + closed_tail(feature_root, contract, manifest))
     if stage == "story_written":
         # 交付选择按这张单的真实来源给：挂在需求系统上的单能送审，本地需求没有系统可送
         choices = ("（本单挂在需求系统上：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进）"
@@ -445,7 +628,7 @@ def next_step(feature_root: Path, contract: dict | None,
         return ("run_delivery_gate",
                 "Story 已按当前蓝图写成、经独立审查并登记。按 `phases/design.md`「五、独立审查、登记与交付」走完："
                 "`story-build check --deliver` 交付门；通过后已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择"
-                + choices + closed_tail(feature_root, contract, manifest))
+                + choices + reading_note + closed_tail(feature_root, contract, manifest))
     if closed(feature_root, contract):
         # 设计开始之后材料又变了，也要先说出来。收口那一刻登记的材料指纹是这一轮的依据，
         # 而设计与叙事件都按那批料写：两份落盘记录（清单与轮次）在文件被改之后

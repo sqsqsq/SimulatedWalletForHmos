@@ -1,15 +1,13 @@
 /**
  * 写作设计 —— `AR/story-src/story-template.md` 的协议：空壳、读取、骨架解析与选定结构的唯一解释。
  *
- * 这份文件由作者在蓝图准入、人的原话记下之后写，交付的是**表达设计**：第一次读的人按什么顺序理解
- * 这件事（阅读主线），正文将要有哪些小节、每节解决什么理解问题（`- 答：`/`- 依据：`/`- 待核：`），
- * 以及每处用什么形式承载（`形式：`）与这个形式要表达什么（`- 描述：`）。行首的列表前缀只是排版，
- * 带不带都按同一行读；协议字段之外的说明文字按说明消费，不进结构约束；
- * 作者选定由哪一节承接上游哪张图讲的关系（`- 承接上游图：`，按需写，不要求每张都写）。
- * **内容不在这里定**：表格的列、图里的节点与分支、列表的项目，都由写章的人按原文决定。
+ * 这份文件由作者在蓝图准入、人的原话记下之后按需填写，登记的是**结构与映射**：正文将要有哪些关键小节、
+ * 每处用什么形式承载（`形式：`）、承接上游哪张图（`- 承接上游图：`）以及依据哪个材料或蓝图原生地址
+ * （`- 依据：`/`- 待核：`）。行首的列表前缀只是排版，带不带都按同一行读；协议字段之外的说明文字按说明消费，
+ * 不进结构约束；**内容与叙事顺序不在这里预写**，表格的列、图里的节点与分支、列表的项目都由写章的人按原文决定。
  *
  * 脚本在这里只做确定的事：建空壳、指出协议缺了什么、把骨架换成章节合同能消费的结构。
- * 骨架讲得合不合理、正文照没照它把问题答清，归回看与独立审查。
+ * 骨架讲得合不合理、正文照没照它写清，归回看与独立审查。
  *
  * skeleton、全篇 check 与回看清单读同一份解析结果。
  * 本模块不写盘、不输出 stdout；围栏按 document 的规则认，不另写 Markdown 解析。
@@ -23,8 +21,8 @@ import { diagramsOf } from './images.mjs';
 import { relFromFeature, upstreamDocs } from './sources.mjs';
 import { loadNative } from '../../../../../hooks/shared/framework-access.mjs';
 
-//: 两个必需的二级标题。协议认名字，不管顺序，也不管前面有没有别的说明。
-const PARTS = { story: '阅读主线', skeleton: '骨架' };
+//: 协议必需的二级标题。只认 `## 骨架`；其余二级说明不进结构解析。
+const SKELETON_PART = '骨架';
 //: 形式协议的四个词。它们是协议词，不是业务分类；图种另从 DIAGRAM_SYNTAXES 派生。
 const FORMS = {
   表格: { kind: 'table' },
@@ -50,36 +48,31 @@ const formWords = (named = {}) => `${[...Object.keys(FORMS), ...Object.keys(name
   + `（任一种图），或点名一种：${Object.values(DIAGRAM_SYNTAXES).map(v => v.name).join('、')}`;
 
 /**
- * 轻量表达与映射卡空壳（30–50 行）：阅读主线交代首章定位与各章主讲分工，
- * 骨架仅示范并按需登记关键业务小节的载体/拟增强 SVG、上游图承接与蓝图地址映射，不要求预写全部十章。
+ * 轻量映射卡空壳：只按需登记关键小节的载体、可选方案协作视图、上游图承接与蓝图地址映射，
+ * 不要求预写全部十章。
  */
 export function writingPlanShell(contract) {
   const ids = (contract.chapters ?? []).map(c => c.id).join(' / ');
   return [
     '# 表达与映射卡', '',
-    `<!-- 30–50 行轻量表达与映射卡（沿合同章序：${ids}），不要求预写全部十章或全部子节：`,
-    `写法：\`#### 标题\` / \`##### 标题\`、\`形式：<${formWords(contract.named_tables)}>\`、\`- 描述：…（含是否拟做同图增强 SVG）\`、`,
+    `<!-- 按需填写结构与映射（沿合同章序：${ids}），不要求预写全部十章或预写各章叙事：`,
+    `写法：\`#### 标题\` / \`##### 标题\`、\`形式：<${formWords(contract.named_tables)}>\`、`,
     '`- 承接上游图：<skeleton 列出的图身份，如 SR §5.1 #1>`、`- 依据：<材料位置或蓝图原生地址如 view:runtime/flow:<id> / contract:<id>>`、',
     '`- 待核：…`（没有就不写）、整章不涉及写 `- 不涉及：<理由>`。',
     '单向可解析核验：已登记小节须在 AR/story.md 存在且有正文；正文允许有依据地增补未登记子节与表图。方法见 story-write.md 第四节 -->', '',
-    `## ${PARTS.story}`, '',
-    '- **首章定位**：{{受影响者是谁、原处境卡在哪一步、本需求改变什么动作及成功口径}}',
-    '- **主讲分工**：{{范围讲跨方边界与排除，业务方案讲选型理由与数据权威，业务流程讲跨角色交接流，功能说明讲单能力规则，异常与恢复讲失败/未知恢复，验收与交付讲可观察通过条件}}',
-    '- **依据与未决**：{{核心上游原件与当前蓝图 revision；哪些外部未决限制后文边界}}', '',
-    `## ${PARTS.skeleton}`, '',
+    `## ${SKELETON_PART}`, '',
     '### 04-solution',
-    '- 主线：{{关键选型理由、数据/结果权威与备选风险；无额外映射可整章省略}}',
-    '- 依据：{{蓝图 decision:<id> 或上游方案来源}}', '',
+    '#### {{方案协作与责任分工，无需独立成图可整章省略}}',
+    '形式：流程图',
+    '- 依据：{{蓝图 decision:<id> 或 view:runtime/flow:<id>；需承接上游图时另起一行写 - 承接上游图：<来源> <身份>}}', '',
     '### 05-flow',
     '#### {{核心交接流程小节名}}',
     '形式：时序图',
-    '- 描述：{{参与方、调用返回、超时/未知边界及是否拟做同图增强 SVG}}',
     '- 依据：{{蓝图原生地址如 view:runtime/flow:<id>；需承接上游图时另起一行写 - 承接上游图：<来源> <身份>}}',
     '- 待核：{{未决疑点，没有请删掉本行}}', '',
     '### 06-features',
     '#### {{核心能力小节名}}',
     '形式：表格',
-    '- 描述：{{前置条件、权限与输入规则对照}}',
     '##### {{需独立定位的子条件或恢复小节，无则删去}}',
     '- 依据：{{蓝图原生地址如 contract:<id>；不涉及的章删去小节改写一行 - 不涉及：<理由>}}', '',
     '### 10-appendix',
@@ -90,7 +83,7 @@ export function writingPlanShell(contract) {
 /**
  * 读当前写作设计 —— 协议立不立得住，一次报全。
  *
- * 只判协议：两部分在不在、每章有没有骨架、章 ID 与小节层级对不对、形式写法认不认得。
+ * 只判协议：骨架分区在不在、已写章有没有骨架、章 ID 与小节层级对不对、形式写法认不认得。
  * 不设骨架的深度、小节数或字数门槛：按字面门槛判，作者只会照着门槛凑。
  *
  * @returns {{text: string|null, chapters: object[], skeletons: Map<string, object>,
@@ -104,8 +97,8 @@ export function readWritingPlan(ctx) {
   const say = (msg) => plan.problems.push(`写作设计 ${rel} ${msg}`);
   const text = readText(ctx.templatePath);
   if (text === null || !text.trim()) {
-    say(`${text === null ? '不在' : '是空的'}——空壳由 skeleton 建；阅读主线与关键小节表达映射由作者对照原材料、需求分析里的来源初筛、`
-      + '当前蓝图与记下的原话写成，全篇检查按映射卡单向核对');
+    say(`${text === null ? '不在' : '是空的'}——空壳由 skeleton 建；作者对照原材料、需求分析里的来源初筛、`
+      + '当前蓝图与记下的原话按需填骨架映射，全篇检查按映射卡单向核对');
     return plan;
   }
   plan.text = text;
@@ -118,15 +111,13 @@ export function readWritingPlan(ctx) {
   const part = (name) => {
     const hits = h2.filter(h => h.name === name);
     if (hits.length !== 1) {
-      say(hits.length ? `有 ${hits.length} 个「## ${name}」——协议按名字认这一部分，只认一个` : `缺「## ${name}」这一部分——协议要阅读主线与骨架两部分`);
+      say(hits.length ? `有 ${hits.length} 个「## ${name}」——协议按名字认这一部分，只认一个` : `缺「## ${name}」这一部分——表达与映射卡按骨架分章登记关键载体、上游图承接与蓝图地址映射`);
       return null;
     }
     const next = h2.find(h => h.at > hits[0].at);
     return { from: hits[0].at + 1, to: next ? next.at : lines.length };
   };
-  const story = part(PARTS.story);
-  if (story && !lines.slice(story.from, story.to).join('\n').trim()) say(`的「${PARTS.story}」是空的——这一部分按有无正文判`);
-  const skeleton = part(PARTS.skeleton);
+  const skeleton = part(SKELETON_PART);
   if (skeleton) readSkeleton(plan, lines, skeleton, fenced, say);
   if (skeleton) carryProblems(ctx, plan, say);
   if (skeleton) plan.effective = effectiveChapters(plan, say);
@@ -268,7 +259,7 @@ function readSkeleton(plan, lines, range, fenced, say) {
     }
   }
   if (!plan.skeletons.size) {
-    say(`的「## ${PARTS.skeleton}」没有登记任何章——按合同章序至少登记需要明示载体、上游图承接或蓝图地址映射的关键章`);
+    say(`的「## ${SKELETON_PART}」没有登记任何章——按合同章序至少登记需要明示载体、上游图承接或蓝图地址映射的关键章`);
   }
   for (const sk of plan.skeletons.values()) {
     const listed = sk.sections.length + sk.forms.length;

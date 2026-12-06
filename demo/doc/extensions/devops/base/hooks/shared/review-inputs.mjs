@@ -16,7 +16,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { featureRoot, readJsonOrNull, relDisplay } from './paths.mjs';
-import { featureIdentity, loadNative, readFeature } from './framework-access.mjs';
+import { featureIdentity, readFeature, resolveFeatureArtifact } from './framework-access.mjs';
 import { knowledgeTaskData } from './knowledge-task.mjs';
 import { comparisonContext } from '../../skills/story/scripts/core/story/review-object.mjs';
 
@@ -91,7 +91,8 @@ const sourceText = s => (s ? `${s.kind}${s.artifact ? ` ${s.artifact}` : s.provi
  *
  * 集合由同一次原生阶段解析（`readFeature(plan)`）与同一份审查者知识任务（`knowledgeTaskData`）给出：
  * 原生选中的输入按 `input_id` 必审；本阶段原生要求交出的产物（`required_outputs`）按实际路径必审，缺了就是缺；
- * 盘上已有的 plan.md 与 use-cases.yaml 是审查对象；知识只取任务第 4 块送了正文的那几份（文件与篇），
+ * 仅当 `required_outputs` 明确含 `plan.md` 时将正文列为必审；typed-only 继续核 `contracts.yaml` / `use-cases.yaml`，不纳入盘上旧正文；
+ * 知识只取任务第 4 块送了正文的那几份（文件与篇），
  * 本单位相关却被登记受众挡住的知识（任务的 `unreachable`）记成缺口；知识自检的问题归知识维护者，只留在任务正文里。
  * 本阶段产物的位置一律取原生 `resolveFeatureArtifact`。
  * 原生没选中的本地 spec.md、acceptance.yaml 不进必审集合，需要时作回查。原生解析不成立时原问题进 `gaps`。
@@ -174,28 +175,29 @@ function planInputs(projectRoot, feature, inputs, gaps, add) {
       gaps.push(`原生输入 ${id} 不成立：${value.detail ?? '原生没有给出原因'}`);
     }
   }
-  if (!Array.isArray(native.required_outputs)) {
-    gaps.push('原生没有给出本阶段要交的产物（required_outputs）——审查对象未取得');
-  }
   const resolveArtifact = name => {
     try {
-      return loadNative(projectRoot).module('config.ts').resolveFeatureArtifact(projectRoot, feature, name).actualPath;
+      return resolveFeatureArtifact(projectRoot, feature, name);
     } catch (e) {
       gaps.push(`本阶段产物 ${name} 的位置原生解析不了（${String(e?.message ?? e).split(/\r?\n/)[0]}）`);
       return null;
     }
   };
-  for (const name of native.required_outputs ?? []) {
-    const abs = resolveArtifact(name);
-    if (!abs) continue;
-    add(abs, `审查对象：本阶段要交的产物（原生 required_outputs 的 ${name}）`, { output: true });
-    if (!fs.existsSync(abs)) gaps.push(`本阶段要交的 ${name} 还没写出（${relDisplay(projectRoot, abs)}）`);
+  if (!Array.isArray(native.required_outputs)) {
+    gaps.push(`原生没有给出本阶段要交的产物（required_outputs${native.required_outputs_reason ? `：${native.required_outputs_reason}` : ''}）——审查对象未取得`);
+  } else {
+    for (const name of native.required_outputs) {
+      const resolved = resolveArtifact(name);
+      if (!resolved) continue;
+      add(resolved.actualPath, `审查对象：本阶段要交的产物（原生 required_outputs 的 ${name}）`, { required: true, output: true });
+      if (!resolved.exists) gaps.push(`本阶段要交的 ${name} 还没写出（${resolved.relPath}）`);
+    }
   }
-  // 盘上已有的本阶段产物都是审查对象；原生没要求、盘上也没有的不进表。位置与上面同取原生解析
-  for (const [name, why] of [['plan/plan.md', '审查对象：设计章'], ['contracts.yaml', '审查对象：契约实体与挂着的义务'],
+  // typed-only 与未取得输出事实时仍核可核的契约与用例；plan.md 仅在 required_outputs 明确要求时才进必审
+  for (const [name, why] of [['contracts.yaml', '审查对象：契约实体与挂着的义务'],
     ['use-cases.yaml', '审查对象：用例与调用绑定']]) {
-    const abs = resolveArtifact(name);
-    if (abs) add(abs, why, { required: fs.existsSync(abs) });
+    const resolved = resolveArtifact(name);
+    if (resolved) add(resolved.actualPath, why, { required: resolved.exists });
   }
   return native;
 }

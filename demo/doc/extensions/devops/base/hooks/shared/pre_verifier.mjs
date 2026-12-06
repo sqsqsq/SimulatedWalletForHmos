@@ -25,7 +25,8 @@ import { activeKnowledge, knowledgeGuide } from './knowledge.mjs';
 import { activation, entryOf, featureKnowledge, knowledgeSource, unitContext } from './knowledge-application.mjs';
 import { knowledgeTask } from './knowledge-task.mjs';
 import { obligationsFromContracts } from './obligations.mjs';
-import { extensionRoot, featureRoot, readTextOrNull, relDisplay } from './paths.mjs';
+import { extensionRoot, featureRoot, relDisplay } from './paths.mjs';
+import { stageNarrative } from './host-chapter.mjs';
 import { ensureMermaid } from '../../skills/story/scripts/core/story/figure-view.mjs';
 import { designStatPoints, externalGapLines, formatGapDetail, planStatRows, planStatTableIssues, pointKey, statDelivery, statDetailMeta } from './stat-points.mjs';
 import { COVERED_CHECKS, DETAIL_KEYS, inputRows, reviewInputs } from './review-inputs.mjs';
@@ -114,12 +115,15 @@ function statPointTable(projectRoot, feature, inputs) {
       '**落在本施工单位的埋点明细无「统计点」表（机械层未签通过、未按词句豁免，须独立审查核实适用性）**：核本端观察什么、谁能结算、哪些部分尚未定——若确属外部结算且本端无上报动作，核归属方、条件与未决边界是否与蓝图一致；若本端实际须上报而漏写点位表，判 FAIL 并指回设计负责方补齐。',
       '', ...statDelivery(judged, inputs.contracts, inputs.acceptance)];
   }
-  const planText = inputs.dir && readTextOrNull(path.join(inputs.dir, 'plan', 'plan.md'));
-  if (planText === null || planText === undefined || planText === '') {
-    // 没有 plan.md：逐点表的一致性不适用，埋点义务照样逐点审——对着契约方法说明与验收
-    return [...statDelivery(judged, inputs.contracts, inputs.acceptance), '',
-      '这一次没有 plan.md：逐点核每个统计点在契约方法说明与验收里有没有写出适用结果与验证方式，缺哪个点名哪个。'];
+  const narrative = stageNarrative(inputs, 'plan.md');
+  if (narrative.state !== 'ready') {
+    const head = narrative.state === 'unknown' ? `**原生输出事实未取得（${narrative.reason}）**：不能按无 \`plan.md\` 豁免，须先取得有效的 \`required_outputs\` 并补核逐点表或契约说明。`
+      : narrative.state === 'missing' ? `**原生 \`required_outputs\` 要求交付 \`${narrative.path}\`，但文件缺失**：不能按无 \`plan.md\` 豁免；补齐 \`${narrative.path}\` 及其逐点表后再审。`
+        : '原生 `required_outputs` 未要求生成 `plan.md`（即使磁盘残留旧 `plan/plan.md` 也不读入）：这一次没有 plan.md：逐点核每个统计点在契约方法说明与验收里有没有写出适用结果与验证方式，缺哪个点名哪个。';
+    return [...unresolvedHead, ...(narrative.state === 'not_required' ? [...statDelivery(judged, inputs.contracts, inputs.acceptance), '', head]
+      : [head, '', ...statDelivery(judged, inputs.contracts, inputs.acceptance)])];
   }
+  const planText = narrative.text;
   const extra = [], tableIssues = planStatTableIssues(planText, extra);
   const plan = planStatRows(planText);
   const byKey = new Map();
@@ -132,6 +136,7 @@ function statPointTable(projectRoot, feature, inputs) {
   const sharedLines = [...shared].filter(([, pts]) => pts.size > 1).map(([m, pts]) => `- 共用责任方法 \`${m}\` 关联多个统计点（${[...pts.values()].join('、')}）：核实各点结果分发与结算责任是否完整可定位，而非笼统单桩`);
   const rows = [
     ...unresolvedHead,
+    ...(!planText.trim() ? [`- **\`${narrative.path}\` 为空文件**：原生要求交付但正文为空，不得按无 \`plan.md\` 豁免，全部统计点均视为缺失。`, ''] : []),
     ...(sharedLines.length ? ['**多点共用同一责任方法（提请独立审查核实逐结果分发与结算）**：', ...sharedLines, ''] : []),
     ...(shapeIssues.length ? [...shapeIssues.map(i => `- **设计侧埋点缺口**：${i}`), ''] : []),
     ...(tableIssues.length || extra.length ? [...tableIssues.map(i => `- **表头结构歧义**：${i}`), ...extra, ''] : []),
@@ -229,7 +234,9 @@ export default async function preVerifier(ctx) {
   // 走局部明细合同的判据（Plan 的义务审查）：必审集合只取一次，审查请求里的知识任务正文就是建表用的那一份
   const covered = checkIds.filter(c => COVERED_CHECKS[c]).map(id => [id, reviewInputs(ctx.projectRoot, ctx.feature, COVERED_CHECKS[id])]);
   const shared = covered.map(([, basis]) => basis.knowledgeTask).find(Boolean);
-  fragments.push(shared ? shared.text : reviewerKnowledge(ctx));
+  const taskText = shared ? shared.text : reviewerKnowledge(ctx);
+  const taskOk = !taskText.startsWith('## 知识任务（取不到）');
+  fragments.push(taskText);
   for (const [id, basis] of covered) {
     fragments.push([`## \`${id}\` 的必审输入（报告的 examined_inputs 按这张表逐项声明）`, '', ...inputRows(basis), '',
       ...(basis.update ? ['update 开着：改掉的旧约束、旧决定与旧验收，依据是谁给的、有没有权限；'
@@ -238,6 +245,7 @@ export default async function preVerifier(ctx) {
   }
   if (!knowledgeIds.length) return { promptFragments: fragments };
 
+  const protocolPath = relDisplay(ctx.projectRoot, path.join(extensionRoot(ctx.projectRoot), 'devops', 'base', 'skills', 'story', 'reference', 'knowledge', 'protocol.md'));
   const fragment = [
     '## 实例扩展知识判据',
     '',
@@ -245,13 +253,16 @@ export default async function preVerifier(ctx) {
     '**材料、原知识与仓内事实是审查依据，本阶段产物与这份判断是被审的对象**——下表把每条规约的原条目与当前判断并列，',
     '对着原文判，不拿判断自证。',
     '',
-    ...(knowledge ? knowledgeGuide(ctx.projectRoot, knowledge)
+    ...(knowledge ? (taskOk ? [`知识的读写规则见 \`${protocolPath}\`；本阶段相关原件定位与摘要已随上方知识任务送入（按位置打开读取，不在此重复粘贴全文）。`]
+      : knowledgeGuide(ctx.projectRoot, knowledge))
       : [`知识没能加载：${knowledgeGap}——依赖知识的检查写未验证，不当作没有知识。`]),
     '',
     ...(knowledge?.constraints?.length
-      ? ['下表只有主表一行；规约的落法附注同样是要求，原文在：'
-        + knowledge.constraints.map(c => '`' + relDisplay(ctx.projectRoot,
-          path.join(extensionRoot(ctx.projectRoot), c.file)) + '`').join('、')]
+      ? [taskOk
+        ? '下表只有主表一行；规约的落法附注同样是要求（按上方知识任务定位打开原文核对）。'
+        : '下表只有主表一行；规约的落法附注同样是要求，原文在：'
+          + knowledge.constraints.map(c => '`' + relDisplay(ctx.projectRoot,
+            path.join(extensionRoot(ctx.projectRoot), c.file)) + '`').join('、')]
       : []),
     '',
     ...table,
@@ -262,6 +273,7 @@ export default async function preVerifier(ctx) {
         : '激活清单里没有项目事实：取值不对照项目规则核，只核与知识无关的几件事。', ''] : []),
     '**项目知识核对重点**（登记齐不齐、编号在不在册由机械层核过；通用阶段质量与总 verdict 由原生规则裁定）：',
     '',
+    '0. **先独立打开上列原件、蓝图/验收与当前产物**逐项对照核查（不得仅凭作者适用摘要或定位摘要下结论；原生已装配的正文不在此重复粘贴）；',
     '1. **核知识判断落到了本阶段产物**，上表是追溯入口：适用的要求在本阶段产物里落地了吗，落点是不是真的做这件事的实体（借挂、夹带点名）；',
     '   判断本身有问题（不适用的依据回查不到事实、豁免缺理由或补偿）时，指出来交设计负责方，不在本阶段改判；',
     '   项目事实登记的能力复用了吗；选中模式的角色由真实的分支、步骤与实体承担吗。',
