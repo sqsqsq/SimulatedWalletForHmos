@@ -1171,3 +1171,314 @@ class S07ReviewBundleAndLongPathTests(unittest.TestCase):
         self.assertFalse(dest_dir.exists())
         self.assertFalse((run_dir / "checkpoints/update.review.building").exists())
         self.assertEqual(orig_manifest_bytes, rev_manifest_path.read_bytes())
+
+
+class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
+    """2.0.9 S08：多案 suite 旁案仍在 running 时独立推进（未晋升 initial 拒续更、same_session / independent_from_initial 与 update-only 局部污染隔离）。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="s08-mc-")
+        self.root = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _setup_suite(self, suite_id: str, *, run_id: str = "run-a-01") -> dict:
+        ws = self.root / f"ws-{suite_id}"
+        feat = "AR-S08"
+        (ws / f"doc/features/{feat}/AR/story-src").mkdir(parents=True)
+        (ws / f"doc/features/{feat}/AR/story.md").write_text("# AR-S08 初段\n", encoding="utf-8")
+        (ws / f"doc/features/{feat}/AR/story-src/source-index.json").write_text(
+            json.dumps({"schema_version": "1.0", "sources": []}), encoding="utf-8")
+        sys_dir = self.root / f"sys-{suite_id}"
+        sys_dir.mkdir()
+        (sys_dir / f"{feat}.json").write_text("{}", encoding="utf-8")
+
+        suite_dir = self.root / "suites" / suite_id
+        run_dir = suite_dir / "cases" / "case-a" / run_id
+        run_dir.mkdir(parents=True)
+        (run_dir / "events.jsonl").write_text(
+            json.dumps({"seq": 1, "type": "text", "timestamp": "2026-12-06T01:00:00Z", "content": "init"}) + "\n",
+            encoding="utf-8",
+        )
+        (run_dir / "live.jsonl").write_text('{"event":"run_start"}\n', encoding="utf-8")
+        (run_dir / "runlog.md").write_text("# runlog\n", encoding="utf-8")
+        (run_dir / "native-sessions").mkdir()
+        (run_dir / "native-sessions/manifest.json").write_text(json.dumps({"sessions": []}), encoding="utf-8")
+
+        state_doc = {
+            "case": "case-a", "run_id": run_id, "feature": feat, "cli": "opencode",
+            "status": "awaiting_reply", "awaiting_turn": 1, "awaiting_kind": "initial_checkpoint",
+            "checkpoint_stage": "initial", "after_initial": "update", "requested_end_at": "story",
+            "workspace": str(ws), "requirement_system_dir": str(sys_dir), "lease_expires_epoch": 9999999999,
+        }
+        (run_dir / "state.json").write_text(json.dumps(state_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        (run_dir / "run.json").write_text(json.dumps(state_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        sib_dir = suite_dir / "cases" / "case-b" / "run-b-01"
+        sib_dir.mkdir(parents=True)
+        (sib_dir / "state.json").write_text(
+            json.dumps({"case": "case-b", "run_id": "run-b-01", "feature": "AR-SIB", "status": "running"}),
+            encoding="utf-8",
+        )
+
+        suite_obj = {
+            "suite_id": suite_id, "bundle_root": str(suite_dir), "status": "running",
+            "case_states": {
+                "case-a": {
+                    "case": "case-a", "feature": feat, "run_id": run_id,
+                    "out_dir": str(run_dir), "workspace": str(ws),
+                    "status": rmc.WAITING_STATUS, "after_initial": "update",
+                    "checkpoints": {}, "promotions": {}, "resumed_update": None,
+                    "isolation": {"contaminated": False, "contaminated_segments": [], "pending_host_check": []},
+                },
+                "case-b": {
+                    "case": "case-b", "feature": "AR-SIB", "run_id": "run-b-01",
+                    "out_dir": str(sib_dir), "status": "running", "after_initial": None,
+                    "isolation": {"contaminated": False, "contaminated_segments": [], "pending_host_check": []},
+                },
+            },
+            "events": [],
+        }
+        suite_json = suite_dir / "suite.json"
+        rmc.write_json(suite_json, suite_obj)
+        with unittest.mock.patch.dict(rmc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(suite_dir)}):
+            rc.run_layout.publish_latest(suite_dir, "case-a", run_id, "awaiting_reply")
+
+        promo_dir = self.root / f"promoted-{suite_id}"
+        promo_dir.mkdir()
+        return {
+            "suite_id": suite_id, "suite_dir": suite_dir, "suite_json": suite_json,
+            "ws": ws, "feat": feat, "run_id": run_id, "run_dir": run_dir,
+            "sys_dir": sys_dir, "promo_dir": promo_dir, "state_doc": state_doc,
+        }
+
+    def _run_case_patches(self, ctx: dict, *, popen_side_effect=None):
+        import contextlib  # noqa: PLC0415
+
+        case_def = (
+            {"case": "case-a", "feature": ctx["feat"], "after_initial": "update", "update_inputs": []},
+            ctx["suite_dir"] / "_control" / "case-a",
+            ctx["feat"],
+        )
+        suite_dir = ctx["suite_dir"]
+        ws = ctx["ws"]
+
+        def _load_s(_sid: str):
+            return suite_dir, json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+
+        def _invoke(cid: str, subcmd: str, *sub_args: str, suite=None):
+            def _opt(flag: str) -> str | None:
+                return sub_args[sub_args.index(flag) + 1] if flag in sub_args else None
+
+            buf = io.StringIO()
+            with unittest.mock.patch.dict(rc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(suite_dir)}), \
+                    unittest.mock.patch.object(rc, "REPO_ROOT", ws), \
+                    unittest.mock.patch.object(rc, "OUT_ROOT", suite_dir), \
+                    unittest.mock.patch.dict(rc.CFG["output"], {"dir": str(suite_dir)}), \
+                    unittest.mock.patch.object(rc, "_load_case_definition", return_value=case_def), \
+                    unittest.mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _d, st: st), \
+                    unittest.mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
+                    unittest.mock.patch.object(rc, "select_cli", return_value={"id": "opencode-default", "name": "opencode"}), \
+                    unittest.mock.patch.object(rc.subprocess, "Popen", side_effect=popen_side_effect or (lambda *a, **kw: unittest.mock.Mock(pid=42424))), \
+                    contextlib.redirect_stdout(buf):
+                if subcmd == "checkpoint":
+                    pt = "update" if "update" in sub_args and _opt("--expected-awaiting-kind") != "initial_checkpoint" else "initial"
+                    if len(sub_args) >= 1 and sub_args[0] in ("initial", "update"):
+                        pt = sub_args[0]
+                    code = rc.cmd_checkpoint(
+                        cid, pt,
+                        native_sessions_dir=_opt("--native-sessions-dir"),
+                        expected_run_id=_opt("--expected-run-id"),
+                        expected_turn=_opt("--expected-turn"),
+                        expected_awaiting_kind=_opt("--expected-awaiting-kind"),
+                    )
+                elif subcmd == "resume-update":
+                    code = rc.cmd_resume_update(
+                        cid, _opt("--text") or "",
+                        source_run_id=_opt("--source-run-id"),
+                    )
+                else:
+                    raise AssertionError(f"unexpected subcmd: {subcmd} {sub_args}")
+            out_s = buf.getvalue()
+            return code, (json.loads(out_s) if out_s.strip() else None), out_s, ""
+
+        return _load_s, _invoke
+
+    def test_s08_unpromoted_initial_rejects_resume_and_same_session_advances_while_sibling_running(self) -> None:
+        """旁案仍在 running 时：未晋升 initial 拒 resume-update；promote initial 后 same_session 独立续更并留独立 update 回执。"""
+        ctx = self._setup_suite("s08-same")
+        _load_s, _invoke = self._run_case_patches(ctx)
+        with unittest.mock.patch.dict(rmc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(ctx["suite_dir"])}), \
+                unittest.mock.patch.object(rmc, "OUT_ROOT", ctx["suite_dir"]), \
+                unittest.mock.patch.object(rmc, "FEATURES_ROOT", ctx["promo_dir"]), \
+                unittest.mock.patch.object(rmc, "load_suite", side_effect=_load_s), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                unittest.mock.patch.object(rmc, "run_pointer_state", side_effect=lambda _c, _r=None: json.loads((ctx["run_dir"] / "state.json").read_text(encoding="utf-8"))), \
+                unittest.mock.patch.object(rmc, "capture_native_sessions", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "invoke_case", side_effect=_invoke), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out_buf:
+            self.assertEqual(0, rmc.command_checkpoint(ctx["suite_id"], "case-a", "initial"))
+
+            # 1) 未晋升 initial 必须拒绝 resume-update，且不得投递 resume/update-delivery
+            with self.assertRaises(SystemExit) as refused:
+                rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08")
+            self.assertIn("promote-checkpoint", str(refused.exception))
+            self.assertFalse((ctx["run_dir"] / rc.RESUME_FILE).exists())
+            self.assertFalse((ctx["run_dir"] / rc.UPDATE_DELIVERY_RECORD).exists())
+
+            # 2) promote-checkpoint --point initial 后，旁案仍在 running，本案 same_session 推进
+            self.assertEqual(0, rmc.command_promote_checkpoint(ctx["suite_id"], "case-a", "initial"))
+            self.assertTrue((ctx["promo_dir"] / "AR-S08" / "AR" / "story.md").is_file())
+            out_buf.truncate(0)
+            out_buf.seek(0)
+            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08"))
+            res_same = json.loads(out_buf.getvalue())
+            self.assertEqual("same_session", res_same["mode"])
+            self.assertEqual(ctx["run_id"], res_same["run_id"])
+            self.assertEqual("same_session", json.loads((ctx["run_dir"] / rc.RESUME_FILE).read_text(encoding="utf-8"))["mode"])
+            delivery = json.loads((ctx["run_dir"] / rc.UPDATE_DELIVERY_RECORD).read_text(encoding="utf-8"))
+            self.assertEqual("/story update AR-S08", delivery["request"])
+
+            st_mid = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+            self.assertEqual("awaiting_reply", st_mid["status"])
+            self.assertNotIn(st_mid["status"], rmc.TERMINAL_STATUS)
+            self.assertEqual("running", st_mid["case_states"]["case-b"]["status"])
+            self.assertIsNone(st_mid.get("finalization"))
+            self.assertEqual("same_session", st_mid["case_states"]["case-a"]["resumed_update"]["mode"])
+
+            # 3) 第二段完成停在 update_checkpoint → 独立 update 回执落地到 AR-S08-update，不覆盖 AR-S08
+            (ctx["run_dir"] / rc.RESUME_FILE).unlink()
+            (ctx["ws"] / "doc/features/AR-S08/AR/story.md").write_text("# AR-S08 更新段\n", encoding="utf-8")
+            upd_state = {**ctx["state_doc"], "awaiting_turn": 2, "awaiting_kind": "update_checkpoint", "checkpoint_stage": "update"}
+            (ctx["run_dir"] / "state.json").write_text(json.dumps(upd_state, ensure_ascii=False, indent=2), encoding="utf-8")
+            st_mid["case_states"]["case-a"].update(
+                checkpoint_stage="update",
+                last_awaiting={"turn": 2, "kind": "update_checkpoint"},
+            )
+            rmc.write_json(ctx["suite_json"], st_mid)
+
+            self.assertEqual(0, rmc.command_checkpoint(ctx["suite_id"], "case-a", "update"))
+            self.assertEqual(0, rmc.command_promote_checkpoint(ctx["suite_id"], "case-a", "update"))
+            self.assertEqual("# AR-S08 初段\n", (ctx["promo_dir"] / "AR-S08" / "AR" / "story.md").read_text(encoding="utf-8"))
+            self.assertEqual("# AR-S08 更新段\n", (ctx["promo_dir"] / "AR-S08-update" / "AR" / "story.md").read_text(encoding="utf-8"))
+            st_end = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+            self.assertEqual("awaiting_reply", st_end["status"])
+            self.assertNotIn(st_end["status"], rmc.TERMINAL_STATUS)
+            self.assertEqual("running", st_end["case_states"]["case-b"]["status"])
+            self.assertEqual("promoted", st_end["case_states"]["case-a"]["promotions"]["update"]["status"])
+
+    def test_s08_independent_from_initial_advances_while_sibling_running(self) -> None:
+        """旁案仍在 running 时：初段已结束（concluded_by_host）且已晋升 initial 后，走 independent_from_initial 独立建新 run 并留独立 update 回执。"""
+        ctx = self._setup_suite("s08-indep", run_id="run-a-init")
+        spawned: list[list[str]] = []
+
+        def fake_popen(argv, **_kw):
+            spawned.append(list(argv))
+            return unittest.mock.Mock(pid=51515)
+
+        _load_s, _invoke = self._run_case_patches(ctx, popen_side_effect=fake_popen)
+        with unittest.mock.patch.dict(rmc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(ctx["suite_dir"])}), \
+                unittest.mock.patch.object(rmc, "OUT_ROOT", ctx["suite_dir"]), \
+                unittest.mock.patch.object(rmc, "FEATURES_ROOT", ctx["promo_dir"]), \
+                unittest.mock.patch.object(rmc, "load_suite", side_effect=_load_s), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                unittest.mock.patch.object(rmc, "run_pointer_state", side_effect=lambda _c, _r=None: json.loads((ctx["run_dir"] / "state.json").read_text(encoding="utf-8"))), \
+                unittest.mock.patch.object(rmc, "capture_native_sessions", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "invoke_case", side_effect=_invoke), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out_buf:
+            self.assertEqual(0, rmc.command_checkpoint(ctx["suite_id"], "case-a", "initial"))
+            self.assertEqual(0, rmc.command_promote_checkpoint(ctx["suite_id"], "case-a", "initial"))
+
+            # 本案初段已终态收工，旁案 case-b 仍保持 running
+            term_state = {**ctx["state_doc"], "status": "concluded_by_host", "awaiting_kind": None}
+            (ctx["run_dir"] / "state.json").write_text(json.dumps(term_state, ensure_ascii=False, indent=2), encoding="utf-8")
+            st_doc = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+            st_doc["case_states"]["case-a"]["status"] = "concluded_by_host"
+            rmc.write_json(ctx["suite_json"], st_doc)
+
+            out_buf.truncate(0)
+            out_buf.seek(0)
+            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08"))
+            res_ind = json.loads(out_buf.getvalue())
+            self.assertEqual("independent_from_initial", res_ind["mode"])
+            self.assertEqual("run-a-init", res_ind["source_run_id"])
+            new_run_id = res_ind["run_id"]
+            self.assertNotEqual("run-a-init", new_run_id)
+            self.assertEqual(1, len(spawned))
+            self.assertIn("--resume-update-from-initial", spawned[0])
+
+            new_dir = Path(res_ind["run_dir"])
+            self.assertEqual("independent_from_initial", json.loads((new_dir / rc.RESUME_FILE).read_text(encoding="utf-8"))["mode"])
+            delivery = json.loads((new_dir / rc.UPDATE_DELIVERY_RECORD).read_text(encoding="utf-8"))
+            self.assertEqual(("independent_from_initial", "run-a-init"), (delivery["mode"], delivery["source_run_id"]))
+
+            st_after = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+            self.assertEqual("running", st_after["status"])
+            self.assertEqual("running", st_after["case_states"]["case-b"]["status"])
+            self.assertIsNone(st_after.get("finalization"))
+            self.assertEqual("run-a-init", st_after["case_states"]["case-a"]["initial_run_id"])
+            self.assertEqual(new_run_id, st_after["case_states"]["case-a"]["resumed_update"]["run_id"])
+
+    def test_s08_same_run_update_only_contamination_preserves_clean_initial_review_and_promote(self) -> None:
+        """同 run same_session 续更后仅 update 段被确认污染时：干净 initial 保留可复核与可晋升，update 段被阻断。"""
+        import measure_run  # noqa: PLC0415
+
+        ctx = self._setup_suite("s08-iso", run_id="run-same-iso")
+        _load_s, _invoke = self._run_case_patches(ctx)
+        with unittest.mock.patch.dict(rmc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(ctx["suite_dir"])}), \
+                unittest.mock.patch.object(rmc, "OUT_ROOT", ctx["suite_dir"]), \
+                unittest.mock.patch.object(rmc, "FEATURES_ROOT", ctx["promo_dir"]), \
+                unittest.mock.patch.object(rmc, "load_suite", side_effect=_load_s), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                unittest.mock.patch.object(rmc, "run_pointer_state", side_effect=lambda _c, _r=None: json.loads((ctx["run_dir"] / "state.json").read_text(encoding="utf-8"))), \
+                unittest.mock.patch.object(rmc, "capture_native_sessions", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "invoke_case", side_effect=_invoke), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(0, rmc.command_checkpoint(ctx["suite_id"], "case-a", "initial"))
+            self.assertEqual(0, rmc.command_promote_checkpoint(ctx["suite_id"], "case-a", "initial"))
+            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08"))
+
+            # 同 run 续更进入 update 段后发生待核隔离访问，宿主经真实 resolve-isolation 确认为仅 update 段污染
+            st_doc = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+            st_doc["case_states"]["case-a"]["isolation"] = {
+                "contaminated": False,
+                "contaminated_segments": [],
+                "pending_host_check": [{"line": 9, "tool": "read", "access": "needs_review", "resolved_path": "c:/outside"}],
+                "pending_host_check_count": 1,
+            }
+            rmc.write_json(ctx["suite_json"], st_doc)
+            self.assertEqual(0, rmc.command_resolve_isolation(
+                ctx["suite_id"], "case-a", "confirm_contaminated", "update 段越界访问，initial 快照保持干净",
+            ))
+
+            st_after = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+            rec_a = st_after["case_states"]["case-a"]
+            res = rec_a["host_isolation_resolution"]
+            self.assertEqual("confirmed_contaminated", res["disposition"])
+            self.assertEqual(["update"], res["contaminated_segments"])
+            self.assertFalse(res["formal_scoring_allowed"])
+
+            # 干净 initial 保留可复核（verify_checkpoint_bundle + measure_run）且可向新目标路径重新晋升
+            with unittest.mock.patch.object(rc, "REPO_ROOT", ctx["ws"]):
+                chk_init = rc.verify_checkpoint_bundle(
+                    ctx["run_dir"] / "checkpoints", "initial",
+                    suite_record=rec_a, require_suite_registration=True,
+                )
+            self.assertTrue(chk_init["ok"], chk_init)
+            self.assertTrue(chk_init["formal_scoring_allowed"], chk_init)
+
+            init_rev = ctx["run_dir"] / "checkpoints" / "initial.review"
+            m_init = measure_run.measure(init_rev / "events.jsonl", run_dir=init_rev)
+            self.assertFalse(m_init["isolation_boundary"]["contaminated"])
+            self.assertTrue(m_init["formal_scoring_allowed"])
+
+            fresh_promo = self.root / "fresh-promo"
+            fresh_promo.mkdir()
+            with unittest.mock.patch.object(rmc, "FEATURES_ROOT", fresh_promo):
+                self.assertEqual(0, rmc.command_promote_checkpoint(ctx["suite_id"], "case-a", "initial"))
+            self.assertTrue((fresh_promo / "AR-S08" / "AR" / "story.md").is_file())
+            self.assertTrue(rc._resolution_applies_to_segment(res, run_id=ctx["run_id"], segment="update"))
+            self.assertFalse(rc._resolution_applies_to_segment(res, run_id=ctx["run_id"], segment="initial"))
+

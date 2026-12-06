@@ -3789,3 +3789,354 @@ class S35FullTerminalChainTests(_S35CanonicalReviewPathBase):
         self.assertEqual(0, self._deliver_check().returncode)
 
 
+class SharedRegisteredStoryMultiCuTests(RegisteredCase):
+    """2.0.9 S08：同一已登记 AR/story.md 供同一蓝图下两个真实闭环 CU 消费时的状态分流。
+
+    - 场景 A（共享 AR/story.md 字节未变，仅 cu-a 变动）：`story_flow.py update --action status`
+      仅把 cu-a 列入 `stale_units` 并给出接手动作；cu-b 保持 `fresh`、不进 `stale_units`、可继续复用。
+    - 场景 B（经更新修改共享 AR/story.md 字节）：cu-b 保留历史 `closure: "closed"`、不被强制抹掉或重开，
+      同时因共享绑定原件字节已变被原生判为 `stale`（当前不可沿用，列入 `stale_units`）。
+    """
+
+    @staticmethod
+    def _author_cu(root: Path, unit_dir: Path, fid: str) -> None:
+        import test_blueprint_case_closure as bcc  # noqa: PLC0415
+
+        cu_bytes = (unit_dir / "change-unit.yaml").read_bytes()
+        cu = yaml.safe_load(cu_bytes)
+        impl = f"planned:{bcc.EXPLORED[0]}#HomeRepository.refreshBalance"
+        test = "planned:02-Feature/WalletMain/src/test/HomeRepository.test.ets#refreshBalance"
+        contracts = yaml.safe_load((unit_dir / "contracts.yaml").read_text(encoding="utf-8"))
+        contracts["change_unit"] = {
+            "change_unit_ref": {
+                "artifact": "change-unit@1",
+                "component_id": cu["component_id"],
+                "blueprint_id": cu["blueprint_id"],
+                "change_unit_id": cu["change_unit_id"],
+                "revision": cu["revision"],
+                "artifact_sha256": "sha256:" + hashlib.sha256(cu_bytes).hexdigest(),
+            },
+            "predicate_mappings": [
+                {"predicate_id": x["predicate_id"], "implementation_refs": [impl], "test_refs": [test]}
+                for x in cu.get("target_predicates") or []
+            ],
+            "provide_mappings": [
+                {"provide_id": x["provide_id"], "implementation_refs": [impl], "test_refs": [test]}
+                for x in cu.get("provides") or []
+            ],
+            "design_ref_mappings": [
+                {"design_ref": ref, "implementation_refs": [impl], "verification_refs": [test]}
+                for ref in cu["design_refs"]
+            ],
+        }
+        (unit_dir / "contracts.yaml").write_text(
+            yaml.safe_dump(contracts, allow_unicode=True, sort_keys=False), encoding="utf-8",
+        )
+
+    @staticmethod
+    def _write_facts(root: Path, unit_dir: Path, fid: str, phase: str) -> None:
+        import test_blueprint_case_closure as bcc  # noqa: PLC0415
+
+        fp = subprocess.run(
+            ["node", "--input-type=module", "-e", bcc.FINGERPRINT, str(root), str(unit_dir / "execution-scope.json")],
+            capture_output=True, text=True, encoding="utf-8", timeout=300,
+        )
+        assert fp.returncode == 0, fp.stderr
+        rows = "".join(f"| {r} | 读过 {r.rsplit('/', 1)[-1]} 的现有结构 | 刷新入口按它落 |\n" for r in bcc.EXPLORED)
+        (unit_dir / "context").mkdir(exist_ok=True)
+        (unit_dir / "context" / "facts.md").write_text(
+            f'---\nschema_version: "1.1"\nfeature: "{fid}"\nphase: "{phase}"\nestablished_by: "spec"\n'
+            f'frozen_scope_fingerprint: "{fp.stdout.strip()}"\nready_to_produce: true\nhas_blocker_coverage_risk: false\n'
+            'key_inputs_read:\n  - "paths.module_catalog — 已读"\n  - "doc/extensions/devops/base/hooks/plan/author.md — 已读"\n'
+            '  - "build-profile.json5 — 已读"\n  - "module.json5 — 已读"\nsource_code_paths:\n'
+            + "".join(f"  - {r}\n" for r in bcc.EXPLORED)
+            + 'exploration_mode: "sequential"\nchange_intent: "feature"\nestimated_loc_delta: 20\ntouches_layers: ["02-Feature"]\n'
+            'adds_new_exports: false\nsingle_function_scope: true\ndecisions_unlocked:\n  - "HomeRepository.refreshBalance 承接返回首页刷新"\n'
+            'subagents_used: ""\nsearches_performed_estimate: 12\nfiles_inspected_count: 12\n---\n\n## Code Facts\n\n'
+            '| 路径 | 发现的事实 | 对本阶段产出的影响 |\n|------|-----------|------------------|\n' + rows,
+            encoding="utf-8",
+        )
+
+    def _close_cu_plan(self, unit_name: str, fid: str, story_rel: str) -> Path:
+        import test_blueprint_case_closure as bcc  # noqa: PLC0415
+
+        unit_dir = self.feature_root / unit_name
+        for phase in ("spec", "plan"):
+            prep = bcc.native_cli(
+                self.root, "scripts/prepare-blueprint-design.ts",
+                "--feature", fid, "--phase", phase,
+                "--project-root", str(self.root), "--framework-root", str(self.root / "framework"),
+            )
+            self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
+        self._author_cu(self.root, unit_dir, fid)
+        init_script = (
+            "import * as fs from 'node:fs'; import * as path from 'node:path'; import { pathToFileURL } from 'node:url';\n"
+            "const [root, accessJs, fid, storyRel] = process.argv.slice(1);\n"
+            "const { loadNative } = await import(pathToFileURL(accessJs).href);\n"
+            "const native = loadNative(root);\n"
+            "const cfg = native.module('config.ts').loadFrameworkConfig(native.root);\n"
+            "const featuresDirRel = (cfg.paths?.features_dir ?? 'doc/features').replace(/\\\\/g, '/');\n"
+            "const reqText = fs.readFileSync(path.join(native.root, storyRel), 'utf8').replace(/^\\uFEFF/, '').trim();\n"
+            "native.module('scripts/utils/goal-preflight.ts').initializeFidelityRouting({\n"
+            "  projectRoot: native.root, frameworkRoot: native.frameworkRoot, feature: fid,\n"
+            "  requirement: reqText, featuresDirRel, executionIdentity: `phase:${fid}:spec`,\n"
+            "  adapter: cfg.agent_adapter, profileDir: native.module('profile-loader.ts').loadResolvedProfile(native.root, cfg).profileDir,\n"
+            "  requirementProvenance: 'explicit_cli', requirementSourceFiles: [storyRel],\n"
+            "});\n"
+        )
+        init_f = subprocess.run(
+            ["node", "--input-type=module", "-e", init_script, str(self.root), str(design_kit.ACCESS), fid, story_rel],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, init_f.returncode, init_f.stdout + init_f.stderr)
+        scope = bcc.native_cli(
+            self.root, "scripts/goal-mode-entry.ts",
+            "--project-root", str(self.root), "--framework-root", str(self.root / "framework"),
+            "--feature", fid, "--prepare-scope", "--completion-target", "request",
+            "--requested-results", "spec.md",
+            "--requested-results", f"完成 {unit_name} 的 Plan",
+            "--requested-phases", "spec,plan",
+            "--requirement-file", story_rel,
+        )
+        self.assertEqual(0, scope.returncode, scope.stdout + scope.stderr)
+        fr = subprocess.run(
+            ["node", "--input-type=module", "-e", bcc.FREEZE, str(self.root), fid],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, fr.returncode, fr.stderr)
+
+        (unit_dir / "spec").mkdir(parents=True, exist_ok=True)
+        (unit_dir / "spec" / "spec.md").write_text(
+            f"# {unit_name} Spec\n\n"
+            "## 0. 术语映射表\n\n"
+            "| 原始术语 | 权威模块 | 所属层 | 置信度 | 易混项 | 用户确认 |\n"
+            "|---|---|---|---|---|---|\n\n"
+            "## 1. 功能概述\n\n"
+            f"绑定共享已登记 Story：{story_rel}。\n\n"
+            "## Scope 声明\n\n"
+            "### Scope 结构化字段\n\n"
+            "```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\nrationale: 仅在 WalletMain 内部实现。\n```\n\n"
+            "### Visual Handoff\n\n"
+            "```yaml\nui_change: none\n```\n\n"
+            "## 2. 目标用户与使用场景\n\n"
+            "| 场景编号 | 场景名称 | 场景描述 | 前置条件 |\n"
+            "|---|---|---|---|\n"
+            "| S1 | 返回首页 | 用户返回首页查看最新余额 | 首页可见 |\n\n"
+            "## 3. 功能清单\n\n"
+            "| 编号 | 功能名称 | 优先级 | 描述 | 关联场景 |\n"
+            "|---|---|---|---|---|\n"
+            f"| F1 | {unit_name} | P0 | 承接共享 Story 对应能力。 | S1 |\n\n"
+            "## 4. 页面/界面描述\n\n沿用首页既有布局。\n\n"
+            "## 5. 业务流程图\n\n"
+            "```mermaid\nflowchart TD\n  开始 --> 完成\n```\n\n"
+            "## 6. 异常/边界场景处理\n\n网络异常时保留原有展示。\n\n"
+            "## 7. 非功能性需求\n\n刷新不阻塞首帧渲染。\n\n"
+            "## 8. 验收标准\n\n"
+            "- [ ] **AC-1** (F1): 返回首页时余额刷新。\n",
+            encoding="utf-8",
+        )
+        self._write_facts(self.root, unit_dir, fid, "spec")
+        for phase in ("spec", "plan"):
+            extra_args = ("--requirement-file", story_rel) if phase == "spec" else ()
+            harness = bcc.native_cli(
+                self.root, "harness-runner.ts", "--project-root", str(self.root),
+                "--phase", phase, "--feature", fid, *extra_args,
+            )
+            summary_path = unit_dir / phase / "reports" / "summary.json"
+            self.assertTrue(summary_path.is_file(), f"{phase} harness rc={harness.returncode}\nSTDOUT:\n{harness.stdout[-2000:]}\nSTDERR:\n{harness.stderr[-1500:]}")
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertTrue(summary.get("verifier_request"), harness.stdout[-2000:])
+            req = json.loads((self.root / summary["verifier_request"]).read_text(encoding="utf-8"))
+            prompt = (self.root / req["prompt_path"]).read_text(encoding="utf-8")
+            (self.root / summary["verifier_report"]).write_text(
+                bcc.APlanClosesThroughTheNativeRequest.stand_in(prompt, req["subject_id"], phase=phase),
+                encoding="utf-8",
+            )
+            rec = bcc.native_cli(
+                self.root, "scripts/check-receipt.ts", "--project-root", str(self.root), "--feature", fid, "--phase", phase,
+            )
+            self.assertEqual(0, rec.returncode, rec.stdout[-1500:] + rec.stderr[-600:])
+            after = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(("closed", "PASS"), (after.get("closure_status"), after.get("verdict")), after)
+        return unit_dir
+
+    def test_s08_shared_registered_story_across_two_closed_cus_splits_stale_from_fresh(self) -> None:
+        """双 CU 共享已登记 AR/story.md：仅 cu-a 变更保 Story 字节时仅 cu-a 进 stale_units、cu-b 保持 fresh；共享 AR/story.md 经更新改字节后 cu-b 保留 closed 且判当前不可沿用。"""
+        import test_blueprint_case_closure as bcc  # noqa: PLC0415
+        import test_knowledge_task as kt  # noqa: PLC0415
+        from ext_workspace import copy_host_entries  # noqa: PLC0415
+
+        bcc.private_harness_state(self.root)
+        copy_host_entries(REPO_ROOT / "demo", self.root)
+        shutil.copytree(DEV_EXT / "base", self.root / "doc" / "extensions" / "devops" / "base", dirs_exist_ok=True)
+        shutil.copy2(DEV_EXT / "manifest.yaml", self.root / "doc" / "extensions" / "devops" / "manifest.yaml")
+        shutil.copy2(REPO_ROOT / "demo" / "doc" / "extensions" / "manifest.yaml", self.root / "doc" / "extensions" / "manifest.yaml")
+        for rel in bcc.EXPLORED:
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "demo" / rel, self.root / rel)
+        (self.root / "framework.local.json").write_text(
+            json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8",
+        )
+
+        # 补充面向两 CU 各自承诺的共享已登记 Story 章节并重新走过原生登记
+        story_path = self.feature_root / "AR" / "story.md"
+        story_text = story_path.read_text(encoding="utf-8")
+        updated_story, n_sub = re.subn(
+            r"(?m)^## (?:\d+\.\s*)?异常与恢复\b",
+            "- 余额刷新承诺（cu-a）：首页可见时触发余额刷新，展示最新余额。\n"
+            "- 运行态观测承诺（cu-b）：保持运行态通道与既有展示布局稳定。\n\n\\g<0>",
+            story_text,
+            count=1,
+        )
+        self.assertEqual(1, n_sub, "AR/story.md 中未找到异常与恢复章")
+        story_path.write_text(updated_story, encoding="utf-8")
+        self.assertTrue(StoryIsRegisteredAgainAfterChanges.register(self).get("success"), self.outputs[-1])
+        story_rel = f"doc/features/{FEATURE}/AR/story.md"
+        story_sha = hashlib.sha256(story_path.read_bytes()).hexdigest()
+
+        # 读取同一蓝图 ref，经原生 accept-candidates 接受两个真实 CU：cu-a (balance-refresh) 与 cu-b (balance-runtime)
+        access_js = DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs"
+        bp_proc = subprocess.run(
+            ["node", str(access_js), "--project-root", str(self.root),
+             "--action", "blueprint", "--blueprint", FEATURE, "--purpose", "draft", "--summary"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=120,
+        )
+        bp_ref = json.loads(bp_proc.stdout)["blueprint_ref"]
+
+        tpl_yaml = (kt.FIXTURE / "doc" / "features" / kt.BLUEPRINT / "balance-refresh" / "change-unit.yaml").read_text(encoding="utf-8")
+        cu_a_doc = yaml.safe_load(tpl_yaml.replace(kt.BLUEPRINT, FEATURE))
+        cu_a_doc["component_id"] = bp_ref["component_id"]
+        for ref_obj in [cu_a_doc.get("component_blueprint_ref"), *(cu_a_doc.get("design_refs") or []),
+                        *(t.get("design_ref") for t in cu_a_doc.get("touches") or [])]:
+            if isinstance(ref_obj, dict):
+                ref_obj["blueprint_id"] = FEATURE
+                ref_obj["component_id"] = bp_ref["component_id"]
+                ref_obj["revision"] = bp_ref["revision"]
+                ref_obj["source_fingerprint"] = bp_ref["source_fingerprint"]
+                ref_obj["artifact_sha256"] = bp_ref["artifact_sha256"]
+        cu_a_doc["provenance"]["source_ref"] = f"doc/features/{FEATURE}/blueprint/component-blueprint.yaml#blueprint:{FEATURE}"
+
+        cu_b_doc = json.loads(json.dumps(cu_a_doc, default=lambda v: v.isoformat()))
+        cu_b_doc["change_unit_id"] = "balance-runtime"
+        cu_b_doc["priority"] = 2
+        cu_b_doc["purpose"] = "Keep runtime observation path stable."
+        cu_b_doc["provides"] = [{"provide_id": "balance-runtime-behavior", "description": "Runtime stability."}]
+        cu_b_doc["target_predicates"] = [{
+            "predicate_id": "balance-runtime-observed",
+            "role": "behavior",
+            "description": "Runtime path stays stable.",
+            "provide_ids": ["balance-runtime-behavior"],
+            "verification_refs": ["AC-001"],
+        }]
+        cu_b_doc["design_refs"] = [
+            *cu_b_doc["design_refs"],
+            {**bp_ref, "target": {"kind": "view", "id": "runtime"}},
+        ]
+
+        candidates_path = self.feature_root / "blueprint" / "change-unit-candidates.json"
+        candidates_path.write_text(json.dumps([
+            {"providerId": cu_a_doc["provenance"]["extraction_method"], "artifact": cu_a_doc},
+            {"providerId": cu_b_doc["provenance"]["extraction_method"], "artifact": cu_b_doc},
+        ], ensure_ascii=False, default=lambda v: v.isoformat()), encoding="utf-8")
+        acc = bcc.native_cli(
+            self.root, "scripts/check-change-unit.ts",
+            "--project-root", str(self.root), "--blueprint", FEATURE,
+            "--accept-candidates", candidates_path.relative_to(self.root).as_posix(), "--json",
+        )
+        self.assertEqual(0, acc.returncode, acc.stdout[-1500:] + acc.stderr[-800:])
+        design_kit.render_projection(self.root, FEATURE, design_kit.ACCESS)
+
+        cu_a_id = kt.cu_id(FEATURE, "balance-refresh")
+        cu_b_id = kt.cu_id(FEATURE, "balance-runtime")
+        cu_a_dir = self._close_cu_plan("balance-refresh", cu_a_id, story_rel)
+        cu_b_dir = self._close_cu_plan("balance-runtime", cu_b_id, story_rel)
+
+        # 确认两 CU 证据清单均绑定同一登记版 AR/story.md，且基线状态全 fresh、无 stale_units
+        for cu_dir in (cu_a_dir, cu_b_dir):
+            ev_man = json.loads((cu_dir / "spec" / "reports" / "phase-evidence-manifest.json").read_text(encoding="utf-8"))
+            story_entries = [e for e in ev_man["inputs"] if e["path"] == story_rel]
+            self.assertEqual(1, len(story_entries), ev_man["inputs"])
+            self.assertEqual(story_sha, story_entries[0]["sha256"])
+
+        base_status = self.update("--action", "status")
+        self.assertEqual([], base_status["stale_units"], base_status)
+        self.assertEqual({"balance-refresh", "balance-runtime"}, {u["change_unit_id"] for u in base_status["units"]})
+        for u in base_status["units"]:
+            self.assertTrue(u["disposition"]["completion_eligible"], u)
+            self.assertEqual([("spec", "closed", "fresh", True), ("plan", "closed", "fresh", True)],
+                             [(p["phase"], p["closure"], p["evidence"], p["current"]) for p in u["phases"]])
+
+        # 场景 A：保持共享 AR/story.md 字节不变，仅修改 cu-a 的阶段工件 contracts.yaml 承诺映射
+        cu_a_contracts = cu_a_dir / "contracts.yaml"
+        orig_cu_a_contracts = cu_a_contracts.read_bytes()
+        cu_a_contracts.write_text(
+            orig_cu_a_contracts.decode("utf-8").replace("HomeRepository.refreshBalance", "HomeRepository.refreshBalanceV2"),
+            encoding="utf-8",
+        )
+        self.assertEqual(story_sha, hashlib.sha256(story_path.read_bytes()).hexdigest())
+
+        core = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
+        sys.path.insert(0, str(core))
+        try:
+            from flow.update import stale_text  # noqa: PLC0415
+        finally:
+            sys.path.remove(str(core))
+
+        st_a = self.update("--action", "status")
+        self.assertEqual(["balance-refresh"], [s["change_unit_id"] for s in st_a["stale_units"]], st_a["stale_units"])
+        [stale_a] = st_a["stale_units"]
+        self.assertEqual("plan", stale_a["from"])
+        self.assertEqual("stale", stale_a["phases"][0]["evidence"])
+        self.assertTrue(stale_a["phases"][0]["blocking"], stale_a)
+        a_msg = stale_text(st_a["stale_units"])
+        self.assertIn("balance-refresh", a_msg)
+        self.assertIn("接手", a_msg)
+
+        unit_b_a = next(u for u in st_a["units"] if u["change_unit_id"] == "balance-runtime")
+        self.assertEqual([("spec", "closed", "fresh", True), ("plan", "closed", "fresh", True)],
+                         [(p["phase"], p["closure"], p["evidence"], p["current"]) for p in unit_b_a["phases"]])
+        self.assertTrue(unit_b_a["disposition"]["completion_eligible"], unit_b_a)
+
+        # 还原 cu-a 工件回到全 fresh，单独检验场景 B 的共享 AR/story.md 变更传导
+        cu_a_contracts.write_bytes(orig_cu_a_contracts)
+        self.assertEqual([], self.update("--action", "status")["stale_units"])
+
+        # 场景 B：经 update 修改共享 AR/story.md（仅调整 cu-a 业务承诺段落），并重登收口
+        prep = self.update("--action", "prepare", "--result", "documents")
+        rid = prep["update"]
+        story_b_text = story_path.read_text(encoding="utf-8")
+        self.assertIn("首页可见时触发余额刷新，展示最新余额。", story_b_text)
+        story_path.write_text(
+            story_b_text.replace(
+                "首页可见时触发余额刷新，展示最新余额。",
+                "首页可见且距上次成功超过 5 分钟时触发余额刷新。",
+            ),
+            encoding="utf-8",
+        )
+        self.assertNotEqual(story_sha, hashlib.sha256(story_path.read_bytes()).hexdigest())
+        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertTrue(StoryIsRegisteredAgainAfterChanges.register(self).get("success"), self.outputs[-1])
+        closed_out = self.update("--action", "close")
+        self.assertEqual("closed", closed_out.get("status"), closed_out)
+        self.assertIn("不沿用旧 Plan", closed_out.get("action", ""))
+
+        st_b = self.update("--action", "status")
+        unit_b_b = next(u for u in st_b["units"] if u["change_unit_id"] == "balance-runtime")
+        # cu-b 保留历史 closure: "closed"（磁盘 summary 与 status 投影均不被强制抹掉或重开）
+        for ph in ("spec", "plan"):
+            cu_b_summary = json.loads((cu_b_dir / ph / "reports" / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual("closed", cu_b_summary["closure_status"])
+        spec_b = next(p for p in unit_b_b["phases"] if p["phase"] == "spec")
+        self.assertEqual(("closed", "stale", False), (spec_b["closure"], spec_b["evidence"], spec_b["current"]))
+        self.assertFalse(unit_b_b["disposition"]["completion_eligible"])
+
+        stale_b = next((s for s in st_b["stale_units"] if s["change_unit_id"] == "balance-runtime"), None)
+        self.assertIsNotNone(stale_b, st_b["stale_units"])
+        self.assertEqual("spec", stale_b["from"])
+        self.assertEqual(("closed", "stale"), (stale_b["phases"][0]["closure"], stale_b["phases"][0]["evidence"]))
+        b_msg = stale_text(st_b["stale_units"])
+        self.assertIn("balance-runtime", b_msg)
+        self.assertIn("不沿用旧 Plan", b_msg)
+
+
+
