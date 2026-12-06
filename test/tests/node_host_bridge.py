@@ -240,6 +240,7 @@ def _request(args, kwargs: dict) -> dict | None:
         return None
     if not _decodable(kwargs):
         return None
+    cwd = str(kwargs.get("cwd") or os.getcwd())
     a = [str(x) for x in args]
     if a[1] == "--input-type=module" and len(a) >= 4 and a[2] == "-e":
         rest = a[4:]
@@ -250,16 +251,20 @@ def _request(args, kwargs: dict) -> dict | None:
         a[1] == "-r"
         and len(a) >= 4
         and a[2].replace("\\", "/").endswith("ts-node/register/transpile-only")
+        and not a[3].startswith("-")
         and a[3].endswith(".ts")
         and "harness-runner" not in a[3]
         and "node_modules" not in a[3].replace("\\", "/")
     ):
-        req = {"kind": "ts_script", "argv": a[3:]}
+        entry_abs = os.path.normcase(os.path.abspath(os.path.join(cwd, a[3]) if not os.path.isabs(a[3]) else a[3]))
+        if "/framework/harness/" not in entry_abs.replace("\\", "/"):
+            return None
+        req = {"kind": "ts_script", "argv": a[3:], "preload": a[2]}
     elif a[1].startswith("-") or not a[1].endswith(".mjs") or "node_modules" in a[1].replace("\\", "/"):
         return None
     else:
         req = {"kind": "script", "argv": a[1:]}
-    req["cwd"] = str(kwargs.get("cwd") or os.getcwd())
+    req["cwd"] = cwd
     req["env"] = {str(k): str(v) for k, v in (env if env is not None else os.environ).items()}
     return req
 

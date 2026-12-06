@@ -137,9 +137,11 @@ async function run(request) {
     if (request.kind === 'ts_script') {
       const entry = path.resolve(request.argv[0]);
       process.argv = [process.execPath, entry, ...request.argv.slice(1)];
-      const reqLocal = createRequire(entry);
-      reqLocal('ts-node/register/transpile-only');
-      const resolved = reqLocal.resolve(entry);
+      const preload = request.preload || 'ts-node/register/transpile-only';
+      const reqCwd = createRequire(path.join(process.cwd(), '__node_host_preload__.js'));
+      delete Module._cache[reqCwd.resolve(preload)];
+      reqCwd(preload);
+      const resolved = reqCwd.resolve(entry);
       delete Module._cache[resolved];
       Module._load(resolved, null, true);
       await settle(base);

@@ -164,6 +164,60 @@ class TheHostRunsAScriptLikeTheCommandLine(unittest.TestCase):
             os.chdir(REPO)
         shutil.rmtree(here)
 
+    def test_non_harness_ts_script_with_abs_preload_falls_back_and_matches_real_node(self) -> None:
+        """非 framework/harness 下的 TS 脚本即便带了绝对路径 -r preload，也必须退回真实进程且结果一致。"""
+        entry = write(self.root, "entry.ts", "console.log(42);\n")
+        write(self.root, "tsconfig.json", '{"compilerOptions":{"module":"commonjs"}}\n')
+        other = self.root / "other"
+        other.mkdir()
+        write(other, "tsconfig.json", '{"compilerOptions":{"module":"commonjs"}}\n')
+        abs_preload = str((REPO / "demo" / "framework" / "harness" / "node_modules" / "ts-node" / "register" / "transpile-only").resolve())
+        for cwd in (other, self.root):
+            cmd = ["node", "-r", abs_preload, str(entry)]
+            self.assertIsNone(bridge._request(cmd, {"cwd": str(cwd)}))
+            before = bridge.jobs
+            host = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+            real = bridge._real_run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(before, bridge.jobs)
+            self.assertEqual((0, "42\n"), (host.returncode, host.stdout), host.stderr)
+            self.assertEqual((real.returncode, real.stdout), (host.returncode, host.stdout))
+
+    def test_ts_script_preserves_explicit_preload_resolution_from_cwd(self) -> None:
+        """-r preload 严格按调用 cwd 解析：非 harness 脚本不拦截；harness 脚本保留 preload 并在 cwd 不可解析时同码失败。"""
+        non_harness = write(self.root, "entry.ts", "console.log(42);\n")
+        write(self.root, "tsconfig.json", '{"compilerOptions":{"module":"commonjs"}}\n')
+        rel_cmd = ["node", "-r", "ts-node/register/transpile-only", str(non_harness)]
+        self.assertIsNone(bridge._request(rel_cmd, {"cwd": str(self.root)}))
+        before = bridge.jobs
+        host = subprocess.run(rel_cmd, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+        real = bridge._real_run(rel_cmd, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(before, bridge.jobs)
+        self.assertNotEqual(0, host.returncode)
+        self.assertEqual(real.returncode, host.returncode)
+        self.assertIn("Cannot find module", host.stderr)
+
+        harness_entry = self.root / "framework" / "harness" / "scripts" / "probe.ts"
+        harness_entry.parent.mkdir(parents=True)
+        harness_entry.write_text("console.log(42);\n", encoding="utf-8")
+
+        harness_rel = ["node", "-r", "ts-node/register/transpile-only", str(harness_entry)]
+        req_rel = bridge._request(harness_rel, {"cwd": str(self.root)})
+        self.assertIsNotNone(req_rel)
+        self.assertEqual("ts-node/register/transpile-only", req_rel["preload"])
+        h_fail, r_fail = self.both(harness_rel, cwd=self.root)
+        self.assertNotEqual(0, h_fail.returncode)
+        self.assertEqual(r_fail.returncode, h_fail.returncode)
+        self.assertIn("Cannot find module", h_fail.stderr)
+
+        abs_preload = str((REPO / "demo" / "framework" / "harness" / "node_modules" / "ts-node" / "register" / "transpile-only").resolve())
+        harness_abs = ["node", "-r", abs_preload, str(harness_entry)]
+        req_abs = bridge._request(harness_abs, {"cwd": str(self.root)})
+        self.assertIsNotNone(req_abs)
+        self.assertEqual(abs_preload, req_abs["preload"])
+        h_ok, r_ok = self.both(harness_abs, cwd=self.root)
+        self.assertEqual((0, "42\n"), (h_ok.returncode, h_ok.stdout), h_ok.stderr)
+        self.assertEqual((r_ok.returncode, r_ok.stdout), (h_ok.returncode, h_ok.stdout))
+
 
 class PythonCommandsKeepTheRealProcess(unittest.TestCase):
     """Python 命令一律起真实解释器：外层 timeout 照样截断，输出与同环境的真实解释器逐字节相同，脚本里再起的 node 也不进宿主。"""
