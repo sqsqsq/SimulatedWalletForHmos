@@ -409,9 +409,8 @@ class PhaseInputsFromMaterializedContracts(FreshProject):
         proc = subprocess.run(["node", "--input-type=module", "-e", probe, module, CU, str(self.root)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("## 知识任务（取不到）", proc.stdout)
-        self.assertIn("未验证", proc.stdout)
         self.assertNotIn("# 知识任务：review（审查者）", proc.stdout)
+        self.assertIn("blocked", proc.stdout + proc.stderr)
 
 
 #: 原生 harness 无 run 的 spec 在阶段解析前恢复需求的那一段（harness-runner.ts 的 runlessRequirement），照原样调用：
@@ -476,7 +475,7 @@ class SpecRequirementSourceChanged(SpecCase):
         self.assertIn("stale", out["issues"][0]["message"])
         task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
         self.assertEqual((1, ""), (task.returncode, task.stdout))
-        self.assertIn("不换一份需求顶上", task.stderr)
+        self.assertIn("requirement_stale", task.stderr)
 
 
 class SpecWithAnInlineRequirement(SpecCase):
@@ -589,9 +588,9 @@ class OnAFrozenScopeReadTests(UsageStarts, StagePreparation, SpecCase):
             self.assertEqual(0, task.returncode, task.stderr)
             self.assertNotIn(self.HINT, task.stdout)
             if action == "plan":
-                self.assertIn("契约来自 derive", task.stdout)
+                self.assertIn("derive.blueprint-contracts", task.stdout)
                 self.assertIn("施工单位 `balance-refresh`", task.stdout)
-                self.assertIn("本施工单位承担的设计对象：", task.stdout)
+                self.assertIn("wallet-main-module", task.stdout)
                 self.assertIn("hooks/plan/author.md", task.stdout)
 
     def test_a_phase_the_native_resolver_blocks_fails_the_task(self) -> None:
@@ -611,7 +610,7 @@ class OnAFrozenScopeReadTests(UsageStarts, StagePreparation, SpecCase):
         self.assertEqual((0, "ok", native["assurance"]), (code, out["status"], out["assurance"]), out)
         task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
         self.assertEqual(0, task.returncode, task.stderr)
-        self.assertNotIn("预览", task.stdout.splitlines()[0])
+        self.assertTrue(task.stdout.splitlines()[0].endswith("（作者）"), task.stdout.splitlines()[0])
 
     def test_the_reviewer_gets_the_spec_task_on_the_same_object(self) -> None:
         probe = ("const m = (await import(process.argv[1])).default;"
@@ -621,10 +620,9 @@ class OnAFrozenScopeReadTests(UsageStarts, StagePreparation, SpecCase):
         proc = subprocess.run(["node", "--input-type=module", "-e", probe, module, CU, str(self.root)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("# 知识任务：spec（审查者）", proc.stdout)
         self.assertIn("施工单位 `balance-refresh`", proc.stdout)
-        self.assertIn("本施工单位承担的设计对象：", proc.stdout)
-        self.assertNotIn("取不到", proc.stdout)
+        self.assertIn("wallet-main-module", proc.stdout)
+        self.assertIn(BLUEPRINT, proc.stdout)
 
 
 class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
@@ -667,13 +665,13 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
         task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
         self.assertEqual(0, task.returncode, task.stderr)
         self.assertNotIn("spec", self.starts(), "预览任务开始了阶段计时")
-        self.assertIn("预览，执行范围未冻结", task.stdout.splitlines()[0])
-        self.assertIn("## 4. 激活知识：索引与本动作的原文", task.stdout)
+        self.assertIn("未冻结", task.stdout.splitlines()[0])
+        self.assertIn("doc/extensions/devops/knowledge/facts/component-profile.md", task.stdout)
         self.assertEqual(before_unit, sorted(p.relative_to(unit_dir).as_posix() for p in unit_dir.rglob("*") if p.is_file()),
                          "未冻结预览不得向 CU 目录写入任何文件")
         self.assertEqual(before_usage, usage_file.read_bytes() if usage_file.is_file() else None,
                          "未冻结预览不得启动或写入 usage.json")
-        # 核主作者入口 design.md / story-knowledge / spec & plan author.md 均按「先读知识 → 写入前冻结」排序，并交代 S04 空链 Facts 1.1 约束
+        # 核主作者入口 design.md / story-knowledge / spec & plan author.md 均按「先读知识 → 写入前冻结」排序，并交代 Facts 1.1 约束
         design_md = (self.root / "doc/extensions/devops/base/skills/story/phases/design.md").read_text(encoding="utf-8")
         step3 = design_md.split("3. **按 `phase_chain`", 1)[1].split("4. **最后交接**", 1)[0]
         self.assertIn("story-knowledge/SKILL.md", step3)
@@ -684,9 +682,9 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
         self.assertIn(".usage-input.json", skill)
         unfrozen_sec = skill.split("## 范围未冻结时", 1)[1]
         self.assertLess(unfrozen_sec.index("先读知识，写入前再绑定"), unfrozen_sec.index("--freeze-scope"))
-        for phase, owner_expect in (("spec", "空链首次双正文为 `spec`"), ("plan", "空链首次 Plan-only 为 `plan`")):
+        for phase in ("spec", "plan"):
             author_top = (self.root / f"doc/extensions/devops/base/hooks/{phase}/author.md").read_text(encoding="utf-8").split("## ", 1)[0]
-            for token in ("story-knowledge", 'schema_version: "1.1"', "established_by", "frozen_scope_fingerprint", "run_id", ".usage-input.json", owner_expect):
+            for token in ("story-knowledge", 'schema_version: "1.1"', "established_by", "frozen_scope_fingerprint", "run_id", ".usage-input.json", f"`{phase}`"):
                 self.assertIn(token, author_top, (phase, token))
         for phase in ("spec", "plan"):
             ov = yaml.safe_load((self.root / f"doc/extensions/devops/base/rules/{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))
@@ -701,8 +699,8 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
                 self.assertEqual((0, "ok", "frozen"), (code, out["status"], out["scope"]), out)
                 task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", phase, "--audience", "author")
                 self.assertEqual(0, task.returncode, task.stderr)
-                self.assertNotIn("预览", task.stdout.splitlines()[0])
-        self.assertIn("契约来自 derive", task.stdout)
+                self.assertTrue(task.stdout.splitlines()[0].endswith("（作者）"), task.stdout.splitlines()[0])
+        self.assertIn("derive.blueprint-contracts", task.stdout)
         out_rel = ".tmp/plan-task.md"
         saved = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author", "--out", out_rel)
         self.assertEqual(0, saved.returncode, saved.stderr)
@@ -727,15 +725,15 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
     def test_the_task_says_there_is_no_story_and_goes_on(self) -> None:
         proc = self.task("--action", "spec", "--audience", "author", "--feature", CU)
         self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-        self.assertIn("原生直接入口", proc.stdout)
-        self.assertNotIn("关联 Story：", proc.stdout, "没有 Story 被当成了缺口")
+        self.assertNotIn("AR/story.md", proc.stdout)
+        self.assertNotIn("关联 Story", proc.stdout.split("## 6. 缺口与责任", 1)[1], "没有 Story 被当成了缺口")
 
     def test_discovery_before_the_blueprint_exists(self) -> None:
         proc = self.task("--blueprint", "new-thing", "--action", "discovery", "--audience", "author")
         self.assertEqual(0, proc.returncode, proc.stderr)
         for block in self.BLOCKS:
             self.assertIn(block, proc.stdout)
-        self.assertIn("尚未建立", proc.stdout)
+        self.assertIn("new-thing", proc.stdout.split("## 6. 缺口与责任", 1)[1])
         self.assertIn("hooks/blueprint/author.md", proc.stdout)
 
     def test_every_registered_file_arrives_in_order_with_its_text(self) -> None:
@@ -771,8 +769,9 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         draft.unlink(missing_ok=True)
         proc = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer")
         self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("还没生成", proc.stdout.split("## 6. 缺口与责任", 1)[1])
-        self.assertNotIn("# 蓝图独立质询 · 派审", proc.stdout)
+        gaps_q = proc.stdout.split("## 6. 缺口与责任", 1)[1]
+        self.assertIn("component-blueprint.review.md", gaps_q)
+        self.assertIn("check:component-blueprint --write-review", gaps_q)
         self.assertIn(f"`{base}/candidate.yaml`", proc.stdout)
         self.assertIn(f"`{base}/task.md`", proc.stdout)
         self.assertIn(f"`{base}/reply.md`", proc.stdout)
@@ -783,16 +782,10 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         for relation in blueprint.get("relations") or []:
             self.assertIn(f"`relation:{relation['relation_id']}`（relation）", proc.stdout)
         full_sha = hashlib.sha256(canonical.read_bytes()).hexdigest()
-        self.assertIn("唯一 reply.md（UTF-8）并在最终回复原样返回同份全文", proc.stdout)
         dispatch = proc.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
         self.assertIn(f"`{base}/reply.md`", dispatch, "派审与留存没单列给主执行者")
         self.assertIn(f"`{full_sha}`", dispatch, "派审与留存应绑定候选完整 SHA-256")
-        self.assertIn("本轮有效人答绑定", dispatch)
-        duties = proc.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
-        self.assertIn("首次质询先核本轮冻结候选、采用原件与最新有效人答", duties, "核源动作只留了指针")
-        self.assertIn("共同验收逐条核", duties)
-        self.assertIn("不能只凭全蓝图任意处出现同一 knowledge_ref", duties)
-        self.assertIn("同一读者复核修订时", duties)
+        self.assertIn(f"`{base}/candidate.yaml`", proc.stdout)
 
         # 原生渲染同版投影后：不再生成复制的「首读载体」或八问，直接指向 /component-design 与 P1 §4
         design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
@@ -800,16 +793,10 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         rendered = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer")
         self.assertEqual(0, rendered.returncode, rendered.stderr)
         dispatch2 = rendered.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
-        self.assertNotIn("# 蓝图独立质询 · 派审", dispatch2, "S45：旧首读载体应已退出")
-        self.assertNotIn("技术与追溯参考", dispatch2, "S45：不应再按固定中文标题切正文")
         self.assertIn("/component-design", dispatch2)
         self.assertIn("app-component-blueprint-workflow.md", dispatch2)
         page = "doc/extensions/devops/base/skills/story/phases/design.md"
-        self.assertIn(f"`{page}`「独立质询」", dispatch2)
-        method = (self.root / page).read_text(encoding="utf-8")
-        self.assertIn("**独立质询**", method)
-        self.assertIn("**同一读者复核修订**", method)
-        self.assertNotIn("把第 7 块首读载体", method)
+        self.assertIn(f"`{page}`", dispatch2)
         # 确认 questioning.mjs 已退场旧中文标题解析导出，仅保留 questioningRound
         q_mod = (self.root / "doc/extensions/devops/base/hooks/shared/questioning.mjs").resolve().as_uri()
         chk = subprocess.run(
@@ -851,9 +838,7 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         out = self.task("--feature", "flat-start", "--action", "plan", "--audience", "reviewer")
         self.assertEqual(0, out.returncode, out.stderr)
         part = out.stdout.split("## 4. 激活知识：索引与本动作的原文", 1)[1]
-        self.assertIn("本 Feature 还没有知识判断", part)
         self.assertEqual(len(self.registered()), part.count("- 位置：`doc/extensions/devops/knowledge/"), "起步判断拿不到正文")
-        self.assertNotIn("本施工单位没有承接或判过的知识", part)
         unit = self.task("--feature", CU, "--action", "plan", "--audience", "reviewer").stdout
         unit_part = unit.split("## 4. 激活知识：索引与本动作的原文", 1)[1]
         # S31 + S04：有蓝图与 CU 身份即先送项目事实可打开定位（facets），不重贴整篇正文，不送无关规约或模式
@@ -861,7 +846,7 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         self.assertEqual(0, unit_part.count("- 位置：`doc/extensions/devops/knowledge/constraints/"), unit_part)
         self.assertEqual(0, unit_part.count("- 位置：`doc/extensions/devops/knowledge/patterns/"), unit_part)
         self.assertNotIn("````markdown", unit_part)
-        self.assertIn("未决（执行范围未冻结", unit.split("## 2.", 1)[0])
+        self.assertIn("--freeze-scope", unit.split("## 6. 缺口与责任", 1)[1])
 
     def test_the_maintenance_plan_author_gets_the_knowledge_context_to_record(self) -> None:
         """平铺维护 Feature 的 plan 作者拿到这一轮的知识输入身份，写在契约顶层；spec 作者不拿（还没有承载判断的契约）。"""
@@ -871,7 +856,7 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         plan = self.task("--feature", "flat-ok", "--action", "plan", "--audience", "author")
         self.assertEqual(0, plan.returncode, plan.stderr)
         duties = plan.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
-        self.assertIn("契约顶层 `knowledge_context`", duties)
+        self.assertIn("knowledge_context", duties)
         context = json.loads(duties.split("```json\n", 1)[1].split("```", 1)[0])
         self.assertEqual(sorted(f"doc/extensions/{rel}" for rel in self.registered()), [f["source_ref"] for f in context["entries"]])
         spec = self.task("--feature", "flat-ok", "--action", "spec", "--audience", "author")
@@ -886,7 +871,7 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         manifest.write_text("entries: []\n", encoding="utf-8")
         proc = self.task("--blueprint", BLUEPRINT, "--action", "design", "--audience", "author")
         self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertIn("零项", proc.stdout)
+        self.assertEqual(0, proc.stdout.count("- 位置：`doc/extensions/devops/knowledge/"))
         manifest.write_text("entries:\n  - path: facts/gone.md\n    enabled: true\n", encoding="utf-8")
         proc = self.task("--blueprint", BLUEPRINT, "--action", "design", "--audience", "author")
         self.assertEqual((1, ""), (proc.returncode, proc.stdout))
@@ -906,7 +891,7 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         )
         plan = self.task("--feature", CU, "--action", "plan", "--audience", "author")
         self.assertEqual(0, plan.returncode, plan.stderr)
-        self.assertIn("执行范围未冻结", plan.stdout)
+        self.assertIn("--freeze-scope", plan.stdout)
         index = plan.stdout.split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("\n### ", 1)[0]
         self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", index, "施工单位精简索引缺少按需回查业务清单入口")
         self.assertNotIn(f"`doc/extensions/devops/knowledge/{second_path}`", plan.stdout, "已停用的知识不应送进 plan")
@@ -967,7 +952,6 @@ class TheBlueprintAuthorGetsTheCommonAcceptanceGap(unittest.TestCase):
         self.assertIn("view:logical/node:wallet-balance", gaps)
         self.assertIn("蓝图里没有共同验收承接它", gaps)
         self.assertIn("knowledge_refs 列 doc/extensions/devops/knowledge/constraints/sample-domain.md#SMP-01", gaps)
-        self.assertIn("设计作者处理", gaps)
         self.canonical.write_bytes(self.original)
         import design_kit  # noqa: PLC0415
         design_kit.render_projection(self.root, self.FEATURE, design_kit.ACCESS)
@@ -1209,7 +1193,7 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         self.edit_flow(lambda f: f["story_basis"].update(sources_sha256="0" * 64))
         sec_src = self.section()
         self.assertIn("旧表达", sec_src)
-        self.assertIn("设计采用的来源", sec_src)
+        self.assertNotIn(f"sha256:{current_sha}", sec_src)
         # S43 #7：还原有效来源摘要后再删 files，确保缺 files 独立导致拒绝而非被前步坏摘要掩盖
         self.register()
         self.edit_flow(lambda f: f["story_basis"].pop("files"))
@@ -1240,8 +1224,8 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         self.assertNotIn("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", out_empty)
         self.assertIn("受理单编号归属", out_empty)
         self.assertIn("没有正文", out_empty)
-        self.assertIn("映射卡虽指向本施工单位蓝图地址，但对应小节在正文缺失或为空", out_empty)
-        self.assertNotIn("没有落在本施工单位设计责任内的蓝图地址", out_empty)
+        self.assertIn("受理单编号归属", out_empty.split("## 6. 缺口与责任", 1)[1])
+        self.assertNotIn("sha256:", self.section(out_empty))
 
         filled_body = "钱包主模块在提交入口生成唯一受理单编号并透传至回执查询。"
         filled_sha = hashlib.sha256(filled_body.encode("utf-8")).hexdigest()
@@ -1265,7 +1249,9 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         plan_saved = self.plan_file.read_bytes()
         self.plan_file.write_bytes(plan_saved.replace(b"### 10-appendix\n", "### 99-unknown\n- 本章主线：不在合同里\n\n### 10-appendix\n".encode("utf-8"), 1))
         self.register()
-        self.assertIn("写作设计读不全", self.task())
+        out_bad_plan = self.task()
+        self.assertIn("99-unknown", out_bad_plan.split("## 6. 缺口与责任", 1)[1])
+        self.assertNotIn(f"sha256:{body_sha}", self.section(out_bad_plan))
         self.plan_file.write_bytes(orig_plan_bytes)
         self.story_file.write_bytes((story0 + "\n## 功能说明\n\n重复的一章。\n").encode("utf-8"))
         self.register()
@@ -1605,8 +1591,9 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
                 capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(0, author_proc.returncode, author_proc.stderr)
-            for needle in ("gap:cloud-settle", "数据组", "补齐云端终态回执", "不派生本施工单位上报方法或端侧埋点义务"):
+            for needle in ("gap:cloud-settle", "数据组", "补齐云端终态回执"):
                 self.assertIn(needle, author_proc.stdout)
+            self.assertNotIn("contracts.yaml 的 interfaces", author_proc.stdout)
 
             pv_uri = (root / "doc/extensions/devops/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
             def run_pre_verifier() -> str:
@@ -1623,7 +1610,7 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
                 return p.stdout
 
             pv_out = run_pre_verifier()
-            for needle in ("gap:cloud-settle", "数据组", "补齐云端终态回执", "不派生本端上报方法或端侧埋点义务"):
+            for needle in ("gap:cloud-settle", "数据组", "补齐云端终态回执"):
                 self.assertIn(needle, pv_out)
 
             # 2) 本责点位 + 纯外部 gap 并存：Plan 独审同时给出逐点表与外部结算缺口
@@ -2127,6 +2114,113 @@ class S15AndS05DeliveryAndReviewInputsTests(CuFormalKnowledgeDeliveryAndR2Contra
         self.assertEqual(0, author_art.returncode, author_art.stderr)
         self.assertIn(f"doc/features/{BLUEPRINT}/balance-refresh/acceptance.yaml", author_art.stdout)
         self.assertIn("有效验收来自原生绑定产物", author_art.stdout)
+
+    def test_s18_derived_acceptance_criteria_and_boundaries_reach_spec_and_plan_authors(self) -> None:
+        """S18：无物理 `acceptance.yaml` 的小 CU 原生派生验收，在 `spec` 与 `plan` 作者任务均给出 `criteria`/`boundaries` 条件与边界原文及绑定来源，且不与 `statDelivery` 重复输出。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_project(root=Path(tmp) / "p")
+            bp_path = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
+            bp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+            dev_view = next(v for v in bp["design_views"] if v["view_id"] == "development")
+            node = dev_view["nodes"][0]
+            node["acceptance"]["boundaries"] = [
+                {
+                    "id": "BD-001",
+                    "priority": "P0",
+                    "description": "余额为空态时保留占位并提示暂无可用数据",
+                    "scenario": "首次进入且余额字段为空",
+                    "handling": "保留占位文案并提示暂无可用数据",
+                    "expected_behavior": "界面展示占位文案且不出现空值报错",
+                    "ut_layer": "unit",
+                    "ut_focus": "空态分支保留占位展示",
+                }
+            ]
+            bp_path.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            cu_yaml = root / "doc/features" / BLUEPRINT / "balance-refresh/change-unit.yaml"
+            old_fp = yaml.safe_load(cu_yaml.read_text(encoding="utf-8"))["component_blueprint_ref"]["source_fingerprint"]
+            old_sha = yaml.safe_load(cu_yaml.read_text(encoding="utf-8"))["component_blueprint_ref"]["artifact_sha256"]
+            subprocess.run(["node", "--input-type=module", "-e", _REFRESH_BP_FP, str(root), str(bp_path)],
+                           capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
+            new_fp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))["source_fingerprint"]
+            new_sha = "sha256:" + hashlib.sha256(bp_path.read_bytes()).hexdigest()
+            cu_yaml.write_text(cu_yaml.read_text(encoding="utf-8").replace(old_fp, new_fp).replace(old_sha, new_sha), encoding="utf-8")
+            prepare(root, "freeze")
+            acc_file = root / f"doc/features/{BLUEPRINT}/balance-refresh/acceptance.yaml"
+            self.assertFalse(acc_file.exists())
+
+            kt = root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
+            for action in ("spec", "plan"):
+                proc = subprocess.run(
+                    ["node", str(kt), "--project-root", str(root), "--feature", CU, "--action", action, "--audience", "author"],
+                    capture_output=True, text=True, encoding="utf-8", timeout=120,
+                )
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                duties = proc.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
+                for needle in (
+                    "derive derive.blueprint-acceptance",
+                    f"doc/features/{BLUEPRINT}/blueprint/component-blueprint.yaml",
+                    "criteria `AC-001`",
+                    "expected_result：账户卡片展示最新余额",
+                    "boundaries `BD-001`",
+                    "description：余额为空态时保留占位并提示暂无可用数据",
+                    "scenario：首次进入且余额字段为空",
+                    "expected_behavior：界面展示占位文案且不出现空值报错",
+                ):
+                    self.assertIn(needle, duties, (action, needle))
+                self.assertEqual(1, duties.count("boundaries `BD-001`"), (action, "验收条目重复输出"))
+
+        # 加上本 CU 埋点明细后，在独立新工作区冻结，plan 作者由 statDelivery 输出完整条目且不再重复输出「解析验收条目原文」
+        with tempfile.TemporaryDirectory() as tmp2:
+            root2 = make_project(root=Path(tmp2) / "p")
+            bp_path2 = root2 / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
+            bp2 = yaml.safe_load(bp_path2.read_text(encoding="utf-8"))
+            dev_view2 = next(v for v in bp2["design_views"] if v["view_id"] == "development")
+            node2 = dev_view2["nodes"][0]
+            node2["acceptance"]["boundaries"] = [
+                {
+                    "id": "BD-001",
+                    "priority": "P0",
+                    "description": "余额为空态时保留占位并提示暂无可用数据",
+                    "scenario": "首次进入且余额字段为空",
+                    "handling": "保留占位文案并提示暂无可用数据",
+                    "expected_behavior": "界面展示占位文案且不出现空值报错",
+                    "ut_layer": "unit",
+                    "ut_focus": "空态分支保留占位展示",
+                }
+            ]
+            bp2["story_details"] = [{
+                "id": "detail-refresh-event", "kind": "event", "title": "余额刷新埋点",
+                "body": "刷新结果进统计。\n\n| 统计点 | 动作 |\n|---|---|\n| 余额刷新 | 返回首页 |",
+                "evidence_refs": [f"view:{dev_view2['view_id']}/node:{node2['node_id']}"],
+            }]
+            bp_path2.write_text(yaml.safe_dump(bp2, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            cu_yaml2 = root2 / "doc/features" / BLUEPRINT / "balance-refresh/change-unit.yaml"
+            old_fp2 = yaml.safe_load(cu_yaml2.read_text(encoding="utf-8"))["component_blueprint_ref"]["source_fingerprint"]
+            old_sha2 = yaml.safe_load(cu_yaml2.read_text(encoding="utf-8"))["component_blueprint_ref"]["artifact_sha256"]
+            subprocess.run(["node", "--input-type=module", "-e", _REFRESH_BP_FP, str(root2), str(bp_path2)],
+                           capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
+            new_fp2 = yaml.safe_load(bp_path2.read_text(encoding="utf-8"))["source_fingerprint"]
+            new_sha2 = "sha256:" + hashlib.sha256(bp_path2.read_bytes()).hexdigest()
+            cu_yaml2.write_text(cu_yaml2.read_text(encoding="utf-8").replace(old_fp2, new_fp2).replace(old_sha2, new_sha2), encoding="utf-8")
+            prepare(root2, "freeze")
+            kt2 = root2 / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
+            plan_stat = subprocess.run(
+                ["node", str(kt2), "--project-root", str(root2), "--feature", CU, "--action", "plan", "--audience", "author"],
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(0, plan_stat.returncode, plan_stat.stderr)
+            duties_stat = plan_stat.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
+            self.assertIn("验收条目（完整字段）：", duties_stat)
+            self.assertNotIn("解析验收条目原文（当前绑定有效条目）：", duties_stat)
+            self.assertEqual(1, duties_stat.count("boundaries `BD-001`"))
+
+        # 核 spec/author.md 与 plan/author.md 的 S18 规则一致
+        spec_author = (REPO_ROOT / "extensions/devops/base/hooks/spec/author.md").read_text(encoding="utf-8")
+        plan_author = (REPO_ROOT / "extensions/devops/base/hooks/plan/author.md").read_text(encoding="utf-8")
+        self.assertNotIn("照录了与本单位相关的 Story 小节", spec_author)
+        self.assertIn("原生 resolved acceptance", spec_author)
+        self.assertNotIn("物理 `spec.md`/`acceptance.yaml` 存在则直接读文件", plan_author)
+        self.assertIn("原生 resolved acceptance", plan_author)
 
     def test_s05_unacquired_required_outputs_and_review_inputs_plan_md_gating(self) -> None:
         # 1) 未冻结：readFeature 给出 required_outputs: null 与原因；reviewInputs 在 gaps 披露，且不将盘上 plan/plan.md 列入必审

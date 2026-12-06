@@ -1,7 +1,7 @@
 # spec 阶段 · 扩展要求（写之前读这一页）
 
 > 写前入口（[story-knowledge](../../skills/story-knowledge/SKILL.md)）：进本 CU 写前，用当前 CU、`spec`、`audience=author` 取并打开知识任务（`node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action spec --audience author --out <工程内相对路径>`）。已冻结直接读正式包并记开始；未冻结先读预览，写真实接口或验收前按 Skill 完成投影准备与 `--freeze-scope`，重取并读毕正式包再写。缺必需依据交原生与任务所报责任方，`.usage-input.json` 只记 `{"agent": "<宿主>", "model": "<模型>"}`（不作已读或冻结证明）。
-> 空链 Facts 1.1 约束：按当前 CU 原件写事实，`schema_version: "1.1"` 为字符串；`established_by` 随当前原生权威与有效前驱定（空链首次双正文为 `spec`）；Feature 持有用 `feature` + `frozen_scope_fingerprint`，run 持有用 `feature` + `run_id`，两者互斥；已有原生排程、转交或前驱时沿其 owner 与恢复入口（详见 `phases/design.md` §六）。
+> Facts 1.1 约束：按当前 CU 原件写事实，`schema_version: "1.1"` 为字符串；`established_by` 随当前原生权威与有效前驱定（空链或部分入链仍欠获准 `spec.md` 时首次双正文均由 `spec` 建基线）；Feature 持有用 `feature` + `frozen_scope_fingerprint`，run 持有用 `feature` + `run_id`，两者互斥；已有原生排程、转交或前驱时沿其 owner 与恢复入口（详见 `phases/design.md` §六）。
 
 ## 你在写什么
 
@@ -9,7 +9,7 @@ spec 是这个施工单位的需求规格：补清本单位的行为、边界与
 非 CU 的维护 Feature 在它契约的 `knowledge_facts`。知识任务第 3 块列出本单位承接的适用条目与各自的理由、落点；spec 不重判，
 把它们要求的行为与验证责任写进验收。判断站不住（不适用的依据回查不到事实、落点不对）时交设计负责方修订，不在 spec 里改判。
 
-知识任务第 2 块的「关联 Story 的已定表达」照录了与本单位相关的 Story 小节：适用的表达可以复用，与原生设计矛盾时按设计写并报出来，Story 的错交回 Story 作者；在已定表达上补本单位的局部细节是合法细化；共同设计或用户可见承诺要变的，交设计负责方经原生修订，不在本阶段改判。
+知识任务第 2 块的「关联 Story 的已定表达」给出关联 Story 原件位置、小节定位与摘要，按定位打开原件读：适用的表达可以复用，与原生设计矛盾时按设计写并报出来，Story 的错交回 Story 作者；在已定表达上补本单位的局部细节是合法细化；共同设计或用户可见承诺要变的，交设计负责方经原生修订，不在本阶段改判。
 
 ## 验收怎么承接适用条目
 
@@ -38,7 +38,7 @@ criteria:
 | 小节 | 写什么 | 从哪取 |
 |---|---|---|
 | 技术约定 | 本单位接口的新增、复用与变更，工程里现在的实现，数据约束与依赖边界 | 蓝图契约、`blueprint/contracts/` 下的转写与映射、工程事实 |
-| 规约 | 逐条写判定、本单位的要求、业务落点与对应验收编号；不适用的写理由 | 知识任务第 2、3 块的判断；`acceptance.yaml` |
+| 规约 | 逐条写判定、本单位的要求、业务落点与对应验收编号；不适用的写理由 | 知识任务第 2、3 块的判断；`acceptance.yaml` 或原生 resolved acceptance |
 | 设计模式 | 设计判断过的模式的选与不选及理由，本单位承担的角色 | 蓝图的模式适用性事实与角色 |
 | 项目事实复用 | 复用了什么、为什么适用、缺什么 | 蓝图事实与工程来源 |
 

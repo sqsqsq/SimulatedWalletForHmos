@@ -25,7 +25,8 @@ import { activeKnowledge, knowledgeGuide } from './knowledge.mjs';
 import { activation, entryOf, featureKnowledge, knowledgeSource, unitContext } from './knowledge-application.mjs';
 import { knowledgeTask } from './knowledge-task.mjs';
 import { obligationsFromContracts } from './obligations.mjs';
-import { extensionRoot, featureRoot, readTextOrNull, relDisplay } from './paths.mjs';
+import { extensionRoot, featureRoot, relDisplay } from './paths.mjs';
+import { stageNarrative } from './host-chapter.mjs';
 import { ensureMermaid } from '../../skills/story/scripts/core/story/figure-view.mjs';
 import { designStatPoints, externalGapLines, formatGapDetail, planStatRows, planStatTableIssues, pointKey, statDelivery, statDetailMeta } from './stat-points.mjs';
 import { COVERED_CHECKS, DETAIL_KEYS, inputRows, reviewInputs } from './review-inputs.mjs';
@@ -114,12 +115,15 @@ function statPointTable(projectRoot, feature, inputs) {
       '**落在本施工单位的埋点明细无「统计点」表（机械层未签通过、未按词句豁免，须独立审查核实适用性）**：核本端观察什么、谁能结算、哪些部分尚未定——若确属外部结算且本端无上报动作，核归属方、条件与未决边界是否与蓝图一致；若本端实际须上报而漏写点位表，判 FAIL 并指回设计负责方补齐。',
       '', ...statDelivery(judged, inputs.contracts, inputs.acceptance)];
   }
-  const planText = inputs.dir && readTextOrNull(path.join(inputs.dir, 'plan', 'plan.md'));
-  if (planText === null || planText === undefined || planText === '') {
-    // 没有 plan.md：逐点表的一致性不适用，埋点义务照样逐点审——对着契约方法说明与验收
-    return [...statDelivery(judged, inputs.contracts, inputs.acceptance), '',
-      '这一次没有 plan.md：逐点核每个统计点在契约方法说明与验收里有没有写出适用结果与验证方式，缺哪个点名哪个。'];
+  const narrative = stageNarrative(inputs, 'plan.md');
+  if (narrative.state !== 'ready') {
+    const head = narrative.state === 'unknown' ? `**原生输出事实未取得（${narrative.reason}）**：不能按无 \`plan.md\` 豁免，须先取得有效的 \`required_outputs\` 并补核逐点表或契约说明。`
+      : narrative.state === 'missing' ? `**原生 \`required_outputs\` 要求交付 \`${narrative.path}\`，但文件缺失**：不能按无 \`plan.md\` 豁免；补齐 \`${narrative.path}\` 及其逐点表后再审。`
+        : '原生 `required_outputs` 未要求生成 `plan.md`（即使磁盘残留旧 `plan/plan.md` 也不读入）：这一次没有 plan.md：逐点核每个统计点在契约方法说明与验收里有没有写出适用结果与验证方式，缺哪个点名哪个。';
+    return [...unresolvedHead, ...(narrative.state === 'not_required' ? [...statDelivery(judged, inputs.contracts, inputs.acceptance), '', head]
+      : [head, '', ...statDelivery(judged, inputs.contracts, inputs.acceptance)])];
   }
+  const planText = narrative.text;
   const extra = [], tableIssues = planStatTableIssues(planText, extra);
   const plan = planStatRows(planText);
   const byKey = new Map();
@@ -132,6 +136,7 @@ function statPointTable(projectRoot, feature, inputs) {
   const sharedLines = [...shared].filter(([, pts]) => pts.size > 1).map(([m, pts]) => `- 共用责任方法 \`${m}\` 关联多个统计点（${[...pts.values()].join('、')}）：核实各点结果分发与结算责任是否完整可定位，而非笼统单桩`);
   const rows = [
     ...unresolvedHead,
+    ...(!planText.trim() ? [`- **\`${narrative.path}\` 为空文件**：原生要求交付但正文为空，不得按无 \`plan.md\` 豁免，全部统计点均视为缺失。`, ''] : []),
     ...(sharedLines.length ? ['**多点共用同一责任方法（提请独立审查核实逐结果分发与结算）**：', ...sharedLines, ''] : []),
     ...(shapeIssues.length ? [...shapeIssues.map(i => `- **设计侧埋点缺口**：${i}`), ''] : []),
     ...(tableIssues.length || extra.length ? [...tableIssues.map(i => `- **表头结构歧义**：${i}`), ...extra, ''] : []),

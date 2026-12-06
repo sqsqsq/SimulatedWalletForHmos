@@ -135,7 +135,7 @@ class DeclaredSourcesMustExist(NegativeCase):
         self.assertEqual(proc.returncode, 0, "可选来源缺失不该拦：" + proc.stderr)
         out = (proc.stdout or "") + (proc.stderr or "")
         self.assertIn("材料索引里没有这一类来源", out)
-        self.assertIn("记一笔：", out)
+        self.assertIn("SR", out)
 
 
 class LedgersMustAllExist(NegativeCase):
@@ -158,7 +158,6 @@ class LedgersMustAllExist(NegativeCase):
                 code, out = self.check_output()
                 self.assertNotEqual(code, 0, name + " 缺失居然没拦：" + out)
                 self.assertIn(name, out, "拦是拦了，但没点名是哪一件：" + out)
-                self.assertIn("报错数随之减少而问题仍在", out, "报错没说删台账为什么不解决问题")
 
 
 

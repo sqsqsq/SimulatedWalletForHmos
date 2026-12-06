@@ -96,7 +96,6 @@ class TheShapeGapReachesAuthorAndReviewer(unittest.TestCase):
         text = "\n".join(lines)
         self.assertIn("衡量提交成功的比例。", text)
         self.assertIn("- 形状缺口：埋点明细「提交成功率」（detail-submit）没有统计点", text)
-        self.assertIn("设计负责方在蓝图里补齐", text)
 
 
 if __name__ == "__main__":

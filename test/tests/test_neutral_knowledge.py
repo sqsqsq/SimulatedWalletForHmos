@@ -321,7 +321,7 @@ class TheRuleTextIsHandedOverByPath(_RuleTextHandoverCase):
                            "process.stdout.write((out.promptFragments ?? []).join('\\n\\n'));")
                 self.assertEqual(0, ver.returncode, ver.stderr)
                 self.assertIn(expected_rel, ver.stdout)
-                self.assertIn("落法附注同样是要求", ver.stdout)
+                self.assertIn("NRP-01", ver.stdout)
 
         # 已有判断时只送判过的（连附注），没判过的只在索引里
         self.write_contracts()
@@ -538,7 +538,9 @@ class TheAcceptanceBridgeKeepsEveryEntry(NeutralKnowledgeCase):
         # 2) boundaries 在 spec 与 UT 同样计入桥接
         self.write_acceptance("boundaries:\n  - id: BD-1\n" + self.BRIDGE)
         self.cover(["BD-1"])
-        self.assertNotIn("门禁按它把验收条目认回", self.hook("ut"))
+        ut_msg = self.hook("ut")
+        self.assertNotIn("BD-1", ut_msg)
+        self.assertNotIn("找不到覆盖证据", ut_msg)
         self.assertNotIn("没有验收条目承接", self.hook("spec"))
 
         # 3) Spec 承接缺失点名

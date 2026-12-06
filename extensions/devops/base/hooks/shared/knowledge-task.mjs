@@ -497,6 +497,13 @@ function storyExpression(root, feature, judged) {
   return { rows, gaps };
 }
 
+/** 渲染当前绑定有效的 criteria 与 boundaries 关键字段原文（id + 非空条件/边界字段）。 */
+const renderAcceptanceEntries = (acc) => ['criteria', 'boundaries'].flatMap(k => (Array.isArray(acc?.[k]) ? acc[k] : []).flatMap(c => [
+  `- ${k} \`${c?.id ?? '（没写 id）'}\``,
+  ...Object.entries(c ?? {}).filter(([key, v]) => key !== 'id' && v !== undefined && v !== null && v !== '' && (!Array.isArray(v) || v.length))
+    .map(([key, v]) => `  - ${key}：${typeof v === 'string' ? v : JSON.stringify(v)}`),
+]));
+
 /** 按原生 `inputs.acceptance` 绑定及真实可达路径呈现本阶段验收来源，不猜测物理文件或固定投影名。 */
 function acceptanceBasis(root, feature, f) {
   const accSrc = f.inputs?.acceptance;
@@ -627,8 +634,8 @@ function featureTask(root, feature, action, supplied, knowledge) {
       duties.push(`本阶段没有可读的施工契约（${source?.state ?? '本阶段不读契约'}）${source?.detail ? `：${source.detail}` : ''}。`);
     }
     const accInput = f.inputs.acceptance;
-    const acceptance = f.spec?.acceptance ?? (accInput?.state === 'resolved' ? accInput.value ?? null : null);
-    if (action === 'plan' && accInfo) {
+    const acceptance = accInfo?.accVal ?? f.spec?.acceptance ?? (accInput?.state === 'resolved' ? accInput.value ?? null : null);
+    if (['spec', 'plan'].includes(action) && accInfo) {
       if (accInfo.accSrc?.state === 'resolved' && accInfo.isArtifact) {
         duties.push(`本施工单位的有效验收来自原生绑定产物 ${accInfo.refs.length ? accInfo.refs.map(r => `\`${r}\``).join('、') : '`acceptance.yaml`'}。`);
       } else if (acceptance && accInfo.accSrc?.state === 'resolved') {
@@ -637,9 +644,9 @@ function featureTask(root, feature, action, supplied, knowledge) {
       }
     }
     stageView = { ...(f.spec ?? {}), contracts, acceptance };
-    if (f.identity.kind === 'cu' && action !== 'spec') {
-      duties.push(...statDelivery(judged, contracts, acceptance));
-    }
+    const statLines = f.identity.kind === 'cu' && action !== 'spec' ? statDelivery(judged, contracts, acceptance) : [];
+    const accLines = ['spec', 'plan'].includes(action) && acceptance && !statLines.includes('验收条目（完整字段）：') ? renderAcceptanceEntries(acceptance) : [];
+    duties.push(...statLines, ...(accLines.length ? ['解析验收条目原文（当前绑定有效条目）：', ...accLines] : []));
     const bridged = [...(acceptance?.criteria ?? []), ...(acceptance?.boundaries ?? [])].filter(c => Array.isArray(c?.knowledge_refs));
     duties.push(...bridged.map(c => `- 验收 \`${c.id}\` 承接 ${c.knowledge_refs.map(r => `\`${r}\``).join('、')}`));
     if (f.assurance === 'degraded') gaps.push('原生阶段解析为 degraded：有能力被裁剪，按原生报告核对本阶段可用的输入。');

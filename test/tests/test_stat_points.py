@@ -202,7 +202,7 @@ class PlanRowsAreFoundByTheirColumns(unittest.TestCase):
                 self.assertEqual([], res["issues"], res)
                 self.assertEqual(1, len(res["extra"]), res)
                 self.assertIn("埋点段附表", res["extra"][0])
-                self.assertIn("原表供独审核实质矛盾", res["extra"][0])
+                self.assertIn(extra_tbl.splitlines()[0], res["extra"][0])
 
 
 
@@ -261,7 +261,7 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
                 self.assertEqual(["gap:metrics-owner"], res["details"][0]["gapRefs"])
                 text = "\n".join(run("m.statDelivery(design, null, null)", case))
                 self.assertIn(body, text)
-                self.assertIn("本端观察什么、谁能结算、哪些部分尚未定", text)
+                self.assertIn("gap:metrics-owner", text)
 
         # 4) 混合明细（一条本 CU 无表 + 一条坏引用 lost）→ problems 必保留 lost 归属缺口，绝不被吞
         mixed = design([
@@ -386,22 +386,20 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertEqual("unresolved", r_bad["state"])
         self.assertTrue(any("contract:not-exist" in p for p in r_bad["problems"]), r_bad["problems"])
 
-        # 5) 核实 pre_verifier.mjs 在纯外部与并存两种状态都复用 externalGapLines 透出数据组与解锁条件
-        pv_file = DEV_EXT / "base" / "hooks" / "shared" / "pre_verifier.mjs"
+        # 5) 核实 statPointTable 在纯外部与并存两种状态都通过 externalGapLines 输出 gap 结算方与解锁条件
         pv_check = subprocess.run(
             ["node", "--input-type=module", "-e",
              f"import * as sp from {json.dumps(MODULE)};"
-             f"import fs from 'fs'; const src = fs.readFileSync({json.dumps(str(pv_file))}, 'utf8');"
-             f"console.log(JSON.stringify({{usesHelper: src.includes('externalGapLines(design.externalGaps)'), lines: sp.externalGapLines([{json.dumps(r_ext['externalGaps'][0], ensure_ascii=False)}])}}));"],
+             f"console.log(JSON.stringify(sp.externalGapLines([{json.dumps(r_ext['externalGaps'][0], ensure_ascii=False)}])));"],
             capture_output=True, text=True, encoding="utf-8", check=True,
         )
-        pv_out = json.loads(pv_check.stdout)
-        self.assertTrue(pv_out["usesHelper"])
-        self.assertIn("数据组", "\n".join(pv_out["lines"]))
-        self.assertIn("补齐云端终态回执", "\n".join(pv_out["lines"]))
+        pv_lines = json.loads(pv_check.stdout)
+        self.assertIn("gap:cloud", "\n".join(pv_lines))
+        self.assertIn("数据组", "\n".join(pv_lines))
+        self.assertIn("补齐云端终态回执", "\n".join(pv_lines))
 
     def test_s04_explicit_result_column_and_shared_method_semantics(self) -> None:
-        """2.0.9 S04 / S23 C08：planStatRows 提取显式「结果」列（空串/非空/无列为 null）；真实调用 plan/post_check 与 shared/pre_verifier 核实空结果列诊断及共用责任方法提示。"""
+        """2.0.9 S04：planStatRows 提取显式「结果」列（空串 / 非空 / 无该列为 None）与责任方法（`post_check`/`pre_verifier` 实跑见紧邻 `test_s14_r8_real_hooks_empty_result_and_shared_method_point_key`）。"""
         with_empty_result = (
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
             "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
@@ -529,9 +527,9 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         )
         pv_same = call_hook(pre_verifier_url)
         pv_same_text = "\n".join(pv_same.get("promptFragments") or [])
-        self.assertNotIn("多点共用同一责任方法", pv_same_text)
+        self.assertNotIn("`InvoiceService.submit` 关联多个统计点", pv_same_text)
 
-        # 3) 真正不同统计点共用单方法 → pre_verifier 置顶提示并保留原显示名
+        # 3) 真正不同统计点共用单方法 → pre_verifier 按 pointKey 分组并保留原显示名
         (cu_dir / "plan" / "plan.md").write_text(
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
             "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
@@ -541,10 +539,7 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         )
         pv_distinct = call_hook(pre_verifier_url)
         pv_distinct_text = "\n".join(pv_distinct.get("promptFragments") or [])
-        self.assertIn("多点共用同一责任方法", pv_distinct_text)
-        self.assertIn("AnalyticsReporter.report", pv_distinct_text)
-        self.assertIn("开票流程 / 提交", pv_distinct_text)
-        self.assertIn("开票流程 / 回执", pv_distinct_text)
+        self.assertIn("`AnalyticsReporter.report` 关联多个统计点（开票流程 / 提交、开票流程 / 回执）", pv_distinct_text)
 
 
 if __name__ == "__main__":

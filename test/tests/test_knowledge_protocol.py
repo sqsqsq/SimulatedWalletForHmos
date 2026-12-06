@@ -244,18 +244,23 @@ class EachLandingCarriesTheEvidenceItsRuleAsks(ProtocolCase):
                 "      - name: emitWithTrace\n        must:\n"
                 + landing("NEU-01", "入口生成标识并透传", "review") + landing("NEU-03", "出口字段名不用方向词", "review"))
         msg_probe = self.plan(text)
-        self.assertIn("探针无落点", msg_probe)
+        self.assertIn("NEU-02", msg_probe)
+        self.assertIn("interfaces[].methods[]", msg_probe)
         self.assertIn("contracts.yaml 的 interfaces 第 1 项没有 class，却挂着 must 或 pattern_roles", msg_probe)
         self.assertNotIn("interfaces..", msg_probe)
 
         # 2) 同一真实设备/Review 落点：声明「实机」证据时标 review 报错，改标 ut/both 放行，撤销「实机」声明后再标 review 放行
         msg_review = self.plan(contracts(v02="review"))
         self.assertIn("reuseTrace 的 NEU-02 标了 verify: review，而该规约声明要「实机」证据", msg_review)
-        msg_pass = self.plan(contracts(v02="ut", second02="both"))
-        self.assertNotIn("证据", msg_pass)
-        self.assertNotIn("NEU-01", msg_pass, "只声明「模型」的规约标 review 就够了")
+        self.write_contracts(contracts(v02="ut", second02="both"))
+        res_pass = self.hook_result("plan")
+        self.assertTrue(res_pass.get("ok"), res_pass)
+        self.assertEqual("", res_pass.get("message") or "")
         self.edit_knowledge("constraints/neutral-domain.md", "模型：核对重试分支。实机：重复触发走查", "模型：核对重试分支")
-        self.assertNotIn("要「实机」证据", self.plan(contracts(v02="review")))
+        self.write_contracts(contracts(v02="review"))
+        res_review_ok = self.hook_result("plan")
+        self.assertTrue(res_review_ok.get("ok"), res_review_ok)
+        self.assertEqual("", res_review_ok.get("message") or "")
 
 
 
@@ -346,7 +351,8 @@ class TheCodeIsTheEvidence(ProtocolCase):
         # 1) 线索探针未命中不阻断、仅送证据缺口
         self.assertEqual("", self.coding(self.GOOD))
         self.assertTrue(self.result.get("ok"), self.result)
-        self.assertIn("证据缺口", self.fragments(self.result))
+        self.assertIn("NEU-02", self.fragments(self.result))
+        self.assertIn("cachedTrace", self.fragments(self.result))
 
         # 2) 阻断探针按强制力处置，且同规约挂两处时只报一次
         bad = self.GOOD.replace("const trace = this.newTrace();", "const trace = this.newTrace({ leftSide: 1 });")
@@ -355,26 +361,35 @@ class TheCodeIsTheEvidence(ProtocolCase):
             "      - name: reuseTrace\n        must:\n" + landing("NEU-03", "出口字段名不用方向词", "review")))
         (self.root / "src").mkdir(exist_ok=True)
         (self.root / "src" / "exit.ets").write_text(bad, encoding="utf-8")
-        self.assertEqual(1, self.hook("coding").count("而这条规约是红线"))
+        msg_red = self.coding(bad)
+        self.assertFalse(self.result.get("ok"), self.result)
+        self.assertIn("src/exit.ets", msg_red)
+        self.assertEqual(1, len([ln for ln in msg_red.splitlines() if "NEU-03" in ln]))
 
-        self.assertIn("而这条规约是红线", self.coding(bad))
         self.edit_knowledge("constraints/neutral-domain.md", "| 红线 | 有新增出口 | 字段名用中性词",
                             "| 基线 | 有新增出口 | 字段名用中性词")
         self.assertEqual("", self.coding(bad), "基线只记未落实，交 review 写依据")
-        self.assertIn("记未落实", self.fragments(self.result))
+        self.assertTrue(self.result.get("ok"), self.result)
+        self.assertIn("NEU-03", self.fragments(self.result))
+        self.assertIn("src/exit.ets", self.fragments(self.result))
         self.edit_knowledge("constraints/neutral-domain.md", "| 基线 | 有新增出口 | 字段名用中性词",
                             "| 红线 | 有新增出口 | 字段名用中性词")
         self.edit_knowledge("constraints/neutral-domain.md", "阻断：absent_regex", "absent_regex")
         self.assertEqual("", self.coding(bad), "不带阻断的同一个表达式只是证据缺口")
-        self.assertIn("证据缺口", self.fragments(self.result))
+        self.assertTrue(self.result.get("ok"), self.result)
+        self.assertIn("NEU-03", self.fragments(self.result))
+        self.assertIn("leftSide", self.fragments(self.result))
 
         # 3) 只在注释里出现实体找不到；注释里的规约编号报行号、字符串里不误报
         only_comment = self.GOOD.replace("reuseTrace(prev: string)", "// reuseTrace 在这里\n  retry(prev: string)")
-        self.assertIn("代码里找不到「reuseTrace」", self.coding(only_comment))
+        msg_oc = self.coding(only_comment)
+        self.assertFalse(self.result.get("ok"), self.result)
+        self.assertIn("reuseTrace", msg_oc)
         with mock.patch.dict(os.environ, {"HARNESS_DIFF_BASE_REF": "0" * 40}):
             no_base = self.coding(self.GOOD.replace("reuseTrace(prev: string)", "retry(prev: string)"))
-        self.assertNotIn("代码里找不到", no_base)
-        self.assertIn("有效基线不可得", self.fragments(self.result) + json.dumps(self.result, ensure_ascii=False))
+        self.assertEqual("", no_base)
+        self.assertTrue(self.result.get("ok"), self.result)
+        self.assertIn("0" * 8, self.fragments(self.result) + json.dumps(self.result, ensure_ascii=False))
 
         rule_comment = self.GOOD.replace("    const trace = this.newTrace();",
                                          "    // 按 NEU-01 生成\n    const trace = this.newTrace('NEU-01');")
@@ -387,10 +402,12 @@ class TheCodeIsTheEvidence(ProtocolCase):
         (self.root / "src" / "exit.ets").write_text("export const placeholder = 1;\n", encoding="utf-8")
         self.write_contracts(module + contracts())
         (self.root / "src" / "exit-impl.ets").write_text(self.GOOD, encoding="utf-8")
-        self.assertNotIn("代码里找不到", self.hook("coding"))
+        self.assertEqual("", self.hook("coding"))
         (self.root / "src" / "exit-impl.ets").write_text(
             self.GOOD.replace("reuseTrace(prev: string)", "retry(prev: string)"), encoding="utf-8")
-        self.assertIn("代码里找不到「reuseTrace」", self.hook("coding"))
+        res_miss = self.hook_result("coding")
+        self.assertFalse(res_miss.get("ok"), res_miss)
+        self.assertIn("reuseTrace", res_miss.get("message") or "")
 
 
 

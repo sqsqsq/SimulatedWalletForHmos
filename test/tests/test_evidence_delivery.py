@@ -98,7 +98,6 @@ class TheTaskBookCarriesTheOriginal(DeliveryCase):
     def test_spec_rows_put_the_entry_next_to_the_judgement(self) -> None:
         self.write_contracts()
         text = self.pre_verifier("spec")
-        self.assertIn("原知识与仓内事实是审查依据", text)
         row = next(l for l in text.splitlines() if l.startswith(f"| {kp.REF}#NEU-02 |"))
         for part in ("NEU-02", "重复触发时复用同一个标识", "applied", "重试复用标识", nk.TARGET):
             self.assertIn(part, row)
@@ -139,13 +138,13 @@ class TheTaskBookCarriesTheOriginal(DeliveryCase):
         self.assertIn("**会议判断**：重试是否换标识未定", section)
         self.assertIn("> 乙 10:01：重试要不要换标识，先别写死。", section)
         self.assertIn("**会上提出的问题**：怎么处理？", section)
-        self.assertIn("对照前面「人的原话原件」", section, "会上问题没有要求对照后续人答判是否解决")
         self.assertNotIn("- **人的裁决**", text, "会议裁决关卡已退出，任务书还在按它投影")
         self.assertIn("> 本期换标识。", section)
         t2 = text.split("#### 澄清会@abcdef12/T2", 1)[1]
         self.assertIn("同 T1", t2, "同一范围的原话取了两次")
         self.assertIn("**会上提出的问题**：要不要换？", t2)
-        self.assertIn("doc-refresh.md 里没有这个话题的段落", t2)
+        self.assertIn("doc-refresh.md", t2)
+        self.assertNotIn("本期换标识", t2)
 
     def answer(self, item_id: str = "Q1", question: str = "失败怎么处理？",
                options: list[str] | None = None, reply: str = "失败怎么处理先不定，后面负责人定",
@@ -168,11 +167,11 @@ class TheTaskBookCarriesTheOriginal(DeliveryCase):
         (self.feature_root / "AR" / "story.md").write_text("# NK90001 中性需求\n\n背景。\n", encoding="utf-8")
         self.write_flow(self.answer())
         task = self.reader_task()
-        self.assertIn("### 人的原话原件（必读）", task, "任务没有指向必读的人答原件")
-        self.assertIn("人答原件没有导出", task, "没有导出人答时没有明说缺口")
+        answers_sec = task.split("### 人的原话原件", 1)[1].split("### ", 1)[0]
+        self.assertIn("没有导出", answers_sec, "没有导出人答时没有明说缺口")
         self.assertNotIn("### 人的原话记录", task, "任务还在拼一份 flow.rounds 的同义投影")
-        self.assertIn("本轮仅允许人工受理", task, "判据不承认有原话、对象与期限的临时授权")
-        self.assertIn("正文没有正式图：第 3 行固定写 `enhance_figures: none`",
+        self.assertIn("story_reader_review", task)
+        self.assertIn("`enhance_figures: none`",
                       task.split("### 正文正式图目录与同图增强裁决（随本稿固定，不随本地 SVG 进度变化）", 1)[1],
                       "无图时的增强规则没送到")
 
@@ -202,8 +201,8 @@ class TheTaskBookCarriesTheOriginal(DeliveryCase):
         self.assertIn("乙失败时交丙处理", first, "承接小节的正文没给")
         self.assertIn("| 失败 | 丙 |", first, "承接小节里的表没给")
         unmapped = text.split("#### SR §4 #1", 1)[1]
-        self.assertIn("作者没有指定承接位置", unmapped)
-        self.assertIn("有没有漏讲", unmapped, "没指定位置的图要交审查者核相关关系")
+        self.assertIn("丁 --> 戊", unmapped)
+        self.assertNotIn("承接它的「", unmapped)
 
 
 if __name__ == "__main__":

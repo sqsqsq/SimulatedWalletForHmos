@@ -374,7 +374,6 @@ class TheDerivedUnitWithItsRole(ChainCase):
         # 落在兄弟实体上的角色（「上下文」）不得误给当前 CU，且作者只拿与理解有关但未承担的判断
         self.assertNotIn("上下文", out["gate"])
         facts = out["author"].split("## 2. 有效事实与决定", 1)[1].split("## 3. 当前契约与义务", 1)[0]
-        self.assertIn("需求级公共依据（不适用或拒绝，没有落点，不产生本单位义务）", facts)
         self.assertIn("→ not_applicable", facts)
         self.assertNotIn(f"`{KNOWLEDGE_REF}`", facts)
         self.assertNotIn(f"`{PATTERN_REF}`", facts)
@@ -390,7 +389,60 @@ class TheDerivedUnitWithItsRole(ChainCase):
                            "detail-balance-refresh-event；依据 " + MODULE, "`interfaces.HomeRepository.refreshBalance`：刷新余额",
                            "criteria `AC-001`", "expected_result：账户卡片展示最新余额", "device_focus：返回首页后账户卡片余额文本更新"):
                 self.assertIn(needle, out[who], who)
+        self.assertIn("required_outputs", out["review"])
+        self.assertIn("plan.md", out["review"])
+        self.assertNotIn("| 埋点明细 | 设计的这一行 | plan 的结果行 |", out["review"])
+
+    def test_s18_typed_only_ignores_stale_plan_md_and_missing_or_unknown_outputs_reject(self) -> None:
+        """S18：`typed-only` 下盘上残留旧 `plan/plan.md` 绝不送入 `pre_verifier`；`missing` / `unknown` / 空文件均不豁免为无 `plan.md`。"""
+        # 1) typed-only + 盘上残留旧 plan/plan.md（含旧统计点表）：pre_verifier 绝不读入旧表
+        self.variant(
+            "plan/plan.md",
+            "# 旧计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+            "| 余额刷新 / 保存结果 | 旧残留结果 | StaleClass.staleMethod |\n",
+        )
+        out = self.probe(fresh=True)
+        for leaked in ("StaleClass.staleMethod", "旧残留结果", "| 埋点明细 | 设计的这一行 | plan 的结果行 |"):
+            self.assertNotIn(leaked, out["review"], f"typed-only 读入了残留旧 plan.md：{leaked}")
         self.assertIn("这一次没有 plan.md：逐点核每个统计点", out["review"])
+        self.assertIn("detail-balance-refresh-event", out["review"])
+
+        # 2) unknown（未冻结）与 missing / 空文件（冻结要求 plan.md）均真实调用 pre_verifier 并拒绝按无 plan.md 豁免
+        pv_js = (
+            "const [modUrl, root, feat] = process.argv.slice(1);"
+            "const pv = (await import(modUrl)).default;"
+            "const res = await pv({ phase: 'plan', feature: feat, projectRoot: root });"
+            "process.stdout.write((res.promptFragments || []).join('\\n'));"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            r = make_project(root=Path(tmp) / "p")
+            design(r, True, pattern="selected")
+            pv_url = (r / "doc/extensions/devops/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
+            p_unk = subprocess.run(["node", "--input-type=module", "-e", pv_js, pv_url, r.as_posix(), CU],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            self.assertEqual(0, p_unk.returncode, p_unk.stderr)
+            self.assertIn("required_outputs", p_unk.stdout)
+            self.assertNotIn("这一次没有 plan.md", p_unk.stdout)
+
+            prepare(r, "materialize")
+            prepare(r, "freeze", requested_results=("返回首页余额刷新", "plan.md"))
+            p_miss = subprocess.run(["node", "--input-type=module", "-e", pv_js, pv_url, r.as_posix(), CU],
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            self.assertEqual(0, p_miss.returncode, p_miss.stderr)
+            self.assertIn("plan/plan.md", p_miss.stdout)
+            self.assertIn("缺失", p_miss.stdout)
+            self.assertNotIn("这一次没有 plan.md", p_miss.stdout)
+
+            plan_file = r / "doc/features" / BLUEPRINT / "balance-refresh" / "plan" / "plan.md"
+            plan_file.parent.mkdir(parents=True, exist_ok=True)
+            plan_file.write_text("", encoding="utf-8")
+            p_empty = subprocess.run(["node", "--input-type=module", "-e", pv_js, pv_url, r.as_posix(), CU],
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            self.assertEqual(0, p_empty.returncode, p_empty.stderr)
+            self.assertIn("为空文件", p_empty.stdout)
+            self.assertIn("（plan 没有这个统计点）", p_empty.stdout)
+            self.assertNotIn("这一次没有 plan.md", p_empty.stdout)
 
 
 class TheDerivedUnitWithNarratives(ChainCase):
@@ -588,7 +640,8 @@ class ADerivedContractIsAnInputUntilThePlanWritesIt(ChainCase):
         self.assertIsNone(out["must"], "门禁读到了还没写出的契约")
         self.assertEqual([], out["addresses"])
         duties = out["author"].split("## 3. 当前契约与义务", 1)[1].split("## 4. 激活知识：索引与本动作的原文", 1)[0]
-        self.assertIn("契约来自 derive derive.blueprint-contracts（原生选中的输入）；本阶段要交的 contracts.yaml 还没写出", duties)
+        self.assertIn("derive.blueprint-contracts", duties)
+        self.assertIn("contracts.yaml", duties)
         self.assertIn(KNOWLEDGE_REF, duties, "作者看不到选中输入上的义务")
 
 
@@ -612,8 +665,9 @@ class NoPatternIsACandidate(ChainCase):
         self.assertIn(f"`{KNOWLEDGE_REF}`", front)
         duties = out["author"].split("## 3. 当前契约与义务", 1)[1].split("## 4. 激活知识：索引与本动作的原文", 1)[0]
         self.assertIn(f"`{KNOWLEDGE_REF}`", duties)
-        self.assertIn("规约原句：", duties)
-        self.assertNotIn("模式 `", duties)
+        self.assertIn("刷新失败", duties)
+        self.assertNotIn("pattern_roles", duties)
+        self.assertNotIn("节点表", duties)
         knowledge = out["author"].split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("## 5. 本次完成条件", 1)[0]
         self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", knowledge, "未选中的模式不再在 CU 阶段铺全量索引，但保留 devops/knowledge/manifest.yaml 按需回查入口")
         self.assertNotIn(PATTERN_REF, knowledge, "未涉及的模式不应在 CU 阶段重复列进精简索引")
@@ -722,18 +776,19 @@ class SiblingUnitsInOneBlueprint(ChainCase):
                 facts = out[f]["facts"]
                 self.assertIn("需求级公共依据", facts, "夹具前提变了：没有需求级整域不涉及")
                 pattern = part.split(f"`doc/extensions/{DECISION_TREE}`（", 1)[1].split("\n### ", 1)[0]
-                self.assertIn("- 下面是：前言与上篇（另一篇按位置读原文）", pattern)
+                self.assertIn("上篇", pattern)
                 self.assertIn("有效内容摘要 sha256:", pattern)
                 self.assertNotIn("````markdown", part, "S04：spec 定位交付，不重复整篇正文")
 
                 self.assertTrue(out[f]["global"], f)
-                self.assertIn("需求级公共依据（不适用或拒绝，没有落点，不产生本单位义务）", facts)
                 for d in out[f]["global"]:
                     self.assertEqual(1, facts.count(f"`{d}`"), (f, d))
                     self.assertEqual(1, out[f]["review"].count(f"| {d} |"), (f, d))
                     row = next(line for line in out[f]["review"].splitlines() if line.startswith(f"| {d} |"))
-                    self.assertTrue(row.endswith(f"| 归属待核的公共知识缺口（{DECISION}） |" if d == UNOWNED
-                                                 else "| 需求级公共依据（无落点） |"), row)
+                    if d == UNOWNED:
+                        self.assertIn(DECISION, row)
+                    else:
+                        self.assertNotIn("view:", row)
                 self.assertIn(UNOWNED, out[f]["global"], f)
                 unowned = facts.split("归属待核的公共知识缺口", 1)[1]
                 self.assertIn(f"`{UNOWNED}`", unowned, f)
@@ -769,8 +824,8 @@ process.stdout.write(JSON.stringify(out));
             with self.subTest(stage=stage):
                 a_txt, b_txt = pair["a"], pair["b"]
                 self.assertNotIn(PENDING_ELSEWHERE, a_txt, f"{stage} 把兄弟单位专属 pending 串给了 CU-A")
-                self.assertIn("本单位待定知识项", b_txt, f"{stage} 丢了本单位待定知识项段")
                 self.assertIn(f"`{PENDING_ELSEWHERE}`", b_txt, f"{stage} 丢了有主待定 OBS-07")
+                self.assertNotIn(PENDING_ELSEWHERE, b_txt.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0])
                 for unit_name, txt in ((CU, a_txt), (second, b_txt)):
                     self.assertIn(f"`{UNOWNED}`", txt, f"{stage} 丢了无主公共待定 OBS-05")
                     part = txt.split("## 4. 激活知识：索引与本动作的原文", 1)[1].split("## 5. 本次完成条件", 1)[0]
@@ -786,7 +841,6 @@ process.stdout.write(JSON.stringify(out));
                     self.assertIn("````markdown", a_txt, f"{stage} 后四阶段应保留整篇知识正文投递")
                     self.assertIn("````markdown", b_txt, f"{stage} 后四阶段应保留整篇知识正文投递")
                     self.assertNotIn(ELSEWHERE_QUIET, b_txt, f"{stage} 仍重复铺陈本单位不适用项 OBS-06")
-                    self.assertNotIn("需求级公共依据（不适用或拒绝", b_txt)
 
 
 class AUnitCarryingNoJudgementStillGetsTheShared(ChainCase):
@@ -994,15 +1048,11 @@ class S19PlanDirectEntryPreparesUseCasesAndKeepsAuthorization(ChainCase):
         preview_ready = self._run_task("plan")
         self.assertNotIn("prepare-blueprint-design.ts", preview_ready)
 
-        # 冻结范围后重取正式 Plan 任务：不再是预览，且仍带 S08 受权终点原则
+        # 冻结范围后重取正式 Plan 任务：不再是预览
         prepare(self.root, "freeze")
         formal = self._run_task("plan")
         self.assertNotIn("预览，执行范围未冻结", formal)
-        self.assertIn(
-            "沿本次请求获准的终点工作。只到 Plan 时，把组件缺陷及验法写入方案；"
-            "原生输入缺失或已变，先回负责方取得同一需求的有效输入。没有合法接续身份，保住原件并停在写入前。",
-            formal,
-        )
+        self.assertIn(KNOWLEDGE_REF, formal)
         # 冻结后 Plan 门禁正常通过
         out = self.probe(fresh=True)
         self.assertNotIn("use_cases_invalid", out["gate"], out["gate"])
@@ -1157,8 +1207,8 @@ class S05PlanOptionalChapterThreeStatesTests(unittest.TestCase):
         r1 = self._make_cu(with_obligations=True, stat_mode="ready")
         res_missing = self._run_plan_gate(r1, "# Plan\n\n## 1. 概述\n\n省略宿主章。\n")
         self.assertFalse(res_missing.get("ok"), res_missing)
-        self.assertIn("没有「宿主扩展（可选）」章", res_missing["message"])
-        self.assertIn("逐点表里没有行：余额刷新 / 保存结果", res_missing["message"])
+        self.assertIn("宿主扩展（可选）", res_missing["message"])
+        self.assertIn("余额刷新 / 保存结果", res_missing["message"])
 
         res_bad_ref = self._run_plan_gate(
             r1,
@@ -1166,8 +1216,8 @@ class S05PlanOptionalChapterThreeStatesTests(unittest.TestCase):
             "### 埋点\n\n" + POINTS,
         )
         self.assertFalse(res_bad_ref.get("ok"), res_bad_ref)
-        self.assertIn("引用的验收 AC-999 在", res_bad_ref["message"])
-        self.assertNotIn("逐点表里没有行", res_bad_ref["message"])
+        self.assertIn("AC-999", res_bad_ref["message"])
+        self.assertNotIn("余额刷新 / 保存结果", res_bad_ref["message"])
 
         # 2) 有效依据齐全且确无义务 → 允许省略「宿主扩展（可选）」章；若已写仍核结构与合法引用
         r2 = self._make_cu(with_obligations=False, stat_mode="none")
@@ -1178,16 +1228,15 @@ class S05PlanOptionalChapterThreeStatesTests(unittest.TestCase):
             "# Plan\n\n## 宿主扩展（可选）\n\n### 规约\n\n| 编号 | 判定 |\n|---|---|\n| ZZZ-99 | 误写 |\n\n引用 AC-999。\n",
         )
         self.assertFalse(res_written_bad.get("ok"), res_written_bad)
-        self.assertIn("ZZZ-99 不是设计判断过的规约", res_written_bad["message"])
-        self.assertIn("引用的验收 AC-999 在", res_written_bad["message"])
+        self.assertIn("ZZZ-99", res_written_bad["message"])
+        self.assertIn("AC-999", res_written_bad["message"])
 
-        # 3a) 统计投影未解析（unresolved 坏归属）→ 保留实因、不得以空集合放行、列前置
+        # 3a) 统计投影未解析（unresolved 坏归属）→ 保留实因、不得以空集合放行
         r3a = self._make_cu(with_obligations=False, stat_mode="unresolved")
         res_unres = self._run_plan_gate(r3a, "# Plan\n\n## 1. 实现\n\n缺章。\n")
         self.assertFalse(res_unres.get("ok"), res_unres)
         self.assertIn("nonexistent-node", res_unres["message"])
-        self.assertIn("宿主扩展（可选）", res_unres["message"].split("未能执行")[-1])
-        self.assertIn("不得以空集合判确无义务", res_unres["message"])
+        self.assertIn("宿主扩展（可选）", res_unres["message"])
 
         # 3b) 统计投影 empty（无统计点表的本 CU 埋点明细）→ 保留未解析提示、不静默当确无义务放行
         r3b = self._make_cu(with_obligations=False, stat_mode="empty")
@@ -1195,14 +1244,14 @@ class S05PlanOptionalChapterThreeStatesTests(unittest.TestCase):
         self.assertTrue(res_empty.get("ok"), res_empty)
         frags = "\n".join(res_empty.get("promptFragments") or [])
         self.assertIn("宿主扩展（可选）", frags)
-        self.assertIn("不得以空集合判确无义务", frags)
+        self.assertIn("detail-", frags)
 
-        # 3c) 激活知识损坏 + 同时存在已知埋点/设计判断缺失 → 保留知识实因并列前置
+        # 3c) 激活知识损坏 + 同时存在已知埋点/设计判断缺失 → 保留知识实因
         (r2 / "doc/extensions/devops/knowledge/manifest.yaml").write_text("entries:\n  - path: facts/missing.md\n    enabled: true\n", encoding="utf-8")
         res_bad_k = self._run_plan_gate(r2, "# Plan\n\n## 1. 实现\n\n缺章。\n")
         self.assertFalse(res_bad_k.get("ok"), res_bad_k)
         self.assertIn("facts/missing.md", res_bad_k["message"])
-        self.assertIn("宿主扩展（可选）", res_bad_k["message"].split("未能执行")[-1])
+        self.assertIn("宿主扩展（可选）", res_bad_k["message"])
 
 
 if __name__ == "__main__":

@@ -99,8 +99,8 @@ class EmptyKnowledgeRepo(unittest.TestCase):
              "--action", "spec", "--audience", "author"],
             cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
         self.assertEqual(0, task_proc.returncode, f"空知识下知识任务出不来：{task_proc.stderr}")
-        self.assertIn("这个工程还没有登记知识", task_proc.stdout)
         self.assertIn("skills/story/reference/knowledge/protocol.md", task_proc.stdout)
+        self.assertEqual(0, task_proc.stdout.count("- 位置：`doc/extensions/devops/knowledge/"))
 
         (self.feature_root / "contracts.yaml").write_text(
             "interfaces:\n  - class: 中性出口接口\n    file: src/exit.ets\n    methods:\n      - name: emitWithTrace\n",
@@ -121,7 +121,7 @@ class EmptyKnowledgeRepo(unittest.TestCase):
             with self.subTest(phase=phase):
                 self.assertTrue(results[phase].get("ok"), results[phase])
         spec_text = json.dumps(results["spec"], ensure_ascii=False)
-        self.assertNotIn("相关域没有逐条判断", spec_text)
+        self.assertEqual("", results["spec"].get("message") or "")
         self.assertNotIn("knowledge_context", spec_text)
 
 
