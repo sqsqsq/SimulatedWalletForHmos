@@ -292,6 +292,36 @@ class TheFirstSkeletonAsksForTheDesign(PlanCase):
         for cid in ("04-solution", "05-flow", "06-features", "10-appendix"):
             self.assertIn(f"### {cid}", shell)
 
+    def test_s24_real_skeleton_delivers_contract_and_ch1_to_ch4_guides(self) -> None:
+        """S24：真实 `story-build skeleton` 在映射卡阶段与第 1–4 章逐章成文阶段均在 NEXT/INPUT 送达章节合同、guide、questions 与 boundary。"""
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        contract_rel = "doc/extensions/devops/base/skills/story/contracts/story-chapters.json"
+
+        code0, out0 = self.cmd("skeleton")
+        self.assertEqual(0, code0, out0)
+        head0 = out0.splitlines()[:2]
+        self.assertIn(contract_rel, head0[0])
+        self.assertIn("各章 guide 确定主载体与是否建表/作图", head0[0])
+        self.assertIn(f"章节合同 {contract_rel}", head0[1])
+
+        self.write_plan(BASE)
+        for idx, ch in enumerate(contract["chapters"][:4]):
+            code, out = self.cmd("skeleton")
+            self.assertEqual(0, code, out)
+            head = out.splitlines()[:2]
+            self.assertIn(f"直接在 AR/story.md 写「{ch['title']}」", head[0], (ch["id"], head))
+            self.assertIn(f"章级指引：{ch['guide']}", head[0], ch["id"])
+            self.assertIn("；".join(ch["questions"]), head[0], ch["id"])
+            self.assertIn(f"完整细则主责：{ch['boundary']}", head[0], ch["id"])
+            self.assertIn(f"章节合同 {contract_rel}", head[1], ch["id"])
+            self.write_chapter(ch["id"], minimal_body(ch["title"], f"第 {idx + 1} 章「{ch['title']}」的实际正文。"))
+
+        code5, out5 = self.cmd("skeleton")
+        self.assertEqual(0, code5, out5)
+        ch5 = contract["chapters"][4]
+        self.assertIn(f"写「{ch5['title']}」", out5.splitlines()[0])
+        self.assertIn(f"章级指引：{ch5['guide']}", out5.splitlines()[0])
+
     def test_check_names_shell_and_missing_design(self) -> None:
         """空壳写作设计按模板占位符点名；删掉写作设计时 check 点名台账缺，不因删除而通过。"""
         self.cmd("skeleton")

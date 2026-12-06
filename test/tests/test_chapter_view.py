@@ -455,5 +455,63 @@ class OneRuleOnEveryPath(unittest.TestCase):
         )
         self.assertEqual([], problems)
 
+    def test_s24_next_steps_delivers_contract_guide_questions_boundary_and_matches_reader(self) -> None:
+        """S24：chapter.mjs::nextSteps 在映射卡步与第 1–4 章成文步均送达 story-chapters.json 与 ch.guide/questions/boundary，
+        第 5–10 章完整保留，且与 reader-review-task.mjs 及 story-write.md 口径一致。"""
+        contract = json.loads((EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json").read_text(encoding="utf-8"))
+        story_write = (EXT / "base" / "skills" / "story" / "phases" / "story-write.md").read_text(encoding="utf-8")
+        self.assertNotIn("主叙事反复使用的概念必须进术语表", story_write)
+        self.assertIn("单概念就近一句话释清即可，仅相邻易混概念再建辨析表", story_write)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "work"
+            shutil.copytree(EXT.parent, root / "doc" / "extensions", ignore=shutil.ignore_patterns("__pycache__"))
+            link_harness_yaml(root)
+            fr = root / "doc" / "features" / FEATURE
+            src = fr / "AR" / "story-src"
+            src.mkdir(parents=True)
+            (src / "materials.json").write_text(json.dumps({"sources": [], "materials": []}), encoding="utf-8")
+            (src / "story-template.md").write_text("# 映射卡\n\n## 骨架\n", encoding="utf-8")
+            story_path = fr / "AR" / "story.md"
+            story_path.write_text("# REQ-DEMO 甲需求\n\n## 1. 背景\n\n<!-- 待写：背景 -->\n", encoding="utf-8")
+
+            got = self.run_js(
+                "import * as path from 'node:path';"
+                "const ch = await import(at('chapter.mjs'));"
+                "const rr = await import(pathToFileURL(process.argv[4]).href);"
+                "const contract = JSON.parse(process.argv[2]);"
+                "const root = process.argv[1];"
+                "const fr = path.join(root, 'doc', 'features', process.argv[3]);"
+                "const ctx = {contract, projectRoot: root, featureRoot: fr, srcDir: path.join(fr, 'AR', 'story-src'),"
+                " storyPath: path.join(fr, 'AR', 'story.md'), templatePath: path.join(fr, 'AR', 'story-src', 'story-template.md'),"
+                " scriptPath: path.join(root, 'doc', 'extensions', 'devops', 'base', 'skills', 'story', 'scripts', 'core', 'story-build.mjs'),"
+                " args: {feature: process.argv[3]}};"
+                "const mappingOut = ch.nextSteps(ctx, '<!-- 待写：背景 -->', '待写映射卡', {plan: {problems: ['空骨架']}, docs: []});"
+                "const chapterOuts = Object.fromEntries(contract.chapters.map(c => [c.id, ch.nextSteps(ctx, `## ${c.title}\\n\\n<!-- 待写：${c.title} -->\\n`, '待成文', {plan: {problems: []}, docs: []})]));"
+                "const taskText = rr.readerReviewTask(root, process.argv[3]);"
+                "process.stdout.write(JSON.stringify({mappingOut, chapterOuts, taskText}));",
+                str(root), json.dumps(contract, ensure_ascii=False), FEATURE,
+                str(root / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "reader-review-task.mjs"),
+            )
+
+        contract_rel = "doc/extensions/devops/base/skills/story/contracts/story-chapters.json"
+        m_lines = got["mappingOut"].splitlines()
+        self.assertIn(contract_rel, m_lines[0])
+        self.assertIn("各章 guide 确定主载体与是否建表/作图", m_lines[0])
+        self.assertIn(f"章节合同 {contract_rel}", m_lines[1])
+
+        for idx, ch in enumerate(contract["chapters"]):
+            out_lines = got["chapterOuts"][ch["id"]].splitlines()
+            self.assertIn(f"章级指引：{ch['guide']}", out_lines[0], ch["id"])
+            self.assertIn("；".join(ch["questions"]), out_lines[0], ch["id"])
+            self.assertIn(f"完整细则主责：{ch['boundary']}", out_lines[0], ch["id"])
+            self.assertIn(f"章节合同 {contract_rel}", out_lines[1], ch["id"])
+            if idx < 4:
+                self.assertIn(f"［{ch['guide']}］", got["taskText"], ch["id"])
+                self.assertIn("；".join(ch["questions"]), got["taskText"], ch["id"])
+            else:
+                self.assertTrue(ch.get("guide") and ch.get("questions") and ch.get("boundary"), ch["id"])
+                self.assertIn(f"［{ch['guide']}］", got["taskText"], ch["id"])
+
 if __name__ == "__main__":
     unittest.main()

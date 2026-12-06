@@ -118,6 +118,7 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
   const left = pendingChapters(storyText);
   const storyRel = relFromFeature(ctx, ctx.storyPath);
   const planRel = relFromFeature(ctx, ctx.templatePath);
+  const contractRel = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'contracts', 'story-chapters.json'));
   const guide = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'phases', 'story-write.md'));
   const flowRel = relDisplay(ctx.projectRoot, path.join(path.dirname(ctx.scriptPath), 'story_flow.py'));
   const design = designInput(ctx);
@@ -127,24 +128,25 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
   const carried = [];
   if (plan?.problems.length) {
     rows.push(`NEXT: 按需写整篇映射卡 ${planRel}（仅含 \`## 骨架\`，一级章沿合同，按需登记关键小节载体、可选方案协作视图、上游图承接与蓝图地址映射，不要求预写全部十章或各章叙事）；`
-      + '先定读者最易选错的去向与主载体（图表达关系、表答条件、短句或列表补单一事实），写完重跑'
+      + `先定读者最易选错的去向与主载体（图表达关系、表答条件、短句或列表补单一事实）；并对照共享章节合同 ${contractRel} 各章 guide 确定主载体与是否建表/作图，写完重跑`
       + ` node ${shellArg(ctx.scriptPath)} skeleton --feature ${shellArg(ctx.args.feature)}`
       + ` --project-root ${shellArg(ctx.projectRoot)}`);
     rows.push(`INPUT: ${planRel}；${design}；材料 ${originals}；需求分析 `
-      + `${relFromFeature(ctx, path.join(ctx.srcDir, 'init-analysis.md'))}；方法见 ${guide} 的「四、动笔前：先设计表达」`);
+      + `${relFromFeature(ctx, path.join(ctx.srcDir, 'init-analysis.md'))}；方法见 ${guide} 的「四、动笔前：先设计表达」；章节合同 ${contractRel}`);
   } else if (left.length) {
     const title = left[0];
     const ch = (ctx.contract.chapters ?? []).find(c => normalizeHeading(c.title) === normalizeHeading(title));
     const chId = ch?.id ?? title;
     const questions = ch?.questions?.length ? `（本章读者问题：${ch.questions.join('；')}）` : '';
+    const chGuide = ch?.guide ? `；章级指引：${ch.guide}` : '';
     const boundary = ch?.boundary ? `；完整细则主责：${ch.boundary}` : '';
     rows.push(`NEXT: 直接在 ${storyRel} 写「${title}」（还剩 ${left.length} 章带待写标记：${left.join('、')}）——`
-      + `按业务关系替换该章的待写标记（不动附录 \`<!-- story-build:... -->\` 机器注释区）${questions}${boundary}；`
+      + `按业务关系替换该章的待写标记（不动附录 \`<!-- story-build:... -->\` 机器注释区）${questions}${chGuide}${boundary}；`
       + `撰写中途随时跑 node ${shellArg(ctx.scriptPath)} project --feature ${shellArg(ctx.args.feature)}`
       + ` --project-root ${shellArg(ctx.projectRoot)} 同步正式图块编号、附录机器投影与章节序号，并跑`
       + ` node ${shellArg(ctx.scriptPath)} check --draft --feature ${shellArg(ctx.args.feature)}`
       + ` --project-root ${shellArg(ctx.projectRoot)} 检查已写章节`);
-    rows.push(`INPUT: ${storyRel}；${planRel} 里「${chId}」的映射与依据；${design}；材料 ${originals}；方法见 ${guide} 的「五、直接成文与断点续写」`);
+    rows.push(`INPUT: ${storyRel}；${planRel} 里「${chId}」的映射与依据；${design}；材料 ${originals}；方法见 ${guide} 的「五、直接成文与断点续写」；章节合同 ${contractRel}`);
     basis.push(...chapterBasis(ctx, plan, chId));
     carried.push(...carryRows(ctx, plan, chId));
   } else {

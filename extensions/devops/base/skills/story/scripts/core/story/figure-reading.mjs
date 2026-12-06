@@ -212,7 +212,7 @@ const fenced = (text) => {
 
 /**
  * 验收任务分两段：【交给审查者】是独立只读审查执行体要读的全部输入、必核项与要返回的报告形状——它只返回报告，
- * 不写文件、不跑命令；【作者收尾】是作者把返回的报告原样落盘并核对。作者的「已正确」结论不进来；
+ * 只读核对、不写业务仓文件（允许使用宿主已有合法只读看图或渲染显示方式查看当前 SVG）；【作者收尾】是作者把返回的报告原样落盘并核对。作者的「已正确」结论不进来；
  * 路径是这一次运行时的实际位置，不写进任何模板。
  */
 export function reviewTask(projectRoot, featureRoot, { request, contents }) {
@@ -237,7 +237,7 @@ export function reviewTask(projectRoot, featureRoot, { request, contents }) {
     '- reading_quality（实际图面阅读结论）：实际打开渲染图面/显示视图，按当前显示物核难辨关系、分组、标注、方向与读序是否比图源更容易读'
       + '（重叠、标签脱离连线或读序混乱按影响判 WARN 或 FAIL 并写明位置）。只有源码而未实际渲染/看图时，禁止以源码推论签 PASS/WARN，'
       + '须在 reading_quality 给 UNKNOWN 或 SKIP、在 unreviewed 标明未渲染图面，且 rendered_view.viewed 填 false。',
-    `把报告作为你的最终回复返回，只返回这一个 JSON，不写文件、不跑命令：{"request_id": "${request.request_id}", "executor": "", `
+    `把报告作为你的最终回复返回，只返回这一个 JSON，只读核对、不写业务仓文件（允许使用宿主已有合法只读看图或渲染显示方式查看当前 SVG）：{"request_id": "${request.request_id}", "executor": "", `
       + '"rendered_view": {"viewed": false, "target": "", "observation": ""}, '
       + '"checks": [{"id","verdict","evidence"}], "blocking_findings": [], "advisories": [], "unreviewed": []}',
     '【作者收尾】',

@@ -308,7 +308,13 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         fid = self.fig_id()
         self.put_svg(fid)
         task_out = self.ok("review-request", "--id", fid, "--creator", "subagent-fig-creator").stdout
-        self.assertNotIn("不需要渲染图或看图能力", task_out)
+        self.assertNotIn("不需要渲染图", task_out)
+        self.assertNotIn("不跑命令", task_out)
+        self.assertIn("只读核对、不写业务仓文件（允许使用宿主已有合法只读看图或渲染显示方式查看当前 SVG）", task_out)
+        svg_doc = (DEV_EXT / "base" / "skills" / "story" / "reference" / "svg.md").read_text(encoding="utf-8")
+        self.assertNotIn("不需要渲染图", svg_doc)
+        self.assertNotIn("源码独审可签源码结论", svg_doc)
+        self.assertIn("rendered_view", svg_doc)
 
         # 1) 纯源码强行填 reading_quality=PASS + unreviewed=[] 但无 rendered_view -> incomplete，不得切换 SVG
         self.make_ready(fid, rendered_view=None)
@@ -1166,6 +1172,17 @@ class S03NominatedFigureAndViewRangeTests(_S07Base):
         self.assertEqual("Creator-Session-2", req2.get("creator"))
         prep_after_svg = json.loads(next(l for l in self._build("review", "--action", "prepare", "--reader", "task").stdout.splitlines() if l.lstrip().startswith("{")))
         self.assertTrue(prep_after_svg["reused"], "仅重做 SVG 不应作废全文审查结论")
+        # 仅完成新 SVG 的单图审后，直接复用原全文回件通过，无需重开全文审查
+        iso_rep2 = {
+            "request_id": req2["request_id"], "executor": "Subagent-FigReviewer-3",
+            "rendered_view": {"viewed": True, "target": f"AR/figures/{fid}.svg", "observation": "重排后分支清晰"},
+            "checks": [{"id": c, "verdict": "PASS", "evidence": f"核过 {c}"} for c in req2["checks"]],
+            "blocking_findings": [], "advisories": [], "unreviewed": [],
+        }
+        rep_fig_file.write_text(json.dumps(iso_rep2, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(0, self._build("view", "--mode", "review-check", "--id", fid).returncode)
+        chk_re_ready = json.loads(next(l for l in self._build("review", "--action", "check").stdout.splitlines() if l.lstrip().startswith("{")))
+        self.assertEqual("warn", chk_re_ready["result"], chk_re_ready)
 
         # 5) 历史无 creator 的 request.json（即使 request_id 合法）在 review-check 与 review --action check 均被拒为 invalid/figure_pending
         no_creator_body = {k: v for k, v in req2.items() if k not in ("request_id", "creator")}

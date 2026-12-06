@@ -1465,6 +1465,104 @@ class S02RereviewPendingAndLegacyReportTests(TheStoryIsReviewedRegisteredAndDeli
         self.receive()
         self.assertEqual("pass", self.result()["result"])
 
+    def test_s24_reader_mode_transition_sequences_and_unified_visual_rules(self) -> None:
+        """S24：先换后续与先续后换均按派审时 was.reader_mode 接收旧报告、新 --reader-mode 仅作用于下一次派审；
+        reusable 时保留原 reader_mode；story-reader-rules.yaml 零「延期」矛盾且 design.md 明确先选 mode 再派审。"""
+        rules_text = (DEV_EXT / "base" / "rules" / "story-reader-rules.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("延期", rules_text)
+        self.assertIn("就地打开核对", rules_text)
+        self.assertIn("图面未核", rules_text)
+        design_text = (DEV_EXT / "base" / "skills" / "story" / "phases" / "design.md").read_text(encoding="utf-8")
+        self.assertIn("--reader-mode continue` 或 `--reader-mode replace", design_text)
+        self.assertIn("始终按派审时记录的 `reader_mode` 核验", design_text)
+
+        # 1) 完成首次有效审查 rep1 -> last_received = rep1
+        first = self.prepare()
+        rep1 = self.root / first["report_file"]
+        rep1.parent.mkdir(parents=True, exist_ok=True)
+        rep1.write_text(
+            f"material_key: {first['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
+            "## 第一章首答\n\n首次阅读清晰。\n\n## 全篇结论\n\n通过。\n",
+            encoding="utf-8",
+        )
+        self.receive()
+        first_last = self.prepared()["last_received"]
+
+        # 2) 先换后续：replace 派审 -> 交出缺 ## 第一章首答 的 rep2 -> 下次跑 prepare --reader-mode continue
+        #    必须按派审时的 replace 拒收 rep2（report_invalid，last_received 仍为 rep1），同时将新记录设成 continue
+        self.story.write_text(self.story.read_text(encoding="utf-8") + "\n<!-- s24-replace-1 -->\n", encoding="utf-8")
+        p_rep = self.run_node("review", "--action", "prepare", "--reader", "task", "--reader-mode", "replace")
+        self.assertEqual(0, p_rep.returncode, p_rep.stdout + p_rep.stderr)
+        out_rep = json.loads(next(l for l in p_rep.stdout.splitlines() if l.lstrip().startswith("{")))
+        rep2 = self.root / out_rep["report_file"]
+        rep2.parent.mkdir(parents=True, exist_ok=True)
+        rep2.write_text(
+            f"material_key: {out_rep['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
+            "## 复核结论\n\n缺第一章首答的总结。\n",
+            encoding="utf-8",
+        )
+        p_switch_cont = self.run_node("review", "--action", "prepare", "--reader", "task", "--reader-mode", "continue")
+        self.assertEqual(0, p_switch_cont.returncode, p_switch_cont.stdout + p_switch_cont.stderr)
+        out_sc = json.loads(next(l for l in p_switch_cont.stdout.splitlines() if l.lstrip().startswith("{")))
+        prep_sc = self.prepared()
+        self.assertEqual(first_last, prep_sc["last_received"])
+        self.assertEqual(out_rep["report_file"], prep_sc.get("invalid_report"))
+        self.assertEqual(first["report_file"], prep_sc.get("prior_report"))
+        self.assertIn("第一章首答", prep_sc.get("prior_problem", ""))
+        self.assertEqual("continue", prep_sc["reader_mode"])
+        self.assertNotEqual(out_rep["report_file"], out_sc["report_file"])
+        self.assertIn("续接原独立读者", out_sc["dispatch_text"])
+        self.assertEqual("report_invalid", self.result()["result"])
+
+        # 按新 continue 载体写出无 ## 第一章首答 的 rep3 -> 接收成功
+        rep3 = self.root / out_sc["report_file"]
+        rep3.write_text(
+            f"material_key: {out_sc['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
+            "## 复核结论\n\n续接核销无阻断。\n",
+            encoding="utf-8",
+        )
+        self.receive()
+        self.assertEqual("pass", self.result()["result"])
+
+        # 3) 先续后换：continue 派审 -> 交出合法但无 ## 第一章首答 的 rep4 -> 改稿后跑 prepare --reader-mode replace
+        #    必须按派审时的 continue 接收 rep4 为 last_received，同时将新记录设成 replace
+        self.story.write_text(self.story.read_text(encoding="utf-8") + "\n<!-- s24-continue-1 -->\n", encoding="utf-8")
+        p_cont = self.run_node("review", "--action", "prepare", "--reader", "task", "--reader-mode", "continue")
+        self.assertEqual(0, p_cont.returncode, p_cont.stdout + p_cont.stderr)
+        out_cont = json.loads(next(l for l in p_cont.stdout.splitlines() if l.lstrip().startswith("{")))
+        rep4 = self.root / out_cont["report_file"]
+        rep4.parent.mkdir(parents=True, exist_ok=True)
+        rep4.write_text(
+            f"material_key: {out_cont['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
+            "## 复核结论\n\n续接核销通过，无需重交第一章首答。\n",
+            encoding="utf-8",
+        )
+        self.story.write_text(self.story.read_text(encoding="utf-8") + "\n<!-- s24-replace-2 -->\n", encoding="utf-8")
+        p_switch_rep = self.run_node("review", "--action", "prepare", "--reader", "task", "--reader-mode", "replace")
+        self.assertEqual(0, p_switch_rep.returncode, p_switch_rep.stdout + p_switch_rep.stderr)
+        out_sr = json.loads(next(l for l in p_switch_rep.stdout.splitlines() if l.lstrip().startswith("{")))
+        prep_sr = self.prepared()
+        self.assertEqual(out_cont["report_file"], prep_sr["last_received"]["report_file"])
+        self.assertEqual(out_cont["report_file"], prep_sr.get("prior_report"))
+        self.assertEqual("replace", prep_sr["reader_mode"])
+        self.assertNotEqual(out_cont["report_file"], out_sr["report_file"])
+        self.assertIn("更换隔离读者", out_sr["dispatch_text"])
+
+        # 4) 完成 replace 报告 rep5 后同材料带 --reader-mode continue 复用：reused 保持原 reader_mode='replace' 且 dispatch 自洽
+        rep5 = self.root / out_sr["report_file"]
+        rep5.parent.mkdir(parents=True, exist_ok=True)
+        rep5.write_text(
+            f"material_key: {out_sr['material_key']}\nconclusion: pass\nenhance_figures: none\n\n"
+            "## 第一章首答\n\n新读者首读清晰。\n\n## 复核结论\n\n全篇复核通过。\n",
+            encoding="utf-8",
+        )
+        p_reuse = self.run_node("review", "--action", "prepare", "--reader", "task", "--reader-mode", "continue")
+        self.assertEqual(0, p_reuse.returncode, p_reuse.stdout + p_reuse.stderr)
+        out_reuse = json.loads(next(l for l in p_reuse.stdout.splitlines() if l.lstrip().startswith("{")))
+        self.assertTrue(out_reuse["reused"])
+        self.assertEqual("replace", self.prepared()["reader_mode"])
+        self.assertIn("这份材料已有可复用的审查结论", out_reuse["dispatch_text"])
+
 
 
 if __name__ == "__main__":
