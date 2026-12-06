@@ -1258,11 +1258,15 @@ class S05PlanOptionalChapterThreeStatesTests(unittest.TestCase):
 
 
 class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
-    """S21 端到端：同一已登记 AR/story.md（story_written）+ 获准 CU（初始无两阶段投影、无 facts.md），
+    """S21/S25 端到端：同一已登记 AR/story.md（story_written）+ 获准 CU（初始无 contracts.yaml、无 facts.md），
     部分入链 phase_chain=["plan"] + requested_results=["spec.md", "plan.md"]：
-    1) Spec 未闭环发布前直调 resolveFeature(..., 'plan') 与 harness-runner --phase plan 的原生真实结果（含 :896 捕获）；
-    2) 同一冻结接续 Spec（knowledge-task 第 1 块原生归属 + 第 3 块验收原文）→ Spec 独核 + --sync-closure；
-    3) Spec 闭环后 resolveFeature(..., 'plan') 获 has_baseline=True, baseline_established_by='spec'，完成 Plan delta 与全链闭合。"""
+    1) 首次冻结前先跑 prepare-blueprint-design --phase spec，再一次性 --prepare-scope + --freeze-scope（唯一指纹 fp）；
+    2) 早跑拒绝：Spec 未闭环发布前直调 harness-runner --phase plan 失败；未闭环 facts.md（established_by: spec）
+       使 resolveFeature(..., 'plan') 返回 status='invalid'、facts_context=None 并原样保留原生 facts input invalid；
+    3) 同一首次冻结 fp 下走 Spec（knowledge-task 第 1 块分开呈现 phase_chain / requested_results / required_outputs / facts.md 归属）
+       → Spec 独核 + --sync-closure 发布基线；
+    4) Spec 闭环后 resolveFeature(..., 'plan') 获 has_baseline=True, baseline_established_by='spec'，在同一个 fp 上完成 Plan delta 与全链闭合；
+    5) 另行探针固定 Maison 3.1.0 在未物化 acceptance.yaml 时请求 spec.md 的原生 check-spec 行为边界。"""
 
     EXPLORED = (
         "02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets",
@@ -1314,7 +1318,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
                 + f"<!-- maison-verifier-result:v1 -->\nverifier_subject_id: {subject}\nverdict: PASS\nblocker_count: 0\n"
                 + "<!-- /maison-verifier-result:v1 -->\n")
 
-    def test_partial_chain_from_registered_story_through_spec_and_plan_closure(self) -> None:
+    def _setup_registered_story_project(self) -> tuple[Path, Path, Path, Path, bytes]:
         tmp = tempfile.mkdtemp(prefix="story-s21-partial-chain-")
         self.addCleanup(shutil.rmtree, tmp, True)
         root = make_project(root=Path(tmp) / "p")
@@ -1378,11 +1382,9 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         cu_path.write_text(cu_path.read_text(encoding="utf-8").replace(old_fp, new_fp).replace(old_sha, new_sha), encoding="utf-8")
         design_fixture.render_projection(root, BLUEPRINT, access)
 
-        for cmd in (
-            ["node", str(build_mjs), "skeleton", "--feature", BLUEPRINT, "--project-root", str(root)],
-        ):
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        r = subprocess.run(["node", str(build_mjs), "skeleton", "--feature", BLUEPRINT, "--project-root", str(root)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
         fixture_ar = REPO / "test/fixtures/failure-modes/R01-verdict-echo/good/doc/features/REQ-DEMO/AR"
         shutil.copy2(fixture_ar / "story-src" / "story-template.md", src / "story-template.md")
         story_text = (fixture_ar / "story.md").read_text(encoding="utf-8").replace("# REQ-DEMO 甲需求", f"# {BLUEPRINT} 首页余额刷新", 1)
@@ -1412,112 +1414,25 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertFalse((unit / "acceptance.yaml").exists())
         self.assertFalse((unit / "contracts.yaml").exists())
         self.assertFalse((unit / "context" / "facts.md").exists())
+        return root, fw, unit, cu_path, new_bp
 
-        story_rel = f"doc/features/{BLUEPRINT}/AR/story.md"
-        scope_proc = self._native_cli(
-            root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(fw),
-            "--feature", CU, "--prepare-scope", "--completion-target", "request",
-            "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "plan.md",
-            "--requirement-file", story_rel,
-        )
-        self.assertEqual(0, scope_proc.returncode, scope_proc.stdout + scope_proc.stderr)
-        scope_json = json.loads(scope_proc.stdout[scope_proc.stdout.rindex("\n{") + 1 if "\n{" in scope_proc.stdout else scope_proc.stdout.index("{"):])
-        self.assertEqual(["plan"], scope_json["phase_chain"])
-        feat_cand = yaml.safe_load((unit / "feature.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(["spec.md", "plan.md"], feat_cand["execution_scope"]["request"]["requested_results"])
-
-        kt = root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
-        fr = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--freeze-scope"],
-                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-        self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
-        self.assertEqual("frozen", json.loads(fr.stdout)["status"])
-
-        # Spec 未闭环发布前（尚无 facts.md）：resolveFeature(..., 'plan') 原生返回 first_phase='plan', has_baseline=False；harness-runner --phase plan 失败
-        c_p0, f_p0 = self._read_feature(root, "plan")
-        self.assertEqual(0, c_p0, f_p0)
-        self.assertEqual(["plan"], f_p0["phase_chain"])
-        self.assertEqual(["spec.md", "plan.md"], f_p0["requested_results"])
-        self.assertEqual("feature", f_p0["scope_owner"])
-        self.assertIsNone(f_p0["run_id"])
-        fp = f_p0["frozen_scope_fingerprint"]
-        self.assertEqual({"first_phase": "plan", "has_baseline": False, "baseline_established_by": None,
-                          "rebuild_reason": None, "expected_establishing": "plan"}, f_p0["facts_context"])
-        ph_early = self._native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
-        self.assertNotEqual(0, ph_early.returncode)
-
-        # 接续同一冻结走 Spec：resolveFeature(..., 'spec') + knowledge-task（第 1 块原生归属 + 第 3 块验收原文）
-        c_s0, f_s0 = self._read_feature(root, "spec")
-        self.assertEqual(0, c_s0, f_s0)
-        self.assertIn("spec/spec.md", f_s0["required_outputs"])
-        spec_kt = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--action", "spec", "--audience", "author"],
-                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-        self.assertEqual(0, spec_kt.returncode, spec_kt.stderr)
-        spec_front = spec_kt.stdout.split("## 1. 当前动作与对象", 1)[1].split("## 2.", 1)[0]
-        self.assertIn("- 当前范围持有者：`feature`", spec_front)
-        self.assertIn(fp, spec_front)
-        self.assertIn("- 实际 `phase_chain`：`plan`", spec_front)
-        self.assertIn("`spec.md`", spec_front)
-        self.assertIn("原生 `first_phase`=`plan`", spec_front)
-        self.assertIn("`expected_establishing`=`plan`", spec_front)
-        spec_duties = spec_kt.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
-        self.assertIn("验收条目（完整字段）：", spec_duties)
-        self.assertIn("criteria `AC-001`", spec_duties)
-        self.assertIn("expected_result：账户卡片展示最新余额", spec_duties)
-
+    def _write_spec_facts(self, unit: Path, scope_fp: str) -> None:
         rows = "".join(f"| {r} | 已核 {r.rsplit('/', 1)[-1]} | 承接首页余额刷新 |\n" for r in self.EXPLORED)
-        def write_spec_facts(scope_fp: str) -> None:
-            (unit / "context").mkdir(exist_ok=True)
-            (unit / "context" / "facts.md").write_text(
-                f'---\nschema_version: "1.1"\nfeature: "{CU}"\nphase: "spec"\nestablished_by: "spec"\n'
-                f'frozen_scope_fingerprint: "{scope_fp}"\nready_to_produce: true\nhas_blocker_coverage_risk: false\n'
-                'key_inputs_read:\n  - "paths.module_catalog — 已读"\n  - "doc/extensions/devops/base/hooks/spec/author.md — 已读"\n'
-                '  - "build-profile.json5 — 已读"\n  - "module.json5 — 已读"\nsource_code_paths:\n' + "".join(f"  - {r}\n" for r in self.EXPLORED)
-                + 'exploration_mode: "sequential"\nchange_intent: "feature"\nestimated_loc_delta: 20\ntouches_layers: ["02-Feature"]\n'
-                'adds_new_exports: false\nsingle_function_scope: true\ndecisions_unlocked:\n  - "HomeRepository.refreshBalance 承接返回首页刷新"\n'
-                'subagents_used: ""\nsearches_performed_estimate: 10\nfiles_inspected_count: 10\n---\n\n'
-                '## Code Facts\n\n| 路径 | 发现的事实 | 对本阶段产出的影响 |\n|------|-----------|------------------|\n' + rows,
-                encoding="utf-8",
-            )
-
-        write_spec_facts(fp)
-
-        # facts.md 已写 established_by: spec 但 Spec 尚未 --sync-closure 时，Plan 被原生 :896 拦截且 resolveFeature 如实保留 rebuild_reason
-        c_p_mid, f_p_mid = self._read_feature(root, "plan")
-        self.assertEqual(1, c_p_mid)
-        self.assertEqual("invalid", f_p_mid["status"])
-        self.assertEqual(["plan"], f_p_mid["phase_chain"])
-        self.assertEqual("spec", f_p_mid["facts_context"]["first_phase"])
-        self.assertEqual("spec", f_p_mid["facts_context"]["expected_establishing"])
-        self.assertFalse(f_p_mid["facts_context"]["has_baseline"])
-        self.assertIn("facts input invalid:", f_p_mid["facts_context"]["rebuild_reason"] or "")
-        ph_mid = self._native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
-        self.assertNotEqual(0, ph_mid.returncode)
-
-        # Maison 3.1.0 check-spec 在请求 spec.md 时要求 acceptance.yaml；按规范在冻结前物化 Spec 投影（仍无 contracts.yaml 与 facts.md）重走部分入链完成全链闭环
-        (unit / "execution-scope.json").unlink()
-        (unit / "context" / "facts.md").unlink()
-        shutil.rmtree(unit / "plan", ignore_errors=True)
-        prep_spec = self._native_cli(root, "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", "spec",
-                                     "--project-root", str(root), "--framework-root", str(fw))
-        self.assertEqual(0, prep_spec.returncode, prep_spec.stdout + prep_spec.stderr)
-        scope_proc2 = self._native_cli(
-            root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(fw),
-            "--feature", CU, "--prepare-scope", "--overwrite", "--completion-target", "request",
-            "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "plan.md",
-            "--requirement-file", story_rel,
+        (unit / "context").mkdir(exist_ok=True)
+        (unit / "context" / "facts.md").write_text(
+            f'---\nschema_version: "1.1"\nfeature: "{CU}"\nphase: "spec"\nestablished_by: "spec"\n'
+            f'frozen_scope_fingerprint: "{scope_fp}"\nready_to_produce: true\nhas_blocker_coverage_risk: false\n'
+            'key_inputs_read:\n  - "paths.module_catalog — 已读"\n  - "doc/extensions/devops/base/hooks/spec/author.md — 已读"\n'
+            '  - "build-profile.json5 — 已读"\n  - "module.json5 — 已读"\nsource_code_paths:\n' + "".join(f"  - {r}\n" for r in self.EXPLORED)
+            + 'exploration_mode: "sequential"\nchange_intent: "feature"\nestimated_loc_delta: 20\ntouches_layers: ["02-Feature"]\n'
+            'adds_new_exports: false\nsingle_function_scope: true\ndecisions_unlocked:\n  - "HomeRepository.refreshBalance 承接返回首页刷新"\n'
+            'subagents_used: ""\nsearches_performed_estimate: 10\nfiles_inspected_count: 10\n---\n\n'
+            '## Code Facts\n\n| 路径 | 发现的事实 | 对本阶段产出的影响 |\n|------|-----------|------------------|\n' + rows,
+            encoding="utf-8",
         )
-        self.assertEqual(0, scope_proc2.returncode, scope_proc2.stdout + scope_proc2.stderr)
-        scope_json2 = json.loads(scope_proc2.stdout[scope_proc2.stdout.rindex("\n{") + 1 if "\n{" in scope_proc2.stdout else scope_proc2.stdout.index("{"):])
-        self.assertEqual(["plan"], scope_json2["phase_chain"])
-        fr2 = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--freeze-scope"],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-        self.assertEqual(0, fr2.returncode, fr2.stdout + fr2.stderr)
-        fp2 = self._read_feature(root, "spec")[1]["frozen_scope_fingerprint"]
-        fid_init = self._native_cli(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root),
-                                    "--feature", CU, "--requirement-file", story_rel)
-        self.assertEqual(0, fid_init.returncode, fid_init.stdout + fid_init.stderr)
-        write_spec_facts(fp2)
-        bp_doc = yaml.safe_load(new_bp.decode("utf-8"))
+
+    def _write_spec_md(self, root: Path, unit: Path, bp_bytes: bytes) -> None:
+        bp_doc = yaml.safe_load(bp_bytes.decode("utf-8"))
         catalog = yaml.safe_load((root / "doc" / "module-catalog.yaml").read_text(encoding="utf-8"))
         layer_of = {m.get("name"): m.get("layer", "02-Feature") for m in (catalog.get("modules") or [])}
         term_rows = "".join(
@@ -1546,7 +1461,91 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # 跑真实 Spec 独核 + 替身回件 + 原生 --sync-closure 发布 Spec 证据清单
+    def test_partial_chain_from_registered_story_through_spec_and_plan_closure(self) -> None:
+        root, fw, unit, cu_path, new_bp = self._setup_registered_story_project()
+        access = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
+        kt = root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
+        story_rel = f"doc/features/{BLUEPRINT}/AR/story.md"
+
+        # 1) 第一次冻结前按指引先物化 Spec 投影（仍无 contracts.yaml、无 facts.md），随后一次性 prepare-scope + freeze-scope
+        prep_spec = self._native_cli(root, "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", "spec",
+                                     "--project-root", str(root), "--framework-root", str(fw))
+        self.assertEqual(0, prep_spec.returncode, prep_spec.stdout + prep_spec.stderr)
+        self.assertTrue((unit / "acceptance.yaml").is_file())
+        self.assertFalse((unit / "contracts.yaml").exists())
+        self.assertFalse((unit / "context" / "facts.md").exists())
+
+        scope_proc = self._native_cli(
+            root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(fw),
+            "--feature", CU, "--prepare-scope", "--completion-target", "request",
+            "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "plan.md",
+            "--requirement-file", story_rel,
+        )
+        self.assertEqual(0, scope_proc.returncode, scope_proc.stdout + scope_proc.stderr)
+        scope_json = json.loads(scope_proc.stdout[scope_proc.stdout.rindex("\n{") + 1 if "\n{" in scope_proc.stdout else scope_proc.stdout.index("{"):])
+        self.assertEqual(["plan"], scope_json["phase_chain"])
+        feat_cand = yaml.safe_load((unit / "feature.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(["spec.md", "plan.md"], feat_cand["execution_scope"]["request"]["requested_results"])
+
+        fr = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--freeze-scope"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
+        self.assertEqual("frozen", json.loads(fr.stdout)["status"])
+        frozen_at = json.loads((unit / "execution-scope.json").read_text(encoding="utf-8"))["frozen_at"]
+
+        # 2) 早跑拒绝（无 facts.md）：resolveFeature(..., 'plan') 原生返回 first_phase='plan', has_baseline=False；harness-runner --phase plan 失败
+        c_p0, f_p0 = self._read_feature(root, "plan")
+        self.assertEqual(0, c_p0, f_p0)
+        self.assertEqual(["plan"], f_p0["phase_chain"])
+        self.assertEqual(["spec.md", "plan.md"], f_p0["requested_results"])
+        self.assertEqual("feature", f_p0["scope_owner"])
+        self.assertIsNone(f_p0["run_id"])
+        fp = f_p0["frozen_scope_fingerprint"]
+        self.assertRegex(fp or "", r"^[0-9a-f]{64}$")
+        self.assertEqual({"first_phase": "plan", "has_baseline": False, "baseline_established_by": None,
+                          "rebuild_reason": None, "expected_establishing": "plan"}, f_p0["facts_context"])
+        ph_early = self._native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
+        self.assertNotEqual(0, ph_early.returncode)
+
+        # 3) 同一首次冻结 fp 走 Spec：knowledge-task 第 1 块清楚分开 phase_chain / requested_results / required_outputs / facts.md 归属
+        c_s0, f_s0 = self._read_feature(root, "spec")
+        self.assertEqual(0, c_s0, f_s0)
+        self.assertEqual(fp, f_s0["frozen_scope_fingerprint"])
+        self.assertIn("spec/spec.md", f_s0["required_outputs"])
+        spec_kt = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--action", "spec", "--audience", "author"],
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        self.assertEqual(0, spec_kt.returncode, spec_kt.stderr)
+        spec_front = spec_kt.stdout.split("## 1. 当前动作与对象", 1)[1].split("## 2.", 1)[0]
+        self.assertIn("- 当前范围持有者：`feature`", spec_front)
+        self.assertIn(fp, spec_front)
+        self.assertIn("- 实际 `phase_chain`：`plan`；冻结请求 `requested_results`：`spec.md`、`plan.md`", spec_front)
+        self.assertIn("- 请求产物：`spec/spec.md`、`acceptance.yaml`", spec_front)
+        self.assertIn("原生 `first_phase`=`plan`、当前无已发布基线；本阶段（`spec`）不在 `phase_chain` 但须交付获准产物", spec_front)
+        self.assertIn("先独立闭环时以本冻结身份建 `facts.md`（`established_by: spec`）并发布证据后再转后续阶段承接", spec_front)
+        self.assertNotIn("expected_establishing", spec_front)
+        spec_duties = spec_kt.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
+        self.assertIn("验收条目（完整字段）：", spec_duties)
+        self.assertIn("criteria `AC-001`", spec_duties)
+        self.assertIn("expected_result：账户卡片展示最新余额", spec_duties)
+
+        # 4) 按 Spec 指南写 facts.md（established_by: spec, frozen_scope_fingerprint: fp）；
+        #    早跑拒绝（未闭环 facts.md）：resolveFeature(..., 'plan') 返回 status='invalid', facts_context=None 并原样保留原生 facts input invalid，且 --phase plan 失败
+        self._write_spec_facts(unit, fp)
+        c_p_mid, f_p_mid = self._read_feature(root, "plan")
+        self.assertEqual(1, c_p_mid)
+        self.assertEqual("invalid", f_p_mid["status"])
+        self.assertEqual(["plan"], f_p_mid["phase_chain"])
+        self.assertEqual(fp, f_p_mid["frozen_scope_fingerprint"])
+        self.assertIsNone(f_p_mid["facts_context"])
+        self.assertTrue(any("facts input invalid:" in i.get("message", "") for i in f_p_mid.get("issues") or []), f_p_mid)
+        ph_mid = self._native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
+        self.assertNotEqual(0, ph_mid.returncode)
+
+        # 5) 在同一个首次冻结 fp 下跑 fidelity-intent-init + 写 spec/spec.md → Spec 独核 + --sync-closure 发布基线（绝不删 execution-scope.json / 不重冻 / 不换稿）
+        fid_init = self._native_cli(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root),
+                                    "--feature", CU, "--requirement-file", story_rel)
+        self.assertEqual(0, fid_init.returncode, fid_init.stdout + fid_init.stderr)
+        self._write_spec_md(root, unit, new_bp)
         sh = self._native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "spec", "--feature", CU)
         s_sum = json.loads((unit / "spec" / "reports" / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual("PASS", s_sum.get("verdict"), sh.stdout[-2500:] + sh.stderr[-800:])
@@ -1561,22 +1560,24 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         spec_manifest = json.loads((unit / "spec" / "reports" / "phase-evidence-manifest.json").read_text(encoding="utf-8"))
         self.assertTrue(any(o["path"].endswith("context/facts.md") for o in spec_manifest["outputs"]), spec_manifest)
 
-        # Spec 闭环发布后：resolveFeature(..., 'plan') 原生返回 has_baseline=True, baseline_established_by='spec'
+        # 6) Spec 闭环发布后（同一 fp）：resolveFeature(..., 'plan') 原生返回 has_baseline=True, baseline_established_by='spec'
         c_p1, f_p1 = self._read_feature(root, "plan")
         self.assertEqual(0, c_p1, f_p1)
         self.assertEqual("ok", f_p1["status"])
+        self.assertEqual(fp, f_p1["frozen_scope_fingerprint"])
         self.assertEqual({"first_phase": "plan", "has_baseline": True, "baseline_established_by": "spec",
                           "rebuild_reason": None, "expected_establishing": "spec"}, f_p1["facts_context"])
         plan_kt = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--action", "plan", "--audience", "author"],
                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
         self.assertEqual(0, plan_kt.returncode, plan_kt.stderr)
         plan_front = plan_kt.stdout.split("## 1. 当前动作与对象", 1)[1].split("## 2.", 1)[0]
-        self.assertIn("承接基线（`established_by: spec`；保留基线并追加 `## phase_delta: plan`）", plan_front)
+        self.assertIn(fp, plan_front)
+        self.assertIn("承接已发布基线（`established_by: spec`；保留基线并追加 `## phase_delta: plan`）", plan_front)
         plan_duties = plan_kt.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
         self.assertEqual(1, plan_duties.count("验收条目（完整字段）："))
         self.assertIn("criteria `AC-001`", plan_duties)
 
-        # 写 plan delta facts.md（保留 established_by: spec）、准备并写 contracts.yaml 与 plan.md，完成 Plan 独核与 --sync-closure
+        # 7) 写 plan delta facts.md（保留 established_by: spec 与同一 fp）、准备并写 contracts.yaml 与 plan.md，完成 Plan 独核与 --sync-closure
         (unit / "context" / "facts.md").write_text(
             (unit / "context" / "facts.md").read_text(encoding="utf-8") + "\n\n## phase_delta: plan\n\n- 承接 Spec 基线补充 Plan。\n",
             encoding="utf-8",
@@ -1646,7 +1647,8 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertEqual("ok", disp["status"], disp)
         self.assertEqual([], disp["completion_blocking"], disp)
 
-        c_p2, f_p2 = self._read_feature(root, "plan")
+        self.assertEqual(frozen_at, json.loads((unit / "execution-scope.json").read_text(encoding="utf-8"))["frozen_at"])
+        _c_p2, f_p2 = self._read_feature(root, "plan")
         self.assertEqual([], f_p2["phase_chain"])
 
         obs = end_target.observe(
@@ -1661,6 +1663,49 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertEqual("fresh", plan_nat["freshness"]["verdict"], plan_nat)
         self.assertTrue(plan_nat["verifier"]["ok"], plan_nat)
         self.assertTrue(obs["units"][0]["requirement_binding"]["ok"], obs["units"][0]["requirement_binding"])
+
+    def test_derived_acceptance_spec_without_acceptance_yaml_hits_fixed_maison_check_spec_boundary(self) -> None:
+        """S25 边界探针：不跑 prepare-blueprint-design --phase spec（无物理 acceptance.yaml、仅蓝图派生验收）时，
+        请求 spec.md + plan.md 在首次冻结下验证：resolveFeature 如实给出 derived acceptance，而固定 Maison 3.1.0 check-spec.ts
+        在 spec.md 路径仍要求物理 acceptance.yaml（acceptance_yaml_present=FAIL）——保留原生拒绝作为固定 Maison 边界。"""
+        root, fw, unit, _cu_path, new_bp = self._setup_registered_story_project()
+        kt = root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
+        story_rel = f"doc/features/{BLUEPRINT}/AR/story.md"
+
+        scope_proc = self._native_cli(
+            root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(fw),
+            "--feature", CU, "--prepare-scope", "--completion-target", "request",
+            "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "plan.md",
+            "--requirement-file", story_rel,
+        )
+        self.assertEqual(0, scope_proc.returncode, scope_proc.stdout + scope_proc.stderr)
+        fr = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--freeze-scope"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
+
+        c_s, f_s = self._read_feature(root, "spec")
+        self.assertEqual(0, c_s, f_s)
+        self.assertEqual(["plan"], f_s["phase_chain"])
+        self.assertEqual("derive", f_s["inputs"]["acceptance"]["binding"]["source"]["kind"])
+        self.assertIn("acceptance.yaml", f_s["required_outputs"])
+        self.assertIn("spec/spec.md", f_s["required_outputs"])
+        fp = f_s["frozen_scope_fingerprint"]
+
+        self._write_spec_facts(unit, fp)
+        fid_init = self._native_cli(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root),
+                                    "--feature", CU, "--requirement-file", story_rel)
+        self.assertEqual(0, fid_init.returncode, fid_init.stdout + fid_init.stderr)
+        self._write_spec_md(root, unit, new_bp)
+        self.assertFalse((unit / "acceptance.yaml").exists())
+
+        sh = self._native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "spec", "--feature", CU)
+        self.assertNotEqual(0, sh.returncode)
+        s_sum = json.loads((unit / "spec" / "reports" / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual("FAIL", s_sum.get("verdict"), s_sum)
+        acc_check = next((c for c in (s_sum.get("blockers") or []) if c.get("id") == "acceptance_yaml_present"), None)
+        self.assertIsNotNone(acc_check, s_sum)
+        self.assertEqual("FAIL", acc_check.get("status"), acc_check)
+        self.assertEqual("check-spec.ts", acc_check.get("source"), acc_check)
 
 
 if __name__ == "__main__":

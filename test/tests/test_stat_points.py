@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import subprocess
 import unittest
+from pathlib import Path
 
 from ext_workspace import DEV_EXT
 
@@ -568,6 +569,83 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertNotIn("验收条目（完整字段）：", "\n".join(got["noAcc"]))
         self.assertNotIn("performance `PF-1`", "\n".join(got["noAcc"]))
         self.assertIn("`interfaces.SaveService.save`", "\n".join(got["noAcc"]))
+
+    def test_s25_pre_verifier_typed_only_and_missing_plan_md_deliver_acceptance_once(self) -> None:
+        """S25 R3：typed-only / 缺 plan.md / 无统计点表时，pre_verifier 只经知识任务输出一次「验收条目（完整字段）：」与 `criteria `AC-001``；
+        当知识任务未带验收全文（如未冻结本地草稿预览）时，statPointTable 仍回退补送一次完整验收条目。"""
+        import hashlib  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        import yaml  # noqa: PLC0415
+        from test_knowledge_task import BLUEPRINT, CU, REQUIREMENT, make_project, prepare  # noqa: PLC0415
+
+        def call_pv(root: Path) -> str:
+            url = (root / "doc/extensions/devops/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
+            p = subprocess.run(
+                ["node", "--input-type=module", "-e",
+                 f"const fn = (await import({json.dumps(url)})).default;"
+                 f"const out = await fn({{ phase: 'plan', feature: {json.dumps(CU)}, projectRoot: {json.dumps(root.as_posix())} }});"
+                 "process.stdout.write((out.promptFragments || []).join('\\n'));"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=120,
+            )
+            return p.stdout
+
+        def seed_event(root: Path, body: str) -> None:
+            bp_path = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
+            cu_dir = root / "doc/features" / BLUEPRINT / "balance-refresh"
+            cu_doc = yaml.safe_load((cu_dir / "change-unit.yaml").read_text(encoding="utf-8"))
+            old_cu = cu_doc["component_blueprint_ref"]
+            t0 = cu_doc["design_refs"][0]["target"]
+            first_ref = f"view:{t0['view_id']}/{t0['kind']}:{t0['id']}" if t0.get("view_id") else f"{t0['kind']}:{t0['id']}"
+            doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+            doc["story_details"] = [{
+                "id": "detail-refresh-event", "kind": "event", "title": "余额刷新埋点",
+                "body": body, "evidence_refs": [first_ref],
+            }]
+            bp_path.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            subprocess.run(
+                ["node", "-e",
+                 "const ts=require('ts-node'); ts.register({transpileOnly:true});"
+                 "const fs=require('fs'), y=require('yaml');"
+                 "const u=require('./scripts/utils/design-repair-unattended');"
+                 "const bp=y.parse(fs.readFileSync(process.argv[1],'utf8'));"
+                 "u.refreshBlueprintFingerprints(bp);"
+                 "fs.writeFileSync(process.argv[1], y.stringify(bp), 'utf8');",
+                 str(bp_path)],
+                cwd=str(root / "framework/harness"), capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
+            )
+            new_fp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))["source_fingerprint"]
+            new_sha = f"sha256:{hashlib.sha256(bp_path.read_bytes()).hexdigest()}"
+            for p in cu_dir.rglob("*"):
+                if p.is_file() and p.suffix in (".yaml", ".json"):
+                    txt = p.read_text(encoding="utf-8")
+                    updated = txt.replace(old_cu["source_fingerprint"], new_fp).replace(old_cu["artifact_sha256"], new_sha)
+                    if updated != txt:
+                        p.write_text(updated, encoding="utf-8")
+
+        for label, action, body in (
+            ("typed_only", "freeze", EVENT),
+            ("missing_plan_md", "prepare_plan", EVENT),
+            ("empty_stat_table", "prepare_plan", "纯说明无点位表，仍需核外部结算与端侧责任。"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                r = make_project(root=Path(tmp) / "p")
+                seed_event(r, body)
+                prepare(r, "materialize")
+                prepare(r, action, requirement=REQUIREMENT)
+                prompt = call_pv(r)
+                self.assertEqual(1, prompt.count("验收条目（完整字段）："), (label, prompt))
+                self.assertEqual(1, prompt.count("criteria `AC-001`"), (label, prompt))
+                self.assertIn("detail-refresh-event", prompt, label)
+
+        # 未冻结时 knowledgeTask 为预览（不含「验收条目（完整字段）：」），statPointTable 回退补送一次完整验收
+        with tempfile.TemporaryDirectory() as tmp:
+            r = make_project(root=Path(tmp) / "p")
+            seed_event(r, EVENT)
+            prepare(r, "materialize")
+            prompt = call_pv(r)
+            self.assertEqual(1, prompt.count("验收条目（完整字段）："), prompt)
+            self.assertEqual(1, prompt.count("criteria `AC-001`"), prompt)
 
 
 if __name__ == "__main__":

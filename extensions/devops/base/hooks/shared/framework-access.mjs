@@ -1151,7 +1151,7 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     out.run_id = resolvedScope.run_id ?? goalRunId ?? null;
     const { executionScopeFingerprint } = native.module('scripts/utils/execution-scope.ts');
     out.frozen_scope_fingerprint = !out.run_id && resolvedScope.scope ? executionScopeFingerprint(resolvedScope.scope) : null;
-    const { resolveCapabilityResolutionEntryInput, resolveFactsRebuildOwner } = native.module('scripts/utils/capability-resolution-entry-input.ts');
+    const { resolveCapabilityResolutionEntryInput } = native.module('scripts/utils/capability-resolution-entry-input.ts');
     const { resolveCapabilityInputs } = native.module('scripts/utils/capability-resolution.ts');
     const { loadFeatureTrackDecl } = native.module('scripts/utils/feature-track.ts');
     const { resolveFeatureTrack } = native.module('scripts/utils/runtime-policy.ts');
@@ -1166,17 +1166,7 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
       });
     } catch (e) {
       const msg = String(e?.message ?? e);
-      let firstPhase = out.phase_chain?.[0] ?? null;
-      if (/^facts /i.test(msg)) {
-        try {
-          const factsPath = native.module('scripts/utils/context-facts.ts').resolveFactsAbsPath(native.root, feature);
-          if (fs.existsSync(factsPath)) {
-            const { fm } = native.module('scripts/utils/context-exploration.ts').parseContextExploration(fs.readFileSync(factsPath, 'utf8'));
-            firstPhase = resolveFactsRebuildOwner({ projectRoot: native.root, feature, phase, goalRunId, featuresDir }, fm, firstPhase);
-          }
-        } catch { /* keep phase_chain[0] fallback */ }
-      }
-      out.facts_context = { first_phase: firstPhase, has_baseline: false, baseline_established_by: null, rebuild_reason: msg, expected_establishing: firstPhase };
+      out.facts_context = null;
       return { ...out, ...failure('invalid', e), required_outputs: null, required_outputs_reason: `未取得：原生解析失败（${msg}）` };
     }
     const fc = entry?.factsContext;
