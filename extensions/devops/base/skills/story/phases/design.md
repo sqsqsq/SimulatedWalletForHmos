@@ -172,9 +172,9 @@
 | 已有授权 | 做哪几步 | 第 2 步的 `--requested-phases` 与正文结果 |
 |---|---|---|
 | 完整设计交接 | 第 1、4 步，不声明阶段请求 | — |
-| 只要 Spec | 第 1—4 步 | `spec`（要可读正文时加 `--requested-results spec.md`） |
-| 只要 Plan | 第 1—4 步 | `plan`（要可读正文时加 `--requested-results plan.md`） |
-| 实现方案（到 Plan） | 第 1—4 步 | `spec,plan` 且显式带 `--requested-results plan.md` |
+| 只要 Spec | 第 1—4 步 | `spec`（正文加 `--requested-results spec.md`；typed-only 只传原生机器目标名） |
+| 只要 Plan | 第 1—4 步 | `plan`（正文加 `--requested-results plan.md`；typed-only 只传原生机器目标名） |
+| 实现方案（到 Plan） | 第 1—4 步 | `spec,plan` 且重复传 `--requested-results spec.md --requested-results plan.md` |
 
 1. **施工单位设计准备**（成文前已做完且 `inventory` 非空时跳过）：**已准入但无 CU（`inventory` 为空）是待准备状态，不是成功终点，空集合没有覆盖**——直接准备候选再接受；接受已成功则按 `inventory` 接续，不重复接受。蓝图准入后按 change-unit-progression 设计准备段，把分解候选按原生 `[{providerId, artifact}]` 写进
    `<需求目录>/blueprint/change-unit-candidates.json`。每个候选的 `design_refs` 写它实际承担的设计对象与采用的必需决定；整批候选合起来认领原生派生的必需设计义务，
@@ -186,13 +186,13 @@
    - `status`、`readiness`、`ready_ids`：只有 `ready_ids` 里、且在本次授权内的施工单位往下做。未就绪按 `readiness` 点名的问题修好再跑 `--readiness`，
      返回 busy 时等占用解除再跑；只是评审文档物化失败时按返回的 `rebuildCommand` 重建。
    停在选择施工单位之前，不启动 Goal Mode。
-2. **一次声明本次请求**：对 `ready_ids` 里获准的每个施工单位跑一次
-   `npx ts-node scripts/goal-mode-entry.ts --project-root <根> --framework-root <根>/framework --feature <FID> --prepare-scope --completion-target request --requested-results '<本次获准的设计结果>' --requested-phases <按上表> --requirement-file <需求文件>`。
-   `--completion-target` 固定 `request`（不写 `feature`）；`<需求文件>` 是蓝图需求条目里 `kind` 为 requirement 的同一份来源文件（去掉 `#片段`），之后各阶段都用它，不另造临时需求文件顶替未绑定原文。
-   用户原话选择「实现方案（到 Plan）」或明确要求可交开发的 Plan/Spec 正文时，必须按上表显式加 `--requested-results plan.md`（Spec 是 `spec.md`）：原生只在某一项恰好是该文件名时把正文列为本阶段要交的产物；只要原生机器阶段结果时不加，范围始终以用户原话为准。
-   要执行哪些阶段、哪些由已有依据复用，照它返回的 `phase_chain` 与 `obligations`：不先单做 Spec 再换范围，不补跑复用的阶段，也不删链上的阶段。
-   原生要求的阶段超出本次授权时，停下照实说明，不自行扩大请求。
-3. **按 `phase_chain` 逐阶段做完**（先读知识、写入前再绑定）：
+2. **一次声明本次请求**：进入施工路径前先复用 `canonicalStoryBytes` 核对已登记 `AR/story.md` 磁盘物理字节与归一字节一致（若 SVG 视图激活，先 `story-build view --mode mermaid` 并重跑 `story-build check --deliver` 核登记身份与字节，切 SVG 后的后续原生接续同样先做该核对；真实改动走 `/story update`）。再对 `ready_ids` 里获准的每个施工单位跑一次
+   `npx ts-node scripts/goal-mode-entry.ts --project-root <根> --framework-root <根>/framework --feature <FID> --prepare-scope --completion-target request --requested-phases <按上表> --requested-results <按上表> --requirement-file <已登记AR/story.md>`。
+   `--completion-target` 固定 `request`（不写 `feature`）；`<已登记AR/story.md>` 是交付门核过登记身份的当前 `AR/story.md`，之后各阶段沿同一次绑定，不另造临时需求文件。
+   双正文（「实现方案（到 Plan）」）重复传 `--requested-results spec.md --requested-results plan.md`；单篇只传对应阶段与文件名；typed-only 只传实际获准的原生机器目标名。
+   要执行哪些阶段、哪些由已有依据复用，照它返回的 `phase_chain` 与 `obligations`：不先单做 Spec 再换范围，不补跑复用的阶段，也不删链上的阶段。原生要求的阶段超出本次授权时，停下照实说明，不自行扩大请求。
+   **正常空链**：已有定义满足阶段而仍有未交正文时，`phase_chain` 为空不结束接续——按第 3 步先 `--freeze-scope` 固定范围，再按 S04 两阶段作者入口（`knowledge-task.mjs`）建立或承接 Facts 1.1（首次双正文由 Spec 建 `facts.md` 并完成独核、`check-receipt`/`--sync-closure` 与证据发布后进 Plan；首次 Plan-only 由 Plan 建立；`feature`+`frozen_scope_fingerprint` 与 `run_id` 互斥），逐阶段跑 `harness-runner.ts --phase <spec|plan>`、`--execute-verifier`、`check-receipt`/`--sync-closure` 与 `framework-access.mjs --action disposition`。
+3. **按 `phase_chain` 与获准阶段逐阶段做完**（先读知识、写入前再绑定）：
    - **先读本 CU 知识**：先跑 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action P --audience author --out <工程内相对路径>` 并打开读毕（范围未冻结时返回带「预览，执行范围未冻结」的只读预览，送达本 CU 项目事实、适用规约、设计模式与归属，**不记 usage、不写 CU**；`spec` 取上篇，`plan` 及后续实现侧按本 CU 归属取下篇；范围已冻结则直接得到正式任务包，跳到写入与核验）；
    - **写入前准备与范围绑定**（仅范围未冻结时）：缺本阶段投影先跑 `npx ts-node scripts/prepare-blueprint-design.ts --feature <FID> --phase P --project-root <根> --framework-root <根>/framework`（Spec 准备 `acceptance.yaml`，Plan 准备 `contracts.yaml` 与 `use-cases.yaml`；原生权威要求但投影缺失时回设计负责方补齐，不解释成“已复用”）；随后跑 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --freeze-scope` 绑定当前原生选中输入（返回 `frozen`/`reused` 后继续，输入变化时旧绑定拒用并交回责任方）；最后以同一命令重取正式任务包（同时记录阶段开始 usage，完整顺序见 [`story-knowledge/SKILL.md`](../../story-knowledge/SKILL.md)「范围未冻结时」）；
    - **写作与核验闭环**：按原生 Spec / Plan Skill 与 `hooks/<阶段>/author.md` 写入本阶段真实产物（准备结果标 `absent` 的由本阶段写，标 `invalid` 或与共同设计冲突的交回设计负责方；**只到 Plan 时不得修改业务源码**，组件缺陷与验证方案写入 Plan），再跑 `npx ts-node harness-runner.ts --project-root <根> --phase P --feature <FID>`，审查与收口照末尾 `NEXT:` 按 [`reference/phase-closure.md`](../reference/phase-closure.md)「闭环」表执行。
@@ -202,7 +202,7 @@
    **已冻结且旧来源仍可验证**且原请求仍有 Plan 义务时，**先在改权威来源前**用 `goal-mode-entry --feature <FID> --prepare-run --adapter <已核可用宿主> --run-mode attended --requirement-file <需求文件>` 转交并记下 `source run ID`（已在合法 attended 请求中则沿用原身份），再由设计负责方修订、交原质询者复核、重新准入并更新同一施工单位；
    随后保全旧阶段输入、按新权威重新准备，原授权仍有真实未完项时以同命令加 `--supersede <source run ID>` 取得 `continuation=successor`（核原文、`requested_results`、必需义务与终点相同），沿其 `--next` 完成契约/回执并消费一次 `scope_revised`，仅止原请求（中断后按原后继 ID 用 `--next` 接回，不重发请求、不写 Feature 完成）；
    **仅上述成功修订后**（含人答改变原承诺后的有效修订），同步 Story 里受影响的章节，`story-build review --action prepare` 交独立读者按当前正式全文与前次发现复核（同父会话优先续接原读者，换读者时沿派审载体分段首读并通读当前全文；已定事实未变的纯结构读或确定性准备、无业务变化时不另派审查），`story_flow.py story` 重新登记并回到第 4 步；未获施工扩权的文档更新只报告施工影响。
-   **已失效且无可用转交**（改权威后才事后转交被旧 binding 拒绝）、宿主不支持 attended 或原生返回空链时，保留失败与原产物、如实报告缺口并**结束此次接续**，不进入上述同步或第 4 步，不造缺口开 run、不改授权、不手写 `PASS` / 批量改 provenance / 复制旧材料门、不代换宿主或转 headless。若正常输入仍在原生公开入口重现同一错误，交出最小同对象输入、原生错误与正式所有者，不手改内部 scope、feature 或审查状态。
+   **已失效且无可用转交**（改权威后才事后转交被旧 binding 拒绝）或宿主不支持 attended 时，保留失败与原产物、如实报告缺口并**结束此次接续**，不进入上述同步或第 4 步，不造缺口开 run、不改授权、不手写 `PASS` / 批量改 provenance / 复制旧材料门、不代换宿主或转 headless。若正常输入仍在原生公开入口重现同一错误，交出最小同对象输入、原生错误与正式所有者，不手改内部 scope、feature 或审查状态。
 
 原生报候选 `differs`、要求修订权威或 Goal 权威时，保留原失败与已有产物，把具体请求与报错交设计负责方定合法路径：不加 `--overwrite`、不手改冻结记录，不为绕过报错换运行方式。
 原生因当前真实 blocker 拒绝施工时，按它点名的问题回设计负责方；问题解决后形成设计或决定，原缺口留作历史，缺口状态只取原生的 `open_decision`、`blocker`、`not_applicable`。

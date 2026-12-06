@@ -1393,7 +1393,7 @@ def _prepare_s14_r7_workspace(test_obj: unittest.TestCase) -> tuple[Path, Path, 
         root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
         "--framework-root", str(root / "framework"), "--feature", fid,
         "--prepare-scope", "--completion-target", "request",
-        "--requested-results", "可交开发的实现方案", "--requested-results", "plan.md",
+        "--requested-results", "spec.md", "--requested-results", "plan.md",
         "--requested-phases", "spec,plan", "--requirement-file", req_rel,
     )
     test_obj.assertEqual(0, sc.returncode, sc.stdout[-1200:] + sc.stderr[-600:])

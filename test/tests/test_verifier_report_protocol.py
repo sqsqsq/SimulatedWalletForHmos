@@ -246,8 +246,9 @@ class TheStoryNormalChainTests(TheStoryIsReviewedRegisteredAndDeliveredCase):
         self.assertIn("已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择", text, "交付门输出仍是无条件问人")
         self.assertIn("止于 Plan、不进入 Coding", text)
         self.assertIn("phases/design.md「六、交付门之后：施工单位设计准备与 Spec/Plan」", text, "交付选项没指向执行方法")
+        self.assertIn("--prepare-scope --completion-target request --requested-phases spec,plan --requested-results spec.md --requested-results plan.md --requirement-file doc/features/REQ-DEMO/AR/story.md", text)
         method = (DEV_EXT / "base" / "skills/story/phases/design.md").read_text(encoding="utf-8").split("## 六、交付门之后", 1)[1]
-        self.assertIn("| 实现方案（到 Plan） | 第 1—4 步 | `spec,plan` 且显式带 `--requested-results plan.md` |", method, "实现方案没把 Plan 上限交给范围准备")
+        self.assertIn("--requested-results spec.md --requested-results plan.md", method, "实现方案没把双正文目标交给范围准备")
         self.assertNotIn("/story archive", text, "本地单没有送审")
         self.assertEqual(kept, original.read_bytes(), "核对、登记或交付门改了审查者的原回复")
         again = json.loads([l for l in self.register().stdout.splitlines() if l.startswith("{")][-1])

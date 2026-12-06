@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -93,13 +94,29 @@ def is_story_to_plan(end_at: dict, start_phase: str = "story") -> bool:
 
 
 def observe_native(root: Path, blueprint: str, phases: tuple[str, ...], settle: bool = False,
-                   *, story_plan: bool = False) -> dict:
+                   *, story_plan: bool = False,
+                   user_choice_evidence: dict | None = None,
+                   feature: str | None = None) -> dict:
     """蓝图、活动施工单位与各阶段的原生事实（只读）。`settle` 时另核执行过的阶段物证仍新鲜（认定到达用，较重）。
     起不来时如实报，不伪造「没有施工单位」。"""
-    proc = subprocess.run(["node", str(HERE / "observe_target.mjs"), str(root), blueprint, ",".join(phases),
-                           *(["--settle"] if settle else []),
-                           *(["--story-plan"] if story_plan else [])],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    tmp_path: Path | None = None
+    extra: list[str] = []
+    try:
+        if user_choice_evidence is not None:
+            with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
+                json.dump(user_choice_evidence, tf, ensure_ascii=False)
+                tmp_path = Path(tf.name)
+            extra.extend(["--user-choice-evidence", str(tmp_path)])
+            if feature:
+                extra.extend(["--feature", feature])
+        proc = subprocess.run(["node", str(HERE / "observe_target.mjs"), str(root), blueprint, ",".join(phases),
+                               *(["--settle"] if settle else []),
+                               *(["--story-plan"] if story_plan else []),
+                               *extra],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
     if proc.returncode != 0:
         return {"blueprint_id": blueprint, "blueprint": None, "units": [],
                 "problems": [f"原生观测没跑成（退出码 {proc.returncode}）：{proc.stderr.strip()[-600:]}"]}
@@ -247,12 +264,50 @@ def phase_state(phase: str, native: dict) -> tuple[str, list[str]]:
     return "open", [f"{phase} 没有原生事实（{kind or '未知'}）"]
 
 
-def unit_phase_state(phase: str, unit: dict, *, story_plan: bool = False) -> tuple[str, list[str]]:
-    """逐施工单位逐阶段判据：泛用阶段请求走原 `phase_state`；Story 起手到可交开发 Plan 时，
-    要求 spec 正式关闭或合法复用/明确不适用，且 plan 必须位于冻结执行链、请求了 plan.md、正文存在非空、
-    原生已签 verifier 证据通过并收口。"""
+def unit_phase_state(phase: str, unit: dict, *, story_plan: bool = False,
+                     expected_results: list[str] | tuple[str, ...] | None = None) -> tuple[str, list[str]]:
+    """逐施工单位逐阶段判据：当段交付选择给出 expected_results 时逐阶段对称校验获准正文；
+    未传选择证据时保持既有分流（泛用请求走原 `phase_state`，Story→Plan 校验 plan.md 与已签 verifier）。"""
     native_phase = (unit.get("phases") or {}).get(phase) or {}
     state, why = phase_state(phase, native_phase)
+    if expected_results is not None:
+        target_doc = {"spec": "spec.md", "plan": "plan.md"}.get(phase)
+        if not target_doc or target_doc not in {Path(str(x)).name for x in expected_results}:
+            return state, why
+        extra: list[str] = []
+        scope = unit.get("scope") or {}
+        requested = list(scope.get("requested_results") or [])
+        if not any(Path(str(item)).name == target_doc for item in requested):
+            extra.append(f"冻结范围 requested_results 未包含 {target_doc}（当前：{requested}）")
+        kind = native_phase.get("kind")
+        if kind in ("not_applicable", "not_in_scope"):
+            extra.append(f"{phase} 为 {kind}，不能满足显式授权正文 {target_doc}")
+        elif kind == "satisfied" and native_phase.get("proof_kind") != "evidence":
+            extra.append(f"{phase} 仅有定义输入复用，缺少已核验 {target_doc} 的原生阶段证据与 closure")
+        art = native_phase.get("artifact") or {}
+        if not (art.get("exists") and art.get("non_empty")):
+            extra.append(f"{phase} 正文 {art.get('path') or f'{phase}/{target_doc}'} 缺失或为空")
+        if art.get("material_matches") is False:
+            extra.append(f"{phase} 已签 verifier 材料与当前 {target_doc} 不一致")
+        if art.get("manifest_matches") is False:
+            extra.append(f"{phase} 阶段物证清单与当前 {target_doc} 不一致")
+        if kind == "executed" or (kind == "satisfied" and native_phase.get("proof_kind") == "evidence"):
+            verifier = native_phase.get("verifier")
+            if not isinstance(verifier, dict) or not verifier.get("ok"):
+                extra.append(str((verifier or {}).get("message")
+                                 or f"{phase} 缺少有效已签阶段 verifier 证据（request/subject/material/PASS 报告）"))
+            if kind == "satisfied":
+                comp = native_phase.get("completion") or {}
+                if not comp.get("summary") or not comp.get("closure") or comp.get("verdict") != "PASS":
+                    extra.append(f"{phase} 复用正文的原生 summary/closure 未通过或未闭合")
+        combined = [*why, *extra]
+        if combined:
+            return "open", combined
+        if kind == "satisfied":
+            return "reused", []
+        if state != "closed":
+            return "open", [f"{phase} 结论为 {state}，未作为本请求阶段正式执行并收口"]
+        return "closed", []
     if not story_plan:
         return state, why
     if phase == "spec":
@@ -261,7 +316,7 @@ def unit_phase_state(phase: str, unit: dict, *, story_plan: bool = False) -> tup
         return state, why
     if phase != "plan":
         return state, why
-    extra: list[str] = []
+    extra = []
     scope = unit.get("scope") or {}
     chain = list(scope.get("phase_chain") or [])
     if "plan" not in chain:
@@ -321,12 +376,22 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
                             *story_missing]
         return facts
     phases = responsible_phases(end_at, start_phase) if end_at["kind"] == "phase" else ()
-    native = observe_native(root, blueprint, phases, story_plan=True) if story_plan else observe_native(root, blueprint, phases)
-    if settle and phases and _all_done(native, phases, story_plan=story_plan):
-        native = (observe_native(root, blueprint, phases, settle=True, story_plan=True) if story_plan
-                  else observe_native(root, blueprint, phases, settle=True))
+    ev_kw = {"user_choice_evidence": user_choice_evidence, "feature": feature} if user_choice_evidence is not None else {}
+    native = observe_native(root, blueprint, phases, story_plan=story_plan, **ev_kw)
+    selection = native.get("delivery_selection")
+    if isinstance(selection, dict):
+        facts["delivery_selection"] = selection
+    expected_results = (list(selection.get("expected_results") or [])
+                        if isinstance(selection, dict) and selection.get("status") == "determined" else None)
+    if settle and phases and _all_done(native, phases, story_plan=story_plan, expected_results=expected_results):
+        native = observe_native(root, blueprint, phases, settle=True, story_plan=story_plan, **ev_kw)
+        if isinstance(native.get("delivery_selection"), dict):
+            facts["delivery_selection"] = native["delivery_selection"]
     facts["blueprint"] = native.get("blueprint")
     missing: list[str] = list(native.get("problems") or [])
+    if isinstance(selection, dict) and selection.get("status") == "undetermined":
+        facts["scope_undetermined"] = True
+        missing.append(f"范围未定：{selection.get('reason') or '无法确定唯一交付范围'}")
     bp = native.get("blueprint") or {}
     if bp.get("status") != "ok":
         missing.append(f"蓝图 {blueprint} 原生读不过（{bp.get('status')}）：{'；'.join(bp.get('issues') or [])}")
@@ -348,7 +413,7 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
                 missing.append(f"施工单位 {unit['change_unit_id']} 的执行范围"
                                f"{'还没冻结' if scope.get('status') == 'not_frozen' else '读不出：' + str(scope.get('detail'))}")
             for phase in phases if scope.get("status") == "frozen" else ():
-                state, why = unit_phase_state(phase, unit, story_plan=story_plan)
+                state, why = unit_phase_state(phase, unit, story_plan=story_plan, expected_results=expected_results)
                 row["phases"][phase] = {"state": state, "missing": why, "native": unit["phases"].get(phase)}
                 if state == "open":
                     missing.append(f"施工单位 {unit['change_unit_id']} 的 {'；'.join(why)}")
@@ -358,10 +423,13 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
     return facts
 
 
-def _all_done(native: dict, phases: tuple[str, ...], *, story_plan: bool = False) -> bool:
+def _all_done(native: dict, phases: tuple[str, ...], *, story_plan: bool = False,
+              expected_results: list[str] | tuple[str, ...] | None = None) -> bool:
+    if (native.get("delivery_selection") or {}).get("status") == "undetermined":
+        return False
     units = native.get("units") or []
     return bool(units) and all((u.get("scope") or {}).get("status") == "frozen"
-                               and all(unit_phase_state(p, u, story_plan=story_plan)[0] in DONE for p in phases)
+                               and all(unit_phase_state(p, u, story_plan=story_plan, expected_results=expected_results)[0] in DONE for p in phases)
                                for u in units)
 
 

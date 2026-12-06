@@ -1583,7 +1583,7 @@ class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
                 ["node", "node_modules/ts-node/dist/bin.js", "--transpile-only",
                  "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
                  "--feature", CU, "--prepare-scope", "--completion-target", "request",
-                 "--requested-phases", "spec,plan", "--requested-results", "plan.md", "--requirement-file", req_file],
+                 "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "plan.md", "--requirement-file", req_file],
                 ["node", "node_modules/ts-node/dist/bin.js", "--transpile-only",
                  "scripts/prepare-blueprint-design.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
                  "--feature", CU, "--phase", "plan"],

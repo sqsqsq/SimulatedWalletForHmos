@@ -14,14 +14,23 @@
  *
  * 用法：node observe_target.mjs <工程根> <蓝图 id> <逗号分隔的阶段，可为空> [--settle]
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import * as path from 'node:path';
 
-const [root, blueprintId, phaseList = '', ...rawFlags] = process.argv.slice(2);
-const flags = new Set(rawFlags);
-const settle = flags.has('--settle');
-const storyPlan = flags.has('--story-plan');
+const rawArgs = process.argv.slice(2);
+const [root, blueprintId, phaseList = ''] = rawArgs;
+let settle = false;
+let storyPlan = false;
+let evidenceFile = null;
+let targetFeature = '';
+for (let i = 3; i < rawArgs.length; i += 1) {
+  if (rawArgs[i] === '--settle') settle = true;
+  else if (rawArgs[i] === '--story-plan') storyPlan = true;
+  else if (rawArgs[i] === '--user-choice-evidence') { evidenceFile = rawArgs[i + 1] ?? null; i += 1; }
+  else if (rawArgs[i] === '--feature') { targetFeature = rawArgs[i + 1] ?? ''; i += 1; }
+}
 const phases = phaseList.split(',').map(s => s.trim()).filter(Boolean);
 const accessPath = [
   path.join(root, 'doc', 'extensions', 'devops', 'base', 'hooks', 'shared', 'framework-access.mjs'),
@@ -32,6 +41,28 @@ const access = await import(pathToFileURL(accessPath).href);
 
 const issueText = (issues) => (issues ?? []).map(i => `${i.code ?? i.id ?? '问题'}：${i.message ?? ''}`);
 const out = { blueprint_id: blueprintId, blueprint: null, units: [], problems: [] };
+
+if (evidenceFile) {
+  const deliveryPath = [
+    path.join(root, 'doc', 'extensions', 'devops', 'base', 'skills', 'story', 'scripts', 'core', 'story', 'delivery.mjs'),
+    path.join(root, 'doc', 'extensions', 'base', 'skills', 'story', 'scripts', 'core', 'story', 'delivery.mjs'),
+  ].find(p => fs.existsSync(p));
+  try {
+    const evidence = JSON.parse(fs.readFileSync(evidenceFile, 'utf-8'));
+    if (!deliveryPath) {
+      out.problems.push('未找到已安装的 delivery.mjs，无法消费 user_choice_evidence');
+      out.delivery_selection = { status: 'undetermined', option_id: null, label: null, phases: [], expected_results: [], source: 'none', reason: '未找到已安装的 delivery.mjs' };
+    } else {
+      const delivery = await import(pathToFileURL(deliveryPath).href);
+      const ctxMod = await import(pathToFileURL(path.join(path.dirname(deliveryPath), 'context.mjs')).href);
+      const remote = ctxMod.isSystemRequirement(targetFeature || evidence?.feature || blueprintId);
+      out.delivery_selection = delivery.resolveDeliverySelection(evidence, { remote });
+    }
+  } catch (e) {
+    out.problems.push(`读取或解析交付选择证据失败：${String(e?.message ?? e)}`);
+    out.delivery_selection = { status: 'undetermined', option_id: null, label: null, phases: [], expected_results: [], source: 'none', reason: String(e?.message ?? e) };
+  }
+}
 
 const read = access.readBlueprint(root, blueprintId, 'draft');
 out.blueprint = { status: read.status, admitted: Boolean(read.admitted), projection: read.projection?.status ?? null,
@@ -65,25 +96,33 @@ function completionEvidence(featureId, phase, runId) {
   return { ...res, missing: [...(res.summary ? [] : ['summary']), ...(res.closure ? [] : ['closure_status'])] };
 }
 
-/** 用原生 artifact resolver 检查指定阶段正文（如 plan.md）是否存在且非空（只读）。 */
-function planArtifactEvidence(native, featureId) {
+const PHASE_DOC = { spec: 'spec.md', plan: 'plan.md' };
+
+/** 对称检查 spec / plan 阶段正文产物（通过原生 artifact resolver 定位，只读计算存在性、非空与 SHA-256）。 */
+function artifactEvidence(rootDir, _dir, featureId, phase, expectedOutputs, frameworkRoot, native) {
+  const docName = PHASE_DOC[phase];
+  if (!docName) return null;
+  const expected = Array.isArray(expectedOutputs) && expectedOutputs.some(item => path.posix.basename(String(item)) === docName);
   try {
     const { resolveFeatureArtifact } = native.module('config.ts');
-    const resolved = resolveFeatureArtifact(native.root, featureId, 'plan.md', { frameworkRoot: native.frameworkRoot });
-    const rel = path.relative(native.root, resolved.actualPath).replace(/\\/g, '/');
+    const resolved = resolveFeatureArtifact(rootDir, featureId, docName, { frameworkRoot });
+    const rel = path.relative(rootDir, resolved.actualPath).replace(/\\/g, '/');
     const exists = Boolean(resolved.exists && fs.existsSync(resolved.actualPath));
-    const nonEmpty = exists && fs.readFileSync(resolved.actualPath, 'utf-8').trim().length > 0;
-    return { name: 'plan.md', path: rel, exists, non_empty: nonEmpty };
+    const buf = exists ? fs.readFileSync(resolved.actualPath) : null;
+    const nonEmpty = Boolean(buf && buf.toString('utf-8').trim().length > 0);
+    const sha256 = buf ? crypto.createHash('sha256').update(buf).digest('hex') : null;
+    return { name: docName, path: rel, exists, non_empty: nonEmpty, sha256, expected };
   } catch (e) {
-    return { name: 'plan.md', path: null, exists: false, non_empty: false, error: String(e?.message ?? e) };
+    return { name: docName, path: null, exists: false, non_empty: false, sha256: null, expected, error: String(e?.message ?? e) };
   }
 }
 
-/** 复用原生 readSignedStageVerifier + loadVerifierEvidenceForSubject 核当前 summary 绑定的阶段独核（只读）。 */
-function signedVerifierEvidence(native, featureId, phase, ev) {
+/** 复用原生 readSignedStageVerifier + loadVerifierEvidenceForSubject + readVerifierMaterialOrNull 核当前阶段的已签独核（支持 spec / plan）。 */
+function signedVerifierEvidence(native, featureId, phase, ev, artifact) {
   try {
     const { readSignedStageVerifier } = native.module('scripts/utils/stage-verifier-execution.ts');
     const { loadVerifierEvidenceForSubject } = native.module('scripts/utils/verifier-evidence.ts');
+    const { readVerifierMaterialOrNull } = native.module('scripts/utils/verifier-material.ts');
     const signed = readSignedStageVerifier(
       { projectRoot: native.root, frameworkRoot: native.frameworkRoot, feature: featureId, phase },
       ev.summary ? { verifier_request: ev.verifier_request ?? undefined, verifier_report: ev.verifier_report ?? undefined,
@@ -105,12 +144,29 @@ function signedVerifierEvidence(native, featureId, phase, ev) {
         verdict: evidence.verdict, blocker_count: evidence.blocker_count,
         message: `${phase} 的正式 verifier 结论为 ${evidence.verdict}（blocker=${evidence.blocker_count}）` };
     }
+    if (artifact?.expected) {
+      const material = readVerifierMaterialOrNull(signed.reportsDir, signed.request.subject_id);
+      const matched = (material?.files ?? []).find(f => f.path === artifact.path);
+      if (!matched || !artifact.sha256 || matched.sha256 !== artifact.sha256) {
+        return { ok: false, code: 'material_artifact_mismatch', subject_id: signed.request.subject_id,
+          message: `${phase} 已签 verifier 材料未绑定当前 ${artifact.path} 或摘要不一致` };
+      }
+    }
     return { ok: true, subject_id: signed.request.subject_id, verdict: evidence.verdict,
-      blocker_count: evidence.blocker_count,
+      blocker_count: evidence.blocker_count, material_sha256: signed.request.material_sha256,
       request: path.relative(native.root, signed.requestPath).replace(/\\/g, '/'), report: signed.reportRel };
   } catch (e) {
     return { ok: false, code: 'verifier_check_error', message: `${phase} 原生 verifier 证据核验失败：${String(e?.message ?? e)}` };
   }
+}
+
+function manifestOutputMatches(native, featureId, phase, artifact) {
+  if (!artifact?.path || !artifact.sha256) return false;
+  const { loadPhaseEvidenceManifest } = native.module('scripts/utils/phase-evidence-manifest.ts');
+  const loaded = loadPhaseEvidenceManifest(native.root, featureId, phase);
+  if (!loaded?.integrityOk) return false;
+  const entry = (loaded.manifest.outputs ?? []).find(o => o.path === artifact.path);
+  return Boolean(entry && entry.exists && entry.sha256 === artifact.sha256);
 }
 
 /** 逐 CU 确定用于 `resolveEffectiveScopeSource` 的 runId：优先本 CU 转交权威，不拿全局 ID 覆盖别的 CU。 */
@@ -122,21 +178,47 @@ function resolveUnitRunId(native, featureId, record, envRunId) {
 }
 
 /** 一个施工单位一个阶段的原生事实。 */
-function phaseFacts(native, featureId, scope, phase, runId, events) {
+function phaseFacts(native, featureId, featurePath, scope, phase, runId, events, frozenAt) {
+  const expectedOutputs = out.delivery_selection
+    ? (out.delivery_selection.status === 'determined' ? out.delivery_selection.expected_results : [])
+    : [...(scope.requested_results ?? []), ...(storyPlan && phase === 'plan' ? ['plan.md'] : [])];
   const verdict = events.filter(e => e.type === 'phase_verdict' && e.phase === phase).at(-1);
-  if (scope.phase_chain.includes(phase) || verdict) {
-    const ev = completionEvidence(featureId, phase, runId);
+  const ev = completionEvidence(featureId, phase, runId);
+  let standalone = false;
+  if (!scope.phase_chain.includes(phase) && !verdict && !runId && (phase === 'spec' || phase === 'plan')
+      && ev.summary && ev.closure && expectedOutputs.some(item => path.posix.basename(String(item)) === PHASE_DOC[phase])) {
+    const { loadPhaseEvidenceManifest } = native.module('scripts/utils/phase-evidence-manifest.ts');
+    const loadedManifest = loadPhaseEvidenceManifest(native.root, featureId, phase);
+    const frozenMs = frozenAt ? Date.parse(frozenAt) : NaN;
+    const genMs = loadedManifest?.manifest?.generated_at ? Date.parse(loadedManifest.manifest.generated_at) : NaN;
+    if (loadedManifest?.integrityOk && (!Number.isFinite(frozenMs) || (Number.isFinite(genMs) && genMs >= frozenMs))) {
+      standalone = true;
+    }
+  }
+  if (scope.phase_chain.includes(phase) || verdict || standalone) {
     if (verdict && verdict.verdict !== 'PASS') ev.verdict = verdict.verdict;
-    const entry = { kind: 'executed', completion: { summary: ev.summary, closure: ev.closure, verdict: ev.verdict ?? null,
-      missing: ev.missing ?? [] } };
-    if (phase === 'plan') entry.artifact = planArtifactEvidence(native, featureId);
-    if (storyPlan && phase === 'plan') entry.verifier = signedVerifierEvidence(native, featureId, phase, ev);
-    if (settle && ev.summary && ev.closure) {
+    const entry = { kind: 'executed', ...(standalone ? { standalone: true } : {}),
+      completion: { summary: ev.summary, closure: ev.closure, verdict: ev.verdict ?? null, missing: ev.missing ?? [] } };
+    if (phase === 'spec' || phase === 'plan') {
+      entry.artifact = artifactEvidence(native.root, featurePath, featureId, phase, expectedOutputs, native.frameworkRoot, native);
+      if (storyPlan || evidenceFile || entry.artifact?.expected) {
+        entry.verifier = signedVerifierEvidence(native, featureId, phase, ev, entry.artifact);
+      }
+    }
+    if ((settle || standalone) && ev.summary && ev.closure) {
       const { recomputePhaseEvidenceStaleness } = native.module('scripts/utils/phase-evidence-manifest.ts');
       const { computeRunRequirementSha } = native.module('scripts/utils/fidelity-shared.ts');
+      const reqSha = computeRunRequirementSha(native.root, featureId, runId);
       const [fresh] = recomputePhaseEvidenceStaleness(native.root, featureId, [phase], { frameworkRoot: native.frameworkRoot,
-        ...(runId ? { runId } : {}), currentRequirementSha: computeRunRequirementSha(native.root, featureId, runId) });
+        ...(runId ? { runId } : {}), ...(reqSha != null ? { currentRequirementSha: reqSha } : {}) });
       entry.freshness = { verdict: fresh?.verdict ?? 'missing', changed_paths: fresh?.changed_paths ?? [] };
+      if (entry.artifact?.expected) {
+        const manifestOk = manifestOutputMatches(native, featureId, phase, entry.artifact);
+        entry.artifact.manifest_matches = manifestOk;
+        if (entry.freshness.verdict === 'fresh' && !manifestOk) {
+          entry.freshness = { verdict: 'stale', changed_paths: [entry.artifact.path] };
+        }
+      }
     }
     return entry;
   }
@@ -145,15 +227,32 @@ function phaseFacts(native, featureId, scope, phase, runId, events) {
   const required = owned.filter(o => o.applicability === 'required');
   if (!required.length && !reused) {
     const base = owned.length ? { kind: 'not_applicable', obligations: owned.map(o => o.id) } : { kind: 'not_in_scope' };
-    if (phase === 'plan') base.artifact = planArtifactEvidence(native, featureId);
+    if (phase === 'spec' || phase === 'plan') {
+      base.artifact = artifactEvidence(native.root, featurePath, featureId, phase, expectedOutputs, native.frameworkRoot, native);
+    }
     return base;
   }
   const ids = new Set([...required.map(o => o.id), ...(reused?.obligation_ids ?? [])]);
+  const proofs = [...required.flatMap(o => o.satisfied_by ?? []), ...(reused?.evidence_refs ?? [])];
+  const hasEvidenceProof = proofs.some(ref => ref && typeof ref === 'object' && 'evidence_manifest_aggregate' in ref);
+  const missingEvidence = required.some(o => !(o.satisfied_by ?? []).some(ref => ref && typeof ref === 'object' && 'evidence_manifest_aggregate' in ref));
+  const proofKind = hasEvidenceProof && !missingEvidence ? 'evidence' : 'definition';
   const { executionScopeEvidenceIssues } = native.module('scripts/utils/verify-feature-completion.ts');
-  const sat = { kind: 'satisfied', obligations: [...ids],
+  const sat = { kind: 'satisfied', proof_kind: proofKind, obligations: [...ids],
     unsatisfied: required.filter(o => !o.satisfied_by?.length).map(o => o.id),
     issues: executionScopeEvidenceIssues(native.root, featureId, scope, ids, runId) };
-  if (phase === 'plan') sat.artifact = planArtifactEvidence(native, featureId);
+  if (phase === 'spec' || phase === 'plan') {
+    sat.artifact = artifactEvidence(native.root, featurePath, featureId, phase, expectedOutputs, native.frameworkRoot, native);
+    if (proofKind === 'evidence') {
+      const evRunId = proofs.find(ref => ref && typeof ref === 'object' && 'evidence_manifest_aggregate' in ref)?.run_id || undefined;
+      const ev = completionEvidence(featureId, phase, evRunId);
+      sat.completion = { summary: ev.summary, closure: ev.closure, verdict: ev.verdict ?? null, missing: ev.missing ?? [] };
+      sat.verifier = signedVerifierEvidence(native, featureId, phase, ev, sat.artifact);
+      if (settle && sat.artifact?.expected) {
+        sat.artifact.manifest_matches = manifestOutputMatches(native, featureId, phase, sat.artifact);
+      }
+    }
+  }
   return sat;
 }
 
@@ -174,8 +273,10 @@ if (read.status === 'ok' && read.admitted) {
     if (phases.length) {
       let source;
       let events = [];
+      let frozenAt = null;
       try {
         const record = readFeatureFrozenScope(native.root, unit.feature_id);
+        frozenAt = record?.frozen_at ?? null;
         const runId = resolveUnitRunId(helper, unit.feature_id, record, envRunId);
         source = resolveEffectiveScopeSource(native.root, unit.feature_id, runId);
         if (source?.run_id) events = loadAuthoritativeRunEvents(native.root, unit.feature_id, source.run_id);
@@ -187,7 +288,7 @@ if (read.status === 'ok' && read.admitted) {
           phase_chain: source.scope.phase_chain,
           requested_results: Array.isArray(source.scope.requested_results) ? [...source.scope.requested_results] : [] };
         for (const phase of phases) {
-          row.phases[phase] = phaseFacts(native, unit.feature_id, source.scope, phase, source.run_id ?? undefined, events);
+          row.phases[phase] = phaseFacts(native, unit.feature_id, unit.path, source.scope, phase, source.run_id ?? undefined, events, frozenAt);
         }
       } else if (!row.scope) {
         row.scope = { status: 'not_frozen' };
