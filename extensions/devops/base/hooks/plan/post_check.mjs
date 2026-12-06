@@ -15,27 +15,21 @@
  *
  * 契约：stdin JSON ctx → stdout JSON result。
  */
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { guard, gate } from '../shared/gate.mjs';
 import { activeKnowledge } from '../shared/knowledge.mjs';
 import { activation, entryOf, featureKnowledge, knowledgeAcceptanceProblems, knowledgeSource, rolesOf, unitDuties } from '../shared/knowledge-application.mjs';
-import { hostChapterProblems } from '../shared/host-chapter.mjs';
+import { hostChapterProblems, stageNarrative } from '../shared/host-chapter.mjs';
 import { obligationsFromContracts, misplacedMust, patternRolesFromContracts, unidentifiedCarriers, verifyProblem }
   from '../shared/obligations.mjs';
-import { readTextOrNull } from '../shared/paths.mjs';
 import { designStatPoints, planStatRows, planStatTableIssues, pointKey } from '../shared/stat-points.mjs';
 import { entityId, phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
 import { reportProblems } from '../shared/verifier-report.mjs';
-
-const hasPhysicalAcceptance = (dir) => Boolean(dir && fs.existsSync(path.join(dir, 'acceptance.yaml')));
 
 /**
  * 埋点逐点落实：蓝图落在本单位的每个统计点在 plan.md 的逐点表里有行，每行的责任方法是契约声明的方法。
  * 区分无蓝图、合法无本单位义务（或归属他方 CU）、纯外部取数、归属引用无法解析（阻塞）与有明细却缺点位表（阻塞）。
  */
-function statProblems(inputs, design, contracts, group) {
-  const want = designStatPoints(design);
+function statProblems(want, contracts, narrative, group) {
   // 先聚合全部无法解析的归属问题，绝不被其他明细或跳过分支吞掉
   if (want.problems.length) group.problems.push(...want.problems);
   if (want.state === 'none' || want.state === 'missing') { group.skipped.push({ what: '埋点逐统计点落实', why: want.why }); return; }
@@ -44,12 +38,14 @@ function statProblems(inputs, design, contracts, group) {
   if (want.state === 'empty') { group.skipped.push({ what: '埋点逐统计点落实（无本端统计点表）', why: `落在本施工单位的埋点明细（${want.details.map(d => d.id).join('、')}）无「统计点」表；机械层不按正文词句豁免，已连同原文与关联缺口交独立审查核实本端观察什么、谁能结算及是否缺设计` }); return; }
   const tableless = want.details.filter(d => !d.rows.length);
   if (tableless.length) group.skipped.push({ what: '无统计点表的埋点明细（与有效表并存）', why: `明细（${tableless.map(d => d.id).join('、')}）无「统计点」表，机械层未签适用性，已连同原文与关联缺口交独立审查核实` });
-  const planText = readTextOrNull(path.join(inputs.dir, 'plan', 'plan.md'));
-  if (planText === null) {
-    // 埋点义务照样送到审查：它对着契约方法说明与验收逐点核；这里只是 Markdown 逐点表的一致性不适用
-    group.skipped.push({ what: 'plan.md 逐点表一致性', why: '这一次没有 plan.md；统计点由契约方法说明与验收承载，交独立审查逐点核' });
+  if (narrative.state !== 'ready') {
+    const why = narrative.state === 'unknown' ? `输出事实未取得（${narrative.reason}），逐点表未执行`
+      : narrative.state === 'missing' ? `${narrative.path} 缺失，逐点表未执行`
+        : '原生 required_outputs 未要求生成 plan.md；统计点由契约方法说明与验收承载，交独立审查逐点核';
+    group.skipped.push({ what: 'plan.md 逐点表一致性', why });
     return;
   }
+  const planText = narrative.text;
   const tableIssues = planStatTableIssues(planText);
   if (tableIssues.length) group.problems.push(...tableIssues);
   const rows = planStatRows(planText);
@@ -183,19 +179,43 @@ export default guard('plan', async (ctx) => {
     }
   }
 
-  if (judged) statProblems(inputs, judged, contracts, stat);
+  const narrative = stageNarrative(inputs, 'plan.md');
+  const statWant = judged ? designStatPoints(judged) : null;
+  if (statWant) statProblems(statWant, contracts, narrative, stat);
 
-  // ---- 宿主扩展章：plan.md「宿主扩展（可选）」在，承接的规约、选中模式与埋点各有小节，逐点表在「埋点」小节里 ----
-  const planText = inputs.dir ? readTextOrNull(path.join(inputs.dir, 'plan', 'plan.md')) : null;
+  // ---- 宿主扩展章：按 requiredOutputs + 原生 artifact 解析判定正文，再按三态分流检查可选章 ----
   const host = { name: '宿主扩展章', problems: [], skipped: [] };
   groups.push(host);
-  if (planText === null) host.skipped.push({ what: '宿主扩展（可选）', why: '这一次没有 plan.md；承接在契约的 must、pattern_roles 与方法说明里' });
-  else if (!judged) host.skipped.push({ what: '宿主扩展（可选）', why: '激活知识派生失败，承接范围无从确定' });
-  else {
-    host.problems.push(...hostChapterProblems(planText, { file: 'plan.md', anchor: '宿主扩展（可选）', judged,
-      acceptance: inputs.acceptance, acceptanceSource: hasPhysicalAcceptance(inputs.dir) ? 'acceptance.yaml' : '原生派生验收',
-      events: designStatPoints(judged).state === 'ready' }));
-    if (!inputs.acceptance) host.skipped.push({ what: '扩展章引用的验收编号', why: inputs.why });
+  if (narrative.state === 'unknown') {
+    host.skipped.push({ what: '宿主扩展（可选）', why: `输出事实未取得（${narrative.reason}），宿主扩展章未执行` });
+  } else if (narrative.state === 'not_required') {
+    host.skipped.push({ what: '宿主扩展（可选）', why: '原生 required_outputs 未要求生成 plan.md；承接在契约的 must、pattern_roles 与方法说明里' });
+  } else if (narrative.state === 'missing') {
+    host.problems.push(`原生 required_outputs 要求交付 ${narrative.path}，但文件缺失`);
+    host.skipped.push({ what: '宿主扩展（可选）', why: `${narrative.path} 缺失，宿主扩展章未执行` });
+  } else {
+    const hasEvents = statWant?.state === 'ready';
+    const hasObligations = applied.length > 0 || selected.length > 0 || hasEvents;
+    const unresolvedReasons = [
+      ...(!knowledge ? ['激活知识派生失败'] : !judged ? ['蓝图读不到'] : []),
+      ...(judged?.problems?.length ? ['设计里的知识判断有缺口（见设计判断组）'] : []),
+      ...(statWant?.state === 'unresolved' ? [statWant.why || '埋点明细归属引用未解析']
+        : statWant?.state === 'empty' ? ['落在本单位的埋点明细无统计点表，待独立审查确认'] : []),
+    ];
+    if (!judged) {
+      host.skipped.push({ what: '宿主扩展（可选）', why: unresolvedReasons.join('；') });
+    } else {
+      const canOmit = !unresolvedReasons.length && !hasObligations;
+      host.problems.push(...hostChapterProblems(narrative.text, {
+        file: 'plan.md', anchor: '宿主扩展（可选）', judged,
+        acceptance: inputs.acceptance, acceptanceSource: inputs.acceptanceSource,
+        events: hasEvents, allowOmit: canOmit || !hasObligations,
+      }));
+      if (unresolvedReasons.length) {
+        host.skipped.push({ what: hasObligations ? '宿主扩展（可选）未解析部分' : '宿主扩展（可选）', why: `${unresolvedReasons.join('；')}——不得以空集合判确无义务` });
+      }
+      if (!inputs.acceptance) host.skipped.push({ what: '扩展章引用的验收编号', why: inputs.why });
+    }
   }
 
   // ---- 本阶段审查报告：overlay 判据行、C08 同 subject 首报保护、局部明细与 WARN/FAIL 处置 ----

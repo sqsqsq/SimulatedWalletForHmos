@@ -222,6 +222,30 @@ class KnowledgeApplicationsAreCheckedAgainstTheRealObjects(unittest.TestCase):
         changed = self.problems()
         self.assertTrue(any("原文变了" in p and RULES in p for p in changed), changed)
 
+    def test_cu_unit_duties_without_projection_distinguish_zero_duties_and_unresolved_facts(self) -> None:
+        """无独立评审投影时，unitDuties / featureKnowledge 仍按真源区分确无义务与未解析阻塞依据。"""
+        proj = self.root / "doc/features" / design_kit.blueprint_of(self.root, "REQ-DEMO") / "blueprint/component-blueprint.review.md"
+        proj.unlink(missing_ok=True)
+        bp_path = self.root / "doc/features" / design_kit.blueprint_of(self.root, "REQ-DEMO") / "blueprint/component-blueprint.yaml"
+        # 1) 删除 SMP-01 的适用判断改为整域 not_applicable，确认 unitDuties 确无义务且无 problems
+        import yaml  # noqa: PLC0415
+        bp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+        for f in bp["discovery"]["facts"]:
+            if str(f.get("provenance", {}).get("source_ref", "")).endswith("constraints/sample-domain.md"):
+                f["value"] = {"knowledge_kind": "constraints", "outcome": "not_applicable", "rationale": "本需求不涉及"}
+        for v in bp["design_views"]:
+            for n in v.get("nodes") or []:
+                n.pop("must", None)
+                if "acceptance" in n and "criteria" in n["acceptance"]:
+                    n["acceptance"]["criteria"] = [c for c in n["acceptance"]["criteria"] if not c.get("knowledge_refs")]
+        bp_path.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        zero = self.problems_batch([""])[0]
+        self.assertEqual([], zero)
+
+        # 2) 删除 knowledge_context → 产生未解析阻塞问题，不被当成确无义务放行
+        unresolved = self.problems("delete bp.discovery.inputs.knowledge_context;")
+        self.assertTrue(any("knowledge_context" in p for p in unresolved), unresolved)
+
 
 class S09FailureMode20ActivationAndFallbackRetirement(unittest.TestCase):
     """S09：2.0 业务知识清单激活派生恢复 M01/M17 真实检出，且 knowledge.mjs 已完整退场 1.1 回退分支。"""

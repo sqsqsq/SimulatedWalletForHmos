@@ -12,12 +12,10 @@
  *
  * 契约：stdin JSON ctx → stdout JSON result。
  */
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { guard, gate } from '../shared/gate.mjs';
 import { activeKnowledge } from '../shared/knowledge.mjs';
 import { activation, featureKnowledge, knowledgeAcceptanceProblems, unitDuties } from '../shared/knowledge-application.mjs';
-import { hostChapterProblems } from '../shared/host-chapter.mjs';
+import { hostChapterProblems, stageNarrative } from '../shared/host-chapter.mjs';
 import { phaseArtifacts } from '../shared/contracts.mjs';
 import { reportProblems } from '../shared/verifier-report.mjs';
 
@@ -50,15 +48,19 @@ export default guard('spec', async (ctx) => {
     }
   }
 
-  const specPath = path.join(inputs.dir, 'spec', 'spec.md');
+  const narrative = stageNarrative(inputs, 'spec.md');
   const host = { name: '宿主扩展章', problems: [], skipped: [] };
   groups.push(host);
-  if (!fs.existsSync(specPath)) {
-    host.skipped.push({ what: '宿主扩展治理项', why: '这一次没有生成 spec.md；承接在验收条目里' });
+  if (narrative.state === 'unknown') {
+    host.skipped.push({ what: '宿主扩展治理项', why: `输出事实未取得（${narrative.reason}），宿主扩展章未执行` });
+  } else if (narrative.state === 'not_required') {
+    host.skipped.push({ what: '宿主扩展治理项', why: '原生 required_outputs 未要求生成 spec.md；承接在验收条目里' });
+  } else if (narrative.state === 'missing') {
+    host.problems.push(`原生 required_outputs 要求交付 ${narrative.path}，但文件缺失`);
+    host.skipped.push({ what: '宿主扩展治理项', why: `${narrative.path} 缺失，宿主扩展章未执行` });
   } else {
-    const specText = fs.readFileSync(specPath, 'utf-8');
     if (!judged) host.skipped.push({ what: '宿主扩展治理项', why: '激活知识派生失败，承接范围无从确定' });
-    else host.problems.push(...hostChapterProblems(specText, { file: 'spec.md', anchor: '宿主扩展治理项', judged, acceptance }));
+    else host.problems.push(...hostChapterProblems(narrative.text, { file: 'spec.md', anchor: '宿主扩展治理项', judged, acceptance, acceptanceSource: inputs.acceptanceSource }));
     if (judged && !acceptance) host.skipped.push({ what: '扩展章引用的验收编号', why: inputs.why });
   }
 

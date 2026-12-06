@@ -280,13 +280,14 @@ class ChainCase(unittest.TestCase):
     REVIEW = False
     BRIDGED = True
     STEPS: tuple[str, ...] = ("freeze",)
+    REQUESTED_RESULTS: tuple[str, ...] = ("返回首页余额刷新",)
 
     @classmethod
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.TemporaryDirectory()
         pre_steps = tuple(st for st in cls.STEPS if st != "freeze")
         cfg = (cls.WITH_ROLES, cls.PATTERN, cls.ELSEWHERE, cls.FACTS, cls.PENDING, cls.NESTED,
-               cls.ACCEPTANCE, cls.USE_CASES, cls.REVIEW, cls.BRIDGED, pre_steps)
+               cls.ACCEPTANCE, cls.USE_CASES, cls.REVIEW, cls.BRIDGED, pre_steps, cls.REQUESTED_RESULTS)
         key = shared_state.digest(
             FIXTURE, REPO / "demo" / "doc" / "module-catalog.yaml", REPO / "demo" / IMPACT_BASIS,
             DEV_EXT_ROOT, *shared_state.COMMON, Path(__file__), shared_state.framework_version(),
@@ -314,7 +315,7 @@ class ChainCase(unittest.TestCase):
         cls.removed = meta.get("removed") or json.loads(rm_file.read_text(encoding="utf-8"))
         rm_file.unlink(missing_ok=True)
         if "freeze" in cls.STEPS:
-            prepare(cls.root, "freeze")
+            prepare(cls.root, "freeze", requested_results=cls.REQUESTED_RESULTS)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -392,6 +393,20 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertIn("这一次没有 plan.md：逐点核每个统计点", out["review"])
 
 
+class TheDerivedUnitWithNarratives(ChainCase):
+    """请求双正文（spec.md + plan.md）的冻结范围：宿主章门禁、逐点表、结构歧义与真实验收引用全量生效。"""
+    STEPS = ("materialize", "freeze")
+    REQUESTED_RESULTS = ("返回首页余额刷新", "spec.md", "plan.md")
+
+    def write(self, phase: str, text: str) -> None:
+        self.variant(f"{phase}/{phase}.md", text)
+
+    def spec_probe(self) -> dict:
+        proc = subprocess.run(["node", "--input-type=module", "-e", SPEC_PROBE, str(self.root.as_posix()), CU],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        self.assertEqual(0, proc.returncode, proc.stderr[-800:])
+        return json.loads(proc.stdout)
+
     # plan.md 逐点表的责任方法写「接口 class.方法 name」：契约声明的方法认得出，写错的方法照样被拒绝，
     # 且校验章位置、小节齐全、点位覆盖与真实验收引用。
 
@@ -435,15 +450,6 @@ class TheDerivedUnitWithItsRole(ChainCase):
 
     # spec「宿主扩展治理项」、plan「宿主扩展（可选）」：有 Markdown 时章在、承接的几类各有小节、规约编号引得到、
     # 逐点表在「埋点」小节里；作者与审查拿到本单位不承接的判断，用来写不适用与不选的理由。
-
-    def write(self, phase: str, text: str) -> None:
-        self.variant(f"{phase}/{phase}.md", text)
-
-    def spec_probe(self) -> dict:
-        proc = subprocess.run(["node", "--input-type=module", "-e", SPEC_PROBE, str(self.root.as_posix()), CU],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-        return json.loads(proc.stdout)
 
     def test_spec_governance_chapter_and_review_rules(self) -> None:
         review = self.spec_probe()["review"]
@@ -1063,6 +1069,140 @@ class S22PlanAuthorityMissingStopsAndRoutesToDesignOwner(ChainCase):
         self.assertEqual(before_bytes, contracts_file.read_bytes(), "阻断时必须保住已有 contracts.yaml 不动")
 
 
+class S05PlanOptionalChapterThreeStatesTests(unittest.TestCase):
+    """S05 Plan 可选章三分流真实 gate 校验：
+    1) 确有义务且缺「宿主扩展（可选）」章 → 阻断；
+    2) 有效依据齐全且确无义务（applied=0, selected=0, stat=none） → 允许省略该章（已写仍核结构与合法引用）；
+    3) 知识或统计投影未解析（unresolved/empty/激活知识损坏） → 保留实因、不得以空集合放行、列前置，已知义务仍分别核。
+    """
+
+    def _make_cu(self, *, with_obligations: bool, stat_mode: str = "none") -> Path:
+        tmp = tempfile.mkdtemp(prefix="story-s05-plan-host-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = make_project(root=Path(tmp) / "p")
+        bp_path = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
+        bp_text = bp_path.read_text(encoding="utf-8")
+        old_sha = sha(bp_path)
+        old_stamp = bp_text.split("source_fingerprint: ", 1)[1].split("\n", 1)[0]
+
+        active = design_kit.active_constraints(root, design_kit.ACCESS)
+        if with_obligations:
+            judgements = [design_kit.rule_judgement("OBS-02", "applied", "刷新失败要记日志")]
+            method = "                - name: refreshBalance\n"
+            bp_text = bp_text.replace(
+                method,
+                method + f"                  must:\n                    - text: 刷新失败记日志\n                      source_ref: {KNOWLEDGE_REF}\n                      verify: ut\n",
+                1,
+            )
+            last = "              device_focus: 返回首页后账户卡片余额文本更新\n          boundaries: []\n"
+            bp_text = bp_text.replace(last, last.split("          boundaries")[0] + BRIDGED_CRITERION + "          boundaries: []\n", 1)
+        else:
+            judgements = []
+        knowledge, attach = design_kit.knowledge_facts(judgements, active, False, acceptance=False)
+        bp_text = bp_text.replace("  facts:\n", "  facts:\n" + knowledge, 1).replace(
+            "  inputs:\n",
+            "  inputs:\n    knowledge_context: "
+            + json.dumps(design_kit.knowledge_context(root, design_kit.ACCESS), ensure_ascii=False) + "\n",
+            1,
+        )
+        if stat_mode == "unresolved":
+            bp_text += (
+                "story_details:\n"
+                "  - id: detail-bad-ref\n    kind: event\n    title: 坏归属埋点\n"
+                "    body: 坏引用。\n    evidence_refs:\n      - view:logical/node:nonexistent-node\n"
+            )
+        elif stat_mode == "empty":
+            bp_text += (
+                "story_details:\n"
+                "  - id: detail-empty-table\n    kind: event\n    title: 无表埋点\n"
+                "    body: 无统计点表的纯说明。\n    evidence_refs:\n      - " + MODULE + "\n"
+            )
+        elif stat_mode == "ready":
+            bp_text += STAT_DETAIL
+        if attach:
+            bp_text = design_kit.with_entities(bp_text, attach)
+        bp_path.write_bytes(bp_text.encode("utf-8"))
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", design_kit.REFINGERPRINT, str(root), str(design_kit.ACCESS), BLUEPRINT, str(bp_path)],
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
+        )
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        unit = root / "doc/features" / BLUEPRINT / "balance-refresh/change-unit.yaml"
+        new_stamp = bp_path.read_text(encoding="utf-8").split("source_fingerprint: ", 1)[1].split("\n", 1)[0]
+        unit.write_bytes(unit.read_bytes().replace(old_sha.encode(), sha(bp_path).encode()).replace(old_stamp.encode(), new_stamp.encode()))
+        prepare(root, "materialize")
+        prepare(root, "freeze", requested_results=("返回首页余额刷新", "plan.md"))
+        return root
+
+    def _run_plan_gate(self, root: Path, plan_md: str) -> dict:
+        pfile = root / "doc/features" / BLUEPRINT / "balance-refresh/plan/plan.md"
+        pfile.parent.mkdir(parents=True, exist_ok=True)
+        pfile.write_text(plan_md, encoding="utf-8")
+        js = (
+            "const [url, root, feat] = process.argv.slice(1);"
+            "const fn = (await import(url)).default;"
+            "process.stdout.write(JSON.stringify(await fn({ phase: 'plan', feature: feat, projectRoot: root })));"
+        )
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", js,
+             (root / "doc/extensions/devops/base/hooks/plan/post_check.mjs").resolve().as_uri(),
+             str(root), CU],
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
+        )
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_three_states_of_plan_optional_host_chapter(self) -> None:
+        # 1) 确有义务（适用规约 + 真实统计点）且缺「宿主扩展（可选）」章 → 阻断，同时核非空错误引用与真实统计点
+        r1 = self._make_cu(with_obligations=True, stat_mode="ready")
+        res_missing = self._run_plan_gate(r1, "# Plan\n\n## 1. 概述\n\n省略宿主章。\n")
+        self.assertFalse(res_missing.get("ok"), res_missing)
+        self.assertIn("没有「宿主扩展（可选）」章", res_missing["message"])
+        self.assertIn("逐点表里没有行：余额刷新 / 保存结果", res_missing["message"])
+
+        res_bad_ref = self._run_plan_gate(
+            r1,
+            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约落实到实体\n\n" + RULES + "\n见 AC-999。\n\n"
+            "### 埋点\n\n" + POINTS,
+        )
+        self.assertFalse(res_bad_ref.get("ok"), res_bad_ref)
+        self.assertIn("引用的验收 AC-999 在", res_bad_ref["message"])
+        self.assertNotIn("逐点表里没有行", res_bad_ref["message"])
+
+        # 2) 有效依据齐全且确无义务 → 允许省略「宿主扩展（可选）」章；若已写仍核结构与合法引用
+        r2 = self._make_cu(with_obligations=False, stat_mode="none")
+        res_omit_ok = self._run_plan_gate(r2, "# Plan\n\n## 1. 实现\n\n无宿主义务。\n")
+        self.assertTrue(res_omit_ok.get("ok"), res_omit_ok)
+        res_written_bad = self._run_plan_gate(
+            r2,
+            "# Plan\n\n## 宿主扩展（可选）\n\n### 规约\n\n| 编号 | 判定 |\n|---|---|\n| ZZZ-99 | 误写 |\n\n引用 AC-999。\n",
+        )
+        self.assertFalse(res_written_bad.get("ok"), res_written_bad)
+        self.assertIn("ZZZ-99 不是设计判断过的规约", res_written_bad["message"])
+        self.assertIn("引用的验收 AC-999 在", res_written_bad["message"])
+
+        # 3a) 统计投影未解析（unresolved 坏归属）→ 保留实因、不得以空集合放行、列前置
+        r3a = self._make_cu(with_obligations=False, stat_mode="unresolved")
+        res_unres = self._run_plan_gate(r3a, "# Plan\n\n## 1. 实现\n\n缺章。\n")
+        self.assertFalse(res_unres.get("ok"), res_unres)
+        self.assertIn("nonexistent-node", res_unres["message"])
+        self.assertIn("宿主扩展（可选）", res_unres["message"].split("未能执行")[-1])
+        self.assertIn("不得以空集合判确无义务", res_unres["message"])
+
+        # 3b) 统计投影 empty（无统计点表的本 CU 埋点明细）→ 保留未解析提示、不静默当确无义务放行
+        r3b = self._make_cu(with_obligations=False, stat_mode="empty")
+        res_empty = self._run_plan_gate(r3b, "# Plan\n\n## 1. 实现\n\n缺章。\n")
+        self.assertTrue(res_empty.get("ok"), res_empty)
+        frags = "\n".join(res_empty.get("promptFragments") or [])
+        self.assertIn("宿主扩展（可选）", frags)
+        self.assertIn("不得以空集合判确无义务", frags)
+
+        # 3c) 激活知识损坏 + 同时存在已知埋点/设计判断缺失 → 保留知识实因并列前置
+        (r2 / "doc/extensions/devops/knowledge/manifest.yaml").write_text("entries:\n  - path: facts/missing.md\n    enabled: true\n", encoding="utf-8")
+        res_bad_k = self._run_plan_gate(r2, "# Plan\n\n## 1. 实现\n\n缺章。\n")
+        self.assertFalse(res_bad_k.get("ok"), res_bad_k)
+        self.assertIn("facts/missing.md", res_bad_k["message"])
+        self.assertIn("宿主扩展（可选）", res_bad_k["message"].split("未能执行")[-1])
 
 
 if __name__ == "__main__":

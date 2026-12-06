@@ -20,7 +20,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activation, blueprintKnowledge, entryOf, featureKnowledge, knowledgeContext, knowledgeSource, rolesOf, unitContext,
   unitDuties } from './knowledge-application.mjs';
-import { loadNative, readBlueprint, readFeature, readSourceFiles } from './framework-access.mjs';
+import { loadNative, readBlueprint, readFeature, readSourceFiles, resolveFeatureArtifact } from './framework-access.mjs';
 import { activeKnowledge, HALVES, knowledgeRegistrations, selfCheck } from './knowledge.mjs';
 import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } from './obligations.mjs';
 import { questioningRound } from './questioning.mjs';
@@ -156,7 +156,7 @@ function knowledgeBlock(root, action, knowledge, related, starter = false, cuCom
   const where = k => relDisplay(root, path.join(extensionRoot(root), ...k.file.split('/')));
   const bizManifestRel = relDisplay(root, path.join(path.dirname(baseRoot(root)), 'knowledge', 'manifest.yaml'));
   if (cuCompact && related !== null) {
-    rows.push(`本单位相关知识 ${indexed.length} / ${ordered.length} 份（受众含 ${action} 的 ${sent.length} 份${cuLocateOnly ? '按下方有效版本与小节定位直接打开读，仅当细节或冲突影响决定时读原文' : '正文在下'}）；其余激活知识总入口见 \`${bizManifestRel}\`，按需回查（形态见 \`${relDisplay(root, protocol)}\`）。`, '');
+    rows.push(`本单位相关知识 ${indexed.length} / ${ordered.length} 份（受众含 ${action} 的 ${sent.length} 份${cuLocateOnly ? '先看本 CU 决定、已选义务及影响当前决策的约束原文与有效出处（按下方位置必须打开读）' : '正文在下'}）；其余激活知识总入口见 \`${bizManifestRel}\`，遇争议或追溯时按需查（形态见 \`${relDisplay(root, protocol)}\`）。`, '');
   } else {
   rows.push(`激活 ${ordered.length} 份，按激活顺序；各列与形态怎么读见 \`${relDisplay(root, protocol)}\`。`
     + (starter ? `本 Feature 还没有知识判断：受众里有 ${action} 的 ${sent.length} 份正文都在下面，相关与否、适用与否由你判断，写进契约的 knowledge_facts。`
@@ -168,7 +168,7 @@ function knowledgeBlock(root, action, knowledge, related, starter = false, cuCom
       + ` · 何时读：${String(k.appliesWhen ?? '').trim().split(/\s*\n\s*/).join(' ')}`
       + (k.registration.audience === null ? ''
         : ` · 登记：受众 ${JSON.stringify(k.registration.audience)}${k.registration.summary ? `，摘要「${k.registration.summary}」` : ''}`)
-      + (sent.includes(k) ? (cuLocateOnly ? '　（定位在下，按需直读原件）' : '　（正文在下）') : ''));
+      + (sent.includes(k) ? (cuLocateOnly ? '　（定位在下，影响当前决策时必须打开读原件）' : '　（正文在下）') : ''));
   }
   rows.push('');
   if (related !== null && !sent.length && !gaps.length) {
@@ -497,6 +497,36 @@ function storyExpression(root, feature, judged) {
   return { rows, gaps };
 }
 
+/** 按原生 `inputs.acceptance` 绑定及真实可达路径呈现本阶段验收来源，不猜测物理文件或固定投影名。 */
+function acceptanceBasis(root, feature, f) {
+  const accSrc = f.inputs?.acceptance;
+  const accVal = f.spec?.acceptance ?? (accSrc?.state === 'resolved' ? accSrc.value ?? null : null);
+  const refs = accSrc?.binding?.source_refs?.length ? accSrc.binding.source_refs
+    : (accSrc?.binding?.dependencies ?? []).filter(d => d.exists && d.path).map(d => relDisplay(root, d.path));
+  const src = accSrc?.binding?.source;
+  const sourceDesc = src ? `${src.kind}${src.artifact ? ` ${src.artifact}` : src.provider_id ? ` ${src.provider_id}` : ''}` : 'derived';
+  const isArtifact = accSrc?.state === 'resolved' && src?.kind === 'artifact';
+  let loc;
+  if (accSrc?.state === 'resolved') {
+    loc = isArtifact
+      ? (refs.length ? refs.map(r => `\`${r}\``).join('、') : `\`${resolveFeatureArtifact(root, feature, 'acceptance.yaml').relPath}\``)
+      : `原生 resolved acceptance（${sourceDesc}，蓝图 \`${f.identity.blueprintId}\`${refs.length ? `，真实来源 ${refs.map(r => `\`${r}\``).join('、')}` : ''}）`;
+  } else if (f.scope === 'not_frozen') {
+    const localAcc = resolveFeatureArtifact(root, feature, 'acceptance.yaml');
+    loc = localAcc.exists ? `未决（执行范围未冻结，当前本地预览 \`${localAcc.relPath}\`）`
+      : f.blueprint_path ? `未决（执行范围未冻结，蓝图 \`${f.blueprint_path}\`）`
+        : '未决（执行范围未冻结，尚无本地或蓝图验收文件）';
+  } else if (accSrc?.state === 'invalid') {
+    loc = `未解析（${accSrc.detail ?? 'invalid'}${refs.length ? `；来源 ${refs.map(r => `\`${r}\``).join('、')}` : ''}）`;
+  } else if (accVal) {
+    const localAcc = resolveFeatureArtifact(root, feature, 'acceptance.yaml');
+    loc = localAcc.exists ? `\`${localAcc.relPath}\`` : `\`${localAcc.canonicalRel}\``;
+  } else {
+    loc = `缺件（${accSrc?.state ?? 'absent'}${accSrc?.detail ? `：${accSrc.detail}` : ''}）`;
+  }
+  return { accSrc, accVal, refs, sourceDesc, isArtifact, loc };
+}
+
 function featureTask(root, feature, action, supplied, knowledge) {
   const f = readFeature(root, feature, action, supplied);
   if (f.status !== 'ok') {
@@ -543,23 +573,19 @@ function featureTask(root, feature, action, supplied, knowledge) {
     gaps.push(...judged.problems.map(p => `${p}——维护 Feature 的作者处理。`));
   }
   const front = [];
-  if (f.identity.kind === 'cu') {
-    const accSrc = f.inputs?.acceptance;
-    const accVal = f.spec?.acceptance ?? (accSrc?.state === 'resolved' ? accSrc.value ?? null : null);
-    const hasPhysAcc = Boolean(f.feature_path && fs.existsSync(path.join(root, ...String(f.feature_path).split('/'), 'acceptance.yaml')));
-    const accLoc = hasPhysAcc ? `\`${f.feature_path}/acceptance.yaml\``
-      : accSrc?.state === 'resolved'
-        ? `原生 resolved acceptance（${accSrc.binding?.source?.kind ?? 'derived'}，蓝图 \`${f.identity.blueprintId}\` 评审投影 \`blueprint/component-blueprint.review.md\`）`
-        : f.scope === 'not_frozen' ? `未决（执行范围未冻结，见 \`${f.feature_path}/acceptance.yaml\` 或 prepare-blueprint-design）`
-          : accSrc?.state === 'invalid' ? `未解析（${accSrc.detail ?? 'invalid'}）`
-            : `缺件（${accSrc?.state ?? 'absent'}${accSrc?.detail ? `：${accSrc.detail}` : ''}）`;
+  const accInfo = f.identity.kind === 'cu' ? acceptanceBasis(root, feature, f) : null;
+  if (accInfo) {
+    const { accVal, loc } = accInfo;
     const critIds = (accVal?.criteria ?? []).map(c => c?.id).filter(Boolean);
     const boundIds = (accVal?.boundaries ?? []).map(b => b?.id).filter(Boolean);
     const { applied: frontApplied, selected: frontSelected } = judged?.blueprint ? unitDuties(judged) : { applied: [], selected: [] };
+    const reqText = f.scope !== 'frozen' ? '（未冻结，尚未锁定 requested_results）'
+      : Array.isArray(f.required_outputs) ? (f.required_outputs.length ? f.required_outputs.map(o => `\`${o}\``).join('、') : '（无显式 requested_results）')
+        : `（未取得：${f.required_outputs_reason ?? '原生未返回 required_outputs'}）`;
     front.push(
       `- 阶段：${action}（${f.scope === 'frozen' ? '范围已冻结' : '未冻结预览'}）`,
-      `- 请求产物：${f.scope === 'frozen' ? (f.required_outputs?.length ? f.required_outputs.map(o => `\`${o}\``).join('、') : '（无显式 requested_results）') : '（未冻结，尚未锁定 requested_results）'}`,
-      `- 验收条件与边界：${accLoc}；${accVal ? `criteria(${critIds.length}): ${critIds.join('、') || '（无）'}；boundaries(${boundIds.length}): ${boundIds.join('、') || '（无）'}` : '（暂无可列出 ID）'}`,
+      `- 请求产物：${reqText}`,
+      `- 验收条件与边界：${loc}；${accVal ? `criteria(${critIds.length}): ${critIds.join('、') || '（无）'}；boundaries(${boundIds.length}): ${boundIds.join('、') || '（无）'}` : '（暂无可列出 ID）'}`,
       `- 适用知识汇总：${frontApplied.length} 条规约（${frontApplied.map(d => `\`${d.source_ref}\``).join('、') || '无'}）、${frontSelected.length} 个模式（${frontSelected.map(d => `\`${d.ref}\``).join('、') || '无'}）`,
       `- 本 CU 承担对象：${f.design_refs.map(r => `${r?.target?.kind}:${r?.target?.id}`).join('、') || '（无）'}`,
     );
@@ -602,14 +628,12 @@ function featureTask(root, feature, action, supplied, knowledge) {
     }
     const accInput = f.inputs.acceptance;
     const acceptance = f.spec?.acceptance ?? (accInput?.state === 'resolved' ? accInput.value ?? null : null);
-    if (action === 'plan') {
-      const hasPhysical = Boolean(f.feature_path && fs.existsSync(path.join(root, ...String(f.feature_path).split('/'), 'acceptance.yaml')));
-      if (hasPhysical) duties.push('本施工单位的有效验收来自物理文件 `acceptance.yaml`（有 `spec.md` 时一并作为本地规格参考）。');
-      else if (acceptance) {
-        const s = accInput?.binding?.source;
-        const from = s ? `${s.kind}${s.artifact ? ` ${s.artifact}` : s.provider_id ? ` ${s.provider_id}` : ''}` : '蓝图派生';
-        const bp = f.identity.kind === 'cu' && f.identity.blueprintId ? `蓝图 \`${f.identity.blueprintId}\`（评审投影 \`blueprint/component-blueprint.review.md\`）` : '蓝图';
-        duties.push(`本施工单位未单独生成物理 \`acceptance.yaml\`，有效验收来自原生派生（${from}，来源 ${bp}，详见原生 resolved acceptance）：引用真实验收编号与蓝图位置，不虚构本地 \`acceptance.yaml\` 路径。`);
+    if (action === 'plan' && accInfo) {
+      if (accInfo.accSrc?.state === 'resolved' && accInfo.isArtifact) {
+        duties.push(`本施工单位的有效验收来自原生绑定产物 ${accInfo.refs.length ? accInfo.refs.map(r => `\`${r}\``).join('、') : '`acceptance.yaml`'}。`);
+      } else if (acceptance && accInfo.accSrc?.state === 'resolved') {
+        const bp = f.identity.kind === 'cu' && f.identity.blueprintId ? `蓝图 \`${f.identity.blueprintId}\`` : '蓝图';
+        duties.push(`本施工单位未单独生成物理 \`acceptance.yaml\`，有效验收来自原生派生（${accInfo.sourceDesc}，来源 ${bp}${accInfo.refs.length ? `，真实依据 ${accInfo.refs.map(r => `\`${r}\``).join('、')}` : ''}，详见原生 resolved acceptance）：引用真实验收编号与上述真实来源位置，不虚构本地 \`acceptance.yaml\` 路径。`);
       }
     }
     stageView = { ...(f.spec ?? {}), contracts, acceptance };
@@ -650,7 +674,7 @@ export function knowledgeTaskData(root, { action, audience, blueprint, feature, 
   const done = audience !== 'author' ? null : blueprint
     ? [`按 \`${page}\` 做本动作；知识方面：按第 4 块原文判与本需求相关的每份知识：相关的规约域逐条写适用性，`
       + '适用的把要求落到承担它的设计对象上，不适用写明本需求里使它不适用的条件；出现候选信号的模式写选与不选；已成立的判断直接承接，不重判。']
-    : [`按 \`${page}\` 做本动作；先取本单位已定决定、承担对象和共同验收。执行已有决定时沿用；只有条款解释、选型、例外或输入换版影响本动作时，回查对应原文。`
+    : [`按 \`${page}\` 做本动作；先看本 CU 决定、已选义务及影响当前决策的约束原文与有效出处（必须打开读），其余激活库存在遇争议或追溯时按需查。`
       + '本单位的设计对象碰到了设计里没判过的知识，交设计负责方补判，不在本阶段自定。'];
   const review = [`对照第 4 块原文核被审对象：相关知识有没有被判断、判断有没有依据、落点是不是真的承担这件事；`
     + '索引里没送正文的知识也可能被漏判，有疑点按位置读原文，漏判交设计负责方。'

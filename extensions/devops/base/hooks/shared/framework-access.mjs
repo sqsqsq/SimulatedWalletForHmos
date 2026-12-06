@@ -588,6 +588,13 @@ export function featureDir(projectRoot, feature) {
   return featureIdentity(projectRoot, feature).dir ?? null;
 }
 
+/** 原生 `resolveFeatureArtifact` 的统一路径解析：返回绝对/相对路径与存在性，不自行拼目录。 */
+export function resolveFeatureArtifact(projectRoot, feature, name) {
+  const native = loadNative(projectRoot);
+  const resolved = native.module('config.ts').resolveFeatureArtifact(native.root, feature, name);
+  return { ...resolved, relPath: rel(native.root, resolved.actualPath), canonicalRel: rel(native.root, resolved.canonicalPath) };
+}
+
 /** 需求材料索引：`files` 视图（相对需求目录的路径 → 来源、版本、角色、完整摘要）与来源版本。读不出为 null。 */
 function requirementIndex(native, root) {
   let index;
@@ -1065,7 +1072,7 @@ export function implementationInputs(projectRoot, feature, predicted, modules = 
  * （本阶段的产出按产出核，不拿上游输入顶替），没冻结时是原生按本地文件读出的规格。阶段消费者只读它，不另读文件。
  * `inputs` 是原生对 acceptance / contracts 的解析：resolved 时 `value` 是这次选中的值、`binding` 是原生 InputBinding 原样
  * （`input_id`、`source`、`dependencies`、`source_refs`、`content_fingerprint`），其余状态带原生的 `detail`；
- * `required_outputs` 是本阶段原生要求交出的产物名。输入与本阶段产物是两件事，输入的绑定不为产物背书。
+ * `required_outputs` 是本阶段原生要求交出的产物名（允许空数组）；未冻结或未取得时为 `null` 并附 `required_outputs_reason`。输入与本阶段产物是两件事，输入的绑定不为产物背书。
  *
  * @param {{ requirement?: string, requirementFile?: string }} [supplied] 调用方手里的原始需求正文或文件，只在无 run 的 spec 用
  */
@@ -1094,16 +1101,18 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     kind = identity.classifyFeatureId(feature);
     relPath = identity.featureRelativePath(feature);
   } catch (e) {
-    return failure('invalid', e);
+    return { ...failure('invalid', e), required_outputs: null, required_outputs_reason: '未取得：Feature 身份无效' };
   }
   const featuresDir = loadFrameworkConfig(native.root).paths?.features_dir ?? 'doc/features';
   const featurePath = path.join(native.root, ...featuresDir.split('/'), ...String(relPath).split('/'));
   const out = {
     status: 'ok', identity: { feature, ...kind }, feature_path: rel(native.root, featurePath), phase,
-    blueprint_ref: null, design_refs: [], scope: 'not_frozen', assurance: null, inputs: {}, issues: [],
+    blueprint_ref: null, blueprint_path: null, design_refs: [], scope: 'not_frozen', assurance: null,
+    inputs: {}, issues: [], required_outputs: null, required_outputs_reason: '执行范围未冻结，本阶段输出要求未取得',
   };
   if (!fs.existsSync(featurePath)) {
-    return { ...out, status: 'missing', issues: [{ code: 'feature_missing', message: `Feature 目录不存在：${out.feature_path}` }] };
+    return { ...out, status: 'missing', required_outputs_reason: `未取得：Feature 目录不存在（${out.feature_path}）`,
+      issues: [{ code: 'feature_missing', message: `Feature 目录不存在：${out.feature_path}` }] };
   }
   if (kind.kind === 'cu') {
     const cuPath = native.module('scripts/utils/change-unit-path.ts');
@@ -1112,14 +1121,18 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
       const unit = cuPath.loadCanonicalChangeUnit(native.root, kind.blueprintId, kind.changeUnitId).changeUnit;
       bpPath.resolveComponentBlueprintRef(native.root, unit.component_blueprint_ref);
       out.blueprint_ref = unit.component_blueprint_ref;
+      const bpFile = bpPath.componentBlueprintPath(native.root, kind.blueprintId);
+      if (fs.existsSync(bpFile)) out.blueprint_path = rel(native.root, bpFile);
       out.design_refs = unit.design_refs ?? [];
     } catch (e) {
-      return { ...out, ...failure(e?.code === 'component_blueprint_identity_mismatch' ? 'stale' : 'invalid', e) };
+      return { ...out, ...failure(e?.code === 'component_blueprint_identity_mismatch' ? 'stale' : 'invalid', e),
+        required_outputs_reason: `未取得：蓝图或施工单位引用无效（${e?.message ?? e}）` };
     }
   }
   const goalRunId = process.env.MAISON_GOAL_RUN_ID?.trim() || undefined;
   if (goalRunId && (supplied.requirement !== undefined || supplied.requirementFile !== undefined)) {
-    return { ...out, status: 'invalid', issues: [{ code: 'requirement_override', message: `run ${goalRunId} 的需求以冻结 manifest 为准，不收调用方给的需求` }] };
+    return { ...out, status: 'invalid', required_outputs_reason: '未取得：run 需求覆盖冲突',
+      issues: [{ code: 'requirement_override', message: `run ${goalRunId} 的需求以冻结 manifest 为准，不收调用方给的需求` }] };
   }
   try {
     const { resolveEffectiveScopeSource } = native.module('scripts/utils/goal-run-creation.ts');
@@ -1167,9 +1180,19 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     out.issues.push(...(spec?.shape_issues ?? []).map(message => ({ code: 'feature_spec_shape', message })));
     // 本阶段的规格只取原生 SpecLoader 的结果：本阶段要交的产物缺了就是缺，不拿上游选中的输入回填
     out.spec = spec ? specOf(spec) : null;
-    out.required_outputs = resolution.inputs?.context?.required_outputs ?? [];
+    if (out.scope === 'frozen' && entry?.inputContext && Array.isArray(resolution.inputs?.context?.required_outputs)) {
+      out.required_outputs = resolution.inputs.context.required_outputs;
+      out.required_outputs_reason = null;
+    } else {
+      out.required_outputs = null;
+      out.required_outputs_reason = !entry?.inputContext
+        ? '未取得：原生未返回 phase contract 1.1 inputContext'
+        : out.assurance === 'blocked'
+          ? '未取得：原生阶段解析 blocked，输出要求未确定'
+          : '未取得：原生解析未返回 required_outputs 列表';
+    }
   } catch (e) {
-    return { ...out, ...failure('invalid', e) };
+    return { ...out, ...failure('invalid', e), required_outputs: null, required_outputs_reason: `未取得：原生解析失败（${e?.message ?? e}）` };
   }
   if (out.assurance === 'blocked' || out.issues.length) out.status = 'invalid';
   return out;

@@ -5,8 +5,7 @@
  * 本模块只负责**读取与解析**，判据在各阶段的 post_check。
  */
 import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { featureDir, readFeature } from './framework-access.mjs';
+import { featureDir, readFeature, resolveFeatureArtifact } from './framework-access.mjs';
 
 /**
  * 实体引用语法：`<集合>.<实体>[.<成员>]`。
@@ -27,14 +26,24 @@ const ENTITY_KINDS = [
  * 扩展不另读 YAML、不按文件有无选来源；原生对这个 Feature 与本阶段输入报的问题（身份、过期、形状、缺必需输入）原样带回。
  *
  * @returns {{dir: string|null, contracts: object|null, acceptance: object|null, useCases: object|null,
- *   problems: string[], why: string}} `dir` 是原生身份给出的目录（认不出为 null）；`why` 是某份拿不到时的一句原因
+ *   scope: string, requiredOutputs: string[]|null, outputsReason: string|null, acceptanceSource: string,
+ *   artifact: (name: string) => object, problems: string[], why: string}} `dir` 是原生身份给出的目录（认不出为 null）；`why` 是某份拿不到时的一句原因
  */
 export function phaseArtifacts(projectRoot, feature, phase) {
   const f = readFeature(projectRoot, feature, phase);
   const problems = (f.issues ?? []).map(i => `原生 ${i.code ?? i.id ?? '问题'}：${i.message ?? ''}`);
+  const accSrc = f.inputs?.acceptance;
+  const accFromArtifact = accSrc?.state === 'resolved'
+    ? accSrc.binding?.source?.kind === 'artifact'
+    : Boolean(f.spec?.acceptance);
   return {
     dir: featureDir(projectRoot, feature),
     contracts: f.spec?.contracts ?? null, acceptance: f.spec?.acceptance ?? null, useCases: f.spec?.useCases ?? null,
+    scope: f.scope ?? 'not_frozen',
+    requiredOutputs: Array.isArray(f.required_outputs) ? f.required_outputs : null,
+    outputsReason: f.required_outputs_reason ?? null,
+    acceptanceSource: accFromArtifact ? 'acceptance.yaml' : '原生派生验收',
+    artifact: name => resolveFeatureArtifact(projectRoot, feature, name),
     problems,
     why: problems.length ? problems.join('；') : f.scope === 'frozen' ? `原生 ${phase} 阶段解析没有给出这一份` : '本地还没有这一份',
   };

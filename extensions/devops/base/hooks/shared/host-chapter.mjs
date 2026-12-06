@@ -4,6 +4,8 @@
  * 这一章在；本单位承接的那几类各有小节；规约小节表里写到的编号是设计判断过的单元；引用的验收编号在 acceptance.yaml 里有；
  * plan 的逐点表在「埋点」小节里。讲得对不对、够不够归独立审查。
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { parseDocument } from '../../skills/story/scripts/core/story/document.mjs';
 import { acceptanceIdRe, acceptanceIds } from './contracts.mjs';
 import { unitDuties } from './knowledge-application.mjs';
@@ -14,21 +16,36 @@ const RULE_ID = /\b[A-Z][A-Z0-9]*-\d+\b/g;
 const POINT_TABLE = ['统计点', '责任方法'];
 
 /**
+ * 按原生 `requiredOutputs` 与 `resolveFeatureArtifact` 判定本阶段正文状态（unknown / not_required / missing / ready）。
+ * 不自拼目录、不将 typed-only 盘上旧同名文件纳入检查。
+ */
+export function stageNarrative(inputs, expectedName) {
+  if (!Array.isArray(inputs.requiredOutputs)) {
+    return { state: 'unknown', reason: inputs.outputsReason || inputs.why || '未取得本阶段 required_outputs' };
+  }
+  const target = inputs.requiredOutputs.find(name => path.basename(String(name)) === expectedName);
+  if (!target) return { state: 'not_required' };
+  const resolved = inputs.artifact(target);
+  if (!resolved?.exists) return { state: 'missing', artifact: target, path: resolved?.canonicalRel ?? target };
+  return { state: 'ready', artifact: target, path: resolved.relPath, text: fs.readFileSync(resolved.actualPath, 'utf8') };
+}
+
+/**
  * 本单位承接适用规约、选中模式（plan 还有落在本单位的埋点明细）时要有讲它的小节，按小节名含「规约」「设计模式」「埋点」认。
  *
  * @param {string} text spec.md / plan.md 全文
- * @param {{file: string, anchor: string, judged: object, acceptance?: object|null, events?: boolean|null}} o
- *   `judged` 是 `featureKnowledge` 的结果；`events` 只有 plan 给（是否承接埋点明细），给了就核逐点表的位置
+ * @param {{file: string, anchor: string, judged: object, acceptance?: object|null, events?: boolean|null, allowOmit?: boolean}} o
+ *   `judged` 是 `featureKnowledge` 的结果；`events` 只有 plan 给（是否承接埋点明细），给了就核逐点表的位置；`allowOmit` 允许在无义务时省略该章
  * @returns {string[]}
  */
-export function hostChapterProblems(text, { file, anchor, judged, acceptance = null, acceptanceSource = 'acceptance.yaml', events = null }) {
+export function hostChapterProblems(text, { file, anchor, judged, acceptance = null, acceptanceSource = 'acceptance.yaml', events = null, allowOmit = false }) {
   const { applied, selected } = unitDuties(judged);
   const units = new Set(judged.rows.filter(d => d.kind === 'constraints' && d.unit).map(d => d.unit));
   const need = [...(applied.length ? ['规约'] : []), ...(selected.length ? ['设计模式'] : []), ...(events ? ['埋点'] : [])];
   const doc = parseDocument(text);
   const head = doc.headings.find(h => h.level === 2 && h.name === anchor);
   if (!head) {
-    return [`${file}：没有「${anchor}」章——它是 Framework 模板留给扩展的锚点，本单位怎样落实设计里的知识判断写在这一章`];
+    return allowOmit ? [] : [`${file}：没有「${anchor}」章——它是 Framework 模板留给扩展的锚点，本单位怎样落实设计里的知识判断写在这一章`];
   }
   const end = doc.headings.find(h => h.level <= 2 && h.at > head.at)?.at ?? doc.lines.length;
   const subs = doc.headings.filter(h => h.level === 3 && h.at > head.at && h.at < end)

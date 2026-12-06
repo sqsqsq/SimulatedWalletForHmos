@@ -75,7 +75,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-const [root, feature, action, basis, REQUIREMENT] = process.argv.slice(1);
+const [root, feature, action, basis, REQUIREMENT, resultsJson] = process.argv.slice(1);
 const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);
 const native = loadNative(root);
 if (action === 'materialize') {
@@ -91,9 +91,11 @@ if (action === 'materialize') {
   // 需求按来源文件给（候选记下来源），或 inline 给正文（候选只记正文指纹）
   const requirement = action.endsWith('-inline')
     ? ['--requirement', fs.readFileSync(path.join(root, REQUIREMENT), 'utf8').trim()] : ['--requirement-file', REQUIREMENT];
+  const results = JSON.parse(resultsJson || '["返回首页余额刷新"]');
+  const resultArgs = results.flatMap(r => ['--requested-results', r]);
   const prep = spawnSync(process.execPath, ['-r', 'ts-node/register/transpile-only',
     path.join(native.harness, 'scripts/goal-mode-entry.ts'), '--project-root', root, '--feature', feature, '--prepare-scope',
-    '--completion-target', 'feature', '--requested-results', '返回首页余额刷新', '--requested-phases', 'spec,plan,coding,review,ut',
+    '--completion-target', 'feature', ...resultArgs, '--requested-phases', 'spec,plan,coding,review,ut',
     ...requirement, '--impact-behavior-change', 'true',
     '--impact-reason', '用户可见余额展示变化', '--impact-basis', basis], { cwd: native.harness, encoding: 'utf8' });
   if (prep.status !== 0) { process.stderr.write(prep.stdout + prep.stderr); process.exit(1); }
@@ -109,13 +111,17 @@ if (action === 'materialize') {
 REQUIREMENT = "doc/requirements/wallet-balance-refresh.md"
 
 
-def prepare(root: Path, action: str, feature: str = CU, requirement: str = REQUIREMENT) -> None:
+def prepare(root: Path, action: str, feature: str = CU, requirement: str = REQUIREMENT,
+            requested_results: tuple[str, ...] | None = None) -> None:
     """测试准备，只用原生入口：materialize 物化施工输入、edit 改本地契约字节、candidate 只生成范围候选、
     freeze 生成候选并冻结；带 -inline 的两种把需求正文直接交给 prepare-scope，候选里不记来源文件。"""
-    if action.startswith(("freeze", "candidate")):
+    if requested_results is None:
+        requested_results = ("返回首页余额刷新", "plan.md") if action == "prepare_plan" else ("返回首页余额刷新",)
+    if action.startswith(("freeze", "candidate", "prepare_")):
         (root / IMPACT_BASIS).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / "demo" / IMPACT_BASIS, root / IMPACT_BASIS)
-    proc = subprocess.run(["node", "--input-type=module", "-e", PREPARE, str(root), feature, action, IMPACT_BASIS, requirement],
+    proc = subprocess.run(["node", "--input-type=module", "-e", PREPARE, str(root), feature, action, IMPACT_BASIS, requirement,
+                           json.dumps(list(requested_results))],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     if proc.returncode != 0:
         raise RuntimeError(f"准备 {action} 失败：{proc.stderr[-800:]}")
@@ -2056,6 +2062,139 @@ class CuFormalKnowledgeS14Contracts(CuFormalKnowledgeDeliveryAndR2Contrasts):
                               "--audience", "author", "--out", "doc/features/link-escape/sub/task.md")
         self.assertEqual(2, esc.returncode, esc.stdout + esc.stderr)
         self.assertFalse((outside / "sub" / "task.md").exists(), "链接逃逸写出了工程外文件")
+
+
+class S15AndS05DeliveryAndReviewInputsTests(CuFormalKnowledgeDeliveryAndR2Contrasts):
+    """S15 (R6) & S05 (R08/R09)：
+    1) 无独立评审投影的冻结小 CU 作者与独核只接收原生 binding 真实可达路径，不猜测 component-blueprint.review.md；
+    2) 统一阅读口吻（先看决定、已选义务及影响当前决策的原件）；
+    3) required_outputs 未取得时不伪报无 requested_results；reviewInputs 仅在 required_outputs 明确含 plan.md 时必审正文。
+    """
+
+    test_dual_delivery_renamed_facets_and_cu_owned_halves_lower_half = None
+    test_external_gap_only_event_does_not_inject_halves_lower_half = None
+
+    def test_s15_small_cu_without_projection_delivers_real_binding_paths_to_author_and_verifier(self) -> None:
+        self.use("candidate")
+        self._seed_knowledge()
+        proj = self.root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.review.md"
+        proj.unlink(missing_ok=True)
+        self.assertFalse(proj.exists())
+
+        # 1) 未冻结预览：保留「未决（执行范围未冻结」前缀，且仅指向真实可达的蓝图 canonical 路径，不指向不存在的 acceptance.yaml
+        preview = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
+        self.assertEqual(0, preview.returncode, preview.stderr)
+        front_prev = preview.stdout.split("## 2.", 1)[0]
+        self.assertIn("未决（执行范围未冻结", front_prev)
+        self.assertIn(f"doc/features/{BLUEPRINT}/blueprint/component-blueprint.yaml", front_prev)
+        self.assertNotIn("balance-refresh/acceptance.yaml", front_prev)
+        self.assertNotIn("component-blueprint.review.md", preview.stdout)
+        self.assertNotIn("````markdown", preview.stdout)
+        self.assertIn("有效内容摘要 sha256:", preview.stdout)
+
+        # 2) 冻结后（无物理 acceptance.yaml、无评审投影）：作者与独核均拿到 derive binding 的真实来源，统一阅读口吻
+        fr = self.run_script("knowledge-task.mjs", "--feature", CU, "--freeze-scope")
+        self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
+        author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
+        self.assertEqual(0, author.returncode, author.stderr)
+        ri = self._review_inputs()
+        pv = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const m = (await import(process.argv[1])).default;"
+             "const out = await m({ phase: 'plan', feature: process.argv[2], projectRoot: process.argv[3] });"
+             "process.stdout.write((out.promptFragments || []).join('\\n'));",
+             (self.root / "doc/extensions/devops/base/hooks/shared/pre_verifier.mjs").resolve().as_uri(),
+             CU, str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
+        )
+        self.assertEqual(0, pv.returncode, pv.stderr)
+
+        for body in (author.stdout, ri["text"], pv.stdout):
+            self.assertNotIn("component-blueprint.review.md", body)
+            self.assertIn(f"doc/features/{BLUEPRINT}/blueprint/component-blueprint.yaml", body)
+            self.assertIn("derive derive.blueprint-acceptance", body)
+            self.assertNotIn("````markdown", body)
+            self.assertIn("有效内容摘要 sha256:", body)
+        self.assertIn("先看本 CU 决定、已选义务及影响当前决策的约束原文与有效出处（必须打开读）", author.stdout)
+        self.assertNotIn("只有条款解释、选型、例外或输入换版", author.stdout)
+
+        # 3) 物化物理 acceptance.yaml 后再冻结检查，呈现真实可达的 artifact 路径
+        self.use("materialize", "freeze")
+        self._seed_knowledge()
+        acc_file = self.root / f"doc/features/{BLUEPRINT}/balance-refresh/acceptance.yaml"
+        self.assertTrue(acc_file.is_file())
+        author_art = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
+        self.assertEqual(0, author_art.returncode, author_art.stderr)
+        self.assertIn(f"doc/features/{BLUEPRINT}/balance-refresh/acceptance.yaml", author_art.stdout)
+        self.assertIn("有效验收来自原生绑定产物", author_art.stdout)
+
+    def test_s05_unacquired_required_outputs_and_review_inputs_plan_md_gating(self) -> None:
+        # 1) 未冻结：readFeature 给出 required_outputs: null 与原因；reviewInputs 在 gaps 披露，且不将盘上 plan/plan.md 列入必审
+        self.use()
+        plan_md = self.root / f"doc/features/{BLUEPRINT}/balance-refresh/plan/plan.md"
+        plan_md.parent.mkdir(parents=True, exist_ok=True)
+        plan_md.write_text("# 旧草稿\n", encoding="utf-8")
+        _, unfrozen_f = self.feature("plan")
+        self.assertIsNone(unfrozen_f["required_outputs"])
+        self.assertIn("未冻结", unfrozen_f["required_outputs_reason"])
+        ri_probe = (
+            "const [mod, root, feat] = process.argv.slice(1);"
+            "const { reviewInputs } = await import(mod);"
+            "const r = reviewInputs(root, feat, 'plan');"
+            "process.stdout.write(JSON.stringify({ inputs: r.inputs, gaps: r.gaps }));"
+        )
+        mod_uri = (self.root / "doc/extensions/devops/base/hooks/shared/review-inputs.mjs").resolve().as_uri()
+        p0 = subprocess.run(["node", "--input-type=module", "-e", ri_probe, mod_uri, str(self.root), CU],
+                            capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(0, p0.returncode, p0.stderr)
+        d0 = json.loads(p0.stdout)
+        self.assertTrue(any("required_outputs" in g for g in d0["gaps"]), d0["gaps"])
+        self.assertFalse(any(i["key"].endswith("plan/plan.md") for i in d0["inputs"]), d0["inputs"])
+
+        # 2) typed-only 冻结（无 plan.md）：盘上有旧 plan/plan.md 仍不纳入必审，contracts.yaml 继续核
+        prepare(self.root, "freeze")
+        _, frozen_typed = self.feature("plan")
+        self.assertIsInstance(frozen_typed["required_outputs"], list)
+        self.assertFalse(any(str(x).endswith("plan.md") for x in frozen_typed["required_outputs"]))
+        p1 = subprocess.run(["node", "--input-type=module", "-e", ri_probe, mod_uri, str(self.root), CU],
+                            capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(0, p1.returncode, p1.stderr)
+        d1 = json.loads(p1.stdout)
+        self.assertFalse(any(i["key"].endswith("plan/plan.md") for i in d1["inputs"]), d1["inputs"])
+        self.assertTrue(any(i["key"].endswith("contracts.yaml") and i["required"] for i in d1["inputs"]), d1["inputs"])
+
+        # 3) 显式要求 plan.md 冻结：plan/plan.md 纳入 required=True 必审；且冻结但阻塞/无 inputContext 时不误报（无显式 requested_results）
+        self.use()
+        prepare(self.root, "prepare_plan")
+        _, frozen_plan = self.feature("plan")
+        self.assertTrue(any(str(x).endswith("plan.md") for x in frozen_plan["required_outputs"] or []))
+        p2 = subprocess.run(["node", "--input-type=module", "-e", ri_probe, mod_uri, str(self.root), CU],
+                            capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(0, p2.returncode, p2.stderr)
+        d2 = json.loads(p2.stdout)
+        plan_entry = next((i for i in d2["inputs"] if i["key"].endswith("plan/plan.md")), None)
+        self.assertIsNotNone(plan_entry, d2["inputs"])
+        self.assertTrue(plan_entry["required"] and plan_entry.get("output"))
+
+        # 验证 knowledge-task 在 f.scope === 'frozen' 且 required_outputs === null 时不输出（无显式 requested_results）
+        kt_probe = (
+            "const [mod, faMod, root, feat] = process.argv.slice(1);"
+            "const kt = await import(mod);"
+            "const fa = await import(faMod);"
+            "const r = fa.readFeature(root, feat, 'plan');"
+            "r.required_outputs = null; r.required_outputs_reason = '未取得：模拟原生未返回 required_outputs';"
+            "process.stdout.write(kt.knowledgeTask(root, { action: 'plan', audience: 'author', feature: feat }));"
+        )
+        p3 = subprocess.run(
+            ["node", "--input-type=module", "-e", kt_probe,
+             (self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs").resolve().as_uri(),
+             (self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs").resolve().as_uri(),
+             str(self.root), CU],
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
+        )
+        self.assertEqual(0, p3.returncode, p3.stderr)
+        self.assertNotIn("（无显式 requested_results）", p3.stdout)
+        self.assertIn("未取得：模拟原生未返回 required_outputs", p3.stdout)
 
 
 if __name__ == "__main__":
