@@ -1432,9 +1432,9 @@ def _prepare_s14_r7_workspace(test_obj: unittest.TestCase) -> tuple[Path, Path, 
 
 
 class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
-    """2.0.9 S04 与 01 批端到端离线回放（前半）：未冻结态 → 冻结 → 双端 cuLocateOnly 送达 → Round 1 诊断与 ctrl_plan 对照。"""
+    """2.0.9 S04 与 01 批端到端离线回放：未冻结态 → 冻结 → 双端 cuLocateOnly 送达 → Round 1 诊断与 ctrl → Round 2 修齐、冻结零漂移与 closed 收口。"""
 
-    def test_s14_r7_carkey_original_blueprint_cu_first_diagnosis_and_ctrl(self) -> None:
+    def test_s14_r7_carkey_original_blueprint_cu_first_diagnosis_ctrl_and_round2_closed(self) -> None:
         if shutil.which("node") is None:
             self.skipTest("环境里没有 node")
         import yaml  # noqa: PLC0415
@@ -1534,18 +1534,6 @@ class Batch01PlanClosureAndLockedContracts(unittest.TestCase):
         self.assertNotIn("显式「结果」列为空", pc_text, pc_out)
         self.assertEqual(frozen_scope_bytes, (unit / "execution-scope.json").read_bytes())
 
-
-class Batch01PlanClosureRound2RepairAndClosed(unittest.TestCase):
-    """2.0.9 S04 与 01 批端到端离线回放（后半）：阶段内修齐 → 冻结零漂移 → Round 2 harness 与 check-receipt closed 收口。"""
-
-    def test_s14_r7_carkey_round2_repair_and_closed(self) -> None:
-        if shutil.which("node") is None:
-            self.skipTest("环境里没有 node")
-        import yaml  # noqa: PLC0415
-        import test_blueprint_case_closure as bcc  # noqa: PLC0415
-
-        root, unit, fid, frozen_scope_bytes, base_contracts_json, orig_plan_text = _prepare_s14_r7_workspace(self)
-        base_contracts = json.loads(base_contracts_json)
         (unit / "plan" / "notes.md").write_text(
             "- `knowledge_obligation_substance`（round1）：已按首轮诊断移除虚构 AssetStoreKit，补齐内存受限 ShareDraftStore 四态/清理/跨账号隔离及 ShareEventReporter 逐结果 settle 方法。\n",
             encoding="utf-8",

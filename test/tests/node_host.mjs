@@ -134,10 +134,21 @@ async function run(request) {
     };
     seq += 1;
     enter(seq, process.cwd());
-    const entry = request.kind === 'eval' ? evalFile(request.source) : path.resolve(request.argv[0]);
-    process.argv = request.kind === 'eval' ? [process.execPath, ...request.argv] : [process.execPath, entry, ...request.argv.slice(1)];
-    await import(`${pathToFileURL(entry).href}?job=${job}`);
-    await settle(base);
+    if (request.kind === 'ts_script') {
+      const entry = path.resolve(request.argv[0]);
+      process.argv = [process.execPath, entry, ...request.argv.slice(1)];
+      const reqLocal = createRequire(entry);
+      reqLocal('ts-node/register/transpile-only');
+      const resolved = reqLocal.resolve(entry);
+      delete Module._cache[resolved];
+      Module._load(resolved, null, true);
+      await settle(base);
+    } else {
+      const entry = request.kind === 'eval' ? evalFile(request.source) : path.resolve(request.argv[0]);
+      process.argv = request.kind === 'eval' ? [process.execPath, ...request.argv] : [process.execPath, entry, ...request.argv.slice(1)];
+      await import(`${pathToFileURL(entry).href}?job=${job}`);
+      await settle(base);
+    }
   } catch (e) {
     if (!(e instanceof HostExit)) {
       // 入口找不到、或入口模块求值时同步抛出：命令行里同样是未捕获异常，打出栈、以 1 结束

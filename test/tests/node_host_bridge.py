@@ -246,6 +246,15 @@ def _request(args, kwargs: dict) -> dict | None:
         if rest[:1] == ["--"]:
             rest = rest[1:]
         req = {"kind": "eval", "source": a[3], "argv": rest}
+    elif (
+        a[1] == "-r"
+        and len(a) >= 4
+        and a[2].replace("\\", "/").endswith("ts-node/register/transpile-only")
+        and a[3].endswith(".ts")
+        and "harness-runner" not in a[3]
+        and "node_modules" not in a[3].replace("\\", "/")
+    ):
+        req = {"kind": "ts_script", "argv": a[3:]}
     elif a[1].startswith("-") or not a[1].endswith(".mjs") or "node_modules" in a[1].replace("\\", "/"):
         return None
     else:

@@ -62,17 +62,22 @@ import node_host_bridge  # noqa: E402  —— NODE_OPTIONS 定好之后再起宿
 _jobs_at_start = 0
 _GUARDED_ENV_VARS = ("STORY_RUN_CONTROL_ROOT", "STORY_RUN_BUNDLE_ROOT", "STORY_RUN_BUNDLE_ALLOWED_ROOT")
 _saved_env: dict[str, str | None] = {}
-_HEAVY_CLASSES = frozenset({
+_HEAVY_ORDER = (
+    "S18S19JointRegisteredStoryClosureTests",
+    "S21PartialChainRegisteredStoryDualBodyTests",
+    "SharedRegisteredStoryMultiCuTests",
+    "EmptyChainStandaloneDualBodyClosureTests",
     "Batch01PlanClosureAndLockedContracts",
-    "Batch01PlanClosureRound2RepairAndClosed",
     "TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority",
     "APlanClosesThroughTheNativeRequest",
+    "S22HostDeliveryDecisionAndStrictStoryBindingTests",
     "TheStoryToPlanTargetAggregatesPlanAndStory",
-})
+)
+_HEAVY_RANK = {name: i for i, name in enumerate(_HEAVY_ORDER)}
 
 
 def pytest_collection_modifyitems(items):
-    """将重型原生 harness-runner 类分散到靠前不同波次，避免同时冷启动争抢或拖在队尾。"""
+    """将最重的原生测试类按实测耗时降序置顶，让 8 个 worker 第 0 秒即并行启动重类，消除队尾长尾。"""
     if len(items) <= 100:
         return
     groups = []
@@ -86,22 +91,15 @@ def pytest_collection_modifyitems(items):
     heavy = []
     rest = []
     for scope, group in groups:
-        if scope.rsplit("::", 1)[-1] in _HEAVY_CLASSES:
-            heavy.append(group)
+        cls_name = scope.rsplit("::", 1)[-1]
+        if cls_name in _HEAVY_RANK:
+            heavy.append((_HEAVY_RANK[cls_name], group))
         else:
             rest.append(group)
     if len(heavy) <= 1 or not rest:
         return
-    ordered = []
-    stride = 35
-    rest_idx = 0
-    for idx, h_group in enumerate(heavy):
-        target = idx * stride
-        while rest_idx < len(rest) and len(ordered) < target:
-            ordered.append(rest[rest_idx])
-            rest_idx += 1
-        ordered.append(h_group)
-    ordered.extend(rest[rest_idx:])
+    heavy.sort(key=lambda pair: pair[0])
+    ordered = [group for _, group in heavy] + rest
     items[:] = [item for group in ordered for item in group]
 
 
