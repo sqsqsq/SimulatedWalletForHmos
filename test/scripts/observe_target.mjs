@@ -42,21 +42,52 @@ const access = await import(pathToFileURL(accessPath).href);
 const issueText = (issues) => (issues ?? []).map(i => `${i.code ?? i.id ?? '问题'}：${i.message ?? ''}`);
 const out = { blueprint_id: blueprintId, blueprint: null, units: [], problems: [] };
 
+function resolveDeliverySelection(evidence, options, { remote = false } = {}) {
+  if (evidence == null) return null;
+  const fail = (source, reason) => ({ status: 'undetermined', option_id: null, label: null, phases: [], expected_results: [], source, reason });
+  if (evidence.replies_status === 'unknown') return fail('none', '同段答复存在归属未知项，范围未定');
+  const active = options.filter(o => remote || !o.remote_only);
+  const isGate = p => {
+    const t = String(p ?? '');
+    const hits = options.filter(o => t.includes(o.label)).length;
+    return /交付选择|交付门|停等表/.test(t) || hits >= 2 || (/(?:后续目标|往哪走|接下来|选定)/.test(t) && hits >= 1);
+  };
+  const gate = (Array.isArray(evidence.replies) ? evidence.replies : []).filter(r => isGate(r?.prompt));
+  const [src, text, why] = gate.length ? ['reply', gate[gate.length - 1]?.text, '交付门答复无法唯一映射到交付选项']
+    : evidence.initial_request_status === 'ok' && evidence.initial_requests?.length === 1 ? ['initial_request', evidence.initial_requests[0]?.text, '初始请求未明确唯一交付范围']
+    : ['none', null, '缺少可核实的交付选择或初始请求证据'];
+  if (text === null) return fail(src, why);
+  const cleaned = String(text).replace(/(?:不生成|不做|不用|不要|无需|非|不走|不进|不进入)\s*[A-Za-z0-9_.\u4e00-\u9fa5-]+/g, '');
+  const hits = active.filter(o => cleaned.includes(o.label) || (o.id === 'submit' && /只?送审|仅送审|送审归档/.test(cleaned)));
+  if (hits.length > 1) return fail(src, why);
+  if (hits.length === 1) return { status: 'determined', option_id: hits[0].id, label: hits[0].label, phases: [...(hits[0].phases ?? [])], expected_results: [...(hits[0].expected_results ?? [])], source: src };
+  const typed = /typed[- ]?only|只要(?:原生)?机器(?:阶段)?结果|不要正文/i.test(cleaned);
+  const spec = /(?:只要|只做|仅|授权)\s*spec(?:\.md)?|\bspec\.md\b/i.test(cleaned);
+  const plan = /(?:只要|只做|仅|授权)\s*plan(?:\.md)?|\bplan\.md\b/i.test(cleaned);
+  if (/双正文|Spec\s*[与和及+]\s*Plan/i.test(cleaned) || (spec && plan)) return { status: 'determined', option_id: 'spec_plan', label: '实现方案', phases: ['spec', 'plan'], expected_results: typed ? [] : ['spec.md', 'plan.md'], source: src };
+  if (spec || plan) return { status: 'determined', option_id: spec ? 'spec_only' : 'plan_only', label: spec ? '只要 Spec' : '只要 Plan', phases: [spec ? 'spec' : 'plan'], expected_results: typed ? [] : [spec ? 'spec.md' : 'plan.md'], source: src };
+  return fail(src, why);
+}
+
 if (evidenceFile) {
-  const deliveryPath = [
-    path.join(root, 'doc', 'extensions', 'devops', 'base', 'skills', 'story', 'scripts', 'core', 'story', 'delivery.mjs'),
-    path.join(root, 'doc', 'extensions', 'base', 'skills', 'story', 'scripts', 'core', 'story', 'delivery.mjs'),
+  const contractPath = [
+    path.join(root, 'doc', 'extensions', 'devops', 'base', 'skills', 'story', 'contracts', 'story-chapters.json'),
+    path.join(root, 'doc', 'extensions', 'base', 'skills', 'story', 'contracts', 'story-chapters.json'),
+  ].find(p => fs.existsSync(p));
+  const ctxPath = [
+    path.join(root, 'doc', 'extensions', 'devops', 'base', 'skills', 'story', 'scripts', 'core', 'story', 'context.mjs'),
+    path.join(root, 'doc', 'extensions', 'base', 'skills', 'story', 'scripts', 'core', 'story', 'context.mjs'),
   ].find(p => fs.existsSync(p));
   try {
     const evidence = JSON.parse(fs.readFileSync(evidenceFile, 'utf-8'));
-    if (!deliveryPath) {
-      out.problems.push('未找到已安装的 delivery.mjs，无法消费 user_choice_evidence');
-      out.delivery_selection = { status: 'undetermined', option_id: null, label: null, phases: [], expected_results: [], source: 'none', reason: '未找到已安装的 delivery.mjs' };
+    const options = contractPath ? JSON.parse(fs.readFileSync(contractPath, 'utf-8')).delivery_options : null;
+    if (!Array.isArray(options) || !options.length || !ctxPath) {
+      out.problems.push('未找到已安装的 story-chapters.json(delivery_options) 或 context.mjs，无法消费 user_choice_evidence');
+      out.delivery_selection = { status: 'undetermined', option_id: null, label: null, phases: [], expected_results: [], source: 'none', reason: '未找到已安装的交付选项合同' };
     } else {
-      const delivery = await import(pathToFileURL(deliveryPath).href);
-      const ctxMod = await import(pathToFileURL(path.join(path.dirname(deliveryPath), 'context.mjs')).href);
+      const ctxMod = await import(pathToFileURL(ctxPath).href);
       const remote = ctxMod.isSystemRequirement(targetFeature || evidence?.feature || blueprintId);
-      out.delivery_selection = delivery.resolveDeliverySelection(evidence, { remote });
+      out.delivery_selection = resolveDeliverySelection(evidence, options, { remote });
     }
   } catch (e) {
     out.problems.push(`读取或解析交付选择证据失败：${String(e?.message ?? e)}`);

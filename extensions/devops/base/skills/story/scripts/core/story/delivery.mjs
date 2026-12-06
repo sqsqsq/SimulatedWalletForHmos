@@ -10,49 +10,14 @@ import { basisDriftProblems, designSource, designStatusLines } from './design-so
 import { reviewResult } from './independent-review.mjs';
 import { canonicalStoryBytes, readingWork } from './figure-view.mjs';
 
-const OPTS = [
-  ['submit', '送审', '把这份需求送到需求系统，评审人在那里表态', false, [], []],
-  ['design_handoff', '完整设计交接', '把已准入的设计准备成可施工的施工单位，不开始施工', false, [], []],
-  ['spec_plan', '实现方案', '设计准备之后为每个施工单位完成 Spec 与 Plan，止于 Plan、不进入 Coding', true, ['spec', 'plan'], ['spec.md', 'plan.md']],
-  ['full_impl', '完整实现', '在授权范围内从设计准备一直推进到开发完成', true, ['spec', 'plan', 'coding', 'review', 'ut', 'testing'], []],
-  ['pause', '暂不推进', '停在这里，之后可以接着做', false, [], []],
-];
+const CONTRACT_URL = new URL('../../../contracts/story-chapters.json', import.meta.url);
 
-/** 交付选项与预期结果集合的唯一纯真源（供 `deliveryNextSteps` 与测试观察共同消费）。 */
-export const deliveryOptions = (remote = false) => OPTS
-  .filter(([id]) => remote || id !== 'submit')
-  .map(([id, label, desc, construction, phases, expected_results]) => ({ id, label, desc, construction, phases, expected_results }));
-
-const isGatePrompt = p => {
-  const t = String(p ?? '');
-  const hits = OPTS.filter(([, label]) => t.includes(label)).length;
-  return /交付选择|交付门|停等表/.test(t) || hits >= 2 || (/(?:后续目标|往哪走|接下来|选定)/.test(t) && hits >= 1);
-};
-
-function matchSelection(raw, remote) {
-  const s = String(raw ?? '').replace(/(?:不生成|不做|不用|不要|无需|非|不走|不进|不进入)\s*[A-Za-z0-9_.\u4e00-\u9fa5-]+/g, '');
-  const hits = deliveryOptions(remote).filter(o => s.includes(o.label) || (o.id === 'submit' && /只?送审|仅送审|送审归档/.test(s)));
-  if (hits.length > 1) return null;
-  if (hits.length === 1) return { option_id: hits[0].id, label: hits[0].label, phases: [...hits[0].phases], expected_results: [...hits[0].expected_results] };
-  const typed = /typed[- ]?only|只要(?:原生)?机器(?:阶段)?结果|不要正文/i.test(s);
-  const spec = /(?:只要|只做|仅|授权)\s*spec(?:\.md)?|\bspec\.md\b/i.test(s);
-  const plan = /(?:只要|只做|仅|授权)\s*plan(?:\.md)?|\bplan\.md\b/i.test(s);
-  if (/双正文|Spec\s*[与和及+]\s*Plan/i.test(s) || (spec && plan)) return { option_id: 'spec_plan', label: '实现方案', phases: ['spec', 'plan'], expected_results: typed ? [] : ['spec.md', 'plan.md'] };
-  if (spec || plan) return { option_id: spec ? 'spec_only' : 'plan_only', label: spec ? '只要 Spec' : '只要 Plan', phases: [spec ? 'spec' : 'plan'], expected_results: typed ? [] : [spec ? 'spec.md' : 'plan.md'] };
-  return null;
-}
-
-/** 消费同段 `accepted` 原问实答或初始请求，返回唯一确定的交付范围或 `undetermined`（范围未定）。 */
-export function resolveDeliverySelection(evidence, { remote = false } = {}) {
-  if (evidence == null) return null;
-  const fail = (source, reason) => ({ status: 'undetermined', option_id: null, label: null, phases: [], expected_results: [], source, reason });
-  if (evidence.replies_status === 'unknown') return fail('none', '同段答复存在归属未知项，范围未定');
-  const gate = (Array.isArray(evidence.replies) ? evidence.replies : []).filter(r => isGatePrompt(r?.prompt));
-  const [src, text, why] = gate.length ? ['reply', gate[gate.length - 1]?.text, '交付门答复无法唯一映射到交付选项']
-    : evidence.initial_request_status === 'ok' && evidence.initial_requests?.length === 1 ? ['initial_request', evidence.initial_requests[0]?.text, '初始请求未明确唯一交付范围']
-    : ['none', null, '缺少可核实的交付选择或初始请求证据'];
-  const hit = text === null ? null : matchSelection(text, remote);
-  return hit ? { status: 'determined', ...hit, source: src } : fail(src, why);
+function deliveryOptions(ctx, remote) {
+  const opts = (ctx.contract ?? readJson(CONTRACT_URL, null))?.delivery_options;
+  if (!Array.isArray(opts) || !opts.length) {
+    throw new Error('contracts/story-chapters.json：delivery_options 缺失或为空，无法生成交付选项');
+  }
+  return opts.filter(o => remote || !o.remote_only);
 }
 
 /**
@@ -77,7 +42,7 @@ export function deliveryNextSteps(ctx) {
        `  - 实现方案（双正文）：\`${baseCmd} --requested-phases spec,plan --requested-results spec.md --requested-results plan.md --requirement-file ${reqFile}\``,
        '  - 单篇只传对应阶段与文件名（`--requested-phases spec --requested-results spec.md` 或 `--requested-phases plan --requested-results plan.md`）；typed-only 只传原生机器目标名。'];
   return ['', '[story-build check] 交付门通过。已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择（停等表）：', '',
-    ...deliveryOptions(remote).map(o => `  - ${o.label}：${o.desc}`), ...(remote ? [] : ['  （本地单没有送审）']),
+    ...deliveryOptions(ctx, remote).map(o => `  - ${o.label}：${o.desc}`), ...(remote ? [] : ['  （本地单没有送审）']),
     '  - 提出修改意见或补充新业务决定：转入 /story update 先修订蓝图再同步 Story（不手写人答或自建笔记冒充；规则见 phases/design.md「五、独立审查、登记与交付」）',
     '  选定之后怎么执行见 phases/design.md「六、交付门之后：施工单位设计准备与 Spec/Plan」。',
     ...scopeLines,
