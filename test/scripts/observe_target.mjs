@@ -83,20 +83,6 @@ function resolveDeliverySelection(evidence, options, { remote = false } = {}) {
     if (!normalized) return [];
     return active.filter(o => normalized === o.label || normalized === o.id);
   };
-  const replyMatches = replies
-    .map(r => ({ reply: r, matched: exactMatch(r?.text) }))
-    .filter(x => x.matched.length === 1);
-  if (replyMatches.length) {
-    const hit = replyMatches[replyMatches.length - 1].matched[0];
-    return {
-      status: 'determined',
-      option_id: hit.id,
-      label: hit.label,
-      phases: [...(hit.phases ?? [])],
-      expected_results: [...(hit.expected_results ?? [])],
-      source: 'reply',
-    };
-  }
 
   const singleInit = evidence.initial_request_status === 'ok'
     && Array.isArray(evidence.initial_requests) && evidence.initial_requests.length === 1
@@ -118,7 +104,7 @@ function resolveDeliverySelection(evidence, options, { remote = false } = {}) {
 
   const lastReply = replies.length ? replies[replies.length - 1] : null;
   const [src, rawPrompt, rawText, why] = lastReply
-    ? ['reply', lastReply.prompt ?? null, lastReply.text ?? null, '交付门答复未精确对应合同交付选项']
+    ? ['reply', lastReply.prompt ?? null, lastReply.text ?? null, '缺少主持交付裁定或明确的初始交付选择']
     : singleInit
       ? ['initial_request', null, singleInit.text ?? null, '初始请求未精确对应合同交付选项']
       : ['none', null, null, '缺少可核实的交付选择或初始请求证据'];
@@ -190,20 +176,28 @@ function completionEvidence(featureId, phase, runId) {
 }
 
 const PHASE_DOC = { spec: 'spec.md', plan: 'plan.md' };
-const PHASE_OWNED_RESULTS = {
-  spec: new Set(['spec.md', 'acceptance.yaml', 'use-cases.yaml', 'ui-spec.yaml', 'ref-elements.yaml', 'asset-manifest.yaml']),
-  plan: new Set(['plan.md', 'contracts.yaml', 'visual-parity.yaml']),
-};
-const PHASE_RESOLVE_KEY = {
-  'ui-spec.yaml': 'spec/ui-spec.yaml',
-  'ref-elements.yaml': 'spec/ref-elements.yaml',
-  'asset-manifest.yaml': 'spec/asset-manifest.yaml',
-  'visual-parity.yaml': 'plan/visual-parity.yaml',
-};
+
+function phaseOwnedArtifacts(native, phase) {
+  const names = new Set();
+  const resolveKeys = {};
+  const manifestMod = native.module('scripts/utils/phase-evidence-manifest.ts');
+  for (const list of [
+    manifestMod.PHASE_OUTPUT_FILES_BY_PHASE?.[phase],
+    manifestMod.PHASE_OPTIONAL_OUTPUT_FILES_BY_PHASE?.[phase],
+    manifestMod.PHASE_OPTIONAL_OUTPUT_RELPATHS_BY_PHASE?.[phase],
+  ]) {
+    for (const rel of list ?? []) {
+      const norm = String(rel).replace(/\\/g, '/');
+      const name = path.posix.basename(norm);
+      names.add(name);
+      if (norm !== name) resolveKeys[name] = norm;
+    }
+  }
+  return { names, resolveKeys };
+}
 
 /** 对称检查 spec / plan 阶段产物（通过原生 artifact resolver 定位，只读计算存在性、非空与 SHA-256）。 */
-function singleArtifactEvidence(rootDir, featureId, docName, expected, frameworkRoot, native) {
-  const resolveKey = PHASE_RESOLVE_KEY[docName] ?? docName;
+function singleArtifactEvidence(rootDir, featureId, docName, expected, frameworkRoot, native, resolveKey = docName) {
   try {
     const { resolveFeatureArtifact } = native.module('config.ts');
     const resolved = resolveFeatureArtifact(rootDir, featureId, resolveKey, { frameworkRoot });
@@ -219,13 +213,13 @@ function singleArtifactEvidence(rootDir, featureId, docName, expected, framework
 }
 
 function expectedArtifactsForPhase(rootDir, featureId, phase, expectedOutputs, frameworkRoot, native) {
-  const owned = PHASE_OWNED_RESULTS[phase];
+  const { names: owned, resolveKeys } = phaseOwnedArtifacts(native, phase);
   const out = {};
-  if (!owned || !Array.isArray(expectedOutputs)) return out;
+  if (!owned.size || !Array.isArray(expectedOutputs)) return out;
   for (const item of expectedOutputs) {
     const docName = path.posix.basename(String(item).replace(/\\/g, '/'));
     if (owned.has(docName) && !(docName in out)) {
-      out[docName] = singleArtifactEvidence(rootDir, featureId, docName, true, frameworkRoot, native);
+      out[docName] = singleArtifactEvidence(rootDir, featureId, docName, true, frameworkRoot, native, resolveKeys[docName] ?? docName);
     }
   }
   return out;
@@ -312,9 +306,9 @@ function phaseFacts(native, featureId, _featurePath, scope, phase, runId, events
     : [...(scope.requested_results ?? []), ...(storyPlan && phase === 'plan' ? ['plan.md'] : [])];
   const verdict = events.filter(e => e.type === 'phase_verdict' && e.phase === phase).at(-1);
   const ev = completionEvidence(featureId, phase, runId);
-  const owned = PHASE_OWNED_RESULTS[phase];
+  const { names: owned } = phaseOwnedArtifacts(native, phase);
   let standalone = false;
-  if (!scope.phase_chain.includes(phase) && !verdict && !runId && owned
+  if (!scope.phase_chain.includes(phase) && !verdict && !runId && owned.size
       && ev.summary && ev.closure
       && expectedOutputs.some(item => owned.has(path.posix.basename(String(item).replace(/\\/g, '/'))))) {
     const { loadPhaseEvidenceManifest } = native.module('scripts/utils/phase-evidence-manifest.ts');

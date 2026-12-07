@@ -3860,10 +3860,10 @@ def derive_case_action(record: dict[str, Any]) -> str:
         if "initial" not in checkpoints:
             return "capture_checkpoint"
         if has_next and not record.get("resumed_update"):
-            return "ready_for_update" if closure.get("target_closed") else "await_initial_review"
+            return "ready_for_update" if (closure.get("target_closed") and not rc.pending_explicit_authorization(closure)) else "await_initial_review"
         if not has_next:
             return "conclude_normal" if rc.authorized_conclude_allowed(closure) else "answer_question"
-        return "conclude_normal" if closure.get("target_closed") else "answer_question"
+        return "conclude_normal" if rc.authorized_conclude_allowed(closure) else "answer_question"
     if kind == "update_checkpoint":
         if "update" not in checkpoints:
             return "capture_checkpoint"

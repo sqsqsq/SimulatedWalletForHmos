@@ -32,8 +32,8 @@ KINDS = ("story", "blueprint", "design_handoff", "phase")
 PHASES = ("spec", "plan", "coding", "review", "ut", "testing")
 DELIVERIES = ("local", "submitted")
 PHASE_RESULTS: dict[str, tuple[str, ...]] = {
-    "spec": ("spec.md", "acceptance.yaml", "use-cases.yaml", "ui-spec.yaml", "ref-elements.yaml", "asset-manifest.yaml"),
-    "plan": ("plan.md", "contracts.yaml", "visual-parity.yaml"),
+    "spec": ("spec.md", "acceptance.yaml", "ui-spec.yaml", "ref-elements.yaml", "asset-manifest.yaml"),
+    "plan": ("plan.md", "contracts.yaml", "use-cases.yaml", "visual-parity.yaml"),
 }
 RESULT_OWNER_PHASE: dict[str, str] = {
     name: phase for phase, names in PHASE_RESULTS.items() for name in names
@@ -454,7 +454,6 @@ def _build_available_next(end_at: dict, *, reached: bool, authorized_outcome: di
     if status == "undetermined":
         return [
             {"action": "clarify_delivery_decision", "label": "经 reply 明确交付范围裁定"},
-            {"action": "conclude_by_host", "label": "按宿主裁定收工"},
         ]
     opt_id = authorized_outcome.get("option_id")
     opt_label = authorized_outcome.get("label") or opt_id or label(end_at)
@@ -547,18 +546,6 @@ def _resolve_selection_without_blueprint(root: Path, feature: str, user_choice_e
             return []
         return [o for o in active if t == o.get("label") or t == o.get("id")]
 
-    exact_replies = [m for r in replies if isinstance(r, dict) for m in [_exact(r.get("text"))] if len(m) == 1]
-    if exact_replies:
-        opt = exact_replies[-1][0]
-        return {
-            "status": "determined",
-            "option_id": opt["id"],
-            "label": opt.get("label"),
-            "phases": list(opt.get("phases") or []),
-            "expected_results": list(opt.get("expected_results") or []),
-            "source": "reply",
-        }
-
     single_init = (
         user_choice_evidence["initial_requests"][0]
         if user_choice_evidence.get("initial_request_status") == "ok"
@@ -582,7 +569,7 @@ def _resolve_selection_without_blueprint(root: Path, feature: str, user_choice_e
 
     last_reply = next((r for r in reversed(replies) if isinstance(r, dict)), None)
     if last_reply is not None:
-        src, raw_prompt, raw_text, why = "reply", last_reply.get("prompt"), last_reply.get("text"), "交付门答复未精确对应合同交付选项"
+        src, raw_prompt, raw_text, why = "reply", last_reply.get("prompt"), last_reply.get("text"), "缺少主持交付裁定或明确的初始交付选择"
     elif single_init is not None:
         src, raw_prompt, raw_text, why = "initial_request", None, single_init.get("text"), "初始请求未精确对应合同交付选项"
     else:

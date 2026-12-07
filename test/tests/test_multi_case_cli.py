@@ -3136,7 +3136,20 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertEqual(["contracts.yaml"], ev_after["host_delivery_decision"]["expected_results"])
                 self.assertEqual(["plan"], ev_after["host_delivery_decision"]["phases"])
 
-                # 验证全部合法 spec/plan 机器产物名均可匹配其归属阶段
+                # 验证全部合法 spec/plan 机器产物名均可匹配其归属阶段；use-cases.yaml 归属 plan（spec 拒绝、plan 通过）
+                _, err_uc_spec = run_multi_case._validate_and_build_delivery_decision(
+                    record,
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["spec"], delivery_results=["use-cases.yaml"],
+                )
+                self.assertIn("要求阶段 plan", err_uc_spec or "")
+                dec_uc_plan, err_uc_plan = run_multi_case._validate_and_build_delivery_decision(
+                    record,
+                    delivery_status="determined", delivery_option="spec_plan",
+                    delivery_phases=["plan"], delivery_results=["use-cases.yaml"],
+                )
+                self.assertIsNone(err_uc_plan)
+                self.assertEqual(["use-cases.yaml"], dec_uc_plan["expected_results"])
                 dec_spec, err_spec = run_multi_case._validate_and_build_delivery_decision(
                     record,
                     delivery_status="determined", delivery_option="spec_plan",
@@ -3307,7 +3320,52 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertEqual([], sub_norm["available_next"])
             self.assertTrue(sub_over["reached"])
             self.assertEqual("undetermined", sub_over["authorized_outcome"]["status"])
-            self.assertTrue(sub_over["available_next"])
+            self.assertFalse(any(a.get("action") == "conclude_by_host" for a in sub_over["available_next"]), sub_over["available_next"])
+
+            # 4) S30：end_at=story:local (target_closed=True) + 本段明确选送审但尚未读回 → 阻断提前正常收工与 ready_for_update，补齐送审后放行；无待办授权的普通 target_closed=True 仍正常收工
+            with mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
+                    mock.patch.object(end_target, "story_submitted", return_value=["尚未读回"]):
+                local_pending = end_target.observe(
+                    ws, "doc/features", "AR-S26", {"kind": "story", "delivery": "local"},
+                    case=None, story_build="sb", start_phase="story", user_choice_evidence=ev_submit,
+                )
+            local_pending_cl = {
+                "end_at": "story:local", "target_closed": True, "target_missing": [],
+                "reading": {"state": "not_applicable"},
+                "delivery_selection": local_pending["delivery_selection"],
+                "authorized_outcome": local_pending["authorized_outcome"],
+                "available_next": local_pending["available_next"],
+            }
+            self.assertTrue(rc.pending_explicit_authorization(local_pending_cl))
+            self.assertFalse(rc.authorized_conclude_allowed(local_pending_cl))
+            self.assertFalse(any(a.get("action") == "conclude_by_host" for a in local_pending["available_next"]))
+            self.assertEqual("answer_question", run_multi_case.derive_case_action({**record, "closure": local_pending_cl}))
+            self.assertEqual("await_initial_review", run_multi_case.derive_case_action({**record_cp, "closure": local_pending_cl, "after_initial": "update"}))
+            with mock.patch.object(rc, "_load_case", return_value=({}, run_dir, "AR-S26")), \
+                    mock.patch.object(rc, "reconcile_worker_state", return_value=state), \
+                    mock.patch.object(rc, "REPO_ROOT", ws), \
+                    mock.patch.object(rc, "FEATURES_DIR", "doc/features"), \
+                    mock.patch.object(rc, "closure_facts", return_value=local_pending_cl), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(1, rc.cmd_conclude("c1", "送审未完应拒", run_id="run-1"))
+
+            ordinary_closed_cl = {
+                "end_at": "story:local", "target_closed": True, "target_missing": [],
+                "reading": {"state": "not_applicable"},
+                "authorized_outcome": {"status": "met", "option_id": None, "label": "story:local", "phases": [], "expected_results": [], "missing": []},
+                "available_next": [],
+            }
+            self.assertFalse(rc.pending_explicit_authorization(ordinary_closed_cl))
+            self.assertTrue(rc.authorized_conclude_allowed(ordinary_closed_cl))
+
+            # 5) undetermined 时 NEXT 与 conclude 对齐：available_next 不给 conclude_by_host
+            with mock.patch.object(end_target, "story_delivery", return_value=(False, ["缺成文"])):
+                undet_obs = end_target.observe(
+                    ws, "doc/features", "AR-S26", {"kind": "phase", "phase": "plan"},
+                    case=None, story_build="sb", start_phase="story", user_choice_evidence=override_unk_ev,
+                )
+            self.assertEqual([{"action": "clarify_delivery_decision", "label": "经 reply 明确交付范围裁定"}],
+                             undet_obs["available_next"])
 
 
 

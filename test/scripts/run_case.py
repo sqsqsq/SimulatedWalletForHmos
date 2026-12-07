@@ -496,8 +496,24 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
     }
 
 
+def pending_explicit_authorization(facts: dict | None) -> bool:
+    """本段存在已明确裁定但尚未兑现的授权交付（如本地 Story 已成文但获准送审尚无读回）时为 True。"""
+    if not isinstance(facts, dict):
+        return False
+    sel = facts.get("delivery_selection")
+    auth = facts.get("authorized_outcome")
+    return (
+        isinstance(sel, dict)
+        and sel.get("status") == "determined"
+        and isinstance(auth, dict)
+        and auth.get("status") == "pending"
+    )
+
+
 def authorized_conclude_allowed(facts: dict | None) -> bool:
-    """终点已闭环，或已兑现宿主/交付选择授权成果且明确提供 `conclude_by_host` 动作时允许正常收工。"""
+    """无待办已明确授权交付且终点已闭环，或已兑现宿主/交付选择授权成果且提供 `conclude_by_host` 时允许正常收工。"""
+    if pending_explicit_authorization(facts):
+        return False
     if not isinstance(facts, dict):
         return False
     if bool(facts.get("target_closed")):
@@ -2833,7 +2849,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     runlog.event("宿主收工", result["conclude_reason"] or "（未写理由）")
                     feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                     break
-                if facts["target_closed"] and state.get("checkpoint_stage") != "update":
+                if facts["target_closed"] and not pending_explicit_authorization(facts) and state.get("checkpoint_stage") != "update":
                     follow = reading_turn(feature, start_phase == "story", reading_seen, result, interactive=interactive,
                                           can_continue=run.get("status") == "succeeded" and bool(session_id),
                                           ask=reading_reply)
