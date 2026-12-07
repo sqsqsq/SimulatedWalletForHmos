@@ -241,6 +241,8 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         lines = out.splitlines()
         reviewer = "\n".join(lines[lines.index("【交给审查者】") + 1:lines.index("【作者收尾】")])
         self.assertIn(FLOW_SRC.strip(), reviewer, "任务里没有图源原文")
+        self.assertIn(f"对照同 ID 正式 Mermaid 与增强 SVG 的实际图面", reviewer)
+        self.assertIn("rendered_view.observation", reviewer)
         self.assertNotIn("review-check", reviewer, "让只读审查者去跑核对命令")
         self.assertNotIn("reading_gain", out)
         self.assertNotIn("placement", out)
