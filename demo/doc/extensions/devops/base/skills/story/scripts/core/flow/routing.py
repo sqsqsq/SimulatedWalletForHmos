@@ -521,10 +521,10 @@ def _review_ready_step(feature_root: Path, contract: dict, rev: dict | None, *, 
         why = extra_reg_why or (f"成文登记之后改过 {'、'.join(drift)}" if drift else "当前审查材料键与已登记键不一致" if (reg_key and rev_key != reg_key) else "本轮尚未登记当前 Story")
         return ("register_story", f"{why}，当前正式稿已获可消费审查结论（{res}）且点名图已就绪：直接跑 `{register_command(feature_root)}` 登记，无需重跑全文独审")
     if drift:
-        return ("register_story", f"成文登记之后改过 {'、'.join(drift)}：按当前蓝图与来源同步 Story 里受影响的章节，再 `story-build review --action prepare` 定稿（重投附录、编号、全篇 check）并交独立读者按当前正式全文复核（同父会话优先续接原读者），审查通过后跑 `{register_command(feature_root)}` 重新登记")
+        return ("register_story", f"成文登记之后改过 {'、'.join(drift)}：按当前蓝图与来源同步 Story 里受影响的章节，按 design.md 第五节第 1—3 步定稿并按实际续接/替换派独立读者复核，通过后跑 `{register_command(feature_root)}` 重新登记")
     if extra_reg_why or (check_review and rev is not None) or require_reg:
         why = extra_reg_why or (f"独立审查结果 {res or 'unknown'}：{rev.get('detail') or '不可消费'}" if rev is not None else "本轮尚未完成当前 Story 的独立审查与登记")
-        return ("register_story", f"当前独立审查或登记已失效（{why}）：按当前依据重新 `story-build review --action prepare` 复核，审查结果可消费后跑 `{register_command(feature_root)}` 重新登记")
+        return ("register_story", f"当前独立审查或登记已失效（{why}）：按当前依据沿 design.md 第五节第 1—3 步按实际续接/替换重新派审复核，结果可消费后跑 `{register_command(feature_root)}` 重新登记")
     return None
 
 

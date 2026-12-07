@@ -234,8 +234,8 @@ export function reviewTask(projectRoot, featureRoot, { request, contents }) {
     '逐项给结论（PASS / WARN / FAIL / UNKNOWN / SKIP）与证据（源码语义与实际图面分签）：',
     '- semantic_fidelity（源码语义保真）：读 SVG 源码与图源逐项对——参与方与节点、文字、连线的起止与方向、先后、条件与分支去向、'
       + '等待与失败责任、状态迁移的触发与终态。少了、多了、方向错、漏异常、把动作画成状态变化都判 FAIL；与源同义是本来要求，不以「与 Mermaid 重复」拒绝；',
-    '- reading_quality（实际图面阅读结论）：实际打开渲染图面/显示视图，按当前显示物核难辨关系、分组、标注、方向与读序是否比图源更容易读'
-      + '（重叠、标签脱离连线或读序混乱按影响判 WARN 或 FAIL 并写明位置）。只有源码而未实际渲染/看图时，禁止以源码推论签 PASS/WARN，'
+    '- reading_quality（实际图面阅读结论）：对照同 ID 正式 Mermaid 与增强 SVG 的实际图面，指出哪项关系、分组、标注、方向或读序更易辨认'
+      + '（在 rendered_view.observation 如实记录所见，重叠、标签脱离连线或读序混乱按影响判 WARN 或 FAIL 并写明位置；任一图面未见时如实说明）。只有源码而未实际渲染/看图时，禁止以源码推论签 PASS/WARN，'
       + '须在 reading_quality 给 UNKNOWN 或 SKIP、在 unreviewed 标明未渲染图面，且 rendered_view.viewed 填 false。',
     `把报告作为你的最终回复返回，只返回这一个 JSON，只读核对、不写业务仓文件（允许使用宿主已有合法只读看图或渲染显示方式查看当前 SVG）：{"request_id": "${request.request_id}", "executor": "", `
       + '"rendered_view": {"viewed": false, "target": "", "observation": ""}, '

@@ -410,9 +410,9 @@ function carriedDuties(judged, action, knowledge) {
 const STAGE_OUTPUT = { spec: ['acceptance.yaml', 'acceptance'], plan: ['contracts.yaml', 'contracts'] };
 
 /**
- * 施工单位独立进入 spec / plan、范围还没冻结、本阶段所需的原生投影还没物化到本地时：冻结之前先用原生
- * `prepare-blueprint-design --phase <阶段>` 物化本阶段投影（plan 在蓝图带原生用例权威时含 `use-cases.yaml`）。
- * 冻结记下的是当时的输入身份，冻结之后（含 runtime 的 run）一律直接消费原生解析的输入，不再准备。
+ * 施工单位独立进入 spec / plan、范围还没冻结、本阶段所需的原生输入投影还没物化到本地时：冻结之前先用原生
+ * `prepare-blueprint-design --phase <阶段>` 物化所需输入；冻结锁定本次输入身份（不再重冻），
+ * 已冻结的 Plan 阶段在尚未产出本阶段契约时，仍可沿同一命令从绑定设计物化本阶段产物。
  */
 function stagePreparation(root, f, feature, action) {
   const [file, part] = STAGE_OUTPUT[action] ?? [];
@@ -636,10 +636,11 @@ function featureTask(root, feature, action, supplied, knowledge) {
     duties.push(...carried.duties);
     if (f.identity.kind === 'cu') gaps.push(...carried.gaps.map(p => `${p}——设计负责方处理。`));
   }
+  let hasAcceptance = false;
   if (f.scope === 'not_frozen') {
     duties.push('本阶段的原生选中输入还没有冻结绑定（上方已按蓝图与 CU 身份先送项目事实、适用规约与设计模式；写入真实接口、验收编号或契约实体前须先完成范围绑定），本任务只是预览，不作为正式写入绑定依据。');
     const prep = stagePreparation(root, f, feature, action);
-    gaps.push(prep?.blocked ?? `执行范围未冻结：已获准开始本阶段的主模型按 story-knowledge Skill 的「范围未冻结时」${prep ?? ''}先准备范围，再唯一一次跑 \`--freeze-scope\` 冻结（冻结后不再补投影或重冻），返回 frozen 或 reused 后重取本任务再动笔；原生失败交回责任方。`);
+    gaps.push(prep?.blocked ?? `执行范围未冻结：已获准开始本阶段的主模型按 story-knowledge Skill 的「范围未冻结时」${prep ?? ''}先准备范围，再唯一一次跑 \`--freeze-scope\` 冻结（冻结锁定输入身份不再重冻；后续获准阶段物化本阶段产物沿各阶段指引），返回 frozen 或 reused 后重取本任务再动笔；原生失败交回责任方。`);
   } else {
     // 契约与验收：本阶段的产物以原生 SpecLoader 读出的为准；产物还没写出时，按原生选中的输入列义务，并写明它还是输入
     const source = f.inputs.contracts;
@@ -651,7 +652,9 @@ function featureTask(root, feature, action, supplied, knowledge) {
       const origin = source?.binding?.source;
       const from = origin ? `${origin.kind}${origin.artifact ? ` ${origin.artifact}` : origin.provider_id ? ` ${origin.provider_id}` : ''}` : '本阶段产出';
       duties.push(written ? `契约来自 ${from}。`
-        : `契约来自 ${from}（原生选中的输入）；本阶段要交的 contracts.yaml 还没写出，下面的义务按选中的输入列，写出后以产物为准。`,
+        : action === 'plan'
+          ? `契约来自 ${from}（原生选中的输入）；本阶段尚未物化 \`contracts.yaml\` 时，可在 \`framework/harness\` 下跑 \`npx ts-node scripts/prepare-blueprint-design.ts --feature ${feature} --phase plan --project-root <工程根>\` 从本次绑定设计物化本阶段产物（不改冻结输入、不重冻），已有合法产物直接使用；下面的义务按选中输入列，写出后以产物为准。`
+          : `契约来自 ${from}（原生选中的输入）；本阶段要交的 contracts.yaml 还没写出，下面的义务按选中的输入列，写出后以产物为准。`,
         ...(must.length ? must.map(m => `- \`${m.entityPath}\`：${m.sourceRef} ${m.text}（验证 ${m.verify || '未写'}）`) : ['契约里没有知识义务。']));
     } else if (action === 'plan' && source?.state === 'absent') {
       duties.push('设计没有给本施工单位的机器契约投影：在本阶段的 contracts.yaml 里按承担的设计对象写出契约，'
@@ -670,8 +673,9 @@ function featureTask(root, feature, action, supplied, knowledge) {
       }
     }
     stageView = { ...(f.spec ?? {}), contracts, acceptance };
-    const statLines = f.identity.kind === 'cu' && action !== 'spec' ? statDelivery(judged, contracts, acceptance, { includeAcceptance: false }) : [];
+    const statLines = f.identity.kind === 'cu' && action !== 'spec' ? statDelivery(judged, contracts) : [];
     const accLines = ['spec', 'plan'].includes(action) && acceptance ? formatAcceptanceEntries(acceptance) : [];
+    hasAcceptance = accLines.length > 0;
     duties.push(...statLines, ...(accLines.length ? ['验收条目（完整字段）：', ...accLines] : []));
     const bridged = [...(acceptance?.criteria ?? []), ...(acceptance?.boundaries ?? [])].filter(c => Array.isArray(c?.knowledge_refs));
     duties.push(...bridged.map(c => `- 验收 \`${c.id}\` 承接 ${c.knowledge_refs.map(r => `\`${r}\``).join('、')}`));
@@ -679,7 +683,7 @@ function featureTask(root, feature, action, supplied, knowledge) {
   }
   return {
     object: `Feature \`${feature}\`，${kind}，位置 \`${f.feature_path}\``, front, facts, duties, gaps, page: `hooks/${action}/author.md`,
-    preview: f.scope === 'not_frozen', related: relatedFiles(root, action, judged, stageView, f.identity.kind, knowledge, f.scope === 'not_frozen'),
+    preview: f.scope === 'not_frozen', hasAcceptance, related: relatedFiles(root, action, judged, stageView, f.identity.kind, knowledge, f.scope === 'not_frozen'),
     starter: f.identity.kind !== 'cu' && Boolean(judged) && !judged.rows.length && !judged.facts.length,
     cuCompact: f.identity.kind === 'cu',
   };
@@ -723,7 +727,7 @@ export function knowledgeTaskData(root, { action, audience, blueprint, feature, 
     ...([...task.gaps, ...problems.map(p => `知识自检：${p}——目标工程的知识维护者处理。`)].map(g => `- ${g}`)),
     ...(!task.gaps.length && !problems.length ? ['- 无。'] : []), '',
     ...(task.dispatch?.length ? ['## 7. 派审与留存（主执行者）', '', ...task.dispatch, ''] : [])].join('\n');
-  return { text, preview: task.preview === true, documents, unreachable: routing,
+  return { text, preview: task.preview === true, hasAcceptance: task.hasAcceptance === true, documents, unreachable: routing,
     gaps: [...task.gaps, ...problems.map(p => `知识自检：${p}`)] };
 }
 
