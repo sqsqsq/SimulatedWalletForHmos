@@ -357,7 +357,7 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertEqual(1, len(r_other["elsewhere"]))
         self.assertEqual([], run("(() => { design.addresses = new Set(design.addresses); return m.statDelivery(design, null, null); })()", other_only))
 
-        # 3) 本责（带完整正文、方法与验收属性）与纯外部并存：statDelivery 同时完整交付本端明细/方法/验收与纯外部 gap 结算责任
+        # 3) 本责（带完整正文、方法）与纯外部并存：statDelivery 仅交付本端明细/方法与纯外部 gap 结算责任，验收条目由 formatAcceptanceEntries 与请求装配单源承担
         coexist = design([
             {**detail(body=CONDITIONAL, refs=("view:runtime/flow:book-borrow",)), "id": "detail-save"},
             {"id": "detail-cloud-settle", "kind": "event", "title": "云端终态转化",
@@ -365,17 +365,24 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         ], scope=["view:runtime/flow:book-borrow"])
         coexist["blueprint"]["decisions_and_gaps"] = gaps_cfg
         coexist["addresses"] = ["view:runtime/flow:book-borrow", "gap:cloud"]
-        d_co = "\n".join(run("(() => { design.addresses = new Set(design.addresses); return m.statDelivery(design, plan.contracts, plan.acceptance); })()",
-                             coexist, plan={"contracts": CONTRACTS, "acceptance": ACCEPTANCE}))
+        res_co = run(
+            "(() => { design.addresses = new Set(design.addresses); return {"
+            "delivered: m.statDelivery(design, plan.contracts).join('\\n'),"
+            "acceptance: m.formatAcceptanceEntries(plan.acceptance).join('\\n')}; })()",
+            coexist, plan={"contracts": CONTRACTS, "acceptance": ACCEPTANCE},
+        )
+        d_co = res_co["delivered"]
         for needle in ("失败原因必须保留，拒绝时带上拒绝码", "| 保存结果 | 点保存 | 成功、拒绝 |",
                        "detail-save；依据 view:runtime/flow:book-borrow",
                        "`interfaces.SaveService.save`：统计点「保存结果」：成功报成功；拒绝报拒绝并带拒绝码与失败原因",
-                       "criteria `AC-001`", "expected_result：统计里有一条拒绝，带拒绝码与失败原因", "ut_layer：both",
-                       "device_focus：抓包看上报字段", 'verification_steps：["触发一次拒绝"]',
-                       "boundaries `BD-001`", "scenario：网络断开时保存", "expected：报拒绝，失败原因为网络",
                        "gap:cloud", "数据组", "补齐云端终态回执", "两次尝试去重"):
             self.assertIn(needle, d_co)
+        self.assertNotIn("验收条目（完整字段）：", d_co)
         self.assertNotIn("SaveService.load", d_co, "没有说明的方法不列")
+        for needle in ("criteria `AC-001`", "expected_result：统计里有一条拒绝，带拒绝码与失败原因", "ut_layer：both",
+                       "device_focus：抓包看上报字段", 'verification_steps：["触发一次拒绝"]',
+                       "boundaries `BD-001`", "scenario：网络断开时保存", "expected：报拒绝，失败原因为网络"):
+            self.assertIn(needle, res_co["acceptance"])
 
         # 4) 合法地址加无效地址：依然报 unresolved/problems，不被掩盖
         bad_mix = design([{"id": "detail-mix", "kind": "event", "title": "混合坏地址",
@@ -543,7 +550,7 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         self.assertIn("`AnalyticsReporter.report` 关联多个统计点（开票流程 / 提交、开票流程 / 回执）", pv_distinct_text)
 
     def test_s21_format_acceptance_entries_and_include_acceptance_option(self) -> None:
-        """S21：formatAcceptanceEntries 单一真源渲染（含 performance、过滤空值），statDelivery({ includeAcceptance: false }) 不重复输出验收条目。"""
+        """S21/S29：formatAcceptanceEntries 单一真源渲染（含 performance、过滤空值），statDelivery 回归只送埋点明细与契约方法。"""
         acc = {
             "criteria": [{"id": "AC-1", "description": "展示余额", "prd_function": None, "tags": []}],
             "boundaries": [{"id": "BD-1", "scenario": "离线", "handling": ""}],
@@ -554,8 +561,7 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
             " design.addresses = new Set(design.scope);"
             " return {"
             "   entries: m.formatAcceptanceEntries(plan.acc),"
-            "   withAcc: m.statDelivery(design, plan.contracts, plan.acc),"
-            "   noAcc: m.statDelivery(design, plan.contracts, plan.acc, { includeAcceptance: false })"
+            "   statOut: m.statDelivery(design, plan.contracts)"
             " }; })()",
             design([detail(body=CONDITIONAL, refs=("view:runtime/flow:book-borrow",))], scope=["view:runtime/flow:book-borrow"]),
             plan={"contracts": CONTRACTS, "acc": acc},
@@ -565,10 +571,10 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
             self.assertIn(needle, entries_text)
         for empty_key in ("prd_function", "tags", "handling"):
             self.assertNotIn(empty_key, entries_text)
-        self.assertIn("验收条目（完整字段）：", "\n".join(got["withAcc"]))
-        self.assertNotIn("验收条目（完整字段）：", "\n".join(got["noAcc"]))
-        self.assertNotIn("performance `PF-1`", "\n".join(got["noAcc"]))
-        self.assertIn("`interfaces.SaveService.save`", "\n".join(got["noAcc"]))
+        stat_text = "\n".join(got["statOut"])
+        self.assertNotIn("验收条目（完整字段）：", stat_text)
+        self.assertNotIn("performance `PF-1`", stat_text)
+        self.assertIn("`interfaces.SaveService.save`", stat_text)
 
     def test_s25_pre_verifier_typed_only_and_missing_plan_md_deliver_acceptance_once(self) -> None:
         """S25 R3：typed-only / 缺 plan.md / 无统计点表时，pre_verifier 只经知识任务输出一次「验收条目（完整字段）：」与 `criteria `AC-001``；

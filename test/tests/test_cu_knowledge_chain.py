@@ -1576,6 +1576,8 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         plan_duties = plan_kt.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
         self.assertEqual(1, plan_duties.count("验收条目（完整字段）："))
         self.assertIn("criteria `AC-001`", plan_duties)
+        self.assertIn(f"prepare-blueprint-design.ts --feature {CU} --phase plan", plan_duties)
+        self.assertIn("不改冻结输入、不重冻", plan_duties)
 
         # 7) 写 plan delta facts.md（保留 established_by: spec 与同一 fp）、准备并写 contracts.yaml 与 plan.md，完成 Plan 独核与 --sync-closure
         (unit / "context" / "facts.md").write_text(
@@ -1585,6 +1587,10 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         prep_plan = self._native_cli(root, "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", "plan",
                                      "--project-root", str(root), "--framework-root", str(fw))
         self.assertEqual(0, prep_plan.returncode, prep_plan.stdout + prep_plan.stderr)
+        mid_scope = json.loads((unit / "execution-scope.json").read_text(encoding="utf-8"))
+        _c_mid_p, f_mid_p = self._read_feature(root, "plan")
+        self.assertEqual(fp, f_mid_p["frozen_scope_fingerprint"])
+        self.assertEqual(frozen_at, mid_scope["frozen_at"])
         cu_bytes = cu_path.read_bytes()
         cu = yaml.safe_load(cu_bytes)
         impl = f"planned:{self.EXPLORED[0]}#HomeRepository.refreshBalance"

@@ -23,12 +23,12 @@ import * as path from 'node:path';
 import { phaseArtifacts } from './contracts.mjs';
 import { activeKnowledge, knowledgeGuide } from './knowledge.mjs';
 import { activation, entryOf, featureKnowledge, knowledgeSource, unitContext } from './knowledge-application.mjs';
-import { knowledgeTask } from './knowledge-task.mjs';
+import { knowledgeTaskData } from './knowledge-task.mjs';
 import { obligationsFromContracts } from './obligations.mjs';
 import { extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { stageNarrative } from './host-chapter.mjs';
 import { ensureMermaid } from '../../skills/story/scripts/core/story/figure-view.mjs';
-import { designStatPoints, externalGapLines, formatGapDetail, planStatRows, planStatTableIssues, pointKey, statDelivery, statDetailMeta } from './stat-points.mjs';
+import { designStatPoints, externalGapLines, formatAcceptanceEntries, formatGapDetail, planStatRows, planStatTableIssues, pointKey, statDelivery, statDetailMeta } from './stat-points.mjs';
 import { COVERED_CHECKS, DETAIL_KEYS, inputRows, reviewInputs } from './review-inputs.mjs';
 import { overlayChecks, summaryStructure } from './verifier-report.mjs';
 
@@ -99,7 +99,7 @@ function obligationTable(projectRoot, feature, knowledge, inputs) {
  * plan：蓝图埋点明细的每个统计点与 plan.md 逐点表里同名的全部结果行并列，对不上的两边各自单列。
  * 设计没给统计设计时如实说缺在哪。
  */
-function statPointTable(projectRoot, feature, inputs, { includeAcceptance = false } = {}) {
+function statPointTable(projectRoot, feature, inputs) {
   const judged = featureKnowledge(projectRoot, feature, inputs.contracts);
   const design = designStatPoints(judged);
   const unresolvedHead = design.problems.length ? ['**埋点归属解析失败（阻塞，不能当作无埋点义务跳过）**：', ...design.problems.map(p => `- ${p}`), ''] : [];
@@ -113,15 +113,15 @@ function statPointTable(projectRoot, feature, inputs, { includeAcceptance = fals
   if (design.state === 'empty') {
     return [...unresolvedHead,
       '**落在本施工单位的埋点明细无「统计点」表（机械层未签通过、未按词句豁免，须独立审查核实适用性）**：核本端观察什么、谁能结算、哪些部分尚未定——若确属外部结算且本端无上报动作，核归属方、条件与未决边界是否与蓝图一致；若本端实际须上报而漏写点位表，判 FAIL 并指回设计负责方补齐。',
-      '', ...statDelivery(judged, inputs.contracts, inputs.acceptance, { includeAcceptance })];
+      '', ...statDelivery(judged, inputs.contracts)];
   }
   const narrative = stageNarrative(inputs, 'plan.md');
   if (narrative.state !== 'ready') {
     const head = narrative.state === 'unknown' ? `**原生输出事实未取得（${narrative.reason}）**：不能按无 \`plan.md\` 豁免，须先取得有效的 \`required_outputs\` 并补核逐点表或契约说明。`
       : narrative.state === 'missing' ? `**原生 \`required_outputs\` 要求交付 \`${narrative.path}\`，但文件缺失**：不能按无 \`plan.md\` 豁免；补齐 \`${narrative.path}\` 及其逐点表后再审。`
         : '原生 `required_outputs` 未要求生成 `plan.md`（即使磁盘残留旧 `plan/plan.md` 也不读入）：这一次没有 plan.md：逐点核每个统计点在契约方法说明与验收里有没有写出适用结果与验证方式，缺哪个点名哪个。';
-    return [...unresolvedHead, ...(narrative.state === 'not_required' ? [...statDelivery(judged, inputs.contracts, inputs.acceptance, { includeAcceptance }), '', head]
-      : [head, '', ...statDelivery(judged, inputs.contracts, inputs.acceptance, { includeAcceptance })])];
+    return [...unresolvedHead, ...(narrative.state === 'not_required' ? [...statDelivery(judged, inputs.contracts), '', head]
+      : [head, '', ...statDelivery(judged, inputs.contracts)])];
   }
   const planText = narrative.text;
   const extra = [], tableIssues = planStatTableIssues(planText, extra);
@@ -181,12 +181,15 @@ function allChecksFragment(checks) {
  * 审查者的知识任务：与作者动笔前取的是同一个加载器，受众换成审查者。
  * 取不到时写明缺口与责任，审查按未验证处理依赖知识的部分。
  */
-function reviewerKnowledge(ctx) {
+function reviewerKnowledgeData(ctx) {
   try {
-    return knowledgeTask(ctx.projectRoot, { action: ctx.phase, audience: 'reviewer', feature: ctx.feature });
+    return { ok: true, ...knowledgeTaskData(ctx.projectRoot, { action: ctx.phase, audience: 'reviewer', feature: ctx.feature }) };
   } catch (e) {
-    return ['## 知识任务（取不到）', '', String(e?.message ?? e),
-      '', '依赖知识的判断写未验证，并在结论里点名上面的缺口。'].join('\n');
+    return {
+      ok: false,
+      hasAcceptance: false,
+      text: ['## 知识任务（取不到）', '', String(e?.message ?? e), '', '依赖知识的判断写未验证，并在结论里点名上面的缺口。'].join('\n'),
+    };
   }
 }
 
@@ -234,9 +237,10 @@ export default async function preVerifier(ctx) {
   // 走局部明细合同的判据（Plan 的义务审查）：必审集合只取一次，审查请求里的知识任务正文就是建表用的那一份
   const covered = checkIds.filter(c => COVERED_CHECKS[c]).map(id => [id, reviewInputs(ctx.projectRoot, ctx.feature, COVERED_CHECKS[id])]);
   const shared = covered.map(([, basis]) => basis.knowledgeTask).find(Boolean);
-  const taskText = shared ? shared.text : reviewerKnowledge(ctx);
-  const taskOk = !taskText.startsWith('## 知识任务（取不到）');
-  const hasAcceptanceInTask = taskOk && taskText.includes('验收条目（完整字段）：');
+  const task = shared ? { ok: true, ...shared } : reviewerKnowledgeData(ctx);
+  const taskText = task.text;
+  const taskOk = task.ok === true;
+  const hasAcceptanceInTask = task.hasAcceptance === true;
   fragments.push(taskText);
   for (const [id, basis] of covered) {
     fragments.push([`## \`${id}\` 的必审输入（报告的 examined_inputs 按这张表逐项声明）`, '', ...inputRows(basis), '',
@@ -269,7 +273,11 @@ export default async function preVerifier(ctx) {
     ...table,
     '',
     ...(phase === 'plan' ? [
-      '埋点逐统计点并列（按统计点名对齐）：', '', ...statPointTable(ctx.projectRoot, ctx.feature, inputs, { includeAcceptance: !hasAcceptanceInTask }), '',
+      '埋点逐统计点并列（按统计点名对齐）：', '', ...statPointTable(ctx.projectRoot, ctx.feature, inputs), '',
+      ...(!hasAcceptanceInTask && inputs.acceptance ? (() => {
+        const cases = formatAcceptanceEntries(inputs.acceptance);
+        return ['验收条目（完整字段）：', ...(cases.length ? cases : ['- （没有验收条目）']), ''];
+      })() : []),
       knowledge?.facts.length ? '要用到的已有能力、字段与取值规则，按上面列出的项目事实核。'
         : '激活清单里没有项目事实：取值不对照项目规则核，只核与知识无关的几件事。', ''] : []),
     '**项目知识核对重点**（登记齐不齐、编号在不在册由机械层核过；通用阶段质量与总 verdict 由原生规则裁定）：',

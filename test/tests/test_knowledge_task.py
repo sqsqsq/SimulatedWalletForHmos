@@ -579,16 +579,20 @@ class OnAFrozenScopeReadTests(UsageStarts, StagePreparation, SpecCase):
         pass
 
     def test_the_blueprint_derivation_is_what_the_resolver_selects_before_local_inputs_exist(self) -> None:
-        """冻结后直接消费原生解析的输入：无本地输入时走 derive，且 spec/plan 作者任务均不再提示冻结前准备。"""
+        """冻结后直接消费原生解析的输入：spec 不再提示冻结前准备；plan 在尚未物化契约时给出同冻物化指引且不重冻。"""
         code, out = self.feature("plan")
         self.assertEqual((0, "ok", "frozen", "derive"),
                          (code, out["status"], out["scope"], out["inputs"]["contracts"]["binding"]["source"]["kind"]), out)
         for action in ("spec", "plan"):
             task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", action, "--audience", "author")
             self.assertEqual(0, task.returncode, task.stderr)
-            self.assertNotIn(self.HINT, task.stdout)
-            if action == "plan":
+            self.assertNotIn("冻结之前先物化", task.stdout)
+            if action == "spec":
+                self.assertNotIn(self.HINT, task.stdout)
+            else:
                 self.assertIn("derive.blueprint-contracts", task.stdout)
+                self.assertIn(f"{self.HINT} {CU} --phase plan", task.stdout)
+                self.assertIn("不改冻结输入、不重冻", task.stdout)
                 self.assertIn("施工单位 `balance-refresh`", task.stdout)
                 self.assertIn("wallet-main-module", task.stdout)
                 self.assertIn("hooks/plan/author.md", task.stdout)
