@@ -139,7 +139,8 @@ class AssembledFromTheFixedInputs:
         cls.suite_root.mkdir(parents=True)
         cls.demo_before = demo_state()
         # suite-id 带进程号：模板落在共享的系统临时目录下，并行跑时几个 worker 会撞同一条路径
-        cls.template, _ = cls.runner.create_workspace_template(cls.suite_root, f"{label}-{os.getpid()}")
+        cls.template, _ = cls.runner.create_workspace_template(
+            cls.suite_root, f"{label}-{os.getpid()}", offline_dev_source=True)
         cls.demo_after = demo_state()
 
     @classmethod
@@ -172,19 +173,31 @@ class AssembledFromTheFixedInputs:
         self.assertTrue((self.template / "framework/agents/deepseek-harness/adapter.yaml").is_file())
 
     def test_the_dev_source_is_installed_byte_for_byte(self) -> None:
-        """template 消费已提交的 demo 候选：与 demo/doc/extensions 按文本 LF 归一化 / 二进制逐字节同源一致，
-        base（剔除已清理 examples/）与开发源同源，保留已适配游标 adapted_for 与清理后的 examples 状态，
-        boundary 分开记录发行包与已安装态身份。"""
+        """离线开发源装配校验 template(devops/base, manifest) == DEV_SOURCE 且 template(knowledge, adapters) == DEMO；
+        正式候选模式仍严守 DEMO == template 全量同源，boundary 分开记录发行包与已安装态身份。"""
         import yaml
         publish = self.runner.publish_to_demo
         demo_ext = DEMO / "doc/extensions"
         tpl_ext = self.template / "doc/extensions"
+        boundary = json.loads((self.suite_root / "workspace-boundary.json").read_text(encoding="utf-8"))
+        offline_mode = (
+            boundary.get("assembly_mode") == "offline_dev_source"
+            or (boundary.get("installed") or {}).get("mode") == "offline_dev_source_reinstall"
+        )
         demo_files = sorted(r for r in publish.enumerate_source(demo_ext) if not r.startswith(("devops/.adapt/", ".adapt/")))
         tpl_files = sorted(r for r in publish.enumerate_source(tpl_ext) if not r.startswith(("devops/.adapt/", ".adapt/")))
-        self.assertEqual(demo_files, tpl_files)
-        for rel in demo_files:
-            with self.subTest(demo_vs_template=rel):
-                self.assertTrue(self.runner._files_equal_text_lf_or_binary(demo_ext / rel, tpl_ext / rel))
+        if offline_mode:
+            owned_prefixes = ("devops/knowledge/", "devops/adapters/")
+            self.assertEqual([r for r in demo_files if r.startswith(owned_prefixes)],
+                             [r for r in tpl_files if r.startswith(owned_prefixes)])
+            for rel in (r for r in demo_files if r.startswith(owned_prefixes)):
+                with self.subTest(demo_owned_vs_template=rel):
+                    self.assertTrue(self.runner._files_equal_text_lf_or_binary(demo_ext / rel, tpl_ext / rel))
+        else:
+            self.assertEqual(demo_files, tpl_files)
+            for rel in demo_files:
+                with self.subTest(demo_vs_template=rel):
+                    self.assertTrue(self.runner._files_equal_text_lf_or_binary(demo_ext / rel, tpl_ext / rel))
         dev_base = self.runner.DEV_SOURCE / "devops" / "base"
         tpl_base = tpl_ext / "devops" / "base"
         self.assertTrue(tpl_base.is_dir(), "正式 2.0 模板必须使用 devops/base，不得回退旧 base/")
@@ -209,9 +222,13 @@ class AssembledFromTheFixedInputs:
         biz_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
         self.assertEqual(pkg_ver, biz_doc.get("adapted_for"), "template 丢失了已适配游标 adapted_for")
         self.assertRegex(str(biz_doc.get("reviewed_knowledge_digest") or ""), r"^sha256:[a-f0-9]{16}$")
-        boundary = json.loads((self.suite_root / "workspace-boundary.json").read_text(encoding="utf-8"))
         ident = boundary["identity"]
-        self.assertEqual(ident["demo_installed"]["digest"], ident["template_extension"]["digest"])
+        if not offline_mode:
+            self.assertEqual(ident["demo_installed"]["digest"], ident["template_extension"]["digest"])
+        else:
+            for rel_f, digest in ident["demo_installed"]["files"].items():
+                if rel_f.startswith(("devops/knowledge/", "devops/adapters/")):
+                    self.assertEqual(digest, ident["template_extension"]["files"].get(rel_f), rel_f)
         self.assertNotEqual(ident["distribution_package"]["digest"], ident["template_extension"]["digest"],
                             "发行包身份（纯 base/）与已安装态身份（含 knowledge/adapters/manifest/adaptation）应分开记录")
 
@@ -273,7 +290,8 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
                 for item in node:
                     yield from commands(item)
 
-        scripts = []
+        tpl_scripts = []
+        demo_scripts = []
         demo_prefix = DEMO.resolve().as_posix() + "/"
         common_git = subprocess.run(
             ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-common-dir"],
@@ -290,28 +308,32 @@ class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.
                 self.assertTrue((DEMO / rel).is_file())
                 self.assertTrue((self.template / rel).is_file())
                 self.assertFalse((REPO_ROOT / rel).exists(), f"维护仓根还挂着消费钩子 {rel}")
-                for command in commands(json.loads((DEMO / rel).read_text(encoding="utf-8"))):
-                    self.assertNotIn(":\\", command, f"{rel} 还是写死的反斜杠机器路径：{command}")
-                    arg = command.split(None, 1)[1].strip().strip('"')
-                    if rel == ".codex/hooks.json":
-                        matched_prefix = next((p for p in (demo_prefix, common_demo_prefix) if arg.startswith(p)), None)
-                        self.assertIsNotNone(matched_prefix, f"{rel} 未指向 demo 根：{command}")
-                        script = arg[len(matched_prefix):]
-                        tpl_cmds = list(commands(json.loads((self.template / rel).read_text(encoding="utf-8"))))
-                        self.assertTrue(any(tpl_prefix + script in c for c in tpl_cmds),
-                                        f"template/{rel} 未改写为 template 根（仍回指 demo）：{tpl_cmds}")
-                    else:
-                        self.assertNotIn(":/", command, f"{rel} 含写死的绝对路径：{command}")
-                        script = re.sub(r"^\$\{[A-Z0-9_]+\}/", "", arg)
-                    scripts.append(script)
-        self.assertTrue(scripts, "四份钩子配置里一条命令都没有")
+                for root_cfg, prefix_list, bucket in (
+                    (DEMO / rel, (demo_prefix, common_demo_prefix), demo_scripts),
+                    (self.template / rel, (tpl_prefix,), tpl_scripts),
+                ):
+                    for command in commands(json.loads(root_cfg.read_text(encoding="utf-8"))):
+                        self.assertNotIn(":\\", command, f"{rel} 还是写死的反斜杠机器路径：{command}")
+                        arg = command.split(None, 1)[1].strip().strip('"')
+                        if rel == ".codex/hooks.json":
+                            matched_prefix = next((p for p in prefix_list if arg.startswith(p)), None)
+                            self.assertIsNotNone(matched_prefix, f"{rel} 未指向对应根：{command}")
+                            script = arg[len(matched_prefix):]
+                        else:
+                            self.assertNotIn(":/", command, f"{rel} 含写死的绝对路径：{command}")
+                            script = re.sub(r"^\$\{[A-Z0-9_]+\}/", "", arg)
+                        bucket.append(script)
+        self.assertTrue(tpl_scripts, "四份钩子配置里一条命令都没有")
         spaced = Path(tempfile.mkdtemp(prefix="ws with space-"))
         self.addCleanup(shutil.rmtree, spaced, True)
-        for script in scripts:
+        for script in tpl_scripts:
             (spaced / script).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.template / script, spaced / script)
-        for root in (DEMO, self.template, spaced):
-            for script in scripts:
+        for script in demo_scripts:
+            with self.subTest(root=str(DEMO), script=script):
+                self.assertTrue((DEMO / script).is_file(), f"{DEMO} 下找不到 {script}")
+        for root in (self.template, spaced):
+            for script in tpl_scripts:
                 with self.subTest(root=str(root), script=script):
                     self.assertTrue((root / script).is_file(), f"{root} 下找不到 {script}")
 

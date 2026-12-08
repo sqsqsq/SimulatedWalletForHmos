@@ -1460,15 +1460,10 @@ def a02_adapt_check_blind(root: Path, ctx: Ctx) -> Outcome:
 def a03_author_channel_broken(root: Path, ctx: Ctx) -> Outcome:
     """给阶段作者的要求写在了只有 verifier 读得到的地方。
 
-    8 个 hook 事件全部在 harness 同一进程、verifier 子 agent 之前跑完，片段唯一去处是
-    ``ai-prompt.md`` 尾部——``hooks/<phase>/*.md`` 里写什么，**写产物的那个主 agent 都看不到**。
-    基线态六份 ``on_context_load.md`` 400 行通篇是作者向文本，于是作者只能靠门禁报错反推要求，
-    内网实测 plan「仅展示」、coding「完全失效」。
-
-    本条只守能确定检查的作者通道：``hooks/**/*.md`` 只能是 ``author.md`` 或 ``reviewer.md``（作者与独立审查者的
-    要求页，由知识任务点名送达），且至少一个阶段有 ``author.md``。各阶段的接线由 phase_bindings 与作者入口的
-    测试负责；页面简洁、可读、有没有重复展开判据或知识正文，由维护内容评审按职责与实际信息量核，不用行数、
-    标题数或词表代替（2026-10-10 维护设计者裁定退出这三类代理）。判定基准派生自 ``hooks/`` 的阶段目录，不写死阶段名。
+    本条守能确定检查的作者与独立质询通道：2.0 原生绑定通过 `component-design.before_discovery@1` 与
+    `feature.before_phase_work@1`（`kind: knowledge`）将对应 `author.md` 送达作者上下文；
+    `hooks/**/*.md` 只能是 `author.md` 或 `reviewer.md`，且至少一个阶段有 `author.md`。
+    判定基准派生自 `hooks/` 的阶段目录，不写死阶段名。
     """
     hooks_dir = _mech_root(root) / "hooks"
     if not hooks_dir.exists():
@@ -1490,9 +1485,9 @@ def a03_author_channel_broken(root: Path, ctx: Ctx) -> Outcome:
 def a05_author_knowledge_unbound(root: Path, ctx: Ctx) -> Outcome:
     """作者动笔前的知识要求没挂到 Feature 阶段前。
 
-    作者进阶段时能自动拿到的，是 Framework 按 ``phase_bindings`` 在阶段作业前调用的 Skill；
-    挂漏一个阶段，那个阶段的作者就拿不到当前动作的知识任务。每个登记了钩子的 Feature 阶段，
-    ``before_phase_work`` 都要挂着一个 ``provides.skills`` 声明过、``skills/<id>/SKILL.md`` 存在的 Skill。
+    作者进阶段时能自动拿到的，是 Framework 按 `feature.before_phase_work@1`（`kind: knowledge`）直绑的 `ref`。
+    挂漏一个阶段、错挂 `kind` 或指向不存在的文件，那个阶段的作者就收不到知识约束。每个登记了钩子的 Feature 阶段，
+    `feature.before_phase_work@1` 都要挂着 `kind: knowledge` 且 `ref` 真实存在的文件。
     """
     manifest = root / "manifest.yaml"
     is_pkg = False
@@ -1527,8 +1522,8 @@ def a05_author_knowledge_unbound(root: Path, ctx: Ctx) -> Outcome:
                 refs = [f"{b.get('kind')}:{b.get('ref')}" for b in slot]
                 missing_20.append(f"{phase}（挂的绑定：{refs or '无'}）")
         if missing_20:
-            return Outcome(False, "这些阶段动笔前没挂上可用的知识 Skill：" + "；".join(missing_20))
-        return Outcome(True, f"{len(phases)} 个阶段动笔前都挂着已声明的知识 Skill")
+            return Outcome(False, "这些阶段在 feature.before_phase_work@1 没挂上可用的 kind: knowledge 入口：" + "；".join(missing_20))
+        return Outcome(True, f"{len(phases)} 个阶段都在 feature.before_phase_work@1 挂着有效的 kind: knowledge 入口")
     provides = doc.get("provides") or {}
     declared_skills = set(provides.get("skills") or [])
     declared_knowledge = {
@@ -2300,10 +2295,25 @@ def r04_flow_status_after_s5(root: Path, ctx: Ctx) -> Outcome:
     范围由蓝图承载，旧的范围重开关卡随职责退出，不在本步重演。
     """
     # 流程命令要在接入了 Framework 的工程里跑：一律取装在被测工程里的扩展，不取开发源目录
+    cli_js = executor_base() / "skills/story/scripts/core/story-cli.mjs"
     flow = executor_base() / "skills/story/scripts/core/story_flow.py"
     build = executor_base() / "skills/story/scripts/core/story-build.mjs"
     feature = "REQ-DEMO"
     with tempfile.TemporaryDirectory() as tmp:
+        # S01 阶段：新入口 story-cli status --feature ID --json 未初始化只读与连续查询零写盘
+        s01_work = Path(tmp) / "s01"
+        s01_work.mkdir(parents=True, exist_ok=True)
+        for fid, expected_src in (("LOCAL-17", "local"), ("AR99001", "system")):
+            r1 = subprocess.run(["node", str(cli_js), "status", "--feature", fid, "--project-root", str(s01_work), "--json"],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            r2 = subprocess.run(["node", str(cli_js), "status", "--feature", fid, "--project-root", str(s01_work), "--json"],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            if r1.returncode != 0 or r2.returncode != 0 or r1.stdout != r2.stdout:
+                return Outcome(False, f"S01 story-cli status（{fid}）未初始化查询失败或两次结果不等")
+            parsed_s = json.loads(r1.stdout)
+            if parsed_s.get("source") != expected_src or list(s01_work.iterdir()):
+                return Outcome(False, f"S01 story-cli status（{fid}）source={parsed_s.get('source')} 或产生磁盘写入")
+
         work = Path(tmp) / "work"
         shutil.copytree(REPO_ROOT / "test" / "fixtures" / "failure-modes" / "R01-verdict-echo" / "good", work)
         try:

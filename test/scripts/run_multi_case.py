@@ -444,12 +444,148 @@ def _files_equal_text_lf_or_binary(a: Path, b: Path) -> bool:
         return False
 
 
-def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[str, Any]:
-    """核验 template 消费的是已提交且与开发源同源的 2.0 demo 候选（拒绝旧布局、新旧混搭及缺身份件回退合成安装）。
+def _compare_tree_subset(src_root: Path, dst_root: Path, prefixes: tuple[str, ...]) -> None:
+    """按文本 LF 归一化 / 二进制精确比对两棵树指定前缀下的全部文件，不一致即终止。"""
+    src_files = {r for r in publish_to_demo.enumerate_source(src_root) if r.startswith(prefixes)}
+    dst_files = {r for r in publish_to_demo.enumerate_source(dst_root) if r.startswith(prefixes)}
+    if src_files != dst_files:
+        raise SystemExit(
+            f"[multi] 离线模板目标自有目录 {prefixes} 与源不一致："
+            f"多出 {sorted(dst_files - src_files)[:5]}、缺少 {sorted(src_files - dst_files)[:5]}"
+        )
+    diff = [r for r in sorted(src_files) if not _files_equal_text_lf_or_binary(src_root / r, dst_root / r)]
+    if diff:
+        raise SystemExit(f"[multi] 离线模板目标自有内容与源不同：{diff[:5]}")
 
-    仅在显式非严格模式（或非仓内正式 demo 的单测合成夹具如 fake_demo）保留原安装回退。
-    """
-    strict_mode = _is_formal_repo_demo() if strict is None else strict
+
+def _offline_reinstall_dev_source(template: Path, demo_ext: Path, dev_pkg_file: Path, dev_base: Path) -> dict[str, Any]:
+    """离线测试专用的开发源原生重装：保全 knowledge/ 与 adapters/ 及自定选择，卸载旧 devops 后重装开发源并复原。"""
+    installed = template / "doc" / "extensions"
+    host_file = installed / "manifest.yaml"
+    host_doc = yaml.safe_load(host_file.read_text(encoding="utf-8")) or {}
+    orig_devops = (host_doc.get("plugins") or {}).get("devops") or {}
+    orig_enabled = orig_devops.get("enabled", True)
+    orig_bindings = dict(orig_devops.get("bindings") or {})
+    orig_overrides = dict(orig_devops.get("binding_overrides") or {})
+
+    tpl_harness = template / "framework" / "harness"
+    ts_reg = str(tpl_harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+    clean_env = _clean_subprocess_env(ceiling=template.parent, drop_node_options=True)
+
+    uninst = subprocess.run(
+        ["node", "-r", ts_reg, "scripts/extension.ts", "uninstall", "devops", "--project-root", str(template), "--json"],
+        cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if uninst.returncode != 0:
+        raise SystemExit(f"[multi] 离线重装卸载旧 devops 失败（退出 {uninst.returncode}）：{(uninst.stdout + uninst.stderr).strip()[:600]}")
+
+    devops_dir = installed / "devops"
+    backup_dir = template.parent / f".offline-devops-bak-{uuid.uuid4().hex[:8]}"
+    pkg_rel_set = set(publish_to_demo.enumerate_source(DEV_SOURCE / "devops"))
+    try:
+        if devops_dir.exists():
+            shutil.move(str(devops_dir), str(backup_dir))
+        res = publish_to_demo.install_extension(DEV_SOURCE, template)
+        if res.status != "installed" or res.problems:
+            raise SystemExit(f"[multi] 离线原生重装开发源失败（{res.status}）：{'；'.join(res.problems[:5])}")
+        for owned in ("knowledge", "adapters"):
+            src_owned = backup_dir / owned
+            if not src_owned.is_dir():
+                continue
+            for rel_f in publish_to_demo.enumerate_source(src_owned):
+                pkg_rel = f"{owned}/{rel_f}"
+                if pkg_rel in pkg_rel_set:
+                    raise SystemExit(f"[multi] 离线恢复目标自有文件与发行包路径冲突：{pkg_rel}")
+                dst_f = devops_dir / owned / rel_f
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_owned / rel_f, dst_f)
+    finally:
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+    new_pkg = yaml.safe_load((devops_dir / "manifest.yaml").read_text(encoding="utf-8")) or {}
+    new_bindings = new_pkg.get("bindings") or {}
+    for b_id, ov in orig_overrides.items():
+        if b_id in new_bindings and isinstance(ov, dict) and ov.get("at"):
+            cmd = ["node", "-r", ts_reg, "scripts/extension.ts", "enable", "devops", b_id,
+                   "--at", str(ov["at"]), "--project-root", str(template), "--json"]
+            if ov.get("phase"):
+                cmd.extend(["--phase", str(ov["phase"])])
+            r_ov = subprocess.run(cmd, cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if r_ov.returncode != 0:
+                raise SystemExit(f"[multi] 离线恢复绑定覆盖 {b_id} 失败：{(r_ov.stdout + r_ov.stderr).strip()[:400]}")
+    for b_id, b_val in orig_bindings.items():
+        if b_id in new_bindings and b_val is False:
+            r_dis = subprocess.run(
+                ["node", "-r", ts_reg, "scripts/extension.ts", "disable", "devops", b_id,
+                 "--project-root", str(template), "--json"],
+                cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            if r_dis.returncode != 0:
+                raise SystemExit(f"[multi] 离线恢复停用绑定 {b_id} 失败：{(r_dis.stdout + r_dis.stderr).strip()[:400]}")
+    if orig_enabled is False:
+        r_off = subprocess.run(
+            ["node", "-r", ts_reg, "scripts/extension.ts", "disable", "devops", "--project-root", str(template), "--json"],
+            cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if r_off.returncode != 0:
+            raise SystemExit(f"[multi] 离线恢复停用插件失败：{(r_off.stdout + r_off.stderr).strip()[:400]}")
+
+    tpl_base = devops_dir / "base"
+    pkg_file = devops_dir / "manifest.yaml"
+    if not _files_equal_text_lf_or_binary(dev_pkg_file, pkg_file):
+        raise SystemExit("[multi] 离线重装后 template devops/manifest.yaml 与开发源不同源")
+    _compare_tree_subset(DEV_SOURCE / "devops", devops_dir, ("base/",))
+    _compare_tree_subset(demo_ext / "devops", devops_dir, ("knowledge/", "adapters/"))
+
+    ps_tpl = subprocess.run(
+        ["node", "-r", ts_reg, "scripts/extension.ts", "prepare-skill", "--plugin", "devops", "--skill", "story",
+         "--project-root", str(template), "--json"],
+        cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if ps_tpl.returncode != 0:
+        raise SystemExit(f"[multi] 离线重装后 prepare-skill 失败（退出 {ps_tpl.returncode}）：{(ps_tpl.stdout + ps_tpl.stderr).strip()[:600]}")
+    tpl_entries = tpl_base / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
+    chk_tpl = subprocess.run(["node", str(tpl_entries), "--project-root", str(template), "--action", "check"],
+                             cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if chk_tpl.returncode != 0:
+        raise SystemExit(f"[multi] 离线重装后 entries --action check 失败（退出 {chk_tpl.returncode}）：{(chk_tpl.stdout + chk_tpl.stderr).strip()[:600]}")
+    tpl_scan = tpl_base / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+    st_tpl = subprocess.run(["node", str(tpl_scan), "--status", "--target", str(template)],
+                            cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if st_tpl.returncode not in (0, 1) or not st_tpl.stdout.strip().startswith("{"):
+        raise SystemExit(f"[multi] 离线重装后 adapt-scan --status 异常：{(st_tpl.stdout + st_tpl.stderr).strip()[:600]}")
+    st_tpl_doc = json.loads(st_tpl.stdout)
+    if st_tpl_doc.get("error"):
+        raise SystemExit(f"[multi] 离线重装后 adapt-scan --status 报错：{st_tpl_doc.get('error')}")
+
+    demo_files = {r for r in publish_to_demo.enumerate_source(demo_ext) if not r.startswith(("devops/.adapt/", ".adapt/"))}
+    tpl_files = {r for r in publish_to_demo.enumerate_source(installed) if not r.startswith(("devops/.adapt/", ".adapt/"))}
+    demo_equal = (demo_files == tpl_files and all(_files_equal_text_lf_or_binary(demo_ext / r, installed / r) for r in demo_files))
+    st_target = st_tpl_doc.get("target") or {}
+    pkg_version = str(new_pkg.get("version") or "")
+    return {
+        "mode": "offline_dev_source_reinstall",
+        "status": "installed_offline_dev_source",
+        "source_version": pkg_version,
+        "adapted_for": str(st_target.get("adapted_for") or ""),
+        "reviewed_knowledge_digest": str(st_target.get("reviewed_knowledge_digest") or ""),
+        "adaptation_complete": bool(st_tpl_doc.get("adaptation_complete") is True),
+        "pending_reasons": list(st_tpl_doc.get("pending_reasons") or []),
+        "comparison_mode": "text_lf_normalized_binary_exact",
+        "base_examples_cleaned": True, "base_examples_absent": True,
+        "demo_template_equal": demo_equal,
+        "base_matches_dev_source": True,
+        "target_owned_matches_demo": True,
+        "install_receipt": res.install_receipt,
+    }
+
+
+def install_dev_source(template: Path, *, strict: bool | None = None, offline_dev_source: bool = False) -> dict[str, Any]:
+    """核验 template 消费的是已提交且与开发源同源的 2.0 demo 候选（正式模式），或在显式离线开发源模式下走原生重装。"""
+    if offline_dev_source and strict is True:
+        raise SystemExit("[multi] 正式严格模式禁止启用 offline_dev_source")
+    strict_mode = False if offline_dev_source else (_is_formal_repo_demo() if strict is None else strict)
     installed = template / "doc" / "extensions"
     demo_ext = DEMO_ROOT / "doc" / "extensions"
     host_file = installed / "manifest.yaml"
@@ -488,6 +624,8 @@ def install_dev_source(template: Path, *, strict: bool | None = None) -> dict[st
     dev_base = DEV_SOURCE / "devops" / "base"
     if not dev_pkg_file.is_file() or not dev_base.is_dir():
         raise SystemExit(f"[multi] 开发源缺少 2.0 插件 manifest.yaml 或 devops/base：{DEV_SOURCE}")
+    if offline_dev_source and not strict_mode:
+        return _offline_reinstall_dev_source(template, demo_ext, dev_pkg_file, dev_base)
     if not _files_equal_text_lf_or_binary(dev_pkg_file, pkg_file):
         raise SystemExit("[multi] demo/template 的 devops/manifest.yaml 与开发源不同源（禁止静默替换，先同步 demo）")
     pkg_version = str((yaml.safe_load(pkg_file.read_text(encoding="utf-8")) or {}).get("version") or "")
@@ -885,7 +1023,7 @@ def _allocate_neutral_workspace(*, exclude_parents: set[Path] = frozenset()) -> 
     raise SystemExit("[multi] 无法分配互不共父的短随机全中性工作区路径")
 
 
-def create_workspace_template(suite_root: Path, suite_id: str) -> tuple[Path, Path]:
+def create_workspace_template(suite_root: Path, suite_id: str, *, offline_dev_source: bool = False) -> tuple[Path, Path]:
     """建一份短路径全中性的工作区模板：demo 消费工程减去运行态，换上被测 Framework，再装上当前开发源。
 
     顺序固定：核 demo（结构正确、git 干净）→ 分配短随机中性目录 → 复制 → 换被测 Framework 并原生物化 → 装开发源 → 核同源 →
@@ -918,11 +1056,12 @@ def create_workspace_template(suite_root: Path, suite_id: str) -> tuple[Path, Pa
         if rewritten != raw_hooks:
             codex_hooks.write_bytes(rewritten.encode("utf-8"))
     framework = install_framework_under_test(template)
-    installed = install_dev_source(template)
+    installed = install_dev_source(template, offline_dev_source=offline_dev_source)
     if demo_check() != demo_head:
         raise SystemExit("[multi] 装配前后 demo 的提交变了：装配只应写 template，先查清是谁动了 demo")
     write_json(suite_root / "workspace-boundary.json", {
         "schema_version": 4,
+        "assembly_mode": "offline_dev_source" if offline_dev_source else "formal_demo_candidate",
         "demo": {"head": demo_head, "source_mode": "pinned_git_tree_plus_explicit_runtime_deps"},
         "local_runtime_deps_allowlist": {
             "dirs": list(WORKSPACE_LOCAL_RUNTIME_DEP_DIRS),

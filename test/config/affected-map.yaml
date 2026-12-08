@@ -167,6 +167,8 @@ rules:
   - id: flow-materials-and-update
     description: "流程契约、材料导入/轮次/会议、范围合并、update 与阶段收尾说明"
     paths:
+      - "extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/next-driver.mjs"
       - "extensions/devops/base/skills/story/scripts/core/flow/"
       - "extensions/devops/base/skills/story/scripts/core/materials/"
       - "extensions/devops/base/skills/story/scripts/core/story_flow.py"
@@ -178,6 +180,7 @@ rules:
       - "extensions/devops/base/skills/story/reference/evidence-rules.md"
       - "extensions/devops/base/skills/story/templates/"
     tests:
+      - test_s01_cli_and_adaptation.py
       - test_material_rounds.py
       - test_material_delivery.py
       - test_meeting_material.py

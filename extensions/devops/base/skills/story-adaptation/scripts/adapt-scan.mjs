@@ -22,7 +22,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inspectDevopsExtension } from './entries.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 import { BIZ_KNOWLEDGE_MANIFEST, comparePackageVersions, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
-import { shellArg } from '../../story/scripts/core/story/context.mjs';
+
+const shellArg = s => (process.platform === 'win32'
+  ? `"${String(s).replace(/"/g, '\\"')}"`
+  : `'${String(s).replace(/'/g, "'\\''")}'`);
 
 const MODES = ['--apply', '--check', '--mark-adapted', '--status'];
 const RETIRED_FLAGS = ['--prepare-init', '--check-base', '--source-base', '--package'];

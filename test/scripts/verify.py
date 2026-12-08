@@ -379,7 +379,8 @@ class Shared:
             import run_multi_case  # noqa: PLC0415
 
             before = demo_state()
-            template, workspace = run_multi_case.create_workspace_template(log_dir, f"verify-{log_dir.name}")
+            template, workspace = run_multi_case.create_workspace_template(
+                log_dir, f"verify-{log_dir.name}", offline_dev_source=True)
             (log_dir / "assembly-demo.json").write_text(json.dumps({"before": before, "after": demo_state()},
                                                                    ensure_ascii=False), encoding="utf-8")
             self.cleanup.append(workspace)

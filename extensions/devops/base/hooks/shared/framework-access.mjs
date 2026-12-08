@@ -132,7 +132,7 @@ function storyGaps(blueprint, issues) {
   }
   const q = blueprint?.review_summary?.questioning;
   if (q?.status !== 'complete') {
-    gaps.push('尚未完成原生蓝图独立质询（review_summary.questioning.status 不是 complete）：按 phases/design.md 派发独立质询并登记回复后再成文');
+    gaps.push('尚未完成原生蓝图独立质询（review_summary.questioning.status 不是 complete）：按蓝图独立质询入口派发独立质询并登记回复后再成文');
   }
   for (const it of (Array.isArray(q?.items) ? q.items : []).filter(x => x?.disposition === 'blocker')) {
     gaps.push(`蓝图独立质询存在未清零 blocker（${it.question_id ?? it.scope_ref ?? '未编号'}）：${String(it.answer ?? it.question ?? '存在未清零阻断项').split(/\r?\n/)[0]}`);
@@ -592,7 +592,7 @@ export function resolveFeatureArtifact(projectRoot, feature, name) {
   return { ...resolved, relPath: rel(native.root, resolved.actualPath), canonicalRel: rel(native.root, resolved.canonicalPath) };
 }
 
-/** 需求材料索引：`files` 视图（相对需求目录的路径 → 来源、版本、角色、完整摘要）与来源版本。读不出为 null。 */
+/** 需求材料索引：`files` 视图（相对需求目录的路径 → 来源、版本、角色、完整摘要）与来源版本；兼容 schema=1 新索引。读不出为 null。 */
 function requirementIndex(native, root) {
   let index;
   try {
@@ -600,8 +600,18 @@ function requirementIndex(native, root) {
   } catch {
     return null;
   }
-  if (!Array.isArray(index?.files) || !Array.isArray(index?.sources)) return null;
-  return index;
+  if (Array.isArray(index?.files) && Array.isArray(index?.sources)) return index;
+  if (index?.schema !== 1 || !Array.isArray(index?.items)) return null;
+  const files = [], bySource = new Map();
+  for (const it of index.items) {
+    const sid = String(it?.id ?? it?.source_id ?? ''), ver = Number(it?.version ?? 1), kind = String(it?.kind ?? 'local');
+    const sp = typeof it?.source === 'string' ? it.source : (it?.source?.path ?? ''), dir = it?.dir ?? (sp.includes('/') ? sp.slice(0, sp.lastIndexOf('/')) : null);
+    if (sp && it.sha256) files.push({ path: sp, sha256: it.sha256, role: 'original', source_id: sid, version: ver, kind, dir });
+    if (it?.reading?.path && it?.reading?.sha256) files.push({ path: it.reading.path, sha256: it.reading.sha256, role: 'text', source_id: sid, version: ver, kind, dir });
+    for (const a of (Array.isArray(it?.assets) ? it.assets : [])) if (a?.path && a?.sha256) files.push({ path: a.path, sha256: a.sha256, role: 'image', source_id: sid, version: ver, kind, dir });
+    bySource.set(sid, [...(bySource.get(sid) ?? []), { version: ver, kind, original: sp ? { path: sp, sha256: it.sha256 } : null, readable: it?.reading ?? null }]);
+  }
+  return { ...index, files, sources: [...bySource.entries()].map(([source_id, versions]) => ({ source_id, kind: versions[0]?.kind ?? 'local', versions })) };
 }
 
 /** 一行登记文件换成工程相对路径与 `sha256:<64 位>`。 */
@@ -1014,7 +1024,7 @@ export function readSourceFiles(projectRoot, entries) {
 
 /**
  * 施工单位关联的需求：先按原生身份认出 CU 与它的蓝图，再取蓝图读取结果的 `source_index`。
- * Story 现在是否当前，由 Story 侧按成文登记判（`design-source.mjs` 的 `storyCurrency`）。
+ * Story 现在是否当前，由 Story 侧按成文登记判。
  *
  * @param {{blueprint: object, source_index: object}|null} known 本命令已读到的蓝图与它的来源索引（`readBlueprint` 的同名字段），给了就不再读
  */

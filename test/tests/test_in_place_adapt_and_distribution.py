@@ -220,7 +220,7 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
         self.assertEqual([], data["errors"], f"正式 Framework 拒绝了 2.0 插件：{data['errors']}")
         self.assertEqual(["coding", "plan", "review", "spec", "testing", "ut"], data["overlays"])
         for phase in ("spec", "plan", "coding", "review", "ut", "testing"):
-            self.assertIn("base/skills/story-knowledge/SKILL.md", data["phaseRefs"][phase], f"{phase} 未收到前置知识入口")
+            self.assertIn(f"base/hooks/{phase}/author.md", data["phaseRefs"][phase], f"{phase} 未收到前置知识入口")
 
 
 class _S42LegacyCleanupBase(unittest.TestCase):

@@ -37,6 +37,16 @@ def framework_under_test() -> Path:
     base = Path(tempfile.gettempdir()) / "story-framework-under-test"
     final = base / key
     if (final / "framework" / "RELEASE-MANIFEST.json").is_file():
+        nm = final / "framework" / "harness" / "node_modules"
+        if not (nm / "ts-node").exists():
+            if nm.is_symlink() or _is_junction(nm):
+                os.rmdir(nm)
+            elif nm.exists():
+                shutil.rmtree(nm, ignore_errors=True)
+            try:
+                _link_dir(REPO_ROOT / "demo" / "framework" / "harness" / "node_modules", nm)
+            except FileExistsError:
+                pass
         return final / "framework"
     demo_harness = REPO_ROOT / "demo" / "framework" / "harness"
     pkg = rmc._git_out("cat-file", "blob", f"{cfg['release_commit']}:{cfg['framework_path']}/harness/package.json")

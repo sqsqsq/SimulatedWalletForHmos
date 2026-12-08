@@ -106,7 +106,7 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
         )
         self.assertEqual(25, len(doc["bindings"]))
         for phase in ("spec", "plan", "coding", "review", "ut", "testing"):
-            self.assertEqual("base/skills/story-knowledge/SKILL.md", doc["bindings"][f"{phase}-author-knowledge"]["ref"])
+            self.assertEqual(f"base/hooks/{phase}/author.md", doc["bindings"][f"{phase}-author-knowledge"]["ref"])
 
         import importlib.util  # noqa: E402
         usage_spec = importlib.util.spec_from_file_location(
