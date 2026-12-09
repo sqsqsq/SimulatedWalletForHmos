@@ -346,7 +346,11 @@ class S04ReviewAndPublishTests(unittest.TestCase):
 
         c_fp1, fp1, raw_fp1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig_id, "--creator", "svg-author-1", env=self.env)
         self.assertEqual(0, c_fp1, raw_fp1)
-        self.assertLessEqual(len((self.root / fp1["task"]).read_bytes()), 12 * 1024)
+        fp1_bytes = (self.root / fp1["task"]).read_bytes()
+        self.assertLessEqual(len(fp1_bytes), 12 * 1024)
+        fp1_txt = fp1_bytes.decode("utf-8")
+        self.assertIn("消费请求先核限额再扣款", fp1_txt)
+        self.assertIn("结果未知时按原单号查询终态", fp1_txt)
 
         fig_rep1 = self.root / fp1["report"]
         fig_rep1.parent.mkdir(parents=True, exist_ok=True)

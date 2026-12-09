@@ -350,7 +350,7 @@ function buildTaskCard(paths, s) {
     const nextCmd = s.next.startsWith('review') || s.next.startsWith('publish') ? `${cli} ${s.next} --feature ${id}` : `${cli} ${s.next} --feature ${id}`;
     const goal = s.next === 'project' ? `S4，在已准入蓝图上先生成 ${id} 十章骨架。` : s.next === 'check' ? `S4，直接在 ${paths.featureRel}/AR/story.md 完成全部十章并过正式 check。` : `S4，完成 ${id} 独立审查与正式登记。`;
     return renderCard(goal,
-      [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json`, `${paths.featureRel}/blueprint/component-blueprint.review.md`, `${paths.materialsRel} 与 ${paths.stateRel}`],
+      [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题）`, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, `${paths.materialsRel}（本单采用材料与原型）与 ${paths.stateRel}（有效人答）`],
       [`按十章读者问题写全 ${paths.featureRel}/AR/story.md 并过 \`check\`，可按双判据先建同 ID 增强 SVG；再经 \`review --prepare/--receive\` 完成独审与单图复核后 \`publish --register\`。`],
       '清楚简单的图直接保留 Mermaid，无需写豁免；无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',
       nextCmd);

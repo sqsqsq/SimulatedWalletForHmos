@@ -180,7 +180,13 @@ export function prepareStoryReview(projectRoot, feature, {
       deps: asset.deps, assetProblems: asset.check?.issues ?? [], previousReportRel: prevReceived?.report ?? null,
       pngCandidateRel: fs.existsSync(path.join(id.paths.featureRoot, 'AR', 'figures', `${figureId}.png`)) ? `${id.paths.featureRel}/AR/figures/${figureId}.png` : null,
       diagramLines: asset.diagramLines,
-      neighborLines: id.canonicalText.split(/\r?\n/).slice(Math.max(0, asset.line - 8), asset.line + 2).map((l, i) => `L${Math.max(1, asset.line - 7) + i}: ${l}`),
+      neighborLines: (() => {
+        const lines = id.canonicalText.split(/\r?\n/), bIdx = Math.max(0, asset.line - 1);
+        const relEnd = lines.slice(bIdx).findIndex(l => l.trim() === `<!-- story-figure:${figureId}:end -->`);
+        const eIdx = relEnd >= 0 ? bIdx + relEnd : bIdx;
+        const fmt = (from, to) => lines.slice(from, to).map((l, i) => `L${from + i + 1}: ${l}`);
+        return [...fmt(Math.max(0, bIdx - 6), bIdx), `...（正式图 ${figureId}：L${bIdx + 1}–L${eIdx + 1}）...`, ...fmt(eIdx + 1, eIdx + 7)];
+      })(),
     })
     : storyReviewTaskV1({
       projectRoot: id.paths.root, feature: id.paths.feature, featRel: id.paths.featureRel, textKey: id.textKey,
