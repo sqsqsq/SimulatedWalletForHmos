@@ -332,7 +332,9 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertIn("【当前有效】 `materials-2`", task1_txt)
         self.assertIn("【历史已替换】 `materials-1`", task1_txt)
 
-        # R1.b: Reject --admit before --receive
+        # R1.b: Reject --admit before --receive; --reader task in S3 still routes to blueprint questioning (reuses p1)
+        c_rtask, rtask = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--provider", "offline-test-reviewer-stub-r1")
+        self.assertEqual((0, True, p1["task"]), (c_rtask, rtask.get("reused"), rtask.get("task")), rtask)
         c_no_rec, no_rec = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p1["candidate"])
         self.assertEqual(1, c_no_rec, no_rec)
         self.assertEqual("S3", _run_cli(self.root, "status", "--feature", fid)[1]["stage"])
@@ -413,6 +415,10 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual((0, False), (c_new, p_new.get("reused")), p_new)
         self.assertIn("/r", p_new["task"])
         self.assertTrue((self.root / p2["reply"]).is_file())
+        # Q4: pending blueprint questioning pulls status/next back into S3 & preserves old formal blueprint + projection
+        self.assertEqual("S3", _run_cli(self.root, "status", "--feature", fid)[1]["stage"])
+        self.assertEqual("S3", _run_cli(self.root, "next", "--feature", fid)[1]["stage"])
+        self.assertEqual((new_c_sha, new_p_sha), (_sha(canonical), _sha(proj)))
         # Old task and old accepted invocation MUST both be rejected on new dispatch
         self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p2["task"], "--completion", comp2, "--receipt", rec2, "--provider", "offline-test-reviewer-stub-r2")[0])
         reply_new = self.root / p_new["reply"]

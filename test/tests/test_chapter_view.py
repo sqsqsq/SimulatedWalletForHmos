@@ -517,8 +517,8 @@ class OneRuleOnEveryPath(unittest.TestCase):
 
         contract_rel = "doc/extensions/devops/base/skills/story/contracts/story-chapters.json"
         m_lines = got["mappingOut"].splitlines()
-        self.assertIn(contract_rel, m_lines[0])
-        self.assertIn("各章 guide 确定主载体与是否建表/作图", m_lines[0])
+        self.assertIn("AR/story.md", m_lines[0])
+        self.assertNotIn("story-template.md", m_lines[0])
         self.assertIn(f"章节合同 {contract_rel}", m_lines[1])
 
         for idx, ch in enumerate(contract["chapters"]):

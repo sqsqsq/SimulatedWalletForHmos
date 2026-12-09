@@ -13,72 +13,23 @@
  * 本模块不写盘、不输出 stdout；围栏按 document 的规则认，不另写 Markdown 解析。
  */
 import { readText } from './context.mjs';
-import { designSource } from '../materials.mjs';
 import {
   DIAGRAM_SYNTAXES, fenceRanges, headingPath, nativeAddresses, normalizeHeading, placeholderProblems,
 } from '../story-doc.mjs';
 import { diagramsOf } from '../figures.mjs';
 import { relFromFeature, upstreamDocs } from './sources.mjs';
-import { loadNative } from '../../../../../hooks/shared/framework-access.mjs';
 
 //: 协议必需的二级标题。只认 `## 骨架`；其余二级说明不进结构解析。
 const SKELETON_PART = '骨架';
-//: 形式协议的四个词。它们是协议词，不是业务分类；图种另从 DIAGRAM_SYNTAXES 派生。
-const FORMS = {
-  表格: { kind: 'table' },
-  有序列表: { kind: 'list', ordered: true },
-  无序列表: { kind: 'list', ordered: false },
-  叙述: { kind: 'prose' },
-};
-//: 「形式：图」是任一种图；点名图种时写中文名或 mermaid 首个声明都认，点名了正文就只认那一种。
+const FORMS = { 表格: { kind: 'table' }, 有序列表: { kind: 'list', ordered: true }, 无序列表: { kind: 'list', ordered: false }, 叙述: { kind: 'prose' } };
 const ANY_DIAGRAM = '图';
-//: 附录章在空壳里的那一行：附录各节由合同定，骨架只给作者写的几节记依据；这一行只是说明，删掉也不报缺。
-const APPENDIX_NOTE = '附录的接口、数据、规约与材料取舍由你写：按 `#### 技术契约`、`##### 端云接口` 这样的节写 `- 依据：`，'
-  + '注明蓝图 revision 与原生地址（如 `contract:<id>`、`view:runtime/flow:<id>`、`decision:<id>`）；其余各节由脚本投影';
-//: 列表前缀（- * +）只是排版：一行带不带它，协议上是同一行
 const LISTED = /^[-*+]\s+/;
 const LINE = {
   form: /^形式[:：]\s*(.*)$/,
   recheck: /^待核[:：]\s*(.+)$/, notApplicable: /^不涉及[:：]\s*(.+)$/, retiredDisplay: /^展示标题[:：]\s*(.*)$/,
   carry: /^承接上游图[:：]\s*(.*)$/,
 };
-
-/** 形式清单那句话：四个协议词 + 合同登记的命名表 + 图种，报错与空壳共用一处。 */
-const formWords = (named = {}) => `${[...Object.keys(FORMS), ...Object.keys(named)].join(' / ')} / ${ANY_DIAGRAM}`
-  + `（任一种图），或点名一种：${Object.values(DIAGRAM_SYNTAXES).map(v => v.name).join('、')}`;
-
-/**
- * 轻量映射卡空壳：只按需登记关键小节的载体、可选方案协作视图、上游图承接与蓝图地址映射，
- * 不要求预写全部十章。
- */
-export function writingPlanShell(contract) {
-  const ids = (contract.chapters ?? []).map(c => c.id).join(' / ');
-  return [
-    '# 表达与映射卡', '',
-    `<!-- 按需填写结构与映射（沿合同章序：${ids}），不要求预写全部十章或预写各章叙事：`,
-    `写法：\`#### 标题\` / \`##### 标题\`、\`形式：<${formWords(contract.named_tables)}>\`、`,
-    '`- 承接上游图：<skeleton 列出的图身份，如 SR §5.1 #1>`、`- 依据：<材料位置或蓝图原生地址如 view:runtime/flow:<id> / contract:<id>>`、',
-    '`- 待核：…`（没有就不写）、整章不涉及写 `- 不涉及：<理由>`。',
-    '单向可解析核验：已登记小节须在 AR/story.md 存在且有正文；正文允许有依据地增补未登记子节与表图。方法见 story-write.md 第四节 -->', '',
-    `## ${SKELETON_PART}`, '',
-    '### 04-solution',
-    '#### {{方案协作与责任分工，无需独立成图可整章省略}}',
-    '形式：流程图',
-    '- 依据：{{蓝图 decision:<id> 或 view:runtime/flow:<id>；需承接上游图时另起一行写 - 承接上游图：<来源> <身份>}}', '',
-    '### 05-flow',
-    '#### {{核心交接流程小节名}}',
-    '形式：时序图',
-    '- 依据：{{蓝图原生地址如 view:runtime/flow:<id>；需承接上游图时另起一行写 - 承接上游图：<来源> <身份>}}',
-    '- 待核：{{未决疑点，没有请删掉本行}}', '',
-    '### 06-features',
-    '#### {{核心能力小节名}}',
-    '形式：表格',
-    '##### {{需独立定位的子条件或恢复小节，无则删去}}',
-    '- 依据：{{蓝图原生地址如 contract:<id>；不涉及的章删去小节改写一行 - 不涉及：<理由>}}', '',
-    '### 10-appendix',
-    `- ${APPENDIX_NOTE}`, '',
-  ].join('\n');
-}
+const formWords = (named = {}) => `${[...Object.keys(FORMS), ...Object.keys(named)].join(' / ')} / ${ANY_DIAGRAM}（任一种图），或点名一种：${Object.values(DIAGRAM_SYNTAXES).map(v => v.name).join('、')}`;
 
 /**
  * 读当前写作设计 —— 协议立不立得住，一次报全。
@@ -308,69 +259,6 @@ export function basisSections(plan) {
   return out;
 }
 
-/**
- * 这一章当前小节指引与本轮采用依据 —— `chapterBasis`、保留草稿 `starts` 共用同一份渲染。
- *
- * 按 `(chapter, at, under)` 三级定位，输出当前写作设计、本轮采用材料与人答及可解析地址核对；
- * 失效的机器地址与待核提示照常标出，草稿文件只读不动。
- */
-export function sectionGuidance(ctx, plan, chapterId) {
-  const sk = plan?.skeletons?.get(chapterId);
-  const src = designSource(ctx);
-  const known = src.blueprint && loadNative(ctx.projectRoot).module('scripts/utils/blueprint-addressing.ts').stableAddressIndex(src.blueprint);
-  const rev = src.ref ? `${src.ref.blueprint_id} r${src.ref.revision}` : '（蓝图未读出）';
-  const adoptedVers = src.adopted?.own?.versions ?? [];
-  const adoptedFiles = [...new Set((src.adopted?.own?.files ?? []).map(f => f.path).filter(Boolean))];
-  const answers = [...new Set([
-    ...(src.adopted?.answers ?? src.answers?.files ?? []).map(a => a.path),
-    ...(src.adopted?.own?.answers ?? []).map(a => a.path),
-  ].filter(Boolean))];
-  const header = `本轮依据：蓝图 ${rev}；采用版本 ${adoptedVers.join('、') || '（无）'}`
-    + `${adoptedFiles.length ? `；采用原件 ${adoptedFiles.join('、')}` : ''}`
-    + `${answers.length ? `；人答 ${answers.join('、')}` : ''}`;
-  const nodes = [];
-  if (sk) {
-    nodes.push({ at: '', under: '', notes: sk.notes });
-    for (const s of sk.sections) {
-      nodes.push({ at: s.title, under: '', notes: s.notes });
-      for (const c of s.sections) nodes.push({ at: s.title, under: c.title, notes: c.notes });
-    }
-  }
-  const sections = [];
-  for (const n of nodes) {
-    const label = [n.at, n.under].filter(Boolean).join(' / ') || '（整章）';
-    const basis = n.notes.filter(x => /^依据[:：]/.test(x));
-    const rechecks = n.notes.filter(x => /^待核[:：]/.test(x));
-    const refs = nativeAddresses(basis.join('\n'));
-    const staleRefs = known ? refs.filter(r => !known.has(r)) : [];
-    const basisLine = basis.length
-      ? `  本章依据 ${label}：${basis.join(' ')}`
-        + (!refs.length ? '（未登记机器关联）' : staleRefs.map(r => `（地址 ${r} 在当前蓝图里没有——回写作设计核对）`).join(''))
-      : null;
-    const alerts = [
-      ...staleRefs.map(r => `地址 ${r} 在当前蓝图 ${rev} 里不存在`),
-      ...(basis.length && !refs.length ? ['自然语言依据未绑定机器地址，对照本轮实际原件与答复原话复核'] : []),
-      ...rechecks,
-    ];
-    if (n.notes.length || alerts.length) sections.push({ at: n.at, under: n.under, label, notes: n.notes, basis, refs, staleRefs, rechecks, basisLine, alerts });
-  }
-  const basisLines = sections.filter(s => s.basisLine).map(s => s.basisLine);
-  const lines = sections.length ? [header, ...sections.map((s) => {
-    const parts = [];
-    if (s.notes.length) parts.push(`骨架说明：${s.notes.join('；')}`);
-    if (s.alerts.length) parts.push(`待核：${s.alerts.join('；')}`);
-    return `  - ${s.label}：${parts.join('｜')}`;
-  })] : [header];
-  return { header, sections, basisLines, lines };
-}
-
-/**
- * 登记一项形式：同位置同形式合并，只留一份要求。
- *
- * 同一位置写了通用图与具名图时留具名的那项——它更具体，缺口只报一次；
- * 两种不同的具名图是两项要求，各自都要有。挂在 `#####` 小节下的形式记在它的 `####` 里（`at`），
- * `under` 说它在那一节的哪个子节。
- */
 function addPick(plan, pick) {
   const same = (a, b) => normalizeHeading(a ?? '') === normalizeHeading(b ?? '');
   const twins = plan.structures.filter(s => s.chapter === pick.chapter && same(s.at, pick.at)
@@ -387,50 +275,4 @@ function addPick(plan, pick) {
     return;
   }
   plan.structures.push(pick);
-}
-
-/**
- * 这一章要核、要打底的结构 = 合同的最小必要结构 ∪ 写作设计选定的形式。
- *
- * 骨架的 `####` 小节进 `h3`、`#####` 进 `h4`（都要在正文里），`skeleton` 原样带上给草稿铺说明行。
- * **表的列由写章的人定**：模板选表格只要求那个位置真有一张表，列按原文决定；
- * 合同自带的必要表照旧按锚列核（那是既有交付合同，不是模板提前定列）。
- * 图记位置与点名的类型；与合同那张章级图重合时记 `alsoRequired`，有没有图由合同那条核。
- * 叙述只进草稿指引，不进存在性检查。
- * **重合不等于没选**：骨架来的项一律带 `selected`，报错与补结构起点据它认出「这是作者定的」。
- */
-export function selectedStructure(plan, chapterId) {
-  const ch = (plan?.chapters ?? []).find(c => c.id === chapterId);
-  const base = ch?.structure ?? {};
-  const skeleton = plan?.skeletons?.get(chapterId);
-  const picks = (plan?.structures ?? []).filter(s => s.chapter === chapterId);
-  if (!skeleton && !picks.length) return base;
-  const h3 = [...(base.h3 ?? [])];
-  const addH3 = (title) => {
-    if (title && !h3.some(h => normalizeHeading(h.title) === normalizeHeading(title))) {
-      h3.push({ title, selected: true });
-    }
-  };
-  (skeleton?.sections ?? []).forEach(s => addH3(s.title));
-  const h4 = (skeleton?.sections ?? []).flatMap(s => s.sections.map(c => ({ title: c.title, parent: s.title })));
-  const diagrams = [];
-  const forms = [];
-  for (const pick of picks) {
-    addH3(pick.at);
-    const place = { at: pick.at, ...(pick.under ? { under: pick.under } : {}) };
-    if (pick.kind === 'diagram') {
-      diagrams.push({ ...place,
-        selected: true,
-        ...(pick.syntax ? { syntax: pick.syntax } : {}),
-        ...(!pick.at && base.diagram ? { alsoRequired: true } : {}) });
-    } else if (pick.kind !== 'prose') {
-      forms.push({ ...place, kind: pick.kind, selected: true,
-        ...(pick.kind === 'list' ? { ordered: pick.ordered } : {}),
-        ...(pick.header ? { name: pick.name, header: pick.header } : {}) });
-    }
-  }
-  const key = (d) => `${normalizeHeading(d.at)}|${normalizeHeading(d.under ?? '')}`;
-  const typed = new Set(diagrams.filter(d => d.syntax).map(key));
-  return { ...base, h3, h4, skeleton, forms,
-    diagrams: diagrams.filter(d => d.syntax || !typed.has(key(d))) };
 }

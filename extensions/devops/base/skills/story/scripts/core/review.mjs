@@ -80,8 +80,9 @@ export function computeReviewIdentity(projectRoot, feature) {
       }
     }
   }
-  const answers = (Array.isArray(st.answers) ? st.answers : []).filter(a => a?.stage !== 'S5' && a?.id !== 'archive-overwrite' && a?.id !== 'restore-overwrite');
-  if (answers.length) addRow('answers', `${paths.featureRel}/AR/story-src/state.json#answers`, sha256Hex(canonicalJson(answers.map(a => ({ id: a.id, basis: a.basis, choice: a.choice, reply: a.reply })))));
+  const answers = (Array.isArray(st.answers) ? st.answers : []).filter(a => a?.stage !== 'S5' && a?.id !== 'delivery-target' && a?.id !== 'archive-overwrite' && a?.id !== 'restore-overwrite');
+  const answersSha = answers.length ? sha256Hex(canonicalJson(answers.map(a => ({ id: a.id, basis: a.basis, choice: a.choice, reply: a.reply })))) : null;
+  if (answersSha) addRow('answers', `${paths.featureRel}/AR/story-src/state.json#answers`, answersSha);
   const bizManifest = path.join(paths.root, ...paths.extensionDir.split('/'), 'devops', 'knowledge', 'manifest.yaml');
   if (fs.existsSync(bizManifest)) {
     addRow('knowledge_manifest', 'devops/knowledge/manifest.yaml', hashLfFile(bizManifest));
@@ -105,7 +106,8 @@ export function computeReviewIdentity(projectRoot, feature) {
   const bpRead = readBlueprint(paths.root, paths.feature, 'canonical', paths.feature);
   return {
     paths, state: st, canonicalText, storySha,
-    blueprintRev: bpRead?.blueprint?.revision ?? st.blueprint?.revision ?? 1, blueprintSha: bpSha,
+    blueprintRev: bpRead?.blueprint?.revision ?? st.blueprint?.revision ?? 1, blueprintSha: bpSha, projectionSha: projSha,
+    materialsDigest: mat?.digest ?? null, answersSha,
     textKey, contentKey: textKey, figs, figureAssets, materials, meetings,
     openDecisions: (bpRead?.blueprint?.decisions_and_gaps?.gaps ?? []).map(g => g.id || g.title).filter(Boolean),
     answers: answers.map(a => ({ id: a.id, choice: a.choice, basis16: String(a.basis).slice(0, 16), reply: a.reply })),
@@ -142,7 +144,12 @@ export function prepareStoryReview(projectRoot, feature, {
       writeReviewStatusZone(id.paths.featureRoot, id.canonicalText, ['- 审查结论：`rereview_pending`（阻断登记与交付）', `- 原因：${why}；宿主暂缺独立读者（${reason.trim()}）。`]);
       return { ok: true, status: 'blocked', result: 'rereview_pending', contentKey: id.textKey, reason: `${why}；${reason.trim()}` };
     }
-    const entry = { kind: 'story_unreviewed', contentKey: id.textKey, textKey: id.textKey, reason: reason.trim(), disclosed_at: nowIso() };
+    const entry = {
+      kind: 'story_unreviewed', contentKey: id.textKey, textKey: id.textKey,
+      story_sha256: id.storySha, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha,
+      materials_digest: id.materialsDigest, answers_sha256: id.answersSha,
+      reason: reason.trim(), disclosed_at: nowIso(),
+    };
     st.reviews = [...st.reviews.filter(r => r.kind !== 'story_unreviewed'), entry];
     atomicWriteJson(id.paths.statePath, st);
     writeReviewStatusZone(id.paths.featureRoot, id.canonicalText, ['- 审查结论：`unreviewed`（首次成文按规则披露未独立审查）', `- 宿主说明：${reason.trim()}`, `- 待核对象：\`${id.textKey}\``]);
@@ -187,9 +194,11 @@ export function prepareStoryReview(projectRoot, feature, {
   if (!isFig) st.reviews = st.reviews.filter(r => r.kind !== 'story_unreviewed');
   const rec = {
     kind: isFig ? 'figure_review' : 'story_review', round_id: slot.roundId,
-    ...(isFig ? { figure_id: figureId, asset_sha256: asset.tree_sha256, svg_sha256: asset.svg_sha256 } : { mode: chosenMode }),
+    ...(isFig ? { figure_id: figureId, asset_sha256: asset.tree_sha256, svg_sha256: asset.svg_sha256, asset_deps: asset.deps } : { mode: chosenMode }),
     ...(creator ? { creator: String(creator).trim() } : {}),
     task: slot.taskRel, report: slot.reportRel, task_sha256: taskSha, contentKey: targetKey, textKey: id.textKey,
+    story_sha256: id.storySha, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha,
+    materials_digest: id.materialsDigest, answers_sha256: id.answersSha,
     ...(prevReceived && !isFig ? { previous_report: prevReceived.report } : {}), prepared_at: nowIso(),
   };
   st.reviews.push(rec);
@@ -199,11 +208,37 @@ export function prepareStoryReview(projectRoot, feature, {
 
 function parseReportHeader(text, keys) {
   const out = {};
-  for (const raw of String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/).slice(0, 30)) {
+  let lastKeyLine = -1;
+  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  for (let i = 0; i < Math.min(30, lines.length); i++) {
+    const raw = lines[i];
     const m = /^([a-zA-Z0-9_]+)\s*:\s*(.+)$/.exec(raw.trim().replace(/^[-*]\s+/, '').replace(/\*\*/g, ''));
-    if (m && keys.includes(m[1]) && !(m[1] in out)) out[m[1]] = m[2].replace(/\s+#.*$/, '').trim().replace(/^`([^`]+)`$/, '$1').trim();
+    if (m && keys.includes(m[1]) && !(m[1] in out)) {
+      out[m[1]] = m[2].replace(/\s+#.*$/, '').trim().replace(/^`([^`]+)`$/, '$1').trim();
+      lastKeyLine = i;
+    }
   }
+  const body = lines.slice(lastKeyLine + 1).filter(l => !/^```/.test(l.trim()) && l.trim() !== '' && !/^#{1,6}\s+/.test(l.trim())).join('\n').trim();
+  out._body = body;
   return out;
+}
+
+function resolveViewedArtifact(paths, figureId, headerVal, bodyText) {
+  const candidates = [];
+  if (headerVal && !/^none$/i.test(headerVal)) candidates.push(headerVal);
+  for (const m of String(bodyText ?? '').matchAll(/(?:doc\/features\/[^\s)`'"，、；]+|AR\/figures\/[^\s)`'"，、；]+)\.(?:svg|png|jpe?g|webp)\b/gi)) {
+    candidates.push(m[0]);
+  }
+  for (const raw of candidates) {
+    const clean = posix(raw).replace(/^\.\//, '');
+    const rel = clean.startsWith('AR/') ? `${paths.featureRel}/${clean}` : clean;
+    if (path.isAbsolute(rel) || rel.split('/').includes('..')) continue;
+    const abs = path.join(paths.root, ...rel.split('/'));
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+    if (rel.toLowerCase().endsWith('.svg') && rel !== `${paths.featureRel}/AR/figures/${figureId}.svg`) continue;
+    return rel;
+  }
+  return null;
 }
 
 export function receiveStoryReview(projectRoot, feature, { taskPath, completion, receipt, providerId = null, executor = null } = {}) {
@@ -225,11 +260,21 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
     throw new GateError('receive 拒绝：短回执缺少 status:"ok"、匹配 report_path、64 位 sha256 或非负整数 blocker_count');
   }
   const execId = String(executor || providerId || comp.executor || '').trim();
-  if (pending.kind === 'figure_review' && pending.creator && execId && pending.creator === execId) {
-    throw new GateError(`receive 拒绝：单图复核创建者（${pending.creator}）与执行者不能同一身份`);
+  if (pending.kind === 'figure_review') {
+    if (!execId) throw new GateError('receive 拒绝：单图复核必须明确独立执行者标识（--executor / --provider / completion.executor）');
+    if (pending.creator && execId === pending.creator) {
+      throw new GateError(`receive 拒绝：单图复核创建者（${pending.creator}）与执行者不能同一身份`);
+    }
   }
+  const reportFull = path.join(paths.root, ...pending.report.split('/'));
   if (pending.received) {
     if (pending.received.invocation === comp.invocation && pending.received.report_sha256 === rec.sha256) {
+      if (!fs.existsSync(reportFull) || fileSha256(reportFull) !== pending.received.report_sha256) {
+        throw new GateError(`审查报告原件 ${pending.report} 缺失或与已收摘要不符，拒绝幂等放行`);
+      }
+      if (execId && pending.received.executor && execId !== pending.received.executor) {
+        throw new GateError(`执行者（${execId}）与首次收件记录（${pending.received.executor}）不符`);
+      }
       return { ok: true, idempotent: true, kind: pending.kind, ...(pending.figure_id ? { figure_id: pending.figure_id } : {}), ...pending.received, task: pending.task, report: pending.report, contentKey: pending.contentKey };
     }
     throw new GateError(`该派单 ${taskRel} 已接收过报告，拒绝覆写已有收件记录`);
@@ -239,15 +284,15 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
   if (pending.kind === 'figure_review' && idNow.figureAssets[pending.figure_id]?.single_key !== pending.contentKey) {
     throw new GateError(`receive 拒绝：单图 ${pending.figure_id} 资产已变化，请重新 --prepare --figure ${pending.figure_id}`);
   }
-  const reportFull = path.join(paths.root, ...pending.report.split('/'));
   if (!fs.existsSync(reportFull)) throw new GateError(`找不到审查报告原件：${pending.report}`);
   const reportBytes = fs.readFileSync(reportFull), reportSha = sha256Hex(reportBytes), reportText = reportBytes.toString('utf-8');
   if (reportSha !== rec.sha256) throw new GateError(`报告 ${pending.report} 实际字节 SHA 与回执不一致`);
 
-  const h = parseReportHeader(reportText, ['content_key', 'figure_id', 'conclusion', 'enhance_figures', 'visual_verification']);
+  const h = parseReportHeader(reportText, ['content_key', 'figure_id', 'conclusion', 'enhance_figures', 'visual_verification', 'viewed_artifact']);
   if (h.content_key !== pending.contentKey) throw new GateError(`报告 content_key（${h.content_key || '缺失'}）与派单 ${pending.contentKey} 不一致`);
   if (h.conclusion !== 'pass' && h.conclusion !== 'fail') throw new GateError(`报告 conclusion 必须为 pass 或 fail（实得 ${h.conclusion || '缺失'}）`);
   if (rec.blocker_count > 0 && h.conclusion === 'pass') throw new GateError('报告 conclusion 为 pass，但回执 blocker_count > 0');
+  if (!h._body) throw new GateError(`审查报告 ${pending.report} 仅有头部键行、缺少实际审读正文，拒绝收件`);
 
   const extra = {};
   if (pending.kind === 'story_review') {
@@ -263,6 +308,13 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
   } else {
     if (h.figure_id !== pending.figure_id) throw new GateError(`单图报告 figure_id（${h.figure_id || '缺失'}）与派单 ${pending.figure_id} 不一致`);
     if (h.visual_verification !== 'rendered_view' && h.visual_verification !== 'source_only') throw new GateError(`visual_verification 必须为 rendered_view 或 source_only（实得 ${h.visual_verification || '缺失'}）`);
+    if (h.visual_verification === 'rendered_view') {
+      const viewed = resolveViewedArtifact(paths, pending.figure_id, h.viewed_artifact, h._body);
+      if (!viewed) {
+        throw new GateError(`receive 拒绝：rendered_view 必须在报告中给出真实存在的实看图像路径（\`viewed_artifact: ${paths.featureRel}/AR/figures/${pending.figure_id}.svg\` 或同源 .png）`);
+      }
+      extra.viewed_artifact = viewed;
+    }
     extra.figure_id = pending.figure_id;
     extra.visual_verification = h.visual_verification;
   }
@@ -273,14 +325,21 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
   return { ok: true, idempotent: false, kind: pending.kind, ...pending.received, task: pending.task, report: pending.report, contentKey: pending.contentKey };
 }
 
-export function checkStoryReview(projectRoot, feature) {
-  const id = computeReviewIdentity(projectRoot, feature), reviews = Array.isArray(id.state.reviews) ? id.state.reviews : [], problems = [];
+export function checkStoryReview(projectRoot, feature, identity = null) {
+  const id = identity || computeReviewIdentity(projectRoot, feature), reviews = Array.isArray(id.state.reviews) ? id.state.reviews : [], problems = [];
   const storyReviews = reviews.filter(r => r.kind === 'story_review');
-  const curStory = [...storyReviews].reverse().find(r => r.contentKey === id.textKey && r.received);
+  const acceptedOnCurrent = storyReviews.filter(r => r.contentKey === id.textKey && r.received);
+  const curStory = [...acceptedOnCurrent].reverse().find(Boolean);
   const unreviewed = [...reviews].reverse().find(r => r.kind === 'story_unreviewed' && r.contentKey === id.textKey);
   const priorFail = storyReviews.some(r => r.received?.conclusion === 'fail'), stalePrior = storyReviews.some(r => r.received && r.textKey !== id.textKey);
-  let status = 'blocked', enhanceFigures = [], enhancementFulfilled = true;
-  const visualSummary = {};
+  const authorEnhanced = Object.entries(id.figureAssets).filter(([, a]) => a.present).map(([fid]) => fid);
+  const reqSet = new Set(authorEnhanced);
+  for (const r of acceptedOnCurrent) {
+    for (const fid of r.received.enhance_figures ?? []) reqSet.add(fid);
+  }
+  const enhanceFigures = [...reqSet].sort();
+  let status = 'blocked', enhancementFulfilled = true;
+  const visualSummary = {}, pendingFigures = [];
   if (curStory) {
     const storyRepSha = curStory.report ? fileSha256(path.join(id.paths.root, ...curStory.report.split('/'))) : null;
     if (!storyRepSha || storyRepSha !== curStory.received.report_sha256) {
@@ -288,26 +347,27 @@ export function checkStoryReview(projectRoot, feature) {
     } else if (curStory.received.conclusion !== 'pass' || curStory.received.blocker_count > 0) {
       problems.push(`当前版 Story 审查未通过（conclusion=${curStory.received.conclusion}, blocker_count=${curStory.received.blocker_count}）`);
     } else {
-      status = 'pass'; enhanceFigures = curStory.received.enhance_figures ?? [];
+      status = 'pass';
       for (const fid of enhanceFigures) {
         const asset = id.figureAssets[fid];
         const curFig = asset ? [...reviews].reverse().find(r => r.kind === 'figure_review' && r.figure_id === fid && r.contentKey === asset.single_key && r.received) : null;
         const figRepSha = curFig?.report ? fileSha256(path.join(id.paths.root, ...curFig.report.split('/'))) : null;
-        if (!asset) { enhancementFulfilled = false; problems.push(`必做增强图 ${fid} 不再存在于正文正式图`); }
-        else if (!asset.present) { enhancementFulfilled = false; problems.push(`必做增强图 ${fid} 缺少 SVG 资产 AR/figures/${fid}.svg`); }
-        else if (!asset.check?.ok) { enhancementFulfilled = false; problems.push(`必做增强图 ${fid} 未通过 SVG 安全检查：${(asset.check?.issues ?? []).join('；')}`); }
-        else if (!curFig) { enhancementFulfilled = false; problems.push(`必做增强图 ${fid} 缺少当前资产的独立复核（single_key=${asset.single_key.slice(0, 12)}）`); }
-        else if (!figRepSha || figRepSha !== curFig.received.report_sha256) { enhancementFulfilled = false; problems.push(`必做增强图 ${fid} 复核报告原件 ${curFig.report ?? '缺失'} 不存在或已被篡改`); }
-        else if (curFig.received.conclusion !== 'pass' || curFig.received.blocker_count > 0) { enhancementFulfilled = false; problems.push(`必做增强图 ${fid} 复核未通过（conclusion=${curFig.received.conclusion}）`); }
-        else visualSummary[fid] = { visual_verification: curFig.received.visual_verification, report: curFig.report, report_sha256: curFig.received.report_sha256 };
+        if (!asset) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 不再存在于正文正式图`); }
+        else if (!asset.present) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 缺少 SVG 资产 AR/figures/${fid}.svg`); }
+        else if (!asset.check?.ok) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 未通过 SVG 安全检查：${(asset.check?.issues ?? []).join('；')}`); }
+        else if (!curFig) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 缺少当前资产的独立复核（single_key=${asset.single_key.slice(0, 12)}）`); }
+        else if (!figRepSha || figRepSha !== curFig.received.report_sha256) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 复核报告原件 ${curFig.report ?? '缺失'} 不存在或已被篡改`); }
+        else if (curFig.received.conclusion !== 'pass' || curFig.received.blocker_count > 0) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 复核未通过（conclusion=${curFig.received.conclusion}）`); }
+        else visualSummary[fid] = { visual_verification: curFig.received.visual_verification, ...(curFig.received.viewed_artifact ? { viewed_artifact: curFig.received.viewed_artifact } : {}), report: curFig.report, report_sha256: curFig.received.report_sha256 };
       }
       if (!enhancementFulfilled) status = 'blocked';
     }
-  } else if (unreviewed && !priorFail && !stalePrior) {
+  } else if (unreviewed && !priorFail && !stalePrior && enhanceFigures.length === 0) {
     const svgBad = Object.entries(id.figureAssets).filter(([, a]) => a.present && !a.check?.ok).map(([fid, a]) => `图 ${fid} 安检未过：${(a.check?.issues ?? []).join('；')}`);
     if (svgBad.length) problems.push(...svgBad); else status = 'unreviewed';
   } else {
-    problems.push(stalePrior ? '稿件或材料在已有审查后已变动（textKey 已变更），请重新完成 Story 独立审查' : priorFail ? '前版 Story 审查有未关闭阻断（fail），不得跳过复核' : '缺少当前版 Story 独立审查（可运行 review --prepare 或确无独立读者时 --reader unavailable）');
+    if (enhanceFigures.length > 0 && !curStory) problems.push(`已有增强 SVG（${enhanceFigures.join('、')}），须完成当前版全文及单图独立复核`);
+    else problems.push(stalePrior ? '稿件或材料在已有审查后已变动（textKey 已变更），请重新完成 Story 独立审查' : priorFail ? '前版 Story 审查有未关闭阻断（fail），不得跳过复核' : '缺少当前版 Story 独立审查（可运行 review --prepare 或确无独立读者时 --reader unavailable）');
   }
   for (const [fid, a] of Object.entries(id.figureAssets)) {
     if (a.present && !a.check?.ok && !enhanceFigures.includes(fid)) problems.push(`AR/figures/${fid}.svg 安检未过：${(a.check?.issues ?? []).join('；')}`);
@@ -315,10 +375,42 @@ export function checkStoryReview(projectRoot, feature) {
   const deliverable = problems.length === 0 && (status === 'pass' || status === 'unreviewed') && enhancementFulfilled;
   return {
     ok: true, deliverable, status, textKey: id.textKey, contentKey: id.textKey,
-    enhancement_fulfilled: enhancementFulfilled, enhance_figures: enhanceFigures, visual_verification: visualSummary,
+    enhancement_fulfilled: enhancementFulfilled, enhance_figures: enhanceFigures, pending_figures: pendingFigures, visual_verification: visualSummary,
     ...(Object.values(visualSummary).some(v => v.visual_verification === 'source_only') ? { visual_benefit_pending: true } : {}),
     story_review: curStory ? { task: curStory.task, report: curStory.report, ...curStory.received } : (unreviewed || null),
-    figureAssets: Object.fromEntries(Object.entries(id.figureAssets).map(([k, v]) => [k, { present: v.present, svg_sha256: v.svg_sha256, tree_sha256: v.tree_sha256, single_key: v.single_key }])),
+    figureAssets: Object.fromEntries(Object.entries(id.figureAssets).map(([k, v]) => [k, { present: v.present, svg_sha256: v.svg_sha256, tree_sha256: v.tree_sha256, single_key: v.single_key, ...(v.deps?.length ? { deps: v.deps } : {}) }])),
     problems,
   };
+}
+
+export function registrationSignature(id, rev) {
+  return sha256Hex(canonicalJson({
+    story_sha256: id.storySha,
+    blueprint_revision: id.blueprintRev,
+    blueprint_sha256: id.blueprintSha,
+    projection_sha256: id.projectionSha,
+    textKey: rev.textKey,
+    figureAssets: rev.figureAssets,
+    review_status: rev.status,
+    story_report_sha256: rev.story_review?.report_sha256 ?? null,
+    enhance_figures: rev.enhance_figures ?? [],
+    visual_verification: rev.visual_verification ?? {},
+  }));
+}
+
+export function isRegistrationCurrent(paths, st, id, rev) {
+  if (!rev?.deliverable || !st?.story?.registered_at) return false;
+  const regSig = registrationSignature(id, rev);
+  if (st.story.registration_sha256 && st.story.registration_sha256 !== regSig) return false;
+  const sameFields = st.story.story_sha256 === id.storySha
+    && st.story.blueprint_revision === id.blueprintRev
+    && st.story.blueprint_sha256 === id.blueprintSha
+    && (!st.story.projection_sha256 || st.story.projection_sha256 === id.projectionSha)
+    && st.story.textKey === rev.textKey
+    && canonicalJson(st.story.figureAssets ?? {}) === canonicalJson(rev.figureAssets)
+    && (st.story.review?.status ?? null) === rev.status
+    && (st.story.review?.report_sha256 ?? null) === (rev.story_review?.report_sha256 ?? null)
+    && canonicalJson(st.story.review?.visual_verification ?? {}) === canonicalJson(rev.visual_verification ?? {});
+  const baseManifest = st.story.baseline?.path ? path.join(paths.root, ...String(st.story.baseline.path).split('/'), 'manifest.json') : null;
+  return Boolean(sameFields && baseManifest && fs.existsSync(baseManifest));
 }

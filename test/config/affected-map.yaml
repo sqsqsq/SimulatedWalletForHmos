@@ -225,7 +225,6 @@ rules:
       - test_s04_review_and_publish.py
       - test_story_build.py
       - test_writing_flow.py
-      - test_writing_plan.py
       - test_figure_view.py
       - test_image_registration.py
       - test_reading_completion.py

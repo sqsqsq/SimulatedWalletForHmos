@@ -50,7 +50,6 @@ import {
   fetchBatchDir, latestOf, materialsNotReady, missingSourceLine, originRows, relFromFeature, sourceStatus,
 } from './story/sources.mjs';
 import { cmdCheck, nextSteps, storyCheck } from './story-check.mjs';
-import { readWritingPlan, useEffectiveChapters, writingPlanShell } from './story/writing-plan.mjs';
 import {
   ensureMermaid, readingWork, reviewCheck, reviewRequest, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
 } from './figures.mjs';
@@ -60,7 +59,7 @@ import { baseRoot, relDisplay } from '../../../../hooks/shared/paths.mjs';
 const REVIEW_ACTIONS = ['prepare', 'check'];
 /** 命令与它做什么、要哪些命令参数（必需的写在 need）；解析与帮助读同一张表。无原型：只认表里自己的键。 */
 const COMMANDS = Object.assign(Object.create(null), {
-  skeleton: { what: '预检流程、材料与设计来源，全过才建写作设计空壳、十章骨架（含第 10 章附录机器区），并给出当前输入与下一步' },
+  skeleton: { what: '预检流程、材料与设计来源，全过才建十章骨架（含第 10 章附录机器区），并给出当前输入与下一步' },
   project: { what: '幂等同步正式图块编号、附录机器投影与章节序号（保留未动笔章节的待写标记）' },
   number: { what: '给 AR/story.md 重编号：固定按章节合同十章顺排 1..10，小节与图题按出现顺序' },
   check: { what: '只读核对确定性不变量；加 --draft 放过未动笔章待写标记，加 --deliver 判能不能交付，加 --registering 按登记前口径核',
@@ -413,11 +412,6 @@ function cmdSkeleton(ctx) {
   const origins = originRows(ctx);
   const existing = readText(ctx.storyPath);
 
-  // ---- 预检全过，开始写盘 ----
-  const hadPlan = fs.existsSync(ctx.templatePath);
-  if (!hadPlan) fs.writeFileSync(ctx.templatePath, writingPlanShell(ctx.contract), 'utf-8');
-  const plan = readWritingPlan(ctx);
-
   let result;
   if (existing !== null) {
     result = 'AR/story.md 已存在，未改动';
@@ -440,13 +434,11 @@ function cmdSkeleton(ctx) {
     result = `${ctx.contract.chapters.length} 章骨架（含待写标记与第 10 章附录机器区）；`
       + '直接在 AR/story.md 按业务关系替换待写标记，随时用 project 同步并用 check --draft 增量检查';
   }
-  if (!hadPlan) result += `；写作设计空壳 ${relFromFeature(ctx, ctx.templatePath)}`;
   const current = readText(ctx.storyPath) ?? '';
   const bare = current.split(/\r?\n/, 1)[0].trim() === `# ${path.basename(ctx.featureRoot)}`;
   process.stdout.write(nextSteps(ctx, current, result, {
-    warnings: [...missing.map(m => missingSourceLine(m)), ...(hadPlan ? plan.problems : []),
+    warnings: [...missing.map(m => missingSourceLine(m)),
       ...(bare ? [`大标题只有需求编号，还缺需求名：直接改 AR/story.md 第 1 行，写成 \`# ${path.basename(ctx.featureRoot)} <需求名>\``] : [])],
-    plan, docs,
   }));
   process.stdout.write(`\n${storyInputs(ctx, { origins }).join('\n')}\n`);
 }
@@ -609,8 +601,6 @@ async function main() {
   }
   const ctx = createContext(args);
   if (args.command === 'view') return cmdView(ctx);
-  // 成文命令按章节合同的固定十章工作，并附带写作设计的不涉及理由；设计还读不了就按合同默认章表
-  useEffectiveChapters(ctx);
   const run = async (restoreNow = null) => {
     if (args.command === 'skeleton') cmdSkeleton(ctx);
     else if (args.command === 'project') cmdProject(ctx);

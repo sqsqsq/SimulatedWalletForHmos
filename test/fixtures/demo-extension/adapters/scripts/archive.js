@@ -52,11 +52,17 @@ async function archiveOne(reqNo, mcpToken) {
 
   for (const k of order) {
     const item = itemsMap[k], spec = REMOTE[k], txt = localTexts[k];
-    if (item.readback?.sha256 === item.local_sha256) continue;
     const current = await callMcp(spec.url, spec.get, { reqNo, name: item.remote_path }, mcpToken);
     const curSha = current === null ? null : sha256Hex(Buffer.from(current, 'utf8'));
     if (curSha !== (item.expected_remote_sha256 ?? null)) {
-      throw new Error(`需求系统上的 ${k} 在发布准备后已变化（期望 ${item.expected_remote_sha256 ?? 'absent'}，实得 ${curSha ?? 'absent'}）：一件都未写`);
+      throw new Error(`需求系统上的 ${k} 在发布准备后已变化（期望 ${item.expected_remote_sha256 ?? 'absent'}，实得 ${curSha ?? 'absent'}）：停写保护`);
+    }
+    if (item.mode === 'verify_readback') {
+      if (current !== txt) throw new Error(`${k} 远端与本地内容不一致，无法跳过写入`);
+      item.readback = { sha256: curSha, at: new Date().toISOString() };
+      delete item.error;
+      atomicWriteJson(pubFile, pub);
+      continue;
     }
     if (current !== null && current !== txt && !item.before) {
       const dir = cloudBackupDir(reqNo);

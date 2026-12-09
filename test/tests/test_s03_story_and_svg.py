@@ -166,9 +166,20 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn("wallet.limit.dailyEnabled", story_txt)
         self.assertEqual(10, len([l for l in story_txt.splitlines() if l.startswith("## ")]))
 
-        # check --draft passes on fresh scaffold with pending marks
+        # Empty 10-chapter scaffold: next stays on S4 -> check with enriched author card (no story-template.md)
+        c_empty_nxt, r_empty_nxt, _ = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S4", "check"), (c_empty_nxt, r_empty_nxt["stage"], r_empty_nxt["next"]), r_empty_nxt)
+        self.assertIn("AR/story.md", r_empty_nxt["card"])
+        self.assertIn("story-write.md", r_empty_nxt["card"])
+        self.assertIn("materials.json", r_empty_nxt["card"])
+        self.assertNotIn("story-template.md", r_empty_nxt["card"])
+
+        # check --draft passes on fresh scaffold with pending marks; stray story-template.md is ignored
+        stray_tpl = feat / "AR" / "story-src" / "story-template.md"
+        stray_tpl.write_text("# legacy template ignored\n", encoding="utf-8")
         c_cd, r_cd, _ = _run_cli(self.root, "check", "--draft", "--feature", fid)
         self.assertEqual((0, True), (c_cd, r_cd.get("ok")), r_cd)
+        stray_tpl.unlink()
 
         # Author all 10 chapters cleanly with 1 mermaid + 1 registered image
         mat = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
@@ -210,11 +221,13 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         app_tail = app_tail.replace("### 10.4 材料清单", mat_table)
         story_file.write_text(f"{head_title}\n\n" + "\n".join(sections_txt) + "\n" + app_tail, encoding="utf-8")
 
-        # Sync project (.mmd generation + numbering) & pass check
+        # Sync project (.mmd generation + numbering) & pass check -> next points to review --prepare
         c_p2, r_p2, _ = _run_cli(self.root, "project", "--feature", fid)
         self.assertEqual((0, 1), (c_p2, r_p2.get("figures")), r_p2)
         c_chk, r_chk, _ = _run_cli(self.root, "check", "--feature", fid)
         self.assertEqual((0, True), (c_chk, r_chk.get("ok")), r_chk)
+        c_rev_nxt, r_rev_nxt, _ = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S4", "review --prepare"), (c_rev_nxt, r_rev_nxt["stage"], r_rev_nxt["next"]), r_rev_nxt)
 
         # Negative M10 & P10 checks on written story
         cur_ok = story_file.read_text(encoding="utf-8")

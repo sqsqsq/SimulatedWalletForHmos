@@ -98,3 +98,7 @@
 ## 2.0.7
 
 - [对接层] 需求系统脚本组迁入 `<ext>/adapters/scripts/`（固定入口 `story.js`、`token.js` 及同组相对依赖 `fetch.js`、`archive.js`、`restore.js`、`mcp.js`、`dirs.js`），退出 `<ext>/adapters/` 根下平铺调用；`dirs.js` 须按 `--project-root` 或向上查找 `framework.config.json` 定工程根，退出按目录层级猜根的回退。`/story feedback` 可选读取 `<ext>/adapters/skills/feedback/SKILL.md`（归环境拥有者，缺件不阻塞适配与其他命令）。核：从新路径跑 `token.js` 与 `story.js fetch/archive/restore`，核工程根定位、相对依赖与无反馈 Skill 时提示结束。
+
+## 2.0.9
+
+- [对接层] 发布/恢复回执与交付回流检查改为消费单一 `schema: 1` 文件 `AR/story-src/publish.json` 与 `AR/story-src/publish-history/*.json`（不再读写 `story-flow.json` / 顶层 `body_write` / `delivery`）。`fetch` 按 `publish.json` 与历史归档台账（`archive.completed_at` 未被同轮 `restore.completed_at` 还原）及 `.backups/published/story.md` 核已发布身份与 `delivery_return`；`archive` 按 `archive.items` 逐件核实此刻远端实际内容与 `expected_remote_sha256`，仅在 `mode: "verify_readback"` 时跳过重复写入并实时读回校验，写前备份记入 `item.before`，写入与读回分别记录 `written_at` / `readback` / `error`；`restore` 按 `restore.items['AR-design.md']` 核 `backup.sha256` 与 `observed_remote_sha256` 还原并读回确认。核：用真实部分失败（正文成功、附件失败）、远端被修改后重试触发冲突、减少选件重备后再次 `fetch` 与按批次 `restore` 验证四条链及错误码。

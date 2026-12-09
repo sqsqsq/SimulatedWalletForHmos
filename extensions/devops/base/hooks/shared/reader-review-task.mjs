@@ -220,19 +220,22 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   return rows.join('\n');
 }
 
-function fit12Kb(lines) {
-  let text = `${lines.join('\n')}\n`;
-  if (Buffer.byteLength(text, 'utf8') <= MAX_TASK_BYTES) return text;
+function fit12Kb(bodyLines, footerLines = []) {
+  const footer = footerLines.length ? `\n${footerLines.join('\n')}` : '';
+  const full = `${bodyLines.join('\n')}${footer}\n`;
+  if (Buffer.byteLength(full, 'utf8') <= MAX_TASK_BYTES) return full;
+  const reserve = Buffer.byteLength(footer, 'utf8') + 256;
+  const budget = Math.max(1024, MAX_TASK_BYTES - reserve);
   const trimmed = [];
-  for (const l of lines) {
+  for (const l of bodyLines) {
     trimmed.push(l);
-    if (Buffer.byteLength(`${trimmed.join('\n')}\n`, 'utf8') > MAX_TASK_BYTES - 256) {
+    if (Buffer.byteLength(trimmed.join('\n'), 'utf8') > budget) {
       trimmed.pop();
-      trimmed.push('- （任务书已达 12 KB 导航上限，其余条目请按上方权威材料与合同路径直接核对）');
+      trimmed.push('- （正文与材料导航已达 12 KB 裁剪点，其余条目请按上方权威材料路径直接核对；下方报告头与回件要求完整保留）');
       break;
     }
   }
-  return `${trimmed.join('\n')}\n`;
+  return `${trimmed.join('\n')}${footer}\n`;
 }
 
 export function storyReviewTaskV1({
@@ -246,7 +249,7 @@ export function storyReviewTaskV1({
   const k = activeKnowledge(projectRoot);
   const knowledge = [...k.facts.map(x => `facts:${x.file}`), ...k.constraints.map(x => `constraints:${x.file}`), ...k.patterns.map(x => `patterns:${x.file}`)];
   const reportName = path.posix.basename(reportRel);
-  const lines = [
+  const bodyLines = [
     `# Story 独立人读审查任务（${feature} · 范围以本文件为准，直接写唯一报告文件，禁止把正文贴入聊天）`,
     '',
     `- \`feature\`: ${feature} | \`mode\`: ${mode} | \`blueprint\`: r${blueprintRev} (${String(blueprintSha).slice(0, 20)}…)`,
@@ -274,8 +277,9 @@ export function storyReviewTaskV1({
     '## 判据清单（真源：`rules/story-reader-rules.yaml` + 十章合同）',
     ...checks.map(([id, c]) => `- **${id}** (${c.severity ?? 'BLOCKER'}): ${String(c.description).split(/\r?\n/)[0].trim()}`),
     ...(contract?.verdicts?.chapter_dimensions ? [`- 章级维度：${contract.verdicts.chapter_dimensions.join('、')}`] : []),
-    '',
-    '## 报告头与完成回件（只直写 `report_path`）',
+  ];
+  const footerLines = [
+    '## 报告头与完成回件（只直写 `report_path`，须附实质审读正文）',
     '报告开头必须包含三行键值：',
     '```text',
     `content_key: ${contentKey}`,
@@ -285,7 +289,7 @@ export function storyReviewTaskV1({
     `任务完成时仅在调用结束返回 ≤200 UTF-8 字节短回件（report_path 写文件名 \`${reportName}\`）：`,
     `\`{"status":"ok","report_path":"${reportName}","sha256":"<64位小写hex>","blocker_count":<整数>}\``,
   ];
-  return fit12Kb(lines);
+  return fit12Kb(bodyLines, footerLines);
 }
 
 export function figureReviewTaskV1({
@@ -293,7 +297,7 @@ export function figureReviewTaskV1({
   deps = [], assetProblems = [], previousReportRel = null, pngCandidateRel = null, diagramLines = [], neighborLines = [],
 }) {
   const reportName = path.posix.basename(reportRel);
-  const lines = [
+  const bodyLines = [
     `# Story 单图增强独立复核任务（${feature} · ${figureId} · 禁止派单者与执行者同身份）`,
     '',
     `- \`feature\`: ${feature} | \`figure_id\`: \`${figureId}\``,
@@ -312,19 +316,21 @@ export function figureReviewTaskV1({
     ...(diagramLines.length ? ['', '### 正式 Mermaid 正本', '```mermaid', ...diagramLines, '```'] : []),
     '',
     '## 视觉核验分级要求（二选一，严禁虚构视觉结论）',
-    '1. **能看到该版渲染图时**（宿主读图工具可直接打开 SVG 或同源 PNG 渲染图）：实看布局、连线箭头、标注遮挡与阅读收益，填写 `visual_verification: rendered_view`，并写明实看路径与具体图面事实。',
-    '2. **图面不可达时**（如当前宿主 `read_image` 拒接 `.svg` 且无可用渲染 PNG）：完整核对 SVG XML/viewBox/源码结构、坐标分区排布及与 Mermaid 和邻接正文的业务语义一致性，填写 `visual_verification: source_only`，写明尝试过的路径、不可达原因、源码核对依据及「视觉收益待证」。',
-    '',
-    '## 报告头与完成回件（只直写 `report_path`）',
-    '报告开头必须包含四行键值：',
+    '1. **能看到该版渲染图时**（宿主读图工具可直接打开 SVG 或同源 PNG 渲染图）：实看布局、连线箭头、标注遮挡与阅读收益，填写 `visual_verification: rendered_view` 与实际看到的 `viewed_artifact:` 路径，并在正文写明实看图面事实。',
+    '2. **图面不可达时**（如当前宿主 `read_image` 拒接 `.svg` 且无可用渲染 PNG）：完整核对 SVG XML/viewBox/源码结构、坐标分区排布及与 Mermaid 和邻接正文的业务语义一致性，填写 `visual_verification: source_only`、`viewed_artifact: none`，写明尝试过的路径、不可达原因、源码核对依据及「视觉收益待证」。',
+  ];
+  const footerLines = [
+    '## 报告头与完成回件（只直写 `report_path`，须附实质复核正文）',
+    '报告开头必须包含五行键值：',
     '```text',
     `content_key: ${contentKey}`,
     `figure_id: ${figureId}`,
     'conclusion: pass   # 或 fail',
     'visual_verification: rendered_view   # 或 source_only',
+    `viewed_artifact: ${featRel}/AR/figures/${figureId}.svg   # source_only 时写 none`,
     '```',
     `任务完成时仅在调用结束返回 ≤200 UTF-8 字节短回件（report_path 写文件名 \`${reportName}\`）：`,
     `\`{"status":"ok","report_path":"${reportName}","sha256":"<64位小写hex>","blocker_count":<整数>}\``,
   ];
-  return fit12Kb(lines);
+  return fit12Kb(bodyLines, footerLines);
 }

@@ -72,21 +72,38 @@ function publishedBefore(root, reqNo) {
       throw new Error(`${pubRel} 格式或单号与 ${reqNo} 不匹配`);
     }
   }
-  const arch = pub?.archive;
+  const isRestored = rec => Boolean(
+    rec?.restore?.completed_at
+    && rec.restore.archive_id === rec?.archive?.id
+    && rec.restore.items?.['AR-design.md']?.readback?.sha256,
+  );
+  const isCompletedUnrestored = rec => Boolean(rec?.archive?.completed_at && !isRestored(rec));
+  let completedRec = isCompletedUnrestored(pub) ? pub : null;
+  if (!completedRec && !isRestored(pub)) {
+    const histDir = path.join(root, 'AR', 'story-src', 'publish-history');
+    if (fs.existsSync(histDir)) {
+      for (const f of fs.readdirSync(histDir).filter(x => x.endsWith('.json')).sort().reverse()) {
+        const h = readJsonStrict(root, `AR/story-src/publish-history/${f}`, '读取历史发布回执失败');
+        if (isCompletedUnrestored(h)) { completedRec = h; break; }
+        if (isRestored(h)) break;
+      }
+    }
+  }
+  const completedArch = Boolean(completedRec);
+  const arch = pub?.archive ?? completedRec?.archive;
   const bodyItem = arch?.items?.['AR-design.md'] ?? null;
-  const restored = Boolean(
+  const activeRestored = Boolean(
     pub?.restore?.completed_at
-    && pub.restore.archive_id === arch?.id
+    && pub.restore.archive_id === pub?.archive?.id
     && pub.restore.items?.['AR-design.md']?.readback?.sha256,
   );
-  const completedArch = Boolean(arch?.completed_at && !restored);
   if (completedArch && !hasBackup) {
     throw new Error(`${pubRel} 已完成归档但 ${backupRel} 缺失：发布身份不完整`);
   }
   if (hasBackup && !completedArch) {
     throw new Error(`${backupRel} 已存在但 ${pubRel} 无未恢复的已完成归档：发布身份冲突`);
   }
-  const writtenOrVerified = Boolean(bodyItem && (bodyItem.written_at || bodyItem.readback?.sha256) && !restored);
+  const writtenOrVerified = Boolean(bodyItem && (bodyItem.written_at || bodyItem.readback?.sha256) && !activeRestored);
   return { published: completedArch || writtenOrVerified };
 }
 

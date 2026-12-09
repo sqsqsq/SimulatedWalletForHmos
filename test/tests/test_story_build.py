@@ -943,52 +943,6 @@ class TheChapterIsCheckedBeforeItLandsCase(Step8Case):
 
 
 
-class TheChapterTaskCarriesItsBasis(TheChapterIsCheckedBeforeItLandsCase):
-    """章接续交当前设计（投影、蓝图 revision、本体）、冻结来源与决策登记，以及写作设计里本章各处的依据原文：
-    写了地址的按当前蓝图核，自由文字原样给并标未登记机器关联，别章的依据不混进来，一处都没写就如实说。"""
-
-    PLAN = {
-        "### 02-terms\n": "### 02-terms\n- 依据：蓝图 `view:runtime` 与评审会上对等待态的说法\n"
-                          "#### 等待态\n- 依据：人签过的等待时长，见决策登记\n"
-                          "##### 超时\n- 依据：`contract:nope`\n"
-                          "#### 回执\n- 本节主线：没有登记依据的一节\n",
-        "### 05-flow\n": "### 05-flow\n- 依据：别章的依据不该出现在术语章\n",
-    }
-
-    def setUp(self) -> None:
-        super().setUp()
-        plan = self.src / "story-template.md"
-        text = plan.read_bytes().decode("utf-8")
-        for old, new in self.PLAN.items():
-            self.assertEqual(1, text.count(old), "夹具变了，用例要跟着改")
-            text = text.replace(old, new)
-        plan.write_bytes(text.encode("utf-8"))
-
-    def test_the_next_chapter_gets_the_design_and_its_basis_verbatim(self) -> None:
-        out0 = self.run_build("skeleton").stdout or ""
-        self.assertIn("01-background", out0)
-        self.assertNotIn("别章的依据", out0)
-        self.assertEqual(0, self.put("背景", minimal_body("背景", "本章有效正文。")).returncode)
-        proc = self.run_build("skeleton")
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        lines = proc.stdout.split("\n")
-        for needle in (
-            "doc/features/REQ-DEMO/blueprint/component-blueprint.review.md",
-            "doc/features/REQ-DEMO/blueprint/component-blueprint.yaml",
-            "design-直接-v1",
-            "prd-直接-v1",
-        ):
-            self.assertIn(needle, lines[1])
-        basis_text = "\n".join(l for l in lines if l.startswith("  本章依据"))
-        for needle in (
-            "view:runtime",
-            "评审会上对等待态的说法",
-            "人签过的等待时长",
-            "contract:nope",
-        ):
-            self.assertIn(needle, basis_text)
-
-
 class ChaptersLandOneAtATime(Step8Case):
     """直接在 AR/story.md 逐章替换待写标记：skeleton 不覆盖已有稿、不建 drafts/、断点续写报剩余章、不产生旧逐单元台账。"""
 
@@ -1193,19 +1147,6 @@ class TheMachineZoneComesFromTheSource(RealRunCase):
         for zone in appendix.split("<!-- story-build:begin ")[1:]:
             body = zone.split("<!-- story-build:end -->", 1)[0]
             self.assertNotIn("{{", body, "机器区里有作者要填的占位")
-
-        plan = self.feature / "AR" / "story-src" / "story-template.md"
-        base = plan.read_text(encoding="utf-8")
-        head = base[:base.index("### 10-appendix")] + "### 10-appendix\n"
-        skeleton = "#### 技术契约\n\n##### 端云接口\n\n- 依据：蓝图 r1 `{ref}`\n"
-        plan.write_text(head + skeleton.format(ref="contract:not-in-blueprint"), encoding="utf-8")
-        code, out = self.check_draft_output()
-        self.assertNotEqual(0, code, "指不到的依据地址没被拦")
-        self.assertIn("contract:not-in-blueprint", out)
-        plan.write_text(head + skeleton.format(ref="view:development/node:wallet-main-module"), encoding="utf-8")
-        code_ok, out_ok = self.check_draft_output()
-        self.assertEqual(0, code_ok, out_ok)
-
 
 
 class TheProjectedBytesBelongToTheProjection(RealRunCase):
@@ -1750,90 +1691,6 @@ class TheSkeletonListsEveryIndependentGap(SkeletonPreflightCase):
         self.assert_wrote_nothing(before)
 
 
-class UpstreamDiagramsAreCarriedWhereTheDesignSays(StoryBuildCase):
-    """上游图讲的关系由写作设计登记的小节承接：正文、表、图都可以；登记全、位置定得到、有正文才过。"""
-
-    UPSTREAM_FIGURES = ("\n\n## 9. 补充流程\n\n### 9.1 提交\n\n```mermaid\ngraph TD\nA[提交] --> B[受理]\n```\n\n"
-                        "### 9.2 回执\n\n```mermaid\ngraph TD\nC[回执] --> D[展示]\n```\n")
-
-    def build_fixture(self, fixture: Path) -> None:
-        """夹具加一份带两张图的系统设计，经真实导入命令导成材料版本。导入写下取得时刻，所以整轮只导一次（共享），
-        各例按同一份导入结果准备设计。"""
-        shutil.copytree(FIXTURE, fixture)
-        inbox = fixture / "doc" / "features" / FEATURE / "inbox"
-        (inbox / "SR").mkdir(parents=True)
-        (inbox / "SR" / "design.md").write_text("# 甲需求 系统设计" + self.UPSTREAM_FIGURES, encoding="utf-8")
-        (inbox / ".classify.json").write_text(json.dumps({"SR/design.md": "SR"}), encoding="utf-8")
-        proc = _run_py_cli(
-            import_sources_cli.main, str(IMPORT), "--feature", FEATURE,
-            "--project-root", str(fixture),
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        key = shared_state.digest(FIXTURE, *shared_state.COMMON, Path(__file__), self.UPSTREAM_FIGURES)
-        fixture = shared_state.shared_tree("upstream-sr", key, self.build_fixture)
-        index = json.loads((fixture / "doc" / "features" / FEATURE / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        origin = next(o for o in index["origins"] if o["class"] == "SR")
-        sr, sr_reading = origin["path"], origin["readable_paths"][0]
-        self.root = Path(self._tmp.name) / "work"
-        designed_copy(fixture, FEATURE, self.root)
-        self.src = self.root / "doc" / "features" / FEATURE / "AR" / "story-src"
-        self.story_path = self.root / "doc" / "features" / FEATURE / "AR" / "story.md"
-        self.init_audit()
-        row = "| 开发需求 [design.md](design.md) |"
-        self.rewrite_story(row, f"| 系统设计 [design.md](../{sr_reading}) | [design.md](../{sr}) | 补充流程的提交与回执两张图。 |\n" + row)
-        self.plan = self.src / "story-template.md"
-
-    def design(self, text: str) -> None:
-        self.plan.write_text(text, encoding="utf-8")
-
-    def test_unmapped_or_prose_carried_diagrams_do_not_block_check(self) -> None:
-        """未指定承接位置的图不阻断检查，纯正文/表承接合法，坏编号点名。"""
-        _, out = self.check_output()
-        self.assertNotIn("没有登记 SR §9", out)
-        orig_plan = self.plan.read_text(encoding="utf-8")
-        self.design(with_carry(orig_plan, ["SR §9.1 #1", "SR §9.2 #1"]))
-        code_ok, out_ok = self.check_output()
-        self.assertEqual(0, code_ok, out_ok)
-        self.design(with_carry(orig_plan, ["SR §9.7 #1"]))
-        self.assert_check_names("「承接上游图：SR §9.7 #1」不是当前上游里的图")
-
-    def test_missing_or_ambiguous_target_section_is_named(self) -> None:
-        orig_plan = self.plan.read_text(encoding="utf-8")
-        plan1 = orig_plan.replace("### 05-flow\n", "### 05-flow\n#### 回执展示\n- 答：回执到了用户看到什么\n", 1)
-        self.design(with_carry(plan1, ["SR §9.1 #1", "SR §9.2 #1"], section="回执展示"))
-        out = self.assert_check_names("由「业务流程 > 回执展示」承接")
-        self.assertIn("找不到「回执展示」", out)
-
-        plan2 = orig_plan.replace("### 05-flow\n", "### 05-flow\n#### 甲\n- 答：x\n", 1)
-        self.design(with_carry(plan2, ["SR §9.1 #1", "SR §9.2 #1"], section="甲"))
-        text = self.story()
-        m = re.search(r"(?m)^## (?:\d+\.\s*)?功能说明", text)
-        self.assertIsNotNone(m)
-        self.story_path.write_text(text[:m.start()] + "### 甲\n\n第一处。\n\n### 甲\n\n第二处。\n\n" + text[m.start():], encoding="utf-8")
-        self.assertIn("「甲」有 2 处同名", self.assert_check_names("承接"))
-
-    def test_the_chapter_input_carries_the_original_diagram(self) -> None:
-        """写到承接它的那一章时，NEXT 下面给出原图全文、原件位置与要落的小节；同一张只给一次。"""
-        plan = with_carry(self.plan.read_text(encoding="utf-8"), ["SR §9.1 #1", "SR §9.2 #1"])
-        last = "- 承接上游图：SR §9.2 #1\n"
-        self.design(plan.replace(last, last + "#### 甲\n- 答：x\n- 承接上游图：SR §9.1 #1\n", 1))
-        mark = json.loads((DEV_EXT / "base" / "skills/story/contracts/story-chapters.json").read_text(encoding="utf-8"))["pending_mark"]
-        text = self.story()
-        m = re.search(r"(?m)^## (?:\d+\.\s*)?业务流程\n.*?(?=\n<!-- story-build:chapter |\n## |\Z)", text, re.S)
-        self.assertIsNotNone(m)
-        self.story_path.write_text(text[:m.start()] + f"## 业务流程\n\n<!-- {mark}：业务流程 -->\n" + text[m.end():], encoding="utf-8")
-        out = self.run_build("skeleton").stdout
-        first_line = out.splitlines()[0] if out.splitlines() else ""
-        self.assertIn("AR/story.md", first_line)
-        self.assertIn("业务流程", first_line)
-        self.assertIn("A[提交] --> B[受理]", out)
-        self.assertEqual(1, out.count("- SR §9.1 #1（"), "同一张图给了两遍")
-
-
 class _S05EmptyAppendixBase(StoryBuildCase):
     """S05 AC04：附录机器投影节为空时，不能靠空壳占位或裸「不涉及。」前缀绕过结构检查。"""
 
@@ -2105,69 +1962,6 @@ class S25CompositeDraftSourceTests(_S05EmptyAppendixBase):
         self.assertEqual(both_bytes, (fdir / agg_both).read_bytes())
 
 
-
-
-
-class S07DirectSkeletonLatestAnswersTests(_S05EmptyAppendixBase):
-    def test_s07_r5_direct_skeleton_delivers_latest_answers_and_invalid_ref_warning(self) -> None:
-        """S07/S43 & S06：直写模式下 skeleton 零建 drafts/，送达最新人答、采用原件与真实失效地址告警；v1/v10 不误判过期。"""
-        import hashlib, json, sys
-        self.assertEqual(0, self.run_build("skeleton").returncode)
-        self.assertFalse((self.src / "drafts").exists(), "S06 不得生成 drafts/")
-        plan_path = self.src / "story-template.md"
-        plan_text = plan_path.read_text(encoding="utf-8").replace(
-            "### 01-background\n",
-            "### 01-background\n#### 现状与变化\n"
-            "- 依据：协议 v1 与兼容方案 v10 及无效地址 `interface:NonExistent.missing`\n"
-            "- 待核：核对最新答复口径\n",
-            1,
-        )
-        plan_path.write_text(plan_text, encoding="utf-8")
-        # 让第 1 章回到待写，以便 skeleton 聚焦 01-background 并输出本章依据与失效地址告警
-        story_text = self.story()
-        m1 = re.search(r"(?m)^## (?:\d+\.\s*)?背景\n.*?(?=\n<!-- story-build:chapter |\n## |\Z)", story_text, re.S)
-        self.assertIsNotNone(m1)
-        self.story_path.write_text(story_text[:m1.start()] + "## 背景\n\n<!-- 待写：背景 -->\n" + story_text[m1.end():], encoding="utf-8")
-        story_sha = hashlib.sha256(self.story_path.read_bytes()).hexdigest()
-
-        def run_flow(*args: str) -> dict:
-            r = _run_py_cli(
-                story_flow_cli.main, str(FLOW), *args,
-                "--feature", FEATURE, "--project-root", str(self.root),
-            )
-            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
-            return json.loads(r.stdout)
-
-        def record_answer(item_id: str, question: str, reply: str) -> str:
-            qf = self.root / f"{item_id}.json"
-            qf.write_text(json.dumps({"items": [{
-                "item_id": item_id, "question": question, "options": [reply, "其他"],
-                "recommend": reply, "reason": "阻断当前写作口径",
-                "source_ref": f"doc/features/{FEATURE}/AR/story.md",
-            }]}, ensure_ascii=False), encoding="utf-8")
-            built = run_flow("status", "--questions-file", str(qf))
-            run_flow("decide", "--ask", built["ask"]["ask_id"], "--item", item_id, "--reply", reply)
-            mat = run_flow("status", "--materials")
-            files = mat["required_answers"]["exported"]["files"]
-            self.assertTrue(files, mat)
-            return f"doc/features/{FEATURE}/{files[-1]['path']}"
-
-        ans_a1 = record_answer("Q1", "口径一如何处理？", "按 A1 执行")
-        out_a1 = self.run_build("skeleton").stdout or ""
-        self.assertIn(ans_a1, out_a1, out_a1)
-        self.assertIn("采用原件 ", out_a1, out_a1)
-
-        ans_a2 = record_answer("Q2", "口径二如何收口？", "按 A2 修订")
-        self.assertNotEqual(ans_a1, ans_a2)
-
-        out = self.run_build("skeleton").stdout or ""
-        self.assertEqual(story_sha, hashlib.sha256(self.story_path.read_bytes()).hexdigest(), "已有 AR/story.md 被 skeleton 改动")
-        self.assertIn(ans_a2, out, out)
-        self.assertNotIn(ans_a1, out, out)
-        self.assertIn("采用原件 ", out, out)
-        self.assertIn("interface:NonExistent.missing", out)
-        self.assertNotIn("不在本轮采用集合内", out, "S43 不得再按 v1/v10 字面版本名误判过期")
-        self.assertNotIn("drafts/", out)
 
 
 

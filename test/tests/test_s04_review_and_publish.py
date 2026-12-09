@@ -306,13 +306,24 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_r3, r3, raw_r3 = self._receive_story_review(fid, p3, invocation="inv-r3-ok", conclusion="pass", blocker_count=0, enhance_figures=fig_id, extra_body=f"- 已逐项核销前报 reply.md 的全部阻断。\n- 第 5 章流程图 {fig_id} 需做单图增强并独立复核。")
         self.assertEqual((0, [fig_id]), (c_r3, r3.get("enhance_figures")), raw_r3)
 
-        # 幂等重放 vs 跨轮 invocation 复用拦截
+        # 幂等重放、删报拒重放 vs 跨轮 invocation 复用拦截
         c_idem, r_idem, _ = self._receive_story_review(fid, p3, invocation="inv-r3-ok", conclusion="pass", blocker_count=0, enhance_figures=fig_id, extra_body=f"- 已逐项核销前报 reply.md 的全部阻断。\n- 第 5 章流程图 {fig_id} 需做单图增强并独立复核。")
         self.assertEqual((0, True), (c_idem, r_idem.get("idempotent")), r_idem)
+        rep3_path = self.root / p3["report"]
+        saved_rep3 = rep3_path.read_bytes()
+        rep3_path.unlink()
+        self.assertEqual(1, self._receive_story_review(fid, p3, invocation="inv-r3-ok", conclusion="pass", blocker_count=0, enhance_figures=fig_id, receipt_sha_override=_sha256_bytes(saved_rep3))[0])
+        rep3_path.write_bytes(saved_rep3)
+
         _, p4_tmp, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new", env=self.env)
         self.assertEqual(1, self._receive_story_review(fid, p4_tmp, invocation="inv-r3-ok", conclusion="pass", blocker_count=0, enhance_figures="none", extra_body="- 已核销前报。")[0])
         _, p3_clean, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new", env=self.env)
         self.assertEqual(0, self._receive_story_review(fid, p3_clean, invocation="inv-r3-clean", conclusion="pass", blocker_count=0, enhance_figures=fig_id, extra_body=f"- 已逐项核销前报，要求 {fig_id} 单图增强复核。")[0])
+
+        # R2 同 textKey 多轮并集：后续同稿轮次报 enhance_figures: none 仍保留前轮点名图要求
+        _, p3_none, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new", env=self.env)
+        c_none, _, raw_none = self._receive_story_review(fid, p3_none, invocation="inv-r3-none", conclusion="pass", blocker_count=0, enhance_figures="none", extra_body="- 已逐项核销前报 reply.md，未新增改图，前轮点名增强仍待完成。")
+        self.assertEqual(0, c_none, raw_none)
 
         # 5. 点名增强图未补 SVG 前，check --deliver 与 publish --register 均阻断
         c_miss, miss_out, _ = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
@@ -370,12 +381,24 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         _, rc_stale, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
         self.assertFalse(rc_stale.get("enhancement_fulfilled"), rc_stale)
 
-        # 重派图复核并以 rendered_view 收件 -> visual_benefit_pending 清除
+        # 重派图复核：拦截空执行者、仅头部无正文、无有效 viewed_artifact 的 rendered_view；合规后清除 visual_benefit_pending
         _, fp2, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig_id, "--creator", "svg-author-1", env=self.env)
         fig_rep2 = self.root / fp2["report"]
         fig_rep2.parent.mkdir(parents=True, exist_ok=True)
+        for bad_exec, bad_body in (
+            ("", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.svg\n\n## 视觉复核\n\n无遮挡。\n"),
+            ("svg-reviewer-3", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.svg\n\n## 视觉复核\n"),
+            ("svg-reviewer-3", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/missing.svg\n\n## 视觉复核\n\n已看图面。\n"),
+        ):
+            fig_rep2.write_text(bad_body, encoding="utf-8")
+            self.assertEqual(1, _run_cli(
+                self.root, "review", "--feature", fid, "--receive", "--task", fp2["task"],
+                "--completion", json.dumps({"invocation": "inv-fig-bad", "state": "completed"}),
+                "--receipt", json.dumps({"status": "ok", "report_path": Path(fp2["report"]).name, "sha256": _sha256_bytes(fig_rep2.read_bytes()), "blocker_count": 0}),
+                *(["--executor", bad_exec] if bad_exec else []), env=self.env,
+            )[0])
         fig_rep2.write_text(
-            f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\n\n## 视觉复核\n\n渲染图无遮挡重叠。\n",
+            f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.svg\n\n## 视觉复核\n\n渲染图无遮挡重叠。\n",
             encoding="utf-8",
         )
         fig_sha2 = _sha256_bytes(fig_rep2.read_bytes())
@@ -395,17 +418,39 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertFalse(rc_tamper.get("deliverable"), rc_tamper)
         fig_rep2.write_bytes(saved_rep2)
 
-        # 6. publish --register 写 state.json.story 与 baselines/registered-<sha16>/（S06 基线），二次幂等
+        # 6. publish --register 写 state.json.story 与 baselines/registered-<sha12>-<reg8>/（S06 基线），二次幂等；仅改 SVG 后重登保留旧基线目录
         c_reg1, reg1, raw_reg1 = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
         self.assertEqual((0, False), (c_reg1, reg1.get("idempotent")), raw_reg1)
         base_dir = self.root / reg1["story"]["baseline"]["path"]
         for req_name in ("manifest.json", "story.md", "blueprint.yaml", "blueprint-review.md"):
             self.assertTrue((base_dir / req_name).is_file(), req_name)
+        m1_bytes = (base_dir / "manifest.json").read_bytes()
         c_reg2, reg2, _ = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
         self.assertEqual((0, True), (c_reg2, reg2.get("idempotent")), reg2)
         c_ok, ok_out, raw_ok = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
         self.assertEqual((0, True, True), (c_ok, ok_out.get("deliverable"), ok_out.get("registration_current")), raw_ok)
         self.assertEqual((True, []), end_target.story_delivery(self.root, "doc/features", fid, "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"))
+
+        # R3：仅改 SVG 不改 story.md -> check --deliver 失效，status 拉回 S4；复核重登产生新目录且旧 manifest 完整保留
+        svg_file.write_text(svg_file.read_text(encoding="utf-8").replace('height="80"', 'height="90"'), encoding="utf-8")
+        c_svg_stale, svg_stale, _ = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
+        self.assertEqual((1, False, False), (c_svg_stale, svg_stale.get("deliverable"), svg_stale.get("registration_current")), svg_stale)
+        self.assertEqual("S4", _run_cli(self.root, "status", "--feature", fid, env=self.env)[1]["stage"])
+        _, fp3, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig_id, "--creator", "svg-author-1", env=self.env)
+        fig_rep3 = self.root / fp3["report"]
+        fig_rep3.parent.mkdir(parents=True, exist_ok=True)
+        fig_rep3.write_text(f"content_key: {fp3['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.svg\n\n## 视觉复核\n\n已核对调高后布局。\n", encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", fp3["task"],
+            "--completion", json.dumps({"invocation": "inv-fig-ok-3", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": Path(fp3["report"]).name, "sha256": _sha256_bytes(fig_rep3.read_bytes()), "blocker_count": 0}),
+            "--executor", "svg-reviewer-3", env=self.env,
+        )[0])
+        c_reg3, reg3, _ = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
+        self.assertEqual((0, False), (c_reg3, reg3.get("idempotent")), reg3)
+        base_dir3 = self.root / reg3["story"]["baseline"]["path"]
+        self.assertNotEqual(base_dir, base_dir3)
+        self.assertEqual(m1_bytes, (base_dir / "manifest.json").read_bytes())
 
     def test_s04_unavailable_reader_fresh_disclosure_and_invalidation(self) -> None:
         """首次成文无独立读者时须带 --reason 披露 unreviewed，写审查状态区并允许本地登记交付；改稿后 textKey 变化即阻断。"""
@@ -440,6 +485,19 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual(0, self._receive_story_review(fid, sp, invocation="inv-sys-rev")[0])
         self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
 
+        # R5：已登记未选交付去向 -> next 弹出 delivery-target；错选被拒，选 submit 后幂等重放仍成立
+        c_dlv_q, dlv_q, raw_dlv_q = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S5", "wait", "human_question", "delivery-target"), (c_dlv_q, dlv_q.get("stage"), dlv_q.get("outcome"), dlv_q.get("kind"), dlv_q.get("question")), raw_dlv_q)
+        self.assertEqual(["submit", "pause", "implement"], [o["key"] for o in dlv_q["options"]])
+        bad_dlv = feat / "AR" / "story-src" / "ans-dlv-bad.json"
+        bad_dlv.write_text(json.dumps({"id": "delivery-target", "basis": dlv_q["basis"], "choice": "confirm_scope", "reply": "非法选项。"}), encoding="utf-8")
+        self.assertEqual(1, _run_cli(self.root, "decide", "--feature", fid, "--input", str(bad_dlv), env=self.env)[0])
+        ok_dlv = feat / "AR" / "story-src" / "ans-dlv-ok.json"
+        ok_dlv.write_text(json.dumps({"id": "delivery-target", "basis": dlv_q["basis"], "choice": "submit", "reply": "确认提交需求系统归档。"}), encoding="utf-8")
+        c_d1, d1, _ = _run_cli(self.root, "decide", "--feature", fid, "--input", str(ok_dlv), env=self.env)
+        c_d2, d2, _ = _run_cli(self.root, "decide", "--feature", fid, "--input", str(ok_dlv), env=self.env)
+        self.assertEqual((0, False, "submit", 0, True), (c_d1, d1.get("idempotent"), d1.get("delivery", {}).get("target"), c_d2, d2.get("idempotent")))
+
         # 1. 远端已有 remote_v0（E != B 且 E != L）-> publish --archive --prepare 触发 archive-overwrite 待答问题
         c_conf, conf, raw_conf = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid, env=self.env)
         conf_p = conf.get("publish", {})
@@ -471,18 +529,21 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         prep2 = prep2_wrap.get("publish", {})
         self.assertEqual((0, True, ["AR-design.md", "design-review.md"]), (c_prep2, prep2.get("publishable"), prep2.get("selected")), raw_prep2)
         pub_path = feat / "AR" / "story-src" / "publish.json"
+        # 真实制造半途失败：将系统 attachments 目录替换为同名普通文件，令 AR-design.md 读回落账、design-review.md 真实失败
+        att_dir = self.system_dir / fid / "attachments"
+        shutil.rmtree(att_dir)
+        att_dir.write_bytes(b"block-attachments-write")
+        c_part_fail, _, _ = _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid, env=self.env)
+        self.assertEqual(1, c_part_fail)
         pub_mid = json.loads(pub_path.read_text(encoding="utf-8"))
-        # 模拟正文已写且留有 readback+before，但附件暂失败；再准备须 resumed=true 且保住 AR-design.md 读回与 before
-        pub_mid["archive"]["items"]["AR-design.md"]["readback"] = {"sha256": pub_mid["archive"]["items"]["AR-design.md"]["local_sha256"], "checked_at": "2099-01-01T00:00:00Z"}
-        pub_mid["archive"]["items"]["AR-design.md"]["before"] = {"path": backup_rel, "sha256": _sha256_bytes(remote_v0.encode("utf-8"))}
-        pub_mid["archive"]["items"]["design-review.md"]["error"] = "模拟附件上传超时"
-        pub_path.write_text(json.dumps(pub_mid, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.assertIsNotNone(pub_mid["archive"]["items"]["AR-design.md"].get("readback"))
+        self.assertTrue(pub_mid["archive"]["items"]["design-review.md"].get("error"))
+        att_dir.unlink()
+        att_dir.mkdir(parents=True, exist_ok=True)
 
         c_res, res_wrap, raw_res = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid, env=self.env)
         res_out = res_wrap.get("publish", {})
         self.assertEqual((0, True), (c_res, res_out.get("resumed")), raw_res)
-        resumed_pub = json.loads(pub_path.read_text(encoding="utf-8"))
-        self.assertEqual(backup_rel, resumed_pub["archive"]["items"]["AR-design.md"]["before"]["path"])
         c_fin2, fin2_wrap, raw_fin2 = _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid, env=self.env)
         self.assertEqual((0, True), (c_fin2, fin2_wrap.get("ok")), raw_fin2)
         self.assertEqual([], end_target.story_submitted(self.root, "doc/features", fid, self.system_dir))
@@ -510,17 +571,105 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertFalse((feat / ".backups" / "published" / "design-review.md").exists())
         self.assertNotEqual([], end_target.story_submitted(self.root, "doc/features", fid, self.system_dir))
 
-        # 4. 归档前远端原为 absent 时，无原备份可供恢复（拒绝制造空备份）
+        # 4. 归档前远端原为 absent 时，无原备份可供恢复（拒绝制造空备份）；测试 next --delivery submit 快捷推进 S5
         fid_abs = "AR90403"
         self._prepare_authored_story(fid_abs, system=True, remote_body=None, absent_remote=True, with_figure_diagram=True)
         _, sp_a, _ = _run_cli(self.root, "review", "--feature", fid_abs, "--prepare", "--reader", "task", env=self.env)
         self.assertEqual(0, self._receive_story_review(fid_abs, sp_a, invocation="inv-abs-rev")[0])
         self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid_abs, env=self.env)[0])
+        c_nd, nd_out, raw_nd = _run_cli(self.root, "next", "--delivery", "submit", "--feature", fid_abs, env=self.env)
+        self.assertEqual((0, "S5", "publish --archive"), (c_nd, nd_out.get("stage"), nd_out.get("next")), raw_nd)
         c_a2, _, raw_a2 = _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_abs, env=self.env)
         self.assertEqual(0, c_a2, raw_a2)
         c_no_bk, _, raw_no_bk = _run_cli(self.root, "publish", "--restore", "--prepare", "--feature", fid_abs, env=self.env)
         self.assertEqual(1, c_no_bk)
         self.assertIn("无备份", raw_no_bk)
+
+        # 5. R4 续传远端覆盖冲突 + 二件归档后仅正文改配再准备仍可经 publish-history 恢复
+        fid_res = "AR90404"
+        v0_res = "# 远端原版 R4\n\n原始正文。\n"
+        feat_res = self._prepare_authored_story(fid_res, system=True, remote_body=v0_res, with_figure_diagram=True)
+        det_res = self.system_dir / fid_res / "detail.json"
+        det_res.write_text(json.dumps({**json.loads(det_res.read_text(encoding="utf-8")), "design_reference_required": True}), encoding="utf-8")
+        self.assertEqual(0, self._adapter("fetch", fid_res, "tok-s04", "--out", str(feat_res / "inbox" / "fetch-r4-a"))[0])
+        _, sp_r4, _ = _run_cli(self.root, "review", "--feature", fid_res, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual(0, self._receive_story_review(fid_res, sp_r4, invocation="inv-r4-rev")[0])
+        self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid_res, env=self.env)[0])
+        _, q_c0, _ = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)
+        a_c0 = feat_res / "AR" / "story-src" / "ans-c0.json"
+        a_c0.write_text(json.dumps({"id": "archive-overwrite", "basis": q_c0["publish"]["basis"], "choice": "overwrite", "reply": "确认首次覆盖。"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid_res, "--input", str(a_c0), env=self.env)[0])
+        self.assertEqual(0, _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)[0])
+        att_res = self.system_dir / fid_res / "attachments"
+        shutil.rmtree(att_res)
+        att_res.write_bytes(b"block-r4")
+        self.assertEqual(1, _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
+        # 半途期间远端 design.md 被他人改写 -> fetch 后恢复归档必须报 archive-overwrite 冲突
+        (self.system_dir / fid_res / "design.md").write_bytes("# 半途他人修改\n".encode("utf-8"))
+        self.assertEqual(0, self._adapter("fetch", fid_res, "tok-s04", "--out", str(feat_res / "inbox" / "fetch-r4-mid"))[0])
+        c_rcf, rcf, _ = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)
+        self.assertEqual((1, True), (c_rcf, rcf.get("publish", {}).get("conflict")), rcf)
+        a_c1 = feat_res / "AR" / "story-src" / "ans-c1.json"
+        a_c1.write_text(json.dumps({"id": "archive-overwrite", "basis": rcf["publish"]["basis"], "choice": "overwrite", "reply": "确认续传覆盖半途远端修改。"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid_res, "--input", str(a_c1), env=self.env)[0])
+        att_res.unlink()
+        att_res.mkdir(parents=True, exist_ok=True)
+        c_res2, res2, _ = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)
+        self.assertEqual((0, True), (c_res2, res2.get("publish", {}).get("resumed")), res2)
+        self.assertEqual(0, _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
+
+        # 去掉 design_reference_required 后仅正文 --archive --prepare，仍可经 publish-history/*.json 恢复出最初覆盖前备份
+        det_res.write_text(json.dumps({**json.loads(det_res.read_text(encoding="utf-8")), "design_reference_required": False}), encoding="utf-8")
+        self.assertEqual(0, self._adapter("fetch", fid_res, "tok-s04", "--out", str(feat_res / "inbox" / "fetch-r4-b"))[0])
+        self.assertEqual(0, _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)[0])
+        c_rhist, rhist, raw_rhist = _run_cli(self.root, "publish", "--restore", "--prepare", "--feature", fid_res, env=self.env)
+        self.assertEqual((0, True), (c_rhist, rhist.get("prepare", {}).get("restorable")), raw_rhist)
+        self.assertEqual(0, _run_cli(self.root, "publish", "--restore", "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
+        self.assertEqual(v0_res.encode("utf-8"), (self.system_dir / fid_res / "design.md").read_bytes())
+
+    def test_s04_r2_r3_r5_edges_and_author_svg(self) -> None:
+        """作者主动交付 SVG 未经图复核禁止登记、>12KB 任务保住尾部报告头合同、未到 S5 禁止 --delivery。"""
+        fid = "LOCAL-R2-EDGE"
+        feat = self._prepare_authored_story(fid, system=False, with_figure_diagram=True)
+        self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "pause", "--feature", fid, env=self.env)[0])
+
+        fig_id = _run_cli(self.root, "view", "--status", "--feature", fid, env=self.env)[1]["figures"][0]["id"]
+        svg_file = feat / "AR" / "figures" / f"{fig_id}.svg"
+        svg_file.parent.mkdir(parents=True, exist_ok=True)
+        svg_file.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="120" height="60"/></svg>\n', encoding="utf-8")
+
+        st_path = feat / "AR" / "story-src" / "state.json"
+        st_obj = json.loads(st_path.read_text(encoding="utf-8"))
+        st_obj.setdefault("answers", []).append({"id": "materials-pad", "basis": "b0", "choice": "confirm_scope", "reply": "长背景说明：" + ("超长细节。" * 1800), "received_at": "2026-12-09T00:00:00Z"})
+        st_path.write_text(json.dumps(st_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        c_p, p, raw_p = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual(0, c_p, raw_p)
+        task_bytes = (self.root / p["task"]).read_bytes()
+        self.assertLessEqual(len(task_bytes), 12 * 1024)
+        task_txt = task_bytes.decode("utf-8")
+        self.assertIn("## 报告头与完成回件", task_txt)
+        self.assertIn("conclusion: pass", task_txt)
+        self.assertIn("enhance_figures:", task_txt)
+
+        # 成文审查报 enhance_figures: none，但因 AR/figures/<fig>.svg 已存在，登记仍须阻断直到单图复核通过
+        self.assertEqual(0, self._receive_story_review(fid, p, invocation="inv-author-svg", enhance_figures="none")[0])
+        self.assertEqual(1, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
+        self.assertEqual(1, _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[0])
+
+        _, fp, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig_id, "--creator", "author-1", env=self.env)
+        f_rep = self.root / fp["report"]
+        f_rep.parent.mkdir(parents=True, exist_ok=True)
+        f_rep.write_text(f"content_key: {fp['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.svg\n\n## 视觉复核\n\n作者主动 SVG 已审。\n", encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", fp["task"],
+            "--completion", json.dumps({"invocation": "inv-author-fig", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": Path(fp["report"]).name, "sha256": _sha256_bytes(f_rep.read_bytes()), "blocker_count": 0}),
+            "--executor", "reviewer-2", env=self.env,
+        )[0])
+        self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
+        c_ok_e, ok_e, _ = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_ok_e, ok_e.get("deliverable")), ok_e)
 
 
 if __name__ == "__main__":

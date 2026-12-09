@@ -11,8 +11,8 @@ import {
   captionImage, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError, materializeScope, previewSource, retireSource,
 } from './materials.mjs';
 import {
-  admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, prepareMaterialGate,
-  prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
+  admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, prepareDeliveryGate,
+  prepareMaterialGate, prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
 } from './gates.mjs';
 import {
   checkStoryReview, prepareStoryReview, receiveStoryReview,
@@ -24,7 +24,7 @@ import { projectAppendix, renumberStory, scaffoldStory } from './story-doc.mjs';
 import {
   ensureMermaid, readingWork, reviewCheck, reviewRequest, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
 } from './figures.mjs';
-import { cmdCheck } from './story-check.mjs';
+import { cmdCheck, storyCheck } from './story-check.mjs';
 import { CommandFailure, createContext, readText } from './story/context.mjs';
 import { readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
 
@@ -62,7 +62,7 @@ const HELP_GENERAL = [
 ].join('\n');
 const HELP_BY_CMD = {
   status: '用法: story-cli status --feature <编号> [--project-root <根>] [--json]\n只读查询当前阶段、来源与等待状态；零写盘、不加载 ts-node。',
-  next: '用法: story-cli next --feature <编号> [--project-root <根>] [--json]\n首次建骨架与 state.json，并输出当前门的单张五槽短卡。',
+  next: '用法: story-cli next --feature <编号> [--delivery submit|pause|implement] [--project-root <根>] [--json]\n首次建骨架与 state.json，并输出当前门的单张五槽短卡。',
   import: '用法: story-cli import --feature <编号> [--scope <json>] [--retire <key>] [--caption-image <p>] [--preview <p>] [--json]',
   decide: '用法: story-cli decide --feature <编号> --input <json> [--project-root <根>] [--json]\n核验问号与基线摘要后原子写入 state.json。',
   project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]\n初始化或幂等同步十章 AR/story.md、正式图 .mmd 源、附录机器区与全篇编号。',
@@ -126,17 +126,39 @@ async function main() {
   if (!feature) { emit(failResult('story-cli', 'missing_feature', '缺少 --feature <编号>', '传入 --feature <编号>'), true); return 1; }
   try {
     const paths = resolveProjectPaths(projectRoot, feature);
+    const statusOpts = {
+      isStoryComplete: (p) => {
+        try { return storyCheck(createContext({ feature: p.feature, projectRoot: p.root }), { registration: false, numbered: true, skipNativeZones: true }).problems.length === 0; } catch { return false; }
+      },
+    };
     if (cmd === 'status') {
-      const res = readStatus(projectRoot, feature);
+      const res = readStatus(projectRoot, feature, statusOpts);
       emit(res, jsonMode, res.ok ? `${res.feature}: stage=${res.stage} outcome=${res.outcome} next=${res.next}\n` : null);
       return res.ok ? 0 : 1;
     }
     if (cmd === 'next') {
-      let res = driveNext(projectRoot, feature);
+      let res = driveNext(projectRoot, feature, statusOpts);
+      const deliveryChoice = values.get('--delivery');
+      if (deliveryChoice) {
+        if (res.stage !== 'S5') throw new GateError(`当前处于 ${res.stage}，仅在 S5 登记完成后可用 --delivery`);
+        if (!['submit', 'pause', 'implement'].includes(deliveryChoice)) throw new GateError(`非法 --delivery 值：${deliveryChoice}（应为 submit|pause|implement）`);
+        if (paths.source !== 'system' && deliveryChoice === 'submit') throw new GateError(`${paths.feature} 为本地需求，不适用 submit（可用 pause 或 implement）`);
+        const st = readJsonSafe(paths.statePath);
+        if (st && !st.delivery?.target) {
+          st.delivery = { target: deliveryChoice, decision: deliveryChoice, decided_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') };
+          if (st.pending_question?.id === 'delivery-target') delete st.pending_question;
+          atomicWriteJson(paths.statePath, st);
+          res = driveNext(projectRoot, feature, statusOpts);
+        }
+      }
       if (res.ok && res.stage === 'S2' && res.outcome === 'action' && res.next === 'decide') {
         const gaps = readJsonSafe(path.join(paths.srcDir, '.material-gaps.json'));
         prepareMaterialGate(projectRoot, feature, { missing: gaps?.missing ?? [], why: gaps?.why ?? '' });
-        res = driveNext(projectRoot, feature);
+        res = driveNext(projectRoot, feature, statusOpts);
+      }
+      if (res.ok && res.stage === 'S5' && res.outcome === 'action' && res.next === 'decide') {
+        prepareDeliveryGate(projectRoot, feature);
+        res = driveNext(projectRoot, feature, statusOpts);
       }
       emit(res, jsonMode, res.ok ? res.card : null);
       return res.ok ? 0 : 1;
@@ -240,7 +262,7 @@ async function main() {
       if (flags.has('--admit')) { emit(admitAndPublishBlueprint(projectRoot, bpId, { candidatePath: values.get('--candidate') || null }), jsonMode); return 0; }
       if (flags.has('--check')) { emit(checkStoryReview(projectRoot, feature), jsonMode); return 0; }
       const forceBlueprint = Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--previous-reply') || values.get('--changed') || flags.has('--full') || values.get('--target') === 'blueprint');
-      const forceStory = Boolean(values.get('--figure') || values.get('--reader') || values.get('--mode') || values.get('--reason') || values.get('--executor') || values.get('--target') === 'story');
+      const forceStory = Boolean(values.get('--figure') || values.get('--reader') === 'unavailable' || values.get('--mode') || values.get('--reason') || values.get('--executor') || values.get('--target') === 'story');
       if (flags.has('--prepare')) {
         const useStory = forceStory || (!forceBlueprint && readStatus(projectRoot, feature).stage !== 'S3');
         if (useStory) {

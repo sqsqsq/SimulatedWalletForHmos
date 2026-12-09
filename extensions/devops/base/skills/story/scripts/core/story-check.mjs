@@ -7,23 +7,22 @@ import * as path from 'node:path';
 import { activeKnowledge } from '../../../../hooks/shared/knowledge.mjs';
 import { baseRoot, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import {
-  DIAGRAM_LANGS, EMPTY_SECTION_TEXT, ZONE_BEGIN, appendixBasisProblems, appendixChapter,
+  DIAGRAM_LANGS, EMPTY_SECTION_TEXT, ZONE_BEGIN, appendixChapter,
   appendixStructureProblems, appendixZoneProblems, authoredText, chapterStructureProblems, headingEnd,
   headingNumberProblems, isUnwrittenChapter, norm, normalizeHeading, parseChapter, parseDocument,
-  pendingChapters, placeholderProblems, recheckRows, storySections, tableCells, zonesByLine,
+  pendingChapters, storySections, tableCells, zonesByLine, placeholderProblems,
 } from './story-doc.mjs';
 import {
-  canonicalStoryBytes, chapterImageProblems, diagramsOf, diagramTopic, imageProblems, strayReadingLinks,
+  canonicalStoryBytes, chapterImageProblems, imageProblems, strayReadingLinks,
 } from './figures.mjs';
 import {
-  activeKnowledgeEntries, CommandFailure, fail, ledgerDigestProblems, readJson, readText,
+  activeKnowledgeEntries, CommandFailure, fail, ledgerDigestProblems, readJson,
   requireLedgers, shellArg, strayFileProblems,
 } from './story/context.mjs';
 import { deliveryNextSteps, deliveryProblems } from './story/delivery.mjs';
 import {
-  adoptedUpstreamTexts, materialListProblems, redactMaterialLinks, relFromFeature, sourceProblems, upstreamDocs,
+  adoptedUpstreamTexts, materialListProblems, redactMaterialLinks, relFromFeature, sourceProblems,
 } from './story/sources.mjs';
-import { readWritingPlan, sectionGuidance, selectedStructure, carryTargets } from './story/writing-plan.mjs';
 import { basisDriftProblems, designSource } from './materials.mjs';
 
 const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -240,55 +239,30 @@ function chapterProblems(ctx, chapter, candidateBody, getView = null, where = nu
   return out;
 }
 
-export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, docs = null } = {}) {
+export function nextSteps(ctx, storyText, result, { warnings = [] } = {}) {
   const left = pendingChapters(storyText), storyRel = relFromFeature(ctx, ctx.storyPath);
-  const planExists = Boolean(ctx.templatePath && fs.existsSync(ctx.templatePath));
-  const planRel = planExists ? relFromFeature(ctx, ctx.templatePath) : '';
   const contractRel = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'contracts', 'story-chapters.json'));
   const guide = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'phases', 'story-write.md'));
   const flowRel = relDisplay(ctx.projectRoot, path.join(path.dirname(ctx.scriptPath), 'story_flow.py'));
   const src = designSource(ctx);
   const design = src.ref ? `当前设计投影 ${src.projection}（蓝图 ${src.ref.blueprint_id} r${src.ref.revision}，本体 ${src.canonical}）` : `当前设计读不出（${src.problems.join('；')}）`;
-  const versions = src.adopted?.own?.versions ?? [];
-  const answers = [...new Set([...(src.adopted?.answers ?? src.answers?.files ?? []).map(a => a.path), ...(src.adopted?.own?.answers ?? []).map(a => a.path)].filter(Boolean))];
-  const designStr = `${design}；设计采用的材料版本 ${versions.join('、') || '（没有）'}${answers.length ? `；人答 ${answers.join('、')}` : ''}`;
-  const originals = (docs ?? sourceStatus(ctx).docs).map(d => d.rel).join('、');
-  const rows = [], basis = [], carried = [];
-  if (planExists && plan?.problems.length) {
-    rows.push(`NEXT: 按需写整篇映射卡 ${planRel}（仅含 \`## 骨架\`，一级章沿合同），并对照共享章节合同 ${contractRel} 各章 guide 确定主载体与是否建表/作图；写完重跑 node ${shellArg(ctx.scriptPath)} skeleton --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)}`);
-    rows.push(`INPUT: ${planRel}；${designStr}；材料 ${originals}；方法见 ${guide}；章节合同 ${contractRel}`);
-  } else if (left.length) {
-    const title = left[0], ch = (ctx.contract.chapters ?? []).find(c => normalizeHeading(c.title) === normalizeHeading(title)), chId = ch?.id ?? title;
+  const designStr = design;
+  const rows = [];
+  if (left.length) {
+    const title = left[0], ch = (ctx.contract.chapters ?? []).find(c => normalizeHeading(c.title) === normalizeHeading(title));
     const questions = ch?.questions?.length ? `（本章读者问题：${ch.questions.join('；')}）` : '';
     const chGuide = ch?.guide ? `；章级指引：${ch.guide}` : '', boundary = ch?.boundary ? `；完整细则主责：${ch.boundary}` : '';
     const cli = `node ${shellArg(ctx.scriptPath)}`;
     rows.push(`NEXT: 直接在 ${storyRel} 写「${title}」（还剩 ${left.length} 章带待写标记：${left.join('、')}）——按业务关系替换该章的待写标记（不动附录 \`<!-- story-build:... -->\` 机器注释区）${questions}${chGuide}${boundary}；撰写中途随时跑 ${cli} project --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)} 同步正式图块编号、附录机器投影与章节序号，并跑 ${cli} check --draft --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)} 检查已写章节`);
-    rows.push(`INPUT: ${storyRel}；${planExists ? `${planRel} 里「${chId}」的映射与依据；` : ''}${designStr}；材料 ${originals}；方法见 ${guide}；章节合同 ${contractRel}`);
-    if (planExists) {
-      const g = sectionGuidance(ctx, plan, chId);
-      basis.push(`  ${g.header}`, ...(g.basisLines.length ? g.basisLines : [`  本章依据：写作设计「${chId}」没有登记依据——按当前设计与来源写`]), ...g.sections.flatMap(s => s.rechecks.map(r => `  本节待核 ${s.label}：${r}`)));
-      const mine = (plan?.carry ?? []).filter(c => c.chapter === chId);
-      if (mine.length) {
-        const graphs = new Map(upstreamDocs(ctx).flatMap(([label, text, rel]) => diagramsOf(text).map(d => [`${label} ${d.id}`, { label, d, rel }])));
-        carried.push('', '本章登记承接的上游图（写进下面这些小节，正文、表或图都可以，原图的关系不能丢）：');
-        for (const source of new Set(mine.map(c => c.source))) {
-          const gr = graphs.get(source);
-          if (!gr) continue;
-          const places = mine.filter(c => c.source === source).map(c => [c.at, c.under].filter(Boolean).join(' > ') || '本章开头');
-          carried.push('', `- ${source}（${diagramTopic(gr.d)}）→ ${places.join('、')}；原件 ${gr.rel} 第 ${gr.d.at.from}–${gr.d.at.to} 行`, '', '````mermaid', ...gr.d.lines, '````');
-        }
-      }
-    }
+    rows.push(`INPUT: ${storyRel}；${designStr}；方法见 ${guide}；章节合同 ${contractRel}`);
   } else {
     const cli = `node ${shellArg(ctx.scriptPath)}`;
     rows.push('NEXT: 十章均已写完——回看：核一级章沿合同、小节标题清晰、图前短导读且图后只补图外例外，沿「条件→行为→中间态→恢复→验收」核齐同一已定条件在正文、图和验收中的落点；'
-      + `图一律交正式 Mermaid 给独立首审，处置完跑不带 \`--draft\` 的 \`${cli} check\` 与独立审查准备，审查通过后再跑 python ${shellArg(flowRel)} story --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.args.feature ? ctx.projectRoot : ctx.projectRoot)}`);
-    rows.push(`INPUT: 回看清单（本输出下方）；当前 ${storyRel} 全文；${planExists ? `写作设计 ${planRel}；` : ''}${designStr}；材料 ${originals}；方法见 ${guide}`);
+      + `图一律交正式 Mermaid 给独立首审（作者可按双判据主动增强难点图），处置完跑不带 \`--draft\` 的 \`${cli} check\` 与独立审查准备，审查通过后再跑 python ${shellArg(flowRel)} story --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)}`);
+    rows.push(`INPUT: 当前 ${storyRel} 全文；${designStr}；方法见 ${guide}`);
   }
-  rows.push(`RESULT: ${result}`, ...basis);
+  rows.push(`RESULT: ${result}`);
   for (const w of warnings) rows.push(`  记一笔：${w}`);
-  rows.push(...carried);
-  if ((!planExists || !plan?.problems.length) && !left.length) rows.push('', ...recheckRows(ctx.srcDir, plan, storyText));
   return `${rows.join('\n')}\n`;
 }
 
@@ -302,11 +276,10 @@ function groupedProblems(problems, marks) {
   return out;
 }
 
-export function storyCheck(ctx, { registration = true, numbered = false, draft = false, languageOnly = false } = {}) {
+export function storyCheck(ctx, { registration = true, numbered = false, draft = false, languageOnly = false, skipNativeZones = false } = {}) {
   const hasState = Boolean(ctx.srcDir && fs.existsSync(path.join(ctx.srcDir, 'state.json')));
   const hasFlow = Boolean(ctx.flowPath && fs.existsSync(ctx.flowPath));
-  const hasTemplate = Boolean(ctx.templatePath && fs.existsSync(ctx.templatePath));
-  if (!languageOnly && registration && hasFlow && !hasState && !hasTemplate) requireLedgers(ctx);
+  if (!languageOnly && registration && hasFlow && !hasState) requireLedgers(ctx);
   const problems = [], marks = [], notes = [], mark = label => marks.push({ from: problems.length, label });
   const canon = canonicalStoryBytes(ctx.featureRoot);
   if (canon.problems.length) fail(`读 story 之前要先还原正式形态（图块按源的 Mermaid），还原不了：\n  ${canon.problems.join('\n  ')}`);
@@ -317,7 +290,6 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
   const isUnwritten = ch => Boolean(draft && ch && isUnwrittenChapter(sectionText.get(ch.title) ?? '', { appendix: Boolean(ch.appendix) }));
   const parsed = new Map(), viewOf = t => (parsed.has(t) ? parsed.get(t) : parsed.set(t, parseChapter(sectionText.get(t) ?? '')).get(t));
   const titles = sections.map(s2 => s2.title), want = (ctx.contract.chapters ?? []).map(c => c.title);
-  let plan = null;
 
   if (!languageOnly) {
     mark('⓪a 声明的来源都在');
@@ -340,10 +312,6 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
         }
       }
     }
-
-    mark('⓪c 写作设计');
-    plan = hasTemplate || (registration && hasFlow && !hasState) ? readWritingPlan(ctx) : null;
-    if (plan) problems.push(...plan.problems);
 
     mark('① 章标题与顺序');
     if (titles.join('\n') !== want.join('\n')) {
@@ -425,9 +393,8 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
   for (const ch of ctx.contract.chapters ?? []) {
     const text = sectionText.get(ch.title);
     if (text === undefined || isUnwritten(ch)) continue;
-    const planned = plan ? { ...ch, structure: selectedStructure(plan, ch.id) } : ch;
     const head = sections.find(s2 => s2.title === ch.title)?.at ?? 0;
-    problems.push(...chapterProblems(ctx, planned, text, () => viewOf(ch.title), n => `story.md「${ch.title}」第 ${head + 1 + n} 行`, { languageOnly }));
+    problems.push(...chapterProblems(ctx, ch, text, () => viewOf(ch.title), n => `story.md「${ch.title}」第 ${head + 1 + n} 行`, { languageOnly }));
   }
   if (languageOnly) return { problems, marks, notes, chapters: sections.length };
   const preamble = storyText.split(/\r?\n##\s/)[0];
@@ -437,20 +404,12 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
   mark('⑫ 附录结构');
   if (!appendix || !isUnwritten(appendix)) {
     problems.push(...appendixStructureProblems(ctx, sections, viewOf));
-    if (plan) problems.push(...appendixBasisProblems(ctx, plan));
   }
   mark('⑫b 机器区与真源一致');
-  problems.push(...appendixZoneProblems(ctx, storyText));
+  if (!skipNativeZones) problems.push(...appendixZoneProblems(ctx, storyText));
   mark('⑫c 材料清单');
   if (!appendix || !isUnwritten(appendix)) {
     const out = materialListProblems(ctx, storyText); problems.push(...out.problems); notes.push(...out.notes);
-  }
-  mark('⑫d 上游图承接');
-  const chById = new Map((ctx.contract.chapters ?? []).map(c => [c.id, c]));
-  for (const c of plan ? carryTargets(plan, storyText) : []) {
-    if (!isUnwritten(chById.get(c.chapter)) && c.problem) {
-      problems.push(`写作设计登记 ${c.source} 由「${c.where}」承接：${c.problem}——这一节要讲出那张图的关系（正文、表或图都可以），或在写作设计里改登记位置`);
-    }
   }
   mark('⑫e 正式稿不带本地阅读图');
   problems.push(...strayReadingLinks(ctx, storyText));

@@ -8,7 +8,7 @@ import { GateError, loadStateSafe, nowIso, posix, readJsonStrict } from './gates
 import { canonicalStoryBytes, readingWork, switchView } from './figures.mjs';
 import { storyCheck } from './story-check.mjs';
 import { createContext } from './story/context.mjs';
-import { checkStoryReview, computeReviewIdentity } from './review.mjs';
+import { checkStoryReview, computeReviewIdentity, isRegistrationCurrent, registrationSignature } from './review.mjs';
 
 const ITEMS = {
   'AR-design.md': { local_path: 'AR/story.md', remote_path: 'design.md', published_rel: '.backups/published/story.md' },
@@ -40,16 +40,14 @@ export function registerStory(projectRoot, feature) {
   return withMermaidView(paths.featureRoot, () => {
     const chk = storyCheck(createContext({ feature: paths.feature, projectRoot: paths.root }), { registration: false, numbered: true });
     if (chk.problems.length) throw new GateError(`登记阻塞：Story 检查未通过：\n- ${chk.problems.join('\n- ')}`);
-    const rev = checkStoryReview(paths.root, paths.feature);
+    const id = computeReviewIdentity(paths.root, paths.feature);
+    const rev = checkStoryReview(paths.root, paths.feature, id);
     if (!rev.deliverable) throw new GateError(`登记阻塞：独立审查或必做增强图未履行：\n- ${rev.problems.join('\n- ')}`);
-    const id = computeReviewIdentity(paths.root, paths.feature), st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
-    const sameReg = st.story?.story_sha256 === id.storySha && st.story?.blueprint_revision === id.blueprintRev
-      && st.story?.blueprint_sha256 === id.blueprintSha && st.story?.textKey === rev.textKey
-      && canonicalJson(st.story?.figureAssets ?? {}) === canonicalJson(rev.figureAssets)
-      && st.story?.baseline?.path && fs.existsSync(path.join(paths.root, ...st.story.baseline.path.split('/'), 'manifest.json'));
-    if (sameReg) return { ok: true, idempotent: true, feature: paths.feature, story: st.story };
+    const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
+    if (isRegistrationCurrent(paths, st, id, rev)) return { ok: true, idempotent: true, feature: paths.feature, story: st.story };
 
-    const registeredAt = nowIso(), baseRel = `${paths.featureRel}/AR/story-src/baselines/registered-${id.storySha.slice(0, 16)}`;
+    const registeredAt = nowIso(), regSha = registrationSignature(id, rev);
+    const baseRel = `${paths.featureRel}/AR/story-src/baselines/registered-${id.storySha.slice(0, 12)}-${regSha.slice(0, 8)}`;
     const baseAbs = path.join(paths.root, ...baseRel.split('/'));
     fs.mkdirSync(baseAbs, { recursive: true });
     fs.writeFileSync(path.join(baseAbs, 'story.md'), Buffer.from(id.canonicalText, 'utf8'));
@@ -57,8 +55,13 @@ export function registerStory(projectRoot, feature) {
     fs.copyFileSync(paths.reviewProjectionPath, path.join(baseAbs, 'blueprint-review.md'));
     if (fs.existsSync(paths.materialsPath)) fs.copyFileSync(paths.materialsPath, path.join(baseAbs, 'materials.json'));
     const reviewSummary = { status: rev.status, ...(rev.story_review?.report ? { report: rev.story_review.report, report_sha256: rev.story_review.report_sha256 } : {}), enhancement_fulfilled: rev.enhancement_fulfilled, enhance_figures: rev.enhance_figures, visual_verification: rev.visual_verification };
-    atomicWriteJson(path.join(baseAbs, 'manifest.json'), { schema: 1, feature: paths.feature, story_sha256: id.storySha, blueprint_revision: id.blueprintRev, blueprint_sha256: id.blueprintSha, textKey: rev.textKey, figureAssets: rev.figureAssets, review: reviewSummary, registered_at: registeredAt });
-    st.story = { story_sha256: id.storySha, blueprint_revision: id.blueprintRev, blueprint_sha256: id.blueprintSha, textKey: rev.textKey, figureAssets: rev.figureAssets, review: reviewSummary, baseline: { path: baseRel, story_sha256: id.storySha }, registered_at: registeredAt };
+    const manifestDoc = { schema: 1, feature: paths.feature, registration_sha256: regSha, story_sha256: id.storySha, blueprint_revision: id.blueprintRev, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha, materials_digest: id.materialsDigest, answers_sha256: id.answersSha, textKey: rev.textKey, figureAssets: rev.figureAssets, review: reviewSummary, registered_at: registeredAt };
+    atomicWriteJson(path.join(baseAbs, 'manifest.json'), manifestDoc);
+    if (st.story?.baseline?.path) {
+      st.story_baselines = Array.isArray(st.story_baselines) ? st.story_baselines : [];
+      if (!st.story_baselines.some(b => b.path === st.story.baseline.path)) st.story_baselines.push({ ...st.story.baseline, registered_at: st.story.registered_at });
+    }
+    st.story = { registration_sha256: regSha, story_sha256: id.storySha, blueprint_revision: id.blueprintRev, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha, materials_digest: id.materialsDigest, answers_sha256: id.answersSha, textKey: rev.textKey, figureAssets: rev.figureAssets, review: reviewSummary, baseline: { path: baseRel, story_sha256: id.storySha, registration_sha256: regSha }, registered_at: registeredAt };
     atomicWriteJson(paths.statePath, st);
     return { ok: true, idempotent: false, feature: paths.feature, story: st.story };
   });
@@ -74,16 +77,15 @@ export function checkDeliverV1(projectRoot, feature) {
   else {
     try { problems.push(...storyCheck(createContext({ feature: paths.feature, projectRoot: paths.root }), { registration: true, numbered: true }).problems); } catch (e) { problems.push(e.message); }
     try {
-      const rev = checkStoryReview(paths.root, paths.feature);
+      const id = computeReviewIdentity(paths.root, paths.feature);
+      const rev = checkStoryReview(paths.root, paths.feature, id);
       reviewStatus = rev.status;
       if (!rev.deliverable) problems.push(...rev.problems);
-      const curStorySha = sha256Hex(Buffer.from(String(can.text ?? '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'), 'utf8'));
-      const curBpSha = fs.existsSync(paths.blueprintPath) ? `sha256:${sha256Hex(fs.readFileSync(paths.blueprintPath))}` : null;
-      const curProjSha = fs.existsSync(paths.reviewProjectionPath) ? sha256Hex(fs.readFileSync(paths.reviewProjectionPath)) : null;
       if (!st?.story?.registered_at || !st?.story?.story_sha256) problems.push('尚未完成正式登记（请运行 story-cli publish --register）');
-      else if (st.story.story_sha256 !== curStorySha || st.story.blueprint_sha256 !== curBpSha || st.blueprint?.projection_sha256 !== curProjSha || st.story.textKey !== rev.textKey) {
-        problems.push('当前正式稿、蓝图或审查摘要与最近一次正式登记不一致，请重审后重新运行 publish --register');
-      } else registrationCurrent = true;
+      else {
+        registrationCurrent = isRegistrationCurrent(paths, st, id, rev);
+        if (!registrationCurrent) problems.push('当前正式稿、蓝图、图资产或审查身份与最近一次正式登记不一致，请重审后重新运行 publish --register');
+      }
     } catch (e) { problems.push(e.message); }
   }
   return { ok: true, feature: paths.feature, deliverable: problems.length === 0 && registrationCurrent, registration_current: registrationCurrent, ...(reviewStatus ? { review_status: reviewStatus } : {}), problems };
@@ -157,11 +159,20 @@ export function prepareArchive(projectRoot, feature, { reply = null, withDesignR
   const conflicts = [], planned = {}, remoteItems = Array.isArray(fetched.items) ? fetched.items : [];
   for (const k of selected) {
     const L = localMap[k].sha256, meta = localMap[k].meta, prev = resuming ? existingPub.archive.items?.[k] : null;
-    if (prev && prev.local_sha256 === L && normSha64(prev.readback?.sha256) === L) { planned[k] = prev; continue; }
     const f = remoteItems.find(x => x?.name === k);
     if (!f || f.status === 'failed') throw new GateError(`${paths.fetchedRel} 中 ${k} 的远端现状不可用（status=${f?.status ?? 'missing'}）`);
     const E = f.status === 'absent' ? null : normSha64(f.sha256);
     if (f.status !== 'absent' && !E) throw new GateError(`${paths.fetchedRel} 中 ${k} 缺少 64 位 sha256`);
+    if (prev && prev.local_sha256 === L && normSha64(prev.readback?.sha256) === L) {
+      const B = normSha64(prev.readback.sha256);
+      if (E === L) {
+        planned[k] = { ...prev, remote_path: meta.remote_path, expected_remote_sha256: E, mode: 'verify_readback' };
+        continue;
+      }
+      if (E !== B && E !== L) conflicts.push({ name: k, E, B, L });
+      planned[k] = { local_path: meta.local_path, local_sha256: L, remote_path: meta.remote_path, expected_remote_sha256: E, mode: 'write', ...(prev?.before ? { before: prev.before } : {}) };
+      continue;
+    }
     const B = baselineRemoteSha(paths, existingPub, st, k);
     if (E !== null && E !== L && E !== B) conflicts.push({ name: k, E, B, L });
     planned[k] = { local_path: meta.local_path, local_sha256: L, remote_path: meta.remote_path, expected_remote_sha256: E, mode: E === L ? 'verify_readback' : 'write', ...(prev?.before ? { before: prev.before } : {}) };
@@ -211,14 +222,15 @@ export function prepareRestore(projectRoot, feature, { archiveId = null, reply =
   const paths = resolveProjectPaths(projectRoot, feature);
   if (paths.source !== 'system') throw new GateError(`${paths.feature} 是本地需求：无需求系统远端，不适用恢复`);
   const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot), fetched = readFetched(paths), pub = readPubStrict(paths);
+  const hasBefore = a => Boolean(a?.items?.['AR-design.md']?.before?.path && a?.items?.['AR-design.md']?.before?.sha256);
   const histArch = archiveId ? readJsonOpt(path.join(paths.srcDir, 'publish-history', `${archiveId}.json`))?.archive
-    : (pub?.archive?.items?.['AR-design.md'] ? pub.archive : (() => {
+    : (hasBefore(pub?.archive) ? pub.archive : (() => {
       const hd = path.join(paths.srcDir, 'publish-history');
-      if (!fs.existsSync(hd)) return null;
+      if (!fs.existsSync(hd)) return pub?.archive ?? null;
       for (const f of fs.readdirSync(hd).filter(x => x.endsWith('.json')).sort().reverse()) {
-        const a = readJsonOpt(path.join(hd, f))?.archive; if (a?.items?.['AR-design.md']) return a;
+        const a = readJsonOpt(path.join(hd, f))?.archive; if (hasBefore(a)) return a;
       }
-      return null;
+      return pub?.archive ?? null;
     })());
   const targetArchive = (archiveId && pub?.archive?.id === archiveId) ? pub.archive : histArch;
   const archItem = targetArchive?.items?.['AR-design.md'];
@@ -232,7 +244,7 @@ export function prepareRestore(projectRoot, feature, { archiveId = null, reply =
     const blocked = gateConflict(paths, st, 'restore-overwrite', [{ name: 'AR-design.md', E, B, L }], reply, '远端 AR-design.md 在归档后已被人改过（E!=B 且 E!=L），是否仍用原备份覆盖？', ['确认用覆盖前备份还原远端（绑定本次 E/L 摘要）', '取消还原，保护远端他人修改'], 'restorable');
     if (blocked) return blocked;
   }
-  const nextPub = pub || { schema: 1, feature: paths.feature, archive: targetArchive };
+  const nextPub = { schema: 1, feature: paths.feature, archive: targetArchive };
   nextPub.restore = { archive_id: targetArchive.id, prepared_at: nowIso(), items: { 'AR-design.md': { backup: { path: posix(archItem.before.path), sha256: L }, expected_remote_sha256: B, observed_remote_sha256: E } } };
   atomicWriteJson(paths.publishPath, nextPub);
   if (st.pending_question?.id === 'restore-overwrite') { delete st.pending_question; atomicWriteJson(paths.statePath, st); }

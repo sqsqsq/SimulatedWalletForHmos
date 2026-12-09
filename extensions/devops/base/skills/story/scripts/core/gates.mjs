@@ -71,21 +71,58 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
   const { optionKeys, options } = loadContractRules(), st = loadStateSafe(projectRoot, feature, featureDir);
   st.answers = Array.isArray(st.answers) ? st.answers : [];
   const curBasis = id.startsWith('materials') ? computeMaterialBasis(featureDir) : st.pending_question?.basis;
-  if (!curBasis || basis !== curBasis) throw new GateError(`问答基线不匹配（传入 ${basis}，当前 ${curBasis ?? '无'}）`);
   const dup = st.answers.find(a => a.id === id && a.basis === basis && a.choice === choice && a.reply === reply);
-  if (dup) return { ok: true, idempotent: true, answer: dup, gate: st.gate ?? null };
+  if (dup && (!id.startsWith('materials') || (curBasis && basis === curBasis))) {
+    return { ok: true, idempotent: true, answer: dup, gate: st.gate ?? null, ...(id === 'delivery-target' ? { delivery: st.delivery ?? null } : {}) };
+  }
+  if (!curBasis || basis !== curBasis) throw new GateError(`问答基线不匹配（传入 ${basis}，当前 ${curBasis ?? '无'}）`);
   const pq = st.pending_question;
   if (!pq || pq.id !== id || pq.basis !== basis) throw new GateError(`问答未签发或已失效：传入 id=${id}（当前待答：${pq?.id ?? '无'}）`);
   const allowed = pq.options?.length ? pq.options : options;
-  if (allowed.length && !allowed.some(o => o.key === choice) && !optionKeys.has(choice)) throw new GateError(`非法选择「${choice}」`);
-  const record = { id, basis, question: pq.question ?? id, options: allowed.map(o => o.key ?? o), choice, reply, received_at: nowIso() };
+  const okChoice = pq.options?.length ? allowed.some(o => (o.key ?? o) === choice) : (allowed.some(o => o.key === choice) || optionKeys.has(choice));
+  if (allowed.length && !okChoice) throw new GateError(`非法选择「${choice}」`);
+  const record = { id, basis, ...(pq.stage ? { stage: pq.stage } : {}), question: pq.question ?? id, options: allowed.map(o => o.key ?? o), choice, reply, received_at: nowIso() };
   st.answers.push(record);
   const optObj = options.find(o => o.key === choice);
   if (id.startsWith('materials')) st.gate = optObj?.request ? { id, basis, decision: choice, pending_supplement: true } : { id, basis, decision: choice };
   if (id === 'delivery-target') st.delivery = { target: choice, decision: choice, decided_at: nowIso() };
   delete st.pending_question;
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
-  return { ok: true, idempotent: false, answer: record, gate: st.gate ?? null };
+  return { ok: true, idempotent: false, answer: record, gate: st.gate ?? null, ...(id === 'delivery-target' ? { delivery: st.delivery ?? null } : {}) };
+}
+
+export function prepareDeliveryGate(projectRoot, feature, { explicitDir = null } = {}) {
+  const paths = resolveProjectPaths(projectRoot, feature);
+  const featureDir = explicitDir ? path.resolve(explicitDir) : paths.featureRoot;
+  const st = loadStateSafe(projectRoot, feature, featureDir);
+  if (st.delivery?.target) return { ok: true, pending: false, delivery: st.delivery };
+  const basis = sha256Hex(canonicalJson({ feature: paths.feature, source: paths.source, story_sha256: st.story?.story_sha256 ?? null }));
+  if (st.pending_question?.id === 'delivery-target' && st.pending_question.basis === basis) {
+    return { ok: true, pending: true, question: st.pending_question, basis };
+  }
+  const options = paths.source === 'system'
+    ? [
+      { key: 'submit', label: '送审归档：把已登记正式 Story 提交需求系统（publish --archive）' },
+      { key: 'pause', label: '只交本地 Story：停在已登记正式 Story 终点，不写需求系统也不启 CU' },
+      { key: 'implement', label: '本地交付并继续 CU 施工（S6）' },
+    ]
+    : [
+      { key: 'pause', label: '只交本地 Story：停在已登记正式 Story 终点，不启 CU' },
+      { key: 'implement', label: '继续后续 CU 施工（S6）' },
+    ];
+  st.pending_question = {
+    id: 'delivery-target',
+    stage: 'S5',
+    basis,
+    question: paths.source === 'system'
+      ? `系统单 ${paths.feature} 已完成成文登记，请选择本次交付去向：${options.map(o => `${o.key}=${o.label}`).join(' / ')}`
+      : `本地单 ${paths.feature} 已完成成文登记，请选择本次交付去向：${options.map(o => `${o.key}=${o.label}`).join(' / ')}`,
+    options,
+    recommended: paths.source === 'system' ? 'submit' : 'pause',
+    created_at: nowIso(),
+  };
+  atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
+  return { ok: true, pending: true, question: st.pending_question, basis };
 }
 
 export function buildFeedbackEnvelope(projectRoot, feature, items, { providerId = 'story-cli' } = {}) {

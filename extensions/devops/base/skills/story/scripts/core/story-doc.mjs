@@ -535,15 +535,6 @@ function appendixSourceProblems(ctx) {
     ...stat.problems.map(p => `${p}——由设计负责方在蓝图修正后再投影`), ...gaps];
 }
 
-export function appendixBasisProblems(ctx, plan) {
-  const appendix = appendixChapter(ctx.contract), skeleton = appendix ? plan?.skeletons?.get(appendix.id) : null, source = designSource(ctx);
-  if (!skeleton || !source.blueprint) return [];
-  const known = blueprintAddresses(ctx.projectRoot, source.blueprint);
-  const nodes = [skeleton, ...skeleton.sections.flatMap(s => [s, ...s.sections])];
-  return nodes.flatMap(n => n.notes.filter(note => /^依据[:：]/.test(note)).flatMap(note => nativeAddresses(note).map(ref => ({ at: n.title ?? appendix.id, ref }))))
-    .filter(c => !known.has(c.ref)).map(c => `写作设计「${c.at}」的依据引用了 ${c.ref}，当前蓝图 ${source.ref?.blueprint_id} r${source.ref?.revision} 里没有这个对象——依据写当前蓝图里实际的原生地址`);
-}
-
 export const designGaps = ctx => appendixSourceProblems(ctx);
 
 export function projectAppendix(ctx, storyText) {
