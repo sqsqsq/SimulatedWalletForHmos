@@ -211,9 +211,9 @@ class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
                 import shlex
                 r_cmd = self._run_clean([sys.executable, "-c",
                     f"import sys; from pathlib import Path; sys.path.insert(0, {json.dumps(str(core_dir))}); "
-                    f"from flow import routing; print(routing.register_command(Path({json.dumps(str(repo / 'doc/features' / req))}), 'archived'))"], repo)
+                    f"from flow import routing; print(routing.register_command(Path({json.dumps(str(repo / 'doc/features' / req))}), 'story'))"], repo)
                 self.assertEqual(0, r_cmd.returncode, r_cmd.stderr)
-                self.assertIn(f"{shlex.quote(f'{ext_dir}/devops/base/skills/story/scripts/core/story_flow.py')} archived", r_cmd.stdout)
+                self.assertIn(f"{shlex.quote(f'{ext_dir}/devops/base/skills/story/scripts/core/story_flow.py')} story", r_cmd.stdout)
 
                 # 3) 知识任务与原生阶段规则 overlay 对齐（非默认根下 snippet 同样命中 key_inputs_read）
                 kdir = repo / ext_dir / "devops" / "knowledge"

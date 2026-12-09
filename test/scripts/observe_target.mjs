@@ -411,13 +411,13 @@ if (read.status === 'ok' && read.admitted) {
     const featureName = targetFeature || blueprintId;
     const featureRel = featureRelativePath(featureName);
     expectedStoryRel = `${featuresRel}/${featureRel}/AR/story.md`.replace(/\\/g, '/');
-    const flowFile = path.join(native.root, featuresRel, featureRel, 'AR', 'story-src', 'story-flow.json');
-    if (!fs.existsSync(flowFile)) {
-      storyFlowIssue = `Story 尚未登记成文（缺少 ${featuresRel}/${featureRel}/AR/story-src/story-flow.json），无法核对已登记 AR/story.md 绑定`;
+    const stateFile = path.join(native.root, featuresRel, featureRel, 'AR', 'story-src', 'state.json');
+    if (!fs.existsSync(stateFile)) {
+      storyFlowIssue = `Story 尚未登记成文（缺少 ${featuresRel}/${featureRel}/AR/story-src/state.json），无法核对已登记 AR/story.md 绑定`;
     } else {
       try {
-        const flowDoc = JSON.parse(fs.readFileSync(flowFile, 'utf-8').replace(/^\ufeff/, ''));
-        if (flowDoc && (flowDoc.status === 'story_written' || flowDoc.status === 'archived')) {
+        const stDoc = JSON.parse(fs.readFileSync(stateFile, 'utf-8').replace(/^\ufeff/, ''));
+        if (stDoc?.schema === 1 && stDoc.story?.registered_at && stDoc.story?.story_sha256) {
           storyFlowRegistered = true;
           const storyAbs = path.join(native.root, expectedStoryRel);
           if (fs.existsSync(storyAbs)) {
@@ -425,10 +425,10 @@ if (read.status === 'ok' && read.admitted) {
             expectedStorySha = crypto.createHash('sha256').update(expectedStoryBuf).digest('hex');
           }
         } else {
-          storyFlowIssue = `Story 尚未登记成文（story-flow.json 状态为 ${flowDoc?.status ?? '未知'}），无法核对已登记 AR/story.md 绑定`;
+          storyFlowIssue = `Story 尚未登记成文（state.story 缺 registered_at 或 story_sha256），无法核对已登记 AR/story.md 绑定`;
         }
       } catch {
-        storyFlowIssue = `Story 流程契约 ${featuresRel}/${featureRel}/AR/story-src/story-flow.json 无法解析，无法核对已登记 AR/story.md 绑定`;
+        storyFlowIssue = `Story 状态文件 ${featuresRel}/${featureRel}/AR/story-src/state.json 无法解析，无法核对已登记 AR/story.md 绑定`;
       }
     }
     if (!storyFlowRegistered && storyFlowIssue) {

@@ -121,6 +121,18 @@ export function materialGateState(paths, state, matData = undefined) {
   return { mat, hasMat, basis, hasSystem, pendingSupplement, confirmed };
 }
 
+function canonicalStoryShaFast(paths) {
+  if (!fs.existsSync(paths.storyPath)) return null;
+  let text = fs.readFileSync(paths.storyPath, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  text = text.replace(/<!-- story-figure:([A-Za-z0-9][\w-]*):begin -->\n!\[[^\]]*\]\(figures\/([A-Za-z0-9][\w-]*)\.svg\)\n<!-- story-figure:\1:end -->/g, (m, id) => {
+    const mmd = path.join(paths.srcDir, 'figures', `${id}.mmd`);
+    if (!fs.existsSync(mmd)) return m;
+    const body = fs.readFileSync(mmd, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\n$/, '');
+    return `<!-- story-figure:${id}:begin -->\n\`\`\`mermaid\n${body}\n\`\`\`\n<!-- story-figure:${id}:end -->`;
+  });
+  return sha256Hex(Buffer.from(text, 'utf8'));
+}
+
 function deriveStageState(paths, state) {
   const evidence = [
     ['AR/story-src/state.json', paths.statePath], ['AR/story-src/fetched.json', paths.fetchedPath],
@@ -147,10 +159,26 @@ function deriveStageState(paths, state) {
   const projSha = fs.existsSync(paths.reviewProjectionPath) ? sha256Hex(fs.readFileSync(paths.reviewProjectionPath)) : null;
   const admitted = Boolean(bpSha && projSha && state.blueprint?.artifact_sha256 === bpSha && state.blueprint?.projection_sha256 === projSha && state.blueprint?.admission?.status === 'pass');
   if (!admitted) return { stage: 'S3', outcome: 'action', next: fs.existsSync(paths.blueprintPath) ? 'review --prepare' : 'next', evidence };
-  if (!state.story?.registered_at || !state.story?.story_sha256) return { stage: 'S4', outcome: 'action', next: 'next', evidence };
+  const curStorySha = canonicalStoryShaFast(paths);
+  const regCurrent = Boolean(curStorySha && state.story?.registered_at && state.story?.story_sha256 === curStorySha
+    && state.story?.blueprint_sha256 === bpSha && state.story?.blueprint_revision === (state.blueprint?.revision ?? 1));
+  if (!regCurrent) {
+    if (!fs.existsSync(paths.storyPath)) return { stage: 'S4', outcome: 'action', next: 'project', evidence };
+    const reviews = Array.isArray(state.reviews) ? state.reviews : [];
+    const sr = [...reviews].reverse().find(r => r.kind === 'story_review' && !r.superseded);
+    const hasPassOrUnrev = (sr?.received?.conclusion === 'pass') || reviews.some(r => r.kind === 'story_unreviewed');
+    const enhFigs = sr?.received?.conclusion === 'pass' ? (sr.received.enhance_figures ?? []) : [];
+    const needFig = enhFigs.find(fid => !reviews.some(r => r.kind === 'figure_review' && r.figure_id === fid && r.received?.conclusion === 'pass'));
+    if (needFig) return { stage: 'S4', outcome: 'action', next: `review --prepare --figure ${needFig}`, evidence };
+    return { stage: 'S4', outcome: 'action', next: hasPassOrUnrev ? 'publish --register' : 'review --prepare', evidence };
+  }
   const target = state.delivery?.target;
-  if (!target) return { stage: 'S5', outcome: 'action', next: 'next', evidence };
-  if (target === 'pause' || (target === 'submit' && state.delivery?.receipt)) return { stage: 'S5', outcome: 'complete', next: 'done', evidence };
+  if (!target) return { stage: 'S5', outcome: 'action', next: paths.source === 'system' ? 'publish --archive' : 'next', evidence };
+  if (target === 'restored') return { stage: 'S5', outcome: 'action', next: 'publish --archive', evidence };
+  if (target === 'pause' || (target === 'submit' && state.delivery?.completed_at && state.delivery?.story_sha256 === curStorySha)) {
+    return { stage: 'S5', outcome: 'complete', next: 'done', evidence };
+  }
+  if (target === 'submit') return { stage: 'S5', outcome: 'action', next: 'publish --archive', evidence };
   return { stage: 'S6', outcome: 'action', next: 'next', evidence };
 }
 
@@ -209,11 +237,20 @@ function buildTaskCard(paths, s) {
   }
   if (s.stage === 'S4') {
     const hasStory = fs.existsSync(paths.storyPath);
-    return renderCard(`S4，直接在 ${paths.featureRel}/AR/story.md 完成十章叙事（无中间映射卡）。`,
+    const nextCmd = s.next.startsWith('review') || s.next.startsWith('publish') ? `${cli} ${s.next} --feature ${id}` : `${cli} ${hasStory ? 'check' : 'project'} --feature ${id}`;
+    return renderCard(`S4，在已准入蓝图上完成 ${id} 成文、独立审查与正式登记。`,
       [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.featureRel}/blueprint/component-blueprint.review.md`],
-      [`运行 ${cli} project 生成/同步十章骨架、.mmd 图源、附录机器区与编号；按业务关系写齐十章后跑 check --draft / check 核对红线。`],
-      '全篇只交 Mermaid 正式图给首审；首审点名后按 reference/svg.md 制同图 SVG。',
-      `${cli} ${hasStory ? 'check' : 'project'} --feature ${id}`);
+      [`用 \`project\` 建骨架/同步机器区，写全 ${paths.featureRel}/AR/story.md 并过 \`check\`，经 \`review --prepare/--receive\` 完成独审与点名图 SVG 复核后执行 \`publish --register\`。`],
+      '全篇只交 Mermaid 正式图给首审；宿主无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',
+      nextCmd);
+  }
+  if (s.stage === 'S5' && s.outcome !== 'complete') {
+    const nextCmd = paths.source === 'system' ? `${cli} publish --archive --feature ${id}` : `${cli} check --deliver --feature ${id} --json`;
+    return renderCard(`S5，处理 ${id} 当前正式 Story 的交付、远端归档或覆盖恢复。`,
+      [`${paths.featureRel}/AR/story.md`, `${paths.featureRel}/AR/story-src/state.json`, ...(paths.source === 'system' ? [`${paths.featureRel}/AR/story-src/fetched.json`] : [])],
+      [paths.source === 'system' ? '确认交付范围后运行 `publish --archive`（逐件写回并读回），或必要时运行 `publish --restore`。' : '本地需求确认只读交付门 `check --deliver` 后停在业务交付终点或进入获授权施工。'],
+      '未获远端覆盖授权时停在确认问句；已有局部成功件重试沿同一 archive id 补足。',
+      nextCmd);
   }
   if (s.outcome === 'complete') {
     return renderCard(`${id} 已达到当前授权终点（stage=${s.stage}）。`, [s.evidence.join('、') || paths.stateRel], ['交付物与登记/回执已落盘，如需变更走 /story update。'], '未授权后继阶段不启动。', `${cli} status --feature ${id} --json`);

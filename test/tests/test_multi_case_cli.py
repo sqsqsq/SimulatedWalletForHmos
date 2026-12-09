@@ -72,9 +72,18 @@ class StructuredPhaseStateTest(unittest.TestCase):
         }), encoding="utf-8")
 
     def register(self) -> None:
-        flow = self.root / f"doc/features/{self.feature}/AR/story-src/story-flow.json"
-        flow.parent.mkdir(parents=True)
-        flow.write_text(json.dumps({"status": "story_written"}), encoding="utf-8")
+        import hashlib  # noqa: PLC0415
+        ar_dir = self.root / f"doc/features/{self.feature}/AR"
+        src = ar_dir / "story-src"
+        src.mkdir(parents=True, exist_ok=True)
+        story_p = ar_dir / "story.md"
+        if not story_p.exists():
+            story_p.write_text(f"# {self.feature} 已登记故事\n\n正文。\n", encoding="utf-8")
+        sha = hashlib.sha256(story_p.read_bytes()).hexdigest()
+        (src / "state.json").write_text(json.dumps({
+            "schema": 1, "feature": self.feature,
+            "story": {"registered_at": "2026-08-22T03:00:00Z", "story_sha256": sha},
+        }), encoding="utf-8")
 
     def test_native_observation_moves_the_phase(self) -> None:
         """需求登记与终点观测推进阶段、无单位时按目标落位，且 highest_phase_reached 只升不降。"""

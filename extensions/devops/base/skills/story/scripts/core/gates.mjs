@@ -15,12 +15,12 @@ const OUTCOME_KINDS = ['success', 'rejected', 'partial_side_effect', 'unknown_ti
 
 export class GateError extends Error {}
 
-const posix = p => String(p ?? '').split(path.sep).join('/');
-const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-const readJsonStrict = (f, l) => { try { return JSON.parse(fs.readFileSync(f, 'utf-8').replace(/^\uFEFF/, '')); } catch (e) { throw new GateError(`${l} 读不出或非法 JSON（${e.message}）`); } };
+export const posix = p => String(p ?? '').split(path.sep).join('/');
+export const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+export const readJsonStrict = (f, l) => { try { return JSON.parse(fs.readFileSync(f, 'utf-8').replace(/^\uFEFF/, '')); } catch (e) { throw new GateError(`${l} 读不出或非法 JSON（${e.message}）`); } };
 const fileDigest = p => (fs.existsSync(p) && fs.statSync(p).isFile() ? sha256Hex(fs.readFileSync(p)) : null);
 
-function loadStateSafe(projectRoot, feature, featureDir) {
+export function loadStateSafe(projectRoot, feature, featureDir) {
   const paths = resolveProjectPaths(projectRoot, feature);
   if (featureDir) paths.statePath = path.join(featureDir, 'AR', 'story-src', 'state.json');
   const res = loadStateForFeature(paths);
@@ -82,6 +82,7 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
   st.answers.push(record);
   const optObj = options.find(o => o.key === choice);
   if (id.startsWith('materials')) st.gate = optObj?.request ? { id, basis, decision: choice, pending_supplement: true } : { id, basis, decision: choice };
+  if (id === 'delivery-target') st.delivery = { target: choice, decision: choice, decided_at: nowIso() };
   delete st.pending_question;
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
   return { ok: true, idempotent: false, answer: record, gate: st.gate ?? null };

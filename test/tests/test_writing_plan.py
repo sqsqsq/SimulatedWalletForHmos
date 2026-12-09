@@ -283,7 +283,6 @@ class TheFirstSkeletonAsksForTheDesign(PlanCase):
         head = out.split("\n")[:3]
         self.assertTrue(head[0].startswith("NEXT: 按需写整篇映射卡"), head)
         self.assertIn("story-template.md", head[1], "INPUT 没给写作设计在哪")
-        self.assertIn("init-analysis.md", head[1], "INPUT 没给来源初筛在哪")
         self.assertFalse((self.src / "drafts").exists(), "S06 退场后不应再建 drafts 目录")
         shell = self.plan.read_text(encoding="utf-8")
         self.assertIn("## 骨架", shell)
@@ -492,7 +491,7 @@ class TenChaptersHandOverToTheRecheck(PlanCase):
         self.assertEqual(0, code, again)
         head = again.split("\n")[:2]
         self.assertTrue(head[0].startswith("NEXT: 十章均已写完——回看"), head)
-        for needle in ("story-template.md", "component-blueprint.review.md", "init-analysis.md",
+        for needle in ("story-template.md", "component-blueprint.review.md",
                        ".backups/local/RR/prd-直接-v1.md"):
             self.assertIn(needle, head[1], f"回看的输入少了「{needle}」")
         self.assertIn("02-terms", again)

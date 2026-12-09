@@ -1409,8 +1409,13 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
             r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
             self.assertEqual(0, r.returncode, r.stdout + r.stderr)
 
-        # 严格前提核实：story_written + 无两阶段投影 + 无预写 facts.md
+        # 严格前提核实：story_written + 无两阶段投影 + 无预写 facts.md，同时补写 schema: 1 state.json 供 S04 observe_target 绑定核验
         self.assertEqual("story_written", json.loads((src / "story-flow.json").read_text(encoding="utf-8"))["status"])
+        story_sha = hashlib.sha256((feat_root / "AR" / "story.md").read_bytes()).hexdigest()
+        (src / "state.json").write_text(json.dumps({
+            "schema": 1, "feature": BLUEPRINT,
+            "story": {"registered_at": "2026-12-06T00:00:00Z", "story_sha256": story_sha},
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
         self.assertFalse((unit / "acceptance.yaml").exists())
         self.assertFalse((unit / "contracts.yaml").exists())
         self.assertFalse((unit / "context" / "facts.md").exists())

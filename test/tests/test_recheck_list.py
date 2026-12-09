@@ -17,7 +17,7 @@ from pathlib import Path
 from ext_workspace import DEV_EXT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CORE = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story"
+CORE = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
 CONTRACT = DEV_EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json"
 PLAN_FIXTURE = (REPO_ROOT / "test" / "fixtures" / "failure-modes" / "R01-verdict-echo"
                 / "good" / "doc" / "features" / "REQ-DEMO" / "AR" / "story-src" / "story-template.md")
@@ -66,20 +66,20 @@ class TheListComesFromItsSources(unittest.TestCase):
         (src / "story-template.md").write_text(plan, encoding="utf-8")
         (self.root / "AR" / "story.md").write_text(STORY, encoding="utf-8")
 
-    def items(self) -> dict:
+    def items(self) -> list[str]:
         script = (
             "import {pathToFileURL} from 'node:url'; import * as fs from 'node:fs';"
             "import * as path from 'node:path';"
             "const [core, contractPath, root] = process.argv.slice(1);"
-            "const recheck = await import(pathToFileURL(path.join(core, 'recheck.mjs')).href);"
-            "const wp = await import(pathToFileURL(path.join(core, 'writing-plan.mjs')).href);"
+            "const sd = await import(pathToFileURL(path.join(core, 'story-doc.mjs')).href);"
+            "const wp = await import(pathToFileURL(path.join(core, 'story', 'writing-plan.mjs')).href);"
             "const src = path.join(root, 'AR', 'story-src');"
             "const ctx = {contract: JSON.parse(fs.readFileSync(contractPath, 'utf-8')), featureRoot: root,"
             " srcDir: src,"
             " templatePath: path.join(src, 'story-template.md'), storyPath: path.join(root, 'AR', 'story.md')};"
             "const story = fs.readFileSync(ctx.storyPath, 'utf-8');"
-            "const items = recheck.recheckItems(ctx, wp.readWritingPlan(ctx), story);"
-            "process.stdout.write(JSON.stringify({items, rows: recheck.recheckRows(items)}));")
+            "const rows = sd.recheckRows(src, wp.readWritingPlan(ctx), story);"
+            "process.stdout.write(JSON.stringify(rows));")
         proc = subprocess.run(["node", "--input-type=module", "-e", script, "--",
                                str(CORE), str(CONTRACT), str(self.root)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -87,25 +87,25 @@ class TheListComesFromItsSources(unittest.TestCase):
         self.assertEqual(0, proc.returncode, proc.stderr)
         return json.loads(proc.stdout)
 
-    def of(self, got: dict, kind: str) -> list[dict]:
-        return [i for i in got["items"] if i["kind"] == kind]
-
     def test_each_kind_matches_its_source(self) -> None:
-        got = self.items()
-        doubts = self.of(got, "初筛疑点")
-        self.assertEqual(["SR §3 接口", "SR §4 失败"], [d["where"] for d in doubts])
-        self.assertEqual("修改设置走哪个接口没写", doubts[0]["text"])
-        self.assertEqual({("02-terms", "等待态这个词评审人认不认得"), ("06-features·本地数据", "保存多久由谁定")},
-                         {(d["where"], d["text"]) for d in self.of(got, "骨架待核")})
-        self.assertEqual(["业务流程·总览"], [d["where"] for d in self.of(got, "图")])
-
+        rows = self.items()
+        doubts = [r for r in rows if "[初筛疑点]" in r]
+        self.assertEqual(2, len(doubts), rows)
+        self.assertIn("SR §3 接口：修改设置走哪个接口没写", doubts[0])
+        self.assertIn("SR §4 失败", doubts[1])
+        skel = "\n".join(r for r in rows if "[骨架待核]" in r)
+        self.assertIn("02-terms：等待态这个词评审人认不认得", skel)
+        self.assertIn("06-features·本地数据：保存多久由谁定", skel)
+        figs = [r for r in rows if "[图]" in r]
+        self.assertEqual(1, len(figs), rows)
+        self.assertIn("业务流程·总览", figs[0])
 
     def test_nothing_to_list_is_said_plainly(self) -> None:
         for name in ("init-analysis.md", "story-template.md"):
             (self.root / "AR" / "story-src" / name).unlink()
         (self.root / "AR" / "story.md").write_text("# AR1\n\n## 背景\n\n正文。\n", encoding="utf-8")
-        got = self.items()
-        self.assertEqual([], got["items"])
+        rows = self.items()
+        self.assertEqual("（没有初筛疑点、骨架待核与图，这一张是空的）", rows[-1])
 
 
 if __name__ == "__main__":

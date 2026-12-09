@@ -10,7 +10,7 @@ import {
   DIAGRAM_LANGS, EMPTY_SECTION_TEXT, ZONE_BEGIN, appendixBasisProblems, appendixChapter,
   appendixStructureProblems, appendixZoneProblems, authoredText, chapterStructureProblems, headingEnd,
   headingNumberProblems, isUnwrittenChapter, norm, normalizeHeading, parseChapter, parseDocument,
-  pendingChapters, placeholderProblems, storySections, tableCells, zonesByLine,
+  pendingChapters, placeholderProblems, recheckRows, storySections, tableCells, zonesByLine,
 } from './story-doc.mjs';
 import {
   canonicalStoryBytes, chapterImageProblems, diagramsOf, diagramTopic, imageProblems, strayReadingLinks,
@@ -20,7 +20,6 @@ import {
   requireLedgers, shellArg, strayFileProblems,
 } from './story/context.mjs';
 import { deliveryNextSteps, deliveryProblems } from './story/delivery.mjs';
-import { recheckItems, recheckRows } from './story/recheck.mjs';
 import {
   adoptedUpstreamTexts, materialListProblems, redactMaterialLinks, relFromFeature, sourceProblems, upstreamDocs,
 } from './story/sources.mjs';
@@ -289,7 +288,7 @@ export function nextSteps(ctx, storyText, result, { warnings = [], plan = null, 
   rows.push(`RESULT: ${result}`, ...basis);
   for (const w of warnings) rows.push(`  记一笔：${w}`);
   rows.push(...carried);
-  if ((!planExists || !plan?.problems.length) && !left.length) rows.push('', ...recheckRows(recheckItems(ctx, plan, storyText)));
+  if ((!planExists || !plan?.problems.length) && !left.length) rows.push('', ...recheckRows(ctx.srcDir, plan, storyText));
   return `${rows.join('\n')}\n`;
 }
 

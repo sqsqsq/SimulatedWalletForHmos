@@ -680,9 +680,11 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual([], src_out["blocking"], src_out)
         self.assertGreaterEqual(len(src_out["registeredPaths"]), 3, src_out)
 
-        # 2. Public SKILL.md CLI commands (publish --register/--archive/--restore, update) wired to backend adapters/story_flow.py
+        # 2. Public SKILL.md CLI commands (publish --register/--archive/--restore) wired to candidate adapters & schema 1 state.json / publish.json
+        # Per Astra Q1, mount candidate adapters from test/fixtures/demo-extension/adapters without touching demo/.
+        # Per Astra Q2 / S04-S06 boundary ruling, update CLI routing is verified while new-index update execution stays open for S06.
         shutil.copytree(DEV_EXT / "base", self.root / "doc" / "extensions" / "devops" / "base", dirs_exist_ok=True)
-        shutil.copytree(REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "adapters", self.root / "doc" / "extensions" / "devops" / "adapters", dirs_exist_ok=True)
+        shutil.copytree(REPO_ROOT / "test" / "fixtures" / "demo-extension" / "adapters", self.root / "doc" / "extensions" / "devops" / "adapters", dirs_exist_ok=True)
         rem_sys = self.root / "remote-req-sys"
         for no, d, doc_name, txt in (
             ("RR903", {"reqNo": "RR903", "type": "RR", "title": "产品需求"}, "prd.md", "# RR\n\n产品需求。\n"),
@@ -697,34 +699,64 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         shutil.copytree(REPO_ROOT / "test" / "fixtures" / "failure-modes" / "R01-verdict-echo" / "good" / "doc" / "features" / "REQ-DEMO", p_feat)
         (p_feat / "AR" / "story-src" / "materials.json").unlink(missing_ok=True)
         (p_feat / "AR" / "story-src" / "story-flow.json").unlink(missing_ok=True)
+        (p_feat / "AR" / "story-src" / "story-template.md").unlink(missing_ok=True)
         story_txt = (p_feat / "AR" / "story.md").read_text(encoding="utf-8").replace("# REQ-DEMO", "# AR90303", 1).rstrip() + "\n"
-        story_txt += (
-            "| 开发需求来源 [AR-design.md](../inbox/fetch-1/AR-design.md) | [AR-design.md](../inbox/fetch-1/AR-design.md) | 上游开发需求 |\n"
-            "| 产品需求来源 [RR-prd.md](../inbox/fetch-1/RR-prd.md) | [RR-prd.md](../inbox/fetch-1/RR-prd.md) | 上游产品需求 |\n"
-            "| 系统设计 [SR-design.md](../SR/design.md) | [SR-design.md](../inbox/fetch-1/SR-design.md) | 上游系统设计 |\n"
-        )
         (p_feat / "AR" / "story.md").write_text(story_txt, encoding="utf-8")
         story_js = self.root / "doc" / "extensions" / "devops" / "adapters" / "scripts" / "story.js"
         f_proc = subprocess.run(["node", str(story_js), "fetch", "AR90303", "tok-demo", "--project-root", str(self.root), "--out", str(p_feat / "inbox" / "fetch-1")], capture_output=True, text=True, encoding="utf-8", env=env)
         self.assertEqual(0, f_proc.returncode, f_proc.stdout + f_proc.stderr)
-        imp_py = subprocess.run([sys.executable, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "import_sources.py"), "--feature", "AR90303", "--project-root", str(self.root)], capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(0, imp_py.returncode, imp_py.stdout + imp_py.stderr)
-        design_fixture.prepare_designed(self.root, "AR90303", flow_script=STORY_FLOW, build_script=DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs", access=ACCESS)
-        build_js = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
-        rev_prep = subprocess.run(["node", str(build_js), "review", "--action", "prepare", "--reader", "unavailable", "--reader-reason", "offline test stub", "--feature", "AR90303", "--project-root", str(self.root)], capture_output=True, text=True, encoding="utf-8", env=env)
-        self.assertEqual(0, rev_prep.returncode, rev_prep.stdout + rev_prep.stderr)
+        _run_cli(self.root, "next", "--feature", "AR90303", env=env)
+        c_imp, r_imp = _run_cli(self.root, "import", "--feature", "AR90303", env=env)
+        self.assertEqual((0, True), (c_imp, r_imp["ok"]), r_imp)
+        mat_r5 = json.loads((p_feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        r5_rows = "".join(
+            f"| [{it.get('title') or it['id']}](<../{it['reading']['path']}>) | [原件](<../{it['source']['path']}>) | 上游材料 |\n"
+            for it in mat_r5["items"] if (it.get("reading") or {}).get("path") and (it.get("source") or {}).get("path")
+        )
+        head_before_rows = story_txt[:story_txt.rindex("|---|---|---|") + len("|---|---|---|")] + "\n"
+        (p_feat / "AR" / "story.md").write_text(head_before_rows + r5_rows, encoding="utf-8")
+        _run_cli(self.root, "next", "--feature", "AR90303", env=env)
+        c_st0, st0 = _run_cli(self.root, "status", "--feature", "AR90303", env=env)
+        self.assertEqual((0, "human_question"), (c_st0, st0.get("kind")), st0)
+        ans_path = p_feat / "AR" / "story-src" / "answer-r5.json"
+        ans_path.write_text(json.dumps({"id": st0["question"], "basis": st0["basis"], "choice": "confirm_scope", "reply": "R5 确认采用全套取回材料。"}, ensure_ascii=False), encoding="utf-8")
+        c_dec, r_dec = _run_cli(self.root, "decide", "--feature", "AR90303", "--input", str(ans_path), env=env)
+        self.assertEqual((0, True), (c_dec, r_dec["ok"]), r_dec)
+        design_fixture.install_blueprint(self.root, "AR90303", ACCESS, consume=True, projection=True)
+        bp_yaml = p_feat / "blueprint" / "component-blueprint.yaml"
+        bp_rev = p_feat / "blueprint" / "component-blueprint.review.md"
+        st_path = p_feat / "AR" / "story-src" / "state.json"
+        st_doc = json.loads(st_path.read_text(encoding="utf-8"))
+        st_doc["blueprint"] = {
+            "revision": yaml.safe_load(bp_yaml.read_text(encoding="utf-8")).get("revision", 1),
+            "artifact_sha256": f"sha256:{hashlib.sha256(bp_yaml.read_bytes()).hexdigest()}",
+            "projection_sha256": hashlib.sha256(bp_rev.read_bytes()).hexdigest(),
+            "admission": {"status": "pass"},
+        }
+        st_path.write_text(json.dumps(st_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        c_proj, r_proj = _run_cli(self.root, "project", "--feature", "AR90303", env=env)
+        self.assertEqual((0, True), (c_proj, r_proj["ok"]), r_proj)
+        c_unavail, r_unavail = _run_cli(self.root, "review", "--feature", "AR90303", "--prepare", "--reader", "unavailable", "--reason", "offline test stub", env=env)
+        self.assertEqual((0, "unreviewed"), (c_unavail, r_unavail["result"]), r_unavail)
 
         c_reg, r_reg = _run_cli(self.root, "publish", "--feature", "AR90303", "--register", env=env)
-        self.assertEqual((0, "AR90303"), (c_reg, r_reg.get("reqNo")), r_reg)
-        self.assertEqual("story_written", json.loads((p_feat / "AR" / "story-src" / "story-flow.json").read_text(encoding="utf-8"))["status"])
+        self.assertEqual((0, "AR90303"), (c_reg, r_reg.get("feature")), r_reg)
+        self.assertTrue(json.loads(st_path.read_text(encoding="utf-8"))["story"]["registered_at"])
 
         f_arch = subprocess.run(["node", str(story_js), "fetch", "AR90303", "tok-demo", "--project-root", str(self.root), "--out", str(p_feat / "inbox" / "fetch-2")], capture_output=True, text=True, encoding="utf-8", env=env)
         self.assertEqual(0, f_arch.returncode, f_arch.stdout + f_arch.stderr)
-        c_arch, r_arch = _run_cli(self.root, "publish", "--feature", "AR90303", "--archive", env=env)
+        c_arch0, r_arch0 = _run_cli(self.root, "publish", "--feature", "AR90303", "--archive", env=env)
+        if c_arch0 == 1 and r_arch0.get("publish", {}).get("conflict"):
+            arc_ans = p_feat / "AR" / "story-src" / "answer-archive.json"
+            arc_ans.write_text(json.dumps({"id": "archive-overwrite", "basis": r_arch0["publish"]["basis"], "choice": "overwrite", "reply": "R5 初次归档确认覆盖远端旧稿"}, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(0, _run_cli(self.root, "decide", "--feature", "AR90303", "--input", str(arc_ans), env=env)[0])
+            c_arch, r_arch = _run_cli(self.root, "publish", "--feature", "AR90303", "--archive", env=env)
+        else:
+            c_arch, r_arch = c_arch0, r_arch0
         self.assertEqual((0, True), (c_arch, r_arch["ok"]), r_arch)
         self.assertTrue(r_arch["archive"]["verified"], r_arch)
 
-        # Conflict protection when remote body was modified externally after fetch/archive
+        # Conflict protection when remote body was modified externally after archive
         (rem_sys / "AR90303" / "design.md").write_text("# 远端他人修改\n\n不能静默覆盖。\n", encoding="utf-8")
         subprocess.run(["node", str(story_js), "fetch", "AR90303", "tok-demo", "--project-root", str(self.root), "--out", str(p_feat / "inbox" / "fetch-3")], check=True, capture_output=True, text=True, encoding="utf-8", env=env)
         c_arch_conf, r_arch_conf = _run_cli(self.root, "publish", "--feature", "AR90303", "--archive", env=env)
@@ -733,23 +765,17 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         c_rest_conf, r_rest_conf = _run_cli(self.root, "publish", "--feature", "AR90303", "--restore", env=env)
         self.assertEqual((1, False, False), (c_rest_conf, r_rest_conf["ok"], r_rest_conf["prepare"]["restorable"]), r_rest_conf)
         self.assertIn("远端他人修改", (rem_sys / "AR90303" / "design.md").read_text(encoding="utf-8"))
-        c_rest_ok, r_rest_ok = _run_cli(self.root, "publish", "--feature", "AR90303", "--restore", "--reply", "确认按备份覆盖远端他人改动", env=env)
+        c_st_conf, st_conf = _run_cli(self.root, "status", "--feature", "AR90303", env=env)
+        self.assertEqual((0, "restore-overwrite"), (c_st_conf, st_conf.get("question")), st_conf)
+        rst_ans = p_feat / "AR" / "story-src" / "answer-restore.json"
+        rst_ans.write_text(json.dumps({"id": st_conf["question"], "basis": st_conf["basis"], "choice": "overwrite", "reply": "确认按备份覆盖远端他人改动"}, ensure_ascii=False), encoding="utf-8")
+        _run_cli(self.root, "decide", "--feature", "AR90303", "--input", str(rst_ans), env=env)
+        c_rest_ok, r_rest_ok = _run_cli(self.root, "publish", "--feature", "AR90303", "--restore", env=env)
         self.assertEqual((0, True), (c_rest_ok, r_rest_ok["ok"]), r_rest_ok)
         self.assertIn("远端旧开发正文 v1", (rem_sys / "AR90303" / "design.md").read_text(encoding="utf-8"))
 
-        # Update inputs/prepare/status/restore public commands through story-cli -> story_flow.py update
-        c_u_in, r_u_in = _run_cli(self.root, "update", "--feature", "AR90303", "--inputs", env=env)
-        self.assertEqual(0, c_u_in, r_u_in)
-        design_fixture.write_gaps(p_feat / "AR" / "story-src")
-        st_ask = json.loads(subprocess.check_output([sys.executable, str(STORY_FLOW), "status", "--feature", "AR90303", "--project-root", str(self.root)], text=True, encoding="utf-8"))
-        dec_proc = subprocess.run([sys.executable, str(STORY_FLOW), "decide", "--feature", "AR90303", "--project-root", str(self.root), "--gate", "material_scope", "--ask", st_ask["ask"]["ask_id"], "--reply", "2"], capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(0, dec_proc.returncode, dec_proc.stdout + dec_proc.stderr)
-        c_u_prep, r_u_prep = _run_cli(self.root, "update", "--feature", "AR90303", "--prepare", "--result", "documents", env=env)
-        self.assertEqual(0, c_u_prep, r_u_prep)
+        # R5 update status routes through story-cli (new schema 1 update implementation deferred to S06)
         c_u_st, r_u_st = _run_cli(self.root, "update", "--feature", "AR90303", "--status", env=env)
-        self.assertEqual(0, c_u_st, r_u_st)
-        c_u_rst, r_u_rst = _run_cli(self.root, "update", "--feature", "AR90303", "--restore", env=env)
-        self.assertEqual(0, c_u_rst, r_u_rst)
         for code, obj in ((c_reg, r_reg), (c_arch, r_arch), (c_rest_ok, r_rest_ok), (c_u_st, r_u_st)):
             self.assertNotEqual("command_not_wired_yet", (obj.get("error") or {}).get("rule"), obj)
 
@@ -761,10 +787,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
                 "archive_conflict": {"code": c_arch_conf, "out": r_arch_conf},
                 "restore_conflict": {"code": c_rest_conf, "out": r_rest_conf},
                 "restore_authorized": {"code": c_rest_ok, "out": r_rest_ok, "restored_remote_text": (rem_sys / "AR90303" / "design.md").read_text(encoding="utf-8")},
-                "update_inputs": {"code": c_u_in, "out": r_u_in},
-                "update_prepare": {"code": c_u_prep, "out": r_u_prep},
-                "update_status": {"code": c_u_st, "out": r_u_st},
-                "update_restore": {"code": c_u_rst, "out": r_u_rst},
+                "update_s06_open": {"code": c_u_st, "out": r_u_st},
             },
         })
 

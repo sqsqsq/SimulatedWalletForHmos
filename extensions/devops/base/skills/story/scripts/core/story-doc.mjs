@@ -37,14 +37,19 @@ export const ZONE_BEGIN = '<!-- story-build:begin ';
 export const ZONE_END = '<!-- story-build:end -->';
 export const chapterTag = id => `<!-- story-build:chapter ${id} -->`;
 
-const PENDING_MARK = (() => {
+let _pendingMark = null;
+function pendingMarkText() {
+  if (_pendingMark !== null) return _pendingMark;
   const url = new URL('../../contracts/story-chapters.json', import.meta.url);
-  try { return String(JSON.parse(fs.readFileSync(url, 'utf-8').replace(/^\uFEFF/, '')).pending_mark); }
-  catch (err) { throw new Error(`章节合同读不出来（${err.message}）：待写记号 pending_mark 登记在那里`); }
-})();
-const PENDING_RE = new RegExp(`<!--\\s*${PENDING_MARK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s*[:：]\\s*([^>]*?))?\\s*-->`, 'g');
+  try {
+    _pendingMark = String(JSON.parse(fs.readFileSync(url, 'utf-8').replace(/^\uFEFF/, '')).pending_mark);
+    return _pendingMark;
+  } catch (err) {
+    throw new Error(`章节合同读不出来（${err.message}）：待写记号 pending_mark 登记在那里`);
+  }
+}
 
-export const pendingMark = title => `<!-- ${PENDING_MARK}：${title} -->`;
+export const pendingMark = title => `<!-- ${pendingMarkText()}：${title} -->`;
 
 export function tableCells(line) {
   return String(line ?? '').trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(c => c.trim());
@@ -199,7 +204,7 @@ export function separateMarks(lines) {
   return out;
 }
 
-export function tablesWithin(doc, from, to) {
+function tablesWithin(doc, from, to) {
   return (doc?.tables ?? []).filter(t => t.line >= from && t.line < to);
 }
 
@@ -343,9 +348,10 @@ export function chapterSpan(storyText, title) {
 
 function pendingMarksIn(text) {
   const doc = parseDocument(text), out = [];
+  const re = new RegExp(`<!--\\s*${pendingMarkText().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s*[:：]\\s*([^>]*?))?\\s*-->`, 'g');
   doc.lines.forEach((line, i) => {
     if (doc.fenced.has(i)) return;
-    for (const m of line.matchAll(PENDING_RE)) out.push((m[1] ?? '').trim());
+    for (const m of line.matchAll(re)) out.push((m[1] ?? '').trim());
   });
   return out;
 }
@@ -678,4 +684,29 @@ export function appendixZoneProblems(ctx, storyText) {
     if (!known.has(name)) problems.push(`「${appendix.title}」：机器区「${name}」不在本版章节合同的投影登记里（登记的是 ${zones.map(z => z.zone).join('、')}）——旧版本的 Story 在旧版本里收口，或用本版重新 \`/story init\` 起单；手写的标记删掉，内容写在机器标记之外`);
   }
   return problems;
+}
+
+export function recheckRows(srcDir, plan, storyText) {
+  const emptyCell = /^(?:[-—–]+|无)?$/;
+  let analysisRaw = '';
+  try { analysisRaw = fs.readFileSync(path.join(srcDir, 'init-analysis.md'), 'utf-8'); } catch { analysisRaw = ''; }
+  const analysis = parseDocument(analysisRaw);
+  const sec6 = analysis.headings.find(h => h.level >= 2 && h.level <= 4 && h.raw.startsWith('⑥'));
+  const doubts = sec6 ? tablesWithin(analysis, sec6.at + 1, headingEnd(analysis, sec6)).flatMap((t) => {
+    const col = t.header.findIndex(c => c.includes('还要核实'));
+    return col < 0 ? [] : t.rows.filter(r => !emptyCell.test(r[col] ?? '')).map(r => ({ kind: '初筛疑点', where: r[0], text: r[col], hint: '讲清、回设计登记为未决，或有依据地判不适用' }));
+  }) : [];
+  const skel = (plan?.rechecks ?? []).map(r => ({ kind: '骨架待核', where: r.at ? `${r.chapter}·${r.at}` : r.chapter, text: r.text, hint: '在正文或当前设计里有去向' }));
+  const figs = storySections(storyText).flatMap((sec) => {
+    const view = parseChapter(sec.text);
+    return view.fences.filter(f => DIAGRAM_LANGS.has(f.lang)).map((f) => {
+      const at = view.sections.find(s => f.from > s.from && f.from < s.to);
+      return { kind: '图', where: at ? `${sec.title}·${at.name}` : sec.title, text: '', hint: '图前短导读与图后图外例外在不在，图前声称覆盖的去向图里有没有' };
+    });
+  });
+  const items = [...doubts, ...skel, ...figs];
+  return [
+    '回看清单（先拿有效的原材料与当前决定核关键关系：条件、行为、责任、结果、例外与未决，在受影响的位置是不是一致；核的是当前蓝图的评审投影、当前的 story.md（含附录投影区），有会议材料时还有 doc-refresh.md 与它引的原话。再用这张清单定位疑点——它帮你找问题，不是只审这几条：每一条问这句话材料里有吗、材料给的靠得住吗（拿它去撞更晚的输入、材料之间、工程事实、规约与材料自己声明的目标）；有问题回它的真源改，没问题不改，不写「已核对」）：',
+    ...(items.length ? items.map((it, k) => `${k + 1}. [${it.kind}] ${it.where}${it.text ? `：${it.text}` : ''}——${it.hint}`) : ['（没有初筛疑点、骨架待核与图，这一张是空的）']),
+  ];
 }

@@ -666,11 +666,15 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
                 self.assertEqual(before + 1, self.calls, f"{rel} 变了却复用了旧结果")
 
     def test_configured_story_build_exists_in_demo(self) -> None:
-        """test/config/test.yaml 登记的 gates.story_build 必须真实指向 demo 已安装的 2.0 脚本路径。"""
+        """test/config/test.yaml 登记的 gates.story_build 必须指向当前被测来源的 2.0 脚本路径（离线核 extensions/，正式候选核 demo/）。"""
+        import os  # noqa: PLC0415
         rel = str(rc.CFG.get("gates", {}).get("story_build") or "")
         self.assertTrue(rel.startswith("doc/extensions/devops/base/"), f"gates.story_build 仍指向旧路径：{rel}")
         repo_root = Path(__file__).resolve().parents[2]
-        self.assertTrue((repo_root / "demo" / rel).is_file(), f"demo 中不存在 gates.story_build：{rel}")
+        dev_rel = rel.removeprefix("doc/extensions/")
+        self.assertTrue((repo_root / "extensions" / dev_rel).is_file(), f"extensions 中不存在 gates.story_build：{dev_rel}")
+        if os.environ.get("STORY_VERIFY_CANDIDATE") == "1":
+            self.assertTrue((repo_root / "demo" / rel).is_file(), f"demo 中不存在 gates.story_build：{rel}")
 
 
 

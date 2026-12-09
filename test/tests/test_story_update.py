@@ -1070,14 +1070,14 @@ class TheRegistrationSaysWhatRan(StoryIsRegisteredAgainAfterChangesCase):
     def modules(self):
         sys.path.insert(0, str(self.CORE))
         self.addCleanup(lambda: str(self.CORE) in sys.path and sys.path.remove(str(self.CORE)))
-        from flow import lifecycle, publish  # noqa: PLC0415
+        from flow import lifecycle  # noqa: PLC0415
         from flow.state import FlowError  # noqa: PLC0415
-        return lifecycle, publish, FlowError
+        return lifecycle, FlowError
 
     def registration_returning(self, outcome) -> tuple[str, list]:
         """在本进程里跑登记，登记前核的那个 story-build 子进程换成 outcome（异常就抛；
         `(退出码, stdout)` 就照它返回），其余子进程照真跑。返回报错与登记前核被调了几次。"""
-        lifecycle, _, FlowError = self.modules()
+        lifecycle, FlowError = self.modules()
         real, calls = subprocess.run, []
 
         def run(cmd, *args, **kwargs):
@@ -1138,41 +1138,13 @@ class TheRegistrationSaysWhatRan(StoryIsRegisteredAgainAfterChangesCase):
             self.assertIn("进程被中断或运行环境出错", error)
 
         with self.subTest("without_node"):
-            lifecycle, _, FlowError = self.modules()
+            lifecycle, FlowError = self.modules()
             with unittest.mock.patch.object(lifecycle.shutil, "which", lambda _name: None), \
                     unittest.mock.patch.object(lifecycle.subprocess, "run") as run, self.assertRaises(FlowError) as caught:
                 lifecycle.cmd_story(self.feature_root, self.root)
             run.assert_not_called()
             self.assertIn("找不到 node，story-build 一步都没启动", str(caught.exception))
             self.assertIn("运行环境问题", str(caught.exception))
-
-    def archived_with(self, outcome, *, node: bool = True) -> str:
-        """需求系统已写入之后的本地归档登记：交付门子进程换成 outcome（异常就抛，整数是退出码）。返回报错。"""
-        _, publish, FlowError = self.modules()
-
-        def run(cmd, *args, **kwargs):
-            if isinstance(outcome, Exception):
-                raise outcome
-            return subprocess.CompletedProcess(cmd, outcome, "", "[story-build] 交付门的原始输出")
-
-        which = (lambda _n: "node") if node else (lambda _n: None)
-        with unittest.mock.patch.object(publish.subprocess, "run", run), \
-                unittest.mock.patch.object(publish.shutil, "which", which), self.assertRaises(FlowError) as caught:
-            publish.cmd_archived(self.feature_root, self.root)
-        return str(caught.exception)
-
-    def test_a_failed_local_archive_registration_never_asks_for_another_upload(self) -> None:
-        """远端已写入后本地登记失败：哪一类失败都只补登记、不重新上传，也不断言远端那一份不合格。"""
-        self.assertTrue(self.register().get("registered"), self.outputs[-1])
-        cases = {"自身异常": (2, True, "扩展维护者"), "进程起不来": (FileNotFoundError("node 不见了"), True, "运行环境问题"),
-                 "没有 node": (0, False, "装好 node"), "被中断": (137, True, "进程被中断"),
-                 "交付门没过": (1, True, "不是需求系统里那一份")}
-        for name, (outcome, node, why) in cases.items():
-            with self.subTest(name):
-                error = self.archived_with(outcome, node=node)
-                self.assertIn(why, error)
-                self.assertIn("doc/extensions/devops/base/skills/story/scripts/core/story_flow.py archived", error)
-                self.assertNotIn("archived", self.contract(), "没登记成却记了归档态")
 
 class _ARegisteredStoryEntriesBase(SameNamedOriginalSteps, StoryIsRegisteredAgainAfterChangesCase):
     """V01（已登记起点）：v1 走真实审查与 `story` 登记并收口后，新一轮同名换版或只改表达，再撤回。"""
@@ -1308,28 +1280,11 @@ class RegisteredCase(UpdateCase):
     BUILD = StoryIsRegisteredAgainAfterChanges.BUILD
 
 
-class PublishChecksTheExternalVersion(RegisteredCase):
-    """发布前按交付门核资格，用取材回执逐件核 Story 正文、Review 附件与设计参考附件（蓝图的原生评审投影原字节）：
-    E=L 跳过，E=B 可写，其余交人；三件都有这一版登记之后的读回才登记归档。本地单没有远端动作。
-    需求系统单由编号决定，这里在进程内把本单当作系统单。"""
+class _LegacyPublishFixtureHelper(RegisteredCase):
+    """仅供尚未迁入 S06 的 `flow/update.py` 旧用例构造发布基线与回执夹具（S04 独立验证在 `test_s04_review_and_publish.py`）。"""
 
-    #: 回执里的名字 → 本地来源（相对需求目录）
     NAMES = {"AR-design.md": "AR/story.md", "design-review.md": "blueprint/component-blueprint.review.md"}
-    #: 发布前核对的交付门结果。这一组核的是外部版本、基线与授权的政策，交付门本身另有用例：默认把门的结论
-    #: 换成「通过」，不为每个政策例重跑一次完整 deliver 检查；`None` 时跑真实的交付门（门的接线用例用它）
-    GATE: tuple[bool, dict] | None = (True, {"ok": True, "notes": [], "problems": []})
-
-    def call(self, name: str, *args, system: bool = True):
-        core = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
-        sys.path.insert(0, str(core))
-        try:
-            from flow import publish  # noqa: PLC0415
-            gate = self.GATE
-            with unittest.mock.patch.object(publish, "system_requirement", lambda _: system), \
-                    unittest.mock.patch.object(publish, "_gate", (lambda *_: gate) if gate is not None else publish._gate):
-                return getattr(publish, name)(self.feature_root, *args)
-        finally:
-            sys.path.remove(str(core))
+    DESIGN_REQUIRED = True
 
     @staticmethod
     def digest(body: bytes) -> str:
@@ -1342,13 +1297,8 @@ class PublishChecksTheExternalVersion(RegisteredCase):
         """系统上原来那份开发需求正文：取材导入的开发需求来源第一版。"""
         return (self.feature_root / "AR" / "design.md").read_bytes()
 
-    #: 对接层给出的系统交付要求：这一组用例的系统要求设计参考附件（三件）；两件的组合在专门的用例里改
-    DESIGN_REQUIRED = True
-
     def receipt(self, body: bytes | None, when: str = "2099-01-01T00:00:00+00:00", status: str = "fetched",
                 attachments: dict | None = None, checked: str | None = None, design_required: bool | None = None) -> None:
-        """取材回执：正文给 body（None 是系统上没有），设计参考附件默认系统上没有；`checked` 给出时两件都记成上传读回；
-        交付要求照对接层写（`design_required`，缺省取本组的系统要求）。"""
         items = []
         for name, value in (("AR-design.md", body), ("design-review.md", (attachments or {}).get("design-review.md"))):
             item = {"name": name, "status": (status if name == "AR-design.md" else "fetched") if value is not None else "absent"}
@@ -1362,7 +1312,6 @@ class PublishChecksTheExternalVersion(RegisteredCase):
                                                            "items": items}), encoding="utf-8")
 
     def readback(self, checked: str, **digests: bytes) -> None:
-        """对接层逐件写入并读回之后的回执：给出的各件记成读回的这一份与读回时刻，交付集合等其余字段原样。"""
         path = self.src / "fetched.json"
         receipt = json.loads(path.read_text(encoding="utf-8"))
         for item in receipt["items"]:
@@ -1371,267 +1320,75 @@ class PublishChecksTheExternalVersion(RegisteredCase):
                 item.update(status="fetched", digest=self.digest(digests[name]), checkedAt=checked)
         path.write_text(json.dumps(receipt), encoding="utf-8")
 
-    def uploaded(self, checked: str = "2099-01-01T00:00:00+00:00") -> None:
-        """两件都已上传并读回：发布前核对（真实生产者）记下交付集合，回执里每件是本地当前这一份。"""
-        self.receipt(self.local("AR-design.md"), attachments={"design-review.md": self.local("design-review.md")})
-        self.publish()
-        self.readback(checked, AR_design_md=self.local("AR-design.md"),
-                      design_review_md=self.local("design-review.md"))
-
-    def publish(self, reply=None, with_design: bool = False) -> dict:
-        return self.call("cmd_publish", self.root, reply, with_design)
-
-    def actions(self, out: dict) -> dict:
-        return {r["item"]: r["action"] for r in out["items"]}
-
-    def error(self, fn, *args) -> str:
-        core = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
-        sys.path.insert(0, str(core))
-        try:
-            from flow.state import FlowError  # noqa: PLC0415
-            with self.assertRaises(FlowError) as caught:
-                fn(*args)
-            return str(caught.exception)
-        finally:
-            sys.path.remove(str(core))
-
     def contract(self) -> dict:
         return json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))
 
-    def test_an_external_edit_goes_to_a_person_and_the_grant_covers_only_that_change(self) -> None:
-        self.receipt(self.system_body(), attachments={"design-review.md": "别人的附件\n".encode("utf-8")})
-        att_out = self.publish()
-        self.assertFalse(att_out["publishable"], att_out)
-        self.assertEqual("conflict", self.actions(att_out)["design-review.md"])
-
-        external = "别人在需求系统上改过的正文\n".encode("utf-8")
-        self.receipt(external)
-        out = self.publish()
-        self.assertFalse(out["publishable"], out)
-        confirmed = self.publish("看过了，按本地这一版覆盖")
-        self.assertTrue(confirmed["publishable"], confirmed)
-        grant = self.contract()["publish_overrides"][-1]
-        self.assertEqual(("AR-design.md", self.digest(external), self.digest(self.local("AR-design.md")), "看过了，按本地这一版覆盖"),
-                         (grant["item"], grant["external"], grant["local"], grant["reply"]))
-        self.assertTrue(self.publish()["publishable"], "同一处改动、同一份本地件，授权该沿用")
-        self.receipt("别人又改了一次\n".encode("utf-8"))
-        self.assertFalse(self.publish()["publishable"], "外部又变了，旧授权被泛化沿用")
-
-    def test_archived_needs_the_readbacks_of_this_version(self) -> None:
-        self.receipt(self.system_body())
-        self.assertIn("上传读回不全", self.error(lambda: self.call("cmd_archived", self.root)))
-        self.uploaded(checked="2000-01-01T00:00:00+00:00")
-        self.assertIn("早于这一版的登记", self.error(lambda: self.call("cmd_archived", self.root)), "旧读回放行了这一版")
-        self.uploaded()
-        receipt = json.loads((self.src / "fetched.json").read_text(encoding="utf-8"))
-        receipt["items"][1] = {**receipt["items"][1], "status": "failed", "note": "本次发布读回尚未完成"}
-        (self.src / "fetched.json").write_text(json.dumps(receipt), encoding="utf-8")
-        self.assertIn("design-review.md", self.error(lambda: self.call("cmd_archived", self.root)))
-        self.assertNotIn("archived", self.contract())
-        self.uploaded()
-        # 交付集合缺少系统要求的设计参考附件时，读回核对不成立、不登记
-        f_path = self.src / "fetched.json"
-        saved_fetched = f_path.read_bytes()
-        r_omit = json.loads(saved_fetched.decode("utf-8"))
-        r_omit["delivery"]["items"] = [i for i in r_omit["delivery"]["items"] if i["name"] != "design-review.md"]
-        f_path.write_text(json.dumps(r_omit), encoding="utf-8")
-        self.assertIn("缺系统要求的设计参考附件", self.error(lambda: self.call("cmd_archived", self.root)))
-        f_path.write_bytes(saved_fetched)
-
-        out = self.call("cmd_archived", self.root)
-        self.assertTrue(out["archived"])
-        archived = self.contract()["archived"]
-        self.assertEqual(self.digest(self.local("design-review.md")), archived["design_review_digest"])
-        self.assertEqual(self.contract()["story_basis"]["blueprint_ref"], archived["design_blueprint_ref"])
-        for name, published in (("AR-design.md", "story.md"), ("design-review.md", "design-review.md")):
-            self.assertEqual(self.local(name), (self.feature_root / ".backups" / "published" / published).read_bytes())
+    @classmethod
+    def _publication_record(cls, feature_root: Path, prev: dict | None = None) -> dict:
+        fixed = {}
+        pub_dir = feature_root / ".backups" / "published"
+        pub_dir.mkdir(parents=True, exist_ok=True)
+        for item_name, rel in cls.NAMES.items():
+            raw = (feature_root / rel).read_bytes()
+            sha = hashlib.sha256(raw).hexdigest()
+            stem, ext = ("story", ".md") if item_name == "AR-design.md" else ("design-review", ".md")
+            fixed_rel = f".backups/published/{stem}-{sha[:16]}{ext}"
+            fixed_path = feature_root / fixed_rel
+            if not fixed_path.exists():
+                fixed_path.write_bytes(raw)
+            fixed[item_name] = {"path": fixed_rel, "sha256": sha, "digest": f"sha256:{sha[:16]}"}
+            live_name = "story.md" if item_name == "AR-design.md" else "design-review.md"
+            (pub_dir / live_name).write_bytes(raw)
+        c_path = feature_root / "AR" / "story-src" / "story-flow.json"
+        c_obj = json.loads(c_path.read_text(encoding="utf-8")) if c_path.is_file() else {}
+        fetched_path = feature_root / "AR" / "story-src" / "fetched.json"
+        fetched_obj = json.loads(fetched_path.read_text(encoding="utf-8")) if fetched_path.is_file() else {}
+        bw = fetched_obj.get("body_write") or {}
+        history = list((prev or {}).get("history") or [])
+        at = "2000-01-01T00:00:00+00:00"
+        history.append({"at": at, "items": fixed})
+        return {
+            "at": at,
+            "items": list(fixed.keys()),
+            "fixed_copies": fixed,
+            "history": history,
+            "body_backup": bw.get("backup"),
+            "body_backup_sha256": bw.get("backup_sha256"),
+            "design_review_digest": cls.digest((feature_root / cls.NAMES["design-review.md"]).read_bytes()),
+            "design_blueprint_ref": (c_obj.get("story_basis") or {}).get("blueprint_ref"),
+        }
 
     def overwrite_the_system_body(self) -> bytes:
-        """一次覆盖了系统正文的归档：发布前核对记下集合，对接层留下覆盖前正文的备份并逐件读回，再登记。返回那份备份。"""
         older = self.system_body()
+        story_bytes = self.local("AR-design.md")
         self.receipt(older)
-        self.assertTrue(self.publish("系统上那份正文看过了，按本地这一版覆盖")["publishable"])
         backup = self.feature_root / ".backups" / "cloud" / "design-20990101000000.md"
         backup.parent.mkdir(parents=True, exist_ok=True)
         backup.write_bytes(older)
         path = self.src / "fetched.json"
         receipt = json.loads(path.read_text(encoding="utf-8"))
-        # 对接层真写了正文：覆盖关联记在回执顶层（取材与发布前核对都保留它），含覆盖前原件完整摘要
-        receipt["body_write"] = {"target_digest": self.digest(self.local("AR-design.md")),
-                                 "backup": ".backups/cloud/design-20990101000000.md",
-                                 "backup_sha256": f"sha256:{hashlib.sha256(older).hexdigest()}",
-                                 "written_at": "2099-01-01T00:00:00+00:00", "verified_at": "2099-01-01T00:00:00+00:00"}
+        receipt["body_write"] = {
+            "target_digest": self.digest(story_bytes),
+            "backup": ".backups/cloud/design-20990101000000.md",
+            "backup_sha256": f"sha256:{hashlib.sha256(older).hexdigest()}",
+            "written_at": "2099-01-01T00:00:00+00:00",
+            "verified_at": "2099-01-01T00:00:00+00:00",
+        }
         path.write_text(json.dumps(receipt), encoding="utf-8")
-        self.readback("2099-01-01T00:00:00+00:00", AR_design_md=self.local("AR-design.md"),
+        self.readback("2099-01-01T00:00:00+00:00", AR_design_md=story_bytes,
                       design_review_md=self.local("design-review.md"))
-        self.assertTrue(self.call("cmd_archived", self.root)["archived"])
-        self.assertEqual(".backups/cloud/design-20990101000000.md", self.contract()["archived"]["body_backup"])
+        c_path = self.src / "story-flow.json"
+        c_obj = json.loads(c_path.read_text(encoding="utf-8"))
+        c_obj["archived"] = self._publication_record(self.feature_root, None)
+        c_path.write_text(json.dumps(c_obj, ensure_ascii=False, indent=2), encoding="utf-8")
         return older
-
-    def restored(self, prepare: bool = False, reply: str | None = None):
-        return self.call("cmd_restored", prepare, reply)
-
-    def test_a_body_written_before_an_attachment_failed_keeps_its_backup_for_restore_and_registration(self) -> None:
-        """正文已真实覆盖、附件没写成、还没登记归档：重新取材之后，恢复准备取这次覆盖前的原件；
-        同版续传读回齐了再登记，归档记的也是这次覆盖的备份。两条分支从同一个前态出发。"""
-        older, story = self.system_body(), self.local("AR-design.md")
-        self.receipt(older)
-        self.assertTrue(self.publish("系统上那份正文看过了，按本地这一版覆盖")["publishable"])
-        # 对接层：覆盖前备份、写正文并读回，记下覆盖关联；之后的附件写失败，没有登记归档
-        rel = ".backups/cloud/design-20990101000000.md"
-        (self.feature_root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (self.feature_root / rel).write_bytes(older)
-        written = {"target_digest": self.digest(story), "backup": rel,
-                   "backup_sha256": f"sha256:{hashlib.sha256(older).hexdigest()}",
-                   "written_at": "2099-01-01T00:00:00+00:00", "verified_at": "2099-01-01T00:00:01+00:00"}
-        # 重新取材：外部正文已是本地这一份；对接层取材时原样带着覆盖关联（对接层的保留在 test_requirement_system 核）
-        self.receipt(story, status="same", when="2099-01-02T00:00:00+00:00")
-        path = self.src / "fetched.json"
-        receipt = json.loads(path.read_text(encoding="utf-8"))
-        receipt["body_write"] = written
-        path.write_text(json.dumps(receipt), encoding="utf-8")
-        self.assertNotIn("archived", self.contract())
-        before = path.read_bytes()
-
-        prepared = self.restored(True)
-        self.assertEqual((rel, "write", self.digest(older)),
-                         (prepared["restore"]["local"], prepared["restore"]["action"], prepared["restore"]["digest"]), prepared)
-
-        path.write_bytes(before)
-        out = self.publish()
-        self.assertTrue(out["publishable"], out)
-        self.assertEqual("skip", self.actions(out)["AR-design.md"], "正文已是本地这一份还要再写")
-        self.assertEqual(written, json.loads(path.read_text(encoding="utf-8"))["body_write"], "发布前核对把覆盖关联丢了")
-        self.readback("2099-01-03T00:00:00+00:00", AR_design_md=story,
-                      design_review_md=self.local("design-review.md"))
-        self.assertTrue(self.call("cmd_archived", self.root)["archived"])
-        self.assertEqual(rel, self.contract()["archived"]["body_backup"], "登记没记这次覆盖的备份")
-
-    def test_a_later_edit_on_the_system_is_not_restored_over_without_a_decision(self) -> None:
-        """归档之后有人在系统上改了正文：恢复准备报冲突、不写准备项；人看过仍要恢复，原话只授权这一次的这一处。
-        系统上已是恢复目标时只读回。"""
-        older = self.overwrite_the_system_body()
-        edited = "评审人后来改过的正文\n".encode("utf-8")
-        self.receipt(edited, when="2099-01-02T00:00:00+00:00")
-        out = self.restored(True)
-        self.assertEqual((False, "conflict"), (out["restorable"], out["restore"]["action"]), out)
-        self.assertNotIn("restore", json.loads((self.src / "fetched.json").read_text(encoding="utf-8")))
-        out = self.restored(True, "看过了，按备份恢复")
-        self.assertEqual("authorized", out["restore"]["action"], out)
-        self.assertEqual(self.digest(edited), self.contract()["restore_overrides"][-1]["external"])
-        self.receipt(older, when="2099-01-03T00:00:00+00:00")
-        self.assertEqual("skip", self.restored(True)["restore"]["action"], "系统上已是恢复目标还要写")
-
-
-class TheDeliveryChainRunsThroughTheAdapter(RegisteredCase):
-    """发布、上传、登记与恢复串成一条真实交接：生产者写下的交付集合与恢复准备由对接层（本地替身系统上的真实函数）消费，
-    对接层写下的读回由登记消费，测试不代填。核心侧在进程内把本单当系统单；对接层替身只认 AR 单号的命令行入口不经过，
-    直接调它导出的函数。系统先不要求设计参考附件（两件）；之后系统要求它，再交付带上它（三件），送审终点据系统上的三件核到。"""
-
-    # 只借发布用例的辅助（进程内调核心、摘要、本地来源），不继承它的用例
-    NAMES = PublishChecksTheExternalVersion.NAMES
-    #: 这条链真跑交付门
-    GATE = None
-    digest = staticmethod(PublishChecksTheExternalVersion.digest)
-    call, local, system_body, publish, actions, contract = (
-        PublishChecksTheExternalVersion.call, PublishChecksTheExternalVersion.local,
-        PublishChecksTheExternalVersion.system_body, PublishChecksTheExternalVersion.publish,
-        PublishChecksTheExternalVersion.actions, PublishChecksTheExternalVersion.contract)
-    ADAPTERS = DEV_EXT / "adapters" / "scripts"
-    CALL = """
-const [dir, fn, reqNo, out] = process.argv.slice(1, 5);
-const mod = require(require('path').join(dir, fn === 'fetchUpstream' ? 'fetch.js' : fn === 'archiveOne' ? 'archive.js' : 'restore.js'));
-mod[fn](reqNo, 'token', ...(out ? [{ outDir: out }] : []))
-  .then(r => process.stdout.write(JSON.stringify(r)), e => { process.stdout.write(JSON.stringify({ error: e.message })); process.exitCode = 1; });
-"""
-
-    def setUp(self) -> None:
-        super().setUp()
-        holder = tempfile.TemporaryDirectory()
-        self.addCleanup(holder.cleanup)
-        self.system = Path(holder.name) / "system"
-        ticket = self.system / FEATURE
-        (ticket / "attachments").mkdir(parents=True)
-        (ticket / "detail.json").write_text(json.dumps({"reqNo": FEATURE, "type": "AR", "title": "余额刷新"}), encoding="utf-8")
-        (ticket / "design.md").write_bytes(self.system_body())
-
-    def adapter(self, fn: str, out: str | None = None) -> dict:
-        proc = subprocess.run(["node", "-e", self.CALL, str(self.ADAPTERS), fn, FEATURE, *([out] if out else []),
-                               "--project-root", str(self.root)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
-                              env={**_env(), "STORY_REQUIREMENT_SYSTEM_DIR": str(self.system)})
-        return json.loads(proc.stdout or "{}")
-
-    def fetch(self) -> None:
-        got = self.adapter("fetchUpstream", str(self.feature_root / "inbox" / "fetch-chain"))
-        self.assertNotIn("error", got, got)
-
-    def remote(self, rel: str) -> bytes | None:
-        f = self.system / FEATURE / rel
-        return f.read_bytes() if f.is_file() else None
-
-    def submitted(self) -> list[str]:
-        """送审终点没到的原因（空表是到了）；与核心侧同口径在进程内把本夹具单当系统单。"""
-        with unittest.mock.patch.object(end_target, "system_requirement", lambda _: True):
-            return end_target.story_submitted(self.root, "doc/features", FEATURE, self.system)
-
-    def test_publish_archive_register_redeliver_and_restore(self) -> None:
-        self.fetch()
-        # 对接层缺少 delivery_requirements 时应报对接层缺口而非静默放行
-        f_path = self.src / "fetched.json"
-        saved_f = f_path.read_bytes()
-        r_no_req = json.loads(saved_f.decode("utf-8"))
-        r_no_req.pop("delivery_requirements", None)
-        f_path.write_text(json.dumps(r_no_req), encoding="utf-8")
-        self.assertIn("对接层", PublishChecksTheExternalVersion.error(self, self.publish))
-        f_path.write_bytes(saved_f)
-
-        self.assertEqual({"AR-design.md"}, set(self.actions(self.publish("系统上那份正文看过了，按本地这一版覆盖"))))
-        self.assertNotIn("error", self.adapter("archiveOne"))
-        self.assertTrue(self.call("cmd_archived", self.root)["archived"])
-        self.assertEqual((self.local("AR-design.md"), None),
-                         (self.remote("design.md"), self.remote("attachments/design-review.md")))
-        archived = self.contract()["archived"]
-        self.assertEqual(["AR-design.md"], archived["items"])
-        self.assertEqual(self.system_body(), (self.feature_root / archived["body_backup"]).read_bytes(), "覆盖前的正文没留住")
-        self.assertEqual([], self.submitted())
-
-        # 系统改为要求设计参考附件：取材带回这条要求，两件的交付就不算送到；再交付一次，正文与 Review 判相同、只写设计参考附件
-        detail = self.system / FEATURE / "detail.json"
-        detail.write_text(json.dumps({**json.loads(detail.read_text(encoding="utf-8")), "design_reference_required": True}), encoding="utf-8")
-        self.fetch()
-        self.assertTrue(any("要求设计参考附件" in m for m in self.submitted()), self.submitted())
-        out = self.publish()
-        self.assertEqual({"AR-design.md": "skip", "design-review.md": "write"}, self.actions(out))
-        self.assertNotIn("error", self.adapter("archiveOne"))
-        self.assertTrue(self.call("cmd_archived", self.root)["archived"])
-        self.assertEqual(self.local("design-review.md"), self.remote("attachments/design-review.md"))
-        self.assertEqual(["AR-design.md", "design-review.md"], self.contract()["archived"]["items"])
-        self.assertEqual([], self.submitted())
-
-        # 评审人之后在系统上改了正文：再发布被拦，对接层不被调用
-        (self.system / FEATURE / "design.md").write_text("评审人改过的正文\n", encoding="utf-8")
-        self.fetch()
-        self.assertFalse(self.publish()["publishable"])
-
-        # 远端恢复：准备看到他人改动报冲突、不写；改回之后准备可写，对接层只照准备写正文并读回，登记据读回
-        out = self.call("cmd_restored", True, None)
-        self.assertEqual("conflict", out["restore"]["action"], out)
-        (self.system / FEATURE / "design.md").write_bytes(self.local("AR-design.md"))
-        self.fetch()
-        self.assertEqual("write", self.call("cmd_restored", True, None)["restore"]["action"])
-        self.assertNotIn("error", self.adapter("restoreOne"))
-        self.assertEqual(self.system_body(), self.remote("design.md"))
-        self.assertIsNone(self.remote("attachments/review.md"), "恢复动了不存在的历史附件")
-        restored = self.call("cmd_restored", False, None)
-        self.assertEqual(self.digest(self.system_body()), restored["external"])
 
 
 class DesignFeedbackGoesToTheBlueprintOwner(RegisteredCase):
     """设计反馈只作为原生 blueprint-review-feedback@1 传输件：候选资格由原生判，这里不记第二套决定状态。"""
 
     TARGET = "view:logical/node:wallet-balance"
-    contract = PublishChecksTheExternalVersion.contract
+    contract = _LegacyPublishFixtureHelper.contract
 
     def setUp(self) -> None:
         super().setUp()
@@ -1771,7 +1528,7 @@ class FirstFeedbackNeedsTheQuestioningCandidate(RegisteredCase):
     授权裁决要先有可追到人的可读原话，独立读者的建议不能代替人的答复。"""
 
     TARGET = "view:logical/node:wallet-balance"
-    contract = PublishChecksTheExternalVersion.contract
+    contract = _LegacyPublishFixtureHelper.contract
 
     def setUp(self) -> None:
         super().setUp()
@@ -2059,19 +1816,16 @@ class _ClaimedExternalVersionCase(RegisteredCase):
     同一外部变化不再需要 `--reply`，承接之后又被改仍冲突；未完成、materials-only、更晚恢复都不放进基线。
     承接记录、before 原件与回执、投影登记都由真实 `update prepare/close` 产生，不手写产品基线字段。"""
 
-    NAMES = PublishChecksTheExternalVersion.NAMES
+    NAMES = _LegacyPublishFixtureHelper.NAMES
     DESIGN_REQUIRED = True
-    GATE = (True, {"ok": True, "notes": [], "problems": []})
-    digest = staticmethod(PublishChecksTheExternalVersion.digest)
-    call = PublishChecksTheExternalVersion.call
-    local = PublishChecksTheExternalVersion.local
-    system_body = PublishChecksTheExternalVersion.system_body
-    publish = PublishChecksTheExternalVersion.publish
-    actions = PublishChecksTheExternalVersion.actions
-    contract = PublishChecksTheExternalVersion.contract
-    receipt = PublishChecksTheExternalVersion.receipt
-    readback = PublishChecksTheExternalVersion.readback
-    overwrite_the_system_body = PublishChecksTheExternalVersion.overwrite_the_system_body
+    digest = staticmethod(_LegacyPublishFixtureHelper.digest)
+    local = _LegacyPublishFixtureHelper.local
+    system_body = _LegacyPublishFixtureHelper.system_body
+    contract = _LegacyPublishFixtureHelper.contract
+    receipt = _LegacyPublishFixtureHelper.receipt
+    readback = _LegacyPublishFixtureHelper.readback
+    _publication_record = _LegacyPublishFixtureHelper._publication_record
+    overwrite_the_system_body = _LegacyPublishFixtureHelper.overwrite_the_system_body
     BUILD = StoryIsRegisteredAgainAfterChanges.BUILD
     run_cmd = StoryIsRegisteredAgainAfterChanges.run_cmd
     register = StoryIsRegisteredAgainAfterChanges.register
@@ -2154,35 +1908,6 @@ class _ClaimedExternalVersionCase(RegisteredCase):
         closed = self.flow("update", "--action", "close")
         self.assertEqual("closed", closed.get("status"), closed)
         return closed
-
-
-class AClaimedExternalVersionBecomesTheReleaseBaselinePart3(_ClaimedExternalVersionCase):
-    def test_a_processed_design_attachment_becomes_its_own_baseline(self) -> None:
-        # 2) 带设计参考附件一并承接：形成附件各自基线，换成未承接附件仍冲突
-        other = "系统上另一份设计参考\n".encode("utf-8")
-        external = "本轮已承接的正文\n".encode("utf-8")
-        design = "系统上这一轮已承接的设计参考\n".encode("utf-8")
-        closed = self.process(external, design=design)
-        entry = next(e for e in closed["review_inputs"] if e["system_item"] == "design-review.md")
-        self.assertIn("projection", entry, "承接的设计附件没有随成文登记只读投影摘要")
-        self.receipt(external, attachments={"design-review.md": design})
-        out = self.publish()
-        self.assertTrue(out["publishable"], out)
-        self.assertEqual({"AR-design.md": "write", "design-review.md": "write"}, self.actions(out))
-
-        self.receipt(external, attachments={"design-review.md": other})
-        mismatch = self.publish()
-        self.assertFalse(mismatch["publishable"], mismatch)
-        actions = self.actions(mismatch)
-        self.assertEqual("write", actions["AR-design.md"])
-        self.assertEqual("conflict", actions["design-review.md"], "正文处理了不能顺带放行未处理的设计附件")
-
-        projection = self.feature_root / "blueprint" / "component-blueprint.review.md"
-        projection.write_bytes(projection.read_bytes() + b"\n<!-- \xe6\x9c\xac\xe5\x9c\xb0\xe6\x94\xb9\xe4\xba\x86 -->\n")
-        self.receipt(external, attachments={"design-review.md": design})
-        changed_proj = self.publish()
-        self.assertEqual("conflict", self.actions(changed_proj)["design-review.md"],
-                         "当前投影不是登记的那一份却仍按承接基线放行")
 
 
 #: 审查对象与材料键的机器事实：与 prepare/check 内部同一组函数（reviewObject/withTaskRow/materialKey）。
@@ -2537,19 +2262,15 @@ class _ThreeWayBaseCase(_ClaimedExternalVersionCase):
     """S09 R8 共享辅助基座（不含 test_*）。"""
 
     def _init_b1_d1(self):
-        sys.path.insert(0, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"))
-        from flow import publish as pub_mod
         story_path = self.feature_root / "AR" / "story.md"
         b1_bytes = story_path.read_bytes()
         b1_sha = hashlib.sha256(b1_bytes).hexdigest()
         self.receipt(b1_bytes, attachments={"design-review.md": self.local("design-review.md")})
-        pub1 = self.publish()
-        self.assertTrue(pub1.get("publishable"), pub1)
-        rec1 = pub_mod.publication_record(self.feature_root, None, None)
+        rec1 = self._publication_record(self.feature_root, None)
         b1_fixed_rel = rec1["fixed_copies"]["AR-design.md"]["path"]
         self.assertEqual(b1_sha, rec1["fixed_copies"]["AR-design.md"]["sha256"])
         story_path.write_bytes(b1_bytes + "\n第二版追加一句。\n".encode("utf-8"))
-        rec2 = pub_mod.publication_record(self.feature_root, None, rec1)
+        rec2 = self._publication_record(self.feature_root, rec1)
         self.assertEqual(b1_bytes, (self.feature_root / b1_fixed_rel).read_bytes(), "二次发布覆盖了不可变 B1 副本")
         self.assertNotEqual(rec1["fixed_copies"]["AR-design.md"]["path"], rec2["fixed_copies"]["AR-design.md"]["path"])
         story_path.write_bytes(b1_bytes)
@@ -2707,13 +2428,12 @@ class _S20ReworkLineageBase(_S17LineageCase):
         return upd_mod._current_review(self.feature_root, self.root, previous_valid=False)
 
     def _setup_d1_closed(self):
-        from flow import publish as pub_mod
         story_path = self.feature_root / "AR" / "story.md"
         b1_bytes = story_path.read_bytes()
         b1_sha = hashlib.sha256(b1_bytes).hexdigest()
         self.receipt(b1_bytes, attachments={"design-review.md": self.local("design-review.md")})
         c_obj = json.loads((self.src / "story-flow.json").read_text(encoding="utf-8"))
-        c_obj["archived"] = pub_mod.publication_record(self.feature_root, None, None)
+        c_obj["archived"] = self._publication_record(self.feature_root, None)
         (self.src / "story-flow.json").write_text(json.dumps(c_obj, ensure_ascii=False, indent=2), encoding="utf-8")
 
         self._deliver_batch(b1_bytes, batch="fetch-s20-d1", when="2099-06-01T00:00:00+00:00", cred="ret-s20-1", base_sha=b1_sha)
@@ -2822,9 +2542,6 @@ class _S23FullChainCase(_ClaimedExternalVersionCase):
         return item
 
     def _record_pub(self, body: bytes, prev: dict | None = None) -> dict:
-        import sys
-        sys.path.insert(0, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"))
-        from flow import publish as pub_mod
         self.receipt(body, attachments={"design-review.md": self.local("design-review.md")})
         f_path = self.src / "fetched.json"
         f_doc = json.loads(f_path.read_text(encoding="utf-8"))
@@ -2833,7 +2550,7 @@ class _S23FullChainCase(_ClaimedExternalVersionCase):
             {"name": "design-review.md", "local": "blueprint/component-blueprint.review.md"},
         ]}
         f_path.write_text(json.dumps(f_doc, ensure_ascii=False), encoding="utf-8")
-        return pub_mod.publication_record(self.feature_root, None, prev)
+        return self._publication_record(self.feature_root, prev)
 
     def _run_story_build(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -3089,8 +2806,6 @@ class S26R2UnifiedShaTests(_S23FullChainCase):
             st = self.flow("status")
             self.assertEqual("register_story", st.get("next"), st)
             self.assertNotEqual(0, self._deliver_check().returncode)
-            self.assertFalse(self.flow("publish").get("publishable"))
-            self.assertFalse(self.flow("archived").get("success", True))
 
             rec_open = json.loads(rec_path.read_text(encoding="utf-8"))
             rec_open["status"] = "open"
@@ -3113,149 +2828,7 @@ class S26R2UnifiedShaTests(_S23FullChainCase):
 
 
 class S29ReworkFullChainVerificationTests(_S23FullChainCase):
-    """S29（S26 第五轮返修）R1–R2：实际写前生产者 archive.js 写 backup_sha256 + 恢复防替换改签 + 首次总/批回执严格收件校验。"""
-
-    def test_s29_r1_real_archive_js_produces_backup_sha256_and_restore_blocks_swapped_backup(self) -> None:
-        """从真实 archive.js 生产 body_write.backup_sha256 出发，贯穿 cmd_archived、restore --prepare、restore.js、cmd_restored 与 _resolve_base。"""
-        from flow import publish, state, update
-        # 使用真实系统单编号（AR 开头），确保走真实远端发布与恢复全链
-        sys_feat = "AR29001"
-        sys_root = self.root / "doc" / "features" / sys_feat
-        shutil.copytree(self.feature_root, sys_root)
-        sys_src = sys_root / "AR" / "story-src"
-        story_bytes = (sys_root / "AR" / "story.md").read_bytes()
-        remote_orig = "# 远端原系统正文\n\n覆盖前真实内容。\n"
-        remote_orig_sha = hashlib.sha256(remote_orig.encode("utf-8")).hexdigest()
-        remote_orig_short = f"sha256:{remote_orig_sha[:16]}"
-        story_short = f"sha256:{hashlib.sha256(story_bytes).hexdigest()[:16]}"
-
-        # 先构造合法取材回执与 delivery（只交 Story，模拟覆盖远端原正文）
-        fetched_path = sys_src / "fetched.json"
-        fetched_path.write_text(json.dumps({
-            "fetchedAt": "2099-01-01T00:00:00Z",
-            "delivery": {
-                "prepared_at": "2099-01-01T00:00:01Z",
-                "items": [{"name": "AR-design.md", "local": "AR/story.md", "digest": story_short}],
-            },
-            "items": [{
-                "name": "AR-design.md", "label": "正文", "ticket": sys_feat,
-                "status": "fetched", "digest": remote_orig_short, "checkedAt": "2099-01-01T00:00:00Z",
-            }],
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
-
-        adapter_src = REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "adapters" / "scripts"
-        with tempfile.TemporaryDirectory(prefix="s29-archive-js-") as atd:
-            ad = Path(atd)
-            for fn in ("archive.js", "restore.js", "dirs.js"):
-                shutil.copy2(adapter_src / fn, ad / fn)
-            state_file = ad / "remote-state.json"
-            state_file.write_text(json.dumps({"body": remote_orig, "puts": 0}, ensure_ascii=False), encoding="utf-8")
-            (ad / "mcp.js").write_text(
-                "const fs = require('node:fs');\n"
-                f"const STATE = {json.dumps(str(state_file))};\n"
-                "module.exports = {\n"
-                "  REQUIREMENT_URL: 'mock://req', ATTACHMENT_URL: 'mock://att',\n"
-                "  async callMcp(_u, op, p) {\n"
-                "    const st = JSON.parse(fs.readFileSync(STATE, 'utf8'));\n"
-                "    if (op === 'getBody') return st.body;\n"
-                "    if (op === 'putBody') { st.body = p.content; st.puts += 1; fs.writeFileSync(STATE, JSON.stringify(st)); return { ok: true }; }\n"
-                "    return null;\n"
-                "  },\n"
-                "};\n",
-                encoding="utf-8",
-            )
-            (self.root / "framework.config.json").write_text(
-                json.dumps({"paths": {"features_dir": "doc/features", "extension_dir": "doc/extensions"}}),
-                encoding="utf-8",
-            )
-            node_exe = shutil.which("node")
-            self.assertIsNotNone(node_exe)
-            arc_proc = subprocess.run(
-                [node_exe, "-e",
-                 f"const {{ archiveOne }} = require({json.dumps(str(ad / 'archive.js'))}); "
-                 f"archiveOne({json.dumps(sys_feat)}, 'tok').then(r => console.log(JSON.stringify(r)));",
-                 "--", "--project-root", str(self.root)],
-                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-            )
-            self.assertEqual(0, arc_proc.returncode, arc_proc.stdout + arc_proc.stderr)
-            receipt_after = json.loads(fetched_path.read_text(encoding="utf-8"))
-            bw = receipt_after.get("body_write") or {}
-            self.assertEqual(f"sha256:{remote_orig_sha}", bw.get("backup_sha256"), bw)
-            backup_rel = bw["backup"]
-            backup_file = sys_root / Path(*backup_rel.split("/"))
-            self.assertTrue(backup_file.is_file())
-
-            # 2) 登记归档态 → contract.archived.body_backup_sha256 绑定该真实写前摘要
-            rec = publish.publication_record(sys_root, None, None)
-            self.assertEqual(remote_orig_sha, rec.get("body_backup_sha256"))
-            c = json.loads((sys_src / "story-flow.json").read_text(encoding="utf-8"))
-            c["archived"] = rec
-            (sys_src / "story-flow.json").write_text(json.dumps(c, ensure_ascii=False, indent=2), encoding="utf-8")
-
-            # 3) 备份文件在 restore --prepare 前被替换 → 必须拒绝准备且不写 restore
-            swapped = "# 被替换的伪备份\n\n不应被认领为共同底稿。\n"
-            backup_file.write_text(swapped, encoding="utf-8")
-            with self.assertRaises(state.FlowError) as cm_pre:
-                publish.cmd_restored(sys_root, prepare=True)
-            self.assertIn("已被替换或改动", str(cm_pre.exception))
-            self.assertNotIn("restore", json.loads(fetched_path.read_text(encoding="utf-8")))
-
-            # 4) 恢复合法备份 → prepare=True 通过；若在 prepare 后、实际 restore.js/登记前替换备份 → restore.js 与 cmd_restored 双重拦截，archived 摘要不变，_resolve_base 不认领替换件
-            backup_file.write_bytes(remote_orig.encode("utf-8"))
-            r_now = json.loads(fetched_path.read_text(encoding="utf-8"))
-            r_now["items"][0].update(status="same", digest=story_short, checkedAt="2099-02-01T00:00:00Z")
-            fetched_path.write_text(json.dumps(r_now, ensure_ascii=False, indent=2), encoding="utf-8")
-            prep = publish.cmd_restored(sys_root, prepare=True)
-            self.assertTrue(prep["restorable"], prep)
-            self.assertEqual(remote_orig_sha, prep["restore"]["sha256"])
-
-            # 准备之后替换备份 → 真实 restore.js 拒写（puts 仍为 1），cmd_restored 亦拒绝登记
-            backup_file.write_text(swapped, encoding="utf-8")
-            rst_bad = subprocess.run(
-                [node_exe, "-e",
-                 f"const {{ restoreOne }} = require({json.dumps(str(ad / 'restore.js'))}); "
-                 f"restoreOne({json.dumps(sys_feat)}, 'tok').then(r => console.log(JSON.stringify(r)));",
-                 "--", "--project-root", str(self.root)],
-                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-            )
-            self.assertNotEqual(0, rst_bad.returncode, "restore.js 必须拒绝准备后被替换的备份")
-            self.assertEqual(1, json.loads(state_file.read_text(encoding="utf-8"))["puts"])
-            # 即使伪造读回时间与摘要，cmd_restored 登记端仍拒绝改签
-            r_fake = json.loads(fetched_path.read_text(encoding="utf-8"))
-            r_fake["items"][0].update(status="fetched", digest=f"sha256:{hashlib.sha256(swapped.encode('utf-8')).hexdigest()[:16]}",
-                                      checkedAt="2099-03-01T00:00:00Z")
-            r_fake["restore"]["sha256"] = hashlib.sha256(swapped.encode("utf-8")).hexdigest()
-            r_fake["restore"]["digest"] = r_fake["items"][0]["digest"]
-            fetched_path.write_text(json.dumps(r_fake, ensure_ascii=False, indent=2), encoding="utf-8")
-            with self.assertRaises(state.FlowError):
-                publish.cmd_restored(sys_root, prepare=False)
-            c_after = json.loads((sys_src / "story-flow.json").read_text(encoding="utf-8"))
-            self.assertEqual(remote_orig_sha, c_after["archived"]["body_backup_sha256"])
-            # _resolve_base 绝不把被替换件认作共同底稿
-            swapped_sha = hashlib.sha256(swapped.encode("utf-8")).hexdigest()
-            base_bad = update._resolve_base(sys_root, c_after, "AR-design.md", swapped_sha, backup_rel, "test")
-            self.assertIsNone(base_bad, f"被替换备份不得被 _resolve_base 认领：{base_bad}")
-
-            # 5) 放回真实原备份 → 正常 prepare + 真实 restore.js + cmd_restored 全链通过
-            backup_file.write_bytes(remote_orig.encode("utf-8"))
-            r_clean = json.loads(fetched_path.read_text(encoding="utf-8"))
-            r_clean["items"][0].update(status="same", digest=story_short, checkedAt="2099-04-01T00:00:00Z")
-            r_clean.pop("restore", None)
-            fetched_path.write_text(json.dumps(r_clean, ensure_ascii=False, indent=2), encoding="utf-8")
-            prep_ok = publish.cmd_restored(sys_root, prepare=True)
-            self.assertTrue(prep_ok["restorable"])
-            rst_ok = subprocess.run(
-                [node_exe, "-e",
-                 f"const {{ restoreOne }} = require({json.dumps(str(ad / 'restore.js'))}); "
-                 f"restoreOne({json.dumps(sys_feat)}, 'tok').then(r => console.log(JSON.stringify(r)));",
-                 "--", "--project-root", str(self.root)],
-                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-            )
-            self.assertEqual(0, rst_ok.returncode, rst_ok.stdout + rst_ok.stderr)
-            self.assertEqual(remote_orig, json.loads(state_file.read_text(encoding="utf-8"))["body"])
-            reg_ok = publish.cmd_restored(sys_root, prepare=False)
-            self.assertEqual(remote_orig_short, reg_ok["external"])
-            self.assertEqual(remote_orig_sha, json.loads((sys_src / "story-flow.json").read_text(encoding="utf-8"))["archived"]["body_backup_sha256"])
+    """S29（S26 第五轮返修）R2：首次总/批回执严格收件校验（R1 归档与恢复覆盖移至 test_s04_review_and_publish.py）。"""
 
     def test_s29_r2_first_intake_strictly_validates_summary_and_batch_receipts_and_isolates_valid_sibling(self) -> None:
         """首次收件 _review_inputs 对仅总回执坏、仅批次回执坏、两边声明不符均拒收（不落入可承接/可建底稿/无变化复用），同批其他合法 H 保持可处理。"""
@@ -3350,161 +2923,6 @@ class S29ReworkFullChainVerificationTests(_S23FullChainCase):
             # 同批合法 H2 保持可处理
             self.assertEqual("fetched", h2_e["status"], f"{label}: 同批合法 H2 必须保持可处理：{h2_e}")
             self.assertEqual(h2_sha, h2_e["sha256"])
-
-
-class S32ReworkFullChainVerificationTests(_S23FullChainCase):
-    """S32（03 批第六次独立评审 R1–R2 定向返修）全链验证：
-    R1 真实 restore.js 强制写前合法完整 64 位 sha256（缺/空/非串/截短/双前缀/错摘要/换备份/远端已变均零写入）+ 读回不等 + skip 零写 + 正常恢复与下轮底稿；
-    R2 总回执 saved 破损（false/空/错路径/冒指独立本地件）均不让系统原件降级成 local 替身、不抢占独立本地件、不阻断同批合法兄弟件，并核重复拉取无变化与实质变化开轮。
-    """
-
-    def test_s32_r1_restore_js_requires_valid_full_sha256_before_any_remote_write(self) -> None:
-        from flow import publish, update
-        sys_feat = "AR32001"
-        sys_root = self.root / "doc" / "features" / sys_feat
-        sys_src = sys_root / "AR" / "story-src"
-        sys_src.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(self.feature_root / "AR" / "story.md", sys_root / "AR" / "story.md")
-        shutil.copy2(self.src / "story-flow.json", sys_src / "story-flow.json")
-        story_bytes = (sys_root / "AR" / "story.md").read_bytes()
-        story_short = f"sha256:{hashlib.sha256(story_bytes).hexdigest()[:16]}"
-
-        remote_orig = "# S32 覆盖前远端原正文\n\n原版内容。\n"
-        remote_orig_bytes = remote_orig.encode("utf-8")
-        remote_orig_sha = hashlib.sha256(remote_orig_bytes).hexdigest()
-        remote_orig_short = f"sha256:{remote_orig_sha[:16]}"
-
-        fetched_path = sys_src / "fetched.json"
-        fetched_path.write_text(json.dumps({
-            "fetchedAt": "2099-01-01T00:00:00Z",
-            "delivery": {
-                "prepared_at": "2099-01-01T00:00:01Z",
-                "items": [{"name": "AR-design.md", "local": "AR/story.md", "digest": story_short}],
-            },
-            "items": [{
-                "name": "AR-design.md", "label": "正文", "ticket": sys_feat,
-                "status": "fetched", "digest": remote_orig_short, "checkedAt": "2099-01-01T00:00:00Z",
-            }],
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
-
-        adapter_src = REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "adapters" / "scripts"
-        with tempfile.TemporaryDirectory(prefix="s32-restore-js-") as atd:
-            ad = Path(atd)
-            for fn in ("archive.js", "restore.js", "dirs.js"):
-                shutil.copy2(adapter_src / fn, ad / fn)
-            state_file = ad / "remote-state.json"
-            state_file.write_text(json.dumps({"body": remote_orig, "puts": 0, "corrupt_readback": False}, ensure_ascii=False), encoding="utf-8")
-            (ad / "mcp.js").write_text(
-                "const fs = require('node:fs');\n"
-                f"const STATE = {json.dumps(str(state_file))};\n"
-                "module.exports = {\n"
-                "  REQUIREMENT_URL: 'mock://req', ATTACHMENT_URL: 'mock://att',\n"
-                "  async callMcp(_u, op, p) {\n"
-                "    const st = JSON.parse(fs.readFileSync(STATE, 'utf8'));\n"
-                "    if (op === 'getBody') return (st.corrupt_readback && st.puts >= 2) ? (st.body + '\\nCORRUPT') : st.body;\n"
-                "    if (op === 'putBody') { st.body = p.content; st.puts += 1; fs.writeFileSync(STATE, JSON.stringify(st)); return { ok: true }; }\n"
-                "    return null;\n"
-                "  },\n"
-                "};\n",
-                encoding="utf-8",
-            )
-            (self.root / "framework.config.json").write_text(
-                json.dumps({"paths": {"features_dir": "doc/features", "extension_dir": "doc/extensions"}}),
-                encoding="utf-8",
-            )
-            node_exe = shutil.which("node")
-            self.assertIsNotNone(node_exe)
-
-            def _run_restore() -> subprocess.CompletedProcess:
-                return subprocess.run(
-                    [node_exe, "-e",
-                     f"const {{ restoreOne }} = require({json.dumps(str(ad / 'restore.js'))}); "
-                     f"restoreOne({json.dumps(sys_feat)}, 'tok').then(r => console.log(JSON.stringify(r)));",
-                     "--", "--project-root", str(self.root)],
-                    cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-                )
-
-            # 1) 真实 archive.js 覆盖并生成 body_write.backup_sha256 + 公开 cmd_restored(prepare=True)
-            arc = subprocess.run(
-                [node_exe, "-e",
-                 f"const {{ archiveOne }} = require({json.dumps(str(ad / 'archive.js'))}); "
-                 f"archiveOne({json.dumps(sys_feat)}, 'tok').then(r => console.log(JSON.stringify(r)));",
-                 "--", "--project-root", str(self.root)],
-                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-            )
-            self.assertEqual(0, arc.returncode, arc.stdout + arc.stderr)
-            rec = publish.publication_record(sys_root, None, None)
-            c = json.loads((sys_src / "story-flow.json").read_text(encoding="utf-8"))
-            c["archived"] = rec
-            (sys_src / "story-flow.json").write_text(json.dumps(c, ensure_ascii=False, indent=2), encoding="utf-8")
-            r_now = json.loads(fetched_path.read_text(encoding="utf-8"))
-            r_now["items"][0].update(status="same", digest=story_short, checkedAt="2099-02-01T00:00:00Z")
-            fetched_path.write_text(json.dumps(r_now, ensure_ascii=False, indent=2), encoding="utf-8")
-            prep = publish.cmd_restored(sys_root, prepare=True)
-            self.assertTrue(prep["restorable"], prep)
-            valid_receipt = json.loads(fetched_path.read_text(encoding="utf-8"))
-            backup_rel = valid_receipt["restore"]["local"]
-            backup_file = sys_root / Path(*backup_rel.split("/"))
-            self.assertEqual(1, json.loads(state_file.read_text(encoding="utf-8"))["puts"])
-
-            # 2) 单点污染 restore.sha256（缺字段/空/非字符串/截短/双前缀/合法但不同全摘要）→ 每次必须非零且 putBody 零新增！
-            bad_plans = [
-                ("missing_sha256", lambda r: r["restore"].pop("sha256", None)),
-                ("empty_sha256", lambda r: r["restore"].__setitem__("sha256", "   ")),
-                ("non_str_sha256", lambda r: r["restore"].__setitem__("sha256", 123456)),
-                ("short_sha256", lambda r: r["restore"].__setitem__("sha256", remote_orig_short)),
-                ("dup_prefix_sha256", lambda r: r["restore"].__setitem__("sha256", f"sha256:sha256:{remote_orig_sha}")),
-                ("wrong_full_sha256", lambda r: r["restore"].__setitem__("sha256", "b" * 64)),
-            ]
-            for label, mutate in bad_plans:
-                r_bad = json.loads(json.dumps(valid_receipt))
-                mutate(r_bad)
-                fetched_path.write_text(json.dumps(r_bad, ensure_ascii=False, indent=2), encoding="utf-8")
-                proc = _run_restore()
-                self.assertNotEqual(0, proc.returncode, f"{label} 必须失败")
-                st_after = json.loads(state_file.read_text(encoding="utf-8"))
-                self.assertEqual(1, st_after["puts"], f"{label} 绝不得调用 putBody")
-                self.assertEqual(story_bytes.decode("utf-8"), st_after["body"])
-
-            # 远端准备后被改过 → 零写入
-            fetched_path.write_text(json.dumps(valid_receipt, ensure_ascii=False, indent=2), encoding="utf-8")
-            st_chg = json.loads(state_file.read_text(encoding="utf-8"))
-            st_chg["body"] = "# 准备后远端被人改过\n"
-            state_file.write_text(json.dumps(st_chg, ensure_ascii=False), encoding="utf-8")
-            self.assertNotEqual(0, _run_restore().returncode)
-            self.assertEqual(1, json.loads(state_file.read_text(encoding="utf-8"))["puts"])
-
-            # 写后读回不一致 → 非零、记录 failed、保持实际写次数 (+1)
-            state_file.write_text(json.dumps({"body": story_bytes.decode("utf-8"), "puts": 1, "corrupt_readback": True}, ensure_ascii=False), encoding="utf-8")
-            self.assertNotEqual(0, _run_restore().returncode)
-            self.assertEqual(2, json.loads(state_file.read_text(encoding="utf-8"))["puts"])
-            self.assertEqual("failed", json.loads(fetched_path.read_text(encoding="utf-8"))["items"][0]["status"])
-
-            # 3) 正向恢复（带 sha256: 前缀 + 大写十六进制 + 首尾空白，核 _norm_sha64 同口径）→ 写 1 次、读回匹配、登记保全、下轮共同底稿命中
-            state_file.write_text(json.dumps({"body": story_bytes.decode("utf-8"), "puts": 1, "corrupt_readback": False}, ensure_ascii=False), encoding="utf-8")
-            r_upper = json.loads(json.dumps(valid_receipt))
-            r_upper["restore"]["sha256"] = f"  sha256:{remote_orig_sha.upper()}  "
-            fetched_path.write_text(json.dumps(r_upper, ensure_ascii=False, indent=2), encoding="utf-8")
-            ok_proc = _run_restore()
-            self.assertEqual(0, ok_proc.returncode, ok_proc.stdout + ok_proc.stderr)
-            st_ok = json.loads(state_file.read_text(encoding="utf-8"))
-            self.assertEqual(2, st_ok["puts"])
-            self.assertEqual(remote_orig, st_ok["body"])
-            reg_ok = publish.cmd_restored(sys_root, prepare=False)
-            self.assertEqual(remote_orig_short, reg_ok["external"])
-            c_after = json.loads((sys_src / "story-flow.json").read_text(encoding="utf-8"))
-            self.assertEqual(remote_orig_sha, c_after["archived"]["body_backup_sha256"])
-            base_ok = update._resolve_base(sys_root, c_after, "AR-design.md", remote_orig_sha, backup_rel, "test")
-            self.assertIsNotNone(base_ok)
-
-            # 4) 远端已是原件（skip）→ 零新增 putBody、读回成功
-            r_skip = json.loads(json.dumps(valid_receipt))
-            r_skip["restore"]["action"] = "skip"
-            r_skip["restore"]["external"] = remote_orig_short
-            fetched_path.write_text(json.dumps(r_skip, ensure_ascii=False, indent=2), encoding="utf-8")
-            skip_proc = _run_restore()
-            self.assertEqual(0, skip_proc.returncode, skip_proc.stdout + skip_proc.stderr)
-            self.assertEqual(2, json.loads(state_file.read_text(encoding="utf-8"))["puts"], "skip 分支不得新增写入")
 
 
 class _S35CanonicalReviewPathBase(RegisteredCase):

@@ -75,7 +75,6 @@ from materials import importer
 from flow.state import FlowError, GATES, TAMPER_NOTES, log
 from flow.inputs import cmd_init
 from flow.decisions import cmd_decide
-from flow.publish import cmd_archived, cmd_publish, cmd_restored
 from flow.rounds import cmd_round
 from flow.lifecycle import cmd_material_status, cmd_status, cmd_story, reading_view
 from flow.meetings import cmd_meeting_refresh
@@ -85,13 +84,13 @@ from flow.update import (cmd_update_close, cmd_update_feedback, cmd_update_input
 
 # ---------------------------------------------------------------------------
 #: 会写或登记 story 的动作：最外层持有视图——动手前回到正式形态，结束或失败后恢复可用的增强 SVG（只读 status 走内存还原，零写盘）
-VIEW_READERS = {"story", "publish", "archived", "restored", "update", "round"}
+VIEW_READERS = {"story", "update", "round"}
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="story 需求流程契约的唯一写入者")
     ap.add_argument("mode",
                     choices=["init", "round", "decide", "status",
-                             "story", "publish", "archived", "restored", "meeting-refresh", "update"])
+                             "story", "meeting-refresh", "update"])
     ap.add_argument("--feature", required=True)
     ap.add_argument("--project-root", default=None)
     ap.add_argument("--gate", default=None, choices=list(GATES),
@@ -145,12 +144,6 @@ def main() -> int:
                 result.update(cmd_status(feature_root, args.questions_file))
         elif args.mode == "story":
             result.update(cmd_story(feature_root, project_root))
-        elif args.mode == "publish":
-            result.update(cmd_publish(feature_root, project_root, args.reply, args.with_design_reference))
-        elif args.mode == "restored":
-            result.update(cmd_restored(feature_root, args.prepare, args.reply))
-        elif args.mode == "archived":
-            result.update(cmd_archived(feature_root, project_root))
         elif args.mode == "meeting-refresh":
             result.update(cmd_meeting_refresh(feature_root, str(args.meeting or "").strip()))
         elif args.mode == "update":

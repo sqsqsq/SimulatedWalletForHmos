@@ -477,8 +477,11 @@ modes:
     good_fixture: test/fixtures/failure-modes/P09-decision-double-write/good
     applicable_when: 存在 AR/story.md
     severity: BLOCKER
-    status: pending_capability
-    capability_batch_note: 目标能力属批次 2（B2-6 决策值单写）
+    status: fixed
+    responsibility: verifier
+    approved_by: "维护设计者 Astra（本 Plan 05 §1，经 Carbon 前置复评签收）"
+    reason: >
+      旧「占位值再渲染」已随映射卡退场。直写正文下同一决定在他章以自然引用承接允许，两处独立写法给出冲突口径或重复真源由 S04 同稿独立读者按 rules/story-reader-rules.yaml 的 P09-decision-double-write 判据裁决（见 doc/plan/2.0.9/2026-12-08-成文审查与施工交付/05-失效台账与测试装置切换.md#1-失效台账）。
 
   - id: P10-duplicate-image-reference
     dimension: dedup
@@ -521,8 +524,11 @@ modes:
     good_fixture: test/fixtures/failure-modes/P12-numeric-index-paragraph/good
     applicable_when: 存在 AR/story.md
     severity: BLOCKER
-    status: pending_capability
-    capability_batch_note: 目标能力属批次 2（B2-7 守恒按名不按号）
+    status: fixed
+    responsibility: verifier
+    approved_by: "维护设计者 Astra（本 Plan 05 §1，经 Carbon 前置复评签收）"
+    reason: >
+      纯编号正则无法判断是否漏承接业务内容，语义守恒由 S04 同稿独立读者对照蓝图与材料逐项核对（rules/story-reader-rules.yaml 的 P12-numeric-index-paragraph 判据），见 doc/plan/2.0.9/2026-12-08-成文审查与施工交付/05-失效台账与测试装置切换.md#1-失效台账。
 
   - id: P13-silent-downstream-skip
     dimension: knowledge

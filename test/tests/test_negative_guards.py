@@ -174,7 +174,7 @@ class CheckOutputIsGroupedByJudgement(NegativeCase):
     删台账的动力：删掉一件依据，报错数当场下去一片。
     """
 
-    HEAD_RE = re.compile(r"\[story-build check\] (\d+) 处未通过，分属 (\d+) 类")
+    HEAD_RE = re.compile(r"\[story(?:-build)? check\] (\d+) 处未通过，分属 (\d+) 类")
     COUNT_RE = re.compile(r"^  \[(.+?)\] (\d+) 处$")
     ITEM_RE = re.compile(r"^  (\d+)\. (.*)$")
 

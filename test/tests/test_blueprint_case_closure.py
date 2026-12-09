@@ -29,7 +29,7 @@ import design_fixture  # noqa: E402
 from test_knowledge_task import IMPACT_BASIS, REPO_ROOT, REQUIREMENT  # noqa: E402
 import yaml  # noqa: E402
 
-STORY_BUILD = "doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs"
+STORY_BUILD = "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
 UNIT = "balance-refresh"
 
 RENDER = """
@@ -868,129 +868,168 @@ class ARequestedPlanBodyIsAStageOutput(unittest.TestCase):
 
 class TheStoryEndDeliverySubmittedTests(TheStoryIsReviewedRegisteredAndDeliveredCase):
     def test_submitted_needs_the_current_version_in_the_requirement_system(self) -> None:
-        """送审终点：仅对 AR 系统单成立，交付门通过之外核取材回执布尔交付要求、发布记录与已发布副本、
-        需求系统正文与（必交或可选已交付时的）设计参考附件；本地非 AR 单拒判送审但保留 story:local。"""
+        """送审终点（schema: 1 state.json + fetched.json + publish.json）：仅对 AR 系统单成立；本地非 AR 单拒判送审但保留 story:local。"""
         import design_kit
-        from designed_fixture import designed_copy
-        from test_verifier_report_protocol import READER_TASK, with_reader
 
-        # 1. 本地非 AR 单（REQ-DEMO）：story:local 仍通过；即使全局 system 目录存在同名目录，story:submitted 仍拒判
-        self.reviewed("pass")
-        self.assertEqual(0, self.register().returncode)
+        def _cli(proj_root: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+            cli = proj_root / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+            return subprocess.run(["node", str(cli), *args, "--project-root", str(proj_root)],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240, env=env)
+
+        def _write_schema1_ready(proj_root: Path, feature: str) -> Path:
+            from ext_workspace import DEV_EXT as _DEV_EXT  # noqa: PLC0415
+            shutil.copytree(_DEV_EXT / "base", proj_root / "doc/extensions/devops/base", dirs_exist_ok=True)
+            feat_root = proj_root / "doc" / "features" / feature
+            src = feat_root / "AR" / "story-src"
+            (src / "story-flow.json").unlink(missing_ok=True)
+            (src / "story-template.md").unlink(missing_ok=True)
+            (src / "materials.json").unlink(missing_ok=True)
+            (feat_root / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
+            (feat_root / "inbox" / "RR" / "prd.md").write_text(f"# {feature} 产品需求\n\n核对送审。\n", encoding="utf-8")
+            (feat_root / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
+            self.assertEqual(0, _cli(proj_root, "next", "--feature", feature).returncode)
+            imp_res = _cli(proj_root, "import", "--feature", feature)
+            self.assertEqual(0, imp_res.returncode, imp_res.stdout + imp_res.stderr)
+            mat = json.loads((src / "materials.json").read_text(encoding="utf-8"))
+            story_p = feat_root / "AR" / "story.md"
+            st_raw_txt = story_p.read_text(encoding="utf-8")
+            head_tbl = st_raw_txt[:st_raw_txt.rindex("|---|---|---|") + len("|---|---|---|")] + "\n"
+            rows_tbl = "".join(
+                f"| [{it.get('title') or it['id']}](<../{it['reading']['path']}>) | [原件](<../{it['source']['path']}>) | 核对送审 |\n"
+                for it in mat["items"] if (it.get("reading") or {}).get("path") and (it.get("source") or {}).get("path")
+            )
+            story_p.write_text(head_tbl + rows_tbl, encoding="utf-8")
+            _cli(proj_root, "next", "--feature", feature)
+            st_out = json.loads(_cli(proj_root, "status", "--feature", feature, "--json").stdout)
+            ans = src / "ans.json"
+            ans.write_text(json.dumps({"id": st_out["question"], "basis": st_out["basis"], "choice": "confirm_scope", "reply": "确认材料。"}), encoding="utf-8")
+            _cli(proj_root, "decide", "--feature", feature, "--input", str(ans))
+            design_kit.install_blueprint(proj_root, feature, proj_root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs", consume=True, projection=True)
+            bp_yaml = feat_root / "blueprint" / "component-blueprint.yaml"
+            bp_rev = feat_root / "blueprint" / "component-blueprint.review.md"
+            bp_obj = yaml.safe_load(bp_yaml.read_text(encoding="utf-8"))
+            st_doc = json.loads((src / "state.json").read_text(encoding="utf-8"))
+            st_doc["blueprint"] = {"revision": bp_obj.get("revision", 1), "artifact_sha256": f"sha256:{hashlib.sha256(bp_yaml.read_bytes()).hexdigest()}",
+                                   "projection_sha256": hashlib.sha256(bp_rev.read_bytes()).hexdigest(), "admission": {"status": "pass"}}
+            (src / "state.json").write_text(json.dumps(st_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            p_res = _cli(proj_root, "project", "--feature", feature)
+            self.assertEqual(0, p_res.returncode, p_res.stdout + p_res.stderr)
+            prep = json.loads(_cli(proj_root, "review", "--feature", feature, "--prepare", "--reader", "task", "--json").stdout)
+            rep = proj_root / prep["report"]
+            rep.parent.mkdir(parents=True, exist_ok=True)
+            rep.write_text(f"content_key: {prep['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n已核。\n", encoding="utf-8")
+            sha = hashlib.sha256(rep.read_bytes()).hexdigest()
+            recv = _cli(proj_root, "review", "--feature", feature, "--receive", "--task", prep["task"],
+                        "--completion", json.dumps({"invocation": f"{feature}-c1", "state": "completed"}),
+                        "--receipt", json.dumps({"status": "ok", "report_path": rep.name, "sha256": sha, "blocker_count": 0}),
+                        "--executor", "iso-reviewer")
+            self.assertEqual(0, recv.returncode, recv.stdout + recv.stderr)
+            reg = _cli(proj_root, "publish", "--feature", feature, "--register")
+            self.assertEqual(0, reg.returncode, reg.stdout + reg.stderr)
+            return feat_root
+
+        # 1. 本地非 AR 单（REQ-DEMO）：story:local 通过；story:submitted 拒判
+        _write_schema1_ready(self.root, "REQ-DEMO")
         system = self.root.parent / "system"
-        local_ok = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=str(DEV_STORY_BUILD))
+        local_ok = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=STORY_BUILD)
         self.assertTrue(local_ok["reached"], local_ok["missing"])
         (system / "REQ-DEMO").mkdir(parents=True)
         (system / "REQ-DEMO" / "design.md").write_bytes(self.story.read_bytes())
         local_sub = observe(self.root, SUBMITTED, feature="REQ-DEMO", blueprint=None,
-                            story_build=str(DEV_STORY_BUILD), system_dir=system)
+                            story_build=STORY_BUILD, system_dir=system)
         self.assertFalse(local_sub["reached"])
         self.assertTrue(any("只有 AR 开头" in m for m in local_sub["missing"]), local_sub["missing"])
 
-        # 2. 系统 AR 单（AR-DEMO）：走完整真实审查 → 登记 → 归档 → observe(story:submitted)
+        # 2. 系统 AR 单（AR-DEMO）：挂载候选 adapters 走真实审查 → 登记 → archive → observe(story:submitted)
         ar_feat = "AR-DEMO"
-        ar_fixture = Path(self._tmp.name) / "ar-fixture"
-        shutil.copytree(self.FIXTURE, ar_fixture)
-        ar_dir = ar_fixture / "doc" / "features" / ar_feat
-        (ar_fixture / "doc" / "features" / "REQ-DEMO").rename(ar_dir)
+        ar_root = Path(self._tmp.name) / "ar-work"
+        shared_state.copy_tree(self.root, ar_root)
+        link_framework(ar_root)
+        shutil.copytree(REPO_ROOT / "test" / "fixtures" / "demo-extension" / "adapters",
+                        ar_root / "doc" / "extensions" / "devops" / "adapters", dirs_exist_ok=True)
+        (ar_root / "doc" / "features" / "REQ-DEMO").rename(ar_root / "doc" / "features" / ar_feat)
+        ar_dir = ar_root / "doc" / "features" / ar_feat
+        shutil.rmtree(ar_dir / ".backups", ignore_errors=True)
+        shutil.rmtree(ar_dir / "inbox", ignore_errors=True)
+        (ar_dir / "AR" / "story-src" / "state.json").unlink(missing_ok=True)
+        (ar_dir / "AR" / "story-src" / "materials.json").unlink(missing_ok=True)
+        for rel in ("AR/story.md",):
+            p = ar_dir / rel
+            if p.is_file():
+                p.write_text(p.read_text(encoding="utf-8").replace("REQ-DEMO", ar_feat), encoding="utf-8")
+        (ar_dir / "AR" / "story-src" / "reviews").mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(ar_dir / "AR" / "story-src" / "reviews")
+        ar_story = ar_dir / "AR" / "story.md"
+        ar_src = ar_dir / "AR" / "story-src"
+        ar_design = ar_dir / "blueprint" / "component-blueprint.review.md"
+        design_kit.install_blueprint(ar_root, ar_feat, ar_root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs", consume=True, projection=True)
+        # Keep SR doc referenced cleanly in materials
         (ar_dir / "SR").mkdir(parents=True, exist_ok=True)
         (ar_dir / "SR" / "design.md").write_text("# AR-DEMO 系统设计\n\n本部件承接甲需求。\n", encoding="utf-8")
-        for rel in ("AR/story.md", "AR/story-src/materials.json"):
-            p = ar_dir / rel
-            txt = p.read_text(encoding="utf-8").replace("REQ-DEMO", ar_feat)
-            if rel == "AR/story.md":
-                txt = txt.rstrip() + "\n| 系统设计 [design.md](../SR/design.md) | [design.md](../SR/design.md) | 本部件系统设计分工。 |\n"
-            p.write_text(txt, encoding="utf-8")
-        ar_root = Path(self._tmp.name) / "ar-work"
-        designed_copy(ar_fixture, ar_feat, ar_root)
-        imp_py = DEV_STORY_BUILD.parent / "import_sources.py"
-        imp = subprocess.run(["python", str(imp_py), "--feature", ar_feat, "--project-root", str(ar_root)],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        self.assertEqual(0, imp.returncode, imp.stdout + imp.stderr)
-        design_kit.install_review_mechanism(ar_root, DEV_STORY_BUILD.parents[5])
-        ar_story = ar_root / "doc" / "features" / ar_feat / "AR" / "story.md"
-        ar_src = ar_story.parent / "story-src"
-        ar_design = ar_story.parent.parent / "blueprint" / "component-blueprint.review.md"
-
-        def ar_node(*args: str) -> subprocess.CompletedProcess:
-            return subprocess.run(["node", str(DEV_STORY_BUILD), *with_reader(args, READER_TASK),
-                                   "--feature", ar_feat, "--project-root", str(ar_root)],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
-
-        p1 = ar_node("review", "--action", "prepare")
-        self.assertEqual(0, p1.returncode, p1.stdout + p1.stderr)
-        design_kit.write_review(ar_root, ar_feat, "pass")
-        p2 = ar_node("review", "--action", "prepare")
-        self.assertEqual(0, p2.returncode, p2.stdout + p2.stderr)
-        reg = subprocess.run(["python", str(self.FLOW), "story", "--feature", ar_feat, "--project-root", str(ar_root)],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, reg.returncode, reg.stdout + reg.stderr)
+        ticket = system / ar_feat
+        ticket.mkdir(parents=True, exist_ok=True)
+        (ticket / "detail.json").write_text(json.dumps({"reqNo": ar_feat, "type": "AR", "title": "甲需求", "design_reference_required": False}), encoding="utf-8")
+        (ticket / "design.md").write_text("# 远端旧正文\n", encoding="utf-8")
+        ar_env = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(system)}
+        story_js = ar_root / "doc" / "extensions" / "devops" / "adapters" / "scripts" / "story.js"
+        subprocess.run(["node", str(story_js), "fetch", ar_feat, "tok-demo", "--project-root", str(ar_root), "--out", str(ar_dir / "inbox" / "fetch-init")], check=True, env=ar_env)
+        _write_schema1_ready(ar_root, ar_feat)
 
         def submitted() -> dict:
             return observe(ar_root, SUBMITTED, feature=ar_feat, blueprint=None,
-                           story_build=str(DEV_STORY_BUILD), system_dir=system)
+                           story_build=STORY_BUILD, system_dir=system)
 
-        self.assertIn("还没送审", submitted()["missing"][0])
-        ticket = system / ar_feat
-        attachment = ticket / "attachments" / "design-review.md"
-        attachment.parent.mkdir(parents=True)
-        (ticket / "design.md").write_bytes(ar_story.read_bytes())
+        self.assertIn("publish.json", submitted()["missing"][0])
 
-        def write_receipt(req_flag: object, include_design: bool) -> dict:
-            pairs = (("AR-design.md", "AR/story.md"),
-                     *(("design-review.md", "blueprint/component-blueprint.review.md") for _ in ([1] if include_design else ())))
-            items = [{"name": name, "status": "fetched", "checkedAt": "2099-01-01T00:00:00+00:00",
-                      "digest": "sha256:" + hashlib.sha256((ar_story.parent.parent / local).read_bytes()).hexdigest()[:16]}
-                     for name, local in pairs]
-            delivery = {"prepared_at": "2099-01-01T00:00:00+00:00", "items": [
-                {"name": i["name"], "local": local, "digest": i["digest"]} for i, (_, local) in zip(items, pairs)]}
-            doc = {"fetchedAt": "2099-01-01T00:00:00+00:00", "items": items, "delivery": delivery}
-            if req_flag is not None:
-                doc["delivery_requirements"] = {"design_reference": req_flag}
-            (ar_src / "fetched.json").write_text(json.dumps(doc), encoding="utf-8")
-            return doc
+        def check_sub() -> list[str]:
+            return end_target.story_submitted(ar_root, "doc/features", ar_feat, system)
 
-        # 2a. 可选未交（design_reference=False，只交 Story 正文）→ 通过
-        write_receipt(False, include_design=False)
-        arch1 = subprocess.run(["python", str(self.FLOW), "archived", "--feature", ar_feat, "--project-root", str(ar_root)],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        # 2a. design_reference=False，只交 Story 正文 → 通过
+        subprocess.run(["node", str(story_js), "fetch", ar_feat, "tok-demo", "--project-root", str(ar_root), "--out", str(ar_dir / "inbox" / "fetch-a")], check=True, env=ar_env)
+        arch0 = _cli(ar_root, "publish", "--feature", ar_feat, "--archive", "--token", "tok-demo", "--json", env=ar_env)
+        if arch0.returncode != 0:
+            arc_q = json.loads(arch0.stdout)["publish"]
+            arc_ans = ar_src / "ans-arc.json"
+            arc_ans.write_text(json.dumps({"id": "archive-overwrite", "basis": arc_q["basis"], "choice": "overwrite", "reply": "确认覆盖远端旧正文。"}), encoding="utf-8")
+            self.assertEqual(0, _cli(ar_root, "decide", "--feature", ar_feat, "--input", str(arc_ans), env=ar_env).returncode)
+            arch1 = _cli(ar_root, "publish", "--feature", ar_feat, "--archive", "--token", "tok-demo", "--json", env=ar_env)
+        else:
+            arch1 = arch0
         self.assertEqual(0, arch1.returncode, arch1.stdout + arch1.stderr)
         opt_not_sent = submitted()
         self.assertTrue(opt_not_sent["reached"], opt_not_sent["missing"])
 
-        # 2b. 系统声明必交（design_reference=True）但发布记录不含附件 → 拒判（直调 end_target.story_submitted）
-        def check_sub() -> list[str]:
-            return end_target.story_submitted(ar_root, "doc/features", ar_feat, system)
-
-        write_receipt(True, include_design=False)
+        # 2b. 系统声明必交（design_reference=True）但 publish.json 不含附件 → 拒判
+        fetched_p = ar_src / "fetched.json"
+        saved_fetched = fetched_p.read_bytes()
+        req_true = json.loads(saved_fetched.decode("utf-8"))
+        req_true["delivery_requirements"] = {"design_reference": True}
+        fetched_p.write_text(json.dumps(req_true), encoding="utf-8")
         req_missing = check_sub()
         self.assertTrue(any("要求设计参考附件" in m for m in req_missing), req_missing)
 
-        # 2c. 缺取材回执 / 损坏回执 / 字符串布尔声明 → 均拒判（不把缺/坏回执当成无附件义务）
-        (ar_src / "fetched.json").unlink()
-        no_rec = check_sub()
-        self.assertTrue(any("fetched.json" in m for m in no_rec), no_rec)
-
-        (ar_src / "fetched.json").write_text("{bad-json", encoding="utf-8")
-        bad_rec = check_sub()
-        self.assertTrue(any("fetched.json" in m for m in bad_rec), bad_rec)
-
+        # 2c. 缺/坏/非对象/非布尔 fetched.json → 均拒判
+        fetched_p.unlink()
+        self.assertTrue(any("fetched.json" in m for m in check_sub()))
+        fetched_p.write_text("{bad-json", encoding="utf-8")
+        self.assertTrue(any("fetched.json" in m for m in check_sub()))
         for raw_non_obj in ("null", "[]", '"str"', "123"):
-            (ar_src / "fetched.json").write_text(raw_non_obj, encoding="utf-8")
-            non_obj = check_sub()
-            self.assertTrue(any("顶层不是 JSON 对象" in m for m in non_obj), non_obj)
-
+            fetched_p.write_text(raw_non_obj, encoding="utf-8")
+            self.assertTrue(any("顶层不是 JSON 对象" in m for m in check_sub()))
         for bad_flag in ("true", "false", 1, None):
-            write_receipt(bad_flag, include_design=False)
-            bad_decl = check_sub()
-            self.assertTrue(any("布尔交付要求声明" in m for m in bad_decl), bad_decl)
+            d_bad = json.loads(saved_fetched.decode("utf-8"))
+            d_bad["delivery_requirements"] = {"design_reference": bad_flag}
+            fetched_p.write_text(json.dumps(d_bad), encoding="utf-8")
+            self.assertTrue(any("布尔交付要求声明" in m for m in check_sub()))
+        fetched_p.write_bytes(saved_fetched)
 
-        # 2d. 可选选择交付设计参考附件（design_reference=False + delivery 含 design-review.md）：核远端附件空/旧/匹配与幂等
-        write_receipt(False, include_design=True)
-        arch2 = subprocess.run(["python", str(self.FLOW), "archived", "--feature", ar_feat, "--project-root", str(ar_root)],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        # 2d. 要求交付设计参考附件并再归档 → 核远端附件空/旧/匹配与幂等
+        (ticket / "detail.json").write_text(json.dumps({"reqNo": ar_feat, "type": "AR", "title": "甲需求", "design_reference_required": True}), encoding="utf-8")
+        subprocess.run(["node", str(story_js), "fetch", ar_feat, "tok-demo", "--project-root", str(ar_root), "--out", str(ar_dir / "inbox" / "fetch-b")], check=True, env=ar_env)
+        arch2 = _cli(ar_root, "publish", "--feature", ar_feat, "--archive", "--token", "tok-demo", "--json", env=ar_env)
         self.assertEqual(0, arch2.returncode, arch2.stdout + arch2.stderr)
-        for stale, why in ((b"", "空附件"), (b"\xe4\xb8\x8a\xe4\xb8\x80\xe7\x89\x88\n", "旧附件")):
+        attachment = ticket / "attachments" / "design-review.md"
+        for stale, why in ((b"", "空附件"), ("上一版\n".encode("utf-8"), "旧附件")):
             attachment.write_bytes(stale)
             self.assertTrue(any("设计参考" in m for m in check_sub()), f"{why}被当成送到了")
         attachment.write_bytes(ar_design.read_bytes())
@@ -1024,32 +1063,74 @@ class TheStoryEndDeliveryObserveTests(TheStoryIsReviewedRegisteredAndDeliveredCa
         doc = self.root / "doc"
         return {p.relative_to(doc).as_posix(): p.read_bytes() for p in doc.rglob("*") if p.is_file()}
 
+    def _schema1_ready(self) -> Path:
+        from ext_workspace import DEV_EXT as _DEV_EXT  # noqa: PLC0415
+        shutil.copytree(_DEV_EXT / "base", self.root / "doc/extensions/devops/base", dirs_exist_ok=True)
+        cli = self.root / STORY_BUILD
+        src = self.root / "doc" / "features" / "REQ-DEMO" / "AR" / "story-src"
+        (src / "story-flow.json").unlink(missing_ok=True)
+        (src / "story-template.md").unlink(missing_ok=True)
+        (src / "materials.json").unlink(missing_ok=True)
+        inbox = self.root / "doc" / "features" / "REQ-DEMO" / "inbox"
+        (inbox / "RR").mkdir(parents=True, exist_ok=True)
+        (inbox / "RR" / "prd.md").write_text("# PRD\n\n观测测试。\n", encoding="utf-8")
+        (inbox / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
+        for args in (["next"], ["import"], ["next"]):
+            subprocess.run(["node", str(cli), *args, "--feature", "REQ-DEMO", "--project-root", str(self.root)], check=True, capture_output=True)
+        mat = json.loads((src / "materials.json").read_text(encoding="utf-8"))
+        story_p = self.root / "doc" / "features" / "REQ-DEMO" / "AR" / "story.md"
+        st_raw_txt = story_p.read_text(encoding="utf-8")
+        head_tbl = st_raw_txt[:st_raw_txt.rindex("|---|---|---|") + len("|---|---|---|")] + "\n"
+        rows_tbl = "".join(
+            f"| [{it.get('title') or it['id']}](<../{it['reading']['path']}>) | [原件](<../{it['source']['path']}>) | 观测测试 |\n"
+            for it in mat["items"] if (it.get("reading") or {}).get("path") and (it.get("source") or {}).get("path")
+        )
+        story_p.write_text(head_tbl + rows_tbl, encoding="utf-8")
+        st = json.loads(subprocess.check_output(["node", str(cli), "status", "--feature", "REQ-DEMO", "--project-root", str(self.root), "--json"], text=True))
+        (src / "ans.json").write_text(json.dumps({"id": st["question"], "basis": st["basis"], "choice": "confirm_scope", "reply": "确认。"}), encoding="utf-8")
+        subprocess.run(["node", str(cli), "decide", "--feature", "REQ-DEMO", "--input", str(src / "ans.json"), "--project-root", str(self.root)], check=True, capture_output=True)
+        bp_yaml = self.root / "doc/features/REQ-DEMO/blueprint/component-blueprint.yaml"
+        bp_rev = self.root / "doc/features/REQ-DEMO/blueprint/component-blueprint.review.md"
+        sd = json.loads((src / "state.json").read_text(encoding="utf-8"))
+        sd["blueprint"] = {"revision": yaml.safe_load(bp_yaml.read_text(encoding="utf-8")).get("revision", 1), "artifact_sha256": f"sha256:{hashlib.sha256(bp_yaml.read_bytes()).hexdigest()}",
+                           "projection_sha256": hashlib.sha256(bp_rev.read_bytes()).hexdigest(), "admission": {"status": "pass"}}
+        (src / "state.json").write_text(json.dumps(sd, ensure_ascii=False, indent=2), encoding="utf-8")
+        subprocess.run(["node", str(cli), "project", "--feature", "REQ-DEMO", "--project-root", str(self.root)], check=True, capture_output=True)
+        prep = json.loads(subprocess.check_output(["node", str(cli), "review", "--feature", "REQ-DEMO", "--prepare", "--reader", "task", "--project-root", str(self.root), "--json"], text=True))
+        rep = self.root / prep["report"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(f"content_key: {prep['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n已核。\n", encoding="utf-8")
+        sha = hashlib.sha256(rep.read_bytes()).hexdigest()
+        subprocess.run(["node", str(cli), "review", "--feature", "REQ-DEMO", "--receive", "--task", prep["task"],
+                        "--completion", json.dumps({"invocation": "obs-c1", "state": "completed"}),
+                        "--receipt", json.dumps({"status": "ok", "report_path": rep.name, "sha256": sha, "blocker_count": 0}),
+                        "--executor", "obs-reviewer", "--project-root", str(self.root)], check=True, capture_output=True)
+        subprocess.run(["node", str(cli), "publish", "--feature", "REQ-DEMO", "--register", "--project-root", str(self.root)], check=True, capture_output=True)
+        return rep
+
     def test_observing_writes_nothing(self) -> None:
         """观测只读已验证的审查结论：登记前未交付，登记后前后整棵 doc/ 逐字节不变；改了正文之后只读地说待同步，不重写报告。"""
-        unreg = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=str(DEV_STORY_BUILD))
+        unreg = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=STORY_BUILD)
         self.assertFalse(unreg["reached"])
-        self.assertIn("还没登记成文", unreg["missing"][0])
-        self.reviewed("pass")
-        self.assertEqual(0, self.register().returncode)
+        self.assertIn("state.json", unreg["missing"][0])
+        self._schema1_ready()
         before = self.tree()
-        ok = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=str(DEV_STORY_BUILD))
-        self.assertTrue(ok["reached"])
+        ok = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=STORY_BUILD)
+        self.assertTrue(ok["reached"], ok["missing"])
         self.assertEqual({"ok": True, "kind": "local"}, ok["delivery"])
         self.assertEqual(before, self.tree(), "终点观测改了被测工程的文件")
         self.story.write_bytes(self.story.read_bytes() + "登记之后改的一句。\n".encode("utf-8"))
         edited = self.tree()
-        moved = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=str(DEV_STORY_BUILD))
+        moved = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=STORY_BUILD)
         self.assertFalse(moved["reached"])
         self.assertEqual(edited, self.tree(), "正文变了之后观测重写了报告")
 
     def test_a_reply_broken_after_registration_is_not_delivered(self) -> None:
-        """登记之后回复被改（结论行不合合同、原样摘要也变了）：交付门读的就是这份回复，照实拦下，不沿用登记时的通过。"""
-        original = self.reviewed("pass")
-        self.assertEqual(0, self.register().returncode)
+        """登记之后回复被改：交付门（check --deliver）重算报告摘要，照实拦下，不沿用登记时的通过。"""
+        original = self._schema1_ready()
         original.write_text(original.read_text(encoding="utf-8").replace("conclusion: pass", "conclusion: 通过"), encoding="utf-8")
-        facts = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=str(DEV_STORY_BUILD))
+        facts = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=STORY_BUILD)
         self.assertFalse(facts["reached"])
-        self.assertTrue(any("report_invalid" in m for m in facts["missing"]), facts["missing"])
 
 
 def physical_framework(root: Path) -> None:
@@ -1578,7 +1659,11 @@ class TheStoryToPlanTargetAggregatesPlanAndStory(unittest.TestCase):
         ar_dir = root / "doc" / "features" / "AR-DESIGN" / "AR"
         (ar_dir / "story-src").mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / REQUIREMENT, ar_dir / "story.md")
-        (ar_dir / "story-src" / "story-flow.json").write_text(json.dumps({"status": "story_written"}), encoding="utf-8")
+        _s1_sha = hashlib.sha256((ar_dir / "story.md").read_bytes()).hexdigest()
+        (ar_dir / "story-src" / "state.json").write_text(json.dumps({
+            "schema": 1, "feature": "AR-DESIGN",
+            "story": {"registered_at": "2099-01-01T00:00:00Z", "story_sha256": _s1_sha},
+        }), encoding="utf-8")
         story_rel = "doc/features/AR-DESIGN/AR/story.md"
         scope = native_cli(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
                            "--feature", CU, "--prepare-scope", "--completion-target", "request",
@@ -2102,6 +2187,8 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         root = cls.root = Path(cls._tmp.name) / "p"
         shared_state.copy_tree(_pre_accepted_plan_tree(), root)
+        from ext_workspace import DEV_EXT as _DEV_EXT  # noqa: PLC0415
+        shutil.copytree(_DEV_EXT / "base", root / "doc/extensions/devops/base", dirs_exist_ok=True)
         physical_framework(root)
         unit = cls.unit = root / "doc" / "features" / BLUEPRINT / UNIT
         (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
@@ -2130,7 +2217,11 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         ar_dir = root / "doc" / "features" / "AR-DESIGN" / "AR"
         (ar_dir / "story-src").mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / REQUIREMENT, ar_dir / "story.md")
-        (ar_dir / "story-src" / "story-flow.json").write_text(json.dumps({"status": "story_written"}), encoding="utf-8")
+        _s1_sha = hashlib.sha256((ar_dir / "story.md").read_bytes()).hexdigest()
+        (ar_dir / "story-src" / "state.json").write_text(json.dumps({
+            "schema": 1, "feature": "AR-DESIGN",
+            "story": {"registered_at": "2099-01-01T00:00:00Z", "story_sha256": _s1_sha},
+        }), encoding="utf-8")
         story_rel = "doc/features/AR-DESIGN/AR/story.md"
 
         cls.scope_proc = native_cli(root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
@@ -2289,6 +2380,8 @@ class S18S19JointRegisteredStoryClosureTests(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         root = cls.root = Path(cls._tmp.name) / "p"
         shared_state.copy_tree(_pre_accepted_plan_tree(), root)
+        from ext_workspace import DEV_EXT as _DEV_EXT  # noqa: PLC0415
+        shutil.copytree(_DEV_EXT / "base", root / "doc/extensions/devops/base", dirs_exist_ok=True)
         physical_framework(root)
         unit = cls.unit = root / "doc" / "features" / BLUEPRINT / UNIT
         (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
@@ -2299,21 +2392,20 @@ class S18S19JointRegisteredStoryClosureTests(unittest.TestCase):
         shutil.copy2(root / REQUIREMENT, inbox / "RR" / "prd.md")
         (inbox / ".classify.json").write_text('{"RR/prd.md": "RR"}', encoding="utf-8")
         access = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
-        flow_py = root / "doc/extensions/devops/base/skills/story/scripts/core/story_flow.py"
-        import_py = root / "doc/extensions/devops/base/skills/story/scripts/core/import_sources.py"
-        build_mjs = root / STORY_BUILD
-
-        def flow(*args: str) -> dict:
-            p = subprocess.run([sys.executable, str(flow_py), *args, "--feature", BLUEPRINT, "--project-root", str(root)],
+        cli_mjs = root / STORY_BUILD
+        def cli(*args: str) -> dict:
+            p = subprocess.run(["node", str(cli_mjs), *args, "--feature", BLUEPRINT, "--project-root", str(root), "--json"],
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
             assert p.returncode == 0, f"{args}: {p.stdout}\n{p.stderr}"
-            return json.loads(p.stdout[p.stdout.index("{"):])
+            return json.loads([l for l in p.stdout.splitlines() if l.strip().startswith("{")][-1])
 
-        imp = subprocess.run([sys.executable, str(import_py), "--feature", BLUEPRINT, "--project-root", str(root)],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        assert imp.returncode == 0, imp.stdout + imp.stderr
+        cli("next")
+        cli("import")
+        cli("next")
+        st_q = cli("status")
         src = feat_root / "AR" / "story-src"
-        design_fixture.walk_to_design(flow, src, access, hand=False)
+        (src / "ans.json").write_text(json.dumps({"id": st_q["question"], "basis": st_q["basis"], "choice": "confirm_scope", "reply": "确认材料。"}), encoding="utf-8")
+        cli("decide", "--input", str(src / "ans.json"))
 
         # 让蓝图采用本需求已导入的材料条目并重算来源指纹，同时保持既有 CU 契约/指纹一致与评审投影最新
         bp_path = feat_root / "blueprint" / "component-blueprint.yaml"
@@ -2337,39 +2429,35 @@ class S18S19JointRegisteredStoryClosureTests(unittest.TestCase):
             encoding="utf-8",
         )
         design_fixture.render_projection(root, BLUEPRINT, access)
+        bp_rev = feat_root / "blueprint" / "component-blueprint.review.md"
+        st_doc = json.loads((src / "state.json").read_text(encoding="utf-8"))
+        st_doc["blueprint"] = {"revision": yaml.safe_load(new_bp_bytes.decode("utf-8")).get("revision", 1), "artifact_sha256": new_bp_sha, "projection_sha256": hashlib.sha256(bp_rev.read_bytes()).hexdigest(), "admission": {"status": "pass"}}
+        (src / "state.json").write_text(json.dumps(st_doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        # 原生 skeleton 建台账结构，再用真实已填模板与成文正文替换占位符 → project → 独立审查与登记
-        skel = subprocess.run(["node", str(build_mjs), "skeleton", "--feature", BLUEPRINT, "--project-root", str(root)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        assert skel.returncode == 0, skel.stdout + skel.stderr
         fixture_ar = TheStoryIsReviewedRegisteredAndDeliveredCase.FIXTURE / "doc" / "features" / "REQ-DEMO" / "AR"
-        shutil.copy2(fixture_ar / "story-src" / "story-template.md", src / "story-template.md")
         story_text = (fixture_ar / "story.md").read_text(encoding="utf-8").replace("# REQ-DEMO 甲需求", f"# {BLUEPRINT} 首页余额刷新", 1)
         head_part, _, _ = story_text.partition("### 材料清单\n")
+        s18_mat = json.loads((src / "materials.json").read_text(encoding="utf-8"))
+        s18_rr = next(it for it in s18_mat["items"] if it["class"] == "RR")
         (feat_root / "AR" / "story.md").write_text(
             head_part
             + "### 材料清单\n\n本篇据以写成的材料。\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n"
-            + "| 首页余额刷新 PRD ([inbox/RR/prd.md](../inbox/RR/prd.md)) | [inbox/RR/prd.md](../inbox/RR/prd.md) | 返回首页余额刷新业务诉求与验收。 |\n",
+            + f"| [首页余额刷新 PRD](<../{s18_rr['reading']['path']}>) | [原件](<../{s18_rr['source']['path']}>) | 返回首页余额刷新业务诉求与验收。 |\n",
             encoding="utf-8",
         )
-        proj = subprocess.run(["node", str(build_mjs), "project", "--feature", BLUEPRINT, "--project-root", str(root)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        assert proj.returncode == 0, proj.stdout + proj.stderr
-        prep1 = subprocess.run(["node", str(build_mjs), "review", "--action", "prepare", "--reader", "task",
-                                "--feature", BLUEPRINT, "--project-root", str(root)],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        assert prep1.returncode == 0, prep1.stdout + prep1.stderr
-        design_fixture.write_review(root, BLUEPRINT, "pass")
-        prep2 = subprocess.run(["node", str(build_mjs), "review", "--action", "prepare", "--reader", "task",
-                                "--feature", BLUEPRINT, "--project-root", str(root)],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        assert prep2.returncode == 0, prep2.stdout + prep2.stderr
-        reg = subprocess.run([sys.executable, str(flow_py), "story", "--feature", BLUEPRINT, "--project-root", str(root)],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        assert reg.returncode == 0, reg.stdout + reg.stderr
-        dlv = subprocess.run(["node", str(build_mjs), "check", "--deliver", "--feature", BLUEPRINT, "--project-root", str(root)],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        assert dlv.returncode == 0, dlv.stdout + dlv.stderr
+        cli("project")
+        prep = cli("review", "--prepare", "--reader", "task")
+        rep = root / prep["report"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(f"content_key: {prep['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n已核。\n", encoding="utf-8")
+        sha = hashlib.sha256(rep.read_bytes()).hexdigest()
+        cli("review", "--receive", "--task", prep["task"],
+            "--completion", json.dumps({"invocation": "s18-c1", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep.name, "sha256": sha, "blocker_count": 0}),
+            "--executor", "s18-reviewer")
+        cli("publish", "--register")
+        dlv = cli("check", "--deliver")
+        assert dlv["deliverable"] is True, dlv
 
         # 原生准备 + 绑定同一已登记 AR/story.md + 冻结范围 + 双正文 Spec/Plan 闭环
         cls.story_rel = f"doc/features/{BLUEPRINT}/AR/story.md"
@@ -2611,6 +2699,8 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         root = cls.root = Path(cls._tmp.name) / "p"
         shared_state.copy_tree(_pre_accepted_plan_tree(), root)
+        from ext_workspace import DEV_EXT as _DEV_EXT  # noqa: PLC0415
+        shutil.copytree(_DEV_EXT / "base", root / "doc/extensions/devops/base", dirs_exist_ok=True)
         physical_framework(root)
         unit = cls.unit = root / "doc" / "features" / BLUEPRINT / UNIT
         (root / "framework.local.json").write_text(json.dumps({"schema_version": "1.0", "agent_adapter": "codex"}), encoding="utf-8")
@@ -2621,7 +2711,11 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
         ar_dir = root / "doc" / "features" / cls.feature / "AR"
         (ar_dir / "story-src").mkdir(parents=True, exist_ok=True)
         (ar_dir / "story.md").write_text((root / REQUIREMENT).read_text(encoding="utf-8").strip(), encoding="utf-8")
-        (ar_dir / "story-src" / "story-flow.json").write_text(json.dumps({"status": "story_written"}), encoding="utf-8")
+        _s2_sha = hashlib.sha256((ar_dir / "story.md").read_bytes()).hexdigest()
+        (ar_dir / "story-src" / "state.json").write_text(json.dumps({
+            "schema": 1, "feature": cls.feature,
+            "story": {"registered_at": "2099-01-01T00:00:00Z", "story_sha256": _s2_sha},
+        }), encoding="utf-8")
 
         for phase in ("spec", "plan"):
             p = native_cli(root, "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", phase,
@@ -2844,7 +2938,7 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
                 )
                 self.assertEqual(0, proc.returncode, proc.stderr)
                 payload = json.loads(proc.stdout)
-                self.assertTrue(any("story-flow.json" in p for p in payload["problems"]), (phases_arg, opt_id, payload))
+                self.assertTrue(any("state.json" in p for p in payload["problems"]), (phases_arg, opt_id, payload))
             finally:
                 ev_path.unlink(missing_ok=True)
 
@@ -2877,7 +2971,11 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
         ar_dir = copy / "doc" / "features" / self.feature / "AR"
         (ar_dir / "story-src").mkdir(parents=True, exist_ok=True)
         (ar_dir / "story.md").write_text((copy / REQUIREMENT).read_text(encoding="utf-8").strip(), encoding="utf-8")
-        (ar_dir / "story-src" / "story-flow.json").write_text(json.dumps({"status": "story_written"}), encoding="utf-8")
+        _tr_sha = hashlib.sha256((ar_dir / "story.md").read_bytes()).hexdigest()
+        (ar_dir / "story-src" / "state.json").write_text(json.dumps({
+            "schema": 1, "feature": self.feature,
+            "story": {"registered_at": "2099-01-01T00:00:00Z", "story_sha256": _tr_sha},
+        }), encoding="utf-8")
 
         prep_scope = native_cli(copy, "scripts/goal-mode-entry.ts", "--project-root", str(copy),
                                 "--framework-root", str(copy / "framework"), "--feature", CU,
@@ -2982,7 +3080,11 @@ class S26ContractsOnlyTypedDeliveryTests(unittest.TestCase):
             ar_dir = root / "doc" / "features" / feature / "AR"
             (ar_dir / "story-src").mkdir(parents=True, exist_ok=True)
             (ar_dir / "story.md").write_text((root / REQUIREMENT).read_text(encoding="utf-8").strip(), encoding="utf-8")
-            (ar_dir / "story-src" / "story-flow.json").write_text(json.dumps({"status": "story_written"}), encoding="utf-8")
+            _s26_sha = hashlib.sha256((ar_dir / "story.md").read_bytes()).hexdigest()
+            (ar_dir / "story-src" / "state.json").write_text(json.dumps({
+                "schema": 1, "feature": feature,
+                "story": {"registered_at": "2099-01-01T00:00:00Z", "story_sha256": _s26_sha},
+            }), encoding="utf-8")
 
             prep = native_cli(root, "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", "plan",
                             "--project-root", str(root), "--framework-root", str(root / "framework"))

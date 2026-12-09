@@ -183,12 +183,12 @@ ANSI_RE = re.compile("\x1b\\[[0-9;]*m")
 #: 一次 harness 调用 = 一轮门禁。判「同一 check id 反复 FAIL」要按轮次去重，
 #: 不能按文本出现次数——同一份报告被 console 打一次、又被 cat 一次就会翻倍。
 HARNESS_CMD_RE = re.compile(r"harness-runner")
-#: story 成文登记：`story_flow.py story`。
-STORY_REGISTER_RE = re.compile(r"story_flow\.py\S*\s+story\b")
-#: 成文检查、交付门与审查结论的命令（story-build 的子命令）
-DELIVER_RE = re.compile(r"story-build\.mjs\S*\s+check\b[^\n]*--deliver")
-STORY_CHECK_RE = re.compile(r"story-build\.mjs\S*\s+check\b")
-REVIEW_CHECK_RE = re.compile(r"story-build\.mjs\S*\s+review\b[^\n]*--action\s+check")
+#: story 成文登记：`story_flow.py story` 或 `story-cli.mjs publish --register`。
+STORY_REGISTER_RE = re.compile(r"(?:story_flow\.py\S*\s+story\b|story-cli\.mjs\S*\s+publish\b[^\n]*--register)")
+#: 成文检查、交付门与审查结论的命令（story-build / story-cli 的子命令）
+DELIVER_RE = re.compile(r"(?:story-build|story-cli)\.mjs\S*\s+check\b[^\n]*--deliver")
+STORY_CHECK_RE = re.compile(r"(?:story-build|story-cli)\.mjs\S*\s+check\b")
+REVIEW_CHECK_RE = re.compile(r"(?:story-build\.mjs\S*\s+review\b[^\n]*--action\s+check|story-cli\.mjs\S*\s+review\b[^\n]*--check)")
 #: 审查结论：`review --action check` 输出里的 result
 REVIEW_RESULT_RE = re.compile(r"\"result\":\s*\"([a-z_]+)\"")
 #: 成文登记没过时输出里的形态（check 报「N 处未通过」或登记被拒）。
@@ -3003,15 +3003,15 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
 #: 宿主收尾通知里，子会话最后那条回复从这一行之后开始
 CLOSING_MESSAGE = "Its closing message:\n"
 #: 产品派审载体给审查者的材料键（independent-review.mjs）
-CARRIER_KEY_RE = re.compile(r"^- 材料键：`([0-9a-f]{64})`", re.MULTILINE)
-REPLY_KEY_RE = re.compile(r"^material_key: *([0-9a-f]{64}) *$", re.MULTILINE)
+CARRIER_KEY_RE = re.compile(r"^(?:- 材料键：|- `(?:text_key|content_key)`: )`([0-9a-f]{64})`", re.MULTILINE)
+REPLY_KEY_RE = re.compile(r"^(?:material_key|content_key): *([0-9a-f]{64}) *$", re.MULTILINE)
 #: 产品回复合同的开头第二行（review-report-contract.mjs 的 CONCLUSIONS）
 CONCLUSION_LINE_RE = re.compile(r"^conclusion: *(pass|warn|fail) *$")
 #: 已保全的 2.0.2 及以前运行记录里的报告标题：只读识别历史记录，产品不再接收这种形态
 RECORDED_REPORT_HEADINGS = ("判据核对", "发现", "总体结论")
 STATED_RE = re.compile(r"^(pass|warn|fail)(?![A-Za-z])")
 #: 派审载体分配给读者的本次报告文件（这一次唯一可写的位置）
-DISPATCH_REPORT_RE = re.compile(r"^- 本次报告文件：`([^`]+)`", re.MULTILINE)
+DISPATCH_REPORT_RE = re.compile(r"^(?:- 本次报告文件：|- `report_path`: )`([^`\s|]+)`", re.MULTILINE)
 #: 读者报告原件的文件名形态（目录可由 `--report-dir` 指定，不写死默认位置）
 REPORT_ORIGINAL_RE = re.compile(r"review-original\.\d+\.md$")
 

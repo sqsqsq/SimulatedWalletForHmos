@@ -1819,10 +1819,13 @@ def gate_phase_ready(record: dict[str, Any], expected_phase: str) -> bool:
         workspace_text = str(record.get("workspace") or "").strip()
         if not workspace_text:
             return False
-        flow = (Path(workspace_text) / "doc" / "features"
-                / str(record.get("feature") or "") / "AR" / "story-src" / "story-flow.json")
+        pub_path = (Path(workspace_text) / "doc" / "features"
+                    / str(record.get("feature") or "") / "AR" / "story-src" / "publish.json")
         try:
-            return bool(json.loads(flow.read_text(encoding="utf-8")).get("archived"))
+            pub = json.loads(pub_path.read_text(encoding="utf-8").lstrip("\ufeff"))
+            arch = pub.get("archive") or {}
+            rest = pub.get("restore") or {}
+            return bool(arch.get("completed_at") and not (rest.get("completed_at") and rest.get("archive_id") == arch.get("id")))
         except (OSError, ValueError):
             return False
     highest = str(record.get("highest_phase_reached") or "story").strip()

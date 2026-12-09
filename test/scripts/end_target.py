@@ -141,107 +141,139 @@ def blueprint_of(root: Path, features_dir: str, feature: str, case: dict | None 
 
 
 def story_delivery(root: Path, features_dir: str, feature: str, story_build: str) -> tuple[bool, list[str]]:
-    """需求交付：登记过成文，且只读交付门通过。门禁的原话就是缺口。"""
-    flow = root / features_dir / feature / "AR" / "story-src" / "story-flow.json"
+    """需求交付：消费 schema: 1 state.json 的当前登记与只读交付门 `story-cli check --deliver --json`。"""
+    state_path = root / features_dir / feature / "AR" / "story-src" / "state.json"
     try:
-        status = json.loads(flow.read_text(encoding="utf-8")).get("status")
+        st = json.loads(state_path.read_text(encoding="utf-8").lstrip("\ufeff"))
     except (OSError, ValueError):
-        return False, ["需求流程契约还没有或读不出（AR/story-src/story-flow.json）"]
-    if status not in ("story_written", "archived"):
-        return False, [f"需求还没登记成文（流程状态 {status or '未知'}）"]
-    proc = subprocess.run(["node", str(root / story_build), "check", "--deliver", "--feature", feature,
+        return False, ["需求状态还没有或读不出（AR/story-src/state.json）"]
+    if not isinstance(st, dict) or st.get("schema") != 1:
+        return False, ["AR/story-src/state.json 不是合法的 schema: 1 状态对象"]
+    story_reg = st.get("story") or {}
+    if not story_reg.get("registered_at") or not story_reg.get("story_sha256"):
+        return False, ["需求还没登记成文（state.story 缺 registered_at / story_sha256）"]
+    proc = subprocess.run(["node", str(root / story_build), "check", "--deliver", "--json", "--feature", feature,
                            "--project-root", str(root)],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, cwd=str(root))
-    if proc.returncode == 0:
+    rows = [line for line in (proc.stdout or "").splitlines() if line.strip().startswith("{")]
+    parsed = None
+    if rows:
+        try:
+            parsed = json.loads(rows[-1])
+        except ValueError:
+            parsed = None
+    if proc.returncode == 0 and isinstance(parsed, dict) and parsed.get("deliverable") is True:
         return True, []
+    if isinstance(parsed, dict) and parsed.get("problems"):
+        return False, list(parsed["problems"])[:8]
     said = [line.strip() for line in (proc.stdout + proc.stderr).splitlines() if line.strip()]
-    return False, said[:8] or [f"交付门没通过（退出码 {proc.returncode}）"]
+    return False, said[:8] or [f"交付门没通过或缺少合法 JSON 回执（退出码 {proc.returncode}）"]
 
 
-def short_digest(data: bytes) -> str:
-    """与流程契约发布记录同一口径（`flow/state.py` 的 short_digest）。"""
-    return "sha256:" + hashlib.sha256(data).hexdigest()[:16]
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _lf_sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data.decode("utf-8", errors="replace").lstrip("\ufeff").replace("\r\n", "\n").encode("utf-8")).hexdigest()
 
 
 def system_requirement(feature: str) -> bool:
-    """与发布合同（`flow/state.py::system_requirement`）一致：只有 AR 开头的需求挂在需求系统上。"""
+    """只有 AR 开头的需求挂在需求系统上。"""
     return str(feature).startswith("AR")
 
 
 def story_submitted(root: Path, features_dir: str, feature: str, system_dir: Path | None) -> list[str]:
-    """当前这一版真实送审了没有：发布记录里这一次交付的每一件都要对上（Story 正文必有，
-    设计参考附件在系统要求时必有，否则这一次交了才核）。只读，不替模型上传、不写任何文件。
-
-    复用发布合同的系统身份（仅 AR 开头挂在需求系统上）与取材回执的布尔交付声明
-    （`delivery_requirements.design_reference`）：本地非 AR 单、缺/坏取材回执、非布尔声明、
-    必交缺附件、可选已交付但附件缺失/陈旧，或系统正文/副本/摘要对不上，都不算送到。
-    """
+    """当前这一版真实送审了没有（schema: 1 state.json + fetched.json + publish.json + .backups/published + 系统目录）。只读。"""
     if not system_requirement(feature):
         return [f"{feature} 是本地需求（只有 AR 开头的需求挂在需求系统上）：送审终点只对系统单成立"]
     feature_root = root / features_dir / feature
     ar = feature_root / "AR"
     try:
-        flow_doc = json.loads((ar / "story-src" / "story-flow.json").read_text(encoding="utf-8").lstrip("\ufeff"))
-        if not isinstance(flow_doc, dict):
-            return [f"流程契约 AR/story-src/story-flow.json 顶层不是 JSON 对象（读到 {type(flow_doc).__name__}）"]
-        archived = flow_doc.get("archived") or {}
-        if not isinstance(archived, dict):
-            return ["流程契约里的发布记录 archived 不是对象：不算送到"]
+        st = json.loads((ar / "story-src" / "state.json").read_text(encoding="utf-8").lstrip("\ufeff"))
+        if not isinstance(st, dict) or st.get("schema") != 1:
+            return ["状态文件 AR/story-src/state.json 缺失或不是 schema: 1 对象"]
+        story_reg = st.get("story") or {}
+        if not story_reg.get("registered_at") or not story_reg.get("story_sha256"):
+            return ["state.json.story 未完成当前版正式登记"]
         story_bytes = (ar / "story.md").read_bytes()
     except (OSError, ValueError) as exc:
-        return [f"读不出流程契约或 AR/story.md（{exc}）"]
-    if not archived:
-        return ["流程契约里没有发布记录：当前这一版还没送审"]
-    items = archived.get("items") or []
-    if "AR-design.md" not in set(items):
-        return [f"发布记录的交付项缺 Story 正文（{items}）：不算送到"]
+        return [f"读不出 AR/story-src/state.json 或 AR/story.md（{exc}）"]
+    if story_reg["story_sha256"] not in (_sha256_hex(story_bytes), _lf_sha256_hex(story_bytes)):
+        return ["AR/story.md 已于最近一次正式登记后发生变化，请重新登记后发布"]
+
+    try:
+        pub = json.loads((ar / "story-src" / "publish.json").read_text(encoding="utf-8").lstrip("\ufeff"))
+    except (OSError, ValueError) as exc:
+        return [f"缺少或读不出发布回执 AR/story-src/publish.json（{exc}）：当前这一版还没送审"]
+    if not isinstance(pub, dict) or pub.get("schema") != 1 or not isinstance(pub.get("archive"), dict):
+        return ["AR/story-src/publish.json 格式损坏或缺少 archive 对象：不算送到"]
+    arch = pub["archive"]
+    if not arch.get("completed_at"):
+        return ["publish.json archive.completed_at 为空：本次发布未全部读回确认"]
+    if arch.get("registered_story_sha256") != story_reg["story_sha256"]:
+        return ["publish.json 登记摘要与 state.story 不一致：送审的不是当前这一版"]
+    rest = pub.get("restore")
+    if isinstance(rest, dict) and rest.get("completed_at") and rest.get("archive_id") == arch.get("id"):
+        return ["本次归档已执行远端恢复（publish.json restore.completed_at），不算当前已送审"]
+    items = arch.get("items") or {}
+    if not isinstance(items, dict) or "AR-design.md" not in items:
+        return ["publish.json archive.items 缺 Story 正文 AR-design.md：不算送到"]
     design = "design-review.md" in items
-    current: dict[str, bytes] = {"Story": story_bytes}
+    current: dict[str, bytes] = {"AR-design.md": story_bytes}
     if design:
         try:
-            current["设计参考"] = (feature_root / "blueprint" / "component-blueprint.review.md").read_bytes()
+            current["design-review.md"] = (feature_root / "blueprint" / "component-blueprint.review.md").read_bytes()
         except OSError as exc:
             return [f"发布记录包含设计参考附件，但读不出 blueprint/component-blueprint.review.md（{exc}）"]
+
     missing: list[str] = []
-    # 复用发布合同（flow/publish.py::_selected）：读取失败与解析后形状校验分开，JSON null / 非对象 / 缺布尔声明均拒判
     try:
         receipt = json.loads((ar / "story-src" / "fetched.json").read_text(encoding="utf-8").lstrip("\ufeff"))
     except (OSError, ValueError) as exc:
         missing.append(f"取材回执 AR/story-src/fetched.json 读不出或损坏（{exc}）：无法核实需求系统交付要求，不算送到")
     else:
         if not isinstance(receipt, dict):
-            missing.append(f"取材回执 AR/story-src/fetched.json 顶层不是 JSON 对象（读到 {type(receipt).__name__}）：无法核实需求系统交付要求，不算送到")
+            missing.append(f"取材回执 AR/story-src/fetched.json 顶层不是 JSON 对象（读到 {type(receipt).__name__}）：不算送到")
         else:
             req = receipt.get("delivery_requirements")
             if not isinstance(req, dict) or not isinstance(req.get("design_reference"), bool):
-                missing.append("取材回执缺少合法布尔交付要求声明（delivery_requirements.design_reference）：无法核实是否必交设计参考附件，不算送到")
+                missing.append("取材回执缺少合法布尔交付要求声明（delivery_requirements.design_reference）：不算送到")
             elif req["design_reference"] is True and not design:
-                missing.append("需求系统要求设计参考附件，发布记录的交付项里没有它：不算送到")
+                missing.append("需求系统要求设计参考附件，publish.json 交付项里没有它：不算送到")
+
     published = feature_root / ".backups" / "published"
-    for name, key, copy in (("Story", "story_digest", "story.md"),
-                            *((("设计参考", "design_review_digest", "design-review.md"),) if design else ())):
-        if archived.get(key) != short_digest(current[name]):
-            missing.append(f"发布记录里的 {name} 是 {archived.get(key)}，当前是 {short_digest(current[name])}：送审的不是当前这一版")
+    for item_key, copy, remote_rel, label in (
+        ("AR-design.md", "story.md", "design.md", "Story 正文"),
+        *((("design-review.md", "design-review.md", "attachments/design-review.md", "设计参考附件"),) if design else ()),
+    ):
+        want_sha = _sha256_hex(current[item_key])
+        entry = items.get(item_key) or {}
+        if entry.get("local_sha256") != want_sha or (entry.get("readback") or {}).get("sha256") != want_sha:
+            missing.append(f"publish.json 中 {item_key} 的本地或读回摘要与当前内容（{want_sha[:16]}）不符")
         try:
-            same = (published / copy).read_bytes() == current[name]
+            same = (published / copy).read_bytes() == current[item_key]
         except OSError:
             same = False
         if not same:
-            missing.append(f"已发布副本 .backups/published/{copy} 不是当前 {name}")
+            missing.append(f"已发布副本 .backups/published/{copy} 不是当前 {label}")
+
     if missing:
         return missing
     if system_dir is None:
         return ["没有需求系统（STORY_REQUIREMENT_SYSTEM_DIR 未设）：送审终点只对系统单成立"]
     ticket = system_dir / feature
-    for name, rel, label in (("Story", "design.md", "正文"),
-                             *((("设计参考", "attachments/design-review.md", "设计参考附件"),) if design else ())):
+    for item_key, remote_rel, label in (
+        ("AR-design.md", "design.md", "正文"),
+        *((("design-review.md", "attachments/design-review.md", "设计参考附件"),) if design else ()),
+    ):
         try:
-            remote = (ticket / rel).read_bytes()
+            remote = (ticket / remote_rel).read_bytes()
         except OSError:
-            missing.append(f"需求系统上没有这张单的{label}（{rel}）")
+            missing.append(f"需求系统上没有这张单的{label}（{remote_rel}）")
             continue
-        if remote != current[name]:
-            missing.append(f"需求系统上的{label}（{rel}）与当前 {name} 不同：归档没有送到")
+        if remote != current[item_key]:
+            missing.append(f"需求系统上的{label}（{remote_rel}）与当前文件不同：归档没有送到")
     return missing
 
 

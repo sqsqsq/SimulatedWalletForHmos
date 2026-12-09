@@ -339,7 +339,7 @@ class TheStoryIsReviewedRegisteredAndDeliveredPart4(TheStoryIsReviewedRegistered
         text = out.stdout + out.stderr
         self.assertNotEqual(0, out.returncode)
         self.assertIn(f"登记之后蓝图换了版本（登记时 r{revision}，现在 r{revision + 1}）", text)
-        for step in ("同步 Story 里受影响的章节", "交独立读者按当前正式全文复核（同父会话优先续接原读者）", "`story_flow.py story` 重新登记"):
+        for step in ("同步 Story 里受影响的章节", "交独立读者按当前正式全文复核（同父会话优先续接原读者）", "`story-cli publish --register` 重新登记"):
             self.assertIn(step, text)
         self.reviewed("pass")
         self.assertEqual(0, self.register().returncode)

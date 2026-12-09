@@ -14,6 +14,12 @@ import {
   admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, prepareMaterialGate,
   prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
 } from './gates.mjs';
+import {
+  checkStoryReview, prepareStoryReview, receiveStoryReview,
+} from './review.mjs';
+import {
+  checkDeliverV1, finalizeArchive, finalizeRestore, prepareArchive, prepareRestore, registerStory,
+} from './publish.mjs';
 import { projectAppendix, renumberStory, scaffoldStory } from './story-doc.mjs';
 import {
   ensureMermaid, readingWork, reviewCheck, reviewRequest, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
@@ -62,8 +68,13 @@ const HELP_BY_CMD = {
   project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]\n初始化或幂等同步十章 AR/story.md、正式图 .mmd 源、附录机器区与全篇编号。',
   check: '用法: story-cli check --feature <编号> [--draft|--deliver|--outcomes] [--project-root <根>] [--json]',
   view: '用法: story-cli view --feature <编号> [--status|--mode mermaid|svg|prepare|toggle|review-request|review-check] [--id <fid>] [--creator <id>] [--project-root <根>] [--json]',
-  review: '用法: story-cli review --feature <编号> (--prepare [--new] | --receive --task <p> --completion <j> --receipt <j> --provider <id> | --admit | --feedback <j>)',
-  publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--token <t>] [--json]',
+  review: [
+    '用法: story-cli review --feature <编号> (--prepare|--receive|--check|--admit|--feedback <j>)',
+    '  蓝图质询(S3): --prepare [--candidate <p>] [--new] | --receive --task <p> --completion <j> --receipt <j> --provider <id> | --admit',
+    '  Story/图审(S4): --prepare --reader task|unavailable [--figure <fid>] [--new] [--mode continue|replace] [--creator <id>] [--reason <说明>]',
+    '                 | --receive --task <p> --completion <j> --receipt <j> [--executor <id>|--provider <id>] | --check',
+  ].join('\n'),
+  publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
 };
 
@@ -177,6 +188,12 @@ async function main() {
         const problems = validateOperationOutcomes(projectRoot, read.blueprint);
         emit({ ok: problems.length === 0, feature, problems }, true); return problems.length ? 1 : 0;
       }
+      if (flags.has('--deliver') && !flags.has('--draft') && fs.existsSync(paths.statePath) && !fs.existsSync(paths.legacyFlowPath)) {
+        const res = checkDeliverV1(projectRoot, feature);
+        emit({ ok: true, feature: res.feature, deliverable: res.deliverable, problems: res.problems, registration_current: res.registration_current, ...(res.review_status ? { review_status: res.review_status } : {}) },
+          jsonMode, res.deliverable ? `[story check] ${res.feature} 交付资格通过\n` : `[story check] 交付未就绪（${res.problems.length} 项）：\n  - ${res.problems.join('\n  - ')}\n`);
+        return res.deliverable ? 0 : 1;
+      }
       const ctx = createContext({ feature, projectRoot, draft: flags.has('--draft'), deliver: flags.has('--deliver'), json: jsonMode });
       await cmdCheck(ctx);
       return process.exitCode ?? 0;
@@ -221,7 +238,18 @@ async function main() {
       const bpId = values.get('--blueprint') || feature;
       if (values.get('--feedback')) { emit(buildFeedbackEnvelope(projectRoot, bpId, readJsonArg(values.get('--feedback'), projectRoot)), jsonMode); return 0; }
       if (flags.has('--admit')) { emit(admitAndPublishBlueprint(projectRoot, bpId, { candidatePath: values.get('--candidate') || null }), jsonMode); return 0; }
+      if (flags.has('--check')) { emit(checkStoryReview(projectRoot, feature), jsonMode); return 0; }
+      const forceBlueprint = Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--previous-reply') || values.get('--changed') || flags.has('--full') || values.get('--target') === 'blueprint');
+      const forceStory = Boolean(values.get('--figure') || values.get('--reader') || values.get('--mode') || values.get('--reason') || values.get('--executor') || values.get('--target') === 'story');
       if (flags.has('--prepare')) {
+        const useStory = forceStory || (!forceBlueprint && readStatus(projectRoot, feature).stage !== 'S3');
+        if (useStory) {
+          emit(prepareStoryReview(projectRoot, feature, {
+            reader: values.get('--reader') || 'task', figureId: values.get('--figure') || null,
+            forceNew: flags.has('--new'), mode: values.get('--mode') || null,
+            creator: values.get('--creator') || null, reason: values.get('--reason') || '',
+          }), jsonMode); return 0;
+        }
         emit(prepareQuestioning(projectRoot, bpId, {
           candidatePath: values.get('--candidate') || null, beforeBlueprintPath: values.get('--before') || null,
           previousReplyPath: values.get('--previous-reply') || null, providerLabel: values.get('--provider') || 'independent-reviewer',
@@ -229,59 +257,59 @@ async function main() {
         }), jsonMode); return 0;
       }
       if (flags.has('--receive')) {
+        const taskPath = values.get('--task');
+        const taskNorm = String(taskPath ?? '').replace(/\\/g, '/');
+        const stNow = loadStateForFeature(paths).state;
+        const matchedStory = !forceBlueprint && (
+          forceStory || taskNorm.includes('/AR/story-src/reviews/')
+          || (stNow?.reviews ?? []).some(r => (r.kind === 'story_review' || r.kind === 'figure_review') && taskNorm.endsWith(r.task))
+        );
+        if (matchedStory) {
+          emit(receiveStoryReview(projectRoot, feature, {
+            taskPath, completion: readJsonArg(values.get('--completion'), projectRoot),
+            receipt: values.get('--receipt'), providerId: values.get('--provider') || null, executor: values.get('--executor') || null,
+          }), jsonMode); return 0;
+        }
         const provider = String(values.get('--provider') || '').trim();
         if (!provider) throw new GateError('review --receive 必须显式提供 --provider <独立读者标识>');
         emit(receiveQuestioning(projectRoot, bpId, {
-          taskPath: values.get('--task'), completion: readJsonArg(values.get('--completion'), projectRoot),
+          taskPath, completion: readJsonArg(values.get('--completion'), projectRoot),
           receipt: values.get('--receipt'), providerId: provider, previousReplyPath: values.get('--previous-reply') || null,
         }), jsonMode); return 0;
       }
     }
     const flowPy = path.join(HERE, 'story_flow.py'), storyJs = path.resolve(paths.root, ...paths.extensionDir.split('/'), 'devops', 'adapters', 'scripts', 'story.js');
     if (cmd === 'publish') {
-      if (flags.has('--register')) {
-        const r = runStep(PY, [flowPy, 'story', '--feature', feature, '--project-root', projectRoot], projectRoot);
-        emit(r.data ?? failResult(paths.featureRel, 'register_failed', (r.stderr || r.stdout).trim(), '先修复登记阻断项'), true);
-        return r.status;
-      }
+      if (flags.has('--register')) { emit(registerStory(projectRoot, feature), jsonMode); return 0; }
       if (flags.has('--archive')) {
-        const pArgs = [flowPy, 'publish', '--feature', feature, '--project-root', projectRoot];
-        if (values.get('--reply')) pArgs.push('--reply', values.get('--reply'));
-        if (flags.has('--with-design-reference')) pArgs.push('--with-design-reference');
-        const prep = runStep(PY, pArgs, projectRoot);
-        const blocked = prep.status !== 0 || Boolean(prep.data?.conflict) || prep.data?.publishable === false;
-        if (blocked || flags.has('--prepare')) {
-          emit({ ok: !blocked, feature, step: 'prepare', ...(prep.data ? { publish: prep.data } : { error: (prep.stderr || prep.stdout).trim() }) }, true);
-          return blocked ? (prep.status || 1) : 0;
+        const prep = prepareArchive(projectRoot, feature, { reply: values.get('--reply') || null, withDesignReference: flags.has('--with-design-reference') });
+        if (!prep.publishable || flags.has('--prepare')) {
+          emit({ ok: Boolean(prep.publishable), feature, step: 'prepare', publish: prep }, jsonMode);
+          return prep.publishable ? 0 : 1;
         }
         const tok = fetchAdapterToken(paths, values.get('--token')), arch = runStep(process.execPath, [storyJs, 'archive', feature, tok, '--project-root', projectRoot], projectRoot);
         if (arch.status !== 0 || !arch.data?.success || !arch.data?.verified) {
-          emit({ ok: false, feature, step: 'archive', publish: prep.data, archive: arch.data ?? (arch.stderr || arch.stdout).trim() }, true);
+          emit({ ok: false, feature, step: 'archive', publish: prep, archive: arch.data ?? (arch.stderr || arch.stdout).trim() }, jsonMode);
           return arch.status || 1;
         }
-        const rec = runStep(PY, [flowPy, 'archived', '--feature', feature, '--project-root', projectRoot], projectRoot);
-        emit({ ok: rec.status === 0, feature, publish: prep.data, archive: arch.data, archived: rec.data ?? (rec.stderr || rec.stdout).trim() }, true);
-        return rec.status;
+        const done = finalizeArchive(projectRoot, feature);
+        emit({ ok: true, feature, publish: prep, archive: arch.data, finalized: done }, jsonMode);
+        return 0;
       }
       if (flags.has('--restore')) {
-        const pArgs = [flowPy, 'restored', '--prepare', '--feature', feature, '--project-root', projectRoot];
-        if (values.get('--reply')) pArgs.push('--reply', values.get('--reply'));
-        const prep = runStep(PY, pArgs, projectRoot);
-        const blocked = prep.status !== 0 || Boolean(prep.data?.conflict) || prep.data?.restorable === false;
-        if (blocked || flags.has('--prepare')) {
-          emit({ ok: !blocked, feature, step: 'prepare', ...(prep.data ? { prepare: prep.data } : { error: (prep.stderr || prep.stdout).trim() }) }, true);
-          return blocked ? (prep.status || 1) : 0;
+        const prep = prepareRestore(projectRoot, feature, { archiveId: values.get('--archive-id') || null, reply: values.get('--reply') || null });
+        if (!prep.restorable || flags.has('--prepare')) {
+          emit({ ok: Boolean(prep.restorable), feature, step: 'prepare', prepare: prep }, jsonMode);
+          return prep.restorable ? 0 : 1;
         }
         const tok = fetchAdapterToken(paths, values.get('--token')), rest = runStep(process.execPath, [storyJs, 'restore', feature, tok, '--project-root', projectRoot], projectRoot);
         if (rest.status !== 0 || !rest.data?.success || !rest.data?.verified) {
-          emit({ ok: false, feature, step: 'restore', prepare: prep.data, restore: rest.data ?? (rest.stderr || rest.stdout).trim() }, true);
+          emit({ ok: false, feature, step: 'restore', prepare: prep, restore: rest.data ?? (rest.stderr || rest.stdout).trim() }, jsonMode);
           return rest.status || 1;
         }
-        const dArgs = [flowPy, 'restored', '--feature', feature, '--project-root', projectRoot];
-        if (values.get('--reply')) dArgs.push('--reply', values.get('--reply'));
-        const done = runStep(PY, dArgs, projectRoot);
-        emit({ ok: done.status === 0, feature, prepare: prep.data, restore: rest.data, restored: done.data ?? (done.stderr || done.stdout).trim() }, true);
-        return done.status;
+        const done = finalizeRestore(projectRoot, feature);
+        emit({ ok: true, feature, prepare: prep, restore: rest.data, finalized: done }, jsonMode);
+        return 0;
       }
     }
     if (cmd === 'update') {

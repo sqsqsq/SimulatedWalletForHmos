@@ -1076,10 +1076,12 @@ def observe_target(feature: str, end_at: dict, case: dict | None, start_phase: s
 
 
 def story_registered(feature: str) -> bool:
-    """需求成文登记过没有（读流程契约）——续话分流用；交付门是否通过由终点观测判。"""
-    flow = REPO_ROOT / FEATURES_DIR / feature / "AR" / "story-src" / "story-flow.json"
+    """需求成文登记过没有（读 schema: 1 state.json）——续话分流用；交付门是否通过由终点观测判。"""
+    state_file = REPO_ROOT / FEATURES_DIR / feature / "AR" / "story-src" / "state.json"
     try:
-        return json.loads(flow.read_text(encoding="utf-8")).get("status") in ("story_written", "archived")
+        doc = json.loads(state_file.read_text(encoding="utf-8").lstrip("\ufeff"))
+        story = doc.get("story") or {}
+        return doc.get("schema") == 1 and bool(story.get("registered_at")) and bool(story.get("story_sha256"))
     except (OSError, ValueError):
         return False
 
@@ -1352,9 +1354,9 @@ def reading_facts(feature_root: Path, *, story_required: bool = False) -> dict:
     if not (feature_root / "AR" / "story.md").is_file():
         return ({"state": "unknown", "error": "业务已收口却没有 AR/story.md，本地阅读判不了"} if story_required
                 else {"state": "not_applicable", "why": "还没有 AR/story.md（本轮还没到成文）"})
-    build = REPO_ROOT / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
+    cli = REPO_ROOT / (CFG.get("gates", {}).get("story_build") or "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs")
     try:
-        proc = subprocess.run(["node", str(build), "view", "--mode", "status", "--feature", feature_root.name,
+        proc = subprocess.run(["node", str(cli), "view", "--status", "--json", "--feature", feature_root.name,
                                "--project-root", str(REPO_ROOT)], capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -2392,19 +2394,24 @@ def _gate_diagnosis(cp: subprocess.CompletedProcess, *, command: list[str] | Non
 
 
 def _story_build_verdict(r: subprocess.CompletedProcess | None) -> str | None:
-    """story-build check 的结论（用户 2026-09-21 定的输出协议）。
-
-    退出 0 且有「通过」行 = 通过；退出 1 且有它自己的诊断（`[story-build` 开头，起手预检的
-    `[story-build]` 也是它报的产物问题）= 内容不通过；其余——别的退出码、没有输出、启动异常——
-    都是**检查没跑成**，返回 None。T2 里两个 Case 的 node 在内存紧张时没起来（0xC0000142、日志为空），
-    被记成了内容不通过；那只是一个样本，这里不认具体退出码。
-    """
+    """story-cli check --deliver --json 的结论；区分产物不通过与命令/回执失效。"""
     if r is None:
         return None
     out = (r.stdout or "") + (r.stderr or "")
+    rows = [line for line in (r.stdout or "").splitlines() if line.strip().startswith("{")]
+    if rows:
+        try:
+            data = json.loads(rows[-1])
+            if isinstance(data, dict) and isinstance(data.get("deliverable"), bool):
+                if r.returncode == 0 and data["deliverable"] is True:
+                    return "pass"
+                if r.returncode in (0, 1) and data["deliverable"] is False:
+                    return "fail"
+        except ValueError:
+            pass
     if r.returncode == 0 and "[story-build check] 通过" in out:
         return "pass"
-    if r.returncode == 1 and "[story-build" in out:
+    if r.returncode == 1 and ("[story-build" in out or "[story check]" in out):
         return "fail"
     return None
 
@@ -2466,7 +2473,7 @@ def _run_story_gates(feature: str, out_dir: Path, feed=None) -> dict[str, str]:
     diagnostics: dict[str, Any] = {}
     story_build = CFG["gates"].get("story_build")
     if story_build:
-        build_command = ["node", str(REPO_ROOT / story_build), "check", "--deliver", "--feature", feature,
+        build_command = ["node", str(REPO_ROOT / story_build), "check", "--deliver", "--json", "--feature", feature,
                          "--project-root", str(REPO_ROOT)]
         build_log = out_dir / "gate_story_build.log"
         r3, build_diagnosis = _run_logged_gate(

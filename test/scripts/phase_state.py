@@ -25,9 +25,11 @@ def phase_rank(phase: object) -> int:
 
 
 def _registered(workspace: Path, feature: str) -> bool:
-    flow = workspace / "doc/features" / feature / "AR" / "story-src" / "story-flow.json"
+    state_file = workspace / "doc/features" / feature / "AR" / "story-src" / "state.json"
     try:
-        return json.loads(flow.read_text(encoding="utf-8")).get("status") in ("story_written", "archived")
+        doc = json.loads(state_file.read_text(encoding="utf-8").lstrip("\ufeff"))
+        story = doc.get("story") or {}
+        return doc.get("schema") == 1 and bool(story.get("registered_at")) and bool(story.get("story_sha256"))
     except (OSError, ValueError):
         return False
 

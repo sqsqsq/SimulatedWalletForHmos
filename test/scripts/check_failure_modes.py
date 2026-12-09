@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -2303,20 +2304,12 @@ def r03_author_chain_dangling(root: Path, ctx: Ctx) -> Outcome:
 
 @checker
 def r04_flow_status_after_s5(root: Path, ctx: Ctx) -> Outcome:
-    """需求级流程状态幂等：走到哪一步，重复查询与重复登记都不改变它。
-
-    契约状态机是 `gathering`（材料确认后交给设计）→ 设计准入 → `story_written`（成文登记）。每道判据问的都是「到没到某个点」，
-    写成「等于某个值」会在流程往前走之后反过来拦住自己的产物。这里在 R01 好样本的副本上用真实流程命令走一遍：
-    交给设计、登记成文、重复查询与重复登记，逐步核状态与重复查询不再写入。正反预期都在这条链里（`self_check: internal`）。
-    范围由蓝图承载，旧的范围重开关卡随职责退出，不在本步重演。
-    """
-    # 流程命令要在接入了 Framework 的工程里跑：一律取装在被测工程里的扩展，不取开发源目录
+    """需求级流程状态与登记幂等（schema: 1 state.json + story-cli.mjs 全链）。"""
+    ext_root = executor_ext()
     cli_js = executor_base() / "skills/story/scripts/core/story-cli.mjs"
-    flow = executor_base() / "skills/story/scripts/core/story_flow.py"
-    build = executor_base() / "skills/story/scripts/core/story-build.mjs"
-    feature = "REQ-DEMO"
+    access = executor_base() / "hooks/shared/framework-access.mjs"
     with tempfile.TemporaryDirectory() as tmp:
-        # S01 阶段：新入口 story-cli status --feature ID --json 未初始化只读与连续查询零写盘
+        # 1. S01/S02：未初始化 & human_question 只读与两次查询零写盘
         s01_work = Path(tmp) / "s01"
         s01_work.mkdir(parents=True, exist_ok=True)
         for fid, expected_src in (("LOCAL-17", "local"), ("AR99001", "system")):
@@ -2329,82 +2322,136 @@ def r04_flow_status_after_s5(root: Path, ctx: Ctx) -> Outcome:
             parsed_s = json.loads(r1.stdout)
             if parsed_s.get("source") != expected_src or list(s01_work.iterdir()):
                 return Outcome(False, f"S01 story-cli status（{fid}）source={parsed_s.get('source')} 或产生磁盘写入")
-        # S02/S03 阶段：带材料与待答门 / 准入前件时，连查两次 story-cli status 字节完全一致且零写盘
-        s02_feat = s01_work / "doc" / "features" / "LOCAL-17"
-        (s02_feat / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
-        (s02_feat / "inbox" / "RR" / "prd.md").write_text("# 产品需求\n\n幂等测试。\n", encoding="utf-8")
-        (s02_feat / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
+
+        design_fixture.ensure_framework(s01_work)
+        ext_copy = s01_work / "doc" / "extensions"
+        if not ext_copy.exists():
+            shutil.copytree(ext_root, ext_copy, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+        local_cli = ext_copy / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
+        local_access = ext_copy / "devops" / "base" / "hooks" / "shared" / "framework-access.mjs"
+        feature = "LOCAL-17"
+        feat_root = s01_work / "doc" / "features" / feature
+        (feat_root / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
+        (feat_root / "inbox" / "RR" / "prd.md").write_text("# 产品需求\n\n幂等测试场景：客户提交申请后系统受理并反馈结果。\n", encoding="utf-8")
+        (feat_root / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
         for sub_args in (["next"], ["import"], ["next"]):
-            subprocess.run(["node", str(cli_js), *sub_args, "--feature", "LOCAL-17", "--project-root", str(s01_work), "--json"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True)
+            subprocess.run(["node", str(local_cli), *sub_args, "--feature", feature, "--project-root", str(s01_work), "--json"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=True)
         s02_snap = {p.relative_to(s01_work).as_posix(): p.read_bytes() for p in s01_work.rglob("*") if p.is_file()}
-        st_a = subprocess.run(["node", str(cli_js), "status", "--feature", "LOCAL-17", "--project-root", str(s01_work), "--json"],
+        st_a = subprocess.run(["node", str(local_cli), "status", "--feature", feature, "--project-root", str(s01_work), "--json"],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-        st_b = subprocess.run(["node", str(cli_js), "status", "--feature", "LOCAL-17", "--project-root", str(s01_work), "--json"],
+        st_b = subprocess.run(["node", str(local_cli), "status", "--feature", feature, "--project-root", str(s01_work), "--json"],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         s02_snap_after = {p.relative_to(s01_work).as_posix(): p.read_bytes() for p in s01_work.rglob("*") if p.is_file()}
         if st_a.returncode != 0 or st_a.stdout != st_b.stdout or s02_snap != s02_snap_after:
             return Outcome(False, "S02 story-cli status（human_question）两次查询结果不等或发生写入")
-        if json.loads(st_a.stdout).get("kind") != "human_question":
+        st_a_doc = json.loads(st_a.stdout)
+        if st_a_doc.get("kind") != "human_question":
             return Outcome(False, f"S02 pending_question 未返回 kind=human_question：{st_a.stdout[:160]}")
 
-        work = Path(tmp) / "work"
-        shutil.copytree(REPO_ROOT / "test" / "fixtures" / "failure-modes" / "R01-verdict-echo" / "good", work)
-        try:
-            _story_build_in(work, None, feature)
-        except RuntimeError as exc:
-            return Outcome(False, f"交给设计没走通：{str(exc)[:200]}", infra=True)
-        feature_root = work / "doc" / "features" / feature
-        contract = feature_root / "AR" / "story-src" / "story-flow.json"
+        # 2. S02->S04 完整链路：decide -> admitted blueprint -> project -> check -> review -> publish --register
+        ans_path = feat_root / "AR" / "story-src" / "answer-input.json"
+        ans_path.write_text(json.dumps({
+            "id": st_a_doc["question"], "basis": st_a_doc["basis"],
+            "choice": "confirm_scope", "reply": "材料齐备，按已给产品需求完成业务评审稿。",
+        }, ensure_ascii=False), encoding="utf-8")
+        subprocess.run(["node", str(local_cli), "decide", "--feature", feature, "--input", str(ans_path),
+                        "--project-root", str(s01_work), "--json"], capture_output=True, text=True, check=True, timeout=60)
+        design_fixture.install_blueprint(s01_work, feature, local_access if local_access.is_file() else access)
+        bp_yaml = feat_root / "blueprint" / "component-blueprint.yaml"
+        bp_rev = feat_root / "blueprint" / "component-blueprint.review.md"
+        state_path = feat_root / "AR" / "story-src" / "state.json"
+        st_doc = json.loads(state_path.read_text(encoding="utf-8"))
+        st_doc["blueprint"] = {
+            "revision": yaml.safe_load(bp_yaml.read_text(encoding="utf-8")).get("revision", 1),
+            "artifact_sha256": f"sha256:{hashlib.sha256(bp_yaml.read_bytes()).hexdigest()}",
+            "projection_sha256": hashlib.sha256(bp_rev.read_bytes()).hexdigest(),
+            "admission": {"status": "pass"},
+        }
+        state_path.write_text(json.dumps(st_doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        def run(*cmd: str) -> subprocess.CompletedProcess:
-            return subprocess.run([*cmd, "--feature", feature, "--project-root", str(work)],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        def cli(*cmd: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["node", str(local_cli), *cmd, "--feature", feature, "--project-root", str(s01_work), "--json"],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
 
-        def tree() -> dict[str, bytes]:
-            return {p.relative_to(work).as_posix(): p.read_bytes() for p in (work / "doc").rglob("*") if p.is_file()}
+        if cli("project").returncode != 0:
+            return Outcome(False, "story-cli project 初始化十章骨架失败", infra=True)
+        story_file = feat_root / "AR" / "story.md"
+        story_txt = story_file.read_text(encoding="utf-8")
+        story_txt = re.sub(rf"^#\s+{re.escape(feature)}\s*$", f"# {feature} 申请受理核验", story_txt, count=1, flags=re.M)
+        mat_doc = json.loads((feat_root / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        rr_it = next(it for it in mat_doc["items"] if it["class"] == "RR")
+        story_txt = re.sub(r"<!--\s*待写：([^>]+?)\s*-->",
+                           lambda m: (f"客户提交申请时进入{m.group(1)}处理，按已定规则完成审核与结果反馈。\n\n"
+                                      "| 编号 | 场景与前置 | 触发动作 | 通过条件 | 预期结果 | 观察对象 | 负责方 |\n|---|---|---|---|---|---|---|\n"
+                                      "| AC-1 | 已填申请单 | 客户提交申请 | 页面展示受理回执且后台落库 | 展示受理回执 | 受理结果页 | 钱包客户端与服务端 |\n"
+                                      if m.group(1).strip() == "验收"
+                                      else ("" if m.group(1).strip() == "附录"
+                                            else ("### 业务流程总览\n\n客户提交申请时进入业务流程处理：\n\n"
+                                                  "```mermaid\nsequenceDiagram\n    Caller->>Service: 提交申请\n    Service-->>Caller: 返回受理回执\n```\n"
+                                                  if m.group(1).strip() == "业务流程"
+                                                  else ("### 交付物\n\n| 交付物 | 给谁 | 做什么用 |\n|---|---|---|\n| 申请受理说明 | 评审人 | 核对申请受理业务行为与验收 |\n"
+                                                        if m.group(1).strip() == "交付与上线"
+                                                        else f"客户提交申请时进入{m.group(1)}阶段，由受理服务检查必填参数、更新状态并在完成后通知调用方。")))),
+                           story_txt)
+        story_txt = story_txt.replace("#### 10.1.1 端云接口\n", "#### 10.1.1 端云接口\n\n按蓝图沿用既有限额受理接口。\n")
+        story_txt = story_txt.replace("#### 10.1.2 数据与存储\n", "#### 10.1.2 数据与存储\n\n沿用本地申请状态字段。\n")
+        story_txt = story_txt.replace("### 10.2 规约\n", "### 10.2 规约\n\n按蓝图要求落实输入校验与异常处理。\n")
+        story_txt = story_txt.replace("### 10.3 埋点\n", "### 10.3 埋点\n\n不涉及新增埋点事件。\n")
+        story_txt = story_txt.replace(
+            "### 10.4 材料清单",
+            f"### 10.4 材料清单\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n| [产品需求](<../{rr_it['reading']['path']}>) | [原件](<../{rr_it['source']['path']}>) | 采用申请受理流程 |\n",
+        )
+        story_txt = re.sub(
+            r"<!--\s*待画：正式图[^>]*-->",
+            "<!-- story-figure:FLOW-1:begin -->\n```mermaid\nsequenceDiagram\n    Caller->>Service: 提交申请\n    Service-->>Caller: 返回受理回执\n```\n<!-- story-figure:FLOW-1:end -->",
+            story_txt,
+        )
+        story_file.write_text(story_txt, encoding="utf-8")
+        if cli("project").returncode != 0 or cli("check").returncode != 0:
+            return Outcome(False, f"story-cli check 未通过：{cli('check').stdout[:200]}", infra=True)
+        prep = cli("review", "--prepare", "--reader", "task")
+        if prep.returncode != 0:
+            return Outcome(False, f"review --prepare 失败：{(prep.stdout + prep.stderr)[:200]}", infra=True)
+        prep_doc = json.loads(prep.stdout)
+        rep_abs = s01_work / prep_doc["report"]
+        rep_abs.parent.mkdir(parents=True, exist_ok=True)
+        rep_abs.write_text(f"content_key: {prep_doc['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n目标与边界清晰。\n", encoding="utf-8")
+        rep_sha = hashlib.sha256(rep_abs.read_bytes()).hexdigest()
+        recv = cli("review", "--receive", "--task", prep_doc["task"],
+                   "--completion", json.dumps({"invocation": "r04-call-1", "state": "completed"}),
+                   "--receipt", json.dumps({"status": "ok", "report_path": rep_abs.name, "sha256": rep_sha, "blocker_count": 0}),
+                   "--executor", "r04-reviewer")
+        if recv.returncode != 0:
+            return Outcome(False, f"review --receive 失败：{(recv.stdout + recv.stderr)[:200]}", infra=True)
+        reg1 = cli("publish", "--register")
+        if reg1.returncode != 0:
+            return Outcome(False, f"首次 publish --register 失败：{(reg1.stdout + reg1.stderr)[:200]}")
 
-        def status_twice(stage: str) -> tuple[dict | None, str]:
-            # 停在关卡时第一次 status 写问法侧车（人看到的选项与 decide 核对的是同一份）；再查一次结果相同、不再写
-            first = run(sys.executable, str(flow), "status")
-            settled = tree()
-            second = run(sys.executable, str(flow), "status")
-            if first.returncode != 0 or second.returncode != 0:
-                return None, f"{stage}：status 报错（{(first.stdout + first.stderr).strip()[:160]}）"
-            got = [json.loads(o.stdout[o.stdout.index("{"):]) for o in (first, second)]
-            if got[0] != got[1]:
-                return None, f"{stage}：连查两次 status 结果不同"
-            if tree() != settled:
-                return None, f"{stage}：重复查询又写了文件"
-            return got[0], ""
+        tree = lambda: {p.relative_to(s01_work).as_posix(): p.read_bytes() for p in (s01_work / "doc" / "features").rglob("*") if p.is_file()}
+        settled = tree()
+        w1, w2 = cli("status"), cli("status")
+        if w1.returncode != 0 or w1.stdout != w2.stdout or tree() != settled:
+            return Outcome(False, "登记成文之后连查两次 status 结果不一致或产生额外写入")
+        w_doc = json.loads(w1.stdout)
+        if w_doc.get("stage") != "S5":
+            return Outcome(False, f"登记成文后 stage={w_doc.get('stage')}，期望 S5")
 
-        designed, why = status_twice("交给设计之后")
-        if designed is None:
-            return Outcome(False, why)
-        design_fixture.install_review_mechanism(work, executor_ext())
-        prepared = run("node", str(build), "review", "--action", "prepare", "--reader", "task")
-        if prepared.returncode != 0:
-            return Outcome(False, f"审查准备不了：{(prepared.stdout + prepared.stderr).strip()[:200]}", infra=True)
-        design_fixture.write_review(work, feature, "pass")
-        # 回复落盘后重跑 prepare 接收（记下原件摘要），再核结果
-        if run("node", str(build), "review", "--action", "prepare", "--reader", "task").returncode != 0:
-            return Outcome(False, "接收审查回复的 prepare 报错", infra=True)
-        if run("node", str(build), "review", "--action", "check").returncode != 0:
-            return Outcome(False, "夹具审查结果不可消费", infra=True)
-        registered = run(sys.executable, str(flow), "story")
-        if registered.returncode != 0:
-            return Outcome(False, f"登记成文没成：{(registered.stdout + registered.stderr).strip()[:200]}")
-        written, why = status_twice("登记成文之后")
-        if written is None:
-            return Outcome(False, why)
-        if written.get("status") != "story_written" or written.get("next") != "run_delivery_gate":
-            return Outcome(False, f"登记成文之后状态是 {written.get('status')}、下一步 {written.get('next')}，不是成文态与交付")
-        kept = contract.read_bytes()
-        again = run(sys.executable, str(flow), "story")
-        rows = [line for line in again.stdout.splitlines() if line.startswith("{")]
-        if again.returncode != 0 or not rows or json.loads(rows[-1]).get("registered") is not False or contract.read_bytes() != kept:
-            return Outcome(False, "同一份对象重复登记换了身份或改了契约")
-    return Outcome(True, "材料确认进设计、登记成文、重复查询与重复登记都成立")
+        reg2 = cli("publish", "--register")
+        reg2_doc = json.loads(reg2.stdout) if reg2.returncode == 0 else {}
+        if reg2.returncode != 0 or reg2_doc.get("idempotent") is not True or tree() != settled:
+            return Outcome(False, "同件重复 publish --register 未保持幂等或修改了登记时刻/文件")
+
+        base_rel = json.loads(reg1.stdout)["story"]["baseline"]["path"]
+        orig_base_bytes = (s01_work / base_rel / "story.md").read_bytes()
+        story_file.write_text(story_txt + "\n补充变更记录用于验证失鲜回退。\n", encoding="utf-8")
+        st_stale = cli("status")
+        st_stale_doc = json.loads(st_stale.stdout) if st_stale.returncode == 0 else {}
+        if st_stale.returncode != 0 or st_stale_doc.get("stage") != "S4":
+            return Outcome(False, f"改源后 status 应退回 S4，实际 {st_stale_doc.get('stage')}")
+        if (s01_work / base_rel / "story.md").read_bytes() != orig_base_bytes:
+            return Outcome(False, "改源后原登记基线被覆写")
+    return Outcome(True, "S01/S02 只读与 S04 登记幂等、同件复核及改源失鲜/基线保全全链成立")
 
 
 def _norm(text: str) -> str:
