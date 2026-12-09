@@ -162,9 +162,20 @@ export function imageProblems(ctx, storyText, { allowUncited = false } = {}) {
  * @returns {{images: object[], gap: string|null}}
  */
 export function imagesIn(manifest) {
-  const fix = '——这份清单由 `story_flow.py round` 按磁盘现状生成';
+  const fix = '——这份清单由 `story-cli import` 生成';
   if (manifest === null || typeof manifest !== 'object') {
     return { images: [], gap: `AR/story-src/materials.json：读不出材料清单${fix}` };
+  }
+  if (manifest.schema === 1 && Array.isArray(manifest.items)) {
+    const bySha = new Map(), notes = manifest.notes ?? {};
+    for (const it of manifest.items) {
+      if (it.kind === 'answer') continue;
+      for (const a of it.assets ?? []) {
+        if (!bySha.has(a.sha256)) bySha.set(a.sha256, new Set());
+        bySha.get(a.sha256).add(a.path);
+      }
+    }
+    return { images: [...bySha.entries()].map(([sha, ps]) => ({ kind: 'image', sha256: sha, paths: [...ps].sort(), ...(notes[sha] ?? {}) })), gap: null };
   }
   if (!Array.isArray(manifest.materials)) {
     return { images: [],

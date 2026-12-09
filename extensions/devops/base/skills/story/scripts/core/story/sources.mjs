@@ -101,11 +101,66 @@ export function sourceStatus(ctx) {
  * @returns {object | null | 'broken'}
  *   null = 没有索引（还没跑过 round）；'broken' = 索引坏了，两者不能混为一谈
  */
+function scanPendingInbox(featureRoot, items) {
+  const inbox = path.join(featureRoot, 'inbox');
+  if (!fs.existsSync(inbox)) return [];
+  const imported = new Map();
+  for (const it of items ?? []) if (it.source?.inbox_path) imported.set(it.source.inbox_path, it.source.sha256);
+  const pending = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { if (!(dir === inbox && e.name === 'review')) walk(full); continue; }
+      if (!e.isFile() || e.name.startsWith('.') || e.name.toLowerCase() === 'readme.md') continue;
+      const key = path.relative(inbox, full).split(path.sep).join('/');
+      const sha = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+      if (imported.get(key) !== sha) pending.push({ path: `inbox/${key}`, status: 'pending' });
+    }
+  };
+  walk(inbox);
+  return pending;
+}
+
+function normalizeManifest(m, featureRoot = null) {
+  if (!m || typeof m !== 'object' || m.schema !== 1 || !Array.isArray(m.items)) return m;
+  const sources = [], origins = [], files = [], byImgSha = new Map(), notes = m.notes ?? {};
+  for (const it of m.items) {
+    const hist = [...(it.history ?? []), it], versions = [];
+    for (const h of hist) {
+      const ver = h.version ?? it.version, origPath = h.source?.path ?? h.assets?.[0]?.path ?? null;
+      const orig = origPath ? { path: origPath, sha256: h.source?.sha256 ?? h.assets?.[0]?.sha256 ?? h.sha256 } : null;
+      const read = h.reading?.path ? { path: h.reading.path, sha256: h.reading.sha256 } : null;
+      versions.push({ version: ver, dir: h.dir ?? it.dir, acquired_at: h.acquired_at ?? it.acquired_at ?? '', original: orig, readable: read, image_paths: (h.assets ?? []).map(a => a.path) });
+      if (read?.path) files.push({ path: read.path, role: h.kind === 'answer' ? 'answer' : h.kind === 'meeting' ? 'raw' : 'text', sha256: read.sha256, source_id: it.id, kind: h.kind, dir: it.dir, version: ver });
+      if (orig?.path) files.push({ path: orig.path, role: h.kind === 'answer' ? 'answer_record' : (read ? 'original' : 'image'), sha256: orig.sha256, source_id: it.id, kind: h.kind, dir: it.dir, version: ver });
+      for (const a of h.assets ?? []) files.push({ path: a.path, role: a.role ?? 'image', sha256: a.sha256, source_id: it.id, kind: h.kind, dir: it.dir, version: ver });
+      if (h.source?.inbox_path) files.push({ path: `inbox/${h.source.inbox_path}`, role: 'alias', sha256: h.source.sha256, source_id: it.id, kind: h.kind, dir: it.dir, version: ver, reference: read ?? orig });
+    }
+    sources.push({ source_id: it.id, kind: it.kind, class: it.class, origin: it.source ?? {}, versions });
+    if (it.kind !== 'answer') {
+      const readablePaths = it.adopted?.draft ? [it.adopted.draft] : (it.reading?.path ? [it.reading.path] : []);
+      origins.push({ path: it.source?.path ?? it.assets?.[0]?.path ?? '', kind: it.kind, class: it.class, source_id: it.id, version: it.version, sha256: it.source?.sha256 ?? it.sha256, readable_paths: readablePaths, image_paths: (it.assets ?? []).map(a => a.path) });
+      for (const a of it.assets ?? []) {
+        if (!byImgSha.has(a.sha256)) byImgSha.set(a.sha256, new Set());
+        byImgSha.get(a.sha256).add(a.path);
+      }
+    }
+  }
+  for (const [dp, d] of Object.entries(m.drafts ?? {})) {
+    for (const v of d.versions ?? []) if (v.readable?.path) files.push({ path: v.readable.path, role: 'text', sha256: v.readable.sha256, source_id: `draft:${dp}`, kind: 'draft', version: v.version, components: v.components ?? [] });
+    const last = d.versions?.at(-1);
+    if (last?.readable?.path) files.push({ path: dp, role: 'text', sha256: last.current_sha256, source_id: `draft:${dp}`, kind: 'draft', version: last.version, components: last.components ?? [], reference: { path: last.readable.path, sha256: last.readable.sha256 } });
+  }
+  const materials = [...byImgSha.entries()].map(([sha256, pathsSet]) => ({ kind: 'image', sha256, paths: [...pathsSet].sort(), ...(notes[sha256] ?? {}) }));
+  const inbox = featureRoot ? scanPendingInbox(featureRoot, m.items) : [];
+  return { schema: 5, sources, origins, materials, inbox, files, drafts: m.drafts ?? {} };
+}
+
 export function readManifest(ctx) {
   if (!ctx.srcDir) return null;
   const text = readText(path.join(ctx.srcDir, 'materials.json'));
   if (text === null) return null;
-  try { return JSON.parse(text.replace(/^\ufeff/, '')); } catch { return 'broken'; }
+  try { return normalizeManifest(JSON.parse(text.replace(/^\ufeff/, '')), ctx.featureRoot); } catch { return 'broken'; }
 }
 
 /** 材料清单登记过的路径（原件与它们的阅读稿）；清单不在或读不出时为空。 */

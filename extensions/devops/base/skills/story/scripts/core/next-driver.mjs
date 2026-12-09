@@ -98,6 +98,29 @@ export function loadStateForFeature(paths) {
   return { ok: true, exists: st.exists, state: st.data };
 }
 
+export function computeMaterialBasisFromDoc(mat) {
+  if (!mat) return null;
+  if (mat.schema === 1 && Array.isArray(mat.items)) {
+    const adopted = mat.items.filter(i => i.kind !== 'answer').map(i => [i.id, i.version, i.sha256]);
+    return sha256Hex(canonicalJson({ digest: mat.digest ?? '', adopted }));
+  }
+  return null;
+}
+
+export function materialGateState(paths, state, matData = undefined) {
+  const mat = matData !== undefined ? matData : readJsonSafe(paths.materialsPath).data;
+  const items = Array.isArray(mat?.items) ? mat.items : [];
+  const hasMat = Boolean(mat && ((mat.schema === 1 && items.length) || mat.materials?.length));
+  const basis = computeMaterialBasisFromDoc(mat);
+  const hasSystem = paths.source === 'system' || items.some(i => i.kind === 'system' || (i.adopted?.components ?? []).some(c => String(c).startsWith('system:')));
+  const gate = state?.gate, answers = Array.isArray(state?.answers) ? state.answers : [];
+  const sameBasis = Boolean(gate?.basis && (basis === null || gate.basis === basis));
+  const pendingSupplement = Boolean(sameBasis && gate?.pending_supplement);
+  const confirmed = Boolean(gate?.id && gate?.decision && sameBasis && !pendingSupplement
+    && answers.some(a => a.id === gate.id && a.basis === gate.basis && a.choice === gate.decision));
+  return { mat, hasMat, basis, hasSystem, pendingSupplement, confirmed };
+}
+
 function deriveStageState(paths, state) {
   const evidence = [
     ['AR/story-src/state.json', paths.statePath], ['AR/story-src/fetched.json', paths.fetchedPath],
@@ -109,22 +132,21 @@ function deriveStageState(paths, state) {
   if (mat.error) return { stage: 'S2', outcome: 'blocked', next: 'import', evidence, reason: `materials.json 解析失败：${mat.error}` };
   if (state?.update?.open) return { stage: 'update', outcome: 'action', next: 'update --close', evidence };
   if (!state) return { stage: 'S1', outcome: 'action', next: 'next', evidence };
-  const hasMat = Boolean(mat.data && ((mat.data.schema === 1 && mat.data.items?.length) || mat.data.materials?.length));
-  let materialBasis = null;
-  if (hasMat && mat.data?.schema === 1) {
-    const adopted = (mat.data.items ?? []).filter(i => i.kind !== 'answer').map(i => [i.id, i.version, i.sha256]);
-    materialBasis = sha256Hex(canonicalJson({ digest: mat.data.digest ?? '', adopted }));
-  }
+  const gs = materialGateState(paths, state, mat.data);
+  if (!gs.hasMat) return { stage: 'S1', outcome: 'action', next: (paths.source === 'system' && !fetched.exists) ? 'fetch' : 'import', evidence };
   const pq = state.pending_question;
-  if (pq?.id && pq?.basis) {
-    if (pq.id.startsWith('materials') && materialBasis && pq.basis !== materialBasis) return { stage: 'S2', outcome: 'action', next: 'next', evidence };
+  if (pq?.id && pq?.basis && !(pq.id.startsWith('materials') && gs.basis && pq.basis !== gs.basis)) {
     return { stage: pq.stage || 'S2', outcome: 'wait', kind: 'human_question', question: pq.id, basis: pq.basis, next: 'decide', evidence };
   }
-  if (!hasMat) return { stage: 'S1', outcome: 'action', next: (paths.source === 'system' && !fetched.exists) ? 'fetch' : 'import', evidence };
-  const confirmed = Boolean(state.gate?.id && state.gate?.basis && (materialBasis === null || state.gate.basis === materialBasis)
-    && Array.isArray(state.answers) && state.answers.some(a => a.id === state.gate.id && a.basis === state.gate.basis));
-  if (!confirmed || !fs.existsSync(paths.materializationPath)) return { stage: 'S2', outcome: 'action', next: confirmed ? 'next' : 'decide', evidence };
-  if (!fs.existsSync(paths.blueprintPath) || !fs.existsSync(paths.reviewProjectionPath)) return { stage: 'S3', outcome: 'action', next: 'next', evidence };
+  if (gs.pendingSupplement) {
+    return { stage: 'S2', outcome: 'wait', next: 'import', evidence, reason: '等待补充材料放入 inbox/ 并执行 import（材料变化后将重新提问确认）' };
+  }
+  if (!gs.confirmed) return { stage: 'S2', outcome: 'action', next: 'decide', evidence };
+  if (gs.hasSystem && !fs.existsSync(paths.materializationPath)) return { stage: 'S2', outcome: 'action', next: 'import --scope', evidence };
+  const bpSha = fs.existsSync(paths.blueprintPath) ? `sha256:${sha256Hex(fs.readFileSync(paths.blueprintPath))}` : null;
+  const projSha = fs.existsSync(paths.reviewProjectionPath) ? sha256Hex(fs.readFileSync(paths.reviewProjectionPath)) : null;
+  const admitted = Boolean(bpSha && projSha && state.blueprint?.artifact_sha256 === bpSha && state.blueprint?.projection_sha256 === projSha && state.blueprint?.admission?.status === 'pass');
+  if (!admitted) return { stage: 'S3', outcome: 'action', next: fs.existsSync(paths.blueprintPath) ? 'review --prepare' : 'next', evidence };
   if (!state.story?.registered_at || !state.story?.story_sha256) return { stage: 'S4', outcome: 'action', next: 'next', evidence };
   const target = state.delivery?.target;
   if (!target) return { stage: 'S5', outcome: 'action', next: 'next', evidence };
@@ -161,10 +183,20 @@ function buildTaskCard(paths, s) {
     return renderCard(`S1，将 ${id} 收件箱中的材料导入索引并生成可读稿。`, [`${paths.featureRel}/inbox/ 中的原件与可选 .classify.json`, `${paths.extensionDir}/devops/base/skills/story/rules/inbox_import.md`],
       [`写入 ${paths.materialsRel}（保留原件与版本摘要，区分同名异目录）。`], '本地需求不请求需求系统或 Token。', `${cli} import --feature ${id}`);
   }
+  if (s.stage === 'S2' && s.outcome === 'wait' && s.next === 'import') {
+    return renderCard(`S2，等待为 ${id} 补充材料后重新导入。`, [`${paths.materialsRel}（当前选择：需补充材料，材料未变化前不重放推进）`],
+      [`把新增或修订材料放入 ${paths.featureRel}/inbox/ 并写好 .classify.json 后导入；仅当内容变化时将发出新一轮材料确认问题。`],
+      '暂无新增或取消补件时，须先在收件箱补齐并导入后再重新确认范围。', `${cli} import --feature ${id}`);
+  }
   if (s.stage === 'S2' && s.outcome === 'wait') {
     return renderCard(`S2，等待用户对 ${id} 当前材料范围给出真实答复。`, [`${paths.materialsRel} 与本轮提问（question=${s.question}，basis=${s.basis}）`],
       ['把用户原话与选择写入 input JSON，禁止模型代答或推测。'], '需补充材料时先放进 inbox/ 并重跑 import，不强行确认。',
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
+  }
+  if (s.stage === 'S2' && s.next === 'import --scope') {
+    return renderCard(`S2，为系统单 ${id} 生成蓝图来源物化信封。`, [`${paths.materialsRel}（当前材料已确认）`, `${paths.extensionDir}/devops/base/skills/story/rules/init_analysis.md`],
+      [`准备条目数组 JSON 并执行原生来源校验，写出 ${paths.featureRel}/blueprint/requirement-source-materialization.json。`],
+      '按本轮采用的系统/补充来源定位需求条目。', `${cli} import --feature ${id} --scope ${paths.featureRel}/AR/story-src/scope-items.json --component <组件标识>`);
   }
   if (s.stage === 'S2') {
     return renderCard(`S2，完成 ${id} 读会/初析、材料确认与蓝图来源物化。`, [`${paths.materialsRel} 及阅读稿；有会议读 phases/meeting-read.md`, `${paths.extensionDir}/devops/base/skills/story/rules/init_analysis.md`],
@@ -172,8 +204,8 @@ function buildTaskCard(paths, s) {
   }
   if (s.stage === 'S3') {
     return renderCard(`S3，完成 ${id} 同根组件蓝图设计、独立质询与准入。`, [`${paths.extensionDir}/devops/base/hooks/blueprint/author.md`, `${paths.materialsRel} 采用版本与有效人答`],
-      [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml、独立质询回复及原生评审投影。`], '无外部/持久化写副作用的操作可不挂 operation_outcomes；外部未定记 open_decision。',
-      `${cli} review --feature ${id} --prepare --reader task`);
+      [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml、经 review --prepare/--receive/--admit 独立质询并准入刷新投影。`], '无外部/持久化写副作用的操作可不挂 operation_outcomes；外部未定记 open_decision。',
+      s.next === 'review --prepare' ? `${cli} review --feature ${id} --prepare` : `${cli} next --feature ${id}`);
   }
   if (s.outcome === 'complete') {
     return renderCard(`${id} 已达到当前授权终点（stage=${s.stage}）。`, [s.evidence.join('、') || paths.stateRel], ['交付物与登记/回执已落盘，如需变更走 /story update。'], '未授权后继阶段不启动。', `${cli} status --feature ${id} --json`);

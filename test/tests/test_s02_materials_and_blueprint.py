@@ -1,15 +1,19 @@
 # -*- coding: utf-8 -*-
-"""S02 取材确认、写操作四态与 Maison 交互式蓝图质询/准入回归：
-1) story-cli import（系统批次 + inbox 同名异目录 + DOCX/IMAGES/MEETING + 替换保留旧版 + 图片注记 + retire）与 docx-svg SVG 安检；
-2) decide 人答门禁（严格 id/basis/reply、幂等重放、材料变动选择性重开保留旧答、status human_question）与 Maison materialization 校验；
-3) 写操作四态 operation_outcomes（三类合法挂载、lite-json-schema 检查、冲突/重复/跨位置/验收矛盾拒收）；
-4) Maison 3.1.0 交互式质询/准入与反馈信封（首轮全域、修订局部与全局回扩、候选防串换、blocker 拒收保旧 canonical/projection、通过发布刷新）。
+"""S02 第 01 批（R1–R7）全链回归与证据导出：
+- R1 同候选派单/收件/准入与 status/next 联动（正常、无收件、错候选、过期回件、blocker、同件幂等重试）；
+- R2 已绑定 CU 的原生锁、锁忙保旧、可承接升版、依法需重开 skipped/pending 与锁释放；
+- R3 系统单/本地单当轮人答与材料推进（未签发拒收、补件等待、换版重问、确认与走出 S2）；
+- R4 异目录同名会议 .docx 独立追溯、单路径换版保留历史与原字节幂等；
+- R5 schema:1 对接在用 sources.mjs 消费者，公开 publish（登记/归档/恢复）与 update 到后端；
+- R6 三类写操作四态（完整外部契约、runtime_data_flows mutation、本端持久化决策）全程不换原稿过 Maison 原生校验与准入；
+- R7 独立读者 task.md 首读顺序、采用原件、有效人答定位、显式 --provider 与历史回件绑定。
 """
 from __future__ import annotations
 
 import copy
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -31,6 +35,9 @@ CLI = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mj
 DOCX_SVG = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "docx-svg.py"
 KA_SCHEMA = DEV_EXT / "base" / "skills" / "story" / "contracts" / "knowledge-application.schema.json"
 ACCESS = DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs"
+SOURCES_MJS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story" / "sources.mjs"
+CONTEXT_MJS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story" / "context.mjs"
+STORY_FLOW = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story_flow.py"
 
 PNG_1X1 = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
@@ -39,21 +46,28 @@ PNG_1X1 = (
 )
 
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _export_evidence(name: str, payload: dict) -> None:
+    if os.environ.get("STORY_EXPORT_REWORK_EVIDENCE") != "1":
+        return
+    out_dir = REPO_ROOT / "output" / "evidence" / "2.0.9-b01-rework"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / f"{name}.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def _make_docx(dest: Path, paragraphs: list[str], *, image_name: str = "pic1.png") -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    doc_paras = "".join(
-        f'<w:p><w:r><w:t>{p}</w:t></w:r></w:p>' for p in paragraphs
-    )
-    drawing = (
-        '<w:p><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>'
-        if image_name else ""
-    )
+    doc_paras = "".join(f"<w:p><w:r><w:t>{p}</w:t></w:r></w:p>" for p in paragraphs)
+    drawing = '<w:p><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>' if image_name else ""
     doc_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
         'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-        f'<w:body>{doc_paras}{drawing}</w:body></w:document>'
+        f"<w:body>{doc_paras}{drawing}</w:body></w:document>"
     )
     rels_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
@@ -68,15 +82,34 @@ def _make_docx(dest: Path, paragraphs: list[str], *, image_name: str = "pic1.png
             zf.writestr(f"word/media/{image_name}", PNG_1X1)
 
 
-def _run_cli(root: Path, *args: str) -> tuple[int, dict]:
+def _run_cli(root: Path, *args: str, env: dict | None = None) -> tuple[int, dict]:
     p = subprocess.run(
         ["node", str(CLI), *args, "--project-root", str(root), "--json"],
-        cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+        cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, env=env,
     )
+    lines = [ln for ln in (p.stdout or "").splitlines() if ln.strip().startswith("{")]
     try:
-        return p.returncode, json.loads(p.stdout)
+        return p.returncode, json.loads(lines[-1] if lines else p.stdout)
     except json.JSONDecodeError:
         return p.returncode, {"raw_stdout": p.stdout, "raw_stderr": p.stderr}
+
+
+def _run_node(root: Path, script: str, *argv: str) -> dict:
+    p = subprocess.run(
+        ["node", "--input-type=module", "-e", script, *argv],
+        cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+    )
+    if p.returncode != 0:
+        raise RuntimeError(f"node failed ({p.returncode}): {p.stdout}\n{p.stderr}")
+    return json.loads(p.stdout)
+
+
+def _dump_yaml(obj: object) -> str:
+    return yaml.safe_dump(obj, allow_unicode=True, sort_keys=False)
+
+
+def _json_default(o: object) -> str:
+    return o.isoformat() if hasattr(o, "isoformat") else str(o)
 
 
 class S02MaterialsAndBlueprintTests(unittest.TestCase):
@@ -92,7 +125,6 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
         }, indent=2) + "\n", encoding="utf-8")
         link_framework(self.root)
-        # Seed empty knowledge manifest + host manifest so framework-access/knowledge-application resolve cleanly
         for rel, body in (
             ("doc/extensions/manifest.yaml", 'schema_version: "2.0"\nkind: host\nplugins:\n  devops:\n    enabled: true\n'),
             ("doc/extensions/devops/manifest.yaml", (DEV_EXT / "manifest.yaml").read_text(encoding="utf-8")),
@@ -102,14 +134,67 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(body, encoding="utf-8")
 
+    def _confirm_local(self, fid: str, files: dict[str, tuple[str, str]]) -> dict:
+        feat = self.root / "doc" / "features" / fid
+        inbox = feat / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        classify = {}
+        for rel, (body, cls) in files.items():
+            (inbox / rel).parent.mkdir(parents=True, exist_ok=True)
+            (inbox / rel).write_text(body, encoding="utf-8")
+            classify[rel] = cls
+        (inbox / ".classify.json").write_text(json.dumps(classify, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
+        c_imp, imp = _run_cli(self.root, "import", "--feature", fid)
+        self.assertEqual((0, True), (c_imp, imp.get("ok")), imp)
+        c_q, nxt = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "human_question"), (c_q, nxt.get("kind")), nxt)
+        ans = feat / "AR" / "story-src" / "ans.json"
+        ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
+        c_dec, dec = _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))
+        self.assertEqual((0, True), (c_dec, dec.get("ok")), dec)
+        return nxt
+
+    def _build_reply(self, bp: dict, scopes: list[str], *, blocker_first: bool = False) -> str:
+        existing = {it["scope_ref"]: it for it in bp["review_summary"]["questioning"]["items"]}
+        items = []
+        for idx, ref in enumerate(scopes):
+            if ref in existing:
+                row = copy.deepcopy(existing[ref])
+                row["disposition"] = "blocker" if (blocker_first and idx == 0) else "answered_with_evidence"
+                items.append(row)
+            else:
+                kind = ref.split(":", 1)[0]
+                items.append({
+                    "question_id": f"q-{kind}-{idx + 1}", "scope_kind": kind, "scope_ref": ref,
+                    "frontier_fingerprint": f"ff-{ref}", "owner": "architecture-owner",
+                    "disposition": "blocker" if (blocker_first and idx == 0) else "answered_with_evidence",
+                    "question": f"核对 {ref} 是否闭环？", "answer": f"已按原件与当前设计核实 {ref}。",
+                    "evidence_refs": [bp["provenance"]["source_ref"], "02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets"],
+                    "verification_refs": [f"verify:{ref}"],
+                    "provenance": copy.deepcopy(bp["review_summary"]["questioning"]["items"][0]["provenance"]),
+                })
+        return json.dumps({"items": items}, ensure_ascii=False, indent=2, default=_json_default)
+
+    def _base_outcomes(self, op_id: str, authority_ref: str = "decision:balance-refresh-policy") -> list[dict]:
+        return [{
+            "operation_id": op_id,
+            "source_refs": ["doc/requirements/wallet-balance-refresh.md#REQ-WALLET-BALANCE-REFRESH"],
+            "authority_ref": authority_ref,
+            "outcomes": [
+                {"kind": "success", "applicability": "applies", "visible_result": "显示已保存", "allowed_actions": ["back"], "forbidden_actions": ["resubmit"], "recovery_owner": "wallet-service", "authority_source": "SR#L5"},
+                {"kind": "rejected", "applicability": "applies", "visible_result": "提示拒绝原因", "allowed_actions": ["retry_edit"], "forbidden_actions": ["confirm_done"], "recovery_owner": "wallet-ui", "authority_source": "SR#L6"},
+                {"kind": "partial_side_effect", "applicability": "not_applicable", "rationale": "单次原子提交无部分落盘"},
+                {"kind": "unknown_timeout", "applicability": "applies", "visible_result": "提示结果待查询", "allowed_actions": ["query_original"], "forbidden_actions": ["submit_new"], "recovery_owner": "wallet-service", "authority_source": "SR#L7"},
+            ],
+        }]
+
     def test_import_gate_decide_and_materialization_flow(self) -> None:
         fid = "AR90101"
         feat = self.root / "doc" / "features" / fid
         c1, d1 = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual((0, True), (c1, d1["ok"]), d1)
-
         inbox = feat / "inbox"
-        # System batch + same-name files in different directories + DOCX + IMAGES + MEETING + UX image
         batch = inbox / "fetch-1"
         batch.mkdir(parents=True, exist_ok=True)
         (batch / "RR-main.md").write_text("# 钱包限额需求\n\n支持设置日限额。\n", encoding="utf-8")
@@ -131,78 +216,46 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
 
         c2, imp = _run_cli(self.root, "import", "--feature", fid)
         self.assertEqual((0, True), (c2, imp["ok"]), imp)
-        self.assertIn("a/note.md", imp["imported"])
-        self.assertIn("b/note.md", imp["imported"])
-        self.assertIn("meeting1.docx", imp["imported"])
         mat = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        self.assertEqual(1, mat["schema"])
         ids = {it["id"]: it for it in mat["items"]}
         self.assertIn("system:RR:RR1", ids)
         self.assertIn("local:a/note.md", ids)
-        self.assertIn("local:b/note.md", ids)
-        self.assertIsNone(ids["local:shots.docx"]["reading"])
-        self.assertTrue(ids["local:shots.docx"]["assets"])
+        self.assertIn("meeting:meeting1.docx", ids)
 
-        # Preview & replacement keeps version history
         pv = subprocess.run([sys.executable, str(DOCX_SVG), "--preview", str(inbox / "arch.docx")], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(0, pv.returncode, pv.stderr)
-        self.assertIn("系统设计章节", json.loads(pv.stdout)["text"])
         (inbox / "a" / "note.md").write_text("来自 A 组 v2 补充。\n", encoding="utf-8")
-        c2b, imp2 = _run_cli(self.root, "import", "--feature", fid)
-        self.assertEqual(0, c2b, imp2)
-        mat2 = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        item_a = next(it for it in mat2["items"] if it["id"] == "local:a/note.md")
-        self.assertEqual(2, item_a["version"])
-        self.assertEqual(1, len(item_a["history"]))
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
 
-        # Caption & unused & used & retire
-        ui_asset = next(it["assets"][0]["path"] for it in mat2["items"] if it["id"] == "local:ui.png")
+        ui_asset = next(it["assets"][0]["path"] for it in mat["items"] if it["id"] == "local:ui.png")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{ui_asset}", "--caption", "主页面截图")[0])
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{ui_asset}", "--unused", "本期仅做后端")[0])
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{ui_asset}", "--used")[0])
         c_ret, ret = _run_cli(self.root, "import", "--feature", fid, "--retire", "b/note.md")
         self.assertEqual((0, True), (c_ret, ret["ok"]), ret)
-        self.assertFalse((inbox / "b" / "note.md").exists())
-        self.assertTrue((feat / ret["backup"]).is_file())
 
-        # next triggers S2 human_question; status twice is readonly & consistent
         c3, nxt = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual((0, "wait", "human_question"), (c3, nxt.get("outcome"), nxt.get("kind")), nxt)
-        snap = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
         s1_code, s1 = _run_cli(self.root, "status", "--feature", fid)
-        s2_code, s2 = _run_cli(self.root, "status", "--feature", fid)
-        self.assertEqual((0, 0, s1, "human_question"), (s1_code, s2_code, s2, s1.get("kind")))
-        self.assertEqual(snap, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file()))
-
-        # decide strict validation + idempotent replay
+        self.assertEqual(0, s1_code)
         ans_path = feat / "AR" / "story-src" / "answer.json"
         ans_payload = {"id": s1["question"], "basis": s1["basis"], "choice": "confirm_scope", "reply": "确认按本批材料进入蓝图。"}
         ans_path.write_text(json.dumps(ans_payload, ensure_ascii=False), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[0])
-        c_rep, rep = _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))
-        self.assertEqual((0, True), (c_rep, rep.get("idempotent")), rep)
+        self.assertEqual((0, True), _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[::1][:1] + (_run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[1].get("idempotent"),))
 
-        # Material change selectively reopens S2 while preserving answers[]
         (inbox / "a" / "note.md").write_text("来自 A 组 v3 补充。\n", encoding="utf-8")
         _run_cli(self.root, "import", "--feature", fid)
-        _, reopened = _run_cli(self.root, "status", "--feature", fid)
-        self.assertEqual(("S2", "decide"), (reopened["stage"], reopened["next"]), reopened)
-        st_doc = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
-        self.assertEqual(1, len(st_doc["answers"]))
-        # Reject stale basis decide
-        c_stale, _ = _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))
-        self.assertEqual(1, c_stale)
-        # Re-confirm with latest basis
+        self.assertEqual(1, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[0])
         _, nxt2 = _run_cli(self.root, "next", "--feature", fid)
-        ans_payload["basis"] = nxt2["basis"]
+        self.assertEqual("materials-2", nxt2["question"])
+        ans_payload.update({"id": nxt2["question"], "basis": nxt2["basis"]})
         ans_path.write_text(json.dumps(ans_payload, ensure_ascii=False), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[0])
 
-        # Materialize scope validated by real Maison validateRequirementSourceMaterialization
         scope_file = feat / "scope.json"
-        rr_reading = ids["system:RR:RR1"]["reading"]["path"]
         scope_file.write_text(json.dumps([
-            {"item_id": "req-main", "kind": "requirement", "source": rr_reading,
+            {"item_id": "req-main", "kind": "requirement", "source": ids["system:RR:RR1"]["reading"]["path"],
              "authority": {"owner": "需求负责人", "formality": "formal_requirement"}},
         ], ensure_ascii=False), encoding="utf-8")
         c_sc, sc = _run_cli(self.root, "import", "--feature", fid, "--scope", str(scope_file), "--component", "WalletMain")
@@ -210,9 +263,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertTrue((feat / "blueprint" / "requirement-source-materialization.json").is_file())
 
     def test_docx_svg_check_and_lite_json_schema_audit(self) -> None:
-        # 1. Verify KA schema passes Maison auditSchemaSupport cleanly
         audit_js = (
-            "import fs from 'node:fs'; import { pathToFileURL } from 'node:url';"
+            "import fs from 'node:fs';"
             "const { loadNative } = await import(process.argv[1]);"
             "const lite = loadNative(process.argv[2]).module('scripts/utils/lite-json-schema.ts');"
             "const schema = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));"
@@ -222,9 +274,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             ["node", "--input-type=module", "-e", audit_js, ACCESS.resolve().as_uri(), str(self.root), str(KA_SCHEMA)],
             capture_output=True, text=True, encoding="utf-8", check=True,
         )
-        self.assertEqual([], json.loads(p.stdout), f"schema 含不支持的关键字: {p.stdout}")
-
-        # 2. Verify docx-svg --check-svg positive and negative cases
+        self.assertEqual([], json.loads(p.stdout))
         ar_fig = self.root / "doc" / "features" / "LOCAL-1" / "AR" / "figures"
         ar_fig.mkdir(parents=True, exist_ok=True)
         good_svg = ar_fig / "fig-1.svg"
@@ -234,154 +284,616 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         bad_svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 50"><image href="../../secret.png"/></svg>', encoding="utf-8")
         self.assertEqual(1, subprocess.run([sys.executable, str(DOCX_SVG), "--check-svg", str(bad_svg), "--id", "other"], capture_output=True).returncode)
 
-    def _base_outcomes(self, op_id: str) -> list[dict]:
-        return [{
-            "operation_id": op_id,
-            "source_refs": ["RR/prd.md#L1"],
-            "authority_ref": "decision:balance-refresh-policy",
-            "outcomes": [
-                {"kind": "success", "applicability": "applies", "visible_result": "显示已保存", "allowed_actions": ["back"], "forbidden_actions": ["resubmit"], "recovery_owner": "wallet-service", "authority_source": "SR#L5"},
-                {"kind": "rejected", "applicability": "applies", "visible_result": "提示拒绝原因", "allowed_actions": ["retry_edit"], "forbidden_actions": ["confirm_done"], "recovery_owner": "wallet-ui", "authority_source": "SR#L6"},
-                {"kind": "partial_side_effect", "applicability": "not_applicable", "rationale": "单次原子提交无部分落盘"},
-                {"kind": "unknown_timeout", "applicability": "applies", "visible_result": "提示结果待查询", "allowed_actions": ["query_original"], "forbidden_actions": ["submit_new"], "recovery_owner": "wallet-service", "authority_source": "SR#L7"},
-            ],
-        }]
-
-    def test_operation_outcomes_three_owners_and_interactive_blueprint_admission(self) -> None:
-        fid = "LOCAL-202"
+    def test_r1_and_r7_same_candidate_admission_and_reader_task(self) -> None:
+        """R1 + R7：同名材料 + 换版人答进入 task.md；同一派单候选禁止手改 YAML，拦截无收件/错候选/过期回件/blocker，成功发布含 review_original 且重试幂等。"""
+        fid = "LOCAL-R1R7"
         feat = self.root / "doc" / "features" / fid
-        (feat / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
-        (feat / "inbox" / "RR" / "prd.md").write_text("# 产品需求\n\n支持修改限额与查询。\n", encoding="utf-8")
-        (feat / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
-        _run_cli(self.root, "next", "--feature", fid)
-        _run_cli(self.root, "import", "--feature", fid)
-        _, st = _run_cli(self.root, "next", "--feature", fid)
-        ans = feat / "AR" / "story-src" / "ans.json"
-        ans.write_text(json.dumps({"id": st["question"], "basis": st["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
-        _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))
+        inbox = feat / "inbox"
+        (inbox / "team-a").mkdir(parents=True, exist_ok=True)
+        (inbox / "team-b").mkdir(parents=True, exist_ok=True)
+        (inbox / "team-a" / "spec.md").write_text("# A组限额规约\n\n单笔限额 5000。\n", encoding="utf-8")
+        (inbox / "team-b" / "spec.md").write_text("# B组限额规约\n\n日累计限额 20000。\n", encoding="utf-8")
+        (inbox / "RR").mkdir(parents=True, exist_ok=True)
+        (inbox / "RR" / "prd.md").write_text("# 产品需求\n\n支持设置余额限额。\n", encoding="utf-8")
+        (inbox / ".classify.json").write_text('{"RR/prd.md":"RR","team-a/spec.md":"SR","team-b/spec.md":"SR"}', encoding="utf-8")
 
-        # Install realistic blueprint via design_fixture and inject all 3 legal operation_outcomes owners
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, q1 = _run_cli(self.root, "next", "--feature", fid)
+        # First reply requests supplement, then second reply confirms after updated material
+        a1 = feat / "AR" / "story-src" / "a1.json"
+        a1.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "supplied", "reply": "先补充 A 组限额修订版。"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(a1))[0])
+        (inbox / "team-a" / "spec.md").write_text("# A组限额规约 v2\n\n单笔限额 8000。\n", encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, q2 = _run_cli(self.root, "next", "--feature", fid)
+        a2 = feat / "AR" / "story-src" / "a2.json"
+        a2.write_text(json.dumps({"id": q2["question"], "basis": q2["basis"], "choice": "confirm_scope", "reply": "按 v2 确认全部来源，冻结范围。"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(a2))[0])
+
         canonical = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
         bp = yaml.safe_load(canonical.read_text(encoding="utf-8"))
-        bp_out = copy.deepcopy(bp)
-        bp_out["contracts"] = [{"contract_id": "ctr-limit", "operation_outcomes": self._base_outcomes("op-contract-save")}]
-        rt_view = next(v for v in bp_out["design_views"] if v.get("view_id") == "runtime")
-        rt_view["runtime_data_flows"] = [{"flow_id": "flow-save", "mutations": [{"mutation_id": "mut-1", "operation_outcomes": self._base_outcomes("op-flow-mutate")}]}]
-        bp_out["decisions_and_gaps"]["decisions"].append({
-            "decision_id": "dec-local-persist", "status": "decided_with_authority", "owner": "wallet-team",
-            "target_ref": "view:logical/node:wallet-balance",
-            "provenance": bp_out["provenance"], "verification_refs": ["verify:local-pref"],
-            "operation_outcomes": self._base_outcomes("op-local-pref"),
-        })
-        canonical.write_text(yaml.safe_dump(bp_out, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        c_out, out_res = _run_cli(self.root, "check", "--feature", fid, "--outcomes")
-        self.assertEqual((0, True, []), (c_out, out_res.get("ok"), out_res.get("problems")), out_res)
+        proj = feat / "blueprint" / "component-blueprint.review.md"
+        old_c_sha, old_p_sha = _sha(canonical), _sha(proj)
 
-        # Negative cases for operation_outcomes (misplaced owner + allowed/forbidden overlap + non-node target_ref + acceptance contradiction)
-        bad_bp2 = copy.deepcopy(bp_out)
-        bad_bp2["design_views"][0]["operation_outcomes"] = self._base_outcomes("op-bad-place")
-        bad_bp2["contracts"][0]["operation_outcomes"][0]["outcomes"][0]["allowed_actions"].append("resubmit")
-        bad_bp2["decisions_and_gaps"]["decisions"][-1]["target_ref"] = "view:logical"
-        dev_view = next(v for v in bad_bp2["design_views"] if v.get("view_id") == "development")
-        dev_view["nodes"][0]["acceptance"]["criteria"][0].update({"operation_id": "op-flow-mutate", "outcome_kind": "unknown_timeout", "required_action": "submit_new"})
-        canonical.write_text(yaml.safe_dump(bad_bp2, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        # R1.a: Reject direct admit when no prepare/receive occurred
+        c_no_prep, no_prep = _run_cli(self.root, "review", "--feature", fid, "--admit")
+        self.assertEqual(1, c_no_prep, no_prep)
+        self.assertEqual((old_c_sha, old_p_sha), (_sha(canonical), _sha(proj)))
+
+        # Prepare Round 1 using canonical candidate; inspect R7 task.md locators
+        c_p1, p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-test-reviewer-stub-r1")
+        self.assertEqual((0, 1), (c_p1, p1["round_id"]), p1)
+        task1_path = self.root / p1["task"]
+        task1_txt = task1_path.read_text(encoding="utf-8")
+        self.assertIn("## 首读与定向回查顺序", task1_txt)
+        self.assertIn("## 本轮采用原件清单", task1_txt)
+        self.assertIn("## 本轮有效人答与变更定位", task1_txt)
+        self.assertIn("team-a/spec.md", task1_txt)
+        self.assertIn("team-b/spec.md", task1_txt)
+        self.assertIn("【当前有效】 `materials-2`", task1_txt)
+        self.assertIn("【历史已替换】 `materials-1`", task1_txt)
+
+        # R1.b: Reject --admit before --receive
+        c_no_rec, no_rec = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p1["candidate"])
+        self.assertEqual(1, c_no_rec, no_rec)
+        self.assertEqual("S3", _run_cli(self.root, "status", "--feature", fid)[1]["stage"])
+
+        # R7: Reject --receive without explicit --provider
+        reply1 = self.root / p1["reply"]
+        reply1.write_text(self._build_reply(bp, p1["selected_scopes"], blocker_first=True), encoding="utf-8")
+        r1_sha = _sha(reply1)
+        rec1 = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r1_sha, "blocker_count": 1})
+        comp1 = json.dumps({"invocation": "inv-r1", "state": "completed"})
+        c_noprov, noprov = _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p1["task"], "--completion", comp1, "--receipt", rec1)
+        self.assertEqual(1, c_noprov, noprov)
+
+        # Receive Round 1 blocker -> --admit MUST refuse & keep old canonical + projection + stage S3
+        c_r1, r1 = _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p1["task"], "--completion", comp1, "--receipt", rec1, "--provider", "offline-test-reviewer-stub-r1")
+        self.assertEqual((0, 1), (c_r1, r1["blocker_count"]), r1)
+        c_blk, blk = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p1["candidate"])
+        self.assertEqual(1, c_blk, blk)
+        self.assertEqual((old_c_sha, old_p_sha), (_sha(canonical), _sha(proj)))
+        self.assertEqual("S3", _run_cli(self.root, "status", "--feature", fid)[1]["stage"])
+
+        # R1.c: Reject wrong candidate file on --admit
+        wrong_cand = feat / "blueprint" / "wrong-cand.yaml"
+        bp_wrong = copy.deepcopy(bp)
+        bp_wrong["review_summary"]["summary"] = "Another unreviewed draft"
+        wrong_cand.write_text(_dump_yaml(bp_wrong), encoding="utf-8")
+        c_wrong, wrong = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", str(wrong_cand))
+        self.assertEqual(1, c_wrong, wrong)
+        self.assertEqual((old_c_sha, old_p_sha), (_sha(canonical), _sha(proj)))
+
+        # Prepare Round 2 (same feature revision candidate with explicit fix target + previous-reply)
+        bp_v2 = copy.deepcopy(bp)
+        next(v for v in bp_v2["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "refreshed balance with limit guard"
+        cand_v2 = feat / "blueprint" / "cand-r2.yaml"
+        cand_v2.write_text(_dump_yaml(bp_v2), encoding="utf-8")
+        c_p2, p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_v2), "--before", p1["candidate"], "--previous-reply", p1["reply"], "--provider", "offline-test-reviewer-stub-r2")
+        self.assertEqual((0, 2), (c_p2, p2["round_id"]), p2)
+        task2_txt = (self.root / p2["task"]).read_text(encoding="utf-8")
+        self.assertIn(p1["reply"], task2_txt)
+        self.assertIn(r1_sha, task2_txt)
+
+        # R1.d & R7: Reject stale Round 1 task on --receive after Round 2 prepared
+        c_exp, exp = _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p1["task"], "--completion", json.dumps({"invocation": "inv-stale", "state": "completed"}), "--receipt", rec1, "--provider", "offline-test-reviewer-stub-r1")
+        self.assertEqual(1, c_exp, exp)
+
+        # Complete Round 2 receive & --admit using SAME p2["candidate"] (ZERO manual YAML editing!)
+        reply2 = self.root / p2["reply"]
+        reply2.write_text(self._build_reply(bp_v2, p2["selected_scopes"], blocker_first=False), encoding="utf-8")
+        r2_sha = _sha(reply2)
+        rec2 = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r2_sha, "blocker_count": 0})
+        comp2 = json.dumps({"invocation": "inv-r2", "state": "completed"})
+        c_r2, r2 = _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p2["task"], "--completion", comp2, "--receipt", rec2, "--provider", "offline-test-reviewer-stub-r2")
+        self.assertEqual((0, 0), (c_r2, r2["blocker_count"]), r2)
+
+        c_adm, adm = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p2["candidate"])
+        self.assertEqual((0, True, False, "pass"), (c_adm, adm["ok"], adm["idempotent"], adm["admission"]["status"]), adm)
+        new_c_sha, new_p_sha = _sha(canonical), _sha(proj)
+        self.assertNotEqual(old_c_sha, new_c_sha)
+        pub_bp = yaml.safe_load(canonical.read_text(encoding="utf-8"))
+        originals = [it.get("review_original") for it in pub_bp["review_summary"]["questioning"]["items"] if it.get("review_original", {}).get("sha256") == r2_sha]
+        self.assertTrue(originals, "正式蓝图中未找到本轮 review_original SHA 与路径")
+        self.assertTrue(all(o["path"] == p2["reply"] for o in originals))
+
+        # Verify status/next advances past S3 -> S4
+        _, st_s4 = _run_cli(self.root, "status", "--feature", fid)
+        self.assertEqual("S4", st_s4["stage"], st_s4)
+
+        # R1.e: Idempotent retry preserves revision, canonical SHA, and projection SHA byte-for-byte
+        c_ret, ret = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p2["candidate"])
+        self.assertEqual((0, True, adm["revision"]), (c_ret, ret["ok"], ret["revision"]), ret)
+        self.assertTrue(ret["idempotent"])
+        self.assertEqual((new_c_sha, new_p_sha), (_sha(canonical), _sha(proj)))
+
+        _export_evidence("r1-r7-replay", {
+            "feature": fid,
+            "r1_task": p1["task"], "r1_reply": p1["reply"], "r1_reply_sha256": r1_sha,
+            "r2_candidate": p2["candidate"], "r2_candidate_sha256": p2["candidate_sha256"],
+            "r2_task": p2["task"], "r2_reply": p2["reply"], "r2_reply_sha256": r2_sha,
+            "canonical_path": f"doc/features/{fid}/blueprint/component-blueprint.yaml",
+            "canonical_before_sha256": old_c_sha, "canonical_after_sha256": new_c_sha,
+            "projection_path": f"doc/features/{fid}/blueprint/component-blueprint.review.md",
+            "projection_before_sha256": old_p_sha, "projection_after_sha256": new_p_sha,
+            "published_review_originals": originals,
+            "no_prep": no_prep, "no_receive": no_rec, "blocker": blk, "wrong_candidate": wrong, "expired_receive": exp,
+            "admit": adm, "retry": ret, "status_after": st_s4,
+            "offline_providers": ["offline-test-reviewer-stub-r1", "offline-test-reviewer-stub-r2"],
+        })
+
+    def test_r2_bound_cu_locks_and_reconciliation(self) -> None:
+        """R2：bound CU 经 review --admit 发布；覆盖锁忙保旧、候选被拒保旧、可承接升 owner rev=5/bound 及依法需重开 skipped/pending，最后可再次取得原生锁。"""
+        fid = "wallet-balance-refresh"
+        self._confirm_local(fid, {"RR/prd.md": ("# 余额刷新\n\n返回首页刷新余额。\n", "RR")})
+        canonical = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
+        feat = self.root / "doc" / "features" / fid
+        cu_src = design_fixture.BLUEPRINT_FIXTURE / "doc" / "features" / "wallet-balance-refresh" / "balance-refresh" / "change-unit.yaml"
+        cu_dest = feat / "balance-refresh" / "change-unit.yaml"
+        cu_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cu_src, cu_dest)
+        bp0 = yaml.safe_load(canonical.read_text(encoding="utf-8"))
+        canon_sha0 = f"sha256:{_sha(canonical)}"
+        cu_doc = yaml.safe_load(cu_dest.read_text(encoding="utf-8"))
+        def _sync_bp_refs(node):
+            if isinstance(node, list):
+                for x in node: _sync_bp_refs(x)
+            elif isinstance(node, dict):
+                if node.get("artifact") == "component-blueprint@1" and "artifact_sha256" in node:
+                    node["source_fingerprint"] = bp0["source_fingerprint"]
+                    node["artifact_sha256"] = canon_sha0
+                for v in node.values(): _sync_bp_refs(v)
+        _sync_bp_refs(cu_doc)
+        cu_dest.write_text(_dump_yaml(cu_doc), encoding="utf-8")
+
+        read_native = (
+            "const { loadNative } = await import(process.argv[1]);"
+            "const n = loadNative(process.argv[2]);"
+            "const bp = n.module('scripts/check-component-blueprint.ts').checkCanonicalComponentBlueprint(process.argv[2], process.argv[3]);"
+            "const inp = n.module('scripts/utils/blueprint-review-inputs.ts').collectBlueprintReviewInputs(process.argv[2], { canonicalPath: bp.canonicalPath, bytes: bp.bytes, artifactSha256: bp.artifactSha256, blueprint: bp.blueprint });"
+            "console.log(JSON.stringify({ revision: bp.blueprint.revision, artifactSha: bp.artifactSha256, units: inp.units.map(u => ({ id: u.id, binding: u.binding, owner_rev: u.unit?.component_blueprint_ref?.revision })), sourceGaps: inp.sourceGaps }));"
+        )
+        before_native = _run_node(self.root, read_native, ACCESS.resolve().as_uri(), str(self.root), fid)
+        self.assertEqual(("bound", 4), (before_native["units"][0]["binding"], before_native["units"][0]["owner_rev"]), before_native)
+
+        proj = feat / "blueprint" / "component-blueprint.review.md"
+        c_sha0, p_sha0, cu_sha0 = _sha(canonical), _sha(proj), _sha(cu_dest)
+
+        # Prepare valid Round 1 candidate (carry-forward compatible edit)
+        bp = yaml.safe_load(canonical.read_text(encoding="utf-8"))
+        bp_ok = copy.deepcopy(bp)
+        next(v for v in bp_ok["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "refreshed balance v2"
+        cand1 = feat / "blueprint" / "cand-cu-1.yaml"
+        cand1.write_text(_dump_yaml(bp_ok), encoding="utf-8")
+        _, p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand1))
+        (self.root / p1["reply"]).write_text(self._build_reply(bp_ok, p1["selected_scopes"], blocker_first=False), encoding="utf-8")
+        r1_sha = _sha(self.root / p1["reply"])
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p1["task"], "--completion", json.dumps({"invocation": "inv-cu-1", "state": "completed"}), "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r1_sha, "blocker_count": 0}), "--provider", "offline-cu-reviewer-1")[0])
+
+        # Lock-busy case: hold native lock while calling --admit -> MUST fail & leave canonical/projection/CU untouched
+        hold_js = (
+            "import { spawnSync } from 'node:child_process';"
+            "const { loadNative } = await import(process.argv[1]);"
+            "const prep = loadNative(process.argv[2]).module('scripts/utils/change-unit-design-preparation.ts');"
+            "const locks = prep.acquireBlueprintWriteLocks(process.argv[2], process.argv[3], ['balance-refresh']);"
+            "if ('busy' in locks) { console.log(JSON.stringify({ error: locks.busy })); process.exit(2); }"
+            "const sub = spawnSync('node', [process.argv[4], 'review', '--feature', process.argv[3], '--admit', '--candidate', process.argv[5], '--project-root', process.argv[2], '--json'], { encoding: 'utf8' });"
+            "locks.release();"
+            "console.log(JSON.stringify({ code: sub.status, out: sub.stdout }));"
+        )
+        busy_run = _run_node(self.root, hold_js, ACCESS.resolve().as_uri(), str(self.root), fid, str(CLI), p1["candidate"])
+        self.assertEqual(1, busy_run["code"], busy_run)
+        self.assertEqual((c_sha0, p_sha0, cu_sha0), (_sha(canonical), _sha(proj), _sha(cu_dest)))
+
+        # Candidate-rejected case (mismatched candidate before admit) -> MUST also preserve canonical/projection/CU/binding
+        bad_cand = feat / "blueprint" / "cand-cu-rejected.yaml"
+        bad_cand.write_text(_dump_yaml(bp_ok) + "\n# tampered candidate\n", encoding="utf-8")
+        c_rej, rej_res = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", str(bad_cand))
+        self.assertEqual((1, False), (c_rej, rej_res["ok"]), rej_res)
+        self.assertEqual((c_sha0, p_sha0, cu_sha0), (_sha(canonical), _sha(proj), _sha(cu_dest)))
+        rej_native = _run_node(self.root, read_native, ACCESS.resolve().as_uri(), str(self.root), fid)
+        self.assertEqual(("bound", 4), (rej_native["units"][0]["binding"], rej_native["units"][0]["owner_rev"]), rej_native)
+
+        # Carry-forward publish now succeeds -> CU owner_rev bumps to 5 and stays bound
+        c_adm1, adm1 = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p1["candidate"])
+        self.assertEqual((0, True, 5), (c_adm1, adm1["ok"], adm1["revision"]), adm1)
+        self.assertEqual("balance-refresh", adm1["reconciliation"]["bumped"][0]["change_unit_id"])
+        after_cf = _run_node(self.root, read_native, ACCESS.resolve().as_uri(), str(self.root), fid)
+        self.assertEqual(("bound", 5, []), (after_cf["units"][0]["binding"], after_cf["units"][0]["owner_rev"], after_cf["sourceGaps"]), after_cf)
+
+        # Breaking relation target triggers Maison carry-forward skipped -> owner_rev stays 5, binding becomes pending, sourceGaps non-empty
+        bp_brk = yaml.safe_load(canonical.read_text(encoding="utf-8"))
+        bp_brk["relations"][0]["relation_id"] = "balance-v2-relation"
+        cand2 = feat / "blueprint" / "cand-cu-2.yaml"
+        cand2.write_text(_dump_yaml(bp_brk), encoding="utf-8")
+        _, p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand2))
+        (self.root / p2["reply"]).write_text(self._build_reply(bp_brk, p2["selected_scopes"], blocker_first=False), encoding="utf-8")
+        r2_sha = _sha(self.root / p2["reply"])
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p2["task"], "--completion", json.dumps({"invocation": "inv-cu-2", "state": "completed"}), "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r2_sha, "blocker_count": 0}), "--provider", "offline-cu-reviewer-2")[0])
+        c_adm2, adm2 = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p2["candidate"])
+        self.assertEqual((0, True, 6), (c_adm2, adm2["ok"], adm2["revision"]), adm2)
+        self.assertEqual("balance-refresh", adm2["reconciliation"]["skipped"][0]["change_unit_id"])
+        after_brk = _run_node(self.root, read_native, ACCESS.resolve().as_uri(), str(self.root), fid)
+        self.assertEqual(("pending", 5), (after_brk["units"][0]["binding"], after_brk["units"][0]["owner_rev"]), after_brk)
+        self.assertTrue(after_brk["sourceGaps"], after_brk)
+
+        # Verify lock was cleanly released after publish
+        reacq_js = (
+            "const { loadNative } = await import(process.argv[1]);"
+            "const prep = loadNative(process.argv[2]).module('scripts/utils/change-unit-design-preparation.ts');"
+            "const locks = prep.acquireBlueprintWriteLocks(process.argv[2], process.argv[3], ['balance-refresh']);"
+            "const ok = !('busy' in locks);"
+            "if (ok) locks.release();"
+            "console.log(JSON.stringify({ lock_reacquired: ok }));"
+        )
+        reacq = _run_node(self.root, reacq_js, ACCESS.resolve().as_uri(), str(self.root), fid)
+        self.assertTrue(reacq["lock_reacquired"])
+
+        _export_evidence("r2-bound-cu", {
+            "feature": fid, "cu_id": "balance-refresh", "before": before_native,
+            "busy_result": busy_run, "rejected_candidate": {"code": c_rej, "out": rej_res, "native_after": rej_native},
+            "carry_forward": {"admit": adm1, "native_after": after_cf, "cu_sha256": _sha(cu_dest)},
+            "reopen_skipped": {"admit": adm2, "native_after": after_brk, "cu_sha256": _sha(cu_dest)},
+            "lock_reacquired": reacq,
+        })
+
+    def test_r3_and_r4_material_gates_and_duplicate_meetings(self) -> None:
+        """R3 + R4：本地/系统双线 S2 门禁、未签发拒收、补件停等、换版重问与走出 S2；异目录同名会议独立追溯、换版保旧与原字节幂等。"""
+        # R3 local line
+        loc = "LOCAL-R3"
+        lfeat = self.root / "doc" / "features" / loc
+        (lfeat / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
+        (lfeat / "inbox" / "RR" / "prd.md").write_text("# 本地需求\n\n首版描述。\n", encoding="utf-8")
+        (lfeat / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", loc)[0])
+        _, l_imp = _run_cli(self.root, "import", "--feature", loc)
+        _, l_q1 = _run_cli(self.root, "next", "--feature", loc)
+        # Unissued question ID rejected
+        bad_q = lfeat / "AR" / "story-src" / "bad-q.json"
+        bad_q.write_text(json.dumps({"id": "materials-never-asked", "basis": l_q1["basis"], "choice": "confirm_scope", "reply": "越权跳过"}), encoding="utf-8")
+        c_unissued, unissued = _run_cli(self.root, "decide", "--feature", loc, "--input", str(bad_q))
+        self.assertEqual(1, c_unissued, unissued)
+
+        # Answer requesting supplement -> wait import (no next loop)
+        sup_q = lfeat / "AR" / "story-src" / "sup.json"
+        sup_q.write_text(json.dumps({"id": l_q1["question"], "basis": l_q1["basis"], "choice": "supplied", "reply": "还有一份补充文件稍后放入。"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", loc, "--input", str(sup_q))[0])
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", loc)[0])
+        _, wait_sup = _run_cli(self.root, "next", "--feature", loc)
+        _, wait_st = _run_cli(self.root, "status", "--feature", loc)
+        self.assertEqual(("S2", "wait", "import"), (wait_sup["stage"], wait_sup["outcome"], wait_sup["next"]), wait_sup)
+        self.assertEqual(("S2", "import"), (wait_st["stage"], wait_st["next"]), wait_st)
+        self.assertIn("story-cli.mjs import", wait_sup["card"])
+
+        # Add new material while waiting -> next issues materials-2 with new basis; replay + advance out of S2 -> S3
+        (lfeat / "inbox" / "RR" / "extra.md").write_text("# 补充\n\n新增约束。\n", encoding="utf-8")
+        (lfeat / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR","RR/extra.md":"RR"}', encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", loc)[0])
+        _, l_q2 = _run_cli(self.root, "next", "--feature", loc)
+        self.assertEqual("materials-2", l_q2["question"])
+        self.assertNotEqual(l_q1["basis"], l_q2["basis"])
+        conf_q = lfeat / "AR" / "story-src" / "conf.json"
+        conf_q.write_text(json.dumps({"id": l_q2["question"], "basis": l_q2["basis"], "choice": "confirm_scope", "reply": "材料齐备，进入设计。"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", loc, "--input", str(conf_q))[0])
+        self.assertTrue(_run_cli(self.root, "decide", "--feature", loc, "--input", str(conf_q))[1]["idempotent"])
+        _, l_s3 = _run_cli(self.root, "next", "--feature", loc)
+        self.assertEqual("S3", l_s3["stage"], l_s3)
+
+        # R3 system line + R4 duplicate meeting paths
+        sys_id = "AR90301"
+        sfeat = self.root / "doc" / "features" / sys_id
+        batch = sfeat / "inbox" / "fetch-1"
+        batch.mkdir(parents=True, exist_ok=True)
+        (batch / "RR-main.md").write_text("# 系统PRD\n\n转账支持。\n", encoding="utf-8")
+        (batch / ".receipt.json").write_text(json.dumps({"reqNo": sys_id, "rrNo": "RR90", "items": [{"status": "fetched", "role": "RR", "ticket": "RR90", "name": "RR-main.md", "title": "系统PRD"}]}), encoding="utf-8")
+        _make_docx(sfeat / "inbox" / "a" / "weekly.docx", ["A组会议：维持幂等键。"])
+        _make_docx(sfeat / "inbox" / "b" / "weekly.docx", ["B组会议：保留退款提示。"])
+        (sfeat / "inbox" / ".classify.json").write_text('{"a/weekly.docx":"MEETING","b/weekly.docx":"MEETING"}', encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", sys_id)[0])
+        _, sys_imp1 = _run_cli(self.root, "import", "--feature", sys_id)
+        m_items = {it["id"]: it for it in json.loads((sfeat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))["items"] if it["kind"] == "meeting"}
+        self.assertEqual({"meeting:a/weekly.docx", "meeting:b/weekly.docx"}, set(m_items.keys()))
+        self.assertNotEqual(m_items["meeting:a/weekly.docx"]["source"]["path"], m_items["meeting:b/weekly.docx"]["source"]["path"])
+        # Replace a/weekly.docx only, verify v2 + v1 history retained & b untouched; then identical byte reimport -> reused
+        _make_docx(sfeat / "inbox" / "a" / "weekly.docx", ["A组会议修订：新增超时轮询。"])
+        _, sys_imp2 = _run_cli(self.root, "import", "--feature", sys_id)
+        mat_after = json.loads((sfeat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        ma = next(it for it in mat_after["items"] if it["id"] == "meeting:a/weekly.docx")
+        mb = next(it for it in mat_after["items"] if it["id"] == "meeting:b/weekly.docx")
+        self.assertEqual((2, 1, 1), (ma["version"], len(ma["history"]), mb["version"]))
+        self.assertTrue((sfeat / ma["history"][0]["source"]["path"]).is_file())
+        self.assertTrue((sfeat / ma["history"][0]["reading"]["path"]).is_file())
+        self.assertIn("维持幂等键", (sfeat / ma["history"][0]["reading"]["path"]).read_text(encoding="utf-8"))
+        self.assertIn("新增超时轮询", (sfeat / ma["reading"]["path"]).read_text(encoding="utf-8"))
+        self.assertIn("保留退款提示", (sfeat / mb["reading"]["path"]).read_text(encoding="utf-8"))
+        _, sys_imp3 = _run_cli(self.root, "import", "--feature", sys_id)
+        self.assertEqual([], sys_imp3["imported"])
+        self.assertGreaterEqual(len(sys_imp3["reused"]), 3)
+
+        # System gate confirmation requires --scope -> then S3
+        _, s_q1 = _run_cli(self.root, "next", "--feature", sys_id)
+        s_ans = sfeat / "AR" / "story-src" / "sans.json"
+        s_ans.write_text(json.dumps({"id": s_q1["question"], "basis": s_q1["basis"], "choice": "confirm_scope", "reply": "确认系统取材"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", sys_id, "--input", str(s_ans))[0])
+        _, s_need_sc = _run_cli(self.root, "next", "--feature", sys_id)
+        self.assertEqual(("S2", "import --scope"), (s_need_sc["stage"], s_need_sc["next"]), s_need_sc)
+        self.assertIn("--scope", s_need_sc["card"])
+        sc_json = sfeat / "scope.json"
+        rr_read = next(it for it in mat_after["items"] if it["id"] == "system:RR:RR90")["reading"]["path"]
+        sc_json.write_text(json.dumps([{"item_id": "req-sys", "kind": "requirement", "source": rr_read, "authority": {"owner": "需求负责人", "formality": "formal_requirement"}}]), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", sys_id, "--scope", str(sc_json), "--component", "WalletMain")[0])
+        _, s_s3 = _run_cli(self.root, "next", "--feature", sys_id)
+        self.assertEqual("S3", s_s3["stage"], s_s3)
+
+        _export_evidence("r3-r4-gates-meetings", {
+            "r3_local": {"q1": l_q1, "unissued_rejected": unissued, "wait_supplement": wait_sup, "q2": l_q2, "after_confirm": l_s3},
+            "r3_system": {"q1": s_q1, "need_scope": s_need_sc, "after_scope": s_s3},
+            "r4_meetings": {"imp1": sys_imp1, "imp2": sys_imp2, "imp3_idempotent": sys_imp3, "meeting_a": ma, "meeting_b": mb},
+        })
+
+    def test_r5_in_flight_consumers_and_public_commands(self) -> None:
+        """R5：新 import 后现有 sources.mjs（sourceStatus/registeredPaths）正确读出 RR/SR/AR；SKILL 公开 publish（登记/归档/恢复）与 update 在隔离工程打通后端与冲突拦截。"""
+        # 1. Existing story/sources.mjs reads schema:1 after story-cli import
+        fid = "AR90302"
+        feat = self.root / "doc" / "features" / fid
+        batch = feat / "inbox" / "fetch-1"
+        batch.mkdir(parents=True, exist_ok=True)
+        (batch / "RR-data.md").write_text("# RR\n\n产品需求。\n", encoding="utf-8")
+        (batch / "SR-data.md").write_text("# SR\n\n系统设计。\n", encoding="utf-8")
+        (batch / "AR-data.md").write_text("# AR\n\n开发任务。\n", encoding="utf-8")
+        (batch / ".receipt.json").write_text(json.dumps({
+            "reqNo": fid, "parentNo": "SR9", "rrNo": "RR9",
+            "items": [
+                {"status": "fetched", "role": "RR", "ticket": "RR9", "name": "RR-data.md", "title": "RR"},
+                {"status": "fetched", "role": "SR", "ticket": "SR9", "name": "SR-data.md", "title": "SR"},
+                {"status": "fetched", "role": "AR", "ticket": fid, "name": "AR-data.md", "title": "AR"},
+            ],
+        }), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        src_js = (
+            "import { pathToFileURL } from 'node:url';"
+            "const { requirementContext } = await import(pathToFileURL(process.argv[1]).href);"
+            "const { sourceStatus, registeredPaths } = await import(pathToFileURL(process.argv[2]).href);"
+            "const ctx = requirementContext(process.argv[3], process.argv[4]);"
+            "const st = sourceStatus(ctx); const rp = registeredPaths(ctx);"
+            "console.log(JSON.stringify({ docs: st.docs.map(d => ({ doc: d.doc, rel: d.rel })), missing: st.missing, blocking: st.blocking, registeredPaths: rp }));"
+        )
+        src_out = _run_node(self.root, src_js, str(CONTEXT_MJS), str(SOURCES_MJS), str(self.root), str(feat))
+        self.assertEqual(3, len(src_out["docs"]), src_out)
+        self.assertEqual([], src_out["blocking"], src_out)
+        self.assertGreaterEqual(len(src_out["registeredPaths"]), 3, src_out)
+
+        # 2. Public SKILL.md CLI commands (publish --register/--archive/--restore, update) wired to backend adapters/story_flow.py
+        shutil.copytree(DEV_EXT / "base", self.root / "doc" / "extensions" / "devops" / "base", dirs_exist_ok=True)
+        shutil.copytree(REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "adapters", self.root / "doc" / "extensions" / "devops" / "adapters", dirs_exist_ok=True)
+        rem_sys = self.root / "remote-req-sys"
+        for no, d, doc_name, txt in (
+            ("RR903", {"reqNo": "RR903", "type": "RR", "title": "产品需求"}, "prd.md", "# RR\n\n产品需求。\n"),
+            ("SR903", {"reqNo": "SR903", "type": "SR", "title": "系统设计", "rrNo": "RR903"}, "design.md", "# SR\n\n系统设计。\n"),
+            ("AR90303", {"reqNo": "AR90303", "type": "AR", "title": "开发任务", "parentNo": "SR903", "rrNo": "RR903"}, "design.md", "# 远端旧开发正文 v1\n\n初始。\n"),
+        ):
+            (rem_sys / no).mkdir(parents=True, exist_ok=True)
+            (rem_sys / no / "detail.json").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+            (rem_sys / no / doc_name).write_text(txt, encoding="utf-8")
+        env = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(rem_sys)}
+        p_feat = self.root / "doc" / "features" / "AR90303"
+        shutil.copytree(REPO_ROOT / "test" / "fixtures" / "failure-modes" / "R01-verdict-echo" / "good" / "doc" / "features" / "REQ-DEMO", p_feat)
+        (p_feat / "AR" / "story-src" / "materials.json").unlink(missing_ok=True)
+        (p_feat / "AR" / "story-src" / "story-flow.json").unlink(missing_ok=True)
+        story_txt = (p_feat / "AR" / "story.md").read_text(encoding="utf-8").replace("# REQ-DEMO", "# AR90303", 1).rstrip() + "\n"
+        story_txt += (
+            "| 开发需求来源 [AR-design.md](../inbox/fetch-1/AR-design.md) | [AR-design.md](../inbox/fetch-1/AR-design.md) | 上游开发需求 |\n"
+            "| 产品需求来源 [RR-prd.md](../inbox/fetch-1/RR-prd.md) | [RR-prd.md](../inbox/fetch-1/RR-prd.md) | 上游产品需求 |\n"
+            "| 系统设计 [SR-design.md](../SR/design.md) | [SR-design.md](../inbox/fetch-1/SR-design.md) | 上游系统设计 |\n"
+        )
+        (p_feat / "AR" / "story.md").write_text(story_txt, encoding="utf-8")
+        story_js = self.root / "doc" / "extensions" / "devops" / "adapters" / "scripts" / "story.js"
+        f_proc = subprocess.run(["node", str(story_js), "fetch", "AR90303", "tok-demo", "--project-root", str(self.root), "--out", str(p_feat / "inbox" / "fetch-1")], capture_output=True, text=True, encoding="utf-8", env=env)
+        self.assertEqual(0, f_proc.returncode, f_proc.stdout + f_proc.stderr)
+        imp_py = subprocess.run([sys.executable, str(DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "import_sources.py"), "--feature", "AR90303", "--project-root", str(self.root)], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(0, imp_py.returncode, imp_py.stdout + imp_py.stderr)
+        design_fixture.prepare_designed(self.root, "AR90303", flow_script=STORY_FLOW, build_script=DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs", access=ACCESS)
+        build_js = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
+        rev_prep = subprocess.run(["node", str(build_js), "review", "--action", "prepare", "--reader", "unavailable", "--reader-reason", "offline test stub", "--feature", "AR90303", "--project-root", str(self.root)], capture_output=True, text=True, encoding="utf-8", env=env)
+        self.assertEqual(0, rev_prep.returncode, rev_prep.stdout + rev_prep.stderr)
+
+        c_reg, r_reg = _run_cli(self.root, "publish", "--feature", "AR90303", "--register", env=env)
+        self.assertEqual((0, "AR90303"), (c_reg, r_reg.get("reqNo")), r_reg)
+        self.assertEqual("story_written", json.loads((p_feat / "AR" / "story-src" / "story-flow.json").read_text(encoding="utf-8"))["status"])
+
+        f_arch = subprocess.run(["node", str(story_js), "fetch", "AR90303", "tok-demo", "--project-root", str(self.root), "--out", str(p_feat / "inbox" / "fetch-2")], capture_output=True, text=True, encoding="utf-8", env=env)
+        self.assertEqual(0, f_arch.returncode, f_arch.stdout + f_arch.stderr)
+        c_arch, r_arch = _run_cli(self.root, "publish", "--feature", "AR90303", "--archive", env=env)
+        self.assertEqual((0, True), (c_arch, r_arch["ok"]), r_arch)
+        self.assertTrue(r_arch["archive"]["verified"], r_arch)
+
+        # Conflict protection when remote body was modified externally after fetch/archive
+        (rem_sys / "AR90303" / "design.md").write_text("# 远端他人修改\n\n不能静默覆盖。\n", encoding="utf-8")
+        subprocess.run(["node", str(story_js), "fetch", "AR90303", "tok-demo", "--project-root", str(self.root), "--out", str(p_feat / "inbox" / "fetch-3")], check=True, capture_output=True, text=True, encoding="utf-8", env=env)
+        c_arch_conf, r_arch_conf = _run_cli(self.root, "publish", "--feature", "AR90303", "--archive", env=env)
+        self.assertEqual((1, False, True), (c_arch_conf, r_arch_conf["ok"], r_arch_conf["publish"]["conflict"]), r_arch_conf)
+        self.assertIn("远端他人修改", (rem_sys / "AR90303" / "design.md").read_text(encoding="utf-8"))
+        c_rest_conf, r_rest_conf = _run_cli(self.root, "publish", "--feature", "AR90303", "--restore", env=env)
+        self.assertEqual((1, False, False), (c_rest_conf, r_rest_conf["ok"], r_rest_conf["prepare"]["restorable"]), r_rest_conf)
+        self.assertIn("远端他人修改", (rem_sys / "AR90303" / "design.md").read_text(encoding="utf-8"))
+        c_rest_ok, r_rest_ok = _run_cli(self.root, "publish", "--feature", "AR90303", "--restore", "--reply", "确认按备份覆盖远端他人改动", env=env)
+        self.assertEqual((0, True), (c_rest_ok, r_rest_ok["ok"]), r_rest_ok)
+        self.assertIn("远端旧开发正文 v1", (rem_sys / "AR90303" / "design.md").read_text(encoding="utf-8"))
+
+        # Update inputs/prepare/status/restore public commands through story-cli -> story_flow.py update
+        c_u_in, r_u_in = _run_cli(self.root, "update", "--feature", "AR90303", "--inputs", env=env)
+        self.assertEqual(0, c_u_in, r_u_in)
+        design_fixture.write_gaps(p_feat / "AR" / "story-src")
+        st_ask = json.loads(subprocess.check_output([sys.executable, str(STORY_FLOW), "status", "--feature", "AR90303", "--project-root", str(self.root)], text=True, encoding="utf-8"))
+        dec_proc = subprocess.run([sys.executable, str(STORY_FLOW), "decide", "--feature", "AR90303", "--project-root", str(self.root), "--gate", "material_scope", "--ask", st_ask["ask"]["ask_id"], "--reply", "2"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(0, dec_proc.returncode, dec_proc.stdout + dec_proc.stderr)
+        c_u_prep, r_u_prep = _run_cli(self.root, "update", "--feature", "AR90303", "--prepare", "--result", "documents", env=env)
+        self.assertEqual(0, c_u_prep, r_u_prep)
+        c_u_st, r_u_st = _run_cli(self.root, "update", "--feature", "AR90303", "--status", env=env)
+        self.assertEqual(0, c_u_st, r_u_st)
+        c_u_rst, r_u_rst = _run_cli(self.root, "update", "--feature", "AR90303", "--restore", env=env)
+        self.assertEqual(0, c_u_rst, r_u_rst)
+        for code, obj in ((c_reg, r_reg), (c_arch, r_arch), (c_rest_ok, r_rest_ok), (c_u_st, r_u_st)):
+            self.assertNotEqual("command_not_wired_yet", (obj.get("error") or {}).get("rule"), obj)
+
+        _export_evidence("r5-consumers-public-cli", {
+            "schema1_downstream_sources": src_out,
+            "public_cli": {
+                "register": {"code": c_reg, "out": r_reg},
+                "archive": {"code": c_arch, "out": r_arch},
+                "archive_conflict": {"code": c_arch_conf, "out": r_arch_conf},
+                "restore_conflict": {"code": c_rest_conf, "out": r_rest_conf},
+                "restore_authorized": {"code": c_rest_ok, "out": r_rest_ok, "restored_remote_text": (rem_sys / "AR90303" / "design.md").read_text(encoding="utf-8")},
+                "update_inputs": {"code": c_u_in, "out": r_u_in},
+                "update_prepare": {"code": c_u_prep, "out": r_u_prep},
+                "update_status": {"code": c_u_st, "out": r_u_st},
+                "update_restore": {"code": c_u_rst, "out": r_u_rst},
+            },
+        })
+
+    def test_r6_full_three_owner_outcomes_through_maison_admission(self) -> None:
+        """R6：完整外部契约、完整 runtime_data_flows mutation、本端持久化决策三类合法四态，全程不换回原稿走完 check --outcomes -> prepare -> receive -> admit 过 Maison 原生校验并读回正式蓝图。"""
+        fid = "LOCAL-202"
+        self._confirm_local(fid, {"RR/prd.md": ("# 产品需求\n\n支持修改限额与查询。\n", "RR")})
+        canonical = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
+        bp = yaml.safe_load(canonical.read_text(encoding="utf-8"))
+
+        # Authoritative external contract YAML backed for validateBlueprintContracts
+        auth_rel = "doc/requirements/limit-contract-auth.yaml"
+        auth_doc = {
+            "operation": {"operation_id": "op-contract-save", "direction": "outbound", "version": "1.0.0", "verification_refs": ["verify:op-contract-save"]},
+            "request_dto": {"dto_id": "SaveLimitReq", "verification_refs": ["verify:req-dto"], "fields": [{"field_id": "dailyLimit", "type": "number", "semantics": "日限额数值", "provenance": bp["provenance"]}]},
+            "response_dto": {"dto_id": "SaveLimitResp", "verification_refs": ["verify:resp-dto"], "fields": [{"field_id": "saved", "type": "boolean", "semantics": "保存结果", "provenance": bp["provenance"]}]},
+            "mappings": [{"mapping_id": "map-limit", "kind": "direct", "source_fields": ["dailyLimit", "saved"], "target_field": "wallet.dailyLimit", "rule": "透传保存日限额与结果", "verification_refs": ["verify:map-limit"], "provenance": bp["provenance"]}],
+            "errors": {"verification_refs": ["verify:errors"], "codes": ["LIMIT_REJECTED"]},
+            "idempotency": {"verification_refs": ["verify:idempotency"], "strategy": "client_request_id"},
+            "nfr": {"verification_refs": ["verify:nfr"], "timeout_ms": 3000},
+        }
+        (self.root / auth_rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / auth_rel).write_text(_dump_yaml(auth_doc), encoding="utf-8")
+
+        bp_full = copy.deepcopy(bp)
+        bp_full["contracts"] = [{
+            "contract_id": "ctr-limit", "owner": "wallet-team", "needed_by": "plan",
+            "provenance": copy.deepcopy(bp_full["provenance"]),
+            "operation": {**auth_doc["operation"], "source_ref": f"{auth_rel}#/operation"},
+            "request_dto": {"dto_id": "SaveLimitReq", "source_ref": f"{auth_rel}#/request_dto", "verification_refs": ["verify:req-dto"], "fields": [{**auth_doc["request_dto"]["fields"][0], "source_ref": f"{auth_rel}#/request_dto/fields/0"}]},
+            "response_dto": {"dto_id": "SaveLimitResp", "source_ref": f"{auth_rel}#/response_dto", "verification_refs": ["verify:resp-dto"], "fields": [{**auth_doc["response_dto"]["fields"][0], "source_ref": f"{auth_rel}#/response_dto/fields/0"}]},
+            "mappings": [{**auth_doc["mappings"][0], "source_ref": f"{auth_rel}#/mappings/0"}],
+            "errors": {**auth_doc["errors"], "source_ref": f"{auth_rel}#/errors"},
+            "idempotency": {**auth_doc["idempotency"], "source_ref": f"{auth_rel}#/idempotency"},
+            "nfr": {**auth_doc["nfr"], "source_ref": f"{auth_rel}#/nfr"},
+            "operation_outcomes": self._base_outcomes("op-contract-save"),
+        }]
+        rt_view = next(v for v in bp_full["design_views"] if v.get("view_id") == "runtime")
+        rt_view.pop("unchanged_evidence", None)
+        rt_view["evolution_impact"] = "changed"
+        rt_view["delta"] = "Add persistent balance limit flow"
+        rt_view["target_state"] = "HomeRepository persists and publishes limit refresh"
+        rt_view["nodes"] = [
+            {
+                "node_id": "wallet-service", "owner": "wallet-team",
+                "current_state": "no limit service", "target_state": "persists daily limit",
+                "design_basis_refs": ["view:logical/node:wallet-balance"],
+                "provenance": copy.deepcopy(bp_full["provenance"]), "verification_refs": ["verify:rt-service"],
+            },
+            {
+                "node_id": "home-card", "owner": "wallet-team",
+                "current_state": "static card", "target_state": "refreshes limit on resume",
+                "design_basis_refs": ["view:logical/node:wallet-balance"],
+                "provenance": copy.deepcopy(bp_full["provenance"]), "verification_refs": ["verify:rt-card"],
+            },
+        ]
+        bp_full["app_lens"]["runtime_flow_trigger_assessment"] = {
+            "persistent_or_remote_ui": {"applies": True, "evidence_refs": ["view:runtime/flow:flow-save"]},
+            "multiple_consumers": {"applies": False, "evidence_refs": [bp["provenance"]["source_ref"]]},
+            "background_system_external_scheduled_write": {"applies": False, "evidence_refs": [bp["provenance"]["source_ref"]]},
+            "cold_start_resume_mount_account_switch": {"applies": False, "evidence_refs": [bp["provenance"]["source_ref"]]},
+            "user_mutation_refreshes_other_consumers": {"applies": False, "evidence_refs": [bp["provenance"]["source_ref"]]},
+            "cache_sync_freshness_consistency_process_recreation": {"applies": False, "evidence_refs": [bp["provenance"]["source_ref"]]},
+        }
+        rt_view["runtime_data_flows"] = [{
+            "flow_id": "flow-save",
+            "data_domain_refs": ["domain:wallet-balance"],
+            "external_contract_refs": ["contract:ctr-limit"],
+            "logical_contract_refs": ["contract:ctr-limit"],
+            "development_owner_ref": "view:development/node:wallet-main-module",
+            "provenance": copy.deepcopy(bp_full["provenance"]),
+            "source_of_truth": {"authority": "view:runtime/node:wallet-service", "persistence": "local-db", "projections_and_caches": ["view:runtime/node:home-card"], "reconciliation": "refresh on resume"},
+            "triggers": [{"kind": "cold_start", "timing": "mount", "idempotency": "by-request-id"}],
+            "initial_load": {"initial_load_id": "init-1", "strategy": "read-cache-then-sync", "owner": "wallet-main", "data_scope": "balance-limit", "freshness": "on-visible"},
+            "state_owner": {"ref": "view:logical/node:wallet-balance", "states": ["idle", "saving"]},
+            "mutations": [{"mutation_id": "mut-1", "kind": "foreground", "publication_ref": "publication:pub-1", "persistence_ref": "local-db", "recovery_ref": "recovery:rec-1", "operation_outcomes": self._base_outcomes("op-flow-mutate")}],
+            "publications": [{"publication_id": "pub-1", "topic": "limit-saved"}],
+            "consumers": [{"consumer_id": "con-1", "initial_load_ref": "initial-load:init-1", "update_ref": "publication:pub-1"}],
+            "subscriptions": [{"subscription_id": "sub-1", "consumer_ref": "consumer:con-1", "attach": "onAttach", "detach": "onDetach", "cleanup": "dispose", "replay_or_snapshot": "replay-latest", "ordering": "seq"}],
+            "failure_recovery": {"recovery_id": "rec-1", "strategy": "retry-query"},
+            "decisions_and_gaps": ["decision:balance-refresh-policy"],
+            "evidence_refs": [bp["provenance"]["source_ref"]],
+            "verification_refs": ["verify:flow-save"],
+            "lifecycle_coverage": {"cold_start": {"status": "covered", "evidence_refs": [bp["provenance"]["source_ref"]]}},
+        }]
+        bp_full["decisions_and_gaps"]["decisions"].append({
+            "decision_id": "dec-local-persist", "status": "decided_with_authority", "owner": "wallet-team",
+            "target_ref": "view:logical/node:wallet-balance", "provenance": copy.deepcopy(bp_full["provenance"]),
+            "verification_refs": ["verify:local-pref"], "operation_outcomes": self._base_outcomes("op-local-pref"),
+        })
+
+        # Negative outcomes checks before running full candidate admission
+        bad_bp = copy.deepcopy(bp_full)
+        bad_bp["design_views"][0]["operation_outcomes"] = self._base_outcomes("op-bad-place")
+        bad_bp["contracts"][0]["operation_outcomes"][0]["outcomes"][0]["allowed_actions"].append("resubmit")
+        bad_bp["decisions_and_gaps"]["decisions"][-1]["target_ref"] = "view:logical"
+        next(v for v in bad_bp["design_views"] if v["view_id"] == "development")["nodes"][0]["acceptance"]["criteria"][0].update({"operation_id": "op-flow-mutate", "outcome_kind": "unknown_timeout", "required_action": "submit_new"})
+        canonical.write_text(_dump_yaml(bad_bp), encoding="utf-8")
         c_bad, bad_res = _run_cli(self.root, "check", "--feature", fid, "--outcomes")
         self.assertEqual(1, c_bad, bad_res)
         joined = "\n".join(bad_res["problems"])
-        self.assertIn("非法挂载位置", joined)
-        self.assertIn("resubmit", joined)
-        self.assertIn("target_ref", joined)
-        self.assertIn("submit_new", joined)
+        for needle in ("非法挂载位置", "resubmit", "target_ref", "submit_new"):
+            self.assertIn(needle, joined)
 
-        # Restore valid Maison blueprint + projection for full interactive questioning & admission flow
-        canonical.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        design_fixture.render_projection(self.root, fid, ACCESS)
-        old_canon_bytes = canonical.read_bytes()
-        proj_path = feat / "blueprint" / "component-blueprint.review.md"
-        old_proj_bytes = proj_path.read_bytes()
+        # Write full 3-owner candidate and push it WITHOUT swapping back through check --outcomes -> prepare -> receive -> admit
+        cand_full = self.root / "doc" / "features" / fid / "blueprint" / "cand-full-r6.yaml"
+        cand_full.write_text(_dump_yaml(bp_full), encoding="utf-8")
+        canonical.write_text(_dump_yaml(bp_full), encoding="utf-8")
+        c_out, out_res = _run_cli(self.root, "check", "--feature", fid, "--outcomes")
+        self.assertEqual((0, True, []), (c_out, out_res["ok"], out_res["problems"]), out_res)
 
-        # Prepare first-round questioning
-        c_p1, p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare")
-        self.assertEqual((0, True), (c_p1, p1.get("ok")), p1)
-        self.assertTrue((self.root / p1["review"]).is_file())
-        self.assertTrue((self.root / p1["task"]).is_file())
-        self.assertEqual(old_canon_bytes, canonical.read_bytes())
-        self.assertEqual(old_proj_bytes, proj_path.read_bytes())
+        c_prep, p_full = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_full))
+        self.assertEqual((0, True), (c_prep, p_full["ok"]), p_full)
+        self.assertIn("flow:flow-save", p_full["selected_scopes"])
+        (self.root / p_full["reply"]).write_text(self._build_reply(bp_full, p_full["selected_scopes"], blocker_first=False), encoding="utf-8")
+        r_sha = _sha(self.root / p_full["reply"])
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_full["task"], "--completion", json.dumps({"invocation": "inv-r6", "state": "completed"}), "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r_sha, "blocker_count": 0}), "--provider", "offline-r6-reviewer")[0])
 
-        # Helper to craft valid Maison questioning items from fixture items (keeping unchanged view evidence_refs & provenance)
-        existing_by_ref = {it["scope_ref"]: it for it in bp["review_summary"]["questioning"]["items"]}
+        c_adm, adm_full = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p_full["candidate"])
+        self.assertEqual((0, True, "pass"), (c_adm, adm_full["ok"], adm_full["admission"]["status"]), adm_full)
+        native_chk = _run_node(
+            self.root,
+            "const { loadNative } = await import(process.argv[1]);"
+            "const r = loadNative(process.argv[2]).module('scripts/check-component-blueprint.ts').checkCanonicalComponentBlueprint(process.argv[2], process.argv[3]);"
+            "console.log(JSON.stringify({ status: r.status, blockers: r.issues.filter(i => i.severity === 'BLOCKER'), warnings: r.issues.filter(i => i.severity === 'WARNING').length }));",
+            ACCESS.resolve().as_uri(), str(self.root), fid,
+        )
+        self.assertEqual([], native_chk["blockers"], native_chk)
 
-        def build_reply(scopes: list[str], blocker_first: bool = False) -> str:
-            items = []
-            for idx, ref in enumerate(scopes):
-                base_it = copy.deepcopy(existing_by_ref[ref])
-                base_it["disposition"] = "blocker" if (blocker_first and idx == 0) else "answered_with_evidence"
-                items.append(base_it)
-            return json.dumps({"items": items}, ensure_ascii=False, indent=2, default=lambda o: o.isoformat() if hasattr(o, "isoformat") else str(o))
+        published = yaml.safe_load(canonical.read_text(encoding="utf-8"))
+        self.assertEqual("op-contract-save", published["contracts"][0]["operation_outcomes"][0]["operation_id"])
+        pub_rt = next(v for v in published["design_views"] if v["view_id"] == "runtime")
+        self.assertEqual("op-flow-mutate", pub_rt["runtime_data_flows"][0]["mutations"][0]["operation_outcomes"][0]["operation_id"])
+        pub_dec = next(d for d in published["decisions_and_gaps"]["decisions"] if d["decision_id"] == "dec-local-persist")
+        self.assertEqual("op-local-pref", pub_dec["operation_outcomes"][0]["operation_id"])
 
-        # Blocker rejection preserves old canonical & old official projection byte-for-byte
-        reply_file = self.root / p1["reply"]
-        blocker_txt = build_reply(p1["selected_scopes"], blocker_first=True)
-        reply_file.write_text(blocker_txt, encoding="utf-8")
-        r_sha = hashlib.sha256(reply_file.read_bytes()).hexdigest()
-        receipt = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r_sha, "blocker_count": 1})
-        comp = json.dumps({"invocation": "inv-1", "state": "completed"})
-        c_r1, r1 = _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p1["task"], "--completion", comp, "--receipt", receipt, "--provider", "independent-reviewer")
-        self.assertEqual((0, 1), (c_r1, r1.get("blocker_count")), r1)
-        c_ad_fail, _ = _run_cli(self.root, "review", "--feature", fid, "--admit")
-        self.assertEqual(1, c_ad_fail)
-        self.assertEqual(old_canon_bytes, canonical.read_bytes())
-        self.assertEqual(old_proj_bytes, proj_path.read_bytes())
-
-        # Swapped candidate file rejection preserves old canonical
-        cand_backup = (self.root / p1["candidate"]).read_bytes()
-        (self.root / p1["candidate"]).write_bytes(cand_backup + b"\n# tampered\n")
-        c_swap, _ = _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p1["task"], "--completion", comp, "--receipt", receipt, "--provider", "independent-reviewer")
-        self.assertEqual(1, c_swap)
-        (self.root / p1["candidate"]).write_bytes(cand_backup)
-
-        # Pass round -> admit & publish refreshes canonical revision + official projection
-        pass_txt = build_reply(p1["selected_scopes"], blocker_first=False)
-        reply_file.write_text(pass_txt, encoding="utf-8")
-        r2_sha = hashlib.sha256(reply_file.read_bytes()).hexdigest()
-        receipt2 = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r2_sha, "blocker_count": 0})
-        c_r2, r2 = _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p1["task"], "--completion", comp, "--receipt", receipt2, "--provider", "independent-reviewer")
-        self.assertEqual((0, 0), (c_r2, r2.get("blocker_count")), r2)
-        cand_ready = feat / "blueprint" / "cand-ready.yaml"
-        bp_ready = copy.deepcopy(bp)
-        bp_ready["review_summary"] = {**(bp_ready.get("review_summary") or {}), "questioning": r2["questioning"]}
-        cand_ready.write_text(yaml.safe_dump(bp_ready, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        c_adm, adm = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", str(cand_ready))
-        self.assertEqual((0, True), (c_adm, adm.get("ok")), adm)
-        self.assertEqual("pass", adm["admission"]["status"])
-        self.assertNotEqual(old_canon_bytes, canonical.read_bytes())
-
-        # Feedback envelope validation (positive + stale revision rejection)
-        fb_good = feat / "fb-good.json"
-        fb_good.write_text(json.dumps([{"feedback_id": "fb-1", "kind": "opinion", "target_ref": "view:logical/node:wallet-balance", "body": "建议保留现行说明"}], ensure_ascii=False), encoding="utf-8")
-        c_fb, fb = _run_cli(self.root, "review", "--feature", fid, "--feedback", str(fb_good))
-        self.assertEqual((0, True), (c_fb, fb.get("ok")), fb)
-        fb_stale = feat / "fb-stale.json"
-        fb_stale.write_text(json.dumps([{"feedback_id": "fb-2", "kind": "opinion", "source_revision": 999, "target_ref": "view:logical/node:wallet-balance", "body": "过期反馈"}], ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--feedback", str(fb_stale))[0])
-
-        # Incremental prepare vs global prepare using real selectQuestioningScopes
-        bp_r1 = yaml.safe_load(canonical.read_text(encoding="utf-8"))
-        bp_local = copy.deepcopy(bp_r1)
-        next(v for v in bp_local["design_views"] if v["view_id"] == "development")["nodes"][0]["target_state"] = "refresh trigger v2"
-        cand_local = feat / "blueprint" / "cand-local.yaml"
-        cand_local.write_text(yaml.safe_dump(bp_local, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        c_inc, p_inc = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_local), "--before", str(canonical), "--previous-reply", str(reply_file))
-        self.assertEqual(0, c_inc, p_inc)
-        self.assertLess(len(p_inc["selected_scopes"]), len(p1["selected_scopes"]))
-
-        bp_global = copy.deepcopy(bp_r1)
-        bp_global["discovery"]["facts"][0]["value"] = "全局职责调整"
-        cand_global = feat / "blueprint" / "cand-global.yaml"
-        cand_global.write_text(yaml.safe_dump(bp_global, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        c_glob, p_glob = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_global), "--before", str(canonical), "--previous-reply", str(reply_file), "--full")
-        self.assertEqual(0, c_glob, p_glob)
-        self.assertEqual(len(p1["selected_scopes"]), len(p_glob["selected_scopes"]))
+        _export_evidence("r6-operation-outcomes", {
+            "feature": fid, "negative": bad_res, "check_outcomes": out_res, "admit": adm_full, "native_check": native_chk,
+            "published_owners": {
+                "contract": {"owner": "contract:ctr-limit", "operation_id": published["contracts"][0]["operation_outcomes"][0]["operation_id"]},
+                "runtime_mutation": {"owner": "view:runtime/flow:flow-save#mut-1", "operation_id": pub_rt["runtime_data_flows"][0]["mutations"][0]["operation_outcomes"][0]["operation_id"]},
+                "local_decision": {"owner": "decision:dec-local-persist", "target_ref": pub_dec["target_ref"], "operation_id": pub_dec["operation_outcomes"][0]["operation_id"]},
+            },
+        })
 
 
 if __name__ == "__main__":

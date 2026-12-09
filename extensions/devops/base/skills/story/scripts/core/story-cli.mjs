@@ -2,6 +2,8 @@
 /** Story Extension 单一 Node ESM 命令行前台（`story-cli`）。 */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   atomicWriteJson, canonicalJson, driveNext, failResult, loadStateForFeature, readStatus, resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
@@ -15,6 +17,23 @@ import {
 import { readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update'];
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+function runStep(cmd, args, cwd) {
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const line = String(r.stdout ?? '').split(/\r?\n/).reverse().find(l => l.trim().startsWith('{'));
+  let parsed = null;
+  if (line) try { parsed = JSON.parse(line); } catch { parsed = null; }
+  return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '', data: parsed };
+}
+function fetchAdapterToken(paths, explicit) {
+  if (explicit) return explicit;
+  const tokJs = path.resolve(paths.root, ...paths.extensionDir.split('/'), 'devops', 'adapters', 'scripts', 'token.js');
+  if (!fs.existsSync(tokJs)) throw new Error(`找不到取 token 脚本：${tokJs}（请传入 --token 或配置 adapter）`);
+  const r = spawnSync(process.execPath, [tokJs], { cwd: paths.root, encoding: 'utf8' });
+  if (r.status !== 0 || !String(r.stdout ?? '').trim()) throw new Error(`取 token 失败：${(r.stderr || r.stdout || '').trim()}`);
+  return String(r.stdout).trim().split(/\r?\n/)[0].trim();
+}
 const HELP_GENERAL = [
   'story-cli — Story Extension 统一命令行前台',
   '用法: node .../story-cli.mjs <命令> --feature <编号> [--project-root <根>] [选项]',
@@ -37,9 +56,9 @@ const HELP_BY_CMD = {
   project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]',
   check: '用法: story-cli check --feature <编号> [--deliver|--outcomes|--draft] [--project-root <根>] [--json]',
   view: '用法: story-cli view --feature <编号> [--status|--mode mermaid|svg] [--project-root <根>] [--json]',
-  review: '用法: story-cli review --feature <编号> (--prepare | --receive --task <p> --completion <j> --receipt <j> | --admit | --feedback <j>)',
-  publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--project-root <根>] [--json]',
-  update: '用法: story-cli update --feature <编号> (--prepare|--close|--restore) [--project-root <根>] [--json]',
+    review: '用法: story-cli review --feature <编号> (--prepare | --receive --task <p> --completion <j> --receipt <j> --provider <id> | --admit | --feedback <j>)',
+  publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--token <t>] [--json]',
+  update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
 };
 
 function parseArgs(argv) {
@@ -139,19 +158,77 @@ function main() {
       if (flags.has('--prepare')) {
         emit(prepareQuestioning(projectRoot, bpId, {
           candidatePath: values.get('--candidate') || null, beforeBlueprintPath: values.get('--before') || null,
-          previousReplyPath: values.get('--previous-reply') || null,
+          previousReplyPath: values.get('--previous-reply') || null, providerLabel: values.get('--provider') || 'independent-reviewer',
           changedDependencies: values.get('--changed') ? values.get('--changed').split(',').filter(Boolean) : [], forceFull: flags.has('--full'),
         }), jsonMode); return 0;
       }
       if (flags.has('--receive')) {
+        const provider = String(values.get('--provider') || '').trim();
+        if (!provider) throw new GateError('review --receive 必须显式提供 --provider <独立读者标识>');
         emit(receiveQuestioning(projectRoot, bpId, {
           taskPath: values.get('--task'), completion: readJsonArg(values.get('--completion'), projectRoot),
-          receipt: values.get('--receipt'), providerId: values.get('--provider') || 'independent-reviewer', previousReplyPath: values.get('--previous-reply') || null,
+          receipt: values.get('--receipt'), providerId: provider, previousReplyPath: values.get('--previous-reply') || null,
         }), jsonMode); return 0;
       }
     }
+    const flowPy = path.join(HERE, 'story_flow.py'), storyJs = path.resolve(paths.root, ...paths.extensionDir.split('/'), 'devops', 'adapters', 'scripts', 'story.js');
+    if (cmd === 'publish') {
+      if (flags.has('--register')) {
+        const r = runStep(PY, [flowPy, 'story', '--feature', feature, '--project-root', projectRoot], projectRoot);
+        emit(r.data ?? failResult(paths.featureRel, 'register_failed', (r.stderr || r.stdout).trim(), '先修复登记阻断项'), true);
+        return r.status;
+      }
+      if (flags.has('--archive')) {
+        const pArgs = [flowPy, 'publish', '--feature', feature, '--project-root', projectRoot];
+        if (values.get('--reply')) pArgs.push('--reply', values.get('--reply'));
+        if (flags.has('--with-design-reference')) pArgs.push('--with-design-reference');
+        const prep = runStep(PY, pArgs, projectRoot);
+        const blocked = prep.status !== 0 || Boolean(prep.data?.conflict) || prep.data?.publishable === false;
+        if (blocked || flags.has('--prepare')) {
+          emit({ ok: !blocked, feature, step: 'prepare', ...(prep.data ? { publish: prep.data } : { error: (prep.stderr || prep.stdout).trim() }) }, true);
+          return blocked ? (prep.status || 1) : 0;
+        }
+        const tok = fetchAdapterToken(paths, values.get('--token')), arch = runStep(process.execPath, [storyJs, 'archive', feature, tok, '--project-root', projectRoot], projectRoot);
+        if (arch.status !== 0 || !arch.data?.success || !arch.data?.verified) {
+          emit({ ok: false, feature, step: 'archive', publish: prep.data, archive: arch.data ?? (arch.stderr || arch.stdout).trim() }, true);
+          return arch.status || 1;
+        }
+        const rec = runStep(PY, [flowPy, 'archived', '--feature', feature, '--project-root', projectRoot], projectRoot);
+        emit({ ok: rec.status === 0, feature, publish: prep.data, archive: arch.data, archived: rec.data ?? (rec.stderr || rec.stdout).trim() }, true);
+        return rec.status;
+      }
+      if (flags.has('--restore')) {
+        const pArgs = [flowPy, 'restored', '--prepare', '--feature', feature, '--project-root', projectRoot];
+        if (values.get('--reply')) pArgs.push('--reply', values.get('--reply'));
+        const prep = runStep(PY, pArgs, projectRoot);
+        const blocked = prep.status !== 0 || Boolean(prep.data?.conflict) || prep.data?.restorable === false;
+        if (blocked || flags.has('--prepare')) {
+          emit({ ok: !blocked, feature, step: 'prepare', ...(prep.data ? { prepare: prep.data } : { error: (prep.stderr || prep.stdout).trim() }) }, true);
+          return blocked ? (prep.status || 1) : 0;
+        }
+        const tok = fetchAdapterToken(paths, values.get('--token')), rest = runStep(process.execPath, [storyJs, 'restore', feature, tok, '--project-root', projectRoot], projectRoot);
+        if (rest.status !== 0 || !rest.data?.success || !rest.data?.verified) {
+          emit({ ok: false, feature, step: 'restore', prepare: prep.data, restore: rest.data ?? (rest.stderr || rest.stdout).trim() }, true);
+          return rest.status || 1;
+        }
+        const dArgs = [flowPy, 'restored', '--feature', feature, '--project-root', projectRoot];
+        if (values.get('--reply')) dArgs.push('--reply', values.get('--reply'));
+        const done = runStep(PY, dArgs, projectRoot);
+        emit({ ok: done.status === 0, feature, prepare: prep.data, restore: rest.data, restored: done.data ?? (done.stderr || done.stdout).trim() }, true);
+        return done.status;
+      }
+    }
+    if (cmd === 'update') {
+      const act = values.get('--action') || ['inputs', 'prepare', 'status', 'close', 'restore', 'feedback'].find(k => flags.has(`--${k}`)) || 'status';
+      const uArgs = [flowPy, 'update', '--feature', feature, '--project-root', projectRoot, '--action', act];
+      if (values.get('--result')) uArgs.push('--result', values.get('--result'));
+      if (values.get('--questioning-candidate')) uArgs.push('--questioning-candidate', values.get('--questioning-candidate'));
+      const r = runStep(PY, uArgs, projectRoot);
+      emit(r.data ?? failResult(paths.featureRel, 'update_failed', (r.stderr || r.stdout).trim(), '核对 update 前置条件后重试'), true);
+      return r.status;
+    }
     void atomicWriteJson;
-    emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 将在对应实施步接入`, '运行 status / next / import / decide / review'), true);
+    emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 需传入对应子动作参数`, `运行 story-cli ${cmd} --help`), true);
     return 1;
   } catch (err) {
     emit(failResult(feature || 'story-cli', err instanceof MaterialError ? 'material_error' : err instanceof GateError ? 'gate_error' : 'cli_error', String(err?.message ?? err), '按错误提示修正输入或先运行 story-cli next'), true);

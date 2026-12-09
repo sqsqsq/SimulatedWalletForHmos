@@ -9,7 +9,7 @@ import { blueprintKnowledge } from '../../../../hooks/shared/knowledge-applicati
 import { knowledgeRegistrations } from '../../../../hooks/shared/knowledge.mjs';
 import { extensionRoot, featureRoot as resolveFeatureRoot, readJsonOrNull, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import { queryFlowStatus } from './flow/client.mjs';
-import { atomicWriteJson, canonicalJson, loadStateForFeature, resolveProjectPaths, sha256Hex } from './next-driver.mjs';
+import { atomicWriteJson, canonicalJson, loadStateForFeature, materialGateState, resolveProjectPaths, sha256Hex } from './next-driver.mjs';
 import { ledgerDigestProblems, readJson, readText, requirementContext, SHELL, shellArg } from './story/context.mjs';
 import { canonicalStoryBytes } from './story/figure-view.mjs';
 import { diagramsOf, diagramTopic, imagesIn, readablePaths } from './story/images.mjs';
@@ -130,12 +130,13 @@ function uniqueLabel(items, id, base, planned) {
 }
 
 function saveMeetingVersion(featureDir, srcPath, key) {
-  const blob = fs.readFileSync(srcPath), sha = sha256Hex(blob), stem = path.basename(srcPath, path.extname(srcPath));
-  const folderRel = `AR/story-src/meetings/${stem}/${sha.slice(0, 8)}`, folder = path.join(featureDir, ...folderRel.split('/'));
+  const blob = fs.readFileSync(srcPath), sha = sha256Hex(blob);
+  const folderRel = `AR/story-src/meetings/${derivedName(key)}/${sha.slice(0, 8)}`, folder = path.join(featureDir, ...folderRel.split('/'));
   const metaPath = path.join(folder, 'source.json');
   if (fs.existsSync(metaPath)) {
-    if (JSON.parse(fs.readFileSync(metaPath, 'utf-8')).sha256 !== sha) throw new MaterialError(`会议版本目录 ${folderRel} 已被不同字节占用`);
-    return { folderRel, sha, rawRel: `${folderRel}/raw.md`, reused: true };
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+    if (meta.sha256 !== sha) throw new MaterialError(`会议版本目录 ${folderRel} 已被不同字节占用`);
+    return { folderRel, sha, rawRel: `${folderRel}/raw.md`, rawSha: meta.text_sha256, origRel: `${folderRel}/original.docx`, assets: meta.assets ?? [], reused: true };
   }
   const res = runDocxSvg(['--convert', srcPath, '--asset-ref', 'media']), text = res.text.endsWith('\n') ? res.text : `${res.text}\n`;
   fs.mkdirSync(folder, { recursive: true });
@@ -146,9 +147,10 @@ function saveMeetingVersion(featureDir, srcPath, key) {
     fs.writeFileSync(path.join(mdir, name), data);
     return { path: `${folderRel}/media/${name}`, sha256: sha256Hex(data), role: 'image' };
   });
+  const rawSha = sha256Hex(text);
   fs.writeFileSync(path.join(folder, 'raw.md'), text, 'utf-8');
-  fs.writeFileSync(metaPath, `${JSON.stringify({ file: path.basename(srcPath), inbox_path: key, sha256: sha, text_sha256: sha256Hex(text), acquired_at: nowIso() }, null, 2)}\n`, 'utf-8');
-  return { folderRel, sha, rawRel: `${folderRel}/raw.md`, rawSha: sha256Hex(text), origRel: `${folderRel}/original.docx`, assets, reused: false };
+  fs.writeFileSync(metaPath, `${JSON.stringify({ file: path.basename(srcPath), inbox_path: key, sha256: sha, text_sha256: rawSha, assets, acquired_at: nowIso() }, null, 2)}\n`, 'utf-8');
+  return { folderRel, sha, rawRel: `${folderRel}/raw.md`, rawSha, origRel: `${folderRel}/original.docx`, assets, reused: false };
 }
 
 function writeCombinedDrafts(featureDir, manifest) {
@@ -213,10 +215,10 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
   for (const [key, full] of [...keyMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const ext = path.extname(full).toLowerCase(), r = receipts[key], cls = r?.role ?? classify[key];
     if (cls === 'MEETING') {
-      const m = saveMeetingVersion(featureDir, full, key);
-      if (m.reused) { reused.push({ file: key, id: `meeting:${path.basename(full, ext)}` }); continue; }
+      const m = saveMeetingVersion(featureDir, full, key), sid = `meeting:${key}`, cur = manifest.items.find(it => it.id === sid);
+      if (cur && cur.source?.sha256 === m.sha) { reused.push({ file: key, id: sid, version: cur.version }); continue; }
       meetings.push(m.folderRel); imported.push(key);
-      const sid = `meeting:${path.basename(full, ext)}`, cur = manifest.items.find(it => it.id === sid), ver = (cur?.version ?? 0) + 1;
+      const ver = (cur?.version ?? 0) + 1;
       manifest.items = [...manifest.items.filter(it => it.id !== sid), { id: sid, kind: 'meeting', class: 'MEETING', version: ver, dir: m.folderRel, sha256: m.sha, acquired_at: nowIso(), source: { path: m.origRel, inbox_path: key, sha256: m.sha, file: path.basename(full) }, reading: { path: m.rawRel, sha256: m.rawSha }, assets: m.assets, history: cur ? [...(cur.history ?? []), { ...cur, history: undefined }] : [] }];
       continue;
     }
@@ -397,12 +399,13 @@ const dsCache = new WeakMap();
 const sha = d => crypto.createHash('sha256').update(d).digest('hex');
 
 export function flowMaterials(ctx) {
-  const dir = ctx.featureRoot;
+  const dir = ctx.featureRoot, feat = ctx.args?.feature ?? path.basename(dir);
   if (!fs.existsSync(path.join(dir, 'AR', 'story-src', 'state.json')) && fs.existsSync(path.join(dir, 'AR', 'story-src', 'story-flow.json'))) {
-    return queryFlowStatus(ctx.projectRoot, ctx.args?.feature ?? path.basename(dir), { timeoutMs: 120000, materialsOnly: true, featureDir: dir });
+    return queryFlowStatus(ctx.projectRoot, feat, { timeoutMs: 120000, materialsOnly: true, featureDir: dir });
   }
-  const st = loadStateSafe(ctx.projectRoot, ctx.args?.feature ?? path.basename(dir), dir);
-  return { data: { material_confirmed: Boolean(st?.state?.gate?.decision), required_answers: { exported: { files: [] }, problems: [] } }, error: null };
+  const paths = { ...resolveProjectPaths(ctx.projectRoot, feat), materialsPath: path.join(dir, 'AR', 'story-src', 'materials.json') };
+  const st = loadStateSafe(ctx.projectRoot, feat, dir), gs = materialGateState(paths, st?.state);
+  return { data: { material_confirmed: gs.confirmed, pending_supplement: gs.pendingSupplement, required_answers: { exported: { files: [] }, problems: [] } }, error: null };
 }
 
 export function requiredAnswers(ctx) {
