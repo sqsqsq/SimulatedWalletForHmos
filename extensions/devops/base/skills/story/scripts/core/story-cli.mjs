@@ -56,7 +56,7 @@ const HELP_BY_CMD = {
   project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]',
   check: '用法: story-cli check --feature <编号> [--deliver|--outcomes|--draft] [--project-root <根>] [--json]',
   view: '用法: story-cli view --feature <编号> [--status|--mode mermaid|svg] [--project-root <根>] [--json]',
-    review: '用法: story-cli review --feature <编号> (--prepare | --receive --task <p> --completion <j> --receipt <j> --provider <id> | --admit | --feedback <j>)',
+  review: '用法: story-cli review --feature <编号> (--prepare [--new] | --receive --task <p> --completion <j> --receipt <j> --provider <id> | --admit | --feedback <j>)',
   publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
 };
@@ -159,7 +159,7 @@ function main() {
         emit(prepareQuestioning(projectRoot, bpId, {
           candidatePath: values.get('--candidate') || null, beforeBlueprintPath: values.get('--before') || null,
           previousReplyPath: values.get('--previous-reply') || null, providerLabel: values.get('--provider') || 'independent-reviewer',
-          changedDependencies: values.get('--changed') ? values.get('--changed').split(',').filter(Boolean) : [], forceFull: flags.has('--full'),
+          changedDependencies: values.get('--changed') ? values.get('--changed').split(',').filter(Boolean) : [], forceFull: flags.has('--full'), forceNew: flags.has('--new'),
         }), jsonMode); return 0;
       }
       if (flags.has('--receive')) {

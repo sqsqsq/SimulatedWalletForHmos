@@ -115,9 +115,9 @@ export function materialGateState(paths, state, matData = undefined) {
   const hasSystem = paths.source === 'system' || items.some(i => i.kind === 'system' || (i.adopted?.components ?? []).some(c => String(c).startsWith('system:')));
   const gate = state?.gate, answers = Array.isArray(state?.answers) ? state.answers : [];
   const sameBasis = Boolean(gate?.basis && (basis === null || gate.basis === basis));
-  const pendingSupplement = Boolean(sameBasis && gate?.pending_supplement);
-  const confirmed = Boolean(gate?.id && gate?.decision && sameBasis && !pendingSupplement
+  const confirmed = Boolean(gate?.id && gate?.decision && !gate?.pending_supplement
     && answers.some(a => a.id === gate.id && a.basis === gate.basis && a.choice === gate.decision));
+  const pendingSupplement = Boolean(!confirmed && sameBasis && gate?.pending_supplement);
   return { mat, hasMat, basis, hasSystem, pendingSupplement, confirmed };
 }
 

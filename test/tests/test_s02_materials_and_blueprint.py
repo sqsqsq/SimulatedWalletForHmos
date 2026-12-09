@@ -244,14 +244,11 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[0])
         self.assertEqual((0, True), _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[::1][:1] + (_run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[1].get("idempotent"),))
 
+        # Per 07-材料入口与异常保护核查: once initial confirmation is done, ordinary init re-import does NOT reopen S2 material gate
         (inbox / "a" / "note.md").write_text("来自 A 组 v3 补充。\n", encoding="utf-8")
-        _run_cli(self.root, "import", "--feature", fid)
-        self.assertEqual(1, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[0])
-        _, nxt2 = _run_cli(self.root, "next", "--feature", fid)
-        self.assertEqual("materials-2", nxt2["question"])
-        ans_payload.update({"id": nxt2["question"], "basis": nxt2["basis"]})
-        ans_path.write_text(json.dumps(ans_payload, ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[0])
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, after_imp = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "import --scope"), (after_imp["stage"], after_imp["next"]), after_imp)
 
         scope_file = feat / "scope.json"
         scope_file.write_text(json.dumps([
@@ -326,6 +323,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual((0, 1), (c_p1, p1["round_id"]), p1)
         task1_path = self.root / p1["task"]
         task1_txt = task1_path.read_text(encoding="utf-8")
+        self.assertNotIn("问答状态真源", task1_txt)
         self.assertIn("## 首读与定向回查顺序", task1_txt)
         self.assertIn("## 本轮采用原件清单", task1_txt)
         self.assertIn("## 本轮有效人答与变更定位", task1_txt)
@@ -407,6 +405,23 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual((0, True, adm["revision"]), (c_ret, ret["ok"], ret["revision"]), ret)
         self.assertTrue(ret["idempotent"])
         self.assertEqual((new_c_sha, new_p_sha), (_sha(canonical), _sha(proj)))
+
+        # Q4: same-candidate repeat prepare WITHOUT --new reuses existing valid dispatch; WITH --new creates isolated r<N>/ and rejects stale invocation/task
+        c_reuse, p_reuse = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_v2), "--before", p1["candidate"], "--previous-reply", p1["reply"], "--provider", "offline-test-reviewer-stub-r2")
+        self.assertEqual((0, True, p2["task"]), (c_reuse, p_reuse.get("reused"), p_reuse.get("task")), p_reuse)
+        c_new, p_new = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--new", "--candidate", str(cand_v2), "--before", p1["candidate"], "--previous-reply", p1["reply"], "--provider", "offline-test-reviewer-stub-r2")
+        self.assertEqual((0, False), (c_new, p_new.get("reused")), p_new)
+        self.assertIn("/r", p_new["task"])
+        self.assertTrue((self.root / p2["reply"]).is_file())
+        # Old task and old accepted invocation MUST both be rejected on new dispatch
+        self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p2["task"], "--completion", comp2, "--receipt", rec2, "--provider", "offline-test-reviewer-stub-r2")[0])
+        reply_new = self.root / p_new["reply"]
+        reply_new.write_text(self._build_reply(bp_v2, p_new["selected_scopes"], blocker_first=False), encoding="utf-8")
+        rec_new = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(reply_new), "blocker_count": 0})
+        self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new["task"], "--completion", comp2, "--receipt", rec_new, "--provider", "offline-test-reviewer-stub-r2")[0])
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new["task"], "--completion", json.dumps({"invocation": "inv-r2-new", "state": "completed"}), "--receipt", rec_new, "--provider", "offline-test-reviewer-stub-r2")[0])
+        c_adm_new, adm_new = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p_new["candidate"])
+        self.assertEqual((0, True), (c_adm_new, adm_new["ok"]), adm_new)
 
         _export_evidence("r1-r7-replay", {
             "feature": fid,

@@ -169,8 +169,7 @@ function collectReaderSources(projectRoot, featureDir, draft) {
     if (it.source?.path) addRef(`${it.id}@v${it.version} 原件（来源 ${it.source.inbox_path ?? it.source.path}）`, `${featRel}/${it.source.path}`);
     if (it.adopted?.stable_draft) addRef(`${it.id}@v${it.version} 聚合定稿`, `${featRel}/${it.adopted.stable_draft}`);
   }
-  const stPath = path.join(featureDir, 'AR', 'story-src', 'state.json'), stSha = fileDigest(stPath), st = readJsonOrNull(stPath), ansLines = [];
-  if (stPath && stSha) ansLines.push(`- 问答状态真源：\`${featRel}/AR/story-src/state.json\`（sha256:${stSha}）`);
+  const stPath = path.join(featureDir, 'AR', 'story-src', 'state.json'), st = readJsonOrNull(stPath), ansLines = [];
   const activeGateId = st?.gate?.id, answers = st?.answers ?? [];
   for (const [i, a] of answers.entries()) {
     const isCur = a.id === activeGateId && a.basis === st?.gate?.basis && i === answers.length - 1;
@@ -182,7 +181,7 @@ function collectReaderSources(projectRoot, featureDir, draft) {
   };
 }
 
-export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = null, beforeBlueprintPath = null, previousReplyPath = null, changedDependencies = [], forceFull = false, providerLabel = 'independent-reviewer', featureDir: explicitDir = null } = {}) {
+export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = null, beforeBlueprintPath = null, previousReplyPath = null, changedDependencies = [], forceFull = false, forceNew = false, providerLabel = 'independent-reviewer', featureDir: explicitDir = null } = {}) {
   const native = loadNative(projectRoot), YAML = native.require('yaml'), featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, blueprintId);
   const canonicalFull = path.join(featureDir, 'blueprint', 'component-blueprint.yaml'), candFull = candidatePath ? path.resolve(projectRoot, candidatePath) : canonicalFull;
   if (!fs.existsSync(candFull)) throw new GateError(`找不到蓝图候选：${posix(path.relative(projectRoot, candFull))}`);
@@ -196,13 +195,34 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
   const selected = (!forceFull && beforeBlueprintPath && previousReplyPath && fs.existsSync(path.resolve(projectRoot, beforeBlueprintPath)) && fs.existsSync(path.resolve(projectRoot, previousReplyPath)))
     ? bq.selectQuestioningScopes(YAML.parse(fs.readFileSync(path.resolve(projectRoot, beforeBlueprintPath), 'utf-8')), draft, bq.parseIndependentQuestioningOutput(fs.readFileSync(path.resolve(projectRoot, previousReplyPath), 'utf-8')), changedDependencies, projectRoot)
     : [...bq.requiredQuestioningScopes(draft).keys()];
-  const candidateRel = `${qDirRel}/candidate.yaml`, reviewRel = `${qDirRel}/review.md`, taskRel = `${qDirRel}/task.md`, replyRel = `${qDirRel}/reply.md`;
+  const candidateRel = `${qDirRel}/candidate.yaml`, reviewRel = `${qDirRel}/review.md`;
   const contentKey = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort() }));
   const st = loadStateSafe(projectRoot, blueprintId, featureDir);
-  const roundId = (st.reviews ?? []).filter(r => r.kind === 'blueprint_questioning').length + 1;
+  const qReviews = (st.reviews ?? []).filter(r => r.kind === 'blueprint_questioning');
   const prevRel = previousReplyPath ? posix(path.isAbsolute(previousReplyPath) ? path.relative(projectRoot, previousReplyPath) : previousReplyPath) : null;
   const prevSha = prevRel ? fileDigest(path.resolve(projectRoot, prevRel)) : null;
   const { srcLines, ansLines } = collectReaderSources(projectRoot, featureDir, draft);
+  const inputFingerprint = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort(), providerLabel, prevRel, prevSha, srcLines, ansLines }));
+  const active = qReviews.at(-1);
+  if (!forceNew && active && !active.superseded && active.candidate_sha256 === candSha && active.input_fingerprint === inputFingerprint
+    && fileDigest(path.join(projectRoot, ...active.task.split('/'))) === active.task_sha256) {
+    return {
+      ok: true, reused: true, round_id: active.round_id, task: active.task, reply: active.report, candidate: active.candidate,
+      review: active.review_projection, candidate_sha256: candSha, task_sha256: active.task_sha256,
+      reader_guide_source_digest: guideDigest, selected_scopes: active.selected_scopes, contentKey: active.contentKey,
+      ...(active.received ? { received: active.received } : {}),
+    };
+  }
+  const sameCandCount = qReviews.filter(r => r.candidate_sha256 === candSha).length;
+  let roundDirRel = qDirRel;
+  if (sameCandCount > 0) {
+    let idx = sameCandCount + 1;
+    while (fs.existsSync(path.join(projectRoot, ...`${qDirRel}/r${idx}`.split('/')))) idx += 1;
+    roundDirRel = `${qDirRel}/r${idx}`;
+    fs.mkdirSync(path.join(projectRoot, ...roundDirRel.split('/')), { recursive: true });
+  }
+  const taskRel = `${roundDirRel}/task.md`, replyRel = `${roundDirRel}/reply.md`;
+  const roundId = qReviews.length + 1;
   fs.writeFileSync(path.join(projectRoot, ...candidateRel.split('/')), candBytes);
   fs.writeFileSync(path.join(projectRoot, ...reviewRel.split('/')), reviewMd, 'utf-8');
   const taskText = [
@@ -223,9 +243,10 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
   ].join('\n');
   fs.writeFileSync(path.join(projectRoot, ...taskRel.split('/')), `${taskText}\n`, 'utf-8');
   const taskSha = sha256Hex(fs.readFileSync(path.join(projectRoot, ...taskRel.split('/'))));
-  st.reviews = [...(Array.isArray(st.reviews) ? st.reviews : []), { kind: 'blueprint_questioning', round_id: roundId, task: taskRel, report: replyRel, candidate: candidateRel, review_projection: reviewRel, candidate_sha256: candSha, selected_scopes: selected, task_sha256: taskSha, contentKey, ...(prevRel ? { previous_reply_path: prevRel, previous_reply_sha256: prevSha } : {}), prepared_at: nowIso() }];
+  for (const r of qReviews) r.superseded = true;
+  st.reviews = [...(Array.isArray(st.reviews) ? st.reviews : []), { kind: 'blueprint_questioning', round_id: roundId, task: taskRel, report: replyRel, candidate: candidateRel, review_projection: reviewRel, candidate_sha256: candSha, input_fingerprint: inputFingerprint, selected_scopes: selected, task_sha256: taskSha, contentKey, ...(prevRel ? { previous_reply_path: prevRel, previous_reply_sha256: prevSha } : {}), prepared_at: nowIso() }];
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
-  return { ok: true, round_id: roundId, task: taskRel, reply: replyRel, candidate: candidateRel, review: reviewRel, candidate_sha256: candSha, task_sha256: taskSha, reader_guide_source_digest: guideDigest, selected_scopes: selected, contentKey };
+  return { ok: true, reused: false, round_id: roundId, task: taskRel, reply: replyRel, candidate: candidateRel, review: reviewRel, candidate_sha256: candSha, task_sha256: taskSha, reader_guide_source_digest: guideDigest, selected_scopes: selected, contentKey };
 }
 
 export function receiveQuestioning(projectRoot, blueprintId, { taskPath, completion, receipt, providerId, previousReplyPath = null, featureDir: explicitDir = null } = {}) {
@@ -238,7 +259,10 @@ export function receiveQuestioning(projectRoot, blueprintId, { taskPath, complet
   const qReviews = (st?.reviews ?? []).filter(r => r.kind === 'blueprint_questioning');
   const latestQ = qReviews.at(-1), pending = [...qReviews].reverse().find(r => r.task === taskRel);
   if (!pending) throw new GateError(`state.json 中找不到任务 ${taskRel}`);
-  if (latestQ && pending !== latestQ) throw new GateError(`质询任务已过期（当前最新派单为 ${latestQ.task}），拒绝接收旧轮任务 ${taskRel}`);
+  if (pending.superseded || (latestQ && pending !== latestQ)) throw new GateError(`质询任务已过期或被新派单取代（当前最新派单为 ${latestQ?.task ?? '无'}），拒绝接收旧轮任务 ${taskRel}`);
+  if (qReviews.some(r => r !== pending && r.received?.invocation === comp.invocation)) {
+    throw new GateError(`调用信号 ${comp.invocation} 已被既有派单受理，禁止跨轮复用旧完成通知`);
+  }
   if (fileDigest(path.join(projectRoot, ...taskRel.split('/'))) !== pending.task_sha256) throw new GateError(`任务文件 ${taskRel} 已被改动`);
   if (rec.status !== 'ok' || rec.report_path !== path.posix.basename(pending.report) || !/^[0-9a-f]{64}$/.test(String(rec.sha256 ?? ''))) throw new GateError('回执字段不合要求');
   const replyFull = path.join(projectRoot, ...pending.report.split('/'));
@@ -288,7 +312,7 @@ export function admitAndPublishBlueprint(projectRoot, blueprintId, { candidatePa
 
   const projFull = path.join(featureDir, 'blueprint', 'component-blueprint.review.md');
   const curCanonSha = fileDigest(canonicalFull), curProjSha = fileDigest(projFull);
-  if (st.blueprint?.candidate_sha256 === candSha && st.blueprint?.report_sha256 === latestQ.received.report_sha256
+  if (st.blueprint?.candidate_sha256 === candSha && st.blueprint?.task_sha256 === latestQ.task_sha256 && st.blueprint?.report_sha256 === latestQ.received.report_sha256
     && curCanonSha && st.blueprint.artifact_sha256 === `sha256:${curCanonSha}` && curProjSha && st.blueprint.projection_sha256 === curProjSha) {
     return { ok: true, idempotent: true, revision: st.blueprint.revision, artifact_sha256: st.blueprint.artifact_sha256, admission: st.blueprint.admission, projection: { path: posix(path.relative(projectRoot, projFull)), status: 'unchanged' }, reconciliation: st.blueprint.reconciliation, units: st.blueprint.units };
   }
@@ -337,7 +361,7 @@ export function admitAndPublishBlueprint(projectRoot, blueprintId, { candidatePa
   const canonBytesAfter = fs.readFileSync(canonicalFull), revInputs = native.module('scripts/utils/blueprint-review-inputs.ts').collectBlueprintReviewInputs(projectRoot, { canonicalPath: canonicalFull, bytes: canonBytesAfter, artifactSha256: verified.artifactSha256, blueprint: verified.blueprint });
   const units = (revInputs.units ?? []).map(u => ({ id: u.id, binding: u.binding, owner_revision: u.unit?.component_blueprint_ref?.revision ?? null, errors: u.errors ?? [] }));
   const projSha = fileDigest(projFull);
-  st.blueprint = { candidate_sha256: candSha, contentKey: latestQ.contentKey, task: latestQ.task, report: latestQ.report, report_sha256: latestQ.received.report_sha256, revision: verified.blueprint.revision, artifact_sha256: verified.artifactSha256, projection_sha256: projSha, admission: verified.blueprint.review_summary?.admission, reconciliation, units, admitted_at: nowIso() };
+  st.blueprint = { candidate_sha256: candSha, contentKey: latestQ.contentKey, task: latestQ.task, task_sha256: latestQ.task_sha256, report: latestQ.report, report_sha256: latestQ.received.report_sha256, revision: verified.blueprint.revision, artifact_sha256: verified.artifactSha256, projection_sha256: projSha, admission: verified.blueprint.review_summary?.admission, reconciliation, units, admitted_at: nowIso() };
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
   return { ok: true, idempotent: false, revision: verified.blueprint.revision, artifact_sha256: verified.artifactSha256, admission: verified.blueprint.review_summary?.admission, projection: pub, reconciliation, source_gaps: revInputs.sourceGaps ?? [], units };
 }

@@ -38,7 +38,7 @@ description: /story 需求流程主入口——init 取单、导入并确认材�
 
 | 停在哪 | 触发条件 | 记录入口 |
 |---|---|---|
-| 材料关卡 | S2 首次确认材料或采用材料实变；`update` 输入核对 | `story-cli decide --feature <编号> --input <json>` |
+| 材料关卡 | S2 首次材料确认与补件核对（需求变更走 `/story update`）；`update` 输入核对 | `story-cli decide --feature <编号> --input <json>` |
 | 必要设计问答 | 蓝图质询后仅针对当前用户有权裁决的未决项集中问一次 | `story-cli decide --feature <编号> --input <json>` |
 | 原生术语 / 视觉配置 | Framework 交互态明确询问术语或视觉 provider 时 | Framework 原生入口 |
 | 交付选择 | `check --deliver` 通过且启动请求未指定后续目标时问一次 | 按选择推进 `archive` / CU / 暂不推进 |
