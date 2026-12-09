@@ -675,11 +675,7 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
                          "未冻结预览不得向 CU 目录写入任何文件")
         self.assertEqual(before_usage, usage_file.read_bytes() if usage_file.is_file() else None,
                          "未冻结预览不得启动或写入 usage.json")
-        # 核主作者入口 design.md / story-knowledge / spec & plan author.md 均按「先读知识 → 写入前冻结」排序，并交代 Facts 1.1 约束
-        design_md = (self.root / "doc/extensions/devops/base/skills/story/phases/design.md").read_text(encoding="utf-8")
-        step3 = design_md.split("3. **按 `phase_chain`", 1)[1].split("4. **最后交接**", 1)[0]
-        self.assertIn("story-knowledge/SKILL.md", step3)
-        self.assertLess(step3.index("先读本 CU 知识"), step3.index("--freeze-scope"), "design.md 必须先读本 CU 知识再冻结")
+        # 核主作者入口 story-knowledge / spec & plan author.md 均按「先读知识 → 写入前冻结」排序，并交代 Facts 1.1 约束
         skill = (self.root / "doc/extensions/devops/base/skills/story-knowledge/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("node -e ", skill)
         self.assertIn("--freeze-scope", skill)
@@ -799,16 +795,16 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         dispatch2 = rendered.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
         self.assertIn("/component-design", dispatch2)
         self.assertIn("app-component-blueprint-workflow.md", dispatch2)
-        page = "doc/extensions/devops/base/skills/story/phases/design.md"
+        page = "doc/extensions/devops/base/hooks/blueprint/reviewer.md"
         self.assertIn(f"`{page}`", dispatch2)
-        # 确认 questioning.mjs 已退场旧中文标题解析导出，仅保留 questioningRound
+        # 确认 questioning.mjs 仅保留 questioningRound 与 S02 交互式质询/准入桥导出
         q_mod = (self.root / "doc/extensions/devops/base/hooks/shared/questioning.mjs").resolve().as_uri()
         chk = subprocess.run(
             ["node", "--input-type=module", "-e", "const m = await import(process.argv[1]); process.stdout.write(JSON.stringify(Object.keys(m).sort()));", q_mod],
             capture_output=True, text=True, encoding="utf-8", timeout=60,
         )
         self.assertEqual(0, chk.returncode, chk.stderr)
-        self.assertEqual(["questioningRound"], json.loads(chk.stdout))
+        self.assertEqual(["admitAndPublishBlueprint", "prepareQuestioning", "questioningRound", "receiveQuestioning"], json.loads(chk.stdout))
 
     def test_questioning_without_a_draft_fails_without_half_a_task(self) -> None:
         proc = self.task("--blueprint", "new-thing", "--action", "questioning", "--audience", "reviewer")
@@ -1310,7 +1306,7 @@ process.stdout.write(JSON.stringify({
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
 
     def readers(self) -> dict:
-        module = (self.ext / "base" / "skills" / "story" / "scripts" / "core" / "story" / "design-source.mjs").resolve().as_uri()
+        module = (self.ext / "base" / "skills" / "story" / "scripts" / "core" / "materials.mjs").resolve().as_uri()
         proc = subprocess.run(["node", "--input-type=module", "-e", self.PROBE, module, str(self.root), self.unit],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(0, proc.returncode, proc.stderr[-800:])
@@ -1404,11 +1400,11 @@ process.stdout.write(JSON.stringify({
         items = design_kit.handed_items(self.root, self.FEATURE, self.access)
         latest = {s["source_id"]: s["versions"][-1] for s in self.index()["sources"]}
         flow, notes = latest["local:flow.png"]["original"]["path"], latest["local:notes.md"]["original"]["path"]
-        sys.path.insert(0, str(self.ext / "base/skills/story/scripts/core"))
-        from materials import scope  # noqa: PLC0415
-        [(picture, _)] = scope.fill(self.feature_root, self.root, [{"item_id": "flow-picture", "kind": "invariant",
-                                                                     "source": flow,
-                                                                     "authority": {"owner": "需求负责人", "formality": "unspecified"}}])
+        [picture] = design_kit.fill_scope_items(
+            self.feature_root, self.root,
+            [{"item_id": "flow-picture", "kind": "invariant", "source": flow,
+              "authority": {"owner": "需求负责人", "formality": "unspecified"}}],
+        )
         design_kit.install_blueprint(self.root, self.FEATURE, self.access, items=[*items, {k: v for k, v in picture.items() if k != "authority"}])
         _, self.unit = place_unit(self.root, self.BLUEPRINT, self.blueprint_ref())
         self.assertEqual([], self.readers()["unit"]["problems"])
@@ -2017,7 +2013,6 @@ class CuFormalKnowledgeS14Contracts(CuFormalKnowledgeDeliveryAndR2Contrasts):
         pat = re.compile(r"node <ext>/devops/base/hooks/shared/knowledge-task\.mjs [^\n`]+--out <工程内相对路径>")
         for rel, phase, expect_in, expect_out in [
             ("doc/extensions/devops/base/skills/story-knowledge/SKILL.md", "plan", "前言与下篇", "前言与上篇"),
-            ("doc/extensions/devops/base/skills/story/phases/design.md", "spec", "doc/extensions/devops/knowledge/facts/custom-eng-facts.md", "前言与下篇"),
         ]:
             with self.subTest(doc=rel, phase=phase):
                 txt = (self.root / rel).read_text(encoding="utf-8")

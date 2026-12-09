@@ -302,27 +302,30 @@ class AMeetingIsCitedThroughItsCorrections(MeetingCase):
             "corrected": lines[line - 1].replace("五个", "5 个"), "basis": "系统设计里写的是数字"}])
         return folder.relative_to(self.fr).as_posix()
 
-    def cite(self, rel: str) -> list[tuple[dict, dict]]:
-        from materials import scope  # noqa: PLC0415
-        return scope.fill(self.fr, self.root, [{"item_id": "meeting-limit", "kind": "invariant", "source": rel,
-                                                "authority": {"owner": "需求负责人", "formality": "formal_requirement"}}])
+    def cite(self, rel: str) -> list[dict]:
+        import design_fixture  # noqa: PLC0415
+        return design_fixture.fill_scope_items(
+            self.fr, self.root,
+            [{"item_id": "meeting-limit", "kind": "invariant", "source": rel,
+              "authority": {"owner": "需求负责人", "formality": "formal_requirement"}}],
+        )
 
     def test_the_corrected_reading_is_registered_and_citable(self) -> None:
         folder = self.corrected()
         roles = {r["role"] for r in registry.build(self.fr)["files"] if r["path"].startswith(folder + "/")}
         self.assertEqual({"original", "raw", "corrections", "evidence"}, roles)
-        [(entry, row)] = self.cite(f"{folder}/{meeting.EVIDENCE}")
-        self.assertEqual(("meeting_record", "evidence"), (entry["provenance"]["source_kind"], row["role"]))
+        registry.refresh(self.fr)
+        [entry] = self.cite(f"{folder}/{meeting.EVIDENCE}")
+        self.assertEqual("meeting_record", entry["provenance"]["source_kind"])
 
     def test_an_edited_reading_copy_is_not_registered(self) -> None:
-        from materials import scope  # noqa: PLC0415
         folder = self.corrected()
         evidence = self.fr / folder / meeting.EVIDENCE
         evidence.write_text(evidence.read_text(encoding="utf-8").replace("5 个", "50 个"), encoding="utf-8")
         registry.refresh(self.fr)
         self.assertNotIn(f"{folder}/{meeting.EVIDENCE}", [r["path"] for r in registry.read(self.fr)["files"]],
                          "改过的阅读件重算摘要就登记上了")
-        with self.assertRaises(scope.ScopeError) as got:
+        with self.assertRaises(ValueError) as got:
             self.cite(f"{folder}/{meeting.EVIDENCE}")
         self.assertIn("不是材料索引登记的文件", str(got.exception))
 

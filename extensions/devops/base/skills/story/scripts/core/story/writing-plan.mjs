@@ -13,7 +13,7 @@
  * 本模块不写盘、不输出 stdout；围栏按 document 的规则认，不另写 Markdown 解析。
  */
 import { readText } from './context.mjs';
-import { designSource } from './design-source.mjs';
+import { designSource } from '../materials.mjs';
 import {
   DIAGRAM_SYNTAXES, fenceRanges, headingPath, nativeAddresses, normalizeHeading, placeholderProblems,
 } from './document.mjs';

@@ -25,7 +25,7 @@ import { carryTargets, useEffectiveChapters } from '../../skills/story/scripts/c
 import { canonicalStoryBytes, formalFigures } from '../../skills/story/scripts/core/story/figure-view.mjs';
 import { reviewObject } from '../../skills/story/scripts/core/story/review-object.mjs';
 import { reportFormat } from '../../skills/story/scripts/core/story/review-report-contract.mjs';
-import { knowledgeJudgmentLines } from '../../skills/story/scripts/core/story/story-inputs.mjs';
+import { knowledgeJudgmentLines } from '../../skills/story/scripts/core/materials.mjs';
 
 //: 本模块所在的扩展包根：判据与章节合同都属于机制，随包发布
 const PACKAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');

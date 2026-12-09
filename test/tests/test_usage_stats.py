@@ -362,7 +362,8 @@ class Installed(GitRepo):
         for entry in entries:
             with self.subTest(entry.relative_to(root).as_posix()):
                 self.assertIn("doc/extensions/devops/base/skills/story/SKILL.md", entry.read_text(encoding="utf-8"))
-        row = next(line for line in story.read_text(encoding="utf-8").splitlines() if line.startswith("| `stats"))
+        row = next(line for line in story.read_text(encoding="utf-8").splitlines()
+                   if line.startswith("| `/story stats`") or line.startswith("| `stats"))
         link = row.split("](", 1)[1].split(")", 1)[0]
         self.assertTrue((story.parent / link).resolve().samefile(target))
         script = root / "doc" / "extensions" / "devops" / "base" / "skills" / "story-stats" / "scripts" / "stats.py"

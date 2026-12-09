@@ -20,7 +20,7 @@ import { readBlueprint } from '../../../../../hooks/shared/framework-access.mjs'
 import { knowledgeRegistrations } from '../../../../../hooks/shared/knowledge.mjs';
 import { baseRoot, extensionRoot, featureRoot, readJsonOrNull } from '../../../../../hooks/shared/paths.mjs';
 import { materialSet } from './sources.mjs';
-import { requiredAnswers } from './design-source.mjs';
+import { requiredAnswers } from '../materials.mjs';
 import { requirementContext } from './context.mjs';
 import { canonicalStoryBytes } from './figure-view.mjs';
 

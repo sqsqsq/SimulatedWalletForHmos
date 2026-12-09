@@ -462,7 +462,7 @@ class TheDesignAdoptsThisRequirement(HandoverCase):
     """
 
     def source_problems(self) -> list[str]:
-        module = (STORY_SCRIPTS / "story" / "design-source.mjs").resolve().as_uri()
+        module = (STORY_SCRIPTS / "materials.mjs").resolve().as_uri()
         proc = subprocess.run(["node", "--input-type=module", "-e", self.SOURCE, module, str(self.root), self.feature],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, proc.returncode, proc.stderr)
@@ -543,7 +543,7 @@ class TheEffectiveAnswersReachTheDesign(HandoverCase):
     """
 
     def design_view(self) -> dict:
-        module = (STORY_SCRIPTS / "story" / "design-source.mjs").resolve().as_uri()
+        module = (STORY_SCRIPTS / "materials.mjs").resolve().as_uri()
         proc = subprocess.run(["node", "--input-type=module", "-e", self.SOURCE, module, ACCESS.resolve().as_uri(),
                                str(self.root), self.feature],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)

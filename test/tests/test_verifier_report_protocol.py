@@ -1467,14 +1467,11 @@ class S02RereviewPendingAndLegacyReportTests(TheStoryIsReviewedRegisteredAndDeli
 
     def test_s24_reader_mode_transition_sequences_and_unified_visual_rules(self) -> None:
         """S24：先换后续与先续后换均按派审时 was.reader_mode 接收旧报告、新 --reader-mode 仅作用于下一次派审；
-        reusable 时保留原 reader_mode；story-reader-rules.yaml 零「延期」矛盾且 design.md 明确先选 mode 再派审。"""
+        reusable 时保留原 reader_mode；story-reader-rules.yaml 零「延期」矛盾（S02 已按清单删除 phases/design.md）。"""
         rules_text = (DEV_EXT / "base" / "rules" / "story-reader-rules.yaml").read_text(encoding="utf-8")
         self.assertNotIn("延期", rules_text)
         self.assertIn("就地打开核对", rules_text)
         self.assertIn("图面未核", rules_text)
-        design_text = (DEV_EXT / "base" / "skills" / "story" / "phases" / "design.md").read_text(encoding="utf-8")
-        self.assertIn("--reader-mode continue` 或 `--reader-mode replace", design_text)
-        self.assertIn("始终按派审时记录的 `reader_mode` 核验", design_text)
 
         # 1) 完成首次有效审查 rep1 -> last_received = rep1
         first = self.prepare()

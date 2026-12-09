@@ -902,7 +902,7 @@ class _S07ZeroWriteEolBase(_S07Base):
         # 2) Node canonicalStoryBytes & ledgerDigestProblems & unitSources（真实 CU）均零写盘且同 SHA-256 / current
         fv_uri = (CORE / "story" / "figure-view.mjs").resolve().as_uri()
         ctx_uri = (CORE / "story" / "context.mjs").resolve().as_uri()
-        ds_uri = (CORE / "story" / "design-source.mjs").resolve().as_uri()
+        ds_uri = (CORE / "materials.mjs").resolve().as_uri()
         script = (
             f"import crypto from 'node:crypto';"
             f"import {{ canonicalStoryBytes }} from {json.dumps(fv_uri)};"

@@ -36,10 +36,12 @@ class TestTheGateChoicesComeFromTheContract(unittest.TestCase):
             self.skipTest("环境里没有 node")
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        # 按机制自己的相对定位复制一份：flow/check 从它自己的位置找 contracts/
-        self.skill = Path(self._tmp.name) / "story"
+        # 按机制自己的相对定位复制一份：gates 从它自己的位置找 contracts/ 与 hooks/
+        self.base = Path(self._tmp.name) / "base"
+        self.skill = self.base / "skills" / "story"
         shutil.copytree(self.EXT / "scripts", self.skill / "scripts")
         shutil.copytree(self.EXT / "contracts", self.skill / "contracts")
+        shutil.copytree(DEV_EXT / "base" / "hooks", self.base / "hooks")
         self.feature_root = Path(self._tmp.name) / "doc" / "features" / FEATURE
         (self.feature_root / "AR" / "story-src").mkdir(parents=True)
         flow = dict(MINIMAL_FLOW)
@@ -60,7 +62,7 @@ class TestTheGateChoicesComeFromTheContract(unittest.TestCase):
             "console.log(JSON.stringify(m.flowProblems(process.argv[2])));")
         proc = subprocess.run(
             [self.node, "--input-type=module", "-e", script, "--",
-             str(self.skill / "scripts" / "core" / "flow" / "check.mjs"), str(self.feature_root)],
+             str(self.skill / "scripts" / "core" / "gates.mjs"), str(self.feature_root)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
@@ -156,7 +158,7 @@ class TestTheGateChoicesComeFromTheContract(unittest.TestCase):
             "console.log(JSON.stringify(m.flowProblems(process.argv[2], {data: null, error: 'python status 失败'})));")
         proc = subprocess.run(
             [self.node, "--input-type=module", "-e", script, "--",
-             str(self.skill / "scripts" / "core" / "flow" / "check.mjs"), str(self.feature_root)],
+             str(self.skill / "scripts" / "core" / "gates.mjs"), str(self.feature_root)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(0, proc.returncode, proc.stderr)
         problems = json.loads(proc.stdout)

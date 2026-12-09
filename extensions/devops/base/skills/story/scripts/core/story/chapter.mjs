@@ -12,7 +12,7 @@ import {
   parseChapter, pendingChapters, placeholderProblems, zonesByLine,
 } from './document.mjs';
 import { activeKnowledgeEntries, shellArg } from './context.mjs';
-import { designSource } from './design-source.mjs';
+import { designSource } from '../materials.mjs';
 import { appendixChapter } from './appendix.mjs';
 import { adoptedUpstreamTexts, redactMaterialLinks, relFromFeature, sourceStatus, upstreamDocs } from './sources.mjs';
 import { scanBrokenImages, scanLanguageRedline, scanLocalPaths } from './language.mjs';

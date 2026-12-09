@@ -117,6 +117,7 @@ rules:
       - "extensions/devops/base/hooks/shared/obligations.mjs"
       - "extensions/devops/base/hooks/shared/probes.mjs"
       - "extensions/devops/base/hooks/shared/questioning.mjs"
+      - "extensions/devops/base/skills/story/contracts/knowledge-application.schema.json"
       - "extensions/devops/base/skills/story-knowledge/"
       - "extensions/devops/base/skills/story/reference/knowledge/"
     tests:
@@ -128,6 +129,7 @@ rules:
       - test_empty_knowledge_repo.py
       - test_author_context_entry.py
       - test_cu_knowledge_chain.py
+      - test_s02_materials_and_blueprint.py
 
   - id: blueprint-and-phase-hooks
     description: "蓝图作者/质询、六阶段钩子、规则 overlay、统计点与宿主扩展"
@@ -169,11 +171,13 @@ rules:
     paths:
       - "extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
       - "extensions/devops/base/skills/story/scripts/core/next-driver.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/materials.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/gates.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/docx-svg.py"
       - "extensions/devops/base/skills/story/scripts/core/flow/"
       - "extensions/devops/base/skills/story/scripts/core/materials/"
       - "extensions/devops/base/skills/story/scripts/core/story_flow.py"
       - "extensions/devops/base/skills/story/scripts/core/import_sources.py"
-      - "extensions/devops/base/skills/story/phases/design.md"
       - "extensions/devops/base/skills/story/phases/meeting-read.md"
       - "extensions/devops/base/skills/story/phases/update.md"
       - "extensions/devops/base/skills/story/reference/phase-closure.md"
@@ -181,6 +185,7 @@ rules:
       - "extensions/devops/base/skills/story/templates/"
     tests:
       - test_s01_cli_and_adaptation.py
+      - test_s02_materials_and_blueprint.py
       - test_material_rounds.py
       - test_material_delivery.py
       - test_meeting_material.py

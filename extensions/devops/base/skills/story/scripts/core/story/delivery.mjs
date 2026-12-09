@@ -6,7 +6,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isSystemRequirement, readJson } from './context.mjs';
-import { basisDriftProblems, designSource, designStatusLines } from './design-source.mjs';
+import { basisDriftProblems, designSource, designStatusLines } from '../materials.mjs';
 import { reviewResult } from './independent-review.mjs';
 import { canonicalStoryBytes, readingWork } from './figure-view.mjs';
 
@@ -43,8 +43,8 @@ export function deliveryNextSteps(ctx) {
        '  - 单篇只传对应阶段与文件名（`--requested-phases spec --requested-results spec.md` 或 `--requested-phases plan --requested-results plan.md`）；typed-only 只传原生机器目标名。'];
   return ['', '[story-build check] 交付门通过。已有明确授权就按其范围继续，还没指定后续目标时问一次交付选择（停等表）：', '',
     ...deliveryOptions(ctx, remote).map(o => `  - ${o.label}：${o.desc}`), ...(remote ? [] : ['  （本地单没有送审）']),
-    '  - 提出修改意见或补充新业务决定：转入 /story update 先修订蓝图再同步 Story（不手写人答或自建笔记冒充；规则见 phases/design.md「五、独立审查、登记与交付」）',
-    '  选定之后怎么执行见 phases/design.md「六、交付门之后：施工单位设计准备与 Spec/Plan」。',
+    '  - 提出修改意见或补充新业务决定：转入 /story update 先修订蓝图再同步 Story（不手写人答或自建笔记冒充；先完成独立审查与登记）',
+    '  选定之后按对应授权执行施工准备与 Spec/Plan。',
     ...scopeLines,
     ...(work.complete ? [] : ['', `阅读提示：另有未点名的本地同图增强未收尾（${work.next}）；不阻断当前交付，可按需补齐或切回 Mermaid。`]), ''].join('\n');
 }

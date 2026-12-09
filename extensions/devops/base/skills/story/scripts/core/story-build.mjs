@@ -35,7 +35,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { flowProblems } from './flow/check.mjs';
+import { flowProblems } from './gates.mjs';
 import {
   chapterTag, pendingMark, renumberStory,
 } from './story/document.mjs';
@@ -43,7 +43,7 @@ import {
   CommandFailure, createContext, fail, isSystemRequirement, readJson, readText, shellArg,
 } from './story/context.mjs';
 import { designGaps, projectAppendix } from './story/appendix.mjs';
-import { currentBasis, designSource, flowMaterials } from './story/design-source.mjs';
+import { currentBasis, designSource, flowMaterials, storyInputs } from './materials.mjs';
 import {
   discloseInStory, preparedRecord, prepareReview, reviewResult, reviewStatusBlock, setReader,
 } from './story/independent-review.mjs';
@@ -53,7 +53,6 @@ import {
 import { nextSteps } from './story/chapter.mjs';
 import { cmdCheck, storyCheck } from './story/check.mjs';
 import { readWritingPlan, useEffectiveChapters, writingPlanShell } from './story/writing-plan.mjs';
-import { storyInputs } from './story/story-inputs.mjs';
 import {
   ensureMermaid, readingWork, reviewCheck, reviewRequest, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
 } from './story/figure-view.mjs';
@@ -333,7 +332,7 @@ function cmdReview(ctx, finalizeView = null) {
       '  让它核齐同一份正文与该文件对应的完整 final。两种情况都拿不到同一份完整正文时，如实披露交接未闭合',
       '  （已写的文件、缺的完成回复与影响），停在未接收，不接收、也不登记。',
       '  报告位置与材料键以本次输出为准：同一份材料还没收到报告时重跑 prepare 沿用这个位置，变了按它这次给出的编号，不自行编号。',
-      '  接收成功后以 story-build review --action check 核结果，处置见 phases/design.md「五、独立审查、登记与交付」。', ''].join('\n'));
+      '  接收成功后以 story-build review --action check 核结果。', ''].join('\n'));
 }
 
 /** 这一次的审查结果：一行 JSON（`result`、`detail`），pass / warn / unreviewed 退出 0，其余退出 1；`review --action check` 与登记前核共用。 */
@@ -402,7 +401,7 @@ function skeletonPreflight(ctx) {
   if (gaps.length) problems.push(`设计来源或附录投影还不成立：\n  · ${gaps.join('\n  · ')}`);
   else {
     const sg = designSource(ctx).storyGaps ?? [];
-    if (sg.length) problems.push(`蓝图尚未满足成文前置（按 phases/design.md「三、设计」完成独立质询、清零本端 blocker 并重渲投影）：\n  · ${sg.join('\n  · ')}`);
+    if (sg.length) problems.push(`蓝图尚未满足成文前置（按原生 component-design 完成独立质询、清零本端 blocker 并重渲投影）：\n  · ${sg.join('\n  · ')}`);
   }
   if (problems.length) {
     fail(`起手预检没过，骨架没起，Story 与写作设计都没写：\n${problems.map((p, i) => `${i + 1}. ${p}`).join('\n')}`

@@ -1702,6 +1702,29 @@ _NORM_RE = re.compile(r"[\s，。、；：!?！？（）()「」【】｜|*`>-]"
 def _norm(text: str) -> str:
     return _NORM_RE.sub("", str(text or ""))
 
+def _blueprint_knowledge_rule(root: Path, feature: str = "REQ-DEMO") -> tuple[list[str] | None, str]:
+    """R02 独立直连原生 `framework-access.mjs` 与 `knowledge-application.mjs`，不经 `STORY_RULES` / `story/context.mjs`。"""
+    hooks = executor_base() / "hooks" / "shared"
+    probe = (
+        "import path from 'node:path';"
+        "import { pathToFileURL } from 'node:url';"
+        "const [hooks, root, feature] = process.argv.slice(1);"
+        "const { readBlueprint } = await import(pathToFileURL(path.join(hooks, 'framework-access.mjs')).href);"
+        "const { blueprintKnowledge } = await import(pathToFileURL(path.join(hooks, 'knowledge-application.mjs')).href);"
+        "const read = readBlueprint(root, feature, 'draft');"
+        "if (read.status !== 'ok') throw new Error(`夹具蓝图读不过：${read.status}`);"
+        "process.stdout.write(JSON.stringify(blueprintKnowledge(root, read.blueprint).problems));"
+    )
+    r = subprocess.run(["node", "--input-type=module", "-e", probe, str(hooks), str(root), feature],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    if r.returncode != 0:
+        return None, f"退出码 {r.returncode}：{(r.stderr or '').strip()[-300:]}"
+    try:
+        return json.loads(r.stdout), ""
+    except json.JSONDecodeError:
+        return None, f"输出不是 JSON：{(r.stdout or '')[:160]}"
+
+
 @checker
 def r02_knowledge_row_missing(root: Path, ctx: Ctx) -> Outcome:
     """相关规约域有一条在设计里没有判断——逐条判定又丢了，附录·规约也就少了那一行。
@@ -1724,7 +1747,7 @@ def r02_knowledge_row_missing(root: Path, ctx: Ctx) -> Outcome:
                                              consume=False, projection=False)
         except Exception as exc:  # noqa: BLE001 —— 前态装不上不是判出了形态
             return Outcome(False, f"装不上夹具蓝图：{str(exc)[:200]}", infra=True)
-        got, err = _story_rule(work, "knowledge")
+        got, err = _blueprint_knowledge_rule(work, "REQ-DEMO")
     if got is None:
         return Outcome(False, f"判据没跑成：{err}", infra=True)
     return _rule_outcome(got, ("相关域没有逐条判断",), "相关规约域在设计里逐条有判断", "漏判被点名")
@@ -2313,6 +2336,24 @@ def r04_flow_status_after_s5(root: Path, ctx: Ctx) -> Outcome:
             parsed_s = json.loads(r1.stdout)
             if parsed_s.get("source") != expected_src or list(s01_work.iterdir()):
                 return Outcome(False, f"S01 story-cli status（{fid}）source={parsed_s.get('source')} 或产生磁盘写入")
+        # S02/S03 阶段：带材料与待答门 / 准入前件时，连查两次 story-cli status 字节完全一致且零写盘
+        s02_feat = s01_work / "doc" / "features" / "LOCAL-17"
+        (s02_feat / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
+        (s02_feat / "inbox" / "RR" / "prd.md").write_text("# 产品需求\n\n幂等测试。\n", encoding="utf-8")
+        (s02_feat / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
+        for sub_args in (["next"], ["import"], ["next"]):
+            subprocess.run(["node", str(cli_js), *sub_args, "--feature", "LOCAL-17", "--project-root", str(s01_work), "--json"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True)
+        s02_snap = {p.relative_to(s01_work).as_posix(): p.read_bytes() for p in s01_work.rglob("*") if p.is_file()}
+        st_a = subprocess.run(["node", str(cli_js), "status", "--feature", "LOCAL-17", "--project-root", str(s01_work), "--json"],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        st_b = subprocess.run(["node", str(cli_js), "status", "--feature", "LOCAL-17", "--project-root", str(s01_work), "--json"],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        s02_snap_after = {p.relative_to(s01_work).as_posix(): p.read_bytes() for p in s01_work.rglob("*") if p.is_file()}
+        if st_a.returncode != 0 or st_a.stdout != st_b.stdout or s02_snap != s02_snap_after:
+            return Outcome(False, "S02 story-cli status（human_question）两次查询结果不等或发生写入")
+        if json.loads(st_a.stdout).get("kind") != "human_question":
+            return Outcome(False, f"S02 pending_question 未返回 kind=human_question：{st_a.stdout[:160]}")
 
         work = Path(tmp) / "work"
         shutil.copytree(REPO_ROOT / "test" / "fixtures" / "failure-modes" / "R01-verdict-echo" / "good", work)

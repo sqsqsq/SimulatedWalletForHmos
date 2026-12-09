@@ -31,7 +31,7 @@ import { readerReviewTask } from '../../../../../hooks/shared/reader-review-task
 import { readJson, readText, replaceFile } from './context.mjs';
 import { chapterSpan, headingEnd, normalizeHeading, parseDocument, storySections, zoneBlock, zoneSpan } from './document.mjs';
 import { TASK, materialKey, reviewObject, withTaskRow } from './review-object.mjs';
-import { designSource } from './design-source.mjs';
+import { designSource } from '../materials.mjs';
 import { CONCLUSIONS } from './review-report-contract.mjs';
 import { canonicalStoryBytes, formalFigures, reviewCheck } from './figure-view.mjs';
 

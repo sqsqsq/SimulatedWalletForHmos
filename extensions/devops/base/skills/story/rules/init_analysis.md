@@ -15,7 +15,7 @@ S2b 需求分析   → ①需求概览 ②本部件视角 ③本 AR 定位 ④�
 做的分析注定作废，材料一变就要重做一遍。先花几分钟盘点材料、问一句还缺什么，
 比先写两千字分析再发现缺料便宜得多。
 
-材料确认之后就进设计（有会议先读会）；范围由蓝图承载，这里只作定位，不替人决定本次做多少；两种范围命令在 `phases/design.md`「二、交给设计」分流：
+材料确认之后就进设计（有会议先读会）；范围由蓝图承载，这里只作定位，不替人决定本次做多少；两种范围要求在 `/component-design` 与 `story-cli` 下分流：
 「本次只要 A」把 B 里本期确实不承担的部分写进边界与非目标；「要求完整设计 A、B 而先做 A」保留 A、B 的全部设计，只把 A 对应的施工单位交给本次执行。两条都不要求额外批准。
 
 **轮次 = 一次材料状态**：料导入 → 材料变 → 新一轮；材料没变，重跑 `round` 幂等。
@@ -134,23 +134,21 @@ SR 关联清单 / 三源都没给 → 取部件全量）」**
 记录每一步的输入、输出与交互：**材料确认了没有**、设计问答里人答了什么原话，
 事后可查。范围与业务决定由蓝图承载，契约不再维护第二份决定账。
 
-**它同时是这条流程的状态机**：`status` 读它就回答「现在走到哪、下一步干什么」。
-中断后恢复、或不确定该干什么时，**先跑 `status` 看 `next`**，不要靠回忆重建位置。
+**它同时是本端流程单源读面**：`story-cli status` 只读 `AR/story-src/state.json` 就回答「现在走到哪、下一步干什么」。
+中断后恢复、或不确定该干什么时，**先跑 `story-cli status --feature <AR> --json`**，不要靠回忆重建位置。
 
-**你不写这个文件**——[scripts/core/story_flow.py](../scripts/core/story_flow.py) 是它的唯一写入者。
-时间戳、轮次边界、收件箱里还有没有没导过的料、本轮并入了哪些文件，都由脚本自己取
-（`round` 每次调用都按磁盘现状重算材料清单，答案从清单里读）；
-**你只传它无从得知的那部分：材料缺口、本 AR 定位与人的原话。** 问法（选项、顺序、推荐）由 `status` 生成。
+**你不手写 `state.json` 或 `materials.json`**——`story-cli` 是它们的唯一写入者。
+时间戳、轮次边界、收件箱里还有没有没导过的料、本轮并入了哪些文件，都由脚本自己取；
+**你只传它无从得知的那部分：材料缺口与人的原话（写入 `--input <json>`）。**
 
 | 时机 | 命令 |
 |---|---|
-| 材料盘点后 / 需求分析后 | `python …/story_flow.py round --feature <AR>`（登记轮次并消费当时的定位侧车；两个时点各跑一次） |
-| **任何时候拿不准走到哪** | `python …/story_flow.py status --feature <AR>` → 看 `next` 与 `action` |
-| 材料停等点：先取问法 | `python …/story_flow.py status --feature <AR>`，把 `ask.block` 原样摆给人 |
-| 材料人回话之后 | `python …/story_flow.py decide --feature <AR> --gate material_scope --ask <ask_id> --reply "<人的原话>"` |
-| **材料已确认** | 进 component-design（`phases/design.md`「二、交给设计」）；需求条目写好后 `python …/import_sources.py --feature <AR> --scope <条目文件>` 补齐来源 |
-| **设计后必要问答** | 按必要问人条件写问法文件（完整定义在 `phases/design.md`「首次质询后的集中问答与初始反馈」）→ `status --questions-file <文件>` 生成一次 `ask` → 人回话后 `decide --ask <ask_id> --item <题号> --reply "<原话>"`；多题用 `--replies-file` |
-| **设计开始之后材料又变** | 照常跑 `round`——它不会开新轮，只更新材料指纹并记一笔。补个说明文件、改个错字都属这一类，设计照常进行；要不要采用新版本由设计判断 |
+| 任何时候拿不准走到哪 | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs status --feature <AR> --json` |
+| 收件箱导入材料与出阅读稿 | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR>` |
+| 材料盘点 / 进入人工确认 | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs next --feature <AR>` |
+| 材料人回话之后（`answers` 入 `state.json`） | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs decide --feature <AR> --input <json>` |
+| **材料已确认** | 按 `story-cli import --feature <AR> --scope <条目.json>` 生成并核对原生 `requirement-source-materialization.json`，再进 `/component-design` |
+| **设计开始之后材料又变** | 重跑 `import`，材料基线变了按受影响门处理，已保留的人答不丢失 |
 | **设计开始之后真实范围变化** | 走 `/story update`：由蓝图负责方修订需求条目与边界，再同步 Story 并重新独立审查 |
 
 ### 侧车文件

@@ -17,10 +17,12 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+DEV_EXT = REPO_ROOT / "extensions" / "devops"
 
 
 def framework_under_test() -> Path:
@@ -383,23 +385,38 @@ fs.writeFileSync(file, text.split(bp.source_fingerprint).join(next));
 """
 
 
+def fill_scope_items(feature_root: Path, root: Path, wanted: list[dict]) -> list[dict]:
+    """用 DEV 扩展的 `materials.mjs`（经 `story-cli.mjs import --scope --fill-only`）补齐来源条目，退出 `materials.scope` 依赖（G2）。"""
+    cli = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
+        tf.write(json.dumps(wanted, ensure_ascii=False))
+        scope_file = Path(tf.name)
+    try:
+        proc = subprocess.run(
+            ["node", str(cli), "import", "--feature", feature_root.name, "--project-root", str(root),
+             "--scope", str(scope_file), "--fill-only", "--json"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+    finally:
+        scope_file.unlink(missing_ok=True)
+    if proc.returncode != 0:
+        raise ValueError(proc.stdout or proc.stderr or "fillScopeItems failed")
+    return json.loads(proc.stdout)["items"]
+
+
 def handed_items(root: Path, feature: str, access: Path) -> list[dict] | None:
     """需求的材料版本推出的原生需求条目：只有真实的需求——产品需求的阅读正文（没有产品需求取第一份正文）是
-    `request-main`；用那份扩展的 `materials/scope.py` 按材料索引补齐来源，去掉 authority
+    `request-main`；经 DEV 扩展 `materials.mjs` 按材料索引补齐来源，去掉 authority
     （原生 `materializedScopeItems` 的形状）。其余正文是支撑材料，见 `support_refs`。需求还没有材料索引时返回 None。"""
     feature_root = root / features_dir(root) / feature
     index = feature_root / "AR" / "story-src" / "materials.json"
     if not index.is_file():
         return None
-    core = Path(access).resolve().parents[2] / "skills" / "story" / "scripts" / "core"
-    if str(core) not in sys.path:
-        sys.path.insert(0, str(core))
-    from materials import scope  # noqa: PLC0415
     manifest = json.loads(index.read_text(encoding="utf-8"))
     authority = {"owner": "需求负责人", "formality": "formal_requirement"}
     wanted = [{"item_id": "request-main", "kind": "requirement", "source": main_source(manifest), "authority": authority}]
-    filled = scope.fill(feature_root, root, wanted)
-    return [{k: v for k, v in entry.items() if k != "authority"} for entry, _ in filled]
+    filled = fill_scope_items(feature_root, root, wanted)
+    return [{k: v for k, v in entry.items() if k != "authority"} for entry in filled]
 
 
 def support_refs(root: Path, feature: str) -> list[str]:
@@ -411,6 +428,9 @@ def support_refs(root: Path, feature: str) -> list[str]:
     manifest = json.loads(index.read_text(encoding="utf-8"))
     main = main_source(manifest)
     base = feature_root.relative_to(root).as_posix()
+    if manifest.get("schema") == 1:
+        docs = [it["reading"]["path"] for it in manifest.get("items", []) if it.get("kind") != "answer" and (it.get("reading") or {}).get("path")]
+        return [f"{base}/{p}" for p in docs if PurePosixPath(p).suffix.lower() in (".md", ".txt") and p != main]
     return [f"{base}/{p}" for m in manifest["materials"] if m["kind"] == "doc" and m.get("sha256") for p in m["paths"]
             if PurePosixPath(p).suffix.lower() in (".md", ".txt") and p != main]
 
@@ -503,6 +523,10 @@ def answer(flow: Callable[..., dict], gate: str, reply: str, *extra: str) -> dic
 
 def main_source(manifest: dict) -> str:
     """需求条目指向的正文：产品需求来源的阅读稿，没有产品需求时取第一份正文。"""
+    if manifest.get("schema") == 1:
+        rr = [it["reading"]["path"] for it in manifest.get("items", []) if it.get("class") == "RR" and (it.get("reading") or {}).get("path")]
+        docs = [it["reading"]["path"] for it in manifest.get("items", []) if it.get("kind") != "answer" and (it.get("reading") or {}).get("path")]
+        return rr[0] if rr else docs[0]
     requirement = {v.get("readable", {}).get("path") for s in manifest.get("sources", [])
                    if s.get("class") == "RR" for v in s.get("versions", [])}
     docs = [p for m in manifest["materials"] if m["kind"] == "doc" and m.get("sha256") for p in m["paths"]]

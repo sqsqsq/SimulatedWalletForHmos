@@ -118,10 +118,11 @@ class WorkspaceCase(unittest.TestCase):
 
     def inputs(self, feature: str = FEATURE) -> str:
         """`story-build skeleton` 打印的成文输入：同一个函数、同一份来源状态，不必先把骨架的前置条件全摆齐。"""
-        core = self.root / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story"
+        core_root = self.root / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core"
+        core = core_root / "story"
         proc = run("node", "--input-type=module", "-e",
                    f"const c = await import({as_url(core / 'context.mjs')});"
-                   f"const i = await import({as_url(core / 'story-inputs.mjs')});"
+                   f"const i = await import({as_url(core_root / 'materials.mjs')});"
                    f"const ctx = c.createContext({{ feature: {json.dumps(feature)},"
                    f" projectRoot: {json.dumps(self.root.as_posix())} }});"
                    "process.stdout.write(i.storyInputs(ctx).join('\\n'));",

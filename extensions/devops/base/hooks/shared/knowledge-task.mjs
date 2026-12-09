@@ -27,7 +27,7 @@ import { questioningRound } from './questioning.mjs';
 import { designStatPoints, formatAcceptanceEntries, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { recordUsage } from './usage.mjs';
-import { requiredAnswers, unitSources } from '../../skills/story/scripts/core/story/design-source.mjs';
+import { requiredAnswers, unitSources } from '../../skills/story/scripts/core/materials.mjs';
 import { requirementContext } from '../../skills/story/scripts/core/story/context.mjs';
 import { normalizeHeading, storySpan } from '../../skills/story/scripts/core/story/document.mjs';
 import { basisSections, useEffectiveChapters } from '../../skills/story/scripts/core/story/writing-plan.mjs';
@@ -361,9 +361,9 @@ function blueprintTask(root, id, action, knowledge) {
         ? `本轮有效人答绑定（质询必核，不可用旧版代判）：${currentAnswers.slice(1).join('；')}`
         : '本轮有效人答绑定：无（当前尚无导出人答）。');
     if (bp.projection?.status === 'valid') {
-      const designPhaseRel = relDisplay(root, path.join(baseRoot(root), 'skills', 'story', 'phases', 'design.md'));
+      const revRuleRel = relDisplay(root, path.join(baseRoot(root), 'hooks', 'blueprint', 'reviewer.md'));
       dispatch.push('首次首读与定向修订复核的阅读顺序、八问与核源规程直接遵循 Framework `/component-design` 与 P1 §4（`framework/skills/reference/app-component-blueprint-workflow.md`）。'
-        + `派审与修订复核时的候选/原回复绑定按 \`${designPhaseRel}\`「独立质询」执行：独立读者先按原生规程首读 \`${bp.projection.path}\`，再读 \`${round.task}\` 核源，最终把完整回复写入 \`${round.reply}\` 并原样返回；修订候选后重取本任务获得新的候选摘要与目录，拒用旧版本回复。`);
+        + `派审与修订复核时的候选/原回复绑定按 \`${revRuleRel}\` 执行：独立读者先按原生规程首读 \`${bp.projection.path}\`，再读 \`${round.task}\` 核源，最终把完整回复写入 \`${round.reply}\` 并原样返回；修订候选后重取本任务获得新的候选摘要与目录，拒用旧版本回复。`);
     } else {
       gaps.push(`人读稿 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\` ${bp.projection?.status === 'missing' ? '还没生成' : '与当前 revision 对不上'}：`
         + '质询先读人读稿——设计负责方先跑原生 `check:component-blueprint --write-review --json` 渲染，再重取本任务派审。');

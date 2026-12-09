@@ -7,6 +7,8 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+export { prepareQuestioning, receiveQuestioning, admitAndPublishBlueprint } from '../../skills/story/scripts/core/gates.mjs';
+
 /** 这一轮交什么、原件放哪：范围取原生 requiredQuestioningScopes（`native` 是工程自己的 Framework），轮次取当前候选原始字节的摘要。 */
 export function questioningRound(projectRoot, read, native) {
   const bytes = fs.readFileSync(path.join(projectRoot, ...read.canonical_path.split('/')));

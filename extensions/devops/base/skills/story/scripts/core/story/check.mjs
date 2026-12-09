@@ -11,7 +11,7 @@ import { carryTargets, readWritingPlan, selectedStructure } from './writing-plan
 import {
   appendixBasisProblems, appendixChapter, appendixStructureProblems, appendixZoneProblems,
 } from './appendix.mjs';
-import { basisDriftProblems } from './design-source.mjs';
+import { basisDriftProblems } from '../materials.mjs';
 import {
   activeKnowledgeEntries, CommandFailure, fail, ledgerDigestProblems, readText, requireLedgers,
   strayFileProblems,

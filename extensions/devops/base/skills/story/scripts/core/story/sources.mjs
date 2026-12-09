@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { isSystemRequirement, readText } from './context.mjs';
 import { markdownLinks } from './language.mjs';
 import { appendixChapter, materialSubsectionName } from './appendix.mjs';
-import { designSource, flowMaterials } from './design-source.mjs';
+import { designSource, flowMaterials } from '../materials.mjs';
 import { normalizeHeading, parseDocument, subsectionSpan } from './document.mjs';
 import { imagesIn } from './images.mjs';
 

@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Unidirectional DOCX-to-Markdown converter and SVG structural checker (stdlib only)."""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import math
+import re
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+R, A, V = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}", "{http://schemas.openxmlformats.org/drawingml/2006/main}", "{urn:schemas-microsoft-com:vml}"
+REL_NS, SVG_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}", "{http://www.w3.org/2000/svg}"
+UNWRAP = {f"{W}{t}" for t in ("ins", "moveTo", "smartTag", "customXml", "fldSimple", "hyperlink", "bdo", "dir", "sdtContent")}
+SKIP = {f"{W}{t}" for t in ("pPr", "rPr", "sectPr", "tblPr", "tblGrid", "trPr", "tcPr", "sdtPr", "sdtEndPr", "bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "permStart", "permEnd", "del", "moveFrom", "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd")}
+CONTENT = {f"{W}t", f"{W}drawing", f"{W}pict", f"{W}object"}
+CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"]*?))\s*\)""", re.I)
+CSS_IMP = re.compile(r"""@import\s+(?:"([^"]*)"|'([^']*)')""", re.I)
+md_tgt = lambda p: f"<{s}>" if re.search(r"[\s()]", s := re.sub(r"[%#?<>]", lambda m: f"%{ord(m.group()):02X}", p)) else s
+
+
+def _walk(node: ET.Element, want: set[str], gaps: set[str]):
+    for ch in node:
+        if ch.tag in want: yield ch
+        elif ch.tag == f"{W}sdt":
+            if (c := ch.find(f"{W}sdtContent")) is not None: yield from _walk(c, want, gaps)
+        elif ch.tag in UNWRAP: yield from _walk(ch, want, gaps)
+        elif ch.tag not in SKIP and any(n.tag in CONTENT for n in ch.iter()): gaps.add(ch.tag.split("}")[-1])
+
+
+def _run_text(run: ET.Element, rels: dict[str, str], aref: str) -> str:
+    pts = []
+    for n in run:
+        if n.tag == f"{W}t": pts.append(n.text or "")
+        elif n.tag in (f"{W}br", f"{W}cr"): pts.append("\n")
+        elif n.tag == f"{W}tab": pts.append("\t")
+        elif n.tag == f"{W}noBreakHyphen": pts.append("-")
+        elif n.tag in (f"{W}drawing", f"{W}pict", f"{W}object"):
+            ids = [rels.get(b.get(f"{R}embed", "")) for b in n.iter(f"{A}blip")] + [rels.get(d.get(f"{R}id", "")) for d in n.iter(f"{V}imagedata")]
+            pts.extend(f"![{nm}]({md_tgt(f'{aref}/{nm}')})" for nm in ids if nm)
+    txt, rpr = "".join(pts), run.find(f"{W}rPr")
+    if not txt.strip() or "\n" in txt or rpr is None: return txt
+    if rpr.find(f"{W}b") is not None: txt = f"**{txt}**"
+    return f"*{txt}*" if rpr.find(f"{W}i") is not None else txt
+
+
+def _blocks(node: ET.Element, styles: dict[str, str], rels: dict[str, str], aref: str, gaps: set[str]) -> list[str]:
+    out = []
+    for it in _walk(node, {f"{W}p", f"{W}tbl"}, gaps):
+        if it.tag == f"{W}p":
+            txt = "".join(_run_text(r, rels, aref) for r in _walk(it, {f"{W}r"}, gaps)).strip()
+            if not txt: continue
+            ppr = it.find(f"{W}pPr")
+            st = ppr.find(f"{W}pStyle") if ppr is not None else None
+            val = st.get(f"{W}val", "") if st is not None else ""
+            hm = next((m for c in (val, styles.get(val, "")) if (m := re.match(r"^(?:Heading|heading|标题)\s*([1-6])$", c.strip()))), None)
+            ol = ppr.find(f"{W}outlineLvl") if ppr is not None else None
+            lvl = int(hm.group(1)) if hm else (min(int(ol.get(f"{W}val", "0")) + 1, 6) if ol is not None and ol.get(f"{W}val", "").isdigit() else 0)
+            if lvl: out.append(f"{'#' * lvl} " + " ".join(t for t in txt.split("\n") if t.strip()))
+            elif ppr is not None and ppr.find(f"{W}numPr") is not None:
+                il = ppr.find(f"{W}numPr/{W}ilvl")
+                out.append(f"{'  ' * (int(il.get(f'{W}val', '0')) if il is not None else 0)}- {txt}")
+            else: out.append(txt)
+        else:
+            rows = [["<br>".join(c for c in (re.sub(r"^\s*(?:#{1,6}\s+|-\s+)", "", ln).replace("|", "\\|").strip()
+                                             for b in _blocks(tc, styles, rels, aref, gaps) for ln in b.split("\n")) if c)
+                     for tc in _walk(tr, {f"{W}tc"}, gaps)] for tr in _walk(it, {f"{W}tr"}, gaps)]
+            if rows := [r for r in rows if r]:
+                w = max(len(r) for r in rows)
+                rows = [r + [""] * (w - len(r)) for r in rows]
+                out.append("\n".join(["| " + " | ".join(rows[0]) + " |", "|" + "---|" * w] + ["| " + " | ".join(r) + " |" for r in rows[1:]]))
+    return out
+
+
+def docx_to_markdown(path: Path, aref: str) -> tuple[str, dict[str, bytes]]:
+    try:
+        with zipfile.ZipFile(path) as zf:
+            body = ET.fromstring(zf.read("word/document.xml")).find(f"{W}body")
+            rels = {rel.get("Id", ""): rel.get("Target", "").split("/")[-1]
+                    for rel in (ET.fromstring(zf.read("word/_rels/document.xml.rels")).findall(f"{REL_NS}Relationship")
+                                if "word/_rels/document.xml.rels" in zf.namelist() else []) if "media/" in rel.get("Target", "")}
+            blobs = {n.split("/")[-1]: zf.read(n) for n in zf.namelist() if n.startswith("word/media/")}
+            styles = {st.get(f"{W}styleId", ""): st.find(f"{W}name").get(f"{W}val", "")
+                      for st in (ET.fromstring(zf.read("word/styles.xml")).findall(f"{W}style") if "word/styles.xml" in zf.namelist() else [])
+                      if st.find(f"{W}name") is not None}
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, OSError) as exc:
+        raise ValueError(f"「{path.name}」无法解析（{type(exc).__name__}）") from exc
+    if body is None: raise ValueError(f"「{path.name}」正文缺失")
+    gaps: set[str] = set()
+    blocks = _blocks(body, styles, rels, aref, gaps)
+    if gaps: raise ValueError(f"「{path.name}」含无法转换结构：{'、'.join(sorted(gaps))}")
+    return "\n\n".join(blocks), {n: blobs[n] for n in sorted({v for v in rels.values() if v in blobs})}
+
+
+def check_svg(svg: Path, fid: str | None = None) -> list[str]:
+    out = [f"文件名 {svg.name} 与正式图 ID {fid} 不一致"] if fid and svg.stem != fid else []
+    try: root = ET.parse(svg).getroot()
+    except (ET.ParseError, OSError) as exc: return out + [f"SVG 解析失败（{exc}）"]
+    if root.tag != f"{SVG_NS}svg": return out + [f"根元素不是 {SVG_NS}svg"]
+    try: nums = [float(x) for x in (root.get("viewBox") or "").replace(",", " ").split()]
+    except ValueError: nums = []
+    if len(nums) != 4 or not all(math.isfinite(n) for n in nums) or nums[2] <= 0 or nums[3] <= 0:
+        out.append(f"viewBox「{root.get('viewBox') or '（缺）'}」须为四个有限正数")
+    base, seen = svg.parent.parent.resolve(), set()
+    q = [(svg.parent, r) for el in root.iter() for r in (
+        [el.attrib[k].strip() for k in ("href", "{http://www.w3.org/1999/xlink}href") if k in el.attrib]
+        + [next((g for g in m.groups() if g is not None), "").strip() for v in el.attrib.values() for m in CSS_URL.finditer(v)]
+        + ([next((g for g in m.groups() if g is not None), "").strip() for pat in (CSS_URL, CSS_IMP)
+            for m in pat.finditer("".join(el.itertext()))] if el.tag in (f"{SVG_NS}style", "style") else []))]
+    while q:
+        at, ref = q.pop(0)
+        if not ref or ref.startswith(("#", "data:")): continue
+        if re.match(r"^[a-z][a-z0-9+.-]*:", ref, re.I) or ref.startswith(("/", "\\")): out.append(f"SVG 引用「{ref}」非本地相对路径"); continue
+        tgt = (at / ref.split("#", 1)[0]).resolve()
+        if not tgt.is_relative_to(base) or not tgt.is_file(): out.append(f"SVG 引用「{ref}」{'越界' if not tgt.is_relative_to(base) else '读不到'}"); continue
+        if (rel := tgt.relative_to(base).as_posix()) not in seen: seen.add(rel)
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="DOCX→Markdown 与 SVG 安检")
+    for flg in ("--preview", "--convert", "--out-md", "--asset-dir", "--check-svg", "--id"): ap.add_argument(flg, default=None)
+    ap.add_argument("--asset-ref", default=".")
+    args = ap.parse_args()
+    for s in (sys.stdout, sys.stderr):
+        try: s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError): pass
+    try:
+        if args.preview:
+            p = Path(args.preview)
+            if not p.is_file(): raise ValueError(f"「{p}」不存在")
+            if p.suffix.lower() != ".docx":
+                print(json.dumps({"ok": True, "file": p.name, "kind": "text", "text": p.read_text(encoding="utf-8", errors="replace"), "images": []}, ensure_ascii=False))
+            else:
+                txt, blobs = docx_to_markdown(p, ".")
+                print(json.dumps({"ok": True, "file": p.name, "kind": "docx", "text": txt, "images": sorted(blobs)}, ensure_ascii=False))
+            return 0
+        if args.convert:
+            txt, blobs = docx_to_markdown(Path(args.convert), args.asset_ref)
+            if args.asset_dir:
+                Path(args.asset_dir).mkdir(parents=True, exist_ok=True)
+                for nm, data in blobs.items(): (Path(args.asset_dir) / nm).write_bytes(data)
+            if args.out_md:
+                Path(args.out_md).parent.mkdir(parents=True, exist_ok=True); Path(args.out_md).write_text(txt, encoding="utf-8", newline="\n")
+                print(json.dumps({"ok": True, "out_md": args.out_md, "images": sorted(blobs)}, ensure_ascii=False))
+            else:
+                print(json.dumps({"ok": True, "text": txt, "media_base64": {k: base64.b64encode(v).decode("ascii") for k, v in blobs.items()}}, ensure_ascii=False))
+            return 0
+        if args.check_svg:
+            probs = check_svg(Path(args.check_svg), args.id)
+            print(json.dumps({"ok": not probs, "problems": probs}, ensure_ascii=False))
+            return 1 if probs else 0
+    except ValueError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    ap.print_help(); return 2
+
+
+if __name__ == "__main__": sys.exit(main())

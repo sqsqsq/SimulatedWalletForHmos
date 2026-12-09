@@ -18,7 +18,7 @@ import { fail } from './context.mjs';
 import { imageLinks } from './language.mjs';
 import { blueprintAddresses, blueprintKnowledge } from '../../../../../hooks/shared/knowledge-application.mjs';
 import { designStatPoints } from '../../../../../hooks/shared/stat-points.mjs';
-import { designSource } from './design-source.mjs';
+import { designSource } from '../materials.mjs';
 import { READERS } from './appendix-readers.mjs';
 
 /** 附录那一章（合同里标了 `appendix` 的那个）。没有就返回 null。 */

@@ -27,10 +27,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
-from materials import importer, scope
+from materials import importer, registry
 
 
 def main() -> int:
@@ -87,11 +88,20 @@ def main() -> int:
         if feature_root is None:
             return emit({"mode": "scope", "ok": False, "error": "补需求条目需要 --feature"}, 1)
         try:
-            items = scope.read_items(Path(args.scope))
-            out = scope.materialize(feature_root, project_root, items, args.component)
-        except (scope.ScopeError, importer.ImportError_) as exc:
+            registry.refresh(feature_root)
+        except registry.MaterialError as exc:
             return emit({"mode": "scope", "ok": False, "error": str(exc)}, 1)
-        importer.log(f"需求条目 {len(out['current_scope_items'])} 条已按材料索引补齐来源"
+        cli = Path(__file__).resolve().parent / "story-cli.mjs"
+        cmd = ["node", str(cli), "import", "--feature", args.feature, "--project-root", str(project_root), "--scope", args.scope, "--json"]
+        if args.component:
+            cmd += ["--component", args.component]
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        if proc.returncode != 0:
+            raw = (proc.stdout or proc.stderr).strip()
+            msg = json.loads(raw).get("error", {}).get("observed", raw) if raw.startswith("{") else raw
+            return emit({"mode": "scope", "ok": False, "error": str(msg)}, 1)
+        out = json.loads(proc.stdout)
+        importer.log(f"需求条目 {len(out.get('current_scope_items', []))} 条已按材料索引补齐来源"
                      + (f"；来源物化信封 {out['materialization']}" if out.get("materialization") else ""))
         return emit({"mode": "scope", "ok": True, **out}, 0)
 
