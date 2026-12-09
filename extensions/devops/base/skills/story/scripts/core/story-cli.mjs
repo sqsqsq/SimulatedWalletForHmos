@@ -187,6 +187,10 @@ async function main() {
       emit(decide(projectRoot, feature, raw), jsonMode); return 0;
     }
     if (cmd === 'project') {
+      const cur = readStatus(projectRoot, feature, statusOpts);
+      if (cur.ok && ['S1', 'S2', 'S3'].includes(cur.stage)) {
+        throw new GateError(`当前处于 ${cur.stage}（${cur.reason || `下一步：${cur.next}`}），蓝图尚未准入或尚有待定轮次，禁止执行 project`);
+      }
       const ctx = createContext({ feature, projectRoot });
       return await runWithView(paths.featureRoot, () => {
         const sc = scaffoldStory(ctx);

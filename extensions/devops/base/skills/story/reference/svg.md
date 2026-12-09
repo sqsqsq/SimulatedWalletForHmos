@@ -1,7 +1,7 @@
 # 增强阅读 SVG：正式图的同图阅读形态
 
-> 读者：做增强阅读 SVG 的作者，以及做它验收的独立审查者。时机：正式稿与 Mermaid 图源先交独立全篇首审；仅当首审/复核报告第 3 行 `enhance_figures` 点名正式图 ID 时，主会话按点名清单在本轮登记/收口前完成对应同图 SVG 制作与独立单图审（`enhance_figures: none` 时无制作任务，直接登记）。
-> 需改正文、表格、图义或新增正式图时退原 Story 作者回 `AR/story.md` 改正式 Mermaid 并 `project`，再重新全篇复核。正式登记、审查、update 比较与归档一律在 Mermaid 形态做，就绪的点名 SVG 在登记后自动原位呈现在本地阅读视图。
+> 读者：做增强阅读 SVG 的作者，以及做它验收的独立审查者。触发入口：作者写作时可依双判据主动随文制作同 ID SVG，或在全文首审/复核报告第 3 行 `enhance_figures` 点名正式图 ID 后在本轮登记/收口前补齐同图 SVG 并完成独立单图审（简单清楚的图直接保留 Mermaid，不建 SVG、也不必写豁免）。
+> 需改正文、表格、图义或新增正式图时退原 Story 作者回 `AR/story.md` 改正式 Mermaid 并 `project`，再重新全篇复核。正式登记、审查、update 比较与归档一律在 Mermaid 形态做，就绪的 SVG 在登记后自动原位呈现在本地阅读视图。
 
 ## 一张图、一个 ID、两种形态
 
@@ -15,8 +15,8 @@
 
 ## 触发与职责边界
 
-以当前已接收全篇审查报告的 `enhance_figures` 为唯一触发依据，不在首审前自行预选。主会话依据被点名图的 `AR/story-src/figures/<ID>.mmd` 与读者报告指出的难追关系自做 `AR/figures/<ID>.svg`，或仅派纯单图制图任务（仅给该图 `.mmd` 与难追点，仅收单个 SVG 文本，由主会话落盘）。
-图义错、缺图或需新增正式图均回 `AR/story.md` 由原作者在正式 Mermaid 围栏修订并 `project`，再按新正式稿全篇复核；纯 SVG 布局/标注问题只在单图内改图与单图审，不重开全文审查。未点名的本地已开图审若未收尾，仅作阅读提示、不阻断交付，可按需补齐或切回 Mermaid。
+作者主动增强（成文阶段依多方交接/状态分支/跨端协调等双判据制作）与全篇独立读者在 `enhance_figures` 点名补做，共用同一套同 ID SVG 与公开单图审查流程；作者不得因未点名或已自建 SVG 跳过单图独立复核。主会话依据 `AR/story-src/figures/<ID>.mmd` 自做 `AR/figures/<ID>.svg`，或仅派纯单图制图任务（仅给该图 `.mmd` 与难追点，仅收单个 SVG 文本，由主会话落盘）。
+图义错、缺图或需新增正式图均回 `AR/story.md` 由原作者在正式 Mermaid 围栏修订并 `project`，再按新正式稿全篇复核；纯 SVG 布局/标注问题只在单图内改图与单图审，不重开全文审查。只要 `AR/figures/<ID>.svg` 已存在，登记与交付前必须通过该版 `single_key` 的独立单图复核。
 
 ## 按图的用途组织
 
@@ -38,15 +38,12 @@
    把 `.mmd` 改个后缀不是 SVG，Mermaid 文本也不是增强。
 2. **结构检查**：`python <ext>/devops/base/skills/story/scripts/core/docx-svg.py --check-svg AR/figures/<ID>.svg --id <ID>`。
    它只核 XML、根元素、viewBox、文件名与引用（href 与样式里的 `url(...)`、`@import`，递归跟进），不判可读。
-3. **验收请求**：`story-cli view --mode review-request --id <ID> --creator <制作者或制作会话引用>` 绑定这张图的 `.mmd` 内容、SVG、本地资源、制作者身份与审查方法生成请求，
-   并给出交给独立审查者的任务（图源原文放进任务，SVG 与资源给路径由审查者自己打开源码并实际渲染/查看图面）。
-4. **独立审查**：按任务开头写的方式，交给宿主可承载自足只读任务的独立隔离执行体同步调用一次（**制作者与签收 `executor` 必须隔离**），把【交给审查者】一段原样作为完整任务交出，
-   不传你的结论；不指定阶段专用角色，也不把只收阶段请求的入口当作图审。审查者按两项分签：`semantic_fidelity` 对照图源 `.mmd` 核 SVG 源码里的文字、图元与连线保真；`reading_quality` 须通过宿主只读显示/看图工具实际查看渲染图面并记录 `rendered_view`（仅读源码未看图时保持 Mermaid，禁止凭源码推论签 `reading_quality`，须判 `UNKNOWN`/`SKIP` 并记入 `unreviewed`）。审查者只把报告 JSON 作为最终回复返回，不写业务仓文件；
-   你按【作者收尾】把回复原样存到唯一指定的报告文件 `AR/story-src/figures/<ID>.reading/report.json`，只把 `executor` 填成宿主返回的这次审查执行或会话引用；与 `creator` 相同的回件将被脚本拒收。
-   没有回复、格式不合或调用中断：保留请求与原回复，修好调用条件后把同一任务完整再交一次，不替审查者补结论。
-   宿主没有能隔离核对并原样返回完整回复的独立图审执行体时，如实披露「独立图审执行体缺失」，保留 `.mmd`、SVG 与请求，保持正文 Mermaid 可读并按 `figure_pending` 显式停在待验（不用全文未审或作者自核放行）。
-5. `story-cli view --mode review-check --id <ID>` 核报告绑定当前请求、制作者与 `executor` 隔离且 `reading_quality` 含 `rendered_view` 实看证据，再跑 `story-cli view --mode svg`（或由 `story-cli publish --register` 在登记时原位启用）。
-   仅源码未看图时停在未验并保持 Mermaid；发现仅排布/资源缺陷只改当前单图并重跑 `review-request` / `review-check`（不动全文审查）。
+3. **派发单图独立复核任务**：`story-cli review --feature <FID> --prepare --reader task --figure <ID> --creator <制作者或会话引用>` 绑定该图 `.mmd`、SVG 树摘要、`textKey` 与 `single_key` 生成单图审查任务（`.render.json` 核验同源的渲染 PNG 存在时才随任务给出）。
+4. **独立审查与收件**：交给宿主隔离的独立审查执行体（**制作者 `creator` 与签收 `executor` 必须隔离**），直接写出唯一指派的报告文件并返回 `≤200 B` 短回执，主会话调用 `story-cli review --feature <FID> --receive --task <task> --completion <json> --receipt <json> --executor <独立执行者标识>` 收件：
+   - **能实看该版图面时**（直接查看当前 `AR/figures/<ID>.svg`，或经 `AR/story-src/figures/<ID>.render.json` 绑定同版 `svg_tree_sha256` 的渲染图）：填 `visual_verification: rendered_view` 与实际所看 `viewed_artifact:` 路径；同名但无同源证明的图片不得签作 `rendered_view`。
+   - **宿主无法看图时**（如 `read_image` 不支持 `.svg` 且无同源绑定渲染图）：对照 `.mmd` 与邻接正文完整核对 SVG 源码结构、分区排布及业务语义一致性，如实填 `visual_verification: source_only`、`viewed_artifact: none`，写明不可达原因与「视觉收益待证」，可凭此解锁登记并在支持实看的环境补证。
+   - **收件失败**：不手改 `state.json` 或替写报告，修好调用后按同任务重收，或 `--new` 另派新轮。
+5. **切换与重登**：单图复核通过后即可执行 `story-cli publish --register --feature <FID>`（或本地切换 `story-cli view --mode svg --feature <FID>`）；若只改动 `AR/figures/<ID>.svg` 或其依赖而不改正文，仅重做该图单图审并重新 `publish --register`（保留上一版 `baselines/registered-.../` 底稿目录）。
 
 ## 改了之后怎么恢复
 

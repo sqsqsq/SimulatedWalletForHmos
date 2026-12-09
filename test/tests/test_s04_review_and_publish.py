@@ -385,14 +385,18 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         _, rc_stale, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
         self.assertFalse(rc_stale.get("enhancement_fulfilled"), rc_stale)
 
-        # 重派图复核：拦截空执行者、仅头部无正文、无有效 viewed_artifact 的 rendered_view；合规后清除 visual_benefit_pending
+        # 重派图复核：拦截空执行者、仅头部无正文、无有效 viewed_artifact 及无同源 .render.json 的同名 PNG；合规后清除 visual_benefit_pending
+        bogus_png = figs_dir / f"{fig_id}.png"
+        bogus_png.write_bytes(PNG_1X1)
         _, fp2, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig_id, "--creator", "svg-author-1", env=self.env)
+        self.assertNotIn(f"{fig_id}.png", (self.root / fp2["task"]).read_text(encoding="utf-8"))
         fig_rep2 = self.root / fp2["report"]
         fig_rep2.parent.mkdir(parents=True, exist_ok=True)
         for bad_exec, bad_body in (
             ("", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.svg\n\n## 视觉复核\n\n无遮挡。\n"),
             ("svg-reviewer-3", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.svg\n\n## 视觉复核\n"),
             ("svg-reviewer-3", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/missing.svg\n\n## 视觉复核\n\n已看图面。\n"),
+            ("svg-reviewer-3", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.png\n\n## 视觉复核\n\n看了同名无同源依据 PNG。\n"),
         ):
             fig_rep2.write_text(bad_body, encoding="utf-8")
             self.assertEqual(1, _run_cli(
@@ -401,15 +405,22 @@ class S04ReviewAndPublishTests(unittest.TestCase):
                 "--receipt", json.dumps({"status": "ok", "report_path": Path(fp2["report"]).name, "sha256": _sha256_bytes(fig_rep2.read_bytes()), "blocker_count": 0}),
                 *(["--executor", bad_exec] if bad_exec else []), env=self.env,
             )[0])
+        # 有绑定当前 tree_sha256 的 .render.json 同源证明时，PNG 可放行并在任务书可见；随后再测直接看 SVG
+        render_meta = feat / "AR" / "story-src" / "figures" / f"{fig_id}.render.json"
+        render_meta.write_text(json.dumps({"figure_id": fig_id, "svg_tree_sha256": rc1["figureAssets"][fig_id]["tree_sha256"] if False else fp2["asset_sha256"], "artifact_path": f"doc/features/{fid}/AR/figures/{fig_id}.png", "artifact_sha256": _sha256_bytes(PNG_1X1)}), encoding="utf-8")
+        _, fp2_prov, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig_id, "--creator", "svg-author-1", "--new", env=self.env)
+        self.assertIn(f"{fig_id}.png", (self.root / fp2_prov["task"]).read_text(encoding="utf-8"))
+        fig_rep2 = self.root / fp2_prov["report"]
+        fig_rep2.parent.mkdir(parents=True, exist_ok=True)
         fig_rep2.write_text(
-            f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.svg\n\n## 视觉复核\n\n渲染图无遮挡重叠。\n",
+            f"content_key: {fp2_prov['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.png\n\n## 视觉复核\n\n经同源渲染 PNG 确认无遮挡。\n",
             encoding="utf-8",
         )
         fig_sha2 = _sha256_bytes(fig_rep2.read_bytes())
         self.assertEqual(0, _run_cli(
-            self.root, "review", "--feature", fid, "--receive", "--task", fp2["task"],
+            self.root, "review", "--feature", fid, "--receive", "--task", fp2_prov["task"],
             "--completion", json.dumps({"invocation": "inv-fig-ok-2", "state": "completed"}),
-            "--receipt", json.dumps({"status": "ok", "report_path": Path(fp2["report"]).name, "sha256": fig_sha2, "blocker_count": 0}),
+            "--receipt", json.dumps({"status": "ok", "report_path": Path(fp2_prov["report"]).name, "sha256": fig_sha2, "blocker_count": 0}),
             "--executor", "svg-reviewer-3", env=self.env,
         )[0])
         _, rc2, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
@@ -434,6 +445,27 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_ok, ok_out, raw_ok = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
         self.assertEqual((0, True, True), (c_ok, ok_out.get("deliverable"), ok_out.get("registration_current")), raw_ok)
         self.assertEqual((True, []), end_target.story_delivery(self.root, "doc/features", fid, "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"))
+
+        # 返修 2 项三：同正文同 SVG 下新增图审回件 -> 重登前四入口（review --check / check --deliver / status / next）严格对齐，重登后保留首次底稿
+        _, fp_same, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig_id, "--creator", "svg-author-1", "--new", env=self.env)
+        fig_rep_same = self.root / fp_same["report"]
+        fig_rep_same.parent.mkdir(parents=True, exist_ok=True)
+        fig_rep_same.write_text(f"content_key: {fp_same['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.svg\n\n## 视觉复核\n\n直接重核当前 SVG，无遮挡。\n", encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", fp_same["task"],
+            "--completion", json.dumps({"invocation": "inv-fig-same-svg", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": Path(fp_same["report"]).name, "sha256": _sha256_bytes(fig_rep_same.read_bytes()), "blocker_count": 0}),
+            "--executor", "svg-reviewer-4", env=self.env,
+        )[0])
+        self.assertTrue(_run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)[1].get("deliverable"))
+        c_del_s, del_s, _ = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
+        self.assertEqual((1, False, False), (c_del_s, del_s.get("deliverable"), del_s.get("registration_current")), del_s)
+        self.assertEqual(("S4", "publish --register"), (_run_cli(self.root, "status", "--feature", fid, env=self.env)[1]["stage"], _run_cli(self.root, "status", "--feature", fid, env=self.env)[1]["next"]))
+        self.assertEqual(("S4", "publish --register"), (_run_cli(self.root, "next", "--feature", fid, env=self.env)[1]["stage"], _run_cli(self.root, "next", "--feature", fid, env=self.env)[1]["next"]))
+        c_reg_same, reg_same, _ = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
+        self.assertEqual((0, False), (c_reg_same, reg_same.get("idempotent")), reg_same)
+        self.assertNotEqual(base_dir, self.root / reg_same["story"]["baseline"]["path"])
+        self.assertEqual(m1_bytes, (base_dir / "manifest.json").read_bytes())
 
         # R3：仅改 SVG 不改 story.md -> check --deliver 失效，status 拉回 S4；复核重登产生新目录且旧 manifest 完整保留
         svg_file.write_text(svg_file.read_text(encoding="utf-8").replace('height="80"', 'height="90"'), encoding="utf-8")

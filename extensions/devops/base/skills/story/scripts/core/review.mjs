@@ -173,12 +173,14 @@ export function prepareStoryReview(projectRoot, feature, {
   const chosenMode = isFig ? null : (mode || (prevReceived ? (prevReceived.textKey === id.textKey ? 'continue' : 'initial') : 'initial'));
   const dirRel = isFig ? `${id.paths.featureRel}/AR/story-src/reviews/figures/${figureId}-${targetKey.slice(0, 12)}` : `${id.paths.featureRel}/AR/story-src/reviews/text/${targetKey.slice(0, 12)}`;
   const slot = nextRoundPaths(id.paths.root, dirRel);
+  const pngRel = `${id.paths.featureRel}/AR/figures/${figureId}.png`;
+  const pngCandidateRel = isFig && verifiedRenderProvenance(id.paths, figureId, asset.tree_sha256, pngRel) ? pngRel : null;
   const taskBody = isFig
     ? figureReviewTaskV1({
       feature: id.paths.feature, featRel: id.paths.featureRel, figureId, textKey: id.textKey,
       assetSha256: asset.tree_sha256, contentKey: targetKey, reportRel: slot.reportRel,
       deps: asset.deps, assetProblems: asset.check?.issues ?? [], previousReportRel: prevReceived?.report ?? null,
-      pngCandidateRel: fs.existsSync(path.join(id.paths.featureRoot, 'AR', 'figures', `${figureId}.png`)) ? `${id.paths.featureRel}/AR/figures/${figureId}.png` : null,
+      pngCandidateRel,
       diagramLines: asset.diagramLines,
       neighborLines: (() => {
         const lines = id.canonicalText.split(/\r?\n/), bIdx = Math.max(0, asset.line - 1);
@@ -229,22 +231,45 @@ function parseReportHeader(text, keys) {
   return out;
 }
 
-function resolveViewedArtifact(paths, figureId, headerVal, bodyText) {
+function verifiedRenderProvenance(paths, figureId, svgTreeSha256, candidateRel) {
+  const clean = posix(candidateRel).replace(/^\.\//, '');
+  const metaAbs = path.join(paths.srcDir, 'figures', `${figureId}.render.json`);
+  if (!svgTreeSha256 || !fs.existsSync(metaAbs)) return false;
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaAbs, 'utf8'));
+    if (meta?.figure_id !== figureId || meta?.svg_tree_sha256 !== svgTreeSha256) return false;
+    const expectedRel = posix(meta?.artifact_path ?? '').replace(/^\.\//, '');
+    const expectedClean = expectedRel.startsWith('AR/') ? `${paths.featureRel}/${expectedRel}` : expectedRel;
+    if (!expectedClean || expectedClean !== clean || !/^[0-9a-f]{64}$/.test(String(meta?.artifact_sha256 ?? ''))) return false;
+    const abs = path.join(paths.root, ...clean.split('/'));
+    return fileSha256(abs) === meta.artifact_sha256;
+  } catch {
+    return false;
+  }
+}
+
+function resolveViewedArtifact(paths, figureId, svgTreeSha256, headerVal, bodyText) {
   const candidates = [];
   if (headerVal && !/^none$/i.test(headerVal)) candidates.push(headerVal);
   for (const m of String(bodyText ?? '').matchAll(/(?:doc\/features\/[^\s)`'"，、；]+|AR\/figures\/[^\s)`'"，、；]+)\.(?:svg|png|jpe?g|webp)\b/gi)) {
     candidates.push(m[0]);
   }
+  let rejectedUnverified = null;
   for (const raw of candidates) {
     const clean = posix(raw).replace(/^\.\//, '');
     const rel = clean.startsWith('AR/') ? `${paths.featureRel}/${clean}` : clean;
     if (path.isAbsolute(rel) || rel.split('/').includes('..')) continue;
     const abs = path.join(paths.root, ...rel.split('/'));
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
-    if (rel.toLowerCase().endsWith('.svg') && rel !== `${paths.featureRel}/AR/figures/${figureId}.svg`) continue;
-    return rel;
+    if (rel.toLowerCase().endsWith('.svg')) {
+      if (rel === `${paths.featureRel}/AR/figures/${figureId}.svg`) return { path: rel, rejected: null };
+      rejectedUnverified = `${rel}（非当前正式图 ${figureId}.svg）`;
+      continue;
+    }
+    if (verifiedRenderProvenance(paths, figureId, svgTreeSha256, rel)) return { path: rel, rejected: null };
+    rejectedUnverified = `${rel}（缺少绑定当前 svg_tree_sha256 的 AR/story-src/figures/${figureId}.render.json 同源证明）`;
   }
-  return null;
+  return { path: null, rejected: rejectedUnverified };
 }
 
 export function receiveStoryReview(projectRoot, feature, { taskPath, completion, receipt, providerId = null, executor = null } = {}) {
@@ -315,11 +340,11 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
     if (h.figure_id !== pending.figure_id) throw new GateError(`单图报告 figure_id（${h.figure_id || '缺失'}）与派单 ${pending.figure_id} 不一致`);
     if (h.visual_verification !== 'rendered_view' && h.visual_verification !== 'source_only') throw new GateError(`visual_verification 必须为 rendered_view 或 source_only（实得 ${h.visual_verification || '缺失'}）`);
     if (h.visual_verification === 'rendered_view') {
-      const viewed = resolveViewedArtifact(paths, pending.figure_id, h.viewed_artifact, h._body);
-      if (!viewed) {
-        throw new GateError(`receive 拒绝：rendered_view 必须在报告中给出真实存在的实看图像路径（\`viewed_artifact: ${paths.featureRel}/AR/figures/${pending.figure_id}.svg\` 或同源 .png）`);
+      const viewed = resolveViewedArtifact(paths, pending.figure_id, idNow.figureAssets[pending.figure_id]?.tree_sha256, h.viewed_artifact, h._body);
+      if (!viewed.path) {
+        throw new GateError(`receive 拒绝：rendered_view 未能核实同源实看图像${viewed.rejected ? `（${viewed.rejected}）` : ''}——须实看 ${paths.featureRel}/AR/figures/${pending.figure_id}.svg 或带 .render.json 同源证明的同版渲染图；仅核源码时填 source_only`);
       }
-      extra.viewed_artifact = viewed;
+      extra.viewed_artifact = viewed.path;
     }
     extra.figure_id = pending.figure_id;
     extra.visual_verification = h.visual_verification;

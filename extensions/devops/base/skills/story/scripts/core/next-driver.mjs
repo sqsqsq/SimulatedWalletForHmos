@@ -184,17 +184,21 @@ function storyRegistrationCurrentFast(paths, state, { curStorySha, bpSha, projSh
   if (st.review?.status === 'pass') {
     const curSr = [...reviews].reverse().find(r => r.kind === 'story_review' && r.contentKey === st.textKey && r.received);
     if (!curSr || curSr.received?.conclusion !== 'pass' || (curSr.received?.blocker_count ?? 0) > 0) return false;
+    if (st.review.report_sha256 && curSr.received.report_sha256 !== st.review.report_sha256) return false;
     if (!curSr.report || fileShaFast(paths.root, curSr.report) !== curSr.received.report_sha256) return false;
     for (const r of reviews) {
       if (r.kind === 'story_review' && r.contentKey === st.textKey && r.received) {
         for (const fid of r.received.enhance_figures ?? []) reqFigs.add(fid);
       }
     }
+    const regVisMap = st.review.visual_verification ?? {};
+    if (canonicalJson(Object.keys(regVisMap).sort()) !== canonicalJson([...reqFigs].sort())) return false;
     for (const fid of reqFigs) {
-      const sk = assets[fid]?.single_key;
+      const sk = assets[fid]?.single_key, rv = regVisMap[fid];
       const fr = [...reviews].reverse().find(r => r.kind === 'figure_review' && r.figure_id === fid && (!sk || r.contentKey === sk) && r.received);
       if (!figDisk.svgShas[fid] || !fr || fr.received?.conclusion !== 'pass' || (fr.received?.blocker_count ?? 0) > 0) return false;
       if (!fr.report || fileShaFast(paths.root, fr.report) !== fr.received.report_sha256) return false;
+      if (!rv || rv.report_sha256 !== fr.received.report_sha256 || rv.visual_verification !== fr.received.visual_verification || (rv.viewed_artifact ?? null) !== (fr.received.viewed_artifact ?? null)) return false;
     }
   } else if (reqFigs.size > 0) {
     return false;
@@ -230,10 +234,21 @@ function deriveStageState(paths, state, opts = {}) {
   const bpSha = fs.existsSync(paths.blueprintPath) ? `sha256:${sha256Hex(fs.readFileSync(paths.blueprintPath))}` : null;
   const projSha = fs.existsSync(paths.reviewProjectionPath) ? sha256Hex(fs.readFileSync(paths.reviewProjectionPath)) : null;
   const reviews = Array.isArray(state.reviews) ? state.reviews : [];
-  const pendingBpReview = reviews.some(r => r.kind === 'blueprint_questioning' && !r.superseded && !r.received);
+  const latestBpQ = [...reviews].reverse().find(r => r.kind === 'blueprint_questioning' && !r.superseded);
+  const bpAdmittedMatch = !latestBpQ || Boolean(
+    latestBpQ.received && (latestBpQ.received.blocker_count ?? 0) === 0
+    && (state.blueprint?.admitted_task_sha256 ? state.blueprint.admitted_task_sha256 === latestBpQ.task_sha256 : state.blueprint?.task_sha256 === latestBpQ.task_sha256)
+    && (!state.blueprint?.admitted_round_id || state.blueprint.admitted_round_id === latestBpQ.round_id)
+    && (!state.blueprint?.candidate_sha256 || state.blueprint.candidate_sha256 === latestBpQ.candidate_sha256),
+  );
   const admitted = Boolean(bpSha && projSha && state.blueprint?.artifact_sha256 === bpSha && state.blueprint?.projection_sha256 === projSha && state.blueprint?.admission?.status === 'pass');
-  if (!admitted || pendingBpReview) {
-    return { stage: 'S3', outcome: 'action', next: pendingBpReview ? 'review --receive' : (fs.existsSync(paths.blueprintPath) ? 'review --prepare' : 'next'), evidence };
+  if (!admitted || !bpAdmittedMatch) {
+    if (latestBpQ && !latestBpQ.received) return { stage: 'S3', outcome: 'action', next: 'review --receive', evidence };
+    if (latestBpQ && (latestBpQ.received?.blocker_count ?? 0) > 0) {
+      return { stage: 'S3', outcome: 'action', next: 'review --prepare', evidence, reason: `最新蓝图质询轮次（r${latestBpQ.round_id}）存在 ${latestBpQ.received.blocker_count} 个阻断项，请退回蓝图设计修改并重派质询；旧正式蓝图与投影保持不变` };
+    }
+    if (latestBpQ && !bpAdmittedMatch) return { stage: 'S3', outcome: 'action', next: 'review --admit', evidence };
+    return { stage: 'S3', outcome: 'action', next: fs.existsSync(paths.blueprintPath) ? 'review --prepare' : 'next', evidence };
   }
   const curStorySha = canonicalStoryShaFast(paths);
   const matDigest = mat.data?.digest ?? null, ansSha = nonS5AnswersShaFast(state), figDisk = inspectStoryFiguresFast(paths);
@@ -342,9 +357,13 @@ function buildTaskCard(paths, s) {
       ['材料确认入 state.json，系统/蓝图条目按原生校验生成来源物化。'], '无会议材料跳过读会；已确认同基线材料直接复用。', `${cli} next --feature ${id}`);
   }
   if (s.stage === 'S3') {
-    return renderCard(`S3，完成 ${id} 同根组件蓝图设计、独立质询与准入。`, [`${paths.extensionDir}/devops/base/hooks/blueprint/author.md`, `${paths.materialsRel} 采用版本与有效人答`],
-      [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml、经 review --prepare/--receive/--admit 独立质询并准入刷新投影。`], '无外部/持久化写副作用的操作可不挂 operation_outcomes；外部未定记 open_decision。',
-      s.next === 'review --prepare' || s.next === 'review --receive' ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`);
+    const cmdS3 = ['review --prepare', 'review --receive', 'review --admit'].includes(s.next) ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`;
+    return renderCard(s.next === 'review --admit' ? `S3，本轮蓝图质询已通过且无阻断，执行正式准入并刷新投影。`
+      : s.reason ? `S3，${s.reason}` : `S3，完成 ${id} 同根组件蓝图设计、独立质询与准入。`,
+    [`${paths.extensionDir}/devops/base/hooks/blueprint/author.md`, `${paths.materialsRel} 采用版本与有效人答`],
+    [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml、经 review --prepare/--receive/--admit 独立质询并准入刷新投影。`],
+    '无外部/持久化写副作用的操作可不挂 operation_outcomes；外部未定记 open_decision。',
+    cmdS3);
   }
   if (s.stage === 'S4') {
     const nextCmd = s.next.startsWith('review') || s.next.startsWith('publish') ? `${cli} ${s.next} --feature ${id}` : `${cli} ${s.next} --feature ${id}`;

@@ -418,16 +418,35 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         # Q4: pending blueprint questioning pulls status/next back into S3 & preserves old formal blueprint + projection
         self.assertEqual("S3", _run_cli(self.root, "status", "--feature", fid)[1]["stage"])
         self.assertEqual("S3", _run_cli(self.root, "next", "--feature", fid)[1]["stage"])
+        self.assertEqual(1, _run_cli(self.root, "project", "--feature", fid)[0])
         self.assertEqual((new_c_sha, new_p_sha), (_sha(canonical), _sha(proj)))
         # Old task and old accepted invocation MUST both be rejected on new dispatch
         self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p2["task"], "--completion", comp2, "--receipt", rec2, "--provider", "offline-test-reviewer-stub-r2")[0])
         reply_new = self.root / p_new["reply"]
-        reply_new.write_text(self._build_reply(bp_v2, p_new["selected_scopes"], blocker_first=False), encoding="utf-8")
-        rec_new = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(reply_new), "blocker_count": 0})
-        self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new["task"], "--completion", comp2, "--receipt", rec_new, "--provider", "offline-test-reviewer-stub-r2")[0])
-        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new["task"], "--completion", json.dumps({"invocation": "inv-r2-new", "state": "completed"}), "--receipt", rec_new, "--provider", "offline-test-reviewer-stub-r2")[0])
-        c_adm_new, adm_new = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p_new["candidate"])
+        # Rework 1: blocker on --new round keeps status/next in S3 (review --prepare), blocks project & --admit, preserves old canonical + projection
+        reply_new.write_text(self._build_reply(bp_v2, p_new["selected_scopes"], blocker_first=True), encoding="utf-8")
+        rec_blk_new = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(reply_new), "blocker_count": 1})
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new["task"], "--completion", json.dumps({"invocation": "inv-r2-new-blk", "state": "completed"}), "--receipt", rec_blk_new, "--provider", "offline-test-reviewer-stub-r2")[0])
+        self.assertEqual(("S3", "review --prepare"), (_run_cli(self.root, "status", "--feature", fid)[1]["stage"], _run_cli(self.root, "status", "--feature", fid)[1]["next"]))
+        self.assertEqual(("S3", "review --prepare"), (_run_cli(self.root, "next", "--feature", fid)[1]["stage"], _run_cli(self.root, "next", "--feature", fid)[1]["next"]))
+        self.assertEqual(1, _run_cli(self.root, "project", "--feature", fid)[0])
+        self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p_new["candidate"])[0])
+        self.assertEqual((new_c_sha, new_p_sha), (_sha(canonical), _sha(proj)))
+
+        # Re-dispatch clean passing round -> before --admit status/next give S3 + review --admit (project still refused), after --admit enters S4
+        c_new_ok, p_new_ok = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--new", "--candidate", str(cand_v2), "--before", p1["candidate"], "--previous-reply", p_new["reply"], "--provider", "offline-test-reviewer-stub-r2")
+        self.assertEqual(0, c_new_ok, p_new_ok)
+        reply_new_ok = self.root / p_new_ok["reply"]
+        reply_new_ok.write_text(self._build_reply(bp_v2, p_new_ok["selected_scopes"], blocker_first=False), encoding="utf-8")
+        rec_new = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(reply_new_ok), "blocker_count": 0})
+        self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new_ok["task"], "--completion", comp2, "--receipt", rec_new, "--provider", "offline-test-reviewer-stub-r2")[0])
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new_ok["task"], "--completion", json.dumps({"invocation": "inv-r2-new", "state": "completed"}), "--receipt", rec_new, "--provider", "offline-test-reviewer-stub-r2")[0])
+        self.assertEqual(("S3", "review --admit"), (_run_cli(self.root, "status", "--feature", fid)[1]["stage"], _run_cli(self.root, "status", "--feature", fid)[1]["next"]))
+        self.assertEqual(("S3", "review --admit"), (_run_cli(self.root, "next", "--feature", fid)[1]["stage"], _run_cli(self.root, "next", "--feature", fid)[1]["next"]))
+        self.assertEqual(1, _run_cli(self.root, "project", "--feature", fid)[0])
+        c_adm_new, adm_new = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p_new_ok["candidate"])
         self.assertEqual((0, True), (c_adm_new, adm_new["ok"]), adm_new)
+        self.assertEqual(("S4", "project"), (_run_cli(self.root, "status", "--feature", fid)[1]["stage"], _run_cli(self.root, "status", "--feature", fid)[1]["next"]))
 
         _export_evidence("r1-r7-replay", {
             "feature": fid,
@@ -728,6 +747,11 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         ans_path.write_text(json.dumps({"id": st0["question"], "basis": st0["basis"], "choice": "confirm_scope", "reply": "R5 确认采用全套取回材料。"}, ensure_ascii=False), encoding="utf-8")
         c_dec, r_dec = _run_cli(self.root, "decide", "--feature", "AR90303", "--input", str(ans_path), env=env)
         self.assertEqual((0, True), (c_dec, r_dec["ok"]), r_dec)
+        rr_r5 = next(it["reading"]["path"] for it in mat_r5["items"] if it["class"] == "RR")
+        sc_r5 = p_feat / "scope-r5.json"
+        sc_r5.write_text(json.dumps([{"item_id": "req-r5", "kind": "requirement", "source": rr_r5, "authority": {"owner": "产品负责人", "formality": "formal_requirement"}}], ensure_ascii=False), encoding="utf-8")
+        c_sc, r_sc = _run_cli(self.root, "import", "--feature", "AR90303", "--scope", str(sc_r5), "--component", "WalletMain", env=env)
+        self.assertEqual((0, True), (c_sc, r_sc["ok"]), r_sc)
         design_fixture.install_blueprint(self.root, "AR90303", ACCESS, consume=True, projection=True)
         bp_yaml = p_feat / "blueprint" / "component-blueprint.yaml"
         bp_rev = p_feat / "blueprint" / "component-blueprint.review.md"
