@@ -95,8 +95,9 @@ class NumbersAndSourcesAreOneDuty(unittest.TestCase):
     """数值连同单位与条件、来源指得回去、引文与模板残文：作者页写一处，语义归审查，机器不按单位白名单判。"""
 
     GUIDE = read("phases/story-write.md")
-    LANGUAGE = (SKILL / "scripts/core/story/language.mjs").resolve().as_uri()
-    DOCUMENT = (SKILL / "scripts/core/story/document.mjs").resolve().as_uri()
+    STORY_CHECK = (SKILL / "scripts/core/story-check.mjs").resolve().as_uri()
+    STORY_DOC = (SKILL / "scripts/core/story-doc.mjs").resolve().as_uri()
+    CONTEXT = (SKILL / "scripts/core/story/context.mjs").resolve().as_uri()
 
     #: 中性业务的合法写法：换算、按条件不同的时限、比例写明分母、有出处的业务引文
     LEGAL = (
@@ -112,23 +113,33 @@ class NumbersAndSourcesAreOneDuty(unittest.TestCase):
         self.assertEqual(0, proc.returncode, proc.stderr)
         return proc.stdout
 
-
     def test_legal_number_forms_and_business_quotes_pass_the_redlines(self) -> None:
         """红线只看形态：合法的换算、按条件不同的时限、比例分母与业务引文不该被拦。"""
-        redline = CONTRACT["language_redline"]
-        hits = self.node(
-            f"const m = await import({json.dumps(self.LANGUAGE)});"
-            f"const d = await import({json.dumps(self.DOCUMENT)});"
-            f"const t = {json.dumps(self.LEGAL)};"
-            f"const hits = m.scanLanguageRedline(t, {{kinds: {json.dumps(redline['kinds'])},"
-            f" sourceTags: {json.dumps(redline.get('source_tags', []))}}});"
-            "process.stdout.write(JSON.stringify([...hits.map(h => h.text), ...d.placeholderProblems(t)]));")
-        self.assertEqual([], json.loads(hits))
+        import tempfile  # noqa: PLC0415
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fr = root / "doc" / "features" / "WF901"
+            (fr / "AR" / "story-src").mkdir(parents=True)
+            (root / "doc" / "extensions").mkdir(parents=True, exist_ok=True)
+            (root / "doc" / "extensions" / "manifest.yaml").write_text('schema_version: "2.0"\nkind: host\nplugins:\n  devops:\n    enabled: true\n', encoding="utf-8")
+            (root / "doc" / "extensions" / "devops" / "knowledge").mkdir(parents=True, exist_ok=True)
+            (root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml").write_text("entries: []\n", encoding="utf-8")
+            (fr / "AR" / "story-src" / "state.json").write_text(json.dumps({"schema": 1, "feature": "WF901"}), encoding="utf-8")
+            (fr / "AR" / "story.md").write_text(f"# WF901 测试\n\n## 背景\n\n{self.LEGAL}\n", encoding="utf-8")
+            hits = self.node(
+                f"const sc = await import({json.dumps(self.STORY_CHECK)});"
+                f"const d = await import({json.dumps(self.STORY_DOC)});"
+                f"const c = await import({json.dumps(self.CONTEXT)});"
+                f"const ctx = c.requirementContext({json.dumps(str(root))}, {json.dumps(str(fr))}, {json.dumps(CONTRACT)});"
+                "const r = sc.storyCheck(ctx, { registration: false, draft: true });"
+                f"const redline = r.problems.filter(p => /红线|工程标识|规约编号|文档坐标|仓内路径|占位符/.test(p));"
+                f"process.stdout.write(JSON.stringify([...redline, ...d.placeholderProblems({json.dumps(self.LEGAL)})]));")
+            self.assertEqual([], json.loads(hits))
 
     def test_template_residue_is_caught_and_semantic_residue_left_to_review(self) -> None:
         """`{{…}}` 是形态，机器拦；「请在此处填写」这类说明是语义，交审查，机器不按字句判。"""
         out = json.loads(self.node(
-            f"const d = await import({json.dumps(self.DOCUMENT)});"
+            f"const d = await import({json.dumps(self.STORY_DOC)});"
             "process.stdout.write(JSON.stringify(d.placeholderProblems('上限 {{填写阈值}}。\\n> 请在此处填写会议结论。')));"))
         self.assertEqual(1, len(out), out)
         self.assertIn("{{填写阈值}}", out[0])

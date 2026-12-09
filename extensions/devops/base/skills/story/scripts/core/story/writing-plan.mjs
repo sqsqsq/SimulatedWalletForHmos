@@ -16,8 +16,8 @@ import { readText } from './context.mjs';
 import { designSource } from '../materials.mjs';
 import {
   DIAGRAM_SYNTAXES, fenceRanges, headingPath, nativeAddresses, normalizeHeading, placeholderProblems,
-} from './document.mjs';
-import { diagramsOf } from './images.mjs';
+} from '../story-doc.mjs';
+import { diagramsOf } from '../figures.mjs';
 import { relFromFeature, upstreamDocs } from './sources.mjs';
 import { loadNative } from '../../../../../hooks/shared/framework-access.mjs';
 

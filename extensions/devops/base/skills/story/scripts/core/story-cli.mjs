@@ -14,6 +14,12 @@ import {
   admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, prepareMaterialGate,
   prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
 } from './gates.mjs';
+import { projectAppendix, renumberStory, scaffoldStory } from './story-doc.mjs';
+import {
+  ensureMermaid, readingWork, reviewCheck, reviewRequest, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
+} from './figures.mjs';
+import { cmdCheck } from './story-check.mjs';
+import { CommandFailure, createContext, readText } from './story/context.mjs';
 import { readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update'];
@@ -53,9 +59,9 @@ const HELP_BY_CMD = {
   next: '用法: story-cli next --feature <编号> [--project-root <根>] [--json]\n首次建骨架与 state.json，并输出当前门的单张五槽短卡。',
   import: '用法: story-cli import --feature <编号> [--scope <json>] [--retire <key>] [--caption-image <p>] [--preview <p>] [--json]',
   decide: '用法: story-cli decide --feature <编号> --input <json> [--project-root <根>] [--json]\n核验问号与基线摘要后原子写入 state.json。',
-  project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]',
-  check: '用法: story-cli check --feature <编号> [--deliver|--outcomes|--draft] [--project-root <根>] [--json]',
-  view: '用法: story-cli view --feature <编号> [--status|--mode mermaid|svg] [--project-root <根>] [--json]',
+  project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]\n初始化或幂等同步十章 AR/story.md、正式图 .mmd 源、附录机器区与全篇编号。',
+  check: '用法: story-cli check --feature <编号> [--draft|--deliver|--outcomes] [--project-root <根>] [--json]',
+  view: '用法: story-cli view --feature <编号> [--status|--mode mermaid|svg|prepare|toggle|review-request|review-check] [--id <fid>] [--creator <id>] [--project-root <根>] [--json]',
   review: '用法: story-cli review --feature <编号> (--prepare [--new] | --receive --task <p> --completion <j> --receipt <j> --provider <id> | --admit | --feedback <j>)',
   publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
@@ -81,7 +87,21 @@ const readJsonArg = (raw, root) => {
 };
 const readJsonSafe = p => { try { return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null; } catch { return null; } };
 
-function main() {
+async function runWithView(featureRoot, fn) {
+  const prevSvgIds = svgFigureIds(featureRoot);
+  if (prevSvgIds.length) {
+    const back = ensureMermaid(featureRoot);
+    if (back.problems.length) throw new GateError(`回到正式 Mermaid 失败：${back.problems.join('；')}`);
+  }
+  try { return await fn(); }
+  finally {
+    for (const fid of prevSvgIds) {
+      if (fs.existsSync(path.join(featureRoot, 'AR', 'story.md'))) switchView(featureRoot, 'svg', { id: fid });
+    }
+  }
+}
+
+async function main() {
   const { cmd, flags, values } = parseArgs(process.argv.slice(2));
   const jsonMode = flags.has('--json'), projectRoot = path.resolve(values.get('--project-root') || '.'), feature = values.get('--feature') || '';
   if (!cmd || (flags.has('--help') && !COMMANDS.includes(cmd))) { process.stdout.write(`${HELP_GENERAL}\n`); return 0; }
@@ -133,22 +153,68 @@ function main() {
         : { id: values.get('--id'), basis: values.get('--basis'), choice: values.get('--choice'), reply: values.get('--reply') };
       emit(decide(projectRoot, feature, raw), jsonMode); return 0;
     }
-    if (cmd === 'check' && flags.has('--outcomes')) {
-      const read = readBlueprint(projectRoot, values.get('--blueprint') || feature, 'draft', feature);
-      if (read.status !== 'ok') throw new GateError(`蓝图 ${feature} 不可读（${read.status}）`);
-      const problems = validateOperationOutcomes(projectRoot, read.blueprint);
-      emit({ ok: problems.length === 0, feature, problems }, true); return problems.length ? 1 : 0;
+    if (cmd === 'project') {
+      const ctx = createContext({ feature, projectRoot });
+      return await runWithView(paths.featureRoot, () => {
+        const sc = scaffoldStory(ctx);
+        const figures = switchView(ctx.featureRoot, 'prepare');
+        if (figures.problems.length) throw new GateError(`正式图建源没有成立：\n  ${figures.problems.join('\n  ')}`);
+        const story = readText(ctx.storyPath);
+        const proj = projectAppendix(ctx, story);
+        const renumbered = renumberStory(proj.text, ctx.contract.chapters ?? [], ctx.contract.heading_counters ?? []);
+        if (renumbered !== story) fs.writeFileSync(ctx.storyPath, renumbered, 'utf8');
+        const launcher = writeLauncher(ctx.featureRoot, ctx.contract.local_reading_entry);
+        const count = figures.counts.mermaid + figures.counts.svg;
+        emit({ ok: true, feature: paths.feature, created: sc.created, zones: proj.zones, figures: count, ...(launcher ? { note: launcher } : {}) }, jsonMode,
+          `[story project] ${sc.created ? '已建十章骨架并' : ''}按真源投影 ${proj.zones} 节（正式图 ${count} 张，编号已对齐）\n`);
+        return 0;
+      });
     }
-    if (cmd === 'check' && flags.has('--deliver')) {
-      const loaded = loadStateForFeature(paths);
-      if (!loaded.ok) { emit(loaded, true); return 1; }
-      const problems = (loaded.state?.story?.registered_at && loaded.state?.story?.story_sha256) ? [] : ['尚未登记当前正式 Story（AR/story-src/state.json 缺有效 story 登记）'];
-      emit({ ok: true, feature: paths.feature, deliverable: problems.length === 0, problems }, true); return 0;
+    if (cmd === 'check') {
+      if (flags.has('--outcomes')) {
+        const read = readBlueprint(projectRoot, values.get('--blueprint') || feature, 'draft', feature);
+        if (read.status !== 'ok') throw new GateError(`蓝图 ${feature} 不可读（${read.status}）`);
+        const problems = validateOperationOutcomes(projectRoot, read.blueprint);
+        emit({ ok: problems.length === 0, feature, problems }, true); return problems.length ? 1 : 0;
+      }
+      const ctx = createContext({ feature, projectRoot, draft: flags.has('--draft'), deliver: flags.has('--deliver'), json: jsonMode });
+      await cmdCheck(ctx);
+      return process.exitCode ?? 0;
     }
-    if (cmd === 'view' && flags.has('--status')) {
-      const loaded = loadStateForFeature(paths);
-      if (!loaded.ok) { emit(loaded, true); return 1; }
-      emit({ ok: true, feature: paths.feature, applicable: false, complete: false, items: [], problems: [], next: fs.existsSync(paths.storyPath) ? 'next' : 'wait_story', basis_digest: sha256Hex(canonicalJson({ feature: paths.feature, state: loaded.state ?? null })) }, true);
+    if (cmd === 'view') {
+      const mode = values.get('--mode') || (flags.has('--status') ? 'status' : '');
+      const id = values.get('--id') || '';
+      if (!VIEW_MODES.includes(mode)) throw new GateError(`view 须传 --status 或 --mode ${VIEW_MODES.join('|')}`);
+      if (mode === 'status') {
+        const loaded = loadStateForFeature(paths);
+        if (!loaded.ok) { emit(loaded, true); return 1; }
+        const work = readingWork(paths.featureRoot);
+        emit({ ok: true, feature: paths.feature, ...work, basis_digest: sha256Hex(canonicalJson({ feature: paths.feature, state: loaded.state ?? null })) }, jsonMode || flags.has('--status'),
+          `${JSON.stringify(work, null, 2)}\n`);
+        return 0;
+      }
+      if (mode === 'review-request') {
+        if (!id) throw new GateError('view --mode review-request 要 --id <正式图 ID>');
+        const r = reviewRequest(projectRoot, paths.featureRoot, id, { creator: values.get('--creator') || '' });
+        if (r.problems.length) throw new GateError(`图 ${id} 的增强 SVG 验收请求没有生成：\n  ${r.problems.join('\n  ')}`);
+        emit({ ok: true, feature, request: r.request, written: r.written, task: r.task }, jsonMode,
+          `[story view] 验收请求 ${r.request.request_id}${r.written ? '已写入' : '没有变化'}\n${r.task.join('\n')}\n`);
+        return 0;
+      }
+      if (mode === 'review-check') {
+        if (!id) throw new GateError('view --mode review-check 要 --id <正式图 ID>');
+        const r = reviewCheck(paths.featureRoot, id);
+        if (r.state !== 'ready') throw new GateError(`图 ${id} 的增强 SVG 验收没有成立（${r.state}）：${r.reason}`);
+        emit({ ok: true, feature, id, state: r.state }, jsonMode,
+          `[story view] 图 ${id} 的增强 SVG 验收成立（源码语义与实际图面阅读均已核验通过）：可以用 view --mode svg 显示它\n`);
+        return 0;
+      }
+      const r = switchView(paths.featureRoot, mode, { id });
+      if (r.problems.length) throw new GateError(`view --mode ${mode} 没有写任何东西：\n  ${r.problems.join('\n  ')}`);
+      const launcher = mode === 'prepare' ? writeLauncher(paths.featureRoot, (createContext({ feature, projectRoot })).contract?.local_reading_entry) : null;
+      emit({ ok: true, feature, mode, ...r, ...(launcher ? { launcher } : {}) }, jsonMode,
+        `[story view] ${mode}：${r.changed ? '已改写 AR/story.md' : 'AR/story.md 没有变化'}；正式图 ${r.counts.mermaid + r.counts.svg} 张，其中显示增强 SVG 的 ${r.counts.svg} 张\n`
+        + [...r.notes, ...(launcher ? [launcher] : [])].map(n => `  - ${n}\n`).join(''));
       return 0;
     }
     if (cmd === 'review') {
@@ -231,9 +297,9 @@ function main() {
     emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 需传入对应子动作参数`, `运行 story-cli ${cmd} --help`), true);
     return 1;
   } catch (err) {
-    emit(failResult(feature || 'story-cli', err instanceof MaterialError ? 'material_error' : err instanceof GateError ? 'gate_error' : 'cli_error', String(err?.message ?? err), '按错误提示修正输入或先运行 story-cli next'), true);
+    emit(failResult(feature || 'story-cli', err instanceof MaterialError ? 'material_error' : err instanceof GateError ? 'gate_error' : err instanceof CommandFailure ? 'check_failed' : 'cli_error', String(err?.message ?? err), '按错误提示修正输入或先运行 story-cli next'), true);
     return 1;
   }
 }
 
-process.exitCode = main();
+main().then(code => { if (process.exitCode === undefined) process.exitCode = code; });

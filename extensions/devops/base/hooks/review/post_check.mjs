@@ -20,7 +20,7 @@ import { activation, entryOf, knowledgeSource } from '../shared/knowledge-applic
 import { obligationsFromContracts, patternRolesFromContracts } from '../shared/obligations.mjs';
 import { guard, gate } from '../shared/gate.mjs';
 import { cellByHeader as cellOf, tableCells }
-  from '../../skills/story/scripts/core/story/document.mjs';
+  from '../../skills/story/scripts/core/story-doc.mjs';
 
 const SECTION_TITLE = '知识义务复核';
 const VERDICTS = ['落实', '未落实', '不适用'];

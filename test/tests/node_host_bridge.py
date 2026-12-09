@@ -55,7 +55,7 @@ _proxy_init_lock = threading.Lock()
 _proxy_server: socketserver.ThreadingTCPServer | None = None
 _proxy_addr: str | None = None
 _proxy_token: str | None = None
-_PROXY_SCRIPTS = frozenset({"story_flow.py", "import_sources.py", "stats.py", "figure-check.py"})
+_PROXY_SCRIPTS = frozenset({"story_flow.py", "import_sources.py", "stats.py", "docx-svg.py"})
 _PY_INJECT_DIR = str(HOST_SCRIPT.with_name("_py_host_inject"))
 
 

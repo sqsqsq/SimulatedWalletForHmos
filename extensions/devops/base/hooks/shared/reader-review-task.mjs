@@ -16,13 +16,12 @@ import { storyReviewVisual } from './framework-access.mjs';
 import { blueprintGaps, formatGapDetail } from './stat-points.mjs';
 import { parseYaml } from './yaml.mjs';
 import { headingEnd, normalizeHeading, parseDocument, storySections, ZONE_BEGIN, ZONE_END, zonesByLine }
-  from '../../skills/story/scripts/core/story/document.mjs';
-import { diagramsOf, diagramTopic, imagesIn, readablePaths }
-  from '../../skills/story/scripts/core/story/images.mjs';
+  from '../../skills/story/scripts/core/story-doc.mjs';
+import { canonicalStoryBytes, diagramsOf, diagramTopic, formalFigures, imagesIn, readablePaths }
+  from '../../skills/story/scripts/core/figures.mjs';
 import { originRows, sourceStatus, upstreamDocs } from '../../skills/story/scripts/core/story/sources.mjs';
 import { recheckItems, recheckRows } from '../../skills/story/scripts/core/story/recheck.mjs';
 import { carryTargets, useEffectiveChapters } from '../../skills/story/scripts/core/story/writing-plan.mjs';
-import { canonicalStoryBytes, formalFigures } from '../../skills/story/scripts/core/story/figure-view.mjs';
 import { reviewObject } from '../../skills/story/scripts/core/story/review-object.mjs';
 import { reportFormat } from '../../skills/story/scripts/core/story/review-report-contract.mjs';
 import { knowledgeJudgmentLines } from '../../skills/story/scripts/core/materials.mjs';

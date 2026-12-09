@@ -6,7 +6,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseDocument } from '../../skills/story/scripts/core/story/document.mjs';
+import { parseDocument } from '../../skills/story/scripts/core/story-doc.mjs';
 import { acceptanceIdRe, acceptanceIds } from './contracts.mjs';
 import { unitDuties } from './knowledge-application.mjs';
 import { planEventSection, statTableCols } from './stat-points.mjs';

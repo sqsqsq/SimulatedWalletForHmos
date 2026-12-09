@@ -18,7 +18,7 @@ import * as path from 'node:path';
 import { featureDir, phaseReportsDir } from './framework-access.mjs';
 import { baseRoot, readJsonOrNull, readTextOrNull } from './paths.mjs';
 import { parseYaml } from './yaml.mjs';
-import { fenceRanges, tableCells } from '../../skills/story/scripts/core/story/document.mjs';
+import { fenceRanges, tableCells } from '../../skills/story/scripts/core/story-doc.mjs';
 import { COVERED_CHECKS, DETAIL_KEYS, detailProblems, reviewInputs } from './review-inputs.mjs';
 
 //: 汇总表合同：与原生 verify-* 模板同一张四列表；第四列标题原生现行写法较长，两种都认

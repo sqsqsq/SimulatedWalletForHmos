@@ -37,12 +37,11 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { flowProblems } from './gates.mjs';
 import {
-  chapterTag, pendingMark, renumberStory,
-} from './story/document.mjs';
+  chapterTag, designGaps, pendingMark, projectAppendix, renumberStory,
+} from './story-doc.mjs';
 import {
   CommandFailure, createContext, fail, isSystemRequirement, readJson, readText, shellArg,
 } from './story/context.mjs';
-import { designGaps, projectAppendix } from './story/appendix.mjs';
 import { currentBasis, designSource, flowMaterials, storyInputs } from './materials.mjs';
 import {
   discloseInStory, preparedRecord, prepareReview, reviewResult, reviewStatusBlock, setReader,
@@ -50,12 +49,11 @@ import {
 import {
   fetchBatchDir, latestOf, materialsNotReady, missingSourceLine, originRows, relFromFeature, sourceStatus,
 } from './story/sources.mjs';
-import { nextSteps } from './story/chapter.mjs';
-import { cmdCheck, storyCheck } from './story/check.mjs';
+import { cmdCheck, nextSteps, storyCheck } from './story-check.mjs';
 import { readWritingPlan, useEffectiveChapters, writingPlanShell } from './story/writing-plan.mjs';
 import {
   ensureMermaid, readingWork, reviewCheck, reviewRequest, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
-} from './story/figure-view.mjs';
+} from './figures.mjs';
 import { runPython, VIEW_OWNER, viewOwnerKey } from './flow/client.mjs';
 import { baseRoot, relDisplay } from '../../../../hooks/shared/paths.mjs';
 

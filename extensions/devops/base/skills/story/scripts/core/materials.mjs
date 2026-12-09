@@ -11,9 +11,8 @@ import { extensionRoot, featureRoot as resolveFeatureRoot, readJsonOrNull, relDi
 import { queryFlowStatus } from './flow/client.mjs';
 import { atomicWriteJson, canonicalJson, loadStateForFeature, materialGateState, resolveProjectPaths, sha256Hex } from './next-driver.mjs';
 import { ledgerDigestProblems, readJson, readText, requirementContext, SHELL, shellArg } from './story/context.mjs';
-import { canonicalStoryBytes } from './story/figure-view.mjs';
-import { diagramsOf, diagramTopic, imagesIn, readablePaths } from './story/images.mjs';
-import { markdownLinks, markdownTarget } from './story/language.mjs';
+import { canonicalStoryBytes, diagramsOf, diagramTopic, imagesIn, readablePaths } from './figures.mjs';
+import { markdownLinks, markdownTarget } from './story-check.mjs';
 import { materialSet, originRows, relFromStory, upstreamDocs } from './story/sources.mjs';
 
 const DOCX_SVG = path.join(path.dirname(fileURLToPath(import.meta.url)), 'docx-svg.py');

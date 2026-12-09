@@ -29,7 +29,7 @@ import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { markdownLinks } from '../../skills/story/scripts/core/story/markdown-links.mjs';
+import { markdownLinks } from '../../skills/story/scripts/core/story-check.mjs';
 import { parseYaml } from './yaml.mjs';
 
 const loaded = new Map();

@@ -122,19 +122,14 @@ if (evidenceFile) {
     path.join(root, 'doc', 'extensions', 'devops', 'base', 'skills', 'story', 'contracts', 'story-chapters.json'),
     path.join(root, 'doc', 'extensions', 'base', 'skills', 'story', 'contracts', 'story-chapters.json'),
   ].find(p => fs.existsSync(p));
-  const ctxPath = [
-    path.join(root, 'doc', 'extensions', 'devops', 'base', 'skills', 'story', 'scripts', 'core', 'story', 'context.mjs'),
-    path.join(root, 'doc', 'extensions', 'base', 'skills', 'story', 'scripts', 'core', 'story', 'context.mjs'),
-  ].find(p => fs.existsSync(p));
   try {
     const evidence = JSON.parse(fs.readFileSync(evidenceFile, 'utf-8'));
     const options = contractPath ? JSON.parse(fs.readFileSync(contractPath, 'utf-8')).delivery_options : null;
-    if (!Array.isArray(options) || !options.length || !ctxPath) {
-      out.problems.push('未找到已安装的 story-chapters.json(delivery_options) 或 context.mjs，无法消费 user_choice_evidence');
+    if (!Array.isArray(options) || !options.length) {
+      out.problems.push('未找到已安装的 story-chapters.json(delivery_options)，无法消费 user_choice_evidence');
       out.delivery_selection = { status: 'undetermined', option_id: null, label: null, phases: [], expected_results: [], source: 'none', reason: '未找到已安装的交付选项合同' };
     } else {
-      const ctxMod = await import(pathToFileURL(ctxPath).href);
-      const remote = ctxMod.isSystemRequirement(targetFeature || evidence?.feature || blueprintId);
+      const remote = String(targetFeature || evidence?.feature || blueprintId).startsWith('AR');
       out.delivery_selection = resolveDeliverySelection(evidence, options, { remote });
     }
   } catch (e) {

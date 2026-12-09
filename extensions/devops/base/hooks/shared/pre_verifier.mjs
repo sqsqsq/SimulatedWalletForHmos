@@ -27,7 +27,7 @@ import { knowledgeTaskData } from './knowledge-task.mjs';
 import { obligationsFromContracts } from './obligations.mjs';
 import { extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { stageNarrative } from './host-chapter.mjs';
-import { ensureMermaid } from '../../skills/story/scripts/core/story/figure-view.mjs';
+import { ensureMermaid } from '../../skills/story/scripts/core/figures.mjs';
 import { designStatPoints, externalGapLines, formatAcceptanceEntries, formatGapDetail, planStatRows, planStatTableIssues, pointKey, statDelivery, statDetailMeta } from './stat-points.mjs';
 import { COVERED_CHECKS, DETAIL_KEYS, inputRows, reviewInputs } from './review-inputs.mjs';
 import { overlayChecks, summaryStructure } from './verifier-report.mjs';

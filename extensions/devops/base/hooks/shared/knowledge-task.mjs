@@ -29,7 +29,7 @@ import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { recordUsage } from './usage.mjs';
 import { requiredAnswers, unitSources } from '../../skills/story/scripts/core/materials.mjs';
 import { requirementContext } from '../../skills/story/scripts/core/story/context.mjs';
-import { normalizeHeading, storySpan } from '../../skills/story/scripts/core/story/document.mjs';
+import { normalizeHeading, storySpan } from '../../skills/story/scripts/core/story-doc.mjs';
 import { basisSections, useEffectiveChapters } from '../../skills/story/scripts/core/story/writing-plan.mjs';
 
 const BLUEPRINT_ACTIONS = ['discovery', 'design', 'questioning'];

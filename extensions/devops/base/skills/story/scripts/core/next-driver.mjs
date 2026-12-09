@@ -207,6 +207,14 @@ function buildTaskCard(paths, s) {
       [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml、经 review --prepare/--receive/--admit 独立质询并准入刷新投影。`], '无外部/持久化写副作用的操作可不挂 operation_outcomes；外部未定记 open_decision。',
       s.next === 'review --prepare' ? `${cli} review --feature ${id} --prepare` : `${cli} next --feature ${id}`);
   }
+  if (s.stage === 'S4') {
+    const hasStory = fs.existsSync(paths.storyPath);
+    return renderCard(`S4，直接在 ${paths.featureRel}/AR/story.md 完成十章叙事（无中间映射卡）。`,
+      [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.featureRel}/blueprint/component-blueprint.review.md`],
+      [`运行 ${cli} project 生成/同步十章骨架、.mmd 图源、附录机器区与编号；按业务关系写齐十章后跑 check --draft / check 核对红线。`],
+      '全篇只交 Mermaid 正式图给首审；首审点名后按 reference/svg.md 制同图 SVG。',
+      `${cli} ${hasStory ? 'check' : 'project'} --feature ${id}`);
+  }
   if (s.outcome === 'complete') {
     return renderCard(`${id} 已达到当前授权终点（stage=${s.stage}）。`, [s.evidence.join('、') || paths.stateRel], ['交付物与登记/回执已落盘，如需变更走 /story update。'], '未授权后继阶段不启动。', `${cli} status --feature ${id} --json`);
   }

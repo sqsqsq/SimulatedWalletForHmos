@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import { isSystemRequirement, readJson } from './context.mjs';
 import { basisDriftProblems, designSource, designStatusLines } from '../materials.mjs';
 import { reviewResult } from './independent-review.mjs';
-import { canonicalStoryBytes, readingWork } from './figure-view.mjs';
+import { canonicalStoryBytes, readingWork } from '../figures.mjs';
 
 const CONTRACT_URL = new URL('../../../contracts/story-chapters.json', import.meta.url);
 

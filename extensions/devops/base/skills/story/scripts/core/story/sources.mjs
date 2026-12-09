@@ -9,11 +9,10 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isSystemRequirement, readText } from './context.mjs';
-import { markdownLinks } from './language.mjs';
-import { appendixChapter, materialSubsectionName } from './appendix.mjs';
+import { markdownLinks } from '../story-check.mjs';
+import { appendixChapter, materialSubsectionName, normalizeHeading, parseDocument, subsectionSpan } from '../story-doc.mjs';
 import { designSource, flowMaterials } from '../materials.mjs';
-import { normalizeHeading, parseDocument, subsectionSpan } from './document.mjs';
-import { imagesIn } from './images.mjs';
+import { imagesIn } from '../figures.mjs';
 
 /**
  * 某一类来源各自最新取得的版本 —— 取自材料索引 `materials.json` 的 `sources`，不按固定路径找文件。
@@ -139,7 +138,10 @@ function normalizeManifest(m, featureRoot = null) {
     sources.push({ source_id: it.id, kind: it.kind, class: it.class, origin: it.source ?? {}, versions });
     if (it.kind !== 'answer') {
       const readablePaths = it.adopted?.draft ? [it.adopted.draft] : (it.reading?.path ? [it.reading.path] : []);
-      origins.push({ path: it.source?.path ?? it.assets?.[0]?.path ?? '', kind: it.kind, class: it.class, source_id: it.id, version: it.version, sha256: it.source?.sha256 ?? it.sha256, readable_paths: readablePaths, image_paths: (it.assets ?? []).map(a => a.path) });
+      const imageOnly = !it.reading?.path && !it.adopted?.draft && it.assets?.length === 1 && it.source?.path === it.assets[0]?.path;
+      if (!imageOnly) {
+        origins.push({ path: it.source?.path ?? it.assets?.[0]?.path ?? '', kind: it.kind, class: it.class, source_id: it.id, version: it.version, sha256: it.source?.sha256 ?? it.sha256, readable_paths: readablePaths, image_paths: (it.assets ?? []).map(a => a.path) });
+      }
       for (const a of it.assets ?? []) {
         if (!byImgSha.has(a.sha256)) byImgSha.set(a.sha256, new Set());
         byImgSha.get(a.sha256).add(a.path);

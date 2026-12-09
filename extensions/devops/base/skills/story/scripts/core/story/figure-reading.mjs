@@ -22,7 +22,7 @@ import { baseRoot } from '../../../../../hooks/shared/paths.mjs';
 const CHECKS = ['semantic_fidelity', 'reading_quality'];
 const METHOD = 'story-figure-svg/1';
 const VERDICTS = ['PASS', 'WARN', 'FAIL', 'UNKNOWN', 'SKIP'];
-const FIGURE_CHECK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'figure-check.py');
+const DOCX_SVG = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docx-svg.py');
 
 const readingDir = (featureRoot, id) => path.join(featureRoot, 'AR', 'story-src', 'figures', `${id}.reading`);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -56,7 +56,7 @@ export function svgFacts(featureRoot, id) {
   try { bytes = fs.readFileSync(file); } catch { return { missing: true }; }
   const key = `${file}\0${sha(bytes)}`;
   if (!checked.has(key)) {
-    const r = runPython(FIGURE_CHECK, [file, '--id', id, '--json']);
+    const r = runPython(DOCX_SVG, ['--check-svg', file, '--id', id, '--json']);
     let facts = null;
     try { facts = JSON.parse(r.stdout ?? ''); } catch { facts = null; }
     checked.set(key, r.error || !Array.isArray(facts?.problems) ? { error: r.error ?? r.output } : facts);

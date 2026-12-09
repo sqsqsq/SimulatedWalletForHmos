@@ -21,7 +21,7 @@ from ext_workspace import DEV_EXT, DEV_EXT_ROOT, link_harness_yaml
 
 CORE = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
 BUILD = CORE / "story-build.mjs"
-CHECK = CORE / "story" / "figure-check.py"
+CHECK = CORE / "docx-svg.py"
 FLOW = CORE / "story_flow.py"
 FEATURE = "FIG90001"
 FLOW_SRC = "flowchart TD\n  A[提交] --> B{受理?}\n  B -->|是| C[等回执]\n  B -->|否| D[提示重试]\n"
@@ -644,7 +644,7 @@ class TheSourceOwnsTheMeaning(FigureViewCase):
 class TheStructureCheck(FigureViewCase):
     def check(self, text: str, fid: str = "fig-a") -> subprocess.CompletedProcess:
         path = self.put_svg(fid, text)
-        return subprocess.run([sys.executable, str(CHECK), str(path), "--id", fid],
+        return subprocess.run([sys.executable, str(CHECK), "--check-svg", str(path), "--id", fid],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
 
     def test_a_valid_view_passes_with_or_without_metadata(self) -> None:
@@ -679,7 +679,7 @@ class TheStructureCheck(FigureViewCase):
                 self.assertEqual(1, proc.returncode, proc.stdout)
                 self.assertIn(needle, proc.stdout)
         self.check(svg(), fid="fig-a")
-        renamed = subprocess.run([sys.executable, str(CHECK), str(self.fr / "AR" / "figures" / "fig-a.svg"), "--id", "fig-b"],
+        renamed = subprocess.run([sys.executable, str(CHECK), "--check-svg", str(self.fr / "AR" / "figures" / "fig-a.svg"), "--id", "fig-b"],
                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertIn("与正式图 ID fig-b 不一致", renamed.stdout)
 
@@ -900,7 +900,7 @@ class _S07ZeroWriteEolBase(_S07Base):
         self.assertEqual([], flow_state.registration_drift(self.fr, contract))
 
         # 2) Node canonicalStoryBytes & ledgerDigestProblems & unitSources（真实 CU）均零写盘且同 SHA-256 / current
-        fv_uri = (CORE / "story" / "figure-view.mjs").resolve().as_uri()
+        fv_uri = (CORE / "figures.mjs").resolve().as_uri()
         ctx_uri = (CORE / "story" / "context.mjs").resolve().as_uri()
         ds_uri = (CORE / "materials.mjs").resolve().as_uri()
         script = (

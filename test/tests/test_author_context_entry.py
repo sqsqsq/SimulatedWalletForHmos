@@ -245,7 +245,7 @@ class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
 
                 # 4) 含空格扩展根与工程根：生成的完稿登记续行命令带 shell 引号，原样执行不拆断空格路径
                 if ext_dir == "project addons":
-                    chap_uri = (core_dir / "story" / "chapter.mjs").resolve().as_uri()
+                    chap_uri = (core_dir / "story-check.mjs").resolve().as_uri()
                     probe_js = (
                         "import * as path from 'node:path';"
                         "const { nextSteps } = await import(process.argv[1]);"

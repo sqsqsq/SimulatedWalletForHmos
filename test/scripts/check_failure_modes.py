@@ -860,7 +860,7 @@ def m09_dangling_cross_reference(root: Path, ctx: Ctx) -> Outcome:
 @checker
 def m10_unscoped_identifier_scan(root: Path, ctx: Ctx) -> Outcome:
     """归档件红线扫描必须限定作用域（附录内工程范围表述合法）。"""
-    targets = [p for p in iter_files(root, (".mjs", ".js"), ()) if re.search(r"lint|merge|scan", p.name)]
+    targets = [p for p in iter_files(root, (".mjs", ".js"), ()) if re.search(r"lint|merge|scan|story-check", p.name)]
     if not targets:
         return Outcome(True, "无归档件扫描实现（不适用）")
     for path in targets:
@@ -1827,12 +1827,13 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [core, hooks, root, feature, op, a, b] = process.argv.slice(1);
 const mod = async (base, rel) => import(pathToFileURL(path.join(base, rel)).href);
-const { requirementContext, activeKnowledgeEntries } = await mod(core, 'story/context.mjs');
-const { storySections, parseChapter } = await mod(core, 'story/document.mjs');
+const { requirementContext } = await mod(core, 'story/context.mjs');
+const { storySections, parseChapter, chapterStructureProblems, appendixStructureProblems } = await mod(core, 'story-doc.mjs');
+const { storyCheck } = await mod(core, 'story-check.mjs');
+const { chapterImageProblems, imageProblems } = await mod(core, 'figures.mjs');
 const ctx = requirementContext(root, path.join(root, 'doc', 'features', feature));
 let out;
 if (op === 'chapter') {
-  const { chapterStructureProblems } = await mod(core, 'story/chapter-contract.mjs');
   const ch = ctx.contract.chapters.find(c => c.title === a);
   if (!ch) throw new Error(`章节合同里没有「${a}」`);
   out = chapterStructureProblems(ch, parseChapter(fs.readFileSync(b, 'utf8')));
@@ -1842,27 +1843,18 @@ if (op === 'chapter') {
   const read = readBlueprint(root, feature, 'draft');
   if (read.status !== 'ok') throw new Error(`夹具蓝图读不过：${read.status}`);
   out = blueprintKnowledge(root, read.blueprint).problems;
+} else if (op === 'language') {
+  out = storyCheck(ctx, { registration: false, draft: true, languageOnly: true }).problems;
 } else {
   const text = fs.readFileSync(ctx.storyPath, 'utf8');
   const sections = storySections(text);
   const views = new Map();
   const viewOf = t => (views.has(t) ? views.get(t) : views.set(t, parseChapter(sections.find(s => s.title === t)?.text ?? '')).get(t));
-  if (op === 'language') {
-    const { scanLanguageRedline } = await mod(core, 'story/language.mjs');
-    const { appendixChapter } = await mod(core, 'story/appendix.mjs');
-    const { redactMaterialLinks } = await mod(core, 'story/sources.mjs');
-    const r = ctx.contract.language_redline ?? {};
-    out = scanLanguageRedline(redactMaterialLinks(text, ctx), { kinds: r.kinds, appendixTitle: appendixChapter(ctx.contract)?.title,
-      ruleIds: activeKnowledgeEntries(ctx).map(e => e.id), sourceTags: r.source_tags, projectRoot: ctx.projectRoot })
-      .map(h => `${h.kind}｜${h.line} 行「${h.hits.join('」「')}」`);
-  } else if (op === 'appendix') {
-    const { appendixStructureProblems } = await mod(core, 'story/appendix.mjs');
+  if (op === 'appendix') {
     out = appendixStructureProblems(ctx, sections, viewOf);
   } else if (op === 'chapter-images') {
-    const { chapterImageProblems } = await mod(core, 'story/images.mjs');
     out = sections.flatMap(s => chapterImageProblems(ctx, s.text, n => `「${s.title}」第 ${n} 行`));
   } else if (op === 'images') {
-    const { imageProblems } = await mod(core, 'story/images.mjs');
     const r = imageProblems(ctx, text);
     out = [...r.problems, ...r.notes.map(n => `未执行：${n}`)];
   } else throw new Error(`没有这个动作：${op}`);
@@ -1914,14 +1906,15 @@ def s05_main_text_identifier(root: Path, ctx: Ctx) -> Outcome:
 
     判据不是「报了错」而是**点名了是哪一类、在哪一行**：两类要各自点名，只出一类说明反例没命中预期的那一条。
     """
-    out = _story_case(root, "language", ("repo_identifier｜", "rule_id｜"), "主叙事零工程标识、零规约编号", "语言红线被点名")
+    out = _story_case(root, "language", ("出现工程标识", "出现规约编号", "工程标识「", "规约编号「"), "主叙事零工程标识、零规约编号", "语言红线被点名")
     if out.ok or out.infra:
         return out
     got, _ = _story_rule(root, "language")
-    kinds = sorted({x.split("｜", 1)[0] for x in got or [] if x.startswith(("repo_identifier｜", "rule_id｜"))})
-    if len(kinds) < 2:
-        return Outcome(False, f"语言红线只报了 {kinds}，两类应当各自点名：{(got or [''])[0][:200]}", infra=True)
-    return Outcome(False, "两类语言红线各自被点名：" + "；".join(x for x in got if x.startswith(("repo_identifier｜", "rule_id｜")))[:300])
+    has_repo = any("工程标识" in x for x in got or [])
+    has_rule = any("规约编号" in x for x in got or [])
+    if not (has_repo and has_rule):
+        return Outcome(False, f"语言红线未同时点名工程标识与规约编号：{(got or [''])[0][:200]}", infra=True)
+    return Outcome(False, "两类语言红线各自被点名：" + "；".join(x for x in got if ("工程标识" in x or "规约编号" in x))[:300])
 
 
 @checker

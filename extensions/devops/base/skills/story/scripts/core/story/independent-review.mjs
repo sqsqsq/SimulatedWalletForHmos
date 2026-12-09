@@ -29,11 +29,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readerReviewTask } from '../../../../../hooks/shared/reader-review-task.mjs';
 import { readJson, readText, replaceFile } from './context.mjs';
-import { chapterSpan, headingEnd, normalizeHeading, parseDocument, storySections, zoneBlock, zoneSpan } from './document.mjs';
+import { chapterSpan, headingEnd, normalizeHeading, parseDocument, storySections, zoneBlock, zoneSpan } from '../story-doc.mjs';
 import { TASK, materialKey, reviewObject, withTaskRow } from './review-object.mjs';
 import { designSource } from '../materials.mjs';
 import { CONCLUSIONS } from './review-report-contract.mjs';
-import { canonicalStoryBytes, formalFigures, reviewCheck } from './figure-view.mjs';
+import { canonicalStoryBytes, formalFigures, reviewCheck } from '../figures.mjs';
 
 const reply = n => `review-original.${n}.md`;
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');

@@ -1240,7 +1240,7 @@ class ImageLinksKeepTheirFullTarget(ManifestCase):
     """原件名带空格与括号不要求改名：图片引用按完整目标认出登记的那一张，身份、去处与断链三处核对都成立（A4）。"""
 
     NAME = "界面稿/申请 页（一）(v2).png"
-    STORY_JS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story"
+    STORY_JS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
 
     def prepare(self, name: str = NAME) -> None:
         """真实导入一张名字带空格与括号的界面图。"""
@@ -1252,7 +1252,7 @@ class ImageLinksKeepTheirFullTarget(ManifestCase):
 
     def node(self, script: str, *args: str) -> object:
         head = "".join(f"const {n} = await import({json.dumps((self.STORY_JS / f).resolve().as_uri())});"
-                       for n, f in (("img", "images.mjs"), ("lang", "language.mjs")))
+                       for n, f in (("img", "figures.mjs"), ("lang", "story-check.mjs"), ("ctxMod", "story/context.mjs"), ("doc", "story-doc.mjs")))
         proc = subprocess.run(["node", "--input-type=module", "-e", head + script, "--", *args],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(0, proc.returncode, proc.stderr)
@@ -1261,14 +1261,22 @@ class ImageLinksKeepTheirFullTarget(ManifestCase):
     def check(self, story: str) -> dict:
         """正文交给三处真实核对：本章身份、整篇去处与重复、断链。"""
         ar = self.feature_root / "AR"
+        ar.mkdir(parents=True, exist_ok=True)
+        (self.root / "doc" / "extensions").mkdir(parents=True, exist_ok=True)
+        (self.root / "doc" / "extensions" / "manifest.yaml").write_text('schema_version: "2.0"\nkind: host\nplugins:\n  devops:\n    enabled: true\n', encoding="utf-8")
+        (self.root / "doc" / "extensions" / "devops" / "knowledge").mkdir(parents=True, exist_ok=True)
+        (self.root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml").write_text("entries: []\n", encoding="utf-8")
+        (ar / "story-src" / "state.json").write_text(json.dumps({"schema": 1, "feature": self.feature_root.name}), encoding="utf-8")
+        story_file = ar / "story.md"
+        story_file.write_text(f"# {self.feature_root.name} 测试\n\n## 背景\n\n{story}\n", encoding="utf-8")
         return self.node(
             "import * as fs from 'node:fs'; import * as path from 'node:path';"
-            f"const ctx = {{projectRoot: {json.dumps(str(self.root))}, srcDir: {json.dumps(str(ar / 'story-src'))},"
-            f" featureRoot: {json.dumps(str(self.feature_root))},"
-            f" storyPath: {json.dumps(str(ar / 'story.md'))}}};"
+            f"const ctx = ctxMod.requirementContext({json.dumps(str(self.root))}, {json.dumps(str(self.feature_root))});"
             "const t = process.argv[1];"
+            "const sc = lang.storyCheck(ctx, { registration: false, draft: true });"
             "process.stdout.write(JSON.stringify({chapter: img.chapterImageProblems(ctx, t, n => `L${n}`),"
-            f" whole: img.imageProblems(ctx, t).problems, broken: lang.scanBrokenImages(t, {json.dumps(str(ar))}, fs, path)}}));",
+            " whole: img.imageProblems(ctx, t).problems,"
+            " broken: sc.problems.filter(p => p.includes('解析不到文件'))}));",
             story)
 
 

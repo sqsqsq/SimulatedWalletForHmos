@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activeKnowledge } from '../../../../../hooks/shared/knowledge.mjs';
 import { featureRoot } from '../../../../../hooks/shared/paths.mjs';
-import { canonicalStoryBytes } from './figure-view.mjs';
+import { canonicalStoryBytes } from '../figures.mjs';
 
 /**
  * `AR/` 根下允许的独立文件 —— 交付文档与本单取得的开发需求原文（`design.md`，导入生成或直接给的）。

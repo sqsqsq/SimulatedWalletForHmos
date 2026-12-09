@@ -174,8 +174,7 @@ modes:
     good_fixture: test/fixtures/failure-modes/M10-unscoped-identifier-scan/good
     applicable_when: 存在归档件红线扫描
     severity: BLOCKER
-    status: pending_capability
-    capability_batch_note: 目标能力属批次 4（B4-6 作用域界定）
+    status: fixed
 
   - id: M11-flagged-only-adjudication
     dimension: knowledge
@@ -492,8 +491,7 @@ modes:
     good_fixture: test/fixtures/failure-modes/P10-duplicate-image-reference/good
     applicable_when: 存在 AR/story.md
     severity: BLOCKER
-    status: pending_capability
-    capability_batch_note: 目标能力属批次 2（B2-6 图片全篇唯一）
+    status: fixed
 
   - id: P11-verifier-zero-adjudication
     dimension: knowledge

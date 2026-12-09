@@ -22,7 +22,7 @@ import { baseRoot, extensionRoot, featureRoot, readJsonOrNull } from '../../../.
 import { materialSet } from './sources.mjs';
 import { requiredAnswers } from '../materials.mjs';
 import { requirementContext } from './context.mjs';
-import { canonicalStoryBytes } from './figure-view.mjs';
+import { canonicalStoryBytes } from '../figures.mjs';
 
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 

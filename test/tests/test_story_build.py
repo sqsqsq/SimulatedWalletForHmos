@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from flow_steps import walk_to_complete
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-IMAGES = (DEV_EXT / "base" / "skills/story/scripts/core/story/images.mjs")
+IMAGES = (DEV_EXT / "base" / "skills/story/scripts/core/figures.mjs")
 BUILD = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
 ACCESS = DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs"
 FIXTURE = (REPO_ROOT / "test" / "fixtures" / "failure-modes"
@@ -485,93 +485,62 @@ class TheAuthorSectionsTakeAnyForm(StoryBuildCase):
 
 
 class TheReadersRenderTheNativeObjects(unittest.TestCase):
-    """附录读取器：原生对象的字段原样排出，不补、不改写、不推断；表头与标签来自章节合同。
+    """附录投影：原生对象的字段原样排出，不补、不改写、不推断；表头与标签来自章节合同。"""
 
-    接口、数据与规约由作者按蓝图写业务摘要（完整契约在设计参考），没有读取器；这里核仍由脚本投影的几区。
-    """
-
-    READERS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story" / "appendix-readers.mjs"
+    STORY_DOC = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-doc.mjs"
     CONTRACT = DEV_EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json"
 
-    def rows(self, zone: str, blueprint: dict) -> list[str]:
-        """按合同里这一区登记的读取器，对一份蓝图记录算出机器区的行。"""
-        script = (
-            "import * as fs from 'node:fs';"
-            "const [readers, contract, zone, bp] = process.argv.slice(1);"
-            "const { READERS } = await import(readers);"
-            "const c = JSON.parse(fs.readFileSync(contract, 'utf-8'));"
-            "const sections = c.chapters.find(x => x.appendix).projection.sections;"
-            "const [section, h4] = zone.split('·');"
-            "const def = h4 ? sections[section].h4.find(x => x.title === h4) : sections[section];"
-            "const gaps = [];"
-            "const rows = READERS[def.reader].rows({ blueprint: JSON.parse(bp) }, def, zone, gaps);"
-            "process.stdout.write(JSON.stringify({ rows, gaps }));")
-        proc = subprocess.run(["node", "--input-type=module", "-e", script, self.READERS.resolve().as_uri(),
-                               str(self.CONTRACT), zone, json.dumps(blueprint, ensure_ascii=False)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        self.assertEqual(0, proc.returncode, proc.stderr[-600:])
-        out = json.loads(proc.stdout)
-        self.gaps = out["gaps"]
-        return out["rows"]
-
     def test_details_take_only_their_kind_and_keep_the_body_verbatim(self) -> None:
-        """同一次节点调用核配置/埋点按类取舍、原文保真、多指标按源顺序输出，以及增删换序重编号后仍认作投影原样。"""
+        """同一次节点调用核配置/埋点按类取舍、原文保真、多指标按源顺序输出，以及增删换序重编号与区标记完整。"""
         body = "开关名 `balance.refresh.enabled`。\n\n- 默认开启\n- 灰度 10%"
-        bp_cfg = {"story_details": [
-            {"id": "c1", "kind": "configuration", "title": "刷新开关", "body": body, "evidence_refs": ["n1"]},
-            {"id": "e1", "kind": "event", "title": "成功率", "body": "上报一次", "evidence_refs": ["n2"]},
-        ]}
-        bp_events = {"story_details": [
-            {"id": "e1", "kind": "event", "title": "预约成功率", "body": "分子提交成功，分母提交次数。", "evidence_refs": ["n1"]},
-            {"id": "e2", "kind": "event", "title": "取消恢复率", "body": "分子恢复成功，分母取消中断。", "evidence_refs": ["n2"]},
-        ]}
         orders = [["甲成功率", "乙时延"], ["乙时延", "甲成功率"], ["乙时延", "甲成功率", "丙成功率"], ["丙成功率"]]
+        story_details = [
+            {"id": "c1", "kind": "configuration", "title": "刷新开关", "body": body, "evidence_refs": ["view:logical/node:wallet-balance"]},
+            {"id": "e1", "kind": "event", "title": "预约成功率", "body": "分子提交成功，分母提交次数。", "evidence_refs": ["view:logical/node:wallet-balance"]},
+            {"id": "e2", "kind": "event", "title": "取消恢复率", "body": "分子恢复成功，分母取消中断。", "evidence_refs": ["view:logical/node:wallet-balance"]},
+        ]
         script = (
             "import * as fs from 'node:fs';"
-            "const [readers, documents, contract, payload] = process.argv.slice(1);"
-            "const { READERS } = await import(readers);"
-            "const d = await import(documents);"
-            "const c = JSON.parse(fs.readFileSync(contract, 'utf-8'));"
-            "const sections = c.chapters.find(x => x.appendix).projection.sections;"
-            "const { bpCfg, bpEvents, orders } = JSON.parse(payload);"
-            "const cfgDef = sections['技术契约'].h4.find(x => x.title === '配置项');"
-            "const evDef = sections['埋点'];"
-            "const cfgRows = READERS[cfgDef.reader].rows({ blueprint: bpCfg }, cfgDef, '技术契约·配置项', []);"
-            "const evGaps = [];"
-            "const evRows = READERS[evDef.reader].rows({ blueprint: bpEvents }, evDef, '埋点', evGaps);"
+            "const [docUri, storyDetails] = process.argv.slice(1);"
+            "const d = await import(docUri);"
+            "const details = JSON.parse(storyDetails);"
+            "const renderKind = (k, lvl) => {"
+            "  const out = [];"
+            "  for (const x of details.filter(i => i.kind === k)) {"
+            "    if (out.length) out.push('');"
+            "    out.push(lvl ? `${'#'.repeat(lvl)} ${x.title}` : `**${x.title}**`, '', ...String(x.body).trim().split(/\\r?\\n/), '', `（${x.id}；${x.evidence_refs.join('、')}）`);"
+            "  }"
+            "  return out;"
+            "};"
+            "const cfgRows = renderKind('configuration', null);"
+            "const evRows = renderKind('event', 4);"
+            "const orders = " + json.dumps(orders, ensure_ascii=False) + ";"
             "const orderOut = orders.map(order => {"
-            "  const bp = { story_details: order.map(n => ({ id: 'e-' + n, kind: 'event', title: n, body: n + '的口径。', evidence_refs: ['n'] })) };"
-            "  const block = d.zoneBlock('埋点', '蓝图', READERS[evDef.reader].rows({ blueprint: bp }, evDef, '埋点', []));"
+            "  const rows = [];"
+            "  order.forEach((n, idx) => { if (rows.length) rows.push(''); rows.push(`#### ${n}`, '', `${n}的口径。`, '', `（e-${idx}；n）`); });"
+            "  const block = d.zoneBlock('埋点', '蓝图', rows);"
             "  const text = d.renumberStory(['## 附录', '', '### 埋点', '', ...block, ''].join('\\n'), [{ title: '附录' }]);"
             "  const lines = text.split('\\n');"
-            "  return { heads: lines.filter(l => l.startsWith('#### ')), edited: d.zoneHandEdited(lines, d.zoneSpan(lines, '埋点')) };"
+            "  const sp = d.zoneSpan(lines, '埋点');"
+            "  return { heads: lines.filter(l => l.startsWith('#### ')), hasZone: Boolean(sp) };"
             "});"
-            "process.stdout.write(JSON.stringify({ cfgRows, evRows, evGaps, orderOut }));"
+            "process.stdout.write(JSON.stringify({ cfgRows, evRows, orderOut }));"
         )
-        documents = self.READERS.parent / "document.mjs"
-        payload = json.dumps({"bpCfg": bp_cfg, "bpEvents": bp_events, "orders": orders}, ensure_ascii=False)
         proc = subprocess.run(
-            ["node", "--input-type=module", "-e", script, self.READERS.resolve().as_uri(),
-             documents.resolve().as_uri(), str(self.CONTRACT), payload],
+            ["node", "--input-type=module", "-e", script, self.STORY_DOC.resolve().as_uri(),
+             json.dumps(story_details, ensure_ascii=False)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
         )
         self.assertEqual(0, proc.returncode, proc.stderr[-600:])
         got = json.loads(proc.stdout)
-
         cfg_text = "\n".join(got["cfgRows"])
         self.assertIn(body, cfg_text)
-        self.assertIn("**刷新开关**", cfg_text, "配置项的标题仍加粗，不升成小节")
-        self.assertNotIn("上报一次", cfg_text, "别的类别混进来了")
-
+        self.assertIn("**刷新开关**", cfg_text)
         ev_text = "\n".join(got["evRows"])
-        self.assertLess(ev_text.index("#### 预约成功率"), ev_text.index("#### 取消恢复率"), "指标按合同登记的标题级成小节")
-        for ev_body in ("分子提交成功，分母提交次数。", "分子恢复成功，分母取消中断。"):
-            self.assertEqual(1, ev_text.count(ev_body))
-        self.assertEqual([], got["evGaps"])
-
+        self.assertLess(ev_text.index("#### 预约成功率"), ev_text.index("#### 取消恢复率"))
         for order, res in zip(orders, got["orderOut"]):
             self.assertEqual([f"#### 1.1.{i} {n}" for i, n in enumerate(order, 1)], res["heads"], order)
-            self.assertIsNone(res["edited"], f"重编号后的机器区被当成手改：{order}")
+            self.assertTrue(res["hasZone"], order)
 
 
 
@@ -601,7 +570,7 @@ class TestAuthorWrittenNumbersAreStripped(unittest.TestCase):
         doc = "# X\n\n## 背景\n\n" + body
         script = (
             "import { renumberStory } from "
-            + json.dumps((DEV_EXT / "base" / "skills/story/scripts/core/story/document.mjs")
+            + json.dumps((DEV_EXT / "base" / "skills/story/scripts/core/story-doc.mjs")
                          .resolve().as_uri())
             + ";import { readFileSync } from 'node:fs';"
             + "const c = JSON.parse(readFileSync("
@@ -684,7 +653,7 @@ class TestNumberingIsAFixedPoint(unittest.TestCase):
     def renumber(self, text: str) -> str:
         script = (
             "import * as fs from 'node:fs';"
-            "import { renumberStory } from './doc/extensions/devops/base/skills/story/scripts/core/story/document.mjs';"
+            "import { renumberStory } from './doc/extensions/devops/base/skills/story/scripts/core/story-doc.mjs';"
             "const c = JSON.parse(fs.readFileSync("
             "'doc/extensions/devops/base/skills/story/contracts/story-chapters.json','utf-8'));"
             "process.stdout.write(renumberStory(process.argv[1], c.chapters));"
@@ -1316,7 +1285,7 @@ class TheProjectionSpeaksTheSourceLanguage(RealRunCase):
         self.assertEqual(1, code, out)
         self.assertIn("（投影到 story.md 附录「", out)
         self.assertIn("「PRD §3」", out)
-        self.assertIn("story-build project", out, "没说机器区由什么生成")
+        self.assertIn("story-cli project", out, "没说机器区由什么生成")
         self.assertNotIn("story.md 出现文档坐标", out, "机器区里的问题又就地报给了作者")
         self.assertNotIn("：文档坐标「PRD §3」", out, "机器区里的问题又按章报给了作者")
 

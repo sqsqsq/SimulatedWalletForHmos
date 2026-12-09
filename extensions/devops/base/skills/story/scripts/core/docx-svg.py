@@ -96,35 +96,59 @@ def docx_to_markdown(path: Path, aref: str) -> tuple[str, dict[str, bytes]]:
     return "\n\n".join(blocks), {n: blobs[n] for n in sorted({v for v in rels.values() if v in blobs})}
 
 
-def check_svg(svg: Path, fid: str | None = None) -> list[str]:
-    out = [f"文件名 {svg.name} 与正式图 ID {fid} 不一致"] if fid and svg.stem != fid else []
+def _svg_refs(root: ET.Element) -> list[str]:
+    first = lambda m: next((g for g in m.groups() if g is not None), "").strip()
+    refs = []
+    for el in root.iter():
+        for k in ("href", "{http://www.w3.org/1999/xlink}href"):
+            if k in el.attrib: refs.append(el.attrib[k].strip())
+        for k, v in el.attrib.items():
+            if k not in ("href", "{http://www.w3.org/1999/xlink}href"):
+                refs.extend(first(m) for m in CSS_URL.finditer(v))
+        if el.tag in (f"{SVG_NS}style", "style"):
+            css = "".join(el.itertext())
+            refs.extend(first(m) for pat in (CSS_URL, CSS_IMP) for m in pat.finditer(css))
+    return refs
+
+
+def check_svg(svg: Path, fid: str | None = None) -> tuple[list[str], list[str]]:
+    out = [f"文件名 {svg.name} 与正式图 ID {fid} 不一致：增强阅读 SVG 按 AR/figures/<ID>.svg 认"] if fid and svg.stem != fid else []
     try: root = ET.parse(svg).getroot()
-    except (ET.ParseError, OSError) as exc: return out + [f"SVG 解析失败（{exc}）"]
-    if root.tag != f"{SVG_NS}svg": return out + [f"根元素不是 {SVG_NS}svg"]
+    except (ET.ParseError, OSError) as exc: return [], out + [f"不是合法 XML（{exc}）"]
+    if root.tag != f"{SVG_NS}svg":
+        hint = "缺 SVG 命名空间（xmlns=\"http://www.w3.org/2000/svg\"），按图片打开时不渲染" if root.tag == "svg" else "不是 svg"
+        return [], out + [f"根元素是 {root.tag}，{hint}"]
     try: nums = [float(x) for x in (root.get("viewBox") or "").replace(",", " ").split()]
     except ValueError: nums = []
     if len(nums) != 4 or not all(math.isfinite(n) for n in nums) or nums[2] <= 0 or nums[3] <= 0:
-        out.append(f"viewBox「{root.get('viewBox') or '（缺）'}」须为四个有限正数")
-    base, seen = svg.parent.parent.resolve(), set()
-    q = [(svg.parent, r) for el in root.iter() for r in (
-        [el.attrib[k].strip() for k in ("href", "{http://www.w3.org/1999/xlink}href") if k in el.attrib]
-        + [next((g for g in m.groups() if g is not None), "").strip() for v in el.attrib.values() for m in CSS_URL.finditer(v)]
-        + ([next((g for g in m.groups() if g is not None), "").strip() for pat in (CSS_URL, CSS_IMP)
-            for m in pat.finditer("".join(el.itertext()))] if el.tag in (f"{SVG_NS}style", "style") else []))]
+        out.append(f"viewBox「{root.get('viewBox') or '（缺）'}」要是四个有限数、宽高为正：缩放与裁切按它算")
+    base, deps, seen = svg.parent.parent.resolve(), [], set()
+    q = [(svg.parent, r) for r in _svg_refs(root)]
+    first = lambda m: next((g for g in m.groups() if g is not None), "").strip()
     while q:
         at, ref = q.pop(0)
         if not ref or ref.startswith(("#", "data:")): continue
-        if re.match(r"^[a-z][a-z0-9+.-]*:", ref, re.I) or ref.startswith(("/", "\\")): out.append(f"SVG 引用「{ref}」非本地相对路径"); continue
+        if re.match(r"^[a-z][a-z0-9+.-]*:", ref, re.I) or ref.startswith(("/", "\\")):
+            out.append(f"引用「{ref}」不是本地相对路径：增强阅读 SVG 只用内嵌或 AR/ 下的本地资源"); continue
         tgt = (at / ref.split("#", 1)[0]).resolve()
-        if not tgt.is_relative_to(base) or not tgt.is_file(): out.append(f"SVG 引用「{ref}」{'越界' if not tgt.is_relative_to(base) else '读不到'}"); continue
-        if (rel := tgt.relative_to(base).as_posix()) not in seen: seen.add(rel)
-    return out
+        if not tgt.is_relative_to(base) or not tgt.is_file():
+            out.append(f"引用「{ref}」{'逃出了 AR/ 目录' if not tgt.is_relative_to(base) else '读不到'}"); continue
+        if (rel := tgt.relative_to(base).as_posix()) in seen: continue
+        seen.add(rel); deps.append(rel)
+        if tgt.suffix.lower() == ".css":
+            css = tgt.read_text(encoding="utf-8", errors="replace")
+            q.extend((tgt.parent, first(m)) for pat in (CSS_URL, CSS_IMP) for m in pat.finditer(css))
+        elif tgt.suffix.lower() == ".svg":
+            try: q.extend((tgt.parent, r) for r in _svg_refs(ET.parse(tgt).getroot()))
+            except ET.ParseError as exc: out.append(f"嵌套的「{ref}」不是合法 XML（{exc}），它的依赖确定不了")
+    return deps, out
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="DOCX→Markdown 与 SVG 安检")
     for flg in ("--preview", "--convert", "--out-md", "--asset-dir", "--check-svg", "--id"): ap.add_argument(flg, default=None)
     ap.add_argument("--asset-ref", default=".")
+    ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
     for s in (sys.stdout, sys.stderr):
         try: s.reconfigure(encoding="utf-8", errors="replace")
@@ -151,8 +175,15 @@ def main() -> int:
                 print(json.dumps({"ok": True, "text": txt, "media_base64": {k: base64.b64encode(v).decode("ascii") for k, v in blobs.items()}}, ensure_ascii=False))
             return 0
         if args.check_svg:
-            probs = check_svg(Path(args.check_svg), args.id)
-            print(json.dumps({"ok": not probs, "problems": probs}, ensure_ascii=False))
+            svg = Path(args.check_svg)
+            if not svg.is_file():
+                print(json.dumps({"ok": False, "error": f"读不到 {svg}"}) if args.json else f"读不到 {svg}")
+                return 2
+            deps, probs = check_svg(svg, args.id)
+            if args.json:
+                print(json.dumps({"ok": not probs, "problems": probs, "deps": deps}, ensure_ascii=False))
+            else:
+                print("\n".join(probs) if probs else "结构检查通过（文字可读、与图源一致与增强效果仍要实际显示与独立审查）")
             return 1 if probs else 0
     except ValueError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
