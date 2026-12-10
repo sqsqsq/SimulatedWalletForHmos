@@ -111,17 +111,85 @@ class FigureViewCase(unittest.TestCase):
         path.write_text(text if text is not None else svg(), encoding="utf-8")
         return path
 
-    def make_ready(self, fid: str | None = None, verdict: str = "PASS", **report: object) -> dict:
-        """走完验收：生成请求、放一份独立审查报告（替身，只为绑定与结论自洽）。"""
+    def _ensure_s4_state(self) -> None:
+        import hashlib  # noqa: PLC0415
+        bp_dir = self.fr / "blueprint"
+        bp_dir.mkdir(parents=True, exist_ok=True)
+        bp_yaml = bp_dir / "component-blueprint.yaml"
+        bp_rev = bp_dir / "component-blueprint.review.md"
+        if not bp_yaml.is_file():
+            bp_yaml.write_text("component_id: WalletMain\nrevision: 1\n", encoding="utf-8")
+        if not bp_rev.is_file():
+            bp_rev.write_text("# 蓝图评审投影\n", encoding="utf-8")
+        mat_file = self.fr / "AR" / "story-src" / "materials.json"
+        if not mat_file.is_file():
+            mat_file.write_text(
+                json.dumps({"schema": 1, "digest": "d1", "items": [{"id": "m1", "kind": "requirement", "version": 1, "sha256": "s1"}]}),
+                encoding="utf-8",
+            )
+        ext_cfg = self.root / "doc" / "extensions" / "devops" / "base"
+        for rel_cfg in ("skills/story/contracts/story-chapters.json", "rules/story-reader-rules.yaml"):
+            dst = ext_cfg / rel_cfg
+            if not dst.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(DEV_EXT / "base" / rel_cfg, dst)
+        st_file = self.fr / "AR" / "story-src" / "state.json"
+        if st_file.is_file():
+            return
+        bp_sha = "sha256:" + hashlib.sha256(bp_yaml.read_bytes()).hexdigest()
+        proj_sha = hashlib.sha256(bp_rev.read_bytes()).hexdigest()
+        mat = json.loads(mat_file.read_text(encoding="utf-8"))
+        driver = (
+            "import * as fs from 'node:fs'; import * as path from 'node:path';"
+            "const m = await import(process.argv[1]);"
+            "process.stdout.write(m.computeMaterialBasisFromDoc(JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))));"
+        )
+        basis = subprocess.check_output(
+            ["node", "--input-type=module", "-e", driver, (CORE / "next-driver.mjs").as_uri(), str(mat_file)],
+            text=True, encoding="utf-8",
+        ).strip()
+        st_file.write_text(json.dumps({
+            "schema": 1, "feature": FEATURE, "gate": {"id": "Q1", "basis": basis, "decision": "confirm_scope"},
+            "answers": [{"id": "Q1", "basis": basis, "choice": "confirm_scope"}],
+            "blueprint": {"artifact_sha256": bp_sha, "projection_sha256": proj_sha, "admission": {"status": "pass"}},
+        }), encoding="utf-8")
+
+    def make_ready(self, fid: str | None = None, verdict: str = "PASS", visual_verification: str = "rendered_view",
+                   rendered_view: object = "default", creator: str = "subagent-fig-creator", executor: str = "subagent-7",
+                   report_body: str | None = None) -> dict:
+        """走完单一正式单图审轨迹：story-cli review --prepare --figure -> 写入报告 -> review --receive。"""
+        import hashlib  # noqa: PLC0415
         fid = fid or self.fig_id()
-        self.ok("review-request", "--id", fid, "--creator", "subagent-fig-creator")
-        request = json.loads((self.reading(fid) / "request.json").read_text(encoding="utf-8"))
-        body = {"request_id": request["request_id"], "executor": "subagent-7",
-                "rendered_view": {"viewed": True, "target": f"AR/figures/{fid}.svg", "observation": "渲染图面分清节点与标注"},
-                "checks": [{"id": c, "verdict": verdict, "evidence": f"核过 {c}"} for c in request["checks"]],
-                "blocking_findings": [], "advisories": [], "unreviewed": [], **report}
-        (self.reading(fid) / "report.json").write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
-        return request
+        self._ensure_s4_state()
+        prep_proc = self.build("review", "--prepare", "--figure", fid, "--creator", creator, "--new", "--json")
+        self.assertEqual(0, prep_proc.returncode, prep_proc.stdout + prep_proc.stderr)
+        prep = json.loads([ln for ln in prep_proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
+        rep = self.root / prep["report"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        conclusion = "fail" if verdict.upper() == "FAIL" else "pass"
+        blocker_count = 1 if conclusion == "fail" else 0
+        vis_line = f"visual_verification: {visual_verification}\n" if visual_verification else ""
+        if rendered_view is None:
+            viewed_line = ""
+        elif rendered_view == "default":
+            viewed_line = f"viewed_artifact: AR/figures/{fid}.svg\n" if visual_verification == "rendered_view" else "viewed_artifact: none\n"
+        else:
+            viewed_line = f"viewed_artifact: {rendered_view}\n"
+        body = report_body if report_body is not None else "## 视觉复核\n\n- 核过图源语义与图面排布，关系清楚。\n"
+        rep.write_text(
+            f"content_key: {prep['contentKey']}\nfigure_id: {fid}\nconclusion: {conclusion}\n{vis_line}{viewed_line}\n{body}",
+            encoding="utf-8",
+        )
+        inv = f"inv-fig-{fid}-{prep['round_id']}-{hashlib.sha256(rep.read_bytes()).hexdigest()[:8]}"
+        rec_proc = self.build(
+            "review", "--receive", "--task", prep["task"],
+            "--completion", json.dumps({"invocation": inv, "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep.name, "sha256": hashlib.sha256(rep.read_bytes()).hexdigest(), "blocker_count": blocker_count}),
+            *(["--executor", executor] if executor else []),
+            "--json",
+        )
+        self.assertEqual(0, rec_proc.returncode, rec_proc.stdout + rec_proc.stderr)
+        return prep
 
     def ready(self, fid: str | None = None) -> None:
         self.ok("prepare")
@@ -231,21 +299,17 @@ class EvidenceFollowsTheFigure(FigureViewCase):
     def test_the_request_binds_only_the_source_the_svg_and_its_resources(self) -> None:
         self.ready()
         fid = self.fig_id()
-        request = json.loads((self.reading() / "request.json").read_text(encoding="utf-8"))
-        self.assertEqual((1, "story-figure-svg/1"), (request["version"], request["method"]))
-        self.assertEqual(["semantic_fidelity", "reading_quality"], request["checks"])
-        self.assertEqual({"source", "svg", "resources"}, set(request["inputs"]), "请求还绑着章节、依据或放置")
-        self.assertEqual(f"AR/story-src/figures/{fid}.mmd", request["inputs"]["source"]["path"])
-        self.assertEqual(f"AR/figures/{fid}.svg", request["inputs"]["svg"]["path"])
-        out = self.ok("review-request", "--id", fid).stdout
-        lines = out.splitlines()
-        reviewer = "\n".join(lines[lines.index("【交给审查者】") + 1:lines.index("【作者收尾】")])
-        self.assertIn(FLOW_SRC.strip(), reviewer, "任务里没有图源原文")
-        self.assertIn(f"对照同 ID 正式 Mermaid 与增强 SVG 的实际图面", reviewer)
-        self.assertIn("rendered_view.observation", reviewer)
-        self.assertNotIn("review-check", reviewer, "让只读审查者去跑核对命令")
-        self.assertNotIn("reading_gain", out)
-        self.assertNotIn("placement", out)
+        st = json.loads((self.fr / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        fig_rev = [r for r in st["reviews"] if r.get("kind") == "figure_review" and r.get("figure_id") == fid][-1]
+        task_text = (self.root / fig_rev["task"]).read_text(encoding="utf-8")
+        self.assertIn(FLOW_SRC.strip(), task_text, "单图复核任务里没有图源原文")
+        self.assertIn(f"AR/figures/{fid}.svg", task_text)
+        self.assertIn("visual_verification: rendered_view", task_text)
+        # Q1：旧 view --mode review-request 与 review-check 已退场
+        for legacy in ("review-request", "review-check"):
+            proc = self.view(legacy, "--id", fid)
+            self.assertEqual(1, proc.returncode, f"旧图审入口 {legacy} 仍放行")
+        self.assertFalse(self.reading(fid).exists(), "仍残余 .reading/ 目录")
         self.assertTrue(self.work()["applicable"])
 
     def test_only_the_figure_itself_makes_it_stale(self) -> None:
@@ -280,79 +344,67 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         for mode in ("svg", "mermaid", "svg", "mermaid"):
             self.ok(mode)
         self.assertEqual("ready", self.state(), "显隐让验收过期")
-        (self.reading() / "render.png").write_bytes(PNG + b"left over")
-        self.assertEqual("ready", self.state(), "遗留的渲染图参与了验收")
 
     def test_each_change_names_the_smallest_recovery(self) -> None:
+        prep0 = self.make_ready_with_prepare() if False else None
+        del prep0
         self.ready()
-        before = json.loads((self.reading() / "request.json").read_text(encoding="utf-8"))["request_id"]
+        fid = self.fig_id()
+        st0 = json.loads((self.fr / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        before_key = [r for r in st0["reviews"] if r.get("kind") == "figure_review"][-1]["contentKey"]
         self.put_svg(text=svg("<text>多一句</text>"))
-        self.ok("review-request", "--id", self.fig_id(), "--creator", "subagent-fig-creator")
-        after = json.loads((self.reading() / "request.json").read_text(encoding="utf-8"))["request_id"]
-        self.assertNotEqual(before, after, "SVG 变了却没换请求")
-        item = self.item()
-        self.assertEqual("invalid", item["state"], "旧报告被当成新请求的结论")
-        (self.reading() / "report.json").unlink()
-        item = self.item()
-        self.assertEqual("no-report", item["state"])
-        self.assertNotIn("--creator", item["reason"])
+        prep1_proc = self.build("review", "--prepare", "--figure", fid, "--creator", "subagent-fig-creator", "--json")
+        self.assertEqual(0, prep1_proc.returncode, prep1_proc.stdout + prep1_proc.stderr)
+        prep1 = json.loads([ln for ln in prep1_proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
+        self.assertNotEqual(before_key, prep1["contentKey"], "SVG 变了却没换 single_key")
+        self.assertEqual("no-report", self.item()["state"])
+        self.assertNotIn("--creator", self.item()["reason"])
         self.make_ready()
         self.assertEqual("ready", self.state())
         self.make_ready(verdict="FAIL")
-        self.assertNotEqual("ready", self.state())
+        self.assertEqual("failed", self.state())
         reason = self.item()["reason"]
         self.assertIn("SVG", reason)
         self.assertIn(".mmd", reason, "要改图义时没指回图源")
 
-    def test_s20_source_only_review_stays_incomplete_and_visual_review_readies(self) -> None:
-        """S20：纯源码图审即使写 PASS+空 unreviewed 也不得关闭为 ready；错线仍 failed；补足实际渲染图面查看证据后可关闭 ready。"""
+    def test_s20_source_only_and_visual_review_follow_unified_entry(self) -> None:
+        """Q1/S20：统一入口下无同源证明的 rendered_view 被 receive 拒收；source_only 与实看 rendered_view 均经同一入口流转并可切 SVG。"""
+        import hashlib  # noqa: PLC0415
         self.ok("prepare")
         fid = self.fig_id()
         self.put_svg(fid)
-        task_out = self.ok("review-request", "--id", fid, "--creator", "subagent-fig-creator").stdout
-        self.assertNotIn("不需要渲染图", task_out)
-        self.assertNotIn("不跑命令", task_out)
-        self.assertIn("只读核对、不写业务仓文件（允许使用宿主已有合法只读看图或渲染显示方式查看当前 SVG）", task_out)
+        self._ensure_s4_state()
+        prep_proc = self.build("review", "--prepare", "--figure", fid, "--creator", "subagent-fig-creator", "--json")
+        self.assertEqual(0, prep_proc.returncode, prep_proc.stdout + prep_proc.stderr)
+        prep = json.loads([ln for ln in prep_proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
         svg_doc = (DEV_EXT / "base" / "skills" / "story" / "reference" / "svg.md").read_text(encoding="utf-8")
-        self.assertNotIn("不需要渲染图", svg_doc)
-        self.assertNotIn("源码独审可签源码结论", svg_doc)
+        self.assertNotIn("review-check", svg_doc)
         self.assertIn("rendered_view", svg_doc)
 
-        # 1) 纯源码强行填 reading_quality=PASS + unreviewed=[] 但无 rendered_view -> incomplete，不得切换 SVG
-        self.make_ready(fid, rendered_view=None)
-        self.assertEqual("incomplete", self.state(fid))
-        self.assertEqual(1, self.view("review-check", "--id", fid).returncode)
-        self.ok("svg")
-        self.assertFalse(self.shown(fid), "无图面查看证据的纯源码报告不得启用 SVG")
-
-        # 2) 纯源码诚实签出 semantic_fidelity=PASS、reading_quality=UNKNOWN + unreviewed -> incomplete
-        self.make_ready(
-            fid,
-            rendered_view={"viewed": False, "target": "", "observation": ""},
-            checks=[
-                {"id": "semantic_fidelity", "verdict": "PASS", "evidence": "SVG 源码与图源连线一致"},
-                {"id": "reading_quality", "verdict": "UNKNOWN", "evidence": "当前仅读源码未渲染图面"},
-            ],
-            unreviewed=["未渲染图面，reading_quality 待实看"],
+        # 1) 缺同源依据 PNG 报 rendered_view -> receive 直接拒绝，不得进入 ready/svg
+        (self.fr / "AR" / "figures" / f"{fid}.png").write_bytes(PNG)
+        rep = self.root / prep["report"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(
+            f"content_key: {prep['contentKey']}\nfigure_id: {fid}\nconclusion: pass\n"
+            f"visual_verification: rendered_view\nviewed_artifact: AR/figures/{fid}.png\n\n## 视觉复核\n\n伪看图。\n",
+            encoding="utf-8",
         )
-        self.assertEqual("incomplete", self.state(fid))
-
-        # 3) 纯源码查出语义错线（semantic_fidelity=FAIL）+ reading_quality=UNKNOWN -> failed
-        self.make_ready(
-            fid,
-            rendered_view={"viewed": False, "target": "", "observation": ""},
-            checks=[
-                {"id": "semantic_fidelity", "verdict": "FAIL", "evidence": "受理失败连线方向写反"},
-                {"id": "reading_quality", "verdict": "UNKNOWN", "evidence": "未渲染图面"},
-            ],
-            unreviewed=["未渲染图面"],
+        bad_rec = self.build(
+            "review", "--receive", "--task", prep["task"],
+            "--completion", json.dumps({"invocation": "inv-bad-png", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep.name, "sha256": hashlib.sha256(rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "subagent-7",
         )
-        self.assertEqual("failed", self.state(fid))
+        self.assertEqual(1, bad_rec.returncode, bad_rec.stdout + bad_rec.stderr)
+        self.assertEqual("no-report", self.state(fid))
 
-        # 4) 补齐实际渲染图面查看证据后关闭为 ready，review-check 与 svg 切换放行
-        self.make_ready(fid)
+        # 2) source_only 正规收件 -> ready（同一正式入口）
+        self.make_ready(fid, visual_verification="source_only")
         self.assertEqual("ready", self.state(fid))
-        self.ok("review-check", "--id", fid)
+        # 3) rendered_view 实看正式 SVG -> ready 且可切换 SVG
+        self.make_ready(fid, visual_verification="rendered_view")
+        self.assertEqual("ready", self.state(fid))
         self.ok("svg")
         self.assertTrue(self.shown(fid))
 
@@ -366,8 +418,10 @@ class EvidenceFollowsTheFigure(FigureViewCase):
         deep = self.fr / "AR" / "assets" / "deep.png"
         deep.write_bytes(PNG + b"deep")
         self.put_svg(text=svg('<image href="nested.svg"/>'))
-        request = self.make_ready()
-        self.assertIn("assets/deep.png", json.dumps(request["inputs"]["resources"]), "嵌套 SVG 引用的资源没进请求")
+        self.make_ready()
+        st = json.loads((self.fr / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        fig_rev = [r for r in st["reviews"] if r.get("kind") == "figure_review"][-1]
+        self.assertIn("assets/deep.png", json.dumps(fig_rev.get("asset_deps", [])), "嵌套 SVG 引用的资源没进单图派单依赖")
         deep.write_bytes(PNG + b"deep2")
         self.assertEqual("stale", self.state(), "改了嵌套资源，旧验收照样成立")
 
@@ -401,7 +455,7 @@ class OldReadingSlotsAreRefused(FigureViewCase):
         (self.fr / "AR" / "story-src" / "materials.json").write_text(
             json.dumps({"origins": [{"path": "AR/figures/shot.png"}]}), encoding="utf-8")
         self.edit("取消后退款。", f"取消后退款。\n\n![旧图](figures/{fid}.svg)\n\n![截图](figures/shot.png)\n\n[旧链接]: figures/old.svg")
-        shutil.copytree(DEV_EXT_ROOT, self.root / "doc" / "extensions", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(DEV_EXT_ROOT, self.root / "doc" / "extensions", ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
         self.ok("svg")
         proc = self.build("check")
         self.assertEqual(1, proc.returncode)
@@ -450,10 +504,12 @@ class TheFormalFormIsMermaid(FigureViewCase):
             "const basis = m.computeMaterialBasisFromDoc(mat);"
             "const bpSha = 'sha256:' + m.sha256Hex(fs.readFileSync(path.join(fr, 'blueprint/component-blueprint.yaml')));"
             "const projSha = m.sha256Hex(fs.readFileSync(path.join(fr, 'blueprint/component-blueprint.review.md')));"
+            "const prevSt = fs.existsSync(path.join(fr, 'AR/story-src/state.json')) ? JSON.parse(fs.readFileSync(path.join(fr, 'AR/story-src/state.json'), 'utf8')) : {};"
             "fs.writeFileSync(path.join(fr, 'AR/story-src/state.json'), JSON.stringify({"
             "schema: 1, feature: process.argv[3], gate: { id: 'Q1', basis, decision: 'confirm_scope' },"
             "answers: [{ id: 'Q1', basis, choice: 'confirm_scope' }],"
-            "blueprint: { artifact_sha256: bpSha, projection_sha256: projSha, admission: { status: 'pass' } }"
+            "blueprint: { artifact_sha256: bpSha, projection_sha256: projSha, admission: { status: 'pass' } },"
+            "reviews: prevSt.reviews ?? []"
             "}));"
         )
         subprocess.run(["node", "--input-type=module", "-e", driver, (CORE / "next-driver.mjs").as_uri(), str(self.fr), FEATURE], check=True)
@@ -870,39 +926,21 @@ class _S07Base(unittest.TestCase):
             f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120"><text x="10" y="50">{fid}</text></svg>\n',
             encoding="utf-8",
         )
-        rr = self._build("view", "--mode", "review-request", "--id", fid, "--creator", creator)
-        self.assertEqual(0, rr.returncode, rr.stdout + rr.stderr)
-        req = json.loads((self.src_dir / "figures" / f"{fid}.reading" / "request.json").read_text(encoding="utf-8"))
-        report = {
-            "request_id": req["request_id"], "executor": executor,
-            "rendered_view": {"viewed": True, "target": f"AR/figures/{fid}.svg", "observation": "渲染图面分区清晰"},
-            "checks": [
-                {"id": "semantic_fidelity", "verdict": "PASS", "evidence": "与图源语义一致"},
-                {"id": "reading_quality", "verdict": "PASS", "evidence": "分区清晰"},
-            ],
-            "blocking_findings": [], "advisories": [], "unreviewed": [],
-        }
-        (self.src_dir / "figures" / f"{fid}.reading" / "report.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        prep = self._cli_json("review", "--prepare", "--figure", fid, "--creator", creator)
+        rep = self.root / prep["report"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(
+            f"content_key: {prep['contentKey']}\nfigure_id: {fid}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: AR/figures/{fid}.svg\n\n"
+            "## 图审说明\n\n- semantic_fidelity: PASS（与图源语义一致）。\n- reading_quality: PASS（分区清晰）。\n",
+            encoding="utf-8",
         )
-        # 若状态处于 S4+（蓝图已准入），同步完成 story-cli figure review 派审与收件
-        st_f = self.src_dir / "state.json"
-        if st_f.is_file() and (json.loads(st_f.read_text(encoding="utf-8")).get("blueprint") or {}).get("admission", {}).get("status") == "pass":
-            prep = self._cli_json("review", "--prepare", "--figure", fid, "--creator", creator)
-            rep = self.root / prep["report"]
-            rep.parent.mkdir(parents=True, exist_ok=True)
-            rep.write_text(
-                f"content_key: {prep['contentKey']}\nfigure_id: {fid}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: AR/figures/{fid}.svg\n\n"
-                "## 图审说明\n\n- semantic_fidelity: PASS（与图源语义一致）。\n- reading_quality: PASS（分区清晰）。\n",
-                encoding="utf-8",
-            )
-            r_sha = hashlib.sha256(rep.read_bytes()).hexdigest()
-            self._cli_json(
-                "review", "--receive", "--task", prep["task"],
-                "--completion", json.dumps({"invocation": f"fig-{fid}-{prep['round_id']}", "state": "completed"}),
-                "--receipt", json.dumps({"status": "ok", "report_path": rep.name, "sha256": r_sha, "blocker_count": 0}),
-                "--executor", executor,
-            )
+        r_sha = hashlib.sha256(rep.read_bytes()).hexdigest()
+        self._cli_json(
+            "review", "--receive", "--task", prep["task"],
+            "--completion", json.dumps({"invocation": f"fig-{fid}-{prep['round_id']}", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep.name, "sha256": r_sha, "blocker_count": 0}),
+            "--executor", executor,
+        )
 
     def _register_story(self, *, enhance_figures: str = "none", invocation: str = "s07-story-rev") -> None:
         import hashlib  # noqa: PLC0415
@@ -1050,8 +1088,6 @@ class S27FenceParityLfAndCrlfTests(_S07Base):
         self.assertEqual(2, len(st0["figures"]), st0)
         fid1, fid2 = st0["figures"][0]["id"], st0["figures"][1]["id"]
         self._make_ready_svg(fid1)
-        (self.src_dir / "figures" / f"{fid2}.reading").mkdir(parents=True, exist_ok=True)
-        (self.src_dir / "figures" / f"{fid2}.reading" / "request.json").write_text("{}", encoding="utf-8")
 
         for idx, (label, eol) in enumerate((("LF", "\n"), ("CRLF", "\r\n"))):
             with self.subTest(eol=label):
@@ -1240,18 +1276,7 @@ class S03NominatedFigureAndViewRangeTests(_S07Base):
         self._cli_json("publish", "--register")
         self.assertEqual(0, self._build("check", "--deliver").returncode)
 
-        # 5) 历史无 creator 的 request.json（即使 request_id 合法）在 view review-check 仍被拒
-        req_file = self.src_dir / "figures" / f"{fid}.reading" / "request.json"
-        rr_proc = self._build("view", "--mode", "review-request", "--id", fid, "--creator", "Creator-Session-3")
-        self.assertEqual(0, rr_proc.returncode, rr_proc.stdout + rr_proc.stderr)
-        req2 = json.loads(req_file.read_text(encoding="utf-8"))
-        no_creator_body = {k: v for k, v in req2.items() if k not in ("request_id", "creator")}
-        no_creator_id = hashlib.sha256(json.dumps(no_creator_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
-        req_file.write_text(json.dumps({**no_creator_body, "request_id": no_creator_id}, ensure_ascii=False, indent=2), encoding="utf-8")
-        # 清理 state.reviews 让 view 状态回落检查 .reading/
-        st_clean = json.loads((self.src_dir / "state.json").read_text(encoding="utf-8"))
-        st_clean["reviews"] = [r for r in st_clean["reviews"] if r.get("kind") != "figure_review"]
-        (self.src_dir / "state.json").write_text(json.dumps(st_clean, ensure_ascii=False, indent=2), encoding="utf-8")
-        rc_legacy = self._build("view", "--mode", "review-check", "--id", fid)
-        self.assertEqual(1, rc_legacy.returncode)
-        self.assertIn("缺少 SVG 制作者引用", rc_legacy.stdout + rc_legacy.stderr)
+        # 5) Q1：旧 view --mode review-request / review-check 已退场
+        for legacy in ("review-request", "review-check"):
+            proc = self._build("view", "--mode", legacy, "--id", fid)
+            self.assertEqual(1, proc.returncode, f"旧入口 {legacy} 仍放行")

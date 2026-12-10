@@ -309,7 +309,14 @@ function deriveStageState(paths, state, opts = {}) {
           || !fr.report || fileShaFast(paths.root, fr.report) !== fr.received.report_sha256;
       })
       : null;
-    if (needFig) return { stage: 'S4', outcome: 'action', next: `review --prepare --figure ${needFig}`, evidence };
+    if (needFig) {
+      return {
+        stage: 'S4',
+        outcome: 'action',
+        next: figDisk.svgShas[needFig] ? `review --prepare --figure ${needFig}` : `make-svg --figure ${needFig}`,
+        evidence,
+      };
+    }
     return { stage: 'S4', outcome: 'action', next: (hasPass || hasValidUnrev) ? 'publish --register' : 'review --prepare', evidence };
   }
   const target = state.delivery?.target;
@@ -386,10 +393,26 @@ function buildTaskCard(paths, s) {
     cmdS3);
   }
   if (s.stage === 'S4') {
-    const nextCmd = s.next.startsWith('review') || s.next.startsWith('publish') ? `${cli} ${s.next} --feature ${id}` : `${cli} ${s.next} --feature ${id}`;
-    const goal = s.next === 'project' ? `S4，在已准入蓝图上先生成 ${id} 十章骨架。` : s.next === 'check' ? `S4，直接在 ${paths.featureRel}/AR/story.md 完成全部十章并过正式 check。` : `S4，完成 ${id} 独立审查与正式登记。`;
+    const bpCanonical = `${paths.featureRel}/blueprint/component-blueprint.yaml（未知/部分生效/恢复者四态章节直接核 canonical 字段）`;
+    if (s.next.startsWith('make-svg --figure ')) {
+      const fid = s.next.slice('make-svg --figure '.length).trim();
+      return renderCard(
+        `S4，正式图 ${fid} 尚缺增强 SVG，先按图源制作 ${fid}.svg（未制图前不得派单图复核）。`,
+        [`${paths.extensionDir}/devops/base/skills/story/reference/svg.md`, `${paths.featureRel}/AR/story-src/figures/${fid}.mmd`, `${paths.featureRel}/AR/story.md`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`],
+        [`依据 ${fid}.mmd 与邻接正文制作 ${paths.featureRel}/AR/figures/${fid}.svg 并通过 \`docx-svg.py --check-svg\`；落盘后再派独立单图复核。`],
+        '若发现图义有误或无需增强，回 AR/story.md 修订正式 Mermaid 并重新成文审查。',
+        `${cli} review --prepare --figure ${fid} --creator <制作者或会话标识> --feature ${id}`,
+      );
+    }
+    const nextCmd = s.next.startsWith('review --prepare --figure ')
+      ? `${cli} ${s.next} --creator <制作者或会话标识> --feature ${id}`
+      : `${cli} ${s.next} --feature ${id}`;
+    const goal = s.next === 'project' ? `S4，在已准入蓝图上先生成 ${id} 十章骨架。`
+      : s.next === 'check' ? `S4，直接在 ${paths.featureRel}/AR/story.md 完成全部十章并过正式 check。`
+        : s.next.startsWith('review --prepare --figure ') ? `S4，${id} 的增强 SVG 已就绪，请传入真实制作者身份派发独立单图复核。`
+          : `S4，完成 ${id} 独立审查与正式登记。`;
     return renderCard(goal,
-      [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题）`, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, `${paths.materialsRel}（本单采用材料与原型）与 ${paths.stateRel}（有效人答）`],
+      [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题）`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, `${paths.materialsRel}（本单采用材料与原型）与 ${paths.stateRel}（有效人答）`],
       [`按十章读者问题写全 ${paths.featureRel}/AR/story.md 并过 \`check\`，可按双判据先建同 ID 增强 SVG；再经 \`review --prepare/--receive\` 完成独审与单图复核后 \`publish --register\`。`],
       '清楚简单的图直接保留 Mermaid，无需写豁免；无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',
       nextCmd);

@@ -256,19 +256,28 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         )
         canon_sha_before = json.loads(canon_before)["sha"]
 
+        for legacy in ("review-request", "review-check"):
+            self.assertEqual(1, _run_cli(self.root, "view", "--mode", legacy, "--id", fig_id, "--feature", fid)[0])
         svg_path = feat / "AR" / "figures" / f"{fig_id}.svg"
         svg_path.parent.mkdir(parents=True, exist_ok=True)
         svg_path.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="20">限额流转</text></svg>\n', encoding="utf-8")
-        c_req, r_req, _ = _run_cli(self.root, "view", "--mode", "review-request", "--id", fig_id, "--creator", "Author-1", "--feature", fid)
-        self.assertEqual(0, c_req, r_req)
-        req_id = r_req["request"]["request_id"]
-        rep_path = feat / "AR" / "story-src" / "figures" / f"{fig_id}.reading" / "report.json"
-        rep_path.write_text(json.dumps({
-            "request_id": req_id, "executor": "Reviewer-2",
-            "rendered_view": {"viewed": True, "target": f"AR/figures/{fig_id}.svg", "observation": "主线清晰"},
-            "checks": [{"id": "semantic_fidelity", "verdict": "PASS", "evidence": "与 mmd 一致"}, {"id": "reading_quality", "verdict": "PASS", "evidence": "已看渲染图"}],
-            "blocking_findings": [], "advisories": [], "unreviewed": [],
-        }, ensure_ascii=False), encoding="utf-8")
+        c_req, r_req, raw_req = _run_cli(self.root, "review", "--prepare", "--figure", fig_id, "--creator", "Author-1", "--feature", fid)
+        self.assertEqual(0, c_req, raw_req)
+        rep_path = self.root / r_req["report"]
+        rep_path.parent.mkdir(parents=True, exist_ok=True)
+        rep_path.write_text(
+            f"content_key: {r_req['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\n"
+            f"visual_verification: rendered_view\nviewed_artifact: AR/figures/{fig_id}.svg\n\n"
+            "## 图审说明\n\n- 主线清晰，与 mmd 一致。\n",
+            encoding="utf-8",
+        )
+        c_rec, _, raw_rec = _run_cli(
+            self.root, "review", "--receive", "--feature", fid, "--task", r_req["task"],
+            "--completion", json.dumps({"invocation": "s03-fig-1", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_path.name, "sha256": hashlib.sha256(rep_path.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "Reviewer-2",
+        )
+        self.assertEqual(0, c_rec, raw_rec)
         self.assertEqual(0, _run_cli(self.root, "view", "--mode", "svg", "--feature", fid)[0])
         self.assertIn(f"![{fig_id}](figures/{fig_id}.svg)", story_file.read_text(encoding="utf-8"))
 

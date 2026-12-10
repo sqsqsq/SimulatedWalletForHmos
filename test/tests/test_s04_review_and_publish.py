@@ -727,6 +727,58 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_ok_e, ok_e, _ = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
         self.assertEqual((0, True), (c_ok_e, ok_e.get("deliverable")), ok_e)
 
+    def test_q1_next_card_r03_canonical_bp_and_r04_reader_rules(self) -> None:
+        """Q1/R03/R04 联合验收：
+        1) Q1：点名图缺 SVG 时 next 指向 make-svg --figure <fid>（先制图不派审）；SVG 落盘后指向 review --prepare --figure <fid> --creator ...，且旧 view review-request/review-check 退出 1；
+        2) R03：S4 next 任务卡必读明确携带 canonical blueprint/component-blueprint.yaml 与 component-blueprint.review.md；
+        3) R04：Story 独审 task.md 明确给出已安装 rules/story-reader-rules.yaml 与 contracts/story-chapters.json，且区分 initial / continue 模式。"""
+        fid = "LOCAL-Q1-R03-R04"
+        feat = self._prepare_authored_story(fid, system=False, with_figure_diagram=True)
+        fig_id = _run_cli(self.root, "view", "--status", "--feature", fid, env=self.env)[1]["figures"][0]["id"]
+
+        # R03: 普通 S4 卡含 canonical blueprint 路径与 review 投影
+        c_n0, n0, _ = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", "review --prepare"), (c_n0, n0.get("stage"), n0.get("next")), n0)
+        self.assertIn(f"doc/features/{fid}/blueprint/component-blueprint.yaml", n0["card"])
+        self.assertIn(f"doc/features/{fid}/blueprint/component-blueprint.review.md", n0["card"])
+
+        # R04 initial: task.md 包含已安装规则与章合同路径及首审职责说明
+        c_p1, p1, raw_p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual(0, c_p1, raw_p1)
+        t1 = (self.root / p1["task"]).read_text(encoding="utf-8")
+        self.assertIn("devops/base/rules/story-reader-rules.yaml", t1)
+        self.assertIn("devops/base/skills/story/contracts/story-chapters.json", t1)
+        self.assertIn("首轮全文审查（`initial`）", t1)
+        self.assertIn("谁接手、何时等待或返回", t1)
+        self.assertIn("scope`: full_story", t1)
+
+        # 首审通过并点名 fig_id 需要 SVG（此时 SVG 未建） -> Q1: next 必须给 make-svg，卡上明确先制图再派单
+        self.assertEqual(0, self._receive_story_review(fid, p1, invocation="inv-q1-s1", enhance_figures=fig_id)[0])
+        c_n1, n1, raw_n1 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", f"make-svg --figure {fig_id}"), (c_n1, n1.get("stage"), n1.get("next")), raw_n1)
+        self.assertIn("先按图源制作", n1["card"])
+        self.assertIn(f"blueprint/component-blueprint.yaml", n1["card"])
+        self.assertIn("--creator <制作者或会话标识>", n1["card"])
+
+        # R04 continue: 重派全文复核明确包含规则与章合同 + 前报核销，不清退规则读取
+        c_p2, p2, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new", "--mode", "continue", env=self.env)
+        self.assertEqual(0, c_p2)
+        t2 = (self.root / p2["task"]).read_text(encoding="utf-8")
+        self.assertIn("devops/base/rules/story-reader-rules.yaml", t2)
+        self.assertIn("devops/base/skills/story/contracts/story-chapters.json", t2)
+        self.assertIn("正文/依据变更后全文复核（`continue`）", t2)
+        self.assertIn("禁止只核销前报不复核全文", t2)
+
+        # Q1: SVG 落盘后 next 给可执行含 --creator 的派审命令，且旧 view 审核入口拒绝
+        svg_file = feat / "AR" / "figures" / f"{fig_id}.svg"
+        svg_file.parent.mkdir(parents=True, exist_ok=True)
+        svg_file.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="120" height="60"/></svg>\n', encoding="utf-8")
+        c_n2, n2, raw_n2 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", f"review --prepare --figure {fig_id}"), (c_n2, n2.get("stage"), n2.get("next")), raw_n2)
+        self.assertIn(f"review --prepare --figure {fig_id} --creator <制作者或会话标识> --feature {fid}", n2["card"])
+        for legacy in ("review-request", "review-check"):
+            self.assertEqual(1, _run_cli(self.root, "view", "--mode", legacy, "--id", fig_id, "--feature", fid, env=self.env)[0])
+
 
 if __name__ == "__main__":
     unittest.main()

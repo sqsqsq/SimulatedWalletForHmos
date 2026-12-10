@@ -107,83 +107,46 @@ SR 关联清单 / 三源都没给 → 取部件全量）」**
    脚本据 `missing` 算材料关卡的推荐：非空推荐请人放料，空的推荐开始分析。
    **不取的理由只能是「本轮范围不依赖它」，而范围依据来自 AR 或需求方的话**；没有就写「无」。
 
-### ⑥ 来源初筛 —— 材料里每一块内容对本需求有什么用
+### ⑥ 来源初筛 —— 材料按主题对本需求的作用
 
-把你读材料时已经形成的判断留下来：设计从这里起步，成文与审查回来对照它和原文，
-不必把同一份材料再从头分类一遍。按**能独立判断的主题**逐块写——通常是最小一级标题下的正文；
-父级标题自己有正文也算一块，用途相同的相邻几块可以合写一行：
+按能独立判断的主题逐块写判断（相邻同用途可合写），供设计与成文、审查对照：
 
 | 来源位置 | 对本需求的作用 | 还要核实的矛盾或缺口 | 不适用的依据 |
 |---|---|---|---|
 
-- **来源位置**写文件路径加标题，原文留在原件里，这里不摘抄；
-- 第 ④ 节功能清单已经表达清楚的，直接引用，不另写一张同义表；
-- **不适用**要写出来源或范围上的理由；说不出理由的，登记到「还要核实」；
-- **会议按话题登记**：来源位置写 `AR/story-src/meeting-notes.json` 的 `<主名>@<版本>/T<n>`，
-  要指原话就写 `AR/story-src/meetings/<主名>/<版本>/raw.md:L<起>-L<止>`；作用写当前会议结果里
-  这个话题的去向（`AR/story-src/doc-refresh.md`），「还要核实」写它仍未决的部分——
-  各章写完后的回看清单从这一列取；
-- 这不是逐格填满的配额：没有疑点的那一格空着。
-
-**每轮重生成整个文件**（材料变了回到 S2 即 round+1），旧版进 `.backups/local/`。
-重生成时，材料没变的那几块初筛判断原样沿用，只重判变了的与新增的。
-现行版永远只有这一份，轮次历史查契约——编号累积（init-1、init-2…）会说不清哪份是现行版。
+- 来源位置写文件路径加标题（原文留原件不摘抄）；第 ④ 节已覆盖的可直引；说不出理由的不适用归入「还要核实」。
+- 会议按话题写 `meeting-notes.json` 的 `<主名>@<版本>/T<n>`，原话指 `AR/story-src/meetings/<主名>/<版本>/raw.md:L<起>-L<止>`，去向指 `doc-refresh.md`。没疑点的格留空。
+- 材料变了回到 S2 时整份重生成（旧版留 `.backups/local/`），沿用未变块判断，现行版永远只保留一份 `init-analysis.md`。
 
 ## 2. AR/story-src/state.json — 流程状态
 
-记录每一步的输入、输出与交互：**材料确认了没有**、设计问答里人答了什么原话，
-事后可查。范围与业务决定由蓝图承载，契约不再维护第二份决定账。
-
-**它同时是本端流程单源读面**：`story-cli status` 只读 `AR/story-src/state.json` 就回答「现在走到哪、下一步干什么」。
-中断后恢复、或不确定该干什么时，**先跑 `story-cli status --feature <AR> --json`**，不要靠回忆重建位置。
-
-**你不手写 `state.json` 或 `materials.json`**——`story-cli` 是它们的唯一写入者。
-时间戳、轮次边界、收件箱里还有没有没导过的料、本轮并入了哪些文件，都由脚本自己取；
-**你只传它无从得知的那部分：材料缺口与人的原话（写入 `--input <json>`）。**
+只由 `story-cli` 写入与更新（禁止手写 `state.json` 或 `materials.json`）；中断后先跑 `story-cli status --feature <AR> --json` 定位阶段。
 
 | 时机 | 命令 |
 |---|---|
-| 任何时候拿不准走到哪 | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs status --feature <AR> --json` |
-| 收件箱导入材料与出阅读稿 | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR>` |
-| 材料盘点 / 进入人工确认 | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs next --feature <AR>` |
-| 材料人回话之后（`answers` 入 `state.json`） | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs decide --feature <AR> --input <json>` |
-| **材料已确认** | 按 `story-cli import --feature <AR> --scope <条目.json>` 生成并核对原生 `requirement-source-materialization.json`，再进 `/component-design` |
-| **设计开始之后材料又变** | 重跑 `import`，材料基线变了按受影响门处理，已保留的人答不丢失 |
-| **设计开始之后真实范围变化** | 走 `/story update`：由蓝图负责方修订需求条目与边界，再同步 Story 并重新独立审查 |
+| 查询阶段与下一步 | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs status --feature <AR> --json` |
+| 导入收件箱并出阅读稿 | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR>` |
+| 材料盘点 / 触发确认关卡 | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs next --feature <AR>` |
+| 人答后写回 `state.json` | `node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs decide --feature <AR> --input <json>` |
+| 材料已确认，进蓝图 | 按 `story-cli import --feature <AR> --scope <条目.json>` 生成并核对原生 `requirement-source-materialization.json`，再进 `/component-design` |
+| 设计开始后材料变 / 范围变 | 新料重跑 `import` 保留人答；真实范围变化走 `/story update` 由蓝图负责方修订并同步 Story |
 
-### 侧车文件
-
-结构化数据一律走文件——对话里的东西会话一断就丢，脚本也读不到：
+### 侧车文件与记录纪律
 
 | 侧车 | 谁写 | 何时被消费 |
 |---|---|---|
-| `AR/story-src/.material-gaps.json` | 你（第 ⑤ 节 2 的缺口） | `status` / `next` 据它出材料问法；`decide --input <json>` 记完清除待答问题 |
-| `AR/story-src/.positioning.json` | 你（第 ③ 节的机器面副本） | `import --scope` |
-| `AR/story-src/state.json`（`pending_question`） | 脚本（`next` 生成的问法） | `decide` 核对传入 `id` / `basis` 后清理待答问题 |
+| `AR/story-src/.material-gaps.json` | 你（第 ⑤ 节 2 的缺口） | `status`/`next` 据它出问法；`decide` 清除待答 |
+| `AR/story-src/.positioning.json` | 你（第 ③ 节机器副本） | `import --scope` |
+| `AR/story-src/state.json`（`pending_question`） | 脚本（`next` 生成问法） | `decide` 核 `id`/`basis` 后清除 |
 
 ```json
-// .material-gaps.json —— 还缺什么与一句缺口判断；不缺时 missing 给空数组
+// .material-gaps.json —— 不缺时 missing 给 []
 {"missing": ["结果页的界面图（需求方在材料说明里提到）"], "why": "来的原稿只有填写页"}
 
-// .positioning.json
+// .positioning.json —— sr_related_ars 只列同 SR 下其他 AR（不含本 AR 自己）
 {"scope_text": "本 AR 当前范围一句话",
  "sr_related_ars": [{"ar": "<兄弟 AR 单号>", "scope": "该 AR 承载什么"}]}
 ```
 
-`sr_related_ars` 只列**同一 SR 下的其它 AR**，没有就给空数组——**不含本 AR 自己**
-（本 AR 的范围写在 `scope_text`；把自己列进去会让下游「有兄弟 AR 就不可能承载全部」
-这条判断被自己触发）。
-
-**材料选项内容不由你在关卡上写**：两项来自章节合同，脚本按缺口文件算推荐。
-
-### 记录纪律
-
-- **`--reply` 写人的原话**，不写你的转述——它是契约的审计价值所在；
-- **签的只能是问过的**：传入 `--input <json>` 里的 `id` 与 `basis` 必须是 `status` / `next` 当前给出的待答问题编号与基线，选项集随它一起进契约；
-  设计问答的问题与选项从已落盘的问法取，记录时不重填；
-- **材料确认只认明确选择**：编号或整句标签；片段命中、模型替人挑一项都不算人的选择；
-- **`decide` 的退出码回答「能不能按这个选择往下走」**：`0` 能；`2` 不能——选择已记录，
-  但校验没过（如说了料已放进来源收件箱，收件箱里却没有新文件），按 stderr 提示重新与用户确认；`1` 是参数/前置错误。
-
-**防跳步**：材料没确认时路由不进设计，`story` 拒绝登记，即「诊断出缺料却径直交给设计」这种跳步走不通。
-没走 /story 的 feature 没有本文件，不适用。
+- `--reply` 传人原话，传入 `{id, basis, choice, reply}` 必须与当前 `pending_question` 一致，选项只认编号或整句标签（不替人选边）；`decide` 退出码：`0` 可继续、`2` 已记录但校验未过（按 stderr 重新确认）、`1` 前置或参数错误。
+- 材料未确认时路由不进设计、`story` 拒绝登记；未走 `/story` 的 feature 无本文件。

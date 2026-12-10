@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { featureRoot, readJsonOrNull, readTextOrNull } from './paths.mjs';
+import { baseRoot, featureRoot, readJsonOrNull, readTextOrNull, relDisplay } from './paths.mjs';
 import { parseYaml } from './yaml.mjs';
 import { storySections } from '../../skills/story/scripts/core/story-doc.mjs';
 import { formalFigures } from '../../skills/story/scripts/core/figures.mjs';
@@ -53,18 +53,23 @@ export function storyReviewTaskV1({
   const k = activeKnowledge(projectRoot);
   const knowledge = [...k.facts.map(x => `facts:${x.file}`), ...k.constraints.map(x => `constraints:${x.file}`), ...k.patterns.map(x => `patterns:${x.file}`)];
   const reportName = path.posix.basename(reportRel);
+  const instBase = relDisplay(projectRoot, baseRoot(projectRoot));
+  const rulesRel = `${instBase}/rules/story-reader-rules.yaml`, chaptersRel = `${instBase}/skills/story/contracts/story-chapters.json`;
+  const modeNote = mode === 'initial'
+    ? '3. **首轮全文审查（`initial`）**：按规则与十章合同全篇审读，第 1–4 章须能直接判断「谁接手、何时等待或返回」、简单关系不强画图；覆盖全部采用材料、会议原文、原型及有效人答，按疑点定向回查知识或未采用原件。'
+    : `3. **正文/依据变更后全文复核（\`${mode}\`）**：即使提供前报，仍须对照 \`${rulesRel}\` 与 \`${chaptersRel}\` 全文重核十章及全部变更依据，并逐条核销前报 \`${previousReportRel || '（无前报）'}\` 的阻断与开放发现，写明关闭证据或仍开放原因（禁止只核销前报不复核全文）。`;
   const bodyLines = [
     `# Story 独立人读审查任务（${feature} · 范围以本文件为准，直接写唯一报告文件，禁止把正文贴入聊天）`,
     '',
-    `- \`feature\`: ${feature} | \`mode\`: ${mode} | \`blueprint\`: r${blueprintRev} (${String(blueprintSha).slice(0, 20)}…)`,
+    `- \`feature\`: ${feature} | \`mode\`: ${mode} | \`scope\`: full_story（全篇十章人读审查；单图布局/视觉复核由独立的 \`--figure\` 派单承担） | \`blueprint\`: r${blueprintRev} (${String(blueprintSha).slice(0, 20)}…)`,
     `- \`text_key\`: \`${textKey}\``,
     `- \`content_key\`: \`${contentKey}\``,
     `- \`report_path\`: \`${reportRel}\`${previousReportRel ? ` | \`previous_report\`: \`${previousReportRel}\`` : ''}`,
     '',
-    '## 首读与核查顺序（导航，不搬全文）',
+    '## 首读与核查顺序（导航，不搬全文；下方仅作判据索引，完整判据须先打开规则与合同原件）',
     `1. 先限读 \`${featRel}/AR/story.md\` 第 1 章（L${(ch1?.at ?? 0) + 1}–L${ch1End}），写出 \`## 第一章首答\`；再分读第 2–4 章（范围/关系/取舍）与第 5–10 章及附录投影区。`,
-    `2. 必读权威依据（只读）：\`${featRel}/blueprint/component-blueprint.review.md\`、\`${featRel}/blueprint/component-blueprint.yaml\`、\`${featRel}/AR/story-src/materials.json\`、\`${featRel}/AR/story-src/state.json\`。`,
-    ...(previousReportRel ? [`3. 本轮为 ${mode}，须逐条核销前报 \`${previousReportRel}\` 中的阻断与开放发现，写明关闭证据或仍开放原因。`] : ['3. 首轮覆盖十章与全部采用材料、会议原文及有效人答；按疑点定向回查未采用或知识原件。']),
+    `2. 必读权威依据（只读）：\`${rulesRel}\`（完整 semantic_checks、逐段取舍、原型核对与依据核查）、\`${chaptersRel}\`（十章读者问题与维度）、\`${featRel}/blueprint/component-blueprint.review.md\`、\`${featRel}/blueprint/component-blueprint.yaml\`、\`${featRel}/AR/story-src/materials.json\`、\`${featRel}/AR/story-src/state.json\`。`,
+    modeNote,
     '',
     '## 采用材料、会议与人答（唯一身份）',
     ...(materials.length ? materials.map(m => `- \`${m.id}@v${m.version}\` (${m.kind}): \`${m.sourcePath}\` [${m.sourceSha16}]${m.readingPath ? ` -> \`${m.readingPath}\`` : ''}`) : ['- （未见已采用材料条目）']),

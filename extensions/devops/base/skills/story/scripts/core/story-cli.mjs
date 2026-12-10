@@ -23,7 +23,7 @@ import {
 } from './publish.mjs';
 import { projectAppendix, renumberStory, scaffoldStory } from './story-doc.mjs';
 import {
-  ensureMermaid, readingWork, reviewCheck, reviewRequest, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
+  ensureMermaid, readingWork, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
 } from './figures.mjs';
 import { cmdCheck, storyCheck } from './story-check.mjs';
 import {
@@ -71,7 +71,7 @@ const HELP_BY_CMD = {
   decide: '用法: story-cli decide --feature <编号> --input <json> [--project-root <根>] [--json]\n核验问号与基线摘要后原子写入 state.json。',
   project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]\n初始化或幂等同步十章 AR/story.md、正式图 .mmd 源、附录机器区与全篇编号。',
   check: '用法: story-cli check --feature <编号> [--draft|--deliver|--outcomes] [--project-root <根>] [--json]',
-  view: '用法: story-cli view --feature <编号> [--status|--mode mermaid|svg|prepare|toggle|review-request|review-check] [--id <fid>] [--creator <id>] [--project-root <根>] [--json]',
+  view: '用法: story-cli view --feature <编号> [--status|--mode mermaid|svg|prepare|toggle] [--id <fid>] [--project-root <根>] [--json]',
   review: [
     '用法: story-cli review --feature <编号> (--prepare|--receive|--check|--admit|--feedback <j>)',
     '  蓝图质询(S3): --prepare [--candidate <p>] [--new] | --receive --task <p> --completion <j> --receipt <j> --provider <id> | --admit',
@@ -254,22 +254,6 @@ async function main() {
         const work = readingWork(paths.featureRoot);
         emit({ ok: true, feature: paths.feature, ...work, basis_digest: sha256Hex(canonicalJson({ feature: paths.feature, state: loaded.state ?? null })) }, jsonMode || flags.has('--status'),
           `${JSON.stringify(work, null, 2)}\n`);
-        return 0;
-      }
-      if (mode === 'review-request') {
-        if (!id) throw new GateError('view --mode review-request 要 --id <正式图 ID>');
-        const r = reviewRequest(projectRoot, paths.featureRoot, id, { creator: values.get('--creator') || '' });
-        if (r.problems.length) throw new GateError(`图 ${id} 的增强 SVG 验收请求没有生成：\n  ${r.problems.join('\n  ')}`);
-        emit({ ok: true, feature, request: r.request, written: r.written, task: r.task }, jsonMode,
-          `[story view] 验收请求 ${r.request.request_id}${r.written ? '已写入' : '没有变化'}\n${r.task.join('\n')}\n`);
-        return 0;
-      }
-      if (mode === 'review-check') {
-        if (!id) throw new GateError('view --mode review-check 要 --id <正式图 ID>');
-        const r = reviewCheck(paths.featureRoot, id);
-        if (r.state !== 'ready') throw new GateError(`图 ${id} 的增强 SVG 验收没有成立（${r.state}）：${r.reason}`);
-        emit({ ok: true, feature, id, state: r.state }, jsonMode,
-          `[story view] 图 ${id} 的增强 SVG 验收成立（源码语义与实际图面阅读均已核验通过）：可以用 view --mode svg 显示它\n`);
         return 0;
       }
       const r = switchView(paths.featureRoot, mode, { id });
