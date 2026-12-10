@@ -1065,6 +1065,14 @@ packages:
         invested_limit_g: 8497
         reason: "本段 adapter 与测试 G0/X0。已发生认可 G8496，另留 S27 条件 G1。"
         source: "doc/plan/2.0.5/2026-11-12-蓝图下的人工确认与范围收敛/02-预算拆分.md"
+      - band: ">150%"
+        at_ref: "95ae40ad51a180d90207989bb1a7c0452c7606dd"
+        scope: package
+        decision: approved
+        by: "维护设计者 Astra"
+        date: "2026-12-10"
+        reason: "本对象的有效行预算项已复核放行。知识迁移、同件发布恢复及原生 CU 闭合有实际消费者；质量返修按具体问题另行处置。"
+        source: "doc/plan/2.0.9/2026-12-08-成文审查与施工交付/评审意见/2026-12-10-第三需求整版实现质量与预算裁定.md"
 
 requirement:
   id: 2.0.1-完整适配

@@ -9,10 +9,12 @@
 两端：base 5 行 → 工作区 7 行；endpoint G4 X2；invested G5 X3；churn G1 X1；总量峰值 7 首次出现在 c2。
 包从 c1 起：invested G3 X2；endpoint 退出 B2（本版新增行）与 row1（基线保留行）各 1。
 """
+import copy
 import importlib.util
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import yaml
@@ -88,7 +90,7 @@ class SyntheticHistory(unittest.TestCase):
         self.assertNotIn("knowledge/k.md", e["files"])
         self.assertEqual({"hooks", "skills"}, set(e["by_module"]))
         c = self.r["control"]
-        self.assertEqual({"id": "t", "G": 4, "control_g": 3, "within": False}, c["version"])
+        self.assertEqual({"id": "t", "G": 4, "control_g": 3, "delta": 1, "within": False}, c["version"])
         self.assertEqual(("interim_ceiling", True), (c["categories"]["hooks_mjs"]["bound_in_force"], c["categories"]["hooks_mjs"]["within"]))
         self.assertEqual([self.c1, self.c2, br.WORKTREE], [s["at"] for s in self.r["series"]])
         self.assertEqual([(2, 1), (2, 1), (1, 1)], [(s["total"]["G"], s["total"]["X"]) for s in self.r["series"]])
@@ -96,16 +98,53 @@ class SyntheticHistory(unittest.TestCase):
         self.assertEqual({"G": 1, "X": 1}, self.r["churn"])
         self.assertEqual({"value": 7, "at": self.c2}, self.r["peak"]["total"])
         self.assertEqual({"value": 4, "at": self.c1}, self.r["peak"]["by_category"]["hooks_mjs"])
+        compared = br.build(self.root, self.ledger, None, br.WORKTREE, None, None, estimate_total=8939)
+        estimate = compared["control"]["estimate_total"]
+        self.assertEqual({"actual": 7, "estimate": 8939, "delta": -8932}, estimate)
+        self.assertIn("总量实测 7，方案原估 8939，差额 -8932", br.markdown(compared))
         i = self.r["identity"]
         self.assertEqual(["extensions/skills/x.md"], i["uncommitted_counted"])
         self.assertEqual(4, i["delivered_files"]["total"])
         self.assertEqual(3, i["counted_files"]["total"])
+
+    def test_conservation_check_rejects_corrupted_synthetic_measurements(self):
+        corruptions = (
+            ("category_file_g", lambda r: r["endpoint"]["by_category"]["hooks_mjs"].__setitem__(
+                "G", r["endpoint"]["by_category"]["hooks_mjs"]["G"] + 1)),
+            ("endpoint_total_g", lambda r: r["endpoint"]["total"].__setitem__(
+                "G", r["endpoint"]["total"]["G"] + 1)),
+            ("base_total", lambda r: r["totals"]["base"].__setitem__(
+                "total", r["totals"]["base"]["total"] + 1)),
+        )
+        for name, corrupt in corruptions:
+            with self.subTest(name=name):
+                damaged = copy.deepcopy(self.r)
+                corrupt(damaged)
+                with self.assertRaises(br.ReportError):
+                    br.check(damaged)
+
+    def test_package_report_rejects_corrupted_invested_g(self):
+        original_series = br.series
+
+        def corrupt_package_series(repo, start, to, cache, depth):
+            steps, invested, peak = original_series(repo, start, to, cache, depth)
+            if start == self.c1:
+                # 保持 G-X 不变，确保只有分类累计与合计的 package 守恒能发现污染。
+                invested["total"]["G"] += 1
+                invested["total"]["X"] += 1
+            return steps, invested, peak
+
+        with mock.patch.object(br, "series", side_effect=corrupt_package_series):
+            with self.assertRaises(br.ReportError):
+                br.build(self.root, self.ledger, None, br.WORKTREE, "p", None)
 
     def test_package_r_band_x_origin_and_named_confirmation(self):
         p = self.r["package"]
         self.assertEqual((3, 2), (p["invested"]["total"]["G"], p["invested"]["total"]["X"]))
         self.assertEqual((1, 1), (p["endpoint"]["total"]["X_retained"], p["endpoint"]["total"]["X_version_added"]))
         self.assertEqual((1.5, "125–150%", True), (p["control"]["R"], p["control"]["band"], p["control"]["confirmation_missing"]))
+        self.assertEqual("pending", p["control"]["review_status"])
+        self.assertIn("待设计者复核", br.markdown(self.r))
         self.assertEqual((0, 1), (p["endpoint"]["by_scope"]["钩子"]["G"], p["endpoint"]["by_scope"]["钩子"]["X"]))
         self.assertEqual(3, p["invested"]["by_scope"]["技能"]["G"])
         for pid in ("p-no-by", "p-blank-by"):
@@ -113,10 +152,106 @@ class SyntheticHistory(unittest.TestCase):
                 built = br.build(self.root, self.ledger, None, br.WORKTREE, pid, None)
                 c = built["package"]["control"]
                 self.assertEqual(("125–150%", True, []), (c["band"], c["confirmation_missing"], c["confirmations"]))
-                self.assertIn("缺具名确认", br.markdown(built))
+                self.assertIn("待设计者复核", br.markdown(built))
         r = br.build(self.root, self.ledger, None, br.WORKTREE, "p-ok", None)
-        self.assertFalse(r["package"]["control"]["confirmation_missing"])
-        self.assertEqual(1, len(r["package"]["control"]["confirmations"]))
+        # 历史上的“具名”行缺少裁定、范围和交付身份，必须保留为历史而不代签。
+        self.assertEqual("pending", r["package"]["control"]["review_status"])
+        self.assertTrue(r["package"]["control"]["confirmation_missing"])
+        self.assertEqual([], r["package"]["control"]["confirmations"])
+        self.assertEqual(1, len(r["package"]["control"]["historical_confirmations"]))
+        # 分类及整版超线是可见报告数据，不阻断报告生成。
+        self.assertFalse(r["control"]["version"]["within"])
+        self.assertIn("待设计者复核", br.markdown(r))
+
+    def test_category_and_total_over_estimates_are_reported_without_blocking(self):
+        ledger = yaml.safe_load(self.ledger.read_text(encoding="utf-8"))
+        ledger["categories"]["hooks_mjs"] = {"interim_ceiling": 2, "target": 1}
+        ledger["total"] = {"interim_ceiling": 6, "target": 5}
+        path = self.root / "over-estimate-ledger.yaml"
+        path.write_text(yaml.safe_dump(ledger, allow_unicode=True), encoding="utf-8")
+        report = br.build(self.root, path, None, br.WORKTREE, None, None)
+        self.assertFalse(report["control"]["categories"]["hooks_mjs"]["within"])
+        self.assertFalse(report["control"]["categories"]["total"]["within"])
+        self.assertIn("hooks_mjs", br.markdown(report))
+
+
+class PackageConfirmationIdentity(unittest.TestCase):
+    """整包签认只覆盖签认时的实际交付；文档提交可复用相同交付，业务字节变化不可代签。"""
+
+    def build_case(self, record: dict, *, change_delivery: bool = False, invalid_ref: bool = False,
+                   later_decisions: list[dict] | None = None):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            run(root, "init", "-q", "-b", "main")
+            write(root, "hooks/a.mjs", "A\n")
+            run(root, "add", "-A"); run(root, "commit", "-qm", "start")
+            start = run(root, "rev-parse", "HEAD")
+            # G=3。实际在途 R 将达到 150%（分母 2），使本例需要具名复核。
+            write(root, "hooks/a.mjs", "A\nB\nC\nD\n")
+            run(root, "commit", "-qam", "candidate")
+            reviewed = run(root, "rev-parse", "HEAD")
+            (root / "doc").mkdir()
+            (root / "doc" / "review.md").write_text(
+                "Decision recorded outside the delivered extension.\n", encoding="utf-8")
+            run(root, "add", "doc/review.md")
+            run(root, "commit", "-qm", "record review decision in docs")
+            signed = {"decision": "approved", "scope": "package", "band": "125–150%",
+                      "at_ref": reviewed, "by": "designer", "source": "plan review", **record}
+            decisions = [signed]
+            decisions.extend({**signed, **item, "at_ref": item.get("at_ref", reviewed)}
+                             for item in (later_decisions or []))
+            if invalid_ref:
+                signed["at_ref"] = "not-a-commit"
+            if change_delivery:
+                # 同样三行新增，内容不同：工作量相等，签认绑定的交付身份已变。
+                write(root, "hooks/a.mjs", "A\nX\nY\nZ\n")
+            ledger = root / "ledger.yaml"
+            ledger.write_text(yaml.safe_dump({
+                "release": {"id": "t", "baseline_ref": start, "control_g": 10},
+                "requirement": {"status": "in_progress"},
+                "packages": [{"id": "p", "start_ref": start, "approved_g": 4 if change_delivery else 2,
+                              "confirmations": decisions}]}, allow_unicode=True), encoding="utf-8")
+            report = br.build(root, ledger, None, br.WORKTREE, "p", None)
+            self.assertEqual(6 if change_delivery else 3, report["package"]["invested"]["total"]["G"])
+            return report["package"]["control"]
+
+    def test_docs_only_commit_reuses_signature_for_identical_delivery(self):
+        c = self.build_case({})
+        self.assertEqual(("125–150%", "confirmed", False),
+                         (c["band"], c["review_status"], c["confirmation_missing"]))
+        self.assertEqual(1, len(c["confirmations"]))
+
+    def test_same_size_business_change_cannot_reuse_signature(self):
+        c = self.build_case({}, change_delivery=True)
+        self.assertEqual(("125–150%", "pending", True),
+                         (c["band"], c["review_status"], c["confirmation_missing"]))
+        self.assertEqual([], c["confirmations"])
+
+    def test_wrong_decision_scope_or_missing_signature_fields_cannot_sign(self):
+        for fields in (
+            {"decision": "rejected"}, {"scope": "step"}, {"by": ""}, {"source": ""},
+            {"pending_confirmation_g": 1}, {"unapproved_overrun_g": 1},
+        ):
+            with self.subTest(fields=fields):
+                c = self.build_case(fields)
+                self.assertEqual("pending", c["review_status"])
+                self.assertTrue(c["confirmation_missing"])
+                self.assertEqual([], c["confirmations"])
+
+    def test_invalid_structured_reference_is_report_error(self):
+        with self.assertRaises(br.ReportError):
+            self.build_case({}, invalid_ref=True)
+
+    def test_latest_rework_overrides_approval_and_later_approval_releases(self):
+        rework = {"decision": "rework", "source": "review findings"}
+        c = self.build_case({}, later_decisions=[rework])
+        self.assertEqual("rework", c["review_status"])
+        self.assertFalse(c["confirmation_missing"])
+        self.assertEqual("rework", c["review_decision"]["decision"])
+
+        c2 = self.build_case({}, later_decisions=[rework, {"decision": "approved", "source": "revised review"}])
+        self.assertEqual("confirmed", c2["review_status"])
+        self.assertEqual("revised review", c2["review_decision"]["source"])
 
 
 

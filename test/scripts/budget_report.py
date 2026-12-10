@@ -5,6 +5,7 @@
                                        [--depth N] [--out <目录>]
 --base 缺省取台账 release.baseline_ref；--to 缺省 worktree（含未提交改动，identity 里列出）。
 --out 给了就写 budget-report.json 与 budget-report.md，否则只打印 Markdown 摘要。
+--estimate-total 可对照某次方案的原总量估算，台账数字照常展示。
 
 指标名与口径（AGENTS §5 引用这里的名字）：
   identity  对象身份：两端 SHA、工作区改动、计量/交付文件数与摘要
@@ -28,9 +29,11 @@ import fnmatch
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tarfile
+from functools import cached_property
 from pathlib import Path
 
 import yaml
@@ -44,8 +47,8 @@ WORKTREE = "worktree"
 #: AGENTS §5 分级表：上界（含）→ 档位与必须动作
 BANDS = ((100, "≤100%", "按方案实现并正常评审"),
          (125, "100–125%", "实施者自查并记录差额与原因"),
-         (150, "125–150%", "照常实施；实现完成的交回列越档时点，reviewer 具名确认后本包完成"),
-         (None, ">150%", "照常实施；reviewer 整体反思，交回时按 AGENTS §5 由有权裁定者具名确认或退回"))
+         (150, "125–150%", "照常实施，交回时由设计者复核实现与方案"),
+         (None, ">150%", "照常实施，交回时由有权裁定者整体复核实现与方案"))
 
 
 class ReportError(Exception):
@@ -65,8 +68,21 @@ class Snapshot:
     def __init__(self, label: str, files: dict[str, bytes]):
         self.label, self.files, self._rows = label, files, {}
 
+    @cached_property
+    def counted_files(self) -> list[str]:
+        counted, unknown = [], []
+        for rel in sorted(self.files):
+            category = meter.classify_rel(rel)
+            if category in CATS:
+                counted.append(rel)
+            elif category is not None or not meter.is_excluded_rel(rel):
+                unknown.append(f"extensions/{rel}")
+        if unknown:
+            raise ReportError(f"{self.label} 的交付文件未归入已知计量类型：{', '.join(unknown)}")
+        return counted
+
     def counted(self) -> list[str]:
-        return sorted(r for r in self.files if meter.classify_rel(r))
+        return self.counted_files
 
     def rows(self, rel: str) -> list[str]:
         if rel not in self._rows:
@@ -338,27 +354,55 @@ def control(ledger: dict, base_sha: str, to_snap: Snapshot, endpoint: dict, peak
     ver = ledger.get("release") or {}
     if ver.get("baseline_ref") and resolve(repo, str(ver["baseline_ref"])) == base_sha:
         cap = ver.get("control_g")
-        out["version"] = {"id": ver.get("id"), "G": endpoint["total"]["G"], "control_g": cap,
-                          "within": cap is None or endpoint["total"]["G"] <= cap}
+        actual = endpoint["total"]["G"]
+        out["version"] = {"id": ver.get("id"), "G": actual, "control_g": cap,
+                          "delta": difference(actual, cap), "within": cap is None or actual <= cap}
     closed = str((ledger.get("requirement") or {}).get("status")) == "closed"
     now = sizes(to_snap, depth)
     rows = {}
-    for c in CATS:
-        e = (ledger.get("categories") or {}).get(c) or {}
-        bound = e.get("target") if closed else e.get("interim_ceiling")
-        rows[c] = {"actual": now["by_category"][c], "interim_ceiling": e.get("interim_ceiling"),
-                   "target": e.get("target"), "bound_in_force": "target" if closed else "interim_ceiling",
-                   "within": bound is None or now["by_category"][c] <= bound,
-                   "peak": peak["by_category"][c]["value"] if peak else None}
-    t = ledger.get("total") or {}
-    bound = t.get("target") if closed else t.get("interim_ceiling")
-    rows["total"] = {"actual": now["total"], "interim_ceiling": t.get("interim_ceiling"), "target": t.get("target"),
-                     "bound_in_force": "target" if closed else "interim_ceiling",
-                     "within": bound is None or now["total"] <= bound, "peak": peak["total"]["value"] if peak else None}
+    category_estimates = ledger.get("categories") or {}
+    unknown = category_estimates.keys() - set(CATS)
+    if unknown:
+        raise ReportError(f"台账含未知计量类型：{', '.join(sorted(unknown))}")
+    for c, actual in (*now["by_category"].items(), ("total", now["total"])):
+        estimate = ledger.get("total") if c == "total" else category_estimates.get(c)
+        estimate = estimate or {}
+        target, ceiling = estimate.get("target"), estimate.get("interim_ceiling")
+        bound = target if closed else ceiling
+        peak_value = None if peak is None else (peak["total"] if c == "total" else peak["by_category"][c])["value"]
+        rows[c] = {"actual": actual, "interim_ceiling": ceiling, "target": target,
+                   "bound_in_force": "target" if closed else "interim_ceiling",
+                   "within": bound is None or actual <= bound, "peak": peak_value,
+                   "delta_to_bound": difference(actual, bound), "delta_to_target": difference(actual, target),
+                   "peak_delta_to_interim_ceiling": difference(peak_value, ceiling)}
     out["categories"] = rows
     if pkg:
         out["package"] = pkg["control"]
     return out
+
+
+def difference(actual: int | None, estimate: int | None) -> int | None:
+    return None if actual is None or estimate is None else actual - estimate
+
+
+def confirmation_applies(repo: Path, record: dict, bands: tuple, start: str,
+                         to: str, cache: dict) -> bool:
+    """只复用明确裁定整个包、且绑定当前交付的具名决定。旧账仍作为历史输出。"""
+    if (record.get("band") not in bands or record.get("decision") not in ("approved", "rework")
+            or record.get("scope") != "package"
+            or not all(isinstance(record.get(k), str) and record[k].strip() for k in ("by", "source"))
+            or (record["decision"] == "approved" and
+                (record.get("pending_confirmation_g", 0) != 0 or record.get("unapproved_overrun_g", 0) != 0))):
+        return False
+    ref = record.get("at_ref")
+    if not ref:
+        return False
+    if not isinstance(ref, str) or not re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", ref):
+        raise ReportError(f"整包裁定的 at_ref 须为完整提交 SHA：{ref}")
+    reviewed = resolve(repo, ref)
+    if not on_first_parent(repo, start, reviewed) or not on_first_parent(repo, reviewed, to):
+        return False
+    return snapshot(repo, reviewed, cache).files == snapshot(repo, to, cache).files
 
 
 def package_report(repo: Path, ledger: dict, pid: str, to: str, base: Snapshot, cache: dict,
@@ -370,25 +414,49 @@ def package_report(repo: Path, ledger: dict, pid: str, to: str, base: Snapshot, 
     if not on_first_parent(repo, start, to):
         raise ReportError(f"包 {pid} 的起点 {start[:8]} 不在当前对象的 first-parent 链上，包累计前置不成立：起点须取本线上的提交")
     scopes = entry.get("scopes") or None
-    end = compare(snapshot(repo, start, cache), snapshot(repo, to, cache), depth, scopes, origin_base=base)
+    opening, current = snapshot(repo, start, cache), snapshot(repo, to, cache)
+    end = compare(opening, current, depth, scopes, origin_base=base)
     steps, inv, _ = series(repo, start, to, cache, depth)
+    check_measurements(sizes(opening, depth), sizes(current, depth), end, inv, label=f"包 {pid} ")
     if scopes:   # 责任项按文件归属，逐段累加
         inv["by_scope"] = compare_scopes_series(repo, start, to, cache, depth, scopes)
     approved = entry.get("approved_g")
-    ctl = {"approved_g": approved, "invested_G": inv["total"]["G"]}
+    actual_g = inv["total"]["G"]
+    records = entry.get("confirmations") or []
+    ctl = {"approved_g": approved, "invested_G": actual_g, "delta_to_approved_g": difference(actual_g, approved),
+           "review_status": "not_required", "confirmation_missing": False, "confirmations": [],
+           "historical_confirmations": records}
     if approved:
-        ratio = inv["total"]["G"] / approved
+        ratio = actual_g / approved
         name, action = band(ratio)
         need = {"125–150%": ("125–150%", ">150%"), ">150%": (">150%",)}.get(name, ())
-        got = [c for c in entry.get("confirmations") or []   # 具名：没写确认人的不算确认
-               if str(c.get("band")) in need and str(c.get("by") or "").strip()]
+        decisions = [c for c in records if confirmation_applies(repo, c, need, start, to, cache)]
+        decision = decisions[-1] if decisions else None
         ctl.update({"R": round(ratio, 4), "band": name, "action": action,
-                    "confirmations": got, "confirmation_missing": bool(need) and not got})
+                    "confirmation_missing": bool(need) and decision is None})
+        if decision:
+            ctl["review_decision"] = decision
+            ctl["historical_confirmations"] = [c for c in records if c is not decision]
+            if decision["decision"] == "approved":
+                ctl.update(review_status="confirmed", confirmations=[decision])
+            else:
+                ctl["review_status"] = "rework"
+        elif need:
+            ctl["review_status"] = "pending"
+        elif ratio > 1:
+            ctl["review_status"] = "self_review"
+    elif actual_g:
+        ctl.update(review_status="unbudgeted",
+                   action="原预算没有正分母，R 不适用；新增的职责按 AGENTS §5 由设计者核对")
     pred = entry.get("predicted") or {}
     if pred:
-        ctl["predicted_vs_actual"] = {
-            k: {"predicted": v, "invested": (inv["by_scope"].get(k, {}) if k != "total" and scopes else inv["total"])}
-            for k, v in pred.items()}
+        comparison = {}
+        for k, estimate in pred.items():
+            actual = inv["by_scope"].get(k, zero()) if k != "total" and scopes else inv["total"]
+            comparison[k] = {"predicted": estimate, "invested": actual,
+                             "delta": {metric: actual[metric] - estimate[metric] for metric in ("G", "X")
+                                       if isinstance(estimate, dict) and metric in estimate}}
+        ctl["predicted_vs_actual"] = comparison
     return {"id": pid, "start_ref": start, "approved_g": approved, "endpoint": end, "invested": inv,
             "churn": churn(inv, end), "series": steps, "control": ctl}
 
@@ -404,8 +472,12 @@ def compare_scopes_series(repo, start, to, cache, depth, scopes) -> dict:
 
 
 def build(repo: Path, ledger_path: Path, base_ref: str | None, to_ref: str, pid: str | None,
-          depth: int | None) -> dict:
-    ledger = yaml.safe_load(ledger_path.read_text(encoding="utf-8")) if ledger_path.is_file() else {}
+          depth: int | None, estimate_total: int | None = None) -> dict:
+    if estimate_total is not None and estimate_total < 0:
+        raise ReportError("--estimate-total 须为非负整数")
+    ledger = (yaml.safe_load(ledger_path.read_text(encoding="utf-8")) or {}) if ledger_path.is_file() else {}
+    if not isinstance(ledger, dict):
+        raise ReportError("预算台账顶层须为映射")
     base_ref = base_ref or (ledger.get("release") or {}).get("baseline_ref")
     if not base_ref:
         raise ReportError("没有 --base，台账也没有 release.baseline_ref")
@@ -446,6 +518,10 @@ def build(repo: Path, ledger_path: Path, base_ref: str | None, to_ref: str, pid:
     if pkg:
         report["package"] = pkg
     report["control"] = control(ledger, base, b, endpoint, peak, pkg, repo, depth)
+    if estimate_total is not None:
+        actual = totals["to"]["total"]
+        report["control"]["estimate_total"] = {
+            "actual": actual, "estimate": estimate_total, "delta": actual - estimate_total}
     if dups:
         report["control"]["duplicate_counted"] = dups
     check(report)
@@ -453,15 +529,35 @@ def build(repo: Path, ledger_path: Path, base_ref: str | None, to_ref: str, pid:
 
 
 def check(r: dict) -> None:
-    """自洽：基线 + G − X = 当前；分项之和等于合计；逐提交累计与端点同样守恒。"""
-    t, e = r["totals"], r["endpoint"]["total"]
-    assert t["base"]["total"] + e["G"] - e["X"] == t["to"]["total"], "端点 G/X 与两端总量不守恒"
-    if r["invested"] is not None:   # 不适用时守恒检查列在 applicability.not_executed
-        assert t["base"]["total"] + r["invested"]["total"]["G"] - r["invested"]["total"]["X"] == t["to"]["total"]
-    for part in ("by_category", "by_module"):
-        for k in ("G", "X"):
-            assert sum(v[k] for v in r["endpoint"][part].values()) == e[k], f"endpoint.{part}.{k} 之和不等于合计"
-    assert sum(t["to"]["by_category"].values()) == t["to"]["total"]
+    check_measurements(r["totals"]["base"], r["totals"]["to"], r["endpoint"], r["invested"])
+
+
+def check_measurements(base: dict, current: dict, endpoint: dict, invested: dict | None, label: str = "") -> None:
+    """每个计量对象均满足 基线 + G − X = 当前，且各分项加总等于合计。"""
+    groups = ("by_category", "by_module")
+    for name, point in (("base", base), ("to", current)):
+        for group in groups:
+            if sum(point[group].values()) != point["total"]:
+                raise ReportError(f"{label}totals.{name}.{group} 行数之和不等于合计")
+    for name, measurement in (("endpoint", endpoint), ("invested", invested)):
+        if measurement is None:
+            continue
+        totals = measurement["total"]
+        if base["total"] + totals["G"] - totals["X"] != current["total"]:
+            raise ReportError(f"{label}{name} 的 G/X 与两端总量不守恒")
+        parts = (*groups, "files") if name == "endpoint" else groups
+        for part in parts:
+            rows = measurement[part]
+            for metric in ("G", "X"):
+                if sum(v[metric] for v in rows.values()) != totals[metric]:
+                    raise ReportError(f"{label}{name}.{part}.{metric} 之和不等于合计")
+        for group in groups:
+            rows = measurement[group]
+            before, after = base[group], current[group]
+            for key in sorted(before.keys() | after.keys() | rows.keys()):
+                counts = rows.get(key) or {"G": 0, "X": 0}
+                if before.get(key, 0) + counts["G"] - counts["X"] != after.get(key, 0):
+                    raise ReportError(f"{label}{name}.{group}.{key} G/X 与两端行数不守恒")
 
 
 def markdown(r: dict) -> str:
@@ -501,22 +597,50 @@ def markdown(r: dict) -> str:
         for canon, paths in dups.items():
             lines.append(f"- `{canon}`：{', '.join(paths)}")
     c = r["control"]
-    lines += ["", "## control（只报告）", ""]
+    lines += ["", "## 预算对照", "",
+              "差额供交回时定位改动。预算项已放行或未触发具名复核时，实际发现的质量缺陷仍按其评审处理。", ""]
+
+    def shown(value: int | None) -> str:
+        return "—" if value is None else str(value)
+
+    def delta(value: int | None) -> str:
+        return "—" if value is None else f"{value:+}"
+
     if "version" in c:
         v = c["version"]
-        lines.append(f"- 整版 {v['id']}：endpoint G{v['G']} / 上限 G{v['control_g']}，{'在内' if v['within'] else '超出'}")
+        lines += [f"整版 {v['id']} endpoint G 实测 {v['G']}，台账控制数 {shown(v['control_g'])}，差额 {delta(v['delta'])}。", ""]
+    lines += ["| 类型 | 实测 | 在途估计 | 期末估计 | 实测−在途或期末参照 | 实测−期末估计 | 实测峰值 | 峰值−在途估计 |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for k, v in c["categories"].items():
-        if not v["within"]:
-            lines.append(f"- {k}：实测 {v['actual']} 超过 {v['bound_in_force']}")
-    if all(v["within"] for v in c["categories"].values()):
-        lines.append("- 各类型与总量都在台账当前生效的上限内")
+        lines.append(f"| {k} | {v['actual']} | {shown(v['interim_ceiling'])} | {shown(v['target'])} | "
+                     f"{delta(v['delta_to_bound'])} | {delta(v['delta_to_target'])} | "
+                     f"{shown(v['peak'])} | {delta(v['peak_delta_to_interim_ceiling'])} |")
+    if "estimate_total" in c:
+        est = c["estimate_total"]
+        lines += ["", f"总量实测 {est['actual']}，方案原估 {est['estimate']}，差额 {delta(est['delta'])}。"]
     if "package" in r:
         p, pc = r["package"], r["package"]["control"]
         pe = p["endpoint"]["total"]
-        lines += [f"- 包 {p['id']}（起点 {p['start_ref'][:8]}）：invested G{pc['invested_G']}"
-                  + (f" / 分母 G{pc['approved_g']}，R={pc['R']:.1%}，{pc['band']}：{pc['action']}"
-                     + ("；**缺具名确认**" if pc.get("confirmation_missing") else "") if pc.get("approved_g") else "")
-                  + f"；endpoint G{pe['G']}/X{pe['X']}（X 退出保留行 {pe.get('X_retained', 0)}、退出本版新增行 {pe.get('X_version_added', 0)}）"]
+        lines += ["", f"- 包 {p['id']}（起点 {p['start_ref'][:8]}）累计 invested G{pc['invested_G']}"
+                  f"，原批准 G {shown(pc['approved_g'])}，差额 {delta(pc['delta_to_approved_g'])}。"
+                  f"端点 G{pe['G']}/X{pe['X']}（退出保留行 {pe.get('X_retained', 0)}、退出本版新增行 {pe.get('X_version_added', 0)}）。"]
+        if "R" in pc:
+            lines.append(f"- R={pc['R']:.1%}，{pc['band']}。{pc['action']}。")
+        elif "action" in pc:
+            lines.append(f"- {pc['action']}。")
+        if pc["review_status"] == "pending":
+            lines.append("- 交回状态为**待设计者复核**。")
+        elif pc["review_status"] == "confirmed":
+            lines.append("- 当前交付已有具名预算裁定。")
+        elif pc["review_status"] == "rework":
+            lines.append("- 交回裁定为**按设计者所列问题返修**。")
+        if "review_decision" in pc:
+            decision = pc["review_decision"]
+            lines.append(f"- {decision['by']} 在 {sh(decision['at_ref'])} 的裁定依据见 `{decision['source']}`。")
+        for scope, row in pc.get("predicted_vs_actual", {}).items():
+            for metric, amount in row["delta"].items():
+                lines.append(f"- {scope} {metric} 原估 {row['predicted'][metric]}，"
+                             f"实测 {row['invested'][metric]}，差额 {delta(amount)}。")
     return "\n".join(lines) + "\n"
 
 
@@ -528,12 +652,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--to", default=WORKTREE)
     ap.add_argument("--package")
     ap.add_argument("--depth", type=int)
+    ap.add_argument("--estimate-total", type=int, help="额外对照方案的原总量估算")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     repo = Path(a.repo).resolve()
     ledger = Path(a.ledger) if a.ledger else repo / "test" / "regression" / "mechanism-budget.yaml"
     try:
-        report = build(repo, ledger, a.base, a.to, a.package, a.depth)
+        report = build(repo, ledger, a.base, a.to, a.package, a.depth, a.estimate_total)
     except ReportError as exc:
         print(f"[budget_report] {exc}", file=sys.stderr)
         return 2
