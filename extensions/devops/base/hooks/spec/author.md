@@ -1,10 +1,10 @@
 # spec 阶段 · 扩展要求（写之前读这一页）
 
-> **写前入口（三种作者进入方式，由前台或作者按实际入口读取；无作者自制卡职责）**：
-> 1. **经 Story 前台派发的 CU**：由前台动作 `story-cli dispatch --feature <FID> --phase spec`（按当期身份调用 `knowledge-task.mjs --project-root <根> --feature <FID> --action spec --write-obligations --out <cu>/context/cu-obligations-spec.md` 及 `--prepare-cu-request`）先将 `<cu>/cu-requirement.md`（≤3000 B）与 `<cu>/context/cu-obligations-spec.md`（每块 ≤4096 B）备好；作者直接读当期首块与全部续块，重入认当前身份而不把旧卡当有效。无冻结时先走原生 `goal-mode-entry.ts --prepare-scope`、写前运行 `fidelity-intent-init.ts --feature <FID> --requirement-file <短请求>`，按需运行 `prepare-blueprint-design.ts --phase spec` 与唯一一次 `--freeze-scope`，重读正式绑定再写。
-> 2. **裸原生 CU（含合法无 Story 的 B7）**：不预制也不由作者自写卡，直读本次原生请求或原文、当前 CU 原生验收与契约、设计来源及有效知识；需要动态汇集时调无写入副作用的 `knowledge-task.mjs --project-root <根> --feature <FID> --action spec --read-obligations`，不造 Story 身份，不改 usage 计时。
-> 3. **普通非 CU Feature**：不经 CU 制备或制卡，直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 实际知识正文与义务，不改 usage 计时。
-> Facts 1.1 约束：`schema_version: "1.1"` 为字符串；当前范围持有者、身份字段（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`，两者互斥）与 `established_by` 直接读原生归属或 `--read-obligations` 输出（有前驱基线时保留并只记本阶段 delta；阶段闭环时按原生闭合时刻自动结算耗时，不由作者手动结算）。
+> **写前入口（三种进入方式；作者不自制卡）**：
+> 1. **经 Story 前台派发的 CU**：以 `story-cli dispatch --feature <FID> --phase spec` 本次返回的短请求路径（首次或升版 `cu-requirement.md`，≤3000 B）与 `<cu>/context/cu-obligations-spec.md`（每块 ≤4096 B，含首块及全部续块）为当期入口（等价参数：`knowledge-task.mjs --project-root <根> --feature <FID> --action spec --write-obligations --out <cu>/context/cu-obligations-spec.md`）。未冻结时先走原生 `goal-mode-entry.ts --prepare-scope`，写前跑 `fidelity-intent-init.ts --feature <FID> --requirement-file <本次短请求路径>`，按需跑 `prepare-blueprint-design.ts --phase spec` 与唯一 `--freeze-scope`，重读正式绑定再写。
+> 2. **裸原生 CU（含合法无 Story 的 B7）**：直读本次原生绑定原件、`contracts.yaml`/验收与设计来源；需要动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action spec --read-obligations`（按输出中实际「必读原件」读取，不改 usage 计时）。
+> 3. **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（不改 usage 计时）。
+> Facts 1.1：`schema_version: "1.1"` 为字符串；范围持有者、互斥身份（Feature 写 `feature` + `frozen_scope_fingerprint`，run 写 `feature` + `run_id`）与 `established_by` 直接读原生归属或 `--read-obligations` 输出（仅记本阶段 delta；工时按闭合时刻自动结算）。
 
 ## 你在写什么
 
@@ -12,7 +12,7 @@ spec 是这个施工单位的需求规格：补清本单位的行为、边界与
 非 CU 的维护 Feature 在它契约的 `knowledge_facts`。阶段义务卡与当前知识义务列出本单位承接的适用条目与各自的理由、落点；spec 不重判，
 把它们要求的行为与验证责任写进验收。判断站不住（不适用的依据回查不到事实、落点不对）时交设计负责方修订，不在 spec 里改判。
 
-关联 Story 的已定表达（由 `<cu>/cu-requirement.md` 或 `knowledge-task` 给出原件定位与小节摘要，有才有）按定位打开原件读：适用的表达可以复用，与原生设计矛盾时按设计写并报出来，Story 的错交回 Story 作者；在已定表达上补本单位的局部细节是合法细化；共同设计或用户可见承诺要变的，交设计负责方经原生修订，不在本阶段改判。
+关联 Story 的已定表达（由当期短请求或 `knowledge-task` 给出原件定位与小节摘要，有才有）按定位打开原件读：适用的表达可以复用，与原生设计矛盾时按设计写并报出来，Story 的错交回 Story 作者；在已定表达上补本单位的局部细节是合法细化；共同设计或用户可见承诺要变的，交设计负责方经原生修订，不在本阶段改判。
 
 ## 验收怎么承接适用条目
 

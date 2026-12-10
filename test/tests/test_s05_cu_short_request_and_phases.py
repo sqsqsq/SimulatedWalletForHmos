@@ -344,6 +344,12 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             closed_sum = json.loads((unit_dir / "spec" / "reports" / "summary.json").read_text(encoding="utf-8"))
             self.assertEqual("closed", closed_sum.get("closure_status"), closed_sum)
 
+
+class S05StoryToCuCombinedChainTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境缺少 node")
+
     def test_repaired_story_to_cu_combined_chain_ux_probe_typed_and_partial(self) -> None:
         """返修后 Story->CU 组合链：蓝图准入 -> Story 复核登记(含 UX PNG) -> CU 短请求与原生图探测 ->
         observe_target.mjs 正反绑定核验 -> typed-only 与已有 acceptance 缺 spec.md 部分链校验。"""
@@ -539,6 +545,12 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             self.assertEqual(0, p_cu2.returncode, p_cu2.stderr)
             self.assertIn("other-unit/cu-requirement.md", json.loads(p_cu2.stdout)["path"])
             self.assertEqual(0, len(json.loads(p_cu2.stdout)["ux_images"]))
+
+
+class S05MultiCuUxAttributionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境缺少 node")
 
     def test_q2_multi_cu_ux_attribution_omitting_ux_and_explicit_override(self) -> None:
         """R2/Q2：同一蓝图下两个不同 design_refs 的 CU（各自专属 UX + 1 张共享 UX + 1 张 unused UX）：
@@ -802,6 +814,12 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
                                     "--feature", cu2, "--prepare-scope", "--completion-target", "request", "--requested-phases", "spec", "--requested-results", "spec.md",
                                     "--requirement-file", d2_ext["path"]).returncode)
 
+
+class S05ComplexCuPreVerifierTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境缺少 node")
+
     def test_complex_cu_pre_verifier_3072_overflow_and_author_chunking(self) -> None:
         """超 3072 B 复杂 CU：pre_verifier 注入严格 <=3072 B、幂等写全量溢出表；作者义务卡首块 <=4096 B、前 50 行、每行 <=160 字。"""
         with tempfile.TemporaryDirectory(prefix="s05-overflow-") as td:
@@ -867,6 +885,12 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             _, joined2, ptr2 = _run_pv(root, CU, "spec")
             self.assertEqual(ptr1, ptr2)
             self.assertEqual(joined1, joined2)
+
+
+class S05StandaloneBlueprintRevisionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境缺少 node")
 
     def test_closed_standalone_blueprint_revision_preserves_old_short_req_and_revises_scope(self) -> None:
         """R4：standalone spec+plan 经真实 harness/check-receipt/sync-closure 闭合后蓝图升版：
@@ -1121,6 +1145,12 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             self.assertEqual("ok", disp_doc.get("status"), disp_doc)
             self.assertTrue(disp_doc.get("completion_eligible"), disp_doc)
 
+
+class S05W01AndC08IntegrityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境缺少 node")
+
     def test_w01_state_json_detection_and_c08_first_report_integrity(self) -> None:
         """W01 识别 schema:1 state.json 与干净非 Story 需求零泄漏；C08 gate.mjs 阻断同 subject 首报改签。"""
         with tempfile.TemporaryDirectory(prefix="s05-w01-c08-") as td:
@@ -1277,6 +1307,110 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             p2 = _node(root, chk, str(root / GATE), str(root))
             probs2 = json.loads(p2.stdout)
             self.assertTrue(probs2 and "C08" in probs2[0], probs2)
+
+
+class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境缺少 node")
+
+    def test_r1_bare_b7_versioned_binding_r07_attribution_q2_ac_and_q3_author_guidance(self) -> None:
+        """S07 联合复评 R1 + 整版评审 R07/Q2/Q3：
+        1) 裸原生 B7 无 cu-requirement.md 时 --read-obligations/--write-obligations 指出绑定原件而非虚构路径，并防换行断路径；
+        2) 双版本目录下 --read-obligations 认原生绑定路径，不被更高 mtime 的另一版本劫持；
+        3) 共享蓝图存在 AR/story.md 时，显式传入非 Story --requirement-file 不被劫持成 Story 绑定；
+        4) --read-obligations 与 --write-obligations 均完整送达原生 AC description/expected_result 等非空字段；
+        5) 六阶段 author.md 指向 dispatch 返回路径，且 plan/author.md 按 requested_results 区分 Plan-only 与双稿。"""
+        with tempfile.TemporaryDirectory(prefix="s05-r1q2q3-") as td:
+            root = _private_project(Path(td))
+            bp_dir = root / "doc" / "features" / BLUEPRINT
+            unit_dir = bp_dir / "balance-refresh"
+            bp_init_p = bp_dir / "blueprint" / "component-blueprint.yaml"
+            bp_init_d = yaml.safe_load(bp_init_p.read_text(encoding="utf-8"))
+            bp_init_d.setdefault("discovery", {}).setdefault("inputs", {})["knowledge_context"] = design_fixture.knowledge_context(root, ACCESS)
+            bp_init_p.write_text(yaml.safe_dump(bp_init_d, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            _sync_bp_and_cu(root, bp_init_p, unit_dir / "change-unit.yaml")
+
+            # Prepare & freeze bare B7 scope from REQUIREMENT WITHOUT creating <cu>/cu-requirement.md
+            self.assertEqual(0, _ts(
+                root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                "--feature", CU, "--prepare-scope", "--completion-target", "request",
+                "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "contracts.yaml",
+                "--requirement-file", REQUIREMENT,
+            ).returncode)
+            self.assertEqual(0, subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--freeze-scope"],
+                                               cwd=str(root), capture_output=True, timeout=180).returncode)
+            self.assertEqual(0, _ts(
+                root, "scripts/prepare-blueprint-design.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                "--feature", CU, "--phase", "spec",
+            ).returncode)
+            self.assertFalse((unit_dir / "cu-requirement.md").exists())
+            native_ac = yaml.safe_load((unit_dir / "acceptance.yaml").read_text(encoding="utf-8"))["criteria"][0]
+
+            for flag in ("--read-obligations", "--write-obligations"):
+                p = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--action", "spec", flag],
+                                   cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
+                self.assertEqual(0, p.returncode, p.stdout + p.stderr)
+                txt = (root / json.loads(p.stdout)["files"][0]["path"]).read_text(encoding="utf-8") if flag == "--write-obligations" else p.stdout
+                self.assertIn(REQUIREMENT, txt)
+                self.assertNotIn("balance-refresh/cu-requirement.md", txt)
+                self.assertIn("hooks/spec/author.md", txt)
+                self.assertIn(native_ac["description"], txt)
+                self.assertIn(native_ac["expected_result"], txt)
+
+            # Versioned directories: bound <sha_old> must win over newer-mtime <sha_new>
+            root2 = _private_project(Path(td) / "v")
+            bp2_dir = root2 / "doc" / "features" / BLUEPRINT
+            unit2_dir = bp2_dir / "balance-refresh"
+            bp2_p = bp2_dir / "blueprint" / "component-blueprint.yaml"
+            bp2_d = yaml.safe_load(bp2_p.read_text(encoding="utf-8"))
+            bp2_d.setdefault("discovery", {}).setdefault("inputs", {})["knowledge_context"] = design_fixture.knowledge_context(root2, ACCESS)
+            bp2_p.write_text(yaml.safe_dump(bp2_d, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            _sync_bp_and_cu(root2, bp2_p, unit2_dir / "change-unit.yaml")
+            sha_old, sha_new = "a" * 64, "b" * 64
+            old_req_rel = f"doc/features/{BLUEPRINT}/balance-refresh/context/{sha_old}/cu-requirement.md"
+            new_req_rel = f"doc/features/{BLUEPRINT}/balance-refresh/context/{sha_new}/cu-requirement.md"
+            (root2 / old_req_rel).parent.mkdir(parents=True, exist_ok=True)
+            (root2 / old_req_rel).write_text("# Old bound request\n", encoding="utf-8")
+            (root2 / new_req_rel).parent.mkdir(parents=True, exist_ok=True)
+            (root2 / new_req_rel).write_text("# Unbound newer mtime request\n", encoding="utf-8")
+            os.utime(root2 / old_req_rel, (1700000000, 1700000000))
+            os.utime(root2 / new_req_rel, (1800000000, 1800000000))
+            p_prep2 = _ts(
+                root2, "scripts/goal-mode-entry.ts", "--project-root", str(root2), "--framework-root", str(root2 / "framework"),
+                "--feature", CU, "--prepare-scope", "--completion-target", "request",
+                "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "contracts.yaml",
+                "--requirement-file", old_req_rel,
+            )
+            self.assertEqual(0, p_prep2.returncode, p_prep2.stdout + p_prep2.stderr)
+            self.assertEqual(0, subprocess.run(["node", str(root2 / KT), "--project-root", str(root2), "--feature", CU, "--freeze-scope"],
+                                               cwd=str(root2), capture_output=True, timeout=180).returncode)
+            ro_ver = subprocess.run(["node", str(root2 / KT), "--project-root", str(root2), "--feature", CU, "--action", "spec", "--read-obligations"],
+                                    cwd=str(root2), capture_output=True, text=True, encoding="utf-8", timeout=180)
+            self.assertEqual(0, ro_ver.returncode, ro_ver.stdout + ro_ver.stderr)
+            self.assertIn(old_req_rel, ro_ver.stdout)
+            self.assertNotIn(new_req_rel, ro_ver.stdout)
+
+            # R07: explicit non-Story --requirement-file is NOT hijacked even when bpDir/AR/story.md exists
+            (bp_dir / "AR").mkdir(parents=True, exist_ok=True)
+            (bp_dir / "AR" / "story.md").write_text("# Unrelated story in shared blueprint\n", encoding="utf-8")
+            req_non_story = subprocess.run(
+                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--prepare-cu-request",
+                 "--requirement-file", REQUIREMENT, "--ux", ""],
+                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, req_non_story.returncode, req_non_story.stdout + req_non_story.stderr)
+            req_non_story_txt = (root / json.loads(req_non_story.stdout)["path"]).read_text(encoding="utf-8")
+            self.assertIn("story_binding: none", req_non_story_txt)
+            self.assertIn(f"source_origin: {REQUIREMENT}", req_non_story_txt)
+
+            # R1 + Q3 author.md checks
+            for ph in ("spec", "plan", "coding", "review", "ut", "testing"):
+                a_txt = (REPO_ROOT / f"extensions/devops/base/hooks/{ph}/author.md").read_text(encoding="utf-8")
+                self.assertIn("本次返回的短请求路径", a_txt, ph)
+            plan_txt = (REPO_ROOT / "extensions/devops/base/hooks/plan/author.md").read_text(encoding="utf-8")
+            self.assertIn("requested_results", plan_txt)
+            self.assertIn("合法仅请求 Plan", plan_txt)
 
 
 if __name__ == "__main__":

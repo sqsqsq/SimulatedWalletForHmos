@@ -1,10 +1,10 @@
 # plan 阶段 · 扩展要求（写之前读这一页）
 
-> **写前入口（三种作者进入方式，由前台或作者按实际入口读取；无作者自制卡职责）**：
-> 1. **经 Story 前台派发的 CU**：由前台动作 `story-cli dispatch --feature <FID> --phase plan`（或 `knowledge-task.mjs --project-root <根> --feature <FID> --action plan --write-obligations --out <cu>/context/cu-obligations-plan.md`）先备好 `<cu>/cu-requirement.md`（≤3000 B）与 `<cu>/context/cu-obligations-plan.md`（每块 ≤4096 B），作者直接读当期首块与全部续块；重入认当前身份，不把旧卡当有效。若前置 Spec 尚无同源 fresh closure 或原生复用，先走完 Spec 再进 Plan；已冻结直接读正式绑定（缺 `contracts.yaml`/`use-cases.yaml` 时从绑定设计跑 `prepare-blueprint-design.ts --phase plan` 而不重冻），未冻结先完成前置准备与唯一 `--freeze-scope`。
-> 2. **裸原生 CU（含合法无 Story 的 B7）**：不预制也不由作者自写卡，直读本次原生请求或原文、当前 CU 原生验收与契约、设计来源及有效知识；需要动态汇集时调无写入副作用的 `knowledge-task.mjs --project-root <根> --feature <FID> --action plan --read-obligations`，不造 Story 身份，不改 usage 计时。
-> 3. **普通非 CU Feature**：不经 CU 制备或制卡，直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 实际知识正文与义务，不改 usage 计时。
-> Facts 1.1 约束：`schema_version: "1.1"` 为字符串；当前范围持有者、身份字段（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`，两者互斥）与 `established_by`（建基线或承接前驱基线并只记本阶段 delta）直接读原生绑定与归属信息。
+> **写前入口（三种进入方式；作者不自制卡）**：
+> 1. **经 Story 前台派发的 CU**：以 `story-cli dispatch --feature <FID> --phase plan`（或 `knowledge-task.mjs --project-root <根> --feature <FID> --action plan --write-obligations --out <cu>/context/cu-obligations-plan.md`）本次返回的短请求路径（首次或升版 `cu-requirement.md`，≤3000 B）与 `<cu>/context/cu-obligations-plan.md`（每块 ≤4096 B，含首块及全部续块）为当期入口。按当前 owner 的 `requested_results` / `required_outputs` 分流：仅当获准含 `spec.md` 双稿且尚无同源 fresh Spec 闭合或原生复用时先走 Spec；合法仅请求 Plan 时直接使用原生已解析的 typed 验收与设计输入，不强补 `spec.md`。已冻结直接读正式绑定（缺 `contracts.yaml`/`use-cases.yaml` 时从绑定设计跑 `prepare-blueprint-design.ts --phase plan` 而不重冻），未冻结先完成准备与唯一 `--freeze-scope`。
+> 2. **裸原生 CU（含合法无 Story 的 B7）**：直读本次原生绑定原件、当前 CU 原生验收与契约及设计来源；需动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action plan --read-obligations`（按实际「必读原件」读取，不改 usage 计时）。
+> 3. **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（不改 usage 计时）。
+> Facts 1.1：`schema_version: "1.1"` 为字符串；互斥身份（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`）与 `established_by`（建基线或仅记本阶段 delta）直接读原生归属。
 
 设计里的知识判断（CU 蓝图的适用性事实与设计对象上的角色；非 CU 维护 Feature 契约里的 `knowledge_facts`）由你落到契约实体上。
 非 CU 维护 Feature 的契约同时记这一轮的知识输入身份：把当前生效的 `knowledge_context` 原样写在契约顶层。
@@ -14,7 +14,7 @@
 
 | 来源 | 拿什么 |
 |---|---|
-| 阶段义务与知识索引 | CU 读 `<cu>/cu-requirement.md` 与 `<cu>/context/cu-obligations-plan.md`（或裸原生 CU 调 `--read-obligations` / 原生绑定）中的关联 Story 摘要（有才有）、本单位承接的适用规约与选中模式角色、AC 摘要，再按知识定位打开命中原件读原文；非 CU 读 `knowledge_facts` 与已送达知识正文及缺口 |
+| 阶段义务与当期短请求 | CU 读 `<cu>/context/cu-obligations-plan.md` 中所列的**当期短请求原件路径**与义务项（或裸原生 `--read-obligations` / 原生绑定）、关联 Story 摘要（有才有）、本单位承接规约与模式角色、完整 AC 条目，再按知识定位读命中原件；非 CU 读 `knowledge_facts` 与已送达知识正文 |
 | 本施工单位的验收依据（原生 binding 或 resolved acceptance） | 按当前原生绑定读：仅当原生绑定为物理产物时读该绑定文件；原生派生时直接读原生 resolved acceptance / 义务摘要里的 AC 条目与绑定来源，磁盘残留旧文件不得取代当前 binding，**不虚构本地 `acceptance.yaml`** |
 | 蓝图里本单位承担的设计对象与 `story_details` | 专项设计与精确明细（配置、埋点、数据策略）——落到承担它的方法与实体上；埋点明细（`kind: event`）在 plan.md「宿主扩展（可选）」的「埋点」小节用一张逐点表落实：表头维持独立的「统计点」「责任方法」两列，每个统计点每种结果一行，责任方法写契约里的「接口 class.方法 name」，其余列按激活的上报知识写出何时算一次（含尝试去重与迟到/跨日口径）、允许上报的隐私字段白名单（脱敏展示字段须独立核准，超出白名单不得上报）、上报失败隔离（抛错/超时/重投不改业务返回与用户态）、登记负责方、验证责任与有效验收编号（可引原生 resolved acceptance，缺失或无效回蓝图/Spec 补）；这一次没有 plan.md 时，上述内容写进承担它的方法 `description` 与有效验收条目。事件编号、登记文件与一次结算由本单位按上报知识定，工程里还没有登记文件就新建；只有编号须由他方分配而拿不到时，写明受影响的统计点并交设计负责方 |
 

@@ -1102,6 +1102,45 @@ const features = new Map();
 /** 原生按阶段组装的规格里，扩展消费的那几份：契约、验收与用例（没有的为 null）。 */
 const specOf = spec => ({ contracts: spec.contracts ?? null, acceptance: spec.acceptance ?? null, useCases: spec.useCases ?? null });
 
+function boundRequirementPath(native, feature, resolvedScope, runId, featuresDir, supplied) {
+  const { resolveDependencyPath, inferLegacyProjectRoot, validateProjectRelativePath } = native.module('scripts/utils/project-relative-path.ts');
+  const asRel = (file, legacyRoot = null) => {
+    try {
+      const abs = legacyRoot ? resolveDependencyPath(native.root, file, legacyRoot) : path.resolve(native.root, file);
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
+      return rel(native.root, abs);
+    } catch { return null; }
+  };
+  if (supplied?.requirementFile) {
+    const r = asRel(supplied.requirementFile);
+    if (r) return r;
+  }
+  const fromBinding = (binding) => {
+    if (!binding || !Array.isArray(binding.dependencies)) return null;
+    const legacyRoot = inferLegacyProjectRoot(native.root, binding);
+    const hits = binding.dependencies.map(d => (d?.path ? asRel(d.path, legacyRoot) : null)).filter(Boolean);
+    return hits.length === 1 ? hits[0] : null;
+  };
+  const fromScope = fromBinding(resolvedScope?.scope?.request?.requirement_basis);
+  if (fromScope) return fromScope;
+  if (runId) {
+    try {
+      const { loadGoalManifestFromRun } = native.module('scripts/utils/goal-manifest.ts');
+      const m = loadGoalManifestFromRun(native.root, runId, { feature, featuresDir });
+      const hits = (Array.isArray(m?.requirement_source_files) ? m.requirement_source_files : [])
+        .map(f => asRel(validateProjectRelativePath(native.root, String(f), 'requirement_source_files'))).filter(Boolean);
+      if (hits.length === 1) return hits[0];
+    } catch {}
+  } else {
+    try {
+      const { featureRequirementBinding } = native.module('scripts/utils/feature-track.ts');
+      const r = fromBinding(featureRequirementBinding(native.root, feature));
+      if (r) return r;
+    } catch {}
+  }
+  return null;
+}
+
 function resolveFeature(projectRoot, feature, phase, supplied) {
   const native = loadNative(projectRoot);
   const identity = native.module('scripts/utils/feature-identity.js');
@@ -1120,7 +1159,7 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     status: 'ok', identity: { feature, ...kind }, feature_path: rel(native.root, featurePath), phase,
     blueprint_ref: null, blueprint_path: null, design_refs: [], scope: 'not_frozen', assurance: null,
     phase_chain: null, requested_results: null, scope_owner: null, run_id: null, frozen_scope_fingerprint: null, facts_context: null,
-    inputs: {}, issues: [], required_outputs: null, required_outputs_reason: '执行范围未冻结，本阶段输出要求未取得',
+    requirement_path: null, inputs: {}, issues: [], required_outputs: null, required_outputs_reason: '执行范围未冻结，本阶段输出要求未取得',
   };
   if (!fs.existsSync(featurePath)) {
     return { ...out, status: 'missing', required_outputs_reason: `未取得：Feature 目录不存在（${out.feature_path}）`,
@@ -1150,6 +1189,7 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     const { resolveEffectiveScopeSource } = native.module('scripts/utils/goal-run-creation.ts');
     const { SpecLoader } = native.module('scripts/utils/spec-loader.ts');
     const resolvedScope = resolveEffectiveScopeSource(native.root, feature, goalRunId);
+    out.requirement_path = boundRequirementPath(native, feature, resolvedScope, goalRunId, featuresDir, supplied);
     if (!resolvedScope) {
       // 范围未冻结：不选本阶段输入，只核本地已有文件的形状——坏形状不能等到冻结后才报
       const local = new SpecLoader(native.root, undefined, undefined, native.frameworkRoot).loadFeatureSpec(feature);
