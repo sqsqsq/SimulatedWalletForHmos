@@ -1907,11 +1907,13 @@ class CuFormalKnowledgeS14Contracts(CuFormalKnowledgeDeliveryAndR2Contrasts):
             "evidence_refs": ["view:logical/node:wallet-balance"],
             "body": "定义：刷新成功率。\n\n| 统计点 | 触发 |\n|---|---|\n| 首页余额刷新 | 返回首页 |\n",
         }]))
-        # R5：从 S05 阶段作者页 plan/author.md 提取 --write-obligations --out 命令模板并执行，核篇别与上限
+        # F1：spec/plan author.md 单点走 story-cli dispatch，退场「--write-obligations 可替代 dispatch」说明；
+        # 但 knowledge-task.mjs --write-obligations 作为内部生成器本身仍保持正常输出与上限校验
         facets_loc = "doc/extensions/devops/knowledge/facts/custom-eng-facts.md"
+        spec_author_txt = (self.root / "doc/extensions/devops/base/hooks/spec/author.md").read_text(encoding="utf-8")
         plan_author_txt = (self.root / "doc/extensions/devops/base/hooks/plan/author.md").read_text(encoding="utf-8")
-        m_ob = re.search(r"knowledge-task\.mjs [^\n`]+--action plan --write-obligations --out <cu>/context/cu-obligations-plan\.md", plan_author_txt)
-        self.assertIsNotNone(m_ob, "plan/author.md 缺少可执行 --write-obligations --out 命令")
+        self.assertNotIn("--write-obligations", spec_author_txt)
+        self.assertNotIn("--write-obligations", plan_author_txt)
         ob_rel = f"doc/features/{BLUEPRINT}/balance-refresh/plan/materialized-obligations.md"
         ob_proc = subprocess.run(
             ["node", str(self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),

@@ -425,9 +425,9 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             c_prj, _, r_prj = _cli(root, "project", "--feature", BLUEPRINT)
             self.assertEqual(0, c_prj, r_prj)
 
-            # Unregistered Story MUST block --prepare-cu-request
+            # Unregistered Story MUST block --prepare-cu-request when explicitly targeting Story
             p_unreg = subprocess.run(
-                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--prepare-cu-request"],
+                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-cu-request"],
                 cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertNotEqual(0, p_unreg.returncode)
@@ -472,7 +472,7 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
 
             # Now --prepare-cu-request binds real blueprint rev/SHA + registered story_sha256 + real UX image
             p_cu = subprocess.run(
-                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--prepare-cu-request"],
+                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-cu-request"],
                 cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertEqual(0, p_cu.returncode, p_cu.stdout + p_cu.stderr)
@@ -1404,10 +1404,33 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertIn("story_binding: none", req_non_story_txt)
             self.assertIn(f"source_origin: {REQUIREMENT}", req_non_story_txt)
 
-            # R1 + Q3 author.md checks
+            # F1: frozen Spec/Plan CU with native bound REQUIREMENT + unrelated unregistered bpDir/AR/story.md
+            # 1) Default `story-cli dispatch --feature <cuFID> --phase spec` (NO extra --requirement-file) MUST succeed with story_binding: none;
+            # 2) Explicit `--story-feature <bp>` against that unregistered Story MUST reject (exit=1);
+            # 3) `spec/plan author.md` MUST NOT offer --write-obligations as an alternative dispatch entry.
+            cli_abs = root / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+            disp_default = subprocess.run(
+                ["node", str(cli_abs), "dispatch", "--feature", CU, "--phase", "spec", "--project-root", str(root), "--ux", "", "--json"],
+                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, disp_default.returncode, disp_default.stdout + disp_default.stderr)
+            disp_payload = json.loads(disp_default.stdout)
+            disp_req_txt = (root / disp_payload["cu_requirement"]["path"]).read_text(encoding="utf-8")
+            self.assertIn("story_binding: none", disp_req_txt)
+            self.assertIn(f"source_origin: {REQUIREMENT}", disp_req_txt)
+
+            disp_explicit_story = subprocess.run(
+                ["node", str(cli_abs), "dispatch", "--feature", CU, "--phase", "spec", "--story-feature", BLUEPRINT, "--project-root", str(root), "--ux", "", "--json"],
+                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(1, disp_explicit_story.returncode, disp_explicit_story.stdout + disp_explicit_story.stderr)
+
+            # R1 + Q3 + F1 author.md checks
             for ph in ("spec", "plan", "coding", "review", "ut", "testing"):
                 a_txt = (REPO_ROOT / f"extensions/devops/base/hooks/{ph}/author.md").read_text(encoding="utf-8")
                 self.assertIn("本次返回的短请求路径", a_txt, ph)
+                if ph in ("spec", "plan"):
+                    self.assertNotIn("--write-obligations", a_txt, ph)
             plan_txt = (REPO_ROOT / "extensions/devops/base/hooks/plan/author.md").read_text(encoding="utf-8")
             self.assertIn("requested_results", plan_txt)
             self.assertIn("合法仅请求 Plan", plan_txt)

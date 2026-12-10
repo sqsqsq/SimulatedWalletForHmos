@@ -778,27 +778,48 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   const bpRev = bp.revision;
   const bpSha = bpRead.artifactSha256 ?? unit.component_blueprint_ref?.artifact_sha256 ?? '';
 
-  // R1/R07 Story binding: explicit --story-feature or AR/story.md wins; explicit non-Story --requirement-file is not hijacked by shared bpDir/AR/story.md
+  // F1/R07 Story 归属：只认显式 --story-feature / Story 型 --requirement-file / 原生已绑定来源，严禁凭共享蓝图目录存在 AR/story.md 猜归属
+  const fResolved = readFeature(n.root, feature, opts.phase || unit.phases?.[0] || 'plan');
+  const nativeBoundRel = fResolved?.requirement_path ?? null;
+  const parseStoryFromReqDoc = (absFile) => {
+    try {
+      const txt = fs.readFileSync(absFile, 'utf8');
+      if (!/^- story_binding:\s*registered\s*$/m.test(txt)) return null;
+      const m = /^- story_path:\s*(.+)$/m.exec(txt);
+      if (!m) return null;
+      const sAbs = path.resolve(n.root, m[1].trim());
+      if (path.basename(sAbs) !== 'story.md' || path.basename(path.dirname(sAbs)) !== 'AR') return null;
+      const sDir = path.dirname(path.dirname(sAbs));
+      const sId = path.relative(path.join(n.root, ...featuresDir.split('/')), sDir).replace(/\\/g, '/');
+      return sId && !sId.startsWith('..') ? { dir: sDir, id: sId } : null;
+    } catch { return null; }
+  };
+  const isStoryMd = abs => Boolean(abs && path.basename(abs) === 'story.md' && path.basename(path.dirname(abs)) === 'AR');
   const reqFileAbs = opts.requirementFile ? path.resolve(n.root, opts.requirementFile) : null;
-  const reqLooksLikeStory = Boolean(reqFileAbs && path.basename(reqFileAbs) === 'story.md' && path.basename(path.dirname(reqFileAbs)) === 'AR');
   let storyFeatureDir = null;
   let storyFeatureId = null;
   if (opts.storyFeature) {
     storyFeatureId = opts.storyFeature;
     storyFeatureDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(opts.storyFeature)).split('/'));
   } else if (reqFileAbs) {
-    if (reqLooksLikeStory) {
+    if (isStoryMd(reqFileAbs)) {
       storyFeatureDir = path.dirname(path.dirname(reqFileAbs));
       storyFeatureId = path.relative(path.join(n.root, ...featuresDir.split('/')), storyFeatureDir).replace(/\\/g, '/');
     }
-  } else if (fs.existsSync(path.join(bpDir, 'AR', 'story.md')) || fs.existsSync(path.join(bpDir, 'AR', 'story-src', 'state.json'))) {
-    storyFeatureDir = bpDir;
-    storyFeatureId = kind.blueprintId;
+  } else if (!opts.requirement && nativeBoundRel) {
+    const boundAbs = path.resolve(n.root, nativeBoundRel);
+    if (isStoryMd(boundAbs)) {
+      storyFeatureDir = path.dirname(path.dirname(boundAbs));
+      storyFeatureId = path.relative(path.join(n.root, ...featuresDir.split('/')), storyFeatureDir).replace(/\\/g, '/');
+    } else {
+      const fromDoc = parseStoryFromReqDoc(boundAbs);
+      if (fromDoc) { storyFeatureDir = fromDoc.dir; storyFeatureId = fromDoc.id; }
+    }
   }
   const storyAbs = storyFeatureDir ? path.join(storyFeatureDir, 'AR', 'story.md') : null;
   const stateAbs = storyFeatureDir ? path.join(storyFeatureDir, 'AR', 'story-src', 'state.json') : null;
   let storyLines = [];
-  if (storyFeatureDir && (fs.existsSync(storyAbs) || fs.existsSync(stateAbs))) {
+  if (storyFeatureDir) {
     const stLoad = loadStateForFeature({ feature: storyFeatureId, featureRoot: storyFeatureDir, statePath: stateAbs, legacyFlowPath: path.join(storyFeatureDir, 'AR', 'story-src', 'story-flow.json'), stateRel: relDisplay(n.root, stateAbs), legacyFlowRel: relDisplay(n.root, path.join(storyFeatureDir, 'AR', 'story-src', 'story-flow.json')) });
     if (!stLoad.ok || !stLoad.exists) {
       stop(`CU ${feature}`, stLoad.error?.observed || `关联 Story ${storyFeatureId} 状态不可读或尚未初始化`, '先完成 Story S4 审查与 publish --register');
@@ -825,7 +846,7 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     if (reqFileRel && !fs.existsSync(path.resolve(n.root, reqFileRel))) {
       stop(`CU ${feature}`, `指定的无 Story 原件不存在：${reqFileRel}`, '传入真实存在的原件路径');
     }
-    const origin = reqFileRel || (bpRead.source_index?.sources?.[0]?.path) || (opts.requirement ? 'inline-user-request' : null);
+    const origin = reqFileRel || nativeBoundRel || (bpRead.source_index?.sources?.[0]?.path) || (opts.requirement ? 'inline-user-request' : null);
     if (!origin) stop(`CU ${feature}`, '无 Story 的合法本地 CU 缺少需求原件或用户原话来源', '通过 --requirement-file 或 --requirement 提供真实来源');
     storyLines = ['- story_binding: none', `- source_origin: ${origin}`];
   }

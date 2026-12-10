@@ -1436,7 +1436,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         root, fw, unit, cu_path, new_bp = self._setup_registered_story_project()
         access = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
         kt = root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
-        p_req = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--prepare-cu-request"],
+        p_req = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-cu-request"],
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
         self.assertEqual(0, p_req.returncode, p_req.stdout + p_req.stderr)
         cu_req_rel = json.loads(p_req.stdout)["path"]
@@ -1650,7 +1650,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         在 spec.md 路径仍要求物理 acceptance.yaml（acceptance_yaml_present=FAIL）——保留原生拒绝作为固定 Maison 边界。"""
         root, fw, unit, _cu_path, new_bp = self._setup_registered_story_project()
         kt = root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
-        p_req = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--prepare-cu-request"],
+        p_req = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-cu-request"],
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
         self.assertEqual(0, p_req.returncode, p_req.stdout + p_req.stderr)
         cu_req_rel = json.loads(p_req.stdout)["path"]

@@ -390,6 +390,7 @@ async function main() {
       }
       const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
       const cuReq = prepareCuRequirement(projectRoot, feature, {
+        phase,
         uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
         adapter: values.get('--adapter'),
         fidelity: values.get('--fidelity'),
