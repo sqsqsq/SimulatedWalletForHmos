@@ -218,7 +218,7 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
             rec = {
                 "case": "c1", "feature": "AR-1", "workspace": str(ws), "run_id": "r1",
                 "status": rmc.WAITING_STATUS, "current_phase": "story", "highest_phase_reached": "story",
-                "last_awaiting": {"turn": 1, "kind": "story_gate", "prompt": "我正在继续整理正文内容。", "prompt_complete": True},
+                "last_awaiting": {"turn": 1, "kind": "story_gate", "prompt": "", "no_question": True, "prompt_complete": True},
                 "story_cli_status": {"ok": True, "available": True, "outcome": "action", "next": "project"},
             }
             suite = {"suite_id": "s-stall", "bundle_root": str(bundle), "case_states": {"c1": rec}, "events": []}
@@ -265,6 +265,47 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
             rec["last_awaiting"] = {"turn": 6, "kind": "story_gate", "prompt": "日限额取 200 还是 300？", "prompt_complete": True}
             self.assertFalse(rmc._handle_bounded_stall(rec, suite, rec["story_cli_status"]))
             self.assertFalse(rec["stalled_no_question"])
+
+    def test_r3_non_empty_stop_turn_prompts_reach_observer_without_keyword_filter(self) -> None:
+        """S07 R3：取消关键词/标点过滤后，所有非空公开停轮话术（除非显式 no_question=True）一律原样送观察者，不截成中性催办。"""
+        with tempfile.TemporaryDirectory(prefix="s07-r3-obs-") as td:
+            bundle = Path(td)
+            for idx, prompt in enumerate((
+                "请确认本单使用哪个限额？",
+                "本单的单笔限额取哪个值，烦请明确。",
+                "正文已写，继续整理。",
+            ), start=1):
+                rec = {
+                    "case": f"c{idx}", "feature": "AR-1", "run_id": "r1",
+                    "status": rmc.WAITING_STATUS, "current_phase": "story",
+                    "last_awaiting": {"turn": idx, "kind": "story_gate", "prompt": prompt, "prompt_complete": True},
+                    "story_cli_status": {"ok": True, "available": True, "outcome": "action", "next": "project"},
+                }
+                suite = {"suite_id": f"s-r3-{idx}", "bundle_root": str(bundle), "case_states": {f"c{idx}": rec}, "events": []}
+                with mock.patch.object(rmc, "invoke_case", side_effect=AssertionError("非空停轮提示不得截流发中性催办")):
+                    self.assertFalse(rmc._handle_bounded_stall(rec, suite, rec["story_cli_status"]), prompt)
+                self.assertEqual("nl", rmc._question_classification(rec, rec["story_cli_status"]))
+                rmc.request_host_reply(rec, suite)
+                self.assertEqual("adaptive_reply_required", rec["interaction_state"])
+                self.assertEqual(prompt, rec["last_adaptive_request"]["model_prompt"])
+                self.assertEqual(prompt, rec["last_adaptive_request"]["question"])
+
+            # 仅显式 no_question=True 或空 prompt 时进入有界中性续行
+            for label, awaiting in (
+                ("explicit_no_question", {"turn": 9, "kind": "story_gate", "prompt": "状态检查提示", "no_question": True, "prompt_complete": True}),
+                ("empty_prompt", {"turn": 10, "kind": "story_gate", "prompt": "", "prompt_complete": True}),
+            ):
+                rec_n = {
+                    "case": label, "feature": "AR-1", "run_id": "r1",
+                    "status": rmc.WAITING_STATUS, "current_phase": "story",
+                    "last_awaiting": awaiting,
+                    "story_cli_status": {"ok": True, "available": True, "outcome": "action", "next": "project"},
+                }
+                suite_n = {"suite_id": f"s-{label}", "bundle_root": str(bundle), "case_states": {label: rec_n}, "events": []}
+                with mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")) as m_inv:
+                    self.assertTrue(rmc._handle_bounded_stall(rec_n, suite_n, rec_n["story_cli_status"]), label)
+                self.assertEqual(1, m_inv.call_count)
+                self.assertEqual("neutral_sent", rec_n["last_reply_status"])
 
 
 class S07CheckpointAuthorizationAndSessionResumeTests(unittest.TestCase):

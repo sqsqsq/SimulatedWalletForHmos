@@ -3076,9 +3076,6 @@ def start_one(case: dict[str, Any], suite: dict[str, Any]) -> None:
 
 
 NEUTRAL_CONTINUATION_TEXT = "继续按当前已授权任务推进，不要扩大范围；只有遇到需要我拍板的真实业务问题时再停下来问。"
-_QUESTION_HINT_RE = re.compile(
-    r"([?？]|请确认|请选择|是否|能否|需要确认|请问|请决策|请给出|请说明|请拍板|(?:^|\n)\s*(?:[1-9]\.|[A-D]\.|选项))"
-)
 _VOLATILE_TIME_KEYS = frozenset({
     "inputs_at", "opened_at", "closed_at", "restored_at", "created_at", "updated_at",
     "registered_at", "fetchedAt", "at", "timestamp",
@@ -3219,7 +3216,7 @@ def _business_progress_digest(record: dict[str, Any]) -> str:
 
 
 def _question_classification(record: dict[str, Any], probe: dict[str, Any] | None) -> str:
-    """区分结构化真问 / 自然语言真问 / 无问无阻塞（可中性催办）/ 无法核真问(unknown)。"""
+    """区分结构化真问 / 公开非空停轮提示（交观察者判断）/ 明确无问（可中性催办）/ 无法核真问(unknown)。"""
     q_id, q_basis = _structured_question_from_probe(probe)
     awaiting = record.get("last_awaiting") or {}
     if awaiting.get("prompt_complete") is False:
@@ -3227,15 +3224,10 @@ def _question_classification(record: dict[str, Any], probe: dict[str, Any] | Non
     prompt = str(awaiting.get("prompt") or awaiting.get("message") or "").strip()
     if q_id and q_basis:
         return "structured" if (prompt or not awaiting.get("no_question")) else "no_question"
-    if awaiting.get("no_question") is True:
+    if awaiting.get("no_question") is True or not prompt:
         return "no_question"
-    if isinstance(probe, dict) and probe.get("ok") and probe.get("outcome") != "wait":
-        if not prompt or not _QUESTION_HINT_RE.search(prompt):
-            return "no_question"
     if isinstance(probe, dict) and probe.get("available") and not probe.get("ok"):
-        if not prompt or _QUESTION_HINT_RE.search(prompt):
-            return "nl" if _QUESTION_HINT_RE.search(prompt) else "unknown"
-        return "unknown"
+        return "nl" if prompt else "unknown"
     return "nl"
 
 
@@ -3734,7 +3726,9 @@ def poll_suite(suite: dict[str, Any], wait_sec: int, max_chars: int,
                 if old_q and old_b and isinstance(probe, dict) and probe.get("ok"):
                     new_q, new_b = _structured_question_from_probe(probe)
                     if probe.get("outcome") != "wait":
-                        if not _QUESTION_HINT_RE.search(str((record.get("last_awaiting") or {}).get("prompt") or "")):
+                        awaiting_now = record.get("last_awaiting") or {}
+                        prompt_now = str(awaiting_now.get("prompt") or awaiting_now.get("message") or "").strip()
+                        if awaiting_now.get("no_question") is True or not prompt_now:
                             _clear_stale_awaiting(record)
                         else:
                             record["last_adaptive_request"] = None
