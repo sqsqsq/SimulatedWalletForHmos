@@ -174,12 +174,12 @@ rules:
       - "extensions/devops/base/skills/story/scripts/core/materials.mjs"
       - "extensions/devops/base/skills/story/scripts/core/gates.mjs"
       - "extensions/devops/base/skills/story/scripts/core/docx-svg.py"
+      - "extensions/devops/base/skills/story/scripts/core/materials.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/next-driver.mjs"
       - "extensions/devops/base/skills/story/scripts/core/review.mjs"
       - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
-      - "extensions/devops/base/skills/story/scripts/core/flow/"
-      - "extensions/devops/base/skills/story/scripts/core/materials/"
-      - "extensions/devops/base/skills/story/scripts/core/story_flow.py"
-      - "extensions/devops/base/skills/story/scripts/core/import_sources.py"
+      - "extensions/devops/base/skills/story/scripts/core/update.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/usage.mjs"
       - "extensions/devops/base/skills/story/phases/meeting-read.md"
       - "extensions/devops/base/skills/story/phases/update.md"
       - "extensions/devops/base/skills/story/reference/phase-closure.md"
@@ -189,15 +189,12 @@ rules:
       - test_s01_cli_and_adaptation.py
       - test_s02_materials_and_blueprint.py
       - test_s04_review_and_publish.py
+      - test_s06_update_and_usage.py
       - test_material_rounds.py
       - test_material_delivery.py
       - test_meeting_material.py
-      - test_flow_contract_signs.py
-      - test_flow_module_layout.py
-      - test_flow_status_client.py
       - test_scope_and_merges.py
       - test_story_inputs.py
-      - test_story_update.py
       - test_update_checkpoints.py
       - test_update_dispatch.py
       - test_requirement_source.py
@@ -208,8 +205,7 @@ rules:
   - id: story-writing-and-review
     description: "Story 成文、骨架、图文/SVG、独立读者任务与交付门"
     paths:
-      - "extensions/devops/base/skills/story/scripts/core/story/"
-      - "extensions/devops/base/skills/story/scripts/core/story-build.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
       - "extensions/devops/base/skills/story/scripts/core/figures.mjs"
       - "extensions/devops/base/skills/story/scripts/core/story-doc.mjs"
       - "extensions/devops/base/skills/story/scripts/core/story-check.mjs"
@@ -223,7 +219,6 @@ rules:
     tests:
       - test_s03_story_and_svg.py
       - test_s04_review_and_publish.py
-      - test_story_build.py
       - test_writing_flow.py
       - test_figure_view.py
       - test_image_registration.py
@@ -236,10 +231,11 @@ rules:
   - id: usage-and-stats
     description: "使用记录采集与 /story stats 统计"
     paths:
-      - "extensions/devops/base/hooks/shared/usage.mjs"
-      - "extensions/devops/base/skills/story/scripts/core/usage.py"
+      - "extensions/devops/base/skills/story/scripts/core/usage.mjs"
+      - "extensions/devops/base/skills/story/contracts/usage.json"
       - "extensions/devops/base/skills/story-stats/"
     tests:
+      - test_s06_update_and_usage.py
       - test_usage.py
       - test_usage_entries.py
       - test_usage_stats.py

@@ -1652,47 +1652,30 @@ def b01_probe_no_discrimination(root: Path, ctx: Ctx) -> Outcome:
     return Outcome(True, f"两个探针都放行（扫 {out['absent']['scanned']} 个文件）")
 
 def _story_build_in(root: Path, extra_verdict: str | None, feature: str = "REQ-DEMO") -> tuple[int, str]:
-    build = _ext_file(root, "skills/story/scripts/core/story-build.mjs")
-    if build is None:
-        build = executor_base() / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
-
-    # 先让材料清单就位：图片身份与材料清单集合这两条判据都问它，没有清单它们只会
-    # 说「未执行」——而夹具自检要的是**判据真的跑过**，跳过等于放过。
-    flow = _ext_file(root, "skills/story/scripts/core/story_flow.py")
-    if flow is None:
-        flow = executor_base() / "skills" / "story" / "scripts" / "core" / "story_flow.py"
-    subprocess.run(
-        [sys.executable, str(flow), "round", "--feature", feature,
-         "--project-root", str(root)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-    # 成文按已准入的蓝图写：夹具里没有同根蓝图的，用真实流程命令走完关卡、放一份准入蓝图，附录按它重投
+    cli = _ext_file(root, "skills/story/scripts/core/story-cli.mjs") or (
+        executor_base() / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
+    )
     access = _ext_file(root, "hooks/shared/framework-access.mjs") or executor_base() / "hooks" / "shared" / "framework-access.mjs"
     story_src = root / "doc" / "features" / feature / "AR" / "story-src"
-    if not (story_src / "story-flow.json").is_file() or not (story_src.parents[1] / "blueprint" / "component-blueprint.yaml").is_file():
-        (story_src / "story-flow.json").unlink(missing_ok=True)
-        # 夹具可以写明设计里就是哪几条知识适用性判断（`_design.json`，不补判）；没写就每一域判定不涉及
+
+    def run(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["node", str(cli), *args, "--feature", feature, "--project-root", str(root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+
+    if not (story_src / "state.json").is_file() or not (story_src.parents[1] / "blueprint" / "component-blueprint.yaml").is_file():
+        (story_src / "state.json").unlink(missing_ok=True)
         judged = root / "_design.json"
         judgements = None if not judged.is_file() else [
             design_fixture.pattern_judgement(d["file"], d["outcome"], d["rationale"])
             if "file" in d else design_fixture.rule_judgement(d["unit"], d["outcome"], d["rationale"])
             for d in json.loads(judged.read_text(encoding="utf-8"))["knowledge_judgements"]]
-        design_fixture.prepare_designed(root, feature, flow_script=flow, build_script=build, access=access,
+        design_fixture.prepare_designed(root, feature, cli_script=cli, access=access,
                                         judgements=judgements,
                                         design={"exact": True} if judgements is not None else None,
                                         project_must_pass=False)
-
-    def run(cmd: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["node", str(build), cmd, "--feature", feature, "--project-root", str(root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-
-    # 写作设计：S 夹具判的是正文形态，不是设计——缺了就放底样那份最小设计，
-    # 让 check 走到被测的那一条，而不是先停在「写作设计不在」。
-    plan = story_src / "story-template.md"
-    if not plan.exists():
-        shutil.copy2(FORM_BASE / "doc" / "features" / "REQ-DEMO" / "AR" / "story-src"
-                     / "story-template.md", plan)
-
+    else:
+        run("import")
     r = run("check")
     return r.returncode, ((r.stderr or "") + (r.stdout or "")).strip()
 
@@ -1829,7 +1812,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [core, hooks, root, feature, op, a, b] = process.argv.slice(1);
 const mod = async (base, rel) => import(pathToFileURL(path.join(base, rel)).href);
-const { requirementContext } = await mod(core, 'story/context.mjs');
+const { requirementContext } = await mod(core, 'next-driver.mjs');
 const { storySections, parseChapter, chapterStructureProblems, appendixStructureProblems } = await mod(core, 'story-doc.mjs');
 const { storyCheck } = await mod(core, 'story-check.mjs');
 const { chapterImageProblems, imageProblems } = await mod(core, 'figures.mjs');

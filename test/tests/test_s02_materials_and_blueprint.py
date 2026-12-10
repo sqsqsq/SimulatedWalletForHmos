@@ -35,9 +35,8 @@ CLI = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mj
 DOCX_SVG = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "docx-svg.py"
 KA_SCHEMA = DEV_EXT / "base" / "skills" / "story" / "contracts" / "knowledge-application.schema.json"
 ACCESS = DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs"
-SOURCES_MJS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story" / "sources.mjs"
-CONTEXT_MJS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story" / "context.mjs"
-STORY_FLOW = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story_flow.py"
+SOURCES_MJS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "materials.mjs"
+CONTEXT_MJS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "next-driver.mjs"
 
 PNG_1X1 = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"

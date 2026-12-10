@@ -534,15 +534,17 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
         不用完整 run：取正式任务即开始，原生闭环后收尾即结算。需求节点不出这一阶段的行。"""
         self.use("freeze")
         core = self.root / "doc/extensions/devops/base/skills/story/scripts/core"
-        usage = lambda *a: subprocess.run([sys.executable, str(core / "usage.py"), "--project-root", str(self.root), *a],  # noqa: E731
+        usage = lambda *a: subprocess.run(["node", str(core / "usage.mjs"), "--project-root", str(self.root), *a],  # noqa: E731
                                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         begun = usage("--feature", BLUEPRINT, "--begin", "--step", "story")
         self.assertEqual(0, begun.returncode, begun.stdout + begun.stderr)
         self.assertEqual(0, self.task("spec").returncode)
-        locate = ("import sys; sys.path.insert(0, sys.argv[1]); from flow import native, phase_facts; "
-                  "p = native.feature_paths(sys.argv[2], sys.argv[3], phase_facts.PHASES); "
-                  "print(p['dir']); print(p['reports']['spec'])")
-        where = subprocess.run([sys.executable, "-c", locate, str(core), str(self.root), CU],
+        locate = ("import { pathToFileURL } from 'node:url';"
+                  "const fa = await import(pathToFileURL(process.argv[2]).href);"
+                  "console.log(fa.featureDir(process.argv[3], process.argv[4]));"
+                  "console.log(fa.phaseReportsDir(process.argv[3], process.argv[4], 'spec').dir);")
+        fa_mjs = self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
+        where = subprocess.run(["node", "--input-type=module", "-e", locate, "runner", str(fa_mjs), str(self.root), CU],
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, where.returncode, where.stderr)
         unit_dir, reports = (Path(line) for line in where.stdout.splitlines()[-2:])
@@ -1035,7 +1037,7 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
 
     def setUp(self) -> None:
         req = self.root / "doc" / "features" / self.FEATURE / "AR"
-        self.flow_file = req / "story-src" / "story-flow.json"
+        self.flow_file = req / "story-src" / "state.json"
         self.story_file = req / "story.md"
         self.saved = {p: p.read_bytes() for p in (self.flow_file, self.story_file)}
         self.addCleanup(self.restore)
@@ -1054,12 +1056,11 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
             shutil.rmtree(self.unit_dir / name, ignore_errors=True)
 
     def register(self) -> None:
-        """与 `story_flow.py story` 登记同形：当前的成文依据与登记文件指纹。"""
+        """与 `story-cli publish --register` 登记同形：写入 `state.json.story` 成文依据与登记指纹。"""
         import design_kit  # noqa: PLC0415
-        flow = json.loads(self.flow_file.read_text(encoding="utf-8"))
-        flow["status"] = "story_written"
-        flow["story_basis"] = design_kit.registered_basis(self.root, self.FEATURE)
-        self.flow_file.write_text(json.dumps(flow, ensure_ascii=False), encoding="utf-8")
+        state = json.loads(self.flow_file.read_text(encoding="utf-8"))
+        state["story"] = design_kit.registered_basis(self.root, self.FEATURE)
+        self.flow_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
 
     def edit_flow(self, change) -> None:
         flow = json.loads(self.flow_file.read_text(encoding="utf-8"))
@@ -1148,21 +1149,21 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
                 for words in ("共同设计错了或缺了", "FAIL，回设计负责方", "「错在上游」不降级", "只有 Story 的表达与有效设计矛盾", "人读交付还没同步"):
                     self.assertIn(words, rule)
 
-        # 旧表达与坏登记检查（未重登修改 / 摘要失配 / 缺 files）
+        # 旧表达与坏登记检查（未重登修改 / 摘要失配 / 缺登记）
         data = self.story_file.read_bytes()
         self.story_file.write_bytes(data + "\n补一行。\n".encode("utf-8"))
         sec = self.section()
         self.assertIn("旧表达", sec)
         self.assertNotIn(f"sha256:{story_sha}", sec)
         self.story_file.write_bytes(data)
-        self.edit_flow(lambda f: f["story_basis"].update(sources_sha256="0" * 64))
+        self.edit_flow(lambda f: f["story"].update(blueprint_revision=999))
         sec_src = self.section()
         self.assertIn("旧表达", sec_src)
         self.assertNotIn(f"sha256:{story_sha}", sec_src)
         self.register()
-        self.edit_flow(lambda f: f["story_basis"].pop("files"))
+        self.edit_flow(lambda f: f.pop("story", None))
         out_missing = self.task()
-        self.assertIn("登记数据不完整", out_missing)
+        self.assertIn("Story 未登记", out_missing)
         self.assertNotIn(f"sha256:{story_sha}", self.section(out_missing))
 
 
@@ -1251,19 +1252,22 @@ process.stdout.write(JSON.stringify({
         import design_kit  # noqa: PLC0415
 
         # 1) 三个读取者（design/author、questioning/reviewer、unitSources）都看到同一份好文件与必读人答
-        versions = {v["dir"]: v for s in self.index()["sources"] for v in s["versions"]}
-        answers = next(s for s in self.index()["sources"] if s["kind"] == "answer")["versions"][-1]
+        items_by_id = {it["id"]: it for it in self.index()["items"]}
+        state_rel = "AR/story-src/state.json"
         for action, audience in (("design", "author"), ("questioning", "reviewer")):
             with self.subTest(action=action):
                 proc = self.task(action, audience)
                 self.assertEqual(0, proc.returncode, proc.stderr[-800:])
                 index = proc.stdout.split("### 候选采用的来源", 1)[1].split("## 2.", 1)[0]
                 self.assertIn(f"`{self.prd}`", index)
-                self.assertIn("采用的材料版本 design-直接-v1、prd-直接-v1", index)
-                for v in (versions["prd-直接-v1"], versions["design-直接-v1"]):
-                    self.assertIn(f"`doc/features/{self.FEATURE}/{v['original']['path']}`（text），sha256:{v['original']['sha256']}", index)
+                self.assertIn("采用的材料版本", index)
+                for key in ("direct:RR/prd.md", "direct:AR/design.md", "local:RR/prd.md", "local:AR/design.md"):
+                    if key in items_by_id:
+                        it = items_by_id[key]
+                        self.assertIn(f"`doc/features/{self.FEATURE}/{it['source']['path']}`（original），sha256:{it['source']['sha256']}", index)
+                        self.assertIn(f"`doc/features/{self.FEATURE}/{it['reading']['path']}`（text），sha256:{it['reading']['sha256']}", index)
                 self.assertIn("人答原件（必读", index)
-                self.assertIn(f"`doc/features/{self.FEATURE}/{answers['readable']['path']}`（answer）", index)
+                self.assertIn(f"`doc/features/{self.FEATURE}/{state_rel}`（answer_record）", index)
         got = self.readers()
         self.assertEqual([], got["unit"]["problems"])
         self.assertEqual((self.root / self.prd).read_text(encoding="utf-8"), got["unit"]["documents"][self.prd])
@@ -1299,13 +1303,13 @@ process.stdout.write(JSON.stringify({
         (inbox / "flow.png").write_bytes(b"\x89PNG\r\n\x1a\nnot-really")
         (inbox / "notes.md").write_bytes("﻿# 备注\n人签过的边界。\n".encode("utf-8"))
         (inbox / ".classify.json").write_text('{"flow.png": "UX", "notes.md": "AR"}', encoding="utf-8")
-        proc = subprocess.run([sys.executable, str(self.ext / "base/skills/story/scripts/core/import_sources.py"), "--feature",
-                               self.FEATURE, "--project-root", str(self.root)],
+        cli_mjs = self.ext / "base/skills/story/scripts/core/story-cli.mjs"
+        proc = subprocess.run(["node", str(cli_mjs), "import", "--feature", self.FEATURE, "--project-root", str(self.root)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         items = design_kit.handed_items(self.root, self.FEATURE, self.access)
-        latest = {s["source_id"]: s["versions"][-1] for s in self.index()["sources"]}
-        flow, notes = latest["local:flow.png"]["original"]["path"], latest["local:notes.md"]["original"]["path"]
+        latest = {it["id"]: it for it in self.index()["items"]}
+        flow, notes = latest["local:flow.png"]["source"]["path"], latest["local:notes.md"]["source"]["path"]
         [picture] = design_kit.fill_scope_items(
             self.feature_root, self.root,
             [{"item_id": "flow-picture", "kind": "invariant", "source": flow,
@@ -1319,16 +1323,16 @@ process.stdout.write(JSON.stringify({
             self.assertIn(f"`doc/features/{self.FEATURE}/{rel}`", index_with_raw, f"{rel} 没进来源索引")
 
         # 5) 取得 v2 后候选仍采用 v1：任务仍交 v1，不配上新版本
-        current = self.feature_root / "RR" / "prd.md"
+        current = self.feature_root / "inbox" / "notes.md"
         current.write_bytes(current.read_bytes() + "新版本补的一句。\n".encode("utf-8"))
-        proc2 = subprocess.run([sys.executable, str(self.ext / "base/skills/story/scripts/core/import_sources.py"), "--feature",
-                                self.FEATURE, "--project-root", str(self.root)],
+        proc2 = subprocess.run(["node", str(cli_mjs), "import", "--feature", self.FEATURE, "--project-root", str(self.root)],
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, proc2.returncode, proc2.stdout + proc2.stderr)
-        self.assertTrue((self.feature_root / ".backups" / "local" / "RR" / "prd-直接-v2.md").is_file())
+        v2_file = next(it["reading"]["path"] for it in self.index()["items"] if it["id"] == "local:notes.md" and it["version"] == 2)
+        self.assertTrue((self.feature_root / v2_file).is_file())
         index_v1 = self.task().stdout.split("## 2.", 1)[0]
         self.assertIn(f"`{self.prd}`", index_v1)
-        self.assertNotIn("prd-直接-v2", index_v1, "候选配上了没采用的新版本")
+        self.assertNotIn("v2.md", index_v1, "候选配上了没采用的新版本")
 
     def test_backslash_references_reach_the_same_project_path(self) -> None:
         """候选声明用反斜杠写（原生判合法）：施工单位来源的键仍是正斜杠工程路径。"""
@@ -1539,48 +1543,41 @@ class S16R2QuestioningReplayTests(unittest.TestCase):
     def test_r2_questioning_missing_truncated_v3_answer_and_candidate_drift_replay(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = make_project(root=Path(tmp) / "p")
-            flow_py = root / "doc/extensions/devops/base/skills/story/scripts/core/story_flow.py"
-            def run_flow(*args: str) -> dict:
-                p = subprocess.run([sys.executable, str(flow_py), *args, "--feature", BLUEPRINT, "--project-root", str(root)],
+            cli_mjs = root / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+            def run_cli(*args: str) -> dict:
+                p = subprocess.run(["node", str(cli_mjs), *args, "--feature", BLUEPRINT, "--project-root", str(root), "--json"],
                                    capture_output=True, text=True, encoding="utf-8", timeout=60)
                 self.assertEqual(0, p.returncode, p.stdout + p.stderr)
                 return json.loads(p.stdout) if p.stdout.strip().startswith("{") else {}
             feat_dir = root / "doc/features" / BLUEPRINT
-            (feat_dir / "SR").mkdir(parents=True, exist_ok=True)
-            (feat_dir / "SR/design.md").write_text("# SR\n车钥匙分享接口说明。\n", encoding="utf-8")
-            run_flow("init")
-            run_flow("round")
+            (feat_dir / "inbox" / "SR").mkdir(parents=True, exist_ok=True)
+            (feat_dir / "inbox" / "SR/design.md").write_text("# SR\n车钥匙分享接口说明。\n", encoding="utf-8")
+            (feat_dir / "inbox" / ".classify.json").write_text('{"SR/design.md": "SR"}', encoding="utf-8")
+            run_cli("next")
+            run_cli("import")
             src_dir = feat_dir / "AR/story-src"
-            design_fixture.write_gaps(src_dir)
-            design_fixture.answer(run_flow, "material_scope", "2")
-            # 更新两轮人答（v2 → v3 替代旧版），核 questioning 只绑最新 v3 人答且能区分 v3 截短
-            run_flow("update", "--action", "inputs")
-            design_fixture.write_gaps(src_dir, why="夹具：第二轮更新材料齐了")
-            design_fixture.answer(run_flow, "material_scope", "2")
-            run_flow("update", "--action", "inputs")
-            design_fixture.write_gaps(src_dir, why="夹具：第三轮正式人答确认范围")
-            design_fixture.answer(run_flow, "material_scope", "2")
-            mats = json.loads((src_dir / "materials.json").read_text(encoding="utf-8"))
-            ans_src = next(s for s in mats.get("sources") or [] if s.get("kind") == "answer")
-            latest_ver = ans_src["versions"][-1]["version"]
-            self.assertGreaterEqual(int(latest_ver), 3, f"应已生成 v3 正式人答：{ans_src}")
-            latest_file = next(f for f in mats.get("files") or [] if f.get("source_id") == ans_src["source_id"] and f.get("version") == latest_ver)
-            latest_sha = str(latest_file["sha256"]).removeprefix("sha256:")
-            v3_disk = feat_dir / latest_file["path"]
-            v3_intact = v3_disk.read_bytes()
+            # 确认材料范围后形成 schema:1 state.json.answers，核人答真源 state.json 损坏拦断与恢复后直达 questioning
+            nxt = run_cli("next")
+            ans_f = src_dir / "ans.json"
+            ans_f.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "第三轮正式人答确认范围"}), encoding="utf-8")
+            run_cli("decide", "--input", str(ans_f))
+            ans_f.unlink(missing_ok=True)
+            st_disk = src_dir / "state.json"
+            st_intact = st_disk.read_bytes()
+            latest_sha = hashlib.sha256(st_intact).hexdigest()
+            latest_path = f"doc/features/{BLUEPRINT}/AR/story-src/state.json"
             fa_script = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
-            # S48：截短 v3 人答文件期间直接调用真实 knowledge-task，必须退出 1、stdout 为空并报登记字节不一致
-            v3_disk.write_bytes(v3_intact[:40])
+            # 人答真源 state.json 损毁期间直接调用真实 knowledge-task，必须退出 1、stdout 为空并报状态损坏
+            st_disk.write_bytes(st_intact[:40])
             bad_v3_proc = subprocess.run(
                 ["node", str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
                  "--project-root", str(root), "--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer"],
                 capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual((1, ""), (bad_v3_proc.returncode, bad_v3_proc.stdout), bad_v3_proc.stderr)
-            self.assertIn("人工答复-v3", bad_v3_proc.stderr)
-            self.assertIn("与版本登记不一致", bad_v3_proc.stderr)
-            v3_disk.write_bytes(v3_intact)
-            self.assertEqual(latest_sha, hashlib.sha256(v3_disk.read_bytes()).hexdigest())
+            self.assertIn("state.json", bad_v3_proc.stderr)
+            st_disk.write_bytes(st_intact)
+            self.assertEqual(latest_sha, hashlib.sha256(st_disk.read_bytes()).hexdigest())
 
             # 首版 rev 4：先用原生入口渲染同版投影，再生成有效质询任务
             import design_kit  # noqa: PLC0415
@@ -1591,14 +1588,12 @@ class S16R2QuestioningReplayTests(unittest.TestCase):
                 capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(0, task_proc.returncode, task_proc.stderr)
-            self.assertIn(latest_file["path"], task_proc.stdout)
+            self.assertIn(latest_path, task_proc.stdout)
             self.assertIn(latest_sha[:12], task_proc.stdout)
             dispatch_block = task_proc.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
             self.assertIn("（valid）", dispatch_block)
             self.assertIn("/component-design", dispatch_block)
-            self.assertIn(latest_file["path"], dispatch_block)
-            self.assertNotIn("v1.md", dispatch_block)
-            self.assertNotIn("v2.md", dispatch_block)
+            self.assertIn(latest_path, dispatch_block)
 
             canonical = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
             cand_sha_1 = hashlib.sha256(canonical.read_bytes()).hexdigest()
@@ -1878,25 +1873,20 @@ class CuFormalKnowledgeS14Contracts(CuFormalKnowledgeDeliveryAndR2Contrasts):
             "review_inputs": [{"path": "inbox/review/fetch-1/review.md", "sha256": rev_sha}],
         }
         rec_path.write_text(json.dumps(rec_doc, ensure_ascii=False), encoding="utf-8")
-        flow_path = parent_root / "AR/story-src/story-flow.json"
-        flow_path.parent.mkdir(parents=True, exist_ok=True)
-        flow_doc = {"schema": 7, "reqNo": BLUEPRINT, "status": "story_written", "rounds": [], "update": {"open": rid}}
-        flow_path.write_text(json.dumps(flow_doc, ensure_ascii=False), encoding="utf-8")
-        # S05 退场后 review-inputs.mjs 已撤除，pre_verifier 只读原生输入与知识；父需求 Story comparisonContext 仍可读（待 S06 迁移）
+        state_path = parent_root / "AR/story-src/state.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_doc = {"schema": 1, "feature": BLUEPRINT, "update": {"open": rid, "closed_rounds": []}}
+        state_path.write_text(json.dumps(state_doc, ensure_ascii=False), encoding="utf-8")
+        # S06 已将父需求更新状态切到 state.json + story-cli update --action status
         ri = self._review_inputs()
         self.assertIn("`contracts.yaml`", ri["pv"])
-        cc_probe = subprocess.run(
-            ["node", "--input-type=module", "-e",
-             "const [mod, root, feat, flowPath] = process.argv.slice(1);"
-             "const fs = await import('node:fs');"
-             "const { comparisonContext } = await import(mod);"
-             "process.stdout.write(JSON.stringify(comparisonContext(root, feat, JSON.parse(fs.readFileSync(flowPath,'utf8')))));",
-             (self.root / "doc/extensions/devops/base/skills/story/scripts/core/story/review-object.mjs").resolve().as_uri(),
-             str(self.root), BLUEPRINT, str(flow_path)],
+        upd_proc = subprocess.run(
+            ["node", str(self.root / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"),
+             "update", "--feature", BLUEPRINT, "--action", "status", "--project-root", str(self.root)],
             capture_output=True, text=True, encoding="utf-8", timeout=60,
         )
-        self.assertEqual(0, cc_probe.returncode, cc_probe.stderr)
-        self.assertEqual(rid, json.loads(cc_probe.stdout)["rid"])
+        self.assertEqual(0, upd_proc.returncode, upd_proc.stderr)
+        self.assertEqual(rid, json.loads(upd_proc.stdout)["open"])
 
     def test_s14_r5_and_r6_materialized_commands_execute_and_out_blocks_link_escape(self) -> None:
         """S14 R5/R6：从实际物化的 SKILL.md 与 design.md 提取取包命令可执行且 spec/plan 篇别正确；--out 经原生 realProjectPath 拦链接逃逸。"""

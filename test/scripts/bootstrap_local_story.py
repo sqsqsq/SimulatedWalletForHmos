@@ -67,7 +67,7 @@ def demo_extension() -> Path:
 
 
 STORY_JS = demo_extension() / "devops" / "adapters" / "scripts" / "story.js"
-STORY_FLOW = demo_extension() / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story_flow.py"
+STORY_CLI = demo_extension() / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
 
 #: 默认目标目录：维护域里不入库的那一份（相对维护仓根）
 DEFAULT_SYSTEM_DIR = Path("test") / "requirement-system"
@@ -193,9 +193,9 @@ def make_trial_copy() -> Path:
 
 
 def verify(ticket: str, target: Path) -> dict:
-    """在临时目录里把两条命令真跑一遍——回执里那句「可以跑了」的唯一证据。
+    """在临时目录里把取材与入口命令真跑一遍——回执里那句「可以跑了」的唯一证据。
 
-    **不替人在副本里跑 `story_flow.py init`**：那两条命令是 `/story init` 的正文，
+    **不替人在副本里跑 `story-cli next`**：那两条命令是 `/story init` 的正文，
     替人跑掉就把「模型能不能自己走通初始化」这件事抹掉了，而那正是要观测的。
     这里只在 `%TEMP%` 里验证链路通不通，跑完删干净，仓里零残留。
     """
@@ -207,11 +207,12 @@ def verify(ticket: str, target: Path) -> dict:
         root.mkdir()
         shutil.copy2(DEMO_ROOT / "framework.config.json", root / "framework.config.json")
         env = {**os.environ, SYSTEM_DIR_ENV: str(target)}
+        out_dir = root / "doc" / "features" / ticket / "inbox" / "fetch-probe"
         steps = [
-            [node, str(STORY_JS), "init", ticket, "local-mcp-token",
-             "--project-root", str(root)],
-            [sys.executable, str(STORY_FLOW), "init", "--feature", ticket,
-             "--project-root", str(root)],
+            [node, str(STORY_CLI), "next", "--feature", ticket, "--project-root", str(root)],
+            [node, str(STORY_JS), "fetch", ticket, "local-mcp-token",
+             "--project-root", str(root), "--out", str(out_dir)],
+            [node, str(STORY_CLI), "import", "--feature", ticket, "--project-root", str(root)],
         ]
         for argv in steps:
             proc = subprocess.run(argv, capture_output=True, text=True,
@@ -221,8 +222,8 @@ def verify(ticket: str, target: Path) -> dict:
                 return {"ok": False, "step": Path(argv[1]).name,
                         "stderr": (proc.stderr or proc.stdout or "")[-1200:]}
         feature_root = root / "doc" / "features" / ticket
-        want = ["RR/prd.md", "SR/design.md", "AR/design.md", "AR/detail.json",
-                "inbox/README.md"]
+        want = ["RR/prd.md", "SR/design.md", "AR/design.md", "AR/story-src/state.json",
+                "AR/story-src/materials.json", "inbox/README.md"]
         missing = [rel for rel in want if not (feature_root / rel).is_file()]
         return {"ok": not missing, "missing": missing,
                 "produced": sorted(str(p.relative_to(feature_root))
@@ -285,8 +286,8 @@ def main() -> int:
             f'$env:{SYSTEM_DIR_ENV} = "{target}"',
             f'cd "{trial}"',
             "在这里起 CLI 会话，说：/story init <单号>",
-            f"或在副本里手动：node {STORY_JS.relative_to(DEMO_ROOT).as_posix()} init <单号> local-mcp-token",
-            f"        python {STORY_FLOW.relative_to(DEMO_ROOT).as_posix()} init --feature <单号>",
+            f"或在副本里手动：node {STORY_CLI.relative_to(DEMO_ROOT).as_posix()} next --feature <单号>",
+            f"        node {STORY_CLI.relative_to(DEMO_ROOT).as_posix()} import --feature <单号>",
         ],
         "notes": [
             "这套目录是**可写**的：archive 会覆盖单据正文、restore 会回退，"

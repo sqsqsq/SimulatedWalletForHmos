@@ -6,7 +6,7 @@
 > 1. **经 Story 前台派发的 CU**：读前台 `story-cli dispatch --feature <FID> --phase coding` 备好的 `<cu>/cu-requirement.md` 与 `<cu>/context/cu-obligations-coding.md`（首块及全部续块），重入认当前身份。
 > 2. **裸原生 CU（含合法无 Story 的 B7）**：不预制也不由作者自写卡，直读本次原生请求或原文、当前 CU 原生验收与 `contracts.yaml`、设计来源及有效知识；需要动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action coding --read-obligations`，不改 usage 计时。
 > 3. **普通非 CU Feature**：不经 CU 制备或制卡，直读当前原生请求、`contracts.yaml` 与原生装配的 `knowledge_context`/`knowledge_facts` 实际知识正文与义务，不改 usage 计时。
-> 本阶段原生执行与闭环按 `harness-runner.ts --phase coding --feature <FID>`、`--execute-verifier` 与 `--sync-closure`（`usage.py --finalize` 过渡记账沿原 `.usage-input.json` 口径，S06 随脚本切换）。
+> 本阶段原生执行与闭环按 `harness-runner.ts --phase coding --feature <FID>`、`--execute-verifier` 与 `--sync-closure`（闭环结算走 `usage.mjs --finalize --phase coding`）。
 
 **契约实体上的 `must` 定本次义务**：plan 已经把每条规约要求挂到扛着它的实体上，本阶段不重新判断适用性、不改选型。要弄清义务背后的方法、语义或项目协议时，查它指回的原知识（`must.source_ref` 指的规约条目、选中的模式、相关项目事实，都在激活清单里）；真实接口以代码为准。契约与知识、代码对不上时回 plan 改，不在本阶段绕过。
 

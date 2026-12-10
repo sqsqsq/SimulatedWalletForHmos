@@ -94,12 +94,6 @@ export function knowledgeSource(active, sourceRef) {
   return source ? { ...source, ref: where(sourceRef), unit: unitOf(sourceRef) } : null;
 }
 
-/** 蓝图的原生稳定地址集合（`contract:<id>`、`view:<视图>/node:<id>`、`decision:<id>` 等）。 */
-export function blueprintAddresses(projectRoot, blueprint) {
-  const addressing = loadNative(projectRoot).module('scripts/utils/blueprint-addressing.ts');
-  return new Set(addressing.stableAddressIndex(blueprint).keys());
-}
-
 /** 设计记的知识输入身份（在 `at`）与这一轮的比：缺了、坏了，或哪些知识增删改了。 */
 function contextProblems(native, declared, current, label, at) {
   if (declared === undefined || declared === null) {

@@ -3,16 +3,25 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   fenceRanges, FIGURE_MARK, markPairs, normalizeHeading, parseDocument, separateMarks,
 } from './story-doc.mjs';
 import { imageLinks, markdownLinks } from './story-check.mjs';
-import { joinPosix, readManifest, registeredPaths, relFromFeature } from './story/sources.mjs';
-import { runPython } from './flow/client.mjs';
-import { shellArg } from './story/context.mjs';
+import { joinPosix, readManifest, registeredPaths, relFromFeature } from './materials.mjs';
+import { shellArg } from './next-driver.mjs';
 import { baseRoot, readJsonOrNull } from '../../../../hooks/shared/paths.mjs';
+
+function runPython(script, args = []) {
+  for (const py of (process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'])) {
+    const r = spawnSync(py, ['-B', script, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    if (r.error?.code === 'ENOENT') continue;
+    return r.error ? { error: r.error.message, stdout: '', output: '' } : { status: r.status, stdout: r.stdout ?? '', output: (r.stderr || r.stdout || '').trim(), ...(r.status ? { error: (r.stderr || r.stdout || `exit ${r.status}`).trim() } : {}) };
+  }
+  return { error: '找不到 python/python3 可执行文件', stdout: '', output: '' };
+}
 
 const CHECKS = ['semantic_fidelity', 'reading_quality'];
 const METHOD = 'story-figure-svg/1';
@@ -159,7 +168,8 @@ function stateFigureReviewState(featureRoot, id, info) {
   if (!st || !Array.isArray(st.reviews)) return null;
   const latest = [...st.reviews].reverse().find(r => (r?.kind === 'figure_review' || r?.kind === 'figure') && r.figure_id === id && !r.superseded);
   if (!latest) return null;
-  if (!info.ok || !info.tree_sha256 || (latest.asset_sha256 ?? latest.figure_sha256) !== info.tree_sha256) {
+  if (!info.ok || !info.tree_sha256 || (latest.asset_sha256 ?? latest.figure_sha256) !== info.tree_sha256
+      || (latest.source_sha256 && latest.source_sha256 !== info.inputs?.source?.sha256)) {
     return { state: 'stale', reason: `图 ${id} 的图源、SVG 或本地引用已变化，请按 current contentKey 重跑 \`story-cli review --prepare --figure ${id}\`` };
   }
   if (!latest.received) {
@@ -289,19 +299,18 @@ export function canonicalStoryBytes(featureRoot) {
   const storyPath = path.join(featureRoot, 'AR', 'story.md');
   let buf;
   try { buf = fs.readFileSync(storyPath); } catch { return { bytes: null, text: null, problems: [] }; }
-  const raw = buf.toString('utf-8');
-  if (!/<!-- story-(figure|reading):/.test(raw)) return { bytes: buf, text: raw, problems: [] };
+  const raw = buf.toString('utf-8'), norm = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  if (!/<!-- story-(figure|reading):/.test(norm)) return { bytes: Buffer.from(norm, 'utf-8'), text: norm, problems: [] };
   const v = inspect(featureRoot, raw);
   const broken = [...v.problems, ...v.blocks.filter(b => b.problem).map(b => b.problem)];
   if (broken.length) return { bytes: null, text: null, problems: broken.map(p => `AR/story.md：${p}——${RECOVER}`) };
   const svgBlocks = v.blocks.filter(b => b.form === 'svg');
-  if (!svgBlocks.length) return { bytes: buf, text: raw, problems: [] };
-  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  if (!svgBlocks.length) return { bytes: Buffer.from(norm, 'utf-8'), text: norm, problems: [] };
   let next = [...v.lines];
   for (const b of svgBlocks.sort((a, c) => c.from - a.from)) {
     next.splice(b.from + 1, b.to - b.from - 1, ...mermaidBody(b.src));
   }
-  const after = separateMarks(next).join(eol);
+  const after = separateMarks(next).join('\n');
   return { bytes: Buffer.from(after, 'utf-8'), text: after, problems: [] };
 }
 

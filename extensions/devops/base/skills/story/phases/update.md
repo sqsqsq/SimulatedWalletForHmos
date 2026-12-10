@@ -24,7 +24,7 @@
 2. **报告输入**：
 
    ```text
-   python <ext>/devops/base/skills/story/scripts/core/story_flow.py update --feature <编号> --action inputs
+   node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs update --feature <编号> --action inputs
    ```
 
    它只报告、不建任何东西：哪些上游来源与交付件跟上次已处理的版本不一样、读不到的、来源收件箱里还没导入的件
@@ -135,7 +135,7 @@
 **不因为沿用同一个事项就沿用他的旧表态**。仍未决的事项继续约束相关内容，但不挡住那些独立且已经明确的修改。
 
 **先问后记；主动意见另有入口。** 确需提问时，先把本组问法写成文件，跑 `status --questions-file <文件>` 生成一次集中 `ask`，人回话后跑
-`story_flow.py decide --feature <编号> --ask <ask_id> --item <题号> --reply "<他的原话>"`。
+`story-cli decide --feature <编号> --id <ask_id> --basis <basis> --choice <choice> --reply "<他的原话>"`。
 已在 Story 改稿、会话或附件中**主动给过的意见**直接保留为回流原件，按性质处理，不倒填成一次 ask；已有明确授权的局部改动直接改，不为了留痕再问一遍。
 它记的是**原话**：`update-notes.md` 里写「已确认」不算人签，那是你的转述；**不另造「人工已批准 = true」这种自证字段**。
 问题与选项由已落盘的问法给出，记录时不重填；人的权限按实际来源核，改版文档不是决定人。
@@ -188,13 +188,13 @@
 | 内容层 | 你做什么 | 不能动的 |
 |---|---|---|
 | 外部原始材料 | 保留取得的版本与来源，更新本地采用的那一版 | 不替上游重写原话来消掉冲突 |
-| 初析 / 蓝图需求条目 | 修订本需求对来源的理解与承载边界。本轮材料变了：要采用的新版本由蓝图负责方改进需求条目（`import_sources.py --scope` 补齐来源），不采用的在 update-notes 写理由；Story 按当前材料重新登记。`close` 按成文登记时的材料索引摘要核这一步 | 没变的范围与人签复用，没必要不重做初析 |
+| 初析 / 蓝图需求条目 | 修订本需求对来源的理解与承载边界。本轮材料变了：要采用的新版本由蓝图负责方改进需求条目（`story-cli import --scope` 补齐来源），不采用的在 update-notes 写理由；Story 按当前材料重新登记。`close` 按成文登记时的材料索引摘要核这一步 | 没变的范围与人签复用，没必要不重做初析 |
 | 蓝图 | 经设计反馈或新输入交蓝图负责方 | 不在 update 里改蓝图，也不替负责方写接受 |
 | Story | 用当前有效解释更新相关叙事、图与验收；人的改稿按「零、输入阶段」第 6 条的三份活稿合并步骤逐处合入，不整章重生成覆盖 | 不覆盖有效的手改；旧表态不移植到已经变义的问题上 |
 | 已有施工结果 | 设计修订后由蓝图负责方经原生 CU 内容修订更新受影响的 CU；`update --action status` 按原生证据列出各 CU 哪些阶段已不新鲜（`evidence` 不是 fresh） | 本轮授权到 Plan 的，从最早不新鲜的阶段重新取原生输入、落实变更并闭环到 Plan（含已冻结后继）；只授权更新业务文档的，列出受影响 CU、过期阶段与接手动作，不称可以沿用旧 Plan |
 
 原材料与生产真源分开改。附录、编号这些确定性投影仍由既有脚本产生，**不手改派生区去迎合检查**。
-story 侧的改动：直接修改 `AR/story.md` 并跑 `story-build project` → 定稿、独立审查 → `story` 重新登记。若复核报告仅点名 `enhance_figures` 待增强（`figure_pending`），仅按 `reference/svg.md` 完成点名图 SVG 与隔离单图审，不必重审全文即可登记与 `close`。
+story 侧的改动：直接修改 `AR/story.md` 并跑 `story-cli project` → `story-cli check`、`story-cli review --prepare` → `story-cli publish --register` 重新登记。若复核报告仅点名 `enhance_figures` 待增强（`figure_pending`），仅按 `reference/svg.md` 完成点名图 SVG 与隔离单图审，不必重审全文即可登记与 `close`。
 派审期间不动被审的材料；没有可用的独立读者时，按独立审查规则以 `--reader unavailable` 处理（已有前报而稿已变更或旧报告需重派时进入 `rereview_pending`，阻断登记与收口；首次无前报才写未审披露），不向人索取免审授权。新料 `round` 登记进当前轮，不开新轮。
 
 ### 7 按关系核对，再说能不能继续

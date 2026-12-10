@@ -3,9 +3,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import {
-  atomicWriteJson, canonicalJson, driveNext, failResult, loadStateForFeature, readStatus, resolveProjectPaths, sha256Hex,
+  atomicWriteJson, canonicalJson, CommandFailure, createContext, driveNext, failResult,
+  loadStateForFeature, readStatus, readText, resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
   captionImage, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError, materializeScope, previewSource, retireSource,
@@ -25,13 +25,14 @@ import {
   ensureMermaid, readingWork, reviewCheck, reviewRequest, svgFigureIds, switchView, VIEW_MODES, writeLauncher,
 } from './figures.mjs';
 import { cmdCheck, storyCheck } from './story-check.mjs';
-import { CommandFailure, createContext, readText } from './story/context.mjs';
+import {
+  updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
+} from './update.mjs';
+import { afterCommand, recordUsage, STEPS as USAGE_STEPS } from './usage.mjs';
 import { readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
 import { prepareCuRequirement, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 function runStep(cmd, args, cwd) {
   const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   const line = String(r.stdout ?? '').split(/\r?\n/).reverse().find(l => l.trim().startsWith('{'));
@@ -110,7 +111,10 @@ async function runWithView(featureRoot, fn) {
   try { return await fn(); }
   finally {
     for (const fid of prevSvgIds) {
-      if (fs.existsSync(path.join(featureRoot, 'AR', 'story.md'))) switchView(featureRoot, 'svg', { id: fid });
+      if (fs.existsSync(path.join(featureRoot, 'AR', 'story.md'))) {
+        const r = switchView(featureRoot, 'svg', { id: fid });
+        for (const n of r.notes ?? []) process.stderr.write(`[story view] ${n}\n`);
+      }
     }
   }
 }
@@ -162,6 +166,10 @@ async function main() {
       if (res.ok && res.stage === 'S5' && res.outcome === 'action' && res.next === 'decide') {
         prepareDeliveryGate(projectRoot, feature);
         res = driveNext(projectRoot, feature, statusOpts);
+      }
+      if (res.ok && !flags.has('--preview') && res.outcome !== 'wait' && ['S1', 'S2', 'S3', 'S4'].includes(res.stage)) {
+        const u = recordUsage(projectRoot, 'begin', { feature, step: 'story' });
+        if (!u.ok) res.usage_errors = u.errors;
       }
       emit(res, jsonMode, res.ok ? res.card : null);
       return res.ok ? 0 : 1;
@@ -219,8 +227,12 @@ async function main() {
       }
       if (flags.has('--deliver') && !flags.has('--draft') && fs.existsSync(paths.statePath) && !fs.existsSync(paths.legacyFlowPath)) {
         const res = checkDeliverV1(projectRoot, feature);
+        const svgActive = svgFigureIds(paths.featureRoot).length > 0;
+        const okMsg = svgActive
+          ? `[story check] ${res.feature} 交付资格通过；SVG 阅读视图激活：先 \`story-cli view --mode mermaid\` 再制备短 CU 请求。\n`
+          : `[story check] ${res.feature} 交付资格通过；可按 CU 制备 \`cu-requirement.md\` 后走 \`goal-mode-entry.ts --prepare-scope\`。\n`;
         emit({ ok: true, feature: res.feature, deliverable: res.deliverable, problems: res.problems, registration_current: res.registration_current, ...(res.review_status ? { review_status: res.review_status } : {}) },
-          jsonMode, res.deliverable ? `[story check] ${res.feature} 交付资格通过\n` : `[story check] 交付未就绪（${res.problems.length} 项）：\n  - ${res.problems.join('\n  - ')}\n`);
+          jsonMode, res.deliverable ? okMsg : `[story check] 交付未就绪（${res.problems.length} 项）：\n  - ${res.problems.join('\n  - ')}\n`);
         return res.deliverable ? 0 : 1;
       }
       const ctx = createContext({ feature, projectRoot, draft: flags.has('--draft'), deliver: flags.has('--deliver'), json: jsonMode });
@@ -307,9 +319,17 @@ async function main() {
         }), jsonMode); return 0;
       }
     }
-    const flowPy = path.join(HERE, 'story_flow.py'), storyJs = path.resolve(paths.root, ...paths.extensionDir.split('/'), 'devops', 'adapters', 'scripts', 'story.js');
+    const storyJs = path.resolve(paths.root, ...paths.extensionDir.split('/'), 'devops', 'adapters', 'scripts', 'story.js');
     if (cmd === 'publish') {
-      if (flags.has('--register')) { emit(registerStory(projectRoot, feature), jsonMode); return 0; }
+      if (flags.has('--register')) {
+        const reg = registerStory(projectRoot, feature);
+        if (reg.ok) {
+          const u = afterCommand(projectRoot, feature, 'story');
+          if (!u.ok) reg.usage_errors = u.errors;
+        }
+        emit(reg, jsonMode);
+        return 0;
+      }
       if (flags.has('--archive')) {
         const prep = prepareArchive(projectRoot, feature, { reply: values.get('--reply') || null, withDesignReference: flags.has('--with-design-reference') });
         if (!prep.publishable || flags.has('--prepare')) {
@@ -343,15 +363,21 @@ async function main() {
     }
     if (cmd === 'update') {
       const act = values.get('--action') || ['inputs', 'prepare', 'status', 'close', 'restore', 'feedback'].find(k => flags.has(`--${k}`)) || 'status';
-      const uArgs = [flowPy, 'update', '--feature', feature, '--project-root', projectRoot, '--action', act];
-      if (values.get('--result')) uArgs.push('--result', values.get('--result'));
-      if (values.get('--questioning-candidate')) uArgs.push('--questioning-candidate', values.get('--questioning-candidate'));
-      const r = runStep(PY, uArgs, projectRoot);
-      emit(r.data ?? failResult(paths.featureRel, 'update_failed', (r.stderr || r.stdout).trim(), '核对 update 前置条件后重试'), true);
-      return r.status;
+      let uRes = null;
+      if (act === 'inputs' || act === 'prepare') uRes = recordUsage(projectRoot, 'begin', { feature, step: 'story update' });
+      const res = act === 'inputs' ? updateInputs(projectRoot, feature)
+        : act === 'prepare' ? updatePrepare(projectRoot, feature, { result: values.get('--result') || null })
+          : act === 'status' ? updateStatus(projectRoot, feature)
+            : act === 'close' ? updateClose(projectRoot, feature)
+              : act === 'restore' ? updateRestore(projectRoot, feature)
+                : act === 'feedback' ? updateFeedback(projectRoot, feature, { questioningCandidate: values.get('--questioning-candidate') || null })
+                  : (() => { throw new UpdateError(`未知 update 动作：${act}`); })();
+      if (uRes && !uRes.ok) res.usage_errors = [...(res.usage_errors ?? []), ...uRes.errors];
+      emit(res, jsonMode || true);
+      return res.ok === false ? 1 : 0;
     }
     if (cmd === 'dispatch') {
-      const phase = values.get('--phase') || 'spec';
+      const phase = values.get('--phase') || 'spec', prepareOnly = flags.has('--prepare-only');
       let cuReq = null;
       if (flags.has('--prepare-cu')) {
         const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
@@ -366,6 +392,8 @@ async function main() {
         });
       }
       const card = writeCuObligationCard(projectRoot, feature, phase, { out: values.get('--out') || null });
+      let uRes = null;
+      if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
       emit({
         ok: true,
         feature,
@@ -373,10 +401,11 @@ async function main() {
         scope: card.scope,
         scope_owner: card.scope_owner ?? null,
         prepared: true,
-        prepare_only: flags.has('--prepare-only'),
+        prepare_only: prepareOnly,
         files: card.files,
         partCount: card.partCount,
         ...(cuReq ? { cu_requirement: cuReq } : {}),
+        ...(uRes && !uRes.ok ? { usage_errors: uRes.errors } : {}),
       }, jsonMode);
       return 0;
     }
@@ -384,7 +413,8 @@ async function main() {
     emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 需传入对应子动作参数`, `运行 story-cli ${cmd} --help`), true);
     return 1;
   } catch (err) {
-    emit(failResult(feature || 'story-cli', err instanceof MaterialError ? 'material_error' : err instanceof GateError ? 'gate_error' : err instanceof CommandFailure ? 'check_failed' : 'cli_error', String(err?.message ?? err), '按错误提示修正输入或先运行 story-cli next'), true);
+    const code = err instanceof MaterialError ? 'material_error' : err instanceof GateError ? 'gate_error' : err instanceof UpdateError ? 'update_error' : err instanceof CommandFailure ? 'check_failed' : 'cli_error';
+    emit(failResult(feature || 'story-cli', code, String(err?.message ?? err), '按错误提示修正输入或先运行 story-cli next'), true);
     return 1;
   }
 }

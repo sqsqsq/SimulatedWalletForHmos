@@ -26,12 +26,11 @@ import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } fr
 import { questioningRound } from './questioning.mjs';
 import { designStatPoints, formatAcceptanceEntries, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
-import { recordUsage } from './usage.mjs';
+import { recordUsage } from '../../skills/story/scripts/core/usage.mjs';
 import { canonicalStoryBytes } from '../../skills/story/scripts/core/figures.mjs';
 import { requiredAnswers, resolveCuUxImages, unitSources } from '../../skills/story/scripts/core/materials.mjs';
 import { checkDeliverV1 } from '../../skills/story/scripts/core/publish.mjs';
-import { loadStateForFeature } from '../../skills/story/scripts/core/next-driver.mjs';
-import { requirementContext } from '../../skills/story/scripts/core/story/context.mjs';
+import { loadStateForFeature, requirementContext } from '../../skills/story/scripts/core/next-driver.mjs';
 import { storySections } from '../../skills/story/scripts/core/story-doc.mjs';
 
 const BLUEPRINT_ACTIONS = ['discovery', 'design', 'questioning'];
@@ -926,7 +925,7 @@ function buildCuObligationData(absRoot, feature, phase) {
   return { f, topHead, obligationItems, tailNav };
 }
 
-export function renderCuObligationsReadOnly(root, feature, phase) {
+function renderCuObligationsReadOnly(root, feature, phase) {
   const absRoot = path.resolve(root), { f, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase);
   const lines = [...topHead, '## 核心义务', ...(obligationItems.length ? obligationItems : ['- 本阶段无额外扩展知识义务']), ...tailNav].flatMap(wrap160);
   return { ok: true, feature, phase, kind: f.identity.kind, scope: f.scope, scope_owner: f.scope_owner ?? null, read_only: true, text: `${lines.join('\n')}\n` };
@@ -980,7 +979,13 @@ export function writeCuObligationCard(root, feature, phase, opts = {}) {
   return { ok: true, feature, phase, scope: f.scope, scope_owner: f.scope_owner ?? null, files: [{ path: relDisplay(absRoot, targetAbs), sha256: crypto.createHash('sha256').update(chosen.p1Text, 'utf8').digest('hex'), bytes: chosen.p1Bytes }, ...writtenExtras], partCount: 1 + writtenExtras.length };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isKtMain = process.argv[1] && (() => {
+  try {
+    const a = fs.realpathSync(path.resolve(process.argv[1])), b = fs.realpathSync(fileURLToPath(import.meta.url));
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch { return false; }
+})();
+if (isKtMain) {
   const argv = process.argv.slice(2), opt = k => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
   const root = opt('--project-root'), feature = opt('--feature'), outArg = opt('--out'), absRoot = root ? path.resolve(root) : '';
   if (argv.includes('--prepare-cu-request')) {

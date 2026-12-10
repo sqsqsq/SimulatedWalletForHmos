@@ -1087,20 +1087,23 @@ def story_registered(feature: str) -> bool:
 
 
 def update_round(feature: str) -> dict:
-    """这个单的更新操作现在什么样 —— 读流程契约里那一笔，**不读模型的说明**。
+    """这个单的更新操作现在什么样 —— 读 `AR/story-src/state.json` 的 `update`，**不读模型的说明**。
 
-    第二段的终点靠它判：`open` 归零、`last_closed` 换了一个新 id，才叫「这一轮写完了」。
-    模型说「更新完成」不算数——它说完还可能继续写；而这份契约由脚本写入，
+    第二段的终点靠它判：`open` 归零、`last_closed`（或 `closed_rounds[-1].id`）换了一个新 id，才叫「这一轮写完了」。
+    模型说「更新完成」不算数——它说完还可能继续写；而这份状态由脚本写入，
     只有 `update --action close` 能把它关掉。
     """
-    path = REPO_ROOT / FEATURES_DIR / feature / "AR" / "story-src" / "story-flow.json"
+    path = REPO_ROOT / FEATURES_DIR / feature / "AR" / "story-src" / "state.json"
     try:
-        flow = json.loads(path.read_text(encoding="utf-8"))
+        st = json.loads(path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return {"readable": False, "open": None, "last_closed": None}
-    state = flow.get("update") or {}
-    return {"readable": True, "open": state.get("open"),
-            "last_closed": state.get("last_closed")}
+    upd = st.get("update") or {}
+    open_val = upd.get("open")
+    open_id = open_val.get("id") if isinstance(open_val, dict) else open_val
+    closed = upd.get("closed_rounds")
+    last_closed = (closed[-1].get("id") if isinstance(closed, list) and closed and isinstance(closed[-1], dict) else None) or upd.get("last_closed")
+    return {"readable": True, "open": open_id, "last_closed": last_closed}
 
 
 def wait_for_resume(out_dir: Path, feed, runlog, state: dict, *, turn: int,

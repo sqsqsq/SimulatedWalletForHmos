@@ -16,14 +16,30 @@ import {
   canonicalStoryBytes, chapterImageProblems, imageProblems, strayReadingLinks,
 } from './figures.mjs';
 import {
-  activeKnowledgeEntries, CommandFailure, fail, isSystemRequirement, ledgerDigestProblems, readJson,
-  requireLedgers, shellArg, strayFileProblems,
-} from './story/context.mjs';
-import { reviewResult } from './story/independent-review.mjs';
+  CommandFailure, fail, readJson, shellArg,
+} from './next-driver.mjs';
+import { checkStoryReview } from './review.mjs';
 import {
-  adoptedUpstreamTexts, materialListProblems, redactMaterialLinks, relFromFeature, sourceProblems,
-} from './story/sources.mjs';
-import { basisDriftProblems, designSource } from './materials.mjs';
+  adoptedUpstreamTexts, basisDriftProblems, designSource, materialListProblems,
+  redactMaterialLinks, relFromFeature, sourceProblems,
+} from './materials.mjs';
+
+const AR_ROOT_FILES = ['design.md', 'story.md'];
+
+function activeKnowledgeEntries(ctx) {
+  try { return activeKnowledge(ctx.projectRoot).entries ?? []; } catch (e) {
+    fail(`激活知识派生失败（${e.message}）——附录·规约表按激活清单逐条核，派生不出时不按「没有规约」放行`);
+    return [];
+  }
+}
+
+function strayFileProblems(ctx) {
+  const arDir = path.join(ctx.featureRoot, 'AR');
+  if (!fs.existsSync(arDir)) return [];
+  return fs.readdirSync(arDir, { withFileTypes: true })
+    .filter(e => e.isFile() && !AR_ROOT_FILES.includes(e.name) && e.name !== ctx.contract.local_reading_entry)
+    .map(e => `AR/${e.name} 不该在这一层——AR 根下的独立文件按白名单判，只有交付文档与单据身份（${AR_ROOT_FILES.join('、')}），辅助件的落点是 AR/story-src/；目录不受这条限制`);
+}
 
 const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -243,22 +259,18 @@ export function nextSteps(ctx, storyText, result, { warnings = [] } = {}) {
   const left = pendingChapters(storyText), storyRel = relFromFeature(ctx, ctx.storyPath);
   const contractRel = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'contracts', 'story-chapters.json'));
   const guide = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'phases', 'story-write.md'));
-  const flowRel = relDisplay(ctx.projectRoot, path.join(path.dirname(ctx.scriptPath), 'story_flow.py'));
   const src = designSource(ctx);
-  const design = src.ref ? `当前设计投影 ${src.projection}（蓝图 ${src.ref.blueprint_id} r${src.ref.revision}，本体 ${src.canonical}）` : `当前设计读不出（${src.problems.join('；')}）`;
-  const designStr = design;
-  const rows = [];
+  const designStr = src.ref ? `当前设计投影 ${src.projection}（蓝图 ${src.ref.blueprint_id} r${src.ref.revision}，本体 ${src.canonical}）` : `当前设计读不出（${src.problems.join('；')}）`;
+  const rows = [], cli = `node ${shellArg(ctx.scriptPath)}`;
   if (left.length) {
     const title = left[0], ch = (ctx.contract.chapters ?? []).find(c => normalizeHeading(c.title) === normalizeHeading(title));
     const questions = ch?.questions?.length ? `（本章读者问题：${ch.questions.join('；')}）` : '';
     const chGuide = ch?.guide ? `；章级指引：${ch.guide}` : '', boundary = ch?.boundary ? `；完整细则主责：${ch.boundary}` : '';
-    const cli = `node ${shellArg(ctx.scriptPath)}`;
     rows.push(`NEXT: 直接在 ${storyRel} 写「${title}」（还剩 ${left.length} 章带待写标记：${left.join('、')}）——按业务关系替换该章的待写标记（不动附录 \`<!-- story-build:... -->\` 机器注释区）${questions}${chGuide}${boundary}；撰写中途随时跑 ${cli} project --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)} 同步正式图块编号、附录机器投影与章节序号，并跑 ${cli} check --draft --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)} 检查已写章节`);
     rows.push(`INPUT: ${storyRel}；${designStr}；方法见 ${guide}；章节合同 ${contractRel}`);
   } else {
-    const cli = `node ${shellArg(ctx.scriptPath)}`;
     rows.push('NEXT: 十章均已写完——回看：核一级章沿合同、小节标题清晰、图前短导读且图后只补图外例外，沿「条件→行为→中间态→恢复→验收」核齐同一已定条件在正文、图和验收中的落点；'
-      + `图一律交正式 Mermaid 给独立首审（作者可按双判据主动增强难点图），处置完跑不带 \`--draft\` 的 \`${cli} check\` 与独立审查准备，审查通过后再跑 python ${shellArg(flowRel)} story --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)}`);
+      + `图一律交正式 Mermaid 给独立首审（作者可按双判据主动增强难点图），处置完跑不带 \`--draft\` 的 \`${cli} check\` 与独立审查准备，审查通过后再跑 ${cli} publish --register --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)}`);
     rows.push(`INPUT: 当前 ${storyRel} 全文；${designStr}；方法见 ${guide}`);
   }
   rows.push(`RESULT: ${result}`);
@@ -279,7 +291,6 @@ function groupedProblems(problems, marks) {
 export function storyCheck(ctx, { registration = true, numbered = false, draft = false, languageOnly = false, skipNativeZones = false } = {}) {
   const hasState = Boolean(ctx.srcDir && fs.existsSync(path.join(ctx.srcDir, 'state.json')));
   const hasFlow = Boolean(ctx.flowPath && fs.existsSync(ctx.flowPath));
-  if (!languageOnly && registration && hasFlow && !hasState) requireLedgers(ctx);
   const problems = [], marks = [], notes = [], mark = label => marks.push({ from: problems.length, label });
   const canon = canonicalStoryBytes(ctx.featureRoot);
   if (canon.problems.length) fail(`读 story 之前要先还原正式形态（图块按源的 Mermaid），还原不了：\n  ${canon.problems.join('\n  ')}`);
@@ -297,12 +308,12 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
 
     mark('⓪b 台账没在登记之后被换过');
     if (registration) {
-      if (hasFlow) problems.push(...ledgerDigestProblems(ctx), ...basisDriftProblems(ctx));
+      if (hasFlow && !hasState) problems.push('AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init');
       else if (hasState) {
         const stRaw = readJson(path.join(ctx.srcDir, 'state.json'), null);
         if (stRaw?.story?.story_sha256) {
           if (canon.bytes) {
-            const curHex = crypto.createHash('sha256').update(canon.bytes).digest('hex');
+            const curHex = crypto.createHash('sha256').update(Buffer.from((canon.text ?? canon.bytes.toString('utf8')).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'), 'utf8')).digest('hex');
             const exp = String(stRaw.story.story_sha256);
             if (exp !== curHex && exp !== `sha256:${curHex}`) {
               problems.push('AR/story.md 在成文登记之后改过（与登记记下的指纹不同）——改完先 `story-cli review --prepare` 定稿复审并重新登记');
@@ -427,23 +438,19 @@ export async function cmdCheck(ctx, { registering = Boolean(ctx.args.registering
   if (ctx.args.deliver) {
     const hasFlow = Boolean(ctx.flowPath && fs.existsSync(ctx.flowPath));
     const hasState = Boolean(ctx.srcDir && fs.existsSync(path.join(ctx.srcDir, 'state.json')));
-    if (!hasFlow && hasState) {
-      const st = readJson(path.join(ctx.srcDir, 'state.json'), null);
+    if (hasFlow && !hasState) {
+      marks.push({ from: problems.length, label: '⑭ 交付门' });
+      problems.push('AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init');
+    } else {
+      const st = hasState ? readJson(path.join(ctx.srcDir, 'state.json'), null) : null;
+      const rev = checkStoryReview(ctx.projectRoot, ctx.args.feature);
       if (!st?.story?.registered_at || !st?.story?.story_sha256) {
         marks.push({ from: problems.length, label: '⑭ 交付门' });
         problems.push('尚未登记当前正式 Story（AR/story-src/state.json 缺有效 story 登记）');
+      } else if (!rev.deliverable) {
+        marks.push({ from: problems.length, label: '⑭ 交付门' });
+        problems.push(...rev.problems);
       }
-    } else {
-      const flow = readJson(ctx.flowPath, null);
-      const rev = flow?.status === 'story_written' ? reviewResult(ctx) : null;
-      const src = flow?.status === 'story_written' ? designSource(ctx) : null;
-      const drift = src ? (src.problems.length ? src.problems : basisDriftProblems(ctx)) : [];
-      const probs = flow?.status !== 'story_written' ? ['还没登记成文——先完成成文登记']
-        : drift.length ? drift
-        : ['pass', 'warn', 'unreviewed'].includes(rev?.result) ? (flow.review_material_key && rev.material_key && rev.material_key !== flow.review_material_key ? ['审查材料键与已登记键不一致，请重新复核登记'] : [])
-        : [`独立审查结果 ${rev?.result ?? 'unknown'}：${rev?.detail ?? ''}`];
-      marks.push({ from: problems.length, label: '⑭ 交付门' });
-      problems.push(...probs);
     }
   }
   if (ctx.args.json) {
@@ -468,9 +475,9 @@ export async function cmdCheck(ctx, { registering = Boolean(ctx.args.registering
   if (ctx.args.deliver) {
     const canon = canonicalStoryBytes(ctx.featureRoot);
     const svgActive = Boolean(canon && !canon.problems.length && canon.bytes && !fs.readFileSync(ctx.storyPath).equals(canon.bytes));
-    const remote = readJson(ctx.flowPath, null) !== null && isSystemRequirement(ctx.args.feature);
+    const remote = String(ctx.args.feature ?? '').startsWith('AR');
     process.stdout.write(svgActive
-      ? `\n[story-build check] SVG 阅读视图激活：先 \`story-build view --mode mermaid\` 再跑 \`--deliver\` 制备短 CU 请求（${remote ? '系统' : '本地'}需求）。\n`
-      : `\n[story-build check] 交付门通过（${remote ? '系统' : '本地'}需求）；按 CU 制备 \`cu-requirement.md\` 后走 \`goal-mode-entry.ts --prepare-scope --requirement-file <cu>/cu-requirement.md\`。\n`);
+      ? `\n[story-cli check] SVG 阅读视图激活：先 \`story-cli view --mode mermaid\` 再跑 \`--deliver\` 制备短 CU 请求（${remote ? '系统' : '本地'}需求）。\n`
+      : `\n[story-cli check] 交付门通过（${remote ? '系统' : '本地'}需求）；按 CU 制备 \`cu-requirement.md\` 后走 \`goal-mode-entry.ts --prepare-scope --requirement-file <cu>/cu-requirement.md\`。\n`);
   }
 }

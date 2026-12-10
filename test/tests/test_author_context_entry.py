@@ -30,7 +30,7 @@ BASE = DEV_BASE
 PLUGIN_MANIFEST = REPO / "extensions" / "devops" / "manifest.yaml"
 RULES = BASE / "rules"
 TASK_CLI = "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
-FLOW = BASE / "skills" / "story" / "scripts" / "core" / "story_flow.py"
+FLOW = BASE / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
 PHASES = ("spec", "plan", "coding", "review", "ut", "testing")
 # context-exploration 门禁只覆盖这五个；testing 没有，如实无留痕。
 GATED_PHASES = ("spec", "plan", "coding", "review", "ut")
@@ -183,37 +183,29 @@ class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
 
                 # 1) 计时 → init → status 读回同一编号
                 req = "FEAT-S41"
-                r_use = self._run_clean([sys.executable, str(core_dir / "usage.py"), "--project-root", ".",
+                r_use = self._run_clean(["node", str(core_dir / "usage.mjs"), "--project-root", ".",
                                          "--feature", req, "--begin", "--step", "story"], repo)
                 self.assertEqual(0, r_use.returncode, r_use.stdout + r_use.stderr)
-                r_init = self._run_clean([sys.executable, str(core_dir / "story_flow.py"), "init",
-                                          "--feature", req, "--project-root", "."], repo)
+                r_init = self._run_clean(["node", str(core_dir / "story-cli.mjs"), "next",
+                                          "--feature", req, "--project-root", ".", "--json"], repo)
                 self.assertEqual(0, r_init.returncode, r_init.stdout + r_init.stderr)
-                r_st = self._run_clean([sys.executable, str(core_dir / "story_flow.py"), "status",
-                                        "--feature", req, "--project-root", "."], repo)
+                r_st = self._run_clean(["node", str(core_dir / "story-cli.mjs"), "status",
+                                        "--feature", req, "--project-root", ".", "--json"], repo)
                 self.assertEqual(0, r_st.returncode, r_st.stdout + r_st.stderr)
                 st_doc = json.loads(r_st.stdout)
-                self.assertEqual(req, st_doc["reqNo"])
+                self.assertEqual(req, st_doc["feature"])
 
-                # 2) update 与 archive 入口路径与参数（含 routing.py 导出路径不含硬编码 doc/extensions）
-                r_upd = self._run_clean([sys.executable, str(core_dir / "story_flow.py"), "update",
-                                         "--feature", req, "--action", "status", "--project-root", "."], repo)
+                # 2) update 与 archive 入口路径与参数
+                r_upd = self._run_clean(["node", str(core_dir / "story-cli.mjs"), "update",
+                                         "--feature", req, "--action", "status", "--project-root", ".", "--json"], repo)
                 self.assertEqual(0, r_upd.returncode, r_upd.stdout + r_upd.stderr)
                 upd_doc = json.loads(r_upd.stdout)
                 self.assertEqual(str(repo.resolve()), str(Path(upd_doc["paths"]["project_root"]).resolve()))
 
-                r_arch_help = self._run_clean(["node", str((core_dir / "story-build.mjs").relative_to(repo)),
-                                               "archive", "--help"], repo)
+                r_arch_help = self._run_clean(["node", str((core_dir / "story-cli.mjs").relative_to(repo)),
+                                               "--help"], repo)
                 self.assertEqual(0, r_arch_help.returncode, r_arch_help.stdout + r_arch_help.stderr)
-                self.assertIn(f"{ext_dir}/devops/base/skills/story/scripts/core/story-build.mjs", r_arch_help.stdout)
-                self.assertIn("--mcp-token", r_arch_help.stdout)
-
-                import shlex
-                r_cmd = self._run_clean([sys.executable, "-c",
-                    f"import sys; from pathlib import Path; sys.path.insert(0, {json.dumps(str(core_dir))}); "
-                    f"from flow import routing; print(routing.register_command(Path({json.dumps(str(repo / 'doc/features' / req))}), 'story'))"], repo)
-                self.assertEqual(0, r_cmd.returncode, r_cmd.stderr)
-                self.assertIn(f"{shlex.quote(f'{ext_dir}/devops/base/skills/story/scripts/core/story_flow.py')} story", r_cmd.stdout)
+                self.assertIn("publish", r_arch_help.stdout)
 
                 # 3) 知识任务与原生阶段规则 overlay 对齐（非默认根下 snippet 同样命中 key_inputs_read）
                 kdir = repo / ext_dir / "devops" / "knowledge"
@@ -250,7 +242,7 @@ class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
                         "import * as path from 'node:path';"
                         "const { nextSteps } = await import(process.argv[1]);"
                         "const root = process.argv[2], extDir = process.argv[3];"
-                        "const scriptPath = path.join(root, extDir, 'devops', 'base', 'skills', 'story', 'scripts', 'core', 'story-build.mjs');"
+                        "const scriptPath = path.join(root, extDir, 'devops', 'base', 'skills', 'story', 'scripts', 'core', 'story-cli.mjs');"
                         "const feat = path.join(root, 'doc', 'features', 'LOCAL-SPACE');"
                         "const ctx = { projectRoot: root, featureRoot: feat, srcDir: path.join(feat, 'AR', 'story-src'), "
                         "storyPath: path.join(feat, 'AR', 'story.md'), templatePath: path.join(feat, 'AR', 'story-src', 'story-template.md'), "
@@ -259,24 +251,18 @@ class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
                     )
                     r_emit = self._run_clean(["node", "--input-type=module", "-e", probe_js, chap_uri, str(repo), ext_dir], repo)
                     self.assertEqual(0, r_emit.returncode, r_emit.stdout + r_emit.stderr)
-                    m_cmd = re.search(r"再跑 (python '[^']+' story --feature '[^']+' --project-root '[^']+')", r_emit.stdout)
+                    m_cmd = re.search(r"再跑 (node '[^']+' publish --register --feature '[^']+' --project-root '[^']+')", r_emit.stdout)
                     self.assertIsNotNone(m_cmd, f"未生成带 shell 引号的续行命令：\n{r_emit.stdout}")
                     emitted_cmd = m_cmd.group(1)
-                    self.assertIn(f"'{ext_dir}/devops/base/skills/story/scripts/core/story_flow.py'", emitted_cmd)
+                    self.assertIn(f"{ext_dir}/devops/base/skills/story/scripts/core/story-cli.mjs", emitted_cmd.replace("\\", "/"))
 
                     shell_cmd = ["powershell", "-NoProfile", "-Command", emitted_cmd] if os.name == "nt" else ["sh", "-c", emitted_cmd]
                     r_exec = self._run_clean(shell_cmd, repo)
                     combined = r_exec.stdout + r_exec.stderr
-                    self.assertNotIn("can't open file", combined, f"空格路径被 shell 拆断：{combined}")
-                    try:
-                        payload = json.loads(r_exec.stdout)
-                    except json.JSONDecodeError as exc:
-                        self.fail(f"原样命令未返回 story_flow.py 的 JSON 业务结果：{exc}\nstdout={r_exec.stdout!r}\nstderr={r_exec.stderr!r}")
-                    self.assertEqual("story", payload.get("mode"), combined)
-                    self.assertEqual("LOCAL-SPACE", payload.get("reqNo"), combined)
-                    self.assertTrue(payload.get("error"), f"隔离空夹具应返回缺失契约/轮次的业务提示：{payload}")
-                    sb_text = (core_dir / "story-build.mjs").read_text(encoding="utf-8")
-                    self.assertIn("python ${shellArg(relDisplay(ctx.projectRoot, flow))} archived --feature ${shellArg(feature)}", sb_text)
+                    self.assertNotIn("Cannot find module", combined, f"空格路径被 shell 拆断：{combined}")
+                    payload = json.loads(r_exec.stdout)
+                    self.assertEqual(False, payload.get("ok"), combined)
+                    self.assertTrue(payload.get("error"), f"隔离空夹具应返回缺失文件的业务提示：{payload}")
 
 
 

@@ -161,6 +161,7 @@ export function prepareStoryReview(projectRoot, feature, {
 
   const isFig = Boolean(figureId), asset = isFig ? id.figureAssets[figureId] : null;
   if (isFig && !asset) throw new GateError(`AR/story.md 中找不到正式图 ${figureId}`);
+  if (isFig && !String(creator ?? '').trim()) throw new GateError('单图独立审查派单须传 --creator <制作者或制作会话引用>，用于隔离校验');
   if (isFig && !asset.present) throw new GateError(`缺少必做增强资产 ${id.paths.featureRel}/AR/figures/${figureId}.svg`);
   if (isFig && !asset.check?.ok) throw new GateError(`增强图 ${figureId} 静态检查未通过：\n- ${(asset.check?.issues ?? []).join('\n- ')}`);
   const targetKey = isFig ? asset.single_key : id.textKey;
@@ -202,7 +203,7 @@ export function prepareStoryReview(projectRoot, feature, {
   if (!isFig) st.reviews = st.reviews.filter(r => r.kind !== 'story_unreviewed');
   const rec = {
     kind: isFig ? 'figure_review' : 'story_review', round_id: slot.roundId,
-    ...(isFig ? { figure_id: figureId, asset_sha256: asset.tree_sha256, svg_sha256: asset.svg_sha256, asset_deps: asset.deps } : { mode: chosenMode }),
+    ...(isFig ? { figure_id: figureId, asset_sha256: asset.tree_sha256, source_sha256: asset.inputs?.source?.sha256 ?? null, svg_sha256: asset.svg_sha256, asset_deps: asset.deps } : { mode: chosenMode }),
     ...(creator ? { creator: String(creator).trim() } : {}),
     task: slot.taskRel, report: slot.reportRel, task_sha256: taskSha, contentKey: targetKey, textKey: id.textKey,
     story_sha256: id.storySha, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha,
@@ -284,8 +285,8 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
   const execId = String(executor || providerId || comp.executor || '').trim();
   if (pending.kind === 'figure_review') {
     if (!execId) throw new GateError('receive 拒绝：单图复核必须明确独立执行者标识（--executor / --provider / completion.executor）');
-    if (pending.creator && execId === pending.creator) {
-      throw new GateError(`receive 拒绝：单图复核创建者（${pending.creator}）与执行者不能同一身份`);
+    if (pending.creator && execId.toLowerCase() === String(pending.creator).trim().toLowerCase()) {
+      throw new GateError(`receive 拒绝：单图复核创建者（${pending.creator}）与执行者须独立隔离，不能同一身份`);
     }
   }
   const reportFull = path.join(paths.root, ...pending.report.split('/'));

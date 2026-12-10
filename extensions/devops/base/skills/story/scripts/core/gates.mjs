@@ -6,7 +6,6 @@ import { loadNative, readBlueprint } from '../../../../hooks/shared/framework-ac
 import { blueprintKnowledge } from '../../../../hooks/shared/knowledge-application.mjs';
 import { featureRoot as resolveFeatureRoot, readJsonOrNull } from '../../../../hooks/shared/paths.mjs';
 import { atomicWriteJson, canonicalJson, computeMaterialBasisFromDoc, loadStateForFeature, materialGateState, resolveProjectPaths, sha256Hex } from './next-driver.mjs';
-import { queryFlowStatus } from './flow/client.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONTRACT_FILE = path.join(HERE, '..', '..', 'contracts', 'story-chapters.json');
@@ -416,45 +415,6 @@ export function flowProblems(featureRoot, materials = null) {
     return rules.optionKeys.has(st.gate.decision) ? [] : [`AR/story-src/state.json：gate.decision「${st.gate.decision}」非法`];
   }
   if (!fs.existsSync(flowPath)) return [];
-  const flow = readJsonOrNull(flowPath);
-  if (!flow) return ['AR/story-src/story-flow.json：不是合法 JSON'];
-  if (flow.schema !== rules.schema) return [`AR/story-src/story-flow.json：schema=${flow.schema} 与当前 ${rules.schema} 不符`];
-  const problems = [], rounds = Array.isArray(flow.rounds) ? flow.rounds : [];
-  if (!rounds.length) problems.push('AR/story-src/story-flow.json：没有任何轮次记录');
-  if (flow.split !== undefined) problems.push('AR/story-src/story-flow.json：含已退役字段 split');
-  rounds.forEach((r, i) => {
-    const w = `第 ${i + 1} 轮`;
-    if (!String(r?.materials?.digest ?? '')) problems.push(`${w}：缺 materials.digest`);
-    if (i === rounds.length - 1) {
-      const p = r?.positioning;
-      if (!String(p?.scope_text ?? '').trim()) problems.push(`${w}：缺 positioning.scope_text`);
-      else if (!Array.isArray(p?.sr_related_ars) || p.sr_related_ars.some(x => String(x?.ar ?? '').trim() === path.basename(featureRoot))) problems.push(`${w}：positioning.sr_related_ars 非法`);
-    }
-    if (r?.scope_options !== undefined) problems.push(`${w}：含已退役字段 scope_options`);
-    if (!Array.isArray(r?.gates)) { problems.push(`${w}：缺 gates`); return; }
-    for (const [j, d] of r.gates.entries()) {
-      const at = `${w}第 ${j + 1} 条`;
-      if (!rules.gates.has(d?.gate)) problems.push(`${at} gate 非法`);
-      if (!Array.isArray(d?.options) || !d.options.length) problems.push(`${at} 缺 options`);
-      else if (!d.options.some(o => String(o?.key ?? '').trim() === String(d?.chosen ?? '').trim())) problems.push(`${at} 的 chosen「${d?.chosen}」不在 options 里`);
-      if (d?.by !== 'human' || !String(d?.ask_id ?? '').trim() || !String(d?.reply ?? '').trim()) problems.push(`${at} 不是一笔完整的人签`);
-      if (d?.gate === 'material_scope' && !rules.optionKeys.has(d?.chosen)) problems.push(`${at} material_scope chosen 非法`);
-    }
-    const seen = new Set();
-    for (const [j, a] of (r?.answers ?? []).entries()) {
-      const missAns = ['ask_id', 'item_id', 'question', 'options', 'reply', 'at', 'source_ref'].filter(k => (k === 'options' ? !Array.isArray(a?.[k]) : !String(a?.[k] ?? '').trim()));
-      if (missAns.length) problems.push(`${w}第 ${j + 1} 条设计问答记录缺 ${missAns.join('、')}`);
-      const badAns = ['target_ref', 'source_revision', 'mapped_by'].filter(f => a?.[f] !== undefined);
-      if (badAns.length) problems.push(`${w}第 ${j + 1} 条设计问答含非法旧字段 ${badAns.join('、')}`);
-      const k = `${a?.ask_id ?? ''}/${a?.item_id ?? ''}`;
-      if (seen.has(k)) problems.push(`${w}第 ${j + 1} 条问答重复：${k}`);
-      seen.add(k);
-    }
-  });
-  if (!['gathering', 'story_written'].includes(String(flow.status ?? ''))) problems.push(`AR/story-src/story-flow.json：status 非法`);
-  const st = materials ?? queryFlowStatus(path.resolve(featureRoot, '..', '..', '..'), path.basename(featureRoot), { timeoutMs: 120000, materialsOnly: true, featureDir: featureRoot });
-  if (st?.error) problems.push(st.error);
-  else if (typeof st?.data?.material_confirmed !== 'boolean') problems.push('story_flow.py status --materials 缺少 material_confirmed');
-  else if (!st.data.material_confirmed) problems.push('本轮材料还没确认');
-  return problems;
+  void materials;
+  return ['AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init'];
 }

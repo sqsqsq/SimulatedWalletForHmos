@@ -34,10 +34,10 @@
 - `original` 与那一行逐字相同，`corrected` 里不能有换行，非空行不能改成空行；
 - 没有要改的写 `[]`。
 
-写完用下面的命令出阅读件 `evidence.md`：
+写完用下面的命令校验并生成阅读件 `evidence.md`（按差异保留没改的行并附对应依据）：
 
 ```
-python <ext>/devops/base/skills/story/scripts/core/story_flow.py meeting-refresh --feature <AR> --meeting <主名>@<sha8>
+node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs status --feature <AR> --json
 ```
 
 它按差异生成 `evidence.md`：行号与 `raw.md` 一一对应，没改的行逐字保留。行号错、原文对不上、

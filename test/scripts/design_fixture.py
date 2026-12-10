@@ -543,52 +543,69 @@ def hand_to_design(src: Path, access: Path) -> None:
         install_blueprint(root, feature_root.name, access)
 
 
-def walk_to_design(flow: Callable[..., dict], src: Path, access: Path,
+def walk_to_design(cli: Callable[..., dict], src: Path, access: Path,
                    scope_text: str = "本 AR 承载自动充值签约与管理", hand: bool = True) -> None:
-    """用真实流程命令走完 S1–S3 并交给设计：材料确认、需求分析、定位写定，再放好同根的准入蓝图。
-
-    走完即「可以成文」。材料是夹具里已导入的 `sources/` 材料版本；材料确认之后直接进原生设计，
-    不再有范围关卡。`hand` 为假时只推进流程、不放蓝图：调用方随后自己装唯一一份目标蓝图
-    （`prepare_designed`），不先装一份默认蓝图再覆盖。"""
+    """用 `story-cli` 走完 S1–S2 并交给设计：初始化、导入、材料确认，再放好同根的准入蓝图。"""
     src.mkdir(parents=True, exist_ok=True)
-    flow("init")
-    flow("round")
+    cli("next")
+    cli("import")
     write_gaps(src)
-    answer(flow, "material_scope", "2")
+    q = cli("next")
+    if q.get("question") and q.get("basis"):
+        cli("decide", "--id", q["question"], "--basis", q["basis"], "--choice", "confirm_scope", "--reply", "2")
     (src / ".positioning.json").write_text(json.dumps(
         {"scope_text": scope_text, "sr_related_ars": []}, ensure_ascii=False), encoding="utf-8")
-    flow("round")
     if hand:
         hand_to_design(src, access)
 
 
-def prepare_designed(root: Path, feature: str, *, flow_script: Path, build_script: Path, access: Path,
+def prepare_designed(root: Path, feature: str, *, access: Path, cli_script: Path | None = None,
+                     flow_script: Path | None = None, build_script: Path | None = None,
                      judgements: list[dict] | None = None, design: dict | None = None,
                      project_must_pass: bool = True) -> None:
-    """就地把一份需求工作区准备成「范围已定、蓝图已准入」：接 Framework、用真实流程命令走完关卡、放准入蓝图，
+    """就地把一份需求工作区准备成「范围已定、蓝图已准入」：接 Framework、用 `story-cli` 走完 S1–S2、放准入蓝图，
     附录机器区按蓝图重投。
-
-    `flow_script` / `build_script` / `access` 是本次要用的那份扩展里的 story_flow.py、story-build.mjs 与
-    framework-access.mjs；已有流程契约的工作区不重走流程。`project_must_pass` 为假时附录重投不过不抛错——
-    被测的就是这份设计，重投不过的原因由之后的检查照实报出。
     """
     ensure_framework(root)
     feature_root = root / features_dir(root) / feature
     src = feature_root / "AR" / "story-src"
+    cli = cli_script or next((p for p in (build_script, flow_script) if p and p.name == "story-cli.mjs"), None) or (
+        access.parents[2] / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
+    )
 
-    def flow(*args: str) -> dict:
-        proc = subprocess.run([sys.executable, str(flow_script), *args, "--feature", feature, "--project-root", str(root)],
+    def cli_call(*args: str) -> dict:
+        proc = subprocess.run(["node", str(cli), *args, "--feature", feature, "--project-root", str(root), "--json"],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         if proc.returncode != 0:
             raise RuntimeError(f"{args}: {proc.stdout}\n{proc.stderr}")
         return json.loads(proc.stdout[proc.stdout.index("{"):])
 
-    if not (src / "story-flow.json").is_file():
-        walk_to_design(flow, src, access, hand=False)
+    if not (src / "state.json").is_file():
+        mat_p = src / "materials.json"
+        if mat_p.is_file():
+            try:
+                mat_doc = json.loads(mat_p.read_text(encoding="utf-8"))
+            except Exception:
+                mat_doc = None
+            if not isinstance(mat_doc, dict) or mat_doc.get("schema") != 1:
+                mat_p.unlink(missing_ok=True)
+                (src / "story-flow.json").unlink(missing_ok=True)
+        walk_to_design(cli_call, src, access, hand=False)
     # 设计走到准入：蓝图的需求条目采用本需求的材料版本，带本夹具要的知识适用性判断与设计内容
-    install_blueprint(root, feature, access, judgements=judgements, **(design or {}))
+    bp_yaml = install_blueprint(root, feature, access, judgements=judgements, **(design or {}))
+    bp_rev = bp_yaml.with_name("component-blueprint.review.md")
+    if (src / "state.json").is_file() and bp_yaml.is_file() and bp_rev.is_file() and (design or {}).get("projection", True):
+        st_doc = json.loads((src / "state.json").read_text(encoding="utf-8"))
+        m_rev = re.search(r"(?m)^revision:\s*(\d+)", bp_yaml.read_text(encoding="utf-8"))
+        st_doc["blueprint"] = {
+            "revision": int(m_rev.group(1)) if m_rev else 1,
+            "artifact_sha256": f"sha256:{hashlib.sha256(bp_yaml.read_bytes()).hexdigest()}",
+            "projection_sha256": hashlib.sha256(bp_rev.read_bytes()).hexdigest(),
+            "admission": {"status": "pass"},
+        }
+        (src / "state.json").write_text(json.dumps(st_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if (feature_root / "AR" / "story.md").is_file():
-        proc = subprocess.run(["node", str(build_script), "project", "--feature", feature, "--project-root", str(root)],
+        proc = subprocess.run(["node", str(cli), "project", "--feature", feature, "--project-root", str(root)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         if proc.returncode != 0 and project_must_pass:
             raise RuntimeError(f"附录按蓝图重投失败：{proc.stdout}{proc.stderr}")

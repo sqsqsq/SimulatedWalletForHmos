@@ -4,19 +4,18 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { fail } from './story/context.mjs';
+import { fail } from './next-driver.mjs';
 import { imageLinks } from './story-check.mjs';
-import { blueprintAddresses, blueprintKnowledge } from '../../../../hooks/shared/knowledge-application.mjs';
+import { blueprintKnowledge } from '../../../../hooks/shared/knowledge-application.mjs';
 import { designStatPoints } from '../../../../hooks/shared/stat-points.mjs';
-import { designSource } from './materials.mjs';
-import { latestOf } from './story/sources.mjs';
+import { designSource, latestOf } from './materials.mjs';
 
 export function norm(s) {
   return String(s ?? '').replace(/[\s，。、；：!?！？（）()「」【】]/g, '');
 }
 
 export const DIAGRAM_LANGS = new Set(['mermaid', 'plantuml', 'puml', 'dot', 'graphviz']);
-export const DIAGRAM_SYNTAXES = Object.fromEntries([
+const DIAGRAM_SYNTAXES = Object.fromEntries([
   ['flowchart', '流程图', 'graph'], ['sequenceDiagram', '时序图'], ['stateDiagram', '状态图', 'stateDiagram-v2'],
   ['classDiagram', '类图'], ['erDiagram', '实体关系图'], ['journey', '旅程图'], ['gantt', '甘特图'], ['mindmap', '思维导图'],
 ].map(([key, name, ...alias]) => [key, { name, heads: [key, ...alias] }]));
@@ -24,7 +23,6 @@ export const DIAGRAM_SYNTAXES = Object.fromEntries([
 const CLOSING = /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/;
 const CHAPTER_TAG = /^<!-- story-build:chapter ([0-9A-Za-z][\w-]*) -->\s*$/;
 const ZONE_MARK = /^<!-- story-build:(begin|end)\b/;
-const ADDRESS = /\b(?:blueprint|view|relation|decision|gap|contract):[^\s`'"，、；。）)]+/g;
 const RULE_LINE = /^(?:\*[ \t]*){3,}$|^(?:-[ \t]*){3,}$|^(?:_[ \t]*){3,}$/;
 const NUMBER_PREFIX = /^(?:\d+(?:\.\d+)+|\d+\.)\s*/;
 const BARE_NUMBER_PREFIX = /^(\d{1,2})\s+(?=\S)/;
@@ -35,7 +33,7 @@ export const FIGURE_MARK = /^<!-- story-figure:([A-Za-z0-9][\w-]*):(begin|end) -
 export const EMPTY_SECTION_TEXT = '本需求不涉及。';
 export const ZONE_BEGIN = '<!-- story-build:begin ';
 export const ZONE_END = '<!-- story-build:end -->';
-export const chapterTag = id => `<!-- story-build:chapter ${id} -->`;
+const chapterTag = id => `<!-- story-build:chapter ${id} -->`;
 
 let _pendingMark = null;
 function pendingMarkText() {
@@ -49,7 +47,7 @@ function pendingMarkText() {
   }
 }
 
-export const pendingMark = title => `<!-- ${pendingMarkText()}：${title} -->`;
+const pendingMark = title => `<!-- ${pendingMarkText()}：${title} -->`;
 
 export function tableCells(line) {
   return String(line ?? '').trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(c => c.trim());
@@ -130,11 +128,7 @@ function findByName(items, name, { exact: only = false } = {}) {
   return { hit: null, ambiguous: loose.length > 1 ? loose.map(x => x.raw ?? x.name) : null };
 }
 
-export function nativeAddresses(text) {
-  return [...new Set([...String(text ?? '').matchAll(ADDRESS)].map(m => m[0]))];
-}
-
-export function storySpan(storyText, chapterTitle, at = '', under = '') {
+function storySpan(storyText, chapterTitle, at = '', under = '') {
   const doc = parseDocument(storyText);
   let node = null;
   for (const [level, name] of [[2, chapterTitle], [3, at], [4, under]]) {
@@ -148,20 +142,6 @@ export function storySpan(storyText, chapterTitle, at = '', under = '') {
     node = hit;
   }
   return { start: node.at, end: headingEnd(doc, node) };
-}
-
-export function headingPath(text, names) {
-  const doc = parseDocument(text);
-  let scope = { level: 0, at: -1, end: doc.lines.length };
-  for (const name of names) {
-    const want = normalizeHeading(name);
-    const hits = doc.headings.filter(h => h.at > scope.at && h.at < scope.end && h.level > scope.level && h.name === want);
-    const level = Math.min(...hits.map(h => h.level));
-    const top = hits.filter(h => h.level === level);
-    if (top.length !== 1) return { problem: top.length ? `「${name}」有 ${top.length} 处同名` : `找不到「${name}」` };
-    scope = { level, at: top[0].at, end: headingEnd(doc, top[0]) };
-  }
-  return { from: scope.at + 1, to: scope.end, body: doc.lines.slice(scope.at + 1, scope.end).join('\n') };
 }
 
 export function markPairs(lines, mark, noun) {
@@ -202,10 +182,6 @@ export function separateMarks(lines) {
     if (m && next !== undefined && next.trim() && !markOf(next, i + 1)) out.push('');
   });
   return out;
-}
-
-function tablesWithin(doc, from, to) {
-  return (doc?.tables ?? []).filter(t => t.line >= from && t.line < to);
 }
 
 export function parseChapter(text) {
@@ -535,8 +511,6 @@ function appendixSourceProblems(ctx) {
     ...stat.problems.map(p => `${p}——由设计负责方在蓝图修正后再投影`), ...gaps];
 }
 
-export const designGaps = ctx => appendixSourceProblems(ctx);
-
 export function projectAppendix(ctx, storyText) {
   const appendix = appendixChapter(ctx.contract);
   if (!appendix) return { text: storyText, zones: 0 };
@@ -675,29 +649,4 @@ export function appendixZoneProblems(ctx, storyText) {
     if (!known.has(name)) problems.push(`「${appendix.title}」：机器区「${name}」不在本版章节合同的投影登记里（登记的是 ${zones.map(z => z.zone).join('、')}）——旧版本的 Story 在旧版本里收口，或用本版重新 \`/story init\` 起单；手写的标记删掉，内容写在机器标记之外`);
   }
   return problems;
-}
-
-export function recheckRows(srcDir, plan, storyText) {
-  const emptyCell = /^(?:[-—–]+|无)?$/;
-  let analysisRaw = '';
-  try { analysisRaw = fs.readFileSync(path.join(srcDir, 'init-analysis.md'), 'utf-8'); } catch { analysisRaw = ''; }
-  const analysis = parseDocument(analysisRaw);
-  const sec6 = analysis.headings.find(h => h.level >= 2 && h.level <= 4 && h.raw.startsWith('⑥'));
-  const doubts = sec6 ? tablesWithin(analysis, sec6.at + 1, headingEnd(analysis, sec6)).flatMap((t) => {
-    const col = t.header.findIndex(c => c.includes('还要核实'));
-    return col < 0 ? [] : t.rows.filter(r => !emptyCell.test(r[col] ?? '')).map(r => ({ kind: '初筛疑点', where: r[0], text: r[col], hint: '讲清、回设计登记为未决，或有依据地判不适用' }));
-  }) : [];
-  const skel = (plan?.rechecks ?? []).map(r => ({ kind: '骨架待核', where: r.at ? `${r.chapter}·${r.at}` : r.chapter, text: r.text, hint: '在正文或当前设计里有去向' }));
-  const figs = storySections(storyText).flatMap((sec) => {
-    const view = parseChapter(sec.text);
-    return view.fences.filter(f => DIAGRAM_LANGS.has(f.lang)).map((f) => {
-      const at = view.sections.find(s => f.from > s.from && f.from < s.to);
-      return { kind: '图', where: at ? `${sec.title}·${at.name}` : sec.title, text: '', hint: '图前短导读与图后图外例外在不在，图前声称覆盖的去向图里有没有' };
-    });
-  });
-  const items = [...doubts, ...skel, ...figs];
-  return [
-    '回看清单（先拿有效的原材料与当前决定核关键关系：条件、行为、责任、结果、例外与未决，在受影响的位置是不是一致；核的是当前蓝图的评审投影、当前的 story.md（含附录投影区），有会议材料时还有 doc-refresh.md 与它引的原话。再用这张清单定位疑点——它帮你找问题，不是只审这几条：每一条问这句话材料里有吗、材料给的靠得住吗（拿它去撞更晚的输入、材料之间、工程事实、规约与材料自己声明的目标）；有问题回它的真源改，没问题不改，不写「已核对」）：',
-    ...(items.length ? items.map((it, k) => `${k + 1}. [${it.kind}] ${it.where}${it.text ? `：${it.text}` : ''}——${it.hint}`) : ['（没有初筛疑点、骨架待核与图，这一张是空的）']),
-  ];
 }

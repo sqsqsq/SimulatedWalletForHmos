@@ -7,8 +7,9 @@ import { atomicWriteJson, canonicalJson, resolveProjectPaths, sha256Hex } from '
 import { GateError, loadStateSafe, nowIso, posix, readJsonStrict } from './gates.mjs';
 import { canonicalStoryBytes, readingWork, switchView } from './figures.mjs';
 import { storyCheck } from './story-check.mjs';
-import { createContext } from './story/context.mjs';
+import { createContext } from './next-driver.mjs';
 import { checkStoryReview, computeReviewIdentity, isRegistrationCurrent, registrationSignature } from './review.mjs';
+import { recordBaseline, recordOwnedAfter } from './update.mjs';
 
 const ITEMS = {
   'AR-design.md': { local_path: 'AR/story.md', remote_path: 'design.md', published_rel: '.backups/published/story.md' },
@@ -63,6 +64,8 @@ export function registerStory(projectRoot, feature) {
     }
     st.story = { registration_sha256: regSha, story_sha256: id.storySha, blueprint_revision: id.blueprintRev, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha, materials_digest: id.materialsDigest, answers_sha256: id.answersSha, textKey: rev.textKey, figureAssets: rev.figureAssets, review: reviewSummary, baseline: { path: baseRel, story_sha256: id.storySha, registration_sha256: regSha }, registered_at: registeredAt };
     atomicWriteJson(paths.statePath, st);
+    recordOwnedAfter(paths.root, paths.feature);
+    recordBaseline(paths.root, paths.feature);
     return { ok: true, idempotent: false, feature: paths.feature, story: st.story };
   });
 }

@@ -15,20 +15,18 @@ from pathlib import Path
 import design_kit
 import shared_state
 from ext_workspace import DEV_BASE, DEV_EXT, REPO_ROOT, link_framework
-from flow_steps import walk_to_complete
 
 ACCESS = design_kit.ACCESS
-BUILD = DEV_BASE / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
-FLOW = DEV_BASE / "skills" / "story" / "scripts" / "core" / "story_flow.py"
-def ensure_flow_state(root: Path, feature: str, src: Path) -> None:
-    """skeleton 起手预检需要的流程状态：S1–S3 走完、材料已确认、同根蓝图已准入（真实脚本生成契约）。
+CLI = DEV_BASE / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
+BUILD = CLI
+FLOW = CLI
 
-    skeleton 的起手预检要读流程契约与材料基准；夹具没有时，用真实流程命令把起手段走完。
-    """
-    def flow(*args: str) -> dict:
+
+def ensure_flow_state(root: Path, feature: str, src: Path) -> None:
+    """用 `story-cli` 确保 S1–S2 流程状态与材料确认完成（schema: 1 `state.json`）。"""
+    def cli(*args: str) -> dict:
         proc = subprocess.run(
-            [sys.executable, str(FLOW), *args, "--feature", feature,
-             "--project-root", str(root)],
+            ["node", str(CLI), *args, "--feature", feature, "--project-root", str(root), "--json"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=120, cwd=str(REPO_ROOT))
         assert proc.returncode == 0, f"{args}: {proc.stdout}\n{proc.stderr}"
@@ -36,12 +34,8 @@ def ensure_flow_state(root: Path, feature: str, src: Path) -> None:
 
     # 流程按原生身份找需求目录：先接被测 Framework
     design_kit.ensure_framework(root)
-    if (src / "story-flow.json").is_file():
-        # 已走过关卡的工程：起手前 init 照常补工作区骨架，round 把现状登记进本轮
-        flow("init")
-        flow("round")
-        return
-    walk_to_complete(flow, src)
+    if not (src / "state.json").is_file():
+        design_kit.walk_to_design(cli, src, ACCESS, hand=False)
 
 
 
@@ -103,7 +97,7 @@ def skeleton_copy(fixture: Path, feature: str, target: Path, design: dict | None
             then(base)
         if not skeleton:
             return
-        proc = subprocess.run(["node", str(BUILD), "skeleton", "--feature", feature, "--project-root", str(base)],
+        proc = subprocess.run(["node", str(CLI), "project", "--feature", feature, "--project-root", str(base)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         (base / SKELETON_RESULT).write_text(json.dumps({"stdout": proc.stdout, "stderr": proc.stderr}, ensure_ascii=False),

@@ -73,6 +73,14 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         self.assertEqual(before, after, "status 不应写盘或建 usage")
 
     def test_next_initializes_idempotently_and_rejects_legacy_2x_flow(self) -> None:
+        # status 与 next --preview 在未推进前严格只读，不写 doc/usage.json；有效 next 触发 S1 才写 doc/usage.json begin
+        usage_file = self.root / "doc" / "usage.json"
+        r_prev = _run(["node", str(CLI), "next", "--feature", "LOCAL-PREV", "--preview", "--project-root", str(self.root), "--json"], self.root)
+        self.assertEqual(0, r_prev.returncode)
+        r_st0 = _run(["node", str(CLI), "status", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
+        self.assertEqual(0, r_st0.returncode)
+        self.assertFalse(usage_file.exists(), "status / next --preview 不应私自写 doc/usage.json")
+
         r1 = _run(["node", str(CLI), "next", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
         d1 = json.loads(r1.stdout)
@@ -87,6 +95,8 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         self.assertTrue(state_file.is_file())
         self.assertEqual({"schema": 1, "feature": "LOCAL-17"}, json.loads(state_file.read_text(encoding="utf-8")))
         self.assertTrue((self.root / "doc" / "features" / "LOCAL-17" / "inbox" / "README.md").is_file())
+        self.assertTrue(usage_file.is_file(), "S06：有效 next 触发 S1 应写入 doc/usage.json begin")
+        usage_before_status = usage_file.read_bytes()
 
         # 重入幂等 & status 保持只读
         r2 = _run(["node", str(CLI), "next", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
@@ -97,7 +107,7 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         s2 = _run(["node", str(CLI), "status", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(0, s1.returncode)
         self.assertEqual(s1.stdout, s2.stdout)
-        self.assertFalse((self.root / "doc" / "usage.json").exists(), "status/next 不应私自写 doc/usage.json")
+        self.assertEqual(usage_before_status, usage_file.read_bytes(), "status 不应修改 doc/usage.json")
 
         # 旧版 2.x story-flow.json 明确拒收并保原件
         leg_dir = self.root / "doc" / "features" / "LEGACY-1" / "AR" / "story-src"

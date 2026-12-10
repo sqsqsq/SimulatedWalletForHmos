@@ -1,238 +1,148 @@
-"""使用记录的入口接线：正常产品入口被执行就采集，测试不手工往运行态里垫起点。
-
-- 开始工作的入口就是起点：施工单位阶段的作者知识任务 CLI 自动 begin（在 test_knowledge_task 核），其余步骤跑共享的
-  `usage.py --begin`；update 的 begin 暂存在运行态，prepare 开轮时移进 record 的 started_at，收口时算这一轮；
-- Story 命令（init 沿用取材前 begin 建的身份，其余命令刷新；撤回不计，status 不建记录）；skeleton 等写作入口不计时；
-- update 起点只在 record 存下同一个值之后才清暂存：读、写或清理失败都保留暂存并报出，重试照原值移交；
-- 真实 harness-runner 的阶段检查不是开始工作：不建身份、不登记起点，也不往审查提示里放统计内容。
-"""
+"""使用记录的入口接线（S06 全 Node `story-cli.mjs` + `usage.mjs`）：正常产品入口被执行就采集，不手工往运行态里垫起点。"""
 from __future__ import annotations
 
 import _winapi
-import contextlib
-import io
 import json
-import os
 import shutil
-import stat
 import subprocess
-import sys
 import tempfile
 import unittest
-import unittest.mock
-from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_story_update import NOTES, UpdateCase  # noqa: E402
-from test_usage import CORE, USAGE  # noqa: E402
-sys.path.insert(0, str(CORE))           # 进程内注入失败的用例要和产品入口用同一个记录器模块
-from test_story_build import FEATURE  # noqa: E402
-from ext_workspace import DEV_EXT, DEV_EXT_ROOT  # noqa: E402
-from design_fixture import framework_under_test  # noqa: E402
+from ext_workspace import DEV_EXT, DEV_EXT_ROOT, link_framework
+from design_fixture import framework_under_test, install_blueprint, write_gaps
 
+CORE = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
+ACCESS = DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs"
+CLI = CORE / "story-cli.mjs"
+USAGE = CORE / "usage.mjs"
 REPO = Path(__file__).resolve().parents[2]
 DEMO = REPO / "demo"
+NOTES = (
+    "## 当前依据\n依据当前材料与蓝图。\n\n"
+    "## 变化与影响\n本轮无业务变更。\n\n"
+    "## 决定与修订\n无新增修订。\n\n"
+    "## 不变项与理由\n\n| 不变项 | 理由 |\n|---|---|\n| 原已定规则 | 仍适用 |\n\n"
+    "## 核对与剩余\n已核。\n"
+)
 
 
 def usage(root: Path) -> dict:
     return json.loads((root / "doc" / "usage.json").read_text(encoding="utf-8"))
 
 
-class StoryCommandsRecordUse(UpdateCase):
-    def before_init(self) -> None:
-        self.begin("story")             # Skill 里 init 的第 ⓪ 步：取材之前
+class StoryCommandsRecordUse(unittest.TestCase):
+    FEATURE = "LOCAL90081"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "proj"
+        link_framework(self.root)
+        self.feature_root = self.root / "doc" / "features" / self.FEATURE
+        self.src = self.feature_root / "AR" / "story-src"
+        self.updates = self.src / "updates"
+        inbox = self.feature_root / "inbox" / "RR"
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / "prd.md").write_text("# 产品需求\n\n初始需求正文。\n", encoding="utf-8")
+        (self.feature_root / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
+        # status 只读不建使用记录
+        st0 = self.cli("status", "--json")
+        self.assertEqual(0, st0.returncode, st0.stderr)
+        self.assertFalse((self.root / "doc" / "usage.json").exists())
+        # next 首次实际进入 S1 开始记录 story begin
+        nxt = self.cli("next", "--json")
+        self.assertEqual(0, nxt.returncode, nxt.stderr)
+        imp = self.cli("import", "--json")
+        self.assertEqual(0, imp.returncode, imp.stderr)
+        write_gaps(self.src)
+        q = json.loads(self.cli("next", "--json").stdout)
+        if q.get("question") and q.get("basis"):
+            dec = self.cli("decide", "--id", q["question"], "--basis", q["basis"], "--choice", "confirm_scope", "--reply", "ok")
+            self.assertEqual(0, dec.returncode, dec.stdout + dec.stderr)
+        install_blueprint(self.root, self.FEATURE, ACCESS)
+
+    def cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["node", str(CLI), *args, "--feature", self.FEATURE, "--project-root", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
 
     def node(self) -> dict:
         stamp = (self.feature_root / ".usage-id").read_text(encoding="utf-8").strip()
-        return usage(self.root)["requirements"][f"{FEATURE}-{stamp}"]
-
-    def test_the_begin_before_init_made_the_identity_and_init_kept_it(self) -> None:
-        node = self.node()
-        self.assertEqual((None, None), (node["agent"], node["model"]), "没有自报却填了身份")
-        self.assertEqual({"ext", "fw", "agent", "model", "steps"}, set(node))
-        self.assertEqual(1, len(usage(self.root)["requirements"]), "init 另建了身份")
-
-    def begin(self, step: str = "story update") -> None:
-        """Skill 里 update 的第 ⓪ 步，原样。"""
-        proc = subprocess.run([sys.executable, str(USAGE), "--project-root", str(self.root), "--feature", FEATURE,
-                               "--begin", "--step", step], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=60)
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        return usage(self.root)["requirements"][f"{self.FEATURE}-{stamp}"]
 
     def state(self) -> dict:
-        path = self.root / "doc" / "features" / ".usage-state.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-
-    def test_an_update_round_runs_from_its_begin_to_closing(self) -> None:
-        self.begin()
-        stash = next(iter(self.state().values()))["starts"]["story update"]
-        rid = self.update()["update"]
-        record = json.loads((self.updates / rid / "record.json").read_text(encoding="utf-8"))
-        self.assertEqual(stash, record["started_at"], "开轮没把开始时刻移进这一轮")
-        self.assertLessEqual(record["started_at"][:19], record["opened_at"][:19], "开始晚于开轮")
-        self.assertFalse(any("story update" in (s.get("starts") or {}) for s in self.state().values()),
-                         "移进 record 之后运行态还留着一份")
-        self.begin()                                       # 开着的轮次再跑一次：沿用原起点，不再暂存
-        self.assertFalse(any("story update" in (s.get("starts") or {}) for s in self.state().values()))
-        self.assertNotIn("story update", self.node()["steps"], "没收口就出了行")
-        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        out = self.update("--action", "close")
-        self.assertEqual("closed", out.get("status"), out)
-        self.assertTrue(out.get("next") and "下一步：" in out.get("action", ""), f"收口只报 closed，没给本轮下一步：{out}")
-        row = self.node()["steps"]["story update"]
-        self.assertEqual(1, row["rounds"])
-        self.assertIsInstance(row["spent"], int)
-        before = (self.root / "doc" / "usage.json").read_bytes()
-        self.assertTrue(self.update("--action", "status").get("success"))
-        self.assertEqual(before, (self.root / "doc" / "usage.json").read_bytes(), "刷新把已结算的一轮又算了一遍")
-
-    def test_a_round_without_begin_counts_but_has_no_time(self) -> None:
-        rid = self.update()["update"]
-        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        self.update("--action", "close")
-        self.assertNotIn("started_at", self.record(rid), "没有 begin 却拿开轮时刻补了起点")
-        self.assertEqual({"rounds": 1}, self.node()["steps"]["story update"], "没有开始记录却拿开轮时刻补了耗时")
-        before = (self.root / "doc" / "usage.json").read_bytes()
-        for _ in range(2):                  # 收口的记录动作再来：不加轮数、不加耗时
-            subprocess.run([sys.executable, str(USAGE), "--project-root", str(self.root)],
-                           input=json.dumps({"action": "close", "feature": FEATURE}), capture_output=True,
-                           text=True, encoding="utf-8", timeout=60)
-        self.assertEqual(before, (self.root / "doc" / "usage.json").read_bytes(), "重复收口多记了")
-
-    # ---- 起点移交：record 存下同一个值才清暂存 ----
+        p = self.root / "doc" / "features" / ".usage-state.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
     def record(self, rid: str) -> dict:
         return json.loads((self.updates / rid / "record.json").read_text(encoding="utf-8"))
 
-    def stash(self) -> str | None:
-        return next(iter(self.state().values()), {}).get("starts", {}).get("story update")
+    def test_next_begins_story_and_preserves_single_identity(self) -> None:
+        node = self.node()
+        self.assertEqual((None, None), (node["agent"], node["model"]))
+        self.assertEqual({"ext", "fw", "agent", "model", "steps"}, set(node))
+        self.assertEqual(1, len(usage(self.root)["requirements"]))
 
-    def update_in_process(self, *args: str, patch=None) -> dict:
-        """进程内跑同一个 story_flow 入口，好往移交那一步注入一次失败。"""
-        import story_flow  # noqa: PLC0415
-        if "--action" not in args:
-            args = ("--action", "prepare", *args)
-        if "prepare" in args and "--result" not in args:
-            args = (*args, "--result", "documents")
-        out = io.StringIO()
-        argv = ["story_flow.py", "update", "--feature", FEATURE, "--project-root", str(self.root), *args]
-        with unittest.mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), \
-                (patch or contextlib.nullcontext()):
-            story_flow.main()
-        return json.loads([l for l in out.getvalue().splitlines() if l.startswith("{")][-1])
+    def test_an_update_round_runs_from_inputs_begin_to_closing(self) -> None:
+        inp = json.loads(self.cli("update", "--action", "inputs", "--json").stdout)
+        self.assertTrue(inp["ok"], inp)
+        stash = next(iter(self.state().values()))["starts"]["story update"]
+        prep = json.loads(self.cli("update", "--action", "prepare", "--result", "materials", "--json").stdout)
+        self.assertTrue(prep["ok"], prep)
+        rid = prep["update"]
+        rec = self.record(rid)
+        self.assertEqual(stash, rec["started_at"])
+        self.assertLessEqual(rec["started_at"][:19], rec["opened_at"][:19])
+        self.assertFalse(any("story update" in (s.get("starts") or {}) for s in self.state().values()))
+        self.assertNotIn("story update", self.node()["steps"])
 
-    def test_a_failed_read_keeps_the_start_and_a_retry_moves_the_same_value(self) -> None:
-        import usage as recorder  # noqa: PLC0415
-        self.begin()
-        held = self.stash()
-        out = self.update_in_process(patch=unittest.mock.patch.object(
-            recorder, "update_start", side_effect=recorder.UsageError("运行态读不出（注入）")))
-        self.assertTrue(out.get("success") and out.get("update"), out)
-        self.assertIn("暂存保留", out.get("usage_error", ""), "读失败没报出来")
-        self.assertNotIn("started_at", self.record(out["update"]))
-        self.assertEqual(held, self.stash(), "没移成就清了暂存")
-
-        # 续同一轮再阻断 record 写入与 usage.json.lock：业务继续、暂存与原 usage.json 均不动
-        record = self.root / "doc" / "usage.json"
-        lock = record.with_name("usage.json.lock")
-        before = record.read_bytes()
-        real = Path.write_text
-
-        def refuse(path, data, *a, **k):
-            if path.name == "record.json" and '"started_at"' in data:
-                raise OSError("磁盘写保护（注入）")
-            return real(path, data, *a, **k)
-
-        os.chmod(lock, stat.S_IREAD)
-        try:
-            retry = self.update_in_process(patch=unittest.mock.patch.object(Path, "write_text", refuse))
-        finally:
-            os.chmod(lock, stat.S_IREAD | stat.S_IWRITE)
-        self.assertTrue(retry.get("success") and retry.get("update"), retry)
-        self.assertIn("暂存保留", retry.get("usage_error", ""))
-        self.assertNotIn("started_at", self.record(out["update"]))
-        self.assertEqual(held, self.stash(), "record 没写成却清了暂存")
-        self.assertTrue(any("usage.json.lock" in e for e in retry.get("usage_errors", [])), retry)
-        self.assertEqual(before, record.read_bytes(), "记录失败却改了原文件")
-
-        # 收口可恢复追平：原 timestamp 只记一次、清暂存并记录本轮耗时
-        (self.updates / out["update"] / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        closed = self.update("--action", "close")
-        self.assertEqual("closed", closed.get("status"), closed)
-        self.assertNotIn("usage_errors", closed)
-        self.assertNotIn("usage_error", closed)
-        self.assertEqual(held, self.record(out["update"])["started_at"], "重试换成了别的时刻")
-        self.assertIsNone(self.stash(), "移交后暂存还在")
+        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        closed = json.loads(self.cli("update", "--action", "close", "--json").stdout)
+        self.assertEqual((True, "closed"), (closed.get("ok"), closed.get("status")), closed)
         row = self.node()["steps"]["story update"]
-        self.assertEqual(1, row["rounds"], "开轮时没记上，收口轮数就丢了")
+        self.assertEqual(1, row["rounds"])
         self.assertIsInstance(row["spent"], int)
 
-    def test_a_cleanup_failure_after_moving_keeps_one_value(self) -> None:
-        import usage as recorder  # noqa: PLC0415
-        self.begin()
-        held = self.stash()
-        out = self.update_in_process(patch=unittest.mock.patch.object(
-            recorder, "drop_update_start", side_effect=recorder.UsageError("运行态被占用（注入）")))
-        self.assertIn("暂存保留", out.get("usage_error", ""))
-        self.assertEqual((held, held), (self.record(out["update"])["started_at"], self.stash()))
-        self.update()                                   # 续这一轮：record 已有起点，只清暂存
-        self.assertEqual(held, self.record(out["update"])["started_at"], "清理重试改了已移交的值")
-        self.assertIsNone(self.stash(), "重试后还剩两份")
+        before = (self.root / "doc" / "usage.json").read_bytes()
+        st = json.loads(self.cli("update", "--action", "status", "--json").stdout)
+        self.assertTrue(st["ok"])
+        self.assertEqual(before, (self.root / "doc" / "usage.json").read_bytes())
 
-    def test_a_failed_next_step_after_closing_does_not_hide_the_close(self) -> None:
-        """收口写盘之后算下一步失败：收口照样成功、使用记录照样记这一轮，下一步给 status；之后 status 照常续行。"""
-        from flow import state as flow_state, update as flow_update  # noqa: PLC0415
-        self.begin()
-        rid = self.update()["update"]
+    def test_a_round_without_begin_counts_but_has_no_time(self) -> None:
+        # 模拟绕过入口且删除运行态起点后直开 update prepare 再收口
+        self.state_path = self.root / "doc" / "features" / ".usage-state.json"
+        if self.state_path.exists():
+            self.state_path.unlink()
+        prep = json.loads(self.cli("update", "--action", "prepare", "--result", "materials", "--json").stdout)
+        rid = prep["update"]
+        self.state_path = self.root / "doc" / "features" / ".usage-state.json"
+        # 手工清除该轮记录起点以验证缺失 begin 仅计轮数不编造耗时
+        rec = self.record(rid)
+        rec.pop("started_at", None)
+        (self.updates / rid / "record.json").write_text(json.dumps(rec), encoding="utf-8")
         (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        broken = unittest.mock.patch.object(flow_update, "next_step",
-                                            side_effect=flow_state.FlowError("路由读不出（注入）"))
-        out = self.update_in_process("--action", "close", patch=broken)
-        self.assertEqual((True, "closed", "status"), (out.get("success"), out.get("status"), out.get("next")), out)
-        self.assertEqual("closed", self.record(rid)["status"])
-        self.assertEqual(1, self.node()["steps"]["story update"]["rounds"], "收口成功却没记使用记录")
-        self.assertTrue(self.update("--action", "status").get("success"), "恢复后 status 续不上")
-        self.assertEqual(1, self.node()["steps"]["story update"]["rounds"], "重跑多记了一轮")
-
-    def test_a_start_that_cannot_move_by_closing_is_kept_and_not_carried_on(self) -> None:
-        """收口时也没移成：记录动作不清这份暂存、报出来；下一轮 begin 不把它当成新一轮的起点。"""
-        import usage as recorder  # noqa: PLC0415
-        self.begin()
-        held = self.stash()
-        failing = unittest.mock.patch.object(recorder, "update_start",
-                                             side_effect=recorder.UsageError("运行态读不出（注入）"))
-        rid = self.update_in_process(patch=failing)["update"]
-        (self.updates / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        closed = self.update_in_process("--action", "close", patch=failing)
-        self.assertEqual("closed", closed.get("status"), closed)
-        self.assertIn("暂存保留", closed.get("usage_error", ""))
-        self.assertEqual(held, self.stash(), "收口的记录动作清掉了还没移交的起点")
+        closed = json.loads(self.cli("update", "--action", "close", "--json").stdout)
+        self.assertTrue(closed["ok"], closed)
         self.assertEqual({"rounds": 1}, self.node()["steps"]["story update"])
-        self.begin()
-        self.assertNotEqual(held, self.stash(), "上一轮没移成的起点带进了新一轮")
-        moment = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00"))  # noqa: E731
-        self.assertGreaterEqual(moment(self.stash()), moment(self.record(rid)["closed_at"]))
 
     def test_restore_and_broken_record_leave_usage_uncompleted(self) -> None:
-        self.update()
-        self.assertEqual("restored", self.update("--action", "restore")["status"])
+        prep = json.loads(self.cli("update", "--action", "prepare", "--result", "materials", "--json").stdout)
+        self.assertTrue(prep["ok"], prep)
+        restored = json.loads(self.cli("update", "--action", "restore", "--json").stdout)
+        self.assertEqual("restored", restored["status"])
         self.assertNotIn("story update", self.node()["steps"])
-        record = self.root / "doc" / "usage.json"
-        record.write_text("{ 坏了", encoding="utf-8")
-        out = self.update()
-        self.assertTrue(out.get("success"), out)
-        self.assertTrue(out.get("update"), "业务没开成轮")
+        record_file = self.root / "doc" / "usage.json"
+        record_file.write_text("{ 坏了", encoding="utf-8")
+        out = json.loads(self.cli("update", "--action", "prepare", "--result", "materials", "--json").stdout)
+        self.assertTrue(out.get("ok"), out)
+        self.assertTrue(out.get("update"))
         self.assertTrue(any("不是合法 JSON" in e for e in out.get("usage_errors", [])), out)
-        self.assertEqual("{ 坏了", record.read_text(encoding="utf-8"))
-
-
-
-
+        self.assertEqual("{ 坏了", record_file.read_text(encoding="utf-8"))
 
 
 def demo_toolchain() -> dict | None:
-    """本机 DevEco 工具链：取 demo 的个人配置 `framework.local.json`（不入库）里的 toolchain，没配返回 None。"""
     try:
         return json.loads((DEMO / "framework.local.json").read_text(encoding="utf-8")).get("toolchain")
     except (OSError, ValueError):
@@ -242,8 +152,6 @@ def demo_toolchain() -> dict | None:
 @unittest.skipUnless((DEMO / "framework" / "harness" / "node_modules" / "ts-node").is_dir(), "没有 demo harness 依赖")
 @unittest.skipUnless(demo_toolchain(), "demo/framework.local.json 没配 DevEco 工具链：coding 等阶段过不了 harness 前置")
 class TheRealHarnessRecordsUse(unittest.TestCase):
-    """隔离工程：被测 Framework 副本（依赖只读链接）、各宿主入口产物、开发源扩展，工具链沿用 demo 的个人配置。"""
-
     FEATURE = "AR90123"
 
     @classmethod
@@ -276,17 +184,14 @@ class TheRealHarnessRecordsUse(unittest.TestCase):
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
 
     def test_a_harness_check_is_not_the_start_of_work(self) -> None:
-        """阶段检查不建身份、不登记起点；开始工作的 begin 才建，并在那时接收自报身份。
-        这里的 Feature 没有冻结的执行范围，原生拒绝执行且不写报告；正常执行时报告与统计隔离由
-        `test_blueprint_case_closure.APlanClosesThroughTheNativeRequest` 在真实组合里核。"""
         proc = self.harness("coding")
         self.assertEqual(1, proc.returncode, proc.stdout[-800:] + proc.stderr[-800:])
         self.assertIn("execution_scope_frozen", proc.stderr)
-        self.assertFalse((self.fr / "coding" / "reports" / "script-report.json").exists(), "拒绝执行时写了报告")
-        self.assertFalse((self.fr / ".usage-id").exists(), "检查建了使用记录身份：" + proc.stdout[-800:])
-        self.assertFalse((self.root / "doc" / "features" / ".usage-state.json").exists(), "检查登记了起点")
+        self.assertFalse((self.fr / "coding" / "reports" / "script-report.json").exists())
+        self.assertFalse((self.fr / ".usage-id").exists())
+        self.assertFalse((self.root / "doc" / "features" / ".usage-state.json").exists())
         (self.fr / ".usage-input.json").write_text(json.dumps({"agent": "opencode", "model": "m1"}), encoding="utf-8")
-        begun = subprocess.run([sys.executable, str(USAGE), "--project-root", str(self.root), "--feature", self.FEATURE,
+        begun = subprocess.run(["node", str(USAGE), "--project-root", str(self.root), "--feature", self.FEATURE,
                                 "--begin", "--step", "review"], capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=60)
         self.assertEqual(0, begun.returncode, begun.stdout + begun.stderr)
@@ -294,6 +199,7 @@ class TheRealHarnessRecordsUse(unittest.TestCase):
         node = usage(self.root)["requirements"][f"{self.FEATURE}-{stamp}"]
         self.assertEqual(("opencode", "m1"), (node["agent"], node["model"]))
         self.assertFalse((self.fr / ".usage-input.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

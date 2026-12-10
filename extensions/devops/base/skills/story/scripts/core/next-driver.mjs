@@ -8,6 +8,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { featureRoot } from '../../../../hooks/shared/paths.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INBOX_README_TEMPLATE = path.join(path.resolve(__dirname, '..', '..'), 'templates', 'inbox-readme.md');
@@ -110,7 +111,7 @@ export function computeMaterialBasisFromDoc(mat) {
 export function materialGateState(paths, state, matData = undefined) {
   const mat = matData !== undefined ? matData : readJsonSafe(paths.materialsPath).data;
   const items = Array.isArray(mat?.items) ? mat.items : [];
-  const hasMat = Boolean(mat && ((mat.schema === 1 && items.length) || mat.materials?.length));
+  const hasMat = Boolean(mat && mat.schema === 1 && items.length);
   const basis = computeMaterialBasisFromDoc(mat);
   const hasSystem = paths.source === 'system' || items.some(i => i.kind === 'system' || (i.adopted?.components ?? []).some(c => String(c).startsWith('system:')));
   const gate = state?.gate, answers = Array.isArray(state?.answers) ? state.answers : [];
@@ -124,11 +125,11 @@ export function materialGateState(paths, state, matData = undefined) {
 function canonicalStoryShaFast(paths) {
   if (!fs.existsSync(paths.storyPath)) return null;
   let text = fs.readFileSync(paths.storyPath, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-  text = text.replace(/<!-- story-figure:([A-Za-z0-9][\w-]*):begin -->\n!\[[^\]]*\]\(figures\/([A-Za-z0-9][\w-]*)\.svg\)\n<!-- story-figure:\1:end -->/g, (m, id) => {
+  text = text.replace(/<!-- story-figure:([A-Za-z0-9][\w-]*):begin -->(\n+)!\[[^\]]*\]\(figures\/\1\.svg\)(\n+)<!-- story-figure:\1:end -->/g, (m, id, sep1, sep2) => {
     const mmd = path.join(paths.srcDir, 'figures', `${id}.mmd`);
     if (!fs.existsSync(mmd)) return m;
     const body = fs.readFileSync(mmd, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\n$/, '');
-    return `<!-- story-figure:${id}:begin -->\n\`\`\`mermaid\n${body}\n\`\`\`\n<!-- story-figure:${id}:end -->`;
+    return `<!-- story-figure:${id}:begin -->${sep1}\`\`\`mermaid\n${body}\n\`\`\`${sep2}<!-- story-figure:${id}:end -->`;
   });
   return sha256Hex(Buffer.from(text, 'utf8'));
 }
@@ -217,6 +218,7 @@ function deriveStageState(paths, state, opts = {}) {
   ].filter(([, abs]) => fs.existsSync(abs)).map(([rel]) => rel);
   const fetched = readJsonSafe(paths.fetchedPath), mat = readJsonSafe(paths.materialsPath);
   if (mat.error) return { stage: 'S2', outcome: 'blocked', next: 'import', evidence, reason: `materials.json 解析失败：${mat.error}` };
+  if (mat.exists && mat.data && mat.data.schema !== 1) return { stage: 'S2', outcome: 'blocked', next: 'import', evidence, reason: 'AR/story-src/materials.json 为旧版格式，本版不再支持；请在旧版收口或清理旧材料索引后重新 import' };
   if (state?.update?.open) return { stage: 'update', outcome: 'action', next: 'update --close', evidence };
   if (!state) return { stage: 'S1', outcome: 'action', next: 'next', evidence };
   const gs = materialGateState(paths, state, mat.data);
@@ -415,4 +417,79 @@ export function driveNext(projectRoot, feature, opts = {}) {
   }
   const status = readStatus(paths.root, paths.feature, opts);
   return status.ok ? { ...status, initialized, card: buildTaskCard(paths, status) } : status;
+}
+
+export class CommandFailure extends Error {}
+
+export function fail(msg) {
+  process.stderr.write(`[story-cli] ${msg}\n`);
+  throw new CommandFailure(msg);
+}
+
+export function readText(file) {
+  try { return fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, ''); } catch { return null; }
+}
+
+export const isSystemRequirement = feature => String(feature ?? '').startsWith('AR');
+
+export function readJson(file, fallback) {
+  const t = readText(file);
+  if (t === null) return fallback;
+  try { return JSON.parse(t); } catch { return fallback; }
+}
+
+export const SHELL = (process.env.SHELL || process.platform !== 'win32') ? 'bash' : 'powershell';
+
+export function shellArg(value) {
+  const text = String(value);
+  return SHELL === 'powershell' ? `'${text.replace(/'/g, "''")}'` : `'${text.replace(/'/g, "'\\''")}'`;
+}
+
+function compileIdShapes(contract) {
+  const out = { drop: [], keep: [], problems: [] };
+  for (const kind of ['drop', 'keep']) {
+    for (const shape of contract?.id_shapes?.[kind] ?? []) {
+      try { out[kind].push(new RegExp(shape, 'g')); } catch {
+        out.problems.push(`章节合同的 id_shapes.${kind}：「${shape}」不是合法正则——编号形态在建上下文时编译，编译不了的这一条判不了`);
+      }
+    }
+  }
+  return out;
+}
+
+function defaultProjectRoot() {
+  for (let d = path.resolve(__dirname); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, 'framework.config.json'))) return d;
+    if (d === path.dirname(d)) return path.join(__dirname, '..', '..', '..', '..', '..', '..', '..');
+  }
+}
+
+function commonInputs(args) {
+  const projectRoot = path.resolve(args.projectRoot ?? defaultProjectRoot());
+  const contract = readJson(path.join(__dirname, '..', '..', 'contracts', 'story-chapters.json'), null);
+  if (!contract) fail('contracts/story-chapters.json：章节合同读不到或不是合法 JSON——每条命令起手读它，读不出不降级成空');
+  return { projectRoot, contract, idShapes: compileIdShapes(contract) };
+}
+
+export function requirementContext(projectRoot, featureDir, contract = commonInputs({ projectRoot }).contract) {
+  const srcDir = path.join(featureDir, 'AR', 'story-src');
+  return {
+    projectRoot: path.resolve(projectRoot), contract, featureRoot: featureDir, srcDir, args: { feature: path.basename(featureDir) },
+    templatePath: path.join(srcDir, 'story-template.md'),
+    storyPath: path.join(featureDir, 'AR', 'story.md'),
+    flowPath: path.join(srcDir, 'story-flow.json'),
+  };
+}
+
+export function createContext(args) {
+  if (!args.feature) fail('缺 --feature');
+  const { projectRoot, contract, idShapes } = commonInputs(args);
+  if (!Array.isArray(contract.chapters) || !contract.chapters.length) {
+    fail('contracts/story-chapters.json：chapters 为空或不是数组——章节是所有判据的前提，派生为空按合同损坏报');
+  }
+  const featureDir = featureRoot(projectRoot, args.feature);
+  if (!fs.existsSync(featureDir)) {
+    fail(`需求目录 ${featureDir} 不存在（工程根 ${projectRoot}，需求 ${args.feature}）：本命令读写的台账、正文与评审记录都在这个目录下`);
+  }
+  return { ...requirementContext(projectRoot, featureDir, contract), args, idShapes, scriptPath: path.join(__dirname, 'story-cli.mjs') };
 }

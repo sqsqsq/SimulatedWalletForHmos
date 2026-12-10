@@ -11,7 +11,7 @@
   要改的是图的意思时回 `AR/story.md` 的正式 Mermaid 围栏与业务依据，同步 `.mmd` 后再按新源重做 SVG。不是每张图都要做，见下一节。
 - **原位切换**：图块里一次只放一种形态——Mermaid 围栏，或一行 `![<ID>](figures/<ID>.svg)`。`view --mode svg` 只把验收成立的图换成 SVG，
   其余保持 Mermaid 并说明原因；`view --mode mermaid` 全部换回；`view --mode toggle` 来回切（AR 目录下的 `切换视图.cmd` 双击就是它），
-  带 `--id <ID>` 只动这一张。只读命令（`check`、`basis`、`registration-check`、`story_flow.py status`）在内存还原正式形态、零写盘；写盘命令动手前自动回到 Mermaid，结束或失败后恢复当前可用的 SVG。图块之外不写指向 `AR/figures/` 的引用，`check` 会逐处点名。
+  带 `--id <ID>` 只动这一张。只读命令（`story-cli check`、`story-cli status`）在内存还原正式形态、零写盘；写盘命令动手前自动回到 Mermaid，结束或失败后恢复当前可用的 SVG。图块之外不写指向 `AR/figures/` 的引用，`check` 会逐处点名。
 
 ## 触发与职责边界
 

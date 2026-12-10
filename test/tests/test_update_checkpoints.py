@@ -37,7 +37,7 @@ import run_multi_case as rmc  # noqa: E402
 
 
 class TheSecondSegmentEndsOnTheContract(unittest.TestCase):
-    """第二段写完没有，看 `story-flow.json` 里那一笔，不看模型的说法。"""
+    """第二段写完没有，看 `AR/story-src/state.json` 的 `update`，不看模型的说法。"""
 
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
@@ -48,22 +48,22 @@ class TheSecondSegmentEndsOnTheContract(unittest.TestCase):
         rc.REPO_ROOT = self.tmp
         self.addCleanup(lambda: setattr(rc, "REPO_ROOT", self._real_root))
 
-    def write_flow(self, update: dict | None) -> None:
-        body: dict = {"schema": 5, "rounds": []}
+    def write_state(self, update: dict | None) -> None:
+        body: dict = {"schema": 1, "feature": "AR1"}
         if update is not None:
             body["update"] = update
-        (self.src / "story-flow.json").write_text(json.dumps(body), encoding="utf-8")
+        (self.src / "state.json").write_text(json.dumps(body), encoding="utf-8")
 
     def test_update_round_contract_states(self) -> None:
         """无契约不可读、开着轮次未收口、已收口轮次如实返回。"""
         no_contract = rc.update_round("AR1")
         self.assertEqual((False, None), (no_contract["readable"], no_contract["last_closed"]))
 
-        self.write_flow({"open": "20260920-100000"})
+        self.write_state({"open": {"id": "20260920-100000", "record": "AR/story-src/updates/20260920-100000/record.json"}, "closed_rounds": []})
         opened = rc.update_round("AR1")
         self.assertEqual(("20260920-100000", None), (opened["open"], opened["last_closed"]))
 
-        self.write_flow({"open": None, "last_closed": "20260920-100000"})
+        self.write_state({"open": None, "closed_rounds": [{"id": "20260920-100000", "closed_at": "2026-09-20T10:10:00Z"}], "last_closed": "20260920-100000"})
         closed = rc.update_round("AR1")
         self.assertEqual((None, "20260920-100000"), (closed["open"], closed["last_closed"]))
 

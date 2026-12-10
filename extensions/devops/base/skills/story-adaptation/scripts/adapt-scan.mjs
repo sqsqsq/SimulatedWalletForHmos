@@ -236,13 +236,12 @@ function blockedByGitignore(root, relPath) {
 const usageBlockedBy = root => blockedByGitignore(root, USAGE.record);
 
 async function usageWriter(baseRootDir, action) {
-  const bridge = join(baseRootDir, 'hooks', 'shared', 'usage.mjs');
-  if (!existsSync(bridge)) return { ok: false, errors: [`没有使用记录桥接 ${relative(TARGET, bridge)}`] };
-  process.env.PYTHONDONTWRITEBYTECODE = '1';
+  const coreUsage = join(baseRootDir, 'skills', 'story', 'scripts', 'core', 'usage.mjs');
+  if (!existsSync(coreUsage)) return { ok: false, errors: [`没有使用记录模块 ${relative(TARGET, coreUsage)}`] };
   try {
-    return (await import(pathToFileURL(bridge).href)).recordUsage(TARGET, action);
+    return (await import(pathToFileURL(coreUsage).href)).recordUsage(TARGET, action);
   } catch (e) {
-    return { ok: false, errors: [`使用记录桥接加载失败（${e?.message ?? e}）`] };
+    return { ok: false, errors: [`使用记录模块加载失败（${e?.message ?? e}）`] };
   }
 }
 
@@ -256,9 +255,9 @@ async function ensureUsage() {
       : `[adapt-scan] 使用记录 ${USAGE.record} 已在且合法，保留未动`);
   } else {
     lines.push(`[adapt-scan] 使用记录 ${USAGE.record} 没有建立（${(r.errors ?? []).join('；')}）。机制文件已按上面写完，不用重跑 --apply；`
-      + '修好原因后只补这一份（下面一行原样复制，在哪个目录跑都行，-B 不留字节码），补完再跑 --check：');
-    lines.push(`  echo '{"action":"ensure"}' | python -B ${shellArg(join(BASE_DIR, 'skills', 'story', 'scripts', 'core', 'usage.py'))}`
-      + ` --project-root ${shellArg(TARGET)}`);
+      + '修好原因后只补这一份（下面一行原样复制，在哪个目录跑都行），补完再跑 --check：');
+    lines.push(`  node ${shellArg(join(BASE_DIR, 'skills', 'story', 'scripts', 'core', 'usage.mjs'))}`
+      + ` --ensure --project-root ${shellArg(TARGET)}`);
   }
   if (still) {
     lines.push(`[adapt-scan] ${USAGE.record} 仍被 ${still} 挡住，使用记录进不了库：`

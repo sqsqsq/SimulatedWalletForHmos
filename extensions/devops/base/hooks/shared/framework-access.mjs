@@ -331,7 +331,7 @@ function readQuestioningCandidate(projectRoot, blueprintId, declared) {
  * 不判接受与否，也不说处理了没有。
  * `questioningCandidate` 给了时按这一份质询候选绑定首次反馈：读候选只此一处，候选与任务/回复不齐或身份不符即不具备资格。
  */
-function checkFeedback(projectRoot, blueprintId, doc, questioningCandidate = null) {
+export function checkFeedback(projectRoot, blueprintId, doc, questioningCandidate = null) {
   const native = loadNative(projectRoot);
   const candidate = questioningCandidate ? readQuestioningCandidate(projectRoot, blueprintId, questioningCandidate) : { problems: [], info: null };
   if (candidate.problems.length) {
@@ -368,7 +368,7 @@ function checkFeedback(projectRoot, blueprintId, doc, questioningCandidate = nul
  * 当前蓝图里与某份反馈精确相关的决定：来源 `provenance.source_ref` 恰好是「反馈文件的工程相对路径#feedback_id」的那些，
  * 带原生 status 与当前 revision。只是观察：有相关决定不等于反馈被接受，是否接受看负责方的实际回复与当前设计。
  */
-function feedbackRelated(projectRoot, blueprintId, ref, ids) {
+export function feedbackRelated(projectRoot, blueprintId, ref, ids) {
   const read = readBlueprint(projectRoot, blueprintId, 'draft');
   if (read.status !== 'ok') return { status: read.status, issues: read.issues ?? [], related: {} };
   const related = Object.fromEntries(ids.map(id => [id, (read.blueprint.decisions_and_gaps?.decisions ?? [])
@@ -462,7 +462,7 @@ function featureIdentityReport(projectRoot, feature, phases) {
  * 阶段证据当前有效性：原生 `recomputePhaseEvidenceStaleness` 的逐阶段结论原样返回（verdict、changed_paths、
  * integrity_errors、propagated_from）。不传 run 与 pending owner，不自建失效账本。
  */
-function phaseEvidence(projectRoot, feature, chain) {
+export function phaseEvidence(projectRoot, feature, chain) {
   const native = loadNative(projectRoot);
   try {
     const results = native.module('scripts/utils/phase-evidence-manifest.ts')
@@ -479,7 +479,7 @@ function phaseEvidence(projectRoot, feature, chain) {
  * `chain` 只放本次要问的阶段，不固定六阶段；不传 run，不写任何东西、不启动 readiness 之类有副作用的动作。
  * 历史闭环（summary 的 closure）由调用方另列，这里只答「现在」。
  */
-function currentDisposition(projectRoot, feature, chain) {
+export function currentDisposition(projectRoot, feature, chain) {
   const native = loadNative(projectRoot);
   try {
     const input = native.module('scripts/utils/verify-feature-completion.ts')
@@ -504,7 +504,7 @@ function currentDisposition(projectRoot, feature, chain) {
  *   能力取原生当前 adapter 的图像输入解析与 profile 的 OCR 就绪，审查者与作者同一执行能力（`reviewVision = hasVision`）。
  * 只读，不调模型、不探测、不写裁定文件。`read` 是本命令已有的同根蓝图读取结果，给了就不再读。
  */
-export function storyReviewVisual(projectRoot, feature, read = null) {
+function storyReviewVisual(projectRoot, feature, read = null) {
   const native = loadNative(projectRoot);
   const id = featureIdentity(projectRoot, feature);
   if (id.status !== 'ok' || !id.dir) return { status: 'invalid', issues: id.issues ?? [] };
@@ -603,13 +603,17 @@ function requirementIndex(native, root) {
   if (Array.isArray(index?.files) && Array.isArray(index?.sources)) return index;
   if (index?.schema !== 1 || !Array.isArray(index?.items)) return null;
   const files = [], bySource = new Map();
-  for (const it of index.items) {
-    const sid = String(it?.id ?? it?.source_id ?? ''), ver = Number(it?.version ?? 1), kind = String(it?.kind ?? 'local');
-    const sp = typeof it?.source === 'string' ? it.source : (it?.source?.path ?? ''), dir = it?.dir ?? (sp.includes('/') ? sp.slice(0, sp.lastIndexOf('/')) : null);
-    if (sp && it.sha256) files.push({ path: sp, sha256: it.sha256, role: 'original', source_id: sid, version: ver, kind, dir });
-    if (it?.reading?.path && it?.reading?.sha256) files.push({ path: it.reading.path, sha256: it.reading.sha256, role: 'text', source_id: sid, version: ver, kind, dir });
-    for (const a of (Array.isArray(it?.assets) ? it.assets : [])) if (a?.path && a?.sha256) files.push({ path: a.path, sha256: a.sha256, role: 'image', source_id: sid, version: ver, kind, dir });
-    bySource.set(sid, [...(bySource.get(sid) ?? []), { version: ver, kind, original: sp ? { path: sp, sha256: it.sha256 } : null, readable: it?.reading ?? null }]);
+  for (const top of index.items) {
+    const sid = String(top?.id ?? top?.source_id ?? '');
+    for (const it of [...(Array.isArray(top?.history) ? top.history : []), top]) {
+      const ver = Number(it?.version ?? top?.version ?? 1), kind = String(it?.kind ?? top?.kind ?? 'local');
+      const sp = typeof it?.source === 'string' ? it.source : (it?.source?.path ?? ''), dir = it?.dir ?? top?.dir ?? (sp.includes('/') ? sp.slice(0, sp.lastIndexOf('/')) : null);
+      const origSha = it?.source?.sha256 ?? it?.sha256;
+      if (sp && origSha) files.push({ path: sp, sha256: origSha, role: 'original', source_id: sid, version: ver, kind, dir });
+      if (it?.reading?.path && it?.reading?.sha256) files.push({ path: it.reading.path, sha256: it.reading.sha256, role: 'text', source_id: sid, version: ver, kind, dir });
+      for (const a of (Array.isArray(it?.assets) ? it.assets : [])) if (a?.path && a?.sha256) files.push({ path: a.path, sha256: a.sha256, role: 'image', source_id: sid, version: ver, kind, dir });
+      bySource.set(sid, [...(bySource.get(sid) ?? []), { version: ver, kind, original: sp && origSha ? { path: sp, sha256: origSha } : null, readable: it?.reading ?? null }]);
+    }
   }
   return { ...index, files, sources: [...bySource.entries()].map(([source_id, versions]) => ({ source_id, kind: versions[0]?.kind ?? 'local', versions })) };
 }
@@ -860,7 +864,7 @@ function sourcesOf(native, blueprint, requirement, checked) {
   }
   const cited = [...out.sources, ...support.filter(r => !design.has(r))].map(r => ({ ...r, file: fileAt(r.path) }));
   if (!index) {
-    if (cited.some(r => inRoot(r.file))) out.problems.push(`需求 ${requirement} 的材料索引读不出来（或不是本版带 files 视图的索引）——重跑 \`story_flow.py round\` 重建`);
+    if (cited.some(r => inRoot(r.file))) out.problems.push(`需求 ${requirement} 的材料索引读不出来（或不是本版带 files 视图的索引）——重跑 \`story-cli import\` 重建`);
     return out;
   }
   // 同一路径可以是几个来源版本共用的留存（同字节的原件、共享的图）：按路径分组，不让最后一行盖掉来源身份

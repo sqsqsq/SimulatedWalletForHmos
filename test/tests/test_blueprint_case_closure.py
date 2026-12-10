@@ -21,10 +21,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_knowledge_task import BLUEPRINT, CU, make_project, prepare  # noqa: E402  —— 它把 test/scripts 放进导入路径
-from test_verifier_report_protocol import STORY_BUILD as DEV_STORY_BUILD, TheStoryIsReviewedRegisteredAndDeliveredCase  # noqa: E402
+from test_verifier_report_protocol import TheStoryIsReviewedRegisteredAndDeliveredCase  # noqa: E402
 import end_target  # noqa: E402
 import shared_state  # noqa: E402
-from ext_workspace import link_framework  # noqa: E402
+from ext_workspace import DEV_EXT, link_framework  # noqa: E402
 import design_fixture  # noqa: E402
 from test_knowledge_task import IMPACT_BASIS, REPO_ROOT, REQUIREMENT  # noqa: E402
 import yaml  # noqa: E402
@@ -144,6 +144,11 @@ class TheStoryDeliveryNeedsTheBlueprintCommonAcceptance(TheStoryIsReviewedRegist
     """零 CU 的 Story 交付门取的是同一份蓝图共同验收：删掉适用条目唯一承接的共同验收，
     `check --deliver` 不放行并点名对象、条目与设计职责；补回后回到正常交付门状态。"""
 
+    def run_node(self, *args: str) -> subprocess.CompletedProcess:
+        cli = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
+        return subprocess.run(["node", str(cli), *args, "--feature", "REQ-DEMO", "--project-root", str(self.root)],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
+
     def blueprint_path(self) -> Path:
         return self.root / "doc" / "features" / "REQ-DEMO" / "blueprint" / "component-blueprint.yaml"
 
@@ -176,7 +181,7 @@ class TheStoryDeliveryNeedsTheBlueprintCommonAcceptance(TheStoryIsReviewedRegist
         design_kit.render_projection(self.root, "REQ-DEMO", design_kit.ACCESS)
         back = self.check("--deliver")
         text = back.stdout + back.stderr
-        self.assertIn("还没登记成文", text, "补回共同验收后交付门没回到正常状态")
+        self.assertIn("尚未完成正式登记", text, "补回共同验收后交付门没回到正常状态")
         self.assertNotIn("没有共同验收承接它", text)
 
 
@@ -348,7 +353,7 @@ class TheRequestChainFromANewlyAcceptedUnit(unittest.TestCase):
             with self.subTest(phase=phase):
                 self.assertEqual(0, proc.returncode, proc.stdout[-1500:] + proc.stderr[-800:])
                 self.assertEqual(expected[phase], last_json(proc.stdout)["phase_chain"])
-        self.assertFalse((DEV_STORY_BUILD.parent / "story" / "delivery.mjs").exists())
+        self.assertFalse((DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story" / "delivery.mjs").exists())
         kt = self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
         req_p = subprocess.run(["node", str(kt), "--project-root", str(self.root), "--feature", CU,
                                 "--prepare-cu-request", "--requirement-file", REQUIREMENT, "--ux", ""],
@@ -1023,6 +1028,8 @@ class TheStoryEndDeliverySubmittedTests(TheStoryIsReviewedRegisteredAndDelivered
             (src / "story-flow.json").unlink(missing_ok=True)
             (src / "story-template.md").unlink(missing_ok=True)
             (src / "materials.json").unlink(missing_ok=True)
+            (src / "state.json").unlink(missing_ok=True)
+            shutil.rmtree(feat_root / ".backups", ignore_errors=True)
             (feat_root / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
             (feat_root / "inbox" / "RR" / "prd.md").write_text(f"# {feature} 产品需求\n\n核对送审。\n", encoding="utf-8")
             (feat_root / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
@@ -1219,6 +1226,8 @@ class TheStoryEndDeliveryObserveTests(TheStoryIsReviewedRegisteredAndDeliveredCa
         (src / "story-flow.json").unlink(missing_ok=True)
         (src / "story-template.md").unlink(missing_ok=True)
         (src / "materials.json").unlink(missing_ok=True)
+        (src / "state.json").unlink(missing_ok=True)
+        shutil.rmtree(self.root / "doc" / "features" / "REQ-DEMO" / ".backups", ignore_errors=True)
         inbox = self.root / "doc" / "features" / "REQ-DEMO" / "inbox"
         (inbox / "RR").mkdir(parents=True, exist_ok=True)
         (inbox / "RR" / "prd.md").write_text("# PRD\n\n观测测试。\n", encoding="utf-8")
@@ -1260,7 +1269,7 @@ class TheStoryEndDeliveryObserveTests(TheStoryIsReviewedRegisteredAndDeliveredCa
         """观测只读已验证的审查结论：登记前未交付，登记后前后整棵 doc/ 逐字节不变；改了正文之后只读地说待同步，不重写报告。"""
         unreg = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=STORY_BUILD)
         self.assertFalse(unreg["reached"])
-        self.assertIn("state.json", unreg["missing"][0])
+        self.assertTrue(any("state.json" in m or "登记" in m for m in unreg["missing"]), unreg["missing"])
         self._schema1_ready()
         before = self.tree()
         ok = observe(self.root, LOCAL, feature="REQ-DEMO", blueprint=None, story_build=STORY_BUILD)
@@ -2258,6 +2267,11 @@ class SvgViewGatingAndCanonicalBytesTests(TheStoryIsReviewedRegisteredAndDeliver
     """S06 ①：登记后 SVG 视图激活时暂缓 `--prepare-scope`，只给 `view --mode mermaid` 前置；
     切回 Mermaid 后物理字节与登记摘要、原生 `requirement_basis` 一致；真实修改触发 stale。"""
 
+    def run_node(self, *args: str) -> subprocess.CompletedProcess:
+        cli = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
+        return subprocess.run(["node", str(cli), *args, "--feature", "REQ-DEMO", "--project-root", str(self.root)],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
+
     def test_svg_view_stalls_prepare_scope_and_mermaid_restore_matches_native_basis(self) -> None:
         from test_figure_view import svg as sample_svg  # noqa: PLC0415
         text = self.story.read_text(encoding="utf-8")
@@ -2272,30 +2286,60 @@ class SvgViewGatingAndCanonicalBytesTests(TheStoryIsReviewedRegisteredAndDeliver
         svg_path = self.story.parent / "figures" / f"{fid}.svg"
         svg_path.parent.mkdir(parents=True, exist_ok=True)
         svg_path.write_text(sample_svg(), encoding="utf-8")
-        req_proc = self.run_node("view", "--mode", "review-request", "--id", fid, "--creator", "subagent-fig")
-        self.assertEqual(0, req_proc.returncode, req_proc.stdout + req_proc.stderr)
-        req_doc = json.loads((self.story.parent / "story-src" / "figures" / f"{fid}.reading" / "request.json").read_text(encoding="utf-8"))
-        rep_doc = {"request_id": req_doc["request_id"], "executor": "subagent-exec",
-                   "rendered_view": {"viewed": True, "target": f"AR/figures/{fid}.svg", "observation": "渲染图面清晰"},
-                   "checks": [{"id": c, "verdict": "PASS", "evidence": f"checked {c}"} for c in req_doc["checks"]],
-                   "blocking_findings": [], "advisories": [], "unreviewed": []}
-        (self.story.parent / "story-src" / "figures" / f"{fid}.reading" / "report.json").write_text(
-            json.dumps(rep_doc, ensure_ascii=False), encoding="utf-8")
 
-        self.reviewed("pass")
-        self.assertEqual(0, self.register().returncode)
-        reg_sha = json.loads(self.flow_path.read_text(encoding="utf-8"))["story_basis"]["files"]["AR/story.md"]
+        def _cli_json(*args: str) -> dict:
+            p = self.run_node(*args, "--json")
+            self.assertEqual(0, p.returncode, f"{args}: {p.stdout}\n{p.stderr}")
+            return json.loads([ln for ln in p.stdout.splitlines() if ln.strip().startswith("{")][-1])
+
+        # 准入 REQ-DEMO 蓝图 + 完成单图复核与 Story 审查登记
+        shutil.copytree(DEV_EXT / "base", self.root / "doc/extensions/devops/base", dirs_exist_ok=True)
+        bp_yaml = self.root / "doc/features/REQ-DEMO/blueprint/component-blueprint.yaml"
+        cand = self.root / "doc/features/REQ-DEMO/blueprint/_cand-svg.yaml"
+        bp_doc = yaml.safe_load(bp_yaml.read_text(encoding="utf-8"))
+        bp_doc.setdefault("discovery", {}).setdefault("inputs", {})["knowledge_context"] = design_fixture.knowledge_context(
+            self.root, self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
+        )
+        cand.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        bp_prep = _cli_json("review", "--prepare", "--candidate", str(cand), "--provider", "offline-svg-bp")
+        q_doc = yaml.safe_load(cand.read_text(encoding="utf-8"))
+        bp_rep = self.root / bp_prep["reply"]
+        bp_rep.parent.mkdir(parents=True, exist_ok=True)
+        bp_rep.write_text(json.dumps({"items": [{**it, "disposition": "answered_with_evidence"} for it in (q_doc.get("review_summary", {}).get("questioning", {}).get("items") or [])]},
+                                     ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        _cli_json("review", "--receive", "--task", bp_prep["task"], "--completion", json.dumps({"invocation": "bp-svg-1", "state": "completed"}),
+                  "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": hashlib.sha256(bp_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+                  "--provider", "offline-svg-bp")
+        _cli_json("review", "--admit", "--candidate", bp_prep["candidate"])
+        cand.unlink(missing_ok=True)
+
+        f_prep = _cli_json("review", "--prepare", "--figure", fid, "--creator", "subagent-fig")
+        f_rep = self.root / f_prep["report"]
+        f_rep.parent.mkdir(parents=True, exist_ok=True)
+        f_rep.write_text(f"content_key: {f_prep['contentKey']}\nfigure_id: {fid}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: AR/figures/{fid}.svg\n\n## 图审说明\n\n- semantic_fidelity: PASS\n", encoding="utf-8")
+        _cli_json("review", "--receive", "--task", f_prep["task"], "--completion", json.dumps({"invocation": "fig-svg-1", "state": "completed"}),
+                  "--receipt", json.dumps({"status": "ok", "report_path": f_rep.name, "sha256": hashlib.sha256(f_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+                  "--executor", "subagent-exec")
+        s_prep = _cli_json("review", "--prepare", "--target", "story")
+        s_rep = self.root / s_prep["report"]
+        s_rep.parent.mkdir(parents=True, exist_ok=True)
+        s_rep.write_text(f"content_key: {s_prep['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n\n已核。\n", encoding="utf-8")
+        _cli_json("review", "--receive", "--task", s_prep["task"], "--completion", json.dumps({"invocation": "st-svg-1", "state": "completed"}),
+                  "--receipt", json.dumps({"status": "ok", "report_path": s_rep.name, "sha256": hashlib.sha256(s_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+                  "--executor", "subagent-story-exec")
+        _cli_json("publish", "--register")
+        reg_sha = json.loads((self.story.parent / "story-src" / "state.json").read_text(encoding="utf-8"))["story"]["story_sha256"]
 
         # 1) 切到 SVG 阅读视图：交付门输出只给 view --mode mermaid 前置，暂缓可执行 --prepare-scope 命令
         self.assertEqual(0, self.run_node("view", "--mode", "svg").returncode)
         svg_deliver = self.check("--deliver")
         self.assertEqual(0, svg_deliver.returncode, svg_deliver.stdout + svg_deliver.stderr)
-        self.assertIn("story-build view --mode mermaid", svg_deliver.stdout)
+        self.assertIn("story-cli view --mode mermaid", svg_deliver.stdout)
         self.assertNotIn("goal-mode-entry.ts", svg_deliver.stdout)
 
         # 2) 切回 Mermaid：磁盘物理字节 SHA-256 与登记摘要一致，交付门恢复给出 cu-requirement.md + --prepare-scope 指引
         self.assertEqual(0, self.run_node("view", "--mode", "mermaid").returncode)
-        disk_sha = hashlib.sha256(self.story.read_bytes()).hexdigest()
+        disk_sha = hashlib.sha256(self.story.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         self.assertEqual(reg_sha, disk_sha)
         ok_deliver = self.check("--deliver")
         self.assertEqual(0, ok_deliver.returncode, ok_deliver.stdout + ok_deliver.stderr)

@@ -25,10 +25,10 @@ from ext_workspace import DEV_EXT
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "test" / "scripts"
 STORY_SCRIPTS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
+STORY_CLI = STORY_SCRIPTS / "story-cli.mjs"
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"}
 
 sys.path.insert(0, str(SCRIPTS))
-sys.path.insert(0, str(STORY_SCRIPTS))
-from materials import importer, registry  # noqa: E402
 import measure_run  # noqa: E402
 sys.path.insert(0, str(REPO))
 from tools.cli.adapters import get_adapter  # noqa: E402
@@ -440,11 +440,20 @@ class MaterialVersionSeesSupplements(unittest.TestCase):
         inbox.mkdir(parents=True, exist_ok=True)
         for rel, (data, _) in files.items():
             (inbox / rel).write_bytes(data)
-        (inbox / ".classify.json").write_text(json.dumps({rel: cls for rel, (_, cls) in files.items()}), encoding="utf-8")
-        importer.cmd_import(feature, feature.parents[2])
+        cls_path = inbox / ".classify.json"
+        existing = json.loads(cls_path.read_text(encoding="utf-8")) if cls_path.is_file() else {}
+        existing.update({rel: cls for rel, (_, cls) in files.items()})
+        cls_path.write_text(json.dumps(existing), encoding="utf-8")
+        proc = subprocess.run(
+            ["node", str(STORY_CLI), "import", "--feature", feature.name, "--project-root", str(feature.parents[2])],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"import 失败：{proc.stdout}\n{proc.stderr}")
 
     def _fingerprint(self, feature: Path) -> str:
-        return registry.build(feature)["digest"]
+        mat = feature / "AR" / "story-src" / "materials.json"
+        return json.loads(mat.read_text(encoding="utf-8"))["digest"] if mat.is_file() else ""
 
     def test_text_image_and_docx_supplement_advance_material_version(self):
         """正文改写、新增界面图、或 docx 只多一张内嵌图，均刷新材料版本指纹。"""
@@ -495,7 +504,7 @@ class ProcessArtifactsEnterTheIndex(unittest.TestCase):
             if re.match(r"^[a-z]+:", target) or target.startswith("#"):
                 continue
             f = (doc.parent / unquote(target.split("#")[0])).resolve()
-            if f.is_file() and within in f.parents and f.suffix.lower() in importer.IMAGE_EXTS:
+            if f.is_file() and within in f.parents and f.suffix.lower() in IMAGE_EXTS:
                 out.add(f)
         return out
 

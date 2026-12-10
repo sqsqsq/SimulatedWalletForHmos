@@ -70,7 +70,7 @@ function tableRows(text, words) {
 const NATIVE_ADDRESS = /^(?:view:[^/]+\/(?:node|flow|component):|contract:|relation:|decision:|gap:|blueprint:)\S+/;
 
 /** 蓝图登记的缺口（合并 decisions_and_gaps 与 discovery，按 gap_id 去重），可选过滤已关闭项。 */
-export function blueprintGaps(bp, openOnly = false) {
+function blueprintGaps(bp, openOnly = false) {
   const out = new Map();
   for (const g of [...(bp?.decisions_and_gaps?.gaps ?? []), ...(bp?.discovery?.gaps ?? [])]) {
     const id = g?.gap_id ?? g?.id;

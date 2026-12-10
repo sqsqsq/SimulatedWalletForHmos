@@ -1369,72 +1369,13 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         (inbox / "RR").mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / REQUIREMENT, inbox / "RR" / "prd.md")
         (inbox / ".classify.json").write_text('{"RR/prd.md": "RR"}', encoding="utf-8")
-        access = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
-        flow_py = root / "doc/extensions/devops/base/skills/story/scripts/core/story_flow.py"
-        import_py = root / "doc/extensions/devops/base/skills/story/scripts/core/import_sources.py"
-        build_mjs = root / "doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs"
-
-        def flow(*args: str) -> dict:
-            p = subprocess.run([sys.executable, str(flow_py), *args, "--feature", BLUEPRINT, "--project-root", str(root)],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-            self.assertEqual(0, p.returncode, f"{args}: {p.stdout}\n{p.stderr}")
-            return json.loads(p.stdout[p.stdout.index("{"):])
-
-        imp = subprocess.run([sys.executable, str(import_py), "--feature", BLUEPRINT, "--project-root", str(root)],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        self.assertEqual(0, imp.returncode, imp.stdout + imp.stderr)
-        src = feat_root / "AR" / "story-src"
-        design_fixture.walk_to_design(flow, src, access, hand=False)
-
         bp_path = feat_root / "blueprint" / "component-blueprint.yaml"
-        old_bp = bp_path.read_bytes()
-        old_sha = sha(bp_path)
-        old_fp = yaml.safe_load(old_bp.decode("utf-8"))["source_fingerprint"]
-        items = design_fixture.handed_items(root, BLUEPRINT, access)
-        self.assertTrue(items)
-        bp_path.write_bytes(design_fixture.consume_items(old_bp.decode("utf-8"), items).encode("utf-8"))
-        refp = subprocess.run(["node", "--input-type=module", "-e", design_fixture.REFINGERPRINT,
-                               str(root), str(access), BLUEPRINT, str(bp_path)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        self.assertEqual(0, refp.returncode, refp.stdout + refp.stderr)
-        new_bp = bp_path.read_bytes()
-        new_sha = sha(bp_path)
-        new_fp = yaml.safe_load(new_bp.decode("utf-8"))["source_fingerprint"]
         cu_path = unit / "change-unit.yaml"
-        cu_path.write_text(cu_path.read_text(encoding="utf-8").replace(old_fp, new_fp).replace(old_sha, new_sha), encoding="utf-8")
-        design_fixture.render_projection(root, BLUEPRINT, access)
-
-        r = subprocess.run(["node", str(build_mjs), "skeleton", "--feature", BLUEPRINT, "--project-root", str(root)],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
-        fixture_ar = REPO / "test/fixtures/failure-modes/R01-verdict-echo/good/doc/features/REQ-DEMO/AR"
-        shutil.copy2(fixture_ar / "story-src" / "story-template.md", src / "story-template.md")
-        story_text = (fixture_ar / "story.md").read_text(encoding="utf-8").replace("# REQ-DEMO 甲需求", f"# {BLUEPRINT} 首页余额刷新", 1)
-        head_part, _, _ = story_text.partition("### 材料清单\n")
-        (feat_root / "AR" / "story.md").write_text(
-            head_part + "### 材料清单\n\n本篇据以写成的材料。\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n"
-            "| 首页余额刷新 PRD ([inbox/RR/prd.md](../inbox/RR/prd.md)) | [inbox/RR/prd.md](../inbox/RR/prd.md) | 返回首页余额刷新业务诉求与验收。 |\n",
-            encoding="utf-8",
-        )
-        for cmd in (
-            ["node", str(build_mjs), "project", "--feature", BLUEPRINT, "--project-root", str(root)],
-            ["node", str(build_mjs), "review", "--action", "prepare", "--reader", "task", "--feature", BLUEPRINT, "--project-root", str(root)],
-        ):
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
-        design_fixture.write_review(root, BLUEPRINT, "pass")
-        for cmd in (
-            ["node", str(build_mjs), "review", "--action", "prepare", "--reader", "task", "--feature", BLUEPRINT, "--project-root", str(root)],
-            [sys.executable, str(flow_py), "story", "--feature", BLUEPRINT, "--project-root", str(root)],
-            ["node", str(build_mjs), "check", "--deliver", "--feature", BLUEPRINT, "--project-root", str(root)],
-        ):
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
-
-        # 严格前提核实：story_written + 无两阶段投影 + 无预写 facts.md；随后走真实 story-cli S04 审查与登记供 S05 R1/S04 observe_target 核验
-        self.assertEqual("story_written", json.loads((src / "story-flow.json").read_text(encoding="utf-8"))["status"])
         from test_blueprint_case_closure import register_real_story  # noqa: PLC0415
-        register_real_story(root, BLUEPRINT, preserve_story=True)
+        register_real_story(root, BLUEPRINT)
+        new_bp = bp_path.read_bytes()
+        st = json.loads((feat_root / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        self.assertIn("registered_at", st.get("story") or {})
         self.assertFalse((unit / "acceptance.yaml").exists())
         self.assertFalse((unit / "contracts.yaml").exists())
         self.assertFalse((unit / "context" / "facts.md").exists())
@@ -1693,7 +1634,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         obs = end_target.observe(
             root, "doc/features", BLUEPRINT, {"kind": "phase", "phase": "plan"},
             case={"blueprint_id": BLUEPRINT},
-            story_build="doc/extensions/devops/base/skills/story/scripts/core/story-build.mjs",
+            story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
             start_phase="story",
         )
         self.assertEqual("closed", obs["units"][0]["phases"]["spec"]["state"], obs)
