@@ -779,6 +779,109 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         for legacy in ("review-request", "review-check"):
             self.assertEqual(1, _run_cli(self.root, "view", "--mode", legacy, "--id", fig_id, "--feature", fid, env=self.env)[0])
 
+    def test_f3_changed_story_bare_prepare_defaults_continue_and_receives(self) -> None:
+        """F3：已有已收全篇前报后改动正文，裸 `next` -> `review --prepare`（不传 --mode）默认派生 continue 并携带前报核销且可完成收件。"""
+        fid = "LOCAL-F3-CONT"
+        feat = self._prepare_authored_story(fid, system=False, with_figure_diagram=True)
+        _, p1, raw1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual("initial", p1.get("mode"), raw1)
+        self.assertEqual(0, self._receive_story_review(fid, p1, invocation="inv-f3-r1")[0])
+
+        # Edit story body (textKey changes cleanly)
+        story_file = feat / "AR" / "story.md"
+        story_file.write_text(
+            story_file.read_text(encoding="utf-8").replace("保障资金安全。", "保障资金安全与幂等可查。"),
+            encoding="utf-8",
+        )
+        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid, env=self.env)[0])
+        c_chk, r_chk, raw_chk = _run_cli(self.root, "check", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_chk, r_chk.get("ok")), raw_chk)
+
+        c_nxt, nxt, raw_nxt = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", "review --prepare"), (c_nxt, nxt.get("stage"), nxt.get("next")), raw_nxt)
+
+        # Bare prepare without --mode MUST default to continue with previous_report
+        c_p2, p2, raw2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual((0, False, "continue", p1["report"]), (c_p2, p2.get("reused"), p2.get("mode"), p2.get("previous_report")), raw2)
+        self.assertNotEqual(p1["textKey"], p2["textKey"])
+        t2 = (self.root / p2["task"]).read_text(encoding="utf-8")
+        self.assertIn("正文/依据变更后全文复核（`continue`）", t2)
+        self.assertIn(p1["report"], t2)
+
+        c_r2, r2, raw_r2 = self._receive_story_review(
+            fid, p2, invocation="inv-f3-r2",
+            extra_body="- 已逐项核销前报 reply.md 并复核修改后全文。",
+        )
+        self.assertEqual((0, "pass"), (c_r2, r2.get("conclusion")), raw_r2)
+
+    def test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure(self) -> None:
+        """F4：双图均已过单图复核后仅改其一外引依赖，裸 `next` 须先指回被改图复核而不误放 publish --register；未改图与全篇复用，复核收件后才进登记。"""
+        fid = "LOCAL-F4-DEPS"
+        feat = self._prepare_authored_story(fid, system=False, with_figure_diagram=True)
+        story_file = feat / "AR" / "story.md"
+        orig_txt = story_file.read_text(encoding="utf-8")
+        extra_mmd = "```mermaid\nflowchart LR\n  X[查证请求] --> Y[返回终态]\n```\n\n"
+        story_file.write_text(orig_txt.replace("结果未知时按原单号查询终态", extra_mmd + "结果未知时按原单号查询终态"), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid, env=self.env)[0])
+        c_chk, r_chk, raw_chk = _run_cli(self.root, "check", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_chk, r_chk.get("ok")), raw_chk)
+
+        figs = _run_cli(self.root, "view", "--status", "--feature", fid, env=self.env)[1]["figures"]
+        self.assertEqual(2, len(figs), figs)
+        fig1, fig2 = figs[0]["id"], figs[1]["id"]
+
+        figs_dir = feat / "AR" / "figures"
+        (figs_dir / "styles").mkdir(parents=True, exist_ok=True)
+        dep_css = figs_dir / "styles" / "dep1.css"
+        dep_css.write_text("rect { fill: #ffffff; }\n", encoding="utf-8")
+        (figs_dir / f"{fig1}.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120"><style>@import "styles/dep1.css";</style><rect width="200" height="80"/></svg>',
+            encoding="utf-8",
+        )
+        (figs_dir / f"{fig2}.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="160" height="60"/></svg>',
+            encoding="utf-8",
+        )
+
+        # Full story review + both initial figure reviews
+        _, p_sr, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual(0, self._receive_story_review(fid, p_sr, invocation="inv-f4-sr1")[0])
+
+        def pass_fig(fig_id: str, inv: str) -> None:
+            c_fp, fp, raw_fp = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig_id, "--creator", "svg-maker", env=self.env)
+            self.assertEqual(0, c_fp, raw_fp)
+            rep = self.root / fp["report"]
+            rep.parent.mkdir(parents=True, exist_ok=True)
+            rep.write_text(
+                f"content_key: {fp['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: source_only\n\n## 复核说明\n\n完整一致。\n",
+                encoding="utf-8",
+            )
+            c_fr, _, raw_fr = _run_cli(
+                self.root, "review", "--feature", fid, "--receive", "--task", fp["task"],
+                "--completion", json.dumps({"invocation": inv, "state": "completed"}),
+                "--receipt", json.dumps({"status": "ok", "report_path": Path(fp["report"]).name, "sha256": _sha256_bytes(rep.read_bytes()), "blocker_count": 0}),
+                "--executor", "svg-reviewer", env=self.env,
+            )
+            self.assertEqual(0, c_fr, raw_fr)
+
+        pass_fig(fig1, "inv-f4-fig1-a")
+        pass_fig(fig2, "inv-f4-fig2-a")
+        self.assertEqual(("S4", "publish --register"), (_run_cli(self.root, "next", "--feature", fid, env=self.env)[1]["stage"], _run_cli(self.root, "next", "--feature", fid, env=self.env)[1]["next"]))
+
+        # Modify ONLY external CSS dependency referenced by fig1 (fig1.svg & story.md unchanged)
+        dep_css.write_text("rect { fill: #f5f5f5; stroke: #111111; }\n", encoding="utf-8")
+        c_n1, n1, raw_n1 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", f"review --prepare --figure {fig1}"), (c_n1, n1.get("stage"), n1.get("next")), raw_n1)
+
+        # Unaffected story review & fig2 review remain reusable; only fig1 re-reviewed -> then publish --register
+        self.assertTrue(_run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)[1].get("reused"))
+        self.assertTrue(_run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig2, "--creator", "svg-maker", env=self.env)[1].get("reused"))
+        pass_fig(fig1, "inv-f4-fig1-b")
+        c_n2, n2, raw_n2 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", "publish --register"), (c_n2, n2.get("stage"), n2.get("next")), raw_n2)
+        c_pub, pub, raw_pub = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_pub, pub.get("ok")), raw_pub)
+
 
 if __name__ == "__main__":
     unittest.main()

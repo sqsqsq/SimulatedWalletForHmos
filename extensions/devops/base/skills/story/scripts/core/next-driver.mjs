@@ -162,6 +162,22 @@ function inspectStoryFiguresFast(paths) {
   return { ids, svgShas, presentSvgIds };
 }
 
+function findCurrentFigureReviewFast(paths, reviews, fid, { svgSha, expectedTextKey = null, expectedSingleKey = null } = {}) {
+  if (!svgSha) return null;
+  const fr = [...reviews].reverse().find(r => r.kind === 'figure_review'
+    && r.figure_id === fid
+    && (!expectedSingleKey || r.contentKey === expectedSingleKey)
+    && (!expectedTextKey || r.textKey === expectedTextKey)
+    && r.svg_sha256 === svgSha
+    && r.received);
+  if (!fr || fr.received?.conclusion !== 'pass' || (fr.received?.blocker_count ?? 0) > 0) return null;
+  if (!fr.report || fileShaFast(paths.root, fr.report) !== fr.received.report_sha256) return null;
+  for (const d of fr.asset_deps ?? []) {
+    if (fileShaFast(paths.featureRoot, d.path) !== d.sha256) return null;
+  }
+  return fr;
+}
+
 function storyRegistrationCurrentFast(paths, state, { curStorySha, bpSha, projSha, matDigest, ansSha, figDisk, reviews }) {
   const st = state.story;
   if (!curStorySha || !st?.registered_at || st.story_sha256 !== curStorySha) return false;
@@ -197,9 +213,8 @@ function storyRegistrationCurrentFast(paths, state, { curStorySha, bpSha, projSh
     if (canonicalJson(Object.keys(regVisMap).sort()) !== canonicalJson([...reqFigs].sort())) return false;
     for (const fid of reqFigs) {
       const sk = assets[fid]?.single_key, rv = regVisMap[fid];
-      const fr = [...reviews].reverse().find(r => r.kind === 'figure_review' && r.figure_id === fid && (!sk || r.contentKey === sk) && r.received);
-      if (!figDisk.svgShas[fid] || !fr || fr.received?.conclusion !== 'pass' || (fr.received?.blocker_count ?? 0) > 0) return false;
-      if (!fr.report || fileShaFast(paths.root, fr.report) !== fr.received.report_sha256) return false;
+      const fr = findCurrentFigureReviewFast(paths, reviews, fid, { svgSha: figDisk.svgShas[fid], expectedSingleKey: sk });
+      if (!fr) return false;
       if (!rv || (rv.report && rv.report !== fr.report) || rv.report_sha256 !== fr.received.report_sha256 || rv.visual_verification !== fr.received.visual_verification || (rv.viewed_artifact ?? null) !== (fr.received.viewed_artifact ?? null)) return false;
     }
   } else {
@@ -300,14 +315,9 @@ function deriveStageState(paths, state, opts = {}) {
     }
     const reqList = [...reqSet].sort();
     const needFig = (srReportOk || figDisk.presentSvgIds.length > 0)
-      ? reqList.find((fid) => {
-        const dSha = figDisk.svgShas[fid];
-        if (!dSha) return true;
-        const fr = [...reviews].reverse().find(r => r.kind === 'figure_review' && r.figure_id === fid
-          && (!srReportOk || r.textKey === sr.textKey) && r.svg_sha256 === dSha && r.received);
-        return !fr || fr.received?.conclusion !== 'pass' || (fr.received?.blocker_count ?? 0) > 0
-          || !fr.report || fileShaFast(paths.root, fr.report) !== fr.received.report_sha256;
-      })
+      ? reqList.find(fid => !findCurrentFigureReviewFast(paths, reviews, fid, {
+        svgSha: figDisk.svgShas[fid], expectedTextKey: srReportOk ? sr.textKey : null,
+      }))
       : null;
     if (needFig) {
       return {

@@ -175,7 +175,7 @@ export function prepareStoryReview(projectRoot, feature, {
     return { ok: true, reused: true, kind: active.kind, ...(isFig ? { figure_id: figureId } : {}), round_id: active.round_id, task: active.task, report: active.report, task_sha256: active.task_sha256, contentKey: targetKey, ...(active.received ? { received: active.received } : {}) };
   }
   const prevReceived = [...group].reverse().find(r => r.received);
-  const chosenMode = isFig ? null : (mode || (prevReceived ? (prevReceived.textKey === id.textKey ? 'continue' : 'initial') : 'initial'));
+  const chosenMode = isFig ? null : (mode || (prevReceived ? 'continue' : 'initial'));
   const dirRel = isFig ? `${id.paths.featureRel}/AR/story-src/reviews/figures/${figureId}-${targetKey.slice(0, 12)}` : `${id.paths.featureRel}/AR/story-src/reviews/text/${targetKey.slice(0, 12)}`;
   const slot = nextRoundPaths(id.paths.root, dirRel);
   const pngRel = `${id.paths.featureRel}/AR/figures/${figureId}.png`;
