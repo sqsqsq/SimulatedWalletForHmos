@@ -3242,27 +3242,7 @@ def _clear_stale_awaiting(record: dict[str, Any], *, keep_history: bool = True) 
         record["last_reply_status"] = None
 
 
-def _handle_bounded_stall(record: dict[str, Any], suite: dict[str, Any], probe: dict[str, Any] | None) -> bool:
-    """非终态 `story_gate` 且已确认无真问时执行有界中性续行；同一真实停轮最多入队一次，第 3 次停在 `stalled_no_question`。
-    返回 True 表示该等待窗口已由停轮分支接管（不再派发 `adaptive_reply_required`）。"""
-    awaiting = record.get("last_awaiting") or {}
-    if record.get("status") != WAITING_STATUS or str(awaiting.get("kind") or "") != "story_gate":
-        return False
-    cls = _question_classification(record, probe)
-    seg = current_segment(record)
-    run_id = str(record.get("run_id") or "")
-    turn = str(awaiting.get("turn") or "")
-    if cls in ("structured", "nl"):
-        record["stall_unknown_reason"] = None
-        if record.get("stall_state"):
-            record["stall_state"] = {"segment": seg, "stalled_windows": [], "status": "active", "reset_by": cls}
-            record["stalled_no_question"] = False
-        return False
-    if cls == "unknown":
-        record["stall_unknown_reason"] = (probe or {}).get("error") or awaiting.get("prompt_source") or "unverified_prompt_or_probe"
-        return False
-
-    record["stall_unknown_reason"] = None
+def _prepare_neutral_stall_window(record: dict[str, Any], *, run_id: str, seg: str, turn: str) -> dict[str, Any]:
     cur_digest = _business_progress_digest(record)
     stall = record.get("stall_state") or {"segment": seg, "stalled_windows": [], "status": "active"}
     if stall.get("segment") != seg:
@@ -3274,18 +3254,77 @@ def _handle_bounded_stall(record: dict[str, Any], suite: dict[str, Any], probe: 
         record["stalled_no_question"] = False
     win_key = (run_id, seg, turn)
     if any((str(w.get("run_id") or ""), str(w.get("segment") or ""), str(w.get("turn") or "")) == win_key for w in windows):
+        return {"action": "duplicate", "stall": stall, "windows": windows, "cur_digest": cur_digest}
+    if len(windows) >= MAX_NEUTRAL_STALL_NUDGES:
+        return {"action": "limit_reached", "stall": stall, "windows": windows, "cur_digest": cur_digest}
+    return {"action": "allow", "stall": stall, "windows": windows, "cur_digest": cur_digest}
+
+
+def _stop_stalled_no_question(
+    record: dict[str, Any],
+    suite: dict[str, Any],
+    *,
+    run_id: str,
+    seg: str,
+    turn: str,
+    windows: list[dict[str, Any]],
+    cur_digest: str,
+    source: str,
+) -> list[dict[str, Any]]:
+    next_windows = list(windows)
+    next_windows.append({
+        "run_id": run_id, "segment": seg, "turn": turn, "digest": cur_digest,
+        "at": now(), "action": "stalled_no_question", "source": source,
+    })
+    record["stall_state"] = {"segment": seg, "stalled_windows": next_windows, "status": "stalled_no_question"}
+    record["stalled_no_question"] = True
+    record["interaction_state"] = "stalled_no_question"
+    record["last_reply_status"] = "stalled_no_question"
+    append_event(suite, "stalled_no_question", case=record["case"], run_id=run_id, segment=seg, turn=turn, windows=next_windows, source=source)
+    append_case_observation(suite, str(record["case"]), {
+        "kind": "stalled_no_question", "run_id": run_id, "segment": seg, "turn": turn, "windows": next_windows, "source": source,
+    })
+    return next_windows
+
+
+def _handle_bounded_stall(record: dict[str, Any], suite: dict[str, Any], probe: dict[str, Any] | None) -> bool:
+    """非终态 `story_gate` 且已确认无真问时执行有界中性续行；同一真实停轮最多入队一次，第 3 次停在 `stalled_no_question`。
+    返回 True 表示该等待窗口已由停轮分支接管（不再派发 `adaptive_reply_required`）。"""
+    awaiting = record.get("last_awaiting") or {}
+    if record.get("status") != WAITING_STATUS or str(awaiting.get("kind") or "") != "story_gate":
+        return False
+    cls = _question_classification(record, probe)
+    seg = current_segment(record)
+    run_id = str(record.get("run_id") or "")
+    turn = str(awaiting.get("turn") or "")
+    if cls == "structured":
+        record["stall_unknown_reason"] = None
+        if record.get("stall_state"):
+            record["stall_state"] = {"segment": seg, "stalled_windows": [], "status": "active", "reset_by": cls}
+            record["stalled_no_question"] = False
+        return False
+    if cls == "nl":
+        record["stall_unknown_reason"] = None
+        stall_now = record.get("stall_state") or {}
+        if stall_now.get("stalled_windows") and stall_now["stalled_windows"][-1].get("digest") != _business_progress_digest(record):
+            record["stall_state"] = {"segment": seg, "stalled_windows": [], "status": "active", "reset_by": "business_progress"}
+            record["stalled_no_question"] = False
+        return False
+    if cls == "unknown":
+        record["stall_unknown_reason"] = (probe or {}).get("error") or awaiting.get("prompt_source") or "unverified_prompt_or_probe"
+        return False
+
+    record["stall_unknown_reason"] = None
+    prep = _prepare_neutral_stall_window(record, run_id=run_id, seg=seg, turn=turn)
+    cur_digest, stall, windows = prep["cur_digest"], prep["stall"], prep["windows"]
+    if prep["action"] == "duplicate":
         record["stall_state"] = {**stall, "stalled_windows": windows}
         return True
-    if len(windows) >= MAX_NEUTRAL_STALL_NUDGES:
-        windows.append({"run_id": run_id, "segment": seg, "turn": turn, "digest": cur_digest, "at": now(), "action": "stalled_no_question"})
-        record["stall_state"] = {"segment": seg, "stalled_windows": windows, "status": "stalled_no_question"}
-        record["stalled_no_question"] = True
-        record["interaction_state"] = "stalled_no_question"
-        record["last_reply_status"] = "stalled_no_question"
-        append_event(suite, "stalled_no_question", case=record["case"], run_id=run_id, segment=seg, turn=turn, windows=windows)
-        append_case_observation(suite, str(record["case"]), {
-            "kind": "stalled_no_question", "run_id": run_id, "segment": seg, "turn": turn, "windows": windows,
-        })
+    if prep["action"] == "limit_reached":
+        _stop_stalled_no_question(
+            record, suite, run_id=run_id, seg=seg, turn=turn,
+            windows=windows, cur_digest=cur_digest, source="bounded_stall",
+        )
         return True
 
     returncode, payload, _stdout, _stderr = invoke_case(
@@ -3739,7 +3778,7 @@ def poll_suite(suite: dict[str, Any], wait_sec: int, max_chars: int,
                         if record.get("interaction_state") == "adaptive_reply_required":
                             record["interaction_state"] = "idle"
                 if not _handle_bounded_stall(record, suite, probe):
-                    if is_new_gate(record):
+                    if not record.get("stalled_no_question") and is_new_gate(record):
                         request_host_reply(record, suite)
         append_event(suite, "poll_completed",
                      cases=[result["case"] for result in results],
@@ -5009,6 +5048,23 @@ def command_reply(suite_id: str, case_id: str, text: str,
         return refuse("目标不是当前在等的那一问，回复不落到别的问题上",
                       current={"status": record.get("status"), "run_id": record.get("run_id"),
                                "turn": awaiting.get("turn")})
+    seg = current_segment(record)
+    neutral_prep = _prepare_neutral_stall_window(record, run_id=run_id, seg=seg, turn=turn) if reply_kind == "neutral" else None
+    if neutral_prep is not None:
+        if neutral_prep["action"] == "duplicate":
+            return refuse("同一停轮窗口已受理过一次中性续行，不再重复发送", stalled_windows=neutral_prep["windows"])
+        if neutral_prep["action"] == "limit_reached":
+            next_wins = _stop_stalled_no_question(
+                record, suite, run_id=run_id, seg=seg, turn=turn,
+                windows=neutral_prep["windows"], cur_digest=neutral_prep["cur_digest"], source="observer_neutral",
+            )
+            save_suite(path / "suite.json", suite)
+            print(json.dumps({
+                "ok": False, "case": case_id, "run_id": run_id, "turn": turn,
+                "stalled_no_question": True, "action": "stalled_no_question",
+                "windows": next_wins, "error": "已达两次中性续行上限且仍无业务进展，停报 stalled_no_question",
+            }, ensure_ascii=False, indent=2))
+            return 1
     deliver_args: list[str] = []
     for name in names:
         deliver_args.extend(("--deliver", name))
@@ -5016,7 +5072,6 @@ def command_reply(suite_id: str, case_id: str, text: str,
         case_id, "reply", "--text", text, *deliver_args, "--run-id", run_id, "--turn", turn, suite=suite)
     accepted = returncode == 0 and bool((payload or {}).get("ok"))
     result = "accepted" if accepted else "refused" if payload else "unknown"
-    seg = current_segment(record)
     prompt_val = awaiting.get("prompt") or awaiting.get("message")
     bound_decision = (
         {**delivery_decision, "run_id": run_id, "segment": seg, "turn": turn, "prompt": prompt_val, "text": text}
@@ -5064,22 +5119,33 @@ def command_reply(suite_id: str, case_id: str, text: str,
         record["last_human_reply_at"] = now()
         record["automation_observation_state"] = "reply_sent"
         record_delivery(record, (payload or {}).get("delivered") or [])
-        record["interaction_state"] = (
-            "adaptive_sent" if reply_mode == "adaptive" else record.get("interaction_state"))
-        record_answered(record, steps)
-        req = record.get("last_adaptive_request") or {}
-        q_id = req.get("structured_question_id")
-        q_basis = req.get("structured_question_basis")
-        if not (q_id and q_basis) and str(req.get("run_id") or "") == run_id and str(req.get("turn") or "") == turn:
-            q_id, q_basis = _structured_question_from_probe(record.get("story_cli_status"))
-        if q_id and q_basis and not answered_question(record, str(q_id), str(q_basis), seg):
-            record.setdefault("answered_questions", []).append({
-                "id": str(q_id), "basis": str(q_basis), "segment": seg,
-                "run_id": run_id, "turn": turn, "at": now(),
-            })
-        if record.get("stall_state"):
-            record["stall_state"] = {"segment": seg, "stalled_windows": [], "status": "active", "reset_by": "host_reply"}
+        if neutral_prep is not None:
+            new_wins = list(neutral_prep["windows"]) + [{
+                "run_id": run_id, "segment": seg, "turn": turn,
+                "digest": neutral_prep["cur_digest"], "at": now(),
+                "action": "neutral_nudge", "source": "observer_neutral",
+            }]
+            record["stall_state"] = {"segment": seg, "stalled_windows": new_wins, "status": "active"}
             record["stalled_no_question"] = False
+            record["interaction_state"] = "neutral_sent"
+            record["last_reply_status"] = "neutral_sent"
+        else:
+            record["interaction_state"] = (
+                "adaptive_sent" if reply_mode == "adaptive" else record.get("interaction_state"))
+            record_answered(record, steps)
+            req = record.get("last_adaptive_request") or {}
+            q_id = req.get("structured_question_id")
+            q_basis = req.get("structured_question_basis")
+            if not (q_id and q_basis) and str(req.get("run_id") or "") == run_id and str(req.get("turn") or "") == turn:
+                q_id, q_basis = _structured_question_from_probe(record.get("story_cli_status"))
+            if q_id and q_basis and not answered_question(record, str(q_id), str(q_basis), seg):
+                record.setdefault("answered_questions", []).append({
+                    "id": str(q_id), "basis": str(q_basis), "segment": seg,
+                    "run_id": run_id, "turn": turn, "at": now(),
+                })
+            if record.get("stall_state"):
+                record["stall_state"] = {"segment": seg, "stalled_windows": [], "status": "active", "reset_by": "host_reply"}
+                record["stalled_no_question"] = False
         if steps:
             append_event(suite, "planned_step_covered", case=case_id,
                          steps=wanted["covered_steps"], interaction_index=record["interaction_index"])

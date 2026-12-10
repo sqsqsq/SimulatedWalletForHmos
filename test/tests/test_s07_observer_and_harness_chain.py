@@ -261,9 +261,12 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
             self.assertEqual(3, len(rec["stall_state"]["stalled_windows"]))
             self.assertEqual("stalled_no_question", rmc.derive_case_action(rec))
 
-            # 真问出现时清零
+            # 非空 NL 话术不得凭空清零停轮状态；仅结构化真问或实质推进才清零
             rec["last_awaiting"] = {"turn": 6, "kind": "story_gate", "prompt": "日限额取 200 还是 300？", "prompt_complete": True}
             self.assertFalse(rmc._handle_bounded_stall(rec, suite, rec["story_cli_status"]))
+            self.assertTrue(rec["stalled_no_question"], "nl 提示交观察者裁决，不得直接清零停轮态")
+            structured_probe = {"ok": True, "available": True, "outcome": "wait", "kind": "human_question", "question": "materials-1", "basis": "b-1"}
+            self.assertFalse(rmc._handle_bounded_stall(rec, suite, structured_probe))
             self.assertFalse(rec["stalled_no_question"])
 
     def test_r3_non_empty_stop_turn_prompts_reach_observer_without_keyword_filter(self) -> None:
@@ -306,6 +309,109 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                     self.assertTrue(rmc._handle_bounded_stall(rec_n, suite_n, rec_n["story_cli_status"]), label)
                 self.assertEqual(1, m_inv.call_count)
                 self.assertEqual("neutral_sent", rec_n["last_reply_status"])
+
+    def test_f5_observer_neutral_shares_bounded_stall_limit_and_progress_reset(self) -> None:
+        """F5：观察者判定 reply_kind=neutral 与无问停轮共用同一段窗口计数/去重，两次受理后第 3 个不同无进展窗口在 command_reply 收敛 stalled_no_question，非 neutral 真正答复才清零。"""
+        with tempfile.TemporaryDirectory(prefix="s07-f5-neutral-") as td:
+            bundle = Path(td)
+            ws = bundle / "ws"
+            fr = ws / "doc" / "features" / "AR-1" / "AR" / "story-src"
+            fr.mkdir(parents=True)
+            (fr / "state.json").write_text(json.dumps({"schema": 1, "feature": "AR-1", "step": 1}), encoding="utf-8")
+            rec = {
+                "case": "c1", "feature": "AR-1", "run_id": "r1", "workspace": str(ws),
+                "status": rmc.WAITING_STATUS, "current_phase": "story", "highest_phase_reached": "story",
+                "last_awaiting": {"turn": 1, "kind": "story_gate", "prompt": "还在梳理材料。", "prompt_complete": True},
+                "story_cli_status": {"ok": True, "available": True, "outcome": "action", "next": "project"},
+            }
+            suite_dir = bundle / "s-f5"
+            suite_dir.mkdir(parents=True)
+            suite = {"suite_id": "s-f5", "bundle_root": str(bundle), "case_states": {"c1": rec}, "events": []}
+            rmc.save_suite(suite_dir / "suite.json", suite)
+
+            def sim_poll(turn: int, prompt: str) -> None:
+                _, s_cur = rmc.load_suite("s-f5")
+                r = s_cur["case_states"]["c1"]
+                r["last_awaiting"] = {"turn": turn, "kind": "story_gate", "prompt": prompt, "prompt_complete": True}
+                if not rmc._handle_bounded_stall(r, s_cur, r["story_cli_status"]):
+                    if not r.get("stalled_no_question") and rmc.is_new_gate(r):
+                        rmc.request_host_reply(r, s_cur)
+                rmc.save_suite(suite_dir / "suite.json", s_cur)
+
+            with mock.patch.object(rmc, "SUITES_ROOT", bundle), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r):
+                # 窗口 1（nl -> 观察者 neutral，计第 1 次）
+                sim_poll(1, "还在梳理材料。")
+                with mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")) as m1, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    rc1 = rmc.command_reply("s-f5", "c1", "请继续", reply_mode="adaptive", reply_kind="neutral", run_id="r1", turn="1")
+                self.assertEqual((0, 1), (rc1, m1.call_count))
+                _, s1 = rmc.load_suite("s-f5")
+                r1 = s1["case_states"]["c1"]
+                self.assertEqual(1, len(r1["stall_state"]["stalled_windows"]))
+                self.assertFalse(r1["stalled_no_question"])
+
+                # 窗口 2（nl 再次到来不得清零，观察者 neutral，计第 2 次）
+                sim_poll(2, "准备下一步。")
+                _, s2_pre = rmc.load_suite("s-f5")
+                self.assertEqual(1, len(s2_pre["case_states"]["c1"]["stall_state"]["stalled_windows"]), "nl 停轮不可清零前序中性窗口")
+                with mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")) as m2, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    rc2 = rmc.command_reply("s-f5", "c1", "请继续", reply_mode="adaptive", reply_kind="neutral", run_id="r1", turn="2")
+                self.assertEqual((0, 1), (rc2, m2.call_count))
+                _, s2 = rmc.load_suite("s-f5")
+                self.assertEqual(2, len(s2["case_states"]["c1"]["stall_state"]["stalled_windows"]))
+
+                # 同窗通过 _handle_bounded_stall 先发则同窗 observer neutral 亦受 duplicate 拦截（另测边界）：
+                # 这里先走第 3 个无业务进展新窗口 → 在 command_reply(..., reply_kind="neutral") 直接停报 stalled_no_question 且零发第 3 次
+                sim_poll(3, "即将继续执行。")
+                buf3 = io.StringIO()
+                with mock.patch.object(rmc, "invoke_case", side_effect=AssertionError("第 3 次不得入队 neutral")), \
+                        contextlib.redirect_stdout(buf3):
+                    rc3 = rmc.command_reply("s-f5", "c1", "请继续", reply_mode="adaptive", reply_kind="neutral", run_id="r1", turn="3")
+                self.assertEqual(1, rc3)
+                payload3 = json.loads(buf3.getvalue())
+                self.assertTrue(payload3.get("stalled_no_question"), payload3)
+                self.assertEqual("stalled_no_question", payload3.get("action"), payload3)
+                _, s3 = rmc.load_suite("s-f5")
+                r3 = s3["case_states"]["c1"]
+                self.assertTrue(r3["stalled_no_question"])
+                self.assertEqual("stalled_no_question", rmc.derive_case_action(r3))
+                self.assertEqual([], rmc.adaptive_requests(s3))
+                self.assertEqual(3, len(r3["stall_state"]["stalled_windows"]))
+
+                # 复 poll 同第 3 窗仍保持 stalled_no_question，不覆盖回 adaptive_reply_required
+                sim_poll(3, "即将继续执行。")
+                _, s3_repoll = rmc.load_suite("s-f5")
+                self.assertTrue(s3_repoll["case_states"]["c1"]["stalled_no_question"])
+                self.assertEqual("stalled_no_question", rmc.derive_case_action(s3_repoll["case_states"]["c1"]))
+
+                # 同义真问（非 neutral 答复 answered）受理后清零停轮态并正常记账
+                _, s4_pre = rmc.load_suite("s-f5")
+                s4_pre["case_states"]["c1"]["last_awaiting"] = {"turn": 4, "kind": "story_gate", "prompt": "本单限额取 200 还是 300？", "prompt_complete": True}
+                rmc.save_suite(suite_dir / "suite.json", s4_pre)
+                with mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")) as m4, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    rc4 = rmc.command_reply("s-f5", "c1", "限额取 300", reply_mode="adaptive", reply_kind="answered", run_id="r1", turn="4")
+                self.assertEqual((0, 1), (rc4, m4.call_count))
+                _, s4 = rmc.load_suite("s-f5")
+                r4 = s4["case_states"]["c1"]
+                self.assertFalse(r4["stalled_no_question"])
+                self.assertEqual([], r4["stall_state"]["stalled_windows"])
+                self.assertEqual("answered", r4["host_reply_kinds"][-1])
+
+                # 同窗去重：_handle_bounded_stall 对 turn=5 已发中性后，同窗再调 command_reply(reply_kind="neutral") 必被拒绝且零重发
+                _, s5_pre = rmc.load_suite("s-f5")
+                r5_pre = s5_pre["case_states"]["c1"]
+                r5_pre["last_awaiting"] = {"turn": 5, "kind": "story_gate", "prompt": "", "no_question": True, "prompt_complete": True}
+                with mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")) as m5a:
+                    self.assertTrue(rmc._handle_bounded_stall(r5_pre, s5_pre, r5_pre["story_cli_status"]))
+                self.assertEqual(1, m5a.call_count)
+                rmc.save_suite(suite_dir / "suite.json", s5_pre)
+                with mock.patch.object(rmc, "invoke_case", side_effect=AssertionError("同窗重复 neutral 不得发送")), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    rc5_dup = rmc.command_reply("s-f5", "c1", "请继续", reply_mode="adaptive", reply_kind="neutral", run_id="r1", turn="5")
+                self.assertEqual(1, rc5_dup)
 
 
 class S07CheckpointAuthorizationAndSessionResumeTests(unittest.TestCase):
