@@ -3,6 +3,10 @@
 本指南是 Story 测试域的操作协议。维护约束见根 [AGENTS.md](../AGENTS.md)，规则的事故来源与项目演进见 [doc/EVOLUTION.md](../doc/EVOLUTION.md)；原 test 入口只保迁移导航。
 这些维护文件不进入被测模型上下文。
 
+维护者按下表查协议。独立观察者只接收当前 suite 的观察任务和对应首屏（`python test/scripts/run_multi_case.py observer-brief --suite-id <ID>`，严格只读且限制 `<=150` 行），不通读本指南；见 [S07](../doc/plan/2.0.9/2026-12-08-成文审查与施工交付/04-批次-综合保全与候选验收/S07-观察者与完整回归.md)。
+
+2.0.9 重写候选的装置切换按[实施方案的消费者切点](../doc/plan/2.0.9/2026-12-08-成文审查与施工交付/05-失效台账与测试装置切换.md)验证。迁移期按受测身份选合同，现有命令只用于现行实现及对应历史运行。候选的 CU `pre_verifier` 注入上限与完整义务引用按[状态附篇 §5](../doc/plan/2.0.9/2026-12-08-成文审查与施工交付/03-CLI状态数据与任务卡.md#5-任务卡与计时)核对。
+
 ## 按当前任务读取
 
 | 任务 | 最短路径 |
@@ -193,7 +197,7 @@ CLI 宿主按 `config/test.yaml > cli.configurations` 的顺序选，配置条�
 
 装置不自动应答。宿主遵循固定原则：**只回答这一次实际提出且你有权回答的部分；技术改法退回执行者。本案尚有终点缺项时继续推进已授权工作；用户明确停止或确有外部阻断时，留授权或阻断原件与实际缺项。** `interaction-script.yaml` 记的是需求方在每一关的**立场**和该交出的材料，并按 `segment: update`（缺省 `initial`）隔离初段与续更段立场，宿主按当时情境用自己的话说出那个意思；逐字照抄会在关卡漂移时把后面的话提前送进前面的关卡。每一关三步：
 
-1. 读 `adaptive_reply_requests[]`：worker 按真实事件顺序收齐本轮全部助手 `text` 片段并去重 DSH 整段重放（不按 4000 字截断），原文写进 `prompts/turn-<n>.txt`（`prompt_ref`）并透传 `model_prompt`、`prompt_complete`、`prompt_source`；`question` 只是前 1200 字摘要（`question_truncated` 为真时作答前必读完整全文）。`prompt_complete` 为假（源事件截断且无法从 `cli-runtime` 或父原生会话恢复唯一全文）时，装置拒绝答复与投料，先核原件再继续；合成技术待办单列 `synthetic_notice`，不冒充业务原问。`run_id` 与 `turn` 是这一问的身份，回话原样带回。`candidate_steps` 仅列出**当前段（`initial` 或实际进入的 `update`）**、等待类型一致且还没答过的规划条目，每项有 `id / text / deliver / expected_kind / expected_phase / segment / phase_ready`：当前阶段已知时只列阶段前提成立的，阶段未知时都列、`phase_ready` 为假；`expected_turn` 仅作历史读数，不作筛选条件。候选只说明阶段与类型可能相关，是不是这一问、立场等不等价由宿主读完整问题判断。
+1. 读 `adaptive_reply_requests[]`：worker 按真实事件顺序收齐本轮全部助手 `text` 片段并去重 DSH 整段重放（不按 4000 字截断），原文写进 `prompts/turn-<n>.txt`（`prompt_ref`）并透传 `model_prompt`、`prompt_complete`、`prompt_source`；`question` 只是前 1200 字摘要（`question_truncated` 为真时作答前必读完整全文）。`prompt_complete` 为假（源事件截断且无法从 `cli-runtime` 或父原生会话恢复唯一全文）时，装置拒绝答复与投料，先核原件再继续；合成技术待办单列 `synthetic_notice`，不冒充业务原问。`run_id` 与 `turn` 是这一问的身份，回话原样带回；同时 `poll` 运行纯 Node 5 秒只读探针（`story-cli status --json`）核结构化 `(question, basis)`，分别按 `(segment, question, basis)` 与 `(run_id, segment, turn)` 去重，离开等待态或结构化关卡失效时清窗留史。`candidate_steps` 列出**当前段（`initial` 或实际进入的 `update`）**、等待类型一致且还没答过的全部规划条目，每项有 `id / text / deliver / expected_kind / expected_phase / expected_turn / segment / phase_ready`：`expected_phase`、`expected_turn` 与 `phase_ready` 只作软提示展示，不作候选过滤或硬拒条件；是不是这一问、立场等不等价由宿主读完整问题判断。
    `planned_*` 是首个候选的派生展示，没有候选时为空并在 `plan_note` 写明，按 `answered` 只答所问；`script_cursor` 是第一个未答条目的位置；
 2. 判断属于哪一种、说什么，用 `--reply-kind` 如实标注：
 
@@ -231,7 +235,7 @@ python test/scripts/run_multi_case.py reply --suite-id story-suite-20260822-1400
 
 `--run-id` 与 `--turn` 必给，回复只落到宿主看到的那一问：同一问已有成功回复时，同样的话、材料与条目重发返回原结果、不再发，
 不同的被拒；没有成功记录时目标必须正是当前在等的那一问，模型已换到下一问或换了 attempt 就不收。`--step` 重复或不在规划里、
-类型或阶段对不上、补料不在本 Case 的 `supplements/` 里，都在发送前拒绝，不消费条目；发送失败也不消费。发送结果不确定时输出写明，
+所属 `segment` 或等待类型对不上、补料不在本 Case 的 `supplements/` 里，都在发送前拒绝，不消费条目（`expected_phase`、`expected_turn` 仅作软提示，不硬拒）；发送失败也不消费。发送结果不确定时输出写明，
 先核该 run 的 `events.jsonl`，不自动重发。成功的回复在 `observations.jsonl` 记下 `run_id / turn / text / deliver / covered_steps`，
 Case 的 `answered_steps` 是本 attempt 已答条目的集合（新 attempt 从空起，初段转 update 沿用），相邻两问再次确认同一立场不重复计入；
 未问到的条目收尾时标未发生，不判成败。
@@ -246,7 +250,7 @@ Case 的 `answered_steps` 是本 attempt 已答条目的集合（新 attempt 从
 
 ### 3.4 关卡漂移：换回法，不换话术
 
-模型少停或多停一关时，脚本后面的话与阶段对不上，落成 `interaction_phase_mismatch`。用那一关本该说的话以 adaptive 方式回，话术与 `segment` 边界保持不变（`expected_turn` 仅为历史观测读数，不作为门控条件），这个 Case 才观测的是同一件事。
+模型少停或多停一关时，脚本后面的话与阶段对不上，落成 `interaction_phase_mismatch`。用那一关本该说的话以 adaptive 方式回，话术与 `segment` 边界保持不变（`expected_phase` 与 `expected_turn` 仅为软提示，不作为筛选或门控硬拒条件），这个 Case 才观测的是同一件事。
 
 ### 3.5 heartbeat 与 watch
 
@@ -314,8 +318,8 @@ Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `l
 
 | 看到 | 做什么 |
 |---|---|
-| `target_closed = true`（且不处于 `after_initial: update` 待续初段） | 自动 Case 装置自己停；交互 Case 停在检查点，固定快照并答完本段交付选择或无待办后正常 `conclude` |
-| `target_closed = true` 且处于 `after_initial: update` 初段检查点 | 先 `checkpoint --point initial`、只读初评、`promote-checkpoint` 后 `resume-update`（此时正常 `conclude` 会被拒绝；若用户明确放弃续更，必须带 `--early-end-ref`） |
+| `target_closed = true`（且未获 `--authorize-update`，或非 `after_initial: update`） | 自动 Case 装置自己停；交互 Case 在 `initial` 检查点固定快照并答完本段交付选择后，直接正常 `conclude`（含未授权续更的 `auto-topup`：`after_initial: update` 只描述可续能力，不暴露 `ready_for_update`） |
+| `target_closed = true` 且处于已获 `--authorize-update` 续更的 `initial` 检查点 | 先 `checkpoint --point initial`、只读初评、`promote-checkpoint` 后 `resume-update --authorize-update`（此时正常 `conclude` 会被拒绝；若用户明确放弃续更，必须带 `--early-end-ref`） |
 | `target_closed = false` | 按需求方身份继续推进已授权工作；**模型宣告完成或普通停等不放行正常 `conclude`**。只有用户明确授权提前结束或确有外部阻断时，带 `--early-end-ref <本案授权或阻断原件>` 执行有据早停 |
 | 拿不准 | 再 poll 一轮 |
 
@@ -331,9 +335,7 @@ python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-1
 
 `conclude` 在模型这一轮结束时生效：worker 在轮与轮之间再次复核 `run_id`、当前段与最新 `closure`，若普通收工入队后闭环失效则拒绝收工并保活；生效后退出续话循环，门禁照跑、产物齐全。
 
-模型没有提问、在正常推进时，按 §3.2 的 `neutral` 回一句；模型在一轮里陷入循环（同一件事反复做、重复输出同一个词、runlog 里自述绕不出去）、
-没有业务进展地生成，或 poll 报一个 Case 长时间没有产出（`events_idle_sec` / `stalled`）时，这是异常，不机械连发「继续」把它算成正常运行：
-保留原话与事件，按故障向用户报告现象与依据，由用户决定处置（宿主不自行获得停测权限）：
+非终态 `story_gate` 经 5 秒纯 Node 状态探针与完整原话确认为无真问且可继续时，同停轮窗口至多入队一次有界中性催办；连续两个无实质变化（按 `state.json` 语义态、阶段与产物摘要判，不计时间戳或日志增长）新停轮后，第 3 个无问无进展停轮派生 `case_action: stalled_no_question` 并停报维护者（保留三轮窗口与摘要）；模型在一轮里陷入循环、无法核真问/进展或长时间无产出（`events_idle_sec` / `stalled`）时，同样按故障向用户报告现象与依据，由用户决定处置（宿主不自行获得停测权限）：
 
 - 重启这一个 Case：`retry --suite-id <suite> --case <case-id> --reason "<用户同意的理由>"`，走 §2.1 的干净基线链路（attempt+1），其他 Case 不动；
 - 仅强停获准的单个 Case（不碰同批其他 Case 的 worker/session/游标，优先选可保全的 `conclude`，必要时才强停）：`stop --suite-id <suite> --case <case-id> --run-id <run> --early-end-ref <本案强停原件> [--force]`；`--run-id` 不匹配时拒绝且不杀进程；
@@ -423,7 +425,7 @@ output/story/<suite-id>/
 | 2 | `checkpoint --case <id> --point initial` | 它停着、没有写入者，复制才说得清是哪一刻；需求目录、关联蓝图、需求目录外的 Story 审查报告、根外依赖（见上文「依赖保全」）与同窗只读评审包 `checkpoints/initial.review/`（含截至此刻的事件前缀、状态、runlog 及已捕获的原生会话）同一刻固定，复制前后摘要不同则快照作废 |
 | 3 | 只读评测那份快照与 `checkpoints/initial.review/`（可用 `measure_run.py <review_dir> --json` 复核效率与 S11 隔离边界，无需等待 `finalize`） | 工作区马上要跑第二段；只读固定前缀，避免终态倒填初段读数 |
 | 4 | `promote-checkpoint --case <id> --point initial` | 第一段回流到维护仓 `doc/features/<需求编号>`，回流记录带检查点记下的依赖清单（清单不在或摘要对不上就拒绝回流，重新 checkpoint）；不先回流，第一段产物就只剩快照 |
-| 5 | `resume-update --case <id>`（投 case.yaml 的 `update_request`，与第一段的 `prompt` 同一条路）；只有本轮启用 update 且仍用历史双件合同的 Case 声明 `review_human_zone` 时加 `--review-feedback-file <本次反馈文件>` | 只投第二段请求；第一段回流之后 `reply` 被拒，不再在第一段里继续。`update_inputs` 在这一步按下表投放，`--deliver` 只投 `supplements/` 里的补料；全部输入写前核完，一项不成立就一项不写、不发请求 |
+| 5 | `resume-update --case <id> --authorize-update`（投 case.yaml 的 `update_request`，与第一段的 `prompt` 同一条路）；只有本轮启用 update 且仍用历史双件合同的 Case 声明 `review_human_zone` 时加 `--review-feedback-file <本次反馈文件>` | 必须获显式 `--authorize-update`、已核 `initial` 检查点与 `promote-checkpoint` 后才允许进入（无授权时 `auto-topup` 在步骤 4 后或快照固定后直接正常 `conclude`）；若原 worker 停在检查点则同会话唤醒，已正常收工则经 CLI runtime `session_resume` 接续已固定的原 `session_id` 与同身份工作区，缺少原会话/同工作区即阻断并禁止新建替代会话。`update_inputs` 在这一步按下表投放，`--deliver` 只投 `supplements/` 里的补料；全部输入写前核完，一项不成立就一项不写、不发请求 |
 | 6 | 第二段起手在材料关卡停一次，按该 Case `interaction-script.yaml` 的 `update-material` 作答；之后 Case 停在第二检查点（`stop_reason: update_checkpoint`） | 终点以流程契约里这一轮 update 关闭为准，模型说「更新完成」不算 |
 | 7 | `checkpoint --point update` → 只读后评 → `conclude` | story 门禁已在进第二检查点前跑过；第二检查点的唯一出口是 conclude，不发的话 worker 一直等，最后只能被外部停掉、终态成 `worker_lost` |
 | 8 | 全部终态后 `finalize --promote` | 实际续跑过第二段，终态文档落到 `<需求编号>-update`，第一段那份不被覆盖；只跑了第一段则回原编号，`promotion-manifest.json` 的 `segment` / `partial` 说明是哪一段、走没走到检查点。终态文档取本 run 固定的 `artifact/`，`terminal` 记它的依赖清单；没有固定终态（如 worker 丢失）时回流工作区里的需求目录并标 `terminal: incomplete` |
@@ -444,7 +446,7 @@ output/story/<suite-id>/
 执行中途 IO 失败时不启动模型，输出已投与未投的明细，已写的人工区如实报出，修好后按同样输入重试。
 
 ```powershell
-python test/scripts/run_multi_case.py resume-update --suite-id <suite> --case <case> --review-feedback-file <本次反馈文件>
+python test/scripts/run_multi_case.py resume-update --suite-id <suite> --case <case> --authorize-update --review-feedback-file <本次反馈文件>
 ```
 
 本地单需要成文时以工作区当前 Story 及实际独审/登记记录核业务交付；系统送审另须真实远端证据。等待窗口里只固定快照、只读评测，不向被测会话发评分、缺陷清单、

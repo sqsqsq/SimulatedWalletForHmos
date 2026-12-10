@@ -563,8 +563,12 @@ def _conclude_allowed(state: dict, facts: dict | None, *, payload: dict | None =
         if err or verified is None:
             return False, f"提前收工原件复核失败（{err}），拒绝收工并保活会话", list((facts or {}).get("target_missing") or [])
         return True, "", list((facts or {}).get("target_missing") or [])
-    if state.get("awaiting_kind") == "initial_checkpoint" and bool(state.get("awaiting_next_segment")):
-        return False, "当前处于初段检查点保活等待（有后续 update 段），正常 conclude 拒绝；请先 checkpoint/初段评审，或用 --early-end-ref 放弃续更", []
+    if (
+        state.get("awaiting_kind") == "initial_checkpoint"
+        and bool(state.get("awaiting_next_segment"))
+        and bool(state.get("authorize_update"))
+    ):
+        return False, "当前处于已授权续更的初段检查点保活等待（有后续 update 段），正常 conclude 拒绝；请先 checkpoint/初段评审，或用 --early-end-ref 放弃续更", []
     if not authorized_conclude_allowed(facts):
         return False, "目标终点与已授权交付成果均尚未闭环，拒绝正常 conclude；如确有用户停止授权或外部阻断，请提供 --early-end-ref 原件", list((facts or {}).get("target_missing") or [])
     return True, "", []
@@ -2583,7 +2587,8 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                cli_config_id: str | None = None,
                start_phase_override: str | None = None,
                end_at_override: str | None = None,
-               resume_update_from_initial: bool = False) -> int:
+               resume_update_from_initial: bool = False,
+               authorize_update: bool = False) -> int:
     if run_id:
         case, out_dir, feature = _load_case(case_id, run_id)
         resolved_run_id = run_id
@@ -2633,6 +2638,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
              "interactive": interactive, "requested_start_phase": start_phase,
              "requested_end_at": end_target.label(end_at),
              "after_initial": after_initial or None,
+             "authorize_update": bool(authorize_update or resume_update_from_initial),
              "checkpoint_stage": "initial" if after_initial else None,
              "cli_config_id": cli_config["id"]}
     refresh_worker_lease(out_dir, state, force=True, event="run_start",
@@ -2660,7 +2666,10 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
     result["end_at"] = end_target.label(end_at)
     result["start_phase"] = start_phase
     resume_initial_doc: dict[str, Any] | None = None
+    resume_session_id = ""
     if resume_update_from_initial:
+        if not authorize_update:
+            raise SystemExit("[runner] --resume-update-from-initial 缺少 --authorize-update 授权")
         rp = out_dir / RESUME_FILE
         if not rp.is_file():
             raise SystemExit(f"[runner] --resume-update-from-initial 缺少 {RESUME_FILE}: {rp}")
@@ -2668,20 +2677,31 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
             resume_initial_doc = json.loads(rp.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise SystemExit(f"[runner] 读取 {RESUME_FILE} 失败: {exc}") from None
+        resume_session_id = str(resume_initial_doc.get("session_id") or "").strip()
+        expected_ws = str(resume_initial_doc.get("workspace") or "").strip()
+        if resume_initial_doc.get("mode") != "session_resume" or not resume_session_id:
+            raise SystemExit("[runner] 续更要求有效的 session_resume 标识与原 session_id，禁止退回新建独立会话")
+        if expected_ws and Path(expected_ws).resolve() != REPO_ROOT.resolve():
+            raise SystemExit(f"[runner] 续更工作区身份不匹配：期望 {expected_ws}，当前 {REPO_ROOT}")
+        if not (REPO_ROOT / FEATURES_DIR / feature).is_dir():
+            raise SystemExit(f"[runner] 续更工作区缺少原需求现场目录：{REPO_ROOT / FEATURES_DIR / feature}")
         rp.unlink(missing_ok=True)
         entry = update_round(feature)
         state.update(
             checkpoint_stage="update",
+            authorize_update=True,
+            cli_session_id=resume_session_id,
             update_entry_round=entry.get("last_closed"),
             resumed_from_initial_run_id=resume_initial_doc.get("source_run_id"),
             resumed_at=now_iso(),
         )
-        refresh_worker_lease(out_dir, state, force=True, event="resume_update_independent", phase=start_phase)
-        feed.emit("resume_update_independent",
+        refresh_worker_lease(out_dir, state, force=True, event="resume_update_session", phase=start_phase)
+        feed.emit("resume_update_session",
                   source_run_id=resume_initial_doc.get("source_run_id"),
+                  session_id=resume_session_id,
                   initial_digest=resume_initial_doc.get("initial_digest"),
                   text=observe.shorten(str(resume_initial_doc.get("text") or ""), 300))
-        runlog.event("独立续更", f"从已核 initial 快照（{resume_initial_doc.get('source_run_id')}）进入 update 段")
+        runlog.event("会话续更", f"复用原 session {resume_session_id} 与原工作区从初段进入 update 段")
     elif should_migrate_feature_history(start_phase):
         result["feature_history"] = migrate_feature_history(feature, start_phase, out_dir, resolved_run_id)
         feed.emit("feature_history_migrated", **result["feature_history"])
@@ -2798,51 +2818,78 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
 
             while True:
                 turns += 1
-                handle = client.start(request)
-                state.update(cli_run_id=handle.run_id, current_turn=turns, turns=turns)
-                refresh_worker_lease(out_dir, state, force=True, event="cli_run_started",
-                                     phase=str(state.get("current_phase") or start_phase))
-                feed.emit("cli_run_started", cli_run_id=handle.run_id, turn=turns)
-                print(f"[live] run={handle.run_id} turn={turns} started",
-                      file=sys.stderr, flush=True)
-
-                cursor = 0
                 turn_events: list[dict] = []
-                try:
-                    while True:
-                        page = client.poll(handle.run_id, cursor=cursor, wait_sec=1,
-                                           max_events=500, max_chars=200000)
-                        cursor = page.next_cursor
-                        for event in page.events:
-                            ev_dict = event.to_dict()
-                            fh.write(json.dumps(ev_dict, ensure_ascii=False) + "\n")
-                            if event.type == "text":
-                                turn_events.append(ev_dict)
-                            described = observe.describe(event)
-                            if described:
-                                runlog.event(*described)
-                            if event.type in {"lifecycle", "error"}:
-                                feed.emit("cli_" + event.type,
-                                          content=observe.shorten(event.content, 300))
-                            state["last_event"] = {
-                                "name": f"cli_{event.type}",
-                                "at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                            }
-                        fh.flush()
-                        refresh_worker_lease(out_dir, state)
-                        run = page.run
-                        if run.get("status") in TERMINAL_CLI_STATUS and not page.has_more:
-                            break
-                except BaseException:
+
+                def _consume_event(event) -> None:
+                    ev_dict = event.to_dict()
+                    fh.write(json.dumps(ev_dict, ensure_ascii=False) + "\n")
+                    if event.type == "text":
+                        turn_events.append(ev_dict)
+                    described = observe.describe(event)
+                    if described:
+                        runlog.event(*described)
+                    if event.type in {"lifecycle", "error"}:
+                        feed.emit("cli_" + event.type,
+                                  content=observe.shorten(event.content, 300))
+                    state["last_event"] = {
+                        "name": f"cli_{event.type}",
+                        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+
+                if turns == 1 and resume_session_id:
+                    resume_req = replace(request, session_id=resume_session_id)
+                    state.update(cli_run_id=None, current_turn=turns, turns=turns)
+                    refresh_worker_lease(out_dir, state, force=True, event="cli_run_started",
+                                         phase=str(state.get("current_phase") or start_phase))
+                    run_res = client.resume(resume_req, on_event=_consume_event)
+                    fh.flush()
+                    active_cli_run_id = run_res.run_id
+                    state.update(cli_run_id=active_cli_run_id)
+                    feed.emit("cli_run_started", cli_run_id=active_cli_run_id, turn=turns,
+                              session_id=resume_session_id, resumed=True)
+                    print(f"[live] resume run={active_cli_run_id} turn={turns} session={resume_session_id}",
+                          file=sys.stderr, flush=True)
+                    run = {
+                        "run_id": run_res.run_id,
+                        "status": run_res.status,
+                        "exit_code": run_res.exit_code,
+                        "failure_kind": run_res.failure_kind,
+                        "session_id": run_res.session_id or resume_session_id,
+                        "timed_out": run_res.timed_out,
+                    }
+                else:
+                    handle = client.start(request)
+                    active_cli_run_id = handle.run_id
+                    state.update(cli_run_id=active_cli_run_id, current_turn=turns, turns=turns)
+                    refresh_worker_lease(out_dir, state, force=True, event="cli_run_started",
+                                         phase=str(state.get("current_phase") or start_phase))
+                    feed.emit("cli_run_started", cli_run_id=active_cli_run_id, turn=turns)
+                    print(f"[live] run={active_cli_run_id} turn={turns} started",
+                          file=sys.stderr, flush=True)
+
+                    cursor = 0
                     try:
-                        client.stop(handle.run_id, force=True)
-                    except Exception:
-                        pass
-                    raise
+                        while True:
+                            page = client.poll(active_cli_run_id, cursor=cursor, wait_sec=1,
+                                               max_events=500, max_chars=200000)
+                            cursor = page.next_cursor
+                            for event in page.events:
+                                _consume_event(event)
+                            fh.flush()
+                            refresh_worker_lease(out_dir, state)
+                            run = page.run
+                            if run.get("status") in TERMINAL_CLI_STATUS and not page.has_more:
+                                break
+                    except BaseException:
+                        try:
+                            client.stop(active_cli_run_id, force=True)
+                        except Exception:
+                            pass
+                        raise
 
                 session_id = str(run.get("session_id") or "")
                 turn_prompt_meta = collect_turn_prompt(
-                    turn_events, cli_run_id=handle.run_id, session_id=session_id or None,
+                    turn_events, cli_run_id=active_cli_run_id, session_id=session_id or None,
                     out_dir=out_dir, turn=turns)
                 last_text = str(turn_prompt_meta.get("text") or "")
                 state["cli_session_id"] = session_id or None
@@ -3177,7 +3224,8 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
 
 def cmd_start(case_id: str, start_phase_override: str | None = None,
               end_at_override: str | None = None,
-              cli_config_id: str | None = None) -> int:
+              cli_config_id: str | None = None,
+              authorize_update: bool = False) -> int:
     """后台跑：为每次执行创建不可变 run-id 目录，然后立即返回。"""
     case, _, feature = _load_case_definition(case_id)
     cli_config = select_cli(CLI_CONFIGURATIONS, cli_config_id)
@@ -3206,6 +3254,7 @@ def cmd_start(case_id: str, start_phase_override: str | None = None,
              "status": "starting", "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
              "requested_start_phase": start_phase_override,
              "requested_end_at": end_at_override,
+             "authorize_update": bool(authorize_update),
              "cli_config_id": cli_config["id"]}
     refresh_worker_lease(out_dir, state, force=True, event="worker_starting")
 
@@ -3215,6 +3264,8 @@ def cmd_start(case_id: str, start_phase_override: str | None = None,
         argv.extend(("--start-phase", start_phase_override))
     if end_at_override:
         argv.extend(("--end-at", end_at_override))
+    if authorize_update:
+        argv.append("--authorize-update")
     kwargs: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
                                | subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW}
                               if sys.platform == "win32" else {"start_new_session": True})
@@ -5582,15 +5633,23 @@ def _clear_active_pointer_if_matches(case_id: str, expected_run_id: str) -> None
 
 def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
                       review_feedback: str | None = None,
-                      source_run_id: str | None = None) -> int:
-    """评完第一段，把第二段的业务请求投进 update 段。
+                      source_run_id: str | None = None,
+                      *,
+                      authorize_update: bool = False) -> int:
+    """评完第一段并获显式授权后，把第二段的业务请求投进 update 段。
 
     支持两条正式接续路径：
-    1. 同会话续更：原 worker 仍停在 `awaiting_kind == initial_checkpoint`，写 `resume.json` 唤醒原会话；
-    2. 独立快照续更：原 run 已终态结束（如 S12 已收工），基于已登记 initial 源 run 与真实评审包
-       `checkpoints/initial.review/` 校验干净且与回流一致后，恢复工作区 feature 树、投放更新输入，
-       并独立拉起新 run 进入 update 段（失败时不覆写 latest，保留原有效源端可供重试）。
+    1. 同会话等待中：原 worker 仍停在 `awaiting_kind == initial_checkpoint`，写 `resume.json` 唤醒原会话；
+    2. 已收工会话续更：原 run 已终态结束（如无授权正常收工），核验显式 `--authorize-update`、
+       `initial` 检查点与同身份工作区，以及非空原 `session_id` 后，以 `CliClient.resume` 接续同一会话；
+       原会话或同身份工作区不可恢复即报告阻断，禁止退回 `independent_from_initial`。
     """
+    if not authorize_update:
+        print(json.dumps({
+            "ok": False,
+            "error": "未提供显式 --authorize-update 授权，拒绝执行 resume-update 且零写入 update 输入",
+        }, ensure_ascii=False))
+        return 1
     case, out_dir, feature = _load_case(case_id, source_run_id or None)
     text = (text or "").strip() or str((case or {}).get("update_request") or "").strip()
     if not text:
@@ -5601,7 +5660,7 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
     if state.get("awaiting_kind") != "initial_checkpoint":
         same_session = False
         if state.get("status") not in TERMINAL_STATUS:
-            print(json.dumps({"ok": False, "error": "worker 没有停在第一检查点上，也未进入可独立续更的终态"
+            print(json.dumps({"ok": False, "error": "worker 没有停在第一检查点上，也未进入可会话续更的终态"
                                                     f"（现在 {state.get('awaiting_kind') or state.get('status') or '没在跑'}）"},
                              ensure_ascii=False))
             return 1
@@ -5656,7 +5715,32 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
                           "delivery_record": str(record_path)}, ensure_ascii=False))
         return 0
 
-    # 独立快照续更路径：确认无并发活动 run → 以已核 initial 快照恢复工作区 feature 树 → 建新 run → 投更新材料 → 拉起 worker
+    # 已收工初段后的同会话接续：必须绑定原非空 session_id 与同身份工作区，严禁新建替代会话或覆盖现场
+    session_id = str(state.get("cli_session_id") or state.get("session_id") or "").strip()
+    if not session_id:
+        print(json.dumps({
+            "ok": False,
+            "error": "原初段缺少有效 cli_session_id，不可恢复原会话（禁止退回新建独立会话）",
+            "source_run_id": resolved_source_run_id,
+        }, ensure_ascii=False))
+        return 1
+    saved_ws = str(state.get("workspace") or "").strip()
+    if not saved_ws or Path(saved_ws).resolve() != REPO_ROOT.resolve():
+        print(json.dumps({
+            "ok": False,
+            "error": f"原工作区身份不匹配或缺失（recorded={saved_ws!r} vs current={str(REPO_ROOT)!r}），拒绝续更",
+            "source_run_id": resolved_source_run_id,
+        }, ensure_ascii=False))
+        return 1
+    feature_dst = REPO_ROOT / FEATURES_DIR / feature
+    if not feature_dst.is_dir():
+        print(json.dumps({
+            "ok": False,
+            "error": f"同身份工作区缺少原需求现场目录 {feature_dst}，不可恢复，拒绝退回 independent_from_initial",
+            "source_run_id": resolved_source_run_id,
+        }, ensure_ascii=False))
+        return 1
+
     active = run_layout.read_pointer(OUT_ROOT, case_id, "active")
     if active:
         active_dir, _ = run_layout.resolve_run(OUT_ROOT, case_id, str(active["run_id"]))
@@ -5664,14 +5748,9 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
         if prev.get("status") in TERMINAL_STATUS:
             _clear_active_pointer_if_matches(case_id, str(active["run_id"]))
         else:
-            print(json.dumps({"ok": False, "error": f"存在未结束的活动 run {active['run_id']}（status={prev.get('status')}），拒绝并发独立续更"},
+            print(json.dumps({"ok": False, "error": f"存在未结束的活动 run {active['run_id']}（status={prev.get('status')}），拒绝并发续更"},
                              ensure_ascii=False))
             return 1
-    feature_dst = REPO_ROOT / "doc" / "features" / feature
-    if feature_dst.exists():
-        shutil.rmtree(_long(feature_dst))
-    feature_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(_long(initial_tree), _long(feature_dst))
 
     cli_config = select_cli(CLI_CONFIGURATIONS, state.get("cli_config_id"))
     new_out_dir, new_run_id = run_layout.create_run(OUT_ROOT, case_id)
@@ -5691,7 +5770,8 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
     queued_at = time.strftime("%Y-%m-%d %H:%M:%S")
     (new_out_dir / RESUME_FILE).write_text(
         json.dumps({
-            "text": text, "at": queued_at, "mode": "independent_from_initial",
+            "text": text, "at": queued_at, "mode": "session_resume",
+            "session_id": session_id, "workspace": str(REPO_ROOT),
             "source_run_id": resolved_source_run_id, "initial_checkpoint": str(initial_tree),
             "initial_digest": cp_check.get("tree_digest"),
         }, ensure_ascii=False),
@@ -5700,20 +5780,26 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
     record_path = new_out_dir / UPDATE_DELIVERY_RECORD
     try:
         payload = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
-        payload.update(request=text, queued_at=queued_at, mode="independent_from_initial", source_run_id=resolved_source_run_id)
+        payload.update(request=text, queued_at=queued_at, mode="session_resume",
+                       session_id=session_id, workspace=str(REPO_ROOT),
+                       source_run_id=resolved_source_run_id)
         _atomic_write(record_path, json.dumps(payload, ensure_ascii=False, indent=2))
     except (OSError, ValueError):
         pass
     new_state = {
         "case": case_id, "run_id": new_run_id, "feature": feature, "pid": None,
         "status": "starting", "started_at": queued_at,
+        "workspace": str(REPO_ROOT),
+        "cli_session_id": session_id,
+        "authorize_update": True,
         "requested_start_phase": "story", "requested_end_at": state.get("requested_end_at"),
         "after_initial": "update", "checkpoint_stage": "update",
         "resumed_from_initial_run_id": resolved_source_run_id, "cli_config_id": cli_config["id"],
     }
-    refresh_worker_lease(new_out_dir, new_state, force=True, event="worker_starting_independent_update")
+    refresh_worker_lease(new_out_dir, new_state, force=True, event="worker_starting_session_resume")
     argv = [sys.executable, str(HERE / "run_case.py"), case_id, "run", "--prepared",
-            "--run-id", new_run_id, "--cli-config", cli_config["id"], "--resume-update-from-initial"]
+            "--run-id", new_run_id, "--cli-config", cli_config["id"],
+            "--resume-update-from-initial", "--authorize-update"]
     if state.get("requested_end_at"):
         argv.extend(("--end-at", str(state["requested_end_at"])))
     kwargs: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
@@ -5732,10 +5818,11 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
     new_state = read_state(new_out_dir) or new_state
     if new_state.get("status") == "starting" and not new_state.get("pid"):
         new_state["pid"] = proc.pid
-        refresh_worker_lease(new_out_dir, new_state, force=True, event="worker_spawned_independent_update")
+        refresh_worker_lease(new_out_dir, new_state, force=True, event="worker_spawned_session_resume")
     print(json.dumps({
-        "ok": True, "mode": "independent_from_initial", "case": case_id,
+        "ok": True, "mode": "session_resume", "case": case_id,
         "run_id": new_run_id, "run_dir": str(new_out_dir), "source_run_id": resolved_source_run_id,
+        "session_id": session_id, "workspace": str(REPO_ROOT),
         "worker_pid": proc.pid, "status": new_state.get("status", "starting"),
         "initial_digest": cp_check.get("tree_digest"),
         "queued": text[:200], "delivered": delivered,
@@ -6021,7 +6108,9 @@ def main() -> int:
     ap.add_argument("--source-run-id", default=None,
                     help="resume-update：独立续更时显式锚定已登记 initial 检查点所属源 run_id")
     ap.add_argument("--resume-update-from-initial", action="store_true",
-                    help="内部：从已核 initial 快照独立拉起 update 段（不依赖原 worker 存活）")
+                    help="内部：经 --authorize-update 与原 session_id / 工作区续跑 update 段")
+    ap.add_argument("--authorize-update", action="store_true",
+                    help="显式授权进入或接续 update 段（未传时可续更新案初段快照后直接正常收工）")
     args = ap.parse_args()
 
     if args.command == "run":
@@ -6029,10 +6118,11 @@ def main() -> int:
                           cli_config_id=args.cli_config,
                           start_phase_override=args.start_phase,
                           end_at_override=args.end_at,
-                          resume_update_from_initial=args.resume_update_from_initial)
+                          resume_update_from_initial=args.resume_update_from_initial,
+                          authorize_update=args.authorize_update)
     if args.command == "start":
         return cmd_start(args.case_id, args.start_phase, args.end_at,
-                         args.cli_config)
+                         args.cli_config, authorize_update=args.authorize_update)
     if args.command == "poll":
         return cmd_poll(args.case_id, args.cursor, args.model_cursor,
                         args.wait_sec, args.max_chars)
@@ -6053,7 +6143,8 @@ def main() -> int:
         )
     if args.command == "resume-update":
         return cmd_resume_update(args.case_id, args.text, args.deliver, args.review_feedback_file,
-                                 source_run_id=args.source_run_id)
+                                 source_run_id=args.source_run_id,
+                                 authorize_update=args.authorize_update)
     return cmd_stop(args.case_id, args.force, run_id=args.run_id, early_end_ref=args.early_end_ref)
 
 

@@ -511,22 +511,27 @@ class TheReplyLandsOnTheQuestionTheHostSaw(unittest.TestCase):
         self.assertEqual(("run-1", 4), (long_got["run_id"], long_got["turn"]))
         self.record["last_awaiting"]["prompt"] = saved_prompt
 
-        flow_dir = Path(self._tmp.name) / "doc" / "features" / "AR-1" / "AR"
-        flow_dir.mkdir(parents=True)
-        (flow_dir / "story-flow.json").write_text(json.dumps({"archived": False}), encoding="utf-8")
+        src_dir = Path(self._tmp.name) / "doc" / "features" / "AR-1" / "AR" / "story-src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "state.json").write_text(json.dumps({"schema": 1, "feature": "AR-1"}), encoding="utf-8")
         self.record["workspace"] = self._tmp.name
         self.record["interaction_script"].append(
             {"id": "review", "text": "评审意见", "expected_turn": 4, "expected_kind": "story_gate",
              "expected_phase": "archived", "deliver": []})
         got = self.request()
-        self.assertEqual([("scope", True), ("priority", True)], [(c["id"], c["phase_ready"]) for c in got["candidate_steps"]])
-        self.assertEqual({"id", "text", "deliver", "expected_kind", "expected_phase", "phase_ready", "segment"},
-                         set(got["candidate_steps"][0]))
-        self.assertEqual(("scope", "候选，需按完整问题核立场"), (got["planned_step_id"], got["plan_note"]))
+        self.assertEqual(
+            [("scope", True), ("priority", True), ("later", False), ("review", False)],
+            [(c["id"], c["phase_ready"]) for c in got["candidate_steps"]],
+        )
+        self.assertEqual(
+            {"id", "text", "deliver", "expected_kind", "expected_phase", "expected_turn", "phase_ready", "segment"},
+            set(got["candidate_steps"][0]),
+        )
+        self.assertIn("软提示", got["plan_note"])
         self.assertEqual("adaptive_reply_required", self.record["interaction_state"])
         self.assertEqual(0, self.record["interaction_index"])
 
-        # 当前阶段未知且前提（已归档）不成立时：只列 phase_ready=False 候选、不代发、指针不动
+        # 当前阶段未知且前提（已归档）不成立时：仍列全部同段未答候选（phase_ready=False 软提示）、不代发、指针不动
         self.record.update({"current_phase": None, "highest_phase_reached": "spec",
                             "interaction_script": [self.record["interaction_script"][-1]]})
         with mock.patch.object(run_multi_case, "invoke_case",
@@ -536,11 +541,10 @@ class TheReplyLandsOnTheQuestionTheHostSaw(unittest.TestCase):
         self.assertEqual(("review", "host_reply_required", None), (unready["planned_step_id"], unready["reason"], unready["reply"]))
         self.assertEqual(0, self.record["interaction_index"])
 
-
     def test_bad_input_and_stale_targets_fail_before_sending(self) -> None:
         cases = {"重复 step": dict(steps=("scope", "scope")), "未知 step": dict(steps=("nope",)),
                  "planned 不带 step": dict(steps=()), "answered 带 step": dict(kind="answered"),
-                 "阶段不成立": dict(steps=("later",)), "旧 turn": dict(turn="3"), "别的 run": dict(run="run-0")}
+                 "旧 turn": dict(turn="3"), "别的 run": dict(run="run-0")}
         for label, kw in cases.items():
             with self.subTest(case=label):
                 code, out = self.reply(**kw)
@@ -551,6 +555,9 @@ class TheReplyLandsOnTheQuestionTheHostSaw(unittest.TestCase):
         self.assertIn("不是当前在等的那一问", out_old["error"])
         self.assertEqual([], self.sent, "预检失败仍发了")
         self.assertEqual([], self.record["answered_steps"])
+        # expected_phase / expected_turn 仅作软提示，在未答窗口 turn="5" 不硬拒同段 --step later
+        ok_code, ok_out = self.reply(text="现在就定范围与进阶段。", steps=("later",), turn="5")
+        self.assertEqual((0, True), (ok_code, ok_out.get("ok")), ok_out)
 
     def test_a_retry_of_an_answered_turn_returns_the_old_result(self) -> None:
         """已答重试在阶段与等待类型推进后仍返回原不可变结果，不按新阶段拒绝也不再发；形态校验与拒改仍生效。"""
@@ -1736,6 +1743,7 @@ class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
         auto_rec = {
             "case": "auto-topup", "feature": "AR90006", "run_id": "r-auto",
             "status": run_multi_case.WAITING_STATUS, "after_initial": "update",
+            "authorize_update": True,
             "resumed_update": None, "checkpoints": {"initial": {"path": "/tmp/init"}},
             "last_awaiting": {"kind": "initial_checkpoint", "turn": 5, "prompt_complete": True},
             "closure": {"target_closed": False, "target_missing": ["待人工复核"]},
@@ -1750,10 +1758,20 @@ class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
         suite = {"suite_id": "s-watch", "status": "running",
                  "case_states": {"auto-topup": auto_rec, "car-key-sharing": car_running}}
         payload = run_multi_case.control_payload(suite)
-        self.assertIsNone(run_multi_case.watch_exit_reason(payload), "auto 未闭环待评保活不得反复唤醒 watch")
+        self.assertIsNone(run_multi_case.watch_exit_reason(payload), "auto 获批等待 update 复核且未闭环时不得反复唤醒 watch")
 
-        # auto 初段干净且 target_closed=True 时，无需等待 car 结束即可直接唤醒 ready_for_update（S10 解耦）
-        auto_ready = {**auto_rec, "closure": {"target_closed": True, "target_missing": []}}
+        # auto 无 update 授权时，after_initial=update 仅描述能力：初段快照固定且闭环后直接派生 conclude_normal（不暴露 ready_for_update）
+        auto_unauth_ready = {**auto_rec, "authorize_update": False, "closure": {"target_closed": True, "target_missing": []}}
+        payload_unauth = run_multi_case.control_payload({
+            "suite_id": "s-watch", "status": "running",
+            "case_states": {"auto-topup": auto_unauth_ready, "car-key-sharing": car_running},
+        })
+        reason_unauth = run_multi_case.watch_exit_reason(payload_unauth)
+        self.assertIsNotNone(reason_unauth)
+        self.assertIn("auto-topup(conclude_normal)", reason_unauth)
+
+        # auto 显式授权 --authorize-update 且初段干净 target_closed=True 时，才唤醒 ready_for_update
+        auto_ready = {**auto_rec, "authorize_update": True, "closure": {"target_closed": True, "target_missing": []}}
         payload_ready = run_multi_case.control_payload({
             "suite_id": "s-watch", "status": "running",
             "case_states": {"auto-topup": auto_ready, "car-key-sharing": car_running},
@@ -2417,7 +2435,7 @@ class S33ReworkFullChainTests(unittest.TestCase):
                             mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
                             mock.patch.object(rc, "deliver_update_inputs", return_value=[]), \
                             contextlib.redirect_stdout(buf):
-                        rc_res = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206")
+                        rc_res = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206", authorize_update=True)
                     self.assertEqual(1, rc_res, buf.getvalue())
                     self.assertIn(comp_label, buf.getvalue())
                     self.assertFalse((ctx["run_dir"] / rc.RESUME_FILE).exists(), "联接拒绝续跑后不得写入恢复队列")
@@ -2441,7 +2459,7 @@ class S33ReworkFullChainTests(unittest.TestCase):
                         mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
                         mock.patch.object(rc, "deliver_update_inputs", return_value=[]), \
                         contextlib.redirect_stdout(buf_ok):
-                    res_ok = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206")
+                    res_ok = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206", authorize_update=True)
                 self.assertEqual(0, res_ok, buf_ok.getvalue())
                 self.assertTrue((ctx["run_dir"] / rc.RESUME_FILE).is_file())
 
@@ -2511,7 +2529,7 @@ class S36PreReadOwnershipGateTests(unittest.TestCase):
                             mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
                             mock.patch.object(rc, "deliver_update_inputs", side_effect=AssertionError("归属失败绝不得投料")) as m_del, \
                             contextlib.redirect_stdout(buf):
-                        res_rc = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206")
+                        res_rc = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206", authorize_update=True)
                     self.assertEqual(1, res_rc, buf.getvalue())
                     self.assertEqual(0, m_del.call_count)
                     self.assertFalse((ctx["run_dir"] / rc.RESUME_FILE).exists())
@@ -2672,7 +2690,7 @@ class S36PreReadOwnershipGateTests(unittest.TestCase):
                         mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
                         mock.patch.object(rc, "deliver_update_inputs", side_effect=AssertionError(f"{label}: 绝不得投料")) as m_del, \
                         contextlib.redirect_stdout(buf):
-                    res_rc = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206")
+                    res_rc = rc.cmd_resume_update(ctx["case_id"], "/story update ISSUE-206", authorize_update=True)
                 self.assertEqual(1, res_rc, buf.getvalue())
                 self.assertEqual(0, m_del.call_count)
                 self.assertFalse((ctx["run_dir"] / rc.RESUME_FILE).exists())
@@ -3266,7 +3284,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                                              current_segment="initial", current_turn=3)
             self.assertIsInstance(popped, dict)
 
-            # 2) 反例：缺送审(pending)、undetermined、unresumed after_initial=update → 正常 conclude 均拒绝
+            # 2) 反例：缺送审(pending)、undetermined、已授权未续 update(authorize_update=True) → 正常 conclude 均拒绝；
+            #    而未授权 update(authorize_update=False) 的 after_initial=update → derive_case_action=conclude_normal 且正常 conclude 放行
             pending_closure = {
                 **closure, "authorized_outcome": {**closure["authorized_outcome"], "status": "pending", "missing": ["未送审"]},
                 "available_next": [{"action": "complete_submit", "label": "补齐送审"}],
@@ -3284,13 +3303,13 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertFalse(rc.authorized_conclude_allowed(undetermined_closure))
             self.assertEqual("answer_question", run_multi_case.derive_case_action({**record, "closure": pending_closure}))
             self.assertEqual("answer_question", run_multi_case.derive_case_action({**record, "closure": undetermined_closure}))
-            self.assertEqual("answer_question", run_multi_case.derive_case_action({**record, "after_initial": "update"}))
-            self.assertEqual("await_initial_review", run_multi_case.derive_case_action({**record_cp, "after_initial": "update"}))
+            self.assertEqual("conclude_normal", run_multi_case.derive_case_action({**record_cp, "after_initial": "update"}))
+            self.assertEqual("await_initial_review", run_multi_case.derive_case_action({**record_cp, "after_initial": "update", "authorize_update": True}))
 
             for label_neg, bad_st, bad_cl in (
                 ("pending", state, pending_closure),
                 ("undetermined", state, undetermined_closure),
-                ("unresumed_update_cp", {**state, "awaiting_kind": "initial_checkpoint", "awaiting_next_segment": True}, closure),
+                ("authorized_unresumed_update_cp", {**state, "awaiting_kind": "initial_checkpoint", "awaiting_next_segment": True, "authorize_update": True}, closure),
             ):
                 with mock.patch.object(rc, "_load_case", return_value=({}, run_dir, "AR-S26")), \
                         mock.patch.object(rc, "reconcile_worker_state", return_value=bad_st), \
@@ -3349,7 +3368,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertFalse(rc.authorized_conclude_allowed(local_pending_cl))
             self.assertFalse(any(a.get("action") == "conclude_by_host" for a in local_pending["available_next"]))
             self.assertEqual("answer_question", run_multi_case.derive_case_action({**record, "closure": local_pending_cl}))
-            self.assertEqual("await_initial_review", run_multi_case.derive_case_action({**record_cp, "closure": local_pending_cl, "after_initial": "update"}))
+            self.assertEqual("answer_question", run_multi_case.derive_case_action({**record_cp, "closure": local_pending_cl, "after_initial": "update"}))
+            self.assertEqual("await_initial_review", run_multi_case.derive_case_action({**record_cp, "closure": local_pending_cl, "after_initial": "update", "authorize_update": True}))
             with mock.patch.object(rc, "_load_case", return_value=({}, run_dir, "AR-S26")), \
                     mock.patch.object(rc, "reconcile_worker_state", return_value=state), \
                     mock.patch.object(rc, "REPO_ROOT", ws), \
