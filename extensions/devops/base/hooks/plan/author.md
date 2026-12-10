@@ -1,21 +1,24 @@
 # plan 阶段 · 扩展要求（写之前读这一页）
 
-> 写前入口（CU 短请求与阶段义务卡）：进本 CU 写前，从本阶段准备动作（`knowledge-task.mjs --project-root <根> --feature <FID> --action plan --write-obligations --out <cu>/context/cu-obligations-plan.md` 或 `author` 任务）取 `<cu>/cu-requirement.md`（≤3000 B）与 `<cu>/context/cu-obligations-plan.md`（≤4096 B/块）；若前置 Spec 尚无同源 fresh closure 或原生复用，须先走完 Spec 再进入 Plan。已冻结直接读正式绑定（尚缺 `contracts.yaml`/`use-cases.yaml` 时从绑定设计跑 `prepare-blueprint-design.ts --phase plan` 物化而不重冻）；未冻结先完成必需准备与唯一 `--freeze-scope`，重读正式绑定再写。缺必需依据交原生与所报责任方。
-> Facts 1.1 约束：`schema_version: "1.1"` 为字符串；当前范围持有者、身份字段（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`，两者互斥）与 `established_by`（建基线或承接前驱基线并只记本阶段 delta）直接读知识任务第 1 块原生归属。
+> **写前入口（三种作者进入方式，由前台或作者按实际入口读取；无作者自制卡职责）**：
+> 1. **经 Story 前台派发的 CU**：由前台动作 `story-cli dispatch --feature <FID> --phase plan`（或 `knowledge-task.mjs --project-root <根> --feature <FID> --action plan --write-obligations --out <cu>/context/cu-obligations-plan.md`）先备好 `<cu>/cu-requirement.md`（≤3000 B）与 `<cu>/context/cu-obligations-plan.md`（每块 ≤4096 B），作者直接读当期首块与全部续块；重入认当前身份，不把旧卡当有效。若前置 Spec 尚无同源 fresh closure 或原生复用，先走完 Spec 再进 Plan；已冻结直接读正式绑定（缺 `contracts.yaml`/`use-cases.yaml` 时从绑定设计跑 `prepare-blueprint-design.ts --phase plan` 而不重冻），未冻结先完成前置准备与唯一 `--freeze-scope`。
+> 2. **裸原生 CU（含合法无 Story 的 B7）**：不预制也不由作者自写卡，直读本次原生请求或原文、当前 CU 原生验收与契约、设计来源及有效知识；需要动态汇集时调无写入副作用的 `knowledge-task.mjs --project-root <根> --feature <FID> --action plan --read-obligations`，不造 Story 身份，不改 usage 计时。
+> 3. **普通非 CU Feature**：不经 CU 制备或制卡，直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 实际知识正文与义务，不改 usage 计时。
+> Facts 1.1 约束：`schema_version: "1.1"` 为字符串；当前范围持有者、身份字段（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`，两者互斥）与 `established_by`（建基线或承接前驱基线并只记本阶段 delta）直接读原生绑定与归属信息。
 
 设计里的知识判断（CU 蓝图的适用性事实与设计对象上的角色；非 CU 维护 Feature 契约里的 `knowledge_facts`）由你落到契约实体上。
-非 CU 维护 Feature 的契约同时记这一轮的知识输入身份：知识任务第 3 块给出的 `knowledge_context` 原样写在契约顶层。
+非 CU 维护 Feature 的契约同时记这一轮的知识输入身份：把当前生效的 `knowledge_context` 原样写在契约顶层。
 下游不重做适用性与选型，它们读**实体上的 `must`** 与**实体上的 `pattern_roles`**——挂错或没挂，下游零注入。
 
 ## 一、读哪几样
 
 | 来源 | 拿什么 |
 |---|---|
-| 知识任务 | 第 2 块：关联 Story 的已定表达（有才有）；第 3 块：本施工单位承接的适用条目（理由、落点与这条允许的 verify）、选中模式在本单位的角色与解析验收；第 4 块：CU 给激活知识索引与相关知识定位（按索引/定位读原件，不重贴全文；非 CU 给相关知识原文）；缺口 |
-| 本施工单位的验收依据（原生 binding 或 resolved acceptance） | 按当前原生绑定读：仅当原生绑定为物理产物时读该绑定文件；原生派生时直接读知识任务第 3 块的解析验收条目与绑定来源，磁盘残留旧文件不得取代当前 binding，**不虚构本地 `acceptance.yaml`** |
+| 阶段义务与知识索引 | CU 读 `<cu>/cu-requirement.md` 与 `<cu>/context/cu-obligations-plan.md`（或裸原生 CU 调 `--read-obligations` / 原生绑定）中的关联 Story 摘要（有才有）、本单位承接的适用规约与选中模式角色、AC 摘要，再按知识定位打开命中原件读原文；非 CU 读 `knowledge_facts` 与已送达知识正文及缺口 |
+| 本施工单位的验收依据（原生 binding 或 resolved acceptance） | 按当前原生绑定读：仅当原生绑定为物理产物时读该绑定文件；原生派生时直接读原生 resolved acceptance / 义务摘要里的 AC 条目与绑定来源，磁盘残留旧文件不得取代当前 binding，**不虚构本地 `acceptance.yaml`** |
 | 蓝图里本单位承担的设计对象与 `story_details` | 专项设计与精确明细（配置、埋点、数据策略）——落到承担它的方法与实体上；埋点明细（`kind: event`）在 plan.md「宿主扩展（可选）」的「埋点」小节用一张逐点表落实：表头维持独立的「统计点」「责任方法」两列，每个统计点每种结果一行，责任方法写契约里的「接口 class.方法 name」，其余列按激活的上报知识写出何时算一次（含尝试去重与迟到/跨日口径）、允许上报的隐私字段白名单（脱敏展示字段须独立核准，超出白名单不得上报）、上报失败隔离（抛错/超时/重投不改业务返回与用户态）、登记负责方、验证责任与有效验收编号（可引原生 resolved acceptance，缺失或无效回蓝图/Spec 补）；这一次没有 plan.md 时，上述内容写进承担它的方法 `description` 与有效验收条目。事件编号、登记文件与一次结算由本单位按上报知识定，工程里还没有登记文件就新建；只有编号须由他方分配而拿不到时，写明受影响的统计点并交设计负责方 |
 
-第 2 块的关联 Story 小节是讲给需求评审人的表达与已交付承诺，原生设计是施工权威：适用的表达可以复用；Story 与设计矛盾时按设计写并报出来，交回 Story 作者；承诺要变的交设计负责方。
+关联 Story 的已定表达是讲给需求评审人的表达与已交付承诺，原生设计是施工权威：适用的表达可以复用；Story 与设计矛盾时按设计写并报出来，交回 Story 作者；承诺要变的交设计负责方。
 
 ## 二、设计要证明它履行得了需求
 
@@ -43,10 +46,10 @@ interfaces:
 ```
 
 - `must` 只挂五处：`data_models[].fields[]`、`interfaces[].methods[]`、`components[]` 及其 `state[]`、`resource_keys.<模块>.<分类>[]` 的资源条目。`files` 是预测的实现文件（路径字符串）：给实现定位的线索，不是写授权，实现落到别的文件照样成立；它不承载义务。
-- `source_ref` 照抄知识任务第 3 块列的条目引用（`<知识文件>#<编号>`）；`text` 写本次要落实成什么，不复述规约原文；不是某条规约要求的业务规则写在实体自己的描述里，不挂 `must`。
+- `source_ref` 照抄适用规约判断列的条目引用（`<知识文件>#<编号>`）；`text` 写本次要落实成什么，不复述规约原文；不是某条规约要求的业务规则写在实体自己的描述里，不挂 `must`。
 - `verify` 按规约声明的执行体定：含「实机」写 `ut` / `device` / `both`；只有「模型」（或加「构建」）写 `review`；「人工」不挂 `must`。
 - **选中模式的角色**写在真实承担它的 `components` / `interfaces` / `data_models` 实体上：`pattern_roles: [{pattern_ref, role}]`，
-  `pattern_ref` 照抄第 3 块列的模式文件，`role` 取蓝图里落在本单位的角色，实现文件取实体自己的 `file`。
+  `pattern_ref` 照抄选中模式的引用路径，`role` 取蓝图里落在本单位的角色，实现文件取实体自己的 `file`。
 - 设计用到的每个方法都在 `interfaces[].methods[]` 声明；实体按原生身份认——接口是 `class`，方法、字段、状态、数据模型与组件是 `name`，义务与角色地址如 `interfaces.RecordStore.finishProcess`；`use-cases.yaml` 只引用契约里声明过的方法与 `acceptance.yaml` 或原生 resolved acceptance 里存在的验收编号。
 
 ## 四、宿主扩展章怎么写

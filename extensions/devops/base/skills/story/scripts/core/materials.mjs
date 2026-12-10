@@ -530,3 +530,80 @@ export function unitSources(projectRoot, feature, known = null) {
   }
   return out;
 }
+
+function collectSourceStrings(val, out = new Set()) {
+  if (!val) return out;
+  if (Array.isArray(val)) { for (const v of val) collectSourceStrings(v, out); return out; }
+  if (typeof val === 'object') {
+    for (const [k, v] of Object.entries(val)) {
+      if ((k === 'source_ref' || k === 'source') && typeof v === 'string' && v.trim()) out.add(v.trim());
+      else collectSourceStrings(v, out);
+    }
+  }
+  return out;
+}
+
+/** Authoritative CU UX image discovery (Q2/R2): CU design_refs traceability + selected/CU provenance + explicit --ux. */
+export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx) {
+  const { blueprintRefAddress } = n.module('scripts/utils/change-unit-model.ts');
+  const { currentScopeItems, requirementTraceability } = n.module('scripts/utils/blueprint-requirement-traceability.ts');
+  const addressed = new Set((unit?.design_refs ?? []).map(r => blueprintRefAddress(r)));
+  const tracedIds = new Set(requirementTraceability(bp).filter(t => (t.blueprint_refs ?? []).some(ref => addressed.has(ref))).map(t => t.item_id));
+  const cuRaw = new Set();
+  for (const item of currentScopeItems(bp)) if (tracedIds.has(item.item_id) && item.source_ref) cuRaw.add(String(item.source_ref).trim());
+  if (unit?.provenance?.source_ref) cuRaw.add(String(unit.provenance.source_ref).trim());
+  for (const entry of selected ?? []) collectSourceStrings(entry?.target, cuRaw);
+
+  const cuFilePaths = new Set();
+  for (const raw of [...cuRaw]) {
+    const bare = String(raw).split('#')[0].replace(/\\/g, '/').trim();
+    if (!bare) continue;
+    cuRaw.add(bare);
+    if (!path.isAbsolute(bare)) cuFilePaths.add(relDisplay(root, path.resolve(root, bare)));
+  }
+
+  const mat = readJsonOrNull(path.join(bpFeatureDir, 'AR', 'story-src', 'materials.json'));
+  const rawList = [], unusedAssets = new Set(), matKnown = new Set();
+  const isImg = p => /\.(png|jpe?g|webp|gif)$/i.test(p);
+  const cuIdLabel = unit?.change_unit_id ?? unit?.id ?? 'CU';
+  if (mat?.items) {
+    for (const it of mat.items) {
+      const itSrc = String(it?.source?.path ?? '').replace(/\\/g, '/');
+      const itSrcRel = itSrc ? relDisplay(root, path.resolve(bpFeatureDir, ...itSrc.split('/'))) : '';
+      const itRootRel = itSrc ? relDisplay(root, path.resolve(root, ...itSrc.split('/'))) : '';
+      if (it?.unused) {
+        if (itSrcRel) unusedAssets.add(itSrcRel);
+        for (const a of it?.assets ?? []) { const ap = String(a?.path ?? '').replace(/\\/g, '/'); if (ap) unusedAssets.add(relDisplay(root, path.resolve(bpFeatureDir, ...ap.split('/')))); }
+        continue;
+      }
+      const single = (it?.assets ?? []).length === 1 && (it?.kind === 'UX' || isImg(itSrc));
+      const itemHit = Boolean(single && ((it?.id && cuRaw.has(String(it.id))) || (itSrc && cuRaw.has(itSrc)) || (itSrcRel && cuFilePaths.has(itSrcRel)) || (itRootRel && cuFilePaths.has(itRootRel))));
+      for (const a of it?.assets ?? []) {
+        const ap = String(a?.path ?? '').replace(/\\/g, '/');
+        if (!isImg(ap)) continue;
+        const assetRel = relDisplay(root, path.resolve(bpFeatureDir, ...ap.split('/')));
+        matKnown.add(assetRel);
+        if (itemHit || cuRaw.has(ap) || cuRaw.has(assetRel) || cuFilePaths.has(assetRel)) {
+          rawList.push({ path: assetRel, owner: it?.id ?? cuIdLabel, behavior: a?.caption || it?.title || '交互原型' });
+        }
+      }
+    }
+  }
+  for (const rel of cuFilePaths) {
+    if (isImg(rel) && !unusedAssets.has(rel) && !matKnown.has(rel)) rawList.push({ path: rel, owner: cuIdLabel, behavior: '设计来源交互原型' });
+  }
+  if (Array.isArray(explicitUx)) {
+    for (const u of explicitUx) rawList.push(typeof u === 'string' ? { path: u, owner: cuIdLabel, behavior: 'CU 显式原型' } : u);
+  }
+  const seen = new Set(), resolved = [];
+  for (const item of rawList) {
+    const norm = String(item?.path ?? '').replace(/\\/g, '/');
+    if (!norm || seen.has(norm)) continue;
+    const abs = path.isAbsolute(norm) ? norm : path.resolve(root, norm), rel = relDisplay(root, abs);
+    if (seen.has(rel)) continue;
+    if (rel.startsWith('..') || !fs.existsSync(abs) || !isImg(rel)) throw new MaterialError(`UX 原型路径无效或盘上缺失：${norm}`);
+    seen.add(norm); seen.add(rel);
+    resolved.push({ path: rel, owner: item.owner || cuIdLabel, behavior: String(item.behavior || '交互原型').replace(/\s+/g, ' ').slice(0, 60) });
+  }
+  return resolved;
+}

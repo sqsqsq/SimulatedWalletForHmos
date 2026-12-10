@@ -184,6 +184,7 @@ function storyRegistrationCurrentFast(paths, state, { curStorySha, bpSha, projSh
   if (st.review?.status === 'pass') {
     const curSr = [...reviews].reverse().find(r => r.kind === 'story_review' && r.contentKey === st.textKey && r.received);
     if (!curSr || curSr.received?.conclusion !== 'pass' || (curSr.received?.blocker_count ?? 0) > 0) return false;
+    if ((st.review.report ?? null) !== curSr.report) return false;
     if (st.review.report_sha256 && curSr.received.report_sha256 !== st.review.report_sha256) return false;
     if (!curSr.report || fileShaFast(paths.root, curSr.report) !== curSr.received.report_sha256) return false;
     for (const r of reviews) {
@@ -198,10 +199,11 @@ function storyRegistrationCurrentFast(paths, state, { curStorySha, bpSha, projSh
       const fr = [...reviews].reverse().find(r => r.kind === 'figure_review' && r.figure_id === fid && (!sk || r.contentKey === sk) && r.received);
       if (!figDisk.svgShas[fid] || !fr || fr.received?.conclusion !== 'pass' || (fr.received?.blocker_count ?? 0) > 0) return false;
       if (!fr.report || fileShaFast(paths.root, fr.report) !== fr.received.report_sha256) return false;
-      if (!rv || rv.report_sha256 !== fr.received.report_sha256 || rv.visual_verification !== fr.received.visual_verification || (rv.viewed_artifact ?? null) !== (fr.received.viewed_artifact ?? null)) return false;
+      if (!rv || (rv.report && rv.report !== fr.report) || rv.report_sha256 !== fr.received.report_sha256 || rv.visual_verification !== fr.received.visual_verification || (rv.viewed_artifact ?? null) !== (fr.received.viewed_artifact ?? null)) return false;
     }
-  } else if (reqFigs.size > 0) {
-    return false;
+  } else {
+    if (reqFigs.size > 0) return false;
+    if (reviews.some(r => r.kind === 'story_review' && r.contentKey === st.textKey && r.received)) return false;
   }
   return true;
 }
@@ -385,13 +387,13 @@ function buildTaskCard(paths, s) {
   }
   if (s.stage === 'S6') {
     return renderCard(`S6，按授权为 ${id} 活动 CU 制备短请求、阶段义务卡并推进原生六阶段闭环。`,
-      [`${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs（--prepare-cu-request / --write-obligations）`,
-        '<cu>/cu-requirement.md（<=3000 B，绑定蓝图 rev/SHA、已登记 story_sha256 或 B7 story_binding: none 与 UX 路径）',
-        '<cu>/context/cu-obligations-<phase>.md（<=4096 B/块）与 hooks/<phase>/author.md'],
+      [`${cli} dispatch --feature <cuFID> --phase <phase>（生成当前期阶段义务卡）`,
+        `${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs（--prepare-cu-request / --read-obligations）`,
+        '<cu>/cu-requirement.md（<=3000 B）与 <cu>/context/cu-obligations-<phase>.md（<=4096 B/块）'],
       ['经 check:change-unit 接受并确认就绪 CU 后，跑 goal-mode-entry.ts --prepare-scope（与 Spec fidelity-intent-init.ts）、--freeze-scope、',
         'harness-runner.ts --phase <p>、按需 --execute-verifier 与 --sync-closure 查同 owner disposition。'],
       '无 CU 时停在设计交接；同源可复用阶段跳过；原生拒绝按实际原因交回。',
-      `node ${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --feature <cuFID> --prepare-cu-request`);
+      `${cli} dispatch --feature <cuFID> --phase spec`);
   }
   if (s.outcome === 'complete') {
     return renderCard(`${id} 已达到当前授权终点（stage=${s.stage}）。`, [s.evidence.join('、') || paths.stateRel], ['交付物与登记/回执已落盘，如需变更走 /story update。'], '未授权后继阶段不启动。', `${cli} status --feature ${id} --json`);

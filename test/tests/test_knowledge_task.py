@@ -1924,6 +1924,13 @@ class CuFormalKnowledgeS14Contracts(CuFormalKnowledgeDeliveryAndR2Contrasts):
         ob_body = (self.root / ob_rel).read_text(encoding="utf-8")
         self.assertLessEqual(len(ob_body.encode("utf-8")), 4096)
         self.assertIn("余额刷新成功率", ob_body)
+        # Q1：六阶段 author.md 统一三种进入方式并去掉「知识任务第 1/2/3 块」失效导航
+        for ph in ("spec", "plan", "coding", "review", "ut", "testing"):
+            p_txt = (self.root / f"doc/extensions/devops/base/hooks/{ph}/author.md").read_text(encoding="utf-8")
+            self.assertIn(f"story-cli dispatch --feature <FID> --phase {ph}", p_txt)
+            self.assertIn(f"--action {ph} --read-obligations", p_txt)
+            self.assertIn("普通非 CU Feature", p_txt)
+            self.assertNotRegex(p_txt, r"知识任务第\s*[1234]\s*块")
 
         # 同时核传统 --audience author --out 仍保留下篇与分面事实位置
         out_rel = f"doc/features/{BLUEPRINT}/balance-refresh/plan/materialized-task.md"

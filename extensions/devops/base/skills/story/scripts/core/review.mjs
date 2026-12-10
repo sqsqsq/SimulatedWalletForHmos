@@ -248,28 +248,19 @@ function verifiedRenderProvenance(paths, figureId, svgTreeSha256, candidateRel) 
   }
 }
 
-function resolveViewedArtifact(paths, figureId, svgTreeSha256, headerVal, bodyText) {
-  const candidates = [];
-  if (headerVal && !/^none$/i.test(headerVal)) candidates.push(headerVal);
-  for (const m of String(bodyText ?? '').matchAll(/(?:doc\/features\/[^\s)`'"，、；]+|AR\/figures\/[^\s)`'"，、；]+)\.(?:svg|png|jpe?g|webp)\b/gi)) {
-    candidates.push(m[0]);
+function resolveViewedArtifact(paths, figureId, svgTreeSha256, headerVal) {
+  const clean = headerVal && !/^none$/i.test(headerVal) ? posix(headerVal).replace(/^\.\//, '') : '';
+  if (!clean) return { path: null, rejected: '缺少显式 viewed_artifact 路径' };
+  const rel = clean.startsWith('AR/') ? `${paths.featureRel}/${clean}` : clean;
+  if (path.isAbsolute(rel) || rel.split('/').includes('..')) return { path: null, rejected: `${rel}（非法路径）` };
+  const abs = path.join(paths.root, ...rel.split('/'));
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return { path: null, rejected: `${rel}（文件不存在）` };
+  if (rel.toLowerCase().endsWith('.svg')) {
+    if (rel === `${paths.featureRel}/AR/figures/${figureId}.svg`) return { path: rel, rejected: null };
+    return { path: null, rejected: `${rel}（非当前正式图 ${figureId}.svg）` };
   }
-  let rejectedUnverified = null;
-  for (const raw of candidates) {
-    const clean = posix(raw).replace(/^\.\//, '');
-    const rel = clean.startsWith('AR/') ? `${paths.featureRel}/${clean}` : clean;
-    if (path.isAbsolute(rel) || rel.split('/').includes('..')) continue;
-    const abs = path.join(paths.root, ...rel.split('/'));
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
-    if (rel.toLowerCase().endsWith('.svg')) {
-      if (rel === `${paths.featureRel}/AR/figures/${figureId}.svg`) return { path: rel, rejected: null };
-      rejectedUnverified = `${rel}（非当前正式图 ${figureId}.svg）`;
-      continue;
-    }
-    if (verifiedRenderProvenance(paths, figureId, svgTreeSha256, rel)) return { path: rel, rejected: null };
-    rejectedUnverified = `${rel}（缺少绑定当前 svg_tree_sha256 的 AR/story-src/figures/${figureId}.render.json 同源证明）`;
-  }
-  return { path: null, rejected: rejectedUnverified };
+  if (verifiedRenderProvenance(paths, figureId, svgTreeSha256, rel)) return { path: rel, rejected: null };
+  return { path: null, rejected: `${rel}（缺少绑定当前 svg_tree_sha256 的 AR/story-src/figures/${figureId}.render.json 同源证明）` };
 }
 
 export function receiveStoryReview(projectRoot, feature, { taskPath, completion, receipt, providerId = null, executor = null } = {}) {
@@ -340,7 +331,7 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
     if (h.figure_id !== pending.figure_id) throw new GateError(`单图报告 figure_id（${h.figure_id || '缺失'}）与派单 ${pending.figure_id} 不一致`);
     if (h.visual_verification !== 'rendered_view' && h.visual_verification !== 'source_only') throw new GateError(`visual_verification 必须为 rendered_view 或 source_only（实得 ${h.visual_verification || '缺失'}）`);
     if (h.visual_verification === 'rendered_view') {
-      const viewed = resolveViewedArtifact(paths, pending.figure_id, idNow.figureAssets[pending.figure_id]?.tree_sha256, h.viewed_artifact, h._body);
+      const viewed = resolveViewedArtifact(paths, pending.figure_id, idNow.figureAssets[pending.figure_id]?.tree_sha256, h.viewed_artifact);
       if (!viewed.path) {
         throw new GateError(`receive 拒绝：rendered_view 未能核实同源实看图像${viewed.rejected ? `（${viewed.rejected}）` : ''}——须实看 ${paths.featureRel}/AR/figures/${pending.figure_id}.svg 或带 .render.json 同源证明的同版渲染图；仅核源码时填 source_only`);
       }
@@ -423,6 +414,7 @@ export function registrationSignature(id, rev) {
     textKey: rev.textKey,
     figureAssets: rev.figureAssets,
     review_status: rev.status,
+    story_report: rev.story_review?.report ?? null,
     story_report_sha256: rev.story_review?.report_sha256 ?? null,
     enhance_figures: rev.enhance_figures ?? [],
     visual_verification: rev.visual_verification ?? {},
@@ -440,6 +432,7 @@ export function isRegistrationCurrent(paths, st, id, rev) {
     && st.story.textKey === rev.textKey
     && canonicalJson(st.story.figureAssets ?? {}) === canonicalJson(rev.figureAssets)
     && (st.story.review?.status ?? null) === rev.status
+    && (st.story.review?.report ?? null) === (rev.story_review?.report ?? null)
     && (st.story.review?.report_sha256 ?? null) === (rev.story_review?.report_sha256 ?? null)
     && canonicalJson(st.story.review?.visual_verification ?? {}) === canonicalJson(rev.visual_verification ?? {});
   const baseManifest = st.story.baseline?.path ? path.join(paths.root, ...String(st.story.baseline.path).split('/'), 'manifest.json') : null;

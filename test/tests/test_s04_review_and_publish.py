@@ -397,6 +397,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
             ("svg-reviewer-3", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.svg\n\n## 视觉复核\n"),
             ("svg-reviewer-3", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/missing.svg\n\n## 视觉复核\n\n已看图面。\n"),
             ("svg-reviewer-3", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.png\n\n## 视觉复核\n\n看了同名无同源依据 PNG。\n"),
+            ("svg-reviewer-3", f"content_key: {fp2['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig_id}.png\n\n## 视觉复核\n\n正文虽提及 doc/features/{fid}/AR/figures/{fig_id}.svg，但 viewed_artifact 为无同源依据 PNG，必须拒绝。\n"),
         ):
             fig_rep2.write_text(bad_body, encoding="utf-8")
             self.assertEqual(1, _run_cli(
@@ -466,6 +467,25 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual((0, False), (c_reg_same, reg_same.get("idempotent")), reg_same)
         self.assertNotEqual(base_dir, self.root / reg_same["story"]["baseline"]["path"])
         self.assertEqual(m1_bytes, (base_dir / "manifest.json").read_bytes())
+
+        # S04 返修2：同字节不同 report 路径的 Story 重审回件 -> check --deliver、status 与 next 同步退回 S4
+        same_story_bytes = (self.root / p3_none["report"]).read_bytes()
+        _, p_sr_same, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new", env=self.env)
+        rep_sr_same = self.root / p_sr_same["report"]
+        rep_sr_same.parent.mkdir(parents=True, exist_ok=True)
+        rep_sr_same.write_bytes(same_story_bytes)
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", p_sr_same["task"],
+            "--completion", json.dumps({"invocation": "inv-sr-same-bytes", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": Path(p_sr_same["report"]).name, "sha256": _sha256_bytes(same_story_bytes), "blocker_count": 0}),
+            "--executor", "offline-s04-story-reader", env=self.env,
+        )[0])
+        c_sr_del, sr_del, _ = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
+        self.assertEqual((1, False, False), (c_sr_del, sr_del.get("deliverable"), sr_del.get("registration_current")), sr_del)
+        self.assertEqual(("S4", "publish --register"), (_run_cli(self.root, "status", "--feature", fid, env=self.env)[1]["stage"], _run_cli(self.root, "status", "--feature", fid, env=self.env)[1]["next"]))
+        self.assertEqual(("S4", "publish --register"), (_run_cli(self.root, "next", "--feature", fid, env=self.env)[1]["stage"], _run_cli(self.root, "next", "--feature", fid, env=self.env)[1]["next"]))
+        c_reg_sr, reg_sr, _ = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
+        self.assertEqual((0, False), (c_reg_sr, reg_sr.get("idempotent")), reg_sr)
 
         # R3：仅改 SVG 不改 story.md -> check --deliver 失效，status 拉回 S4；复核重登产生新目录且旧 manifest 完整保留
         svg_file.write_text(svg_file.read_text(encoding="utf-8").replace('height="80"', 'height="90"'), encoding="utf-8")

@@ -27,8 +27,9 @@ import {
 import { cmdCheck, storyCheck } from './story-check.mjs';
 import { CommandFailure, createContext, readText } from './story/context.mjs';
 import { readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
+import { prepareCuRequirement, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
 
-const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update'];
+const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 function runStep(cmd, args, cwd) {
@@ -58,6 +59,7 @@ const HELP_GENERAL = [
   '  review  --prepare|--receive|--admit     蓝图质询、准入与独立报告收发',
   '  publish --register|--archive|--restore  正式登记、远端归档与覆盖恢复',
   '  update  --prepare|--close|--restore     受控更新轮次管理',
+  '  dispatch --feature ID --phase P         准备当前 CU 阶段义务卡（及可选短请求）供作者直接读取',
   '运行 `<命令> --help` 查看单条命令参数。',
 ].join('\n');
 const HELP_BY_CMD = {
@@ -76,6 +78,7 @@ const HELP_BY_CMD = {
   ].join('\n'),
   publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
+  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--prepare-cu] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备 CU 阶段义务卡（≤4096 B/块）及可选短请求（≤3000 B），供作者直接读取。',
 };
 
 function parseArgs(argv) {
@@ -346,6 +349,36 @@ async function main() {
       const r = runStep(PY, uArgs, projectRoot);
       emit(r.data ?? failResult(paths.featureRel, 'update_failed', (r.stderr || r.stdout).trim(), '核对 update 前置条件后重试'), true);
       return r.status;
+    }
+    if (cmd === 'dispatch') {
+      const phase = values.get('--phase') || 'spec';
+      let cuReq = null;
+      if (flags.has('--prepare-cu')) {
+        const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
+        cuReq = prepareCuRequirement(projectRoot, feature, {
+          uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+          adapter: values.get('--adapter'),
+          fidelity: values.get('--fidelity'),
+          storyFeature: values.get('--story-feature'),
+          requirementFile: values.get('--requirement-file'),
+          requirement: values.get('--requirement'),
+          preserveExisting: flags.has('--preserve-existing'),
+        });
+      }
+      const card = writeCuObligationCard(projectRoot, feature, phase, { out: values.get('--out') || null });
+      emit({
+        ok: true,
+        feature,
+        phase,
+        scope: card.scope,
+        scope_owner: card.scope_owner ?? null,
+        prepared: true,
+        prepare_only: flags.has('--prepare-only'),
+        files: card.files,
+        partCount: card.partCount,
+        ...(cuReq ? { cu_requirement: cuReq } : {}),
+      }, jsonMode);
+      return 0;
     }
     void atomicWriteJson;
     emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 需传入对应子动作参数`, `运行 story-cli ${cmd} --help`), true);
