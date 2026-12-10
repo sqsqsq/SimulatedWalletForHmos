@@ -73,6 +73,14 @@ def sha(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def expand_pre_verifier(root: Path, text: str) -> str:
+    assert len(text.encode("utf-8")) <= 3072, f"pre_verifier 注入超 3072 B：{len(text.encode('utf-8'))}"
+    m = re.search(r"完整对照表路径：`([^`]+)`", text)
+    if not m:
+        return text
+    return text + "\n" + (root / m.group(1)).read_text(encoding="utf-8")
+
+
 def design(root: Path, with_roles: bool, pattern: str = "selected", elsewhere: bool = False, facts: bool = False,
            pending: bool = False, nested: bool = True, acceptance: bool = True, use_cases: bool = False,
            review: bool = False, bridged: bool = True) -> str | None:
@@ -333,6 +341,7 @@ class ChainCase(unittest.TestCase):
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, env=env)
         self.assertEqual(0, proc.returncode, proc.stderr[-800:])
         out = json.loads(proc.stdout)
+        out["review"] = expand_pre_verifier(self.root, out["review"])
         if cached:
             self.__class__._out = out
         return out
@@ -425,17 +434,19 @@ class TheDerivedUnitWithItsRole(ChainCase):
             p_unk = subprocess.run(["node", "--input-type=module", "-e", pv_js, pv_url, r.as_posix(), CU],
                                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
             self.assertEqual(0, p_unk.returncode, p_unk.stderr)
-            self.assertIn("required_outputs", p_unk.stdout)
-            self.assertNotIn("这一次没有 plan.md", p_unk.stdout)
+            unk_txt = expand_pre_verifier(r, p_unk.stdout)
+            self.assertIn("required_outputs", unk_txt)
+            self.assertNotIn("这一次没有 plan.md", unk_txt)
 
             prepare(r, "materialize")
             prepare(r, "freeze", requested_results=("返回首页余额刷新", "plan.md"))
             p_miss = subprocess.run(["node", "--input-type=module", "-e", pv_js, pv_url, r.as_posix(), CU],
                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
             self.assertEqual(0, p_miss.returncode, p_miss.stderr)
-            self.assertIn("plan/plan.md", p_miss.stdout)
-            self.assertIn("缺失", p_miss.stdout)
-            self.assertNotIn("这一次没有 plan.md", p_miss.stdout)
+            miss_txt = expand_pre_verifier(r, p_miss.stdout)
+            self.assertIn("plan/plan.md", miss_txt)
+            self.assertIn("缺失", miss_txt)
+            self.assertNotIn("这一次没有 plan.md", miss_txt)
 
             plan_file = r / "doc/features" / BLUEPRINT / "balance-refresh" / "plan" / "plan.md"
             plan_file.parent.mkdir(parents=True, exist_ok=True)
@@ -443,9 +454,10 @@ class TheDerivedUnitWithItsRole(ChainCase):
             p_empty = subprocess.run(["node", "--input-type=module", "-e", pv_js, pv_url, r.as_posix(), CU],
                                      capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
             self.assertEqual(0, p_empty.returncode, p_empty.stderr)
-            self.assertIn("为空文件", p_empty.stdout)
-            self.assertIn("（plan 没有这个统计点）", p_empty.stdout)
-            self.assertNotIn("这一次没有 plan.md", p_empty.stdout)
+            empty_txt = expand_pre_verifier(r, p_empty.stdout)
+            self.assertIn("为空文件", empty_txt)
+            self.assertIn("（plan 没有这个统计点）", empty_txt)
+            self.assertNotIn("这一次没有 plan.md", empty_txt)
 
 
 class TheDerivedUnitWithNarratives(ChainCase):
@@ -460,7 +472,9 @@ class TheDerivedUnitWithNarratives(ChainCase):
         proc = subprocess.run(["node", "--input-type=module", "-e", SPEC_PROBE, str(self.root.as_posix()), CU],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-        return json.loads(proc.stdout)
+        out = json.loads(proc.stdout)
+        out["review"] = expand_pre_verifier(self.root, out["review"])
+        return out
 
     # plan.md 逐点表的责任方法写「接口 class.方法 name」：契约声明的方法认得出，写错的方法照样被拒绝，
     # 且校验章位置、小节齐全、点位覆盖与真实验收引用。
@@ -727,7 +741,10 @@ class SiblingUnitsInOneBlueprint(ChainCase):
             proc = subprocess.run(["node", "--input-type=module", "-e", SIBLING_PROBE, str(self.root.as_posix()), CU, second],
                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
             self.assertEqual(0, proc.returncode, proc.stderr[-600:])
-            self.__class__._sibling = (json.loads(proc.stdout), second)
+            data = json.loads(proc.stdout)
+            for item in data.values():
+                item["review"] = expand_pre_verifier(self.root, item["review"])
+            self.__class__._sibling = (data, second)
         return self.__class__._sibling
 
 
@@ -872,6 +889,7 @@ class AUnitCarryingNoJudgementStillGetsTheShared(ChainCase):
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(0, proc.returncode, proc.stderr[-600:])
         out = json.loads(proc.stdout)[lone]
+        out["review"] = expand_pre_verifier(self.root, out["review"])
         self.assertEqual([], out["decisions"], "夹具变了：这个单位不该有落在它设计责任内的判断")
         self.assertTrue(out["global"], "夹具变了：要有需求级公共依据")
         self.assertNotIn("没有与本施工单位相关的知识判断", out["review"])
@@ -1299,8 +1317,12 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
     def _stand_in(prompt: str, subject: str, phase: str) -> str:
         native = re.findall(r"^\| ([a-z_]+) \| (BLOCKER|MAJOR|MINOR) \|$",
                             prompt.split("## 七、输出格式", 1)[1].split("### 7.1", 1)[0], re.M)
-        ext = (re.findall(r"^- `([a-z_]+)`（(BLOCKER|MAJOR|MINOR)）", prompt.split("## 本阶段全部判据（逐条出结论）", 1)[1], re.M)
-               if "## 本阶段全部判据（逐条出结论）" in prompt else [])
+        ext_block = ""
+        for marker in ("## 本阶段扩展语义判据", "## 本阶段全部判据（逐条出结论）"):
+            if marker in prompt:
+                ext_block = prompt.split(marker, 1)[1]
+                break
+        ext = re.findall(r"^- `([a-z_]+)`（(BLOCKER|MAJOR|MINOR)）", ext_block, re.M) if ext_block else []
         rows = ["| id | status | severity | 证据 |", "|---|---|---|---|",
                 *[f"| {i} | PASS | {sev} | 测试替身：只核确定性消费 |" for i, sev in native + ext]]
         listed = []
@@ -1445,13 +1467,19 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
             f"| {t['confidence']} | {'、'.join(t.get('easily_confused_with') or ['无'])} | [x] |\n"
             for t in (bp_doc.get("terminology") or [])
         )
+        fid_path = unit / "spec" / "reports" / "fidelity-intent.json"
+        fid_ssot = json.loads(fid_path.read_text(encoding="utf-8")) if fid_path.is_file() else {}
+        fid_yaml = (
+            f"fidelity_target: {fid_ssot['selected_fidelity']}\nasset_acquisition_mode: {fid_ssot['asset_acquisition_mode']}\n"
+            if fid_ssot.get("selected_fidelity") else ""
+        )
         (unit / "spec").mkdir(parents=True, exist_ok=True)
         (unit / "spec" / "spec.md").write_text(
             "# 首页余额刷新 Spec\n\n## 0. 术语映射表\n\n"
             "| 原始术语 | 权威模块 | 所属层 | 置信度 | 易混项 | 用户确认 |\n|---|---|---|---|---|---|\n"
             f"{term_rows}\n## 1. 功能概述\n\n返回首页时自动刷新账户卡片余额。\n\n"
             "## Scope 声明\n\n```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\n"
-            "rationale: 仅在 WalletMain 内部承接返回首页余额刷新\n```\n\n```yaml\nui_change: none\n```\n\n"
+            f"rationale: 仅在 WalletMain 内部承接返回首页余额刷新\n```\n\n```yaml\nui_change: none\n{fid_yaml}```\n\n"
             "## 2. 目标用户与使用场景\n\n- S1：用户返回首页触发卡片余额刷新。\n\n"
             "## 3. 功能清单\n\n| 编号 | 功能名称 | 优先级 | 描述 | 关联场景 |\n|---|---|---|---|---|\n"
             "| F1 | 返回首页余额刷新 | P0 | 返回首页自动刷新余额 | S1 |\n\n"
@@ -1470,7 +1498,10 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         root, fw, unit, cu_path, new_bp = self._setup_registered_story_project()
         access = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
         kt = root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
-        story_rel = f"doc/features/{BLUEPRINT}/AR/story.md"
+        p_req = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--prepare-cu-request"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        self.assertEqual(0, p_req.returncode, p_req.stdout + p_req.stderr)
+        cu_req_rel = json.loads(p_req.stdout)["path"]
 
         # 1) 第一次冻结前按指引先物化 Spec 投影（仍无 contracts.yaml、无 facts.md），随后一次性 prepare-scope + freeze-scope
         prep_spec = self._native_cli(root, "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", "spec",
@@ -1484,7 +1515,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
             root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(fw),
             "--feature", CU, "--prepare-scope", "--completion-target", "request",
             "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "plan.md",
-            "--requirement-file", story_rel,
+            "--requirement-file", cu_req_rel,
         )
         self.assertEqual(0, scope_proc.returncode, scope_proc.stdout + scope_proc.stderr)
         scope_json = json.loads(scope_proc.stdout[scope_proc.stdout.rindex("\n{") + 1 if "\n{" in scope_proc.stdout else scope_proc.stdout.index("{"):])
@@ -1548,7 +1579,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
 
         # 5) 在同一个首次冻结 fp 下跑 fidelity-intent-init + 写 spec/spec.md → Spec 独核 + --sync-closure 发布基线（绝不删 execution-scope.json / 不重冻 / 不换稿）
         fid_init = self._native_cli(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root),
-                                    "--feature", CU, "--requirement-file", story_rel)
+                                    "--feature", CU, "--requirement-file", cu_req_rel)
         self.assertEqual(0, fid_init.returncode, fid_init.stdout + fid_init.stderr)
         self._write_spec_md(root, unit, new_bp)
         sh = self._native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "spec", "--feature", CU)
@@ -1681,13 +1712,16 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         在 spec.md 路径仍要求物理 acceptance.yaml（acceptance_yaml_present=FAIL）——保留原生拒绝作为固定 Maison 边界。"""
         root, fw, unit, _cu_path, new_bp = self._setup_registered_story_project()
         kt = root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
-        story_rel = f"doc/features/{BLUEPRINT}/AR/story.md"
+        p_req = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--prepare-cu-request"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        self.assertEqual(0, p_req.returncode, p_req.stdout + p_req.stderr)
+        cu_req_rel = json.loads(p_req.stdout)["path"]
 
         scope_proc = self._native_cli(
             root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(fw),
             "--feature", CU, "--prepare-scope", "--completion-target", "request",
             "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "plan.md",
-            "--requirement-file", story_rel,
+            "--requirement-file", cu_req_rel,
         )
         self.assertEqual(0, scope_proc.returncode, scope_proc.stdout + scope_proc.stderr)
         fr = subprocess.run(["node", str(kt), "--project-root", str(root), "--feature", CU, "--freeze-scope"],
@@ -1704,7 +1738,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
 
         self._write_spec_facts(unit, fp)
         fid_init = self._native_cli(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root),
-                                    "--feature", CU, "--requirement-file", story_rel)
+                                    "--feature", CU, "--requirement-file", cu_req_rel)
         self.assertEqual(0, fid_init.returncode, fid_init.stdout + fid_init.stderr)
         self._write_spec_md(root, unit, new_bp)
         self.assertFalse((unit / "acceptance.yaml").exists())

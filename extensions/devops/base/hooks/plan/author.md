@@ -1,6 +1,6 @@
 # plan 阶段 · 扩展要求（写之前读这一页）
 
-> 写前入口（[story-knowledge](../../skills/story-knowledge/SKILL.md)）：进本 CU 写前，用当前 CU、`plan`、`audience=author` 取并打开知识任务（`node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action plan --audience author --out <工程内相对路径>`）。已冻结直接读正式包并记开始（尚缺本阶段 `contracts.yaml`/`use-cases.yaml` 时，可从绑定设计跑 `prepare-blueprint-design --phase plan` 物化而不重冻）；未冻结先读预览，写入前按 Skill 完成必需准备与唯一 `--freeze-scope`，重取并读毕正式包再写。缺必需依据交原生与任务所报责任方，`.usage-input.json` 只记 `{"agent": "<宿主>", "model": "<模型>"}`（不作已读或冻结证明）。
+> 写前入口（CU 短请求与阶段义务卡）：进本 CU 写前，从本阶段准备动作（`knowledge-task.mjs --project-root <根> --feature <FID> --action plan --write-obligations --out <cu>/context/cu-obligations-plan.md` 或 `author` 任务）取 `<cu>/cu-requirement.md`（≤3000 B）与 `<cu>/context/cu-obligations-plan.md`（≤4096 B/块）；若前置 Spec 尚无同源 fresh closure 或原生复用，须先走完 Spec 再进入 Plan。已冻结直接读正式绑定（尚缺 `contracts.yaml`/`use-cases.yaml` 时从绑定设计跑 `prepare-blueprint-design.ts --phase plan` 物化而不重冻）；未冻结先完成必需准备与唯一 `--freeze-scope`，重读正式绑定再写。缺必需依据交原生与所报责任方。
 > Facts 1.1 约束：`schema_version: "1.1"` 为字符串；当前范围持有者、身份字段（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`，两者互斥）与 `established_by`（建基线或承接前驱基线并只记本阶段 delta）直接读知识任务第 1 块原生归属。
 
 设计里的知识判断（CU 蓝图的适用性事实与设计对象上的角色；非 CU 维护 Feature 契约里的 `knowledge_facts`）由你落到契约实体上。
@@ -69,9 +69,8 @@ interfaces:
 
 ## 五、跑哪条命令
 
-入口与冻结顺序按页首及 `story-knowledge` Skill。正式任务取毕后：
-`cd framework/harness && npx ts-node harness-runner.ts --phase plan --feature <Feature id>`。写完通读 `plan.md` 与契约，找错字、乱码与两处不一致。
-报告回来之后按 [phase-closure.md](../../skills/story/reference/phase-closure.md)「闭环」那张表处置，改动属于哪一类写进 `plan/notes.md`。
+入口与冻结顺序按页首及本 CU 短请求/义务卡。正式绑定就绪后：
+`cd framework/harness && npx ts-node harness-runner.ts --phase plan --feature <Feature id>`（按原生 NEXT 跑 `--execute-verifier` 后，再跑 `harness-runner.ts --sync-closure --phase plan --feature <Feature id>` 收口并核 `disposition`）。写完通读 `plan.md` 与契约，找错字、乱码与两处不一致；针对 verifier 的修改分类记入 `plan/notes.md`。
 写 plan 时发现 spec 的现状结论与仓不符：先修正 spec 再继续 plan，不在 plan 里另写一套现状。
 
 ## 六、门禁会拦什么
@@ -83,4 +82,4 @@ interfaces:
 - 设计里的知识判断本身有缺口（相关域漏判、知识输入已变、落点失效）：交设计负责方。
 - 蓝图埋点明细里的统计点在逐点表里没有行；含显式「结果」列却留空、结果行没写责任方法，或它不是契约声明的方法。
 - 按 `required_outputs` 交付 `plan.md` 时：按第四节三态分流（确有义务却缺章或缺小节即阻断，未解析项保留实因与前置）；规约小节写到设计没判断过的编号；逐点表不在「埋点」小节里。
-- verifier 报告里没有本阶段判据的结论，或 WARN、FAIL 没有指向这份报告的处置记录（通用用例验收结构、章节格式与阶段阻断归 Maison 原生检查）。
+- 同 subject 的 `maison-verifier-result:v1` 首报不可被换内容覆盖（C08）；通用用例验收结构、章节格式与阶段阻断归 Maison 原生 `check-receipt` 与 `--sync-closure` 核验。

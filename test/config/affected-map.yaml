@@ -228,7 +228,7 @@ rules:
       - test_figure_view.py
       - test_image_registration.py
       - test_reading_completion.py
-      - test_recheck_list.py
+      - test_s05_cu_short_request_and_phases.py
       - test_review_closure.py
       - test_story_inputs.py
       - test_chapter_view.py

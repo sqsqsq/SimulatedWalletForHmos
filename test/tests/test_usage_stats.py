@@ -268,9 +268,8 @@ class TheArchivedRecordIsSelfContained(GitRepo):
         cls.git("init", "-q", "-b", "main")
         # 目标仓的做法：需求目录整体不入库，随代码归档的使用记录只有 doc/usage.json
         cls.commit("项目起点", {"src/app.txt": "1\n", ".gitignore": "doc/features/\nframework/\ndoc/extensions/\n"})
-        # 纯 Framework 需求：开始 plan 的工作（共享记录器 begin 建身份），做完、原生闭环后照阶段闭环页收尾——收尾命令原样
-        closure = (root / "doc/extensions/devops/base/skills/story/reference/phase-closure.md").read_text(encoding="utf-8")
-        finalize = re.search(r"`(python <ext>/devops/base/skills/story/scripts/core/usage\.py [^`]+--finalize[^`]*)`", closure).group(1)
+        # 纯 Framework 需求：开始 plan 的工作（共享记录器 begin 建身份），做完、原生闭环后直接运行 usage.py --finalize（phase-closure.md 已在 S05 退出）
+        finalize = "python <ext>/devops/base/skills/story/scripts/core/usage.py --project-root . --feature <Feature id> --finalize --phase <阶段>"
 
         def run(args: list[str]) -> subprocess.CompletedProcess:
             return subprocess.run([sys.executable, *args], cwd=root, capture_output=True, text=True,

@@ -1,26 +1,15 @@
 /**
  * pre_verifier —— 告诉 verifier **本阶段的知识判断在哪份文件里、按什么判**。
  *
- * ## 判据全集逐条一行，知识条目只指路
- *
- * 本阶段的判据全集照原文注入（`allChecksFragment`），每条在汇总表里恰好一行。**知识条目不拆成必答清单**：
- * 把知识全集拆成一张表要求逐行裁、门禁再逐行核对键与引文，
- * 会有三件事：裁决量随材料条数涨而判断不增加；证据列退化成把清单里的字抄一遍；
- * 判据从「这条要求是不是本需求的设计」滑向「这行有没有被裁过」——后者是格式，前者才是判断。
- *
- * 只给三样：判断的真源在哪、按什么判、结论写成什么。两种核对职责不同：本阶段每条判据在汇总表里恰好一行，
- * 是逐判据的结构核对，由 post_check 核；知识条目逐条核没核、核得对不对是 verifier 的语义核验，
- * 机械层不数知识行数、不核引文、不排相似度——那些都是拿字符串近似语义。
- *
- * ## 注入不等于执行
- *
- * 本阶段审查报告的形态由 post_check 核（`verifier-report.mjs`：终态块、逐判据四格汇总），
- * 身份与结论由原生 `check-receipt` 核。审查得对不对由人抽查。
- *
- * 契约：stdin JSON ctx → stdout JSON { promptFragments: string[] }。
+ * 契约：stdin JSON ctx → stdout JSON { promptFragments: string[] }（总注入严格 <= 3072 UTF-8 B；
+ * 超限时先幂等写入 `<cu>/context/verifier-obligations-<phase>-<完整内容SHA>.md` 再注入汇总与文件指针）。
  */
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { phaseArtifacts } from './contracts.mjs';
+import { featureDir } from './framework-access.mjs';
+import { overlayChecks } from './gate.mjs';
 import { activeKnowledge, knowledgeGuide } from './knowledge.mjs';
 import { activation, entryOf, featureKnowledge, knowledgeSource, unitContext } from './knowledge-application.mjs';
 import { knowledgeTaskData } from './knowledge-task.mjs';
@@ -29,8 +18,6 @@ import { extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { stageNarrative } from './host-chapter.mjs';
 import { ensureMermaid } from '../../skills/story/scripts/core/figures.mjs';
 import { designStatPoints, externalGapLines, formatAcceptanceEntries, formatGapDetail, planStatRows, planStatTableIssues, pointKey, statDelivery, statDetailMeta } from './stat-points.mjs';
-import { COVERED_CHECKS, DETAIL_KEYS, inputRows, reviewInputs } from './review-inputs.mjs';
-import { overlayChecks, summaryStructure } from './verifier-report.mjs';
 
 /** 知识类判据的命名前缀 —— 只用来决定这一段要不要讲「知识判断在哪份文件里」。 */
 const KNOWLEDGE_CHECK_PREFIX = 'knowledge_';
@@ -163,18 +150,40 @@ function statPointTable(projectRoot, feature, inputs) {
   return rows;
 }
 
-/**
- * 本阶段全部判据与报告结构 —— overlay 里的每一条都进请求，逐条出结论。
- *
- * framework 的任务清单只列它自己的判据，overlay-only 的项不由它送；这里不送的那一条就不是任务。
- * 报告结构写在请求里：格式不合的回复不计结论。
- */
+const VERIFIER_INJECT_LIMIT = 3072;
+
 function allChecksFragment(checks) {
   const rows = Object.entries(checks).map(([id, c]) => {
     const first = String(c?.description ?? '').replace(/\s+/g, ' ').trim().split(/(?<=[。；])/)[0];
     return `- \`${id}\`（${c?.severity ?? '未定级'}）：${first}`;
   });
-  return ['## 本阶段全部判据（逐条出结论）', '', ...rows, '', ...summaryStructure(Object.keys(checks))].join('\n');
+  return ['## 本阶段扩展语义判据（按原生 Verifier 合同逐条出结论）', '', ...rows].join('\n');
+}
+
+function capInjectedFragment(projectRoot, feature, phase, checkIds, checks, source, fullText, summaryLine) {
+  if (Buffer.byteLength(fullText, 'utf8') <= VERIFIER_INJECT_LIMIT) return [fullText];
+  const fullSha = crypto.createHash('sha256').update(fullText, 'utf8').digest('hex');
+  const cuDir = featureDir(projectRoot, feature) || featureRoot(projectRoot, feature);
+  const outPath = path.join(cuDir, 'context', `verifier-obligations-${phase}-${fullSha}.md`);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  if (!fs.existsSync(outPath)) fs.writeFileSync(outPath, fullText, 'utf8');
+  const rel = relDisplay(projectRoot, outPath);
+  const checkRows = checkIds.map(id => `- \`${id}\`（${checks[id]?.severity ?? 'MAJOR'}）`);
+  const core = [
+    `## 本阶段扩展语义判据与完整对照表指针（${phase}）`,
+    `- 被审真相：\`${source.file}\`（${source.what}）`,
+    ...checkRows,
+    `- 完整对照表路径：\`${rel}\``,
+    `- 完整对照表 SHA-256：\`sha256:${fullSha}\``,
+    '- **必做**：实际内容超过 3072 B 注入上限，已完整落盘上列文件（零删减）；派发后须先完整读取该文件及所列原件，再按原生 Verifier 合同逐条裁决。',
+  ];
+  const withHint = summaryLine ? [...core, `- 义务概况：${summaryLine}`] : core;
+  let text = withHint.join('\n');
+  if (Buffer.byteLength(text, 'utf8') > VERIFIER_INJECT_LIMIT) text = core.join('\n');
+  while (Buffer.byteLength(text, 'utf8') > VERIFIER_INJECT_LIMIT) {
+    text = text.slice(0, -1);
+  }
+  return [text];
 }
 
 /**
@@ -233,25 +242,22 @@ export default async function preVerifier(ctx) {
       : phase === 'spec' ? decisionTable(ctx.projectRoot, ctx.feature, knowledge, inputs)
         : obligationTable(ctx.projectRoot, ctx.feature, knowledge, inputs);
 
-  fragments.push(allChecksFragment(checks));
-  // 走局部明细合同的判据（Plan 的义务审查）：必审集合只取一次，审查请求里的知识任务正文就是建表用的那一份
-  const covered = checkIds.filter(c => COVERED_CHECKS[c]).map(id => [id, reviewInputs(ctx.projectRoot, ctx.feature, COVERED_CHECKS[id])]);
-  const shared = covered.map(([, basis]) => basis.knowledgeTask).find(Boolean);
-  const task = shared ? { ok: true, ...shared } : reviewerKnowledgeData(ctx);
+  const checkLine = allChecksFragment(checks);
+  const task = reviewerKnowledgeData(ctx);
   const taskText = task.text;
   const taskOk = task.ok === true;
   const hasAcceptanceInTask = task.hasAcceptance === true;
-  fragments.push(taskText);
-  for (const [id, basis] of covered) {
-    fragments.push([`## \`${id}\` 的必审输入（报告的 examined_inputs 按这张表逐项声明）`, '', ...inputRows(basis), '',
-      ...(basis.update ? ['update 开着：改掉的旧约束、旧决定与旧验收，依据是谁给的、有没有权限；'
-        + '与仍有效的旧约束冲突而没经有权人裁定的，这一条 FAIL。', ''] : []),
-      `明细四个键（${DETAIL_KEYS.join('、')}）无论结论都写：没核到或没核完的列进 unreviewed 并写原因，必审没核完不能判 PASS 或 WARN。`].join('\n'));
+  if (!knowledgeIds.length) {
+    const fullPlain = [checkLine, '', taskText].join('\n');
+    return { promptFragments: capInjectedFragment(ctx.projectRoot, ctx.feature, phase, checkIds, checks, source, fullPlain, '本阶段无 knowledge_* 扩展判据') };
   }
-  if (!knowledgeIds.length) return { promptFragments: fragments };
 
   const protocolPath = relDisplay(ctx.projectRoot, path.join(extensionRoot(ctx.projectRoot), 'devops', 'base', 'skills', 'story', 'reference', 'knowledge', 'protocol.md'));
-  const fragment = [
+  const body = [
+    checkLine,
+    '',
+    taskText,
+    '',
     '## 实例扩展知识判据',
     '',
     `本阶段被审的知识判断在 **\`${source.file}\`**：${source.what}。`,
@@ -288,19 +294,10 @@ export default async function preVerifier(ctx) {
     '   项目事实登记的能力复用了吗；选中模式的角色由真实的分支、步骤与实体承担吗。',
     '   通用措辞也可以准确，专门措辞也可能错，按内容判。',
     '',
-    '**审查方式**：本阶段判据逐项核，按上面的报告结构给汇总；知识应用的判断逐条核到，有问题的那几条讲清问题与依据，',
-    '没问题的写一句结论，不必复述原文。',
-    '',
-    '### 输出要求',
-    '',
-    `${knowledgeIds.map(id => `\`${id}\``).join(' 与 ')} 与其它判据一样在汇总表各一行；非 PASS 的在 \`checks:\` 明细里`,
-    '`details` 写你判出问题的那几条：是哪一条、问题是什么、依据是产物或材料里的什么事实。',
-    'PASS 的写进报告说明：你按什么看过、看了哪几条。',
-    ...(knowledgeIds.some(id => COVERED_CHECKS[id])
-      ? [`${knowledgeIds.filter(id => COVERED_CHECKS[id]).map(id => `\`${id}\``).join('、')} 走局部明细合同：无论结论都在明细里出一条，四个键按上面它的必审输入表写。`]
-      : []),
+    '**审查方式**：按原生 Verifier 合同逐条裁决并保留原文回查依据；有问题的指出具体条目、位置与依据，无问题的写明核对范围。',
   ].join('\n');
 
-  fragments.push(fragment);
-  return { promptFragments: fragments };
+  const mustCnt = inputs.contracts ? obligationsFromContracts(inputs.contracts).filter(o => o.sourceRef).length : 0;
+  const summaryHint = `对照表 ${table.length} 行，契约 must ${mustCnt} 条`;
+  return { promptFragments: capInjectedFragment(ctx.projectRoot, ctx.feature, phase, checkIds, checks, source, body, summaryHint) };
 }

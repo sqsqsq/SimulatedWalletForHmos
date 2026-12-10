@@ -383,6 +383,16 @@ function buildTaskCard(paths, s) {
       '未获远端覆盖授权时停在确认问句；已有局部成功件重试沿同一 archive id 补足。',
       nextCmd);
   }
+  if (s.stage === 'S6') {
+    return renderCard(`S6，按授权为 ${id} 活动 CU 制备短请求、阶段义务卡并推进原生六阶段闭环。`,
+      [`${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs（--prepare-cu-request / --write-obligations）`,
+        '<cu>/cu-requirement.md（<=3000 B，绑定蓝图 rev/SHA、已登记 story_sha256 或 B7 story_binding: none 与 UX 路径）',
+        '<cu>/context/cu-obligations-<phase>.md（<=4096 B/块）与 hooks/<phase>/author.md'],
+      ['经 check:change-unit 接受并确认就绪 CU 后，跑 goal-mode-entry.ts --prepare-scope（与 Spec fidelity-intent-init.ts）、--freeze-scope、',
+        'harness-runner.ts --phase <p>、按需 --execute-verifier 与 --sync-closure 查同 owner disposition。'],
+      '无 CU 时停在设计交接；同源可复用阶段跳过；原生拒绝按实际原因交回。',
+      `node ${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --feature <cuFID> --prepare-cu-request`);
+  }
   if (s.outcome === 'complete') {
     return renderCard(`${id} 已达到当前授权终点（stage=${s.stage}）。`, [s.evidence.join('、') || paths.stateRel], ['交付物与登记/回执已落盘，如需变更走 /story update。'], '未授权后继阶段不启动。', `${cli} status --feature ${id} --json`);
   }

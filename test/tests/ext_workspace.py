@@ -163,36 +163,3 @@ def change_versions(ext: Path, block: str) -> list[str]:
             seen.append(version)
     return seen
 
-
-_REQUIRED_INPUTS = """
-const [, , mod, root, feature, purpose] = process.argv;
-const m = await import(mod);
-process.stdout.write(JSON.stringify(m.reviewInputs(root, feature, purpose).inputs.filter(x => x.required).map(x => x.key)));
-"""
-
-
-def required_inputs(root: Path, feature: str, purpose: str = "story") -> list[str]:
-    """扩展派生的必审集合的核查标识（原生输入是 input_id，文件是相对工程根的路径）。只读：缺的就是缺，不补占位。"""
-    import json
-    import subprocess
-    root = Path(root)
-    driver = root / "required-inputs.mjs"
-    driver.write_text(_REQUIRED_INPUTS, encoding="utf-8")
-    mod = DEV_BASE / "hooks" / "shared" / "review-inputs.mjs"
-    proc = subprocess.run(["node", str(driver), mod.resolve().as_uri(), str(root), feature, purpose],
-                          capture_output=True, text=True, encoding="utf-8", timeout=60)
-    driver.unlink()
-    if proc.returncode:
-        raise RuntimeError(proc.stderr[:600])
-    return json.loads(proc.stdout)
-
-
-def cover_report(text: str, root: Path, feature: str, purpose: str = "story") -> str:
-    """报告里每处 `examined_inputs: []` 换成当前必审集合的核查标识逐项列出（同缩进）。"""
-    import re
-    paths = required_inputs(root, feature, purpose)
-
-    def listed(m: "re.Match[str]") -> str:
-        ind = m.group(1)
-        return f"{ind}examined_inputs:\n" + "".join(f"{ind}  - {p}\n" for p in paths) if paths else m.group(0)
-    return re.sub(r"(?m)^([ \t]*)examined_inputs: \[\]\n", listed, text)

@@ -125,7 +125,7 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             for skill_path in doc["provides"]["skills"].values():
                 self.assertIn(skill_path, files)
                 self.assertEqual((DEV_DEVOPS / skill_path).read_bytes(), (dest / skill_path).read_bytes())
-            for internal_skill in ("story-adaptation", "story-knowledge", "story-stats"):
+            for internal_skill in ("story-adaptation", "story-stats"):
                 self.assertIn(f"base/skills/{internal_skill}/SKILL.md", files)
             self.assertEqual(["base", "manifest.yaml"], sorted(p.name for p in dest.iterdir()))
             self.assertFalse((dest / ".gitignore").exists(), "S41 新包根不得额外放置 .gitignore")
@@ -616,9 +616,13 @@ class S03ReportMigrationAndKnowledgeManifestTests(unittest.TestCase):
                 cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             self.assertEqual(0, pv_proc.returncode, pv_proc.stdout + pv_proc.stderr)
+            import re
             pv_text = "\n".join(json.loads(pv_proc.stdout).get("promptFragments") or [])
-            self.assertIn("LATE-01", pv_text)
-            self.assertNotIn("deliverables.md", pv_text)
+            self.assertLessEqual(len(pv_text.encode("utf-8")), 3072, pv_text)
+            m_ptr = re.search(r"完整对照表路径：`([^`]+)`", pv_text)
+            pv_full = (repo / m_ptr.group(1)).read_text(encoding="utf-8") if m_ptr else pv_text
+            self.assertIn("LATE-01", pv_full)
+            self.assertNotIn("deliverables.md", pv_full)
 
             # 6) 写游标 → git commit → 干净克隆 --status（持久摘要有效且零 .adapt/）→ 二次 install 保留业务资产与游标
             st0 = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)

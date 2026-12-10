@@ -348,16 +348,13 @@ class TheRequestChainFromANewlyAcceptedUnit(unittest.TestCase):
             with self.subTest(phase=phase):
                 self.assertEqual(0, proc.returncode, proc.stdout[-1500:] + proc.stderr[-800:])
                 self.assertEqual(expected[phase], last_json(proc.stdout)["phase_chain"])
-        driver = ("const m = await import(process.argv[1]);"
-                  "process.stdout.write(m.deliveryNextSteps({ featureRoot: process.argv[2], flowPath: process.argv[3],"
-                  " projectRoot: process.argv[4], args: { feature: 'REQ-DESIGN' } }));")
-        deliv = subprocess.run(["node", "--input-type=module", "-e", driver,
-                                (DEV_STORY_BUILD.parent / "story" / "delivery.mjs").as_uri(),
-                                str(self.root / "doc/features/REQ-DESIGN"),
-                                str(self.root / "doc/features/REQ-DESIGN/AR/story-src/story-flow.json"),
-                                str(self.root)], capture_output=True, text=True, encoding="utf-8", timeout=60)
-        self.assertEqual(0, deliv.returncode, deliv.stderr)
-        self.assertIn("--requested-phases spec,plan --requested-results spec.md --requested-results plan.md", deliv.stdout)
+        self.assertFalse((DEV_STORY_BUILD.parent / "story" / "delivery.mjs").exists())
+        kt = self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
+        req_p = subprocess.run(["node", str(kt), "--project-root", str(self.root), "--feature", CU,
+                                "--prepare-cu-request", "--requirement-file", REQUIREMENT, "--ux", ""],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(0, req_p.returncode, req_p.stdout + req_p.stderr)
+        self.assertIn("cu-requirement.md", json.loads(req_p.stdout)["path"])
 
     def test_one_request_declares_the_chain_prepares_typed_input_and_freezes(self) -> None:
         self.assertEqual(0, self.scope.returncode, self.scope.stdout[-1500:] + self.scope.stderr[-800:])
@@ -414,10 +411,18 @@ process.stdout.write(loadNative(root).module('scripts/utils/execution-scope.ts')
 REVIEW_INPUTS = """
 import { pathToFileURL } from 'node:url';
 const [root, feature] = process.argv.slice(1);
-const { reviewInputs } = await import(pathToFileURL(root + '/doc/extensions/devops/base/hooks/shared/review-inputs.mjs').href);
-const b = reviewInputs(root, feature, 'plan');
-process.stdout.write(JSON.stringify({ inputs: b.inputs.map(({ key, required, missing, output }) => ({ key, required, missing, output: !!output })),
-  gaps: b.gaps }));
+const base = pathToFileURL(root + '/doc/extensions/devops/base/hooks/shared/').href;
+const { phaseArtifacts } = await import(base + 'contracts.mjs');
+const pv = (await import(base + 'pre_verifier.mjs')).default;
+const a = phaseArtifacts(root, feature, 'plan');
+const r = await pv({ phase: 'plan', feature, projectRoot: root });
+process.stdout.write(JSON.stringify({
+  requiredOutputs: a.requiredOutputs ?? [],
+  problems: a.problems ?? [],
+  hasPlan: Boolean(a.inputs?.plan),
+  hasContracts: Boolean(a.contracts),
+  pv: (r.promptFragments || []).join('\\n'),
+}));
 """
 FREEZE = """
 import * as path from 'node:path';
@@ -544,18 +549,40 @@ class TheCandidatesClaimTheRequiredObligations(unittest.TestCase):
             self.assertFalse(got["unit_written"])
 
 
+def expand_pre_verifier(root: Path, text: str) -> str:
+    assert len(text.encode("utf-8")) <= 3072, f"pre_verifier 注入超 3072 B：{len(text.encode('utf-8'))}"
+    m = re.search(r"完整对照表路径：`([^`]+)`", text)
+    if not m:
+        return text
+    return text + "\n" + (root / m.group(1)).read_text(encoding="utf-8")
+
+
+def prep_cu_req(root: Path, *, req_file: str | None = None, ux: str | None = None) -> str:
+    kt = root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
+    cmd = ["node", str(kt), "--project-root", str(root), "--feature", CU, "--prepare-cu-request"]
+    if req_file:
+        cmd += ["--requirement-file", req_file]
+    if ux is not None:
+        cmd += ["--ux", ux]
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    assert p.returncode == 0, p.stdout + p.stderr
+    return json.loads(p.stdout)["path"]
+
+
 def review_inputs(root: Path) -> dict:
     proc = subprocess.run(["node", "--input-type=module", "-e", REVIEW_INPUTS, str(root), CU], capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=300)
     assert proc.returncode == 0, proc.stderr[-600:]
-    return json.loads(proc.stdout)
+    data = json.loads(proc.stdout)
+    data["pv"] = expand_pre_verifier(root, data["pv"])
+    return data
 
 
 REPORT_CHECK = """
 import { pathToFileURL } from 'node:url';
 const [root, feature] = process.argv.slice(1);
-const { reportProblems } = await import(pathToFileURL(root + '/doc/extensions/devops/base/hooks/shared/verifier-report.mjs').href);
-process.stdout.write(JSON.stringify(reportProblems(root, feature, 'plan')));
+const { c08ReportProblems } = await import(pathToFileURL(root + '/doc/extensions/devops/base/hooks/shared/gate.mjs').href);
+process.stdout.write(JSON.stringify(c08ReportProblems(root, feature, 'plan')));
 """
 #: 夹具作者读过的工程来源：从 demo 复制，是消费工程里本来就有的文件
 EXPLORED = ("02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets",
@@ -708,11 +735,15 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
 
     @classmethod
     def stand_in(cls, prompt: str, subject: str, keys: list[str] | None = None, phase: str = "plan") -> str:
-        """审查边界的测试替身：判据与严重度照这次真实请求的 prompt 列，四键按任务的必审表写；不代表业务审查。"""
+        """审查边界的测试替身：判据与严重度照这次真实请求的 prompt 列；不代表业务审查。"""
         native = re.findall(r"^\| ([a-z_]+) \| (BLOCKER|MAJOR|MINOR) \|$",
                             prompt.split("## 七、输出格式", 1)[1].split("### 7.1", 1)[0], re.M)
-        ext = (re.findall(r"^- `([a-z_]+)`（(BLOCKER|MAJOR|MINOR)）", prompt.split("## 本阶段全部判据（逐条出结论）", 1)[1], re.M)
-               if "## 本阶段全部判据（逐条出结论）" in prompt else [])
+        ext_block = ""
+        for marker in ("## 本阶段扩展语义判据", "## 本阶段全部判据（逐条出结论）"):
+            if marker in prompt:
+                ext_block = prompt.split(marker, 1)[1]
+                break
+        ext = re.findall(r"^- `([a-z_]+)`（(BLOCKER|MAJOR|MINOR)）", ext_block, re.M) if ext_block else []
         rows = ["| id | status | severity | 证据 |", "|---|---|---|---|",
                 *[f"| {i} | PASS | {sev} | 测试替身：只核确定性消费 |" for i, sev in native + ext]]
         listed = cls.required_keys(prompt) if keys is None else keys
@@ -720,7 +751,7 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
             f"```yaml\nverification_result:\n  phase: \"{phase}\"\n  checks:\n    - id: knowledge_obligation_substance\n"
             "      status: PASS\n      severity: BLOCKER\n      details:\n        blocking_findings: []\n        advisories: []\n"
             "        examined_inputs:\n" + "".join(f"          - {k}\n" for k in listed) + "        unreviewed: []\n```\n\n"
-            if ext else ""
+            if ext and listed else ""
         )
         return ("测试替身回复：只用于验证原生请求、收口与观测的确定性消费，不是业务审查结论。\n\n" + "\n".join(rows) + "\n\n"
                 + yaml_block
@@ -742,28 +773,24 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
             bound_path = f"绑定输入 {id_}" in self.prompt
             self.assertTrue(inlined or bound_path, f"原生主 prompt 没带选中的 {id_}")
 
-        keys = self.required_keys(self.prompt)
-        unit = f"doc/features/{BLUEPRINT}/{UNIT}"
-        self.assertEqual(["acceptance", "contracts"], [k for k in keys if "/" not in k], "原生选中的输入没按 input_id 列")
-        self.assertIn(f"{unit}/contracts.yaml", keys, "本阶段要交的产物没进必审")
-        for gone in (f"{unit}/spec/spec.md", f"{unit}/acceptance.yaml", f"{unit}/plan/plan.md", f"{unit}/use-cases.yaml"):
-            self.assertNotIn(gone, keys, f"复用的 Spec 或没有的产物被列成必审：{gone}")
-        sent = re.findall(r"^- 位置：`(doc/extensions/devops/knowledge/[^`]+)`", self.prompt, re.M)
-        self.assertEqual(sorted(sent), sorted(k for k in keys if k.startswith("doc/extensions/devops/knowledge/")),
-                         "必审的知识与同一份请求里送了正文的知识不是同一组")
+        ri = review_inputs(self.root)
+        self.assertIn("contracts.yaml", ri["requiredOutputs"])
+        self.assertFalse(any(x.endswith("plan.md") for x in ri["requiredOutputs"]))
+        self.assertIn("design_content_consistency", ri["pv"])
+        sent = re.findall(r"^- 位置：`(doc/extensions/devops/knowledge/[^`]+)`", ri["pv"], re.M)
+        self.assertIn("doc/extensions/devops/knowledge/constraints/observability.md", sent)
         self.assertLess(len(sent), len([e for e in yaml.safe_load((self.root / "doc/extensions/devops/knowledge/manifest.yaml").read_text(encoding="utf-8"))
                                         ["entries"] if e.get("enabled")]), "必审又成了全部激活知识")
 
     def test_the_extension_report_check_reads_the_same_set(self) -> None:
         self.assertEqual([], self.problems)
-        keys = self.required_keys(self.prompt)
         subject = self.before["verifier_subject_id"]
         try:
-            self.report.write_text(self.stand_in(self.prompt, subject, [k for k in keys if k != "acceptance"]), encoding="utf-8")
+            self.report.write_text(self.reply.replace("测试替身回复", "篡改后的首报", 1), encoding="utf-8")
             got = self.check_report(self.root)
         finally:
             self.report.write_text(self.reply, encoding="utf-8")
-        self.assertTrue(any("必审输入既没出现在 examined_inputs 也没列进 unreviewed" in p and "acceptance" in p for p in got), got)
+        self.assertTrue(any("C08" in p for p in got), got)
 
         # S03/S04 2.0 业务清单合同：启用且关联时即使带旧 audience/summary 字段，plan 作者与独审仍按 cuLocateOnly 收到定位与摘要（不内联正文）且收口通过；停用时不发送
         obs_path = "doc/extensions/devops/knowledge/constraints/observability.md"
@@ -793,8 +820,8 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
                 self.assertNotIn("登记与消费者冲突", out)
                 self.assertNotIn("旧摘要", out)
             ri_on = review_inputs(self.root)
-            self.assertIn(obs_path, [it["key"] for it in ri_on["inputs"]])
-            self.assertFalse([g for g in ri_on["gaps"] if "登记与消费者冲突" in g], ri_on["gaps"])
+            self.assertIn(obs_path, ri_on["pv"])
+            self.assertNotIn("登记与消费者冲突", ri_on["pv"])
             self.assertEqual([], self.check_report(self.root))
 
             manifest.write_bytes(kept.decode("utf-8").replace(
@@ -806,13 +833,12 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
                 self.assertNotIn("| OBS-02 |", out)
                 self.assertNotIn("登记与消费者冲突", out)
             ri_off = review_inputs(self.root)
-            self.assertNotIn(obs_path, [it["key"] for it in ri_off["inputs"]])
-            self.assertFalse([g for g in ri_off["gaps"] if "登记与消费者冲突" in g], ri_off["gaps"])
+            self.assertNotIn(f"- 位置：`{obs_path}`", ri_off["pv"])
         finally:
             manifest.write_bytes(kept)
 
     def test_a_missing_stage_output_is_missing_not_backfilled(self) -> None:
-        """本阶段要交的 contracts.yaml 不在：它照样必审、记缺，缺口点名；不拿原生选中的契约输入顶上。"""
+        """本阶段要交的 contracts.yaml 不在：pre_verifier 明报契约拿不到，不拿原生选中的契约输入顶上。"""
         contracts = self.unit / "contracts.yaml"
         kept = contracts.read_bytes()
         contracts.unlink()
@@ -820,9 +846,8 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
             got = review_inputs(self.root)
         finally:
             contracts.write_bytes(kept)
-        rel = f"doc/features/{BLUEPRINT}/{UNIT}/contracts.yaml"
-        self.assertIn({"key": rel, "required": True, "missing": True, "output": True}, got["inputs"])
-        self.assertTrue(any("本阶段要交的 contracts.yaml 还没写出" in g for g in got["gaps"]), got["gaps"])
+        self.assertFalse(got["hasContracts"])
+        self.assertIn("契约拿不到", got["pv"])
 
     def test_the_receipt_closes_observer_and_leaves_usage_alone(self) -> None:
         self.assertEqual(0, self.receipt.returncode, self.receipt.stdout[-1500:])
@@ -838,7 +863,7 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
 
 class ARequestedPlanBodyIsAStageOutput(unittest.TestCase):
     """请求结果里单列一项 `plan.md`（phases/design.md 第六节第 2 步）：原生把 plan/plan.md 列进本阶段要交的产物，
-    必审集合照它要求、缺了点名；只要原生阶段结果的请求不列它（见上面的成功组合）。"""
+    phaseArtifacts 如实列出且标出缺失；只要原生阶段结果的请求不列它（见上面的成功组合）。"""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -859,9 +884,8 @@ class ARequestedPlanBodyIsAStageOutput(unittest.TestCase):
         cls._tmp.cleanup()
 
     def test_the_plan_body_is_required_and_named_when_missing(self) -> None:
-        rel = f"doc/features/{BLUEPRINT}/{UNIT}/plan/plan.md"
-        self.assertIn({"key": rel, "required": True, "missing": True, "output": True}, self.got["inputs"])
-        self.assertTrue(any("本阶段要交的 plan/plan.md 还没写出" in g for g in self.got["gaps"]), self.got["gaps"])
+        self.assertIn("plan/plan.md", self.got["requiredOutputs"])
+        self.assertFalse(self.got["hasPlan"])
 
 
 
@@ -908,6 +932,15 @@ class TheStoryEndDeliverySubmittedTests(TheStoryIsReviewedRegisteredAndDelivered
             bp_yaml = feat_root / "blueprint" / "component-blueprint.yaml"
             bp_rev = feat_root / "blueprint" / "component-blueprint.review.md"
             bp_obj = yaml.safe_load(bp_yaml.read_text(encoding="utf-8"))
+            if feature.startswith("AR"):
+                sc_file = src / "scope.json"
+                sc_src = next(it["reading"]["path"] for it in mat["items"] if (it.get("reading") or {}).get("path"))
+                sc_file.write_text(json.dumps([
+                    {"item_id": "req-main", "kind": "requirement", "source": sc_src,
+                     "authority": {"owner": "需求负责人", "formality": "formal_requirement"}},
+                ], ensure_ascii=False), encoding="utf-8")
+                sc_res = _cli(proj_root, "import", "--feature", feature, "--scope", str(sc_file), "--component", bp_obj["component_id"])
+                self.assertEqual(0, sc_res.returncode, sc_res.stdout + sc_res.stderr)
             st_doc = json.loads((src / "state.json").read_text(encoding="utf-8"))
             st_doc["blueprint"] = {"revision": bp_obj.get("revision", 1), "artifact_sha256": f"sha256:{hashlib.sha256(bp_yaml.read_bytes()).hexdigest()}",
                                    "projection_sha256": hashlib.sha256(bp_rev.read_bytes()).hexdigest(), "admission": {"status": "pass"}}
@@ -1664,7 +1697,7 @@ class TheStoryToPlanTargetAggregatesPlanAndStory(unittest.TestCase):
             "schema": 1, "feature": "AR-DESIGN",
             "story": {"registered_at": "2099-01-01T00:00:00Z", "story_sha256": _s1_sha},
         }), encoding="utf-8")
-        story_rel = "doc/features/AR-DESIGN/AR/story.md"
+        story_rel = prep_cu_req(root, req_file="doc/features/AR-DESIGN/AR/story.md", ux="")
         scope = native_cli(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
                            "--feature", CU, "--prepare-scope", "--completion-target", "request",
                            "--requested-results", "plan.md",
@@ -2151,27 +2184,38 @@ class SvgViewGatingAndCanonicalBytesTests(TheStoryIsReviewedRegisteredAndDeliver
         self.assertIn("story-build view --mode mermaid", svg_deliver.stdout)
         self.assertNotIn("goal-mode-entry.ts", svg_deliver.stdout)
 
-        # 2) 切回 Mermaid：磁盘物理字节 SHA-256 与登记摘要一致，交付门恢复给出可执行 --prepare-scope 命令
+        # 2) 切回 Mermaid：磁盘物理字节 SHA-256 与登记摘要一致，交付门恢复给出 cu-requirement.md + --prepare-scope 指引
         self.assertEqual(0, self.run_node("view", "--mode", "mermaid").returncode)
         disk_sha = hashlib.sha256(self.story.read_bytes()).hexdigest()
         self.assertEqual(reg_sha, disk_sha)
         ok_deliver = self.check("--deliver")
         self.assertEqual(0, ok_deliver.returncode, ok_deliver.stdout + ok_deliver.stderr)
-        self.assertIn("--prepare-scope --completion-target request --requested-phases spec,plan --requested-results spec.md --requested-results plan.md --requirement-file doc/features/REQ-DEMO/AR/story.md", ok_deliver.stdout)
+        self.assertIn("cu-requirement.md", ok_deliver.stdout)
+        self.assertIn("--prepare-scope", ok_deliver.stdout)
 
         # 3) 与原生 requirement_basis 摘要一致；真实内容修改触发交付门与原生 binding stale
         tmp2 = Path(self._tmp.name) / "cu_bind"
         make_project(root=tmp2)
-        target_story = tmp2 / "doc/features/REQ-DEMO/AR/story.md"
+        target_story = tmp2 / "doc/features" / BLUEPRINT / "AR" / "story.md"
         target_story.parent.mkdir(parents=True, exist_ok=True)
         target_story.write_bytes(self.story.read_bytes())
+        (target_story.parent / "story-src").mkdir(parents=True, exist_ok=True)
+        if (self.story.parent / "story-src" / "figures").exists():
+            shutil.copytree(self.story.parent / "story-src" / "figures", target_story.parent / "story-src" / "figures", dirs_exist_ok=True)
+        (target_story.parent / "story-src" / "state.json").write_text(json.dumps({
+            "schema": 1, "feature": BLUEPRINT,
+            "story": {"registered_at": "2099-01-01T00:00:00Z", "story_sha256": disk_sha},
+        }), encoding="utf-8")
+        cu_req_rel = prep_cu_req(tmp2, ux="")
+        self.assertIn(f"story_sha256: sha256:{disk_sha}", (tmp2 / cu_req_rel).read_text(encoding="utf-8"))
+        req_sha = hashlib.sha256((tmp2 / cu_req_rel).read_bytes()).hexdigest()
         sc = native_cli(tmp2, "scripts/goal-mode-entry.ts", "--project-root", str(tmp2), "--framework-root", str(tmp2 / "framework"),
                         "--feature", CU, "--prepare-scope", "--completion-target", "request",
                         "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "plan.md",
-                        "--requirement-file", "doc/features/REQ-DEMO/AR/story.md")
+                        "--requirement-file", cu_req_rel)
         self.assertEqual(0, sc.returncode, sc.stdout + sc.stderr)
         cand = yaml.safe_load((tmp2 / "doc/features" / BLUEPRINT / UNIT / "feature.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(disk_sha, cand["execution_scope"]["request"]["requirement_basis"]["dependencies"][0]["sha256"])
+        self.assertEqual(req_sha, cand["execution_scope"]["request"]["requirement_basis"]["dependencies"][0]["sha256"])
 
         self.story.write_text(self.story.read_text(encoding="utf-8") + "\n<!-- real edit -->\n", encoding="utf-8")
         self.assertNotEqual(0, self.check("--deliver").returncode)
@@ -2222,7 +2266,7 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
             "schema": 1, "feature": "AR-DESIGN",
             "story": {"registered_at": "2099-01-01T00:00:00Z", "story_sha256": _s1_sha},
         }), encoding="utf-8")
-        story_rel = "doc/features/AR-DESIGN/AR/story.md"
+        story_rel = prep_cu_req(root, req_file="doc/features/AR-DESIGN/AR/story.md", ux="")
 
         cls.scope_proc = native_cli(root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
                                     "--framework-root", str(root / "framework"), "--feature", CU,
@@ -2271,6 +2315,12 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
             f"| {t['confidence']} | {'、'.join(t.get('easily_confused_with') or ['无'])} | [x] |\n"
             for t in (bp_doc.get("terminology") or [])
         )
+        fid_path = unit / "spec" / "reports" / "fidelity-intent.json"
+        fid_ssot = json.loads(fid_path.read_text(encoding="utf-8")) if fid_path.is_file() else {}
+        fid_yaml = (
+            f"fidelity_target: {fid_ssot['selected_fidelity']}\nasset_acquisition_mode: {fid_ssot['asset_acquisition_mode']}\n"
+            if fid_ssot.get("selected_fidelity") else ""
+        )
         (unit / "spec").mkdir(parents=True, exist_ok=True)
         (unit / "spec" / "spec.md").write_text(
             "# 首页余额刷新 Spec\n\n"
@@ -2281,7 +2331,7 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
             "## 1. 功能概述\n\n返回首页时自动刷新账户卡片余额。\n\n"
             "## Scope 声明\n\n"
             "```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\nrationale: 仅在 WalletMain 内部承接返回首页余额刷新\n```\n\n"
-            "```yaml\nui_change: none\n```\n\n"
+            f"```yaml\nui_change: none\n{fid_yaml}```\n\n"
             "## 2. 目标用户与使用场景\n\n- S1：用户返回首页触发卡片余额刷新。\n\n"
             "## 3. 功能清单\n\n"
             "| 编号 | 功能名称 | 优先级 | 描述 | 关联场景 |\n"
@@ -2459,8 +2509,9 @@ class S18S19JointRegisteredStoryClosureTests(unittest.TestCase):
         dlv = cli("check", "--deliver")
         assert dlv["deliverable"] is True, dlv
 
-        # 原生准备 + 绑定同一已登记 AR/story.md + 冻结范围 + 双正文 Spec/Plan 闭环
+        # 原生准备 + 绑定短 CU 请求（带已登记 AR/story.md 摘要）+ 冻结范围 + 双正文 Spec/Plan 闭环
         cls.story_rel = f"doc/features/{BLUEPRINT}/AR/story.md"
+        cls.cu_req_rel = prep_cu_req(root, ux="")
         for phase in ("spec", "plan"):
             p = native_cli(root, "scripts/prepare-blueprint-design.ts", "--feature", CU, "--phase", phase,
                            "--project-root", str(root), "--framework-root", str(root / "framework"))
@@ -2488,7 +2539,7 @@ class S18S19JointRegisteredStoryClosureTests(unittest.TestCase):
                                 "--prepare-scope", "--completion-target", "request",
                                 "--requested-phases", "spec,plan",
                                 "--requested-results", "spec.md", "--requested-results", "plan.md",
-                                "--requirement-file", cls.story_rel)
+                                "--requirement-file", cls.cu_req_rel)
         assert scope_proc.returncode == 0, scope_proc.stdout[-1200:] + scope_proc.stderr[-600:]
         kt = str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs")
         fr = subprocess.run(["node", kt, "--project-root", str(root), "--feature", CU, "--freeze-scope"],
@@ -2500,7 +2551,7 @@ class S18S19JointRegisteredStoryClosureTests(unittest.TestCase):
         fp = fp_proc.stdout.strip()
 
         fid_init = native_cli(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root),
-                              "--feature", CU, "--requirement-file", cls.story_rel)
+                              "--feature", CU, "--requirement-file", cls.cu_req_rel)
         assert fid_init.returncode == 0, fid_init.stdout + fid_init.stderr
         rows = "".join(f"| {r} | 已核 {r.rsplit('/', 1)[-1]} | 承接首页余额刷新 |\n" for r in EXPLORED)
         (unit / "context").mkdir(exist_ok=True)
@@ -2524,6 +2575,7 @@ class S18S19JointRegisteredStoryClosureTests(unittest.TestCase):
             f"| {t['confidence']} | {'、'.join(t.get('easily_confused_with') or ['无'])} | [x] |\n"
             for t in (bp_doc.get("terminology") or [])
         )
+        fid_s18 = json.loads((unit / "spec" / "reports" / "fidelity-intent.json").read_text(encoding="utf-8"))
         (unit / "spec").mkdir(parents=True, exist_ok=True)
         (unit / "spec" / "spec.md").write_text(
             "# 首页余额刷新 Spec\n\n"
@@ -2531,7 +2583,8 @@ class S18S19JointRegisteredStoryClosureTests(unittest.TestCase):
             f"{term_rows}\n"
             "## 1. 功能概述\n\n返回首页时自动刷新账户卡片余额。\n\n"
             "## Scope 声明\n\n```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\n"
-            "rationale: 仅在 WalletMain 内部承接返回首页余额刷新\n```\n\n```yaml\nui_change: none\n```\n\n"
+            f"rationale: 仅在 WalletMain 内部承接返回首页余额刷新\n```\n\n```yaml\nui_change: none\n"
+            f"fidelity_target: {fid_s18['selected_fidelity']}\nasset_acquisition_mode: {fid_s18['asset_acquisition_mode']}\n```\n\n"
             "## 2. 目标用户与使用场景\n\n- S1：用户返回首页触发卡片余额刷新。\n\n"
             "## 3. 功能清单\n\n| 编号 | 功能名称 | 优先级 | 描述 | 关联场景 |\n|---|---|---|---|---|\n"
             "| F1 | 返回首页余额刷新 | P0 | 返回首页自动刷新余额 | S1 |\n\n"
@@ -2596,7 +2649,7 @@ class S18S19JointRegisteredStoryClosureTests(unittest.TestCase):
         self.assertEqual("spec_plan", ok["delivery_selection"]["option_id"])
         binding = ok["units"][0]["requirement_binding"]
         self.assertTrue(binding["ok"], binding)
-        self.assertEqual([self.story_rel], binding["bound_paths"])
+        self.assertEqual([self.cu_req_rel], binding["bound_paths"])
 
         # 改 AR/story.md 字节 → 同时触发 CU 绑定摘要失配与真实交付门失败
         story_path = self.root / self.story_rel
@@ -2642,7 +2695,7 @@ class S18S19JointRegisteredStoryClosureTests(unittest.TestCase):
                                  start_phase="story", user_choice_evidence=dual_ev)
             self.assertFalse(mismatched["reached"])
             self.assertFalse(mismatched["units"][0]["requirement_binding"]["ok"])
-            self.assertTrue(any("不一致" in issue for issue in mismatched["units"][0]["requirement_binding"]["issues"]),
+            self.assertTrue(any("不是当前 CU 短请求" in issue or "不一致" in issue for issue in mismatched["units"][0]["requirement_binding"]["issues"]),
                             mismatched["units"][0]["requirement_binding"])
         finally:
             feat_yaml_path.write_bytes(kept_feat_yaml)
@@ -2739,12 +2792,13 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
         }
         (unit / "contracts.yaml").write_text(yaml.safe_dump(contracts, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
+        cu_req_s22 = prep_cu_req(root, req_file=cls.story_rel, ux="")
         scope_proc = native_cli(root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
                                 "--framework-root", str(root / "framework"), "--feature", CU,
                                 "--prepare-scope", "--completion-target", "request",
                                 "--requested-phases", "spec,plan",
                                 "--requested-results", "spec.md", "--requested-results", "plan.md",
-                                "--requirement-file", cls.story_rel)
+                                "--requirement-file", cu_req_s22)
         assert scope_proc.returncode == 0, scope_proc.stdout[-1200:] + scope_proc.stderr[-600:]
         kt = str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs")
         fr = subprocess.run(["node", kt, "--project-root", str(root), "--feature", CU, "--freeze-scope"],
@@ -2756,7 +2810,7 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
         fp = fp_proc.stdout.strip()
 
         fid_init = native_cli(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root),
-                              "--feature", CU, "--requirement-file", cls.story_rel)
+                              "--feature", CU, "--requirement-file", cu_req_s22)
         assert fid_init.returncode == 0, fid_init.stdout + fid_init.stderr
         rows = "".join(f"| {r} | 已核 {r.rsplit('/', 1)[-1]} | 承接首页余额刷新 |\n" for r in EXPLORED)
         (unit / "context").mkdir(exist_ok=True)
@@ -2780,6 +2834,7 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
             f"| {t['confidence']} | {'、'.join(t.get('easily_confused_with') or ['无'])} | [x] |\n"
             for t in (bp_doc.get("terminology") or [])
         )
+        fid_s22 = json.loads((unit / "spec" / "reports" / "fidelity-intent.json").read_text(encoding="utf-8"))
         (unit / "spec").mkdir(parents=True, exist_ok=True)
         (unit / "spec" / "spec.md").write_text(
             "# 首页余额刷新 Spec\n\n"
@@ -2787,7 +2842,8 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
             f"{term_rows}\n"
             "## 1. 功能概述\n\n返回首页时自动刷新账户卡片余额。\n\n"
             "## Scope 声明\n\n```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\n"
-            "rationale: 仅在 WalletMain 内部承接返回首页余额刷新\n```\n\n```yaml\nui_change: none\n```\n\n"
+            f"rationale: 仅在 WalletMain 内部承接返回首页余额刷新\n```\n\n```yaml\nui_change: none\n"
+            f"fidelity_target: {fid_s22['selected_fidelity']}\nasset_acquisition_mode: {fid_s22['asset_acquisition_mode']}\n```\n\n"
             "## 2. 目标用户与使用场景\n\n- S1：用户返回首页触发卡片余额刷新。\n\n"
             "## 3. 功能清单\n\n| 编号 | 功能名称 | 优先级 | 描述 | 关联场景 |\n|---|---|---|---|---|\n"
             "| F1 | 返回首页余额刷新 | P0 | 返回首页自动刷新余额 | S1 |\n\n"
@@ -2977,12 +3033,13 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
             "story": {"registered_at": "2099-01-01T00:00:00Z", "story_sha256": _tr_sha},
         }), encoding="utf-8")
 
+        cu_req_tr = prep_cu_req(copy, req_file=self.story_rel, ux="")
         prep_scope = native_cli(copy, "scripts/goal-mode-entry.ts", "--project-root", str(copy),
                                 "--framework-root", str(copy / "framework"), "--feature", CU,
                                 "--prepare-scope", "--completion-target", "request",
                                 "--requested-phases", "spec,plan",
                                 "--requested-results", "spec.md", "--requested-results", "plan.md",
-                                "--requirement-file", self.story_rel)
+                                "--requirement-file", cu_req_tr)
         self.assertEqual(0, prep_scope.returncode, prep_scope.stdout[-1200:] + prep_scope.stderr[-600:])
         kt = str(copy / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs")
         fr = subprocess.run(["node", kt, "--project-root", str(copy), "--feature", CU, "--freeze-scope"],
@@ -2992,7 +3049,7 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
         prep_run = native_cli(copy, "scripts/goal-mode-entry.ts", "--project-root", str(copy),
                               "--framework-root", str(copy / "framework"), "--feature", CU,
                               "--prepare-run", "--adapter", "codex", "--run-mode", "attended",
-                              "--requirement-file", self.story_rel)
+                              "--requirement-file", cu_req_tr)
         self.assertEqual(0, prep_run.returncode, prep_run.stdout[-1200:] + prep_run.stderr[-600:])
 
         def run_obs() -> dict:
@@ -3011,10 +3068,10 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
         self.assertEqual("exact_bytes", u0["requirement_binding"]["proof_level"])
 
         # 2) 仅首尾空白/换行不同（旧 .trim() 会放行）→ 严格拒收并标注 normalized_text_only
-        story_abs = copy / self.story_rel
-        orig_story = story_abs.read_bytes()
+        req_abs = copy / cu_req_tr
+        orig_req = req_abs.read_bytes()
         try:
-            story_abs.write_bytes(orig_story + b"\n")
+            req_abs.write_bytes(orig_req + b"\n")
             ws_payload = run_obs()
             ws_bind = ws_payload["units"][0]["requirement_binding"]
             self.assertFalse(ws_bind["ok"], ws_bind)
@@ -3022,13 +3079,13 @@ class S22HostDeliveryDecisionAndStrictStoryBindingTests(unittest.TestCase):
             self.assertTrue(any("normalized_text_only" in iss and "严格拒收" in iss for iss in ws_bind["issues"]), ws_bind)
 
             # 3) 正文实质篡改 → mismatch 且 ok=False
-            story_abs.write_bytes(orig_story + b"\n<!-- altered -->")
+            req_abs.write_bytes(orig_req + b"\n<!-- altered -->")
             bad_payload = run_obs()
             bad_bind = bad_payload["units"][0]["requirement_binding"]
             self.assertFalse(bad_bind["ok"], bad_bind)
             self.assertEqual("mismatch", bad_bind["proof_level"])
         finally:
-            story_abs.write_bytes(orig_story)
+            req_abs.write_bytes(orig_req)
 
     def test_s26_followup_question_with_delivery_scope_keyword_preserves_host_decision(self) -> None:
         gate = "交付门通过，请选择后续目标：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进"
@@ -3130,12 +3187,13 @@ class S26ContractsOnlyTypedDeliveryTests(unittest.TestCase):
                 }],
             }, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
+            cu_req_s26 = prep_cu_req(root, req_file=story_rel, ux="")
             scope_proc = native_cli(root, "scripts/goal-mode-entry.ts", "--project-root", str(root),
                                     "--framework-root", str(root / "framework"), "--feature", CU,
                                     "--prepare-scope", "--completion-target", "request",
                                     "--requested-phases", "plan",
                                     "--requested-results", "contracts.yaml", "--requested-results", "use-cases.yaml",
-                                    "--requirement-file", story_rel)
+                                    "--requirement-file", cu_req_s26)
             self.assertEqual(0, scope_proc.returncode, scope_proc.stdout[-1200:] + scope_proc.stderr[-600:])
             kt = str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs")
             fr = subprocess.run(["node", kt, "--project-root", str(root), "--feature", CU, "--freeze-scope"],
@@ -3147,7 +3205,7 @@ class S26ContractsOnlyTypedDeliveryTests(unittest.TestCase):
             fp = fp_proc.stdout.strip()
 
             fid_init = native_cli(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root),
-                                  "--feature", CU, "--requirement-file", story_rel)
+                                  "--feature", CU, "--requirement-file", cu_req_s26)
             self.assertEqual(0, fid_init.returncode, fid_init.stdout + fid_init.stderr)
             rows = "".join(f"| {r} | 已核 {r.rsplit('/', 1)[-1]} | 承接首页余额刷新 |\n" for r in EXPLORED)
             (unit / "context").mkdir(exist_ok=True)

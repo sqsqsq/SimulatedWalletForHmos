@@ -1809,7 +1809,8 @@ def w01_non_story_invisible(root: Path, ctx: Ctx) -> Outcome:
     if result is None:
         return Outcome(False, "spec post_check 跑不起来")
     ok, message = result
-    has_flow = (root / "doc" / "features" / "REQ-DEMO" / "AR" / "story-src" / "story-flow.json").exists()
+    story_src = root / "doc" / "features" / "REQ-DEMO" / "AR" / "story-src"
+    has_flow = (story_src / "state.json").exists() or (story_src / "story-flow.json").exists()
     if has_flow:
         # 有流程契约 = 走了 /story：不是本条判的对象，按反例计
         return Outcome(False, "夹具走了 /story：本条只判不走 /story 的需求")

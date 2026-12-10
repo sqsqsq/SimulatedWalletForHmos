@@ -1,6 +1,6 @@
 # spec 阶段 · 扩展要求（写之前读这一页）
 
-> 写前入口（[story-knowledge](../../skills/story-knowledge/SKILL.md)）：进本 CU 写前，用当前 CU、`spec`、`audience=author` 取并打开知识任务（`node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action spec --audience author --out <工程内相对路径>`）。已冻结直接读正式包并记开始；未冻结先读预览，写真实接口或验收前按 Skill 完成投影准备与 `--freeze-scope`，重取并读毕正式包再写。缺必需依据交原生与任务所报责任方，`.usage-input.json` 只记 `{"agent": "<宿主>", "model": "<模型>"}`（不作已读或冻结证明）。
+> 写前入口（CU 短请求与阶段义务卡）：进本 CU 写前，从本阶段准备动作（`knowledge-task.mjs --project-root <根> --feature <FID> --action spec --prepare-cu-request` / `--write-obligations --out <cu>/context/cu-obligations-spec.md`）取 `<cu>/cu-requirement.md`（≤3000 B）及 `<cu>/context/cu-obligations-spec.md`（≤4096 B/块）；无冻结时先走原生 `goal-mode-entry.ts --prepare-scope`、任何 Spec 写入前运行 `fidelity-intent-init.ts --feature <FID> --requirement-file <短请求>`，再按需运行 `prepare-blueprint-design.ts --phase spec` 与唯一一次 `--freeze-scope`，重读正式绑定再写。缺必需依据交原生与所报责任方；原生直接入口由 `author.md` 指引直读当前请求与生效知识（`usage.py` 过渡登记仍按原 `.usage-input.json` + `--finalize` 执行，S06 随脚本一并切换）。
 > Facts 1.1 约束：`schema_version: "1.1"` 为字符串；当前范围持有者、身份字段（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`，两者互斥）与 `established_by` 直接读知识任务第 1 块原生归属（有前驱基线时保留并只记本阶段 delta）。
 
 ## 你在写什么
@@ -56,9 +56,8 @@ criteria:
 
 ## 跑哪条命令
 
-入口与冻结顺序按页首及 `story-knowledge` Skill。正式任务取毕后：
-`cd framework/harness && npx ts-node harness-runner.ts --phase spec --feature <Feature id>`。派审、采纳与报告回来之后的处置见
-[phase-closure.md](../../skills/story/reference/phase-closure.md)「闭环」。本单位有设计之外的新增工程事实要写时，取证与结论写法见
+入口与冻结顺序按页首及本 CU 短请求/义务卡。正式绑定就绪后：
+`cd framework/harness && npx ts-node harness-runner.ts --phase spec --feature <Feature id>`（需执行已签 verifier 时跑 `--execute-verifier --phase spec --feature <Feature id>`，随后 `harness-runner.ts --sync-closure --phase spec --feature <Feature id>` 收口并查同一 owner 的 `disposition`）。本单位有设计之外的新增工程事实要写时，取证与结论写法见
 [`evidence-rules.md`](../../skills/story/reference/evidence-rules.md)。
 
 ## 门禁会拦什么
@@ -66,4 +65,4 @@ criteria:
 - 本单位承接的适用条目没有验收条目承接；`knowledge_refs` 列的不是激活规约的条目，或不是本单位承接的适用条目；`knowledge_refs` 不是条目引用列表，或还写着旧的 `knowledge_rule` / `knowledge_decision_id`。
 - 设计里的知识判断本身有缺口（相关域漏判、知识输入已变、落点失效）：交设计负责方。
 - 按 `required_outputs` 交付 `spec.md` 时：没有「宿主扩展治理项」章；本单位承接适用规约或选中模式却缺对应小节；规约小节写到设计没判断过的编号；引用的验收编号在当前验收依据里没有。
-- verifier 报告里没有本阶段判据的结论，或 WARN、FAIL 没有指向这份报告的处置记录（通用验收结构、章节格式与阶段阻断归 Maison 原生检查）。
+- 同 subject 的 `maison-verifier-result:v1` 首报不可被换内容覆盖（C08）；通用验收结构、章节格式与阶段阻断归 Maison 原生 `check-receipt` 与 `--sync-closure` 核验。

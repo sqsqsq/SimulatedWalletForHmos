@@ -404,6 +404,7 @@ if (read.status === 'ok' && read.admitted) {
   let expectedStoryRel = null;
   let expectedStoryBuf = null;
   let expectedStorySha = null;
+  let registeredStorySha = null;
   if (storyInitiated) {
     const { relFeaturesDir } = native.module('config.ts');
     const { featureRelativePath } = native.module('scripts/utils/feature-identity.js');
@@ -419,10 +420,14 @@ if (read.status === 'ok' && read.admitted) {
         const stDoc = JSON.parse(fs.readFileSync(stateFile, 'utf-8').replace(/^\ufeff/, ''));
         if (stDoc?.schema === 1 && stDoc.story?.registered_at && stDoc.story?.story_sha256) {
           storyFlowRegistered = true;
+          registeredStorySha = String(stDoc.story.story_sha256).replace(/^sha256:/, '');
           const storyAbs = path.join(native.root, expectedStoryRel);
           if (fs.existsSync(storyAbs)) {
             expectedStoryBuf = fs.readFileSync(storyAbs);
             expectedStorySha = crypto.createHash('sha256').update(expectedStoryBuf).digest('hex');
+            if (registeredStorySha !== expectedStorySha) {
+              storyFlowIssue = `AR/story.md 当前字节摘要（${expectedStorySha}）与 state.story.story_sha256（${registeredStorySha}）不一致，需回 S4 重新登记`;
+            }
           }
         } else {
           storyFlowIssue = `Story 尚未登记成文（state.story 缺 registered_at 或 story_sha256），无法核对已登记 AR/story.md 绑定`;
@@ -431,7 +436,7 @@ if (read.status === 'ok' && read.admitted) {
         storyFlowIssue = `Story 状态文件 ${featuresRel}/${featureRel}/AR/story-src/state.json 无法解析，无法核对已登记 AR/story.md 绑定`;
       }
     }
-    if (!storyFlowRegistered && storyFlowIssue) {
+    if ((!storyFlowRegistered || storyFlowIssue) && storyFlowIssue) {
       out.problems.push(storyFlowIssue);
     } else if (storyFlowRegistered && !expectedStorySha) {
       out.problems.push(`已登记 Story 文件缺失或不可读（${expectedStoryRel}）`);
@@ -441,6 +446,44 @@ if (read.status === 'ok' && read.admitted) {
   const isSubmitOrPause = out.delivery_selection?.status === 'determined'
     && ['submit', 'pause'].includes(out.delivery_selection.option_id);
 
+  function inspectShortCuRequest(unit, relPath, reqBuf) {
+    const unitRel = String(unit.path).replace(/\\/g, '/').replace(/\/+$/, '');
+    const norm = String(relPath).replace(/\\/g, '/');
+    const escapedUnit = unitRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const isShortFile = norm === `${unitRel}/cu-requirement.md`
+      || new RegExp(`^${escapedUnit}/context/[0-9a-f]{64}/cu-requirement\\.md$`).test(norm);
+    if (!isShortFile) {
+      return [`CU 冻结 requirement 绑定路径（${norm}）不是当前 CU 短请求（${unitRel}/cu-requirement.md 或 ${unitRel}/context/<sha>/cu-requirement.md）`];
+    }
+    const problems = [];
+    if (reqBuf.byteLength > 3000) problems.push(`CU 短请求 ${norm} 字节数 ${reqBuf.byteLength} 超出 3000 B 上限`);
+    const txt = reqBuf.toString('utf8');
+    if (out.blueprint?.revision != null && !txt.includes(`blueprint_revision: ${out.blueprint.revision}`)) {
+      problems.push(`CU 短请求 ${norm} 未绑定当前蓝图 revision ${out.blueprint.revision}`);
+    }
+    if (out.blueprint?.sha256 && !txt.includes(`blueprint_sha256: ${out.blueprint.sha256}`)) {
+      problems.push(`CU 短请求 ${norm} 未绑定当前蓝图 sha256 ${out.blueprint.sha256}`);
+    }
+    if (storyInitiated) {
+      if (!txt.includes('story_binding: registered')) problems.push(`CU 短请求 ${norm} 缺少 story_binding: registered`);
+      if (expectedStoryRel && !txt.includes(`story_path: ${expectedStoryRel}`)) problems.push(`CU 短请求 ${norm} 未绑定 ${expectedStoryRel}`);
+      if (expectedStorySha && !txt.includes(`story_sha256: sha256:${expectedStorySha}`)) {
+        problems.push(`CU 短请求 ${norm} 的 story_sha256 与当前已登记 ${expectedStoryRel}（sha256:${expectedStorySha}）不一致`);
+      }
+    } else {
+      if (!txt.includes('story_binding: none')) problems.push(`无 Story CU 短请求 ${norm} 须显式声明 story_binding: none`);
+      if (/^\s*-\s*story_sha256\s*:/m.test(txt)) problems.push(`无 Story CU 短请求 ${norm} 不得伪造 story_sha256`);
+    }
+    const uxMatches = [...txt.matchAll(/^\s*path:\s*([^\r\n]+\.(?:png|jpe?g|webp|gif))\s*$/gim)];
+    for (const m of uxMatches) {
+      const uxRel = m[1].trim().replace(/^['"]|['"]$/g, '');
+      if (!fs.existsSync(path.resolve(native.root, uxRel))) {
+        problems.push(`CU 短请求 ${norm} 声明的 UX 原型路径盘上不存在：${uxRel}`);
+      }
+    }
+    return problems;
+  }
+
   function verifyUnitRequirementBinding(unit, source, record, events) {
     const reqIssues = [];
     let boundPaths = [];
@@ -448,10 +491,12 @@ if (read.status === 'ok' && read.admitted) {
     let proofLevel = null;
     let runReqSha = null;
     let expectedReqContentSha = null;
-    if (!storyFlowRegistered) {
+    if (storyInitiated && !storyFlowRegistered) {
       reqIssues.push(storyFlowIssue || 'Story 尚未登记成文，无法核对已登记 AR/story.md 绑定');
-    } else if (!expectedStorySha || !expectedStoryBuf) {
+    } else if (storyInitiated && (!expectedStorySha || !expectedStoryBuf)) {
       reqIssues.push(`已登记 Story 文件缺失或不可读（${expectedStoryRel}）`);
+    } else if (storyInitiated && storyFlowIssue) {
+      reqIssues.push(storyFlowIssue);
     } else if (source?.source === 'feature' || !source) {
       try {
         const { featureRequirementBinding, featureScopeCandidateFingerprint } = native.module('scripts/utils/feature-track.ts');
@@ -462,16 +507,35 @@ if (read.status === 'ok' && read.admitted) {
           const deps = Array.isArray(binding.dependencies) ? binding.dependencies : [];
           boundPaths = deps.map(d => path.relative(native.root, path.resolve(native.root, d.path)).replace(/\\/g, '/'));
           boundSha256s = deps.map(d => d.sha256 ?? null);
-          if (!boundPaths.length || boundPaths.some(p => p !== expectedStoryRel)) {
-            reqIssues.push(`CU 冻结 requirement 绑定路径（${boundPaths.join(', ') || '空'}）与已登记 Story（${expectedStoryRel}）不一致`);
-          } else if (!deps.every(d => d.exists && d.sha256 === expectedStorySha)) {
-            reqIssues.push(`CU 冻结 requirement 绑定摘要与磁盘 ${expectedStoryRel} 真实字节不一致`);
+          if (!deps.length) {
+            reqIssues.push('CU 冻结 requirement 绑定为空');
           } else {
-            proofLevel = 'exact_bytes';
+            let allShortOk = true;
+            for (const d of deps) {
+              const rel = path.relative(native.root, path.resolve(native.root, d.path)).replace(/\\/g, '/');
+              const abs = path.resolve(native.root, d.path);
+              if (!d.exists || !fs.existsSync(abs)) {
+                reqIssues.push(`CU 冻结 requirement 文件缺失：${rel}`);
+                allShortOk = false;
+                continue;
+              }
+              const buf = fs.readFileSync(abs);
+              const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+              if (d.sha256 !== actualSha) {
+                reqIssues.push(`CU 冻结 requirement 绑定摘要与磁盘 ${rel} 真实字节不一致`);
+                allShortOk = false;
+              }
+              const shortErrs = inspectShortCuRequest(unit, rel, buf);
+              if (shortErrs.length) {
+                reqIssues.push(...shortErrs);
+                allShortOk = false;
+              }
+            }
+            if (allShortOk) proofLevel = 'exact_bytes';
           }
           if (Array.isArray(binding.source_refs) && binding.source_refs.length
-              && binding.source_refs.some(r => String(r).replace(/\\/g, '/') !== expectedStoryRel)) {
-            reqIssues.push(`CU requirement source_refs（${binding.source_refs.join(', ')}）与 ${expectedStoryRel} 不一致`);
+              && binding.source_refs.some(r => !boundPaths.includes(String(r).replace(/\\/g, '/')))) {
+            reqIssues.push(`CU requirement source_refs（${binding.source_refs.join(', ')}）与冻结短请求绑定（${boundPaths.join(', ')}）不一致`);
           }
         }
       } catch (e) {
@@ -497,29 +561,38 @@ if (read.status === 'ok' && read.admitted) {
         }
         boundPaths = Array.isArray(manifest.requirement_source_files)
           ? manifest.requirement_source_files.map(s => String(s).replace(/\\/g, '/')) : [];
-        if (!boundPaths.length || boundPaths.some(p => p !== expectedStoryRel)) {
-          reqIssues.push(`CU 所属 run（${source.run_id}）requirement_source_files（${boundPaths.join(', ') || '空'}）与已登记 Story（${expectedStoryRel}）不一致`);
+        if (boundPaths.length !== 1) {
+          reqIssues.push(`CU 所属 run（${source.run_id}）requirement_source_files 应指向唯一 CU 短请求（当前：${boundPaths.join(', ') || '空'}）`);
         } else if (typeof manifest.requirement !== 'string') {
           proofLevel = 'mismatch';
           reqIssues.push(`CU 所属 run（${source.run_id}）缺少 requirement 文本`);
         } else {
-          const manifestReqBuf = Buffer.from(manifest.requirement, 'utf-8');
-          const manifestReqSha = crypto.createHash('sha256').update(manifestReqBuf).digest('hex');
-          boundSha256s = [manifestReqSha];
-          runReqSha = computeRunRequirementSha(native.root, unit.feature_id, source.run_id);
-          const expectedRawText = expectedStoryBuf.toString('utf-8');
-          expectedReqContentSha = computeRequirementShaFromText(native.root, unit.feature_id, expectedRawText);
-          if (manifestReqBuf.equals(expectedStoryBuf) && manifestReqSha === expectedStorySha
-              && runReqSha && runReqSha === expectedReqContentSha) {
-            proofLevel = 'exact_bytes';
-          } else if (manifest.requirement.replace(/^\ufeff/, '').trim() === expectedRawText.replace(/^\ufeff/, '').trim()) {
-            proofLevel = 'normalized_text_only';
-            reqIssues.push(
-              `CU 所属 run（${source.run_id}）冻结 requirement 仅在归一化文本层一致（存在首尾空白或 BOM 差异，可证层次：normalized_text_only），与磁盘 ${expectedStoryRel} 物理字节不相等（${manifestReqSha} vs ${expectedStorySha}），严格拒收`,
-            );
+          const boundAbs = path.resolve(native.root, boundPaths[0]);
+          if (!fs.existsSync(boundAbs)) {
+            reqIssues.push(`CU 所属 run（${source.run_id}）绑定的短请求文件不存在：${boundPaths[0]}`);
           } else {
-            proofLevel = 'mismatch';
-            reqIssues.push(`CU 所属 run（${source.run_id}）冻结 requirement 原字节或血缘摘要与磁盘 ${expectedStoryRel} 不一致`);
+            const diskBuf = fs.readFileSync(boundAbs);
+            const diskSha = crypto.createHash('sha256').update(diskBuf).digest('hex');
+            const manifestReqBuf = Buffer.from(manifest.requirement, 'utf-8');
+            const manifestReqSha = crypto.createHash('sha256').update(manifestReqBuf).digest('hex');
+            boundSha256s = [manifestReqSha];
+            runReqSha = computeRunRequirementSha(native.root, unit.feature_id, source.run_id);
+            expectedReqContentSha = computeRequirementShaFromText(native.root, unit.feature_id, diskBuf.toString('utf-8'));
+            const shortErrs = inspectShortCuRequest(unit, boundPaths[0], diskBuf);
+            reqIssues.push(...shortErrs);
+            if (!shortErrs.length && manifestReqBuf.equals(diskBuf) && manifestReqSha === diskSha
+                && runReqSha && runReqSha === expectedReqContentSha) {
+              proofLevel = 'exact_bytes';
+            } else if (!shortErrs.length
+                && manifest.requirement.replace(/^\ufeff/, '').trim() === diskBuf.toString('utf-8').replace(/^\ufeff/, '').trim()) {
+              proofLevel = 'normalized_text_only';
+              reqIssues.push(
+                `CU 所属 run（${source.run_id}）冻结 requirement 仅在归一化文本层一致（存在首尾空白或 BOM 差异，可证层次：normalized_text_only），与磁盘短请求 ${boundPaths[0]} 物理字节不相等（${manifestReqSha} vs ${diskSha}），严格拒收`,
+              );
+            } else if (!shortErrs.length) {
+              proofLevel = 'mismatch';
+              reqIssues.push(`CU 所属 run（${source.run_id}）冻结 requirement 原字节或血缘摘要与磁盘短请求 ${boundPaths[0]} 不一致`);
+            }
           }
         }
       } catch (e) {
@@ -528,7 +601,7 @@ if (read.status === 'ok' && read.admitted) {
     }
     return {
       ok: reqIssues.length === 0,
-      expected_path: expectedStoryRel,
+      expected_path: storyInitiated ? expectedStoryRel : `${unit.path}/cu-requirement.md`,
       expected_sha256: expectedStorySha,
       bound_paths: boundPaths,
       ...(boundSha256s.length ? { bound_sha256s: boundSha256s } : {}),

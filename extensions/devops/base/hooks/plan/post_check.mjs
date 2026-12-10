@@ -15,7 +15,7 @@
  *
  * 契约：stdin JSON ctx → stdout JSON result。
  */
-import { guard, gate } from '../shared/gate.mjs';
+import { c08ReportProblems, guard, gate } from '../shared/gate.mjs';
 import { activeKnowledge } from '../shared/knowledge.mjs';
 import { activation, entryOf, featureKnowledge, knowledgeAcceptanceProblems, knowledgeSource, rolesOf, unitDuties } from '../shared/knowledge-application.mjs';
 import { hostChapterProblems, stageNarrative } from '../shared/host-chapter.mjs';
@@ -23,7 +23,6 @@ import { obligationsFromContracts, misplacedMust, patternRolesFromContracts, uni
   from '../shared/obligations.mjs';
 import { designStatPoints, planStatRows, planStatTableIssues, pointKey } from '../shared/stat-points.mjs';
 import { entityId, phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
-import { reportProblems } from '../shared/verifier-report.mjs';
 
 /**
  * 埋点逐点落实：蓝图落在本单位的每个统计点在 plan.md 的逐点表里有行，每行的责任方法是契约声明的方法。
@@ -218,8 +217,8 @@ export default guard('plan', async (ctx) => {
     }
   }
 
-  // ---- 本阶段审查报告：overlay 判据行、C08 同 subject 首报保护、局部明细与 WARN/FAIL 处置 ----
-  groups.push({ name: '审查报告', problems: reportProblems(ctx.projectRoot, ctx.feature, 'plan'), skipped: [] });
+  // ---- 本阶段审查报告（C08）：同 subject 首报保护 ----
+  groups.push({ name: '审查报告（C08）', problems: c08ReportProblems(ctx.projectRoot, ctx.feature, 'plan'), skipped: [] });
 
   return gate(ctx, { groups });
 });

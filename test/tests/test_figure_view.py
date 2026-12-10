@@ -500,14 +500,44 @@ class TheFormalFormIsMermaid(FigureViewCase):
                 step, action = routing.next_step(self.fr, c)
                 self.assertEqual(want, step, "未点名的本地未完图审不应阻断正常路由")
                 self.assertIn(fid, action, "阅读提示没说是哪张图")
-        driver = ("const m = await import(process.argv[1]);"
-                  "process.stdout.write(m.deliveryNextSteps({ featureRoot: process.argv[2], flowPath: process.argv[3],"
-                  " args: { feature: process.argv[4] } }));")
-        said = subprocess.run(["node", "--input-type=module", "-e", driver, (CORE / "story" / "delivery.mjs").as_uri(),
-                               str(self.fr), str(self.fr / "AR" / "story-src" / "story-flow.json"), FEATURE],
+        nd_root = Path(self._tmp.name) / "nd_check"
+        nd_fr = nd_root / "doc" / "features" / FEATURE
+        (nd_fr / "AR" / "story-src").mkdir(parents=True, exist_ok=True)
+        (nd_fr / "blueprint").mkdir(parents=True, exist_ok=True)
+        (nd_fr / "AR" / "story.md").write_bytes(self.story.read_bytes())
+        (nd_fr / "blueprint" / "component-blueprint.yaml").write_text("component_id: WalletMain\nrevision: 1\n", encoding="utf-8")
+        (nd_fr / "blueprint" / "component-blueprint.review.md").write_text("# proj\n", encoding="utf-8")
+        (nd_fr / "AR" / "story-src" / "materials.json").write_text(
+            json.dumps({"schema": 1, "digest": "d1", "items": [{"id": "m1", "kind": "requirement", "version": 1, "sha256": "s1"}]}),
+            encoding="utf-8",
+        )
+        driver = (
+            "import * as fs from 'node:fs'; import * as path from 'node:path';"
+            "const m = await import(process.argv[1]);"
+            "const [, root, feat] = process.argv.slice(1);"
+            "const fr = path.join(root, 'doc', 'features', feat);"
+            "const mat = JSON.parse(fs.readFileSync(path.join(fr, 'AR/story-src/materials.json'), 'utf8'));"
+            "const basis = m.computeMaterialBasisFromDoc(mat);"
+            "const bpSha = 'sha256:' + m.sha256Hex(fs.readFileSync(path.join(fr, 'blueprint/component-blueprint.yaml')));"
+            "const projSha = m.sha256Hex(fs.readFileSync(path.join(fr, 'blueprint/component-blueprint.review.md')));"
+            "fs.writeFileSync(path.join(fr, 'AR/story-src/state.json'), JSON.stringify({"
+            "schema: 1, feature: feat, gate: { id: 'Q1', basis, decision: 'confirm_scope' },"
+            "answers: [{ id: 'Q1', basis, choice: 'confirm_scope' }],"
+            "blueprint: { artifact_sha256: bpSha, projection_sha256: projSha, admission: { status: 'pass' } }"
+            "}));"
+            "const beforeSvg = m.readStatus(root, feat);"
+            "fs.mkdirSync(path.join(fr, 'AR/figures'), { recursive: true });"
+            "fs.copyFileSync(process.argv[4], path.join(fr, 'AR/figures', path.basename(process.argv[4])));"
+            "const afterSvg = m.readStatus(root, feat);"
+            "process.stdout.write(JSON.stringify({ beforeSvg, afterSvg }));"
+        )
+        said = subprocess.run(["node", "--input-type=module", "-e", driver, (CORE / "next-driver.mjs").as_uri(),
+                               str(nd_root), FEATURE, str(self.fr / "AR" / "figures" / f"{fid}.svg")],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
         self.assertEqual(0, said.returncode, said.stderr)
-        self.assertIn(fid, said.stdout, f"交付门后的下一步少了图标识：{said.stderr}")
+        nd_out = json.loads(said.stdout)
+        self.assertEqual(("S4", "review --prepare"), (nd_out["beforeSvg"]["stage"], nd_out["beforeSvg"]["next"]))
+        self.assertEqual(("S4", f"review --prepare --figure {fid}"), (nd_out["afterSvg"]["stage"], nd_out["afterSvg"]["next"]))
         # 点名 figure_pending 时 registration_step 路由到单图制作与复核
         self.enterContext(mock.patch.object(routing, "design_gate", return_value=None))
         self.enterContext(mock.patch.object(routing, "registration_drift", return_value=[]))

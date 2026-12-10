@@ -12,12 +12,11 @@
  *
  * 契约：stdin JSON ctx → stdout JSON result。
  */
-import { guard, gate } from '../shared/gate.mjs';
+import { c08ReportProblems, guard, gate } from '../shared/gate.mjs';
 import { activeKnowledge } from '../shared/knowledge.mjs';
 import { activation, featureKnowledge, knowledgeAcceptanceProblems, unitDuties } from '../shared/knowledge-application.mjs';
 import { hostChapterProblems, stageNarrative } from '../shared/host-chapter.mjs';
 import { phaseArtifacts } from '../shared/contracts.mjs';
-import { reportProblems } from '../shared/verifier-report.mjs';
 
 export default guard('spec', async (ctx) => {
   const design = { name: '设计里的知识判断', problems: [], skipped: [] };
@@ -64,6 +63,6 @@ export default guard('spec', async (ctx) => {
     if (judged && !acceptance) host.skipped.push({ what: '扩展章引用的验收编号', why: inputs.why });
   }
 
-  groups.push({ name: '审查报告', problems: reportProblems(ctx.projectRoot, ctx.feature, 'spec'), skipped: [] });
+  groups.push({ name: '审查报告（C08）', problems: c08ReportProblems(ctx.projectRoot, ctx.feature, 'spec'), skipped: [] });
   return gate(ctx, { groups });
 });

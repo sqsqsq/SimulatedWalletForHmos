@@ -16,10 +16,10 @@ import {
   canonicalStoryBytes, chapterImageProblems, imageProblems, strayReadingLinks,
 } from './figures.mjs';
 import {
-  activeKnowledgeEntries, CommandFailure, fail, ledgerDigestProblems, readJson,
+  activeKnowledgeEntries, CommandFailure, fail, isSystemRequirement, ledgerDigestProblems, readJson,
   requireLedgers, shellArg, strayFileProblems,
 } from './story/context.mjs';
-import { deliveryNextSteps, deliveryProblems } from './story/delivery.mjs';
+import { reviewResult } from './story/independent-review.mjs';
 import {
   adoptedUpstreamTexts, materialListProblems, redactMaterialLinks, relFromFeature, sourceProblems,
 } from './story/sources.mjs';
@@ -434,9 +434,16 @@ export async function cmdCheck(ctx, { registering = Boolean(ctx.args.registering
         problems.push('尚未登记当前正式 Story（AR/story-src/state.json 缺有效 story 登记）');
       }
     } else {
-      const delivery = await deliveryProblems(ctx);
+      const flow = readJson(ctx.flowPath, null);
+      const rev = flow?.status === 'story_written' ? reviewResult(ctx) : null;
+      const src = flow?.status === 'story_written' ? designSource(ctx) : null;
+      const drift = src ? (src.problems.length ? src.problems : basisDriftProblems(ctx)) : [];
+      const probs = flow?.status !== 'story_written' ? ['还没登记成文——先完成成文登记']
+        : drift.length ? drift
+        : ['pass', 'warn', 'unreviewed'].includes(rev?.result) ? (flow.review_material_key && rev.material_key && rev.material_key !== flow.review_material_key ? ['审查材料键与已登记键不一致，请重新复核登记'] : [])
+        : [`独立审查结果 ${rev?.result ?? 'unknown'}：${rev?.detail ?? ''}`];
       marks.push({ from: problems.length, label: '⑭ 交付门' });
-      problems.push(...delivery.problems); notes.push(...delivery.notes);
+      problems.push(...probs);
     }
   }
   if (ctx.args.json) {
@@ -458,5 +465,12 @@ export async function cmdCheck(ctx, { registering = Boolean(ctx.args.registering
     throw new CommandFailure('check 未通过');
   }
   process.stdout.write(`[story check] 通过：${chapters} 章\n`);
-  if (ctx.args.deliver) process.stdout.write(deliveryNextSteps(ctx));
+  if (ctx.args.deliver) {
+    const canon = canonicalStoryBytes(ctx.featureRoot);
+    const svgActive = Boolean(canon && !canon.problems.length && canon.bytes && !fs.readFileSync(ctx.storyPath).equals(canon.bytes));
+    const remote = readJson(ctx.flowPath, null) !== null && isSystemRequirement(ctx.args.feature);
+    process.stdout.write(svgActive
+      ? `\n[story-build check] SVG 阅读视图激活：先 \`story-build view --mode mermaid\` 再跑 \`--deliver\` 制备短 CU 请求（${remote ? '系统' : '本地'}需求）。\n`
+      : `\n[story-build check] 交付门通过（${remote ? '系统' : '本地'}需求）；按 CU 制备 \`cu-requirement.md\` 后走 \`goal-mode-entry.ts --prepare-scope --requirement-file <cu>/cu-requirement.md\`。\n`);
+  }
 }

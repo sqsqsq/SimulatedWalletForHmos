@@ -15,7 +15,6 @@ import {
 import { canonicalStoryBytes, diagramsOf, diagramTopic, formalFigures, imagesIn, readablePaths }
   from '../../skills/story/scripts/core/figures.mjs';
 import { originRows, sourceStatus, upstreamDocs } from '../../skills/story/scripts/core/story/sources.mjs';
-import { carryTargets, useEffectiveChapters } from '../../skills/story/scripts/core/story/writing-plan.mjs';
 import { reviewObject } from '../../skills/story/scripts/core/story/review-object.mjs';
 import { reportFormat } from '../../skills/story/scripts/core/story/review-report-contract.mjs';
 import { knowledgeJudgmentLines } from '../../skills/story/scripts/core/materials.mjs';
@@ -114,8 +113,8 @@ function meetingTopicRows(src) {
   return out;
 }
 
-function diagramPairRows(planCtx, plan, story) {
-  const out = [], targets = plan ? carryTargets(plan, story) : [];
+function diagramPairRows(planCtx) {
+  const out = [], targets = [];
   for (const [label, text] of upstreamDocs(planCtx)) {
     for (const d of diagramsOf(text)) {
       const tag = `${label} ${d.id}`;
@@ -171,7 +170,7 @@ export function readerReviewTask(projectRoot, feature, object = null) {
   const story = (canonicalStoryBytes(root).text ?? readOrNull(storyPath) ?? '').replace(/^\uFEFF/, '');
   const planText = readOrNull(path.join(src, 'story-template.md'));
   const planCtx = { contract, projectRoot, args: { feature }, featureRoot: root, srcDir: src, storyPath, templatePath: path.join(src, 'story-template.md') };
-  const plan = contract ? useEffectiveChapters(planCtx) : null;
+  const plan = null;
   const rows = [
     `## Story 独立人读审查（判据 ${checks.map(([id]) => id).join('、')}）`, '',
     ...checks.flatMap(([id, c]) => [`### 判据 ${id}（${c.severity ?? 'BLOCKER'}）`, '', String(c.description).trim(), '', `### 怎么审、结论写什么（${id}）`, '', String(c.ai_prompt_hint ?? '').trim(), '']),
