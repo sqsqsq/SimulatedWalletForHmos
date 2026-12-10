@@ -16,6 +16,7 @@ import {
 } from './next-driver.mjs';
 import { checkStoryReview, computeReviewIdentity, isRegistrationCurrent } from './review.mjs';
 import { readJsonStrict, nowIso, posix } from './gates.mjs';
+import { scanInbox } from './materials.mjs';
 import { dropUpdateStart, recordUsage, updateStart, UsageError } from './usage.mjs';
 
 export class UpdateError extends Error {}
@@ -62,11 +63,6 @@ function classifyFile(rel, sets) {
   return 'protected';
 }
 
-const isReadingEvidence = rel => {
-  const parts = rel.split('/');
-  return parts.length > 4 && parts[0] === 'AR' && parts[1] === 'story-src' && parts[2] === 'figures' && parts[3].endsWith('.reading');
-};
-
 function scanOwned(featureRoot) {
   const sets = loadContractUpdateFiles(), out = {};
   const walk = dir => {
@@ -75,7 +71,7 @@ function scanOwned(featureRoot) {
       if (e.isSymbolicLink()) continue;
       if (e.isDirectory()) { walk(full); continue; }
       const rel = posix(path.relative(featureRoot, full));
-      if (!isReadingEvidence(rel) && ['editable', 'regenerate'].includes(classifyFile(rel, sets))) out[rel] = fileSha(full);
+      if (['editable', 'regenerate'].includes(classifyFile(rel, sets))) out[rel] = fileSha(full);
     }
   };
   if (fs.existsSync(featureRoot)) walk(featureRoot);
@@ -136,16 +132,10 @@ function listPendingInbox(paths) {
     if (it.kind !== 'answer' && it.source?.inbox_path) known.set(it.source.inbox_path, it.source.sha256);
   }
   const pending = [];
-  const walk = dir => {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const full = path.join(dir, e.name), rel = posix(path.relative(paths.inboxDir, full));
-      if (rel === 'review' || rel.startsWith('review/')) continue;
-      if (e.isDirectory()) { walk(full); continue; }
-      if (e.name === '.classify.json' || e.name === 'README.md' || e.name === '.receipt.json') continue;
-      if (!known.has(rel) || known.get(rel) !== fileSha(full)) pending.push(rel);
-    }
-  };
-  if (fs.existsSync(paths.inboxDir)) walk(paths.inboxDir);
+  for (const full of scanInbox(paths.inboxDir).sources) {
+    const rel = posix(path.relative(paths.inboxDir, full));
+    if (!known.has(rel) || known.get(rel) !== fileSha(full)) pending.push(rel);
+  }
   return { mat, pending };
 }
 
@@ -309,7 +299,7 @@ function collectReviewInputs(paths) {
 const revIdKey = e => JSON.stringify(e.system_item ? ['s', e.system_item, e.sha256 ?? e.status, e.review_credential ?? ''] : e.path ? ['l', e.path, e.sha256 ?? ''] : ['b', e.batch, e.status]);
 const labelReview = rows => rows.map(e => ({ ...e, state: ({ fetched: '已取得', same: '已取得', failed: '失败', absent: '系统上没有', missing: '缺原件', unreadable: '摘要或身份不符', local: '未读' })[e.status] ?? '未读' }));
 
-function resolveBaseFile(paths, st, item, wantSha, wantPath, srcNote, incomingPath = null) {
+function resolveBaseFile(paths, st, item, wantSha, wantPath, srcNote, incomingPath = null, { allowPublishedAnswer = false } = {}) {
   const rawSha = normSha64(wantSha), normWant = String(wantPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   const normIncoming = String(incomingPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   const isDisallowed = rel => !rel || Object.values(PUBLISHED_LOCAL).includes(rel) || (normIncoming && rel === normIncoming) || rel.startsWith('inbox/') || rel.startsWith('.backups/local/');
@@ -336,10 +326,6 @@ function resolveBaseFile(paths, st, item, wantSha, wantPath, srcNote, incomingPa
       if (fs.existsSync(f)) cand.push([f, `已收口更新轮次（${r.id}/after/${pubLocal}）`, null]);
     }
   }
-  if (normWant && normWant.startsWith('.backups/published/')) {
-    const abs = path.join(fr, ...normWant.split('/'));
-    if (abs.startsWith(fr + path.sep) && fs.existsSync(abs)) cand.push([abs, srcNote || normWant, rawSha || fileSha(abs)]);
-  }
   for (const [abs, why, regSha] of cand) {
     if (!abs.startsWith(fr + path.sep) || !fs.existsSync(abs)) continue;
     const rel = posix(path.relative(fr, abs));
@@ -347,6 +333,16 @@ function resolveBaseFile(paths, st, item, wantSha, wantPath, srcNote, incomingPa
     const s = fileSha(abs);
     if (!s || (regSha && s !== regSha) || (rawSha && s !== rawSha)) continue;
     return [abs, s, srcNote || why];
+  }
+  if (allowPublishedAnswer && rawSha && normWant && normWant.startsWith('.backups/published/')) {
+    const abs = path.resolve(fr, ...normWant.split('/'));
+    const rel = posix(path.relative(fr, abs));
+    if (abs.startsWith(fr + path.sep) && fs.existsSync(abs) && !isDisallowed(rel)) {
+      const s = fileSha(abs);
+      const inAbs = normIncoming ? path.resolve(fr, ...normIncoming.split('/')) : null;
+      const inSha = inAbs && fs.existsSync(inAbs) ? fileSha(inAbs) : null;
+      if (s && s === rawSha && (!inSha || s !== inSha)) return [abs, s, srcNote || '开轮后人答补证（已核 SHA 与目标差异）'];
+    }
   }
   return null;
 }
@@ -484,7 +480,7 @@ function refreshUnresolvedBases(paths, st, rDir, rec) {
       const src = `开轮后人答补证（${a.ask_id || 'update'}/${a.item_id || 'reply'}）`;
       for (const [ws, wp] of claims) {
         rawClaims.add(`${ws}|${wp}`);
-        const hit = resolveBaseFile(paths, st, item, ws, wp, src);
+        const hit = resolveBaseFile(paths, st, item, ws, wp, src, inp, { allowPublishedAnswer: true });
         if (hit) hits.push(hit);
       }
     }

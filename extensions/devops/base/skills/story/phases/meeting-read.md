@@ -37,11 +37,11 @@
 写完用下面的命令校验并生成阅读件 `evidence.md`（按差异保留没改的行并附对应依据）：
 
 ```
-node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs status --feature <AR> --json
+node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR> --meeting-corrections --json
 ```
 
 它按差异生成 `evidence.md`：行号与 `raw.md` 一一对应，没改的行逐字保留。行号错、原文对不上、
-重复行、缺依据会一次全部报出来，改 `corrections.json` 再跑。
+重复行、缺依据会一次全部报出来且保留原 `evidence.md` 不被覆写；改好 `corrections.json` 后重跑。可用只读 `story-cli status --feature <AR> --json` 核阶段状态。
 
 ## 三、会议判断：`AR/story-src/meeting-notes.json`
 

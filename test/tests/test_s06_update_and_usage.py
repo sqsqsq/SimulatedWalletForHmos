@@ -705,6 +705,82 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         fin2 = json.loads(subprocess.run(["node", str(USAGE), "--project-root", str(repo), "--feature", "AR55", "--finalize", "--phase", "spec"], check=True, env=ef900, capture_output=True, text=True).stdout)
         self.assertEqual(120, fin2["recorded"]["spent"])
 
+    def test_r2_unregistered_published_copy_rejected_q4a_gitkeep_and_q4b_rejected_prepare_zero_usage(self) -> None:
+        """S07 R2 + 整版评审 Q4a/Q4b：
+        1) .backups/published/ 下未正式登记的 H 副本不得自证为共同底稿 B（保留 unresolved 与 L/H）；
+        2) inbox/.gitkeep 不在 update --inputs 中报 pending；
+        3) 被拒的 update --action prepare / inputs 前后对 doc/usage.json 零写入 starts，成功开轮才写真实起点。"""
+        fid = "AR96009"
+        feat = self._register_baseline_story(fid, system=True)
+        # Q4b: prepare BEFORE fetch rejects (exit=1) and MUST write zero starts in .usage-state.json / doc/usage.json
+        u_path = self.root / "doc" / "usage.json"
+        u_state_path = self.root / "doc" / "features" / ".usage-state.json"
+
+        def _update_starts() -> dict[str, str]:
+            if not u_state_path.exists():
+                return {}
+            st = json.loads(u_state_path.read_text(encoding="utf-8"))
+            return {
+                k: v["starts"]["story update"]
+                for k, v in st.items()
+                if isinstance(v, dict) and k.startswith(f"{fid}-") and "story update" in (v.get("starts") or {})
+            }
+
+        before_u = json.loads(u_path.read_text(encoding="utf-8")) if u_path.exists() else {}
+        before_starts = _update_starts()
+        e_0901 = {**self.env, "USAGE_NOW_ISO": "2026-11-01T09:01:00Z"}
+        c_rej, r_rej, _ = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=e_0901)
+        self.assertEqual(1, c_rej, r_rej)
+        after_rej_u = json.loads(u_path.read_text(encoding="utf-8")) if u_path.exists() else {}
+        self.assertEqual(before_u, after_rej_u)
+        self.assertEqual(before_starts, _update_starts())
+
+        # Q4a: inbox/.gitkeep ignored by import AND by update --action inputs
+        (feat / "inbox" / ".gitkeep").write_text("", encoding="utf-8")
+        # Fetch review H without prior archive/publish registration -> no official B exists; plant unregistered copy in .backups/published/
+        rev_dir = feat / "inbox" / "review" / "fetch-unreg"
+        rev_dir.mkdir(parents=True, exist_ok=True)
+        h_bytes = "# 远端独立改稿 H（无正式登记底稿）\n".encode("utf-8")
+        h_sha = _sha(h_bytes)
+        (rev_dir / "AR-design.md").write_bytes(h_bytes)
+        fake_pub = feat / ".backups" / "published" / "local-copy-of-H.md"
+        fake_pub.parent.mkdir(parents=True, exist_ok=True)
+        fake_pub.write_bytes(h_bytes)
+        (rev_dir / ".receipt.json").write_text(json.dumps({
+            "items": [{
+                "name": "AR-design.md", "saved": "inbox/review/fetch-unreg/AR-design.md",
+                "sha256": h_sha, "base_sha256": h_sha,
+                "base_path": ".backups/published/local-copy-of-H.md",
+                "base_source": "unregistered local copy of H",
+            }],
+        }, ensure_ascii=False), encoding="utf-8")
+        (feat / "AR" / "story-src" / "fetched.json").write_text(json.dumps({
+            "mode": "fetch", "reqNo": fid, "parentNo": f"SR-{fid}", "rrNo": f"RR-{fid}",
+            "fetchedAt": (datetime.now(timezone.utc) + timedelta(seconds=10)).isoformat().replace("+00:00", "Z"),
+            "delivery_return": True,
+            "review_out": "inbox/review/fetch-unreg",
+        }, ensure_ascii=False), encoding="utf-8")
+
+        e_0905 = {**self.env, "USAGE_NOW_ISO": "2026-11-01T09:05:00Z"}
+        # Q4b second check: prepare BEFORE inputs (without confirmation) also rejects cleanly with zero usage start
+        c_rej2, _, _ = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=e_0901)
+        self.assertEqual(1, c_rej2)
+        after_rej2_u = json.loads(u_path.read_text(encoding="utf-8")) if u_path.exists() else {}
+        self.assertEqual(before_u, after_rej2_u)
+        self.assertEqual(before_starts, _update_starts())
+
+        # Now legitimate inputs succeeds -> Q4a: pending is [] despite .gitkeep; Q4b: start timestamp recorded as 09:05:00Z (not 09:01:00Z)
+        r_in = self._confirm_update_inputs(fid, env=e_0905)
+        self.assertEqual([], r_in["pending"], r_in)
+        starts_after_in = _update_starts()
+        self.assertEqual(["2026-11-01T09:05:00.000Z"], list(starts_after_in.values()), starts_after_in)
+
+        c_pr, prep, raw_pr = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=e_0905)
+        self.assertEqual((0, True), (c_pr, prep.get("ok")), raw_pr)
+        b_entry = next(b for b in prep["comparison_bases"] if b["system_item"] == "AR-design.md")
+        self.assertEqual(("unresolved", None), (b_entry["status"], b_entry["base_sha256"]), b_entry)
+        self.assertIn("保留 L 与 H 原件", b_entry["provenance"])
+
 
 if __name__ == "__main__":
     unittest.main()

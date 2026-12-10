@@ -88,7 +88,7 @@ function relinkMd(text, mover) {
 const reroot = (txt, fromD, toD) => relinkMd(txt, p => path.posix.relative(toD, path.posix.normalize(path.posix.join(fromD, p))));
 const demote = (md, shift) => md.split(/\r?\n/).map(l => { const m = /^(#{1,6})(\s)/.exec(l); return m ? `${'#'.repeat(Math.min(m[1].length + shift, 6))}${l.slice(m[1].length)}` : l; }).join('\n');
 
-function scanInbox(inbox) {
+export function scanInbox(inbox) {
   if (!fs.existsSync(inbox)) return { sources: [], receipts: {}, classify: {} };
   const receipts = {};
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((e) => {
@@ -106,7 +106,7 @@ function scanInbox(inbox) {
       }
       return [];
     }
-    return (!e.name.startsWith('.') && e.name.toLowerCase() !== 'readme.md') ? [full] : [];
+    return (!e.name.startsWith('.') && !e.name.startsWith('~$') && e.name.toLowerCase() !== 'readme.md') ? [full] : [];
   });
   const sources = walk(inbox), cFile = path.join(inbox, '.classify.json');
   let classify = {};
@@ -397,6 +397,83 @@ export function retireSource(projectRoot, feature, key, { featureDir: explicitDi
   return { ok: true, retired: key, backup: backupRel, classify_key_removed: removed };
 }
 
+function validateMeetingCorrections(rawLines, rawCorr, label) {
+  let entries;
+  try { entries = JSON.parse(rawCorr.replace(/^\uFEFF/, '')); } catch (e) { return { problems: [`${label} 非法 JSON（${e.message}）`] }; }
+  if (!Array.isArray(entries)) return { problems: [`${label} 必须是 JSON 数组`] };
+  const problems = [], seen = new Set();
+  entries.forEach((c, idx) => {
+    const at = `${label}[${idx}]`;
+    if (!c || typeof c !== 'object' || Array.isArray(c)) { problems.push(`${at} 必须是对象`); return; }
+    const lineNo = c.line;
+    if (!Number.isInteger(lineNo) || lineNo < 1 || lineNo > rawLines.length) {
+      problems.push(`${at} 行号 ${lineNo} 越界（应在 1..${rawLines.length}）`);
+    } else {
+      if (seen.has(lineNo)) problems.push(`${at} 第 ${lineNo} 行重复纠偏`);
+      seen.add(lineNo);
+      if (typeof c.original !== 'string' || c.original !== rawLines[lineNo - 1]) {
+        problems.push(`${at} 第 ${lineNo} 行 original 与 raw.md 原行不符`);
+      } else if (typeof c.corrected !== 'string' || /[\r\n]/.test(c.corrected)) {
+        problems.push(`${at} 第 ${lineNo} 行 corrected 必须为单行字符串（禁止换行）`);
+      } else if (rawLines[lineNo - 1].trim() && !c.corrected.trim()) {
+        problems.push(`${at} 第 ${lineNo} 行非空原行不得纠偏为空行`);
+      }
+    }
+    if (!String(c.basis ?? '').trim()) problems.push(`${at} 缺少纠偏依据 basis`);
+  });
+  return { problems, entries };
+}
+
+export function applyMeetingCorrections(projectRoot, feature, { meeting = null, featureDir: explicitDir = null } = {}) {
+  const featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, feature);
+  const manifest = readMaterialManifest(featureDir);
+  if (!manifest || manifest.schema !== 1) throw new MaterialError('AR/story-src/materials.json 不存在或非 schema 1，请先导入材料');
+  const meetings = (manifest.items ?? []).filter(it => it.kind === 'meeting');
+  if (!meetings.length) throw new MaterialError('materials.json 中没有已导入的会议材料');
+  const want = meeting ? String(meeting).trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : null;
+  let targets = meetings;
+  if (want) {
+    targets = meetings.filter(it => it.source?.inbox_path === want || it.dir === want || it.id === `meeting:${want}`
+      || (it.source?.inbox_path && path.posix.basename(it.source.inbox_path) === want));
+    if (!targets.length) throw new MaterialError(`materials.json 中找不到匹配会议「${meeting}」的已导入版本`);
+    if (targets.length > 1) throw new MaterialError(`「${meeting}」匹配到多个同名会议，请传入完整相对路径（如 ${targets.map(t => t.source?.inbox_path || t.dir).join('、')}）`);
+  }
+  const problems = [], pendingWrites = [];
+  for (const it of targets) {
+    const folderRel = it.dir, folderAbs = path.join(featureDir, ...folderRel.split('/'));
+    const rawRel = it.reading?.path || `${folderRel}/raw.md`, rawAbs = path.join(featureDir, ...rawRel.split('/'));
+    const corrAbs = path.join(folderAbs, 'corrections.json');
+    if (!fs.existsSync(corrAbs)) {
+      if (want) problems.push(`${folderRel}/corrections.json 缺失（无须纠偏请写入 []）`);
+      continue;
+    }
+    if (!fs.existsSync(rawAbs)) { problems.push(`${rawRel} 缺失`); continue; }
+    const rawText = fs.readFileSync(rawAbs, 'utf-8').replace(/^\uFEFF/, '');
+    const endsNl = rawText.endsWith('\n');
+    const rawLines = rawText === '' ? [] : (endsNl ? rawText.slice(0, -1) : rawText).split(/\r?\n/);
+    const corrBytes = fs.readFileSync(corrAbs);
+    const { problems: pList, entries } = validateMeetingCorrections(rawLines, corrBytes.toString('utf-8'), `${folderRel}/corrections.json`);
+    if (pList.length) { problems.push(...pList); continue; }
+    const outLines = [...rawLines];
+    for (const c of entries) outLines[c.line - 1] = c.corrected;
+    const outText = outLines.length ? `${outLines.join('\n')}${endsNl ? '\n' : ''}` : '';
+    const evRel = `${folderRel}/evidence.md`, evAbs = path.join(featureDir, ...evRel.split('/'));
+    pendingWrites.push({ it, evRel, evAbs, outBuf: Buffer.from(outText, 'utf-8'), corrSha: sha256Hex(corrBytes), count: entries.length });
+  }
+  if (problems.length) throw new MaterialError(problems.join('\n'));
+  const updated = [];
+  for (const w of pendingWrites) {
+    const tmp = path.join(path.dirname(w.evAbs), `.${path.basename(w.evAbs)}.${process.pid}.tmp`);
+    fs.writeFileSync(tmp, w.outBuf);
+    fs.renameSync(tmp, w.evAbs);
+    const evSha = sha256Hex(w.outBuf);
+    w.it.evidence = { path: w.evRel, sha256: evSha, corrections_sha256: w.corrSha };
+    updated.push({ id: w.it.id, source: w.it.source?.inbox_path ?? null, dir: w.it.dir, evidence: w.evRel, sha256: evSha, corrections_count: w.count });
+  }
+  if (updated.length) atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'materials.json'), manifest);
+  return { ok: true, feature, updated };
+}
+
 function registeredLookup(manifest) {
   const byPath = new Map(), acquired = new Map();
   if (manifest?.schema === 1) {
@@ -405,6 +482,7 @@ function registeredLookup(manifest) {
       for (const h of [...(it.history ?? []), it]) {
         const ver = h.version ?? it.version;
         acquired.set(`${it.id}@${ver}`, h.acquired_at ?? it.acquired_at ?? '');
+        if (h.evidence?.path) add(h.evidence.path, 'text', h.evidence.sha256, h.kind, h.source, ver);
         if (h.reading?.path) add(h.reading.path, h.kind === 'answer' ? 'answer' : h.kind === 'meeting' ? 'raw' : 'text', h.reading.sha256, h.kind, h.source, ver);
         if (h.source?.path) add(h.source.path, h.kind === 'answer' ? 'answer_record' : (h.reading?.path ? 'original' : 'image'), h.source.sha256, h.kind, h.source, ver);
         for (const a of h.assets ?? []) add(a.path, a.role ?? 'image', a.sha256, h.kind, h.source, ver);
@@ -693,7 +771,8 @@ function normalizeManifest(m, featureRoot = null) {
       const ver = h.version ?? it.version, origPath = h.source?.path ?? h.assets?.[0]?.path ?? null;
       const orig = origPath ? { path: origPath, sha256: h.source?.sha256 ?? h.assets?.[0]?.sha256 ?? h.sha256 } : null;
       const read = h.reading?.path ? { path: h.reading.path, sha256: h.reading.sha256 } : null;
-      versions.push({ version: ver, dir: h.dir ?? it.dir, acquired_at: h.acquired_at ?? it.acquired_at ?? '', original: orig, readable: read, image_paths: (h.assets ?? []).map(a => a.path) });
+      versions.push({ version: ver, dir: h.dir ?? it.dir, acquired_at: h.acquired_at ?? it.acquired_at ?? '', original: orig, readable: read, ...(h.evidence?.path ? { evidence: h.evidence } : {}), image_paths: (h.assets ?? []).map(a => a.path) });
+      if (h.evidence?.path) files.push({ path: h.evidence.path, role: 'text', sha256: h.evidence.sha256, source_id: it.id, kind: h.kind, dir: it.dir, version: ver });
       if (read?.path) files.push({ path: read.path, role: h.kind === 'answer' ? 'answer' : h.kind === 'meeting' ? 'raw' : 'text', sha256: read.sha256, source_id: it.id, kind: h.kind, dir: it.dir, version: ver });
       if (orig?.path) files.push({ path: orig.path, role: h.kind === 'answer' ? 'answer_record' : (read ? 'original' : 'image'), sha256: orig.sha256, source_id: it.id, kind: h.kind, dir: it.dir, version: ver });
       for (const a of h.assets ?? []) files.push({ path: a.path, role: a.role ?? 'image', sha256: a.sha256, source_id: it.id, kind: h.kind, dir: it.dir, version: ver });
@@ -701,7 +780,7 @@ function normalizeManifest(m, featureRoot = null) {
     }
     sources.push({ source_id: it.id, kind: it.kind, class: it.class, origin: it.source ?? {}, versions });
     if (it.kind !== 'answer') {
-      const readablePaths = it.adopted?.draft ? [it.adopted.draft] : (it.reading?.path ? [it.reading.path] : []);
+      const readablePaths = it.adopted?.draft ? [it.adopted.draft] : [...(it.evidence?.path ? [it.evidence.path] : []), ...(it.reading?.path ? [it.reading.path] : [])];
       const imageOnly = !it.reading?.path && !it.adopted?.draft && it.assets?.length === 1 && it.source?.path === it.assets[0]?.path;
       if (!imageOnly) origins.push({ path: it.source?.path ?? it.assets?.[0]?.path ?? '', kind: it.kind, class: it.class, source_id: it.id, version: it.version, sha256: it.source?.sha256 ?? it.sha256, readable_paths: readablePaths, image_paths: (it.assets ?? []).map(a => a.path) });
       for (const a of it.assets ?? []) { if (!byImgSha.has(a.sha256)) byImgSha.set(a.sha256, new Set()); byImgSha.get(a.sha256).add(a.path); }

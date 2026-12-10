@@ -8,7 +8,8 @@ import {
   loadStateForFeature, readStatus, readText, resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
-  captionImage, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError, materializeScope, previewSource, retireSource,
+  applyMeetingCorrections, captionImage, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError,
+  materializeScope, previewSource, retireSource,
 } from './materials.mjs';
 import {
   admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, prepareDeliveryGate,
@@ -66,7 +67,7 @@ const HELP_GENERAL = [
 const HELP_BY_CMD = {
   status: '用法: story-cli status --feature <编号> [--project-root <根>] [--json]\n只读查询当前阶段、来源与等待状态；零写盘、不加载 ts-node。',
   next: '用法: story-cli next --feature <编号> [--delivery submit|pause|implement] [--project-root <根>] [--json]\n首次建骨架与 state.json，并输出当前门的单张五槽短卡。',
-  import: '用法: story-cli import --feature <编号> [--scope <json>] [--retire <key>] [--caption-image <p>] [--preview <p>] [--json]',
+  import: '用法: story-cli import --feature <编号> [--scope <json>] [--meeting-corrections [--meeting <路径>]] [--retire <key>] [--caption-image <p>] [--preview <p>] [--json]',
   decide: '用法: story-cli decide --feature <编号> --input <json> [--project-root <根>] [--json]\n核验问号与基线摘要后原子写入 state.json。',
   project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]\n初始化或幂等同步十章 AR/story.md、正式图 .mmd 源、附录机器区与全篇编号。',
   check: '用法: story-cli check --feature <编号> [--draft|--deliver|--outcomes] [--project-root <根>] [--json]',
@@ -181,6 +182,10 @@ async function main() {
           : values.get('--unused') ? markImageUnused(projectRoot, feature, img, values.get('--unused'))
             : flags.has('--used') ? markImageUsed(projectRoot, feature, img) : (() => { throw new MaterialError('缺 --caption / --unused / --used'); })();
         emit(out, jsonMode); return 0;
+      }
+      if (flags.has('--meeting-corrections')) {
+        emit(applyMeetingCorrections(projectRoot, feature, { meeting: values.get('--meeting') || null }), jsonMode);
+        return 0;
       }
       if (values.get('--retire')) { emit(retireSource(projectRoot, feature, values.get('--retire')), jsonMode); return 0; }
       if (values.get('--scope')) {
@@ -363,8 +368,6 @@ async function main() {
     }
     if (cmd === 'update') {
       const act = values.get('--action') || ['inputs', 'prepare', 'status', 'close', 'restore', 'feedback'].find(k => flags.has(`--${k}`)) || 'status';
-      let uRes = null;
-      if (act === 'inputs' || act === 'prepare') uRes = recordUsage(projectRoot, 'begin', { feature, step: 'story update' });
       const res = act === 'inputs' ? updateInputs(projectRoot, feature)
         : act === 'prepare' ? updatePrepare(projectRoot, feature, { result: values.get('--result') || null })
           : act === 'status' ? updateStatus(projectRoot, feature)
@@ -372,6 +375,10 @@ async function main() {
               : act === 'restore' ? updateRestore(projectRoot, feature)
                 : act === 'feedback' ? updateFeedback(projectRoot, feature, { questioningCandidate: values.get('--questioning-candidate') || null })
                   : (() => { throw new UpdateError(`未知 update 动作：${act}`); })();
+      let uRes = null;
+      if ((act === 'inputs' || act === 'prepare') && res?.ok !== false) {
+        uRes = recordUsage(projectRoot, 'begin', { feature, step: 'story update' });
+      }
       if (uRes && !uRes.ok) res.usage_errors = [...(res.usage_errors ?? []), ...uRes.errors];
       emit(res, jsonMode || true);
       return res.ok === false ? 1 : 0;

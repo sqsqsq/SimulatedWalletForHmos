@@ -961,6 +961,82 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             },
         })
 
+    def test_r4_meeting_corrections_cli_validation_and_readonly_status(self) -> None:
+        """S07 R4 会议纠偏：
+        1) status 严格只读（零写盘、不生成 evidence.md）；
+        2) `story-cli import --meeting-corrections` 校验 corrections.json 并按 1:1 行号写出 evidence.md 及登记 readable_paths；
+        3) 空数组 [] 原样拷贝 raw.md；合法单行替换保总行数与邻行不变；
+        4) 越界行号/原文不符/含换行/重复行/空 basis 一次报全且原字节保全原 evidence.md；未知会议名拒收。"""
+        fid = "LocalM4"
+        feat = self.root / "doc" / "features" / fid
+        inbox = feat / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        docx = inbox / "weekly.docx"
+        _make_docx(docx, ["Team B decision on limit", "Keep second line intact", "Third line stays"])
+        (inbox / ".classify.json").write_text(json.dumps({"weekly.docx": "MEETING"}), encoding="utf-8")
+
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        mat = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        m_item = next(it for it in mat["items"] if it["kind"] == "meeting")
+        m_dir = feat / m_item["dir"]
+        raw_path = m_dir / "raw.md"
+        ev_path = m_dir / "evidence.md"
+        raw_text = raw_path.read_text(encoding="utf-8")
+        raw_lines = (raw_text[:-1] if raw_text.endswith("\n") else raw_text).split("\n")
+        target_idx = next(i + 1 for i, ln in enumerate(raw_lines) if "Team B decision" in ln)
+        corr_path = m_dir / "corrections.json"
+
+        # 1) status MUST NOT create evidence.md when corrections.json exists
+        corr_path.write_text(json.dumps([{"line": target_idx, "original": raw_lines[target_idx - 1], "corrected": raw_lines[target_idx - 1].replace("decision", "proposal"), "basis": "参会人记录确认"}], ensure_ascii=False), encoding="utf-8")
+        st_before = (feat / "AR" / "story-src" / "state.json").read_bytes()
+        c_st, st_out = _run_cli(self.root, "status", "--feature", fid)
+        self.assertEqual((0, True), (c_st, st_out.get("ok")), st_out)
+        self.assertFalse(ev_path.exists())
+        self.assertEqual(st_before, (feat / "AR" / "story-src" / "state.json").read_bytes())
+
+        # 2) Valid single-line correction -> 1:1 lines & neighbors preserved + registered in materials.json
+        c_mc, mc_out = _run_cli(self.root, "import", "--feature", fid, "--meeting-corrections", "--meeting", "weekly.docx")
+        self.assertEqual((0, True), (c_mc, mc_out.get("ok")), mc_out)
+        self.assertTrue(ev_path.is_file())
+        ev_text = ev_path.read_text(encoding="utf-8")
+        ev_lines = (ev_text[:-1] if ev_text.endswith("\n") else ev_text).split("\n")
+        self.assertEqual(len(raw_lines), len(ev_lines))
+        for idx, (rl, el) in enumerate(zip(raw_lines, ev_lines), 1):
+            if idx == target_idx:
+                self.assertIn("Team B proposal", el)
+            else:
+                self.assertEqual(rl, el)
+        mat_after = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        m_after = next(it for it in mat_after["items"] if it["kind"] == "meeting")
+        self.assertEqual(f"{m_item['dir']}/evidence.md", m_after["evidence"]["path"])
+        saved_good_bytes = ev_path.read_bytes()
+
+        # 3) All invalid breaches reported at once & previous valid evidence.md preserved byte-for-byte
+        corr_path.write_text(json.dumps([
+            {"line": target_idx, "original": "wrong original", "corrected": "ok", "basis": ""},
+            {"line": target_idx, "original": raw_lines[target_idx - 1], "corrected": "line1\nline2", "basis": "b2"},
+            {"line": 999, "original": "x", "corrected": "y", "basis": "b3"},
+        ], ensure_ascii=False), encoding="utf-8")
+        c_bad, bad_out = _run_cli(self.root, "import", "--feature", fid, "--meeting-corrections", "--meeting", "weekly.docx")
+        self.assertEqual(1, c_bad, bad_out)
+        err_msg = bad_out["error"]["observed"]
+        self.assertIn("original 与 raw.md 原行不符", err_msg)
+        self.assertIn("重复纠偏", err_msg)
+        self.assertIn("越界", err_msg)
+        self.assertIn("缺少纠偏依据 basis", err_msg)
+        self.assertEqual(saved_good_bytes, ev_path.read_bytes(), "失败时必须原字节保全上版 valid evidence.md")
+
+        # 4) Unknown meeting rejected
+        c_unk, unk_out = _run_cli(self.root, "import", "--feature", fid, "--meeting-corrections", "--meeting", "nonexistent.docx")
+        self.assertEqual(1, c_unk, unk_out)
+
+        # 5) Empty [] copies raw.md verbatim
+        corr_path.write_text("[]", encoding="utf-8")
+        c_empty, empty_out = _run_cli(self.root, "import", "--feature", fid, "--meeting-corrections")
+        self.assertEqual((0, True), (c_empty, empty_out.get("ok")), empty_out)
+        self.assertEqual(raw_text, ev_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
