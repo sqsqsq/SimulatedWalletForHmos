@@ -73,10 +73,14 @@ export function computeReviewIdentity(projectRoot, feature) {
       if (rdRel) addRow('material_reading', rdRel, fileSha256(path.join(paths.featureRoot, ...posix(it.reading.path).split('/'))));
       materials.push({ id: it.id, kind: it.kind, version: it.version, sourcePath: srcRel || `${paths.featureRel}/AR/story-src/materials.json`, sourceSha16: String(srcSha).slice(0, 16), readingPath: rdRel });
       if (it.kind === 'meeting' && srcRel) {
+        const evRel = it.evidence?.path ? `${paths.featureRel}/${posix(it.evidence.path)}` : null;
+        if (evRel) addRow('meeting_evidence', evRel, fileSha256(path.join(paths.featureRoot, ...posix(it.evidence.path).split('/'))) || it.evidence.sha256);
+        const adoptedCorr = Array.isArray(it.evidence?.adopted_corrections) ? it.evidence.adopted_corrections : null;
+        if (adoptedCorr) addRow('meeting_corrections', `${evRel || rdRel || srcRel}#adopted_corrections`, sha256Hex(canonicalJson(adoptedCorr)));
         const refAbs = path.join(paths.featureRoot, 'AR', 'story-src', 'doc-refresh.md');
         const refRel = fs.existsSync(refAbs) ? `${paths.featureRel}/AR/story-src/doc-refresh.md` : null;
         if (refRel) addRow('meeting_refresh', refRel, hashLfFile(refAbs));
-        meetings.push({ rawPath: srcRel, refreshPath: refRel });
+        meetings.push({ rawPath: rdRel || srcRel, originalPath: srcRel, evidencePath: evRel, adoptedCorrections: adoptedCorr ?? [], refreshPath: refRel });
       }
     }
   }

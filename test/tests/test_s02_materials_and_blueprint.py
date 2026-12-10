@@ -1037,6 +1037,130 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual((0, True), (c_empty, empty_out.get("ok")), empty_out)
         self.assertEqual(raw_text, ev_path.read_text(encoding="utf-8"))
 
+    def test_f2_meeting_adopted_corrections_review_identity_and_guide(self) -> None:
+        """F2：合法纠偏写入 evidence.adopted_corrections 与 raw_sha256；无效修改不污染有效依据且不使独审 textKey 失鲜；
+        独审 task.md 直指 raw.md / evidence.md / 已采纳依据且不提 corrections.json；meeting-read.md 清理过期伪阶段步骤。"""
+        fid = "LocalM4F2"
+        feat = self.root / "doc" / "features" / fid
+        inbox = feat / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / "prd.md").write_text("# 产品需求\n\n单日消费限额 5000 元。\n", encoding="utf-8")
+        docx = inbox / "weekly.docx"
+        _make_docx(docx, ["Team B decision on limit", "Keep second line intact", "Third line stays"], image_name="")
+        (inbox / ".classify.json").write_text(json.dumps({"prd.md": "RR", "weekly.docx": "MEETING"}), encoding="utf-8")
+
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, nxt = _run_cli(self.root, "next", "--feature", fid)
+        ans = feat / "AR" / "story-src" / "ans.json"
+        ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
+
+        mat = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        m_item = next(it for it in mat["items"] if it["kind"] == "meeting")
+        m_dir = feat / m_item["dir"]
+        raw_path, ev_path, corr_path = m_dir / "raw.md", m_dir / "evidence.md", m_dir / "corrections.json"
+        raw_lines = raw_path.read_text(encoding="utf-8").splitlines()
+        target_idx = next(i + 1 for i, ln in enumerate(raw_lines) if "Team B decision" in ln)
+
+        # S3 admit blueprint + S4 project/fill story
+        bp_path = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=False)
+        bp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+        c_bp, prep_bp = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-f2-bp")
+        self.assertEqual(0, c_bp, prep_bp)
+        bp_rep = self.root / prep_bp["reply"]
+        bp_rep.write_text(self._build_reply(bp, prep_bp["selected_scopes"], blocker_first=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", prep_bp["task"],
+            "--completion", json.dumps({"invocation": "inv-f2-bp", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(bp_rep), "blocker_count": 0}),
+            "--provider", "offline-f2-bp",
+        )[0])
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", prep_bp["candidate"])[0])
+        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid)[0])
+
+        contract = json.loads((DEV_EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json").read_text(encoding="utf-8"))
+        story_file = feat / "AR" / "story.md"
+        story_txt = story_file.read_text(encoding="utf-8")
+        app_start = story_txt.index("<!-- story-build:chapter 10-appendix -->")
+        body_map = {
+            "业务流程": "### 流程总览\n\n```mermaid\nflowchart TD\n  A[请求] --> B{未超限}\n  B -->|是| C[放行]\n  B -->|否| D[拦截]\n```\n",
+            "验收": "### 验收条目\n\n| 编号 | 场景 | 通过条件 | 预期结果 |\n|---|---|---|---|\n| AC-1 | 提交限额校验 | 未超限放行、超限拦截 | 展示明确提示 |\n",
+            "交付与上线": "### 交付物\n\n| 交付物 | 给谁 | 用途 |\n|---|---|---|\n| 限额说明 | 评审人 | 核对业务规则 |\n",
+        }
+        chunks = [f"<!-- story-build:chapter {ch['id']} -->\n## {ch['title']}\n\n{body_map.get(ch['title'], '已核对日限额与会议结论。')}\n"
+                  for ch in contract["chapters"] if ch["id"] != "10-appendix"]
+        mat_rows = [
+            f"| [{it.get('title') or it['id']}](<../{it['reading']['path']}>) | [原件](<../{it['source']['path']}>) | 已采用 |"
+            for it in mat["items"] if (it.get("reading") or {}).get("path") and (it.get("source") or {}).get("path")
+        ]
+        app_tail = (story_txt[app_start:]
+                    .replace("<!-- 待写：附录 -->\n\n", "")
+                    .replace("#### 10.1.1 端云接口\n", "#### 10.1.1 端云接口\n\n按蓝图沿用既有消费鉴权接口。\n")
+                    .replace("#### 10.1.2 数据与存储\n", "#### 10.1.2 数据与存储\n\n沿用账户日限额本地字段。\n")
+                    .replace("### 10.2 规约\n", "### 10.2 规约\n\n已核无额外激活规约义务。\n")
+                    .replace("### 10.3 埋点\n", "### 10.3 埋点\n\n按当前需求无新增埋点事件。\n")
+                    .replace("### 10.4 材料清单", "\n".join(["### 10.4 材料清单", "", "| 材料 | 来源 | 贡献 |", "|---|---|---|", *mat_rows])))
+        story_file.write_text(f"# {fid} 会议纠偏回归\n\n" + "\n".join(chunks) + "\n" + app_tail, encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid)[0])
+        c_chk, chk_out = _run_cli(self.root, "check", "--feature", fid)
+        self.assertEqual((0, True), (c_chk, chk_out.get("ok")), chk_out)
+
+        # 1) Valid correction -> evidence.adopted_corrections & raw_sha256 persisted
+        corr_path.write_text(json.dumps([{
+            "line": target_idx, "original": raw_lines[target_idx - 1],
+            "corrected": raw_lines[target_idx - 1].replace("decision", "proposal"), "basis": "参会纪要第1项确认",
+        }], ensure_ascii=False), encoding="utf-8")
+        c_mc, mc_out = _run_cli(self.root, "import", "--feature", fid, "--meeting-corrections", "--meeting", "weekly.docx")
+        self.assertEqual((0, True), (c_mc, mc_out.get("ok")), mc_out)
+        mat1 = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        m1 = next(it for it in mat1["items"] if it["kind"] == "meeting")
+        self.assertEqual(_sha(raw_path), m1["evidence"]["raw_sha256"])
+        self.assertEqual([{"line": target_idx, "basis": "参会纪要第1项确认"}], m1["evidence"]["adopted_corrections"])
+        saved_ev_bytes = ev_path.read_bytes()
+        saved_mat_bytes = (feat / "AR" / "story-src" / "materials.json").read_bytes()
+
+        # 2) Invalid draft retry -> refused, old evidence.md + adopted_corrections + status preserved verbatim
+        corr_path.write_text(json.dumps([{"line": 999, "original": "bad", "corrected": "x", "basis": "draft"}], ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(1, _run_cli(self.root, "import", "--feature", fid, "--meeting-corrections", "--meeting", "weekly.docx")[0])
+        self.assertEqual(saved_ev_bytes, ev_path.read_bytes())
+        self.assertEqual(saved_mat_bytes, (feat / "AR" / "story-src" / "materials.json").read_bytes())
+        st_bytes_before = (feat / "AR" / "story-src" / "state.json").read_bytes()
+        self.assertEqual(0, _run_cli(self.root, "status", "--feature", fid)[0])
+        self.assertEqual(st_bytes_before, (feat / "AR" / "story-src" / "state.json").read_bytes())
+
+        # 3) Story review --prepare cites raw.md, evidence.md, adopted basis (never corrections.json)
+        c_p1, p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
+        self.assertEqual((0, False), (c_p1, p1.get("reused")), p1)
+        t1_txt = (self.root / p1["task"]).read_text(encoding="utf-8")
+        self.assertIn(f"{m_item['dir']}/raw.md", t1_txt)
+        self.assertIn(f"{m_item['dir']}/evidence.md", t1_txt)
+        self.assertIn(f"L{target_idx}[参会纪要第1项确认]", t1_txt)
+        self.assertNotIn("corrections.json", t1_txt)
+
+        # 4) Editing un-imported corrections.json draft does NOT stale textKey (reuses p1)
+        corr_path.write_text('{"draft": "not yet imported"}', encoding="utf-8")
+        c_p2, p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
+        self.assertEqual((0, True, p1["task"]), (c_p2, p2.get("reused"), p2.get("task")), p2)
+
+        # 5) Adopting a new basis updates textKey and task.md
+        corr_path.write_text(json.dumps([{
+            "line": target_idx, "original": raw_lines[target_idx - 1],
+            "corrected": raw_lines[target_idx - 1].replace("decision", "proposal"), "basis": "参会纪要第2版复核",
+        }], ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--meeting-corrections", "--meeting", "weekly.docx")[0])
+        c_p3, p3 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
+        self.assertEqual((0, False), (c_p3, p3.get("reused")), p3)
+        self.assertNotEqual(p1["textKey"], p3["textKey"])
+        t3_txt = (self.root / p3["task"]).read_text(encoding="utf-8")
+        self.assertIn(f"L{target_idx}[参会纪要第2版复核]", t3_txt)
+        self.assertNotIn("corrections.json", t3_txt)
+
+        # 6) meeting-read.md retired stale workflow tokens
+        guide_txt = (DEV_EXT / "base" / "skills" / "story" / "phases" / "meeting-read.md").read_text(encoding="utf-8")
+        for retired in ("read_meeting", "refresh_meeting", "meeting-basis"):
+            self.assertNotIn(retired, guide_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

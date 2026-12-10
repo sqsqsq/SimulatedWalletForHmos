@@ -448,7 +448,8 @@ export function applyMeetingCorrections(projectRoot, feature, { meeting = null, 
       continue;
     }
     if (!fs.existsSync(rawAbs)) { problems.push(`${rawRel} 缺失`); continue; }
-    const rawText = fs.readFileSync(rawAbs, 'utf-8').replace(/^\uFEFF/, '');
+    const rawBytes = fs.readFileSync(rawAbs);
+    const rawText = rawBytes.toString('utf-8').replace(/^\uFEFF/, '');
     const endsNl = rawText.endsWith('\n');
     const rawLines = rawText === '' ? [] : (endsNl ? rawText.slice(0, -1) : rawText).split(/\r?\n/);
     const corrBytes = fs.readFileSync(corrAbs);
@@ -458,7 +459,8 @@ export function applyMeetingCorrections(projectRoot, feature, { meeting = null, 
     for (const c of entries) outLines[c.line - 1] = c.corrected;
     const outText = outLines.length ? `${outLines.join('\n')}${endsNl ? '\n' : ''}` : '';
     const evRel = `${folderRel}/evidence.md`, evAbs = path.join(featureDir, ...evRel.split('/'));
-    pendingWrites.push({ it, evRel, evAbs, outBuf: Buffer.from(outText, 'utf-8'), corrSha: sha256Hex(corrBytes), count: entries.length });
+    const adopted = entries.map(c => ({ line: c.line, basis: c.basis }));
+    pendingWrites.push({ it, evRel, evAbs, outBuf: Buffer.from(outText, 'utf-8'), rawSha: sha256Hex(rawBytes), corrSha: sha256Hex(corrBytes), adopted, count: entries.length });
   }
   if (problems.length) throw new MaterialError(problems.join('\n'));
   const updated = [];
@@ -467,8 +469,8 @@ export function applyMeetingCorrections(projectRoot, feature, { meeting = null, 
     fs.writeFileSync(tmp, w.outBuf);
     fs.renameSync(tmp, w.evAbs);
     const evSha = sha256Hex(w.outBuf);
-    w.it.evidence = { path: w.evRel, sha256: evSha, corrections_sha256: w.corrSha };
-    updated.push({ id: w.it.id, source: w.it.source?.inbox_path ?? null, dir: w.it.dir, evidence: w.evRel, sha256: evSha, corrections_count: w.count });
+    w.it.evidence = { path: w.evRel, sha256: evSha, raw_sha256: w.rawSha, corrections_sha256: w.corrSha, adopted_corrections: w.adopted };
+    updated.push({ id: w.it.id, source: w.it.source?.inbox_path ?? null, dir: w.it.dir, evidence: w.evRel, sha256: evSha, corrections_count: w.count, adopted_corrections: w.adopted });
   }
   if (updated.length) atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'materials.json'), manifest);
   return { ok: true, feature, updated };

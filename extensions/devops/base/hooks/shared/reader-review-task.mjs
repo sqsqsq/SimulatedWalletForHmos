@@ -73,7 +73,12 @@ export function storyReviewTaskV1({
     '',
     '## 采用材料、会议与人答（唯一身份）',
     ...(materials.length ? materials.map(m => `- \`${m.id}@v${m.version}\` (${m.kind}): \`${m.sourcePath}\` [${m.sourceSha16}]${m.readingPath ? ` -> \`${m.readingPath}\`` : ''}`) : ['- （未见已采用材料条目）']),
-    ...(meetings.length ? meetings.map(m => `- 会议原件 \`${m.rawPath}\`${m.refreshPath ? ` / 当前结果 \`${m.refreshPath}\`` : ''}`) : []),
+    ...(meetings.length ? meetings.map((m) => {
+      const corrText = Array.isArray(m.adoptedCorrections) && m.adoptedCorrections.length
+        ? m.adoptedCorrections.map(c => `L${c.line}[${String(c.basis ?? '').replace(/\s+/g, ' ').slice(0, 60)}]`).join('；')
+        : '0 条';
+      return `- 会议原件 \`${m.rawPath}\`${m.originalPath && m.originalPath !== m.rawPath ? `（源文件 \`${m.originalPath}\`）` : ''}${m.evidencePath ? ` | 有效阅读件 \`${m.evidencePath}\`` : ''} | 已采纳纠偏依据：${corrText}${m.refreshPath ? ` | 当前结果 \`${m.refreshPath}\`` : ''}`;
+    }) : []),
     ...(answers.length ? answers.map(a => `- 人答 \`${a.id}\` (${a.choice}, ${a.basis16}): ${String(a.reply).replace(/\s+/g, ' ').slice(0, 140)}`) : ['- 人答：无额外答复']),
     ...(openDecisions.length ? [`- 蓝图未决缺口：${openDecisions.join('、')}`] : []),
     ...(knowledge.length ? [`- 已启用知识（按需核对）：${knowledge.join('、')}`] : []),
