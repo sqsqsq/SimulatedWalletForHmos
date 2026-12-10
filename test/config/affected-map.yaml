@@ -118,7 +118,6 @@ rules:
       - "extensions/devops/base/hooks/shared/probes.mjs"
       - "extensions/devops/base/hooks/shared/questioning.mjs"
       - "extensions/devops/base/skills/story/contracts/knowledge-application.schema.json"
-      - "extensions/devops/base/skills/story-knowledge/"
       - "extensions/devops/base/skills/story/reference/knowledge/"
     tests:
       - test_knowledge_protocol.py
@@ -144,8 +143,6 @@ rules:
       - "extensions/devops/base/hooks/shared/stat-points.mjs"
       - "extensions/devops/base/hooks/shared/host-chapter.mjs"
       - "extensions/devops/base/hooks/shared/pre_verifier.mjs"
-      - "extensions/devops/base/hooks/shared/review-inputs.mjs"
-      - "extensions/devops/base/hooks/shared/verifier-report.mjs"
       - "extensions/devops/base/hooks/shared/story-view.mjs"
       - "extensions/devops/base/rules/spec-rules.overlay.yaml"
       - "extensions/devops/base/rules/plan-rules.overlay.yaml"
@@ -155,13 +152,9 @@ rules:
       - "extensions/devops/base/rules/testing-rules.overlay.yaml"
     tests:
       - test_blueprint_case_closure.py
-      - test_design_handover.py
       - test_stat_points.py
       - test_indicator_reporting.py
       - test_cu_knowledge_chain.py
-      - test_spec_story_gate.py
-      - test_chapter_view.py
-      - test_verifier_report_protocol.py
       - test_hooks_session.py
       - test_reports_dir_native.py
       - test_author_context_entry.py
@@ -174,15 +167,12 @@ rules:
       - "extensions/devops/base/skills/story/scripts/core/materials.mjs"
       - "extensions/devops/base/skills/story/scripts/core/gates.mjs"
       - "extensions/devops/base/skills/story/scripts/core/docx-svg.py"
-      - "extensions/devops/base/skills/story/scripts/core/materials.mjs"
-      - "extensions/devops/base/skills/story/scripts/core/next-driver.mjs"
       - "extensions/devops/base/skills/story/scripts/core/review.mjs"
       - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
       - "extensions/devops/base/skills/story/scripts/core/update.mjs"
       - "extensions/devops/base/skills/story/scripts/core/usage.mjs"
       - "extensions/devops/base/skills/story/phases/meeting-read.md"
       - "extensions/devops/base/skills/story/phases/update.md"
-      - "extensions/devops/base/skills/story/reference/phase-closure.md"
       - "extensions/devops/base/skills/story/reference/evidence-rules.md"
       - "extensions/devops/base/skills/story/templates/"
     tests:
@@ -190,16 +180,11 @@ rules:
       - test_s02_materials_and_blueprint.py
       - test_s04_review_and_publish.py
       - test_s06_update_and_usage.py
-      - test_material_rounds.py
       - test_material_delivery.py
-      - test_meeting_material.py
       - test_scope_and_merges.py
-      - test_story_inputs.py
       - test_update_checkpoints.py
       - test_update_dispatch.py
       - test_requirement_source.py
-      - test_rework_guards.py
-      - test_evidence_delivery.py
       - test_gate_groups.py
 
   - id: story-writing-and-review
@@ -219,14 +204,10 @@ rules:
     tests:
       - test_s03_story_and_svg.py
       - test_s04_review_and_publish.py
-      - test_writing_flow.py
       - test_figure_view.py
-      - test_image_registration.py
       - test_reading_completion.py
       - test_s05_cu_short_request_and_phases.py
       - test_review_closure.py
-      - test_story_inputs.py
-      - test_chapter_view.py
 
   - id: usage-and-stats
     description: "使用记录采集与 /story stats 统计"
@@ -286,6 +267,7 @@ rules:
       - test_host_driver.py
       - test_update_checkpoints.py
       - test_update_dispatch.py
+      - test_s07_observer_and_harness_chain.py
       - test_verifier_chain_in_workspace.py
 
   - id: verify-and-measurement
@@ -316,8 +298,7 @@ rules:
       - "test/regression/failure-modes.yaml"
       - "test/fixtures/failure-modes/"
     extra_lanes: [failure-modes]
-    tests:
-      - test_negative_guards.py
+    tests: []
 
   - id: harness-selfcheck-scripts
     description: "Harness 自检脚本"
@@ -336,7 +317,7 @@ rules:
     tests:
       - test_multi_scenario_cases.py
       - test_run_measurement.py
-      - test_image_registration.py
+      - test_s02_materials_and_blueprint.py
 
   - id: golden-samples
     description: "已审定金样与参照物"

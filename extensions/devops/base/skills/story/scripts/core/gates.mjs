@@ -414,19 +414,3 @@ export function admitAndPublishBlueprint(projectRoot, blueprintId, { candidatePa
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
   return { ok: true, idempotent: false, revision: verified.blueprint.revision, artifact_sha256: verified.artifactSha256, admission: verified.blueprint.review_summary?.admission, projection: pub, reconciliation, source_gaps: revInputs.sourceGaps ?? [], units };
 }
-
-export function flowProblems(featureRoot, materials = null) {
-  const stPath = path.join(featureRoot, 'AR', 'story-src', 'state.json'), flowPath = path.join(featureRoot, 'AR', 'story-src', 'story-flow.json');
-  let rules; try { rules = loadContractRules(); } catch (err) { return [err.message]; }
-  if (fs.existsSync(stPath)) {
-    const st = readJsonOrNull(stPath);
-    if (!st || st.schema !== 1) return [`AR/story-src/state.json：读不出或 schema=${st?.schema} 非 1`];
-    const gs = materialGateState({ ...resolveProjectPaths(path.resolve(featureRoot, '..', '..', '..'), path.basename(featureRoot)), materialsPath: path.join(featureRoot, 'AR', 'story-src', 'materials.json'), statePath: stPath }, st);
-    if (gs.pendingSupplement) return ['AR/story-src/state.json：等待补充材料放入 inbox/ 并重新确认'];
-    if (!gs.confirmed) return ['AR/story-src/state.json：本轮材料还没按当前基线完成人答确认'];
-    return rules.optionKeys.has(st.gate.decision) ? [] : [`AR/story-src/state.json：gate.decision「${st.gate.decision}」非法`];
-  }
-  if (!fs.existsSync(flowPath)) return [];
-  void materials;
-  return ['AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init'];
-}

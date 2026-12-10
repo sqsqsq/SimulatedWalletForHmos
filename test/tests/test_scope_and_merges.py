@@ -41,8 +41,8 @@ class ErrorsAndDelegationPointAtCurrentBearers(unittest.TestCase):
         self.assertNotIn("|", str(item["kind"]))
         for rel in ("SKILL.md", "rules/init_analysis.md", "phases/update.md"):
             self.assertNotIn("reopen", read(rel), f"{rel} 仍残留已退役口令「reopen」")
-        self.assertTrue((SKILL / "scripts/core/story/review-report-contract.mjs").is_file())
-        self.assertTrue((SKILL / "scripts/core/story/independent-review.mjs").is_file())
+        self.assertTrue((SKILL / "scripts/core/review.mjs").is_file())
+        self.assertTrue((DEV_EXT / "base/hooks/shared/reader-review-task.mjs").is_file())
 
 
 if __name__ == "__main__":

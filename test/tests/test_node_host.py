@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import node_host_bridge as bridge  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
-FLOW = REPO / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story_flow.py"
+DOCX_SVG = REPO / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "docx-svg.py"
 
 
 def write(root: Path, name: str, body: str) -> Path:
@@ -236,7 +236,7 @@ class PythonCommandsKeepTheRealProcess(unittest.TestCase):
             subprocess.run([sys.executable, str(slow)], capture_output=True, timeout=0.5)
         self.assertEqual(before, bridge.jobs)
 
-        help_args = [sys.executable, str(FLOW), "--help"]
+        help_args = [sys.executable, str(DOCX_SVG), "--help"]
         before = bridge.jobs
         mine = subprocess.run(help_args, capture_output=True)
         real = bridge._real_run(help_args, capture_output=True)

@@ -320,8 +320,10 @@ class TheRuleTextIsHandedOverByPath(_RuleTextHandoverCase):
                            f" projectRoot: {json.dumps(self.root.as_posix())} }});"
                            "process.stdout.write((out.promptFragments ?? []).join('\\n\\n'));")
                 self.assertEqual(0, ver.returncode, ver.stderr)
-                self.assertIn(expected_rel, ver.stdout)
-                self.assertIn("NRP-01", ver.stdout)
+                m_ptr = re.search(r"完整对照表路径：`([^`]+)`", ver.stdout)
+                full_ver = (ver.stdout + "\n" + (self.root / m_ptr.group(1)).read_text(encoding="utf-8")) if m_ptr else ver.stdout
+                self.assertIn(expected_rel, full_ver)
+                self.assertIn("NRP-01", full_ver)
 
         # 已有判断时只送判过的（连附注），没判过的只在索引里
         self.write_contracts()
@@ -377,7 +379,9 @@ class TheRuleTextFollowsTheExtensionDir(_RuleTextHandoverCase):
                             f" projectRoot: {json.dumps(self.root.as_posix())} }});"
                             "process.stdout.write((out.promptFragments ?? []).join('\\n\\n'));")
                 self.assertEqual(0, proc.returncode, proc.stderr)
-                self.assert_all_exist(proc.stdout)
+                m_ptr = re.search(r"完整对照表路径：`([^`]+)`", proc.stdout)
+                full = (proc.stdout + "\n" + (self.root / m_ptr.group(1)).read_text(encoding="utf-8")) if m_ptr else proc.stdout
+                self.assert_all_exist(full)
 
 
 class TheNewDomainReachesEveryConsumer(NeutralKnowledgeCase):

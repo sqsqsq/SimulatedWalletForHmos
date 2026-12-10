@@ -255,29 +255,6 @@ function chapterProblems(ctx, chapter, candidateBody, getView = null, where = nu
   return out;
 }
 
-export function nextSteps(ctx, storyText, result, { warnings = [] } = {}) {
-  const left = pendingChapters(storyText), storyRel = relFromFeature(ctx, ctx.storyPath);
-  const contractRel = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'contracts', 'story-chapters.json'));
-  const guide = relDisplay(ctx.projectRoot, path.join(baseRoot(ctx.projectRoot), 'skills', 'story', 'phases', 'story-write.md'));
-  const src = designSource(ctx);
-  const designStr = src.ref ? `当前设计投影 ${src.projection}（蓝图 ${src.ref.blueprint_id} r${src.ref.revision}，本体 ${src.canonical}）` : `当前设计读不出（${src.problems.join('；')}）`;
-  const rows = [], cli = `node ${shellArg(ctx.scriptPath)}`;
-  if (left.length) {
-    const title = left[0], ch = (ctx.contract.chapters ?? []).find(c => normalizeHeading(c.title) === normalizeHeading(title));
-    const questions = ch?.questions?.length ? `（本章读者问题：${ch.questions.join('；')}）` : '';
-    const chGuide = ch?.guide ? `；章级指引：${ch.guide}` : '', boundary = ch?.boundary ? `；完整细则主责：${ch.boundary}` : '';
-    rows.push(`NEXT: 直接在 ${storyRel} 写「${title}」（还剩 ${left.length} 章带待写标记：${left.join('、')}）——按业务关系替换该章的待写标记（不动附录 \`<!-- story-build:... -->\` 机器注释区）${questions}${chGuide}${boundary}；撰写中途随时跑 ${cli} project --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)} 同步正式图块编号、附录机器投影与章节序号，并跑 ${cli} check --draft --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)} 检查已写章节`);
-    rows.push(`INPUT: ${storyRel}；${designStr}；方法见 ${guide}；章节合同 ${contractRel}`);
-  } else {
-    rows.push('NEXT: 十章均已写完——回看：核一级章沿合同、小节标题清晰、图前短导读且图后只补图外例外，沿「条件→行为→中间态→恢复→验收」核齐同一已定条件在正文、图和验收中的落点；'
-      + `图一律交正式 Mermaid 给独立首审（作者可按双判据主动增强难点图），处置完跑不带 \`--draft\` 的 \`${cli} check\` 与独立审查准备，审查通过后再跑 ${cli} publish --register --feature ${shellArg(ctx.args.feature)} --project-root ${shellArg(ctx.projectRoot)}`);
-    rows.push(`INPUT: 当前 ${storyRel} 全文；${designStr}；方法见 ${guide}`);
-  }
-  rows.push(`RESULT: ${result}`);
-  for (const w of warnings) rows.push(`  记一笔：${w}`);
-  return `${rows.join('\n')}\n`;
-}
-
 function groupedProblems(problems, marks) {
   const bounds = [{ from: 0, label: '其它' }].concat(marks.filter(m => m.from < problems.length));
   const out = [];

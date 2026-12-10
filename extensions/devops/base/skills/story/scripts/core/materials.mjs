@@ -63,16 +63,24 @@ function runDocxSvg(args) {
   return out;
 }
 
+function encodeLinkTarget(filePath, suffix = '') {
+  const encoded = `${String(filePath ?? '').replace(/[%#?<>]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}${suffix}`;
+  return /[\s()]/.test(encoded) ? `<${encoded}>` : encoded;
+}
+
 function relinkMd(text, mover) {
   return text.split(/(?<=\n)/).map((line) => {
-    const links = markdownLinks(line);
+    const { links } = markdownLinks(line);
     if (!links.length) return line;
     let out = line;
     for (let i = links.length - 1; i >= 0; i -= 1) {
-      const { start, end, target } = links[i];
+      const { start, end, text: linkText, target, image } = links[i];
       if (!isLocalRef(target)) continue;
-      const cut = target.search(/[?#]/), next = mover(decodeURIComponent(cut >= 0 ? target.slice(0, cut) : target));
-      if (next !== null) out = out.slice(0, start) + markdownTarget(next, cut >= 0 ? target.slice(cut) : '') + out.slice(end);
+      const cut = target.search(/[?#]/);
+      let decoded;
+      try { decoded = decodeURIComponent(cut >= 0 ? target.slice(0, cut) : target); } catch { continue; }
+      const next = mover(decoded);
+      if (next !== null) out = out.slice(0, start) + `${image ? '!' : ''}[${linkText}](${encodeLinkTarget(next, cut >= 0 ? target.slice(cut) : '')})` + out.slice(end);
     }
     return out;
   }).join('');
@@ -184,6 +192,27 @@ function writeCombinedDrafts(featureDir, manifest) {
   return { written, held };
 }
 
+const MD_EXTS = new Set(['.md', '.markdown']);
+
+function missingMdImageProblems(key, full, keyMap, manifestItems) {
+  const knownInbox = new Set(manifestItems.map(it => it.source?.inbox_path).filter(Boolean));
+  const problems = [], text = fs.readFileSync(full, 'utf-8'), baseDir = path.posix.dirname(key);
+  for (const line of text.split(/\r?\n/)) {
+    for (const { target, image } of markdownLinks(line).links) {
+      if (!image || !isLocalRef(target)) continue;
+      const cut = target.search(/[?#]/);
+      let raw;
+      try { raw = decodeURIComponent(cut >= 0 ? target.slice(0, cut) : target); } catch { continue; }
+      if (!raw) continue;
+      const relKey = path.posix.normalize(path.posix.join(baseDir, raw));
+      if (relKey.startsWith('..') || (!keyMap.has(relKey) && !knownInbox.has(relKey))) {
+        problems.push(`「${key}」引用了收件箱不存在的本地图片：${raw}`);
+      }
+    }
+  }
+  return problems;
+}
+
 export function importSources(projectRoot, feature, { featureDir: explicitDir = null } = {}) {
   const featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, feature);
   const existing = readMaterialManifest(featureDir);
@@ -203,15 +232,22 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     else if (IMG_EXTS.has(ext) && cls !== 'UX') problems.push(`「${key}」为图片，只能归 UX`);
   }
   for (const k of Object.keys(classify)) if (!keyMap.has(k)) problems.push(`inbox/.classify.json 中的「${k}」不存在`);
-  for (const [key] of keyMap) {
+  for (const [key, full] of keyMap) {
     const r = receipts[key], cls = r?.role ?? classify[key];
     if (cls === 'MEETING') continue;
     const sid = r ? `system:${r.role}:${r.ticket}` : `local:${key}`, prev = manifest.items.find(it => it.id === sid);
     if (prev && prev.class !== cls) problems.push(`「${key}」已作为 ${prev.class} 导入（${sid}），不可直接改归为 ${cls}`);
+    if (MD_EXTS.has(path.extname(full).toLowerCase())) problems.push(...missingMdImageProblems(key, full, keyMap, manifest.items));
   }
   if (problems.length) throw new MaterialError(problems.join('\n'));
 
-  const planned = new Map(), imported = [], reused = [], meetings = [];
+  const destByInboxKey = new Map();
+  for (const it of manifest.items) {
+    const ik = it.source?.inbox_path;
+    const dst = it.reading?.path ?? it.assets?.[0]?.path ?? it.source?.path ?? null;
+    if (ik && dst) destByInboxKey.set(ik, dst);
+  }
+  const planned = new Map(), imported = [], reused = [], meetings = [], mdEntries = [];
   for (const [key, full] of [...keyMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const ext = path.extname(full).toLowerCase(), r = receipts[key], cls = r?.role ?? classify[key];
     if (cls === 'MEETING') {
@@ -223,10 +259,15 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
       continue;
     }
     const blob = fs.readFileSync(full), origSha = sha256Hex(blob), sid = r ? `system:${r.role}:${r.ticket}` : `local:${key}`, cur = manifest.items.find(it => it.id === sid);
-    if (cur && (cur.source?.sha256 === origSha || (cur.kind === 'system' && [cur, ...(cur.history ?? [])].some(v => v.source?.inbox_path === key && v.source?.sha256 === origSha)))) {
+    const sameSrc = cur && (cur.source?.sha256 === origSha || (cur.kind === 'system' && [cur, ...(cur.history ?? [])].some(v => v.source?.inbox_path === key && v.source?.sha256 === origSha)));
+    const label = cur?.label ?? uniqueLabel(manifest.items, sid, r ? `${r.role}-${r.ticket}` : path.posix.basename(key, path.posix.extname(key)), planned);
+    if (MD_EXTS.has(ext)) {
+      mdEntries.push({ key, full, ext, r, cls, sid, blob, origSha, cur, label, sameSrc });
+      continue;
+    }
+    if (sameSrc) {
       reused.push({ file: key, id: sid, version: cur.version }); continue;
     }
-    const label = uniqueLabel(manifest.items, sid, r ? `${r.role}-${r.ticket}` : path.posix.basename(key, path.posix.extname(key)), planned);
     const ver = (cur?.version ?? 0) + 1, hereDir = `.backups/local/${cls}`, assets = [];
     let origRel = keptPath(key, blob), readingObj = null;
     if (IMG_EXTS.has(ext)) {
@@ -253,7 +294,43 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     }
     const meta = r ? { path: origRel, inbox_path: key, sha256: origSha, ticket: r.ticket, role: r.role, title: r.title, reqNo: r.reqNo, parentNo: r.parentNo, rrNo: r.rrNo, fetchedAt: r.fetchedAt, batch: r.batch } : { path: origRel, inbox_path: key, sha256: origSha };
     manifest.items = [...manifest.items.filter(it => it.id !== sid), { id: sid, kind: r ? 'system' : 'local', class: cls, label, version: ver, dir: `${label}-v${ver}`, sha256: readingObj?.sha256 ?? origSha, acquired_at: nowIso(), source: Object.fromEntries(Object.entries(meta).filter(([, v]) => v !== undefined)), reading: readingObj, assets, history: cur ? [...(cur.history ?? []), { ...cur, history: undefined }] : [] }];
+    destByInboxKey.set(key, readingObj?.path ?? assets[0]?.path ?? origRel);
     imported.push(key);
+  }
+  const mdChanged = new Set(mdEntries.filter(e => !e.sameSrc).map(e => e.key));
+  const mdByKey = new Map(mdEntries.map(e => [e.key, e]));
+  const activeMdPath = (k) => {
+    const m = mdByKey.get(k);
+    if (!m) return destByInboxKey.get(k) ?? null;
+    if (mdChanged.has(k) || !m.cur?.reading?.path) return readPath(m.cls, m.label, (m.cur?.version ?? 0) + 1, m.ext || '.md');
+    return m.cur.reading.path;
+  };
+  const renderMdBuf = (m) => {
+    const fromDir = path.posix.dirname(m.key), toRel = activeMdPath(m.key), toDir = path.posix.dirname(toRel);
+    const md = relinkMd(m.blob.toString('utf-8'), (p) => {
+      const targetKey = path.posix.normalize(path.posix.join(fromDir, p));
+      const dst = activeMdPath(targetKey);
+      return dst ? path.posix.relative(toDir, dst) : null;
+    });
+    return { rRel: toRel, rBuf: Buffer.from(md.endsWith('\n') ? md : `${md}\n`, 'utf-8') };
+  };
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const m of mdEntries) {
+      if (mdChanged.has(m.key)) continue;
+      if (sha256Hex(renderMdBuf(m).rBuf) !== m.cur?.reading?.sha256) { mdChanged.add(m.key); grew = true; }
+    }
+  }
+  for (const m of mdEntries) {
+    if (!mdChanged.has(m.key)) { reused.push({ file: m.key, id: m.sid, version: m.cur.version }); continue; }
+    const ver = (m.cur?.version ?? 0) + 1, origRel = keptPath(m.key, m.blob);
+    writeOnce(featureDir, origRel, m.blob);
+    const { rRel, rBuf } = renderMdBuf(m), rSha = sha256Hex(rBuf);
+    writeOnce(featureDir, rRel, rBuf);
+    const readingObj = { path: rRel, sha256: rSha };
+    const meta = m.r ? { path: origRel, inbox_path: m.key, sha256: m.origSha, ticket: m.r.ticket, role: m.r.role, title: m.r.title, reqNo: m.r.reqNo, parentNo: m.r.parentNo, rrNo: m.r.rrNo, fetchedAt: m.r.fetchedAt, batch: m.r.batch } : { path: origRel, inbox_path: m.key, sha256: m.origSha };
+    manifest.items = [...manifest.items.filter(it => it.id !== m.sid), { id: m.sid, kind: m.r ? 'system' : 'local', class: m.cls, label: m.label, version: ver, dir: `${m.label}-v${ver}`, sha256: rSha, acquired_at: nowIso(), source: Object.fromEntries(Object.entries(meta).filter(([, v]) => v !== undefined)), reading: readingObj, assets: [], history: m.cur ? [...(m.cur.history ?? []), { ...m.cur, history: undefined }] : [] }];
+    imported.push(m.key);
   }
   const direct = [];
   for (const [rel, cls] of Object.entries(DIRECT)) {
@@ -434,9 +511,7 @@ export function designSource(ctx) {
   return out;
 }
 
-const designStatusLines = s => (!s?.ref ? [] : [`蓝图 ${s.ref.blueprint_id} r${s.ref.revision}：${s.admitted ? '已准入' : '草稿，未准入'}；原生问题 ${s.nativeIssues?.length ?? 0} 条`, ...(s.nativeIssues ?? []).map(i => `  - ${i}`)]);
-
-export function currentBasis(ctx) {
+function currentBasis(ctx) {
   const source = designSource(ctx), a = source.adopted;
   const rows = knowledgeRegistrations(ctx.projectRoot).map((r) => {
     let bytes = null; try { bytes = fs.readFileSync(path.join(extensionRoot(ctx.projectRoot), ...r.file.split('/'))); } catch {}
@@ -460,39 +535,6 @@ export function basisDriftProblems(ctx) {
   if (basis.sources_sha256 && basis.sources_sha256 !== now.sources_sha256) out.push(`登记之后设计采用的来源或必读人答变了${again}`);
   if (basis.knowledge_sha256 && basis.knowledge_sha256 !== now.knowledge_sha256) out.push(`登记之后激活知识或知识原文变了${again}`);
   return out;
-}
-
-function knowledgeJudgmentLines(projectRoot, blueprint) {
-  const judged = blueprintKnowledge(projectRoot, blueprint);
-  const what = d => (d.kind === 'patterns' ? '模式' : d.domain ? '整域' : d.unit);
-  return { rows: judged.rows.map(d => `- \`${d.source_ref}\`（${what(d)}）→ ${d.outcome}：${d.rationale ?? ''}${d.target_refs.length ? `；落在 ${d.target_refs.join('、')}` : ''}`), problems: judged.problems };
-}
-
-export function storyInputs(ctx, { origins = null } = {}) {
-  const srcDir = ctx.srcDir ?? path.join(ctx.featureRoot, 'AR', 'story-src'), set = materialSet({ ...ctx, srcDir }), src = designSource(ctx), status = designStatusLines(src);
-  const feature = ctx.args.feature, featDir = resolveFeatureRoot(ctx.projectRoot, feature), { images, gap } = imagesIn(readJsonOrNull(path.join(featDir, 'AR', 'story-src', 'materials.json')));
-  const imgLines = ['## 4a. 材料里的图', '', ...(gap ? [gap] : !images.length ? ['材料清单里现在没有图片。'] : ['一张图一项（按 `phases/story-write.md` 图片方法写进正文，不用跑 `--unused`，恢复跑 `--used`）。', '', ...images.flatMap((img, i) => {
-    const readable = readablePaths(featDir, img.paths), main = readable[0], fRel = relDisplay(ctx.projectRoot, featDir), cap = String(img.caption ?? '').trim(), un = String(img.unused ?? '').trim();
-    const aliases = img.paths.filter(p => p !== main), cliJs = relDisplay(ctx.projectRoot, path.join(path.dirname(fileURLToPath(import.meta.url)), 'story-cli.mjs'));
-    return main ? [`- \`![${cap || '这张图是什么'}](${markdownTarget(relFromStory(main))})\`${cap ? '' : ' ← **没有说明**'}${un ? ` ← **已登记不用**：${un}` : ' ← 还没登记取舍'}`, ...(aliases.length ? [`  同一张图的其它落点：${aliases.join('、')}（**是同一张，只引一次**）`] : []), '', `  \`\`\`${SHELL}`, `  node ${cliJs} import --feature ${shellArg(feature)} --caption-image ${shellArg(`${fRel}/${main}`)} ${un ? '--used' : '--unused "<为什么它不属于本需求>"'}`, '  ```', '']
-      : [`- **${cap || `第 ${i + 1} 张图`}**：登记的落点一个都读不到（${img.paths.join('、')}）`, ''];
-  })])];
-  const upDocs = upstreamDocs(ctx);
-  const upLines = ['## 4b. 上游里的图（在 story 里的去向）', '', ...(!upDocs.length ? ['材料索引里没有系统设计来源的阅读稿——上游里有没有图、各讲什么，现在给不出来。'] : upDocs.flatMap(([label, text, rel]) => {
-    const ds = diagramsOf(text);
-    return ds.length ? [`原件在 \`${rel}\`：`, ...ds.flatMap(d => [`- **${label} ${d.id}**（${diagramTopic(d)}）——原件 \`${rel}\` 第 ${d.at.from}–${d.at.to} 行；\`- 承接上游图：${label} ${d.id}\``, '', '````mermaid', ...d.lines, '````', ''])] : [`${label}（\`${rel}\`）里现在没有图。`];
-  }))];
-  const graphs = (src.blueprint?.generated_graphs ?? []).filter(g => g?.graph_id && typeof g.content === 'string');
-  const judged = src.blueprint ? knowledgeJudgmentLines(ctx.projectRoot, src.blueprint) : null;
-  const ux = [...new Set((set?.origins ?? []).filter(o => o.class === 'UX').flatMap(o => o.readable_paths ?? []))];
-  return [
-    ...(status.length ? ['## 设计状态', '', ...status, ''] : []),
-    '## 4. 材料与来源', '', ...(origins ?? originRows({ ...ctx, srcDir })), '',
-    ...(ux.length ? [`界面交互说明在 ${ux.map(r => `\`${r}\``).join('、')}`, ''] : []),
-    ...imgLines, '', ...upLines, '',
-    ...(graphs.length ? ['## 4c. 蓝图生成图（参考）', '', `蓝图 r${src.ref?.revision} 的生成图：`, '', ...graphs.flatMap(g => [`- **${g.graph_id}**`, '', '````mermaid', ...g.content.trim().split(/\r?\n/), '````', ''])] : []),
-    ...(src.blueprint && src.projection ? ['## 4d. 设计参考与知识判断', '', `设计参考是 \`${src.projection}\`（蓝图 r${src.ref?.revision} 的原生评审投影），canonical 在 \`${src.canonical}\``, '', ...(judged?.rows?.length ? judged.rows : ['蓝图里还没有知识判断。']), ...(judged?.problems ?? []).map(p => `- **设计缺口**：${p}`)] : []),
-  ];
 }
 
 export function unitSources(projectRoot, feature, known = null) {
@@ -695,7 +737,7 @@ function adoptedOf(ctx, cls) {
 
 const missingSourceLine = m => `${m.label}（${m.doc}）：材料索引里没有这一类来源${m.required ? '——它是必备来源，缺了这一轮的材料就不完整；系统单由取材命令取回 `inbox/<批次>/` 后导入，本地单把文档放进 `inbox/` 归类导入' : `（${m.why ?? '可选来源'}，缺了是正常的）`}`;
 
-export function sourceStatus(ctx) {
+function sourceStatus(ctx) {
   const docs = [], missing = [];
   for (const [doc, decl] of Object.entries(ctx.contract.sources ?? {})) {
     const found = latestOf(ctx, doc).filter(v => v.readable?.path);
@@ -749,62 +791,8 @@ const draftReadables = (set, sid, ver, allowedKeys, adoptedPaths = null) => Obje
   .filter(dv => dv?.readable?.path && (dv.components ?? []).includes(`${sid}@${ver}`) && (adoptedPaths?.has(dv.readable.path) || (dv.components?.length && allowedKeys && dv.components.every(c => allowedKeys.has(c)))))
   .map(dv => dv.readable.path);
 
-export function originRows(ctx, { audience = 'author' } = {}) {
-  const set = materialSet(ctx);
-  if (set === null) return ['还没有材料索引 `AR/story-src/materials.json`——先跑 `story-cli import`。'];
-  if (set.origins === null) return [`**输入有缺口**：${set.gaps[0]}。`];
-  const groups = new Map();
-  for (const o of set.origins) { const k = (o.readable_paths ?? []).join('、') || o.path; if (!groups.has(k)) groups.set(k, { readable: o.readable_paths ?? [], items: [] }); groups.get(k).items.push(o); }
-  const KIND = { system: '需求系统取得', local: '本地提供', meeting: '会议留存版本' };
-  const digest = o => String(o.sha256 ?? '').replace(/^sha256:/, '').slice(0, 8), version = o => (o.version ? `v${o.version}，` : '');
-  const { own, cited, paths: adoptedPaths, keys: adoptedKeys } = adoptedState(ctx), reader = audience === 'reader';
-  const latestKeys = new Set(set.origins.filter(o => o.source_id && o.version !== undefined).map(o => `${o.source_id}@${o.version}`));
-  const use = o => {
-    if (!own || !o.source_id) return '';
-    const v = cited.get(o.source_id);
-    if (!v) return reader ? '；未采用库存（按本稿疑点回查）' : '；设计未见引用';
-    if (v.has(o.version)) return '';
-    return `；设计采用 ${[...v].sort().map(x => `v${x}`).join('、')}，取得的 v${o.version} 未采用${reader ? '（按本稿疑点或冲突回查）' : '——贡献列写明采用哪一版、为什么不用新版'}`;
-  };
-  const diskSha = rel => { const b = readBytes(path.join(ctx.featureRoot, ...String(rel).split('/'))); return b ? crypto.createHash('sha256').update(b).digest('hex') : null; };
-  const rows = [...groups.values()].map(g => {
-    const pictures = g.items.flatMap(o => o.image_paths ?? []);
-    if (pictures.length) {
-      return `- 原件 ${g.items.map(o => `\`${mdLink(o.path)}\`（${version(o)}摘要 ${digest(o)}）`).join('、')}只取图，正文不作依据（导入时判定它的正文已由别的有效材料承接，依据在初析的来源初筛）：抽出 ${pictures.length} 张（${pictures.map(p => p.split('/').pop()).join('、')}），${reader ? '已用图核正文承接，未用图仅按疑点回查' : '用了哪几张、不用的理由见图片登记；贡献写采用了哪些视觉信息，全部不用也写理由'}`;
-    }
-    const validFixed = (p, expectSha) => { const got = p ? diskSha(p) : null, want = normSha(expectSha) || normSha(set.fileSha?.get(p)); return Boolean(got && (!want || got === want)); };
-    const frozen = [...new Set(g.items.flatMap(o => {
-      if (own && !cited.has(o.source_id)) return [];
-      const vers = own ? [...cited.get(o.source_id)] : [o.version], allowed = own ? adoptedKeys : latestKeys;
-      return vers.flatMap(ver => {
-        const v = set.versionsBySource?.get(o.source_id)?.find(x => x.version === ver);
-        const drafts = draftReadables(set, o.source_id, ver, allowed, own ? adoptedPaths : null).filter(p => validFixed(p, Object.values(set.drafts ?? {}).flatMap(d => d?.versions ?? []).find(dv => dv?.readable?.path === p)?.readable?.sha256));
-        const single = v?.readable?.path && !set.drafts?.[v.readable.path] && validFixed(v.readable.path, v.readable.sha256) ? [v.readable.path] : [];
-        return [...drafts, ...single];
-      });
-    }))].filter(p => !g.readable.includes(p));
-    const head = frozen.length
-      ? `本轮采用固定稿 ${frozen.map(p => `\`${mdLink(p)}\``).join('、')}${g.readable.length ? `（当前导航，随版本变化：${g.readable.map(r => `\`${mdLink(r)}\``).join('、')}）` : ''}`
-      : `阅读稿 ${g.readable.map(r => `\`${mdLink(r)}\``).join('、') || '（读不到）'}`;
-    const srcItems = g.items.flatMap(o => {
-      const vers = own && cited.has(o.source_id) ? [...cited.get(o.source_id)] : [o.version], allV = set.versionsBySource?.get(o.source_id) ?? [];
-      return vers.map(ver => {
-        const v = allV.find(x => x.version === ver), origPath = v?.original?.path || o.path;
-        return `\`${mdLink(origPath)}\`（${KIND[o.kind] ?? o.kind}，${ver !== undefined ? `v${ver}，` : version(o)}摘要 ${normSha(v?.original?.sha256 || o.sha256)?.slice(0, 12) || digest(o)}${use(o)}）`;
-      });
-    });
-    return `- ${head} ← 来源 ${srcItems.join('、')}`;
-  });
-  if (!rows.length) rows.push('- （本轮没有可采用的正文来源）');
-  for (const rel of set.pending) rows.push(`- **还没导入**：\`${rel}\`——先按来源导入规则导入，作者表写一行替代不了导入`);
-  return rows;
-}
-
 export const adoptedUpstreamTexts = ctx => Object.keys(ctx.contract.sources ?? {}).flatMap(cls => adoptedOf(ctx, cls))
   .map(v => v.readable?.path).filter(Boolean).map(rel => readText(path.join(ctx.featureRoot, ...rel.split('/')))).filter(t => typeof t === 'string');
-
-export const upstreamDocs = ctx => adoptedOf(ctx, 'SR').filter(v => v.readable?.path)
-  .map(v => { const t = readText(path.join(ctx.featureRoot, ...v.readable.path.split('/'))); return t === null ? null : ['SR', t, v.readable.path]; }).filter(Boolean);
 
 export function redactMaterialLinks(storyText, ctx) {
   const appendix = appendixChapter(ctx.contract), name = materialSubsectionName(ctx.contract);

@@ -81,7 +81,7 @@ class TheCheckpointKeepsThePendingQuestion(unittest.TestCase):
 
 
 class ThePlanIsShownOnlyWhenItFits(unittest.TestCase):
-    """AC30：类型或已知阶段对不上的条目不展示；阶段未知时只作 phase_ready 为假的候选。"""
+    """S07 软提示路由：类型对不上的条目不展示；等待类型一致的条目按当前段全量展示，阶段未知或跨阶段保留为 `phase_ready=False` 的候选。"""
 
     def record(self, kind: str, phase: str | None = None) -> dict:
         return {"case": "c", "status": run_multi_case.WAITING_STATUS, "current_phase": phase,
@@ -106,10 +106,12 @@ class ThePlanIsShownOnlyWhenItFits(unittest.TestCase):
 
         for wrong_phase in ("plan", "story"):
             with self.subTest(wrong_phase=wrong_phase):
-                self.assertIsNone(self.request(self.record("story_gate", wrong_phase))["planned_step_id"],
-                                  f"{wrong_phase} 阶段跨阶段消费了 spec 立场")
+                req = self.request(self.record("story_gate", wrong_phase))
+                self.assertEqual("enter-plan", req["planned_step_id"], f"{wrong_phase} 阶段应保留候选为软提示")
+                self.assertEqual([("enter-plan", False)], [(c["id"], c["phase_ready"]) for c in req["candidate_steps"]])
         got = self.request(self.record("story_gate", "spec"))
         self.assertEqual("enter-plan", got["planned_step_id"])
+        self.assertEqual([("enter-plan", True)], [(c["id"], c["phase_ready"]) for c in got["candidate_steps"]])
 
 
 

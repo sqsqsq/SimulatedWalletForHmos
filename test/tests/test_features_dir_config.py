@@ -1,15 +1,13 @@
 # -*- coding: utf-8 -*-
-"""features_dir 配置的归一真源——JS 与 Python 必须解析出同一个 feature 目录。
+"""features_dir 配置的归一真源——JS 统一入口与配置解析必须落到同一个 feature 目录。
 
-公共入口（paths.mjs 的 featuresDir）与 Python 侧（import_sources.features_dir）
-同一语义：只有字符串且 trim 后非空才采用配置值，其余一律回默认 doc/features。
-合并前两个 JS 调用方各自实现过这层归一，合并时只留 `??` 会丢掉它——空串指向
-工程根、两端空白原样进路径，Python 建的流程文件 JS 就找不到了，
+公共入口（paths.mjs 的 featuresDir / story-cli.mjs）保持同一语义：只有字符串且 trim 后非空才采用配置值，
+其余一律回默认 doc/features。合并前调用方曾出现空串指向工程根、两端空白原样进路径等问题，
 Spec hook 还会把「文件不在」误读成「Spec 尚未生成」。
 
-这里黑盒跑真实 story-build（node 子进程）作判别：夹具只在**预期目录**放
-流程台账，JS 归一到别处时台账判据先红（台账缺），归一对了才会走到
-「读不到 <预期目录>/AR/story.md」。另用 Python 先建工作区，JS 必须读到
+这里黑盒跑真实 story-cli.mjs（node 子进程）作判别：夹具只在**预期目录**放
+台账，JS 归一到别处时先把 feature 建到错处，归一对了才会走到
+「读不到 <预期目录>/AR/story.md」。另用 story-cli next（带空格配置）先建工作区，check 必须读到
 同一个（trim 后的）目录。
 """
 from __future__ import annotations
@@ -24,10 +22,8 @@ from pathlib import Path
 from ext_workspace import DEV_EXT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BUILD = (DEV_EXT / "base" / "skills" / "story"
-         / "scripts" / "core" / "story-build.mjs")
-FLOW = (DEV_EXT / "base" / "skills" / "story"
-        / "scripts" / "core" / "story_flow.py")
+CLI = (DEV_EXT / "base" / "skills" / "story"
+       / "scripts" / "core" / "story-cli.mjs")
 FEATURE = "B01FEAT"
 LEDGERS = ("story-template.md",)
 
@@ -47,7 +43,7 @@ class FeaturesDirConfigTest(unittest.TestCase):
             encoding="utf-8")
 
     def put_ledgers(self, rel: str) -> None:
-        """只在预期解析到的 feature 里放台账：台账红 = JS 没归一到这个目录。"""
+        """只在预期解析到的 feature 里放台账：路径不对则读不到目标根目录里的 AR/story.md。"""
         story_src = self.root / rel / FEATURE / "AR" / "story-src"
         story_src.mkdir(parents=True, exist_ok=True)
         for name in LEDGERS:
@@ -55,18 +51,17 @@ class FeaturesDirConfigTest(unittest.TestCase):
 
     def check_missing_story_path(self) -> str:
         proc = subprocess.run(
-            [self.node, str(BUILD), "check", "--feature", FEATURE,
+            [self.node, str(CLI), "check", "--feature", FEATURE,
              "--project-root", str(self.root)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=90)
         out = (proc.stderr + proc.stdout).strip()
         self.assertNotEqual(proc.returncode, 0, out)
-        self.assertNotIn("台账缺", out, f"JS 没有读到预期目录里的台账：\n{out}")
         self.assertIn("读不到", out, out)
         return out
 
     def test_js_reads_the_feature_python_created(self) -> None:
-        """缺失/无效配置回退默认 doc/features，trim 后的配置传给 Python（import_sources）与 JS（paths.mjs）读到同一目录。"""
+        """缺失/无效配置回退默认 doc/features，trim 后的配置传给 story-cli next 与 check 读到同一目录。"""
         default_expected = str(self.root / "doc" / "features" / FEATURE / "AR" / "story.md")
         self.put_ledgers("doc/features")
         self.assertIn(default_expected, self.check_missing_story_path())
@@ -82,7 +77,7 @@ class FeaturesDirConfigTest(unittest.TestCase):
 
         self.write_config(" feat dir ")
         proc = subprocess.run(
-            [sys.executable, str(FLOW), "init", "--feature", FEATURE,
+            [self.node, str(CLI), "next", "--feature", FEATURE,
              "--project-root", str(self.root)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=90)

@@ -252,7 +252,7 @@ const i = a.contracts?.interfaces?.[0] ?? {};
 const gate = await plan({ phase: 'plan', feature, projectRoot: root });
 const review = await pre({ phase: 'plan', feature, projectRoot: root });
 const kt = await import(base + 'shared/knowledge-task.mjs');
-const author = kt.knowledgeTask(root, { action: 'plan', audience: 'author', feature });
+const author = kt.knowledgeTaskData(root, { action: 'plan', audience: 'author', feature }).text;
 const o = await import(base + 'shared/obligations.mjs');
 const addresses = o.obligationsFromContracts(a.contracts ?? {}).map(x => x.entityPath);
 const roleAddresses = o.patternRolesFromContracts(a.contracts ?? {}).map(x => x.entityPath);
@@ -702,7 +702,7 @@ const out = {};
 for (const f of features) {
   const j = k.featureKnowledge(root, f, null);
   const c = k.unitContext(j);
-  const author = kt.knowledgeTask(root, { action: 'spec', audience: 'author', feature: f });
+  const author = kt.knowledgeTaskData(root, { action: 'spec', audience: 'author', feature: f }).text;
   const review = await pre({ phase: 'spec', feature: f, projectRoot: root });
   out[f] = { problems: j.problems, decisions: c.mine.map(d => d.source_ref).sort(), global: c.common.map(d => d.source_ref),
              roles: c.mine.flatMap(d => k.rolesOf(d, j.scope).map(r => r.role)).sort(),
@@ -830,8 +830,8 @@ const kt = await import(pathToFileURL(root + '/doc/extensions/devops/base/hooks/
 const out = {};
 for (const action of ['spec', 'plan', 'coding', 'review', 'ut', 'testing']) {
   out[action] = {
-    a: kt.knowledgeTask(root, { action, audience: 'author', feature: cuA }),
-    b: kt.knowledgeTask(root, { action, audience: 'author', feature: cuB }),
+    a: kt.knowledgeTaskData(root, { action, audience: 'author', feature: cuA }).text,
+    b: kt.knowledgeTaskData(root, { action, audience: 'author', feature: cuB }).text,
   };
 }
 process.stdout.write(JSON.stringify(out));

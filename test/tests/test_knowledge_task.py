@@ -512,8 +512,8 @@ class SpecWithAnInlineRequirement(SpecCase):
 class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
     """范围候选已生成并冻结（`use("freeze")`）：同一种准备归成一组，每个进程只冻结一次，每条用例拿一份复制回来的工程。"""
 
-    # 作者取 Feature 阶段的正式任务就是开始这一阶段：命令入口记使用记录的 begin，重取保留最早的起点；
-    # 预览、审查者与被导入的渲染函数都不记。
+    # S06 R5 契约：knowledge-task.mjs（无论作者、预览、审查者或导入函数）严格只读，不写入 doc/usage.json；
+    # 实际工作的 usage.mjs --begin 记使用记录且重跑保留最早起点。
 
     def test_the_formal_author_task_begins_once_and_the_rest_do_not(self) -> None:
         self.use("freeze")
@@ -523,15 +523,22 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual("imported", imported.stdout, imported.stderr)
         self.assertEqual(0, self.task("plan", "reviewer").returncode)
-        self.assertEqual({}, self.starts(), "导入模块或取审查者任务就写了使用记录")
         self.assertEqual(0, self.task("plan").returncode)
+        self.assertEqual({}, self.starts(), "S06 R5：只读调 knowledge-task.mjs 不得写使用记录")
+
+        usage_js = self.root / "doc/extensions/devops/base/skills/story/scripts/core/usage.mjs"
+        b1 = subprocess.run(["node", str(usage_js), "--project-root", str(self.root), "--feature", CU, "--begin", "--step", "plan"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(0, b1.returncode, b1.stdout + b1.stderr)
         first = self.starts()["plan"]
-        self.assertEqual(0, self.task("plan").returncode)
-        self.assertEqual(first, self.starts()["plan"], "重取任务换了起点")
+        b2 = subprocess.run(["node", str(usage_js), "--project-root", str(self.root), "--feature", CU, "--begin", "--step", "plan"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(0, b2.returncode, b2.stdout + b2.stderr)
+        self.assertEqual(first, self.starts()["plan"], "重跑 begin 换了最早起点")
 
     def test_a_unit_phase_is_counted_on_the_units_own_node(self) -> None:
         """需求的共同工作记在需求节点；施工单位的阶段按它的原生身份记在自己的节点（身份件在它的原生目录），
-        不用完整 run：取正式任务即开始，原生闭环后收尾即结算。需求节点不出这一阶段的行。"""
+        由实际动作 usage.mjs --begin → 原生闭环 → --finalize 结算；只读 knowledge-task.mjs 不记开始。"""
         self.use("freeze")
         core = self.root / "doc/extensions/devops/base/skills/story/scripts/core"
         usage = lambda *a: subprocess.run(["node", str(core / "usage.mjs"), "--project-root", str(self.root), *a],  # noqa: E731
@@ -539,6 +546,7 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
         begun = usage("--feature", BLUEPRINT, "--begin", "--step", "story")
         self.assertEqual(0, begun.returncode, begun.stdout + begun.stderr)
         self.assertEqual(0, self.task("spec").returncode)
+        self.assertEqual(0, usage("--feature", CU, "--begin", "--step", "spec").returncode)
         locate = ("import { pathToFileURL } from 'node:url';"
                   "const fa = await import(pathToFileURL(process.argv[2]).href);"
                   "console.log(fa.featureDir(process.argv[3], process.argv[4]));"
@@ -2162,7 +2170,7 @@ class S15AndS05DeliveryAndReviewInputsTests(CuFormalKnowledgeDeliveryAndR2Contra
             "const fa = await import(faMod);"
             "const r = fa.readFeature(root, feat, 'plan');"
             "r.required_outputs = null; r.required_outputs_reason = '未取得：模拟原生未返回 required_outputs';"
-            "process.stdout.write(kt.knowledgeTask(root, { action: 'plan', audience: 'author', feature: feat }));"
+            "process.stdout.write(kt.knowledgeTaskData(root, { action: 'plan', audience: 'author', feature: feat }).text);"
         )
         p3 = subprocess.run(
             ["node", "--input-type=module", "-e", kt_probe,
@@ -2213,6 +2221,101 @@ class S15AndS05DeliveryAndReviewInputsTests(CuFormalKnowledgeDeliveryAndR2Contra
         rev_task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "reviewer")
         self.assertEqual(0, rev_task.returncode, rev_task.stderr)
         self.assertIn("按第 4 块位置与摘要直接打开相关知识原件核被审对象", rev_task.stdout)
+
+
+class _DeliveryProtocolBase:
+    """从原 test_evidence_delivery 迁入的现行知识送达与附注回归（无 2.0.x 旧流程依赖）。"""
+
+    _NOTES = (
+        "\n## 落法附注\n\n"
+        "- 出口按用户视角切：用户会说「我卡在哪一步」的那些。\n"
+        "- **NEU-02**：重试指同一次操作的再次提交。\n"
+        "  换一个操作不算重试。\n"
+    )
+
+    def _pv_expanded(self, phase: str) -> str:
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             f"const m = (await import({json.dumps((self.ext / 'devops/base/hooks/shared/pre_verifier.mjs').resolve().as_uri())})).default;"
+             f"const out = await m({{ phase: '{phase}', feature: {json.dumps(self._nk.FEATURE)}, projectRoot: {json.dumps(self.root.as_posix())} }});"
+             "process.stdout.write((out.promptFragments ?? []).join('\\n\\n'));"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        return expand_pre_verifier(self.root, proc.stdout)
+
+
+def _make_evidence_delivery_migrated_tests():
+    import test_knowledge_protocol as kp  # noqa: PLC0415
+    import test_neutral_knowledge as nk  # noqa: PLC0415
+
+    class MigratedKnowledgeDeliveryCase(kp.ProtocolCase, _DeliveryProtocolBase):
+        _nk = nk
+
+        def with_constraint(self, rows: str = "", notes: str = "") -> None:
+            self.put("constraints/neutral-domain.md", kp.CONSTRAINT + rows + notes)
+
+    class KnowledgeGuideReachesEveryReaderTests(MigratedKnowledgeDeliveryCase):
+        def test_the_three_readers_see_the_same_guide(self) -> None:
+            self.write_contracts()
+            outputs = {}
+            for action in ("spec", "plan"):
+                proc = self.knowledge_task(action)
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                outputs[f"{action} 知识任务"] = proc.stdout
+            outputs["plan 审查"] = self._pv_expanded("plan")
+            for who, text in outputs.items():
+                with self.subTest(who=who):
+                    self.assertIn("`doc/extensions/devops/knowledge/facts/neutral-facts.md`", text)
+                    self.assertIn("设计出口与重试时：本工程已有的出口登记与重试入口", text)
+                    self.assertIn("doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md", text)
+
+    class NotesReachTheJudgementTests(MigratedKnowledgeDeliveryCase):
+        def test_an_entry_note_reaches_the_task_verbatim(self) -> None:
+            self.with_constraint(notes=self._NOTES)
+            self.write_contracts()
+            proc = self.knowledge_task("plan")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            block = proc.stdout.split("- 位置：`doc/extensions/devops/knowledge/constraints/neutral-domain.md`", 1)[1]
+            self.assertIn("- **NEU-02**：重试指同一次操作的再次提交。", block)
+            self.assertIn("- 出口按用户视角切", block)
+
+            self.with_constraint(notes=self._NOTES + "- **NEU-09**：没有这一条。\n")
+            self.assertIn("「NEU-09」，条目表里没有这个编号", self.load_error())
+
+    class TaskBookSpecPlanRowsTests(MigratedKnowledgeDeliveryCase):
+        def test_spec_rows_put_the_entry_next_to_the_judgement(self) -> None:
+            self.write_contracts()
+            text = self._pv_expanded("spec")
+            row = next(l for l in text.splitlines() if l.startswith(f"| {kp.REF}#NEU-02 |"))
+            for part in ("NEU-02", "重复触发时复用同一个标识", "applied", "重试复用标识", nk.TARGET):
+                self.assertIn(part, row)
+            self.assertIn("本需求的出口不计耗时", next(l for l in text.splitlines() if l.startswith(f"| {kp.REF}#NEU-04 |")))
+
+            with self.subTest(case="plan_rows"):
+                self.write_contracts(kp.contracts(second02="both"))
+                prow = next(l for l in self._pv_expanded("plan").splitlines() if l.startswith(f"| {kp.REF}#NEU-02 |") and "reuseTrace" in l)
+                self.assertIn("重复触发时复用同一个标识", prow)
+                self.assertIn("interfaces.中性出口接口.reuseTrace：重试时复用入口生成的标识 · ut", prow)
+                self.assertIn("interfaces.中性出口接口.emitWithTrace：重试时复用入口生成的标识 · both", prow)
+
+            with self.subTest(case="half_judged"):
+                self.setUp()
+                self.judged()
+                self.facts[0]["value"]["items"] = self.facts[0]["value"]["items"][:1]
+                self.write_contracts()
+                gap_text = self._pv_expanded("spec")
+                self.assertIn("**设计缺口**", gap_text)
+                self.assertIn("相关域没有逐条判断 NEU-02", gap_text)
+
+    return KnowledgeGuideReachesEveryReaderTests, NotesReachTheJudgementTests, TaskBookSpecPlanRowsTests
+
+
+(
+    KnowledgeGuideReachesEveryReaderTests,
+    NotesReachTheJudgementTests,
+    TaskBookSpecPlanRowsTests,
+) = _make_evidence_delivery_migrated_tests()
 
 
 if __name__ == "__main__":

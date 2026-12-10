@@ -13,10 +13,10 @@ import { featureRoot as configFeatureRoot } from '../../../../hooks/shared/paths
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BASE_ROOT = path.resolve(HERE, '..', '..', '..', '..');
-export const CONTRACT = JSON.parse(fs.readFileSync(path.join(BASE_ROOT, 'skills', 'story', 'contracts', 'usage.json'), 'utf8'));
-export const SCHEMA = CONTRACT.schema;
+const CONTRACT = JSON.parse(fs.readFileSync(path.join(BASE_ROOT, 'skills', 'story', 'contracts', 'usage.json'), 'utf8'));
+const SCHEMA = CONTRACT.schema;
 export const STEPS = CONTRACT.steps;
-export const UPDATE = 'story update';
+const UPDATE = 'story update';
 export const PHASES = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
 const ACTIONS = ['init', 'begin', 'refresh', 'finalize', 'close', 'ensure', 'inspect'];
 const NODE_FIELDS = ['ext', 'fw', 'agent', 'model', 'steps'];
@@ -29,14 +29,8 @@ const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 const sleepMs = ms => Atomics.wait(SLEEP_BUF, 0, 0, ms);
 const clone = v => JSON.parse(JSON.stringify(v));
 
-let customClock = null, customWriter = null;
-export const setClockForTests = fn => { customClock = typeof fn === 'function' ? fn : null; };
-export const setWriterForTests = fn => { customWriter = typeof fn === 'function' ? fn : null; };
-function nowDate() {
-  if (customClock) return new Date(customClock());
-  return process.env.USAGE_NOW_ISO ? new Date(process.env.USAGE_NOW_ISO) : new Date();
-}
-export const iso = (d = nowDate()) => d.toISOString();
+const nowDate = () => (process.env.USAGE_NOW_ISO ? new Date(process.env.USAGE_NOW_ISO) : new Date());
+const iso = (d = nowDate()) => d.toISOString();
 const toMoment = v => {
   if (typeof v !== 'string' || !v.trim()) return null;
   if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(v.trim())) return null;
@@ -96,8 +90,7 @@ function withLock(recPath, fn) {
   }
 }
 
-export function writeJsonAtomic(filePath, data) {
-  if (customWriter) { customWriter(filePath, data); return; }
+function writeJsonAtomic(filePath, data) {
   const base = path.basename(filePath);
   const tmp = path.join(path.dirname(filePath), `${base.startsWith('.') ? '' : '.'}${base}.${process.pid}.${Date.now()}.tmp`);
   try {
@@ -162,7 +155,7 @@ function parseUsage(raw, name) {
   return data;
 }
 
-export function snapshot(recFile) {
+function snapshot(recFile) {
   if (!fs.existsSync(recFile)) return { raw: Buffer.alloc(0), data: { schema: SCHEMA, requirements: {} } };
   let raw;
   try { raw = fs.readFileSync(recFile); } catch (e) { throw new UsageError(`${path.basename(recFile)} 读不出（${e.message}）`); }

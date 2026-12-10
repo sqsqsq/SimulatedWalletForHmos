@@ -28,10 +28,9 @@ from flow_steps import ensure_framework
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "test" / "scripts"
 sys.path.insert(0, str(REPO_ROOT))
-STORY_SCRIPTS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
+STORY_CLI = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
+STORY_CHECK_MJS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-check.mjs"
 sys.path.insert(0, str(SCRIPTS))
-sys.path.insert(0, str(STORY_SCRIPTS))
-from materials import registry  # noqa: E402
 import run_multi_case  # noqa: E402
 
 
@@ -327,20 +326,20 @@ class SupplementForImagesOnlyLeavesTheTextAlone(unittest.TestCase):
         return path
 
     def classify(self, cls: str) -> None:
-        (self.inbox / ".classify.json").write_text(
-            json.dumps({"原稿.docx": cls}, ensure_ascii=False), encoding="utf-8")
+        cfile = self.inbox / ".classify.json"
+        existing = json.loads(cfile.read_text(encoding="utf-8")) if cfile.is_file() else {}
+        cfile.write_text(json.dumps({**existing, "原稿.docx": cls}, ensure_ascii=False), encoding="utf-8")
 
     def run_import(self) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(DEV_EXT / "base" / "skills/story/scripts/core/import_sources.py"),
-             "--feature", "IM90002", "--project-root", str(self.root)],
+            ["node", str(STORY_CLI), "import", "--feature", "IM90002", "--project-root", str(self.root), "--json"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
 
     def manifest(self) -> dict:
         return json.loads((self.feature_root / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
 
     def readable_docs(self) -> list[str]:
-        return sorted(p for m in self.manifest()["materials"] if m["kind"] == "doc" for p in m["paths"])
+        return sorted(it["reading"]["path"] for it in self.manifest()["items"] if it.get("reading") and it["reading"].get("path"))
 
     def test_the_text_is_not_adopted_the_figure_lands_and_version_moves(self) -> None:
         """只抽图（IMAGES）不采用正文，只抽图落地并推动材料版本号前进。"""
@@ -423,12 +422,13 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
             (self.inbox / rel).parent.mkdir(parents=True, exist_ok=True)
             data = body.encode("utf-8") if isinstance(body, str) else body
             (self.inbox / rel).write_bytes(data)
-        (self.inbox / ".classify.json").write_text(json.dumps(classify, ensure_ascii=False), encoding="utf-8")
+        cfile = self.inbox / ".classify.json"
+        existing = json.loads(cfile.read_text(encoding="utf-8")) if cfile.is_file() else {}
+        cfile.write_text(json.dumps({**existing, **classify}, ensure_ascii=False), encoding="utf-8")
 
     def run_import(self) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(DEV_EXT / "base" / "skills/story/scripts/core/import_sources.py"),
-             "--feature", "MD90001", "--project-root", str(self.root)],
+            ["node", str(STORY_CLI), "import", "--feature", "MD90001", "--project-root", str(self.root), "--json"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
 
     def manifest(self) -> dict:
@@ -442,14 +442,22 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
     def follow(self, reading: Path) -> dict[str, Path]:
-        """阅读稿里每个本地链接按链接写法解析到的文件（用产品的同一读法）。"""
-        from materials import importer  # noqa: PLC0415
+        """阅读稿里每个本地链接按链接写法解析到的文件（用产品的同一读法 story-check.mjs:markdownLinks）。"""
+        js = (
+            "const fs = await import('node:fs');"
+            "const { markdownLinks } = await import(process.argv[1]);"
+            "const lines = fs.readFileSync(process.argv[2], 'utf8').split(/\\r?\\n/);"
+            "process.stdout.write(JSON.stringify(lines.flatMap(l => markdownLinks(l).links.map(x => x.target))));"
+        )
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", js, STORY_CHECK_MJS.as_uri(), str(reading)],
+            capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
+        )
         out = {}
-        for line in reading.read_text(encoding="utf-8").splitlines():
-            for _, _, target in importer.markdown_links(line):
-                if re.match(r"^[a-z]+:", target) or target.startswith("#"):
-                    continue
-                out[target] = (reading.parent / unquote(re.split(r"[?#]", target)[0])).resolve()
+        for target in json.loads(proc.stdout):
+            if re.match(r"^[a-z]+:", target) or target.startswith("#"):
+                continue
+            out[target] = (reading.parent / unquote(re.split(r"[?#]", target)[0])).resolve()
         return out
 
     @staticmethod
@@ -458,8 +466,8 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         return re.sub(r"\.[0-9a-f]{16}(\.[^.]+)$", r"\1", name)
 
     def reading_of(self, source_id: str) -> Path:
-        version = next(s for s in self.manifest()["sources"] if s["source_id"] == source_id)["versions"][-1]
-        return self.feature_root / version["readable"]["path"]
+        it = next(s for s in self.manifest()["items"] if s["id"] == source_id)
+        return self.feature_root / it["reading"]["path"]
 
     def test_the_design_reads_the_linked_version_and_its_pictures(self) -> None:
         """设计只在事实里引用说明的阅读稿：附录的版本与三张图都进采用集合。"""
@@ -506,7 +514,7 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         proc = self.run_import()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         out = json.loads(proc.stdout)
-        self.assertEqual(3, len(out["versions"]), f"该出新版本的没出全：{out['versions']}")
+        self.assertEqual(3, len(out["imported"]), f"该出新版本的没出全：{out['imported']}")
         self.assertEqual({"docs/images/流程 (修订).png", "docs/images/flow(v2).png"}, {r["file"] for r in out["reused"]})
 
         intro = self.reading_of("local:docs/说明.md")
@@ -521,25 +529,25 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         self.assertEqual(b"\x89PNG\r\n\x1a\n" + "口径.png".encode("utf-8"), old_picture.read_bytes(), "上一次的版本被改写了")
 
         # 多级图链更新后重复投递并加文内自链接，文件与版本数量不增长
-        versions_before = sum(len(s["versions"]) for s in self.manifest()["sources"])
+        versions_before = sum(len(s.get("history") or []) + 1 for s in self.manifest()["items"])
         backups_before = len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()])
         self.put(files, classify)
         repeat_proc = self.run_import()
         self.assertEqual(0, repeat_proc.returncode, repeat_proc.stdout + repeat_proc.stderr)
-        self.assertEqual([], json.loads(repeat_proc.stdout)["versions"], "原样重交的整包开了新版本")
-        self.assertEqual(versions_before, sum(len(s["versions"]) for s in self.manifest()["sources"]))
+        self.assertEqual([], json.loads(repeat_proc.stdout)["imported"], "原样重交的整包开了新版本")
+        self.assertEqual(versions_before, sum(len(s.get("history") or []) + 1 for s in self.manifest()["items"]))
         self.assertEqual(backups_before, len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()]))
 
         files_self = {**files, "docs/说明.md": self.TEXT + "\n回到[本节](说明.md#说明)\n"}
         self.put(files_self, classify)
         self.assertEqual(0, self.run_import().returncode)
-        versions_after_self = sum(len(s["versions"]) for s in self.manifest()["sources"])
+        versions_after_self = sum(len(s.get("history") or []) + 1 for s in self.manifest()["items"])
         backups_after_self = len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()])
         self.put(files_self, classify)
         self_repeat = self.run_import()
         self.assertEqual(0, self_repeat.returncode, self_repeat.stdout + self_repeat.stderr)
-        self.assertEqual([], json.loads(self_repeat.stdout)["versions"], "原样重交的自链文档多出了一版")
-        self.assertEqual(versions_after_self, sum(len(s["versions"]) for s in self.manifest()["sources"]))
+        self.assertEqual([], json.loads(self_repeat.stdout)["imported"], "原样重交的自链文档多出了一版")
+        self.assertEqual(versions_after_self, sum(len(s.get("history") or []) + 1 for s in self.manifest()["items"]))
         self.assertEqual(backups_after_self, len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()]))
 
     def test_a_document_linking_to_its_own_section_is_reused(self) -> None:
@@ -553,20 +561,20 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         self.put(files, classify)
         proc = self.run_import()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertEqual([], json.loads(proc.stdout)["versions"], "原样重交的自链文档多出了一版")
+        self.assertEqual([], json.loads(proc.stdout)["imported"], "原样重交的自链文档多出了一版")
 
     def test_the_same_input_again_reuses_the_version(self) -> None:
         self.first_import()
         self.put({"docs/说明.md": self.TEXT}, {"docs/说明.md": "RR"})
         proc = self.run_import()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertEqual([], json.loads(proc.stdout)["versions"], "同一份输入又开了新版本")
+        self.assertEqual([], json.loads(proc.stdout)["imported"], "同一份输入又开了新版本")
 
     def test_a_missing_local_picture_refuses_the_batch(self) -> None:
         self.put({"docs/新.md": "![缺](<images/缺 (1).png>)\n"}, {"docs/新.md": "RR"})
         proc = self.run_import()
         self.assertNotEqual(0, proc.returncode)
-        self.assertIn("images/缺 (1).png", json.loads(proc.stdout)["error"])
+        self.assertIn("images/缺 (1).png", proc.stdout + proc.stderr)
         self.assertTrue((self.inbox / "docs" / "新.md").is_file(), "整批没导却把原件移出了收件箱")
         self.assertFalse(list((self.feature_root / ".backups").rglob("新*")), "缺图还落了版本")
 

@@ -235,23 +235,19 @@ class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):
                 self.assertIn("devops/base/hooks/spec/author.md", snippets)
                 self.assertTrue(all(s.lower() in expected_author.lower() for s in snippets if "author.md" in s))
 
-                # 4) 含空格扩展根与工程根：生成的完稿登记续行命令带 shell 引号，原样执行不拆断空格路径
+                # 4) 含空格扩展根与工程根：shellArg 引号生成的续行命令原样执行不拆断空格路径
                 if ext_dir == "project addons":
-                    chap_uri = (core_dir / "story-check.mjs").resolve().as_uri()
+                    drv_uri = (core_dir / "next-driver.mjs").resolve().as_uri()
                     probe_js = (
                         "import * as path from 'node:path';"
-                        "const { nextSteps } = await import(process.argv[1]);"
+                        "const { shellArg } = await import(process.argv[1]);"
                         "const root = process.argv[2], extDir = process.argv[3];"
                         "const scriptPath = path.join(root, extDir, 'devops', 'base', 'skills', 'story', 'scripts', 'core', 'story-cli.mjs');"
-                        "const feat = path.join(root, 'doc', 'features', 'LOCAL-SPACE');"
-                        "const ctx = { projectRoot: root, featureRoot: feat, srcDir: path.join(feat, 'AR', 'story-src'), "
-                        "storyPath: path.join(feat, 'AR', 'story.md'), templatePath: path.join(feat, 'AR', 'story-src', 'story-template.md'), "
-                        "scriptPath, args: { feature: 'LOCAL-SPACE' }, contract: { chapters: [] } };"
-                        "process.stdout.write(nextSteps(ctx, '## 背景\\n内容\\n', '「背景」已落盘', { plan: { problems: [], carry: [], skeletons: new Map() }, docs: [] }));"
+                        "process.stdout.write(`再跑 node ${shellArg(scriptPath)} publish --register --feature ${shellArg('LOCAL-SPACE')} --project-root ${shellArg(root)} --json`);"
                     )
-                    r_emit = self._run_clean(["node", "--input-type=module", "-e", probe_js, chap_uri, str(repo), ext_dir], repo)
+                    r_emit = self._run_clean(["node", "--input-type=module", "-e", probe_js, drv_uri, str(repo), ext_dir], repo)
                     self.assertEqual(0, r_emit.returncode, r_emit.stdout + r_emit.stderr)
-                    m_cmd = re.search(r"再跑 (node '[^']+' publish --register --feature '[^']+' --project-root '[^']+')", r_emit.stdout)
+                    m_cmd = re.search(r"再跑 (node '[^']+' publish --register --feature '[^']+' --project-root '[^']+' --json)", r_emit.stdout)
                     self.assertIsNotNone(m_cmd, f"未生成带 shell 引号的续行命令：\n{r_emit.stdout}")
                     emitted_cmd = m_cmd.group(1)
                     self.assertIn(f"{ext_dir}/devops/base/skills/story/scripts/core/story-cli.mjs", emitted_cmd.replace("\\", "/"))

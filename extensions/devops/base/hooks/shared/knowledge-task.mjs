@@ -653,10 +653,6 @@ function featureTask(root, feature, action, supplied, knowledge) {
   };
 }
 
-export function knowledgeTask(root, args) {
-  return knowledgeTaskData(root, args).text;
-}
-
 /**
  * 任务正文、是不是预览（执行范围未冻结）、第 4 块送了正文的知识（`documents`：路径与全文 / 上篇 / 下篇）与缺口。
  * `unreachable` 是本单位相关的知识被登记受众挡在本动作之外（登记与消费者冲突）的那几条，单列出来；
@@ -705,7 +701,7 @@ const wrap160 = (line) => {
   return out;
 };
 
-export function collectCuOps(bp, unit, selected = null) {
+function collectCuOps(bp, unit, selected = null) {
   const refs = new Set();
   for (const r of unit?.design_refs ?? []) {
     if (typeof r === 'string') refs.add(r);

@@ -694,14 +694,13 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         src_js = (
             "import { pathToFileURL } from 'node:url';"
             "const { requirementContext } = await import(pathToFileURL(process.argv[1]).href);"
-            "const { sourceStatus, registeredPaths } = await import(pathToFileURL(process.argv[2]).href);"
+            "const { sourceProblems, registeredPaths } = await import(pathToFileURL(process.argv[2]).href);"
             "const ctx = requirementContext(process.argv[3], process.argv[4]);"
-            "const st = sourceStatus(ctx); const rp = registeredPaths(ctx);"
-            "console.log(JSON.stringify({ docs: st.docs.map(d => ({ doc: d.doc, rel: d.rel })), missing: st.missing, blocking: st.blocking, registeredPaths: rp }));"
+            "const st = sourceProblems(ctx); const rp = registeredPaths(ctx);"
+            "console.log(JSON.stringify({ problems: st.problems, notes: st.notes, registeredPaths: rp }));"
         )
         src_out = _run_node(self.root, src_js, str(CONTEXT_MJS), str(SOURCES_MJS), str(self.root), str(feat))
-        self.assertEqual(3, len(src_out["docs"]), src_out)
-        self.assertEqual([], src_out["blocking"], src_out)
+        self.assertEqual([], src_out["problems"], src_out)
         self.assertGreaterEqual(len(src_out["registeredPaths"]), 3, src_out)
 
         # 2. Public SKILL.md CLI commands (publish --register/--archive/--restore) wired to candidate adapters & schema 1 state.json / publish.json

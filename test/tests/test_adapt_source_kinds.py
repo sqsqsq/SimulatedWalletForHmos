@@ -291,12 +291,12 @@ class WhatTheTargetGets(InPlaceAdaptCase):
         applied = self.adapt("--apply", target)
         self.assertIn("采集限制", applied.stdout, self.out(applied))
         self.assertIs(False, json.loads(cfg_file.read_text(encoding="utf-8"))["lifecycle_hooks_enabled"], "adapt 改了目标的设置")
-        hook = target / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "usage.mjs"
+        hook = target / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "story-view.mjs"
         hook.unlink()
         missing = self.adapt("--check", target)
         self.assertNotEqual(0, missing.returncode)
-        self.assertIn("usage.mjs", self.out(missing))
-        shutil.copy2(DEV_BASE / "hooks" / "shared" / "usage.mjs", hook)
+        self.assertIn("story-view.mjs", self.out(missing))
+        shutil.copy2(DEV_BASE / "hooks" / "shared" / "story-view.mjs", hook)
         cfg_file.write_text(json.dumps({**cfg, "lifecycle_hooks_enabled": True}, ensure_ascii=False), encoding="utf-8")
         back = self.adapt("--check", target)
         self.assertEqual(0, back.returncode, self.out(back))

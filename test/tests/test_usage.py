@@ -146,7 +146,6 @@ class UsageCase(unittest.TestCase):
         code = (
             "import { pathToFileURL } from 'node:url';"
             "const u = await import(pathToFileURL(process.argv[2]).href);"
-            "u.setClockForTests(() => process.env.USAGE_NOW_ISO);"
             "const out = u.afterCommand(process.argv[3], process.argv[4], 'story');"
             "process.stdout.write(JSON.stringify(out));"
         )
@@ -160,32 +159,31 @@ class UsageCase(unittest.TestCase):
 
     def _call_with_usage_fail(self, fail_mode: str, action: str, step: str | None = None,
                               when: datetime = T0, feature: str = "AR1") -> dict:
-        """经独立 Node 子进程注入写入失败（只失败首次目标文件名 writeJsonAtomic），读与锁照常走真路径。"""
+        """经真实文件只读位令首次目标文件写入失败，读与锁照常走真路径（零测试钩子）。"""
+        import stat  # noqa: PLC0415
         self.fr(feature)
-        code = (
-            "import * as path from 'node:path';"
-            "import { pathToFileURL } from 'node:url';"
-            "const [usageUrl, root, failOn, act, stepArg, feature, whenIso] = process.argv.slice(2);"
-            "const u = await import(pathToFileURL(usageUrl).href);"
-            "u.setClockForTests(() => whenIso);"
-            "let tripped = false;"
-            "const hook = (f, d) => {"
-            "  if (!tripped && path.basename(f) === failOn) { tripped = true; throw new u.UsageError(`${failOn} 写不进去（注入）`); }"
-            "  u.setWriterForTests(null); try { u.writeJsonAtomic(f, d); } finally { u.setWriterForTests(hook); }"
-            "};"
-            "u.setWriterForTests(hook);"
-            "const out = act === 'story_done' ? u.afterCommand(root, feature, 'story')"
-            "  : u.recordUsage(root, act, { feature, step: stepArg || null });"
-            "u.setWriterForTests(null);"
-            "process.stdout.write(JSON.stringify(out));"
-        )
-        proc = subprocess.run(
-            ["node", "--input-type=module", "-e", code, "runner", str(USAGE), str(self.root), fail_mode,
-             action, step or "", feature, native(when)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=self.env,
-        )
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        return json.loads(proc.stdout)
+        target = (self.root / "doc" / "usage.json") if fail_mode == "usage.json" else self.state_file
+        self.assertTrue(target.is_file(), f"预置写入失败目标不存在：{target}")
+        target.chmod(stat.S_IREAD)
+        try:
+            code = (
+                "import { pathToFileURL } from 'node:url';"
+                "const [usageUrl, root, act, stepArg, feature] = process.argv.slice(2);"
+                "const u = await import(pathToFileURL(usageUrl).href);"
+                "const out = act === 'story_done' ? u.afterCommand(root, feature, 'story')"
+                "  : u.recordUsage(root, act, { feature, step: stepArg || null });"
+                "process.stdout.write(JSON.stringify(out));"
+            )
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", code, "runner", str(USAGE), str(self.root),
+                 action, step or "", feature],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                env={**self.env, "USAGE_NOW_ISO": native(when)},
+            )
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            return json.loads(proc.stdout)
+        finally:
+            target.chmod(stat.S_IREAD | stat.S_IWRITE)
 
     def git(self, *args: str) -> None:
         subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, env=self.env)

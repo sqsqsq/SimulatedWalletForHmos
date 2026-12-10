@@ -366,7 +366,7 @@ const projectionDigest = text => crypto.createHash('sha256')
   .update((Array.isArray(text) ? text.join('\n') : String(text)).replace(/\s+$/, '').split(/\r?\n/).map(zoneLine).join('\n'))
   .digest('hex').slice(0, 16);
 
-export const zoneBlock = (name, source, rows) => [`${ZONE_BEGIN}${name} · 由${source}生成，改它请改真源 · sha256:${projectionDigest(rows)} -->`, ...rows, ZONE_END];
+const zoneBlock = (name, source, rows) => [`${ZONE_BEGIN}${name} · 由${source}生成，改它请改真源 · sha256:${projectionDigest(rows)} -->`, ...rows, ZONE_END];
 function zoneBody(lines, at) {
   let from = at.start + 1, to = at.end - 1;
   while (from < to && !lines[from].trim()) from += 1;
@@ -401,7 +401,7 @@ export function authoredText(text) {
   }
   return out.join('\n');
 }
-export function zoneSpan(lines, name) {
+function zoneSpan(lines, name) {
   const at = lines.findIndex(l => l.startsWith(`${ZONE_BEGIN}${name} `));
   if (at < 0) return null;
   const end = lines.findIndex((l, i) => i > at && l.trim() === ZONE_END);

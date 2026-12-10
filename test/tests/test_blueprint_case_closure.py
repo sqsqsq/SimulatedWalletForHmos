@@ -21,7 +21,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_knowledge_task import BLUEPRINT, CU, make_project, prepare  # noqa: E402  —— 它把 test/scripts 放进导入路径
-from test_verifier_report_protocol import TheStoryIsReviewedRegisteredAndDeliveredCase  # noqa: E402
 import end_target  # noqa: E402
 import shared_state  # noqa: E402
 from ext_workspace import DEV_EXT, link_framework  # noqa: E402
@@ -31,6 +30,31 @@ import yaml  # noqa: E402
 
 STORY_BUILD = "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
 UNIT = "balance-refresh"
+
+
+class TheStoryIsReviewedRegisteredAndDeliveredCase(unittest.TestCase):
+    """基于已登记基线夹具运行 `story-cli.mjs` 的复用基类（原从已退场的 test_verifier_report_protocol 迁入）。"""
+
+    FIXTURE = REPO_ROOT / "test" / "fixtures" / "failure-modes" / "R01-verdict-echo" / "good"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "work"
+        import designed_fixture  # noqa: PLC0415
+        import design_kit  # noqa: PLC0415
+        designed_fixture.designed_copy(self.FIXTURE, "REQ-DEMO", self.root)
+        design_kit.install_review_mechanism(self.root, DEV_EXT)
+        self.flow_path = self.root / "doc" / "features" / "REQ-DEMO" / "AR" / "story-src" / "story-flow.json"
+        self.story = self.flow_path.parent.parent / "story.md"
+
+    def run_node(self, *args: str) -> subprocess.CompletedProcess:
+        cli = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
+        return subprocess.run(["node", str(cli), *args, "--feature", "REQ-DEMO", "--project-root", str(self.root)],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
+
+    def check(self, *extra: str) -> subprocess.CompletedProcess:
+        return self.run_node("check", *extra)
 
 RENDER = """
 import * as path from 'node:path';

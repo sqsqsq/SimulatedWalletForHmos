@@ -24,7 +24,7 @@ REPO = Path(__file__).resolve().parents[2]
 STORY = DEV_EXT / "base" / "skills" / "story"
 STORY_JS = DEV_EXT / "adapters" / "scripts" / "story.js"
 CORE = STORY / "scripts" / "core"
-CONTEXT = CORE / "story" / "context.mjs"
+CONTEXT = CORE / "next-driver.mjs"
 
 LOCAL = ["ISSUE-206", "local-demo", "myreq", "XAR1", "ar90001"]
 SYSTEM = ["AR90006", "AR-not-exist"]
@@ -75,29 +75,40 @@ class BothSidesOfCoreJudgeTheSame(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def test_python_and_mjs_agree(self) -> None:
-        sys.path.insert(0, str(CORE))
-        try:
-            from flow.state import system_requirement
-        finally:
-            sys.path.remove(str(CORE))
+        cli = CORE / "story-cli.mjs"
         ids = LOCAL + SYSTEM
         want = [False] * len(LOCAL) + [True] * len(SYSTEM)
-        self.assertEqual(want, [system_requirement(i) for i in ids])
         self.assertEqual(want, self.mjs(ids))
+        with tempfile.TemporaryDirectory() as d:
+            got_cli = []
+            for fid in ids:
+                p = subprocess.run(
+                    ["node", str(cli), "status", "--feature", fid, "--project-root", d, "--json"],
+                    capture_output=True, text=True, encoding="utf-8", timeout=60,
+                )
+                self.assertEqual(0, p.returncode, p.stderr)
+                got_cli.append(json.loads(p.stdout)["source"] == "system")
+            self.assertEqual(want, got_cli)
 
     def test_a_leftover_detail_file_does_not_make_a_local_requirement_remote(self) -> None:
-        # cmd_init 里延迟导入 materials：调用期间 core 都要在导入路径上，不靠别的用例先把它载入
-        sys.path.insert(0, str(CORE))
-        try:
-            from flow import inputs
-            with tempfile.TemporaryDirectory() as d:
-                root = Path(d) / "ISSUE-206"
-                (root / "AR").mkdir(parents=True)
-                (root / "AR" / "detail.json").write_text('{"reqNo": "ISSUE-206"}', encoding="utf-8")
-                self.assertTrue(inputs.cmd_init(root, "ISSUE-206")["local"])
-                self.assertFalse(inputs.cmd_init(Path(d) / "AR90006", "AR90006")["local"])
-        finally:
-            sys.path.remove(str(CORE))
+        cli = CORE / "story-cli.mjs"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            feat = root / "doc" / "features" / "ISSUE-206"
+            (feat / "AR").mkdir(parents=True)
+            (feat / "AR" / "detail.json").write_text('{"reqNo": "ISSUE-206"}', encoding="utf-8")
+            p_loc = subprocess.run(
+                ["node", str(cli), "next", "--feature", "ISSUE-206", "--project-root", str(root), "--json"],
+                capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            self.assertEqual(0, p_loc.returncode, p_loc.stderr)
+            self.assertEqual("local", json.loads(p_loc.stdout)["source"])
+            p_sys = subprocess.run(
+                ["node", str(cli), "status", "--feature", "AR90006", "--project-root", str(root), "--json"],
+                capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            self.assertEqual(0, p_sys.returncode, p_sys.stderr)
+            self.assertEqual("system", json.loads(p_sys.stdout)["source"])
 
 
 

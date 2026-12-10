@@ -108,15 +108,20 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
         for phase in ("spec", "plan", "coding", "review", "ut", "testing"):
             self.assertEqual(f"base/hooks/{phase}/author.md", doc["bindings"][f"{phase}-author-knowledge"]["ref"])
 
-        import importlib.util  # noqa: E402
-        usage_spec = importlib.util.spec_from_file_location(
-            "s02_dev_usage_mod",
-            DEV_DEVOPS / "base" / "skills" / "story" / "scripts" / "core" / "usage.py",
-        )
-        assert usage_spec is not None and usage_spec.loader is not None
-        usage_mod = importlib.util.module_from_spec(usage_spec)
-        usage_spec.loader.exec_module(usage_mod)
-        self.assertEqual(dev_ver, usage_mod.ext_version())
+        usage_js = DEV_DEVOPS / "base" / "skills" / "story" / "scripts" / "core" / "usage.mjs"
+        with tempfile.TemporaryDirectory(prefix="s02-usage-ver-") as ver_td:
+            v_root = Path(ver_td)
+            (v_root / "doc" / "extensions" / "devops").mkdir(parents=True)
+            shutil.copy2(manifest_path, v_root / "doc" / "extensions" / "devops" / "manifest.yaml")
+            ver_proc = _run([
+                "node", "--input-type=module", "-e",
+                f"const u = await import({json.dumps(usage_js.as_uri())});"
+                f"u.recordUsage({json.dumps(str(v_root))}, 'begin', {{ feature: 'LOCAL-VER', step: 'story' }});"
+                f"const doc = JSON.parse((await import('node:fs')).readFileSync({json.dumps(str(v_root / 'doc' / 'usage.json'))}, 'utf8'));"
+                "process.stdout.write(Object.values(doc.requirements)[0].ext);",
+            ], REPO_ROOT)
+            self.assertEqual(0, ver_proc.returncode, ver_proc.stderr)
+            self.assertEqual(dev_ver, ver_proc.stdout.strip())
 
         with tempfile.TemporaryDirectory(prefix="s02-pack-") as td:
             dest = Path(td) / "pkg"

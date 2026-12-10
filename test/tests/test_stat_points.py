@@ -537,7 +537,7 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
         pv_same_text = "\n".join(pv_same.get("promptFragments") or [])
         self.assertNotIn("`InvoiceService.submit` 关联多个统计点", pv_same_text)
 
-        # 3) 真正不同统计点共用单方法 → pre_verifier 按 pointKey 分组并保留原显示名
+        # 3) 真正不同统计点共用单方法 → pre_verifier 按 pointKey 分组并保留原显示名（超 3072 B 时落盘对照表指针并保留真实内容）
         (cu_dir / "plan" / "plan.md").write_text(
             "# 计划\n\n## 宿主扩展（可选）\n\n### 埋点\n\n"
             "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
@@ -545,9 +545,12 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
             "| 开票流程 / 回执 | 成功 | AnalyticsReporter.report |\n",
             encoding="utf-8",
         )
+        import re  # noqa: PLC0415
         pv_distinct = call_hook(pre_verifier_url)
         pv_distinct_text = "\n".join(pv_distinct.get("promptFragments") or [])
-        self.assertIn("`AnalyticsReporter.report` 关联多个统计点（开票流程 / 提交、开票流程 / 回执）", pv_distinct_text)
+        m_ptr = re.search(r"完整对照表路径：`([^`]+)`", pv_distinct_text)
+        pv_distinct_full = (root / m_ptr.group(1)).read_text(encoding="utf-8") if m_ptr else pv_distinct_text
+        self.assertIn("`AnalyticsReporter.report` 关联多个统计点（开票流程 / 提交、开票流程 / 回执）", pv_distinct_full)
 
     def test_s21_format_acceptance_entries_and_include_acceptance_option(self) -> None:
         """S21/S29：formatAcceptanceEntries 单一真源渲染（含 performance、过滤空值），statDelivery 回归只送埋点明细与契约方法。"""
@@ -629,6 +632,14 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
                     if updated != txt:
                         p.write_text(updated, encoding="utf-8")
 
+        import re  # noqa: PLC0415
+        def resolve_pv(r_root: Path, text: str) -> str:
+            m_ptr = re.search(r"完整对照表路径：`([^`]+)`", text)
+            if not m_ptr:
+                return text
+            self.assertLessEqual(len(text.encode("utf-8")), 3072, text)
+            return (r_root / m_ptr.group(1)).read_text(encoding="utf-8")
+
         for label, action, body in (
             ("typed_only", "freeze", EVENT),
             ("missing_plan_md", "prepare_plan", EVENT),
@@ -639,7 +650,7 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
                 seed_event(r, body)
                 prepare(r, "materialize")
                 prepare(r, action, requirement=REQUIREMENT)
-                prompt = call_pv(r)
+                prompt = resolve_pv(r, call_pv(r))
                 self.assertEqual(1, prompt.count("验收条目（完整字段）："), (label, prompt))
                 self.assertEqual(1, prompt.count("criteria `AC-001`"), (label, prompt))
                 self.assertIn("detail-refresh-event", prompt, label)
@@ -649,7 +660,7 @@ class TheDeliveryCarriesTheOriginals(unittest.TestCase):
             r = make_project(root=Path(tmp) / "p")
             seed_event(r, EVENT)
             prepare(r, "materialize")
-            prompt = call_pv(r)
+            prompt = resolve_pv(r, call_pv(r))
             self.assertEqual(1, prompt.count("验收条目（完整字段）："), prompt)
             self.assertEqual(1, prompt.count("criteria `AC-001`"), prompt)
 

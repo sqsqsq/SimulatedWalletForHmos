@@ -458,7 +458,8 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
                 "### 10.4 材料清单", "", "| 材料 | 来源 | 贡献 |", "|---|---|---|", *mat_rows,
             ]))
             story_file.write_text(f"# {BLUEPRINT} 首页余额刷新\n\n" + "\n".join(chunks) + "\n" + app_tail, encoding="utf-8")
-            self.assertEqual(0, _cli(root, "project", "--feature", BLUEPRINT)[0])
+            c_proj, proj_doc, r_proj = _cli(root, "project", "--feature", BLUEPRINT)
+            self.assertEqual(0, c_proj, r_proj)
             self.assertEqual(0, _cli(root, "review", "--feature", BLUEPRINT, "--prepare", "--reader", "unavailable", "--reason", "offline s05 stub")[0])
             c_reg, r_reg, raw_reg = _cli(root, "publish", "--feature", BLUEPRINT, "--register")
             self.assertEqual((0, True), (c_reg, r_reg.get("ok")), raw_reg)
@@ -588,6 +589,17 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
                 "boundaries": [{"id": "BD-201", "scenario": "免密小额查询", "handling": "直接放行查询请求", "expected_behavior": "限额拦截不误杀免密小额查询"}],
             }
             dev_view["nodes"].append(node2)
+            node3 = copy.deepcopy(node1)
+            node3["node_id"] = "wallet-noop"
+            node3["name"] = "无写操作基线节点"
+            node3["responsibility"] = "仅用于验证未声明写操作的 CU 不触发全量兜底"
+            node3["acceptance"] = {
+                "criteria": [{"id": "AC-301", "priority": "P2", "description": "无写操作基线保持只读", "testable": True,
+                              "verification_steps": ["触发只读基准校验"], "expected_result": "不匹配非所属写操作",
+                              "ut_layer": "unit", "ut_focus": "cu noop isolation"}],
+                "boundaries": [{"id": "BD-301", "scenario": "未关联写操作节点", "handling": "保持零写入操作", "expected_behavior": "不触发全量兜底"}],
+            }
+            dev_view["nodes"].append(node3)
 
             it_shared = by_src["ux-shared.png"]
             it_u1 = by_src["ux-cu1.png"]
@@ -675,7 +687,19 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             cu2_path = cu2_dir / "change-unit.yaml"
             cu2_path.write_text(yaml.safe_dump(cu2_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
-            _sync_bp_and_cu(root, cand_edit, cu1_path, cu2_path)
+            cu3_dir = bp_dir / "empty-refs-unit"
+            cu3_dir.mkdir(parents=True, exist_ok=True)
+            cu3_obj = copy.deepcopy(cu1_obj)
+            cu3_obj["change_unit_id"] = "empty-refs-unit"
+            cu3_obj["purpose"] = "无写操作绑定节点回归验证"
+            dev_ref3 = copy.deepcopy(cu1_obj["touches"][0]["design_ref"])
+            noop_ref = {**copy.deepcopy(dev_ref3), "target": {"kind": "node", "view_id": "logical", "id": "wallet-noop"}}
+            cu3_obj["design_refs"] = [dev_ref3, noop_ref]
+            cu3_obj["touches"] = copy.deepcopy(cu1_obj["touches"])
+            cu3_path = cu3_dir / "change-unit.yaml"
+            cu3_path.write_text(yaml.safe_dump(cu3_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+            _sync_bp_and_cu(root, cand_edit, cu1_path, cu2_path, cu3_path)
             c_p, prep, r_p = _cli(root, "review", "--feature", BLUEPRINT, "--prepare", "--candidate", str(cand_edit), "--provider", "offline-q2-rev")
             self.assertEqual(0, c_p, r_p)
             bp_loaded = yaml.safe_load(cand_edit.read_text(encoding="utf-8"))
@@ -691,7 +715,8 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             c_adm, adm_doc, r_adm = _cli(root, "review", "--feature", BLUEPRINT, "--admit", "--candidate", prep["candidate"])
             self.assertEqual((0, True), (c_adm, adm_doc.get("ok")), r_adm)
 
-            self.assertEqual(0, _cli(root, "project", "--feature", BLUEPRINT)[0])
+            c_proj, proj_doc, r_proj = _cli(root, "project", "--feature", BLUEPRINT)
+            self.assertEqual(0, c_proj, r_proj)
             story_file = bp_dir / "AR" / "story.md"
             story_txt = story_file.read_text(encoding="utf-8")
             contract = json.loads((root / "doc/extensions/devops/base/skills/story/contracts/story-chapters.json").read_text(encoding="utf-8"))
@@ -720,7 +745,8 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             ]
             app_tail = app_tail.replace("### 10.4 材料清单", "\n".join(["### 10.4 材料清单", "", "| 材料 | 来源 | 贡献 |", "|---|---|---|", *mat_rows]))
             story_file.write_text(f"# {BLUEPRINT} 双单元需求\n\n" + "\n".join(chunks) + "\n" + app_tail, encoding="utf-8")
-            self.assertEqual(0, _cli(root, "project", "--feature", BLUEPRINT)[0])
+            c_proj, proj_doc, r_proj = _cli(root, "project", "--feature", BLUEPRINT)
+            self.assertEqual(0, c_proj, r_proj)
             self.assertEqual(0, _cli(root, "review", "--feature", BLUEPRINT, "--prepare", "--reader", "unavailable", "--reason", "offline q2")[0])
             c_reg, r_reg, raw_reg = _cli(root, "publish", "--feature", BLUEPRINT, "--register")
             self.assertEqual((0, True), (c_reg, r_reg.get("ok")), raw_reg)
@@ -746,20 +772,15 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             self.assertIn("AC-201", t2)
             self.assertIn("BD-201", t2)
             self.assertIn("record_limit_block", t2)
-            # collectCuOps with empty design_refs MUST return [] (no match-all fallback)
-            empty_ops_p = _node(
-                root,
-                "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
-                "const [root, bpId] = process.argv.slice(1);"
-                "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
-                "const kt = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/knowledge-task.mjs')).href);"
-                "const bp = fa.readBlueprint(root, bpId, 'canonical');"
-                "const ops = kt.collectCuOps(bp.blueprint, { design_refs: [] });"
-                "process.stdout.write(JSON.stringify({ ok: Array.isArray(ops) && ops.length === 0, count: ops.length }));",
-                str(root), BLUEPRINT,
-            )
-            self.assertEqual(0, empty_ops_p.returncode, empty_ops_p.stderr)
-            self.assertEqual({"ok": True, "count": 0}, json.loads(empty_ops_p.stdout))
+            # CU bound only to a no-op node MUST produce zero operations via public prepare-cu-request (no match-all fallback)
+            empty_cu_id = cu_id(BLUEPRINT, "empty-refs-unit")
+            empty_p = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", empty_cu_id, "--prepare-cu-request"],
+                                     cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
+            self.assertEqual(0, empty_p.returncode, empty_p.stdout + empty_p.stderr)
+            empty_req = json.loads(empty_p.stdout)
+            empty_md = (root / empty_req["path"]).read_text(encoding="utf-8")
+            self.assertNotIn("cache_balance", empty_md)
+            self.assertNotIn("record_limit_block", empty_md)
 
             # Empty --ux "" preserves authoritative discovery
             r2_empty = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", cu2, "--prepare-cu-request", "--ux", ""],

@@ -116,6 +116,15 @@ class TheOrderIsSnapshotThenPromoteThenResume(unittest.TestCase):
                 "files": {},
                 "missing_items": [],
             }) + "\n").encode("utf-8"))
+            with unittest.mock.patch.object(rc, "_load_case", return_value=(None, out, "AR1")), \
+                    unittest.mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, st: st), \
+                    unittest.mock.patch.object(rc, "read_state", return_value={
+                        "awaiting_kind": "initial_checkpoint", "after_initial": "update"}), \
+                    unittest.mock.patch("sys.stdout", new=io.StringIO()) as no_auth_out:
+                self.assertEqual(1, rc.cmd_resume_update("c", "/story update AR1"))
+                self.assertIn("--authorize-update", no_auth_out.getvalue())
+                self.assertFalse((out / rc.RESUME_FILE).exists(), "未授权却仍排了续跑请求")
+
             for after, ok in ((None, False), ("update", True)):
                 with self.subTest(after_initial=after), \
                         unittest.mock.patch.object(rc, "_load_case", return_value=(None, out, "AR1")), \
@@ -125,7 +134,7 @@ class TheOrderIsSnapshotThenPromoteThenResume(unittest.TestCase):
                         unittest.mock.patch.object(rc, "deliver_update_inputs", return_value=[]), \
                         unittest.mock.patch.object(rc, "deliver_supplements", return_value=[]), \
                         unittest.mock.patch("sys.stdout", new=io.StringIO()) as out_text:
-                    code = rc.cmd_resume_update("c", "/story update AR1")
+                    code = rc.cmd_resume_update("c", "/story update AR1", authorize_update=True)
                     self.assertEqual(0 if ok else 1, code, out_text.getvalue())
                     if not ok:
                         self.assertIn("没有第二段", out_text.getvalue())
@@ -443,6 +452,11 @@ class TheSecondCheckpointShowsTheReviewClosure(unittest.TestCase):
             def start(self, request):
                 return RunHandle(run_id="r-cli", status="running")
 
+            def resume(self, request, on_event=None):
+                from types import SimpleNamespace  # noqa: PLC0415
+                return SimpleNamespace(run_id="r-cli", status="succeeded", exit_code=0,
+                                       failure_kind=None, session_id="s-upd", timed_out=False)
+
             def poll(self, run_id, **k):
                 return EventPage(run_id=run_id, cursor=0, next_cursor=0, has_more=False, events=[],
                                  run={"status": "succeeded", "session_id": "s-upd"})
@@ -454,7 +468,7 @@ class TheSecondCheckpointShowsTheReviewClosure(unittest.TestCase):
         out_dir = out_root / "c-upd" / "r-upd"
         out_dir.mkdir(parents=True)
         (out_dir / rc.RESUME_FILE).write_text(
-            json.dumps({"text": "继续第二段", "source_run_id": "r-init", "initial_digest": "d1"}),
+            json.dumps({"mode": "session_resume", "text": "继续第二段", "source_run_id": "r-init", "session_id": "s-init", "initial_digest": "d1"}),
             encoding="utf-8",
         )
         case = {"id": "c-upd", "ar": "AR1", "prompt": "更新",
@@ -485,7 +499,7 @@ class TheSecondCheckpointShowsTheReviewClosure(unittest.TestCase):
                 unittest.mock.patch.object(rc, "_freeze_dependencies", return_value={"ok": True, "status": "complete"}), \
                 redirect_stdout(io.StringIO()), \
                 unittest.mock.patch("sys.stderr"):
-            code = rc.foreground("c-upd", prepared=True, run_id="r-upd", resume_update_from_initial=True)
+            code = rc.foreground("c-upd", prepared=True, run_id="r-upd", resume_update_from_initial=True, authorize_update=True)
         self.assertEqual(0, code)
         live_events = [json.loads(line) for line in (out_dir / "live.jsonl").read_text(encoding="utf-8").splitlines()
                        if line.strip()]
@@ -589,7 +603,7 @@ class StoryGatesTellNotRunFromFailed(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        entry = self.tmp / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-build.mjs"
+        entry = self.tmp / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
         entry.parent.mkdir(parents=True)
         entry.write_text("// 替身\n", encoding="utf-8")
         self.feature = self.tmp / "doc" / "features" / "AR1"
@@ -1209,7 +1223,7 @@ class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
         (run_dir / "native-sessions/manifest.json").write_text(json.dumps({"sessions": []}), encoding="utf-8")
 
         state_doc = {
-            "case": "case-a", "run_id": run_id, "feature": feat, "cli": "opencode",
+            "case": "case-a", "run_id": run_id, "feature": feat, "cli": "opencode", "cli_session_id": "ses-a-init",
             "status": "awaiting_reply", "awaiting_turn": 1, "awaiting_kind": "initial_checkpoint",
             "checkpoint_stage": "initial", "after_initial": "update", "requested_end_at": "story",
             "workspace": str(ws), "requirement_system_dir": str(sys_dir), "lease_expires_epoch": 9999999999,
@@ -1299,6 +1313,7 @@ class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
                     code = rc.cmd_resume_update(
                         cid, _opt("--text") or "",
                         source_run_id=_opt("--source-run-id"),
+                        authorize_update=("--authorize-update" in sub_args),
                     )
                 else:
                     raise AssertionError(f"unexpected subcmd: {subcmd} {sub_args}")
@@ -1323,9 +1338,10 @@ class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
                 unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out_buf:
             self.assertEqual(0, rmc.command_checkpoint(ctx["suite_id"], "case-a", "initial"))
 
-            # 1) 未晋升 initial 必须拒绝 resume-update，且不得投递 resume/update-delivery
+            # 1) 未授权或未晋升 initial 均必须拒绝 resume-update，且不得投递 resume/update-delivery
+            self.assertEqual(1, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08"))
             with self.assertRaises(SystemExit) as refused:
-                rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08")
+                rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08", authorize_update=True)
             self.assertIn("promote-checkpoint", str(refused.exception))
             self.assertFalse((ctx["run_dir"] / rc.RESUME_FILE).exists())
             self.assertFalse((ctx["run_dir"] / rc.UPDATE_DELIVERY_RECORD).exists())
@@ -1335,7 +1351,7 @@ class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
             self.assertTrue((ctx["promo_dir"] / "AR-S08" / "AR" / "story.md").is_file())
             out_buf.truncate(0)
             out_buf.seek(0)
-            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08"))
+            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08", authorize_update=True))
             res_same = json.loads(out_buf.getvalue())
             self.assertEqual("same_session", res_same["mode"])
             self.assertEqual(ctx["run_id"], res_same["run_id"])
@@ -1403,19 +1419,21 @@ class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
 
             out_buf.truncate(0)
             out_buf.seek(0)
-            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08"))
+            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08", authorize_update=True))
             res_ind = json.loads(out_buf.getvalue())
-            self.assertEqual("independent_from_initial", res_ind["mode"])
+            self.assertEqual("session_resume", res_ind["mode"])
             self.assertEqual("run-a-init", res_ind["source_run_id"])
+            self.assertEqual("ses-a-init", res_ind["session_id"])
             new_run_id = res_ind["run_id"]
             self.assertNotEqual("run-a-init", new_run_id)
             self.assertEqual(1, len(spawned))
             self.assertIn("--resume-update-from-initial", spawned[0])
+            self.assertIn("--authorize-update", spawned[0])
 
             new_dir = Path(res_ind["run_dir"])
-            self.assertEqual("independent_from_initial", json.loads((new_dir / rc.RESUME_FILE).read_text(encoding="utf-8"))["mode"])
+            self.assertEqual("session_resume", json.loads((new_dir / rc.RESUME_FILE).read_text(encoding="utf-8"))["mode"])
             delivery = json.loads((new_dir / rc.UPDATE_DELIVERY_RECORD).read_text(encoding="utf-8"))
-            self.assertEqual(("independent_from_initial", "run-a-init"), (delivery["mode"], delivery["source_run_id"]))
+            self.assertEqual(("session_resume", "run-a-init"), (delivery["mode"], delivery["source_run_id"]))
 
             st_after = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
             self.assertEqual("running", st_after["status"])
@@ -1442,7 +1460,7 @@ class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
                 unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(0, rmc.command_checkpoint(ctx["suite_id"], "case-a", "initial"))
             self.assertEqual(0, rmc.command_promote_checkpoint(ctx["suite_id"], "case-a", "initial"))
-            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08"))
+            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08", authorize_update=True))
 
             # 同 run 续更进入 update 段后发生待核隔离访问，宿主经真实 resolve-isolation 确认为仅 update 段污染
             st_doc = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))

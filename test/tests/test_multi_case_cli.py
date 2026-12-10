@@ -1399,7 +1399,7 @@ class MechanismContaminationIsAlwaysVisible(unittest.TestCase):
                                return_value={"checked": True, "clean": True}):
             self.assertEqual("finished", run_multi_case.finalize_suite_status(suite))
         dirty = {"checked": True, "clean": False,
-                 "status": " M extensions/skills/story/scripts/core/story_flow.py",
+                 "status": " M extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
                  "diff": "@@ -1 +1 @@\n-a\n+b\n"}
         with mock.patch.object(run_multi_case, "mechanism_contamination", return_value=dirty):
             self.assertEqual("harness_contaminated", run_multi_case.finalize_suite_status(suite))

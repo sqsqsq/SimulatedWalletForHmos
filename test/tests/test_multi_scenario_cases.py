@@ -111,14 +111,18 @@ class CompositeCoverageTest(unittest.TestCase):
         转换用机制的公共脚本：这份记录转不出文本，实跑时模型就读不到它。
         谁在发言、哪一段是议题由被测模型自己判断，这里不替它断言。
         """
+        import subprocess  # noqa: PLC0415
         import sys  # noqa: PLC0415
-        sys.path.insert(0, str(DEV_EXT / "base" / "skills/story/scripts/core"))
-        from materials import importer  # noqa: PLC0415
+        docx_svg = DEV_EXT / "base" / "skills/story/scripts/core/docx-svg.py"
 
         declared = [item for item in definition("auto-topup")["supplements"] if item.get("kind") == "meeting"]
         self.assertEqual(1, len(declared))
         self.assertEqual("on_request", declared[0]["deliver"])
-        text = importer.docx_to_markdown(CASES / "auto-topup/supplements" / declared[0]["file"], ".")[0]
+        conv = subprocess.run(
+            [sys.executable, str(docx_svg), "--convert", str(CASES / "auto-topup/supplements" / declared[0]["file"]), "--asset-ref", "@media"],
+            capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
+        )
+        text = json.loads(conv.stdout)["text"]
         self.assertGreater(len(text.splitlines()), 30, "会议记录转换后几乎没有内容")
         for token in ("updateAutoTopupContract", "AC-R1", "开关只管新签约", "先挂着", "今天不定"):
             self.assertIn(token, text)
@@ -400,10 +404,10 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     mock.patch("sys.stdout", new_callable=io.StringIO) as out_buf:
                 self.assertEqual(1, rmc.command_reply("s-p", "auto-topup", "继续", run_id="r1", turn="2"))
                 self.assertIn("review_pending_host_check", out_buf.getvalue())
-                self.assertEqual(1, rmc.command_resume_update("s-p", "auto-topup", "/story update AR90006"))
+                self.assertEqual(1, rmc.command_resume_update("s-p", "auto-topup", "/story update AR90006", authorize_update=True))
             invoke.assert_not_called()
 
-        # 4) 输入 B：干净初段 checkpoint→续更，且兄弟案仍在跑 plan 时 auto 直接 ready_for_update
+        # 4) 输入 B：未授权时初段 checkpoint 收正常 conclude_normal；显式 authorize_update=True 且兄弟案仍在跑 plan 时 auto 直接 ready_for_update
         auto_clean = {
             "case": "auto-topup", "feature": "AR90006", "run_id": "r-auto",
             "status": rmc.WAITING_STATUS, "after_initial": "update", "resumed_update": None,
@@ -418,12 +422,14 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
             "checkpoints": {}, "closure": {"target_closed": False, "target_missing": ["plan.md 缺失"]},
             "isolation": {"contaminated": False, "contaminated_segments": [], "pending_host_check": []},
         }
-        self.assertEqual("ready_for_update", rmc.derive_case_action(auto_clean))
+        self.assertEqual("conclude_normal", rmc.derive_case_action(auto_clean))
+        auto_auth = {**auto_clean, "authorize_update": True}
+        self.assertEqual("ready_for_update", rmc.derive_case_action(auto_auth))
         u_payload = rmc.control_payload({"suite_id": "s-u", "status": "running",
-                                         "case_states": {"auto-topup": auto_clean, "car-key-sharing": car_plan}})
+                                         "case_states": {"auto-topup": auto_auth, "car-key-sharing": car_plan}})
         self.assertIn("auto-topup(ready_for_update)", rmc.watch_exit_reason(u_payload) or "")
 
-        # 5) R6：已核干净 initial 快照的独立接续路径（原 worker 已 finished 退出，无需原会话存活）
+        # 5) R6：已核干净 initial 快照的同会话接续路径（原 worker 已 finished 退出且带原 cli_session_id + authorize_update）
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             ws = base / "ws"
@@ -437,7 +443,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
             finished_state = {
                 "case": "auto-topup", "run_id": "run-init-01", "feature": "AR90006",
                 "status": "finished", "after_initial": "update", "cli_config_id": "codex-default",
-                "requested_end_at": "story",
+                "cli_session_id": "ses-init-01", "workspace": str(ws), "requested_end_at": "story",
             }
             case_def = {"case": "auto-topup", "feature": "AR90006", "after_initial": "update",
                         "update_request": "/story update AR90006"}
@@ -447,6 +453,11 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 spawned.append(list(argv))
                 return mock.Mock(pid=42424)
 
+            (ws / "doc" / "features" / "AR90006" / "AR").mkdir(parents=True, exist_ok=True)
+            (ws / "doc" / "features" / "AR90006" / "AR" / "story.md").write_text(
+                "# AR90006 初段现场\n",
+                encoding="utf-8",
+            )
             with mock.patch.object(rc, "REPO_ROOT", ws), \
                     mock.patch.object(rc, "OUT_ROOT", out_root), \
                     mock.patch.object(rc, "_load_case", return_value=(case_def, old_run, "AR90006")), \
@@ -458,18 +469,18 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     mock.patch.object(rc, "deliver_update_inputs", return_value=[{"file": "update.docx"}]), \
                     mock.patch.object(rc.subprocess, "Popen", side_effect=fake_popen), \
                     mock.patch("sys.stdout", new_callable=io.StringIO) as out_buf:
-                ret = rc.cmd_resume_update("auto-topup", "/story update AR90006")
+                ret = rc.cmd_resume_update("auto-topup", "/story update AR90006", authorize_update=True)
             self.assertEqual(0, ret, out_buf.getvalue())
             res_json = json.loads(out_buf.getvalue())
-            self.assertEqual("independent_from_initial", res_json["mode"])
+            self.assertEqual("session_resume", res_json["mode"])
             self.assertEqual("run-init-01", res_json["source_run_id"])
+            self.assertEqual("ses-init-01", res_json["session_id"])
             self.assertNotEqual("run-init-01", res_json["run_id"])
             self.assertEqual(1, len(spawned))
             self.assertIn("--resume-update-from-initial", spawned[0])
-            self.assertTrue((ws / "doc" / "features" / "AR90006" / "AR" / "story.md").is_file(),
-                            "独立续更应将已核 initial 快照恢复进工作区")
+            self.assertIn("--authorize-update", spawned[0])
 
-            # 负例：若 initial 评审包存在污染，独立续更必须拒绝且不拉起子进程
+            # 负例：若 initial 评审包存在污染，授权续更也必须拒绝且不拉起子进程
             spawned_bad: list[list[str]] = []
             with mock.patch.object(rc, "REPO_ROOT", ws), \
                     mock.patch.object(rc, "OUT_ROOT", out_root), \
@@ -479,10 +490,10 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                                       return_value={"ok": True, "formal_scoring_allowed": True,
                                                     "tree_digest": "abc1234567890def", "errors": [], "pending_items": []}), \
                     mock.patch.object(rc, "_initial_checkpoint_isolation_error",
-                                      return_value="initial 检查点存在已确认隔离污染（段：whole），拒绝独立续更"), \
+                                      return_value="initial 检查点存在已确认隔离污染（段：whole），拒绝同会话续更"), \
                     mock.patch.object(rc.subprocess, "Popen", side_effect=lambda a, **k: spawned_bad.append(list(a))), \
                     mock.patch("sys.stdout", new_callable=io.StringIO) as out_bad:
-                ret_bad = rc.cmd_resume_update("auto-topup", "/story update AR90006")
+                ret_bad = rc.cmd_resume_update("auto-topup", "/story update AR90006", authorize_update=True)
             self.assertEqual(1, ret_bad)
             self.assertIn("隔离污染", out_bad.getvalue())
             self.assertEqual([], spawned_bad)
@@ -819,7 +830,11 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                             mock.patch.object(rc, "deliver_update_inputs", return_value=[{"file": "update.docx"}]), \
                             mock.patch.object(rc.subprocess, "Popen", side_effect=fake_popen), \
                             mock.patch("sys.stdout", buf):
-                        code = rc.cmd_resume_update(cid, "/story update AR90006", source_run_id=src_id or None)
+                        code = rc.cmd_resume_update(
+                            cid, "/story update AR90006",
+                            source_run_id=src_id or None,
+                            authorize_update=("--authorize-update" in sub_args),
+                        )
                     out_s = buf.getvalue()
                     return code, (json.loads(out_s) if out_s.strip() else None), out_s, ""
                 if subcmd == "poll":
@@ -857,8 +872,10 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_pr:
                     self.assertEqual(0, rmc.command_promote_checkpoint(suite_id, "auto-topup", "initial"), out_pr.getvalue())
 
-                # 模拟初段 worker 退出且整个 suite 进入终态 finished
+                # 模拟初段 worker 退出且整个 suite 进入终态 finished（保留原 cli_session_id 与 workspace）
                 state_doc["status"] = "finished"
+                state_doc["cli_session_id"] = "ses-auto-01"
+                state_doc["workspace"] = str(ws)
                 (old_run / "state.json").write_text(json.dumps(state_doc, ensure_ascii=False, indent=2), encoding="utf-8")
                 st_fin = json.loads(s_json.read_text(encoding="utf-8"))
                 st_fin["status"] = "finished"
@@ -867,7 +884,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
 
                 # 3c) 首次 Popen 失败不得覆盖 latest.json 或 suite record.run_id；随后重试沿同一 initial 成功
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_fail:
-                    ret_fail = rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006")
+                    ret_fail = rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006", authorize_update=True)
                 self.assertEqual(1, ret_fail, out_fail.getvalue())
                 latest_after_fail = rc.run_layout.read_pointer(s_dir, "auto-topup", "latest") or {}
                 self.assertEqual(old_run_id, latest_after_fail.get("run_id"), "失败不得覆盖 latest.json")
@@ -876,12 +893,13 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
 
                 # 立即重试成功，且终态 suite 恢复为 running
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_ok:
-                    ret_ok = rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006")
+                    ret_ok = rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006", authorize_update=True)
                 self.assertEqual(0, ret_ok, out_ok.getvalue())
                 res_ok = json.loads(out_ok.getvalue())
                 new_run_id = res_ok["run_id"]
-                self.assertEqual("independent_from_initial", res_ok["mode"])
+                self.assertEqual("session_resume", res_ok["mode"])
                 self.assertEqual(old_run_id, res_ok["source_run_id"])
+                self.assertEqual("ses-auto-01", res_ok["session_id"])
                 self.assertNotEqual(old_run_id, new_run_id)
                 self.assertEqual(1, len(spawned_cmds))
 
@@ -1033,7 +1051,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
 
                     with mock.patch("sys.stdout", new_callable=io.StringIO) as out_res:
                         rc_res = rmc.command_resume_update(
-                            "story-suite-20261201-233800", "auto-topup", "/story update AR90006")
+                            "story-suite-20261201-233800", "auto-topup", "/story update AR90006", authorize_update=True)
                     self.assertEqual(1, rc_res, out_res.getvalue())
                     self.assertIn("污染", out_res.getvalue())
                     inv_mock.assert_not_called()
