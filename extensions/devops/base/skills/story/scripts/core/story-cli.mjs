@@ -29,7 +29,7 @@ import {
   updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
 } from './update.mjs';
 import { afterCommand, recordUsage, STEPS as USAGE_STEPS } from './usage.mjs';
-import { readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
+import { readBlueprint, loadNative } from '../../../../hooks/shared/framework-access.mjs';
 import { prepareCuRequirement, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
@@ -60,7 +60,7 @@ const HELP_GENERAL = [
   '  review  --prepare|--receive|--admit     蓝图质询、准入与独立报告收发',
   '  publish --register|--archive|--restore  正式登记、远端归档与覆盖恢复',
   '  update  --prepare|--close|--restore     受控更新轮次管理',
-  '  dispatch --feature ID --phase P         准备当前 CU 阶段义务卡（及可选短请求）供作者直接读取',
+  '  dispatch --feature ID --phase P         准备当前 CU 短请求与阶段义务卡供作者直接读取',
   '运行 `<命令> --help` 查看单条命令参数。',
 ].join('\n');
 const HELP_BY_CMD = {
@@ -79,7 +79,7 @@ const HELP_BY_CMD = {
   ].join('\n'),
   publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
-  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--prepare-cu] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备 CU 阶段义务卡（≤4096 B/块）及可选短请求（≤3000 B），供作者直接读取。',
+  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备当前 CU 短请求（≤3000 B）与阶段义务卡（≤4096 B/块），供作者直接读取；普通非 CU Feature 原样分流。',
 };
 
 function parseArgs(argv) {
@@ -378,33 +378,53 @@ async function main() {
     }
     if (cmd === 'dispatch') {
       const phase = values.get('--phase') || 'spec', prepareOnly = flags.has('--prepare-only');
-      let cuReq = null;
-      if (flags.has('--prepare-cu')) {
-        const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
-        cuReq = prepareCuRequirement(projectRoot, feature, {
-          uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
-          adapter: values.get('--adapter'),
-          fidelity: values.get('--fidelity'),
-          storyFeature: values.get('--story-feature'),
-          requirementFile: values.get('--requirement-file'),
-          requirement: values.get('--requirement'),
-          preserveExisting: flags.has('--preserve-existing'),
-        });
+      const { classifyFeatureId } = loadNative(projectRoot).module('scripts/utils/feature-identity.js');
+      const featKind = classifyFeatureId(feature);
+      if (featKind?.kind !== 'cu') {
+        emit({
+          ok: true,
+          feature,
+          phase,
+          kind: featKind?.kind ?? 'feature',
+          scope: null,
+          scope_owner: null,
+          prepared: false,
+          route: 'plain_feature',
+          cu_requirement: null,
+          files: [],
+          partCount: 0,
+          note: '普通非 CU Feature 不经 CU 制备或制卡，直读当前原生请求、验收与契约，以及原生装配的知识正文与义务',
+        }, jsonMode);
+        return 0;
       }
-      const card = writeCuObligationCard(projectRoot, feature, phase, { out: values.get('--out') || null });
+      const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
+      const cuReq = prepareCuRequirement(projectRoot, feature, {
+        uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+        adapter: values.get('--adapter'),
+        fidelity: values.get('--fidelity'),
+        storyFeature: values.get('--story-feature'),
+        requirementFile: values.get('--requirement-file'),
+        requirement: values.get('--requirement'),
+        preserveExisting: flags.has('--preserve-existing'),
+      });
+      const card = writeCuObligationCard(projectRoot, feature, phase, {
+        out: values.get('--out') || null,
+        cuRequirementPath: cuReq.path,
+      });
       let uRes = null;
       if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
       emit({
         ok: true,
         feature,
         phase,
+        kind: 'cu',
         scope: card.scope,
         scope_owner: card.scope_owner ?? null,
         prepared: true,
         prepare_only: prepareOnly,
+        cu_requirement: cuReq,
         files: card.files,
         partCount: card.partCount,
-        ...(cuReq ? { cu_requirement: cuReq } : {}),
         ...(uRes && !uRes.ok ? { usage_errors: uRes.errors } : {}),
       }, jsonMode);
       return 0;

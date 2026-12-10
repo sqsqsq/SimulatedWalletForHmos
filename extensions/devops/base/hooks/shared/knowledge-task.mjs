@@ -707,7 +707,7 @@ const wrap160 = (line) => {
   return out;
 };
 
-function collectCuOps(bp, unit) {
+export function collectCuOps(bp, unit, selected = null) {
   const refs = new Set();
   for (const r of unit?.design_refs ?? []) {
     if (typeof r === 'string') refs.add(r);
@@ -716,7 +716,15 @@ function collectCuOps(bp, unit) {
       if (r.target.view_id) refs.add(`view:${r.target.view_id}/${r.target.kind}:${r.target.id}`);
     }
   }
-  const hit = (owner, targetRef) => !refs.size || refs.has(owner) || (targetRef && refs.has(targetRef)), ops = [];
+  for (const s of Array.isArray(selected) ? selected : []) {
+    if (s?.ref) refs.add(s.ref);
+    if (s?.target?.contract_id) refs.add(`contract:${s.target.contract_id}`);
+    if (s?.target?.flow_id) refs.add(`view:runtime/flow:${s.target.flow_id}`);
+    if (s?.target?.decision_id) refs.add(`decision:${s.target.decision_id}`);
+    if (s?.target?.node_id && s?.view_id) refs.add(`view:${s.view_id}/node:${s.target.node_id}`);
+  }
+  if (!refs.size) return [];
+  const hit = (owner, targetRef) => refs.has(owner) || (targetRef && refs.has(targetRef)), ops = [];
   const pushOp = (owner, op, sub = '') => {
     const active = (Array.isArray(op?.outcomes) ? op.outcomes : []).filter(o => o?.applicability === 'applies')
       .map(o => `${o.kind}[allow=${(o.allowed_actions ?? []).join(',') || '-'};forbid=${(o.forbidden_actions ?? []).join(',') || '-'};rec=${o.recovery_owner ?? '-'}]`);
@@ -841,7 +849,7 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     seenBd.add(b.id);
     boundaries.push(`${b.id}:${String(b.boundary ?? b.description ?? '').replace(/\s+/g, ' ').slice(0, 50)}`);
   }
-  const ops = collectCuOps(bp, unit);
+  const ops = collectCuOps(bp, unit, skillBundle.selected);
   const nonGoals = (unit.non_goals ?? []).map(g => String(g).replace(/\s+/g, ' ').slice(0, 60));
   const refFiles = (bpRead.source_index?.sources ?? []).map(s => `${s.item_id}:${s.path}`).slice(0, 8);
 
@@ -887,7 +895,26 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   return { ok: true, feature, path: relDisplay(n.root, revAbs), preserved_path: primaryRel, preserved_sha256: existingSha, sha256: sha, bytes: finalBytes, versioned: true, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
 }
 
-function buildCuObligationData(absRoot, feature, phase) {
+function latestBoundCuRequirementRel(absRoot, f, opts = {}) {
+  if (opts.cuRequirementPath) return String(opts.cuRequirementPath).replace(/\\/g, '/');
+  const cuDir = path.join(absRoot, ...f.feature_path.split('/'));
+  const ctxDir = path.join(cuDir, 'context');
+  let newest = null;
+  if (fs.existsSync(ctxDir)) {
+    for (const e of fs.readdirSync(ctxDir, { withFileTypes: true })) {
+      if (!e.isDirectory() || !/^[0-9a-f]{64}$/.test(e.name)) continue;
+      const cand = path.join(ctxDir, e.name, 'cu-requirement.md');
+      if (!fs.existsSync(cand)) continue;
+      const mt = fs.statSync(cand).mtimeMs;
+      if (!newest || mt >= newest[0]) newest = [mt, relDisplay(absRoot, cand)];
+    }
+  }
+  if (newest) return newest[1];
+  const primary = path.join(cuDir, 'cu-requirement.md');
+  return fs.existsSync(primary) ? relDisplay(absRoot, primary) : `${f.feature_path}/cu-requirement.md`;
+}
+
+function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   if (!FEATURE_ACTIONS.includes(phase)) stop(feature, `非法阶段：${phase}`, `应为 ${FEATURE_ACTIONS.join('/')}`);
   const f = readFeature(absRoot, feature, phase);
   if (f.status !== 'ok') stop(`CU ${feature}`, f.issues.map(i => `${i.code}:${i.message}`).join('；'), '检查原生 Feature/CU 状态');
@@ -901,6 +928,7 @@ function buildCuObligationData(absRoot, feature, phase) {
   const acceptance = f.spec?.acceptance ?? (f.inputs?.acceptance?.state === 'resolved' ? f.inputs.acceptance.value : null);
   const acItems = [...(acceptance?.criteria ?? []), ...(acceptance?.boundaries ?? [])];
   const reqExit = f.scope === 'frozen' && Array.isArray(f.required_outputs) ? f.required_outputs.join('、') : '待准备/冻结后定';
+  const reqRel = f.identity.kind === 'cu' ? latestBoundCuRequirementRel(absRoot, f, opts) : null;
 
   const topHead = [
     `# 阶段义务摘要：${feature} · ${phase}`,
@@ -918,7 +946,7 @@ function buildCuObligationData(absRoot, feature, phase) {
   const tailNav = [
     '## 原生输入与闭环命令',
     f.identity.kind === 'cu'
-      ? `- 必读：<cu>/cu-requirement.md、hooks/${phase}/author.md 与命中 devops/knowledge/ 原件`
+      ? `- 必读：\`${reqRel}\`、hooks/${phase}/author.md 与命中 devops/knowledge/ 原件`
       : `- 必读：当前原生需求/contracts.yaml、hooks/${phase}/author.md 与命中 devops/knowledge/ 原件`,
     `- 闭环：npx ts-node harness-runner.ts --phase ${phase} --feature ${feature} [--execute-verifier / --sync-closure]`,
   ];
@@ -943,7 +971,7 @@ function packLinesToLimit(titleLine, lines, maxBytes = CARD_CHUNK_LIMIT) {
 }
 
 export function writeCuObligationCard(root, feature, phase, opts = {}) {
-  const absRoot = path.resolve(root), { f, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase);
+  const absRoot = path.resolve(root), { f, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase, opts);
   const cuDir = path.join(absRoot, ...f.feature_path.split('/'));
   const targetAbs = opts.out ? path.resolve(absRoot, opts.out) : path.join(cuDir, 'context', `cu-obligations-${phase}.md`);
   fs.mkdirSync(path.dirname(targetAbs), { recursive: true });

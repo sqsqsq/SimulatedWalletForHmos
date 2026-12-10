@@ -194,8 +194,9 @@ def _scope_fingerprint(root: Path, unit_dir: Path) -> str:
         "import * as fs from 'node:fs'; import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
         "const [root, scopeFile] = process.argv.slice(1);"
         "const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
-        "const fp = loadNative(root).module('scripts/utils/execution-scope.ts')"
-        "  .executionScopeFingerprint(JSON.parse(fs.readFileSync(scopeFile, 'utf8')).execution_scope);"
+        "const n = loadNative(root);"
+        "const eff = n.module('scripts/utils/feature-execution-scope.ts').featureEffectiveScope(JSON.parse(fs.readFileSync(scopeFile, 'utf8')));"
+        "const fp = n.module('scripts/utils/execution-scope.ts').executionScopeFingerprint(eff);"
         "process.stdout.write(fp);",
         str(root), str(unit_dir / "execution-scope.json"),
     )
@@ -217,13 +218,13 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             self.assertFalse((bp_dir / "AR" / "story.md").exists())
             self.assertFalse((bp_dir / "AR" / "story-src" / "state.json").exists())
 
-            p_req = subprocess.run(
-                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--prepare-cu-request",
-                 "--requirement-file", REQUIREMENT, "--ux", ""],
-                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            # R1/Q1: Public `story-cli dispatch --feature <CU> --phase spec` (WITHOUT --prepare-cu) prepares BOTH short req & obligation card
+            c_disp, disp_res, raw_disp = _cli(
+                root, "dispatch", "--feature", CU, "--phase", "spec",
+                "--requirement-file", REQUIREMENT, "--ux", "",
             )
-            self.assertEqual(0, p_req.returncode, p_req.stdout + p_req.stderr)
-            req_res = json.loads(p_req.stdout)
+            self.assertEqual((0, True, "cu"), (c_disp, disp_res.get("prepared"), disp_res.get("kind")), raw_disp)
+            req_res = disp_res.get("cu_requirement") or {}
             req_rel = req_res["path"]
             req_abs = root / req_rel
             req_bytes = req_abs.read_bytes()
@@ -234,6 +235,8 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             self.assertIn("ux_prototypes: none", req_txt)
             self.assertIn("blueprint_revision:", req_txt)
             self.assertIn("ux_probe:", req_txt)
+            self.assertTrue(disp_res.get("files"), disp_res)
+            self.assertIn(req_rel, (root / disp_res["files"][0]["path"]).read_text(encoding="utf-8"))
 
             prep = _ts(
                 root, "scripts/goal-mode-entry.ts",
@@ -579,18 +582,20 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             node2["responsibility"] = "单日消费超限弹窗拦截"
             node2["provenance"] = {**node1["provenance"], "source_ref": f"doc/features/{BLUEPRINT}/{by_src['ux-cu2.png']['source']['path']}"}
             node2["acceptance"] = {
-                "criteria": [{"id": "AC-L01", "priority": "P0", "description": "限额超标弹窗拦截", "scenario": "单日消费超限", "handling": "阻断支付", "expected_behavior": "弹出超限提醒", "ut_layer": "unit", "ut_focus": "limit check"}],
-                "boundaries": [{"id": "BD-L01", "boundary": "限额拦截不误杀免密小额查询"}],
+                "criteria": [{"id": "AC-201", "priority": "P0", "description": "限额超标弹窗拦截", "testable": True,
+                              "verification_steps": ["触发单日消费超限场景并提交支付"], "expected_result": "阻断支付并弹出超限提醒",
+                              "ut_layer": "unit", "ut_focus": "limit check"}],
+                "boundaries": [{"id": "BD-201", "scenario": "免密小额查询", "handling": "直接放行查询请求", "expected_behavior": "限额拦截不误杀免密小额查询"}],
             }
             dev_view["nodes"].append(node2)
 
             it_shared = by_src["ux-shared.png"]
             it_u1 = by_src["ux-cu1.png"]
             it_u2 = by_src["ux-cu2.png"]
-            now = bp_doc["discovery"]["inputs"]["current_scope_items"][0]["provenance"]["observed_at"]
-            prov_u1 = {"source_kind": "material", "source_ref": f"doc/features/{BLUEPRINT}/{it_u1['source']['path']}", "observed_at": now, "evidence_strength": "observed", "extraction_method": "ux-trace"}
-            prov_u2 = {"source_kind": "material", "source_ref": f"doc/features/{BLUEPRINT}/{it_u2['source']['path']}", "observed_at": now, "evidence_strength": "observed", "extraction_method": "ux-trace"}
-            prov_shared = {"source_kind": "material", "source_ref": f"doc/features/{BLUEPRINT}/{it_shared['source']['path']}", "observed_at": now, "evidence_strength": "observed", "extraction_method": "ux-trace"}
+            now_prov = copy.deepcopy(bp_doc["discovery"]["inputs"]["current_scope_items"][0]["provenance"])
+            prov_u1 = {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_u1['source']['path']}", "extraction_method": "ux-trace"}
+            prov_u2 = {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_u2['source']['path']}", "extraction_method": "ux-trace"}
+            prov_shared = {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_shared['source']['path']}", "extraction_method": "ux-trace"}
             bp_doc["discovery"]["inputs"]["current_scope_items"].extend([
                 {"item_id": "item-ux1", "kind": "requirement", "source_ref": f"doc/features/{BLUEPRINT}/{it_u1['source']['path']}", "source_sha256": f"sha256:{it_u1['sha256']}", "provenance": prov_u1},
                 {"item_id": "item-ux2", "kind": "requirement", "source_ref": f"doc/features/{BLUEPRINT}/{it_u2['source']['path']}", "source_sha256": f"sha256:{it_u2['sha256']}", "provenance": prov_u2},
@@ -600,6 +605,55 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
                 {"item_id": "item-ux1", "blueprint_refs": [f"view:logical/node:{node1_id}"]},
                 {"item_id": "item-ux2", "blueprint_refs": ["view:logical/node:wallet-limits"]},
                 {"item_id": "item-ux-shared", "blueprint_refs": [f"view:logical/node:{node1_id}", "view:logical/node:wallet-limits"]},
+            ])
+            # Add scoped 4-state decisions on two distinct nodes to verify R1/Q2 ops isolation (no match-all)
+            dec_tmpl = copy.deepcopy((bp_doc.get("decisions_and_gaps", {}).get("decisions") or [{}])[0])
+            dec_prov = copy.deepcopy(dec_tmpl.get("provenance") or {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_u1['source']['path']}"})
+            bp_doc.setdefault("decisions_and_gaps", {}).setdefault("decisions", []).extend([
+                {
+                    "decision_id": "dec-bal-op",
+                    "status": "decided_with_authority",
+                    "owner": dec_tmpl.get("owner") or "product-owner",
+                    "provenance": dec_prov,
+                    "verification_refs": ["verify:cache_balance"],
+                    "topic": "余额刷新本端写入",
+                    "verdict": "decided",
+                    "target_ref": f"view:logical/node:{node1_id}",
+                    "rationale": "仅余额节点持久化缓存",
+                    "operation_outcomes": [{
+                        "operation_id": "cache_balance",
+                        "source_refs": ["RR/prd.md"],
+                        "authority_ref": "decision:dec-bal-op",
+                        "outcomes": [
+                            {"kind": "success", "applicability": "applies", "visible_result": "显示新余额", "allowed_actions": ["refresh"], "forbidden_actions": [], "recovery_owner": "WalletMain", "authority_source": "RR/prd.md"},
+                            {"kind": "rejected", "applicability": "not_applicable", "rationale": "本节点仅定义成功缓存写入"},
+                            {"kind": "partial_side_effect", "applicability": "not_applicable", "rationale": "本节点无部分副作用分支"},
+                            {"kind": "unknown_timeout", "applicability": "not_applicable", "rationale": "本节点无超时未知分支"},
+                        ],
+                    }],
+                },
+                {
+                    "decision_id": "dec-lim-op",
+                    "status": "decided_with_authority",
+                    "owner": dec_tmpl.get("owner") or "product-owner",
+                    "provenance": dec_prov,
+                    "verification_refs": ["verify:record_limit_block"],
+                    "topic": "消费限额校验写入",
+                    "verdict": "decided",
+                    "target_ref": "view:logical/node:wallet-limits",
+                    "rationale": "仅限额节点记录拦截事件",
+                    "operation_outcomes": [{
+                        "operation_id": "record_limit_block",
+                        "source_refs": ["RR/prd.md"],
+                        "authority_ref": "decision:dec-lim-op",
+                        "outcomes": [
+                            {"kind": "success", "applicability": "not_applicable", "rationale": "本操作聚焦超限拦截态"},
+                            {"kind": "rejected", "applicability": "applies", "visible_result": "弹出超限提醒", "allowed_actions": ["dismiss"], "forbidden_actions": ["bypass_limit"], "recovery_owner": "WalletMain", "authority_source": "RR/prd.md"},
+                            {"kind": "partial_side_effect", "applicability": "not_applicable", "rationale": "无部分副作用"},
+                            {"kind": "unknown_timeout", "applicability": "not_applicable", "rationale": "本地校验无超时"},
+                        ],
+                    }],
+                },
             ])
             cand_edit = bp_dir / "blueprint" / "cand-q2.yaml"
             cand_edit.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -634,7 +688,8 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
                 "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": hashlib.sha256(rep.read_bytes()).hexdigest(), "blocker_count": 0}),
                 "--provider", "offline-q2-rev",
             )[0])
-            self.assertEqual(0, _cli(root, "review", "--feature", BLUEPRINT, "--admit", "--candidate", prep["candidate"])[0])
+            c_adm, adm_doc, r_adm = _cli(root, "review", "--feature", BLUEPRINT, "--admit", "--candidate", prep["candidate"])
+            self.assertEqual((0, True), (c_adm, adm_doc.get("ok")), r_adm)
 
             self.assertEqual(0, _cli(root, "project", "--feature", BLUEPRINT)[0])
             story_file = bp_dir / "AR" / "story.md"
@@ -651,7 +706,7 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
                 "业务流程": f"```mermaid\nflowchart TD\n  A[进入首页] --> B[刷新余额]\n  B --> C[发起消费] --> D[校验限额]\n```\n\n![余额原型](../{a1})\n![限额原型](../{a2})\n![共享原型](../{ash})",
                 "功能说明": "分别完成余额显示与单日限额拦截提示。",
                 "异常与恢复": "刷新失败保留缓存余额并提示重试；超限拦截阻断支付并给出说明。",
-                "验收": "| 编号 | 条件 | 动作 | 通过条件 | 预期结果 | 观察对象 | 负责方 |\n|---|---|---|---|---|---|---|\n| AC-001 | 首页 | 返回 | 余额刷新 | 展示最新余额 | 首页卡片 | WalletMain |\n| AC-L01 | 单日消费超限 | 发起支付 | 阻断支付 | 弹出超限提醒 | 收银台弹窗 | WalletMain |",
+                "验收": "| 编号 | 条件 | 动作 | 通过条件 | 预期结果 | 观察对象 | 负责方 |\n|---|---|---|---|---|---|---|\n| AC-001 | 首页 | 返回 | 余额刷新 | 展示最新余额 | 首页卡片 | WalletMain |\n| AC-201 | 单日消费超限 | 发起支付 | 阻断支付 | 弹出超限提醒 | 收银台弹窗 | WalletMain |",
                 "交付与上线": "### 交付物\n\n| 交付物 | 给谁 | 做什么用 |\n|---|---|---|\n| 说明书 | 研发 | 对齐双单元接口 |",
             }
             chunks = [f"<!-- story-build:chapter {ch['id']} -->\n## {ch['title']}\n\n{body_map[ch['title']]}\n"
@@ -670,15 +725,13 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             c_reg, r_reg, raw_reg = _cli(root, "publish", "--feature", BLUEPRINT, "--register")
             self.assertEqual((0, True), (c_reg, r_reg.get("ok")), raw_reg)
 
-            # Omit --ux on both CUs
+            # Omit --ux on both CUs via public `story-cli dispatch` (no --prepare-cu)
             cu2 = cu_id(BLUEPRINT, "limit-guard")
-            r1 = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--prepare-cu-request"],
-                                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
-            r2 = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", cu2, "--prepare-cu-request"],
-                                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
-            self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
-            self.assertEqual(0, r2.returncode, r2.stdout + r2.stderr)
-            d1, d2 = json.loads(r1.stdout), json.loads(r2.stdout)
+            c1, r1_doc, raw1 = _cli(root, "dispatch", "--feature", CU, "--phase", "spec")
+            c2, r2_doc, raw2 = _cli(root, "dispatch", "--feature", cu2, "--phase", "spec")
+            self.assertEqual(0, c1, raw1)
+            self.assertEqual(0, c2, raw2)
+            d1, d2 = r1_doc["cu_requirement"], r2_doc["cu_requirement"]
             t1, t2 = (root / d1["path"]).read_text(encoding="utf-8"), (root / d2["path"]).read_text(encoding="utf-8")
             u1_paths = [u["path"] for u in d1["ux_images"]]
             u2_paths = [u["path"] for u in d2["ux_images"]]
@@ -687,9 +740,26 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             self.assertTrue(any("ux-cu2" in p for p in u2_paths) and any("ux-shared" in p for p in u2_paths), u2_paths)
             self.assertFalse(any("ux-cu1" in p or "ux-unused" in p for p in u2_paths), u2_paths)
             self.assertIn("首页卡片余额刷新", t1)
+            self.assertIn("cache_balance", t1)
+            self.assertNotIn("record_limit_block", t1)
             self.assertIn("单日消费超限弹窗拦截", t2)
-            self.assertIn("AC-L01", t2)
-            self.assertIn("BD-L01", t2)
+            self.assertIn("AC-201", t2)
+            self.assertIn("BD-201", t2)
+            self.assertIn("record_limit_block", t2)
+            # collectCuOps with empty design_refs MUST return [] (no match-all fallback)
+            empty_ops_p = _node(
+                root,
+                "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                "const [root, bpId] = process.argv.slice(1);"
+                "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                "const kt = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/knowledge-task.mjs')).href);"
+                "const bp = fa.readBlueprint(root, bpId, 'canonical');"
+                "const ops = kt.collectCuOps(bp.blueprint, { design_refs: [] });"
+                "process.stdout.write(JSON.stringify({ ok: Array.isArray(ops) && ops.length === 0, count: ops.length }));",
+                str(root), BLUEPRINT,
+            )
+            self.assertEqual(0, empty_ops_p.returncode, empty_ops_p.stderr)
+            self.assertEqual({"ok": True, "count": 0}, json.loads(empty_ops_p.stdout))
 
             # Empty --ux "" preserves authoritative discovery
             r2_empty = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", cu2, "--prepare-cu-request", "--ux", ""],
@@ -784,6 +854,11 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="s05-rev-") as td:
             root = _private_project(Path(td))
             unit_dir = root / "doc" / "features" / BLUEPRINT / "balance-refresh"
+            bp_init_p = root / "doc" / "features" / BLUEPRINT / "blueprint" / "component-blueprint.yaml"
+            bp_init_d = yaml.safe_load(bp_init_p.read_text(encoding="utf-8"))
+            bp_init_d.setdefault("discovery", {}).setdefault("inputs", {})["knowledge_context"] = design_fixture.knowledge_context(root, ACCESS)
+            bp_init_p.write_text(yaml.safe_dump(bp_init_d, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            _sync_bp_and_cu(root, bp_init_p, unit_dir / "change-unit.yaml")
             p_req1 = subprocess.run(
                 ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--prepare-cu-request",
                  "--requirement-file", REQUIREMENT, "--ux", ""],
@@ -798,7 +873,7 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
                                     "--feature", CU, "--phase", "spec").returncode)
             self.assertEqual(0, _ts(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
                                     "--feature", CU, "--prepare-scope", "--completion-target", "request", "--requested-phases", "spec,plan",
-                                    "--requested-results", "acceptance.yaml", "--requested-results", "spec.md", "--requested-results", "plan.md", "--requirement-file", old_req_rel).returncode)
+                                    "--requested-results", "spec", "--requested-results", "plan", "--requirement-file", old_req_rel).returncode)
             self.assertEqual(0, subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--freeze-scope"],
                                                cwd=str(root), capture_output=True, timeout=180).returncode)
             self.assertEqual(0, _ts(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root), "--feature", CU, "--requirement-file", str(old_req_abs)).returncode)
@@ -817,7 +892,9 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
                 f"## 1. 功能概述\n\n返回首页时自动刷新账户卡片余额。\n\n## Scope 声明\n\n```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\nrationale: 仅在 WalletMain 内部承接\n```\n\n```yaml\nui_change: none\nfidelity_target: {fid_ssot['selected_fidelity']}\nasset_acquisition_mode: {fid_ssot['asset_acquisition_mode']}\n```\n\n"
                 "## 2. 目标用户与使用场景\n\n- S1：返回首页触发刷新。\n\n## 3. 功能清单\n\n| 编号 | 功能名称 | 优先级 | 描述 | 关联场景 |\n|---|---|---|---|---|\n| F1 | 返回首页余额刷新 | P0 | 自动刷新 | S1 |\n\n"
                 "## 4. 页面/界面描述\n\n首页余额卡片。\n\n## 5. 业务流程图\n\n```mermaid\nflowchart LR\n  A[首页] --> B[刷新余额]\n```\n\n"
-                "## 6. 异常/边界场景处理\n\n- 失败保留缓存。\n\n## 7. 非功能性需求\n\n- 脱敏。\n\n## 8. 验收标准\n\n- **AC-001** (F1): 返回首页刷新。\n\n"
+                "## 6. 异常/边界场景处理\n\n| 编号 | 异常场景 | 处理方式 |\n|---|---|---|\n"
+                "| E1 | 网络超时 | 保留上次缓存并提示重试 |\n| E2 | 服务异常 | 保留缓存并展示降级文案 |\n| E3 | 并发刷新 | 复用在途请求避免重复请求 |\n\n"
+                "## 7. 非功能性需求\n\n- 首页余额刷新耗时 ≤ 1.5 秒，日志遵循脱敏规范。\n\n## 8. 验收标准\n\n- **AC-001** (F1): 返回首页刷新。\n\n"
                 "## 宿主扩展治理项\n\n| 项 | 涉及 | 说明 |\n|---|---|---|\n| 规约 | 否 | 确无本单位适用规约 |\n",
                 encoding="utf-8",
             )
@@ -886,19 +963,32 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             bp["revision"] = int(bp.get("revision", 1)) + 1
             dev_node = bp["design_views"][0]["nodes"][0]
             dev_node.setdefault("acceptance", {}).setdefault("criteria", []).append({
-                "id": "AC-002", "priority": "P0", "description": "升版新增验收", "scenario": "刷新异常",
-                "handling": "保留缓存", "expected_behavior": "提示重试", "ut_layer": "unit", "ut_focus": "异常分支",
+                "id": "AC-002", "priority": "P0", "description": "升版新增验收", "testable": True,
+                "verification_steps": ["触发余额刷新异常并检查卡片状态"], "expected_result": "保留上次缓存余额并提示重试",
+                "ut_layer": "unit", "ut_focus": "异常分支",
             })
             bp_path.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
             _sync_bp_and_cu(root, bp_path, unit_dir / "change-unit.yaml")
 
-            p_req2 = subprocess.run(
-                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--prepare-cu-request",
-                 "--requirement-file", REQUIREMENT, "--ux", ""],
-                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            # Stale closure fails before re-running affected phases, without empty scope
+            sync_stale = _ts(root, "harness-runner.ts", "--project-root", str(root), "--sync-closure", "--phase", "plan", "--feature", CU)
+            self.assertNotEqual(0, sync_stale.returncode)
+            stale_out = (sync_stale.stdout or "") + (sync_stale.stderr or "")
+            self.assertNotIn("empty scope", stale_out.lower(), stale_out)
+
+            # Clear stale r1 projected files before re-running affected phases (spec -> plan), then re-project spec
+            (unit_dir / "acceptance.yaml").unlink(missing_ok=True)
+            (unit_dir / "contracts.yaml").unlink(missing_ok=True)
+            (unit_dir / "use-cases.yaml").unlink(missing_ok=True)
+            prep_s2 = _ts(root, "scripts/prepare-blueprint-design.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                          "--feature", CU, "--phase", "spec")
+            self.assertEqual(0, prep_s2.returncode, prep_s2.stdout + prep_s2.stderr)
+            c_d2, disp2, raw_d2 = _cli(
+                root, "dispatch", "--feature", CU, "--phase", "spec",
+                "--requirement-file", REQUIREMENT, "--ux", "",
             )
-            self.assertEqual(0, p_req2.returncode, p_req2.stdout + p_req2.stderr)
-            res2 = json.loads(p_req2.stdout)
+            self.assertEqual((0, True), (c_d2, disp2.get("prepared")), raw_d2)
+            res2 = disp2["cu_requirement"]
             self.assertTrue(res2.get("versioned"), res2)
             self.assertEqual(old_req_bytes, old_req_abs.read_bytes(), "旧 <cu>/cu-requirement.md 原字节必须保全")
             self.assertRegex(res2["path"], r"/context/[0-9a-f]{64}/cu-requirement\.md$")
@@ -906,16 +996,109 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             self.assertLessEqual(res2["bytes"], 3000)
             self.assertIn(f"blueprint_revision: {bp['revision']}", new_txt)
             self.assertIn("AC-002", new_txt)
+            spec_card_txt = (root / disp2["files"][0]["path"]).read_text(encoding="utf-8")
+            self.assertIn(res2["path"], spec_card_txt)
 
-            # Re-run real harness & sync-closure after design revision -> reads real scope & records non-empty disposition without empty scope failure
-            sync_after = _ts(root, "harness-runner.ts", "--project-root", str(root), "--sync-closure", "--phase", "plan", "--feature", CU)
-            self.assertNotEqual(0, sync_after.returncode)
-            sync_out = (sync_after.stdout or "") + (sync_after.stderr or "")
-            self.assertNotIn("empty scope", sync_out.lower(), sync_out)
+            # R2: Re-run affected spec + plan under same owner -> sync-closure appends real scope_revised record & restores clean disposition
+            _write_facts_11(root, unit_dir, CU, "spec", established_by="spec", scope_fp=_scope_fingerprint(root, unit_dir))
+            spec_p = unit_dir / "spec" / "spec.md"
+            spec_p.write_text(
+                spec_p.read_text(encoding="utf-8").replace(
+                    "- **AC-001** (F1): 返回首页刷新。\n",
+                    "- **AC-001** (F1): 返回首页刷新。\n- **AC-002** (F1): 刷新异常保留缓存并提示重试。\n",
+                ),
+                encoding="utf-8",
+            )
+            hr_s2 = _ts(root, "harness-runner.ts", "--project-root", str(root), "--phase", "spec", "--feature", CU)
+            summ_s2 = json.loads((unit_dir / "spec" / "reports" / "summary.json").read_text(encoding="utf-8"))
+            self.assertTrue(summ_s2.get("verifier_request"), hr_s2.stdout[-1500:] + hr_s2.stderr[-600:])
+            vreq_s2 = json.loads((root / summ_s2["verifier_request"]).read_text(encoding="utf-8"))
+            (root / summ_s2["verifier_report"]).write_text(_stand_in_reply((root / vreq_s2["prompt_path"]).read_text(encoding="utf-8"), vreq_s2["subject_id"]), encoding="utf-8")
+            rc_s2 = _ts(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", CU, "--phase", "spec")
+            self.assertEqual(0, rc_s2.returncode, rc_s2.stdout + rc_s2.stderr)
+            cl_s2 = _ts(root, "harness-runner.ts", "--project-root", str(root), "--sync-closure", "--phase", "spec", "--feature", CU)
+            self.assertEqual(0, cl_s2.returncode, cl_s2.stdout[-1500:] + cl_s2.stderr[-600:])
+            # Re-bind spec facts & manifest to the revised scope_fp emitted by cl_s2 before downstream plan phase
+            _write_facts_11(root, unit_dir, CU, "spec", established_by="spec", scope_fp=_scope_fingerprint(root, unit_dir))
+            hr_s3 = _ts(root, "harness-runner.ts", "--project-root", str(root), "--phase", "spec", "--feature", CU)
+            summ_s3 = json.loads((unit_dir / "spec" / "reports" / "summary.json").read_text(encoding="utf-8"))
+            self.assertTrue(summ_s3.get("verifier_request"), hr_s3.stdout[-1500:] + hr_s3.stderr[-600:])
+            vreq_s3 = json.loads((root / summ_s3["verifier_request"]).read_text(encoding="utf-8"))
+            (root / summ_s3["verifier_report"]).write_text(_stand_in_reply((root / vreq_s3["prompt_path"]).read_text(encoding="utf-8"), vreq_s3["subject_id"]), encoding="utf-8")
+            rc_s3 = _ts(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", CU, "--phase", "spec")
+            self.assertEqual(0, rc_s3.returncode, rc_s3.stdout + rc_s3.stderr)
+            cl_s3 = _ts(root, "harness-runner.ts", "--project-root", str(root), "--sync-closure", "--phase", "spec", "--feature", CU)
+            self.assertEqual(0, cl_s3.returncode, cl_s3.stdout[-1500:] + cl_s3.stderr[-600:])
+
+            # Re-project CU plan artifacts, then plan dispatch also preserves old_req_abs and links the versioned path
+            (unit_dir / "contracts.yaml").unlink(missing_ok=True)
+            (unit_dir / "use-cases.yaml").unlink(missing_ok=True)
+            prep_p2 = _ts(root, "scripts/prepare-blueprint-design.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                          "--feature", CU, "--phase", "plan")
+            self.assertEqual(0, prep_p2.returncode, prep_p2.stdout + prep_p2.stderr)
+            cu_bytes2 = (unit_dir / "change-unit.yaml").read_bytes()
+            cu_doc2 = yaml.safe_load(cu_bytes2)
+            contracts2 = yaml.safe_load((unit_dir / "contracts.yaml").read_text(encoding="utf-8"))
+            contracts2["change_unit"] = {
+                "change_unit_ref": {"artifact": "change-unit@1", "component_id": cu_doc2["component_id"], "blueprint_id": cu_doc2["blueprint_id"], "change_unit_id": cu_doc2["change_unit_id"], "revision": cu_doc2["revision"], "artifact_sha256": "sha256:" + hashlib.sha256(cu_bytes2).hexdigest()},
+                "predicate_mappings": [{"predicate_id": x["predicate_id"], "implementation_refs": [impl_ref], "test_refs": [test_ref]} for x in cu_doc2.get("target_predicates") or []],
+                "provide_mappings": [{"provide_id": x["provide_id"], "implementation_refs": [impl_ref], "test_refs": [test_ref]} for x in cu_doc2.get("provides") or []],
+                "design_ref_mappings": [{"design_ref": r, "implementation_refs": [impl_ref], "verification_refs": [test_ref]} for r in cu_doc2.get("design_refs") or []],
+            }
+            (unit_dir / "contracts.yaml").write_text(yaml.safe_dump(contracts2, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            if (unit_dir / "use-cases.yaml").is_file():
+                uc_doc2 = yaml.safe_load((unit_dir / "use-cases.yaml").read_text(encoding="utf-8"))
+                uc_doc2.update({
+                    "coordinator": "HomeRepository",
+                    "ui_bindings": [{"ui": "HomePage", "role": "owner"}],
+                    "use_cases": [{
+                        "id": "uc-balance-refresh", "name": "余额刷新", "description": "返回首页触发余额刷新",
+                        "coordinator": "HomeRepository",
+                        "ui_bindings": [{"ui": "HomePage", "role": "entry", "user_actions": []}],
+                        "state_model": {"phases": ["idle", "loading", "ready"]},
+                        "main_flow": [{"step": 1, "action": f"调用 {impl_ref}"}],
+                        "exceptions": [{"condition": "查询失败", "recovery": "保留缓存"}],
+                        "verified_predicates": [x["predicate_id"] for x in cu_doc2.get("target_predicates") or []],
+                    }],
+                })
+                (unit_dir / "use-cases.yaml").write_text(yaml.safe_dump(uc_doc2, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            c_d3, disp3, raw_d3 = _cli(
+                root, "dispatch", "--feature", CU, "--phase", "plan",
+                "--requirement-file", REQUIREMENT, "--ux", "",
+            )
+            self.assertEqual((0, True), (c_d3, disp3.get("prepared")), raw_d3)
+            self.assertEqual(res2["path"], disp3["cu_requirement"]["path"])
+            self.assertEqual(old_req_bytes, old_req_abs.read_bytes())
+            self.assertIn(res2["path"], (root / disp3["files"][0]["path"]).read_text(encoding="utf-8"))
+            fp_file = unit_dir / "context" / "facts.md"
+            fp_file.write_text(fp_file.read_text(encoding="utf-8") + "\n## phase_delta: plan\n\n- 承接 Spec 升版基线（AC-002），补充 Plan 方案核对。\n", encoding="utf-8")
+            hr_p2 = _ts(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
+            summ_p2 = json.loads((unit_dir / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+            self.assertTrue(summ_p2.get("verifier_request"), hr_p2.stdout[-1500:] + hr_p2.stderr[-600:])
+            vreq_p2 = json.loads((root / summ_p2["verifier_request"]).read_text(encoding="utf-8"))
+            (root / summ_p2["verifier_report"]).write_text(_stand_in_reply((root / vreq_p2["prompt_path"]).read_text(encoding="utf-8"), vreq_p2["subject_id"]), encoding="utf-8")
+            rc_p2 = _ts(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", CU, "--phase", "plan")
+            self.assertEqual(0, rc_p2.returncode, rc_p2.stdout + rc_p2.stderr)
+            cl_p2 = _ts(root, "harness-runner.ts", "--project-root", str(root), "--sync-closure", "--phase", "plan", "--feature", CU)
+            self.assertEqual(0, cl_p2.returncode, cl_p2.stdout[-1500:] + cl_p2.stderr[-600:])
+            self.assertEqual("closed", json.loads((unit_dir / "plan" / "reports" / "summary.json").read_text(encoding="utf-8")).get("closure_status"))
+
             scope_after = json.loads((unit_dir / "execution-scope.json").read_text(encoding="utf-8"))
-            self.assertIsNotNone(scope_after.get("execution_scope"))
-            plan_sum_after = json.loads((unit_dir / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
-            self.assertTrue(plan_sum_after.get("disposition") or plan_sum_after.get("closure_status") or sync_out.strip(), plan_sum_after)
+            revs = scope_after.get("revisions") or []
+            self.assertGreaterEqual(len(revs), 1, scope_after)
+            self.assertEqual("scope_revised", revs[-1].get("type"))
+            disp_p = _node(
+                root,
+                "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                "const [root, cu] = process.argv.slice(1);"
+                "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                "process.stdout.write(JSON.stringify(fa.currentDisposition(root, cu, ['spec', 'plan'])));",
+                str(root), CU,
+            )
+            self.assertEqual(0, disp_p.returncode, disp_p.stderr)
+            disp_doc = json.loads(disp_p.stdout)
+            self.assertEqual("ok", disp_doc.get("status"), disp_doc)
+            self.assertTrue(disp_doc.get("completion_eligible"), disp_doc)
 
     def test_w01_state_json_detection_and_c08_first_report_integrity(self) -> None:
         """W01 识别 schema:1 state.json 与干净非 Story 需求零泄漏；C08 gate.mjs 阻断同 subject 首报改签。"""
@@ -963,13 +1146,97 @@ class S05CuShortRequestAndPhasesTests(unittest.TestCase):
             (plain_dir / "spec").mkdir(parents=True, exist_ok=True)
             (plain_dir / "spec" / "spec.md").write_text("# REQ-NONCU Spec\n\n## 宿主扩展治理项\n\n| 项 | 涉及 | 说明 |\n|---|---|---|\n| 规约 | 否 | 复用校验 |\n", encoding="utf-8")
             (plain_dir / "contracts.yaml").write_text("knowledge_facts:\n  - knowledge_ref: devops/knowledge/constraints/noncu.md#NC-01\n    outcome: applied\n    rationale: 非 CU 持久化更新命中\n    target_refs: [interfaces.SyncStore.save]\ninterfaces: []\n", encoding="utf-8")
+            # R1 plain non-CU Feature: dispatch routes to plain_feature without writing CU files; knowledge obligation binds to real contract entity & consumed by installed post_check
+            c_plain_d, d_plain, raw_plain_d = _cli(demo_root, "dispatch", "--feature", "REQ-NONCU", "--phase", "spec")
+            self.assertEqual((0, False, "plain_feature"), (c_plain_d, d_plain.get("prepared"), d_plain.get("route")), raw_plain_d)
+            self.assertFalse((plain_dir / "cu-requirement.md").exists())
+            self.assertFalse((plain_dir / "context" / "cu-obligations-spec.md").exists())
+
+            (plain_dir / "acceptance.yaml").write_text(
+                "schema_version: '1.0'\ncriteria:\n  - id: AC-NC01\n    scenario: 本地存储更新失败\n    expected: 保留失败重试上下文\n"
+                "    knowledge_refs: [doc/extensions/devops/knowledge/constraints/noncu.md#NC-01]\n",
+                encoding="utf-8",
+            )
+            (plain_dir / "spec" / "spec.md").write_text(
+                "# REQ-NONCU Spec\n\n## 宿主扩展治理项\n\n| 项 | 涉及 | 说明 |\n|---|---|---|\n| 规约 | 是 | 落实 NC-01 |\n\n### 规约\n\n- NC-01：持久化更新失败时保留重试上下文（AC-NC01）。\n",
+                encoding="utf-8",
+            )
+            (plain_dir / "plan").mkdir(parents=True, exist_ok=True)
+            (plain_dir / "plan" / "plan.md").write_text(
+                "# REQ-NONCU Plan\n\n## 宿主扩展（可选）\n\n| 项 | 涉及 | 说明 |\n|---|---|---|\n| 规约 | 是 | SyncStore.save 承担 NC-01 |\n\n### 规约\n\n- NC-01：由 `interfaces.SyncStore.save` 落实。\n",
+                encoding="utf-8",
+            )
+            (plain_dir / "req.md").write_text("# REQ-NONCU 普通非 CU 持久化维护\n\n本地存储更新失败时保留失败重试上下文。\n", encoding="utf-8")
+            kctx_p = _node(
+                demo_root,
+                "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                "const [root] = process.argv.slice(1);"
+                "const ka = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/knowledge-application.mjs')).href);"
+                "process.stdout.write(JSON.stringify(ka.knowledgeContext(root)));",
+                str(demo_root),
+            )
+            self.assertEqual(0, kctx_p.returncode, kctx_p.stderr)
+            kctx_noncu = json.loads(kctx_p.stdout)
+            contracts_obj = {
+                "knowledge_context": kctx_noncu,
+                "knowledge_facts": [{
+                    "fact_id": "kf-noncu",
+                    "provenance": {
+                        "source_kind": "repo_file",
+                        "source_ref": "doc/extensions/devops/knowledge/constraints/noncu.md",
+                        "observed_at": "2026-12-09T00:00:00Z",
+                        "evidence_strength": "observed",
+                    },
+                    "value": {
+                        "knowledge_kind": "constraints",
+                        "items": [{
+                            "unit": "NC-01",
+                            "outcome": "applied",
+                            "rationale": "写入持久化状态需保留失败重试上下文",
+                            "target_refs": ["interfaces.SyncStore.save"],
+                        }],
+                    },
+                }],
+                "interfaces": [{
+                    "class": "SyncStore",
+                    "file": "02-Feature/WalletMain/SyncStore.ets",
+                    "methods": [{
+                        "name": "save",
+                        "must": [{
+                            "text": "写入持久化状态失败时保留重试上下文",
+                            "source_ref": "doc/extensions/devops/knowledge/constraints/noncu.md#NC-01",
+                            "verify": "review",
+                        }],
+                    }],
+                }],
+            }
+            (plain_dir / "contracts.yaml").write_text(yaml.safe_dump(contracts_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
             kt_noncu = subprocess.run(
-                ["node", str(demo_root / KT), "--project-root", str(demo_root), "--feature", "REQ-NONCU", "--action", "spec", "--audience", "author", "--requirement", "普通非 CU 持久化维护"],
+                ["node", str(demo_root / KT), "--project-root", str(demo_root), "--feature", "REQ-NONCU", "--action", "spec", "--audience", "author", "--requirement-file", "doc/features/REQ-NONCU/req.md"],
                 cwd=str(demo_root), capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(0, kt_noncu.returncode, kt_noncu.stdout + kt_noncu.stderr)
             self.assertIn("NC-01", kt_noncu.stdout)
             self.assertIn("非 CU 维护请求修改持久化状态前须保留失败重试上下文", kt_noncu.stdout)
+            post_runner = (
+                "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                "const [root, feat, phase] = process.argv.slice(1);"
+                "const hook = (await import(pathToFileURL(path.join(root, `doc/extensions/devops/base/hooks/${phase}/post_check.mjs`)).href)).default;"
+                "const res = await hook({ projectRoot: root, feature: feat, phase });"
+                "process.stdout.write(JSON.stringify(res));"
+            )
+            pc_spec = _node(demo_root, post_runner, str(demo_root), "REQ-NONCU", "spec")
+            self.assertEqual(0, pc_spec.returncode, pc_spec.stderr)
+            self.assertTrue(json.loads(pc_spec.stdout)["ok"], pc_spec.stdout)
+            pc_plan_ok = _node(demo_root, post_runner, str(demo_root), "REQ-NONCU", "plan")
+            self.assertEqual(0, pc_plan_ok.returncode, pc_plan_ok.stderr)
+            self.assertTrue(json.loads(pc_plan_ok.stdout)["ok"], pc_plan_ok.stdout)
+            contracts_bad = copy.deepcopy(contracts_obj)
+            contracts_bad["interfaces"][0]["methods"][0].pop("must")
+            (plain_dir / "contracts.yaml").write_text(yaml.safe_dump(contracts_bad, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            pc_plan_bad = _node(demo_root, post_runner, str(demo_root), "REQ-NONCU", "plan")
+            self.assertEqual(0, pc_plan_bad.returncode, pc_plan_bad.stderr)
+            self.assertFalse(json.loads(pc_plan_bad.stdout)["ok"], pc_plan_bad.stdout)
 
             # C08 gate check
             subj = "c" * 64
