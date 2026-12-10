@@ -285,7 +285,7 @@ function finishRound(projectRoot, feature, phase, steps, starts) {
     return `${phase} 这一轮没有开始记录（工作前没跑 begin）：完成行已记，耗时是缺口`;
   }
   if (closed.getTime() < start.getTime()) return `${phase} 重新开始之后还没有新的闭环（闭环早于本轮开始），这一轮没有结算，起点保留到闭环后收尾`;
-  steps[phase] = addSpent(steps[phase], start, nowDate());
+  steps[phase] = addSpent(steps[phase], start, closed);
   delete starts[phase];
   return null;
 }

@@ -9,8 +9,7 @@
  * Feature 动作：spec / plan / coding / review / ut / testing，按本阶段已有的原生输入取，不要求后继契约已经形成。
  * 执行范围未冻结时输出是预览：本阶段输入还没确定，不作为动笔依据。需求正文只在无 run 的 spec 恢复不出来源时给。
  *
- * 输出只读；唯一副作用：作者取 Feature 阶段的正式任务（范围已冻结）就是开始这一阶段的工作，命令入口记一笔使用记录的
- * begin（被导入的渲染函数与审查者、预览、蓝图动作都不记）。记不上只在 stderr 说明，任务照常给出。
+ * 输出只读：作者与审查者任务、预览、蓝图动作及只读义务卡查询均不写入任何状态或使用记录（stage 计时由真实工作入口/闭环记入）。
  * 退出 0 输出完整任务；1 为坏身份、坏知识登记或所需来源缺失（stdout 不给半份，stderr 写对象、缺口、责任）；
  * 2 为参数或依赖错误。空清单合法，明示零项。
  */
@@ -26,7 +25,6 @@ import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } fr
 import { questioningRound } from './questioning.mjs';
 import { designStatPoints, formatAcceptanceEntries, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
-import { recordUsage } from '../../skills/story/scripts/core/usage.mjs';
 import { canonicalStoryBytes } from '../../skills/story/scripts/core/figures.mjs';
 import { requiredAnswers, resolveCuUxImages, unitSources } from '../../skills/story/scripts/core/materials.mjs';
 import { checkDeliverV1 } from '../../skills/story/scripts/core/publish.mjs';
@@ -1068,9 +1066,5 @@ if (isKtMain) {
       fs.mkdirSync(path.dirname(outTarget), { recursive: true }); fs.writeFileSync(outTarget, task.text, 'utf8');
       process.stdout.write(`已写入 ${relDisplay(absRoot, outTarget)}（${Buffer.byteLength(task.text, 'utf8')} 字节）\n`);
     } else process.stdout.write(task.text);
-    if (args.audience === 'author' && args.feature && !task.preview) {
-      const begun = recordUsage(absRoot, 'begin', { feature: args.feature, step: args.action });
-      if (!begun.ok) process.stderr.write(`[usage] ${args.action} 阶段的开始没有记上（任务照常给出）：${(begun.errors ?? []).join('；')}——修好原因后重跑本命令补记\n`);
-    }
   } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }
 }

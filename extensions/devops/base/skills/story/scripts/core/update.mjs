@@ -201,35 +201,58 @@ function diffFiles(cur, base, unreadable) {
   };
 }
 
-function reviewBatchReceipts(fr) {
+function reviewBatchReceipts(fr, extraDirs = []) {
   const base = path.join(fr, 'inbox', 'review'), batches = {}, broken = {};
-  if (!fs.existsSync(base)) return { base, batches, broken };
-  for (const e of fs.readdirSync(base, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!e.isDirectory()) continue;
-    const bDir = path.join(base, e.name), rFile = path.join(bDir, '.receipt.json');
-    if (!fs.existsSync(rFile)) continue;
+  const loadBatch = (bDir, label) => {
+    const rFile = path.join(bDir, '.receipt.json');
+    if (!fs.existsSync(rFile)) return;
     try {
-      const payload = readJsonStrict(rFile, `inbox/review/${e.name}/.receipt.json`);
+      const payload = readJsonStrict(rFile, `${label}/.receipt.json`);
       if (!Array.isArray(payload?.items)) throw new Error('缺少 items 数组');
       batches[bDir] = payload;
     } catch (err) { broken[bDir] = err.message; }
+  };
+  if (fs.existsSync(base)) {
+    for (const e of fs.readdirSync(base, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (e.isDirectory()) loadBatch(path.join(base, e.name), `inbox/review/${e.name}`);
+    }
+  }
+  for (const rel of extraDirs) {
+    const clean = String(rel || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!clean) continue;
+    const bDir = path.join(fr, ...clean.split('/'));
+    if (bDir.startsWith(fr + path.sep) && fs.existsSync(bDir) && fs.statSync(bDir).isDirectory() && !(bDir in batches) && !(bDir in broken)) {
+      loadBatch(bDir, clean);
+    }
   }
   return { base, batches, broken };
 }
 
+const REVIEW_ITEM_NAMES = new Set(['AR-design.md', 'review-feedback.md', 'review.md', 'design-review.md']);
+
 function collectReviewInputs(paths) {
   const fr = paths.featureRoot, receipt = readReceipt(paths);
-  const { base, batches, broken } = reviewBatchReceipts(fr);
+  const revOutDir = typeof receipt?.review_out === 'string' ? receipt.review_out.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
+  const { base, batches, broken } = reviewBatchReceipts(fr, [revOutDir, receipt?.review_batch]);
   const out = [];
   const localEntry = p => ({ path: posix(path.relative(fr, p)), sha256: fileSha(p), origin: null, system_item: null, status: 'local', digest: null });
+  const batchDirs = Object.keys(batches).sort();
+  const curBatch = receipt?.review_batch ? path.join(fr, ...String(receipt.review_batch).split('/')) : revOutDir ? path.join(fr, ...revOutDir.split('/')) : batchDirs.at(-1) ?? null;
+  if (curBatch && broken[curBatch]) throw new UpdateError(`${broken[curBatch]}：当前评审批次回执读不出`);
+  const curReceipt = curBatch ? batches[curBatch] : null;
   const expected = [];
   if (Array.isArray(receipt?.review_out)) expected.push(...receipt.review_out);
   if (Array.isArray(receipt?.review_inputs)) expected.push(...receipt.review_inputs);
+  if (!expected.length && (revOutDir || receipt?.delivery_return)) {
+    const fromItems = (receipt?.items ?? []).filter(it => {
+      if (!it || typeof it !== 'object') return false;
+      const sv = typeof it.saved === 'string' ? it.saved.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
+      return (revOutDir && (sv === revOutDir || sv.startsWith(`${revOutDir}/`))) || REVIEW_ITEM_NAMES.has(String(it.name ?? ''));
+    });
+    if (fromItems.length) expected.push(...fromItems);
+    else if (Array.isArray(curReceipt?.items) && curReceipt.items.length) expected.push(...curReceipt.items.map(it => ({ ...it, status: it.status ?? 'fetched' })));
+  }
   if (expected.length) {
-    const batchDirs = Object.keys(batches).sort();
-    const curBatch = receipt?.review_batch ? path.join(fr, ...String(receipt.review_batch).split('/')) : batchDirs.at(-1) ?? null;
-    if (curBatch && broken[curBatch]) throw new UpdateError(`${broken[curBatch]}：当前评审批次回执读不出`);
-    const curReceipt = curBatch ? batches[curBatch] : null;
     const curRel = curBatch ? posix(path.relative(fr, curBatch)) : null;
     const regPaths = new Set();
     for (const [bDir, payload] of Object.entries(batches)) {
@@ -240,13 +263,13 @@ function collectReviewInputs(paths) {
       }
     }
     for (const item of expected) {
-      const name = String(item?.name ?? ''), saved = typeof item?.saved === 'string' ? item.saved.trim() : '';
+      const name = String(item?.name ?? ''), saved = typeof item?.saved === 'string' ? item.saved.trim().replace(/\\/g, '/') : '';
       const status = String(item?.status ?? 'fetched'), batch = curRel || (saved ? saved.split('/').slice(0, 3).join('/') : null);
       const entry = { path: saved || null, sha256: null, origin: item?.origin ?? null, system_item: name, status: ['failed', 'absent'].includes(status) ? status : 'fetched', digest: item?.digest ?? null, batch };
       if (['failed', 'absent'].includes(status)) entry.note = item?.note ?? (status === 'absent' ? '系统上没有这一份' : '');
       else if (!saved || !curBatch || !curReceipt) { entry.status = 'missing'; entry.note = '缺失原件或批次回执'; }
       else {
-        const mate = (curReceipt.items ?? []).find(i => String(i?.name ?? '') === name);
+        const mate = (curReceipt.items ?? []).find(i => (typeof i?.saved === 'string' && saved && i.saved.replace(/\\/g, '/') === saved) || String(i?.name ?? '') === name);
         const sha = fileSha(path.join(fr, ...saved.split('/')));
         const rRel = `${batch}/.receipt.json`, rSha = fileSha(path.join(fr, ...rRel.split('/')));
         const cred = ['review_credential', 'return_id', 'revision_id', 'version_id'].map(k => item?.[k] ?? mate?.[k]).find(v => typeof v === 'string' && v.trim())?.trim() ?? null;
@@ -255,7 +278,7 @@ function collectReviewInputs(paths) {
         else if ((item.sha256 && normSha64(item.sha256) !== sha) || (mate.sha256 && normSha64(mate.sha256) !== sha)) {
           Object.assign(entry, { status: 'unreadable', receipt: rRel, receipt_sha256: rSha, note: '原件摘要与回执不符' });
         } else {
-          Object.assign(entry, { sha256: sha, receipt: rRel, receipt_sha256: rSha, credential_status: cred ? 'verified' : 'unprovided_by_producer', ...(cred ? { review_credential: cred } : {}), ...(item.base_sha256 || mate.base_sha256 ? { base_sha256: item.base_sha256 || mate.base_sha256 } : {}), ...(item.base_path || mate.base_path ? { base_path: item.base_path || mate.base_path } : {}), ...(item.base_source || mate.base_source ? { base_source: item.base_source || mate.base_source } : {}) });
+          Object.assign(entry, { sha256: sha, receipt: rRel, receipt_sha256: rSha, origin: entry.origin ?? mate?.origin ?? null, digest: entry.digest ?? mate?.digest ?? null, credential_status: cred ? 'verified' : 'unprovided_by_producer', ...(cred ? { review_credential: cred } : {}), ...(item.base_sha256 || mate.base_sha256 ? { base_sha256: item.base_sha256 || mate.base_sha256 } : {}), ...(item.base_path || mate.base_path ? { base_path: item.base_path || mate.base_path } : {}), ...(item.base_source || mate.base_source ? { base_source: item.base_source || mate.base_source } : {}) });
         }
       }
       out.push(entry);
@@ -286,16 +309,18 @@ function collectReviewInputs(paths) {
 const revIdKey = e => JSON.stringify(e.system_item ? ['s', e.system_item, e.sha256 ?? e.status, e.review_credential ?? ''] : e.path ? ['l', e.path, e.sha256 ?? ''] : ['b', e.batch, e.status]);
 const labelReview = rows => rows.map(e => ({ ...e, state: ({ fetched: '已取得', same: '已取得', failed: '失败', absent: '系统上没有', missing: '缺原件', unreadable: '摘要或身份不符', local: '未读' })[e.status] ?? '未读' }));
 
-function resolveBaseFile(paths, st, item, wantSha, wantPath, srcNote) {
+function resolveBaseFile(paths, st, item, wantSha, wantPath, srcNote, incomingPath = null) {
   const rawSha = normSha64(wantSha), normWant = String(wantPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  if (!rawSha && !normWant) return null;
-  if (normWant && Object.values(PUBLISHED_LOCAL).includes(normWant)) return null;
+  const normIncoming = String(incomingPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const isDisallowed = rel => !rel || Object.values(PUBLISHED_LOCAL).includes(rel) || (normIncoming && rel === normIncoming) || rel.startsWith('inbox/') || rel.startsWith('.backups/local/');
+  if (normWant && isDisallowed(normWant)) return null;
+  if (!rawSha && !normWant && !(item in PUBLISHED_LOCAL)) return null;
   const fr = paths.featureRoot, cand = [];
   const pub = fs.existsSync(paths.publishPath) ? readJsonStrict(paths.publishPath, paths.publishRel) : null;
   if (pub?.archive?.items) {
     const info = pub.archive.items[item];
-    if (info?.before?.path && info.before.sha256) cand.push([path.join(fr, ...info.before.path.split('/')), `覆盖前远端备份（${info.before.path}）`, normSha64(info.before.sha256)]);
     if (info?.published?.path && info.published.sha256) cand.push([path.join(fr, ...info.published.path.split('/')), `已核发布副本（${info.published.path}）`, normSha64(info.published.sha256)]);
+    if ((rawSha || normWant) && info?.before?.path && info.before.sha256) cand.push([path.join(fr, ...info.before.path.split('/')), `覆盖前远端备份（${info.before.path}）`, normSha64(info.before.sha256)]);
   }
   for (const b of [...(st.story_baselines ?? []), ...(st.story?.baseline ? [st.story.baseline] : [])].reverse()) {
     if (item === 'AR-design.md' && b?.path) {
@@ -303,14 +328,22 @@ function resolveBaseFile(paths, st, item, wantSha, wantPath, srcNote) {
       if (fs.existsSync(f)) cand.push([f, `已登记基线（${b.path}）`, b.story_sha256]);
     }
   }
-  if (normWant) {
+  const pubLocal = PUBLISHED_LOCAL[item];
+  if (pubLocal) {
+    for (const r of [...(st.update?.closed_rounds ?? [])].reverse()) {
+      if (!r?.id) continue;
+      const f = path.join(updatesDir(fr), r.id, 'after', ...pubLocal.split('/'));
+      if (fs.existsSync(f)) cand.push([f, `已收口更新轮次（${r.id}/after/${pubLocal}）`, null]);
+    }
+  }
+  if (normWant && normWant.startsWith('.backups/published/')) {
     const abs = path.join(fr, ...normWant.split('/'));
     if (abs.startsWith(fr + path.sep) && fs.existsSync(abs)) cand.push([abs, srcNote || normWant, rawSha || fileSha(abs)]);
   }
   for (const [abs, why, regSha] of cand) {
     if (!abs.startsWith(fr + path.sep) || !fs.existsSync(abs)) continue;
     const rel = posix(path.relative(fr, abs));
-    if (Object.values(PUBLISHED_LOCAL).includes(rel) || (normWant && rel !== normWant)) continue;
+    if (isDisallowed(rel) || (normWant && rel !== normWant)) continue;
     const s = fileSha(abs);
     if (!s || (regSha && s !== regSha) || (rawSha && s !== rawSha)) continue;
     return [abs, s, srcNote || why];
@@ -323,7 +356,7 @@ function snapshotComparisonBases(paths, st, entries, beforeDir) {
   for (const e of entries) {
     const item = String(e.system_item ?? '');
     if (!((item in PUBLISHED_LOCAL && ['fetched', 'same'].includes(e.status) && e.sha256) || e.base_sha256 || e.base_path)) continue;
-    const hit = resolveBaseFile(paths, st, item, e.base_sha256, e.base_path, e.base_source);
+    const hit = resolveBaseFile(paths, st, item, e.base_sha256, e.base_path, e.base_source, e.path);
     const rel = hit ? `.base/${path.posix.basename(item || String(e.path || 'base'), path.posix.extname(item || String(e.path || 'base')))}-${hit[1].slice(0, 16)}.md` : null;
     if (hit && rel) {
       const dst = path.join(beforeDir, ...rel.split('/'));
@@ -495,6 +528,23 @@ function buildUpdatePaths(paths) {
   };
 }
 
+function computeUpdateInputsBasis(paths, facts) {
+  return sha256Hex(canonicalJson({
+    feature: paths.feature,
+    pending: facts.pending,
+    changed: facts.changed,
+    imported: facts.imported.map(i => `${i.source_id}@${i.version}`),
+    review_inputs: facts.review_inputs.map(e => ({ path: e.path ?? null, sha256: e.sha256 ?? null, system_item: e.system_item ?? null, status: e.status })),
+  }));
+}
+
+function loadUpdateGateOptions() {
+  const c = readJsonStrict(CONTRACT_FILE, 'contracts/story-chapters.json');
+  const opts = (c?.gates?.material_scope?.options ?? []).filter(o => o?.key);
+  if (!opts.length) throw new UpdateError('contracts/story-chapters.json 缺少 gates.material_scope.options');
+  return opts;
+}
+
 export function updateInputs(projectRoot, feature) {
   const paths = resolveProjectPaths(projectRoot, feature);
   const st = ensureInitialized(paths), records = listUpdateRecords(paths.featureRoot);
@@ -506,27 +556,49 @@ export function updateInputs(projectRoot, feature) {
   if (paths.source === 'system' && !fetchedThisRound(paths, st, records)) {
     throw new UpdateError('系统需求这一轮还没取上游：先调用 adapter fetch 取最新上游到 fetch_batch，再报输入');
   }
-  const facts = gatherFacts(paths, st, records);
-  st.update = { open: null, closed_rounds: st.update?.closed_rounds ?? [], ...(st.update?.last_closed ? { last_closed: st.update.last_closed } : {}), stage: 'inputs', inputs_at: nowIso() };
+  const facts = gatherFacts(paths, st, records), basis = computeUpdateInputsBasis(paths, facts);
+  const alreadyConfirmed = st.update?.confirmed_basis === basis && !st.update?.pending_supplement;
+  let question = null;
+  if (!alreadyConfirmed) {
+    if (st.pending_question?.id?.startsWith('update-materials-') && st.pending_question.basis === basis) {
+      question = st.pending_question;
+    } else {
+      const options = loadUpdateGateOptions();
+      const nums = [...(st.answers ?? []), st.pending_question].map(x => Number(/^update-materials-(\d+)$/.exec(x?.id ?? '')?.[1] ?? 0));
+      const nextId = `update-materials-${Math.max(0, ...nums) + 1}`;
+      const recOpt = facts.pending.length ? (options.find(o => o.request)?.key ?? options[0].key) : (options.find(o => !o.request)?.key ?? options.at(-1).key);
+      question = {
+        id: nextId, stage: 'update', basis,
+        question: facts.pending.length ? `本轮 update 有待导入材料（${facts.pending.join('、')}）：${options.map(o => `${o.key}=${o.label}`).join(' / ')}`
+          : `本轮 update 输入已收集（变化 ${facts.changed.length} 项，评审输入 ${facts.review_inputs.length} 件），请确认：${options.map(o => `${o.key}=${o.label}`).join(' / ')}`,
+        options: options.map(o => ({ key: o.key, label: o.label })), recommended: recOpt, created_at: nowIso(),
+      };
+      st.pending_question = question;
+    }
+  } else if (st.pending_question?.stage === 'update') {
+    delete st.pending_question;
+  }
+  st.update = {
+    open: null, closed_rounds: st.update?.closed_rounds ?? [], ...(st.update?.last_closed ? { last_closed: st.update.last_closed } : {}),
+    stage: 'inputs', inputs_at: nowIso(), inputs_basis: basis,
+    confirmed_basis: alreadyConfirmed ? basis : null,
+    decision: alreadyConfirmed ? (st.update?.decision ?? null) : null,
+    pending_supplement: Boolean(!alreadyConfirmed && st.update?.inputs_basis === basis && st.update?.pending_supplement),
+  };
   atomicWriteJson(paths.statePath, st);
   return {
-    ok: true, stage: 'inputs', paths: buildUpdatePaths(paths), changed: facts.changed, unreadable: facts.unreadable,
+    ok: true, stage: 'inputs', confirmed: alreadyConfirmed, question, paths: buildUpdatePaths(paths), changed: facts.changed, unreadable: facts.unreadable,
     baseline: facts.diff.complete, pending: facts.pending, superseded_hint: facts.superseded_hint, imported: facts.imported,
     review_inputs: labelReview(facts.review_inputs), review_new: labelReview(facts.review_new),
     upstream: paths.source === 'system' ? readReceipt(paths) : null,
-    action: '检查 pending 与 review_inputs；若有新增先导入后跑 story-cli update --action prepare --result <materials|documents>',
+    action: alreadyConfirmed ? '已确认本轮输入：跑 story-cli update --action prepare --result <materials|documents>'
+      : '若有补料请放入 inbox/ 并先 decide -> import -> 重跑 inputs；已齐直接 decide 后跑 update --action prepare --result <materials|documents>',
   };
 }
 
 export function updatePrepare(projectRoot, feature, { result = null } = {}) {
   const paths = resolveProjectPaths(projectRoot, feature);
   let st = ensureInitialized(paths), records = listUpdateRecords(paths.featureRoot);
-  if (st.update?.stage === 'inputs') {
-    const gs = materialGateState(paths, st);
-    if (!gs.confirmed || gs.pendingSupplement || st.pending_question) {
-      throw new UpdateError('输入阶段还没完成补料/范围人答确认：先完成 decide 后再 prepare');
-    }
-  }
   if (!RESULTS.has(result)) throw new UpdateError('prepare 要传 --result materials|documents');
   const active = latestRec(records, null, ACTIVE);
   if (active) {
@@ -544,8 +616,17 @@ export function updatePrepare(projectRoot, feature, { result = null } = {}) {
       comparison_bases: rec.comparison_bases ?? [], ...(gap ? { usage_error: gap } : {}),
     };
   }
-  const facts = gatherFacts(paths, st, records);
+  if (paths.source === 'system' && !fetchedThisRound(paths, st, records)) {
+    throw new UpdateError('系统需求这一轮还没取上游：先调用 adapter fetch 取最新上游到 fetch_batch，再报输入');
+  }
+  const facts = gatherFacts(paths, st, records), basis = computeUpdateInputsBasis(paths, facts);
   if (facts.pending.length) throw new UpdateError(`inbox 里还有未导入的件：${facts.pending.join('、')}`);
+  if (st.update?.stage !== 'inputs' || st.update?.inputs_basis !== basis) {
+    throw new UpdateError('本轮输入尚未报盘或材料/评审输入已变化：先跑 story-cli update --action inputs 与 decide 确认后再 prepare');
+  }
+  if (st.pending_question?.stage === 'update' || st.update?.pending_supplement || st.update?.confirmed_basis !== basis) {
+    throw new UpdateError('输入阶段还没完成补料/范围人答确认：先完成 decide 后再 prepare');
+  }
   const stem = stamp15(); let rid = stem, idx = 1;
   while (fs.existsSync(path.join(updatesDir(paths.featureRoot), rid))) { idx += 1; rid = `${stem}-${idx}`; }
   const rDir = path.join(updatesDir(paths.featureRoot), rid), bDir = path.join(rDir, 'before');
@@ -655,6 +736,17 @@ export function updateClose(projectRoot, feature) {
       noChangeReused = true;
     }
   }
+  const snapRev = rec.review_inputs ?? [], snapKeys = new Set(snapRev.map(revIdKey)), snapById = new Map(snapRev.map(e => [e.path || e.system_item, e]));
+  const curRev = collectReviewInputs(paths);
+  const notCarried = [
+    ...snapRev.filter(e => ['failed', 'missing', 'unreadable'].includes(e.status)).map(e => ({ path: e.path ?? null, system_item: e.system_item ?? null, status: e.status, sha256: null, reason: e.note || `prepare 固定快照时状态为 ${e.status}` })),
+    ...curRev.filter(cur => {
+      if (['failed', 'absent'].includes(cur.status)) return false;
+      if (!snapKeys.has(revIdKey(cur))) return true;
+      const prev = snapById.get(cur.path || cur.system_item);
+      return Boolean(prev?.sha256 && cur.sha256 && prev.sha256 !== cur.sha256);
+    }).map(cur => ({ path: cur.path ?? null, system_item: cur.system_item ?? null, status: cur.status, sha256: cur.sha256 ?? null, reason: 'prepare 快照之后才到或发生变更，留在评审用途区供下次 update 处理' })),
+  ];
   const nowOwned = scanOwned(paths.featureRoot);
   rec.owned_after = Object.fromEntries([...new Set([...Object.keys(before), ...Object.keys(nowOwned)])].sort().map(k => [k, nowOwned[k] ?? null]));
   const { seen, unreadable, mat } = scanCurrentSources(paths);
@@ -668,7 +760,7 @@ export function updateClose(projectRoot, feature) {
     notes: `${paths.featureRel}/AR/story-src/updates/${rid}/update-notes.md`,
     after: { path: `${paths.featureRel}/AR/story-src/updates/${rid}/after`, files: kept, sha256: sha256Hex(canonicalJson(seen)) },
     diff: rec.comparison?.added || rec.comparison?.modified ? { path: `${paths.featureRel}/AR/story-src/updates/${rid}/diff`, sha256: sha256Hex(canonicalJson(rec.comparison)) } : null,
-    units, stale_units: stale,
+    units, stale_units: stale, review_inputs_not_carried: notCarried,
     ...(noChangeReused ? { no_change_reused: true } : {}),
   });
   atomicWriteJson(path.join(rDir, 'record.json'), rec);
@@ -683,7 +775,7 @@ export function updateClose(projectRoot, feature) {
     ok: true, update: rid, status: 'closed', requested_result: rec.requested_result, compared_next_time: kept,
     ...(noChangeReused ? { no_change_reused: true } : {}),
     ...(gap ? { usage_error: gap } : {}), ...(!uRes.ok ? { usage_errors: uRes.errors } : {}),
-    unreadable, units, stale_units: stale,
+    unreadable, units, stale_units: stale, review_inputs_not_carried: notCarried,
     next: nextCard?.next ?? 'status',
   };
 }
@@ -752,7 +844,12 @@ function rulingEvidenceProblems(paths, rec, rid, items) {
     if (it.source?.path && it.source?.sha256) byPath.set(it.source.path, { kind: it.kind, sha: it.source.sha256 });
     if (it.reading?.path && it.reading?.sha256) byPath.set(it.reading.path, { kind: it.kind, sha: it.reading.sha256, origPath: it.source?.path, origSha: it.source?.sha256 });
   }
-  const revSet = new Set((rec?.review_inputs ?? []).filter(e => e.path && ['fetched', 'same', 'local'].includes(e.status)).flatMap(e => [e.path, ...(rid ? [`AR/story-src/updates/${rid}/before/${e.path}`] : [])]));
+  const revMap = new Map();
+  for (const e of (rec?.review_inputs ?? [])) {
+    if (!e.path || !e.sha256 || !['fetched', 'same', 'local'].includes(e.status)) continue;
+    revMap.set(e.path, e.sha256);
+    if (rid) revMap.set(`AR/story-src/updates/${rid}/before/${e.path}`, e.sha256);
+  }
   const probs = [];
   for (const it of items ?? []) {
     if (it?.kind !== 'authoritative_ruling') continue;
@@ -768,7 +865,12 @@ function rulingEvidenceProblems(paths, rec, rid, items) {
       if (!rel || (!abs.startsWith(fr + path.sep)) || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
         probs.push(`${fid} 的 evidence_refs「${s}」不在需求目录或读不到`); continue;
       }
-      if (revSet.has(rel)) { human += 1; continue; }
+      if (revMap.has(rel)) {
+        if (fileSha(abs) !== revMap.get(rel)) {
+          probs.push(`${fid} 的 evidence_refs「${rel}」摘要漂移或与本轮快照不一致`); continue;
+        }
+        human += 1; continue;
+      }
       const row = byPath.get(rel);
       if (row) {
         const have = fileSha(abs);

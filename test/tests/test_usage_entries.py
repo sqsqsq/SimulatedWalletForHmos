@@ -85,10 +85,23 @@ class StoryCommandsRecordUse(unittest.TestCase):
         self.assertEqual({"ext", "fw", "agent", "model", "steps"}, set(node))
         self.assertEqual(1, len(usage(self.root)["requirements"]))
 
+    def _confirm_inputs(self) -> dict:
+        inp = json.loads(self.cli("update", "--action", "inputs", "--json").stdout)
+        self.assertTrue(inp.get("ok"), inp)
+        q = inp.get("question")
+        if q:
+            dec = self.cli("decide", "--id", q["id"], "--basis", q["basis"], "--choice", "confirm_scope", "--reply", "ok")
+            self.assertEqual(0, dec.returncode, dec.stdout + dec.stderr)
+        return inp
+
     def test_an_update_round_runs_from_inputs_begin_to_closing(self) -> None:
         inp = json.loads(self.cli("update", "--action", "inputs", "--json").stdout)
         self.assertTrue(inp["ok"], inp)
         stash = next(iter(self.state().values()))["starts"]["story update"]
+        q = inp.get("question")
+        if q:
+            dec = self.cli("decide", "--id", q["id"], "--basis", q["basis"], "--choice", "confirm_scope", "--reply", "ok")
+            self.assertEqual(0, dec.returncode, dec.stdout + dec.stderr)
         prep = json.loads(self.cli("update", "--action", "prepare", "--result", "materials", "--json").stdout)
         self.assertTrue(prep["ok"], prep)
         rid = prep["update"]
@@ -111,14 +124,15 @@ class StoryCommandsRecordUse(unittest.TestCase):
         self.assertEqual(before, (self.root / "doc" / "usage.json").read_bytes())
 
     def test_a_round_without_begin_counts_but_has_no_time(self) -> None:
-        # 模拟绕过入口且删除运行态起点后直开 update prepare 再收口
+        # 完成 inputs->decide 后模拟 record 缺失 started_at，再收口仅计轮数不编造耗时
+        self._confirm_inputs()
         self.state_path = self.root / "doc" / "features" / ".usage-state.json"
         if self.state_path.exists():
             self.state_path.unlink()
         prep = json.loads(self.cli("update", "--action", "prepare", "--result", "materials", "--json").stdout)
+        self.assertTrue(prep.get("ok"), prep)
         rid = prep["update"]
         self.state_path = self.root / "doc" / "features" / ".usage-state.json"
-        # 手工清除该轮记录起点以验证缺失 begin 仅计轮数不编造耗时
         rec = self.record(rid)
         rec.pop("started_at", None)
         (self.updates / rid / "record.json").write_text(json.dumps(rec), encoding="utf-8")
@@ -128,6 +142,7 @@ class StoryCommandsRecordUse(unittest.TestCase):
         self.assertEqual({"rounds": 1}, self.node()["steps"]["story update"])
 
     def test_restore_and_broken_record_leave_usage_uncompleted(self) -> None:
+        self._confirm_inputs()
         prep = json.loads(self.cli("update", "--action", "prepare", "--result", "materials", "--json").stdout)
         self.assertTrue(prep["ok"], prep)
         restored = json.loads(self.cli("update", "--action", "restore", "--json").stdout)
@@ -135,6 +150,7 @@ class StoryCommandsRecordUse(unittest.TestCase):
         self.assertNotIn("story update", self.node()["steps"])
         record_file = self.root / "doc" / "usage.json"
         record_file.write_text("{ 坏了", encoding="utf-8")
+        self._confirm_inputs()
         out = json.loads(self.cli("update", "--action", "prepare", "--result", "materials", "--json").stdout)
         self.assertTrue(out.get("ok"), out)
         self.assertTrue(out.get("update"))

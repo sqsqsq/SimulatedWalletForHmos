@@ -268,9 +268,9 @@ class Completion(UsageCase):
             self.call("refresh")
         self.assertNotIn("spec", self.steps())
         self.at_time("finalize", "spec", T0 + timedelta(seconds=1800, milliseconds=100))
-        self.assertEqual({"spent": 1799}, self.steps()["spec"])
+        self.assertEqual({"spent": 1499}, self.steps()["spec"])
         self.at_time("finalize", "spec", T0 + timedelta(seconds=2500))
-        self.assertEqual({"spent": 1799}, self.steps()["spec"])
+        self.assertEqual({"spent": 1499}, self.steps()["spec"])
         self.assertFalse(self.state_file.exists())
 
         self.at_time("begin", "plan", T0 + timedelta(milliseconds=700))
@@ -283,7 +283,7 @@ class Completion(UsageCase):
         self.close_phase("coding", T0 + timedelta(seconds=5))
         fin_round = self.at_time("finalize", "coding", T0 + timedelta(seconds=9, milliseconds=700))
         self.assertTrue(fin_round["ok"], fin_round)
-        self.assertEqual({"spent": 10}, self.steps()["coding"])
+        self.assertEqual({"spent": 5}, self.steps()["coding"])
 
         folder = self.fr() / "AR" / "story-src" / "updates" / "u1"
         folder.mkdir(parents=True)
@@ -300,7 +300,7 @@ class Completion(UsageCase):
         self.assertFalse(out["ok"])
         self.close_phase("plan", T0 + timedelta(seconds=25))
         self.at_time("finalize", "plan", T0 + timedelta(seconds=30))
-        self.assertEqual({"spent": 30}, self.steps()["plan"])
+        self.assertEqual({"spent": 25}, self.steps()["plan"])
 
         self.at_time("begin", "spec", T0)
         self.close_phase("spec", T0 + timedelta(seconds=2143))
@@ -308,7 +308,7 @@ class Completion(UsageCase):
         self.at_time("begin", "spec", T0 + timedelta(seconds=2200))
         self.close_phase("spec", T0 + timedelta(seconds=5046))
         self.at_time("finalize", "spec", T0 + timedelta(seconds=5100))
-        self.assertEqual({"spent": 5100}, self.steps()["spec"])
+        self.assertEqual({"spent": 5046}, self.steps()["spec"])
 
     def test_a_missing_begin_is_a_gap_and_nothing_fills_it(self) -> None:
         for late in (True, False):
@@ -347,11 +347,11 @@ class Completion(UsageCase):
         self.at_time("begin", "review", T0 + timedelta(seconds=100))
         self.close_phase("review", T0 + timedelta(seconds=150))
         self.at_time("finalize", "review", T0 + timedelta(seconds=160))
-        self.assertEqual({"spent": 60}, self.steps()["review"])
+        self.assertEqual({"spent": 50}, self.steps()["review"])
         self.state_file.unlink(missing_ok=True)
         self.close_phase("review", T0 + timedelta(seconds=400))
         self.at_time("finalize", "review", T0 + timedelta(seconds=410))
-        self.assertEqual({"spent": 60}, self.steps()["review"])
+        self.assertEqual({"spent": 50}, self.steps()["review"])
 
     def test_an_update_close_settles_only_the_phases_this_round_began(self) -> None:
         self.at_time("begin", "spec", T0)
@@ -363,13 +363,13 @@ class Completion(UsageCase):
         self.close_phase("spec", T0 + timedelta(seconds=250))
         out = self.at_time("close", None, T0 + timedelta(seconds=260))
         self.assertTrue(out["ok"], out)
-        self.assertEqual({"spent": 160}, self.steps()["spec"])
+        self.assertEqual({"spent": 100}, self.steps()["spec"])
         self.assertNotIn("plan", self.steps())
         self.assertNotIn("ut", self.steps())
         self.assertIn("ut", self.state()[self.key()]["starts"])
         self.at_time("close", None, T0 + timedelta(seconds=300))
         self.at_time("finalize", "spec", T0 + timedelta(seconds=310))
-        self.assertEqual({"spent": 160}, self.steps()["spec"])
+        self.assertEqual({"spent": 100}, self.steps()["spec"])
 
     def test_story_runs_from_its_begin_to_each_successful_registration(self) -> None:
         (self.fr() / "inbox").mkdir()
@@ -508,7 +508,7 @@ class TheExtensionClosesTheStep(UsageCase):
         self.assertIsInstance(self.steps()["ut"]["spent"], int)
 
     def test_failures_converge_by_retrying_the_finalize(self) -> None:
-        for fail_on, want in (("usage.json", 40), (".usage-state.json", 90)):
+        for fail_on, want in (("usage.json", 30), (".usage-state.json", 30)):
             with self.subTest(fail_on=fail_on):
                 feature = f"R{len(fail_on)}"
                 self.at_time("begin", "spec", T0, feature=feature)
@@ -532,7 +532,7 @@ class VersionsAndIdentity(UsageCase):
         self.at_time("begin", "spec", T0)
         self.close_phase("spec", T0 + timedelta(seconds=5))
         self.assertFalse(self._call_with_usage_fail("usage.json", "finalize", "spec", T0 + timedelta(seconds=9))["ok"])
-        self.assertEqual({"spec": {"spent": 9}}, self.state()[self.key()]["pending"])
+        self.assertEqual({"spec": {"spent": 5}}, self.state()[self.key()]["pending"])
 
     def test_versions_follow_the_last_activity(self) -> None:
         self.call("begin", "story")

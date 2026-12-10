@@ -27,14 +27,9 @@
    node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs update --feature <编号> --action inputs
    ```
 
-   它只报告、不建任何东西：哪些上游来源与交付件跟上次已处理的版本不一样、读不到的、来源收件箱里还没导入的件
-   （`pending`）、上次以来新导入的来源版本（`imported`）、最近一次取材的回执（`upstream`：逐份 `fetched` / `same` / `absent` / `failed`）。
-3. **材料关卡停一次**：按 `rules/init_analysis.md` S2a 盘点手上的料（不取的理由只能是范围不依赖它），
-   缺口写进 `.material-gaps.json`，跑 `status` 取问法；向人报告上游哪几份变了、没变、取不到，本地已有什么，
-   一句缺口判断，`ask.block` 原样摆出，问**这一次要不要补料**，停下等他。
-4. 他放料进 `inbox/` 或答「不补」→ `decide --gate material_scope --ask <ask_id> --reply "<原话>"` → 有新件先导入 →
-   `round` 登记到本轮（它不开新轮）。放在同一位置的改版自动成为同一来源的新版本；换了位置或名字的件是新来源，
-   它是不是取代了某个已有来源由你读了判（`inputs` 的 `superseded_hint` 会列出同类的已有来源），在影响分析里写明。
+   它只报告当前变化并签发本轮更新输入确认问题（`question` 与 `basis` 写入 `AR/story-src/state.json`，与 S2 初始门和 S5 交付门互不混淆）：哪些上游来源与交付件跟上次已处理的版本不一样、读不到的、来源收件箱里还没导入的件（`pending`）、上次以来新导入的来源版本（`imported`）、最近一次取材的回执（`upstream` 与 `review_inputs`：逐份 `fetched` / `same` / `absent` / `failed`）。
+3. **本轮更新材料确认停一次**：向人报告上游哪几份变了、没变、取不到，本地已有什么，以及评审输入原件状态，把 `inputs` 签发的 `question` 原样摆出，问**这一次要不要补料**，停下等他。
+4. 他放料进 `inbox/` 或答「不补」→ 将包含 `{id, basis, choice, reply}` 的 JSON 传给 `story-cli decide --feature <编号> --input <json>` → 有新件先 `story-cli import --feature <编号>` 导入再重跑一次 `update --action inputs` 并以新 `basis` 完成 `decide`。放在同一位置的改版自动成为同一来源的新版本；换了位置或名字的件是新来源，它是不是取代了某个已有来源由你读了判（`inputs` 的 `superseded_hint` 会列出同类的已有来源），在影响分析里写明。
 5. **比较并开这一轮**：`update --action prepare --result <materials|documents>`。`--result` 照人这次的请求记本轮终点：
    只取材与澄清、没有已有人读件受影响的是 `materials`；其余是 `documents`，已有 Story 受影响一律 `documents`。
    续做中的一轮可以从 `materials` 改记成 `documents`，反过来不行——终点不为收口降级。收件箱里还有没导入的件时它会拒绝并列出文件。
@@ -134,8 +129,7 @@
 人的决定限定到具体事项与这一次的输入。来源变化使旧的人签不再适用时明说；
 **不因为沿用同一个事项就沿用他的旧表态**。仍未决的事项继续约束相关内容，但不挡住那些独立且已经明确的修改。
 
-**先问后记；主动意见另有入口。** 确需提问时，先把本组问法写成文件，跑 `status --questions-file <文件>` 生成一次集中 `ask`，人回话后跑
-`story-cli decide --feature <编号> --id <ask_id> --basis <basis> --choice <choice> --reply "<他的原话>"`。
+**先问后记；主动意见另有入口。** 需要经正式关卡人答时，读取 `story-cli status --feature <编号> --json` / `update --action inputs` 返回的当前 `pending_question`（`id` 与 `basis`），人回话后将 `{id, basis, choice, reply}` 写入文件并执行 `story-cli decide --feature <编号> --input <json>`。
 已在 Story 改稿、会话或附件中**主动给过的意见**直接保留为回流原件，按性质处理，不倒填成一次 ask；已有明确授权的局部改动直接改，不为了留痕再问一遍。
 它记的是**原话**：`update-notes.md` 里写「已确认」不算人签，那是你的转述；**不另造「人工已批准 = true」这种自证字段**。
 问题与选项由已落盘的问法给出，记录时不重填；人的权限按实际来源核，改版文档不是决定人。
@@ -195,7 +189,7 @@
 
 原材料与生产真源分开改。附录、编号这些确定性投影仍由既有脚本产生，**不手改派生区去迎合检查**。
 story 侧的改动：直接修改 `AR/story.md` 并跑 `story-cli project` → `story-cli check`、`story-cli review --prepare` → `story-cli publish --register` 重新登记。若复核报告仅点名 `enhance_figures` 待增强（`figure_pending`），仅按 `reference/svg.md` 完成点名图 SVG 与隔离单图审，不必重审全文即可登记与 `close`。
-派审期间不动被审的材料；没有可用的独立读者时，按独立审查规则以 `--reader unavailable` 处理（已有前报而稿已变更或旧报告需重派时进入 `rereview_pending`，阻断登记与收口；首次无前报才写未审披露），不向人索取免审授权。新料 `round` 登记进当前轮，不开新轮。
+派审期间不动被审的材料；没有可用的独立读者时，按独立审查规则以 `--reader unavailable` 处理（已有前报而稿已变更或旧报告需重派时进入 `rereview_pending`，阻断登记与收口；首次无前报才写未审披露），不向人索取免审授权。新料经 `import` 导入，不开新轮。
 
 ### 7 按关系核对，再说能不能继续
 

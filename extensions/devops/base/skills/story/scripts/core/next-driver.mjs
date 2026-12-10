@@ -220,6 +220,22 @@ function deriveStageState(paths, state, opts = {}) {
   if (mat.error) return { stage: 'S2', outcome: 'blocked', next: 'import', evidence, reason: `materials.json 解析失败：${mat.error}` };
   if (mat.exists && mat.data && mat.data.schema !== 1) return { stage: 'S2', outcome: 'blocked', next: 'import', evidence, reason: 'AR/story-src/materials.json 为旧版格式，本版不再支持；请在旧版收口或清理旧材料索引后重新 import' };
   if (state?.update?.open) return { stage: 'update', outcome: 'action', next: 'update --close', evidence };
+  if (state?.update?.stage === 'inputs') {
+    const pqU = state.pending_question;
+    if (pqU?.id && pqU?.stage === 'update') {
+      return {
+        stage: 'update', outcome: 'wait', kind: 'human_question', question: pqU.id, basis: pqU.basis,
+        ...(Array.isArray(pqU.options) ? { options: pqU.options } : {}), next: 'decide', evidence,
+      };
+    }
+    if (state.update.pending_supplement) {
+      return { stage: 'update', outcome: 'wait', next: 'import', evidence, reason: 'update 阶段等待补充材料放入 inbox/ 并执行 import（随后重跑 update --action inputs）' };
+    }
+    if (state.update.confirmed_basis && state.update.confirmed_basis === state.update.inputs_basis) {
+      return { stage: 'update', outcome: 'action', next: 'update --prepare', evidence };
+    }
+    return { stage: 'update', outcome: 'action', next: 'update --inputs', evidence };
+  }
   if (!state) return { stage: 'S1', outcome: 'action', next: 'next', evidence };
   const gs = materialGateState(paths, state, mat.data);
   if (!gs.hasMat) return { stage: 'S1', outcome: 'action', next: (paths.source === 'system' && !fetched.exists) ? 'fetch' : 'import', evidence };
@@ -386,6 +402,16 @@ function buildTaskCard(paths, s) {
       [paths.source === 'system' ? '确认交付去向后运行 `publish --archive`（逐件写回并读回），或按需 `publish --restore`。' : '本地需求确认只读交付门 `check --deliver` 后停在业务交付终点或进入获授权施工。'],
       '未获远端覆盖授权时停在确认问句；已有局部成功件重试沿同一 archive id 补足。',
       nextCmd);
+  }
+  if (s.stage === 'update') {
+    const nxt = s.next === 'decide' ? `${cli} decide --feature ${id} --input <answer.json>`
+      : s.next === 'import' ? `${cli} import --feature ${id}`
+        : s.next === 'update --prepare' ? `${cli} update --feature ${id} --action prepare --result <materials|documents>`
+          : s.next === 'update --close' ? `${cli} update --feature ${id} --action close`
+            : `${cli} update --feature ${id} --action inputs`;
+    return renderCard(`update，按阶段状态推进 ${id} 的更新接续（${s.next}）。`,
+      [paths.stateRel, ...s.evidence.slice(0, 3)],
+      ['按 update/SKILL 说明完成取值、人答、合并或收口。'], '未完结轮次不跨开新轮；S2/S5 原门不与本轮输入门混用。', nxt);
   }
   if (s.stage === 'S6') {
     return renderCard(`S6，按授权为 ${id} 活动 CU 制备短请求、阶段义务卡并推进原生六阶段闭环。`,

@@ -69,10 +69,12 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
   if (!id || !basis || !reply) throw new GateError('decide 必须提供非空 id、basis 与逐字 reply');
   const { optionKeys, options } = loadContractRules(), st = loadStateSafe(projectRoot, feature, featureDir);
   st.answers = Array.isArray(st.answers) ? st.answers : [];
-  const curBasis = id.startsWith('materials') ? computeMaterialBasis(featureDir) : st.pending_question?.basis;
+  const curBasis = id.startsWith('materials') ? computeMaterialBasis(featureDir)
+    : id.startsWith('update-materials') ? (st.update?.inputs_basis ?? st.pending_question?.basis)
+      : st.pending_question?.basis;
   const dup = st.answers.find(a => a.id === id && a.basis === basis && a.choice === choice && a.reply === reply);
   if (dup && (!id.startsWith('materials') || (curBasis && basis === curBasis))) {
-    return { ok: true, idempotent: true, answer: dup, gate: st.gate ?? null, ...(id === 'delivery-target' ? { delivery: st.delivery ?? null } : {}) };
+    return { ok: true, idempotent: true, answer: dup, gate: st.gate ?? null, ...(st.update ? { update: st.update } : {}), ...(id === 'delivery-target' ? { delivery: st.delivery ?? null } : {}) };
   }
   if (!curBasis || basis !== curBasis) throw new GateError(`问答基线不匹配（传入 ${basis}，当前 ${curBasis ?? '无'}）`);
   const pq = st.pending_question;
@@ -84,10 +86,20 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
   st.answers.push(record);
   const optObj = options.find(o => o.key === choice);
   if (id.startsWith('materials')) st.gate = optObj?.request ? { id, basis, decision: choice, pending_supplement: true } : { id, basis, decision: choice };
+  if (pq.stage === 'update' || id.startsWith('update-materials')) {
+    st.update = {
+      ...(st.update ?? {}),
+      stage: 'inputs',
+      inputs_basis: st.update?.inputs_basis ?? basis,
+      confirmed_basis: optObj?.request ? null : basis,
+      decision: choice,
+      pending_supplement: Boolean(optObj?.request),
+    };
+  }
   if (id === 'delivery-target') st.delivery = { target: choice, decision: choice, decided_at: nowIso() };
   delete st.pending_question;
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
-  return { ok: true, idempotent: false, answer: record, gate: st.gate ?? null, ...(id === 'delivery-target' ? { delivery: st.delivery ?? null } : {}) };
+  return { ok: true, idempotent: false, answer: record, gate: st.gate ?? null, ...(st.update ? { update: st.update } : {}), ...(id === 'delivery-target' ? { delivery: st.delivery ?? null } : {}) };
 }
 
 export function prepareDeliveryGate(projectRoot, feature, { explicitDir = null } = {}) {

@@ -129,7 +129,7 @@ SR 关联清单 / 三源都没给 → 取部件全量）」**
 重生成时，材料没变的那几块初筛判断原样沿用，只重判变了的与新增的。
 现行版永远只有这一份，轮次历史查契约——编号累积（init-1、init-2…）会说不清哪份是现行版。
 
-## 2. AR/story-src/story-flow.json — 流程契约
+## 2. AR/story-src/state.json — 流程状态
 
 记录每一步的输入、输出与交互：**材料确认了没有**、设计问答里人答了什么原话，
 事后可查。范围与业务决定由蓝图承载，契约不再维护第二份决定账。
@@ -157,9 +157,9 @@ SR 关联清单 / 三源都没给 → 取部件全量）」**
 
 | 侧车 | 谁写 | 何时被消费 |
 |---|---|---|
-| `AR/story-src/.material-gaps.json` | 你（第 ⑤ 节 2 的缺口） | `status` 据它出材料问法；`decide --gate material_scope` 记完销毁 |
-| `AR/story-src/.positioning.json` | 你（第 ③ 节的机器面副本） | `round` |
-| `AR/story-src/.ask.json` | 脚本（`status` 生成的问法） | `decide` 核对 `--ask`；设计问答答完后由脚本撤下 |
+| `AR/story-src/.material-gaps.json` | 你（第 ⑤ 节 2 的缺口） | `status` / `next` 据它出材料问法；`decide --input <json>` 记完清除待答问题 |
+| `AR/story-src/.positioning.json` | 你（第 ③ 节的机器面副本） | `import --scope` |
+| `AR/story-src/state.json`（`pending_question`） | 脚本（`next` 生成的问法） | `decide` 核对传入 `id` / `basis` 后清理待答问题 |
 
 ```json
 // .material-gaps.json —— 还缺什么与一句缺口判断；不缺时 missing 给空数组
@@ -179,7 +179,7 @@ SR 关联清单 / 三源都没给 → 取部件全量）」**
 ### 记录纪律
 
 - **`--reply` 写人的原话**，不写你的转述——它是契约的审计价值所在；
-- **签的只能是问过的**：`--ask` 必须是 `status` 当前给出的问法编号，选项集随它一起进契约；
+- **签的只能是问过的**：传入 `--input <json>` 里的 `id` 与 `basis` 必须是 `status` / `next` 当前给出的待答问题编号与基线，选项集随它一起进契约；
   设计问答的问题与选项从已落盘的问法取，记录时不重填；
 - **材料确认只认明确选择**：编号或整句标签；片段命中、模型替人挑一项都不算人的选择；
 - **`decide` 的退出码回答「能不能按这个选择往下走」**：`0` 能；`2` 不能——选择已记录，
