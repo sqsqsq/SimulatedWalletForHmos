@@ -207,9 +207,9 @@
     "regenerate": ["AR/story-src/materials.json"],
     "protected": ["inbox/**", "RR/**", "SR/**", "AR/design.md", "AR/story-src/upstream.md", "AR/story-src/answers/**",
       "assets/**", "blueprint/**",
-      "AR/story-src/meetings/**", "AR/story-src/review/**", "AR/story-src/updates/**",
+      "AR/story-src/meetings/**", "AR/story-src/review/**", "AR/story-src/reviews/**", "AR/story-src/updates/**",
       ".backups/**"],
-    "field_owned": ["AR/story-src/story-flow.json"]
+    "field_owned": ["AR/story-src/state.json"]
   },
   "local_reading_entry": "切换视图.cmd",
   "system_archive_entry": "adapters/scripts/story.js",

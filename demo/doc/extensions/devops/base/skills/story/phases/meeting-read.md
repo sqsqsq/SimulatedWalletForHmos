@@ -1,6 +1,6 @@
 # 会议材料 · 读会作业书
 
-> 读者：读会的主 agent。时机：`status` 的 next 是 `read_meeting` 或 `refresh_meeting` 时读这一页。导入已经把每一版会议材料
+> 读者：读会的主 agent。时机：导入会议材料（`AR/story-src/meetings/<主名>/<版本>/` 已落盘 `original.docx` 与 `raw.md`）后开始读会时读这一页。导入已经把每一版会议材料
 > 留在 `AR/story-src/meetings/<主名>/<版本>/`：`original.docx` 是原件，`raw.md` 是转换出来的文本。
 > **内容由你理解**——谁在发言、哪一段是议题、哪句话是结论，脚本不替你划。
 > 你产出两样：纠偏差异与会议判断；随后写出当前的会议结果。
@@ -34,14 +34,14 @@
 - `original` 与那一行逐字相同，`corrected` 里不能有换行，非空行不能改成空行；
 - 没有要改的写 `[]`。
 
-写完用下面的命令出阅读件 `evidence.md`：
+写完用下面的命令校验并生成阅读件 `evidence.md`（按差异保留没改的行并附对应依据）：
 
 ```
-python <ext>/devops/base/skills/story/scripts/core/story_flow.py meeting-refresh --feature <AR> --meeting <主名>@<sha8>
+node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR> --meeting-corrections --json
 ```
 
 它按差异生成 `evidence.md`：行号与 `raw.md` 一一对应，没改的行逐字保留。行号错、原文对不上、
-重复行、缺依据会一次全部报出来，改 `corrections.json` 再跑。
+重复行、缺依据会一次全部报出来且保留原 `evidence.md` 不被覆写；改好 `corrections.json` 后重跑。可用只读 `story-cli status --feature <AR> --json` 核阶段状态。
 
 ## 三、会议判断：`AR/story-src/meeting-notes.json`
 
@@ -93,22 +93,17 @@ python <ext>/devops/base/skills/story/scripts/core/story_flow.py meeting-refresh
 
 ## 五、当前会议结果：`AR/story-src/doc-refresh.md`
 
-会议判断写完后，`status` 会让你把当前结果写出来——**它由你写，不是脚本拼的**，
+会议判断写完后，按话题整理当前会议结果（`AR/story-src/doc-refresh.md`）——**它由你写，不是脚本拼的**，
 因为「这件事最后怎么算」要读原话才说得清。它是下游唯一的会议结果：
 需求分析第 ⑥ 节、设计、成文与审查都读它。
-
-- 开头抄一行 `status` 给你的输入绑定：`<!-- meeting-basis:<摘要> -->`。
-  它声明这份结果照的是哪一版判断；判断之后变了，`status` 会让你按新输入
-  重新核一遍整份结果，再换上新的摘要；
 - 每个话题一个 `### <版本>/<话题 id> <标题>`，**一个都不能少**：本需求实际采纳了什么、
   影响到哪（蓝图已建立时写受影响设计对象的原生地址，以及 Story 与验收里写着它的位置）、还有什么没定、归谁定；
   不属于本单或已被后续决定替代的，也写一句去向；
-- 要给原话就写 `AR/story-src/meetings/<主名>/<版本>/raw.md:L起-L止`，脚本核它指得到真实的行；
+- 要给原话就写 `AR/story-src/meetings/<主名>/<版本>/raw.md:L起-L止`；经过纠偏的行以已登记有效的 `evidence.md` 同行号文本与 `materials.json` 中的 `adopted_corrections` 依据为准；
 - 同一件事跨几场会时在一处讲全，别处回指，不复制多份当前结论；
 - **暂缓就是未决**：还没定的写成未决与边界，不写任何一种实现，也不写成本期不做。
 
-脚本只核四件事：文件在不在、声明的输入是不是当前这版、每个话题有没有去向、引用指不指得到。
-写得对不对由独立审查判——它会拿 `raw.md` 与 `corrections.json` 对着读。
+`story-cli status` 严格只读不写盘；`import --meeting-corrections` 在全部纠偏合法时原子写出 `evidence.md` 并把已采纳的行号与依据写入 `materials.json`。独立审查对照 `raw.md`、`evidence.md` 及已采纳依据核读，不受未采纳的 `corrections.json` 编辑草稿影响。
 
 ## 六、之后再来会议
 

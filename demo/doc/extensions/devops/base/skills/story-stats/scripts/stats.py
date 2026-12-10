@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,9 +24,83 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-CORE = Path(__file__).resolve().parents[2] / "story" / "scripts" / "core"
-sys.path.insert(0, str(CORE))
-import usage  # noqa: E402  只用它的合同与解析，不调采集或写入
+CONTRACT_FILE = Path(__file__).resolve().parents[2] / "story" / "contracts" / "usage.json"
+CONTRACT = json.loads(CONTRACT_FILE.read_text(encoding="utf-8"))
+SCHEMA, STEPS, UPDATE = CONTRACT["schema"], CONTRACT["steps"], "story update"
+NODE_FIELDS = ("ext", "fw", "agent", "model", "steps")
+KEY_RE = re.compile(r"(.+)-(\d{8}T\d{6}\.\d{3}Z)")
+OLD_CONTRACT = ("旧合同的使用记录（编号直作键，或含 name/version/features、start/verdict/completed/last_result）："
+                "本版不支持，也不自动转换——旧版进行中的需求在旧版收口，或从 init 重起；原文件不改写")
+
+
+class UsageError(Exception):
+    """usage 读取或格式校验失败（stats 保持工程零写入）。"""
+
+
+def _shape_problems(reqs: dict) -> tuple[bool, list[str]]:
+    old, bad = False, []
+    is_text = lambda v: v is None or isinstance(v, str)  # noqa: E731
+    is_count = lambda v, low: isinstance(v, int) and not isinstance(v, bool) and v >= low  # noqa: E731
+    for key, node in reqs.items():
+        if not isinstance(node, dict):
+            bad.append(f"{key} 不是对象")
+            continue
+        steps = node.get("steps")
+        rows = steps.values() if isinstance(steps, dict) else []
+        if not KEY_RE.fullmatch(key) or {"name", "version", "features"} & set(node) \
+                or any(isinstance(r, dict) and {"start", "verdict", "completed", "last_result"} & set(r) for r in rows):
+            old = True
+            continue
+        bad += [f"{key} 缺 {f}" for f in NODE_FIELDS if f not in node]
+        bad += [f"{key} 有合同外的字段 {f}" for f in node if f not in NODE_FIELDS]
+        bad += [f"{key}.{f} 应为文字或 null" for f in ("ext", "fw", "agent", "model") if f in node and not is_text(node[f])]
+        if not isinstance(steps, dict):
+            bad.append(f"{key}.steps 不是对象")
+            continue
+        for step, row in steps.items():
+            where = f"{key}.steps.{step}"
+            allowed = {"spent", "rounds"} if step == UPDATE else {"spent"}
+            if step not in STEPS:
+                bad.append(f"{key}.steps 有合同外的步骤 {step}")
+            elif not isinstance(row, dict) or set(row) - allowed:
+                bad.append(f"{where} 只能有 {' / '.join(sorted(allowed))}")
+            elif "spent" in row and not is_count(row["spent"], 0):
+                bad.append(f"{where}.spent 应为非负整数秒")
+            elif "rounds" in row and not is_count(row["rounds"], 1):
+                bad.append(f"{where}.rounds 应为正整数")
+    return old, bad
+
+
+def _parse_usage(raw: bytes, name: str) -> dict:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise UsageError(f"{name} 不是 UTF-8 文本（{exc}）") from exc
+    if re.search(r"^(<<<<<<<|=======|>>>>>>>)", text, re.M):
+        raise UsageError(f"{name} 里有合并冲突标记：按 Git 正常解决冲突后重跑，同一需求的 spent 不自动相加")
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise UsageError(f"{name} 不是合法 JSON（{exc}）：修好后重跑，不会把它重置成空表") from exc
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA or not isinstance(data.get("requirements"), dict):
+        raise UsageError(f"{name} 不是 schema {SCHEMA} 的使用记录：不支持的格式不改写")
+    old, bad = _shape_problems(data["requirements"])
+    if old:
+        raise UsageError(f"{name} 是{OLD_CONTRACT}")
+    if bad:
+        raise UsageError(f"{name} 的节点不合合同（{'；'.join(bad[:5])}{' 等' if len(bad) > 5 else ''}）："
+                         f"字段合同见 {CONTRACT_FILE.as_posix()}，修好后重跑，原文件不改写")
+    return data
+
+
+def _snapshot_usage(record: Path) -> tuple[bytes, dict]:
+    if not record.exists():
+        return b"", {"schema": SCHEMA, "requirements": {}}
+    try:
+        raw = record.read_bytes()
+    except OSError as exc:
+        raise UsageError(f"{record.name} 读不出（{exc}）") from exc
+    return raw, _parse_usage(raw, record.name)
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "report.md"
 
@@ -60,8 +135,8 @@ class History:
             except StatsError as exc:
                 raise StatsError(f"{where}查不了：{exc}") from exc
             try:
-                self.nodes[sha] = usage.parse(blob, where)["requirements"] if blob is not None else {}
-            except usage.UsageError as exc:
+                self.nodes[sha] = _parse_usage(blob, where)["requirements"] if blob is not None else {}
+            except UsageError as exc:
                 raise StatsError(f"{exc}——这一版读不出，它之后那笔提交改了哪些需求就算不出；"
                                  "本次不出统计，按提交号核对那一版的记录") from exc
         return self.nodes[sha]
@@ -97,8 +172,8 @@ def groups(rows: list[dict], *fields: str) -> list[dict]:
 
 
 def collect(root: Path) -> dict:
-    record = usage.CONTRACT["record"]
-    raw, data = usage.snapshot(root / Path(*record.split("/")))      # 摘要与所有数字出自同一份字节
+    record = CONTRACT["record"]
+    raw, data = _snapshot_usage(root / Path(*record.split("/")))      # 摘要与所有数字出自同一份字节
     git(root, "rev-parse", "--git-dir")
     head = (git(root, "rev-parse", "--verify", "-q", "HEAD", ok=True) or "").strip() or None
     tracked = head is not None and git(root, "cat-file", "-e", f"{head}:./{record}", ok=True) is not None
@@ -106,7 +181,7 @@ def collect(root: Path) -> dict:
     commits = history.touched(head) if head else []
     rows, devs, shas = [], {}, set()
     for key, node in sorted(data["requirements"].items()):
-        number, stamp = usage.KEY.fullmatch(key).groups()
+        number, stamp = KEY_RE.fullmatch(key).groups()
         mine = []
         for c in (c for c in commits if key in c["keys"]):
             added, deleted = history.numstat(c["sha"])
@@ -122,11 +197,11 @@ def collect(root: Path) -> dict:
                      "commits": mine, "added": sum(c["added"] for c in mine), "deleted": sum(c["deleted"] for c in mine),
                      "gaps": gaps})
     steps = {}
-    for step in usage.STEPS:
+    for step in STEPS:
         done = [r["steps"][step] for r in rows if step in r["steps"]]
         timed = [x["spent"] for x in done if "spent" in x]
         steps[step] = {"completed": len(done), "timed": len(timed), "spent_total": sum(timed),
-                       **({"rounds_total": sum(x.get("rounds", 0) for x in done)} if step == usage.UPDATE else {})}
+                       **({"rounds_total": sum(x.get("rounds", 0) for x in done)} if step == UPDATE else {})}
     return {"project": root.name, "collected_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "head": head, "record": record, "record_tracked": tracked, "usage_sha256": hashlib.sha256(raw).hexdigest(),
             "requirements": rows,
@@ -160,7 +235,7 @@ def main() -> int:
     except OSError as exc:
         print(json.dumps({"ok": False, "error": f"统计事实写不进去（{exc}）：修好目录权限后重跑"}, ensure_ascii=False))
         return 1
-    except (StatsError, usage.UsageError) as exc:
+    except (StatsError, UsageError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 1
     print(json.dumps({"ok": True, **out}, ensure_ascii=False))

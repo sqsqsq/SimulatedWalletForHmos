@@ -8,7 +8,7 @@
  */
 import * as path from 'node:path';
 import { featureRoot } from './paths.mjs';
-import { ensureMermaid } from '../../skills/story/scripts/core/story/figure-view.mjs';
+import { ensureMermaid } from '../../skills/story/scripts/core/figures.mjs';
 
 export default async function storyView(ctx) {
   if (!ctx?.feature || !ctx?.projectRoot) return { ok: true };

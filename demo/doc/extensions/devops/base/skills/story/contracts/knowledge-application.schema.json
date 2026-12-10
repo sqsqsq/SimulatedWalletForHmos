@@ -77,6 +77,37 @@
       "items": {"type": "object", "required": ["pattern_ref", "role"],
                 "properties": {"pattern_ref": {"$ref": "#/$defs/text"}, "role": {"$ref": "#/$defs/text"}}}
     },
-    "knowledgeRefs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}}
+    "knowledgeRefs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+    "operationOutcomeItem": {
+      "type": "object",
+      "required": ["kind", "applicability"],
+      "properties": {
+        "kind": {"enum": ["success", "rejected", "partial_side_effect", "unknown_timeout"]},
+        "applicability": {"enum": ["applies", "not_applicable"]},
+        "rationale": {"$ref": "#/$defs/text"},
+        "visible_result": {"$ref": "#/$defs/text"},
+        "allowed_actions": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "forbidden_actions": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "recovery_owner": {"$ref": "#/$defs/text"},
+        "authority_source": {"$ref": "#/$defs/text"}
+      },
+      "allOf": [
+        {"if": {"properties": {"applicability": {"enum": ["applies"]}}},
+         "then": {"required": ["visible_result", "allowed_actions", "forbidden_actions", "recovery_owner", "authority_source"]}}
+      ]
+    },
+    "operationOutcomes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["operation_id", "source_refs", "authority_ref", "outcomes"],
+        "properties": {
+          "operation_id": {"$ref": "#/$defs/text"},
+          "source_refs": {"$ref": "#/$defs/refs", "minItems": 1},
+          "authority_ref": {"$ref": "#/$defs/text"},
+          "outcomes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/operationOutcomeItem"}}
+        }
+      }
+    }
   }
 }

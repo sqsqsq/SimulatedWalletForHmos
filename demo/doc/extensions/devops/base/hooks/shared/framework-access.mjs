@@ -29,7 +29,7 @@ import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { markdownLinks } from '../../skills/story/scripts/core/story/markdown-links.mjs';
+import { markdownLinks } from '../../skills/story/scripts/core/story-check.mjs';
 import { parseYaml } from './yaml.mjs';
 
 const loaded = new Map();
@@ -132,7 +132,7 @@ function storyGaps(blueprint, issues) {
   }
   const q = blueprint?.review_summary?.questioning;
   if (q?.status !== 'complete') {
-    gaps.push('尚未完成原生蓝图独立质询（review_summary.questioning.status 不是 complete）：按 phases/design.md 派发独立质询并登记回复后再成文');
+    gaps.push('尚未完成原生蓝图独立质询（review_summary.questioning.status 不是 complete）：按蓝图独立质询入口派发独立质询并登记回复后再成文');
   }
   for (const it of (Array.isArray(q?.items) ? q.items : []).filter(x => x?.disposition === 'blocker')) {
     gaps.push(`蓝图独立质询存在未清零 blocker（${it.question_id ?? it.scope_ref ?? '未编号'}）：${String(it.answer ?? it.question ?? '存在未清零阻断项').split(/\r?\n/)[0]}`);
@@ -331,7 +331,7 @@ function readQuestioningCandidate(projectRoot, blueprintId, declared) {
  * 不判接受与否，也不说处理了没有。
  * `questioningCandidate` 给了时按这一份质询候选绑定首次反馈：读候选只此一处，候选与任务/回复不齐或身份不符即不具备资格。
  */
-function checkFeedback(projectRoot, blueprintId, doc, questioningCandidate = null) {
+export function checkFeedback(projectRoot, blueprintId, doc, questioningCandidate = null) {
   const native = loadNative(projectRoot);
   const candidate = questioningCandidate ? readQuestioningCandidate(projectRoot, blueprintId, questioningCandidate) : { problems: [], info: null };
   if (candidate.problems.length) {
@@ -368,7 +368,7 @@ function checkFeedback(projectRoot, blueprintId, doc, questioningCandidate = nul
  * 当前蓝图里与某份反馈精确相关的决定：来源 `provenance.source_ref` 恰好是「反馈文件的工程相对路径#feedback_id」的那些，
  * 带原生 status 与当前 revision。只是观察：有相关决定不等于反馈被接受，是否接受看负责方的实际回复与当前设计。
  */
-function feedbackRelated(projectRoot, blueprintId, ref, ids) {
+export function feedbackRelated(projectRoot, blueprintId, ref, ids) {
   const read = readBlueprint(projectRoot, blueprintId, 'draft');
   if (read.status !== 'ok') return { status: read.status, issues: read.issues ?? [], related: {} };
   const related = Object.fromEntries(ids.map(id => [id, (read.blueprint.decisions_and_gaps?.decisions ?? [])
@@ -462,7 +462,7 @@ function featureIdentityReport(projectRoot, feature, phases) {
  * 阶段证据当前有效性：原生 `recomputePhaseEvidenceStaleness` 的逐阶段结论原样返回（verdict、changed_paths、
  * integrity_errors、propagated_from）。不传 run 与 pending owner，不自建失效账本。
  */
-function phaseEvidence(projectRoot, feature, chain) {
+export function phaseEvidence(projectRoot, feature, chain) {
   const native = loadNative(projectRoot);
   try {
     const results = native.module('scripts/utils/phase-evidence-manifest.ts')
@@ -479,7 +479,7 @@ function phaseEvidence(projectRoot, feature, chain) {
  * `chain` 只放本次要问的阶段，不固定六阶段；不传 run，不写任何东西、不启动 readiness 之类有副作用的动作。
  * 历史闭环（summary 的 closure）由调用方另列，这里只答「现在」。
  */
-function currentDisposition(projectRoot, feature, chain) {
+export function currentDisposition(projectRoot, feature, chain) {
   const native = loadNative(projectRoot);
   try {
     const input = native.module('scripts/utils/verify-feature-completion.ts')
@@ -504,7 +504,7 @@ function currentDisposition(projectRoot, feature, chain) {
  *   能力取原生当前 adapter 的图像输入解析与 profile 的 OCR 就绪，审查者与作者同一执行能力（`reviewVision = hasVision`）。
  * 只读，不调模型、不探测、不写裁定文件。`read` 是本命令已有的同根蓝图读取结果，给了就不再读。
  */
-export function storyReviewVisual(projectRoot, feature, read = null) {
+function storyReviewVisual(projectRoot, feature, read = null) {
   const native = loadNative(projectRoot);
   const id = featureIdentity(projectRoot, feature);
   if (id.status !== 'ok' || !id.dir) return { status: 'invalid', issues: id.issues ?? [] };
@@ -592,7 +592,7 @@ export function resolveFeatureArtifact(projectRoot, feature, name) {
   return { ...resolved, relPath: rel(native.root, resolved.actualPath), canonicalRel: rel(native.root, resolved.canonicalPath) };
 }
 
-/** 需求材料索引：`files` 视图（相对需求目录的路径 → 来源、版本、角色、完整摘要）与来源版本。读不出为 null。 */
+/** 需求材料索引：`files` 视图（相对需求目录的路径 → 来源、版本、角色、完整摘要）与来源版本；兼容 schema=1 新索引。读不出为 null。 */
 function requirementIndex(native, root) {
   let index;
   try {
@@ -600,8 +600,22 @@ function requirementIndex(native, root) {
   } catch {
     return null;
   }
-  if (!Array.isArray(index?.files) || !Array.isArray(index?.sources)) return null;
-  return index;
+  if (Array.isArray(index?.files) && Array.isArray(index?.sources)) return index;
+  if (index?.schema !== 1 || !Array.isArray(index?.items)) return null;
+  const files = [], bySource = new Map();
+  for (const top of index.items) {
+    const sid = String(top?.id ?? top?.source_id ?? '');
+    for (const it of [...(Array.isArray(top?.history) ? top.history : []), top]) {
+      const ver = Number(it?.version ?? top?.version ?? 1), kind = String(it?.kind ?? top?.kind ?? 'local');
+      const sp = typeof it?.source === 'string' ? it.source : (it?.source?.path ?? ''), dir = it?.dir ?? top?.dir ?? (sp.includes('/') ? sp.slice(0, sp.lastIndexOf('/')) : null);
+      const origSha = it?.source?.sha256 ?? it?.sha256;
+      if (sp && origSha) files.push({ path: sp, sha256: origSha, role: 'original', source_id: sid, version: ver, kind, dir });
+      if (it?.reading?.path && it?.reading?.sha256) files.push({ path: it.reading.path, sha256: it.reading.sha256, role: 'text', source_id: sid, version: ver, kind, dir });
+      for (const a of (Array.isArray(it?.assets) ? it.assets : [])) if (a?.path && a?.sha256) files.push({ path: a.path, sha256: a.sha256, role: 'image', source_id: sid, version: ver, kind, dir });
+      bySource.set(sid, [...(bySource.get(sid) ?? []), { version: ver, kind, original: sp && origSha ? { path: sp, sha256: origSha } : null, readable: it?.reading ?? null }]);
+    }
+  }
+  return { ...index, files, sources: [...bySource.entries()].map(([source_id, versions]) => ({ source_id, kind: versions[0]?.kind ?? 'local', versions })) };
 }
 
 /** 一行登记文件换成工程相对路径与 `sha256:<64 位>`。 */
@@ -850,7 +864,7 @@ function sourcesOf(native, blueprint, requirement, checked) {
   }
   const cited = [...out.sources, ...support.filter(r => !design.has(r))].map(r => ({ ...r, file: fileAt(r.path) }));
   if (!index) {
-    if (cited.some(r => inRoot(r.file))) out.problems.push(`需求 ${requirement} 的材料索引读不出来（或不是本版带 files 视图的索引）——重跑 \`story_flow.py round\` 重建`);
+    if (cited.some(r => inRoot(r.file))) out.problems.push(`需求 ${requirement} 的材料索引读不出来（或不是本版带 files 视图的索引）——重跑 \`story-cli import\` 重建`);
     return out;
   }
   // 同一路径可以是几个来源版本共用的留存（同字节的原件、共享的图）：按路径分组，不让最后一行盖掉来源身份
@@ -1014,7 +1028,7 @@ export function readSourceFiles(projectRoot, entries) {
 
 /**
  * 施工单位关联的需求：先按原生身份认出 CU 与它的蓝图，再取蓝图读取结果的 `source_index`。
- * Story 现在是否当前，由 Story 侧按成文登记判（`design-source.mjs` 的 `storyCurrency`）。
+ * Story 现在是否当前，由 Story 侧按成文登记判。
  *
  * @param {{blueprint: object, source_index: object}|null} known 本命令已读到的蓝图与它的来源索引（`readBlueprint` 的同名字段），给了就不再读
  */
@@ -1088,6 +1102,45 @@ const features = new Map();
 /** 原生按阶段组装的规格里，扩展消费的那几份：契约、验收与用例（没有的为 null）。 */
 const specOf = spec => ({ contracts: spec.contracts ?? null, acceptance: spec.acceptance ?? null, useCases: spec.useCases ?? null });
 
+function boundRequirementPath(native, feature, resolvedScope, runId, featuresDir, supplied) {
+  const { resolveDependencyPath, inferLegacyProjectRoot, validateProjectRelativePath } = native.module('scripts/utils/project-relative-path.ts');
+  const asRel = (file, legacyRoot = null) => {
+    try {
+      const abs = legacyRoot ? resolveDependencyPath(native.root, file, legacyRoot) : path.resolve(native.root, file);
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
+      return rel(native.root, abs);
+    } catch { return null; }
+  };
+  if (supplied?.requirementFile) {
+    const r = asRel(supplied.requirementFile);
+    if (r) return r;
+  }
+  const fromBinding = (binding) => {
+    if (!binding || !Array.isArray(binding.dependencies)) return null;
+    const legacyRoot = inferLegacyProjectRoot(native.root, binding);
+    const hits = binding.dependencies.map(d => (d?.path ? asRel(d.path, legacyRoot) : null)).filter(Boolean);
+    return hits.length === 1 ? hits[0] : null;
+  };
+  const fromScope = fromBinding(resolvedScope?.scope?.request?.requirement_basis);
+  if (fromScope) return fromScope;
+  if (runId) {
+    try {
+      const { loadGoalManifestFromRun } = native.module('scripts/utils/goal-manifest.ts');
+      const m = loadGoalManifestFromRun(native.root, runId, { feature, featuresDir });
+      const hits = (Array.isArray(m?.requirement_source_files) ? m.requirement_source_files : [])
+        .map(f => asRel(validateProjectRelativePath(native.root, String(f), 'requirement_source_files'))).filter(Boolean);
+      if (hits.length === 1) return hits[0];
+    } catch {}
+  } else {
+    try {
+      const { featureRequirementBinding } = native.module('scripts/utils/feature-track.ts');
+      const r = fromBinding(featureRequirementBinding(native.root, feature));
+      if (r) return r;
+    } catch {}
+  }
+  return null;
+}
+
 function resolveFeature(projectRoot, feature, phase, supplied) {
   const native = loadNative(projectRoot);
   const identity = native.module('scripts/utils/feature-identity.js');
@@ -1106,7 +1159,7 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     status: 'ok', identity: { feature, ...kind }, feature_path: rel(native.root, featurePath), phase,
     blueprint_ref: null, blueprint_path: null, design_refs: [], scope: 'not_frozen', assurance: null,
     phase_chain: null, requested_results: null, scope_owner: null, run_id: null, frozen_scope_fingerprint: null, facts_context: null,
-    inputs: {}, issues: [], required_outputs: null, required_outputs_reason: '执行范围未冻结，本阶段输出要求未取得',
+    requirement_path: null, inputs: {}, issues: [], required_outputs: null, required_outputs_reason: '执行范围未冻结，本阶段输出要求未取得',
   };
   if (!fs.existsSync(featurePath)) {
     return { ...out, status: 'missing', required_outputs_reason: `未取得：Feature 目录不存在（${out.feature_path}）`,
@@ -1136,6 +1189,7 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     const { resolveEffectiveScopeSource } = native.module('scripts/utils/goal-run-creation.ts');
     const { SpecLoader } = native.module('scripts/utils/spec-loader.ts');
     const resolvedScope = resolveEffectiveScopeSource(native.root, feature, goalRunId);
+    out.requirement_path = boundRequirementPath(native, feature, resolvedScope, goalRunId, featuresDir, supplied);
     if (!resolvedScope) {
       // 范围未冻结：不选本阶段输入，只核本地已有文件的形状——坏形状不能等到冻结后才报
       const local = new SpecLoader(native.root, undefined, undefined, native.frameworkRoot).loadFeatureSpec(feature);

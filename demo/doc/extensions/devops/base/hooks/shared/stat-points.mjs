@@ -5,7 +5,7 @@
  * 的表逐行是统计点；一条明细是一个指标，缺定义段或点位表的形状缺口随明细一起交给作者与审查。plan 侧从 plan.md 读：表头同时含「统计点」与「责任方法」的表，同一统计点可以有多行结果。
  * 只认这两个列名，不认任何知识文件名、渠道名、结果枚举或编码——那些只在项目知识里。
  */
-import { headingEnd, parseDocument } from '../../skills/story/scripts/core/story/document.mjs';
+import { headingEnd, parseDocument } from '../../skills/story/scripts/core/story-doc.mjs';
 import { entityId } from './contracts.mjs';
 
 const clean = (s) => String(s ?? '').replace(/[`*]/g, '').trim();
@@ -70,7 +70,7 @@ function tableRows(text, words) {
 const NATIVE_ADDRESS = /^(?:view:[^/]+\/(?:node|flow|component):|contract:|relation:|decision:|gap:|blueprint:)\S+/;
 
 /** 蓝图登记的缺口（合并 decisions_and_gaps 与 discovery，按 gap_id 去重），可选过滤已关闭项。 */
-export function blueprintGaps(bp, openOnly = false) {
+function blueprintGaps(bp, openOnly = false) {
   const out = new Map();
   for (const g of [...(bp?.decisions_and_gaps?.gaps ?? []), ...(bp?.discovery?.gaps ?? [])]) {
     const id = g?.gap_id ?? g?.id;

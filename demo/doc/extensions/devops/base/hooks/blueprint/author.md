@@ -1,6 +1,6 @@
 # 部件设计 · 知识要求（设计作者）
 
-读者：按 component-design 写蓝图的设计作者。时机：来源发现之前取一次知识任务，写设计时再取一次。
+读者：按 `/component-design` 写蓝图的设计作者。受管调用直接使用原生 `--prepare-design` 装配的本篇契约；独立补查知识时运行：
 
 ```
 node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action discovery --audience author
@@ -27,7 +27,7 @@ node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根
 - **规约**：每份规约是一个域。与本需求相关的域逐条判断：适用的写明落在哪个设计对象上，不适用的写出使它不适用的需求条件；整域都碰不到写一条域级的不涉及与理由。有争议、要豁免或定不下来的，登记成原生决定或缺口（豁免要有真实授权、理由与补偿），条目指向它。
 - **设计模式**：单元怎么切、信号从哪来按 `<ext>/devops/base/skills/story/reference/knowledge/protocol.md`「设计模式」。只在业务单元出现了这个模式的候选信号时判断：选中写条件与理由，并在承担每个角色的设计对象上写角色；有信号却不用写反证；没有候选信号的模式不判。
 - **判断的来源**：你依据材料作出的判断保持推断来源；人签过的裁决引用人的原话与记录位置。
-- **设计对象的出处**：设计对象的 `provenance.source_ref` 指它所依据的登记材料、有效人答或工程文件；本次授权内形成的设计记录放在蓝图目录（`blueprint/`）下，设计对象可以引它。承载 typed 内容、被原生要求设计权威的那个对象，按真实依据声明 `evidence_strength`，其余对象保持原来的来源与强度；设计对象之间的关系写成原生的 design_refs、关系与决定。外部接口与上游保证仍以原件和负责方确认为准。
+- **设计对象的出处**：设计对象的 `provenance.source_ref` 指它所依据的登记材料、有效人答或工程文件；本次授权内形成的设计记录放在蓝图目录（`blueprint/`）下，设计对象可以引它。承载 typed 内容、被原生要求设计权威的那个对象，按真实依据声明 `evidence_strength`，其余对象保持原来的来源与强度；设计对象之间的关系写成原生的 design_refs、关系与决定。外部接口与上游保证仍以原件和负责方确认为准。确实影响交互的已采用 UX 原型定位到承担它的设计对象（写入 `provenance.source_ref`，有多原件时沿现有 `current_scope_items` 与 `requirement_traceability` 关联承担对象；共享图可关联多个对象，同一对象也可承接多项）；勿把全部库存图片转为需求项或只在材料库标采用而不写设计关联。
 - **施工义务**：适用的规约落到真正承担它的设计对象或契约实体上；每个施工单位的契约再把它承担的义务写到实体上，知识正文留在知识文件里。设计覆盖实际要改的每个业务与宿主模块；在宿主模块里只加一条路由或入口也是改动，写进改动边界。
 
 来源发现阶段已成立的判断直接承接到设计，设计中出现新的对象时回到知识任务核一遍相关知识。
@@ -82,6 +82,18 @@ nodes:
 - 承担者是做这件事的节点、运行数据流、关系或契约；整份蓝图、整个视图只划范围，不承担义务与角色。
 - 选中的模式，它在 frontmatter `roles` 里声明的每个角色都要有承担者，`optional_roles` 按需求用；角色可以分在不同施工单位的设计对象上，各单位承接落在自己设计引用内的那些。
 - **共同验收**：适用条目要求的可观察行为，在承担它的设计对象上写成原生验收（`acceptance.criteria` / `boundaries`），`knowledge_refs` 列与 `must.source_ref` 同一条目引用；验收要能观察、能判断，并覆盖这条义务的全部实际承担者。共享义务可以在共同承担的契约或节点上写一次验收，由实际引用它的施工单位取得，不按节点复制；依赖闭包不等于某个施工单位的施工责任，别把别处承担的事写成它的本责。统计指标、事件与资源义务一样在质询之前写成对象上的验收、`must` 与真实的事件明细。零 CU、只交业务送审的同样以这份共同验收为准：Story 只取它写的可观察结果，不临时补技术设计；实际施工单位复用共同验收，只做有据的局部细化。A 调用 B 时，B 自己的义务留在 B，A 要满足的调用条件写在 A 的 `must` 与验收上。
+
+## 局部写操作四态（`operation_outcomes`）
+
+有外部或持久化写副作用的操作，按真实权威只在一个稳定 owner 上登记 `operation_outcomes[]`（无写副作用可不写）：
+
+| 写操作情形 | 唯一挂载位置与定位 |
+|---|---|
+| 有原生外部 wire DTO 的跨边界写入 | `contracts[i].operation_outcomes`，以 `contract:<id>` + `operation_id` 定位；`contracts[i].operation` 与权威 DTO 原样比对 |
+| 原生触发成立且已有 runtime flow mutation | `design_views[runtime].runtime_data_flows[i].mutations[j].operation_outcomes`，以 `view:runtime/flow:<id>` + `mutation_id` 定位 |
+| 无外部 DTO、无需 runtime flow 的本端持久化写 | `decisions_and_gaps.decisions[i].operation_outcomes`，单数 `target_ref` 指实际责任节点 `view:<v>/node:<n>` |
+
+每项含 `{operation_id, source_refs[], authority_ref, outcomes[]}`；`outcomes` 须显式列齐 `success`、`rejected`、`partial_side_effect`、`unknown_timeout` 四种唯一 `kind` 与 `applicability`（`applies` / `not_applicable`）。适用分支必填 `visible_result`、`allowed_actions[]`、`forbidden_actions[]`、`recovery_owner`、`authority_source`，禁止动作与允许动作及验收要求互斥；外部未定标明 `open_decision` / `gap` 并只承诺本端动作。
 
 ## 原生字段放不下的精确内容
 

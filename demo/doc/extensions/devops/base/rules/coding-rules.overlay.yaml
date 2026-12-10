@@ -25,7 +25,7 @@ semantic_checks:
       字段值复制一遍的，该条按**未裁**处理——
       复制契约字段证明不了你读过代码。
 
-# 作者起手内容披露片段：本阶段的作者要求由作者动笔前经 story-knowledge Skill 取得，
+# 作者起手内容披露片段：本阶段的作者要求随 feature.before_phase_work@1 与阶段义务卡送达，
 # 并在 framework `context-exploration` 的 `key_inputs_read` 中记录实际读取坐标。
 # 这里声明从插件根起的相对路径片段（适配任意 paths.extension_dir），供原生 `context_exploration_inputs_coverage`
 # 核查与披露（当前框架 3.1.0 将该项归为披露，不替代阶段独立审查，本扩展不另建机械门）。

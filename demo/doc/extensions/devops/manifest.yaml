@@ -1,7 +1,7 @@
 schema_version: "2.0"
 kind: plugin
 name: devops
-version: "2.0.9-rc.6"
+version: "2.0.9-rc.7"
 description: Story 需求开发流程、三类知识路由与阶段生命周期钩子插件
 provides:
   skills:
@@ -25,48 +25,48 @@ bindings:
     at: feature.before_phase_work@1
     phase: spec
     kind: knowledge
-    ref: base/skills/story-knowledge/SKILL.md
-    summary: 进入 spec 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    ref: base/hooks/spec/author.md
+    summary: spec 阶段作者动笔前直读规格与验收边界及当前 CU 知识任务
     enabled_by_default: true
     required: true
   plan-author-knowledge:
     at: feature.before_phase_work@1
     phase: plan
     kind: knowledge
-    ref: base/skills/story-knowledge/SKILL.md
-    summary: 进入 plan 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    ref: base/hooks/plan/author.md
+    summary: plan 阶段作者动笔前直读方案设计边界、四态及当前 CU 知识任务
     enabled_by_default: true
     required: true
   coding-author-knowledge:
     at: feature.before_phase_work@1
     phase: coding
     kind: knowledge
-    ref: base/skills/story-knowledge/SKILL.md
-    summary: 进入 coding 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    ref: base/hooks/coding/author.md
+    summary: coding 阶段作者动笔前直读实现边界、探针约束及当前 CU 知识任务
     enabled_by_default: true
     required: true
   review-author-knowledge:
     at: feature.before_phase_work@1
     phase: review
     kind: knowledge
-    ref: base/skills/story-knowledge/SKILL.md
-    summary: 进入 review 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    ref: base/hooks/review/author.md
+    summary: review 阶段作者动笔前直读独立审查对照及当前 CU 知识任务
     enabled_by_default: true
     required: true
   ut-author-knowledge:
     at: feature.before_phase_work@1
     phase: ut
     kind: knowledge
-    ref: base/skills/story-knowledge/SKILL.md
-    summary: 进入 ut 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    ref: base/hooks/ut/author.md
+    summary: ut 阶段作者动笔前直读单测适用分派及当前 CU 知识任务
     enabled_by_default: true
     required: true
   testing-author-knowledge:
     at: feature.before_phase_work@1
     phase: testing
     kind: knowledge
-    ref: base/skills/story-knowledge/SKILL.md
-    summary: 进入 testing 阶段动笔前，先按 story-knowledge 取当前动作的知识任务
+    ref: base/hooks/testing/author.md
+    summary: testing 阶段作者动笔前直读设备验收适用分派及当前 CU 知识任务
     enabled_by_default: true
     required: true
   spec-story-view:

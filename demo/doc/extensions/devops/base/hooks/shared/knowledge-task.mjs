@@ -9,8 +9,7 @@
  * Feature 动作：spec / plan / coding / review / ut / testing，按本阶段已有的原生输入取，不要求后继契约已经形成。
  * 执行范围未冻结时输出是预览：本阶段输入还没确定，不作为动笔依据。需求正文只在无 run 的 spec 恢复不出来源时给。
  *
- * 输出只读；唯一副作用：作者取 Feature 阶段的正式任务（范围已冻结）就是开始这一阶段的工作，命令入口记一笔使用记录的
- * begin（被导入的渲染函数与审查者、预览、蓝图动作都不记）。记不上只在 stderr 说明，任务照常给出。
+ * 输出只读：作者与审查者任务、预览、蓝图动作及只读义务卡查询均不写入任何状态或使用记录（stage 计时由真实工作入口/闭环记入）。
  * 退出 0 输出完整任务；1 为坏身份、坏知识登记或所需来源缺失（stdout 不给半份，stderr 写对象、缺口、责任）；
  * 2 为参数或依赖错误。空清单合法，明示零项。
  */
@@ -26,11 +25,11 @@ import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } fr
 import { questioningRound } from './questioning.mjs';
 import { designStatPoints, formatAcceptanceEntries, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
-import { recordUsage } from './usage.mjs';
-import { requiredAnswers, unitSources } from '../../skills/story/scripts/core/story/design-source.mjs';
-import { requirementContext } from '../../skills/story/scripts/core/story/context.mjs';
-import { normalizeHeading, storySpan } from '../../skills/story/scripts/core/story/document.mjs';
-import { basisSections, useEffectiveChapters } from '../../skills/story/scripts/core/story/writing-plan.mjs';
+import { canonicalStoryBytes } from '../../skills/story/scripts/core/figures.mjs';
+import { requiredAnswers, resolveCuUxImages, unitSources } from '../../skills/story/scripts/core/materials.mjs';
+import { checkDeliverV1 } from '../../skills/story/scripts/core/publish.mjs';
+import { loadStateForFeature, requirementContext } from '../../skills/story/scripts/core/next-driver.mjs';
+import { storySections } from '../../skills/story/scripts/core/story-doc.mjs';
 
 const BLUEPRINT_ACTIONS = ['discovery', 'design', 'questioning'];
 const FEATURE_ACTIONS = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
@@ -269,7 +268,8 @@ function unitLines(judged, action) {
  */
 function answerRows(root, id) {
   const dir = featureRoot(root, id);
-  if (!fs.existsSync(path.join(dir, 'AR', 'story-src', 'story-flow.json'))) return [];
+  if (!fs.existsSync(path.join(dir, 'AR', 'story-src', 'story-flow.json'))
+      && !fs.existsSync(path.join(dir, 'AR', 'story-src', 'state.json'))) return [];
   const answers = requiredAnswers(requirementContext(root, dir));
   if (answers.problems.length) {
     stop(`需求 ${id} 的人答原件`, answers.problems.join('；'), '需求负责方按提示重试派生，答复本身不用重答');
@@ -361,9 +361,9 @@ function blueprintTask(root, id, action, knowledge) {
         ? `本轮有效人答绑定（质询必核，不可用旧版代判）：${currentAnswers.slice(1).join('；')}`
         : '本轮有效人答绑定：无（当前尚无导出人答）。');
     if (bp.projection?.status === 'valid') {
-      const designPhaseRel = relDisplay(root, path.join(baseRoot(root), 'skills', 'story', 'phases', 'design.md'));
+      const revRuleRel = relDisplay(root, path.join(baseRoot(root), 'hooks', 'blueprint', 'reviewer.md'));
       dispatch.push('首次首读与定向修订复核的阅读顺序、八问与核源规程直接遵循 Framework `/component-design` 与 P1 §4（`framework/skills/reference/app-component-blueprint-workflow.md`）。'
-        + `派审与修订复核时的候选/原回复绑定按 \`${designPhaseRel}\`「独立质询」执行：独立读者先按原生规程首读 \`${bp.projection.path}\`，再读 \`${round.task}\` 核源，最终把完整回复写入 \`${round.reply}\` 并原样返回；修订候选后重取本任务获得新的候选摘要与目录，拒用旧版本回复。`);
+        + `派审与修订复核时的候选/原回复绑定按 \`${revRuleRel}\` 执行：独立读者先按原生规程首读 \`${bp.projection.path}\`，再读 \`${round.task}\` 核源，最终把完整回复写入 \`${round.reply}\` 并原样返回；修订候选后重取本任务获得新的候选摘要与目录，拒用旧版本回复。`);
     } else {
       gaps.push(`人读稿 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\` ${bp.projection?.status === 'missing' ? '还没生成' : '与当前 revision 对不上'}：`
         + '质询先读人读稿——设计负责方先跑原生 `check:component-blueprint --write-review --json` 渲染，再重取本任务派审。');
@@ -444,55 +444,19 @@ function storyExpression(root, feature, judged) {
   const gaps = src.problems.map(p => `关联 Story：${p}`);
   if (src.status !== 'ok' || !src.blueprint) return { rows: [], gaps };
   if (!src.stories.length) return { rows: ['本施工单位的输入不来自 Story（原生直接入口），没有可复用的已定表达。'], gaps };
-  const addresses = loadNative(root).module('scripts/utils/blueprint-addressing.ts').stableAddressIndex(src.blueprint);
   const rows = [];
   for (const s of src.stories) {
     if (s.state !== 'current') {
       rows.push(`- 需求 \`${s.requirement}\` 的 Story 不作为当前可复用的依据${s.state === 'stale' ? '，是旧表达' : ''}：${s.why.join('；')}。`);
       continue;
     }
-    const plan = useEffectiveChapters(s.ctx);
-    if (plan.problems.length) {
-      gaps.push(`关联 Story：需求 ${s.requirement} 的写作设计读不全，片段取不了：${plan.problems.join('；')}——需求作者修正后重新登记`);
-      continue;
-    }
-    const story = src.documents.get(s.story);
-    const lines = story.split(/\r?\n/);
-    const chapters = s.ctx.contract?.chapters ?? [];
-    const taken = [];
-    let matched = 0;
-    for (const b of basisSections(plan).filter(x => x.refs.length)) {
-      const where = [chapters.find(c => c.id === b.chapter)?.title ?? b.chapter, b.at, b.under].filter(Boolean);
-      const bad = b.refs.filter(r => !addresses.has(r));
-      if (bad.length) gaps.push(`关联 Story：需求 ${s.requirement} 写作设计「${where.join(' / ')}」的依据 ${bad.join('、')} 在蓝图里解析不了——需求作者核对`);
-      if (!b.refs.some(r => addresses.has(r) && judged.scope.has(r))) continue;
-      matched += 1;
-      const span = storySpan(story, where[0], b.at, b.under);
-      if (!span || span.ambiguous) {
-        gaps.push(`关联 Story：需求 ${s.requirement} 写作设计「${where.join(' / ')}」在 ${s.story} 里`
-          + `${span ? `认不开（${span.ambiguous.join('、')}）` : '找不到对应的章节'}——需求作者让骨架与正文同名`);
-        continue;
-      }
-      const text = lines.slice(span.start + 1, span.end).join('\n').trim();
-      if (!text) {
-        gaps.push(`关联 Story：需求 ${s.requirement} 映射卡「${where.join(' / ')}」在 ${s.story} 里没有正文——需求作者补齐该节正文或修正映射卡`);
-        continue;
-      }
-      if (taken.some(x => x.start <= span.start && span.end <= x.end)) continue;
-      for (let k = taken.length - 1; k >= 0; k--) if (span.start <= taken[k].start && taken[k].end <= span.end) taken.splice(k, 1);
-      taken.push({ ...span, text, where: where.map(normalizeHeading).join(' / ') });
-    }
-    if (!taken.length) {
-      rows.push(matched > 0
-        ? `- 需求 \`${s.requirement}\` 的 Story（\`${s.story}\`）映射卡虽指向本施工单位蓝图地址，但对应小节在正文缺失或为空（详见第 6 节缺口），按原生设计输入施工。`
-        : `- 需求 \`${s.requirement}\` 的 Story（\`${s.story}\`）里，写作设计的依据没有落在本施工单位设计责任内的蓝图地址：`
-          + '该表达与本单位未形成可确定的复用关联，按原生设计输入施工。');
-      continue;
-    }
-    for (const x of taken.sort((p, q) => p.start - q.start)) {
-      const digest = crypto.createHash('sha256').update(x.text).digest('hex');
-      rows.push(`- 需求 \`${s.requirement}\` · 原件 \`${s.story}\` · 小节「${x.where}」 · 内容摘要 sha256:${digest}（按此位置与小节名直接打开原件读，不在此重复整节正文）`);
-    }
+    const story = src.documents.get(s.story) ?? '';
+    const digest = crypto.createHash('sha256').update(story, 'utf8').digest('hex');
+    const secTitles = storySections(story)
+      .map(sec => sec.title)
+      .filter(t => ['范围', '业务方案', '业务流程', '功能说明', '异常与恢复', '验收'].includes(t));
+    const locNote = secTitles.length ? `（可按 ${secTitles.map(t => `§${t}`).join('、')} 定位直读原件，与原生设计矛盾时以原生设计为准并回报）` : '（按原件直读，不摘写映射卡）';
+    rows.push(`- 需求 \`${s.requirement}\` · 已登记原件 \`${s.story}\` · 摘要 sha256:${digest}${locNote}`);
   }
   return { rows, gaps };
 }
@@ -640,7 +604,7 @@ function featureTask(root, feature, action, supplied, knowledge) {
   if (f.scope === 'not_frozen') {
     duties.push('本阶段的原生选中输入还没有冻结绑定（上方已按蓝图与 CU 身份先送项目事实、适用规约与设计模式；写入真实接口、验收编号或契约实体前须先完成范围绑定），本任务只是预览，不作为正式写入绑定依据。');
     const prep = stagePreparation(root, f, feature, action);
-    gaps.push(prep?.blocked ?? `执行范围未冻结：已获准开始本阶段的主模型按 story-knowledge Skill 的「范围未冻结时」${prep ?? ''}先准备范围，再唯一一次跑 \`--freeze-scope\` 冻结（冻结锁定输入身份不再重冻；后续获准阶段物化本阶段产物沿各阶段指引），返回 frozen 或 reused 后重取本任务再动笔；原生失败交回责任方。`);
+    gaps.push(prep?.blocked ?? `执行范围未冻结：已获准开始本阶段的主模型按原生 S6 准备入口${prep ?? ''}完成投影准备与唯一一次 \`--freeze-scope\` 冻结，返回 frozen 或 reused 后重取本任务与义务卡再动笔；原生失败交回责任方。`);
   } else {
     // 契约与验收：本阶段的产物以原生 SpecLoader 读出的为准；产物还没写出时，按原生选中的输入列义务，并写明它还是输入
     const source = f.inputs.contracts;
@@ -689,10 +653,6 @@ function featureTask(root, feature, action, supplied, knowledge) {
   };
 }
 
-export function knowledgeTask(root, args) {
-  return knowledgeTaskData(root, args).text;
-}
-
 /**
  * 任务正文、是不是预览（执行范围未冻结）、第 4 块送了正文的知识（`documents`：路径与全文 / 上篇 / 下篇）与缺口。
  * `unreachable` 是本单位相关的知识被登记受众挡在本动作之外（登记与消费者冲突）的那几条，单列出来；
@@ -731,9 +691,382 @@ export function knowledgeTaskData(root, { action, audience, blueprint, feature, 
     gaps: [...task.gaps, ...problems.map(p => `知识自检：${p}`)] };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const CU_REQ_LIMIT = 3000, CARD_CHUNK_LIMIT = 4096, CARD_LINE_LIMIT = 160;
+const wrap160 = (line) => {
+  const s = String(line ?? '');
+  if (s.length <= CARD_LINE_LIMIT) return [s];
+  if (s.startsWith('|')) return [s.length > CARD_LINE_LIMIT ? `${s.slice(0, 157)}…` : s];
+  const out = [];
+  let rest = s;
+  while (rest.length > CARD_LINE_LIMIT) {
+    let cut = -1;
+    for (let i = CARD_LINE_LIMIT; i >= Math.floor(CARD_LINE_LIMIT / 2); i -= 1) {
+      if ([' ', '、', '，', ',', ';', '；', '|'].includes(rest[i - 1])) { cut = i; break; }
+    }
+    if (cut < 0) cut = CARD_LINE_LIMIT;
+    out.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest) out.push(rest);
+  return out;
+};
+
+function collectCuOps(bp, unit, selected = null) {
+  const refs = new Set();
+  for (const r of unit?.design_refs ?? []) {
+    if (typeof r === 'string') refs.add(r);
+    else if (r?.target?.kind && r?.target?.id) {
+      refs.add(`${r.target.kind}:${r.target.id}`);
+      if (r.target.view_id) refs.add(`view:${r.target.view_id}/${r.target.kind}:${r.target.id}`);
+    }
+  }
+  for (const s of Array.isArray(selected) ? selected : []) {
+    if (s?.ref) refs.add(s.ref);
+    if (s?.target?.contract_id) refs.add(`contract:${s.target.contract_id}`);
+    if (s?.target?.flow_id) refs.add(`view:runtime/flow:${s.target.flow_id}`);
+    if (s?.target?.decision_id) refs.add(`decision:${s.target.decision_id}`);
+    if (s?.target?.node_id && s?.view_id) refs.add(`view:${s.view_id}/node:${s.target.node_id}`);
+  }
+  if (!refs.size) return [];
+  const hit = (owner, targetRef) => refs.has(owner) || (targetRef && refs.has(targetRef)), ops = [];
+  const pushOp = (owner, op, sub = '') => {
+    const active = (Array.isArray(op?.outcomes) ? op.outcomes : []).filter(o => o?.applicability === 'applies')
+      .map(o => `${o.kind}[allow=${(o.allowed_actions ?? []).join(',') || '-'};forbid=${(o.forbidden_actions ?? []).join(',') || '-'};rec=${o.recovery_owner ?? '-'}]`);
+    ops.push({ owner: sub ? `${owner}/${sub}` : owner, operation_id: op?.operation_id ?? 'op', summary: active.join(' | ') || 'not_applicable' });
+  };
+  for (const c of bp?.contracts ?? []) {
+    const owner = `contract:${c?.contract_id ?? c?.id}`;
+    if (hit(owner, c?.target_ref)) for (const op of c?.operation_outcomes ?? []) pushOp(owner, op);
+  }
+  for (const v of bp?.design_views ?? []) {
+    for (const fl of v?.runtime_data_flows ?? []) {
+      const owner = `view:runtime/flow:${fl?.flow_id ?? fl?.id}`;
+      for (const mut of fl?.mutations ?? []) if (hit(owner, mut?.target_ref)) for (const op of mut?.operation_outcomes ?? []) pushOp(owner, op, mut?.mutation_id ?? mut?.id ?? '');
+    }
+  }
+  for (const d of bp?.decisions_and_gaps?.decisions ?? []) {
+    const owner = `decision:${d?.decision_id ?? d?.id}`;
+    if (hit(owner, d?.target_ref)) for (const op of d?.operation_outcomes ?? []) pushOp(owner, op, d?.target_ref ?? '');
+  }
+  return ops;
+}
+
+const collectCuUxImages = (root, bpFeatureDir, n, bp, unit, selected, explicitUx) => {
+  try { return resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx); }
+  catch (e) { stop(`CU ${unit?.change_unit_id ?? unit?.id ?? ''} UX 原型`, e?.message ?? String(e), '设计或取材责任方补齐真实可解析的图片原件'); }
+};
+
+export function prepareCuRequirement(root, feature, opts = {}) {
+  const absRoot = path.resolve(root);
+  const n = loadNative(absRoot);
+  const { classifyFeatureId, featureRelativePath } = n.module('scripts/utils/feature-identity.js');
+  const { loadFrameworkConfig } = n.module('config.ts');
+  const { loadCanonicalChangeUnit } = n.module('scripts/utils/change-unit-path.ts');
+  const { selectBlueprintSkillContent } = n.module('scripts/utils/blueprint-skill-projection.ts');
+  const kind = classifyFeatureId(feature);
+  if (kind.kind !== 'cu') stop(feature, '仅施工单位 CU 生成短 CU 请求（cu-requirement.md）', '调用方确认 Feature ID');
+  const featuresDir = loadFrameworkConfig(n.root).paths?.features_dir ?? 'doc/features';
+  const cuDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(feature)).split('/'));
+  const bpDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(kind.blueprintId)).split('/'));
+  const loadedUnit = loadCanonicalChangeUnit(n.root, kind.blueprintId, kind.changeUnitId);
+  const unit = loadedUnit.changeUnit;
+  const bpRead = readBlueprint(n.root, kind.blueprintId, 'canonical');
+  if (bpRead.status !== 'ok' || !bpRead.blueprint) {
+    stop(`CU ${feature}`, `canonical 蓝图读取失败（${bpRead.status}）`, '设计负责方先准入 canonical 蓝图');
+  }
+  const bp = bpRead.blueprint;
+  const bpRev = bp.revision;
+  const bpSha = bpRead.artifactSha256 ?? unit.component_blueprint_ref?.artifact_sha256 ?? '';
+
+  // F1/R07 Story 归属：只认显式 --story-feature / Story 型 --requirement-file / 原生已绑定来源，严禁凭共享蓝图目录存在 AR/story.md 猜归属
+  const fResolved = readFeature(n.root, feature, opts.phase || unit.phases?.[0] || 'plan');
+  const nativeBoundRel = fResolved?.requirement_path ?? null;
+  const parseStoryFromReqDoc = (absFile) => {
+    try {
+      const txt = fs.readFileSync(absFile, 'utf8');
+      if (!/^- story_binding:\s*registered\s*$/m.test(txt)) return null;
+      const m = /^- story_path:\s*(.+)$/m.exec(txt);
+      if (!m) return null;
+      const sAbs = path.resolve(n.root, m[1].trim());
+      if (path.basename(sAbs) !== 'story.md' || path.basename(path.dirname(sAbs)) !== 'AR') return null;
+      const sDir = path.dirname(path.dirname(sAbs));
+      const sId = path.relative(path.join(n.root, ...featuresDir.split('/')), sDir).replace(/\\/g, '/');
+      return sId && !sId.startsWith('..') ? { dir: sDir, id: sId } : null;
+    } catch { return null; }
+  };
+  const isStoryMd = abs => Boolean(abs && path.basename(abs) === 'story.md' && path.basename(path.dirname(abs)) === 'AR');
+  const reqFileAbs = opts.requirementFile ? path.resolve(n.root, opts.requirementFile) : null;
+  let storyFeatureDir = null;
+  let storyFeatureId = null;
+  if (opts.storyFeature) {
+    storyFeatureId = opts.storyFeature;
+    storyFeatureDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(opts.storyFeature)).split('/'));
+  } else if (reqFileAbs) {
+    if (isStoryMd(reqFileAbs)) {
+      storyFeatureDir = path.dirname(path.dirname(reqFileAbs));
+      storyFeatureId = path.relative(path.join(n.root, ...featuresDir.split('/')), storyFeatureDir).replace(/\\/g, '/');
+    }
+  } else if (!opts.requirement && nativeBoundRel) {
+    const boundAbs = path.resolve(n.root, nativeBoundRel);
+    if (isStoryMd(boundAbs)) {
+      storyFeatureDir = path.dirname(path.dirname(boundAbs));
+      storyFeatureId = path.relative(path.join(n.root, ...featuresDir.split('/')), storyFeatureDir).replace(/\\/g, '/');
+    } else {
+      const fromDoc = parseStoryFromReqDoc(boundAbs);
+      if (fromDoc) { storyFeatureDir = fromDoc.dir; storyFeatureId = fromDoc.id; }
+    }
+  }
+  const storyAbs = storyFeatureDir ? path.join(storyFeatureDir, 'AR', 'story.md') : null;
+  const stateAbs = storyFeatureDir ? path.join(storyFeatureDir, 'AR', 'story-src', 'state.json') : null;
+  let storyLines = [];
+  if (storyFeatureDir) {
+    const stLoad = loadStateForFeature({ feature: storyFeatureId, featureRoot: storyFeatureDir, statePath: stateAbs, legacyFlowPath: path.join(storyFeatureDir, 'AR', 'story-src', 'story-flow.json'), stateRel: relDisplay(n.root, stateAbs), legacyFlowRel: relDisplay(n.root, path.join(storyFeatureDir, 'AR', 'story-src', 'story-flow.json')) });
+    if (!stLoad.ok || !stLoad.exists) {
+      stop(`CU ${feature}`, stLoad.error?.observed || `关联 Story ${storyFeatureId} 状态不可读或尚未初始化`, '先完成 Story S4 审查与 publish --register');
+    }
+    const st = stLoad.state;
+    const deliv = checkDeliverV1(n.root, storyFeatureId);
+    if (!deliv.deliverable || !deliv.registration_current) {
+      stop(`CU ${feature}`, `关联 Story ${storyFeatureId} 尚未处于当前有效交付/登记状态：${(deliv.problems ?? []).join('；') || '未通过交付门'}`, '先回 Story S4 完成独立审查/单图复核并通过 story-cli publish --register 登记');
+    }
+    if ((st.story.blueprint_revision != null && st.story.blueprint_revision !== bpRev)
+        || (st.story.blueprint_sha256 != null && st.story.blueprint_sha256 !== bpSha)) {
+      stop(`CU ${feature}`, `已登记 Story 绑定的蓝图（r${st.story.blueprint_revision}）落后于当前 canonical 蓝图（r${bpRev}）`, '按新蓝图更新并重登 Story 后再制备 CU 短请求');
+    }
+    const canon = canonicalStoryBytes(storyFeatureDir);
+    const canonSha = canon?.bytes ? `sha256:${crypto.createHash('sha256').update(canon.bytes).digest('hex')}` : null;
+    if (!canonSha) stop(`CU ${feature}`, '关联 AR/story.md 正式字节不可读', '检查 AR/story.md 并重新登记');
+    storyLines = [
+      '- story_binding: registered',
+      `- story_path: ${relDisplay(n.root, storyAbs)}`,
+      `- story_sha256: ${canonSha}`,
+    ];
+  } else {
+    const reqFileRel = opts.requirementFile ? relDisplay(n.root, path.resolve(n.root, opts.requirementFile)) : null;
+    if (reqFileRel && !fs.existsSync(path.resolve(n.root, reqFileRel))) {
+      stop(`CU ${feature}`, `指定的无 Story 原件不存在：${reqFileRel}`, '传入真实存在的原件路径');
+    }
+    const origin = reqFileRel || nativeBoundRel || (bpRead.source_index?.sources?.[0]?.path) || (opts.requirement ? 'inline-user-request' : null);
+    if (!origin) stop(`CU ${feature}`, '无 Story 的合法本地 CU 缺少需求原件或用户原话来源', '通过 --requirement-file 或 --requirement 提供真实来源');
+    storyLines = ['- story_binding: none', `- source_origin: ${origin}`];
+  }
+
+  // R2/Q2: CU-scoped projection (purpose, design_refs acceptance/boundaries, authoritative UX images)
+  const skillBundle = selectBlueprintSkillContent(bp, unit);
+  const uxImages = collectCuUxImages(n.root, bpDir, n, bp, unit, skillBundle.selected, opts.uxPaths);
+  const { resolveContextAdapterImageInput } = n.module('scripts/utils/multimodal-probe.ts');
+  const { resolveFidelityRoutingDecision } = n.module('scripts/utils/fidelity-shared.ts');
+  const probe = resolveContextAdapterImageInput(n.root, n.frameworkRoot, opts.adapter);
+  const summarySeed = String(unit.purpose || opts.requirement || unit.change_unit_id || kind.changeUnitId).trim();
+  const fidelity = resolveFidelityRoutingDecision({
+    requirementText: summarySeed,
+    capability: { hasVision: Boolean(probe.supported), ocrAvailable: false },
+    manifestFidelity: opts.fidelity,
+    executionIdentity: `cu:${feature}`,
+    requirementSha: crypto.createHash('sha256').update(summarySeed, 'utf8').digest('hex'),
+  });
+
+  const selAccepts = (skillBundle.selected ?? []).map(s => s?.target?.acceptance).filter(Boolean);
+  const allCriteria = [...(skillBundle.acceptance?.criteria ?? []), ...selAccepts.flatMap(a => a?.criteria ?? [])];
+  const allBoundaries = [...(skillBundle.acceptance?.boundaries ?? []), ...selAccepts.flatMap(a => a?.boundaries ?? [])];
+  const acIds = [...new Set(allCriteria.map(c => c?.id).filter(Boolean))];
+  const seenBd = new Set();
+  const boundaries = [];
+  for (const b of allBoundaries) {
+    if (!b?.id || seenBd.has(b.id)) continue;
+    seenBd.add(b.id);
+    boundaries.push(`${b.id}:${String(b.boundary ?? b.description ?? '').replace(/\s+/g, ' ').slice(0, 50)}`);
+  }
+  const ops = collectCuOps(bp, unit, skillBundle.selected);
+  const nonGoals = (unit.non_goals ?? []).map(g => String(g).replace(/\s+/g, ' ').slice(0, 60));
+  const refFiles = (bpRead.source_index?.sources ?? []).map(s => `${s.item_id}:${s.path}`).slice(0, 8);
+
+  const header = [`# CU 请求：${feature}`, '', `- cu_id: ${unit.change_unit_id ?? unit.id ?? kind.changeUnitId}`, `- blueprint_id: ${kind.blueprintId}`, `- blueprint_revision: ${bpRev}`, `- blueprint_sha256: ${bpSha}`, ...storyLines, `- ux_probe: adapter=${probe.adapter} image_input=${probe.imageInput} supported=${probe.supported} fidelity=${fidelity.effective}`];
+  const uxBlock = ['## UX 原型', ...(uxImages.length ? uxImages.flatMap(u => [`- ux_owner: ${u.owner} (${u.behavior})`, `  path: ${u.path}`]) : ['- ux_prototypes: none（本 CU 无适用 UX 原型义务）'])];
+  const fullDetails = [
+    '## 目标与边界', `- 目标：${summarySeed.replace(/\s+/g, ' ')}`, `- 非目标：${nonGoals.join('；') || '按蓝图边界不越界扩改'}`,
+    `- 承担设计对象：${(unit.design_refs ?? []).map(r => (typeof r === 'string' ? r : `${r?.target?.kind}:${r?.target?.id}`)).join('、') || '（无）'}`,
+    `- 验收编号：${acIds.join('、') || '（见蓝图或本 CU spec）'}`, ...(boundaries.length ? [`- 边界条款：${boundaries.join('；')}`] : []), '',
+    '## 写操作四态义务', ...(ops.length ? ops.map(o => `- ${o.owner} / ${o.operation_id}: ${o.summary}`) : ['- 本 CU 无额外外部或持久化四态写操作义务']), '',
+    '## 来源与人答定位', ...(refFiles.length ? refFiles.map(r => `- ${r}`) : ['- 见蓝图 source_index 与原生输入']), ...(stateAbs && fs.existsSync(stateAbs) ? [`- 人答记录：${relDisplay(n.root, stateAbs)}`] : []),
+  ];
+
+  let bodyText = [...header, '', ...uxBlock, '', ...fullDetails].join('\n').trim(), detailRel = null;
+  if (Buffer.byteLength(bodyText, 'utf8') > CU_REQ_LIMIT) {
+    const detailText = [`# CU 扩展明细：${feature}`, '', ...fullDetails].join('\n') + '\n';
+    const detailSha = crypto.createHash('sha256').update(detailText, 'utf8').digest('hex');
+    const detailAbs = path.join(cuDir, 'context', `cu-detail-${detailSha.slice(0, 12)}.md`);
+    fs.mkdirSync(path.dirname(detailAbs), { recursive: true });
+    if (!fs.existsSync(detailAbs)) fs.writeFileSync(detailAbs, detailText, 'utf8');
+    detailRel = relDisplay(n.root, detailAbs);
+    const compactBody = [`目标：${summarySeed.replace(/\s+/g, ' ').slice(0, 140)}`, `AC：${acIds.join(',') || '按蓝图'} | 四态：${ops.map(o => `${o.owner}/${o.operation_id}`).join(',') || 'none'}`, `完整边界/四态/材料明细（零删减）：${detailRel} (sha256:${detailSha})`];
+    bodyText = [...header, '', ...uxBlock, '', '## 义务与明细指针', ...compactBody.map(l => `- ${l}`)].join('\n').trim();
+  }
+  const finalBytes = Buffer.byteLength(bodyText, 'utf8');
+  if (finalBytes > CU_REQ_LIMIT) stop(`CU ${feature} 短请求`, `必需头部与全部必送 UX 原型路径共 ${finalBytes} B，超出原生上限 ${CU_REQ_LIMIT} B（超额 ${finalBytes - CU_REQ_LIMIT} B）；拒绝静默截断`, '减少无关图片或交设计方确认原型归属后重试');
+  const sha = crypto.createHash('sha256').update(bodyText, 'utf8').digest('hex'), primaryAbs = path.join(cuDir, 'cu-requirement.md'), primaryRel = relDisplay(n.root, primaryAbs);
+  if (!fs.existsSync(primaryAbs)) {
+    fs.mkdirSync(path.dirname(primaryAbs), { recursive: true });
+    fs.writeFileSync(primaryAbs, bodyText, 'utf8');
+    return { ok: true, feature, path: primaryRel, sha256: sha, bytes: finalBytes, versioned: false, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
+  }
+  const existingSha = crypto.createHash('sha256').update(fs.readFileSync(primaryAbs)).digest('hex');
+  if (existingSha === sha) return { ok: true, feature, path: primaryRel, sha256: sha, bytes: finalBytes, reused: true, versioned: false, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
+  const isBound = Boolean(opts.preserveExisting || ['execution-scope.json', 'scope-candidate.json', 'facts.md', 'goal-runs'].some(k => fs.existsSync(path.join(cuDir, k))));
+  if (!isBound) {
+    fs.writeFileSync(primaryAbs, bodyText, 'utf8');
+    return { ok: true, feature, path: primaryRel, sha256: sha, bytes: finalBytes, versioned: false, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
+  }
+  const revAbs = path.join(cuDir, 'context', sha, 'cu-requirement.md');
+  fs.mkdirSync(path.dirname(revAbs), { recursive: true });
+  if (!fs.existsSync(revAbs)) fs.writeFileSync(revAbs, bodyText, 'utf8');
+  return { ok: true, feature, path: relDisplay(n.root, revAbs), preserved_path: primaryRel, preserved_sha256: existingSha, sha256: sha, bytes: finalBytes, versioned: true, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
+}
+
+function latestBoundCuRequirementRel(absRoot, f, opts = {}) {
+  if (opts.cuRequirementPath) return String(opts.cuRequirementPath).replace(/\\/g, '/');
+  if (f.requirement_path) return f.requirement_path;
+  const cuDir = path.join(absRoot, ...f.feature_path.split('/'));
+  const primary = path.join(cuDir, 'cu-requirement.md');
+  return fs.existsSync(primary) ? relDisplay(absRoot, primary) : null;
+}
+
+function buildCuObligationData(absRoot, feature, phase, opts = {}) {
+  if (!FEATURE_ACTIONS.includes(phase)) stop(feature, `非法阶段：${phase}`, `应为 ${FEATURE_ACTIONS.join('/')}`);
+  const f = readFeature(absRoot, feature, phase);
+  if (f.status !== 'ok') stop(`CU ${feature}`, f.issues.map(i => `${i.code}:${i.message}`).join('；'), '检查原生 Feature/CU 状态');
+  loadKnowledge(absRoot);
+  const judged = featureKnowledge(absRoot, feature, f.spec?.contracts ?? null);
+  const { applied, selected } = judged.blueprint ? unitDuties(judged) : { applied: [], selected: [] };
+  const bpOps = f.identity.kind === 'cu' && judged.blueprint ? collectCuOps(judged.blueprint, { id: f.identity.changeUnitId, design_refs: f.design_refs }) : [];
+  const contracts = f.spec?.contracts ?? (f.inputs?.contracts?.state === 'resolved' ? f.inputs.contracts.value : null);
+  const musts = contracts ? obligationsFromContracts(contracts) : [];
+  const statLines = f.identity.kind === 'cu' && phase !== 'spec' ? statDelivery(judged, contracts) : [];
+  const acceptance = f.spec?.acceptance ?? (f.inputs?.acceptance?.state === 'resolved' ? f.inputs.acceptance.value : null);
+  const acItems = [...(acceptance?.criteria ?? []), ...(acceptance?.boundaries ?? []), ...(acceptance?.performance ?? [])];
+  const acLines = acceptance ? formatAcceptanceEntries(acceptance) : [];
+  const reqExit = f.scope === 'frozen' && Array.isArray(f.required_outputs) ? f.required_outputs.join('、') : '待准备/冻结后定';
+  const reqRel = f.identity.kind === 'cu' ? latestBoundCuRequirementRel(absRoot, f, opts) : null;
+
+  const topHead = [
+    `# 阶段义务摘要：${feature} · ${phase}`,
+    `- 归属：${feature} | 类型：${f.identity.kind} | scope：${f.scope}${f.scope_owner ? ` (${f.scope_owner})` : ''} | 出口：${reqExit}`,
+    `- 统计：适用规约 ${applied.length} 条 | 选中模式 ${selected.length} 个 | 四态 ${bpOps.length} | must ${musts.length} | AC ${acItems.length}`,
+  ];
+  const obligationItems = [
+    ...applied.map(d => `- [规约] ${d.source_ref} | 落点=${d.target_refs.join(',') || '-'} | ${String(d.rationale ?? '').replace(/\s+/g, ' ')}`),
+    ...selected.map(s => `- [模式] ${s.ref} | ${(s.roles ?? []).map(r => `${r.role}->${r.target_ref}`).join(', ') || '无角色'}`),
+    ...bpOps.map(o => `- [四态] ${o.owner}/${o.operation_id}: ${o.summary}`),
+    ...musts.map(m => `- [must] ${m.entityPath} <- ${m.sourceRef} (${m.verify || '-'}) : ${String(m.text ?? '').replace(/\s+/g, ' ')}`),
+    ...statLines.map(s => `- [埋点] ${String(s).replace(/\s+/g, ' ')}`),
+    ...acLines,
+  ];
+  const tailNav = [
+    '## 原生输入与闭环命令',
+    f.identity.kind === 'cu'
+      ? `- 必读原件：${reqRel ? `\`${reqRel}\`` : '当前原生需求原件或绑定来源'}`
+      : '- 必读原件：当前原生需求 / contracts.yaml',
+    `- 必读指引：hooks/${phase}/author.md 与命中 devops/knowledge/ 原件`,
+    `- 闭环：npx ts-node harness-runner.ts --phase ${phase} --feature ${feature} [--execute-verifier / --sync-closure]`,
+  ];
+  return { f, topHead, obligationItems, tailNav };
+}
+
+function renderCuObligationsReadOnly(root, feature, phase) {
+  const absRoot = path.resolve(root), { f, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase);
+  const lines = [...topHead, '## 核心义务', ...(obligationItems.length ? obligationItems : ['- 本阶段无额外扩展知识义务']), ...tailNav].flatMap(wrap160);
+  return { ok: true, feature, phase, kind: f.identity.kind, scope: f.scope, scope_owner: f.scope_owner ?? null, read_only: true, text: `${lines.join('\n')}\n` };
+}
+
+function packLinesToLimit(titleLine, lines, maxBytes = CARD_CHUNK_LIMIT) {
+  const titleLines = wrap160(titleLine), chunks = []; let cur = [];
+  for (const rawLine of lines) {
+    const wrapped = wrap160(rawLine);
+    if (cur.length && Buffer.byteLength(`${[...titleLines, ...cur, ...wrapped].join('\n')}\n`, 'utf8') > maxBytes) { chunks.push(cur); cur = [...wrapped]; }
+    else cur.push(...wrapped);
+  }
+  if (cur.length) chunks.push(cur);
+  return chunks;
+}
+
+export function writeCuObligationCard(root, feature, phase, opts = {}) {
+  const absRoot = path.resolve(root), { f, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase, opts);
+  const cuDir = path.join(absRoot, ...f.feature_path.split('/'));
+  const targetAbs = opts.out ? path.resolve(absRoot, opts.out) : path.join(cuDir, 'context', `cu-obligations-${phase}.md`);
+  fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+  const baseName = path.basename(targetAbs, '.md'), partPrefix = `${baseName}-part`;
+  for (const entry of fs.readdirSync(path.dirname(targetAbs))) if (entry.startsWith(partPrefix) && entry.endsWith('.md')) fs.unlinkSync(path.join(path.dirname(targetAbs), entry));
+
+  const wrappedObs = (obligationItems.length ? obligationItems : ['- 本阶段无额外扩展知识义务']).flatMap(wrap160);
+  const singleText = `${[...topHead, '## 核心义务', ...wrappedObs, ...tailNav].flatMap(wrap160).join('\n')}\n`;
+  if (Buffer.byteLength(singleText, 'utf8') <= CARD_CHUNK_LIMIT) {
+    fs.writeFileSync(targetAbs, singleText, 'utf8');
+    return { ok: true, feature, phase, scope: f.scope, scope_owner: f.scope_owner ?? null, files: [{ path: relDisplay(absRoot, targetAbs), sha256: crypto.createHash('sha256').update(singleText, 'utf8').digest('hex'), bytes: Buffer.byteLength(singleText, 'utf8') }], partCount: 1 };
+  }
+  const buildLayout = (firstCount) => {
+    const firstItems = wrappedObs.slice(0, firstCount), restItems = wrappedObs.slice(firstCount);
+    const extraChunks = restItems.length ? packLinesToLimit(`# 阶段义务分块 99：${feature} · ${phase}`, restItems, CARD_CHUNK_LIMIT - 32) : [];
+    const extraMeta = extraChunks.map((lines, idx) => {
+      const pNo = idx + 2, pAbs = path.join(path.dirname(targetAbs), `${baseName}-part${pNo}.md`);
+      const pText = `${[`# 阶段义务分块 ${pNo}：${feature} · ${phase}`, ...lines].flatMap(wrap160).join('\n')}\n`;
+      return { abs: pAbs, rel: relDisplay(absRoot, pAbs), text: pText, sha: crypto.createHash('sha256').update(pText, 'utf8').digest('hex'), bytes: Buffer.byteLength(pText, 'utf8') };
+    });
+    let indexLines = extraMeta.map((e, i) => `- 分块${i + 2}: \`${e.rel}\` (${e.sha.slice(0, 12)})`);
+    const renderP1 = (idxLns) => `${[...topHead, '## 核心义务', ...firstItems, '## 后续分块索引', ...idxLns, ...tailNav].flatMap(wrap160).join('\n')}\n`;
+    let p1Text = renderP1(indexLines);
+    if (Buffer.byteLength(p1Text, 'utf8') > CARD_CHUNK_LIMIT && extraMeta.length > 2) p1Text = renderP1([`- 续块共 ${extraMeta.length} 个（part2..part${extraMeta.length + 1}），按序打开：${extraMeta.slice(0, 2).map(e => `\`${e.rel}\``).join('、')} 等`]);
+    return { extraMeta, p1Text, p1Bytes: Buffer.byteLength(p1Text, 'utf8') };
+  };
+  let lo = 1, hi = wrappedObs.length, best = null;
+  while (lo <= hi) { const mid = (lo + hi) >> 1, cand = buildLayout(mid); if (cand.p1Bytes <= CARD_CHUNK_LIMIT) { best = cand; lo = mid + 1; } else hi = mid - 1; }
+  const chosen = best || buildLayout(0);
+  if (chosen.p1Bytes > CARD_CHUNK_LIMIT || chosen.extraMeta.some(e => e.bytes > CARD_CHUNK_LIMIT)) stop(`CU ${feature}`, `阶段义务卡最终分块仍超出 ${CARD_CHUNK_LIMIT} B`, '精简非核心说明并重试');
+  const writtenExtras = chosen.extraMeta.map(e => { fs.writeFileSync(e.abs, e.text, 'utf8'); return { path: e.rel, sha256: e.sha, bytes: e.bytes }; });
+  fs.writeFileSync(targetAbs, chosen.p1Text, 'utf8');
+  return { ok: true, feature, phase, scope: f.scope, scope_owner: f.scope_owner ?? null, files: [{ path: relDisplay(absRoot, targetAbs), sha256: crypto.createHash('sha256').update(chosen.p1Text, 'utf8').digest('hex'), bytes: chosen.p1Bytes }, ...writtenExtras], partCount: 1 + writtenExtras.length };
+}
+
+const isKtMain = process.argv[1] && (() => {
+  try {
+    const a = fs.realpathSync(path.resolve(process.argv[1])), b = fs.realpathSync(fileURLToPath(import.meta.url));
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch { return false; }
+})();
+if (isKtMain) {
   const argv = process.argv.slice(2), opt = k => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
   const root = opt('--project-root'), feature = opt('--feature'), outArg = opt('--out'), absRoot = root ? path.resolve(root) : '';
+  if (argv.includes('--prepare-cu-request')) {
+    if (!root || !feature) { process.stderr.write('用法：--project-root <根> --feature <cuFID> --prepare-cu-request [--ux <p1,p2>] [--adapter <name>] [--fidelity <f>] [--requirement-file <f>] [--preserve-existing]\n'); process.exit(2); }
+    try {
+      const uxArg = opt('--ux');
+      const res = prepareCuRequirement(absRoot, feature, {
+        uxPaths: uxArg !== undefined ? uxArg.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+        adapter: opt('--adapter'), fidelity: opt('--fidelity'),
+        storyFeature: opt('--story-feature'),
+        requirementFile: opt('--requirement-file'), requirement: opt('--requirement'),
+        preserveExisting: argv.includes('--preserve-existing'),
+      });
+      process.stdout.write(`${JSON.stringify(res, null, 1)}\n`); process.exit(0);
+    } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }
+  }
+  if (argv.includes('--read-obligations')) {
+    const action = opt('--action') || 'spec';
+    if (!root || !feature) { process.stderr.write('用法：--project-root <根> --feature <FID> --action <phase> --read-obligations [--json]\n'); process.exit(2); }
+    try {
+      const res = renderCuObligationsReadOnly(absRoot, feature, action);
+      process.stdout.write(argv.includes('--json') ? `${JSON.stringify(res, null, 1)}\n` : res.text);
+      process.exit(0);
+    } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }
+  }
+  if (argv.includes('--write-obligations')) {
+    const action = opt('--action') || 'spec';
+    if (!root || !feature) { process.stderr.write('用法：--project-root <根> --feature <cuFID> --action <phase> --write-obligations [--out <工程内相对路径>]\n'); process.exit(2); }
+    try {
+      const outTarget = outArg ? loadNative(absRoot).module('scripts/utils/project-relative-path.ts').realProjectPath(absRoot, outArg, '--out') : null;
+      const res = writeCuObligationCard(absRoot, feature, action, { out: outTarget ? relDisplay(absRoot, outTarget) : null });
+      process.stdout.write(`${JSON.stringify(res, null, 1)}\n`); process.exit(0);
+    } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }
+  }
   if (argv.includes('--freeze-scope')) {
     if (!root || !feature) { process.stderr.write('用法：--project-root <根> --feature <id> --freeze-scope\n'); process.exit(2); }
     try {
@@ -754,9 +1087,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       fs.mkdirSync(path.dirname(outTarget), { recursive: true }); fs.writeFileSync(outTarget, task.text, 'utf8');
       process.stdout.write(`已写入 ${relDisplay(absRoot, outTarget)}（${Buffer.byteLength(task.text, 'utf8')} 字节）\n`);
     } else process.stdout.write(task.text);
-    if (args.audience === 'author' && args.feature && !task.preview) {
-      const begun = recordUsage(absRoot, 'begin', { feature: args.feature, step: args.action });
-      if (!begun.ok) process.stderr.write(`[usage] ${args.action} 阶段的开始没有记上（任务照常给出）：${(begun.errors ?? []).join('；')}——修好原因后重跑本命令补记\n`);
-    }
   } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }
 }

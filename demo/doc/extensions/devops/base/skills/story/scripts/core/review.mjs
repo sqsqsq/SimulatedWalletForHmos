@@ -1,0 +1,445 @@
+/**
+ * S04 Story 独立审查收件与单图增强复核（纯 schema: 1 `state.json`，两级键 `textKey` / `contentKey`）。
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { atomicWriteJson, canonicalJson, resolveProjectPaths, sha256Hex } from './next-driver.mjs';
+import { GateError, loadStateSafe, nowIso, posix, readJsonStrict } from './gates.mjs';
+import { canonicalStoryBytes, figureAssetInfo, formalFigures, switchView } from './figures.mjs';
+import { chapterSpan, ZONE_BEGIN, ZONE_END } from './story-doc.mjs';
+import { figureReviewTaskV1, storyReviewTaskV1 } from '../../../../hooks/shared/reader-review-task.mjs';
+import { readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
+import { activeKnowledge } from '../../../../hooks/shared/knowledge.mjs';
+import { readJsonOrNull } from '../../../../hooks/shared/paths.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const BASE_ROOT = path.resolve(HERE, '..', '..', '..', '..');
+const STATUS_ZONE = '审查状态';
+const fileSha256 = abs => (fs.existsSync(abs) && fs.statSync(abs).isFile() ? sha256Hex(fs.readFileSync(abs)) : null);
+const hashLfFile = abs => (fs.existsSync(abs) && fs.statSync(abs).isFile()
+  ? sha256Hex(Buffer.from(fs.readFileSync(abs, 'utf-8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'), 'utf8')) : null);
+
+function stripReviewStatusZone(text) {
+  const re = new RegExp(`(?:\\r?\\n)?<!-- story-build:begin ${STATUS_ZONE}[^\\r\\n]*-->[\\s\\S]*?<!-- story-build:end -->(?:\\r?\\n)?`, 'g');
+  return `${String(text ?? '').replace(re, '\n').trimEnd()}\n`;
+}
+
+function writeReviewStatusZone(featureRoot, storyText, zoneLines) {
+  const contract = readJsonStrict(path.join(BASE_ROOT, 'skills', 'story', 'contracts', 'story-chapters.json'), 'story-chapters.json');
+  const title = (contract?.chapters ?? []).find(c => String(c.id).includes('delivery') || String(c.title).includes('交付'))?.title || '交付与上线';
+  const span = chapterSpan(storyText, title);
+  if (!span) return false;
+  const block = zoneLines.length ? `${ZONE_BEGIN}${STATUS_ZONE} · 来自 state.json -->\n${zoneLines.join('\n')}\n${ZONE_END}` : '';
+  const ch = storyText.slice(span.start, span.end);
+  const re = new RegExp(`(?:\\r?\\n)?<!-- story-build:begin ${STATUS_ZONE}[^\\r\\n]*-->[\\s\\S]*?<!-- story-build:end -->(?:\\r?\\n)?`);
+  const next = re.test(ch) ? ch.replace(re, block ? `\n${block}\n` : '\n') : (block ? `${ch.trimEnd()}\n\n${block}\n` : null);
+  if (next === null) return false;
+  fs.writeFileSync(path.join(featureRoot, 'AR', 'story.md'), `${storyText.slice(0, span.start)}${next}${storyText.slice(span.end)}`, 'utf-8');
+  return true;
+}
+
+export function computeReviewIdentity(projectRoot, feature) {
+  const paths = resolveProjectPaths(projectRoot, feature);
+  if (!fs.existsSync(paths.storyPath)) throw new GateError(`找不到 ${paths.featureRel}/AR/story.md：请先运行 story-cli project 生成并写全正文`);
+  const can = canonicalStoryBytes(paths.featureRoot);
+  const canonicalText = String(can.text ?? fs.readFileSync(paths.storyPath, 'utf-8')).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const storySha = sha256Hex(Buffer.from(canonicalText, 'utf8'));
+  const st = loadStateSafe(projectRoot, feature, paths.featureRoot);
+  if (!fs.existsSync(paths.blueprintPath) || !fs.existsSync(paths.reviewProjectionPath)) {
+    throw new GateError(`找不到已准入蓝图或评审投影（${paths.featureRel}/blueprint/）：须先在 S3 准入蓝图`);
+  }
+  const bpBytes = fs.readFileSync(paths.blueprintPath), bpSha = `sha256:${sha256Hex(bpBytes)}`;
+  const projSha = sha256Hex(fs.readFileSync(paths.reviewProjectionPath));
+  if (st.blueprint?.admission?.status !== 'pass' || st.blueprint?.artifact_sha256 !== bpSha || st.blueprint?.projection_sha256 !== projSha) {
+    throw new GateError('蓝图尚未通过当前版准入（请先完成 S3 review --admit 并刷新投影）');
+  }
+  const rows = [], addRow = (role, rel, sha) => { if (rel && sha) rows.push([role, posix(rel), sha]); };
+  addRow('story', `${paths.featureRel}/AR/story.md`, sha256Hex(Buffer.from(stripReviewStatusZone(canonicalText), 'utf8')));
+  addRow('blueprint', `${paths.featureRel}/blueprint/component-blueprint.yaml`, sha256Hex(bpBytes));
+  addRow('blueprint_review', `${paths.featureRel}/blueprint/component-blueprint.review.md`, hashLfFile(paths.reviewProjectionPath));
+  addRow('contract', 'devops/base/skills/story/contracts/story-chapters.json', hashLfFile(path.join(BASE_ROOT, 'skills', 'story', 'contracts', 'story-chapters.json')));
+  addRow('rules', 'devops/base/rules/story-reader-rules.yaml', hashLfFile(path.join(BASE_ROOT, 'rules', 'story-reader-rules.yaml')));
+
+  const mat = readJsonOrNull(paths.materialsPath), materials = [], meetings = [];
+  if (mat?.schema === 1 && Array.isArray(mat.items)) {
+    addRow('materials_index', `${paths.featureRel}/AR/story-src/materials.json`, sha256Hex(canonicalJson(mat.items.map(i => ({ id: i.id, kind: i.kind, version: i.version, sha256: i.sha256, adopted: i.adopted ?? null })))));
+    for (const it of mat.items) {
+      if (it.kind === 'answer') continue;
+      const srcRel = it.source?.path ? `${paths.featureRel}/${posix(it.source.path)}` : null;
+      const srcSha = srcRel ? (fileSha256(path.join(paths.featureRoot, ...posix(it.source.path).split('/'))) || it.sha256) : it.sha256;
+      addRow('material_source', srcRel, srcSha);
+      const rdRel = it.reading?.path ? `${paths.featureRel}/${posix(it.reading.path)}` : null;
+      if (rdRel) addRow('material_reading', rdRel, fileSha256(path.join(paths.featureRoot, ...posix(it.reading.path).split('/'))));
+      materials.push({ id: it.id, kind: it.kind, version: it.version, sourcePath: srcRel || `${paths.featureRel}/AR/story-src/materials.json`, sourceSha16: String(srcSha).slice(0, 16), readingPath: rdRel });
+      if (it.kind === 'meeting' && srcRel) {
+        const evRel = it.evidence?.path ? `${paths.featureRel}/${posix(it.evidence.path)}` : null;
+        if (evRel) addRow('meeting_evidence', evRel, fileSha256(path.join(paths.featureRoot, ...posix(it.evidence.path).split('/'))) || it.evidence.sha256);
+        const adoptedCorr = Array.isArray(it.evidence?.adopted_corrections) ? it.evidence.adopted_corrections : null;
+        if (adoptedCorr) addRow('meeting_corrections', `${evRel || rdRel || srcRel}#adopted_corrections`, sha256Hex(canonicalJson(adoptedCorr)));
+        const refAbs = path.join(paths.featureRoot, 'AR', 'story-src', 'doc-refresh.md');
+        const refRel = fs.existsSync(refAbs) ? `${paths.featureRel}/AR/story-src/doc-refresh.md` : null;
+        if (refRel) addRow('meeting_refresh', refRel, hashLfFile(refAbs));
+        meetings.push({ rawPath: rdRel || srcRel, originalPath: srcRel, evidencePath: evRel, adoptedCorrections: adoptedCorr ?? [], refreshPath: refRel });
+      }
+    }
+  }
+  const answers = (Array.isArray(st.answers) ? st.answers : []).filter(a => a?.stage !== 'S5' && a?.stage !== 'update' && !String(a?.id ?? '').startsWith('update-materials-') && a?.id !== 'delivery-target' && a?.id !== 'archive-overwrite' && a?.id !== 'restore-overwrite');
+  const answersSha = answers.length ? sha256Hex(canonicalJson(answers.map(a => ({ id: a.id, basis: a.basis, choice: a.choice, reply: a.reply })))) : null;
+  if (answersSha) addRow('answers', `${paths.featureRel}/AR/story-src/state.json#answers`, answersSha);
+  const bizManifest = path.join(paths.root, ...paths.extensionDir.split('/'), 'devops', 'knowledge', 'manifest.yaml');
+  if (fs.existsSync(bizManifest)) {
+    addRow('knowledge_manifest', 'devops/knowledge/manifest.yaml', hashLfFile(bizManifest));
+    const k = activeKnowledge(paths.root);
+    for (const e of [...k.facts, ...k.constraints, ...k.patterns]) {
+      const rf = posix(e.file ?? ''), rel = rf.startsWith('devops/') ? rf : `devops/${rf}`;
+      if (rf) addRow('knowledge', rel, hashLfFile(path.join(paths.root, ...paths.extensionDir.split('/'), ...rel.split('/'))));
+    }
+  }
+  rows.sort((a, b) => (a[0] !== b[0] ? (a[0] < b[0] ? -1 : 1) : (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)));
+  const textKey = sha256Hex(canonicalJson(rows)), figs = formalFigures(canonicalText), figureAssets = {};
+  for (const f of figs) {
+    if (!f.id) continue;
+    const info = figureAssetInfo(paths.featureRoot, f.id);
+    figureAssets[f.id] = {
+      ...info, line: f.line, diagramLines: f.source.split(/\r?\n/),
+      single_key: sha256Hex(canonicalJson([textKey, f.id, info.tree_sha256 || 'missing'])),
+      check: info.present ? { ok: info.ok, issues: info.problems } : { ok: false, issues: [`缺少必做图资产 AR/figures/${f.id}.svg`] },
+    };
+  }
+  const bpRead = readBlueprint(paths.root, paths.feature, 'canonical', paths.feature);
+  return {
+    paths, state: st, canonicalText, storySha,
+    blueprintRev: bpRead?.blueprint?.revision ?? st.blueprint?.revision ?? 1, blueprintSha: bpSha, projectionSha: projSha,
+    materialsDigest: mat?.digest ?? null, answersSha,
+    textKey, contentKey: textKey, figs, figureAssets, materials, meetings,
+    openDecisions: (bpRead?.blueprint?.decisions_and_gaps?.gaps ?? []).map(g => g.id || g.title).filter(Boolean),
+    answers: answers.map(a => ({ id: a.id, choice: a.choice, basis16: String(a.basis).slice(0, 16), reply: a.reply })),
+  };
+}
+
+function nextRoundPaths(projectRoot, baseDirRel) {
+  const baseAbs = path.join(projectRoot, ...baseDirRel.split('/'));
+  if (!fs.existsSync(path.join(baseAbs, 'task.md'))) {
+    fs.mkdirSync(baseAbs, { recursive: true });
+    return { roundId: 1, taskRel: `${baseDirRel}/task.md`, reportRel: `${baseDirRel}/reply.md` };
+  }
+  let idx = 2;
+  while (fs.existsSync(path.join(baseAbs, `r${idx}`, 'task.md'))) idx += 1;
+  fs.mkdirSync(path.join(baseAbs, `r${idx}`), { recursive: true });
+  return { roundId: idx, taskRel: `${baseDirRel}/r${idx}/task.md`, reportRel: `${baseDirRel}/r${idx}/reply.md` };
+}
+
+export function prepareStoryReview(projectRoot, feature, {
+  reader = 'task', figureId = null, forceNew = false, mode = null, creator = null, reason = '',
+} = {}) {
+  const id = computeReviewIdentity(projectRoot, feature), st = id.state;
+  st.reviews = Array.isArray(st.reviews) ? st.reviews : [];
+
+  if (reader === 'unavailable') {
+    if (figureId) throw new GateError('--reader unavailable 不能替代已点名增强图的独立复核，须等待真实独立读者');
+    if (!String(reason ?? '').trim()) throw new GateError('--reader unavailable 必须附 --reason 说明当前宿主缺独立读者能力的真实事实');
+    const prior = st.reviews.filter(r => r.kind === 'story_review');
+    const priorFail = prior.some(r => r.received?.conclusion === 'fail');
+    const stalePrior = prior.some(r => r.received && r.textKey !== id.textKey);
+    const pendingFigs = prior.filter(r => r.textKey === id.textKey && r.received?.conclusion === 'pass').flatMap(r => r.received.enhance_figures ?? []);
+    if (priorFail || stalePrior || pendingFigs.length) {
+      const why = priorFail ? '前版独立审查存在未关闭 fail 阻断' : pendingFigs.length ? `尚有必做增强图未复核（${pendingFigs.join('、')}）` : '稿件/依据在已有审查后已修改（textKey 已变更）';
+      writeReviewStatusZone(id.paths.featureRoot, id.canonicalText, ['- 审查结论：`rereview_pending`（阻断登记与交付）', `- 原因：${why}；宿主暂缺独立读者（${reason.trim()}）。`]);
+      return { ok: true, status: 'blocked', result: 'rereview_pending', contentKey: id.textKey, reason: `${why}；${reason.trim()}` };
+    }
+    const entry = {
+      kind: 'story_unreviewed', contentKey: id.textKey, textKey: id.textKey,
+      story_sha256: id.storySha, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha,
+      materials_digest: id.materialsDigest, answers_sha256: id.answersSha,
+      reason: reason.trim(), disclosed_at: nowIso(),
+    };
+    st.reviews = [...st.reviews.filter(r => r.kind !== 'story_unreviewed'), entry];
+    atomicWriteJson(id.paths.statePath, st);
+    writeReviewStatusZone(id.paths.featureRoot, id.canonicalText, ['- 审查结论：`unreviewed`（首次成文按规则披露未独立审查）', `- 宿主说明：${reason.trim()}`, `- 待核对象：\`${id.textKey}\``]);
+    return { ok: true, status: 'disclosed', result: 'unreviewed', contentKey: id.textKey, textKey: id.textKey, reason: reason.trim() };
+  }
+
+  if (reader !== 'task') throw new GateError(`不支持的 --reader 参数：${reader}（应为 task 或 unavailable）`);
+  switchView(id.paths.featureRoot, 'mermaid');
+
+  const isFig = Boolean(figureId), asset = isFig ? id.figureAssets[figureId] : null;
+  if (isFig && !asset) throw new GateError(`AR/story.md 中找不到正式图 ${figureId}`);
+  if (isFig && !String(creator ?? '').trim()) throw new GateError('单图独立审查派单须传 --creator <制作者或制作会话引用>，用于隔离校验');
+  if (isFig && !asset.present) throw new GateError(`缺少必做增强资产 ${id.paths.featureRel}/AR/figures/${figureId}.svg`);
+  if (isFig && !asset.check?.ok) throw new GateError(`增强图 ${figureId} 静态检查未通过：\n- ${(asset.check?.issues ?? []).join('\n- ')}`);
+  const targetKey = isFig ? asset.single_key : id.textKey;
+  const group = st.reviews.filter(r => r.kind === (isFig ? 'figure_review' : 'story_review') && (!isFig || r.figure_id === figureId));
+  const active = [...group].reverse().find(r => !r.superseded);
+  if (!forceNew && active && active.contentKey === targetKey && fileSha256(path.join(id.paths.root, ...active.task.split('/'))) === active.task_sha256) {
+    return { ok: true, reused: true, kind: active.kind, ...(isFig ? { figure_id: figureId } : {}), round_id: active.round_id, task: active.task, report: active.report, task_sha256: active.task_sha256, contentKey: targetKey, ...(active.received ? { received: active.received } : {}) };
+  }
+  const prevReceived = [...group].reverse().find(r => r.received);
+  const chosenMode = isFig ? null : (mode || (prevReceived ? 'continue' : 'initial'));
+  const dirRel = isFig ? `${id.paths.featureRel}/AR/story-src/reviews/figures/${figureId}-${targetKey.slice(0, 12)}` : `${id.paths.featureRel}/AR/story-src/reviews/text/${targetKey.slice(0, 12)}`;
+  const slot = nextRoundPaths(id.paths.root, dirRel);
+  const pngRel = `${id.paths.featureRel}/AR/figures/${figureId}.png`;
+  const pngCandidateRel = isFig && verifiedRenderProvenance(id.paths, figureId, asset.tree_sha256, pngRel) ? pngRel : null;
+  const taskBody = isFig
+    ? figureReviewTaskV1({
+      feature: id.paths.feature, featRel: id.paths.featureRel, figureId, textKey: id.textKey,
+      assetSha256: asset.tree_sha256, contentKey: targetKey, reportRel: slot.reportRel,
+      deps: asset.deps, assetProblems: asset.check?.issues ?? [], previousReportRel: prevReceived?.report ?? null,
+      pngCandidateRel,
+      diagramLines: asset.diagramLines,
+      neighborLines: (() => {
+        const lines = id.canonicalText.split(/\r?\n/), bIdx = Math.max(0, asset.line - 1);
+        const relEnd = lines.slice(bIdx).findIndex(l => l.trim() === `<!-- story-figure:${figureId}:end -->`);
+        const eIdx = relEnd >= 0 ? bIdx + relEnd : bIdx;
+        const fmt = (from, to) => lines.slice(from, to).map((l, i) => `L${from + i + 1}: ${l}`);
+        return [...fmt(Math.max(0, bIdx - 6), bIdx), `...（正式图 ${figureId}：L${bIdx + 1}–L${eIdx + 1}）...`, ...fmt(eIdx + 1, eIdx + 7)];
+      })(),
+    })
+    : storyReviewTaskV1({
+      projectRoot: id.paths.root, feature: id.paths.feature, featRel: id.paths.featureRel, textKey: id.textKey,
+      contentKey: targetKey, reportRel: slot.reportRel, mode: chosenMode, previousReportRel: prevReceived?.report ?? null,
+      storyBytes: id.canonicalText, blueprintRev: id.blueprintRev, blueprintSha: id.blueprintSha,
+      materials: id.materials, answers: id.answers, openDecisions: id.openDecisions, meetings: id.meetings,
+    });
+  fs.writeFileSync(path.join(id.paths.root, ...slot.taskRel.split('/')), taskBody, 'utf-8');
+  const taskSha = sha256Hex(fs.readFileSync(path.join(id.paths.root, ...slot.taskRel.split('/'))));
+  for (const r of group) r.superseded = true;
+  if (!isFig) st.reviews = st.reviews.filter(r => r.kind !== 'story_unreviewed');
+  const rec = {
+    kind: isFig ? 'figure_review' : 'story_review', round_id: slot.roundId,
+    ...(isFig ? { figure_id: figureId, asset_sha256: asset.tree_sha256, source_sha256: asset.inputs?.source?.sha256 ?? null, svg_sha256: asset.svg_sha256, asset_deps: asset.deps } : { mode: chosenMode }),
+    ...(creator ? { creator: String(creator).trim() } : {}),
+    task: slot.taskRel, report: slot.reportRel, task_sha256: taskSha, contentKey: targetKey, textKey: id.textKey,
+    story_sha256: id.storySha, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha,
+    materials_digest: id.materialsDigest, answers_sha256: id.answersSha,
+    ...(prevReceived && !isFig ? { previous_report: prevReceived.report } : {}), prepared_at: nowIso(),
+  };
+  st.reviews.push(rec);
+  atomicWriteJson(id.paths.statePath, st);
+  return { ok: true, reused: false, ...rec };
+}
+
+function parseReportHeader(text, keys) {
+  const out = {};
+  let lastKeyLine = -1;
+  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  for (let i = 0; i < Math.min(30, lines.length); i++) {
+    const raw = lines[i];
+    const m = /^([a-zA-Z0-9_]+)\s*:\s*(.+)$/.exec(raw.trim().replace(/^[-*]\s+/, '').replace(/\*\*/g, ''));
+    if (m && keys.includes(m[1]) && !(m[1] in out)) {
+      out[m[1]] = m[2].replace(/\s+#.*$/, '').trim().replace(/^`([^`]+)`$/, '$1').trim();
+      lastKeyLine = i;
+    }
+  }
+  const body = lines.slice(lastKeyLine + 1).filter(l => !/^```/.test(l.trim()) && l.trim() !== '' && !/^#{1,6}\s+/.test(l.trim())).join('\n').trim();
+  out._body = body;
+  return out;
+}
+
+function verifiedRenderProvenance(paths, figureId, svgTreeSha256, candidateRel) {
+  const clean = posix(candidateRel).replace(/^\.\//, '');
+  const metaAbs = path.join(paths.srcDir, 'figures', `${figureId}.render.json`);
+  if (!svgTreeSha256 || !fs.existsSync(metaAbs)) return false;
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaAbs, 'utf8'));
+    if (meta?.figure_id !== figureId || meta?.svg_tree_sha256 !== svgTreeSha256) return false;
+    const expectedRel = posix(meta?.artifact_path ?? '').replace(/^\.\//, '');
+    const expectedClean = expectedRel.startsWith('AR/') ? `${paths.featureRel}/${expectedRel}` : expectedRel;
+    if (!expectedClean || expectedClean !== clean || !/^[0-9a-f]{64}$/.test(String(meta?.artifact_sha256 ?? ''))) return false;
+    const abs = path.join(paths.root, ...clean.split('/'));
+    return fileSha256(abs) === meta.artifact_sha256;
+  } catch {
+    return false;
+  }
+}
+
+function resolveViewedArtifact(paths, figureId, svgTreeSha256, headerVal) {
+  const clean = headerVal && !/^none$/i.test(headerVal) ? posix(headerVal).replace(/^\.\//, '') : '';
+  if (!clean) return { path: null, rejected: '缺少显式 viewed_artifact 路径' };
+  const rel = clean.startsWith('AR/') ? `${paths.featureRel}/${clean}` : clean;
+  if (path.isAbsolute(rel) || rel.split('/').includes('..')) return { path: null, rejected: `${rel}（非法路径）` };
+  const abs = path.join(paths.root, ...rel.split('/'));
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return { path: null, rejected: `${rel}（文件不存在）` };
+  if (rel.toLowerCase().endsWith('.svg')) {
+    if (rel === `${paths.featureRel}/AR/figures/${figureId}.svg`) return { path: rel, rejected: null };
+    return { path: null, rejected: `${rel}（非当前正式图 ${figureId}.svg）` };
+  }
+  if (verifiedRenderProvenance(paths, figureId, svgTreeSha256, rel)) return { path: rel, rejected: null };
+  return { path: null, rejected: `${rel}（缺少绑定当前 svg_tree_sha256 的 AR/story-src/figures/${figureId}.render.json 同源证明）` };
+}
+
+export function receiveStoryReview(projectRoot, feature, { taskPath, completion, receipt, providerId = null, executor = null } = {}) {
+  let comp, rec;
+  try { comp = typeof completion === 'string' ? JSON.parse(completion) : completion; } catch { throw new GateError('receive 拒绝：completion 不是合法 JSON'); }
+  const receiptRaw = typeof receipt === 'string' ? receipt : JSON.stringify(receipt);
+  if (!comp?.invocation || comp.state !== 'completed') throw new GateError('receive 拒绝：调用未处于 completed 状态或缺少 invocation 标识');
+  if (Buffer.byteLength(receiptRaw, 'utf8') > 200) throw new GateError('receive 拒绝：短回执超过 200 UTF-8 bytes');
+  try { rec = JSON.parse(receiptRaw); } catch { throw new GateError('receive 拒绝：receipt 不是合法 JSON'); }
+
+  const paths = resolveProjectPaths(projectRoot, feature), taskRel = posix(path.isAbsolute(taskPath) ? path.relative(paths.root, taskPath) : taskPath);
+  const st = loadStateSafe(projectRoot, feature, paths.featureRoot), reviews = Array.isArray(st.reviews) ? st.reviews : [];
+  const pending = [...reviews].reverse().find(r => (r.kind === 'story_review' || r.kind === 'figure_review') && r.task === taskRel);
+  if (!pending) throw new GateError(`state.json 中找不到任务 ${taskRel}`);
+  if (pending.superseded) throw new GateError(`审查任务 ${taskRel} 已被新派单取代，拒绝接收过期任务`);
+  if (reviews.some(r => r !== pending && r.received?.invocation === comp.invocation)) throw new GateError(`调用信号 ${comp.invocation} 已被既有派单受理，禁止跨轮重放`);
+  if (fileSha256(path.join(paths.root, ...taskRel.split('/'))) !== pending.task_sha256) throw new GateError(`任务文件 ${taskRel} 已被修改或缺失`);
+  if (rec.status !== 'ok' || rec.report_path !== path.posix.basename(pending.report) || !/^[0-9a-f]{64}$/.test(String(rec.sha256 ?? '')) || !Number.isInteger(rec.blocker_count) || rec.blocker_count < 0) {
+    throw new GateError('receive 拒绝：短回执缺少 status:"ok"、匹配 report_path、64 位 sha256 或非负整数 blocker_count');
+  }
+  const execId = String(executor || providerId || comp.executor || '').trim();
+  if (pending.kind === 'figure_review') {
+    if (!execId) throw new GateError('receive 拒绝：单图复核必须明确独立执行者标识（--executor / --provider / completion.executor）');
+    if (pending.creator && execId.toLowerCase() === String(pending.creator).trim().toLowerCase()) {
+      throw new GateError(`receive 拒绝：单图复核创建者（${pending.creator}）与执行者须独立隔离，不能同一身份`);
+    }
+  }
+  const reportFull = path.join(paths.root, ...pending.report.split('/'));
+  if (pending.received) {
+    if (pending.received.invocation === comp.invocation && pending.received.report_sha256 === rec.sha256) {
+      if (!fs.existsSync(reportFull) || fileSha256(reportFull) !== pending.received.report_sha256) {
+        throw new GateError(`审查报告原件 ${pending.report} 缺失或与已收摘要不符，拒绝幂等放行`);
+      }
+      if (execId && pending.received.executor && execId !== pending.received.executor) {
+        throw new GateError(`执行者（${execId}）与首次收件记录（${pending.received.executor}）不符`);
+      }
+      return { ok: true, idempotent: true, kind: pending.kind, ...(pending.figure_id ? { figure_id: pending.figure_id } : {}), ...pending.received, task: pending.task, report: pending.report, contentKey: pending.contentKey };
+    }
+    throw new GateError(`该派单 ${taskRel} 已接收过报告，拒绝覆写已有收件记录`);
+  }
+  const idNow = computeReviewIdentity(projectRoot, feature);
+  if (idNow.textKey !== pending.textKey) throw new GateError(`receive 拒绝：正文或依据已变化（当前 textKey=${idNow.textKey.slice(0, 12)}），请重派审查`);
+  if (pending.kind === 'figure_review' && idNow.figureAssets[pending.figure_id]?.single_key !== pending.contentKey) {
+    throw new GateError(`receive 拒绝：单图 ${pending.figure_id} 资产已变化，请重新 --prepare --figure ${pending.figure_id}`);
+  }
+  if (!fs.existsSync(reportFull)) throw new GateError(`找不到审查报告原件：${pending.report}`);
+  const reportBytes = fs.readFileSync(reportFull), reportSha = sha256Hex(reportBytes), reportText = reportBytes.toString('utf-8');
+  if (reportSha !== rec.sha256) throw new GateError(`报告 ${pending.report} 实际字节 SHA 与回执不一致`);
+
+  const h = parseReportHeader(reportText, ['content_key', 'figure_id', 'conclusion', 'enhance_figures', 'visual_verification', 'viewed_artifact']);
+  if (h.content_key !== pending.contentKey) throw new GateError(`报告 content_key（${h.content_key || '缺失'}）与派单 ${pending.contentKey} 不一致`);
+  if (h.conclusion !== 'pass' && h.conclusion !== 'fail') throw new GateError(`报告 conclusion 必须为 pass 或 fail（实得 ${h.conclusion || '缺失'}）`);
+  if (rec.blocker_count > 0 && h.conclusion === 'pass') throw new GateError('报告 conclusion 为 pass，但回执 blocker_count > 0');
+  if (!h._body) throw new GateError(`审查报告 ${pending.report} 仅有头部键行、缺少实际审读正文，拒绝收件`);
+
+  const extra = {};
+  if (pending.kind === 'story_review') {
+    if (!('enhance_figures' in h)) throw new GateError('报告头缺少 enhance_figures 字段（填 none 或正式图 ID 列表）');
+    const rawEnh = String(h.enhance_figures).trim(), enh = /^none$/i.test(rawEnh) ? [] : rawEnh.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+    if (!/^none$/i.test(rawEnh) && !enh.length) throw new GateError('enhance_figures 无有效值');
+    const badIds = enh.filter(fid => !idNow.figs.some(f => f.id === fid));
+    if (badIds.length) throw new GateError(`enhance_figures 包含不存在的正式图 ID：${badIds.join('、')}`);
+    if (pending.previous_report && !/核销|前报|前版|上一轮/i.test(reportText) && !reportText.includes(path.posix.basename(pending.previous_report))) {
+      throw new GateError(`修订/续接报告必须逐项核销前报 ${pending.previous_report} 的发现`);
+    }
+    extra.enhance_figures = enh;
+  } else {
+    if (h.figure_id !== pending.figure_id) throw new GateError(`单图报告 figure_id（${h.figure_id || '缺失'}）与派单 ${pending.figure_id} 不一致`);
+    if (h.visual_verification !== 'rendered_view' && h.visual_verification !== 'source_only') throw new GateError(`visual_verification 必须为 rendered_view 或 source_only（实得 ${h.visual_verification || '缺失'}）`);
+    if (h.visual_verification === 'rendered_view') {
+      const viewed = resolveViewedArtifact(paths, pending.figure_id, idNow.figureAssets[pending.figure_id]?.tree_sha256, h.viewed_artifact);
+      if (!viewed.path) {
+        throw new GateError(`receive 拒绝：rendered_view 未能核实同源实看图像${viewed.rejected ? `（${viewed.rejected}）` : ''}——须实看 ${paths.featureRel}/AR/figures/${pending.figure_id}.svg 或带 .render.json 同源证明的同版渲染图；仅核源码时填 source_only`);
+      }
+      extra.viewed_artifact = viewed.path;
+    }
+    extra.figure_id = pending.figure_id;
+    extra.visual_verification = h.visual_verification;
+  }
+  pending.received = { invocation: comp.invocation, ...(execId ? { executor: execId } : {}), report_sha256: reportSha, conclusion: h.conclusion, blocker_count: rec.blocker_count, ...extra, received_at: nowIso() };
+  if (pending.kind === 'story_review') st.reviews = st.reviews.filter(r => r.kind !== 'story_unreviewed');
+  atomicWriteJson(idNow.paths.statePath, st);
+  if (pending.kind === 'story_review' && h.conclusion === 'pass') writeReviewStatusZone(idNow.paths.featureRoot, idNow.canonicalText, []);
+  return { ok: true, idempotent: false, kind: pending.kind, ...pending.received, task: pending.task, report: pending.report, contentKey: pending.contentKey };
+}
+
+export function checkStoryReview(projectRoot, feature, identity = null) {
+  const id = identity || computeReviewIdentity(projectRoot, feature), reviews = Array.isArray(id.state.reviews) ? id.state.reviews : [], problems = [];
+  const storyReviews = reviews.filter(r => r.kind === 'story_review');
+  const acceptedOnCurrent = storyReviews.filter(r => r.contentKey === id.textKey && r.received);
+  const curStory = [...acceptedOnCurrent].reverse().find(Boolean);
+  const unreviewed = [...reviews].reverse().find(r => r.kind === 'story_unreviewed' && r.contentKey === id.textKey);
+  const priorFail = storyReviews.some(r => r.received?.conclusion === 'fail'), stalePrior = storyReviews.some(r => r.received && r.textKey !== id.textKey);
+  const authorEnhanced = Object.entries(id.figureAssets).filter(([, a]) => a.present).map(([fid]) => fid);
+  const reqSet = new Set(authorEnhanced);
+  for (const r of acceptedOnCurrent) {
+    for (const fid of r.received.enhance_figures ?? []) reqSet.add(fid);
+  }
+  const enhanceFigures = [...reqSet].sort();
+  let status = 'blocked', enhancementFulfilled = true;
+  const visualSummary = {}, pendingFigures = [];
+  if (curStory) {
+    const storyRepSha = curStory.report ? fileSha256(path.join(id.paths.root, ...curStory.report.split('/'))) : null;
+    if (!storyRepSha || storyRepSha !== curStory.received.report_sha256) {
+      problems.push(`当前版 Story 审查报告原件 ${curStory.report ?? '缺失'} 不存在或已被篡改（磁盘 SHA 与收件记录不符）`);
+    } else if (curStory.received.conclusion !== 'pass' || curStory.received.blocker_count > 0) {
+      problems.push(`当前版 Story 审查未通过（conclusion=${curStory.received.conclusion}, blocker_count=${curStory.received.blocker_count}）`);
+    } else {
+      status = 'pass';
+      for (const fid of enhanceFigures) {
+        const asset = id.figureAssets[fid];
+        const curFig = asset ? [...reviews].reverse().find(r => r.kind === 'figure_review' && r.figure_id === fid && r.contentKey === asset.single_key && r.received) : null;
+        const figRepSha = curFig?.report ? fileSha256(path.join(id.paths.root, ...curFig.report.split('/'))) : null;
+        if (!asset) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 不再存在于正文正式图`); }
+        else if (!asset.present) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 缺少 SVG 资产 AR/figures/${fid}.svg`); }
+        else if (!asset.check?.ok) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 未通过 SVG 安全检查：${(asset.check?.issues ?? []).join('；')}`); }
+        else if (!curFig) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 缺少当前资产的独立复核（single_key=${asset.single_key.slice(0, 12)}）`); }
+        else if (!figRepSha || figRepSha !== curFig.received.report_sha256) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 复核报告原件 ${curFig.report ?? '缺失'} 不存在或已被篡改`); }
+        else if (curFig.received.conclusion !== 'pass' || curFig.received.blocker_count > 0) { enhancementFulfilled = false; pendingFigures.push(fid); problems.push(`必做增强图 ${fid} 复核未通过（conclusion=${curFig.received.conclusion}）`); }
+        else visualSummary[fid] = { visual_verification: curFig.received.visual_verification, ...(curFig.received.viewed_artifact ? { viewed_artifact: curFig.received.viewed_artifact } : {}), report: curFig.report, report_sha256: curFig.received.report_sha256 };
+      }
+      if (!enhancementFulfilled) status = 'blocked';
+    }
+  } else if (unreviewed && !priorFail && !stalePrior && enhanceFigures.length === 0) {
+    const svgBad = Object.entries(id.figureAssets).filter(([, a]) => a.present && !a.check?.ok).map(([fid, a]) => `图 ${fid} 安检未过：${(a.check?.issues ?? []).join('；')}`);
+    if (svgBad.length) problems.push(...svgBad); else status = 'unreviewed';
+  } else {
+    if (enhanceFigures.length > 0 && !curStory) problems.push(`已有增强 SVG（${enhanceFigures.join('、')}），须完成当前版全文及单图独立复核`);
+    else problems.push(stalePrior ? '稿件或材料在已有审查后已变动（textKey 已变更），请重新完成 Story 独立审查' : priorFail ? '前版 Story 审查有未关闭阻断（fail），不得跳过复核' : '缺少当前版 Story 独立审查（可运行 review --prepare 或确无独立读者时 --reader unavailable）');
+  }
+  for (const [fid, a] of Object.entries(id.figureAssets)) {
+    if (a.present && !a.check?.ok && !enhanceFigures.includes(fid)) problems.push(`AR/figures/${fid}.svg 安检未过：${(a.check?.issues ?? []).join('；')}`);
+  }
+  const deliverable = problems.length === 0 && (status === 'pass' || status === 'unreviewed') && enhancementFulfilled;
+  return {
+    ok: true, deliverable, status, textKey: id.textKey, contentKey: id.textKey,
+    enhancement_fulfilled: enhancementFulfilled, enhance_figures: enhanceFigures, pending_figures: pendingFigures, visual_verification: visualSummary,
+    ...(Object.values(visualSummary).some(v => v.visual_verification === 'source_only') ? { visual_benefit_pending: true } : {}),
+    story_review: curStory ? { task: curStory.task, report: curStory.report, ...curStory.received } : (unreviewed || null),
+    figureAssets: Object.fromEntries(Object.entries(id.figureAssets).map(([k, v]) => [k, { present: v.present, svg_sha256: v.svg_sha256, tree_sha256: v.tree_sha256, single_key: v.single_key, ...(v.deps?.length ? { deps: v.deps } : {}) }])),
+    problems,
+  };
+}
+
+export function registrationSignature(id, rev) {
+  return sha256Hex(canonicalJson({
+    story_sha256: id.storySha,
+    blueprint_revision: id.blueprintRev,
+    blueprint_sha256: id.blueprintSha,
+    projection_sha256: id.projectionSha,
+    textKey: rev.textKey,
+    figureAssets: rev.figureAssets,
+    review_status: rev.status,
+    story_report: rev.story_review?.report ?? null,
+    story_report_sha256: rev.story_review?.report_sha256 ?? null,
+    enhance_figures: rev.enhance_figures ?? [],
+    visual_verification: rev.visual_verification ?? {},
+  }));
+}
+
+export function isRegistrationCurrent(paths, st, id, rev) {
+  if (!rev?.deliverable || !st?.story?.registered_at) return false;
+  const regSig = registrationSignature(id, rev);
+  if (st.story.registration_sha256 && st.story.registration_sha256 !== regSig) return false;
+  const sameFields = st.story.story_sha256 === id.storySha
+    && st.story.blueprint_revision === id.blueprintRev
+    && st.story.blueprint_sha256 === id.blueprintSha
+    && (!st.story.projection_sha256 || st.story.projection_sha256 === id.projectionSha)
+    && st.story.textKey === rev.textKey
+    && canonicalJson(st.story.figureAssets ?? {}) === canonicalJson(rev.figureAssets)
+    && (st.story.review?.status ?? null) === rev.status
+    && (st.story.review?.report ?? null) === (rev.story_review?.report ?? null)
+    && (st.story.review?.report_sha256 ?? null) === (rev.story_review?.report_sha256 ?? null)
+    && canonicalJson(st.story.review?.visual_verification ?? {}) === canonicalJson(rev.visual_verification ?? {});
+  const baseManifest = st.story.baseline?.path ? path.join(paths.root, ...String(st.story.baseline.path).split('/'), 'manifest.json') : null;
+  return Boolean(sameFields && baseManifest && fs.existsSync(baseManifest));
+}
