@@ -164,17 +164,16 @@ function inspectStoryFiguresFast(paths) {
 
 function findCurrentFigureReviewFast(paths, reviews, fid, { svgSha, expectedTextKey = null, expectedSingleKey = null } = {}) {
   if (!svgSha) return null;
+  const depsMatch = r => (r.asset_deps ?? []).every(d => fileShaFast(paths.featureRoot, d.path) === d.sha256);
   const fr = [...reviews].reverse().find(r => r.kind === 'figure_review'
     && r.figure_id === fid
     && (!expectedSingleKey || r.contentKey === expectedSingleKey)
     && (!expectedTextKey || r.textKey === expectedTextKey)
     && r.svg_sha256 === svgSha
+    && depsMatch(r)
     && r.received);
   if (!fr || fr.received?.conclusion !== 'pass' || (fr.received?.blocker_count ?? 0) > 0) return null;
   if (!fr.report || fileShaFast(paths.root, fr.report) !== fr.received.report_sha256) return null;
-  for (const d of fr.asset_deps ?? []) {
-    if (fileShaFast(paths.featureRoot, d.path) !== d.sha256) return null;
-  }
   return fr;
 }
 
@@ -423,7 +422,7 @@ function buildTaskCard(paths, s) {
           : `S4，完成 ${id} 独立审查与正式登记。`;
     return renderCard(goal,
       [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题）`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, `${paths.materialsRel}（本单采用材料与原型）与 ${paths.stateRel}（有效人答）`],
-      [`按十章读者问题写全 ${paths.featureRel}/AR/story.md 并过 \`check\`，可按双判据先建同 ID 增强 SVG；再经 \`review --prepare/--receive\` 完成独审与单图复核后 \`publish --register\`。`],
+      [`按十章读者问题写全 ${paths.featureRel}/AR/story.md 并过 \`check\`；四类复杂关系作候选，满足双判据须先建同 ID 增强 SVG，事实写反先修 Mermaid；再经 \`review --prepare/--receive\` 完成独审与单图复核后 \`publish --register\`。`],
       '清楚简单的图直接保留 Mermaid，无需写豁免；无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',
       nextCmd);
   }

@@ -843,44 +843,83 @@ class S04ReviewAndPublishTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Full story review + both initial figure reviews
+        # Full story review + both initial figure reviews (also verify R2/R3 instructions)
         _, p_sr, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        sr_task_txt = (self.root / p_sr["task"]).read_text(encoding="utf-8")
+        self.assertIn("禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”", sr_task_txt)
+        self.assertIn("不得只凭源码断定普通渲染清楚", sr_task_txt)
         self.assertEqual(0, self._receive_story_review(fid, p_sr, invocation="inv-f4-sr1")[0])
 
-        def pass_fig(fig_id: str, inv: str) -> None:
-            c_fp, fp, raw_fp = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig_id, "--creator", "svg-maker", env=self.env)
+        def send_fig(fig_id: str, inv: str, *, conclusion: str = "pass", blocker_count: int = 0, force_new: bool = False) -> None:
+            args = ["review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig_id, "--creator", "svg-maker"]
+            if force_new:
+                args.append("--new")
+            c_fp, fp, raw_fp = _run_cli(self.root, *args, env=self.env)
             self.assertEqual(0, c_fp, raw_fp)
             rep = self.root / fp["report"]
             rep.parent.mkdir(parents=True, exist_ok=True)
             rep.write_text(
-                f"content_key: {fp['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\nvisual_verification: source_only\n\n## 复核说明\n\n完整一致。\n",
+                f"content_key: {fp['contentKey']}\nfigure_id: {fig_id}\nconclusion: {conclusion}\nvisual_verification: source_only\n\n## 复核说明\n\n{'完整一致。' if conclusion == 'pass' else '存在排布阻断。'}\n",
                 encoding="utf-8",
             )
             c_fr, _, raw_fr = _run_cli(
                 self.root, "review", "--feature", fid, "--receive", "--task", fp["task"],
                 "--completion", json.dumps({"invocation": inv, "state": "completed"}),
-                "--receipt", json.dumps({"status": "ok", "report_path": Path(fp["report"]).name, "sha256": _sha256_bytes(rep.read_bytes()), "blocker_count": 0}),
+                "--receipt", json.dumps({"status": "ok", "report_path": Path(fp["report"]).name, "sha256": _sha256_bytes(rep.read_bytes()), "blocker_count": blocker_count}),
                 "--executor", "svg-reviewer", env=self.env,
             )
             self.assertEqual(0, c_fr, raw_fr)
 
-        pass_fig(fig1, "inv-f4-fig1-a")
-        pass_fig(fig2, "inv-f4-fig2-a")
+        send_fig(fig1, "inv-f4-fig1-a")
+        send_fig(fig2, "inv-f4-fig2-a")
         self.assertEqual(("S4", "publish --register"), (_run_cli(self.root, "next", "--feature", fid, env=self.env)[1]["stage"], _run_cli(self.root, "next", "--feature", fid, env=self.env)[1]["next"]))
 
-        # Modify ONLY external CSS dependency referenced by fig1 (fig1.svg & story.md unchanged)
+        # 1) A -> B (unreviewed): three entries block (next, review --check, publish --register)
+        dep_a_text = "rect { fill: #ffffff; }\n"
         dep_css.write_text("rect { fill: #f5f5f5; stroke: #111111; }\n", encoding="utf-8")
         c_n1, n1, raw_n1 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S4", f"review --prepare --figure {fig1}"), (c_n1, n1.get("stage"), n1.get("next")), raw_n1)
+        c_chk1, rc1, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
+        self.assertEqual((0, False), (c_chk1, rc1.get("deliverable")), rc1)
+        self.assertEqual(1, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
 
-        # Unaffected story review & fig2 review remain reusable; only fig1 re-reviewed -> then publish --register
+        # 2) B reviewed: unaffected story & fig2 remain reusable; B registers cleanly
         self.assertTrue(_run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)[1].get("reused"))
         self.assertTrue(_run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig2, "--creator", "svg-maker", env=self.env)[1].get("reused"))
-        pass_fig(fig1, "inv-f4-fig1-b")
+        send_fig(fig1, "inv-f4-fig1-b")
         c_n2, n2, raw_n2 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S4", "publish --register"), (c_n2, n2.get("stage"), n2.get("next")), raw_n2)
+        c_chk2, rc2, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_chk2, rc2.get("deliverable")), rc2)
         c_pub, pub, raw_pub = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
         self.assertEqual((0, True), (c_pub, pub.get("ok")), raw_pub)
+
+        # 3) Revert asset from B back to already-reviewed A: next / review --check / publish --register all reuse A's valid report
+        dep_css.write_text(dep_a_text, encoding="utf-8")
+        c_n3, n3, raw_n3 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", "publish --register"), (c_n3, n3.get("stage"), n3.get("next")), raw_n3)
+        c_chk3, rc3, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_chk3, rc3.get("deliverable")), rc3)
+        c_pub3, pub3, raw_pub3 = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_pub3, pub3.get("ok")), raw_pub3)
+        c_del3, del3, _ = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_del3, del3.get("deliverable")), del3)
+
+        # 4) Same identity A receives fail -> MUST NOT fall back to older A pass across all three entries
+        send_fig(fig1, "inv-f4-fig1-a-fail", conclusion="fail", blocker_count=1, force_new=True)
+        c_n4, n4, raw_n4 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", f"review --prepare --figure {fig1}"), (c_n4, n4.get("stage"), n4.get("next")), raw_n4)
+        c_chk4, rc4, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
+        self.assertEqual((0, False), (c_chk4, rc4.get("deliverable")), rc4)
+        self.assertEqual(1, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
+
+        # 5) R2/R3 text alignment across story-write.md & story-reader-rules.yaml
+        sw_txt = (DEV_EXT / "base" / "skills" / "story" / "phases" / "story-write.md").read_text(encoding="utf-8")
+        rules_txt = (DEV_EXT / "base" / "rules" / "story-reader-rules.yaml").read_text(encoding="utf-8")
+        self.assertIn("**须**依", sw_txt)
+        self.assertIn("不得仅凭 Mermaid 源码断定普通渲染排布清晰", rules_txt)
+        self.assertIn("禁止用第 5–10 章或附录替第 2–4 章补答", rules_txt)
+        self.assertNotIn("corrections.json", rules_txt)
 
 
 if __name__ == "__main__":
