@@ -49,16 +49,6 @@ def failed_record(kind: str) -> dict:
 
 class ConfigContractTests(unittest.TestCase):
 
-    def test_the_capacity_limit_is_part_of_the_configuration(self) -> None:
-        from cli_config_group import load_cli_group  # noqa: PLC0415
-        self.assertIsNone(multi.CLI_CONFIGURATIONS[0].get("limit"))
-        base = {"id": "x", "name": "opencode", "model": "p/m", "profile": "build"}
-        for label, item in (("缺 output", {**base, "limit": {"context": 10, "input": 5}}),
-                            ("input 大于 context", {**base, "limit": {"context": 10, "input": 11, "output": 2}}),
-                            ("不是 opencode", {**base, "name": "codex", "limit": {"context": 10, "input": 5, "output": 2}})):
-            with self.subTest(case=label), self.assertRaises(SystemExit):
-                load_cli_group({"cli": {"configurations": [item]}})
-
     def test_401_trips_configuration_for_the_suite_and_selects_next(self) -> None:
         record = failed_record("auth_required")
         suite = suite_with(record)

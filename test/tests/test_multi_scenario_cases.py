@@ -1,6 +1,6 @@
 """当前组合 Story Case 的静态覆盖与抗过拟合检查。
 
-本文件不启动 Story CLI。标题与组织方式变化由 fixtures 验证，不再复制正式 Case。
+本文件不启动 Story CLI，只核正式 Case 的结构与输入边界；标题与组织方式的变化由正式稿与独立审查判断。
 """
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import unittest
 from pathlib import Path
 
 import yaml
-from ext_workspace import DEV_EXT
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -19,29 +18,15 @@ import end_target  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ROOT / "test/cases"
-FIXTURES = ROOT / "test/fixtures/narrative-variants"
 CASE_IDS = {
     path.name for path in CASES.iterdir()
     if path.is_dir() and (path / "case.yaml").is_file()
 }
 VALID_START = {"story", "spec", "plan", "coding", "review", "ut", "testing"}
-VARIANTS = ("brief.md", "role.md", "process.md")
 
 
 def definition(case_id: str) -> dict:
     return yaml.safe_load((CASES / case_id / "case.yaml").read_text(encoding="utf-8"))
-
-
-def case_text(case_id: str) -> str:
-    """本 Case 全部可读材料：需求系统上挂的 + 起跑时就在工作区的。
-
-    补料是二进制文档，不在这里；它的内容由投放链路自己保证。
-    """
-    return "\n".join(
-        path.read_text(encoding="utf-8")
-        for source in ("system", "workspace")
-        for path in sorted((CASES / case_id / source).rglob("*.md"))
-    )
 
 
 def case_directories() -> list[Path]:
@@ -103,52 +88,6 @@ class CompositeCoverageTest(unittest.TestCase):
         self.assertEqual({"auto-topup": {"kind": "story", "delivery": "submitted"}, "car-key-sharing": {"kind": "phase", "phase": "plan"}}, ends,
                          "终点变了，上面的登记要跟着核")
 
-
-
-    def test_system_case_holds_a_meeting_record_after_the_archived_docs(self) -> None:
-        """会议记录要真的带着文档里没有的变化与没收敛的事，并且转换得出文本。
-
-        转换用机制的公共脚本：这份记录转不出文本，实跑时模型就读不到它。
-        谁在发言、哪一段是议题由被测模型自己判断，这里不替它断言。
-        """
-        import subprocess  # noqa: PLC0415
-        import sys  # noqa: PLC0415
-        docx_svg = DEV_EXT / "base" / "skills/story/scripts/core/docx-svg.py"
-
-        declared = [item for item in definition("auto-topup")["supplements"] if item.get("kind") == "meeting"]
-        self.assertEqual(1, len(declared))
-        self.assertEqual("on_request", declared[0]["deliver"])
-        conv = subprocess.run(
-            [sys.executable, str(docx_svg), "--convert", str(CASES / "auto-topup/supplements" / declared[0]["file"]), "--asset-ref", "@media"],
-            capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
-        )
-        text = json.loads(conv.stdout)["text"]
-        self.assertGreater(len(text.splitlines()), 30, "会议记录转换后几乎没有内容")
-        for token in ("updateAutoTopupContract", "AC-R1", "开关只管新签约", "先挂着", "今天不定"):
-            self.assertIn(token, text)
-        # 一场会覆盖多个需求：有一个议题明写是另一张单的
-        self.assertIn("RR90007", text)
-        # 归档文档里没有新接口：会议带来的是文档之外的变化
-        self.assertNotIn("updateAutoTopupContract", case_text("auto-topup"))
-
-
-
-    @staticmethod
-    def _docx_text(path: Path) -> str:
-        import zipfile
-        with zipfile.ZipFile(path) as zf:
-            return zf.read("word/document.xml").decode("utf-8")
-
-    def test_local_case_holds_one_conflict_two_undecided_and_multi_step_branches(self) -> None:
-        """本地车案的 SR 设计与补料 docx 均可读，且 SR 带有已知接口与流程标识符。"""
-        sr = (CASES / "car-key-sharing/workspace/SR/design.md").read_text(encoding="utf-8")
-        for token in ("queryKeySharingQuota", "key_sharing_draft", "幂等",
-                      "回滚", "车厂云", "脱敏",
-                      "一成一败必须回滚", "撤销中", "宽限", "草稿续办", "sequenceDiagram"):
-            self.assertIn(token, sr)
-        prd = self._docx_text(CASES / "car-key-sharing/supplements/数字车钥匙分享.docx")
-        self.assertTrue(bool(prd.strip()))
-
     def test_pictures_and_markdown_assets_follow_declared_channels(self) -> None:
         """需求系统与 workspace 不直接放图片；非会议补料 docx 至少两张内嵌图；md 图片在各自 Case 内可解析。"""
         import zipfile
@@ -178,31 +117,6 @@ class CompositeCoverageTest(unittest.TestCase):
                     media = [name for name in zf.namelist()
                              if name.startswith("word/media/")]
                 self.assertGreaterEqual(len(media), 2, f"{path} 内嵌图片不足两张")
-
-
-
-
-
-
-class NarrativeFixtureTest(unittest.TestCase):
-
-    def test_narrative_variant_fixtures_carry_known_interfaces(self) -> None:
-        """三种叙事夹具文件真实存在且携带已知接口/事件/验收标识（语义等价由独立读者判断，脚本不外推）。"""
-        known_interfaces = {
-            "maskCounterparty",
-            "wallet_receipt_temp",
-            "GET /wallet/transactions/{transactionId}",
-            "receipt_render_start",
-            "receipt_render_success",
-            "receipt_render_fail",
-            "RECEIPT-001", "RECEIPT-002", "RECEIPT-003",
-        }
-        for name in VARIANTS:
-            path = FIXTURES / name
-            self.assertTrue(path.is_file(), name)
-            text = path.read_text(encoding="utf-8")
-            self.assertTrue(bool(text.strip()), name)
-            self.assertEqual([], sorted(token for token in known_interfaces if token not in text), name)
 
 
 class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):

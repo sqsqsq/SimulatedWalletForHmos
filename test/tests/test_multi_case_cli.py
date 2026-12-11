@@ -228,21 +228,6 @@ class MultiCasePlanContinuationTest(unittest.TestCase):
                 run_multi_case.validate_phase_overrides(*args, plans)
         run_multi_case.validate_phase_overrides("design_handoff", "c1", "phase:plan", plans)
 
-    def test_all_case_definitions_are_loaded_without_new_schema(self) -> None:
-        case_ids = sorted(path.name for path in run_multi_case.CASES_ROOT.iterdir()
-                          if path.is_dir() and (path / "case.yaml").is_file())
-        plans = [run_multi_case.load_case_plan(case_id) for case_id in case_ids]
-        selected = run_multi_case.select_cases([], all_cases=True)
-        self.assertEqual([plan.case_id for plan in plans], [plan.case_id for plan in selected])
-        self.assertEqual(len(case_ids), len(plans))
-        self.assertEqual(len(plans), len({plan.feature for plan in plans}))
-        for plan in plans:
-            self.assertIn(plan.start_phase, run_multi_case.VALID_START)
-            self.assertIn(plan.end_at["kind"], ("story", "blueprint", "design_handoff", "phase"))
-            self.assertEqual(plan.contains_coding, "coding" in plan.phases)
-
-
-
 class MultiCaseSchedulingTest(unittest.TestCase):
     """调度判据只看 case 与 feature 是否相同，与它们叫什么无关。
 

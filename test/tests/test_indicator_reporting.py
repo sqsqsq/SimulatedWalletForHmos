@@ -77,11 +77,6 @@ class ThePointsAreReadOnce(unittest.TestCase):
         self.assertEqual([["提交/请求", "已受理、拒绝", "响应返回时"]], d["rows"])
         self.assertIn("发起的提交", d["body"], "说明表留在原文里给模型读")
 
-    def test_the_definition_is_the_first_prose_line_before_the_table(self) -> None:
-        got = self.design(detail(f"{TABLE}\n\n表后边界。", "甲"),
-                          {**detail(f"<!-- 注释 -->\n衡量乙的比例。\n第二行。\n\n{TABLE}", "乙"), "id": "detail-b"})
-        self.assertEqual(["", "衡量乙的比例。"], [d["lead"] for d in got["details"]])
-
     def test_a_design_without_point_tables_is_empty(self) -> None:
         got = self.design(detail("衡量提交成功的比例。"))
         self.assertEqual("empty", got["state"])

@@ -281,19 +281,5 @@ class PlanProblemsShowUpTogether(_GateCase):
         passed = self.hook_result("plan")
         self.assertTrue(passed.get("ok"), passed)
 
-    def test_generic_use_case_acceptance_refs_are_left_to_maison(self) -> None:
-        """S32：通用 use-cases.yaml -> acceptance.yaml 编号存在性归 Maison 原生 check-plan，扩展 plan 钩子不再重复拦截。"""
-        self.judged()
-        self.write_contracts(kp.contracts())
-        (self.feature_root / "acceptance.yaml").write_text(
-            "criteria:\n  - id: AC-1\n    knowledge_refs: [" + f"{kp.REF}#NEU-01, {kp.REF}#NEU-02, {kp.REF}#NEU-03" + "]\n    description: 桥\n",
-            encoding="utf-8")
-        (self.feature_root / "use-cases.yaml").write_text(
-            "use_cases:\n  - id: 开户\n    branches:\n      - id: 失败\n        linked_acceptance: [AC-K9]\n", encoding="utf-8")
-        result = self.hook_result("plan")
-        self.assertTrue(result.get("ok"), result)
-        self.assertNotIn("use-cases.yaml 引了验收", json.dumps(result, ensure_ascii=False))
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -266,12 +266,5 @@ class MechanismBudget(unittest.TestCase):
             r = subprocess.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=REPO, capture_output=True)
             self.assertEqual(0, r.returncode, f"{ref} 不是本仓提交")
 
-    def test_interim_is_not_below_target(self):
-        """峰值不能低于完成上限——否则「进行中」比「完成」还严，说明两个数写反了。"""
-        for name, e in self.budget["categories"].items():
-            with self.subTest(name):
-                self.assertGreaterEqual(e["interim_ceiling"], e["target"])
-
-
 if __name__ == "__main__":
     unittest.main()

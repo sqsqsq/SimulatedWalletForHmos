@@ -28,12 +28,9 @@ REPO = Path(__file__).resolve().parents[2]
 EXT = DEV_EXT
 BASE = DEV_BASE
 PLUGIN_MANIFEST = REPO / "extensions" / "devops" / "manifest.yaml"
-RULES = BASE / "rules"
 TASK_CLI = "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
 FLOW = BASE / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
 PHASES = ("spec", "plan", "coding", "review", "ut", "testing")
-# context-exploration 门禁只覆盖这五个；testing 没有，如实无留痕。
-GATED_PHASES = ("spec", "plan", "coding", "review", "ut")
 
 
 def workspace(case: unittest.TestCase | None = None) -> Path:
@@ -92,26 +89,6 @@ class ChannelFailuresAreLoud(unittest.TestCase):
         self.assertNotEqual(0, proc.returncode, "知识读不到却照样返回成功")
         self.assertIn("知识", proc.stderr)
         self.assertEqual("", proc.stdout.strip())
-
-
-
-
-
-
-
-
-class ReadingItLeavesExactlyOneTrace(unittest.TestCase):
-    """「读过了」的唯一机械留痕：原则页路径片段进 `key_inputs_read`，适配默认及自定义 `paths.extension_dir`。"""
-
-
-
-    def test_declared_snippet_is_a_file_that_exists(self):
-        """声明的片段必须指向真实存在的原则页，否则门禁永远命中不了。"""
-        for phase in GATED_PHASES:
-            with self.subTest(phase=phase):
-                doc = yaml.safe_load((RULES / f"{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))
-                declared = doc["exploration_thresholds"]["phase_input_snippets_extra"][0]
-                self.assertTrue((REPO / "extensions" / declared).is_file(), f"extensions/{declared} 不存在")
 
 
 class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):

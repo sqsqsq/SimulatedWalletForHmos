@@ -1191,8 +1191,8 @@ class S07ReviewBundleAndLongPathTests(unittest.TestCase):
         self.assertEqual(orig_manifest_bytes, rev_manifest_path.read_bytes())
 
 
-class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
-    """2.0.9 S08：多案 suite 旁案仍在 running 时独立推进（未晋升 initial 拒续更、same_session / independent_from_initial 与 update-only 局部污染隔离）。"""
+class S08SuiteSharedSetup:
+    """S08/S19 共用的多案 suite 建场与运行补丁（不含 test_*，各测试类独立继承）。"""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="s08-mc-")
@@ -1322,6 +1322,78 @@ class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
 
         return _load_s, _invoke
 
+
+class S08UpdateOnlyContaminationMixin(S08SuiteSharedSetup):
+    """同 run same_session 续更后仅 update 段被确认污染时：干净 initial 保留可复核与可晋升，update 段被阻断。
+
+    S08 与 S19 各自继承这一条，节点在两个测试类下各收集一次。"""
+
+    def test_s08_same_run_update_only_contamination_preserves_clean_initial_review_and_promote(self) -> None:
+        """同 run same_session 续更后仅 update 段被确认污染时：干净 initial 保留可复核与可晋升，update 段被阻断。"""
+        import measure_run  # noqa: PLC0415
+
+        ctx = self._setup_suite("s08-iso", run_id="run-same-iso")
+        _load_s, _invoke = self._run_case_patches(ctx)
+        with unittest.mock.patch.dict(rmc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(ctx["suite_dir"])}), \
+                unittest.mock.patch.object(rmc, "OUT_ROOT", ctx["suite_dir"]), \
+                unittest.mock.patch.object(rmc, "FEATURES_ROOT", ctx["promo_dir"]), \
+                unittest.mock.patch.object(rmc, "load_suite", side_effect=_load_s), \
+                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                unittest.mock.patch.object(rmc, "run_pointer_state", side_effect=lambda _c, _r=None: json.loads((ctx["run_dir"] / "state.json").read_text(encoding="utf-8"))), \
+                unittest.mock.patch.object(rmc, "capture_native_sessions", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}), \
+                unittest.mock.patch.object(rmc, "invoke_case", side_effect=_invoke), \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(0, rmc.command_checkpoint(ctx["suite_id"], "case-a", "initial"))
+            self.assertEqual(0, rmc.command_promote_checkpoint(ctx["suite_id"], "case-a", "initial"))
+            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08", authorize_update=True))
+
+            # 同 run 续更进入 update 段后发生待核隔离访问，宿主经真实 resolve-isolation 确认为仅 update 段污染
+            st_doc = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+            st_doc["case_states"]["case-a"]["isolation"] = {
+                "contaminated": False,
+                "contaminated_segments": [],
+                "pending_host_check": [{"line": 9, "tool": "read", "access": "needs_review", "resolved_path": "c:/outside"}],
+                "pending_host_check_count": 1,
+            }
+            rmc.write_json(ctx["suite_json"], st_doc)
+            self.assertEqual(0, rmc.command_resolve_isolation(
+                ctx["suite_id"], "case-a", "confirm_contaminated", "update 段越界访问，initial 快照保持干净",
+            ))
+
+            st_after = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
+            rec_a = st_after["case_states"]["case-a"]
+            res = rec_a["host_isolation_resolution"]
+            self.assertEqual("confirmed_contaminated", res["disposition"])
+            self.assertEqual(["update"], res["contaminated_segments"])
+            self.assertFalse(res["formal_scoring_allowed"])
+
+            # 干净 initial 保留可复核（verify_checkpoint_bundle + measure_run）且可向新目标路径重新晋升
+            with unittest.mock.patch.object(rc, "REPO_ROOT", ctx["ws"]):
+                chk_init = rc.verify_checkpoint_bundle(
+                    ctx["run_dir"] / "checkpoints", "initial",
+                    suite_record=rec_a, require_suite_registration=True,
+                )
+            self.assertTrue(chk_init["ok"], chk_init)
+            self.assertTrue(chk_init["formal_scoring_allowed"], chk_init)
+
+            init_rev = ctx["run_dir"] / "checkpoints" / "initial.review"
+            m_init = measure_run.measure(init_rev / "events.jsonl", run_dir=init_rev)
+            self.assertFalse(m_init["isolation_boundary"]["contaminated"])
+            self.assertTrue(m_init["formal_scoring_allowed"])
+
+            fresh_promo = self.root / "fresh-promo"
+            fresh_promo.mkdir()
+            with unittest.mock.patch.object(rmc, "FEATURES_ROOT", fresh_promo):
+                self.assertEqual(0, rmc.command_promote_checkpoint(ctx["suite_id"], "case-a", "initial"))
+            self.assertTrue((fresh_promo / "AR-S08" / "AR" / "story.md").is_file())
+            self.assertTrue(rc._resolution_applies_to_segment(res, run_id=ctx["run_id"], segment="update"))
+            self.assertFalse(rc._resolution_applies_to_segment(res, run_id=ctx["run_id"], segment="initial"))
+
+
+class S08MultiCaseIndependentResumeAndIsolationTests(S08UpdateOnlyContaminationMixin, unittest.TestCase):
+    """2.0.9 S08：多案 suite 旁案仍在 running 时独立推进（未晋升 initial 拒续更、same_session / independent_from_initial）。"""
+
     def test_s08_unpromoted_initial_rejects_resume_and_same_session_advances_while_sibling_running(self) -> None:
         """旁案仍在 running 时：未晋升 initial 拒 resume-update；promote initial 后 same_session 独立续更并留独立 update 回执。"""
         ctx = self._setup_suite("s08-same")
@@ -1442,70 +1514,8 @@ class S08MultiCaseIndependentResumeAndIsolationTests(unittest.TestCase):
             self.assertEqual("run-a-init", st_after["case_states"]["case-a"]["initial_run_id"])
             self.assertEqual(new_run_id, st_after["case_states"]["case-a"]["resumed_update"]["run_id"])
 
-    def test_s08_same_run_update_only_contamination_preserves_clean_initial_review_and_promote(self) -> None:
-        """同 run same_session 续更后仅 update 段被确认污染时：干净 initial 保留可复核与可晋升，update 段被阻断。"""
-        import measure_run  # noqa: PLC0415
 
-        ctx = self._setup_suite("s08-iso", run_id="run-same-iso")
-        _load_s, _invoke = self._run_case_patches(ctx)
-        with unittest.mock.patch.dict(rmc.os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(ctx["suite_dir"])}), \
-                unittest.mock.patch.object(rmc, "OUT_ROOT", ctx["suite_dir"]), \
-                unittest.mock.patch.object(rmc, "FEATURES_ROOT", ctx["promo_dir"]), \
-                unittest.mock.patch.object(rmc, "load_suite", side_effect=_load_s), \
-                unittest.mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
-                unittest.mock.patch.object(rmc, "run_pointer_state", side_effect=lambda _c, _r=None: json.loads((ctx["run_dir"] / "state.json").read_text(encoding="utf-8"))), \
-                unittest.mock.patch.object(rmc, "capture_native_sessions", return_value={"status": "skipped"}), \
-                unittest.mock.patch.object(rmc, "snapshot_usage", return_value={"status": "skipped"}), \
-                unittest.mock.patch.object(rmc, "invoke_case", side_effect=_invoke), \
-                unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
-            self.assertEqual(0, rmc.command_checkpoint(ctx["suite_id"], "case-a", "initial"))
-            self.assertEqual(0, rmc.command_promote_checkpoint(ctx["suite_id"], "case-a", "initial"))
-            self.assertEqual(0, rmc.command_resume_update(ctx["suite_id"], "case-a", "/story update AR-S08", authorize_update=True))
-
-            # 同 run 续更进入 update 段后发生待核隔离访问，宿主经真实 resolve-isolation 确认为仅 update 段污染
-            st_doc = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
-            st_doc["case_states"]["case-a"]["isolation"] = {
-                "contaminated": False,
-                "contaminated_segments": [],
-                "pending_host_check": [{"line": 9, "tool": "read", "access": "needs_review", "resolved_path": "c:/outside"}],
-                "pending_host_check_count": 1,
-            }
-            rmc.write_json(ctx["suite_json"], st_doc)
-            self.assertEqual(0, rmc.command_resolve_isolation(
-                ctx["suite_id"], "case-a", "confirm_contaminated", "update 段越界访问，initial 快照保持干净",
-            ))
-
-            st_after = json.loads(ctx["suite_json"].read_text(encoding="utf-8"))
-            rec_a = st_after["case_states"]["case-a"]
-            res = rec_a["host_isolation_resolution"]
-            self.assertEqual("confirmed_contaminated", res["disposition"])
-            self.assertEqual(["update"], res["contaminated_segments"])
-            self.assertFalse(res["formal_scoring_allowed"])
-
-            # 干净 initial 保留可复核（verify_checkpoint_bundle + measure_run）且可向新目标路径重新晋升
-            with unittest.mock.patch.object(rc, "REPO_ROOT", ctx["ws"]):
-                chk_init = rc.verify_checkpoint_bundle(
-                    ctx["run_dir"] / "checkpoints", "initial",
-                    suite_record=rec_a, require_suite_registration=True,
-                )
-            self.assertTrue(chk_init["ok"], chk_init)
-            self.assertTrue(chk_init["formal_scoring_allowed"], chk_init)
-
-            init_rev = ctx["run_dir"] / "checkpoints" / "initial.review"
-            m_init = measure_run.measure(init_rev / "events.jsonl", run_dir=init_rev)
-            self.assertFalse(m_init["isolation_boundary"]["contaminated"])
-            self.assertTrue(m_init["formal_scoring_allowed"])
-
-            fresh_promo = self.root / "fresh-promo"
-            fresh_promo.mkdir()
-            with unittest.mock.patch.object(rmc, "FEATURES_ROOT", fresh_promo):
-                self.assertEqual(0, rmc.command_promote_checkpoint(ctx["suite_id"], "case-a", "initial"))
-            self.assertTrue((fresh_promo / "AR-S08" / "AR" / "story.md").is_file())
-            self.assertTrue(rc._resolution_applies_to_segment(res, run_id=ctx["run_id"], segment="update"))
-            self.assertFalse(rc._resolution_applies_to_segment(res, run_id=ctx["run_id"], segment="initial"))
-
-
-class S19CheckpointSegmentAndUserChoiceTests(S08MultiCaseIndependentResumeAndIsolationTests):
+class S19CheckpointSegmentAndUserChoiceTests(S08UpdateOnlyContaminationMixin, unittest.TestCase):
     """2.0.9 S19：point/segment 强绑定拒签、checkpoint 冻结 user-choice-evidence.json 与仅 update 污染保干净 initial 源码晋升。"""
 
     def test_s19_point_segment_mismatch_rejected_and_user_choice_evidence_frozen(self) -> None:
@@ -1746,5 +1756,4 @@ class S19CheckpointSegmentAndUserChoiceTests(S08MultiCaseIndependentResumeAndIso
                 self.assertEqual("promoted", res_init["status"], res_init)
                 self.assertEqual("authorized", res_init["source_promotion"]["status"], res_init)
                 self.assertEqual("export const v = 2;\n", (demo / "02-Feature/WalletMain/app.ts").read_text(encoding="utf-8"))
-
 

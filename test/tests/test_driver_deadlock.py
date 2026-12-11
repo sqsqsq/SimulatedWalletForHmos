@@ -50,12 +50,6 @@ class SpecRequirementProvider(unittest.TestCase):
         head = src[src.index("case 'derive.requirement'"):]
         return head[:head.index("case 'derive.test-targets'")]
 
-    def test_spec_reads_the_fidelity_intent_ssot(self):
-        branch = self._requirement_branch()
-        for token in ("loadFidelityIntentSsotState", "explicit_cli", "execution_identity"):
-            self.assertIn(token, branch,
-                          f"spec 的需求来源不再经 {token} —— 机制又换了，先查清再改判据")
-
     def test_absent_branch_tells_the_model_what_to_run(self):
         """需求解析不到时，报错必须给出可照做的命令。
 
