@@ -140,8 +140,13 @@ const fileShaFast = (root, rel) => {
   return fs.existsSync(abs) && fs.statSync(abs).isFile() ? sha256Hex(fs.readFileSync(abs)) : null;
 };
 
+export const reviewAnswersSubset = (state) => (Array.isArray(state?.answers) ? state.answers : []).filter(
+  a => a?.stage !== 'S5' && a?.stage !== 'update' && !String(a?.id ?? '').startsWith('update-materials-')
+    && a?.id !== 'delivery-target' && a?.id !== 'archive-overwrite' && a?.id !== 'restore-overwrite',
+);
+
 const nonS5AnswersShaFast = (state) => {
-  const answers = (Array.isArray(state?.answers) ? state.answers : []).filter(a => a?.stage !== 'S5' && a?.id !== 'delivery-target' && a?.id !== 'archive-overwrite' && a?.id !== 'restore-overwrite');
+  const answers = reviewAnswersSubset(state);
   return answers.length ? sha256Hex(canonicalJson(answers.map(a => ({ id: a.id, basis: a.basis, choice: a.choice, reply: a.reply })))) : null;
 };
 
@@ -164,17 +169,16 @@ function inspectStoryFiguresFast(paths) {
 
 function findCurrentFigureReviewFast(paths, reviews, fid, { svgSha, expectedTextKey = null, expectedSingleKey = null } = {}) {
   if (!svgSha) return null;
+  const depsMatch = r => (r.asset_deps ?? []).every(d => fileShaFast(paths.featureRoot, d.path) === d.sha256);
   const fr = [...reviews].reverse().find(r => r.kind === 'figure_review'
     && r.figure_id === fid
     && (!expectedSingleKey || r.contentKey === expectedSingleKey)
     && (!expectedTextKey || r.textKey === expectedTextKey)
     && r.svg_sha256 === svgSha
+    && depsMatch(r)
     && r.received);
   if (!fr || fr.received?.conclusion !== 'pass' || (fr.received?.blocker_count ?? 0) > 0) return null;
   if (!fr.report || fileShaFast(paths.root, fr.report) !== fr.received.report_sha256) return null;
-  for (const d of fr.asset_deps ?? []) {
-    if (fileShaFast(paths.featureRoot, d.path) !== d.sha256) return null;
-  }
   return fr;
 }
 
@@ -224,6 +228,83 @@ function storyRegistrationCurrentFast(paths, state, { curStorySha, bpSha, projSh
   return true;
 }
 
+export function unchangedRows(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const idx = lines.findIndex(l => /^#{2,4}\s+.*不变项/.test(l));
+  if (idx < 0) return 0;
+  const rows = [];
+  for (const l of lines.slice(idx + 1)) {
+    if (l.startsWith('#')) break;
+    if (/^\s*\|.*\|\s*$/.test(l) && !/^\s*\|[\s:|-]+\|\s*$/.test(l)) rows.push(l);
+  }
+  return Math.max(rows.length - 1, 0);
+}
+
+function computeFastBasis(paths, state, matData) {
+  const bpSha = fs.existsSync(paths.blueprintPath) ? `sha256:${sha256Hex(fs.readFileSync(paths.blueprintPath))}` : null;
+  const projSha = fs.existsSync(paths.reviewProjectionPath) ? sha256Hex(fs.readFileSync(paths.reviewProjectionPath)) : null;
+  const reviews = Array.isArray(state.reviews) ? state.reviews : [];
+  const curStorySha = canonicalStoryShaFast(paths);
+  const matDigest = matData?.digest ?? null, ansSha = nonS5AnswersShaFast(state), figDisk = inspectStoryFiguresFast(paths);
+  const regCurrent = storyRegistrationCurrentFast(paths, state, { curStorySha, bpSha, projSha, matDigest, ansSha, figDisk, reviews });
+  return { bpSha, projSha, reviews, curStorySha, matDigest, ansSha, figDisk, regCurrent };
+}
+
+function deriveOpenUpdateState(paths, state, matData, evidence) {
+  const openInfo = state.update.open;
+  const rid = openInfo.id || path.basename(path.dirname(openInfo.record || ''));
+  const recordRel = openInfo.record || `${paths.featureRel}/AR/story-src/updates/${rid}/record.json`;
+  const recRead = readJsonSafe(path.resolve(paths.root, ...recordRel.split('/')));
+  const rec = recRead.exists && !recRead.error ? recRead.data : null;
+  const beforeRel = rec?.before?.path || `${paths.featureRel}/AR/story-src/updates/${rid}/before`;
+  const notesRel = `${paths.featureRel}/AR/story-src/updates/${rid}/update-notes.md`;
+  const notesAbs = path.join(paths.root, ...notesRel.split('/'));
+  const notesText = fs.existsSync(notesAbs) ? fs.readFileSync(notesAbs, 'utf8') : '';
+  const notesReady = Boolean(notesText.trim() && unchangedRows(notesText) >= 1);
+  const unresolvedBases = (Array.isArray(rec?.comparison_bases) ? rec.comparison_bases : [])
+    .filter(b => b?.status === 'unresolved')
+    .map(b => b.system_item || b.path)
+    .filter(Boolean);
+  const round = {
+    id: rec?.id || rid,
+    status: rec?.status || (recRead.error ? 'unreadable' : 'missing'),
+    record: recordRel,
+    before: beforeRel,
+    notes: notesText ? notesRel : null,
+    requested_result: rec?.requested_result ?? null,
+    unresolved_bases: unresolvedBases,
+    pending: [],
+  };
+  if (rec?.status === 'restore_conflicted') {
+    round.pending.push('存在撤回冲突（restore_conflicts），先核对开轮原貌并完成 update --action restore');
+    return { stage: 'update', outcome: 'action', next: 'update --restore', update_round: round, evidence };
+  }
+  if (!rec) {
+    round.pending.push(`开轮记录 ${recordRel} 不可读（${recRead.error || '文件缺失'}）`);
+    return { stage: 'update', outcome: 'action', next: 'update --status', update_round: round, evidence };
+  }
+  if (unresolvedBases.length) {
+    round.pending.push(`comparison_bases 含 unresolved（${unresolvedBases.join('、')}），三方合并须先固定共同底稿或写明保全 L/H 原件`);
+  }
+  if (!notesReady) {
+    round.pending.push(!notesText.trim() ? `缺少或为空：${notesRel}` : `${notesRel} 缺「不变项与理由」表格行`);
+  }
+  const docNeedsReg = rec.requested_result === 'documents'
+    && (fs.existsSync(paths.storyPath) || state.story)
+    && !computeFastBasis(paths, state, matData).regCurrent;
+  if (docNeedsReg) {
+    round.pending.push('requested_result=documents 且当前 Story/蓝图尚待重审并运行 publish --register');
+  }
+  const blockingNotesOrDoc = !notesReady || docNeedsReg;
+  return {
+    stage: 'update',
+    outcome: 'action',
+    next: blockingNotesOrDoc ? 'update --status' : 'update --close',
+    update_round: round,
+    evidence,
+  };
+}
+
 function deriveStageState(paths, state, opts = {}) {
   const evidence = [
     ['AR/story-src/state.json', paths.statePath], ['AR/story-src/fetched.json', paths.fetchedPath],
@@ -234,7 +315,7 @@ function deriveStageState(paths, state, opts = {}) {
   const fetched = readJsonSafe(paths.fetchedPath), mat = readJsonSafe(paths.materialsPath);
   if (mat.error) return { stage: 'S2', outcome: 'blocked', next: 'import', evidence, reason: `materials.json 解析失败：${mat.error}` };
   if (mat.exists && mat.data && mat.data.schema !== 1) return { stage: 'S2', outcome: 'blocked', next: 'import', evidence, reason: 'AR/story-src/materials.json 为旧版格式，本版不再支持；请在旧版收口或清理旧材料索引后重新 import' };
-  if (state?.update?.open) return { stage: 'update', outcome: 'action', next: 'update --close', evidence };
+  if (state?.update?.open) return deriveOpenUpdateState(paths, state, mat.data, evidence);
   if (state?.update?.stage === 'inputs') {
     const pqU = state.pending_question;
     if (pqU?.id && pqU?.stage === 'update') {
@@ -258,6 +339,8 @@ function deriveStageState(paths, state, opts = {}) {
   if (pq?.id && pq?.basis && !(pq.id.startsWith('materials') && gs.basis && pq.basis !== gs.basis)) {
     return {
       stage: pq.stage || 'S2', outcome: 'wait', kind: 'human_question', question: pq.id, basis: pq.basis,
+      ...(pq.question ? { prompt: pq.question } : {}),
+      ...(Array.isArray(pq.conflicts) ? { conflicts: pq.conflicts } : {}),
       ...(Array.isArray(pq.options) ? { options: pq.options } : {}), next: 'decide', evidence,
     };
   }
@@ -266,9 +349,7 @@ function deriveStageState(paths, state, opts = {}) {
   }
   if (!gs.confirmed) return { stage: 'S2', outcome: 'action', next: 'decide', evidence };
   if (gs.hasSystem && !fs.existsSync(paths.materializationPath)) return { stage: 'S2', outcome: 'action', next: 'import --scope', evidence };
-  const bpSha = fs.existsSync(paths.blueprintPath) ? `sha256:${sha256Hex(fs.readFileSync(paths.blueprintPath))}` : null;
-  const projSha = fs.existsSync(paths.reviewProjectionPath) ? sha256Hex(fs.readFileSync(paths.reviewProjectionPath)) : null;
-  const reviews = Array.isArray(state.reviews) ? state.reviews : [];
+  const { bpSha, projSha, reviews, curStorySha, matDigest, ansSha, figDisk, regCurrent } = computeFastBasis(paths, state, mat.data);
   const latestBpQ = [...reviews].reverse().find(r => r.kind === 'blueprint_questioning' && !r.superseded);
   const bpAdmittedMatch = !latestBpQ || Boolean(
     latestBpQ.received && (latestBpQ.received.blocker_count ?? 0) === 0
@@ -285,9 +366,6 @@ function deriveStageState(paths, state, opts = {}) {
     if (latestBpQ && !bpAdmittedMatch) return { stage: 'S3', outcome: 'action', next: 'review --admit', evidence };
     return { stage: 'S3', outcome: 'action', next: fs.existsSync(paths.blueprintPath) ? 'review --prepare' : 'next', evidence };
   }
-  const curStorySha = canonicalStoryShaFast(paths);
-  const matDigest = mat.data?.digest ?? null, ansSha = nonS5AnswersShaFast(state), figDisk = inspectStoryFiguresFast(paths);
-  const regCurrent = storyRegistrationCurrentFast(paths, state, { curStorySha, bpSha, projSha, matDigest, ansSha, figDisk, reviews });
   if (!regCurrent) {
     if (!fs.existsSync(paths.storyPath)) return { stage: 'S4', outcome: 'action', next: 'project', evidence };
     const storyComplete = typeof opts?.isStoryComplete === 'function'
@@ -347,7 +425,13 @@ export function readStatus(projectRoot, feature, opts = {}) {
   const d = deriveStageState(paths, loaded.state, opts);
   return {
     ok: true, feature: paths.feature, source: paths.source, stage: d.stage, outcome: d.outcome, next: d.next, evidence: d.evidence,
-    ...(d.kind === 'human_question' ? { kind: 'human_question', question: d.question, basis: d.basis, ...(d.options ? { options: d.options } : {}) } : {}),
+    ...(d.kind === 'human_question' ? {
+      kind: 'human_question', question: d.question, basis: d.basis,
+      ...(d.prompt ? { prompt: d.prompt } : {}),
+      ...(d.conflicts ? { conflicts: d.conflicts } : {}),
+      ...(d.options ? { options: d.options } : {}),
+    } : {}),
+    ...(d.update_round ? { update_round: d.update_round } : {}),
     ...(d.reason ? { reason: d.reason } : {}),
   };
 }
@@ -380,6 +464,18 @@ function buildTaskCard(paths, s) {
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
   }
   if (s.stage === 'S5' && s.outcome === 'wait') {
+    if (s.question === 'archive-overwrite' || s.question === 'restore-overwrite') {
+      const actionLabel = s.question === 'archive-overwrite' ? '远端归档覆盖确认' : '远端恢复覆盖确认';
+      const nextFollow = s.question === 'archive-overwrite' ? 'publish --archive' : 'publish --restore';
+      const itemList = (s.conflicts ?? []).map(c => c?.name).filter(Boolean).join('、') || '远端已有版本或审稿改动';
+      const promptOne = String(s.prompt ?? '').replace(/\s+/g, ' ').trim();
+      return renderCard(`S5，等待用户确认 ${id} 的${actionLabel}（${s.question}：overwrite / abort）。`,
+        [`${paths.stateRel} 待答问题（question=${s.question}，basis=${s.basis}，冲突项：${itemList}）`,
+          ...(promptOne ? [`问题原文：${promptOne.slice(0, 240)}`] : [])],
+        [`按用户真实答复选 \`overwrite\`（确认覆盖远端）或 \`abort\`（中止并保留远端现稿）写入 input JSON 运行 decide；选 overwrite 后再跑 \`${nextFollow}\`。`],
+        '禁止模型代答或未经确认覆盖远端已有方案/评审稿。',
+        `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
+    }
     return renderCard(`S5，等待用户确认 ${id} 的当前交付去向（submit / pause / implement）。`, [`${paths.stateRel} 提问（question=${s.question}，basis=${s.basis}）`],
       ['按用户真实回答运行 decide 记录交付去向，禁止模型代答。'], '只交本地 Story 选 pause；已授权送审选 submit；继续施工选 implement。',
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
@@ -397,9 +493,9 @@ function buildTaskCard(paths, s) {
     const cmdS3 = ['review --prepare', 'review --receive', 'review --admit'].includes(s.next) ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`;
     return renderCard(s.next === 'review --admit' ? `S3，本轮蓝图质询已通过且无阻断，执行正式准入并刷新投影。`
       : s.reason ? `S3，${s.reason}` : `S3，完成 ${id} 同根组件蓝图设计、独立质询与准入。`,
-    [`${paths.extensionDir}/devops/base/hooks/blueprint/author.md`, `${paths.materialsRel} 采用版本与有效人答`],
-    [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml、经 review --prepare/--receive/--admit 独立质询并准入刷新投影。`],
-    '无外部/持久化写副作用的操作可不挂 operation_outcomes；外部未定记 open_decision。',
+    [`${paths.extensionDir}/devops/base/hooks/blueprint/author.md`, `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`, `${paths.materialsRel} 采用版本与有效人答`],
+    [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml（写操作四态：明确成功/明确拒绝/部分副作用/结果未知），经 review --prepare/--receive/--admit 独立质询并准入刷新投影（修订轮默认沿上次已收回复按受影响范围复派）。`],
+    '无外部/持久化写副作用的操作可不挂 operation_outcomes；外部未定记 open_decision；显式 `--full` 才强制全范围复核。',
     cmdS3);
   }
   if (s.stage === 'S4') {
@@ -423,7 +519,7 @@ function buildTaskCard(paths, s) {
           : `S4，完成 ${id} 独立审查与正式登记。`;
     return renderCard(goal,
       [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题）`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, `${paths.materialsRel}（本单采用材料与原型）与 ${paths.stateRel}（有效人答）`],
-      [`按十章读者问题写全 ${paths.featureRel}/AR/story.md 并过 \`check\`，可按双判据先建同 ID 增强 SVG；再经 \`review --prepare/--receive\` 完成独审与单图复核后 \`publish --register\`。`],
+      [`按十章读者问题写全 ${paths.featureRel}/AR/story.md 并过 \`check\`；四类复杂关系作候选，满足双判据须先建同 ID 增强 SVG，事实写反先修 Mermaid；再经 \`review --prepare/--receive\` 完成独审与单图复核后 \`publish --register\`。`],
       '清楚简单的图直接保留 Mermaid，无需写豁免；无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',
       nextCmd);
   }
@@ -440,21 +536,35 @@ function buildTaskCard(paths, s) {
     const nxt = s.next === 'decide' ? `${cli} decide --feature ${id} --input <answer.json>`
       : s.next === 'import' ? `${cli} import --feature ${id}`
         : s.next === 'update --prepare' ? `${cli} update --feature ${id} --action prepare --result <materials|documents>`
-          : s.next === 'update --close' ? `${cli} update --feature ${id} --action close`
-            : `${cli} update --feature ${id} --action inputs`;
-    return renderCard(`update，按阶段状态推进 ${id} 的更新接续（${s.next}）。`,
-      [paths.stateRel, ...s.evidence.slice(0, 3)],
-      ['按 update/SKILL 说明完成取值、人答、合并或收口。'], '未完结轮次不跨开新轮；S2/S5 原门不与本轮输入门混用。', nxt);
+          : s.next === 'update --restore' ? `${cli} update --feature ${id} --action restore`
+            : s.next === 'update --close' ? `${cli} update --feature ${id} --action close`
+              : s.next === 'update --status' ? `${cli} update --feature ${id} --action status`
+                : `${cli} update --feature ${id} --action inputs`;
+    const r = s.update_round;
+    const goal = r
+      ? (s.next === 'update --restore' ? `update（${r.id}），存在恢复冲突，核对本地与开轮原貌后完成 restore。`
+        : s.next === 'update --close' ? `update（${r.id}），前置合并、不变项表与复核均已就绪，可执行收口（update --action close）。`
+          : `update（${r.id}，终点=${r.requested_result || '待定'}），先查明并处置未完项后再收口（禁止直接 close）。`)
+      : `update，按阶段状态推进 ${id} 的更新接续（${s.next}）。`;
+    const inputs = r
+      ? [`${paths.extensionDir}/devops/base/skills/story/phases/update.md（三方合并、不变项表与收口条件）`,
+        `${r.record}（本轮记录与 comparison_bases）`, `${r.before}/（开轮只读原貌与共同底稿）`,
+        ...(r.notes ? [`${r.notes}（本轮合并笔记）`] : [`${paths.featureRel}/AR/story-src/updates/${r.id}/update-notes.md（待建合并笔记）`])]
+      : [`${paths.extensionDir}/devops/base/skills/story/phases/update.md`, paths.stateRel, ...s.evidence.slice(0, 3)];
+    const outputs = r?.pending?.length
+      ? [`待处置事项：${r.pending.join('；')}。`, `完成上述处置与复核后，再运行 \`${cli} update --feature ${id} --action close\`。`]
+      : [`按 phases/update.md 完成取材、三方合并、不变项表与复核（系统单上游用 \`story.js fetch\`；本地单跳过上游取材）。`];
+    return renderCard(goal, inputs, outputs, '未完结轮次不跨开新轮；S2/S5 原门不与本轮输入门混用。', nxt);
   }
   if (s.stage === 'S6') {
-    return renderCard(`S6，按授权为 ${id} 活动 CU 制备短请求、阶段义务卡并推进原生六阶段闭环。`,
+    return renderCard(`S6，按授权为 ${id} 活动 CU 制备短请求、阶段义务卡并推进原生闭环。`,
       [`${cli} dispatch --feature <cuFID> --phase <phase> --story-feature ${id}（唯一派发入口）`,
         `${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs（裸原生 CU 只读 --read-obligations）`,
         '<cu>/cu-requirement.md（<=3000 B）与 <cu>/context/cu-obligations-<phase>.md（<=4096 B/块）'],
-      ['经 check:change-unit 接受并确认就绪 CU 后，跑 goal-mode-entry.ts --prepare-scope（与 Spec fidelity-intent-init.ts）、--freeze-scope、',
-        'harness-runner.ts --phase <p>、按需 --execute-verifier 与 --sync-closure 查同 owner disposition。'],
+      ['经 check:change-unit 确认就绪 CU 并按原生 requested_phases / requested_results 定首派 `--phase <phase>`（如 Plan-only 直传 `--phase plan`）；',
+        '再跑 goal-mode-entry.ts --prepare-scope（与 Spec fidelity-intent-init.ts）、--freeze-scope、harness-runner.ts --phase <p>、按需 --execute-verifier 与 --sync-closure。'],
       '无 CU 时停在设计交接；同源可复用阶段跳过；原生拒绝按实际原因交回。',
-      `${cli} dispatch --feature <cuFID> --phase spec --story-feature ${id}`);
+      `${cli} dispatch --feature <cuFID> --phase <phase> --story-feature ${id}`);
   }
   if (s.outcome === 'complete') {
     return renderCard(`${id} 已达到当前授权终点（stage=${s.stage}）。`, [s.evidence.join('、') || paths.stateRel], ['交付物与登记/回执已落盘，如需变更走 /story update。'], '未授权后继阶段不启动。', `${cli} status --feature ${id} --json`);

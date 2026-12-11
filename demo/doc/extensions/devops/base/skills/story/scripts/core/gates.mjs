@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadNative, readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
 import { blueprintKnowledge } from '../../../../hooks/shared/knowledge-application.mjs';
-import { featureRoot as resolveFeatureRoot, readJsonOrNull } from '../../../../hooks/shared/paths.mjs';
+import { baseRoot, featureRoot as resolveFeatureRoot, readJsonOrNull, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import { atomicWriteJson, canonicalJson, computeMaterialBasisFromDoc, loadStateForFeature, materialGateState, resolveProjectPaths, sha256Hex } from './next-driver.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -241,17 +241,35 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
   const bq = native.module('scripts/utils/blueprint-questioning.ts');
   const reviewInputs = native.module('scripts/utils/blueprint-review-inputs.ts').collectBlueprintReviewInputs(projectRoot, { canonicalPath: canonicalFull, bytes: candBytes, artifactSha256: `sha256:${candSha}`, blueprint: draft });
   const reviewMd = native.module('scripts/utils/blueprint-review-projection.ts').renderBlueprintReviewMarkdown(draft, `sha256:${candSha}`, reviewInputs, { projectRoot, canonicalPath: canonicalFull });
-  const selected = (!forceFull && beforeBlueprintPath && previousReplyPath && fs.existsSync(path.resolve(projectRoot, beforeBlueprintPath)) && fs.existsSync(path.resolve(projectRoot, previousReplyPath)))
-    ? bq.selectQuestioningScopes(YAML.parse(fs.readFileSync(path.resolve(projectRoot, beforeBlueprintPath), 'utf-8')), draft, bq.parseIndependentQuestioningOutput(fs.readFileSync(path.resolve(projectRoot, previousReplyPath), 'utf-8')), changedDependencies, projectRoot)
+  const st = loadStateSafe(projectRoot, blueprintId, featureDir);
+  const qReviews = (st.reviews ?? []).filter(r => r.kind === 'blueprint_questioning');
+  let autoPrevBefore = null, autoPrevReply = null;
+  if (!forceFull && !beforeBlueprintPath && !previousReplyPath) {
+    const prevRec = [...qReviews].reverse().find(r => r.received && r.candidate && r.report
+      && r.candidate_sha256 !== candSha
+      && fs.existsSync(path.join(projectRoot, ...String(r.candidate).split('/')))
+      && fs.existsSync(path.join(projectRoot, ...String(r.report).split('/'))));
+    if (prevRec) { autoPrevBefore = prevRec.candidate; autoPrevReply = prevRec.report; }
+  }
+  const effBefore = beforeBlueprintPath || autoPrevBefore;
+  const effPrevReply = previousReplyPath || autoPrevReply;
+  const selected = (!forceFull && effBefore && effPrevReply && fs.existsSync(path.resolve(projectRoot, effBefore)) && fs.existsSync(path.resolve(projectRoot, effPrevReply)))
+    ? bq.selectQuestioningScopes(YAML.parse(fs.readFileSync(path.resolve(projectRoot, effBefore), 'utf-8')), draft, bq.parseIndependentQuestioningOutput(fs.readFileSync(path.resolve(projectRoot, effPrevReply), 'utf-8')), changedDependencies, projectRoot)
     : [...bq.requiredQuestioningScopes(draft).keys()];
   const candidateRel = `${qDirRel}/candidate.yaml`, reviewRel = `${qDirRel}/review.md`;
   const contentKey = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort() }));
-  const st = loadStateSafe(projectRoot, blueprintId, featureDir);
-  const qReviews = (st.reviews ?? []).filter(r => r.kind === 'blueprint_questioning');
-  const prevRel = previousReplyPath ? posix(path.isAbsolute(previousReplyPath) ? path.relative(projectRoot, previousReplyPath) : previousReplyPath) : null;
+  const beforeRel = effBefore ? posix(path.isAbsolute(effBefore) ? path.relative(projectRoot, effBefore) : effBefore) : null;
+  const prevRel = effPrevReply ? posix(path.isAbsolute(effPrevReply) ? path.relative(projectRoot, effPrevReply) : effPrevReply) : null;
   const prevSha = prevRel ? fileDigest(path.resolve(projectRoot, prevRel)) : null;
   const { srcLines, ansLines } = collectReaderSources(projectRoot, featureDir, draft);
-  const inputFingerprint = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort(), providerLabel, prevRel, prevSha, srcLines, ansLines }));
+  const revRuleRel = relDisplay(projectRoot, path.join(baseRoot(projectRoot), 'hooks', 'blueprint', 'reviewer.md'));
+  const bpKnowledge = blueprintKnowledge(projectRoot, blueprintId, { blueprint: draft });
+  const knowledgeSummary = bpKnowledge?.blueprint
+    ? [
+      `- 蓝图知识判断（适用规约 ${bpKnowledge.judgements?.applied?.length ?? 0} 条、选中模式 ${bpKnowledge.judgements?.selected?.length ?? 0} 个${bpKnowledge.problems?.length ? `；知识缺口：${bpKnowledge.problems.join('；')}` : '；结构零缺口'}）`,
+    ]
+    : [];
+  const inputFingerprint = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort(), providerLabel, beforeRel, prevRel, prevSha, srcLines, ansLines }));
   const active = qReviews.at(-1);
   if (!forceNew && active && !active.superseded && active.candidate_sha256 === candSha && active.input_fingerprint === inputFingerprint
     && fileDigest(path.join(projectRoot, ...active.task.split('/'))) === active.task_sha256) {
@@ -279,21 +297,25 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
     `- round_id: \`${roundId}\``,
     `- candidate_path: \`${candidateRel}\``, `- candidate_sha256: \`${candSha}\``,
     `- reader_guide_source_digest: \`${guideDigest}\``, `- candidate_review: \`${reviewRel}\``,
+    `- reviewer_guide: \`${revRuleRel}\``,
     `- reply_path: \`${replyRel}\``, `- contentKey: \`${contentKey}\``,
-    ...(prevRel ? [`- previous_reply_path: \`${prevRel}\`（sha256:${prevSha ?? '缺失'}）`] : []), '',
+    ...(beforeRel ? [`- before_candidate: \`${beforeRel}\``] : []),
+    ...(prevRel ? [`- previous_reply_path: \`${prevRel}\`（sha256:${prevSha ?? '缺失'}）`] : []),
+    ...knowledgeSummary, '',
     '## 首读与定向回查顺序',
     `1. 先完整阅读 \`${reviewRel}\`（同版人读评审投影，含变化摘要、依赖及待查线索）。`,
-    `2. 对照本轮采用原件与当前有效人答核实业务边界、写操作四态与已知未决（${prevRel ? `修订轮请同时核对前轮回复 \`${prevRel}\`` : '首轮全范围审查'}）。`,
-    '3. 定向打开下表具体路径与 SHA-256 对应原件复核，同名异目录文件以精确相对路径与摘要区分。', '',
+    `2. 先读本仓审查规程 \`${revRuleRel}\`，核写操作四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任）及外部/本端职责分界。`,
+    `3. 对照本轮 \`${candidateRel}\`、采用原件与当前有效人答核实业务边界与已知未决（${prevRel ? `修订增量轮：前轮回复 \`${prevRel}\`，仅复核原生选出的受影响 scopes` : '首轮全范围审查'}）。`,
+    '4. 定向打开下表具体路径与 SHA-256 对应原件复核，同名异目录文件以精确相对路径与摘要区分。', '',
     '## 本轮采用原件清单', ...srcLines, '',
     '## 本轮有效人答与变更定位', ...ansLines, '',
     '## 质询指令与原生范围', ...bq.renderQuestioningResultInstructions(draft, providerLabel, selected), '',
-    '## 回件要求', '写唯一 `reply.md` 并在结束时返回 ≤200 UTF-8 字节短回执：`{"status":"ok","report_path":"reply.md","sha256":"<sha256>","blocker_count":<N>}`',
+    '## 回件要求', '只写唯一 `reply.md`，禁止把完整报告贴入聊天；结束时仅返回 ≤200 UTF-8 字节短回执：`{"status":"ok","report_path":"reply.md","sha256":"<sha256>","blocker_count":<N>}`',
   ].join('\n');
   fs.writeFileSync(path.join(projectRoot, ...taskRel.split('/')), `${taskText}\n`, 'utf-8');
   const taskSha = sha256Hex(fs.readFileSync(path.join(projectRoot, ...taskRel.split('/'))));
   for (const r of qReviews) r.superseded = true;
-  st.reviews = [...(Array.isArray(st.reviews) ? st.reviews : []), { kind: 'blueprint_questioning', round_id: roundId, task: taskRel, report: replyRel, candidate: candidateRel, review_projection: reviewRel, candidate_sha256: candSha, input_fingerprint: inputFingerprint, selected_scopes: selected, task_sha256: taskSha, contentKey, ...(prevRel ? { previous_reply_path: prevRel, previous_reply_sha256: prevSha } : {}), prepared_at: nowIso() }];
+  st.reviews = [...(Array.isArray(st.reviews) ? st.reviews : []), { kind: 'blueprint_questioning', round_id: roundId, task: taskRel, report: replyRel, candidate: candidateRel, review_projection: reviewRel, candidate_sha256: candSha, input_fingerprint: inputFingerprint, selected_scopes: selected, task_sha256: taskSha, contentKey, ...(beforeRel ? { before_candidate: beforeRel } : {}), ...(prevRel ? { previous_reply_path: prevRel, previous_reply_sha256: prevSha } : {}), prepared_at: nowIso() }];
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
   return { ok: true, reused: false, round_id: roundId, task: taskRel, reply: replyRel, candidate: candidateRel, review: reviewRel, candidate_sha256: candSha, task_sha256: taskSha, reader_guide_source_digest: guideDigest, selected_scopes: selected, contentKey };
 }

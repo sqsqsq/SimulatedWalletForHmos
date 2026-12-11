@@ -64,7 +64,7 @@ flowchart TD
   E -->|查询失败| F[显示结果待确认，可稍后再查]
 ```
 
-**每张图三件套**：图前一句说明看什么；图；图后列表补图外条件、责任与去向（图已讲清时不凑空话）。一律先写成 Mermaid（`project` 同步只读 `.mmd`）；仅对多方交接/双计时/异常恢复等**确实难追且同份事实图形化能显著增进理解**的图，可依 [`reference/svg.md`](../reference/svg.md) 主动制同 ID SVG 并在十章写完后提交单图独立复核（`story-cli review --prepare --figure <ID> --creator ...`）；其余简单图直接保留 Mermaid，无需写豁免。
+**每张图三件套**：图前一句说明看什么；图；图后列表补图外条件、责任与去向（图已讲清时不凑空话）。一律先写成 Mermaid（`project` 同步只读 `.mmd`）；四类复杂关系仅用于发现候选，对**确实难追且同份事实图形化能显著增进理解**的图，**须**依 [`reference/svg.md`](../reference/svg.md) 主动制同 ID SVG 并在十章写完后提交单图独立复核（`story-cli review --prepare --figure <ID> --creator ...`）；事实写反先回 `AR/story.md` 改正式 Mermaid，其余简单图直接保留 Mermaid，无需写豁免。
 
 ### 总览、局部与图文关系
 

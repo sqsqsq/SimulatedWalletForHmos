@@ -67,7 +67,7 @@ export function storyReviewTaskV1({
     `- \`report_path\`: \`${reportRel}\`${previousReportRel ? ` | \`previous_report\`: \`${previousReportRel}\`` : ''}`,
     '',
     '## 首读与核查顺序（导航，不搬全文；下方仅作判据索引，完整判据须先打开规则与合同原件）',
-    `1. 先限读 \`${featRel}/AR/story.md\` 第 1 章（L${(ch1?.at ?? 0) + 1}–L${ch1End}），写出 \`## 第一章首答\`；再分读第 2–4 章（范围/关系/取舍）与第 5–10 章及附录投影区。`,
+    `1. 先限读 \`${featRel}/AR/story.md\` 第 1 章（L${(ch1?.at ?? 0) + 1}–L${ch1End}），写出 \`## 第一章首答\`；再依次限读第 2、3、4 章，读完当章即区分「当章明文 / 合理推断 / 后续章节才澄清」（**禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”**）；最后通读第 5–10 章与附录投影区。`,
     `2. 必读权威依据（只读）：\`${rulesRel}\`（完整 semantic_checks、逐段取舍、原型核对与依据核查）、\`${chaptersRel}\`（十章读者问题与维度）、\`${featRel}/blueprint/component-blueprint.review.md\`、\`${featRel}/blueprint/component-blueprint.yaml\`、\`${featRel}/AR/story-src/materials.json\`、\`${featRel}/AR/story-src/state.json\`。`,
     modeNote,
     '',
@@ -83,9 +83,9 @@ export function storyReviewTaskV1({
     ...(openDecisions.length ? [`- 蓝图未决缺口：${openDecisions.join('、')}`] : []),
     ...(knowledge.length ? [`- 已启用知识（按需核对）：${knowledge.join('、')}`] : []),
     '',
-    '## 正文正式图与同图增强裁决（随本稿固定）',
+    '## 正文正式图与同图增强裁决（随本稿固定；四类复杂关系仅用于发现候选）',
     ...(figs.length
-      ? figs.map(f => `- \`${f.id}\` (L${f.line}, svg=${fs.existsSync(path.join(featureRoot(projectRoot, feature), 'AR', 'figures', `${f.id}.svg`)) ? 'present' : 'absent'}): 仅 Mermaid 仍难追主线/分支/跨方边界时在 \`enhance_figures:\` 点名；否则写 \`none\``)
+      ? figs.map(f => `- \`${f.id}\` (L${f.line}, svg=${fs.existsSync(path.join(featureRoot(projectRoot, feature), 'AR', 'figures', `${f.id}.svg`)) ? 'present' : 'absent'}): 优先实看同源渲染画面，仅看 Mermaid 源码时须推演多方回边与排布拥挤（不得只凭源码断定普通渲染清楚）；事实写反退原作者修 Mermaid，确实难追且增强有收益在 \`enhance_figures:\` 点名，简单图写 \`none\``)
       : ['- 正文无正式图：报告第 3 行固定写 `enhance_figures: none`。']),
     '',
     '## 判据清单（真源：`rules/story-reader-rules.yaml` + 十章合同）',

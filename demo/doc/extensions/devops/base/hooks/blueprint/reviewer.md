@@ -1,11 +1,7 @@
 # 部件设计 · 知识要求（独立质询）
 
-读者：在隔离上下文里质询蓝图的审查者。时机有两种：首次质询，按 `/component-design` 与 P1 §4 先首读当轮 `questioning/<sha16>/review.md`（或同版人读稿），再读 `task.md` 与 `candidate.yaml` 核源；
-复核修订，仅按原生增量选出的受影响 scopes 与前次回复、当前变化回查；全局字段或共享依赖变化依法扩回全域复核。
-
-```
-node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根> --blueprint <蓝图 id> --action questioning --audience reviewer
-```
+读者：在隔离上下文里质询蓝图的审查者。**唯一派单入口为 `story-cli review --prepare --feature <蓝图 id>` 生成的 `task.md`**（附同版 `review.md` 与 `candidate.yaml`）；时机有两种：首次质询，按 `/component-design` 与 P1 §4 先首读当轮 `review.md`，再按 `task.md` 与 `candidate.yaml` 核源；
+复核修订，默认仅按原生增量选出的受影响 scopes 与前次回复、当前变化回查；全局字段或共享依赖变化依法扩回全域复核（禁止再另跑第二套质询派单）。
 
 你只写本轮指派的唯一 `reply.md`（UTF-8，不改换行），其中包含唯一可由原生 `parseIndependentQuestioningOutput` 解析的 `questioning.items[]` JSON；并在调用结束时只返回 ≤200 UTF-8 字节短回执：
 `{"status":"ok","report_path":"reply.md","sha256":"<reply_sha256>","blocker_count":<N>}`。蓝图、原件、人答、投影及其他所有文件一律只读。
@@ -36,4 +32,4 @@ node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <工程根
 
 问题写明涉及的设计对象与知识条目。
 
-**质询处置分界**：确属外部责任方尚未提供的接口、平台封装或云端能力，且蓝图已标清缺什么、责任方是谁、解锁哪一步及本端受限态保护动作的，记为 `open_decision`（允许带缺口进入 Story 业务送审）；本端材料已给或本端职责内可定的核心流程缺失、写操作三态（明确成功 / 明确失败 / 结果未知与恢复者）混同、指标分子分母偷换或前后矛盾，一律记为 `blocker`（成文前必须修回蓝图并复核清零）。
+**质询处置分界**：确属外部责任方尚未提供的接口、平台封装或云端能力，且蓝图已标清缺什么、责任方是谁、解锁哪一步及本端受限态保护动作的，记为 `open_decision`（允许带缺口进入 Story 业务送审）；本端材料已给或本端职责内可定的核心流程缺失、写操作四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复者）混同、指标分子分母偷换或前后矛盾，一律记为 `blocker`（成文前必须修回蓝图并复核清零）。

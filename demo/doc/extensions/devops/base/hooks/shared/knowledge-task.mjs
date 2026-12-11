@@ -22,14 +22,12 @@ import { activation, blueprintKnowledge, entryOf, featureKnowledge, knowledgeCon
 import { loadNative, readBlueprint, readFeature, readSourceFiles, resolveFeatureArtifact } from './framework-access.mjs';
 import { activeKnowledge, HALVES, knowledgeRegistrations, selfCheck } from './knowledge.mjs';
 import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } from './obligations.mjs';
-import { questioningRound } from './questioning.mjs';
 import { designStatPoints, formatAcceptanceEntries, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { canonicalStoryBytes } from '../../skills/story/scripts/core/figures.mjs';
-import { requiredAnswers, resolveCuUxImages, unitSources } from '../../skills/story/scripts/core/materials.mjs';
+import { basisDriftProblems, requiredAnswers, resolveCuUxImages } from '../../skills/story/scripts/core/materials.mjs';
 import { checkDeliverV1 } from '../../skills/story/scripts/core/publish.mjs';
-import { loadStateForFeature, requirementContext } from '../../skills/story/scripts/core/next-driver.mjs';
-import { storySections } from '../../skills/story/scripts/core/story-doc.mjs';
+import { loadStateForFeature, requirementContext, resolveProjectPaths } from '../../skills/story/scripts/core/next-driver.mjs';
 
 const BLUEPRINT_ACTIONS = ['discovery', 'design', 'questioning'];
 const FEATURE_ACTIONS = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
@@ -344,29 +342,24 @@ function blueprintTask(root, id, action, knowledge) {
   }
   const dispatch = [];
   if (action === 'questioning') {
-    const round = questioningRound(root, bp, loadNative(root));
+    const revRuleRel = relDisplay(root, path.join(baseRoot(root), 'hooks', 'blueprint', 'reviewer.md'));
     const currentAnswers = answerRows(root, id);
-    duties.push('被评候选是上面这一版。你只写入本轮指派的唯一 reply.md（UTF-8）并在最终回复原样返回同份全文，蓝图及一切来源均只读。',
-    `原生质询范围，逐项唯一覆盖：${round.scopes.map(([ref, kind]) => `\`${ref}\`（${kind}）`).join('、')}。`,
-    '每项回：问题、回答、证据、处置（answered_with_evidence / decided_with_authority / open_decision / blocker / not_applicable）、'
-      + '责任方、验证去向，以及未决项与处置建议。',
-    '首次质询先核本轮冻结候选、采用原件与最新有效人答（核版本、对象、原话与生效条件，新版人答已在场时不得凭旧版代判），再从原件分别跑通正常路径、相邻受限路径与失败/未知/部分副作用恢复路径，重点核来源已有中间态、外部执行与本端展示/禁止动作及共同验收的传递；设计拟删除或收窄材料明示的行为时，先引原句或裁决，写出影响与兼顾做法，依据不足的保持未决。',
-    '结果未知的恢复须核真实外部端口说明：无查询能力时不强加查询，查询、回调与原请求幂等重送只在当前请求、主体、对象、参数与合同同时成立时使用，不把示例流程号或模拟显示串登记成项目事实。',
-    '共同验收逐条核：验收是不是可观察、是否能判断，覆盖这项义务的全部实际承担者没有；共享验收写明它覆盖谁，'
-      + '不能只凭全蓝图任意处出现同一 knowledge_ref 就判对象已落实；缺验收、不可观察或来源对不上的，写进对应的原生质询项与责任方，不改写蓝图。',
-    '同一读者复核修订时，按复核消息给的当前正文、匹配的前次回复与受影响的依据回查；未受影响项确认原结论与证据仍适用，同样直接写本次 reply.md 并原样返回同份全文，结果照样逐项覆盖上面的范围。');
-    dispatch.push(`当前被评对象：revision ${bp.blueprint_ref.revision}，候选完整摘要 \`${round.candidate_sha256}\`，同版投影 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\`（${bp.projection?.status ?? 'missing'}）。`
-      + `把本任务全文原样存到 \`${round.task}\`，被评候选原始字节存到 \`${round.candidate}\`；独立质询者直接把完整回复写入 \`${round.reply}\` 并在最终回复原样返回，主执行者核调用完成且读回与最终回复逐字节一致后才登记（不得手工复写、接收截断摘要或沿用旧候选回复）。`,
+    const cliRel = `${relDisplay(root, baseRoot(root))}/skills/story/scripts/core/story-cli.mjs`;
+    const candRawSha = bp.artifactSha256 ?? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, ...bp.canonical_path.split('/')))).digest('hex');
+    const candSha = String(candRawSha).startsWith('sha256:') ? candRawSha : `sha256:${candRawSha}`;
+    duties.push(
+      `蓝图独立质询唯一派单入口为 \`node ${cliRel} review --prepare --feature ${id}\`（修订轮自动沿上次已收回复按受影响范围复派，禁止另起第二套派单或聊天回全文）。`,
+      `独立质询者按 \`${revRuleRel}\` 与原生 \`/component-design\`（\`framework/skills/reference/app-component-blueprint-workflow.md\`）审阅，写操作核对四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任），只写入派单指定 \`reply.md\` 并返回 ≤200 UTF-8 字节短回执；结果未知的恢复须核真实外部端口说明（无查询能力时不强加查询，查询或同键重送只在请求、主体、对象、参数与合同同时成立时使用）。`,
+    );
+    dispatch.push(
+      `当前被评对象：revision ${bp.blueprint_ref.revision}，候选摘要 \`${candSha}\`，同版投影 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\`（${bp.projection?.status ?? 'missing'}）。唯一派单命令：\`node ${cliRel} review --prepare --feature ${id} --json\`；读规程 \`${revRuleRel}\`（修订轮默认按受影响 scopes 复用前报）。`,
       currentAnswers.length
         ? `本轮有效人答绑定（质询必核，不可用旧版代判）：${currentAnswers.slice(1).join('；')}`
-        : '本轮有效人答绑定：无（当前尚无导出人答）。');
-    if (bp.projection?.status === 'valid') {
-      const revRuleRel = relDisplay(root, path.join(baseRoot(root), 'hooks', 'blueprint', 'reviewer.md'));
-      dispatch.push('首次首读与定向修订复核的阅读顺序、八问与核源规程直接遵循 Framework `/component-design` 与 P1 §4（`framework/skills/reference/app-component-blueprint-workflow.md`）。'
-        + `派审与修订复核时的候选/原回复绑定按 \`${revRuleRel}\` 执行：独立读者先按原生规程首读 \`${bp.projection.path}\`，再读 \`${round.task}\` 核源，最终把完整回复写入 \`${round.reply}\` 并原样返回；修订候选后重取本任务获得新的候选摘要与目录，拒用旧版本回复。`);
-    } else {
+        : '本轮有效人答绑定：无（当前尚无导出人答）。',
+    );
+    if (bp.projection?.status !== 'valid') {
       gaps.push(`人读稿 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\` ${bp.projection?.status === 'missing' ? '还没生成' : '与当前 revision 对不上'}：`
-        + '质询先读人读稿——设计负责方先跑原生 `check:component-blueprint --write-review --json` 渲染，再重取本任务派审。');
+        + '质询先读人读稿——设计负责方先跑原生 `check:component-blueprint --write-review --json` 渲染，再重取本任务或直接运行 `story-cli review --prepare` 派审。');
     }
   }
   return {
@@ -433,32 +426,76 @@ function stagePreparation(root, f, feature, action) {
  * 就照录 Story 里那一处（标题之下的正文，含同节的图与表）与它的身份（需求、文件、章节名与内容摘要）。
  * 作者复用与审查核承诺用这同一份；身份不含行号，无关段落插入不改变它。
  *
- * Story 只在按成文登记仍是当前那一份时才交（`unitSources` / `storyCurrency`）；地址按蓝图的原生稳定地址认、
- * 归属按 `judged.scope`（原生目标关系）判；指不到的地址、坏骨架、定位不到或认不开的小节报缺口，不任选一处。
- *
- * @param {{scope: {has: (a: string) => boolean}, blueprint?: object}} judged 本命令已算好的设计判断
- * @returns {{rows: string[], gaps: string[]}}
+ * 关联 Story 仅看原生 `f.requirement_path` 是否显式绑定已登记 Story，绝不按共享蓝图目录回捞 AR/story.md。
  */
-function storyExpression(root, feature, judged) {
-  const src = unitSources(root, feature, judged.blueprint ? { blueprint: judged.blueprint, source_index: judged.source_index } : null);
-  const gaps = src.problems.map(p => `关联 Story：${p}`);
-  if (src.status !== 'ok' || !src.blueprint) return { rows: [], gaps };
-  if (!src.stories.length) return { rows: ['本施工单位的输入不来自 Story（原生直接入口），没有可复用的已定表达。'], gaps };
-  const rows = [];
-  for (const s of src.stories) {
-    if (s.state !== 'current') {
-      rows.push(`- 需求 \`${s.requirement}\` 的 Story 不作为当前可复用的依据${s.state === 'stale' ? '，是旧表达' : ''}：${s.why.join('；')}。`);
-      continue;
+const normPathKey = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+const sameProjectPath = (root, a, b) => Boolean(a && b && normPathKey(path.resolve(root, a)) === normPathKey(path.resolve(root, b)));
+
+function storyRefFromAbsPath(absRoot, featuresDir, absFile) {
+  if (!absFile || path.basename(absFile) !== 'story.md' || path.basename(path.dirname(absFile)) !== 'AR') return null;
+  const sDir = path.dirname(path.dirname(absFile));
+  const sId = path.relative(path.join(absRoot, ...featuresDir.split('/')), sDir).replace(/\\/g, '/');
+  return sId && !sId.startsWith('..') ? { dir: sDir, id: sId, rel: relDisplay(absRoot, absFile) } : null;
+}
+
+/** 解析原生 `requirement_path` 的真实绑定：显式 Story（AR/story.md 或含 story_binding: registered 的请求卡）或无 Story 来源。 */
+function inspectRequirementBinding(absRoot, featuresDir, reqRel) {
+  if (!reqRel) return null;
+  const normRel = String(reqRel).replace(/\\/g, '/');
+  const reqAbs = path.resolve(absRoot, normRel);
+  const direct = storyRefFromAbsPath(absRoot, featuresDir, reqAbs);
+  if (direct) return { kind: 'story', storyId: direct.id, storyDir: direct.dir, storyRel: direct.rel, reqRel: normRel, reqAbs };
+  try {
+    const txt = fs.readFileSync(reqAbs, 'utf8');
+    if (/^- story_binding:\s*registered\s*$/m.test(txt)) {
+      const m = /^- story_path:\s*(.+)$/m.exec(txt);
+      const ref = m ? storyRefFromAbsPath(absRoot, featuresDir, path.resolve(absRoot, m[1].trim())) : null;
+      if (ref) return { kind: 'story', storyId: ref.id, storyDir: ref.dir, storyRel: ref.rel, reqRel: normRel, reqAbs };
     }
-    const story = src.documents.get(s.story) ?? '';
-    const digest = crypto.createHash('sha256').update(story, 'utf8').digest('hex');
-    const secTitles = storySections(story)
-      .map(sec => sec.title)
-      .filter(t => ['范围', '业务方案', '业务流程', '功能说明', '异常与恢复', '验收'].includes(t));
-    const locNote = secTitles.length ? `（可按 ${secTitles.map(t => `§${t}`).join('、')} 定位直读原件，与原生设计矛盾时以原生设计为准并回报）` : '（按原件直读，不摘写映射卡）';
-    rows.push(`- 需求 \`${s.requirement}\` · 已登记原件 \`${s.story}\` · 摘要 sha256:${digest}${locNote}`);
+    if (/^- story_binding:\s*none\s*$/m.test(txt)) {
+      const mOrig = /^- source_origin:\s*(.+)$/m.exec(txt);
+      return { kind: 'non_story', origin: mOrig ? mOrig[1].trim() : normRel, reqRel: normRel, reqAbs };
+    }
+  } catch {}
+  return { kind: 'non_story', origin: normRel, reqRel: normRel, reqAbs };
+}
+
+function storyExpression(root, feature, f, judged) {
+  const absRoot = path.resolve(root);
+  const featuresDir = loadNative(absRoot).module('config.ts').loadFrameworkConfig(absRoot).paths?.features_dir ?? 'doc/features';
+  const bound = f?.requirement_path ? inspectRequirementBinding(absRoot, featuresDir, f.requirement_path) : null;
+  if (!bound) {
+    return { rows: ['本施工单位未通过原生 `requirement_path` 绑定到已登记 Story（不按共享蓝图目录回捞 Story 表达）。'], gaps: [] };
   }
-  return { rows, gaps };
+  if (bound.kind !== 'story') {
+    return { rows: [`本施工单位的输入不来自 Story（原生直接入口，\`requirement_path\` 为 \`${f.requirement_path}\`），不按共享蓝图目录回捞 Story 表达。`], gaps: [] };
+  }
+  const ctx = requirementContext(absRoot, bound.storyDir);
+  const stRes = loadStateForFeature({ ...resolveProjectPaths(absRoot, bound.storyId), statePath: path.join(ctx.featureRoot, 'AR', 'story-src', 'state.json') });
+  if (!stRes.ok) {
+    const why = `${stRes.error?.location ?? 'AR/story-src/state.json'}：${stRes.error?.observed || stRes.error?.rule || '状态文件无效'}`;
+    return { rows: [`- 需求 \`${bound.storyId}\` 的 Story 不可作为当前依据：${why}。`], gaps: [`关联需求 ${bound.storyId}：${why}`] };
+  }
+  const stateStory = stRes.state?.story;
+  if (!stateStory && fs.existsSync(ctx.flowPath)) {
+    const why = 'AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init';
+    return { rows: [`- 需求 \`${bound.storyId}\` 的 Story 不可作为当前依据：${why}。`], gaps: [`关联需求 ${bound.storyId}：${why}`] };
+  }
+  if (!stateStory) {
+    return { rows: [`- 需求 \`${bound.storyId}\` 的 Story 不作为当前可复用的依据：Story 未登记。`], gaps: [] };
+  }
+  const canon = canonicalStoryBytes(ctx.featureRoot);
+  const canHex = canon.bytes ? crypto.createHash('sha256').update(Buffer.from((canon.text ?? canon.bytes.toString('utf8')).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'), 'utf8')).digest('hex') : null;
+  const digestDrift = canon.problems.length ? canon.problems : (canHex && stateStory.story_sha256 && canHex !== String(stateStory.story_sha256).replace(/^sha256:/, '') ? ['AR/story.md 在成文登记之后已改动'] : []);
+  const stale = [...digestDrift, ...basisDriftProblems(ctx)];
+  if (stale.length) {
+    return { rows: [`- 需求 \`${bound.storyId}\` 的 Story 不作为当前可复用的依据，是旧表达：${stale.join('；')}。`], gaps: [] };
+  }
+  const storyRel = relDisplay(absRoot, ctx.storyPath);
+  return {
+    rows: [`- 需求 \`${bound.storyId}\` · 已登记原件 \`${storyRel}\` · 摘要 sha256:${canHex}（仅用于核对本 CU 原生绑定来源与登记一致性，禁止打开 Story 章节回捞补充内容）`],
+    gaps: [],
+  };
 }
 
 /** 直接按原生 `readFeature` 返回呈现当前范围持有者、实际 `phase_chain` 与 `facts.md` 归属。 */
@@ -558,10 +595,10 @@ function featureTask(root, feature, action, supplied, knowledge) {
     if (!facts.length) facts = ['本施工单位作用域里没有知识判断。'];
     facts.push(`本施工单位承担的设计对象：${f.design_refs.map(r => `${r?.target?.kind}:${r?.target?.id}`).join('、') || '（无）'}`);
     if (['spec', 'plan'].includes(action)) {
-      const expression = storyExpression(root, feature, judged);
+      const expression = storyExpression(root, feature, f, judged);
       facts.push('', '### 关联 Story 的已定表达', '',
-        'Story 讲给需求评审人的整体表达与已交付承诺，不是施工设计权威：适用的表达按下列有效版本与精确小节定位直接打开原件读，'
-        + '与原生设计矛盾时按设计施工并报出来；这里只给定位与内容摘要，不重贴整份 Story。', '', ...expression.rows);
+        '仅当本施工单位原生 `requirement_path` 明确绑定已登记 Story 时呈现其原件路径与登记摘要以核一致性；'
+        + '不按共享蓝图目录回捞 Story，也不打开 Story 章节回捞补充施工内容（与原生设计矛盾时以原生设计为准并回报）。', '', ...expression.rows);
       gaps.push(...expression.gaps.map(g => `${g}。`));
     }
   } else {
@@ -695,7 +732,7 @@ const CU_REQ_LIMIT = 3000, CARD_CHUNK_LIMIT = 4096, CARD_LINE_LIMIT = 160;
 const wrap160 = (line) => {
   const s = String(line ?? '');
   if (s.length <= CARD_LINE_LIMIT) return [s];
-  if (s.startsWith('|')) return [s.length > CARD_LINE_LIMIT ? `${s.slice(0, 157)}…` : s];
+  if (s.startsWith('|')) return [s];
   const out = [];
   let rest = s;
   while (rest.length > CARD_LINE_LIMIT) {
@@ -731,8 +768,16 @@ function collectCuOps(bp, unit, selected = null) {
   const hit = (owner, targetRef) => refs.has(owner) || (targetRef && refs.has(targetRef)), ops = [];
   const pushOp = (owner, op, sub = '') => {
     const active = (Array.isArray(op?.outcomes) ? op.outcomes : []).filter(o => o?.applicability === 'applies')
-      .map(o => `${o.kind}[allow=${(o.allowed_actions ?? []).join(',') || '-'};forbid=${(o.forbidden_actions ?? []).join(',') || '-'};rec=${o.recovery_owner ?? '-'}]`);
-    ops.push({ owner: sub ? `${owner}/${sub}` : owner, operation_id: op?.operation_id ?? 'op', summary: active.join(' | ') || 'not_applicable' });
+      .map(o => ({
+        kind: o.kind,
+        visible_result: String(o.visible_result ?? '').replace(/\s+/g, ' ').trim() || '-',
+        allowed: (o.allowed_actions ?? []).join(',') || '-',
+        forbidden: (o.forbidden_actions ?? []).join(',') || '-',
+        recovery_owner: o.recovery_owner ?? '-',
+        authority_source: String(o.authority_source ?? '').replace(/\s+/g, ' ').trim() || '-',
+      }));
+    const summary = active.map(a => `${a.kind}[vis=${a.visible_result};allow=${a.allowed};forbid=${a.forbidden};rec=${a.recovery_owner};auth=${a.authority_source}]`).join(' | ') || 'not_applicable';
+    ops.push({ owner: sub ? `${owner}/${sub}` : owner, operation_id: op?.operation_id ?? 'op', active, summary });
   };
   for (const c of bp?.contracts ?? []) {
     const owner = `contract:${c?.contract_id ?? c?.id}`;
@@ -778,42 +823,60 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   const bpRev = bp.revision;
   const bpSha = bpRead.artifactSha256 ?? unit.component_blueprint_ref?.artifact_sha256 ?? '';
 
-  // F1/R07 Story 归属：只认显式 --story-feature / Story 型 --requirement-file / 原生已绑定来源，严禁凭共享蓝图目录存在 AR/story.md 猜归属
+  // F1/R07 Story 归属：原生 requirement_path 已绑定时以原生绑定为唯一权威，拒绝冲突 --story-feature / 侧挂 --requirement-file / --requirement 覆盖；
+  // 仅当原生未绑定时才依次使用显式 --story-feature / --requirement-file，仍严禁凭共享蓝图目录存在 AR/story.md 猜归属
   const fResolved = readFeature(n.root, feature, opts.phase || unit.phases?.[0] || 'plan');
   const nativeBoundRel = fResolved?.requirement_path ?? null;
-  const parseStoryFromReqDoc = (absFile) => {
-    try {
-      const txt = fs.readFileSync(absFile, 'utf8');
-      if (!/^- story_binding:\s*registered\s*$/m.test(txt)) return null;
-      const m = /^- story_path:\s*(.+)$/m.exec(txt);
-      if (!m) return null;
-      const sAbs = path.resolve(n.root, m[1].trim());
-      if (path.basename(sAbs) !== 'story.md' || path.basename(path.dirname(sAbs)) !== 'AR') return null;
-      const sDir = path.dirname(path.dirname(sAbs));
-      const sId = path.relative(path.join(n.root, ...featuresDir.split('/')), sDir).replace(/\\/g, '/');
-      return sId && !sId.startsWith('..') ? { dir: sDir, id: sId } : null;
-    } catch { return null; }
-  };
+  const nativeBound = nativeBoundRel ? inspectRequirementBinding(n.root, featuresDir, nativeBoundRel) : null;
   const isStoryMd = abs => Boolean(abs && path.basename(abs) === 'story.md' && path.basename(path.dirname(abs)) === 'AR');
   const reqFileAbs = opts.requirementFile ? path.resolve(n.root, opts.requirementFile) : null;
   let storyFeatureDir = null;
   let storyFeatureId = null;
-  if (opts.storyFeature) {
+  let nonStoryOrigin = null;
+  if (nativeBound?.kind === 'story') {
+    if (opts.storyFeature && opts.storyFeature !== nativeBound.storyId) {
+      stop(`CU ${feature}`, `施工单位已绑定原生需求来源 ${nativeBoundRel}（Story ${nativeBound.storyId}），拒绝用 --story-feature ${opts.storyFeature} 覆写归属`, '按原生绑定 Story 重派，或由范围负责方重定原生绑定');
+    }
+    if (opts.requirement) {
+      stop(`CU ${feature}`, `施工单位已绑定原生需求来源 ${nativeBoundRel}（Story ${nativeBound.storyId}），拒绝用 --requirement 原话覆盖`, '去掉 --requirement 按原生绑定重派');
+    }
+    if (reqFileAbs && !sameProjectPath(n.root, reqFileAbs, nativeBound.reqAbs) && !sameProjectPath(n.root, reqFileAbs, path.join(nativeBound.storyDir, 'AR', 'story.md'))) {
+      stop(`CU ${feature}`, `施工单位已绑定原生需求来源 ${nativeBoundRel}（Story ${nativeBound.storyId}），拒绝用侧挂 --requirement-file ${opts.requirementFile} 覆盖`, '去掉冲突 --requirement-file 按原生绑定重派，或由范围负责方修订原生绑定');
+    }
+    storyFeatureDir = nativeBound.storyDir;
+    storyFeatureId = nativeBound.storyId;
+  } else if (nativeBound?.kind === 'non_story') {
+    if (opts.storyFeature) {
+      stop(`CU ${feature}`, `施工单位已受原生契约绑定为无 Story 需求来源 ${nativeBoundRel}（source_origin=${nativeBound.origin}），拒绝用 --story-feature ${opts.storyFeature} 改绑 Story`, '去掉 --story-feature 按原生绑定重派，或由范围负责方修订原生绑定');
+    }
+    if (opts.requirement && nativeBound.origin !== 'inline-user-request') {
+      stop(`CU ${feature}`, `施工单位已绑定无 Story 原件 ${nativeBoundRel}（source_origin=${nativeBound.origin}），拒绝用 --requirement 覆盖`, '去掉 --requirement 按原生绑定重派');
+    }
+    if (reqFileAbs) {
+      const sameBound = sameProjectPath(n.root, reqFileAbs, nativeBound.reqAbs);
+      const sameOrig = nativeBound.origin !== 'inline-user-request' && sameProjectPath(n.root, reqFileAbs, nativeBound.origin);
+      if (!sameBound && !sameOrig) {
+        stop(`CU ${feature}`, `施工单位已绑定无 Story 原件 ${nativeBoundRel}（source_origin=${nativeBound.origin}），拒绝用侧挂材料 ${opts.requirementFile} 覆盖`, '去掉冲突 --requirement-file 按原生绑定重派，或由范围负责方修订原生绑定');
+      }
+      if (!fs.existsSync(reqFileAbs)) {
+        stop(`CU ${feature}`, `指定的无 Story 原件不存在：${relDisplay(n.root, reqFileAbs)}`, '传入真实存在的原件路径');
+      }
+    }
+    nonStoryOrigin = nativeBound.origin || nativeBoundRel;
+  } else if (opts.storyFeature) {
     storyFeatureId = opts.storyFeature;
     storyFeatureDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(opts.storyFeature)).split('/'));
   } else if (reqFileAbs) {
+    if (!fs.existsSync(reqFileAbs)) {
+      stop(`CU ${feature}`, `指定的无 Story 原件不存在：${relDisplay(n.root, reqFileAbs)}`, '传入真实存在的原件路径');
+    }
     if (isStoryMd(reqFileAbs)) {
       storyFeatureDir = path.dirname(path.dirname(reqFileAbs));
       storyFeatureId = path.relative(path.join(n.root, ...featuresDir.split('/')), storyFeatureDir).replace(/\\/g, '/');
-    }
-  } else if (!opts.requirement && nativeBoundRel) {
-    const boundAbs = path.resolve(n.root, nativeBoundRel);
-    if (isStoryMd(boundAbs)) {
-      storyFeatureDir = path.dirname(path.dirname(boundAbs));
-      storyFeatureId = path.relative(path.join(n.root, ...featuresDir.split('/')), storyFeatureDir).replace(/\\/g, '/');
     } else {
-      const fromDoc = parseStoryFromReqDoc(boundAbs);
-      if (fromDoc) { storyFeatureDir = fromDoc.dir; storyFeatureId = fromDoc.id; }
+      const parsed = inspectRequirementBinding(n.root, featuresDir, relDisplay(n.root, reqFileAbs));
+      if (parsed?.kind === 'story') { storyFeatureDir = parsed.storyDir; storyFeatureId = parsed.storyId; }
+      else nonStoryOrigin = parsed?.origin || relDisplay(n.root, reqFileAbs);
     }
   }
   const storyAbs = storyFeatureDir ? path.join(storyFeatureDir, 'AR', 'story.md') : null;
@@ -846,7 +909,7 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     if (reqFileRel && !fs.existsSync(path.resolve(n.root, reqFileRel))) {
       stop(`CU ${feature}`, `指定的无 Story 原件不存在：${reqFileRel}`, '传入真实存在的原件路径');
     }
-    const origin = reqFileRel || nativeBoundRel || (bpRead.source_index?.sources?.[0]?.path) || (opts.requirement ? 'inline-user-request' : null);
+    const origin = nonStoryOrigin || reqFileRel || nativeBoundRel || (bpRead.source_index?.sources?.[0]?.path) || (opts.requirement ? 'inline-user-request' : null);
     if (!origin) stop(`CU ${feature}`, '无 Story 的合法本地 CU 缺少需求原件或用户原话来源', '通过 --requirement-file 或 --requirement 提供真实来源');
     storyLines = ['- story_binding: none', `- source_origin: ${origin}`];
   }
@@ -956,9 +1019,11 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   const obligationItems = [
     ...applied.map(d => `- [规约] ${d.source_ref} | 落点=${d.target_refs.join(',') || '-'} | ${String(d.rationale ?? '').replace(/\s+/g, ' ')}`),
     ...selected.map(s => `- [模式] ${s.ref} | ${(s.roles ?? []).map(r => `${r.role}->${r.target_ref}`).join(', ') || '无角色'}`),
-    ...bpOps.map(o => `- [四态] ${o.owner}/${o.operation_id}: ${o.summary}`),
+    ...bpOps.flatMap(o => (o.active.length
+      ? o.active.map(a => `- [四态] ${o.owner}/${o.operation_id} (${a.kind}): 可见=${a.visible_result} | 允许=${a.allowed} | 禁止=${a.forbidden} | 恢复=${a.recovery_owner} | 权威=${a.authority_source}`)
+      : [`- [四态] ${o.owner}/${o.operation_id}: not_applicable`])),
     ...musts.map(m => `- [must] ${m.entityPath} <- ${m.sourceRef} (${m.verify || '-'}) : ${String(m.text ?? '').replace(/\s+/g, ' ')}`),
-    ...statLines.map(s => `- [埋点] ${String(s).replace(/\s+/g, ' ')}`),
+    ...statLines.flatMap(s => String(s ?? '').split(/\r?\n/).filter(l => l.trim()).map(l => (l.trimStart().startsWith('|') ? l : `- [埋点] ${l.trim()}`))),
     ...acLines,
   ];
   const tailNav = [
