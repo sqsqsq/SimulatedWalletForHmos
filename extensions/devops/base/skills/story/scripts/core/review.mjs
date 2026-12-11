@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJson, canonicalJson, resolveProjectPaths, sha256Hex } from './next-driver.mjs';
+import { atomicWriteJson, canonicalJson, resolveProjectPaths, reviewAnswersSubset, sha256Hex } from './next-driver.mjs';
 import { GateError, loadStateSafe, nowIso, posix, readJsonStrict } from './gates.mjs';
 import { canonicalStoryBytes, figureAssetInfo, formalFigures, switchView } from './figures.mjs';
 import { chapterSpan, ZONE_BEGIN, ZONE_END } from './story-doc.mjs';
@@ -84,7 +84,7 @@ export function computeReviewIdentity(projectRoot, feature) {
       }
     }
   }
-  const answers = (Array.isArray(st.answers) ? st.answers : []).filter(a => a?.stage !== 'S5' && a?.stage !== 'update' && !String(a?.id ?? '').startsWith('update-materials-') && a?.id !== 'delivery-target' && a?.id !== 'archive-overwrite' && a?.id !== 'restore-overwrite');
+  const answers = reviewAnswersSubset(st);
   const answersSha = answers.length ? sha256Hex(canonicalJson(answers.map(a => ({ id: a.id, basis: a.basis, choice: a.choice, reply: a.reply })))) : null;
   if (answersSha) addRow('answers', `${paths.featureRel}/AR/story-src/state.json#answers`, answersSha);
   const bizManifest = path.join(paths.root, ...paths.extensionDir.split('/'), 'devops', 'knowledge', 'manifest.yaml');

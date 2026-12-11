@@ -558,6 +558,12 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_conf, conf, raw_conf = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid, env=self.env)
         conf_p = conf.get("publish", {})
         self.assertEqual((1, True, False), (c_conf, conf_p.get("conflict"), conf_p.get("publishable")), raw_conf)
+        c_na, na, raw_na = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S5", "wait", "human_question", "archive-overwrite"), (c_na, na.get("stage"), na.get("outcome"), na.get("kind"), na.get("question")), raw_na)
+        na_card = na["card"]
+        for tok in ("AR-design.md", "overwrite", "abort", "publish --archive"):
+            self.assertIn(tok, na_card)
+        self.assertNotIn("submit / pause / implement", na_card)
         ans_arc = feat / "AR" / "story-src" / "ans-arc.json"
         ans_arc.write_text(json.dumps({"id": "archive-overwrite", "basis": conf_p["basis"], "choice": "overwrite", "reply": "已核对远端草稿，确认覆盖。"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_arc), env=self.env)[0])
@@ -612,6 +618,12 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_rc, rc_wrap, raw_rc = _run_cli(self.root, "publish", "--restore", "--prepare", "--feature", fid, env=self.env)
         rc_out = rc_wrap.get("prepare", {})
         self.assertEqual((1, True, False), (c_rc, rc_out.get("conflict"), rc_out.get("restorable")), raw_rc)
+        c_nr, nr, raw_nr = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S5", "wait", "human_question", "restore-overwrite"), (c_nr, nr.get("stage"), nr.get("outcome"), nr.get("kind"), nr.get("question")), raw_nr)
+        nr_card = nr["card"]
+        for tok in ("AR-design.md", "overwrite", "abort", "publish --restore"):
+            self.assertIn(tok, nr_card)
+        self.assertNotIn("submit / pause / implement", nr_card)
         ans_rst = feat / "AR" / "story-src" / "ans-rst.json"
         ans_rst.write_text(json.dumps({"id": "restore-overwrite", "basis": rc_out["basis"], "choice": "overwrite", "reply": "确认用覆盖前原备份还原。"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_rst), env=self.env)[0])
@@ -904,6 +916,13 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual((0, True), (c_pub3, pub3.get("ok")), raw_pub3)
         c_del3, del3, _ = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
         self.assertEqual((0, True), (c_del3, del3.get("deliverable")), del3)
+
+        # R4 live check: S6 `next --delivery implement` card uses `--phase <phase>` without hardcoded `--phase spec`
+        c_s6, n_s6, raw_s6 = _run_cli(self.root, "next", "--delivery", "implement", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S6"), (c_s6, n_s6.get("stage")), raw_s6)
+        s6_card = n_s6["card"]
+        self.assertIn("--phase <phase>", s6_card)
+        self.assertNotIn("--phase spec", s6_card)
 
         # 4) Same identity A receives fail -> MUST NOT fall back to older A pass across all three entries
         send_fig(fig1, "inv-f4-fig1-a-fail", conclusion="fail", blocker_count=1, force_new=True)

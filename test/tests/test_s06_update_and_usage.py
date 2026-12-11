@@ -781,6 +781,71 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         self.assertEqual(("unresolved", None), (b_entry["status"], b_entry["base_sha256"]), b_entry)
         self.assertIn("保留 L 与 H 原件", b_entry["provenance"])
 
+    def test_rc8_r5_open_update_resume_card_and_obsolete_refs_cleaned(self) -> None:
+        """rc.8 整版 R5：
+        1) 开轮（comparison_bases 含 unresolved 且尚无 update-notes.md）时 `next` 指向 `update --status`（不盲推 `update --close`），
+           且卡片引向 `phases/update.md`、`record.json`、`before/`；
+        2) 补齐 `update-notes.md` 但 `requested_result=documents` 下 `AR/story.md` 已改尚未重审登记时，仍推 `update --status` 提示重审登记；
+        3) 重审并 `publish --register` 后，`next` 推进到 `update --close` 且可执行收口；
+        4) `phases/update.md` 与 `next-driver.mjs` 已清退 `更新」⓪`、`更新」②`、`update/SKILL`。"""
+        fid = "AR96010"
+        feat = self._register_baseline_story(fid, system=True)
+        rev_dir = feat / "inbox" / "review" / "fetch-r5-open"
+        rev_dir.mkdir(parents=True, exist_ok=True)
+        h_bytes = "# 远端审稿修改 H\n\n需合并处理。\n".encode("utf-8")
+        h_sha = _sha(h_bytes)
+        (rev_dir / "AR-design.md").write_bytes(h_bytes)
+        (rev_dir / ".receipt.json").write_text(json.dumps({
+            "items": [{"name": "AR-design.md", "saved": "inbox/review/fetch-r5-open/AR-design.md", "sha256": h_sha, "base_sha256": h_sha}],
+        }, ensure_ascii=False), encoding="utf-8")
+        (feat / "AR" / "story-src" / "fetched.json").write_text(json.dumps({
+            "mode": "fetch", "reqNo": fid, "parentNo": f"SR-{fid}", "rrNo": f"RR-{fid}",
+            "fetchedAt": (datetime.now(timezone.utc) + timedelta(seconds=15)).isoformat().replace("+00:00", "Z"),
+            "delivery_return": True, "review_out": "inbox/review/fetch-r5-open",
+        }, ensure_ascii=False), encoding="utf-8")
+        self._confirm_update_inputs(fid, env=self.env)
+
+        c_pr, prep, raw_pr = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=self.env)
+        self.assertEqual((0, True), (c_pr, prep.get("ok")), raw_pr)
+        rid = prep["update"]
+
+        # 1) Open update before notes: MUST NOT recommend update --close
+        c_n1, n1, raw_n1 = _cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "update", "update --status"), (c_n1, n1.get("stage"), n1.get("next")), raw_n1)
+        card1 = n1["card"]
+        for tok in ("phases/update.md", f"updates/{rid}/record.json", f"updates/{rid}/before/", "unresolved", "update-notes.md"):
+            self.assertIn(tok, card1)
+        self.assertNotIn("update/SKILL", card1)
+
+        # 2) Write update-notes.md, but edit AR/story.md without re-review/register yet -> still NOT update --close
+        notes_p = feat / "AR" / "story-src" / "updates" / rid / "update-notes.md"
+        notes_p.write_text(NOTES, encoding="utf-8")
+        story_p = feat / "AR" / "story.md"
+        story_p.write_text(story_p.read_text(encoding="utf-8").replace("保护账户安全，超限即拒绝。", "保护资金与账户安全，超限即拒绝。"), encoding="utf-8")
+        c_n2, n2, raw_n2 = _cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "update", "update --status"), (c_n2, n2.get("stage"), n2.get("next")), raw_n2)
+        card2 = n2["card"]
+        self.assertIn("publish --register", card2)
+
+        # 3) Re-project + check --draft + continue story_review + publish --register -> next now recommends update --close, and close succeeds
+        mat = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        self._write_and_register_story(fid, mat, custom_line="采用前置校验拦截超限请求，保障资金与账户安全。", invocation="sr-r5-2", env=self.env)
+
+        c_n3, n3, raw_n3 = _cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "update", "update --close"), (c_n3, n3.get("stage"), n3.get("next")), raw_n3)
+        c_cl, r_cl, raw_cl = _cli(self.root, "update", "--feature", fid, "--action", "close", env=self.env)
+        self.assertEqual((0, "closed"), (c_cl, r_cl.get("status")), raw_cl)
+
+        # 4) Obsolete update refs cleaned across update.md and next-driver.mjs
+        upd_md = (DEV_EXT / "base" / "skills" / "story" / "phases" / "update.md").read_text(encoding="utf-8")
+        nd_js = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "next-driver.mjs").read_text(encoding="utf-8")
+        for bad in ("更新」⓪", "更新」②", "update/SKILL"):
+            self.assertNotIn(bad, upd_md)
+            self.assertNotIn(bad, nd_js)
+        self.assertIn("story.js fetch", upd_md)
+        self.assertIn("paths.fetch_batch", upd_md)
+        self.assertIn("paths.inbox", upd_md)
+
 
 if __name__ == "__main__":
     unittest.main()

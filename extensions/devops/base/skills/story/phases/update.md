@@ -18,8 +18,8 @@
 一次 update 的入口与 init 同构：**先取输入、报告并问补料，人答了再定最终的材料变化**，然后才是增量修订。
 问法、侧车、人签与登记全是 init 第一级关卡那一套，差别只在每次 update 都停一次。
 
-0. **先开始计时**：按 SKILL「更新」⓪ 跑一次，再查状态、取材——这一轮的耗时从这一刻算。
-1. **系统需求先取上游**：按 SKILL「更新」② 调用取材，落点用 `update --action status` 返回的 `paths.fetch_batch`。
+0. **计时随入口自动开始**：运行 `update --action inputs`（或直接开轮的 `update --action prepare`）时由脚本自动记录本轮耗时起点，**不要另找手工计时动作**；这一轮的耗时从真实入轮起算。
+1. **系统需求先取上游**：运行 `node <ext>/devops/adapters/scripts/story.js fetch <编号> <token> --project-root . --out <paths.fetch_batch>`（其中 `<paths.fetch_batch>` 由 `update --feature <编号> --action status` 返回的 `paths.fetch_batch` 给出）。
    这一轮没取过上游，下一步的报输入会停下并指回这里。本地需求没有上游，跳过这一步。
 2. **报告输入**：
 
@@ -70,7 +70,7 @@
 
 | 动作 | 什么时候跑 | 它做什么 |
 |---|---|---|
-| `--action status` | 想知道现在有没有开着的更新、上一轮做到哪 | 报事实：开着的是哪一轮、本轮终点、撤回留下的冲突、说明在不在、本需求的本地位置（`paths.inbox` 是取材落点） |
+| `--action status` | 想知道现在有没有开着的更新、上一轮做到哪 | 报事实：开着的是哪一轮、本轮终点、撤回留下的冲突、说明在不在，以及 `paths`（上游取材落 `paths.fetch_batch`，本地人工补料落 `paths.inbox`） |
 | `--action feedback` | 评审人对设计提了意见 | 核本轮的 `design-feedback.json` 并记进本轮；首次问答时落点是 `AR/story-src/answers/design-feedback.json`，见第二节 5 |
 | `--action close` | 这一轮改完、核完 | 收口，条件见第二节 9 |
 | `--action restore` | 这一轮要撤回 | 把可改件与可重生件退回开轮之前，规则见第五节 |

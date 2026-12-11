@@ -12,7 +12,7 @@ import {
 } from '../../../../hooks/shared/framework-access.mjs';
 import {
   atomicWriteJson, canonicalJson, driveNext, loadStateForFeature,
-  materialGateState, resolveProjectPaths, sha256Hex,
+  materialGateState, resolveProjectPaths, sha256Hex, unchangedRows,
 } from './next-driver.mjs';
 import { checkStoryReview, computeReviewIdentity, isRegistrationCurrent } from './review.mjs';
 import { readJsonStrict, nowIso, posix } from './gates.mjs';
@@ -418,18 +418,6 @@ function findStaleUnits(units) {
     }
   }
   return out;
-}
-
-function unchangedRows(text) {
-  const lines = text.split(/\r?\n/);
-  const idx = lines.findIndex(l => /^#{2,4}\s+.*不变项/.test(l));
-  if (idx < 0) return 0;
-  const rows = [];
-  for (const l of lines.slice(idx + 1)) {
-    if (l.startsWith('#')) break;
-    if (/^\s*\|.*\|\s*$/.test(l) && !/^\s*\|[\s:|-]+\|\s*$/.test(l)) rows.push(l);
-  }
-  return Math.max(rows.length - 1, 0);
 }
 
 function carryUpdateStart(paths, rid, rec) {
