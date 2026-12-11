@@ -775,12 +775,10 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
                 self.assertIn("没有记知识输入身份（discovery.inputs.knowledge_context）", gaps)
 
     def test_the_questioning_task_carries_the_handoff(self) -> None:
-        """S45：质询任务把首读与修订复核次序交回原生 `/component-design` 与 P1 §4（不再复制首读载体或按中文标题切正文/抽八问），
-        保留候选完整 SHA、原生质询范围、唯一 reply.md/task.md/candidate.yaml 与人读稿缺失缺口。"""
+        """S45 / rc.8 R1：knowledge-task questioning 只做只读知识检查并指回唯一 `story-cli review --prepare` 派单入口，
+        退掉第二套 `questioningRound` 派单与聊天回全文；保留候选完整 SHA、hooks/blueprint/reviewer.md 与人读稿缺失缺口。"""
         import design_kit  # noqa: PLC0415
         canonical = self.root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
-        key = hashlib.sha256(canonical.read_bytes()).hexdigest()[:16]
-        base = f"doc/features/{BLUEPRINT}/blueprint/questioning/{key}"
         draft = canonical.with_name("component-blueprint.review.md")
         draft.unlink(missing_ok=True)
         proc = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer")
@@ -788,39 +786,35 @@ class TheKnowledgeTaskHasSixBlocks(NativeCase):
         gaps_q = proc.stdout.split("## 6. 缺口与责任", 1)[1]
         self.assertIn("component-blueprint.review.md", gaps_q)
         self.assertIn("check:component-blueprint --write-review", gaps_q)
-        self.assertIn(f"`{base}/candidate.yaml`", proc.stdout)
-        self.assertIn(f"`{base}/task.md`", proc.stdout)
-        self.assertIn(f"`{base}/reply.md`", proc.stdout)
-        blueprint = yaml.safe_load(canonical.read_text(encoding="utf-8"))
-        for view in blueprint["design_views"]:
-            if view.get("applicability") == "applicable":
-                self.assertIn(f"`view:{view['view_id']}`（view）", proc.stdout)
-        for relation in blueprint.get("relations") or []:
-            self.assertIn(f"`relation:{relation['relation_id']}`（relation）", proc.stdout)
         full_sha = hashlib.sha256(canonical.read_bytes()).hexdigest()
         dispatch = proc.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
-        self.assertIn(f"`{base}/reply.md`", dispatch, "派审与留存没单列给主执行者")
-        self.assertIn(f"`{full_sha}`", dispatch, "派审与留存应绑定候选完整 SHA-256")
-        self.assertIn(f"`{base}/candidate.yaml`", proc.stdout)
+        self.assertIn("review --prepare --feature", dispatch)
+        self.assertIn(f"sha256:{full_sha}", dispatch, "派审与留存应绑定候选完整 SHA-256")
+        self.assertNotIn("最终回复原样返回同份全文", proc.stdout)
+        self.assertNotIn("questioningRound", proc.stdout)
 
-        # 原生渲染同版投影后：不再生成复制的「首读载体」或八问，直接指向 /component-design 与 P1 §4
+        # 原生渲染同版投影后：指向唯一 story-cli review --prepare 与 hooks/blueprint/reviewer.md，无人读稿缺口
         design_kit.render_projection(self.root, BLUEPRINT, self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
         self.addCleanup(draft.unlink, True)
         rendered = self.task("--blueprint", BLUEPRINT, "--action", "questioning", "--audience", "reviewer")
         self.assertEqual(0, rendered.returncode, rendered.stderr)
+        duties2 = rendered.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
         dispatch2 = rendered.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
-        self.assertIn("/component-design", dispatch2)
-        self.assertIn("app-component-blueprint-workflow.md", dispatch2)
+        self.assertIn("/component-design", duties2)
+        self.assertIn("app-component-blueprint-workflow.md", duties2)
+        self.assertIn("写操作核对四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任）", duties2)
         page = "doc/extensions/devops/base/hooks/blueprint/reviewer.md"
         self.assertIn(f"`{page}`", dispatch2)
-        # 确认 questioning.mjs 仅保留 questioningRound 与 S02 交互式质询/准入桥导出
+        self.assertIn("review --prepare --feature", dispatch2)
+        self.assertNotIn("原样返回同份全文", rendered.stdout)
+        # 确认 questioning.mjs 仅保留 S02/唯一派单桥导出，不再导出 retired questioningRound
         q_mod = (self.root / "doc/extensions/devops/base/hooks/shared/questioning.mjs").resolve().as_uri()
         chk = subprocess.run(
             ["node", "--input-type=module", "-e", "const m = await import(process.argv[1]); process.stdout.write(JSON.stringify(Object.keys(m).sort()));", q_mod],
             capture_output=True, text=True, encoding="utf-8", timeout=60,
         )
         self.assertEqual(0, chk.returncode, chk.stderr)
-        self.assertEqual(["admitAndPublishBlueprint", "prepareQuestioning", "questioningRound", "receiveQuestioning"], json.loads(chk.stdout))
+        self.assertEqual(["admitAndPublishBlueprint", "prepareQuestioning", "receiveQuestioning"], json.loads(chk.stdout))
 
     def test_questioning_without_a_draft_fails_without_half_a_task(self) -> None:
         proc = self.task("--blueprint", "new-thing", "--action", "questioning", "--audience", "reviewer")
@@ -1600,7 +1594,7 @@ class S16R2QuestioningReplayTests(unittest.TestCase):
             self.assertIn(latest_sha[:12], task_proc.stdout)
             dispatch_block = task_proc.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
             self.assertIn("（valid）", dispatch_block)
-            self.assertIn("/component-design", dispatch_block)
+            self.assertIn("review --prepare --feature", dispatch_block)
             self.assertIn(latest_path, dispatch_block)
 
             canonical = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
@@ -1686,10 +1680,9 @@ class S16R2QuestioningReplayTests(unittest.TestCase):
             self.assertEqual(0, task_proc_2.returncode, task_proc_2.stderr)
             dispatch_2 = task_proc_2.stdout.split("## 7. 派审与留存（主执行者）", 1)[1]
             self.assertIn("（valid）", dispatch_2)
-            self.assertIn("/component-design", dispatch_2)
+            self.assertIn("review --prepare --feature", dispatch_2)
             self.assertIn(cand_sha_2, dispatch_2)
-            self.assertIn(f"questioning/{cand_sha_2[:16]}/task.md", dispatch_2)
-            self.assertIn(f"questioning/{cand_sha_2[:16]}/reply.md", dispatch_2)
+            self.assertIn("hooks/blueprint/reviewer.md", dispatch_2)
             q_dir_2 = root / "doc/features" / BLUEPRINT / "blueprint/questioning" / cand_sha_2[:16]
             q_dir_2.mkdir(parents=True, exist_ok=True)
             cand_rel_2 = f"doc/features/{BLUEPRINT}/blueprint/questioning/{cand_sha_2[:16]}/candidate.yaml"

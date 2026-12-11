@@ -22,7 +22,6 @@ import { activation, blueprintKnowledge, entryOf, featureKnowledge, knowledgeCon
 import { loadNative, readBlueprint, readFeature, readSourceFiles, resolveFeatureArtifact } from './framework-access.mjs';
 import { activeKnowledge, HALVES, knowledgeRegistrations, selfCheck } from './knowledge.mjs';
 import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } from './obligations.mjs';
-import { questioningRound } from './questioning.mjs';
 import { designStatPoints, formatAcceptanceEntries, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { canonicalStoryBytes } from '../../skills/story/scripts/core/figures.mjs';
@@ -344,29 +343,24 @@ function blueprintTask(root, id, action, knowledge) {
   }
   const dispatch = [];
   if (action === 'questioning') {
-    const round = questioningRound(root, bp, loadNative(root));
+    const revRuleRel = relDisplay(root, path.join(baseRoot(root), 'hooks', 'blueprint', 'reviewer.md'));
     const currentAnswers = answerRows(root, id);
-    duties.push('被评候选是上面这一版。你只写入本轮指派的唯一 reply.md（UTF-8）并在最终回复原样返回同份全文，蓝图及一切来源均只读。',
-    `原生质询范围，逐项唯一覆盖：${round.scopes.map(([ref, kind]) => `\`${ref}\`（${kind}）`).join('、')}。`,
-    '每项回：问题、回答、证据、处置（answered_with_evidence / decided_with_authority / open_decision / blocker / not_applicable）、'
-      + '责任方、验证去向，以及未决项与处置建议。',
-    '首次质询先核本轮冻结候选、采用原件与最新有效人答（核版本、对象、原话与生效条件，新版人答已在场时不得凭旧版代判），再从原件分别跑通正常路径、相邻受限路径与失败/未知/部分副作用恢复路径，重点核来源已有中间态、外部执行与本端展示/禁止动作及共同验收的传递；设计拟删除或收窄材料明示的行为时，先引原句或裁决，写出影响与兼顾做法，依据不足的保持未决。',
-    '结果未知的恢复须核真实外部端口说明：无查询能力时不强加查询，查询、回调与原请求幂等重送只在当前请求、主体、对象、参数与合同同时成立时使用，不把示例流程号或模拟显示串登记成项目事实。',
-    '共同验收逐条核：验收是不是可观察、是否能判断，覆盖这项义务的全部实际承担者没有；共享验收写明它覆盖谁，'
-      + '不能只凭全蓝图任意处出现同一 knowledge_ref 就判对象已落实；缺验收、不可观察或来源对不上的，写进对应的原生质询项与责任方，不改写蓝图。',
-    '同一读者复核修订时，按复核消息给的当前正文、匹配的前次回复与受影响的依据回查；未受影响项确认原结论与证据仍适用，同样直接写本次 reply.md 并原样返回同份全文，结果照样逐项覆盖上面的范围。');
-    dispatch.push(`当前被评对象：revision ${bp.blueprint_ref.revision}，候选完整摘要 \`${round.candidate_sha256}\`，同版投影 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\`（${bp.projection?.status ?? 'missing'}）。`
-      + `把本任务全文原样存到 \`${round.task}\`，被评候选原始字节存到 \`${round.candidate}\`；独立质询者直接把完整回复写入 \`${round.reply}\` 并在最终回复原样返回，主执行者核调用完成且读回与最终回复逐字节一致后才登记（不得手工复写、接收截断摘要或沿用旧候选回复）。`,
+    const cliRel = `${relDisplay(root, baseRoot(root))}/skills/story/scripts/core/story-cli.mjs`;
+    const candRawSha = bp.artifactSha256 ?? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, ...bp.canonical_path.split('/')))).digest('hex');
+    const candSha = String(candRawSha).startsWith('sha256:') ? candRawSha : `sha256:${candRawSha}`;
+    duties.push(
+      `蓝图独立质询唯一派单入口为 \`node ${cliRel} review --prepare --feature ${id}\`（修订轮自动沿上次已收回复按受影响范围复派，禁止另起第二套派单或聊天回全文）。`,
+      `独立质询者按 \`${revRuleRel}\` 与原生 \`/component-design\`（\`framework/skills/reference/app-component-blueprint-workflow.md\`）审阅，写操作核对四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任），只写入派单指定 \`reply.md\` 并返回 ≤200 UTF-8 字节短回执；结果未知的恢复须核真实外部端口说明（无查询能力时不强加查询，查询或同键重送只在请求、主体、对象、参数与合同同时成立时使用）。`,
+    );
+    dispatch.push(
+      `当前被评对象：revision ${bp.blueprint_ref.revision}，候选摘要 \`${candSha}\`，同版投影 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\`（${bp.projection?.status ?? 'missing'}）。唯一派单命令：\`node ${cliRel} review --prepare --feature ${id} --json\`；读规程 \`${revRuleRel}\`（修订轮默认按受影响 scopes 复用前报）。`,
       currentAnswers.length
         ? `本轮有效人答绑定（质询必核，不可用旧版代判）：${currentAnswers.slice(1).join('；')}`
-        : '本轮有效人答绑定：无（当前尚无导出人答）。');
-    if (bp.projection?.status === 'valid') {
-      const revRuleRel = relDisplay(root, path.join(baseRoot(root), 'hooks', 'blueprint', 'reviewer.md'));
-      dispatch.push('首次首读与定向修订复核的阅读顺序、八问与核源规程直接遵循 Framework `/component-design` 与 P1 §4（`framework/skills/reference/app-component-blueprint-workflow.md`）。'
-        + `派审与修订复核时的候选/原回复绑定按 \`${revRuleRel}\` 执行：独立读者先按原生规程首读 \`${bp.projection.path}\`，再读 \`${round.task}\` 核源，最终把完整回复写入 \`${round.reply}\` 并原样返回；修订候选后重取本任务获得新的候选摘要与目录，拒用旧版本回复。`);
-    } else {
+        : '本轮有效人答绑定：无（当前尚无导出人答）。',
+    );
+    if (bp.projection?.status !== 'valid') {
       gaps.push(`人读稿 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\` ${bp.projection?.status === 'missing' ? '还没生成' : '与当前 revision 对不上'}：`
-        + '质询先读人读稿——设计负责方先跑原生 `check:component-blueprint --write-review --json` 渲染，再重取本任务派审。');
+        + '质询先读人读稿——设计负责方先跑原生 `check:component-blueprint --write-review --json` 渲染，再重取本任务或直接运行 `story-cli review --prepare` 派审。');
     }
   }
   return {

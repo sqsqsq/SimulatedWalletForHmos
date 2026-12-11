@@ -1161,6 +1161,71 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         for retired in ("read_meeting", "refresh_meeting", "meeting-basis"):
             self.assertNotIn(retired, guide_txt)
 
+    def test_rc8_r1_blueprint_review_single_dispatch_incremental_scopes_and_four_states(self) -> None:
+        """rc.8 R1：S3 唯一派单 task.md 自带 hooks/blueprint/reviewer.md 与写操作四态（退三态与第二套全文回传）；
+        仅改单个局部设计决定后，裸 `review --prepare` 自动复用上次回复并按受影响 scopes 缩小范围，不默认全审。"""
+        fid = "LocalRc8R1"
+        self._confirm_local(fid, {"RR/prd.md": ("# 余额刷新\n\n返回首页刷新余额。\n", "RR")})
+        canonical = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
+        bp = yaml.safe_load(canonical.read_text(encoding="utf-8"))
+
+        # 1) S3 next 卡自带 hooks/blueprint/reviewer.md 与写操作四态
+        c_nxt, nxt = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S3", "review --prepare"), (c_nxt, nxt.get("stage"), nxt.get("next")), nxt)
+        self.assertIn("hooks/blueprint/reviewer.md", nxt["card"])
+        self.assertIn("写操作四态：明确成功/明确拒绝/部分副作用/结果未知", nxt["card"])
+
+        # 2) 首轮裸 review --prepare：task.md 带规程、四态、短回执，无聊天回全文或第二套命令
+        c_p1, p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-rc8-bp-r1")
+        self.assertEqual((0, 1), (c_p1, p1.get("round_id")), p1)
+        t1 = (self.root / p1["task"]).read_text(encoding="utf-8")
+        self.assertIn("reviewer_guide: `doc/extensions/devops/base/hooks/blueprint/reviewer.md`", t1)
+        self.assertIn("写操作四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任）", t1)
+        self.assertIn("禁止把完整报告贴入聊天", t1)
+        self.assertNotIn("knowledge-task.mjs", t1)
+
+        rep1 = self.root / p1["reply"]
+        rep1.write_text(self._build_reply(bp, p1["selected_scopes"], blocker_first=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", p1["task"],
+            "--completion", json.dumps({"invocation": "inv-rc8-r1-a", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep1), "blocker_count": 0}),
+            "--provider", "offline-rc8-bp-r1",
+        )[0])
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p1["candidate"])[0])
+
+        # 3) 仅改 logical 视图一处局部决定 → 裸 review --prepare 自动增量缩 scope（不传 --before / --previous-reply）
+        bp_rev2 = copy.deepcopy(bp)
+        next(v for v in bp_rev2["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "refreshed balance local delta"
+        canonical.write_text(_dump_yaml(bp_rev2), encoding="utf-8")
+        c_p2, p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-rc8-bp-r1")
+        self.assertEqual((0, 2), (c_p2, p2.get("round_id")), p2)
+        self.assertLess(set(p2["selected_scopes"]), set(p1["selected_scopes"]), (p1["selected_scopes"], p2["selected_scopes"]))
+        self.assertIn("view:logical", p2["selected_scopes"])
+        t2 = (self.root / p2["task"]).read_text(encoding="utf-8")
+        self.assertIn(f"before_candidate: `{p1['candidate']}`", t2)
+        self.assertIn(f"previous_reply_path: `{p1['reply']}`", t2)
+
+        rep2 = self.root / p2["reply"]
+        rep2.write_text(self._build_reply(bp_rev2, p2["selected_scopes"], blocker_first=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", p2["task"],
+            "--completion", json.dumps({"invocation": "inv-rc8-r1-b", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep2), "blocker_count": 0}),
+            "--provider", "offline-rc8-bp-r1",
+        )[0])
+        c_adm2, adm2 = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p2["candidate"])
+        self.assertEqual((0, True), (c_adm2, adm2.get("ok")), adm2)
+
+        # 4) reviewer.md & author.md retired three-state wording & second dispatch command
+        rev_doc = (DEV_EXT / "base" / "hooks" / "blueprint" / "reviewer.md").read_text(encoding="utf-8")
+        auth_doc = (DEV_EXT / "base" / "hooks" / "blueprint" / "author.md").read_text(encoding="utf-8")
+        self.assertIn("写操作四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复者）", rev_doc)
+        self.assertIn("写操作四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复者）", auth_doc)
+        self.assertNotIn("写操作三态", rev_doc)
+        self.assertNotIn("写操作三态", auth_doc)
+        self.assertNotIn("knowledge-task.mjs", rev_doc)
+
 
 if __name__ == "__main__":
     unittest.main()
