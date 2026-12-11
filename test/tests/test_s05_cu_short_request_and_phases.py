@@ -1435,6 +1435,141 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertIn("requested_results", plan_txt)
             self.assertIn("合法仅请求 Plan", plan_txt)
 
+    def test_rc8_f1_r4_native_binding_plan_only_and_four_state_stat_table(self) -> None:
+        """rc.8 原 F1 + 整版 R4：
+        1) Plan-only frozen CU 以原生 requirement_path 为唯一权威：不传参直接用 REQUIREMENT 成功，
+           冲突侧挂 --requirement-file / --story-feature 一律 exit 1 拒绝，且不产出侧挂作者请求卡；
+        2) S6 任务卡不含写死 `--phase spec`，改用 `--phase <phase>`；
+        3) `hooks/spec/author.md` 四态（明确成功/明确拒绝/部分副作用/结果未知与超时）无三态矛盾；
+        4) CU 义务卡与 cu-requirement 完整保留四态 visible_result/authority_source 及多行 `| 统计点 |` 表格（不扁平不 160 字截断）；
+        5) 非 Story CU 即使共享蓝图目录存在未绑定的 AR/story.md，knowledge-task 与 pre_verifier 均不回捞 Story。"""
+        with tempfile.TemporaryDirectory(prefix="s05-rc8-f1r4-") as td:
+            root = _private_project(Path(td))
+            bp_dir = root / "doc" / "features" / BLUEPRINT
+            unit_dir = bp_dir / "balance-refresh"
+            bp_path = bp_dir / "blueprint" / "component-blueprint.yaml"
+            bp_doc = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+            bp_doc.setdefault("discovery", {}).setdefault("inputs", {})["knowledge_context"] = design_fixture.knowledge_context(root, ACCESS)
+            dec_list = bp_doc.setdefault("decisions_and_gaps", {}).setdefault("decisions", [])
+            dec_tmpl = copy.deepcopy(dec_list[0]) if dec_list else {}
+            now_prov = copy.deepcopy((bp_doc.get("discovery", {}).get("inputs", {}).get("current_scope_items") or [{}])[0].get("provenance") or {})
+            dec_prov = copy.deepcopy(dec_tmpl.get("provenance") or {**now_prov, "source_ref": REQUIREMENT})
+            node_ref = "view:logical/node:wallet-balance"
+            dec_list.append({
+                "decision_id": "dec-sync-op-rc8",
+                "status": "decided_with_authority",
+                "owner": dec_tmpl.get("owner") or "product-owner",
+                "provenance": dec_prov,
+                "verification_refs": ["verify:sync_balance_remote"],
+                "topic": "同步远端余额并清理待确认标记",
+                "verdict": "decided",
+                "target_ref": node_ref,
+                "rationale": "验证四态 visible_result 与 authority_source 完整落卡",
+                "operation_outcomes": [{
+                    "operation_id": "sync_balance_remote",
+                    "source_refs": ["RR/prd.md"],
+                    "authority_ref": "decision:dec-sync-op-rc8",
+                    "outcomes": [
+                        {
+                            "kind": "success", "applicability": "applies",
+                            "visible_result": "显示同步后最新余额并清理本地待确认标记",
+                            "allowed_actions": ["refresh"], "forbidden_actions": ["resubmit_same_key"],
+                            "recovery_owner": "WalletMain", "authority_source": "RR/prd.md#L12",
+                        },
+                        {
+                            "kind": "partial_side_effect", "applicability": "applies",
+                            "visible_result": "远端已扣减但首页缓存未更新，提示对账刷新",
+                            "allowed_actions": ["reconcile"], "forbidden_actions": ["overwrite_local"],
+                            "recovery_owner": "HomeRepository", "authority_source": "RR/prd.md#L18",
+                        },
+                        {"kind": "rejected", "applicability": "not_applicable", "rationale": "本契约仅演练成功与部分副作用"},
+                        {"kind": "unknown_timeout", "applicability": "not_applicable", "rationale": "本契约不定义超时"},
+                    ],
+                }],
+            })
+            stat_row_point = "balance_refresh_result_metric_long_identifier"
+            stat_row_desc = "在首页返回刷新链路结束后完整记录最终余额状态、同步耗时毫秒数、来源页面标识以及本次降级恢复处理动作摘要字段用于线上排查"
+            bp_doc["story_details"] = [{
+                "id": "detail-ev-rc8", "kind": "event", "title": "首页余额刷新统计",
+                "evidence_refs": [node_ref],
+                "body": f"进入首页或后台返回触发余额查询时上报。\n\n| 统计点 | 责任方法 | 触发时机与字段 |\n|---|---|---|\n| {stat_row_point} | HomeRepository.refreshBalance | {stat_row_desc} |\n",
+            }]
+            bp_path.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            _sync_bp_and_cu(root, bp_path, unit_dir / "change-unit.yaml")
+
+            # Add unrelated AR/story.md under shared blueprint (unregistered AND not bound to CU)
+            (bp_dir / "AR" / "story-src").mkdir(parents=True, exist_ok=True)
+            (bp_dir / "AR" / "story.md").write_text("# 共享蓝图下其他 Story\n\n## 功能说明\n不应被 Plan-only CU 回捞。\n", encoding="utf-8")
+            (bp_dir / "AR" / "story-src" / "state.json").write_text(
+                json.dumps({"schema": 1, "feature": BLUEPRINT, "source": "local", "delivery": {"target": "implement"}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            side_req = bp_dir / "AR" / "side-note.md"
+            side_req.write_text("# 侧挂补充材料\n不应覆盖原生 REQUIREMENT。\n", encoding="utf-8")
+
+            # Prepare & freeze Plan-only CU bound to REQUIREMENT
+            self.assertEqual(0, _ts(
+                root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                "--feature", CU, "--prepare-scope", "--completion-target", "request",
+                "--requested-phases", "plan", "--requested-results", "plan.md",
+                "--requirement-file", REQUIREMENT,
+            ).returncode)
+            self.assertEqual(0, subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--freeze-scope"],
+                                               cwd=str(root), capture_output=True, timeout=180).returncode)
+            self.assertEqual(0, _ts(
+                root, "scripts/prepare-blueprint-design.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                "--feature", CU, "--phase", "plan",
+            ).returncode)
+
+            # 1) Conflicting side-material or story overrides MUST fail BEFORE producing cu-requirement.md
+            req_primary = unit_dir / "cu-requirement.md"
+            for bad_args in (
+                ("dispatch", "--feature", CU, "--phase", "plan", "--requirement-file", f"doc/features/{BLUEPRINT}/AR/side-note.md", "--ux", ""),
+                ("dispatch", "--feature", CU, "--phase", "plan", "--story-feature", BLUEPRINT, "--ux", ""),
+            ):
+                c_bad, d_bad, r_bad = _cli(root, *bad_args)
+                self.assertEqual(1, c_bad, r_bad)
+                self.assertFalse(req_primary.exists(), f"冲突覆盖不得生成 cu-requirement.md: {bad_args}")
+
+            # 2) Default Plan-only dispatch & same-source dispatch succeed and preserve visible_result + authority_source + intact table
+            c_ok, d_ok, r_ok = _cli(root, "dispatch", "--feature", CU, "--phase", "plan", "--ux", "")
+            self.assertEqual((0, True), (c_ok, d_ok.get("prepared")), r_ok)
+            cu_req_txt = (root / d_ok["cu_requirement"]["path"]).read_text(encoding="utf-8")
+            self.assertIn("story_binding: none", cu_req_txt)
+            self.assertIn(f"source_origin: {REQUIREMENT}", cu_req_txt)
+            ob_txt = (root / d_ok["files"][0]["path"]).read_text(encoding="utf-8")
+            self.assertIn("显示同步后最新余额并清理本地待确认标记", ob_txt)
+            self.assertIn("RR/prd.md#L12", ob_txt)
+            self.assertIn("RR/prd.md#L18", ob_txt)
+            self.assertIn("| 统计点 | 责任方法 | 触发时机与字段 |", ob_txt)
+            self.assertIn(stat_row_desc, ob_txt, "超160字符表格行不得截断，也不得被空白折叠")
+            self.assertIn("\n| 统计点 |", ob_txt, "统计表须保留多行 Markdown 表结构")
+
+            c_same, d_same, r_same = _cli(root, "dispatch", "--feature", CU, "--phase", "plan", "--requirement-file", REQUIREMENT, "--ux", "")
+            self.assertEqual((0, True), (c_same, d_same.get("prepared")), r_same)
+
+            # 3) S6 next card block does NOT hardcode `--phase spec` (live S6 card covered in S04 end-to-end)
+            nd_src = (REPO_ROOT / "extensions/devops/base/skills/story/scripts/core/next-driver.mjs").read_text(encoding="utf-8")
+            s6_block = nd_src.split("if (s.stage === 'S6')", 1)[1].split("if (s.outcome === 'complete')", 1)[0]
+            self.assertIn("--phase <phase>", s6_block)
+            self.assertNotIn("--phase spec", s6_block)
+
+            # 4) spec/author.md four-state wording consistency
+            spec_author = (REPO_ROOT / "extensions/devops/base/hooks/spec/author.md").read_text(encoding="utf-8")
+            self.assertIn("明确成功、明确拒绝、部分副作用、结果未知与超时", spec_author)
+
+            # 5) Neither knowledge-task nor pre_verifier pulls unrelated shared-blueprint Story for non-Story CU
+            kt_plan = subprocess.run(
+                ["node", str(root / KT), "--project-root", str(root), "--action", "plan", "--audience", "author", "--feature", CU],
+                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, kt_plan.returncode, kt_plan.stdout + kt_plan.stderr)
+            self.assertNotIn("§功能说明", kt_plan.stdout)
+            self.assertIn("不来自 Story", kt_plan.stdout)
+            _, pv_joined, pv_full_rel = _run_pv(root, CU, "plan")
+            pv_txt = (root / pv_full_rel).read_text(encoding="utf-8") if pv_full_rel else pv_joined
+            self.assertNotIn("§功能说明", pv_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

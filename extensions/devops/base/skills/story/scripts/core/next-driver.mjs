@@ -446,14 +446,14 @@ function buildTaskCard(paths, s) {
       ['按 update/SKILL 说明完成取值、人答、合并或收口。'], '未完结轮次不跨开新轮；S2/S5 原门不与本轮输入门混用。', nxt);
   }
   if (s.stage === 'S6') {
-    return renderCard(`S6，按授权为 ${id} 活动 CU 制备短请求、阶段义务卡并推进原生六阶段闭环。`,
+    return renderCard(`S6，按授权为 ${id} 活动 CU 制备短请求、阶段义务卡并推进原生闭环。`,
       [`${cli} dispatch --feature <cuFID> --phase <phase> --story-feature ${id}（唯一派发入口）`,
         `${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs（裸原生 CU 只读 --read-obligations）`,
         '<cu>/cu-requirement.md（<=3000 B）与 <cu>/context/cu-obligations-<phase>.md（<=4096 B/块）'],
-      ['经 check:change-unit 接受并确认就绪 CU 后，跑 goal-mode-entry.ts --prepare-scope（与 Spec fidelity-intent-init.ts）、--freeze-scope、',
-        'harness-runner.ts --phase <p>、按需 --execute-verifier 与 --sync-closure 查同 owner disposition。'],
+      ['经 check:change-unit 确认就绪 CU 并按原生 requested_phases / requested_results 定首派 `--phase <phase>`（如 Plan-only 直传 `--phase plan`）；',
+        '再跑 goal-mode-entry.ts --prepare-scope（与 Spec fidelity-intent-init.ts）、--freeze-scope、harness-runner.ts --phase <p>、按需 --execute-verifier 与 --sync-closure。'],
       '无 CU 时停在设计交接；同源可复用阶段跳过；原生拒绝按实际原因交回。',
-      `${cli} dispatch --feature <cuFID> --phase spec --story-feature ${id}`);
+      `${cli} dispatch --feature <cuFID> --phase <phase> --story-feature ${id}`);
   }
   if (s.outcome === 'complete') {
     return renderCard(`${id} 已达到当前授权终点（stage=${s.stage}）。`, [s.evidence.join('、') || paths.stateRel], ['交付物与登记/回执已落盘，如需变更走 /story update。'], '未授权后继阶段不启动。', `${cli} status --feature ${id} --json`);

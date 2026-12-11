@@ -1018,6 +1018,16 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         cls.access = DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs"
         ref = cls.node("const r = fa.readBlueprint(root, process.argv[3], 'draft'); out(r.blueprint_ref);", cls.BLUEPRINT)
         cls.unit_dir, cls.unit = place_unit(cls.root, cls.BLUEPRINT, ref)
+        harness = cls.root / "framework" / "harness"
+        prep = subprocess.run(
+            ["node", "-r", "ts-node/register/transpile-only", str(harness / "scripts" / "goal-mode-entry.ts"),
+             "--project-root", str(cls.root), "--framework-root", str(cls.root / "framework"),
+             "--feature", cls.unit, "--prepare-scope", "--completion-target", "request",
+             "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "contracts.yaml",
+             "--requirement-file", f"doc/features/{cls.FEATURE}/AR/story.md"],
+            cwd=str(harness), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        if prep.returncode != 0:
+            raise RuntimeError(prep.stdout + prep.stderr)
         # 夹具工程只装了知识与清单：阶段判据 overlay 从本次扩展补进来，审查侧的片段才按真实判据装配
         shutil.copytree(DEV_EXT / "base" / "rules", cls.root / "doc" / "extensions" / "devops" / "base" / "rules", dirs_exist_ok=True)
 
@@ -1097,8 +1107,8 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
             self.unit, (self.ext / "base" / "hooks" / "shared" / "pre_verifier.mjs").resolve().as_uri())
 
     def test_the_native_material_identity_follows_only_the_selected_fragment(self) -> None:
-        """S05：本 CU 关联 Story 交已登记 AR/story.md 原件路径、全文摘要与章定位（不摘写映射卡或贴全文），
-        双阶段 pre_verifier 收到 design_content_consistency，改未重登/损坏登记报缺口。"""
+        """S05（R4）：仅当 CU 通过原生 `requirement_path` 明确绑定已登记 AR/story.md 时交原件路径与全文摘要，
+        不指引回读 Story 章节补料；未绑定的同蓝图 CU 严禁按共享蓝图目录回捞 Story 表达。"""
         import design_kit  # noqa: PLC0415
         import yaml  # noqa: PLC0415
 
@@ -1107,12 +1117,13 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
         section0 = self.section(out0)
         self.assertIn(f"已登记原件 `doc/features/{self.FEATURE}/AR/story.md`", section0)
         self.assertIn(f"sha256:{story_sha}", section0)
-        self.assertIn("§功能说明", section0)
+        self.assertIn("禁止打开 Story 章节回捞补充内容", section0)
+        self.assertNotIn("§功能说明", section0, "R4：不得引导施工阶段打开 Story 章节回捞")
         self.assertNotIn("## 功能说明\n", section0, "CU spec/plan 不应重贴整节 Story 正文")
         self.assertNotIn("````markdown", out0.split("## 5. 本次完成条件", 1)[0])
         self.assertNotRegex(section0, r"第 \d+–\d+ 行", "身份里带了随无关插入漂移的行号")
 
-        # 同一蓝图再划运行视图单位：同样直指已登记原件及摘要
+        # 同一蓝图再划运行视图单位但不绑定 AR/story.md：不得按共享蓝图目录回捞 Story 表达
         unit_yaml = (self.unit_dir / "change-unit.yaml").read_text(encoding="utf-8")
         head, tail = unit_yaml.replace("change_unit_id: balance-refresh", "change_unit_id: balance-runtime").split("design_refs:\n", 1)
         refs, after = tail[:tail.index("touches:")], tail[tail.index("touches:"):]
@@ -1130,7 +1141,8 @@ class RelatedStoryExpressionReachesTheUnit(unittest.TestCase):
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
             self.assertEqual(0, rt_proc.returncode, rt_proc.stderr[-800:])
             rt_sec = self.section(rt_proc.stdout)
-            self.assertIn(f"sha256:{story_sha}", rt_sec)
+            self.assertIn("未通过原生 `requirement_path` 绑定到已登记 Story", rt_sec)
+            self.assertNotIn(f"sha256:{story_sha}", rt_sec)
         finally:
             shutil.rmtree(rt_dir, ignore_errors=True)
             design_kit.render_projection(self.root, self.BLUEPRINT, self.access)
