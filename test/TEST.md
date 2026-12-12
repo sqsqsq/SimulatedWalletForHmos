@@ -195,7 +195,9 @@ CLI 宿主按 `config/test.yaml > cli.configurations` 的顺序选，配置条�
 
 ### 3.2 每一关由宿主回答
 
-装置不自动应答。宿主遵循固定原则：**只回答这一次实际提出且你有权回答的部分；技术改法退回执行者。本案尚有终点缺项时继续推进已授权工作；用户明确停止或确有外部阻断时，留授权或阻断原件与实际缺项。** `interaction-script.yaml` 记的是需求方在每一关的**立场**和该交出的材料，并按 `segment: update`（缺省 `initial`）隔离初段与续更段立场，宿主按当时情境用自己的话说出那个意思；逐字照抄会在关卡漂移时把后面的话提前送进前面的关卡。每一关三步：
+**业务答复与观察分开。** 主持只能根据实际问题、当前可见选项及本案已有业务立场回答。不得把观察目标、金样、待核文件、内部命令、拒绝原因或补救路线写入答复。选择“实现方案”只表达业务终点；没有对应选项时指出选择缺口，不替人扩大权限。不得根据预设轮次代选。以实际投递的原问原答取证，规划文本、主持标注与产品实际接收分别保留。越界干预后，受影响的行为和耗时仅作诊断。
+
+装置不自动应答。宿主遵循固定原则：**只回答这一次实际提出且你有权回答的部分；技术改法退回执行者。只在实际授权工作确有缺项时继续；观察目标未命中本身不构成工作授权；用户明确停止或确有外部阻断时，留授权或阻断原件与实际缺项。** `interaction-script.yaml` 记的是需求方在每一关的**立场**和该交出的材料，并按 `segment: update`（缺省 `initial`）隔离初段与续更段立场，宿主按当时情境用自己的话说出那个意思；逐字照抄会在关卡漂移时把后面的话提前送进前面的关卡。每一关三步：
 
 1. 读 `adaptive_reply_requests[]`：worker 按真实事件顺序收齐本轮全部助手 `text` 片段并去重 DSH 整段重放（不按 4000 字截断），原文写进 `prompts/turn-<n>.txt`（`prompt_ref`）并透传 `model_prompt`、`prompt_complete`、`prompt_source`；`question` 只是前 1200 字摘要（`question_truncated` 为真时作答前必读完整全文）。`prompt_complete` 为假（源事件截断且无法从 `cli-runtime` 或父原生会话恢复唯一全文）时，装置拒绝答复与投料，先核原件再继续；合成技术待办单列 `synthetic_notice`，不冒充业务原问。`run_id` 与 `turn` 是这一问的身份，回话原样带回；同时 `poll` 运行纯 Node 5 秒只读探针（`story-cli status --json`）核结构化 `(question, basis)`，分别按 `(segment, question, basis)` 与 `(run_id, segment, turn)` 去重，离开等待态或结构化关卡失效时清窗留史。`candidate_steps` 列出**当前段（`initial` 或实际进入的 `update`）**、等待类型一致且还没答过的全部规划条目，每项有 `id / text / deliver / expected_kind / expected_phase / expected_turn / segment / phase_ready`：`expected_phase`、`expected_turn` 与 `phase_ready` 只作软提示展示，不作候选过滤或硬拒条件；是不是这一问、立场等不等价由宿主读完整问题判断。
    `planned_*` 是首个候选的派生展示，没有候选时为空并在 `plan_note` 写明，按 `answered` 只答所问；`script_cursor` 是第一个未答条目的位置；
@@ -282,7 +284,7 @@ CLI 测试的后台 `watch` 因内存被回收时，宿主直接按上一段恢�
 
 ### 4.1 终点：`case.yaml` 的 `end_at`
 
-终点的真源是 `case.yaml` 的 `end_at: {kind, phase?, delivery?}`，一个 Case 一行；`cases/` 属被测输入，改它单独记一笔账。`--end-at`
+测试观察终点来自 `case.yaml` 的 `end_at: {kind, phase?, delivery?}`，一个 Case 一行；`cases/` 属被测输入，改它单独记一笔账。`--end-at`
 （`story` / `story:submitted` / `blueprint` / `design_handoff` / `phase:<阶段>`）是命令行 override，记在 suite 记录的 `requested_end_at`，
 实际终点记 `effective_end_at`，`end_at` 字段始终回显 `case.yaml` 原值。`phase` 只在 `kind: phase` 时写；`delivery` 只在 `kind: story` 时写，
 Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `local`。
@@ -292,10 +294,10 @@ Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `l
 | `story` | 需求已登记成文，交付门 `story-build check --deliver` 通过——它只读已做过的独立审查结论，不重跑检查、不写报告；不要求 Spec/Plan 或施工单位。`delivery: submitted` 另要当前这一版已真实送审：先按本单编号核系统身份，从有效取材回执的布尔声明核附件要求。本单发布记录、已发布副本及系统正文须与当前 Story 相符；必交或已列入本次交付的设计参考，均另核其登记、备份与远端附件。缺少可信声明时报告缺证。本地单不具备系统 submitted 终点；装置只读，不替模型上传 |
 | `blueprint` | 蓝图已准入，评审投影与这一版有效；不创建 Story、不要求施工单位 |
 | `design_handoff` | 蓝图已准入，至少一个活动施工单位，且每个都被原生判为可施工；不要求施工 |
-| `phase` | 在 `design_handoff` 之上，每个活动施工单位在终点及之前各阶段：冻结范围要执行的，原生完成证据身份相符、收口且质量结论 PASS，认定到达时阶段物证仍新鲜；不执行的，必需义务由原生承接证据满足（合法复用），或义务全部不适用。当 `start_phase: story` 且 `end_at: phase:plan`（Story 到 Plan 聚合终点）时，同时要求：① 本地 Story 交付门 `story-build check --deliver` 通过（不要求远端送审）；② 每个活动施工单位在 `plan` 阶段真实在冻结范围且 `requested_results` 含 `plan.md`（不接受仅冻结到 `spec` 的复用放行）；③ 原生 `plan.md` 存在非空且对应 `plan` 阶段已签名独立 verifier 报告绑定当前对象并 PASS（`blocker_count=0`） |
+| `phase` | 观察各活动 CU 到指定阶段的实际执行、有效复用或不适用证据。Story 起手还核业务交付。当前请求确需正文时核同件签发；不因 Case 想观察 Plan 就推断两份文件、强制执行链或授权改写。测试想观察的内容未出现要列未覆盖，不得算通过。 |
 
 蓝图取需求流程契约里的设计关联；直接走 Framework 的 Case 在 `case.yaml` 显式写 `blueprint_id`。有一个施工单位没到，整单就没到。
-`end_at` 决定驱动器的推进目标、跑哪几个 gate（需求交付门，加每个施工单位每个负责阶段的 `harness_<阶段>@<施工单位>`）。
+`end_at` 限定驱动器的观察范围，实际核对的 gate 取自已授权工作（需求交付门，加每个施工单位每个负责阶段的 `harness_<阶段>@<施工单位>`）。
 自动 Case（`interactive: false`）到达终点后装置自己停；未到终点而确有用户提前停止授权或外部确阻时，必须显式带 `--early-end-ref` 原件有据早停 `conclude`（§4.2），逐 Case 生效。判断是否“已核干净”（能否回流、续更或进入正式评分）必须同时满足 `isolation.contaminated == false`（含无同 run 宿主确认污染登记）与 `pending_host_check_count == 0`（或当前事件集已由宿主经 `resolve-isolation --disposition clear_pending` 核清）；宿主经 `resolve-isolation --disposition confirm_contaminated` / `acknowledge_contaminated` 确认污染后，该裁定在同一 run 后续正常刷新中持续生效，禁止新回复、禁止续更且无正式评分资格。
 
 交互 Case（`interactive: true`）目标闭环后不立即终止，停在第一检查点（`awaiting_kind: initial_checkpoint`），模型最后那一问在 `pending_question`：
@@ -320,7 +322,7 @@ Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `l
 |---|---|
 | `target_closed = true`（且未获 `--authorize-update`，或非 `after_initial: update`） | 自动 Case 装置自己停；交互 Case 在 `initial` 检查点固定快照并答完本段交付选择后，直接正常 `conclude`（含未授权续更的 `auto-topup`：`after_initial: update` 只描述可续能力，不暴露 `ready_for_update`） |
 | `target_closed = true` 且处于已获 `--authorize-update` 续更的 `initial` 检查点 | 先 `checkpoint --point initial`、只读初评、`promote-checkpoint` 后 `resume-update --authorize-update`（此时正常 `conclude` 会被拒绝；若用户明确放弃续更，必须带 `--early-end-ref`） |
-| `target_closed = false` | 按需求方身份继续推进已授权工作；**模型宣告完成或普通停等不放行正常 `conclude`**。只有用户明确授权提前结束或确有外部阻断时，带 `--early-end-ref <本案授权或阻断原件>` 执行有据早停 |
+| `target_closed = false` | 先分清实际欠件与仅观察目标未到。前者在已有授权内继续，后者记录实际履约和未覆盖项，不能借答复强推。仍按授权和阻断原件办理有据停止，不伪报正常完成。若装置尚不支持该分流，交测试维护者处理，禁止以工程指令催促被测模型。 |
 | 拿不准 | 再 poll 一轮 |
 
 ```powershell
@@ -719,7 +721,7 @@ python test/scripts/measure_run.py <同上> --json      # 需要机器读时
 
 当前 2.x 金样按[现行标准 G4](regression/extension-acceptance.md#g4-证据身份与金样差距归因)提供两案完整理想态。各有十章 Story、读者打开正文可见的已采用界面原型与增强业务 SVG、同一 CU 的 Spec 和 Plan，附对应验收与契约依据。车案对照真实 CU 的验收和契约。自动充值真实 CLI 观察送审及同会话续更，CU 正文依据更新蓝图提供施工深度参照。按 B3、B8 对照金样的图、表、文字效果，从真实运行核同一次业务首审点名的图 ID 或显式 `none`、登记和交付前所选图的 `ready` 状态，以及缺图审执行体时的实际披露。正文合格且仅增强 SVG 时，核单图独核和原业务回件的接续。正文或必审依据变化时，核全文复核及旧发现关闭。实际图面不可见时将阅读增益记未覆盖。按 D6 逐项对读两份宿主扩展的义务与落点。维护设计者验收目标稿、正文和图面，产品正式评分、新业务裁决及真实运行授权由用户负责。文件身份、引用、业务图源与界面原型的投放原件由 `test_golden_sample.py` 核，正文副本由 `test_run_measurement.py` 核。金样确定性、独立语义与真实行为分别留证，1.9.9 审定对象和运行记录由[金样入口](golden/README.md)追溯。
 
-- 第四需求沿 [@52](regression/extension-acceptance.md)。蓝图先定稿，Story 独审只审业务稿，随后进入授权 CU。十章逐章核图优先、表或列表其次、短句最后；先限读第一章看懂问题、功能与目标效果。第十章和两种宿主扩展以 [1.9.9 实测](golden/README.md#199-实际运行参照)的知识应用与表达为准，核当版真实义务和签名。纯施工关联只核当前绑定，业务实变先回设计。见[逐章及跨稿判据](../doc/plan/2.0.9/2026-12-11-DevOps执行架构与全量能力重构/05-Story十章成文与三份知识交付.md)。
+- 第四需求沿 [@53](regression/extension-acceptance.md)。蓝图先定稿，Story 独审只审业务稿，随后进入授权 CU。十章逐章核图优先、表或列表其次、短句最后；先限读第一章看懂问题、功能与目标效果。第十章和两种宿主扩展以 [1.9.9 实测](golden/README.md#199-实际运行参照)的知识应用与表达为准，核当版真实义务和签名。纯施工关联只核当前绑定，业务实变先回设计。见[逐章及跨稿判据](../doc/plan/2.0.9/2026-12-11-DevOps执行架构与全量能力重构/05-Story十章成文与三份知识交付.md)。
 
 ### 6.5 维护标准与评审
 
