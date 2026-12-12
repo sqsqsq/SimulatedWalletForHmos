@@ -1,13 +1,8 @@
 # -*- coding: utf-8 -*-
-"""机制层当前规模检查；超限处置按AGENTS.md §5。
+"""为 budget_report.py 提供交付范围分类和有效行计量。
 
-**数的是代码行，注释与空行不计**。配额限的是机制的规模，不是文字的长短——把注释算进配额，
-省下来的只会是解释，而解释正是下一个维护者判断「这条判据还该不该在」的依据。
-
-预算数字用于方案约束和复核，不把当前规模、分类峰值或完成 target 超线作为测试失败。
-语义代理标识不分进行中与完成——那是方向不是规模，任何时候都不得增长。新增预算的 R 分级由
-test/scripts/budget_report.py 只报告不拦，
-不能将这里的总量比例当成维护规约的 100%/125%/150% 的新增实现比例。
+预算用途见 AGENTS.md §5，计量与复核档位见 doc/release/维护操作.md §4。
+报告的行为回归见 test_budget_report.py。
 """
 import ast
 import re
@@ -23,7 +18,7 @@ BUDGET = REPO / "test" / "regression" / "mechanism-budget.yaml"
 
 
 def classify(path: Path) -> str | None:
-    """按 AGENTS.md §5 的交付范围分类；这里只实现范围和有效行算法。"""
+    """按维护操作 §4 的计量范围对开发源文件分类。"""
     try:
         rel = path.relative_to(EXT).as_posix()
     except ValueError:

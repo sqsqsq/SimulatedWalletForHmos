@@ -1,4 +1,4 @@
-"""机制预算多维统计：AGENTS §5 计量的唯一入口，只读、只报不判。
+"""机制预算统计入口。用途见 AGENTS.md §5，计量与复核档位见 doc/release/维护操作.md §4。
 
 用法（仓根）：
   python test/scripts/budget_report.py [--base <ref>] [--to <ref>|worktree] [--package <包 id>]
@@ -7,17 +7,17 @@
 --out 给了就写 budget-report.json 与 budget-report.md，否则只打印 Markdown 摘要。
 --estimate-total 可对照某次方案的原总量估算，台账数字照常展示。
 
-指标名与口径（AGENTS §5 引用这里的名字）：
+报告字段：
   identity  对象身份：两端 SHA、工作区改动、计量/交付文件数与摘要
   totals    两端有效行，按类型、模块、文件
-  endpoint  base→to 逐文件一次差分的 G/X——整版判定用它
+  endpoint  base→to 逐文件一次差分的 G/X，用于整版投入对照
   series    base→to 每个改了 extensions 的 first-parent 提交（工作区作最后一段）相邻差分
   invested  series 之和；churn = invested − endpoint——包的 R 用包起点以来的 invested
   peak      series 各点（含两端）按类型与总量各自的最大值及发生点
   package   包起点→to 的 invested 与 endpoint；X 再分「退出上一正式版保留行 / 退出本版新增行」
   applicability  base 是否在 to 的 first-parent 链上。不在（例如 base 是合并进来的第二父链）时逐提交序列会混入别的历史：
             endpoint 照算，series/invested/churn/peak 置 null 并列出未执行的检查；包起点不在链上则包统计前置不成立
-  control   整版 G 对上限、各类型实测对台账、包 R 分级与确认、责任项实测对预测——只报告
+  control   整版 G 与控制数、各类型实测与台账、包 R 分级与确认、责任项实测与预测
 G 是新增或改写的有效行，X 是删除或被改写的有效行；relocated 是 G 里同文件删掉又原样（忽略首尾空白）加回的行，即移动或改缩进。
 有效行算法与计量范围取 test/tests/test_mechanism_budget.py，这里不另写。
 """
@@ -44,7 +44,7 @@ import test_mechanism_budget as meter  # noqa: E402
 
 CATS = ("prompts_md", "hooks_mjs", "scripts_mjs", "scripts_py", "data")
 WORKTREE = "worktree"
-#: AGENTS §5 分级表：上界（含）→ 档位与必须动作
+#: 维护操作 §4.3：上界（含）→ 复核档位与分工
 BANDS = ((100, "≤100%", "按方案实现并正常评审"),
          (125, "100–125%", "实施者自查并记录差额与原因"),
          (150, "125–150%", "照常实施，交回时由设计者复核实现与方案"),
