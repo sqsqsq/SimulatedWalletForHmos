@@ -51,7 +51,8 @@ TESTS = REPO / "test" / "tests"
 AFFECTED_MAP = REPO / "test" / "config" / "affected-map.yaml"
 FRAMEWORK_PIN = REPO / "test" / "config" / "framework-under-test.json"
 #: pytest 的并行参数：loadscope 让同一个类的用例落在同一个 worker，类级夹具只建一次。
-#: 2026-12-12 在同一完整组合上实测过 worksteal：总工作量 +119 秒、墙钟 +92 秒（重型单节点起跑晚、类级夹具按 worker 重建），保留原调度。
+#: 2026-12-12 试过 worksteal：一次完整组合 484 秒、类合计 1895 秒；同覆盖的 loadscope 一次 425 秒、类合计 1491 秒。
+#: 两次不在同一机器负载下（重型节点自身相差 50–130 秒），没有观察到收益，按方案保留原调度；要定论需在空载机器上交替跑。
 PARALLEL = ["-n", "auto", "--dist", "loadscope"]
 #: 各通道的固定并发上限：全量 worker 数（full 与 handback 同一个）、失效形态进程数（handback 与 full 已错峰串行，可满核并发）、cli 离线测试 worker 数。
 #: 全量 8 个 worker：测试进程内的 node 宿主下 8 worker 比 4 worker 快一倍、内存仍宽裕（2.0.2 F 批实测，用户 2026-11-04 同意固定为 8）
