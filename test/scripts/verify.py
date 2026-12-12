@@ -50,9 +50,9 @@ REPO = HERE.parents[1]
 TESTS = REPO / "test" / "tests"
 AFFECTED_MAP = REPO / "test" / "config" / "affected-map.yaml"
 FRAMEWORK_PIN = REPO / "test" / "config" / "framework-under-test.json"
-#: pytest 的并行参数：worksteal 让空闲的 worker 领走队列里的下一个用例；整类落一个 worker（loadscope）在
-#: 单节点类占满一个 worker 时会让其余 worker 空着。代价是类级夹具按 worker 各自重建，重的类级前态改走只读共享。
-PARALLEL = ["-n", "auto", "--dist", "worksteal"]
+#: pytest 的并行参数：loadscope 让同一个类的用例落在同一个 worker，类级夹具只建一次。
+#: 2026-12-12 在同一完整组合上实测过 worksteal：总工作量 +119 秒、墙钟 +92 秒（重型单节点起跑晚、类级夹具按 worker 重建），保留原调度。
+PARALLEL = ["-n", "auto", "--dist", "loadscope"]
 #: 各通道的固定并发上限：全量 worker 数（full 与 handback 同一个）、失效形态进程数（handback 与 full 已错峰串行，可满核并发）、cli 离线测试 worker 数。
 #: 全量 8 个 worker：测试进程内的 node 宿主下 8 worker 比 4 worker 快一倍、内存仍宽裕（2.0.2 F 批实测，用户 2026-11-04 同意固定为 8）
 FULL_WORKERS, FAILURE_JOBS, CLI_WORKERS = 8, 8, 1
@@ -70,7 +70,7 @@ _ESCALATE_RANK = {None: 0, "full": 1, "handback": 2}
 
 def pytest_step(name: str, targets: list[str], extra: list[str] | None = None,
                 workers: int | None = None) -> tuple[str, list[str]]:
-    parallel = PARALLEL if workers is None else (["-n", str(workers), "--dist", "worksteal"] if workers > 1 else ["-p", "no:xdist"])
+    parallel = PARALLEL if workers is None else (["-n", str(workers), "--dist", "loadscope"] if workers > 1 else ["-p", "no:xdist"])
     return name, [sys.executable, "-m", "pytest", "-q", "-rs", *targets, *parallel, *(extra or [])]
 
 

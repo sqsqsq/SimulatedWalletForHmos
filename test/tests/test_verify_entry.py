@@ -101,9 +101,9 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         template, package = steps[0]["env"][shared_keys[0]], steps[0]["env"][shared_keys[2]]
         by_name = {step["name"]: step["argv"] for step in steps}
         self.assertEqual(["--project-root", template], by_name["failure-modes"][-4:-2], "失效形态没对父进程准备的那份共享模板跑")
-        # 启动参数：交回用完整组合（固定 worker 数、worksteal、只排除第二次从空目录重建）。
+        # 启动参数：交回用完整组合（固定 worker 数、loadscope、只排除第二次从空目录重建）。
         full = by_name["full"]
-        self.assertIn(f"-n {verify.FULL_WORKERS} --dist worksteal", " ".join(full))
+        self.assertIn(f"-n {verify.FULL_WORKERS} --dist loadscope", " ".join(full))
         self.assertIn("--durations", full)
         self.assertIn(str(verify.TESTS), full)
         self.assertEqual(["--deselect", verify.SECOND_REBUILD], full[-2:])
@@ -235,10 +235,10 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.assertEqual(["--deselect", verify.SECOND_REBUILD, "--deselect", verify.HEAVY_CHAINS[0],
                           "--deselect", verify.HEAVY_CHAINS[1]], solo[-6:])
         self.assertFalse(solo_full["selection"]["complete"], solo_full["selection"])
-        self.assertIn("-n 12 --dist worksteal", " ".join(workers_full["steps"][0]["argv"]))
+        self.assertIn("-n 12 --dist loadscope", " ".join(workers_full["steps"][0]["argv"]))
         affected_argv = affected["steps"][0]["argv"]
         self.assertEqual("affected", affected["steps"][0]["name"])
-        self.assertIn("-n auto --dist worksteal", " ".join(affected_argv))
+        self.assertIn("-n auto --dist loadscope", " ".join(affected_argv))
         self.assertIn("--durations", affected_argv)
         self.assertEqual(str(verify.TESTS / "test_verify_entry.py"), affected_argv[5], "只写文件名时没落到 test/tests")
         self.assertEqual(["-k", "parallel"], affected_argv[-2:])
