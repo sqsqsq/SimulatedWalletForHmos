@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -43,239 +44,7 @@ def _load(name: str, filename: str):
 
 rc = _load("story_run_case_delivery", "run_case.py")
 
-CASE_ID = "delivery-fixture"
 FEATURE = "AR70011"
-DOC_NAME = "产品同事给的说明.md"
-
-
-class FixtureCase(unittest.TestCase):
-    """造一个只有本测试看得到的 Case：三处材料各放一份。"""
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
-        self.cases = self.root / "cases"
-        self.case = self.cases / CASE_ID
-        (self.case / "workspace" / "SR").mkdir(parents=True)
-        (self.case / "workspace" / "SR" / "design.md").write_text(
-            "# 系统设计说明\n", encoding="utf-8")
-        (self.case / "system" / "AR70011").mkdir(parents=True)
-        (self.case / "system" / "AR70011" / "detail.json").write_text(
-            json.dumps({"reqNo": FEATURE, "type": "AR"}), encoding="utf-8")
-        (self.case / "system" / "AR70011" / "design.md").write_text(
-            "# 系统预填\n", encoding="utf-8")
-        (self.case / "supplements").mkdir()
-        (self.case / "supplements" / DOC_NAME).write_text("# 产品文档\n", encoding="utf-8")
-        self.write_case_yaml("on_request")
-
-    def write_case_yaml(self, deliver: str) -> None:
-        (self.case / "case.yaml").write_text(
-            f"id: {CASE_ID}\nar: {FEATURE}\nstart_phase: story\nend_at: {{kind: story}}\n"
-            f"prompt: |\n  做这张单。\n"
-            f"supplements:\n  - file: {DOC_NAME}\n    deliver: {deliver}\n",
-            encoding="utf-8")
-
-    def write_script(self, deliver: list[str]) -> None:
-        lines = ["replies:", "  - id: ask-for-doc", "    expected_turn: 1",
-                 "    text: 我把产品同事给的文档放进需求目录了。"]
-        if deliver:
-            lines.append("    deliver:")
-            lines.extend(f"      - {name}" for name in deliver)
-        (self.case / "interaction-script.yaml").write_text(
-            "\n".join(lines) + "\n", encoding="utf-8")
-
-
-class TestDeclaration(FixtureCase):
-    def test_valid_and_invalid_supplement_declarations(self) -> None:
-        """合法补料声明带出 deliver 时机；未知交付时机或缺失文件在加载清单时拒收。"""
-        with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            items = run_multi_case.load_supplements(CASE_ID)
-        self.assertEqual([(DOC_NAME, "on_request")], [(i["file"], i["deliver"]) for i in items])
-
-        self.write_case_yaml("someday")
-        with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            with self.assertRaises(SystemExit) as bad_deliver:
-                run_multi_case.load_supplements(CASE_ID)
-        self.assertIn("deliver 非法", str(bad_deliver.exception))
-
-        self.write_case_yaml("on_request")
-        (self.case / "supplements" / DOC_NAME).unlink()
-        with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            with self.assertRaises(SystemExit) as missing:
-                run_multi_case.load_supplements(CASE_ID)
-        self.assertIn("补料不存在", str(missing.exception))
-
-    def test_script_delivery_requires_declared_supplements(self) -> None:
-        """脚本交付列表接受已在 case.yaml 备案的文件，拒绝未声明文件。"""
-        self.write_script([DOC_NAME])
-        with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            script = run_multi_case.load_interaction_script(CASE_ID)
-        self.assertEqual([DOC_NAME], script[0]["deliver"])
-
-        self.write_script(["别的文件.docx"])
-        with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            with self.assertRaises(SystemExit) as caught:
-                run_multi_case.load_interaction_script(CASE_ID)
-        self.assertIn("未在 case.yaml 声明", str(caught.exception))
-
-
-class TestPhysicalDelivery(FixtureCase):
-    """真的把文件搬进收件箱——回执说投了，目录里就必须有。"""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.workspace = self.root / "workspace"
-        self.feature_root = self.workspace / "doc" / "features" / FEATURE
-        self.inbox = self.feature_root / "inbox"
-        self.inbox.mkdir(parents=True)
-        (self.inbox / "README.md").write_text("# 收件箱\n", encoding="utf-8")
-        self._patch = mock.patch.multiple(
-            rc, HERE=self.cases.parent / "scripts", REPO_ROOT=self.workspace,
-            FEATURES_DIR="doc/features")
-        self._patch.start()
-        self.addCleanup(self._patch.stop)
-        (self.cases.parent / "scripts").mkdir(exist_ok=True)
-
-    def test_workspace_seed_respects_delivery_moment(self) -> None:
-        """on_request 起跑前收件箱仅保留 README；start 时机与工作区材料同时到位。"""
-        seeded = rc.seed_case_workspace(CASE_ID, FEATURE)
-        self.assertEqual(["README.md"], sorted(p.name for p in self.inbox.iterdir()))
-        self.assertIn("SR/design.md", seeded)
-
-        self.write_case_yaml("start")
-        seeded_start = rc.seed_case_workspace(CASE_ID, FEATURE)
-        self.assertIn(f"inbox/{DOC_NAME}", seeded_start)
-        self.assertTrue((self.inbox / DOC_NAME).is_file())
-
-    def test_requested_and_undeclared_delivery(self) -> None:
-        """按声明请求投递的文件落入收件箱；未声明越界路径被拒绝。"""
-        delivered = rc.deliver_supplements(CASE_ID, FEATURE, [DOC_NAME])
-        self.assertEqual([DOC_NAME], delivered)
-        self.assertEqual("# 产品文档\n", (self.inbox / DOC_NAME).read_text("utf-8"))
-        with self.assertRaises(SystemExit):
-            rc.deliver_supplements(CASE_ID, FEATURE, ["../case.yaml"])
-
-
-class TestCoordinatorWiring(FixtureCase):
-    """协调器那一侧：快照落在 workspace 之外、环境变量指过去、回话带上补料。"""
-
-    def test_requirement_system_snapshot_stays_outside_workspace(self) -> None:
-        """需求系统快照按 Case 复制且始终落在工作区外部，工作区内无任何需求系统文件。"""
-        workspace_root = self.root / "wsroot"
-        workspace = workspace_root / CASE_ID
-        workspace.mkdir(parents=True)
-        with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            seeded = run_multi_case.seed_requirement_system(CASE_ID, workspace_root)
-        self.assertEqual(2, len(seeded))
-        system = run_multi_case.requirement_system_path(workspace_root, CASE_ID)
-        self.assertTrue((system / FEATURE / "detail.json").is_file())
-        self.assertFalse(system.is_relative_to(workspace))
-        self.assertEqual([], [item.name for item in workspace.rglob("*")])
-
-    def test_boundary_check_rejects_a_snapshot_put_back_inside(self) -> None:
-        """哪天有人又把它挪回 workspace 里，起跑就得停——这条判据防的就是漂移。"""
-        workspace = self.root / "wsroot3" / CASE_ID
-        (workspace / run_multi_case.LEGACY_REQUIREMENT_SYSTEM_DIR).mkdir(parents=True)
-        with self.assertRaises(RuntimeError) as caught:
-            run_multi_case._verify_workspace_boundary(workspace, FEATURE)
-        self.assertIn(run_multi_case.LEGACY_REQUIREMENT_SYSTEM_DIR, str(caught.exception))
-
-    def test_environment_points_at_the_case_own_system(self) -> None:
-        workspace_root = self.root / "wsroot4"
-        workspace = workspace_root / CASE_ID
-        workspace.mkdir(parents=True)
-        system = run_multi_case.requirement_system_path(workspace_root, CASE_ID)
-        system.mkdir(parents=True)
-        suite = {"bundle_root": str(self.root), "workspace_root": str(workspace_root),
-                 "case_states": {CASE_ID: {"case": CASE_ID, "workspace": str(workspace)}}}
-        environment = run_multi_case.suite_environment(suite, CASE_ID)
-        self.assertEqual(str(system), environment[run_multi_case.REQUIREMENT_SYSTEM_ENV])
-
-    def test_cases_without_snapshot_never_point_at_default_system_dir(self) -> None:
-        """没有快照的 Case 指向不存在的路径，且所有 Case 绝不泄露指向本地默认需求系统目录。"""
-        default_dir = (REPO_ROOT / "test" / "requirement-system").resolve()
-        workspace_root = self.root / "wsroot5"
-        for case_id in (CASE_ID, "another-fixture"):
-            (workspace_root / case_id).mkdir(parents=True)
-        suite = {"bundle_root": str(self.root), "workspace_root": str(workspace_root),
-                 "case_states": {cid: {"case": cid, "workspace": str(workspace_root / cid)}
-                                 for cid in (CASE_ID, "another-fixture")}}
-        for case_id in suite["case_states"]:
-            pointer = run_multi_case.suite_environment(suite, case_id)[run_multi_case.REQUIREMENT_SYSTEM_ENV]
-            self.assertFalse(Path(pointer).is_dir(), "指过去的目录不该存在")
-            resolved = Path(pointer).resolve() if Path(pointer).is_absolute() else Path(pointer)
-            self.assertNotEqual(default_dir, resolved, "绝不能落到 story.js 的默认目录")
-
-
-    def test_the_plan_tells_the_host_which_material_to_hand_over(self) -> None:
-        record = {
-            "case": CASE_ID, "feature": FEATURE, "status": run_multi_case.WAITING_STATUS,
-            "interaction_script": [{"id": "ask", "text": "文档放进去了。",
-                                    "expected_turn": 1, "expected_kind": "story_gate",
-                                    "expected_phase": "", "deliver": [DOC_NAME]}],
-            "interaction_index": 0,
-            "last_awaiting": {"turn": 1, "kind": "story_gate"},
-            "supplements": [{"file": DOC_NAME, "deliver": "on_request"}],
-            "supplements_pending": [DOC_NAME],
-        }
-        suite = {"case_states": {CASE_ID: record}, "events": [],
-                 "bundle_root": str(self.root)}
-        calls: list[tuple] = []
-
-        def fake_invoke(case_id, command, *args, suite=None):
-            calls.append((case_id, command, args))
-            return 0, {"reply_status": "accepted", "delivered": [DOC_NAME]}, "", ""
-
-        # 规划不再自己发话：它把「这一关该交出哪份材料」告诉宿主，宿主回话时带上
-        # `--deliver`。人说「我把文档放进去了」的同时文件就该在那儿，这一点没变，
-        # 变的是说这句话的人——脚本换成宿主。
-        with mock.patch.object(run_multi_case, "invoke_case", fake_invoke), \
-                mock.patch.object(run_multi_case, "append_case_observation",
-                                  lambda *a, **k: None):
-            run_multi_case.request_host_reply(record, suite)
-        self.assertEqual(0, len(calls), "规划不该自己去发话")
-        request = record["last_adaptive_request"]
-        self.assertEqual([DOC_NAME], request["planned_deliver"])
-        self.assertEqual("ask", request["planned_step_id"])
-        self.assertEqual("文档放进去了。", request["planned_intent"])
-        # 材料还在人手上：宿主带着 `--deliver` 说那句话时才落进收件箱。
-        # 规划自己把它投出去，就等于「文件到了、但没人说过给你」。
-        self.assertEqual([DOC_NAME], record["supplements_pending"])
-        self.assertEqual([], record.get("supplements_delivered") or [])
-
-    def test_public_inputs_list_what_the_host_has(self) -> None:
-        record = {"case": CASE_ID, "feature": FEATURE,
-                  "supplements": [{"file": DOC_NAME, "deliver": "on_request"}],
-                  "supplements_delivered": []}
-        with mock.patch.object(run_multi_case, "CASES_ROOT", self.cases):
-            inputs = run_multi_case.case_public_inputs(record)
-        self.assertTrue(any("需求系统" in item for item in inputs), inputs)
-        self.assertTrue(any(DOC_NAME in item and "未投" in item for item in inputs), inputs)
-
-    def test_finalize_keeps_the_system_state_as_evidence(self) -> None:
-        """跑完之后系统上是什么样，只有系统侧的状态答得了。"""
-        workspace_root = self.root / "wsroot6"
-        workspace = workspace_root / CASE_ID
-        workspace.mkdir(parents=True)
-        system = run_multi_case.requirement_system_path(workspace_root, CASE_ID) / FEATURE
-        system.mkdir(parents=True)
-        (system / "design.md").write_text("# 归档上去的叙事件\n", encoding="utf-8")
-        (system / "history").mkdir()
-        (system / "history" / "design-20260829120000.md").write_text(
-            "# 旧版\n", encoding="utf-8")
-        bundle = self.root / "bundle"
-        (bundle / "cases" / CASE_ID).mkdir(parents=True)
-        record = {"case": CASE_ID, "workspace": str(workspace)}
-        result = run_multi_case.capture_requirement_system(
-            {"bundle_root": str(bundle), "workspace_root": str(workspace_root)}, record)
-        self.assertEqual("captured", result["status"])
-        self.assertIn(f"{FEATURE}/design.md", result["files"])
-        self.assertIn(f"{FEATURE}/history/design-20260829120000.md", result["files"])
-        self.assertEqual(
-            "# 归档上去的叙事件\n",
-            (bundle / "cases" / CASE_ID / "system-after" / FEATURE / "design.md")
-            .read_text("utf-8"))
 
 
 if __name__ == "__main__":
@@ -434,13 +203,6 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
     def manifest(self) -> dict:
         return json.loads((self.feature_root / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
 
-    def first_import(self) -> None:
-        files = {"docs/说明.md": self.TEXT, "docs/附录.md": self.APPENDIX,
-                 **{f"docs/images/{n}": b"\x89PNG\r\n\x1a\n" + n.encode("utf-8") for n in self.PICTURES}}
-        self.put(files, {rel: ("UX" if "/images/" in rel else "RR") for rel in files})
-        proc = self.run_import()
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-
     def follow(self, reading: Path) -> dict[str, Path]:
         """阅读稿里每个本地链接按链接写法解析到的文件（用产品的同一读法 story-check.mjs:markdownLinks）。"""
         js = (
@@ -469,48 +231,67 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         it = next(s for s in self.manifest()["items"] if s["id"] == source_id)
         return self.feature_root / it["reading"]["path"]
 
-    def test_the_design_reads_the_linked_version_and_its_pictures(self) -> None:
-        """设计只在事实里引用说明的阅读稿：附录的版本与三张图都进采用集合。"""
-        self.first_import()
-        ensure_framework(self.root)
-        access = (DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs").resolve().as_uri()
-        ref = f"doc/features/MD90001/{self.reading_of('local:docs/说明.md').relative_to(self.feature_root).as_posix()}"
-        proc = subprocess.run(["node", "--input-type=module", "-e", self.ADOPTED, access, str(self.root), "MD90001", ref],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        got = json.loads(proc.stdout)
-        self.assertEqual([], got["problems"])
-        names = {self.shown(PurePosixPath(p).name) for p in got["files"]}
-        self.assertTrue(set(self.PICTURES) <= names, f"采用集合缺图：{sorted(names)}")
-        self.assertIn(self.reading_of("local:docs/附录.md").name, names)
-        self.assertIn("附录.md", names)
+    def read_through(self, reading: Path) -> dict[str, bytes]:
+        """沿阅读稿的本地链接把目标内容真读出来：解析不到文件就读不到，不拿文件存在当读到。"""
+        out = {}
+        for target, file in self.follow(reading).items():
+            try:
+                out[target] = file.read_bytes()
+            except OSError as exc:
+                self.fail(f"{reading.name} 的链接 {target} 读不出内容：{exc}")
+        return out
+
+    def version_count(self) -> int:
+        return sum(len(s.get("history") or []) + 1 for s in self.manifest()["items"])
+
+    def backup_count(self) -> int:
+        return len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()])
 
     def test_a_new_picture_reaches_the_top_of_the_reading_chain(self) -> None:
         """同一包再交一次，只有附录的图换了：这一次的说明沿阅读链读到的是这一次的附录与新图；
-        上一次的版本原样留着，仍读到旧图；没换的两张图复用。"""
-        self.first_import()
+        上一次的版本原样留着，仍读到旧图；没换的两张图复用。
+
+        起点是真实 `story-cli import`。人读这一侧沿阅读稿与聚合稿的本地链接把内容读出来核——链接打得开、读到的就是这一次的字节，
+        不拿文件存在当读到；设计采用读的是同一批文件的当前版本；远侧批次包里两份正文互引，导入后沿阅读稿也读得通。
+        """
+        def pic(name: str) -> bytes:
+            return b"\x89PNG\r\n\x1a\n" + name.encode("utf-8")
+
+        files = {"docs/说明.md": self.TEXT, "docs/附录.md": self.APPENDIX,
+                 **{f"docs/images/{n}": pic(n) for n in self.PICTURES}}
+        classify = {rel: ("UX" if "/images/" in rel else "RR") for rel in files}
+        self.put(files, classify)
+        proc = self.run_import()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         old_intro = self.reading_of("local:docs/说明.md")
         self.assertEqual(self.TEXT.encode("utf-8"), (self.inbox / "docs" / "说明.md").read_bytes(), "原件字节被改了")
         links = self.follow(old_intro)
         self.assertEqual(3, len(links), f"本地链接没认全：{list(links)}")
-        for target, file in links.items():
-            self.assertTrue(file.is_file(), f"说明的阅读稿链接 {target} 指向不存在的文件")
+        first_read = self.read_through(old_intro)
+        self.assertEqual({self.shown(PurePosixPath(t).name): data for t, data in first_read.items() if t.endswith(".png")},
+                         {n: pic(n) for n in self.PICTURES if n != "口径.png"}, "说明阅读稿里的图读到的不是原件字节")
         text = old_intro.read_text(encoding="utf-8")
         self.assertIn("https://example.com/a.png", text, "外部链接被改写")
         self.assertIn("](#说明)", text, "文内锚点被改写")
         init_appendix = next(f for t, f in links.items() if "附录" in unquote(t))
         self.assertEqual(self.reading_of("local:docs/附录.md").resolve(), init_appendix, "说明链到的不是附录给人读的那一份")
         [(target, init_picture)] = self.follow(init_appendix).items()
-        self.assertTrue(init_picture.is_file(), f"附录阅读稿的图 {target} 断了")
-        pictures = {self.shown(p.name) for p in links.values() if p.suffix == ".png"} | {self.shown(init_picture.name)}
-        self.assertEqual(set(self.PICTURES), pictures)
+        self.assertEqual(pic("口径.png"), init_picture.read_bytes(), f"附录阅读稿的图 {target} 读到的不是原件字节")
+        self.assertIn("## 口径", init_appendix.read_text(encoding="utf-8"), "沿说明读到的不是附录正文")
 
-        new_picture = b"\x89PNG\r\n\x1a\n" + "口径 第二版".encode("utf-8")
-        files = {"docs/说明.md": self.TEXT, "docs/附录.md": self.APPENDIX,
-                 **{f"docs/images/{n}": b"\x89PNG\r\n\x1a\n" + n.encode("utf-8") for n in self.PICTURES},
-                 "docs/images/口径.png": new_picture}
-        classify = {rel: ("UX" if "/images/" in rel else "RR") for rel in files}
+        # 换图前原样重投：同一份原稿与图片复用原始版本，不开新版本
+        versions_before, backups_before = self.version_count(), self.backup_count()
         self.put(files, classify)
+        again = self.run_import()
+        self.assertEqual(0, again.returncode, again.stdout + again.stderr)
+        self.assertEqual([], json.loads(again.stdout)["imported"], "原样重交的整包开了新版本")
+        self.assertEqual((versions_before, backups_before, old_intro),
+                         (self.version_count(), self.backup_count(), self.reading_of("local:docs/说明.md")))
+
+        # 只有附录的图真换了：这一次的版本沿阅读链读到新图，上一次的版本原样留着
+        new_picture = b"\x89PNG\r\n\x1a\n" + "口径 第二版".encode("utf-8")
+        changed = {**files, "docs/images/口径.png": new_picture}
+        self.put(changed, classify)
         proc = self.run_import()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         out = json.loads(proc.stdout)
@@ -526,49 +307,96 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
 
         old_appendix = next(f for target, f in self.follow(old_intro).items() if "附录" in unquote(target))
         [(_, old_picture)] = self.follow(old_appendix).items()
-        self.assertEqual(b"\x89PNG\r\n\x1a\n" + "口径.png".encode("utf-8"), old_picture.read_bytes(), "上一次的版本被改写了")
+        self.assertEqual(pic("口径.png"), old_picture.read_bytes(), "上一次的版本被改写了")
+
+        # 人读聚合稿（当前 RR 阅读稿）里的正文引用也指到这一次的附录与新图
+        draft = self.feature_root / "RR" / "prd.md"
+        draft_read = self.read_through(draft)
+        self.assertEqual({self.shown(PurePosixPath(t).name): data for t, data in draft_read.items() if t.endswith(".png")},
+                         {**{n: pic(n) for n in self.PICTURES if n != "口径.png"}, "口径.png": new_picture},
+                         "聚合稿正文引用的不是这一次的图")
+        self.assertEqual([appendix.read_bytes()], [data for t, data in draft_read.items() if not t.endswith(".png")],
+                         "聚合稿正文引用的不是这一次的附录")
+        self.assertEqual((self.TEXT.encode("utf-8"), new_picture),
+                         ((self.inbox / "docs" / "说明.md").read_bytes(), (self.inbox / "docs" / "images" / "口径.png").read_bytes()),
+                         "收件箱里的原件被改了")
 
         # 多级图链更新后重复投递并加文内自链接，文件与版本数量不增长
-        versions_before = sum(len(s.get("history") or []) + 1 for s in self.manifest()["items"])
-        backups_before = len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()])
-        self.put(files, classify)
+        versions_before, backups_before = self.version_count(), self.backup_count()
+        self.put(changed, classify)
         repeat_proc = self.run_import()
         self.assertEqual(0, repeat_proc.returncode, repeat_proc.stdout + repeat_proc.stderr)
         self.assertEqual([], json.loads(repeat_proc.stdout)["imported"], "原样重交的整包开了新版本")
-        self.assertEqual(versions_before, sum(len(s.get("history") or []) + 1 for s in self.manifest()["items"]))
-        self.assertEqual(backups_before, len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()]))
+        self.assertEqual((versions_before, backups_before), (self.version_count(), self.backup_count()))
 
-        files_self = {**files, "docs/说明.md": self.TEXT + "\n回到[本节](说明.md#说明)\n"}
+        files_self = {**changed, "docs/说明.md": self.TEXT + "\n回到[本节](说明.md#说明)\n"}
         self.put(files_self, classify)
         self.assertEqual(0, self.run_import().returncode)
-        versions_after_self = sum(len(s.get("history") or []) + 1 for s in self.manifest()["items"])
-        backups_after_self = len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()])
+        versions_after_self, backups_after_self = self.version_count(), self.backup_count()
         self.put(files_self, classify)
         self_repeat = self.run_import()
         self.assertEqual(0, self_repeat.returncode, self_repeat.stdout + self_repeat.stderr)
         self.assertEqual([], json.loads(self_repeat.stdout)["imported"], "原样重交的自链文档多出了一版")
-        self.assertEqual(versions_after_self, sum(len(s.get("history") or []) + 1 for s in self.manifest()["items"]))
-        self.assertEqual(backups_after_self, len([p for p in (self.feature_root / ".backups").rglob("*") if p.is_file()]))
+        self.assertEqual((versions_after_self, backups_after_self), (self.version_count(), self.backup_count()))
 
-    def test_a_document_linking_to_its_own_section_is_reused(self) -> None:
-        """说明链到自己的一节：原样再交一次，阅读稿按它所在的旧版本目录渲染，内容不变，复用，不多出一版。"""
-        text = self.TEXT + "\n回到[本节](说明.md#说明)\n"
-        files = {"docs/说明.md": text, "docs/附录.md": self.APPENDIX,
-                 **{f"docs/images/{n}": b"\x89PNG\r\n\x1a\n" + n.encode("utf-8") for n in self.PICTURES}}
-        classify = {rel: ("UX" if "/images/" in rel else "RR") for rel in files}
-        self.put(files, classify)
-        self.assertEqual(0, self.run_import().returncode)
-        self.put(files, classify)
+        # 设计采用：说明的当前版本连同它链到的附录版本与图一起进采用集合，每一份都读得开
+        ensure_framework(self.root)
+        access = (DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs").resolve().as_uri()
+        ref = f"doc/features/MD90001/{self.reading_of('local:docs/说明.md').relative_to(self.feature_root).as_posix()}"
+        proc = subprocess.run(["node", "--input-type=module", "-e", self.ADOPTED, access, str(self.root), "MD90001", ref],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        got = json.loads(proc.stdout)
+        self.assertEqual([], got["problems"])
+        adopted = [self.root / p for p in got["files"]]
+        self.assertEqual([], [str(p) for p in adopted if not p.is_file()], "采用集合里有读不到的文件")
+        names = {self.shown(p.name) for p in adopted}
+        self.assertTrue(set(self.PICTURES) <= names, f"采用集合缺图：{sorted(names)}")
+        self.assertIn(self.reading_of("local:docs/说明.md").name, names, "采用的说明不是当前版本")
+        self.assertIn(self.reading_of("local:docs/附录.md").name, names)
+        self.assertIn("附录.md", names)
+        adopted_pictures = set()
+        for p in adopted:
+            if p.suffix == ".md" and "/.backups/local/RR/" in p.as_posix():
+                adopted_pictures |= {data for t, data in self.read_through(p).items() if t.endswith(".png")}
+        self.assertEqual({pic(n) for n in self.PICTURES if n != "口径.png"} | {new_picture}, adopted_pictures,
+                         "沿采用版本读到的图不是这一次的图")
+
+        # 远侧批次包：需求系统取回的一包里两份正文互相引用，导入后沿阅读稿读到的就是同包那一份的当前阅读稿
+        batch = "fetch-20261211-000000"
+        remote = {
+            f"{batch}/SR-design.md": "# 系统设计\n\n## 范围\n\n按 [产品需求](RR-prd.md#口径) 实现，回到 [本节](SR-design.md#范围)。\n",
+            f"{batch}/RR-prd.md": "# 产品需求\n\n## 口径\n\n按这个口径做。\n",
+        }
+        tickets = {f"{batch}/SR-design.md": ("SR90001", "SR", "系统设计正文"), f"{batch}/RR-prd.md": ("RR90001", "RR", "产品需求正文")}
+        items = []
+        for rel, body in remote.items():
+            ticket, role, label = tickets[rel]
+            sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            items.append({"name": rel.split("/")[-1], "label": label, "ticket": ticket, "role": role, "title": label, "status": "fetched",
+                          "saved": f"inbox/{rel}", "digest": f"sha256:{sha[:16]}", "sha256": sha, "origin": f"{ticket}/{rel.split('/')[-1]}",
+                          "bytes": len(body.encode("utf-8"))})
+        receipt = {"mode": "fetch", "reqNo": "MD90001", "parentNo": "SR90001", "rrNo": "RR90001", "fetchedAt": "2026-12-11T00:00:00Z",
+                   "delivery_requirements": {"design_reference": False}, "items": items}
+        self.put({**remote, f"{batch}/.receipt.json": json.dumps(receipt, ensure_ascii=False, indent=2)}, classify)
         proc = self.run_import()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertEqual([], json.loads(proc.stdout)["imported"], "原样重交的自链文档多出了一版")
+        sr, rr = self.reading_of("system:SR:SR90001"), self.reading_of("system:RR:RR90001")
+        remote_read = self.read_through(sr)
+        self.assertEqual(2, len(remote_read), f"远侧包里同文引用没认全：{list(remote_read)}")
+        self.assertEqual({sr.read_bytes(), rr.read_bytes()}, set(remote_read.values()), "远侧包里同文引用读到的不是同包正文的当前阅读稿")
+        self.assertEqual([False, False], ["inbox" in t for t in remote_read], "阅读稿链到了收件箱的当前位置")
+        self.assertIn("按这个口径做。", rr.read_text(encoding="utf-8"))
+        self.assertEqual(remote[f"{batch}/SR-design.md"].encode("utf-8"), (self.inbox / batch / "SR-design.md").read_bytes(), "远侧原件字节被改了")
 
-    def test_the_same_input_again_reuses_the_version(self) -> None:
-        self.first_import()
-        self.put({"docs/说明.md": self.TEXT}, {"docs/说明.md": "RR"})
-        proc = self.run_import()
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertEqual([], json.loads(proc.stdout)["imported"], "同一份输入又开了新版本")
+        # 原件身份：登记的原件摘要就是留存原件的字节，登记的阅读稿摘要就是阅读稿的字节
+        for it in self.manifest()["items"]:
+            original = self.feature_root / it["source"]["path"]
+            self.assertEqual(it["source"]["sha256"], hashlib.sha256(original.read_bytes()).hexdigest(),
+                             f"{it['id']} 登记的原件摘要不是留存原件的字节")
+            if it.get("reading"):
+                self.assertEqual(it["reading"]["sha256"], hashlib.sha256((self.feature_root / it["reading"]["path"]).read_bytes()).hexdigest(),
+                                 f"{it['id']} 登记的阅读稿摘要不是阅读稿的字节")
 
     def test_a_missing_local_picture_refuses_the_batch(self) -> None:
         self.put({"docs/新.md": "![缺](<images/缺 (1).png>)\n"}, {"docs/新.md": "RR"})

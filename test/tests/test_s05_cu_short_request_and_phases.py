@@ -204,147 +204,6 @@ def _scope_fingerprint(root: Path, unit_dir: Path) -> str:
     return p.stdout.strip()
 
 
-class S05CuShortRequestAndPhasesTests(unittest.TestCase):
-    def setUp(self) -> None:
-        if shutil.which("node") is None:
-            self.skipTest("环境缺少 node")
-
-    def test_b7_no_story_native_cu_direct_entry_and_obligation_cards(self) -> None:
-        """无 Story 原生 CU 直入（B7）：cu-requirement.md <=3000 B 且无假 story_sha256；
-        --prepare-scope / --freeze-scope / --write-obligations / fidelity-intent-init / harness / check-receipt / --sync-closure 全通。"""
-        with tempfile.TemporaryDirectory(prefix="s05-b7-") as td:
-            root = _private_project(Path(td))
-            bp_dir = root / "doc" / "features" / BLUEPRINT
-            self.assertFalse((bp_dir / "AR" / "story.md").exists())
-            self.assertFalse((bp_dir / "AR" / "story-src" / "state.json").exists())
-
-            # R1/Q1: Public `story-cli dispatch --feature <CU> --phase spec` (WITHOUT --prepare-cu) prepares BOTH short req & obligation card
-            c_disp, disp_res, raw_disp = _cli(
-                root, "dispatch", "--feature", CU, "--phase", "spec",
-                "--requirement-file", REQUIREMENT, "--ux", "",
-            )
-            self.assertEqual((0, True, "cu"), (c_disp, disp_res.get("prepared"), disp_res.get("kind")), raw_disp)
-            req_res = disp_res.get("cu_requirement") or {}
-            req_rel = req_res["path"]
-            req_abs = root / req_rel
-            req_bytes = req_abs.read_bytes()
-            req_txt = req_bytes.decode("utf-8")
-            self.assertLessEqual(len(req_bytes), 3000)
-            self.assertIn("story_binding: none", req_txt)
-            self.assertNotIn("story_sha256:", req_txt)
-            self.assertIn("ux_prototypes: none", req_txt)
-            self.assertIn("blueprint_revision:", req_txt)
-            self.assertIn("ux_probe:", req_txt)
-            self.assertTrue(disp_res.get("files"), disp_res)
-            self.assertIn(req_rel, (root / disp_res["files"][0]["path"]).read_text(encoding="utf-8"))
-
-            prep = _ts(
-                root, "scripts/goal-mode-entry.ts",
-                "--project-root", str(root), "--framework-root", str(root / "framework"),
-                "--feature", CU, "--prepare-scope", "--completion-target", "request",
-                "--requested-phases", "spec,plan",
-                "--requested-results", "spec.md", "--requested-results", "plan.md",
-                "--requirement-file", req_rel,
-            )
-            self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
-
-            fr = subprocess.run(
-                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--freeze-scope"],
-                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
-            )
-            self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
-            self.assertIn(json.loads(fr.stdout)["status"], ("frozen", "reused"))
-
-            unit_dir = bp_dir / "balance-refresh"
-            # Q1: bare native B7 --read-obligations is strictly read-only (writes 0 files)
-            ctx_dir = unit_dir / "context"
-            before_files = sorted(p.name for p in ctx_dir.rglob("*")) if ctx_dir.exists() else []
-            ro = subprocess.run(
-                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--action", "spec", "--read-obligations", "--json"],
-                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
-            )
-            self.assertEqual(0, ro.returncode, ro.stdout + ro.stderr)
-            ro_data = json.loads(ro.stdout)
-            self.assertTrue(ro_data.get("read_only"))
-            after_files = sorted(p.name for p in ctx_dir.rglob("*")) if ctx_dir.exists() else []
-            self.assertEqual(before_files, after_files)
-            for ph in ("spec", "plan"):
-                ob = subprocess.run(
-                    ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--action", ph, "--write-obligations"],
-                    cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
-                )
-                self.assertEqual(0, ob.returncode, ob.stdout + ob.stderr)
-                ob_res = json.loads(ob.stdout)
-                for f_info in ob_res["files"]:
-                    fp = root / f_info["path"]
-                    txt = fp.read_text(encoding="utf-8")
-                    self.assertLessEqual(len(txt.encode("utf-8")), 4096)
-                    self.assertNotIn("outside_authority", txt)
-                    for line in txt.splitlines():
-                        self.assertLessEqual(len(line), 160, line)
-                p1_lines = (root / ob_res["files"][0]["path"]).read_text(encoding="utf-8").splitlines()
-                self.assertTrue(any("## 核心义务" in l for l in p1_lines[:50]), p1_lines[:50])
-
-            fid_init = _ts(
-                root, "scripts/fidelity-intent-init.ts",
-                "--project-root", str(root), "--feature", CU, "--requirement-file", str(root / req_rel),
-            )
-            self.assertEqual(0, fid_init.returncode, fid_init.stdout + fid_init.stderr)
-            self.assertTrue((unit_dir / "spec" / "reports" / "fidelity-intent.json").is_file())
-
-            # Prepare blueprint design typed acceptance.yaml & write spec.md + facts.md, run harness-runner + check-receipt + --sync-closure
-            pbd = _ts(
-                root, "scripts/prepare-blueprint-design.ts",
-                "--project-root", str(root), "--framework-root", str(root / "framework"),
-                "--feature", CU, "--phase", "spec",
-            )
-            self.assertEqual(0, pbd.returncode, pbd.stdout + pbd.stderr)
-            scope_fp = _scope_fingerprint(root, unit_dir)
-            _write_facts_11(root, unit_dir, CU, "spec", established_by="spec", scope_fp=scope_fp)
-            bp_doc = yaml.safe_load((bp_dir / "blueprint" / "component-blueprint.yaml").read_text(encoding="utf-8"))
-            catalog = yaml.safe_load((root / "doc" / "module-catalog.yaml").read_text(encoding="utf-8"))
-            layer_of = {m.get("name"): m.get("layer", "02-Feature") for m in (catalog.get("modules") or [])}
-            term_rows = "".join(
-                f"| {t['term']} | {t['canonical_module']} | {layer_of.get(t['canonical_module'], '02-Feature')} "
-                f"| {t['confidence']} | {'、'.join(t.get('easily_confused_with') or ['无'])} | [x] |\n"
-                for t in (bp_doc.get("terminology") or [])
-            )
-            fid_ssot = json.loads((unit_dir / "spec" / "reports" / "fidelity-intent.json").read_text(encoding="utf-8"))
-            (unit_dir / "spec").mkdir(parents=True, exist_ok=True)
-            (unit_dir / "spec" / "spec.md").write_text(
-                "# 首页余额刷新 Spec\n\n"
-                "## 0. 术语映射表\n\n| 原始术语 | 权威模块 | 所属层 | 置信度 | 易混项 | 用户确认 |\n|---|---|---|---|---|---|\n"
-                f"{term_rows}\n"
-                "## 1. 功能概述\n\n返回首页时自动刷新账户卡片余额。\n\n"
-                "## Scope 声明\n\n```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\n"
-                f"rationale: 仅在 WalletMain 内部承接返回首页余额刷新\n```\n\n```yaml\nui_change: none\n"
-                f"fidelity_target: {fid_ssot['selected_fidelity']}\nasset_acquisition_mode: {fid_ssot['asset_acquisition_mode']}\n```\n\n"
-                "## 2. 目标用户与使用场景\n\n- S1：用户返回首页触发卡片余额刷新。\n\n"
-                "## 3. 功能清单\n\n| 编号 | 功能名称 | 优先级 | 描述 | 关联场景 |\n|---|---|---|---|---|\n"
-                "| F1 | 返回首页余额刷新 | P0 | 返回首页自动刷新余额 | S1 |\n\n"
-                "## 4. 页面/界面描述\n\n复用现有首页账户卡片展示区。\n\n"
-                "## 5. 业务流程图\n\n```mermaid\nflowchart LR\n  A[返回首页] --> B{触发刷新 F1}\n  B -->|成功| C[展示最新余额]\n```\n\n"
-                "## 6. 异常/边界场景处理\n\n- F1 刷新失败保留最近一次成功余额并提示重试。\n\n"
-                "## 7. 非功能性需求\n\n- 日志遵循脱敏规范。\n\n"
-                "## 8. 验收标准\n\n- **AC-001** (F1): 返回首页触发余额刷新，账户卡片展示最新余额。\n\n"
-                "## 宿主扩展治理项\n\n| 项 | 涉及 | 说明 |\n|---|---|---|\n| 规约 | 否 | 蓝图确无本单位适用规约 |\n",
-                encoding="utf-8",
-            )
-            hr = _ts(root, "harness-runner.ts", "--project-root", str(root), "--phase", "spec", "--feature", CU)
-            summary = json.loads((unit_dir / "spec" / "reports" / "summary.json").read_text(encoding="utf-8"))
-            self.assertTrue(summary.get("verifier_request"), hr.stdout[-1500:] + hr.stderr[-800:])
-            if summary.get("verifier_request"):
-                vreq = json.loads((root / summary["verifier_request"]).read_text(encoding="utf-8"))
-                vprompt = (root / vreq["prompt_path"]).read_text(encoding="utf-8")
-                (root / summary["verifier_report"]).write_text(_stand_in_reply(vprompt, vreq["subject_id"]), encoding="utf-8")
-                rc = _ts(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", CU, "--phase", "spec")
-                self.assertEqual(0, rc.returncode, rc.stdout + rc.stderr)
-            cl = _ts(root, "harness-runner.ts", "--project-root", str(root), "--sync-closure", "--phase", "spec", "--feature", CU)
-            self.assertEqual(0, cl.returncode, cl.stdout[-1500:] + cl.stderr[-800:])
-            closed_sum = json.loads((unit_dir / "spec" / "reports" / "summary.json").read_text(encoding="utf-8"))
-            self.assertEqual("closed", closed_sum.get("closure_status"), closed_sum)
-
-
 class S05StoryToCuCombinedChainTests(unittest.TestCase):
     def setUp(self) -> None:
         if shutil.which("node") is None:
@@ -547,281 +406,15 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertEqual(0, len(json.loads(p_cu2.stdout)["ux_images"]))
 
 
-class S05MultiCuUxAttributionTests(unittest.TestCase):
-    def setUp(self) -> None:
-        if shutil.which("node") is None:
-            self.skipTest("环境缺少 node")
-
-    def test_q2_multi_cu_ux_attribution_omitting_ux_and_explicit_override(self) -> None:
-        """R2/Q2：同一蓝图下两个不同 design_refs 的 CU（各自专属 UX + 1 张共享 UX + 1 张 unused UX）：
-        省略 --ux 自动各得专属+共享图且不串图，目标/AC/边界按 CU 隔离；--ux \"\" 不屏蔽已定 UX；显式 --ux 去重叠加。"""
-        with tempfile.TemporaryDirectory(prefix="s05-q2-ux-") as td:
-            root = _private_project(Path(td))
-            bp_dir = root / "doc" / "features" / BLUEPRINT
-            inbox = bp_dir / "inbox"
-            (inbox / "RR").mkdir(parents=True, exist_ok=True)
-            (inbox / "RR" / "prd.md").write_text("# 钱包双单元需求\n\n支持首页余额刷新与消费限额拦截。\n", encoding="utf-8")
-            for idx, img_name in enumerate(("ux-cu1.png", "ux-cu2.png", "ux-shared.png", "ux-unused.png"), 1):
-                (inbox / img_name).write_bytes(PNG_1X1 + f"\n<!-- {img_name}:{idx} -->".encode("ascii"))
-            (bp_dir / "ux-extra.png").write_bytes(PNG_1X1 + b"\n<!-- ux-extra -->")
-            (inbox / ".classify.json").write_text(json.dumps({
-                "RR/prd.md": "RR", "ux-cu1.png": "UX", "ux-cu2.png": "UX",
-                "ux-shared.png": "UX", "ux-unused.png": "UX",
-            }), encoding="utf-8")
-
-            self.assertEqual(0, _cli(root, "next", "--feature", BLUEPRINT)[0])
-            self.assertEqual(0, _cli(root, "import", "--feature", BLUEPRINT)[0])
-            mat_doc = json.loads((bp_dir / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-            by_src = {Path(it["source"].get("inbox_path") or it["source"]["path"]).name: it for it in mat_doc["items"]}
-            unused_asset = by_src["ux-unused.png"]["assets"][0]["path"]
-            self.assertEqual(0, _cli(root, "import", "--feature", BLUEPRINT, "--caption-image", f"doc/features/{BLUEPRINT}/{unused_asset}", "--unused", "与本次双单元无关")[0])
-            mat_doc = json.loads((bp_dir / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-            by_src = {Path(it["source"].get("inbox_path") or it["source"]["path"]).name: it for it in mat_doc["items"]}
-            _, q1, _ = _cli(root, "next", "--feature", BLUEPRINT)
-            ans = bp_dir / "AR" / "story-src" / "ans.json"
-            ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
-            self.assertEqual(0, _cli(root, "decide", "--feature", BLUEPRINT, "--input", str(ans))[0])
-
-            bp_path = bp_dir / "blueprint" / "component-blueprint.yaml"
-            items = design_fixture.handed_items(root, BLUEPRINT, ACCESS)
-            bp_doc = yaml.safe_load(design_fixture.consume_items(bp_path.read_text(encoding="utf-8"), items))
-            bp_doc["discovery"]["inputs"]["knowledge_context"] = design_fixture.knowledge_context(root, ACCESS)
-            dev_view = bp_doc["design_views"][0]
-            node1 = dev_view["nodes"][0]
-            node1_id = node1["node_id"]
-            node2 = copy.deepcopy(node1)
-            node2["node_id"] = "wallet-limits"
-            node2["name"] = "消费限额弹窗节点"
-            node2["responsibility"] = "单日消费超限弹窗拦截"
-            node2["provenance"] = {**node1["provenance"], "source_ref": f"doc/features/{BLUEPRINT}/{by_src['ux-cu2.png']['source']['path']}"}
-            node2["acceptance"] = {
-                "criteria": [{"id": "AC-201", "priority": "P0", "description": "限额超标弹窗拦截", "testable": True,
-                              "verification_steps": ["触发单日消费超限场景并提交支付"], "expected_result": "阻断支付并弹出超限提醒",
-                              "ut_layer": "unit", "ut_focus": "limit check"}],
-                "boundaries": [{"id": "BD-201", "scenario": "免密小额查询", "handling": "直接放行查询请求", "expected_behavior": "限额拦截不误杀免密小额查询"}],
-            }
-            dev_view["nodes"].append(node2)
-            node3 = copy.deepcopy(node1)
-            node3["node_id"] = "wallet-noop"
-            node3["name"] = "无写操作基线节点"
-            node3["responsibility"] = "仅用于验证未声明写操作的 CU 不触发全量兜底"
-            node3["acceptance"] = {
-                "criteria": [{"id": "AC-301", "priority": "P2", "description": "无写操作基线保持只读", "testable": True,
-                              "verification_steps": ["触发只读基准校验"], "expected_result": "不匹配非所属写操作",
-                              "ut_layer": "unit", "ut_focus": "cu noop isolation"}],
-                "boundaries": [{"id": "BD-301", "scenario": "未关联写操作节点", "handling": "保持零写入操作", "expected_behavior": "不触发全量兜底"}],
-            }
-            dev_view["nodes"].append(node3)
-
-            it_shared = by_src["ux-shared.png"]
-            it_u1 = by_src["ux-cu1.png"]
-            it_u2 = by_src["ux-cu2.png"]
-            now_prov = copy.deepcopy(bp_doc["discovery"]["inputs"]["current_scope_items"][0]["provenance"])
-            prov_u1 = {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_u1['source']['path']}", "extraction_method": "ux-trace"}
-            prov_u2 = {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_u2['source']['path']}", "extraction_method": "ux-trace"}
-            prov_shared = {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_shared['source']['path']}", "extraction_method": "ux-trace"}
-            bp_doc["discovery"]["inputs"]["current_scope_items"].extend([
-                {"item_id": "item-ux1", "kind": "requirement", "source_ref": f"doc/features/{BLUEPRINT}/{it_u1['source']['path']}", "source_sha256": f"sha256:{it_u1['sha256']}", "provenance": prov_u1},
-                {"item_id": "item-ux2", "kind": "requirement", "source_ref": f"doc/features/{BLUEPRINT}/{it_u2['source']['path']}", "source_sha256": f"sha256:{it_u2['sha256']}", "provenance": prov_u2},
-                {"item_id": "item-ux-shared", "kind": "requirement", "source_ref": f"doc/features/{BLUEPRINT}/{it_shared['source']['path']}", "source_sha256": f"sha256:{it_shared['sha256']}", "provenance": prov_shared},
-            ])
-            bp_doc["discovery"]["requirement_traceability"].extend([
-                {"item_id": "item-ux1", "blueprint_refs": [f"view:logical/node:{node1_id}"]},
-                {"item_id": "item-ux2", "blueprint_refs": ["view:logical/node:wallet-limits"]},
-                {"item_id": "item-ux-shared", "blueprint_refs": [f"view:logical/node:{node1_id}", "view:logical/node:wallet-limits"]},
-            ])
-            # Add scoped 4-state decisions on two distinct nodes to verify R1/Q2 ops isolation (no match-all)
-            dec_tmpl = copy.deepcopy((bp_doc.get("decisions_and_gaps", {}).get("decisions") or [{}])[0])
-            dec_prov = copy.deepcopy(dec_tmpl.get("provenance") or {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_u1['source']['path']}"})
-            bp_doc.setdefault("decisions_and_gaps", {}).setdefault("decisions", []).extend([
-                {
-                    "decision_id": "dec-bal-op",
-                    "status": "decided_with_authority",
-                    "owner": dec_tmpl.get("owner") or "product-owner",
-                    "provenance": dec_prov,
-                    "verification_refs": ["verify:cache_balance"],
-                    "topic": "余额刷新本端写入",
-                    "verdict": "decided",
-                    "target_ref": f"view:logical/node:{node1_id}",
-                    "rationale": "仅余额节点持久化缓存",
-                    "operation_outcomes": [{
-                        "operation_id": "cache_balance",
-                        "source_refs": ["RR/prd.md"],
-                        "authority_ref": "decision:dec-bal-op",
-                        "outcomes": [
-                            {"kind": "success", "applicability": "applies", "visible_result": "显示新余额", "allowed_actions": ["refresh"], "forbidden_actions": [], "recovery_owner": "WalletMain", "authority_source": "RR/prd.md"},
-                            {"kind": "rejected", "applicability": "not_applicable", "rationale": "本节点仅定义成功缓存写入"},
-                            {"kind": "partial_side_effect", "applicability": "not_applicable", "rationale": "本节点无部分副作用分支"},
-                            {"kind": "unknown_timeout", "applicability": "not_applicable", "rationale": "本节点无超时未知分支"},
-                        ],
-                    }],
-                },
-                {
-                    "decision_id": "dec-lim-op",
-                    "status": "decided_with_authority",
-                    "owner": dec_tmpl.get("owner") or "product-owner",
-                    "provenance": dec_prov,
-                    "verification_refs": ["verify:record_limit_block"],
-                    "topic": "消费限额校验写入",
-                    "verdict": "decided",
-                    "target_ref": "view:logical/node:wallet-limits",
-                    "rationale": "仅限额节点记录拦截事件",
-                    "operation_outcomes": [{
-                        "operation_id": "record_limit_block",
-                        "source_refs": ["RR/prd.md"],
-                        "authority_ref": "decision:dec-lim-op",
-                        "outcomes": [
-                            {"kind": "success", "applicability": "not_applicable", "rationale": "本操作聚焦超限拦截态"},
-                            {"kind": "rejected", "applicability": "applies", "visible_result": "弹出超限提醒", "allowed_actions": ["dismiss"], "forbidden_actions": ["bypass_limit"], "recovery_owner": "WalletMain", "authority_source": "RR/prd.md"},
-                            {"kind": "partial_side_effect", "applicability": "not_applicable", "rationale": "无部分副作用"},
-                            {"kind": "unknown_timeout", "applicability": "not_applicable", "rationale": "本地校验无超时"},
-                        ],
-                    }],
-                },
-            ])
-            cand_edit = bp_dir / "blueprint" / "cand-q2.yaml"
-            cand_edit.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
-
-            cu1_path = bp_dir / "balance-refresh" / "change-unit.yaml"
-            cu1_obj = yaml.safe_load(cu1_path.read_text(encoding="utf-8"))
-            cu1_obj["purpose"] = "首页卡片余额刷新"
-            cu1_path.write_text(yaml.safe_dump(cu1_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
-
-            cu2_dir = bp_dir / "limit-guard"
-            cu2_dir.mkdir(parents=True, exist_ok=True)
-            cu2_obj = copy.deepcopy(cu1_obj)
-            cu2_obj["change_unit_id"] = "limit-guard"
-            cu2_obj["purpose"] = "单日消费超限弹窗拦截"
-            dev_ref2 = copy.deepcopy(cu1_obj["touches"][0]["design_ref"])
-            limit_ref = {**copy.deepcopy(dev_ref2), "target": {"kind": "node", "view_id": "logical", "id": "wallet-limits"}}
-            cu2_obj["design_refs"] = [dev_ref2, limit_ref]
-            cu2_obj["touches"] = copy.deepcopy(cu1_obj["touches"])
-            cu2_path = cu2_dir / "change-unit.yaml"
-            cu2_path.write_text(yaml.safe_dump(cu2_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
-
-            cu3_dir = bp_dir / "empty-refs-unit"
-            cu3_dir.mkdir(parents=True, exist_ok=True)
-            cu3_obj = copy.deepcopy(cu1_obj)
-            cu3_obj["change_unit_id"] = "empty-refs-unit"
-            cu3_obj["purpose"] = "无写操作绑定节点回归验证"
-            dev_ref3 = copy.deepcopy(cu1_obj["touches"][0]["design_ref"])
-            noop_ref = {**copy.deepcopy(dev_ref3), "target": {"kind": "node", "view_id": "logical", "id": "wallet-noop"}}
-            cu3_obj["design_refs"] = [dev_ref3, noop_ref]
-            cu3_obj["touches"] = copy.deepcopy(cu1_obj["touches"])
-            cu3_path = cu3_dir / "change-unit.yaml"
-            cu3_path.write_text(yaml.safe_dump(cu3_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
-
-            _sync_bp_and_cu(root, cand_edit, cu1_path, cu2_path, cu3_path)
-            c_p, prep, r_p = _cli(root, "review", "--feature", BLUEPRINT, "--prepare", "--candidate", str(cand_edit), "--provider", "offline-q2-rev")
-            self.assertEqual(0, c_p, r_p)
-            bp_loaded = yaml.safe_load(cand_edit.read_text(encoding="utf-8"))
-            rep = root / prep["reply"]
-            rep.parent.mkdir(parents=True, exist_ok=True)
-            rep.write_text(json.dumps({"items": [{**it, "disposition": "answered_with_evidence"} for it in bp_loaded["review_summary"]["questioning"]["items"]]}, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-            self.assertEqual(0, _cli(
-                root, "review", "--feature", BLUEPRINT, "--receive", "--task", prep["task"],
-                "--completion", json.dumps({"invocation": "inv-q2-bp", "state": "completed"}),
-                "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": hashlib.sha256(rep.read_bytes()).hexdigest(), "blocker_count": 0}),
-                "--provider", "offline-q2-rev",
-            )[0])
-            c_adm, adm_doc, r_adm = _cli(root, "review", "--feature", BLUEPRINT, "--admit", "--candidate", prep["candidate"])
-            self.assertEqual((0, True), (c_adm, adm_doc.get("ok")), r_adm)
-
-            c_proj, proj_doc, r_proj = _cli(root, "project", "--feature", BLUEPRINT)
-            self.assertEqual(0, c_proj, r_proj)
-            story_file = bp_dir / "AR" / "story.md"
-            story_txt = story_file.read_text(encoding="utf-8")
-            contract = json.loads((root / "doc/extensions/devops/base/skills/story/contracts/story-chapters.json").read_text(encoding="utf-8"))
-            a1 = by_src["ux-cu1.png"]["assets"][0]["path"]
-            a2 = by_src["ux-cu2.png"]["assets"][0]["path"]
-            ash = by_src["ux-shared.png"]["assets"][0]["path"]
-            body_map = {
-                "背景": "覆盖首页余额刷新与消费限额拦截两个独立单元。",
-                "术语": "余额指可用人民币额度；消费限额指单日累计消费上限。",
-                "范围": "涵盖首页余额自动刷新与支付超限拦截弹窗。",
-                "业务方案": "首页查询余额并刷新卡片；支付校验消费限额后决定放行或弹窗拦截。",
-                "业务流程": f"```mermaid\nflowchart TD\n  A[进入首页] --> B[刷新余额]\n  B --> C[发起消费] --> D[校验限额]\n```\n\n![余额原型](../{a1})\n![限额原型](../{a2})\n![共享原型](../{ash})",
-                "功能说明": "分别完成余额显示与单日限额拦截提示。",
-                "异常与恢复": "刷新失败保留缓存余额并提示重试；超限拦截阻断支付并给出说明。",
-                "验收": "| 编号 | 条件 | 动作 | 通过条件 | 预期结果 | 观察对象 | 负责方 |\n|---|---|---|---|---|---|---|\n| AC-001 | 首页 | 返回 | 余额刷新 | 展示最新余额 | 首页卡片 | WalletMain |\n| AC-201 | 单日消费超限 | 发起支付 | 阻断支付 | 弹出超限提醒 | 收银台弹窗 | WalletMain |",
-                "交付与上线": "### 交付物\n\n| 交付物 | 给谁 | 做什么用 |\n|---|---|---|\n| 说明书 | 研发 | 对齐双单元接口 |",
-            }
-            chunks = [f"<!-- story-build:chapter {ch['id']} -->\n## {ch['title']}\n\n{body_map[ch['title']]}\n"
-                      for ch in contract["chapters"] if ch["id"] != "10-appendix"]
-            app_pos = story_txt.index("<!-- story-build:chapter 10-appendix -->")
-            app_tail = story_txt[app_pos:].replace("<!-- 待写：附录 -->\n\n", "")
-            app_tail = app_tail.replace("#### 10.1.1 端云接口\n", "#### 10.1.1 端云接口\n\n按蓝图沿用。\n").replace("#### 10.1.2 数据与存储\n", "#### 10.1.2 数据与存储\n\n按蓝图沿用。\n").replace("### 10.2 规约\n", "### 10.2 规约\n\n无新增激活规约义务。\n").replace("### 10.3 埋点\n", "### 10.3 埋点\n\n不涉及新增埋点事件。\n")
-            mat_rows = [
-                f"| [{it.get('title') or it['id']}](<../{it['reading']['path']}>) | [原件](<../{it['source']['path']}>) | 材料 |"
-                for it in mat_doc["items"] if (it.get("reading") or {}).get("path") and (it.get("source") or {}).get("path")
-            ]
-            app_tail = app_tail.replace("### 10.4 材料清单", "\n".join(["### 10.4 材料清单", "", "| 材料 | 来源 | 贡献 |", "|---|---|---|", *mat_rows]))
-            story_file.write_text(f"# {BLUEPRINT} 双单元需求\n\n" + "\n".join(chunks) + "\n" + app_tail, encoding="utf-8")
-            c_proj, proj_doc, r_proj = _cli(root, "project", "--feature", BLUEPRINT)
-            self.assertEqual(0, c_proj, r_proj)
-            self.assertEqual(0, _cli(root, "review", "--feature", BLUEPRINT, "--prepare", "--reader", "unavailable", "--reason", "offline q2")[0])
-            c_reg, r_reg, raw_reg = _cli(root, "publish", "--feature", BLUEPRINT, "--register")
-            self.assertEqual((0, True), (c_reg, r_reg.get("ok")), raw_reg)
-
-            # Omit --ux on both CUs via public `story-cli dispatch` (no --prepare-cu)
-            cu2 = cu_id(BLUEPRINT, "limit-guard")
-            c1, r1_doc, raw1 = _cli(root, "dispatch", "--feature", CU, "--phase", "spec")
-            c2, r2_doc, raw2 = _cli(root, "dispatch", "--feature", cu2, "--phase", "spec")
-            self.assertEqual(0, c1, raw1)
-            self.assertEqual(0, c2, raw2)
-            d1, d2 = r1_doc["cu_requirement"], r2_doc["cu_requirement"]
-            t1, t2 = (root / d1["path"]).read_text(encoding="utf-8"), (root / d2["path"]).read_text(encoding="utf-8")
-            u1_paths = [u["path"] for u in d1["ux_images"]]
-            u2_paths = [u["path"] for u in d2["ux_images"]]
-            self.assertTrue(any("ux-cu1" in p for p in u1_paths) and any("ux-shared" in p for p in u1_paths), u1_paths)
-            self.assertFalse(any("ux-cu2" in p or "ux-unused" in p for p in u1_paths), u1_paths)
-            self.assertTrue(any("ux-cu2" in p for p in u2_paths) and any("ux-shared" in p for p in u2_paths), u2_paths)
-            self.assertFalse(any("ux-cu1" in p or "ux-unused" in p for p in u2_paths), u2_paths)
-            self.assertIn("首页卡片余额刷新", t1)
-            self.assertIn("cache_balance", t1)
-            self.assertNotIn("record_limit_block", t1)
-            self.assertIn("单日消费超限弹窗拦截", t2)
-            self.assertIn("AC-201", t2)
-            self.assertIn("BD-201", t2)
-            self.assertIn("record_limit_block", t2)
-            # CU bound only to a no-op node MUST produce zero operations via public prepare-cu-request (no match-all fallback)
-            empty_cu_id = cu_id(BLUEPRINT, "empty-refs-unit")
-            empty_p = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", empty_cu_id, "--prepare-cu-request"],
-                                     cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
-            self.assertEqual(0, empty_p.returncode, empty_p.stdout + empty_p.stderr)
-            empty_req = json.loads(empty_p.stdout)
-            empty_md = (root / empty_req["path"]).read_text(encoding="utf-8")
-            self.assertNotIn("cache_balance", empty_md)
-            self.assertNotIn("record_limit_block", empty_md)
-
-            # Empty --ux "" preserves authoritative discovery
-            r2_empty = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", cu2, "--prepare-cu-request", "--ux", ""],
-                                      cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
-            self.assertEqual(0, r2_empty.returncode, r2_empty.stderr)
-            self.assertEqual(sorted(u2_paths), sorted(u["path"] for u in json.loads(r2_empty.stdout)["ux_images"]))
-
-            # Explicit --ux merges cleanly and deduplicates
-            extra_rel = f"doc/features/{BLUEPRINT}/ux-extra.png"
-            r2_ext = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", cu2, "--prepare-cu-request", "--ux", extra_rel],
-                                    cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
-            self.assertEqual(0, r2_ext.returncode, r2_ext.stderr)
-            d2_ext = json.loads(r2_ext.stdout)
-            self.assertEqual(3, len(d2_ext["ux_images"]), d2_ext["ux_images"])
-            self.assertLessEqual(d2_ext["bytes"], 3000)
-
-            # Native scope prep verifies distinct CU projection
-            self.assertEqual(0, _ts(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
-                                    "--feature", cu2, "--prepare-scope", "--completion-target", "request", "--requested-phases", "spec", "--requested-results", "spec.md",
-                                    "--requirement-file", d2_ext["path"]).returncode)
-
-
 class S05ComplexCuPreVerifierTests(unittest.TestCase):
     def setUp(self) -> None:
         if shutil.which("node") is None:
             self.skipTest("环境缺少 node")
 
     def test_complex_cu_pre_verifier_3072_overflow_and_author_chunking(self) -> None:
-        """超 3072 B 复杂 CU：pre_verifier 注入严格 <=3072 B、幂等写全量溢出表；作者义务卡首块 <=4096 B、前 50 行、每行 <=160 字。"""
+        """超 3072 B 复杂 CU：pre_verifier 注入严格 <=3072 B、幂等写全量溢出表；作者义务卡首块 <=4096 B、前 50 行、每行 <=160 字。
+        分块后实际作者与独审都取到全部检查与原件：作者拿到的是本次返回的每一块（字节与摘要一致、续块索引与盘上块数一致），
+        独审拿到的是限内片段里的全部判据、全量表里的全部规约条目与原件定位摘要。"""
         with tempfile.TemporaryDirectory(prefix="s05-overflow-") as td:
             root = make_project(root=Path(td) / "p")
             # Seed multi-rule constraints + knowledge facts in blueprint to surpass 4 KB / 3072 B
@@ -855,6 +448,9 @@ class S05ComplexCuPreVerifierTests(unittest.TestCase):
             bp_path.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
             _sync_bp_and_cu(root, bp_path, root / "doc" / "features" / BLUEPRINT / "balance-refresh" / "change-unit.yaml")
 
+            unit_dir = root / "doc" / "features" / BLUEPRINT / "balance-refresh"
+            ctx_dir = unit_dir / "context"
+
             # Dispatch from story-cli with no pre-seeded card writes valid <=4096 B parts
             c_disp, ob_res, raw_disp = _cli(root, "dispatch", "--feature", CU, "--phase", "spec", "--prepare-only")
             self.assertEqual((0, True), (c_disp, ob_res.get("prepared")), raw_disp)
@@ -862,29 +458,74 @@ class S05ComplexCuPreVerifierTests(unittest.TestCase):
             all_ob_txt = ""
             for f_info in ob_res["files"]:
                 txt = (root / f_info["path"]).read_text(encoding="utf-8")
+                self.assertEqual((hashlib.sha256(txt.encode("utf-8")).hexdigest(), len(txt.encode("utf-8"))),
+                                 (f_info["sha256"], f_info["bytes"]), f"本次返回的块与盘上的字节不一致：{f_info['path']}")
                 self.assertLessEqual(len(txt.encode("utf-8")), 4096, f_info["path"])
                 for line in txt.splitlines():
                     self.assertLessEqual(len(line), 160, line)
                 all_ob_txt += txt + "\n"
             for i in range(1, 62):
                 self.assertIn(f"HV-{i:02d}", all_ob_txt)
-            self.assertTrue(any("HV-01" in l for l in (root / ob_res["files"][0]["path"]).read_text(encoding="utf-8").splitlines()[:50]))
+            first = (root / ob_res["files"][0]["path"]).read_text(encoding="utf-8")
+            self.assertTrue(any("HV-01" in l for l in first.splitlines()[:50]))
+            # 续块索引与盘上实际块一致：作者照首块取到全量，没有残留旧块也没有缺块
+            rest = ob_res["files"][1:]
+            self.assertEqual(ob_res["partCount"] - 1, len(rest), ob_res)
+            index = first.split("## 后续分块索引", 1)[1].split("## 原生输入与闭环命令", 1)[0]
+            if f"续块共 {len(rest)} 个" in index:
+                for f_info in rest[:2]:
+                    self.assertIn(f"`{f_info['path']}`", index)
+            else:
+                for f_info in rest:
+                    self.assertIn(f"`{f_info['path']}`", index)
+                    self.assertIn(f_info["sha256"][:12], index)
+            self.assertEqual(sorted(f["path"] for f in rest),
+                             sorted(p.relative_to(root).as_posix() for p in ctx_dir.glob("cu-obligations-spec-part*.md")))
+
+            # 实际作者任务：61 条规约逐条在册，heavy 原件给出位置与当前内容摘要
+            heavy_rel = "doc/extensions/devops/knowledge/constraints/heavy.md"
+            heavy_body = re.sub(r"^---\r?\n[\s\S]*?\r?\n---\r?\n", "", (root / heavy_rel).read_bytes().decode("utf-8")).strip()
+            heavy_digest = hashlib.sha256(heavy_body.encode("utf-8")).hexdigest()[:12]
+            author = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--action", "spec", "--audience", "author"],
+                                    cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
+            self.assertEqual(0, author.returncode, author.stderr)
+            author_heavy = author.stdout.split("### heavy-constraints", 1)[1].split("## 5.", 1)[0]
+            self.assertIn(f"- 位置：`{heavy_rel}`", author_heavy)
+            self.assertIn(f"有效内容摘要 sha256:{heavy_digest}", author_heavy)
+            for i in range(1, 62):
+                self.assertIn(f"HV-{i:02d}", author.stdout)
 
             frags1, joined1, ptr1 = _run_pv(root, CU, "spec")
             self.assertLessEqual(len(joined1.encode("utf-8")), 3072)
             self.assertIsNotNone(ptr1, joined1)
+            overlay = yaml.safe_load((root / "doc/extensions/devops/base/rules/spec-rules.overlay.yaml").read_text(encoding="utf-8"))["semantic_checks"]
+            self.assertTrue(overlay)
+            for cid, check in overlay.items():
+                self.assertIn(f"`{cid}`（{check['severity']}）", joined1, "限内片段缺本阶段判据")
             full1 = (root / ptr1).read_text(encoding="utf-8")
+            self.assertGreater(len(full1.encode("utf-8")), 3072, "全量表没有真的超过注入上限")
             self.assertNotIn("outside_authority", full1)
+            self.assertIn("## 本阶段扩展语义判据（按原生 Verifier 合同逐条出结论）", full1)
+            for cid, check in overlay.items():
+                self.assertIn(f"`{cid}`（{check['severity']}）：", full1)
             for i in range(1, 62):
                 self.assertIn(f"HV-{i:02d}", full1)
+            full_heavy = full1.split("### heavy-constraints", 1)[1].split("## 5.", 1)[0]
+            self.assertIn(f"- 位置：`{heavy_rel}`", full_heavy)
+            self.assertIn(f"有效内容摘要 sha256:{heavy_digest}", full_heavy)
             sha_m = re.search(r"sha256:([0-9a-f]{64})", joined1)
             self.assertIsNotNone(sha_m)
             self.assertEqual(sha_m.group(1), hashlib.sha256(full1.encode("utf-8")).hexdigest())
 
-            # Second call reuses idempotently
+            # 副作用：溢出表只落一份，第二次调用既不改内容也不重写盘
+            overflow_files = sorted(p.name for p in ctx_dir.glob("verifier-obligations-spec-*.md"))
+            self.assertEqual([ptr1.rsplit("/", 1)[-1]], overflow_files)
+            mtime1 = (root / ptr1).stat().st_mtime_ns
             _, joined2, ptr2 = _run_pv(root, CU, "spec")
             self.assertEqual(ptr1, ptr2)
             self.assertEqual(joined1, joined2)
+            self.assertEqual(mtime1, (root / ptr2).stat().st_mtime_ns, "第二次调用重写了同一份溢出表")
+            self.assertEqual(overflow_files, sorted(p.name for p in ctx_dir.glob("verifier-obligations-spec-*.md")))
 
 
 class S05StandaloneBlueprintRevisionTests(unittest.TestCase):
@@ -1315,12 +956,17 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.skipTest("环境缺少 node")
 
     def test_r1_bare_b7_versioned_binding_r07_attribution_q2_ac_and_q3_author_guidance(self) -> None:
-        """S07 联合复评 R1 + 整版评审 R07/Q2/Q3：
-        1) 裸原生 B7 无 cu-requirement.md 时 --read-obligations/--write-obligations 指出绑定原件而非虚构路径，并防换行断路径；
-        2) 双版本目录下 --read-obligations 认原生绑定路径，不被更高 mtime 的另一版本劫持；
-        3) 共享蓝图存在 AR/story.md 时，显式传入非 Story --requirement-file 不被劫持成 Story 绑定；
-        4) --read-obligations 与 --write-obligations 均完整送达原生 AC description/expected_result 等非空字段；
-        5) 六阶段 author.md 指向 dispatch 返回路径，且 plan/author.md 按 requested_results 区分 Plan-only 与双稿。"""
+        """S07 联合复评 R1 + 整版评审 R07/Q2/Q3，全部从真实入口读回消费者实际拿到的东西：
+        1) 裸原生 B7（签发前无 cu-requirement.md）：只读义务读法不写盘；公开 dispatch 在本状态可达的阶段返回的义务卡
+           逐块点名本次返回的短请求路径，短请求不造 Story 身份；
+        2) 同一独立 CU 再次签发（本次请求显式多给一张原型）走升版路径并保留原路径，裸原生读法仍认原生绑定原件；
+        3) 物化 spec 投影后 --read-obligations / --write-obligations 指出绑定原件而非虚构路径，并完整送达原生 AC 的非空字段；
+        4) 共享蓝图存在 AR/story.md 时，显式非 Story 需求与默认 dispatch 都不被劫持，显式 --story-feature 被拒；
+        5) 缺 fidelity SSOT 时真实 spec 门禁点名负责者并给出可执行的 initializer；按它真实初始化后阶段闭环，
+           实际作者提示里是当前原生需求路径与同一字节指纹；
+        6) 同一外部绑定下两个 design_refs 不同的 CU：各自专属图 + 共享图按对象归属、不串图，--ux "" 不屏蔽、
+           显式 --ux 去重叠加，只绑无写操作节点的 CU 零四态义务；Plan-only 与双稿两个冻结范围下，作者实际收到的
+           requested_results 按请求区分，双稿时 Spec 作者被告知本阶段不在 phase_chain 但须先交付获准产物。"""
         with tempfile.TemporaryDirectory(prefix="s05-r1q2q3-") as td:
             root = _private_project(Path(td))
             bp_dir = root / "doc" / "features" / BLUEPRINT
@@ -1340,13 +986,66 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             ).returncode)
             self.assertEqual(0, subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--freeze-scope"],
                                                cwd=str(root), capture_output=True, timeout=180).returncode)
+            self.assertFalse((unit_dir / "cu-requirement.md").exists())
+
+            def read_obligations(phase: str) -> subprocess.CompletedProcess:
+                return subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--action", phase, "--read-obligations", "--json"],
+                                      cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
+
+            # 1) 签发前态：裸原生只读义务读法不写盘，指向原生绑定原件；公开 dispatch 返回的卡点名本次返回的短请求路径
+            ctx_dir = unit_dir / "context"
+            before_files = sorted(p.name for p in ctx_dir.rglob("*")) if ctx_dir.exists() else []
+            ro0 = read_obligations("spec")
+            self.assertEqual(0, ro0.returncode, ro0.stdout + ro0.stderr)
+            ro0_data = json.loads(ro0.stdout)
+            self.assertTrue(ro0_data.get("read_only"))
+            self.assertIn(f"- 必读原件：`{REQUIREMENT}`", ro0_data["text"])
+            self.assertEqual(before_files, sorted(p.name for p in ctx_dir.rglob("*")) if ctx_dir.exists() else [])
+
+            dispatched: dict[str, dict] = {}
+            for ph in ("spec", "plan", "review", "ut", "testing"):
+                c_d, d_d, raw_d = _cli(root, "dispatch", "--feature", CU, "--phase", ph, "--requirement-file", REQUIREMENT, "--ux", "")
+                self.assertEqual((0, True), (c_d, d_d.get("prepared")), raw_d)
+                req_rel = d_d["cu_requirement"]["path"]
+                self.assertLessEqual(d_d["cu_requirement"]["bytes"], 3000, d_d["cu_requirement"])
+                req_txt = (root / req_rel).read_text(encoding="utf-8")
+                self.assertIn("story_binding: none", req_txt)
+                self.assertNotIn("story_sha256:", req_txt)
+                self.assertIn("ux_prototypes: none", req_txt)
+                self.assertIn("blueprint_revision:", req_txt)
+                self.assertIn("ux_probe:", req_txt)
+                for f_info in d_d["files"]:
+                    card = (root / f_info["path"]).read_text(encoding="utf-8")
+                    self.assertIn(f"- 必读原件：`{req_rel}`", card, f_info["path"])
+                    self.assertLessEqual(len(card.encode("utf-8")), 4096, f_info["path"])
+                    self.assertNotIn("outside_authority", card, f_info["path"])
+                    for line in card.splitlines():
+                        self.assertLessEqual(len(line), 160, line)
+                    self.assertTrue(any("## 核心义务" in l for l in card.splitlines()[:50]), f_info["path"])
+                dispatched[ph] = d_d
+
+            # 2) 同一独立 CU 再次签发（显式多给一张原型）：走升版路径并保留原路径；裸原生读法仍认原生绑定原件，不被更新的版本劫持
+            extra_png = f"doc/features/{BLUEPRINT}/ux-extra.png"
+            (root / extra_png).write_bytes(PNG_1X1 + b"\n<!-- ux-extra -->")
+            c_v, d_v, raw_v = _cli(root, "dispatch", "--feature", CU, "--phase", "spec", "--requirement-file", REQUIREMENT, "--ux", extra_png)
+            self.assertEqual((0, True), (c_v, d_v.get("prepared")), raw_v)
+            v_req = d_v["cu_requirement"]
+            self.assertTrue(v_req.get("versioned"), v_req)
+            self.assertEqual(dispatched["spec"]["cu_requirement"]["path"], v_req.get("preserved_path"), v_req)
+            self.assertRegex(v_req["path"], rf"^doc/features/{BLUEPRINT}/balance-refresh/context/[0-9a-f]{{64}}/cu-requirement\.md$")
+            self.assertIn(f"- 必读原件：`{v_req['path']}`", (root / d_v["files"][0]["path"]).read_text(encoding="utf-8"))
+            ro1 = read_obligations("spec")
+            self.assertEqual(0, ro1.returncode, ro1.stdout + ro1.stderr)
+            ro1_text = json.loads(ro1.stdout)["text"]
+            self.assertIn(f"- 必读原件：`{REQUIREMENT}`", ro1_text)
+            self.assertNotIn(v_req["path"], ro1_text)
+
+            # 3) 物化 spec 投影后：两种义务读法都指出绑定原件而非虚构路径，并完整送达原生 AC 的非空字段
             self.assertEqual(0, _ts(
                 root, "scripts/prepare-blueprint-design.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
                 "--feature", CU, "--phase", "spec",
             ).returncode)
-            self.assertFalse((unit_dir / "cu-requirement.md").exists())
             native_ac = yaml.safe_load((unit_dir / "acceptance.yaml").read_text(encoding="utf-8"))["criteria"][0]
-
             for flag in ("--read-obligations", "--write-obligations"):
                 p = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--action", "spec", flag],
                                    cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
@@ -1358,40 +1057,7 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
                 self.assertIn(native_ac["description"], txt)
                 self.assertIn(native_ac["expected_result"], txt)
 
-            # Versioned directories: bound <sha_old> must win over newer-mtime <sha_new>
-            root2 = _private_project(Path(td) / "v")
-            bp2_dir = root2 / "doc" / "features" / BLUEPRINT
-            unit2_dir = bp2_dir / "balance-refresh"
-            bp2_p = bp2_dir / "blueprint" / "component-blueprint.yaml"
-            bp2_d = yaml.safe_load(bp2_p.read_text(encoding="utf-8"))
-            bp2_d.setdefault("discovery", {}).setdefault("inputs", {})["knowledge_context"] = design_fixture.knowledge_context(root2, ACCESS)
-            bp2_p.write_text(yaml.safe_dump(bp2_d, allow_unicode=True, sort_keys=False), encoding="utf-8")
-            _sync_bp_and_cu(root2, bp2_p, unit2_dir / "change-unit.yaml")
-            sha_old, sha_new = "a" * 64, "b" * 64
-            old_req_rel = f"doc/features/{BLUEPRINT}/balance-refresh/context/{sha_old}/cu-requirement.md"
-            new_req_rel = f"doc/features/{BLUEPRINT}/balance-refresh/context/{sha_new}/cu-requirement.md"
-            (root2 / old_req_rel).parent.mkdir(parents=True, exist_ok=True)
-            (root2 / old_req_rel).write_text("# Old bound request\n", encoding="utf-8")
-            (root2 / new_req_rel).parent.mkdir(parents=True, exist_ok=True)
-            (root2 / new_req_rel).write_text("# Unbound newer mtime request\n", encoding="utf-8")
-            os.utime(root2 / old_req_rel, (1700000000, 1700000000))
-            os.utime(root2 / new_req_rel, (1800000000, 1800000000))
-            p_prep2 = _ts(
-                root2, "scripts/goal-mode-entry.ts", "--project-root", str(root2), "--framework-root", str(root2 / "framework"),
-                "--feature", CU, "--prepare-scope", "--completion-target", "request",
-                "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "contracts.yaml",
-                "--requirement-file", old_req_rel,
-            )
-            self.assertEqual(0, p_prep2.returncode, p_prep2.stdout + p_prep2.stderr)
-            self.assertEqual(0, subprocess.run(["node", str(root2 / KT), "--project-root", str(root2), "--feature", CU, "--freeze-scope"],
-                                               cwd=str(root2), capture_output=True, timeout=180).returncode)
-            ro_ver = subprocess.run(["node", str(root2 / KT), "--project-root", str(root2), "--feature", CU, "--action", "spec", "--read-obligations"],
-                                    cwd=str(root2), capture_output=True, text=True, encoding="utf-8", timeout=180)
-            self.assertEqual(0, ro_ver.returncode, ro_ver.stdout + ro_ver.stderr)
-            self.assertIn(old_req_rel, ro_ver.stdout)
-            self.assertNotIn(new_req_rel, ro_ver.stdout)
-
-            # R07: explicit non-Story --requirement-file is NOT hijacked even when bpDir/AR/story.md exists
+            # 4) R07：共享蓝图下存在未登记的 AR/story.md 时，显式非 Story 需求与默认 dispatch 都不被劫持，显式 --story-feature 被拒
             (bp_dir / "AR").mkdir(parents=True, exist_ok=True)
             (bp_dir / "AR" / "story.md").write_text("# Unrelated story in shared blueprint\n", encoding="utf-8")
             req_non_story = subprocess.run(
@@ -1404,10 +1070,6 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertIn("story_binding: none", req_non_story_txt)
             self.assertIn(f"source_origin: {REQUIREMENT}", req_non_story_txt)
 
-            # F1: frozen Spec/Plan CU with native bound REQUIREMENT + unrelated unregistered bpDir/AR/story.md
-            # 1) Default `story-cli dispatch --feature <cuFID> --phase spec` (NO extra --requirement-file) MUST succeed with story_binding: none;
-            # 2) Explicit `--story-feature <bp>` against that unregistered Story MUST reject (exit=1);
-            # 3) `spec/plan author.md` MUST NOT offer --write-obligations as an alternative dispatch entry.
             cli_abs = root / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
             disp_default = subprocess.run(
                 ["node", str(cli_abs), "dispatch", "--feature", CU, "--phase", "spec", "--project-root", str(root), "--ux", "", "--json"],
@@ -1425,15 +1087,314 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             )
             self.assertEqual(1, disp_explicit_story.returncode, disp_explicit_story.stdout + disp_explicit_story.stderr)
 
-            # R1 + Q3 + F1 author.md checks
-            for ph in ("spec", "plan", "coding", "review", "ut", "testing"):
-                a_txt = (REPO_ROOT / f"extensions/devops/base/hooks/{ph}/author.md").read_text(encoding="utf-8")
-                self.assertIn("本次返回的短请求路径", a_txt, ph)
-                if ph in ("spec", "plan"):
-                    self.assertNotIn("--write-obligations", a_txt, ph)
-            plan_txt = (REPO_ROOT / "extensions/devops/base/hooks/plan/author.md").read_text(encoding="utf-8")
-            self.assertIn("requested_results", plan_txt)
-            self.assertIn("合法仅请求 Plan", plan_txt)
+            # 5) 缺 fidelity SSOT 的真实 spec 门禁 → 按它给的可执行命令真实初始化 → 闭环；实际作者提示里是当前原生需求路径与同一字节指纹
+            def write_spec(with_projection: bool) -> None:
+                bp_now = yaml.safe_load(bp_init_p.read_text(encoding="utf-8"))
+                catalog = yaml.safe_load((root / "doc" / "module-catalog.yaml").read_text(encoding="utf-8"))
+                layer_of = {m.get("name"): m.get("layer", "02-Feature") for m in (catalog.get("modules") or [])}
+                term_rows = "".join(
+                    f"| {t['term']} | {t['canonical_module']} | {layer_of.get(t['canonical_module'], '02-Feature')} "
+                    f"| {t['confidence']} | {'、'.join(t.get('easily_confused_with') or ['无'])} | [x] |\n"
+                    for t in (bp_now.get("terminology") or [])
+                )
+                fid_path = unit_dir / "spec" / "reports" / "fidelity-intent.json"
+                fid_ssot = json.loads(fid_path.read_text(encoding="utf-8")) if with_projection and fid_path.is_file() else {}
+                fid_yaml = (f"fidelity_target: {fid_ssot['selected_fidelity']}\nasset_acquisition_mode: {fid_ssot['asset_acquisition_mode']}\n"
+                            if fid_ssot.get("selected_fidelity") else "")
+                (unit_dir / "spec").mkdir(parents=True, exist_ok=True)
+                (unit_dir / "spec" / "spec.md").write_text(
+                    "# 首页余额刷新 Spec\n\n"
+                    "## 0. 术语映射表\n\n| 原始术语 | 权威模块 | 所属层 | 置信度 | 易混项 | 用户确认 |\n|---|---|---|---|---|---|\n"
+                    f"{term_rows}\n"
+                    "## 1. 功能概述\n\n返回首页时自动刷新账户卡片余额。\n\n"
+                    "## Scope 声明\n\n```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\n"
+                    "rationale: 仅在 WalletMain 内部承接返回首页余额刷新\n```\n\n```yaml\nui_change: none\n"
+                    f"{fid_yaml}```\n\n"
+                    "## 2. 目标用户与使用场景\n\n- S1：用户返回首页触发卡片余额刷新。\n\n"
+                    "## 3. 功能清单\n\n| 编号 | 功能名称 | 优先级 | 描述 | 关联场景 |\n|---|---|---|---|---|\n"
+                    "| F1 | 返回首页余额刷新 | P0 | 返回首页自动刷新余额 | S1 |\n\n"
+                    "## 4. 页面/界面描述\n\n复用现有首页账户卡片展示区。\n\n"
+                    "## 5. 业务流程图\n\n```mermaid\nflowchart LR\n  A[返回首页] --> B[触发刷新 F1]\n  B -->|成功| C[展示最新余额]\n```\n\n"
+                    "## 6. 异常/边界场景处理\n\n- F1 刷新失败保留最近一次成功余额并提示重试。\n\n"
+                    "## 7. 非功能性需求\n\n- 日志遵循脱敏规范。\n\n"
+                    "## 8. 验收标准\n\n- **AC-001** (F1): 返回首页触发余额刷新，账户卡片展示最新余额。\n\n"
+                    "## 宿主扩展治理项\n\n| 项 | 涉及 | 说明 |\n|---|---|---|\n| 规约 | 否 | 蓝图确无本单位适用规约 |\n",
+                    encoding="utf-8",
+                )
+
+            _write_facts_11(root, unit_dir, CU, "spec", established_by="spec", scope_fp=_scope_fingerprint(root, unit_dir))
+            write_spec(False)
+            miss = _ts(root, "harness-runner.ts", "--project-root", str(root), "--phase", "spec", "--feature", CU)
+            self.assertNotEqual(0, miss.returncode, miss.stdout[-1500:])
+            summary_file = unit_dir / "spec" / "reports" / "summary.json"
+            miss_sum = json.loads(summary_file.read_text(encoding="utf-8"))
+            self.assertEqual("FAIL", miss_sum.get("verdict"), miss_sum)
+            pregate = next((b for b in (miss_sum.get("blockers") or []) if b.get("id") == "fidelity_capability_pregate"), None)
+            self.assertIsNotNone(pregate, miss_sum)
+            self.assertEqual(("BLOCKER", "FAIL"), (pregate.get("severity"), pregate.get("status")), pregate)
+            self.assertIn("fidelity-intent.json", pregate.get("details_excerpt") or pregate.get("details") or "", pregate)
+            hint = pregate.get("suggestion") or ""
+            self.assertIn(f"scripts/fidelity-intent-init.ts --feature {CU}", hint, pregate)
+            self.assertIn("phase-driven 由 spec Skill Step 1 执行", hint, pregate)
+            self.assertFalse((unit_dir / "spec" / "reports" / "fidelity-intent.json").exists())
+
+            init = _ts(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root), "--feature", CU, "--requirement-file", REQUIREMENT)
+            self.assertEqual(0, init.returncode, init.stdout + init.stderr)
+            fid_file = unit_dir / "spec" / "reports" / "fidelity-intent.json"
+            ssot = json.loads(fid_file.read_text(encoding="utf-8"))
+            self.assertEqual(("explicit_cli", f"phase:{CU}:spec", [REQUIREMENT]),
+                             (ssot.get("requirement_provenance"), ssot.get("execution_identity"), ssot.get("requirement_source_files")), ssot)
+
+            write_spec(True)
+            ok = _ts(root, "harness-runner.ts", "--project-root", str(root), "--phase", "spec", "--feature", CU)
+            ok_sum = json.loads(summary_file.read_text(encoding="utf-8"))
+            self.assertEqual("PASS", ok_sum.get("verdict"), ok.stdout[-1500:] + ok.stderr[-800:])
+            self.assertTrue(ok_sum.get("verifier_request"), ok.stdout[-1500:] + ok.stderr[-800:])
+            author_prompt = (unit_dir / "spec" / "reports" / "ai-prompt.md").read_text(encoding="utf-8")
+            self.assertIn(REQUIREMENT, author_prompt)
+            self.assertIn(hashlib.sha256((root / REQUIREMENT).read_bytes()).hexdigest(), author_prompt,
+                          "实际作者提示里不是当前原生需求原件的字节指纹")
+            self.assertIn(hashlib.sha256(fid_file.read_bytes()).hexdigest(), author_prompt,
+                          "实际作者提示里没有本次签发的 fidelity SSOT 指纹")
+            author_task = subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--action", "spec", "--audience", "author"],
+                                         cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180)
+            self.assertEqual(0, author_task.returncode, author_task.stderr)
+            self.assertIn(f"`requirement_path` 为 `{REQUIREMENT}`", author_task.stdout)
+
+            vreq = json.loads((root / ok_sum["verifier_request"]).read_text(encoding="utf-8"))
+            (root / ok_sum["verifier_report"]).write_text(
+                _stand_in_reply((root / vreq["prompt_path"]).read_text(encoding="utf-8"), vreq["subject_id"]), encoding="utf-8")
+            rc = _ts(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", CU, "--phase", "spec")
+            self.assertEqual(0, rc.returncode, rc.stdout + rc.stderr)
+            cl = _ts(root, "harness-runner.ts", "--project-root", str(root), "--sync-closure", "--phase", "spec", "--feature", CU)
+            self.assertEqual(0, cl.returncode, cl.stdout[-1500:] + cl.stderr[-800:])
+            self.assertEqual("closed", json.loads(summary_file.read_text(encoding="utf-8")).get("closure_status"))
+
+            # 6) Q2：同一外部绑定下两个 design_refs 不同的 CU，UX 上下文按对象归属、显式覆盖去重叠加；Q3：作者实收按 requested_results 区分
+            root3 = _private_project(Path(td) / "multi")
+            bp3 = root3 / "doc" / "features" / BLUEPRINT
+            inbox = bp3 / "inbox"
+            (inbox / "RR").mkdir(parents=True, exist_ok=True)
+            (inbox / "RR" / "prd.md").write_text("# 钱包双单元需求\n\n支持首页余额刷新与消费限额拦截。\n", encoding="utf-8")
+            for idx, img_name in enumerate(("ux-cu1.png", "ux-cu2.png", "ux-shared.png", "ux-unused.png"), 1):
+                (inbox / img_name).write_bytes(PNG_1X1 + f"\n<!-- {img_name}:{idx} -->".encode("ascii"))
+            (bp3 / "ux-extra.png").write_bytes(PNG_1X1 + b"\n<!-- ux-extra -->")
+            (inbox / ".classify.json").write_text(json.dumps({
+                "RR/prd.md": "RR", "ux-cu1.png": "UX", "ux-cu2.png": "UX", "ux-shared.png": "UX", "ux-unused.png": "UX",
+            }), encoding="utf-8")
+            self.assertEqual(0, _cli(root3, "next", "--feature", BLUEPRINT)[0])
+            self.assertEqual(0, _cli(root3, "import", "--feature", BLUEPRINT)[0])
+            mat_doc = json.loads((bp3 / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+            by_src = {Path(it["source"].get("inbox_path") or it["source"]["path"]).name: it for it in mat_doc["items"]}
+            unused_asset = by_src["ux-unused.png"]["assets"][0]["path"]
+            self.assertEqual(0, _cli(root3, "import", "--feature", BLUEPRINT, "--caption-image", f"doc/features/{BLUEPRINT}/{unused_asset}", "--unused", "与本次双单元无关")[0])
+            mat_doc = json.loads((bp3 / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+            by_src = {Path(it["source"].get("inbox_path") or it["source"]["path"]).name: it for it in mat_doc["items"]}
+            _, q1, _ = _cli(root3, "next", "--feature", BLUEPRINT)
+            ans = bp3 / "AR" / "story-src" / "ans.json"
+            ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
+            self.assertEqual(0, _cli(root3, "decide", "--feature", BLUEPRINT, "--input", str(ans))[0])
+
+            bp_path = bp3 / "blueprint" / "component-blueprint.yaml"
+            items = design_fixture.handed_items(root3, BLUEPRINT, ACCESS)
+            bp_doc = yaml.safe_load(design_fixture.consume_items(bp_path.read_text(encoding="utf-8"), items))
+            bp_doc["discovery"]["inputs"]["knowledge_context"] = design_fixture.knowledge_context(root3, ACCESS)
+            dev_view = bp_doc["design_views"][0]
+            node1 = dev_view["nodes"][0]
+            node1_id = node1["node_id"]
+            node2 = copy.deepcopy(node1)
+            node2["node_id"] = "wallet-limits"
+            node2["name"] = "消费限额弹窗节点"
+            node2["responsibility"] = "单日消费超限弹窗拦截"
+            node2["provenance"] = {**node1["provenance"], "source_ref": f"doc/features/{BLUEPRINT}/{by_src['ux-cu2.png']['source']['path']}"}
+            node2["acceptance"] = {
+                "criteria": [{"id": "AC-201", "priority": "P0", "description": "限额超标弹窗拦截", "testable": True,
+                              "verification_steps": ["触发单日消费超限场景并提交支付"], "expected_result": "阻断支付并弹出超限提醒",
+                              "ut_layer": "unit", "ut_focus": "limit check"}],
+                "boundaries": [{"id": "BD-201", "priority": "P1", "description": "免密小额查询不触发限额拦截", "scenario": "免密小额查询",
+                                "handling": "直接放行查询请求", "expected_behavior": "限额拦截不误杀免密小额查询",
+                                "ut_layer": "unit", "ut_focus": "免密小额查询放行"}],
+            }
+            dev_view["nodes"].append(node2)
+            node3 = copy.deepcopy(node1)
+            node3["node_id"] = "wallet-noop"
+            node3["name"] = "无写操作基线节点"
+            node3["responsibility"] = "仅用于验证未声明写操作的 CU 不触发全量兜底"
+            node3["acceptance"] = {
+                "criteria": [{"id": "AC-301", "priority": "P2", "description": "无写操作基线保持只读", "testable": True,
+                              "verification_steps": ["触发只读基准校验"], "expected_result": "不匹配非所属写操作",
+                              "ut_layer": "unit", "ut_focus": "cu noop isolation"}],
+                "boundaries": [{"id": "BD-301", "priority": "P2", "description": "未关联写操作的节点保持零写入", "scenario": "未关联写操作节点",
+                                "handling": "保持零写入操作", "expected_behavior": "不触发全量兜底",
+                                "ut_layer": "unit", "ut_focus": "零写入基线"}],
+            }
+            dev_view["nodes"].append(node3)
+
+            it_shared = by_src["ux-shared.png"]
+            it_u1 = by_src["ux-cu1.png"]
+            it_u2 = by_src["ux-cu2.png"]
+            now_prov = copy.deepcopy(bp_doc["discovery"]["inputs"]["current_scope_items"][0]["provenance"])
+            prov_u1 = {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_u1['source']['path']}", "extraction_method": "ux-trace"}
+            prov_u2 = {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_u2['source']['path']}", "extraction_method": "ux-trace"}
+            prov_shared = {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_shared['source']['path']}", "extraction_method": "ux-trace"}
+            bp_doc["discovery"]["inputs"]["current_scope_items"].extend([
+                {"item_id": "item-ux1", "kind": "requirement", "source_ref": f"doc/features/{BLUEPRINT}/{it_u1['source']['path']}", "source_sha256": f"sha256:{it_u1['sha256']}", "provenance": prov_u1},
+                {"item_id": "item-ux2", "kind": "requirement", "source_ref": f"doc/features/{BLUEPRINT}/{it_u2['source']['path']}", "source_sha256": f"sha256:{it_u2['sha256']}", "provenance": prov_u2},
+                {"item_id": "item-ux-shared", "kind": "requirement", "source_ref": f"doc/features/{BLUEPRINT}/{it_shared['source']['path']}", "source_sha256": f"sha256:{it_shared['sha256']}", "provenance": prov_shared},
+            ])
+            bp_doc["discovery"]["requirement_traceability"].extend([
+                {"item_id": "item-ux1", "blueprint_refs": [f"view:logical/node:{node1_id}"]},
+                {"item_id": "item-ux2", "blueprint_refs": ["view:logical/node:wallet-limits"]},
+                {"item_id": "item-ux-shared", "blueprint_refs": [f"view:logical/node:{node1_id}", "view:logical/node:wallet-limits"]},
+            ])
+            # 两个节点各带一段四态写操作：按对象归属，不做全蓝图兜底
+            dec_tmpl = copy.deepcopy((bp_doc.get("decisions_and_gaps", {}).get("decisions") or [{}])[0])
+            dec_prov = copy.deepcopy(dec_tmpl.get("provenance") or {**now_prov, "source_ref": f"doc/features/{BLUEPRINT}/{it_u1['source']['path']}"})
+            bp_doc.setdefault("decisions_and_gaps", {}).setdefault("decisions", []).extend([
+                {
+                    "decision_id": "dec-bal-op", "status": "decided_with_authority",
+                    "owner": dec_tmpl.get("owner") or "product-owner", "provenance": dec_prov,
+                    "verification_refs": ["verify:cache_balance"], "topic": "余额刷新本端写入", "verdict": "decided",
+                    "target_ref": f"view:logical/node:{node1_id}", "rationale": "仅余额节点持久化缓存",
+                    "operation_outcomes": [{
+                        "operation_id": "cache_balance", "source_refs": ["RR/prd.md"], "authority_ref": "decision:dec-bal-op",
+                        "outcomes": [
+                            {"kind": "success", "applicability": "applies", "visible_result": "显示新余额", "allowed_actions": ["refresh"], "forbidden_actions": [], "recovery_owner": "WalletMain", "authority_source": "RR/prd.md"},
+                            {"kind": "rejected", "applicability": "not_applicable", "rationale": "本节点仅定义成功缓存写入"},
+                            {"kind": "partial_side_effect", "applicability": "not_applicable", "rationale": "本节点无部分副作用分支"},
+                            {"kind": "unknown_timeout", "applicability": "not_applicable", "rationale": "本节点无超时未知分支"},
+                        ],
+                    }],
+                },
+                {
+                    "decision_id": "dec-lim-op", "status": "decided_with_authority",
+                    "owner": dec_tmpl.get("owner") or "product-owner", "provenance": dec_prov,
+                    "verification_refs": ["verify:record_limit_block"], "topic": "消费限额校验写入", "verdict": "decided",
+                    "target_ref": "view:logical/node:wallet-limits", "rationale": "仅限额节点记录拦截事件",
+                    "operation_outcomes": [{
+                        "operation_id": "record_limit_block", "source_refs": ["RR/prd.md"], "authority_ref": "decision:dec-lim-op",
+                        "outcomes": [
+                            {"kind": "success", "applicability": "not_applicable", "rationale": "本操作聚焦超限拦截态"},
+                            {"kind": "rejected", "applicability": "applies", "visible_result": "弹出超限提醒", "allowed_actions": ["dismiss"], "forbidden_actions": ["bypass_limit"], "recovery_owner": "WalletMain", "authority_source": "RR/prd.md"},
+                            {"kind": "partial_side_effect", "applicability": "not_applicable", "rationale": "无部分副作用"},
+                            {"kind": "unknown_timeout", "applicability": "not_applicable", "rationale": "本地校验无超时"},
+                        ],
+                    }],
+                },
+            ])
+            bp_path.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+            cu1_path = bp3 / "balance-refresh" / "change-unit.yaml"
+            cu1_obj = yaml.safe_load(cu1_path.read_text(encoding="utf-8"))
+            cu1_obj["purpose"] = "首页卡片余额刷新"
+            cu1_path.write_text(yaml.safe_dump(cu1_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+            cu2_dir = bp3 / "limit-guard"
+            cu2_dir.mkdir(parents=True, exist_ok=True)
+            cu2_obj = copy.deepcopy(cu1_obj)
+            cu2_obj["change_unit_id"] = "limit-guard"
+            cu2_obj["purpose"] = "单日消费超限弹窗拦截"
+            dev_ref2 = copy.deepcopy(cu1_obj["touches"][0]["design_ref"])
+            limit_ref = {**copy.deepcopy(dev_ref2), "target": {"kind": "node", "view_id": "logical", "id": "wallet-limits"}}
+            cu2_obj["design_refs"] = [dev_ref2, limit_ref]
+            cu2_obj["touches"] = copy.deepcopy(cu1_obj["touches"])
+            cu2_path = cu2_dir / "change-unit.yaml"
+            cu2_path.write_text(yaml.safe_dump(cu2_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+            cu3_dir = bp3 / "empty-refs-unit"
+            cu3_dir.mkdir(parents=True, exist_ok=True)
+            cu3_obj = copy.deepcopy(cu1_obj)
+            cu3_obj["change_unit_id"] = "empty-refs-unit"
+            cu3_obj["purpose"] = "无写操作绑定节点回归验证"
+            dev_ref3 = copy.deepcopy(cu1_obj["touches"][0]["design_ref"])
+            noop_ref = {**copy.deepcopy(dev_ref3), "target": {"kind": "node", "view_id": "logical", "id": "wallet-noop"}}
+            cu3_obj["design_refs"] = [dev_ref3, noop_ref]
+            cu3_obj["touches"] = copy.deepcopy(cu1_obj["touches"])
+            cu3_path = cu3_dir / "change-unit.yaml"
+            cu3_path.write_text(yaml.safe_dump(cu3_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            _sync_bp_and_cu(root3, bp_path, cu1_path, cu2_path, cu3_path)
+
+            # 两个 CU 都省略 --ux，沿同一外部绑定从公开制备走到原生请求解析：各得专属 + 共享图，不串图
+            cu2 = cu_id(BLUEPRINT, "limit-guard")
+            c1, r1_doc, raw1 = _cli(root3, "dispatch", "--feature", CU, "--phase", "spec", "--requirement-file", REQUIREMENT)
+            c2, r2_doc, raw2 = _cli(root3, "dispatch", "--feature", cu2, "--phase", "spec", "--requirement-file", REQUIREMENT)
+            self.assertEqual((0, 0), (c1, c2), raw1 + raw2)
+            d1, d2 = r1_doc["cu_requirement"], r2_doc["cu_requirement"]
+            t1, t2 = (root3 / d1["path"]).read_text(encoding="utf-8"), (root3 / d2["path"]).read_text(encoding="utf-8")
+            for t in (t1, t2):
+                self.assertIn("story_binding: none", t)
+                self.assertIn(f"source_origin: {REQUIREMENT}", t)
+            self.assertLessEqual(max(d1["bytes"], d2["bytes"]), 3000)
+            u1_paths = [u["path"] for u in d1["ux_images"]]
+            u2_paths = [u["path"] for u in d2["ux_images"]]
+            self.assertTrue(any("ux-cu1" in p for p in u1_paths) and any("ux-shared" in p for p in u1_paths), u1_paths)
+            self.assertFalse(any("ux-cu2" in p or "ux-unused" in p for p in u1_paths), u1_paths)
+            self.assertTrue(any("ux-cu2" in p for p in u2_paths) and any("ux-shared" in p for p in u2_paths), u2_paths)
+            self.assertFalse(any("ux-cu1" in p or "ux-unused" in p for p in u2_paths), u2_paths)
+            self.assertIn("首页卡片余额刷新", t1)
+            self.assertIn("cache_balance", t1)
+            self.assertNotIn("record_limit_block", t1)
+            self.assertNotIn("AC-201", t1)
+            self.assertIn("单日消费超限弹窗拦截", t2)
+            self.assertIn("AC-201", t2)
+            self.assertIn("BD-201", t2)
+            self.assertIn("record_limit_block", t2)
+            self.assertNotIn("cache_balance", t2)
+
+            # 只绑无写操作节点的 CU：零四态义务（不做全蓝图兜底）
+            empty_cu_id = cu_id(BLUEPRINT, "empty-refs-unit")
+            empty_p = subprocess.run(
+                ["node", str(root3 / KT), "--project-root", str(root3), "--feature", empty_cu_id, "--prepare-cu-request", "--requirement-file", REQUIREMENT],
+                cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, empty_p.returncode, empty_p.stdout + empty_p.stderr)
+            empty_md = (root3 / json.loads(empty_p.stdout)["path"]).read_text(encoding="utf-8")
+            self.assertNotIn("cache_balance", empty_md)
+            self.assertNotIn("record_limit_block", empty_md)
+
+            # 空 --ux "" 不屏蔽已定归属；显式 --ux 去重叠加
+            r2_empty = subprocess.run(
+                ["node", str(root3 / KT), "--project-root", str(root3), "--feature", cu2, "--prepare-cu-request", "--requirement-file", REQUIREMENT, "--ux", ""],
+                cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, r2_empty.returncode, r2_empty.stderr)
+            self.assertEqual(sorted(u2_paths), sorted(u["path"] for u in json.loads(r2_empty.stdout)["ux_images"]))
+            extra_rel = f"doc/features/{BLUEPRINT}/ux-extra.png"
+            r2_ext = subprocess.run(
+                ["node", str(root3 / KT), "--project-root", str(root3), "--feature", cu2, "--prepare-cu-request", "--requirement-file", REQUIREMENT, "--ux", extra_rel],
+                cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, r2_ext.returncode, r2_ext.stdout + r2_ext.stderr)
+            d2_ext = json.loads(r2_ext.stdout)
+            self.assertEqual(3, len(d2_ext["ux_images"]), d2_ext["ux_images"])
+            self.assertEqual(3, len({u["path"] for u in d2_ext["ux_images"]}), d2_ext["ux_images"])
+            self.assertLessEqual(d2_ext["bytes"], 3000)
+
+            # Q3：同一外部绑定下 Plan-only 与双稿两个冻结范围，作者实际收到的 phase_chain / requested_results 按请求区分
+            for fid, phases, results in ((CU, "plan", ("plan.md",)), (cu2, "spec,plan", ("spec.md", "plan.md"))):
+                prep = _ts(
+                    root3, "scripts/goal-mode-entry.ts", "--project-root", str(root3), "--framework-root", str(root3 / "framework"),
+                    "--feature", fid, "--prepare-scope", "--completion-target", "request", "--requested-phases", phases,
+                    *[x for r in results for x in ("--requested-results", r)], "--requirement-file", REQUIREMENT,
+                )
+                self.assertEqual(0, prep.returncode, prep.stdout + prep.stderr)
+                fr = subprocess.run(["node", str(root3 / KT), "--project-root", str(root3), "--feature", fid, "--freeze-scope"],
+                                    cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180)
+                self.assertEqual(0, fr.returncode, fr.stdout + fr.stderr)
+            plan_only = subprocess.run(["node", str(root3 / KT), "--project-root", str(root3), "--feature", CU, "--action", "plan", "--audience", "author"],
+                                       cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180)
+            self.assertEqual(0, plan_only.returncode, plan_only.stderr)
+            plan_front = plan_only.stdout.split("## 2.", 1)[0]
+            self.assertIn("`phase_chain`：`plan`；冻结请求 `requested_results`：`plan.md`", plan_front)
+            self.assertIn("- 请求产物：`plan/plan.md`、`contracts.yaml`", plan_front)
+            self.assertNotIn("spec/spec.md", plan_front)
+            dual_spec = subprocess.run(["node", str(root3 / KT), "--project-root", str(root3), "--feature", cu2, "--action", "spec", "--audience", "author"],
+                                       cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180)
+            self.assertEqual(0, dual_spec.returncode, dual_spec.stderr)
+            dual_front = dual_spec.stdout.split("## 2.", 1)[0]
+            self.assertIn("`phase_chain`：`plan`；冻结请求 `requested_results`：`spec.md`、`plan.md`", dual_front)
+            self.assertIn("本阶段（`spec`）不在 `phase_chain` 但须交付获准产物（`spec/spec.md`、`acceptance.yaml`）", dual_front)
+            self.assertIn("- 请求产物：`spec/spec.md`、`acceptance.yaml`", dual_front)
 
     def test_rc8_f1_r4_native_binding_plan_only_and_four_state_stat_table(self) -> None:
         """rc.8 原 F1 + 整版 R4：

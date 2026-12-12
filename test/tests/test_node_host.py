@@ -52,171 +52,228 @@ class TheHostRunsAScriptLikeTheCommandLine(unittest.TestCase):
         return host
 
     def test_exit_stops_where_called_and_inline_module_keeps_args(self) -> None:
-        """`process.exit(n)` 当场结束且不执行后续回调，内联 ESM 原样传递参数。"""
+        """`process.exit(n)` 当场结束：它后面的动作不再发生；内联 ESM 原样传递参数；
+        真实异步失败与找不到入口不被报绿——退出码与 stderr 里的错误同真实 Node 一致。"""
+        log = self.root / "exit.log"
         script = write(self.root, "exit.mjs", """
+            import * as fs from 'node:fs';
             process.stdout.write('前\\n');
-            Promise.resolve().then(() => { process.exit(3); process.stdout.write('后\\n'); });
+            fs.appendFileSync(process.argv[2], '前\\n');
+            Promise.resolve()
+              .then(() => { process.exit(3); process.stdout.write('后\\n'); fs.appendFileSync(process.argv[2], '后\\n'); })
+              .then(() => { fs.appendFileSync(process.argv[2], '后二\\n'); });
             """)
-        got = self.same(["node", str(script)])
-        self.assertEqual((3, "前\n"), (got.returncode, got.stdout))
+        got = self.same(["node", str(script), str(log)])
+        self.assertEqual((3, "前\n", ""), (got.returncode, got.stdout, got.stderr))
+        self.assertEqual(["前", "前"], log.read_text(encoding="utf-8").splitlines(), "退出之后的动作还是发生了")
         source = "console.log(JSON.stringify(process.argv.slice(1)));"
         self.assertEqual('["x","y"]\n', self.same(["node", "--input-type=module", "-e", source, "--", "x", "y"]).stdout)
         self.assertEqual('["x"]\n', self.same(["node", "--input-type=module", "-e", source, "x"]).stdout)
 
-    def test_exit_code_without_exit_and_a_thrown_error(self) -> None:
         code = write(self.root, "code.mjs", "process.exitCode = 4; console.log('设了退出码');\n")
-        self.assertEqual(4, self.same(["node", str(code)]).returncode)
+        coded = self.same(["node", str(code)])
+        self.assertEqual((4, "设了退出码\n"), (coded.returncode, coded.stdout))
         boom = write(self.root, "boom.mjs", "setTimeout(() => { throw new Error('异步里炸了'); }, 1);\n")
-        host, real = self.both(["node", str(boom)])
-        self.assertEqual((1, 1), (real.returncode, host.returncode))
-        self.assertIn("异步里炸了", host.stderr)
+        async_host, async_real = self.both(["node", str(boom)])
+        self.assertEqual((1, 1), (async_real.returncode, async_host.returncode))
+        self.assertEqual("", async_host.stdout)
+        self.assertIn("异步里炸了", async_host.stderr)
+        self.assertIn("异步里炸了", async_real.stderr)
         named = write(self.root, "named.mjs", """
             class KnowledgeError extends Error {}
             throw new KnowledgeError('不合协议', { cause: new Error('底层') });
             """)
-        host, real = self.both(["node", str(named)])
+        named_host, named_real = self.both(["node", str(named)])
         for line in ("KnowledgeError: 不合协议", "[cause]: Error: 底层"):
-            self.assertIn(line, real.stderr)
-            self.assertIn(line, host.stderr, "未捕获异常的写法与命令行不同")
+            self.assertIn(line, named_real.stderr)
+            self.assertIn(line, named_host.stderr, "未捕获异常的写法与命令行不同")
         missing_host, missing_real = self.both(["node", str(self.root / "没有这个.mjs")])
         self.assertNotEqual(0, missing_host.returncode)
         self.assertEqual(missing_real.returncode, missing_host.returncode)
         self.assertIn("没有这个.mjs", missing_host.stderr)
+        # 显式退出与抛错是两种结果：退出码不同、stderr 不同，都不被当成成功
+        self.assertNotEqual(got.returncode, async_host.returncode)
+        self.assertNotEqual(got.stderr, async_host.stderr)
+        self.assertNotEqual(0, named_host.returncode)
 
-    def test_argv_cwd_and_env_belong_to_the_request(self) -> None:
-        script = write(self.root, "who.mjs", """
+    def test_module_state_starts_over_for_every_request(self) -> None:
+        """同一个宿主进程连着做几条请求：被导入的扩展模块里的模块级状态每条从零开始；argv、cwd、env 只归这一条请求，
+        下一条不带就不留；请求做完之后、宿主重启之后，用例切进去的临时目录都删得掉。"""
+        write(self.root, "state.mjs", "export const seen = [];\n")
+        script = write(self.root, "use.mjs", """
+            import * as fs from 'node:fs';
             import * as path from 'node:path';
-            console.log(JSON.stringify([process.argv.slice(2), path.basename(process.cwd()), process.env.STORY_HOST_PROBE ?? null]));
+            import { seen } from './state.mjs';
+            seen.push(process.argv[2] ?? '无');
+            fs.appendFileSync(new URL('./ran.log', import.meta.url), process.pid + '\\n');
+            console.log(JSON.stringify([seen.length, process.argv.slice(2), path.basename(process.cwd()),
+                                        process.env.STORY_HOST_PROBE ?? null]));
             """)
+        ran = self.root / "ran.log"
         here = self.root / "here"
         here.mkdir()
         env = {**os.environ, "STORY_HOST_PROBE": "甲"}
-        self.assertEqual('[["a","b c"],"here","甲"]\n', self.same(["node", str(script), "a", "b c"], cwd=here, env=env).stdout)
-        # 下一条请求不带那个变量、不给 cwd：上一条的设置不留下
-        self.assertNotIn("甲", self.same(["node", str(script)]).stdout)
 
-    def test_module_state_starts_over_for_every_request(self) -> None:
-        """被导入的扩展模块里的模块级缓存每条请求从零开始，与每条命令一个进程时一样。"""
-        write(self.root, "state.mjs", "export const seen = []; \n")
-        script = write(self.root, "use.mjs", """
-            import { seen } from './state.mjs';
-            seen.push(1);
-            console.log(seen.length);
-            """)
-        for _ in range(3):
-            self.assertEqual("1\n", self.same(["node", str(script)]).stdout)
+        def pids() -> list[int]:
+            """`same` 跑过的每条命令所在的进程：偶数位是宿主，奇数位是真实进程。"""
+            return [int(p) for p in ran.read_text(encoding="utf-8").splitlines()]
 
-    def test_bytes_mode_and_newlines_match_subprocess(self) -> None:
-        script = write(self.root, "crlf.mjs", "process.stdout.write('一\\r\\n二\\n');\n")
-        host = subprocess.run(["node", str(script)], capture_output=True)
-        real = bridge._real_run(["node", str(script)], capture_output=True)
-        self.assertEqual(real.stdout, host.stdout, "字节模式不能转换换行")
-        self.same(["node", str(script)])          # 文本模式按 subprocess 的通用换行
+        first = json.loads(self.same(["node", str(script), "a", "b c"], cwd=here, env=env).stdout)
+        self.assertEqual([1, ["a", "b c"], "here", "甲"], first)
+        second = json.loads(self.same(["node", str(script)]).stdout)
+        self.assertEqual([1, [], Path.cwd().name, None], second, "上一条请求的 argv、cwd、env 留到了这一条")
+        third = json.loads(self.same(["node", str(script), "a", "b c"], cwd=here, env=env).stdout)
+        self.assertEqual(first, third, "模块级状态在同一个宿主进程里攒了下来")
+        hosts, reals = pids()[0::2], pids()[1::2]
+        self.assertEqual(3, len(hosts))
+        self.assertEqual(1, len(set(hosts)), "这几条请求不在同一个宿主进程里")
+        self.assertEqual(3, len(set(reals)), "真实进程没有各起一次")
+        self.assertNotIn(hosts[0], reals)
+        shutil.rmtree(here)                      # 请求做完，宿主已回到自己的目录：这个临时目录删得掉
+        self.assertFalse(here.exists())
 
-    def test_a_strict_non_utf8_text_request_runs_as_a_real_process(self) -> None:
-        """没给 encoding（本机区域编码）且 errors 为 strict 的文本请求解中文会失败：执行前就交真实进程，
-        返回值与错误通道都是真实的——单路 PIPE 抛给调用方，双路 PIPE 在读取线程里报错、那一路为 None。"""
-        if codecs.lookup(locale.getencoding()).name == "utf-8" or sys.flags.utf8_mode:
-            self.skipTest("本机区域编码就是 UTF-8：没有解不开的形态")
-        script = write(self.root, "zh.mjs", "process.stdout.write('中文输出\\n'); process.stderr.write('ok\\n');\n")
-        for kwargs in ({"text": True}, {"universal_newlines": True}):
-            with self.subTest(**kwargs):
-                before = bridge.jobs
-                with self.assertRaises(UnicodeDecodeError):
-                    subprocess.run(["node", str(script)], stdout=subprocess.PIPE, **kwargs)
-                with self.assertRaises(UnicodeDecodeError):
-                    bridge._real_run(["node", str(script)], stdout=subprocess.PIPE, **kwargs)
-                host = subprocess.run(["node", str(script)], capture_output=True, **kwargs)
-                real = bridge._real_run(["node", str(script)], capture_output=True, **kwargs)
-                self.assertEqual(before, bridge.jobs, "解不开的文本请求进了宿主")
-                self.assertEqual((real.returncode, real.stdout, real.stderr), (host.returncode, host.stdout, host.stderr))
-
-    def test_text_that_always_decodes_stays_in_the_host_and_matches(self) -> None:
-        """给了不报错的 errors 或 UTF-8：宿主承担，按同一份字节解码，与真实进程逐项相同（包括乱码本身）。"""
-        script = write(self.root, "zh.mjs", "process.stdout.write('中文输出\\n'); process.stderr.write('ok\\n');\n")
-        for kwargs in ({"text": True, "errors": "replace"}, {"encoding": "utf-8"}, {"encoding": "UTF8", "errors": "strict"}):
-            with self.subTest(**kwargs):
-                before = bridge.jobs
-                host = subprocess.run(["node", str(script)], capture_output=True, **kwargs)
-                self.assertEqual(before + 1, bridge.jobs)
-                real = bridge._real_run(["node", str(script)], capture_output=True, **kwargs)
-                self.assertEqual((real.returncode, real.stdout, real.stderr), (host.returncode, host.stdout, host.stderr))
-
-    def test_commands_from_another_thread_start_real_processes(self) -> None:
-        """宿主一次只执行一条请求：用例自己开线程起的命令照常起真实进程。"""
-        script = write(self.root, "t.mjs", "console.log('ok');\n")
-        before, box = bridge.jobs, {}
-        t = threading.Thread(target=lambda: box.setdefault("p", subprocess.run(["node", str(script)], capture_output=True, text=True)))
-        t.start()
-        t.join()
-        self.assertEqual((before, "ok\n"), (bridge.jobs, box["p"].stdout))
-
-    def test_a_restarted_host_does_not_hold_the_directory_the_test_was_in(self) -> None:
-        """宿主在请求之间重启时不继承用例那时所在的 cwd——否则 Windows 上那个目录删不掉。"""
-        here = self.root / "here"
-        here.mkdir()
-        script = write(self.root, "y.mjs", "console.log('ok');\n")
-        bridge._host.stop()
-        os.chdir(here)
+        again = self.root / "again"
+        again.mkdir()
+        bridge._host.stop()                      # 宿主在用例切进 again 之后重启
+        os.chdir(again)
         try:
-            self.assertEqual("ok\n", self.same(["node", str(script)]).stdout)
+            restarted = json.loads(self.same(["node", str(script), "重启后"], cwd=again).stdout)
         finally:
             os.chdir(REPO)
-        shutil.rmtree(here)
+        self.assertEqual([1, ["重启后"], "again", None], restarted)
+        shutil.rmtree(again)                     # 重启后的宿主没把 again 当成自己的 cwd
+        self.assertFalse(again.exists())
+        self.assertNotEqual(hosts[0], pids()[6], "宿主没有重启")
+        self.assertNotIn(pids()[6], reals)
 
-    def test_non_harness_ts_script_with_abs_preload_falls_back_and_matches_real_node(self) -> None:
-        """非 framework/harness 下的 TS 脚本即便带了绝对路径 -r preload，也必须退回真实进程且结果一致。"""
-        entry = write(self.root, "entry.ts", "console.log(42);\n")
-        write(self.root, "tsconfig.json", '{"compilerOptions":{"module":"commonjs"}}\n')
-        other = self.root / "other"
-        other.mkdir()
-        write(other, "tsconfig.json", '{"compilerOptions":{"module":"commonjs"}}\n')
-        abs_preload = str((REPO / "demo" / "framework" / "harness" / "node_modules" / "ts-node" / "register" / "transpile-only").resolve())
-        for cwd in (other, self.root):
-            cmd = ["node", "-r", abs_preload, str(entry)]
-            self.assertIsNone(bridge._request(cmd, {"cwd": str(cwd)}))
-            before = bridge.jobs
-            host = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
-            real = bridge._real_run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
-            self.assertEqual(before, bridge.jobs)
-            self.assertEqual((0, "42\n"), (host.returncode, host.stdout), host.stderr)
-            self.assertEqual((real.returncode, real.stdout), (host.returncode, host.stdout))
+    def test_a_strict_non_utf8_text_request_runs_as_a_real_process(self) -> None:
+        """没给 encoding（本机区域编码）且 errors 为 strict 的文本请求解不开输出：执行前就交真实进程，
+        抛给调用方的解码异常与真实子进程逐项相同；每次请求恰好执行一次，末次执行的身份是新的子进程而不是宿主。
+        对照：字节模式与解得开的文本请求仍进同一个宿主，字节、输出与真实进程一致。"""
+        if codecs.lookup(locale.getencoding()).name == "utf-8" or sys.flags.utf8_mode:
+            self.skipTest("本机区域编码就是 UTF-8：没有解不开的形态")
+        ran = self.root / "ran.jsonl"
+        script = write(self.root, "zh.mjs", """
+            import * as fs from 'node:fs';
+            fs.appendFileSync(process.argv[2], JSON.stringify({pid: process.pid, argv: process.argv.slice(2)}) + '\\n');
+            process.stdout.write('中文输出\\r\\n第二行\\n');
+            process.stderr.write('ok\\n');
+            """)
+        cmd = ["node", str(script), str(ran)]
+
+        def marks() -> list[dict]:
+            return [json.loads(line) for line in ran.read_text(encoding="utf-8").splitlines()]
+
+        # 先跑一条解得开的请求：它进宿主，宿主进程的身份由此记下
+        before = bridge.jobs
+        host = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(before + 1, bridge.jobs)
+        self.assertEqual((0, "中文输出\n第二行\n", "ok\n"), (host.returncode, host.stdout, host.stderr))
+        self.assertEqual([str(ran)], marks()[-1]["argv"])
+        host_pid = marks()[-1]["pid"]
+
+        def rejected(**kwargs) -> None:
+            """严格非 UTF-8 的文本请求：单路 PIPE 把解码异常抛给调用方，双路 PIPE 那一路为 None；
+            四次调用各执行一次，末次执行都是新的子进程。"""
+            before, seen = bridge.jobs, len(marks())
+            with self.assertRaises(UnicodeDecodeError) as via_bridge:
+                subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kwargs)
+            with self.assertRaises(UnicodeDecodeError) as via_real:
+                bridge._real_run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kwargs)
+            fields = ("encoding", "object", "start", "end", "reason")
+            self.assertEqual([getattr(via_real.exception, f) for f in fields],
+                             [getattr(via_bridge.exception, f) for f in fields], "桥接抛出的解码异常与真实子进程不是同一个")
+            both_host = subprocess.run(cmd, capture_output=True, **kwargs)
+            both_real = bridge._real_run(cmd, capture_output=True, **kwargs)
+            self.assertEqual(before, bridge.jobs, "解不开的文本请求进了宿主")
+            self.assertEqual((both_real.returncode, both_real.stdout, both_real.stderr),
+                             (both_host.returncode, both_host.stdout, both_host.stderr))
+            self.assertEqual((0, None, "ok\n"), (both_host.returncode, both_host.stdout, both_host.stderr))
+            executed = [mark["pid"] for mark in marks()[seen:]]
+            self.assertEqual(4, len(executed), "一次请求执行了不止一次")
+            self.assertEqual(4, len(set(executed)), "末次执行不是新的子进程")
+            self.assertNotIn(host_pid, executed, "末次执行是宿主")
+
+        rejected(text=True)
+        rejected(universal_newlines=True)
+
+        def stays(**kwargs) -> subprocess.CompletedProcess:
+            """解得开的请求：进同一个宿主，与真实进程逐项相同。"""
+            before, seen = bridge.jobs, len(marks())
+            host, real = subprocess.run(cmd, **kwargs), bridge._real_run(cmd, **kwargs)
+            self.assertEqual(before + 1, bridge.jobs)
+            self.assertEqual((real.returncode, real.stdout, real.stderr), (host.returncode, host.stdout, host.stderr))
+            fresh = [mark["pid"] for mark in marks()[seen:]]
+            self.assertEqual(2, len(fresh), "一次请求执行了不止一次")
+            self.assertEqual(host_pid, fresh[0], "执行的进程不是宿主")
+            self.assertNotIn(fresh[1], [host_pid, *[mark["pid"] for mark in marks()[:seen]]], "对照的真实进程不是新的")
+            return host
+
+        self.assertEqual("中文输出\r\n第二行\n".encode("utf-8"), stays(capture_output=True).stdout, "字节模式改了字节或换行")
+        stays(capture_output=True, text=True, errors="replace")
+        stays(capture_output=True, encoding="UTF8", errors="strict")
 
     def test_ts_script_preserves_explicit_preload_resolution_from_cwd(self) -> None:
-        """-r preload 严格按调用 cwd 解析：非 harness 脚本不拦截；harness 脚本保留 preload 并在 cwd 不可解析时同码失败。"""
-        non_harness = write(self.root, "entry.ts", "console.log(42);\n")
-        write(self.root, "tsconfig.json", '{"compilerOptions":{"module":"commonjs"}}\n')
-        rel_cmd = ["node", "-r", "ts-node/register/transpile-only", str(non_harness)]
-        self.assertIsNone(bridge._request(rel_cmd, {"cwd": str(self.root)}))
-        before = bridge.jobs
-        host = subprocess.run(rel_cmd, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
-        real = bridge._real_run(rel_cmd, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(before, bridge.jobs)
-        self.assertNotEqual(0, host.returncode)
-        self.assertEqual(real.returncode, host.returncode)
-        self.assertIn("Cannot find module", host.stderr)
-
+        """`-r` 预载按这次请求的真实 cwd 解析：harness 脚本在装着 ts-node 的真实 harness 目录下由宿主跑通，
+        换到解析不到预载的目录就以同一退出码、同一诊断失败；非 harness 脚本带绝对路径预载照常退回真实 node，结果相等。
+        每次执行写下的进程身份分辨出是谁在跑。"""
+        ran = self.root / "ran.log"
+        probe = "import * as fs from 'node:fs';\nfs.appendFileSync(process.argv[2], process.pid + '\\n');\nconsole.log(42);\n"
         harness_entry = self.root / "framework" / "harness" / "scripts" / "probe.ts"
         harness_entry.parent.mkdir(parents=True)
-        harness_entry.write_text("console.log(42);\n", encoding="utf-8")
+        harness_entry.write_text(probe, encoding="utf-8")
+        non_harness = write(self.root, "entry.ts", probe)
+        write(self.root, "tsconfig.json", '{"compilerOptions":{"module":"commonjs"}}\n')
+        bare = self.root / "bare"
+        bare.mkdir()
+        harness_cwd = REPO / "demo" / "framework" / "harness"          # 真实 harness 目录：预载从这里解析
+        abs_preload = str((harness_cwd / "node_modules" / "ts-node" / "register" / "transpile-only").resolve())
 
-        harness_rel = ["node", "-r", "ts-node/register/transpile-only", str(harness_entry)]
-        req_rel = bridge._request(harness_rel, {"cwd": str(self.root)})
-        self.assertIsNotNone(req_rel)
-        self.assertEqual("ts-node/register/transpile-only", req_rel["preload"])
-        h_fail, r_fail = self.both(harness_rel, cwd=self.root)
+        def pids() -> list[int]:
+            return [int(p) for p in ran.read_text(encoding="utf-8").splitlines()]
+
+        def diagnostic(stderr: str) -> tuple[str, str]:
+            """与真实 node 相同的两行诊断：找不到的模块与错误码。"""
+            lines = [line.strip().rstrip(",") for line in stderr.splitlines()]
+            found = [line for line in lines if line.startswith(("Error: Cannot find module", "code: "))]
+            self.assertEqual(2, len(found), stderr)
+            return found[0], found[1]
+
+        # 预载能从 cwd 解析：宿主执行，输出与真实 node 相同
+        ok = self.same(["node", "-r", "ts-node/register/transpile-only", str(harness_entry), str(ran)], cwd=harness_cwd)
+        self.assertEqual((0, "42\n", ""), (ok.returncode, ok.stdout, ok.stderr), ok.stderr)
+        host_pid, real_pid = pids()
+        self.assertNotEqual(host_pid, real_pid)
+
+        # 同一命令换到解析不到预载的目录：宿主与真实 node 同一退出码、同一诊断，入口没有被执行
+        h_fail, r_fail = self.both(["node", "-r", "ts-node/register/transpile-only", str(harness_entry), str(ran)], cwd=bare)
         self.assertNotEqual(0, h_fail.returncode)
         self.assertEqual(r_fail.returncode, h_fail.returncode)
-        self.assertIn("Cannot find module", h_fail.stderr)
+        self.assertEqual(("Error: Cannot find module 'ts-node/register/transpile-only'", "code: 'MODULE_NOT_FOUND'"), diagnostic(h_fail.stderr))
+        self.assertEqual(diagnostic(r_fail.stderr), diagnostic(h_fail.stderr))
+        self.assertEqual(2, len(pids()), "入口在预载失败后还是执行了")
 
-        abs_preload = str((REPO / "demo" / "framework" / "harness" / "node_modules" / "ts-node" / "register" / "transpile-only").resolve())
-        harness_abs = ["node", "-r", abs_preload, str(harness_entry)]
-        req_abs = bridge._request(harness_abs, {"cwd": str(self.root)})
-        self.assertIsNotNone(req_abs)
-        self.assertEqual(abs_preload, req_abs["preload"])
-        h_ok, r_ok = self.both(harness_abs, cwd=self.root)
-        self.assertEqual((0, "42\n"), (h_ok.returncode, h_ok.stdout), h_ok.stderr)
-        self.assertEqual((r_ok.returncode, r_ok.stdout), (h_ok.returncode, h_ok.stdout))
+        # 绝对路径预载与 cwd 无关：仍是宿主执行
+        ok = self.same(["node", "-r", abs_preload, str(harness_entry), str(ran)], cwd=self.root)
+        self.assertEqual((0, "42\n"), (ok.returncode, ok.stdout), ok.stderr)
+        self.assertEqual(host_pid, pids()[-2], "执行的进程不是宿主")
+        self.assertNotIn(pids()[-1], pids()[:-1], "对照的真实进程不是新的")
+
+        def falls_back(cwd: Path) -> None:
+            """不支持的形态：非 harness 脚本带绝对路径预载，退回真实 node，结果相等。"""
+            before, seen = bridge.jobs, len(pids())
+            cmd = ["node", "-r", abs_preload, str(non_harness), str(ran)]
+            host = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+            real = bridge._real_run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(before, bridge.jobs, "非 harness 脚本被交给了宿主")
+            self.assertEqual((real.returncode, real.stdout, real.stderr), (host.returncode, host.stdout, host.stderr))
+            self.assertEqual((0, "42\n"), (host.returncode, host.stdout), host.stderr)
+            fresh = pids()[seen:]
+            self.assertEqual(2, len(set(fresh)), "退回的调用没有各起一个真实进程")
+            self.assertNotIn(host_pid, fresh)
+
+        falls_back(self.root)
+        falls_back(harness_cwd)
 
 
 class PythonCommandsKeepTheRealProcess(unittest.TestCase):
@@ -255,82 +312,71 @@ class PythonCommandsKeepTheRealProcess(unittest.TestCase):
         self.assertEqual(before, bridge.jobs, "Python 脚本里的 node 命令进了测试进程的宿主")
 
 
-class TheComparisonRecordKeepsTheWholeCall(unittest.TestCase):
-    """`STORY_TEST_NODE_HOST_LOG` 的每条记录能唯一认出是哪一次调用，原始输出原样留着；归一只换临时根与仓根。"""
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
-        log = tempfile.TemporaryDirectory()
-        self.addCleanup(log.cleanup)
-        self.log = Path(log.name)
-        saved = bridge.LOG_DIR
-        bridge.LOG_DIR = str(self.log)
-        self.addCleanup(setattr, bridge, "LOG_DIR", saved)
-
-    def records(self) -> list[dict]:
-        return [json.loads(line) for f in self.log.glob("*.jsonl") for line in f.read_text(encoding="utf-8").splitlines()]
-
-    def test_two_calls_of_one_script_and_an_inline_module_are_told_apart(self) -> None:
-        script = write(self.root, "echo.mjs", "console.log(process.argv.slice(2).join('|'));\n")
-        other = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, other, True)
-        subprocess.run(["node", str(script), "a", "b", "c", "第四个", str(other / "f.txt")], capture_output=True, encoding="utf-8")
-        subprocess.run(["node", str(script), "a"], capture_output=True, encoding="utf-8", timeout=60)
-        source = "console.log('内联');"
-        subprocess.run(["node", "--input-type=module", "-e", source, "--", "x"], capture_output=True, encoding="utf-8",
-                       env={**os.environ, "STORY_HOST_PROBE": str(self.root / "p")})
-        first, second, inline = self.records()[-3:]
-        self.assertEqual(["a", "b", "c", "第四个", "<TMP2>\\f.txt"], first["argv"], "参数没记全或两个临时根没分开")
-        self.assertEqual(["a"], second["argv"])
-        self.assertEqual(first["entry"], second["entry"])
-        self.assertEqual("sha256:" + hashlib.sha256(script.read_bytes()).hexdigest(), first["entry_bytes"])
-        self.assertEqual({"timeout": 60, "encoding": "utf-8", "capture_output": True}, second["options"])
-        self.assertTrue(first["raw"]["stdout"].startswith("a|b|c|第四个|" + str(other)), "原始输出被改了")
-        self.assertEqual(second["i"], first["i"] + 1)
-        self.assertEqual("call", first["phase"])
-        self.assertEqual("eval:sha256:" + hashlib.sha256(source.encode("utf-8")).hexdigest(), inline["entry"])
-        digest = inline["entry_bytes"].removeprefix("sha256:")
-        self.assertEqual(source, (self.log / "eval" / f"{digest}.mjs").read_text(encoding="utf-8"))
-        self.assertEqual({"STORY_HOST_PROBE": "<TMP1>\\p"}, inline["env"])
-
-        fail = write(self.root, "fail.mjs", "console.error('坏了'); process.exit(2);\n")
-        with self.assertRaises(subprocess.CalledProcessError):
-            subprocess.run(["node", str(fail)], capture_output=True, encoding="utf-8", check=True)
-        rec = self.records()[-1]
-        self.assertEqual((2, "坏了\n"), (rec["rc"], rec["raw"]["stderr"]))
-
-
 class OnlyTheAgreedFormsGoToTheHost(unittest.TestCase):
     def test_other_forms_start_a_real_process(self) -> None:
+        """只有约定的形态进宿主。不支持的形态（别的 node 参数、要 stdin、换了预载、非 ESM 内联、不是 node、非主线程）
+        照常起真实子进程：jobs 不增，输出与写下的状态都来自那个新的进程；约定的形态仍由同一个宿主执行；
+        宿主关着时同一个入口 jobs 不增、node 真实成功。"""
+        if not bridge.ENABLED:
+            self.skipTest("宿主关着（STORY_TEST_NODE_HOST=0）：这一条比的就是宿主开着时哪些形态进宿主")
         with tempfile.TemporaryDirectory() as tmp:
-            script = write(Path(tmp), "x.mjs", "console.log('ok');\n")
-            forms = [
-                (["node", "-e", "console.log('ok')"], {}),                                   # 不是 ESM 内联
-                (["node", str(script)], {"input": ""}),                                        # 要 stdin
-                (["node", str(script)], {"env": {**os.environ, "NODE_OPTIONS": ""}}),          # 换了预载
-                (["node", "--trace-warnings", str(script)], {}),                               # 带别的 node 参数
-                ([sys.executable, "-c", "print('ok')"], {}),                                   # 不是 node
-            ]
-            for args, kwargs in forms:
-                with self.subTest(args=args[:2], kwargs=list(kwargs)):
-                    before = bridge.jobs
-                    proc = subprocess.run(args, capture_output=True, text=True, **kwargs)
-                    self.assertEqual(before, bridge.jobs, "不该交给宿主的形态被转了")
-                    self.assertEqual(0, proc.returncode, proc.stderr)
+            root = Path(tmp)
+            ran = root / "ran.log"
+            script = write(root, "x.mjs", """
+                import * as fs from 'node:fs';
+                fs.appendFileSync(process.argv[2], process.pid + '\\n');
+                console.log('ok');
+                """)
 
+            def pids() -> list[int]:
+                return [int(p) for p in ran.read_text(encoding="utf-8").splitlines()] if ran.exists() else []
 
-class AProcessBoundaryWitnessUsesTheRealCommandLine(unittest.TestCase):
-    """声明 `REAL_CLI = True` 的用例照常起真实进程。"""
-    REAL_CLI = True
-
-    def test_nothing_goes_to_the_host(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            script = write(Path(tmp), "x.mjs", "console.log('ok');\n")
+            # 约定的形态：进宿主，宿主进程的身份由此记下
             before = bridge.jobs
-            self.assertEqual("ok\n", subprocess.run(["node", str(script)], capture_output=True, text=True).stdout)
-            self.assertEqual(before, bridge.jobs)
+            first = subprocess.run(["node", str(script), str(ran)], capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(before + 1, bridge.jobs, "约定的形态没进宿主")
+            self.assertEqual((0, "ok\n"), (first.returncode, first.stdout), first.stderr)
+            host_pid = pids()[-1]
+
+            def assert_real(before: int, seen: list[int], proc: subprocess.CompletedProcess) -> None:
+                self.assertEqual(before, bridge.jobs, "不该交给宿主的形态被转了")
+                self.assertEqual((0, "ok\n"), (proc.returncode, proc.stdout), proc.stderr)
+                fresh = pids()[len(seen):]
+                self.assertEqual(1, len(fresh), "一次请求执行了不止一次")
+                self.assertNotIn(fresh[0], [host_pid, *seen], "末次执行不是新的子进程")
+
+            def real_child(args: list[str], **kwargs) -> None:
+                before, seen = bridge.jobs, pids()
+                assert_real(before, seen, subprocess.run(args, capture_output=True, text=True, encoding="utf-8", **kwargs))
+
+            real_child(["node", "-e", "require('fs').appendFileSync(process.argv[1], process.pid + '\\n'); console.log('ok')", str(ran)])   # 不是 ESM 内联
+            real_child(["node", str(script), str(ran)], input="")                                    # 要 stdin
+            real_child(["node", str(script), str(ran)], env={**os.environ, "NODE_OPTIONS": ""})       # 换了预载
+            real_child(["node", "--trace-warnings", str(script), str(ran)])                           # 带别的 node 参数
+            real_child([sys.executable, "-c", "import os, sys; open(sys.argv[1], 'a', encoding='utf-8').write(str(os.getpid()) + '\\n'); print('ok')", str(ran)])   # 不是 node
+
+            # 非主线程：宿主一次只执行一条请求，线程里的调用起真实子进程
+            box: dict = {}
+            before, seen = bridge.jobs, pids()
+            thread = threading.Thread(target=lambda: box.update(
+                proc=subprocess.run(["node", str(script), str(ran)], capture_output=True, text=True, encoding="utf-8")))
+            thread.start()
+            thread.join()
+            assert_real(before, seen, box["proc"])
+
+            # 宿主关着（进程边界见证）：同一入口 jobs 不增，node 真实成功
+            saved, bridge.real_cli = bridge.real_cli, True
+            try:
+                real_child(["node", str(script), str(ran)])
+            finally:
+                bridge.real_cli = saved
+
+            # 宿主重新开着：约定的形态回到同一个宿主
+            before = bridge.jobs
+            again = subprocess.run(["node", str(script), str(ran)], capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(before + 1, bridge.jobs, "宿主关过一次之后约定的形态没回到宿主")
+            self.assertEqual((0, "ok\n"), (again.returncode, again.stdout), again.stderr)
+            self.assertEqual(host_pid, pids()[-1], "约定的形态不是同一个宿主执行的")
 
 
 if __name__ == "__main__":

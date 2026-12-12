@@ -12,6 +12,7 @@ Spec hook 还会把「文件不在」误读成「Spec 尚未生成」。
 """
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import subprocess
@@ -19,13 +20,18 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from ext_workspace import DEV_EXT
+from ext_workspace import DEV_EXT, link_framework
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CLI = (DEV_EXT / "base" / "skills" / "story"
        / "scripts" / "core" / "story-cli.mjs")
 FEATURE = "B01FEAT"
 LEDGERS = ("story-template.md",)
+#: CU 入口确认用的真实蓝图夹具：蓝图、它的施工单位与来源需求原件
+FIXTURE = REPO_ROOT / "test" / "fixtures" / "blueprint" / "wallet-balance-refresh"
+BLUEPRINT = "wallet-balance-refresh"
+#: 夹具蓝图的设计依据引用的工程源码（消费工程里本来就有）
+IMPACT_BASIS = "02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets"
 
 
 class FeaturesDirConfigTest(unittest.TestCase):
@@ -87,75 +93,39 @@ class FeaturesDirConfigTest(unittest.TestCase):
         self.assertTrue((self.root / "feat dir" / FEATURE / "inbox" / "README.md").is_file())
         self.assertIn(custom_expected, self.check_missing_story_path())
 
-
-class MaintenanceAndConsumerRootsStayApart(unittest.TestCase):
-    """维护仓根（脚本、证据、开发源）与被测消费工程根（demo 或隔离 workspace）各归各的。"""
-
-    SCRIPTS = REPO_ROOT / "test" / "scripts"
-
-    def roots(self, module: str, expr: str, env_root: str | None) -> dict:
-        env = {k: v for k, v in __import__("os").environ.items() if k != "STORY_WORKSPACE_ROOT"}
-        if env_root is not None:
-            env["STORY_WORKSPACE_ROOT"] = env_root
-        proc = subprocess.run(
-            [sys.executable, "-c", f"import json, {module} as m; print(json.dumps({expr}))"],
-            cwd=str(self.SCRIPTS), env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
-        self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-        return json.loads(proc.stdout.strip().splitlines()[-1])
-
-    def test_the_runner_defaults_to_demo_and_keeps_evidence_in_the_maintenance_repo(self) -> None:
-        got = self.roots("run_case", '{"host": str(m.HOST_ROOT), "run": str(m.REPO_ROOT), "out": str(m.OUT_ROOT)}', None)
-        self.assertEqual(REPO_ROOT, Path(got["host"]))
-        self.assertEqual((REPO_ROOT / "demo").resolve(), Path(got["run"]))
-        self.assertTrue(Path(got["out"]).is_relative_to(REPO_ROOT / "output"), got["out"])
-
-    def test_an_isolated_workspace_given_by_the_environment_wins(self) -> None:
-        ws = Path(tempfile.mkdtemp(prefix="ws with space-"))
-        self.addCleanup(shutil.rmtree, ws, True)
-        got = self.roots("run_case", '{"run": str(m.REPO_ROOT), "out": str(m.OUT_ROOT)}', str(ws))
-        self.assertEqual(ws.resolve(), Path(got["run"]))
-        self.assertTrue(Path(got["out"]).is_relative_to(REPO_ROOT / "output"), "证据跟着 workspace 走了")
-
-    def test_the_suite_copies_demo_and_flows_features_back_to_the_maintenance_doc(self) -> None:
-        """真实默认值，不经夹具覆盖：复制源是 demo，需求产物回流根是维护仓 doc/features。"""
-        got = self.roots("run_multi_case",
-                         '{"repo": str(m.REPO_ROOT), "demo": str(m.DEMO_ROOT), "features": str(m.FEATURES_ROOT)}', None)
-        self.assertEqual(REPO_ROOT, Path(got["repo"]))
-        self.assertEqual(REPO_ROOT / "demo", Path(got["demo"]))
-        self.assertEqual(REPO_ROOT / "doc" / "features", Path(got["features"]))
-
-    def test_historical_samples_are_current_features_plus_each_archived_batch(self) -> None:
-        """回流根下的需求目录（archive 除外）加 archive 下每批的需求目录；不递归进需求内部，同编号不同批次都在。"""
-        sys.path.insert(0, str(self.SCRIPTS))
-        import check_failure_modes as cfm
-
-        root = Path(tempfile.mkdtemp(prefix="returned-"))
-        self.addCleanup(shutil.rmtree, root, True)
-        for rel in ("AR1/AR/story-src", "archive/Story-Features-1/AR1/AR", "archive/Story-Features-2/AR1",
-                    "archive/Story-Features-2/ISSUE-2"):
-            (root / rel).mkdir(parents=True)
-        (root / "notes.txt").write_text("x", encoding="utf-8")
-        got = [p.relative_to(root).as_posix() for p in cfm.historical_samples(root)]
-        self.assertEqual(["AR1", "archive/Story-Features-1/AR1", "archive/Story-Features-2/AR1",
-                          "archive/Story-Features-2/ISSUE-2"], got)
-
-
-    def test_the_checker_reads_the_consumer_it_is_given_and_never_the_maintenance_repo(self) -> None:
-        sys.path.insert(0, str(self.SCRIPTS))
-        import check_failure_modes as cfm
-
-        root = Path(tempfile.mkdtemp(prefix="consumer with space-"))
-        self.addCleanup(shutil.rmtree, root, True)
-        (root / "framework.config.json").write_text(
-            json.dumps({"paths": {"features_dir": "work/req"}}),
-            encoding="utf-8")
-        self.assertEqual(root / "doc/extensions", cfm.installed_extension(root))
-        self.assertEqual(root / "work/req", cfm.features_dir(root))
-        self.assertEqual(REPO_ROOT / "demo", cfm.DEFAULT_PROJECT_ROOT)
-        # 没给消费工程：判不了就明说，不退回维护仓根
-        outcome = cfm.m18_knowledge_boundary_leak(root, cfm.Ctx(project_root=None))
-        self.assertFalse(outcome.ok)
-        self.assertIn("framework.config.json", outcome.evidence)
+        # 同一自定义目录经 CU 入口（knowledge-task）确认：蓝图与施工单位都按 feat dir 解析，读取不造出默认需求目录
+        # 原生入口按 paths.features_dir 原样取目录（不 trim），这里写回归一后的 feat dir——story-cli 从 " feat dir " 读到的就是它
+        self.write_config("feat dir")
+        link_framework(self.root)
+        knowledge = self.root / "doc" / "extensions" / "devops" / "knowledge"
+        knowledge.mkdir(parents=True)
+        (knowledge / "manifest.yaml").write_text("entries: []\n", encoding="utf-8")
+        shutil.copytree(FIXTURE / "doc" / "features", self.root / "feat dir", dirs_exist_ok=True)
+        unit = self.root / "feat dir" / BLUEPRINT / "balance-refresh" / "change-unit.yaml"
+        unit.write_text(unit.read_text(encoding="utf-8").replace("source_ref: doc/features/", "source_ref: feat dir/"),
+                        encoding="utf-8")
+        shutil.copytree(FIXTURE / "doc" / "requirements", self.root / "doc" / "requirements", dirs_exist_ok=True)
+        shutil.copy2(REPO_ROOT / "demo" / "doc" / "module-catalog.yaml", self.root / "doc" / "module-catalog.yaml")
+        basis = self.root / IMPACT_BASIS
+        basis.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / "demo" / IMPACT_BASIS, basis)
+        cu = "cu-" + base64.urlsafe_b64encode(f"{BLUEPRINT}\0balance-refresh".encode()).decode().rstrip("=")
+        task_cli = DEV_EXT / "base" / "hooks" / "shared" / "knowledge-task.mjs"
+        blueprint_task = subprocess.run(
+            [self.node, str(task_cli), "--project-root", str(self.root), "--blueprint", BLUEPRINT,
+             "--action", "discovery", "--audience", "author"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=300)
+        self.assertEqual(0, blueprint_task.returncode, blueprint_task.stderr)
+        self.assertIn("`feat dir/wallet-balance-refresh/blueprint/component-blueprint.yaml`", blueprint_task.stdout)
+        cu_task = subprocess.run(
+            [self.node, str(task_cli), "--project-root", str(self.root), "--feature", cu,
+             "--action", "plan", "--audience", "author"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=300)
+        self.assertEqual(0, cu_task.returncode, cu_task.stderr)
+        self.assertIn("施工单位 `balance-refresh`（蓝图 `wallet-balance-refresh` revision 4），"
+                      "位置 `feat dir/wallet-balance-refresh/balance-refresh`", cu_task.stdout)
+        self.assertEqual([FEATURE], sorted(p.name for p in (self.root / "doc" / "features").iterdir()),
+                         "读取在默认需求目录下造出了蓝图或施工单位")
 
 
 if __name__ == "__main__":

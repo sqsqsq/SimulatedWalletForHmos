@@ -6,11 +6,13 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 import yaml
@@ -25,6 +27,7 @@ CLI = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mj
 DOCX_SVG = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "docx-svg.py"
 ACCESS = DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs"
 FIGURES = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "figures.mjs"
+KA_SCHEMA = DEV_EXT / "base" / "skills" / "story" / "contracts" / "knowledge-application.schema.json"
 CONTRACT = json.loads((DEV_EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json").read_text(encoding="utf-8"))
 
 PNG_1X1 = (
@@ -32,6 +35,42 @@ PNG_1X1 = (
     b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00"
     b"\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
 )
+
+
+def _make_docx(dest: Path, paragraphs: list[str], *, image_name: str = "pic1.png") -> None:
+    """一份真实可解析的 .docx：正文段落加一张内嵌图（drawing → rels → word/media）。"""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    doc_paras = "".join(f"<w:p><w:r><w:t>{p}</w:t></w:r></w:p>" for p in paragraphs)
+    drawing = '<w:p><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>' if image_name else ""
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        f"<w:body>{doc_paras}{drawing}</w:body></w:document>"
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + (f'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/{image_name}"/>' if image_name else "")
+        + "</Relationships>"
+    )
+    with zipfile.ZipFile(dest, "w") as zf:
+        zf.writestr("word/document.xml", doc_xml)
+        zf.writestr("word/_rels/document.xml.rels", rels_xml)
+        if image_name:
+            zf.writestr(f"word/media/{image_name}", PNG_1X1)
+
+
+def _blueprint_reply(bp: dict, scopes: list[str]) -> str:
+    """独立质询者按本轮范围写的回件：只交回实际复核的范围，未选中的旧结论不重写。"""
+    existing = {it["scope_ref"]: it for it in bp["review_summary"]["questioning"]["items"]}
+    items = []
+    for ref in scopes:
+        row = copy.deepcopy(existing[ref])
+        row["disposition"] = "answered_with_evidence"
+        items.append(row)
+    return json.dumps({"items": items}, ensure_ascii=False, indent=2, default=str)
 
 
 def _run_cli(root: Path, *args: str, json_flag: bool = True) -> tuple[int, dict, str]:
@@ -78,33 +117,164 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             p.write_text(body, encoding="utf-8")
 
     def test_docx_svg_check_svg_nested_deps_and_exit_codes(self) -> None:
-        """docx-svg.py --check-svg --json 核实嵌套 .css/.svg 依赖、缺失文件退出 2 与报错口径。"""
-        with tempfile.TemporaryDirectory() as td:
-            ar = Path(td) / "AR"
-            figs = ar / "figures"
-            (figs / "styles").mkdir(parents=True)
-            (figs / "fonts").mkdir(parents=True)
-            (figs / "icon.png").write_bytes(PNG_1X1)
-            (figs / "fonts" / "ui.woff2").write_bytes(b"WOFF2")
-            (figs / "styles" / "theme.css").write_text("@font-face { src: url('../fonts/ui.woff2'); }\n", encoding="utf-8")
-            (figs / "sub.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><image href="icon.png"/></svg>', encoding="utf-8")
-            good = figs / "fig-ok.svg"
-            good.write_text(
-                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
-                '<style>@import "styles/theme.css";</style>'
-                '<image href="sub.svg"/></svg>',
-                encoding="utf-8",
-            )
-            r_ok = subprocess.run([sys.executable, str(DOCX_SVG), "--check-svg", str(good), "--id", "fig-ok", "--json"], capture_output=True, text=True, encoding="utf-8")
-            self.assertEqual(0, r_ok.returncode, r_ok.stdout + r_ok.stderr)
-            d_ok = json.loads(r_ok.stdout)
-            self.assertTrue(d_ok["ok"])
-            self.assertEqual([], d_ok["problems"])
-            self.assertEqual(sorted(["figures/styles/theme.css", "figures/fonts/ui.woff2", "figures/sub.svg", "figures/icon.png"]), sorted(d_ok["deps"]))
+        """B3：DOCX 内嵌图与 SVG 嵌套依赖都经 story-cli 真实入口送达消费者；坏输入被点名拒绝且不派单；退出码与 lite JSON 按真实入口核。"""
+        import design_fixture  # noqa: PLC0415
+        fid = "LOCAL-SVG-01"
+        feat = self.root / "doc" / "features" / fid
+        inbox = feat / "inbox"
+        inbox.mkdir(parents=True)
+        (inbox / "prd.md").write_text("# 余额刷新\n\n返回首页刷新余额。\n", encoding="utf-8")
+        docx = inbox / "arch.docx"
+        _make_docx(docx, ["系统设计章节", "接口说明"])
+        (inbox / ".classify.json").write_text(json.dumps({"prd.md": "RR", "arch.docx": "SR"}), encoding="utf-8")
 
-            # Missing file exits 2
-            r_miss = subprocess.run([sys.executable, str(DOCX_SVG), "--check-svg", str(figs / "missing.svg"), "--id", "missing", "--json"], capture_output=True, text=True, encoding="utf-8")
-            self.assertEqual(2, r_miss.returncode)
+        # 1) DOCX 预览走真实入口：正文与内嵌图清单可读；坏文件与不存在路径被点名拒绝
+        c_pv, pv, raw_pv = _run_cli(self.root, "import", "--preview", str(docx))
+        self.assertEqual((0, True, "docx", ["pic1.png"]), (c_pv, pv.get("ok"), pv.get("kind"), pv.get("images")), raw_pv)
+        self.assertIn("系统设计章节", pv["text"])
+        bad_inputs = self.root / "bad-preview"
+        bad_inputs.mkdir()
+        (bad_inputs / "broken.docx").write_bytes(b"not a zip")
+        for path, needle in ((bad_inputs / "broken.docx", str(bad_inputs / "broken.docx")), (bad_inputs / "missing.docx", "不存在")):
+            c_bad, bad, raw_bad = _run_cli(self.root, "import", "--preview", str(path))
+            self.assertEqual(1, c_bad, raw_bad)
+            self.assertEqual("preview_failed", bad["error"]["rule"], bad)
+            self.assertIn(needle, bad["error"]["observed"], bad)
+
+        # 2) 导入：原件字节保全，阅读稿里的内嵌图引用能解析到盘上资产
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
+        c_imp, imp, raw_imp = _run_cli(self.root, "import", "--feature", fid)
+        self.assertEqual((0, True), (c_imp, imp.get("ok")), raw_imp)
+        mat = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        item = next(it for it in mat["items"] if it["id"] == "local:arch.docx")
+        self.assertEqual(docx.read_bytes(), (feat / item["source"]["path"]).read_bytes())
+        reading = feat / item["reading"]["path"]
+        reading_text = reading.read_text(encoding="utf-8")
+        self.assertIn("系统设计章节", reading_text)
+        self.assertEqual(1, len(item["assets"]))
+        asset = feat / item["assets"][0]["path"]
+        self.assertEqual(PNG_1X1, asset.read_bytes())
+        self.assertEqual(hashlib.sha256(PNG_1X1).hexdigest(), item["assets"][0]["sha256"])
+        link = re.search(r"!\[[^\]]*\]\(([^)]+)\)", reading_text)
+        self.assertIsNotNone(link, reading_text)
+        self.assertEqual(asset.resolve(), (reading.parent / link.group(1)).resolve())
+
+        # 3) 过材料门 → 真实 S3 派审/收件/准入 → 投影十章骨架
+        _, nxt, _ = _run_cli(self.root, "next", "--feature", fid)
+        ans = feat / "AR" / "story-src" / "ans.json"
+        ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
+        bp_file = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
+        bp = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
+        c_p, prep, raw_p = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-s03-bp")
+        self.assertEqual(0, c_p, raw_p)
+        rep = self.root / prep["reply"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(_blueprint_reply(bp, prep["selected_scopes"]), encoding="utf-8")
+        c_r, _, raw_r = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", prep["task"],
+            "--completion", json.dumps({"invocation": "inv-s03-bp", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": hashlib.sha256(rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--provider", "offline-s03-bp",
+        )
+        self.assertEqual(0, c_r, raw_r)
+        c_a, adm, raw_a = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", prep["candidate"])
+        self.assertEqual((0, True), (c_a, adm.get("ok")), raw_a)
+        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid)[0])
+
+        # 4) 作者在正文写一张正式图并同步图源；同 ID 增强 SVG 的嵌套依赖（样式→字体、嵌套 SVG→图片）经真实派单送达独立读者
+        story_file = feat / "AR" / "story.md"
+        flow_title = next(ch["title"] for ch in CONTRACT["chapters"] if ch["title"] == "业务流程")
+        story_txt = story_file.read_text(encoding="utf-8")
+        mermaid = "### 消费与限额流转\n\n```mermaid\nflowchart TD\n  A[发起消费] --> B{未超限}\n  B -->|是| C[扣款成功]\n  B -->|否| D[提示超限]\n```\n"
+        pending = f"<!-- {CONTRACT['pending_mark']}：{flow_title} -->"
+        self.assertIn(pending, story_txt)
+        story_file.write_text(story_txt.replace(pending, mermaid, 1), encoding="utf-8")
+        c_p2, r_p2, raw_p2 = _run_cli(self.root, "project", "--feature", fid)
+        self.assertEqual((0, 1), (c_p2, r_p2.get("figures")), raw_p2)
+        fig_id = _run_cli(self.root, "view", "--status", "--feature", fid)[1]["figures"][0]["id"]
+        figs = feat / "AR" / "figures"
+        (figs / "styles").mkdir(parents=True)
+        (figs / "fonts").mkdir(parents=True)
+        (figs / "icon.png").write_bytes(PNG_1X1)
+        (figs / "fonts" / "ui.woff2").write_bytes(b"WOFF2")
+        (figs / "styles" / "theme.css").write_text("@font-face { src: url('../fonts/ui.woff2'); }\n", encoding="utf-8")
+        (figs / "sub.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><image href="icon.png"/></svg>', encoding="utf-8")
+        good = figs / f"{fig_id}.svg"
+        good.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
+            '<style>@import "styles/theme.css";</style>'
+            '<image href="sub.svg"/></svg>',
+            encoding="utf-8",
+        )
+        r_ok = subprocess.run([sys.executable, str(DOCX_SVG), "--check-svg", str(good), "--id", fig_id, "--json"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(0, r_ok.returncode, r_ok.stdout + r_ok.stderr)
+        d_ok = json.loads(r_ok.stdout)
+        self.assertEqual((True, []), (d_ok["ok"], d_ok["problems"]), d_ok)
+        self.assertEqual(sorted(["figures/styles/theme.css", "figures/fonts/ui.woff2", "figures/sub.svg", "figures/icon.png"]), sorted(d_ok["deps"]))
+        deps = {f"AR/figures/{n}": hashlib.sha256((figs / n).read_bytes()).hexdigest()
+                for n in ("styles/theme.css", "fonts/ui.woff2", "sub.svg", "icon.png")}
+        c_req, req, raw_req = _run_cli(self.root, "review", "--prepare", "--figure", fig_id, "--creator", "Author-1", "--feature", fid)
+        self.assertEqual(0, c_req, raw_req)
+        self.assertEqual(deps, {d["path"]: d["sha256"] for d in req["asset_deps"]}, req)
+        task_txt = (self.root / req["task"]).read_text(encoding="utf-8")
+        for rel, sha in deps.items():
+            self.assertIn(f"`{rel}` (sha256:{sha})", task_txt)
+
+        # 5) 坏 SVG（viewBox 宽为 0、引用逃出 AR/、嵌套 SVG 不是合法 XML）：真实派单入口拒绝并点名，不改状态、不派新单
+        state_file = feat / "AR" / "story-src" / "state.json"
+        state_before = state_file.read_bytes()
+        (figs / "sub.svg").write_text("<svg><image href=", encoding="utf-8")
+        good.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 50">'
+            '<image href="../../secret.png"/><image href="sub.svg"/></svg>',
+            encoding="utf-8",
+        )
+        r_bad = subprocess.run([sys.executable, str(DOCX_SVG), "--check-svg", str(good), "--id", fig_id, "--json"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(1, r_bad.returncode)
+        d_bad = json.loads(r_bad.stdout)
+        self.assertFalse(d_bad["ok"])
+        for needle in ("viewBox", "逃出了 AR/ 目录", "不是合法 XML"):
+            self.assertIn(needle, "\n".join(d_bad["problems"]), d_bad)
+        c_bad, bad_req, raw_bad = _run_cli(self.root, "review", "--prepare", "--figure", fig_id, "--creator", "Author-1", "--feature", fid)
+        self.assertEqual(1, c_bad, raw_bad)
+        for needle in ("viewBox", "逃出了 AR/ 目录", "不是合法 XML"):
+            self.assertIn(needle, bad_req["error"]["observed"], bad_req)
+        self.assertEqual(state_before, state_file.read_bytes(), "坏图被拒时不应登记新派单或改状态")
+
+        # 6) 同一脚本的退出码：读不到退 2，无参数打印帮助退 2
+        r_miss = subprocess.run([sys.executable, str(DOCX_SVG), "--check-svg", str(figs / "missing.svg"), "--id", "missing", "--json"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(2, r_miss.returncode)
+        self.assertFalse(json.loads(r_miss.stdout)["ok"])
+        self.assertIn("读不到", json.loads(r_miss.stdout)["error"])
+        r_none = subprocess.run([sys.executable, str(DOCX_SVG)], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(2, r_none.returncode)
+        self.assertIn("--check-svg", r_none.stdout)
+
+        # 7) lite JSON 合同在同一流程里核：原生校验器审计扩展合同零不支持关键字；合法蓝图放行，坏 operation_outcomes 被点名
+        audit_js = (
+            "import fs from 'node:fs';"
+            "const { loadNative } = await import(process.argv[1]);"
+            "const lite = loadNative(process.argv[2]).module('scripts/utils/lite-json-schema.ts');"
+            "const schema = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));"
+            "process.stdout.write(JSON.stringify(lite.auditSchemaSupport(schema)));"
+        )
+        self.assertEqual([], json.loads(_run_node(self.root, audit_js, ACCESS.resolve().as_uri(), str(self.root), str(KA_SCHEMA))))
+        c_oc, r_oc, raw_oc = _run_cli(self.root, "check", "--feature", fid, "--outcomes")
+        self.assertEqual((0, True, []), (c_oc, r_oc.get("ok"), r_oc.get("problems")), raw_oc)
+        bp_bad = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
+        bp_bad["contracts"] = [{"contract_id": "ctr-svg", "owner": "wallet-team", "needed_by": "plan", "operation_outcomes": [{
+            "operation_id": "op-svg", "source_refs": ["doc/requirements/wallet-balance-refresh.md#REQ-WALLET-BALANCE-REFRESH"],
+            "authority_ref": "decision:balance-refresh-policy",
+            "outcomes": [{"kind": "done", "applicability": "applies"}]}]}]
+        bp_bad["design_views"][0]["operation_outcomes"] = []
+        bp_file.write_text(yaml.safe_dump(bp_bad, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        c_ob, r_ob, raw_ob = _run_cli(self.root, "check", "--feature", fid, "--outcomes")
+        self.assertEqual(1, c_ob, raw_ob)
+        joined = "\n".join(r_ob["problems"])
+        self.assertIn("非法挂载位置", joined)
+        self.assertIn("contracts[0].operation_outcomes", joined)
+        self.assertIn("kind", joined)
 
     def test_direct_10_chapter_project_check_and_svg_view_parity(self) -> None:
         """无映射卡直出十章 AR/story.md：project、check --draft / check（M10/P10）、view 切换与 Mermaid-only SHA 不变性。"""

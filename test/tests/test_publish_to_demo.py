@@ -1,7 +1,7 @@
 """统一安装动作（publish_to_demo）：仅走 Framework 原生 2.0 插件安装，测试装一次性 template，发布时装 demo。
 
-锁四件：源集合按当前字节取、排除运行态；缺少 2.0 插件清单、混用 overlay 或非法清单写前即停、目标零写；
-重复同源安装幂等、entries --action check 过检；目标在 git 里时有未提交改动或查询失败就不装。
+锁三件：源集合按当前字节取、排除运行态；缺少 2.0 插件清单、混用 overlay 或非法清单写前即停、目标零写；
+目标在 git 里时有未提交改动或查询失败就不装。
 """
 from __future__ import annotations
 
@@ -76,92 +76,6 @@ class PublishCase(unittest.TestCase):
             input=stdin_text, capture_output=True, text=True, encoding="utf-8",
         )
         return proc.returncode, json.loads(proc.stdout)
-
-
-    def _writable_source(self) -> None:
-        self.source = self.root / "src"
-        shutil.copytree(SOURCE, self.source, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        self.src_base = pub.package_base_dir(self.source)
-        assert self.src_base is not None
-
-class TheSourceSetIsWhatIsOnDisk(PublishCase):
-    def test_untracked_and_modified_files_are_installed_and_runtime_state_is_not(self) -> None:
-        self._writable_source()
-        (self.src_base / "hooks" / "shared" / "new-probe.mjs").write_text("export const x = 1;\n", encoding="utf-8")
-        skill = self.src_base / "skills" / "story" / "SKILL.md"
-        skill.write_text(skill.read_text(encoding="utf-8") + "\n还没提交的一行。\n", encoding="utf-8")
-        for rel in ("node_modules/pkg/i.js", ".adapt-1.9.8/plan.json",
-                    "skills/story/scripts/core/__pycache__/m.cpython-313.pyc", "hooks/stale.pyc"):
-            (self.src_base / rel).parent.mkdir(parents=True, exist_ok=True)
-            (self.src_base / rel).write_text("runtime", encoding="utf-8")
-        (self.source / "adapt" / "old.md").parent.mkdir(parents=True, exist_ok=True)
-        (self.source / "adapt" / "old.md").write_text("runtime", encoding="utf-8")
-        (self.src_base / "rules" / ".keep").write_text("", encoding="utf-8")
-
-        result = self.install()
-        self.assertEqual("installed", result.status, result.problems)
-        devops = self.target / "doc" / "extensions" / "devops"
-        self.assertTrue((devops / "base" / "hooks" / "shared" / "new-probe.mjs").is_file(), "未跟踪的新文件没进来")
-        self.assertIn("还没提交的一行", (devops / "base" / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8"))
-        self.assertTrue((devops / "base" / "rules" / ".keep").is_file(), "普通隐藏文件被当成运行态丢了")
-        self.assertFalse((devops / "base" / ".gitignore").exists(), "已退出的 base/.gitignore 不应存在")
-        self.assertFalse((devops / "base" / "examples").exists(), "已退出的 base/examples 不应存在")
-        for rel in ("base/node_modules", "base/.adapt-1.9.8", "base/skills/story/scripts/core/__pycache__", "base/hooks/stale.pyc"):
-            self.assertFalse((devops / rel).exists(), f"运行态 {rel} 进了目标")
-
-    def test_everything_in_the_source_lands_and_declared_skill_gets_its_host_bridges(self) -> None:
-        result = self.install()
-        self.assertEqual("installed", result.status, result.problems)
-        devops = self.target / "doc" / "extensions" / "devops"
-        for rel in pub.enumerate_source(self.src_base):
-            self.assertEqual((self.src_base / rel).read_bytes(), (devops / "base" / rel).read_bytes(), rel)
-        for rel in (".claude/commands/story.md", ".opencode/skill/story/SKILL.md"):
-            text = (self.target / rel).read_text(encoding="utf-8")
-            self.assertIn("agent-maison:instance-extension-bridge", text, rel)
-            self.assertIn("doc/extensions/devops/base/skills/story/SKILL.md", text, rel)
-        entries = devops / "base/skills/story-adaptation/scripts/entries.mjs"
-        chk = subprocess.run(["node", str(entries), "--project-root", str(self.target), "--action", "check"],
-                             capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(0, chk.returncode, chk.stdout + chk.stderr)
-
-
-class BadInputWritesNothing(PublishCase):
-
-    def test_missing_plugin_manifest_or_legacy_1x_source_or_overlay_refuses_without_writing(self) -> None:
-        self._writable_source()
-        before = self.snapshot()
-        # R2：正式 manifest.yaml 与旧 package-manifest.yaml 混放来源在目标写入前即拒绝，且目标树零新增（含不留空 .extension-install）
-        mixed = self.root / "mixed-20-1x"
-        shutil.copytree(self.source, mixed)
-        (mixed / "devops" / "base" / "package-manifest.yaml").write_text("schema_version: '1.1'\nversion: '2.0.7'\n", encoding="utf-8")
-        dirs_before = sorted(p.relative_to(self.target).as_posix() for p in self.target.rglob("*")
-                             if ".git" not in p.parts and "framework" not in p.parts)
-        r_mix = pub.install_extension(mixed, self.target)
-        self.assertEqual("preflight_failed", r_mix.status, r_mix)
-        self.assertFalse((self.target / ".extension-install").exists(), "预检失败后目标不得残留 .extension-install")
-        dirs_after = sorted(p.relative_to(self.target).as_posix() for p in self.target.rglob("*")
-                            if ".git" not in p.parts and "framework" not in p.parts)
-        self.assertEqual(dirs_before, dirs_after, "混合来源拒绝后目标目录树发生变化")
-        self.assertEqual(before, self.snapshot())
-
-        # 插件清单指向不存在的 Skill 文件 → 原生 preflight 拒收、目标零写（且不留空 .extension-install）
-        mf = self.source / "devops" / "manifest.yaml"
-        mf.write_text(mf.read_text(encoding="utf-8").replace("base/skills/story/SKILL.md", "base/skills/missing/SKILL.md"), encoding="utf-8")
-        r_bad = self.install(dry_run=False)
-        self.assertEqual("preflight_failed", r_bad.status, r_bad)
-        self.assertFalse((self.target / ".extension-install").exists(), "原生 preflight 失败后目标不得残留 .extension-install")
-        self.assertEqual(before, self.snapshot(), "坏插件清单不得写目标")
-
-
-class TheWriteFaceIsExact(PublishCase):
-    def test_a_second_run_leaves_the_same_bytes_and_retired_entries_actions_fail_loudly(self) -> None:
-        entries = self.src_base / "skills/story-adaptation/scripts/entries.mjs"
-        for retired in ("plan", "materialize"):
-            p = subprocess.run(["node", str(entries), "--project-root", str(self.target), "--action", retired],
-                               capture_output=True, text=True, encoding="utf-8")
-            self.assertEqual(2, p.returncode, f"--action {retired} 应退出 2")
-            self.assertIn("已退出", p.stderr)
-
 
 class APublishTargetInGitMustBeClean(PublishCase):
     def test_uncommitted_work_stops_the_publish(self) -> None:

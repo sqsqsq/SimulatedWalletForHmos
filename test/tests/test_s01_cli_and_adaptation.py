@@ -51,16 +51,29 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
         }, indent=2) + "\n", encoding="utf-8")
 
-    def test_help_limits_and_uninitialized_status_is_readonly(self) -> None:
+    def test_next_initializes_idempotently_and_rejects_legacy_2x_flow(self) -> None:
+        """G2：新工程上 help、只读 status 与参数校验全部零写盘；首 next 初始化、重入幂等；旧 2.x flow 明拒并保原件，按公开恢复路线可重起。"""
+        usage_file = self.root / "doc" / "usage.json"
+        before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
+
+        # 公开帮助与参数校验（未初始化）：可运行 help 分派到每条命令，非法参数点名规则
         h_all = _run(["node", str(CLI), "--help"], self.root)
         self.assertEqual(0, h_all.returncode)
         self.assertLessEqual(len(h_all.stdout.splitlines()), 20)
-        for sub in ("status", "next", "import", "decide", "review", "publish", "update"):
+        for sub in ("status", "next", "import", "decide", "project", "check", "view", "review", "publish", "update", "dispatch"):
             h_sub = _run(["node", str(CLI), sub, "--help"], self.root)
             self.assertEqual(0, h_sub.returncode, sub)
             self.assertLessEqual(len(h_sub.stdout.splitlines()), 20, sub)
+        for args, rule in (
+            (["status", "--project-root", str(self.root), "--json"], "missing_feature"),
+            (["frobnicate", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], "unknown_command"),
+            (["status", "--feature", "bad id", "--project-root", str(self.root), "--json"], "invalid_feature_id"),
+        ):
+            bad = _run(["node", str(CLI), *args], self.root)
+            self.assertEqual(1, bad.returncode, bad.stdout + bad.stderr)
+            self.assertEqual(rule, json.loads(bad.stdout)["error"]["rule"], bad.stdout)
 
-        before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
+        # 未初始化 status 严格只读：连续两次同字节，本地单与系统单同一 S1 起点；help、status 与参数校验整棵树零写盘
         for feat, expected_src in (("LOCAL-17", "local"), ("AR90001", "system")):
             r1 = _run(["node", str(CLI), "status", "--feature", feat, "--project-root", str(self.root), "--json"], self.root)
             r2 = _run(["node", str(CLI), "status", "--feature", feat, "--project-root", str(self.root), "--json"], self.root)
@@ -69,18 +82,40 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             doc = json.loads(r1.stdout)
             self.assertEqual({"ok": True, "feature": feat, "source": expected_src,
                               "stage": "S1", "outcome": "action", "next": "next", "evidence": []}, doc)
-        after = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
-        self.assertEqual(before, after, "status 不应写盘或建 usage")
+        self.assertEqual(before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
+                         "help / 只读 status / 参数校验都不应写盘或建 usage")
 
-    def test_next_initializes_idempotently_and_rejects_legacy_2x_flow(self) -> None:
-        # status 与 next --preview 在未推进前严格只读，不写 doc/usage.json；有效 next 触发 S1 才写 doc/usage.json begin
-        usage_file = self.root / "doc" / "usage.json"
+        # next --preview：照实建骨架并如实报已初始化，但不记 usage
         r_prev = _run(["node", str(CLI), "next", "--feature", "LOCAL-PREV", "--preview", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(0, r_prev.returncode)
-        r_st0 = _run(["node", str(CLI), "status", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
-        self.assertEqual(0, r_st0.returncode)
-        self.assertFalse(usage_file.exists(), "status / next --preview 不应私自写 doc/usage.json")
+        self.assertTrue(json.loads(r_prev.stdout)["initialized"])
+        self.assertFalse(usage_file.exists(), "next --preview 不应私自写 doc/usage.json")
 
+        # 旧版 2.x story-flow.json：status 与 next 都明拒、原件与现场零改动；按公开恢复路线清理后 next 可重起
+        leg_dir = self.root / "doc" / "features" / "LEGACY-1" / "AR" / "story-src"
+        leg_dir.mkdir(parents=True, exist_ok=True)
+        leg_file = leg_dir / "story-flow.json"
+        leg_bytes = b'{"schema":7,"status":"gathering"}\n'
+        leg_file.write_bytes(leg_bytes)
+        leg_before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
+        for cmd in ("status", "next"):
+            r_leg = _run(["node", str(CLI), cmd, "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
+            self.assertEqual(1, r_leg.returncode, r_leg.stdout + r_leg.stderr)
+            err = json.loads(r_leg.stdout)
+            self.assertFalse(err["ok"])
+            self.assertEqual("legacy_2x_flow_unsupported", err["error"]["rule"])
+            self.assertEqual("doc/features/LEGACY-1/AR/story-src/story-flow.json", err["error"]["path"])
+            self.assertIn("story-cli next", err["error"]["action"], "拒绝时须指回公开的重起命令")
+        self.assertEqual(leg_bytes, leg_file.read_bytes())
+        self.assertEqual(leg_before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
+                         "旧 2.x 现场被拒时不应新建 state.json 或改写任何文件")
+        leg_file.unlink()
+        r_restart = _run(["node", str(CLI), "next", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
+        self.assertEqual(0, r_restart.returncode, r_restart.stdout + r_restart.stderr)
+        self.assertTrue(json.loads(r_restart.stdout)["initialized"])
+        self.assertEqual({"schema": 1, "feature": "LEGACY-1"}, json.loads((leg_dir / "state.json").read_text(encoding="utf-8")))
+
+        # 首 next 初始化：建骨架与 state.json、写 usage begin，五槽短卡不超限
         r1 = _run(["node", str(CLI), "next", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
         d1 = json.loads(r1.stdout)
@@ -94,33 +129,28 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         state_file = self.root / "doc" / "features" / "LOCAL-17" / "AR" / "story-src" / "state.json"
         self.assertTrue(state_file.is_file())
         self.assertEqual({"schema": 1, "feature": "LOCAL-17"}, json.loads(state_file.read_text(encoding="utf-8")))
-        self.assertTrue((self.root / "doc" / "features" / "LOCAL-17" / "inbox" / "README.md").is_file())
+        readme_file = self.root / "doc" / "features" / "LOCAL-17" / "inbox" / "README.md"
+        self.assertTrue(readme_file.is_file())
         self.assertTrue(usage_file.is_file(), "S06：有效 next 触发 S1 应写入 doc/usage.json begin")
         usage_before_status = usage_file.read_bytes()
+        state_bytes, readme_bytes = state_file.read_bytes(), readme_file.read_bytes()
 
-        # 重入幂等 & status 保持只读
+        # 重入幂等：不重复初始化，state.json 与收件箱说明原字节不变，同一张卡
         r2 = _run(["node", str(CLI), "next", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(0, r2.returncode)
-        self.assertFalse(json.loads(r2.stdout)["initialized"])
+        d2 = json.loads(r2.stdout)
+        self.assertFalse(d2["initialized"])
+        self.assertEqual((d1["stage"], d1["next"], d1["card"]), (d2["stage"], d2["next"], d2["card"]))
+        self.assertEqual(state_bytes, state_file.read_bytes(), "重入 next 不应改写 state.json")
+        self.assertEqual(readme_bytes, readme_file.read_bytes())
 
+        # 已初始化后 status 仍只读
         s1 = _run(["node", str(CLI), "status", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
         s2 = _run(["node", str(CLI), "status", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(0, s1.returncode)
         self.assertEqual(s1.stdout, s2.stdout)
         self.assertEqual(usage_before_status, usage_file.read_bytes(), "status 不应修改 doc/usage.json")
-
-        # 旧版 2.x story-flow.json 明确拒收并保原件
-        leg_dir = self.root / "doc" / "features" / "LEGACY-1" / "AR" / "story-src"
-        leg_dir.mkdir(parents=True, exist_ok=True)
-        leg_file = leg_dir / "story-flow.json"
-        leg_bytes = b'{"schema":7,"status":"gathering"}\n'
-        leg_file.write_bytes(leg_bytes)
-        r_leg = _run(["node", str(CLI), "status", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
-        self.assertEqual(1, r_leg.returncode)
-        err = json.loads(r_leg.stdout)
-        self.assertFalse(err["ok"])
-        self.assertEqual("legacy_2x_flow_unsupported", err["error"]["rule"])
-        self.assertEqual(leg_bytes, leg_file.read_bytes())
+        self.assertEqual(state_bytes, state_file.read_bytes(), "status 不应修改 state.json")
 
 
 class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):

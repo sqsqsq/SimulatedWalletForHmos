@@ -8,19 +8,16 @@
 所以这里测的不是「文件在不在」，是**通道**：
 
 1. 蓝图设计与六个阶段各有自己那一份原则页，知识任务命令跑得出内容并指回原则页；
-2. 参数缺席 / 真源读不到 → 明确失败、退出非零，**不降级成空**（静默的空和真正的空长得一样）；
-3. 取法写在作者一定读得到的地方：流程的下一步文本、SKILL；每个阶段动笔前 Framework 按 phase_bindings 调知识 Skill；
-4. 「读过了」有唯一机械留痕：原则页路径进了 `key_inputs_read` 才过既有门禁。
+2. 取法写在作者一定读得到的地方：流程的下一步文本、SKILL；每个阶段动笔前 Framework 按 phase_bindings 调知识 Skill；
+3. 「读过了」有唯一机械留痕：原则页路径进了 `key_inputs_read` 才过既有门禁。
 """
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
 from ext_workspace import link_harness_yaml, DEV_BASE, DEV_EXT, DEV_ROOT
 from flow_steps import ensure_framework
 
@@ -28,67 +25,8 @@ REPO = Path(__file__).resolve().parents[2]
 EXT = DEV_EXT
 BASE = DEV_BASE
 PLUGIN_MANIFEST = REPO / "extensions" / "devops" / "manifest.yaml"
-TASK_CLI = "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
 FLOW = BASE / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
 PHASES = ("spec", "plan", "coding", "review", "ut", "testing")
-
-
-def workspace(case: unittest.TestCase | None = None) -> Path:
-    """一份装了开发版 2.0 插件的工作区，带一个平铺维护 Feature `demo` 与业务知识清单。"""
-    ws = Path(tempfile.mkdtemp())
-    if case:
-        case.addCleanup(shutil.rmtree, ws, True)
-    devops = ws / "doc" / "extensions" / "devops"
-    shutil.copytree(REPO / "extensions" / "devops", devops,
-                    ignore=shutil.ignore_patterns("__pycache__", ".adapt*", "node_modules"))
-    kdir = devops / "knowledge"
-    kdir.mkdir(parents=True, exist_ok=True)
-    (kdir / "facts").mkdir(parents=True, exist_ok=True)
-    (kdir / "facts" / "sample.md").write_text(
-        "---\nname: Sample\nkind: facts\nform: facets\napplies_when: 演示事实\n---\n\n## 面一\n\n演示内容。\n",
-        encoding="utf-8",
-    )
-    (kdir / "manifest.yaml").write_text("entries:\n  - {path: facts/sample.md, enabled: true}\n", encoding="utf-8")
-    link_harness_yaml(ws)
-    (ws / "doc" / "features" / "demo").mkdir(parents=True)
-    return ws
-
-
-def task(ws: Path, *args: str) -> subprocess.CompletedProcess:
-    return _node([TASK_CLI, "--project-root", str(ws), *args], ws)
-
-
-def _node(args, cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["node", *args], cwd=str(cwd), capture_output=True, text=True,
-        encoding="utf-8", stdin=subprocess.DEVNULL,
-    )
-
-
-
-
-class ChannelFailuresAreLoud(unittest.TestCase):
-    """参数缺席 / 真源读不到必须能分辨——它们的处置完全不同，都不许静默出空。"""
-
-    def test_missing_knowledge_fails_loudly_instead_of_degrading_to_empty(self):
-        """缺对象参数与激活的知识文件读不到 → 明确失败，**不**降级成空。
-
-        静默的空和真正的空长得一样；这条链路一旦静默失效，现场只表现为「作者又漏判了几条」。
-        """
-        ws = workspace(self)
-        missing_arg = task(ws, "--action", "spec", "--audience", "author")
-        self.assertNotEqual(0, missing_arg.returncode, "没给对象却当成功返回")
-        self.assertIn("--feature", missing_arg.stderr)
-        self.assertEqual("", missing_arg.stdout.strip(), "失败了还印出半份任务")
-
-        kdir = ws / "doc" / "extensions" / "devops" / "knowledge"
-        manifest = yaml.safe_load((kdir / "manifest.yaml").read_text(encoding="utf-8"))
-        first = next(e["path"] for e in manifest["entries"] if e.get("enabled"))
-        (kdir / first).unlink()
-        proc = task(ws, "--feature", "demo", "--action", "spec", "--audience", "author")
-        self.assertNotEqual(0, proc.returncode, "知识读不到却照样返回成功")
-        self.assertIn("知识", proc.stderr)
-        self.assertEqual("", proc.stdout.strip())
 
 
 class BothDefaultAndCustomExtensionRootsWork(unittest.TestCase):

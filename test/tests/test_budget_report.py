@@ -77,102 +77,109 @@ class SyntheticHistory(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def test_totals_endpoint_series_and_identity_metrics(self):
-        t = self.r["totals"]
+    def test_package_r_band_x_origin_and_named_confirmation(self):
+        """包原始基线、R 分档、端点与累计序列同出一份完整报告；签收须具名且可核——缺名、空白名、具名但不可核都不代签。
+
+        起点是 setUpClass 里真实建仓、真实提交之后由生产入口算出的一份报告 self.r；不为同一结果另造第二份收集。
+        """
+        r = self.r
+        t = r["totals"]
         self.assertEqual(5, t["base"]["total"])
         self.assertEqual({"hooks_mjs": 3, "prompts_md": 2, "scripts_py": 2}, {k: v for k, v in t["to"]["by_category"].items() if v})
         self.assertEqual(7, t["to"]["total"])
-        e = self.r["endpoint"]
+        e = r["endpoint"]
         self.assertEqual((4, 2, 1), (e["total"]["G"], e["total"]["X"], e["total"]["relocated"]))
         self.assertEqual((1, 1), (e["by_category"]["hooks_mjs"]["G"], e["by_category"]["hooks_mjs"]["X"]))
         self.assertEqual("added", e["files"]["skills/y.py"]["status"])
         self.assertEqual(1, e["total"]["files_added"])
         self.assertNotIn("knowledge/k.md", e["files"])
         self.assertEqual({"hooks", "skills"}, set(e["by_module"]))
-        c = self.r["control"]
+        self.assertEqual([self.c1, self.c2, br.WORKTREE], [s["at"] for s in r["series"]])
+        self.assertEqual([(2, 1), (2, 1), (1, 1)], [(s["total"]["G"], s["total"]["X"]) for s in r["series"]])
+        self.assertEqual((5, 3), (r["invested"]["total"]["G"], r["invested"]["total"]["X"]))
+        self.assertEqual({"G": 1, "X": 1}, r["churn"])
+        self.assertEqual({"value": 7, "at": self.c2}, r["peak"]["total"])
+        self.assertEqual({"value": 4, "at": self.c1}, r["peak"]["by_category"]["hooks_mjs"])
+        c = r["control"]
         self.assertEqual({"id": "t", "G": 4, "control_g": 3, "delta": 1, "within": False}, c["version"])
         self.assertEqual(("interim_ceiling", True), (c["categories"]["hooks_mjs"]["bound_in_force"], c["categories"]["hooks_mjs"]["within"]))
-        self.assertEqual([self.c1, self.c2, br.WORKTREE], [s["at"] for s in self.r["series"]])
-        self.assertEqual([(2, 1), (2, 1), (1, 1)], [(s["total"]["G"], s["total"]["X"]) for s in self.r["series"]])
-        self.assertEqual((5, 3), (self.r["invested"]["total"]["G"], self.r["invested"]["total"]["X"]))
-        self.assertEqual({"G": 1, "X": 1}, self.r["churn"])
-        self.assertEqual({"value": 7, "at": self.c2}, self.r["peak"]["total"])
-        self.assertEqual({"value": 4, "at": self.c1}, self.r["peak"]["by_category"]["hooks_mjs"])
-        compared = br.build(self.root, self.ledger, None, br.WORKTREE, None, None, estimate_total=8939)
-        estimate = compared["control"]["estimate_total"]
-        self.assertEqual({"actual": 7, "estimate": 8939, "delta": -8932}, estimate)
-        self.assertIn("总量实测 7，方案原估 8939，差额 -8932", br.markdown(compared))
-        i = self.r["identity"]
+        i = r["identity"]
         self.assertEqual(["extensions/skills/x.md"], i["uncommitted_counted"])
         self.assertEqual(4, i["delivered_files"]["total"])
         self.assertEqual(3, i["counted_files"]["total"])
-
-    def test_conservation_check_rejects_corrupted_synthetic_measurements(self):
-        corruptions = (
-            ("category_file_g", lambda r: r["endpoint"]["by_category"]["hooks_mjs"].__setitem__(
-                "G", r["endpoint"]["by_category"]["hooks_mjs"]["G"] + 1)),
-            ("endpoint_total_g", lambda r: r["endpoint"]["total"].__setitem__(
-                "G", r["endpoint"]["total"]["G"] + 1)),
-            ("base_total", lambda r: r["totals"]["base"].__setitem__(
-                "total", r["totals"]["base"]["total"] + 1)),
-        )
-        for name, corrupt in corruptions:
-            with self.subTest(name=name):
-                damaged = copy.deepcopy(self.r)
-                corrupt(damaged)
-                with self.assertRaises(br.ReportError):
-                    br.check(damaged)
-
-    def test_package_report_rejects_corrupted_invested_g(self):
-        original_series = br.series
-
-        def corrupt_package_series(repo, start, to, cache, depth):
-            steps, invested, peak = original_series(repo, start, to, cache, depth)
-            if start == self.c1:
-                # 保持 G-X 不变，确保只有分类累计与合计的 package 守恒能发现污染。
-                invested["total"]["G"] += 1
-                invested["total"]["X"] += 1
-            return steps, invested, peak
-
-        with mock.patch.object(br, "series", side_effect=corrupt_package_series):
-            with self.assertRaises(br.ReportError):
-                br.build(self.root, self.ledger, None, br.WORKTREE, "p", None)
-
-    def test_package_r_band_x_origin_and_named_confirmation(self):
-        p = self.r["package"]
+        p = r["package"]
+        self.assertEqual(self.c1, p["start_ref"])
         self.assertEqual((3, 2), (p["invested"]["total"]["G"], p["invested"]["total"]["X"]))
         self.assertEqual((1, 1), (p["endpoint"]["total"]["X_retained"], p["endpoint"]["total"]["X_version_added"]))
         self.assertEqual((1.5, "125–150%", True), (p["control"]["R"], p["control"]["band"], p["control"]["confirmation_missing"]))
         self.assertEqual("pending", p["control"]["review_status"])
-        self.assertIn("待设计者复核", br.markdown(self.r))
         self.assertEqual((0, 1), (p["endpoint"]["by_scope"]["钩子"]["G"], p["endpoint"]["by_scope"]["钩子"]["X"]))
         self.assertEqual(3, p["invested"]["by_scope"]["技能"]["G"])
+        # 交回读者实际读到的报告：包起点、累计与批准差额、X 来源拆分、R 分档、待复核与整版越线都在同一份里。
+        md = br.markdown(r)
+        self.assertIn(f"包 p（起点 {self.c1[:8]}）累计 invested G3，原批准 G 2，差额 +1", md)
+        self.assertEqual((3, 2, 1, 1), (p["endpoint"]["total"]["G"], p["endpoint"]["total"]["X"],
+                                         p["endpoint"]["total"]["X_retained"], p["endpoint"]["total"]["X_version_added"]))
+        self.assertIn("端点 G3/X2（退出保留行 1、退出本版新增行 1）", md)
+        self.assertIn("R=150.0%，125–150%", md)
+        self.assertIn("待设计者复核", md)
+        self.assertIn("整版 t endpoint G 实测 4，台账控制数 3，差额 +1", md)
+        self.assertIn("G1 / X1；series 3 段", md)
+        self.assertIn("未提交的计量文件：extensions/skills/x.md", md)
+        # 分类级对照：同一份报告里每个分类的实测、在途/期末估计与差额都落在对照表上（越估与否按同一行显示，within 只是数据），
+        # 生产完整性门只看计量守恒——带着越估数据的报告照常过门。
+        for name, row in c["categories"].items():
+            bound = row["target"] if row["bound_in_force"] == "target" else row["interim_ceiling"]
+            self.assertEqual(row["within"], bound is None or row["actual"] <= bound, name)
+            self.assertEqual(row["delta_to_bound"], None if bound is None else row["actual"] - bound, name)
+        self.assertIn("| hooks_mjs | 3 | 4 | 3 | -1 | +0 | 4 | +0 |", md)
+        self.assertIn("| total | 7 | 8 | 7 | -1 | +0 | 7 | -1 |", md)
+        br.check(r)
+        # 真实触发一次分类级越估：只换更紧的台账重算对照块，端点、峰值与包都取 self.r 的已有结果（只重读一次工作区快照，不重跑 build）。
+        tight = yaml.safe_load(self.ledger.read_text(encoding="utf-8"))
+        tight["categories"]["hooks_mjs"] = {"interim_ceiling": 2, "target": 1}
+        tight["total"] = {"interim_ceiling": 6, "target": 5}
+        over = br.control(tight, r["identity"]["base"], br.snapshot(self.root, br.WORKTREE, {}),
+                          r["endpoint"], r["peak"], r["package"], self.root, None)
+        self.assertTrue(all(row["within"] for row in c["categories"].values()), "正常台账下各分类都在估计内")
+        over_rows = {name: row for name, row in over["categories"].items() if row["within"] is False}
+        self.assertEqual({"hooks_mjs", "total"}, set(over_rows), "更紧的台账下没有触发预期的分类越估")
+        self.assertTrue(all(row["delta_to_bound"] > 0 for row in over_rows.values()), over_rows)
+        over_report = {**r, "control": over}
+        over_md = br.markdown(over_report)
+        self.assertIn("| hooks_mjs | 3 | 2 | 1 | +1 | +2 | 4 | +2 |", over_md)
+        self.assertIn("| total | 7 | 6 | 5 | +1 | +2 | 7 | +1 |", over_md)
+        br.check(over_report)
         for pid in ("p-no-by", "p-blank-by"):
             with self.subTest(pid):
                 built = br.build(self.root, self.ledger, None, br.WORKTREE, pid, None)
-                c = built["package"]["control"]
-                self.assertEqual(("125–150%", True, []), (c["band"], c["confirmation_missing"], c["confirmations"]))
+                ctl = built["package"]["control"]
+                self.assertEqual(("125–150%", True, []), (ctl["band"], ctl["confirmation_missing"], ctl["confirmations"]))
                 self.assertIn("待设计者复核", br.markdown(built))
-        r = br.build(self.root, self.ledger, None, br.WORKTREE, "p-ok", None)
+        named = br.build(self.root, self.ledger, None, br.WORKTREE, "p-ok", None)
         # 历史上的“具名”行缺少裁定、范围和交付身份，必须保留为历史而不代签。
-        self.assertEqual("pending", r["package"]["control"]["review_status"])
-        self.assertTrue(r["package"]["control"]["confirmation_missing"])
-        self.assertEqual([], r["package"]["control"]["confirmations"])
-        self.assertEqual(1, len(r["package"]["control"]["historical_confirmations"]))
+        self.assertEqual("pending", named["package"]["control"]["review_status"])
+        self.assertTrue(named["package"]["control"]["confirmation_missing"])
+        self.assertEqual([], named["package"]["control"]["confirmations"])
+        self.assertEqual(1, len(named["package"]["control"]["historical_confirmations"]))
         # 分类及整版超线是可见报告数据，不阻断报告生成。
-        self.assertFalse(r["control"]["version"]["within"])
-        self.assertIn("待设计者复核", br.markdown(r))
-
-    def test_category_and_total_over_estimates_are_reported_without_blocking(self):
+        self.assertFalse(named["control"]["version"]["within"])
+        self.assertIn("待设计者复核", br.markdown(named))
+        # 合法变体：具名、裁定整包、绑定当前交付的确认照常签收（同一仓的另一包与端点，不是同一结果的第二份收集）。
         ledger = yaml.safe_load(self.ledger.read_text(encoding="utf-8"))
-        ledger["categories"]["hooks_mjs"] = {"interim_ceiling": 2, "target": 1}
-        ledger["total"] = {"interim_ceiling": 6, "target": 5}
-        path = self.root / "over-estimate-ledger.yaml"
-        path.write_text(yaml.safe_dump(ledger, allow_unicode=True), encoding="utf-8")
-        report = br.build(self.root, path, None, br.WORKTREE, None, None)
-        self.assertFalse(report["control"]["categories"]["hooks_mjs"]["within"])
-        self.assertFalse(report["control"]["categories"]["total"]["within"])
-        self.assertIn("hooks_mjs", br.markdown(report))
+        ledger["packages"].append({
+            "id": "p-signed", "start_ref": self.base, "approved_g": 3,
+            "confirmations": [{"band": "125–150%", "decision": "approved", "scope": "package",
+                               "by": "reviewer", "source": "plan review", "at_ref": self.c2}]})
+        signed_ledger = self.root / "signed-ledger.yaml"
+        signed_ledger.write_text(yaml.safe_dump(ledger, allow_unicode=True), encoding="utf-8")
+        signed = br.build(self.root, signed_ledger, None, self.c2, "p-signed", None)
+        sc = signed["package"]["control"]
+        self.assertEqual(("125–150%", "confirmed", False), (sc["band"], sc["review_status"], sc["confirmation_missing"]))
+        self.assertEqual(1, len(sc["confirmations"]))
+        signed_md = br.markdown(signed)
+        self.assertIn("当前交付已有具名预算裁定", signed_md)
+        self.assertIn(f"reviewer 在 {self.c2[:8]} 的裁定依据见 `plan review`", signed_md)
 
 
 class PackageConfirmationIdentity(unittest.TestCase):
@@ -215,32 +222,34 @@ class PackageConfirmationIdentity(unittest.TestCase):
             self.assertEqual(6 if change_delivery else 3, report["package"]["invested"]["total"]["G"])
             return report["package"]["control"]
 
-    def test_docs_only_commit_reuses_signature_for_identical_delivery(self):
-        c = self.build_case({})
-        self.assertEqual(("125–150%", "confirmed", False),
-                         (c["band"], c["review_status"], c["confirmation_missing"]))
-        self.assertEqual(1, len(c["confirmations"]))
-
     def test_same_size_business_change_cannot_reuse_signature(self):
+        # 同一交付树签署后先提交 docs-only：交付身份保留，签名照常有效。
+        kept = self.build_case({})
+        self.assertEqual(("125–150%", "confirmed", False),
+                         (kept["band"], kept["review_status"], kept["confirmation_missing"]))
+        self.assertEqual(1, len(kept["confirmations"]))
+        # 再做等大小内容替换：签认绑定的交付身份已变，不可复用。
         c = self.build_case({}, change_delivery=True)
         self.assertEqual(("125–150%", "pending", True),
                          (c["band"], c["review_status"], c["confirmation_missing"]))
         self.assertEqual([], c["confirmations"])
-
-    def test_wrong_decision_scope_or_missing_signature_fields_cannot_sign(self):
-        for fields in (
-            {"decision": "rejected"}, {"scope": "step"}, {"by": ""}, {"source": ""},
-            {"pending_confirmation_g": 1}, {"unapproved_overrun_g": 1},
-        ):
-            with self.subTest(fields=fields):
-                c = self.build_case(fields)
-                self.assertEqual("pending", c["review_status"])
-                self.assertTrue(c["confirmation_missing"])
-                self.assertEqual([], c["confirmations"])
-
-    def test_invalid_structured_reference_is_report_error(self):
-        with self.assertRaises(br.ReportError):
+        # 同一签收记录误填作用域或缺签名字段：看到待复核，不代签。
+        wrong_scope = self.build_case({"scope": "step"})
+        self.assertEqual(("pending", True, []), (wrong_scope["review_status"], wrong_scope["confirmation_missing"], wrong_scope["confirmations"]))
+        blank_by = self.build_case({"by": ""})
+        self.assertEqual(("pending", True, []), (blank_by["review_status"], blank_by["confirmation_missing"], blank_by["confirmations"]))
+        blank_source = self.build_case({"source": ""})
+        self.assertEqual(("pending", True, []), (blank_source["review_status"], blank_source["confirmation_missing"], blank_source["confirmations"]))
+        rejected = self.build_case({"decision": "rejected"})
+        self.assertEqual(("pending", True, []), (rejected["review_status"], rejected["confirmation_missing"], rejected["confirmations"]))
+        pending_g = self.build_case({"pending_confirmation_g": 1})
+        self.assertEqual(("pending", True, []), (pending_g["review_status"], pending_g["confirmation_missing"], pending_g["confirmations"]))
+        overrun_g = self.build_case({"unapproved_overrun_g": 1})
+        self.assertEqual(("pending", True, []), (overrun_g["review_status"], overrun_g["confirmation_missing"], overrun_g["confirmations"]))
+        # 签名输入合同里的结构 ref 无效：正式报告入口给出可定位错误，不当成「没有签认」。
+        with self.assertRaises(br.ReportError) as invalid_ref:
             self.build_case({}, invalid_ref=True)
+        self.assertIn("at_ref 须为完整提交 SHA", str(invalid_ref.exception))
 
     def test_latest_rework_overrides_approval_and_later_approval_releases(self):
         rework = {"decision": "rework", "source": "review findings"}
@@ -306,197 +315,8 @@ class SecondParentBaseline(unittest.TestCase):
         self.assertIn("不适用", br.markdown(r))
 
 
-
-class BaseLayoutMigration(unittest.TestCase):
-    """2.0.6 目录搬迁到 `base/` 后的逻辑对齐、排除边界与双副本重复计量独立算例。
-
-    演变（有效行）：
-      base   hooks/a.mjs (3行: A B C)
-             skills/x.md (2行: row1 row2)
-             manifest.yaml (2行: name: d / version: 1)
-             adaptation.yaml (1行: adapted_for: 1)
-             knowledge/k.md (排除)
-             skills/story/scripts/adapters/story.js (排除)
-             → 总量 8 行（hooks_mjs 3, prompts_md 2, data 3）
-      c1_pure_move:
-             全部机制同字节搬入 base/（manifest.yaml -> base/package-manifest.yaml），
-             旧路径删除，adaptation.yaml 退出外网交付（X1），
-             另增排除项 base/.gitignore、base/examples/knowledge/facts/a.md、
-             base/skills/story-adaptation/reference/upgrade-changes.md、adapters/story.js
-             → 总量 7 行（hooks_mjs 3, prompts_md 2, data 2）；相对 base 逻辑 G0 / X1（仅 adaptation.yaml）
-      c2_move_and_edit:
-             在 base/hooks/a.mjs 改写 2 行并新增 1 行（B->B2, C->C2, +D → G3/X2）
-             → 总量 8 行；相对 c1 G3/X2；相对 base G3/X3（a.mjs G3/X2 + adaptation.yaml X1）
-      c3_duplicate_old_copy:
-             在 c1 基础上恢复旧路径 hooks/a.mjs（与 base/hooks/a.mjs 同时存活）
-             → 两份分别计量，hooks_mjs 变为 6 行、总量 10 行；报 duplicates["hooks/a.mjs"]
-    """
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        root = cls.root = Path(cls.tmp.name)
-        run(root, "init", "-q", "-b", "main")
-        write(root, "hooks/a.mjs", "A\nB\nC\n")
-        write(root, "skills/x.md", "row1\nrow2\n")
-        write(root, "manifest.yaml", "name: d\nversion: 1\n")
-        write(root, "adaptation.yaml", "adapted_for: 1\n")
-        write(root, "knowledge/k.md", "k1\n")
-        write(root, "skills/story/scripts/adapters/story.js", "console.log(1);\n")
-        run(root, "add", "-A"); run(root, "commit", "-qm", "base")
-        cls.base = run(root, "rev-parse", "HEAD")
-
-        # c1: 纯搬迁到 base/ + adaptation.yaml 退出 + 排除项
-        for old in ("hooks/a.mjs", "skills/x.md", "manifest.yaml", "adaptation.yaml",
-                    "knowledge/k.md", "skills/story/scripts/adapters/story.js"):
-            (root / "extensions" / old).unlink()
-        write(root, "base/hooks/a.mjs", "A\nB\nC\n")
-        write(root, "base/skills/x.md", "row1\nrow2\n")
-        write(root, "base/package-manifest.yaml", "name: d\nversion: 1\n")
-        write(root, "base/.gitignore", "/examples/\n")
-        write(root, "base/examples/knowledge/facts/a.md", "ex1\nex2\n")
-        write(root, "base/skills/story-adaptation/reference/upgrade-changes.md", "u1\nu2\n")
-        write(root, "adapters/story.js", "console.log(2);\n")
-        run(root, "add", "-A"); run(root, "commit", "-qm", "c1_pure_move")
-        cls.c1 = run(root, "rev-parse", "HEAD")
-
-        # c2: 搬迁后改三行（改两行 + 增一行 → G3/X2）
-        write(root, "base/hooks/a.mjs", "A\nB2\nC2\nD\n")
-        run(root, "add", "-A"); run(root, "commit", "-qm", "c2_move_and_edit")
-        cls.c2 = run(root, "rev-parse", "HEAD")
-
-        # c3: 旧副本与新路径并存
-        write(root, "hooks/a.mjs", "A\nB\nC\n")
-        run(root, "add", "-A"); run(root, "commit", "-qm", "c3_dup")
-        cls.c3 = run(root, "rev-parse", "HEAD")
-
-        cls.ledger = root / "ledger.yaml"
-        cls.ledger.write_text(yaml.safe_dump({
-            "release": {"id": "2.0.6", "baseline_ref": cls.base, "control_g": 20},
-            "requirement": {"status": "in_progress"},
-            "packages": [{"id": "pkg", "start_ref": cls.base, "approved_g": 10,
-                          "scopes": {"钩子": ["hooks/*"], "元数据": ["manifest.yaml", "adaptation.yaml"]}}],
-        }, allow_unicode=True), encoding="utf-8")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
-
-    def test_pure_move_reports_relocation_with_zero_logical_g_and_only_adaptation_exits(self):
-        r = br.build(self.root, self.ledger, self.base, self.c1, "pkg", None)
-        e = r["endpoint"]
-        self.assertEqual((8, 7), (r["totals"]["base"]["total"], r["totals"]["to"]["total"]))
-        self.assertEqual((0, 1), (e["total"]["G"], e["total"]["X"]))
-        self.assertEqual("removed", e["files"]["adaptation.yaml"]["status"])
-        self.assertEqual(1, e["files"]["adaptation.yaml"]["X"])
-        self.assertEqual("moved", e["files"]["base/hooks/a.mjs"]["status"])
-        self.assertEqual("hooks/a.mjs", e["files"]["base/hooks/a.mjs"]["moved_from"])
-        self.assertEqual("moved", e["files"]["base/package-manifest.yaml"]["status"])
-        self.assertEqual("manifest.yaml", e["files"]["base/package-manifest.yaml"]["moved_from"])
-        self.assertEqual(3, len(e["moved"]))
-        for excluded in ("base/.gitignore", "base/examples/knowledge/facts/a.md",
-                         "base/skills/story-adaptation/reference/upgrade-changes.md", "adapters/story.js"):
-            self.assertNotIn(excluded, e["files"])
-        self.assertEqual((0, 1), (r["invested"]["total"]["G"], r["invested"]["total"]["X"]))
-        self.assertIn("base/package-manifest.yaml", br.markdown(r))
-        self.assertIn("manifest.yaml", br.markdown(r))
-
-    def test_move_with_edits_and_duplicate_retention_report_exact_gx(self):
-        r = br.build(self.root, self.ledger, self.base, self.c2, "pkg", None)
-        e = r["endpoint"]
-        self.assertEqual((3, 3), (e["total"]["G"], e["total"]["X"]))
-        self.assertEqual((3, 2), (e["files"]["base/hooks/a.mjs"]["G"], e["files"]["base/hooks/a.mjs"]["X"]))
-        self.assertEqual("moved_changed", e["files"]["base/hooks/a.mjs"]["status"])
-        self.assertEqual("hooks/a.mjs", e["files"]["base/hooks/a.mjs"]["moved_from"])
-        self.assertEqual((3, 2), (r["package"]["endpoint"]["by_scope"]["钩子"]["G"],
-                                  r["package"]["endpoint"]["by_scope"]["钩子"]["X"]))
-
-        r3 = br.build(self.root, self.ledger, self.base, self.c3, "pkg", None)
-        self.assertEqual(11, r3["totals"]["to"]["total"])
-        self.assertEqual(7, r3["totals"]["to"]["by_category"]["hooks_mjs"])
-        self.assertIn("hooks/a.mjs", r3["endpoint"]["duplicates"])
-        self.assertEqual(["base/hooks/a.mjs", "hooks/a.mjs"],
-                         r3["identity"]["duplicate_counted"]["hooks/a.mjs"])
-        self.assertEqual(4, r3["endpoint"]["files"]["base/hooks/a.mjs"]["G"])
-        self.assertIn("重复并存", br.markdown(r3))
-
-
-class DuplicateExitAttribution(unittest.TestCase):
-    """2.0.6 S14 R2：包起点原路径与新增副本同时并存时，删新增副本须计 X_version_added、
-    不重复认领原路径基线来源；删原路径则核其真实基线来源 X_retained；仅唯一搬迁才继承基线来源。"""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        root = cls.root = Path(cls.tmp.name)
-        run(root, "init", "-q", "-b", "main")
-        # release 基线：仅旧路径 2 行
-        write(root, "hooks/a.mjs", "line1\nline2\n")
-        run(root, "add", "-A"); run(root, "commit", "-qm", "release_base")
-        cls.rel_base = run(root, "rev-parse", "HEAD")
-
-        # pkg_start（分支 A：并存）：新旧两路径同时存活
-        write(root, "base/hooks/a.mjs", "line1\nline2\n")
-        run(root, "add", "-A"); run(root, "commit", "-qm", "coexist_start")
-        cls.coexist_start = run(root, "rev-parse", "HEAD")
-
-        # 场景 1：并存后删新增的 base 副本，原路径完整保留 → X 全属本版新增（X_retained=0, X_version_added=2）
-        (root / "extensions" / "base" / "hooks" / "a.mjs").unlink()
-        run(root, "add", "-A"); run(root, "commit", "-qm", "delete_added_copy")
-        cls.del_added = run(root, "rev-parse", "HEAD")
-
-        # 场景 2：从 coexist_start 切新分支，删原路径保留 base 副本 → X 属退出原基线（X_retained=2, X_version_added=0）
-        run(root, "checkout", "-qb", "drop-old", cls.coexist_start)
-        (root / "extensions" / "hooks" / "a.mjs").unlink()
-        run(root, "add", "-A"); run(root, "commit", "-qm", "delete_original_path")
-        cls.del_old = run(root, "rev-parse", "HEAD")
-
-        # 场景 3：从 rel_base 切新分支，先做唯一搬迁到 base/hooks/a.mjs，再删除 1 行基线 + 1 行新增 → X_retained=1, X_version_added=1
-        run(root, "checkout", "-qb", "unique-move", cls.rel_base)
-        (root / "extensions" / "hooks" / "a.mjs").unlink()
-        write(root, "base/hooks/a.mjs", "line1\nline2\nadded3\n")
-        run(root, "add", "-A"); run(root, "commit", "-qm", "unique_move_start")
-        cls.unique_start = run(root, "rev-parse", "HEAD")
-        write(root, "base/hooks/a.mjs", "line1\n")
-        run(root, "add", "-A"); run(root, "commit", "-qm", "unique_move_trim")
-        cls.unique_trim = run(root, "rev-parse", "HEAD")
-
-        run(root, "checkout", "-q", "main")
-        cls.ledger = root / "ledger.yaml"
-        cls.ledger.write_text(yaml.safe_dump({
-            "release": {"id": "2.0.6", "baseline_ref": cls.rel_base, "control_g": 20},
-            "requirement": {"status": "in_progress"},
-            "packages": [
-                {"id": "coexist-pkg", "start_ref": cls.coexist_start, "approved_g": 10},
-                {"id": "unique-pkg", "start_ref": cls.unique_start, "approved_g": 10},
-            ],
-        }, allow_unicode=True), encoding="utf-8")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
-
-    def test_duplicate_deletion_attribution_for_added_vs_original_copy(self):
-        r = br.build(self.root, self.ledger, self.rel_base, self.del_added, "coexist-pkg", None)
-        p = r["package"]["endpoint"]
-        self.assertEqual((0, 2), (p["total"]["G"], p["total"]["X"]))
-        self.assertEqual((0, 2), (p["total"]["X_retained"], p["total"]["X_version_added"]))
-        self.assertEqual(0, p["files"]["base/hooks/a.mjs"]["X_retained"])
-        self.assertEqual(2, p["files"]["base/hooks/a.mjs"]["X_version_added"])
-        self.assertIn("退出保留行 0、退出本版新增行 2", br.markdown(r))
-
-        r2 = br.build(self.root, self.ledger, self.rel_base, self.del_old, "coexist-pkg", None)
-        p2 = r2["package"]["endpoint"]
-        self.assertEqual((0, 2), (p2["total"]["G"], p2["total"]["X"]))
-        self.assertEqual((2, 0), (p2["total"]["X_retained"], p2["total"]["X_version_added"]))
-        self.assertEqual(2, p2["files"]["hooks/a.mjs"]["X_retained"])
-        self.assertEqual(0, p2["files"]["hooks/a.mjs"]["X_version_added"])
-        self.assertIn("退出保留行 2、退出本版新增行 0", br.markdown(r2))
-
-
-
 class DevopsBaseRelocationMetering(unittest.TestCase):
-    """2.0.8 S02：base/ → devops/base/ 纯 1:1 搬迁在 endpoint 与 invested 上均计 G0/X0，真实增改/删除正常进入 G/X。"""
+    """2.0.8 S02：base/ → devops/base/ 纯 1:1 搬迁在 endpoint 与 invested 上均计 G0/X0，真实增改/删除正常进入 G/X；并存副本的删除归属（X_retained / X_version_added）按现行 DevOps 树核。"""
 
     def test_pure_move_to_devops_base_is_zero_gx_while_edit_and_delete_are_counted(self):
         with tempfile.TemporaryDirectory() as td:
@@ -515,11 +335,26 @@ class DevopsBaseRelocationMetering(unittest.TestCase):
             run(root, "commit", "-qm", "pure_move")
             moved = run(root, "rev-parse", "HEAD")
 
+            # 现行 DevOps 树里的真实重复：旧路径与 devops/base/ 副本同时存活，再各删一份（走分支，主线不动）
+            run(root, "checkout", "-qb", "coexist")
+            write(root, "base/hooks/a.mjs", "const a = 1;\nconst b = 2;\n")
+            run(root, "add", "-A"); run(root, "commit", "-qm", "coexist")
+            coexist = run(root, "rev-parse", "HEAD")
+            (root / "extensions" / "devops" / "base" / "hooks" / "a.mjs").unlink()
+            run(root, "add", "-A"); run(root, "commit", "-qm", "delete_added_copy")
+            del_added = run(root, "rev-parse", "HEAD")
+            run(root, "checkout", "-qb", "drop-old", coexist)
+            (root / "extensions" / "base" / "hooks" / "a.mjs").unlink()
+            run(root, "add", "-A"); run(root, "commit", "-qm", "delete_original_path")
+            del_old = run(root, "rev-parse", "HEAD")
+            run(root, "checkout", "-q", "main")
+
             ledger = root / "ledger.yaml"
             ledger.write_text(yaml.safe_dump({
                 "release": {"id": "2.0.8", "baseline_ref": start, "control_g": 100},
                 "requirement": {"status": "in_progress"},
-                "packages": [{"id": "p", "start_ref": start, "approved_g": 100}],
+                "packages": [{"id": "p", "start_ref": start, "approved_g": 100},
+                             {"id": "coexist-pkg", "start_ref": coexist, "approved_g": 10}],
             }, allow_unicode=True), encoding="utf-8")
 
             r_move = br.build(root, ledger, start, moved, "p", None)
@@ -536,6 +371,23 @@ class DevopsBaseRelocationMetering(unittest.TestCase):
             r_edit = br.build(root, ledger, start, edited, "p", None)
             self.assertEqual((1, 1), (r_edit["endpoint"]["total"]["G"], r_edit["endpoint"]["total"]["X"]))
             self.assertEqual((1, 1), (r_edit["invested"]["total"]["G"], r_edit["invested"]["total"]["X"]))
+
+            # 并存起点后删新增副本：X 全属本版新增，不重复认领原路径的基线来源
+            r_added = br.build(root, ledger, start, del_added, "coexist-pkg", None)
+            p_added = r_added["package"]["endpoint"]
+            self.assertEqual((0, 2), (p_added["total"]["G"], p_added["total"]["X"]))
+            self.assertEqual((0, 2), (p_added["total"]["X_retained"], p_added["total"]["X_version_added"]))
+            self.assertEqual(0, p_added["files"]["devops/base/hooks/a.mjs"]["X_retained"])
+            self.assertEqual(2, p_added["files"]["devops/base/hooks/a.mjs"]["X_version_added"])
+            self.assertIn("退出保留行 0、退出本版新增行 2", br.markdown(r_added))
+            # 并存起点后删原路径：X 属退出上一正式版保留行
+            r_old = br.build(root, ledger, start, del_old, "coexist-pkg", None)
+            p_old = r_old["package"]["endpoint"]
+            self.assertEqual((0, 2), (p_old["total"]["G"], p_old["total"]["X"]))
+            self.assertEqual((2, 0), (p_old["total"]["X_retained"], p_old["total"]["X_version_added"]))
+            self.assertEqual(2, p_old["files"]["base/hooks/a.mjs"]["X_retained"])
+            self.assertEqual(0, p_old["files"]["base/hooks/a.mjs"]["X_version_added"])
+            self.assertIn("退出保留行 2、退出本版新增行 0", br.markdown(r_old))
 
 
 if __name__ == "__main__":

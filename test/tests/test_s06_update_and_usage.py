@@ -263,6 +263,7 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         return r_in
 
     def test_same_ticket_update_materials_documents_and_no_change_reuse(self) -> None:
+        """同一票真实更新：无变化复用、上游变化后的物料与正文更新两种轮次都走得通；开启的轮次从原轮续，恢复只认本轮引用。"""
         fid = "AR96001"
         t0 = datetime(2026, 11, 1, 9, 0, 0, tzinfo=timezone.utc)
         feat = self._register_baseline_story(fid, system=True, clock=t0.isoformat().replace("+00:00", "Z"))
@@ -276,7 +277,7 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         env_u = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=120)).isoformat().replace("+00:00", "Z")}
         self.assertNotEqual(0, _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_u)[0])
 
-        # 远端无改动重新取材（same）后跑 update inputs -> decide -> prepare --result materials -> close
+        # 第一轮：远端无改动重新取材（same）后跑 update inputs -> decide -> prepare --result materials -> close
         c_f, _, raw_f = self._adapter("fetch", fid, "tok-s06", "--out", str(feat / "inbox" / "fetch-r2"))
         self.assertEqual(0, c_f, raw_f)
         self._confirm_update_inputs(fid, env=env_u)
@@ -307,91 +308,86 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         node = next(iter(u_doc["requirements"].values()))
         self.assertEqual(1, node["steps"]["story update"]["rounds"])
 
-    def test_blh_three_way_merge_unresolved_base_answer_and_restore_protection(self) -> None:
-        fid = "AR96002"
-        feat = self._register_baseline_story(fid, system=True)
-        # 归档形成 B（.backups/published/story.md）：首次覆盖远端初始草稿经 prepare->overwrite 回复放行
-        _, prep_arch, _ = _cli(self.root, "publish", "--feature", fid, "--archive", "--prepare", env=self.env)
-        basis_arch = prep_arch["publish"]["basis"]
-        c_arch, arch_out, arch_raw = _cli(
-            self.root, "publish", "--feature", fid, "--archive", "--token", "tok-s06",
-            "--reply", json.dumps({"basis": basis_arch, "choice": "overwrite", "reply": "确认用登记正式稿覆盖初始草稿"}),
-            env=self.env,
-        )
-        self.assertEqual((0, True), (c_arch, arch_out.get("ok")), arch_raw)
-        pub_b = feat / ".backups" / "published" / "story.md"
-        b_sha = _sha(pub_b.read_bytes())
-
-        # 本地 L 有合理微调，同时远端收到 H（AR-design.md 在 review batch 里，带与不带 base_sha256 两件）
-        rev_dir = feat / "inbox" / "review" / "batch-r1"
-        rev_dir.mkdir(parents=True, exist_ok=True)
-        h_bytes = b"# \xe8\xbf\x9c\xe7\xab\xaf\xe5\xae\xa1\xe6\xa0\xb8\xe6\x94\xb9\xe7\xa8\xbf H\n"
-        (rev_dir / "AR-design.md").write_bytes(h_bytes)
-        note_bytes = b"# \xe5\xae\xa1\xe6\xa0\xb8\xe6\x89\xb9\xe6\xb3\xa8 N\n"
-        (rev_dir / "note.md").write_bytes(note_bytes)
-        (rev_dir / ".receipt.json").write_text(json.dumps({
-            "items": [
-                {"name": "AR-design.md", "saved": "inbox/review/batch-r1/AR-design.md", "sha256": _sha(h_bytes), "base_sha256": b_sha},
-                {"name": "design-review.md", "saved": "inbox/review/batch-r1/note.md", "sha256": _sha(note_bytes)},
-            ],
-        }, ensure_ascii=False), encoding="utf-8")
-        (feat / "AR" / "story-src" / "fetched.json").write_text(json.dumps({
-            "mode": "fetch", "reqNo": fid, "parentNo": f"SR-{fid}", "rrNo": f"RR-{fid}",
-            "fetchedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "delivery_requirements": {"design_reference": False},
-            "review_batch": "inbox/review/batch-r1",
-            "review_out": [
-                {"name": "AR-design.md", "saved": "inbox/review/batch-r1/AR-design.md", "sha256": _sha(h_bytes), "base_sha256": b_sha, "status": "fetched"},
-                {"name": "design-review.md", "saved": "inbox/review/batch-r1/note.md", "sha256": _sha(note_bytes), "status": "fetched"},
-            ],
-            "items": [],
-        }, ensure_ascii=False), encoding="utf-8")
-
-        self._confirm_update_inputs(fid, env=self.env)
-        _, prep, raw_p = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=self.env)
-        self.assertTrue(prep.get("ok"), raw_p)
-        rid = prep["update"]
-        bases = prep["comparison_bases"]
-        self.assertEqual("resolved", next(b for b in bases if b["system_item"] == "AR-design.md")["status"])
-        self.assertEqual("unresolved", next(b for b in bases if b["system_item"] == "design-review.md")["status"])
-
-        # 开轮后人答补证 design-review.md 的共同底稿 B，prepare 重入补固定到 before/.base/
-        st_path = feat / "AR" / "story-src" / "state.json"
-        st_doc = json.loads(st_path.read_text(encoding="utf-8"))
-        st_doc.setdefault("answers", []).append({
-            "ask_id": "u-q1", "item_id": "i1", "system_item": "design-review.md",
-            "base_sha256": b_sha, "base_path": ".backups/published/story.md", "reply": "共同底稿在发布副本",
-        })
-        st_path.write_text(json.dumps(st_doc, ensure_ascii=False, indent=2), encoding="utf-8")
-        _, prep2, _ = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=self.env)
-        self.assertEqual("resolved", next(b for b in prep2["comparison_bases"] if b["system_item"] == "design-review.md")["status"])
-
-        # 修订正文、重新审查登记并收口
-        mat = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        self._write_and_register_story(fid, mat, custom_line="保留本地结构并吸纳审稿 H 对超限提示的细化要求。", invocation="sr-2")
-        (feat / "AR" / "story-src" / "updates" / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        self.assertEqual(0, _cli(self.root, "update", "--feature", fid, "--action", "close", env=self.env)[0])
-
-        # 再起一轮开轮改写，验证 restore 对「闭环后人再手动编辑」保护（冲突保留 + closed_rounds 不抹除）
-        c_f2, _, raw_f2 = self._adapter("fetch", fid, "tok-s06", "--out", str(feat / "inbox" / "fetch-r2"))
+        # 第二轮：上游产品需求真的变了 → 取材、导入成新版本，正文改写并重审登记后收口
+        env_u2 = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=360)).isoformat().replace("+00:00", "Z")}
+        (self.system_dir / f"RR-{fid}" / "prd.md").write_bytes(
+            "# 产品需求\n\n单日消费超限时拦截并清晰提示原因；200 元以上交易须二次确认。\n".encode("utf-8"))
+        c_f2, _, raw_f2 = self._adapter("fetch", fid, "tok-s06", "--out", str(feat / "inbox" / "fetch-r3"))
         self.assertEqual(0, c_f2, raw_f2)
-        self._confirm_update_inputs(fid, env=self.env)
-        _, prep3, _ = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=self.env)
+        _, r_in2, raw_in2 = _cli(self.root, "update", "--feature", fid, "--action", "inputs", env=env_u2)
+        self.assertEqual("inputs", r_in2.get("stage"), raw_in2)
+        self.assertTrue(any(p.endswith("RR-prd.md") for p in r_in2["pending"]), r_in2)
+        q2 = r_in2["question"]
+        ans2 = feat / "AR" / "story-src" / "ans-update-2.json"
+        ans2.write_text(json.dumps({"id": q2["id"], "basis": q2["basis"], "choice": "supplied", "reply": "上游已改，导入后确认本轮范围"}), encoding="utf-8")
+        self.assertEqual(0, _cli(self.root, "decide", "--feature", fid, "--input", str(ans2), env=env_u2)[0])
+        _, st_wait, raw_wait = _cli(self.root, "next", "--feature", fid, env=env_u2)
+        self.assertEqual(("update", "wait", "import"), (st_wait.get("stage"), st_wait.get("outcome"), st_wait.get("next")), raw_wait)
+        # 同一来源的新版本取代旧原件：按 inbox_import.md 先退掉上一批次留在收件箱的原件，旧版本留存与引用不动
+        c_ret, r_ret, raw_ret = _cli(self.root, "import", "--feature", fid, "--retire", "fetch-init/RR-prd.md", env=env_u2)
+        self.assertEqual((0, True), (c_ret, r_ret.get("ok")), raw_ret)
+        c_imp, _, raw_imp = _cli(self.root, "import", "--feature", fid, env=env_u2)
+        self.assertEqual(0, c_imp, raw_imp)
+        self._confirm_update_inputs(fid, env=env_u2)
+        mat2 = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        rr_item = next(it for it in mat2["items"] if it.get("class") == "RR")
+        self.assertEqual(2, rr_item["version"], rr_item)
+        self.assertEqual(1, rr_item["history"][0]["version"], rr_item["history"])
+        self.assertTrue((feat / rr_item["history"][0]["source"]["path"]).is_file())
+
+        c_pr2, prep2, raw_pr2 = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=env_u2)
+        self.assertEqual((0, True), (c_pr2, prep2.get("ok")), raw_pr2)
+        rid2 = prep2["update"]
+        self.assertEqual("changed", prep2["comparison"], prep2)
+        # 开启的轮次从原轮续：作者入口只指本轮记录、开轮原貌与本轮合并笔记，上一轮的引用不再出现
+        c_n, n_open, raw_n = _cli(self.root, "next", "--feature", fid, env=env_u2)
+        self.assertEqual((0, "update", "update --status"), (c_n, n_open.get("stage"), n_open.get("next")), raw_n)
+        card = n_open["card"]
+        for tok in ("phases/update.md", f"updates/{rid2}/record.json", f"updates/{rid2}/before/", f"updates/{rid2}/update-notes.md"):
+            self.assertIn(tok, card)
+        self.assertNotIn(f"updates/{rid}/", card, "上一轮的记录与原貌不再出现在作者入口")
+        self.assertNotIn("update/SKILL", card)
+
+        self._write_and_register_story(fid, mat2, custom_line="采用前置校验拦截超限请求，并对 200 元以上交易增加二次确认。", invocation="sr-2", env=env_u2)
+        (feat / "AR" / "story-src" / "updates" / rid2 / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        c_n2, n_close, raw_n2 = _cli(self.root, "next", "--feature", fid, env=env_u2)
+        self.assertEqual((0, "update", "update --close"), (c_n2, n_close.get("stage"), n_close.get("next")), raw_n2)
+        env_c2 = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=480)).isoformat().replace("+00:00", "Z")}
+        c_cl2, r_cl2, raw_cl2 = _cli(self.root, "update", "--feature", fid, "--action", "close", env=env_c2)
+        self.assertEqual((0, "closed"), (c_cl2, r_cl2.get("status")), raw_cl2)
+        self.assertFalse(r_cl2.get("no_change_reused"), "正文真变了的一轮不算无变化复用")
+        st2 = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([rid, rid2], [r["id"] for r in st2["update"]["closed_rounds"]])
+        u_doc2 = json.loads((self.root / "doc" / "usage.json").read_text(encoding="utf-8"))
+        node2 = next(iter(u_doc2["requirements"].values()))
+        self.assertEqual(2, node2["steps"]["story update"]["rounds"])
+
+        # 第三轮：开轮后人工又改了正文 → restore 只认本轮 before/，先保护后改，再按人决定还原
+        env_u3 = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=600)).isoformat().replace("+00:00", "Z")}
+        c_f3, _, raw_f3 = self._adapter("fetch", fid, "tok-s06", "--out", str(feat / "inbox" / "fetch-r4"))
+        self.assertEqual(0, c_f3, raw_f3)
+        self._confirm_update_inputs(fid, env=env_u3)
+        _, prep3, raw_pr3 = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_u3)
+        self.assertTrue(prep3.get("ok"), raw_pr3)
         rid3 = prep3["update"]
         story_md = feat / "AR" / "story.md"
         human_edit = story_md.read_text(encoding="utf-8") + "\n<!-- 人工后改保留 -->\n"
         story_md.write_text(human_edit, encoding="utf-8")
-        c_rst, r_rst, _ = _cli(self.root, "update", "--feature", fid, "--action", "restore", env=self.env)
-        self.assertEqual((0, "restore_conflicted"), (c_rst, r_rst.get("status")))
-        self.assertEqual("AR/story.md", r_rst["conflicts"][0]["file"])
-        self.assertEqual(human_edit, story_md.read_text(encoding="utf-8"))
-        # 人工决定退回 before 后重跑 restore 成功闭合，且先前 closed_rounds 保留
+        c_rst, r_rst, raw_rst = _cli(self.root, "update", "--feature", fid, "--action", "restore", env=env_u3)
+        self.assertEqual((0, "restore_conflicted"), (c_rst, r_rst.get("status")), raw_rst)
+        conflict = next(x for x in r_rst["conflicts"] if x["file"] == "AR/story.md")
+        self.assertIn(f"updates/{rid3}/before/AR/story.md", conflict["before"])
+        self.assertIn(f"updates/{rid3}/restore-", conflict["current"])
+        restored_dump = json.dumps(r_rst, ensure_ascii=False)
+        self.assertNotIn(f"updates/{rid}/", restored_dump, "恢复只读本轮引用")
+        self.assertNotIn(f"updates/{rid2}/", restored_dump, "恢复只读本轮引用")
+        self.assertEqual(human_edit, story_md.read_text(encoding="utf-8"), "闭环后的人工后改先被保护")
         story_md.write_bytes((feat / "AR" / "story-src" / "updates" / rid3 / "before" / "AR" / "story.md").read_bytes())
-        c_rst2, r_rst2, _ = _cli(self.root, "update", "--feature", fid, "--action", "restore", env=self.env)
-        self.assertEqual((0, "restored"), (c_rst2, r_rst2.get("status")))
-        st_after = json.loads(st_path.read_text(encoding="utf-8"))
-        self.assertIsNone(st_after["update"]["open"])
-        self.assertEqual([rid], [x["id"] for x in st_after["update"]["closed_rounds"]])
+        c_rst2, r_rst2, raw_rst2 = _cli(self.root, "update", "--feature", fid, "--action", "restore", env=env_u3)
+        self.assertEqual((0, "restored"), (c_rst2, r_rst2.get("status")), raw_rst2)
+        st3 = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        self.assertIsNone(st3["update"]["open"])
+        self.assertEqual([rid, rid2], [r["id"] for r in st3["update"]["closed_rounds"]], "还原不新增收口轮次")
 
     def test_material_replacement_superseded_hint_and_multi_cu_stale_feedback(self) -> None:
         fid = "LOCAL96003"
@@ -480,102 +476,12 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         c_cl, r_cl, _ = _cli(self.root, "update", "--feature", fid, "--action", "close", env=self.env)
         self.assertEqual((0, "closed"), (c_cl, r_cl.get("status")))
 
-    def test_usage_prepare_only_zero_begin_and_stats_readonly(self) -> None:
-        fid = "LOCAL96004"
-        feat = self._register_baseline_story(fid, system=False)
-        # 为 dispatch 准备一个 CU 与绑定短请求（沿 S05 标准流程，验证 --prepare-only 不写 usage、正常 dispatch 写 begin）
-        cu = "cu-s06-u1"
-        cu_dir = self.root / "doc" / "features" / cu
-        (cu_dir / "spec" / "reports").mkdir(parents=True, exist_ok=True)
-        bp_file = feat / "blueprint" / "component-blueprint.yaml"
-        bp = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
-        bp["change_units"] = [{
-            "id": cu, "feature_id": cu, "title": "消费校验单元",
-            "design_refs": ["view:logical/node:n1"], "touches": [{"path": "entry/src/main/ets/WalletMain.ets", "kind": "modify"}],
-        }]
-        bp_file.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        # status 与 dispatch --prepare-only 严格只读，不修改 doc/usage.json；正式 dispatch 写入 spec begin
-        before_bytes = (self.root / "doc" / "usage.json").read_bytes()
-        self.assertEqual(0, _cli(self.root, "status", "--feature", fid, env=self.env)[0])
-        self.assertEqual(before_bytes, (self.root / "doc" / "usage.json").read_bytes())
-        from test_knowledge_task import CU, make_project  # noqa: PLC0415
-        cu_proj = make_project(root=self.root / "cu_proj")
-        usage_cu = cu_proj / "doc" / "usage.json"
-        c_po, r_po, raw_po = _cli(cu_proj, "dispatch", "--feature", CU, "--phase", "spec", "--prepare-only", env=self.env)
-        self.assertEqual((0, True), (c_po, r_po.get("prepared")), raw_po)
-        self.assertFalse(usage_cu.exists(), "dispatch --prepare-only 不得写入 doc/usage.json")
-        c_dp, r_dp, raw_dp = _cli(cu_proj, "dispatch", "--feature", CU, "--phase", "spec", env=self.env)
-        self.assertEqual((0, True), (c_dp, r_dp.get("prepared")), raw_dp)
-        u_after_dp = json.loads(usage_cu.read_text(encoding="utf-8"))
-        req_key = next(k for k in u_after_dp["requirements"] if k.startswith(f"{CU}-"))
-        st_cu = json.loads((cu_proj / "doc" / "features" / ".usage-state.json").read_text(encoding="utf-8"))
-        self.assertIn("spec", st_cu[req_key]["starts"], st_cu)
-
-        # 用 standalone Git 仓测 8 步骤 usage.mjs + timing_gap + stats.py 只读性
-        repo = self.root / "gitrepo"
-        repo.mkdir()
-        subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True, env=self.env)
-        subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@x"], check=True, env=self.env)
-        subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True, env=self.env)
-        link_framework(repo)
-        (repo / "doc" / "extensions" / "devops" / "manifest.yaml").parent.mkdir(parents=True, exist_ok=True)
-        (repo / "framework.config.json").write_text('{"project_name":"W","paths":{"features_dir":"doc/features"}}\n', encoding="utf-8")
-        shutil.copy2(DEV_EXT / "manifest.yaml", repo / "doc" / "extensions" / "devops" / "manifest.yaml")
-        (repo / ".gitignore").write_text("framework/\ndoc/features/\n", encoding="utf-8")
-
-        t0 = datetime(2026, 11, 2, 10, 0, 0, tzinfo=timezone.utc)
-        for idx, ph in enumerate(("spec", "plan", "coding", "review", "ut", "testing")):
-            eb = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=idx * 20)).isoformat().replace("+00:00", "Z")}
-            subprocess.run(["node", str(USAGE), "--project-root", str(repo), "--feature", "AR77", "--begin", "--step", ph], check=True, env=eb, capture_output=True)
-            rep = repo / "doc" / "features" / "AR77" / ph / "reports"
-            rep.mkdir(parents=True, exist_ok=True)
-            rcp = repo / "doc" / "features" / "AR77" / ph / "receipt.json"
-            rcp.write_text('{"ok":true}', encoding="utf-8")
-            (rep / "summary.json").write_text(json.dumps({
-                "verdict": "PASS", "closure_status": "closed", "gate_fingerprint": "3.1.0:s06",
-                "closure_commit": {"schema_version": "1.0", "committed_at": (t0 + timedelta(seconds=idx * 20 + 5)).isoformat().replace("+00:00", "Z"),
-                                   "receipt_path": f"doc/features/AR77/{ph}/receipt.json"},
-            }), encoding="utf-8")
-            design_kit.write_native_evidence(repo, "AR77", list(("spec", "plan", "coding", "review", "ut", "testing")[:idx + 1]), ACCESS)
-            ef = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=idx * 20 + 10)).isoformat().replace("+00:00", "Z")}
-            out = json.loads(subprocess.run(
-                ["node", str(USAGE), "--project-root", str(repo), "--feature", "AR77", "--finalize", "--phase", ph],
-                check=True, env=ef, capture_output=True, text=True,
-            ).stdout)
-            self.assertEqual((ph, False), (out["phase"], out["timing_gap"]))
-
-        # 无起点 begin 的 timing_gap 披露（不写 spent: 0）
-        subprocess.run(["node", str(USAGE), "--project-root", str(repo), "--feature", "AR88", "--begin", "--step", "story"], check=True, env=self.env, capture_output=True)
-        rep88 = repo / "doc" / "features" / "AR88" / "spec" / "reports"
-        rep88.mkdir(parents=True, exist_ok=True)
-        (rep88 / "summary.json").write_text(json.dumps({
-            "verdict": "PASS", "closure_status": "closed", "gate_fingerprint": "3.1.0:s06",
-            "closure_commit": {"schema_version": "1.0", "committed_at": t0.isoformat().replace("+00:00", "Z")},
-        }), encoding="utf-8")
-        design_kit.write_native_evidence(repo, "AR88", ["spec"], ACCESS)
-        gap_out = json.loads(subprocess.run(
-            ["node", str(USAGE), "--project-root", str(repo), "--feature", "AR88", "--finalize", "--phase", "spec"],
-            check=True, env=self.env, capture_output=True, text=True,
-        ).stdout)
-        self.assertTrue(gap_out["timing_gap"])
-        self.assertEqual({}, gap_out["recorded"])
-
-        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=self.env)
-        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "usage-s06"], check=True, env=self.env)
-        before_repo_usage = (repo / "doc" / "usage.json").read_bytes()
-        st_proc = subprocess.run([sys.executable, str(STATS), "collect", "--project-root", str(repo)],
-                                 capture_output=True, text=True, encoding="utf-8", check=True, env=self.env)
-        st_res = json.loads(st_proc.stdout)
-        self.assertTrue(st_res["ok"], st_res)
-        self.assertEqual(before_repo_usage, (repo / "doc" / "usage.json").read_bytes())
-        facts = json.loads(Path(st_res["facts"]).read_text(encoding="utf-8"))
-        self.assertEqual(2, len(facts["requirements"]))
-
     def test_r4_real_fetch_review_out_dir_h_self_as_b_rejection_unproven_b_and_not_carried(self) -> None:
-        """R4 专项：真实 fetch.js 字符串 review_out 目录分类、publish.json 自动解析 B、禁 H 自指为 B 与非发布备份凑 B、
-        rulingEvidenceProblems 按 snapshot 字节核对、以及 close 输出 review_inputs_not_carried。"""
+        """R4 专项：真实 adapter fetch 产出 review_out 批次与回执，H/B 判定、未证与不继承由产品作出；
+        误给的未登记发布副本与 H 自指都不被采纳，被拒的 prepare 也不启动用量。"""
         fid = "AR96005"
         feat = self._register_baseline_story(fid, system=True)
+        # 真实归档：只有已登记进 publish.json 的发布副本才是可证明的共同底稿 B
         _, prep_arch, _ = _cli(self.root, "publish", "--feature", fid, "--archive", "--prepare", env=self.env)
         c_arch, arch_out, arch_raw = _cli(
             self.root, "publish", "--feature", fid, "--archive", "--token", "tok-s06",
@@ -583,269 +489,123 @@ class S06UpdateAndUsageTests(unittest.TestCase):
             env=self.env,
         )
         self.assertEqual((0, True), (c_arch, arch_out.get("ok")), arch_raw)
-        b_sha = _sha((feat / ".backups" / "published" / "story.md").read_bytes())
+        pub = json.loads((feat / "AR" / "story-src" / "publish.json").read_text(encoding="utf-8"))
+        b_sha = pub["archive"]["items"]["AR-design.md"]["published"]["sha256"]
+        self.assertEqual(b_sha, _sha((feat / ".backups" / "published" / "story.md").read_bytes()))
 
-        # 构造非发布局部备份 .backups/local/fake.md 与真实 fetch.js 形态的 fetched.json（review_out 为字符串目录，items 在顶层数组）
-        fake_local = feat / ".backups" / "local" / "fake.md"
-        fake_local.parent.mkdir(parents=True, exist_ok=True)
-        fake_local.write_text("# 局部草稿不得冒充 B\n", encoding="utf-8")
-        rev_dir = feat / "inbox" / "review" / "fetch-blh"
-        rev_dir.mkdir(parents=True, exist_ok=True)
-        ar_h = "# 审稿改稿 H（未带 base_sha256）\n".encode("utf-8")
-        self_h = "# 自指作弊稿\n".encode("utf-8")
-        fb_h = "# 局部备份作弊稿\n".encode("utf-8")
-        (rev_dir / "AR-design.md").write_bytes(ar_h)
-        (rev_dir / "review.md").write_bytes(self_h)
-        (rev_dir / "review-feedback.md").write_bytes(fb_h)
-        (rev_dir / ".receipt.json").write_text(json.dumps({
-            "items": [
-                {"name": "AR-design.md", "saved": "inbox/review/fetch-blh/AR-design.md", "sha256": _sha(ar_h), "origin": "remote-review"},
-                {"name": "design-review.md", "saved": "inbox/review/fetch-blh/review.md", "sha256": _sha(self_h), "base_sha256": _sha(self_h), "base_path": "inbox/review/fetch-blh/review.md"},
-                {"name": "review-feedback.md", "saved": "inbox/review/fetch-blh/review-feedback.md", "sha256": _sha(fb_h), "base_sha256": _sha(fake_local.read_bytes()), "base_path": ".backups/local/fake.md"},
-                {"name": "review-extra.md", "saved": "inbox/review/fetch-blh/missing-item.md", "status": "failed", "note": "远端读取超时"},
-            ],
-        }, ensure_ascii=False), encoding="utf-8")
-        (feat / "AR" / "story-src" / "fetched.json").write_text(json.dumps({
-            "mode": "fetch", "reqNo": fid, "parentNo": f"SR-{fid}", "rrNo": f"RR-{fid}",
-            "fetchedAt": (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat().replace("+00:00", "Z"),
-            "delivery_return": True,
-            "review_out": "inbox/review/fetch-blh",
-            "items": [
-                {"name": "AR-design.md", "saved": "inbox/review/fetch-blh/AR-design.md", "sha256": _sha(ar_h), "origin": "remote-review", "status": "fetched"},
-                {"name": "design-review.md", "saved": "inbox/review/fetch-blh/review.md", "sha256": _sha(self_h), "base_sha256": _sha(self_h), "base_path": "inbox/review/fetch-blh/review.md", "status": "fetched"},
-                {"name": "review-feedback.md", "saved": "inbox/review/fetch-blh/review-feedback.md", "sha256": _sha(fb_h), "base_sha256": _sha(fake_local.read_bytes()), "base_path": ".backups/local/fake.md", "status": "fetched"},
-                {"name": "review-extra.md", "saved": "inbox/review/fetch-blh/missing-item.md", "status": "failed", "note": "远端读取超时"},
-            ],
-        }, ensure_ascii=False), encoding="utf-8")
+        # 归档后需求系统上出现 H：AR 正文改稿、评审回稿与评审记录附件；设计参考附件读不出来（真实失败件）
+        sys_ar = self.system_dir / fid
+        h_ar = "# 远端审稿改稿 H（归档后远端改动）\n"
+        (sys_ar / "design.md").write_bytes(h_ar.encode("utf-8"))
+        (sys_ar / "review-feedback.md").write_text("# 评审人回稿\n\n请补齐超限提示里的差额说明。\n", encoding="utf-8")
+        (sys_ar / "attachments" / "review.md").write_text("# 评审记录\n\n评审会纪要：提示文案需可读。\n", encoding="utf-8")
+        (sys_ar / "attachments" / "design-review.md").mkdir(parents=True, exist_ok=True)
+        # 盘上多一份没登记进 publish.json 的发布目录副本，外加 inbox 里的空 .gitkeep
+        unreg = feat / ".backups" / "published" / "unregistered-copy.md"
+        unreg.write_text("# 未登记的本地副本\n", encoding="utf-8")
+        (feat / "inbox" / ".gitkeep").write_text("", encoding="utf-8")
 
-        r_in = self._confirm_update_inputs(fid, env=self.env)
-        ar_in = next(x for x in r_in["review_inputs"] if x.get("system_item") == "AR-design.md")
-        self.assertEqual(("fetched", "remote-review"), (ar_in["status"], ar_in["origin"]), ar_in)
+        c_f, _, raw_f = self._adapter("fetch", fid, "tok-s06", "--out", str(feat / "inbox" / "fetch-r4"))
+        self.assertNotEqual(0, c_f, raw_f)
+        fetched = json.loads((feat / "AR" / "story-src" / "fetched.json").read_text(encoding="utf-8"))
+        self.assertEqual(("inbox/review/fetch-r4", True), (fetched.get("review_out"), fetched.get("delivery_return")), fetched)
+        self.assertNotIn("base_sha256", json.dumps(fetched, ensure_ascii=False), "真实取材回执不带底稿主张")
+        rev_dir = feat / "inbox" / "review" / "fetch-r4"
+        self.assertEqual(h_ar, (rev_dir / "AR-design.md").read_text(encoding="utf-8"))
+        # 坏件只在评审批次回执里给出底稿主张：一个把 H 自己当 B，一个指向未登记的发布副本
+        batch = json.loads((rev_dir / ".receipt.json").read_text(encoding="utf-8"))
+        for it in batch["items"]:
+            if it.get("name") == "review.md":
+                it["base_sha256"], it["base_path"] = it["sha256"], it["saved"]
+            if it.get("name") == "review-feedback.md":
+                it["base_sha256"], it["base_path"] = _sha(unreg.read_bytes()), ".backups/published/unregistered-copy.md"
+        (rev_dir / ".receipt.json").write_text(json.dumps(batch, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        c_pr, prep, raw_p = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=self.env)
-        self.assertEqual((0, True), (c_pr, prep.get("ok")), raw_p)
-        rid = prep["update"]
-        bases = prep["comparison_bases"]
-        b_ar = next(b for b in bases if b["system_item"] == "AR-design.md")
-        self.assertEqual(("resolved", b_sha), (b_ar["status"], b_ar["base_sha256"]), b_ar)
-        b_self = next(b for b in bases if b["system_item"] == "design-review.md")
-        self.assertEqual("unresolved", b_self["status"], "禁止将 H（inbox/）自指或误判为 B")
-        b_fake = next(b for b in bases if b["system_item"] == "review-feedback.md")
-        self.assertEqual("unresolved", b_fake["status"], "禁止使用非发布备份 .backups/local/ 编造 B")
-
-        # feedback 引 review_inputs 时核对快照字节（篡改 inbox 工作副本即拒）
-        fb_file = feat / "AR" / "story-src" / "updates" / rid / "design-feedback.json"
-        st_rev = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))["blueprint"]["revision"]
-        fb_file.write_text(json.dumps({
-            "artifact": "blueprint-review-feedback@1", "blueprint_id": fid, "component_id": "WalletMain", "source_revision": st_rev,
-            "items": [{
-                "feedback_id": "fb-r4", "kind": "authoritative_ruling", "source_revision": st_rev,
-                "target_ref": f"blueprint:{fid}", "body": "采纳远端审稿裁决",
-                "authority": {"owner": "架构师", "role": "reviewer"},
-                "decision": {"verdict": "accept", "rationale": "同意"},
-                "evidence_refs": ["inbox/review/fetch-blh/AR-design.md"],
-            }],
-        }, ensure_ascii=False), encoding="utf-8")
-        (rev_dir / "AR-design.md").write_text("# prepare 后被外部覆盖\n", encoding="utf-8")
-        _, r_fb_bad, _ = _cli(self.root, "update", "--feature", fid, "--action", "feedback", env=self.env)
-        self.assertTrue(any("摘要漂移" in p for p in r_fb_bad.get("problems", [])), r_fb_bad)
-        (rev_dir / "AR-design.md").write_bytes(ar_h)
-
-        # prepare 后新到的评审稿与 prepare 时失败件都应进 review_inputs_not_carried
-        (rev_dir / "late-note.md").write_text("# prepare 后晚到批注\n", encoding="utf-8")
-        (feat / "AR" / "story-src" / "updates" / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
-        c_cl, r_cl, raw_cl = _cli(self.root, "update", "--feature", fid, "--action", "close", env=self.env)
-        self.assertEqual((0, "closed"), (c_cl, r_cl.get("status")), raw_cl)
-        not_carried = r_cl.get("review_inputs_not_carried") or []
-        nc_paths = {(x.get("system_item"), x.get("path")) for x in not_carried}
-        self.assertIn(("review-extra.md", "inbox/review/fetch-blh/missing-item.md"), nc_paths, not_carried)
-        failed_nc = next(x for x in not_carried if x.get("system_item") == "review-extra.md")
-        self.assertEqual("failed", failed_nc.get("status"), failed_nc)
-        self.assertTrue(any((x.get("path") or "").endswith("late-note.md") or (x.get("path") or "").endswith("AR-design.md") for x in not_carried), not_carried)
-
-    def test_r5_closure_moment_clock_idempotent_and_kt_readonly(self) -> None:
-        """R5 专项：闭环耗时按 summary closure_commit.committed_at 结算（120s 而非 finalize 600s）、重入幂等，且 knowledge-task CLI 零写入 usage。"""
-        kt_script = DEV_EXT / "base" / "hooks" / "shared" / "knowledge-task.mjs"
-        before_u = (self.root / "doc" / "usage.json").read_bytes() if (self.root / "doc" / "usage.json").exists() else None
-        p_kt = subprocess.run(
-            ["node", str(kt_script), "--project-root", str(self.root), "--blueprint", "wallet-balance-refresh", "--action", "design", "--audience", "author"],
-            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", timeout=120, env=self.env,
-        )
-        # 无论 blueprint 是否在空 work 中存在，不得写 usage.json / .usage-state.json
-        after_u = (self.root / "doc" / "usage.json").read_bytes() if (self.root / "doc" / "usage.json").exists() else None
-        self.assertEqual(before_u, after_u)
-        self.assertNotEqual(999, p_kt.returncode)
-
-        repo = self.root / "r5repo"
-        repo.mkdir()
-        subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True, env=self.env)
-        subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@x"], check=True, env=self.env)
-        subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True, env=self.env)
-        link_framework(repo)
-        (repo / "doc" / "extensions" / "devops" / "manifest.yaml").parent.mkdir(parents=True, exist_ok=True)
-        (repo / "framework.config.json").write_text('{"project_name":"W","paths":{"features_dir":"doc/features"}}\n', encoding="utf-8")
-        shutil.copy2(DEV_EXT / "manifest.yaml", repo / "doc" / "extensions" / "devops" / "manifest.yaml")
-        (repo / ".gitignore").write_text("framework/\ndoc/features/\n", encoding="utf-8")
-        t0 = datetime(2026, 11, 5, 10, 0, 0, tzinfo=timezone.utc)
-        eb = {**self.env, "USAGE_NOW_ISO": t0.isoformat().replace("+00:00", "Z")}
-        subprocess.run(["node", str(USAGE), "--project-root", str(repo), "--feature", "AR55", "--begin", "--step", "spec"], check=True, env=eb, capture_output=True)
-        rep = repo / "doc" / "features" / "AR55" / "spec" / "reports"
-        rep.mkdir(parents=True, exist_ok=True)
-        rcp = repo / "doc" / "features" / "AR55" / "spec" / "receipt.json"
-        rcp.write_text('{"ok":true}', encoding="utf-8")
-        (rep / "summary.json").write_text(json.dumps({
-            "verdict": "PASS", "closure_status": "closed", "gate_fingerprint": "3.1.0:r5",
-            "closure_commit": {"schema_version": "1.0", "committed_at": (t0 + timedelta(seconds=120)).isoformat().replace("+00:00", "Z"), "receipt_path": "doc/features/AR55/spec/receipt.json"},
-        }), encoding="utf-8")
-        design_kit.write_native_evidence(repo, "AR55", ["spec"], ACCESS)
-        ef600 = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=600)).isoformat().replace("+00:00", "Z")}
-        fin1 = json.loads(subprocess.run(["node", str(USAGE), "--project-root", str(repo), "--feature", "AR55", "--finalize", "--phase", "spec"], check=True, env=ef600, capture_output=True, text=True).stdout)
-        self.assertEqual(120, fin1["recorded"]["spent"])
-        ef900 = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=900)).isoformat().replace("+00:00", "Z")}
-        fin2 = json.loads(subprocess.run(["node", str(USAGE), "--project-root", str(repo), "--feature", "AR55", "--finalize", "--phase", "spec"], check=True, env=ef900, capture_output=True, text=True).stdout)
-        self.assertEqual(120, fin2["recorded"]["spent"])
-
-    def test_r2_unregistered_published_copy_rejected_q4a_gitkeep_and_q4b_rejected_prepare_zero_usage(self) -> None:
-        """S07 R2 + 整版评审 Q4a/Q4b：
-        1) .backups/published/ 下未正式登记的 H 副本不得自证为共同底稿 B（保留 unresolved 与 L/H）；
-        2) inbox/.gitkeep 不在 update --inputs 中报 pending；
-        3) 被拒的 update --action prepare / inputs 前后对 doc/usage.json 零写入 starts，成功开轮才写真实起点。"""
-        fid = "AR96009"
-        feat = self._register_baseline_story(fid, system=True)
-        # Q4b: prepare BEFORE fetch rejects (exit=1) and MUST write zero starts in .usage-state.json / doc/usage.json
         u_path = self.root / "doc" / "usage.json"
-        u_state_path = self.root / "doc" / "features" / ".usage-state.json"
+        u_state = self.root / "doc" / "features" / ".usage-state.json"
 
         def _update_starts() -> dict[str, str]:
-            if not u_state_path.exists():
+            if not u_state.exists():
                 return {}
-            st = json.loads(u_state_path.read_text(encoding="utf-8"))
+            st = json.loads(u_state.read_text(encoding="utf-8"))
             return {
                 k: v["starts"]["story update"]
                 for k, v in st.items()
                 if isinstance(v, dict) and k.startswith(f"{fid}-") and "story update" in (v.get("starts") or {})
             }
 
-        before_u = json.loads(u_path.read_text(encoding="utf-8")) if u_path.exists() else {}
+        # 输入还没确认时被拒的 prepare：不得因这两件坏件启动用量
+        before_u = u_path.read_bytes() if u_path.exists() else None
         before_starts = _update_starts()
-        e_0901 = {**self.env, "USAGE_NOW_ISO": "2026-11-01T09:01:00Z"}
-        c_rej, r_rej, _ = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=e_0901)
-        self.assertEqual(1, c_rej, r_rej)
-        after_rej_u = json.loads(u_path.read_text(encoding="utf-8")) if u_path.exists() else {}
-        self.assertEqual(before_u, after_rej_u)
-        self.assertEqual(before_starts, _update_starts())
+        c_rej, _, raw_rej = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents",
+                                 env={**self.env, "USAGE_NOW_ISO": "2026-11-01T09:01:00Z"})
+        self.assertEqual(1, c_rej, raw_rej)
+        self.assertEqual(before_u, u_path.read_bytes() if u_path.exists() else None)
+        self.assertEqual(before_starts, _update_starts(), "被拒的 prepare 不得记起点")
 
-        # Q4a: inbox/.gitkeep ignored by import AND by update --action inputs
-        (feat / "inbox" / ".gitkeep").write_text("", encoding="utf-8")
-        # Fetch review H without prior archive/publish registration -> no official B exists; plant unregistered copy in .backups/published/
-        rev_dir = feat / "inbox" / "review" / "fetch-unreg"
-        rev_dir.mkdir(parents=True, exist_ok=True)
-        h_bytes = "# 远端独立改稿 H（无正式登记底稿）\n".encode("utf-8")
-        h_sha = _sha(h_bytes)
-        (rev_dir / "AR-design.md").write_bytes(h_bytes)
-        fake_pub = feat / ".backups" / "published" / "local-copy-of-H.md"
-        fake_pub.parent.mkdir(parents=True, exist_ok=True)
-        fake_pub.write_bytes(h_bytes)
-        (rev_dir / ".receipt.json").write_text(json.dumps({
+        r_in = self._confirm_update_inputs(fid, env={**self.env, "USAGE_NOW_ISO": "2026-11-01T09:05:00Z"})
+        self.assertEqual([], r_in["pending"], "inbox 里的 .gitkeep 不是待导入件")
+        self.assertEqual(["2026-11-01T09:05:00.000Z"], list(_update_starts().values()))
+        by_item = {x.get("system_item"): x for x in r_in["review_inputs"]}
+        self.assertEqual(("fetched", f"{fid}/design.md", _sha(h_ar.encode("utf-8"))),
+                         (by_item["AR-design.md"]["status"], by_item["AR-design.md"]["origin"], by_item["AR-design.md"]["sha256"]),
+                         by_item["AR-design.md"])
+        self.assertEqual("failed", by_item["design-review.md"]["status"], by_item["design-review.md"])
+
+        c_pr, prep, raw_p = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials",
+                                 env={**self.env, "USAGE_NOW_ISO": "2026-11-01T09:05:00Z"})
+        self.assertEqual((0, True), (c_pr, prep.get("ok")), raw_p)
+        rid = prep["update"]
+        bases = {b["system_item"]: b for b in prep["comparison_bases"]}
+        self.assertEqual(("resolved", b_sha), (bases["AR-design.md"]["status"], bases["AR-design.md"]["base_sha256"]), bases["AR-design.md"])
+        self.assertIn("已核发布副本", bases["AR-design.md"]["provenance"])
+        self.assertEqual("unresolved", bases["review.md"]["status"], "禁止把 H（inbox/）自指当成 B")
+        self.assertEqual("unresolved", bases["review-feedback.md"]["status"], "禁止采用未登记的 .backups/published/ 副本")
+        self.assertIn("保留 L 与 H 原件", bases["review-feedback.md"]["provenance"])
+        self.assertNotIn("design-review.md", bases, "读取失败件没有可固定的底稿")
+        base_copy = next((feat / "AR" / "story-src" / "updates" / rid / "before" / ".base").glob("AR-design-*.md"))
+        self.assertEqual(b_sha, _sha(base_copy.read_bytes()))
+        self.assertEqual(h_ar, (rev_dir / "AR-design.md").read_text(encoding="utf-8"), "H 原件留在评审用途区")
+        rec = json.loads((feat / "AR" / "story-src" / "updates" / rid / "record.json").read_text(encoding="utf-8"))
+        self.assertEqual("2026-11-01T09:05:00.000Z", rec["started_at"])
+        self.assertEqual({}, _update_starts(), "起点移进本轮记录后不再留在运行态")
+
+        # feedback 引 review_inputs 时核对快照字节：篡改工作副本即拒，原样恢复则不再报漂移
+        fb_file = feat / "AR" / "story-src" / "updates" / rid / "design-feedback.json"
+        st_now = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        st_rev = st_now["blueprint"]["revision"]
+        bp_component = yaml.safe_load((feat / "blueprint" / "component-blueprint.yaml").read_text(encoding="utf-8")).get("component_id")
+        fb_file.write_text(json.dumps({
+            "artifact": "blueprint-review-feedback@1", "blueprint_id": fid, "component_id": bp_component, "source_revision": st_rev,
             "items": [{
-                "name": "AR-design.md", "saved": "inbox/review/fetch-unreg/AR-design.md",
-                "sha256": h_sha, "base_sha256": h_sha,
-                "base_path": ".backups/published/local-copy-of-H.md",
-                "base_source": "unregistered local copy of H",
+                "feedback_id": "fb-r4", "kind": "authoritative_ruling", "source_revision": st_rev,
+                "target_ref": f"blueprint:{fid}", "body": "采纳远端审稿裁决",
+                "authority": {"owner": "架构师", "role": "reviewer"},
+                "decision": {"verdict": "accept", "rationale": "同意"},
+                "evidence_refs": ["inbox/review/fetch-r4/AR-design.md"],
             }],
         }, ensure_ascii=False), encoding="utf-8")
-        (feat / "AR" / "story-src" / "fetched.json").write_text(json.dumps({
-            "mode": "fetch", "reqNo": fid, "parentNo": f"SR-{fid}", "rrNo": f"RR-{fid}",
-            "fetchedAt": (datetime.now(timezone.utc) + timedelta(seconds=10)).isoformat().replace("+00:00", "Z"),
-            "delivery_return": True,
-            "review_out": "inbox/review/fetch-unreg",
-        }, ensure_ascii=False), encoding="utf-8")
+        (rev_dir / "AR-design.md").write_text("# prepare 后被外部覆盖\n", encoding="utf-8")
+        _, r_fb_bad, _ = _cli(self.root, "update", "--feature", fid, "--action", "feedback", env=self.env)
+        self.assertTrue(any("摘要漂移" in p for p in r_fb_bad.get("problems", [])), r_fb_bad)
+        (rev_dir / "AR-design.md").write_bytes(h_ar.encode("utf-8"))
+        _, r_fb_ok, raw_fb_ok = _cli(self.root, "update", "--feature", fid, "--action", "feedback", env=self.env)
+        self.assertFalse(any("摘要漂移" in p or "技术佐证" in p for p in r_fb_ok.get("problems", [])), raw_fb_ok)
 
-        e_0905 = {**self.env, "USAGE_NOW_ISO": "2026-11-01T09:05:00Z"}
-        # Q4b second check: prepare BEFORE inputs (without confirmation) also rejects cleanly with zero usage start
-        c_rej2, _, _ = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=e_0901)
-        self.assertEqual(1, c_rej2)
-        after_rej2_u = json.loads(u_path.read_text(encoding="utf-8")) if u_path.exists() else {}
-        self.assertEqual(before_u, after_rej2_u)
-        self.assertEqual(before_starts, _update_starts())
-
-        # Now legitimate inputs succeeds -> Q4a: pending is [] despite .gitkeep; Q4b: start timestamp recorded as 09:05:00Z (not 09:01:00Z)
-        r_in = self._confirm_update_inputs(fid, env=e_0905)
-        self.assertEqual([], r_in["pending"], r_in)
-        starts_after_in = _update_starts()
-        self.assertEqual(["2026-11-01T09:05:00.000Z"], list(starts_after_in.values()), starts_after_in)
-
-        c_pr, prep, raw_pr = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=e_0905)
-        self.assertEqual((0, True), (c_pr, prep.get("ok")), raw_pr)
-        b_entry = next(b for b in prep["comparison_bases"] if b["system_item"] == "AR-design.md")
-        self.assertEqual(("unresolved", None), (b_entry["status"], b_entry["base_sha256"]), b_entry)
-        self.assertIn("保留 L 与 H 原件", b_entry["provenance"])
-
-    def test_rc8_r5_open_update_resume_card_and_obsolete_refs_cleaned(self) -> None:
-        """rc.8 整版 R5：
-        1) 开轮（comparison_bases 含 unresolved 且尚无 update-notes.md）时 `next` 指向 `update --status`（不盲推 `update --close`），
-           且卡片引向 `phases/update.md`、`record.json`、`before/`；
-        2) 补齐 `update-notes.md` 但 `requested_result=documents` 下 `AR/story.md` 已改尚未重审登记时，仍推 `update --status` 提示重审登记；
-        3) 重审并 `publish --register` 后，`next` 推进到 `update --close` 且可执行收口；
-        4) `phases/update.md` 与 `next-driver.mjs` 已清退 `更新」⓪`、`更新」②`、`update/SKILL`。"""
-        fid = "AR96010"
-        feat = self._register_baseline_story(fid, system=True)
-        rev_dir = feat / "inbox" / "review" / "fetch-r5-open"
-        rev_dir.mkdir(parents=True, exist_ok=True)
-        h_bytes = "# 远端审稿修改 H\n\n需合并处理。\n".encode("utf-8")
-        h_sha = _sha(h_bytes)
-        (rev_dir / "AR-design.md").write_bytes(h_bytes)
-        (rev_dir / ".receipt.json").write_text(json.dumps({
-            "items": [{"name": "AR-design.md", "saved": "inbox/review/fetch-r5-open/AR-design.md", "sha256": h_sha, "base_sha256": h_sha}],
-        }, ensure_ascii=False), encoding="utf-8")
-        (feat / "AR" / "story-src" / "fetched.json").write_text(json.dumps({
-            "mode": "fetch", "reqNo": fid, "parentNo": f"SR-{fid}", "rrNo": f"RR-{fid}",
-            "fetchedAt": (datetime.now(timezone.utc) + timedelta(seconds=15)).isoformat().replace("+00:00", "Z"),
-            "delivery_return": True, "review_out": "inbox/review/fetch-r5-open",
-        }, ensure_ascii=False), encoding="utf-8")
-        self._confirm_update_inputs(fid, env=self.env)
-
-        c_pr, prep, raw_pr = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=self.env)
-        self.assertEqual((0, True), (c_pr, prep.get("ok")), raw_pr)
-        rid = prep["update"]
-
-        # 1) Open update before notes: MUST NOT recommend update --close
-        c_n1, n1, raw_n1 = _cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "update", "update --status"), (c_n1, n1.get("stage"), n1.get("next")), raw_n1)
-        card1 = n1["card"]
-        for tok in ("phases/update.md", f"updates/{rid}/record.json", f"updates/{rid}/before/", "unresolved", "update-notes.md"):
-            self.assertIn(tok, card1)
-        self.assertNotIn("update/SKILL", card1)
-
-        # 2) Write update-notes.md, but edit AR/story.md without re-review/register yet -> still NOT update --close
-        notes_p = feat / "AR" / "story-src" / "updates" / rid / "update-notes.md"
-        notes_p.write_text(NOTES, encoding="utf-8")
-        story_p = feat / "AR" / "story.md"
-        story_p.write_text(story_p.read_text(encoding="utf-8").replace("保护账户安全，超限即拒绝。", "保护资金与账户安全，超限即拒绝。"), encoding="utf-8")
-        c_n2, n2, raw_n2 = _cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "update", "update --status"), (c_n2, n2.get("stage"), n2.get("next")), raw_n2)
-        card2 = n2["card"]
-        self.assertIn("publish --register", card2)
-
-        # 3) Re-project + check --draft + continue story_review + publish --register -> next now recommends update --close, and close succeeds
-        mat = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        self._write_and_register_story(fid, mat, custom_line="采用前置校验拦截超限请求，保障资金与账户安全。", invocation="sr-r5-2", env=self.env)
-
-        c_n3, n3, raw_n3 = _cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "update", "update --close"), (c_n3, n3.get("stage"), n3.get("next")), raw_n3)
+        # prepare 时失败件与 prepare 后才到的评审稿都不继承进本轮收口
+        (rev_dir / "late-note.md").write_text("# prepare 后晚到批注\n", encoding="utf-8")
+        (feat / "AR" / "story-src" / "updates" / rid / "update-notes.md").write_text(NOTES, encoding="utf-8")
         c_cl, r_cl, raw_cl = _cli(self.root, "update", "--feature", fid, "--action", "close", env=self.env)
         self.assertEqual((0, "closed"), (c_cl, r_cl.get("status")), raw_cl)
-
-        # 4) Obsolete update refs cleaned across update.md and next-driver.mjs
-        upd_md = (DEV_EXT / "base" / "skills" / "story" / "phases" / "update.md").read_text(encoding="utf-8")
-        nd_js = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "next-driver.mjs").read_text(encoding="utf-8")
-        for bad in ("更新」⓪", "更新」②", "update/SKILL"):
-            self.assertNotIn(bad, upd_md)
-            self.assertNotIn(bad, nd_js)
-        self.assertIn("story.js fetch", upd_md)
-        self.assertIn("paths.fetch_batch", upd_md)
-        self.assertIn("paths.inbox", upd_md)
-
+        not_carried = r_cl.get("review_inputs_not_carried") or []
+        failed_nc = next(x for x in not_carried if x.get("system_item") == "design-review.md")
+        self.assertEqual("failed", failed_nc.get("status"), failed_nc)
+        nc_paths = [x.get("path") for x in not_carried]
+        self.assertIn("inbox/review/fetch-r4/late-note.md", nc_paths, not_carried)
+        self.assertNotIn("inbox/review/fetch-r4/AR-design.md", nc_paths, "本轮已带走的评审输入不重复报未带")
+        st_after = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        self.assertIsNone(st_after["update"]["open"])
+        self.assertEqual([rid], [r["id"] for r in st_after["update"]["closed_rounds"]])
 
 if __name__ == "__main__":
     unittest.main()

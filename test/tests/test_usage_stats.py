@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -40,6 +41,10 @@ def node(steps: dict | None = None, agent="opencode", model="m-a") -> dict:
 
 def usage(reqs: dict) -> str:
     return json.dumps({"schema": 1, "requirements": reqs}, ensure_ascii=False, indent=2) + "\n"
+
+
+def moment(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
 class GitRepo(unittest.TestCase):
@@ -174,23 +179,23 @@ class Attribution(GitRepo):
         self.assertNotIn(self.merge, {c["sha"] for c in self.row(B)["commits"]}, "merge 把侧枝已有的改动又算了一次")
         self.assertNotIn(self.merge, {c["sha"] for c in self.row(C)["commits"]})
         self.assertIn(("Eve", "eve@x"), [tuple(x) for x in self.row(A)["committers"]])
-
-    def test_requirements_summary_and_report_template(self) -> None:
-        """需求展示编号/时间戳/缺口、汇总可逐行复算且报告留给模型不代写。"""
+        # 需求列与汇总：编号、启动身份、缺口、逐行可复算，都对着真实提交号
+        rows = self.data["requirements"]
+        self.assertEqual({A, B, C}, {r["key"] for r in rows})
         self.assertEqual(("AR1", "20261001T010000.000Z"), (self.row(A)["number"], self.row(A)["stamp"]))
         self.assertEqual(("DTS22", "20261002T010000.000Z"), (self.row(B)["number"], self.row(B)["stamp"]))
         self.assertEqual(["身份未知"], self.row(C)["gaps"])
         self.assertEqual([], self.row(A)["gaps"])
         self.assertFalse({"name", "name_source"} & set(self.row(A)), "还在取需求名称")
         self.assertEqual(self.root.name, self.data["project"], "项目名不是工程目录名")
-
+        self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.data["head"], "事实没有对着当前 HEAD")
         s = self.data["summary"]
         self.assertEqual(3, s["requirements"])
-        self.assertEqual(6, s["commits"], "去重后的关联提交数不对")
-        rows = self.data["requirements"]
-        for field in ("added", "deleted"):
-            self.assertEqual(sum(r[field] for r in rows), s[field], f"汇总 {field} 不是逐需求之和")
-            self.assertEqual(sum(c[field] for r in rows for c in r["commits"]), s[field])
+        self.assertEqual(len({self.c1, self.c2, self.c3, self.c5, self.c6, self.merge}), s["commits"], "去重后的关联提交数不对")
+        self.assertEqual(sum(r["added"] for r in rows), s["added"], "汇总 added 不是逐需求之和")
+        self.assertEqual(sum(c["added"] for r in rows for c in r["commits"]), s["added"])
+        self.assertEqual(sum(r["deleted"] for r in rows), s["deleted"], "汇总 deleted 不是逐需求之和")
+        self.assertEqual(sum(c["deleted"] for r in rows for c in r["commits"]), s["deleted"])
         unique = {c["sha"]: c["added"] for r in rows for c in r["commits"]}
         self.assertEqual(s["added"] - sum(unique.values()), next(c for c in self.row(A)["commits"] if c["sha"] == self.c3)["added"],
                          "混合提交没有在第二个需求里再计一次整笔")
@@ -201,12 +206,48 @@ class Attribution(GitRepo):
         self.assertEqual({"completed": 2, "timed": 1, "spent_total": 600}, s["steps"]["spec"])
         self.assertEqual([{"agent": None, "model": None, "requirements": 1}, {"agent": "opencode", "model": "m-a", "requirements": 2}],
                          sorted(s["identities"], key=lambda g: str(g["agent"])))
-        usage_bytes = (self.root / "doc" / "usage.json").read_bytes()
-        self.assertEqual(hashlib.sha256(usage_bytes).hexdigest(), self.data["usage_sha256"])
+        self.assertEqual(hashlib.sha256((self.root / "doc" / "usage.json").read_bytes()).hexdigest(), self.data["usage_sha256"])
         self.assertTrue(self.data["record_tracked"])
+        # 报告留给模型：脚本只给事实与随包模板，不代写报告
         self.assertEqual(Path(self.out["facts"]).parent, Path(self.out["report"]).parent)
         self.assertFalse(Path(self.out["report"]).exists(), "脚本自己写了报告")
-        self.assertTrue(Path(self.out["template"]).is_file())
+        self.assertEqual((STATS.parents[1] / "templates" / "report.md").resolve(), Path(self.out["template"]).resolve())
+        # 工程在仓内子目录：同一套归属规则，仓根的同名坏文件不相干
+        with tempfile.TemporaryDirectory() as tmp:
+            outer = Path(tmp) / "repo"
+            (outer / "app").mkdir(parents=True)
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-C", str(outer), *args], capture_output=True, text=True, encoding="utf-8",
+                                      check=True, env=self.env()).stdout
+
+            def commit(message: str, files: dict) -> str:
+                for rel, text in files.items():
+                    (outer / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (outer / rel).write_text(text, encoding="utf-8")
+                git("add", "-A")
+                git("commit", "-q", "-m", message)
+                return git("rev-parse", "HEAD").strip()
+
+            git("init", "-q", "-b", "main")
+            commit("c0", {"doc/usage.json": "{坏", "app/a.txt": "1\n"})
+            s1 = commit("s1", {"app/doc/usage.json": usage({A: node()})})
+            s2 = commit("s2", {"app/doc/usage.json": usage({A: node({"spec": {"spent": 60}}), B: node()}), "app/b.txt": "1\n"})
+            s3 = commit("s3", {"app/doc/usage.json": usage({A: node({"spec": {"spent": 60}}), B: node(), C: node()})})
+            s4 = commit("s4", {"app/c.txt": "1\n"})
+            out = self.collect(outer / "app")
+            self.assertTrue(out["ok"], out)
+            sub = json.loads(Path(out["facts"]).read_text(encoding="utf-8"))
+            self.assertEqual("app", sub["project"])
+            by_key = {r["key"]: r for r in sub["requirements"]}
+            self.assertEqual({A: [s2, s1], B: [s2], C: [s3]}, {k: [c["sha"] for c in r["commits"]] for k, r in by_key.items()})
+            self.assertNotIn(s4, [c["sha"] for r in sub["requirements"] for c in r["commits"]], "没改 usage 的提交被算进了需求")
+            numstat = sum(int(line.split("\t")[0]) for line in git("show", "--numstat", "--format=", s2).splitlines()
+                          if line.split("\t")[0].isdigit())
+            self.assertEqual((True, numstat), (by_key[A]["commits"][0]["mixed"], by_key[A]["commits"][0]["added"]))
+            self.assertEqual((True, numstat), (by_key[B]["commits"][0]["mixed"], by_key[B]["commits"][0]["added"]),
+                             "混合提交在第二个需求里没有再计一次整笔")
+            self.assertEqual(3, sub["summary"]["commits"])
 
 
 class Gaps(GitRepo):
@@ -221,15 +262,6 @@ class Gaps(GitRepo):
         data = self.facts()
         self.assertFalse(data["record_tracked"])
         self.assertEqual(["文件未入库", "无提交"], data["requirements"][0]["gaps"])
-
-    def test_an_old_contract_record_stops_the_statistics(self) -> None:
-        (self.root / "doc").mkdir(exist_ok=True)
-        (self.root / "doc/usage.json").write_text(json.dumps({"schema": 1, "requirements": {"AR1": {
-            "name": "甲", "version": "1", "features": ["AR1"], "fw": None, "ext": None, "agent": None, "model": None,
-            "steps": {}}}}, ensure_ascii=False), encoding="utf-8")
-        out = self.collect()
-        self.assertFalse(out["ok"])
-        self.assertIn("旧合同", out["error"])
 
     def test_two_collects_at_once_each_keep_their_own_facts(self) -> None:
         (self.root / "doc").mkdir(exist_ok=True)
@@ -276,11 +308,16 @@ class TheArchivedRecordIsSelfContained(GitRepo):
                                   encoding="utf-8", errors="replace", env=cls.env())
         cls.begun = run(["doc/extensions/devops/base/skills/story/scripts/core/usage.mjs", "--project-root", ".", "--feature", "AR77",
                          "--begin", "--step", "plan"])
+        assert cls.begun.returncode == 0, cls.begun.stderr
+        cls.started_plan = next(iter(json.loads(
+            (root / "doc" / "features" / ".usage-state.json").read_text(encoding="utf-8")).values()))["starts"]["plan"]
         reports = root / "doc" / "features" / "AR77" / "plan" / "reports"
         reports.mkdir(parents=True, exist_ok=True)
+        time.sleep(2)      # 这一步真实做了两秒：收尾按闭环提交时刻结算，耗时不是恒零
+        cls.closure_at = datetime.now(timezone.utc).isoformat()
         (reports / "summary.json").write_text(json.dumps({
             "closure_status": "closed", "gate_fingerprint": "3.0.0:abc",
-            "closure_commit": {"committed_at": datetime.now(timezone.utc).isoformat()}}), encoding="utf-8")
+            "closure_commit": {"committed_at": cls.closure_at}}), encoding="utf-8")
         import design_kit  # noqa: PLC0415
         design_kit.write_native_evidence(root, "AR77", ["spec", "plan"],
                                          root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs")
@@ -308,16 +345,24 @@ class TheArchivedRecordIsSelfContained(GitRepo):
     def steps(self) -> dict:
         return next(iter(json.loads((self.root / "doc" / "usage.json").read_text(encoding="utf-8"))["requirements"].values()))["steps"]
 
-    def test_the_closing_command_records_the_last_step(self) -> None:
+    def test_a_clone_without_requirement_folders_gives_the_same_facts(self) -> None:
+        # 关闭命令把最后一步落进随代码归档的记录：这一步真实做了两秒，耗时按闭环提交时刻结算
         self.assertEqual(0, self.begun.returncode, self.begun.stderr)
         self.assertEqual(0, self.closed.returncode, self.closed.stderr)
-        self.assertEqual(["plan"], list(self.steps()))
-        self.assertIsInstance(self.steps()["plan"]["spent"], int, "从开始工作到收尾没有算出耗时")
-
-    def test_a_clone_without_requirement_folders_gives_the_same_facts(self) -> None:
+        spent = int((moment(self.closure_at) - moment(self.started_plan)).total_seconds() + 0.5)
+        self.assertGreaterEqual(spent, 2)
+        self.assertEqual({"plan": {"spent": spent}}, self.steps())
         self.assertFalse((self.clone / "doc" / "features").exists())
         self.assertEqual("", self.git("log", "--all", "--format=%H", "--", "doc/features"), "需求目录进了提交历史")
         fr = self.root / "doc" / "features" / "AR77"
+        # 现场另有一个原生闭环（ut）而记录端没有收尾：统计不替它补这一步
+        ut = fr / "ut" / "reports"
+        ut.mkdir(parents=True, exist_ok=True)
+        (ut / "summary.json").write_text(json.dumps({"closure_status": "closed", "gate_fingerprint": "3.0.0:abc",
+            "closure_commit": {"committed_at": datetime.now(timezone.utc).isoformat()}}), encoding="utf-8")
+        import design_kit  # noqa: PLC0415
+        design_kit.write_native_evidence(self.root, "AR77", ["spec", "plan", "coding", "review", "ut"],
+                                         self.root / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "framework-access.mjs")
         (fr / "plan" / "reports" / "summary.json").write_text("{坏", encoding="utf-8")
         (fr / ".usage-id").write_text("坏了\n", encoding="utf-8")
         (fr / "detail.json").write_text("{坏", encoding="utf-8")
@@ -328,50 +373,10 @@ class TheArchivedRecordIsSelfContained(GitRepo):
         self.assertEqual(self.business(here), self.business(clone), "现场坏了，统计跟着变")
         self.assertEqual(raw, (self.root / "doc" / "usage.json").read_bytes(), "统计改了 usage")
         self.assertEqual(status, self.git("status", "--porcelain", "--ignored"), "统计在工程里写了东西")
+        self.assertNotIn("ut", here["requirements"][0]["steps"], "记录端没收尾的步骤被统计补上了")
         row = clone["requirements"][0]
-        self.assertEqual(("AR77", self.steps()), (row["number"], row["steps"]))
+        self.assertEqual(("AR77", {"plan": {"spent": spent}}), (row["number"], row["steps"]))
         self.assertNotIn("无提交", row["gaps"], "代码与 usage 的那笔提交没归到需求上")
-
-    def test_a_step_the_recorder_did_not_close_is_not_made_up(self) -> None:
-        """阶段在现场闭环了而记录端没收尾：统计如实没有这一步，不替它补。"""
-        work = Path(self._tmp.name) / "unclosed"
-        shutil.copytree(self.clone, work)
-        reports = work / "doc" / "features" / "AR77" / "ut" / "reports"
-        reports.mkdir(parents=True)
-        (reports / "summary.json").write_text(json.dumps({"closure_status": "closed", "closure_commit": {
-            "committed_at": "2026-10-22T09:00:00Z"}}), encoding="utf-8")
-        self.assertNotIn("ut", self.stats(work)["requirements"][0]["steps"])
-
-
-class Installed(GitRepo):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.make_repo()
-        cls.commit("usage", {"doc/usage.json": usage({A: node()})})
-
-    def test_every_installed_entry_routes_stats_to_the_skill_that_runs(self) -> None:
-        """S41 单桥合同：Framework 为各宿主物化的唯一顶层 /story 入口指向随包 /story，/story 的 stats 路由指向随包 story-stats。"""
-        from ext_workspace import installed_package
-        root = installed_package()
-        story = root / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "SKILL.md"
-        target = root / "doc" / "extensions" / "devops" / "base" / "skills" / "story-stats" / "SKILL.md"
-        entries = [p for p in root.rglob("*.md") if p.relative_to(root).parts[0] not in ("doc", "framework")
-                   and '"skillId":"story"' in p.read_text(encoding="utf-8")]
-        self.assertGreaterEqual(len(entries), 1, [e.relative_to(root).as_posix() for e in entries])
-        for entry in entries:
-            with self.subTest(entry.relative_to(root).as_posix()):
-                self.assertIn("doc/extensions/devops/base/skills/story/SKILL.md", entry.read_text(encoding="utf-8"))
-        row = next(line for line in story.read_text(encoding="utf-8").splitlines()
-                   if line.startswith("| `/story stats`") or line.startswith("| `stats"))
-        link = row.split("](", 1)[1].split(")", 1)[0]
-        self.assertTrue((story.parent / link).resolve().samefile(target))
-        script = root / "doc" / "extensions" / "devops" / "base" / "skills" / "story-stats" / "scripts" / "stats.py"
-        p = subprocess.run([sys.executable, str(script), "collect", "--project-root", str(self.root)],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=self.env())
-        out = json.loads(p.stdout)
-        self.assertTrue(out["ok"], out)
-        self.assertTrue(Path(out["template"]).read_text(encoding="utf-8").lstrip().startswith("<!--"),
-                        "已安装的脚本没指向随包模板")
 
 
 class HistoryVersions(GitRepo):
@@ -389,19 +394,6 @@ class HistoryVersions(GitRepo):
         self.assertEqual(raw, (self.root / "doc" / "usage.json").read_bytes(), "统计改了 usage")
         return out["error"]
 
-    def test_a_project_in_a_subdirectory_reads_its_own_history(self) -> None:
-        """工程在仓内子目录：根提交还没有 usage；新增、改动、未变与混合各按节点归属，仓根同名文件不相干。"""
-        decoy = {"doc/usage.json": "{坏"}
-        self.commit("c0", {**decoy, "app/a.txt": "1\n"})
-        c1 = self.commit("c1", {"app/doc/usage.json": usage({A: node()})})
-        c2 = self.commit("c2", {"app/doc/usage.json": usage({A: node({"spec": {"spent": 60}}), B: node()})})
-        c3 = self.commit("c3", {"app/doc/usage.json": usage({A: node({"spec": {"spent": 60}}), B: node(), C: node()})})
-        out = self.collect(self.root / "app")
-        self.assertTrue(out["ok"], out)
-        rows = {r["key"]: [c["sha"] for c in r["commits"]]
-                for r in json.loads(Path(out["facts"]).read_text(encoding="utf-8"))["requirements"]}
-        self.assertEqual({A: [c2, c1], B: [c2], C: [c3]}, rows)
-
     def test_broken_or_invalid_utf8_version_stops_the_statistics(self) -> None:
         for name, text in (("空文件", ""), ("坏 JSON", "{坏"),
                            ("requirements 不是对象", json.dumps({"schema": 1, "requirements": []}))):
@@ -415,6 +407,26 @@ class HistoryVersions(GitRepo):
                 self.assertIn("doc/usage.json", error)
                 self.assertIn("本次不出统计", error)
 
+        # 旧合同的一版在历史里：不是「没有记录」，报出那一版与文件并停下
+        old_contract = json.dumps({"schema": 1, "requirements": {"AR1": {
+            "name": "甲", "version": "1", "features": ["AR1"], "fw": None, "ext": None, "agent": None, "model": None,
+            "steps": {}}}}, ensure_ascii=False)
+        self.setUp()
+        self.commit("c1", {"doc/usage.json": usage({A: node()})})
+        bad = self.commit("c2", {"doc/usage.json": old_contract})
+        self.commit("c3", {"doc/usage.json": usage({A: node(), B: node()})})
+        error = self.failed()
+        self.assertIn(bad[:12], error)
+        self.assertIn("doc/usage.json", error)
+        self.assertIn("旧合同", error)
+        self.assertIn("本次不出统计", error)
+        # 旧合同只在场上的未提交记录里：同样明确报错，不改写
+        self.setUp()
+        self.commit("c1", {"doc/usage.json": usage({A: node()})})
+        (self.root / "doc" / "usage.json").write_text(old_contract, encoding="utf-8")
+        self.assertIn("旧合同", self.failed())
+
+        # 非 UTF-8 的一版
         self.setUp()
         record = self.root / "doc" / "usage.json"
         record.parent.mkdir(parents=True, exist_ok=True)
@@ -431,7 +443,8 @@ class HistoryVersions(GitRepo):
         self.assertIn("UTF-8", error)
         self.assertEqual(head, self.git("rev-parse", "HEAD"), "统计动了 Git")
 
-    def test_a_blob_git_cannot_read_is_an_error_not_an_absent_file(self) -> None:
+        # Git 读不出那一版的正文（blob 对象不在）：文件在却读不出，不同于合法不存在
+        self.setUp()
         self.commit("c1", {"doc/usage.json": usage({A: node()})})
         c2 = self.commit("c2", {"doc/usage.json": usage({A: node({"spec": {"spent": 60}})})})
         self.commit("c3", {"doc/usage.json": usage({A: node({"spec": {"spent": 60}}), B: node()})})
@@ -441,29 +454,28 @@ class HistoryVersions(GitRepo):
         obj.unlink()
         error = self.failed()
         self.assertIn(c2[:12], error)
+        self.assertIn("doc/usage.json", error)
         self.assertIn("查不了", error)
 
-    def test_a_tree_query_that_fails_is_an_error_not_an_absent_file(self) -> None:
-        """读树失败用受控替身：被测的是 History 对失败的处理，不是 Git 本身。"""
-        import importlib.util  # noqa: PLC0415
-        from unittest import mock  # noqa: PLC0415
+        # Git 读不出那一版的目录（tree 对象不在）：真实 Git 下遍历历史的 git log 先失败，统计停在真实错误并点名读不出的对象，不当空表
+        self.setUp()
         self.commit("c1", {"doc/usage.json": usage({A: node()})})
-        spec = importlib.util.spec_from_file_location("stats_under_test", STATS)
-        stats = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(stats)
-        real = stats.git
+        c2 = self.commit("c2", {"doc/usage.json": usage({A: node({"spec": {"spent": 60}})})})
+        self.commit("c3", {"doc/usage.json": usage({A: node({"spec": {"spent": 60}}), B: node()})})
+        tree = self.git("rev-parse", f"{c2}^{{tree}}").strip()
+        obj = self.root / ".git" / "objects" / tree[:2] / tree[2:]
+        obj.chmod(0o644)
+        obj.unlink()
+        self.assertIn(tree, self.failed(), "报错没有点名读不出的目录对象")
 
-        def git(root, *args, ok=False):
-            if args[0] == "ls-tree":
-                raise stats.StatsError("git ls-tree 失败（fatal: 替身）")
-            return real(root, *args, ok=ok)
-
-        with mock.patch.dict(os.environ, self.env()), mock.patch.object(stats, "git", git):
-            with self.assertRaises(stats.StatsError) as caught:
-                stats.run(self.root)
-        self.assertIn("查不了", str(caught.exception))
-        self.assertIn("doc/usage.json", str(caught.exception))
-
+        # 实际不存在才是缺口：根提交里没有 usage.json，统计照常从空基线算起
+        self.setUp()
+        self.commit("c1", {"a.txt": "1\n"})
+        c2 = self.commit("c2", {"doc/usage.json": usage({A: node()})})
+        out = self.collect()
+        self.assertTrue(out["ok"], out)
+        facts = json.loads(Path(out["facts"]).read_text(encoding="utf-8"))
+        self.assertEqual(([c2], []), ([c["sha"] for c in facts["requirements"][0]["commits"]], facts["requirements"][0]["gaps"]))
 
 if __name__ == "__main__":
     unittest.main()

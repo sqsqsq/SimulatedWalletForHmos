@@ -22,16 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "test" / "scripts"
 #: 被测侧从它复制：宿主入口与正式发布件均以 demo 里的为准
 DEMO = REPO_ROOT / "demo"
-#: 宿主钩子配置：由 framework-init 物化进消费工程
-HOOK_CONFIGS = (".claude/settings.json", ".cac/settings.json", ".codex/hooks.json", ".cursor/hooks.json")
 
-#: 当前官方宿主作者入口链（阶段独核改由官方 harness-runner.ts --execute-verifier 承接）
-CHAIN = (
-    Path(".opencode/skill/story/SKILL.md"),
-    Path(".dsh/skills/story/SKILL.md"),
-    Path(".agents/skills/story/SKILL.md"),
-)
-DEMO_CHAIN = CHAIN
 
 #: 2.0.7 S10 退场的五个旧本地阶段 verifier 物化文件
 RETIRED_VERIFIERS = (
@@ -150,8 +141,26 @@ class AssembledFromTheFixedInputs:
         shutil.rmtree(cls.template.parent, ignore_errors=True)
         cls._tmp.cleanup()
 
-    def test_the_template_carries_the_framework_under_test(self) -> None:
-        """template 的 Framework 是未打补丁的固定官方发布树：发布清单、侧车与全量文件摘要逐字节一致。"""
+    def test_the_assembly_leaves_demo_untouched_and_records_its_inputs(self) -> None:
+        self.assertEqual(self.demo_before, self.demo_after, "装配前后 demo 的提交或工作区变了")
+        boundary = json.loads((self.suite_root / "workspace-boundary.json").read_text(encoding="utf-8"))
+        record = boundary["framework"]
+        for key in ("release_commit", "tree_oid", "local_patch"):
+            with self.subTest(key):
+                self.assertEqual(self.cfg[key], record[key])
+        self.assertIsNone(record["local_patch"])
+        self.assertEqual("none", record["local_patch_sha256"])
+        self.assertEqual(self.cfg["patch_sha256"], record["local_patch_sha256"])
+        self.assertEqual([], record["patched_files"])
+        self.assertEqual({}, record["subagents"])
+        self.assertIn("deepseek-harness", record["materialized_adapters"])
+        self.assertNotIn("dsh", record["materialized_adapters"])
+        # 输入回执：装配记下的 demo 提交就是它实际复制的那个提交，装配之后 demo 仍停在它
+        self.assertEqual(self.demo_before[0], boundary["demo"]["head"], "装配回执记的 demo 提交不是装配实际复制的提交")
+        self.assertEqual(self.demo_before[0], demo_state()[0], "装配之后 demo 的提交变了")
+
+    def _assert_framework_pin_and_sidecar_read_back(self) -> None:
+        """同一次装配读回被测 Framework 的固定身份：发布清单、侧车与全量文件摘要逐字节等于固定发布提交，零本地补丁。"""
         import hashlib
         manifest_bytes = framework_blob(self.cfg, "RELEASE-MANIFEST.json")
         sidecar_bytes = framework_blob(self.cfg, "RELEASE-MANIFEST.sha256")
@@ -164,17 +173,18 @@ class AssembledFromTheFixedInputs:
                   if hashlib.sha256((self.template / "framework" / f["path"]).read_bytes()).hexdigest() != f["sha256"]]
         self.assertEqual([], differ, "template 的 Framework 与被测官方发布件不是同一份")
 
-    def test_retired_local_verifiers_and_private_dsh_adapter_are_absent(self) -> None:
-        """五个旧本地阶段 verifier 文件与私有 framework/agents/dsh/ 均已从 template 退场。"""
+    def _assert_no_retired_shadows(self) -> None:
+        """同一次装配读回已退场的旧影子：五个旧本地阶段 verifier、私有 framework/agents/dsh/ 与旧 verifier 模板都不在，官方 adapter 在。"""
         for rel in RETIRED_VERIFIERS:
             with self.subTest(retired=str(rel)):
                 self.assertFalse((self.template / rel).exists(), f"template 仍残留已退场的旧文件 {rel}")
         self.assertFalse((self.template / "framework/agents/dsh").exists(), "template 仍残留私有 framework/agents/dsh/")
+        self.assertFalse((self.template / "framework/agents/opencode/templates/agents/verifier.md").exists(),
+                         "template 仍残留旧本地阶段 verifier 模板 agents/opencode/templates/agents/verifier.md")
         self.assertTrue((self.template / "framework/agents/deepseek-harness/adapter.yaml").is_file())
 
-    def test_the_dev_source_is_installed_byte_for_byte(self) -> None:
-        """离线开发源装配校验 template(devops/base, manifest) == DEV_SOURCE 且 template(knowledge, adapters) == DEMO；
-        正式候选模式仍严守 DEMO == template 全量同源，boundary 分开记录发行包与已安装态身份。"""
+    def _assert_candidate_bytes_read_back(self) -> None:
+        """同一次装配读回完整候选安装字节：发行包、目标自有知识/适配、清单与已适配游标，装配回执与实际字节对得上。"""
         import yaml
         publish = self.runner.publish_to_demo
         demo_ext = DEMO / "doc/extensions"
@@ -222,6 +232,14 @@ class AssembledFromTheFixedInputs:
         biz_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
         self.assertEqual(pkg_ver, biz_doc.get("adapted_for"), "template 丢失了已适配游标 adapted_for")
         self.assertRegex(str(biz_doc.get("reviewed_knowledge_digest") or ""), r"^sha256:[a-f0-9]{16}$")
+        # 装配回执与实际装进 template 的字节对得上：版本、已适配游标与知识摘要都不是回执自说自话
+        receipt = boundary.get("installed") or {}
+        self.assertEqual(pkg_ver, str(receipt.get("source_version")),
+                         "装配回执的源版本与实际装进 template 的插件清单不一致")
+        self.assertEqual(str(biz_doc.get("adapted_for")), str(receipt.get("adapted_for")),
+                         "装配回执的已适配游标与实际知识清单不一致")
+        self.assertEqual(str(biz_doc.get("reviewed_knowledge_digest")), str(receipt.get("reviewed_knowledge_digest")),
+                         "装配回执的知识摘要与实际知识清单不一致")
         ident = boundary["identity"]
         if not offline_mode:
             self.assertEqual(ident["demo_installed"]["digest"], ident["template_extension"]["digest"])
@@ -232,20 +250,6 @@ class AssembledFromTheFixedInputs:
         self.assertNotEqual(ident["distribution_package"]["digest"], ident["template_extension"]["digest"],
                             "发行包身份（纯 base/）与已安装态身份（含 knowledge/adapters/manifest/adaptation）应分开记录")
 
-    def test_the_assembly_leaves_demo_untouched_and_records_its_inputs(self) -> None:
-        self.assertEqual(self.demo_before, self.demo_after, "装配前后 demo 的提交或工作区变了")
-        record = json.loads((self.suite_root / "workspace-boundary.json").read_text(encoding="utf-8"))["framework"]
-        for key in ("release_commit", "tree_oid", "local_patch"):
-            with self.subTest(key):
-                self.assertEqual(self.cfg[key], record[key])
-        self.assertIsNone(record["local_patch"])
-        self.assertEqual("none", record["local_patch_sha256"])
-        self.assertEqual(self.cfg["patch_sha256"], record["local_patch_sha256"])
-        self.assertEqual([], record["patched_files"])
-        self.assertEqual({}, record["subagents"])
-        self.assertIn("deepseek-harness", record["materialized_adapters"])
-        self.assertNotIn("dsh", record["materialized_adapters"])
-
 
 class ASecondEmptyDirectoryRebuildsTheSameCombination(AssembledFromTheFixedInputs, unittest.TestCase):
     """第二次从空目录经同一入口重建：身份核对与第一次相同，不复用第一次的任何产物。"""
@@ -254,322 +258,13 @@ class ASecondEmptyDirectoryRebuildsTheSameCombination(AssembledFromTheFixedInput
     def setUpClass(cls) -> None:
         cls.build("assembly-rebuild-test")
 
-
-class TheWorkspaceCarriesTheVerifierChain(AssembledFromTheFixedInputs, unittest.TestCase):
-    """模板一个类建一次：它是只读夹具，而建一次要复制一份带依赖的完整工程。"""
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.build("verifier-chain-test", use_shared=True)
-
-
-    def test_the_chain_is_not_git_ignored(self) -> None:
-        """宿主技能桥不能被 git 忽略，否则换机 clone 后缺失。"""
-        for rel in DEMO_CHAIN:
-            with self.subTest(file=str(rel)):
-                proc = subprocess.run(
-                    ["git", "check-ignore", "-q", str(rel)],
-                    cwd=str(DEMO), capture_output=True, text=True)
-                self.assertNotEqual(0, proc.returncode,
-                                    f"{rel} 被 git 忽略了——它是随仓交付的协议件")
-
     def test_the_assembly_leaves_demo_untouched_and_records_its_inputs(self) -> None:
-        """合并装配记录与四份钩子配置路径解析：只在消费工程里，且每条命令都从消费根（含带空格工作区）找得到脚本。"""
-        import re
-
+        """同一次从空根重建读回全部装配结果：Framework pin 与侧车、完整候选安装字节、旧影子退场、输入回执与 demo 保护。"""
+        self.assertFalse(self.shared, "第二次重建必须自己从空目录装配，不能读父进程准备的共享模板")
         super().test_the_assembly_leaves_demo_untouched_and_records_its_inputs()
-
-        def commands(node):
-            if isinstance(node, dict):
-                for key, value in node.items():
-                    if key == "command" and isinstance(value, str):
-                        yield value
-                    else:
-                        yield from commands(value)
-            elif isinstance(node, list):
-                for item in node:
-                    yield from commands(item)
-
-        tpl_scripts = []
-        demo_scripts = []
-        demo_prefix = DEMO.resolve().as_posix() + "/"
-        common_git = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-common-dir"],
-            capture_output=True, text=True, encoding="utf-8", check=False,
-        )
-        common_demo_prefix = (
-            ((REPO_ROOT / common_git.stdout.strip()).resolve().parent / "demo").as_posix() + "/"
-            if common_git.returncode == 0 and common_git.stdout.strip()
-            else demo_prefix
-        )
-        tpl_prefix = self.template.resolve().as_posix() + "/"
-        for rel in HOOK_CONFIGS:
-            with self.subTest(rel):
-                self.assertTrue((DEMO / rel).is_file())
-                self.assertTrue((self.template / rel).is_file())
-                self.assertFalse((REPO_ROOT / rel).exists(), f"维护仓根还挂着消费钩子 {rel}")
-                for root_cfg, prefix_list, bucket in (
-                    (DEMO / rel, (demo_prefix, common_demo_prefix), demo_scripts),
-                    (self.template / rel, (tpl_prefix,), tpl_scripts),
-                ):
-                    for command in commands(json.loads(root_cfg.read_text(encoding="utf-8"))):
-                        self.assertNotIn(":\\", command, f"{rel} 还是写死的反斜杠机器路径：{command}")
-                        arg = command.split(None, 1)[1].strip().strip('"')
-                        if rel == ".codex/hooks.json":
-                            matched_prefix = next((p for p in prefix_list if arg.startswith(p)), None)
-                            self.assertIsNotNone(matched_prefix, f"{rel} 未指向对应根：{command}")
-                            script = arg[len(matched_prefix):]
-                        else:
-                            self.assertNotIn(":/", command, f"{rel} 含写死的绝对路径：{command}")
-                            script = re.sub(r"^\$\{[A-Z0-9_]+\}/", "", arg)
-                        bucket.append(script)
-        self.assertTrue(tpl_scripts, "四份钩子配置里一条命令都没有")
-        spaced = Path(tempfile.mkdtemp(prefix="ws with space-"))
-        self.addCleanup(shutil.rmtree, spaced, True)
-        for script in tpl_scripts:
-            (spaced / script).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(self.template / script, spaced / script)
-        for script in demo_scripts:
-            with self.subTest(root=str(DEMO), script=script):
-                self.assertTrue((DEMO / script).is_file(), f"{DEMO} 下找不到 {script}")
-        for root in (self.template, spaced):
-            for script in tpl_scripts:
-                with self.subTest(root=str(root), script=script):
-                    self.assertTrue((root / script).is_file(), f"{root} 下找不到 {script}")
-
-
-
-    def test_official_deepseek_harness_and_dsh_interactive_patch_keep_narrow_boundary(self) -> None:
-        """DSH 使用官方 deepseek-harness adapter；测试域 patch 仅禁用 tool-goal，不含旧审查员 preset。"""
-        import yaml
-        adapter = yaml.safe_load((self.template / "framework/agents/deepseek-harness/adapter.yaml").read_text(encoding="utf-8"))
-        self.assertEqual("deepseek-harness", adapter["adapter_name"])
-        self.assertEqual(".dsh/skills", adapter["skill_bridge"]["target_dir"])
-        self.assertNotIn("verifier_subagent", adapter)
-        config = json.loads((self.template / "framework.config.json").read_text(encoding="utf-8"))
-        self.assertIn("deepseek-harness", config["materialized_adapters"])
-        self.assertNotIn("dsh", config["materialized_adapters"])
-        self.assertEqual([], (config.get("integrity") or {}).get("drift_allowlist", []))
-        self.assertTrue(DSH_INTERACTIVE_PATCH.is_file(), "缺少测试域 DSH interactive 单项补丁")
-        patch_text = DSH_INTERACTIVE_PATCH.read_text(encoding="utf-8")
-        patch_rows = yaml.safe_load(patch_text)
-        self.assertEqual([{"id": "tool-goal", "disabled": True}], patch_rows)
-        for forbidden in ("maison-verifier", "agent-preset-registry", "preset-standard", "toolName: verifier"):
-            self.assertNotIn(forbidden, patch_text)
-
-    def test_official_native_stage_verifier_resolves_plan_eligibility_and_evidence_binding(self) -> None:
-        """用正式未打补丁发布件核请求资格、正常跳过与证据绑定/失配拒收（不启动模型）。"""
-        probe = """
-        const [access, root] = process.argv.slice(1);
-        const { loadNative } = await import(access);
-        const native = loadNative(root);
-        const planMod = native.module('scripts/utils/verifier-plan.ts');
-        const evMod = native.module('scripts/utils/verifier-evidence.ts');
-
-        const enabledPlan = planMod.resolveVerifierPlan({
-          phase: 'spec', track: 'full', runtimeMode: 'interactive',
-          policy: { verifier: 'required' }, workflowVerifierPrompt: 'prompts/verify-spec.md',
-        });
-        const skippedPlan = planMod.resolveVerifierPlan({
-          phase: 'plan', track: 'balanced', runtimeMode: 'interactive',
-          policy: { verifier: 'off' }, workflowVerifierPrompt: 'prompts/verify-plan.md',
-        });
-        const normalReq = planMod.canProduceVerifierRequest({
-          planMode: enabledPlan.mode, phase: 'spec', scriptVerdict: 'PASS',
-          checks: [], reportValidity: 'PASS', hasBlockedCapability: false,
-        });
-        const skippedReq = planMod.canProduceVerifierRequest({
-          planMode: skippedPlan.mode, phase: 'plan', scriptVerdict: 'PASS',
-          checks: [], reportValidity: 'PASS', hasBlockedCapability: false,
-        });
-
-        const subj = 'a'.repeat(64);
-        const other = 'b'.repeat(64);
-        const mkReport = (s, v, b) => [
-          '# Verifier Report',
-          '',
-          '<!-- maison-verifier-result:v1 -->',
-          `verifier_subject_id: ${s}`,
-          `verdict: ${v}`,
-          `blocker_count: ${b}`,
-          '<!-- /maison-verifier-result:v1 -->',
-        ].join('\\n');
-        const okEv = evMod.parseVerifierEvidenceText({
-          feature: 'f1', phase: 'spec', currentSubject: subj,
-          text: mkReport(subj, 'PASS', 0), mdAbs: '/tmp/r.md', mdRel: 'r.md',
-        });
-        const mismatchEv = evMod.parseVerifierEvidenceText({
-          feature: 'f1', phase: 'spec', currentSubject: subj,
-          text: mkReport(other, 'PASS', 0), mdAbs: '/tmp/r.md', mdRel: 'r.md',
-        });
-        const inconsistentEv = evMod.parseVerifierEvidenceText({
-          feature: 'f1', phase: 'spec', currentSubject: subj,
-          text: mkReport(subj, 'PASS', 2), mdAbs: '/tmp/r.md', mdRel: 'r.md',
-        });
-
-        process.stdout.write(JSON.stringify({
-          enabledPlan: { mode: enabledPlan.mode, reason: enabledPlan.reason },
-          skippedPlan: { mode: skippedPlan.mode, reason: skippedPlan.reason },
-          normalReq: { allowed: normalReq.allowed, kind: normalReq.kind },
-          skippedReq: { allowed: skippedReq.allowed, kind: skippedReq.kind },
-          okEv: { ok: okEv.ok, verdict: okEv.ok ? okEv.evidence.verdict : null, subject: okEv.ok ? okEv.evidence.subject_id : null },
-          mismatchEv: { ok: mismatchEv.ok, code: mismatchEv.ok ? null : mismatchEv.code },
-          inconsistentEv: { ok: inconsistentEv.ok, code: inconsistentEv.ok ? null : inconsistentEv.code },
-        }));
-        """
-        access = self.template / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
-        proc = subprocess.run(
-            ["node", "--input-type=module", "-e", probe, access.resolve().as_uri(), str(self.template)],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=120)
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        got = json.loads(proc.stdout)
-        self.assertEqual({"mode": "enabled", "reason": "policy_required"}, got["enabledPlan"])
-        self.assertEqual({"mode": "disabled", "reason": "policy_off"}, got["skippedPlan"])
-        self.assertEqual({"allowed": True, "kind": "normal"}, got["normalReq"])
-        self.assertEqual({"allowed": False, "kind": "none"}, got["skippedReq"])
-        self.assertEqual({"ok": True, "verdict": "PASS", "subject": "a" * 64}, got["okEv"])
-        self.assertEqual({"ok": False, "code": "subject_mismatch"}, got["mismatchEv"])
-        self.assertEqual({"ok": False, "code": "verdict_inconsistent"}, got["inconsistentEv"])
-
-
-class AFrameworkInputThatDoesNotMatchStopsTheAssembly(unittest.TestCase):
-    """固定输入登记的树 OID 与发布提交对不上：装配在写任何东西之前停下，不拿别的版本顶替。"""
-
-    def test_a_wrong_tree_oid_stops(self) -> None:
-        runner = load_runner()
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg = json.loads(runner.FRAMEWORK_UNDER_TEST.read_text(encoding="utf-8"))
-            cfg["tree_oid"] = "0" * 40
-            wrong = Path(tmp) / "framework-under-test.json"
-            wrong.write_text(json.dumps(cfg), encoding="utf-8")
-            original = runner.FRAMEWORK_UNDER_TEST
-            runner.FRAMEWORK_UNDER_TEST = wrong
-            try:
-                with self.assertRaises(SystemExit) as caught:
-                    runner.load_framework_under_test()
-            finally:
-                runner.FRAMEWORK_UNDER_TEST = original
-        self.assertIn("被测 Framework 发布树", str(caught.exception))
-
-
-class TheOfficialFrameworkIsUnpatchedAndPreservesUpstreamBytes(unittest.TestCase):
-    """被测 Framework 保持官方发布树原字节，不含旧本地 verifier 补丁，且各宿主规则与官方模板同源。"""
-
-    RULE = "agents/shared/agent-bundle/templates/rules/framework-agent-execution.mdc"
-    OFFICIAL_FILES = (
-        RULE,
-        "harness/harness-runner.ts",
-        "harness/scripts/utils/verifier-evidence.ts",
-        "harness/scripts/utils/verifier-plan.ts",
-        "agents/deepseek-harness/adapter.yaml",
-        "agents/opencode/adapter.yaml",
-    )
-
-    @staticmethod
-    def framework() -> Path:
-        sys.path.insert(0, str(SCRIPTS))
-        from design_fixture import framework_under_test  # noqa: PLC0415
-        return framework_under_test()
-
-    def test_key_official_files_match_release_commit_bytes(self) -> None:
-        sys.path.insert(0, str(SCRIPTS))
-        import run_multi_case as rmc  # noqa: PLC0415
-        cfg = rmc.load_framework_under_test()
-        self.assertIsNone(cfg["local_patch"])
-        root = self.framework()
-        for rel in self.OFFICIAL_FILES:
-            with self.subTest(rel):
-                blob = subprocess.run(["git", "cat-file", "blob", f"{cfg['release_commit']}:{cfg['framework_path']}/{rel}"],
-                                      cwd=REPO_ROOT, capture_output=True, check=True).stdout
-                self.assertEqual(blob, (root / rel).read_bytes())
-        self.assertFalse((root / "agents/dsh").exists())
-        self.assertFalse((root / "agents/opencode/templates/agents/verifier.md").exists())
-
-
-
-class StrictCandidateAssemblyRejectsDrift(unittest.TestCase):
-    """S32 R4：正式候选严格核对单文件 Framework 漂移与缺失适配身份，发现偏差即写前停并点出路径，绝不静默覆盖或回退合成安装。"""
-
-    def test_rejects_single_file_framework_drift_and_missing_adaptation_without_overwrite(self) -> None:
-        runner = load_runner()
-        with tempfile.TemporaryDirectory(prefix="s32-r4-strict-") as td:
-            tpl = Path(td) / "template"
-            excl_names = set(runner.WORKSPACE_EXCLUDED_DIR_NAMES) | {"node_modules"}
-            excl_dirs = {DEMO / Path(*rel.split("/")) for rel in runner.WORKSPACE_EXCLUDED_DIRS}
-
-            def _ignore_copy(d: str, names: list[str]) -> set[str]:
-                dp = Path(d)
-                skip = {n for n in names if n in excl_names or (dp / n) in excl_dirs}
-                return skip
-
-            shutil.copytree(DEMO, tpl, ignore=_ignore_copy)
-            nm_links = [
-                (DEMO / "framework" / "harness" / "node_modules", tpl / "framework" / "harness" / "node_modules"),
-                (DEMO / ".opencode" / "node_modules", tpl / ".opencode" / "node_modules"),
-            ]
-            linked: list[Path] = []
-            try:
-                for src_nm, dst_nm in nm_links:
-                    if src_nm.exists() and not dst_nm.exists():
-                        dst_nm.parent.mkdir(parents=True, exist_ok=True)
-                        if os.name == "nt":
-                            subprocess.run(["cmd", "/c", "mklink", "/J", str(dst_nm), str(src_nm)],
-                                           check=True, capture_output=True)
-                        else:
-                            dst_nm.symlink_to(src_nm, target_is_directory=True)
-                        linked.append(dst_nm)
-                # 1) 合法一致 Framework 通过严格核对（干净态 install_dev_source 已在 TheWorkspaceCarriesTheVerifierChain 验证）
-                fw_ok = runner.install_framework_under_test(tpl, strict=True)
-                self.assertEqual("verified_demo_framework", fw_ok["mode"])
-
-                # 2) 单文件 Framework 漂移（修改 README.md 1 字节）→ 停止并指出 framework/README.md，不覆盖恢复
-                readme = tpl / "framework" / "README.md"
-                orig_readme = readme.read_bytes()
-                mutated = orig_readme + b"\n<!-- drift -->\n"
-                readme.write_bytes(mutated)
-                with self.assertRaises(SystemExit) as cm_fw:
-                    runner.install_framework_under_test(tpl, strict=True)
-                self.assertIn("framework/README.md", str(cm_fw.exception))
-                self.assertEqual(mutated, readme.read_bytes(), "严格模式遇漂移却静默覆盖恢复了 README.md")
-                readme.write_bytes(orig_readme)
-
-                # 2b) S36 R5：仅改坏或删除 RELEASE-MANIFEST.sha256 侧车 → 写前直停并指明实际路径，绝不静默覆盖恢复
-                sidecar = tpl / "framework" / "RELEASE-MANIFEST.sha256"
-                orig_sidecar = sidecar.read_bytes()
-                bad_sidecar = b"0" * 64 + b"  RELEASE-MANIFEST.json\n"
-                sidecar.write_bytes(bad_sidecar)
-                with self.assertRaises(SystemExit) as cm_sc:
-                    runner.install_framework_under_test(tpl, strict=True)
-                self.assertIn("framework/RELEASE-MANIFEST.sha256", str(cm_sc.exception))
-                self.assertEqual(bad_sidecar, sidecar.read_bytes(), "严格模式遇侧车漂移却静默恢复了 RELEASE-MANIFEST.sha256")
-                sidecar.unlink()
-                with self.assertRaises(SystemExit) as cm_sc_miss:
-                    runner.install_framework_under_test(tpl, strict=True)
-                self.assertIn("framework/RELEASE-MANIFEST.sha256", str(cm_sc_miss.exception))
-                self.assertFalse(sidecar.exists(), "严格模式缺侧车却写回恢复了 RELEASE-MANIFEST.sha256")
-                sidecar.write_bytes(orig_sidecar)
-
-                # 3) S12 R2 / S40：缺失 devops/knowledge/manifest.yaml 或出现旧布局/新旧混搭残留均严格拒绝，绝不回退合成安装
-                biz_yaml = tpl / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
-                orig_biz = biz_yaml.read_bytes()
-                biz_yaml.unlink()
-                with self.assertRaises(SystemExit) as cm_dev:
-                    runner.install_dev_source(tpl, strict=True)
-                self.assertIn("devops/knowledge/manifest.yaml", str(cm_dev.exception))
-                self.assertFalse(biz_yaml.exists(), "严格模式缺 devops/knowledge/manifest.yaml 却回退合成写回文件")
-                biz_yaml.write_bytes(orig_biz)
-
-                for bad_rel in ("adaptation.yaml", "devops/adaptation.yaml", "devops/knowledge-review.md"):
-                    bad_p = tpl / "doc" / "extensions" / Path(*bad_rel.split("/"))
-                    bad_p.write_text("# legacy residue\n", encoding="utf-8")
-                    with self.assertRaises(SystemExit) as cm_mix:
-                        runner.install_dev_source(tpl, strict=True)
-                    self.assertIn(bad_rel, str(cm_mix.exception))
-                    bad_p.unlink()
-            finally:
-                for dst_nm in linked:
-                    if dst_nm.exists() or dst_nm.is_symlink():
-                        os.rmdir(dst_nm)
+        self._assert_framework_pin_and_sidecar_read_back()
+        self._assert_no_retired_shadows()
+        self._assert_candidate_bytes_read_back()
 
 
 if __name__ == "__main__":

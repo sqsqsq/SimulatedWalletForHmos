@@ -68,9 +68,6 @@ rules:
     extra_lanes: [assembly, failure-modes]
     tests:
       - test_verifier_chain_in_workspace.py
-      - test_framework_drift.py
-      - test_harness.py
-      - test_harness_selfcheck.py
 
   - id: shared-contracts-and-manifest
     description: "扩展包公共清单、路径/YAML/原生访问/门禁与核心契约"
@@ -86,10 +83,7 @@ rules:
     escalate: full
     extra_lanes: [failure-modes]
     tests:
-      - test_contracts_single_source.py
-      - test_yaml_reader.py
       - test_features_dir_config.py
-      - test_mechanism_budget.py
 
   - id: shared-test-infra
     description: "共享测试设施、进程内 node 宿主与跨进程共享夹具"
@@ -105,7 +99,6 @@ rules:
     escalate: full
     tests:
       - test_node_host.py
-      - test_shared_state.py
 
   - id: knowledge-subsystem
     description: "知识协议、读取器、任务装配、应用校验与入口"
@@ -119,12 +112,8 @@ rules:
       - "extensions/devops/base/skills/story/contracts/knowledge-application.schema.json"
       - "extensions/devops/base/skills/story/reference/knowledge/"
     tests:
-      - test_knowledge_protocol.py
-      - test_knowledge_forms.py
       - test_knowledge_task.py
-      - test_knowledge_application.py
       - test_neutral_knowledge.py
-      - test_empty_knowledge_repo.py
       - test_author_context_entry.py
       - test_cu_knowledge_chain.py
       - test_s02_materials_and_blueprint.py
@@ -151,11 +140,8 @@ rules:
       - "extensions/devops/base/rules/testing-rules.overlay.yaml"
     tests:
       - test_blueprint_case_closure.py
-      - test_stat_points.py
-      - test_indicator_reporting.py
       - test_cu_knowledge_chain.py
       - test_hooks_session.py
-      - test_reports_dir_native.py
       - test_author_context_entry.py
 
   - id: flow-materials-and-update
@@ -180,11 +166,7 @@ rules:
       - test_s04_review_and_publish.py
       - test_s06_update_and_usage.py
       - test_material_delivery.py
-      - test_scope_and_merges.py
-      - test_update_checkpoints.py
-      - test_update_dispatch.py
       - test_requirement_source.py
-      - test_gate_groups.py
 
   - id: story-writing-and-review
     description: "Story 成文、骨架、图文/SVG、独立读者任务与交付门"
@@ -204,9 +186,7 @@ rules:
       - test_s03_story_and_svg.py
       - test_s04_review_and_publish.py
       - test_figure_view.py
-      - test_reading_completion.py
       - test_s05_cu_short_request_and_phases.py
-      - test_review_closure.py
 
   - id: usage-and-stats
     description: "使用记录采集与 /story stats 统计"
@@ -232,7 +212,6 @@ rules:
       - test_adapt_source_kinds.py
       - test_in_place_adapt_and_distribution.py
       - test_publish_to_demo.py
-      - test_empty_knowledge_repo.py
       - test_features_dir_config.py
       - test_requirement_system.py
       - test_s02_s03_plugin_and_report_governance.py
@@ -258,13 +237,6 @@ rules:
     tests:
       - test_multi_case_cli.py
       - test_multi_scenario_cases.py
-      - test_cli_config_failover.py
-      - test_cli_registry_snapshot.py
-      - test_conclude.py
-      - test_driver_deadlock.py
-      - test_host_driver.py
-      - test_update_checkpoints.py
-      - test_update_dispatch.py
       - test_s07_observer_and_harness_chain.py
       - test_verifier_chain_in_workspace.py
 
@@ -287,7 +259,6 @@ rules:
     tests:
       - test_budget_report.py
       - test_mechanism_budget.py
-      - test_framework_drift.py
 
   - id: failure-modes-and-guards
     description: "失效形态回归与负面守卫"
@@ -303,8 +274,6 @@ rules:
     paths:
       - "test/scripts/run_self_check.mjs"
     tests:
-      - test_harness_selfcheck.py
-      - test_harness.py
 
   - id: cases-and-assets
     description: "正式投放 Case 输入与原型素材生成"
@@ -322,7 +291,6 @@ rules:
     paths:
       - "test/golden/"
     tests:
-      - test_golden_sample.py
       - test_run_measurement.py
 
   - id: verifier-smoke

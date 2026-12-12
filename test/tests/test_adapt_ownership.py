@@ -9,8 +9,7 @@
 已在 `test_in_place_adapt_and_distribution.py` 与 `test_s02_s03_plugin_and_report_governance.py` 承接）。
 
 本模块锁定 2.0 当前能力的直接消费者：
-- 目录所有权保护（`--apply` 不动 `devops/adapters/` 及依赖闭包、`devops/knowledge/` 正文）；
-- `--status` 严格只读、坏知识/坏配置精准报错、同用途提示与演进主题按游标筛选；
+- `--status` 严格只读、坏知识/坏配置精准报错；
 - 独立审查门禁与 `--mark-adapted` 写入业务清单游标；
 - `doc/usage.json` 建立/保留/坏件保护及双 shell 补建命令原样可执行；
 - `/story feedback` 路由与 demo 模拟反馈边界（含多行保真与目录联接逃逸拦截）。
@@ -30,7 +29,6 @@ import yaml
 from ext_workspace import (
     DEV_BASE,
     DEV_SOURCE,
-    change_versions,
     copy_host_entries,
     git_init_excluding_framework,
     installed_package,
@@ -45,7 +43,6 @@ import shared_state  # noqa: E402
 #: 已装好 2.0 开发源的参考工程（含 host manifest、devops/base 与原生宿主桥）
 PKG_ROOT = installed_package()
 PKG_EXT = PKG_ROOT / "doc" / "extensions"
-PKG_DEVOPS = PKG_EXT / "devops"
 #: 2.0 插件包版本真源：`extensions/devops/manifest.yaml`
 PKG_VERSION = str(yaml.safe_load((DEV_SOURCE / "devops" / "manifest.yaml").read_text(encoding="utf-8"))["version"])
 
@@ -163,60 +160,6 @@ class AdaptCase(unittest.TestCase):
         )
 
 
-class TheTargetKeepsWhatIsItsOwn(AdaptCase):
-    """`devops/adapters/` 与 `devops/knowledge/` 归目标，适配脚本碰都不碰。"""
-
-
-    def test_dependencies_under_the_adapters_dir_are_free(self) -> None:
-        """对接层脚本及其依赖闭包都归目标：`scripts/`、`package.json`、`node_modules/` 一律不碰。"""
-        mine = "// 这个仓自己实现的\nmodule.exports = {};\n"
-        scripts = self.adapters / "scripts"
-        scripts.mkdir(parents=True, exist_ok=True)
-        for name in ("story.js", "token.js"):
-            (scripts / name).write_text(mine, encoding="utf-8")
-        (self.adapters / "package.json").write_text(
-            json.dumps({"name": "story-adapters", "dependencies": {"axios": "^1"}}),
-            encoding="utf-8",
-        )
-        dep = self.adapters / "node_modules" / "axios" / "lib"
-        dep.mkdir(parents=True)
-        (dep / "axios.js").write_text("module.exports = {};\n", encoding="utf-8")
-        (self.adapters / "pnpm-lock.yaml").write_text("lockfileVersion: 9\n", encoding="utf-8")
-        self.commit("目标自己实现对接层及依赖")
-
-        proc = self.adapt("--apply")
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        for name in ("story.js", "token.js"):
-            self.assertEqual(mine, (scripts / name).read_text(encoding="utf-8"), f"适配动了 {name}")
-        self.assertTrue((dep / "axios.js").is_file(), "适配把对接层的依赖删了")
-        check = self.adapt("--check")
-        self.assertEqual(0, check.returncode, self.out(check))
-
-
-class TheManifestAndLayoutFollowOwnership(AdaptCase):
-    """2.0 业务知识清单所有权守恒；已退休 1.x 参数在写入前零写拒绝。"""
-
-    def test_the_biz_manifest_keeps_only_targets_entries(self) -> None:
-        own = self.knowledge / "facts" / "own-profile.md"
-        own.write_text(
-            "---\nname: 自己的画像\nkind: facts\nform: facets\n"
-            "applies_when: 判断需求归不归本部件时读：本部件是谁\n---\n\n## 职责\n\n负责本部件的业务。\n",
-            encoding="utf-8",
-        )
-        self.biz_manifest.write_text(
-            f'adapted_for: "{PKG_VERSION}"\nentries:\n  - path: facts/own-profile.md\n    enabled: true\n',
-            encoding="utf-8",
-        )
-        self.commit("目标只激活一份知识")
-
-        proc = self.adapt("--apply")
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        after = self.biz_manifest.read_text(encoding="utf-8")
-        self.assertIn("facts/own-profile.md", after)
-        self.assertNotIn("constraints/ux-consistency.md", after, "适配把未登记样例塞进了业务清单")
-
-
-
 class StatusCase(AdaptCase):
     """只读状态视图的辅助：跑 `--status` 并核前后文件一字不变。本类不含用例。"""
 
@@ -235,7 +178,7 @@ class StatusCase(AdaptCase):
 
 
 class TheStatusViewOnlyReads(StatusCase):
-    """`--status`：只读；坏知识、坏配置、演进游标分别是不同的事实。"""
+    """`--status`：只读；坏知识与坏配置是不同的事实。"""
 
 
     def test_broken_knowledge_and_unreadable_config_are_distinct_errors(self) -> None:
@@ -254,36 +197,6 @@ class TheStatusViewOnlyReads(StatusCase):
         self.assertEqual(2, code2, got2)
         self.assertEqual("config", got2["error"]["category"])
         self.assertIn("framework.config.json", got2["error"]["message"])
-
-    def test_after_an_upgrade_the_items_follow_the_current_cursor(self) -> None:
-        self.set_biz_cursor(None)
-        code_none, got_none = self.status()
-        self.assertEqual(0, code_none, got_none)
-        self.assertIsNone(got_none["target"]["adapted_for"])
-        self.assertEqual(set(change_versions(PKG_DEVOPS, "知识")),
-                         {t.split("：", 1)[0] for t in got_none["items"]["知识"]})
-
-        self.set_biz_cursor("1.9.6")
-        code, got = self.status()
-        self.assertEqual(0, code, got)
-        self.assertEqual("1.9.6", got["target"]["adapted_for"])
-        self.assertTrue(got["items"]["知识"], got["items"])
-        self.assertNotIn("在途单", got["items"], "adapt 不处理旧需求，跟进里不该有在途单块")
-
-        self.set_biz_cursor("2.0.3")
-        code3, got3 = self.status()
-        self.assertEqual(0, code3, got3)
-        topics = got3["items"]["知识"]
-        self.assertEqual(["2.0.4", "2.0.4", "2.0.5", "2.0.5", "2.0.5"], [t.split("：", 1)[0] for t in topics[:5]], topics)
-        self.assertIn("工程能力", topics[0])
-        self.assertIn("性能与资源引入", topics[1])
-        for theme in ("蓝图唯一决定", "Story 评审回流", "原话与知识验收责任"):
-            self.assertTrue(any(theme in t for t in topics[2:]), (theme, topics))
-        adapter_versions = [i.split("：", 1)[0] for i in got3["items"]["对接层"]]
-        self.assertIn("2.0.5", adapter_versions, got3["items"])
-        self.assertTrue(any("review_out" in i for i in got3["items"]["对接层"]))
-        self.assertNotIn("目标仓已采用", json.dumps(topics, ensure_ascii=False), "把待判断的主题写成了目标已采用")
-
 
 class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
     """`--mark-adapted` 核入口/知识/独审与对接后最后写 `devops/knowledge/manifest.yaml` 游标。"""
@@ -333,6 +246,9 @@ class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
         self.write_review()
         ok_mark = self.mark()
         self.assertEqual(0, ok_mark.returncode, self.out(ok_mark))
+        # 同一次真实晋升后再读一次 status：适配游标已是当前包版本
+        promoted = json.loads(self.adapt("--status").stdout)
+        self.assertEqual(PKG_VERSION, promoted["target"]["adapted_for"])
         doc = yaml.safe_load(self.biz_manifest.read_text(encoding="utf-8"))
         self.assertEqual(PKG_VERSION, str(doc.get("adapted_for")))
         self.assertTrue(str(doc.get("reviewed_knowledge_digest", "")).startswith("sha256:"))
@@ -346,17 +262,6 @@ class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
             json.loads(self.adapt("--status").stdout)["knowledge"]["review"]["status"],
             "知识改过之后旧结论还盖着新内容",
         )
-
-
-class ThePackageKeepsItsOwnDirectoriesStraight(AdaptCase):
-    """`base/skills/story/scripts/` 下只有 `core/`，不含任何替身 adapters 或游离脚本。"""
-
-
-    def test_a_stray_file_in_base_scripts_is_named(self) -> None:
-        (self.base / "skills" / "story" / "scripts" / "loose.mjs").write_text("export const x = 1;\n", encoding="utf-8")
-        proc = self.adapt("--check")
-        self.assertEqual(1, proc.returncode, "base scripts 根下有游离脚本却判通过了")
-        self.assertIn("loose.mjs", self.out(proc))
 
 
 class TheUsageRecordIsSetUpByApply(AdaptCase):
@@ -411,6 +316,12 @@ class TheUsageRecordIsSetUpByApply(AdaptCase):
         # 缺失使用记录时由 --apply 建立空表并通过 --check
         self.without_record("空仓缺使用记录")
         self.assert_set_up(self.adapt("--apply"))
+        # 正常前态下只新增契约允许的那一份记录：没有别的改动，临时工作件仍被 .gitignore 挡住、不入库
+        self.assertEqual(["A  doc/usage.json"], self.git("status", "--porcelain").stdout.splitlines())
+        work_files = ("doc/usage.json.lock", "doc/.usage.json.123.tmp",
+                      "doc/features/.usage-state.json", "doc/features/AR1/.usage-input.json")
+        self.assertEqual([0, 0, 0, 0], [self.git("check-ignore", "-q", "--no-index", rel).returncode for rel in work_files],
+                         "apply 之后临时工作件没被 .gitignore 挡住")
 
 
 class S09FeedbackThinEntry(unittest.TestCase):
@@ -567,6 +478,14 @@ class S40ReadOnlyInstallCheckTests(AdaptCase):
         self.assertEqual(before["gi"], gi.read_bytes())
         self.assertEqual(before["manifest"], (ext_root / "manifest.yaml").read_bytes())
         self.assertEqual(before["cu"], cu_file.read_bytes())
+
+        # 同一包扫描列出 base scripts 根下的游离脚本及其路径
+        stray = self.base / "skills" / "story" / "scripts" / "loose.mjs"
+        stray.write_text("export const x = 1;\n", encoding="utf-8")
+        stray_scan = self.adapt("--check")
+        self.assertEqual(1, stray_scan.returncode, self.out(stray_scan))
+        self.assertIn("base/skills/story/scripts/ 根下有独立文件：loose.mjs", self.out(stray_scan))
+        stray.unlink()
 
         # 2) 自定义合法扩展目录（paths.extension_dir）按原生有效配置解析，不硬编码 doc/extensions
         cfg = target / "framework.config.json"

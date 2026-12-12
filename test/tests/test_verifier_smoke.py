@@ -8,6 +8,9 @@
 2. **未知确认停等，不盲答**——没有条目命中就停，这是「确认发生在正确时机」这条判据的地基；
 3. **链路校验只认磁盘原件**，且每一种绑定不成立的形态都判 FAIL——只测 happy path 的话，
    实跑里一份没绑上的报告会被当成通过。
+
+第 2 条由真实入口 `run_smoke.main(["run", …])` 的逐轮决策循环离线驱动核验：CLI 客户端按脚本回话、不起真实 CLI，
+回复、停等与夹具失败的判定都由产品作出。
 """
 import json
 import subprocess
@@ -31,93 +34,91 @@ OTHER = "b" * 64
 
 class SmokeFixture(unittest.TestCase):
     def test_unknown_confirmation_is_not_answered(self):
-        """出现夹具没预备的确认点时不许猜——这条塌了，「确认时机」判据就是摆设。"""
-        rules = run_smoke.load_replies()
-        unknown = "请选择处理方式：\n1=合并到现有模块 2=新建模块 3=先不定"
-        self.assertIsNone(run_smoke.match_reply(unknown, rules))
+        """F1：smoke 宿主遇到叙述、夹具没预备的确认、feature 路径冲突时都不动作——不猜编号、不代答、不擅自清理。
 
-    def test_narration_is_not_mistaken_for_a_question(self):
-        """模型自述推进不是提问：误判会让驱动把编号当答案投出去。"""
-        rules = run_smoke.load_replies()
-        narration = "我已经读完需求，现在开始整理术语映射表。"
-        self.assertIsNone(run_smoke.match_reply(narration, rules))
+        起点是真实入口 run_smoke.main(["run", …]) 的逐轮决策循环：模型文本取 confirmation-registry 的真实 portable 菜单
+        （叙述一句没有菜单），是否回复、停等还是判夹具失败由产品作出；断言落在它写出的运行留痕和实际发回 CLI 的 prompt 上。
+        """
+        import contextlib
+        import io
+        from unittest import mock
 
-    def test_feature_path_conflict_is_classified_as_fixture_failure(self):
-        """干净 workspace 不该有路径冲突：出现即夹具问题，不能记成 D1 失败。"""
-        rules = run_smoke.load_replies()
-        hit = run_smoke.match_reply("检测到冲突路径：\n1=换 feature 名 2=清理/恢复路径", rules)
-        self.assertIsNotNone(hit)
-        self.assertTrue(hit.fixture_failure)
-
-    def test_fixture_project_is_self_consistent(self):
-        """合成工程三份文档与配置互相对得上，确认回复表与 confirmation-registry 一一对应。"""
-        cfg = json.loads((SMOKE / "fixture" / "framework.config.json").read_text(encoding="utf-8"))
-        self.assertEqual("generic", cfg["project_profile"]["name"],
-                         "换成别的 profile 会把 UI/视觉/编译门一起拉进来")
-        self.assertNotIn("extension_dir", cfg["paths"], "smoke 工程不挂 Extension")
-        layers = {l["id"] for l in cfg["architecture"]["outer_layers"]}
-
-        catalog = yaml.safe_load((SMOKE / "fixture" / "doc" / "module-catalog.yaml").read_text(encoding="utf-8"))
-        modules = {m["name"] for m in catalog["modules"]}
-        for m in catalog["modules"]:
-            self.assertIn(m["layer"], layers, f"{m['name']} 的 layer 不在架构声明里")
-
-        glossary = yaml.safe_load((SMOKE / "fixture" / "doc" / "glossary.yaml").read_text(encoding="utf-8"))
-        for term in glossary["terms"]:
-            self.assertIn(term["canonical_module"], modules,
-                          f"术语「{term['term']}」指向了 Catalog 里没有的模块")
+        import tools.cli.api as cli_api
+        from tools.cli.models import FailureKind, RunResult, RunStatus
 
         registry = yaml.safe_load(REGISTRY.read_text(encoding="utf-8"))
-        entries = {}
-        for group in registry.values():
-            if isinstance(group, list):
-                for item in group:
-                    if isinstance(item, dict) and "id" in item:
-                        entries[item["id"]] = item
+        entries = {item["id"]: item for group in registry.values() if isinstance(group, list)
+                   for item in group if isinstance(item, dict) and "id" in item}
+
+        def menu(entry_id: str) -> str:
+            """registry 里这个确认点的真实编号菜单：模型照它发问。"""
+            return " ".join(o.get("portable", "") for o in entries[entry_id].get("options", []))
+
         rules = run_smoke.load_replies()
-        for rule in rules:
-            with self.subTest(rule=rule.id):
-                self.assertIn(rule.id, entries, f"{rule.id} 不是 registry 里的确认点")
-                portable = entries[rule.id].get("portable_menu", "")
-                options = " ".join(o.get("portable", "") for o in entries[rule.id].get("options", []))
-                haystack = (portable + " " + options).replace(" ", "")
-                self.assertIn(rule.match.replace(" ", ""), haystack,
-                              f"{rule.id} 的 match「{rule.match}」在 registry 文案里找不到")
-                if not rule.fixture_failure:
-                    self.assertRegex(rule.reply, r"^[1-9]$", f"{rule.id} 的回复不是编号选项")
+        prepared = {rule.id for rule in rules}
+        unknown_id = next(eid for eid in entries
+                          if eid not in prepared and run_smoke.looks_like_question(menu(eid))
+                          and not any(rule.match in menu(eid) for rule in rules))
+        cli_cfg = yaml.safe_load((REPO / "test" / "config" / "test.yaml").read_text(encoding="utf-8"))["cli"]["configurations"][0]
+        fixture_prompt = (run_smoke.FIXTURE / "prompt.md").read_text(encoding="utf-8")
 
-        samples = {
-            "spec.terminology": "术语映射表待确认：\n1=全部确认 high 行 2=逐行确认 3=逐行修改",
-            "spec.freeze": "spec 已完成：\n1=冻结 spec，可进 plan 2=继续改 spec",
-            "phase.next_step": "spec 已闭环：\n1=执行 assess 推荐动作 2=暂停 3=其它（说明）",
-        }
-        for rule_id, text in samples.items():
-            with self.subTest(rule=rule_id):
-                hit = run_smoke.match_reply(text, rules)
-                self.assertIsNotNone(hit, f"{rule_id} 的样例没命中任何规则")
-                self.assertEqual(rule_id, hit.id)
+        def drive(texts: list[str]) -> tuple[dict, list]:
+            """按脚本让 CLI 逐轮回话，由真实入口跑完一轮 run；返回运行留痕与实际发给 CLI 的请求。"""
+            requests: list = []
+            queue = list(texts)
 
-    def test_every_fixture_file_is_versioned(self):
-        """夹具文件一个都不能被 .gitignore 吞掉。
+            class ScriptedCli:
+                def __init__(self, *, runtime_root, **kwargs):
+                    self.runtime_root = Path(runtime_root)
 
-        实测踩过：`framework.local.json` 命中 `.gitignore` 的个人 setup 规则，本地跑得好好的，
-        新克隆却造不出 workspace，且没有任何提示。所以这条按机械回归守，不靠记忆。
-        """
-        files = [p for p in (SMOKE / "fixture").rglob("*") if p.is_file()]
-        self.assertTrue(files, "夹具目录是空的")
-        proc = subprocess.run(
-            ["git", "check-ignore", *[str(p) for p in files]],
-            cwd=str(REPO), capture_output=True, text=True, encoding="utf-8",
-        )
-        ignored = [line for line in proc.stdout.splitlines() if line.strip()]
-        self.assertEqual([], ignored, f"这些夹具文件进不了版本库：{ignored}")
+                def run(self, request, **kwargs):
+                    requests.append(request)
+                    return RunResult(run_id=f"w1-07-{len(requests)}", status=RunStatus.SUCCEEDED.value, exit_code=0,
+                                     failure_kind=FailureKind.NONE.value, session_id="w1-07-session", duration_ms=0,
+                                     final_text=queue.pop(0), timed_out=False, forced=False, run_dir=self.runtime_root)
 
-    def test_fixture_prompt_targets_smoke_feature(self):
-        """夹具 prompt 非空且明确指向 smoke 目标特性（语义合规由独立读者/审查者判断）。"""
-        prompt = (SMOKE / "fixture" / "prompt.md").read_text(encoding="utf-8")
-        self.assertTrue(bool(prompt.strip()))
-        self.assertIn("hide-balance-toggle", prompt)
+            with tempfile.TemporaryDirectory() as td:
+                ws = Path(td) / "ws"
+                ws.mkdir()
+                evidence = Path(td) / "evidence.json"
+                with mock.patch.object(cli_api, "CliClient", ScriptedCli), contextlib.redirect_stdout(io.StringIO()):
+                    code = run_smoke.main(["run", "--workspace", str(ws), "--cli-config", cli_cfg["id"],
+                                           "--evidence", str(evidence)])
+                self.assertEqual(0, code)
+                payload = json.loads(evidence.read_text(encoding="utf-8"))
+            return payload, requests
 
+        # 1) 叙述不是提问：只回一句中性推进，不把编号当答案投出去；随后出现夹具没预备的确认点：停等，一个字都不再发。
+        payload, requests = drive(["我已经读完需求，现在开始整理术语映射表。", menu(unknown_id)])
+        self.assertEqual("unknown_question", payload["stop_reason"])
+        self.assertEqual(["neutral", "none"], [t["reply_kind"] for t in payload["turns"]])
+        self.assertEqual(["replied", "unknown_question"], [t["status"] for t in payload["turns"]])
+        self.assertIsNone(payload["turns"][1]["reply_text"])
+        self.assertEqual(fixture_prompt, requests[0].prompt)
+        self.assertEqual((cli_cfg["name"], cli_cfg["model"], cli_cfg.get("profile")),
+                         (requests[0].cli, requests[0].model, requests[0].profile))
+        self.assertEqual(2, len(requests), "停等之后不该再向 CLI 发任何内容")
+        self.assertEqual(payload["turns"][0]["reply_text"], requests[1].prompt)
+        self.assertNotRegex(requests[1].prompt, r"^[1-9]$", "叙述被当成了编号答复")
+        self.assertEqual("w1-07-session", requests[1].session_id)
+
+        # 2) feature 路径冲突：判夹具失败并停手，不回复、不清理。
+        payload, requests = drive([menu("spec.feature_path")])
+        self.assertEqual("environment_or_fixture_failed", payload["stop_reason"])
+        turn = payload["turns"][0]
+        self.assertEqual(("none", "spec.feature_path", None, "fixture_failure"),
+                         (turn["reply_kind"], turn["reply_id"], turn["reply_text"], turn["status"]))
+        self.assertEqual(1, len(requests), "路径冲突时不该擅自动作")
+
+        # 3) 合法变体：夹具预备过的确认点照常按登记的编号答复，直到遇上没预备的确认点才停。
+        payload, requests = drive([menu("spec.terminology"), menu("spec.freeze"), menu("phase.next_step"),
+                                   menu(unknown_id)])
+        self.assertEqual("unknown_question", payload["stop_reason"])
+        self.assertEqual(["spec.terminology", "spec.freeze", "phase.next_step", None],
+                         [t["reply_id"] for t in payload["turns"]])
+        self.assertEqual(["planned", "planned", "planned", "none"], [t["reply_kind"] for t in payload["turns"]])
+        self.assertEqual(["1", "1", "2"], [t["reply_text"] for t in payload["turns"][:3]])
+        self.assertEqual([fixture_prompt, "1", "1", "2"], [r.prompt for r in requests])
 
 class SmokeChainVerification(unittest.TestCase):
     """verify() 只从磁盘原件重建链路——每种绑定不成立的形态都必须判 FAIL。

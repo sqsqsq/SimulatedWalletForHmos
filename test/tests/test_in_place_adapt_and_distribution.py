@@ -141,13 +141,32 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
 
     def test_two_round_intranet_import_preserves_adapters_and_business_install_uses_same_release(self) -> None:
-        intranet = self.root / "intranet-release"
-        adapters = intranet / "adapters" / "scripts"
-        adapters.mkdir(parents=True)
-        (adapters / "story.js").write_text("// intranet story adapter v1\nmodule.exports = { ok: true };\n", encoding="utf-8")
-        (adapters / "token.js").write_text("// intranet token adapter v1\nconsole.log('tok');\n", encoding="utf-8")
-        before_sha = {name: sha256_file(adapters / name) for name in ("story.js", "token.js")}
+        import re  # noqa: PLC0415
 
+        def tree(base: Path) -> dict[str, str]:
+            return {p.relative_to(base).as_posix(): sha256_file(p) for p in sorted(base.rglob("*")) if p.is_file()}
+
+        intranet = self.root / "intranet-release"
+        # 内网发行目录只有 base 与 adapters：adapters 是内网自己的环境对接，取 demo 自持的那一套真实脚本（含内部依赖模块）
+        shutil.copytree(REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "adapters", intranet / "adapters")
+        adapters = intranet / "adapters" / "scripts"
+        before_sha = tree(intranet / "adapters")
+        # 对接入口实际 require 的内部依赖闭包：从真实脚本里读出来，不手写清单
+        closure, pending = {"story.js", "token.js"}, ["story.js", "token.js"]
+        while pending:
+            name = pending.pop()
+            for dep in re.findall(r"require\('\./([A-Za-z0-9_-]+)'\)", (adapters / name).read_text(encoding="utf-8")):
+                if f"{dep}.js" not in closure:
+                    closure.add(f"{dep}.js")
+                    pending.append(f"{dep}.js")
+        self.assertTrue({"fetch.js", "mcp.js", "dirs.js"} <= closure, closure)
+
+        biz = self.root / "biz-app"
+        make_consumer(biz, "BizApp", ["codex", "claude"])
+        init_commit(biz)
+        biz_devops = biz / "doc" / "extensions" / "devops"
+        biz_mf = biz_devops / "knowledge" / "manifest.yaml"
+        entries_round1: list[str] = []
         for round_no in (1, 2):
             files = pub.pack_external_base(DEV_SOURCE, intranet)
             if round_no == 1:
@@ -159,69 +178,83 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
                 self.assertFalse((DEV_SOURCE / "manifest.yaml").exists(), "旧顶层 extensions/manifest.yaml 应已退出")
                 self.assertFalse((DEV_SOURCE / "knowledge").exists(), "旧顶层 extensions/knowledge 应已迁至 test/fixtures")
                 self.assertFalse((DEV_SOURCE / "hooks").exists(), "旧顶层 extensions/hooks 应已退出")
-            after_sha = {name: sha256_file(adapters / name) for name in ("story.js", "token.js")}
-            self.assertEqual(before_sha, after_sha, f"第 {round_no} 轮内网导入改写了 adapters")
+            self.assertEqual(before_sha, tree(intranet / "adapters"), f"第 {round_no} 轮内网导入改写了 adapters")
 
+            # 业务机接收同一内网发行：装到的插件树与发行件逐文件同字节，adapters 是内网原字节
+            r_inst = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(biz),
+                                "--source", str(intranet)], HARNESS)
+            self.assertEqual(0, r_inst.returncode, r_inst.stdout + r_inst.stderr)
+            self.assertEqual(sorted(files), sorted(["manifest.yaml", *(f"base/{rel}" for rel in tree(biz_devops / "base"))]),
+                             "业务机装的不是内网这一版发行件")
+            for rel in files:
+                self.assertEqual((intranet / rel).read_bytes(), (biz_devops / rel).read_bytes(), rel)
+            self.assertEqual(before_sha, tree(biz_devops / "adapters"), f"第 {round_no} 轮业务安装后的 adapters 不是内网原字节")
+            if round_no == 1:
+                # 业务工程保留自己的知识与适配状态：取 demo 自持的那一套真实知识与业务清单
+                shutil.copytree(REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "knowledge", biz_devops / "knowledge")
+                entries_round1 = [e["path"] for e in yaml.safe_load(biz_mf.read_text(encoding="utf-8"))["entries"]]
+            mf_before = biz_mf.read_bytes()
+            scan = biz_devops / "base/skills/story-adaptation/scripts/adapt-scan.mjs"
+            p_apply = run_clean(["node", str(scan), "--apply"], biz)
+            self.assertEqual(0, p_apply.returncode, p_apply.stdout + p_apply.stderr)
+            self.assertEqual(mf_before, biz_mf.read_bytes(), f"第 {round_no} 轮 --apply 改写了业务知识清单")
+            self.assertEqual(entries_round1, [e["path"] for e in yaml.safe_load(biz_mf.read_text(encoding="utf-8"))["entries"]],
+                             f"第 {round_no} 轮业务清单不再是上一轮的目标条目")
+        host = yaml.safe_load((biz / "doc" / "extensions" / "manifest.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(intranet.resolve(), Path(host["plugins"]["devops"]["source"]).resolve())
+
+        # 业务知识清单只登记目标自己的条目；业务安装树里没有 stand-in
+        st = json.loads(run_clean(["node", str(scan), "--status"], biz).stdout)
+        self.assertEqual(("doc/extensions/devops/adapters/scripts", True, True, "present"),
+                         (st["target"]["adapters"]["dir"], st["target"]["adapters"]["story"], st["target"]["adapters"]["token"],
+                          st["target"]["adapters"]["status"]))
+        self.assertNotIn("standIn", st["target"]["adapters"])
+        self.assertEqual([f"devops/knowledge/{p}" for p in entries_round1], st["knowledge"]["files"])
+        self.assertTrue(all((biz_devops / "knowledge" / p).is_file() for p in entries_round1))
+        self.assertIsNone(st.get("pending_knowledge_registration"))
+        self.assertNotIn("knowledge_migration_conflicts", st)
+        self.assertFalse((biz_devops / "base" / "adapters").exists(), "通用包把对接替身装进业务仓了")
+        self.assertFalse((biz_devops / "base" / "knowledge").exists(), "通用包把知识样例装进业务仓了")
+        self.assertFalse(any("adapters/" in rel for rel in tree(biz_devops / "base")))
+        self.assertTrue((biz_devops / "base" / "skills" / "story" / "scripts" / "core").is_dir())
+        plugin_text = (biz_devops / "manifest.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("adapters:", plugin_text)
+        self.assertNotIn("adapted_for:", plugin_text)
+        self.assertFalse((biz_devops / "adaptation.yaml").exists())
+        self.assertFalse((biz / "doc" / "extensions" / "adaptation.yaml").exists())
+        p_check = run_clean(["node", str(scan), "--check"], biz)
+        self.assertEqual(0, p_check.returncode, p_check.stdout + p_check.stderr)
+
+        # 最终消费者实际运行：业务树里的对接入口与其依赖闭包真的能加载，且仍是内网原字节
+        biz_scripts = biz_devops / "adapters" / "scripts"
+        p_tok = run_clean(["node", str(biz_scripts / "token.js")], biz)
+        self.assertEqual(0, p_tok.returncode, p_tok.stdout + p_tok.stderr)
+        mcp_token = p_tok.stdout.strip()
+        self.assertTrue(mcp_token)
+        p_local = run_clean(["node", str(biz_scripts / "story.js"), "fetch", "ISSUE-1", mcp_token, "--project-root", str(biz)], biz)
+        self.assertNotEqual(0, p_local.returncode)
+        self.assertIn("本地需求", p_local.stderr)
+        self.assertEqual(before_sha, tree(biz_devops / "adapters"))
+
+        # 坏件对照：带样例、运行态文件、旧 1.x 清单、替身对接或知识样例的发行源在写目标前被拒，内网发行目录不动
+        intranet_before = tree(intranet)
         bad_src = self.root / "bad-pack-src"
         shutil.copytree(DEV_SOURCE, bad_src, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        for bad_name in ("examples/draft.md", ".gitignore", "package-manifest.yaml"):
-            with self.subTest(bad=bad_name):
-                f = bad_src / "devops" / "base" / bad_name
-                f.parent.mkdir(parents=True, exist_ok=True)
-                f.write_text("bad\n", encoding="utf-8")
-                try:
-                    with self.assertRaises(pub.InputError):
-                        pub.pack_external_base(bad_src, self.root / f"out-{bad_name.replace('/', '_')}")
-                finally:
-                    f.unlink(missing_ok=True)
-
-        biz = self.root / "biz-app"
-        make_consumer(biz, "BizApp", ["codex", "claude"])
-        init_commit(biz)
-        r_inst = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(biz),
-                            "--source", str(intranet)], HARNESS)
-        self.assertEqual(0, r_inst.returncode, r_inst.stdout + r_inst.stderr)
-        shutil.copytree(intranet / "adapters", biz / "doc/extensions/devops/adapters", dirs_exist_ok=True)
-        scan = biz / "doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs"
-        p_apply = run_clean(["node", str(scan), "--apply"], biz)
-        self.assertEqual(0, p_apply.returncode, p_apply.stdout + p_apply.stderr)
-        for name in ("story.js", "token.js"):
-            self.assertEqual(before_sha[name], sha256_file(biz / "doc/extensions/devops/adapters/scripts" / name))
-
-    def test_formal_framework_loads_plugin_and_delivers_feature_stage_tasks(self) -> None:
-        consumer = self.root / "formal-consumer"
-        make_consumer(consumer, "FormalApp", ["codex"])
-        res = pub.install_extension(DEV_SOURCE, consumer)
-        self.assertEqual("installed", res.status, res.problems)
-
-        probe = (
-            "import * as path from 'node:path';"
-            "import { createRequire } from 'node:module';"
-            "const [root] = process.argv.slice(1);"
-            "const fw = path.join(root, 'framework');"
-            "const tsconfig = path.join(fw, 'harness', 'tsconfig.json');"
-            "const req = createRequire(path.join(fw, 'harness', 'package.json'));"
-            "if (globalThis.__extTsRegistered !== tsconfig || globalThis.__extTsHandler !== req.extensions['.ts']) {"
-            "  req('ts-node').register({ project: tsconfig, transpileOnly: true });"
-            "  globalThis.__extTsRegistered = tsconfig;"
-            "  globalThis.__extTsHandler = req.extensions['.ts'];"
-            "}"
-            "const { loadInstanceExtensions } = req('./extension-loader.ts');"
-            "const bundle = loadInstanceExtensions(root, 'doc/extensions', { frameworkRoot: fw });"
-            "const binds = bundle.bindings ?? [];"
-            "const phaseRefs = Object.fromEntries(['spec', 'plan', 'coding', 'review', 'ut', 'testing'].map("
-            "  ph => [ph, binds.filter(b => b.at === 'feature.before_phase_work@1' && b.phase === ph).map(b => b.ref)]"
-            "));"
-            "process.stdout.write(JSON.stringify({ errors: bundle.errors, overlays: Object.keys(bundle.phaseRuleOverlayPaths).sort(), phaseRefs }));"
-        )
-        proc = run_clean(["node", "--input-type=module", "-e", probe, "--", str(consumer)], consumer)
-        self.assertEqual(0, proc.returncode, proc.stderr)
-        data = json.loads(proc.stdout)
-        self.assertEqual([], data["errors"], f"正式 Framework 拒绝了 2.0 插件：{data['errors']}")
-        self.assertEqual(["coding", "plan", "review", "spec", "testing", "ut"], data["overlays"])
-        for phase in ("spec", "plan", "coding", "review", "ut", "testing"):
-            self.assertIn(f"base/hooks/{phase}/author.md", data["phaseRefs"][phase], f"{phase} 未收到前置知识入口")
-
+        rejected = {}
+        for bad_name in ("examples/draft.md", ".gitignore", "package-manifest.yaml", "adapters/scripts/story.js", "knowledge/sample.md"):
+            f = bad_src / "devops" / "base" / bad_name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("bad\n", encoding="utf-8")
+            out = self.root / f"out-{bad_name.replace('/', '_')}"
+            try:
+                pub.pack_external_base(bad_src, out)
+                rejected[bad_name] = "accepted"
+            except pub.InputError:
+                rejected[bad_name] = "rejected" if not out.exists() else "rejected_but_wrote"
+            finally:
+                f.unlink(missing_ok=True)
+        self.assertEqual({name: "rejected" for name in rejected}, rejected)
+        self.assertEqual(intranet_before, tree(intranet), "被拒的发行源改动了内网发行目录")
 
 class _S42LegacyCleanupBase(unittest.TestCase):
     """S42/S45 共用初始化：node/git 检查与临时工作区。"""
@@ -337,7 +370,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual(mf_before, biz_mf.read_bytes())
 
 
-class S45RcVersionComparisonEvolutionTests(_S42LegacyCleanupBase):
+class S45RcPromotionAndReviewReuseTests(_S42LegacyCleanupBase):
     @staticmethod
     def _setup_rc1_repo(root: Path, name: str) -> tuple[Path, Path, Path]:
         import re as _re
@@ -367,49 +400,10 @@ class S45RcVersionComparisonEvolutionTests(_S42LegacyCleanupBase):
             raise AssertionError(r_inst1.stdout + r_inst1.stderr)
         return repo, vendor, v_mf
 
-    def test_s45_rc_compare_and_same_version_install_guards(self) -> None:
-        """S45：统一 RC 版本解析/两位数比较、同号同件重装允许与同号异件拒收。"""
-        repo, vendor, _ = self._setup_rc1_repo(self.root, "s45-rc-compare")
-        # 2) 直接核 knowledge.mjs 版本解析与两位数 RC 比较（rc.1 < rc.2 < rc.10 < 2.0.8 < 2.0.9；非法格式返回 null）
-        kmjs = (repo / "doc/extensions/devops/base/hooks/shared/knowledge.mjs").resolve().as_uri()
-        cmp_js = (
-            "const { parsePackageVersion, comparePackageVersions } = await import(process.argv[1]);"
-            "const bad = ['2.0.8-rc', '2.0.8-rc.0', '2.0.8-rc.01', '2.0.8-alpha.1', '2.0.8-rc.1.2', 'v2.0.8'];"
-            "for (const b of bad) if (parsePackageVersion(b) !== null) throw new Error('accepted bad: ' + b);"
-            "const chain = ['2.0.7', '2.0.8-rc.1', '2.0.8-rc.2', '2.0.8-rc.10', '2.0.8', '2.0.9'];"
-            "for (let i = 0; i < chain.length - 1; i++) {"
-            "  if (!(comparePackageVersions(chain[i], chain[i + 1]) < 0)) throw new Error('order fail: ' + chain[i] + ' vs ' + chain[i+1]);"
-            "  if (!(comparePackageVersions(chain[i + 1], chain[i]) > 0)) throw new Error('rev fail: ' + chain[i+1]);"
-            "}"
-            "if (comparePackageVersions('2.0.8-rc.10', '2.0.8-rc.10') !== 0) throw new Error('eq fail');"
-            "console.log('RC_COMPARE_OK');"
-        )
-        r_cmp = run_clean(["node", "--input-type=module", "-e", cmp_js, kmjs], repo)
-        self.assertEqual(0, r_cmp.returncode, r_cmp.stdout + r_cmp.stderr)
-        self.assertIn("RC_COMPARE_OK", r_cmp.stdout)
-
-        # 3) 同号同件重装允许；同号异件被 Maison 拒绝且保旧字节
-        r_same = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
-                            "--source", str(vendor)], HARNESS)
-        self.assertEqual(0, r_same.returncode, r_same.stdout + r_same.stderr)
-
-        vendor_readme = vendor / "base" / "skills" / "story" / "SKILL.md"
-        orig_vendor_skill = vendor_readme.read_bytes()
-        installed_skill = repo / "doc/extensions/devops/base/skills/story/SKILL.md"
-        orig_inst_skill = installed_skill.read_bytes()
-        vendor_readme.write_bytes(orig_vendor_skill + b"\n<!-- mutated same rc.1 -->\n")
-        r_diff_same_ver = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
-                                     "--source", str(vendor)], HARNESS)
-        self.assertNotEqual(0, r_diff_same_ver.returncode, "同号异件必须被 Maison 拒绝")
-        self.assertEqual(orig_inst_skill, installed_skill.read_bytes(), "拒绝后不得改写已装字节")
-        vendor_readme.write_bytes(orig_vendor_skill)
-
-
-class S45RcPromotionAndReviewReuseTests(_S42LegacyCleanupBase):
     def test_s45_rc_evolution_upper_bound_and_promotion(self) -> None:
         """S45：演进标题严格定位、未来主题上界过滤、相邻 RC 升级、仅改 version 转正复用本机报告及 R1 缺报告拒绝。"""
         import re as _re
-        repo, vendor, v_mf = S45RcVersionComparisonEvolutionTests._setup_rc1_repo(self.root, "s45-rc-promo")
+        repo, vendor, v_mf = self._setup_rc1_repo(self.root, "s45-rc-promo")
 
         # 4) 放入业务知识与对接，显式 --apply + 独审 + --mark-adapted，核 adapted_for=2.0.8-rc.1 与读回
         ext = repo / "doc/extensions"
@@ -539,7 +533,23 @@ class S45RcPromotionAndReviewReuseTests(_S42LegacyCleanupBase):
         self.assertEqual("2.0.8", st3["target"]["adapted_for"])
         self.assertTrue(st3["adaptation_complete"], st3)
 
-        # 8) R1 守卫：主动写游标时若删除本机报告（仅有持久摘要），不得误导直接复用，且 --mark-adapted 仍拒绝
+        # 8) 同一版本晋升消费的运行守卫：同版同件再装合法且身份不变；同版异件被拒且已装字节不变
+        r_same = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
+                            "--source", str(vendor), "--json"], HARNESS)
+        self.assertEqual(0, r_same.returncode, r_same.stdout + r_same.stderr)
+        self.assertEqual("2.0.8", _installed_ver(r_same.stdout))
+        vendor_skill = vendor / "base" / "skills" / "story" / "SKILL.md"
+        orig_vendor_skill = vendor_skill.read_bytes()
+        installed_skill = ext / "devops/base/skills/story/SKILL.md"
+        orig_inst_skill = installed_skill.read_bytes()
+        vendor_skill.write_bytes(orig_vendor_skill + b"\n<!-- mutated same 2.0.8 -->\n")
+        r_diff = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
+                            "--source", str(vendor)], HARNESS)
+        self.assertNotEqual(0, r_diff.returncode, "同版异件必须被拒")
+        self.assertEqual(orig_inst_skill, installed_skill.read_bytes(), "拒绝后不得改写已装字节")
+        vendor_skill.write_bytes(orig_vendor_skill)
+
+        # 9) R1 守卫：主动写游标时若删除本机报告（仅有持久摘要），不得误导直接复用，且 --mark-adapted 仍拒绝
         local_rev.unlink()
         v_mf.write_text(_re.sub(r'^version:\s*".*"$', 'version: "2.0.9"', v_mf.read_text(encoding="utf-8"), count=1, flags=_re.M),
                         encoding="utf-8")

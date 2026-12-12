@@ -101,6 +101,15 @@ def _ext_cli(repo: Path, *args: str) -> tuple[subprocess.CompletedProcess, dict]
     return proc, data
 
 
+def _host_bridges(repo: Path) -> dict[str, bytes]:
+    """工程里已物化的宿主入口桥（opencode 的 `.opencode/skill/*/SKILL.md`、DSH 的 `.dsh/skills/*/SKILL.md`）。"""
+    found: dict[str, bytes] = {}
+    for base in (repo / ".opencode" / "skill", repo / ".dsh" / "skills"):
+        for p in sorted(base.glob("*/SKILL.md")):
+            found[p.relative_to(repo).as_posix()] = p.read_bytes()
+    return found
+
+
 def _write_valid_review(ext: Path, digest: str, files: list[str]) -> bytes:
     rows = "".join(
         f"    - path: {fp}\n"
@@ -158,6 +167,16 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
         self.assertEqual(work_bytes, work_file.read_bytes(), f"{before_ver}->{next_ver} 升版不得清理非 activation 的 .adapt/ 工作件")
         self.assertEqual(b"*\n", adapt_gi.read_bytes())
 
+        # 升级二次稳定：同一新版本再装一次，已装插件树逐字节不变
+        devops = installed_mf.parent
+        upgraded = {p.relative_to(devops).as_posix(): p.read_bytes() for p in sorted(devops.rglob("*")) if p.is_file()}
+        p_up2, d_up2 = _ext_cli(repo, "install", "--source", str(pkg_src))
+        self.assertEqual(0, p_up2.returncode, p_up2.stdout + p_up2.stderr)
+        self.assertEqual(next_ver, _receipt_version(d_up2), d_up2)
+        self.assertEqual(upgraded, {p.relative_to(devops).as_posix(): p.read_bytes()
+                                    for p in sorted(devops.rglob("*")) if p.is_file()}, "同版再装改写了已装字节")
+        self.assertEqual(snap_bytes, [p.read_bytes() for p in watched])
+
         if not include_teardown:
             return
 
@@ -166,6 +185,11 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
         self.assertEqual(snap_bytes, [p.read_bytes() for p in watched])
         self.assertEqual(work_bytes, work_file.read_bytes(), "S41 无 local 声明后 disable 保留 .adapt/ 工作件供手工清理")
         self.assertEqual(b"*\n", adapt_gi.read_bytes())
+        # disable 停：宿主入口撤下，Story 入口不再能打开
+        self.assertEqual([], sorted(_host_bridges(repo)), "停用后宿主入口仍在")
+        p_off, d_off = _ext_cli(repo, "prepare-skill", "--plugin", "devops", "--skill", "story")
+        self.assertNotEqual(0, p_off.returncode, "停用后 Story 入口仍可打开")
+        self.assertIn("未启用", str(d_off.get("issue")))
         p_ins_dis, _ = _ext_cli(repo, "inspect")
         self.assertEqual(0, p_ins_dis.returncode, p_ins_dis.stdout + p_ins_dis.stderr)
 
@@ -180,10 +204,17 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
 
 class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
     def test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable(self) -> None:
+        import re  # noqa: PLC0415
+
+        def devops_tree(repo: Path) -> dict[str, bytes]:
+            devops = repo / "doc" / "extensions" / "devops"
+            return {p.relative_to(devops).as_posix(): p.read_bytes() for p in sorted(devops.rglob("*")) if p.is_file()}
+
         with tempfile.TemporaryDirectory(prefix="s37-lifecycle-") as td:
             root = Path(td)
             pkg_209 = root / "pkg-2.0.8"
             shutil.copytree(self.pkg, pkg_209)
+            dev_ver = str(yaml.safe_load((pkg_209 / "manifest.yaml").read_text(encoding="utf-8"))["version"])
 
             # 1) S41 证据组 1：新包首装默认启用 → 无 activation、无 .adapt/、无 install-input.json；
             #    prepare-skill 仅打开唯一顶层 story，3 个多余顶层桥退场，零写共享业务文件
@@ -193,6 +224,7 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             self.assertEqual(0, p_init.returncode, p_init.stdout + p_init.stderr)
             p_inst, d_inst = _ext_cli(repo_a, "install", "--source", str(pkg_209))
             self.assertEqual(0, p_inst.returncode, p_inst.stdout + p_inst.stderr)
+            self.assertEqual(dev_ver, _receipt_version(d_inst), d_inst)
 
             ext_a = repo_a / "doc" / "extensions"
             self.assertFalse((ext_a / "devops" / ".adapt").exists(), f"S41 首装不得生成 .adapt/ 或 install-input.json: {d_inst}")
@@ -211,17 +243,50 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
                 self.assertFalse((repo_a / ".opencode" / "skill" / retired_sid).exists(), retired_sid)
                 self.assertFalse((repo_a / ".dsh" / "skills" / retired_sid).exists(), retired_sid)
                 self.assertNotEqual(0, _ext_cli(repo_a, "prepare-skill", "--plugin", "devops", "--skill", retired_sid)[0].returncode)
+            # 废 action 必须仍拒：已退出的 1.x 入口动作在真实已装树上仍被拒收（只认退出码，不认旧错误文字）
+            entries_a = ext_a / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
+            for retired_action in ("plan", "materialize"):
+                r_ret = _run(["node", str(entries_a), "--project-root", str(repo_a), "--action", retired_action], repo_a)
+                self.assertEqual(2, r_ret.returncode, f"已退出的 --action {retired_action} 仍被接受")
 
-            # 2) 首装 --no-enable 与显式 enable 均零 .adapt/ 与零业务写
+            # 2) 首装 --no-enable：真安装但未启用 → 宿主入口不物化、Story 入口打不开、零 .adapt/ 与零业务写
             repo_b = root / "repo-no-enable"
             _init_repo(repo_b)
             self.assertEqual(0, _ext_cli(repo_b, "init")[0].returncode)
-            p_noen, _ = _ext_cli(repo_b, "install", "--source", str(pkg_209), "--no-enable")
+            p_noen, d_noen = _ext_cli(repo_b, "install", "--source", str(pkg_209), "--no-enable")
             self.assertEqual(0, p_noen.returncode, p_noen.stdout + p_noen.stderr)
+            self.assertEqual((dev_ver, "installed"),
+                             next((i["version"], i["state"]) for i in d_noen["inspection"]["installations"] if i["ability"] == "devops"))
+            self.assertEqual({}, _host_bridges(repo_b), "未启用的插件不该物化宿主入口")
+            p_off, d_off = _ext_cli(repo_b, "prepare-skill", "--plugin", "devops", "--skill", "story")
+            self.assertNotEqual(0, p_off.returncode, "未启用时 Story 入口仍可打开")
+            self.assertIn("未启用", str(d_off.get("issue")))
             self.assertFalse((repo_b / "doc" / "extensions" / "devops" / ".adapt").exists())
             p_en, _ = _ext_cli(repo_b, "enable", "devops")
             self.assertEqual(0, p_en.returncode, p_en.stdout + p_en.stderr)
+            self.assertEqual([".dsh/skills/story/SKILL.md", ".opencode/skill/story/SKILL.md"], sorted(_host_bridges(repo_b)))
             self.assertFalse((repo_b / "doc" / "extensions" / "devops" / ".adapt").exists())
+            # 启用后按物化出来的宿主桥实际运行 Story 入口
+            bridge_b = repo_b / ".opencode" / "skill" / "story" / "SKILL.md"
+            m_src = re.search(r'"sourceRel"\s*:\s*"([^"]+)"', bridge_b.read_text(encoding="utf-8"))
+            self.assertIsNotNone(m_src, bridge_b.read_text(encoding="utf-8"))
+            skill_txt = (repo_b / Path(*m_src.group(1).split("/"))).read_text(encoding="utf-8")
+            m_cli = re.search(r"(node\s+<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs)\s+<子命令>\s+--feature\s+<编号>", skill_txt)
+            self.assertTrue(m_cli, "正文缺少 story-cli 主入口")
+            ext_dir = json.loads((repo_b / "framework.config.json").read_text(encoding="utf-8")).get("paths", {}).get("extension_dir") or "doc/extensions"
+            r_live = _run(m_cli.group(1).replace("<ext>", ext_dir).split() + ["next", "--feature", "LOCAL-S37", "--json"], repo_b)
+            self.assertEqual(0, r_live.returncode, r_live.stdout + r_live.stderr)
+            live = json.loads(r_live.stdout)
+            self.assertEqual(("LOCAL-S37", True, "local"), (live.get("feature"), live.get("ok"), live.get("source")))
+            self.assertTrue((repo_b / "doc" / "features" / "LOCAL-S37" / "AR" / "story-src" / "state.json").is_file())
+            # 启用二次稳定：再 enable 一次零改写
+            host_b = (repo_b / "doc" / "extensions" / "manifest.yaml").read_bytes()
+            bridges_b = _host_bridges(repo_b)
+            p_en2, d_en2 = _ext_cli(repo_b, "enable", "devops")
+            self.assertEqual(0, p_en2.returncode, p_en2.stdout + p_en2.stderr)
+            self.assertFalse(d_en2["mutation"]["changed"], d_en2["mutation"])
+            self.assertEqual(host_b, (repo_b / "doc" / "extensions" / "manifest.yaml").read_bytes())
+            self.assertEqual(bridges_b, _host_bridges(repo_b))
 
             # 3) 在 repo_a 显式 adapt（--apply 按需创建 .adapt/.gitignore="*\n" + 独审 + 对接 + 游标 2.0.8）
             shutil.copytree(REPO_ROOT / "test" / "fixtures" / "demo-extension" / "knowledge", ext_a / "knowledge")
@@ -254,13 +319,16 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             self.assertFalse((ext_a / "devops" / "adaptation.yaml").exists())
             self.assertTrue((ext_a / "devops" / ".adapt" / "knowledge-review.md").is_file())
 
-            # 4) 同版同源重装 → 全部业务资产与 .adapt/ 工作件原字节保留
-            p_re, _ = _ext_cli(repo_a, "install", "--source", str(pkg_209))
+            # 4) 同版同源重装 → 身份不变、已装插件树与 .adapt/ 工作件原字节保留
+            before_reinstall = devops_tree(repo_a)
+            p_re, d_re = _ext_cli(repo_a, "install", "--source", str(pkg_209))
             self.assertEqual(0, p_re.returncode, p_re.stdout + p_re.stderr)
+            self.assertEqual(dev_ver, _receipt_version(d_re), d_re)
+            self.assertEqual(before_reinstall, devops_tree(repo_a), "同版重装改写了已装字节")
             self.assertEqual(snap_bytes, [p.read_bytes() for p in watched])
             self.assertEqual(work_bytes, work_note.read_bytes())
 
-            # 5) S41 证据组 1：干净克隆 + prepare-skill + 只读 --status → 零 .adapt/ 创建，已就绪且零脏文件
+            # 5) S41 证据组 1：干净克隆 + prepare-skill + 只读 --status → 零 .adapt/ 创建，已就绪且零脏文件；二次运行仍稳定
             _run(["git", "add", ".gitignore", "doc/usage.json", "doc/extensions", ".opencode", ".dsh"], repo_a)
             self.assertEqual(0, _run(["git", "commit", "-m", "adapted 2.0.8"], repo_a).returncode)
             clone_a = root / "clone-a"
@@ -275,8 +343,19 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             self.assertTrue(cl_st["adaptation_complete"])
             self.assertEqual("persisted", cl_st["knowledge"]["review"]["source"])
             self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists(), "只读 --status 不得创建 .adapt/")
-            dirty_non_fw = [l for l in _run(["git", "status", "--porcelain"], clone_a).stdout.splitlines() if l.strip() != "?? framework/"]
-            self.assertEqual([], dirty_non_fw, f"干净克隆运行后不得产生非忽略改动：{dirty_non_fw}")
+
+            def dirty_non_fw(repo: Path) -> list[str]:
+                return [l for l in _run(["git", "status", "--porcelain"], repo).stdout.splitlines() if l.strip() != "?? framework/"]
+
+            self.assertEqual([], dirty_non_fw(clone_a), "干净克隆运行后不得产生非忽略改动")
+            cl_tree = devops_tree(clone_a)
+            p_cl_ps2, _ = _ext_cli(clone_a, "prepare-skill", "--plugin", "devops", "--skill", "story")
+            self.assertEqual(0, p_cl_ps2.returncode, p_cl_ps2.stdout + p_cl_ps2.stderr)
+            cl_st2 = json.loads(_run(["node", str(cl_scan), "--status", "--target", str(clone_a)], clone_a).stdout)
+            self.assertTrue(cl_st2["adaptation_complete"])
+            self.assertEqual(cl_tree, devops_tree(clone_a), "克隆里二次运行改写了已装字节")
+            self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists())
+            self.assertEqual([], dirty_non_fw(clone_a))
 
             # 6) S41/S44 共用后继升版→停用→卸载→inspect 校验（全新历史）
             self._assert_post_adapt_upgrade_disable_uninstall_lifecycle(

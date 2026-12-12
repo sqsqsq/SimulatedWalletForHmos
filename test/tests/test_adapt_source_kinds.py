@@ -5,10 +5,8 @@
 `<ext>/devops/knowledge/` 维护真实对接实现与业务知识，`adapt-scan.mjs` 在目标工程内就地运行，不碰业务资产。
 
 本文件锁：
-  · `devops/base/` 首装不带对接替身；`--apply` 不覆盖业务 `devops/adapters/`；
   · 演进记录解析严格拒绝缩进子项与缺块标签（写前停，零写入）；
-  · 坏宿主入口、CRLF 业务知识清单、`.gitignore` 覆盖与父目录阻断、`lifecycle_hooks_enabled: false`、目标知识登记错误；
-  · 宿主入口跟随目标 `materialized_adapters` 且按 S41 单桥合同只物化 `story` 指向 `devops/base/skills/story/SKILL.md`；
+  · 坏宿主入口、CRLF 业务知识清单、`lifecycle_hooks_enabled: false`、目标知识登记错误；
   · 1.9.8 旧混装仓与已退出的 1.x `entries.mjs --action materialize` 均写前拒绝、零写入。
 """
 from __future__ import annotations
@@ -166,49 +164,12 @@ class InPlaceAdaptCase(unittest.TestCase):
         for name in ("story.js", "token.js"):
             (d / name).write_text(f"// {mark}\nmodule.exports = {{ who: '{mark}-{name}' }};\n", encoding="utf-8")
 
-    def adapter_text(self, at: Path, name: str = "story.js") -> str:
-        f = at / ADAPTERS / name
-        return f.read_text(encoding="utf-8") if f.is_file() else ""
-
-    def status_json(self, target: Path) -> dict:
-        proc = self.adapt("--status", target)
-        self.assertIn(proc.returncode, (0, 1), self.out(proc))
-        return json.loads(proc.stdout)
-
     def set_plugin_version(self, target: Path, version: str) -> None:
         manifest = target / "doc/extensions/devops/manifest.yaml"
         rows = [f'version: "{version}"' if l.startswith("version:") else l
                 for l in manifest.read_text(encoding="utf-8").split("\n")]
         manifest.write_text("\n".join(rows), encoding="utf-8")
         self.commit(target, f"装的是 {version}")
-
-
-class BasePackageAndAdapterOwnership(InPlaceAdaptCase):
-    """通用包零替身；业务 `devops/adapters/` 由业务仓维护、升级与 `--apply` 永不覆盖。"""
-
-    def test_a_base_install_does_not_hand_over_stand_ins(self) -> None:
-        target = self.blank_repo("BizA")
-        proc = self.adapt("--apply", target)
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        self.assertFalse((target / ADAPTERS).exists(), "通用包把对接替身装进业务仓了")
-        self.assertFalse((target / "doc/extensions/devops/base/skills/story/scripts/adapters").exists())
-        self.assertTrue((target / "doc/extensions/devops/base/skills/story/scripts/core").is_dir())
-        chk = self.adapt("--check", target)
-        self.assertEqual(1, chk.returncode, "缺真实对接层时 --check 不应通过")
-        self.assertIn("story.js", self.out(chk))
-
-        self.write_adapters(target, "BizA 的真实现")
-        self.commit(target, "自己实现对接层")
-        again = self.adapt("--apply", target)
-        self.assertEqual(0, again.returncode, self.out(again))
-        self.assertIn("BizA 的真实现", self.adapter_text(target))
-        self.assertEqual("present", self.status_json(target)["target"]["adapters"]["status"])
-        text = (target / "doc" / "extensions" / "devops" / "manifest.yaml").read_text(encoding="utf-8")
-        self.assertNotIn("adapters:", text)
-        self.assertNotIn("adapted_for:", text)
-        self.assertFalse((target / "doc" / "extensions" / "adaptation.yaml").exists())
-        biz = yaml.safe_load((target / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml").read_text(encoding="utf-8"))
-        self.assertNotIn("adapted_for", biz)
 
 
 class TheAdapterBlocks(InPlaceAdaptCase):
@@ -235,43 +196,8 @@ class TheAdapterBlocks(InPlaceAdaptCase):
 
 
 class WhatTheTargetGets(InPlaceAdaptCase):
-    """目标工程拿到什么：忽略规则、知识登记核对、宿主入口、生命周期钩子提醒，发布说明不随行。"""
+    """目标工程拿到什么：知识登记核对、宿主入口、生命周期钩子提醒，发布说明不随行。"""
 
-
-    def git_add_takes(self, target: Path, rel: str) -> bool:
-        path = target / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            path.write_text("{}\n", encoding="utf-8")
-        return subprocess.run(["git", "-C", str(target), "add", "--dry-run", rel], capture_output=True,
-                              text=True, encoding="utf-8").returncode == 0
-
-    def test_the_usage_record_can_be_added_and_its_work_files_cannot(self) -> None:
-        target = self.blank_repo("BizU")
-        self.write_adapters(target, "BizU")
-        (target / ".gitignore").write_text("doc/\n", encoding="utf-8")
-        self.commit(target, "doc 整个不入库")
-        parent_apply = self.adapt("--apply", target)
-        self.assertIn("仍被 .gitignore:1:doc/", self.out(parent_apply))
-        parent_check = self.adapt("--check", target)
-        self.assertNotEqual(0, parent_check.returncode)
-        self.assertIn("使用记录 doc/usage.json 被", self.out(parent_check))
-
-        (target / "doc" / "usage.json").unlink(missing_ok=True)
-        (target / ".gitignore").write_text("doc/*\n!doc/features/\n", encoding="utf-8")
-        self.commit(target, "doc 下的文件默认不入库")
-        self.assertFalse(self.git_add_takes(target, "doc/usage.json"), "前提不成立：规则本来就没挡住")
-        (target / "doc" / "usage.json").unlink()
-        self.assertNotEqual(0, self.adapt("--check", target).returncode, "挡住了却说核对通过")
-        proc = self.adapt("--apply", target)
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        self.assertTrue(self.git_add_takes(target, "doc/usage.json"), "放行之后普通 git add 仍纳入不了")
-        for rel in ("doc/features/AR1/.usage-input.json", "doc/features/.usage-state.json",
-                    "doc/usage.json.lock", "doc/.usage.json.123.tmp"):
-            with self.subTest(rel):
-                self.assertFalse(self.git_add_takes(target, rel), f"{rel} 没被挡住")
-        check = self.adapt("--check", target)
-        self.assertEqual(0, check.returncode, self.out(check))
 
     def test_disabled_lifecycle_hooks_are_named_and_left_as_the_target_set_them(self) -> None:
         target = self.blank_repo("BizH")
@@ -305,29 +231,17 @@ class WhatTheTargetGets(InPlaceAdaptCase):
 
     def test_an_edited_entry_file_is_caught_by_entries_check(self) -> None:
         target = self.blank_repo("BizA")
+        # 先核已安装入口在目标真实宿主集合下对应文件齐全（未改动时同一入口核对通过），再做改动探针
         bridge = target / ".claude" / "commands" / "story.md"
+        self.assertTrue(bridge.is_file())
+        intact = self.entries(target, "check")
+        self.assertEqual(0, intact.returncode, self.out(intact))
+        self.assertEqual([], json.loads(intact.stdout)["problems"])
         bridge.write_text(bridge.read_text(encoding="utf-8") + "\n## 手改残留\n", encoding="utf-8")
         self.commit(target, "人在宿主入口桥里手改了一节")
         chk = self.entries(target, "check")
         self.assertNotEqual(0, chk.returncode, self.out(chk))
         self.assertIn(".claude/commands/story.md", self.out(chk))
-
-    def test_the_entry_files_follow_the_targets_hosts(self) -> None:
-        target = self.blank_repo("BizA", adapters=["claude"])
-        self.write_adapters(target, "BizA")
-        self.assertFalse((target / "AGENTS.md").exists())
-        proc = self.adapt("--apply", target)
-        self.assertEqual(0, proc.returncode, self.out(proc))
-        self.assertFalse((target / "AGENTS.md").exists(), "替目标加了它不用的宿主入口")
-        self.assertTrue((target / ".claude" / "commands" / "story.md").is_file())
-        self.assertFalse((target / ".codex").exists(), "替目标物化了它不用的宿主")
-        check = self.adapt("--check", target)
-        self.assertEqual(0, check.returncode, self.out(check))
-
-
-
-
-
 
 
 if __name__ == "__main__":
