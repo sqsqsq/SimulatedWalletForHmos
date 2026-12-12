@@ -312,13 +312,20 @@ def write_html(path: Path, nodes: list[str], mapping: dict[str, dict], catalog: 
 
     if backlog:
         items = backlog.get("items") or []
-        h.append(f"<h2>六、需要但现在没有的用例（{len(items)}）</h2>")
-        h.append("<table><colgroup><col class=\"w-key\"><col class=\"w-stage\"><col class=\"w-mid\"><col class=\"w-wide\"><col class=\"w-wide\"><col class=\"w-stage\"><col class=\"w-wide\"></colgroup>"
-                 "<tr><th>场景</th><th>阶段</th><th>标题</th><th>触发</th><th>期望后果</th><th>层级</th><th>为什么现在没有</th></tr>")
+        h.append(f"<h2>六、缺口与覆盖状态（{len(items)}）</h2>")
+        h.append("<p class=\"s\">已验证＝离线已用真实入口核过故障与列出的合法变体；部分＝故障已核、仍有合法变体或另一端未覆盖；"
+                 "待验＝取证窗口在产品步骤或要真实运行。未覆盖的合法变体不消项。</p>")
+        h.append("<table><colgroup><col class=\"w-key\"><col class=\"w-stage\"><col class=\"w-mid\"><col class=\"w-key\"><col class=\"w-wide\">"
+                 "<col class=\"w-wide\"><col class=\"w-wide\"><col class=\"w-stage\"><col class=\"w-mid\"><col class=\"w-mid\"><col class=\"w-wide\"></colgroup>"
+                 "<tr><th>场景</th><th>阶段</th><th>标题</th><th>状态</th><th>正常入口与取证窗口</th><th>故障（坏件须揭露）</th>"
+                 "<th>期望（合法变体须保持）</th><th>层级</th><th>条款</th><th>覆盖节点</th><th>未覆盖部分</th></tr>")
         for i in items:
-            h.append(f"<tr class=\"gap\"><td>{esc(i.get('id', ''))}</td><td>{esc(i.get('stage', ''))}</td><td>{esc(i.get('scenario', ''))}</td>"
-                     f"<td>{esc(i.get('entry', ''))}</td><td>{esc(i.get('consequence', ''))}</td><td>{esc(i.get('layer', ''))}</td>"
-                     f"<td>{esc(i.get('reason', ''))}</td></tr>")
+            cls = "" if i.get("status") == "已验证" else "gap"
+            nodes = "、".join(n.split("::", 1)[1] if "::" in n else n for n in (i.get("nodes") or [])) or "—"
+            h.append(f"<tr class=\"{cls}\"><td>{esc(i.get('id', ''))}</td><td>{esc(i.get('stage', ''))}</td><td>{esc(i.get('scenario', ''))}</td>"
+                     f"<td>{esc(i.get('status', ''))}</td><td>{esc(i.get('entry', ''))}</td><td>{esc(i.get('fault', ''))}</td>"
+                     f"<td>{esc(i.get('expectation', ''))}</td><td>{esc(i.get('layer', ''))}</td><td>{esc('、'.join(i.get('clauses') or []))}</td>"
+                     f"<td>{esc(nodes)}</td><td>{esc(i.get('uncovered', ''))}</td></tr>")
         h.append("</table>")
 
     h.append("<h2>七、逐条款节点</h2>")
@@ -377,8 +384,8 @@ def main() -> int:
         sheets.append(("流程场景", [cols] + [[str(s.get(c, "")) for c in cols] for s in sc]))
     if backlog:
         items = backlog.get("items") or []
-        cols = ["id", "stage", "scenario", "entry", "consequence", "layer", "verdict", "reason", "cost"]
-        sheets.append(("需要但没有", [cols] + [[str(i.get(c, "")) for c in cols] for i in items]))
+        cols = ["id", "stage", "scenario", "status", "entry", "fault", "expectation", "layer", "clauses", "nodes", "uncovered"]
+        sheets.append(("缺口与覆盖状态", [cols] + [[str(i.get(c, "")) for c in cols] for i in items]))
     write_xlsx(OUT_XLSX, sheets)
     write_html(OUT_HTML, nodes, mapping, catalog, stage_legend, gap_rows, unmapped, stale, backlog, scenarios)
 

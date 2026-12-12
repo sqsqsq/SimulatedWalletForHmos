@@ -343,8 +343,21 @@ def plan_affected_changes(changed_paths: list[str], map_path: Path | None = None
     }
 
 
+def _step_result_measurable(step: dict | None) -> bool:
+    """这一步是否跑完并留下可用计数：收集数与通过/失败/跳过/错误之和一致，且 pytest 不是中断退出（退出码 2 等）。
+    有业务失败（退出码 1）仍算跑完；收集中断或计数不可用的结果不当完整结果。"""
+    if not step:
+        return False
+    counts = step.get("counts") or {}
+    collected = counts.get("collected")
+    parts = [counts.get(k) for k in ("passed", "failed", "skipped", "errors")]
+    return (isinstance(collected, int) and collected > 0 and all(isinstance(p, int) for p in parts)
+            and sum(parts) == collected and step.get("exit_code") in (0, 1))
+
+
 def _latest_full_denominator(exclude_run: Path | None = None) -> tuple[int | None, str]:
-    """从最近的完整 full/handback summary.json 读取可比全量用例分母；没有时返回 (None, 'unknown')。"""
+    """从最近的完整 full/handback summary.json 读取可比全量用例分母；没有时返回 (None, 'unknown')。
+    只认跑完且计数可用的完整组合：收集中断、计数不可用的结果不当分母。"""
     verify_root = REPO / "output" / "verify"
     if not verify_root.is_dir():
         return None, "unknown"
@@ -363,14 +376,9 @@ def _latest_full_denominator(exclude_run: Path | None = None) -> tuple[int | Non
                 sig = _pytest_argv_signature(step.get("argv"))
                 if sig is None or sig["deselect"] != [_normalize_target_token(SECOND_REBUILD)]:
                     continue  # 日常 full 少两条重型链，不能当完整分母
-                counts = step.get("counts") or {}
-                total = counts.get("collected")
-                if not isinstance(total, int) or total <= 0:
-                    parts = [counts.get(k, 0) for k in ("passed", "failed", "skipped", "errors")
-                             if isinstance(counts.get(k), int)]
-                    total = sum(parts) if parts else None
-                if isinstance(total, int) and total > 0:
-                    return total, f"output/verify/{run_dir.name}/summary.json"
+                if not _step_result_measurable(step):
+                    continue
+                return int(step["counts"]["collected"]), f"output/verify/{run_dir.name}/summary.json"
     return None, "unknown"
 
 
@@ -1260,18 +1268,20 @@ def _write_summary(log_dir: Path, payload: dict) -> Path:
     return out
 
 
-def _full_selection_facts(steps_records: list[dict]) -> tuple[list[str], bool | None]:
-    """本轮 full 实际排除了哪些节点、是不是完整组合（只排除独立装配）。"""
+def _full_selection_facts(steps_records: list[dict]) -> tuple[list[str], bool | None, bool | None]:
+    """本轮 full 实际排除了哪些节点；选择上是不是完整组合（只排除独立装配）；结果是否跑完可计量。
+    选择完整不等于结果可计量：收集中断的运行不能算完整结果。"""
     rec = next((r for r in steps_records if r["name"] == "full"), None)
     sig = _pytest_argv_signature(rec["argv"]) if rec else None
     if sig is None:
-        return [], None
-    return sig["deselect"], sig["deselect"] == [_normalize_target_token(SECOND_REBUILD)]
+        return [], None, None
+    return sig["deselect"], sig["deselect"] == [_normalize_target_token(SECOND_REBUILD)], _step_result_measurable(rec)
 
 
 def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_records: list[dict]) -> dict:
     denom, denom_src = _latest_full_denominator(exclude_run=log_dir)
-    excluded, complete = _full_selection_facts(steps_records)
+    excluded, selection_complete, measurable = _full_selection_facts(steps_records)
+    complete = bool(selection_complete) and measurable is True
     if args.scenario == "affected" and getattr(args, "changed", False):
         plan = getattr(args, "_affected_plan", None) or {}
         selected_count = None
@@ -1289,6 +1299,8 @@ def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_record
             "full_denominator_source": denom_src,
             "selected_ratio": ratio if ratio is not None else "unknown",
             "excluded_nodes": excluded,
+            "selection_complete": selection_complete,
+            "measurable": measurable,
             "complete": complete,
         }
     if args.scenario == "affected":
@@ -1323,7 +1335,7 @@ def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_record
             if selected_count is not None:
                 break
     self_denom = (selected_count if args.scenario in ("full", "handback") and isinstance(selected_count, int)
-                  and complete is not False else None)
+                  and complete else None)
     ratio = (1.0 if self_denom is not None else
              (round(selected_count / denom, 4) if isinstance(selected_count, int) and isinstance(denom, int) and denom > 0 else "unknown"))
     return {
@@ -1344,6 +1356,8 @@ def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_record
         "full_denominator_source": "self" if self_denom is not None else denom_src,
         "selected_ratio": ratio,
         "excluded_nodes": excluded,
+        "selection_complete": selection_complete,
+        "measurable": measurable,
         "complete": complete,
     }
 

@@ -244,12 +244,15 @@ const i = a.contracts?.interfaces?.[0] ?? {};
 const gate = await plan({ phase: 'plan', feature, projectRoot: root });
 const review = await pre({ phase: 'plan', feature, projectRoot: root });
 const kt = await import(base + 'shared/knowledge-task.mjs');
-const author = kt.knowledgeTaskData(root, { action: 'plan', audience: 'author', feature }).text;
+let author = '', authorError = '';
+try { author = kt.knowledgeTaskData(root, { action: 'plan', audience: 'author', feature }).text; }
+catch (e) { authorError = String(e?.message ?? e); }
 const o = await import(base + 'shared/obligations.mjs');
 const addresses = o.obligationsFromContracts(a.contracts ?? {}).map(x => x.entityPath);
 const roleAddresses = o.patternRolesFromContracts(a.contracts ?? {}).map(x => x.entityPath);
 process.stdout.write(JSON.stringify({ must: i.methods?.[0]?.must ?? null, roles: i.pattern_roles ?? null, problems: a.problems,
-  gate: gate.message ?? '', review: (review.promptFragments ?? []).join('\\n'), author, dir: a.dir, addresses, roleAddresses,
+  gate: gate.message ?? '', gate_ok: gate.ok === true, gate_info: (gate.promptFragments ?? []).join('\\n'),
+  review: (review.promptFragments ?? []).join('\\n'), author, author_error: authorError, dir: a.dir, addresses, roleAddresses,
   resolved: [...addresses, ...roleAddresses].map(r => c.resolveEntityRef(a.contracts, r).ok) }));
 """
 
@@ -370,54 +373,64 @@ class ChainCase(unittest.TestCase):
 class TheDerivedUnitWithItsRole(ChainCase):
     """同一份前态：模块单位选中决策树并写了角色，原生阶段准备把蓝图契约写成本阶段的 contracts.yaml（与
     prepare-blueprint-design 同一函数）后冻结；改工程的用例用 `variant`，结束即恢复。实体上的义务与角色原样到门禁与审查任务。
-    冻结范围请求 plan.md，统计点的逐点表由门禁与独核材料真读。"""
+    冻结范围请求 plan.md：逐点表由门禁与独核材料真读；整门通过与否按门禁自己的 ok 判，不靠消息里有没有某个词。"""
     STEPS = ("materialize", "freeze")
     REQUESTED_RESULTS = ("返回首页余额刷新", "plan.md")
-    #: 逐点表：表头含独立的「统计点」「责任方法」两列，同一统计点每种结果一行
-    PLAN_OK = ("## 宿主扩展（可选）\n\n### 埋点\n\n| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
-               "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
-               "| 余额刷新 / 保存结果 | 拒绝 | HomeRepository.refreshBalance |\n")
+
+    @staticmethod
+    def plan_md(table: str) -> str:
+        """完整稿：宿主扩展章三节齐全，只有「埋点」小节的逐点表不同。"""
+        return ("## 宿主扩展（可选）\n\n### 规约落实\n\n" + RULES
+                + "\n### 设计模式\n\n决策树选中，节点表由 HomeRepository 承担。\n\n### 埋点\n\n" + table)
 
     def test_obligations_and_roles_survive_derivation_and_are_used(self) -> None:
-        self.variant("plan/plan.md", self.PLAN_OK)
+        self.variant("plan/plan.md", self.plan_md(
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+            "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
+            "| 余额刷新 / 保存结果 | 拒绝 | HomeRepository.refreshBalance |\n"))
         out = self.probe(fresh=True)
         self.assertEqual([], out["problems"], out["problems"])
         self.assertEqual(KNOWLEDGE_REF, out["must"][0]["source_ref"])
         self.assertEqual([{"pattern_ref": PATTERN_REF, "role": "节点表"}], out["roles"])
-        self.assertNotIn("契约还没建", out["gate"])
-        self.assertNotIn("没有实体扛着", out["gate"], out["gate"])
-        self.assertNotIn("没有实体承担", out["gate"], out["gate"])
-        # 落在兄弟实体上的角色（「上下文」）不得误给当前 CU
-        self.assertNotIn("上下文", out["gate"])
+        self.assertTrue(out["gate_ok"], out["gate"])
+        self.assertNotIn("埋点逐统计点落实", out["gate_info"], out["gate_info"])
         self.assertIn(f"| {KNOWLEDGE_REF} |", out["review"], "审查任务没按条目列出实体上的义务")
-        # 统计点：蓝图明细原样进作者任务；逐点表的两行结果进独核材料的并列表；门禁不报统计点问题
+        # 统计点：蓝图明细原样进作者任务；逐点表的两行结果进独核材料的并列表
         self.assertIn("余额刷新埋点", out["author"])
         self.assertIn("余额刷新 / 保存结果", out["author"])
-        self.assertNotIn("统计点", out["gate"], out["gate"])
         self.assertIn("成功 ／ HomeRepository.refreshBalance", out["review"], out["review"][-1500:])
         self.assertIn("拒绝 ／ HomeRepository.refreshBalance", out["review"])
-        # 合法列序：责任方法列在前仍按列名认，不按解析顺序猜
-        self.variant("plan/plan.md", "## 宿主扩展（可选）\n\n### 埋点\n\n| 责任方法 | 结果 | 统计点 |\n|---|---|---|\n"
-                     "| HomeRepository.refreshBalance | 成功 | 余额刷新 / 保存结果 |\n"
-                     "| HomeRepository.refreshBalance | 拒绝 | 余额刷新 / 保存结果 |\n")
-        self.assertNotIn("统计点", self.probe(fresh=True)["gate"])
-        # 坏件一：责任方法只回指知识声明、显式「结果」列留空 → 门禁点名
-        self.variant("plan/plan.md", "## 宿主扩展（可选）\n\n### 埋点\n\n| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
-                     "| 余额刷新 / 保存结果 | 成功 | observability.md#OBS-02 |\n"
-                     "| 余额刷新 / 保存结果 |  | HomeRepository.refreshBalance |\n")
-        gate = self.probe(fresh=True)["gate"]
-        self.assertIn("在 contracts.yaml 的 interfaces[].methods[] 里找不到", gate, gate)
-        self.assertIn("显式「结果」列为空", gate, gate)
-        # 坏件二：设计里的统计点在逐点表里没有行 → 门禁点名
-        self.variant("plan/plan.md", "## 宿主扩展（可选）\n\n### 埋点\n\n| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
-                     "| 别的统计点 | 成功 | HomeRepository.refreshBalance |\n")
-        self.assertIn("在逐点表里没有行：余额刷新 / 保存结果", self.probe(fresh=True)["gate"])
-        # Spec 缺结果原义而 Plan 收到：验收里去掉承接本规约的那一条，Spec 门禁先点名，Plan 的契约仍带着这条 must
+        # 合法列序：责任方法列在前仍按列名认，整门仍通过
+        self.variant("plan/plan.md", self.plan_md(
+            "| 责任方法 | 结果 | 统计点 |\n|---|---|---|\n"
+            "| HomeRepository.refreshBalance | 成功 | 余额刷新 / 保存结果 |\n"
+            "| HomeRepository.refreshBalance | 拒绝 | 余额刷新 / 保存结果 |\n"))
+        swapped = self.probe(fresh=True)
+        self.assertTrue(swapped["gate_ok"], swapped["gate"])
+        # 坏件一：责任方法只回指知识声明、显式「结果」列留空 → 门禁不通过并点名
+        self.variant("plan/plan.md", self.plan_md(
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+            "| 余额刷新 / 保存结果 | 成功 | observability.md#OBS-02 |\n"
+            "| 余额刷新 / 保存结果 |  | HomeRepository.refreshBalance |\n"))
+        bad_method = self.probe(fresh=True)
+        self.assertFalse(bad_method["gate_ok"])
+        self.assertIn("在 contracts.yaml 的 interfaces[].methods[] 里找不到", bad_method["gate"], bad_method["gate"])
+        self.assertIn("显式「结果」列为空", bad_method["gate"], bad_method["gate"])
+        # 坏件二：设计里的统计点在逐点表里没有行 → 门禁不通过并点名
+        self.variant("plan/plan.md", self.plan_md(
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n| 别的统计点 | 成功 | HomeRepository.refreshBalance |\n"))
+        bad_missing = self.probe(fresh=True)
+        self.assertFalse(bad_missing["gate_ok"])
+        self.assertIn("在逐点表里没有行：余额刷新 / 保存结果", bad_missing["gate"], bad_missing["gate"])
+        # Spec 缺结果原义而 Plan 收到：只签「规约承接缺失」这一项；独核输入里本 CU 承担的条目仍在，Plan 作者任务被原生按验收无效拒绝
         acceptance = yaml.safe_load((self.unit / "acceptance.yaml").read_text(encoding="utf-8"))
         kept = [c for c in acceptance["criteria"] if KNOWLEDGE_REF not in (c.get("knowledge_refs") or [])]
         self.assertLess(len(kept), len(acceptance["criteria"]), "夹具验收里没有承接本规约的条目")
         self.variant("acceptance.yaml", yaml.safe_dump({**acceptance, "criteria": kept}, allow_unicode=True, sort_keys=False))
         self.assertIn("没有验收条目承接", self.spec_gate())
+        after = self.probe(fresh=True)
+        self.assertIn(f"| {KNOWLEDGE_REF} |", after["review"], "独核输入里应能看到本 CU 承担的条目")
+        self.assertIn("acceptance", after["author_error"], after["author_error"])
         contracts = yaml.safe_load((self.unit / "contracts.yaml").read_text(encoding="utf-8"))
         musts = [m for i in contracts["interfaces"] for method in i["methods"] for m in (method.get("must") or [])]
         self.assertIn(KNOWLEDGE_REF, [m.get("source_ref") for m in musts], "Plan 的契约仍带着这条 must")

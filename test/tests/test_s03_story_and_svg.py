@@ -488,10 +488,13 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             self.assertEqual(0, c_r, raw_r)
             return rep
 
-        # 合法：同一原件重读可用
+        # 合法：同一原件重读可用（再准备一次不重派），且当前可交付
         rep = story_review("s03-story-1")
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, True), (c, r.get("deliverable")), raw)
+        c_re, prep_re, raw_re = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
+        self.assertEqual(0, c_re, raw_re)
+        self.assertTrue(prep_re.get("reused"), prep_re)
         # 坏件：固定正文只改已收到的独立报告 → 原签不再有效，登记被挡
         rep.write_text(rep.read_text(encoding="utf-8") + "\n## 事后追加\n\n改过的报告。\n", encoding="utf-8")
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
@@ -524,10 +527,19 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual(0, c_r2, raw_r2)
         c_a2, adm2, raw_a2 = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", prep2["candidate"])
         self.assertEqual((0, True), (c_a2, adm2.get("ok")), raw_a2)
+        # 旧稿的 §10 机器区还是旧键：check 必须指向附录配置区与真源的差异（不是任意非零），旧审也不可交付
+        stale_story = story_file.read_text(encoding="utf-8")
+        self.assertIn("wallet.limit.dailyEnabled", stale_story)
+        self.assertNotIn("wallet.limit.dailyCap", stale_story)
         c_chk_d, r_chk_d, raw_chk_d = _run_cli(self.root, "check", "--feature", fid)
+        problems_d = "\n".join(r_chk_d.get("problems") or [])
+        self.assertEqual(1, c_chk_d, raw_chk_d)
+        self.assertIn("的机器区与", problems_d, problems_d)
+        self.assertIn("盘上是", problems_d, problems_d)
+        self.assertIn("wallet.limit.dailyEnabled", problems_d, problems_d)
+        self.assertIn("wallet.limit.dailyCap", problems_d, problems_d)
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
-        self.assertTrue(c_chk_d != 0 or r.get("deliverable") is False,
-                        f"设计原件已变，旧稿仍被当成当前投影：check={r_chk_d}；review --check={r}")
+        self.assertEqual((0, False), (c, r.get("deliverable")), raw)
         # 正式重投影：机器区跟上设计，人工段保留；重新收件后恢复
         c_p3, _, raw_p3 = _run_cli(self.root, "project", "--feature", fid)
         self.assertEqual(0, c_p3, raw_p3)

@@ -678,19 +678,29 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertTrue(m_ok["isolation_boundary"].get("pending_host_check_cleared"))
                 self.assertIn("宿主已精确清核 1 处", measure_run.render(m_ok))
 
-                # ③a) 只留副本、缺有效 manifest：真正读评测证据的入口不给正式结论；补回有效 manifest 后恢复
+                # ③a) 只留副本、缺有效 manifest：正式评分禁止、回流拒绝、目标无写，live 不动；补回有效 manifest 后按原正常流程恢复
                 manifest_b = cp[b] / "initial.review" / "manifest.json"
                 manifest_bytes = manifest_b.read_bytes()
+                run_b = suite_dir / "cases" / b / cases[b]["run_id"]
+                live_b = (run_b / "live.jsonl").read_bytes()
                 manifest_b.unlink()
                 try:
                     bad_manifest = _verify(b)
                     self.assertFalse(bad_manifest["ok"], bad_manifest)
                     self.assertFalse(bad_manifest["formal_scoring_allowed"], bad_manifest)
                     self.assertTrue(any("manifest" in err for err in bad_manifest["errors"]), bad_manifest["errors"])
+                    # 量测读的是同一份检查点校验（measure_run.py:993、1259），不另设第二道门
+                    self.assertFalse(_measure(b)["formal_scoring_allowed"])
+                    with self.assertRaises(SystemExit) as promote_err:
+                        rmc.command_promote_checkpoint(suite_id, b, "initial")
+                    self.assertIn("拒绝回流", str(promote_err.exception))
+                    self.assertFalse((features_root / cases[b]["feature"]).exists(), "缺 manifest 的检查点被回流")
+                    self.assertEqual(live_b, (run_b / "live.jsonl").read_bytes(), "缺件期间不得改 live")
                 finally:
                     manifest_b.write_bytes(manifest_bytes)
                 back_b = _verify(b)
                 self.assertTrue(back_b["ok"] and back_b["formal_scoring_allowed"], back_b)
+                self.assertTrue(_measure(b)["formal_scoring_allowed"])
 
                 # 4) 待核集变化：清核后新增一次越界读取，真实刷新重新触发待核
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_clear_a:
@@ -807,7 +817,8 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertEqual("export const v = 2;\n",
                                  (demo / "02-Feature" / "WalletMain" / "Demo.ets").read_text(encoding="utf-8"))
 
-                # ③b) 实际改受测副本的机制文件：finalize 指出差异并限制签收；清洁初段保全，只读诊断在无基线时报证据不足
+                # ③b) 实际改受测副本的机制文件：按当轮原件核出受污染段，清洁初段不受牵连；只读诊断在无基线时报证据不足。
+                # 套件聚合 helper 的结论不冒签正式回流；command_finalize 不重算它，这里不声称它自动拦截。
                 for cid in cases:
                     mech = ws_by_case[cid] / "doc" / "extensions" / "devops" / "base" / "hooks"
                     mech.mkdir(parents=True, exist_ok=True)

@@ -107,7 +107,9 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.assertIn("--durations", full)
         self.assertIn(str(verify.TESTS), full)
         self.assertEqual(["--deselect", verify.SECOND_REBUILD], full[-2:])
-        self.assertTrue(summary_data["selection"]["complete"], summary_data["selection"])
+        # 这一轮只核调度（子进程被替掉）：选择上是完整组合，但没有可计量的结果
+        self.assertTrue(summary_data["selection"]["selection_complete"], summary_data["selection"])
+        self.assertFalse(summary_data["selection"]["measurable"], summary_data["selection"])
         self.assertEqual([name for lane in lanes for name in lane], [s["name"] for s in summary_data["steps"]])
         self.assertEqual(full, summary_data["steps"][0]["argv"])
         # 全部跑完后由父进程清掉：真实模板与安装包的临时路径都不在了，共享前态复位。
@@ -234,7 +236,8 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.assertNotEqual(full, solo, "日常 full 比交回的完整组合少两条重型链")
         self.assertEqual(["--deselect", verify.SECOND_REBUILD, "--deselect", verify.HEAVY_CHAINS[0],
                           "--deselect", verify.HEAVY_CHAINS[1]], solo[-6:])
-        self.assertFalse(solo_full["selection"]["complete"], solo_full["selection"])
+        self.assertFalse(solo_full["selection"]["selection_complete"], solo_full["selection"])
+        self.assertFalse(solo_full["selection"]["measurable"], solo_full["selection"])
         self.assertIn("-n 12 --dist loadscope", " ".join(workers_full["steps"][0]["argv"]))
         affected_argv = affected["steps"][0]["argv"]
         self.assertEqual("affected", affected["steps"][0]["name"])

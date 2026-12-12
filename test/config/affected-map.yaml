@@ -25,6 +25,8 @@ docs_exempt:
     reason: "项目协作讨论文档"
   - prefix: "doc/EVOLUTION.md"
     reason: "项目演进索引文档"
+  - prefix: "doc/LESSONS.md"
+    reason: "项目级维护经验文档"
   - prefix: "AGENTS.md"
     reason: "维护契约文档"
   - prefix: "CLAUDE.md"
@@ -45,6 +47,20 @@ docs_exempt:
     reason: "金样说明文档"
   - prefix: "test/regression/extension-acceptance.md"
     reason: "全量评价标准正本"
+  - prefix: "test/inventory/index.html"
+    reason: "测试清单生成视图（由 test/scripts/test_inventory.py 重出），无运行影响"
+  - prefix: "test/inventory/tests.xlsx"
+    reason: "测试清单生成视图（由 test/scripts/test_inventory.py 重出），无运行影响"
+  - prefix: "test/inventory/tests.tsv"
+    reason: "测试清单生成视图（由 test/scripts/test_inventory.py 重出），无运行影响"
+  - prefix: "test/inventory/node-map.yaml"
+    reason: "测试清单真源数据，只被生成器读取，无运行影响"
+  - prefix: "test/inventory/scenarios.yaml"
+    reason: "测试清单真源数据，只被生成器读取，无运行影响"
+  - prefix: "test/inventory/backlog.yaml"
+    reason: "测试清单真源数据，只被生成器读取，无运行影响"
+  - prefix: "test/inventory/README.md"
+    reason: "测试清单维护说明"
   - prefix: "tools/cli/README.md"
     reason: "CLI 工具说明文档"
 
@@ -98,6 +114,17 @@ rules:
     escalate: full
     tests:
       - test_node_host.py
+
+  - id: registration-authorization-dispatch
+    description: "Story 登记、范围授权与任务派发的实际承担文件；部分链 S21 直接消费，按责任选例而不是靠完整升级偶然选中"
+    paths:
+      - "extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/review.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/next-driver.mjs"
+      - "extensions/devops/base/hooks/shared/framework-access.mjs"
+    tests:
+      - test_cu_knowledge_chain.py
 
   - id: knowledge-subsystem
     description: "知识协议、读取器、任务装配、应用校验与入口"
