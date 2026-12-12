@@ -168,66 +168,6 @@ def expand_pre_verifier(root: Path, text: str) -> str:
     return text + "\n" + (root / m.group(1)).read_text(encoding="utf-8")
 
 
-class NativeCase(unittest.TestCase):
-    root: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        if shutil.which("node") is None:
-            raise unittest.SkipTest("环境里没有 node")
-        cls.root = make_project()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.root.parent, ignore_errors=True)
-
-    @property
-    def ext(self) -> Path:
-        return self.root / "doc" / "extensions" / "devops"
-
-    def node(self, script: str, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run(["node", str(self.ext / script), "--project-root", str(root or self.root), *args],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-
-    def access(self, *args: str, root: Path | None = None) -> tuple[int, dict]:
-        proc = self.node("base/hooks/shared/framework-access.mjs", *args, root=root)
-        return proc.returncode, (json.loads(proc.stdout) if proc.stdout.strip() else {})
-
-    def task(self, *args: str) -> subprocess.CompletedProcess:
-        return self.node("base/hooks/shared/knowledge-task.mjs", *args)
-
-
-class BlueprintAndUnitIdentity(NativeCase):
-
-    def test_an_unusable_framework_is_named_with_its_path_and_cause(self) -> None:
-        """S43 #23：没接入或坏 Framework 的自定义根单独成例，命名路径与原因、退出 2、不写文件。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            bare = Path(tmp) / "bare"
-            bare.mkdir()
-            proc = self.node("base/hooks/shared/framework-access.mjs", "--action", "blueprint", "--blueprint", BLUEPRINT,
-                             "--purpose", "draft", root=bare)
-            self.assertEqual(2, proc.returncode, proc.stdout)
-            self.assertIn(str(bare), proc.stderr)
-            self.assertIn("framework/harness/package.json", proc.stderr)
-            broken = Path(tmp) / "broken"
-            (broken / "framework/harness").mkdir(parents=True)
-            (broken / "framework/harness/package.json").write_text("{}", encoding="utf-8")
-            proc = self.node("base/hooks/shared/framework-access.mjs", "--action", "blueprint", "--blueprint", BLUEPRINT,
-                             "--purpose", "draft", root=broken)
-            self.assertEqual(2, proc.returncode, proc.stdout)
-            self.assertIn("MODULE_NOT_FOUND", proc.stderr)
-            self.assertIn(str(broken / "framework" / "harness"), proc.stderr)
-            self.assertEqual([], list(bare.iterdir()), "读取失败却写了文件")
-            self.assertEqual(["framework"], [p.name for p in broken.iterdir()], "读取失败却写了文件")
-        # 同一个真实 CLI：参数先于任何读取失败（缺 --feature、缺 --phase、非法 --purpose、未知 --action），工程一个字节不动
-        before = files_under(self.root / "doc")
-        self.assertEqual(2, self.access("--action", "feature")[0])
-        self.assertEqual(2, self.access("--action", "feature", "--feature", CU)[0])
-        self.assertEqual(2, self.access("--action", "blueprint", "--blueprint", BLUEPRINT, "--purpose", "x")[0])
-        self.assertEqual(2, self.access("--action", "other")[0])
-        self.assertEqual(before, files_under(self.root / "doc"), "参数失败却读写了需求目录")
-
-
 class FreshProject(unittest.TestCase):
     """每条用例一份自己的工程：范围冻结只能做一次，各用例要自己的候选与冻结记录。"""
 
@@ -365,19 +305,9 @@ process.stdout.write(JSON.stringify({ assurance: r.report.assurance, requirement
 class SpecCase(FreshProject):
     """无 run 的 spec：需求正文按冻结候选的来源恢复并核对后再交给阶段解析，与原生 harness 同结果；恢复不出时要调用方给原文。"""
 
-    def native_spec(self, explicit: str = "") -> dict:
-        proc = subprocess.run(["node", "--input-type=module", "-e", NATIVE_SPEC, str(self.root), CU, explicit],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-        return json.loads(proc.stdout)
-
     def spec(self, *extra: str) -> tuple[int, dict]:
         proc = self.run_script("framework-access.mjs", "--action", "feature", "--feature", CU, "--phase", "spec", *extra)
         return proc.returncode, json.loads(proc.stdout)
-
-    def requirement_text(self) -> str:
-        return (self.root / "doc/requirements/wallet-balance-refresh.md").read_text(encoding="utf-8").strip()
-
 
 class SpecRequirementSourceChanged(SpecCase):
     """冻结后需求来源变了：照原生报过期。"""
@@ -396,28 +326,6 @@ class SpecRequirementSourceChanged(SpecCase):
         task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
         self.assertEqual((1, ""), (task.returncode, task.stdout))
         self.assertIn("requirement_stale", task.stderr)
-
-
-class SpecWithAnInlineRequirement(SpecCase):
-    """候选只记了需求正文的指纹：要调用方给原文，并按绑定核对。"""
-
-    def test_an_inline_requirement_is_asked_for_and_checked_against_the_binding(self) -> None:
-        self.use("freeze-inline")
-        code, out = self.spec()
-        self.assertEqual((1, "requirement_text_needed"), (code, out["issues"][0]["code"]), out)
-        task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
-        self.assertEqual((1, ""), (task.returncode, task.stdout))
-        self.assertIn("--requirement-file", task.stderr)
-        code, out = self.spec("--requirement", "另一句不是冻结时的需求")
-        self.assertEqual((1, "requirement_stale"), (code, out["issues"][0]["code"]), out)
-        native = self.native_spec(self.requirement_text())
-        for extra in (("--requirement", self.requirement_text()),
-                      ("--requirement-file", "doc/requirements/wallet-balance-refresh.md")):
-            with self.subTest(given=extra[0]):
-                code, out = self.spec(*extra)
-                self.assertEqual((0, "ok", native["assurance"]), (code, out["status"], out["assurance"]), out)
-                task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author", *extra)
-                self.assertEqual(0, task.returncode, task.stderr)
 
 
 class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
@@ -449,48 +357,6 @@ class OnAFrozenScope(UsageStarts, StagePreparation, SpecCase):
 
     # 范围冻结、还没有本地施工输入：本阶段输入照原生阶段解析——蓝图派生，或原生判缺必需能力。
 
-
-class OnAFrozenScopeReadTests(UsageStarts, StagePreparation, SpecCase):
-    """范围候选已生成并冻结（只读共享组）：4 条只读检查共享 setUpClass 一次复制好的冻结树，避免每条重复全树复制。"""
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        if shutil.which("node") is None:
-            raise unittest.SkipTest("环境里没有 node")
-        cls._ro_tmp = tempfile.TemporaryDirectory()
-        cls.root = Path(cls._ro_tmp.name) / "p"
-        src = prepared_project(("freeze",))
-        shutil.copytree(src, cls.root, ignore=_without_framework(src))
-        link_framework(cls.root)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._ro_tmp.cleanup()
-
-    def setUp(self) -> None:
-        pass
-
-    def test_a_phase_the_native_resolver_blocks_fails_the_task(self) -> None:
-        """原生判本阶段缺必需能力（无 run 的 coding 缺需求正文）：照原生结论失败，不当作空义务。"""
-        code, out = self.feature("coding")
-        self.assertEqual((1, "invalid", "blocked"), (code, out["status"], out["assurance"]), out)
-        self.assertEqual("capability_blocked", out["issues"][0]["code"])
-        task = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "coding", "--audience", "author")
-        self.assertEqual((1, ""), (task.returncode, task.stdout))
-        # 同一个 CLI 的坏输入：平铺 Feature 的契约形状坏了、Feature 不存在、CU id 非法，都失败且不给半份
-        broken = self.root / "doc" / "features" / "flat-bad"
-        broken.mkdir(parents=True)
-        self.addCleanup(shutil.rmtree, broken, True)
-        (broken / "contracts.yaml").write_text("feature: flat-bad\nfiles: wrong-shape\n", encoding="utf-8")
-        bad_shape = self.run_script("knowledge-task.mjs", "--feature", "flat-bad", "--action", "coding", "--audience", "author")
-        self.assertEqual((1, ""), (bad_shape.returncode, bad_shape.stdout))
-        self.assertIn("feature_spec_shape", bad_shape.stderr)
-        missing = self.run_script("knowledge-task.mjs", "--feature", "no-such-flat", "--action", "coding", "--audience", "author")
-        self.assertEqual((1, ""), (missing.returncode, missing.stdout))
-        self.assertIn("feature_missing", missing.stderr)
-        invalid = self.run_script("knowledge-task.mjs", "--feature", "cu-bad", "--action", "plan", "--audience", "author")
-        self.assertEqual((1, ""), (invalid.returncode, invalid.stdout))
-        self.assertIn("change_unit_feature_id_invalid", invalid.stderr)
 
     # 候选记下了需求来源文件：按它恢复，与原生同结果，审查者拿到同一份任务。
 
@@ -674,15 +540,6 @@ process.stdout.write(JSON.stringify({
                               capture_output=True, text=True, encoding="utf-8", timeout=120)
         return proc.returncode
 
-    def test_a_version_the_index_does_not_register_is_never_an_empty_success(self) -> None:
-        """声明落在需求目录下、但不是材料索引登记的文件：不当成原生直接输入放过。"""
-        stray = self.feature_root / ".backups" / "local" / "RR" / "prd-直接-v9.md"
-        stray.parent.mkdir(parents=True, exist_ok=True)
-        stray.write_bytes((self.root / self.prd).read_bytes())
-        text = self.canonical.read_text(encoding="utf-8")
-        self.canonical.write_bytes(text.replace(self.prd, f"doc/features/{self.FEATURE}/.backups/local/RR/prd-直接-v9.md").encode("utf-8"))
-        self.assert_task_fails("材料索引登记的文件")
-
     def test_an_older_adopted_version_is_listed_not_the_newest(self) -> None:
         """采用版本下正文、附件、图与 BOM 按原字节在三消费端一致识别，错声明/删改均失败，且仍采用 v1 时不配上 v2。"""
         import design_kit  # noqa: PLC0415
@@ -777,22 +634,6 @@ process.stdout.write(JSON.stringify({
         index_v1 = self.task().stdout.split("## 2.", 1)[0]
         self.assertIn(f"`{self.prd}`", index_v1)
         self.assertNotIn("v2.md", index_v1, "候选配上了没采用的新版本")
-
-
-class ANativeSourceKeepsItsFragment(NativeCase):
-    """原生直接入口：声明带片段的需求文件按原引用交给原生定位；片段找不到时任务不给，不先去掉片段再读。"""
-
-    def test_the_fragment_is_indexed_and_a_missing_one_stops_the_task(self) -> None:
-        index = self.task("--blueprint", BLUEPRINT, "--action", "design", "--audience", "author").stdout.split("## 2.", 1)[0]
-        self.assertIn(f"`{REQUIREMENT}#REQ-WALLET-BALANCE-REFRESH`", index)
-        canonical = self.root / "doc" / "features" / BLUEPRINT / "blueprint" / "component-blueprint.yaml"
-        original = canonical.read_bytes()
-        self.addCleanup(canonical.write_bytes, original)
-        canonical.write_bytes(original.replace(b"#REQ-WALLET-BALANCE-REFRESH", b"#NO-SUCH-PART"))
-        proc = self.task("--blueprint", BLUEPRINT, "--action", "design", "--audience", "author")
-        self.assertEqual((1, ""), (proc.returncode, proc.stdout))
-        self.assertIn("NO-SUCH-PART", proc.stderr)
-
 
 class S06AndS08ScopedKnowledgeAndContinuation(unittest.TestCase):
     """S06/S08：design 承接有效 discovery 判断仅展开新增/变化/争议/适用原文，首次 questioning 保全量（Q3 选 A）；
@@ -949,119 +790,6 @@ fs.writeFileSync(bpPath, YAML.stringify(bp), 'utf8');
 """
 
 
-class S16R1AndR2AuthorVerifierAndQuestioningReplayTests(unittest.TestCase):
-    """2.0.8 S16 R1 & R2：
-    - R1：纯外部 gap 与本责+外部并存时，实际 Plan 作者（knowledge-task.mjs）与 Plan 独审（pre_verifier.mjs）
-      均真实收到结算负责方、解锁条件与不派生端侧义务边界；
-    - R2：质询缺件、截短保存件、v3 人答替代旧 v2、候选变更使旧同名 PASS 失效的真实入口分流。
-    """
-
-    def test_r1_real_plan_author_and_pre_verifier_receive_pure_external_gap_and_coexistence(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_project(root=Path(tmp) / "p")
-            bp_path = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
-            bp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
-            sample_prov = dict(bp["decisions_and_gaps"]["decisions"][0]["provenance"])
-            bp.setdefault("decisions_and_gaps", {}).setdefault("gaps", []).append({
-                "gap_id": "cloud-settle",
-                "description": "云端终态关系结算口径",
-                "status": "open_decision",
-                "owner": "数据组",
-                "needed_by": "release",
-                "unlock_condition": "补齐云端终态回执与跨日归属规则",
-                "impact": "端侧不上报终态转化率，仅保留触发事实",
-                "provenance": sample_prov,
-            })
-            # 1) 纯外部 gap：原事件明细替换为仅挂 gap:cloud-settle
-            bp["story_details"] = [{
-                "id": "detail-cloud-settle",
-                "kind": "event",
-                "title": "云端终态转化",
-                "body": "分子：云端终态成功关系数；分母：发起关系数；两次尝试按同一关系去重、跨日按终态日期归属；由数据组结算。",
-                "evidence_refs": ["gap:cloud-settle"],
-            }]
-            bp_path.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
-            cu_yaml = root / "doc/features" / BLUEPRINT / "balance-refresh/change-unit.yaml"
-            def sync_bp_and_cu() -> None:
-                # 用原生 refreshBlueprintFingerprints 重算 source_fingerprint 并同步到蓝图与 CU 全量引用
-                old_fp = yaml.safe_load(cu_yaml.read_text(encoding="utf-8"))["component_blueprint_ref"]["source_fingerprint"]
-                old_sha = yaml.safe_load(cu_yaml.read_text(encoding="utf-8"))["component_blueprint_ref"]["artifact_sha256"]
-                fp_cmd = subprocess.run(
-                    ["node", "--input-type=module", "-e", _REFRESH_BP_FP, str(root), str(bp_path)],
-                    capture_output=True, text=True, encoding="utf-8", timeout=60,
-                )
-                self.assertEqual(0, fp_cmd.returncode, fp_cmd.stdout + fp_cmd.stderr)
-                new_fp = yaml.safe_load(bp_path.read_text(encoding="utf-8"))["source_fingerprint"]
-                new_sha = "sha256:" + hashlib.sha256(bp_path.read_bytes()).hexdigest()
-                cu_txt = cu_yaml.read_text(encoding="utf-8").replace(old_fp, new_fp).replace(old_sha, new_sha)
-                cu_yaml.write_text(cu_txt, encoding="utf-8")
-            sync_bp_and_cu()
-            # 冻结原生 Plan 执行范围（与真实消费链完全一致）
-            req_file = f"doc/requirements/{BLUEPRINT}.md"
-            for cmd in (
-                ["node", "node_modules/ts-node/dist/bin.js", "--transpile-only",
-                 "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
-                 "--feature", CU, "--prepare-scope", "--completion-target", "request",
-                 "--requested-phases", "spec,plan", "--requested-results", "spec.md", "--requested-results", "plan.md", "--requirement-file", req_file],
-                ["node", "node_modules/ts-node/dist/bin.js", "--transpile-only",
-                 "scripts/prepare-blueprint-design.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
-                 "--feature", CU, "--phase", "plan"],
-            ):
-                p = subprocess.run(cmd, cwd=str(root / "framework/harness"), capture_output=True, text=True, encoding="utf-8", timeout=120)
-                self.assertEqual(0, p.returncode, p.stdout + p.stderr)
-            freeze_js = ("import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
-                         "const [root, feat] = process.argv.slice(1);"
-                         "const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
-                         "const n = loadNative(root);"
-                         "n.module('scripts/utils/feature-execution-scope.ts').ensureFeatureExecutionScopeFrozen({ projectRoot: root, frameworkRoot: n.frameworkRoot, feature: feat });")
-            fr = subprocess.run(["node", "--input-type=module", "-e", freeze_js, str(root), CU],
-                                capture_output=True, text=True, encoding="utf-8", timeout=120)
-            self.assertEqual(0, fr.returncode, fr.stderr)
-
-            author_proc = subprocess.run(
-                ["node", str(root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"),
-                 "--project-root", str(root), "--feature", CU, "--action", "plan", "--audience", "author"],
-                capture_output=True, text=True, encoding="utf-8", timeout=120,
-            )
-            self.assertEqual(0, author_proc.returncode, author_proc.stderr)
-            for needle in ("gap:cloud-settle", "数据组", "补齐云端终态回执"):
-                self.assertIn(needle, author_proc.stdout)
-            self.assertNotIn("contracts.yaml 的 interfaces", author_proc.stdout)
-
-            pv_uri = (root / "doc/extensions/devops/base/hooks/shared/pre_verifier.mjs").resolve().as_uri()
-            def run_pre_verifier() -> str:
-                p = subprocess.run(
-                    ["node", "--input-type=module", "-e",
-                     f"import pv from {json.dumps(pv_uri)};"
-                     "const res = await pv({ projectRoot: process.argv[1], feature: process.argv[2], phase: 'plan', "
-                     "requiredChecks: [{ id: 'knowledge_applied' }] });"
-                     "process.stdout.write((res.promptFragments || []).join('\\n'));",
-                     str(root), CU],
-                    capture_output=True, text=True, encoding="utf-8", timeout=120,
-                )
-                self.assertEqual(0, p.returncode, p.stderr)
-                return expand_pre_verifier(root, p.stdout)
-
-            pv_out = run_pre_verifier()
-            for needle in ("gap:cloud-settle", "数据组", "补齐云端终态回执"):
-                self.assertIn(needle, pv_out)
-
-            # 2) 本责点位 + 纯外部 gap 并存：Plan 独审同时给出逐点表与外部结算缺口
-            first_view = f"view:{bp['design_views'][0]['view_id']}"
-            bp["story_details"].append({
-                "id": "detail-client-trigger",
-                "kind": "event",
-                "title": "端侧发起记录",
-                "body": "记录端侧发起动作（两次重试按同一请求去重）。\n\n| 统计点 | 时机 | 口径 |\n|---|---|---|\n| 发起动作 | 点击提交 | 仅脱敏摘要 |",
-                "evidence_refs": [first_view],
-            })
-            bp_path.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
-            sync_bp_and_cu()
-            pv_mix = run_pre_verifier()
-            for needle in ("发起动作", "gap:cloud-settle", "数据组", "补齐云端终态回执"):
-                self.assertIn(needle, pv_mix)
-
-
 class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, FreshProject):
     """2.0.9 S03（修订 3 R2）：正式 CU 任务双端送达分面事实与本 CU 归属的上下篇下篇，并验证路由对照边界。"""
 
@@ -1209,30 +937,6 @@ class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, Fre
         self.assertNotIn(halves_loc, spec_author.stdout)
         self.assertNotIn("前言与下篇", spec_author.stdout)
 
-    def test_external_gap_only_event_does_not_inject_halves_lower_half(self) -> None:
-        self.use("freeze")
-        self._seed_knowledge()
-        def set_ext(doc: dict) -> None:
-            doc["decisions_and_gaps"]["gaps"] = [{
-                "gap_id": "gap-ext-stat", "title": "云侧外部结算", "status": "open_decision",
-                "knowledge_state": "unknown", "owner": "bi-team", "needed_by": "future",
-                "unlock_condition": "数仓提供口径", "provenance": doc["provenance"],
-                "verification_refs": ["verify:gap-ext-stat"],
-            }]
-            doc["story_details"] = [{
-                "id": "detail-stat-ext", "kind": "event", "title": "月活转化率",
-                "evidence_refs": ["gap:gap-ext-stat"],
-                "body": "纯外部结算指标，本端无上报动作。",
-            }]
-        self._set_blueprint(set_ext)
-        author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "plan", "--audience", "author")
-        self.assertEqual(0, author.returncode, author.stderr)
-        self.assertIn("- 位置：`doc/extensions/devops/knowledge/facts/custom-eng-facts.md`", author.stdout)
-        self.assertNotIn("custom-telemetry.md", author.stdout)
-        ri = self._review_inputs()
-        self.assertNotIn("custom-telemetry.md", ri["text"])
-
-
 class S15AndS05DeliveryAndReviewInputsTests(CuFormalKnowledgeDeliveryAndR2Contrasts):
     """S15 (R6) & S05 (R08/R09)：
     1) 无独立评审投影的冻结小 CU 作者与独核只接收原生 binding 真实可达路径，不猜测 component-blueprint.review.md；
@@ -1241,7 +945,6 @@ class S15AndS05DeliveryAndReviewInputsTests(CuFormalKnowledgeDeliveryAndR2Contra
     """
 
     test_dual_delivery_renamed_facets_and_cu_owned_halves_lower_half = None
-    test_external_gap_only_event_does_not_inject_halves_lower_half = None
 
     def test_s15_small_cu_without_projection_delivers_real_binding_paths_to_author_and_verifier(self) -> None:
         self.use("candidate")

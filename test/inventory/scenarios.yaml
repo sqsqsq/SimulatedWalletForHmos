@@ -1,0 +1,497 @@
+schema: 1
+about: DevOps 全流程需要验证的场景（顶层设计）与服务它的现存节点。改它之后重跑 python test/scripts/test_inventory.py。判定口径：保留验证流程结果的用例；细节、过度防御、重复与变体不保留。
+scenarios:
+- id: S0-1
+  stage: S0
+  title: 首次安装与启用
+  trigger: 目标仓装入扩展：未启用不运行、启用后可运行、停用即停
+  consequence: 宿主入口可执行；停用后不再运行
+  layer: L1
+  nodes:
+  - test_s37_activation_auto_adapt.py::S37ActivationAutoAdaptTests::test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable
+- id: S0-2
+  stage: S0
+  title: 升级与旧机制退出
+  trigger: 从旧版本升级（1.9.8 清理、1.x 迁移）
+  consequence: 旧入口不迁移、退场字段不被接受；冲突现场保留且处置后可重入
+  layer: L2
+  nodes:
+  - test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_real_198_legacy_cleanup_native_install_adapt_deferred_scan_and_2x_upgrade
+  - test_s01_cli_and_adaptation.py::S01IsolatedInstallAnd1xMigrationTests::test_new_install_1x_migration_conflict_protection_and_reentry
+- id: S0-3
+  stage: S0
+  title: 所有权与内网交付
+  trigger: 两轮内网进口；知识条目适配
+  consequence: adapters 原字节保留、业务机用同一发行；适配游标只在有独立证据时写
+  layer: L2
+  nodes:
+  - test_adapt_ownership.py::TheAdaptedVersionIsWrittenByTheScript::test_knowledge_due_for_adaptation_needs_matching_independent_evidence
+  - test_in_place_adapt_and_distribution.py::S10DistributionAndFrameworkContractTests::test_two_round_intranet_import_preserves_adapters_and_business_install_uses_same_release
+- id: S0-4
+  stage: S0
+  title: 脏目标拒发布
+  trigger: 发布工作区有未提交改动
+  consequence: 真实入口拒绝且无副作用
+  layer: L1
+  nodes:
+  - test_publish_to_demo.py::APublishTargetInGitMustBeClean::test_uncommitted_work_stops_the_publish
+- id: S0-5
+  stage: S0
+  title: 装完入口真的能用
+  trigger: Framework 真实安装后移走 staging；已装 Story 桥
+  consequence: 桥仍可运行、交付字节一致；按正文原命令可执行
+  layer: L2
+  nodes:
+  - test_s02_s03_plugin_and_report_governance.py::S02ProviderAndPackagingTests::test_native_install_bridges_survive_removal_of_staged_source
+  - test_s37_activation_auto_adapt.py::S41R2LiveStoryBridgeTests::test_s41_r2_live_story_bridge_commands_and_all_routes
+- id: S0-6
+  stage: S0
+  title: CLI 入口只读与幂等
+  trigger: help / 只读 status / 首 next / 旧 2.x flow
+  consequence: 只读命令零写盘；首 next 初始化、重入幂等；旧 flow 明拒并保原件
+  layer: L1
+  nodes:
+  - test_s01_cli_and_adaptation.py::StoryCliStatusAndNextTests::test_next_initializes_idempotently_and_rejects_legacy_2x_flow
+- id: S1-1
+  stage: S1
+  title: 系统取材
+  trigger: 真实需求系统票据；评审附件
+  consequence: 一批落三种原件与票据；缺源不伪造；附件独立批、失败回执如实
+  layer: L2
+  nodes:
+  - test_requirement_system.py::TestFetch::test_pulls_three_documents_into_one_batch
+  - test_requirement_system.py::TestFetch::test_review_attachments_are_inputs_in_their_own_batch
+- id: S1-2
+  stage: S1
+  title: 版本采用
+  trigger: 采用版本下正文、附件、图与 BOM
+  consequence: 三消费端按原字节识别；错声明或删改失败
+  layer: L2
+  nodes:
+  - test_knowledge_task.py::AdoptedSourcesAreReadThroughOneReader::test_an_older_adopted_version_is_listed_not_the_newest
+- id: S1-3
+  stage: S1
+  title: 补料与图片链
+  trigger: 同包再交只换附录图；只抽图的补料
+  consequence: 阅读链读到这一次的附录与新图；只抽图不采用正文、落地并推版本
+  layer: L2
+  nodes:
+  - test_material_delivery.py::MarkdownKeepsItsPictures::test_a_new_picture_reaches_the_top_of_the_reading_chain
+  - test_material_delivery.py::SupplementForImagesOnlyLeavesTheTextAlone::test_the_text_is_not_adopted_the_figure_lands_and_version_moves
+- id: S1-4
+  stage: S1
+  title: 需求来源判定
+  trigger: 需求目录留着本地单登记；显式 AR 编号
+  consequence: 本地仍是本地需求；AR 编号照常走真实系统
+  layer: L1
+  nodes:
+  - test_requirement_source.py::BothSidesOfCoreJudgeTheSame::test_a_leftover_detail_file_does_not_make_a_local_requirement_remote
+- id: S1-5
+  stage: S1
+  title: 材料充分性与澄清
+  trigger: 材料未满足；本地/系统双线；补件停等；换版重问
+  consequence: 未满足拒绝、采用后才物化；补件停等与换版重问后走出 S2
+  layer: L2
+  nodes:
+  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_import_gate_decide_and_materialization_flow
+  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_r3_and_r4_material_gates_and_duplicate_meetings
+- id: S2-1
+  stage: S2
+  title: 蓝图准入与读者任务
+  trigger: 同名材料 + 换版人答；候选被手改；无收件/错候选/过期回件/blocker
+  consequence: task.md 拿到人答；手改被拦；成功发布含 review_origin
+  layer: L2
+  nodes:
+  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_r1_and_r7_same_candidate_admission_and_reader_task
+- id: S2-2
+  stage: S2
+  title: CU 划分与义务
+  trigger: 施工单位带待定责任
+  consequence: 有待定责任的 CU 不得开工
+  layer: L1
+  nodes:
+  - test_blueprint_case_closure.py::TheCandidatesClaimTheRequiredObligations::test_an_open_decision_the_unit_carries_refuses_construction
+- id: S2-3
+  stage: S2
+  title: 冻结范围与阶段输入
+  trigger: 在位入口取 request；未冻结先读预览；冻结后改本地契约；需求来源变更
+  consequence: reviewer 与 observer 同一当版身份；冻结前不代冻；契约归原生 owner；来源变更判 stale
+  layer: L2
+  nodes:
+  - test_blueprint_case_closure.py::APlanClosesThroughTheNativeRequest::test_the_formal_run_issues_a_request_and_required_set
+  - test_knowledge_task.py::BeforeTheScopeIsFrozen::test_the_first_phase_is_prepared_natively_before_the_task_is_used
+  - test_knowledge_task.py::PhaseInputsFromMaterializedContracts::test_a_local_contract_changed_after_freezing_follows_the_native_owner
+  - test_knowledge_task.py::SpecRequirementSourceChanged::test_a_requirement_source_changed_after_freezing_is_stale
+- id: S2-4
+  stage: S2
+  title: 质询增量与结论不丢
+  trigger: 首轮全范围后两次局部修订
+  consequence: 按受影响范围增量复派；未改结论一项不丢（当前红：产品缺陷 R4）
+  layer: L2
+  nodes:
+  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_rc8_r1_blueprint_review_single_dispatch_incremental_scopes_and_four_states
+- id: S2-5
+  stage: S2
+  title: 知识按阶段收窄
+  trigger: discovery / questioning / design 三种任务
+  consequence: discovery 与 questioning 拿完整目录，design 只得当版相关
+  layer: L2
+  nodes:
+  - test_knowledge_task.py::S06AndS08ScopedKnowledgeAndContinuation::test_design_narrows_to_needed_and_changed_while_questioning_keeps_full
+- id: S2-6
+  stage: S2
+  title: 闭合与止点
+  trigger: 空链双正文；Story→Plan 止点
+  consequence: 逐份核作者产物签名、续改失鲜；Story 与 Plan 各能单独阻断
+  layer: L2
+  nodes:
+  - test_blueprint_case_closure.py::EmptyChainStandaloneDualBodyClosureTests::test_empty_chain_closes_standalone_spec_and_plan_and_detects_post_closure_drift
+  - test_blueprint_case_closure.py::TheStoryToPlanTargetAggregatesPlanAndStory::test_story_to_plan_positive_and_story_or_plan_negatives
+- id: S3-1
+  stage: S3
+  title: 交付裁定
+  trigger: 宿主 reply CLI 授权单稿/双稿/typed-only
+  consequence: 授权只落到指明的那一问；重入不重发、不覆盖
+  layer: L2
+  nodes:
+  - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s22_command_reply_delivery_decision_cli_reentry_and_closure_views
+- id: S3-2
+  stage: S3
+  title: 污染隔离
+  trigger: 只续更污染
+  consequence: 不改变已经干净的首次 checkpoint
+  layer: L2
+  nodes:
+  - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s16_update_only_contamination_preserves_clean_initial_checkpoint
+- id: S4-1
+  stage: S4
+  title: Spec 作者输入
+  trigger: 小 CU 无评审投影
+  consequence: 用实际 binding paths 派出作者与 verifier
+  layer: L2
+  nodes:
+  - test_knowledge_task.py::S15AndS05DeliveryAndReviewInputsTests::test_s15_small_cu_without_projection_delivers_real_binding_paths_to_author_and_verifier
+- id: S4-2
+  stage: S4
+  title: 派生验收
+  trigger: 无物理 acceptance.yaml
+  consequence: 原生派生验收到 spec 与 plan 作者任务
+  layer: L2
+  nodes:
+  - test_knowledge_task.py::S15AndS05DeliveryAndReviewInputsTests::test_s18_derived_acceptance_criteria_and_boundaries_reach_spec_and_plan_authors
+- id: S5-1
+  stage: S5
+  title: Plan 主链
+  trigger: 部分链从正常授权进入已注册 Story
+  consequence: 漏/早 Plan 拒绝；同一冻结指纹完成 Spec 与 Plan 签名
+  layer: L2
+  nodes:
+  - test_cu_knowledge_chain.py::S21PartialChainRegisteredStoryDualBodyTests::test_partial_chain_from_registered_story_through_spec_and_plan_closure
+- id: S5-2
+  stage: S5
+  title: 角色与义务
+  trigger: 只缺本 CU 的 role；原生推导到实际角色使用
+  consequence: 定位其缺失、不借兄弟的 role；规约、义务与 role 串联
+  layer: L2
+  nodes:
+  - test_cu_knowledge_chain.py::AMissingOwnRoleIsNamed::test_only_the_units_own_role_is_asked_for
+  - test_cu_knowledge_chain.py::TheDerivedUnitWithItsRole::test_obligations_and_roles_survive_derivation_and_are_used
+- id: S5-3
+  stage: S5
+  title: 授权缺失停住
+  trigger: 无权的 use-cases 来源；既有 contracts
+  consequence: 不派生成、不改既有 contracts；仍需真实用例来源
+  layer: L2
+  nodes:
+  - test_cu_knowledge_chain.py::S19PlanDirectEntryPreparesUseCasesAndKeepsAuthorization::test_existing_contracts_still_prompts_use_cases_preparation_and_post_freeze_keeps_s08_boundary
+  - test_cu_knowledge_chain.py::S22PlanAuthorityMissingStopsAndRoutesToDesignOwner::test_invalid_use_cases_authority_does_not_prompt_prepare_and_keeps_contracts_untouched
+- id: S5-4
+  stage: S5
+  title: 作者输入与归属
+  trigger: 联合复评
+  consequence: 从真实入口读回消费者实际拿到的东西
+  layer: L2
+  nodes:
+  - test_s05_cu_short_request_and_phases.py::S05R1Q2Q3AuthorAndAttributionTests::test_r1_bare_b7_versioned_binding_r07_attribution_q2_ac_and_q3_author_guidance
+- id: S5-5
+  stage: S5
+  title: 返修后的组合链
+  trigger: 返修后 Story→CU
+  consequence: 准入→复核登记→CU 短请求与原生图探测走通
+  layer: L2
+  nodes:
+  - test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_repaired_story_to_cu_combined_chain_ux_probe_typed_and_partial
+- id: S5-6
+  stage: S5
+  title: 闭合与蓝图升版
+  trigger: standalone spec+plan 经真实 harness 闭合
+  consequence: check-receipt 通过后蓝图升版
+  layer: L2
+  nodes:
+  - test_s05_cu_short_request_and_phases.py::S05StandaloneBlueprintRevisionTests::test_closed_standalone_blueprint_revision_preserves_old_short_req_and_revises_scope
+- id: S5-7
+  stage: S5
+  title: 知识半部送达
+  trigger: 作者与审者读同一 CU 的知识
+  consequence: 各拿本 CU 持有的半部并保持 facet 变体
+  layer: L2
+  nodes:
+  - test_knowledge_task.py::CuFormalKnowledgeDeliveryAndR2Contrasts::test_dual_delivery_renamed_facets_and_cu_owned_halves_lower_half
+- id: S5-8
+  stage: S5
+  title: 用量分责
+  trigger: 正式作者任务开始
+  consequence: 只计一次；预览与审者不计
+  layer: L1
+  nodes:
+  - test_knowledge_task.py::OnAFrozenScope::test_the_formal_author_task_begins_once_and_the_rest_do_not
+- id: S7-1
+  stage: S7
+  title: 成文与视图
+  trigger: 无映射卡直出十章
+  consequence: project、check、view 切换与 Mermaid-only SHA 一致
+  layer: L2
+  nodes:
+  - test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_direct_10_chapter_project_check_and_svg_view_parity
+- id: S7-2
+  stage: S7
+  title: 图的损坏、失鲜与阅读态
+  trigger: 坏图块；双图改其一的外引依赖；SVG 阅读态下 prepare-scope
+  consequence: 定向修并给恢复入口；先指回被改图复核；阅读态阻断 prepare-scope、恢复 Mermaid 后输入身份相同
+  layer: L2
+  nodes:
+  - test_blueprint_case_closure.py::SvgViewGatingAndCanonicalBytesTests::test_svg_view_stalls_prepare_scope_and_mermaid_restore_matches_native_basis
+  - test_figure_view.py::TheSourceOwnsTheMeaning::test_broken_blocks_name_themselves_and_give_the_rebuild_entry
+  - test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure
+- id: S7-3
+  stage: S7
+  title: 人读稿送达
+  trigger: DOCX 内嵌图与 SVG 嵌套依赖
+  consequence: 经真实入口送达消费者；坏输入点名拒绝且不派单
+  layer: L2
+  nodes:
+  - test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_docx_svg_check_svg_nested_deps_and_exit_codes
+- id: S8-1
+  stage: S8
+  title: 质询移交与投影
+  trigger: 原生投影 CLI 交付人读件业务图；失鲜与损坏 CU
+  consequence: 人读件有当前图与对应文段；旧图不靠改摘要通过
+  layer: L2
+  nodes:
+  - test_blueprint_case_closure.py::S42NativeProjectionAndQuestioningHandoverTests::test_s42_projection_cli_matches_read_blueprint_across_draft_stale_and_broken_cu
+- id: S8-2
+  stage: S8
+  title: 归档全链
+  trigger: 冲突决策→归档→局部续传→半途失败重试→远端改后恢复
+  consequence: 只补缺项；恢复冲突确认
+  layer: L2
+  nodes:
+  - test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_s04_system_publish_conflict_partial_retry_restore_and_end_targets
+- id: S9-1
+  stage: S9
+  title: 结案门
+  trigger: host conclude 单案停止、checkpoint 证据归档
+  consequence: 未闭环拒 conclude；有据提前结束才放行；逐案强停只停目标案
+  layer: L2
+  nodes:
+  - test_multi_case_cli.py::S10ControlSurfacePromptSegmentStopAndSourceGuard::test_conclude_gate_single_case_stop_and_checkpoint_review_bundle
+- id: S9-2
+  stage: S9
+  title: 停轮与原样送达
+  trigger: 阅读停等下的 neutral 与有界停轮；非空停轮话术
+  consequence: 同一前态连续三窗才交宿主；话术原样送观察者、无关键词滤除
+  layer: L2
+  nodes:
+  - test_s07_observer_and_harness_chain.py::S07ProbeDedupAndStallTests::test_f5_observer_neutral_shares_bounded_stall_limit_and_progress_reset
+  - test_s07_observer_and_harness_chain.py::S07ProbeDedupAndStallTests::test_r3_non_empty_stop_turn_prompts_reach_observer_without_keyword_filter
+- id: S10-1
+  stage: S10
+  title: update 轮
+  trigger: 材料版本变化；真实 fetch 产出 review_out；同票无变化复用与上游变化更新
+  consequence: 相关多 CU 反馈失鲜、其余保持；回执与 H/B 判定由产品作出；两种轮次都走得通
+  layer: L2
+  nodes:
+  - test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_material_replacement_superseded_hint_and_multi_cu_stale_feedback
+  - test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_r4_real_fetch_review_out_dir_h_self_as_b_rejection_unproven_b_and_not_carried
+  - test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_same_ticket_update_materials_documents_and_no_change_reuse
+- id: S11-1
+  stage: S11
+  title: 归档写入与读回
+  trigger: 缺交付清单、本地稿改动、附件缺盘、纯本地单；普通发布
+  consequence: 各自点名拒绝且早于远端写；原样时照常写入并按同一交付包读回
+  layer: L2
+  nodes:
+  - test_requirement_system.py::TestArchive::test_local_change_missing_delivery_set_and_local_ticket_stop_without_writing
+  - test_requirement_system.py::TestArchive::test_the_delivery_is_written_and_read_back
+- id: S11-2
+  stage: S11
+  title: 恢复与冲突
+  trigger: 缺恢复准备、外部并发改动、目标已在；真还原
+  consequence: 拒写或保持字节并给正常回执；还原读回旧正文、保留本地稿与远端附件
+  layer: L2
+  nodes:
+  - test_requirement_system.py::TestRestore::test_restore_guards_missing_prep_remote_change_and_already_at_target
+  - test_requirement_system.py::TestRestore::test_restore_returns_the_previous_body_and_leaves_the_attachments
+- id: S11-3
+  stage: S11
+  title: 发布身份保护
+  trigger: 同一张外部票走初拉、部分写、重观察、有效发布、恢复
+  consequence: 发布副本与台账不一致时不得读成新采用
+  layer: L2
+  nodes:
+  - test_requirement_system.py::TestPublishIdentityAndReceiptRecovery::test_seven_states_identity_protection_and_recovery
+- id: S12-1
+  stage: S12
+  title: 用量记录
+  trigger: 真实命令与 harness 记 begin/finalize；update 一轮
+  consequence: 未闭拒、旧关闭拒、结算到闭环时刻；只结本轮；harness check 不算开始
+  layer: L2
+  nodes:
+  - test_usage.py::Completion::test_story_runs_from_its_begin_to_each_successful_registration
+  - test_usage.py::TheExtensionClosesTheStep::test_every_phase_can_be_the_last_one_through_the_cli
+  - test_usage_entries.py::StoryCommandsRecordUse::test_an_update_round_runs_from_inputs_begin_to_closing
+  - test_usage_entries.py::TheRealHarnessRecordsUse::test_a_harness_check_is_not_the_start_of_work
+- id: S12-2
+  stage: S12
+  title: 写保护与失败收敛
+  trigger: 并发两需求写同一工程；坏、冲突、旧 usage；真实写失败后重跑
+  consequence: 四条需求都在；坏记录不覆盖；重跑恰好结算一次
+  layer: L2
+  nodes:
+  - test_usage.py::TheExtensionClosesTheStep::test_failures_converge_by_retrying_the_finalize
+  - test_usage.py::WriteProtection::test_a_broken_conflicted_or_old_record_is_never_overwritten
+  - test_usage.py::WriteProtection::test_two_requirements_written_at_once_both_survive
+- id: S12-3
+  stage: S12
+  title: 统计归属
+  trigger: 真实 git 历史含侧枝与 merge
+  consequence: 提交按需求节点归属；混合提交整笔计入并标 mixed；merge 不重计
+  layer: L1
+  nodes:
+  - test_usage_stats.py::Attribution::test_commit_attribution_mixed_and_merge_rules
+- id: S13-1
+  stage: S13
+  title: 门结论与派发判定
+  trigger: 真实门回件；进度查询；报告没落盘的独审
+  consequence: 门结论进同一汇总；进度查询不算派发；未落报告不算完成
+  layer: L2
+  nodes:
+  - test_run_measurement.py::GateConclusionsAreCountedByKind::test_gate_conclusions_are_counted_by_kind_and_unknown_when_truncated
+  - test_run_measurement.py::S07DelegationAndObservationTests::test_s16_progress_query_with_paths_and_damaged_or_manifest_only_parent_unknown
+- id: S13-2
+  stage: S13
+  title: 隔离与越界归因
+  trigger: 初段与 update 各自用时；子会话读图；复合命令与 cwd
+  consequence: 不继承初段结论；字节相同的跨界副本仍是越界；按实际 cwd 归因
+  layer: L2
+  nodes:
+  - test_run_measurement.py::S11ReadImageAndSubagentIsolation::test_segment_attribution_and_legacy_sibling_listing_regression
+  - test_run_measurement.py::S11ReadImageAndSubagentIsolation::test_subagent_read_image_isolation_is_attributed_separately
+  - test_run_measurement.py::S13NativeBlockerAndWaitOverlapAttribution::test_native_blockers_compound_attribution_and_truncated_partial_evidence
+- id: S13-3
+  stage: S13
+  title: 预算报告与签认
+  trigger: 真实 git 历史与台账；等大小内容替换；docs-only
+  consequence: 包 R 分档、端点与累计序列同出一份报告；签认须具名且可核；等大小替换不可复用签名
+  layer: L1
+  nodes:
+  - test_budget_report.py::PackageConfirmationIdentity::test_same_size_business_change_cannot_reuse_signature
+  - test_budget_report.py::SyntheticHistory::test_package_r_band_x_origin_and_named_confirmation
+- id: S13-4
+  stage: S13
+  title: 材料版本指纹
+  trigger: 正文改写、新增界面图、docx 只多一张内嵌图
+  consequence: 材料版本指纹刷新
+  layer: L1
+  nodes:
+  - test_run_measurement.py::MaterialVersionSeesSupplements::test_text_image_and_docx_supplement_advance_material_version
+- id: X1-1
+  stage: X1
+  title: 宿主桥边界
+  trigger: 不支持的形态；同一宿主进程连做几条请求
+  consequence: 只有约定形态进宿主；模块级状态每条从零、argv/cwd/env 只归这一条
+  layer: L1
+  nodes:
+  - test_node_host.py::OnlyTheAgreedFormsGoToTheHost::test_other_forms_start_a_real_process
+  - test_node_host.py::TheHostRunsAScriptLikeTheCommandLine::test_module_state_starts_over_for_every_request
+- id: X1-2
+  stage: X1
+  title: 观察者输入边界
+  trigger: 公开 brief 收到越界或缺字段的两案
+  consequence: 只收本例支持的两案/初始边界，缺字段或越界拒绝不写
+  layer: L1
+  nodes:
+  - test_s07_observer_and_harness_chain.py::S07ObserverBriefTests::test_observer_brief_two_case_limit_readonly_and_initial_boundary
+- id: X2-1
+  stage: X2
+  title: 越界链接与首读门
+  trigger: junction 重定向；链路与部件越界
+  consequence: measure/promote/resume/清理沿所属根拒绝；首读前终止
+  layer: L2
+  nodes:
+  - test_multi_case_cli.py::S33ReworkFullChainTests::test_s33_r1_junction_redirect_rejected_across_measure_promote_and_resume_for_all_three_dirs
+  - test_multi_case_cli.py::S36PreReadOwnershipGateTests::test_s36_measure_and_bundle_abort_before_first_read_on_root_chain_and_component_junctions
+- id: X2-2
+  stage: X2
+  title: 隔离正例
+  trigger: 同一装配下的真实中性工作区
+  consequence: 有效同案路径由真实子进程执行并读到本案自己的 run 与工作区；独立复跑只动本案
+  layer: L2
+  nodes:
+  - test_multi_scenario_cases.py::S10NeutralWorkspaceAndHostRoutingTest::test_s20_ownership_isolation_resolution_and_independent_resume_closure
+- id: X2-3
+  stage: X2
+  title: 污染贯穿
+  trigger: 同一宿主确认污染
+  consequence: 贯穿刷新、量测、签名检查点、回流、重试与 finalize 再读取
+  layer: L2
+  nodes:
+  - test_multi_scenario_cases.py::S10NeutralWorkspaceAndHostRoutingTest::test_s38_host_isolation_flows_through_measure_checkpoint_promote_and_retry
+- id: X3-1
+  stage: X3
+  title: 知识按登记送达
+  trigger: 扩展搬到自定义目录
+  consequence: 作者任务与独审提示按登记读到同一批现存原件
+  layer: L2
+  nodes:
+  - test_neutral_knowledge.py::TheRuleTextFollowsTheExtensionDir::test_the_task_package_lists_every_active_rule_file
+- id: X3-2
+  stage: X3
+  title: 关联 Story 表达
+  trigger: CU 明确绑定已登记 AR/story.md；范围内小节；登记后 Story 或设计变更；spec 与 plan 门禁
+  consequence: 交原件路径与全文摘要；范围内小节逐字送达且身份稳定；变更后判旧表达；两道门禁经同一来源核
+  layer: L2
+  nodes: []
+- id: X4-1
+  stage: X4
+  title: 装配可重建
+  trigger: 从空根重建
+  consequence: 读回 Framework pin、候选安装字节、旧影子退场、输入回执与 demo 保护
+  layer: L0
+  nodes:
+  - test_verifier_chain_in_workspace.py::ASecondEmptyDirectoryRebuildsTheSameCombination::test_the_assembly_leaves_demo_untouched_and_records_its_inputs
+- id: X4-2
+  stage: X4
+  title: smoke 绑定与不代答
+  trigger: smoke runner 核报与 subject 绑定；宿主遇到未知确认
+  consequence: 错或缺阻断；不猜编号、不代答
+  layer: L0
+  nodes:
+  - test_verifier_smoke.py::SmokeChainVerification::test_a_bound_report_passes_the_binding_checks
+  - test_verifier_smoke.py::SmokeFixture::test_unknown_confirmation_is_not_answered
+- id: X4-3
+  stage: X4
+  title: 受影响选择
+  trigger: 真 Git 增删改名、删除无接替、规则指向缺失测试、未映射、纯文档
+  consequence: 由真实选择器判：窄选、升级、点名失效路径
+  layer: L0
+  nodes:
+  - test_verify_entry.py::AutoAffectedSelectionAndReport::test_s16_deleted_test_without_successor_escalates_and_real_git_add_delete_rename
+- id: X4-4
+  stage: X4
+  title: 交回编排
+  trigger: 父进程装一次模板与安装包
+  consequence: 路径经环境变量交给三条通道，跑完由父进程清掉并落 summary.json
+  layer: L0
+  nodes:
+  - test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them

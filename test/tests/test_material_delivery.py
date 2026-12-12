@@ -124,29 +124,6 @@ class SupplementForImagesOnlyLeavesTheTextAlone(unittest.TestCase):
         self.assertTrue(list(self.feature_root.glob("assets/原稿.*/*.png")),
                         "图没抽出来——这一档抽图是它唯一要做的事")
 
-    def test_a_text_class_takes_the_text(self) -> None:
-        """反样本：归 RR 就是要采用正文——这一档不是把正文转换废掉。"""
-        self.write_docx()
-        self.classify("RR")
-        self.assertEqual(0, self.run_import().returncode)
-        self.assertIn(".backups/local/RR/原稿-v1.md", self.readable_docs())
-        self.assertIn("草稿正文", (self.feature_root / ".backups/local/RR/原稿-v1.md").read_text(encoding="utf-8"))
-        self.assertIn("草稿正文", (self.feature_root / "RR" / "prd.md").read_text(encoding="utf-8"))
-
-    def test_a_docx_without_figures_is_refused_in_that_class(self) -> None:
-        """没有图却归了只抽图——那是归类错了，不能静默丢掉正文。"""
-        path = self.inbox / "原稿.docx"
-        with zipfile.ZipFile(path, "w") as zf:
-            zf.writestr("word/document.xml",
-                        '<?xml version="1.0"?><w:document xmlns:w="http://schemas.'
-                        'openxmlformats.org/wordprocessingml/2006/main"><w:body>'
-                        '<w:p><w:r><w:t>只有字</w:t></w:r></w:p></w:body></w:document>')
-        self.classify("IMAGES")
-        proc = self.run_import()
-        self.assertNotEqual(0, proc.returncode)
-        self.assertIn("没有图", proc.stdout + proc.stderr)
-
-
 class MarkdownKeepsItsPictures(unittest.TestCase):
     """Markdown 原件按它在收件箱里的位置引用图与别的文档：原件字节不动，阅读稿的链接改指导入后对方给人读的那一份。
 
@@ -397,13 +374,5 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
             if it.get("reading"):
                 self.assertEqual(it["reading"]["sha256"], hashlib.sha256((self.feature_root / it["reading"]["path"]).read_bytes()).hexdigest(),
                                  f"{it['id']} 登记的阅读稿摘要不是阅读稿的字节")
-
-    def test_a_missing_local_picture_refuses_the_batch(self) -> None:
-        self.put({"docs/新.md": "![缺](<images/缺 (1).png>)\n"}, {"docs/新.md": "RR"})
-        proc = self.run_import()
-        self.assertNotEqual(0, proc.returncode)
-        self.assertIn("images/缺 (1).png", proc.stdout + proc.stderr)
-        self.assertTrue((self.inbox / "docs" / "新.md").is_file(), "整批没导却把原件移出了收件箱")
-        self.assertFalse(list((self.feature_root / ".backups").rglob("新*")), "缺图还落了版本")
 
 

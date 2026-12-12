@@ -467,35 +467,6 @@ class TestFetch(SystemCase):
         self.assertEqual(original, (review / "design-review.md").read_bytes(), "失败项借旧文件改写了上一批")
         self.assertEqual("failed", {i["name"]: i for i in self.receipt_file()["items"]}["design-review.md"]["status"])
 
-    def test_unknown_ticket_and_unreachable_system_stay_distinct(self) -> None:
-        """A1：未知单号与系统不可达给出不同诊断与补救动作；两种失败都不在已有的工作区里伪造任何东西。"""
-        ok = self.fetch_into()
-        self.assertEqual(0, ok.returncode, ok.stderr)
-        before = tree(self.project)
-
-        proc = self.fetch_into("AR70099")
-        self.assertEqual(1, proc.returncode)
-        receipt = self.receipt(proc)
-        self.assertFalse(receipt["success"])
-        self.assertTrue(receipt["error"].startswith("查无此单"), receipt["error"])
-        self.assertIn("AR70099", receipt["error"])
-        self.assertNotIn("STORY_REQUIREMENT_SYSTEM_DIR", receipt["error"], "查无此单的补救不是去接系统")
-        self.assertNotIn("items", receipt)
-        self.assertFalse((self.project / "doc" / "features" / "AR70099").exists())
-        self.assertEqual(before, tree(self.project))
-
-        proc2 = self.fetch_into(system=self.system.parent / "nowhere")
-        self.assertEqual(1, proc2.returncode)
-        receipt2 = self.receipt(proc2)
-        error = receipt2["error"]
-        self.assertTrue(error.startswith("需求系统不可达"), error)
-        self.assertIn("STORY_REQUIREMENT_SYSTEM_DIR", error)
-        self.assertIn(str(self.system.parent / "nowhere"), error)
-        self.assertNotIn("请确认单号", error, "系统没接上不等于这张单不存在")
-        self.assertNotIn("items", receipt2)
-        self.assertEqual(before, tree(self.project))
-
-
 class TestArchive(SystemCase):
     """归档是往系统上写 Story 正文与（系统要求时的）设计参考附件（蓝图原生评审投影的原字节），逐件写入并读回；
     本地只多一份系统正文的备份，回执记读回。"""

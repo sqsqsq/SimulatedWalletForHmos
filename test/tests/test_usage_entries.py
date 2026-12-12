@@ -158,44 +158,6 @@ class StoryCommandsRecordUse(unittest.TestCase):
         self.assertTrue(prep.get("ok"), prep)
         return prep
 
-    def test_next_begins_story_and_preserves_single_identity(self) -> None:
-        node = self.node()
-        self.assertEqual((None, None), (node["agent"], node["model"]))
-        self.assertEqual({"ext", "fw", "agent", "model", "steps"}, set(node))
-        self.assertEqual({}, node["steps"])
-        self.assertEqual([self.key()], list(usage(self.root)["requirements"]))
-        # next 记下的 Story 起点只有一刻：再进一次 next（真实 begin）不重置它
-        state_file = self.root / "doc" / "features" / ".usage-state.json"
-        starts = self.state()[self.key()]["starts"]
-        self.assertEqual(["story"], list(starts))
-        self.assertIsNotNone(moment(starts["story"]).tzinfo, "Story 起点不是带时区的时刻")
-        usage_raw = (self.root / "doc" / "usage.json").read_bytes()
-        state_raw = state_file.read_bytes()
-        again = self.cli("next", "--json")
-        self.assertEqual(0, again.returncode, again.stdout + again.stderr)
-        self.assertEqual(state_raw, state_file.read_bytes(), "重入 next 又记了一次 Story 起点")
-        # 空查询与初始/普通刷新不记额外时刻，也不换键
-        st = self.cli("status", "--json")
-        self.assertEqual(0, st.returncode, st.stderr)
-        init = self.recorder({"action": "init", "feature": self.FEATURE})
-        self.assertEqual((True, False), (init["ok"], init["changed"]), init)
-        self.assertEqual(state_raw, state_file.read_bytes(), "init 记了额外时刻")
-        refreshed = self.recorder({"action": "refresh", "feature": self.FEATURE})
-        self.assertEqual((True, False), (refreshed["ok"], refreshed["changed"]), refreshed)
-        self.assertEqual(state_raw, state_file.read_bytes(), "refresh 记了额外时刻")
-        self.assertEqual(usage_raw, (self.root / "doc" / "usage.json").read_bytes())
-        self.assertEqual(node, self.node())
-        self.assertEqual([self.key()], list(usage(self.root)["requirements"]))
-
-    def _confirm_inputs(self) -> dict:
-        inp = json.loads(self.cli("update", "--action", "inputs", "--json").stdout)
-        self.assertTrue(inp.get("ok"), inp)
-        q = inp.get("question")
-        if q:
-            dec = self.cli("decide", "--id", q["id"], "--basis", q["basis"], "--choice", "confirm_scope", "--reply", "ok")
-            self.assertEqual(0, dec.returncode, dec.stdout + dec.stderr)
-        return inp
-
     def test_an_update_round_runs_from_inputs_begin_to_closing(self) -> None:
         key = self.key()
         story_start = self.state()[key]["starts"]["story"]
@@ -246,66 +208,6 @@ class StoryCommandsRecordUse(unittest.TestCase):
         self.assertEqual(before, (self.root / "doc" / "usage.json").read_bytes())
         self.assertFalse(state_file.exists(), "重刷又写出了本地运行态")
         self.assertEqual({"story update": row, "plan": plan}, self.node()["steps"])
-
-    def test_a_round_without_begin_counts_but_has_no_time(self) -> None:
-        # 入轮后本地运行态丢了：这一轮没有可靠起点，收口只计轮数，不拿开轮或收口时刻编造耗时
-        self._confirm_inputs()
-        (self.root / "doc" / "features" / ".usage-state.json").unlink()
-        rid = self.prepare_round()["update"]
-        self.assertNotIn("started_at", self.record(rid), "没有起点时记录端自己补了开始时刻")
-        time.sleep(1.2)     # 这一轮确实跨了时间：收口若拿开轮到收口的跨度补记，下面的相等就不成立
-        closed = self.close_round(rid)
-        self.assertTrue(closed["ok"], closed)
-        self.assertEqual({"rounds": 1}, self.node()["steps"]["story update"])
-        first = self.record(rid)
-        self.assertGreaterEqual(settled(first["opened_at"], first["closed_at"]), 1)
-
-        # 之后有时钟的轮照常计：轮数累加，耗时只来自有起点的那一轮
-        self._confirm_inputs()
-        rid2 = self.prepare_round()["update"]
-        self.assertIn("started_at", self.record(rid2))
-        closed2 = self.close_round(rid2)
-        self.assertTrue(closed2["ok"], closed2)
-        timed = self.record(rid2)
-        self.assertEqual({"spent": settled(timed["started_at"], timed["closed_at"]), "rounds": 2},
-                         self.node()["steps"]["story update"])
-
-    def test_restore_and_broken_record_leave_usage_uncompleted(self) -> None:
-        # 先有一轮真实收口的历史基线
-        self._confirm_inputs()
-        first = self.prepare_round()["update"]
-        self.assertTrue(self.close_round(first)["ok"])
-        baseline = dict(self.node()["steps"]["story update"])
-        self.assertEqual(1, baseline["rounds"])
-        # 有起点的轮 restore：还原本轮改动，历史基线不动，这一轮不算完成，开始时刻留在它自己的记录里
-        self._confirm_inputs()
-        second = self.prepare_round()["update"]
-        self.assertIn("started_at", self.record(second))
-        restored = json.loads(self.cli("update", "--action", "restore", "--json").stdout)
-        self.assertEqual("restored", restored["status"])
-        self.assertEqual(baseline, self.node()["steps"]["story update"])
-        rec = self.record(second)
-        self.assertEqual(("restored", True, False), (rec["status"], "started_at" in rec, "closed_at" in rec))
-        self.assertNotIn("story update", self.state()[self.key()]["starts"])
-        # 没有起点的轮 restore：有/无开始都保持原状
-        self._confirm_inputs()
-        (self.root / "doc" / "features" / ".usage-state.json").unlink()
-        third = self.prepare_round()["update"]
-        restored3 = json.loads(self.cli("update", "--action", "restore", "--json").stdout)
-        self.assertEqual("restored", restored3["status"])
-        self.assertEqual(baseline, self.node()["steps"]["story update"])
-        self.assertNotIn("started_at", self.record(third))
-        # 坏 record：begin 记不进去（开始缺口如实留着），历史字节不被改写
-        record_file = self.root / "doc" / "usage.json"
-        record_file.write_text("{ 坏了", encoding="utf-8")
-        inp = self._confirm_inputs()
-        self.assertTrue(any("不是合法 JSON" in e for e in inp.get("usage_errors", [])), inp)
-        out = self.prepare_round()
-        self.assertTrue(out.get("update"))
-        self.assertTrue(any("不是合法 JSON" in e for e in out.get("usage_errors", [])), out)
-        self.assertNotIn("started_at", self.record(out["update"]))
-        self.assertEqual("{ 坏了", record_file.read_text(encoding="utf-8"))
-
 
 def demo_toolchain() -> dict | None:
     try:

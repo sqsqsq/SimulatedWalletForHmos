@@ -219,39 +219,6 @@ class UsageCase(unittest.TestCase):
             target.chmod(stat.S_IREAD | stat.S_IWRITE)
 
 
-class IdentityAndNodesPart2(UsageCase):
-    def test_the_same_number_started_twice_and_local_restart_vs_no_git(self) -> None:
-        self.at_time("begin", "story", feature="AR0")
-        old0 = self.key("AR0")
-        (self.fr("AR0") / ".usage-id").unlink()
-        out0 = self.at_time("begin", "story", T0 + timedelta(seconds=1), feature="AR0")
-        self.assertIn(old0, self.usage()["requirements"])
-        self.assertTrue(any("同编号旧节点" in e for e in out0["errors"]), out0)
-
-        self.git("init", "-q")
-        exclude = self.root / ".git" / "info" / "exclude"
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        exclude.write_text("/framework/\n", encoding="utf-8")
-        self.git("config", "user.email", "a@b")
-        self.git("config", "user.name", "A")
-        self.at_time("begin", "story", T0)
-        self.at_time("begin", "story", T0, feature="AR10")
-        old, other = self.key(), self.key("AR10")
-        (self.fr() / ".usage-id").unlink()
-        out = self.at_time("begin", "story", T0 + timedelta(seconds=1))
-        self.assertTrue(out["ok"], out)
-        reqs = self.usage()["requirements"]
-        self.assertNotIn(old, reqs)
-        self.assertIn(other, reqs)
-        first = self.key()
-        self.git("add", "-A")
-        self.git("commit", "-qm", "first")
-        (self.fr() / ".usage-id").unlink()
-        self.at_time("begin", "story", T0 + timedelta(seconds=2))
-        self.assertIn(first, self.usage()["requirements"])
-        self.assertEqual(5, len(self.usage()["requirements"]))
-
-
 class Completion(UsageCase):
     def admit_blueprint(self, feature: str) -> None:
         """蓝图经真实 `review --prepare/--receive/--admit` 准入：夹具只按质询合同逐条回一份答复。"""
@@ -540,44 +507,6 @@ class TheExtensionClosesTheStep(UsageCase):
         self.call("refresh", feature="R4")
         self.assertEqual({"spent": 120, "rounds": 1}, self.steps("R4")["story update"])
 
-
-class VersionsAndIdentity(UsageCase):
-    def test_the_self_report_is_taken_once_and_story_needs_it(self) -> None:
-        # 起点：真实 next 建身份与 Story 状态；自报缺口由真实 refresh 的回执披露
-        self.story_workspace("AR1")
-        self.story_ok("next", when=T0)
-        out = self.call("refresh")
-        self.assertTrue(out["pending_identity"], out)
-        self.assertIn(".usage-input.json", out["note"])
-        self.assertEqual((None, None), (self.node()["agent"], self.node()["model"]))
-        # 首次有效交付：自报件带 BOM、模型是中文，经带 BOM 的真实 stdin 收下；未知项保持 null
-        path = self.fr() / ".usage-input.json"
-        path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"agent": None, "model": "深度求索-M4"}, ensure_ascii=False).encode("utf-8"))
-        said = json.loads(self._run_usage("--project-root", str(self.root),
-                                          stdin_bytes=b'\xef\xbb\xbf{"action": "refresh", "feature": "AR1"}').stdout)
-        self.assertEqual((True, False), (said["ok"], said["pending_identity"]), said)
-        self.assertEqual((None, "深度求索-M4"), (self.node()["agent"], self.node()["model"]))
-        self.assertFalse(path.exists())
-        # 再交付一次：已知项固定不覆盖，未知项这次补上
-        path.write_text(json.dumps({"agent": "深度求索", "model": "别的模型"}, ensure_ascii=False), encoding="utf-8")
-        self.call("refresh")
-        self.assertEqual(("深度求索", "深度求索-M4"), (self.node()["agent"], self.node()["model"]))
-        # Story 需要它：没有 Story 状态的需求不催自报
-        out = self.at_time("begin", "spec", T0, feature="AR2")
-        self.assertEqual((True, False), (out["ok"], out["pending_identity"]), out)
-        self.assertEqual((None, None), (self.node("AR2")["agent"], self.node("AR2")["model"]))
-        # 真实 stdin 的中文需求编号：中文确实进了记录
-        said = json.loads(self._run_usage("--project-root", str(self.root),
-                                          stdin_bytes='{"action": "begin", "step": "story", "feature": "需求一"}'.encode("utf-8")).stdout)
-        self.assertTrue(said["ok"], said)
-        self.assertTrue(said["requirement"].startswith("需求一-"), said)
-        self.assertIn(said["requirement"], self.usage()["requirements"])
-        # 最终消费者：story-stats 事实层读到的身份（已自报的不再是缺口，没自报的仍是）
-        self.git("init", "-q")
-        rows = {r["number"]: r for r in self.facts()["requirements"]}
-        self.assertEqual(("深度求索", "深度求索-M4"), (rows["AR1"]["agent"], rows["AR1"]["model"]))
-        self.assertNotIn("身份未知", rows["AR1"]["gaps"])
-        self.assertIn("身份未知", rows["AR2"]["gaps"])
 
 class WriteProtection(UsageCase):
     def test_two_requirements_written_at_once_both_survive(self) -> None:

@@ -1,0 +1,185 @@
+schema: 2
+about: DevOps 全流程需要、但现在没有用例的场景（顶层设计缺口）。真源；补一条就删一条。改它之后重跑 python test/scripts/test_inventory.py。
+verdict_legend:
+  缺: 流程需要验证、当前没有任何用例覆盖
+items:
+- id: S3-3
+  node: S3-3
+  stage: S3
+  scenario: 内容保护：人工改动不被覆盖
+  entry: promote 时 demo 已被人工改动且与来源冲突
+  consequence: 三方冲突：人工修改保留，来源与目的地都不被覆盖
+  layer: L2
+  verdict: 缺
+  reason: 真实 finalize --promote 入口；原节点把污染检查 mock 成手写 dict
+  cost: 待估
+- id: S4-3
+  node: S4-3
+  stage: S4
+  scenario: spec 阶段门一次报全部问题
+  entry: 宿主回话写出有多个问题的 spec.md
+  consequence: summary.json blockers 一次点名全部问题与前置缺失；修齐后放行
+  layer: L2
+  verdict: 缺
+  reason: 原节点是手写 spec.md 直喂钩子；改成宿主回话写 → harness-runner --phase spec
+  cost: 待估
+- id: S5-9
+  node: S5-9
+  stage: S5
+  scenario: 统计点结构与落点
+  entry: plan.md 的统计点表缺列、错列序、说明表冒充点位表
+  consequence: plan 门禁点名缺口；有效表放行
+  layer: L2
+  verdict: 缺
+  reason: B5 可观测性现在零覆盖；原节点是手写 Plan 直喂解析函数
+  cost: 待估
+- id: S5-10
+  node: S5-10
+  stage: S5
+  scenario: 契约 must 与模式角色落点
+  entry: 规约命中但契约实体缺 must、模式缺角色、落点指向不存在对象
+  consequence: plan 门禁与作者任务点名缺的对象与条目
+  layer: L2
+  verdict: 缺
+  reason: D5 知识改变实体现在零覆盖；原节点在内存里变异蓝图后直调 blueprintKnowledge
+  cost: 待估
+- id: S8-3
+  node: S8-3
+  stage: S8
+  scenario: 篡改报告阻断
+  entry: 已登记的审查报告被改
+  consequence: review --check 阻断并点名
+  layer: L2
+  verdict: 缺
+  reason: 原节点改坏的是报告正文，承接者改坏的是 Story 正文
+  cost: 待估
+- id: S9-3
+  node: S9-3
+  stage: S9
+  scenario: 冻结包与采集失败
+  entry: 真实采集失败或只有副本没有 manifest
+  consequence: 冻结包禁正式评分并记缺项；不回退到 run_dir 里旧的 live
+  layer: L2
+  verdict: 缺
+  reason: 原节点是手写会话直调内部函数
+  cost: 待估
+- id: S9-4
+  node: S9-4
+  stage: S9
+  scenario: 终态归因
+  entry: 真实跑完的 run 落在六种终态原因
+  consequence: 各有退出码与记录；映射错会被人发现
+  layer: L2
+  verdict: 缺
+  reason: 终态与退出码的唯一生产者是 foreground；原节点是六行手写映射表
+  cost: 待估
+- id: S9-5
+  node: S9-5
+  stage: S9
+  scenario: 阅读停等上的宿主收工与恢复
+  entry: 阅读停等期间宿主收工；随后恢复
+  consequence: 收工被消费一次；恢复后继续
+  layer: L2
+  verdict: 缺
+  reason: 原节点两端都是手写替身
+  cost: 待估
+- id: S10-2
+  node: S10-2
+  stage: S10
+  scenario: 回流 promote 冲突与幂等
+  entry: 检查点与终态回流到维护仓；目的地已有不同内容
+  consequence: 冲突时两边都留；重复回流 already_promoted
+  layer: L2
+  verdict: 缺
+  reason: 原节点直调 promote_case_workspace
+  cost: 待估
+- id: S10-3
+  node: S10-3
+  stage: S10
+  scenario: update 交付记录
+  entry: 真实 cmd_resume_update 投放 + story-cli import + worker 终态
+  consequence: 区分收件与投放；歧义记未知
+  layer: L2
+  verdict: 缺
+  reason: 原 6 条共用同一改写配方，合成 1 条
+  cost: 待估
+- id: S10-4
+  node: S10-4
+  stage: S10
+  scenario: 两段计时跨午夜
+  entry: 同一真实事件流跨午夜分界
+  consequence: 初段与 update 段各自计时正确
+  layer: L2
+  verdict: 缺
+  reason: 原节点事件流全在同一上午
+  cost: 待估
+- id: S13-5
+  node: S13-5
+  stage: S13
+  scenario: 机制漂移与基线对比
+  entry: case 改了自身机制树
+  consequence: finalize 返回实际缺失、增加、修改清单；污染时禁正式评分
+  layer: L2
+  verdict: 缺
+  reason: 原节点把污染检查 mock 成手写 dict
+  cost: 待估
+- id: X1-3
+  node: X1-3
+  stage: X1
+  scenario: 回话落点与旧 turn 拒绝
+  entry: 真实 reply 入口收到旧 turn、别的 run、重复 step
+  consequence: 发送前被拒；不落回话文件
+  layer: L1
+  verdict: 缺
+  reason: 原节点核的是候选步键集合与软提示文案
+  cost: 待估
+- id: X3-3
+  node: X3-3
+  stage: X3
+  scenario: 规约命中与冲突处理
+  entry: 规约命中但与已有决定冲突；引用未承接条目
+  consequence: 门禁点名冲突与未承接；修齐放行
+  layer: L2
+  verdict: 缺
+  reason: D3 现在零覆盖
+  cost: 待估
+- id: S2-7
+  node: S2-7
+  stage: S2
+  scenario: 中断恢复
+  entry: run 中断后 successor 续跑
+  consequence: 重新绑定原 scope 完成待办，不达到整 Feature 完成
+  layer: L2
+  verdict: 缺
+  reason: 原节点靠轮询命中 scope_revised 与 run_end 之间的窗口，并行下偶发失败；需改成事件驱动
+  cost: 待估
+- id: X3-2
+  node: X3-2
+  stage: X3
+  scenario: 关联 Story 表达
+  entry: CU 明确绑定已登记 AR/story.md；范围内小节；登记后 Story 或设计变更；spec 与 plan 门禁
+  consequence: 交原件路径与全文摘要；范围内小节逐字送达且身份稳定；变更后判旧表达；两道门禁经同一来源核
+  layer: L2
+  verdict: 缺
+  reason: 别人新增的 4 条引用了不存在的 designed_fixture.DRAFT，无法运行；需按场景重写
+  cost: 待估
+- id: X3-4
+  node: X3-4
+  stage: X3
+  scenario: 模式候选与选择
+  entry: 决策树模式没有候选信号；选中模式缺角色
+  consequence: roles 为空、门禁不因缺角色拒绝；缺角色被点名
+  layer: L2
+  verdict: 缺
+  reason: D4 现在零覆盖
+  cost: 待估
+- id: X3-6
+  node: X3-6
+  stage: X3
+  scenario: 代码审查证据
+  entry: 规约条目表有坏行；复核表缺行
+  consequence: 加载失败并点名坏编号与文件；复核表缺行被点名；修正后放行
+  layer: L2
+  verdict: 缺
+  reason: D7 现在零覆盖；原节点直调解析函数
+  cost: 待估
