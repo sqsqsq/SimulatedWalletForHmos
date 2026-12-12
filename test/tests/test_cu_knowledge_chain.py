@@ -254,8 +254,17 @@ process.stdout.write(JSON.stringify({ must: i.methods?.[0]?.must ?? null, roles:
 """
 
 
-POINTS = ("| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
-          "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
+SPEC_PROBE = """
+import { pathToFileURL } from 'node:url';
+const [root, feature] = process.argv.slice(1);
+const base = pathToFileURL(root + '/doc/extensions/devops/base/hooks/').href;
+const spec = (await import(base + 'spec/post_check.mjs')).default;
+const gate = await spec({ phase: 'spec', feature, projectRoot: root });
+process.stdout.write(JSON.stringify({ spec_gate: gate.message ?? '' }));
+"""
+
+
+POINTS = ("| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"          "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
           "| 余额刷新 / 保存结果 | 拒绝 | HomeRepository.refreshBalance |\n")
 RULES = "| 编号 | 落实成什么 | 落点 |\n|---|---|---|\n| OBS-02 | 刷新失败记一条可定位的日志 | `HomeRepository.refreshBalance` |\n"
 
@@ -332,6 +341,13 @@ class ChainCase(unittest.TestCase):
         """施工单位的原生目录：阶段产物写在这里。"""
         return self.root / "doc" / "features" / BLUEPRINT / "balance-refresh"
 
+    def spec_gate(self) -> str:
+        """同一冻结单位上 Spec 门禁读到的结果（只跑 Spec 门禁）。"""
+        proc = subprocess.run(["node", "--input-type=module", "-e", SPEC_PROBE, str(self.root.as_posix()), CU],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        self.assertEqual(0, proc.returncode, proc.stderr[-800:])
+        return json.loads(proc.stdout)["spec_gate"]
+
     def variant(self, rel: str, text: str) -> Path:
         """本例的局部变体：在施工单位目录下写 `rel`，结束时恢复它原来的有无与字节，同组其它用例仍看原状态（变体读数用 `fresh`）。"""
         f = self.unit / rel
@@ -353,25 +369,58 @@ class ChainCase(unittest.TestCase):
 
 class TheDerivedUnitWithItsRole(ChainCase):
     """同一份前态：模块单位选中决策树并写了角色，原生阶段准备把蓝图契约写成本阶段的 contracts.yaml（与
-    prepare-blueprint-design 同一函数）后冻结；改工程的用例用 `variant`，结束即恢复。实体上的义务与角色原样到门禁与审查任务。"""
+    prepare-blueprint-design 同一函数）后冻结；改工程的用例用 `variant`，结束即恢复。实体上的义务与角色原样到门禁与审查任务。
+    冻结范围请求 plan.md，统计点的逐点表由门禁与独核材料真读。"""
     STEPS = ("materialize", "freeze")
+    REQUESTED_RESULTS = ("返回首页余额刷新", "plan.md")
+    #: 逐点表：表头含独立的「统计点」「责任方法」两列，同一统计点每种结果一行
+    PLAN_OK = ("## 宿主扩展（可选）\n\n### 埋点\n\n| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+               "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
+               "| 余额刷新 / 保存结果 | 拒绝 | HomeRepository.refreshBalance |\n")
 
     def test_obligations_and_roles_survive_derivation_and_are_used(self) -> None:
-        out = self.probe()
+        self.variant("plan/plan.md", self.PLAN_OK)
+        out = self.probe(fresh=True)
         self.assertEqual([], out["problems"], out["problems"])
         self.assertEqual(KNOWLEDGE_REF, out["must"][0]["source_ref"])
         self.assertEqual([{"pattern_ref": PATTERN_REF, "role": "节点表"}], out["roles"])
         self.assertNotIn("契约还没建", out["gate"])
         self.assertNotIn("没有实体扛着", out["gate"], out["gate"])
         self.assertNotIn("没有实体承担", out["gate"], out["gate"])
-        # 落在兄弟实体上的角色（「上下文」）不得误给当前 CU，且作者只拿与理解有关但未承担的判断
+        # 落在兄弟实体上的角色（「上下文」）不得误给当前 CU
         self.assertNotIn("上下文", out["gate"])
-        facts = out["author"].split("## 2. 有效事实与决定", 1)[1].split("## 3. 当前契约与义务", 1)[0]
-        self.assertIn("→ not_applicable", facts)
-        self.assertNotIn(f"`{KNOWLEDGE_REF}`", facts)
-        self.assertNotIn(f"`{PATTERN_REF}`", facts)
         self.assertIn(f"| {KNOWLEDGE_REF} |", out["review"], "审查任务没按条目列出实体上的义务")
-        self.assertIn("刷新失败时记一条带页面与原因的日志 · ut", out["review"])
+        # 统计点：蓝图明细原样进作者任务；逐点表的两行结果进独核材料的并列表；门禁不报统计点问题
+        self.assertIn("余额刷新埋点", out["author"])
+        self.assertIn("余额刷新 / 保存结果", out["author"])
+        self.assertNotIn("统计点", out["gate"], out["gate"])
+        self.assertIn("成功 ／ HomeRepository.refreshBalance", out["review"], out["review"][-1500:])
+        self.assertIn("拒绝 ／ HomeRepository.refreshBalance", out["review"])
+        # 合法列序：责任方法列在前仍按列名认，不按解析顺序猜
+        self.variant("plan/plan.md", "## 宿主扩展（可选）\n\n### 埋点\n\n| 责任方法 | 结果 | 统计点 |\n|---|---|---|\n"
+                     "| HomeRepository.refreshBalance | 成功 | 余额刷新 / 保存结果 |\n"
+                     "| HomeRepository.refreshBalance | 拒绝 | 余额刷新 / 保存结果 |\n")
+        self.assertNotIn("统计点", self.probe(fresh=True)["gate"])
+        # 坏件一：责任方法只回指知识声明、显式「结果」列留空 → 门禁点名
+        self.variant("plan/plan.md", "## 宿主扩展（可选）\n\n### 埋点\n\n| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+                     "| 余额刷新 / 保存结果 | 成功 | observability.md#OBS-02 |\n"
+                     "| 余额刷新 / 保存结果 |  | HomeRepository.refreshBalance |\n")
+        gate = self.probe(fresh=True)["gate"]
+        self.assertIn("在 contracts.yaml 的 interfaces[].methods[] 里找不到", gate, gate)
+        self.assertIn("显式「结果」列为空", gate, gate)
+        # 坏件二：设计里的统计点在逐点表里没有行 → 门禁点名
+        self.variant("plan/plan.md", "## 宿主扩展（可选）\n\n### 埋点\n\n| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+                     "| 别的统计点 | 成功 | HomeRepository.refreshBalance |\n")
+        self.assertIn("在逐点表里没有行：余额刷新 / 保存结果", self.probe(fresh=True)["gate"])
+        # Spec 缺结果原义而 Plan 收到：验收里去掉承接本规约的那一条，Spec 门禁先点名，Plan 的契约仍带着这条 must
+        acceptance = yaml.safe_load((self.unit / "acceptance.yaml").read_text(encoding="utf-8"))
+        kept = [c for c in acceptance["criteria"] if KNOWLEDGE_REF not in (c.get("knowledge_refs") or [])]
+        self.assertLess(len(kept), len(acceptance["criteria"]), "夹具验收里没有承接本规约的条目")
+        self.variant("acceptance.yaml", yaml.safe_dump({**acceptance, "criteria": kept}, allow_unicode=True, sort_keys=False))
+        self.assertIn("没有验收条目承接", self.spec_gate())
+        contracts = yaml.safe_load((self.unit / "contracts.yaml").read_text(encoding="utf-8"))
+        musts = [m for i in contracts["interfaces"] for method in i["methods"] for m in (method.get("must") or [])]
+        self.assertIn(KNOWLEDGE_REF, [m.get("source_ref") for m in musts], "Plan 的契约仍带着这条 must")
 
 
 class AMissingOwnRoleIsNamed(ChainCase):

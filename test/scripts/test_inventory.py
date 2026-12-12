@@ -54,12 +54,20 @@ COLUMNS = ["节点", "场景", "设计目标组", "条款", "流程阶段", "能
            "可观察后果", "合法变体", "状态", "耗时印象", "并行风险", "五件事缺项", "备注"]
 
 
+def short(nid: str) -> str:
+    """节点 ID 的统一写法：去掉 test/tests/ 前缀。收集结果与 node-map.yaml 在读取边界各转一次，之后不再混用。"""
+    return nid.replace("test/tests/", "")
+
+
 def collect() -> list[str]:
     proc = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "test/tests"],
                           cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace")
     nodes = [l.strip() for l in proc.stdout.splitlines() if l.strip().startswith("test/tests/")]
-    if not nodes:
-        raise SystemExit("收集失败，没有拿到任何节点：\n" + proc.stdout[-1500:] + proc.stderr[-1500:])
+    m = re.search(r"^(\d+) tests? collected\b", proc.stdout, re.M)
+    expected = int(m.group(1)) if m else None
+    if proc.returncode != 0 or expected is None or expected != len(nodes):
+        raise SystemExit(f"收集不完整（退出码 {proc.returncode}，汇总 {expected}，读到 {len(nodes)} 个节点），不更新视图：\n"
+                         + proc.stdout[-1500:] + proc.stderr[-1500:])
     return nodes
 
 
@@ -99,10 +107,9 @@ def missing_five(entry: dict) -> list[str]:
 
 
 def rows_for(nodes: list[str], mapping: dict[str, dict], stage_name: dict[str, str]) -> tuple[list[list[str]], list[str], list[str]]:
-    key = lambda nid: nid.replace("test/tests/", "")  # noqa: E731
     rows, unmapped, stale = [], [], []
     for nid in nodes:
-        e = mapping.get(key(nid))
+        e = mapping.get(nid)
         if e is None:
             unmapped.append(nid)
             rows.append([nid, "", "未映射", "", "未映射", "", "", "", "", "", "", "未映射", "", "", "、".join(FIVE), "node-map.yaml 里没有这个节点"])
@@ -113,20 +120,20 @@ def rows_for(nodes: list[str], mapping: dict[str, dict], stage_name: dict[str, s
             e.get("entry", ""), e.get("upstream", ""), e.get("consequence", ""), e.get("legal_variant", ""),
             e.get("status", ""), e.get("timing", ""), e.get("parallel_risk", ""), "、".join(missing_five(e)), e.get("note", ""),
         ])
+    known = set(nodes)
     for nid in mapping:
-        if not any(key(n) == nid for n in nodes):
+        if nid not in known:
             stale.append(nid)
     return rows, unmapped, stale
 
 
 def gaps(nodes: list[str], mapping: dict[str, dict], catalog: dict[str, tuple[str, str]],
          stage_legend: dict[str, dict]) -> list[list[str]]:
-    key = lambda nid: nid.replace("test/tests/", "")  # noqa: E731
     clause_count: Counter[str] = Counter()
     stage_count: Counter[str] = Counter()
     group_count: Counter[str] = Counter()
     for nid in nodes:
-        e = mapping.get(key(nid))
+        e = mapping.get(nid)
         if not e:
             continue
         for c in e.get("clauses") or []:
@@ -134,6 +141,9 @@ def gaps(nodes: list[str], mapping: dict[str, dict], catalog: dict[str, tuple[st
         stage_count[e.get("stage", "")] += 1
         group_count[e.get("group", "")] += 1
     out: list[list[str]] = []
+    for cid in sorted(clause_count):
+        if cid not in catalog:
+            out.append(["无效条款编号", cid, f"{clause_count[cid]} 个节点声明了评价标准里没有的条款；核对 node-map.yaml"])
     for cid, (title, _) in catalog.items():
         if clause_count[cid] == 0:
             out.append(["零覆盖条款", f"{cid} {title}", "没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测"])
@@ -236,12 +246,11 @@ def write_html(path: Path, nodes: list[str], mapping: dict[str, dict], catalog: 
                stage_legend: dict[str, dict], gap_rows: list[list[str]], unmapped: list[str], stale: list[str],
                backlog: dict | None, scenarios: dict | None) -> None:
     esc = html.escape
-    key = lambda nid: nid.replace("test/tests/", "")  # noqa: E731
     by_group: dict[str, list[str]] = defaultdict(list)
     for nid in nodes:
-        e = mapping.get(key(nid))
+        e = mapping.get(nid)
         by_group[e.get("group", "未映射") if e else "未映射"].append(nid)
-    stage_count = Counter(mapping[key(n)]["stage"] for n in nodes if key(n) in mapping)
+    stage_count = Counter(mapping[n]["stage"] for n in nodes if n in mapping)
     group_count = {g: len(v) for g, v in by_group.items()}
     h = ["<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><title>测试清单 · 按设计目标</title>",
          "<style>body{font-family:system-ui,'Microsoft YaHei',sans-serif;margin:24px;color:#1f2328;line-height:1.5}"
@@ -319,7 +328,7 @@ def write_html(path: Path, nodes: list[str], mapping: dict[str, dict], catalog: 
         h.append(f"<h3>{esc(g)} {esc(GROUP_NAME[g])}（{group_count[g]}）</h3>")
         by_clause: dict[str, list[str]] = defaultdict(list)
         for n in by_group[g]:
-            cs = mapping[key(n)].get("clauses") or ["（未声明条款）"]
+            cs = mapping[n].get("clauses") or ["（未声明条款）"]
             for c in cs:
                 by_clause[c].append(n)
         for cid in sorted(by_clause, key=lambda c: (c[0], int(c[1:]) if c[1:].isdigit() else 99, c)):
@@ -331,9 +340,9 @@ def write_html(path: Path, nodes: list[str], mapping: dict[str, dict], catalog: 
                      "<col class=\"w-cons\"><col class=\"w-status\"><col class=\"w-miss\"></colgroup>"
                      "<tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>")
             for n in by_clause[cid]:
-                e = mapping[key(n)]
+                e = mapping[n]
                 miss = missing_five(e)
-                h.append(f"<tr><td><code>{esc(n.replace('test/tests/', ''))}</code></td><td>{esc(e.get('scenario', ''))}</td>"
+                h.append(f"<tr><td><code>{esc(n)}</code></td><td>{esc(e.get('scenario', ''))}</td>"
                          f"<td>{esc(e.get('stage', ''))}</td><td>{esc(e.get('guard', ''))}</td><td>{esc(e.get('entry', ''))}</td>"
                          f"<td>{esc(e.get('consequence', ''))}</td><td>{esc(e.get('status', ''))}"
                          + (f"<div class=\"s\">{esc(e.get('note', ''))}</div>" if e.get("note") else "")
@@ -347,10 +356,10 @@ def main() -> int:
     if not MAP.is_file():
         raise SystemExit(f"缺少 {MAP}；先补映射再生成视图")
     doc = yaml.safe_load(MAP.read_text(encoding="utf-8")) or {}
-    mapping: dict[str, dict] = doc.get("nodes") or {}
+    mapping: dict[str, dict] = {short(k): v for k, v in (doc.get("nodes") or {}).items()}
     stage_legend: dict[str, dict] = doc.get("stage_legend") or {}
     catalog = clause_catalog()
-    nodes = collect()
+    nodes = [short(n) for n in collect()]
     rows, unmapped, stale = rows_for(nodes, mapping, {k: v.get("name", "") for k, v in stage_legend.items()})
     gap_rows = gaps(nodes, mapping, catalog, stage_legend)
     backlog = yaml.safe_load(BACKLOG.read_text(encoding="utf-8")) if BACKLOG.is_file() else None

@@ -50,13 +50,19 @@ REPO = HERE.parents[1]
 TESTS = REPO / "test" / "tests"
 AFFECTED_MAP = REPO / "test" / "config" / "affected-map.yaml"
 FRAMEWORK_PIN = REPO / "test" / "config" / "framework-under-test.json"
-#: pytest 的并行参数：loadscope 让同一个类的用例落在同一个 worker，类级夹具只建一次
-PARALLEL = ["-n", "auto", "--dist", "loadscope"]
+#: pytest 的并行参数：worksteal 让空闲的 worker 领走队列里的下一个用例；整类落一个 worker（loadscope）在
+#: 单节点类占满一个 worker 时会让其余 worker 空着。代价是类级夹具按 worker 各自重建，重的类级前态改走只读共享。
+PARALLEL = ["-n", "auto", "--dist", "worksteal"]
 #: 各通道的固定并发上限：全量 worker 数（full 与 handback 同一个）、失效形态进程数（handback 与 full 已错峰串行，可满核并发）、cli 离线测试 worker 数。
 #: 全量 8 个 worker：测试进程内的 node 宿主下 8 worker 比 4 worker 快一倍、内存仍宽裕（2.0.2 F 批实测，用户 2026-11-04 同意固定为 8）
 FULL_WORKERS, FAILURE_JOBS, CLI_WORKERS = 8, 8, 1
 #: 第二次从空目录重建：装配专项，只在被测 Framework 登记、本地补丁或模板装配代码变了时跑；full 不选它
 SECOND_REBUILD = "test/tests/test_verifier_chain_in_workspace.py::ASecondEmptyDirectoryRebuildsTheSameCombination"
+#: 两条重型链：各自真实跑完整阶段链。日常 full 不选它们；完整 handback 与升级到 full 的组合照常选。
+HEAVY_CHAINS = (
+    "test/tests/test_s05_cu_short_request_and_phases.py::S05StandaloneBlueprintRevisionTests",
+    "test/tests/test_cu_knowledge_chain.py::S21PartialChainRegisteredStoryDualBodyTests",
+)
 
 _SLOW_RE = re.compile(r"^([\d.]+)s\s+(setup|call|teardown)\s+(\S+)$")
 _ESCALATE_RANK = {None: 0, "full": 1, "handback": 2}
@@ -64,7 +70,7 @@ _ESCALATE_RANK = {None: 0, "full": 1, "handback": 2}
 
 def pytest_step(name: str, targets: list[str], extra: list[str] | None = None,
                 workers: int | None = None) -> tuple[str, list[str]]:
-    parallel = PARALLEL if workers is None else (["-n", str(workers), "--dist", "loadscope"] if workers > 1 else ["-p", "no:xdist"])
+    parallel = PARALLEL if workers is None else (["-n", str(workers), "--dist", "worksteal"] if workers > 1 else ["-p", "no:xdist"])
     return name, [sys.executable, "-m", "pytest", "-q", "-rs", *targets, *parallel, *(extra or [])]
 
 
@@ -84,8 +90,12 @@ def affected_steps(targets: list[str], keyword: str | None) -> list[tuple[str, l
     return [pytest_step("affected", resolved, extra)]
 
 
-def full_steps(workers: int | None = None) -> list[tuple[str, list[str]]]:
-    return [pytest_step("full", [str(TESTS)], ["--durations", "10", "--deselect", SECOND_REBUILD], workers)]
+def full_steps(workers: int | None = None, *, complete: bool = False) -> list[tuple[str, list[str]]]:
+    """完整组合（handback、升级到 full）取除独立装配外的全部主套件；日常 full 再排除两条重型链。"""
+    extra = ["--durations", "10"]
+    for node in (SECOND_REBUILD, *(() if complete else HEAVY_CHAINS)):
+        extra += ["--deselect", node]
+    return [pytest_step("full", [str(TESTS)], extra, workers)]
 
 
 def assembly_steps() -> list[tuple[str, list[str]]]:
@@ -349,6 +359,9 @@ def _latest_full_denominator(exclude_run: Path | None = None) -> tuple[int | Non
             continue
         for step in data.get("steps") or []:
             if step.get("name") == "full" and step.get("status") in ("passed", "failed"):
+                sig = _pytest_argv_signature(step.get("argv"))
+                if sig is None or sig["deselect"] != [_normalize_target_token(SECOND_REBUILD)]:
+                    continue  # 日常 full 少两条重型链，不能当完整分母
                 counts = step.get("counts") or {}
                 total = counts.get("collected")
                 if not isinstance(total, int) or total <= 0:
@@ -704,7 +717,7 @@ def _affected_lanes_from_plan(plan: dict, keyword: str | None, workers: int = FU
     if plan.get("docs_only") or plan.get("no_changes"):
         return []
     if plan.get("escalated_to") == "handback":
-        lanes = [[lambda _: full_steps(workers)], [handback_failure], [lambda _: other_offline_steps()]]
+        lanes = [[lambda _: full_steps(workers, complete=True)], [handback_failure], [lambda _: other_offline_steps()]]
         if "assembly" in plan.get("extra_lanes", []):
             lanes.append([lambda _: assembly_steps()])
         if "cases" in plan.get("extra_lanes", []):
@@ -713,7 +726,8 @@ def _affected_lanes_from_plan(plan: dict, keyword: str | None, workers: int = FU
 
     lanes: list[list] = []
     if plan.get("escalated_to") == "full":
-        lanes.append([lambda _: full_steps(workers)])
+        # 升级到 full 的都是公共契约或影响不明的改动：变更命中的慢链不能被 deselect 吞掉，用完整组合。
+        lanes.append([lambda _: full_steps(workers, complete=True)])
     elif plan.get("selected_files"):
         selected = list(plan["selected_files"])
         lanes.append([lambda _d, s=selected: affected_steps(s, keyword)])
@@ -750,7 +764,7 @@ def scenario(args: argparse.Namespace) -> list[list]:
         "failure-modes": [[template_steps]],
         "cases": [[lambda _: case_steps()]],
         "assembly": [[lambda _: assembly_steps()]],
-        "handback": [[lambda _: full_steps(workers)], [handback_failure], [lambda _: other_offline_steps()]],
+        "handback": [[lambda _: full_steps(workers, complete=True)], [handback_failure], [lambda _: other_offline_steps()]],
     }[args.scenario]
 
 
@@ -1227,7 +1241,7 @@ def format_report(diff: dict) -> str:
             desc = "；".join(f"{r['seconds']}s {r['test']}" for r in top) if top else "无"
             lines.append(f"  - {label.upper()}: {desc}")
     if diff["slowest_classes"]["a"] or diff["slowest_classes"]["b"]:
-        lines.append("最慢类（loadscope）：")
+        lines.append("最慢类：")
         for label in ("a", "b"):
             top = diff["slowest_classes"][label][:3]
             desc = "；".join(f"{r['seconds']}s ({r['tests']}条) {r['class']}" for r in top) if top else "无"
@@ -1245,8 +1259,18 @@ def _write_summary(log_dir: Path, payload: dict) -> Path:
     return out
 
 
+def _full_selection_facts(steps_records: list[dict]) -> tuple[list[str], bool | None]:
+    """本轮 full 实际排除了哪些节点、是不是完整组合（只排除独立装配）。"""
+    rec = next((r for r in steps_records if r["name"] == "full"), None)
+    sig = _pytest_argv_signature(rec["argv"]) if rec else None
+    if sig is None:
+        return [], None
+    return sig["deselect"], sig["deselect"] == [_normalize_target_token(SECOND_REBUILD)]
+
+
 def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_records: list[dict]) -> dict:
     denom, denom_src = _latest_full_denominator(exclude_run=log_dir)
+    excluded, complete = _full_selection_facts(steps_records)
     if args.scenario == "affected" and getattr(args, "changed", False):
         plan = getattr(args, "_affected_plan", None) or {}
         selected_count = None
@@ -1263,6 +1287,8 @@ def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_record
             "full_denominator": denom if denom is not None else "unknown",
             "full_denominator_source": denom_src,
             "selected_ratio": ratio if ratio is not None else "unknown",
+            "excluded_nodes": excluded,
+            "complete": complete,
         }
     if args.scenario == "affected":
         selected_count = None
@@ -1295,6 +1321,10 @@ def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_record
             selected_count = _executed_count(r)
             if selected_count is not None:
                 break
+    self_denom = (selected_count if args.scenario in ("full", "handback") and isinstance(selected_count, int)
+                  and complete is not False else None)
+    ratio = (1.0 if self_denom is not None else
+             (round(selected_count / denom, 4) if isinstance(selected_count, int) and isinstance(denom, int) and denom > 0 else "unknown"))
     return {
         "mode": "scenario",
         "base_ref": None,
@@ -1309,9 +1339,11 @@ def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_record
         "docs_only": False,
         "no_changes": False,
         "selected_count": selected_count if selected_count is not None else "unknown",
-        "full_denominator": selected_count if args.scenario in ("full", "handback") and isinstance(selected_count, int) else (denom if denom is not None else "unknown"),
-        "full_denominator_source": "self" if args.scenario in ("full", "handback") and isinstance(selected_count, int) else denom_src,
-        "selected_ratio": 1.0 if args.scenario in ("full", "handback") and isinstance(selected_count, int) else "unknown",
+        "full_denominator": self_denom if self_denom is not None else (denom if denom is not None else "unknown"),
+        "full_denominator_source": "self" if self_denom is not None else denom_src,
+        "selected_ratio": ratio,
+        "excluded_nodes": excluded,
+        "complete": complete,
     }
 
 

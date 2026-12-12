@@ -101,12 +101,13 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         template, package = steps[0]["env"][shared_keys[0]], steps[0]["env"][shared_keys[2]]
         by_name = {step["name"]: step["argv"] for step in steps}
         self.assertEqual(["--project-root", template], by_name["failure-modes"][-4:-2], "失效形态没对父进程准备的那份共享模板跑")
-        # 启动参数：全量用固定 worker 数并排除第二次从空目录重建。
+        # 启动参数：交回用完整组合（固定 worker 数、worksteal、只排除第二次从空目录重建）。
         full = by_name["full"]
-        self.assertIn(f"-n {verify.FULL_WORKERS} --dist loadscope", " ".join(full))
+        self.assertIn(f"-n {verify.FULL_WORKERS} --dist worksteal", " ".join(full))
         self.assertIn("--durations", full)
         self.assertIn(str(verify.TESTS), full)
         self.assertEqual(["--deselect", verify.SECOND_REBUILD], full[-2:])
+        self.assertTrue(summary_data["selection"]["complete"], summary_data["selection"])
         self.assertEqual([name for lane in lanes for name in lane], [s["name"] for s in summary_data["steps"]])
         self.assertEqual(full, summary_data["steps"][0]["argv"])
         # 全部跑完后由父进程清掉：真实模板与安装包的临时路径都不在了，共享前态复位。
@@ -229,11 +230,15 @@ class TheHandbackRunsInLanes(unittest.TestCase):
             self.assertEqual(before, {p.name for p in (repo_patch / "output" / "verify").iterdir()}, "找不到的测试先报，不该建日志目录")
         self.assertEqual([0, 0, 0], codes)
         self.assertEqual("full", solo_full["steps"][0]["name"])
-        self.assertEqual(full, solo_full["steps"][0]["argv"], "单跑的全量与交回里的全量命令不同")
-        self.assertIn("-n 12 --dist loadscope", " ".join(workers_full["steps"][0]["argv"]))
+        solo = solo_full["steps"][0]["argv"]
+        self.assertNotEqual(full, solo, "日常 full 比交回的完整组合少两条重型链")
+        self.assertEqual(["--deselect", verify.SECOND_REBUILD, "--deselect", verify.HEAVY_CHAINS[0],
+                          "--deselect", verify.HEAVY_CHAINS[1]], solo[-6:])
+        self.assertFalse(solo_full["selection"]["complete"], solo_full["selection"])
+        self.assertIn("-n 12 --dist worksteal", " ".join(workers_full["steps"][0]["argv"]))
         affected_argv = affected["steps"][0]["argv"]
         self.assertEqual("affected", affected["steps"][0]["name"])
-        self.assertIn("-n auto --dist loadscope", " ".join(affected_argv))
+        self.assertIn("-n auto --dist worksteal", " ".join(affected_argv))
         self.assertIn("--durations", affected_argv)
         self.assertEqual(str(verify.TESTS / "test_verify_entry.py"), affected_argv[5], "只写文件名时没落到 test/tests")
         self.assertEqual(["-k", "parallel"], affected_argv[-2:])
@@ -289,6 +294,8 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
                     run_dirs = sorted((repo / "output" / "verify").iterdir())
                     return json.loads((run_dirs[-1] / "summary.json").read_text(encoding="utf-8")), code
 
+            # 改名样例用临时 Git 树里自建的普通测试（走真实的 test/tests/test_*.py 自选规则），不依赖任何将来会清退的业务文件名。
+            (repo / "test" / "tests" / "test_selfbuilt_sample.py").write_text("def test_sample(): pass\n", encoding="utf-8")
             git("init", "-q", "-b", "main")
             commit("base")
 
@@ -352,14 +359,14 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
             self.assertTrue(all(d["reason"] for d in sel["docs_exempt_paths"]), sel["docs_exempt_paths"])
 
             # 5) 真 Git 改名（有接替者）与新增：定向选接替者与新文件本身，不升级。
-            git("mv", "test/tests/test_publish_to_demo.py", "test/tests/test_publish_to_demo_v2.py")
+            git("mv", "test/tests/test_selfbuilt_sample.py", "test/tests/test_selfbuilt_sample_v2.py")
             (repo / "test" / "tests" / "test_added_contract.py").write_text("def test_add(): pass\n", encoding="utf-8")
             commit("rename and add")
             summary, _ = select()
             sel = summary["selection"]
             self.assertIsNone(sel["escalated_to"], sel)
             self.assertEqual([], sel["invalid_paths"])
-            self.assertEqual(["test/tests/test_added_contract.py", "test/tests/test_publish_to_demo_v2.py"], sorted(sel["selected_files"]))
+            self.assertEqual(["test/tests/test_added_contract.py", "test/tests/test_selfbuilt_sample_v2.py"], sorted(sel["selected_files"]))
 
             # 6) 删除无接替者：记失效路径并升级到 handback。
             git("rm", "-q", "test/tests/test_added_contract.py")

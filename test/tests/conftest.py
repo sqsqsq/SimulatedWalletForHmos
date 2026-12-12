@@ -7,9 +7,8 @@
 （`node_host_bridge.py`、`node_host.mjs`），Framework 每个测试进程只加载一次；宿主随测试进程起停。类上写 `REAL_CLI = True`
 的用例照常起真实进程（进程边界本身的见证），`STORY_TEST_NODE_HOST=0` 时全部走真实进程。
 
-用时检测：`--dist loadscope` 把一个类整个交给一个 worker，最慢的那个类决定整轮多久。每条用例记下用时与它起的子进程数，
-跑完按类汇总：超过类预算的、整轮超过 2 分钟的，在末尾点名。它只报告不判失败——用时随机器负载浮动，判失败会误伤；
-点名的类按 README「用时预算」处置。
+用时检测：每条用例记下用时与它起的子进程数，跑完按节点 call、类合计与墙钟分栏报出；超过类预算的类在末尾点名。
+它只报告不判失败——用时随机器负载浮动，判失败会误伤；点名的类按 README「用时预算」处置。
 """
 from __future__ import annotations
 
@@ -40,7 +39,7 @@ _sanitize_inherited_git_config_env()
 
 #: 整轮全量的目标用时（秒）
 SUITE_BUDGET = 120
-#: 一个类（loadscope 的一个调度单位）在全量并行下的汇总用时上限（秒）：超过它，这个类就开始拖整轮
+#: 一个类在全量并行下的汇总用时上限（秒）：超过它，这个类就开始拖整轮
 CLASS_BUDGET = 45
 
 _spawns = 0
@@ -62,45 +61,7 @@ import node_host_bridge  # noqa: E402  —— NODE_OPTIONS 定好之后再起宿
 _jobs_at_start = 0
 _GUARDED_ENV_VARS = ("STORY_RUN_CONTROL_ROOT", "STORY_RUN_BUNDLE_ROOT", "STORY_RUN_BUNDLE_ALLOWED_ROOT")
 _saved_env: dict[str, str | None] = {}
-_HEAVY_ORDER = (
-    "S18S19JointRegisteredStoryClosureTests",
-    "S21PartialChainRegisteredStoryDualBodyTests",
-    "SharedRegisteredStoryMultiCuTests",
-    "EmptyChainStandaloneDualBodyClosureTests",
-    "Batch01PlanClosureAndLockedContracts",
-    "TheFrozenRequestRecoversAndObserverTracksPerUnitAuthority",
-    "APlanClosesThroughTheNativeRequest",
-    "S22HostDeliveryDecisionAndStrictStoryBindingTests",
-    "TheStoryToPlanTargetAggregatesPlanAndStory",
-)
-_HEAVY_RANK = {name: i for i, name in enumerate(_HEAVY_ORDER)}
-
-
-def pytest_collection_modifyitems(items):
-    """将最重的原生测试类按实测耗时降序置顶，让 8 个 worker 第 0 秒即并行启动重类，消除队尾长尾。"""
-    if len(items) <= 100:
-        return
-    groups = []
-    by_scope = {}
-    for item in items:
-        scope = item.nodeid.rsplit("::", 1)[0]
-        if scope not in by_scope:
-            by_scope[scope] = []
-            groups.append((scope, by_scope[scope]))
-        by_scope[scope].append(item)
-    heavy = []
-    rest = []
-    for scope, group in groups:
-        cls_name = scope.rsplit("::", 1)[-1]
-        if cls_name in _HEAVY_RANK:
-            heavy.append((_HEAVY_RANK[cls_name], group))
-        else:
-            rest.append(group)
-    if len(heavy) <= 1 or not rest:
-        return
-    heavy.sort(key=lambda pair: pair[0])
-    ordered = [group for _, group in heavy] + rest
-    items[:] = [item for group in ordered for item in group]
+_calls: dict[str, float] = defaultdict(float)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -133,6 +94,8 @@ def pytest_runtest_logreport(report):
     scope = "::".join(report.nodeid.split("::")[:2])
     row = _classes[scope]
     row[0] += report.duration
+    if report.when == "call":
+        _calls[report.nodeid] += report.duration
     if report.when == "teardown":
         row[1] += 1
         row[2] += dict(report.user_properties).get("spawns", 0)
@@ -144,19 +107,29 @@ def pytest_terminal_summary(terminalreporter):
         return
     wall = time.time() - _started
     dump = os.environ.get("STORY_TEST_TIMING_JSON")
-    if dump:      # 给计时拆分用：全部类的用时、条数与子进程数，按用时排序
+    if dump:      # 给计时拆分用：墙钟、全部类的合计用时、每条用例的 call 用时
         import json  # noqa: PLC0415
         collected = getattr(terminalreporter, "_numcollected", None)
         if not isinstance(collected, int) or collected <= 0:
             collected = sum(n for _, (_, n, _, _) in _classes.items())
+        classes = sorted(_classes.items(), key=lambda kv: -kv[1][0])
+        calls = sorted(_calls.items(), key=lambda kv: -kv[1])
         Path(dump).write_text(json.dumps({
             "wall": round(wall, 1),
             "collected": collected,
             "classes": [
                 {"class": k, "seconds": round(s, 1), "tests": n, "spawns": p, "host_jobs": h}
-                for k, (s, n, p, h) in sorted(_classes.items(), key=lambda kv: -kv[1][0])
+                for k, (s, n, p, h) in classes
             ],
+            "nodes": [{"node": k, "call": round(v, 2)} for k, v in calls],
         }, ensure_ascii=False, indent=1), encoding="utf-8")
+        terminalreporter.section("用时分栏（墙钟 / 类合计 / 节点 call）")
+        terminalreporter.write_line(f"墙钟 {wall:.0f}s　类合计 {sum(s for _, (s, _, _, _) in classes):.0f}s"
+                                    f"　节点 call 合计 {sum(_calls.values()):.0f}s")
+        for k, (s, n, p, _h) in classes[:5]:
+            terminalreporter.write_line(f"类合计 {s:6.0f}s  {n:3d} 条  子进程 {p:4d}  {k}")
+        for k, v in calls[:5]:
+            terminalreporter.write_line(f"节点 call {v:6.1f}s  {k}")
     slow = sorted(((s, n, p, k) for k, (s, n, p, _h) in _classes.items() if s > CLASS_BUDGET), reverse=True)
     full = len(_classes) > 100
     if not slow and (wall <= SUITE_BUDGET or not full):

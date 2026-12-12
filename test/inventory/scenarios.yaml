@@ -457,9 +457,9 @@ scenarios:
   - test_neutral_knowledge.py::TheRuleTextFollowsTheExtensionDir::test_the_task_package_lists_every_active_rule_file
 - id: X3-2
   stage: X3
-  title: 关联 Story 表达
-  trigger: CU 明确绑定已登记 AR/story.md；范围内小节；登记后 Story 或设计变更；spec 与 plan 门禁
-  consequence: 交原件路径与全文摘要；范围内小节逐字送达且身份稳定；变更后判旧表达；两道门禁经同一来源核
+  title: 设计交接（作者与独核各自实收）
+  trigger: CU 的当前绑定、设计及原型；Story 或设计登记后变更
+  consequence: 作者与独核各自实收当前绑定、设计与原型；错 CU、真实失鲜或漏原型不通过；无图或合法无 Story 放行，标题变化不锁摘章
   layer: L2
   nodes: []
 - id: X4-1

@@ -328,6 +328,10 @@ nodes:
     - D6
     - D10
     - A8
+    - B5
+    - D3
+    - D4
+    - D5
     stage: S5
     capability: CU 设计承接、作者实际输入与原生阶段
     guard: TSV 判据：从原生推导到实际角色使用串联规约、义务与 role
@@ -341,7 +345,7 @@ nodes:
     timing: 中
     parallel_risk: 固定临时目录名（%TEMP%\story-test-state 共享前态锁；%TEMP%\story-framework-under-test 共享 Framework 树）
     note: 保留；删掉 phaseArtifacts/obligationsFromContracts/resolveEntityRef 直读（must/roles 改读 contracts.yaml 字节或作者任务第 3 块），门禁放行改断言 ok===true 而非四个短语不出现；准备步骤改走 prepare-blueprint-design.ts 与 knowledge-task.mjs
-      --freeze-scope
+      --freeze-scope；原位增强②：统计点从蓝图明细追到作者任务、阶段门与独核材料；责任方法只回指声明、缺行、结果列留空在门禁点名；验收缺承接时 Spec 门禁先点名
     scenario: S5-2
   test_figure_view.py::TheSourceOwnsTheMeaning::test_broken_blocks_name_themselves_and_give_the_rebuild_entry:
     group: B
@@ -719,7 +723,7 @@ nodes:
     status: 有效
     timing: 中
     parallel_risk: 改全局环境变量（RUN_BUNDLE_ENV 等）；改模块全局 OUT_ROOT/SUITES_ROOT/FEATURES_ROOT/DEMO_ROOT
-    note: 保留；第 7 段改由真实 run_multi_case.py finalize --promote --source-promotion-ref 驱动，verify 直调换成 measure 或 promote 的可观察后果
+    note: 保留；第 7 段改由真实 run_multi_case.py finalize --promote --source-promotion-ref 驱动，verify 直调换成 measure 或 promote 的可观察后果；原位增强③：缺有效 manifest 的副本不给正式结论；实际改受测副本机制文件后 finalize 指出差异并限制签收，清洁初段保全
     scenario: X2-3
   test_neutral_knowledge.py::TheRuleTextFollowsTheExtensionDir::test_the_task_package_lists_every_active_rule_file:
     group: D
@@ -1170,6 +1174,9 @@ nodes:
     - B1
     - B6
     - B3
+    - B4
+    - B8
+    - G3
     stage: S7
     capability: 人读稿工具｜story-cli.mjs → DOCX/SVG 读者
     guard: 无映射卡直出十章 AR/story.md：project、check --draft / check（M10/P10）、view 切换与 Mermaid-only SHA 不变性。
@@ -1181,7 +1188,8 @@ nodes:
     status: 有效
     timing: 中（约 27 次 node 子进程，偏慢）
     parallel_risk: 无
-    note: 删 canonicalStoryBytes 直调两处（改由真实 publish --register 后的 state.json 登记摘要或 view --status 的 basis 对账，本节点目前未登记）、next 卡片文案断言与旧 review-request/review-check 退出码探针；保留 project/check/图审/SVG 零写盘
+    note: 删 canonicalStoryBytes 直调两处（改由真实 publish --register 后的 state.json 登记摘要或 view --status 的 basis 对账，本节点目前未登记）、next 卡片文案断言与旧 review-request/review-check 退出码探针；保留 project/check/图审/SVG 零写盘；原位增强①：接真实
+      review 登记与 review --check；报告被改原签失效、设计修订后旧稿被拦、重投影保人工段、重新收件恢复
     scenario: S7-1
   test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_docx_svg_check_svg_nested_deps_and_exit_codes:
     group: B

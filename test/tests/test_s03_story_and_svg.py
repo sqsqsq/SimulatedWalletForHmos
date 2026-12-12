@@ -466,6 +466,94 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         ))["sha"]
         self.assertEqual(canon_sha_before, canon_after, "SVG 视图不应改变正式 Mermaid canonical SHA-256")
 
+        # ① 全篇独审登记与失鲜：与 s04 同一组真实入口 review --prepare / --receive / --check；报告是模型给的外部输入，这里只签收件与身份
+        def story_review(invocation: str, *, force_new: bool = False) -> Path:
+            args = ["review", "--feature", fid, "--prepare", "--reader", "task"]
+            if force_new:
+                args.append("--new")
+            c_p, prep, raw_p = _run_cli(self.root, *args)
+            self.assertEqual(0, c_p, raw_p)
+            rep = self.root / prep["report"]
+            rep.parent.mkdir(parents=True, exist_ok=True)
+            rep.write_text(
+                f"content_key: {prep['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n"
+                "## 第一章首答\n\n首章说明单日消费限额保护账户安全与超限拦截口径。\n"
+                + ("\n## 前报核销\n\n前报无阻断发现，本轮逐项核销。\n" if force_new else ""), encoding="utf-8")
+            c_r, _, raw_r = _run_cli(
+                self.root, "review", "--feature", fid, "--receive", "--task", prep["task"],
+                "--completion", json.dumps({"invocation": invocation, "state": "completed"}),
+                "--receipt", json.dumps({"status": "ok", "report_path": rep.name,
+                                         "sha256": hashlib.sha256(rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+                "--executor", "offline-s03-story-reader")
+            self.assertEqual(0, c_r, raw_r)
+            return rep
+
+        # 合法：同一原件重读可用
+        rep = story_review("s03-story-1")
+        c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, True), (c, r.get("deliverable")), raw)
+        # 坏件：固定正文只改已收到的独立报告 → 原签不再有效，登记被挡
+        rep.write_text(rep.read_text(encoding="utf-8") + "\n## 事后追加\n\n改过的报告。\n", encoding="utf-8")
+        c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, False), (c, r.get("deliverable")), raw)
+        self.assertEqual(1, _run_cli(self.root, "publish", "--register", "--feature", fid)[0])
+        # 真实重新收件后恢复
+        story_review("s03-story-2", force_new=True)
+        c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, True), (c, r.get("deliverable")), raw)
+        # 坏件：实际设计原件经真实修订准入后变了，§10 机器区还是旧投影 → 旧稿不能继续冒当前投影
+        bp_now = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
+        detail = next(d for d in bp_now["story_details"] if d["id"] == "cfg-1")
+        detail["body"] = detail["body"].replace("wallet.limit.dailyEnabled", "wallet.limit.dailyCap")
+        rev_file = feat / "blueprint" / "cand-s03-rev.yaml"
+        rev_file.write_text(yaml.safe_dump(bp_now, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        c_p, prep2, raw_p = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(rev_file),
+                                     "--provider", "offline-s03-reviewer")
+        self.assertEqual(0, c_p, raw_p)
+        rep2 = self.root / prep2["reply"]
+        rep2.parent.mkdir(parents=True, exist_ok=True)
+        rep2.write_text(json.dumps({"items": [{**it, "disposition": "answered_with_evidence"}
+                                              for it in bp_now.get("review_summary", {}).get("questioning", {}).get("items", [])]},
+                                   ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        c_r2, _, raw_r2 = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", prep2["task"],
+            "--completion", json.dumps({"invocation": "inv-s03-rev", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md",
+                                     "sha256": hashlib.sha256(rep2.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--provider", "offline-s03-reviewer")
+        self.assertEqual(0, c_r2, raw_r2)
+        c_a2, adm2, raw_a2 = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", prep2["candidate"])
+        self.assertEqual((0, True), (c_a2, adm2.get("ok")), raw_a2)
+        c_chk_d, r_chk_d, raw_chk_d = _run_cli(self.root, "check", "--feature", fid)
+        c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertTrue(c_chk_d != 0 or r.get("deliverable") is False,
+                        f"设计原件已变，旧稿仍被当成当前投影：check={r_chk_d}；review --check={r}")
+        # 正式重投影：机器区跟上设计，人工段保留；重新收件后恢复
+        c_p3, _, raw_p3 = _run_cli(self.root, "project", "--feature", fid)
+        self.assertEqual(0, c_p3, raw_p3)
+        reprojected = story_file.read_text(encoding="utf-8")
+        self.assertIn("wallet.limit.dailyCap", reprojected)
+        self.assertNotIn("wallet.limit.dailyEnabled", reprojected)
+        self.assertIn("超出日限额时拒绝支付并展示具体差额。", reprojected)
+        # 重投影后图的资产变了：先按当前资产重新单图复核，再收全篇报告
+        c_fq, r_fq, raw_fq = _run_cli(self.root, "review", "--prepare", "--figure", fig_id, "--creator", "Author-1", "--feature", fid)
+        self.assertEqual(0, c_fq, raw_fq)
+        fq_rep = self.root / r_fq["report"]
+        fq_rep.parent.mkdir(parents=True, exist_ok=True)
+        fq_rep.write_text(
+            f"content_key: {r_fq['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\n"
+            "visual_verification: source_only\n\n## 图审说明\n\n- 与当前 mmd 一致。\n", encoding="utf-8")
+        c_fr, _, raw_fr = _run_cli(
+            self.root, "review", "--receive", "--feature", fid, "--task", r_fq["task"],
+            "--completion", json.dumps({"invocation": "s03-fig-2", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": fq_rep.name,
+                                     "sha256": hashlib.sha256(fq_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "Reviewer-2")
+        self.assertEqual(0, c_fr, raw_fr)
+        story_review("s03-story-3", force_new=True)
+        c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, True), (c, r.get("deliverable")), raw)
+
 
 if __name__ == "__main__":
     unittest.main()

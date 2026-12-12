@@ -678,6 +678,20 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertTrue(m_ok["isolation_boundary"].get("pending_host_check_cleared"))
                 self.assertIn("宿主已精确清核 1 处", measure_run.render(m_ok))
 
+                # ③a) 只留副本、缺有效 manifest：真正读评测证据的入口不给正式结论；补回有效 manifest 后恢复
+                manifest_b = cp[b] / "initial.review" / "manifest.json"
+                manifest_bytes = manifest_b.read_bytes()
+                manifest_b.unlink()
+                try:
+                    bad_manifest = _verify(b)
+                    self.assertFalse(bad_manifest["ok"], bad_manifest)
+                    self.assertFalse(bad_manifest["formal_scoring_allowed"], bad_manifest)
+                    self.assertTrue(any("manifest" in err for err in bad_manifest["errors"]), bad_manifest["errors"])
+                finally:
+                    manifest_b.write_bytes(manifest_bytes)
+                back_b = _verify(b)
+                self.assertTrue(back_b["ok"] and back_b["formal_scoring_allowed"], back_b)
+
                 # 4) 待核集变化：清核后新增一次越界读取，真实刷新重新触发待核
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_clear_a:
                     self.assertEqual(0, rmc.command_resolve_isolation(
@@ -792,6 +806,33 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertEqual("authorized", res_b["source_promotion"]["status"], res_b)
                 self.assertEqual("export const v = 2;\n",
                                  (demo / "02-Feature" / "WalletMain" / "Demo.ets").read_text(encoding="utf-8"))
+
+                # ③b) 实际改受测副本的机制文件：finalize 指出差异并限制签收；清洁初段保全，只读诊断在无基线时报证据不足
+                for cid in cases:
+                    mech = ws_by_case[cid] / "doc" / "extensions" / "devops" / "base" / "hooks"
+                    mech.mkdir(parents=True, exist_ok=True)
+                    (mech / "probe.mjs").write_text("export const probe = 1;\n", encoding="utf-8")
+                _path, suite_fin = rmc.load_suite(suite_id)
+                self.assertFalse(rmc.mechanism_contamination(suite_fin)["case_mechanism"][b]["verified"],
+                                 "没有起跑基线时只读诊断报证据不足，不当干净")
+                for cid in cases:
+                    rmc.write_json(suite_dir / "cases" / cid / "mechanism-baseline.json",
+                                   rmc.tree_identity(ws_by_case[cid] / "doc" / "extensions"))
+                rmc.write_json(suite_dir / "workspace-boundary.json",
+                               {"identity": {"dev_source": rmc.tree_identity(rmc.DEV_SOURCE)}})
+                _path, suite_fin = rmc.load_suite(suite_id)
+                self.assertEqual("finished", rmc.finalize_suite_status(suite_fin))
+                mech_b = ws_by_case[b] / "doc" / "extensions" / "devops" / "base" / "hooks"
+                (mech_b / "probe.mjs").write_text("export const probe = 2;\n", encoding="utf-8")
+                (mech_b / "added.mjs").write_text("export const added = 1;\n", encoding="utf-8")
+                _path, suite_fin = rmc.load_suite(suite_id)
+                drift = rmc.mechanism_contamination(suite_fin)["case_mechanism"][b]
+                self.assertTrue(drift["verified"] and not drift["clean"], drift)
+                self.assertEqual(["devops/base/hooks/probe.mjs"], [c["path"] for c in drift["changed"]], drift)
+                self.assertEqual(["devops/base/hooks/added.mjs"], drift["added"], drift)
+                self.assertEqual("harness_contaminated", rmc.finalize_suite_status(suite_fin))
+                kept_b = _verify(b)
+                self.assertTrue(kept_b["ok"] and kept_b["formal_scoring_allowed"], kept_b)
 
                 # 8) 合法重试：新 run 不误派保全，旧 run 的宿主确污仍可追溯
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_retry:

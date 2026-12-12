@@ -1,185 +1,233 @@
-schema: 2
-about: DevOps 全流程需要、但现在没有用例的场景（顶层设计缺口）。真源；补一条就删一条。改它之后重跑 python test/scripts/test_inventory.py。
+schema: 3
+about: 按附件 03 的 18 项去向维护：需要但现在没有离线用例的场景（items）与已由原位增强覆盖的场景（closed）。真源；改它之后重跑 python test/scripts/test_inventory.py。
 verdict_legend:
-  缺: 流程需要验证、当前没有任何用例覆盖
+  随产品步骤: 取证窗口在第四需求的产品步骤里，本专项不单建
+  延后: 要真实运行或真实中断才能取证，保留责任、不造停止点
+  已补: 本专项的原位增强已覆盖离线部分，真实效果由产品步骤另证
 items:
 - id: S3-3
   node: S3-3
   stage: S3
-  scenario: 内容保护：人工改动不被覆盖
-  entry: promote 时 demo 已被人工改动且与来源冲突
-  consequence: 三方冲突：人工修改保留，来源与目的地都不被覆盖
+  scenario: 人工内容保护
+  entry: 产品 S06 同回流：合流 S10-2 的现有 finalize/promote 回流保护；授权本身交系统归档覆盖分支查原问原答
+  consequence: 目标人工修改与来源冲突仍覆盖其中一侧
+  legal_variant: 同字节和已回流可幂等，同次授权的可合并改动保两侧
   layer: L2
-  verdict: 缺
-  reason: 真实 finalize --promote 入口；原节点把污染检查 mock 成手写 dict
-  cost: 待估
+  verdict: 随产品步骤
+  reason: 产品 S06 同回流：合流 S10-2 的现有 finalize/promote 回流保护；授权本身交系统归档覆盖分支查原问原答
+  cost: —
+  nodes: []
 - id: S4-3
   node: S4-3
   stage: S4
-  scenario: spec 阶段门一次报全部问题
-  entry: 宿主回话写出有多个问题的 spec.md
-  consequence: summary.json blockers 一次点名全部问题与前置缺失；修齐后放行
+  scenario: Spec 全量报错
+  entry: 产品 S05 正式门：原位接验现有原生 Spec 门和已安装 Extension 后置检查，由 harness-runner 读取本次真实写盘件与 summary
+  consequence: 只报第一个错、前置缺失时假装执行后项或无据通过
+  legal_variant: 修齐后正常放行，合法无专项义务仍放行
   layer: L2
-  verdict: 缺
-  reason: 原节点是手写 spec.md 直喂钩子；改成宿主回话写 → harness-runner --phase spec
-  cost: 待估
-- id: S5-9
-  node: S5-9
-  stage: S5
-  scenario: 统计点结构与落点
-  entry: plan.md 的统计点表缺列、错列序、说明表冒充点位表
-  consequence: plan 门禁点名缺口；有效表放行
-  layer: L2
-  verdict: 缺
-  reason: B5 可观测性现在零覆盖；原节点是手写 Plan 直喂解析函数
-  cost: 待估
-- id: S5-10
-  node: S5-10
-  stage: S5
-  scenario: 契约 must 与模式角色落点
-  entry: 规约命中但契约实体缺 must、模式缺角色、落点指向不存在对象
-  consequence: plan 门禁与作者任务点名缺的对象与条目
-  layer: L2
-  verdict: 缺
-  reason: D5 知识改变实体现在零覆盖；原节点在内存里变异蓝图后直调 blueprintKnowledge
-  cost: 待估
-- id: S8-3
-  node: S8-3
-  stage: S8
-  scenario: 篡改报告阻断
-  entry: 已登记的审查报告被改
-  consequence: review --check 阻断并点名
-  layer: L2
-  verdict: 缺
-  reason: 原节点改坏的是报告正文，承接者改坏的是 Story 正文
-  cost: 待估
-- id: S9-3
-  node: S9-3
-  stage: S9
-  scenario: 冻结包与采集失败
-  entry: 真实采集失败或只有副本没有 manifest
-  consequence: 冻结包禁正式评分并记缺项；不回退到 run_dir 里旧的 live
-  layer: L2
-  verdict: 缺
-  reason: 原节点是手写会话直调内部函数
-  cost: 待估
+  verdict: 随产品步骤
+  reason: 产品 S05 正式门：原位接验现有原生 Spec 门和已安装 Extension 后置检查，由 harness-runner 读取本次真实写盘件与 summary
+  cost: —
+  nodes: []
 - id: S9-4
   node: S9-4
   stage: S9
-  scenario: 终态归因
-  entry: 真实跑完的 run 落在六种终态原因
-  consequence: 各有退出码与记录；映射错会被人发现
+  scenario: 六类终态
+  entry: 产品 S09 实证：延后待授权实跑或真实原始终态回放，沿 foreground 退出路径与 suite/checker 收件
+  consequence: 把欠件、失败、污染、宿主异常或证据未知写成正常完成
+  legal_variant: 同案正常停止可继续区分合法初段和 update；保留现有人工确认窗口
   layer: L2
-  verdict: 缺
-  reason: 终态与退出码的唯一生产者是 foreground；原节点是六行手写映射表
-  cost: 待估
+  verdict: 延后
+  reason: 产品 S09 实证：延后待授权实跑或真实原始终态回放，沿 foreground 退出路径与 suite/checker 收件
+  cost: —
+  nodes: []
 - id: S9-5
   node: S9-5
   stage: S9
-  scenario: 阅读停等上的宿主收工与恢复
-  entry: 阅读停等期间宿主收工；随后恢复
-  consequence: 收工被消费一次；恢复后继续
+  scenario: 阅读停等与恢复
+  entry: 产品 S09 实证：延后待真实宿主复用下次已授权的停等/恢复采样，观察真实结束和下一动作
+  consequence: 收工重复消费、停等错误关闭另一 Case、恢复后断链或旧 turn 被答
+  legal_variant: 一案安静等评审，另一案正常继续，恢复沿当前合法身份
   layer: L2
-  verdict: 缺
-  reason: 原节点两端都是手写替身
-  cost: 待估
+  verdict: 延后
+  reason: 产品 S09 实证：延后待真实宿主复用下次已授权的停等/恢复采样，观察真实结束和下一动作
+  cost: —
+  nodes: []
 - id: S10-2
   node: S10-2
   stage: S10
-  scenario: 回流 promote 冲突与幂等
-  entry: 检查点与终态回流到维护仓；目的地已有不同内容
-  consequence: 冲突时两边都留；重复回流 already_promoted
+  scenario: 回流冲突与幂等
+  entry: 产品 S06 同回流：原位增强现有 multi_case_cli 的 promote/checkpoint 公开流程，同时接 S3-3
+  consequence: 相异目录被覆盖、重复回流制造第二份或污染套件被当干净
+  legal_variant: 同目标确认 already_promoted，保全检查点不妨碍另一案
   layer: L2
-  verdict: 缺
-  reason: 原节点直调 promote_case_workspace
-  cost: 待估
+  verdict: 随产品步骤
+  reason: 产品 S06 同回流：原位增强现有 multi_case_cli 的 promote/checkpoint 公开流程，同时接 S3-3
+  cost: —
+  nodes: []
 - id: S10-3
   node: S10-3
   stage: S10
   scenario: update 交付记录
-  entry: 真实 cmd_resume_update 投放 + story-cli import + worker 终态
-  consequence: 区分收件与投放；歧义记未知
+  entry: 产品 S07 核既有记录，真实 update 另授权：原位增强现有同票 update 与已保全初段的一套收件链，经 resume-update、import 和 worker 终态
+  consequence: 记录投放就宣布已收件或把歧义写成明确归属
+  legal_variant: 正常一段可追同一原件，截断/歧义保未知
   layer: L2
-  verdict: 缺
-  reason: 原 6 条共用同一改写配方，合成 1 条
-  cost: 待估
+  verdict: 随产品步骤
+  reason: 产品 S07 核既有记录，真实 update 另授权：原位增强现有同票 update 与已保全初段的一套收件链，经 resume-update、import 和 worker 终态
+  cost: —
+  nodes: []
 - id: S10-4
   node: S10-4
   stage: S10
   scenario: 两段计时跨午夜
-  entry: 同一真实事件流跨午夜分界
-  consequence: 初段与 update 段各自计时正确
-  layer: L2
-  verdict: 缺
-  reason: 原节点事件流全在同一上午
-  cost: 待估
-- id: S13-5
-  node: S13-5
-  stage: S13
-  scenario: 机制漂移与基线对比
-  entry: case 改了自身机制树
-  consequence: finalize 返回实际缺失、增加、修改清单；污染时禁正式评分
-  layer: L2
-  verdict: 缺
-  reason: 原节点把污染检查 mock 成手写 dict
-  cost: 待估
+  entry: 产品 S07 复算已有原件，不单建：合流现有 measure_run 分段测试，用同一已记录事件结构平移时戳跨日一次
+  consequence: 用自然日截断导致多计或负值
+  legal_variant: 同日与跨日的同一间隔保持相同耗时，缺起点保未知
+  layer: L1
+  verdict: 随产品步骤
+  reason: 产品 S07 复算已有原件，不单建：合流现有 measure_run 分段测试，用同一已记录事件结构平移时戳跨日一次
+  cost: —
+  nodes: []
 - id: X1-3
   node: X1-3
   stage: X1
-  scenario: 回话落点与旧 turn 拒绝
-  entry: 真实 reply 入口收到旧 turn、别的 run、重复 step
-  consequence: 发送前被拒；不落回话文件
+  scenario: 回话落点
+  entry: 产品 S07 复用已测重复回答：原位增强现有 test_s22_command_reply… 的公开 reply，在发送前核当前案、run、turn、step
+  consequence: 旧 turn、异案 run 或重复回话二次落盘
+  legal_variant: 当前实问与合法中性续行各按授权独立接受
   layer: L1
-  verdict: 缺
-  reason: 原节点核的是候选步键集合与软提示文案
-  cost: 待估
-- id: X3-3
-  node: X3-3
+  verdict: 随产品步骤
+  reason: 产品 S07 复用已测重复回答：原位增强现有 test_s22_command_reply… 的公开 reply，在发送前核当前案、run、turn、step
+  cost: —
+  nodes: []
+- id: X3-6
+  node: X3-6
   stage: X3
-  scenario: 规约命中与冲突处理
-  entry: 规约命中但与已有决定冲突；引用未承接条目
-  consequence: 门禁点名冲突与未承接；修齐放行
+  scenario: 实现与代码复核
+  entry: 产品 S05 核现有入口，实码另授权：原位利用已授权原生审查现有门/回件入口核现行格式；纯 parser 行形锁退出
+  consequence: 合同所要求的条目缺失、坏回件或旧回件冒签当前 diff
+  legal_variant: 无编码授权停于方案，合法无命中附理由，当前完整报告放行
   layer: L2
-  verdict: 缺
-  reason: D3 现在零覆盖
-  cost: 待估
-- id: S2-7
-  node: S2-7
-  stage: S2
-  scenario: 中断恢复
-  entry: run 中断后 successor 续跑
-  consequence: 重新绑定原 scope 完成待办，不达到整 Feature 完成
-  layer: L2
-  verdict: 缺
-  reason: 原节点靠轮询命中 scope_revised 与 run_end 之间的窗口，并行下偶发失败；需改成事件驱动
-  cost: 待估
+  verdict: 随产品步骤
+  reason: 产品 S05 核现有入口，实码另授权：原位利用已授权原生审查现有门/回件入口核现行格式；纯 parser 行形锁退出
+  cost: —
+  nodes: []
 - id: X3-2
   node: X3-2
   stage: X3
-  scenario: 关联 Story 表达
-  entry: CU 明确绑定已登记 AR/story.md；范围内小节；登记后 Story 或设计变更；spec 与 plan 门禁
-  consequence: 交原件路径与全文摘要；范围内小节逐字送达且身份稳定；变更后判旧表达；两道门禁经同一来源核
+  scenario: 设计交接
+  entry: 产品 S04–05：旧摘章退出，用当前绑定、设计及原型核作者和独核各自实收
+  consequence: 错 CU、真实失鲜或漏原型仍通过
+  legal_variant: 无图或合法无 Story，标题变化不锁摘章
   layer: L2
-  verdict: 缺
-  reason: 别人新增的 4 条引用了不存在的 designed_fixture.DRAFT，无法运行；需按场景重写
-  cost: 待估
+  verdict: 随产品步骤
+  reason: 产品 S04–05：旧摘章退出，用当前绑定、设计及原型核作者和独核各自实收
+  cost: —
+  nodes: []
+- id: S2-7
+  node: S2-7
+  stage: S2
+  scenario: 中断续接
+  entry: 有真实中断或可保全的原生边界时：原范围续欠项，核原记录、作者实际派发和部分完成
+  consequence: 已完成项重做、必需项丢失、局部冒充整案完成
+  legal_variant: 正常一次跑完合法，不轮询抢杀、不造产品停止点
+  layer: L2
+  verdict: 延后
+  reason: 有真实中断或可保全的原生边界时：原范围续欠项，核原记录、作者实际派发和部分完成
+  cost: —
+  nodes: []
+closed:
+- id: S5-9
+  node: S5-9
+  stage: S5
+  scenario: 统计点
+  entry: ②（已完成）：合流现有 CU 阶段测试，在 Spec 和 Plan 的实际输入中对照同点位的适用结果与实现责任；独立者按真实原件核从取数对象到方法的承接
+  consequence: 真正必需的统计缺分母、失败隔离或实际落点，说明正文冒充可执行定义
+  legal_variant: 未选专项、合法列序/表达风格及一方法多结果；只有现行合同规定的结构可机械拒绝
+  layer: L2
+  verdict: 已补
+  reason: ②（已完成）：合流现有 CU 阶段测试，在 Spec 和 Plan 的实际输入中对照同点位的适用结果与实现责任；独立者按真实原件核从取数对象到方法的承接
+  cost: —
+  nodes:
+  - test_cu_knowledge_chain.py::TheDerivedUnitWithItsRole::test_obligations_and_roles_survive_derivation_and_are_used
+- id: S5-10
+  node: S5-10
+  stage: S5
+  scenario: 契约实体和模式角色
+  entry: ②（已完成）：原位增强现有 knowledge-task / CU Spec、Plan 收件测试，覆盖设计对象真实落盘到下游
+  consequence: 选用却缺 must 或角色、引用不存在或只回知识声明
+  legal_variant: 明示不适用、无模式、未命中或不同真实承担对象
+  layer: L2
+  verdict: 已补
+  reason: ②（已完成）：原位增强现有 knowledge-task / CU Spec、Plan 收件测试，覆盖设计对象真实落盘到下游
+  cost: —
+  nodes:
+  - test_cu_knowledge_chain.py::TheDerivedUnitWithItsRole::test_obligations_and_roles_survive_derivation_and_are_used
+  - test_cu_knowledge_chain.py::AMissingOwnRoleIsNamed::test_only_the_units_own_role_is_asked_for
+- id: S8-3
+  node: S8-3
+  stage: S8
+  scenario: 报告篡改
+  entry: ①（已完成）：原位接到现有 Story review 登记和检查，报告与正文两个独立身份分开观察
+  consequence: 经实际登记后改报告字节仍凭旧审通过
+  legal_variant: 原件读回复用、当前独立重审回新身份
+  layer: L2
+  verdict: 已补
+  reason: ①（已完成）：原位接到现有 Story review 登记和检查，报告与正文两个独立身份分开观察
+  cost: —
+  nodes:
+  - test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_direct_10_chapter_project_check_and_svg_view_parity
+- id: S9-3
+  node: S9-3
+  stage: S9
+  scenario: 冻结与采集失败
+  entry: ③（已完成）：合流现有 checkpoint / conclude 保护，通过真采集入口及评分读取者
+  consequence: 捕获失败或只余副本时回读旧 live 并给可评分结论
+  legal_variant: 只读诊断可标缺项，完整有效 manifest 可供冻结取证
+  layer: L2
+  verdict: 已补
+  reason: ③（已完成）：合流现有 checkpoint / conclude 保护，通过真采集入口及评分读取者
+  cost: —
+  nodes:
+  - test_multi_scenario_cases.py::S10NeutralWorkspaceAndHostRoutingTest::test_s38_host_isolation_flows_through_measure_checkpoint_promote_and_retry
+- id: S13-5
+  node: S13-5
+  stage: S13
+  scenario: 机制漂移
+  entry: ③（已完成）：原位接上真实 case 快照扫描与 finalize，复用现有污染场景的受测副本
+  consequence: 真缺失、新增或内容修改未入报告，污染后仍可正式评分
+  legal_variant: 清洁初段仍可保全，合法业务改动不冒作机制修改
+  layer: L2
+  verdict: 已补
+  reason: ③（已完成）：原位接上真实 case 快照扫描与 finalize，复用现有污染场景的受测副本
+  cost: —
+  nodes:
+  - test_multi_scenario_cases.py::S10NeutralWorkspaceAndHostRoutingTest::test_s38_host_isolation_flows_through_measure_checkpoint_promote_and_retry
+- id: X3-3
+  node: X3-3
+  stage: X3
+  scenario: 规约命中与冲突
+  entry: ②（已完成可定位的引用）：合流 S5-10，沿真实生产者的决定及 CU 作者接收；业务冲突由独立审查核，归产品 S02
+  consequence: 约束与已定事实冲突被静默覆盖、未承接引用也通过
+  legal_variant: 合理不适用、显式未定或问题交有权者可停在正确位置
+  layer: L2
+  verdict: 已补
+  reason: ②（已完成可定位的引用）：合流 S5-10，沿真实生产者的决定及 CU 作者接收；业务冲突由独立审查核，归产品 S02
+  cost: —
+  nodes:
+  - test_cu_knowledge_chain.py::TheDerivedUnitWithItsRole::test_obligations_and_roles_survive_derivation_and_are_used
 - id: X3-4
   node: X3-4
   stage: X3
   scenario: 模式候选与选择
-  entry: 决策树模式没有候选信号；选中模式缺角色
-  consequence: roles 为空、门禁不因缺角色拒绝；缺角色被点名
+  entry: ②（已完成，复用缺角）：合流 S5-10，证明选择改变实体及职责
+  consequence: 已选缺承担者还进入施工
+  legal_variant: 没有适用信号可零选，不强制空造角色
   layer: L2
-  verdict: 缺
-  reason: D4 现在零覆盖
-  cost: 待估
-- id: X3-6
-  node: X3-6
-  stage: X3
-  scenario: 代码审查证据
-  entry: 规约条目表有坏行；复核表缺行
-  consequence: 加载失败并点名坏编号与文件；复核表缺行被点名；修正后放行
-  layer: L2
-  verdict: 缺
-  reason: D7 现在零覆盖；原节点直调解析函数
-  cost: 待估
+  verdict: 已补
+  reason: ②（已完成，复用缺角）：合流 S5-10，证明选择改变实体及职责
+  cost: —
+  nodes:
+  - test_cu_knowledge_chain.py::TheDerivedUnitWithItsRole::test_obligations_and_roles_survive_derivation_and_are_used
+  - test_cu_knowledge_chain.py::AMissingOwnRoleIsNamed::test_only_the_units_own_role_is_asked_for
