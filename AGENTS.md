@@ -19,6 +19,7 @@
 | `output/` | 不入库：`output/story/` 放运行记录与证据且**永不清理**；`output/evidence/<题>/` 放交回原件/重放/计量；`output/scratch/<题>/` 放临时脚本、临时工作区与 pytest 缓存；具体以 [TEST §0.4](test/TEST.md#04-东西放在哪) 为准 |
 
 - `extensions/` 是开发版；测试时装进从 `demo` 复制的一次性 template；CLI 前同步仓内 `demo`，正式发布核已测身份（见 §7）。维护任务以本次给定目标/Spec/Plan 为输入（`doc/features/*` 仅作测试回流，其 `archive/` 存历轮起跑前归档；维护需求在 `doc/spec/`），长期职责与约束在本文件维护。
+- 全部维护执行者和复评者按 [TEST §5](test/TEST.md) 将同一对象上已就绪的独立离线用例一次交 `verify.py` 并行，按该次原生回执核实际覆盖。诊断单跑、临时脚本和按例循环不替代合验。
 - 运行、修改或评价测试按 [test/TEST.md](test/TEST.md)（仓根执行）；定方案、开工与评审先读 [TEST §6.5](test/TEST.md#65-维护标准与评审)、[全量评价标准](test/regression/extension-acceptance.md)及本版 `doc/spec/<版本>/评价标准变更.md`。测试命令因机器内存紧张被宿主中止（含后台回收）时，**已授权直接重启**，重跑期间不改被测源码、不提交，交回如实写明中止与重跑结果。
 - 维护范围**只覆盖 interactive 模式**（Framework headless/goal 不在兼容、状态与测试范围，用户另立需求才算）；`doctor` / `review` 读取现有证据，不自动启动真实运行（`doctor` 仅新增诊断报告与必要证据副本，不改被审对象）。`demo/framework/` 只读，本仓根不挂 Framework 钩子，只读边界由维护者遵守。新 checkout 按[维护操作§1](doc/release/维护操作.md#1-维护环境准备)恢复依赖。
 

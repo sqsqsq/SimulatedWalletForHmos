@@ -9,12 +9,12 @@
   `--dist loadscope`：同一个类的用例落到同一个 worker，那份夹具才真的只建一次。2026-12-12 试过 `worksteal`：一次完整组合 484 秒、
   类合计 1895 秒，同覆盖的 `loadscope` 一次 425 秒、类合计 1491 秒；两次不在同一机器负载下，没有观察到收益，保留 `loadscope`。
 - **慢的要报出来**：`verify.py full` 带 `--durations 10` 报最慢十条；单条超过 5 秒，要么让它快，要么在测试文档字符串里写明它为什么必须慢。
-- `-p no:randomly` 与 `-n auto` 不冲突；要固定顺序就两个都写，不要为让输出好读而连带丢掉并行。
+- 派单、合验和诊断按 [TEST §5](../TEST.md)。让装置选择并行方式和资源上限，按同次回执核实际命中。
 
 ## 三个选择集合
 
 - **日常 `verify.py full`**：除独立装配与两条重型链（`verify.py` 的 `HEAVY_CHAINS`）外的全部主套件。
-- **完整 `verify.py handback`**：除独立装配外的全部主套件，外加失效形态与其余离线检查；交回前跑一次。
+- **完整 `verify.py handback`**：除独立装配外的全部主套件，外加失效形态与其余离线检查，仅在要求完整离线组合的里程碑执行。
 - **独立 `verify.py assembly`**：第二次从空根重建（`SECOND_REBUILD`），单跑一次。
 - `verify.py affected --changed` 命中重型链所在的规则，或升级到 full／handback 时，按完整组合跑，慢链不被 deselect 吞掉。
 - 交回写明跑的是哪个集合、机器、并发与墙钟分解；日常 full 少了什么就写少了什么。
