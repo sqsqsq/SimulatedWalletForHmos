@@ -94,11 +94,6 @@ const latestRec = (records, status = null, among = null) => [...records].reverse
   (!status && !among) || (status && r.status === status) || (among && among.has(r.status))
 )) ?? null;
 
-const lastValidClosedId = records => {
-  const hit = [...records].reverse().find(([, r]) => r.status === 'closed' && r.no_change_reused !== true);
-  return hit ? hit[0] : null;
-};
-
 function readRegistrationBaseline(paths, st) {
   const candidates = [
     ...(st?.story?.baseline ? [st.story.baseline] : []),
@@ -661,7 +656,7 @@ export function updatePrepare(projectRoot, feature, { result = null } = {}) {
     if (fs.existsSync(src)) copyFileMkdir(src, path.join(bDir, ...rel.split('/')));
   }
   const comparisonBases = snapshotComparisonBases(paths, st, facts.review_inputs, bDir);
-  const prevClosedId = lastValidClosedId(records), baseAfter = prevClosedId ? path.join(updatesDir(paths.featureRoot), prevClosedId, 'after') : null;
+  const prevClosedId = latestRec(records, 'closed')?.[0] ?? null, baseAfter = prevClosedId ? path.join(updatesDir(paths.featureRoot), prevClosedId, 'after') : null;
   const regBase = !prevClosedId ? readRegistrationBaseline(paths, st) : null;
   let diffsWritten = 0;
   for (const k of [...facts.diff.added, ...facts.diff.modified]) {
@@ -773,7 +768,7 @@ export function updateClose(projectRoot, feature) {
   const kept = keepAfterFiles(paths.featureRoot, seen, path.join(rDir, 'after'));
   const units = collectUnitFacts(paths), stale = findStaleUnits(units);
   const gap = carryUpdateStart(paths, rid, rec);
-  const closedAt = nowIso(), prevClosed = lastValidClosedId(records), recRel = `${paths.featureRel}/AR/story-src/updates/${rid}/record.json`;
+  const closedAt = nowIso(), recRel = `${paths.featureRel}/AR/story-src/updates/${rid}/record.json`;
   Object.assign(rec, {
     status: 'closed', closed_at: closedAt, files: seen, unreadable,
     sources: (mat.items ?? []).filter(i => i.kind !== 'answer').map(i => ({ source_id: i.id, version: i.version, sha256: i.source?.sha256, class: i.class, dir: i.dir })),
@@ -786,7 +781,7 @@ export function updateClose(projectRoot, feature) {
   atomicWriteJson(path.join(rDir, 'record.json'), rec);
   const prevRounds = Array.isArray(st.update?.closed_rounds) ? st.update.closed_rounds.filter(x => x.id !== rid) : [];
   const nextClosed = [...prevRounds, { id: rid, record: recRel, closed_at: closedAt }];
-  st.update = { open: null, closed_rounds: nextClosed, last_closed: noChangeReused && prevClosed ? prevClosed : rid };
+  st.update = { open: null, closed_rounds: nextClosed, last_closed: rid };
   atomicWriteJson(paths.statePath, st);
   const uRes = recordUsage(paths.root, 'close', { feature: paths.feature });
   let nextCard = null;
@@ -850,7 +845,7 @@ export function updateRestore(projectRoot, feature) {
   rec.restore = { at, items };
   atomicWriteJson(path.join(rDir, 'record.json'), rec);
   if (!conflicts.length) {
-    const prevClosed = lastValidClosedId(records);
+    const prevClosed = latestRec(records, 'closed')?.[0] ?? null;
     st.update = { open: null, closed_rounds: st.update?.closed_rounds ?? [], last_restored: rid, ...(prevClosed ? { last_closed: prevClosed } : {}) };
     atomicWriteJson(paths.statePath, st);
   }

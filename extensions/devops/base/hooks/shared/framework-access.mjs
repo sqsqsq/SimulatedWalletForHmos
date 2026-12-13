@@ -185,6 +185,76 @@ export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consu
   return out;
 }
 
+/** 核对阶段报告当前字节是否缺项及是否来自原生已签收的 `verifier-format-repair` handback（供 C08 对齐，不另立门）。 */
+export function inspectVerifierReportRepair(projectRoot, feature, phase, subject, reportAbs, text) {
+  const native = loadNative(projectRoot);
+  try {
+    const ve = native.module('scripts/utils/verifier-evidence.ts');
+    const se = native.module('scripts/utils/session-execution-handoff.ts');
+    const { featureFilePath } = native.module('config.ts');
+    const parsed = ve.parseVerifierEvidenceText({
+      feature,
+      phase,
+      currentSubject: subject,
+      text,
+      mdAbs: reportAbs,
+      mdRel: rel(native.root, reportAbs),
+    });
+    let gaps = [];
+    if (parsed?.ok && parsed.evidence) {
+      gaps = ve.verifierReportItemGaps({
+        projectRoot: native.root,
+        frameworkRoot: native.frameworkRoot,
+        feature,
+        phase,
+        currentSubject: subject,
+      }, parsed.evidence) ?? [];
+    }
+    const reportsDir = path.dirname(reportAbs);
+    const runsDir = featureFilePath(native.root, feature, 'goal-runs');
+    const phased = fs.existsSync(runsDir)
+      ? fs.readdirSync(runsDir, { withFileTypes: true })
+        .filter(e => e.isDirectory() && /^[a-zA-Z0-9-]+$/.test(e.name))
+        .map(e => path.join(runsDir, e.name))
+        .filter(dir => fs.existsSync(path.join(dir, 'phases', `${phase}-verifier-format-repair`)))
+      : [];
+    const runDirs = [se.standaloneVerifierRunDir(reportsDir, subject), ...phased];
+    let acceptedHandback = false;
+    let handbackPreimageSha = null;
+    for (const runDir of runDirs) {
+      if (!fs.existsSync(runDir)) continue;
+      for (const hb of se.stageVerifierHandbacks(runDir, { feature, phase, subject_id: subject }, reportAbs)) {
+        if (hb?.bytes?.toString('utf8') === text) {
+          acceptedHandback = true;
+          handbackPreimageSha = hb.publicPreimageSha256 ?? null;
+          break;
+        }
+      }
+      if (acceptedHandback) break;
+    }
+    return {
+      status: 'ok',
+      parsed_ok: Boolean(parsed?.ok),
+      verdict: parsed?.evidence?.verdict ?? null,
+      complete: Boolean(parsed?.ok) && gaps.length === 0,
+      gaps,
+      accepted_handback: acceptedHandback,
+      handback_preimage_sha256: handbackPreimageSha,
+    };
+  } catch (e) {
+    return {
+      status: 'unavailable',
+      parsed_ok: false,
+      verdict: null,
+      complete: true,
+      gaps: [],
+      accepted_handback: false,
+      handback_preimage_sha256: null,
+      error: String(e?.message ?? e),
+    };
+  }
+}
+
 /** 按指定蓝图候选对象解析采用来源、契约权威、工程文件与未决缺口，不回退盘面旧正式版。 */
 export function sourcesForBlueprintCandidate(projectRoot, blueprintId, draft, { canonicalPath = null, issues = [] } = {}) {
   const native = loadNative(projectRoot);
