@@ -568,7 +568,7 @@ export function requiredAnswers(ctx) {
 export function designSource(ctx) {
   if (dsCache.has(ctx)) return dsCache.get(ctx);
   const problems = [], id = ctx.args.feature;
-  const read = fs.existsSync(path.join(ctx.featureRoot, 'blueprint', 'component-blueprint.yaml')) ? readBlueprint(ctx.projectRoot, id, 'draft', id) : { status: 'missing' };
+  const read = ctx.designRead ?? (fs.existsSync(path.join(ctx.featureRoot, 'blueprint', 'component-blueprint.yaml')) ? readBlueprint(ctx.projectRoot, id, 'draft', id) : { status: 'missing' });
   const answers = ctx.projectRoot ? requiredAnswers(ctx) : { files: [], problems: [] };
   const out = { blueprint: null, ref: null, adopted: null, problems, read, answers };
   problems.push(...answers.problems);
@@ -930,8 +930,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
   const draftForVersion = (sid, ver) => {
     const comp = `${sid}@${ver}`;
     const hits = draftVersions.filter(dv => dv?.readable?.path && (dv.components ?? []).includes(comp));
-    const exactAdopted = hits.find(dv => adoptedFileRels.has(dv.readable.path))
-      ?? hits.find(dv => (dv.components ?? []).length > 0 && dv.components.every(c => adoptedDocKeys.has(c) || adoptedUxKeys.has(c)));
+    const exactAdopted = hits.findLast(dv => adoptedFileRels.has(dv.readable.path));
     return exactAdopted?.readable?.path ? `${paths.featureRel}/${posix(exactAdopted.readable.path)}` : null;
   };
   const assetRows = (manifest.files ?? []).filter(isRealImageRow);

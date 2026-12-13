@@ -35,12 +35,12 @@
 2. **执行导入**：`node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR>`。原件留 `inbox/`，定版留 `.backups/local/`，阅读稿写入对应位置（同名异目录各自独立成源；直接手工改写 `RR/prd.md`、`SR/design.md`、`AR/design.md` 后再运行 `import` 也会自动生成新版本）；
 3. **新原件取代旧原件或纠类**：先退掉旧原件，再导入新原件或换相对路径重新归类：
    `node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR> --retire <旧原件相对 inbox 路径>`
-4. **每张图必有说明或明确不用理由**（成文作者仅靠路径和这句说明认图）：
+4. **每张图必有说明或明确不用理由**（`<图片路径>` 为工程根相对路径，如 `doc/features/<AR>/assets/...`；成文作者仅靠路径和这句说明认图）：
    - 标清这张图是什么页面/流程/状态机：
-     `node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR> --caption-image <图片路径> --caption "<这张图是什么>"`
+     `node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR> --caption-image <工程根相对图片路径> --caption "<这张图是什么>"`
    - 确认不属于本需求（废弃稿/他单页面）：
-     `node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR> --caption-image <图片路径> --unused "<原因>"`
-     （若恢复使用，执行 `--caption-image <图片路径> --used`）
+     `node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR> --caption-image <工程根相对图片路径> --unused "<原因>"`
+     （若恢复使用，执行 `--caption-image <工程根相对图片路径> --used`）
 
 ## 四、S2 两段节奏：材料盘点确认 → 取材定界与来源物化
 

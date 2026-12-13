@@ -855,7 +855,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(st_before, st_file.read_bytes(), "预检阻断不应改写 state.json")
         self.assertEqual(q_count_before, len(list((feat / "blueprint" / "questioning").rglob("task.md"))))
 
-        #    6b) R3：纯外部 gap 统计明细无本端点位表时放行派审；坏引用不被 sibling gap 掩盖；混合本地+gap仍需点位表；无损标题降级仅告警不阻断
+        #    6b) R3：Bad ref + valid gap -> MUST STILL reject (not masked by gap); Mixed local + gap without 统计点 -> reject；
+        #        纯外部 gap 统计明细无本端点位表时放行派审；无损标题降级仅告警不阻断（预检必须在无待收轮次前态下运行）
         gap_id = "gap-external-settle"
         base_r3 = copy.deepcopy(pub3)
         base_r3.setdefault("decisions_and_gaps", {}).setdefault("gaps", []).append({
@@ -868,6 +869,194 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             "id": "detail-ext-stat", "kind": "event", "title": "外部结算打点",
             "body": "本端仅观察请求发起，结算点位归第三方待定。", "evidence_refs": [f"gap:{gap_id}"],
         }]
+        bad_gap = copy.deepcopy(ext_only)
+        bad_gap["review_summary"].pop("reader_guide", None)
+        bad_gap["story_details"][0]["evidence_refs"] = [f"gap:{gap_id}", "view:logical/node:missing-node"]
+        cand_bad_gap = feat / "blueprint" / "cand-bad-gap.yaml"
+        cand_bad_gap.write_text(_dump_yaml(bad_gap), encoding="utf-8")
+        c_bg, bg_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_bad_gap), "--provider", "offline-r3-bg")
+        self.assertEqual(1, c_bg, bg_res)
+        self.assertIn("evidence_refs 含无法解析", str(bg_res))
+
+        mixed_gap = copy.deepcopy(ext_only)
+        mixed_gap["review_summary"].pop("reader_guide", None)
+        mixed_gap["story_details"][0]["evidence_refs"] = ["view:logical/node:wallet-balance", f"gap:{gap_id}"]
+        cand_mix = feat / "blueprint" / "cand-mix-gap.yaml"
+        cand_mix.write_text(_dump_yaml(mixed_gap), encoding="utf-8")
+        c_mix, mix_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_mix), "--provider", "offline-r3-mix")
+        self.assertEqual(1, c_mix, mix_res)
+        self.assertIn("没有统计点", str(mix_res))
+        self.assertNotIn("reader_guide", str(mix_res))
+
+        # S04b: empty flow in review projection blocks before dispatch; constraintsFact oneOf reports concrete branch error
+        contracts_dir = feat / "blueprint" / "contracts"
+        contracts_dir.mkdir(parents=True, exist_ok=True)
+        se_rel = f"doc/features/{fid}/blueprint/contracts/se-interfaces.yaml"
+        map_rel = f"doc/features/{fid}/blueprint/contracts/mappings.yaml"
+        ef_prov = copy.deepcopy(base_r3["provenance"])
+        (contracts_dir / "se-interfaces.yaml").write_text(_dump_yaml({
+            "version": 1, "material": "se",
+            "operations": {"opEmptyFlow": {
+                "operation_id": "opEmptyFlow", "direction": "request_response", "version": "1.0", "provenance": ef_prov,
+            }},
+            "dtos": {
+                "EmptyReq": {
+                    "dto_id": "EmptyReq", "provenance": ef_prov,
+                    "fields": [{"field_id": "id", "type": "string", "required": True, "nullable": False, "semantics": "id"}],
+                },
+                "EmptyResp": {
+                    "dto_id": "EmptyResp", "provenance": ef_prov,
+                    "fields": [{"field_id": "ok", "type": "boolean", "required": True, "nullable": False, "semantics": "ok"}],
+                },
+            },
+            "errors": {"err": {"items": [{"code": "err-0", "semantics": "ok"}], "provenance": ef_prov}},
+            "idempotency": {"op": {"rule": "idempotent"}},
+            "nfr": {"ver": {"requirements": ["1.0"]}},
+        }), encoding="utf-8")
+        (contracts_dir / "mappings.yaml").write_text(_dump_yaml({
+            "mappings": {"opEmptyFlow": [
+                {"mapping_id": "map-id", "kind": "direct", "source_fields": ["id"],
+                 "target_field": "EmptyReq.id", "rule": "direct", "provenance": ef_prov},
+                {"mapping_id": "map-ok", "kind": "direct", "source_fields": ["ok"],
+                 "target_field": "EmptyResp.ok", "rule": "direct", "provenance": ef_prov},
+            ]}
+        }), encoding="utf-8")
+        empty_flow_bp = copy.deepcopy(base_r3)
+        empty_flow_bp["review_summary"].pop("reader_guide", None)
+        empty_flow_bp.setdefault("data_domains", []).append({
+            "data_domain_id": "dd-empty-flow", "usage": "余额缓存", "retention": "会话",
+            "isolation": "用户", "cleanup": "登出", "security": "无敏感字段",
+        })
+        empty_flow_bp.setdefault("contracts", []).append({
+            "contract_id": "ct-empty-flow",
+            "provenance": ef_prov,
+            "operation": {
+                "operation_id": "opEmptyFlow", "direction": "request_response", "version": "1.0",
+                "source_ref": f"{se_rel}#/operations/opEmptyFlow",
+                "verification_refs": ["AC-001"],
+            },
+            "request_dto": {
+                "dto_id": "EmptyReq", "source_ref": f"{se_rel}#/dtos/EmptyReq",
+                "verification_refs": ["AC-001"],
+                "fields": [{"field_id": "id", "type": "string", "required": True, "nullable": False,
+                            "semantics": "id", "source_ref": f"{se_rel}#/dtos/EmptyReq/fields/0",
+                            "verification_refs": ["AC-001"], "provenance": ef_prov}],
+            },
+            "response_dto": {
+                "dto_id": "EmptyResp", "source_ref": f"{se_rel}#/dtos/EmptyResp",
+                "verification_refs": ["AC-001"],
+                "fields": [{"field_id": "ok", "type": "boolean", "required": True, "nullable": False,
+                            "semantics": "ok", "source_ref": f"{se_rel}#/dtos/EmptyResp/fields/0",
+                            "verification_refs": ["AC-001"], "provenance": ef_prov}],
+            },
+            "mappings": [
+                {"mapping_id": "map-id", "kind": "direct", "source_fields": ["id"], "target_field": "EmptyReq.id",
+                 "rule": "direct", "source_ref": f"{map_rel}#/mappings/opEmptyFlow/0",
+                 "verification_refs": ["AC-001"], "provenance": ef_prov},
+                {"mapping_id": "map-ok", "kind": "direct", "source_fields": ["ok"], "target_field": "EmptyResp.ok",
+                 "rule": "direct", "source_ref": f"{map_rel}#/mappings/opEmptyFlow/1",
+                 "verification_refs": ["AC-001"], "provenance": ef_prov},
+            ],
+            "errors": {"source_ref": f"{se_rel}#/errors/err",
+                       "verification_refs": ["AC-001"], "items": [{"code": "err-0", "semantics": "ok"}]},
+            "idempotency": {"source_ref": f"{se_rel}#/idempotency/op",
+                            "verification_refs": ["AC-001"], "rule": "idempotent"},
+            "nfr": {"source_ref": f"{se_rel}#/nfr/ver",
+                    "verification_refs": ["AC-001"], "requirements": ["1.0"]},
+            "owner": "wallet-team",
+            "needed_by": f"{fid}:wallet-main-module",
+        })
+        rt_view = next(v for v in empty_flow_bp["design_views"] if v.get("view_id") == "runtime")
+        rt_view["evolution_impact"] = "changed"
+        rt_view.pop("unchanged_evidence", None)
+        rt_view["delta"] = "add empty flow"
+        rt_view["nodes"] = [{
+            "node_id": "rt-balance-node", "owner": "wallet-team",
+            "current_state": "static", "target_state": "flow",
+            "provenance": ef_prov, "verification_refs": ["AC-001"],
+            "design_basis_refs": ["view:logical/node:wallet-balance", "view:runtime/flow:flow-empty-test"],
+        }]
+        rt_view.setdefault("runtime_data_flows", []).append({
+            "flow_id": "flow-empty-test",
+            "name": "空流程测试",
+            "provenance": ef_prov,
+            "data_domain_refs": ["dd-empty-flow"],
+            "external_contract_refs": ["contract:ct-empty-flow"],
+            "source_of_truth": {
+                "authority": "view:logical/node:wallet-balance",
+                "persistence": "view:development/node:wallet-main-module",
+                "projections_and_caches": ["view:logical/node:wallet-balance"],
+                "reconciliation": "云侧覆盖缓存",
+            },
+            "triggers": [{"kind": "user_entry", "timing": "进入首页", "idempotency": "每次重查"}],
+            "initial_load": {
+                "initial_load_id": "load-empty", "strategy": "先缓存后远端",
+                "owner": "wallet-main", "data_scope": "当前账号", "freshness": "每次重查",
+            },
+            "state_owner": {"ref": "view:development/node:wallet-main-module", "states": ["idle", "loaded"]},
+            "mutations": [],
+            "publications": [],
+            "subscriptions": [],
+            "consumers": [{
+                "consumer_id": "cons-empty",
+                "ref": "view:development/node:wallet-main-module",
+                "initial_load_ref": "initial-load:load-empty",
+            }],
+            "failure_recovery": {"recovery_id": "rec-empty", "handling": "保留缓存", "retry": "重进重试"},
+            "decisions_and_gaps": [],
+            "evidence_refs": ["02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets"],
+            "verification_refs": ["AC-001"],
+            "logical_contract_refs": ["contract:ct-empty-flow"],
+            "development_owner_ref": "view:development/node:wallet-main-module",
+            "lifecycle_coverage": {},
+        })
+        empty_flow_bp.setdefault("app_lens", {})["runtime_flow_trigger_assessment"] = {
+            k: {"applies": k != "background_system_external_scheduled_write",
+                "evidence_refs": ["view:runtime/flow:flow-empty-test"]}
+            for k in (
+                "persistent_or_remote_ui", "multiple_consumers",
+                "background_system_external_scheduled_write", "cold_start_resume_mount_account_switch",
+                "user_mutation_refreshes_other_consumers", "cache_sync_freshness_consistency_process_recreation",
+            )
+        }
+        cand_empty_flow = feat / "blueprint" / "cand-empty-flow.yaml"
+        cand_empty_flow.write_text(_dump_yaml(empty_flow_bp), encoding="utf-8")
+        c_ef, ef_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_empty_flow), "--provider", "offline-empty-flow")
+        self.assertEqual(1, c_ef, ef_res)
+        self.assertIn("review_projection", str(ef_res))
+
+        km_path = self.root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
+        probe_path = self.root / "doc" / "extensions" / "devops" / "knowledge" / "constraints" / "oneof-probe.md"
+        probe_path.parent.mkdir(parents=True, exist_ok=True)
+        probe_path.write_text(
+            "---\nname: oneof-probe\nkind: constraints\nform: entries\napplies_when: 所有需求\n---\n\n"
+            "# OneOf Probe\n\n## 条目\n\n"
+            "| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证（执行体） | 探针 |\n"
+            "|---|---|---|---|---|---|---|\n"
+            "| PR-01 | 互斥验证探测规则 | 基线 | 所有 | 仅用于结构检查 | 模型：核对 | 无 |\n",
+            encoding="utf-8",
+        )
+        orig_km = km_path.read_text(encoding="utf-8")
+        try:
+            km_path.write_text("entries:\n  - {path: constraints/oneof-probe.md, enabled: true}\n", encoding="utf-8")
+            bad_oneof_bp = copy.deepcopy(base_r3)
+            bad_oneof_bp["review_summary"].pop("reader_guide", None)
+            bad_oneof_bp["discovery"]["facts"].append({
+                "fact_id": "knowledge-oneof-bad",
+                "subject": "doc/extensions/devops/knowledge/constraints/oneof-probe.md",
+                "value": {"knowledge_kind": "constraints", "outcome": "not_applicable", "rationale": "x", "items": []},
+                "provenance": {**copy.deepcopy(base_r3["provenance"]), "source_kind": "knowledge",
+                               "source_ref": "doc/extensions/devops/knowledge/constraints/oneof-probe.md"},
+            })
+            cand_oneof = feat / "blueprint" / "cand-bad-oneof.yaml"
+            cand_oneof.write_text(_dump_yaml(bad_oneof_bp), encoding="utf-8")
+            c_oo, oo_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_oneof), "--provider", "offline-oneof")
+            self.assertEqual(1, c_oo, oo_res)
+            self.assertIn("分支1", str(oo_res))
+            self.assertIn("分支2", str(oo_res))
+        finally:
+            km_path.write_text(orig_km, encoding="utf-8")
+
         guide_mod = _run_node(
             self.root,
             f"import * as fs from 'node:fs'; import {{ createRequire }} from 'node:module'; import * as path from 'node:path';"
@@ -888,27 +1077,11 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         c_ext, p_ext = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_ext), "--provider", "offline-r3-ext")
         self.assertEqual((0, True), (c_ext, p_ext.get("ok")), p_ext)
         self.assertTrue(any("blueprint_reader_guide_heading_demoted" in w for w in p_ext.get("warnings", [])), p_ext)
-
-        # Bad ref + valid gap -> MUST STILL reject (not masked by gap)
-        bad_gap = copy.deepcopy(ext_only)
-        bad_gap["review_summary"].pop("reader_guide", None)
-        bad_gap["story_details"][0]["evidence_refs"] = [f"gap:{gap_id}", "view:logical/node:missing-node"]
-        cand_bad_gap = feat / "blueprint" / "cand-bad-gap.yaml"
-        cand_bad_gap.write_text(_dump_yaml(bad_gap), encoding="utf-8")
-        c_bg, bg_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_bad_gap), "--provider", "offline-r3-bg")
-        self.assertEqual(1, c_bg, bg_res)
-        self.assertIn("evidence_refs 含无法解析", str(bg_res))
-
-        # Mixed valid local ref + valid gap without 统计点 table -> MUST STILL require local indicatorShape
-        mixed_gap = copy.deepcopy(ext_only)
-        mixed_gap["review_summary"].pop("reader_guide", None)
-        mixed_gap["story_details"][0]["evidence_refs"] = ["view:logical/node:wallet-balance", f"gap:{gap_id}"]
-        cand_mix = feat / "blueprint" / "cand-mix-gap.yaml"
-        cand_mix.write_text(_dump_yaml(mixed_gap), encoding="utf-8")
-        c_mix, mix_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_mix), "--provider", "offline-r3-mix")
-        self.assertEqual(1, c_mix, mix_res)
-        self.assertIn("没有统计点", str(mix_res))
-        self.assertNotIn("reader_guide", str(mix_res))
+        # Pending-first check while p_ext is unreceived: changing candidate, --new, --full all preserve p_ext
+        self.assertTrue(p_ext.get("dispatch_prompt"))
+        self.assertIn(p_ext["task"], p_ext.get("receive_command", ""))
+        c_pf1, pf1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_bad_gap), "--new", "--full", "--provider", "offline-r3-ext")
+        self.assertEqual((0, True, True, p_ext["task"]), (c_pf1, pf1.get("reused"), pf1.get("reused_pending"), pf1.get("task")), pf1)
 
         # R3 事实口径核验：仅挂 gap 的明细不机械推断“纯外部/无端侧义务”，只报事实缺口与责任/解锁信息
         stat_uri = (DEV_EXT / "base" / "hooks" / "shared" / "stat-points.mjs").resolve().as_uri()
@@ -988,15 +1161,19 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertTrue((self.root / p_self_bf["reply"]).is_file(), "重建时应保留受损原件")
         merged_r2b_path.write_bytes(merged_r2b_orig)
 
-        # Now test clean bound incremental prepare -> tamper merged_r2b before receive -> reject
+        # Explicitly close unreceived rebuild round re_bad while preparing cand_r2d -> binds p_self_bf; then tamper merged_r2b before receive -> reject
         bp_r2d = copy.deepcopy(bp_r2b)
         next(v for v in bp_r2d["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "r2d bound delta"
         cand_r2d = feat / "blueprint" / "cand-r2d.yaml"
         cand_r2d.write_text(_dump_yaml(bp_r2d), encoding="utf-8")
-        c_p2d_ok, p_p2d = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_r2d), "--provider", "offline-r3-ext")
+        c_p2d_ok, p_p2d = _run_cli(
+            self.root, "review", "--feature", fid, "--target", "blueprint", "--prepare", "--new",
+            "--candidate", str(cand_r2d), "--task", re_bad["task"],
+            "--completion", json.dumps({"invocation": "inv-rebad-close", "state": "cancelled"}),
+            "--reason", "结束损坏重建测试轮", "--provider", "offline-r3-ext",
+        )
         self.assertEqual(0, c_p2d_ok, p_p2d)
         self.assertTrue(p_p2d.get("previous_merged_path"))
-        # Wait: p_self_bf's round is no longer latestReceived if rebuild round re_bad wasn't received; p_self_bf STILL is latestReceived!
         merged_r2b_path.write_text('{"items":[]}\n', encoding="utf-8")
         rep_r2d = self.root / p_p2d["reply"]
         rep_r2d.write_text(self._build_reply(bp_r2d, p_p2d["selected_scopes"], blocker_first=False), encoding="utf-8")
@@ -1009,12 +1186,27 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(1, c_tamper_r, tamper_r)
         self.assertIn("累计质询真源", str(tamper_r))
 
-        # Latest-received corrupted round MUST NOT skip back to earlier pass
+        # Trying to explicitly withdraw p_p2d when valid reply.md exists on disk MUST be refused until receive
+        c_wd_blk, wd_blk = _run_cli(
+            self.root, "review", "--feature", fid, "--target", "blueprint", "--prepare", "--new",
+            "--task", p_p2d["task"], "--completion", json.dumps({"invocation": "inv-r2d-wd-blk", "state": "cancelled"}),
+            "--reason", "尝试带有效报告撤回",
+        )
+        self.assertEqual(1, c_wd_blk, wd_blk)
+        self.assertIn("禁止借撤回跳过收件", str(wd_blk))
+        # After removing the unreceived report file (simulating genuine withdrawal without report), explicit withdrawal succeeds;
+        # latest-received corrupted round MUST NOT skip back to earlier pass
+        rep_r2d.unlink()
         bp_r2e = copy.deepcopy(bp_r2d)
         next(v for v in bp_r2e["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "r2e delta"
         cand_r2e = feat / "blueprint" / "cand-r2e.yaml"
         cand_r2e.write_text(_dump_yaml(bp_r2e), encoding="utf-8")
-        c_fb, p_fb = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_r2e), "--provider", "offline-r3-ext")
+        c_fb, p_fb = _run_cli(
+            self.root, "review", "--feature", fid, "--target", "blueprint", "--prepare", "--new",
+            "--candidate", str(cand_r2e), "--task", p_p2d["task"],
+            "--completion", json.dumps({"invocation": "inv-r2d-wd-ok", "state": "cancelled"}),
+            "--reason", "依赖真源损坏后明确撤回重派", "--provider", "offline-r3-ext",
+        )
         self.assertEqual((0, set(p_ext["selected_scopes"])), (c_fb, set(p_fb["selected_scopes"])), p_fb)
         self.assertIn("scope_fallback_reason", p_fb)
         self.assertNotIn("previous_merged_path", p_fb)

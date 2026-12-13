@@ -161,13 +161,15 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
   const resolvedRead = designRead ?? loadDesignRead(paths, bp);
   if (resolvedRead?.blueprint) bp = resolvedRead.blueprint;
   const storyText = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf-8') : '';
+  const canonicalText = storyText ? String(canonicalStoryBytes(paths.featureRoot).text ?? storyText) : '';
   const {
     adoptedMaterials, inventoryMaterials, adoptedPrototypes, availablePrototypes,
-  } = resolveAdoptedMaterials(paths.root, paths.feature, { designRead: resolvedRead, storyText });
+  } = resolveAdoptedMaterials(paths.root, paths.feature, { designRead: resolvedRead, storyText: canonicalText || storyText });
   const uxPrototypes = [...adoptedPrototypes, ...availablePrototypes];
   const figDir = path.join(paths.featureRoot, 'AR', 'story-src', 'figures');
-  const figureSources = fs.existsSync(figDir)
-    ? fs.readdirSync(figDir).filter(f => f.endsWith('.mmd')).sort().map(f => `${paths.featureRel}/AR/story-src/figures/${f}`)
+  const figureSources = canonicalText
+    ? formalFigures(canonicalText).filter(f => f.id).map(f => `${paths.featureRel}/AR/story-src/figures/${f.id}.mmd`)
+      .filter(rel => fs.existsSync(path.join(paths.root, ...rel.split('/'))))
     : [];
   const blueprintGraphs = Array.isArray(bp?.generated_graphs)
     ? bp.generated_graphs.map(g => ({ graph_id: g?.graph_id, path: g?.path || g?.artifact_path || null })).filter(g => g.graph_id)
@@ -212,7 +214,7 @@ export function computeReviewIdentity(projectRoot, feature, { preloaded = null }
   if (!bpDoc) {
     try { bpDoc = parseYamlForProject(paths.root, bpBytes.toString('utf8')); } catch {}
   }
-  const admCheck = preloaded?.admission ?? isAdmittedBlueprintCurrentOrEquivalent(paths, st, bpSha, projSha, bpDoc);
+  const admCheck = preloaded?.admission ?? isAdmittedBlueprintCurrentOrEquivalent(paths, st, bpSha, projSha, bpDoc, preloaded?.designRead ?? null);
   if (!admCheck.admitted) {
     throw new GateError(admCheck.reason || '蓝图尚未通过当前版准入（请先完成 S3 review --admit 并刷新投影）');
   }
@@ -239,13 +241,19 @@ export function computeReviewIdentity(projectRoot, feature, { preloaded = null }
       addRow('meeting_evidence', m.evidencePath, m.evidenceSha || fileSha256(path.join(paths.root, ...posix(m.evidencePath).split('/'))));
     }
   }
+  let seenDocRefresh = false;
   for (const mt of meetings) {
     if (Array.isArray(mt.adoptedCorrections)) {
       addRow('meeting_corrections', `${mt.evidencePath || mt.rawPath || mt.originalPath}#adopted_corrections`, sha256Hex(canonicalJson(mt.adoptedCorrections)));
     }
     if (mt.refreshPath) {
+      seenDocRefresh = true;
       addRow('meeting_refresh', mt.refreshPath, hashLfFile(path.join(paths.root, ...posix(mt.refreshPath).split('/'))));
     }
+  }
+  const docRefreshAbs = path.join(paths.featureRoot, 'AR', 'story-src', 'doc-refresh.md');
+  if (!seenDocRefresh && fs.existsSync(docRefreshAbs)) {
+    addRow('meeting_refresh', `${paths.featureRel}/AR/story-src/doc-refresh.md`, hashLfFile(docRefreshAbs));
   }
   for (const p of adoptedPrototypes) addRow('adopted_prototype', p.path, p.sha256);
   for (const cf of conflictFiles) {
@@ -601,18 +609,18 @@ function inspectProjectionCurrent(projectRoot, bpId, bpDoc = null) {
   }
 }
 
-export function isAdmittedBlueprintCurrentOrEquivalent(paths, state, bpSha, projSha, bpDoc = null) {
+export function inspectLatestBlueprintQuestioning(state) {
   const reviews = Array.isArray(state?.reviews) ? state.reviews : [];
   const latestBpQ = [...reviews].reverse().find(r => r.kind === 'blueprint_questioning' && !r.superseded) ?? null;
   if (latestBpQ && !latestBpQ.received) {
     return {
-      admitted: false, exact: false, latestBpQ, pending_questioning: true,
+      latestBpQ, pending_questioning: true, questioning_blocked: false, pending_admit: false,
       reason: `存在待收件的最新蓝图独立质询轮次（r${latestBpQ.round_id}，任务 ${latestBpQ.task}），须先完成 review --receive 与 review --admit`,
     };
   }
   if (latestBpQ && (latestBpQ.received?.blocker_count ?? 0) > 0) {
     return {
-      admitted: false, exact: false, latestBpQ, questioning_blocked: true,
+      latestBpQ, pending_questioning: false, questioning_blocked: true, pending_admit: false,
       reason: `最新蓝图质询轮次（r${latestBpQ.round_id}）存在 ${latestBpQ.received.blocker_count} 个阻断项，请退回蓝图设计修改并重派质询；旧正式蓝图与投影保持不变`,
     };
   }
@@ -624,10 +632,19 @@ export function isAdmittedBlueprintCurrentOrEquivalent(paths, state, bpSha, proj
   );
   if (latestBpQ && !bpAdmittedMatch) {
     return {
-      admitted: false, exact: false, latestBpQ, pending_admit: true,
+      latestBpQ, pending_questioning: false, questioning_blocked: false, pending_admit: true,
       reason: `最新蓝图质询轮次（r${latestBpQ.round_id}）已通过但尚未准入，请执行 review --admit 刷新正式蓝图与投影`,
     };
   }
+  return { latestBpQ, pending_questioning: false, questioning_blocked: false, pending_admit: false, reason: null };
+}
+
+export function isAdmittedBlueprintCurrentOrEquivalent(paths, state, bpSha, projSha, bpDoc = null, preloadedRead = null) {
+  const qState = inspectLatestBlueprintQuestioning(state);
+  const { latestBpQ } = qState;
+  if (qState.pending_questioning) return { admitted: false, exact: false, latestBpQ, pending_questioning: true, reason: qState.reason };
+  if (qState.questioning_blocked) return { admitted: false, exact: false, latestBpQ, questioning_blocked: true, reason: qState.reason };
+  if (qState.pending_admit) return { admitted: false, exact: false, latestBpQ, pending_admit: true, reason: qState.reason };
   if (state?.blueprint?.admission?.status !== 'pass' || !bpSha || !projSha) {
     return { admitted: false, exact: false, latestBpQ };
   }
@@ -636,7 +653,7 @@ export function isAdmittedBlueprintCurrentOrEquivalent(paths, state, bpSha, proj
     try { currBp = parseYamlForProject(paths.root, fs.readFileSync(paths.blueprintPath, 'utf-8')); } catch { currBp = null; }
   }
   // 即使 YAML 与投影摘要恰好相等，只要原生 Harness 可用，每次也单遍调用原生 readBlueprint('draft') 核当前投影与 CU/来源依赖，不跳过原生校验
-  const designRead = loadDesignRead(paths, currBp);
+  const designRead = preloadedRead ?? loadDesignRead(paths, currBp);
   if (designRead) {
     if (designRead.blueprint) currBp = designRead.blueprint;
     if (designRead.status !== 'ok' || !designRead.admitted) {

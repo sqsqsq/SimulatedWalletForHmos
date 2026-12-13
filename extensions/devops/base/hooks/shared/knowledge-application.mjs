@@ -78,12 +78,42 @@ export function knowledgeContext(projectRoot, active = activation(projectRoot)) 
   return { digest: sha(JSON.stringify(entries.map(f => [f.source_ref, f.kind, f.form, f.sha256]))), entries };
 }
 
+function schemaValueAtPath(root, dotPath) {
+  let cur = root;
+  const parts = String(dotPath ?? '$').replace(/^\$\.?/, '').split('.').filter(Boolean);
+  for (const part of parts) {
+    const arrM = /^([^[]*)\[(\d+)\]$/.exec(part);
+    if (arrM) {
+      if (arrM[1]) cur = cur?.[arrM[1]];
+      cur = Array.isArray(cur) ? cur[Number(arrM[2])] : undefined;
+    } else {
+      cur = cur?.[part];
+    }
+  }
+  return cur;
+}
+
+function formatOneOfDiagnostics(lite, value, schema, defName, v) {
+  const targetVal = schemaValueAtPath(value, v.path);
+  const subName = /\bitems\[\d+\]$/.test(v.path) && defName === 'constraintsFact' ? 'constraintItem' : defName;
+  const def = schema?.$defs?.[subName];
+  if (!Array.isArray(def?.oneOf)) return `${v.path} ${v.message}`;
+  const branchNotes = def.oneOf.map((branch, idx) => {
+    const req = Array.isArray(branch.required) ? branch.required.join('/') : `分支${idx + 1}`;
+    const errs = lite.validateLiteSchema(targetVal, branch, schema, v.path).map(e => `${e.path} ${e.message}`);
+    return `分支${idx + 1}(${req}): ${errs.length ? errs.slice(0, 3).join('；') : '同时命中多个互斥分支'}`;
+  });
+  return `${v.path} ${v.message}【${branchNotes.join(' | ')}】`;
+}
+
 function schemaCheck(native, value, name) {
   const lite = native.module('scripts/utils/lite-json-schema.ts');
   const schema = JSON.parse(fs.readFileSync(SCHEMA, 'utf-8'));
   const unsupported = lite.auditSchemaSupport(schema);
   if (unsupported.length) throw new Error(`${SCHEMA} 用了原生校验器不支持的关键字：${JSON.stringify(unsupported)}`);
-  return lite.validateLiteSchema(value, { $ref: `#/$defs/${name}` }, schema).map(v => `${v.path} ${v.message}`);
+  return lite.validateLiteSchema(value, { $ref: `#/$defs/${name}` }, schema).map(v => (
+    String(v.message ?? '').includes('oneOf 不符') ? formatOneOfDiagnostics(lite, value, schema, name, v) : `${v.path} ${v.message}`
+  ));
 }
 
 /**

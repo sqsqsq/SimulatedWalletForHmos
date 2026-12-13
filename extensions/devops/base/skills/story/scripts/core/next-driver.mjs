@@ -249,8 +249,22 @@ function deriveStageState(paths, state, opts = {}) {
     opts._bpCache.bpDoc = admission.parsedBp ?? null;
   }
   if (!admission.admitted) {
-    if (admission.pending_questioning) return { stage: 'S3', outcome: 'action', next: 'review --receive', evidence, ...(admission.reason ? { reason: admission.reason } : {}) };
-    if (admission.questioning_blocked) return { stage: 'S3', outcome: 'action', next: 'review --prepare', evidence, ...(admission.reason ? { reason: admission.reason } : {}) };
+    const q = admission.latestBpQ;
+    if (admission.pending_questioning) {
+      return {
+        stage: 'S3', outcome: 'action', next: 'review --receive', evidence,
+        ...(q ? { q_task: q.task, q_report: q.report, q_provider: q.provider_label ?? null, q_round: q.round_id } : {}),
+        ...(admission.reason ? { reason: admission.reason } : {}),
+      };
+    }
+    if (admission.questioning_blocked) {
+      return {
+        stage: 'S3', outcome: 'action', next: 'review --prepare', evidence,
+        questioning_blocked: true,
+        ...(q ? { failed_report: q.report, q_merged: q.received?.merged_path ?? null, q_round: q.round_id } : {}),
+        ...(admission.reason ? { reason: admission.reason } : {}),
+      };
+    }
     if (admission.projection_status && admission.projection_status !== 'current') {
       return { stage: 'S3', outcome: 'action', next: 'review --admit', evidence, reason: admission.reason, ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
     }
@@ -280,10 +294,11 @@ function deriveStageState(paths, state, opts = {}) {
       return {
         stage: 'S4',
         outcome: 'action',
-        next: 'fix-story',
+        next: 'check',
+        edit_target: 'AR/story.md',
         evidence,
         failed_report: failSr.report,
-        reason: `当前版 Story 独立审查未通过（r${failSr.round_id}，blocker=${failSr.blocker_count}，报告 ${failSr.report}）；请按报告修订 AR/story.md 后执行 check 与 review --prepare（若确需不改稿重审同版，请显式执行 review --prepare --new）`,
+        reason: `当前版 Story 独立审查未通过（r${failSr.round_id}，blocker=${failSr.blocker_count}，报告 ${failSr.report}）；请按报告修订 AR/story.md（若属蓝图设计事实错误，按 story-write.md 交回设计负责方）后执行 project 与 check（若确需不改稿重审同版，请显式执行 review --prepare --new）`,
       };
     }
     if (rev?.pending_figures?.length) {
@@ -300,13 +315,18 @@ function deriveStageState(paths, state, opts = {}) {
       }
       const failFig = rev.failed_figure_reviews?.[needFig];
       if (failFig) {
+        const figCheck = identity?.figureAssets?.[needFig]?.check;
+        const svgDiags = figCheck && !figCheck.ok ? (figCheck.issues ?? []) : [];
         return {
           stage: 'S4',
           outcome: 'action',
-          next: `fix-figure --figure ${needFig}`,
+          next: 'next',
+          edit_target: `AR/figures/${needFig}.svg`,
+          figure_id: needFig,
           evidence,
           failed_report: failFig.report,
-          reason: `单图 ${needFig} 独立复核未通过（r${failFig.round_id}，blocker=${failFig.blocker_count}，报告 ${failFig.report}）；请按报告修订 AR/figures/${needFig}.svg（若图义有误回 AR/story.md 修 Mermaid 并 project）后再派 review --prepare --figure ${needFig}（若确需原图重审，请显式加 --new）`,
+          ...(svgDiags.length ? { svg_diagnostics: svgDiags } : {}),
+          reason: `单图 ${needFig} 独立复核未通过（r${failFig.round_id}，blocker=${failFig.blocker_count}，报告 ${failFig.report}）；请先修订 AR/figures/${needFig}.svg（若图义有误回 AR/story.md 改 Mermaid 并 project）${svgDiags.length ? `，并先修复 SVG 结构检查问题：${svgDiags.join('；')}` : ''}；改好后运行 next 推进重派（若确需原图重审，请显式加 --new）`,
         };
       }
       return {
@@ -353,6 +373,11 @@ export function readStatus(projectRoot, feature, opts = {}) {
     ...(d.update_round ? { update_round: d.update_round } : {}),
     ...(d.reason ? { reason: d.reason } : {}),
     ...(d.failed_report ? { failed_report: d.failed_report } : {}),
+    ...(d.edit_target ? { edit_target: d.edit_target } : {}),
+    ...(d.figure_id ? { figure_id: d.figure_id } : {}),
+    ...(d.svg_diagnostics ? { svg_diagnostics: d.svg_diagnostics } : {}),
+    ...(d.q_task ? { q_task: d.q_task, q_report: d.q_report, q_provider: d.q_provider } : {}),
+    ...(d.q_merged ? { q_merged: d.q_merged } : {}),
     ...(d.rebuild_command ? { rebuild_command: d.rebuild_command } : {}),
   };
 }
@@ -409,12 +434,37 @@ function buildTaskCard(paths, s, bpCache = null) {
   }
   if (s.stage === 'S3') {
     const cmdS3 = s.rebuild_command ? s.rebuild_command
-      : (['review --prepare', 'review --receive', 'review --admit'].includes(s.next) ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`);
+      : s.next === 'review --receive'
+        ? `${cli} review --feature ${id} --receive --task ${s.q_task || '<任务md路径>'} --provider ${s.q_provider || '<本轮独立提供者>'} --completion '<HOST_COMPLETION_JSON>' --receipt '<RAW_RECEIPT_JSON>'`
+        : (['review --prepare', 'review --admit'].includes(s.next) ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`);
+    const s3Inputs = s.next === 'review --receive'
+      ? [
+        ...(s.q_task ? [`待收质询任务：${s.q_task}（报告：${s.q_report}，provider：${s.q_provider || '<本轮独立提供者>'}）`] : []),
+        `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
+        `${paths.materialsRel} 采用版本与有效人答`,
+      ]
+      : s.questioning_blocked
+        ? [
+          ...(s.failed_report ? [`上轮质询报告：${s.failed_report}`] : []),
+          ...(s.q_merged ? [`上轮累计质询结论：${s.q_merged}`] : []),
+          `${paths.extensionDir}/devops/base/hooks/blueprint/author.md`,
+          `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
+          `${paths.materialsRel} 采用版本与有效人答`,
+        ]
+        : [
+          `原生 /component-design 入口（知识取材命令：\`node ${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --blueprint ${id} --action discovery --audience author\` 与 \`--action design --audience author\`）`,
+          `${paths.extensionDir}/devops/base/hooks/blueprint/author.md`,
+          `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
+          `${paths.materialsRel} 采用版本与有效人答`,
+        ];
+    const s3Outputs = s.next === 'review --receive'
+      ? ['先按上面待收任务派发独立读者并接收真实回执（含 blocker 也要先 `review --receive`，随后按结果修订或 `--admit`）；仅确已撤回且无有效报告时用 `review --target blueprint --prepare --new --task <p> --completion <j> --reason <说明>` 替代失效轮。']
+      : [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml（写操作四态：明确成功/明确拒绝/部分副作用/结果未知），经 review --prepare/--receive/--admit 独立质询并准入刷新投影（修订轮默认沿上次已收回复按受影响范围复派）。`];
     return renderCard(s.reason ? `S3，${s.reason}`
       : s.next === 'review --admit' ? `S3，本轮蓝图质询已通过且无阻断，执行正式准入并刷新投影。`
         : `S3，完成 ${id} 同根组件蓝图设计、独立质询与准入。`,
-    [`${paths.extensionDir}/devops/base/hooks/blueprint/author.md`, `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`, `${paths.materialsRel} 采用版本与有效人答`],
-    [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml（写操作四态：明确成功/明确拒绝/部分副作用/结果未知），经 review --prepare/--receive/--admit 独立质询并准入刷新投影（修订轮默认沿上次已收回复按受影响范围复派）。`],
+    s3Inputs,
+    s3Outputs,
     '无外部/持久化写副作用的操作可不挂 operation_outcomes；外部未定记 open_decision；显式 `--full` 才强制全范围复核。',
     cmdS3);
   }
@@ -430,23 +480,27 @@ function buildTaskCard(paths, s, bpCache = null) {
         `${cli} review --prepare --figure ${fid} --creator <制作者或会话标识> --feature ${id}`,
       );
     }
-    if (s.next.startsWith('fix-figure --figure ')) {
-      const fid = s.next.slice('fix-figure --figure '.length).trim();
+    if (s.figure_id && s.edit_target === `AR/figures/${s.figure_id}.svg`) {
+      const fid = s.figure_id;
+      const svgDiags = Array.isArray(s.svg_diagnostics) ? s.svg_diagnostics : [];
       return renderCard(
-        `S4，${s.reason || `单图 ${fid} 独立复核未通过，请先按复核报告修订 SVG（或回 AR/story.md 改 Mermaid）`}`,
+        `S4，${s.reason || `单图 ${fid} 独立复核未通过，请先按复核报告修订 ${paths.featureRel}/AR/figures/${fid}.svg`}`,
         [s.failed_report || `${paths.featureRel}/AR/story-src/reviews/`, `${paths.featureRel}/AR/figures/${fid}.svg`, `${paths.featureRel}/AR/story-src/figures/${fid}.mmd`, `${paths.featureRel}/AR/story.md`, `${paths.extensionDir}/devops/base/skills/story/reference/svg.md`, bpCanonical],
-        [`依据未通过复核报告修订 ${paths.featureRel}/AR/figures/${fid}.svg 并通过 \`docx-svg.py --check-svg\`；若图义有误回 ${paths.featureRel}/AR/story.md 改正式 Mermaid 并 \`project\`，改好后由 \`next\` 推进重新派单。`],
+        [
+          ...(svgDiags.length ? [`当前 SVG 结构诊断未通过（请一并修复）：${svgDiags.join('；')}`] : []),
+          `依据未通过复核报告修订 ${paths.featureRel}/AR/figures/${fid}.svg 并通过 \`docx-svg.py --check-svg\`；若图义有误回 ${paths.featureRel}/AR/story.md 改正式 Mermaid 并 \`project\`，改好后由 \`next\` 推进重派。`,
+        ],
         `仅当未改图而确有理由复查同版资产时，显式运行 \`${cli} review --prepare --figure ${fid} --new --creator <制作者或会话标识> --feature ${id}\`。`,
         `${cli} next --feature ${id}`,
       );
     }
     const stForCard = readJsonSafe(paths.statePath).data;
     const summary = summarizeAuthoringInputs(paths, stForCard, bpCache?.bpDoc ?? null, bpCache?.designRead ?? null);
-    if (s.next === 'fix-story') {
+    if (s.edit_target === 'AR/story.md') {
       return renderCard(
         `S4，${s.reason || `${id} 当前版 Story 独立审查未通过，请先按报告修订正文`}`,
         [s.failed_report || `${paths.featureRel}/AR/story-src/reviews/`, `${paths.featureRel}/AR/story.md`, `${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, ...summary.cardLines],
-        [`逐条处理未通过报告的阻断与开放发现，修订 ${paths.featureRel}/AR/story.md 并通过 \`project\` 与 \`check\`；改稿后 \`next\` 将清除旧阻断路由至 \`review --prepare\`。`],
+        [`逐条处理未通过报告的阻断与开放发现，修订 ${paths.featureRel}/AR/story.md 并通过 \`project\` 与 \`check\`（若发现蓝图设计事实有误，按 \`story-write.md\` 交回设计负责方）；改稿后 \`next\` 将清除旧阻断路由至 \`review --prepare\`。`],
         `仅当未改稿而确有理由重审同版正文时，显式运行 \`${cli} review --prepare --new --feature ${id}\`。`,
         `${cli} check --feature ${id}`,
       );

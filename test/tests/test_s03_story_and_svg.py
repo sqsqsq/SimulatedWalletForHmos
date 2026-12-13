@@ -369,10 +369,17 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         (feat / "AR" / "story-src" / "story-flow.json").unlink(missing_ok=True)
 
         # S4 next card points straight to AR/story.md & story-cli project, with clean R4 split
+        # Plant a leftover unreferenced .mmd in AR/story-src/figures/ to prove R4 formalFigures excludes retired/unused files on disk
+        figs_src_dir = feat / "AR" / "story-src" / "figures"
+        figs_src_dir.mkdir(parents=True, exist_ok=True)
+        (figs_src_dir / "fig-stale-leftover.mmd").write_text("flowchart TD\n  X-->Y\n", encoding="utf-8")
         c_s4, r_s4, _ = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(0, c_s4)
         self.assertEqual("S4", r_s4["stage"])
         self.assertIn("project", r_s4["card"])
+        self.assertIn(v1_read, r_s4["card"])
+        self.assertNotIn("prd-聚合-v1.md", r_s4["card"])
+        self.assertNotIn("fig-stale-leftover.mmd", r_s4["card"])
         self.assertIn("单日消费门限 5/10/20/30 元", r_s4["card"])
         self.assertIn("勾选协议后立即生效", r_s4["card"])
         self.assertNotIn("project 后生成 .mmd", r_s4["card"])

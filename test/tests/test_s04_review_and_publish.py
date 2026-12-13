@@ -861,11 +861,11 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertNotIn("--phase spec", s6_card)
 
         # 4) R6 无死循环动作恢复：
-        #    4a) 单图 fail -> next 给 fix-figure（带 failed_report 与修订指引，不盲推 review --prepare 撞 reused=true 死循环），
+        #    4a) 单图 fail -> next 给可运行命令 `next` + edit_target（带 failed_report 与修订指引，不再把非 CLI 命令写进 next 槽），
         #        普通重入 --prepare 仍保原件返回 reused=true，改图后 next 仅重派受影响图，收件 pass 后重登恢复 S5
         send_fig(fig1, "inv-f4-fig1-a-fail", conclusion="fail", blocker_count=1, force_new=True)
         c_n4, n4, raw_n4 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "S4", f"fix-figure --figure {fig1}"), (c_n4, n4.get("stage"), n4.get("next")), raw_n4)
+        self.assertEqual((0, "S4", "next", f"AR/figures/{fig1}.svg"), (c_n4, n4.get("stage"), n4.get("next"), n4.get("edit_target")), raw_n4)
         self.assertTrue(n4.get("failed_report"), n4)
         self.assertIn(n4["failed_report"], n4.get("card", ""))
         self.assertIn(f"AR/figures/{fig1}.svg", n4.get("card", ""))

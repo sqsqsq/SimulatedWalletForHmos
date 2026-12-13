@@ -615,6 +615,29 @@ function requirementIndex(native, root) {
       bySource.set(sid, [...(bySource.get(sid) ?? []), { version: ver, kind, original: sp && origSha ? { path: sp, sha256: origSha } : null, readable: it?.reading ?? null }]);
     }
   }
+  for (const [dp, d] of Object.entries(index.drafts ?? {})) {
+    const versions = [];
+    for (const v of d?.versions ?? []) {
+      if (!v?.readable?.path || !v?.readable?.sha256) continue;
+      files.push({
+        path: v.readable.path, sha256: v.readable.sha256, role: 'text',
+        source_id: `draft:${dp}`, version: v.version, kind: 'draft',
+        components: Array.isArray(v.components) ? v.components : [],
+        dir: v.readable.path.includes('/') ? v.readable.path.slice(0, v.readable.path.lastIndexOf('/')) : null,
+      });
+      versions.push({ version: v.version, kind: 'draft', original: null, readable: v.readable });
+    }
+    const last = d?.versions?.at(-1);
+    if (last?.readable?.path) {
+      files.push({
+        path: dp, sha256: last.current_sha256 ?? last.readable.sha256, role: 'text',
+        source_id: `draft:${dp}`, version: last.version, kind: 'draft',
+        components: Array.isArray(last.components) ? last.components : [],
+        reference: { path: last.readable.path, sha256: last.readable.sha256 },
+      });
+    }
+    if (versions.length) bySource.set(`draft:${dp}`, versions);
+  }
   return { ...index, files, sources: [...bySource.entries()].map(([source_id, versions]) => ({ source_id, kind: versions[0]?.kind ?? 'local', versions })) };
 }
 
