@@ -1,4 +1,4 @@
-/** Unified materials owner: imports, materials.json (schema 1 + legacy schema 5 read), image notes, retire, Maison materialization & S02 transition helpers. */
+/** Unified materials owner: imports, materials.json (schema 1), image notes, retire, Maison materialization & S02 transition helpers. */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -39,7 +39,12 @@ const isTextUtf8 = b => { try { new TextDecoder('utf-8', { fatal: true }).decode
 
 function loadStateSafe(projectRoot, feature, featureDir) {
   const paths = resolveProjectPaths(projectRoot, feature);
-  if (featureDir) paths.statePath = path.join(featureDir, 'AR', 'story-src', 'state.json');
+  if (featureDir) {
+    paths.statePath = path.join(featureDir, 'AR', 'story-src', 'state.json');
+    paths.legacyFlowPath = path.join(featureDir, 'AR', 'story-src', 'story-flow.json');
+    paths.stateRel = relDisplay(paths.root, paths.statePath);
+    paths.legacyFlowRel = relDisplay(paths.root, paths.legacyFlowPath);
+  }
   return loadStateForFeature(paths);
 }
 
@@ -121,8 +126,8 @@ function readMaterialManifest(featureDir) {
   const file = path.join(featureDir, 'AR', 'story-src', 'materials.json');
   if (!fs.existsSync(file)) return null;
   let d; try { d = JSON.parse(fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')); } catch (err) { throw new MaterialError(`materials.json 非法 JSON（${err.message}）`); }
-  if ((d?.schema === 1 && Array.isArray(d.items)) || (d?.schema === 5 && Array.isArray(d.sources))) return d;
-  throw new MaterialError(`AR/story-src/materials.json schema=${d?.schema ?? '缺失'}，不兼容当前版本`);
+  if (d?.schema === 1 && Array.isArray(d.items)) return d;
+  throw new MaterialError(`AR/story-src/materials.json schema=${d?.schema ?? '缺失'}，本版仅支持 schema 1（旧版需求请在旧版收口或重新 init）`);
 }
 
 function uniqueLabel(items, id, base, planned) {
@@ -215,9 +220,7 @@ function missingMdImageProblems(key, full, keyMap, manifestItems) {
 
 export function importSources(projectRoot, feature, { featureDir: explicitDir = null } = {}) {
   const featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, feature);
-  const existing = readMaterialManifest(featureDir);
-  if (existing?.schema === 5) throw new MaterialError('materials.json 为旧版 schema 5；请重新初始化或迁移');
-  const manifest = existing ?? { schema: 1, feature, digest: null, items: [], drafts: {}, notes: {} };
+  const manifest = readMaterialManifest(featureDir) ?? { schema: 1, feature, digest: null, items: [], drafts: {}, notes: {} };
   const inbox = path.join(featureDir, 'inbox'), { sources, receipts, classify } = scanInbox(inbox);
   const problems = [], keyMap = new Map();
   for (const full of sources) {
@@ -477,30 +480,27 @@ export function applyMeetingCorrections(projectRoot, feature, { meeting = null, 
 }
 
 function registeredLookup(manifest) {
-  const byPath = new Map(), acquired = new Map();
-  if (manifest?.schema === 1) {
-    for (const it of manifest.items ?? []) {
-      const add = (p, role, sha, kind, origin, ver, ref) => p && byPath.set(p, { path: p, role, sha256: sha, source_id: it.id, kind, dir: it.dir, version: ver, origin, acquired_at: it.acquired_at, ...(ref ? { reference: ref } : {}) });
-      for (const h of [...(it.history ?? []), it]) {
-        const ver = h.version ?? it.version;
-        acquired.set(`${it.id}@${ver}`, h.acquired_at ?? it.acquired_at ?? '');
-        if (h.evidence?.path) add(h.evidence.path, 'text', h.evidence.sha256, h.kind, h.source, ver);
-        if (h.reading?.path) add(h.reading.path, h.kind === 'answer' ? 'answer' : h.kind === 'meeting' ? 'raw' : 'text', h.reading.sha256, h.kind, h.source, ver);
-        if (h.source?.path) add(h.source.path, h.kind === 'answer' ? 'answer_record' : (h.reading?.path ? 'original' : 'image'), h.source.sha256, h.kind, h.source, ver);
-        for (const a of h.assets ?? []) add(a.path, a.role ?? 'image', a.sha256, h.kind, h.source, ver);
-        if (h.source?.inbox_path) { const st = h.reading ?? h.source; add(`inbox/${h.source.inbox_path}`, 'alias', h.source.sha256, h.kind, h.source, ver, { path: st.path, sha256: st.sha256 }); }
-      }
-    }
-    for (const [dp, d] of Object.entries(manifest.drafts ?? {})) {
-      for (const v of d.versions ?? []) if (v.readable?.path) byPath.set(v.readable.path, { path: v.readable.path, role: 'text', sha256: v.readable.sha256, source_id: `draft:${dp}`, kind: 'draft', version: v.version, components: v.components ?? [], acquired_at: v.generated_at ?? '' });
-      const last = d.versions?.at(-1);
-      if (last?.readable?.path) byPath.set(dp, { path: dp, role: 'text', sha256: last.current_sha256, source_id: `draft:${dp}`, kind: 'draft', version: last.version, components: last.components ?? [], acquired_at: last.generated_at ?? '', reference: { path: last.readable.path, sha256: last.readable.sha256 } });
-    }
-    return { byPath, acquired };
+  if (!manifest || manifest.schema !== 1 || !Array.isArray(manifest.items)) {
+    throw new MaterialError(`AR/story-src/materials.json schema=${manifest?.schema ?? '缺失'}，本版仅支持 schema 1`);
   }
-  for (const s of manifest?.sources ?? []) for (const v of s.versions ?? []) acquired.set(`${s.source_id}@${v.version}`, v.acquired_at ?? '');
-  for (const [t, d] of Object.entries(manifest?.drafts ?? {})) for (const v of d.versions ?? []) acquired.set(`draft:${t}@${v.version}`, v.generated_at ?? '');
-  for (const r of manifest?.files ?? []) if (r?.path) byPath.set(r.path, r);
+  const byPath = new Map(), acquired = new Map();
+  for (const it of manifest.items) {
+    const add = (p, role, sha, kind, origin, ver, ref) => p && byPath.set(p, { path: p, role, sha256: sha, source_id: it.id, kind, dir: it.dir, version: ver, origin, acquired_at: it.acquired_at, ...(ref ? { reference: ref } : {}) });
+    for (const h of [...(it.history ?? []), it]) {
+      const ver = h.version ?? it.version;
+      acquired.set(`${it.id}@${ver}`, h.acquired_at ?? it.acquired_at ?? '');
+      if (h.evidence?.path) add(h.evidence.path, 'text', h.evidence.sha256, h.kind, h.source, ver);
+      if (h.reading?.path) add(h.reading.path, h.kind === 'answer' ? 'answer' : h.kind === 'meeting' ? 'raw' : 'text', h.reading.sha256, h.kind, h.source, ver);
+      if (h.source?.path) add(h.source.path, h.kind === 'answer' ? 'answer_record' : (h.reading?.path ? 'original' : 'image'), h.source.sha256, h.kind, h.source, ver);
+      for (const a of h.assets ?? []) add(a.path, a.role ?? 'image', a.sha256, h.kind, h.source, ver);
+      if (h.source?.inbox_path) { const st = h.reading ?? h.source; add(`inbox/${h.source.inbox_path}`, 'alias', h.source.sha256, h.kind, h.source, ver, { path: st.path, sha256: st.sha256 }); }
+    }
+  }
+  for (const [dp, d] of Object.entries(manifest.drafts ?? {})) {
+    for (const v of d.versions ?? []) if (v.readable?.path) byPath.set(v.readable.path, { path: v.readable.path, role: 'text', sha256: v.readable.sha256, source_id: `draft:${dp}`, kind: 'draft', version: v.version, components: v.components ?? [], acquired_at: v.generated_at ?? '' });
+    const last = d.versions?.at(-1);
+    if (last?.readable?.path) byPath.set(dp, { path: dp, role: 'text', sha256: last.current_sha256, source_id: `draft:${dp}`, kind: 'draft', version: last.version, components: last.components ?? [], acquired_at: last.generated_at ?? '', reference: { path: last.readable.path, sha256: last.readable.sha256 } });
+  }
   return { byPath, acquired };
 }
 
@@ -556,20 +556,11 @@ const dsCache = new WeakMap();
 const sha = d => crypto.createHash('sha256').update(d).digest('hex');
 
 export function requiredAnswers(ctx) {
-  const dir = ctx.featureRoot, stPath = path.join(dir, 'AR', 'story-src', 'state.json'), flowPath = path.join(dir, 'AR', 'story-src', 'story-flow.json');
-  if (!fs.existsSync(stPath) && fs.existsSync(flowPath)) {
-    return { files: [], problems: ['AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init'] };
-  }
+  const dir = ctx.featureRoot, stPath = path.join(dir, 'AR', 'story-src', 'state.json');
   const st = loadStateSafe(ctx.projectRoot, ctx.args?.feature ?? path.basename(dir), dir), files = [];
-  if (!st.ok) return { files: [], problems: [`${st.error?.location ?? 'AR/story-src/state.json'}：${st.error?.observed || st.error?.rule || '状态文件无效'}`] };
+  if (!st.ok) return { files: [], problems: [`${st.error?.path ?? 'AR/story-src/state.json'}：${st.error?.observed || st.error?.rule || '状态文件无效'}`] };
+  try { readMaterialManifest(dir); } catch (err) { return { files: [], problems: [err.message] }; }
   if (st.state?.answers?.length) files.push({ path: posix(path.relative(ctx.projectRoot, stPath)), sha256: `sha256:${sha(fs.readFileSync(stPath))}`, role: 'answer_record' });
-  const manifest = readJsonOrNull(path.join(dir, 'AR', 'story-src', 'materials.json'));
-  if (manifest?.schema === 5) {
-    const latest = (manifest.sources ?? []).find(s => s.kind === 'answer')?.versions?.at(-1), rPath = latest?.readable?.path ?? latest?.original?.path;
-    if (rPath && fs.existsSync(path.join(dir, ...rPath.split('/')))) {
-      files.push({ path: posix(path.relative(ctx.projectRoot, path.join(dir, ...rPath.split('/')))), sha256: `sha256:${sha(fs.readFileSync(path.join(dir, ...rPath.split('/'))))}`, role: 'answer' });
-    }
-  }
   return { files, problems: [] };
 }
 
@@ -601,10 +592,10 @@ function currentBasis(ctx) {
 }
 
 export function basisDriftProblems(ctx) {
-  const st = loadStateSafe(ctx.projectRoot, ctx.args?.feature ?? path.basename(ctx.featureRoot), ctx.featureRoot), flow = readJson(ctx.flowPath, null);
-  if (!st.ok) return [`${st.error?.location ?? 'AR/story-src/state.json'}：${st.error?.observed || st.error?.rule || '状态文件无效'}`];
-  const basis = st.state?.story ?? (flow?.status === 'story_written' ? flow.story_basis : null);
-  if (!basis) return flow?.status === 'story_written' ? ['AR/story-src/story-flow.json：缺 story_basis'] : [];
+  const st = loadStateSafe(ctx.projectRoot, ctx.args?.feature ?? path.basename(ctx.featureRoot), ctx.featureRoot);
+  if (!st.ok) return [`${st.error?.path ?? 'AR/story-src/state.json'}：${st.error?.observed || st.error?.rule || '状态文件无效'}`];
+  const basis = st.state?.story;
+  if (!basis) return [];
   const now = currentBasis(ctx);
   if (now.problems.length) return now.problems;
   const out = [], was = basis.blueprint_ref ?? { revision: basis.blueprint_revision, artifact_sha256: basis.blueprint_sha256 };
@@ -627,7 +618,7 @@ export function unitSources(projectRoot, feature, known = null) {
     const ctx = requirementContext(projectRoot, path.join(projectRoot, ...r.root.split('/')));
     const stRes = loadStateSafe(projectRoot, r.requirement, ctx.featureRoot);
     if (!stRes.ok) {
-      const entry = { ...r, ctx, story: `${r.root}/AR/story.md`, state: 'broken', why: [`${stRes.error?.location ?? 'AR/story-src/state.json'}：${stRes.error?.observed || stRes.error?.rule || '状态文件无效'}`] };
+      const entry = { ...r, ctx, story: `${r.root}/AR/story.md`, state: 'broken', why: [`${stRes.error?.path ?? 'AR/story-src/state.json'}：${stRes.error?.observed || stRes.error?.rule || '状态文件无效'}`] };
       out.stories.push(entry);
       out.problems.push(...entry.why.map(w => `关联需求 ${r.requirement}：${w}`));
       out.excluded.set(entry.story, entry.why.join('；'));
@@ -635,10 +626,7 @@ export function unitSources(projectRoot, feature, known = null) {
     }
     const stateStory = stRes.state?.story;
     const entry = { ...r, ctx, story: `${r.root}/AR/story.md`, ...(stateStory ? { state: 'current', why: [] } : { state: 'unwritten', why: ['Story 未登记'] }) };
-    if (!stateStory && fs.existsSync(ctx.flowPath)) {
-      entry.state = 'broken';
-      entry.why = ['AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init'];
-    } else if (stateStory) {
+    if (stateStory) {
       const ds = designSource(ctx), canon = canonicalStoryBytes(ctx.featureRoot);
       const canHex = canon.bytes ? sha256Hex(Buffer.from((canon.text ?? canon.bytes.toString('utf8')).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'), 'utf8')) : null;
       const digestDrift = canon.problems.length ? canon.problems : (canHex && stateStory.story_sha256 && canHex !== String(stateStory.story_sha256).replace(/^sha256:/, '') ? ['AR/story.md 在成文登记之后已改动'] : []);
@@ -765,7 +753,9 @@ export function readManifest(ctx) {
 }
 
 function normalizeManifest(m, featureRoot = null) {
-  if (!m || typeof m !== 'object' || m.schema !== 1 || !Array.isArray(m.items)) return m;
+  if (!m || typeof m !== 'object' || m.schema !== 1 || !Array.isArray(m.items)) {
+    return { schema: m?.schema ?? null, invalidSchema: true, items: null, sources: null, origins: null, materials: null, inbox: null, files: null, drafts: null };
+  }
   const sources = [], origins = [], files = [], byImgSha = new Map(), notes = m.notes ?? {};
   for (const it of m.items) {
     const hist = [...(it.history ?? []), it], versions = [];
@@ -794,7 +784,7 @@ function normalizeManifest(m, featureRoot = null) {
     if (last?.readable?.path) files.push({ path: dp, role: 'text', sha256: last.current_sha256, source_id: `draft:${dp}`, kind: 'draft', version: last.version, components: last.components ?? [], reference: { path: last.readable.path, sha256: last.readable.sha256 } });
   }
   const materials = [...byImgSha.entries()].map(([sha256, pathsSet]) => ({ kind: 'image', sha256, paths: [...pathsSet].sort(), ...(notes[sha256] ?? {}) }));
-  return { schema: 5, sources, origins, materials, inbox: featureRoot ? scanPendingInbox(featureRoot, m.items) : [], files, drafts: m.drafts ?? {} };
+  return { schema: 1, items: m.items, notes, sources, origins, materials, inbox: featureRoot ? scanPendingInbox(featureRoot, m.items) : [], files, drafts: m.drafts ?? {} };
 }
 
 export function latestOf(ctx, cls) {
@@ -840,8 +830,8 @@ function materialSet(ctx) {
   if (data === null) return null;
   const fix = '——这份索引由 `story-cli import` 按磁盘现状生成', none = gap => ({ origins: null, pending: [], images: [], gaps: [gap] });
   if (data === 'broken') return none(`AR/story-src/materials.json：读不出材料索引${fix}`);
-  if (data.schema !== 5 || !Array.isArray(data.origins) || !Array.isArray(data.inbox) || !Array.isArray(data.files)) {
-    return none(`AR/story-src/materials.json：不是本版材料索引（schema 5，版本关系登记在索引里、含 files 视图）${fix}；旧版生成的需求本版不接续，另建新需求，这个目录原样保留`);
+  if (data.invalidSchema || data.schema !== 1 || !Array.isArray(data.items) || !Array.isArray(data.origins) || !Array.isArray(data.inbox) || !Array.isArray(data.files)) {
+    return none(`AR/story-src/materials.json：仅支持 schema 1（当前 ${data.schema ?? '缺失'}）${fix}；旧版需求请在旧版收口或重新 init，这个目录原样保留`);
   }
   const { images, gap } = imagesIn(data);
   return {

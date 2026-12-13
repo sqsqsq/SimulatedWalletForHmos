@@ -266,8 +266,14 @@ function unitLines(judged, action) {
  */
 function answerRows(root, id) {
   const dir = featureRoot(root, id);
-  if (!fs.existsSync(path.join(dir, 'AR', 'story-src', 'story-flow.json'))
-      && !fs.existsSync(path.join(dir, 'AR', 'story-src', 'state.json'))) return [];
+  const stLoad = loadStateForFeature({
+    ...resolveProjectPaths(root, id),
+    statePath: path.join(dir, 'AR', 'story-src', 'state.json'),
+    legacyFlowPath: path.join(dir, 'AR', 'story-src', 'story-flow.json'),
+    stateRel: relDisplay(root, path.join(dir, 'AR', 'story-src', 'state.json')),
+    legacyFlowRel: relDisplay(root, path.join(dir, 'AR', 'story-src', 'story-flow.json')),
+  });
+  if (stLoad.ok && !stLoad.exists) return [];
   const answers = requiredAnswers(requirementContext(root, dir));
   if (answers.problems.length) {
     stop(`需求 ${id} 的人答原件`, answers.problems.join('；'), '需求负责方按提示重试派生，答复本身不用重答');
@@ -473,14 +479,10 @@ function storyExpression(root, feature, f, judged) {
   const ctx = requirementContext(absRoot, bound.storyDir);
   const stRes = loadStateForFeature({ ...resolveProjectPaths(absRoot, bound.storyId), statePath: path.join(ctx.featureRoot, 'AR', 'story-src', 'state.json') });
   if (!stRes.ok) {
-    const why = `${stRes.error?.location ?? 'AR/story-src/state.json'}：${stRes.error?.observed || stRes.error?.rule || '状态文件无效'}`;
+    const why = `${stRes.error?.path ?? 'AR/story-src/state.json'}：${stRes.error?.observed || stRes.error?.rule || '状态文件无效'}`;
     return { rows: [`- 需求 \`${bound.storyId}\` 的 Story 不可作为当前依据：${why}。`], gaps: [`关联需求 ${bound.storyId}：${why}`] };
   }
   const stateStory = stRes.state?.story;
-  if (!stateStory && fs.existsSync(ctx.flowPath)) {
-    const why = 'AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init';
-    return { rows: [`- 需求 \`${bound.storyId}\` 的 Story 不可作为当前依据：${why}。`], gaps: [`关联需求 ${bound.storyId}：${why}`] };
-  }
   if (!stateStory) {
     return { rows: [`- 需求 \`${bound.storyId}\` 的 Story 不作为当前可复用的依据：Story 未登记。`], gaps: [] };
   }

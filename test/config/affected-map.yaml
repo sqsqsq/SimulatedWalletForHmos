@@ -181,6 +181,7 @@ rules:
       - "extensions/devops/base/skills/story/scripts/core/usage.mjs"
       - "extensions/devops/base/skills/story/phases/meeting-read.md"
       - "extensions/devops/base/skills/story/phases/update.md"
+      - "extensions/devops/base/skills/story/rules/"
       - "extensions/devops/base/skills/story/reference/evidence-rules.md"
       - "extensions/devops/base/skills/story/templates/"
     tests:

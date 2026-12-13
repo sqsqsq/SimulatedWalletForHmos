@@ -106,9 +106,40 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             self.assertEqual("legacy_2x_flow_unsupported", err["error"]["rule"])
             self.assertEqual("doc/features/LEGACY-1/AR/story-src/story-flow.json", err["error"]["path"])
             self.assertIn("story-cli next", err["error"]["action"], "拒绝时须指回公开的重起命令")
+        # check --deliver 同样统一经过 loadStateForFeature，不走旧 fallback 并点名 story-flow.json
+        (self.root / "doc" / "features" / "LEGACY-1" / "AR" / "story.md").write_text("# LEGACY-1 旧稿\n", encoding="utf-8")
+        r_chk_del = _run(["node", str(CLI), "check", "--deliver", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
+        self.assertEqual(1, r_chk_del.returncode, r_chk_del.stdout + r_chk_del.stderr)
+        chk_doc = json.loads(r_chk_del.stdout)
+        self.assertFalse(chk_doc["deliverable"])
+        self.assertTrue(any("story-flow.json" in p for p in chk_doc["problems"]), chk_doc)
+        (self.root / "doc" / "features" / "LEGACY-1" / "AR" / "story.md").unlink()
         self.assertEqual(leg_bytes, leg_file.read_bytes())
         self.assertEqual(leg_before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
                          "旧 2.x 现场被拒时不应新建 state.json 或改写任何文件")
+
+        # 旧版 schema 5 materials.json：import、requiredAnswers 与 imagesIn 统一明拒，不静默归一化为 schema 5
+        sch5_dir = self.root / "doc" / "features" / "LEGACY-MAT" / "AR" / "story-src"
+        sch5_dir.mkdir(parents=True, exist_ok=True)
+        (sch5_dir / "state.json").write_text('{"schema":1,"feature":"LEGACY-MAT"}\n', encoding="utf-8")
+        (sch5_dir / "materials.json").write_text('{"schema":5,"feature":"LEGACY-MAT","sources":[],"materials":[]}\n', encoding="utf-8")
+        r_sch5_imp = _run(["node", str(CLI), "import", "--feature", "LEGACY-MAT", "--project-root", str(self.root), "--json"], self.root)
+        self.assertEqual(1, r_sch5_imp.returncode, r_sch5_imp.stdout + r_sch5_imp.stderr)
+        self.assertIn("schema 1", r_sch5_imp.stdout + r_sch5_imp.stderr)
+        mat_mod = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "materials.mjs").resolve().as_uri()
+        fig_mod = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "figures.mjs").resolve().as_uri()
+        probe = (
+            "const [mUrl, fUrl, root, feat] = process.argv.slice(1);"
+            "const m = await import(mUrl); const f = await import(fUrl);"
+            "const ans = m.requiredAnswers({ projectRoot: root, featureRoot: root + '/doc/features/' + feat, args: { feature: feat } });"
+            "const img = f.imagesIn({ schema: 5, materials: [] });"
+            "process.stdout.write(JSON.stringify({ ans, img }));"
+        )
+        r_probe = _run(["node", "--input-type=module", "-e", probe, mat_mod, fig_mod, str(self.root), "LEGACY-MAT"], self.root)
+        self.assertEqual(0, r_probe.returncode, r_probe.stderr)
+        p_res = json.loads(r_probe.stdout)
+        self.assertTrue(any("schema" in x for x in p_res["ans"]["problems"]), p_res)
+        self.assertIn("schema 1", p_res["img"]["gap"], p_res)
         leg_file.unlink()
         r_restart = _run(["node", str(CLI), "next", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(0, r_restart.returncode, r_restart.stdout + r_restart.stderr)
@@ -151,6 +182,25 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         self.assertEqual(s1.stdout, s2.stdout)
         self.assertEqual(usage_before_status, usage_file.read_bytes(), "status 不应修改 doc/usage.json")
         self.assertEqual(state_bytes, state_file.read_bytes(), "status 不应修改 state.json")
+
+
+        # 导入材料、确认并推进到 S2 import --scope：卡片统一指向 rules/inbox_import.md（不再引用已退场 init_analysis.md）
+        self.assertIn("rules/inbox_import.md", d1["card"])
+        ar_inbox = self.root / "doc" / "features" / "AR90009" / "inbox"
+        ar_inbox.mkdir(parents=True, exist_ok=True)
+        (ar_inbox / "prd.md").write_text("# 需求\n", encoding="utf-8")
+        (ar_inbox / ".classify.json").write_text('{"prd.md":"RR"}\n', encoding="utf-8")
+        self.assertEqual(0, _run(["node", str(CLI), "next", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root).returncode)
+        self.assertEqual(0, _run(["node", str(CLI), "import", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root).returncode)
+        r_s2q = _run(["node", str(CLI), "next", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root)
+        d_s2q = json.loads(r_s2q.stdout)
+        self.assertEqual((0, "S2"), (r_s2q.returncode, d_s2q["stage"]), d_s2q)
+        self.assertEqual(0, _run(["node", str(CLI), "decide", "--feature", "AR90009", "--id", d_s2q["question"], "--basis", d_s2q["basis"], "--choice", "confirm_scope", "--reply", "确认", "--project-root", str(self.root), "--json"], self.root).returncode)
+        r_s2 = _run(["node", str(CLI), "next", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root)
+        d_s2 = json.loads(r_s2.stdout)
+        self.assertEqual((0, "S2", "import --scope"), (r_s2.returncode, d_s2["stage"], d_s2["next"]), d_s2)
+        self.assertIn("rules/inbox_import.md", d_s2["card"])
+        self.assertNotIn("init_analysis.md", d_s2["card"])
 
 
 class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):

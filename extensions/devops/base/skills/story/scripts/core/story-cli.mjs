@@ -230,7 +230,7 @@ async function main() {
         const problems = validateOperationOutcomes(projectRoot, read.blueprint);
         emit({ ok: problems.length === 0, feature, problems }, true); return problems.length ? 1 : 0;
       }
-      if (flags.has('--deliver') && !flags.has('--draft') && fs.existsSync(paths.statePath) && !fs.existsSync(paths.legacyFlowPath)) {
+      if (flags.has('--deliver') && !flags.has('--draft')) {
         const res = checkDeliverV1(projectRoot, feature);
         const svgActive = svgFigureIds(paths.featureRoot).length > 0;
         const okMsg = svgActive

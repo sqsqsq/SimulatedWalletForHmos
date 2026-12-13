@@ -412,6 +412,9 @@ export function diagramTopic(d) {
 export function imagesIn(manifest) {
   const fix = '——这份清单由 `story-cli import` 生成';
   if (manifest === null || typeof manifest !== 'object') return { images: [], gap: `AR/story-src/materials.json：读不出材料清单${fix}` };
+  if (manifest.invalidSchema || (manifest.schema !== undefined && manifest.schema !== 1)) {
+    return { images: [], gap: `AR/story-src/materials.json：仅支持 schema 1（当前 ${manifest.schema ?? '缺失'}）${fix}` };
+  }
   if (manifest.schema === 1 && Array.isArray(manifest.items)) {
     const bySha = new Map(), notes = manifest.notes ?? {};
     for (const it of manifest.items) {
@@ -423,11 +426,7 @@ export function imagesIn(manifest) {
     }
     return { images: [...bySha.entries()].map(([sha, ps]) => ({ kind: 'image', sha256: sha, paths: [...ps].sort(), ...(notes[sha] ?? {}) })), gap: null };
   }
-  if (!Array.isArray(manifest.materials)) return { images: [], gap: `AR/story-src/materials.json：没有 \`materials\` 数组${fix}` };
-  const images = manifest.materials.filter(m => String(m?.kind ?? '').includes('image'));
-  const bad = images.filter(m => !Array.isArray(m.paths) || !m.paths.length || m.paths.some(rel => typeof rel !== 'string' || !rel.trim()));
-  if (bad.length) return { images: [], gap: `AR/story-src/materials.json：有 ${bad.length} 条图片记录的 \`paths\` 形状不对（要一个非空的字符串数组）${fix}` };
-  return { images, gap: null };
+  return { images: [], gap: `AR/story-src/materials.json：没有合法 \`items\` 数组${fix}` };
 }
 
 export function readablePaths(featureRoot, paths) {

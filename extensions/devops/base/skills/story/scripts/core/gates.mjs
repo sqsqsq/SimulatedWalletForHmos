@@ -21,9 +21,14 @@ const fileDigest = p => (fs.existsSync(p) && fs.statSync(p).isFile() ? sha256Hex
 
 export function loadStateSafe(projectRoot, feature, featureDir) {
   const paths = resolveProjectPaths(projectRoot, feature);
-  if (featureDir) paths.statePath = path.join(featureDir, 'AR', 'story-src', 'state.json');
+  if (featureDir) {
+    paths.statePath = path.join(featureDir, 'AR', 'story-src', 'state.json');
+    paths.legacyFlowPath = path.join(featureDir, 'AR', 'story-src', 'story-flow.json');
+    paths.stateRel = relDisplay(paths.root, paths.statePath);
+    paths.legacyFlowRel = relDisplay(paths.root, paths.legacyFlowPath);
+  }
   const res = loadStateForFeature(paths);
-  if (!res.ok) throw new GateError(res.error?.observed || 'state.json 无法读取');
+  if (!res.ok) throw new GateError(`${res.error?.path ?? 'AR/story-src/state.json'}：${res.error?.observed || res.error?.rule || 'state.json 无法读取'}${res.error?.action ? `（${res.error.action}）` : ''}`);
   return res.state ?? { schema: 1, feature, answers: [], reviews: [] };
 }
 
