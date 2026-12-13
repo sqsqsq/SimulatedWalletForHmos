@@ -268,9 +268,13 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         t0 = datetime(2026, 11, 1, 9, 0, 0, tzinfo=timezone.utc)
         feat = self._register_baseline_story(fid, system=True, clock=t0.isoformat().replace("+00:00", "Z"))
         recs = sorted((feat / "AR" / "story-src" / "updates").glob("*/record.json"))
-        self.assertEqual(1, len(recs), "登记基线未生成 story_baseline")
-        self.assertEqual("story_baseline", json.loads(recs[0].read_text(encoding="utf-8"))["kind"])
+        self.assertEqual([], recs, "首次登记不得在 updates/ 制造 story_baseline 伪轮次")
         st_before = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        base_rel = st_before["story"]["baseline"]["path"]
+        base_mf = json.loads((self.root / base_rel / "manifest.json").read_text(encoding="utf-8"))
+        sb = base_mf.get("sources_baseline") or {}
+        self.assertTrue(sb.get("files") and sb.get("file_refs", {}).get("AR/story.md"), base_mf)
+        self.assertTrue(any(s.get("source_id") for s in sb.get("sources", [])), sb)
         init_gate_before = st_before.get("gate")
 
         # R3：未 fetch 与未 inputs->decide 时直接 prepare 必须拒收
@@ -606,6 +610,42 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         st_after = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
         self.assertIsNone(st_after["update"]["open"])
         self.assertEqual([rid], [r["id"] for r in st_after["update"]["closed_rounds"]])
+
+    def test_first_update_diff_and_imported_use_registration_baseline_and_unregistered_is_incomplete(self) -> None:
+        """无伪轮次时首次 update 从 manifest.sources_baseline 算变更、imported 与 diff；从未登记明确报无基准。"""
+        fid = "LOCAL96005"
+        feat = self._register_baseline_story(fid, system=False)
+        self.assertEqual([], list((feat / "AR" / "story-src" / "updates").glob("*/record.json")))
+
+        c_in0, r_in0, raw_in0 = _cli(self.root, "update", "--feature", fid, "--action", "inputs", env=self.env)
+        self.assertEqual((0, True, [], []), (c_in0, r_in0.get("baseline"), r_in0.get("changed"), r_in0.get("imported")), raw_in0)
+
+        # 直接修改已登记正文并补充一条新本地材料 → 首个 update prepare 应从登记基准算出 diff 与 imported
+        story_md = feat / "AR" / "story.md"
+        story_md.write_text(story_md.read_text(encoding="utf-8") + "\n补充登记后新增段落。\n", encoding="utf-8")
+        (feat / "inbox" / "extra-spec.md").write_text("# 额外规范\n\n单笔提醒阈值设为 100 元。\n", encoding="utf-8")
+        cls_f = feat / "inbox" / ".classify.json"
+        cls_doc = json.loads(cls_f.read_text(encoding="utf-8")) if cls_f.is_file() else {}
+        cls_doc["extra-spec.md"] = "RR"
+        cls_f.write_text(json.dumps(cls_doc), encoding="utf-8")
+        self._confirm_update_inputs(fid, choice="supplied", env=self.env)
+        c_imp, _, raw_imp = _cli(self.root, "import", "--feature", fid, env=self.env)
+        self.assertEqual(0, c_imp, raw_imp)
+        self._confirm_update_inputs(fid, env=self.env)
+        c_pr, prep, raw_pr = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=self.env)
+        self.assertEqual((0, True, "changed"), (c_pr, prep.get("ok"), prep.get("comparison")), raw_pr)
+        self.assertIn("AR/story.md", prep.get("changed", []))
+        self.assertTrue(any(i.get("source_id") == "local:extra-spec.md" for i in prep.get("imported", [])), prep)
+        diff_file = feat / "AR" / "story-src" / "updates" / prep["update"] / "diff" / "AR__story.md.diff"
+        self.assertTrue(diff_file.is_file() and "+补充登记后新增段落。" in diff_file.read_text(encoding="utf-8"))
+
+        # 从未登记的需求保持明确无比较基准（incomplete / baseline: false）
+        fid_unreg = "LOCAL96006"
+        c_nx, _, raw_nx = _cli(self.root, "next", "--feature", fid_unreg, env=self.env)
+        self.assertEqual(0, c_nx, raw_nx)
+        c_in_u, r_in_u, raw_in_u = _cli(self.root, "update", "--feature", fid_unreg, "--action", "inputs", env=self.env)
+        self.assertEqual(0, c_in_u, raw_in_u)
+        self.assertFalse(r_in_u.get("baseline", True), raw_in_u)
 
 if __name__ == "__main__":
     unittest.main()

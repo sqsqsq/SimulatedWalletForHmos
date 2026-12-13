@@ -95,9 +95,29 @@ const latestRec = (records, status = null, among = null) => [...records].reverse
 )) ?? null;
 
 const lastValidClosedId = records => {
-  const hit = [...records].reverse().find(([, r]) => r.status === 'closed' && r.kind !== 'story_baseline' && r.no_change_reused !== true);
+  const hit = [...records].reverse().find(([, r]) => r.status === 'closed' && r.no_change_reused !== true);
   return hit ? hit[0] : null;
 };
+
+function readRegistrationBaseline(paths, st) {
+  const candidates = [
+    ...(st?.story?.baseline ? [st.story.baseline] : []),
+    ...[...(st?.story_baselines ?? [])].reverse(),
+  ];
+  const seen = new Set();
+  for (const b of candidates) {
+    if (!b?.path || seen.has(b.path)) continue;
+    seen.add(b.path);
+    const baseAbs = path.join(paths.root, ...String(b.path).split('/'));
+    const mfAbs = path.join(baseAbs, 'manifest.json');
+    if (!fs.existsSync(mfAbs)) continue;
+    const mf = readJsonStrict(mfAbs, `${b.path}/manifest.json`);
+    if (mf?.sources_baseline && typeof mf.sources_baseline === 'object') {
+      return { baselinePath: b.path, baselineAbs: baseAbs, manifest: mf, ...mf.sources_baseline };
+    }
+  }
+  return null;
+}
 
 function ensureInitialized(paths) {
   const res = loadStateForFeature(paths);
@@ -139,7 +159,7 @@ function listPendingInbox(paths) {
   return { mat, pending };
 }
 
-function scanCurrentSources(paths) {
+export function scanCurrentSources(paths) {
   const seen = {}, unreadable = {};
   const { mat, pending } = listPendingInbox(paths);
   for (const it of mat.items ?? []) {
@@ -312,10 +332,16 @@ function resolveBaseFile(paths, st, item, wantSha, wantPath, srcNote, incomingPa
     if (info?.published?.path && info.published.sha256) cand.push([path.join(fr, ...info.published.path.split('/')), `已核发布副本（${info.published.path}）`, normSha64(info.published.sha256)]);
     if ((rawSha || normWant) && info?.before?.path && info.before.sha256) cand.push([path.join(fr, ...info.before.path.split('/')), `覆盖前远端备份（${info.before.path}）`, normSha64(info.before.sha256)]);
   }
+  const seenBases = new Set();
   for (const b of [...(st.story_baselines ?? []), ...(st.story?.baseline ? [st.story.baseline] : [])].reverse()) {
-    if (item === 'AR-design.md' && b?.path) {
+    if (!b?.path || seenBases.has(b.path)) continue;
+    seenBases.add(b.path);
+    if (item === 'AR-design.md') {
       const f = path.join(paths.root, ...b.path.split('/'), 'story.md');
       if (fs.existsSync(f)) cand.push([f, `已登记基线（${b.path}）`, b.story_sha256]);
+    } else if (item === 'design-review.md') {
+      const f = path.join(paths.root, ...b.path.split('/'), 'blueprint-review.md');
+      if (fs.existsSync(f)) cand.push([f, `已登记基线（${b.path}）`, null]);
     }
   }
   const pubLocal = PUBLISHED_LOCAL[item];
@@ -436,11 +462,13 @@ function carryUpdateStart(paths, rid, rec) {
   }
 }
 
-function importedSince(records, mat) {
+function importedSince(records, mat, regBase = null) {
   const closed = latestRec(records, 'closed');
-  const prevSet = new Set((closed?.[1]?.sources ?? []).map(s => `${s.source_id}@${s.version}`));
+  const baseSources = closed ? (closed[1]?.sources ?? []) : (regBase?.sources ?? null);
+  if (!baseSources) return [];
+  const prevSet = new Set(baseSources.map(s => `${s.source_id}@${s.version}`));
   const all = (mat.items ?? []).filter(i => i.kind !== 'answer').map(i => ({ source_id: i.id, version: i.version, sha256: i.source?.sha256, class: i.class, dir: i.dir }));
-  return closed ? all.filter(s => !prevSet.has(`${s.source_id}@${s.version}`)) : [];
+  return all.filter(s => !prevSet.has(`${s.source_id}@${s.version}`));
 }
 
 function refreshUnresolvedBases(paths, st, rDir, rec) {
@@ -493,13 +521,15 @@ function refreshUnresolvedBases(paths, st, rDir, rec) {
 
 function gatherFacts(paths, st, records) {
   const { seen, unreadable, mat, pending } = scanCurrentSources(paths);
-  const baseClosed = latestRec(records, 'closed')?.[1]?.files ?? null;
+  const closed = latestRec(records, 'closed');
+  const regBase = closed ? null : readRegistrationBaseline(paths, st);
+  const baseClosed = closed?.[1]?.files ?? regBase?.files ?? null;
   const diff = diffFiles(seen, baseClosed, unreadable);
   const reviewInputs = collectReviewInputs(paths);
-  const prevRevIds = new Set((latestRec(records, 'closed', null)?.[1]?.review_inputs ?? []).map(revIdKey));
+  const prevRevIds = new Set((closed?.[1]?.review_inputs ?? []).map(revIdKey));
   return {
     current: seen, unreadable, diff, changed: [...diff.added, ...diff.modified, ...diff.removed],
-    pending, superseded_hint: supersededHint(paths, mat, pending), imported: importedSince(records, mat),
+    pending, superseded_hint: supersededHint(paths, mat, pending), imported: importedSince(records, mat, regBase),
     review_inputs: reviewInputs, review_new: reviewInputs.filter(e => !prevRevIds.has(revIdKey(e))),
   };
 }
@@ -632,11 +662,17 @@ export function updatePrepare(projectRoot, feature, { result = null } = {}) {
   }
   const comparisonBases = snapshotComparisonBases(paths, st, facts.review_inputs, bDir);
   const prevClosedId = lastValidClosedId(records), baseAfter = prevClosedId ? path.join(updatesDir(paths.featureRoot), prevClosedId, 'after') : null;
+  const regBase = !prevClosedId ? readRegistrationBaseline(paths, st) : null;
   let diffsWritten = 0;
   for (const k of [...facts.diff.added, ...facts.diff.modified]) {
     const rel = k.startsWith('current:') ? k.slice(8) : (k.startsWith('source:') ? null : k);
     if (!rel) continue;
-    const oldF = baseAfter ? path.join(baseAfter, ...rel.split('/')) : null, newF = path.join(paths.featureRoot, ...rel.split('/'));
+    let oldF = baseAfter ? path.join(baseAfter, ...rel.split('/')) : null;
+    if (!oldF && regBase) {
+      const ref = regBase.file_refs?.[rel];
+      oldF = ref ? path.join(paths.featureRoot, ...String(ref).split('/')) : (rel === 'AR/story.md' ? path.join(regBase.baselineAbs, 'story.md') : null);
+    }
+    const newF = path.join(paths.featureRoot, ...rel.split('/'));
     if (!oldF || !fs.existsSync(oldF) || !fs.existsSync(newF)) continue;
     const patch = createTwoFilesPatch(rel, fs.readFileSync(oldF, 'utf8'), fs.readFileSync(newF, 'utf8'));
     if (patch.trim()) {
@@ -911,22 +947,6 @@ export function updateFeedback(projectRoot, feature, { questioningCandidate = nu
   const relOut = feedbackRelated(paths.root, paths.feature, fbRel, ids);
   const observed = (curFb.items ?? []).map(it => ({ ...it, state: '待确认', related_decisions: relOut.related?.[it.feedback_id] ?? [] }));
   return { ok: true, update: rid, where: fbRel, feedback: observed, eligible: Boolean(curFb.eligible), problems: curFb.problems ?? [], native_issues: curFb.native_issues ?? [], candidates: curFb.candidates ?? null, source_revision: curFb.source_revision, reviewed_revision: curFb.reviewed_revision };
-}
-
-export function recordBaseline(projectRoot, feature) {
-  const paths = resolveProjectPaths(projectRoot, feature);
-  const records = listUpdateRecords(paths.featureRoot);
-  if (records.some(([, r]) => r.kind !== 'story_baseline')) return null;
-  for (const [id] of records) fs.rmSync(path.join(updatesDir(paths.featureRoot), id), { recursive: true, force: true });
-  const rid = `${stamp15()}-story`, rDir = path.join(updatesDir(paths.featureRoot), rid);
-  const { seen, unreadable, mat } = scanCurrentSources(paths);
-  const kept = keepAfterFiles(paths.featureRoot, seen, path.join(rDir, 'after'));
-  atomicWriteJson(path.join(rDir, 'record.json'), {
-    schema: 1, feature: paths.feature, id: rid, kind: 'story_baseline', status: 'closed', closed_at: nowIso(),
-    files: seen, unreadable, after: { path: `${paths.featureRel}/AR/story-src/updates/${rid}/after`, files: kept },
-    sources: (mat.items ?? []).filter(i => i.kind !== 'answer').map(i => ({ source_id: i.id, version: i.version, sha256: i.source?.sha256, class: i.class, dir: i.dir })),
-  });
-  return rid;
 }
 
 export function recordOwnedAfter(projectRoot, feature) {
