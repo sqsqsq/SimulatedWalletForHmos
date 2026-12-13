@@ -926,9 +926,10 @@ class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, Fre
         # 下篇只按本 CU 持有的明细送一次
         for text in (author.stdout, ri["text"], ri["pv"]):
             self.assertIn("**余额刷新成功率**（detail-stat-own；依据 view:logical/node:wallet-balance）", text)
-            self.assertIn("外部结算埋点缺口（仅挂蓝图 gap，不派生本施工单位上报方法或端侧埋点义务；供作者与审查核对结算负责方、解锁条件与边界）：", text)
+            self.assertIn("仅挂蓝图缺口的埋点明细", text)
             self.assertIn("**月活转化率**（detail-stat-ext；依据 gap:gap-ext-stat；关联缺口 gap:gap-ext-stat（负责方：bi-team；解锁条件：数仓提供口径））", text)
             self.assertIn("纯外部结算指标，本端无上报动作。", text)
+            self.assertNotIn("不派生本施工单位", text)
             self.assertEqual(1, text.count(f"- 位置：`{halves_loc}`"), "下篇没有按本 CU 持有的明细送一次")
         # spec 动作仍不自动补送下篇
         spec_author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")

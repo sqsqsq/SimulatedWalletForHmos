@@ -93,7 +93,7 @@ function statPointTable(projectRoot, feature, inputs) {
   if (design.state === 'none' || design.state === 'missing') {
     const ext = externalGapLines(design.externalGaps);
     return ext.length
-      ? [...unresolvedHead, `${design.why}：不派生本端上报方法或端侧埋点义务，须独立核对以下外部结算责任、解锁条件与边界：`, '', ...ext]
+      ? [...unresolvedHead, `${design.why}：暂未指向本施工单位设计节点，须独立核对以下缺口责任方、解锁条件与影响的真实归属：`, '', ...ext]
       : [...unresolvedHead, `${design.why}：埋点这一项按本阶段原有要求审，不另立缺口。`];
   }
   if (design.state === 'unresolved') return [...unresolvedHead.slice(0, -1), ...(design.externalGaps?.length ? ['', ...externalGapLines(design.externalGaps)] : [])];

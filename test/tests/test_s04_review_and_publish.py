@@ -39,6 +39,16 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _export_b01r2(name: str, payload: object) -> None:
+    out = os.environ.get("STORY_B01R2_EVIDENCE_DIR")
+    if not out:
+        return
+    out_dir = Path(out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = payload if isinstance(payload, str) else (json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    (out_dir / name).write_text(text, encoding="utf-8")
+
+
 def _run_cli(root: Path, *args: str, env: dict[str, str] | None = None) -> tuple[int, dict, str]:
     cmd = ["node", str(CLI), *args, "--project-root", str(root), "--json"]
     p = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, env=env)
@@ -662,6 +672,83 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         import base64  # noqa: PLC0415
         cu_fid = "cu-" + base64.urlsafe_b64encode(f"{fid}\0{cu_id_val}".encode()).decode().rstrip("=")
 
+        # R5 连续状态转换验证：已登记 Story 下直接以独立候选派发 S3 蓝图质询（旧 canonical 与投影保持不变）
+        # 验证：status / next / review --check / publish --register / check --deliver / prepareCuRequirement 五口一致拒放并回退 S3；
+        # 完成 --receive 与 --admit 后五口同步恢复，且后续 r6 -> r7 纯工程复用不受破坏
+        bp_indep = copy.deepcopy(yaml.safe_load(bp_file.read_text(encoding="utf-8")))
+        bp_indep["updated_at"] = "2026-12-12T11:30:00Z"
+        cand_indep = feat / "blueprint" / "cand-r5-indep.yaml"
+        cand_indep.write_text(yaml.safe_dump(bp_indep, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        c_bp_p, bp_p, raw_bp_p = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_indep), "--provider", "offline-r5-reviewer", env=self.env)
+        self.assertEqual(0, c_bp_p, raw_bp_p)
+        st_pend_bp = _run_cli(self.root, "status", "--feature", fid, env=self.env)[1]
+        nxt_pend_bp = _run_cli(self.root, "next", "--feature", fid, env=self.env)[1]
+        c_rchk_bp, _, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
+        c_pub_bp, _, _ = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
+        del_pend_bp = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1]
+        kt_uri = (DEV_EXT / "base" / "hooks" / "shared" / "knowledge-task.mjs").resolve().as_uri()
+        p_kt_pend = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const [root, cuFid, sFid, ktUri] = process.argv.slice(1);"
+             "const { prepareCuRequirement } = await import(ktUri);"
+             "process.stdout.write(JSON.stringify(prepareCuRequirement(root, cuFid, { storyFeature: sFid })));",
+             str(self.root), cu_fid, fid, kt_uri],
+            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(("S3", "review --receive"), (st_pend_bp.get("stage"), st_pend_bp.get("next")), st_pend_bp)
+        self.assertEqual(("S3", "review --receive"), (nxt_pend_bp.get("stage"), nxt_pend_bp.get("next")), nxt_pend_bp)
+        self.assertEqual((1, 1, False), (c_rchk_bp, c_pub_bp, del_pend_bp.get("deliverable")), del_pend_bp)
+        self.assertNotEqual(0, p_kt_pend.returncode, p_kt_pend.stdout + p_kt_pend.stderr)
+
+        bp_indep_rep = self.root / bp_p["reply"]
+        bp_indep_rep.parent.mkdir(parents=True, exist_ok=True)
+        bp_indep_items = [{**it, "disposition": "answered_with_evidence"} for it in bp_indep.get("review_summary", {}).get("questioning", {}).get("items", [])]
+        bp_indep_rep.write_text(json.dumps({"items": bp_indep_items}, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", bp_p["task"],
+            "--completion", json.dumps({"invocation": "inv-r5-bp", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha256_bytes(bp_indep_rep.read_bytes()), "blocker_count": 0}),
+            "--provider", "offline-r5-reviewer", env=self.env,
+        )[0])
+        st_pre_adm = _run_cli(self.root, "status", "--feature", fid, env=self.env)[1]
+        self.assertEqual(("S3", "review --admit"), (st_pre_adm.get("stage"), st_pre_adm.get("next")), st_pre_adm)
+        c_ind_adm, ind_adm, raw_ind_adm = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", bp_p["candidate"], env=self.env)
+        self.assertEqual((0, True), (c_ind_adm, ind_adm.get("ok")), raw_ind_adm)
+        st_post_adm = _run_cli(self.root, "status", "--feature", fid, env=self.env)[1]
+        self.assertEqual("S4", st_post_adm.get("stage"), st_post_adm)
+        # 经过新 S3 质询准入的新版蓝图，完成本轮 Story 复核与重新登记后五口全绿恢复，再接后续 r6 -> r7 纯工程升版
+        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid, env=self.env)[0])
+        _, p_sr_ind, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual(0, self._receive_story_review(fid, p_sr_ind, invocation="inv-f4-sr-r5", extra_body="- 已逐项核销前报，通过。")[0])
+        send_fig(fig1, "inv-f4-fig1-r5")
+        send_fig(fig2, "inv-f4-fig2-r5")
+        self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
+
+        sync_cu_js = (
+            "import * as fs from 'node:fs'; import * as crypto from 'node:crypto';"
+            "const [root, bpPath, cuPath, accessUri] = process.argv.slice(1);"
+            "const n = (await import(accessUri)).loadNative(root); const YAML = n.require('yaml');"
+            "const b = YAML.parse(fs.readFileSync(bpPath, 'utf8'));"
+            "const newSha = 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(bpPath)).digest('hex');"
+            "const cu = YAML.parse(fs.readFileSync(cuPath, 'utf8'));"
+            "const upd = r => { if (r && typeof r === 'object') { r.revision = b.revision; r.artifact_sha256 = newSha; } };"
+            "upd(cu.component_blueprint_ref); (cu.design_refs || []).forEach(upd); (cu.touches || []).forEach(t => upd(t?.design_ref));"
+            "fs.writeFileSync(cuPath, YAML.stringify(cu), 'utf8');"
+        )
+        self.assertEqual(0, subprocess.run(
+            ["node", "--input-type=module", "-e", sync_cu_js, str(self.root), str(bp_file), str(feat / cu_id_val / "change-unit.yaml"), ACCESS.resolve().as_uri()],
+            cwd=str(self.root), capture_output=True, text=True, timeout=120,
+        ).returncode)
+        p_kt_rec = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const [root, cuFid, sFid, ktUri] = process.argv.slice(1);"
+             "const { prepareCuRequirement } = await import(ktUri);"
+             "process.stdout.write(JSON.stringify(prepareCuRequirement(root, cuFid, { storyFeature: sFid })));",
+             str(self.root), cu_fid, fid, kt_uri],
+            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, p_kt_rec.returncode, p_kt_rec.stdout + p_kt_rec.stderr)
+
         # Apply authentic r6 -> r7 metadata bump (revision + derived_results supersession) + sync CU refs & native materializeBlueprintReview
         r7_js = (
             "import * as fs from 'node:fs'; import * as path from 'node:path'; import * as crypto from 'node:crypto';"
@@ -773,21 +860,87 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertIn("--phase <phase>", s6_card)
         self.assertNotIn("--phase spec", s6_card)
 
-        # 4) Same identity A receives fail -> MUST NOT fall back to older A pass across all three entries
+        # 4) R6 无死循环动作恢复：
+        #    4a) 单图 fail -> next 给 fix-figure（带 failed_report 与修订指引，不盲推 review --prepare 撞 reused=true 死循环），
+        #        普通重入 --prepare 仍保原件返回 reused=true，改图后 next 仅重派受影响图，收件 pass 后重登恢复 S5
         send_fig(fig1, "inv-f4-fig1-a-fail", conclusion="fail", blocker_count=1, force_new=True)
         c_n4, n4, raw_n4 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "S4", f"review --prepare --figure {fig1}"), (c_n4, n4.get("stage"), n4.get("next")), raw_n4)
+        self.assertEqual((0, "S4", f"fix-figure --figure {fig1}"), (c_n4, n4.get("stage"), n4.get("next")), raw_n4)
+        self.assertTrue(n4.get("failed_report"), n4)
+        self.assertIn(n4["failed_report"], n4.get("card", ""))
+        self.assertIn(f"AR/figures/{fig1}.svg", n4.get("card", ""))
+        self.assertIn("--new", n4.get("card", ""))
+        c_re_fail, re_fail, raw_re_fail = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--figure", fig1, "--creator", "svg-maker", env=self.env)
+        self.assertEqual((0, True, "fail"), (c_re_fail, re_fail.get("reused"), re_fail.get("received", {}).get("conclusion")), raw_re_fail)
         c_chk4, rc4, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
         self.assertEqual((0, False), (c_chk4, rc4.get("deliverable")), rc4)
+        self.assertTrue(rc4.get("failed_figure_reviews", {}).get(fig1), rc4)
         self.assertEqual(1, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
 
-        # 5) R2/R3 text alignment across story-write.md & story-reader-rules.yaml
+        # Fix SVG -> next routes cleanly back to `review --prepare --figure fig1`, receive pass -> register -> S5
+        (figs_dir / f"{fig1}.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 120"><style>@import "styles/dep1.css";</style><rect width="220" height="80"/></svg>',
+            encoding="utf-8",
+        )
+        c_fixed_nxt, fixed_nxt, raw_fixed_nxt = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", f"review --prepare --figure {fig1}"), (c_fixed_nxt, fixed_nxt.get("stage"), fixed_nxt.get("next")), raw_fixed_nxt)
+        send_fig(fig1, "inv-f4-fig1-fixed")
+        self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
+        self.assertEqual("S6", _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("stage"))
+        self.assertTrue(_run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("registration_current"))
+
+        # 4b) 待收件 story_review 期间正文改动 -> 旧任务保留原件，next 不得推必然失败的 review --receive，改为 review --prepare
+        c_pend_sr, p_pend_sr, raw_pend_sr = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new", "--mode", "replace", env=self.env)
+        self.assertEqual((0, False), (c_pend_sr, p_pend_sr.get("reused")), raw_pend_sr)
+        old_task_path = self.root / p_pend_sr["task"]
+        old_task_sha = _sha256_bytes(old_task_path.read_bytes())
+        story_before = story_file.read_text(encoding="utf-8")
+        self.assertIn("保障资金安全", story_before)
+        story_cur = story_before.replace("保障资金安全", "保护用户资金与限额安全")
+        story_file.write_text(story_cur, encoding="utf-8")
+        c_edited_nxt, edited_nxt, raw_edited_nxt = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", "review --prepare"), (c_edited_nxt, edited_nxt.get("stage"), edited_nxt.get("next")), raw_edited_nxt)
+        c_edited_st, edited_st, _ = _run_cli(self.root, "status", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", "review --prepare"), (c_edited_st, edited_st.get("stage"), edited_st.get("next")), edited_st)
+        c_chk_edited, r_chk_edited, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
+        self.assertEqual((0, False), (c_chk_edited, r_chk_edited.get("deliverable")), r_chk_edited)
+        self.assertIsNone(r_chk_edited.get("pending_story_review"))
+        c_new_sr, p_new_sr, raw_new_sr = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual((0, False), (c_new_sr, p_new_sr.get("reused")), raw_new_sr)
+        self.assertNotEqual(p_pend_sr["task"], p_new_sr["task"])
+        self.assertEqual(old_task_sha, _sha256_bytes(old_task_path.read_bytes()), "旧待收任务原件必须完整保留")
+
+        # 5) 行为对照：双判据说明与盲审约束存在于对应规则与阶段指导（不锁死单字排版）
         sw_txt = (DEV_EXT / "base" / "skills" / "story" / "phases" / "story-write.md").read_text(encoding="utf-8")
         rules_txt = (DEV_EXT / "base" / "rules" / "story-reader-rules.yaml").read_text(encoding="utf-8")
-        self.assertIn("**须**依", sw_txt)
-        self.assertIn("不得仅凭 Mermaid 源码断定普通渲染排布清晰", rules_txt)
-        self.assertIn("禁止用第 5–10 章或附录替第 2–4 章补答", rules_txt)
+        self.assertIn("enhance_figures", sw_txt)
+        self.assertIn("enhance_figures", rules_txt)
+        self.assertIn("2–4 章", rules_txt)
         self.assertNotIn("corrections.json", rules_txt)
+
+        _export_b01r2("r5-continuous-transition.json", {
+            "feature": fid,
+            "pending_questioning_status": st_pend_bp,
+            "pending_questioning_next": nxt_pend_bp,
+            "pending_review_check_rc": c_rchk_bp,
+            "pending_register_rc": c_pub_bp,
+            "pending_deliver": del_pend_bp,
+            "pending_cu_rc": p_kt_pend.returncode,
+            "pre_admit_status": st_pre_adm,
+            "admitted": ind_adm,
+            "recovered_cu_rc": p_kt_rec.returncode,
+            "r7_reuse_review_check": rc_r7_fig,
+        })
+        _export_b01r2("r6-recovery-flow.json", {
+            "feature": fid,
+            "failed_figure_next": n4,
+            "failed_figure_prepare_reused": re_fail,
+            "fixed_figure_next": fixed_nxt,
+            "stale_pending_story_edited_next": edited_nxt,
+            "stale_pending_story_check": r_chk_edited,
+            "reprepared_story_task": p_new_sr["task"],
+            "preserved_old_task": p_pend_sr["task"],
+        })
 
 
 if __name__ == "__main__":

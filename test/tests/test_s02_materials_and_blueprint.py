@@ -47,6 +47,11 @@ def _sha(path: Path) -> str:
 
 
 def _export_evidence(name: str, payload: dict) -> None:
+    b01r2 = os.environ.get("STORY_B01R2_EVIDENCE_DIR")
+    if b01r2:
+        p = Path(b01r2)
+        p.mkdir(parents=True, exist_ok=True)
+        (p / f"{name}.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if os.environ.get("STORY_EXPORT_REWORK_EVIDENCE") != "1":
         return
     out_dir = REPO_ROOT / "output" / "evidence" / "2.0.9-b01-rework"
@@ -903,6 +908,33 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         c_mix, mix_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_mix), "--provider", "offline-r3-mix")
         self.assertEqual(1, c_mix, mix_res)
         self.assertIn("没有统计点", str(mix_res))
+        self.assertNotIn("reader_guide", str(mix_res))
+
+        # R3 事实口径核验：仅挂 gap 的明细不机械推断“纯外部/无端侧义务”，只报事实缺口与责任/解锁信息
+        stat_uri = (DEV_EXT / "base" / "hooks" / "shared" / "stat-points.mjs").resolve().as_uri()
+        stat_diag = _run_node(
+            self.root,
+            "import * as fs from 'node:fs';"
+            "const [statUri, root, extYaml, badYaml, mixYaml] = process.argv.slice(1);"
+            "const { loadNative } = await import(process.argv[6]);"
+            "const YAML = loadNative(root).require('yaml');"
+            "const sp = await import(statUri);"
+            "const runOne = (yml) => {"
+            "  const bp = YAML.parse(fs.readFileSync(yml, 'utf8'));"
+            "  const res = sp.designStatPoints({ blueprint: bp, scope: new Set(['view:logical/node:wallet-balance']) });"
+            "  return { state: res.state, why: res.why, problems: res.problems, lines: sp.statDelivery({ blueprint: bp, scope: new Set(['view:logical/node:wallet-balance']) }, {}) };"
+            "};"
+            "process.stdout.write(JSON.stringify({ ext: runOne(extYaml), bad: runOne(badYaml), mix: runOne(mixYaml) }));",
+            stat_uri, str(self.root), str(cand_ext), str(cand_bad_gap), str(cand_mix), ACCESS.resolve().as_uri(),
+        )
+        ext_text = stat_diag["ext"]["why"] + "\n" + "\n".join(stat_diag["ext"]["lines"])
+        self.assertIn(f"gap:{gap_id}", ext_text)
+        self.assertIn("third-party-billing", ext_text)
+        self.assertIn("第三方提供结算字段契约", ext_text)
+        self.assertNotIn("纯外部", stat_diag["ext"]["why"])
+        self.assertNotIn("本施工单位无端侧埋点义务", stat_diag["ext"]["why"])
+        self.assertNotIn("不派生本施工单位", ext_text)
+        _export_evidence("r3-stat-points-evidence", {"ext": stat_diag["ext"], "bad": stat_diag["bad"], "mix": stat_diag["mix"], "bad_cli": bg_res, "mix_cli": mix_res})
 
         #    6c) R2：--before 误指当前候选退回全范围并给 scope_fallback_reason；篡改已绑定 previous_merged_path 拒收；
         #        已收轮 merged-questioning.json 被破坏后，同候选重入不返缓存 reused=True 且保留原件重建新轮，也不跨回更早轮

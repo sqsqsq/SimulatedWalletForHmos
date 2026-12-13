@@ -793,7 +793,7 @@ function normalizeManifest(m, featureRoot = null) {
     if (last?.readable?.path) files.push({ path: dp, role: 'text', sha256: last.current_sha256, source_id: `draft:${dp}`, kind: 'draft', version: last.version, components: last.components ?? [], reference: { path: last.readable.path, sha256: last.readable.sha256 } });
   }
   const materials = [...byImgSha.entries()].map(([sha256, pathsSet]) => ({ kind: 'image', sha256, paths: [...pathsSet].sort(), ...(notes[sha256] ?? {}) }));
-  return { schema: 1, items: m.items, notes, sources, origins, materials, inbox: featureRoot ? scanPendingInbox(featureRoot, m.items) : [], files, drafts: m.drafts ?? {} };
+  return { schema: 1, digest: m.digest ?? null, items: m.items, notes, sources, origins, materials, inbox: featureRoot ? scanPendingInbox(featureRoot, m.items) : [], files, drafts: m.drafts ?? {} };
 }
 
 export function latestOf(ctx, cls) {
@@ -873,6 +873,218 @@ const draftReadables = (set, sid, ver, allowedKeys, adoptedPaths = null) => Obje
 
 export const adoptedUpstreamTexts = ctx => Object.keys(ctx.contract.sources ?? {}).flatMap(cls => adoptedOf(ctx, cls))
   .map(v => v.readable?.path).filter(Boolean).map(rel => readText(path.join(ctx.featureRoot, ...rel.split('/')))).filter(t => typeof t === 'string');
+
+/**
+ * 基于已读取的蓝图 `source_index`（单一权威来源选择）与材料清单，确定性划分本需求已采用材料、未采用库存与原型/用图资产。
+ * - 不做 `source_ref` 递归猜测，不做目录级命中，不做全库存兜底；
+ * - 历史 `v1` 已采用而 `v2` 仅在库存时，`adoptedMaterials` 只收 `v1`（及匹配 `v1` 的定稿）、`v2` 留 `inventoryMaterials`；
+ * - `IMAGES` 或会议文档仅图片被设计/正文引用而文档正文未采用时，图进 `adoptedPrototypes`（`imageOnly: true`），文档正文不进 `adoptedMaterials`。
+ */
+export function resolveAdoptedMaterials(projectRoot, feature, { designRead = null, storyText = null } = {}) {
+  const paths = resolveProjectPaths(projectRoot, feature);
+  const manifest = readManifest({ srcDir: path.join(paths.featureRoot, 'AR', 'story-src'), featureRoot: paths.featureRoot });
+  const req = designRead?.source_index?.requirements?.find(r => r.requirement === feature)
+    ?? designRead?.source_index?.requirements?.[0]
+    ?? null;
+  const reqFiles = Array.isArray(req?.files) ? req.files : [];
+  const conflictFiles = Array.isArray(req?.conflictFiles) ? req.conflictFiles : [];
+  if (!manifest || manifest === 'broken' || manifest.invalidSchema) {
+    return { adoptedMaterials: [], inventoryMaterials: [], adoptedPrototypes: [], availablePrototypes: [], adoptedFiles: reqFiles, conflictFiles, meetings: [], manifestDigest: null };
+  }
+  const relPrefix = `${paths.featureRel}/`;
+  const featRelOf = (rawPath) => {
+    const p = posix(rawPath).replace(/^\.\//, '');
+    return p.startsWith(relPrefix) ? p.slice(relPrefix.length) : p;
+  };
+  const adoptedDocKeys = new Set();
+  const adoptedUxKeys = new Set();
+  const blueprintImagePaths = new Set();
+  for (const f of reqFiles) {
+    const fRel = f?.path ? featRelOf(f.path) : '';
+    if (f?.role === 'image') {
+      if (fRel) blueprintImagePaths.add(fRel);
+      if (f.source_id && f.version !== undefined && f.version !== null && f.dir !== null) {
+        adoptedUxKeys.add(`${f.source_id}@${f.version}`);
+      }
+      continue;
+    }
+    if (f?.source_id && !String(f.source_id).startsWith('draft:') && f.version !== undefined && f.version !== null) {
+      adoptedDocKeys.add(`${f.source_id}@${f.version}`);
+    }
+  }
+  // storyText 中直接嵌入的已登记图片同样记为“已用图片”，仍不视作采用了宿主 IMAGES 文档正文
+  const storyImagePaths = new Set();
+  const isRealImageRow = r => r?.role === 'image' && r?.path && !r?.reference && IMG_EXTS.has(path.posix.extname(String(r.path)).toLowerCase());
+  const regImgFiles = new Map((manifest.files ?? []).filter(isRealImageRow).map(r => [r.path, r]));
+  for (const line of String(storyText ?? '').split(/\r?\n/)) {
+    for (const l of markdownLinks(line).links) {
+      if (!l.image || !l.target || /^[a-z][a-z0-9+.-]*:/i.test(l.target) || /^[#/]/.test(l.target)) continue;
+      let clean; try { clean = decodeURIComponent(l.target.split(/[?#]/)[0]); } catch { continue; }
+      const joined = joinPosix('AR', clean);
+      if (regImgFiles.has(joined)) storyImagePaths.add(joined);
+    }
+  }
+  const adoptedFileRels = new Set(reqFiles.map(f => (f?.path ? featRelOf(f.path) : '')).filter(Boolean));
+  const notes = manifest.notes ?? {};
+  const draftVersions = Object.values(manifest.drafts ?? {}).flatMap(d => d?.versions ?? []);
+  const draftForVersion = (sid, ver) => {
+    const comp = `${sid}@${ver}`;
+    const hits = draftVersions.filter(dv => dv?.readable?.path && (dv.components ?? []).includes(comp));
+    const exactAdopted = hits.find(dv => adoptedFileRels.has(dv.readable.path))
+      ?? hits.find(dv => (dv.components ?? []).length > 0 && dv.components.every(c => adoptedDocKeys.has(c) || adoptedUxKeys.has(c)));
+    return exactAdopted?.readable?.path ? `${paths.featureRel}/${posix(exactAdopted.readable.path)}` : null;
+  };
+  const assetRows = (manifest.files ?? []).filter(isRealImageRow);
+  const docRefreshAbs = path.join(paths.featureRoot, 'AR', 'story-src', 'doc-refresh.md');
+  const docRefreshRel = fs.existsSync(docRefreshAbs) ? `${paths.featureRel}/AR/story-src/doc-refresh.md` : null;
+
+  const adoptedMaterials = [];
+  const inventoryMaterials = [];
+  const adoptedPrototypes = [];
+  const availablePrototypes = [];
+  const meetings = [];
+  const seenAdoptedProto = new Set();
+  const seenAvailProto = new Set();
+  const protoEntry = (row, srcFlag, imageOnlyFlag) => {
+    const rel = `${paths.featureRel}/${posix(row.path)}`;
+    const abs = path.join(paths.featureRoot, ...posix(row.path).split('/'));
+    const sha = fileDigest(abs) || row.sha256 || '';
+    return {
+      path: rel,
+      relPath: posix(row.path),
+      sha256: sha,
+      owner: row.source_id || null,
+      version: row.version ?? null,
+      caption: notes[sha]?.caption || '',
+      imageOnly: imageOnlyFlag,
+      source: srcFlag,
+    };
+  };
+
+  for (const s of manifest.sources ?? []) {
+    if (!s || s.kind === 'answer') continue;
+    for (const v of s.versions ?? []) {
+      const vk = `${s.source_id}@${v.version}`;
+      const origRel = v.original?.path ? posix(v.original.path) : null;
+      const srcPath = origRel ? `${paths.featureRel}/${origRel}` : `${paths.featureRel}/AR/story-src/materials.json`;
+      const srcAbs = origRel ? path.join(paths.featureRoot, ...origRel.split('/')) : null;
+      const srcSha = (srcAbs && fileDigest(srcAbs)) || v.original?.sha256 || '';
+      const readingRel = v.readable?.path ? posix(v.readable.path) : null;
+      const readingPath = readingRel ? `${paths.featureRel}/${readingRel}` : null;
+      const readingSha = readingRel ? (fileDigest(path.join(paths.featureRoot, ...readingRel.split('/'))) || v.readable?.sha256 || null) : null;
+      const evRel = v.evidence?.path ? posix(v.evidence.path) : null;
+      const evidencePath = evRel ? `${paths.featureRel}/${evRel}` : null;
+      const evidenceSha = evRel ? (fileDigest(path.join(paths.featureRoot, ...evRel.split('/'))) || v.evidence?.sha256 || null) : null;
+      const isOwnImage = !readingRel && Boolean(origRel && IMG_EXTS.has(path.posix.extname(origRel).toLowerCase()));
+      if (isOwnImage) {
+        const imgSha = srcSha;
+        if (notes[imgSha]?.unused) continue;
+        const usedByBp = blueprintImagePaths.has(origRel) || adoptedUxKeys.has(vk);
+        const usedByStory = storyImagePaths.has(origRel);
+        if (usedByBp || usedByStory) {
+          const pRel = `${paths.featureRel}/${origRel}`;
+          if (!seenAdoptedProto.has(pRel)) {
+            seenAdoptedProto.add(pRel);
+            adoptedPrototypes.push({
+              path: pRel, relPath: origRel, sha256: imgSha, owner: s.source_id, version: v.version,
+              caption: notes[imgSha]?.caption || '', imageOnly: false, source: usedByBp ? 'blueprint' : 'story',
+            });
+          }
+        } else {
+          const pRel = `${paths.featureRel}/${origRel}`;
+          if (!seenAvailProto.has(pRel)) {
+            seenAvailProto.add(pRel);
+            availablePrototypes.push({
+              path: pRel, relPath: origRel, sha256: imgSha, owner: s.source_id, version: v.version,
+              caption: notes[imgSha]?.caption || '',
+            });
+          }
+        }
+        continue;
+      }
+
+      const isAdopted = adoptedDocKeys.has(vk);
+      const draftPath = isAdopted ? draftForVersion(s.source_id, v.version) : null;
+      const entry = {
+        id: s.source_id,
+        kind: s.kind,
+        class: s.class,
+        version: v.version,
+        sourcePath: srcPath,
+        sourceSha: srcSha,
+        sourceSha16: String(srcSha).slice(0, 16),
+        readingPath,
+        ...(readingSha ? { readingSha } : {}),
+        ...(evidencePath ? { evidencePath } : {}),
+        ...(evidenceSha ? { evidenceSha } : {}),
+        ...(draftPath ? { draftPath } : {}),
+        adopted: isAdopted,
+      };
+      if (isAdopted) {
+        adoptedMaterials.push(entry);
+        if (s.kind === 'meeting') {
+          const adoptedCorr = Array.isArray(v.evidence?.adopted_corrections) ? v.evidence.adopted_corrections : null;
+          meetings.push({
+            rawPath: readingPath || srcPath,
+            originalPath: srcPath,
+            evidencePath,
+            adoptedCorrections: adoptedCorr,
+            refreshPath: docRefreshRel,
+            version: v.version,
+          });
+        }
+      } else {
+        inventoryMaterials.push(entry);
+      }
+      // 隶属于该文档/会议/IMAGES 版本的嵌套图片资产
+      for (const aRow of assetRows) {
+        if (aRow.source_id !== s.source_id || aRow.version !== v.version) continue;
+        const aSha = (fileDigest(path.join(paths.featureRoot, ...posix(aRow.path).split('/'))) || aRow.sha256 || '');
+        if (notes[aSha]?.unused) continue;
+        const pRel = `${paths.featureRel}/${posix(aRow.path)}`;
+        const usedBp = blueprintImagePaths.has(aRow.path);
+        const usedStory = storyImagePaths.has(aRow.path);
+        if (usedBp || usedStory) {
+          if (!seenAdoptedProto.has(pRel)) {
+            seenAdoptedProto.add(pRel);
+            adoptedPrototypes.push(protoEntry(aRow, usedBp ? 'blueprint' : 'story', !isAdopted));
+          }
+        } else if (!seenAvailProto.has(pRel)) {
+          seenAvailProto.add(pRel);
+          availablePrototypes.push({
+            path: pRel, relPath: posix(aRow.path), sha256: aSha, owner: s.source_id, version: v.version,
+            caption: notes[aSha]?.caption || '',
+          });
+        }
+      }
+    }
+  }
+  // 兜底：若蓝图直接引用了 `reqFiles` 中的图片叶子但未归入上述遍历（如共享去重 `source_id: null`），也确保纳入 `adoptedPrototypes`
+  for (const f of reqFiles) {
+    if (f?.role !== 'image' || !f?.path) continue;
+    const relPath = featRelOf(f.path), fullRel = `${paths.featureRel}/${relPath}`;
+    if (seenAdoptedProto.has(fullRel)) continue;
+    const sha = fileDigest(path.join(paths.root, ...posix(f.path).split('/'))) || String(f.sha256 ?? '').replace(/^sha256:/, '');
+    if (notes[sha]?.unused) continue;
+    seenAdoptedProto.add(fullRel);
+    const parentAdopted = Boolean(f.source_id && f.version != null && adoptedDocKeys.has(`${f.source_id}@${f.version}`));
+    adoptedPrototypes.push({
+      path: fullRel, relPath, sha256: sha, owner: f.source_id ?? null, version: f.version ?? null,
+      caption: notes[sha]?.caption || '', imageOnly: !parentAdopted, source: 'blueprint',
+    });
+  }
+  const filteredAvailable = availablePrototypes.filter(a => !seenAdoptedProto.has(a.path));
+  return {
+    adoptedMaterials,
+    inventoryMaterials,
+    adoptedPrototypes,
+    availablePrototypes: filteredAvailable,
+    adoptedFiles: reqFiles,
+    conflictFiles,
+    meetings,
+    manifestDigest: manifest.digest ?? null,
+  };
+}
 
 export function redactMaterialLinks(storyText, ctx) {
   const appendix = appendixChapter(ctx.contract), name = materialSubsectionName(ctx.contract);

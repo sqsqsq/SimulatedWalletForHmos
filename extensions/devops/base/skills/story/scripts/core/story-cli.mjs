@@ -8,7 +8,7 @@ import {
   loadStateForFeature, readStatus, readText, resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
-  applyMeetingCorrections, captionImage, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError,
+  applyMeetingCorrections, captionImage, designSource, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError,
   materializeScope, previewSource, retireSource,
 } from './materials.mjs';
 import {
@@ -218,7 +218,8 @@ async function main() {
         if (renumbered !== story) fs.writeFileSync(ctx.storyPath, renumbered, 'utf8');
         const launcher = writeLauncher(ctx.featureRoot, ctx.contract.local_reading_entry);
         const count = figures.counts.mermaid + figures.counts.svg;
-        const authoringInputs = summarizeAuthoringInputs(paths, readJsonSafe(paths.statePath));
+        const ds = designSource(ctx);
+        const authoringInputs = summarizeAuthoringInputs(paths, readJsonSafe(paths.statePath), ds?.blueprint ?? null, ds?.read ?? null);
         emit({ ok: true, feature: paths.feature, created: sc.created, zones: proj.zones, figures: count, authoring_inputs: authoringInputs, ...(launcher ? { note: launcher } : {}) }, jsonMode,
           `[story project] ${sc.created ? '已建十章骨架并' : ''}按真源投影 ${proj.zones} 节（正式图 ${count} 张，编号已对齐）\n`
           + authoringInputs.cardLines.map(ln => `  - ${ln}\n`).join(''));

@@ -37,6 +37,16 @@ PNG_1X1 = (
 )
 
 
+def _export_b01r2(name: str, payload: object) -> None:
+    out = os.environ.get("STORY_B01R2_EVIDENCE_DIR")
+    if not out:
+        return
+    out_dir = Path(out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = payload if isinstance(payload, str) else (json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    (out_dir / name).write_text(text, encoding="utf-8")
+
+
 def _make_docx(dest: Path, paragraphs: list[str], *, image_name: str = "pic1.png") -> None:
     """一份真实可解析的 .docx：正文段落加一张内嵌图（drawing → rels → word/media）。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -283,22 +293,53 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         feat = self.root / "doc" / "features" / fid
         inbox = feat / "inbox"
         inbox.mkdir(parents=True)
-        (inbox / "prd.md").write_text("# 日限额设置\n\n单日超出消费上限时拒绝支付并提示原因，用户可修改限额或稍后查询。\n", encoding="utf-8")
+        # 导入 v1 + UX 原型（1 枚设计选用 + 1 枚未选用库存）+ IMAGES 文档（仅用其中图，不采用文档正文），再将 prd.md 升版至 v2 保留 v1 历史
+        (inbox / "prd.md").write_text("# 日限额设置 v1\n\n单日超出消费上限时拒绝支付并提示原因，用户可修改限额或稍后查询。\n", encoding="utf-8")
         (inbox / "shot.png").write_bytes(PNG_1X1)
-        (inbox / ".classify.json").write_text(json.dumps({"prd.md": "RR", "shot.png": "UX"}), encoding="utf-8")
+        (inbox / "unused_proto.png").write_bytes(PNG_1X1 + b"u1")
+        _make_docx(inbox / "ux_screens.docx", ["图片包说明正文（不应整本进入已采用材料）。"], image_name="ux-flow.png")
+        (inbox / ".classify.json").write_text(json.dumps({"prd.md": "RR", "shot.png": "UX", "unused_proto.png": "UX", "ux_screens.docx": "IMAGES"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
         c_imp, r_imp, raw_imp = _run_cli(self.root, "import", "--feature", fid)
         self.assertEqual(0, c_imp, f"{r_imp}\n{raw_imp}")
+        mat_v1 = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        prd_v1_item = next(it for it in mat_v1["items"] if it["id"] == "local:prd.md")
+        v1_read = prd_v1_item["reading"]["path"]
+        v1_orig = prd_v1_item["source"]["path"]
+        shot_rel = next(it for it in mat_v1["items"] if it["id"] == "local:shot.png")["assets"][0]["path"]
+        unused_rel = next(it for it in mat_v1["items"] if it["id"] == "local:unused_proto.png")["assets"][0]["path"]
+        ux_docx_item = next(it for it in mat_v1["items"] if it["id"] == "local:ux_screens.docx")
+        ux_img_rel = ux_docx_item["assets"][0]["path"]
+        ux_orig_rel = ux_docx_item["source"]["path"]
+
+        # prd.md 升版至 v2，但蓝图只采用 v1（v2 留库存）
+        (inbox / "prd.md").write_text("# 日限额设置 v2\n\n未采用的新增修订（库存 v2）。\n", encoding="utf-8")
+        c_imp2, r_imp2, raw_imp2 = _run_cli(self.root, "import", "--feature", fid)
+        self.assertEqual(0, c_imp2, f"{r_imp2}\n{raw_imp2}")
         _, nxt, _ = _run_cli(self.root, "next", "--feature", fid)
         ans = feat / "AR" / "story-src" / "ans.json"
         ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
 
-        # Write valid blueprint + story_details, then admit via real `story-cli review --prepare/--receive/--admit`
-        design_fixture.install_blueprint(self.root, fid, ACCESS, judgements=[], exact=False, consume=True, projection=False)
-        bp_file = feat / "blueprint" / "component-blueprint.yaml"
+        # Write valid blueprint adopting ONLY v1 + shot.png + ux_screens image leaf (NOT ux_screens.docx text, NOT v2), plus gap with owner/unlock
+        v1_scope_items = [
+            {k: v for k, v in entry.items() if k != "authority"}
+            for entry in design_fixture.fill_scope_items(
+                feat, self.root,
+                [{"item_id": "request-main", "kind": "requirement", "source": v1_read, "authority": {"owner": "需求负责人", "formality": "formal_requirement"}}],
+            )
+        ]
+        bp_file = design_fixture.install_blueprint(
+            self.root, fid, ACCESS, judgements=[], exact=False, consume=False, projection=False,
+            items=v1_scope_items, support=[f"doc/features/{fid}/{shot_rel}", f"doc/features/{fid}/{ux_img_rel}"],
+        )
         bp = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
         bp["story_details"] = [{"id": "cfg-1", "kind": "configuration", "title": "日限额开关", "body": "使用配置键 `wallet.limit.dailyEnabled`。", "evidence_refs": ["view:logical/node:wallet-balance"]}]
+        bp.setdefault("decisions_and_gaps", {}).setdefault("gaps", []).append({
+            "gap_id": "gap-settle-rule", "label": "外部限额对账口径", "owner": "leak-secret-owner",
+            "needed_by": "before_release", "unlock_condition": "SECRET_UNLOCK_DO_NOT_LEAK",
+            "status": "open_decision", "provenance": copy.deepcopy(bp["provenance"]),
+        })
         cand_file = feat / "blueprint" / "cand-s03.yaml"
         cand_file.write_text(yaml.safe_dump(bp, allow_unicode=True, sort_keys=False), encoding="utf-8")
         c_p, prep, raw_p = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_file), "--provider", "offline-s03-reviewer")
@@ -320,18 +361,32 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         # Ensure clean schema:1 environment (no story-flow.json)
         (feat / "AR" / "story-src" / "story-flow.json").unlink(missing_ok=True)
 
-        # S4 next card points straight to AR/story.md & story-cli project
+        # S4 next card points straight to AR/story.md & story-cli project, with clean R4 split
         c_s4, r_s4, _ = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(0, c_s4)
         self.assertEqual("S4", r_s4["stage"])
         self.assertIn("project", r_s4["card"])
+        self.assertNotIn("project 后生成 .mmd", r_s4["card"])
+        _export_b01r2("r4-s4-author-card.md", r_s4["card"])
 
         # story-cli project creates 10-chapter AR/story.md + projects cfg-1 & authoring_inputs into receipt
         c_pr, r_pr, _ = _run_cli(self.root, "project", "--feature", fid)
         self.assertEqual((0, True), (c_pr, r_pr.get("created")), r_pr)
         pr_inputs = r_pr.get("authoring_inputs", {})
-        self.assertTrue(pr_inputs.get("adoptedMaterials"), pr_inputs)
-        self.assertTrue(pr_inputs.get("uxPrototypes"), pr_inputs)
+        adopted_ids_vers = [(m["id"], m["version"]) for m in pr_inputs.get("adoptedMaterials", [])]
+        inv_ids_vers = [(m["id"], m["version"]) for m in pr_inputs.get("inventoryMaterials", [])]
+        self.assertIn(("local:prd.md", 1), adopted_ids_vers, pr_inputs)
+        self.assertNotIn(("local:prd.md", 2), adopted_ids_vers, pr_inputs)
+        self.assertIn(("local:prd.md", 2), inv_ids_vers, pr_inputs)
+        self.assertIn(("local:ux_screens.docx", 1), inv_ids_vers, pr_inputs)
+        self.assertNotIn(("local:ux_screens.docx", 1), adopted_ids_vers, pr_inputs)
+        adopted_proto_paths = [u["path"] for u in pr_inputs.get("adoptedPrototypes", [])]
+        avail_proto_paths = [u["path"] for u in pr_inputs.get("availablePrototypes", [])]
+        self.assertTrue(any(shot_rel in p for p in adopted_proto_paths), pr_inputs)
+        self.assertTrue(any(ux_img_rel in p and u.get("imageOnly") for u, p in zip(pr_inputs.get("adoptedPrototypes", []), adopted_proto_paths)), pr_inputs)
+        self.assertTrue(any(unused_rel in p for p in avail_proto_paths), pr_inputs)
+        self.assertFalse(any(p.endswith(".docx") for p in avail_proto_paths), pr_inputs)
+        self.assertEqual([], pr_inputs.get("figureSources"), pr_inputs)
         self.assertIn("state.json#answers", pr_inputs.get("answersLocator", ""))
         self.assertTrue(pr_inputs.get("pendingChapters"), pr_inputs)
         story_file = feat / "AR" / "story.md"
@@ -345,7 +400,12 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn("AR/story.md", r_empty_nxt["card"])
         self.assertIn("story-write.md", r_empty_nxt["card"])
         self.assertIn("采用材料：", r_empty_nxt["card"])
-        self.assertIn("UX 原型图：", r_empty_nxt["card"])
+        self.assertIn("local:prd.md@v1", r_empty_nxt["card"])
+        self.assertIn("已采用原型图（设计/正文已用）：", r_empty_nxt["card"])
+        self.assertIn("可用原型库存（未采用，按需选用）：", r_empty_nxt["card"])
+        self.assertIn("蓝图关系图定位：", r_empty_nxt["card"])
+        self.assertIn("当前稿已有正式图：", r_empty_nxt["card"])
+        self.assertNotIn("project 后生成 .mmd", r_empty_nxt["card"])
         self.assertIn("state.json#answers", r_empty_nxt["card"])
         self.assertIn("待写章节：", r_empty_nxt["card"])
 
@@ -353,12 +413,10 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c_cd, r_cd, _ = _run_cli(self.root, "check", "--draft", "--feature", fid)
         self.assertEqual((0, True), (c_cd, r_cd.get("ok")), r_cd)
 
-        # Author all 10 chapters cleanly with 1 mermaid + 1 registered image
+        # Author all 10 chapters cleanly with 1 mermaid + 1 registered image + §10.4 covering v1/v2 & ux_screens.docx
         mat = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        shot_rel = next(a["path"] for it in mat["items"] for a in it.get("assets", []))
         rr_item = next(it for it in mat["items"] if it["class"] == "RR")
         rr_orig = rr_item["source"]["path"]
-        rr_read = rr_item["reading"]["path"]
         mmd = "```mermaid\nflowchart TD\n  A[发起消费] --> B{未超限}\n  B -->|是| C[扣款成功]\n  B -->|否| D[提示超限]\n```"
         body_map = {
             "背景": "单日消费限额保护账户安全。",
@@ -388,7 +446,8 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "### 10.4 材料清单", "",
             "| 材料 | 来源 | 贡献 |",
             "|---|---|---|",
-            f"| [需求原稿](<../{rr_read}>) | [原件](<../{rr_orig}>) | 采用日限额校验规则 |",
+            f"| [需求原稿 v1](<../{v1_read}>) | [v1 原件](<../{v1_orig}>) | 采用 v1 日限额校验规则；v2 留未采用库存 |",
+            f"| [图片包说明](<../{ux_orig_rel}>) | [图片包原件](<../{ux_orig_rel}>) | 仅引提取图 {ux_img_rel}，文档正文未采用 |",
         ])
         app_tail = app_tail.replace("### 10.4 材料清单", mat_table)
         story_file.write_text(f"{head_title}\n\n" + "\n".join(sections_txt) + "\n" + app_tail, encoding="utf-8")
@@ -398,10 +457,17 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual((0, 1), (c_p2, r_p2.get("figures")), r_p2)
         self.assertEqual([], r_p2.get("authoring_inputs", {}).get("pendingChapters"), r_p2)
         self.assertTrue(r_p2.get("authoring_inputs", {}).get("figureSources"), r_p2)
+        _export_b01r2("r4-project-initial-and-continue.json", {
+            "feature": fid,
+            "initial_authoring_inputs": pr_inputs,
+            "continue_authoring_inputs": r_p2.get("authoring_inputs"),
+        })
         numbered_story = story_file.read_text(encoding="utf-8")
         self.assertIn("### 6.2 1 元面额", numbered_story)
         self.assertIn("### 6.3 20 元面额", numbered_story)
         self.assertNotIn("### 6.2 元面额", numbered_story)
+        # check 前为未采用的 unused_proto 登记不采用原因；r4_s4_card 与 project 已证 availablePrototypes（并在下面单图独审任务前再留一条库存对照）
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{unused_rel}", "--unused", "本次不采用该独立原型图")[0])
         c_chk, r_chk, _ = _run_cli(self.root, "check", "--feature", fid)
         self.assertEqual((0, True), (c_chk, r_chk.get("ok")), r_chk)
         c_rev_nxt, r_rev_nxt, _ = _run_cli(self.root, "next", "--feature", fid)
@@ -574,15 +640,45 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, True), (c, r.get("deliverable")), raw)
 
-        # R4: blind first-read (no answer/correction leaks in task.md), zero 12KB tail truncation, stale 写作设计/回看清单 retired
-        latest_sr = max(json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))["reviews"],
-                        key=lambda x: x.get("round_id", 0) if x.get("kind") == "story_review" else -1)
+        # R4: blind first-read (no answer/correction/gap-owner leaks in task.md), zero 12KB tail truncation, pure inventory addition invariant
+        latest_sr = [r for r in json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))["reviews"] if r.get("kind") == "story_review"][-1]
         sr_task_text = (self.root / latest_sr["task"]).read_text(encoding="utf-8")
         self.assertIn("盲读优先", sr_task_text)
         self.assertIn("第三步（首答与第 2–4 章冻结后再查）依据定位", sr_task_text)
         self.assertNotIn("confirm_scope", sr_task_text)
+        self.assertIn("gap-settle-rule", sr_task_text)
+        self.assertNotIn("leak-secret-owner", sr_task_text)
+        self.assertNotIn("SECRET_UNLOCK_DO_NOT_LEAK", sr_task_text)
+        self.assertIn("local:prd.md@v1", sr_task_text)
+        self.assertIn("local:prd.md@v2", sr_task_text)
+        self.assertIn("local:ux_screens.docx@v1", sr_task_text)
+        self.assertIn("[仅取图，未采用文档正文]", sr_task_text)
         self.assertIn("state.json#answers", sr_task_text)
-        # Long inventory list (>12KB) must NOT truncate tail items via 12 KB cap
+        _export_b01r2("r4-reader-task.md", sr_task_text)
+
+        # 纯未采用库存新增（同源再 import prd v3 或新库存）不得使已审 textKey 失鲜
+        key_before_inv = latest_sr["textKey"]
+        (inbox / "extra_inventory.md").write_text("# 未采用补充库\n\n纯库存记录。\n", encoding="utf-8")
+        (inbox / ".classify.json").write_text(json.dumps({
+            "prd.md": "RR", "shot.png": "UX", "unused_proto.png": "UX", "ux_screens.docx": "IMAGES", "extra_inventory.md": "SR",
+        }), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        c_inv_re, p_inv_re, raw_inv_re = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
+        self.assertEqual((0, True, key_before_inv), (c_inv_re, p_inv_re.get("reused"), p_inv_re.get("contentKey")), raw_inv_re)
+        c_inv_chk, r_inv_chk, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, True), (c_inv_chk, r_inv_chk.get("deliverable")), r_inv_chk)
+        _export_b01r2("r4-materials-and-adoption.json", {
+            "feature": fid,
+            "adopted_materials": pr_inputs.get("adoptedMaterials"),
+            "inventory_materials": pr_inputs.get("inventoryMaterials"),
+            "adopted_prototypes": pr_inputs.get("adoptedPrototypes"),
+            "available_prototypes": pr_inputs.get("availablePrototypes"),
+            "blueprint_graphs": pr_inputs.get("blueprintGraphs"),
+            "textKey_before_inventory_add": key_before_inv,
+            "prepare_after_inventory_add": p_inv_re,
+        })
+
+        # Long inventory list (>12KB) must NOT truncate tail items via 12 KB cap; GAP-99 keeps key only
         task_mod_uri = (DEV_EXT / "base" / "hooks" / "shared" / "reader-review-task.mjs").resolve().as_uri()
         long_mats = [{"id": f"local:extra/item-{i:03d}.md", "kind": "SR", "version": 1,
                       "sourcePath": f"doc/features/{fid}/inbox/extra/item-{i:03d}.md", "sourceSha16": f"{i:016x}",
@@ -597,6 +693,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "  textKey: 'tk-long', contentKey: 'tk-long', reportRel: `doc/features/${fid}/AR/story-src/reviews/text/tk/reply.md`,"
             "  storyBytes: fs.readFileSync(storyPath, 'utf8'), blueprintRev: 1, blueprintSha: 'sha256:00',"
             "  materials: JSON.parse(matsJson).slice(0, 2), inventoryMaterials: JSON.parse(matsJson).slice(2),"
+            "  availablePrototypes: [{ path: `doc/features/${fid}/assets/ux/unused_cand.png`, owner: 'local:unused_cand.png', version: 1, caption: '未采用原型样本' }],"
             "  answers: [{ id: 'Q-secret', choice: 'confirm_scope', basis16: '0123456789abcdef', reply: 'SECRET_ANSWER_DO_NOT_LEAK' }],"
             "  openDecisions: [{ gap_id: 'GAP-99', owner: 'billing-owner', unlock_condition: 'signed SLA' }],"
             "});"
@@ -608,8 +705,10 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertNotIn("12 KB 裁剪点", long_data["body"])
         self.assertNotIn("SECRET_ANSWER_DO_NOT_LEAK", long_data["body"])
         self.assertIn("item-089.md", long_data["body"])
+        self.assertIn("未采用原型库存", long_data["body"])
         self.assertIn("GAP-99", long_data["body"])
-        self.assertIn("billing-owner", long_data["body"])
+        self.assertNotIn("billing-owner", long_data["body"])
+        self.assertNotIn("signed SLA", long_data["body"])
         for rel_p in ("skills/story/phases/story-write.md", "skills/story/phases/update.md", "rules/story-reader-rules.yaml"):
             txt = (DEV_EXT / "base" / rel_p).read_text(encoding="utf-8")
             self.assertNotIn("写作设计", txt, rel_p)
