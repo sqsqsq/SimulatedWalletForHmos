@@ -386,6 +386,28 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertIn("other-unit/cu-requirement.md", json.loads(p_cu2.stdout)["path"])
             self.assertEqual(0, len(json.loads(p_cu2.stdout)["ux_images"]))
 
+            # R3 S6 原生 CU 推进链：真实 next -> decide --input (spec_plan) -> next -> dispatch（不依赖手工改 state / --overwrite / --freeze-scope）
+            _, s5_q, raw_s5 = _cli(root, "next", "--feature", BLUEPRINT)
+            self.assertEqual(("S5", "wait", "delivery-target"), (s5_q.get("stage"), s5_q.get("outcome"), s5_q.get("question")), raw_s5)
+            # 存在 delivery-target 待答时禁止 next --delivery 绕过
+            self.assertEqual(1, _cli(root, "next", "--delivery", "spec_plan", "--feature", BLUEPRINT)[0])
+            ans_s6 = bp_dir / "AR" / "story-src" / "ans-s6.json"
+            ans_s6.write_text(json.dumps({"id": s5_q["question"], "basis": s5_q["basis"], "choice": "spec_plan", "reply": "推进方案阶段"}, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(0, _cli(root, "decide", "--feature", BLUEPRINT, "--input", str(ans_s6))[0])
+            # CU1 已冻结 plan -> next/dispatch 产出 harness-runner.ts；CU2 未冻结 -> dispatch 产出 goal-mode-entry.ts --prepare-scope（不含 --freeze-scope）
+            c_s6, s6_1, raw_s6 = _cli(root, "next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", CU, "plan"), (c_s6, s6_1.get("stage"), s6_1.get("current_cu"), s6_1.get("current_phase")), raw_s6)
+            self.assertIn("framework/harness/harness-runner.ts", s6_1.get("next_public_command", ""))
+            self.assertNotIn("--freeze-scope", s6_1.get("card", ""))
+            c_d1, d1, raw_d1 = _cli(root, "dispatch", "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-only")
+            self.assertEqual((0, "plan"), (c_d1, d1.get("phase")), raw_d1)
+            self.assertIn("framework/harness/harness-runner.ts", d1.get("next_public_command", ""))
+            c_d2, d2, raw_d2 = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--prepare-only")
+            self.assertEqual((0, "plan"), (c_d2, d2.get("phase")), raw_d2)
+            self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", d2.get("next_public_command", ""))
+            self.assertNotIn("--freeze-scope", d2.get("next_public_command", ""))
+            self.assertEqual(orig_story, story_file.read_bytes(), "dispatch 不得覆写 AR/story.md")
+
 
 class S05StandaloneBlueprintRevisionTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -1092,22 +1114,23 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertIn("本阶段（`spec`）不在 `phase_chain` 但须交付获准产物（`spec/spec.md`、`acceptance.yaml`）", dual_front)
             self.assertIn("- 请求产物：`spec/spec.md`、`acceptance.yaml`", dual_front)
 
-            # S04c: spec_plan option maps to --completion-target request --requested-phases plan --requested-results plan (non-file stage ID)
+            # R3: empty-refs-unit 支持无 --overwrite 的 plan 请求；dispatch 产出原生 scripts/goal-mode-entry.ts 且不含 --freeze-scope
             cli_js = str(root3 / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs")
             sp_prep = _ts(
                 root3, "scripts/goal-mode-entry.ts", "--project-root", str(root3), "--framework-root", str(root3 / "framework"),
-                "--feature", CU, "--prepare-scope", "--completion-target", "request", "--requested-phases", "plan",
-                "--requested-results", "plan", "--requirement-file", REQUIREMENT, "--overwrite",
+                "--feature", empty_cu_id, "--prepare-scope", "--completion-target", "request", "--requested-phases", "plan",
+                "--requested-results", "plan", "--requirement-file", REQUIREMENT,
             )
             self.assertEqual(0, sp_prep.returncode, sp_prep.stdout + sp_prep.stderr)
             self.assertIn("design-context:candidate", sp_prep.stdout)
             disp_plan = subprocess.run(
-                ["node", cli_js, "dispatch", "--feature", CU, "--phase", "plan", "--prepare-only", "--json"],
+                ["node", cli_js, "dispatch", "--feature", empty_cu_id, "--phase", "plan", "--prepare-only", "--json"],
                 cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertEqual(0, disp_plan.returncode, disp_plan.stdout + disp_plan.stderr)
             disp_doc = json.loads(disp_plan.stdout)
-            self.assertTrue(disp_doc.get("next_public_command"), disp_doc)
+            self.assertIn("framework/harness/scripts/goal-mode-entry.ts", disp_doc.get("next_public_command", ""), disp_doc)
+            self.assertNotIn("--freeze-scope", disp_doc.get("next_public_command", ""), disp_doc)
 
 if __name__ == "__main__":
     unittest.main()

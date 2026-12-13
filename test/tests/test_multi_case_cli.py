@@ -775,16 +775,14 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertEqual("ok", ev["evidence_status"])
 
                 # 5) 真实观察者与产品 state.json delivery-target 对齐：
-                #    先验证只有宿主标注时取合同选项；写入产品 state.json 同选择后优先取 product_state；
-                #    一旦产品登记与宿主标注冲突，或 turn 4 展示两项却登记第三项，必须识别来源不一致（undetermined）
+                #    只有宿主标注、产品 state 尚未登记时不把 host_delivery_decision 当已确认授权（undetermined）；
+                #    写入产品 state.json 同选择后优先取 product_state；一旦与宿主标注冲突，判定来源不一致（undetermined）
                 closure_host_only = _closure(auto, ws_auto, run_auto)
                 self.assertFalse(closure_host_only["target_closed"])
-                self.assertEqual("pending", closure_host_only["authorized_outcome"]["status"])
-                self.assertEqual(("spec_plan", ["plan"], []),
-                                 (closure_host_only["authorized_outcome"]["option_id"],
-                                  closure_host_only["authorized_outcome"]["phases"],
-                                  closure_host_only["authorized_outcome"]["expected_results"]))
+                self.assertTrue(closure_host_only.get("scope_undetermined"), closure_host_only)
+                self.assertEqual("undetermined", closure_host_only["authorized_outcome"]["status"])
                 self.assertEqual("host_delivery_decision", closure_host_only["delivery_selection"]["source"])
+                self.assertIn("尚未收到并登记交付选择", closure_host_only["delivery_selection"]["reason"])
                 self.assertFalse(closure_host_only["delivery"]["ok"])
 
                 auto_state_path = ws_auto / "doc" / "features" / cases[auto]["feature"] / "AR" / "story-src" / "state.json"
@@ -797,6 +795,21 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 closure_prod = _closure(auto, ws_auto, run_auto)
                 self.assertEqual("product_state", closure_prod["delivery_selection"]["source"])
                 self.assertEqual("spec_plan", closure_prod["delivery_selection"]["option_id"])
+                self.assertEqual(("pending", ["plan"], []),
+                                 (closure_prod["authorized_outcome"]["status"],
+                                  closure_prod["authorized_outcome"]["phases"],
+                                  closure_prod["authorized_outcome"]["expected_results"]))
+
+                # 独立授权归档/恢复只写 publish_state，不覆盖 answers['delivery-target']（pause -> submit/restore 仍保 pause）
+                auto_state_path.write_text(json.dumps({
+                    "schema": 1,
+                    "answers": [{"id": "delivery-target", "choice": "pause", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
+                    "publish_state": {"status": "restored", "restored_archive_id": "arch-1"},
+                }, ensure_ascii=False), encoding="utf-8")
+                with mock.patch.object(end_target, "_extract_user_choice_evidence", return_value={"replies": [], "initial_requests": []}):
+                    sel_pause = end_target._resolve_delivery_selection(ws_auto, "doc/features", cases[auto]["feature"], None)
+                self.assertEqual(("determined", "pause", "product_state"),
+                                 (sel_pause["status"], sel_pause["option_id"], sel_pause["source"]), sel_pause)
 
                 # 产品登记 pause 与宿主标注 spec_plan 冲突 -> 来源不一致
                 auto_state_path.write_text(json.dumps({
@@ -810,11 +823,16 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertIn("来源不一致", closure_conflict["delivery_selection"]["reason"])
                 auto_state_path.unlink()
 
-                # 6) 完整实现（full_impl）：在新的交付门上选择完整实现，观察者按合同取全 6 阶段
+                # 6) 完整实现（full_impl）：在新的交付门上选择完整实现并写入产品登记，观察者按合同取全 6 阶段
                 _set_state(run_auto, awaiting_turn=5, awaiting_kind="story_gate", awaiting_prompt=gate_prompt)
                 code, out = _auto("--delivery-status", "determined", "--delivery-option", "full_impl",
                                   turn="5", text="完整实现")
                 self.assertEqual(0, code, out)
+                auto_state_path.write_text(json.dumps({
+                    "schema": 1,
+                    "answers": [{"id": "delivery-target", "choice": "full_impl", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
+                    "delivery": {"target": "full_impl", "decision": "full_impl"},
+                }, ensure_ascii=False), encoding="utf-8")
                 closure_double = _closure(auto, ws_auto, run_auto)
                 self.assertEqual("pending", closure_double["authorized_outcome"]["status"])
                 self.assertEqual((["spec", "plan", "coding", "review", "ut", "testing"], [], "完整实现"),

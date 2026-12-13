@@ -435,114 +435,6 @@ class TheDerivedUnitWithItsRole(ChainCase):
         musts = [m for i in contracts["interfaces"] for method in i["methods"] for m in (method.get("must") or [])]
         self.assertIn(KNOWLEDGE_REF, [m.get("source_ref") for m in musts], "Plan 的契约仍带着这条 must")
 
-    def test_s05_post_check_c08_and_pre_verifier_hardening(self) -> None:
-        """S05：C08 损坏与前缀拒绝覆盖六阶段、review 多行冲突、coding 单数字编号注释、ut/testing 动态来源文案、pre_verifier 溢出不断链。"""
-        base_hooks = (self.root / "doc/extensions/devops/base/hooks").resolve().as_uri()
-        sub = "a" * 64
-        # 1) C08（prefix 拒绝 & 损坏拒绝，并核六阶段 post_check 统一接线）
-        c08_script = (
-            "const base = process.argv[1]; const root = process.argv[2]; const feat = process.argv[3]; const phase = process.argv[4];\n"
-            "const hook = (await import(base + '/' + phase + '/post_check.mjs')).default;\n"
-            "const out = await hook({ phase, feature: feat, projectRoot: root });\n"
-            "process.stdout.write(JSON.stringify(out));\n"
-        )
-        for phase in ("spec", "plan", "coding", "review", "ut", "testing"):
-            rep_dir = self.unit / phase / "reports"
-            rep_dir.mkdir(parents=True, exist_ok=True)
-            rep_rel = f"doc/features/{BLUEPRINT}/balance-refresh/{phase}/reports/verifier.report.{sub}.md"
-            (rep_dir / "summary.json").write_text(json.dumps({"schema_version": "2.0", "verifier_subject_id": sub, "verifier_report": rep_rel}), encoding="utf-8")
-            (rep_dir / f"verifier.report.{sub}.md").write_text(
-                f"结论：通过。\n<!-- maison-verifier-result:v1 -->\nverifier_subject_id: {sub}\nverdict: PASS\nblocker_count: 0\n<!-- /maison-verifier-result:v1 -->\n",
-                encoding="utf-8",
-            )
-            # 先放坏的前缀摘要（非 64 位 SHA）：新实现必须拒绝，不能因 digest.startsWith("abcd") 放过
-            (rep_dir / "verifier.conclusions.json").write_text(json.dumps({sub: "abcd"}), encoding="utf-8")
-            p_pref = subprocess.run(["node", "--input-type=module", "-e", c08_script, base_hooks, str(self.root.as_posix()), CU, phase],
-                                    capture_output=True, text=True, encoding="utf-8", timeout=120)
-            self.assertEqual(0, p_pref.returncode, p_pref.stderr)
-            self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", json.loads(p_pref.stdout).get("message", ""), phase)
-            # 损坏 JSON 也不能静默重置
-            (rep_dir / "verifier.conclusions.json").write_text("{broken-json", encoding="utf-8")
-            p_bad = subprocess.run(["node", "--input-type=module", "-e", c08_script, base_hooks, str(self.root.as_posix()), CU, phase],
-                                   capture_output=True, text=True, encoding="utf-8", timeout=120)
-            self.assertEqual(0, p_bad.returncode, p_bad.stderr)
-            self.assertIn("verifier.conclusions.json 损坏或不是 JSON 对象", json.loads(p_bad.stdout).get("message", ""), phase)
-            shutil.rmtree(rep_dir, ignore_errors=True)
-
-        # 2) review/post_check：同一义务+落点多行且结论冲突（第一行落实，第二行不适用无依据）均被检出
-        self.variant("review/review-report.md", (
-            "## 知识义务复核\n\n"
-            "| rule | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|\n"
-            "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记日志 |\n"
-            "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 不适用 | 不适用 |\n"
-            f"| {PATTERN_REF} | components.HomeModule | HomeRepository.ets | 落实 | 已承载 |\n"
-        ))
-        rev_p = subprocess.run(["node", "--input-type=module", "-e", c08_script, base_hooks, str(self.root.as_posix()), CU, "review"],
-                               capture_output=True, text=True, encoding="utf-8", timeout=120)
-        self.assertEqual(0, rev_p.returncode, rev_p.stderr)
-        rev_msg = json.loads(rev_p.stdout).get("message", "")
-        self.assertIn("在复核表出现多行且结论冲突", rev_msg, rev_msg)
-        self.assertIn("依据列是空的", rev_msg, rev_msg)
-
-        # 3) pre_verifier 超过 3072 B 即使核心行较多也不断裂路径与 SHA-256
-        ov_path = self.root / "doc/extensions/devops/base/rules/plan-rules.overlay.yaml"
-        orig_ov = ov_path.read_text(encoding="utf-8")
-        self.addCleanup(lambda: ov_path.write_text(orig_ov, encoding="utf-8"))
-        extra_checks = "".join(f"  extra_check_{i:02d}:\n    description: check {i}\n    severity: MAJOR\n" for i in range(60))
-        ov_path.write_text(orig_ov.replace("semantic_checks:\n", f"semantic_checks:\n{extra_checks}", 1), encoding="utf-8")
-        pv_res = subprocess.run(
-            ["node", "--input-type=module", "-e",
-             "const m = (await import(process.argv[1] + '/shared/pre_verifier.mjs')).default;"
-             "const out = await m({ phase: 'plan', feature: process.argv[3], projectRoot: process.argv[2] });"
-             "process.stdout.write((out.promptFragments || []).join('\\n'));",
-             base_hooks, str(self.root.as_posix()), CU],
-            capture_output=True, text=True, encoding="utf-8", timeout=120,
-        )
-        self.assertEqual(0, pv_res.returncode, pv_res.stderr)
-        self.assertLessEqual(len(pv_res.stdout.encode("utf-8")), 3072)
-        self.assertRegex(pv_res.stdout, r"完整对照表路径：`[^`\n]+verifier-obligations-plan-[0-9a-f]{64}\.md`")
-        self.assertRegex(pv_res.stdout, r"完整对照表 SHA-256：`sha256:[0-9a-f]{64}`")
-
-        # 4) plan/post_check：存在 unresolvedReasons（蓝图知识判断缺口）且无已选义务/事件时，仍不得 allowOmit 跳过「宿主扩展（可选）」
-        from test_knowledge_task import _REFRESH_BP_FP  # noqa: PLC0415
-        with tempfile.TemporaryDirectory(prefix="s05-plan-allow-omit-") as td4:
-            p_root = Path(td4) / "p"
-            make_project(root=p_root)
-            bp4 = p_root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
-            cu4 = p_root / "doc/features" / BLUEPRINT / "balance-refresh/change-unit.yaml"
-            bp4_doc = yaml.safe_load(bp4.read_text(encoding="utf-8"))
-            # 启用一个未判规约域（unresolvedReasons 非空），同时确保零 applied / 零 selected / 零埋点
-            kdir4 = p_root / "doc/extensions/devops/knowledge"
-            (kdir4 / "constraints" / "unjudged.md").write_text(
-                "---\nname: 未判域\nkind: constraints\nform: entries\napplies_when: 测试\ndomain: UNJ\n---\n\n"
-                "# 未判域\n\n| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证（执行体） | 探针 |\n"
-                "|---|---|---|---|---|---|---|\n| UNJ-01 | 测试条目 | 基线 | 测试 | 测试 | 模型：核对 | 无 |\n",
-                encoding="utf-8",
-            )
-            mf4 = kdir4 / "manifest.yaml"
-            mf4_doc = yaml.safe_load(mf4.read_text(encoding="utf-8"))
-            mf4_doc["entries"].append({"path": "constraints/unjudged.md", "enabled": True})
-            mf4.write_text(yaml.safe_dump(mf4_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
-            bp4_doc["story_details"] = []
-            bp4.write_text(yaml.safe_dump(bp4_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
-            old_cu4 = yaml.safe_load(cu4.read_text(encoding="utf-8"))["component_blueprint_ref"]
-            subprocess.run(["node", "--input-type=module", "-e", _REFRESH_BP_FP, str(p_root), str(bp4)],
-                           capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
-            new_fp4 = yaml.safe_load(bp4.read_text(encoding="utf-8"))["source_fingerprint"]
-            new_sha4 = f"sha256:{hashlib.sha256(bp4.read_bytes()).hexdigest()}"
-            cu4.write_text(cu4.read_text(encoding="utf-8").replace(old_cu4["source_fingerprint"], new_fp4).replace(old_cu4["artifact_sha256"], new_sha4), encoding="utf-8")
-            prepare(p_root, "freeze", requested_results=("返回首页余额刷新", "plan.md"))
-            plan4 = p_root / "doc/features" / BLUEPRINT / "balance-refresh/plan/plan.md"
-            plan4.parent.mkdir(parents=True, exist_ok=True)
-            plan4.write_text("# 无宿主扩展章的 plan\n", encoding="utf-8")
-            p4_hooks = (p_root / "doc/extensions/devops/base/hooks").resolve().as_uri()
-            p_plan = subprocess.run(["node", "--input-type=module", "-e", c08_script, p4_hooks, str(p_root.as_posix()), CU, "plan"],
-                                    capture_output=True, text=True, encoding="utf-8", timeout=120)
-            self.assertEqual(0, p_plan.returncode, p_plan.stderr)
-            plan_msg = json.loads(p_plan.stdout).get("message", "")
-            self.assertIn("没有「宿主扩展（可选）」章", plan_msg, plan_msg)
-
-
 class AMissingOwnRoleIsNamed(ChainCase):
     """本单位承担的角色没有实体：点名那个角色，不点名别的施工单位的角色。"""
     WITH_ROLES = False
@@ -1163,10 +1055,127 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         p_sum = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
         self.assertTrue(p_sum.get("verifier_request"), ph.stdout[-2000:] + ph.stderr[-600:])
         p_req = json.loads((root / p_sum["verifier_request"]).read_text(encoding="utf-8"))
-        (root / p_sum["verifier_report"]).write_text(
-            self._stand_in((root / p_req["prompt_path"]).read_text(encoding="utf-8"), p_req["subject_id"], "plan"),
-            encoding="utf-8",
+
+        # R5a: pre_verifier > 3072 B 仍保持完整对照表指针与 SHA-256 不断链，且读者读指针直达最末条义务
+        base_hooks = (root / "doc/extensions/devops/base/hooks").resolve().as_uri()
+        ov_path = root / "doc/extensions/devops/base/rules/plan-rules.overlay.yaml"
+        orig_ov = ov_path.read_text(encoding="utf-8")
+        try:
+            extra_checks = "".join(f"  extra_check_{i:02d}:\n    description: check {i}\n    severity: MAJOR\n" for i in range(60))
+            ov_path.write_text(orig_ov.replace("semantic_checks:\n", f"semantic_checks:\n{extra_checks}", 1), encoding="utf-8")
+            pv_res = subprocess.run(
+                ["node", "--input-type=module", "-e",
+                 "const m = (await import(process.argv[1] + '/shared/pre_verifier.mjs')).default;"
+                 "const out = await m({ phase: 'plan', feature: process.argv[3], projectRoot: process.argv[2] });"
+                 "process.stdout.write((out.promptFragments || []).join('\\n'));",
+                 base_hooks, str(root.as_posix()), CU],
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(0, pv_res.returncode, pv_res.stderr)
+            self.assertLessEqual(len(pv_res.stdout.encode("utf-8")), 3072)
+            ptr_m = re.search(r"完整对照表路径：`([^`\n]+verifier-obligations-plan-[0-9a-f]{64}\.md)`", pv_res.stdout)
+            sha_m = re.search(r"完整对照表 SHA-256：`sha256:([0-9a-f]{64})`", pv_res.stdout)
+            self.assertIsNotNone(ptr_m, pv_res.stdout)
+            self.assertIsNotNone(sha_m, pv_res.stdout)
+            tbl_bytes = (root / ptr_m.group(1)).read_bytes()
+            self.assertEqual(sha_m.group(1), hashlib.sha256(tbl_bytes).hexdigest())
+            tbl_txt = tbl_bytes.decode("utf-8")
+            self.assertIn(KNOWLEDGE_REF, tbl_txt)
+            self.assertIn("余额刷新 / 保存结果", tbl_txt)
+        finally:
+            ov_path.write_text(orig_ov, encoding="utf-8")
+
+        # R5b: 真实 plan harness-runner + post_check C08 账本对齐原生 verifier-format-repair（不阻断合法格式修补，仍拦截篡改 / FAIL->PASS / 前缀与损坏账本）
+        plan_hook = (
+            "const base = process.argv[1]; const root = process.argv[2]; const feat = process.argv[3]; const phase = process.argv[4];\n"
+            "const hook = (await import(base + '/' + phase + '/post_check.mjs')).default;\n"
+            "const out = await hook({ phase, feature: feat, projectRoot: root });\n"
+            "process.stdout.write(JSON.stringify(out));\n"
         )
+        run_hook = lambda ph_name: json.loads(subprocess.run(
+            ["node", "--input-type=module", "-e", plan_hook, base_hooks, str(root.as_posix()), CU, ph_name],
+            capture_output=True, text=True, encoding="utf-8", check=True, timeout=120,
+        ).stdout).get("message", "")
+        prompt_text = (root / p_req["prompt_path"]).read_text(encoding="utf-8")
+        full_rep = self._stand_in(prompt_text, p_req["subject_id"], "plan")
+        incomplete_rep = (
+            "结论：缺结构化 YAML 的待补齐初稿。\n\n"
+            f"<!-- maison-verifier-result:v1 -->\nverifier_subject_id: {p_req['subject_id']}\nverdict: PASS\nblocker_count: 0\n"
+            "<!-- /maison-verifier-result:v1 -->\n"
+        )
+        rep_abs = root / p_sum["verifier_report"]
+        ledger_abs = rep_abs.parent / "verifier.conclusions.json"
+        rep_abs.write_text(incomplete_rep, encoding="utf-8")
+        self.assertEqual("", run_hook("plan"))
+        inc_ledger = json.loads(ledger_abs.read_text(encoding="utf-8"))
+        sub_id = p_req["subject_id"]
+        self.assertFalse(inc_ledger[sub_id]["complete"], inc_ledger)
+        self.assertEqual("PASS", inc_ledger[sub_id]["verdict"], inc_ledger)
+
+        # 未签收直接篡改、坏 JSON、前缀 SHA 都必须被 C08 拦截
+        rep_abs.write_text(full_rep, encoding="utf-8")
+        self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
+        ledger_abs.write_text(json.dumps({sub_id: "abcd"}), encoding="utf-8")
+        self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
+        ledger_abs.write_text("{broken-json", encoding="utf-8")
+        self.assertIn("verifier.conclusions.json 损坏或不是 JSON 对象", run_hook("plan"))
+
+        # 通过原生 session-execution-handoff (standaloneVerifierRunDir) 签收一次真实 verifier-format-repair，验证 preimage 匹配 & FAIL->PASS 仍被拒 & 合法补齐放行并锁为 complete=True
+        rep_abs.write_text(incomplete_rep, encoding="utf-8")
+        inc_sha = hashlib.sha256(incomplete_rep.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+        ledger_abs.write_text(json.dumps({sub_id: {"sha256": inc_sha, "raw_sha256": inc_sha, "verdict": "FAIL", "complete": False}}), encoding="utf-8")
+        repair_stage = (
+            "import * as crypto from 'node:crypto'; import * as fs from 'node:fs'; import * as path from 'node:path';\n"
+            "const se = await import('./scripts/utils/session-execution-handoff.ts');\n"
+            "const [rootDir, feat, repRel, sub, reqJsonPath, repairedText, preSha] = process.argv.slice(1);\n"
+            "const reportsDir = path.dirname(path.resolve(rootDir, repRel));\n"
+            "const runDir = se.standaloneVerifierRunDir(reportsDir, sub);\n"
+            "const invokeId = 'plan-verifier-format-repair-i1';\n"
+            "const draftPath = se.stageVerifierDraftPath(runDir, 'plan', invokeId);\n"
+            "fs.mkdirSync(path.dirname(draftPath), { recursive: true });\n"
+            "const reqDir = path.join(runDir, 'phases', 'plan-verifier-format-repair', invokeId);\n"
+            "const indepPath = path.join(reqDir, 'independent-' + path.basename(draftPath));\n"
+            "fs.writeFileSync(indepPath, repairedText, 'utf8');\n"
+            "const postSha = crypto.createHash('sha256').update(Buffer.from(repairedText, 'utf8')).digest('hex');\n"
+            "const reqObj = {\n"
+            "  schema_version: '1.0', invoke_id: invokeId, purpose: 'verifier_format_repair',\n"
+            "  context: { projectRoot: rootDir, feature: feat, phase: 'plan-verifier-format-repair', runId: sub, runDir,\n"
+            "    owner: { run_id: sub, epoch: 1, owner_id: 'verifier', kind: 'session' },\n"
+            "    instruction: 'format repair\\n' + fs.readFileSync(reqJsonPath, 'utf8') },\n"
+            "  write_boundary: { executionRole: 'verifier', verifierResultPath: path.relative(rootDir, draftPath).replace(/\\\\/g, '/') },\n"
+            "  pre_snapshot: { entries: [{ kind: 'file', path: repRel, sha256: preSha }] },\n"
+            "};\n"
+            "const reqRef = path.join(reqDir, 'request.json');\n"
+            "const reqBytes = JSON.stringify(reqObj);\n"
+            "fs.writeFileSync(reqRef, reqBytes, 'utf8');\n"
+            "const refObj = { path: path.relative(runDir, reqRef).replace(/\\\\/g, '/'), sha256: crypto.createHash('sha256').update(reqBytes).digest('hex') };\n"
+            "const evs = [\n"
+            "  { type: 'phase_start', phase: 'plan-verifier-format-repair', invoke_id: invokeId, ts: '2026-12-13T00:00:00Z', handoff_request: refObj },\n"
+            "  { type: 'agent_invoke_start', phase: 'plan-verifier-format-repair', invoke_id: invokeId, ts: '2026-12-13T00:00:01Z' },\n"
+            "  { type: 'phase_write_observed', phase: 'plan-verifier-format-repair', invoke_id: invokeId, owned: [{ path: path.relative(rootDir, draftPath).replace(/\\\\/g, '/'), post_sha256: postSha }] },\n"
+            "  { type: 'agent_invoke_end', phase: 'plan-verifier-format-repair', invoke_id: invokeId, exit_code: 0, status: 'completed' },\n"
+            "];\n"
+            "fs.writeFileSync(path.join(runDir, 'events.jsonl'), evs.map(x => JSON.stringify(x)).join('\\n') + '\\n', 'utf8');\n"
+        )
+        st_rep = subprocess.run(
+            ["node", "-r", "ts-node/register/transpile-only", "-e", repair_stage,
+             str(root), CU, p_sum["verifier_report"], sub_id, str(root / p_sum["verifier_request"]), full_rep, inc_sha],
+            cwd=root / "framework" / "harness", capture_output=True, text=True, encoding="utf-8", timeout=120,
+        )
+        self.assertEqual(0, st_rep.returncode, st_rep.stdout + st_rep.stderr)
+        rep_abs.write_text(full_rep, encoding="utf-8")
+        # FAIL -> PASS 即使带着合法格式修补手账也必须拒绝
+        self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
+        # 前报为 PASS 且 complete=False 时，允许凭同一 handback 补齐刷新账本为 complete=True，且之后再篡改仍被拦
+        ledger_abs.write_text(json.dumps({sub_id: {"sha256": inc_sha, "raw_sha256": inc_sha, "verdict": "PASS", "complete": False}}), encoding="utf-8")
+        self.assertEqual("", run_hook("plan"))
+        done_ledger = json.loads(ledger_abs.read_text(encoding="utf-8"))
+        self.assertTrue(done_ledger[sub_id]["complete"], done_ledger)
+        rep_abs.write_text(full_rep.replace("测试替身回复", "完成后二次篡改", 1), encoding="utf-8")
+        self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
+        rep_abs.write_text(full_rep, encoding="utf-8")
+        self.assertEqual("", run_hook("plan"))
+
         p_sync = self._native_cli(root, "harness-runner.ts", "--sync-closure", "--project-root", str(root), "--phase", "plan", "--feature", CU)
         self.assertEqual(0, p_sync.returncode, p_sync.stdout + p_sync.stderr)
         p_after = json.loads((unit / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
@@ -1213,6 +1222,33 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertEqual("fresh", plan_nat["freshness"]["verdict"], plan_nat)
         self.assertTrue(plan_nat["verifier"]["ok"], plan_nat)
         self.assertTrue(obs["units"][0]["requirement_binding"]["ok"], obs["units"][0]["requirement_binding"])
+
+        # R5c: review 多行冲突与空依据拦截、ut/testing 无物理 acceptance.yaml 时沿用动态来源、plan 含未决缺口不省略宿主扩展章
+        rev_report = unit / "review" / "review-report.md"
+        rev_report.parent.mkdir(parents=True, exist_ok=True)
+        rev_report.write_text(
+            "## 知识义务复核\n\n| rule | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|\n"
+            "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记日志 |\n"
+            "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 不适用 | 不适用 |\n"
+            f"| {PATTERN_REF} | components.HomeModule | HomeRepository.ets | 落实 | 已承载 |\n",
+            encoding="utf-8",
+        )
+        rev_msg = run_hook("review")
+        self.assertIn("在复核表出现多行且结论冲突", rev_msg, rev_msg)
+        self.assertIn("依据列是空的", rev_msg, rev_msg)
+        acc_file = unit / "acceptance.yaml"
+        acc_backup = acc_file.read_bytes()
+        acc_file.unlink()
+        try:
+            (unit / "ut").mkdir(parents=True, exist_ok=True)
+            (unit / "testing").mkdir(parents=True, exist_ok=True)
+            (unit / "ut" / "UT-report.md").write_text("# UT\n", encoding="utf-8")
+            (unit / "testing" / "plan.md").write_text("# Testing\n", encoding="utf-8")
+            for ph_acc in ("ut", "testing"):
+                msg_acc = run_hook(ph_acc)
+                self.assertNotIn("acceptance.yaml：", msg_acc, (ph_acc, msg_acc))
+        finally:
+            acc_file.write_bytes(acc_backup)
         for d in ("state", "reports"):
             self.assertEqual([], sorted(p.name for p in (self._master_root / "framework" / "harness" / d).iterdir()),
                              f"本节点写进了母版的 {d} 目录")

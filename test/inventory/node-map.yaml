@@ -296,7 +296,7 @@ nodes:
     entry: 真实命令入口：story-cli（register_real_story 登记 Story）、knowledge-task.mjs --prepare-cu-request / --freeze-scope / --action spec、prepare-blueprint-design.ts --phase spec/plan、goal-mode-entry.ts --prepare-scope、fidelity-intent-init.ts、harness-runner.ts
       --phase spec/plan 与 --sync-closure、framework-access.mjs --action feature/disposition；测试域观测 end_target.observe（内部跑 observe_target.mjs）；手写的只有作者正文（facts.md/spec.md/plan.md、contracts.yaml 补 change_unit）与独核回复
     upstream: ''
-    consequence: 从真实登记的 Story 出发走短请求、prepare-scope、freeze、harness-runner 与 sync-closure，两次闭环的已签材料 sha 与当前 spec.md/plan.md 字节一致、同一冻结指纹、observe 读到 closed；作者正文与 verifier 回复是替身，知识任务首块多处逐字断言
+    consequence: 从真实登记的 Story 出发走短请求、prepare-scope、freeze、harness-runner 与 sync-closure，合流覆盖 pre_verifier 超长指针直达最末义务、C08 账本对齐原生 verifier-format-repair 手账（不阻合法修补，仍拦截篡改与 FAIL->PASS）、review 冲突行及 ut/testing 动态验收来源；两次闭环的已签材料 sha 与当前 spec.md/plan.md 字节一致、同一冻结指纹、observe 读到 closed；作者正文与 verifier 回复是替身
     legal_variant: 未记录
     status: 有效
     timing: 慢（>30 秒：7 次 harness-runner 加多次 ts-node 原生脚本）
@@ -979,7 +979,7 @@ nodes:
     guard: 真实采集与真实载体：公开观测里的进度查询不算派发；收尾回执齐、报告没落盘的独审不变成已完成派遣；
     entry: ''
     upstream: ''
-    consequence: 派审载体由产品 reader-review-task.mjs 真实打印，原件齐、子件缺、父件损坏、仅清单、真零五种前态都经真实采集器采入，measure 后由真实 write_case_observation_record 写记录，核进度查询不计派发、未落报告不算完成、未知不写假零
+    consequence: 派审载体由产品 reader-review-task.mjs 真实打印，原件齐、子件缺、父件损坏、仅清单、真零及多轮 R1/R2/R15 真实 admitted_round_id（含 legacy artifact/AR/story-src/state.json）经真实采集器采入，measure 后由真实 write_case_observation_record 写记录，核进度查询不计派发、未落报告不算完成、admitted 不跨轮广播、未知不写假零
     legal_variant: 未记录
     status: 有效
     timing: 中（1 次 node 打印载体 + 5 组采集、度量与写记录）

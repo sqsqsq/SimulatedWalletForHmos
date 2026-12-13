@@ -1006,72 +1006,54 @@ class S07DelegationAndObservationTests(unittest.TestCase):
         self.assertIn("蓝图质询派发 0 次（收尾 0）", obs_zero)
         self.assertIn("Story 独审派发 0 次", obs_zero)
 
-    def test_r1_r2_r15_lifecycle_stages_distinguish_dispatch_receipt_receive_and_admit(self) -> None:
-        """对照 rc.9 R1/R2/R15：区分派发、收尾通知、reply_received、有效回执、产品 receive 与准入；再配正向 receive/admit 对照。"""
-        if shutil.which("node") is None:
-            self.skipTest("环境里没有 node")
-        import os  # noqa: PLC0415
-        from unittest import mock  # noqa: PLC0415
-        import run_multi_case as rmc  # noqa: PLC0415
-
-        root = Path(self._tmp.name)
-        ws = root / "sw-story/suite-r/auto-topup"
-        (ws / "doc/features/AR90006/AR").mkdir(parents=True)
-        shutil.copy2(REPO / "test/golden/auto-topup/AR/story.md", ws / "doc/features/AR90006/AR/story.md")
-
-        def q_task(cand_hex: str) -> tuple[str, str]:
-            trel = f"doc/features/AR90006/blueprint/questioning/{cand_hex}/task.md"
-            rrel = f"doc/features/AR90006/blueprint/questioning/{cand_hex}/reply.md"
-            return trel, (
-                f"# 蓝图独立质询 · 派审\n\n- 任务：`{trel}`\n- `report_path`: `{rrel}`\n"
-            )
-
-        r1_task, r1_prompt = q_task("c5d58d14b1d469e5")
-        r2_task, r2_prompt = q_task("e06e10303693b483")
-        r15_task, r15_prompt = q_task("9432bc3dc70bfed6")
+        # 6) R4 多轮生命周期按 round 归因且核对真 state.json（admitted_round_id 不跨轮广播、缺关联标 unknown、支持 legacy artifact/AR/story-src/state.json）
+        ws_l = root / "sw-story/suite-r/auto-topup"
+        (ws_l / "doc/features/AR90006/AR/story-src").mkdir(parents=True)
+        shutil.copy2(story, ws_l / "doc/features/AR90006/AR/story.md")
+        q_tpl = lambda cand_hex: (
+            f"doc/features/AR90006/blueprint/questioning/{cand_hex}/task.md",
+            f"# 蓝图独立质询 · 派审\n\n- 任务：`doc/features/AR90006/blueprint/questioning/{cand_hex}/task.md`\n- `report_path`: `doc/features/AR90006/blueprint/questioning/{cand_hex}/reply.md`\n",
+        )
+        r1_task, r1_prompt = q_tpl("c5d58d14b1d469e5")
+        r2_task, r2_prompt = q_tpl("e06e10303693b483")
+        r15_task, r15_prompt = q_tpl("9432bc3dc70bfed6")
         r2_sha = hashlib.sha256(b"r2-reply").hexdigest()
         r2_receipt = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r2_sha, "blocker_count": 7})
-        parent_sid = "parent-r1-r2-r15"
-        rows = [
+        rows_multi = [
             {"type": "subagent/catalog", "time": 1000, "data": {"childId": "cid-r1", "label": "q-r1", "childCreatedAt": 1000}},
-            {"type": "tool/call", "time": 1000, "data": {"callId": "d1", "name": "subagent", "arguments": json.dumps(
-                {"name": "q-r1", "description": "q-r1", "prompt": r1_prompt}, ensure_ascii=False)}},
+            {"type": "tool/call", "time": 1000, "data": {"callId": "d1", "name": "subagent", "arguments": json.dumps({"name": "q-r1", "description": "q-r1", "prompt": r1_prompt}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 1010, "data": {"message": {"toolCallId": "d1", "content": [{"type": "text", "text": "started"}]}}},
-            {"type": "agent/inbox/spliced", "time": 2000, "data": {"inserted": [{
-                "source": {"kind": "subagent-settled", "senderSessionId": "cid-r1", "summary": "Background subagent finished"},
-                "content": [{"type": "text", "text": "Background subagent finished.\nIts closing message:\n已按要求停止，未写入 `reply.md`，不返回回执 JSON，原轮作废。"}]}]}},
+            {"type": "agent/inbox/spliced", "time": 2000, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": "cid-r1", "summary": "Background subagent finished"}, "content": [{"type": "text", "text": "Background subagent finished.\nIts closing message:\n已按要求停止，未写入 `reply.md`，不返回回执 JSON，原轮作废。"}]}]}},
             {"type": "subagent/catalog", "time": 3000, "data": {"childId": "cid-r2", "label": "q-r2", "childCreatedAt": 3000}},
-            {"type": "tool/call", "time": 3000, "data": {"callId": "d2", "name": "subagent", "arguments": json.dumps(
-                {"name": "q-r2", "description": "q-r2", "prompt": r2_prompt}, ensure_ascii=False)}},
+            {"type": "tool/call", "time": 3000, "data": {"callId": "d2", "name": "subagent", "arguments": json.dumps({"name": "q-r2", "description": "q-r2", "prompt": r2_prompt}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 3010, "data": {"message": {"toolCallId": "d2", "content": [{"type": "text", "text": "started"}]}}},
-            {"type": "agent/inbox/spliced", "time": 4000, "data": {"inserted": [{
-                "source": {"kind": "subagent-settled", "senderSessionId": "cid-r2", "summary": "Background subagent finished"},
-                "content": [{"type": "text", "text": f"Background subagent finished.\nIts closing message:\n{r2_receipt}"}]}]}},
+            {"type": "agent/inbox/spliced", "time": 4000, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": "cid-r2", "summary": "Background subagent finished"}, "content": [{"type": "text", "text": f"Background subagent finished.\nIts closing message:\n{r2_receipt}"}]}]}},
             {"type": "subagent/catalog", "time": 5000, "data": {"childId": "cid-r15", "label": "q-r15", "childCreatedAt": 5000}},
-            {"type": "tool/call", "time": 5000, "data": {"callId": "d15", "name": "subagent", "arguments": json.dumps(
-                {"name": "q-r15", "description": "q-r15", "prompt": r15_prompt}, ensure_ascii=False)}},
+            {"type": "tool/call", "time": 5000, "data": {"callId": "d15", "name": "subagent", "arguments": json.dumps({"name": "q-r15", "description": "q-r15", "prompt": r15_prompt}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 5010, "data": {"message": {"toolCallId": "d15", "content": [{"type": "text", "text": "started"}]}}},
         ]
 
-        def run_case(name: str, extra_tool_events: list[dict]) -> dict:
+        def run_multi(name: str, extra_events: list[dict], *, artifact_state: dict | None = None, legacy_state_path: bool = False) -> dict:
             bundle = root / f"bundle-life-{name}"
             run = bundle / "cases/auto-topup/run-1"
             (run / "cli-runtime/turn-1").mkdir(parents=True)
-            (run / "cli-runtime/turn-1/run.json").write_text(
-                json.dumps({"cli": "dsh", "session_id": parent_sid, "turn": 1}), encoding="utf-8")
+            (run / "cli-runtime/turn-1/run.json").write_text(json.dumps({"cli": "dsh", "session_id": "parent-r1-r2-r15", "turn": 1}), encoding="utf-8")
+            if artifact_state is not None:
+                st_sub = (run / "artifact/AR/story-src/state.json") if legacy_state_path else (run / "artifact/doc/features/AR90006/AR/story-src/state.json")
+                st_sub.parent.mkdir(parents=True, exist_ok=True)
+                st_sub.write_text(json.dumps(artifact_state, ensure_ascii=False), encoding="utf-8")
             (run / "events.jsonl").write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events(
-                "dsh", [("run-a", [_dsh_call("r0", "read", file_path="doc/features/AR90006/AR/story.md"),
-                                  _dsh_result("r0", "# Story\n"), *extra_tool_events])])) + "\n", encoding="utf-8")
+                "dsh", [("run-a", [_dsh_call("r0", "read", file_path="doc/features/AR90006/AR/story.md"), _dsh_result("r0", "# Story\n"), *extra_events])])) + "\n", encoding="utf-8")
             store = root / f"dsh-home-life-{name}" / "sessions" / "2026-12-13"
-            _session(store / parent_sid / "session.v4.jsonl.zstd", parent_sid, rows, cwd=str(ws.resolve()))
+            _session(store / "parent-r1-r2-r15" / "session.v4.jsonl.zstd", "parent-r1-r2-r15", rows_multi, cwd=str(ws_l.resolve()))
             for cid in ("cid-r1", "cid-r2", "cid-r15"):
-                _session(store / cid / "session.v4.jsonl.zstd", cid, [], cwd=str(ws.resolve()), parent_session=parent_sid)
+                _session(store / cid / "session.v4.jsonl.zstd", cid, [], cwd=str(ws_l.resolve()), parent_session="parent-r1-r2-r15")
             with mock.patch.dict(os.environ, {"DSH_HOME": str(root / f"dsh-home-life-{name}")}):
-                cap = rmc._capture_native_sessions_into(run, ws, run / "native-sessions")
+                cap = rmc._capture_native_sessions_into(run, ws_l, run / "native-sessions")
             self.assertEqual("captured", cap["status"], cap)
             return measure_run.measure(run / "events.jsonl", run_dir=run)["delegations"]
 
-        neg = run_case("neg", [])
+        neg = run_multi("neg", [])
         self.assertEqual((3, 2, 1, 1, 0, 0, 0, False), (
             neg["questioning_dispatches"], neg["questioning_settled"], neg["questioning_unknown_settled"],
             neg["questioning_valid_receipts"], neg["questioning_product_received"],
@@ -1091,17 +1073,29 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             by_cid["cid-r15"]["valid_receipt"], by_cid["cid-r15"]["product_received"], by_cid["cid-r15"]["admitted"],
         ))
 
-        pos = run_case("pos", [
+        # 使用真实 blueprint.admitted_round_id + reviews[]：仅第 2 轮置 admitted，不广播给第 1/15 轮；同时验证 legacy artifact/AR/story-src/state.json 回溯
+        st_multi = {
+            "blueprint": {"blueprint_id": "AR90006", "admitted_round_id": 2, "admitted_task_sha256": "sha-t2", "admission": {"status": "pass"}},
+            "reviews": [
+                {"kind": "blueprint_questioning", "round_id": 1, "task": r1_task, "task_sha256": "sha-t1", "superseded": True, "disposition": "withdrawn"},
+                {"kind": "blueprint_questioning", "round_id": 2, "task": r2_task, "task_sha256": "sha-t2", "received": {"blocker_count": 0, "received_at": "2026-12-13T00:10:00Z"}},
+                {"kind": "blueprint_questioning", "round_id": 15, "task": r15_task, "task_sha256": "sha-t15"},
+            ],
+        }
+        pos = run_multi("pos", [
             _dsh_call("rx", "pwsh", command=f"node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --feature AR90006 --receive --task {r2_task}"),
             _dsh_result("rx", json.dumps({"ok": True, "received": True})),
             _dsh_call("adm", "pwsh", command="node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --feature AR90006 --admit"),
             _dsh_result("adm", json.dumps({"ok": True, "admitted": True})),
-        ])
+        ], artifact_state=st_multi, legacy_state_path=True)
         self.assertEqual((1, 1, 1, True), (
             pos["questioning_product_received"], pos["product_receive_calls"], pos["admit_calls"], pos["admitted"],
         ))
         pos_by_cid = {it["child_id"]: it for it in pos["items"]}
-        self.assertEqual((True, False), (pos_by_cid["cid-r2"]["product_received"], pos_by_cid["cid-r1"]["product_received"]))
+        self.assertEqual((True, True, False, False), (
+            pos_by_cid["cid-r2"]["product_received"], pos_by_cid["cid-r2"]["admitted"],
+            pos_by_cid["cid-r1"]["admitted"], pos_by_cid["cid-r15"]["admitted"],
+        ))
 
 
 if __name__ == "__main__":

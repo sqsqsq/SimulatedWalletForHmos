@@ -853,29 +853,26 @@ class S04ReviewAndPublishTests(unittest.TestCase):
                                           _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("deliverable"),
                                           _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("registration_current")))
 
-        # R4 live check (S04c): local S5 delivery-target options come from contract;
-        # `implement` & local `submit` rejected; `spec_plan` & `full_impl` & `design_handoff` route cleanly
+        # R3/S04c: local S5 delivery-target options come from contract;
+        # `next --delivery` blocked while pending delivery-target exists; real `decide --input` advances cleanly to S6
         c_l5, l5, raw_l5 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S5", "wait", "delivery-target"), (c_l5, l5.get("stage"), l5.get("outcome"), l5.get("question")), raw_l5)
         self.assertEqual(["design_handoff", "spec_plan", "full_impl", "pause"], [o["key"] for o in l5["options"]])
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "implement", "--feature", fid, env=self.env)[0])
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "submit", "--feature", fid, env=self.env)[0])
-        c_sp, n_sp, raw_sp = _run_cli(self.root, "next", "--delivery", "spec_plan", "--feature", fid, env=self.env)
-        self.assertEqual((0, "S6"), (c_sp, n_sp.get("stage")), raw_sp)
+        self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "spec_plan", "--feature", fid, env=self.env)[0])
+        ans_sp = feat / "AR" / "story-src" / "ans-delivery-sp.json"
+        ans_sp.write_text(json.dumps({"id": l5["question"], "basis": l5["basis"], "choice": "spec_plan", "reply": "选择实现方案"}, ensure_ascii=False), encoding="utf-8")
+        c_dec_sp, _, raw_dec_sp = _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_sp), env=self.env)
+        self.assertEqual(0, c_dec_sp, raw_dec_sp)
+        c_sp, n_sp, raw_sp = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S6", "spec_plan"), (c_sp, n_sp.get("stage"), n_sp.get("authorized_target")), raw_sp)
         sp_card = n_sp["card"]
-        self.assertIn("phases=[\"plan\"]", sp_card)
-        self.assertIn("expected_results=[]", sp_card)
-        self.assertIn("--phase <phase>", sp_card)
+        self.assertIn("S6（spec_plan）", sp_card)
+        self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", sp_card)
+        self.assertNotIn("--freeze-scope", sp_card)
         self.assertNotIn("--phase spec", sp_card)
-        # Switch delivery in state to test full_impl card preserves --phase <phase>
-        st_f4 = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
-        st_f4["delivery"] = {"target": "full_impl", "decision": "full_impl"}
-        (feat / "AR" / "story-src" / "state.json").write_text(json.dumps(st_f4, ensure_ascii=False, indent=2), encoding="utf-8")
-        c_s6, n_s6, raw_s6 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "S6"), (c_s6, n_s6.get("stage")), raw_s6)
-        s6_card = n_s6["card"]
-        self.assertIn("--phase <phase>", s6_card)
-        self.assertNotIn("--phase spec", s6_card)
+        self.assertNotIn("--phase <phase>", sp_card)
 
         # 4) R6 无死循环动作恢复：
         #    4a) 单图 fail -> next 给可运行命令 `next` + edit_target（带 failed_report 与修订指引，不再把非 CLI 命令写进 next 槽），

@@ -77,7 +77,7 @@ def pytest_step(name: str, targets: list[str], extra: list[str] | None = None,
     return name, [sys.executable, "-m", "pytest", "-q", "-rs", *targets, *parallel, *(extra or [])]
 
 
-MANUAL_LANE_CHOICES = ("failure-modes", "assembly", "cli-tests", "cases")
+MANUAL_LANE_CHOICES = ("failure-modes", "assembly", "cli-tests", "cases", "compileall", "validate-clis", "node-check")
 
 
 def _resolve_affected_target(raw: str) -> tuple[str, str]:
@@ -138,14 +138,27 @@ def failure_mode_steps(template: str, jobs: int | None = None) -> list[tuple[str
                                *(["--jobs", str(jobs)] if jobs else [])])]
 
 
+def static_lane_steps(name: str) -> list[tuple[str, list[str]]]:
+    """返回具名静态/CLI 离线通道步列表（供 other_offline_steps 与 verify.py affected --lane 共用单一真源）。"""
+    if name == "cli-tests":
+        return [pytest_step("cli-tests", [str(REPO / "test" / "tools" / "cli")], workers=CLI_WORKERS)]
+    if name == "compileall":
+        return [("compileall", [sys.executable, "-m", "compileall", "-q", "-j", "1", "tools/cli", "test/scripts"])]
+    if name == "validate-clis":
+        return [("validate-clis", [sys.executable, "-m", "tools.cli.scripts.validate_clis"])]
+    if name == "node-check":
+        mjs = sorted(str(p) for p in (REPO / "extensions").rglob("*.mjs") if "node_modules" not in p.parts)
+        return [("node-check", ["node-check", *mjs])]
+    raise ValueError(f"未知静态通道: {name}")
+
+
 def other_offline_steps() -> list[tuple[str, list[str]]]:
-    mjs = sorted(str(p) for p in (REPO / "extensions").rglob("*.mjs") if "node_modules" not in p.parts)
     return [
-        pytest_step("cli-tests", [str(REPO / "test" / "tools" / "cli")], workers=CLI_WORKERS),
-        ("compileall", [sys.executable, "-m", "compileall", "-q", "-j", "1", "tools/cli", "test/scripts"]),
-        ("validate-clis", [sys.executable, "-m", "tools.cli.scripts.validate_clis"]),
+        *static_lane_steps("cli-tests"),
+        *static_lane_steps("compileall"),
+        *static_lane_steps("validate-clis"),
         # 每个 .mjs 各跑一次 `node --check`，由 run() 逐个执行
-        ("node-check", ["node-check", *mjs]),
+        *static_lane_steps("node-check"),
     ]
 
 
@@ -820,8 +833,9 @@ def _affected_lanes_from_plan(plan: dict, keyword: str | None, workers: int = FU
         lanes.append([handback_failure if plan.get("escalated_to") == "full" else template_steps])
     if "assembly" in extras:
         lanes.append([lambda _: assembly_steps()])
-    if "cli-tests" in extras:
-        lanes.append([lambda _: [pytest_step("cli-tests", [str(REPO / "test" / "tools" / "cli")], workers=CLI_WORKERS)]])
+    for lane_name in ("cli-tests", "compileall", "validate-clis", "node-check"):
+        if lane_name in extras:
+            lanes.append([lambda _, n=lane_name: static_lane_steps(n)])
     if "cases" in extras:
         lanes.append([lambda _: case_steps()])
     return lanes
@@ -1500,7 +1514,7 @@ def main(argv: list[str] | None = None) -> int:
     affected.add_argument("-k", dest="keyword")
     affected.add_argument("--workers", type=int, default=None, help="覆盖定向或升级全量时的 pytest worker 数")
     affected.add_argument("--lane", action="append", dest="lanes", choices=MANUAL_LANE_CHOICES, default=[],
-                          help="手选附加离线通道（可重复：failure-modes / assembly / cli-tests / cases）")
+                          help="手选附加离线通道（可重复：failure-modes / assembly / cli-tests / cases / compileall / validate-clis / node-check）")
     full_p = sub.add_parser("full")
     full_p.add_argument("--workers", type=int, default=None, help="覆盖默认 worker 数（如内存紧张时传 --workers 2）")
     for name in ("failure-modes", "handback", "cases", "assembly"):

@@ -238,6 +238,7 @@ class TheHandbackRunsInLanes(unittest.TestCase):
                 "affected",
                 "test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them",
                 "--workers", "4", "--lane", "cli-tests", "--lane", "cli-tests", "--lane", "assembly",
+                "--lane", "compileall", "--lane", "validate-clis", "--lane", "node-check",
             ]))
             explicit_workers_and_lanes = latest("affected")
             before = {p.name for p in (repo_patch / "output" / "verify").iterdir()}
@@ -270,10 +271,10 @@ class TheHandbackRunsInLanes(unittest.TestCase):
             "test_verify_entry.py::AutoAffectedSelectionAndReport::test_s16_deleted_test_without_successor_escalates_and_real_git_add_delete_rename",
         ], exact_two_groups["selection"]["selected_targets"])
         exp_step_by_name = {s["name"]: s for s in explicit_workers_and_lanes["steps"]}
-        self.assertEqual(["affected", "assembly", "cli-tests"], sorted(exp_step_by_name))
+        self.assertEqual(["affected", "assembly", "cli-tests", "compileall", "node-check", "validate-clis"], sorted(exp_step_by_name))
         self.assertEqual(4, exp_step_by_name["affected"]["workers_configured"])
         self.assertEqual(4, explicit_workers_and_lanes["resources"]["workers"])
-        self.assertEqual(["cli-tests", "assembly"], explicit_workers_and_lanes["selection"]["extra_lanes"])
+        self.assertEqual(["cli-tests", "assembly", "compileall", "validate-clis", "node-check"], explicit_workers_and_lanes["selection"]["extra_lanes"])
         self.assertIn("-n 4 --dist loadscope", " ".join(exp_step_by_name["affected"]["argv"]))
 
         # R5：正常回执省略零项（没有 skipped / errors 键）仍要可计量；缺收集数、四类计数全缺、类型不对、不守恒、中断都不算

@@ -258,10 +258,15 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         (inbox / "team-b" / "spec.md").write_text("# B组限额规约\n\n日累计限额 20000。\n", encoding="utf-8")
         (inbox / "RR").mkdir(parents=True, exist_ok=True)
         (inbox / "RR" / "prd.md").write_text("# 产品需求\n\n支持设置余额限额。\n", encoding="utf-8")
-        (inbox / ".classify.json").write_text('{"RR/prd.md":"RR","team-a/spec.md":"SR","team-b/spec.md":"SR"}', encoding="utf-8")
+        (inbox / "ux-active.png").write_bytes(PNG_1X1 + b"\n<!-- ux-active -->")
+        (inbox / "ux-unused.png").write_bytes(PNG_1X1 + b"\n<!-- ux-unused -->")
+        (inbox / ".classify.json").write_text('{"RR/prd.md":"RR","team-a/spec.md":"SR","team-b/spec.md":"SR","ux-active.png":"UX","ux-unused.png":"UX"}', encoding="utf-8")
 
         self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        mat_init = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        unused_asset = next(it["assets"][0]["path"] for it in mat_init["items"] if Path(it["source"]["path"]).name.endswith("ux-unused.png"))
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{unused_asset}", "--unused", "废弃草图不进质询")[0])
         _, q1 = _run_cli(self.root, "next", "--feature", fid)
         # First reply requests supplement, then second reply confirms after updated material
         a1 = feat / "AR" / "story-src" / "a1.json"
@@ -297,6 +302,20 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertIn("team-b/spec.md", task1_txt)
         self.assertIn("【当前有效】 `materials-2`", task1_txt)
         self.assertIn("【历史已替换】 `materials-1`", task1_txt)
+        self.assertIn("ux-active.png", task1_txt)
+        self.assertNotIn("ux-unused.png", task1_txt)
+
+        # R1/R2: 待收轮次 next 唯一驱动卡不提示重派、使用真实脚本路径并展示 q_round / q_report_present；嵌套 review.md 相对链接全部可解析
+        _, nx_wait = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S3", "review --receive", 1, False), (nx_wait.get("stage"), nx_wait.get("next"), nx_wait.get("q_round"), nx_wait.get("q_report_present")), nx_wait)
+        self.assertIn("确认已派不再重派", nx_wait.get("card", ""))
+        self.assertIn("doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --receive", nx_wait.get("card", ""))
+        self.assertNotIn("`story-cli review", nx_wait.get("card", ""))
+        p1_rev_rel = p1.get("review") or ""
+        self.assertTrue(p1_rev_rel.startswith(f"doc/features/{fid}/blueprint/questioning/") and p1_rev_rel.endswith("/review.md"), p1)
+        p1_rev_abs = self.root / p1_rev_rel
+        for rel_target in re.findall(r"\]\(([^)#\s]+\.(?:md|png|jpg|jpeg|webp|yaml))\)", p1_rev_abs.read_text(encoding="utf-8")):
+            self.assertTrue((p1_rev_abs.parent / rel_target).is_file(), f"嵌套 review.md 相对链接失效：{rel_target}")
 
         # R1.b: Reject --admit before --receive; --reader task in S3 still routes to blueprint questioning (reuses p1)
         c_rtask, rtask = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--provider", "offline-test-reviewer-stub-r1")
@@ -314,9 +333,11 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         c_noprov, noprov = _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p1["task"], "--completion", comp1, "--receipt", rec1)
         self.assertEqual(1, c_noprov, noprov)
 
-        # Receive Round 1 blocker -> --admit MUST refuse & keep old canonical + projection + stage S3
+        # Receive Round 1 blocker -> status/next route to S3 review --prepare (questioning_blocked=True), --admit MUST refuse & keep old canonical + projection
         c_r1, r1 = _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p1["task"], "--completion", comp1, "--receipt", rec1, "--provider", "offline-test-reviewer-stub-r1")
         self.assertEqual((0, 1), (c_r1, r1["blocker_count"]), r1)
+        _, nx_blk = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S3", "review --prepare", True), (nx_blk.get("stage"), nx_blk.get("next"), nx_blk.get("questioning_blocked")), nx_blk)
         c_blk, blk = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p1["candidate"])
         self.assertEqual(1, c_blk, blk)
         self.assertEqual((old_c_sha, old_p_sha), (_sha(canonical), _sha(proj)))
@@ -407,8 +428,21 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         reply_new_ok.write_text(self._build_reply(bp_v2, p_new_ok["selected_scopes"], blocker_first=False), encoding="utf-8")
         rec_new = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(reply_new_ok), "blocker_count": 0})
         self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new_ok["task"], "--completion", comp2, "--receipt", rec_new, "--provider", "offline-test-reviewer-stub-r2")[0])
+        # R1: 必须核 --provider 对齐与幂等重收时 blocker_count 一致性
+        self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new_ok["task"], "--completion", json.dumps({"invocation": "inv-r2-new", "state": "completed"}), "--receipt", rec_new, "--provider", "wrong-provider")[0])
         self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new_ok["task"], "--completion", json.dumps({"invocation": "inv-r2-new", "state": "completed"}), "--receipt", rec_new, "--provider", "offline-test-reviewer-stub-r2")[0])
+        rec_new_mismatch = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(reply_new_ok), "blocker_count": 2})
+        self.assertEqual(1, _run_cli(self.root, "review", "--feature", fid, "--receive", "--task", p_new_ok["task"], "--completion", json.dumps({"invocation": "inv-r2-new", "state": "completed"}), "--receipt", rec_new_mismatch, "--provider", "offline-test-reviewer-stub-r2")[0])
         self.assertEqual(("S3", "review --admit"), (_run_cli(self.root, "status", "--feature", fid)[1]["stage"], _run_cli(self.root, "status", "--feature", fid)[1]["next"]))
+        self.assertEqual(("S3", "review --admit"), (_run_cli(self.root, "next", "--feature", fid)[1]["stage"], _run_cli(self.root, "next", "--feature", fid)[1]["next"]))
+        # R1 破除 next -> admit -> reject -> next 死循环：0-blocker 收件后改盘面工作稿，status/next 立即退回 S3 review --prepare
+        kept_cand_bytes = cand_v2.read_bytes()
+        bp_v2_edited = copy.deepcopy(bp_v2)
+        next(v for v in bp_v2_edited["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "edited after pass receive"
+        cand_v2.write_text(_dump_yaml(bp_v2_edited), encoding="utf-8")
+        self.assertEqual(("S3", "review --prepare"), (_run_cli(self.root, "status", "--feature", fid)[1]["stage"], _run_cli(self.root, "status", "--feature", fid)[1]["next"]))
+        self.assertEqual(("S3", "review --prepare"), (_run_cli(self.root, "next", "--feature", fid)[1]["stage"], _run_cli(self.root, "next", "--feature", fid)[1]["next"]))
+        cand_v2.write_bytes(kept_cand_bytes)
         self.assertEqual(("S3", "review --admit"), (_run_cli(self.root, "next", "--feature", fid)[1]["stage"], _run_cli(self.root, "next", "--feature", fid)[1]["next"]))
         self.assertEqual(1, _run_cli(self.root, "project", "--feature", fid)[0])
         c_adm_new, adm_new = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p_new_ok["candidate"])
@@ -1186,7 +1220,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(1, c_tamper_r, tamper_r)
         self.assertIn("累计质询真源", str(tamper_r))
 
-        # Trying to explicitly withdraw p_p2d when valid reply.md exists on disk MUST be refused until receive
+        # 前置依赖完整且磁盘已有可收 reply.md 时，拒绝撤回；前置已破坏时无需删 reply.md 即可显式撤回重派且保留磁盘报告原件
+        merged_r2b_path.write_bytes(merged_r2b_orig)
         c_wd_blk, wd_blk = _run_cli(
             self.root, "review", "--feature", fid, "--target", "blueprint", "--prepare", "--new",
             "--task", p_p2d["task"], "--completion", json.dumps({"invocation": "inv-r2d-wd-blk", "state": "cancelled"}),
@@ -1194,9 +1229,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         )
         self.assertEqual(1, c_wd_blk, wd_blk)
         self.assertIn("禁止借撤回跳过收件", str(wd_blk))
-        # After removing the unreceived report file (simulating genuine withdrawal without report), explicit withdrawal succeeds;
-        # latest-received corrupted round MUST NOT skip back to earlier pass
-        rep_r2d.unlink()
+        merged_r2b_path.write_text('{"items":[]}\n', encoding="utf-8")
         bp_r2e = copy.deepcopy(bp_r2d)
         next(v for v in bp_r2e["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "r2e delta"
         cand_r2e = feat / "blueprint" / "cand-r2e.yaml"
@@ -1207,6 +1240,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             "--completion", json.dumps({"invocation": "inv-r2d-wd-ok", "state": "cancelled"}),
             "--reason", "依赖真源损坏后明确撤回重派", "--provider", "offline-r3-ext",
         )
+        self.assertTrue(rep_r2d.is_file(), "依赖损坏撤回后仍须保留磁盘报告原件")
         self.assertEqual((0, set(p_ext["selected_scopes"])), (c_fb, set(p_fb["selected_scopes"])), p_fb)
         self.assertIn("scope_fallback_reason", p_fb)
         self.assertNotIn("previous_merged_path", p_fb)

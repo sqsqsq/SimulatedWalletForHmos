@@ -277,6 +277,16 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         self.assertTrue(any(s.get("source_id") for s in sb.get("sources", [])), sb)
         init_gate_before = st_before.get("gate")
 
+        # 从未登记的需求保持明确无比较基准（incomplete / baseline: false）；已登记需求首查 inputs 使用登记基准
+        fid_unreg = "LOCAL96006"
+        c_nx_u, _, raw_nx_u = _cli(self.root, "next", "--feature", fid_unreg, env=self.env)
+        self.assertEqual(0, c_nx_u, raw_nx_u)
+        c_in_u, r_in_u, raw_in_u = _cli(self.root, "update", "--feature", fid_unreg, "--action", "inputs", env=self.env)
+        self.assertEqual(0, c_in_u, raw_in_u)
+        self.assertFalse(r_in_u.get("baseline", True), raw_in_u)
+        c_in0, r_in0, raw_in0 = _cli(self.root, "update", "--feature", fid, "--action", "inputs", env=self.env)
+        self.assertEqual((0, True, [], []), (c_in0, r_in0.get("baseline"), r_in0.get("changed"), r_in0.get("imported")), raw_in0)
+
         # R3：未 fetch 与未 inputs->decide 时直接 prepare 必须拒收
         env_u = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=120)).isoformat().replace("+00:00", "Z")}
         self.assertNotEqual(0, _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_u)[0])
@@ -392,6 +402,57 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         st3 = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
         self.assertIsNone(st3["update"]["open"])
         self.assertEqual([rid, rid2], [r["id"] for r in st3["update"]["closed_rounds"]], "还原不新增收口轮次")
+
+        # R6：A0 -> A1 (仅新增材料、story 不变 -> no_change_reused: true，st.update.last_closed 仍前进为 A1) -> A2（以 A1/after 为基准，不重复报 A1 新材料，diff 从 A1 计算）
+        fid_a = "LOCAL96005"
+        feat_a = self._register_baseline_story(fid_a, system=False)
+        self.assertEqual([], list((feat_a / "AR" / "story-src" / "updates").glob("*/record.json")))
+        story_a = feat_a / "AR" / "story.md"
+        story_a.write_text(story_a.read_text(encoding="utf-8") + "\n补充登记后首轮段落。\n", encoding="utf-8")
+        (feat_a / "inbox" / "extra-spec.md").write_text("# 额外规范\n\n单笔提醒阈值设为 100 元。\n", encoding="utf-8")
+        cls_a = feat_a / "inbox" / ".classify.json"
+        cls_doc_a = json.loads(cls_a.read_text(encoding="utf-8")) if cls_a.is_file() else {}
+        cls_doc_a["extra-spec.md"] = "RR"
+        cls_a.write_text(json.dumps(cls_doc_a), encoding="utf-8")
+        self._confirm_update_inputs(fid_a, choice="supplied", env=self.env)
+        self.assertEqual(0, _cli(self.root, "import", "--feature", fid_a, env=self.env)[0])
+        self._confirm_update_inputs(fid_a, env=self.env)
+        c_pa0, pa0, raw_pa0 = _cli(self.root, "update", "--feature", fid_a, "--action", "prepare", "--result", "documents", env=self.env)
+        self.assertEqual((0, True, "changed"), (c_pa0, pa0.get("ok"), pa0.get("comparison")), raw_pa0)
+        self.assertIn("AR/story.md", pa0.get("changed", []))
+        self.assertTrue(any(i.get("source_id") == "local:extra-spec.md" for i in pa0.get("imported", [])), pa0)
+        diff_a0 = feat_a / "AR" / "story-src" / "updates" / pa0["update"] / "diff" / "AR__story.md.diff"
+        self.assertTrue(diff_a0.is_file() and "+补充登记后首轮段落。" in diff_a0.read_text(encoding="utf-8"))
+        self._write_and_register_story(fid_a, json.loads((feat_a / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8")),
+                                       custom_line="首轮更新确认保留 100 元提醒。", invocation="sr-a0", env=self.env)
+        (feat_a / "AR" / "story-src" / "updates" / pa0["update"] / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        self.assertEqual(0, _cli(self.root, "update", "--feature", fid_a, "--action", "close", env=self.env)[0])
+
+        # A1：只导入新材料 a1-note.md，不动 AR/story.md -> no_change_reused: true，且 last_closed 前进为 rid_a1
+        (feat_a / "inbox" / "a1-note.md").write_text("# A1 补充材料\n\n核对对账单口径。\n", encoding="utf-8")
+        cls_doc_a["a1-note.md"] = "SR"
+        cls_a.write_text(json.dumps(cls_doc_a), encoding="utf-8")
+        self._confirm_update_inputs(fid_a, choice="supplied", env=self.env)
+        self.assertEqual(0, _cli(self.root, "import", "--feature", fid_a, env=self.env)[0])
+        self._confirm_update_inputs(fid_a, env=self.env)
+        c_pa1, pa1, raw_pa1 = _cli(self.root, "update", "--feature", fid_a, "--action", "prepare", "--result", "materials", env=self.env)
+        self.assertEqual((0, True), (c_pa1, pa1.get("ok")), raw_pa1)
+        rid_a1 = pa1["update"]
+        (feat_a / "AR" / "story-src" / "updates" / rid_a1 / "update-notes.md").write_text(NOTES, encoding="utf-8")
+        c_ca1, ca1, raw_ca1 = _cli(self.root, "update", "--feature", fid_a, "--action", "close", env=self.env)
+        self.assertEqual((0, "closed", True), (c_ca1, ca1.get("status"), ca1.get("no_change_reused")), raw_ca1)
+        st_a1 = json.loads((feat_a / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(rid_a1, st_a1["update"]["last_closed"], st_a1["update"])
+
+        # A2：以 A1/after 为基准，imported 不重复列出 local:a1-note.md，AR/story.md diff 基于 A1/after
+        self._confirm_update_inputs(fid_a, env=self.env)
+        story_a.write_text(story_a.read_text(encoding="utf-8") + "\nA2 新增说明。\n", encoding="utf-8")
+        c_pa2, pa2, raw_pa2 = _cli(self.root, "update", "--feature", fid_a, "--action", "prepare", "--result", "documents", env=self.env)
+        self.assertEqual((0, True, "changed"), (c_pa2, pa2.get("ok"), pa2.get("comparison")), raw_pa2)
+        self.assertFalse(any(i.get("source_id") == "local:a1-note.md" for i in pa2.get("imported", [])), pa2)
+        diff_a2 = feat_a / "AR" / "story-src" / "updates" / pa2["update"] / "diff" / "AR__story.md.diff"
+        self.assertTrue(diff_a2.is_file() and "+A2 新增说明。" in diff_a2.read_text(encoding="utf-8"))
+        self.assertNotIn("+首轮更新确认保留", diff_a2.read_text(encoding="utf-8"))
 
     def test_material_replacement_superseded_hint_and_multi_cu_stale_feedback(self) -> None:
         fid = "LOCAL96003"
@@ -610,42 +671,6 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         st_after = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
         self.assertIsNone(st_after["update"]["open"])
         self.assertEqual([rid], [r["id"] for r in st_after["update"]["closed_rounds"]])
-
-    def test_first_update_diff_and_imported_use_registration_baseline_and_unregistered_is_incomplete(self) -> None:
-        """无伪轮次时首次 update 从 manifest.sources_baseline 算变更、imported 与 diff；从未登记明确报无基准。"""
-        fid = "LOCAL96005"
-        feat = self._register_baseline_story(fid, system=False)
-        self.assertEqual([], list((feat / "AR" / "story-src" / "updates").glob("*/record.json")))
-
-        c_in0, r_in0, raw_in0 = _cli(self.root, "update", "--feature", fid, "--action", "inputs", env=self.env)
-        self.assertEqual((0, True, [], []), (c_in0, r_in0.get("baseline"), r_in0.get("changed"), r_in0.get("imported")), raw_in0)
-
-        # 直接修改已登记正文并补充一条新本地材料 → 首个 update prepare 应从登记基准算出 diff 与 imported
-        story_md = feat / "AR" / "story.md"
-        story_md.write_text(story_md.read_text(encoding="utf-8") + "\n补充登记后新增段落。\n", encoding="utf-8")
-        (feat / "inbox" / "extra-spec.md").write_text("# 额外规范\n\n单笔提醒阈值设为 100 元。\n", encoding="utf-8")
-        cls_f = feat / "inbox" / ".classify.json"
-        cls_doc = json.loads(cls_f.read_text(encoding="utf-8")) if cls_f.is_file() else {}
-        cls_doc["extra-spec.md"] = "RR"
-        cls_f.write_text(json.dumps(cls_doc), encoding="utf-8")
-        self._confirm_update_inputs(fid, choice="supplied", env=self.env)
-        c_imp, _, raw_imp = _cli(self.root, "import", "--feature", fid, env=self.env)
-        self.assertEqual(0, c_imp, raw_imp)
-        self._confirm_update_inputs(fid, env=self.env)
-        c_pr, prep, raw_pr = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "documents", env=self.env)
-        self.assertEqual((0, True, "changed"), (c_pr, prep.get("ok"), prep.get("comparison")), raw_pr)
-        self.assertIn("AR/story.md", prep.get("changed", []))
-        self.assertTrue(any(i.get("source_id") == "local:extra-spec.md" for i in prep.get("imported", [])), prep)
-        diff_file = feat / "AR" / "story-src" / "updates" / prep["update"] / "diff" / "AR__story.md.diff"
-        self.assertTrue(diff_file.is_file() and "+补充登记后新增段落。" in diff_file.read_text(encoding="utf-8"))
-
-        # 从未登记的需求保持明确无比较基准（incomplete / baseline: false）
-        fid_unreg = "LOCAL96006"
-        c_nx, _, raw_nx = _cli(self.root, "next", "--feature", fid_unreg, env=self.env)
-        self.assertEqual(0, c_nx, raw_nx)
-        c_in_u, r_in_u, raw_in_u = _cli(self.root, "update", "--feature", fid_unreg, "--action", "inputs", env=self.env)
-        self.assertEqual(0, c_in_u, raw_in_u)
-        self.assertFalse(r_in_u.get("baseline", True), raw_in_u)
 
 if __name__ == "__main__":
     unittest.main()
