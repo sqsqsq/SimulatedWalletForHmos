@@ -116,7 +116,7 @@ function relatedFiles(root, action, judged, spec, kind, knowledge = null, previe
     for (const ref of Array.isArray(c?.knowledge_refs) ? c.knowledge_refs : []) add(ref);
   }
   if (kind === 'cu' && knowledge) {
-    const needHalves = !UPPER_HALF.has(action) && designStatPoints(judged).details.length > 0;
+    const needHalves = designStatPoints(judged).details.length > 0;
     for (const k of knowledge.facts) if (k.form === 'facets' || (needHalves && k.form === 'halves')) files.add(k.file);
   }
   return files;
@@ -677,7 +677,7 @@ function featureTask(root, feature, action, supplied, knowledge) {
       }
     }
     stageView = { ...(f.spec ?? {}), contracts, acceptance };
-    const statLines = f.identity.kind === 'cu' && action !== 'spec' ? statDelivery(judged, contracts) : [];
+    const statLines = f.identity.kind === 'cu' ? statDelivery(judged, contracts) : [];
     const accLines = ['spec', 'plan'].includes(action) && acceptance ? formatAcceptanceEntries(acceptance) : [];
     hasAcceptance = accLines.length > 0;
     duties.push(...statLines, ...(accLines.length ? ['验收条目（完整字段）：', ...accLines] : []));
@@ -1003,7 +1003,7 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   const bpOps = f.identity.kind === 'cu' && judged.blueprint ? collectCuOps(judged.blueprint, { id: f.identity.changeUnitId, design_refs: f.design_refs }) : [];
   const contracts = f.spec?.contracts ?? (f.inputs?.contracts?.state === 'resolved' ? f.inputs.contracts.value : null);
   const musts = contracts ? obligationsFromContracts(contracts) : [];
-  const statLines = f.identity.kind === 'cu' && phase !== 'spec' ? statDelivery(judged, contracts) : [];
+  const statLines = f.identity.kind === 'cu' ? statDelivery(judged, contracts) : [];
   const acceptance = f.spec?.acceptance ?? (f.inputs?.acceptance?.state === 'resolved' ? f.inputs.acceptance.value : null);
   const acItems = [...(acceptance?.criteria ?? []), ...(acceptance?.boundaries ?? []), ...(acceptance?.performance ?? [])];
   const acLines = acceptance ? formatAcceptanceEntries(acceptance) : [];

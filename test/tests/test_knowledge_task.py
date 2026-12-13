@@ -931,12 +931,37 @@ class CuFormalKnowledgeDeliveryAndR2Contrasts(UsageStarts, StagePreparation, Fre
             self.assertIn("纯外部结算指标，本端无上报动作。", text)
             self.assertNotIn("不派生本施工单位", text)
             self.assertEqual(1, text.count(f"- 位置：`{halves_loc}`"), "下篇没有按本 CU 持有的明细送一次")
-        # spec 动作仍不自动补送下篇
+        # S05：spec 动作按上篇收到本 CU 埋点明细、外部缺口及上篇指标知识（不送下篇），spec 独核同理
         spec_author = self.run_script("knowledge-task.mjs", "--feature", CU, "--action", "spec", "--audience", "author")
         self.assertEqual(0, spec_author.returncode, spec_author.stderr)
         self.assertIn(f"- 位置：`{facets_loc}`", spec_author.stdout)
-        self.assertNotIn(halves_loc, spec_author.stdout)
+        self.assertIn(f"- 位置：`{halves_loc}`", spec_author.stdout)
+        self.assertIn("- 下面是：前言与上篇（另一篇按位置读原文）", spec_author.stdout)
         self.assertNotIn("前言与下篇", spec_author.stdout)
+        self.assertIn("**余额刷新成功率**（detail-stat-own；依据 view:logical/node:wallet-balance）", spec_author.stdout)
+        self.assertIn("**月活转化率**（detail-stat-ext；依据 gap:gap-ext-stat；关联缺口 gap:gap-ext-stat（负责方：bi-team；解锁条件：数仓提供口径））", spec_author.stdout)
+        spec_pv_cmd = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const [ktMod, pvMod, root, feat] = process.argv.slice(1);"
+             "const { knowledgeTaskData } = await import(ktMod);"
+             "const pv = (await import(pvMod)).default;"
+             "const kt = knowledgeTaskData(root, { action: 'spec', audience: 'reviewer', feature: feat });"
+             "const r = await pv({ phase: 'spec', feature: feat, projectRoot: root });"
+             "process.stdout.write(JSON.stringify({ text: kt.text ?? '', pv: (r.promptFragments || []).join('\\n') }));",
+             (self.root / "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs").resolve().as_uri(),
+             (self.root / "doc/extensions/devops/base/hooks/shared/pre_verifier.mjs").resolve().as_uri(),
+             str(self.root), CU],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, spec_pv_cmd.returncode, spec_pv_cmd.stderr)
+        spec_pv = json.loads(spec_pv_cmd.stdout)
+        spec_pv_expanded = expand_pre_verifier(self.root, spec_pv["pv"])
+        for body in (spec_pv["text"], spec_pv_expanded):
+            self.assertIn(f"- 位置：`{halves_loc}`", body)
+            self.assertIn("- 下面是：前言与上篇（另一篇按位置读原文）", body)
+            self.assertNotIn("前言与下篇", body)
+            self.assertIn("**余额刷新成功率**（detail-stat-own；依据 view:logical/node:wallet-balance）", body)
+        self.assertIn("埋点核对（对照上方统计点明细与上篇指标知识）", spec_pv_expanded)
 
 class S15AndS05DeliveryAndReviewInputsTests(CuFormalKnowledgeDeliveryAndR2Contrasts):
     """S15 (R6) & S05 (R08/R09)：

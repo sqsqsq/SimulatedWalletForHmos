@@ -177,11 +177,27 @@ function capInjectedFragment(projectRoot, feature, phase, checkIds, checks, sour
     `- 完整对照表 SHA-256：\`sha256:${fullSha}\``,
     '- **必做**：实际内容超过 3072 B 注入上限，已完整落盘上列文件（零删减）；派发后须先完整读取该文件及所列原件，再按原生 Verifier 合同逐条裁决。',
   ];
+  const compactCore = [
+    `## 本阶段扩展语义判据与完整对照表指针（${phase}）`,
+    `- 被审真相：\`${source.file}\``,
+    `- 语义判据（${checkIds.length} 项）：${checkIds.join('、')}`,
+    `- 完整对照表路径：\`${rel}\``,
+    `- 完整对照表 SHA-256：\`sha256:${fullSha}\``,
+    '- **必做**：实际内容超出 3072 B 注入上限，已完整落盘上列文件（零删减）；先完整读取该文件及所列原件，再逐条裁决。',
+  ];
   const withHint = summaryLine ? [...core, `- 义务概况：${summaryLine}`] : core;
   let text = withHint.join('\n');
   if (Buffer.byteLength(text, 'utf8') > VERIFIER_INJECT_LIMIT) text = core.join('\n');
-  while (Buffer.byteLength(text, 'utf8') > VERIFIER_INJECT_LIMIT) {
-    text = text.slice(0, -1);
+  if (Buffer.byteLength(text, 'utf8') > VERIFIER_INJECT_LIMIT) text = compactCore.join('\n');
+  if (Buffer.byteLength(text, 'utf8') > VERIFIER_INJECT_LIMIT) {
+    text = [
+      `## 本阶段扩展语义判据与完整对照表指针（${phase}）`,
+      `- 被审真相：\`${source.file}\``,
+      `- 语义判据：共 ${checkIds.length} 项（详见证对照表及 overlay）`,
+      `- 完整对照表路径：\`${rel}\``,
+      `- 完整对照表 SHA-256：\`sha256:${fullSha}\``,
+      '- **必做**：超出注入上限已完整落盘（零删减），先完整读取该文件再裁决。',
+    ].join('\n');
   }
   return [text];
 }
@@ -279,7 +295,10 @@ export default async function preVerifier(ctx) {
     ...table,
     '',
     ...(phase === 'plan' ? [
-      '埋点逐统计点并列（按统计点名对齐）：', '', ...statPointTable(ctx.projectRoot, ctx.feature, inputs), '',
+      '埋点逐统计点并列（按统计点名对齐）：', '', ...statPointTable(ctx.projectRoot, ctx.feature, inputs), ''] : []),
+    ...(phase === 'spec' ? [
+      '埋点核对（对照上方统计点明细与上篇指标知识）：核本单位承担统计点的业务动作、适用结果、本端获知时点、已有覆盖与外部结算边界，是否已在验收与「宿主扩展治理项·埋点」写清。', ''] : []),
+    ...(['spec', 'plan'].includes(phase) ? [
       ...(!hasAcceptanceInTask && inputs.acceptance ? (() => {
         const cases = formatAcceptanceEntries(inputs.acceptance);
         return ['验收条目（完整字段）：', ...(cases.length ? cases : ['- （没有验收条目）']), ''];

@@ -21,7 +21,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { contractFiles, phaseArtifacts, resolveEntityRef } from '../shared/contracts.mjs';
-import { guard, gate } from '../shared/gate.mjs';
+import { c08ReportProblems, guard, gate } from '../shared/gate.mjs';
 import { activeKnowledge } from '../shared/knowledge.mjs';
 import { implementationInputs } from '../shared/framework-access.mjs';
 import { activation, entryOf, knowledgeSource } from '../shared/knowledge-application.mjs';
@@ -49,8 +49,8 @@ function sources(projectRoot, files) {
 
 export default guard('coding', async (ctx) => {
   const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'coding');
-  // 每个出口都带上原生对本阶段输入报的问题：输入不成立时，本判据不适用或没跑成都不能自报通过
-  const done = (r) => gate(ctx, { ...r, problems: [...inputs.problems, ...(r.problems ?? [])] });
+  // 每个出口都带上原生对本阶段输入报的问题与 C08 完整性核对：输入不成立时，本判据不适用或没跑成都不能自报通过
+  const done = (r) => gate(ctx, { ...r, problems: [...inputs.problems, ...(r.problems ?? []), ...(inputs.dir ? c08ReportProblems(ctx.projectRoot, ctx.feature, 'coding') : [])] });
   if (!inputs.dir) return done({});
   const contracts = inputs.contracts;
   if (!contracts) return done({ skipped: [{ what: '义务落点与探针', why: inputs.why }] });
@@ -166,7 +166,7 @@ export default guard('coding', async (ctx) => {
     s.text.split(/\r?\n/).forEach((line, i) => {
       let note = '';
       for (let k = 0; k < line.length; k++) if (blank[i][k] !== line[k]) note += line[k];
-      for (const m of note.matchAll(/\b[A-Z][A-Z0-9]{1,7}-\d{2}\b/g)) {
+      for (const m of note.matchAll(/\b[A-Z][A-Z0-9]*-\d+\b/g)) {
         if (ids.has(m[0])) {
           problems.push(`${s.rel}:${i + 1} 注释里写了规约编号 ${m[0]}——门禁只扫注释、只认激活清单里的编号；编号的追踪链在契约与验收里，注释只写这段代码的意图`);
         }

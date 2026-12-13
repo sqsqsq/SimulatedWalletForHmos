@@ -363,5 +363,36 @@ class TheRuleTextFollowsTheExtensionDir(_RuleTextHandoverCase):
         self.assertFalse((self.root / "doc" / "extensions").exists(), "读取造出了默认扩展目录")
 
 
+class S05PostCheckHardeningTests(NeutralKnowledgeCase):
+    """S05：coding 注释规则检查、plan 未决缺口不省略宿主扩展章、ut/testing 动态验收来源文案。"""
+
+    def test_s05_coding_comment_plan_unresolved_allow_omit_and_acceptance_source(self) -> None:
+        src = self.root / "src" / "ExitEntry.ets"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("export class ExitEntry { emit() {} } // NEU-01\n", encoding="utf-8")
+        body = (
+            "files: [src/ExitEntry.ets]\n"
+            "interfaces:\n"
+            "  - class: ExitEntry\n"
+            "    methods:\n"
+            "      - name: emit\n"
+            "        description: emit\n"
+            "        must:\n"
+            f"          - text: 出口记录上下文\n            source_ref: {REF}#NEU-01\n            verify: both\n"
+        )
+        self.write_contracts(body)
+        cod_msg = self.hook("coding")
+        self.assertIn("注释里写了规约编号 NEU-01", cod_msg, cod_msg)
+
+        # ut/testing/post_check 在无物理 acceptance.yaml 时不写死 acceptance.yaml：
+        self.write_contracts(body)
+        (self.feature_root / "testing").mkdir(parents=True, exist_ok=True)
+        (self.feature_root / "testing" / "plan.md").write_text("# testing\n", encoding="utf-8")
+        for ph in ("ut", "testing"):
+            msg = self.hook(ph)
+            self.assertNotIn("acceptance.yaml：", msg, (ph, msg))
+            self.assertIn("验收拿不到", msg, (ph, msg))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1243,6 +1243,7 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     out.scope_owner = resolvedScope.run_id ? 'run' : (resolvedScope.source ?? 'feature');
     out.run_id = resolvedScope.run_id ?? goalRunId ?? null;
     const { executionScopeFingerprint } = native.module('scripts/utils/execution-scope.ts');
+    out.frozen_scope_fingerprint = !out.run_id && resolvedScope.scope ? executionScopeFingerprint(resolvedScope.scope) : null;
     const { resolveCapabilityResolutionEntryInput } = native.module('scripts/utils/capability-resolution-entry-input.ts');
     const { resolveCapabilityInputs } = native.module('scripts/utils/capability-resolution.ts');
     const { loadFeatureTrackDecl } = native.module('scripts/utils/feature-track.ts');
@@ -1262,9 +1263,8 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
       return { ...out, ...failure('invalid', e), required_outputs: null, required_outputs_reason: `未取得：原生解析失败（${msg}）` };
     }
     const fc = entry?.factsContext;
-    out.frozen_scope_fingerprint = fc?.frozen_scope_fingerprint
-      ?? (!out.run_id && resolvedScope.scope ? executionScopeFingerprint(resolvedScope.scope) : null);
     if (fc) {
+      if (fc.frozen_scope_fingerprint) out.frozen_scope_fingerprint = fc.frozen_scope_fingerprint;
       out.facts_context = { first_phase: fc.first_phase ?? null, has_baseline: Boolean(fc.baseline),
         baseline_established_by: fc.baseline?.established_by ?? null, rebuild_reason: entry.factsRebuildReason ?? null,
         expected_establishing: fc.baseline?.established_by ?? fc.first_phase ?? null };

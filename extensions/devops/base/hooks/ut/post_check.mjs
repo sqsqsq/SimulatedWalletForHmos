@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { readTextOrNull } from '../shared/paths.mjs';
 import { acceptanceIdRe, knowledgeCriteria, phaseArtifacts } from '../shared/contracts.mjs';
 import { obligationsFromContracts } from '../shared/obligations.mjs';
-import { guard, gate } from '../shared/gate.mjs';
+import { c08ReportProblems, guard, gate } from '../shared/gate.mjs';
 
 /** UT 侧的覆盖证据：覆盖报告 + 用例源码里出现的 AC 标记。 */
 function coveredAcceptanceIds(root) {
@@ -52,8 +52,8 @@ function coveredAcceptanceIds(root) {
 
 export default guard('ut', async (ctx) => {
   const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'ut');
-  // 每个出口都带上原生对本阶段输入报的问题：输入不成立时，本判据不适用或没跑成都不能自报通过
-  const done = (r) => gate(ctx, { ...r, problems: [...inputs.problems, ...(r.problems ?? [])] });
+  // 每个出口都带上原生对本阶段输入报的问题与 C08 完整性核对：输入不成立时，本判据不适用或没跑成都不能自报通过
+  const done = (r) => gate(ctx, { ...r, problems: [...inputs.problems, ...(r.problems ?? []), ...(inputs.dir ? c08ReportProblems(ctx.projectRoot, ctx.feature, 'ut') : [])] });
   if (!inputs.dir) return done({});
   const contracts = inputs.contracts;
   if (!contracts) return done({ skipped: [{ what: '验收条目 UT 覆盖', why: inputs.why }] });
@@ -78,14 +78,14 @@ export default guard('ut', async (ctx) => {
     // 同编号的规约可能来自不同文件：按义务出自的条目（文件 + 编号）认验收
     const entries = byRef.get(ob.sourceRef) ?? [];
     if (!entries.length) {
-      problems.push(`acceptance.yaml：义务 ${rule} 标了 verify: ${ob.verify}，但没有 knowledge_refs 列着 ${ob.sourceRef || '（must 没写 source_ref）'} 的验收条目`
+      problems.push(`${inputs.acceptanceSource}：义务 ${rule} 标了 verify: ${ob.verify}，但没有 knowledge_refs 列着 ${ob.sourceRef || '（must 没写 source_ref）'} 的验收条目`
         + '——门禁按它把验收条目认回义务出自的规约条目，要覆盖的场景从这些条目取');
       continue;
     }
     for (const c of entries) {
       const id = String(c.id ?? '').trim();
       if (!id) {
-        problems.push(`acceptance.yaml：义务 ${rule} 有一条验收条目没写 id——UT 覆盖证据按验收编号回查`);
+        problems.push(`${inputs.acceptanceSource}：义务 ${rule} 有一条验收条目没写 id——UT 覆盖证据按验收编号回查`);
         continue;
       }
       if (!covered.has(id)) {

@@ -50,13 +50,23 @@ export function c08ReportProblems(projectRoot, feature, phase) {
   const subject = /^\s*verifier_subject_id\s*:\s*(\S+)\s*$/m.exec(blocks[0][1])?.[1] ?? null;
   if (!subject) return [];
   const ledgerPath = path.join(path.dirname(abs), 'verifier.conclusions.json');
-  const ledger = readJsonOrNull(ledgerPath) ?? {};
-  const digest = crypto.createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
-  const prev = ledger[subject];
-  if (prev && digest !== prev && !digest.startsWith(prev)) {
-    return [`${rel}：审查对象 ${subject.slice(0, 12)}… 首报已登记（verifier.conclusions.json），拒绝同对象换内容重写（C08）`];
+  const ledgerExists = fs.existsSync(ledgerPath);
+  const ledger = ledgerExists ? readJsonOrNull(ledgerPath) : {};
+  if (ledgerExists && (!ledger || typeof ledger !== 'object' || Array.isArray(ledger))) {
+    return [`${rel}：verifier.conclusions.json 损坏或不是 JSON 对象，拒绝放行并禁止重置首报记录（C08）`];
   }
-  if (!prev) fs.writeFileSync(ledgerPath, `${JSON.stringify({ ...ledger, [subject]: digest }, null, 2)}\n`, 'utf-8');
+  const digest = crypto.createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
+  const prevRaw = ledger[subject];
+  if (prevRaw !== undefined) {
+    const prev = typeof prevRaw === 'string' ? prevRaw.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{64}$/.test(prev) || digest !== prev) {
+      return [`${rel}：审查对象 ${subject.slice(0, 12)}… 首报已登记（verifier.conclusions.json），拒绝同对象换内容或无效摘要覆写（C08）`];
+    }
+    return [];
+  }
+  const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify({ ...ledger, [subject]: digest }, null, 2)}\n`, 'utf-8');
+  fs.renameSync(tmpPath, ledgerPath);
   return [];
 }
 

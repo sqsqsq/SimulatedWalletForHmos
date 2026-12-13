@@ -18,7 +18,7 @@ import { phaseArtifacts } from '../shared/contracts.mjs';
 import { activeKnowledge } from '../shared/knowledge.mjs';
 import { activation, entryOf, knowledgeSource } from '../shared/knowledge-application.mjs';
 import { obligationsFromContracts, patternRolesFromContracts } from '../shared/obligations.mjs';
-import { guard, gate } from '../shared/gate.mjs';
+import { c08ReportProblems, guard, gate } from '../shared/gate.mjs';
 import { cellByHeader as cellOf, tableCells }
   from '../../skills/story/scripts/core/story-doc.mjs';
 
@@ -48,8 +48,8 @@ function reviewTable(text) {
 
 export default guard('review', async (ctx) => {
   const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'review');
-  // 每个出口都带上原生对本阶段输入报的问题：输入不成立时，本判据不适用或没跑成都不能自报通过
-  const done = (r) => gate(ctx, { ...r, problems: [...inputs.problems, ...(r.problems ?? [])] });
+  // 每个出口都带上原生对本阶段输入报的问题与 C08 完整性核对：输入不成立时，本判据不适用或没跑成都不能自报通过
+  const done = (r) => gate(ctx, { ...r, problems: [...inputs.problems, ...(r.problems ?? []), ...(inputs.dir ? c08ReportProblems(ctx.projectRoot, ctx.feature, 'review') : [])] });
   if (!inputs.dir) return done({});
   const contracts = inputs.contracts;
   if (!contracts) return done({ skipped: [{ what: '知识义务复核表', why: inputs.why }] });
@@ -88,30 +88,37 @@ export default guard('review', async (ctx) => {
   for (const ob of obligations) {
     if (!ob.rule) continue;
     const where = `义务 ${ob.rule}（${ob.entityPath}）`;
-    const row = table.data.find(r => col(r, 'rule') === ob.rule && col(r, '落点') === ob.entityPath);
-    if (!row) {
+    const matches = table.data.filter(r => col(r, 'rule') === ob.rule && col(r, '落点') === ob.entityPath);
+    if (!matches.length) {
       problems.push(`review/review-report.md：${where} 在复核表里没有对应行——门禁按 rule 列等于「${ob.rule}」且落点列等于「${ob.entityPath}」认行，一处落点一行；`
         + '同一规约另一处落点的结论代替不了这一处，哪怕这一处是「不适用 + 理由」');
       continue;
     }
-    const verdict = col(row, '结论');
-    if (!VERDICTS.includes(verdict)) {
-      problems.push(`review/review-report.md 第 ${row.line} 行：${where} 的结论列是「${verdict}」——结论列取值封闭为 ${VERDICTS.join(' / ')}`);
-      continue;
-    }
     const force = entryOf(knowledge, knowledgeSource(active, ob.sourceRef))?.force;
-    if (verdict === '未落实' && force === '红线') {
-      problems.push(`review/review-report.md 第 ${row.line} 行：${where} 判「未落实」，这条规约是红线——强制力取自激活知识，红线未落实即阻断，不能带着交付`);
-      continue;
+    const seenVerdicts = new Set();
+    for (const row of matches) {
+      const verdict = col(row, '结论');
+      if (!VERDICTS.includes(verdict)) {
+        problems.push(`review/review-report.md 第 ${row.line} 行：${where} 的结论列是「${verdict}」——结论列取值封闭为 ${VERDICTS.join(' / ')}`);
+        continue;
+      }
+      seenVerdicts.add(verdict);
+      if (verdict === '未落实' && force === '红线') {
+        problems.push(`review/review-report.md 第 ${row.line} 行：${where} 判「未落实」，这条规约是红线——强制力取自激活知识，红线未落实即阻断，不能带着交付`);
+        continue;
+      }
+      // 依据只看**依据列**——把落实位置列算进来会让「不适用 + 空依据」蒙混过关
+      // （那一列填着符号名，看着就有内容了）。
+      const basis = col(row, '依据').replace(/[|\s—\-]/g, '');
+      if ((verdict === '不适用' || (verdict === '未落实' && force === '基线'))
+        && (!basis || basis === verdict)) {
+        problems.push(`review/review-report.md 第 ${row.line} 行：${where} 判「${verdict}」但依据列是空的——门禁只读依据列，空或只写结论本身都算空；`
+          + (verdict === '不适用' ? '「不适用」三个字不构成依据，依据写本次变更为什么碰不到它'
+            : '基线可以不做，依据写为什么这一处没落实、用什么补上'));
+      }
     }
-    // 依据只看**依据列**——把落实位置列算进来会让「不适用 + 空依据」蒙混过关
-    // （那一列填着符号名，看着就有内容了）。
-    const basis = col(row, '依据').replace(/[|\s—\-]/g, '');
-    if ((verdict === '不适用' || (verdict === '未落实' && force === '基线'))
-      && (!basis || basis === verdict)) {
-      problems.push(`review/review-report.md 第 ${row.line} 行：${where} 判「${verdict}」但依据列是空的——门禁只读依据列，空或只写结论本身都算空；`
-        + (verdict === '不适用' ? '「不适用」三个字不构成依据，依据写本次变更为什么碰不到它'
-          : '基线可以不做，依据写为什么这一处没落实、用什么补上'));
+    if (seenVerdicts.size > 1) {
+      problems.push(`review/review-report.md：${where} 在复核表出现多行且结论冲突（${[...seenVerdicts].join(' / ')}）——同义务同落点须给出唯一明确结论`);
     }
   }
 
