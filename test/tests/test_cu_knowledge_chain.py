@@ -1119,7 +1119,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         rep_abs.write_text(full_rep, encoding="utf-8")
         self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
         ledger_abs.write_text(json.dumps({sub_id: "abcd"}), encoding="utf-8")
-        self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
+        self.assertIn("首报账本记录损坏（非 64 位 SHA），拒绝放行（C08）", run_hook("plan"))
         ledger_abs.write_text("{broken-json", encoding="utf-8")
         self.assertIn("verifier.conclusions.json 损坏或不是 JSON 对象", run_hook("plan"))
 

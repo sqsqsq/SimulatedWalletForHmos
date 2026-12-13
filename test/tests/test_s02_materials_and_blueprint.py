@@ -265,6 +265,9 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
         mat_init = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        active_it = next(it for it in mat_init["items"] if it.get("id") == "local:ux-active.png")
+        active_src = active_it["source"]["path"]
+        active_asset = active_it["assets"][0]["path"]
         unused_asset = next(it["assets"][0]["path"] for it in mat_init["items"] if it.get("id") == "local:ux-unused.png")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{unused_asset}", "--unused", "废弃草图不进质询")[0])
         _, q1 = _run_cli(self.root, "next", "--feature", fid)
@@ -281,6 +284,15 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
 
         canonical = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
         bp = yaml.safe_load(canonical.read_text(encoding="utf-8"))
+        base_prov = copy.deepcopy(bp["discovery"]["inputs"]["current_scope_items"][0]["provenance"])
+        bp["discovery"]["inputs"]["current_scope_items"].append({
+            "item_id": "item-ux-active",
+            "kind": "requirement",
+            "source_ref": f"doc/features/{fid}/{active_src}",
+            "source_sha256": f"sha256:{active_it['source']['sha256']}",
+            "provenance": {**base_prov, "source_ref": f"doc/features/{fid}/{active_src}"},
+        })
+        canonical.write_text(_dump_yaml(bp), encoding="utf-8")
         proj = feat / "blueprint" / "component-blueprint.review.md"
         old_c_sha, old_p_sha = _sha(canonical), _sha(proj)
 
@@ -302,7 +314,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertIn("team-b/spec.md", task1_txt)
         self.assertIn("【当前有效】 `materials-2`", task1_txt)
         self.assertIn("【历史已替换】 `materials-1`", task1_txt)
-        self.assertIn("ux-active.png", task1_txt)
+        self.assertTrue(active_src in task1_txt or active_asset in task1_txt, task1_txt)
+        self.assertNotIn(unused_asset, task1_txt)
         self.assertNotIn("ux-unused.png", task1_txt)
 
         # R1/R2: 待收轮次 next 唯一驱动卡不提示重派、使用真实脚本路径并展示 q_round / q_report_present；嵌套 review.md 相对链接全部可解析

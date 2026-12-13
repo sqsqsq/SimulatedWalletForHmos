@@ -346,14 +346,17 @@ class TheRuleTextFollowsTheExtensionDir(_RuleTextHandoverCase):
         src.parent.mkdir(parents=True, exist_ok=True)
         src.write_text("export class ExitEntry { emit() {} } // NRP-01\n", encoding="utf-8")
         nrp_ref = f"{self.MOVED}/devops/knowledge/constraints/neutral-reporting.md"
-        facts = [
-            *self.judged(),
-            self.fact("neutral-reporting", {"knowledge_kind": "constraints", "items": [
+        facts = [{
+            "fact_id": "k-neutral-reporting",
+            "subject": "knowledge:neutral-reporting",
+            "value": {"knowledge_kind": "constraints", "items": [
                 self.item("NRP-01", "applied", "本需求涉及上报编号规则验证"),
                 self.item("NRP-02", "not_applicable", "不涉及二元结果表"),
-            ]}),
-        ]
-        facts[-1]["provenance"]["source_ref"] = nrp_ref
+            ]},
+            "provenance": {"source_kind": "knowledge", "source_ref": nrp_ref,
+                           "observed_at": "2026-10-30T00:00:00Z", "evidence_strength": "inferred",
+                           "extraction_method": "read_and_apply"},
+        }]
         self.write_contracts(
             "files: [src/ExitEntry.ets]\ninterfaces:\n  - class: ExitEntry\n    methods:\n"
             "      - name: emit\n        description: emit\n        must:\n"

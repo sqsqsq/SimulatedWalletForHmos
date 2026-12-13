@@ -428,28 +428,51 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         (feat_a / "AR" / "story-src" / "updates" / pa0["update"] / "update-notes.md").write_text(NOTES, encoding="utf-8")
         self.assertEqual(0, _cli(self.root, "update", "--feature", fid_a, "--action", "close", env=self.env)[0])
 
-        # A1：只导入新材料 a1-note.md，不动 AR/story.md -> no_change_reused: true，且 last_closed 前进为 rid_a1
-        (feat_a / "inbox" / "a1-note.md").write_text("# A1 补充材料\n\n核对对账单口径。\n", encoding="utf-8")
-        cls_doc_a["a1-note.md"] = "SR"
+        # A1：导入新图 a1-shot.png（--unused，无需改 AR/story.md），prepare --result documents 并在不改正文的前提下重审重登 -> no_change_reused: true，且 last_closed 前进为 rid_a1
+        (feat_a / "inbox" / "a1-shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 24 + b"a1")
+        cls_doc_a["a1-shot.png"] = "UX"
         cls_a.write_text(json.dumps(cls_doc_a), encoding="utf-8")
         self._confirm_update_inputs(fid_a, choice="supplied", env=self.env)
         self.assertEqual(0, _cli(self.root, "import", "--feature", fid_a, env=self.env)[0])
+        mat_a1 = json.loads((feat_a / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        shot_a1 = next(it["assets"][0]["path"] for it in mat_a1["items"] if it.get("id") == "local:a1-shot.png")
+        self.assertEqual(0, _cli(self.root, "import", "--feature", fid_a, "--caption-image", f"doc/features/{fid_a}/{shot_a1}", "--unused", "补充参考图不改正文", env=self.env)[0])
         self._confirm_update_inputs(fid_a, env=self.env)
-        c_pa1, pa1, raw_pa1 = _cli(self.root, "update", "--feature", fid_a, "--action", "prepare", "--result", "materials", env=self.env)
+        c_pa1, pa1, raw_pa1 = _cli(self.root, "update", "--feature", fid_a, "--action", "prepare", "--result", "documents", env=self.env)
         self.assertEqual((0, True), (c_pa1, pa1.get("ok")), raw_pa1)
         rid_a1 = pa1["update"]
+        story_a_sha_before_a1 = _sha(story_a.read_bytes())
+        c_sp_a1, prep_sr_a1, r_sp_a1 = _cli(self.root, "review", "--feature", fid_a, "--prepare", "--target", "story", env=self.env)
+        self.assertEqual(0, c_sp_a1, r_sp_a1)
+        if not prep_sr_a1.get("reused"):
+            rep_a1 = self.root / prep_sr_a1["report"]
+            rep_a1.parent.mkdir(parents=True, exist_ok=True)
+            prev_v1 = "\n## 核销前报\n\n已逐项核销前报。\n" if prep_sr_a1.get("previous_report") else ""
+            rep_a1.write_text(
+                f"content_key: {prep_sr_a1['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n"
+                f"## 第一章首答\n\n首章界定了单日消费限额与超限拦截。\n{prev_v1}\n## 审查发现\n\n- 逻辑完整。\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(0, _cli(
+                self.root, "review", "--feature", fid_a, "--receive",
+                "--task", prep_sr_a1["task"], "--completion", json.dumps({"invocation": "sr-a1", "state": "completed"}),
+                "--receipt", json.dumps({"status": "ok", "report_path": rep_a1.name, "sha256": _sha(rep_a1.read_bytes()), "blocker_count": 0}),
+                "--executor", "offline-s06-story-reader", env=self.env,
+            )[0])
+        self.assertEqual(0, _cli(self.root, "publish", "--feature", fid_a, "--register", env=self.env)[0])
+        self.assertEqual(story_a_sha_before_a1, _sha(story_a.read_bytes()))
         (feat_a / "AR" / "story-src" / "updates" / rid_a1 / "update-notes.md").write_text(NOTES, encoding="utf-8")
         c_ca1, ca1, raw_ca1 = _cli(self.root, "update", "--feature", fid_a, "--action", "close", env=self.env)
         self.assertEqual((0, "closed", True), (c_ca1, ca1.get("status"), ca1.get("no_change_reused")), raw_ca1)
         st_a1 = json.loads((feat_a / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(rid_a1, st_a1["update"]["last_closed"], st_a1["update"])
 
-        # A2：以 A1/after 为基准，imported 不重复列出 local:a1-note.md，AR/story.md diff 基于 A1/after
+        # A2：以 A1/after 为基准，imported 不重复列出 local:a1-shot.png，AR/story.md diff 基于 A1/after
         self._confirm_update_inputs(fid_a, env=self.env)
         story_a.write_text(story_a.read_text(encoding="utf-8") + "\nA2 新增说明。\n", encoding="utf-8")
         c_pa2, pa2, raw_pa2 = _cli(self.root, "update", "--feature", fid_a, "--action", "prepare", "--result", "documents", env=self.env)
         self.assertEqual((0, True, "changed"), (c_pa2, pa2.get("ok"), pa2.get("comparison")), raw_pa2)
-        self.assertFalse(any(i.get("source_id") == "local:a1-note.md" for i in pa2.get("imported", [])), pa2)
+        self.assertFalse(any(i.get("source_id") == "local:a1-shot.png" for i in pa2.get("imported", [])), pa2)
         diff_a2 = feat_a / "AR" / "story-src" / "updates" / pa2["update"] / "diff" / "AR__story.md.diff"
         self.assertTrue(diff_a2.is_file() and "+A2 新增说明。" in diff_a2.read_text(encoding="utf-8"))
         self.assertNotIn("+首轮更新确认保留", diff_a2.read_text(encoding="utf-8"))

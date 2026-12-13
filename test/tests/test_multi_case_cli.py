@@ -807,8 +807,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     "answers": [{"id": "delivery-target", "choice": "pause", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
                     "publish_state": {"status": "restored", "restored_archive_id": "arch-1"},
                 }, ensure_ascii=False), encoding="utf-8")
-                with mock.patch.object(end_target, "_extract_user_choice_evidence", return_value={"replies": [], "initial_requests": []}):
-                    sel_pause = end_target._resolve_delivery_selection(ws_auto, "doc/features", cases[auto]["feature"], None)
+                sel_pause = end_target._resolve_delivery_selection(ws_auto, "doc/features", cases[auto]["feature"], None)
                 self.assertEqual(("determined", "pause", "product_state"),
                                  (sel_pause["status"], sel_pause["option_id"], sel_pause["source"]), sel_pause)
 
