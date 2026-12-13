@@ -212,7 +212,10 @@ class GateConclusionsAreCountedByKind(unittest.TestCase):
                 command = " ".join(["node", cli, *args])
                 proc = subprocess.run(["node", cli, *args], cwd=project, capture_output=True, text=True,
                                       encoding="utf-8", errors="replace", timeout=300)
-                self.assertIn('"ok":false', proc.stdout, f"{command} 的真实回件不是拒绝：{proc.stdout[:300]}")
+                self.assertTrue(
+                    '"ok":false' in proc.stdout or '"deliverable":false' in proc.stdout or proc.returncode != 0,
+                    f"{command} 的真实回件不是拒绝：{proc.stdout[:300]}",
+                )
                 return command, f"{proc.stdout.strip()}\n[exit code: {proc.returncode}]"
 
             cmd_check, out_check = product("check", "--feature", "GATE90001", "--json")
@@ -672,6 +675,42 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
         moved = measure_run.measure(run / "events.jsonl", run_dir=run)
         self.assertEqual((1, 0), (moved["diagrams_total"], moved["diagrams_in_flow_chapter"]))
 
+        # S10-4：把同一批已记录事件整体平移到跨午夜窗口，分段与总时长保持不变；缺起点保 None（未知）
+        from datetime import datetime, timedelta, timezone  # noqa: PLC0415
+        cross_run = bundle / "cases/auto-topup/run-midnight"
+        cross_run.mkdir(parents=True)
+        orig_events = _public_events("dsh", [("run-a", initial + update)])
+        base_dt = datetime.fromisoformat("2026-10-20T10:00:00+00:00")
+        shifted_base = datetime.fromisoformat("2026-10-20T23:55:00+00:00")
+        delta = shifted_base - base_dt
+        shifted_events = []
+        for ev in orig_events:
+            ev2 = dict(ev)
+            ev2["timestamp"] = (datetime.fromisoformat(ev["timestamp"]) + delta).isoformat()
+            shifted_events.append(ev2)
+        (cross_run / "state.json").write_text(json.dumps({
+            "workspace": str(self.ws), "target": str(self.ws),
+            "resumed_at": (datetime.fromisoformat("2026-10-20T10:06:00+00:00") + delta).isoformat(),
+        }, ensure_ascii=False), encoding="utf-8")
+        (cross_run / "events.jsonl").write_text(
+            "\n".join(json.dumps(e, ensure_ascii=False) for e in shifted_events) + "\n", encoding="utf-8")
+        cross_got = measure_run.measure(cross_run / "events.jsonl", run_dir=cross_run)
+        self.assertEqual((first["duration_min"], first["tool_interval_sec"]),
+                         (cross_got["segments"]["initial"]["duration_min"], cross_got["segments"]["initial"]["tool_interval_sec"]))
+        self.assertEqual((second["duration_min"], second["tool_interval_sec"]),
+                         (cross_got["segments"]["update"]["duration_min"], cross_got["segments"]["update"]["tool_interval_sec"]))
+        no_start = [dict(e) for e in shifted_events]
+        no_start[0]["timestamp"] = None
+        no_start_run = bundle / "cases/auto-topup/run-nostart"
+        no_start_run.mkdir(parents=True)
+        (no_start_run / "state.json").write_text(
+            (cross_run / "state.json").read_text(encoding="utf-8"), encoding="utf-8")
+        (no_start_run / "events.jsonl").write_text(
+            "\n".join(json.dumps(e, ensure_ascii=False) for e in no_start) + "\n", encoding="utf-8")
+        no_start_got = measure_run.measure(no_start_run / "events.jsonl", run_dir=no_start_run)
+        self.assertIsNone(no_start_got["duration_min"])
+        self.assertIsNone(no_start_got["segments"]["initial"]["duration_min"])
+
         import run_multi_case as rmc  # noqa: PLC0415
         for case, feature, case_run, ws in (("auto-topup", "AR90006", run, self.ws),
                                             ("car-key-sharing", "ISSUE-206", sib_run, self.sibling)):
@@ -966,6 +1005,103 @@ class S07DelegationAndObservationTests(unittest.TestCase):
         obs_zero = (run_zero.parent / "observation-record.md").read_text(encoding="utf-8")
         self.assertIn("蓝图质询派发 0 次（收尾 0）", obs_zero)
         self.assertIn("Story 独审派发 0 次", obs_zero)
+
+    def test_r1_r2_r15_lifecycle_stages_distinguish_dispatch_receipt_receive_and_admit(self) -> None:
+        """对照 rc.9 R1/R2/R15：区分派发、收尾通知、reply_received、有效回执、产品 receive 与准入；再配正向 receive/admit 对照。"""
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import os  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        root = Path(self._tmp.name)
+        ws = root / "sw-story/suite-r/auto-topup"
+        (ws / "doc/features/AR90006/AR").mkdir(parents=True)
+        shutil.copy2(REPO / "test/golden/auto-topup/AR/story.md", ws / "doc/features/AR90006/AR/story.md")
+
+        def q_task(cand_hex: str) -> tuple[str, str]:
+            trel = f"doc/features/AR90006/blueprint/questioning/{cand_hex}/task.md"
+            rrel = f"doc/features/AR90006/blueprint/questioning/{cand_hex}/reply.md"
+            return trel, (
+                f"# 蓝图独立质询 · 派审\n\n- 任务：`{trel}`\n- `report_path`: `{rrel}`\n"
+            )
+
+        r1_task, r1_prompt = q_task("c5d58d14b1d469e5")
+        r2_task, r2_prompt = q_task("e06e10303693b483")
+        r15_task, r15_prompt = q_task("9432bc3dc70bfed6")
+        r2_sha = hashlib.sha256(b"r2-reply").hexdigest()
+        r2_receipt = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r2_sha, "blocker_count": 7})
+        parent_sid = "parent-r1-r2-r15"
+        rows = [
+            {"type": "subagent/catalog", "time": 1000, "data": {"childId": "cid-r1", "label": "q-r1", "childCreatedAt": 1000}},
+            {"type": "tool/call", "time": 1000, "data": {"callId": "d1", "name": "subagent", "arguments": json.dumps(
+                {"name": "q-r1", "description": "q-r1", "prompt": r1_prompt}, ensure_ascii=False)}},
+            {"type": "tool/result", "time": 1010, "data": {"message": {"toolCallId": "d1", "content": [{"type": "text", "text": "started"}]}}},
+            {"type": "agent/inbox/spliced", "time": 2000, "data": {"inserted": [{
+                "source": {"kind": "subagent-settled", "senderSessionId": "cid-r1", "summary": "Background subagent finished"},
+                "content": [{"type": "text", "text": "Background subagent finished.\nIts closing message:\n已按要求停止，未写入 `reply.md`，不返回回执 JSON，原轮作废。"}]}]}},
+            {"type": "subagent/catalog", "time": 3000, "data": {"childId": "cid-r2", "label": "q-r2", "childCreatedAt": 3000}},
+            {"type": "tool/call", "time": 3000, "data": {"callId": "d2", "name": "subagent", "arguments": json.dumps(
+                {"name": "q-r2", "description": "q-r2", "prompt": r2_prompt}, ensure_ascii=False)}},
+            {"type": "tool/result", "time": 3010, "data": {"message": {"toolCallId": "d2", "content": [{"type": "text", "text": "started"}]}}},
+            {"type": "agent/inbox/spliced", "time": 4000, "data": {"inserted": [{
+                "source": {"kind": "subagent-settled", "senderSessionId": "cid-r2", "summary": "Background subagent finished"},
+                "content": [{"type": "text", "text": f"Background subagent finished.\nIts closing message:\n{r2_receipt}"}]}]}},
+            {"type": "subagent/catalog", "time": 5000, "data": {"childId": "cid-r15", "label": "q-r15", "childCreatedAt": 5000}},
+            {"type": "tool/call", "time": 5000, "data": {"callId": "d15", "name": "subagent", "arguments": json.dumps(
+                {"name": "q-r15", "description": "q-r15", "prompt": r15_prompt}, ensure_ascii=False)}},
+            {"type": "tool/result", "time": 5010, "data": {"message": {"toolCallId": "d15", "content": [{"type": "text", "text": "started"}]}}},
+        ]
+
+        def run_case(name: str, extra_tool_events: list[dict]) -> dict:
+            bundle = root / f"bundle-life-{name}"
+            run = bundle / "cases/auto-topup/run-1"
+            (run / "cli-runtime/turn-1").mkdir(parents=True)
+            (run / "cli-runtime/turn-1/run.json").write_text(
+                json.dumps({"cli": "dsh", "session_id": parent_sid, "turn": 1}), encoding="utf-8")
+            (run / "events.jsonl").write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events(
+                "dsh", [("run-a", [_dsh_call("r0", "read", file_path="doc/features/AR90006/AR/story.md"),
+                                  _dsh_result("r0", "# Story\n"), *extra_tool_events])])) + "\n", encoding="utf-8")
+            store = root / f"dsh-home-life-{name}" / "sessions" / "2026-12-13"
+            _session(store / parent_sid / "session.v4.jsonl.zstd", parent_sid, rows, cwd=str(ws.resolve()))
+            for cid in ("cid-r1", "cid-r2", "cid-r15"):
+                _session(store / cid / "session.v4.jsonl.zstd", cid, [], cwd=str(ws.resolve()), parent_session=parent_sid)
+            with mock.patch.dict(os.environ, {"DSH_HOME": str(root / f"dsh-home-life-{name}")}):
+                cap = rmc._capture_native_sessions_into(run, ws, run / "native-sessions")
+            self.assertEqual("captured", cap["status"], cap)
+            return measure_run.measure(run / "events.jsonl", run_dir=run)["delegations"]
+
+        neg = run_case("neg", [])
+        self.assertEqual((3, 2, 1, 1, 0, 0, 0, False), (
+            neg["questioning_dispatches"], neg["questioning_settled"], neg["questioning_unknown_settled"],
+            neg["questioning_valid_receipts"], neg["questioning_product_received"],
+            neg["product_receive_calls"], neg["admit_calls"], neg["admitted"],
+        ))
+        by_cid = {it["child_id"]: it for it in neg["items"]}
+        self.assertEqual((True, "finished", True, False, False, False), (
+            by_cid["cid-r1"]["dispatched"], by_cid["cid-r1"]["settled"], by_cid["cid-r1"]["reply_received"],
+            by_cid["cid-r1"]["valid_receipt"], by_cid["cid-r1"]["product_received"], by_cid["cid-r1"]["admitted"],
+        ))
+        self.assertEqual((True, "finished", True, True, False, False), (
+            by_cid["cid-r2"]["dispatched"], by_cid["cid-r2"]["settled"], by_cid["cid-r2"]["reply_received"],
+            by_cid["cid-r2"]["valid_receipt"], by_cid["cid-r2"]["product_received"], by_cid["cid-r2"]["admitted"],
+        ))
+        self.assertEqual((True, "unknown", False, "unknown", False, False), (
+            by_cid["cid-r15"]["dispatched"], by_cid["cid-r15"]["settled"], by_cid["cid-r15"]["reply_received"],
+            by_cid["cid-r15"]["valid_receipt"], by_cid["cid-r15"]["product_received"], by_cid["cid-r15"]["admitted"],
+        ))
+
+        pos = run_case("pos", [
+            _dsh_call("rx", "pwsh", command=f"node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --feature AR90006 --receive --task {r2_task}"),
+            _dsh_result("rx", json.dumps({"ok": True, "received": True})),
+            _dsh_call("adm", "pwsh", command="node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --feature AR90006 --admit"),
+            _dsh_result("adm", json.dumps({"ok": True, "admitted": True})),
+        ])
+        self.assertEqual((1, 1, 1, True), (
+            pos["questioning_product_received"], pos["product_receive_calls"], pos["admit_calls"], pos["admitted"],
+        ))
+        pos_by_cid = {it["child_id"]: it for it in pos["items"]}
+        self.assertEqual((True, False), (pos_by_cid["cid-r2"]["product_received"], pos_by_cid["cid-r1"]["product_received"]))
 
 
 if __name__ == "__main__":

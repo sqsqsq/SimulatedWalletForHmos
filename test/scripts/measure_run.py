@@ -189,10 +189,12 @@ STORY_REGISTER_RE = re.compile(r"(?:story_flow\.py\S*\s+story\b|story-cli\.mjs\S
 DELIVER_RE = re.compile(r"(?:story-build|story-cli)\.mjs\S*\s+check\b[^\n]*--deliver")
 STORY_CHECK_RE = re.compile(r"(?:story-build|story-cli)\.mjs\S*\s+check\b")
 REVIEW_CHECK_RE = re.compile(r"(?:story-build\.mjs\S*\s+review\b[^\n]*--action\s+check|story-cli\.mjs\S*\s+review\b[^\n]*--check)")
+REVIEW_RECEIVE_RE = re.compile(r"(?:story-build|story-cli)\.mjs\S*\s+review\b[^\n]*--receive\b")
+REVIEW_ADMIT_RE = re.compile(r"(?:(?:story-build|story-cli)\.mjs\S*\s+review\b[^\n]*--admit\b|check[:-]component-blueprint\b[^\n]*--admit\b)")
 #: 审查结论：`review --action check` 输出里的 result
 REVIEW_RESULT_RE = re.compile(r"\"result\":\s*\"([a-z_]+)\"")
-#: 成文登记没过时输出里的形态（check 报「N 处未通过」或登记被拒）。
-REGISTER_FAIL_RE = re.compile(r"未通过|没有登记|拒绝登记|\"ok\":\s*false")
+#: 成文登记或交付校验没过时输出里的形态（check 报「N 处未通过」或登记/交付被拒）。
+REGISTER_FAIL_RE = re.compile(r"未通过|没有登记|拒绝登记|\"ok\":\s*false|\"deliverable\":\s*false")
 
 #: `story-build check` 通过时打印的两个数：多少条机器核实、多少条交给模型裁。
 #: 它说明守恒有多少压在模型层上——模型层的保证只能靠对抗测试证明，
@@ -215,10 +217,20 @@ def _iter_events(path: Path):
 def _ts(value: str | None) -> datetime | None:
     if not value:
         return None
+    text = str(value).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
     try:
-        return datetime.fromisoformat(value)
+        return datetime.fromisoformat(text)
     except ValueError:
         return None
+
+
+def _ts_utc(value: str | None) -> datetime | None:
+    dt = _ts(value)
+    if dt is None:
+        return None
+    return dt.astimezone(timezone.utc) if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 def _strings(value) -> list[str]:
@@ -470,13 +482,12 @@ def split_at_checkpoint(events: list[dict], run_dir: Path | None) -> int | None:
         state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    mark = _ts(state.get("resumed_at"))
+    mark = _ts_utc(state.get("resumed_at"))
     if mark is None:
         return None
     for i, e in enumerate(events):
-        ts = _ts(e.get("timestamp"))
-        # 两边都带时区才比；混着裸时刻比会抛错，也会比错
-        if ts and ts.tzinfo and ts >= mark:
+        ts = _ts_utc(e.get("timestamp"))
+        if ts and ts >= mark:
             return i
     return len(events)
 
@@ -842,12 +853,13 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
     多类同时未过时按**并集**算，交叠窗口不重复计。等人时间由驱动器累计，只有全程数。
     """
     owners = _owners(calls)
-    stamps = [t for t in (_ts(e.get("timestamp")) for e in events[lo:hi]) if t]
+    has_start = lo < hi and _ts_utc(events[lo].get("timestamp")) is not None
+    stamps = [t for t in (_ts_utc(e.get("timestamp")) for e in events[lo:hi]) if t]
     nontool_gap = tool_gap = verifier_gap = 0.0
     prev = None
     for index in range(lo, hi):
         e = events[index]
-        ts = _ts(e.get("timestamp"))
+        ts = _ts_utc(e.get("timestamp"))
         gap = (ts - prev).total_seconds() if (ts and prev) else 0.0
         prev = ts or prev
         if e.get("type") != "tool":
@@ -857,7 +869,7 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
         if index in owners and owners[index]["kind"] == "verifier":
             verifier_gap += gap
     mine = [call for call in calls if lo <= call["start_index"] < hi]
-    intervals = [(_ts(call["start"].get("timestamp")), _ts((call["end"] or {}).get("timestamp")))
+    intervals = [(_ts_utc(call["start"].get("timestamp")), _ts_utc((call["end"] or {}).get("timestamp")))
                  for call in mine if call["end"] is not None]
     first = {"harness": None, "story_register": None}
     failing_since: dict[tuple[str, str, str], datetime] = {}
@@ -873,7 +885,7 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
             if verdict["status"] == "unknown":
                 continue
             comparable = True
-            ts = _ts((call["end"] or {}).get("timestamp"))
+            ts = _ts_utc((call["end"] or {}).get("timestamp"))
             status = str((call["end"] or {}).get("tool_status") or "")
             passed = verdict["status"] == "passed"
             if passed and verdict["pending_independent_review"]:
@@ -887,7 +899,7 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
             if output is None:
                 continue
             comparable = True
-            ts = _ts(call["end"].get("timestamp"))
+            ts = _ts_utc(call["end"].get("timestamp"))
             status = str(call["end"].get("tool_status") or "")
             fails = len(REGISTER_FAIL_RE.findall(output))
             if first[kind] is None:
@@ -902,7 +914,7 @@ def segment_metrics(events: list[dict], calls: list[dict], lo: int, hi: int) -> 
     if rework is None and comparable:
         rework = 0.0  # 有可判结果、没有未过→通过的窗口：这才是「没返修」
     return {
-        "duration_min": round((stamps[-1] - stamps[0]).total_seconds() / 60, 1) if len(stamps) > 1 else None,
+        "duration_min": round((stamps[-1] - stamps[0]).total_seconds() / 60, 1) if (has_start and len(stamps) > 1) else None,
         "nontool_gap_sec": round(nontool_gap, 1),
         "tool_gap_sec": round(tool_gap, 1),
         "tool_interval_sec": _union_seconds(intervals),
@@ -982,6 +994,82 @@ def _apply_suite_host_isolation_resolution(target_run: Path, isolation: dict) ->
                 isolation["pending_host_check"] = []
                 isolation["pending_host_check_cleared"] = True
                 isolation["host_isolation_resolution"] = dict(res)
+
+
+def _collect_review_lifecycle(calls: list[dict], target_run: Path | None) -> dict:
+    """只读提取真实 CLI 收件（review --receive）、准入（--admit）与保全 state.json 事实，绝不拿文件数或完成态代签。"""
+    receive_calls = 0
+    admit_calls = 0
+    all_receives_bound = True
+    received_tasks: set[str] = set()
+    for call in calls:
+        if call.get("name") not in SHELL_TOOLS:
+            continue
+        req = _request_text(call["start"])
+        out = _result(call)
+        status = str((call.get("end") or {}).get("tool_status") or "")
+        ok = (out is not None) and (not _gate_failed(call, out)) and (status in SUCCESS_STATUSES)
+        if REVIEW_RECEIVE_RE.search(req) and ok:
+            receive_calls += 1
+            tflag = _flag(req, "task")
+            if tflag:
+                received_tasks.add(_writer_path(tflag))
+            else:
+                all_receives_bound = False
+        if REVIEW_ADMIT_RE.search(req) and ok:
+            admit_calls += 1
+
+    state_present = False
+    blueprint_admitted: bool | None = None
+    if target_run is not None:
+        art_features = target_run / "artifact" / "doc" / "features"
+        if art_features.is_dir():
+            for st_path in sorted(art_features.glob("*/AR/story-src/state.json")):
+                try:
+                    st = json.loads(st_path.read_text(encoding="utf-8").lstrip("\ufeff"))
+                except (OSError, UnicodeDecodeError, ValueError):
+                    continue
+                if not isinstance(st, dict):
+                    continue
+                state_present = True
+                bp = st.get("blueprint")
+                if isinstance(bp, dict) and isinstance(bp.get("admitted"), bool):
+                    blueprint_admitted = bp["admitted"]
+                for rev in st.get("reviews") or []:
+                    if isinstance(rev, dict) and rev.get("received") and rev.get("task"):
+                        received_tasks.add(_writer_path(rev["task"]))
+                q_obj = st.get("questioning")
+                if isinstance(q_obj, dict) and q_obj.get("received") and q_obj.get("task"):
+                    received_tasks.add(_writer_path(q_obj["task"]))
+    return {
+        "calls_known": True,
+        "receive_calls": receive_calls,
+        "admit_calls": admit_calls,
+        "all_receives_bound": all_receives_bound,
+        "received_tasks": received_tasks,
+        "state_present": state_present,
+        "blueprint_admitted": blueprint_admitted,
+    }
+
+
+def _closing_valid_receipt(prompt: str, reply: dict, settled: str, row: dict) -> Any:
+    if settled == "unknown":
+        return "unknown"
+    if not reply.get("reply_received"):
+        return False
+    text = str(reply.get("reply") or "")
+    if row.get("role") == "story_review":
+        actual = row.get("actual_report") or {}
+        if actual.get("verified") is True:
+            return True
+    json_match = re.search(r"\{[\s\S]*\"report_path\"\s*:\s*\"([^\"]+)\"[\s\S]*\"sha256\"\s*:\s*\"([0-9a-fA-F]{64})\"[\s\S]*\}", text)
+    if json_match:
+        return True
+    if row.get("role") == "questioning" and ("不返回回执" in text or "未写入" in text or "作废" in text):
+        return False
+    if row.get("role") == "story_review" and row.get("actual_report"):
+        return False
+    return "unknown"
 
 
 def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
@@ -1064,7 +1152,7 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
     first_model_ts = None
 
     for index, e in enumerate(events):
-        ts = _ts(e.get("timestamp"))
+        ts = _ts_utc(e.get("timestamp"))
         if ts:
             first_ts = first_ts or ts
             last_ts = ts
@@ -1141,7 +1229,8 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
 
     duration_min = None
     wall_sec = None
-    if first_ts and last_ts:
+    has_overall_start = bool(events) and _ts_utc(events[0].get("timestamp")) is not None
+    if has_overall_start and first_ts and last_ts:
         wall_sec = round((last_ts - first_ts).total_seconds(), 1)
         duration_min = round((last_ts - first_ts).total_seconds() / 60, 1)
 
@@ -1151,14 +1240,15 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
                      "tool_calls": len(calls)}
     child_reads = _child_sessions(sessions)
     child_counts = _child_totals(child_reads)
-    delegations = native_delegations(sessions, child_reads)
+    review_lifecycle = _collect_review_lifecycle(calls, target_run)
+    delegations = native_delegations(sessions, child_reads, review_lifecycle=review_lifecycle)
 
     # 耗时只报能核实的那几类；区间取并集，交叠部分不重复累加，也不重复扣除。
-    tool_intervals = [(_ts(call["start"].get("timestamp")), _ts((call["end"] or {}).get("timestamp")))
+    tool_intervals = [(_ts_utc(call["start"].get("timestamp")), _ts_utc((call["end"] or {}).get("timestamp")))
                       for call in calls if call["end"] is not None]
     wait_calls_list = [call for call in calls if call["name"] in WAIT_TOOLS and call["end"] is not None]
-    wait_intervals = [(_ts(call["start"].get("timestamp")), _ts(call["end"].get("timestamp"))) for call in wait_calls_list]
-    work_intervals = [(_ts(call["start"].get("timestamp")), _ts(call["end"].get("timestamp")))
+    wait_intervals = [(_ts_utc(call["start"].get("timestamp")), _ts_utc(call["end"].get("timestamp"))) for call in wait_calls_list]
+    work_intervals = [(_ts_utc(call["start"].get("timestamp")), _ts_utc(call["end"].get("timestamp")))
                       for call in calls if call["name"] not in WAIT_TOOLS and call["end"] is not None]
     delegation_intervals = []
     for start_ms, end_ms in (delegations.get("delegations") or {}).get("observed_intervals") or []:
@@ -1171,8 +1261,8 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
     parent_tool_work_sec = _union_seconds(work_intervals)
     wait_interval_sec = _union_seconds(wait_intervals)
     wait_sum_sec = round(sum(
-        max(0.0, (_ts(c["end"].get("timestamp")) - _ts(c["start"].get("timestamp"))).total_seconds())
-        for c in wait_calls_list if _ts(c["start"].get("timestamp")) and _ts(c["end"].get("timestamp"))
+        max(0.0, (_ts_utc(c["end"].get("timestamp")) - _ts_utc(c["start"].get("timestamp"))).total_seconds())
+        for c in wait_calls_list if _ts_utc(c["start"].get("timestamp")) and _ts_utc(c["end"].get("timestamp"))
     ), 1)
     delegation_interval_sec = _union_seconds(delegation_intervals)
     wait_delegation_union = _union_seconds([*wait_intervals, *delegation_intervals])
@@ -2707,7 +2797,8 @@ def _child_calls_role(child: dict | None) -> tuple[str | None, str | None]:
     return None, None
 
 
-def native_delegations(sessions: dict, children: dict[Path, dict] | None = None) -> dict:
+def native_delegations(sessions: dict, children: dict[Path, dict] | None = None, *,
+                       review_lifecycle: dict | None = None) -> dict:
     """原生会话里的委派与派审：仅真正发出任务才计派发（进度询问不建任务、不占用收尾）；
     区分预期报告路径与可绑定实际报告原件；收尾通知关联不唯一时留 unknown。没有保全原件或无可读取父会话时计未知、不伪造 0。"""
     children = children or {}
@@ -2726,11 +2817,14 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
             "questioning_dispatches": None,
             "questioning_settled": None,
             "questioning_unknown_settled": None,
+            "questioning_valid_receipts": None,
+            "questioning_product_received": None,
             "story_review_tasks": None,
             "story_review_dispatches": None,
             "story_review_settled": None,
             "story_review_unknown_settled": None,
             "story_review_replies": None,
+            "story_review_valid_receipts": None,
             "story_review_full_replies": None,
             "story_review_reports_unknown": None,
             "story_review_objects": None,
@@ -2744,6 +2838,9 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
             "stage_verifier_settled": None,
             "unresolved_dispatches": None,
             "unresolved_settled": None,
+            "product_receive_calls": review_lifecycle["receive_calls"] if review_lifecycle else None,
+            "admit_calls": review_lifecycle["admit_calls"] if review_lifecycle else None,
+            "admitted": "unknown",
             "non_dispatch_messages": [],
             "items": [],
             "problems": problems,
@@ -2937,6 +3034,37 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
                 actual = _actual_report_evidence(prompt, d["child"], row["report_completeness"], w_start, t_next, t_settled)
                 row["actual_report"] = actual
                 row["report_file"] = actual["report_file"] if actual["verified"] else None
+            row["dispatched"] = True
+            row["valid_receipt"] = _closing_valid_receipt(prompt, reply, row["settled"], row)
+            if review_lifecycle is None:
+                row["product_received"] = "unknown"
+                row["admitted"] = "unknown"
+            else:
+                rec_tasks = review_lifecycle.get("received_tasks") or set()
+                task_hits = [_writer_path(p) for p in QUESTIONING_PATH_RE.findall(prompt or "")]
+                if expected_report_file:
+                    task_hits.append(_writer_path(Path(expected_report_file).parent / "task.md"))
+                matched_receive = any(t in rec_tasks for t in task_hits if t)
+                if matched_receive:
+                    row["product_received"] = True
+                elif review_lifecycle.get("receive_calls", 0) == 0 and (
+                    review_lifecycle.get("calls_known") or review_lifecycle.get("state_present")
+                ):
+                    row["product_received"] = False
+                elif review_lifecycle.get("calls_known") and task_hits and review_lifecycle.get("all_receives_bound"):
+                    row["product_received"] = False
+                elif review_lifecycle.get("state_present"):
+                    row["product_received"] = False
+                else:
+                    row["product_received"] = "unknown"
+                if review_lifecycle.get("admit_calls", 0) > 0 or review_lifecycle.get("blueprint_admitted") is True:
+                    row["admitted"] = True
+                elif review_lifecycle.get("calls_known") and review_lifecycle.get("admit_calls", 0) == 0:
+                    row["admitted"] = False
+                elif review_lifecycle.get("blueprint_admitted") is False:
+                    row["admitted"] = False
+                else:
+                    row["admitted"] = "unknown"
             rows.append(row)
 
     conclusions = Counter(r["review_conclusion"]["value"] for r in rows if "review_conclusion" in r)
@@ -2971,6 +3099,15 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
             bucket["complete"] += 1
         bucket["conclusions"].append(r["review_conclusion"]["value"])
 
+    overall_admitted: Any = "unknown"
+    if review_lifecycle is not None:
+        if review_lifecycle.get("admit_calls", 0) > 0 or review_lifecycle.get("blueprint_admitted") is True:
+            overall_admitted = True
+        elif review_lifecycle.get("calls_known") and review_lifecycle.get("admit_calls", 0) == 0:
+            overall_admitted = False
+        elif review_lifecycle.get("blueprint_admitted") is False:
+            overall_admitted = False
+
     return {"delegations": {
         "delegation_counts_known": not problems,
         "observed_intervals": observed,
@@ -2978,11 +3115,18 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
         "questioning_dispatches": len(questionings),
         "questioning_settled": sum(1 for r in questionings if r["settled"] != "unknown"),
         "questioning_unknown_settled": sum(1 for r in questionings if r["settled"] == "unknown"),
+        "questioning_valid_receipts": sum(1 for r in questionings if r["valid_receipt"] is True),
+        "questioning_product_received": (
+            sum(1 for r in questionings if r["product_received"] is True)
+            if (review_lifecycle is not None and (review_lifecycle.get("calls_known") or review_lifecycle.get("state_present")))
+            else None
+        ),
         "story_review_tasks": len(reviews),
         "story_review_dispatches": len(reviews),
         "story_review_settled": sum(1 for r in reviews if r["settled"] != "unknown"),
         "story_review_unknown_settled": sum(1 for r in reviews if r["settled"] == "unknown"),
         "story_review_replies": sum(1 for r in reviews if r["reply_received"]),
+        "story_review_valid_receipts": sum(1 for r in reviews if r["valid_receipt"] is True),
         "story_review_full_replies": sum(1 for r in reviews if r["report_completeness"]["value"] == "complete"),
         "story_review_reports_unknown": sum(1 for r in reviews if r["report_completeness"]["value"] == "unknown"),
         "story_review_objects": len(review_objects),
@@ -2996,6 +3140,9 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None)
         "stage_verifier_settled": sum(1 for r in stage_verifiers if r["settled"] != "unknown"),
         "unresolved_dispatches": len(unresolved),
         "unresolved_settled": sum(1 for r in unresolved if r["settled"] != "unknown"),
+        "product_receive_calls": review_lifecycle["receive_calls"] if review_lifecycle else None,
+        "admit_calls": review_lifecycle["admit_calls"] if review_lifecycle else None,
+        "admitted": overall_admitted,
         "non_dispatch_messages": non_dispatch_messages,
         "items": rows, "problems": problems}}
 

@@ -4860,32 +4860,15 @@ def _installed_story_chapters_path(record: dict[str, Any]) -> Path | None:
     return None
 
 
-def _parse_csv_list(raw: list[str] | str | None) -> list[str] | None:
-    if raw is None:
-        return None
-    items = [raw] if isinstance(raw, str) else list(raw)
-    out: list[str] = []
-    for entry in items:
-        for part in str(entry).split(","):
-            val = part.strip()
-            if val and val not in out:
-                out.append(val)
-    return out
-
-
 def _validate_and_build_delivery_decision(
     record: dict[str, Any], *,
     delivery_status: str = "", delivery_option: str = "",
-    delivery_phases: list[str] | str | None = None,
-    delivery_results: list[str] | str | None = None,
     delivery_reason: str = "",
 ) -> tuple[dict[str, Any] | None, str | None]:
     status_val = str(delivery_status or "").strip()
     option_val = str(delivery_option or "").strip()
     reason_val = str(delivery_reason or "").strip()
-    phases_list = _parse_csv_list(delivery_phases)
-    results_list = _parse_csv_list(delivery_results)
-    if not status_val and not option_val and phases_list is None and results_list is None and not reason_val:
+    if not status_val and not option_val and not reason_val:
         return None, None
 
     if status_val not in ("", "determined", "undetermined"):
@@ -4894,8 +4877,8 @@ def _validate_and_build_delivery_decision(
     if status_val == "undetermined":
         if not reason_val:
             return None, "主持裁定为 undetermined 时必须提供非空 --delivery-reason"
-        if option_val or phases_list or results_list:
-            return None, "主持裁定为 undetermined 时不得同时指定 --delivery-option / --delivery-phases / --delivery-results"
+        if option_val:
+            return None, "主持裁定为 undetermined 时不得同时指定 --delivery-option"
         return {
             "status": "undetermined",
             "option_id": None,
@@ -4928,43 +4911,12 @@ def _validate_and_build_delivery_decision(
     if opt.get("remote_only") and feature and not end_target.system_requirement(feature):
         return None, f"交付选项「{option_val}」仅适用于系统需求（AR*），当前特性 {feature} 不可选"
 
-    opt_phases = [str(p) for p in (opt.get("phases") or [])]
-    opt_results = [str(r) for r in (opt.get("expected_results") or [])]
-    is_construction = bool(opt.get("construction"))
-
-    if phases_list is not None:
-        bad_phases = [p for p in phases_list if p not in PHASE_ORDER or p not in opt_phases]
-        if bad_phases:
-            return None, f"--delivery-phases 含非法或超出选项「{option_val}」允许范围的阶段：{bad_phases}（允许：{opt_phases}）"
-        if not is_construction and phases_list:
-            return None, f"非构建交付选项「{option_val}」不允许指定 --delivery-phases"
-        if is_construction and not phases_list:
-            return None, f"构建交付选项「{option_val}」至少需要指定一个阶段"
-        resolved_phases = phases_list
-    else:
-        resolved_phases = list(opt_phases)
-
-    doc_to_phase = end_target.RESULT_OWNER_PHASE
-    if results_list is not None:
-        if not is_construction and results_list:
-            return None, f"非构建交付选项「{option_val}」不允许指定 --delivery-results"
-        allowed_docs = (set(doc_to_phase) | set(opt_results)) if is_construction else set()
-        for res in results_list:
-            if res not in allowed_docs:
-                return None, f"--delivery-results「{res}」不在选项「{option_val}」允许产物中（允许：{sorted(allowed_docs)}）"
-            req_phase = doc_to_phase.get(res)
-            if req_phase and req_phase not in resolved_phases:
-                return None, f"--delivery-results「{res}」要求阶段 {req_phase} 在 --delivery-phases（{resolved_phases}）中"
-        resolved_results = results_list
-    else:
-        resolved_results = [r for r in opt_results if doc_to_phase.get(r) in resolved_phases]
-
     return {
         "status": "determined",
         "option_id": str(opt["id"]),
         "label": str(opt.get("label") or opt["id"]),
-        "phases": resolved_phases,
-        "expected_results": resolved_results,
+        "phases": [str(p) for p in (opt.get("phases") or [])],
+        "expected_results": [str(r) for r in (opt.get("expected_results") or [])],
         **({"reason": reason_val} if reason_val else {}),
         "source": "host_delivery_decision",
     }, None
@@ -4982,14 +4934,12 @@ def command_reply(suite_id: str, case_id: str, text: str,
                   step_ids: list[str] | None = None, reply_kind: str = "improvised",
                   run_id: str = "", turn: str = "", *,
                   delivery_status: str = "", delivery_option: str = "",
-                  delivery_phases: list[str] | str | None = None,
-                  delivery_results: list[str] | str | None = None,
                   delivery_reason: str = "") -> int:
     """把宿主这一句回给**宿主指明的那一问**（`--run-id`、`--turn`），不从发送时的最新问题猜。
 
     分支固定：先查这一问已有的成功回复——同内容重入返回原结果、不再发；内容、材料、覆盖条目或交付裁定不同则拒绝。
     没有成功记录时，目标必须正是当前在等的那一问。预检或发送失败不消费 step；结果不确定时报未知、不自动重发。
-    `--delivery-*` 契约：回答交付门选择或宿主显式裁定/改判/撤销交付范围时**必须**传入；普通业务问答**不得**传入（省略时保留同段既有的 `host_delivery_decision`）。
+    `--delivery-status` / `--delivery-option` / `--delivery-reason` 仅作宿主观察标注（阶段与产物完全取已安装交付选项合同，不支持主持改写阶段/文件）。
     """
     path, suite = load_suite(suite_id)
     if case_id not in suite["case_states"]:
@@ -5009,8 +4959,6 @@ def command_reply(suite_id: str, case_id: str, text: str,
         record,
         delivery_status=delivery_status,
         delivery_option=delivery_option,
-        delivery_phases=delivery_phases,
-        delivery_results=delivery_results,
         delivery_reason=delivery_reason,
     )
     if dec_err:
@@ -6512,15 +6460,11 @@ def main() -> int:
     parser.add_argument("--deliver", action="append", default=[],
                         help="reply：随这句话把该 Case supplements/ 下的材料放进收件箱，可多次")
     parser.add_argument("--delivery-status", default="", choices=("", "determined", "undetermined"),
-                        help="reply：交付门或宿主显式裁定/改判/撤销时必传（determined|undetermined）；普通业务问答请省略以保留既有裁定")
+                        help="reply：交付门或宿主观察标注（determined|undetermined）；普通业务问答请省略")
     parser.add_argument("--delivery-option", default="",
-                        help="reply：交付门或宿主显式裁定时的合同 option_id（须匹配已安装 contracts/story-chapters.json）；普通问答请省略")
-    parser.add_argument("--delivery-phases", action="append", default=None,
-                        help="reply：显式裁定允许的施工阶段（逗号分隔或重复传参）；普通问答请省略")
-    parser.add_argument("--delivery-results", action="append", default=None,
-                        help="reply：显式裁定要求的正文或机器产物（逗号分隔或重复传参，如 spec.md / contracts.yaml；空串表示 typed-only）；普通问答请省略")
+                        help="reply：对应已安装 contracts/story-chapters.json 的 option_id（仅作标注，阶段/产物严格取合同，普通问答请省略）")
     parser.add_argument("--delivery-reason", default="",
-                        help="reply：宿主显式裁定或撤销原因（undetermined 时必填）；普通问答请省略")
+                        help="reply：宿主标注或撤销原因（undetermined 时必填）；普通问答请省略")
     parser.add_argument("--wait-sec", type=int, default=15)
     parser.add_argument("--interval", type=int, default=60,
                         help="watch：两次零等待 poll 之间隔几秒")
@@ -6609,8 +6553,6 @@ def main() -> int:
                              args.step_ids, args.reply_kind, args.run_id, args.turn,
                              delivery_status=args.delivery_status,
                              delivery_option=args.delivery_option,
-                             delivery_phases=args.delivery_phases,
-                             delivery_results=args.delivery_results,
                              delivery_reason=args.delivery_reason)
     return command_stop(args.suite_id, args.force, case_id=args.reply_case,
                         run_id=args.run_id, early_end_ref=args.early_end_ref)

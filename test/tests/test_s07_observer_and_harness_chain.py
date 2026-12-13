@@ -605,6 +605,40 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
             self.assertEqual(("business_closed_reading_incomplete", "pending", False),
                              (result["pipeline"]["status"], result["closure"]["reading"]["state"], result["target_complete"]))
 
+    def test_detached_worker_survives_parent_process_exit(self) -> None:
+        """离线验证 run_case 所用脱离标志（CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW）：父进程退出后独立子进程仍可完成并落盘。"""
+        with tempfile.TemporaryDirectory(prefix="s07-detach-") as td:
+            root = Path(td)
+            marker = root / "child-done.json"
+            pid_file = root / "child.pid"
+            child_script = root / "detached_child.py"
+            parent_script = root / "parent_launcher.py"
+            child_script.write_text(
+                "import json, os, time\n"
+                "from pathlib import Path\n"
+                f"Path({json.dumps(str(pid_file))}).write_text(str(os.getpid()), encoding='utf-8')\n"
+                "time.sleep(0.5)\n"
+                f"Path({json.dumps(str(marker))}).write_text(json.dumps({{'ok': True, 'pid': os.getpid()}}), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            parent_script.write_text(
+                "import subprocess, sys\n"
+                "kwargs = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW}\n"
+                "          if sys.platform == 'win32' else {'start_new_session': True})\n"
+                f"p = subprocess.Popen([sys.executable, {json.dumps(str(child_script))}], stdin=subprocess.DEVNULL,\n"
+                "                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)\n"
+                "print(p.pid)\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run([sys.executable, str(parent_script)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            child_pid = int(proc.stdout.strip())
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not marker.is_file():
+                _REAL_SLEEP(0.1)
+            self.assertTrue(marker.is_file(), "父进程退出后独立启动的 worker 没能存活写完结果")
+            self.assertEqual(child_pid, json.loads(marker.read_text(encoding="utf-8"))["pid"])
+
 
 if __name__ == "__main__":
     unittest.main()

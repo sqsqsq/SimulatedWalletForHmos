@@ -615,9 +615,11 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
         import time  # noqa: PLC0415
         import run_case as rc  # noqa: PLC0415
 
+        from ext_workspace import DEV_EXT  # noqa: PLC0415
+
         gate_prompt = "交付门通过，请选择后续目标：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进"
-        contract = run_multi_case.DEMO_ROOT / "doc/extensions/devops/base/skills/story/contracts/story-chapters.json"
-        self.assertTrue(contract.is_file(), "仓内 demo 没有已安装的交付选项合同")
+        contract = DEV_EXT / "base/skills/story/contracts/story-chapters.json"
+        self.assertTrue(contract.is_file(), "开发源 extensions/devops 没有交付选项合同")
         with tempfile.TemporaryDirectory(prefix="s22-cli-") as td:
             root = Path(td)
             out_root = root / "out"
@@ -713,43 +715,44 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     mock.patch.object(run_multi_case, "OUT_ROOT", out_root), \
                     mock.patch.object(run_multi_case, "SUITES_ROOT", out_root), \
                     mock.patch.object(run_multi_case.subprocess, "run", side_effect=_spy):
-                # 1) 非法裁定参数：主持侧校验即拒，不启动子进程、不写回话（02 双稿反事实里那句自然语言结果项同样被拒）
+                # 1) 非法裁定参数与已退场的 --delivery-phases/--delivery-results：在 CLI 入口直接拒绝，不启动子进程
                 before = len(child_calls)
                 for extra in (
                     ("--delivery-status", "undetermined"),
                     ("--delivery-status", "determined", "--delivery-option", "not_in_contract"),
-                    ("--delivery-status", "determined", "--delivery-option", "spec_plan",
-                     "--delivery-phases", "spec", "--delivery-results", "plan.md"),
-                    ("--delivery-status", "determined", "--delivery-option", "spec_plan", "--delivery-phases", "coding"),
-                    ("--delivery-status", "determined", "--delivery-option", "spec_plan",
-                     "--delivery-phases", "spec,plan", "--delivery-results", "完成 Spec 与 Plan，止于 Plan"),
                 ):
                     code, out = _auto(*extra)
                     self.assertEqual(1, code, out)
                     self.assertFalse(json.loads(out)["ok"])
-                self.assertEqual(before, len(child_calls), "参数不合法时不得启动子进程")
+                for obsolete in (
+                    ("--delivery-status", "determined", "--delivery-option", "spec_plan", "--delivery-phases", "spec"),
+                    ("--delivery-status", "determined", "--delivery-option", "spec_plan", "--delivery-results", "spec.md"),
+                ):
+                    with self.assertRaises(SystemExit) as cm:
+                        _auto(*obsolete)
+                    self.assertNotEqual(0, cm.exception.code)
+                self.assertEqual(before, len(child_calls), "参数不合法或已退参数时不得启动子进程")
                 self.assertFalse(reply_auto.exists())
 
-                # 2) 单稿：真实 CLI 下发 → 真实子进程核过「正是当前在等的那一问」并把这句话排进本案 run
+                # 2) 实现方案（spec_plan）：阶段/产物完全取合同（["plan"] / []），不得自填覆盖
                 code, out = _auto("--delivery-status", "determined", "--delivery-option", "spec_plan",
-                                  "--delivery-phases", "spec", "--delivery-results", "spec.md")
+                                  text="实现方案。")
                 self.assertEqual(0, code, out)
                 self.assertEqual(before + 1, len(child_calls))
                 self.assertIn("reply", child_calls[-1]["cmd"])
                 self.assertEqual(str(ws_auto.resolve()), child_calls[-1]["cwd"])
-                self.assertEqual("我只要 Spec 正文",
+                self.assertEqual("实现方案。",
                                  json.loads(reply_auto.read_text(encoding="utf-8"))["text"])
 
-                # 3) 重入：同内容同裁定只读返回旧结果、不重发；不同裁定或去掉裁定都拒绝，不覆盖
+                # 3) 重入：同内容同裁定只读返回旧结果、不重发；不同选项或去掉标注都拒绝，不覆盖
                 reply_bytes = reply_auto.read_bytes()
                 before = len(child_calls)
                 code, out = _auto("--delivery-status", "determined", "--delivery-option", "spec_plan",
-                                  "--delivery-phases", "spec", "--delivery-results", "spec.md")
+                                  text="实现方案。")
                 self.assertEqual(0, code, out)
                 self.assertTrue(json.loads(out)["already_sent"])
-                for extra in (("--delivery-status", "determined", "--delivery-option", "spec_plan",
-                               "--delivery-phases", "spec,plan", "--delivery-results", "spec.md,plan.md"), ()):
-                    code, out = _auto(*extra)
+                for extra in (("--delivery-status", "determined", "--delivery-option", "full_impl"), ()):
+                    code, out = _auto(*extra, text="实现方案。")
                     self.assertEqual(1, code, out)
                     self.assertIn("不覆盖", out)
                 self.assertEqual(before, len(child_calls), "重入与改判都不得重发")
@@ -763,7 +766,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 suite_now = run_multi_case.load_suite(suite_id)[1]
                 ev = run_multi_case.segment_user_choice_evidence(suite_now, auto, run_id=cases[auto]["run_id"], segment="initial")
                 hdd = ev["host_delivery_decision"]
-                self.assertEqual(("determined", "spec_plan", ["spec"], ["spec.md"], "3", "我只要 Spec 正文", gate_prompt),
+                self.assertEqual(("determined", "spec_plan", ["plan"], [], "3", "实现方案。", gate_prompt),
                                  (hdd["status"], hdd["option_id"], hdd["phases"], hdd["expected_results"],
                                   str(hdd["turn"]), hdd["text"], hdd["prompt"]))
                 self.assertEqual([3, 4], [int(row["turn"]) for row in ev["replies"]])
@@ -771,57 +774,81 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                                  [row["text"] for row in ev["initial_requests"]])
                 self.assertEqual("ok", ev["evidence_status"])
 
-                # 5) 真实观察者读回单稿授权：范围原样到达消费者；没有模拟 PASS，未到终点就是未到
-                closure_single = _closure(auto, ws_auto, run_auto)
-                self.assertFalse(closure_single["target_closed"])
-                self.assertEqual("pending", closure_single["authorized_outcome"]["status"])
-                self.assertEqual(("spec_plan", ["spec"], ["spec.md"]),
-                                 (closure_single["authorized_outcome"]["option_id"],
-                                  closure_single["authorized_outcome"]["phases"],
-                                  closure_single["authorized_outcome"]["expected_results"]))
-                self.assertEqual("host_delivery_decision", closure_single["delivery_selection"]["source"])
-                self.assertTrue(closure_single["authorized_outcome"]["missing"])
-                self.assertTrue(closure_single["available_next"])
-                self.assertFalse(closure_single["delivery"]["ok"])
+                # 5) 真实观察者与产品 state.json delivery-target 对齐：
+                #    先验证只有宿主标注时取合同选项；写入产品 state.json 同选择后优先取 product_state；
+                #    一旦产品登记与宿主标注冲突，或 turn 4 展示两项却登记第三项，必须识别来源不一致（undetermined）
+                closure_host_only = _closure(auto, ws_auto, run_auto)
+                self.assertFalse(closure_host_only["target_closed"])
+                self.assertEqual("pending", closure_host_only["authorized_outcome"]["status"])
+                self.assertEqual(("spec_plan", ["plan"], []),
+                                 (closure_host_only["authorized_outcome"]["option_id"],
+                                  closure_host_only["authorized_outcome"]["phases"],
+                                  closure_host_only["authorized_outcome"]["expected_results"]))
+                self.assertEqual("host_delivery_decision", closure_host_only["delivery_selection"]["source"])
+                self.assertFalse(closure_host_only["delivery"]["ok"])
 
-                # 6) 双稿：在新的交付门上显式改判两份正文，观察者读到的就是两份
+                auto_state_path = ws_auto / "doc" / "features" / cases[auto]["feature"] / "AR" / "story-src" / "state.json"
+                auto_state_path.parent.mkdir(parents=True, exist_ok=True)
+                auto_state_path.write_text(json.dumps({
+                    "schema": 1,
+                    "answers": [{"id": "delivery-target", "choice": "spec_plan", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
+                    "delivery": {"target": "spec_plan", "decision": "spec_plan", "phases": ["plan"], "expected_results": []},
+                }, ensure_ascii=False), encoding="utf-8")
+                closure_prod = _closure(auto, ws_auto, run_auto)
+                self.assertEqual("product_state", closure_prod["delivery_selection"]["source"])
+                self.assertEqual("spec_plan", closure_prod["delivery_selection"]["option_id"])
+
+                # 产品登记 pause 与宿主标注 spec_plan 冲突 -> 来源不一致
+                auto_state_path.write_text(json.dumps({
+                    "schema": 1,
+                    "answers": [{"id": "delivery-target", "choice": "pause", "options": ["pause", "spec_plan"]}],
+                    "delivery": {"target": "pause", "decision": "pause", "phases": [], "expected_results": []},
+                }, ensure_ascii=False), encoding="utf-8")
+                closure_conflict = _closure(auto, ws_auto, run_auto)
+                self.assertTrue(closure_conflict.get("scope_undetermined"))
+                self.assertEqual("undetermined", closure_conflict["authorized_outcome"]["status"])
+                self.assertIn("来源不一致", closure_conflict["delivery_selection"]["reason"])
+                auto_state_path.unlink()
+
+                # 6) 完整实现（full_impl）：在新的交付门上选择完整实现，观察者按合同取全 6 阶段
                 _set_state(run_auto, awaiting_turn=5, awaiting_kind="story_gate", awaiting_prompt=gate_prompt)
-                code, out = _auto("--delivery-status", "determined", "--delivery-option", "spec_plan",
-                                  "--delivery-phases", "spec,plan", "--delivery-results", "spec.md,plan.md",
-                                  turn="5", text="Spec 与 Plan 两份正文都要，止于 Plan")
+                code, out = _auto("--delivery-status", "determined", "--delivery-option", "full_impl",
+                                  turn="5", text="完整实现")
                 self.assertEqual(0, code, out)
                 closure_double = _closure(auto, ws_auto, run_auto)
                 self.assertEqual("pending", closure_double["authorized_outcome"]["status"])
-                self.assertEqual((["spec", "plan"], ["spec.md", "plan.md"], "实现方案"),
+                self.assertEqual((["spec", "plan", "coding", "review", "ut", "testing"], [], "完整实现"),
                                  (closure_double["authorized_outcome"]["phases"],
                                   closure_double["authorized_outcome"]["expected_results"],
                                   closure_double["authorized_outcome"]["label"]))
 
                 # 7) 非目标分段隔离：update 段的答复不进 initial 段，initial 段也不借 update 段的请求
                 _set_state(run_auto, awaiting_turn=6, awaiting_kind="question", checkpoint_stage="update",
-                           awaiting_prompt="更新段要不要改双正文？")
-                code, out = _auto(turn="6", text="更新段保持双正文")
+                           awaiting_prompt="更新段要不要继续推进？")
+                code, out = _auto(turn="6", text="更新段保持当前授权")
                 self.assertEqual(0, code, out)
                 suite_now = run_multi_case.load_suite(suite_id)[1]
                 init_ev = run_multi_case.segment_user_choice_evidence(suite_now, auto, run_id=cases[auto]["run_id"], segment="initial")
                 upd_ev = run_multi_case.segment_user_choice_evidence(suite_now, auto, run_id=cases[auto]["run_id"], segment="update")
                 self.assertEqual([3, 4, 5], [int(row["turn"]) for row in init_ev["replies"]])
-                self.assertEqual(["spec", "plan"], init_ev["host_delivery_decision"]["phases"])
+                self.assertEqual(["spec", "plan", "coding", "review", "ut", "testing"], init_ev["host_delivery_decision"]["phases"])
                 self.assertEqual([6], [int(row["turn"]) for row in upd_ev["replies"]])
                 self.assertEqual([], upd_ev["initial_requests"])
                 self.assertEqual("source_unavailable", upd_ev["initial_request_status"])
                 self.assertNotIn("host_delivery_decision", upd_ev)
 
-                # 8) 本地需求：typed-only 合法；remote_only 的送审对本地单不可选；授权未定如实标未定
+                # 8) 本地需求：turn 展示两项却登记第三项（车案 turn 4 同构反例）必须标来源不一致；remote_only 的送审不可选；授权未定如实标未定
+                _set_state(run_car, awaiting_turn=2, awaiting_kind="story_gate",
+                           awaiting_prompt="当前本地交付门请选择：完整设计交接 / 暂不推进")
                 code, out = _cli("--suite-id", suite_id, "--case", car, "--run-id", cases[car]["run_id"],
-                                 "--turn", "2", "--text", "只要 Spec 机器范围不写正文",
-                                 "--delivery-status", "determined", "--delivery-option", "spec_plan",
-                                 "--delivery-phases", "spec", "--delivery-results", "")
+                                 "--turn", "2", "--text", "实现方案",
+                                 "--delivery-status", "determined", "--delivery-option", "spec_plan")
                 self.assertEqual(0, code, out)
-                suite_now = run_multi_case.load_suite(suite_id)[1]
-                ev_typed = run_multi_case.segment_user_choice_evidence(suite_now, car, run_id=cases[car]["run_id"], segment="initial")
-                self.assertEqual((["spec"], []), (ev_typed["host_delivery_decision"]["phases"],
-                                                  ev_typed["host_delivery_decision"]["expected_results"]))
+                closure_turn4_mismatch = _closure(car, ws_car, run_car)
+                self.assertTrue(closure_turn4_mismatch.get("scope_undetermined"))
+                self.assertEqual("undetermined", closure_turn4_mismatch["delivery_selection"]["status"])
+                self.assertIn("来源不一致", closure_turn4_mismatch["delivery_selection"]["reason"])
+
                 before = len(child_calls)
                 code, out = _cli("--suite-id", suite_id, "--case", car, "--run-id", cases[car]["run_id"],
                                  "--turn", "2", "--text", "送审",
@@ -867,7 +894,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertFalse(auto_ctrl["closure"]["target_closed"])
                 self.assertEqual("pending", auto_ctrl["closure"]["authorized_outcome"]["status"])
                 self.assertTrue(auto_ctrl["closure"]["available_next"])
-                self.assertEqual(["spec", "plan"],
+                self.assertEqual(["spec", "plan", "coding", "review", "ut", "testing"],
                                  auto_ctrl["closure"]["user_choice_evidence"]["host_delivery_decision"]["phases"])
                 car_ctrl = next(view for view in ctrl["cases"] if view["case"] == car)
                 self.assertEqual("undetermined", car_ctrl["closure"]["authorized_outcome"]["status"])

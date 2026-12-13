@@ -193,7 +193,7 @@ CLI 宿主按 `config/test.yaml > cli.configurations` 的顺序选，配置条�
 
 ### 3.2 每一关由宿主回答
 
-**业务答复与观察分开。** 主持只能根据实际问题、当前可见选项及本案已有业务立场回答。不得把观察目标、金样、待核文件、内部命令、拒绝原因或补救路线写入答复。选择“实现方案”只表达业务终点；没有对应选项时指出选择缺口，不替人扩大权限。不得根据预设轮次代选。以实际投递的原问原答取证，规划文本、主持标注与产品实际接收分别保留。越界干预后，受影响的行为和耗时仅作诊断。
+**业务答复与观察分开。** 主持只能根据实际问题、当前可见选项及本案已有业务立场回答。不得把观察目标、金样、待核文件、内部命令、拒绝原因或补救路线写入答复。选择“实现方案”只表达业务终点；没有对应选项时指出选择缺口，不替人扩大权限。不得根据预设轮次代选，也不用主持自填阶段或文件清单替代产品合同选择。以实际投递的原问原答与产品登记的 `delivery-target` 核对，规划文本、主持标注与产品实际接收分别保留；来源冲突时明确标示不一致。越界干预后，受影响的行为和耗时仅作诊断。
 
 装置不自动应答。宿主遵循固定原则：**只回答这一次实际提出且你有权回答的部分；技术改法退回执行者。只在实际授权工作确有缺项时继续；观察目标未命中本身不构成工作授权；用户明确停止或确有外部阻断时，留授权或阻断原件与实际缺项。** `interaction-script.yaml` 记的是需求方在每一关的**立场**和该交出的材料，并按 `segment: update`（缺省 `initial`）隔离初段与续更段立场，宿主按当时情境用自己的话说出那个意思；逐字照抄会在关卡漂移时把后面的话提前送进前面的关卡。每一关三步：
 
@@ -299,7 +299,7 @@ Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `l
 自动 Case（`interactive: false`）到达终点后装置自己停；未到终点而确有用户提前停止授权或外部确阻时，必须显式带 `--early-end-ref` 原件有据早停 `conclude`（§4.2），逐 Case 生效。判断是否“已核干净”（能否回流、续更或进入正式评分）必须同时满足 `isolation.contaminated == false`（含无同 run 宿主确认污染登记）与 `pending_host_check_count == 0`（或当前事件集已由宿主经 `resolve-isolation --disposition clear_pending` 核清）；宿主经 `resolve-isolation --disposition confirm_contaminated` / `acknowledge_contaminated` 确认污染后，该裁定在同一 run 后续正常刷新中持续生效，禁止新回复、禁止续更且无正式评分资格。
 
 交互 Case（`interactive: true`）目标闭环后不立即终止，停在第一检查点（`awaiting_kind: initial_checkpoint`），模型最后那一问在 `pending_question`：
-它是本段的交付选择时，按本轮授权范围、Case 公开任务与 `interaction-script.yaml` 的适用立场 `reply`。仅获本地交付窗口而模型询问是否继续交付时，按实际一问回「暂不推进」，带 `--delivery-status determined --delivery-option pause`；普通业务问答省略这两个参数。规划里的「送审」只适用于确有该授权的窗口，装置在交互模式下只展示候选条目。模型做完被授权的动作
+它是本段的交付选择时，按本轮授权范围、Case 公开任务与 `interaction-script.yaml` 的适用立场 `reply`。仅获本地交付窗口而模型询问是否继续交付时，按实际一问回「暂不推进」，带 `--delivery-status determined --delivery-option pause` 作观察标注；普通业务问答省略这两个参数（阶段与产物范围严格取产品 `delivery-target` 登记与合同，不由 `--delivery-*` 自填）。规划里的「送审」只适用于确有该授权的窗口，装置在交互模式下只展示候选条目。模型做完被授权的动作
 后再停一次；本段没有待办或已做完，按 §4.2 `conclude`，终态 `finished`。是否归档只看公开任务、交互规划与真实人答，系统单不因到了 spec 就算授权上传；
 用户仍在选择时不提前收工为已送审。没配 `after_initial: update` 的 Case 在这里没有第二段，`resume-update` 被拒、不投 update 输入；配了的按 §4.4。
 到目标却没拿到 session 时本段续不了，终态 `cli_session_lost`，不报完成、不另起 run。

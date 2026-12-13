@@ -22,15 +22,21 @@ import * as path from 'node:path';
 const rawArgs = process.argv.slice(2);
 const [root, blueprintId, phaseList = ''] = rawArgs;
 let settle = false;
-let storyPlan = false;
 let storyInitiated = false;
-let evidenceFile = null;
 let targetFeature = '';
+const explicitExpectedResults = [];
 for (let i = 3; i < rawArgs.length; i += 1) {
   if (rawArgs[i] === '--settle') settle = true;
-  else if (rawArgs[i] === '--story-plan') storyPlan = true;
+  else if (rawArgs[i] === '--story-plan') { /* retired shortcut: kept as no-op CLI compatibility */ }
   else if (rawArgs[i] === '--story-initiated') storyInitiated = true;
-  else if (rawArgs[i] === '--user-choice-evidence') { evidenceFile = rawArgs[i + 1] ?? null; i += 1; }
+  else if (rawArgs[i] === '--user-choice-evidence') { i += 1; }
+  else if (rawArgs[i] === '--expected-results') {
+    for (const part of String(rawArgs[i + 1] ?? '').split(',')) {
+      const clean = part.trim();
+      if (clean) explicitExpectedResults.push(clean);
+    }
+    i += 1;
+  }
   else if (rawArgs[i] === '--feature') { targetFeature = rawArgs[i + 1] ?? ''; i += 1; }
 }
 const phases = phaseList.split(',').map(s => s.trim()).filter(Boolean);
@@ -43,100 +49,6 @@ const access = await import(pathToFileURL(accessPath).href);
 
 const issueText = (issues) => (issues ?? []).map(i => `${i.code ?? i.id ?? '问题'}：${i.message ?? ''}`);
 const out = { blueprint_id: blueprintId, blueprint: null, units: [], problems: [] };
-
-function resolveDeliverySelection(evidence, options, { remote = false } = {}) {
-  if (evidence == null) return null;
-  const fail = (source, reason, extra = {}) => ({
-    status: 'undetermined', option_id: null, label: null,
-    phases: [], expected_results: [], source, reason, ...extra,
-  });
-  if (evidence.replies_status === 'unknown') return fail('none', '同段答复存在归属未知项，范围未定');
-  const active = options.filter(o => remote || !o.remote_only);
-  const replies = Array.isArray(evidence.replies) ? evidence.replies : [];
-
-  if (evidence.host_delivery_decision && typeof evidence.host_delivery_decision === 'object') {
-    const dec = evidence.host_delivery_decision;
-    const verbatim = {
-      ...(dec.prompt != null ? { prompt: dec.prompt } : {}),
-      ...(dec.text != null ? { text: String(dec.text) } : {}),
-    };
-    if (dec.status === 'undetermined') {
-      return fail(dec.source || 'host_delivery_decision', dec.reason || '主持核定交付范围未定', verbatim);
-    }
-    const opt = active.find(o => o.id === dec.option_id);
-    if (!opt) {
-      return fail('host_delivery_decision', `主持交付裁定 option_id「${dec.option_id ?? ''}」不在当前可用合同选项中`, verbatim);
-    }
-    return {
-      status: 'determined',
-      option_id: opt.id,
-      label: typeof dec.label === 'string' && dec.label.trim() ? dec.label.trim() : opt.label,
-      phases: Array.isArray(dec.phases) ? [...dec.phases] : [...(opt.phases ?? [])],
-      expected_results: Array.isArray(dec.expected_results) ? [...dec.expected_results] : [...(opt.expected_results ?? [])],
-      source: dec.source || 'host_delivery_decision',
-    };
-  }
-
-  const exactMatch = (raw) => {
-    if (raw === null || raw === undefined) return [];
-    const normalized = String(raw).trim().replace(/[。．.!！\s]+$/, '');
-    if (!normalized) return [];
-    return active.filter(o => normalized === o.label || normalized === o.id);
-  };
-
-  const singleInit = evidence.initial_request_status === 'ok'
-    && Array.isArray(evidence.initial_requests) && evidence.initial_requests.length === 1
-    ? evidence.initial_requests[0] : null;
-  if (singleInit) {
-    const initMatched = exactMatch(singleInit.text);
-    if (initMatched.length === 1) {
-      const hit = initMatched[0];
-      return {
-        status: 'determined',
-        option_id: hit.id,
-        label: hit.label,
-        phases: [...(hit.phases ?? [])],
-        expected_results: [...(hit.expected_results ?? [])],
-        source: 'initial_request',
-      };
-    }
-  }
-
-  const lastReply = replies.length ? replies[replies.length - 1] : null;
-  const [src, rawPrompt, rawText, why] = lastReply
-    ? ['reply', lastReply.prompt ?? null, lastReply.text ?? null, '缺少主持交付裁定或明确的初始交付选择']
-    : singleInit
-      ? ['initial_request', null, singleInit.text ?? null, '初始请求未精确对应合同交付选项']
-      : ['none', null, null, '缺少可核实的交付选择或初始请求证据'];
-  if (rawText === null || rawText === undefined) {
-    return fail(src, why, { ...(rawPrompt != null ? { prompt: rawPrompt } : {}) });
-  }
-  return fail(src, why, {
-    ...(rawPrompt != null ? { prompt: rawPrompt } : {}),
-    text: String(rawText),
-  });
-}
-
-if (evidenceFile) {
-  const contractPath = [
-    path.join(root, 'doc', 'extensions', 'devops', 'base', 'skills', 'story', 'contracts', 'story-chapters.json'),
-    path.join(root, 'doc', 'extensions', 'base', 'skills', 'story', 'contracts', 'story-chapters.json'),
-  ].find(p => fs.existsSync(p));
-  try {
-    const evidence = JSON.parse(fs.readFileSync(evidenceFile, 'utf-8'));
-    const options = contractPath ? JSON.parse(fs.readFileSync(contractPath, 'utf-8')).delivery_options : null;
-    if (!Array.isArray(options) || !options.length) {
-      out.problems.push('未找到已安装的 story-chapters.json(delivery_options)，无法消费 user_choice_evidence');
-      out.delivery_selection = { status: 'undetermined', option_id: null, label: null, phases: [], expected_results: [], source: 'none', reason: '未找到已安装的交付选项合同' };
-    } else {
-      const remote = String(targetFeature || evidence?.feature || blueprintId).startsWith('AR');
-      out.delivery_selection = resolveDeliverySelection(evidence, options, { remote });
-    }
-  } catch (e) {
-    out.problems.push(`读取或解析交付选择证据失败：${String(e?.message ?? e)}`);
-    out.delivery_selection = { status: 'undetermined', option_id: null, label: null, phases: [], expected_results: [], source: 'none', reason: String(e?.message ?? e) };
-  }
-}
 
 const read = access.readBlueprint(root, blueprintId, 'draft');
 out.blueprint = { status: read.status, admitted: Boolean(read.admitted), projection: read.projection?.status ?? null,
@@ -296,9 +208,7 @@ function resolveUnitRunId(native, featureId, record, envRunId) {
 
 /** 一个施工单位一个阶段的原生事实。 */
 function phaseFacts(native, featureId, _featurePath, scope, phase, runId, events, frozenAt) {
-  const expectedOutputs = out.delivery_selection
-    ? (out.delivery_selection.status === 'determined' ? out.delivery_selection.expected_results : [])
-    : [...(scope.requested_results ?? []), ...(storyPlan && phase === 'plan' ? ['plan.md'] : [])];
+  const expectedOutputs = [...new Set([...(scope.requested_results ?? []), ...explicitExpectedResults])];
   const verdict = events.filter(e => e.type === 'phase_verdict' && e.phase === phase).at(-1);
   const ev = completionEvidence(featureId, phase, runId);
   const { names: owned } = phaseOwnedArtifacts(native, phase);
@@ -324,7 +234,7 @@ function phaseFacts(native, featureId, _featurePath, scope, phase, runId, events
       entry.artifact = expectedMap[PHASE_DOC[phase]]
         ?? singleArtifactEvidence(native.root, featureId, PHASE_DOC[phase], false, native.frameworkRoot, native);
       const expectedList = Object.values(expectedMap);
-      if (storyPlan || evidenceFile || expectedList.length) {
+      if (expectedList.length) {
         entry.verifier = signedVerifierEvidence(native, featureId, phase, ev, expectedList);
       }
     }
