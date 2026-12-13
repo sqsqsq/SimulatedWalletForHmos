@@ -584,6 +584,138 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertIn("禁止用第 5–10 章或附录替第 2–4 章补答", rules_txt)
         self.assertNotIn("corrections.json", rules_txt)
 
+    def test_blueprint_pure_engineering_binding_reuse_and_200b_receipt_removal(self) -> None:
+        """S03/B8：去掉 200B 回执拒收；仅改纯工程绑定/revision/derived_results.superseded_by_revision 时全链复用业务审查与登记，改 provenance/use_cases/scope 或篡改基准均退出复用。"""
+        fid = "LOCAL-BP-REUSE"
+        feat = self._prepare_authored_story(fid, system=False, with_figure_diagram=True)
+
+        # 1) Story review with >200B receipt passes receiveStoryReview cleanly
+        c_sp, sp, raw_sp = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual(0, c_sp, raw_sp)
+        rep = self.root / sp["report"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(
+            f"content_key: {sp['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n\n首章说明单日限额拦截与查询恢复。\n\n## 审查发现\n\n- 通过。\n",
+            encoding="utf-8",
+        )
+        large_receipt = json.dumps({
+            "status": "ok", "report_path": Path(sp["report"]).name,
+            "sha256": _sha256_bytes(rep.read_bytes()), "blocker_count": 0,
+            "notes": "padded-" + ("x" * 240),
+        })
+        self.assertGreater(len(large_receipt.encode("utf-8")), 200)
+        c_sr, _, raw_sr = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", sp["task"],
+            "--completion", json.dumps({"invocation": "inv-large-receipt", "state": "completed"}),
+            "--receipt", large_receipt, "--executor", "offline-s04-story-reader", env=self.env,
+        )
+        self.assertEqual(0, c_sr, raw_sr)
+        c_reg, reg, raw_reg = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_reg, reg.get("ok")), raw_reg)
+        baselines_dir = feat / "AR" / "story-src" / "baselines"
+        baseline_dirs = sorted(p.name for p in baselines_dir.iterdir() if p.is_dir())
+        self.assertEqual(1, len(baseline_dirs), baseline_dirs)
+        reg_bp_file = baselines_dir / baseline_dirs[0] / "blueprint.yaml"
+        reg_bp_orig = reg_bp_file.read_bytes()
+
+        bp_file = feat / "blueprint" / "component-blueprint.yaml"
+        base_bp = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
+
+        def admit_variant(name: str, mutate_fn) -> None:
+            bp_mod = copy.deepcopy(base_bp)
+            mutate_fn(bp_mod)
+            cand = feat / "blueprint" / f"cand-{name}.yaml"
+            cand.write_text(yaml.safe_dump(bp_mod, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            c_p, prep, raw_p = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--force-full", "--candidate", str(cand), "--provider", f"prov-{name}", env=self.env)
+            self.assertEqual(0, c_p, raw_p)
+            r_file = self.root / prep["reply"]
+            r_file.parent.mkdir(parents=True, exist_ok=True)
+            r_file.write_text(json.dumps({"items": [{**it, "disposition": "answered_with_evidence"} for it in bp_mod["review_summary"]["questioning"]["items"]]}, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+            c_r, _, raw_r = _run_cli(
+                self.root, "review", "--feature", fid, "--receive", "--task", prep["task"],
+                "--completion", json.dumps({"invocation": f"inv-{name}", "state": "completed"}),
+                "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha256_bytes(r_file.read_bytes()), "blocker_count": 0}),
+                "--provider", f"prov-{name}", env=self.env,
+            )
+            self.assertEqual(0, c_r, raw_r)
+            c_a, _, raw_a = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", prep["candidate"], env=self.env)
+            self.assertEqual(0, c_a, raw_a)
+
+        # 2) Pure engineering binding + revision/derived_results supersession (r7 style via Framework reconciliation) -> full reuse across all 5 entrypoints
+        def apply_r7_reconciliation() -> None:
+            js = (
+                "import fs from 'node:fs';"
+                "import path from 'node:path';"
+                "import { createRequire } from 'node:module';"
+                "const root = process.argv[1], bpPath = process.argv[2], fid = process.argv[3], accessUri = process.argv[4];"
+                "const req = createRequire(path.join(root, 'framework', 'harness', 'package.json'));"
+                "const YAML = req('yaml');"
+                "const b = YAML.parse(fs.readFileSync(bpPath, 'utf8'));"
+                "b.revision = Number(b.revision || 1) + 1;"
+                "if (Array.isArray(b.derived_results) && b.derived_results.length) {"
+                "  b.derived_results[0].status = 'stale';"
+                "  b.derived_results[0].superseded_by_revision = b.revision;"
+                "}"
+                "b.execution_bindings = [{ change_unit_id: 'cu-demo', canonical_path: 'framework.config.json', updated_at: '2026-12-12T00:00:00Z' }];"
+                "fs.writeFileSync(bpPath, YAML.stringify(b), 'utf8');"
+                "const { loadNative } = await import(accessUri);"
+                "const res = loadNative(root).module('scripts/utils/blueprint-review-materialization.ts').materializeBlueprintReview(root, fid);"
+                "if (res?.status && !['written', 'refreshed', 'current'].includes(res.status)) throw new Error(JSON.stringify(res));"
+            )
+            p_r7 = subprocess.run(
+                ["node", "--input-type=module", "-e", js, str(self.root), str(bp_file), fid, ACCESS.resolve().as_uri()],
+                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            self.assertEqual(0, p_r7.returncode, p_r7.stdout + p_r7.stderr)
+
+        apply_r7_reconciliation()
+        self.assertEqual("S5", _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("stage"))
+        c_n7, n7, raw_n7 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S5"), (c_n7, n7.get("stage")), raw_n7)
+        c_rc7, rc7, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
+        self.assertEqual((0, True, True), (c_rc7, rc7.get("deliverable"), rc7.get("blueprint_reused")), rc7)
+        c_pr7, pr7, raw_pr7 = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
+        self.assertEqual((0, True, True), (c_pr7, pr7.get("ok"), pr7.get("idempotent")), raw_pr7)
+        self.assertEqual(baseline_dirs, sorted(p.name for p in baselines_dir.iterdir() if p.is_dir()))
+        c_cd7, cd7, _ = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
+        self.assertEqual((0, True, True), (c_cd7, cd7.get("deliverable"), cd7.get("registration_current")), cd7)
+
+        # 3) Tampered baseline under r7 MUST exit reuse & block across all entries
+        reg_bp_file.write_text(reg_bp_orig.decode("utf-8") + "\n# tampered\n", encoding="utf-8")
+        self.assertNotEqual("S5", _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("stage"))
+        c_tamper_rc, rc_tamper, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
+        self.assertTrue(c_tamper_rc != 0 or rc_tamper.get("deliverable") is False, (c_tamper_rc, rc_tamper))
+        c_tamper_cd, cd_tamper, _ = _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)
+        self.assertTrue(c_tamper_cd != 0 or cd_tamper.get("deliverable") is False, (c_tamper_cd, cd_tamper))
+        self.assertEqual(1, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
+        reg_bp_file.write_bytes(reg_bp_orig)
+
+        # 4) Business / semantic changes (r5 provenance, r6 design_views node target_state, r7+scope mixed) MUST require re-review
+        def _r5_prov(b: dict) -> None:
+            b["revision"] = int(base_bp.get("revision", 1)) + 2
+            b["provenance"]["source_revision"] = "rev-r5-updated"
+
+        def _r6_view(b: dict) -> None:
+            b["revision"] = int(base_bp.get("revision", 1)) + 3
+            b["design_views"][0]["nodes"][0]["target_state"] = "changed target promise requiring story re-review"
+
+        def _r7_mixed(b: dict) -> None:
+            b["revision"] = int(base_bp.get("revision", 1)) + 4
+            if b.get("derived_results"):
+                b["derived_results"][0]["status"] = "stale"
+                b["derived_results"][0]["superseded_by_revision"] = b["revision"]
+            b["execution_bindings"] = [{"change_unit_id": "cu-demo", "canonical_path": "framework.config.json", "updated_at": "2026-12-12T00:00:00Z"}]
+            b["discovery"]["inputs"]["current_scope_items"][0]["source_revision"] = "ac-v2"
+            b["discovery"]["inputs"]["current_scope_items"][0]["provenance"]["source_revision"] = "ac-v2"
+
+        for label, mut in (("r5-prov", _r5_prov), ("r6-view", _r6_view), ("r7-mixed", _r7_mixed)):
+            admit_variant(label, mut)
+            self.assertEqual("S4", _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("stage"), label)
+            chk_out = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)[1]
+            self.assertFalse(chk_out.get("deliverable"), (label, chk_out))
+            self.assertFalse(chk_out.get("blueprint_reused"), (label, chk_out))
+            self.assertFalse(_run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("deliverable"), label)
+
 
 if __name__ == "__main__":
     unittest.main()

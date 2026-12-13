@@ -67,7 +67,7 @@ export function storyReviewTaskV1({
     `- \`report_path\`: \`${reportRel}\`${previousReportRel ? ` | \`previous_report\`: \`${previousReportRel}\`` : ''}`,
     '',
     '## 首读与核查顺序（导航，不搬全文；下方仅作判据索引，完整判据须先打开规则与合同原件）',
-    `1. 先限读 \`${featRel}/AR/story.md\` 第 1 章（L${(ch1?.at ?? 0) + 1}–L${ch1End}），写出 \`## 第一章首答\`；再依次限读第 2、3、4 章，读完当章即区分「当章明文 / 合理推断 / 后续章节才澄清」（**禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”**）；最后通读第 5–10 章与附录投影区。`,
+    `1. 先限读 \`${featRel}/AR/story.md\` 第 1 章（L${(ch1?.at ?? 0) + 1}–L${ch1End}），写出 \`## 第一章首答\`（痛点与动机、新增/改变的能力与改动步、旧新对照、最早可见反馈与最终价值区分、成功标志）；再依次限读第 2、3、4 章，读完当章即区分「当章明文 / 合理推断 / 后续章节才澄清」（**禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”**）；最后通读第 5–10 章并从业务动作回查第 10 章精确契约、依赖变化、规约事实、埋点与材料清单。`,
     `2. 必读权威依据（只读）：\`${rulesRel}\`（完整 semantic_checks、逐段取舍、原型核对与依据核查）、\`${chaptersRel}\`（十章读者问题与维度）、\`${featRel}/blueprint/component-blueprint.review.md\`、\`${featRel}/blueprint/component-blueprint.yaml\`、\`${featRel}/AR/story-src/materials.json\`、\`${featRel}/AR/story-src/state.json\`。`,
     modeNote,
     '',
@@ -100,7 +100,7 @@ export function storyReviewTaskV1({
     'conclusion: pass   # 或 fail',
     'enhance_figures: none   # 或逗号分隔的正式图 ID，如 FIG-1,FIG-2',
     '```',
-    `任务完成时仅在调用结束返回 ≤200 UTF-8 字节短回件（report_path 写文件名 \`${reportName}\`）：`,
+    `任务完成时仅在调用结束返回四字段短回件（report_path 写文件名 \`${reportName}\`）：`,
     `\`{"status":"ok","report_path":"${reportName}","sha256":"<64位小写hex>","blocker_count":<整数>}\``,
   ];
   return fit12Kb(bodyLines, footerLines);
@@ -143,7 +143,7 @@ export function figureReviewTaskV1({
     'visual_verification: rendered_view   # 或 source_only',
     `viewed_artifact: ${featRel}/AR/figures/${figureId}.svg   # source_only 时写 none`,
     '```',
-    `任务完成时仅在调用结束返回 ≤200 UTF-8 字节短回件（report_path 写文件名 \`${reportName}\`）：`,
+    `任务完成时仅在调用结束返回四字段短回件（report_path 写文件名 \`${reportName}\`）：`,
     `\`{"status":"ok","report_path":"${reportName}","sha256":"<64位小写hex>","blocker_count":<整数>}\``,
   ];
   return fit12Kb(bodyLines, footerLines);

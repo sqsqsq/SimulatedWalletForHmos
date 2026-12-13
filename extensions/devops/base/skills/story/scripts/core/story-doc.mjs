@@ -217,14 +217,6 @@ function tablesIn(view, name) {
   const s = scopeSpan(view, name);
   return s ? tablesInSpan(view, s).map(t => t.header) : null;
 }
-function hasTable(view, span, header = null) {
-  const want = header ? header.map(c => norm(c)) : null;
-  return tablesInSpan(view, span).some(t => !want || want.every((c, i) => t.header[i] === c));
-}
-function hasList(view, span, ordered = false) {
-  const re = ordered ? /^\s{0,3}\d+[.)]\s+(.+)$/ : /^\s{0,3}[-+*]\s+(.+)$/;
-  return scopeLines(view, span).some(line => !RULE_LINE.test(line.trim()) && (() => { const m = re.exec(line); return !!m && /[^\s\-|]/.test(m[1]); })());
-}
 function hasDiagram(view, name = '', syntax = '', under = '') {
   const drawn = (view?.fences ?? []).filter(f => DIAGRAM_LANGS.has(f.lang)
     && (!syntax || (f.lang === 'mermaid' && (DIAGRAM_SYNTAXES[syntax]?.heads ?? []).includes(String(f.head ?? '').split(/\s/)[0]))));
@@ -233,10 +225,6 @@ function hasDiagram(view, name = '', syntax = '', under = '') {
   return span ? drawn.some(f => f.from >= span.from && f.from < span.to) : null;
 }
 const ambiguousSection = (view, name) => findByName(view?.sections, name).ambiguous;
-function subsectionNames(view, parent) {
-  const { hit } = findByName(view?.sections, parent);
-  return hit ? new Set((hit.subs ?? []).map(x => x.name)) : null;
-}
 
 export function normalizeHeading(title) {
   return String(title ?? '').trim().replace(NUMBER_PREFIX, '').trim();
@@ -411,25 +399,14 @@ function zoneSpan(lines, name) {
 // --------------------------------------------------------------------------
 // 章节合同校验与附录投影
 // --------------------------------------------------------------------------
-const PICKED = '——这是写作设计映射卡里定的结构，检查按映射卡核';
-const SKELETON_EXITS = '——写作设计映射卡里列了它，检查按映射卡核';
-
 export function chapterStructureProblems(ch, view) {
   const problems = [], tables = ch?.structure?.tables ?? [];
-  const covers = f => f.kind === 'table' && !f.header && !f.under && tables.some(t => normalizeHeading(t.at ?? '') === normalizeHeading(f.at ?? ''));
   for (const want of ch?.structure?.h3 ?? []) {
     if (sectionBody(view, want.title) !== null) continue;
     const amb = ambiguousSection(view, want.title);
     problems.push(amb
       ? `「${ch.title}」：「${want.title}」同时像${amb.map(n => `「${n}」`).join('、')}这几节——必要小节按标题名认（先精确、再包含），同时包含它的有好几节时认不出是哪一节`
-      : `「${ch.title}」缺「${want.title}」这一节${want.selected ? SKELETON_EXITS : '——章节合同要这一节，按标题名认（先精确、再包含）'}`);
-  }
-  for (const want of ch?.structure?.h4 ?? []) {
-    const subs = subsectionNames(view, want.parent);
-    if (subs === null) continue;
-    if (!subs.has(normalizeHeading(want.title))) { problems.push(`「${ch.title}·${want.parent}」缺「${want.title}」这一小节（####）${SKELETON_EXITS}`); continue; }
-    const span = scopeSpan(view, want.parent, want.title);
-    if (!span || !view.lines.slice(span.from, span.to).join('\n').trim()) problems.push(`「${ch.title}·${want.parent}」的「${want.title}」这一小节（####）下面没有正文${SKELETON_EXITS}`);
+      : `「${ch.title}」缺「${want.title}」这一节——章节合同要这一节，按标题名认（先精确、再包含）`);
   }
   for (const slot of tables) {
     const scope = tablesIn(view, slot.at);
@@ -449,21 +426,6 @@ export function chapterStructureProblems(ch, view) {
   }
   if (ch?.structure?.diagram && !hasDiagram(view)) {
     problems.push(`「${ch.title}」没有图——章节合同要这一章有一张覆盖主路径与全部分支去向的总览图；按画图语言的围栏认，位置不限（章首那段或总览小节），代码围栏不算`);
-  }
-  for (const slot of ch?.structure?.diagrams ?? []) {
-    if (slot.alsoRequired && (!slot.syntax || !hasDiagram(view))) continue;
-    if (hasDiagram(view, slot.at, slot.syntax, slot.under ?? '') !== false) continue;
-    const dName = slot.syntax ? `${DIAGRAM_SYNTAXES[slot.syntax].name}（mermaid 围栏里首个声明是 ${DIAGRAM_SYNTAXES[slot.syntax].heads.join(' 或 ')}，别的图不能顶替）` : '图（画图语言的围栏）';
-    problems.push(`「${ch.title}${slot.at ? `·${slot.at}` : ''}${slot.under ? `·${slot.under}` : ''}」没有${dName}${PICKED}`);
-  }
-  for (const f of ch?.structure?.forms ?? []) {
-    const span = scopeSpan(view, f.at ?? '', f.under ?? '');
-    if (!span || covers(f)) continue;
-    const fName = f.header ? `「${f.name}」（表头 ${f.header.join(' | ')}）` : f.kind === 'table' ? '一张表' : `${f.ordered ? '有序' : '无序'}列表`;
-    const fWhere = `「${ch.title}${f.at ? `·${f.at}` : ''}${f.under ? `·${f.under}` : ''}」`;
-    if (f.header && !hasTable(view, span, f.header)) problems.push(`${fWhere}缺${fName}——写作设计在这里选了它，表头按合同 named_tables 核，列可以按需要补在后面${PICKED}`);
-    else if (f.kind === 'table' && !f.header && !hasTable(view, span)) problems.push(`${fWhere}缺${fName}——写作设计在这里选了表格${PICKED}`);
-    else if (f.kind !== 'table' && !hasList(view, span, f.ordered)) problems.push(`${fWhere}缺${fName}——写作设计在这里选了它${PICKED}`);
   }
   return problems;
 }

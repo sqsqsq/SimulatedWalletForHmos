@@ -18,7 +18,7 @@ import {
 import {
   CommandFailure, fail, loadStateForFeature, readJson, resolveProjectPaths, shellArg,
 } from './next-driver.mjs';
-import { checkStoryReview } from './review.mjs';
+import { checkStoryReview, computeReviewIdentity, isRegistrationCurrent } from './review.mjs';
 import {
   adoptedUpstreamTexts, basisDriftProblems, designSource, materialListProblems,
   redactMaterialLinks, relFromFeature, sourceProblems,
@@ -426,13 +426,18 @@ export async function cmdCheck(ctx, { registering = Boolean(ctx.args.registering
       problems.push(`${stateLoad.error?.path ?? 'AR/story-src/state.json'}：${stateLoad.error?.observed || stateLoad.error?.rule || '状态文件无效'}`);
     } else {
       const st = stateLoad.state;
-      const rev = checkStoryReview(ctx.projectRoot, ctx.args.feature);
+      const paths = resolveProjectPaths(ctx.projectRoot, ctx.args.feature);
+      const id = computeReviewIdentity(ctx.projectRoot, ctx.args.feature);
+      const rev = checkStoryReview(ctx.projectRoot, ctx.args.feature, id);
       if (!st?.story?.registered_at || !st?.story?.story_sha256) {
         marks.push({ from: problems.length, label: '⑭ 交付门' });
         problems.push('尚未登记当前正式 Story（AR/story-src/state.json 缺有效 story 登记）');
       } else if (!rev.deliverable) {
         marks.push({ from: problems.length, label: '⑭ 交付门' });
         problems.push(...rev.problems);
+      } else if (!isRegistrationCurrent(paths, st, id, rev)) {
+        marks.push({ from: problems.length, label: '⑭ 交付门' });
+        problems.push('当前正式稿、蓝图、图资产或审查身份与最近一次正式登记不一致，请重审后重新运行 publish --register');
       }
     }
   }

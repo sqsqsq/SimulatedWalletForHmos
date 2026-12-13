@@ -13,6 +13,7 @@ import {
   readJson, readText, requirementContext, resolveProjectPaths, sha256Hex, SHELL, shellArg,
 } from './next-driver.mjs';
 import { canonicalStoryBytes, diagramsOf, diagramTopic, imagesIn, readablePaths } from './figures.mjs';
+import { inspectStoryQualificationReadOnly } from './review.mjs';
 import { markdownLinks, markdownTarget } from './story-check.mjs';
 import { appendixChapter, materialSubsectionName, normalizeHeading, parseDocument, subsectionSpan } from './story-doc.mjs';
 
@@ -592,7 +593,8 @@ function currentBasis(ctx) {
 }
 
 export function basisDriftProblems(ctx) {
-  const st = loadStateSafe(ctx.projectRoot, ctx.args?.feature ?? path.basename(ctx.featureRoot), ctx.featureRoot);
+  const feature = ctx.args?.feature ?? path.basename(ctx.featureRoot);
+  const st = loadStateSafe(ctx.projectRoot, feature, ctx.featureRoot);
   if (!st.ok) return [`${st.error?.path ?? 'AR/story-src/state.json'}：${st.error?.observed || st.error?.rule || '状态文件无效'}`];
   const basis = st.state?.story;
   if (!basis) return [];
@@ -601,8 +603,15 @@ export function basisDriftProblems(ctx) {
   const out = [], was = basis.blueprint_ref ?? { revision: basis.blueprint_revision, artifact_sha256: basis.blueprint_sha256 };
   const again = '——按当前蓝图与来源同步 Story 里受影响的章节，再 `story-cli review --prepare` 定稿并交独立读者按当前正式全文复核（同父会话优先续接原读者），审查通过后跑 `story-cli publish --register` 重新登记';
   const short = x => String(x ?? '').replace(/^sha256:/, '').slice(0, 12);
-  if (was.revision !== undefined && was.revision !== now.blueprint_ref?.revision) out.push(`登记之后蓝图换了版本（登记时 r${was.revision}，现在 r${now.blueprint_ref?.revision}）${again}`);
-  else if (was.artifact_sha256 && was.artifact_sha256 !== now.blueprint_ref?.artifact_sha256) out.push(`登记之后蓝图内容变了（版本仍是 r${was.revision}，内容摘要 ${short(was.artifact_sha256)} → ${short(now.blueprint_ref?.artifact_sha256)}）${again}`);
+  const bpChanged = (was.revision !== undefined && was.revision !== now.blueprint_ref?.revision)
+    || (was.artifact_sha256 && was.artifact_sha256 !== now.blueprint_ref?.artifact_sha256);
+  if (bpChanged) {
+    const qual = inspectStoryQualificationReadOnly(resolveProjectPaths(ctx.projectRoot, feature), st.state);
+    if (!qual.regCurrent || !qual.rev?.blueprint_reused) {
+      if (was.revision !== undefined && was.revision !== now.blueprint_ref?.revision) out.push(`登记之后蓝图换了版本（登记时 r${was.revision}，现在 r${now.blueprint_ref?.revision}）${again}`);
+      else out.push(`登记之后蓝图内容变了（版本仍是 r${was.revision}，内容摘要 ${short(was.artifact_sha256)} → ${short(now.blueprint_ref?.artifact_sha256)}）${again}`);
+    }
+  }
   if (basis.sources_sha256 && basis.sources_sha256 !== now.sources_sha256) out.push(`登记之后设计采用的来源或必读人答变了${again}`);
   if (basis.knowledge_sha256 && basis.knowledge_sha256 !== now.knowledge_sha256) out.push(`登记之后激活知识或知识原文变了${again}`);
   return out;

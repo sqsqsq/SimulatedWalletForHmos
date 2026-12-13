@@ -317,15 +317,13 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual(0, c_r, raw_r)
         c_a, adm, raw_a = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", prep["candidate"])
         self.assertEqual((0, True), (c_a, adm.get("ok")), raw_a)
-        # Ensure clean schema:1 environment (no story-template.md, no story-flow.json)
+        # Ensure clean schema:1 environment (no story-flow.json)
         (feat / "AR" / "story-src" / "story-flow.json").unlink(missing_ok=True)
-        self.assertFalse((feat / "AR" / "story-src" / "story-template.md").exists())
 
-        # S4 next card points straight to AR/story.md & story-cli project (zero story-template.md)
+        # S4 next card points straight to AR/story.md & story-cli project
         c_s4, r_s4, _ = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(0, c_s4)
         self.assertEqual("S4", r_s4["stage"])
-        self.assertNotIn("story-template.md", r_s4["card"])
         self.assertIn("project", r_s4["card"])
 
         # story-cli project creates 10-chapter AR/story.md + projects cfg-1 into appendix
@@ -336,20 +334,16 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn("wallet.limit.dailyEnabled", story_txt)
         self.assertEqual(10, len([l for l in story_txt.splitlines() if l.startswith("## ")]))
 
-        # Empty 10-chapter scaffold: next stays on S4 -> check with enriched author card (no story-template.md)
+        # Empty 10-chapter scaffold: next stays on S4 -> check with enriched author card
         c_empty_nxt, r_empty_nxt, _ = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual((0, "S4", "check"), (c_empty_nxt, r_empty_nxt["stage"], r_empty_nxt["next"]), r_empty_nxt)
         self.assertIn("AR/story.md", r_empty_nxt["card"])
         self.assertIn("story-write.md", r_empty_nxt["card"])
         self.assertIn("materials.json", r_empty_nxt["card"])
-        self.assertNotIn("story-template.md", r_empty_nxt["card"])
 
-        # check --draft passes on fresh scaffold with pending marks; stray story-template.md is ignored
-        stray_tpl = feat / "AR" / "story-src" / "story-template.md"
-        stray_tpl.write_text("# legacy template ignored\n", encoding="utf-8")
+        # check --draft passes on fresh scaffold with pending marks
         c_cd, r_cd, _ = _run_cli(self.root, "check", "--draft", "--feature", fid)
         self.assertEqual((0, True), (c_cd, r_cd.get("ok")), r_cd)
-        stray_tpl.unlink()
 
         # Author all 10 chapters cleanly with 1 mermaid + 1 registered image
         mat = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
@@ -565,6 +559,44 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         story_review("s03-story-3", force_new=True)
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, True), (c, r.get("deliverable")), raw)
+
+    def test_heading_counter_preserves_20_yuan_mian_e_and_long_path_next_card(self) -> None:
+        """历史防线#5 + renderCard去限：### 20 元面额 不被 strip 为「元面额」；超长内容 next 任务卡超过 4KB 不再抛错。"""
+        story_doc_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-doc.mjs").resolve().as_uri()
+        res = json.loads(_run_node(
+            self.root,
+            (
+                "const m = await import(process.argv[1]);"
+                "const fs = await import('node:fs');"
+                "const contract = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));"
+                "const input = ['# F1 标题', '', '<!-- story-build:chapter 01-background -->', '## 背景', '', '正文。', '', '### 1 元面额', '', '面额一。', '', '### 20 元面额', '', '面额二。', '', '### 1 旧号小节', '', '内容。', ''].join('\\n');"
+                "const out = m.renumberStory(input, contract.chapters, contract.heading_counters);"
+                "process.stdout.write(JSON.stringify({ out }));"
+            ),
+            story_doc_uri,
+            str(DEV_EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json"),
+        ))["out"]
+        self.assertIn("### 1.1 1 元面额", res)
+        self.assertIn("### 1.2 20 元面额", res)
+        self.assertIn("### 1.3 旧号小节", res)
+        self.assertNotIn("### 1.1 元面额", res)
+
+        fid = "LOCAL-LONGCARD-01"
+        feat = self.root / "doc" / "features" / fid
+        inbox = feat / "inbox"
+        inbox.mkdir(parents=True)
+        (inbox / "prd.md").write_text("# 超长卡回归\n\n核对超 4KB 任务卡不抛错。\n", encoding="utf-8")
+        (inbox / ".classify.json").write_text(json.dumps({"prd.md": "RR"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
+        st_path = feat / "AR" / "story-src" / "state.json"
+        st_doc = json.loads(st_path.read_text(encoding="utf-8"))
+        st_doc["pending_question"]["id"] = "materials-long-" + ("A" * 4200)
+        st_path.write_text(json.dumps(st_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        c_nxt, r_nxt, raw_nxt = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(0, c_nxt, raw_nxt)
+        self.assertGreater(len(r_nxt["card"].encode("utf-8")), 4096)
 
 
 if __name__ == "__main__":
