@@ -269,7 +269,7 @@ async function main() {
       if (values.get('--feedback')) { emit(buildFeedbackEnvelope(projectRoot, bpId, readJsonArg(values.get('--feedback'), projectRoot)), jsonMode); return 0; }
       if (flags.has('--admit')) { emit(admitAndPublishBlueprint(projectRoot, bpId, { candidatePath: values.get('--candidate') || null }), jsonMode); return 0; }
       if (flags.has('--check')) { emit(checkStoryReview(projectRoot, feature), jsonMode); return 0; }
-      const forceBlueprint = Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--previous-reply') || values.get('--changed') || flags.has('--full') || values.get('--target') === 'blueprint');
+      const forceBlueprint = Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--changed') || flags.has('--full') || values.get('--target') === 'blueprint');
       const forceStory = Boolean(values.get('--figure') || values.get('--reader') === 'unavailable' || values.get('--mode') || values.get('--reason') || values.get('--executor') || values.get('--target') === 'story');
       if (flags.has('--prepare')) {
         const useStory = forceStory || (!forceBlueprint && readStatus(projectRoot, feature).stage !== 'S3');
@@ -282,7 +282,7 @@ async function main() {
         }
         emit(prepareQuestioning(projectRoot, bpId, {
           candidatePath: values.get('--candidate') || null, beforeBlueprintPath: values.get('--before') || null,
-          previousReplyPath: values.get('--previous-reply') || null, providerLabel: values.get('--provider') || 'independent-reviewer',
+          providerLabel: values.get('--provider') || 'independent-reviewer',
           changedDependencies: values.get('--changed') ? values.get('--changed').split(',').filter(Boolean) : [], forceFull: flags.has('--full'), forceNew: flags.has('--new'),
         }), jsonMode); return 0;
       }
@@ -304,7 +304,7 @@ async function main() {
         if (!provider) throw new GateError('review --receive 必须显式提供 --provider <独立读者标识>');
         emit(receiveQuestioning(projectRoot, bpId, {
           taskPath, completion: readJsonArg(values.get('--completion'), projectRoot),
-          receipt: values.get('--receipt'), providerId: provider, previousReplyPath: values.get('--previous-reply') || null,
+          receipt: values.get('--receipt'), providerId: provider,
         }), jsonMode); return 0;
       }
     }

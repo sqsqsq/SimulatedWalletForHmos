@@ -354,11 +354,11 @@ function blueprintTask(root, id, action, knowledge) {
     const candRawSha = bp.artifactSha256 ?? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, ...bp.canonical_path.split('/')))).digest('hex');
     const candSha = String(candRawSha).startsWith('sha256:') ? candRawSha : `sha256:${candRawSha}`;
     duties.push(
-      `蓝图独立质询唯一派单入口为 \`node ${cliRel} review --prepare --feature ${id}\`（修订轮自动沿上次已收回复按受影响范围复派，禁止另起第二套派单或聊天回全文）。`,
-      `独立质询者按 \`${revRuleRel}\` 与原生 \`/component-design\`（\`framework/skills/reference/app-component-blueprint-workflow.md\`）审阅，写操作核对四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任），只写入派单指定 \`reply.md\` 并返回 ≤200 UTF-8 字节短回执；结果未知的恢复须核真实外部端口说明（无查询能力时不强加查询，查询或同键重送只在请求、主体、对象、参数与合同同时成立时使用）。`,
+      `蓝图独立质询唯一派单入口为 \`node ${cliRel} review --prepare --feature ${id}\`（修订轮自动沿最近已收累计真源按受影响范围复派，禁止另起第二套派单或聊天回全文）。`,
+      `独立质询者按 \`${revRuleRel}\` 与原生 \`/component-design\`（\`framework/skills/reference/app-component-blueprint-workflow.md\`）审阅，写操作核对四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任），只写入派单指定 \`reply.md\` 并返回短回执 JSON（只含 status、report_path、sha256、blocker_count 四字段）；结果未知的恢复须核真实外部端口说明（无查询能力时不强加查询，查询或同键重送只在请求、主体、对象、参数与合同同时成立时使用）。`,
     );
     dispatch.push(
-      `当前被评对象：revision ${bp.blueprint_ref.revision}，候选摘要 \`${candSha}\`，同版投影 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\`（${bp.projection?.status ?? 'missing'}）。唯一派单命令：\`node ${cliRel} review --prepare --feature ${id} --json\`；读规程 \`${revRuleRel}\`（修订轮默认按受影响 scopes 复用前报）。`,
+      `当前被评对象：revision ${bp.blueprint_ref.revision}，候选摘要 \`${candSha}\`，同版投影 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\`（${bp.projection?.status ?? 'missing'}）。唯一派单命令：\`node ${cliRel} review --prepare --feature ${id} --json\`；读规程 \`${revRuleRel}\`（修订轮默认按受影响 scopes 复用前轮累计真源，参考上轮回复）。`,
       currentAnswers.length
         ? `本轮有效人答绑定（质询必核，不可用旧版代判）：${currentAnswers.slice(1).join('；')}`
         : '本轮有效人答绑定：无（当前尚无导出人答）。',

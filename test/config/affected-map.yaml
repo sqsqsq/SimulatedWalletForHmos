@@ -134,7 +134,6 @@ rules:
       - "extensions/devops/base/hooks/shared/knowledge-application.mjs"
       - "extensions/devops/base/hooks/shared/obligations.mjs"
       - "extensions/devops/base/hooks/shared/probes.mjs"
-      - "extensions/devops/base/hooks/shared/questioning.mjs"
       - "extensions/devops/base/skills/story/contracts/knowledge-application.schema.json"
       - "extensions/devops/base/skills/story/reference/knowledge/"
     tests:

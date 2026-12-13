@@ -1,9 +1,9 @@
 # 部件设计 · 知识要求（独立质询）
 
 读者：在隔离上下文里质询蓝图的审查者。**唯一派单入口为 `story-cli review --prepare --feature <蓝图 id>` 生成的 `task.md`**（附同版 `review.md` 与 `candidate.yaml`）；时机有两种：首次质询，按 `/component-design` 与 P1 §4 先首读当轮 `review.md`，再按 `task.md` 与 `candidate.yaml` 核源；
-复核修订，默认仅按原生增量选出的受影响 scopes 与前次回复、当前变化回查；全局字段或共享依赖变化依法扩回全域复核（禁止再另跑第二套质询派单）。
+复核修订，默认仅按原生增量选出的受影响 scopes 与前轮累计质询真源（`previous_merged_path`）、前轮原始答复参考（`previous_reply_path`）及当前变化回查；全局字段或共享依赖变化依法扩回全域复核（禁止再另跑第二套质询派单）。
 
-你只写本轮指派的唯一 `reply.md`（UTF-8，不改换行），其中包含唯一可由原生 `parseIndependentQuestioningOutput` 解析的 `questioning.items[]` JSON；并在调用结束时只返回 ≤200 UTF-8 字节短回执：
+你只写本轮指派的唯一 `reply.md`（UTF-8，不改换行），其中包含唯一可由原生 `parseIndependentQuestioningOutput` 解析的 `questioning.items[]` JSON；并在调用结束时只返回短回执 JSON（只含 `status`、`report_path`、`sha256`、`blocker_count` 四字段）：
 `{"status":"ok","report_path":"reply.md","sha256":"<reply_sha256>","blocker_count":<N>}`。蓝图、原件、人答、投影及其他所有文件一律只读。
 
 首次质询：八问回答在前，核源在后。先独立读采用来源与本轮有效人答原件（直接核实当前最高有效人答版本、适用对象、原话与生效条件——当新版人答已在当前任务、候选与原件中时，绝不能凭旧版人答代判“没有人答”；确有异议须指明该条为何无权、无证或不适用），再看当前候选：从原件分别跑通正常路径、相邻受限路径与失败/未知/部分副作用恢复路径，核外部执行与本端展示、禁止动作、`operation_outcomes` 四态及共同验收是否都落到正确局部设计对象；没有承担对象的遗漏写进适用的原生质询项，给出来源位置、影响与责任方，不另造目标地址。然后对照知识原文与冻结材料核知识带来的设计效果。
