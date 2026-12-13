@@ -328,7 +328,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         _, nx_wait = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(("S3", "review --receive", 1, False), (nx_wait.get("stage"), nx_wait.get("next"), nx_wait.get("q_round"), nx_wait.get("q_report_present")), nx_wait)
         self.assertIn("确认已派不再重派", nx_wait.get("card", ""))
-        self.assertIn("doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --receive", nx_wait.get("card", ""))
+        self.assertIn(f"doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --feature {fid} --target blueprint --receive", nx_wait.get("card", ""))
         self.assertNotIn("`story-cli review", nx_wait.get("card", ""))
         p1_rev_rel = p1.get("review") or ""
         self.assertTrue(p1_rev_rel.startswith(f"doc/features/{fid}/blueprint/questioning/") and p1_rev_rel.endswith("/review.md"), p1)

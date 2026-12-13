@@ -1108,7 +1108,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         )
         rep_abs = root / p_sum["verifier_report"]
         ledger_abs = rep_abs.parent / "verifier.conclusions.json"
-        rep_abs.write_text(incomplete_rep, encoding="utf-8")
+        rep_abs.write_bytes(incomplete_rep.encode("utf-8"))
         self.assertEqual("", run_hook("plan"))
         inc_ledger = json.loads(ledger_abs.read_text(encoding="utf-8"))
         sub_id = p_req["subject_id"]
@@ -1116,7 +1116,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertEqual("PASS", inc_ledger[sub_id]["verdict"], inc_ledger)
 
         # 未签收直接篡改、坏 JSON、前缀 SHA 都必须被 C08 拦截
-        rep_abs.write_text(full_rep, encoding="utf-8")
+        rep_abs.write_bytes(full_rep.encode("utf-8"))
         self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
         ledger_abs.write_text(json.dumps({sub_id: "abcd"}), encoding="utf-8")
         self.assertIn("首报账本记录损坏（非 64 位 SHA），拒绝放行（C08）", run_hook("plan"))
@@ -1124,8 +1124,8 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertIn("verifier.conclusions.json 损坏或不是 JSON 对象", run_hook("plan"))
 
         # 通过原生 session-execution-handoff (standaloneVerifierRunDir) 签收一次真实 verifier-format-repair，验证 preimage 匹配 & FAIL->PASS 仍被拒 & 合法补齐放行并锁为 complete=True
-        rep_abs.write_text(incomplete_rep, encoding="utf-8")
-        inc_sha = hashlib.sha256(incomplete_rep.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+        rep_abs.write_bytes(incomplete_rep.encode("utf-8"))
+        inc_sha = hashlib.sha256(incomplete_rep.encode("utf-8")).hexdigest()
         ledger_abs.write_text(json.dumps({sub_id: {"sha256": inc_sha, "raw_sha256": inc_sha, "verdict": "FAIL", "complete": False}}), encoding="utf-8")
         repair_stage = (
             "const crypto = require('node:crypto'); const fs = require('node:fs'); const path = require('node:path');\n"
@@ -1166,7 +1166,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
             cwd=root / "framework" / "harness", capture_output=True, text=True, encoding="utf-8", timeout=120,
         )
         self.assertEqual(0, st_rep.returncode, st_rep.stdout + st_rep.stderr)
-        rep_abs.write_text(full_rep, encoding="utf-8")
+        rep_abs.write_bytes(full_rep.encode("utf-8"))
         # FAIL -> PASS 即使带着合法格式修补手账也必须拒绝
         self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
         # 前报为 PASS 且 complete=False 时，允许凭同一 handback 补齐刷新账本为 complete=True，且之后再篡改仍被拦
@@ -1174,9 +1174,9 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertEqual("", run_hook("plan"))
         done_ledger = json.loads(ledger_abs.read_text(encoding="utf-8"))
         self.assertTrue(done_ledger[sub_id]["complete"], done_ledger)
-        rep_abs.write_text(full_rep.replace("测试替身回复", "完成后二次篡改", 1), encoding="utf-8")
+        rep_abs.write_bytes(full_rep.replace("测试替身回复", "完成后二次篡改", 1).encode("utf-8"))
         self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
-        rep_abs.write_text(full_rep, encoding="utf-8")
+        rep_abs.write_bytes(full_rep.encode("utf-8"))
         self.assertEqual("", run_hook("plan"))
 
         p_sync = self._native_cli(root, "harness-runner.ts", "--sync-closure", "--project-root", str(root), "--phase", "plan", "--feature", CU)
