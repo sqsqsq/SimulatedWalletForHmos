@@ -475,7 +475,7 @@ python test/scripts/run_multi_case.py finalize `
 
 | 场景 | 命令 | 选择依据 |
 |---|---|---|
-| 定向核验 | `python test/scripts/verify.py affected <测试目标…> [-k <关键词>] [--workers N] [--lane L]` | 按文件或精确 `::` 节点选例（自动去重），可按需要附带 `failure-modes`/`assembly`/`cli-tests`/`cases` 通道 |
+| 定向核验 | `python test/scripts/verify.py affected <测试目标…> [-k <关键词>] [--workers N] [--lane L]` | 按文件或精确 `::` 节点选例（自动去重），可按需要附带 `failure-modes`/`assembly`/`cli-tests`/`cases` 或静态通道 `compileall`/`validate-clis`/`node-check` |
 | 按改动选例 | `python test/scripts/verify.py affected --changed [--base <ref>] [--workers N]` | 从工作树或指定基线选例。公共合同、装配与未映射路径按[影响映射](config/affected-map.yaml)升级，纯维护文档按映射免选 |
 | 日常主套件 | `python test/scripts/verify.py full [--workers N]` | 排除两条按需重链和独立空根装配。完整交回走 handback，不能拿日常结果当同覆盖全量。 |
 | 失效台账 | `python test/scripts/verify.py failure-modes` | 对当前开发源和新装模板核失效形态（§5.4） |
