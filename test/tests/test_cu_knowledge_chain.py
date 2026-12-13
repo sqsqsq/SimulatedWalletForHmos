@@ -1099,7 +1099,10 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         prompt_text = (root / p_req["prompt_path"]).read_text(encoding="utf-8")
         full_rep = self._stand_in(prompt_text, p_req["subject_id"], "plan")
         incomplete_rep = (
-            "结论：缺结构化 YAML 的待补齐初稿。\n\n"
+            "结论：缺 structural acceptance_ids/affected_files 的待补齐初稿。\n\n"
+            "```yaml\nverification_result:\n  phase: \"plan\"\n  checks:\n"
+            "    - id: design_content_consistency\n      status: FAIL\n      severity: MAJOR\n"
+            "      details:\n        blocking_findings: []\n```\n\n"
             f"<!-- maison-verifier-result:v1 -->\nverifier_subject_id: {p_req['subject_id']}\nverdict: PASS\nblocker_count: 0\n"
             "<!-- /maison-verifier-result:v1 -->\n"
         )

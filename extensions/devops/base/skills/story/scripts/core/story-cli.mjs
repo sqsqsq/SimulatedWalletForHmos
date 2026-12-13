@@ -487,7 +487,9 @@ async function main() {
         }, jsonMode);
         return 0;
       }
-      const storyFeatureArg = values.get('--story-feature') || featKind?.blueprintId || null;
+      const explicitStoryFeature = values.get('--story-feature') || null;
+      const reqFileArg = values.get('--requirement-file') || null;
+      const storyFeatureArg = explicitStoryFeature || (!reqFileArg && !values.get('--requirement') ? (featKind?.blueprintId || null) : null);
       let parentAuth = null;
       if (storyFeatureArg) {
         const parentPaths = resolveProjectPaths(projectRoot, storyFeatureArg);
@@ -507,13 +509,12 @@ async function main() {
         }
       }
       const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
-      const reqFileArg = values.get('--requirement-file') || null;
       const cuReq = prepareCuRequirement(projectRoot, feature, {
         phase,
         uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
         adapter: values.get('--adapter'),
         fidelity: values.get('--fidelity'),
-        storyFeature: storyFeatureArg,
+        storyFeature: explicitStoryFeature,
         requirementFile: reqFileArg,
         requirement: values.get('--requirement'),
         preserveExisting: flags.has('--preserve-existing'),

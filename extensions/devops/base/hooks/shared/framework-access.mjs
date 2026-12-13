@@ -288,7 +288,8 @@ export function cuProgression(projectRoot, blueprintId) {
     const { inspectActiveChangeUnitRuns, deriveChangeUnitProgressionDecision } = native.module('scripts/utils/change-unit-progress-loop.ts');
     const { evaluateDesignPreparationEntry } = native.module('scripts/utils/change-unit-design-preparation.ts');
     const readySet = deriveChangeUnitReadySet(native.root, blueprintId);
-    const runInsp = inspectActiveChangeUnitRuns(native.root, readySet.units ?? []);
+    const unitArtifacts = (readySet.units ?? []).map(item => item.changeUnit ?? item);
+    const runInsp = inspectActiveChangeUnitRuns(native.root, unitArtifacts);
     const decision = deriveChangeUnitProgressionDecision(readySet, runInsp);
     const prepEntry = evaluateDesignPreparationEntry(native.root, blueprintId);
     const completionById = {};
@@ -298,7 +299,7 @@ export function cuProgression(projectRoot, blueprintId) {
       error: null,
       owner: null,
       blueprint: bpRead,
-      units: (readySet.units ?? []).map(u => ({
+      units: unitArtifacts.map(u => ({
         change_unit_id: u.change_unit_id,
         blueprint_id: u.blueprint_id,
         priority: u.priority,

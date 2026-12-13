@@ -21,6 +21,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import run_multi_case  # noqa: E402
+import end_target  # noqa: E402
 
 _SAVED_SUITE_ENV: dict[str, str | None] = {}
 _SUITE_ENV_KEYS = ("STORY_RUN_CONTROL_ROOT", "STORY_RUN_BUNDLE_ROOT", "STORY_RUN_BUNDLE_ALLOWED_ROOT")

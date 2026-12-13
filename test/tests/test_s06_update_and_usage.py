@@ -277,15 +277,13 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         self.assertTrue(any(s.get("source_id") for s in sb.get("sources", [])), sb)
         init_gate_before = st_before.get("gate")
 
-        # 从未登记的需求保持明确无比较基准（incomplete / baseline: false）；已登记需求首查 inputs 使用登记基准
+        # 从未登记的需求保持明确无比较基准（incomplete / baseline: false）
         fid_unreg = "LOCAL96006"
         c_nx_u, _, raw_nx_u = _cli(self.root, "next", "--feature", fid_unreg, env=self.env)
         self.assertEqual(0, c_nx_u, raw_nx_u)
         c_in_u, r_in_u, raw_in_u = _cli(self.root, "update", "--feature", fid_unreg, "--action", "inputs", env=self.env)
         self.assertEqual(0, c_in_u, raw_in_u)
         self.assertFalse(r_in_u.get("baseline", True), raw_in_u)
-        c_in0, r_in0, raw_in0 = _cli(self.root, "update", "--feature", fid, "--action", "inputs", env=self.env)
-        self.assertEqual((0, True, [], []), (c_in0, r_in0.get("baseline"), r_in0.get("changed"), r_in0.get("imported")), raw_in0)
 
         # R3：未 fetch 与未 inputs->decide 时直接 prepare 必须拒收
         env_u = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=120)).isoformat().replace("+00:00", "Z")}
@@ -407,6 +405,8 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         fid_a = "LOCAL96005"
         feat_a = self._register_baseline_story(fid_a, system=False)
         self.assertEqual([], list((feat_a / "AR" / "story-src" / "updates").glob("*/record.json")))
+        c_in0, r_in0, raw_in0 = _cli(self.root, "update", "--feature", fid_a, "--action", "inputs", env=self.env)
+        self.assertEqual((0, True, [], []), (c_in0, r_in0.get("baseline"), r_in0.get("changed"), r_in0.get("imported")), raw_in0)
         story_a = feat_a / "AR" / "story.md"
         story_a.write_text(story_a.read_text(encoding="utf-8") + "\n补充登记后首轮段落。\n", encoding="utf-8")
         (feat_a / "inbox" / "extra-spec.md").write_text("# 额外规范\n\n单笔提醒阈值设为 100 元。\n", encoding="utf-8")

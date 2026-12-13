@@ -265,7 +265,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
         mat_init = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        unused_asset = next(it["assets"][0]["path"] for it in mat_init["items"] if Path(it["source"]["path"]).name.endswith("ux-unused.png"))
+        unused_asset = next(it["assets"][0]["path"] for it in mat_init["items"] if it.get("id") == "local:ux-unused.png")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{unused_asset}", "--unused", "废弃草图不进质询")[0])
         _, q1 = _run_cli(self.root, "next", "--feature", fid)
         # First reply requests supplement, then second reply confirms after updated material

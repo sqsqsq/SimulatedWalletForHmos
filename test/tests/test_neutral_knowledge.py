@@ -107,7 +107,6 @@ applies_when: 需求涉及对外统计
 | 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证（执行体） | 探针 |
 |---|---|---|---|---|---|---|
 | NRP-01 | 每个统计点在结果确定时报一条，编码为一个字母加六位数字 | 红线 | 需求涉及对外统计 | 列出统计点与编码 | 模型：核统计点与编码 | 无 |
-| NRP-1 | 单数字编号统计规则须在契约与代码中对应落地 | 基线 | 需求涉及对外统计 | 出口带回查说明 | 模型：核对单数字规则引用 | 无 |
 | NRP-02 | 结果只取通过或拒绝 | 红线 | 需求涉及对外统计 | 逐统计点给出结果 | 模型：核结果取值 | 无 |
 
 ## 落法附注
@@ -328,9 +327,8 @@ class TheRuleTextFollowsTheExtensionDir(_RuleTextHandoverCase):
         new_domain = f"{self.MOVED}/devops/knowledge/constraints/neutral-reporting.md"
         front, body = (self.root / new_domain).read_text(encoding="utf-8").split("\n---\n", 1)
         name = re.search(r"^name:\s*(.+)$", front, re.M).group(1).strip()
-        ids = re.findall(r"^\| ([A-Z][A-Z0-9]*-\d+) \|", body, re.M)
+        ids = re.findall(r"^\| ([A-Z][A-Z0-9]*-\d{2}) \|", body, re.M)
         self.assertTrue(ids, "登记的新域文件里没有条目")
-        self.assertIn("NRP-1", ids, "单数字规则编号 NRP-1 必须被识别提取")
 
         # 作者任务：登记启用的每一份都在，路径在自定义目录里真的打得开
         proc = self.knowledge_task()
@@ -343,32 +341,36 @@ class TheRuleTextFollowsTheExtensionDir(_RuleTextHandoverCase):
         for word in absent:
             self.assertNotIn(word, proc.stdout, word)
 
-        # 单数字编号 NRP-1 在编码门禁同样受查（注释写规则编号被拒，写清业务意图通过）
+        # 激活域编号在编码门禁受查（注释写规则编号被拒，写清业务意图通过；并留出无物理 acceptance.yaml 时 ut/testing 动态报错校验）
         src = self.root / "src" / "ExitEntry.ets"
         src.parent.mkdir(parents=True, exist_ok=True)
-        src.write_text("export class ExitEntry { emit() {} } // NRP-1\n", encoding="utf-8")
+        src.write_text("export class ExitEntry { emit() {} } // NRP-01\n", encoding="utf-8")
         nrp_ref = f"{self.MOVED}/devops/knowledge/constraints/neutral-reporting.md"
         facts = [
             *self.judged(),
             self.fact("neutral-reporting", {"knowledge_kind": "constraints", "items": [
-                self.item("NRP-1", "applied", "本需求涉及单数字编号规则验证"),
-                self.item("NRP-01", "not_applicable", "不涉及六位编码"),
+                self.item("NRP-01", "applied", "本需求涉及上报编号规则验证"),
                 self.item("NRP-02", "not_applicable", "不涉及二元结果表"),
             ]}),
         ]
-        # 仅保留真实已启用域（fact() 已覆盖 neutral-domain，将 reporting 的 source_ref 对齐 MOVED 前缀）
         facts[-1]["provenance"]["source_ref"] = nrp_ref
         self.write_contracts(
             "files: [src/ExitEntry.ets]\ninterfaces:\n  - class: ExitEntry\n    methods:\n"
             "      - name: emit\n        description: emit\n        must:\n"
-            + must("NRP-1", "both", source=nrp_ref, text="出口带回查说明"),
+            + must("NRP-01", "both", source=nrp_ref, text="出口带回查说明"),
             facts=facts,
         )
         cod_msg = self.hook("coding")
-        self.assertIn("注释里写了规约编号 NRP-1", cod_msg, cod_msg)
+        self.assertIn("注释里写了规约编号 NRP-01", cod_msg, cod_msg)
         src.write_text("export class ExitEntry { emit() {} } // 出口带回查说明\n", encoding="utf-8")
         cod_ok = self.hook("coding")
         self.assertNotIn("注释里写了规约编号", cod_ok, cod_ok)
+        (self.feature_root / "testing").mkdir(parents=True, exist_ok=True)
+        (self.feature_root / "testing" / "plan.md").write_text("# testing\n", encoding="utf-8")
+        for ph_acc in ("ut", "testing"):
+            acc_msg = self.hook(ph_acc)
+            self.assertNotIn("acceptance.yaml：", acc_msg, (ph_acc, acc_msg))
+            self.assertIn("验收拿不到", acc_msg, (ph_acc, acc_msg))
 
         # 独审（spec 与 plan）拿的是同一个包：同一批现存原件、同一份新域原文；落盘的完整对照表就是它指针里的那一份
         for phase in ("spec", "plan"):

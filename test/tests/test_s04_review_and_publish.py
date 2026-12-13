@@ -866,7 +866,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_dec_sp, _, raw_dec_sp = _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_sp), env=self.env)
         self.assertEqual(0, c_dec_sp, raw_dec_sp)
         c_sp, n_sp, raw_sp = _run_cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "S6", "spec_plan"), (c_sp, n_sp.get("stage"), n_sp.get("authorized_target")), raw_sp)
+        self.assertEqual((0, "S6", "spec_plan"), (c_sp, n_sp.get("stage"), n_sp.get("delivery_target")), raw_sp)
         sp_card = n_sp["card"]
         self.assertIn("S6（spec_plan）", sp_card)
         self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", sp_card)
