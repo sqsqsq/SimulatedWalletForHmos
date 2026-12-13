@@ -113,8 +113,7 @@ CLI 测试一律以非沙箱启动（用户长期授权，每轮不必重新征�
 每轮正式 CLI 前由执行者按当版方案同步仓内 demo；若 CLI 后修订交付物，复测前同步新候选，正式 CLI 使用冻结的 RC，获准发布时以最后通过的 RC 为输入仅提升插件版本号（见仓根 AGENTS §7）。模板按固定顺序装配：核 demo（结构、没有 `doc/features`、git 干净、记下提交）→ 复制 demo（排除 `doc/features`、Framework 活动状态、
 `oh_modules`、`build`、`.hvigor`、`__pycache__` 等运行态，业务模块自己的单测目录照常带上）→ 换上被测 Framework：按
 [`test/config/framework-under-test.json`](config/framework-under-test.json) 从维护仓 Git 的固定集成提交按 framework_path 取同一源码候选的子树原始字节（当前保持零本地补丁 `local_patch: null`，核树 OID 与发布清单，
-只留 harness 依赖、锁文件、运行报告与状态等运行态，依赖声明变了就停），在干净进程环境里跑原生 UPDATE 物化已配置的官方 `materialized_adapters`（含官方 `deepseek-harness`） → 把根 `extensions/` 的当前开发源
-（含未提交改动）装进模板的 `doc/extensions/`、按原生物化写宿主入口 → 核模板与开发源逐字节同源 → 再核 demo 提交与干净状态未变。任一步
+只留 harness 依赖、锁文件、运行报告与状态等运行态，依赖声明变了就停），在干净进程环境里跑原生 UPDATE 物化已配置的官方 `materialized_adapters`（含官方 `deepseek-harness`） → [核对模板中的已装候选](scripts/run_multi_case.py#L588)。将模板 `doc/extensions/` 与已提交 demo 对照，核 DevOps 插件清单、`base/` 文件集及内容与开发源一致（文本统一 LF，其他按原字节），再核 demo 适配、模板适配状态及宿主入口。最后核 demo 提交与干净状态未变。真实 CLI 遇到差异会停止，须先按[维护操作 §3](../doc/release/维护操作.md#3-维护者本地安装与适配接续入口)同步候选。仅离线装配可用 `offline_dev_source` 在临时模板重装开发源。任一步
 不成立，模板作废、不建 Case、不起跑，修好后重新装配。各 Case 工作区从模板复制，
 再放入该 Case 的输入；启动前检查路径边界与软链接，并在 `workspace-boundary.json` 记录 demo 提交、被测 Framework（发布提交、树 OID、版本与
 source_commit、`local_patch` 状态与物化清单）、`copied`、`excluded`、安装结果和各 Case 的 `case_seeded`。
