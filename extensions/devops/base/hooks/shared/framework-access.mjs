@@ -193,6 +193,101 @@ export function sourcesForBlueprintCandidate(projectRoot, blueprintId, draft, { 
   return sourcesOf(native, draft, blueprintId, { issues, bytes, canonicalPath: resolvedCanonical });
 }
 
+/** 蓝图 CU 推进与活跃 run 只读判定：直接复用原生 `deriveChangeUnitReadySet` 与 `deriveChangeUnitProgressionDecision`，不静默吞错。 */
+export function cuProgression(projectRoot, blueprintId) {
+  const bpRead = readBlueprint(projectRoot, blueprintId, 'delivery');
+  if (bpRead.status !== 'ok') {
+    return {
+      status: bpRead.status,
+      error: (bpRead.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || bpRead.status,
+      owner: 'design',
+      blueprint: bpRead,
+      units: [],
+      ready: [],
+      completion_by_id: {},
+      active_runs: [],
+      corrupt_runs: [],
+      all_completed: false,
+      decision: null,
+      prep_entry: null,
+    };
+  }
+  const native = loadNative(projectRoot);
+  try {
+    const { deriveChangeUnitReadySet } = native.module('scripts/utils/change-unit-ready-set.ts');
+    const { inspectActiveChangeUnitRuns, deriveChangeUnitProgressionDecision } = native.module('scripts/utils/change-unit-progress-loop.ts');
+    const { evaluateDesignPreparationEntry } = native.module('scripts/utils/change-unit-design-preparation.ts');
+    const readySet = deriveChangeUnitReadySet(native.root, blueprintId);
+    const runInsp = inspectActiveChangeUnitRuns(native.root, readySet.units ?? []);
+    const decision = deriveChangeUnitProgressionDecision(readySet, runInsp);
+    const prepEntry = evaluateDesignPreparationEntry(native.root, blueprintId);
+    const completionById = {};
+    for (const [k, v] of readySet.completionById?.entries?.() ?? []) completionById[k] = v;
+    return {
+      status: 'ok',
+      error: null,
+      owner: null,
+      blueprint: bpRead,
+      units: (readySet.units ?? []).map(u => ({
+        change_unit_id: u.change_unit_id,
+        blueprint_id: u.blueprint_id,
+        priority: u.priority,
+        feature_id: readySet.completionById?.get?.(u.change_unit_id)?.featureId ?? `${u.blueprint_id}--${u.change_unit_id}`,
+        design_refs: u.design_refs ?? [],
+        dependencies: u.dependencies ?? [],
+      })),
+      ready: (readySet.ready ?? []).map(u => ({
+        change_unit_id: u.change_unit_id,
+        feature_id: readySet.completionById?.get?.(u.change_unit_id)?.featureId ?? `${u.blueprint_id}--${u.change_unit_id}`,
+        priority: u.priority,
+      })),
+      completion_by_id: completionById,
+      active_runs: runInsp.active ?? [],
+      corrupt_runs: runInsp.corrupt ?? [],
+      all_completed: Boolean(readySet.allCompleted),
+      decision: {
+        action: decision.action,
+        reasons: decision.reasons ?? [],
+        active_run: decision.activeRun ?? null,
+        selected: decision.selected ? {
+          change_unit_id: decision.selected.change_unit_id,
+          feature_id: completionById[decision.selected.change_unit_id]?.featureId ?? `${decision.selected.blueprint_id}--${decision.selected.change_unit_id}`,
+          priority: decision.selected.priority,
+        } : null,
+      },
+      prep_entry: prepEntry ? { can_enter: Boolean(prepEntry.canEnter), reasons: prepEntry.reasons ?? [] } : null,
+    };
+  } catch (e) {
+    return { ...failure('invalid', e), error: String(e?.message ?? e), owner: 'design', blueprint: bpRead, units: [], ready: [], completion_by_id: {}, active_runs: [], corrupt_runs: [], all_completed: false, decision: null, prep_entry: null };
+  }
+}
+
+/** 复用空链作用域只读校验：复用原生 `verifyReusedExecutionScope`，不自造完成判定。 */
+export function verifyReusedScope(projectRoot, feature, { goalRunId = undefined } = {}) {
+  const native = loadNative(projectRoot);
+  try {
+    const { resolveEffectiveScopeSource } = native.module('scripts/utils/goal-run-creation.ts');
+    const { verifyReusedExecutionScope } = native.module('scripts/utils/verify-feature-completion.ts');
+    const resolvedScope = resolveEffectiveScopeSource(native.root, feature, goalRunId);
+    if (!resolvedScope?.scope) {
+      return { status: 'not_frozen', complete: false, reasons: ['范围尚未冻结'], scope: null, run_id: resolvedScope?.run_id ?? null };
+    }
+    const res = verifyReusedExecutionScope(native.root, feature, resolvedScope.scope);
+    return {
+      status: 'ok',
+      complete: Boolean(res.complete),
+      reasons: res.reasons ?? [],
+      completion_target: resolvedScope.scope.completion_target ?? null,
+      phase_chain: Array.isArray(resolvedScope.scope.phase_chain) ? [...resolvedScope.scope.phase_chain] : [],
+      reused_phases: Array.isArray(resolvedScope.scope.reused_phases) ? [...resolvedScope.scope.reused_phases] : [],
+      requested_results: Array.isArray(resolvedScope.scope.requested_results) ? [...resolvedScope.scope.requested_results] : [],
+      run_id: resolvedScope.run_id ?? null,
+    };
+  } catch (e) {
+    return { ...failure('invalid', e), complete: false, reasons: [String(e?.message ?? e)] };
+  }
+}
+
 /** 蓝图的活动施工单位：原生枚举，去掉被精确取代而退役的；目录取原生身份给出的位置。 */
 function activeUnits(native, projectRoot, blueprintId, reportPhases) {
   const retired = native.module('scripts/utils/component-closure-inputs.ts').retiredChangeUnitIds(native.root, blueprintId);
@@ -1246,7 +1341,11 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
       return out;
     }
     out.scope = 'frozen';
+    out.completion_target = resolvedScope.scope?.completion_target ?? null;
     out.phase_chain = Array.isArray(resolvedScope.scope?.phase_chain) ? [...resolvedScope.scope.phase_chain] : null;
+    out.reused_phases = Array.isArray(resolvedScope.scope?.reused_phases) ? [...resolvedScope.scope.reused_phases] : null;
+    out.obligations = Array.isArray(resolvedScope.scope?.obligations) ? [...resolvedScope.scope.obligations] : null;
+    out.unresolved = Array.isArray(resolvedScope.scope?.unresolved) ? [...resolvedScope.scope.unresolved] : null;
     out.requested_results = Array.isArray(resolvedScope.scope?.requested_results) ? [...resolvedScope.scope.requested_results] : null;
     out.scope_owner = resolvedScope.run_id ? 'run' : (resolvedScope.source ?? 'feature');
     out.run_id = resolvedScope.run_id ?? goalRunId ?? null;

@@ -518,7 +518,7 @@ def _prompt_menu_mismatch(prompt_text: Any, opt: dict, all_options: list[dict],
 
 def _resolve_delivery_selection(root: Path, features_dir: str, feature: str,
                                 user_choice_evidence: dict | None) -> dict | None:
-    """统一交付选择真源：优先读产品 `state.json` 的 `delivery-target` / `st.delivery`，对照同段 `user_choice_evidence` 核来源一致。"""
+    """统一交付选择真源：只认产品 `state.json` 的 `delivery-target` 回答（与当次 basis/选项核对）或未经操作篡改的正式授权，不把主持单方标注或初稿文本当产品已确认选择。"""
     def fail(source: str, reason: str, **extra: Any) -> dict:
         return {
             "status": "undetermined", "option_id": None, "label": None,
@@ -534,7 +534,7 @@ def _resolve_delivery_selection(root: Path, features_dir: str, feature: str,
     remote = system_requirement(feature)
     active = [o for o in options if remote or not o.get("remote_only")]
 
-    # 1) 读取产品权威 state.json
+    # 1) 读取产品权威 state.json（以 answers['delivery-target'] 为先，拒绝恢复态 'restored' 或无凭覆盖）
     st: dict[str, Any] | None = None
     state_path = root / features_dir / feature / "AR" / "story-src" / "state.json"
     if state_path.is_file():
@@ -553,7 +553,23 @@ def _resolve_delivery_selection(root: Path, features_dir: str, feature: str,
              if isinstance(a, dict) and a.get("id") == "delivery-target"),
             None,
         )
-        prod_choice = str((prod_del or {}).get("target") or (prod_del or {}).get("decision") or (prod_ans or {}).get("choice") or "").strip()
+        ans_choice = str((prod_ans or {}).get("choice") or "").strip()
+        del_target = str((prod_del or {}).get("target") or (prod_del or {}).get("decision") or "").strip()
+        if del_target == "restored":
+            del_target = ""
+        if ans_choice and del_target and ans_choice != del_target:
+            return fail("product_state", f"来源不一致：产品问答登记「{ans_choice}」与 st.delivery「{del_target}」冲突")
+        story_sha = (st.get("story") or {}).get("story_sha256") if isinstance(st.get("story"), dict) else None
+        if prod_ans and prod_ans.get("basis") and story_sha:
+            expected_basis = hashlib.sha256(json.dumps({
+                "feature": feature,
+                "source": "system" if remote else "local",
+                "story_sha256": story_sha,
+                "option_ids": [o["id"] for o in active],
+            }, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+            if str(prod_ans.get("basis")) != expected_basis:
+                return fail("product_state", f"产品交付问答基线已失效（basis={prod_ans.get('basis')} != {expected_basis}）")
+        prod_choice = ans_choice or del_target
 
     hdd = (user_choice_evidence.get("host_delivery_decision")
            if isinstance(user_choice_evidence, dict) and isinstance(user_choice_evidence.get("host_delivery_decision"), dict)
@@ -613,23 +629,9 @@ def _resolve_delivery_selection(root: Path, features_dir: str, feature: str,
         mismatch = _prompt_menu_mismatch(hdd.get("prompt"), opt, options)
         if mismatch:
             return fail("host_delivery_decision", f"来源不一致：{mismatch}", **verbatim)
-        lbl = hdd.get("label")
-        return {
-            "status": "determined",
-            "option_id": opt["id"],
-            "label": lbl.strip() if isinstance(lbl, str) and lbl.strip() else opt.get("label"),
-            "phases": list(opt.get("phases") or []),
-            "expected_results": list(opt.get("expected_results") or []),
-            "source": str(hdd.get("source") or "host_delivery_decision"),
-        }
-
-    def _exact(raw: Any) -> list[dict]:
-        if raw is None:
-            return []
-        t = re.sub(r"[。．.!！\s]+$", "", str(raw).strip())
-        if not t:
-            return []
-        return [o for o in active if t == o.get("label") or t == o.get("id")]
+        return fail("host_delivery_decision",
+                    f"仅主持标注「{opt.get('label') or opt['id']}」，产品尚未收到并登记交付选择",
+                    **verbatim)
 
     single_init = (
         user_choice_evidence["initial_requests"][0]
@@ -639,26 +641,13 @@ def _resolve_delivery_selection(root: Path, features_dir: str, feature: str,
         and isinstance(user_choice_evidence["initial_requests"][0], dict)
         else None
     )
-    if single_init is not None:
-        init_matched = _exact(single_init.get("text"))
-        if len(init_matched) == 1:
-            opt = init_matched[0]
-            return {
-                "status": "determined",
-                "option_id": opt["id"],
-                "label": opt.get("label"),
-                "phases": list(opt.get("phases") or []),
-                "expected_results": list(opt.get("expected_results") or []),
-                "source": "initial_request",
-            }
-
     last_reply = next((r for r in reversed(replies) if isinstance(r, dict)), None)
     if last_reply is not None:
-        src, raw_prompt, raw_text, why = "reply", last_reply.get("prompt"), last_reply.get("text"), "缺少产品交付登记或明确的交付选择"
+        src, raw_prompt, raw_text, why = "reply", last_reply.get("prompt"), last_reply.get("text"), "缺少产品交付登记，不能从答复正文自动认定交付选择"
     elif single_init is not None:
-        src, raw_prompt, raw_text, why = "initial_request", None, single_init.get("text"), "初始请求未精确对应合同交付选项"
+        src, raw_prompt, raw_text, why = "initial_request", None, single_init.get("text"), "缺少产品交付登记，初始请求文本不替代产品问答确认"
     else:
-        src, raw_prompt, raw_text, why = "none", None, None, "缺少可核实的交付选择或初始请求证据"
+        src, raw_prompt, raw_text, why = "none", None, None, "缺少可核实的产品交付登记或交付选择证据"
     extra: dict[str, Any] = {}
     if raw_prompt is not None:
         extra["prompt"] = raw_prompt
@@ -905,10 +894,7 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
         missing.append(f"交付选择为「{selection.get('label') or selected_id}」，尚未推进到观察终点 {label(end_at)}")
     elif end_at["kind"] == "phase" and isinstance(selection, dict) and selection.get("status") == "determined":
         sel_phases = set(selection.get("phases") or [])
-        covered_phases = set(sel_phases)
-        if selected_id == "spec_plan" and "plan" in sel_phases:
-            covered_phases.add("spec")
-        uncovered = [p for p in phases if p not in covered_phases]
+        uncovered = [p for p in phases if p not in sel_phases]
         if uncovered:
             missing.append(f"已授权阶段 {list(selection.get('phases') or [])} 尚未覆盖观察终点 {label(end_at)}（缺少 {'、'.join(uncovered)}）")
     elif end_at["kind"] == "design_handoff" and selected_id == "pause":

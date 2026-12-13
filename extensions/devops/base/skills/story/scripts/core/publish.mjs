@@ -273,9 +273,9 @@ export function finalizeArchive(projectRoot, feature) {
   pub.archive.completed_at = nowIso();
   atomicWriteJson(paths.publishPath, pub);
   const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
-  st.delivery = { target: 'submit', decision: 'submit', receipt: `${paths.featureRel}/AR/story-src/publish.json`, archive_id: pub.archive.id, story_sha256: pub.archive.registered_story_sha256, items: Object.keys(pub.archive.items), published_sha256: publishedShaMap, completed_at: pub.archive.completed_at };
+  st.publish_state = { status: 'submitted', receipt: `${paths.featureRel}/AR/story-src/publish.json`, archive_id: pub.archive.id, story_sha256: pub.archive.registered_story_sha256, items: Object.keys(pub.archive.items), published_sha256: publishedShaMap, completed_at: pub.archive.completed_at };
   atomicWriteJson(paths.statePath, st);
-  return { ok: true, feature: paths.feature, archive_id: pub.archive.id, completed_at: pub.archive.completed_at, items: pub.archive.items, delivery: st.delivery };
+  return { ok: true, feature: paths.feature, archive_id: pub.archive.id, completed_at: pub.archive.completed_at, items: pub.archive.items, publish_state: st.publish_state, delivery: st.delivery ?? null };
 }
 
 export function prepareRestore(projectRoot, feature, { archiveId = null, reply = null } = {}) {
@@ -324,7 +324,7 @@ export function finalizeRestore(projectRoot, feature) {
     try { if (fs.existsSync(abs)) fs.unlinkSync(abs); } catch {}
   }
   const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
-  st.delivery = { ...(st.delivery ?? {}), target: 'restored', decision: 'restored', restored_archive_id: pub.restore.archive_id, restored_at: pub.restore.completed_at, receipt: `${paths.featureRel}/AR/story-src/publish.json` };
+  st.publish_state = { ...(st.publish_state ?? {}), status: 'restored', restored_archive_id: pub.restore.archive_id, restored_at: pub.restore.completed_at, receipt: `${paths.featureRel}/AR/story-src/publish.json` };
   atomicWriteJson(paths.statePath, st);
-  return { ok: true, feature: paths.feature, archive_id: pub.restore.archive_id, completed_at: pub.restore.completed_at, backup: item.backup };
+  return { ok: true, feature: paths.feature, archive_id: pub.restore.archive_id, completed_at: pub.restore.completed_at, backup: item.backup, publish_state: st.publish_state, delivery: st.delivery ?? null };
 }

@@ -4,8 +4,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  atomicWriteJson, canonicalJson, CommandFailure, createContext, driveNext, failResult,
-  loadStateForFeature, readStatus, readText, resolveProjectPaths, sha256Hex,
+  atomicWriteJson, authorizedDeliveryPlan, canonicalJson, CommandFailure, createContext, driveNext, failResult,
+  frozenActionCommand, loadStateForFeature, nextPendingPhaseForCu, readStatus, readText, resolveAuthorizedDeliveryTarget,
+  resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
   applyMeetingCorrections, captionImage, designSource, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError,
@@ -30,7 +31,7 @@ import {
   updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
 } from './update.mjs';
 import { afterCommand, recordUsage, STEPS as USAGE_STEPS } from './usage.mjs';
-import { readBlueprint, loadNative } from '../../../../hooks/shared/framework-access.mjs';
+import { loadNative, readBlueprint, readFeature, verifyReusedScope } from '../../../../hooks/shared/framework-access.mjs';
 import { prepareCuRequirement, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
@@ -198,15 +199,23 @@ async function main() {
           throw new GateError(`非法 --delivery 值：${deliveryChoice}（应为 ${allowedOpts.map(o => o.key).join('|')}）`);
         }
         const st = readJsonSafe(paths.statePath);
-        if (st && !st.delivery?.target) {
+        if (st?.pending_question?.id === 'delivery-target') {
+          throw new GateError('当前存在待答交付去向问题 delivery-target，禁止绕过提问写入交付状态；请由用户真实答复后执行 decide --input');
+        }
+        const existingAuth = st ? resolveAuthorizedDeliveryTarget(paths, st) : { target: '' };
+        if (existingAuth.target) {
+          throw new GateError(`已存在生效交付授权（${existingAuth.target}，来源=${existingAuth.source}），禁止用 --delivery 覆盖原回答`);
+        }
+        if (st) {
           st.delivery = {
             target: deliveryChoice,
             decision: deliveryChoice,
             phases: picked.phases,
             expected_results: picked.expected_results,
+            authorization_source: 'cli_delivery_flag',
+            story_sha256: st.story?.story_sha256 ?? null,
             decided_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
           };
-          if (st.pending_question?.id === 'delivery-target') delete st.pending_question;
           atomicWriteJson(paths.statePath, st);
           statusOpts._bpCache = {};
           res = driveNext(projectRoot, feature, statusOpts);
@@ -457,7 +466,7 @@ async function main() {
       return res.ok === false ? 1 : 0;
     }
     if (cmd === 'dispatch') {
-      const phase = values.get('--phase') || 'spec', prepareOnly = flags.has('--prepare-only');
+      const explicitPhase = values.get('--phase') || null, prepareOnly = flags.has('--prepare-only');
       const native = loadNative(projectRoot);
       const { classifyFeatureId } = native.module('scripts/utils/feature-identity.js');
       const featKind = classifyFeatureId(feature);
@@ -465,7 +474,7 @@ async function main() {
         emit({
           ok: true,
           feature,
-          phase,
+          phase: explicitPhase || 'spec',
           kind: featKind?.kind ?? 'feature',
           scope: null,
           scope_owner: null,
@@ -478,15 +487,34 @@ async function main() {
         }, jsonMode);
         return 0;
       }
+      const storyFeatureArg = values.get('--story-feature') || featKind?.blueprintId || null;
+      let parentAuth = null;
+      if (storyFeatureArg) {
+        const parentPaths = resolveProjectPaths(projectRoot, storyFeatureArg);
+        const parentLoaded = loadStateForFeature(parentPaths);
+        if (parentLoaded.ok && parentLoaded.exists && parentLoaded.state) {
+          parentAuth = resolveAuthorizedDeliveryTarget(parentPaths, parentLoaded.state);
+        }
+      }
+      const authPlan = authorizedDeliveryPlan(parentAuth);
+      const preRes = readFeature(projectRoot, feature, explicitPhase || authPlan.phases[0] || 'spec');
+      let phase = explicitPhase;
+      if (!phase) {
+        if (preRes?.scope === 'frozen' && Array.isArray(preRes.phase_chain) && preRes.phase_chain.length) {
+          phase = nextPendingPhaseForCu(projectRoot, feature, preRes, authPlan.phases)?.phase ?? preRes.phase_chain[0];
+        } else {
+          phase = authPlan.phases[0] || 'spec';
+        }
+      }
       const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
-      const storyFeatureArg = values.get('--story-feature');
+      const reqFileArg = values.get('--requirement-file') || null;
       const cuReq = prepareCuRequirement(projectRoot, feature, {
         phase,
         uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
         adapter: values.get('--adapter'),
         fidelity: values.get('--fidelity'),
         storyFeature: storyFeatureArg,
-        requirementFile: values.get('--requirement-file'),
+        requirementFile: reqFileArg,
         requirement: values.get('--requirement'),
         preserveExisting: flags.has('--preserve-existing'),
       });
@@ -494,19 +522,44 @@ async function main() {
         out: values.get('--out') || null,
         cuRequirementPath: cuReq.path,
       });
-      let reqBasisFile = values.get('--requirement-file') || null;
-      if (!reqBasisFile && storyFeatureArg) {
-        const sp = resolveProjectPaths(projectRoot, storyFeatureArg).storyPath;
-        if (fs.existsSync(sp)) reqBasisFile = `${resolveProjectPaths(projectRoot, storyFeatureArg).featureRel}/AR/story.md`;
+      const afterRes = preRes?.scope === 'frozen' ? preRes : readFeature(projectRoot, feature, phase);
+      const reqBasisFile = reqFileArg
+        || (afterRes?.scope === 'frozen' && afterRes?.requirement_path ? afterRes.requirement_path : cuReq.path);
+      const adapterArg = values.get('--adapter') || '<adapter>';
+      let nextPublicCmd = null;
+      let statusCommand = null;
+      let alreadySatisfied = false;
+      let reusedScope = null;
+      let missing = [];
+      if (card.scope === 'frozen') {
+        const chain = Array.isArray(afterRes?.phase_chain) ? afterRes.phase_chain : [];
+        if (card.scope_owner === 'run' && afterRes?.run_id) {
+          nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${feature} --run-id ${afterRes.run_id} --adapter ${adapterArg} --run-mode attended --next`;
+          statusCommand = `npx ts-node framework/harness/scripts/goal-status.ts --feature ${feature} --run-id ${afterRes.run_id}`;
+        } else if (!chain.length) {
+          reusedScope = verifyReusedScope(projectRoot, feature, { goalRunId: afterRes?.run_id ?? undefined });
+          if (reusedScope.complete) {
+            alreadySatisfied = true;
+          } else {
+            missing = reusedScope.reasons ?? ['空链复用结果或请求产物缺失'];
+          }
+        } else {
+          const pending = nextPendingPhaseForCu(projectRoot, feature, afterRes, explicitPhase ? [explicitPhase] : authPlan.phases);
+          const dispOk = pending?.disposition?.status === 'ok' && pending.disposition.completion_eligible && !(pending.disposition.completion_blocking?.length);
+          if (dispOk) {
+            alreadySatisfied = true;
+          } else {
+            nextPublicCmd = frozenActionCommand(feature, afterRes, pending);
+          }
+        }
+      } else {
+        const reqResArg = values.get('--requested-results')
+          ? values.get('--requested-results').split(',').map(s => s.trim()).filter(Boolean)
+          : (parentAuth?.target ? authPlan.expectedResults : (phase === 'plan' ? ['plan'] : ['spec', 'plan', 'coding', 'review', 'ut', 'testing']));
+        const compTarget = (parentAuth?.target === 'spec_plan' || (!parentAuth?.target && phase === 'plan')) ? 'request' : 'feature';
+        const reqPhases = parentAuth?.target ? authPlan.phases : (phase === 'plan' ? ['plan'] : ['spec', 'plan', 'coding', 'review', 'ut', 'testing']);
+        nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --prepare-scope --completion-target ${compTarget} --requested-phases ${reqPhases.join(',')} --requested-results ${(reqResArg.length ? reqResArg : reqPhases).join(',')} --feature ${feature} --requirement-file ${reqBasisFile}`;
       }
-      if (!reqBasisFile) reqBasisFile = cuReq.path;
-      const nextPublicCmd = card.scope === 'frozen'
-        ? (card.scope_owner === 'run'
-          ? `npx ts-node scripts/goal-mode-entry.ts --feature ${feature} --phase ${phase}`
-          : `npx ts-node scripts/harness-runner.ts --phase ${phase} --feature ${feature}`)
-        : (phase === 'plan'
-          ? `npx ts-node scripts/goal-mode-entry.ts --prepare-scope --completion-target request --requested-phases plan --requested-results plan --feature ${feature} --requirement-file ${reqBasisFile}`
-          : `npx ts-node scripts/goal-mode-entry.ts --prepare-scope --feature ${feature} --requirement-file ${reqBasisFile}`);
       let uRes = null;
       if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
       emit({
@@ -516,12 +569,18 @@ async function main() {
         kind: 'cu',
         scope: card.scope,
         scope_owner: card.scope_owner ?? null,
+        run_id: afterRes?.run_id ?? null,
         prepared: true,
         prepare_only: prepareOnly,
+        already_satisfied: alreadySatisfied,
+        ...(parentAuth?.target ? { authorized_target: parentAuth.target } : {}),
         cu_requirement: cuReq,
         files: card.files,
         partCount: card.partCount,
         next_public_command: nextPublicCmd,
+        ...(statusCommand ? { status_command: statusCommand } : {}),
+        ...(reusedScope ? { reused_scope: reusedScope } : {}),
+        ...(missing.length ? { blocked: true, missing } : {}),
         ...(uRes && !uRes.ok ? { usage_errors: uRes.errors } : {}),
       }, jsonMode);
       return 0;

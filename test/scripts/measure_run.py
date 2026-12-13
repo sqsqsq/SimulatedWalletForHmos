@@ -1021,26 +1021,72 @@ def _collect_review_lifecycle(calls: list[dict], target_run: Path | None) -> dic
 
     state_present = False
     blueprint_admitted: bool | None = None
+    admitted_round_id: int | None = None
+    admitted_task_sha256: str | None = None
+    admitted_task_path: str | None = None
+    reviews_by_task: dict[str, dict] = {}
+    any_state_received = False
     if target_run is not None:
+        cand_states: list[Path] = []
         art_features = target_run / "artifact" / "doc" / "features"
         if art_features.is_dir():
-            for st_path in sorted(art_features.glob("*/AR/story-src/state.json")):
-                try:
-                    st = json.loads(st_path.read_text(encoding="utf-8").lstrip("\ufeff"))
-                except (OSError, UnicodeDecodeError, ValueError):
-                    continue
-                if not isinstance(st, dict):
-                    continue
-                state_present = True
-                bp = st.get("blueprint")
-                if isinstance(bp, dict) and isinstance(bp.get("admitted"), bool):
+            cand_states.extend(sorted(art_features.glob("*/AR/story-src/state.json")))
+        art_single = target_run / "artifact" / "AR" / "story-src" / "state.json"
+        if art_single.is_file():
+            cand_states.append(art_single)
+        for st_path in cand_states:
+            try:
+                st = json.loads(st_path.read_text(encoding="utf-8").lstrip("\ufeff"))
+            except (OSError, UnicodeDecodeError, ValueError):
+                continue
+            if not isinstance(st, dict):
+                continue
+            state_present = True
+            bp = st.get("blueprint")
+            if isinstance(bp, dict):
+                adm_obj = bp.get("admission")
+                if isinstance(adm_obj, dict) and adm_obj.get("status") == "pass":
+                    blueprint_admitted = True
+                elif isinstance(bp.get("admitted"), bool):
                     blueprint_admitted = bp["admitted"]
-                for rev in st.get("reviews") or []:
-                    if isinstance(rev, dict) and rev.get("received") and rev.get("task"):
-                        received_tasks.add(_writer_path(rev["task"]))
-                q_obj = st.get("questioning")
-                if isinstance(q_obj, dict) and q_obj.get("received") and q_obj.get("task"):
-                    received_tasks.add(_writer_path(q_obj["task"]))
+                elif bp.get("admitted_round_id") is not None:
+                    blueprint_admitted = True
+                elif blueprint_admitted is None:
+                    blueprint_admitted = False
+                if isinstance(bp.get("admitted_round_id"), int):
+                    admitted_round_id = bp["admitted_round_id"]
+                if isinstance(bp.get("admitted_task_sha256") or bp.get("task_sha256"), str):
+                    admitted_task_sha256 = str(bp.get("admitted_task_sha256") or bp.get("task_sha256"))
+                if isinstance(bp.get("task"), str) and bp["task"].strip():
+                    admitted_task_path = _writer_path(bp["task"])
+            for rev in st.get("reviews") or []:
+                if not isinstance(rev, dict):
+                    continue
+                is_bp_q = (rev.get("kind") == "blueprint_questioning") or (rev.get("kind") is None and "questioning" in str(rev.get("task") or ""))
+                if not is_bp_q:
+                    continue
+                t_norm = _writer_path(rev["task"]) if rev.get("task") else None
+                rec = rev.get("received")
+                has_rec = isinstance(rec, dict) and bool(rec)
+                if has_rec:
+                    any_state_received = True
+                    if t_norm:
+                        received_tasks.add(t_norm)
+                if t_norm:
+                    reviews_by_task[t_norm] = {
+                        "round_id": rev.get("round_id"),
+                        "task_sha256": rev.get("task_sha256"),
+                        "superseded": bool(rev.get("superseded")),
+                        "disposition": rev.get("disposition"),
+                        "received": has_rec,
+                        "blocker_count": rec.get("blocker_count") if has_rec else None,
+                    }
+            if blueprint_admitted is None and reviews_by_task:
+                blueprint_admitted = False
+            q_obj = st.get("questioning")
+            if isinstance(q_obj, dict) and q_obj.get("received") and q_obj.get("task"):
+                any_state_received = True
+                received_tasks.add(_writer_path(q_obj["task"]))
     return {
         "calls_known": True,
         "receive_calls": receive_calls,
@@ -1049,7 +1095,30 @@ def _collect_review_lifecycle(calls: list[dict], target_run: Path | None) -> dic
         "received_tasks": received_tasks,
         "state_present": state_present,
         "blueprint_admitted": blueprint_admitted,
+        "admitted_round_id": admitted_round_id,
+        "admitted_task_sha256": admitted_task_sha256,
+        "admitted_task_path": admitted_task_path,
+        "reviews_by_task": reviews_by_task,
+        "any_state_received": any_state_received,
     }
+
+
+def _extract_receipt_dicts(text: str) -> list[dict]:
+    dec = json.JSONDecoder()
+    out: list[dict] = []
+    idx = 0
+    while idx < len(text):
+        pos = text.find("{", idx)
+        if pos < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(text, pos)
+            if isinstance(obj, dict):
+                out.append(obj)
+            idx = max(end, pos + 1)
+        except json.JSONDecodeError:
+            idx = pos + 1
+    return out
 
 
 def _closing_valid_receipt(prompt: str, reply: dict, settled: str, row: dict) -> Any:
@@ -1062,11 +1131,35 @@ def _closing_valid_receipt(prompt: str, reply: dict, settled: str, row: dict) ->
         actual = row.get("actual_report") or {}
         if actual.get("verified") is True:
             return True
-    json_match = re.search(r"\{[\s\S]*\"report_path\"\s*:\s*\"([^\"]+)\"[\s\S]*\"sha256\"\s*:\s*\"([0-9a-fA-F]{64})\"[\s\S]*\}", text)
-    if json_match:
+    expected_report = row.get("expected_report_file")
+    exp_norm = _writer_path(expected_report) if expected_report else None
+    exp_base = Path(exp_norm).name if exp_norm else None
+    saw_receipt_candidate = False
+    for obj in _extract_receipt_dicts(text):
+        if "report_path" not in obj and "sha256" not in obj:
+            continue
+        saw_receipt_candidate = True
+        rp = obj.get("report_path")
+        sha = obj.get("sha256")
+        if not isinstance(rp, str) or not rp.strip():
+            continue
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha.strip().lower()):
+            continue
+        if "status" in obj and obj.get("status") != "ok":
+            continue
+        if "blocker_count" in obj and (
+            isinstance(obj.get("blocker_count"), bool)
+            or not isinstance(obj.get("blocker_count"), int)
+            or obj.get("blocker_count") < 0
+        ):
+            continue
+        if exp_norm:
+            rp_norm = _writer_path(rp)
+            if rp_norm != exp_norm and Path(rp_norm).name != exp_base:
+                continue
         return True
-    if row.get("role") == "questioning" and ("不返回回执" in text or "未写入" in text or "作废" in text):
-        return False
+    if row.get("role") == "questioning":
+        return False if (saw_receipt_candidate or text.strip()) else "unknown"
     if row.get("role") == "story_review" and row.get("actual_report"):
         return False
     return "unknown"
@@ -1429,7 +1522,7 @@ DELEGATING_TOOLS = {"subagent", "subagent_fork", "task"}
 STARTED_RE = re.compile(r"started subagent (\S+)")
 BLUEPRINT_FILE_RE = re.compile(r"[\\/]blueprint[\\/]")
 #: S45 退掉旧质询派审头后，改按蓝图质询目录或读者报告原件路径识别委派角色
-QUESTIONING_PATH_RE = re.compile(r"(?:^|[\\/\"'`\s])[^\s\"'`]*blueprint[/\\]questioning[/\\][0-9a-f]{8,}[/\\](?:reply\.md|task\.md|candidate\.yaml)")
+QUESTIONING_PATH_RE = re.compile(r"(?:^|[\\/\"'`\s])([^\s\"'`]*blueprint[/\\]questioning[/\\][0-9a-f]{8,}(?:[/\\]r\d+)?[/\\](?:reply\.md|task\.md|candidate\.yaml))")
 STORY_REVIEW_PATH_RE = re.compile(r"(?:^|[\\/\"'`\s])[^\s\"'`]*review-original\.\d+\.md")
 
 
@@ -3041,28 +3134,85 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
                 row["admitted"] = "unknown"
             else:
                 rec_tasks = review_lifecycle.get("received_tasks") or set()
-                task_hits = [_writer_path(p) for p in QUESTIONING_PATH_RE.findall(prompt or "")]
+                reviews_by_task = review_lifecycle.get("reviews_by_task") or {}
+                task_hits: list[str] = []
+                for p in QUESTIONING_PATH_RE.findall(prompt or ""):
+                    norm_p = _writer_path(p)
+                    if norm_p.endswith("/reply.md") or norm_p.endswith("/candidate.yaml"):
+                        task_hits.append(_writer_path(Path(norm_p).parent / "task.md"))
+                    elif norm_p.endswith("/task.md"):
+                        task_hits.append(norm_p)
                 if expected_report_file:
                     task_hits.append(_writer_path(Path(expected_report_file).parent / "task.md"))
-                matched_receive = any(t in rec_tasks for t in task_hits if t)
-                if matched_receive:
+                if not task_hits and isinstance(d.get("child"), dict):
+                    child_group_len = len(by_cid.get(str(d["cid"] or ""), []))
+                    child_hits: list[str] = []
+                    for c_call in d["child"].get("calls") or []:
+                        ct = c_call.get("time")
+                        if child_group_len > 1 and (
+                            ct is None
+                            or (t_start is not None and ct < t_start)
+                            or (t_next is not None and ct >= t_next)
+                        ):
+                            continue
+                        c_raw = json.dumps(c_call.get("args") or {}, ensure_ascii=False)
+                        for p in QUESTIONING_PATH_RE.findall(c_raw):
+                            norm_p = _writer_path(p)
+                            if norm_p.endswith(("/reply.md", "/candidate.yaml", "/task.md")):
+                                child_hits.append(_writer_path(Path(norm_p).parent / "task.md"))
+                    child_hits = list(dict.fromkeys(child_hits))
+                    if len(child_hits) == 1:
+                        task_hits.extend(child_hits)
+                task_hits = list(dict.fromkeys(t for t in task_hits if t))
+                matched_rev_tasks = [t for t in task_hits if t in reviews_by_task]
+                matched_rec_tasks = [t for t in task_hits if t in rec_tasks]
+                matched_task = matched_rev_tasks[0] if len(matched_rev_tasks) == 1 else (matched_rec_tasks[0] if len(matched_rec_tasks) == 1 else (task_hits[0] if len(task_hits) == 1 else None))
+                rev_info = reviews_by_task.get(matched_task) if matched_task else None
+                if matched_task:
+                    row["task_path"] = matched_task
+                if rev_info and rev_info.get("round_id") is not None:
+                    row["round_id"] = rev_info["round_id"]
+
+                # product_received：只按本轮绑定判断；缺乏可唯一关联到本轮的 task 时，只要跑里有收件就不盲猜 False
+                if rev_info is not None:
+                    row["product_received"] = bool(rev_info.get("received") or matched_task in rec_tasks)
+                elif matched_rec_tasks:
                     row["product_received"] = True
-                elif review_lifecycle.get("receive_calls", 0) == 0 and (
-                    review_lifecycle.get("calls_known") or review_lifecycle.get("state_present")
-                ):
+                elif review_lifecycle.get("receive_calls", 0) == 0 and not review_lifecycle.get("any_state_received"):
                     row["product_received"] = False
-                elif review_lifecycle.get("calls_known") and task_hits and review_lifecycle.get("all_receives_bound"):
-                    row["product_received"] = False
-                elif review_lifecycle.get("state_present"):
+                elif task_hits and review_lifecycle.get("all_receives_bound"):
                     row["product_received"] = False
                 else:
                     row["product_received"] = "unknown"
-                if review_lifecycle.get("admit_calls", 0) > 0 or review_lifecycle.get("blueprint_admitted") is True:
-                    row["admitted"] = True
-                elif review_lifecycle.get("calls_known") and review_lifecycle.get("admit_calls", 0) == 0:
+
+                # admitted：严格逐轮核对 blueprint.admitted_round_id / admitted_task_sha256 / task，严禁把单次准入广播到全部轮次
+                adm_round = review_lifecycle.get("admitted_round_id")
+                adm_task_sha = review_lifecycle.get("admitted_task_sha256")
+                adm_task_path = review_lifecycle.get("admitted_task_path")
+                bp_admitted = review_lifecycle.get("blueprint_admitted")
+                adm_calls = review_lifecycle.get("admit_calls", 0)
+                if rev_info is not None:
+                    if (
+                        rev_info.get("superseded")
+                        or rev_info.get("disposition") == "withdrawn"
+                        or row["product_received"] is not True
+                        or (isinstance(rev_info.get("blocker_count"), int) and rev_info["blocker_count"] > 0)
+                    ):
+                        row["admitted"] = False
+                    elif adm_round is not None and rev_info.get("round_id") is not None:
+                        same_round = int(rev_info["round_id"]) == int(adm_round)
+                        same_sha = (not adm_task_sha) or (not rev_info.get("task_sha256")) or (rev_info.get("task_sha256") == adm_task_sha)
+                        row["admitted"] = bool(same_round and same_sha)
+                    elif adm_task_path and matched_task:
+                        row["admitted"] = (matched_task == adm_task_path)
+                    elif adm_calls == 0 and bp_admitted is not True:
+                        row["admitted"] = False
+                    else:
+                        row["admitted"] = "unknown"
+                elif adm_calls == 0 and bp_admitted is not True:
                     row["admitted"] = False
-                elif review_lifecycle.get("blueprint_admitted") is False:
-                    row["admitted"] = False
+                elif adm_task_path and matched_task and bp_admitted is True:
+                    row["admitted"] = (matched_task == adm_task_path)
                 else:
                     row["admitted"] = "unknown"
             rows.append(row)
@@ -3108,6 +3258,15 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
         elif review_lifecycle.get("blueprint_admitted") is False:
             overall_admitted = False
 
+    q_rec_true = sum(1 for r in questionings if r["product_received"] is True)
+    q_rec_unk = sum(1 for r in questionings if r["product_received"] == "unknown")
+    if review_lifecycle is None or not (review_lifecycle.get("calls_known") or review_lifecycle.get("state_present")):
+        q_prod_received: Any = None
+    elif q_rec_unk > 0 and q_rec_true == 0 and (review_lifecycle.get("receive_calls", 0) > 0 or review_lifecycle.get("any_state_received")):
+        q_prod_received = "unknown"
+    else:
+        q_prod_received = q_rec_true
+
     return {"delegations": {
         "delegation_counts_known": not problems,
         "observed_intervals": observed,
@@ -3116,11 +3275,10 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
         "questioning_settled": sum(1 for r in questionings if r["settled"] != "unknown"),
         "questioning_unknown_settled": sum(1 for r in questionings if r["settled"] == "unknown"),
         "questioning_valid_receipts": sum(1 for r in questionings if r["valid_receipt"] is True),
-        "questioning_product_received": (
-            sum(1 for r in questionings if r["product_received"] is True)
-            if (review_lifecycle is not None and (review_lifecycle.get("calls_known") or review_lifecycle.get("state_present")))
-            else None
-        ),
+        "questioning_product_received": q_prod_received,
+        "questioning_product_received_unknown": q_rec_unk,
+        "questioning_admitted_rows": sum(1 for r in questionings if r["admitted"] is True),
+        "admitted_round_id": review_lifecycle.get("admitted_round_id") if review_lifecycle else None,
         "story_review_tasks": len(reviews),
         "story_review_dispatches": len(reviews),
         "story_review_settled": sum(1 for r in reviews if r["settled"] != "unknown"),
