@@ -95,8 +95,15 @@
 | 1-6. Spec/Plan/编码/审查/业务级UT/真机测试 | [framework/skills/feature/{spec,plan,coding,code-review,business-ut,device-testing}/SKILL.md](framework/skills/README.md) |
 
 
+### 实例扩展 Skill
 
-<!-- agent-maison:instance-extension:COMPONENT_DESIGN_KNOWLEDGE e074c7403832e56727d4b19b7328a06333e8f378a6c4ac254696aa002cfc43ce -->
+调用对应桥接入口先准备本工作区，再读取插件 Skill。
+
+| 标识 | 插件 | Skill 路径 |
+|------|------|-----------|
+| `story` | devops | doc/extensions/devops/base/skills/story/SKILL.md |
+
+
 ### component-design 设计前知识
 
 动笔前读取适用原文；索引/候选不是事实确认或已读证明。维护写入须沿原授权与时点，不在 run 内擅自刷新图谱。
@@ -111,7 +118,6 @@
 - `framework/profiles/hmos-app/skills/README.md` — 当前 profile 知识与 Skill 资产协议
 - `<module>/code-graph.yaml` — 按相关模块替换 <module>；无图回源码，不自动建图（文件缺失 / 未启用；不声称已消费）
 - component-design knowledge：未声明可选 profile 资产。
-<!-- /agent-maison:instance-extension:COMPONENT_DESIGN_KNOWLEDGE -->
 > **catalog-bootstrap（catalog+glossary）**：正式需求的术语消歧与模块 Scope 消费相应资料；独立编译不要求先建 Catalog/Glossary，专项请求只补实际缺少的输入。
 
 **执行规则**：按当前真实问题读取适用Skill方法；条件加载资料只在触发时读。phase选择工具检查族，不是作者资格。工作单元作者持续修实现与测试输入，正式检查、核验与完成原件由原producer/writer产生。
@@ -135,13 +141,3 @@
 - Skill 索引：[framework/skills/README.md](framework/skills/README.md)
 - 功能需求产物目录：[doc/features](doc/features)
 - catalog-bootstrap 全局阶段命令（无 `--feature`）：`cd framework/harness && npx ts-node harness-runner.ts --phase catalog`（或 `--phase glossary`）
-
-<!-- agent-maison:instance-extension:EXTENSION_SKILL_SECTION e55752bc5b65320ba0268eca17ffb02afe679634fa887605958e6ae5df9f60fa -->
-### 实例扩展 Skill
-
-调用对应桥接入口先准备本工作区，再读取插件 Skill。
-
-| 标识 | 插件 | Skill 路径 |
-|------|------|-----------|
-| `story` | devops | doc/extensions/devops/base/skills/story/SKILL.md |
-<!-- /agent-maison:instance-extension:EXTENSION_SKILL_SECTION -->

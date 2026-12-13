@@ -82,13 +82,13 @@ function blueprintGaps(bp, openOnly = false) {
 export const formatGapDetail = (g) => `${g.ref}（负责方：${g.owner || '未写'}；解锁条件：${g.unlock || '未写'}${g.impact ? `；影响：${g.impact}` : ''}）`;
 export const statDetailMeta = (d) => `**${d.title}**（${d.id}；依据 ${d.refs.join('、') || '—'}${d.badRefs?.length ? `；无效归属 ${d.badRefs.join('、')}` : ''}${d.gapDetails?.length ? `；关联缺口 ${d.gapDetails.map(formatGapDetail).join('；')}` : ''}）`;
 export const externalGapLines = (items) => (items?.length
-  ? ['外部结算埋点缺口（仅挂蓝图 gap，不派生本施工单位上报方法或端侧埋点义务；供作者与审查核对结算负责方、解锁条件与边界）：',
+  ? ['仅挂蓝图缺口的埋点明细（当前未指向任何施工单位设计节点，暂不按本施工单位端侧表强制校验；实际埋点归属与端侧义务须由设计负责方与独立审查按缺口信息确认）：',
     ...items.flatMap(d => ['', statDetailMeta(d), '', d.body || '（正文为空）'])]
   : []);
 
 /**
  * 施工单位承接的统计设计：`{ state, why?, details, unresolved, elsewhere, externalGaps, problems }`。
- * 按原生地址类型逐条核实：已解析的本 CU 地址不吞掉同条明细里的无效地址；合法他方与纯外部 gap 分别归类并保留责任依据。
+ * 按原生地址类型逐条核实：已解析的本 CU 地址不吞掉同条明细里的无效地址；合法他方与仅挂 gap 的明细分别归类并保留责任依据（不从 gap 前缀机械推断无义务）。
  */
 export function designStatPoints(design) {
   if (!design?.blueprint) return { state: 'none', why: '没有蓝图，统计设计不从设计取', details: [], unresolved: [], elsewhere: [], externalGaps: [], problems: [] };
@@ -97,6 +97,7 @@ export function designStatPoints(design) {
   for (const d of (design.blueprint.story_details ?? []).filter(x => x?.kind === 'event')) {
     const refs = (Array.isArray(d.evidence_refs) ? d.evidence_refs : []).map(r => String(r ?? '').trim()).filter(Boolean);
     const badRefs = refs.filter(r => !valid(r)), validRefs = refs.filter(valid);
+    const validNonGapRefs = validRefs.filter(r => !r.startsWith('gap:'));
     const gapDetails = validRefs.filter(r => r.startsWith('gap:')).map(r => gapsByRef.get(r) ?? { ref: r, owner: '', unlock: '', impact: '' });
     const rows = tableRows(d.body, ['统计点']).map(({ cells, at }) => [cells[at[0]], ...cells.filter((_, i) => i !== at[0])]);
     const item = { id: d.id, title: d.title ?? d.id, body: String(d.body ?? '').trim(), refs, badRefs, lead: indicatorLead(d.body), gapRefs: gapDetails.map(g => g.ref), gapDetails, problems: indicatorShape(d), rows };
@@ -104,13 +105,19 @@ export function designStatPoints(design) {
       unresolved.push(item);
       problems.push(`埋点明细「${item.title}」（${item.id}）的 evidence_refs 含无法解析为蓝图设计对象稳定地址的项（${badRefs.join('、') || '空'}）——不能当作无本单位埋点义务跳过，也不能因同条存在其他有效引用而忽略；由设计负责方在蓝图 story_details[].evidence_refs 修正为可解析的原生地址`);
     }
-    if (!design.scope || validRefs.some(r => design.scope.has(r))) mine.push(item);
-    else if (validRefs.length) (validRefs.every(r => r.startsWith('gap:')) ? externalGaps : elsewhere).push(item);
+    const gapOnlyRefs = !badRefs.length && validRefs.length > 0 && validNonGapRefs.length === 0;
+    if (gapOnlyRefs) {
+      externalGaps.push(item);
+    } else if (design.scope ? validNonGapRefs.some(r => design.scope.has(r)) : validNonGapRefs.length > 0) {
+      mine.push(item);
+    } else if (validNonGapRefs.length > 0) {
+      elsewhere.push(item);
+    }
   }
   if (!mine.length) return unresolved.length
     ? { state: 'unresolved', why: problems.join('；'), details: [], unresolved, elsewhere, externalGaps, problems }
     : { state: 'missing', why: (elsewhere.length || externalGaps.length)
-      ? `蓝图 ${design.blueprint.blueprint_id} 的埋点明细${elsewhere.length ? `归属其他施工单位（${elsewhere.map(d => d.id).join('、')}）` : ''}${elsewhere.length && externalGaps.length ? '，另有' : ''}${externalGaps.length ? `纯外部结算缺口（${externalGaps.map(d => d.id).join('、')}）` : ''}，本施工单位无端侧埋点义务`
+      ? `蓝图 ${design.blueprint.blueprint_id} 的埋点明细${elsewhere.length ? `归属其他施工单位（${elsewhere.map(d => d.id).join('、')}）` : ''}${elsewhere.length && externalGaps.length ? '，另有' : ''}${externalGaps.length ? `仅挂蓝图缺口（${externalGaps.map(d => d.id).join('、')}），尚未指向本施工单位设计节点（实际端侧或外部义务待设计负责方与独立审查结合缺口信息确认）` : '，未落在本施工单位'}`
       : `蓝图 ${design.blueprint.blueprint_id} 没有落在本施工单位的埋点明细`, details: [], unresolved: [], elsewhere, externalGaps, problems: [] };
   return { state: mine.some(d => d.rows.length) ? 'ready' : 'empty', details: mine, unresolved, elsewhere, externalGaps, problems };
 }

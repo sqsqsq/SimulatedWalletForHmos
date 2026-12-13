@@ -266,8 +266,14 @@ function unitLines(judged, action) {
  */
 function answerRows(root, id) {
   const dir = featureRoot(root, id);
-  if (!fs.existsSync(path.join(dir, 'AR', 'story-src', 'story-flow.json'))
-      && !fs.existsSync(path.join(dir, 'AR', 'story-src', 'state.json'))) return [];
+  const stLoad = loadStateForFeature({
+    ...resolveProjectPaths(root, id),
+    statePath: path.join(dir, 'AR', 'story-src', 'state.json'),
+    legacyFlowPath: path.join(dir, 'AR', 'story-src', 'story-flow.json'),
+    stateRel: relDisplay(root, path.join(dir, 'AR', 'story-src', 'state.json')),
+    legacyFlowRel: relDisplay(root, path.join(dir, 'AR', 'story-src', 'story-flow.json')),
+  });
+  if (stLoad.ok && !stLoad.exists) return [];
   const answers = requiredAnswers(requirementContext(root, dir));
   if (answers.problems.length) {
     stop(`需求 ${id} 的人答原件`, answers.problems.join('；'), '需求负责方按提示重试派生，答复本身不用重答');
@@ -348,11 +354,11 @@ function blueprintTask(root, id, action, knowledge) {
     const candRawSha = bp.artifactSha256 ?? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, ...bp.canonical_path.split('/')))).digest('hex');
     const candSha = String(candRawSha).startsWith('sha256:') ? candRawSha : `sha256:${candRawSha}`;
     duties.push(
-      `蓝图独立质询唯一派单入口为 \`node ${cliRel} review --prepare --feature ${id}\`（修订轮自动沿上次已收回复按受影响范围复派，禁止另起第二套派单或聊天回全文）。`,
-      `独立质询者按 \`${revRuleRel}\` 与原生 \`/component-design\`（\`framework/skills/reference/app-component-blueprint-workflow.md\`）审阅，写操作核对四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任），只写入派单指定 \`reply.md\` 并返回 ≤200 UTF-8 字节短回执；结果未知的恢复须核真实外部端口说明（无查询能力时不强加查询，查询或同键重送只在请求、主体、对象、参数与合同同时成立时使用）。`,
+      `蓝图独立质询唯一派单入口为 \`node ${cliRel} review --prepare --feature ${id}\`（修订轮自动沿最近已收累计真源按受影响范围复派，禁止另起第二套派单或聊天回全文）。`,
+      `独立质询者按 \`${revRuleRel}\` 与原生 \`/component-design\`（\`framework/skills/reference/app-component-blueprint-workflow.md\`）审阅，写操作核对四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任），只写入派单指定 \`reply.md\` 并返回短回执 JSON（只含 status、report_path、sha256、blocker_count 四字段）；结果未知的恢复须核真实外部端口说明（无查询能力时不强加查询，查询或同键重送只在请求、主体、对象、参数与合同同时成立时使用）。`,
     );
     dispatch.push(
-      `当前被评对象：revision ${bp.blueprint_ref.revision}，候选摘要 \`${candSha}\`，同版投影 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\`（${bp.projection?.status ?? 'missing'}）。唯一派单命令：\`node ${cliRel} review --prepare --feature ${id} --json\`；读规程 \`${revRuleRel}\`（修订轮默认按受影响 scopes 复用前报）。`,
+      `当前被评对象：revision ${bp.blueprint_ref.revision}，候选摘要 \`${candSha}\`，同版投影 \`${bp.projection?.path ?? 'component-blueprint.review.md'}\`（${bp.projection?.status ?? 'missing'}）。唯一派单命令：\`node ${cliRel} review --prepare --feature ${id} --json\`；读规程 \`${revRuleRel}\`（修订轮默认按受影响 scopes 复用前轮累计真源，参考上轮回复）。`,
       currentAnswers.length
         ? `本轮有效人答绑定（质询必核，不可用旧版代判）：${currentAnswers.slice(1).join('；')}`
         : '本轮有效人答绑定：无（当前尚无导出人答）。',
@@ -473,14 +479,10 @@ function storyExpression(root, feature, f, judged) {
   const ctx = requirementContext(absRoot, bound.storyDir);
   const stRes = loadStateForFeature({ ...resolveProjectPaths(absRoot, bound.storyId), statePath: path.join(ctx.featureRoot, 'AR', 'story-src', 'state.json') });
   if (!stRes.ok) {
-    const why = `${stRes.error?.location ?? 'AR/story-src/state.json'}：${stRes.error?.observed || stRes.error?.rule || '状态文件无效'}`;
+    const why = `${stRes.error?.path ?? 'AR/story-src/state.json'}：${stRes.error?.observed || stRes.error?.rule || '状态文件无效'}`;
     return { rows: [`- 需求 \`${bound.storyId}\` 的 Story 不可作为当前依据：${why}。`], gaps: [`关联需求 ${bound.storyId}：${why}`] };
   }
   const stateStory = stRes.state?.story;
-  if (!stateStory && fs.existsSync(ctx.flowPath)) {
-    const why = 'AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init';
-    return { rows: [`- 需求 \`${bound.storyId}\` 的 Story 不可作为当前依据：${why}。`], gaps: [`关联需求 ${bound.storyId}：${why}`] };
-  }
   if (!stateStory) {
     return { rows: [`- 需求 \`${bound.storyId}\` 的 Story 不作为当前可复用的依据：Story 未登记。`], gaps: [] };
   }
@@ -891,10 +893,6 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     const deliv = checkDeliverV1(n.root, storyFeatureId);
     if (!deliv.deliverable || !deliv.registration_current) {
       stop(`CU ${feature}`, `关联 Story ${storyFeatureId} 尚未处于当前有效交付/登记状态：${(deliv.problems ?? []).join('；') || '未通过交付门'}`, '先回 Story S4 完成独立审查/单图复核并通过 story-cli publish --register 登记');
-    }
-    if ((st.story.blueprint_revision != null && st.story.blueprint_revision !== bpRev)
-        || (st.story.blueprint_sha256 != null && st.story.blueprint_sha256 !== bpSha)) {
-      stop(`CU ${feature}`, `已登记 Story 绑定的蓝图（r${st.story.blueprint_revision}）落后于当前 canonical 蓝图（r${bpRev}）`, '按新蓝图更新并重登 Story 后再制备 CU 短请求');
     }
     const canon = canonicalStoryBytes(storyFeatureDir);
     const canonSha = canon?.bytes ? `sha256:${crypto.createHash('sha256').update(canon.bytes).digest('hex')}` : null;

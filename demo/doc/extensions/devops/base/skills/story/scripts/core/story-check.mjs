@@ -16,9 +16,9 @@ import {
   canonicalStoryBytes, chapterImageProblems, imageProblems, strayReadingLinks,
 } from './figures.mjs';
 import {
-  CommandFailure, fail, readJson, shellArg,
+  CommandFailure, fail, loadStateForFeature, readJson, resolveProjectPaths, shellArg,
 } from './next-driver.mjs';
-import { checkStoryReview } from './review.mjs';
+import { checkStoryReview, computeReviewIdentity, isRegistrationCurrent } from './review.mjs';
 import {
   adoptedUpstreamTexts, basisDriftProblems, designSource, materialListProblems,
   redactMaterialLinks, relFromFeature, sourceProblems,
@@ -266,8 +266,12 @@ function groupedProblems(problems, marks) {
 }
 
 export function storyCheck(ctx, { registration = true, numbered = false, draft = false, languageOnly = false, skipNativeZones = false } = {}) {
-  const hasState = Boolean(ctx.srcDir && fs.existsSync(path.join(ctx.srcDir, 'state.json')));
-  const hasFlow = Boolean(ctx.flowPath && fs.existsSync(ctx.flowPath));
+  const stateLoad = loadStateForFeature({
+    ...resolveProjectPaths(ctx.projectRoot, ctx.args.feature),
+    statePath: path.join(ctx.srcDir, 'state.json'),
+    legacyFlowPath: ctx.flowPath,
+    ...(ctx.featureRoot ? { stateRel: relDisplay(ctx.projectRoot, path.join(ctx.srcDir, 'state.json')), legacyFlowRel: relDisplay(ctx.projectRoot, ctx.flowPath) } : {}),
+  });
   const problems = [], marks = [], notes = [], mark = label => marks.push({ from: problems.length, label });
   const canon = canonicalStoryBytes(ctx.featureRoot);
   if (canon.problems.length) fail(`读 story 之前要先还原正式形态（图块按源的 Mermaid），还原不了：\n  ${canon.problems.join('\n  ')}`);
@@ -285,19 +289,17 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
 
     mark('⓪b 台账没在登记之后被换过');
     if (registration) {
-      if (hasFlow && !hasState) problems.push('AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init');
-      else if (hasState) {
-        const stRaw = readJson(path.join(ctx.srcDir, 'state.json'), null);
-        if (stRaw?.story?.story_sha256) {
-          if (canon.bytes) {
-            const curHex = crypto.createHash('sha256').update(Buffer.from((canon.text ?? canon.bytes.toString('utf8')).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'), 'utf8')).digest('hex');
-            const exp = String(stRaw.story.story_sha256);
-            if (exp !== curHex && exp !== `sha256:${curHex}`) {
-              problems.push('AR/story.md 在成文登记之后改过（与登记记下的指纹不同）——改完先 `story-cli review --prepare` 定稿复审并重新登记');
-            }
+      if (!stateLoad.ok) problems.push(`${stateLoad.error?.path ?? 'AR/story-src/state.json'}：${stateLoad.error?.observed || stateLoad.error?.rule || '状态文件无效'}`);
+      else if (stateLoad.state?.story?.story_sha256) {
+        const stRaw = stateLoad.state;
+        if (canon.bytes) {
+          const curHex = crypto.createHash('sha256').update(Buffer.from((canon.text ?? canon.bytes.toString('utf8')).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'), 'utf8')).digest('hex');
+          const exp = String(stRaw.story.story_sha256);
+          if (exp !== curHex && exp !== `sha256:${curHex}`) {
+            problems.push('AR/story.md 在成文登记之后改过（与登记记下的指纹不同）——改完先 `story-cli review --prepare` 定稿复审并重新登记');
           }
-          problems.push(...basisDriftProblems(ctx));
         }
+        problems.push(...basisDriftProblems(ctx));
       }
     }
 
@@ -413,20 +415,29 @@ export async function cmdCheck(ctx, { registering = Boolean(ctx.args.registering
     registration: !registering && !draft, numbered: Boolean(registering || ctx.args.deliver), draft,
   });
   if (ctx.args.deliver) {
-    const hasFlow = Boolean(ctx.flowPath && fs.existsSync(ctx.flowPath));
-    const hasState = Boolean(ctx.srcDir && fs.existsSync(path.join(ctx.srcDir, 'state.json')));
-    if (hasFlow && !hasState) {
+    const stateLoad = loadStateForFeature({
+      ...resolveProjectPaths(ctx.projectRoot, ctx.args.feature),
+      statePath: path.join(ctx.srcDir, 'state.json'),
+      legacyFlowPath: ctx.flowPath,
+      ...(ctx.featureRoot ? { stateRel: relDisplay(ctx.projectRoot, path.join(ctx.srcDir, 'state.json')), legacyFlowRel: relDisplay(ctx.projectRoot, ctx.flowPath) } : {}),
+    });
+    if (!stateLoad.ok) {
       marks.push({ from: problems.length, label: '⑭ 交付门' });
-      problems.push('AR/story-src/story-flow.json 是旧版状态格式，本版不再支持；请在旧版收口或重新 init');
+      problems.push(`${stateLoad.error?.path ?? 'AR/story-src/state.json'}：${stateLoad.error?.observed || stateLoad.error?.rule || '状态文件无效'}`);
     } else {
-      const st = hasState ? readJson(path.join(ctx.srcDir, 'state.json'), null) : null;
-      const rev = checkStoryReview(ctx.projectRoot, ctx.args.feature);
+      const st = stateLoad.state;
+      const paths = resolveProjectPaths(ctx.projectRoot, ctx.args.feature);
+      const id = computeReviewIdentity(ctx.projectRoot, ctx.args.feature);
+      const rev = checkStoryReview(ctx.projectRoot, ctx.args.feature, id);
       if (!st?.story?.registered_at || !st?.story?.story_sha256) {
         marks.push({ from: problems.length, label: '⑭ 交付门' });
         problems.push('尚未登记当前正式 Story（AR/story-src/state.json 缺有效 story 登记）');
       } else if (!rev.deliverable) {
         marks.push({ from: problems.length, label: '⑭ 交付门' });
         problems.push(...rev.problems);
+      } else if (!isRegistrationCurrent(paths, st, id, rev)) {
+        marks.push({ from: problems.length, label: '⑭ 交付门' });
+        problems.push('当前正式稿、蓝图、图资产或审查身份与最近一次正式登记不一致，请重审后重新运行 publish --register');
       }
     }
   }

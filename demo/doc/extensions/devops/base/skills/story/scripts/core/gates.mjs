@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadNative, readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
 import { blueprintKnowledge } from '../../../../hooks/shared/knowledge-application.mjs';
+import { designStatPoints } from '../../../../hooks/shared/stat-points.mjs';
 import { baseRoot, featureRoot as resolveFeatureRoot, readJsonOrNull, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import { atomicWriteJson, canonicalJson, computeMaterialBasisFromDoc, loadStateForFeature, materialGateState, resolveProjectPaths, sha256Hex } from './next-driver.mjs';
 
@@ -21,9 +22,14 @@ const fileDigest = p => (fs.existsSync(p) && fs.statSync(p).isFile() ? sha256Hex
 
 export function loadStateSafe(projectRoot, feature, featureDir) {
   const paths = resolveProjectPaths(projectRoot, feature);
-  if (featureDir) paths.statePath = path.join(featureDir, 'AR', 'story-src', 'state.json');
+  if (featureDir) {
+    paths.statePath = path.join(featureDir, 'AR', 'story-src', 'state.json');
+    paths.legacyFlowPath = path.join(featureDir, 'AR', 'story-src', 'story-flow.json');
+    paths.stateRel = relDisplay(paths.root, paths.statePath);
+    paths.legacyFlowRel = relDisplay(paths.root, paths.legacyFlowPath);
+  }
   const res = loadStateForFeature(paths);
-  if (!res.ok) throw new GateError(res.error?.observed || 'state.json 无法读取');
+  if (!res.ok) throw new GateError(`${res.error?.path ?? 'AR/story-src/state.json'}：${res.error?.observed || res.error?.rule || 'state.json 无法读取'}${res.error?.action ? `（${res.error.action}）` : ''}`);
   return res.state ?? { schema: 1, feature, answers: [], reviews: [] };
 }
 
@@ -230,56 +236,220 @@ function collectReaderSources(projectRoot, featureDir, draft) {
   };
 }
 
-export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = null, beforeBlueprintPath = null, previousReplyPath = null, changedDependencies = [], forceFull = false, forceNew = false, providerLabel = 'independent-reviewer', featureDir: explicitDir = null } = {}) {
+const PRE_QUESTIONING_SKIP_IDS = new Set(['blueprint_source_fingerprint_mismatch']);
+const GRAPH_BLOCK_IDS = new Set(['blueprint_graph_address_index_invalid', 'blueprint_generated_graph_shape_invalid', 'blueprint_generated_graph_parse_failed', 'blueprint_generated_graph_ref_missing']);
+const READER_GUIDE_NON_BLOCKING_WARN_IDS = new Set(['blueprint_reader_guide_missing', 'blueprint_reader_guide_heading_demoted', 'blueprint_reader_guide_fence_closed']);
+const isPostQuestioningIssue = issue => {
+  const id = String(issue?.id ?? ''), p = String(issue?.path ?? '');
+  return id.startsWith('blueprint_questioning_') || id.startsWith('blueprint_admission_') || PRE_QUESTIONING_SKIP_IDS.has(id)
+    || p === '$.review_summary.questioning' || p.startsWith('$.review_summary.questioning.');
+};
+
+function inspectQuestioningRound(projectRoot, rec, { requireReceived = false } = {}) {
+  const problems = [];
+  if (!rec) return { ok: false, problems: ['质询轮次记录缺失'], candidateAbs: null, taskAbs: null, reportAbs: null, mergedAbs: null, mergedDoc: null };
+  const candAbs = rec.candidate ? path.resolve(projectRoot, ...String(rec.candidate).split('/')) : null;
+  if (!candAbs || !fs.existsSync(candAbs)) problems.push(`候选 ${rec.candidate ?? '缺失'} 不存在`);
+  else if (fileDigest(candAbs) !== rec.candidate_sha256) problems.push(`候选 ${rec.candidate} 盘面摘要与记录不一致`);
+  const taskAbs = rec.task ? path.resolve(projectRoot, ...String(rec.task).split('/')) : null;
+  if (!taskAbs || !fs.existsSync(taskAbs)) problems.push(`任务 ${rec.task ?? '缺失'} 不存在`);
+  else if (fileDigest(taskAbs) !== rec.task_sha256) problems.push(`任务 ${rec.task} 盘面摘要与记录不一致`);
+  let reportAbs = null, mergedAbs = null, mergedDoc = null;
+  if (requireReceived || rec.received) {
+    if (!rec.received) {
+      problems.push(`轮次（round ${rec.round_id ?? '?'}）尚未完成 review --receive`);
+    } else {
+      reportAbs = rec.report ? path.resolve(projectRoot, ...String(rec.report).split('/')) : null;
+      if (!reportAbs || !fs.existsSync(reportAbs)) problems.push(`质询报告 ${rec.report ?? '缺失'} 不存在`);
+      else if (fileDigest(reportAbs) !== rec.received.report_sha256) problems.push(`质询报告 ${rec.report} 盘面字节与收件记录不一致`);
+      mergedAbs = rec.received.merged_path ? path.resolve(projectRoot, ...String(rec.received.merged_path).split('/')) : null;
+      if (!mergedAbs || !fs.existsSync(mergedAbs)) problems.push(`已合并质询 ${rec.received.merged_path ?? '缺失'} 不存在`);
+      else if (fileDigest(mergedAbs) !== rec.received.merged_sha256) problems.push(`已合并质询 ${rec.received.merged_path} 盘面字节与收件记录不一致`);
+      else {
+        try {
+          mergedDoc = readJsonStrict(mergedAbs, rec.received.merged_path);
+          if (!mergedDoc || typeof mergedDoc !== 'object' || !Array.isArray(mergedDoc.items)) {
+            problems.push(`已合并质询 ${rec.received.merged_path} 缺少合法 items 数组`);
+          }
+        } catch (err) {
+          problems.push(`已合并质询 ${rec.received.merged_path} 不可读（${err.message}）`);
+        }
+      }
+    }
+  }
+  return { ok: problems.length === 0, problems, candidateAbs: candAbs, taskAbs, reportAbs, mergedAbs, mergedDoc };
+}
+
+function precheckQuestioningDraft(native, projectRoot, draft, canonicalFull) {
+  const candRel = relDisplay(projectRoot, canonicalFull);
+  if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
+    throw new GateError(
+      `质询派单前诊断未通过（${candRel} 根结构非法，已阻断写盘）：\n- [$] 蓝图候选必须为 YAML 映射对象\n- 因前置缺失未执行：validateComponentBlueprintUpstream、validateOperationOutcomes、blueprintKnowledge、designStatPoints、inspectBlueprintReaderGuide`,
+    );
+  }
+  const problems = [], warnings = [], skipped = [], seenKeys = new Set();
+  const addProblem = (key, msg) => {
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    problems.push(msg);
+  };
+  const upstreamIssues = native.module('scripts/utils/component-blueprint-validator.ts')
+    .validateComponentBlueprintUpstream(draft, { projectRoot, canonicalPath: canonicalFull })
+    .filter(i => (i?.severity === 'BLOCKER' || GRAPH_BLOCK_IDS.has(i?.id)) && !isPostQuestioningIssue(i));
+  for (const i of upstreamIssues) {
+    addProblem(`${i.id}|${i.path ?? '$'}`, `[${i.id}] ${i.path ?? '$'}：${i.message}（由设计作者在 ${candRel} 修正）`);
+  }
+  const addrBroken = upstreamIssues.some(i => i.id === 'blueprint_address_duplicate');
+  let bpKnowledge = null;
+  if (addrBroken) {
+    skipped.push('validateOperationOutcomes、blueprintKnowledge、designStatPoints（因 blueprint_address_duplicate 地址索引未成立而未执行）');
+  } else {
+    try {
+      for (const [idx, p] of validateOperationOutcomes(projectRoot, draft).entries()) {
+        addProblem(`operation_outcomes|${idx}|${p}`, `[operation_outcomes] ${p}（由设计作者在 ${candRel} 修正）`);
+      }
+    } catch (e) {
+      addProblem('operation_outcomes|err', `[operation_outcomes] 校验失败：${e?.message ?? e}`);
+      skipped.push('operation_outcomes 后续细项（因前置异常未完成）');
+    }
+    try {
+      bpKnowledge = blueprintKnowledge(projectRoot, draft);
+      for (const [idx, p] of (bpKnowledge.problems ?? []).entries()) {
+        addProblem(`knowledge_application|${idx}|${p}`, `[knowledge_application] ${p}（由设计作者在 ${candRel} 修正）`);
+      }
+      const stat = designStatPoints({ blueprint: draft, addresses: bpKnowledge.addresses });
+      for (const [idx, p] of (stat.problems ?? []).entries()) {
+        addProblem(`stat_points|${idx}|${p}`, `[stat_points] ${p}（由设计作者在 ${candRel} 修正）`);
+      }
+      for (const d of stat.details ?? []) {
+        for (const [idx, p] of (d.problems ?? []).entries()) {
+          addProblem(`stat_points:${d.id}|${idx}|${p}`, `[stat_points:${d.id}] ${p}（由设计作者在 ${candRel} 修正）`);
+        }
+      }
+    } catch (e) {
+      addProblem('knowledge_application|err', `[knowledge_application] 知识应用诊断失败：${e?.message ?? e}`);
+      skipped.push('designStatPoints（因知识应用诊断异常未执行）');
+    }
+  }
+  try {
+    if (draft?.review_summary?.reader_guide !== undefined) {
+      const guide = native.module('scripts/utils/blueprint-reader-guide.ts').inspectBlueprintReaderGuide(draft);
+      for (const d of guide.diagnostics ?? []) {
+        const key = `${d.id}|${d.path ?? '$.review_summary.reader_guide'}`;
+        if (READER_GUIDE_NON_BLOCKING_WARN_IDS.has(d?.id)) {
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            warnings.push(`[${d.id}] ${d.path ?? '$.review_summary.reader_guide'}：${d.message}`);
+          }
+          continue;
+        }
+        addProblem(key, `[${d.id}] ${d.path ?? '$.review_summary.reader_guide'}：${d.message}（当前期望 source_digest=${guide.sourceDigest}；请由设计作者刷新或移除陈旧 reader_guide）`);
+      }
+    }
+  } catch (e) {
+    addProblem('reader_guide|err', `[reader_guide] 阅读导引诊断失败：${e?.message ?? e}`);
+  }
+  if (problems.length) {
+    throw new GateError(
+      `质询派单前诊断发现 ${problems.length} 项阻断（未生成 task.md / 未改写 state.json）：\n- ${problems.join('\n- ')}`
+      + (skipped.length ? `\n- 因前置缺失未执行检查项：${skipped.join('；')}` : ''),
+    );
+  }
+  return { bpKnowledge, warnings };
+}
+
+export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = null, beforeBlueprintPath = null, changedDependencies = [], forceFull = false, forceNew = false, providerLabel = 'independent-reviewer', featureDir: explicitDir = null } = {}) {
   const native = loadNative(projectRoot), YAML = native.require('yaml'), featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, blueprintId);
   const canonicalFull = path.join(featureDir, 'blueprint', 'component-blueprint.yaml'), candFull = candidatePath ? path.resolve(projectRoot, candidatePath) : canonicalFull;
   if (!fs.existsSync(candFull)) throw new GateError(`找不到蓝图候选：${posix(path.relative(projectRoot, candFull))}`);
-  const candBytes = fs.readFileSync(candFull), draft = YAML.parse(candBytes.toString('utf-8')), candSha = sha256Hex(candBytes);
+  const candBytes = fs.readFileSync(candFull), candSha = sha256Hex(candBytes);
+  let draft;
+  try { draft = YAML.parse(candBytes.toString('utf-8')); } catch (err) {
+    throw new GateError(`蓝图候选 YAML 解析失败（${relDisplay(projectRoot, candFull)}）：${err?.message ?? err}；因前置缺失未执行结构、四态、知识、统计点、衍生图与 reader_guide 检查`);
+  }
+  const { bpKnowledge, warnings: precheckWarnings } = precheckQuestioningDraft(native, projectRoot, draft, canonicalFull);
   const qDirRel = `${posix(path.posix.dirname(posix(path.relative(projectRoot, canonicalFull))))}/questioning/${candSha.slice(0, 16)}`;
-  fs.mkdirSync(path.join(projectRoot, ...qDirRel.split('/')), { recursive: true });
   const guideDigest = native.module('scripts/utils/blueprint-reader-guide.ts').computeBlueprintReaderGuideSourceDigest(draft);
   const bq = native.module('scripts/utils/blueprint-questioning.ts');
   const reviewInputs = native.module('scripts/utils/blueprint-review-inputs.ts').collectBlueprintReviewInputs(projectRoot, { canonicalPath: canonicalFull, bytes: candBytes, artifactSha256: `sha256:${candSha}`, blueprint: draft });
   const reviewMd = native.module('scripts/utils/blueprint-review-projection.ts').renderBlueprintReviewMarkdown(draft, `sha256:${candSha}`, reviewInputs, { projectRoot, canonicalPath: canonicalFull });
   const st = loadStateSafe(projectRoot, blueprintId, featureDir);
   const qReviews = (st.reviews ?? []).filter(r => r.kind === 'blueprint_questioning');
-  let autoPrevBefore = null, autoPrevReply = null;
-  if (!forceFull && !beforeBlueprintPath && !previousReplyPath) {
-    const prevRec = [...qReviews].reverse().find(r => r.received && r.candidate && r.report
-      && r.candidate_sha256 !== candSha
-      && fs.existsSync(path.join(projectRoot, ...String(r.candidate).split('/')))
-      && fs.existsSync(path.join(projectRoot, ...String(r.report).split('/'))));
-    if (prevRec) { autoPrevBefore = prevRec.candidate; autoPrevReply = prevRec.report; }
-  }
-  const effBefore = beforeBlueprintPath || autoPrevBefore;
-  const effPrevReply = previousReplyPath || autoPrevReply;
-  const selected = (!forceFull && effBefore && effPrevReply && fs.existsSync(path.resolve(projectRoot, effBefore)) && fs.existsSync(path.resolve(projectRoot, effPrevReply)))
-    ? bq.selectQuestioningScopes(YAML.parse(fs.readFileSync(path.resolve(projectRoot, effBefore), 'utf-8')), draft, bq.parseIndependentQuestioningOutput(fs.readFileSync(path.resolve(projectRoot, effPrevReply), 'utf-8')), changedDependencies, projectRoot)
-    : [...bq.requiredQuestioningScopes(draft).keys()];
   const candidateRel = `${qDirRel}/candidate.yaml`, reviewRel = `${qDirRel}/review.md`;
-  const contentKey = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort() }));
-  const beforeRel = effBefore ? posix(path.isAbsolute(effBefore) ? path.relative(projectRoot, effBefore) : effBefore) : null;
-  const prevRel = effPrevReply ? posix(path.isAbsolute(effPrevReply) ? path.relative(projectRoot, effPrevReply) : effPrevReply) : null;
-  const prevSha = prevRel ? fileDigest(path.resolve(projectRoot, prevRel)) : null;
   const { srcLines, ansLines } = collectReaderSources(projectRoot, featureDir, draft);
   const revRuleRel = relDisplay(projectRoot, path.join(baseRoot(projectRoot), 'hooks', 'blueprint', 'reviewer.md'));
-  const bpKnowledge = blueprintKnowledge(projectRoot, blueprintId, { blueprint: draft });
-  const knowledgeSummary = bpKnowledge?.blueprint
-    ? [
-      `- 蓝图知识判断（适用规约 ${bpKnowledge.judgements?.applied?.length ?? 0} 条、选中模式 ${bpKnowledge.judgements?.selected?.length ?? 0} 个${bpKnowledge.problems?.length ? `；知识缺口：${bpKnowledge.problems.join('；')}` : '；结构零缺口'}）`,
-    ]
-    : [];
-  const inputFingerprint = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort(), providerLabel, beforeRel, prevRel, prevSha, srcLines, ansLines }));
+  const appliedCount = (bpKnowledge?.rows ?? []).filter(r => r.kind === 'constraints' && r.outcome === 'applied').length;
+  const selectedCount = (bpKnowledge?.rows ?? []).filter(r => r.kind === 'patterns' && r.outcome === 'selected').length;
+  const knowledgeSummary = [
+    `- 蓝图知识判断（适用规约 ${appliedCount} 条、选中模式 ${selectedCount} 个${bpKnowledge?.problems?.length ? `；知识缺口：${bpKnowledge.problems.join('；')}` : '；结构零缺口'}）`,
+  ];
+  const computeDispatchInputs = (priorReviews) => {
+    const latestReceived = [...priorReviews].reverse().find(r => r.received) ?? null;
+    let prevRoundId = null, prevMergedRel = null, prevMergedSha = null, prevMergedDoc = null;
+    let prevReplyRel = null, prevReplySha = null, effBefore = null, scopeFallbackReason = null;
+    if (!forceFull && (beforeBlueprintPath || (latestReceived && latestReceived.candidate_sha256 !== candSha))) {
+      if (!latestReceived) {
+        scopeFallbackReason = `尚无已收件历史轮次可作为累计底本，显式 --before ${posix(beforeBlueprintPath)} 不单独成立增量范围，已回退全量范围`;
+      } else {
+        const insp = inspectQuestioningRound(projectRoot, latestReceived, { requireReceived: true });
+        if (!insp.ok) {
+          scopeFallbackReason = `最近已收件轮次（round ${latestReceived.round_id ?? '?'}）证据校验未通过（${insp.problems.join('；')}），不跨过该轮回退更早轮次，已自动回退全量范围`;
+        } else if (beforeBlueprintPath) {
+          const explicitBeforeAbs = path.resolve(projectRoot, beforeBlueprintPath);
+          const beforeSha = fileDigest(explicitBeforeAbs);
+          if (!beforeSha || beforeSha !== latestReceived.candidate_sha256) {
+            scopeFallbackReason = `显式 --before ${posix(beforeBlueprintPath)}（${beforeSha ? beforeSha.slice(0, 12) : '缺失'}）与最近已收轮（round ${latestReceived.round_id ?? '?'}）受保护候选（${latestReceived.candidate_sha256.slice(0, 12)}）字节不一致，已自动回退全量范围`;
+          } else {
+            effBefore = insp.candidateAbs;
+          }
+        } else {
+          effBefore = insp.candidateAbs;
+        }
+        if (insp.ok && effBefore) {
+          prevMergedDoc = insp.mergedDoc;
+          prevRoundId = latestReceived.round_id ?? null;
+          prevMergedRel = posix(latestReceived.received.merged_path);
+          prevMergedSha = latestReceived.received.merged_sha256;
+          prevReplyRel = posix(latestReceived.report);
+          prevReplySha = latestReceived.received.report_sha256;
+        }
+      }
+    }
+    const selected = (!forceFull && effBefore && prevMergedDoc)
+      ? bq.selectQuestioningScopes(YAML.parse(fs.readFileSync(effBefore, 'utf-8')), draft, prevMergedDoc, changedDependencies, projectRoot)
+      : [...bq.requiredQuestioningScopes(draft).keys()];
+    const contentKey = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort() }));
+    const beforeRel = effBefore ? posix(path.isAbsolute(effBefore) ? path.relative(projectRoot, effBefore) : effBefore) : null;
+    const inputFingerprint = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort(), providerLabel, beforeRel, scopeFallbackReason, prevRoundId, prevMergedRel, prevMergedSha, prevReplyRel, prevReplySha, srcLines, ansLines }));
+    return { prevRoundId, prevMergedRel, prevMergedSha, prevReplyRel, prevReplySha, scopeFallbackReason, selected, contentKey, beforeRel, inputFingerprint };
+  };
+  let rebuildReason = null;
   const active = qReviews.at(-1);
-  if (!forceNew && active && !active.superseded && active.candidate_sha256 === candSha && active.input_fingerprint === inputFingerprint
-    && fileDigest(path.join(projectRoot, ...active.task.split('/'))) === active.task_sha256) {
-    return {
-      ok: true, reused: true, round_id: active.round_id, task: active.task, reply: active.report, candidate: active.candidate,
-      review: active.review_projection, candidate_sha256: candSha, task_sha256: active.task_sha256,
-      reader_guide_source_digest: guideDigest, selected_scopes: active.selected_scopes, contentKey: active.contentKey,
-      ...(active.received ? { received: active.received } : {}),
-    };
+  if (!forceNew && active && !active.superseded && active.candidate_sha256 === candSha) {
+    const activeInsp = inspectQuestioningRound(projectRoot, active, { requireReceived: Boolean(active.received) });
+    const prevBoundOk = !active.previous_merged_path || fileDigest(path.join(projectRoot, ...active.previous_merged_path.split('/'))) === active.previous_merged_sha256;
+    if (activeInsp.ok && prevBoundOk) {
+      const reuseInputs = computeDispatchInputs(qReviews.slice(0, -1));
+      if (reuseInputs.inputFingerprint === active.input_fingerprint) {
+        return {
+          ok: true, reused: true, round_id: active.round_id, task: active.task, reply: active.report, candidate: active.candidate,
+          review: active.review_projection, candidate_sha256: candSha, task_sha256: active.task_sha256,
+          reader_guide_source_digest: guideDigest, selected_scopes: active.selected_scopes, contentKey: active.contentKey,
+          ...(precheckWarnings.length ? { warnings: precheckWarnings } : {}),
+          ...(active.previous_round_id !== undefined ? { previous_round_id: active.previous_round_id } : {}),
+          ...(active.previous_merged_path ? { previous_merged_path: active.previous_merged_path, previous_merged_sha256: active.previous_merged_sha256 } : {}),
+          ...(active.previous_reply_path ? { previous_reply_path: active.previous_reply_path, previous_reply_sha256: active.previous_reply_sha256 } : {}),
+          ...(active.received ? { received: active.received } : {}),
+        };
+      }
+    } else {
+      const why = [...activeInsp.problems, ...(!prevBoundOk ? [`前置累计 ${active.previous_merged_path} 缺失或摘要不一致`] : [])].join('；');
+      rebuildReason = `同候选既有轮次（round ${active.round_id}）原件校验失败（${why}），已保留原件并新建质询轮次`;
+    }
   }
+  const { prevRoundId, prevMergedRel, prevMergedSha, prevReplyRel, prevReplySha, scopeFallbackReason: rawFallback, selected, contentKey, beforeRel, inputFingerprint } = computeDispatchInputs(qReviews);
+  const scopeFallbackReason = [rebuildReason, rawFallback].filter(Boolean).join('；') || null;
+  fs.mkdirSync(path.join(projectRoot, ...qDirRel.split('/')), { recursive: true });
   const sameCandCount = qReviews.filter(r => r.candidate_sha256 === candSha).length;
   let roundDirRel = qDirRel;
   if (sameCandCount > 0) {
@@ -300,33 +470,56 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
     `- reviewer_guide: \`${revRuleRel}\``,
     `- reply_path: \`${replyRel}\``, `- contentKey: \`${contentKey}\``,
     ...(beforeRel ? [`- before_candidate: \`${beforeRel}\``] : []),
-    ...(prevRel ? [`- previous_reply_path: \`${prevRel}\`（sha256:${prevSha ?? '缺失'}）`] : []),
+    ...(prevRoundId !== null ? [`- previous_round_id: \`${prevRoundId}\``] : []),
+    ...(prevMergedRel ? [`- previous_merged_path: \`${prevMergedRel}\`（sha256:${prevMergedSha}）`] : []),
+    ...(prevReplyRel ? [`- previous_reply_path: \`${prevReplyRel}\`（sha256:${prevReplySha ?? '缺失'}）`] : []),
+    ...(scopeFallbackReason ? [`- scope_fallback_reason: ${scopeFallbackReason}`] : []),
+    ...(precheckWarnings.length ? [`- reader_guide_warnings: ${precheckWarnings.join('；')}`] : []),
     ...knowledgeSummary, '',
     '## 首读与定向回查顺序',
     `1. 先完整阅读 \`${reviewRel}\`（同版人读评审投影，含变化摘要、依赖及待查线索）。`,
     `2. 先读本仓审查规程 \`${revRuleRel}\`，核写操作四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任）及外部/本端职责分界。`,
-    `3. 对照本轮 \`${candidateRel}\`、采用原件与当前有效人答核实业务边界与已知未决（${prevRel ? `修订增量轮：前轮回复 \`${prevRel}\`，仅复核原生选出的受影响 scopes` : '首轮全范围审查'}）。`,
+    `3. 对照本轮 \`${candidateRel}\`、采用原件与当前有效人答核实业务边界与已知未决（${prevMergedRel ? `修订增量轮：累计真源 \`${prevMergedRel}\`、上轮回复 \`${prevReplyRel}\`，仅复核原生选出的受影响 scopes` : '全范围审查'}）。`,
     '4. 定向打开下表具体路径与 SHA-256 对应原件复核，同名异目录文件以精确相对路径与摘要区分。', '',
     '## 本轮采用原件清单', ...srcLines, '',
     '## 本轮有效人答与变更定位', ...ansLines, '',
     '## 质询指令与原生范围', ...bq.renderQuestioningResultInstructions(draft, providerLabel, selected), '',
-    '## 回件要求', '只写唯一 `reply.md`，禁止把完整报告贴入聊天；结束时仅返回 ≤200 UTF-8 字节短回执：`{"status":"ok","report_path":"reply.md","sha256":"<sha256>","blocker_count":<N>}`',
+    '## 回件要求', '只写唯一 `reply.md`，禁止把完整报告贴入聊天；结束时仅返回短回执 JSON（只含 status、report_path、sha256、blocker_count 四字段）：`{"status":"ok","report_path":"reply.md","sha256":"<sha256>","blocker_count":<N>}`',
   ].join('\n');
   fs.writeFileSync(path.join(projectRoot, ...taskRel.split('/')), `${taskText}\n`, 'utf-8');
   const taskSha = sha256Hex(fs.readFileSync(path.join(projectRoot, ...taskRel.split('/'))));
   for (const r of qReviews) r.superseded = true;
-  st.reviews = [...(Array.isArray(st.reviews) ? st.reviews : []), { kind: 'blueprint_questioning', round_id: roundId, task: taskRel, report: replyRel, candidate: candidateRel, review_projection: reviewRel, candidate_sha256: candSha, input_fingerprint: inputFingerprint, selected_scopes: selected, task_sha256: taskSha, contentKey, ...(beforeRel ? { before_candidate: beforeRel } : {}), ...(prevRel ? { previous_reply_path: prevRel, previous_reply_sha256: prevSha } : {}), prepared_at: nowIso() }];
+  st.reviews = [...(Array.isArray(st.reviews) ? st.reviews : []), {
+    kind: 'blueprint_questioning', round_id: roundId, task: taskRel, report: replyRel, candidate: candidateRel, review_projection: reviewRel, candidate_sha256: candSha, input_fingerprint: inputFingerprint, selected_scopes: selected, task_sha256: taskSha, contentKey,
+    ...(beforeRel ? { before_candidate: beforeRel } : {}),
+    ...(prevRoundId !== null ? { previous_round_id: prevRoundId } : {}),
+    ...(prevMergedRel ? { previous_merged_path: prevMergedRel, previous_merged_sha256: prevMergedSha } : {}),
+    ...(prevReplyRel ? { previous_reply_path: prevReplyRel, previous_reply_sha256: prevReplySha } : {}),
+    ...(scopeFallbackReason ? { scope_fallback_reason: scopeFallbackReason } : {}),
+    ...(rebuildReason ? { rebuild_reason: rebuildReason } : {}),
+    prepared_at: nowIso(),
+  }];
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
-  return { ok: true, reused: false, round_id: roundId, task: taskRel, reply: replyRel, candidate: candidateRel, review: reviewRel, candidate_sha256: candSha, task_sha256: taskSha, reader_guide_source_digest: guideDigest, selected_scopes: selected, contentKey };
+  return {
+    ok: true, reused: false, round_id: roundId, task: taskRel, reply: replyRel, candidate: candidateRel, review: reviewRel, candidate_sha256: candSha, task_sha256: taskSha, reader_guide_source_digest: guideDigest, selected_scopes: selected, contentKey,
+    ...(precheckWarnings.length ? { warnings: precheckWarnings } : {}),
+    ...(prevRoundId !== null ? { previous_round_id: prevRoundId } : {}),
+    ...(prevMergedRel ? { previous_merged_path: prevMergedRel, previous_merged_sha256: prevMergedSha } : {}),
+    ...(prevReplyRel ? { previous_reply_path: prevReplyRel, previous_reply_sha256: prevReplySha } : {}),
+    ...(scopeFallbackReason ? { scope_fallback_reason: scopeFallbackReason } : {}),
+    ...(rebuildReason ? { rebuild_reason: rebuildReason } : {}),
+  };
 }
 
-export function receiveQuestioning(projectRoot, blueprintId, { taskPath, completion, receipt, providerId, previousReplyPath = null, featureDir: explicitDir = null } = {}) {
+export function receiveQuestioning(projectRoot, blueprintId, { taskPath, completion, receipt, providerId, featureDir: explicitDir = null } = {}) {
   const featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, blueprintId);
-  const comp = typeof completion === 'string' ? JSON.parse(completion) : completion, receiptRaw = typeof receipt === 'string' ? receipt : JSON.stringify(receipt);
+  let comp, rec;
+  try { comp = typeof completion === 'string' ? JSON.parse(completion) : completion; } catch { throw new GateError('receive 拒绝：completion 不是合法 JSON'); }
+  const receiptRaw = typeof receipt === 'string' ? receipt : JSON.stringify(receipt);
   if (!comp?.invocation || comp.state !== 'completed') throw new GateError('receive 拒绝：调用未处于 completed 状态或缺少 invocation 标识');
-  if (Buffer.byteLength(receiptRaw, 'utf-8') > 200) throw new GateError('receive 拒绝：短回执超过 200 UTF-8 bytes');
   if (!String(providerId ?? '').trim()) throw new GateError('receive 拒绝：必须显式提供独立 providerId（禁止使用缺省值）');
-  const rec = JSON.parse(receiptRaw), taskRel = posix(path.isAbsolute(taskPath) ? path.relative(projectRoot, taskPath) : taskPath), st = loadStateSafe(projectRoot, blueprintId, featureDir);
+  try { rec = JSON.parse(receiptRaw); } catch { throw new GateError('receive 拒绝：receipt 不是合法 JSON'); }
+  const taskRel = posix(path.isAbsolute(taskPath) ? path.relative(projectRoot, taskPath) : taskPath), st = loadStateSafe(projectRoot, blueprintId, featureDir);
   const qReviews = (st?.reviews ?? []).filter(r => r.kind === 'blueprint_questioning');
   const latestQ = qReviews.at(-1), pending = [...qReviews].reverse().find(r => r.task === taskRel);
   if (!pending) throw new GateError(`state.json 中找不到任务 ${taskRel}`);
@@ -341,8 +534,10 @@ export function receiveQuestioning(projectRoot, blueprintId, { taskPath, complet
   const replyBytes = fs.readFileSync(replyFull), replySha = sha256Hex(replyBytes);
   if (replySha !== rec.sha256) throw new GateError(`报告 ${pending.report} 实际字节 SHA 与回执不一致`);
   if (pending.received) {
-    if (pending.received.invocation === comp.invocation && pending.received.report_sha256 === rec.sha256 && fs.existsSync(path.join(projectRoot, ...pending.received.merged_path.split('/')))) {
-      return { ok: true, idempotent: true, blockers: pending.received.blocker_refs, blocker_count: pending.received.blocker_count, questioning: readJsonStrict(path.join(projectRoot, ...pending.received.merged_path.split('/')), pending.received.merged_path), merged_path: pending.received.merged_path, report_sha256: replySha, candidate_sha256: pending.candidate_sha256 };
+    if (pending.received.invocation === comp.invocation && pending.received.report_sha256 === rec.sha256) {
+      const insp = inspectQuestioningRound(projectRoot, pending, { requireReceived: true });
+      if (!insp.ok) throw new GateError(`既有收件记录原件校验失败（${insp.problems.join('；')}），拒绝幂等放行`);
+      return { ok: true, idempotent: true, blockers: pending.received.blocker_refs, blocker_count: pending.received.blocker_count, questioning: insp.mergedDoc, merged_path: pending.received.merged_path, report_sha256: replySha, candidate_sha256: pending.candidate_sha256 };
     }
     throw new GateError(`该派单 ${taskRel} 已接收过报告，拒绝覆写首报`);
   }
@@ -351,8 +546,14 @@ export function receiveQuestioning(projectRoot, blueprintId, { taskPath, complet
   const native = loadNative(projectRoot), draft = native.require('yaml').parse(candBytes.toString('utf-8')), bq = native.module('scripts/utils/blueprint-questioning.ts');
   if (providerId === draft?.review_summary?.authored_by) throw new GateError(`质询者 providerId「${providerId}」必须独立于作者`);
   const parsed = bq.parseIndependentQuestioningOutput(replyBytes.toString('utf-8')), signed = bq.readSignedQuestioningScopes(fs.readFileSync(path.join(projectRoot, ...taskRel.split('/')), 'utf-8').split(/\r?\n/));
-  const prevPath = previousReplyPath ?? pending.previous_reply_path ?? null;
-  const prevQ = prevPath && fs.existsSync(path.resolve(projectRoot, prevPath)) ? bq.parseIndependentQuestioningOutput(fs.readFileSync(path.resolve(projectRoot, prevPath), 'utf-8')) : draft?.review_summary?.questioning;
+  let prevQ;
+  if (pending.previous_merged_path) {
+    const prevAbs = path.join(projectRoot, ...pending.previous_merged_path.split('/'));
+    if (!fs.existsSync(prevAbs) || fileDigest(prevAbs) !== pending.previous_merged_sha256) {
+      throw new GateError(`已绑定的累计质询真源 ${pending.previous_merged_path} 缺失或摘要不一致，请重新运行 review --prepare 重新定界派单`);
+    }
+    prevQ = readJsonStrict(prevAbs, pending.previous_merged_path);
+  }
   const cache = new Map();
   const merged = bq.mergeIndependentQuestioningResult(draft, parsed, providerId, prevQ, pending.selected_scopes, { path: pending.report, sha256: rec.sha256 }, signed, {
     projectRoot, readSignedFile: f => (cache.has(f) ? cache.get(f) : cache.set(f, fs.existsSync(path.resolve(projectRoot, f)) ? fs.readFileSync(path.resolve(projectRoot, f), 'utf-8') : null).get(f)),
@@ -377,8 +578,8 @@ export function admitAndPublishBlueprint(projectRoot, blueprintId, { candidatePa
   const candSha = sha256Hex(fs.readFileSync(candFull));
   if (latestQ.candidate_sha256 !== candSha) throw new GateError(`候选 ${posix(path.relative(projectRoot, candFull))}（${candSha.slice(0, 12)}）与最新已派发质询候选（${latestQ.candidate_sha256.slice(0, 12)}）不匹配`);
   if (!latestQ.received) throw new GateError(`最新质询任务 ${latestQ.task} 尚未通过 --receive 收件，拒绝准入`);
-  if (fileDigest(path.join(projectRoot, ...latestQ.report.split('/'))) !== latestQ.received.report_sha256) throw new GateError(`质询报告 ${latestQ.report} 盘面字节与收件记录不一致`);
-  if (fileDigest(path.join(projectRoot, ...latestQ.received.merged_path.split('/'))) !== latestQ.received.merged_sha256) throw new GateError(`已合并质询 ${latestQ.received.merged_path} 盘面字节不一致`);
+  const roundInsp = inspectQuestioningRound(projectRoot, latestQ, { requireReceived: true });
+  if (!roundInsp.ok) throw new GateError(`最新质询轮次证据校验未通过，拒绝准入：\n- ${roundInsp.problems.join('\n- ')}`);
   if (latestQ.received.blocker_count > 0) throw new GateError(`存在未闭环质询 blocker（${(latestQ.received.blocker_refs ?? []).join('、')}）`);
 
   const projFull = path.join(featureDir, 'blueprint', 'component-blueprint.review.md');
@@ -389,7 +590,7 @@ export function admitAndPublishBlueprint(projectRoot, blueprintId, { candidatePa
   }
 
   const draft = YAML.parse(fs.readFileSync(candFull, 'utf-8'));
-  const mergedQ = readJsonStrict(path.join(projectRoot, ...latestQ.received.merged_path.split('/')), latestQ.received.merged_path);
+  const mergedQ = roundInsp.mergedDoc;
   draft.review_summary = { ...(draft.review_summary ?? {}), questioning: mergedQ };
   const qBlockers = native.module('scripts/utils/blueprint-questioning.ts').independentQuestioningBlockers(draft);
   if (qBlockers.length) throw new GateError(`存在未闭环质询 blocker：${qBlockers.map(b => b.scope_ref).join('、')}`);

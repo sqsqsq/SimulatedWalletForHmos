@@ -11,7 +11,6 @@ import { formalFigures } from '../../skills/story/scripts/core/figures.mjs';
 import { activeKnowledge } from './knowledge.mjs';
 
 const PACKAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const MAX_TASK_BYTES = 12288;
 const contractOf = () => readJsonOrNull(path.join(PACKAGE, 'skills', 'story', 'contracts', 'story-chapters.json'));
 
 function readerChecks() {
@@ -24,64 +23,52 @@ function readerChecks() {
   return checks;
 }
 
-function fit12Kb(bodyLines, footerLines = []) {
-  const footer = footerLines.length ? `\n${footerLines.join('\n')}` : '';
-  const full = `${bodyLines.join('\n')}${footer}\n`;
-  if (Buffer.byteLength(full, 'utf8') <= MAX_TASK_BYTES) return full;
-  const reserve = Buffer.byteLength(footer, 'utf8') + 256;
-  const budget = Math.max(1024, MAX_TASK_BYTES - reserve);
-  const trimmed = [];
-  for (const l of bodyLines) {
-    trimmed.push(l);
-    if (Buffer.byteLength(trimmed.join('\n'), 'utf8') > budget) {
-      trimmed.pop();
-      trimmed.push('- （正文与材料导航已达 12 KB 裁剪点，其余条目请按上方权威材料路径直接核对；下方报告头与回件要求完整保留）');
-      break;
-    }
-  }
-  return `${trimmed.join('\n')}${footer}\n`;
-}
-
 export function storyReviewTaskV1({
   projectRoot, feature, featRel, textKey, contentKey, reportRel,
   mode = 'initial', previousReportRel = null, storyBytes, blueprintRev, blueprintSha,
-  materials = [], answers = [], openDecisions = [], meetings = [],
+  materials = [], inventoryMaterials = [], adoptedPrototypes = [], availablePrototypes = [],
+  answers = [], openDecisions = [], meetings = [],
 }) {
   const checks = readerChecks(), contract = contractOf(), figs = formalFigures(storyBytes);
   const secs = storySections(storyBytes), ch1 = secs[0], storyLines = storyBytes.split(/\r?\n/);
   const ch1End = ch1 ? (secs[1]?.at ?? storyLines.length) : Math.min(80, storyLines.length);
+  const chRange = idx => (secs[idx] ? `L${secs[idx].at + 1}–L${secs[idx + 1]?.at ?? storyLines.length}` : '待定位');
+  const ch1Questions = (contract?.chapters?.[0]?.questions ?? []).map((q, i) => `   - Q1.${i + 1}: ${q}`);
   const k = activeKnowledge(projectRoot);
   const knowledge = [...k.facts.map(x => `facts:${x.file}`), ...k.constraints.map(x => `constraints:${x.file}`), ...k.patterns.map(x => `patterns:${x.file}`)];
   const reportName = path.posix.basename(reportRel);
   const instBase = relDisplay(projectRoot, baseRoot(projectRoot));
   const rulesRel = `${instBase}/rules/story-reader-rules.yaml`, chaptersRel = `${instBase}/skills/story/contracts/story-chapters.json`;
   const modeNote = mode === 'initial'
-    ? '3. **首轮全文审查（`initial`）**：按规则与十章合同全篇审读，第 1–4 章须能直接判断「谁接手、何时等待或返回」、简单关系不强画图；覆盖全部采用材料、会议原文、原型及有效人答，按疑点定向回查知识或未采用原件。'
-    : `3. **正文/依据变更后全文复核（\`${mode}\`）**：即使提供前报，仍须对照 \`${rulesRel}\` 与 \`${chaptersRel}\` 全文重核十章及全部变更依据，并逐条核销前报 \`${previousReportRel || '（无前报）'}\` 的阻断与开放发现，写明关闭证据或仍开放原因（禁止只核销前报不复核全文）。`;
+    ? '3. **第三步（通读第 5–10 章并冻结首答后回查）**：通读第 5–10 章与附录并从业务动作反查精确契约，再按下方定位表打开采用材料、会议原件、有效人答与蓝图核对（不预先剧透答案）。'
+    : `3. **第三步（通读第 5–10 章并冻结首答后核对变更与前报 \`${mode}\`）**：即使提供前报，仍须对照 \`${rulesRel}\` 与 \`${chaptersRel}\` 全文重核十章，再按下方定位表核对依据，并逐条核销前报 \`${previousReportRel || '（无前报）'}\` 的阻断与开放发现（禁止只核销前报不复核全文）。`;
+  const formatImageLocator = p => `\`${p.path}\`${p.owner ? `（来自 \`${p.owner}\`${p.version != null ? `@v${p.version}` : ''}）` : ''}${p.imageOnly ? ' [仅取图，未采用文档正文]' : ''}`;
   const bodyLines = [
     `# Story 独立人读审查任务（${feature} · 范围以本文件为准，直接写唯一报告文件，禁止把正文贴入聊天）`,
     '',
     `- \`feature\`: ${feature} | \`mode\`: ${mode} | \`scope\`: full_story（全篇十章人读审查；单图布局/视觉复核由独立的 \`--figure\` 派单承担） | \`blueprint\`: r${blueprintRev} (${String(blueprintSha).slice(0, 20)}…)`,
+    `- \`target\`: \`${featRel}/AR/story.md\` | \`ch1_range\`: L${(ch1?.at ?? 0) + 1}–L${ch1End}`,
     `- \`text_key\`: \`${textKey}\``,
     `- \`content_key\`: \`${contentKey}\``,
     `- \`report_path\`: \`${reportRel}\`${previousReportRel ? ` | \`previous_report\`: \`${previousReportRel}\`` : ''}`,
     '',
-    '## 首读与核查顺序（导航，不搬全文；下方仅作判据索引，完整判据须先打开规则与合同原件）',
-    `1. 先限读 \`${featRel}/AR/story.md\` 第 1 章（L${(ch1?.at ?? 0) + 1}–L${ch1End}），写出 \`## 第一章首答\`；再依次限读第 2、3、4 章，读完当章即区分「当章明文 / 合理推断 / 后续章节才澄清」（**禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”**）；最后通读第 5–10 章与附录投影区。`,
-    `2. 必读权威依据（只读）：\`${rulesRel}\`（完整 semantic_checks、逐段取舍、原型核对与依据核查）、\`${chaptersRel}\`（十章读者问题与维度）、\`${featRel}/blueprint/component-blueprint.review.md\`、\`${featRel}/blueprint/component-blueprint.yaml\`、\`${featRel}/AR/story-src/materials.json\`、\`${featRel}/AR/story-src/state.json\`。`,
+    '## 首读与核查顺序（盲读优先：先限读并写定首答，再按章节顺序核，最后回查依据）',
+    `1. **第一步（限读第一章写首答，暂不开人答/会议/蓝图）**：只读 \`${featRel}/AR/story.md\` 第 1 章（L${(ch1?.at ?? 0) + 1}–L${ch1End}），写出 \`## 第一章首答\` 回答首章读者问题（痛点与动机、新增/改变的能力与改动步、旧新对照、目标效果、最早可见反馈与最终价值区分、成功标志）：`,
+    ...ch1Questions,
+    `2. **第二步（冻结首答，顺读第 2–4 章各写当章判断）**：第 2 章（${chRange(1)}）、第 3 章（${chRange(2)}）、第 4 章（${chRange(3)}）逐章读完即判断「当章明文 / 合理推断 / 后续章节才澄清」（**禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”**）。`,
     modeNote,
     '',
-    '## 采用材料、会议与人答（唯一身份）',
-    ...(materials.length ? materials.map(m => `- \`${m.id}@v${m.version}\` (${m.kind}): \`${m.sourcePath}\` [${m.sourceSha16}]${m.readingPath ? ` -> \`${m.readingPath}\`` : ''}`) : ['- （未见已采用材料条目）']),
-    ...(meetings.length ? meetings.map((m) => {
-      const corrText = Array.isArray(m.adoptedCorrections) && m.adoptedCorrections.length
-        ? m.adoptedCorrections.map(c => `L${c.line}[${String(c.basis ?? '').replace(/\s+/g, ' ').slice(0, 60)}]`).join('；')
-        : '0 条';
-      return `- 会议原件 \`${m.rawPath}\`${m.originalPath && m.originalPath !== m.rawPath ? `（源文件 \`${m.originalPath}\`）` : ''}${m.evidencePath ? ` | 有效阅读件 \`${m.evidencePath}\`` : ''} | 已采纳纠偏依据：${corrText}${m.refreshPath ? ` | 当前结果 \`${m.refreshPath}\`` : ''}`;
-    }) : []),
-    ...(answers.length ? answers.map(a => `- 人答 \`${a.id}\` (${a.choice}, ${a.basis16}): ${String(a.reply).replace(/\s+/g, ' ').slice(0, 140)}`) : ['- 人答：无额外答复']),
-    ...(openDecisions.length ? [`- 蓝图未决缺口：${openDecisions.join('、')}`] : []),
-    ...(knowledge.length ? [`- 已启用知识（按需核对）：${knowledge.join('、')}`] : []),
+    '## 第三步（首答与第 2–4 章冻结后再查）依据定位',
+    `- **规则与章节合同**：\`${rulesRel}\`、\`${chaptersRel}\``,
+    `- **蓝图与未决缺口定位**：\`${featRel}/blueprint/component-blueprint.review.md\`、\`${featRel}/blueprint/component-blueprint.yaml\`${openDecisions.length ? `（\`decisions_and_gaps.gaps\` 登记键 ${openDecisions.length} 项：${openDecisions.map(d => `\`${typeof d === 'string' ? d : d.gap_id}\``).join('、')}，首答与第 2–4 章冻结后再回蓝图原件核对负责方、解锁条件与边界）` : '（`decisions_and_gaps.gaps` 无未决项）'}`,
+    '- **已采用材料与阅读稿**：',
+    ...(materials.length ? materials.map(m => `  - \`${m.id}@v${m.version}\` (${m.kind}): \`${m.sourcePath}\` [${m.sourceSha16}]${m.readingPath ? ` -> \`${m.readingPath}\`` : ''}${m.draftPath ? ` | 定稿 \`${m.draftPath}\`` : ''}${m.evidencePath ? ` | 纠偏 \`${m.evidencePath}\`` : ''}`) : ['  - （未见已采用材料条目）']),
+    ...(adoptedPrototypes.length ? [`- **已采用原型/用图资产**（首答与第 2–4 章冻结后再查原图及 \`${featRel}/AR/story-src/materials.json#notes\` 说明）：`, ...adoptedPrototypes.map(p => `  - ${formatImageLocator(p)}`)] : []),
+    ...(availablePrototypes.length ? [`- **未采用原型库存**（仅在发现疑点或遗漏时回查原图及 \`${featRel}/AR/story-src/materials.json#notes\` 说明）：${availablePrototypes.map(formatImageLocator).join('、')}`] : []),
+    ...(inventoryMaterials.length ? [`- **未采用文档库存（仅在发现疑点或遗漏时回查）**：${inventoryMaterials.map(m => `\`${m.id}@v${m.version}\` (\`${m.sourcePath}\`)`).join('、')}`] : []),
+    ...(meetings.length ? meetings.map(m => `- **会议原件定位**：\`${m.rawPath}\`${m.originalPath && m.originalPath !== m.rawPath ? `（源文件 \`${m.originalPath}\`）` : ''}${m.evidencePath ? ` | 阅读纠偏件 \`${m.evidencePath}\`` : ''}（已采纳纠偏 ${Array.isArray(m.adoptedCorrections) ? m.adoptedCorrections.length : 0} 条，首答冻结后按原件与 \`${featRel}/AR/story-src/materials.json\` 回查）${m.refreshPath ? ` | 会议结果 \`${m.refreshPath}\`` : ''}`) : []),
+    `- **有效人答定位**：\`${featRel}/AR/story-src/state.json#answers\`（共 ${answers.length} 条${answers.length ? `：${answers.map(a => `\`${a.id}\`[${a.basis16}]`).join('、')}` : ''}，首答与第 2–4 章冻结后再对照原话）`,
+    ...(knowledge.length ? [`- **已启用知识（按需核对）**：${knowledge.join('、')}`] : []),
     '',
     '## 正文正式图与同图增强裁决（随本稿固定；四类复杂关系仅用于发现候选）',
     ...(figs.length
@@ -100,10 +87,10 @@ export function storyReviewTaskV1({
     'conclusion: pass   # 或 fail',
     'enhance_figures: none   # 或逗号分隔的正式图 ID，如 FIG-1,FIG-2',
     '```',
-    `任务完成时仅在调用结束返回 ≤200 UTF-8 字节短回件（report_path 写文件名 \`${reportName}\`）：`,
+    `任务完成时仅在调用结束返回四字段短回件（report_path 写文件名 \`${reportName}\`）：`,
     `\`{"status":"ok","report_path":"${reportName}","sha256":"<64位小写hex>","blocker_count":<整数>}\``,
   ];
-  return fit12Kb(bodyLines, footerLines);
+  return `${[...bodyLines, '', ...footerLines].join('\n')}\n`;
 }
 
 export function figureReviewTaskV1({
@@ -111,6 +98,7 @@ export function figureReviewTaskV1({
   deps = [], assetProblems = [], previousReportRel = null, pngCandidateRel = null, diagramLines = [], neighborLines = [],
 }) {
   const reportName = path.posix.basename(reportRel);
+  const formatImageLocator = p => `\`${p.path}\`${p.owner ? `（来自 \`${p.owner}\`${p.version != null ? `@v${p.version}` : ''}）` : ''}${p.imageOnly ? ' [仅取图，未采用文档正文]' : ''}`;
   const bodyLines = [
     `# Story 单图增强独立复核任务（${feature} · ${figureId} · 禁止派单者与执行者同身份）`,
     '',
@@ -143,8 +131,8 @@ export function figureReviewTaskV1({
     'visual_verification: rendered_view   # 或 source_only',
     `viewed_artifact: ${featRel}/AR/figures/${figureId}.svg   # source_only 时写 none`,
     '```',
-    `任务完成时仅在调用结束返回 ≤200 UTF-8 字节短回件（report_path 写文件名 \`${reportName}\`）：`,
+    `任务完成时仅在调用结束返回四字段短回件（report_path 写文件名 \`${reportName}\`）：`,
     `\`{"status":"ok","report_path":"${reportName}","sha256":"<64位小写hex>","blocker_count":<整数>}\``,
   ];
-  return fit12Kb(bodyLines, footerLines);
+  return `${[...bodyLines, '', ...footerLines].join('\n')}\n`;
 }

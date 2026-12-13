@@ -8,7 +8,7 @@ import {
   loadStateForFeature, readStatus, readText, resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
-  applyMeetingCorrections, captionImage, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError,
+  applyMeetingCorrections, captionImage, designSource, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError,
   materializeScope, previewSource, retireSource,
 } from './materials.mjs';
 import {
@@ -16,7 +16,7 @@ import {
   prepareMaterialGate, prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
 } from './gates.mjs';
 import {
-  checkStoryReview, prepareStoryReview, receiveStoryReview,
+  checkStoryReview, prepareStoryReview, receiveStoryReview, summarizeAuthoringInputs,
 } from './review.mjs';
 import {
   checkDeliverV1, finalizeArchive, finalizeRestore, prepareArchive, prepareRestore, registerStory,
@@ -218,8 +218,11 @@ async function main() {
         if (renumbered !== story) fs.writeFileSync(ctx.storyPath, renumbered, 'utf8');
         const launcher = writeLauncher(ctx.featureRoot, ctx.contract.local_reading_entry);
         const count = figures.counts.mermaid + figures.counts.svg;
-        emit({ ok: true, feature: paths.feature, created: sc.created, zones: proj.zones, figures: count, ...(launcher ? { note: launcher } : {}) }, jsonMode,
-          `[story project] ${sc.created ? '已建十章骨架并' : ''}按真源投影 ${proj.zones} 节（正式图 ${count} 张，编号已对齐）\n`);
+        const ds = designSource(ctx);
+        const authoringInputs = summarizeAuthoringInputs(paths, readJsonSafe(paths.statePath), ds?.blueprint ?? null, ds?.read ?? null);
+        emit({ ok: true, feature: paths.feature, created: sc.created, zones: proj.zones, figures: count, authoring_inputs: authoringInputs, ...(launcher ? { note: launcher } : {}) }, jsonMode,
+          `[story project] ${sc.created ? '已建十章骨架并' : ''}按真源投影 ${proj.zones} 节（正式图 ${count} 张，编号已对齐）\n`
+          + authoringInputs.cardLines.map(ln => `  - ${ln}\n`).join(''));
         return 0;
       });
     }
@@ -230,7 +233,7 @@ async function main() {
         const problems = validateOperationOutcomes(projectRoot, read.blueprint);
         emit({ ok: problems.length === 0, feature, problems }, true); return problems.length ? 1 : 0;
       }
-      if (flags.has('--deliver') && !flags.has('--draft') && fs.existsSync(paths.statePath) && !fs.existsSync(paths.legacyFlowPath)) {
+      if (flags.has('--deliver') && !flags.has('--draft')) {
         const res = checkDeliverV1(projectRoot, feature);
         const svgActive = svgFigureIds(paths.featureRoot).length > 0;
         const okMsg = svgActive
@@ -269,7 +272,7 @@ async function main() {
       if (values.get('--feedback')) { emit(buildFeedbackEnvelope(projectRoot, bpId, readJsonArg(values.get('--feedback'), projectRoot)), jsonMode); return 0; }
       if (flags.has('--admit')) { emit(admitAndPublishBlueprint(projectRoot, bpId, { candidatePath: values.get('--candidate') || null }), jsonMode); return 0; }
       if (flags.has('--check')) { emit(checkStoryReview(projectRoot, feature), jsonMode); return 0; }
-      const forceBlueprint = Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--previous-reply') || values.get('--changed') || flags.has('--full') || values.get('--target') === 'blueprint');
+      const forceBlueprint = Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--changed') || flags.has('--full') || values.get('--target') === 'blueprint');
       const forceStory = Boolean(values.get('--figure') || values.get('--reader') === 'unavailable' || values.get('--mode') || values.get('--reason') || values.get('--executor') || values.get('--target') === 'story');
       if (flags.has('--prepare')) {
         const useStory = forceStory || (!forceBlueprint && readStatus(projectRoot, feature).stage !== 'S3');
@@ -282,7 +285,7 @@ async function main() {
         }
         emit(prepareQuestioning(projectRoot, bpId, {
           candidatePath: values.get('--candidate') || null, beforeBlueprintPath: values.get('--before') || null,
-          previousReplyPath: values.get('--previous-reply') || null, providerLabel: values.get('--provider') || 'independent-reviewer',
+          providerLabel: values.get('--provider') || 'independent-reviewer',
           changedDependencies: values.get('--changed') ? values.get('--changed').split(',').filter(Boolean) : [], forceFull: flags.has('--full'), forceNew: flags.has('--new'),
         }), jsonMode); return 0;
       }
@@ -304,7 +307,7 @@ async function main() {
         if (!provider) throw new GateError('review --receive 必须显式提供 --provider <独立读者标识>');
         emit(receiveQuestioning(projectRoot, bpId, {
           taskPath, completion: readJsonArg(values.get('--completion'), projectRoot),
-          receipt: values.get('--receipt'), providerId: provider, previousReplyPath: values.get('--previous-reply') || null,
+          receipt: values.get('--receipt'), providerId: provider,
         }), jsonMode); return 0;
       }
     }
