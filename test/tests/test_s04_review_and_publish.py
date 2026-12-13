@@ -279,7 +279,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         # R5：已登记未选交付去向 -> next 弹出 delivery-target；错选被拒，选 submit 后幂等重放仍成立
         c_dlv_q, dlv_q, raw_dlv_q = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S5", "wait", "human_question", "delivery-target"), (c_dlv_q, dlv_q.get("stage"), dlv_q.get("outcome"), dlv_q.get("kind"), dlv_q.get("question")), raw_dlv_q)
-        self.assertEqual(["submit", "pause", "implement"], [o["key"] for o in dlv_q["options"]])
+        self.assertEqual(["submit", "design_handoff", "spec_plan", "full_impl", "pause"], [o["key"] for o in dlv_q["options"]])
         bad_dlv = feat / "AR" / "story-src" / "ans-dlv-bad.json"
         bad_dlv.write_text(json.dumps({"id": "delivery-target", "basis": dlv_q["basis"], "choice": "confirm_scope", "reply": "非法选项。"}), encoding="utf-8")
         self.assertEqual(1, _run_cli(self.root, "decide", "--feature", fid, "--input", str(bad_dlv), env=self.env)[0])
@@ -298,7 +298,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         na_card = na["card"]
         for tok in ("AR-design.md", "overwrite", "abort", "publish --archive"):
             self.assertIn(tok, na_card)
-        self.assertNotIn("submit / pause / implement", na_card)
+        self.assertNotIn("submit / design_handoff", na_card)
         ans_arc = feat / "AR" / "story-src" / "ans-arc.json"
         ans_arc.write_text(json.dumps({"id": "archive-overwrite", "basis": conf_p["basis"], "choice": "overwrite", "reply": "已核对远端草稿，确认覆盖。"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_arc), env=self.env)[0])
@@ -853,8 +853,25 @@ class S04ReviewAndPublishTests(unittest.TestCase):
                                           _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("deliverable"),
                                           _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("registration_current")))
 
-        # R4 live check: S6 `next --delivery implement` card uses `--phase <phase>` without hardcoded `--phase spec`
-        c_s6, n_s6, raw_s6 = _run_cli(self.root, "next", "--delivery", "implement", "--feature", fid, env=self.env)
+        # R4 live check (S04c): local S5 delivery-target options come from contract;
+        # `implement` & local `submit` rejected; `spec_plan` & `full_impl` & `design_handoff` route cleanly
+        c_l5, l5, raw_l5 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S5", "wait", "delivery-target"), (c_l5, l5.get("stage"), l5.get("outcome"), l5.get("question")), raw_l5)
+        self.assertEqual(["design_handoff", "spec_plan", "full_impl", "pause"], [o["key"] for o in l5["options"]])
+        self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "implement", "--feature", fid, env=self.env)[0])
+        self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "submit", "--feature", fid, env=self.env)[0])
+        c_sp, n_sp, raw_sp = _run_cli(self.root, "next", "--delivery", "spec_plan", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S6"), (c_sp, n_sp.get("stage")), raw_sp)
+        sp_card = n_sp["card"]
+        self.assertIn("phases=[\"plan\"]", sp_card)
+        self.assertIn("expected_results=[]", sp_card)
+        self.assertIn("--phase <phase>", sp_card)
+        self.assertNotIn("--phase spec", sp_card)
+        # Switch delivery in state to test full_impl card preserves --phase <phase>
+        st_f4 = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        st_f4["delivery"] = {"target": "full_impl", "decision": "full_impl"}
+        (feat / "AR" / "story-src" / "state.json").write_text(json.dumps(st_f4, ensure_ascii=False, indent=2), encoding="utf-8")
+        c_s6, n_s6, raw_s6 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S6"), (c_s6, n_s6.get("stage")), raw_s6)
         s6_card = n_s6["card"]
         self.assertIn("--phase <phase>", s6_card)

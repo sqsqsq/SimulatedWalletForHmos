@@ -384,9 +384,39 @@ const requirementGap = message => Object.assign(new Error(message), { code: 'req
  * 无 run 的 spec 按原生阶段调用恢复并核对原始需求：冻结候选的需求绑定指向来源文件时按原路径读回，
  * inline 或旧候选没存正文时用调用方给的原文；两种都按冻结绑定核一遍，来源变了照原生报 stale。
  */
+function resolveIdentityParts(native, feature) {
+  const identity = native.module('scripts/utils/feature-identity.js');
+  const { loadFrameworkConfig } = native.module('config.ts');
+  const kind = identity.classifyFeatureId(feature);
+  const relPath = identity.featureRelativePath(feature);
+  const featuresDir = loadFrameworkConfig(native.root).paths?.features_dir ?? 'doc/features';
+  const dir = path.join(native.root, ...featuresDir.split('/'), ...String(relPath).split('/'));
+  return { kind, relPath, featuresDir, dir };
+}
+
+function bindingDepFiles(native, binding, { resolveRel = false } = {}) {
+  if (!binding || !Array.isArray(binding.dependencies)) return [];
+  const { inferLegacyProjectRoot, resolveDependencyPath } = native.module('scripts/utils/project-relative-path.ts');
+  const legacyRoot = inferLegacyProjectRoot(native.root, binding);
+  return binding.dependencies
+    .filter(dep => dep?.path && dep.exists !== false)
+    .map(dep => {
+      try {
+        const abs = resolveDependencyPath(native.root, dep.path, legacyRoot);
+        if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
+        return resolveRel ? rel(native.root, abs) : abs;
+      } catch { return null; }
+    })
+    .filter(Boolean);
+}
+
+/**
+ * 无 run 的 spec 按原生恢复原始需求正文：范围里已经绑定唯一存在文件就直接读，
+ * inline 或旧候选没存正文时用调用方给的原文；两种都按冻结绑定核一遍，来源变了照原生报 stale。
+ */
 function runlessRequirement(native, feature, supplied) {
   const { featureRequirementBinding } = native.module('scripts/utils/feature-track.ts');
-  const { inferLegacyProjectRoot, resolveDependencyPath } = native.module('scripts/utils/project-relative-path.ts');
+  const { inferLegacyProjectRoot } = native.module('scripts/utils/project-relative-path.ts');
   const { resolveRequirementInput } = native.module('scripts/utils/goal-manifest.ts');
   const { readBoundInput } = native.module('scripts/utils/capability-resolution.ts');
   const binding = featureRequirementBinding(native.root, feature);
@@ -395,7 +425,7 @@ function runlessRequirement(native, feature, supplied) {
   if (supplied.requirement !== undefined || supplied.requirementFile !== undefined) {
     requirement = resolveRequirementInput({ requirement: supplied.requirement, requirementFile: supplied.requirementFile, projectRoot: native.root });
   } else {
-    const sources = binding.dependencies.filter(dep => dep.exists).map(dep => resolveDependencyPath(native.root, dep.path, legacyRoot));
+    const sources = bindingDepFiles(native, binding);
     if (sources.length !== 1) throw requirementGap('范围候选没有保存可恢复的需求来源文件（inline 或旧候选）：调用方用 --requirement-file 或 --requirement 给出原始需求正文');
     requirement = resolveRequirementInput({ requirementFile: sources[0], projectRoot: native.root });
   }
@@ -421,22 +451,16 @@ function runlessRequirement(native, feature, supplied) {
  */
 export function featureIdentity(projectRoot, feature) {
   const native = loadNative(projectRoot);
-  const identity = native.module('scripts/utils/feature-identity.js');
-  const { loadFrameworkConfig } = native.module('config.ts');
-  let kind;
-  let relPath;
+  let parts;
   try {
-    kind = identity.classifyFeatureId(feature);
-    relPath = identity.featureRelativePath(feature);
+    parts = resolveIdentityParts(native, feature);
   } catch (e) {
     return failure('invalid', e);
   }
-  const featuresDir = loadFrameworkConfig(native.root).paths?.features_dir ?? 'doc/features';
-  const out = { status: 'ok', ...kind, dir: path.join(native.root, ...featuresDir.split('/'), ...String(relPath).split('/')),
-    design_refs: [], blueprint_ref: null, issues: [] };
-  if (kind.kind !== 'cu') return out;
+  const out = { status: 'ok', ...parts.kind, dir: parts.dir, design_refs: [], blueprint_ref: null, issues: [] };
+  if (parts.kind.kind !== 'cu') return out;
   try {
-    const unit = native.module('scripts/utils/change-unit-path.ts').loadCanonicalChangeUnit(native.root, kind.blueprintId, kind.changeUnitId).changeUnit;
+    const unit = native.module('scripts/utils/change-unit-path.ts').loadCanonicalChangeUnit(native.root, parts.kind.blueprintId, parts.kind.changeUnitId).changeUnit;
     return { ...out, design_refs: unit.design_refs ?? [], blueprint_ref: unit.component_blueprint_ref };
   } catch (e) {
     return { ...out, ...failure('invalid', e) };
@@ -1126,25 +1150,22 @@ const features = new Map();
 const specOf = spec => ({ contracts: spec.contracts ?? null, acceptance: spec.acceptance ?? null, useCases: spec.useCases ?? null });
 
 function boundRequirementPath(native, feature, resolvedScope, runId, featuresDir, supplied) {
-  const { resolveDependencyPath, inferLegacyProjectRoot, validateProjectRelativePath } = native.module('scripts/utils/project-relative-path.ts');
-  const asRel = (file, legacyRoot = null) => {
+  const { validateProjectRelativePath } = native.module('scripts/utils/project-relative-path.ts');
+  const asRel = (file) => {
     try {
-      const abs = legacyRoot ? resolveDependencyPath(native.root, file, legacyRoot) : path.resolve(native.root, file);
-      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
-      return rel(native.root, abs);
+      const abs = path.resolve(native.root, file);
+      return fs.existsSync(abs) && fs.statSync(abs).isFile() ? rel(native.root, abs) : null;
     } catch { return null; }
   };
   if (supplied?.requirementFile) {
     const r = asRel(supplied.requirementFile);
     if (r) return r;
   }
-  const fromBinding = (binding) => {
-    if (!binding || !Array.isArray(binding.dependencies)) return null;
-    const legacyRoot = inferLegacyProjectRoot(native.root, binding);
-    const hits = binding.dependencies.map(d => (d?.path ? asRel(d.path, legacyRoot) : null)).filter(Boolean);
+  const singleDep = (binding) => {
+    const hits = bindingDepFiles(native, binding, { resolveRel: true });
     return hits.length === 1 ? hits[0] : null;
   };
-  const fromScope = fromBinding(resolvedScope?.scope?.request?.requirement_basis);
+  const fromScope = singleDep(resolvedScope?.scope?.request?.requirement_basis);
   if (fromScope) return fromScope;
   if (runId) {
     try {
@@ -1157,7 +1178,7 @@ function boundRequirementPath(native, feature, resolvedScope, runId, featuresDir
   } else {
     try {
       const { featureRequirementBinding } = native.module('scripts/utils/feature-track.ts');
-      const r = fromBinding(featureRequirementBinding(native.root, feature));
+      const r = singleDep(featureRequirementBinding(native.root, feature));
       if (r) return r;
     } catch {}
   }
@@ -1166,18 +1187,13 @@ function boundRequirementPath(native, feature, resolvedScope, runId, featuresDir
 
 function resolveFeature(projectRoot, feature, phase, supplied) {
   const native = loadNative(projectRoot);
-  const identity = native.module('scripts/utils/feature-identity.js');
-  const { loadFrameworkConfig } = native.module('config.ts');
-  let kind;
-  let relPath;
+  let parts;
   try {
-    kind = identity.classifyFeatureId(feature);
-    relPath = identity.featureRelativePath(feature);
+    parts = resolveIdentityParts(native, feature);
   } catch (e) {
     return { ...failure('invalid', e), required_outputs: null, required_outputs_reason: '未取得：Feature 身份无效' };
   }
-  const featuresDir = loadFrameworkConfig(native.root).paths?.features_dir ?? 'doc/features';
-  const featurePath = path.join(native.root, ...featuresDir.split('/'), ...String(relPath).split('/'));
+  const { kind, featuresDir, dir: featurePath } = parts;
   const out = {
     status: 'ok', identity: { feature, ...kind }, feature_path: rel(native.root, featurePath), phase,
     blueprint_ref: null, blueprint_path: null, design_refs: [], scope: 'not_frozen', assurance: null,
@@ -1227,7 +1243,6 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     out.scope_owner = resolvedScope.run_id ? 'run' : (resolvedScope.source ?? 'feature');
     out.run_id = resolvedScope.run_id ?? goalRunId ?? null;
     const { executionScopeFingerprint } = native.module('scripts/utils/execution-scope.ts');
-    out.frozen_scope_fingerprint = !out.run_id && resolvedScope.scope ? executionScopeFingerprint(resolvedScope.scope) : null;
     const { resolveCapabilityResolutionEntryInput } = native.module('scripts/utils/capability-resolution-entry-input.ts');
     const { resolveCapabilityInputs } = native.module('scripts/utils/capability-resolution.ts');
     const { loadFeatureTrackDecl } = native.module('scripts/utils/feature-track.ts');
@@ -1247,8 +1262,9 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
       return { ...out, ...failure('invalid', e), required_outputs: null, required_outputs_reason: `未取得：原生解析失败（${msg}）` };
     }
     const fc = entry?.factsContext;
+    out.frozen_scope_fingerprint = fc?.frozen_scope_fingerprint
+      ?? (!out.run_id && resolvedScope.scope ? executionScopeFingerprint(resolvedScope.scope) : null);
     if (fc) {
-      if (fc.frozen_scope_fingerprint) out.frozen_scope_fingerprint = fc.frozen_scope_fingerprint;
       out.facts_context = { first_phase: fc.first_phase ?? null, has_baseline: Boolean(fc.baseline),
         baseline_established_by: fc.baseline?.established_by ?? null, rebuild_reason: entry.factsRebuildReason ?? null,
         expected_establishing: fc.baseline?.established_by ?? fc.first_phase ?? null };

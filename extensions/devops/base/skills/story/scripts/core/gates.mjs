@@ -90,7 +90,8 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
   if (allowed.length && !okChoice) throw new GateError(`非法选择「${choice}」`);
   const record = { id, basis, ...(pq.stage ? { stage: pq.stage } : {}), question: pq.question ?? id, options: allowed.map(o => o.key ?? o), choice, reply, received_at: nowIso() };
   st.answers.push(record);
-  const optObj = options.find(o => o.key === choice);
+  const deliveryOpts = id === 'delivery-target' ? loadDeliveryOptions(resolveProjectPaths(projectRoot, feature).source) : [];
+  const optObj = options.find(o => o.key === choice) ?? deliveryOpts.find(o => o.key === choice);
   if (id.startsWith('materials')) st.gate = optObj?.request ? { id, basis, decision: choice, pending_supplement: true } : { id, basis, decision: choice };
   if (pq.stage === 'update' || id.startsWith('update-materials')) {
     st.update = {
@@ -102,10 +103,37 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
       pending_supplement: Boolean(optObj?.request),
     };
   }
-  if (id === 'delivery-target') st.delivery = { target: choice, decision: choice, decided_at: nowIso() };
+  if (id === 'delivery-target') {
+    st.delivery = {
+      target: choice,
+      decision: choice,
+      phases: optObj?.phases ?? [],
+      expected_results: optObj?.expected_results ?? [],
+      decided_at: nowIso(),
+    };
+  }
   delete st.pending_question;
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
   return { ok: true, idempotent: false, answer: record, gate: st.gate ?? null, ...(st.update ? { update: st.update } : {}), ...(id === 'delivery-target' ? { delivery: st.delivery ?? null } : {}) };
+}
+
+export function loadDeliveryOptions(source = 'local') {
+  const contract = JSON.parse(fs.readFileSync(CONTRACT_FILE, 'utf-8'));
+  const raw = Array.isArray(contract?.delivery_options) ? contract.delivery_options : [];
+  if (!raw.length) throw new GateError('contracts/story-chapters.json 缺少 delivery_options');
+  return raw
+    .filter(o => o && o.id && (!o.remote_only || source === 'system'))
+    .map(o => ({
+      id: o.id,
+      key: o.id,
+      label: o.label,
+      desc: o.desc,
+      display: `${o.label}：${o.desc}`,
+      construction: Boolean(o.construction),
+      phases: Array.isArray(o.phases) ? [...o.phases] : [],
+      expected_results: Array.isArray(o.expected_results) ? [...o.expected_results] : [],
+      remote_only: Boolean(o.remote_only),
+    }));
 }
 
 export function prepareDeliveryGate(projectRoot, feature, { explicitDir = null } = {}) {
@@ -113,20 +141,22 @@ export function prepareDeliveryGate(projectRoot, feature, { explicitDir = null }
   const featureDir = explicitDir ? path.resolve(explicitDir) : paths.featureRoot;
   const st = loadStateSafe(projectRoot, feature, featureDir);
   if (st.delivery?.target) return { ok: true, pending: false, delivery: st.delivery };
-  const basis = sha256Hex(canonicalJson({ feature: paths.feature, source: paths.source, story_sha256: st.story?.story_sha256 ?? null }));
+  const options = loadDeliveryOptions(paths.source).map(o => ({
+    key: o.key,
+    label: o.display,
+    construction: o.construction,
+    phases: o.phases,
+    expected_results: o.expected_results,
+  }));
+  const basis = sha256Hex(canonicalJson({
+    feature: paths.feature,
+    source: paths.source,
+    story_sha256: st.story?.story_sha256 ?? null,
+    option_ids: options.map(o => o.key),
+  }));
   if (st.pending_question?.id === 'delivery-target' && st.pending_question.basis === basis) {
     return { ok: true, pending: true, question: st.pending_question, basis };
   }
-  const options = paths.source === 'system'
-    ? [
-      { key: 'submit', label: '送审归档：把已登记正式 Story 提交需求系统（publish --archive）' },
-      { key: 'pause', label: '只交本地 Story：停在已登记正式 Story 终点，不写需求系统也不启 CU' },
-      { key: 'implement', label: '本地交付并继续 CU 施工（S6）' },
-    ]
-    : [
-      { key: 'pause', label: '只交本地 Story：停在已登记正式 Story 终点，不启 CU' },
-      { key: 'implement', label: '继续后续 CU 施工（S6）' },
-    ];
   st.pending_question = {
     id: 'delivery-target',
     stage: 'S5',

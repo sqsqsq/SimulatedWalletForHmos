@@ -351,7 +351,8 @@ function blueprintTask(root, id, action, knowledge) {
     const revRuleRel = relDisplay(root, path.join(baseRoot(root), 'hooks', 'blueprint', 'reviewer.md'));
     const currentAnswers = answerRows(root, id);
     const cliRel = `${relDisplay(root, baseRoot(root))}/skills/story/scripts/core/story-cli.mjs`;
-    const candRawSha = bp.artifactSha256 ?? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, ...bp.canonical_path.split('/')))).digest('hex');
+    const candRawSha = bp.blueprint_ref?.artifact_sha256 ?? bp.artifactSha256
+      ?? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, ...bp.canonical_path.split('/')))).digest('hex');
     const candSha = String(candRawSha).startsWith('sha256:') ? candRawSha : `sha256:${candRawSha}`;
     duties.push(
       `蓝图独立质询唯一派单入口为 \`node ${cliRel} review --prepare --feature ${id}\`（修订轮自动沿最近已收累计真源按受影响范围复派，禁止另起第二套派单或聊天回全文）。`,
@@ -817,13 +818,13 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   const bpDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(kind.blueprintId)).split('/'));
   const loadedUnit = loadCanonicalChangeUnit(n.root, kind.blueprintId, kind.changeUnitId);
   const unit = loadedUnit.changeUnit;
-  const bpRead = readBlueprint(n.root, kind.blueprintId, 'canonical');
-  if (bpRead.status !== 'ok' || !bpRead.blueprint) {
-    stop(`CU ${feature}`, `canonical 蓝图读取失败（${bpRead.status}）`, '设计负责方先准入 canonical 蓝图');
+  const bpRead = readBlueprint(n.root, kind.blueprintId, 'delivery');
+  if (bpRead.status !== 'ok' || !bpRead.blueprint || !bpRead.admitted) {
+    stop(`CU ${feature}`, `canonical 蓝图未通过准入或读取失败（${bpRead.status}）`, '设计负责方先完成 S3 质询并准入 canonical 蓝图');
   }
   const bp = bpRead.blueprint;
   const bpRev = bp.revision;
-  const bpSha = bpRead.artifactSha256 ?? unit.component_blueprint_ref?.artifact_sha256 ?? '';
+  const bpSha = bpRead.blueprint_ref?.artifact_sha256 ?? unit.component_blueprint_ref?.artifact_sha256 ?? '';
 
   // F1/R07 Story 归属：原生 requirement_path 已绑定时以原生绑定为唯一权威，拒绝冲突 --story-feature / 侧挂 --requirement-file / --requirement 覆盖；
   // 仅当原生未绑定时才依次使用显式 --story-feature / --requirement-file，仍严禁凭共享蓝图目录存在 AR/story.md 猜归属

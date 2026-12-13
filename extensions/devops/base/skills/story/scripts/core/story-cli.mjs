@@ -12,8 +12,8 @@ import {
   materializeScope, previewSource, retireSource,
 } from './materials.mjs';
 import {
-  admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, prepareDeliveryGate,
-  prepareMaterialGate, prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
+  admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, loadDeliveryOptions,
+  prepareDeliveryGate, prepareMaterialGate, prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
 } from './gates.mjs';
 import {
   checkStoryReview, prepareStoryReview, receiveStoryReview, summarizeAuthoringInputs,
@@ -82,8 +82,10 @@ const HELP_BY_CMD = {
   ].join('\n'),
   publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
-  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备当前 CU 短请求（≤3000 B）与阶段义务卡（≤4096 B/块），供作者直接读取；普通非 CU Feature 原样分流。',
+  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备当前 CU 短请求（≤3000 B）、阶段义务卡（≤4096 B/块）与可直接运行的下一跳公开调用；不代冻结、不代签；普通非 CU Feature 原样分流。',
 };
+
+HELP_BY_CMD.next = `用法: story-cli next --feature <编号> [--delivery ${loadDeliveryOptions('system').map(o => o.id).join('|')}] [--project-root <根>] [--json]\n首次建骨架与 state.json，并输出当前门的单张五槽短卡。`;
 
 function parseArgs(argv) {
   const positionals = [], flags = new Set(), values = new Map();
@@ -184,11 +186,25 @@ async function main() {
       const deliveryChoice = values.get('--delivery');
       if (deliveryChoice) {
         if (res.stage !== 'S5') throw new GateError(`当前处于 ${res.stage}，仅在 S5 登记完成后可用 --delivery`);
-        if (!['submit', 'pause', 'implement'].includes(deliveryChoice)) throw new GateError(`非法 --delivery 值：${deliveryChoice}（应为 submit|pause|implement）`);
-        if (paths.source !== 'system' && deliveryChoice === 'submit') throw new GateError(`${paths.feature} 为本地需求，不适用 submit（可用 pause 或 implement）`);
+        const allOpts = loadDeliveryOptions('system');
+        const allowedOpts = loadDeliveryOptions(paths.source);
+        const picked = allowedOpts.find(o => o.key === deliveryChoice);
+        if (!picked) {
+          const remoteOnly = allOpts.find(o => o.key === deliveryChoice && o.remote_only);
+          if (remoteOnly && paths.source !== 'system') {
+            throw new GateError(`${paths.feature} 为本地需求，不适用 ${deliveryChoice}（可用 ${allowedOpts.map(o => o.key).join('|')}）`);
+          }
+          throw new GateError(`非法 --delivery 值：${deliveryChoice}（应为 ${allowedOpts.map(o => o.key).join('|')}）`);
+        }
         const st = readJsonSafe(paths.statePath);
         if (st && !st.delivery?.target) {
-          st.delivery = { target: deliveryChoice, decision: deliveryChoice, decided_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') };
+          st.delivery = {
+            target: deliveryChoice,
+            decision: deliveryChoice,
+            phases: picked.phases,
+            expected_results: picked.expected_results,
+            decided_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          };
           if (st.pending_question?.id === 'delivery-target') delete st.pending_question;
           atomicWriteJson(paths.statePath, st);
           statusOpts._bpCache = {};
@@ -432,7 +448,8 @@ async function main() {
     }
     if (cmd === 'dispatch') {
       const phase = values.get('--phase') || 'spec', prepareOnly = flags.has('--prepare-only');
-      const { classifyFeatureId } = loadNative(projectRoot).module('scripts/utils/feature-identity.js');
+      const native = loadNative(projectRoot);
+      const { classifyFeatureId } = native.module('scripts/utils/feature-identity.js');
       const featKind = classifyFeatureId(feature);
       if (featKind?.kind !== 'cu') {
         emit({
@@ -452,12 +469,13 @@ async function main() {
         return 0;
       }
       const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
+      const storyFeatureArg = values.get('--story-feature');
       const cuReq = prepareCuRequirement(projectRoot, feature, {
         phase,
         uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
         adapter: values.get('--adapter'),
         fidelity: values.get('--fidelity'),
-        storyFeature: values.get('--story-feature'),
+        storyFeature: storyFeatureArg,
         requirementFile: values.get('--requirement-file'),
         requirement: values.get('--requirement'),
         preserveExisting: flags.has('--preserve-existing'),
@@ -466,6 +484,19 @@ async function main() {
         out: values.get('--out') || null,
         cuRequirementPath: cuReq.path,
       });
+      let reqBasisFile = values.get('--requirement-file') || null;
+      if (!reqBasisFile && storyFeatureArg) {
+        const sp = resolveProjectPaths(projectRoot, storyFeatureArg).storyPath;
+        if (fs.existsSync(sp)) reqBasisFile = `${resolveProjectPaths(projectRoot, storyFeatureArg).featureRel}/AR/story.md`;
+      }
+      if (!reqBasisFile) reqBasisFile = cuReq.path;
+      const nextPublicCmd = card.scope === 'frozen'
+        ? (card.scope_owner === 'run'
+          ? `npx ts-node scripts/goal-mode-entry.ts --feature ${feature} --phase ${phase}`
+          : `npx ts-node scripts/harness-runner.ts --phase ${phase} --feature ${feature}`)
+        : (phase === 'plan'
+          ? `npx ts-node scripts/goal-mode-entry.ts --prepare-scope --completion-target request --requested-phases plan --requested-results plan --feature ${feature} --requirement-file ${reqBasisFile}`
+          : `npx ts-node scripts/goal-mode-entry.ts --prepare-scope --feature ${feature} --requirement-file ${reqBasisFile}`);
       let uRes = null;
       if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
       emit({
@@ -480,6 +511,7 @@ async function main() {
         cu_requirement: cuReq,
         files: card.files,
         partCount: card.partCount,
+        next_public_command: nextPublicCmd,
         ...(uRes && !uRes.ok ? { usage_errors: uRes.errors } : {}),
       }, jsonMode);
       return 0;

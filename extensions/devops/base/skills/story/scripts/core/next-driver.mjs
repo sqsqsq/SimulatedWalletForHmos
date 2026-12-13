@@ -9,11 +9,21 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { featureRoot } from '../../../../hooks/shared/paths.mjs';
+import { loadNative, readBlueprint, readFeature } from '../../../../hooks/shared/framework-access.mjs';
 import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent, summarizeAuthoringInputs } from './review.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const STORY_CONTRACT_FILE = path.join(path.resolve(__dirname, '..', '..'), 'contracts', 'story-chapters.json');
 const INBOX_README_TEMPLATE = path.join(path.resolve(__dirname, '..', '..'), 'templates', 'inbox-readme.md');
 const VALID_FEATURE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
+function contractDeliveryOptions(source = 'local') {
+  try {
+    const raw = JSON.parse(fs.readFileSync(STORY_CONTRACT_FILE, 'utf8'))?.delivery_options;
+    return (Array.isArray(raw) ? raw : [])
+      .filter(o => o && o.id && (!o.remote_only || source === 'system'));
+  } catch { return []; }
+}
 
 export function sha256Hex(bufOrText) { return crypto.createHash('sha256').update(bufOrText).digest('hex'); }
 
@@ -353,8 +363,10 @@ function deriveStageState(paths, state, opts = {}) {
     return { stage: 'S5', outcome: 'complete', next: 'done', evidence };
   }
   if (target === 'submit') return { stage: 'S5', outcome: 'action', next: 'publish --archive', evidence };
-  if (target === 'implement') return { stage: 'S6', outcome: 'action', next: 'next', evidence };
-  return { stage: 'S6', outcome: 'action', next: 'next', evidence };
+  if (['design_handoff', 'spec_plan', 'full_impl', 'implement'].includes(target)) {
+    return { stage: 'S6', outcome: 'action', next: 'next', delivery_target: target, evidence };
+  }
+  return { stage: 'S6', outcome: 'action', next: 'next', delivery_target: target, evidence };
 }
 
 export function readStatus(projectRoot, feature, opts = {}) {
@@ -419,8 +431,15 @@ function buildTaskCard(paths, s, bpCache = null) {
         '禁止模型代答或未经确认覆盖远端已有方案/评审稿。',
         `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
     }
-    return renderCard(`S5，等待用户确认 ${id} 的当前交付去向（submit / pause / implement）。`, [`${paths.stateRel} 提问（question=${s.question}，basis=${s.basis}）`],
-      [`按用户真实回答将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"<选项key>","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide，禁止模型代答。`], '只交本地 Story 选 pause；已授权送审选 submit；继续施工选 implement。',
+    const opts = Array.isArray(s.options) && s.options.length
+      ? s.options
+      : contractDeliveryOptions(paths.source).map(o => ({ key: o.id, label: `${o.label}：${o.desc}` }));
+    const keysLine = opts.map(o => o.key).join(' / ');
+    const optDetails = opts.map(o => `${o.key}=${o.label}`).join('；');
+    return renderCard(`S5，等待用户确认 ${id} 的当前交付去向（${keysLine}）。`,
+      [`${paths.stateRel} 提问（question=${s.question}，basis=${s.basis}）`, `可选去向：${optDetails}`],
+      [`按用户真实回答将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"<选项key>","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide，禁止模型代答。`],
+      `仅允许选择本次实际给出的选项之一（${keysLine}）。`,
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
   }
   if (s.stage === 'S2' && s.next === 'import --scope') {
@@ -554,16 +573,98 @@ function buildTaskCard(paths, s, bpCache = null) {
       : [`按 phases/update.md 完成取材、三方合并、不变项表与复核（系统单上游用 \`story.js fetch\`；本地单跳过上游取材）。`];
     return renderCard(goal, inputs, outputs, '未完结轮次不跨开新轮；S2/S5 原门不与本轮输入门混用。', nxt);
   }
-  if (s.stage === 'S6') {
-    return renderCard(`S6，按授权为 ${id} 活动 CU 制备短请求、阶段义务卡并推进原生闭环。`,
-      [`${cli} dispatch --feature <cuFID> --phase <phase> --story-feature ${id}（唯一派发入口）`,
-        `${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs（裸原生 CU 只读 --read-obligations）`,
-        '<cu>/cu-requirement.md（<=3000 B）与 <cu>/context/cu-obligations-<phase>.md（<=4096 B/块）'],
-      ['经 check:change-unit 确认就绪 CU 并按原生 requested_phases / requested_results 定首派 `--phase <phase>`（如 Plan-only 直传 `--phase plan`）；',
-        '再跑 goal-mode-entry.ts --prepare-scope（与 Spec fidelity-intent-init.ts）、--freeze-scope、harness-runner.ts --phase <p>、按需 --execute-verifier 与 --sync-closure。'],
-      '无 CU 时停在设计交接；同源可复用阶段跳过；原生拒绝按实际原因交回。',
-      `${cli} dispatch --feature <cuFID> --phase <phase> --story-feature ${id}`);
+function buildS6TaskCard(paths, s, bpCache = null) {
+  const cli = paths.cliCommand, id = paths.feature;
+  const stForCard = readJsonSafe(paths.statePath).data ?? {};
+  const target = stForCard.delivery?.target || s.delivery_target || '';
+  const bpId = stForCard.blueprint?.blueprint_id || id;
+  let bpRead = bpCache?.designRead && bpCache.designRead.blueprint_ref?.blueprint_id === bpId ? bpCache.designRead : null;
+  if (!bpRead) {
+    try { bpRead = readBlueprint(paths.root, bpId, 'delivery'); } catch { bpRead = null; }
   }
+  let prepEntry = null;
+  try {
+    prepEntry = loadNative(paths.root).module('scripts/utils/change-unit-design-preparation.ts').evaluateDesignPreparationEntry(paths.root, bpId);
+  } catch { prepEntry = null; }
+  const units = Array.isArray(bpRead?.units) ? bpRead.units : [];
+  const cuLines = units.length
+    ? units.map(u => `- ${u.feature_id}（目录：${u.path || '待建'}）`)
+    : ['- 当前蓝图暂无已接受活动 CU（0 CU）'];
+  const optMeta = contractDeliveryOptions(paths.source).find(o => o.id === target);
+  const storyRel = `${paths.featureRel}/AR/story.md`;
+  const reqOriginRel = fs.existsSync(paths.storyPath) ? storyRel : '<requirement-file>';
+
+  if (target === 'design_handoff') {
+    const pendingPrep = prepEntry && prepEntry.canEnter === false;
+    return renderCard(
+      `S6（design_handoff），为 ${id} 核对设计交接与活动 CU 准备状态（仅交接，不进入阶段创作）。`,
+      [`${paths.featureRel}/blueprint/component-blueprint.yaml（已准入蓝图）`, ...cuLines],
+      [
+        pendingPrep
+          ? `原生设计准备门反馈：${(prepEntry.reasons ?? []).join('；') || '待接受 CU 候选'}；请先经 \`check:change-unit --readiness\` / \`--accept-candidates\` 完成接收。`
+          : (units.length ? '当前活动 CU 已就绪；止于设计交接终点，不启动 spec/plan/coding 创作。' : '当前无活动 CU，只报真实设计交接结果，不自动开跑阶段。'),
+      ],
+      'design_handoff 止于设计交接，禁止进入阶段正文或编码。',
+      pendingPrep
+        ? `npm run check:change-unit -- --project-root ${paths.root} --blueprint ${bpId} --readiness --json`
+        : `${cli} status --feature ${id} --json`,
+    );
+  }
+
+  const probePhase = target === 'spec_plan' ? 'plan' : 'spec';
+  const cuStates = units.map(u => {
+    try { return { unit: u, resolved: readFeature(paths.root, u.feature_id, probePhase) }; } catch { return { unit: u, resolved: null }; }
+  });
+
+  if (target === 'spec_plan') {
+    const first = cuStates[0] ?? null;
+    const cuFid = first ? first.unit.feature_id : '<cuFID>';
+    const fRes = first?.resolved;
+    const frozen = fRes?.scope === 'frozen';
+    const nextCmd = !units.length
+      ? `npm run check:change-unit -- --project-root ${paths.root} --blueprint ${bpId} --readiness --json`
+      : frozen
+        ? (fRes.scope_owner === 'run'
+          ? `${cli} status --feature ${id} --json`
+          : `npx ts-node scripts/harness-runner.ts --phase plan --feature ${cuFid}`)
+        : `${cli} dispatch --feature ${cuFid} --phase plan --story-feature ${id}`;
+    return renderCard(
+      `S6（spec_plan），沿用已准入设计为 ${id} 补齐可交开发的方案（phases=["plan"]，expected_results=[]，不开启编码）。`,
+      [
+        `${cli} dispatch --feature <cuFID> --phase plan --story-feature ${id}（唯一制备入口，--phase <phase>）`,
+        `${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs（裸原生 CU 只读 --read-obligations）`,
+        ...cuLines,
+      ],
+      [
+        !units.length
+          ? '当前无已接受活动 CU：先查 `check:change-unit --readiness`；零 CU 或缺验收时退回设计/验收负责方，不强行补造双稿。'
+          : frozen
+            ? `CU \`${cuFid}\` 范围已冻结（owner=${fRes.scope_owner ?? 'feature'}，phase_chain=${JSON.stringify(fRes.phase_chain ?? [])}，required_outputs=${JSON.stringify(fRes.required_outputs ?? [])}）；按已有原生 disposition/NEXT 完成 \`plan\` 后交可消费的契约、验收、用例与责任位置。`
+            : `先 run \`${cli} dispatch --feature ${cuFid} --phase plan --story-feature ${id}\` 制备短请求与义务卡；再在 \`framework/harness\` 执行公开准备 \`npx ts-node scripts/goal-mode-entry.ts --prepare-scope --completion-target request --requested-phases plan --requested-results plan --feature ${cuFid} --requirement-file ${reqOriginRel}\`（\`plan\` 为阶段 ID，非文件名；再经 \`--freeze-scope\` 与 \`harness-runner.ts --phase plan\` 收口，不进入 coding）。`,
+      ],
+      '无 CU 或原生缺验收/范围被拒时停在交回；只交结构化有效结果时无需伪造 Plan Markdown。',
+      nextCmd,
+    );
+  }
+
+  const ceilingDesc = optMeta?.phases?.length ? optMeta.phases.join(' → ') : '按原生授权范围';
+  const legacyNote = target === 'implement'
+    ? '历史 `implement` 选项仅沿既有已授原生范围继续，不自动扩成编码、两份正文或新授权。'
+    : `能力上限 ${ceilingDesc}（以原生 requested_phases / requested_results 为准，不把上限当成无条件全跑）。`;
+  const firstFid = cuStates[0]?.unit?.feature_id ?? '<cuFID>';
+  return renderCard(`S6，按授权为 ${id} 活动 CU 制备短请求、阶段义务卡并推进原生闭环。`,
+    [`${cli} dispatch --feature <cuFID> --phase <phase> --story-feature ${id}（唯一派发入口）`,
+      `${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs（裸原生 CU 只读 --read-obligations）`,
+      '<cu>/cu-requirement.md（<=3000 B）与 <cu>/context/cu-obligations-<phase>.md（<=4096 B/块）',
+      ...cuLines],
+    [legacyNote,
+      '经 check:change-unit 确认就绪 CU 并按原生 requested_phases / requested_results 定首派 `--phase <phase>`；',
+      '再跑 goal-mode-entry.ts --prepare-scope、--freeze-scope、harness-runner.ts --phase <phase>、按需 --execute-verifier 与 --sync-closure。'],
+    '无 CU 时停在设计交接；同源可复用阶段跳过；原生拒绝按实际原因交回。',
+    `${cli} dispatch --feature ${firstFid} --phase <phase> --story-feature ${id}`);
+}
+
+  if (s.stage === 'S6') return buildS6TaskCard(paths, s, bpCache);
   if (s.outcome === 'complete') {
     return renderCard(`${id} 已达到当前授权终点（stage=${s.stage}）。`, [s.evidence.join('、') || paths.stateRel], ['交付物与登记/回执已落盘，如需变更走 /story update。'], '未授权后继阶段不启动。', `${cli} status --feature ${id} --json`);
   }

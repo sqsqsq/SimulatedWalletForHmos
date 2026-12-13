@@ -1092,5 +1092,22 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertIn("本阶段（`spec`）不在 `phase_chain` 但须交付获准产物（`spec/spec.md`、`acceptance.yaml`）", dual_front)
             self.assertIn("- 请求产物：`spec/spec.md`、`acceptance.yaml`", dual_front)
 
+            # S04c: spec_plan option maps to --completion-target request --requested-phases plan --requested-results plan (non-file stage ID)
+            cli_js = str(root3 / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs")
+            sp_prep = _ts(
+                root3, "scripts/goal-mode-entry.ts", "--project-root", str(root3), "--framework-root", str(root3 / "framework"),
+                "--feature", CU, "--prepare-scope", "--completion-target", "request", "--requested-phases", "plan",
+                "--requested-results", "plan", "--requirement-file", REQUIREMENT, "--overwrite",
+            )
+            self.assertEqual(0, sp_prep.returncode, sp_prep.stdout + sp_prep.stderr)
+            self.assertIn("design-context:candidate", sp_prep.stdout)
+            disp_plan = subprocess.run(
+                ["node", cli_js, "dispatch", "--feature", CU, "--phase", "plan", "--prepare-only", "--json"],
+                cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, disp_plan.returncode, disp_plan.stdout + disp_plan.stderr)
+            disp_doc = json.loads(disp_plan.stdout)
+            self.assertTrue(disp_doc.get("next_public_command"), disp_doc)
+
 if __name__ == "__main__":
     unittest.main()
