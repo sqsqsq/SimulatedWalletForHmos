@@ -52,7 +52,7 @@
 | Adaptation | 脚本按所有权安装升级机制/入口、写已适配版本，不读写知识；模型首装写部件定位知识，其余按演进主题逐题判适用（无适配版本从基线起），从目标仓事实写起步知识；后续扩充归目标维护者，不按目标业务改写通用机制 |
 | 测试域 | 隔离输入、调度、观测、证据、回归和行为评价；不代消费模型做业务或注入答案 |
 
-缺 Framework 能力回其所有者，不建旁路。`demo/framework/` 是 vendored 发布件（只读，版本以 `demo/framework/RELEASE-MANIFEST.json` 为准，经 `framework-init UPDATE` 进入消费仓；仅在用户授权单步验证中临时修改并保留基线与失效条件）。2.0.7 S10 起本仓保持**零本地 Framework 补丁**（详见[维护操作§2](doc/release/维护操作.md#2-framework-本地定制与官方原生对齐)）；测试域仅保留单项 `tool-goal` 禁用配置 [`test/config/dsh-interactive.patch.yml`](test/config/dsh-interactive.patch.yml)（DSH 启动/续跑经 `--patch` 装载，不物化进 `demo/` 与目标仓）。被测 Framework 唯一来源为 [`test/config/framework-under-test.json`](test/config/framework-under-test.json)（`local_patch: null`）；`demo/.opencode/` 与 `demo/.dsh/` 宿主/模型组合以 `test/config/test.yaml` 及本轮授权为准。
+缺 Framework 能力回其所有者。`demo/framework/` 是只读发布件，接入、临时诊断例外和测试配置边界见[维护操作 §2](doc/release/维护操作.md#2-framework-本地定制与官方原生对齐)。被测身份取 [framework-under-test.json](test/config/framework-under-test.json)，宿主与模型依据 [test.yaml](test/config/test.yaml) 和本轮授权。
 
 ## 3. 不变量
 
@@ -86,13 +86,17 @@
   | 设计模式 | 什么情形适用、由哪些角色协作、怎样验证 | 适用与不适用条件、角色、骨架和验证清单；目标仓是否采用由具体需求决定 |
 
   只收跨模块复用或全项目约束，单一业务模块与编码规范不入知识（编码规范归 Framework）。业务知识由目标仓在 `doc/extensions/devops/knowledge/manifest.yaml` 的 `entries` 登记并启用，同一知识只登记一次。正文以 frontmatter `kind`/`form`/`applies_when` 自描述，机制只维护消费时机与产物出口。
-- **知识不含维护信息，定位只写一处**：正文只写给消费模型（概念、事实、规范、方法步骤、依据、参考例与完成判断）；阶段路由、读写时机与命令归机制（读写规则见 `skills/story/reference/knowledge/protocol.md`，适配方法见 `skills/story-adaptation/reference/knowledge-adaptation.md`）。归属按「什么变了它才变」判。
+- **知识不含维护信息，定位只写一处**：正文只写给消费模型（概念、事实、规范、方法步骤、依据、参考例与完成判断）；阶段路由、读写时机与命令归机制（见[知识消费规则](extensions/devops/base/skills/story/reference/knowledge/protocol.md)，另见[适配方法](extensions/devops/base/skills/story-adaptation/reference/knowledge-adaptation.md)）。归属按「什么变了它才变」判。
 - **知识链**：验收「看到 → 理解 → 应用 → 传递」：看到（进入正确执行体输入）、理解（结合需求判断适用/不适用/冲突）、应用（改变产物/设计/契约实体并有可指认业务落点）、传递（下游读取上游判断与义务并落实或说明不适用）。项目事实自蓝图设计起使用（错则回真源），规约命中挂设计对象契约实体并由施工 Plan 定落点与验证，设计模式由蓝图选型并落承担实体、Plan 落实结构。判断在受其影响的设计前形成；增删改知识时通用机制不增域名、编号、文件名或特例。
 - **示例即形状**：知识示例按目标形状编写；机制在作者写该节前送达所需形状。
 - **声明不是应用**：知识应用决定须投影为契约实体（`must` / `pattern_roles`）并有可指认落点；回显名称、anchor 指回声明表自己都不算。
 - **Demo 样板义务**：demo 正式知识仅由 demo 维护；发行源只维护通用识别方法、形态和必要短例，保证样板结构有效、类型边界正确、可演示完整知识链，发现真实问题按所有权修复并加回归。真实目标仓修正扩展自身事实，适配模型从目标仓证据起步（依赖相同模式可作底稿改写），演进条目只写主题与问题，后续扩充归目标维护者。
 
 ## 4. 验收
+
+- 设计者先定目标、适用条件和能分正误的证据，再交实施。验法或范围变化时，同步[评价标准](test/regression/extension-acceptance.md)与本版变更记录，保留稳定 ID、变更与保持集合、历史身份和证据复用边界。职责退出须交代接替者，拆并须保旧项去向。历史评分不追改。
+- 每个需求最多一次阶段性真实 CLI。只在用户同意的范围及运行窗口，用已物化的同版候选和正式 Case 入口验证关键假设。失败后不追加阶段性补跑，整版验证另行授权。无阶段性需求时不设置这一停点。
+- 评审用既有方案、交回、实物和历史反例追到最终消费者。维护诊断从需求修订、历次评审与交回、[项目经验](doc/LESSONS.md)和保全证据取材，诊断报告归 `doc/diagnosis/`。通用方法沿 `wyk-forge`。
 
 - **设计闭合**：确定性、作者、verifier 与行为测试分工明确，常见异常有发现与恢复路径，合法未知题材可用，判据能分正误；绿测不抵消设计偏离。
 - **证据分层**：结构/确定性、独立语义和真实行为分别结论；构造稿限自检与诊断，正式审查按 TEST 取证；真实 CLI 限用户启动里程碑，评分由用户确认。
@@ -108,7 +112,7 @@
 
 ## 6. framework 接入
 
-输入为固定 Maison 源码提交，以 `RELEASE-MANIFEST.json` 核 `source_commit`、文件摘要并记本仓集成提交与子树 OID；`python test/scripts/check_framework_drift.py` 比较 `main` 与 `demo` 版本（退出 `0` 相同、`1` 不同、`2` 读取失败）。8 步接入与物化检查流程见[维护操作§5](doc/release/维护操作.md#5-framework-接入操作流程)，失败用 git 还原 `demo` 并报回上游。
+以[维护操作 §5](doc/release/维护操作.md#5-framework-接入操作流程)为准，按固定源码提交接入并核官方发布树、被测 pin 与物化结果。
 
 ## 7. Extension 安装与发布
 
@@ -117,5 +121,5 @@
 - **Framework 与旧版首升**：demo 与测试 pin 取同源集成树（按 §6 核发布树、本地定制与物化）。业务原生安装、维护前台与旧版迁移入口见[维护操作 §3](doc/release/维护操作.md#3-维护者本地安装与适配接续入口)。
 - **测试**：正式 Case 在一次性工作区运行，按 [TEST §1.2](test/TEST.md) 保存已核身份；测试运行不更新 demo 安装。
 - **三份清单**：目标仓的 `doc/extensions/manifest.yaml` 是宿主登记，记录插件启用状态、绑定与安装文件身份。插件清单在开发源为 `extensions/devops/manifest.yaml`，装入目标后为 `doc/extensions/devops/manifest.yaml`，声明 DevOps 包版本、公开能力与绑定。目标自有的 `doc/extensions/devops/knowledge/manifest.yaml` 登记业务知识与适配游标，实际完成适配时才写 `adapted_for`。
-- **正式发布**：从通过 CLI 的候选提交取完整 `extensions/`，核通用发行物、已测 demo 身份、已装机制同源、目标知识来源与适配结果，分别引用已测 RC 与正式包指纹（除晋升版本外内容有变即回候选测试）；跑 `python test/scripts/check_failure_modes.py`，提交带上 `doc/release/<版本>.md`、同步现状的 [README](README.md)（版本变化只写本版发布说明）及 [doc/EVOLUTION.md](doc/EVOLUTION.md) 登记。安装失败退出码 `1/2` 排障见[维护操作§6](doc/release/维护操作.md#6-安装与发布失败退出码及恢复)。
+- **正式发布**：从通过 CLI 的候选提交取完整 `extensions/`，核通用发行物、已测 demo 身份、已装机制同源、目标知识来源与适配结果，分别引用已测 RC 与正式包指纹（除晋升版本外内容有变即回候选测试）；跑 `python test/scripts/check_failure_modes.py`，提交带上 `doc/release/<版本>.md`、同步现状的 [README](README.md)（版本变化只写本版发布说明）及 [doc/EVOLUTION.md](doc/EVOLUTION.md) 登记。安装与恢复见[维护操作§6](doc/release/维护操作.md#6-安装与发布失败退出码及恢复)。
 - **内网交接**：内网 Maison 接收外网完整交付，覆盖 `base`，保留内网 `adapters`（内网发行目录只有这两者）；业务工程整体接收同一内网发行的 `base` 和 `adapters`，保留自身根清单、`knowledge` 与适配状态，执行 `framework-init` → `/story adapt`（空知识从项目事实生成，已有知识按版本差异定向适配）。详见[共建方案 §6](doc/project/2026-10-20-Maison共建讨论/08-Maison共建方案：谁做什么、东西怎么流转、怎么发版.md#6-发布物与安装)。
