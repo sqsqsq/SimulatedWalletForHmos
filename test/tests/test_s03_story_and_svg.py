@@ -326,20 +326,28 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual("S4", r_s4["stage"])
         self.assertIn("project", r_s4["card"])
 
-        # story-cli project creates 10-chapter AR/story.md + projects cfg-1 into appendix
+        # story-cli project creates 10-chapter AR/story.md + projects cfg-1 & authoring_inputs into receipt
         c_pr, r_pr, _ = _run_cli(self.root, "project", "--feature", fid)
         self.assertEqual((0, True), (c_pr, r_pr.get("created")), r_pr)
+        pr_inputs = r_pr.get("authoring_inputs", {})
+        self.assertTrue(pr_inputs.get("adoptedMaterials"), pr_inputs)
+        self.assertTrue(pr_inputs.get("uxPrototypes"), pr_inputs)
+        self.assertIn("state.json#answers", pr_inputs.get("answersLocator", ""))
+        self.assertTrue(pr_inputs.get("pendingChapters"), pr_inputs)
         story_file = feat / "AR" / "story.md"
         story_txt = story_file.read_text(encoding="utf-8")
         self.assertIn("wallet.limit.dailyEnabled", story_txt)
         self.assertEqual(10, len([l for l in story_txt.splitlines() if l.startswith("## ")]))
 
-        # Empty 10-chapter scaffold: next stays on S4 -> check with enriched author card
+        # Empty 10-chapter scaffold: next stays on S4 -> check with enriched concrete authoring inputs
         c_empty_nxt, r_empty_nxt, _ = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual((0, "S4", "check"), (c_empty_nxt, r_empty_nxt["stage"], r_empty_nxt["next"]), r_empty_nxt)
         self.assertIn("AR/story.md", r_empty_nxt["card"])
         self.assertIn("story-write.md", r_empty_nxt["card"])
-        self.assertIn("materials.json", r_empty_nxt["card"])
+        self.assertIn("采用材料：", r_empty_nxt["card"])
+        self.assertIn("UX 原型图：", r_empty_nxt["card"])
+        self.assertIn("state.json#answers", r_empty_nxt["card"])
+        self.assertIn("待写章节：", r_empty_nxt["card"])
 
         # check --draft passes on fresh scaffold with pending marks
         c_cd, r_cd, _ = _run_cli(self.root, "check", "--draft", "--feature", fid)
@@ -358,7 +366,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "范围": "本需求覆盖单日限额校验与超限提示，不涉及年度限额。",
             "业务方案": "### 方案规则\n\n采用前置校验拦截超限请求，保障资金安全。",
             "业务流程": f"### 消费与限额流转\n\n消费请求先核限额再扣款，去向如下：\n\n{mmd}\n\n结果未知时按原单号查询终态，不重发支付。\n\n![消费限额页](../{shot_rel})",
-            "功能说明": "### 限额校验\n\n超出日限额时拒绝支付并展示具体差额。",
+            "功能说明": "### 限额校验\n\n超出日限额时拒绝支付并展示具体差额。\n\n### 1 元面额\n\n小额面额按普通上限放行。\n\n### 20 元面额\n\n常规面额按单日累计限额核验。",
             "异常与恢复": "查询无回应时保留原请求号等待查询确认，禁止重发扣款。",
             "验收": "### 验收条目\n\n| 编号 | 场景与前置 | 触发动作 | 通过条件 | 预期结果 | 观察对象 | 负责方 |\n|---|---|---|---|---|---|---|\n| AC-1 | 设置日限额 100 元 | 提交 120 元消费 | 页面明确提示超出日限额且账户余额未扣减 | 提示超出日限额且未扣款 | 消费结果页与余额 | 钱包客户端与服务端 |",
             "交付与上线": "### 交付物\n\n| 交付物 | 给谁 | 做什么用 |\n|---|---|---|\n| 限额功能说明 | 评审人 | 核对业务行为与验收 |",
@@ -385,9 +393,15 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         app_tail = app_tail.replace("### 10.4 材料清单", mat_table)
         story_file.write_text(f"{head_title}\n\n" + "\n".join(sections_txt) + "\n" + app_tail, encoding="utf-8")
 
-        # Sync project (.mmd generation + numbering) & pass check -> next points to review --prepare
+        # Sync project (.mmd generation + numbering preserving 20 元面额) & pass check -> next points to review --prepare
         c_p2, r_p2, _ = _run_cli(self.root, "project", "--feature", fid)
         self.assertEqual((0, 1), (c_p2, r_p2.get("figures")), r_p2)
+        self.assertEqual([], r_p2.get("authoring_inputs", {}).get("pendingChapters"), r_p2)
+        self.assertTrue(r_p2.get("authoring_inputs", {}).get("figureSources"), r_p2)
+        numbered_story = story_file.read_text(encoding="utf-8")
+        self.assertIn("### 6.2 1 元面额", numbered_story)
+        self.assertIn("### 6.3 20 元面额", numbered_story)
+        self.assertNotIn("### 6.2 元面额", numbered_story)
         c_chk, r_chk, _ = _run_cli(self.root, "check", "--feature", fid)
         self.assertEqual((0, True), (c_chk, r_chk.get("ok")), r_chk)
         c_rev_nxt, r_rev_nxt, _ = _run_cli(self.root, "next", "--feature", fid)
@@ -560,43 +574,46 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, True), (c, r.get("deliverable")), raw)
 
-    def test_heading_counter_preserves_20_yuan_mian_e_and_long_path_next_card(self) -> None:
-        """历史防线#5 + renderCard去限：### 20 元面额 不被 strip 为「元面额」；超长内容 next 任务卡超过 4KB 不再抛错。"""
-        story_doc_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-doc.mjs").resolve().as_uri()
-        res = json.loads(_run_node(
+        # R4: blind first-read (no answer/correction leaks in task.md), zero 12KB tail truncation, stale 写作设计/回看清单 retired
+        latest_sr = max(json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))["reviews"],
+                        key=lambda x: x.get("round_id", 0) if x.get("kind") == "story_review" else -1)
+        sr_task_text = (self.root / latest_sr["task"]).read_text(encoding="utf-8")
+        self.assertIn("盲读优先", sr_task_text)
+        self.assertIn("第三步（首答与第 2–4 章冻结后再查）依据定位", sr_task_text)
+        self.assertNotIn("confirm_scope", sr_task_text)
+        self.assertIn("state.json#answers", sr_task_text)
+        # Long inventory list (>12KB) must NOT truncate tail items via 12 KB cap
+        task_mod_uri = (DEV_EXT / "base" / "hooks" / "shared" / "reader-review-task.mjs").resolve().as_uri()
+        long_mats = [{"id": f"local:extra/item-{i:03d}.md", "kind": "SR", "version": 1,
+                      "sourcePath": f"doc/features/{fid}/inbox/extra/item-{i:03d}.md", "sourceSha16": f"{i:016x}",
+                      "readingPath": f"doc/features/{fid}/SR/item-{i:03d}.md"} for i in range(90)]
+        long_task = _run_node(
             self.root,
-            (
-                "const m = await import(process.argv[1]);"
-                "const fs = await import('node:fs');"
-                "const contract = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));"
-                "const input = ['# F1 标题', '', '<!-- story-build:chapter 01-background -->', '## 背景', '', '正文。', '', '### 1 元面额', '', '面额一。', '', '### 20 元面额', '', '面额二。', '', '### 1 旧号小节', '', '内容。', ''].join('\\n');"
-                "const out = m.renumberStory(input, contract.chapters, contract.heading_counters);"
-                "process.stdout.write(JSON.stringify({ out }));"
-            ),
-            story_doc_uri,
-            str(DEV_EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json"),
-        ))["out"]
-        self.assertIn("### 1.1 1 元面额", res)
-        self.assertIn("### 1.2 20 元面额", res)
-        self.assertIn("### 1.3 旧号小节", res)
-        self.assertNotIn("### 1.1 元面额", res)
-
-        fid = "LOCAL-LONGCARD-01"
-        feat = self.root / "doc" / "features" / fid
-        inbox = feat / "inbox"
-        inbox.mkdir(parents=True)
-        (inbox / "prd.md").write_text("# 超长卡回归\n\n核对超 4KB 任务卡不抛错。\n", encoding="utf-8")
-        (inbox / ".classify.json").write_text(json.dumps({"prd.md": "RR"}), encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
-        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
-        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
-        st_path = feat / "AR" / "story-src" / "state.json"
-        st_doc = json.loads(st_path.read_text(encoding="utf-8"))
-        st_doc["pending_question"]["id"] = "materials-long-" + ("A" * 4200)
-        st_path.write_text(json.dumps(st_doc, ensure_ascii=False, indent=2), encoding="utf-8")
-        c_nxt, r_nxt, raw_nxt = _run_cli(self.root, "next", "--feature", fid)
-        self.assertEqual(0, c_nxt, raw_nxt)
-        self.assertGreater(len(r_nxt["card"].encode("utf-8")), 4096)
+            "import * as fs from 'node:fs';"
+            "const [modUri, root, fid, storyPath, matsJson] = process.argv.slice(1);"
+            "const { storyReviewTaskV1 } = await import(modUri);"
+            "const body = storyReviewTaskV1({"
+            "  projectRoot: root, feature: fid, featRel: `doc/features/${fid}`,"
+            "  textKey: 'tk-long', contentKey: 'tk-long', reportRel: `doc/features/${fid}/AR/story-src/reviews/text/tk/reply.md`,"
+            "  storyBytes: fs.readFileSync(storyPath, 'utf8'), blueprintRev: 1, blueprintSha: 'sha256:00',"
+            "  materials: JSON.parse(matsJson).slice(0, 2), inventoryMaterials: JSON.parse(matsJson).slice(2),"
+            "  answers: [{ id: 'Q-secret', choice: 'confirm_scope', basis16: '0123456789abcdef', reply: 'SECRET_ANSWER_DO_NOT_LEAK' }],"
+            "  openDecisions: [{ gap_id: 'GAP-99', owner: 'billing-owner', unlock_condition: 'signed SLA' }],"
+            "});"
+            "process.stdout.write(JSON.stringify({ len: Buffer.byteLength(body, 'utf8'), body }));",
+            task_mod_uri, str(self.root), fid, str(story_file), json.dumps(long_mats),
+        )
+        long_data = json.loads(long_task)
+        self.assertGreater(long_data["len"], 12288)
+        self.assertNotIn("12 KB 裁剪点", long_data["body"])
+        self.assertNotIn("SECRET_ANSWER_DO_NOT_LEAK", long_data["body"])
+        self.assertIn("item-089.md", long_data["body"])
+        self.assertIn("GAP-99", long_data["body"])
+        self.assertIn("billing-owner", long_data["body"])
+        for rel_p in ("skills/story/phases/story-write.md", "skills/story/phases/update.md", "rules/story-reader-rules.yaml"):
+            txt = (DEV_EXT / "base" / rel_p).read_text(encoding="utf-8")
+            self.assertNotIn("写作设计", txt, rel_p)
+            self.assertNotIn("回看清单", txt, rel_p)
 
 
 if __name__ == "__main__":

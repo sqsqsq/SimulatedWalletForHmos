@@ -520,8 +520,21 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual({ma["reading"]["path"], mb["reading"]["path"], mc["reading"]["path"]},
                          {it["reading"]["path"] for it in mat_new["items"] if it["kind"] == "meeting"})
 
+        # R1 doc & card contract check: --scope on import, 4-field decide schema, no mandatory .positioning.json, topic-as-locator
+        skill_md = (DEV_EXT / "base" / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
+        inbox_md = (DEV_EXT / "base" / "skills" / "story" / "rules" / "inbox_import.md").read_text(encoding="utf-8")
+        meeting_md = (DEV_EXT / "base" / "skills" / "story" / "phases" / "meeting-read.md").read_text(encoding="utf-8")
+        self.assertIn("story-cli import --scope", skill_md)
+        self.assertNotIn("story-cli decide` 记录材料确认与人答，并按 `--scope`", skill_md)
+        self.assertIn('"reply"', inbox_md)
+        self.assertNotIn("写入 `AR/story-src/.positioning.json`", inbox_md)
+        self.assertIn("话题只作**原文定位**", meeting_md)
+        self.assertIn("已拍板排除项", meeting_md)
+
         # System gate confirmation requires --scope -> then S3
         _, s_q1 = _run_cli(self.root, "next", "--feature", sys_id)
+        for fld in ('"id"', '"basis"', '"choice"', '"reply"'):
+            self.assertIn(fld, s_q1["card"], s_q1["card"])
         s_ans = sfeat / "AR" / "story-src" / "sans.json"
         s_ans.write_text(json.dumps({"id": s_q1["question"], "basis": s_q1["basis"], "choice": "confirm_scope", "reply": "确认系统取材"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", sys_id, "--input", str(s_ans))[0])
@@ -640,7 +653,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         c_chk, chk_out = _run_cli(self.root, "check", "--feature", sys_id)
         self.assertEqual((0, True), (c_chk, chk_out.get("ok")), chk_out)
 
-        # Adopted basis reaches the reader: task.md cites raw.md, evidence.md and the adopted basis, never corrections.json
+        # Adopted basis reaches the reader via locator (blind first-read: no inline correction reason or answer text before Ch.1 freeze)
         corr_path.write_text(json.dumps([{"line": target_idx, "original": raw_lines[target_idx - 1], "corrected": raw_lines[target_idx - 1].replace("修订", "复核"), "basis": "参会纪要第1项确认"}], ensure_ascii=False), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", sys_id, "--meeting-corrections", "--meeting", "a/weekly.docx")[0])
         c_p1, p1 = _run_cli(self.root, "review", "--feature", sys_id, "--prepare", "--reader", "task")
@@ -648,20 +661,23 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         t1_txt = (self.root / p1["task"]).read_text(encoding="utf-8")
         self.assertIn(f"{m_item['dir']}/raw.md", t1_txt)
         self.assertIn(f"{m_item['dir']}/evidence.md", t1_txt)
-        self.assertIn(f"L{target_idx}[参会纪要第1项确认]", t1_txt)
+        self.assertIn("已采纳纠偏 1 条", t1_txt)
+        self.assertNotIn("参会纪要第1项确认", t1_txt)
+        self.assertNotIn("确认系统取材", t1_txt)
         self.assertNotIn("corrections.json", t1_txt)
         # An un-imported corrections draft does not stale the reader task identity
         corr_path.write_text('{"draft": "not yet imported"}', encoding="utf-8")
         c_p2, p2 = _run_cli(self.root, "review", "--feature", sys_id, "--prepare", "--reader", "task")
         self.assertEqual((0, True, p1["task"]), (c_p2, p2.get("reused"), p2.get("task")), p2)
-        # Adopting a new basis updates the reader task identity and its cited basis
+        # Adopting a new basis updates the reader task identity while preserving blind locator format
         corr_path.write_text(json.dumps([{"line": target_idx, "original": raw_lines[target_idx - 1], "corrected": raw_lines[target_idx - 1].replace("修订", "复核"), "basis": "参会纪要第2版复核"}], ensure_ascii=False), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", sys_id, "--meeting-corrections", "--meeting", "a/weekly.docx")[0])
         c_p3, p3 = _run_cli(self.root, "review", "--feature", sys_id, "--prepare", "--reader", "task")
         self.assertEqual((0, False), (c_p3, p3.get("reused")), p3)
         self.assertNotEqual(p1["textKey"], p3["textKey"])
         t3_txt = (self.root / p3["task"]).read_text(encoding="utf-8")
-        self.assertIn(f"L{target_idx}[参会纪要第2版复核]", t3_txt)
+        self.assertIn("已采纳纠偏 1 条", t3_txt)
+        self.assertNotIn("参会纪要第2版复核", t3_txt)
         self.assertNotIn("corrections.json", t3_txt)
         self.assertEqual(raw_text, raw_path.read_text(encoding="utf-8"), "两次合法修订都不改写原证据 raw.md")
 
@@ -813,16 +829,9 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         for ref in p3["selected_scopes"]:
             self.assertEqual({"path": p3["reply"], "sha256": _sha(rep3)}, items3[ref]["review_original"], ref)
 
-    def test_precheck_diagnostics_latest_round_guard_and_tampered_merged_rejection(self) -> None:
-        """S02：发单前诊断一次性阻断且零写盘；最近轮损坏不跨回更早通过轮；篡改已绑定 previous_merged_path 拒收。"""
-        fid = "LocalS02Precheck"
-        self._confirm_local(fid, {"RR/prd.md": ("# 余额刷新\n\n支持设置刷新上限。\n", "RR")})
-        canonical = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
-        feat = self.root / "doc" / "features" / fid
-        bp = yaml.safe_load(canonical.read_text(encoding="utf-8"))
-
-        # 1) 发单前诊断：坏 provenance/缺 artifact/陈旧 reader_guide 一次性报阻断且零写 task.md / state.json
-        bad_bp = copy.deepcopy(bp)
+        # 6) R2 + R3 合流反例与合法边界（同一已登记节点收口）：
+        #    6a) 坏 provenance / 陈旧 reader_guide 一次报阻断且零写 task.md / state.json
+        bad_bp = copy.deepcopy(pub3)
         bad_bp["artifact"] = "wrong-artifact@0"
         bad_bp["review_summary"]["reader_guide"] = {
             "source_digest": "sha256:" + ("0" * 64),
@@ -832,69 +841,153 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         bad_cand.write_text(_dump_yaml(bad_bp), encoding="utf-8")
         st_file = feat / "AR" / "story-src" / "state.json"
         st_before = st_file.read_bytes()
+        q_count_before = len(list((feat / "blueprint" / "questioning").rglob("task.md")))
         c_bad, bad_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(bad_cand), "--provider", "offline-precheck")
         self.assertEqual(1, c_bad, bad_res)
         err_msg = str(bad_res.get("error", {}).get("observed", ""))
         self.assertIn("component_blueprint_artifact_invalid", err_msg)
         self.assertIn("blueprint_reader_guide_stale", err_msg)
         self.assertEqual(st_before, st_file.read_bytes(), "预检阻断不应改写 state.json")
-        self.assertFalse((feat / "blueprint" / "questioning").exists(), "预检阻断不应创建 questioning 任务目录")
+        self.assertEqual(q_count_before, len(list((feat / "blueprint" / "questioning").rglob("task.md"))))
 
-        # 2) 正常跑通 R1；R2 修改逻辑视图并在 R3 派单前验证篡改 previous_merged_path 的保护
-        c_p1, p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-precheck")
-        self.assertEqual((0, 1), (c_p1, p1.get("round_id")), p1)
-        rep1 = self.root / p1["reply"]
-        rep1.write_text(self._build_reply(bp, p1["selected_scopes"], blocker_first=False), encoding="utf-8")
+        #    6b) R3：纯外部 gap 统计明细无本端点位表时放行派审；坏引用不被 sibling gap 掩盖；混合本地+gap仍需点位表；无损标题降级仅告警不阻断
+        gap_id = "gap-external-settle"
+        base_r3 = copy.deepcopy(pub3)
+        base_r3.setdefault("decisions_and_gaps", {}).setdefault("gaps", []).append({
+            "gap_id": gap_id, "label": "外部平台结算回执字段", "owner": "third-party-billing",
+            "needed_by": "before_release", "unlock_condition": "第三方提供结算字段契约",
+            "status": "open_decision", "provenance": copy.deepcopy(base_r3["provenance"]),
+        })
+        ext_only = copy.deepcopy(base_r3)
+        ext_only["story_details"] = [{
+            "id": "detail-ext-stat", "kind": "event", "title": "外部结算打点",
+            "body": "本端仅观察请求发起，结算点位归第三方待定。", "evidence_refs": [f"gap:{gap_id}"],
+        }]
+        guide_mod = _run_node(
+            self.root,
+            f"import * as fs from 'node:fs'; import {{ createRequire }} from 'node:module'; import * as path from 'node:path';"
+            f"const [root, raw] = process.argv.slice(1);"
+            f"const mod = (await import({json.dumps(ACCESS.resolve().as_uri())})).loadNative(root).module('scripts/utils/blueprint-reader-guide.ts');"
+            f"const YAML = createRequire(path.join(root, 'framework/harness/package.json'))('yaml');"
+            f"const doc = YAML.parse(raw);"
+            f"const d = mod.computeBlueprintReaderGuideSourceDigest(doc);"
+            f"console.log(JSON.stringify({{ digest: d }}));",
+            str(self.root), _dump_yaml(ext_only),
+        )["digest"]
+        ext_only["review_summary"]["reader_guide"] = {
+            "source_digest": guide_mod,
+            "sections": [{"section": "summary", "title": "导读", "prose": "### 无损降级小标题\n\n正文字段说明。", "source_refs": ["/blueprint_id"]}],
+        }
+        cand_ext = feat / "blueprint" / "cand-ext-gap.yaml"
+        cand_ext.write_text(_dump_yaml(ext_only), encoding="utf-8")
+        c_ext, p_ext = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_ext), "--provider", "offline-r3-ext")
+        self.assertEqual((0, True), (c_ext, p_ext.get("ok")), p_ext)
+        self.assertTrue(any("blueprint_reader_guide_heading_demoted" in w for w in p_ext.get("warnings", [])), p_ext)
+
+        # Bad ref + valid gap -> MUST STILL reject (not masked by gap)
+        bad_gap = copy.deepcopy(ext_only)
+        bad_gap["review_summary"].pop("reader_guide", None)
+        bad_gap["story_details"][0]["evidence_refs"] = [f"gap:{gap_id}", "view:logical/node:missing-node"]
+        cand_bad_gap = feat / "blueprint" / "cand-bad-gap.yaml"
+        cand_bad_gap.write_text(_dump_yaml(bad_gap), encoding="utf-8")
+        c_bg, bg_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_bad_gap), "--provider", "offline-r3-bg")
+        self.assertEqual(1, c_bg, bg_res)
+        self.assertIn("evidence_refs 含无法解析", str(bg_res))
+
+        # Mixed valid local ref + valid gap without 统计点 table -> MUST STILL require local indicatorShape
+        mixed_gap = copy.deepcopy(ext_only)
+        mixed_gap["review_summary"].pop("reader_guide", None)
+        mixed_gap["story_details"][0]["evidence_refs"] = ["view:logical/node:wallet-balance", f"gap:{gap_id}"]
+        cand_mix = feat / "blueprint" / "cand-mix-gap.yaml"
+        cand_mix.write_text(_dump_yaml(mixed_gap), encoding="utf-8")
+        c_mix, mix_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_mix), "--provider", "offline-r3-mix")
+        self.assertEqual(1, c_mix, mix_res)
+        self.assertIn("没有统计点", str(mix_res))
+
+        #    6c) R2：--before 误指当前候选退回全范围并给 scope_fallback_reason；篡改已绑定 previous_merged_path 拒收；
+        #        已收轮 merged-questioning.json 被破坏后，同候选重入不返缓存 reused=True 且保留原件重建新轮，也不跨回更早轮
+        ext_rep = self.root / p_ext["reply"]
+        ext_rep.parent.mkdir(parents=True, exist_ok=True)
+        ext_rep.write_text(self._build_reply(ext_only, p_ext["selected_scopes"], blocker_first=False), encoding="utf-8")
         self.assertEqual(0, _run_cli(
-            self.root, "review", "--feature", fid, "--receive", "--task", p1["task"],
-            "--completion", json.dumps({"invocation": "inv-pre-1", "state": "completed"}),
-            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep1), "blocker_count": 0}),
-            "--provider", "offline-precheck",
+            self.root, "review", "--feature", fid, "--receive", "--task", p_ext["task"],
+            "--completion", json.dumps({"invocation": "inv-ext-1", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(ext_rep), "blocker_count": 0}),
+            "--provider", "offline-r3-ext",
         )[0])
 
-        bp2 = copy.deepcopy(bp)
-        next(v for v in bp2["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "state r2"
-        canonical.write_text(_dump_yaml(bp2), encoding="utf-8")
-        c_p2, p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-precheck")
-        self.assertEqual((0, 2), (c_p2, p2.get("round_id")), p2)
-        rep2 = self.root / p2["reply"]
-        rep2.write_text(self._build_reply(bp2, p2["selected_scopes"], blocker_first=False), encoding="utf-8")
-        self.assertEqual(0, _run_cli(
-            self.root, "review", "--feature", fid, "--receive", "--task", p2["task"],
-            "--completion", json.dumps({"invocation": "inv-pre-2", "state": "completed"}),
-            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep2), "blocker_count": 0}),
-            "--provider", "offline-precheck",
-        )[0])
+        bp_r2b = copy.deepcopy(ext_only)
+        bp_r2b["review_summary"].pop("reader_guide", None)
+        next(v for v in bp_r2b["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "r2b mismatched before target"
+        cand_r2b = feat / "blueprint" / "cand-r2b.yaml"
+        cand_r2b.write_text(_dump_yaml(bp_r2b), encoding="utf-8")
+        c_self_bf, p_self_bf = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_r2b), "--before", str(cand_r2b), "--provider", "offline-r3-ext")
+        self.assertEqual((0, set(p_ext["selected_scopes"])), (c_self_bf, set(p_self_bf["selected_scopes"])), p_self_bf)
+        self.assertIn("scope_fallback_reason", p_self_bf)
 
-        # 3) R3 绑定了 R2 的 merged-questioning.json；篡改该 merged-questioning.json 后 receive 必须拒收
-        bp3 = copy.deepcopy(bp2)
-        next(v for v in bp3["design_views"] if v["view_id"] == "logical")["nodes"][0]["current_state"] = "state r3"
-        canonical.write_text(_dump_yaml(bp3), encoding="utf-8")
-        c_p3, p3 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-precheck")
-        self.assertEqual((0, 3), (c_p3, p3.get("round_id")), p3)
-        merged_r2 = self.root / p3["previous_merged_path"]
-        merged_orig_bytes = merged_r2.read_bytes()
-        merged_r2.write_text('{"items":[]}\n', encoding="utf-8")
-        rep3 = self.root / p3["reply"]
-        rep3.write_text(self._build_reply(bp3, p3["selected_scopes"], blocker_first=False), encoding="utf-8")
-        c_tamper, tamper_res = _run_cli(
-            self.root, "review", "--feature", fid, "--receive", "--task", p3["task"],
-            "--completion", json.dumps({"invocation": "inv-pre-3-tamper", "state": "completed"}),
-            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep3), "blocker_count": 0}),
-            "--provider", "offline-precheck",
+        # Tampering p_self_bf's bound previous_merged (Wait: create real bound round then tamper)
+        bp_r2c = copy.deepcopy(bp_r2b)
+        rep_r2b = self.root / p_self_bf["reply"]
+        rep_r2b.write_text(self._build_reply(bp_r2b, p_self_bf["selected_scopes"], blocker_first=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", p_self_bf["task"],
+            "--completion", json.dumps({"invocation": "inv-r2b-ok", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep_r2b), "blocker_count": 0}),
+            "--provider", "offline-r3-ext",
+        )[0])
+        merged_r2b_path = self.root / (Path(p_self_bf["task"]).parent / "merged-questioning.json")
+        merged_r2b_orig = merged_r2b_path.read_bytes()
+        rep_r2b_sha = _sha(rep_r2b)
+
+        # Same-candidate re-entry & idempotent receive on corrupted active round p_self_bf:
+        # MUST NOT return cached reused=True or idempotent=True; preserves originals and rebuilds cleanly
+        merged_r2b_path.write_text('{"items":[]}\n', encoding="utf-8")
+        c_idem_bad, idem_bad = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", p_self_bf["task"],
+            "--completion", json.dumps({"invocation": "inv-r2b-ok", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": rep_r2b_sha, "blocker_count": 0}),
+            "--provider", "offline-r3-ext",
         )
-        self.assertEqual(1, c_tamper, tamper_res)
-        self.assertIn("累计质询真源", str(tamper_res))
+        self.assertEqual(1, c_idem_bad, idem_bad)
+        merged_r2b_path.write_text('not-json', encoding="utf-8")
+        c_re_bad, re_bad = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_r2b), "--provider", "offline-r3-ext")
+        self.assertEqual((0, False), (c_re_bad, re_bad.get("reused")), re_bad)
+        self.assertIn("rebuild_reason", re_bad)
+        self.assertTrue((self.root / p_self_bf["reply"]).is_file(), "重建时应保留受损原件")
+        merged_r2b_path.write_bytes(merged_r2b_orig)
 
-        # 4) 最近已收件轮次（R2）真源被破坏时，新候选 prepare 不得跨过 R2 退回 R1，须显式回退全量范围
-        bp4 = copy.deepcopy(bp3)
-        next(v for v in bp4["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "state r4"
-        canonical.write_text(_dump_yaml(bp4), encoding="utf-8")
-        c_p4, p4 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-precheck")
-        self.assertEqual((0, 4), (c_p4, p4.get("round_id")), p4)
-        self.assertEqual(set(p1["selected_scopes"]), set(p4["selected_scopes"]), "最近轮坏掉时不跨回更早通过轮，须全量回退")
-        self.assertIn("scope_fallback_reason", p4)
-        self.assertNotIn("previous_merged_path", p4)
-        merged_r2.write_bytes(merged_orig_bytes)
+        # Now test clean bound incremental prepare -> tamper merged_r2b before receive -> reject
+        bp_r2d = copy.deepcopy(bp_r2b)
+        next(v for v in bp_r2d["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "r2d bound delta"
+        cand_r2d = feat / "blueprint" / "cand-r2d.yaml"
+        cand_r2d.write_text(_dump_yaml(bp_r2d), encoding="utf-8")
+        c_p2d_ok, p_p2d = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_r2d), "--provider", "offline-r3-ext")
+        self.assertEqual(0, c_p2d_ok, p_p2d)
+        self.assertTrue(p_p2d.get("previous_merged_path"))
+        # Wait: p_self_bf's round is no longer latestReceived if rebuild round re_bad wasn't received; p_self_bf STILL is latestReceived!
+        merged_r2b_path.write_text('{"items":[]}\n', encoding="utf-8")
+        rep_r2d = self.root / p_p2d["reply"]
+        rep_r2d.write_text(self._build_reply(bp_r2d, p_p2d["selected_scopes"], blocker_first=False), encoding="utf-8")
+        c_tamper_r, tamper_r = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", p_p2d["task"],
+            "--completion", json.dumps({"invocation": "inv-r2d-tamper", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep_r2d), "blocker_count": 0}),
+            "--provider", "offline-r3-ext",
+        )
+        self.assertEqual(1, c_tamper_r, tamper_r)
+        self.assertIn("累计质询真源", str(tamper_r))
+
+        # Latest-received corrupted round MUST NOT skip back to earlier pass
+        bp_r2e = copy.deepcopy(bp_r2d)
+        next(v for v in bp_r2e["design_views"] if v["view_id"] == "logical")["nodes"][0]["target_state"] = "r2e delta"
+        cand_r2e = feat / "blueprint" / "cand-r2e.yaml"
+        cand_r2e.write_text(_dump_yaml(bp_r2e), encoding="utf-8")
+        c_fb, p_fb = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_r2e), "--provider", "offline-r3-ext")
+        self.assertEqual((0, set(p_ext["selected_scopes"])), (c_fb, set(p_fb["selected_scopes"])), p_fb)
+        self.assertIn("scope_fallback_reason", p_fb)
+        self.assertNotIn("previous_merged_path", p_fb)
+        merged_r2b_path.write_bytes(merged_r2b_orig)
+
+
 if __name__ == "__main__":
     unittest.main()

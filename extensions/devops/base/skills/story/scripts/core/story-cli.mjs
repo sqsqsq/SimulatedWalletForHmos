@@ -16,7 +16,7 @@ import {
   prepareMaterialGate, prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
 } from './gates.mjs';
 import {
-  checkStoryReview, prepareStoryReview, receiveStoryReview,
+  checkStoryReview, prepareStoryReview, receiveStoryReview, summarizeAuthoringInputs,
 } from './review.mjs';
 import {
   checkDeliverV1, finalizeArchive, finalizeRestore, prepareArchive, prepareRestore, registerStory,
@@ -218,8 +218,10 @@ async function main() {
         if (renumbered !== story) fs.writeFileSync(ctx.storyPath, renumbered, 'utf8');
         const launcher = writeLauncher(ctx.featureRoot, ctx.contract.local_reading_entry);
         const count = figures.counts.mermaid + figures.counts.svg;
-        emit({ ok: true, feature: paths.feature, created: sc.created, zones: proj.zones, figures: count, ...(launcher ? { note: launcher } : {}) }, jsonMode,
-          `[story project] ${sc.created ? '已建十章骨架并' : ''}按真源投影 ${proj.zones} 节（正式图 ${count} 张，编号已对齐）\n`);
+        const authoringInputs = summarizeAuthoringInputs(paths, readJsonSafe(paths.statePath));
+        emit({ ok: true, feature: paths.feature, created: sc.created, zones: proj.zones, figures: count, authoring_inputs: authoringInputs, ...(launcher ? { note: launcher } : {}) }, jsonMode,
+          `[story project] ${sc.created ? '已建十章骨架并' : ''}按真源投影 ${proj.zones} 节（正式图 ${count} 张，编号已对齐）\n`
+          + authoringInputs.cardLines.map(ln => `  - ${ln}\n`).join(''));
         return 0;
       });
     }

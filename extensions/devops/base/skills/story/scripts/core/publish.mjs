@@ -55,7 +55,16 @@ export function registerStory(projectRoot, feature) {
     fs.copyFileSync(paths.blueprintPath, path.join(baseAbs, 'blueprint.yaml'));
     fs.copyFileSync(paths.reviewProjectionPath, path.join(baseAbs, 'blueprint-review.md'));
     if (fs.existsSync(paths.materialsPath)) fs.copyFileSync(paths.materialsPath, path.join(baseAbs, 'materials.json'));
-    const reviewSummary = { status: rev.status, ...(rev.story_review?.report ? { report: rev.story_review.report, report_sha256: rev.story_review.report_sha256 } : {}), enhancement_fulfilled: rev.enhancement_fulfilled, enhance_figures: rev.enhance_figures, visual_verification: rev.visual_verification };
+    const reviewSummary = {
+      status: rev.status,
+      ...(rev.story_review?.report ? { report: rev.story_review.report, report_sha256: rev.story_review.report_sha256 } : {}),
+      textKey: rev.textKey,
+      blueprint_sha256: rev.effective_blueprint_sha256,
+      blueprint_reused: Boolean(rev.blueprint_reused),
+      enhancement_fulfilled: rev.enhancement_fulfilled,
+      enhance_figures: rev.enhance_figures,
+      visual_verification: rev.visual_verification,
+    };
     const manifestDoc = { schema: 1, feature: paths.feature, registration_sha256: regSha, story_sha256: id.storySha, blueprint_revision: id.blueprintRev, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha, materials_digest: id.materialsDigest, answers_sha256: id.answersSha, textKey: rev.textKey, figureAssets: rev.figureAssets, review: reviewSummary, registered_at: registeredAt };
     atomicWriteJson(path.join(baseAbs, 'manifest.json'), manifestDoc);
     if (st.story?.baseline?.path) {

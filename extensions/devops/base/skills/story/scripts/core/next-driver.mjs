@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { featureRoot } from '../../../../hooks/shared/paths.mjs';
-import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent } from './review.mjs';
+import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent, summarizeAuthoringInputs } from './review.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INBOX_README_TEMPLATE = path.join(path.resolve(__dirname, '..', '..'), 'templates', 'inbox-readme.md');
@@ -251,24 +251,46 @@ function deriveStageState(paths, state, opts = {}) {
     && (!state.blueprint?.admitted_round_id || state.blueprint.admitted_round_id === latestBpQ.round_id)
     && (!state.blueprint?.candidate_sha256 || state.blueprint.candidate_sha256 === latestBpQ.candidate_sha256),
   );
-  const admitted = isAdmittedBlueprintCurrentOrEquivalent(paths, state, bpSha, projSha).admitted;
-  if (!admitted || !bpAdmittedMatch) {
+  const admission = isAdmittedBlueprintCurrentOrEquivalent(paths, state, bpSha, projSha);
+  if (!admission.admitted || !bpAdmittedMatch) {
     if (latestBpQ && !latestBpQ.received) return { stage: 'S3', outcome: 'action', next: 'review --receive', evidence };
     if (latestBpQ && (latestBpQ.received?.blocker_count ?? 0) > 0) {
       return { stage: 'S3', outcome: 'action', next: 'review --prepare', evidence, reason: `最新蓝图质询轮次（r${latestBpQ.round_id}）存在 ${latestBpQ.received.blocker_count} 个阻断项，请退回蓝图设计修改并重派质询；旧正式蓝图与投影保持不变` };
     }
-    if (latestBpQ && !bpAdmittedMatch) return { stage: 'S3', outcome: 'action', next: 'review --admit', evidence };
-    return { stage: 'S3', outcome: 'action', next: fs.existsSync(paths.blueprintPath) ? 'review --prepare' : 'next', evidence };
+    if (admission.projection_status && admission.projection_status !== 'current') {
+      return { stage: 'S3', outcome: 'action', next: 'review --admit', evidence, reason: admission.reason, ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
+    }
+    if (latestBpQ && !bpAdmittedMatch) return { stage: 'S3', outcome: 'action', next: 'review --admit', evidence, ...(admission.reason ? { reason: admission.reason } : {}), ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
+    return { stage: 'S3', outcome: 'action', next: fs.existsSync(paths.blueprintPath) ? 'review --prepare' : 'next', evidence, ...(admission.reason ? { reason: admission.reason } : {}), ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
   }
-  const { curStorySha, identity, rev, regCurrent } = inspectStoryQualificationReadOnly(paths, state);
+  const { curStorySha, identity, rev, regCurrent } = inspectStoryQualificationReadOnly(paths, state, { bpSha, projSha, bpDoc: admission.parsedBp, admission });
   if (!regCurrent) {
     if (!fs.existsSync(paths.storyPath)) return { stage: 'S4', outcome: 'action', next: 'project', evidence };
     const storyComplete = typeof opts?.isStoryComplete === 'function'
       ? opts.isStoryComplete(paths)
       : !/<!--\s*待写/.test(fs.readFileSync(paths.storyPath, 'utf8'));
     if (!storyComplete) return { stage: 'S4', outcome: 'action', next: 'check', evidence };
+    if (rev?.pending_story_review) {
+      return {
+        stage: 'S4',
+        outcome: 'action',
+        next: 'review --receive',
+        evidence,
+        reason: `存在待收件的最新 Story 独立审查任务 ${rev.pending_story_review.task}，须先执行 review --receive，不得沿用旧通过结论`,
+      };
+    }
     if (rev?.pending_figures?.length) {
       const needFig = rev.pending_figures[0];
+      const pendingFig = rev.pending_figure_reviews?.[needFig];
+      if (pendingFig) {
+        return {
+          stage: 'S4',
+          outcome: 'action',
+          next: 'review --receive',
+          evidence,
+          reason: `单图 ${needFig} 存在待收件独立复核任务 ${pendingFig.task}，须先执行 review --receive`,
+        };
+      }
       return {
         stage: 'S4',
         outcome: 'action',
@@ -312,6 +334,7 @@ export function readStatus(projectRoot, feature, opts = {}) {
     } : {}),
     ...(d.update_round ? { update_round: d.update_round } : {}),
     ...(d.reason ? { reason: d.reason } : {}),
+    ...(d.rebuild_command ? { rebuild_command: d.rebuild_command } : {}),
   };
 }
 
@@ -336,7 +359,7 @@ function buildTaskCard(paths, s) {
   }
   if (s.stage === 'S2' && s.outcome === 'wait') {
     return renderCard(`S2，等待用户对 ${id} 当前材料范围给出真实答复。`, [`${paths.materialsRel} 与本轮提问（question=${s.question}，basis=${s.basis}）`],
-      ['把用户原话与选择写入 input JSON，禁止模型代答或推测。'], '需补充材料时先放进 inbox/ 并重跑 import，不强行确认。',
+      ['把四字段 JSON（`{"id":"<question>","basis":"<basis>","choice":"<选项key>","reply":"<用户逐字原话>"}`）写入 input JSON，禁止模型代答或推测。'], '需补充材料时先放进 inbox/ 并重跑 import，不强行确认。',
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
   }
   if (s.stage === 'S5' && s.outcome === 'wait') {
@@ -348,12 +371,12 @@ function buildTaskCard(paths, s) {
       return renderCard(`S5，等待用户确认 ${id} 的${actionLabel}（${s.question}：overwrite / abort）。`,
         [`${paths.stateRel} 待答问题（question=${s.question}，basis=${s.basis}，冲突项：${itemList}）`,
           ...(promptOne ? [`问题原文：${promptOne.slice(0, 240)}`] : [])],
-        [`按用户真实答复选 \`overwrite\`（确认覆盖远端）或 \`abort\`（中止并保留远端现稿）写入 input JSON 运行 decide；选 overwrite 后再跑 \`${nextFollow}\`。`],
+        [`按用户真实答复将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"overwrite|abort","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide；选 overwrite 后再跑 \`${nextFollow}\`。`],
         '禁止模型代答或未经确认覆盖远端已有方案/评审稿。',
         `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
     }
     return renderCard(`S5，等待用户确认 ${id} 的当前交付去向（submit / pause / implement）。`, [`${paths.stateRel} 提问（question=${s.question}，basis=${s.basis}）`],
-      ['按用户真实回答运行 decide 记录交付去向，禁止模型代答。'], '只交本地 Story 选 pause；已授权送审选 submit；继续施工选 implement。',
+      [`按用户真实回答将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"<选项key>","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide，禁止模型代答。`], '只交本地 Story 选 pause；已授权送审选 submit；继续施工选 implement。',
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
   }
   if (s.stage === 'S2' && s.next === 'import --scope') {
@@ -366,9 +389,11 @@ function buildTaskCard(paths, s) {
       ['材料确认入 state.json，系统/蓝图条目按原生校验生成来源物化。'], '无会议材料跳过读会；已确认同基线材料直接复用。', `${cli} next --feature ${id}`);
   }
   if (s.stage === 'S3') {
-    const cmdS3 = ['review --prepare', 'review --receive', 'review --admit'].includes(s.next) ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`;
-    return renderCard(s.next === 'review --admit' ? `S3，本轮蓝图质询已通过且无阻断，执行正式准入并刷新投影。`
-      : s.reason ? `S3，${s.reason}` : `S3，完成 ${id} 同根组件蓝图设计、独立质询与准入。`,
+    const cmdS3 = s.rebuild_command ? s.rebuild_command
+      : (['review --prepare', 'review --receive', 'review --admit'].includes(s.next) ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`);
+    return renderCard(s.reason ? `S3，${s.reason}`
+      : s.next === 'review --admit' ? `S3，本轮蓝图质询已通过且无阻断，执行正式准入并刷新投影。`
+        : `S3，完成 ${id} 同根组件蓝图设计、独立质询与准入。`,
     [`${paths.extensionDir}/devops/base/hooks/blueprint/author.md`, `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`, `${paths.materialsRel} 采用版本与有效人答`],
     [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml（写操作四态：明确成功/明确拒绝/部分副作用/结果未知），经 review --prepare/--receive/--admit 独立质询并准入刷新投影（修订轮默认沿上次已收回复按受影响范围复派）。`],
     '无外部/持久化写副作用的操作可不挂 operation_outcomes；外部未定记 open_decision；显式 `--full` 才强制全范围复核。',
@@ -386,15 +411,20 @@ function buildTaskCard(paths, s) {
         `${cli} review --prepare --figure ${fid} --creator <制作者或会话标识> --feature ${id}`,
       );
     }
+    const stForCard = readJsonSafe(paths.statePath).data;
+    const summary = summarizeAuthoringInputs(paths, stForCard);
     const nextCmd = s.next.startsWith('review --prepare --figure ')
       ? `${cli} ${s.next} --creator <制作者或会话标识> --feature ${id}`
-      : `${cli} ${s.next} --feature ${id}`;
+      : s.next === 'review --receive'
+        ? `${cli} review --receive --task <任务md路径> --completion <json> --receipt <json> --feature ${id}`
+        : `${cli} ${s.next} --feature ${id}`;
     const goal = s.next === 'project' ? `S4，在已准入蓝图上先生成 ${id} 十章骨架。`
       : s.next === 'check' ? `S4，直接在 ${paths.featureRel}/AR/story.md 完成全部十章并过正式 check。`
-        : s.next.startsWith('review --prepare --figure ') ? `S4，${id} 的增强 SVG 已就绪，请传入真实制作者身份派发独立单图复核。`
-          : `S4，完成 ${id} 独立审查与正式登记。`;
+        : s.next === 'review --receive' && s.reason ? `S4，${s.reason}`
+          : s.next.startsWith('review --prepare --figure ') ? `S4，${id} 的增强 SVG 已就绪，请传入真实制作者身份派发独立单图复核。`
+            : `S4，完成 ${id} 独立审查与正式登记。`;
     return renderCard(goal,
-      [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题）`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, `${paths.materialsRel}（本单采用材料与原型）与 ${paths.stateRel}（有效人答）`],
+      [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题）`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, ...summary.cardLines],
       [`按十章读者问题写全 ${paths.featureRel}/AR/story.md 并过 \`check\`；四类复杂关系作候选，满足双判据须先建同 ID 增强 SVG，事实写反先修 Mermaid；再经 \`review --prepare/--receive\` 完成独审与单图复核后 \`publish --register\`。`],
       '清楚简单的图直接保留 Mermaid，无需写豁免；无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',
       nextCmd);

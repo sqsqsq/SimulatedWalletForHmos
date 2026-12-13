@@ -48,14 +48,14 @@
 
 1. **S2a 材料盘点与缺口识别（先问清料够不够）**：
    - 依据 `AR/story-src/materials.json` 与待导入 `inbox/` 盘点实有来源，同类多份合并写类别与件数，逐项看清**正文是否真有实质内容**（「文件在」不等于「内容全」）。
-   - 将本轮缺口结论写入 `AR/story-src/.material-gaps.json`（`{"missing": [...], "why": "..."}`；不缺料时 `"missing": []`），然后运行 `story-cli next --feature <AR>` 触发材料关卡，在对话中一屏向用户汇报导入清单与缺口，等用户回复并经 `story-cli decide --feature <AR> --input <json>` 落盘。
+   - 将本轮缺口结论写入 `AR/story-src/.material-gaps.json`（`{"missing": [...], "why": "..."}`；不缺料时 `"missing": []`），然后运行 `story-cli next --feature <AR>` 触发材料关卡，在对话中一屏向用户汇报导入清单与缺口，等用户回复并把四字段 JSON（`{"id":"<待答id>","basis":"<当前basis>","choice":"<选项key>","reply":"<用户逐字原话>"}`）写入输入文件后执行 `story-cli decide --feature <AR> --input <json>` 落盘。
 2. **S2b 读会、本部件定界与蓝图来源物化（材料确认后执行）**：
-   - 有新会议版本先按 [phases/meeting-read.md](../phases/meeting-read.md) 完成纠偏、逐话题判断与 `AR/story-src/doc-refresh.md`。
+   - 有新会议版本先按 [phases/meeting-read.md](../phases/meeting-read.md) 完成纠偏、逐话题定位分项判断与 `AR/story-src/doc-refresh.md`。
    - 对照激活知识中自述「本部件是谁、职责边界、与谁交互」的那一份（按 `applies_when` 查），逐项核对职责边界与交互方；按优先级定本 AR 当前范围：**AR 标题 > 开发需求预填 > 系统设计关联 AR 分工清单 > 没给分工时按部件在本 SR 下全量（标待确认）**。
    - **区分两种重要边界，不得混淆丢弃**：
      - **建设归属 vs 对本端约束**：他方/外部组件负责建设、但对本端输入、校验、状态、时序、展示或失败恢复施加约束的，**必须保留为本端消费来源与设计依据**，不得因“归外部做”就写成无关或丢弃；
-     - **已决排除 vs 未决待定**：有明确权威依据或有效人答确认「本期不做 / 本单不纳入」的，记为已决排除边界；尚无裁决的记为未决待定，交设计 gap，既不擅定也不退成普通备选。
+     - **已决排除 vs 未决待定**：有明确权威依据或有效人答确认「本期不做 / 本单不纳入」（即使改变原范围或接口）的，记为已决排除边界；尚无裁决的记为未决待定，交设计 gap，既不擅定也不退成普通备选。
    - **区分两类范围要求**：`本次只要 A` 把本期明确不承担的部分记入边界与非目标；`完整设计 A+B 但先做 A` 在蓝图保留 A+B 完整设计，仅在 CU 拆分与施工授权时先做 A（两条都不新增审批）。
-   - 将范围摘要与同 SR 下兄弟 AR 写入 `AR/story-src/.positioning.json`（`{"scope_text": "...", "sr_related_ars": [{"ar": "<兄弟单>", "scope": "..."}]}`）；系统单与带外部系统来源的需求生成条目 JSON 并运行：
+   - 系统单与带外部系统来源的需求按已定界范围直接生成条目数组 JSON 并运行：
      `node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs import --feature <AR> --scope <条目.json> --component <组件标识>`
-     核验输出 `blueprint/requirement-source-materialization.json` 后进入 S3 原生 `/component-design`（本步定位侧车仅作定位线索，设计原件与需求条目直接回指 `materials.json` 登记的版本留存与有效人答）。
+     核验输出 `blueprint/requirement-source-materialization.json` 后进入 S3 原生 `/component-design`（设计原件与需求条目直接回指 `materials.json` 登记的版本留存与有效人答；无须另写 `.positioning.json`）。

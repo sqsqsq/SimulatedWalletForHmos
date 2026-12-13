@@ -97,6 +97,7 @@ export function designStatPoints(design) {
   for (const d of (design.blueprint.story_details ?? []).filter(x => x?.kind === 'event')) {
     const refs = (Array.isArray(d.evidence_refs) ? d.evidence_refs : []).map(r => String(r ?? '').trim()).filter(Boolean);
     const badRefs = refs.filter(r => !valid(r)), validRefs = refs.filter(valid);
+    const validNonGapRefs = validRefs.filter(r => !r.startsWith('gap:'));
     const gapDetails = validRefs.filter(r => r.startsWith('gap:')).map(r => gapsByRef.get(r) ?? { ref: r, owner: '', unlock: '', impact: '' });
     const rows = tableRows(d.body, ['统计点']).map(({ cells, at }) => [cells[at[0]], ...cells.filter((_, i) => i !== at[0])]);
     const item = { id: d.id, title: d.title ?? d.id, body: String(d.body ?? '').trim(), refs, badRefs, lead: indicatorLead(d.body), gapRefs: gapDetails.map(g => g.ref), gapDetails, problems: indicatorShape(d), rows };
@@ -104,8 +105,14 @@ export function designStatPoints(design) {
       unresolved.push(item);
       problems.push(`埋点明细「${item.title}」（${item.id}）的 evidence_refs 含无法解析为蓝图设计对象稳定地址的项（${badRefs.join('、') || '空'}）——不能当作无本单位埋点义务跳过，也不能因同条存在其他有效引用而忽略；由设计负责方在蓝图 story_details[].evidence_refs 修正为可解析的原生地址`);
     }
-    if (!design.scope || validRefs.some(r => design.scope.has(r))) mine.push(item);
-    else if (validRefs.length) (validRefs.every(r => r.startsWith('gap:')) ? externalGaps : elsewhere).push(item);
+    const pureExternalGap = !badRefs.length && validRefs.length > 0 && validNonGapRefs.length === 0;
+    if (pureExternalGap) {
+      externalGaps.push(item);
+    } else if (design.scope ? validNonGapRefs.some(r => design.scope.has(r)) : validNonGapRefs.length > 0) {
+      mine.push(item);
+    } else if (validNonGapRefs.length > 0) {
+      elsewhere.push(item);
+    }
   }
   if (!mine.length) return unresolved.length
     ? { state: 'unresolved', why: problems.join('；'), details: [], unresolved, elsewhere, externalGaps, problems }

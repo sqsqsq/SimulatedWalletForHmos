@@ -894,10 +894,6 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     if (!deliv.deliverable || !deliv.registration_current) {
       stop(`CU ${feature}`, `关联 Story ${storyFeatureId} 尚未处于当前有效交付/登记状态：${(deliv.problems ?? []).join('；') || '未通过交付门'}`, '先回 Story S4 完成独立审查/单图复核并通过 story-cli publish --register 登记');
     }
-    if ((st.story.blueprint_revision != null && st.story.blueprint_revision !== bpRev)
-        || (st.story.blueprint_sha256 != null && st.story.blueprint_sha256 !== bpSha)) {
-      stop(`CU ${feature}`, `已登记 Story 绑定的蓝图（r${st.story.blueprint_revision}）落后于当前 canonical 蓝图（r${bpRev}）`, '按新蓝图更新并重登 Story 后再制备 CU 短请求');
-    }
     const canon = canonicalStoryBytes(storyFeatureDir);
     const canonSha = canon?.bytes ? `sha256:${crypto.createHash('sha256').update(canon.bytes).digest('hex')}` : null;
     if (!canonSha) stop(`CU ${feature}`, '关联 AR/story.md 正式字节不可读', '检查 AR/story.md 并重新登记');

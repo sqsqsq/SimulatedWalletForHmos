@@ -28,7 +28,7 @@ description: /story 需求流程主入口——init 取单、导入并确认材�
 ## 流程链（S1–S6）
 
 - **S1 取单/导入**：系统单经 `<ext>/devops/adapters/scripts/story.js fetch <AR> <token> --out <需求目录>/inbox/fetch-<时刻>` 拉取；`story-cli import` 将批次与本地 `inbox/` 入索引。
-- **S2 读会/取材定界/材料门**：导入、盘点、定界与侧车规程见 [rules/inbox_import.md](rules/inbox_import.md)，有会先按 [phases/meeting-read.md](phases/meeting-read.md) 核原句与行段；`story-cli decide` 记录材料确认与人答，并按 `--scope` 生成蓝图来源物化。
+- **S2 读会/取材定界/材料门**：导入、盘点、定界与蓝图来源物化规程见 [rules/inbox_import.md](rules/inbox_import.md)，有会先按 [phases/meeting-read.md](phases/meeting-read.md) 核原句、已决、已决排除、外部约束与未决；`story-cli decide --input <json>` 记录四字段人答（`id`/`basis`/`choice`/`reply`），再用 `story-cli import --scope <条目.json> --component <组件标识>` 生成蓝图来源物化。
 - **S3 蓝图设计/独立质询**：经原生 `component-design` 写 canonical 蓝图并挂四态操作结果；派独立读者写 `reply.md` 并回短回执，`story-cli review --receive` 收件并准入刷新投影。
 - **S4 成文/独立审查/登记**：同一主会话按 [phases/story-write.md](phases/story-write.md) 在 `AR/story.md` 直写十章（从 §1 旧困境→改变→可见结果图起步）与按需同 ID SVG；派独立读者按首章先冻、2–4 逐章后通读 §5–10 盲审并 `story-cli review --receive` 收件，`story-cli publish --register` 登记正式身份（纯工程绑定变化复用原有效业务审）。
 - **S5 交付选择/归档**：`story-cli check --deliver --json` 通过后，已有明确授权直接推进，未指定时问一次交付选择；系统单选送审走 `archive`。
